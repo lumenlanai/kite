@@ -166,7 +166,6 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 		if s.AddonInstallID != "" {
 			// compat: T-13 (scripts/guards/transitions.md) — daemons without
 			// addon.host.v1 cannot run plugin tools, so their names are left out.
-			// remove in v0.51.0.
 			if !canHostAddons {
 				continue
 			}
@@ -244,14 +243,11 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	defer cancel()
 	var responseBytes atomic.Int64
 	ctx = context.WithValue(ctx, mcpCallBytesKey{}, &responseBytes)
-	var service mcpService
-	var tool mcpCatalogTool
-	var call opsCall
-	ops := a.opsEnabled()
+	state := mcpServiceCallState{identity: identity, ops: a.opsEnabled()}
 	if identity.botRunID != "" {
 		session = opsBotSessionPrefix + identity.botRunID
 	}
-	if ops {
+	if state.ops {
 		via := identity.via
 		if via == "" {
 			via = "session"
@@ -262,81 +258,106 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 				action = existing.TaskID
 			}
 		}
-		call = newOpsCall(identity.member, session, action, via, args)
-		call.AskerCredential = identity.asker
+		state.call = newOpsCall(identity.member, session, action, via, args)
+		state.call.AskerCredential = identity.asker
 	}
 	defer func() {
-		if ops && denied != nil && call.Status == "" {
-			a.recordDeniedOpsCall(ctx, call, denied.Code)
+		if state.ops && denied != nil && state.call.Status == "" {
+			a.recordDeniedOpsCall(ctx, state.call, denied.Code)
 		}
-		a.mcpAuditCall(identity.member, machine, session, service, tool, denied, len(args), int(responseBytes.Load()), time.Since(begin), call)
+		a.mcpAuditCall(identity.member, machine, session, state.service, state.tool, denied, len(args), int(responseBytes.Load()), time.Since(begin), state.call)
 	}()
-	reject := func(code string) (json.RawMessage, *wire.MCPServicesDenied) {
-		return nil, a.mcpDenial(code, service, tool, identity.en)
-	}
-	rejectRequest := func(err error) (json.RawMessage, *wire.MCPServicesDenied) {
-		code := mcpNetworkCode(err)
-		if ops {
-			code = opsFailureCode(err)
-		}
-		d := a.mcpDenial(code, service, tool, identity.en)
-		d.Field = opsInputField(err)
-		if d.Code == "mcp_input_invalid" && d.Field != "" {
-			locale := agenttext.ZH
-			if identity.en {
-				locale = agenttext.EN
-			}
-			d.Next = agenttext.T(locale, "ops.error.mcp_input_invalid", nil)
-		}
-		var you ext.OpsNeedsYou
-		if errors.As(err, &you) {
-			d.Reason = you.Reason
-		}
-		var reason mcpError
-		if errors.As(err, &reason) {
-			d.MachineState, d.Machine = reason.machineState, reason.machineName
-		}
-		var addonErr addonProblem
-		if errors.As(err, &addonErr) {
-			d.RetryAfterSec = addonErr.RetryAfterSec
-			d.Retryable, d.Use = addonRetryable(addonErr.Code), addonErr.Use
-			d.AvailableVersion = addonErr.AvailableVersion
-		}
-		if d.Code == "mcp_upstream_not_allowed" {
-			var refused *mcpEgressNotAllowedError
-			if errors.As(err, &refused) {
-				reason = refused.problem(d.Code, "")
-			}
-			d.Next = mcpCheckMessage(d.Code, identity.en, reason, true)
-		}
-		if d.Machine == "" && d.MachineState != "removed" && service.EgressMachineID != "" {
-			d.Machine = a.machineDisplayName(service.EgressMachineID)
-		}
-		if d.Code == "mcp_machine_unavailable" {
-			locale := agenttext.ZH
-			if identity.en {
-				locale = agenttext.EN
-			}
-			d.Next = agenttext.T(locale, "mcp.machine.unavailable."+d.MachineState, agenttext.P{"machine": d.Machine})
-		}
-		return nil, d
-	}
 	var input wire.MCPServicesCall
 	if len(args) > 64<<10 || decodeActionArguments(args, &input) != nil || len(input.Name) > 48 {
-		return reject("mcp_input_invalid")
+		return nil, a.mcpServiceDenial(&state, "mcp_input_invalid")
 	}
 	if len(input.Arguments) > 0 {
 		params := bytes.TrimSpace(input.Arguments)
 		if len(params) == 0 || params[0] != '{' {
-			return reject("mcp_input_invalid")
+			return nil, a.mcpServiceDenial(&state, "mcp_input_invalid")
 		}
 	}
+	effective, denied := a.resolveMCPServiceCall(ctx, &state, input.Name)
+	if denied != nil {
+		return nil, denied
+	}
+	if denied := a.checkMCPServiceCallAccess(ctx, &state, effective, input); denied != nil {
+		return nil, denied
+	}
+	if state.ops {
+		return a.runMCPServiceOpsCall(ctx, &state, input.Arguments)
+	}
+	return a.runMCPServiceUpstreamCall(ctx, &state, input.Arguments)
+}
+
+type mcpServiceCallState struct {
+	identity mcpSessionIdentity
+	service  mcpService
+	tool     mcpCatalogTool
+	call     opsCall
+	ops      bool
+}
+
+func (a *App) mcpServiceDenial(state *mcpServiceCallState, code string) *wire.MCPServicesDenied {
+	return a.mcpDenial(code, state.service, state.tool, state.identity.en)
+}
+
+func (a *App) mcpServiceError(state *mcpServiceCallState, err error) *wire.MCPServicesDenied {
+	code := mcpNetworkCode(err)
+	if state.ops {
+		code = opsFailureCode(err)
+	}
+	d := a.mcpServiceDenial(state, code)
+	d.Field = opsInputField(err)
+	if d.Code == "mcp_input_invalid" && d.Field != "" {
+		locale := agenttext.ZH
+		if state.identity.en {
+			locale = agenttext.EN
+		}
+		d.Next = agenttext.T(locale, "ops.error.mcp_input_invalid", nil)
+	}
+	var you ext.OpsNeedsYou
+	if errors.As(err, &you) {
+		d.Reason = you.Reason
+	}
+	var reason mcpError
+	if errors.As(err, &reason) {
+		d.MachineState, d.Machine = reason.machineState, reason.machineName
+	}
+	var addonErr addonProblem
+	if errors.As(err, &addonErr) {
+		d.RetryAfterSec = addonErr.RetryAfterSec
+		d.Retryable, d.Use = addonRetryable(addonErr.Code), addonErr.Use
+		d.AvailableVersion = addonErr.AvailableVersion
+	}
+	if d.Code == "mcp_upstream_not_allowed" {
+		var refused *mcpEgressNotAllowedError
+		if errors.As(err, &refused) {
+			reason = refused.problem(d.Code, "")
+		}
+		d.Next = mcpCheckMessage(d.Code, state.identity.en, reason, true)
+	}
+	if d.Machine == "" && d.MachineState != "removed" && state.service.EgressMachineID != "" {
+		d.Machine = a.machineDisplayName(state.service.EgressMachineID)
+	}
+	if d.Code == "mcp_machine_unavailable" {
+		locale := agenttext.ZH
+		if state.identity.en {
+			locale = agenttext.EN
+		}
+		d.Next = agenttext.T(locale, "mcp.machine.unavailable."+d.MachineState, agenttext.P{"machine": d.Machine})
+	}
+	return d
+}
+
+func (a *App) resolveMCPServiceCall(ctx context.Context, state *mcpServiceCallState, name string) (mcpEffective, *wire.MCPServicesDenied) {
+	identity := state.identity
 	e, err := a.resolveMCP(ctx, identity.member)
 	if err != nil {
-		return reject(mcpFailureCode(err))
+		return e, a.mcpServiceDenial(state, mcpFailureCode(err))
 	}
-	// compat: remove in v0.52.0 after the production audit window in transitions.md.
-	if catalog, name, old := strings.Cut(input.Name, "__"); old && name != "" {
+	// compat: legacy vendor names are tracked in T-15 of transitions.md.
+	if catalog, suffix, old := strings.Cut(name, "__"); old && suffix != "" {
 		for _, candidate := range e.services {
 			if candidate.Name != catalog || e.serviceWinners[candidate.Name] != candidate.Scope ||
 				candidate.CatalogID != catalog || candidate.AddonInstallID == "" || !identity.botAllowsService(candidate) {
@@ -347,137 +368,143 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 				if entry == "" {
 					entry = "daemon"
 				}
-				a.recordCompatHit(entry, input.Name, identity.member, "vendor")
-				return rejectRequest(addonProblem{Code: sessiontools.ErrToolRenamed, Use: catalog + "_" + name})
+				a.recordCompatHit(entry, name, identity.member, "vendor")
+				return e, a.mcpServiceError(state, addonProblem{Code: sessiontools.ErrToolRenamed, Use: catalog + "_" + suffix})
 			}
 		}
 	}
-	service, tool, err = e.lookupExposed(ctx, input.Name)
+	state.service, state.tool, err = e.lookupExposed(ctx, name)
 	if err != nil {
 		if identity.botRunID != "" {
-			return reject("mcp_tool_grant_required")
+			return e, a.mcpServiceDenial(state, "mcp_tool_grant_required")
 		}
-		name, suffix, hasPrefix := strings.Cut(input.Name, "__")
+		prefix, suffix, hasPrefix := strings.Cut(name, "__")
 		legacyPrefix := hasPrefix
 		if !hasPrefix {
-			name, suffix, hasPrefix = strings.Cut(input.Name, "_")
+			prefix, suffix, hasPrefix = strings.Cut(name, "_")
 		}
 		if hasPrefix && suffix != "" {
 			for _, candidate := range e.services {
 				if candidate.AddonInstallID == "" && e.serviceWinners[candidate.Name] == candidate.Scope &&
-					(candidate.Name == name || candidate.CatalogID == name) {
+					(candidate.Name == prefix || candidate.CatalogID == prefix) {
 					if _, known := a.opsPin(candidate.CatalogID); known {
-						return rejectRequest(addonProblem{Code: "plugin_unavailable", ServiceID: candidate.ID})
+						return e, a.mcpServiceError(state, addonProblem{Code: "plugin_unavailable", ServiceID: candidate.ID})
 					}
 				}
 			}
 		}
 		if legacyPrefix && suffix != "" && mcpFailureCode(err) == "mcp_tool_not_found" {
 			for _, candidate := range e.services {
-				if candidate.Name != name || e.serviceWinners[name] != candidate.Scope || !candidate.CatalogNeedsBinding {
+				if candidate.Name != prefix || e.serviceWinners[prefix] != candidate.Scope || !candidate.CatalogNeedsBinding {
 					continue
 				}
 				catalog, catalogErr := e.tools(ctx, candidate.ID)
 				if catalogErr != nil {
-					return reject(mcpFailureCode(catalogErr))
+					return e, a.mcpServiceDenial(state, mcpFailureCode(catalogErr))
 				}
 				if len(catalog) != 0 {
 					continue
 				}
 				access, _, accessErr := e.serviceAccess(ctx, candidate)
 				if accessErr != nil {
-					return reject(mcpFailureCode(accessErr))
+					return e, a.mcpServiceDenial(state, mcpFailureCode(accessErr))
 				}
 				if access == "unbound" {
-					service, tool.ExposedName = candidate, input.Name
-					return reject("mcp_binding_required")
+					state.service, state.tool.ExposedName = candidate, name
+					return e, a.mcpServiceDenial(state, "mcp_binding_required")
 				}
 			}
 		}
-		return reject(mcpFailureCode(err))
+		return e, a.mcpServiceDenial(state, mcpFailureCode(err))
 	}
+	return e, nil
+}
+
+func (a *App) checkMCPServiceCallAccess(ctx context.Context, state *mcpServiceCallState, e mcpEffective, input wire.MCPServicesCall) *wire.MCPServicesDenied {
+	identity, service, tool := state.identity, state.service, state.tool
 	if !identity.botAllowsService(service) {
-		return reject("mcp_tool_grant_required")
+		return a.mcpServiceDenial(state, "mcp_tool_grant_required")
 	}
 	if service.AddonInstallID == "" {
 		if _, known := a.opsPin(service.CatalogID); known {
-			return rejectRequest(addonProblem{Code: "plugin_unavailable", ServiceID: service.ID})
+			return a.mcpServiceError(state, addonProblem{Code: "plugin_unavailable", ServiceID: service.ID})
 		}
 	}
 	if service.AddonInstallID != "" && a.pluginToolUnavailable(input.Name, service) {
-		return reject("unknown_tool")
+		return a.mcpServiceDenial(state, "unknown_tool")
 	}
-	if identity.botRunID != "" && !ops && !tool.ReadOnly {
-		return reject("mcp_attended_required")
+	if identity.botRunID != "" && !state.ops && !tool.ReadOnly {
+		return a.mcpServiceDenial(state, "mcp_attended_required")
 	}
-	if ops {
+	if state.ops {
 		tool = a.opsCurrentToolRisk(service, tool)
-		call.setTool(service, tool, input.Arguments)
-		if service.Scope != "user" && call.Via == "session" {
-			call.Via = "team_member"
+		state.tool = tool
+		state.call.setTool(service, tool, input.Arguments)
+		if service.Scope != "user" && state.call.Via == "session" {
+			state.call.Via = "team_member"
 		}
 	}
 	if service.AddonInstallID != "" {
 		install, err := a.addons.getInstall(ctx, service.AddonInstallID)
 		if err != nil {
-			return rejectRequest(addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
+			return a.mcpServiceError(state, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
 		}
 		// Recorded before the state check so refused calls carry it too.
-		call.AddonVersion = install.Version
+		state.call.AddonVersion = install.Version
 		if err := a.addonInvocationState(ctx, install); err != nil {
-			return rejectRequest(err)
+			return a.mcpServiceError(state, err)
 		}
 		// A computer that cannot run the plugin now refuses the call before any
 		// card or running row exists.
 		if install.RunKind == "machine" {
 			machine := install.RunMachineID.String
 			if conn, online := a.hub.DaemonConn(machine); !online || conn.addonHost == nil {
-				state := "offline"
+				machineState := "offline"
 				if online {
-					state = "outdated"
+					machineState = "outdated"
 				}
-				return rejectRequest(mcpError{code: "mcp_machine_unavailable", machineState: state, machineName: a.machineDisplayName(machine)})
+				return a.mcpServiceError(state, mcpError{code: "mcp_machine_unavailable", machineState: machineState, machineName: a.machineDisplayName(machine)})
 			}
 		}
 	}
-	if service.State == "disabled" || service.CatalogID != "" && service.AddonInstallID == "" && !ops {
-		return reject("mcp_service_disabled")
+	if service.State == "disabled" || service.CatalogID != "" && service.AddonInstallID == "" && !state.ops {
+		return a.mcpServiceDenial(state, "mcp_service_disabled")
 	}
-	if ops && a.opsToolInternal(service, tool.Name) {
-		return reject("mcp_tool_unknown")
+	if state.ops && a.opsToolInternal(service, tool.Name) {
+		return a.mcpServiceDenial(state, "mcp_tool_unknown")
 	}
 	if tool.Access == "grant" && (slices.Contains(e.scope.Revoked[service.ID], tool.Name) || !slices.Contains(e.scope.Grants[service.ID], tool.Name)) {
-		return reject("mcp_tool_grant_required")
+		return a.mcpServiceDenial(state, "mcp_tool_grant_required")
 	}
-	if !ops && !identity.attended && !tool.ReadOnly {
-		return reject("mcp_attended_required")
+	if !state.ops && !identity.attended && !tool.ReadOnly {
+		return a.mcpServiceDenial(state, "mcp_attended_required")
 	}
 	access, _, err := e.serviceAccess(ctx, service)
 	if err != nil {
-		return reject(mcpFailureCode(err))
+		return a.mcpServiceDenial(state, mcpFailureCode(err))
 	}
 	switch access {
 	case "revoked":
-		return reject("mcp_access_revoked")
+		return a.mcpServiceDenial(state, "mcp_access_revoked")
 	case "unbound", "pending":
-		return reject("mcp_binding_required")
+		return a.mcpServiceDenial(state, "mcp_binding_required")
 	case "expired":
-		return reject("mcp_binding_expired")
+		return a.mcpServiceDenial(state, "mcp_binding_expired")
 	}
 	if err := a.checkMCPEgress(ctx, service, false); err != nil {
-		return rejectRequest(err)
+		return a.mcpServiceError(state, err)
 	}
 	if len(service.Auth.EgressPendingHosts) != 0 {
-		return reject("mcp_machine_egress_denied")
+		return a.mcpServiceDenial(state, "mcp_machine_egress_denied")
 	}
 	limits, _, _, _, err := a.mcp.store.limits(ctx)
 	if err != nil {
-		return reject("mcp_quota_unavailable")
+		return a.mcpServiceDenial(state, "mcp_quota_unavailable")
 	}
 	if limits.quotaLimits() != [3]int{} {
 		window, retry, err := a.mcp.quota.take(ctx, limits, identity.member, service.ID)
 		if err != nil {
-			return reject(mcpFailureCode(err))
+			return a.mcpServiceDenial(state, mcpFailureCode(err))
 		}
 		if window != "" {
 			d := a.mcpDenial("mcp_rate_limited", service, tool, identity.en)
@@ -493,84 +520,91 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 			if a.hasRole(identity.member, RoleSystemAdmin) {
 				d.Next += " " + agenttext.T(locale, "mcp.rate.admin.next", nil)
 			}
-			return nil, d
+			return d
 		}
 	}
-	if ops {
-		normalized, err := normalizedOpsArgs(input.Arguments)
+	return nil
+}
+
+func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {
+	identity, service, tool := state.identity, state.service, state.tool
+	call := &state.call
+	normalized, err := normalizedOpsArgs(args)
+	if err != nil {
+		return nil, a.mcpServiceError(state, err)
+	}
+	call.setTool(service, tool, normalized)
+	verdict := opsGate(service, tool, call.Via, identity.attended, true)
+	if verdict == opsDeny {
+		return nil, a.mcpServiceDenial(state, "ops_not_allowed")
+	}
+	confirm := verdict == opsAsk
+	if !confirm && call.Risk != "read" {
+		confirm, err = a.opsCalls().priorUnknown(ctx, *call)
 		if err != nil {
-			return rejectRequest(err)
+			return nil, a.mcpServiceError(state, err)
 		}
-		input.Arguments = normalized
-		call.setTool(service, tool, normalized)
-		verdict := opsGate(service, tool, call.Via, identity.attended, true)
-		if verdict == opsDeny {
-			return reject("ops_not_allowed")
+	}
+	if confirm {
+		opened, ids, err := a.openOpsCall(ctx, *call, service, tool, normalized, "", "")
+		if err != nil {
+			return nil, a.mcpServiceError(state, err)
 		}
-		confirm := verdict == opsAsk
-		if !confirm && call.Risk != "read" {
-			confirm, err = a.opsCalls().priorUnknown(ctx, call)
-			if err != nil {
-				return rejectRequest(err)
+		*call = opened
+		if opsIsTerminal(opened.Status) {
+			if len(opened.Result) != 0 {
+				return opened.Result, nil
 			}
+			return nil, a.mcpServiceDenial(state, "ops_call_settled")
 		}
-		if confirm {
-			opened, ids, err := a.openOpsCall(ctx, call, service, tool, normalized, "", "")
-			if err != nil {
-				return rejectRequest(err)
-			}
-			call = opened
-			if opsIsTerminal(opened.Status) {
-				if len(opened.Result) != 0 {
-					return opened.Result, nil
-				}
-				return reject("ops_call_settled")
-			}
-			result, err := opsConfirmationResult(call, ids, identity.en)
-			if err != nil {
-				return rejectRequest(err)
-			}
-			return result, nil
-		}
-		call.Status = "running"
-		if err := a.retainAddonOpsArguments(ctx, &call, service, normalized); err != nil {
-			call.Status = ""
-			return rejectRequest(err)
-		}
-		if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
-			call.Status = ""
-			return rejectRequest(err)
-		}
-		result, executionErr := a.executeOpsTool(ctx, call, service, tool, input.Arguments, identity.en)
-		if err := a.recordOpsOutcome(ctx, &call, result, executionErr, "running"); err != nil {
-			return rejectRequest(err)
-		}
-		if executionErr != nil {
-			return rejectRequest(executionErr)
+		result, err := opsConfirmationResult(*call, ids, identity.en)
+		if err != nil {
+			return nil, a.mcpServiceError(state, err)
 		}
 		return result, nil
 	}
+	call.Status = "running"
+	if err := a.retainAddonOpsArguments(ctx, call, service, normalized); err != nil {
+		call.Status = ""
+		return nil, a.mcpServiceError(state, err)
+	}
+	if err := insertOpsCall(ctx, a.opsCalls().db, *call); err != nil {
+		call.Status = ""
+		return nil, a.mcpServiceError(state, err)
+	}
+	result, executionErr := a.executeOpsTool(ctx, *call, service, tool, normalized, identity.en)
+	if err := a.recordOpsOutcome(ctx, call, result, executionErr, "running"); err != nil {
+		return nil, a.mcpServiceError(state, err)
+	}
+	if executionErr != nil {
+		return nil, a.mcpServiceError(state, executionErr)
+	}
+	return result, nil
+}
+
+func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {
+	identity, service, tool := state.identity, state.service, state.tool
 	credential, b, err := a.credentialFor(ctx, service, identity.member, 0)
 	if err != nil {
-		return rejectRequest(err)
+		return nil, a.mcpServiceError(state, err)
 	}
-	result, cut, err := a.mcp.upstream.callTool(ctx, service, identity.member, b.UpdatedAt, credential, tool.Name, input.Arguments)
+	result, cut, err := a.mcp.upstream.callTool(ctx, service, identity.member, b.UpdatedAt, credential, tool.Name, args)
 	if mcpUpstreamStatus(err, http.StatusUnauthorized) && service.AuthKind == "oauth" {
 		credential, b, err = a.credentialFor(ctx, service, identity.member, b.UpdatedAt)
 		if err != nil {
-			return rejectRequest(err)
+			return nil, a.mcpServiceError(state, err)
 		}
-		result, cut, err = a.mcp.upstream.callTool(ctx, service, identity.member, b.UpdatedAt, credential, tool.Name, input.Arguments)
+		result, cut, err = a.mcp.upstream.callTool(ctx, service, identity.member, b.UpdatedAt, credential, tool.Name, args)
 	}
 	if mcpUpstreamStatus(err, http.StatusUnauthorized) && b.State == "authorized" {
-		return reject(mcpFailureCode(a.markExpired(ctx, b)))
+		return nil, a.mcpServiceDenial(state, mcpFailureCode(a.markExpired(ctx, b)))
 	}
 	if err != nil {
-		return rejectRequest(err)
+		return nil, a.mcpServiceError(state, err)
 	}
 	result, err = frameResult(result, service.DisplayName, identity.en, cut, credential)
 	if err != nil {
-		return reject("mcp_upstream_error")
+		return nil, a.mcpServiceDenial(state, "mcp_upstream_error")
 	}
 	return result, nil
 }
