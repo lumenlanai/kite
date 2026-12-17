@@ -53,7 +53,7 @@ var legacyRenames = map[string]string{
 	"get_review": "get_decision",
 }
 
-// compat: remove in v0.52.0 after the production audit window in transitions.md.
+// compat: see T-14 in transitions.md for the retirement condition.
 var retiringToolRenames = map[string]RenamedToolError{
 	"list_mcp_services":   {Use: ListPlugins, Retire: "v0.52.0", Hint: map[string]string{"kind": "custom_tools"}},
 	"list_skills":         {Use: ListPlugins, Retire: "v0.52.0", Hint: map[string]string{"kind": "custom_guide"}},
