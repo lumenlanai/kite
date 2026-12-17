@@ -16,6 +16,7 @@ import (
 	"github.com/lumenlanai/kite/internal/addonpins"
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/relay/cache"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -30,7 +31,7 @@ type addonBackfillState struct {
 	mu       sync.Mutex
 	next     time.Time
 	attempts int
-	failures sync.Map // service ID → stable failure code
+	failures cache.Pending[string, string] // service ID → stable failure code
 }
 
 func (a *App) opsPin(name string) (addonpins.Pin, bool) {
@@ -124,7 +125,11 @@ func (a *App) cleanAddonBackfillLinks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			a.log.Warn("Unable to roll back plugin link reconciliation", zap.Error(err))
+		}
+	}()
 	rows, err := tx.QueryContext(ctx, `SELECT a.scope, a.scope_id, a.tool_prefix, a.id
 		FROM addon_installs a WHERE NOT EXISTS (
 			SELECT 1 FROM mcp_services m WHERE m.addon_install_id=a.id AND m.scope=a.scope AND m.scope_id=a.scope_id)
@@ -323,7 +328,7 @@ func (a *App) backfillView(service mcpService, editable bool) (wire.PluginView, 
 	}
 	code := backfillPackageMissing
 	if failed, ok := a.addonBackfill.failures.Load(service.ID); ok {
-		code = failed.(string)
+		code = failed
 	}
 	return wire.PluginView{
 		InstallID: service.ID, ServiceID: service.ID, Kind: "package", Name: pin.Name, ToolPrefix: pin.Name,

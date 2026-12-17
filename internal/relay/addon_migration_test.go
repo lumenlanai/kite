@@ -108,8 +108,9 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			var archive bytes.Buffer
 			zipper := zip.NewWriter(&archive)
 			mcpCheck.NoError(t, zipper.AddFS(fstest.MapFS{
-				"plugin.json":             {Data: manifest},
-				"mcp.json":                {Data: []byte(`{"mcpServers":{"fixture":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}}`)},
+				"plugin.json": {Data: manifest},
+				"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+					"mcpServers":{"fixture":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}}`)},
 				"skills/fixture/SKILL.md": {Data: []byte("# Migration fixture\n")},
 			}))
 			mcpCheck.NoError(t, zipper.Close())
@@ -198,6 +199,10 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 				mcpCheck.Equal(t, "failed", view.State)
 				mcpCheck.Equal(t, backfillPackageMissing, view.Code)
 				continue
+			}
+			if id == "" {
+				code, _ := app.addonBackfill.failures.Load(before.ID)
+				t.Fatalf("backfill did not link %s: %s", before.ID, code)
 			}
 			install, err := app.addons.getInstall(ctx, id)
 			mcpCheck.NoError(t, err)
