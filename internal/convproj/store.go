@@ -195,6 +195,7 @@ type ingestProjection struct {
 	published    map[string]int64
 	committed    map[string]wire.ConvSeqID
 	rebuildCarry bool
+	holding      bool // HoldCommitted is on
 	// notified holds final items handed to the uploader whose notification
 	// has not returned yet; a batch cursor must not pass them.
 	notified map[int64]string
@@ -241,6 +242,9 @@ func (s *store) ingestProgress(include func(wire.ConvItem) bool) *IngestProgress
 		}
 		delete(i.dirty, id)
 		if committed, replayed := i.committed[itemIDHash(id)]; replayed {
+			if it.Ver <= committed.Ver && i.holding {
+				continue // a later replayed update of the item is compared again
+			}
 			delete(i.committed, itemIDHash(id))
 			if it.Ver <= committed.Ver {
 				it.Ver = committed.Ver

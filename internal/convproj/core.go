@@ -492,6 +492,31 @@ func (p *Projection) SettleRebuild() {
 	p.deliver(out)
 }
 
+// HoldCommitted keeps the relay's committed versions while a history replay
+// updates an item more than once. Released, the items are compared again: one
+// that replayed to no more than its committed version is not sent again.
+func (p *Projection) HoldCommitted(on bool) {
+	p.mu.Lock()
+	i := p.st.ingest
+	if i == nil || i.holding == on {
+		p.mu.Unlock()
+		return
+	}
+	i.holding = on
+	if on {
+		p.mu.Unlock()
+		return
+	}
+	for _, item := range p.st.order {
+		if _, ok := i.committed[itemIDHash(item.ID)]; ok {
+			i.dirty[item.ID] = struct{}{}
+		}
+	}
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
 // Seed replaces the provisional projection at a server-confirmed cursor.
 func (p *Projection) Seed(maxSeq int64, cursor wire.ConvCursor, committed []wire.ConvSeqID) {
 	p.mu.Lock()

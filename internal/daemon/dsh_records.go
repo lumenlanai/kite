@@ -277,8 +277,10 @@ func (s *acpSession) restoreHistoryLocked() {
 func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 	s.proj.Muted(true)
 	s.proj.Replaying(true)
+	s.proj.HoldCommitted(true)
 	defer s.proj.Muted(false)
 	defer s.proj.Replaying(false)
+	defer s.proj.HoldCommitted(false)
 	var user dshHistoryFact
 	var userID string
 	users := make(map[string]dshHistoryFact)
