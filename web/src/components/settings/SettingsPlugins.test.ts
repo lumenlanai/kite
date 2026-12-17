@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { locale, t } from '../../i18n'
 import { dismissToast, useToasts } from '../../composables/useToast'
 import { installTestAuth } from '../../test/auth.fixture'
+import { config } from '../../api/config'
 import { pluginsLink } from '../plugins/pluginsLink'
 
 // 判据 C23（界面）+ C26（网页）+ C27（网页）：设置 · 插件。走真实的 REST 客户端与真实的设置弹框，只在 fetch 这一层换成假服务端
@@ -98,7 +99,10 @@ const INTERNAL = /__|MCP|Skill|mcp_|ad_|skill_|svc_/
 const toasts = () => useToasts().items.value.map((x) => x.message)
 
 let w: VueWrapper
+let mockWas: boolean
 beforeEach(() => {
+  mockWas = config.mock
+  config.mock = false // 走真实的 REST 客户端，不用开发示例数据
   locale.value = 'zh'
   installTestAuth('tok')
   setActivePinia(createPinia())
@@ -127,6 +131,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = () => {}
 })
 afterEach(() => {
+  config.mock = mockWas
   w?.unmount()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''

@@ -194,11 +194,11 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
     const sec0 = await rects(page, SECS)
     await page.click('[data-testid="plugins-row-more-ad_postmark"]')
     await page.click('[data-testid="plugin-disable"]')
-    await page.waitForFunction(() => document.body.innerText.includes('已停用'), null, { timeout: 5000 })
+    await page.waitForSelector('[data-testid="toast"]', { timeout: 5000 })
     const sec1 = await rects(page, SECS)
     check(sameRects(sec0, sec1), `${tag} G3 「已下载」停用一项后，${sec0.length} 项 / 节头里有位置或尺寸变了`)
     const fixedToast = await page.evaluate(() => {
-      const hit = [...document.querySelectorAll('body *')].filter((e) => /已停用「/.test(e.textContent)).pop()
+      const hit = document.querySelector('[data-testid="toast"]')
       for (let e = hit; e; e = e.parentElement) if (getComputedStyle(e).position === 'fixed') return true
       return false
     })

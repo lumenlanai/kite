@@ -68,6 +68,7 @@ import { mcpApi } from '../api/mcpServicesApi'
 import { useDecisionsStore } from '../stores/decisions'
 import { useWebCapsStore } from '../stores/webCaps'
 import { opsApi } from '../api/ops'
+import { config } from '../api/config'
 import OpsView from './OpsView.vue'
 
 const entry = (id: string, name: string, provides: OpsProvide[]): OpsCatalogEntry => ({
@@ -271,6 +272,8 @@ it('换一家（换 id、名字，provides 相同）页面结构逐节点一致�
   expect(denied.get('[data-testid="ops-page"]').text().replace(/甲云|乙云|丙发信/g, '')).not.toMatch(/[一-鿿]/)
   denied.unmount()
 
+  const mockWas = config.mock
+  config.mock = false // 卡片按钮走真实的 pluginsApi.callCard → opsApi.callTool
   // C19（网页）：这一家的插件带了 ops_connection 卡片，换一家结构仍一致；同名的第二个按钮发的是它自己的 tool / args，待确认走浮层，卡片结构不变。
   locale.value = 'zh'
   const plug = (catalogId: string) => ({
@@ -316,6 +319,7 @@ it('换一家（换 id、名字，provides 相同）页面结构逐节点一致�
   linked.unmount()
   h.plugins = []
   h.cardRows = []
+  config.mock = mockWas
 })
 
 it('行上开机先弹带报价的确认：同意只确认一次，结果走浮层，表格行数与操作位置不变；不同意只发拒绝', async () => {
