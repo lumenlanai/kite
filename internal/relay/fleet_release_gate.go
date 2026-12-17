@@ -73,7 +73,7 @@ func (a *App) onReleaseGateChanged(wasOpen bool) {
 	if !wasOpen && a.releaseHooks().RolloutOpen() {
 		for _, m := range a.registry.List() {
 			if m.Online {
-				a.maybeDispatchDeferredUpgrade(m.ID)
+				a.wakeUpgrade(m.ID)
 			}
 		}
 	}

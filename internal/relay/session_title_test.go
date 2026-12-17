@@ -21,6 +21,7 @@ func TestAutoTitleFollowsConversationUntilUserRenames(t *testing.T) {
 		a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{
 			SessionID: id, MachineID: machine, Agent: agent, Vendor: vendor, Workspace: "/work/ws", TUI: true,
 		}))
+		waitUpgradeExecutorIdle(t, a, machine)
 		drain(web)
 	}
 	report := func(from, id, title string, explicit bool) {

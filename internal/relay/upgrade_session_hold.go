@@ -4,6 +4,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lumenlanai/kite/wire"
 )
 
 const upgradeComposingTTL = 10 * time.Minute
@@ -38,30 +40,31 @@ func (d *draftActivity) expiry(sid string, now time.Time) time.Time {
 	}
 	return at.Add(upgradeComposingTTL)
 }
-func (d *draftActivity) composing(sid string, now time.Time) bool {
-	return !d.expiry(sid, now).IsZero()
-}
-func (a *App) upgradeHoldReason(s Session, now time.Time) string {
-	if s.BackgroundShells > 0 {
-		return "shells"
+func (a *App) upgradeHoldReason(s Session, now time.Time, shellsReleased bool) wire.UpdateWaitReason {
+	if until := a.draftActivity.expiry(s.ID, now); !until.IsZero() {
+		return wire.UpdateWaitReason{Code: "composing", SessionID: s.ID, NextAt: until}
 	}
-	if a.draftActivity.composing(s.ID, now) {
-		return "composing"
+	if s.BackgroundShells > 0 && !shellsReleased {
+		reason := wire.UpdateWaitReason{Code: "background_shells", SessionID: s.ID, Count: s.BackgroundShells}
+		if s.PhaseAt > 0 {
+			reason.Since = time.UnixMilli(s.PhaseAt).UTC()
+		}
+		return reason
 	}
-	return ""
+	return wire.UpdateWaitReason{}
 }
 
-// Called with the machine lifecycle lock held: only volatile indexes are read here.
-func (a *App) upgradeSessionHold(machineID string, now time.Time) (busy bool, retryAt time.Time) {
+func (a *App) upgradeSessionHold(machineID string, now time.Time, shellsReleased bool) (reasons []wire.UpdateWaitReason, retryAt time.Time) {
 	for _, sid := range a.sessions.RunningByMachine(machineID) {
 		s, ok := a.sessions.Get(sid)
 		if !ok {
 			continue
 		}
-		if a.upgradeHoldReason(s, now) != "" {
-			busy = true
+		reason := a.upgradeHoldReason(s, now, shellsReleased)
+		if reason.Code != "" {
+			reasons = append(reasons, reason)
 		}
-		if at := a.draftActivity.expiry(sid, now); !at.IsZero() && (retryAt.IsZero() || at.Before(retryAt)) {
+		if at := reason.NextAt; !at.IsZero() && (retryAt.IsZero() || at.Before(retryAt)) {
 			retryAt = at
 		}
 	}
@@ -70,6 +73,7 @@ func (a *App) upgradeSessionHold(machineID string, now time.Time) (busy bool, re
 func (a *App) noteDraftActivity(sid string, d sessionDraft) {
 	a.draftActivity.note(sid, strings.TrimSpace(d.Text) != "", d.UpdatedAt)
 	if s, ok := a.sessions.Get(sid); ok {
-		a.maybeDispatchDeferredUpgrade(s.MachineID)
+		a.noteMachineWork(s.MachineID, d.UpdatedAt)
+		a.wakeUpgrade(s.MachineID)
 	}
 }

@@ -40,6 +40,7 @@ type upgradeWaitRecord struct {
 	IdleSince      time.Time
 	ScheduledBy    string
 	ScheduledUntil time.Time
+	ScheduleMode   string
 	ScheduleRunID  string
 }
 
@@ -65,13 +66,20 @@ type upgradeWaitingTracker struct {
 	reasonWake     chan struct{}
 	reasons        map[string]*updateWaitReasons
 	pendingReasons map[string]*updateWaitReasons
+	pendingNotices map[string]notify.EmitInput
+}
+
+func (u *upgradeWaitingTracker) schedule(machineID string) upgradeWaitRecord {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.rows[machineID]
 }
 
 func (u *upgradeWaitingTracker) load(ctx context.Context) error {
 	if u.db == nil {
 		return nil
 	}
-	rows, err := u.db.QueryContext(ctx, `SELECT machine_id, since, notified_target, notified_at, state, state_since, scheduled_by, scheduled_until, schedule_run_id, wait_reasons, last_wait_reasons FROM machine_upgrade_waiting`)
+	rows, err := u.db.QueryContext(ctx, `SELECT machine_id, since, notified_target, notified_at, state, state_since, scheduled_by, scheduled_until, schedule_run_id, wait_reasons, last_wait_reasons, COALESCE((SELECT mode FROM machine_update_runs WHERE run_id=machine_upgrade_waiting.schedule_run_id),'') FROM machine_upgrade_waiting`)
 	if err != nil {
 		return err
 	}
@@ -82,9 +90,9 @@ func (u *upgradeWaitingTracker) load(ctx context.Context) error {
 		var id, target string
 		var since time.Time
 		var notified, stateSince, scheduledUntil sql.NullTime
-		var state, scheduledBy, runID string
+		var state, scheduledBy, runID, mode string
 		var currentReasons, lastReasons []byte
-		if err := rows.Scan(&id, &since, &target, &notified, &state, &stateSince, &scheduledBy, &scheduledUntil, &runID, &currentReasons, &lastReasons); err != nil {
+		if err := rows.Scan(&id, &since, &target, &notified, &state, &stateSince, &scheduledBy, &scheduledUntil, &runID, &currentReasons, &lastReasons, &mode); err != nil {
 			return err
 		}
 		if len(currentReasons) > 0 || len(lastReasons) > 0 {
@@ -104,7 +112,7 @@ func (u *upgradeWaitingTracker) load(ctx context.Context) error {
 		if !validUpgradeWaitingState(state) {
 			return fmt.Errorf("invalid machine update state %q for %s", state, id)
 		}
-		loaded[id] = upgradeWaitRecord{Since: since.UTC(), NotifiedTarget: target, NotifiedAt: notified.Time.UTC(), State: state, StateSince: stateSince.Time.UTC(), ScheduledBy: scheduledBy, ScheduledUntil: scheduledUntil.Time.UTC(), ScheduleRunID: runID}
+		loaded[id] = upgradeWaitRecord{Since: since.UTC(), NotifiedTarget: target, NotifiedAt: notified.Time.UTC(), State: state, StateSince: stateSince.Time.UTC(), ScheduledBy: scheduledBy, ScheduledUntil: scheduledUntil.Time.UTC(), ScheduleRunID: runID, ScheduleMode: mode}
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -179,6 +187,9 @@ func (u *upgradeWaitingTracker) observe(ctx context.Context, machineID string, w
 	rec, ok := u.rows[machineID]
 	switch {
 	case current:
+		if rec.ScheduleRunID != "" {
+			return time.Time{}, false, nil
+		}
 		u.reasonMu.Lock()
 		_, hasReasons := u.reasons[machineID]
 		u.reasonMu.Unlock()
@@ -267,7 +278,7 @@ func (a *App) upgradeCurrent(m *Machine) bool {
 	if target == "" {
 		return false
 	}
-	need, err := machineNeedsUpgrade(m, target)
+	need, err := a.daemonNeedsUpgrade(m, target)
 	return err == nil && !need
 }
 

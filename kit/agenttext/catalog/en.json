@@ -486,6 +486,7 @@
   "upgrade.resumed_notice.state.idle": "You were idle when it closed; nothing was in progress.",
   "upgrade.resumed_notice.state.interrupted": "The turn you were working on was interrupted and may be incomplete. Check the current state (files, branches, running commands) before continuing.",
   "upgrade.resumed_notice.state.waiting": "You were waiting for an answer when it closed. That question is no longer open; ask again if you still need it.",
+  "upgrade.resumed_notice.shells_stopped": "Background commands this conversation may have had running were stopped by the update; check and restart them if you still need them.",
   "upgrade.resumed_notice.members.some": "Members of this session on this computer that were also closed: {members}. They are being reopened automatically and each will receive this note once back. To see whether each one reopened, read resumePlan (result, code) from kite_get_machine_update_status; resume any that did not with kite_resume_session if needed.",
   "upgrade.resumed_notice.members.none": "No other members of this session on this computer were closed.",
   "upgrade.resume_failed_body": "Open the conversation to resume it manually.",
