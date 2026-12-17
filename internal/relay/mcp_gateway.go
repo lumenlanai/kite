@@ -376,7 +376,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		}
 	}
 	if service.AddonInstallID != "" {
-		if a.pluginToolUnavailable(input.Name) || !ops {
+		if a.pluginToolUnavailable(input.Name) {
 			return reject("unknown_tool")
 		}
 		install, err := a.addons.getInstall(ctx, service.AddonInstallID)

@@ -210,7 +210,7 @@ func (e *mcpEffective) serviceAccess(ctx context.Context, s mcpService) (string,
 	if s.State == "disabled" {
 		return "disabled", mcpBinding{}, nil
 	}
-	if (s.CatalogID != "" || s.AddonInstallID != "") && !e.app.opsEnabled() {
+	if s.CatalogID != "" && s.AddonInstallID == "" && !e.app.opsEnabled() {
 		return "disabled", mcpBinding{}, nil
 	}
 	b, err := e.binding(ctx, s.ID)
