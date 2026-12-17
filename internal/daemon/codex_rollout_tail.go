@@ -562,7 +562,7 @@ func (t *codexPanelTailer) replayPrefix(path string, endOrdinal int64) bool {
 // prefixUnreadable 记下沿用的旧文件没能读全：这份记录的 End 不再报完整。
 func (t *codexPanelTailer) prefixUnreadable(path string) {
 	if t.sess != nil {
-		t.sess.convStream.markIncomplete(path)
+		t.sess.convStream.markIncomplete(path, "")
 	}
 }
 
