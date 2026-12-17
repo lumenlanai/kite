@@ -6,7 +6,7 @@ import { nextTick } from 'vue'
 import { locale } from '../i18n'
 import { config } from '../api/config'
 
-// 「MCP / Skills」页顶部的生态入口：地址、命令、说明页链接全部来自配置层，复制的就是屏幕上写的那一条。
+// 「智能体接入」页：只剩接入本身与生态入口（原 MCP 服务 / Skills 页签已并进设置 · 插件）；生态入口的地址、命令、说明页链接全部来自配置层，复制的就是屏幕上写的那一条。
 vi.mock('../api/agentAuth', async (orig) => ({ ...(await orig<typeof import('../api/agentAuth')>()), agentAPI: vi.fn(async () => ({ credentials: [] })) }))
 
 const writeText = vi.fn(async (_text: string) => {})
@@ -15,11 +15,11 @@ afterEach(() => vi.clearAllMocks())
 
 it('生态入口：远程地址与本机命令各有一个复制按钮，说明与 Skill 链接取自配置，中英文案齐全', async () => {
   const { default: AgentAccessView } = await import('./AgentAccessView.vue')
-  history.replaceState({}, '', '/settings/agents?tab=mcp')
+  history.replaceState({}, '', '/settings/agents')
   const w = mount(AgentAccessView)
   await flushPromises()
   const eco = w.get('[data-testid="eco-mcp"]')
-  expect([w.find('h1').exists(), w.get('[role="tablist"]').attributes('aria-label')]).toEqual([false, 'MCP / Skills']) // 没有可见的页标题，页签条带无障碍名称
+  expect([w.find('h1').exists(), w.find('[role="tablist"]').exists()]).toEqual([false, false]) // 没有页标题，也没有页签
   expect(eco.get('[data-testid="eco-remote"]').text()).toBe(config.ecosystemMcpUrl)
   expect(eco.get('[data-testid="eco-local"]').text()).toBe('lumenlan mcp')
   expect(eco.get('[data-testid="eco-guides"]').attributes('href')).toBe(config.ecosystemMcpGuideUrl)
@@ -37,54 +37,34 @@ it('生态入口：远程地址与本机命令各有一个复制按钮，说明�
   expect(eco.get('[data-testid="eco-guides"]').text()).toBe('View instructions →')
   expect(eco.text()).not.toMatch(/[一-鿿]/)
 
-  // 页面最上面一排横向页签「接入 / MCP 服务 / Skills」，一次只显示一个区块；不带参数默认落在「接入」；生态入口在 MCP 服务页签里、紧挨着服务块。
-  // 深链 ?mcp=<服务 id> 直接打开那个服务的绑定弹框，并把参数从地址栏抹掉。
+  // 页首一句话配「去插件」；不再有服务、说明两个页签与面板；生态区块在接入内容下方。
   locale.value = 'zh'
   await nextTick()
-  history.replaceState({}, '', '/settings/agents')
-  const w2 = mount(AgentAccessView)
-  await flushPromises()
-  const tabs = () => w2.findAll('[role="tab"]')
-  const shown = () => [w2.find('[data-testid="agent-auth"]').exists(), w2.find('[data-testid="mcp-services-panel"]').exists(), w2.find('[data-testid="skill-panel"]').exists()]
-  expect(w2.get('main').element.firstElementChild?.getAttribute('data-testid')).toBe('agent-access-tabs') // 页签条就是页面最上面一行
-  expect(tabs().map((x) => [x.text(), x.attributes('aria-selected')])).toEqual([['接入', 'true'], ['MCP 服务', 'false'], ['Skills', 'false']])
-  expect(shown()).toEqual([true, false, false]) // 默认「接入」：「让你的 AI 自己接入」整块——说明句 + 手工创建、复制框、已接入列表；没有重复小标题
-  const connect = w2.get('[data-testid="agent-auth"]')
-  expect([connect.find('h2').exists(), connect.get('.mcs-desc').text(), connect.get('.mcs-head [data-testid="agent-create"]').text(), (connect.get('.invite input').element as HTMLInputElement).value.includes('/skill.md')]).toEqual([false, '把这句话发给它，它会读说明、发起申请，你在这里点一下允许就好。', '手工创建', true])
-  await tabs()[1]!.trigger('click') // 切到 MCP 服务：生态入口紧挨着服务块；页签状态写进地址
-  expect([shown(), location.search]).toEqual([[false, true, false], '?tab=mcp'])
-  const eco2 = w2.get('[data-testid="eco-mcp"]')
-  expect(eco2.element.nextElementSibling?.getAttribute('data-testid')).toBe('mcp-services-panel')
-  await tabs()[2]!.trigger('click') // 切到 Skills：只剩 Skill 块，生态入口消失
-  expect([shown(), w2.find('[data-testid="eco-mcp"]').exists(), location.search]).toEqual([[false, false, true], false, '?tab=skills'])
-  expect(w2.find('[data-testid="skill-panel"] h2').exists()).toBe(false) // Skills 页签下同理，没有重复小标题
-  // 与 MCP 服务页签同一版式：说明句在左、「新建 Skill」在右，同一个页头
-  expect([w2.get('[data-testid="skill-panel"] .mcs-desc').text(), w2.get('[data-testid="skill-panel"] header [data-testid="skill-add"]').text()]).toEqual(['把常用做法写成 Skill，你的智能体会在合适的时候照着做。', '新建 Skill'])
-  await tabs()[0]!.trigger('click')
-  expect([shown(), location.search]).toEqual([[true, false, false], '?tab=connect'])
+  const { useSettingsUiStore } = await import('../stores/settingsUi')
+  const ui = useSettingsUiStore()
+  expect(w.get('main').element.firstElementChild?.getAttribute('data-testid')).toBe('agent-access-plugins')
+  expect(w.get('[data-testid="agent-access-plugins"]').text()).toBe('它能用的能力与说明，在「插件」里管理。去插件')
+  expect(['[role="tab"]', '[data-testid="mcp-services-panel"]', '[data-testid="skill-panel"]'].map((q) => w.find(q).exists())).toEqual([false, false, false])
+  expect(w.get('[data-testid="agent-auth"]').element.nextElementSibling?.getAttribute('data-testid')).toBe('eco-mcp')
+  await w.get('[data-testid="agent-access-plugins"] button').trigger('click')
+  expect([ui.open, ui.activeTab]).toEqual([true, 'plugins'])
   locale.value = 'en'
   await nextTick()
-  expect(tabs().map((x) => x.text())).toEqual(['Connect', 'MCP services', 'Skills'])
-  locale.value = 'zh'
-  await nextTick()
-  // 刷新后保持：地址里是 ?tab=skills 就直接落在 Skills；?tab=connect 落在接入；带 ?mcp= 的深链一律落在 MCP 服务，不管 ?tab= 写什么。
-  history.replaceState({}, '', '/settings/agents?tab=skills')
-  const reloaded = mount(AgentAccessView)
-  await flushPromises()
-  expect([reloaded.find('[data-testid="skill-panel"]').exists(), reloaded.find('[data-testid="mcp-services-panel"]').exists(), reloaded.findAll('[role="tab"]')[2]!.attributes('aria-selected')]).toEqual([true, false, 'true'])
-  history.replaceState({}, '', '/settings/agents?tab=connect')
-  const connected = mount(AgentAccessView)
-  await flushPromises()
-  expect([connected.find('[data-testid="agent-auth"]').exists(), connected.find('[data-testid="mcp-services-panel"]').exists(), connected.findAll('[role="tab"]')[0]!.attributes('aria-selected')]).toEqual([true, false, 'true'])
-  history.replaceState({}, '', '/settings/agents?tab=mcp')
-  const mcpTab = mount(AgentAccessView)
-  await flushPromises()
-  expect([mcpTab.find('[data-testid="mcp-services-panel"] h2').exists(), mcpTab.get('[data-testid="mcp-services-panel"]').attributes('aria-label')]).toEqual([false, 'MCP 服务']) // 页签已叫「MCP 服务」，页签下不再重复小标题
-  expect(mcpTab.find('[data-testid="mcp-bind-dialog"]').exists()).toBe(false)
-  history.replaceState({}, '', '/settings/agents?tab=skills&mcp=svc_unbound')
-  const linked = mount(AgentAccessView)
-  await flushPromises()
-  await vi.waitFor(() => expect(linked.find('[data-testid="mcp-bind-dialog"]').exists()).toBe(true))
-  expect(linked.find('[data-testid="skill-panel"]').exists()).toBe(false)
-  expect(location.search).toBe('?tab=skills')
+  expect(w.get('[data-testid="agent-access-plugins"]').text()).toBe('Manage the abilities and guides they can use in Plugins.Go to Plugins')
+
+  // 旧链接 /settings/agents?mcp=x&mcpFocus=egress（真实路由导航）：宽、窄两种视口都先归一化再分流，落到设置 · 插件并带 plugin / focus；不带 mcp 的仍落到智能体接入。
+  const { createRouter, createMemoryHistory } = await import('vue-router')
+  const { legacyRedirectRoutes } = await import('../router/legacyRedirects')
+  for (const narrow of [false, true]) {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: { template: '<div />' } }, ...legacyRedirectRoutes({ dialogLanding: (q) => ({ path: '/', query: q }), isNarrow: () => narrow })],
+    })
+    await router.push('/settings/agents?mcp=x&mcpFocus=egress')
+    expect([narrow, router.currentRoute.value.path, router.currentRoute.value.query]).toEqual([narrow, '/', { settings: 'plugins', plugin: 'x', focus: 'egress' }])
+    await router.push('/settings/agents?skill=s1')
+    expect([narrow, router.currentRoute.value.path, router.currentRoute.value.query]).toEqual([narrow, '/', { settings: 'plugins', plugin: 's1' }])
+    await router.push('/settings/agents')
+    expect([narrow, router.currentRoute.value.path, router.currentRoute.value.query]).toEqual(narrow ? [narrow, '/settings/agents', {}] : [narrow, '/', { settings: 'agents' }])
+  }
 })
