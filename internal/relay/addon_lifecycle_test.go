@@ -37,6 +37,7 @@ type addonFixtureOptions struct {
 	name, prefix, tools string
 	servers, platform   string
 	assets              map[string][]byte
+	listStatus          int
 }
 
 func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
@@ -100,6 +101,9 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 		case "notifications/initialized":
 			return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
 		case "tools/list":
+			if fixture.listStatus != 0 {
+				return &http.Response{StatusCode: fixture.listStatus, Body: http.NoBody}, nil
+			}
 			var declared map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(fixture.tools), &declared); err != nil {
 				return nil, err
@@ -267,6 +271,39 @@ func TestAddonLifecycleStates(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "mcp_input_invalid", mcpFailureCode(app.bindToken(t.Context(), service, "user-alice", "pasted-fixture-token", "")))
 	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", paired.Plugin.InstallID, "web"))
+	t.Run("C13 remote preparation retries a 503", func(t *testing.T) {
+		origin := serveAddonFixture(t, app, "1.0.0", `,"credentials":{"type":"token","fields":[
+			{"key":"apiKey","label":{"en":"Key"},"secret":true,"vaultField":"apiKey"}],
+			"header":{"name":"X-Api-Key","prefix":"","field":"apiKey"}}`, nil, addonFixtureOptions{listStatus: http.StatusServiceUnavailable})
+		input := previewAddonFixture(t, router, origin, "prepare-503")
+		result, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, input)
+		mcpCheck.NoError(t, err)
+		if result.Plugin == nil {
+			t.Fatal("remote installation response has no plugin")
+		}
+		plugin := result.Plugin
+		defer func() { mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", plugin.InstallID, "web")) }()
+		bound := web.Request(http.MethodPost, "/v1/mcp/services/"+plugin.ServiceID+"/binding/token", MCPBindingTokenInput{Token: "pasted-fixture-token"})
+		mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			reply := web.Request(http.MethodGet, "/v1/plugins/"+plugin.InstallID, nil)
+			mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+			var view wire.PluginView
+			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &view))
+			if view.State == "failed" {
+				mcpCheck.Equal(t, "mcp_upstream_error", view.Code)
+				mcpCheck.True(t, view.Retryable, view)
+				if view.AutoRetryAt != "" {
+					_, err := time.Parse(time.RFC3339, view.AutoRetryAt)
+					mcpCheck.NoError(t, err)
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("remote preparation did not schedule retry: %+v", view)
+			}
+		}
+	})
 	t.Run("prefix load recovers", func(t *testing.T) {
 		db := app.addons.db
 		_, err := db.ExecContext(t.Context(), "RENAME TABLE addon_installs TO addon_installs_kbe2_fixture")
