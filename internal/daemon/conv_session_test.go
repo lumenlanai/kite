@@ -569,6 +569,13 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	feedFrom := func(proj *convproj.Projection, generation, first, count int, start int64) {
 		proj.SetSource(fmt.Sprintf("rollout-%d.jsonl", generation))
 		lines := make([]convproj.Line, 0, count)
+		if generation == 2 {
+			// Late items in this rollout belong to a completed turn.
+			ordinal := int64(generation*1000 + first - 1)
+			raw := []byte(fmt.Sprintf(`{"ordinal":%d,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}`, ordinal))
+			lines = append(lines, convproj.Line{Data: raw, Off: start, End: start + int64(len(raw)) + 1, Ordinal: ordinal})
+			start = lines[0].End
+		}
 		for i := first; i < first+count; i++ {
 			ordinal := int64(generation*1000 + i)
 			raw := []byte(fmt.Sprintf(`{"timestamp":"2026-11-01T00:00:00Z","ordinal":%d,"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"UserMessage","id":"g%d-%d","content":[{"type":"text","text":"%s"}]}}}`, ordinal, generation, i, strings.Repeat("回放正文。", 20)))
@@ -693,7 +700,6 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		t.Fatal("completed turn did not enter the next batch exactly once")
 	}
 	// A refused rebuild reopens the stream; the next batch uses the relay's generation.
-	stream.mode = convStreamStreaming
 	stream.inflight = &wire.ConvIngest{Batch: stream.nextBatch + 1, Gen: 2, Rebuild: &wire.ConvRebuild{NewGen: 3}}
 	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "refused", Code: "batch_invalid"})
 	if stream.mode != convStreamOpening {
@@ -705,7 +711,6 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		t.Fatal("refused rebuild did not resync")
 	}
 	feed(2, 3)
-	stream.force = true
 	if !stream.flush(time.Now().Add(3*time.Second)) || stream.inflight == nil || stream.inflight.Gen != 2 || stream.inflight.Rebuild != nil || len(stream.inflight.Items) == 0 {
 		t.Fatalf("batch after a refused rebuild: %+v", stream.inflight)
 	}
@@ -749,8 +754,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	committed = append(committed, seqID("rollback:g1-gone", 131, 1))
 	resync := func(s *ptySession, cursor wire.ConvCursor, through int64, ids []wire.ConvSeqID) int64 {
 		t.Helper()
-		s.convStream.onState(wire.ConvStreamState{SessionID: "rollback", State: "live", Gen: cursor.Gen,
-			Cursor: &cursor, Through: through, MaxSeq: through, Committed: ids})
+		s.convStream.onState(wire.ConvStreamState{SessionID: "rollback", State: "live", Gen: cursor.Gen, Cursor: &cursor, Through: through, MaxSeq: through, Committed: ids})
 		tail := nativeTail{path: rollout}
 		if !s.applyConvResync(&tail) {
 			t.Fatalf("did not seed at relay cursor %+v", cursor)
@@ -784,14 +788,18 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	ack := func(s *ptySession, req wire.ConvIngest) {
 		s.convStream.onAck(wire.ConvIngestAck{Batch: req.Batch, Result: "ok", Through: req.Through})
 	}
+	newGeneration := func(req wire.ConvIngest, gen int) {
+		t.Helper()
+		if req.Rebuild == nil || req.Rebuild.NewGen != gen || !reflect.DeepEqual(req.Cursor, wire.ConvCursor{Gen: gen}) {
+			t.Fatalf("expected rebuild to generation %d: rebuild=%+v cursor=%+v", gen, req.Rebuild, req.Cursor)
+		}
+	}
 	replay := func() (*ptySession, wire.ConvIngest) {
 		t.Helper()
 		s, _ := restart(mismatch, 131, committed)
 		feedFrom(s.convProj, 2, 1, 131, 0)
 		rebuild := nextBatch(s)
-		if rebuild.Rebuild == nil || rebuild.Rebuild.NewGen != 3 {
-			t.Fatalf("expected rebuild to generation 3, got %+v", rebuild.Rebuild)
-		}
+		newGeneration(rebuild, 3)
 		ack(s, rebuild)
 		req := nextBatch(s)
 		if len(req.Items) != 1 || req.Items[0].Item.Seq != 132 || !reflect.DeepEqual(req.Cursor, start) {
@@ -819,10 +827,9 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		}
 	}
 	item := replayed.Items[0].Item
-	replayedID := seqID(item.ID, item.Seq, item.Ver)
-	persisted := append(slices.Clone(committed), replayedID)
-	retained := append(slices.Clone(committed[:130]), replayedID)
-	releasedIDs := []wire.ConvSeqID{replayedID}
+	persisted := append(slices.Clone(committed), seqID(item.ID, item.Seq, item.Ver))
+	retained := append(slices.Clone(committed[:130]), persisted[131])
+	releasedIDs := []wire.ConvSeqID{persisted[131]}
 	for _, r := range append(firstReanchor.Reanchor, released.Reanchor...) {
 		releasedIDs = append(releasedIDs, seqID(r.ID, r.Seq, r.Ver))
 	}
@@ -831,9 +838,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		feedFrom(s.convProj, 2, 1, 131, 0)
 		s.convCatchUp(false)
 		rebuild := nextBatch(s)
-		if rebuild.Rebuild == nil || rebuild.Rebuild.NewGen != 4 {
-			t.Fatalf("restarting before reanchor commit did not rebuild: %+v", rebuild.Rebuild)
-		}
+		newGeneration(rebuild, 4)
 		ack(s, rebuild)
 		a := nextBatch(s)
 		ack(s, a)
@@ -870,14 +875,9 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		t.Fatalf("frozen replay batch crossed the rebuild start: cursor=%+v items=%d", frozen.Cursor, len(frozen.Items))
 	}
 	ack(s, frozen)
-	nextGen := nextBatch(s)
-	if nextGen.Rebuild == nil || nextGen.Rebuild.NewGen != 4 || !reflect.DeepEqual(nextGen.Cursor, wire.ConvCursor{Gen: 4}) {
-		t.Fatalf("frozen generation did not end with the next rebuild: %+v", nextGen)
-	}
+	newGeneration(nextBatch(s), 4)
 	s, _ = restart(frozen.Cursor, 132, persisted)
-	if req := nextBatch(s); req.Rebuild == nil || req.Rebuild.NewGen != 4 {
-		t.Fatalf("restart from frozen cursor did not replay the rebuild: %+v", req.Rebuild)
-	}
+	newGeneration(nextBatch(s), 4)
 	s, _ = replay()
 	s.convCatchUp(false)
 	s.convStream.link.onConvHelloAck([]string{"conv.store.v1"})
