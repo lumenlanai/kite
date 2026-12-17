@@ -1,6 +1,6 @@
 // 插件页的开发示例数据（只在 dev 的 ?mock=1 下被动态引入，生产构建摇掉；形状与 wire/plugins.ts 一致）。
 // 一屏覆盖全部状态：官方正常（带卡片）、有新版本、已撤回、第三方已停用、自建服务正常 / 需要登录 / 读不到工具、自建说明。
-// ?plugins=empty 看空态；?catalog=fail / slow 看目录读不到 / 读取中。图标示例经 ?url 导入，只在这里出现，不进生产包。
+// 图标示例经 ?url 导入，只在这里出现，不进生产包。
 import type { LocalText, OpsPolicy } from '../wire/events'
 import type { PluginCardData, PluginTool } from '../wire/plugins'
 import sampleA from '../dev/plugin-icons/sample-a.svg?url'
@@ -205,9 +205,8 @@ const cardData: Record<string, unknown> = {
 // i18n-allow-block: 开发示例数据（安装预览、团队名、新建时的范围显示），只在 dev 的 mock 分支存在，生产构建会摇掉
 
 let items: PluginView[] | null = null
-const empty = () => new URLSearchParams(location.search).get('plugins') === 'empty'
 function all(): PluginView[] {
-  if (!items) items = empty() ? [] : seed()
+  if (!items) items = seed()
   return items
 }
 function find(id: string): PluginView {
@@ -227,11 +226,9 @@ export const mockPlugins = {
     if (!url) throw new PluginApiError('http_404', 404)
     return url
   },
-  /** 目录分页：示例每页 6 条（正式接口每页 20 条），好在示例数据里看到「到底取下一页」。?catalog=fail 看读不到，?catalog=slow 看读取中。 */
+  /** 目录分页：示例每页 6 条（正式接口每页 20 条），好在示例数据里看到「到底取下一页」。 */
   async catalog(q: PluginCatalogQuery = {}): Promise<PluginCatalogPage> {
-    const mode = new URLSearchParams(location.search).get('catalog')
-    await wait(mode === 'slow' ? 600_000 : q.cursor ? 700 : 260)
-    if (mode === 'fail') throw new PluginApiError('plugin_unavailable', 503)
+    await wait(q.cursor ? 700 : 260)
     const text = (q.q ?? '').trim().toLowerCase()
     const installed = new Map(all().map((x) => [x.name, x.installId]))
     const hit = catalogSeed()

@@ -2,7 +2,7 @@
 // 三种形态：插件包（官方 / 云端自带 / 第三方）、自建 · 服务（原「MCP 服务」）、自建 · 说明（原「Skills」）。
 // 类型就是 wire/plugins.ts 的 Plugin*；自建插件的保存、检查、登录转调原服务与说明接口（mcpApi），界面上不出现内部工具名与名称前缀。
 // relay 只回码不回文案：这里往外抛 PluginApiError(code, …)，给人看的话由界面按码查表。
-// 开发示例环境（?mock=1）由 pluginsMock.ts 给同形数据；?plugins=empty 看空态。
+// 开发示例环境（?mock=1）由 pluginsMock.ts 给同形数据。
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { config } from './config'
 import { locale } from '../i18n'
