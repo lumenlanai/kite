@@ -156,13 +156,12 @@ func (a *App) postSessionRecord(c *gin.Context) {
 		exists, state, digest, writeErr = a.saveNativeRecord(ctx, rs, row, rec)
 		return writeErr
 	}
-	if recordOnly {
-		err = a.withArchiveCredential(ctx, mt.MachineID, func(ctx context.Context, hold archiveCredentialHold) error {
+	err = a.withArchiveCredential(ctx, mt.MachineID, func(ctx context.Context, hold archiveCredentialHold) error {
+		if recordOnly {
 			return rs.WithRecordOnlyWrite(ctx, row, recordOwner, hold, write)
-		})
-	} else {
-		err = rs.WithRecordWrite(ctx, row, write)
-	}
+		}
+		return rs.WithRecordWrite(ctx, row, hold, write)
+	})
 	if errors.Is(err, ErrAuthUnavailable) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth_unavailable"})
 		return

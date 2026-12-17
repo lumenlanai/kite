@@ -48,7 +48,7 @@ func TestRecordWriteRejectsPurgedArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrote := false
-	err := repo.WithRecordWrite(ctx, row, func(context.Context) error { wrote = true; return nil })
+	err := repo.WithRecordWrite(ctx, row, nil, func(context.Context) error { wrote = true; return nil })
 	if err == nil || wrote {
 		t.Fatalf("record write recreated purging data: wrote=%v err=%v", wrote, err)
 	}

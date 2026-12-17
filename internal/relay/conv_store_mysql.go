@@ -351,10 +351,12 @@ func keepConvForDeleteTx(ctx context.Context, tx *sql.Tx, stream *convStoredStre
 	hasArchive := archived
 	needsArchive := false
 	if !archived && keep {
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conv_items WHERE session_id=?)`, stream.ID).Scan(&needsArchive)
-		if err != nil {
+		// A locking read sees items committed after the transaction's snapshot.
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM conv_items WHERE session_id=? LIMIT 1 FOR SHARE`, stream.ID).Scan(new(int))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
+		needsArchive = err == nil
 	}
 	if needsArchive {
 		account, err := convArchiveAccountTx(ctx, tx, *stream)
@@ -383,8 +385,8 @@ func keepConvForDeleteTx(ctx context.Context, tx *sql.Tx, stream *convStoredStre
 
 func convHasArchiveTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 	var archived bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_archives
-		WHERE session_id=? AND status='archived' AND state<>'purged')`, id).Scan(&archived)
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) > 0 FROM session_archives
+		WHERE session_id=? AND status='archived' AND state<>'purged' FOR SHARE`, id).Scan(&archived)
 	return archived, err
 }
 
@@ -411,8 +413,16 @@ func keepMachineConvsTx(ctx context.Context, tx *sql.Tx, lineage []string) error
 		if err != nil {
 			return err
 		}
-		if _, err = keepConvForDeleteTx(ctx, tx, &stream, archived, true); err != nil {
+		kept, err := keepConvForDeleteTx(ctx, tx, &stream, archived, true)
+		if err != nil {
 			return err
+		}
+		// End an empty stream under its lock, so a batch waiting on it cannot
+		// land between this commit and the session cleanup.
+		if !kept {
+			if err := deleteConvStreamTx(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -423,11 +433,14 @@ const convActivePurgeTicket = `t.mode='purge'
 		OR (t.state IN ('previewed','awaiting_user') AND t.expires_at > UTC_TIMESTAMP(6)))`
 
 func archivesCoveredByPurgeTicketTx(ctx context.Context, tx *sql.Tx, owner, archiveID string) (bool, error) {
+	tickets, err := purgeTicketsNamingArchiveTx(ctx, tx, owner, archiveID)
+	return len(tickets) > 0, err
+}
+
+func purgeTicketsNamingArchiveTx(ctx context.Context, tx *sql.Tx, owner, archiveID string) ([]string, error) {
 	ctx = dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
-	var covered bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM storage_cleanup_tickets t WHERE t.owner=? AND `+convActivePurgeTicket+`
-		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','id',?)))`, owner, archiveID).Scan(&covered)
-	return covered, err
+	return readIDList(ctx, tx, `SELECT t.id FROM storage_cleanup_tickets t WHERE t.owner=? AND `+convActivePurgeTicket+`
+		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','id',?)) ORDER BY t.id`, owner, archiveID)
 }
 
 // convArchiveUploadAllowed holds the session's stream for an archive upload,

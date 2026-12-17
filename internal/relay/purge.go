@@ -249,7 +249,7 @@ func (a *App) fencePurgeArchives(ctx context.Context, machine, actor string) (in
 		if _, locked := selections[row.AccountID]; !locked {
 			return 0, errPurgeRetry
 		}
-		covered, err := archivesCoveredByPurgeTicketTx(ctx, tx, row.AccountID, row.ID)
+		covered, err := a.storage.purgeTicketCoversTx(ctx, tx, row.AccountID, row.ID)
 		if err != nil {
 			return 0, err
 		}
@@ -277,6 +277,45 @@ func (a *App) fencePurgeArchives(ctx context.Context, machine, actor string) (in
 		a.broadcastStorageDecision(ticket)
 	}
 	return count, nil
+}
+
+// purgeTicketCoversTx reports whether a purge ticket that can still run names
+// the archive. Confirmed, executing and failed tickets always do. A preview
+// does only while confirming it would pass: the same selection resolves to the
+// same items and objects. The caller holds the owner's storage lock.
+func (p *trashStore) purgeTicketCoversTx(ctx context.Context, tx *sql.Tx, owner, archiveID string) (bool, error) {
+	ids, err := purgeTicketsNamingArchiveTx(ctx, tx, owner, archiveID)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		t, err := p.storageReadTicket(ctx, tx, owner, id, false)
+		if err != nil {
+			return false, err
+		}
+		if t.State != "previewed" && t.State != "awaiting_user" {
+			return true, nil
+		}
+		if p.checkKinds(t) != nil {
+			continue
+		}
+		items, err := p.selectStorageTx(ctx, tx, owner, t.Selections, t.Mode)
+		var domain *storageFileError
+		if errors.As(err, &domain) || err == nil && len(items) != len(t.Items) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		// References are checked again at confirmation and do not decide coverage.
+		for n := range items {
+			items[n].Refs = t.Items[n].Refs
+		}
+		if storageHash(items) == t.Hash {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // itoaSmall 小整数转字符串（审计 detail 拼装，避免引 strconv 仅为此）。

@@ -75,6 +75,12 @@ func (r *mysqlArchiveRepo) WithArchiveUpload(ctx context.Context, row SessionArc
 	if err := put(ctx); err != nil {
 		return err
 	}
+	// The session may have opened a stream and been deleted while the objects
+	// were written. Read committed sees that tombstone; on a live stream the
+	// shared lock makes a later deletion wait for this row.
+	if err := convArchiveUploadAllowed(ctx, tx, row.SessionID, row.AccountID, owner); err != nil {
+		return err
+	}
 	if err := r.Save(ctx, row); err != nil {
 		return err
 	}
@@ -214,17 +220,24 @@ func recordTx(ctx context.Context) *sql.Tx { tx, _ := ctx.Value(recordTxKey{}).(
 
 // Hold the session's archive rows through object replacement, state and text
 // indexing. A native upload on another relay therefore cannot race a legacy
-// backfill that discovered the row before that upload arrived.
-func (r *mysqlArchiveRepo) WithRecordWrite(ctx context.Context, row SessionArchive, fn func(context.Context) error) error {
-	return r.retryRecordTx(ctx, false, func() error { return r.recordWrite(ctx, row, fn) })
+// backfill that discovered the row before that upload arrived. A daemon upload
+// passes hold, which takes the uploading machine's credential first; the
+// backfill passes nil.
+func (r *mysqlArchiveRepo) WithRecordWrite(ctx context.Context, row SessionArchive, hold archiveCredentialHold, fn func(context.Context) error) error {
+	return r.retryRecordTx(ctx, false, func() error { return r.recordWrite(ctx, row, hold, fn) })
 }
 
-func (r *mysqlArchiveRepo) recordWrite(ctx context.Context, row SessionArchive, fn func(context.Context) error) error {
+func (r *mysqlArchiveRepo) recordWrite(ctx context.Context, row SessionArchive, hold archiveCredentialHold, fn func(context.Context) error) error {
 	tx, err := r.pg.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if hold != nil {
+		if err := hold(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := checkConvRecordWritable(ctx, tx, row.SessionID); err != nil {
 		return err
 	}
@@ -264,7 +277,12 @@ func (r *mysqlArchiveRepo) recordWrite(ctx context.Context, row SessionArchive, 
 	return tx.Commit()
 }
 
-func (m *memArchiveRepo) WithRecordWrite(ctx context.Context, _ SessionArchive, fn func(context.Context) error) error {
+func (m *memArchiveRepo) WithRecordWrite(ctx context.Context, _ SessionArchive, hold archiveCredentialHold, fn func(context.Context) error) error {
+	if hold != nil {
+		if err := hold(ctx, nil); err != nil {
+			return err
+		}
+	}
 	m.recordWriteMu.Lock()
 	defer m.recordWriteMu.Unlock()
 	return fn(ctx)

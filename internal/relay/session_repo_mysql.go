@@ -2538,18 +2538,19 @@ func (r *mysqlSessionRepo) DeleteArchivedSessionIfUnreferenced(id string) (bool,
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		// Stream, then session, then archive rows: the order record uploads and
+		// archive publishing use. archived_at is checked under the session lock.
+		var streamID string
+		err = tx.QueryRowContext(ctx, `SELECT session_id FROM conv_streams WHERE session_id=? FOR UPDATE`, id).Scan(&streamID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		var candidate string
 		err = tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id=? AND archived_at IS NOT NULL FOR UPDATE`, id).Scan(&candidate)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
-			return err
-		}
-		// Stream row before archive rows, the order archive publishing uses.
-		var streamID string
-		err = tx.QueryRowContext(ctx, `SELECT session_id FROM conv_streams WHERE session_id=? FOR UPDATE`, candidate).Scan(&streamID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		var archiveID string

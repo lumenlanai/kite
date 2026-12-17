@@ -24,7 +24,7 @@ type ArchiveRecordState struct {
 // archiveRecordStore 是记录索引的读写面。单独一个小接口、不进 ArchiveRepo 主契约：
 // 只有回看这一路用它，让归档主契约替它变宽不划算（与 archiveTitleStore 同一取法）。
 type archiveRecordStore interface {
-	WithRecordWrite(context.Context, SessionArchive, func(context.Context) error) error
+	WithRecordWrite(context.Context, SessionArchive, archiveCredentialHold, func(context.Context) error) error
 	WithRecordOnlyWrite(context.Context, SessionArchive, string, archiveCredentialHold, func(context.Context) error) error
 	ArchiveRecordState(context.Context, string) (ArchiveRecordState, bool, error)
 	// CurrentRecordArchive 取某会话最新的一条未删归档与它的记录状态（R1：一份对话一份当前记录）。
@@ -126,7 +126,7 @@ func scanArchiveRecord(row interface{ Scan(...any) error }) (SessionArchive, Arc
 
 func (r *mysqlArchiveRepo) SetArchiveRecord(ctx context.Context, row SessionArchive, st ArchiveRecordState) error {
 	if recordTx(ctx) == nil {
-		return r.WithRecordWrite(ctx, row, func(ctx context.Context) error { return r.SetArchiveRecord(ctx, row, st) })
+		return r.WithRecordWrite(ctx, row, nil, func(ctx context.Context) error { return r.SetArchiveRecord(ctx, row, st) })
 	}
 	tx := recordTx(ctx)
 	if st.State == wire.ConvRecordStateReady {
