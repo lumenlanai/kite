@@ -225,6 +225,9 @@ func setupMCP(t *testing.T, plugins ...ext.RelayPlugin) (*App, *gin.Engine, *wsC
 		mcpCheck.NoError(t, err)
 		_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM skills")
 		mcpCheck.NoError(t, err)
+		// 安装行与上面两张表成对出现：只删服务行会留下没有服务的安装行，后面的用例列插件时读不到服务而失败。
+		_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM addon_installs")
+		mcpCheck.NoError(t, err)
 	})
 	seed := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	box, err := NewSecretBox(seed, seed)
