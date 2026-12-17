@@ -744,7 +744,49 @@ function playDshReply(sid: string, menuId: string) {
   step(4000, (cur) => ({ ...cur, reply: { ...cur.reply!, state: 'written', cancellable: false } }))
   step(9000, (cur) => ({ ...cur, state: 'answered', answeredVia: 'card', reply: { ...cur.reply!, state: 'delivered' } }))
 }
+// ?chatMockItems=<n>&chatHiddenHead=<m>（浏览器门 J6 用）：对话是 n 条消息，最早的 m 条是隐藏的思考（不占行），其余是一行一条的文字；
+// window.__kiteConvRequests 按种类数演示服务收到的取快照请求。
+const MOCK_ITEMS = Number(new URLSearchParams(location.search).get('chatMockItems') ?? '') || 0
+const HIDDEN_HEAD = Number(new URLSearchParams(location.search).get('chatHiddenHead') ?? '') || 0
+const requestCounts: Record<string, number> = { latest: 0, older: 0, newer: 0, tail: 0, jump: 0, index: 0 }
+if (MOCK_ITEMS > 0) (window as unknown as { __kiteConvRequests?: Record<string, number> }).__kiteConvRequests = requestCounts
+function synthItems(n: number, hidden: number): ConvItem[] {
+  const now = Date.now()
+  return Array.from({ length: n }, (_, i): ConvItem => {
+    const seq = i + 1
+    const base = { id: `mk:${seq}`, seq, turn: 'mk:turn', at: now - (n - seq) * 1000 }
+    return seq <= hidden ? { ...base, kind: 'thinking', hidden: true } : { ...base, kind: 'text', text: `第 ${seq} 条消息` }
+  })
+}
+
+// ?chatTailHold=1：库里读出的首屏之后，电脑上的尾巴一直不回（__kiteReleaseTail() 放出一份没有新条目的尾巴）；=fail：尾巴一直被回「正忙」，用尽重试后落成补不上。
+// 两种都让这个对话的阶段是「进行中」（turn_running）。
+const TAIL_HOLD = new URLSearchParams(location.search).get('chatTailHold') ?? ''
+const heldTails: { sid: string; requestId: string }[] = []
+/** 尾巴请求怎么答：pass = 照常；hold = 先压住；busy = 回「正忙」。 */
+export function mockTailGate(sid: string, requestId: string, window: SnapshotWindow): 'pass' | 'hold' | 'busy' {
+  if (!TAIL_HOLD || !window.tail) return 'pass'
+  if (TAIL_HOLD === 'fail') return 'busy'
+  heldTails.push({ sid, requestId })
+  return 'hold'
+}
+function releaseTail() {
+  for (const h of heldTails.splice(0)) {
+    const m = modelOf(h.sid)
+    const last = m.items[m.items.length - 1]?.seq ?? 0
+    sink?.snapshot({ requestId: h.requestId, sessionId: h.sid, epoch: EPOCH, rev: m.rev, lastSeq: last, support: m.support, items: [], tail: true, through: last, compacting: null })
+  }
+}
+if (TAIL_HOLD) (window as unknown as { __kiteReleaseTail?: () => void }).__kiteReleaseTail = releaseTail
+let tailPhaseSet = false
+function markTurnRunning(sid: string) {
+  if (!TAIL_HOLD || tailPhaseSet) return
+  tailPhaseSet = true
+  void import('../stores/sessionPhase').then(({ useSessionPhaseStore }) => useSessionPhaseStore().applyPhase({ sessionId: sid, runId: 'mock-run', phase: 'turn_running', waiting: false, at: Date.now() }))
+}
+
 function build(scene: MockScene): Model {
+  if (MOCK_ITEMS > 0) return { scene, items: synthItems(MOCK_ITEMS, HIDDEN_HEAD), rev: 1, support: { vendor: 'claude-code', version: '', supported: true }, patches: {} }
   const back = /-(running|approve|question)$/.test(scene) ? 40_000 : 20_000
   const support: ConvSupport = { vendor: 'claude-code', version: '', supported: true }
   if (scene === 'empty') return { scene, items: [], rev: 1, support, patches: {} }
@@ -1106,6 +1148,11 @@ function playReplay(sid: string) {
 }
 export function mockSnapshot(sid: string, requestId: string | undefined, window: SnapshotWindow = {}): ConvSnapshot {
   const m = modelOf(sid)
+  const kind = window.indexOnly ? 'index' : window.tail ? 'tail' : window.aroundSeq !== undefined ? 'jump' : window.beforeSeq !== undefined ? 'older' : window.afterSeq !== undefined ? 'newer' : 'latest'
+  requestCounts[kind] = (requestCounts[kind] ?? 0) + 1
+  // 库里读出的首屏（只在 ?chatTailHold 下）：带 stored，电脑上的尾巴另要。
+  const storedFirstPaint = !!TAIL_HOLD && kind === 'latest' && !window.record && !window.epoch
+  if (storedFirstPaint) markTurnRunning(sid)
   if (REPLAY_ON && m.scene === 'perf-large') {
     if (replay.started) replay.replies++
     else if (!replayArmed && !window.indexOnly) {
@@ -1136,6 +1183,7 @@ export function mockSnapshot(sid: string, requestId: string | undefined, window:
     ...(turn ? { turn } : {}),
     ...(tail && m.live ? { live: m.live } : {}),
     ...(tail && m.compacting ? { compacting: m.compacting } : {}),
+    ...(storedFirstPaint ? { stored: true, storedThrough: base.lastSeq } : {}),
   }
 }
 
