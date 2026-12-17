@@ -127,10 +127,11 @@ jobs:
           cp -R web/dist "$server_dir/web"
           cp deployments/nginx/nginx.conf "$server_dir/deployments/nginx/"
           git archive HEAD deployments/testenv | tar -x -C "$server_dir"
+          go run ./tools/addonpreload -out "$server_dir/addons/preload"
           printf '%s\n' "$RELEASE_TAG" > "$server_dir/VERSION"
           commit_time=$(git show -s --format=%ct HEAD)
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$commit_time" \
-            -C "$server_dir" -cf - VERSION deployments kite-relay web |
+            -C "$server_dir" -cf - VERSION addons deployments kite-relay web |
             gzip -n > "$output_dir/kite-server-linux-amd64.tar.gz"
 
           (cd "$output_dir" && sha256sum kite-* > SHA256SUMS)
