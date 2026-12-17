@@ -408,10 +408,10 @@ func TestOpenCodeBridge(t *testing.T) {
 	failures <- nil
 	_, _ = again.Write(renumbered)
 	var hides []wire.ConvSeqRange
-	for frozen := false; len(hides) == 0; {
+	for frozen, caught := false, false; len(hides) == 0 || !caught; {
 		batch = wire.ConvIngest{}
 		next("conv.ingest", &batch)
-		frozen = frozen || batch.Rebuild != nil
+		frozen, caught = frozen || batch.Rebuild != nil, caught || batch.CaughtUp
 		hides = append(hides, batch.Hides...)
 		ackBatch(batch)
 		if len(hides) > 0 && (!frozen || len(hides) != 1 || hides[0] != (wire.ConvSeqRange{From: n + 1, To: n + 2})) {
