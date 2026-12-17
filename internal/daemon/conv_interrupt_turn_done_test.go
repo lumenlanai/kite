@@ -104,13 +104,13 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			ps := &ptySession{sessionID: sid, sup: sup}
 			ps.configureConv("claude-code")
 			sup.sessions[sid], sup.sessMeta[sid] = ps, sessionMeta{vendor: "claude-code"}
-			link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan wire.Frame, 128)}
+			link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan linkItem, 128)}
 			go func() {
 				for {
 					select {
 					case f := <-link.send:
 						mu.Lock()
-						frames = append(frames, f)
+						frames = append(frames, f.Frame)
 						mu.Unlock()
 					case <-ctx.Done():
 						return

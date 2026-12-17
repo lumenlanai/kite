@@ -66,6 +66,16 @@ func (h *Hub) daemonReliableSlots(machineID string) chan struct{} {
 	return slots
 }
 
+// DaemonGen returns the currently registered connection generation, or zero when offline.
+func (h *Hub) DaemonGen(machineID string) uint64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if c := h.daemons[machineID]; c != nil {
+		return c.admissionGen
+	}
+	return 0
+}
+
 // addDaemon 注册一台机器的 daemon 连接；若该机已有连接（重连），返回旧连接供调用方关闭。
 func (h *Hub) addDaemon(machineID string, c *wsConn) (prev *wsConn) {
 	gate := h.daemonIngressLock(machineID)

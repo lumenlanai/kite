@@ -174,6 +174,45 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 	if after := edit(got["edit"].ID, "replay"); after != before {
 		t.Fatal("replayed patch differs")
 	}
+	// v0.49.2 C11
+	link := &RelayLink{log: zap.NewNop(), send: make(chan linkItem, 8)}
+	timed := func(f wire.Frame, exit string) emitTiming {
+		if !bytes.Contains(f.Payload, []byte(secrets[0])) {
+			t.Fatal("fixture marker missing before the snapshot exit")
+		}
+		return link.emitTimed(f, exit)
+	}
+	p.emit, p.emitTimed = link.emit, timed
+	restored.rawEmit, restored.rawEmitTimed = link.emit, timed
+	pty := &ptySession{sup: p, sessionID: "s-pty-mask"}
+	calls := make(chan string, 16)
+	secretEgressScanMu.Lock()
+	secretEgressScanHook = func(exit string) { calls <- exit }
+	secretEgressScanMu.Unlock()
+	t.Cleanup(func() {
+		secretEgressScanMu.Lock()
+		secretEgressScanHook = nil
+		secretEgressScanMu.Unlock()
+	})
+	for _, emit := range []func(wire.ConvSnapshotRequest){restored.emitConvSnapshot, pty.emitConvSnapshot} {
+		emit(wire.ConvSnapshotRequest{RequestID: secrets[0], Tail: true, Index: true})
+		if len(link.send) != 1 || len(calls) != 1 || <-calls != "rendered_screen" {
+			t.Fatal("snapshot must enqueue once with one rendered_screen scan")
+		}
+		item := <-link.send
+		if item.Type != "conv.snapshot" || !bytes.Contains(item.Payload, []byte("••••••")) {
+			t.Fatalf("snapshot exit: %s", item.Type)
+		}
+		noSecrets("snapshot queue", item.Payload)
+	}
+	ordinary, err := wire.NewFrame("file.tree.response", wire.FileTreeResponse{Root: secrets[0]})
+	parityMust(t, err)
+	link.emit(ordinary)
+	noSecrets("ordinary queue", (<-link.send).Payload)
+	if len(calls) != 1 || <-calls != "enqueueOrdinaryJSON" {
+		t.Fatal("ordinary frame lost its original exit tag")
+	}
+
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
 	for _, frame := range sink.frames {

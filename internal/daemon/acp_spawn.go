@@ -319,6 +319,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		MCPDeclared: mcpDeclared, AppMCPUnavailable: meta.appMCPUnavailable,
 		Vendor: meta.vendor, Profile: profile, AuthKeyPresent: hasAuthKey,
 		EmitTerminal:  p.emitTerminal,
+		EmitTimed:     p.emitTimed,
 		RecordUpload:  p.recordUpload,
 		MachineID:     daemonMachineID(p.cfg),
 		NoteConvShape: p.noteConvShape,

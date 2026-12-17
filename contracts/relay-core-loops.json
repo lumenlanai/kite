@@ -6,6 +6,11 @@
       "phase": "main.runTerminalPushOutbox"
     },
     {
+      "lane": "conv",
+      "name": "convStats",
+      "phase": "main.runTerminalPushOutbox"
+    },
+    {
       "lane": "gr",
       "name": "runGroupWorker",
       "phase": "main.runGroupWorker"

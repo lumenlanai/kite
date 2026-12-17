@@ -1,0 +1,17 @@
+{
+  "functions": 7,
+  "lines": 770,
+  "baseline": "568ce1b2786dcec75bf52155185c5ab21231c693",
+  "backend": {
+    "newFunctions": 4,
+    "netTestLines": 509
+  },
+  "frontend": {
+    "branchHead": "2e612676180c456fffd409d7b46d799c98f75411",
+    "newFunctions": 3,
+    "netTestLines": 255,
+    "browserGateLines": 79,
+    "browserGateLimit": 120
+  },
+  "combinedNetTestLines": 764
+}

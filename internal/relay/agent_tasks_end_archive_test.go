@@ -271,7 +271,7 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 		}
 	}
 	view := fakeWebConn(owner, false)
-	a.serveRecordSnapshot(view, wire.ConvSnapshotRequest{SessionID: host, RequestID: "web-record", Record: true})
+	a.serveRecordSnapshot(t.Context(), view, wire.ConvSnapshotRequest{SessionID: host, RequestID: "web-record", Record: true})
 	select {
 	case msg := <-view.send:
 		frame := msg.json

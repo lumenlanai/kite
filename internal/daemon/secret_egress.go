@@ -61,6 +61,8 @@ type secretEgressState struct {
 }
 
 var secretEgress atomic.Pointer[secretEgressState]
+var secretEgressScanHook func(exit string)
+var secretEgressScanMu sync.RWMutex
 
 // installSecretEgress 装上（或换掉）进程级守卫。g 为 nil 时卸下。
 func installSecretEgress(g *secretguard.Guard, m *daemonext.GuardSink) {
@@ -116,6 +118,12 @@ func secretEgressFrame(f wire.Frame, exit string) wire.Frame {
 	g := secretEgressGuard()
 	if !g.Active() || len(f.Payload) == 0 {
 		return f
+	}
+	secretEgressScanMu.RLock()
+	hook := secretEgressScanHook
+	secretEgressScanMu.RUnlock()
+	if hook != nil {
+		hook(exit)
 	}
 	out, n := g.JSON(f.Payload)
 	if n == 0 {

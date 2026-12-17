@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 
@@ -66,24 +67,24 @@ func newFileNonce() string {
 
 // fileGuardPolicy returns the exact effective roots together with the authorization decision.
 // Every caller that routes a filesystem action to daemon must put this policy on that command.
-func (a *App) fileGuardPolicy(actor, machineID, root, op string) (*wire.WorkspacePolicy, bool) {
+func (a *App) fileGuardPolicy(actor, machineID, root, op string) (*wire.WorkspacePolicy, string) {
 	// 形状闸（沙箱外输入校验，防注入 / 控制符 / 超长）：machineID 字符集 + root 长度/控制符。
 	// 语义沙箱（../ / 绝对 / symlink）在 daemon resolveInWorkspace；这里只挡明显畸形输入，不过即诚实回错。
 	if !validMachineID(machineID) || !validRelPath(root) {
 		a.log.Warn("relay: 文件操作输入畸形被拒（E10 形状校验）",
 			zap.String("machine", machineID), zap.String("op", op))
-		return nil, false
+		return nil, "bad_path"
 	}
 	if !a.ownsMachine(actor, machineID) {
 		a.denyCrossTenant(actor, machineID, "", op)
-		return nil, false
+		return nil, "not_authorized"
 	}
 	// 演示凭证文件面只读（R6，demo.go）：树/读/取产物放行，写/删/改拒——共享演示机不可被涂改。
 	if !demoFileOpAllowed(op) && a.denyDemoWS(actor, machineID, "", op) {
-		return nil, false
+		return nil, "not_authorized"
 	}
 	if !a.hub.DaemonOnline(machineID) {
-		return nil, false
+		return nil, "machine_unavailable"
 	}
 	// 取 scope 必走 effectiveScope 单一收口（owner→token.Scope；grantee→grant∩token）。
 	// 绝不直读 a.authn.ScopeOf——否则 grantee 用 owner 完整 scope 越 grant 目录读写文件（CI 红线守护）。
@@ -91,25 +92,74 @@ func (a *App) fileGuardPolicy(actor, machineID, root, op string) (*wire.Workspac
 	if scopeErr != nil || !scopeOK {
 		a.log.Warn("relay: 文件操作 scope 暂不可用或凭证已失效，fail-close",
 			zap.String("machine", machineID), zap.String("root", root), zap.String("op", op), zap.Error(scopeErr))
-		return nil, false
+		if scopeErr != nil {
+			return nil, "machine_unavailable"
+		}
+		return nil, "not_authorized"
 	}
 	if len(scope.Workspaces) > 0 && !scope.AllowsWorkspace(root) {
 		a.log.Warn("relay: 文件操作被 scope 拒绝",
 			zap.String("machine", machineID), zap.String("root", root), zap.String("op", op))
-		return nil, false
+		return nil, "not_authorized"
 	}
 	policy, valid := workspacePolicyFromScope(scope)
 	if !valid {
 		a.log.Warn("relay: 文件操作 effective workspace policy 非法，fail-close",
 			zap.String("machine", machineID), zap.String("op", op))
-		return policy, false
+		return policy, "not_authorized"
 	}
 	if !a.daemonCanEnforceWorkspacePolicy(machineID, policy) {
 		a.log.Warn("relay: 目标 daemon 不支持受限 canonical workspace jail，fail-close",
 			zap.String("machine", machineID), zap.String("op", op))
-		return policy, false
+		return policy, "not_authorized"
 	}
-	return policy, true
+	return policy, ""
+}
+
+func validFolderRequestID(id string) bool {
+	return id != "" && utf8.RuneCountInString(id) <= 128
+}
+
+func enqueueFolderFailure(origin *wsConn, kind wire.Type, id, machine, path, relative, code string) {
+	message := "没有权限读取目录"
+	switch code {
+	case "machine_unavailable":
+		message = "暂时无法连接目标电脑"
+	case "bad_path":
+		message = "目录路径无效"
+	}
+	var response any
+	if kind == wire.TypeDirListResponse {
+		response = wire.DirListResponse{ReqID: id, MachineID: machine, Path: path, Error: message, ErrorCode: code}
+	} else {
+		response = wire.FileTreeResponse{ReqID: id, MachineID: machine, Root: path, RelPath: relative, Error: message, ErrorCode: code}
+	}
+	if frame, err := wire.NewFrame(kind, response); err == nil {
+		origin.enqueue(frame)
+	}
+}
+
+func (a *App) rejectWebRead(origin *wsConn, f wire.Frame) {
+	if origin == nil {
+		return
+	}
+	switch f.Type {
+	case wire.TypeConvSnapshotRequest:
+		var cmd wire.ConvSnapshotRequest
+		if f.Decode(&cmd) == nil && len(cmd.RequestID) <= 128 {
+			a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedSessionGone)
+		}
+	case wire.TypeDirListRequest:
+		var cmd wire.DirListRequest
+		if f.Decode(&cmd) == nil && validFolderRequestID(cmd.ReqID) {
+			enqueueFolderFailure(origin, wire.TypeDirListResponse, cmd.ReqID, cmd.MachineID, cmd.Path, "", "not_authorized")
+		}
+	case wire.TypeFileTreeRequest:
+		var cmd wire.FileTreeRequest
+		if f.Decode(&cmd) == nil && validFolderRequestID(cmd.ReqID) {
+			enqueueFolderFailure(origin, wire.TypeFileTreeResponse, cmd.ReqID, cmd.MachineID, cmd.Root, cmd.RelPath, "not_authorized")
+		}
+	}
 }
 
 // fileRateOK 复用 blob 字节滑动窗口对 actor 限频：超额返回 false。
@@ -204,7 +254,7 @@ func (a *App) broadcastFilePathScoped(machineID, path string, t wire.Type, paylo
 // onFilePutInit 上传第一步：校验后铸预签名 PUT，回 web。relay 本地处理、不下行 daemon。
 func (a *App) onFilePutInit(actor string, cmd wire.FilePutInit) {
 	resp := wire.FilePutInitResponse{ReqID: cmd.ReqID}
-	if _, ok := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.put"); !ok {
+	if _, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.put"); code != "" {
 		resp.Error = "无权限或机器离线"
 		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFilePutInitResponse, resp)
 		return
@@ -249,8 +299,8 @@ func (a *App) onFilePutInit(actor string, cmd wire.FilePutInit) {
 
 // onFilePutCommit 上传第二步：为 daemon 铸预签名 GET（presigned 模式）+ 审计 + 路由到 daemon。
 func (a *App) onFilePutCommit(actor string, cmd wire.FilePutCommit) {
-	policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.put")
-	if !allowed {
+	policy, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.put")
+	if code != "" {
 		// 上传中途撤权 / 离线：诚实回错给发起连接（shape-only），不静默挂死其 pending（红线 G1）。
 		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFilePutResult, wire.FilePutResult{
 			ReqID: cmd.ReqID, RelPath: cmd.RelPath, Status: wire.FileStatusError, Error: "无权限或机器离线",
@@ -310,8 +360,8 @@ func (a *App) onFilePutCommit(actor string, cmd wire.FilePutCommit) {
 
 // onFileGetRequest 下载：为 daemon 铸预签名 PUT（presigned 模式）+ 审计 + 路由到 daemon。
 func (a *App) onFileGetRequest(actor string, cmd wire.FileGetRequest) {
-	policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.get")
-	if !allowed {
+	policy, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.get")
+	if code != "" {
 		// shape-only 拒绝无条件回发起连接（不过 scope 复核），避免 web 挂死到超时（红线 G1）。
 		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFileGetResponse, wire.FileGetResponse{
 			ReqID: cmd.ReqID, Status: wire.FileStatusError, Error: "无权限或机器离线",
@@ -344,8 +394,8 @@ func (a *App) onFileGetRequest(actor string, cmd wire.FileGetRequest) {
 
 // onFileOpRequest 整理（mkdir/delete/rename/move）：审计 + 路由到 daemon。
 func (a *App) onFileOpRequest(actor string, cmd wire.FileOpRequest) {
-	policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file."+cmd.Op)
-	if !allowed {
+	policy, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file."+cmd.Op)
+	if code != "" {
 		// shape-only 拒绝无条件回发起连接（不过 scope 复核），避免 web 挂死到超时（红线 G1）。
 		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFileOpResult, wire.FileOpResult{
 			ReqID: cmd.ReqID, Op: cmd.Op, Status: wire.FileStatusError, Error: "无权限或机器离线",
@@ -373,8 +423,8 @@ func (a *App) onFileReadRequest(actor string, cmd wire.FileReadRequest, auditCom
 			return
 		}
 	}
-	policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.read")
-	if !allowed {
+	policy, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.read")
+	if code != "" {
 		// 守门不过（非 owner / 离线 / scope 外）：经 deliverFileError 把 shape-only 错误**无条件**回发起连接——
 		// 不再过 effectiveScope 复核（否则越 scope 的 grantee 拒绝响应被复核吞掉、其 30s pending
 		// 挂死；错误无内容、不泄露 scope 外文件存在性）。红线 G1：诚实回错。
@@ -471,8 +521,8 @@ func (a *App) mintFileReadXferSlot(actor, contentType, scope string, cacheTaggin
 
 // onFileWriteRequest 在线编辑保存：owner+scope 守门 + 审计 + 路由到 daemon（沙箱 + 原子写在 daemon 侧）。
 func (a *App) onFileWriteRequest(actor string, cmd wire.FileWriteRequest) {
-	policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.write")
-	if !allowed {
+	policy, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.write")
+	if code != "" {
 		// shape-only 拒绝无条件回发起连接（不过 scope 复核），见 onFileReadRequest 注释。
 		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFileWriteResponse, wire.FileWriteResponse{
 			ReqID: cmd.ReqID, RelPath: cmd.RelPath, Status: wire.FileStatusError, Error: "无权限或机器离线",

@@ -282,7 +282,7 @@ func (l *RelayLink) awaitRemoteResponseOrReset(ctx context.Context, reqID string
 	ch := l.remote.register(reqID)
 	l.mu.Unlock()
 	defer l.remote.unregister(reqID)
-	switch l.enqueueOrdinaryJSONForGeneration(f, gen) {
+	switch l.enqueueOrdinaryJSONForGeneration(f, gen, secretExitOrdinaryJSON).status {
 	case 0:
 		return wire.Frame{}, errRelayConnectionReset
 	case 2:

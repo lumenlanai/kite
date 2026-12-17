@@ -13,7 +13,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-const convSnapshotFlightTTL = 20 * time.Second
+var convAnswerBy = 12 * time.Second
 
 func (c *wsConn) setConvWatch(ids []string) {
 	c.watchMu.Lock()
@@ -46,7 +46,8 @@ func (a *App) broadcastConversation(session string, f wire.Frame) {
 			out, ok := byActor[c.actor]
 			if !ok {
 				if !loaded { // 没人在看就不查库
-					ids, loaded = a.convDeliveryIDs(session, f), true
+					ids, _ = a.convDeliveryIDs(a.backgroundParent(), session, f)
+					loaded = true
 				}
 				out = restoreDeliveryIDs(f, c.actor, ids)
 				byActor[c.actor] = out
@@ -58,7 +59,7 @@ func (a *App) broadcastConversation(session string, f wire.Frame) {
 func (a *App) convSubscriberAllowed(c *wsConn, session string) bool {
 	return c.watchesConv(session) && a.sessionAccessibleTo(c.actor, session)
 }
-func (a *App) forwardConversation(machine string, f wire.Frame) {
+func (a *App) forwardConversation(machine string, gen uint64, f wire.Frame) {
 	var env struct {
 		SessionID string `json:"sessionId"`
 		RequestID string `json:"requestId"`
@@ -70,10 +71,20 @@ func (a *App) forwardConversation(machine string, f wire.Frame) {
 	if !ok || owner != machine {
 		return
 	}
+	snapshotReply := f.Type == wire.TypeConvSnapshot && env.RequestID != ""
 	f = a.decorateConvReplies(env.SessionID, f) // DSH 提问卡补上答复状态（网页、MCP 读同一份）
 	if f.Type == "" {
+		if snapshotReply {
+			r := &a.convRequests
+			r.mu.Lock()
+			failed := r.takeFlight(func(f *convSnapshotFlight) bool {
+				return f.matches(machine, gen, env.SessionID, env.RequestID)
+			})
+			r.mu.Unlock()
+			a.settleDenied(failed, wire.ConvSnapshotDeniedBusy)
+		}
 		return
-	} // Superseded projection: do not broadcast or satisfy a snapshot waiter.
+	}
 	var live *wire.ConvLive
 	if f.Type == wire.TypeConvEvent {
 		var delta wire.ConvDelta
@@ -93,8 +104,8 @@ func (a *App) forwardConversation(machine string, f wire.Frame) {
 			a.sessionNativeQueues.Store(env.SessionID, *live.Queue)
 		}
 	}
-	if f.Type == wire.TypeConvSnapshot && env.RequestID != "" {
-		a.replyConversationSnapshot(env.SessionID, env.RequestID, f)
+	if snapshotReply {
+		a.replyConversationSnapshot(machine, gen, env.SessionID, env.RequestID, f)
 		return
 	}
 	a.broadcastConversation(env.SessionID, f)
@@ -113,22 +124,26 @@ func (a *App) handleConvWatch(c *wsConn, f wire.Frame) {
 // 两者走同一个 flight 表、同一套限流，回包前同样先核对会话仍可访问。
 type convWaiter interface {
 	waiterActor() string
+	isMCP() bool
 	deliver(wire.Frame)
 }
 
 func (c *wsConn) waiterActor() string  { return c.actor }
+func (c *wsConn) isMCP() bool          { return false }
 func (c *wsConn) deliver(f wire.Frame) { c.enqueue(f) }
 
 // mcpConvWaiter 每次 MCP 调用新建一个；通道容量 1，deliver 永不阻塞（读取方走了也不会卡住回包）。
 type mcpConvWaiter struct {
-	who string
-	ch  chan wire.Frame
+	who  string
+	ch   chan wire.Frame
+	left bool // protected by the request router mutex
 }
 
 func newMCPConvWaiter(actor string) *mcpConvWaiter {
 	return &mcpConvWaiter{who: actor, ch: make(chan wire.Frame, 1)}
 }
 func (w *mcpConvWaiter) waiterActor() string { return w.who }
+func (w *mcpConvWaiter) isMCP() bool         { return true }
 func (w *mcpConvWaiter) deliver(f wire.Frame) {
 	select {
 	case w.ch <- f:
@@ -136,132 +151,232 @@ func (w *mcpConvWaiter) deliver(f wire.Frame) {
 	}
 }
 
-type convSnapshotFlight struct {
-	id      string
-	session string
-	owner   string
-	until   time.Time
-	// waiters holds every client request ID a waiter has on this window: a second
-	// request from the same connection adds its ID instead of replacing the first.
-	waiters map[convWaiter][]string
+type convCaller struct {
+	actor string
+	mcp   bool
 }
 
-// convFlightReply is one client request waiting on a flight.
+func callerOf(w convWaiter) convCaller {
+	return convCaller{actor: w.waiterActor(), mcp: w.isMCP()}
+}
+
+// A local read may still be in progress when the deadline fires. Once an answer
+// has been chosen, the local worker and a later daemon reply cannot enqueue it again.
+type webConvWaiter struct {
+	*wsConn
+	once sync.Once
+}
+
+func (w *webConvWaiter) deliver(f wire.Frame) {
+	w.once.Do(func() { w.wsConn.deliver(f) })
+}
+
+type convSnapshotFlight struct {
+	id, session, machine string
+	gen                  uint64
+	started, deadline    time.Time
+	timer                *time.Timer
+	waiters              map[convWaiter][]string
+	mcpActors            map[string]bool
+}
+
 type convFlightReply struct {
 	conn     convWaiter
 	clientID string
 }
 
-// replies copies every waiting client request. Call it under the router lock.
-func (f *convSnapshotFlight) replies() []convFlightReply {
-	out := make([]convFlightReply, 0, len(f.waiters))
-	for conn, ids := range f.waiters {
-		for _, id := range ids {
-			out = append(out, convFlightReply{conn: conn, clientID: id})
-		}
-	}
-	return out
-}
-
-// expiredConvFlight is a flight removed past its deadline whose waiters still need an answer.
-type expiredConvFlight struct {
-	session string
-	replies []convFlightReply
-}
-
-// takeExpiredLocked removes the flights past their deadline and returns their
-// waiters; the caller answers them after releasing the router lock.
-func (r *convRequestRouter) takeExpiredLocked(now time.Time) []expiredConvFlight {
-	var expired []expiredConvFlight
-	for key, flight := range r.pending {
-		if now.After(flight.until) {
-			expired = append(expired, expiredConvFlight{session: flight.session, replies: flight.replies()})
-			delete(r.pending, key)
-		}
-	}
-	return expired
-}
-
-func (a *App) denyConvFlightReplies(machine, session string, replies []convFlightReply, code string) {
-	for _, reply := range replies {
-		a.denyConversationSnapshot(machine, reply.conn, wire.ConvSnapshotRequest{SessionID: session, RequestID: reply.clientID}, code)
-	}
-}
-
-// denyExpiredConvFlights answers the waiters of flights removed past their deadline with an explicit busy code.
-func (a *App) denyExpiredConvFlights(expired []expiredConvFlight) {
-	for _, flight := range expired {
-		a.denyConvFlightReplies("", flight.session, flight.replies, wire.ConvSnapshotDeniedBusy)
-	}
-}
-
 type convRequestRouter struct {
-	mu             sync.Mutex
-	pending        map[string]*convSnapshotFlight // key = convFlightKey（会话 + 取哪一窗）
-	accounts       *ratelimit.Keyed
-	storedReads    map[string]int
-	storedInFlight int
+	mu                                 sync.Mutex
+	pending                            map[string]*convSnapshotFlight
+	webSession, webAccount, mcpAccount *ratelimit.Keyed
+	stored                             map[convCaller]map[string]int
+	storedInFlight                     int
+	now                                func() time.Time
+	afterFunc                          func(time.Duration, func()) *time.Timer
 }
 
-// convFlightKey 让同一会话、同一窗的请求合并成一次向 daemon 的请求；窗不同的请求各走各的，
-// 否则后到的会拿到别人那一窗。
+func (r *convRequestRouter) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+func (r *convRequestRouter) startTimer(delay time.Duration, fn func()) *time.Timer {
+	if r.afterFunc != nil {
+		return r.afterFunc(delay, fn)
+	}
+	return time.AfterFunc(delay, fn)
+}
+
+// takeFlight is the only removal path. Call under mu and settle outside it.
+func (r *convRequestRouter) takeFlight(match func(*convSnapshotFlight) bool) *convSnapshotFlight {
+	for key, flight := range r.pending {
+		if match(flight) {
+			delete(r.pending, key)
+			if flight.timer != nil {
+				flight.timer.Stop()
+			}
+			return flight
+		}
+	}
+	return nil
+}
+
+func (r *convRequestRouter) takeExpiredLocked(now time.Time) []*convSnapshotFlight {
+	var expired []*convSnapshotFlight
+	for {
+		flight := r.takeFlight(func(f *convSnapshotFlight) bool { return !now.Before(f.deadline) })
+		if flight == nil {
+			return expired
+		}
+		expired = append(expired, flight)
+	}
+}
+
+func (a *App) settleDenied(flight *convSnapshotFlight, code string) {
+	if flight == nil {
+		return
+	}
+	a.convStats.observeLatency("daemon", a.convRequests.clock().Sub(flight.started))
+	for waiter, ids := range flight.waiters {
+		for _, id := range ids {
+			a.denyConversationSnapshot(flight.machine, waiter, wire.ConvSnapshotRequest{SessionID: flight.session, RequestID: id}, code)
+		}
+	}
+}
+
+func (a *App) denyExpiredConvFlights(expired []*convSnapshotFlight) {
+	for _, flight := range expired {
+		a.settleDenied(flight, wire.ConvSnapshotDeniedBusy)
+	}
+}
+
 func convFlightKey(cmd wire.ConvSnapshotRequest) string {
-	return fmt.Sprintf("%q|%d|%d|%d|%t|%q|%d|%d|%t|%t|%d|%t", cmd.SessionID, cmd.AfterSeq, cmd.BeforeSeq, cmd.Limit, cmd.TurnOnly, cmd.Epoch, cmd.SinceRev, cmd.AroundSeq, cmd.Index, cmd.IndexOnly, cmd.IndexSinceSeq, cmd.Tail)
+	return fmt.Sprintf("%q|%d|%t|%d|%d|%t|%q|%d|%d|%t|%t|%d|%t", cmd.SessionID, cmd.AfterSeq, cmd.AfterSeqSet, cmd.BeforeSeq, cmd.Limit, cmd.TurnOnly, cmd.Epoch, cmd.SinceRev, cmd.AroundSeq, cmd.Index, cmd.IndexOnly, cmd.IndexSinceSeq, cmd.Tail)
 }
 
-func (a *App) serveStoredSnapshot(c convWaiter, req wire.ConvSnapshotRequest) {
-	ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
-	defer cancel()
-	snap, stored, code := a.readConversation(ctx, c.waiterActor(), req)
+func (a *App) serveConvRequest(ctx context.Context, c *wsConn, req wire.ConvSnapshotRequest) {
+	if c.closedNow() {
+		return
+	}
+	waiter := &webConvWaiter{wsConn: c}
+	stop := context.AfterFunc(ctx, func() {
+		a.denyConversationSnapshot("", waiter, req, wire.ConvSnapshotDeniedBusy)
+	})
+	defer stop()
+	switch {
+	case req.Record:
+		a.serveRecordSnapshot(ctx, waiter, req)
+	default:
+		a.serveStoredSnapshot(ctx, waiter, req)
+	}
+}
+
+func (a *App) serveStoredSnapshot(ctx context.Context, c convWaiter, req wire.ConvSnapshotRequest) {
+	snap, stored, code := a.readConversation(ctx, callerOf(c), req)
 	if !stored {
-		a.requestLiveConversationSnapshot(c, req)
+		a.requestLiveConversationSnapshot(ctx, c, req)
 		return
 	}
-	if code != "" {
-		a.denyConversationSnapshot("", c, req, code)
-		return
+	if code == "" {
+		if frame, err := wire.NewFrame(wire.TypeConvSnapshot, snap); err == nil {
+			ids, restoreErr := a.convDeliveryIDs(ctx, req.SessionID, frame)
+			if restoreErr == nil && ctx.Err() == nil {
+				c.deliver(restoreDeliveryIDs(frame, c.waiterActor(), ids))
+				return
+			}
+		}
+		code = wire.ConvSnapshotDeniedBusy
 	}
-	if frame, err := wire.NewFrame(wire.TypeConvSnapshot, snap); err == nil {
-		c.deliver(restoreDeliveryIDs(frame, c.waiterActor(), a.convDeliveryIDs(req.SessionID, frame)))
-	}
+	a.denyConversationSnapshot("", c, req, code)
 }
 
-// admitStoredRead also returns the flights it removed past their deadline; the
-// caller answers their waiters after the router lock is released.
-func (r *convRequestRouter) admitStoredRead(actor string) (func(), string, []expiredConvFlight) {
+// admitLocked counts a caller's work once per flight, even when multiple tabs
+// share a window. An MCP request remains charged while its flight is running.
+func (r *convRequestRouter) admitLocked(c convCaller, session string, join *convSnapshotFlight) string {
+	if r.pending == nil {
+		r.pending = make(map[string]*convSnapshotFlight)
+		r.stored = make(map[convCaller]map[string]int)
+		r.webSession = ratelimit.NewKeyed(60, 8)
+		r.webSession.Now = r.clock
+		r.webAccount = ratelimit.NewKeyed(240, 32)
+		r.webAccount.Now = r.clock
+		r.mcpAccount = ratelimit.NewKeyed(120, 16)
+		r.mcpAccount.Now = r.clock
+	}
+	if c.mcp {
+		if ok, _ := r.mcpAccount.Allow(c.actor); !ok {
+			return wire.ConvSnapshotDeniedAccountRateLimit
+		}
+	} else {
+		if ok, _ := r.webSession.Allow(c.actor + "\x00" + session); !ok {
+			return wire.ConvSnapshotDeniedAccountRateLimit
+		}
+		if ok, _ := r.webAccount.Allow(c.actor); !ok {
+			return wire.ConvSnapshotDeniedAccountRateLimit
+		}
+	}
+	account, window := 0, r.stored[c][session]
+	for _, count := range r.stored[c] {
+		account += count
+	}
+	for _, f := range r.pending {
+		charged := f.mcpActors[c.actor] && c.mcp
+		if !c.mcp {
+			for waiter := range f.waiters {
+				if !waiter.isMCP() && waiter.waiterActor() == c.actor {
+					charged = true
+					break
+				}
+			}
+		}
+		if charged {
+			if f == join {
+				return ""
+			}
+			account++
+			if f.session == session {
+				window++
+			}
+		}
+	}
+	if c.mcp && account >= 8 || !c.mcp && (account >= 32 || window >= 2) {
+		return wire.ConvSnapshotDeniedAccountInflightLimit
+	}
+	if join == nil && len(r.pending)+r.storedInFlight >= 512 {
+		return convDenialGlobalInflightLimit
+	}
+	return ""
+}
+
+func (r *convRequestRouter) admitStoredRead(c convCaller, session string) (func(), string, []*convSnapshotFlight) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.accounts == nil {
-		r.accounts = ratelimit.NewKeyed(60, 8)
-		r.pending = map[string]*convSnapshotFlight{}
+	expired := r.takeExpiredLocked(r.clock())
+	if code := r.admitLocked(c, session, nil); code != "" {
+		return nil, code, expired
 	}
-	if !r.admitAccount(actor) {
-		return nil, wire.ConvSnapshotDeniedAccountRateLimit, nil
+	if r.stored[c] == nil {
+		r.stored[c] = make(map[string]int)
 	}
-	expired := r.takeExpiredLocked(time.Now())
-	if r.storedReads[actor] >= 8 || !r.admitFlight(actor, "") {
-		return nil, wire.ConvSnapshotDeniedAccountInflightLimit, expired
-	}
-	if r.storedInFlight+len(r.pending) >= 512 {
-		return nil, convDenialGlobalInflightLimit, expired
-	}
-	if r.storedReads == nil {
-		r.storedReads = make(map[string]int)
-	}
-	r.storedReads[actor]++
+	r.stored[c][session]++
 	r.storedInFlight++
-	return func() {
+	return sync.OnceFunc(func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.storedReads[actor]--
+		r.stored[c][session]--
 		r.storedInFlight--
-		if r.storedReads[actor] == 0 {
-			delete(r.storedReads, actor)
+		if r.stored[c][session] == 0 {
+			delete(r.stored[c], session)
 		}
-	}, "", expired
+		if len(r.stored[c]) == 0 {
+			delete(r.stored, c)
+		}
+	}), "", expired
 }
 
-func (a *App) requestLiveConversationSnapshot(c convWaiter, cmd wire.ConvSnapshotRequest) {
+func (a *App) requestLiveConversationSnapshot(ctx context.Context, c convWaiter, cmd wire.ConvSnapshotRequest) {
 	sess, found := a.sessions.Get(cmd.SessionID)
 	if !found || !a.ownsMachine(c.waiterActor(), sess.MachineID) || !a.sessionAccessibleTo(c.waiterActor(), cmd.SessionID) ||
 		sess.EndedAt != nil || (!sess.Running && sess.SuspendedAt == nil) {
@@ -276,95 +391,207 @@ func (a *App) requestLiveConversationSnapshot(c convWaiter, cmd wire.ConvSnapsho
 		a.denyConversationSnapshot(sess.MachineID, c, cmd, wire.ConvSnapshotDeniedUnsupported)
 		return
 	}
-	a.requestConversationSnapshot(sess.MachineID, c, cmd)
+	a.requestConversationSnapshot(ctx, sess.MachineID, c, cmd)
 }
 
-// One in-flight daemon request per session. Client correlation stays at relay;
-// neither a different tab nor a subscriber that did not request gets the reply.
-func (a *App) requestConversationSnapshot(machine string, c convWaiter, cmd wire.ConvSnapshotRequest) {
+// Only callers in the same daemon generation share a window.
+func (a *App) requestConversationSnapshot(ctx context.Context, machine string, c convWaiter, cmd wire.ConvSnapshotRequest) {
 	if c == nil {
 		return
 	}
-	if w, ok := c.(*wsConn); ok && w == nil {
+	r := &a.convRequests
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = r.clock().Add(convAnswerBy)
+	}
+	if ctx.Err() != nil || !r.clock().Before(deadline) {
+		a.denyConversationSnapshot(machine, c, cmd, wire.ConvSnapshotDeniedBusy)
 		return
 	}
-	// 记录视图不找 daemon：从归档记录里切窗口。这一步要读对象存储，
-	// 不能占住 web 连接的读循环——放到自己的 goroutine 里做，回包仍走同一条 deliver。
+	switch w := c.(type) {
+	case *wsConn:
+		if w == nil || w.closedNow() {
+			return
+		}
+	case *webConvWaiter:
+		if w.closedNow() {
+			return
+		}
+	}
 	if cmd.Record {
-		go a.serveRecordSnapshot(c, cmd)
+		a.serveRecordSnapshot(ctx, c, cmd)
+		return
+	}
+	gen := a.hub.DaemonGen(machine)
+	if gen == 0 {
+		a.denyConversationSnapshot(machine, c, cmd, wire.ConvSnapshotDeniedMachineOffline)
 		return
 	}
 	cmd = a.dshAsks.sinceToSource(cmd)
-	r := &a.convRequests
-	r.mu.Lock()
-	if r.accounts == nil {
-		r.accounts = ratelimit.NewKeyed(60, 8)
-		r.pending = map[string]*convSnapshotFlight{}
-	}
-	if !r.admitAccount(c.waiterActor()) {
-		r.mu.Unlock()
-		a.denyConversationSnapshot(machine, c, cmd, wire.ConvSnapshotDeniedAccountRateLimit)
-		return
-	}
-	now := time.Now()
-	expired := r.takeExpiredLocked(now)
-	if !r.admitFlight(c.waiterActor(), cmd.SessionID) {
-		r.mu.Unlock()
-		a.denyExpiredConvFlights(expired)
-		a.denyConversationSnapshot(machine, c, cmd, wire.ConvSnapshotDeniedAccountInflightLimit)
-		return
-	}
 	key := convFlightKey(cmd)
-	flight := r.pending[key]
-	if flight != nil {
-		ids, existing := flight.waiters[c]
-		if len(flight.waiters) >= 64 && !existing || len(ids) >= 64 {
+	r.mu.Lock()
+	switch w := c.(type) {
+	case *wsConn:
+		if w.closedNow() {
 			r.mu.Unlock()
-			a.denyExpiredConvFlights(expired)
-			a.denyConversationSnapshot(machine, c, cmd, wire.ConvSnapshotDeniedSessionWaiterLimit)
 			return
 		}
-		if !slices.Contains(ids, cmd.RequestID) {
-			flight.waiters[c] = append(ids, cmd.RequestID)
+	case *webConvWaiter:
+		if w.closedNow() {
+			r.mu.Unlock()
+			return
 		}
+	case *mcpConvWaiter:
+		if w.left {
+			r.mu.Unlock()
+			return
+		}
+	}
+	expired := r.takeExpiredLocked(r.clock())
+	flight := r.pending[key]
+	if flight != nil && flight.gen > gen {
 		r.mu.Unlock()
 		a.denyExpiredConvFlights(expired)
+		a.denyConversationSnapshot(machine, c, cmd, wire.ConvSnapshotDeniedBusy)
 		return
 	}
-	if len(r.pending)+r.storedInFlight >= 512 {
-		r.mu.Unlock()
-		a.denyExpiredConvFlights(expired)
-		a.denyConversationSnapshot(machine, c, cmd, convDenialGlobalInflightLimit)
-		return
+	if flight != nil && (flight.machine != machine || flight.gen != gen) {
+		expired = append(expired, r.takeFlight(func(f *convSnapshotFlight) bool { return f == flight }))
+		flight = nil
 	}
-	flight = &convSnapshotFlight{id: uuid.NewString(), session: cmd.SessionID, owner: c.waiterActor(), until: now.Add(convSnapshotFlightTTL), waiters: map[convWaiter][]string{c: {cmd.RequestID}}}
-	r.pending[key] = flight
+	code := r.admitLocked(callerOf(c), cmd.SessionID, flight)
+	newFlight := false
+	if code == "" {
+		if flight == nil {
+			flight = &convSnapshotFlight{id: uuid.NewString(), session: cmd.SessionID, machine: machine, gen: gen,
+				started: r.clock(), deadline: deadline, waiters: make(map[convWaiter][]string), mcpActors: make(map[string]bool)}
+			r.pending[key] = flight
+			a.armConvFlight(flight)
+			newFlight = true
+		}
+		keyWaiter := c
+		if web, ok := c.(*webConvWaiter); ok {
+			keyWaiter = web.wsConn
+		}
+		total, perConn := 0, 0
+		for waiter, ids := range flight.waiters {
+			total += len(ids)
+			conn := waiter
+			if web, ok := waiter.(*webConvWaiter); ok {
+				conn = web.wsConn
+			}
+			if conn == keyWaiter {
+				if slices.Contains(ids, cmd.RequestID) {
+					r.mu.Unlock()
+					a.denyExpiredConvFlights(expired)
+					return
+				}
+				perConn += len(ids)
+			}
+		}
+		if total >= 64 || perConn >= 64 {
+			code = wire.ConvSnapshotDeniedSessionWaiterLimit
+		} else {
+			if deadline.Before(flight.deadline) {
+				flight.timer.Stop()
+				flight.deadline = deadline
+				a.armConvFlight(flight)
+			}
+			flight.waiters[c] = append(flight.waiters[c], cmd.RequestID)
+			if c.isMCP() {
+				flight.mcpActors[c.waiterActor()] = true
+			}
+		}
+	}
 	r.mu.Unlock()
 	a.denyExpiredConvFlights(expired)
+	if code != "" {
+		a.denyConversationSnapshot(machine, c, cmd, code)
+		return
+	}
+	if !newFlight {
+		return
+	}
 	cmd.RequestID = flight.id
 	if !a.attachRestoredWaits(&cmd) {
-		a.abandonConversationFlight(machine, cmd.SessionID, flight)
+		a.abandonConversationFlight(flight, wire.ConvSnapshotDeniedBusy)
 		return
 	}
-	if a.routeRestoredSnapshot(machine, cmd) {
+	r.mu.Lock()
+	stillPending := r.pending[key] == flight && r.clock().Before(flight.deadline)
+	r.mu.Unlock()
+	if !stillPending {
 		return
 	}
-	a.abandonConversationFlight(machine, cmd.SessionID, flight)
+	if a.hub.DaemonGen(machine) != gen {
+		a.abandonConversationFlight(flight, wire.ConvSnapshotDeniedBusy)
+		return
+	}
+	if !a.routeRestoredSnapshot(machine, cmd) {
+		a.abandonConversationFlight(flight, wire.ConvSnapshotDeniedMachineOffline)
+		return
+	}
+	if a.hub.DaemonGen(machine) != gen {
+		a.abandonConversationFlight(flight, wire.ConvSnapshotDeniedBusy)
+	}
 }
 
-// abandonConversationFlight answers every waiter of a flight whose request never
-// reached the daemon, and drops the registration so nothing waits on it.
-func (a *App) abandonConversationFlight(machine, session string, flight *convSnapshotFlight) {
+// Called under the router lock after installing a flight or shortening its deadline.
+func (a *App) armConvFlight(flight *convSnapshotFlight) {
+	r := &a.convRequests
+	flight.timer = r.startTimer(max(0, flight.deadline.Sub(r.clock())), func() {
+		a.abandonConversationFlight(flight, wire.ConvSnapshotDeniedBusy)
+	})
+}
+
+func (a *App) abandonConversationFlight(flight *convSnapshotFlight, code string) {
 	r := &a.convRequests
 	r.mu.Lock()
-	for key, pending := range r.pending {
-		if pending == flight {
-			delete(r.pending, key)
-		}
-	}
-	replies := flight.replies()
+	taken := r.takeFlight(func(f *convSnapshotFlight) bool { return f == flight })
 	r.mu.Unlock()
-	a.denyConvFlightReplies(machine, session, replies, wire.ConvSnapshotDeniedMachineOffline)
+	a.settleDenied(taken, code)
+}
+
+func (a *App) failGenFlights(machine string, gen uint64) {
+	r := &a.convRequests
+	r.mu.Lock()
+	var taken []*convSnapshotFlight
+	for {
+		f := r.takeFlight(func(f *convSnapshotFlight) bool { return f.machine == machine && f.gen == gen })
+		if f == nil {
+			break
+		}
+		taken = append(taken, f)
+	}
+	r.mu.Unlock()
+	a.denyExpiredConvFlights(taken)
+}
+
+func (a *App) acceptConvDenied(machine string, gen uint64, frame wire.Frame) {
+	var denied wire.ConvSnapshotDenied
+	if frame.Decode(&denied) != nil || denied.RequestID == "" {
+		return
+	}
+	if owner, ok := a.sessions.MachineOf(denied.SessionID); !ok || owner != machine {
+		return
+	}
+	r := &a.convRequests
+	r.mu.Lock()
+	flight := r.takeFlight(func(f *convSnapshotFlight) bool {
+		return f.matches(machine, gen, denied.SessionID, denied.RequestID)
+	})
+	r.mu.Unlock()
+	if flight != nil {
+		code := denied.Reason
+		if code != wire.ConvSnapshotDeniedSessionGone || !r.clock().Before(flight.deadline) {
+			code = wire.ConvSnapshotDeniedBusy
+		}
+		go a.settleDenied(flight, code)
+	}
+}
+
+func (f *convSnapshotFlight) matches(machine string, gen uint64, session, id string) bool {
+	return f.machine == machine && f.gen == gen && f.session == session && f.id == id
 }
 
 // daemonLacksConversation: the machine is online and its daemon reported this
@@ -388,6 +615,18 @@ func (a *App) daemonLacksConversation(machineID, agent string) bool {
 // process-wide serialized writer, so a flood of rejected requests must not
 // become a flood of rows; the rest are counted and summarized once.
 func (a *App) denyConversationSnapshot(machine string, c convWaiter, cmd wire.ConvSnapshotRequest, reason string) {
+	source := "web"
+	switch {
+	case c.isMCP():
+		source = "mcp"
+	case cmd.Record:
+		source = "record"
+	case cmd.Tail:
+		source = "tail"
+	case machine != "":
+		source = "daemon"
+	}
+	a.convStats.denied(source, convDenialPublicReason(reason))
 	if f, err := wire.NewFrame(wire.TypeConvSnapshotDenied, wire.ConvSnapshotDenied{SessionID: cmd.SessionID, RequestID: cmd.RequestID, Reason: convDenialPublicReason(reason)}); err == nil {
 		c.deliver(f)
 	}
@@ -418,6 +657,7 @@ type convDenyEntry struct {
 	timer            *time.Timer
 }
 type convDenyAudit struct {
+	writes  sync.WaitGroup
 	mu      sync.Mutex
 	window  time.Duration // zero means convDenyAuditWindow; tests shorten it
 	entries map[convDenyKey]*convDenyEntry
@@ -448,8 +688,14 @@ func (d *convDenyAudit) record(audit AuditSink, machine, actor, session, reason 
 	// poll-ok: 窗口结束时的一次汇总补发；主信号是被拒请求本身（record），这里只把窗口内的多次折成一行
 	entry.timer = time.AfterFunc(window, func() { d.flush(key) })
 	d.entries[key] = entry
+	d.writes.Add(1)
 	d.mu.Unlock()
-	audit.Log(AuditEntry{Kind: AuditConvSnapshotDenied, MachineID: machine, Actor: actor, SessionID: session, Result: "denied", Detail: reason})
+	go func() {
+		defer d.writes.Done()
+		if audit != nil {
+			audit.Log(AuditEntry{Kind: AuditConvSnapshotDenied, MachineID: machine, Actor: actor, SessionID: session, Result: "denied", Detail: reason})
+		}
+	}()
 }
 
 // flush closes the window for one key: a single summary row carries how many
@@ -472,6 +718,7 @@ func (d *convDenyAudit) flush(key convDenyKey) {
 
 // flushAll closes every open window now (shutdown and tests).
 func (d *convDenyAudit) flushAll() {
+	d.writes.Wait()
 	d.mu.Lock()
 	keys := make([]convDenyKey, 0, len(d.entries))
 	for key := range d.entries {
@@ -483,79 +730,112 @@ func (d *convDenyAudit) flushAll() {
 	}
 }
 
-func (r *convRequestRouter) admitAccount(actor string) bool {
-	ok, _ := r.accounts.Allow(actor)
-	return ok
-}
-
-// Called under mu after expired flights have been removed. One account cannot
-// occupy the global in-flight map by spreading requests across sessions.
-func (r *convRequestRouter) admitFlight(actor, session string) bool {
-	n := r.storedReads[actor]
-	for _, flight := range r.pending {
-		present := flight.owner == actor
-		for conn := range flight.waiters {
-			if conn.waiterActor() == actor {
-				present = true
-				break
-			}
-		}
-		if present {
-			if flight.session == session {
-				return true
-			}
-			n++
-		}
-	}
-	return n < 8
-}
-
-func (a *App) replyConversationSnapshot(session, requestID string, f wire.Frame) {
+func (a *App) replyConversationSnapshot(machine string, gen uint64, session, requestID string, f wire.Frame) {
 	r := &a.convRequests
 	r.mu.Lock()
 	var flight *convSnapshotFlight
-	for key, candidate := range r.pending {
-		if candidate.session == session && candidate.id == requestID {
-			flight = candidate
-			delete(r.pending, key)
+	var deadline time.Time
+	for _, pending := range r.pending {
+		if pending.matches(machine, gen, session, requestID) {
+			flight = pending
+			deadline = flight.deadline
 			break
 		}
 	}
-	if flight == nil {
-		r.mu.Unlock()
-		return
-	}
-	replies := flight.replies()
-	if time.Now().After(flight.until) {
-		// Past the deadline the waiters still get an answer: an explicit busy code, not silence.
-		r.mu.Unlock()
-		a.denyConvFlightReplies("", session, replies, wire.ConvSnapshotDeniedBusy)
-		return
-	}
 	r.mu.Unlock()
+	if flight == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(a.backgroundParent(), deadline.Sub(r.clock()))
+	defer cancel()
 	var snapshot wire.ConvSnapshot
 	if f.Decode(&snapshot) != nil {
+		a.abandonConversationFlight(flight, wire.ConvSnapshotDeniedBusy)
 		return
 	}
-	ids := a.convDeliveryIDs(session, f)
-	for _, reply := range replies {
-		if !a.sessionAccessibleTo(reply.conn.waiterActor(), session) {
+	ids, err := a.convDeliveryIDs(ctx, session, f)
+	if err != nil {
+		a.abandonConversationFlight(flight, wire.ConvSnapshotDeniedBusy)
+		return
+	}
+	for {
+		// Prepare replies before claiming the flight. A new coalesced request
+		// can arrive during preparation and must receive its own response as well.
+		r.mu.Lock()
+		var replies []convFlightReply
+		for waiter, requestIDs := range flight.waiters {
+			for _, id := range requestIDs {
+				replies = append(replies, convFlightReply{conn: waiter, clientID: id})
+			}
+		}
+		r.mu.Unlock()
+		frames := make([]wire.Frame, len(replies))
+		for i, reply := range replies {
+			if ctx.Err() != nil {
+				break
+			}
+			snapshot.RequestID = reply.clientID
+			if !a.sessionAccessibleTo(reply.conn.waiterActor(), session) {
+				frames[i], _ = wire.NewFrame(wire.TypeConvSnapshotDenied, wire.ConvSnapshotDenied{
+					SessionID: session, RequestID: reply.clientID, Reason: wire.ConvSnapshotDeniedSessionGone})
+				continue
+			}
+			if response, err := wire.NewFrame(wire.TypeConvSnapshot, snapshot); err == nil {
+				frames[i] = restoreDeliveryIDs(response, reply.conn.waiterActor(), ids)
+			}
+		}
+		r.mu.Lock()
+		if ctx.Err() != nil || !r.clock().Before(flight.deadline) {
+			r.mu.Unlock()
+			a.abandonConversationFlight(flight, wire.ConvSnapshotDeniedBusy)
+			return
+		}
+		count := 0
+		for _, requestIDs := range flight.waiters {
+			count += len(requestIDs)
+		}
+		ready := count == len(replies)
+		for _, reply := range replies {
+			ready = ready && slices.Contains(flight.waiters[reply.conn], reply.clientID)
+		}
+		if !ready {
+			r.mu.Unlock()
 			continue
 		}
-		snapshot.RequestID = reply.clientID
-		if response, err := wire.NewFrame(wire.TypeConvSnapshot, snapshot); err == nil {
-			reply.conn.deliver(restoreDeliveryIDs(response, reply.conn.waiterActor(), ids))
+		taken := r.takeFlight(func(f *convSnapshotFlight) bool { return f == flight })
+		r.mu.Unlock()
+		if taken == nil {
+			return
 		}
+		a.convStats.observeLatency("daemon", r.clock().Sub(flight.started))
+		for i, reply := range replies {
+			if frames[i].Type == "" {
+				a.denyConversationSnapshot(machine, reply.conn, wire.ConvSnapshotRequest{SessionID: session, RequestID: reply.clientID}, wire.ConvSnapshotDeniedBusy)
+			} else {
+				reply.conn.deliver(frames[i])
+			}
+		}
+		return
 	}
 }
 
-// dropConvWaiter 把一个等待方从所有在途请求里摘掉（MCP 调用超时走人时用；flight 本身按原有期限过期）。
+// Dropping a waiter leaves its MCP admission charged until the work settles.
 func (a *App) dropConvWaiter(w convWaiter) {
 	r := &a.convRequests
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if mcp, ok := w.(*mcpConvWaiter); ok {
+		mcp.left = true
+	}
 	for _, flight := range r.pending {
 		delete(flight.waiters, w)
+		if conn, ok := w.(*wsConn); ok {
+			for waiting := range flight.waiters {
+				if wrapped, ok := waiting.(*webConvWaiter); ok && wrapped.wsConn == conn {
+					delete(flight.waiters, waiting)
+				}
+			}
+		}
 	}
 }
 

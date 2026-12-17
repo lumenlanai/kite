@@ -222,7 +222,7 @@ func TestRecordSnapshotAccessDenied(t *testing.T) {
 				}
 			}
 			waiter := newMCPConvWaiter(actor)
-			a.serveRecordSnapshot(waiter, wire.ConvSnapshotRequest{SessionID: "s-record", RequestID: "access-test", Record: true})
+			a.serveRecordSnapshot(t.Context(), waiter, wire.ConvSnapshotRequest{SessionID: "s-record", RequestID: "access-test", Record: true})
 			select {
 			case frame := <-waiter.ch:
 				var denied wire.ConvSnapshotDenied

@@ -20,6 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -94,7 +97,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ended := &RelayLink{send: make(chan wire.Frame, 64), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
+	ended := &RelayLink{send: make(chan linkItem, 64), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
 	ended.convStoreAck.Store(true)
 	stored := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
 	defer stored.Close()
@@ -297,7 +300,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 }
 
 func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
-	link := &RelayLink{send: make(chan wire.Frame, 16), cfg: &Config{Archive: true}}
+	link := &RelayLink{send: make(chan linkItem, 16), cfg: &Config{Archive: true}}
 	link.convStoreAck.Store(true)
 	stream := link.newConvStream("rollback", convproj.VendorCodex, "", "", "")
 	opt := convproj.Options{SessionID: stream.session, Vendor: convproj.VendorCodex}
@@ -693,6 +696,35 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	if maxBytes > 128<<10 {
 		t.Errorf("first paint payload = %d bytes, want <= 128KiB", maxBytes)
 	}
+	// v0.49.2 C10
+	core, logs := observer.New(zap.WarnLevel)
+	log := zap.New(core)
+	now := time.Now()
+	link := &RelayLink{cfg: &Config{Heartbeat: time.Hour}, log: log, send: make(chan linkItem, 2), queueNow: func() time.Time { return now }}
+	sup.log, sup.emitTimed = log, link.emitTimed
+	sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "queue-first", Limit: 60})
+	tree, _ := wire.NewFrame("file.tree.response", wire.FileTreeResponse{ReqID: "tree-after-snapshot", Root: "/home/user/work"})
+	link.emit(tree)
+	sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "queue-full", Limit: 60})
+	rows := logs.FilterMessage("对话快照偏慢").FilterField(zap.Int("status", 2)).All()
+	if len(rows) != 1 || rows[0].ContextMap()["kind"] != "latest" {
+		t.Fatalf("slow snapshot log: %+v", rows)
+	}
+	for _, field := range []string{"marshalMs", "guardMs", "queueMs"} {
+		if _, ok := rows[0].ContextMap()[field]; !ok {
+			t.Fatalf("missing %s", field)
+		}
+	}
+	now = now.Add(2100 * time.Millisecond)
+	for range 2 {
+		item := <-link.send
+		link.logSlowLinkItem(item, len(link.send), make(map[wire.Type]time.Time))
+	}
+	row := logs.FilterMessage("上行帧排队偏慢").FilterField(zap.String("type", "file.tree.response")).All()
+	if len(row) != 1 || row[0].ContextMap()["queueMs"] != int64(2100) || row[0].ContextMap()["convAhead"] != int64(1) {
+		t.Fatalf("file tree queue log: %+v", row)
+	}
+
 	// A long running turn leaves through at the start: the tail frame stays bounded.
 	tailSnap := ps.convProj.TailSnapshot(wire.ConvSnapshotRequest{SessionID: sid, Tail: true}, 0)
 	tailFrame, err := wire.NewFrame(wire.TypeConvSnapshot, tailSnap)
@@ -722,5 +754,23 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	}
 	if !cutFirst {
 		t.Error("oversized first item was not cut to fit the tail frame")
+	}
+}
+
+func TestSnapshotConvUnknownSessionAnswers(t *testing.T) {
+	// v0.49.2 C4
+	link := &RelayLink{log: zap.NewNop(), send: make(chan linkItem, 1)}
+	link.sup = &ProcSupervisor{emit: link.emit}
+	frame, _ := wire.NewFrame(wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: "s-absent", RequestID: "snapshot-correlation"})
+	link.dispatch(frame)
+	select {
+	case frame := <-link.send:
+		var denied wire.ConvSnapshotDenied
+		if frame.Type != "conv.snapshot.denied" || frame.Decode(&denied) != nil || denied.SessionID != "s-absent" ||
+			denied.RequestID != "snapshot-correlation" || denied.Reason != "session_gone" {
+			t.Fatalf("unknown session response: %+v", frame.Frame)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("unknown session did not get a response")
 	}
 }

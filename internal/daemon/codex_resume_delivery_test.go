@@ -76,7 +76,7 @@ func TestCodexResumeCatchUpDeliveryConfirmedOnce(t *testing.T) {
 		t.Fatalf("delivery ledger did not record its session: %q", got.SessionID)
 	}
 	sup.sessions[ps.sessionID] = ps
-	link := &RelayLink{ctx: ctx, sup: sup, log: zap.NewNop(), send: make(chan wire.Frame, 16)}
+	link := &RelayLink{ctx: ctx, sup: sup, log: zap.NewNop(), send: make(chan linkItem, 16)}
 	queue := &termDeliveryQueue{}
 	queue.enqueue(link, cmd)
 	select {

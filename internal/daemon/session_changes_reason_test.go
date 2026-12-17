@@ -131,7 +131,7 @@ func TestFileStatFindsAgentOwnFiles(t *testing.T) {
 	hermes := newACPSession(dshOptions{SessionID: "s-stat-hermes", Workspace: workspace, Agent: "hermes", Vendor: "hermes"})
 	hermes.agentID = oldID
 	sup.sessions[hermes.id] = hermes
-	link := &RelayLink{sup: sup, ctx: ctx, log: zap.NewNop(), send: make(chan wire.Frame, 4)}
+	link := &RelayLink{sup: sup, ctx: ctx, log: zap.NewNop(), send: make(chan linkItem, 4)}
 	stat := func(sessionID, root string, policy *wire.WorkspacePolicy, paths ...string) []wire.FileStatEntry {
 		t.Helper()
 		f, err := wire.NewFrame(wire.TypeFileStatRequest, wire.FileStatRequest{

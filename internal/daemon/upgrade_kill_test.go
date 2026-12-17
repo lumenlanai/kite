@@ -204,7 +204,7 @@ func receiveResumeDaemonFrame(t *testing.T, l *RelayLink, typ wire.Type) wire.Fr
 		select {
 		case frame := <-l.send:
 			if frame.Type == typ {
-				return frame
+				return frame.Frame
 			}
 		case <-timer.C:
 			t.Fatalf("daemon did not send %s", typ)

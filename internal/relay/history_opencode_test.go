@@ -62,7 +62,7 @@ func TestReadConversationOpenCode(t *testing.T) {
 				page = p.Snapshot(req)
 			}
 			page.RequestID = req.RequestID
-			a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, page))
+			replyFixtureSnapshot(t, a, req.SessionID, mustFrame(t, wire.TypeConvSnapshot, page))
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}

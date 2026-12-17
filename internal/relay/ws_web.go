@@ -79,6 +79,7 @@ func (a *App) handleWebConnect(c *gin.Context) {
 		enableWSCompression(ws)
 	}
 	conn := newWSConn(ws, a.log)
+	conn.observeWebQueue = true
 	// 二进制 PTY 子流协商：web 在连接 query 带 termBinary=1 即启用——relay 把该连接的
 	// PTY output 直发二进制（去 base64）、收 web 二进制 input 转发。浏览器 WS 不能设自定义头，故走 query。
 	// 未带（默认）→ 维持 base64 over JSON（零回归，web 两路都能收）。须在 prepareRead 前置（放宽读上限）。
@@ -121,8 +122,9 @@ func (a *App) handleWebConnect(c *gin.Context) {
 
 	a.hub.addWeb(conn)
 	if a.webOpGate().Allowed(c.Request.Context(), actor) != nil {
-		a.hub.removeWeb(conn)
 		conn.close()
+		a.hub.removeWeb(conn)
+		a.dropConvWaiter(conn)
 		return
 	}
 	if a.notifyCenter != nil {
@@ -233,7 +235,9 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	}
 
 	a.adminRunsOnWebDisconnect(id, conn)
+	conn.close()
 	a.hub.removeWeb(conn)
+	a.dropConvWaiter(conn)
 	if a.notifyCenter != nil {
 		a.notifyCenter.DisconnectWeb(actor)
 	}
@@ -243,7 +247,6 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	a.dropInputOrigins(conn)
 	a.fileReqs.dropConn(conn)       // 连接断开即清其在途文件请求登记，及时回收内存（不等 10min TTL）
 	a.agentQuotaReqs.dropConn(conn) // 额度响应只服务原请求连接的存活期；断开即撤 pending，不收迟到/重放帧
-	conn.close()
 	// 连接审计：web 连接断开落 web.disconnect。 同标注 delegated 来源。
 	a.observeJourney("web_disconnected", actor, "", "", "", "completed", "")
 	logoutEntry := AuditEntry{Kind: AuditWebDisconnect, Actor: actor, SourceIP: conn.sourceIP, UA: conn.ua, Result: "ok"}

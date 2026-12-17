@@ -203,7 +203,7 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 	}
 	waiter := newMCPConvWaiter(actor)
 	request := wire.ConvSnapshotRequest{SessionID: fastSID, RequestID: "fast", Limit: 60}
-	app.requestConversationSnapshot(machine, waiter, request)
+	app.requestConversationSnapshot(t.Context(), machine, waiter, request)
 	sent := daemonRequest(fastSID)
 	reply := encode(mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{
 		SessionID: fastSID, RequestID: sent.RequestID, Epoch: "e-b", Rev: 1,
@@ -227,14 +227,14 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 	// request expired still answers the waiter with an explicit busy denial.
 	lateWaiter := newMCPConvWaiter(actor)
 	lateRequest := wire.ConvSnapshotRequest{SessionID: slowSID, RequestID: "late", Limit: 60}
-	app.requestConversationSnapshot(machine, lateWaiter, lateRequest)
+	app.requestConversationSnapshot(t.Context(), machine, lateWaiter, lateRequest)
 	lateSent := daemonRequest(slowSID)
 	app.dispatchCurrentDaemonMessage(machine, dc, websocket.TextMessage, encode(mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{
 		SessionID: slowSID, RequestID: lateSent.RequestID, Epoch: "e-a", Rev: 3, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{},
 	})))
 	app.convRequests.mu.Lock()
 	if flight := app.convRequests.pending[convFlightKey(lateRequest)]; flight != nil {
-		flight.until = time.Now().Add(-time.Second)
+		flight.deadline = time.Now().Add(-time.Second)
 	}
 	app.convRequests.mu.Unlock()
 	select {

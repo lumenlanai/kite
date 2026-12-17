@@ -19,21 +19,28 @@ type convIngress struct {
 	lanes map[string]*convLane
 }
 
+type convIngressFrame struct {
+	wire.Frame
+	gen uint64
+}
+
 type convLane struct {
 	wake   chan struct{}
-	frames [convIngressCapacity]wire.Frame
+	frames [convIngressCapacity]convIngressFrame
 	// fragment marks a slot holding one part of a multi-part waits snapshot
 	// (SnapshotID with Part 1..N). Parts never merge: each one is needed to
 	// assemble the set, so they queue and evict like stream frames.
 	fragment [convIngressCapacity]bool
 	head     int
 	count    int
-	replies  []wire.Frame
+	replies  []convIngressFrame
 	replyIDs map[string]bool
 	dropped  int
+	lastSlow time.Time
 }
 
-func (a *App) enqueueConvIngress(machineID, sessionID string, f wire.Frame) {
+func (a *App) enqueueConvIngress(machineID, sessionID string, f wire.Frame, gen uint64) {
+	item := convIngressFrame{Frame: f, gen: gen}
 	// Verify ownership before allocating a lane. The frame handler verifies it again.
 	if owner, ok := a.sessions.MachineOf(sessionID); !ok || owner != machineID {
 		return
@@ -47,9 +54,9 @@ func (a *App) enqueueConvIngress(machineID, sessionID string, f wire.Frame) {
 			return
 		}
 		requestID = request.RequestID
-		if requestID != "" && !a.hasConvIngressWaiter(sessionID, requestID) {
+		if requestID != "" && !a.hasConvIngressWaiter(machineID, gen, sessionID, requestID) {
 			// A reply past its deadline still answers whoever waits on it.
-			a.expireConvSnapshotFlight(machineID, sessionID, requestID)
+			a.expireConvSnapshotFlight(machineID, gen, sessionID, requestID)
 			return
 		}
 	}
@@ -74,10 +81,10 @@ func (a *App) enqueueConvIngress(machineID, sessionID string, f wire.Frame) {
 	case requestID != "":
 		if !lane.replyIDs[requestID] {
 			lane.replyIDs[requestID] = true
-			lane.replies = append(lane.replies, f)
+			lane.replies = append(lane.replies, item)
 		}
 	default:
-		lane.push(f, fragment)
+		lane.push(item, fragment)
 	}
 	select {
 	case lane.wake <- struct{}{}:
@@ -85,19 +92,19 @@ func (a *App) enqueueConvIngress(machineID, sessionID string, f wire.Frame) {
 	}
 }
 
-func (a *App) hasConvIngressWaiter(sessionID, requestID string) bool {
+func (a *App) hasConvIngressWaiter(machine string, gen uint64, sessionID, requestID string) bool {
 	router := &a.convRequests
 	router.mu.Lock()
 	defer router.mu.Unlock()
 	for _, flight := range router.pending {
-		if flight.session == sessionID && flight.id == requestID && time.Now().Before(flight.until) {
+		if flight.matches(machine, gen, sessionID, requestID) && router.clock().Before(flight.deadline) {
 			return true
 		}
 	}
 	return false
 }
 
-func (lane *convLane) push(frame wire.Frame, fragment bool) {
+func (lane *convLane) push(frame convIngressFrame, fragment bool) {
 	remove, oldestStream := -1, -1
 	for i := 0; i < lane.count; i++ {
 		at := (lane.head + i) % convIngressCapacity
@@ -118,7 +125,7 @@ func (lane *convLane) push(frame wire.Frame, fragment bool) {
 		lane.dropped++
 	}
 	if remove == 0 {
-		lane.frames[lane.head] = wire.Frame{}
+		lane.frames[lane.head] = convIngressFrame{}
 		lane.fragment[lane.head] = false
 		lane.head = (lane.head + 1) % convIngressCapacity
 		lane.count--
@@ -145,12 +152,12 @@ func (a *App) runConvLane(machineID, sessionID string, lane *convLane) {
 	ingress := &a.convIngress
 	for {
 		ingress.mu.Lock()
-		var next wire.Frame
+		var next convIngressFrame
 		var replyID string
 		dropped := 0
 		if len(lane.replies) > 0 {
 			next = lane.replies[0]
-			lane.replies[0] = wire.Frame{}
+			lane.replies[0] = convIngressFrame{}
 			lane.replies = lane.replies[1:]
 			var response struct {
 				RequestID string `json:"requestId"`
@@ -160,7 +167,7 @@ func (a *App) runConvLane(machineID, sessionID string, lane *convLane) {
 			delete(lane.replyIDs, replyID)
 		} else if lane.count > 0 {
 			next = lane.frames[lane.head]
-			lane.frames[lane.head] = wire.Frame{}
+			lane.frames[lane.head] = convIngressFrame{}
 			lane.fragment[lane.head] = false
 			lane.head = (lane.head + 1) % convIngressCapacity
 			lane.count--
@@ -170,12 +177,12 @@ func (a *App) runConvLane(machineID, sessionID string, lane *convLane) {
 		}
 		retryDue = false
 		ingress.mu.Unlock()
-		expired := replyID != "" && !a.hasConvIngressWaiter(sessionID, replyID)
+		expired := replyID != "" && !a.hasConvIngressWaiter(machineID, next.gen, sessionID, replyID)
 		if expired {
 			// Queued in time but dequeued past the deadline: the waiters get an
 			// explicit error and the reply counts as dropped, so a fresh snapshot is requested.
-			a.expireConvSnapshotFlight(machineID, sessionID, replyID)
-			next = wire.Frame{}
+			a.expireConvSnapshotFlight(machineID, next.gen, sessionID, replyID)
+			next = convIngressFrame{}
 			dropped++
 		}
 		if dropped > 0 {
@@ -192,7 +199,13 @@ func (a *App) runConvLane(machineID, sessionID string, lane *convLane) {
 			}
 		}
 		if next.Type != "" {
-			a.handleDaemonFrame(machineID, next)
+			started := time.Now()
+			a.handleDaemonFrame(machineID, next.Frame, next.gen)
+			if elapsed := time.Since(started); elapsed > 2*time.Second && started.Sub(lane.lastSlow) >= time.Minute {
+				lane.lastSlow = started
+				a.log.Warn("对话入站处理偏慢", zap.String("session", sessionID), zap.String("type", string(next.Type)),
+					zap.Int64("elapsedMs", elapsed.Milliseconds()))
+			}
 			timer.Reset(convIngressIdle)
 			continue
 		}
@@ -238,17 +251,14 @@ func (a *App) requestConvResync(machineID, sessionID string, dropped int) bool {
 
 // expireConvSnapshotFlight answers every waiter of a snapshot flight whose reply
 // was dequeued after its deadline with an explicit busy code instead of silence.
-func (a *App) expireConvSnapshotFlight(machine, session, requestID string) {
+func (a *App) expireConvSnapshotFlight(machine string, gen uint64, session, requestID string) {
 	r := &a.convRequests
 	r.mu.Lock()
-	var replies []convFlightReply
-	for key, flight := range r.pending {
-		if flight.session == session && flight.id == requestID {
-			replies = flight.replies()
-			delete(r.pending, key)
-			break
-		}
-	}
+	flight := r.takeFlight(func(f *convSnapshotFlight) bool {
+		return f.matches(machine, gen, session, requestID) && !r.clock().Before(f.deadline)
+	})
 	r.mu.Unlock()
-	a.denyConvFlightReplies(machine, session, replies, wire.ConvSnapshotDeniedBusy)
+	if flight != nil {
+		go a.settleDenied(flight, wire.ConvSnapshotDeniedBusy)
+	}
 }
