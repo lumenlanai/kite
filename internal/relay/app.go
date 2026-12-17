@@ -191,9 +191,14 @@ type App struct {
 	upgradeActionResumeConfirm time.Duration
 	// upgradeShutdownForceDelay 是关停截止点（I2：CloseLimit + 10s）。字段而非常量：用例要把它调短。
 	upgradeShutdownForceDelay time.Duration
-	restartResultLocks        keyedLock
-	restartAuditLimiter       *ratelimit.Keyed
-	sessionSnapshotWaits      sync.Map
+	upgradeAfterFunc          func(time.Duration, func()) *time.Timer
+	// upgradeRecheckHook 只给确定性竞态测试用：执行者写完名单与 run、回锁复核之前调用。生产不设。
+	upgradeRecheckHook func(machineID string)
+	// shutdownResumesStartedHook 只给确定性竞态测试用：名单的恢复全部起完之后调用，wait 等它们跑完。生产不设。
+	shutdownResumesStartedHook func(machineID string, wait func())
+	restartResultLocks         keyedLock
+	restartAuditLimiter        *ratelimit.Keyed
+	sessionSnapshotWaits       sync.Map
 	// resumeTexts：resume_session 带的话送到哪一步了（内存态，见 session_resume_text.go）。
 	resumeTexts    resumeTextTracker
 	termInputWaits sync.Map
@@ -1017,6 +1022,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		restartAuditSlots:            make(chan struct{}, restartRecoverConcurrency),
 		upgradeActionResumeConfirm:   3 * time.Minute,
 		upgradeShutdownForceDelay:    wire.UpgradeShutdownCloseLimit + upgradeShutdownForceGrace,
+		upgradeAfterFunc:             time.AfterFunc,
 		cfg:                          cfg,
 		plugins:                      deps.Plugins,
 		accountOps:                   accountOps,
@@ -1156,6 +1162,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.tunnelStreams.sendEgress = app.hub.SendEgressToDaemon
 	// 隧道登记与公网边缘。cookie 用审计链那把 HMAC 钥派生——它已是 prod 必填，
 	// 不再多引入一个「忘了配就默默不安全」的密钥。
+	app.sessions.onWork = app.noteMachineWork
 	app.debugPorts = newDebugPortsRouter()
 	app.tunnelStore = newTunnelStore(deriveTunnelKey(cfg.AuditHMACKey))
 	app.tunnelEdge = newTunnelEdge(cfg.TunnelDomain, cfg.WebAppBaseURL, app.tunnelStore, app.tunnelStreams, log)
@@ -2399,10 +2406,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			unlockLifecycle()
 			unlockMachine()
 			a.upgradeScheduler.completeStart(machineID)
-			a.maybeDispatchDeferredUpgrade(machineID)
-			if a.refreshMachineUpdateSnapshot(machineID, time.Now()) {
-				a.broadcastFleet()
-			}
+			a.wakeUpgrade(machineID)
 		}()
 		runID := phaseFrameRunID(f)
 		if a.ignoreEndedStart(machineID, ev.SessionID, runID) {
@@ -3003,12 +3007,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		defer func() {
 			unlockLifecycle()
 			if triggerUpgrade {
-				a.maybeDispatchDeferredUpgradeLocked(machineID)
+				a.wakeUpgrade(machineID)
 			}
 			unlockMachine()
-			if a.refreshMachineUpdateSnapshot(machineID, time.Now()) {
-				a.broadcastFleet()
-			}
 		}()
 		sess, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeSessionDone)
 		if !ok {
@@ -3202,7 +3203,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if a.sessions.SetBackgroundShells(ev.SessionID, ev.Shells) {
 			_ = a.publishCurrentPhase(ev.SessionID)
 			if ev.Shells == 0 {
-				a.maybeDispatchDeferredUpgrade(machineID)
+				a.wakeUpgrade(machineID)
 			}
 		}
 	case wire.TypeConvSubtasks:
@@ -3244,9 +3245,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			a.failInterruptedJoins(ev.SessionID)
 		}
 		// 排队条出队不在这里：它只跟会话阶段的一轮结束走（phaseTurnDone → stagedOnTurnDone，I2）。
-		if a.refreshMachineUpdateSnapshot(machineID, time.Now()) {
-			a.broadcastFleet()
-		}
+		a.wakeUpgrade(machineID)
 
 	case wire.TypeConvShape:
 		// 按会话所属机器核对诊断来源。
@@ -3429,7 +3428,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			// creating a session ID. Release its reservation and re-evaluate a deferred
 			// upgrade; otherwise one failed start could pin this machine indefinitely.
 			a.upgradeScheduler.completeStart(machineID)
-			a.maybeDispatchDeferredUpgrade(machineID)
+			a.wakeUpgrade(machineID)
 		}
 		// resume 在途标记随该会话的错误回流即清（resume 失败诚实报因 / 会话异常——
 		// 不该继续压制重连对账的孤儿 kill 收口）。非 resume 场景的 session.error 清标记无副作用（标记不存在）。

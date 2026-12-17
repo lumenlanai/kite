@@ -24,9 +24,9 @@ const route = useRoute()
 const modes = computed<MachineUpdateMode[]>(() => {
   switch (props.machine.updateState) {
     case 'window': return ['now', 'skip']
-    case 'busy': return props.machine.updateWindowUntil ? ['when_idle', 'skip'] : ['when_idle']
-    case 'unavailable': return []
-    case 'scheduled': return ['cancel']
+    case 'busy': return props.machine.updateWindowUntil ? ['when_idle', 'now', 'skip'] : ['when_idle', 'now']
+    case 'unavailable': return props.machine.updateUnavailable === 'bad_version' && props.machine.upgradeBlockersKnown ? ['now'] : []
+    case 'scheduled': return props.machine.updateWindowUntil ? ['cancel', 'now', 'skip'] : ['cancel', 'now']
     default: return ['now']
   }
 })
@@ -38,7 +38,12 @@ const busy = ref(false)
 // 一张票结算过就不再响应：成功后到父级关框之间那一小段，再点不能把同一件事再办一次。
 const settled = ref(false)
 const error = ref('')
-const stale = ref(false)
+const notice = ref('')
+const backoff = ref(false)
+const retryReady = ref(false)
+let staleRetried = false
+let noticeTimer: ReturnType<typeof setTimeout> | undefined
+let retryTimer: ReturnType<typeof setTimeout> | undefined
 const root = ref<HTMLElement | null>(null)
 let generation = 0
 
@@ -57,11 +62,14 @@ const title = computed(() => {
 })
 const body = computed(() => {
   if (mode.value === 'skip') return t('dev.update.dlg.bodySkip')
-  if (mode.value === 'now' && plan.value?.state === 'window') {
-    const deadline = plan.value.windowUntil ?? props.machine.updateWindowUntil
-    return t('dev.update.window', { v: target.value, t: formatDateTime(deadline, { year: undefined, month: undefined, day: undefined }) })
+  if (mode.value === 'cancel') return t(props.machine.updateHeld ? 'dev.update.dlg.bodyCancel' : 'dev.update.dlg.bodyCancelAuto')
+  if (mode.value === 'when_idle') {
+    return [t('dev.update.dlg.bodyWhenIdle'), props.machine.updateHeld ? '' : t('dev.update.dlg.autoStill')].filter(Boolean).join(' ')
   }
-  return t(mode.value === 'cancel' ? 'dev.update.dlg.bodyCancel' : mode.value === 'when_idle' ? 'dev.update.dlg.bodyWhenIdle' : 'dev.update.dlg.bodyNow')
+  const key = plan.value?.releaseJobs?.length ? 'dev.update.dlg.bodyNowRelease' : anyWorking.value ? 'dev.update.dlg.bodyNowBusy' : 'dev.update.dlg.bodyNow'
+  const pending = plan.value?.pendingStarts ?? 0
+  return [t(key), pending ? t('dev.update.dlg.starting', { n: pending }) : '', plan.value?.failedHere ? t('dev.update.dlg.failedHere') : '']
+    .filter(Boolean).join(' ')
 })
 // 自动更新已暂停：正文首行说明「只更新这一台」，并把对话情况换成不提「会自动更新」的那句。
 const held = computed(() => !!props.machine.updateHeld && mode.value !== 'cancel')
@@ -83,10 +91,18 @@ const modeLabels: Record<MachineUpdateMode, MessageKey> = {
   now: 'dev.update.act.now', when_idle: 'dev.update.act.whenIdle', cancel: 'dev.update.act.cancel', skip: 'dev.update.act.skip',
 }
 const danger = computed(() => mode.value === 'now' && anyWorking.value)
-const canConfirm = computed(() => phase.value === 'ready' && !!plan.value?.confirmationToken && !busy.value && !settled.value)
+const canConfirm = computed(() => phase.value === 'ready' && !!plan.value?.confirmationToken && !busy.value && !settled.value && !backoff.value)
 
 const afterText = (r: MachineUpdateSessionRow) => updateAfterText(r.afterUpdate, r.notResumedReason)
-const activityText = (r: MachineUpdateSessionRow) => t(r.activity === 'working' ? 'dev.update.row.working' : 'dev.update.row.idle')
+const workingReasons: Partial<Record<NonNullable<MachineUpdateSessionRow['workingReason']>, MessageKey>> = {
+  turn: 'dev.update.row.why.turn',
+  background_shells: 'dev.update.row.why.background_shells',
+  composing: 'dev.update.row.why.composing',
+  shell: 'dev.update.row.why.shell',
+  recent_io: 'dev.update.row.why.recent_io',
+}
+const activityText = (r: MachineUpdateSessionRow) =>
+  t(r.activity === 'idle' ? 'dev.update.row.idle' : (r.workingReason && workingReasons[r.workingReason]) || 'dev.update.row.working')
 const nameOf = (r: MachineUpdateSessionRow) => r.title?.trim() || t('dev.update.row.untitled')
 
 async function load() {
@@ -107,22 +123,44 @@ async function load() {
     void nextTick(() => root.value?.querySelector<HTMLElement>('[data-autofocus]')?.focus())
   } catch (e) {
     if (mine !== generation) return
-    if ((mode.value === 'skip' || mode.value === 'now') && e instanceof MachineUpdateError && e.code === 'preview_stale') {
-      mode.value = mode.value === 'skip' ? 'now' : 'when_idle'
-      stale.value = true
-      await load()
+    if (e instanceof MachineUpdateError && e.code === 'preview_stale') {
+      await reloadStale()
       return
     }
     error.value = e instanceof MachineUpdateError ? e.message : t('dev.update.err.generic')
     phase.value = 'failed'
+    if (!mode.value || !modes.value.includes(mode.value)) mode.value = modes.value[0]
   }
 }
 
-function pick(m: MachineUpdateMode) {
-  if (busy.value || m === mode.value) return
-  mode.value = m
-  stale.value = false
+async function reloadStale() {
+  clearTimeout(noticeTimer)
+  notice.value = t('dev.update.dlg.stale')
+  noticeTimer = setTimeout(() => { notice.value = '' }, 4000)
+  plan.value = null
+  if (!staleRetried) {
+    staleRetried = true
+    await load()
+    return
+  }
+  if (!mode.value || !modes.value.includes(mode.value)) mode.value = modes.value[0]
+  phase.value = 'failed'
+}
+
+function repreview() {
+  clearTimeout(noticeTimer)
+  clearTimeout(retryTimer)
+  notice.value = ''
+  backoff.value = false
+  retryReady.value = false
+  staleRetried = false
   void load()
+}
+
+function pick(m: MachineUpdateMode) {
+  if (busy.value || backoff.value || m === mode.value) return
+  mode.value = m
+  repreview()
 }
 
 async function confirm() {
@@ -130,19 +168,29 @@ async function confirm() {
   if (!canConfirm.value || !p) return
   busy.value = true
   error.value = ''
+  clearTimeout(noticeTimer)
+  notice.value = ''
   try {
     const out = await confirmMachineUpdate(props.machine.id, p.confirmationToken)
     if (out.kind === 'stale') {
-      stale.value = true
       busy.value = false
-      await load()
+      await reloadStale()
       return
     }
-    const done: Record<Exclude<MachineUpdateOutcome['kind'], 'stale'>, MessageKey> = {
+    if (out.kind === 'backoff') {
+      backoff.value = true
+      notice.value = t('dev.update.err.backoff', { t: formatDateTime(out.nextAt) })
+      retryTimer = setTimeout(() => { retryReady.value = true }, Math.max(0, Date.parse(out.nextAt) - Date.now()))
+      return
+    }
+    const done: Record<Exclude<MachineUpdateOutcome['kind'], 'stale' | 'backoff'>, MessageKey> = {
       started: 'dev.update.done.now', scheduled: 'dev.update.done.whenIdle', cancelled: 'dev.update.done.cancelled', skipped: 'dev.update.done.skipped', unknown: 'dev.update.done.unknown', current: 'dev.update.done.current',
     }
     settled.value = true
-    emit('done', t(done[out.kind]))
+    const message = out.kind === 'scheduled' && out.waitingFor === 'release_job'
+      ? t('dev.update.done.afterRelease', { v: target.value })
+      : t(out.kind === 'cancelled' && !props.machine.updateHeld ? 'dev.update.done.cancelledAuto' : done[out.kind])
+    emit('done', message)
     emit('close')
   } catch (e) {
     error.value = e instanceof MachineUpdateError ? e.message : machineUpdateErrorMessage('')
@@ -163,6 +211,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   generation++
+  clearTimeout(noticeTimer)
+  clearTimeout(retryTimer)
   pop?.()
 })
 </script>
@@ -175,10 +225,10 @@ onBeforeUnmount(() => {
         <header class="mud-head">
           <h2 class="mud-title" data-testid="update-title">{{ title }}</h2>
           <p v-if="name" class="mud-sub" :title="name">{{ name }}</p>
+          <p v-if="notice" class="mud-note mud-popover" role="status" :data-testid="backoff ? 'update-backoff' : 'update-stale'">{{ notice }}</p>
         </header>
 
         <div class="mud-body" data-testid="update-body">
-          <p v-if="stale" class="mud-note" role="status" data-testid="update-stale">{{ t('dev.update.dlg.stale') }}</p>
           <p v-if="phase === 'loading'" class="mud-faint" role="status" data-testid="update-loading">{{ t('dev.update.dlg.loading') }}</p>
           <p v-else-if="phase === 'failed'" class="mud-err" role="alert" data-testid="update-failed">{{ error || t('dev.update.dlg.loadFailed') }}</p>
 
@@ -191,7 +241,7 @@ onBeforeUnmount(() => {
             <fieldset v-if="modes.length > 1" class="mud-modes">
               <legend class="mud-legend">{{ t('dev.update.dlg.modeLabel') }}</legend>
               <label v-for="m in modes" :key="m" class="mud-mode" :class="{ on: mode === m }">
-                <input type="radio" name="update-mode" :value="m" :checked="mode === m" :disabled="busy" :data-testid="`update-mode-${m}`" @change="pick(m)" />
+                <input type="radio" name="update-mode" :value="m" :checked="mode === m" :disabled="busy || backoff" :data-testid="`update-mode-${m}`" @change="pick(m)" />
                 <span>{{ t(modeLabels[m]) }}</span>
               </label>
             </fieldset>
@@ -214,9 +264,9 @@ onBeforeUnmount(() => {
         </div>
 
         <footer class="mud-acts">
-          <button v-if="phase === 'failed' || (phase === 'ready' && error)" type="button" class="mud-btn" data-testid="update-retry" @click="load">{{ t('dev.update.dlg.retry') }}</button>
+          <button v-if="phase === 'failed' || backoff || (phase === 'ready' && error)" type="button" class="mud-btn" data-testid="update-retry" :disabled="backoff && !retryReady" @click="repreview">{{ t(backoff || staleRetried ? 'dev.update.dlg.repreview' : 'dev.update.dlg.retry') }}</button>
           <button type="button" class="mud-btn" :disabled="busy" data-testid="update-cancel" @click="close">{{ phase === 'failed' ? t('dev.update.dlg.close') : t('common.cancel') }}</button>
-          <button v-if="phase !== 'failed'" type="button" class="mud-btn primary" :class="{ danger }" :disabled="!canConfirm" data-autofocus data-testid="update-confirm" @click="confirm">{{ confirmLabel }}</button>
+          <button v-if="phase !== 'failed' || staleRetried" type="button" class="mud-btn primary" :class="{ danger }" :disabled="!canConfirm" data-autofocus data-testid="update-confirm" @click="confirm">{{ confirmLabel }}</button>
         </footer>
       </section>
     </div>
@@ -226,7 +276,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .mud-mask { position: fixed; inset: 0; z-index: var(--z-confirm); display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(var(--mask-rgb), .4); }
 .mud { box-sizing: border-box; width: min(520px, 100%); max-height: calc(100dvh - 40px); display: flex; flex-direction: column; color: var(--ink); background: var(--paper-2); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 60px -16px rgba(var(--shadow-rgb), .4); overflow: hidden; outline: 0; }
-.mud-head { flex: none; padding: 20px 24px 10px; }
+.mud-head { position: relative; flex: none; padding: 20px 24px 10px; }
+.mud-popover { position: absolute; z-index: 1; top: 100%; inset-inline: 24px; pointer-events: none; }
 .mud-title { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .mud-sub { margin: 2px 0 0; font-size: 12.5px; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mud-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 4px 24px 8px; overflow-y: auto; overscroll-behavior: contain; }

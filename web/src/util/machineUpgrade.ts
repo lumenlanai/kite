@@ -122,7 +122,7 @@ export function updateWaitedText(since: string | undefined, now = Date.now()): s
 }
 
 /** 详情面板里「更新」块要说的那句话的键与参数；null = 没有要说的。 */
-export function machineUpdateNote(m: Pick<Machine, 'updateWaitingFor' | 'updateState' | 'updateUnavailable' | 'updateIdleSessions' | 'upgradeWaitingSessions' | 'upgradeBlockersKnown' | 'upgradePendingTarget' | 'updateScheduledUntil' | 'updateWindowUntil' | 'updateHeld'>): { key: MessageKey; params: Record<string, string | number> } | null {
+export function machineUpdateNote(m: Pick<Machine, 'updateState' | 'updateUnavailable' | 'updateIdleSessions' | 'upgradeWaitingSessions' | 'upgradeBlockersKnown' | 'upgradePendingTarget' | 'updateScheduledUntil' | 'updateScheduleMode' | 'updateWaitingFor' | 'updateWindowUntil' | 'updateHeld'>): { key: MessageKey; params: Record<string, string | number> } | null {
   const low = belowMin(m)
   if (low) {
     const target = low.target
@@ -131,9 +131,10 @@ export function machineUpdateNote(m: Pick<Machine, 'updateWaitingFor' | 'updateS
     return target ? { key: 'dev.update.minVersion.updating', params: { target } } : { key: 'dev.update.minVersion.preparing', params: {} }
   }
   const v = m.upgradePendingTarget ?? ''
+  if (m.updateWindowUntil || m.updateState === 'window') {
+    return { key: 'dev.update.window', params: { v, t: formatDateTime(m.updateWindowUntil, { year: undefined, month: undefined, day: undefined }) } }
+  }
   switch (m.updateState) {
-    case 'window':
-      return { key: 'dev.update.window', params: { v, t: formatDateTime(m.updateWindowUntil, { year: undefined, month: undefined, day: undefined }) } }
     case 'busy': {
       const n = m.upgradeBlockersKnown ? m.upgradeWaitingSessions : undefined
       if (m.updateHeld) return n ? { key: 'dev.update.held.busy', params: { n } } : { key: 'dev.update.manual.unknown', params: {} }
@@ -142,8 +143,12 @@ export function machineUpdateNote(m: Pick<Machine, 'updateWaitingFor' | 'updateS
     case 'idle':
       if (m.updateHeld) return m.updateIdleSessions ? { key: 'dev.update.held.idle', params: { n: m.updateIdleSessions } } : { key: 'dev.update.manual.unknown', params: {} }
       return m.updateIdleSessions ? { key: 'dev.update.idle', params: { n: m.updateIdleSessions } } : { key: 'dev.update.idleUnknown', params: {} }
-    case 'scheduled':
-      return { key: 'dev.update.scheduled', params: { v, t: formatDateTime(m.updateScheduledUntil, { year: undefined }) } }
+    case 'scheduled': {
+      if (m.updateScheduleMode === 'now') return { key: 'dev.update.scheduled.release', params: { v } }
+      const n = new Set(m.updateWaitingFor?.filter((r) => r.scope === 'scheduled' && r.sessionId && r.code !== 'stability').map((r) => r.sessionId)).size
+      const params = { v, t: formatDateTime(m.updateScheduledUntil, { year: undefined }) }
+      return n ? { key: n === 1 ? 'dev.update.scheduled.waiting.one' : 'dev.update.scheduled.waiting', params: { ...params, n } } : { key: 'dev.update.scheduled', params }
+    }
     case 'installing':
       return { key: 'dev.update.installing', params: { v } }
     case 'unavailable':

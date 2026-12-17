@@ -38,5 +38,13 @@ describe('冻结期的更新徽标', () => {
     expect(held).toEqual({ key: 'dev.update.held.busy', params: { n: 2 } })
     expect(machineUpdateNote(frozen({ updateHeld: false, upgradeBlockersKnown: true, upgradeWaitingSessions: 2 }))?.key).toBe('dev.update.busy')
     expect(machineUpdateBadge(frozen({ updateHeld: false }))?.kind).toBe('busy')
+    const schedule = { updateState: 'scheduled', updateScheduledUntil: '2026-12-17T10:00:00Z' } as const
+    const turn = { scope: 'scheduled', code: 'turn', sessionId: 's1' } as const
+    const stability = { scope: 'scheduled', code: 'stability' } as const
+    expect(machineUpdateNote(frozen({ ...schedule, updateWaitingFor: [
+      turn, turn, { ...turn, sessionId: 's2' }, { ...turn, scope: 'activity', sessionId: 's3' }, stability,
+    ] }))).toMatchObject({ key: 'dev.update.scheduled.waiting', params: { n: 2 } })
+    expect(machineUpdateNote(frozen({ ...schedule, updateWaitingFor: [stability] }))?.key).toBe('dev.update.scheduled')
+    expect(machineUpdateNote(frozen({ updateWindowUntil: '2026-12-17T10:00:00Z' }))?.key).toBe('dev.update.window')
   })
 })

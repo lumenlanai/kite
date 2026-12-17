@@ -665,6 +665,7 @@ type SessionStore struct {
 	seq          int64 // 全局单调序号源（跨会话单增即可，回灌按会话过滤）
 	repo         SessionRepo
 	now          func() time.Time
+	onWork       func(string, time.Time)
 	// hydrated 记 relay 启动时从持久层回填的会话 ID（跨重启幸存）。可见性兜底据此 fail-close：
 	// 持久会话 + 其机器 owner 解不出（重启 owner 丢）→ 不当公开。
 	hydrated         map[string]struct{}
