@@ -600,7 +600,8 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 					a.draftActivity.note("s-hold", true, time.Now().Add(-11*time.Minute))
 				}
 				if kind == "refill" {
-					a.draftActivity = draftActivity{}
+					waitUpgradeExecutorIdle(t, a, "m-hold")
+					a.draftActivity.note("s-hold", false, a.sessions.now())
 					a.runReleaseGate(context.Background())
 				}
 			}
