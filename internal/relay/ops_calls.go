@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opscatalog"
