@@ -21,7 +21,7 @@ import (
 )
 
 // 覆盖 Codex 官方协议的送达行为。夹具取自 Codex 0.161.0 和 0.167.0 的
-// 协议帧（testdata/codex_appserver），入口是生产的 deliverOnce。
+// 协议帧（testdata/codex_appserver），经生产的送达入口下发。
 
 // T1：空闲时直发——握手回 ready，带轮次标记的那一次发出唯一一个 turn/start，按发送编号配上后回 delivered。
 func TestCodexIdleSendStartsOneTurn(t *testing.T) {
@@ -186,23 +186,61 @@ func TestCodexMCPInterjectSteersEachOnce(t *testing.T) {
 	}
 }
 
-// T10：插话撞上轮末（codex 回 -32600）——一个字都没送，回 waiting_turn 让 relay 重新握手，只送一次。
+// C2
 func TestCodexSteerAfterTurnEndWaits(t *testing.T) {
-	r := newCodexProtoRig(t, "0.167.0")
-	r.busyTurn(t, "turn-gone")
-	r.srv.handle("turn/steer", func(q *codexReplayReq) { q.reply("turn/steer.error", nil) })
-	res := r.deliver(wire.TermDeliver{DeliveryID: "mcp-late", Text: "late", Source: "mcp", Generation: "g-late", Join: true})
-	if res.Outcome != wire.DeliverWaiting || res.Reason != wire.WaitTurn {
-		t.Fatalf("轮已结束应回 waiting_turn：%+v", res)
-	}
-	r.srv.endTurn("turn-gone", "completed")
-	r.waitState(t, "变闲", r.idlePred)
-	r.srv.answerTurnStart("turn-after")
-	if res := r.deliver(wire.TermDeliver{DeliveryID: "mcp-late", Text: "late", Source: "mcp", Generation: "g-late-2"}); res.Outcome != wire.DeliverDelivered {
-		t.Fatalf("重新握手后应送达：%+v", res)
-	}
-	if n := len(r.srv.callsOf("turn/start")); n != 1 {
-		t.Fatalf("只该送一次（turn/start %d 次）", n)
+	for _, tc := range []struct {
+		name       string
+		wantSteers int
+	}{
+		{"already_idle", 0},
+		{"steer_rejected", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCodexProtoRig(t, "0.167.0")
+			r.busyTurn(t, "turn-gone")
+			finishTurn := func() {
+				r.srv.endTurn("turn-gone", "completed")
+				r.waitState(t, "轮末变闲", r.idlePred)
+			}
+			if tc.wantSteers == 0 {
+				finishTurn()
+			} else {
+				r.srv.handle("turn/steer", func(q *codexReplayReq) { q.reply("turn/steer.error", nil) })
+			}
+			deliver := func(cmd wire.TermDeliver) wire.TermDelivered {
+				t.Helper()
+				r.dispatchDelivery(t, cmd)
+				return waitCodexDeliveryReceipt(t, r.link.send, cmd.DeliveryID, 2*time.Second)
+			}
+			first := wire.TermDeliver{DeliveryID: "mcp-late", Text: "请补齐证据", Source: "mcp", WhenBusy: "interject", QueuePolicy: "wait", Generation: "g-borrowed", Join: true}
+			if res := deliver(first); res.Outcome != "waiting" || res.Reason != "waiting_turn" || res.Generation != "g-borrowed" || res.Via != "appserver" {
+				t.Fatalf("轮已结束应回 waiting_turn：%+v", res)
+			}
+			if tc.wantSteers != 0 {
+				finishTurn()
+			}
+			first.Generation, first.Join = "", false
+			if res := deliver(first); res.Outcome != "ready" || res.Generation != "" {
+				t.Fatalf("同编号重新握手应回 ready：%+v", res)
+			}
+			next := wire.TermDeliver{DeliveryID: "mcp-next", Text: "还有一条退回", Source: "mcp", WhenBusy: "interject", QueuePolicy: "wait"}
+			r.dispatchDelivery(t, next)
+			r.srv.answerTurnStart("turn-after")
+			first.Generation = "g-new"
+			if res := deliver(first); res.Outcome != "delivered" || res.Generation != "g-new" {
+				t.Fatalf("带新代际应送达：%+v", res)
+			}
+			if res := waitCodexDeliveryReceipt(t, r.link.send, next.DeliveryID, 2*time.Second); res.Outcome != "ready" || res.Generation != "" {
+				t.Fatalf("第二条应拿到自己的 ready：%+v", res)
+			}
+			starts := r.srv.callsOf("turn/start")
+			if len(starts) != 1 || starts[0].Params["clientUserMessageId"] != first.DeliveryID {
+				t.Fatalf("turn/start 应恰好一次且带送达编号：%+v", starts)
+			}
+			if n := len(r.srv.callsOf("turn/steer")); n != tc.wantSteers {
+				t.Fatalf("turn/steer 次数 = %d，期望 %d", n, tc.wantSteers)
+			}
+		})
 	}
 }
 

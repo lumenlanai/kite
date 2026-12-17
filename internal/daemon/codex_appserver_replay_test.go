@@ -353,6 +353,7 @@ func (s *codexReplayServer) answerTurnStart(turn string) {
 
 type codexProtoTestRig struct {
 	sup     *ProcSupervisor
+	link    *RelayLink
 	ps      *ptySession
 	cs      *codexProtoSession
 	srv     *codexReplayServer
@@ -422,7 +423,18 @@ func newCodexProtoRig(t *testing.T, version string) *codexProtoTestRig {
 		closeFixtureEmulator(ps)
 	})
 	t.Cleanup(cleanup)
-	return &codexProtoTestRig{sup: sup, ps: ps, cs: cs, srv: srv, frames: frames, cleanup: cleanup}
+	link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan wire.Frame, 32)}
+	return &codexProtoTestRig{sup: sup, link: link, ps: ps, cs: cs, srv: srv, frames: frames, cleanup: cleanup}
+}
+
+func (r *codexProtoTestRig) dispatchDelivery(t *testing.T, cmd wire.TermDeliver) {
+	t.Helper()
+	cmd.SessionID = r.ps.sessionID
+	frame, err := wire.NewFrame(wire.TypeTermDeliver, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.link.dispatch(frame)
 }
 
 func (r *codexProtoTestRig) deliver(cmd wire.TermDeliver) wire.TermDelivered {
@@ -443,15 +455,15 @@ func (r *codexProtoTestRig) waitState(t *testing.T, what string, pred func() boo
 // receipt 等这条送达后来补发的回执（轮末才送出的那几类）。
 func (r *codexProtoTestRig) receipt(t *testing.T, id string) wire.TermDelivered {
 	t.Helper()
-	return r.receiptWithin(t, id, 5*time.Second)
+	return waitCodexDeliveryReceipt(t, r.frames, id, 5*time.Second)
 }
 
-func (r *codexProtoTestRig) receiptWithin(t *testing.T, id string, within time.Duration) wire.TermDelivered {
+func waitCodexDeliveryReceipt(t *testing.T, frames <-chan wire.Frame, id string, within time.Duration) wire.TermDelivered {
 	t.Helper()
 	deadline := time.After(within)
 	for {
 		select {
-		case f := <-r.frames:
+		case f := <-frames:
 			if f.Type != wire.TypeTermDelivered {
 				continue
 			}

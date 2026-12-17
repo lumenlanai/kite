@@ -1,0 +1,11 @@
+{
+  "functions": 2,
+  "lines": 200,
+  "baseline": "568ce1b2786dcec75bf52155185c5ab21231c693",
+  "note": "v0.49.5 送达不卡 C2/C3",
+  "backend": {
+    "newFunctions": 2,
+    "netTestLines": 183
+  },
+  "combinedNetTestLines": 183
+}

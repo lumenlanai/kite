@@ -765,10 +765,14 @@ func (q *termDeliveryQueue) work(l *RelayLink, sid string) {
 				res.Reason = wire.WaitTool
 			}
 		}
+		// 借来的代际只对借出那一轮有效：轮已结束，先作废这一帧，再让 relay 重新握手。
+		expiredJoin := res.Outcome == wire.DeliverWaiting && res.Reason == wire.WaitTurn && cmd.Join && res.Via == codexDeliveryVia
 		changed := retry.changed(res)
 		if changed {
 			l.logDelivery("结果", sid, cmd.DeliveryID, zap.String("outcome", res.Outcome), zap.String("reason", res.Reason))
-			l.emitDelivery(res)
+			if !expiredJoin {
+				l.emitDelivery(res)
+			}
 		}
 		q.mu.Lock()
 		q.last[sid+"\x00"+cmd.DeliveryID] = res
@@ -779,7 +783,7 @@ func (q *termDeliveryQueue) work(l *RelayLink, sid string) {
 			}
 		}
 		// ready 带着轮次标记只可能来自「放弃过的代际」（I10）：这一帧到此为止，换帧由 relay 重新握手。
-		if pendingHook || res.Outcome != wire.DeliverWaiting && res.Outcome != wire.DeliverReady || res.Outcome == wire.DeliverWaiting && res.Reason == wire.WaitTurnNoInterject || res.Outcome == wire.DeliverReady && cmd.Generation != "" {
+		if expiredJoin || pendingHook || res.Outcome != wire.DeliverWaiting && res.Outcome != wire.DeliverReady || res.Outcome == wire.DeliverWaiting && res.Reason == wire.WaitTurnNoInterject || res.Outcome == wire.DeliverReady && cmd.Generation != "" {
 			delete(busy, cmd.DeliveryID)
 			// 已提交、失败或静态拒绝并入：这一帧到此为止；换帧由 relay 重新发起。
 			q.mu.Lock()
@@ -803,6 +807,9 @@ func (q *termDeliveryQueue) work(l *RelayLink, sid string) {
 				}
 			}
 			q.mu.Unlock()
+			if expiredJoin && changed {
+				l.emitDelivery(res)
+			}
 			continue
 		}
 		var busyDeadline time.Time
