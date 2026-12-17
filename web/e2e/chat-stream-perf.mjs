@@ -239,6 +239,85 @@ check(best2 <= 0, `J2 有一拍行级组件重渲染超过 2 + 本拍条目数�
 check(landed.length > 0, `J2 三遍里没有一遍在最后一拍后把 lastKey（${passes[0].lastKey}）那一行送上屏：${JSON.stringify(passes.map((p) => p.scene))}`)
 check(best3 <= 0, `J3 回放期间 ChatView 重渲染 ${passes.map((p) => `${p.chatViewRenders}/${p.chatViewBudget}`).join(' / ')}（渲染次数 / 2×拍数），最好一遍仍超 ${best3}`)
 check(bestQuietView === 0 && bestQuietRows === 0, `J4 静置 ${QUIET_MS / 1000} 秒仍有重渲染：ChatView ${bestQuietView}、行级组件 ${bestQuietRows}；${JSON.stringify(passes.map((p) => p.quietByComponent))}`)
+// ── J5 / J6：同步浮层不占位、翻页只认滚动意图（阈值与期望都是这里的字面量）──
+//   J5a ?chatTailHold=1 首屏后 1 秒内出现 chat-sync-pill（pending、position:absolute）  J5b 浮层出现与消失前后每一行的位置与高度逐像素相等
+//   J5c 尾巴被压住、阶段在跑时 chat-working 可见  J5d ?chatTailHold=fail 落成 failed、带「重试」、各行不动
+//   J6a 被卸掉的一侧静置 5 秒不再发请求  J6b 在顶部一次向上手势（3 个 wheel，间隔 50ms）older 恰好 +1，之后 2 秒不再变  J6c 内容不够滚时同样 +1
+async function openChat(search) {
+  const context = await browser.newContext({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN' })
+  const page = await context.newPage()
+  await page.addLocatorHandler(page.locator('.tut-skip'), (skip) => skip.click())
+  await page.addInitScript(() => {
+    window.__rows = () => {
+      const rows = Object.fromEntries([...document.querySelectorAll('[data-testid="chat-rows"] .chv-row[data-row-key]')].map((e) => [e.dataset.rowKey, [e.offsetTop, e.offsetHeight]]))
+      return Object.keys(rows).length > 3 ? { pill: !!document.querySelector('[data-testid="chat-sync-pill"]'), rows } : null
+    }
+  })
+  await page.goto(new URL(`/actions?${new URLSearchParams({ mock: '1', opsEligible: '1', task: 'task:t_login', session: 's_lead', ...search })}`, origin).href)
+  const [composer, easy, toChat, more] = ['chat-composer', 'uimode-pick-easy', 'stage-to-chat', 'stage-more'].map((id) => page.getByTestId(id))
+  await composer.or(easy).or(toChat).or(more).first().waitFor({ timeout: 90000 })
+  if (await easy.isVisible()) await easy.click()
+  if (!(await composer.isVisible()) && (await more.isVisible())) await more.click()
+  if (await toChat.isVisible()) await toChat.click()
+  await composer.waitFor({ timeout: 90000 })
+  return { context, page }
+}
+const sameRows = (a, b) => { const ks = Object.keys(a).filter((k) => k in b); return ks.length > 3 && ks.every((k) => a[k][0] === b[k][0] && a[k][1] === b[k][1]) }
+async function j5(mode) {
+  const { context, page } = await openChat({ chatTailHold: mode })
+  const pill = page.getByTestId('chat-sync-pill')
+  const before = await (await page.waitForFunction(() => { const r = window.__rows(); return r && !r.pill ? r : false }, null, { timeout: 60000, polling: 25 })).jsonValue()
+  const state = mode === 'fail' ? 'failed' : 'pending'
+  await page.waitForFunction((st) => document.querySelector('[data-testid="chat-sync-pill"]')?.dataset.state === st, state, { timeout: mode === 'fail' ? 30000 : 1000 })
+  const during = (await page.evaluate(() => window.__rows())).rows
+  const abs = await pill.evaluate((e) => getComputedStyle(e).position)
+  check(abs === 'absolute', `J5a 浮层 position 应为 absolute，实际 ${abs}（${mode}）`)
+  check(sameRows(before.rows, during), `J5b 浮层出现后行位置或高度变了（${mode}）：${JSON.stringify([before.rows, during])}`)
+  check(await page.getByTestId('chat-working').isVisible(), `J5c 阶段在跑、尾巴没到时 chat-working 不可见（${mode}）`)
+  await page.screenshot({ path: path.join(out, `j5-pill-${state}.png`) })
+  if (mode === 'fail') check((await page.getByTestId('chat-sync-retry').count()) === 1, 'J5d failed 态没有「重试」按钮')
+  else {
+    await page.evaluate(() => window.__kiteReleaseTail())
+    await pill.waitFor({ state: 'detached', timeout: 5000 })
+    check(sameRows(before.rows, (await page.evaluate(() => window.__rows())).rows), 'J5b 浮层消失后各行与出现前不一致')
+  }
+  await context.close()
+}
+async function j6(search, tag, scrollable) {
+  const { context, page } = await openChat(search)
+  const counts = () => page.evaluate(() => ({ ...window.__kiteConvRequests }))
+  const held = () => page.evaluate(() => document.querySelector('[data-testid="chat-scroll"]').__vueParentComponent.props.olderHeld === true)
+  // 首屏的行渲染出来再量（composer 出现时对话还可能没取回来）。
+  await page.waitForFunction((n) => document.querySelectorAll('[data-testid="chat-rows"] .chv-row[data-row-key]').length >= n, scrollable ? 30 : 3, { timeout: 60000 })
+  const dist = await page.evaluate(() => { const e = document.querySelector('[data-testid="chat-scroll"]'); return e.scrollHeight - e.clientHeight })
+  check(scrollable ? dist > 0 : dist <= 0, `${tag} 内容${scrollable ? '应当' : '不应'}有可滚距离，实际 ${dist}px`)
+  const until = Date.now() + 60000
+  while (!(await held()) && Date.now() < until) {
+    // 取回来的更早的页多是隐藏条目、不添行，对话区不会自己再量一次：每轮补发一个滚动事件，让它按当下的缓存边缘再判断要不要预取。
+    await page.evaluate(() => { const e = document.querySelector('[data-testid="chat-scroll"]'); e.scrollTop = 0; e.dispatchEvent(new Event('scroll')) })
+    await page.waitForTimeout(300)
+  }
+  check(await held(), `${tag} 滚到顶 60 秒后仍没有卸到被挡住的一侧`)
+  await page.waitForTimeout(1500)
+  const base = await counts()
+  if (scrollable) {
+    await page.waitForTimeout(5000)
+    const idle = await counts()
+    check(idle.older === base.older && idle.newer === base.newer, `J6a 静置 5 秒请求数变了：${JSON.stringify([base, idle])}`)
+  }
+  const box = await page.getByTestId('chat-scroll').boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  for (let i = 0; i < 3; i++) { await page.mouse.wheel(0, -120); await page.waitForTimeout(50) }
+  await page.waitForFunction((n) => window.__kiteConvRequests.older > n, base.older, { timeout: 10000 }).catch(() => {})
+  await page.waitForTimeout(2000)
+  const after = await counts()
+  check(after.older === base.older + 1, `${scrollable ? 'J6b' : 'J6c'} 一次向上手势后 older 应恰好 +1：${base.older} → ${after.older}`)
+  await context.close()
+}
+await j5('1')
+await j5('fail')
+await j6({ chatMockItems: '2100', chatHiddenHead: '1900' }, 'J6a/b', true)
+await j6({ chatMockItems: '1700', chatHiddenHead: '1690' }, 'J6c', false)
 const result = { thresholds: { maxLongTaskMs: MAX_LONG_TASK_MS, rowSlack: ROW_SLACK, quietMs: QUIET_MS }, best: { longestTaskMs: best1, rowOverBudgetWorst: best2, chatViewOverBudget: best3, quietChatView: bestQuietView, quietRows: bestQuietRows }, passes, failures }
 await writeFile(path.join(out, 'result.json'), JSON.stringify(result, null, 2))
 console.log(`best: ${JSON.stringify(result.best)}`)
