@@ -1209,12 +1209,33 @@ func TestSubmissionReturnRehandshakesAtTurnEnd(t *testing.T) {
 	}{
 		{"turn_done_before_receipt", true},
 		{"receipt_before_turn_done", false},
+		{"receipt_lost", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, dc, gen, returnSubmission := codexSubmissionReturns(t)
 			d := returnSubmission("sb_return")
 			id := daemonDeliveryID(d)
 			done := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: d.SessionID, Generation: gen, Code: "completed"})
+			if tc.name == "receipt_lost" {
+				// 退回的 waiting_turn 回执丢了：轮末重发不能再带借来的旧代际。
+				a.handleDaemonFrame("m1", done)
+				ctx := context.Background()
+				row, err := a.deliveries.lookup(ctx, "userA", d.SessionID, d.DeliveryID)
+				s, _ := a.sessions.Get(d.SessionID)
+				if err != nil || row.Generation != gen || s.Phase != wire.PhaseReady {
+					t.Fatalf("前提：行上仍带借来的代际、会话已回到 ready：%+v phase=%q err=%v", row, s.Phase, err)
+				}
+				if _, err := a.dispatchSessionDelivery(ctx, row, s); err != nil {
+					t.Fatal(err)
+				}
+				if frames := termDelivers(dc); len(frames) != 1 || frames[0].DeliveryID != id || frames[0].Generation != "" || frames[0].Join {
+					t.Fatalf("重发应清掉已作废的借用代际、以握手发出：%+v", frames)
+				}
+				if row, err = a.deliveries.lookup(ctx, "userA", d.SessionID, d.DeliveryID); err != nil || row.Generation != "" {
+					t.Fatalf("清掉的代际应已落库：%+v err=%v", row, err)
+				}
+				return
+			}
 			wait := wire.TermDelivered{SessionID: d.SessionID, DeliveryID: id, Generation: gen, Outcome: "waiting", Reason: "waiting_turn", Via: "appserver"}
 			if tc.doneFirst {
 				a.handleDaemonFrame("m1", done)

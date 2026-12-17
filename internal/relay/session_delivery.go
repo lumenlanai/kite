@@ -358,6 +358,20 @@ func hookHeld(d sessionDelivery) bool {
 	return hookWaiting(d) && d.Generation != ""
 }
 
+// staleBorrowedGeneration：行上的代际是借来并入别的那一轮的（不是这条自己开的轮），而那一轮已经不是当前在跑的轮。
+// 钩子待取的行与 ACP 会话的行由各自的回执分支管代际，这里不动。
+func (a *App) staleBorrowedGeneration(d sessionDelivery, s Session) bool {
+	if d.Generation == "" || isACPSession(s) || hookWaiting(d) {
+		return false
+	}
+	if s.Phase == wire.PhaseTurnRunning && s.PhaseGeneration == d.Generation {
+		return false
+	}
+	// 查不到开轮记录时分不清来源，照旧不动。
+	opened, ok := a.sessions.TurnStartedBy(s.ID, d.Generation)
+	return ok && opened != daemonDeliveryID(d)
+}
+
 func acpWaitForTurn(d sessionDelivery, s Session) bool {
 	return isACPSession(s) && d.Generation == "" && d.Outcome == wire.DeliverWaiting &&
 		(d.Reason == wire.WaitTurn || d.Reason == wire.WaitTurnNoInterject) &&
@@ -538,6 +552,14 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 	if internal && !isACPSession(s) && !a.hub.DaemonSupportsTermDeliverNativeQueue(s.MachineID) {
 		a.holdDeliveryForTurn(ctx, &d, s, "native_queue_daemon_update_required")
 		return
+	}
+	if a.staleBorrowedGeneration(d, s) {
+		// 借来的那一轮已经结束（并入被退回的回执丢了，没走到回执分支清代际）：先清掉旧代际落库，
+		// 再按不带代际的握手发出，不能拿旧代际写进下一轮。
+		d.Generation = ""
+		if a.deliveries.update(ctx, d) != nil {
+			return
+		}
 	}
 	if internal && !isACPSession(s) && s.Phase == wire.PhaseTurnRunning && s.PhaseGeneration != "" && !hookWaiting(d) {
 		d.Generation = s.PhaseGeneration

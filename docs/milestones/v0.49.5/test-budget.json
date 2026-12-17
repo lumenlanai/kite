@@ -1,11 +1,11 @@
 {
   "functions": 2,
-  "lines": 200,
+  "lines": 240,
   "baseline": "568ce1b2786dcec75bf52155185c5ab21231c693",
-  "note": "v0.49.5 送达不卡 C2/C3",
+  "note": "v0.49.5 送达不卡 C2/C3；CR-DLV-OPUS M1 回归子步骤",
   "backend": {
     "newFunctions": 2,
-    "netTestLines": 186
+    "netTestLines": 207
   },
-  "combinedNetTestLines": 186
+  "combinedNetTestLines": 207
 }
