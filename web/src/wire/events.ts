@@ -2423,6 +2423,8 @@ export interface FileTreeResponse {
   relPath: string
   entries: FileEntry[]
   error?: string
+  /** 稳定错误码：machine_unavailable / not_authorized / bad_path；只带码不带原句的响应同样是错误。 */
+  errorCode?: string
 }
 
 export interface FilePutInit {

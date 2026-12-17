@@ -24,7 +24,7 @@ import CopyButton from './CopyButton.vue'
 import { extractPasteFiles, readClipboardImageFile, hasNonTextClipboard, isEditableTarget } from '../util/clipboard'
 import { useLongPress } from '../composables/useLongPress'
 import { useBrowserGuard } from '../composables/useBrowserGuard'
-import { t } from '../i18n'
+import { t, type MessageKey } from '../i18n'
 
 // 下载守门：微信/内嵌壳里 <a download> 会被 X5 拦 / 转内置预览 → 改弹「浏览器打开」卡，
 // 不假装下载成功（红线 G1）。非内嵌壳正常走 downloadFileFromWorkspace。
@@ -178,14 +178,27 @@ function join(base: string, name: string): string {
   return base ? `${base}/${name}` : name
 }
 
+// 文件夹请求被拒时 relay 回的稳定码 → 本语言文案；表外的码用原句，原句也没有就说通用的一句。
+const FILE_ERROR_KEYS: Record<string, MessageKey> = {
+  machine_unavailable: 'files.err.machineUnavailable',
+  not_authorized: 'files.err.notAuthorized',
+  bad_path: 'files.err.badPath',
+}
+function fileErrorText(resp: { error?: string; errorCode?: string }): string {
+  const key = FILE_ERROR_KEYS[resp.errorCode ?? '']
+  if (key) return t(key)
+  if (resp.error && resp.error !== resp.errorCode) return resp.error
+  return t('files.err.unknown')
+}
+
 async function refresh() {
   if (!props.machineId || !props.root) return
   loading.value = true
   error.value = ''
   try {
     const resp = await fileTree(props.machineId, props.root, relPath.value)
-    if (resp.error) {
-      error.value = resp.error
+    if (resp.error || resp.errorCode) {
+      error.value = fileErrorText(resp)
       entries.value = []
     } else {
       // 自然序重排：daemon 侧 Go 字节序（13 排 1 后）在 web 兜正——目录在前不变、
