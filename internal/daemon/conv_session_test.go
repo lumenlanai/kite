@@ -222,11 +222,9 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	if revived := (nativeTail{path: filepath.Join(dir, file)}); !active.applyConvResync(&revived) {
 		t.Fatal("C2: streamed uploader did not resync")
 	}
-	deferred.mu.Lock()
-	staleBatch := deferred.inflight
-	deferred.mu.Unlock()
-	if staleBatch == nil {
-		t.Fatal("C2: no batch in flight before detached")
+	var staleBatch wire.ConvIngest
+	if f := nextFrame(wire.TypeConvIngest); f.Decode(&staleBatch) != nil {
+		t.Fatal("C2: invalid batch before detached")
 	}
 	waiting.onConvHelloAck(storeCap)
 	nextFrame(wire.TypeConvStreamOpen)
