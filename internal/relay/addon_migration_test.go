@@ -1,0 +1,521 @@
+package relay
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/addonpins"
+	"github.com/lumenlanai/kite/internal/addonsig"
+	"github.com/lumenlanai/kite/internal/relay/addon"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+type addonMigrationHooks struct {
+	ext.RelayPlugin
+	prepared []ext.OpsInternalCall
+	settled  int
+}
+
+func (h *addonMigrationHooks) PrepareOpsInternal(_ context.Context, _ string, in ext.OpsInternalCall) (json.RawMessage, error) {
+	h.prepared = append(h.prepared, in)
+	return json.RawMessage(`{"prepared":true}`), nil
+}
+
+func (h *addonMigrationHooks) SettleOpsInternal(_ context.Context, _ string, _ ext.OpsInternalCall, result json.RawMessage) (json.RawMessage, error) {
+	h.settled++
+	return result, nil
+}
+
+func TestOpsConnectionsBecomeAddons(t *testing.T) {
+	t.Run("0359 continues after its first statement", func(t *testing.T) {
+		pg, ctx := historyTestMySQL(t)
+		for _, query := range []string{
+			"ALTER TABLE mcp_services DROP INDEX ix_mcp_service_addon",
+			"ALTER TABLE skills DROP INDEX ix_skill_addon, DROP COLUMN addon_install_id",
+			"ALTER TABLE ops_calls DROP COLUMN addon_version",
+			"DELETE FROM schema_migrations WHERE version='0359_addon_links.sql'",
+		} {
+			_, err := pg.db.ExecContext(ctx, query)
+			mcpCheck.NoError(t, err)
+		}
+		mcpCheck.NoError(t, pg.migrateSequence(ctx))
+		var count int
+		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM schema_migrations WHERE version='0359_addon_links.sql'").Scan(&count))
+		mcpCheck.Equal(t, 1, count)
+		for _, query := range []string{
+			"SELECT addon_install_id FROM mcp_services FORCE INDEX (ix_mcp_service_addon) LIMIT 0",
+			"SELECT addon_install_id FROM skills FORCE INDEX (ix_skill_addon) LIMIT 0",
+			"SELECT addon_version FROM ops_calls LIMIT 0",
+		} {
+			rows, err := pg.db.QueryContext(ctx, query)
+			mcpCheck.NoError(t, err)
+			mcpCheck.NoError(t, rows.Close())
+		}
+	})
+	t.Run("signed preload, failure isolation and a rollback cycle", func(t *testing.T) {
+		app, _, daemon := setupMCP(t)
+		ctx := t.Context()
+		public, private, err := ed25519.GenerateKey(rand.Reader)
+		mcpCheck.NoError(t, err)
+		app.addonKeysForTest = addonsig.KeySet{{ID: "migration-fixture", Public: public}}
+		app.cfg.addonDir = t.TempDir()
+		preload := filepath.Join(app.cfg.addonDir, "preload")
+		var downloads int32
+		app.addons.download = &http.Client{Transport: opsTestTransport(func(*http.Request) (*http.Response, error) {
+			downloads++
+			return nil, errors.New("unexpected package download")
+		})}
+		digest := func(raw []byte) string {
+			sum := sha256.Sum256(raw)
+			return hex.EncodeToString(sum[:])
+		}
+		const member, session = "user-alice", "s-mcp-fixture"
+		services := make(map[string]mcpService)
+		bindings := make(map[string]mcpBinding)
+		receipts := make(map[string]opsCall)
+		created := time.Now().Add(-time.Hour).UnixMilli()
+		var repairPath string
+		var repairBody []byte
+		for _, pin := range addonpins.Official {
+			name := pin.Name
+			manifest := []byte(fmt.Sprintf(`{"name":%q,"version":%q,"extensions":{"com.lumenlan.kite":{
+				"protocol":"1.0","toolPrefix":%q,"displayName":{"en":"Migration fixture"},
+				"category":"ops","tools":{"get_account":{"risk":"read","role":"health","label":{"en":"Account"}},
+					"list_resources":{"risk":"read","role":"resources","label":{"en":"Resources"}}}}}}`, name, pin.Version, name))
+			var archive bytes.Buffer
+			zipper := zip.NewWriter(&archive)
+			mcpCheck.NoError(t, zipper.AddFS(fstest.MapFS{
+				"plugin.json":             {Data: manifest},
+				"mcp.json":                {Data: []byte(`{"mcpServers":{"fixture":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}}`)},
+				"skills/fixture/SKILL.md": {Data: []byte("# Migration fixture\n")},
+			}))
+			mcpCheck.NoError(t, zipper.Close())
+			artifact := addon.Artifact{Platform: "any", SHA256: digest(archive.Bytes()),
+				URL: addon.PackageOrigin + "/v1/packages/" + name + "/" + pin.Version + "/fixture.zip"}
+			release, err := json.Marshal(addon.Release{Name: name, Version: pin.Version, Protocol: "1.0", Source: "official",
+				ManifestSHA256: digest(manifest), Artifacts: []addon.Artifact{artifact}})
+			mcpCheck.NoError(t, err)
+			signature, err := json.Marshal(gin.H{"keyId": "migration-fixture", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, release))})
+			mcpCheck.NoError(t, err)
+			dir := filepath.Join(preload, "releases", name, pin.Version)
+			mcpCheck.NoError(t, os.MkdirAll(dir, 0700))
+			releasePath := filepath.Join(dir, "release.json")
+			pin.ReleaseSHA256 = digest(release)
+			if name == "cloudflare" {
+				repairPath, repairBody = releasePath, bytes.Clone(release)
+				release = append(release, '\n')
+			}
+			mcpCheck.NoError(t, os.WriteFile(releasePath, release, 0600))
+			mcpCheck.NoError(t, os.WriteFile(filepath.Join(dir, "release.json.sig"), signature, 0600))
+			mcpCheck.NoError(t, os.WriteFile(filepath.Join(preload, artifact.SHA256+".zip"), archive.Bytes(), 0600))
+			app.addonPinsForTest = append(app.addonPinsForTest, pin)
+			service := mcpService{ID: "mcp_seed_" + name, Scope: "user", ScopeID: member, Name: name,
+				DisplayName: "Migration fixture", Endpoint: "builtin:" + name, AuthKind: "token",
+				CreatedBy: member, CreatedAt: created, UpdatedAt: created, State: "enabled", CatalogID: name,
+				Policy: wire.OpsPolicy{Read: "direct", Write: "ask", Cost: "off", Delete: "ask", Unrated: "off"}}
+			if name == "github" {
+				service.EgressMachineID, service.EgressHosts = "m-mcp-fixture", []string{"mosaic.example"}
+			}
+			if name == "postmark" {
+				service.State = "disabled"
+			}
+			tool := mcpCatalogTool{Name: "get_account", ExposedName: name + "__get_account", Title: "Fixture",
+				Risk: "read", ReadOnly: true, Access: "open", InputSchema: json.RawMessage(`{"type":"object"}`)}
+			if name == "aliyun" {
+				tool.Access = "grant"
+			}
+			secret, err := app.sealMCP(bindingMCPAAD(service.ID, member), `{"v":2,"fields":{"token":"migration-test"}}`)
+			mcpCheck.NoError(t, err)
+			binding := mcpBinding{ServiceID: service.ID, Member: member, State: "authorized",
+				SecretCT: secret, CreatedAt: created, UpdatedAt: created}
+			call := newOpsCall(member, session, "", "session", nil)
+			call.setTool(service, tool, nil)
+			call.Status, call.FinishedAt = "succeeded", created
+			mcpCheck.NoError(t, app.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+				if err := insertMCPService(ctx, tx, service, []mcpCatalogTool{tool}); err != nil {
+					return err
+				}
+				if err := app.mcp.store.insertBinding(ctx, tx, binding); err != nil {
+					return err
+				}
+				return insertOpsCall(ctx, tx, call)
+			}))
+			services[name], err = app.mcp.store.getService(ctx, service.ID)
+			mcpCheck.NoError(t, err)
+			bindings[name], err = app.mcp.store.getBinding(ctx, service.ID, member)
+			mcpCheck.NoError(t, err)
+			receipts[name], err = app.opsCalls().get(ctx, call.ID)
+			mcpCheck.NoError(t, err)
+		}
+		app.backfillOpsAddons(ctx)
+		mcpCheck.Zero(t, downloads)
+		installs := make(map[string]addonInstall)
+		for name, before := range services {
+			after, err := app.mcp.store.getService(ctx, before.ID)
+			mcpCheck.NoError(t, err)
+			id := after.AddonInstallID
+			after.AddonInstallID = ""
+			mcpCheck.Equal(t, before, after)
+			binding, err := app.mcp.store.getBinding(ctx, before.ID, member)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, bindings[name], binding)
+			call, err := app.opsCalls().get(ctx, receipts[name].ID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, receipts[name], call)
+			if name == "cloudflare" {
+				mcpCheck.Equal(t, "", id)
+				view, ok := app.backfillView(after, true)
+				mcpCheck.True(t, ok)
+				mcpCheck.Equal(t, "failed", view.State)
+				mcpCheck.Equal(t, backfillPackageMissing, view.Code)
+				continue
+			}
+			install, err := app.addons.getInstall(ctx, id)
+			mcpCheck.NoError(t, err)
+			installs[name] = install
+			mcpCheck.Equal(t, name, install.Name)
+			mcpCheck.Equal(t, name, install.ToolPrefix)
+			mcpCheck.Equal(t, "1.0.0", install.Version)
+			state := "active"
+			if name == "postmark" {
+				state = "disabled"
+			}
+			mcpCheck.Equal(t, state, install.State)
+			if name == "github" {
+				mcpCheck.Equal(t, "machine", install.RunKind)
+				mcpCheck.Equal(t, before.EgressMachineID, install.RunMachineID.String)
+			} else {
+				mcpCheck.Equal(t, "cloud", install.RunKind)
+			}
+		}
+		call := func(name string) wire.ActionToolResponse {
+			return mcpTestCall(t, app, daemon, session, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: name})
+		}
+		upstreamCalls := 0
+		app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			var rpc struct{ Method string }
+			if err := json.NewDecoder(req.Body).Decode(&rpc); err != nil {
+				return nil, err
+			}
+			var result string
+			switch rpc.Method {
+			case "initialize":
+				result = `{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}`
+			case "notifications/initialized":
+				return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+			case "tools/call":
+				upstreamCalls++
+				result = `{"content":[],"structuredContent":{"account":"Signed fixture"}}`
+			default:
+				return nil, fmt.Errorf("unexpected MCP method %q", rpc.Method)
+			}
+			raw := []byte(`{"jsonrpc":"2.0","id":1,"result":` + result + `}`)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(raw)),
+				Header: http.Header{"Content-Type": {"application/json"}}}, nil
+		})
+		legacy := call("aliyun__get_account")
+		mcpCheck.Equal(t, sessiontools.ErrToolRenamed, legacy.ErrorCode)
+		mcpCheck.Contains(t, string(legacy.Detail), `"use":"aliyun_get_account"`)
+		mcpCheck.Equal(t, "plugin_unavailable", call("cloudflare_get_account").ErrorCode)
+		outdated := call("github_get_account")
+		mcpCheck.Equal(t, "mcp_machine_unavailable", outdated.ErrorCode)
+		mcpCheck.Contains(t, string(outdated.Detail), `"machineState":"outdated"`)
+		mcpCheck.Equal(t, 0, upstreamCalls)
+		for _, name := range []string{"aliyun_list_resources", "volcengine_get_account"} {
+			reply := call(name)
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+			mcpCheck.Contains(t, string(reply.Data), "Signed fixture")
+		}
+		mcpCheck.Equal(t, 2, upstreamCalls)
+		effective, err := app.resolveMCP(ctx, member)
+		mcpCheck.NoError(t, err)
+		for _, name := range []string{"aliyun", "github"} {
+			service := services[name]
+			tools, err := effective.tools(ctx, service.ID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Len(t, tools, 2)
+			mcpCheck.Equal(t, "get_account", tools[0].Name)
+			mcpCheck.Equal(t, "list_resources", tools[1].Name)
+			mcpCheck.Equal(t, "direct", opsPolicyFor(service, tools[0]))
+			stored, err := app.mcp.store.listTools(ctx, service.ID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Len(t, stored, 1)
+			mcpCheck.Equal(t, name+"__get_account", stored[0].ExposedName)
+			mcpCheck.Equal(t, stored[0].Access, tools[0].Access)
+		}
+		postmark, err := app.setAddonState(ctx, member, installs["postmark"].ID, "active", nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "active", postmark.State)
+		service, err := app.mcp.store.getService(ctx, services["postmark"].ID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "enabled", service.State)
+		mcpCheck.NoError(t, os.WriteFile(repairPath, repairBody, 0600))
+		retried, err := app.retryBackfillService(ctx, member, services["cloudflare"])
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "active", retried.State)
+		// Old relay ignores plugin IDs. Simulate losing a link and deleting one
+		// other service while that old relay is serving the same data.
+		removed, relinked := services["volcengine"].ID, services["aliyun"].ID
+		_, err = app.addons.db.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=?", removed)
+		mcpCheck.NoError(t, err)
+		_, err = app.addons.db.ExecContext(ctx, "UPDATE mcp_services SET addon_install_id=NULL WHERE id=?", relinked)
+		mcpCheck.NoError(t, err)
+		app.backfillOpsAddons(ctx)
+		_, err = app.addons.getInstall(ctx, installs["volcengine"].ID)
+		mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
+		var guides int
+		mcpCheck.NoError(t, app.addons.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM skills WHERE addon_install_id=?", installs["volcengine"].ID).Scan(&guides))
+		mcpCheck.Equal(t, 0, guides)
+		service, err = app.mcp.store.getService(ctx, relinked)
+		mcpCheck.NoError(t, err)
+		mcpCheck.NotEmpty(t, service.AddonInstallID)
+		mcpCheck.NotEqual(t, installs["aliyun"].ID, service.AddonInstallID)
+		service, err = app.mcp.store.getService(ctx, services["github"].ID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, installs["github"].ID, service.AddonInstallID)
+		mcpCheck.Zero(t, downloads)
+	})
+	t.Run("frozen preview and reconciliation", func(t *testing.T) {
+		hooks := &addonMigrationHooks{RelayPlugin: frameTestPlugin{name: "migration-hooks"}}
+		app, router, daemon := setupMCP(t, hooks)
+		ctx := t.Context()
+		const member, session = "user-alice", "s-mcp-fixture"
+		serveSignedAddonFixture(t, app, "official", "1.0.0", `,"reconcileTool":"finish",
+			"credentials":{"type":"token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+			"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{category: "ops", tools: `{
+			"offer":{"risk":"read","role":"quote_server","label":{"en":"Quote"}},
+			"provision":{"risk":"cost","internal":true,"role":"create_server","previewTool":"plan","reconcilable":true,"label":{"en":"Create"}},
+			"discard":{"risk":"delete","internal":true,"role":"release_server","previewTool":"plan","label":{"en":"Release"}},
+			"plan":{"risk":"read","internal":true,"label":{"en":"Plan"}},
+			"finish":{"risk":"read","internal":true,"label":{"en":"Reconcile"}},
+			"change":{"risk":"write","reconcilable":true,"label":{"en":"Change"}},
+			"report":{"risk":"read","label":{"en":"Report"}},
+			"invalid":{"risk":"read","label":{"en":"Invalid"}}
+		}`})
+		web := relaytestHTTP(router, "alice")
+		add := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
+			Scope: "user", IdempotencyKey: "migration-roles", Fields: map[string]string{"token": "roles-fixture"}})
+		mcpCheck.Equal(t, http.StatusOK, add.Code, add.Body.String())
+		var added struct{ ServiceID string }
+		mcpCheck.NoError(t, json.Unmarshal(add.Body.Bytes(), &added))
+		service, err := app.mcp.store.getService(ctx, added.ServiceID)
+		mcpCheck.NoError(t, err)
+		awaitAddonActive(t, app, service.AddonInstallID)
+		client := app.mcp.upstream.outbound.client
+		prior := client.Transport
+		previewCalls, runs := 0, 0
+		omitQuote, timeoutWrite := false, false
+		var firstPreview, executedPreview, executedArgs json.RawMessage
+		var reconciled []struct {
+			CallID, Status     string
+			Arguments, Preview json.RawMessage
+		}
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			raw, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			var request struct {
+				Method string
+				Params struct {
+					Name      string
+					Arguments json.RawMessage
+					Meta      map[string]json.RawMessage `json:"_meta"`
+				}
+			}
+			if err := json.Unmarshal(raw, &request); err != nil {
+				return nil, err
+			}
+			if request.Method != "tools/call" {
+				req.Body = io.NopCloser(bytes.NewReader(raw))
+				return prior.RoundTrip(req)
+			}
+			data := gin.H{}
+			failed := false
+			switch request.Params.Name {
+			case "plan":
+				previewCalls++
+				if previewCalls == 1 {
+					firstPreview = request.Params.Meta["com.lumenlan.kite/preview"]
+				}
+				data["summary"] = wire.LocalText{EN: "Plan"}
+				data["hashFields"], data["n"] = gin.H{"stable": true}, previewCalls
+				if !omitQuote {
+					data["quote"] = wire.OpsQuote{Per: "hour"}
+				}
+			case "provision":
+				runs++
+				executedArgs = request.Params.Arguments
+				executedPreview = request.Params.Meta["com.lumenlan.kite/preview"]
+			case "finish":
+				var in struct {
+					CallID, Status     string
+					Arguments, Preview json.RawMessage
+				}
+				if err := json.Unmarshal(request.Params.Meta["com.lumenlan.kite/reconcile"], &in); err != nil {
+					return nil, err
+				}
+				reconciled = append(reconciled, in)
+				data["status"] = "succeeded"
+				if len(reconciled) == 1 {
+					data["status"] = "unknown"
+				}
+			case "invalid":
+				failed, data["code"], data["field"] = true, "mcp_input_invalid", "region"
+			case "change":
+				if timeoutWrite {
+					return nil, context.DeadlineExceeded
+				}
+				fallthrough
+			case "report":
+				failed, data["code"] = true, "ops_outcome_unknown"
+			}
+			body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": gin.H{
+				"content": []gin.H{}, "structuredContent": data, "isError": failed,
+			}})
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
+				Header: http.Header{"Content-Type": {"application/json"}}}, err
+		})
+		host := app.MCP().Ops()
+		quote := &ext.OpsServerQuote{PriceCeiling: json.Number("1.25")}
+		input := ext.OpsInternalCall{Owner: member, Member: member, ServiceID: service.ID, Via: "internal",
+			Tool: "create_server", Args: json.RawMessage(`{"quoteId":"fixture"}`), ServerQuote: quote, IdempotencyKey: "quote"}
+		open, err := host.Open(ctx, input)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "awaiting_confirmation", open.Status)
+		expected, err := json.Marshal(gin.H{"serverQuote": quote})
+		mcpCheck.NoError(t, err)
+		mcpCheck.JSONEq(t, string(expected), string(firstPreview))
+		get := func(id string) opsCall {
+			t.Helper()
+			row, err := app.opsCalls().get(ctx, id)
+			mcpCheck.NoError(t, err)
+			return row
+		}
+		confirmed, err := host.Confirm(ctx, member, open.CallID, member, get(open.CallID).PreviewHash)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "succeeded", confirmed.Status)
+		mcpCheck.Len(t, hooks.prepared, 1)
+		mcpCheck.Equal(t, quote, hooks.prepared[0].ServerQuote)
+		mcpCheck.JSONEq(t, string(input.Args), string(hooks.prepared[0].Args))
+		mcpCheck.JSONEq(t, `{"prepared":true}`, string(executedArgs))
+		mcpCheck.Contains(t, string(executedPreview), `"n":2`)
+		mcpCheck.Contains(t, string(get(open.CallID).Preview), `"n":2`)
+		mcpCheck.Equal(t, 1, hooks.settled)
+		mcpCheck.Equal(t, 1, runs)
+		for range 3 {
+			app.reconcileOpsCalls(ctx, time.Now())
+			mcpCheck.Equal(t, "succeeded", get(open.CallID).Status)
+		}
+		mcpCheck.Len(t, reconciled, 2)
+		mcpCheck.Equal(t, "succeeded", reconciled[0].Status)
+		mcpCheck.Contains(t, string(reconciled[0].Preview), `"n":2`)
+		mcpCheck.Len(t, get(open.CallID).ArgsCT, 0)
+
+		input.IdempotencyKey = "missing-quote"
+		omitQuote = true
+		missing, err := host.Open(ctx, input)
+		mcpCheck.Equal(t, "ops_upstream_rejected", opsFailureCode(err))
+		mcpCheck.Len(t, missing.DecisionIDs, 0)
+		omitQuote = false
+		input.Tool, input.IdempotencyKey = "release_server", "missing-target"
+		_, err = host.Open(ctx, input)
+		mcpCheck.Equal(t, "ops_upstream_rejected", opsFailureCode(err))
+		input.Tool, input.IdempotencyKey = "create_server", "changed-binding"
+		waiting, err := host.Open(ctx, input)
+		mcpCheck.NoError(t, err)
+		_, err = app.mcp.store.db.ExecContext(ctx, "UPDATE mcp_bindings SET updated_at_ms=updated_at_ms+1 WHERE service_id=?", service.ID)
+		mcpCheck.NoError(t, err)
+		stale, err := host.Confirm(ctx, member, waiting.CallID, member, get(waiting.CallID).PreviewHash)
+		mcpCheck.Equal(t, "ops_preview_stale", opsFailureCode(err))
+		mcpCheck.Equal(t, "stale", stale.Status)
+		mcpCheck.Equal(t, 1, runs)
+
+		setMode := func(mode string) {
+			t.Helper()
+			_, err := app.mcp.store.db.ExecContext(ctx, "UPDATE mcp_services SET write_mode=? WHERE id=?", mode, service.ID)
+			mcpCheck.NoError(t, err)
+		}
+		invoke := func(tool, args string) wire.ActionToolResponse {
+			return mcpTestCall(t, app, daemon, session, wire.MethodMCPServicesCall,
+				wire.MCPServicesCall{Name: "mosaic_" + tool, Arguments: json.RawMessage(args)})
+		}
+		findCall := func(tool, args string) opsCall {
+			t.Helper()
+			var id string
+			mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(ctx, `SELECT id FROM ops_calls WHERE service_id=?
+				AND tool=? AND args_sha=? ORDER BY created_at_ms DESC,id DESC LIMIT 1`, service.ID, tool, opsDigest([]byte(args))).Scan(&id))
+			return get(id)
+		}
+		setMode("direct")
+		const args = `{"asset":"fixture"}`
+		timeoutWrite = true
+		mcpCheck.Equal(t, "ops_outcome_unknown", invoke("change", args).ErrorCode)
+		write := findCall("change", args)
+		mcpCheck.Equal(t, "unknown", write.Status)
+		app.reconcileOpsCalls(ctx, time.Now())
+		mcpCheck.Equal(t, args, string(reconciled[len(reconciled)-1].Arguments))
+		mcpCheck.Equal(t, "succeeded", get(write.ID).Status)
+		app.reconcileOpsCalls(ctx, time.Now())
+		mcpCheck.Len(t, get(write.ID).ArgsCT, 0)
+		const agedArgs = `{"asset":"aged"}`
+		mcpCheck.Equal(t, "ops_outcome_unknown", invoke("change", agedArgs).ErrorCode)
+		aged := findCall("change", agedArgs)
+		_, err = app.opsCalls().db.ExecContext(ctx, "UPDATE ops_calls SET finished_at_ms=? WHERE id=?",
+			time.Now().Add(-opsReconcileWindow-time.Minute).UnixMilli(), aged.ID)
+		mcpCheck.NoError(t, err)
+		app.sweepOpsCalls(ctx, time.Time{})
+		mcpCheck.Len(t, get(aged.ID).ArgsCT, 0)
+
+		timeoutWrite = false
+		const unknownArgs = `{"asset":"unknown"}`
+		mcpCheck.Equal(t, "ops_outcome_unknown", invoke("change", unknownArgs).ErrorCode)
+		unknown := findCall("change", unknownArgs)
+		mcpCheck.Equal(t, "unknown", unknown.Status)
+		mcpCheck.True(t, len(unknown.ArgsCT) > 0)
+		setMode("ask")
+		repeat := invoke("change", unknownArgs)
+		var confirmation struct {
+			Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
+		}
+		mcpCheck.NoError(t, json.Unmarshal(repeat.Data, &confirmation))
+		mcpCheck.Equal(t, "needs_confirmation", confirmation.Structured.Status)
+		mcpCheck.Contains(t, string(get(confirmation.Structured.CallID).Preview), `"priorUnknown":true`)
+		app.reconcileOpsCalls(ctx, time.Now())
+		mcpCheck.Equal(t, unknown.ID, reconciled[len(reconciled)-1].CallID)
+		mcpCheck.Equal(t, "ops_upstream_rejected", invoke("report", "{}").ErrorCode)
+		read := findCall("report", "{}")
+		mcpCheck.Equal(t, "failed", read.Status)
+		mcpCheck.Len(t, read.ArgsCT, 0)
+
+		_, denied := app.mcpServicesCall(ctx, mcpSessionIdentity{member: member, via: "external", attended: true}, "", session,
+			json.RawMessage(`{"name":"mosaic_invalid"}`))
+		if denied == nil {
+			t.Fatal("expected invalid delegated arguments")
+		}
+		mcpCheck.Equal(t, "mcp_input_invalid", denied.Code)
+		mcpCheck.Equal(t, "region", denied.Field)
+	})
+}
