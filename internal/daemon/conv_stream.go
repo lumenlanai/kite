@@ -70,6 +70,9 @@ type convStream struct {
 	pending        map[int64]struct{}
 	hides          []wire.ConvSeqRange
 	reanchor       []wire.ConvReanchor
+	carry          *wire.ConvCursor
+	carrySettled   bool
+	carryEpoch     uint64
 	frozen         []wire.ConvIngest
 	sealing        bool
 	reseed         bool
@@ -266,6 +269,13 @@ func (s *convStream) add(p convproj.IngestProgress) {
 	}
 	if p.Rebuild != nil {
 		s.sealing = false
+		s.carry = &wire.ConvCursor{Gen: p.Rebuild.NewGen}
+		s.carrySettled = false
+		s.carryEpoch++
+	}
+	if p.Settled {
+		s.carrySettled = true
+		s.force = true
 	}
 	s.force = s.force || p.TurnEnded
 	s.publishDiagLocked()
@@ -362,7 +372,31 @@ func (s *convStream) beginResync() {
 	clear(s.touched)
 	s.resets++
 	s.settled, s.reconcile, s.reconcileDue = nil, nil, false
+	s.inflight, s.frozen = nil, nil
+	s.reanchor, s.hides, s.hideFromSrc = nil, nil, nil
+	s.dropCarryLocked()
+	s.firstSentAt.Store(0)
+	s.sentAt, s.retryAt = time.Time{}, time.Time{}
 	s.mu.Unlock()
+}
+
+func (s *convStream) dropCarryLocked() {
+	s.carry = nil
+	s.carrySettled = false
+	s.carryEpoch++
+}
+
+func (s *convStream) closeIncomplete() {
+	if s == nil {
+		return
+	}
+	s.markIncomplete("", "")
+	s.mu.Lock()
+	s.mode = convStreamClosed
+	s.firstSentAt.Store(0)
+	s.publishDiagLocked()
+	s.mu.Unlock()
+	s.signal()
 }
 
 func (s *convStream) finishResync(state wire.ConvStreamState) {
@@ -475,6 +509,14 @@ func (s *convStream) flush(now time.Time) bool {
 	reanchor := slices.Clone(s.reanchor[:min(len(s.reanchor), convIngestItems)])
 	hideFromSrc := s.hideFromSrc
 	end, caught := s.endValue, s.caughtUp
+	takesAll := len(reanchor) == len(s.reanchor) && len(hides) == len(s.hides) && hideFromSrc == s.hideFromSrc
+	release := s.carry != nil && s.carrySettled && takesAll
+	hold := s.carry != nil && !release
+	var held wire.ConvCursor
+	if hold {
+		held, end = *s.carry, nil
+	}
+	epoch := s.carryEpoch
 	limit := convIngestItems
 	if hideFromSrc != nil {
 		limit = 0
@@ -506,12 +548,15 @@ func (s *convStream) flush(now time.Time) bool {
 	req.Support = &support
 	oversize := fitConvBatch(s.session, &req, items, positions, len(seqs), end, caught)
 	s.mu.Lock()
-	if s.mode != mode || s.sealing || len(s.frozen) > 0 {
+	if s.mode != mode || s.sealing || len(s.frozen) > 0 || s.carryEpoch != epoch {
 		s.mu.Unlock()
 		return true
 	}
 	if oversize {
 		s.noteReject("item_too_large", false)
+	}
+	if hold {
+		req.Cursor = held
 	}
 	if s.incomplete && req.End != nil {
 		end := *req.End
@@ -523,6 +568,9 @@ func (s *convStream) flush(now time.Time) bool {
 	s.reanchor = s.reanchor[len(reanchor):]
 	if s.hideFromSrc == hideFromSrc {
 		s.hideFromSrc = nil
+	}
+	if release {
+		s.dropCarryLocked()
 	}
 	if req.CaughtUp {
 		s.caughtUp = false
@@ -847,6 +895,7 @@ func (s *convStream) sealGeneration() {
 	clear(s.pending)
 	s.resets++
 	nextBatch := s.nextBatch
+	carry := s.carry
 	hides, source := s.hides, s.hideFromSrc
 	s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil
 	s.mu.Unlock()
@@ -874,6 +923,12 @@ func (s *convStream) sealGeneration() {
 		Hide: &hide, Through: last.Through, Cursor: cursor})
 
 	s.mu.Lock()
+	if carry != nil {
+		for i := range frozen[:len(frozen)-1] {
+			frozen[i].Cursor = *carry
+		}
+	}
+	s.dropCarryLocked()
 	if oversize {
 		s.noteReject("item_too_large", false)
 	}
@@ -919,6 +974,7 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 			// they are dropped, and the wait for the next hello.ack is not timed
 			// as an upload.
 			s.inflight, s.frozen, s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil, nil, nil
+			s.dropCarryLocked()
 			s.firstSentAt.Store(0)
 			s.sentAt, s.retryAt = time.Time{}, time.Time{}
 		}
@@ -1024,9 +1080,9 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 		case "session_unknown", "stream_deleted":
 			s.mode = convStreamClosed
 		case "batch_invalid":
-			// The relay stays on the old generation after refusing a rebuild.
-			// Reopen and resync so the next generation is built from its cursor.
-			reopen = s.inflight.Rebuild != nil
+			// Reopen at the relay cursor to replay the rejected generation or
+			// regenerate reanchors and hides that did not commit.
+			reopen = s.inflight.Rebuild != nil || len(s.inflight.Reanchor) > 0 || len(s.inflight.Hides) > 0 || s.inflight.HideFromSrc != nil
 		}
 		if ack.Code != "stream_deleted" {
 			s.noteReject(ack.Code, false)
@@ -1044,6 +1100,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 			s.mode, s.initial, s.reseed = convStreamOpening, true, true
 			s.openAt, s.resync, s.committed = time.Time{}, nil, nil
 			s.frozen, s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil, nil
+			s.dropCarryLocked()
 		}
 	}
 	s.signal()

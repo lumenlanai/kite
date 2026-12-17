@@ -466,6 +466,7 @@ func (p *Projection) SettleRebuild() {
 		return
 	}
 	i.rebuildCarry = false
+	i.settled = true
 	for _, item := range p.st.order {
 		if _, ok := i.carried[item.ID]; ok && item.Ver == i.published[item.ID] {
 			i.reanchor = append(i.reanchor, wire.ConvReanchor{ID: item.ID, Seq: item.Seq, Ver: item.Ver, Src: i.source[item.ID].src})

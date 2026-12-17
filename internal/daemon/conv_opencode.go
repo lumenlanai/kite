@@ -189,14 +189,7 @@ func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {
 	if ended && err != nil {
 		// The ended session cannot be replayed onto the relay's sequence; the
 		// uploader stops and the relay seals the stream as incomplete.
-		stream := s.convStream
-		stream.markIncomplete("", "")
-		stream.mu.Lock()
-		stream.mode = convStreamClosed
-		stream.firstSentAt.Store(0)
-		stream.publishDiagLocked()
-		stream.mu.Unlock()
-		stream.signal()
+		s.convStream.closeIncomplete()
 		return
 	}
 	if ended {

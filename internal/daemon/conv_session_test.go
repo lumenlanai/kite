@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -565,19 +566,19 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	proj := convproj.New(opt)
 	stream.proj, stream.mode = proj, convStreamStreaming
 	session := &ptySession{convProj: proj, convStream: stream, convVendor: convproj.VendorCodex}
-	feed := func(generation, count int) {
+	feedFrom := func(proj *convproj.Projection, generation, first, count int, start int64) {
 		proj.SetSource(fmt.Sprintf("rollout-%d.jsonl", generation))
 		lines := make([]convproj.Line, 0, count)
-		var start int64
-		for i := 1; i <= count; i++ {
+		for i := first; i < first+count; i++ {
 			ordinal := int64(generation*1000 + i)
-			raw := []byte(fmt.Sprintf(`{"timestamp":"2026-11-01T00:00:00Z","ordinal":%d,"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"UserMessage","id":"g%d-%d","content":[{"type":"text","text":"message"}]}}}`, ordinal, generation, i))
+			raw := []byte(fmt.Sprintf(`{"timestamp":"2026-11-01T00:00:00Z","ordinal":%d,"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"UserMessage","id":"g%d-%d","content":[{"type":"text","text":"%s"}]}}}`, ordinal, generation, i, strings.Repeat("回放正文。", 20)))
 			end := start + int64(len(raw)) + 1
 			lines = append(lines, convproj.Line{Data: raw, Off: start, End: end, Ordinal: ordinal, Anchor: strconv.FormatInt(ordinal, 10)})
 			start = end
 		}
 		proj.FeedBatchNoDefer(lines, time.Now().UnixMilli())
 	}
+	feed := func(generation, count int) { feedFrom(proj, generation, 1, count, 0) }
 	feed(0, 1)
 	stream.force = true
 	firstSent := time.Now()
@@ -735,6 +736,167 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		len(batch.Reanchor) != 1 || batch.Reanchor[0].ID != "rollback:g2-1" || batch.Reanchor[0].Seq != gen2[0].Seq || batch.Reanchor[0].Ver != gen2[0].Ver || batch.Reanchor[0].Src.Pos != 2001 {
 		t.Fatalf("mismatched cursor did not reuse the retained item and hide only %d: %+v", last, batch)
 	}
+
+	const rollout = "rollout-2.jsonl"
+	start := wire.ConvCursor{Gen: 3}
+	gone := []wire.ConvSeqRange{{From: 131, To: 131}}
+	seqID := func(id string, seq, ver int64) wire.ConvSeqID {
+		return wire.ConvSeqID{Seq: seq, Ver: ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(id)))}
+	}
+	committed := make([]wire.ConvSeqID, 0, 131)
+	for i := 1; i <= 130; i++ {
+		committed = append(committed, seqID(fmt.Sprintf("rollback:g2-%d", i), int64(i), 1))
+	}
+	committed = append(committed, seqID("rollback:g1-gone", 131, 1))
+	resync := func(s *ptySession, cursor wire.ConvCursor, through int64, ids []wire.ConvSeqID) int64 {
+		t.Helper()
+		s.convStream.onState(wire.ConvStreamState{SessionID: "rollback", State: "live", Gen: cursor.Gen,
+			Cursor: &cursor, Through: through, MaxSeq: through, Committed: ids})
+		tail := nativeTail{path: rollout}
+		if !s.applyConvResync(&tail) {
+			t.Fatalf("did not seed at relay cursor %+v", cursor)
+		}
+		return tail.offset
+	}
+	restart := func(cursor wire.ConvCursor, through int64, ids []wire.ConvSeqID) (*ptySession, int64) {
+		l := &RelayLink{send: make(chan linkItem, 4), cfg: &Config{Archive: true}}
+		l.onConvHelloAck([]string{"conv.store.v1"})
+		st := l.newConvStream("rollback", convproj.VendorCodex, "", "", "")
+		o := opt
+		st.options(&o)
+		st.proj = convproj.New(o)
+		l.convStreams.Store(st.session, st)
+		s := &ptySession{convProj: st.proj, convStream: st, convVendor: convproj.VendorCodex}
+		return s, resync(s, cursor, through, ids)
+	}
+	nextBatch := func(s *ptySession) wire.ConvIngest {
+		t.Helper()
+		s.convStream.flush(time.Now().Add(time.Minute))
+		var req wire.ConvIngest
+		select {
+		case f := <-s.convStream.link.send:
+			if f.Type != wire.TypeConvIngest || f.Decode(&req) != nil {
+				t.Fatalf("expected conv.ingest, got %s", f.Type)
+			}
+		default:
+			t.Fatal("no ingestion frame after flush")
+		}
+		return req
+	}
+	ack := func(s *ptySession, req wire.ConvIngest) {
+		s.convStream.onAck(wire.ConvIngestAck{Batch: req.Batch, Result: "ok", Through: req.Through})
+	}
+	replay := func() (*ptySession, wire.ConvIngest) {
+		t.Helper()
+		s, _ := restart(mismatch, 131, committed)
+		feedFrom(s.convProj, 2, 1, 131, 0)
+		rebuild := nextBatch(s)
+		if rebuild.Rebuild == nil || rebuild.Rebuild.NewGen != 3 {
+			t.Fatalf("expected rebuild to generation 3, got %+v", rebuild.Rebuild)
+		}
+		ack(s, rebuild)
+		req := nextBatch(s)
+		if len(req.Items) != 1 || req.Items[0].Item.Seq != 132 || !reflect.DeepEqual(req.Cursor, start) {
+			t.Fatalf("replay batch should send only seq 132 at the rebuild start: cursor=%+v items=%d", req.Cursor, len(req.Items))
+		}
+		return s, req
+	}
+	var replayed, first, released wire.ConvIngest
+	var s *ptySession
+	for _, ending := range []bool{true, false} {
+		s, replayed = replay()
+		ack(s, replayed)
+		if ending {
+			s.convStream.end(time.Now().UnixMilli(), wire.ConvRecordOutcome{}, true)
+		}
+		s.convCatchUp(false)
+		first = nextBatch(s)
+		if first.End != nil || len(first.Reanchor) != 128 || !slices.Equal(first.Hides, gone) || !reflect.DeepEqual(first.Cursor, start) {
+			t.Fatalf("first reanchor batch must hold the cursor and End: reanchors=%d hides=%v cursor=%+v end=%+v", len(first.Reanchor), first.Hides, first.Cursor, first.End)
+		}
+		ack(s, first)
+		released = nextBatch(s)
+		if len(released.Reanchor) != 2 || len(released.Hides) != 0 || !slices.Equal(released.Cursor.Files, []string{rollout}) || (released.End != nil) != ending {
+			t.Fatalf("last reanchor batch: reanchors=%d hides=%v cursor=%+v end=%+v", len(released.Reanchor), released.Hides, released.Cursor, released.End)
+		}
+	}
+	item := replayed.Items[0].Item
+	replayedID := seqID(item.ID, item.Seq, item.Ver)
+	persisted := append(slices.Clone(committed), replayedID)
+	retained := append(slices.Clone(committed[:130]), replayedID)
+	releasedIDs := []wire.ConvSeqID{replayedID}
+	for _, r := range append(first.Reanchor, released.Reanchor...) {
+		releasedIDs = append(releasedIDs, seqID(r.ID, r.Seq, r.Ver))
+	}
+	checkRecovery := func(s *ptySession) {
+		t.Helper()
+		feedFrom(s.convProj, 2, 1, 131, 0)
+		s.convCatchUp(false)
+		rebuild := nextBatch(s)
+		if rebuild.Rebuild == nil || rebuild.Rebuild.NewGen != 4 {
+			t.Fatalf("restarting before reanchor commit did not rebuild: %+v", rebuild.Rebuild)
+		}
+		ack(s, rebuild)
+		a := nextBatch(s)
+		ack(s, a)
+		b := nextBatch(s)
+		if len(a.Reanchor) != 128 || len(b.Reanchor) != 3 || !slices.Equal(append(a.Hides, b.Hides...), gone) {
+			t.Fatalf("recovery changed the reanchors or hidden range: %d + %d, %v + %v", len(a.Reanchor), len(b.Reanchor), a.Hides, b.Hides)
+		}
+		for i, r := range append(a.Reanchor, b.Reanchor...) {
+			if seqID(r.ID, r.Seq, r.Ver) != retained[i] {
+				t.Fatalf("recovery changed committed identity at reanchor %d: %+v", i, r)
+			}
+		}
+	}
+	s, _ = restart(replayed.Cursor, 132, persisted)
+	checkRecovery(s)
+	s, off := restart(released.Cursor, 132, releasedIDs)
+	feedFrom(s.convProj, 2, 132, 1, off)
+	req := nextBatch(s)
+	if req.Rebuild != nil || off != released.Cursor.ReadOff {
+		t.Fatalf("restart after committed reanchors replayed the rebuild: cursor=%+v rebuild=%+v", req.Cursor, req.Rebuild)
+	}
+	if req.Gen != 3 || !slices.Equal(req.Cursor.Files, []string{rollout}) ||
+		len(req.Reanchor) != 0 || len(req.Hides) != 0 || req.HideFromSrc != nil ||
+		len(req.Items) != 1 || req.Items[0].Item.Seq != 133 {
+		t.Fatalf("restart after committed reanchors did not send only seq 133: %+v", req)
+	}
+	s, req = replay()
+	s.convRebuild()
+	ack(s, req)
+	frozen := nextBatch(s)
+	if frozen.Rebuild != nil || len(frozen.Items) != 1 || !reflect.DeepEqual(frozen.Cursor, start) {
+		t.Fatalf("frozen replay batch crossed the rebuild start: cursor=%+v items=%d", frozen.Cursor, len(frozen.Items))
+	}
+	ack(s, frozen)
+	nextGen := nextBatch(s)
+	if nextGen.Rebuild == nil || nextGen.Rebuild.NewGen != 4 || !reflect.DeepEqual(nextGen.Cursor, wire.ConvCursor{Gen: 4}) {
+		t.Fatalf("frozen generation did not end with the next rebuild: %+v", nextGen)
+	}
+	s, _ = restart(frozen.Cursor, 132, persisted)
+	if req := nextBatch(s); req.Rebuild == nil || req.Rebuild.NewGen != 4 {
+		t.Fatalf("restart from frozen cursor did not replay the rebuild: %+v", req.Rebuild)
+	}
+	s, _ = replay()
+	s.convCatchUp(false)
+	s.convStream.link.onConvHelloAck([]string{"conv.store.v1"})
+	s.convStream.reseed = true // This reopen requires a Seed even when the relay cursor matches.
+	resync(s, cursor, 131, committed)
+	stale := s.convStream.inflight != nil || len(s.convStream.frozen) != 0
+	if req := nextBatch(s); req.Gen != 2 || len(req.Reanchor) != 0 || stale {
+		t.Fatalf("matching Seed retained old batches: gen=%d reanchors=%d stale=%t", req.Gen, len(req.Reanchor), stale)
+	}
+	s, req = replay()
+	ack(s, req)
+	s.convCatchUp(false)
+	req = nextBatch(s)
+	s.convStream.onAck(wire.ConvIngestAck{Batch: req.Batch, Result: "refused", Code: "batch_invalid"})
+	if s.convStream.mode != convStreamOpening || !s.convStream.reseed {
+		t.Fatalf("refused reanchor batch did not reopen for Seed: mode=%s reseed=%t", s.convStream.mode, s.convStream.reseed)
+	}
+	resync(s, replayed.Cursor, 132, persisted)
+	checkRecovery(s)
 	// RB-16：80 MiB 旧文件、回滚点在前 20 MiB；首次补录的 state 不带游标，Seed 之后保留的前缀仍要进对话。
 	dir := t.TempDir()
 	oldPath, newPath := filepath.Join(dir, "rollout-old.jsonl"), filepath.Join(dir, "rollout-new.jsonl")

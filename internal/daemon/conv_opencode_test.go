@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -209,7 +210,7 @@ func TestOpenCodeBridge(t *testing.T) {
 		}
 	}
 	ready := func() bool { r, _ := openCodeInputState(ps); return r }
-	next := func(typ wire.Type, into any) {
+	nextFrame := func(link *RelayLink, typ wire.Type, into any) {
 		t.Helper()
 		for timeout := time.After(5 * time.Second); ; {
 			select {
@@ -222,6 +223,7 @@ func TestOpenCodeBridge(t *testing.T) {
 			}
 		}
 	}
+	next := func(typ wire.Type, into any) { nextFrame(link, typ, into) }
 	reply := func(typ wire.Type, value any) {
 		frame, err := wire.NewFrame(typ, value)
 		if err != nil {
@@ -449,5 +451,41 @@ func TestOpenCodeBridge(t *testing.T) {
 	}
 	if len(sent) != 2 || sent[0] != n+3 || sent[1] != n+4 {
 		t.Fatalf("OpenCode closed before resync sent sequences %v after %d", sent, n+2)
+	}
+	failingSup := &ProcSupervisor{ctx: ctx, cfg: sup.cfg, log: sup.log, recordUpload: sup.recordUpload}
+	failingLink := &RelayLink{ctx: ctx, cfg: sup.cfg, sup: failingSup, log: sup.log, send: make(chan linkItem, 8)}
+	failingSup.convLink = failingLink
+	failingLink.onConvHelloAck([]string{"conv.store.v1"})
+	failing := &ptySession{sessionID: "s-oc-failing", sup: failingSup}
+	failing.configureConv("opencode", "2.2.6")
+	failing.openCodeConv.export = func(context.Context, string) ([]byte, error) { return export, nil }
+	failing.acceptOpenCodeConv(native, nil, true)
+	nextFrame(failingLink, wire.TypeConvStreamOpen, new(wire.ConvStreamOpen))
+	failing.convStream.onState(wire.ConvStreamState{SessionID: failing.sessionID, State: "live"})
+	var normal, rebuild wire.ConvIngest
+	nextFrame(failingLink, wire.TypeConvIngest, &normal)
+	failing.convStream.onAck(wire.ConvIngestAck{Batch: normal.Batch, Result: "ok", Through: normal.Through})
+	st := failing.openCodeConv
+	st.export = func(context.Context, string) ([]byte, error) { return nil, fmt.Errorf("export failed") }
+	failing.acceptOpenCodeConv(meta.archiveID, nil, true)
+	eventually("failed rebuild export did not finish", func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return !st.loading && st.rebuilding
+	})
+	nextFrame(failingLink, wire.TypeConvIngest, &rebuild)
+	failing.convStream.onAck(wire.ConvIngestAck{Batch: rebuild.Batch, Result: "ok", Through: rebuild.Through})
+	gz := failing.recordPayload(meta)
+	if failing.convStream.flush(time.Now().Add(time.Minute)) || len(failingLink.send) != 0 {
+		t.Fatal("failed rebuild export left the uploader sending after exit")
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var record wire.ConvRecord
+	if err := json.NewDecoder(reader).Decode(&record); err != nil || record.Complete || failing.convStream.mode != convStreamClosed || rebuild.Rebuild == nil {
+		t.Fatalf("failed export exit: rebuild=%+v gzip decode error=%v complete=%t mode=%s", rebuild.Rebuild, err, record.Complete, failing.convStream.mode)
 	}
 }

@@ -195,6 +195,7 @@ type ingestProjection struct {
 	published    map[string]int64
 	committed    map[string]wire.ConvSeqID
 	rebuildCarry bool
+	settled      bool
 	holding      bool                // HoldCommitted is on
 	carried      map[string]struct{} // matched to a committed version while rebuildCarry is on
 	reanchor     []wire.ConvReanchor
@@ -224,16 +225,17 @@ type IngestProgress struct {
 	Hides         []wire.ConvSeqRange
 	Reanchor      []wire.ConvReanchor
 	Rebuild       *wire.ConvRebuild
+	Settled       bool
 	MissingParent string
 	TurnEnded     bool
 }
 
 func (s *store) ingestProgress(include func(wire.ConvItem) bool) *IngestProgress {
 	i := s.ingest
-	if i == nil || len(i.dirty) == 0 && len(i.hides) == 0 && len(i.reanchor) == 0 && !i.advanced && i.parent == "" {
+	if i == nil || len(i.dirty) == 0 && len(i.hides) == 0 && len(i.reanchor) == 0 && !i.advanced && !i.settled && i.parent == "" {
 		return nil
 	}
-	out := &IngestProgress{Hides: i.hides, Reanchor: i.reanchor, MissingParent: i.parent}
+	out := &IngestProgress{Hides: i.hides, Reanchor: i.reanchor, Settled: i.settled, MissingParent: i.parent}
 	for id := range i.dirty {
 		it := s.get(id)
 		if it != nil && include != nil && !include(*it) {
@@ -269,6 +271,7 @@ func (s *store) ingestProgress(include func(wire.ConvItem) bool) *IngestProgress
 	}
 	sort.Slice(out.Final, func(a, b int) bool { return out.Final[a] < out.Final[b] })
 	i.hides, i.reanchor, i.parent, i.advanced = nil, nil, "", false
+	i.settled = false
 	return out
 }
 
