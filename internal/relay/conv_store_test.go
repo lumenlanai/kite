@@ -960,7 +960,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 			if blocked {
 				return
 			}
-			mcpCheck.False(t, finished(), "finished before waiting on", table)
+			mcpCheck.True(t, !finished(), "finished before waiting on", table)
 		}
 	}
 	t.Run("H1", func(t *testing.T) {

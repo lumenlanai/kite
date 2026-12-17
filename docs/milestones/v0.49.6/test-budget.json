@@ -2,6 +2,6 @@
   "baseline": "e6dddaf00b12b63b46c68e6e676d5f6d65eb5c6d",
   "lanes": {
     "D": {"newFunctions": 0, "netTestLines": 360, "maxNetTestLines": 360, "reason": "两家代码评审采纳 5 条并发缺陷，各需一条真实入口用例；复核补两条换代时序用例"},
-    "R": {"newFunctions": 0, "netTestLines": 400, "maxNetTestLines": 400}
+    "R": {"newFunctions": 0, "netTestLines": 502, "maxNetTestLines": 520, "reason": "两家代码评审采纳并发与锁序缺陷，补六处交错用例"}
   }
 }
