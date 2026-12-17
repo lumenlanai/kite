@@ -219,7 +219,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 	mcpCheck.NoError(t, app.refreshAddonIndex(t.Context(), directory.Client(), keys))
 	t.Cleanup(func() { _, _ = app.addons.db.Exec("DELETE FROM addon_index_state") })
 	app.registerPluginTool("fixture", installedMCPTool{Tool: sessiontools.Tool{Name: "quill_read"}, Gate: ext.ToolGateScope,
-		call: func(context.Context, ext.ToolCall) (ext.ToolResult, error) { return ext.ToolResult{}, nil }})
+		call: func(context.Context, ext.ToolCall) (ext.ToolResult, error) { return nil, nil }})
 	for _, fixture := range []addonFixtureOptions{{prefix: "vellum"}, {name: "vellum-mail", prefix: "vmail"}, {prefix: "quill"}} {
 		origin := serveAddonFixture(t, app, "1.0.0", "", nil, fixture)
 		reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": origin})
