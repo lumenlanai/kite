@@ -33,6 +33,7 @@ func (*MovedMCPOpError) Error() string { return "mcp_op_moved" }
 
 // MovedMCPOp recognizes old public lifecycle requests before checking today's enum.
 // compat: remove in v0.52.0 after the production audit window in transitions.md.
+// compat: remove in v0.52.0 after the production audit window in transitions.md.
 func MovedMCPOp(name string, raw json.RawMessage) (string, bool) {
 	if name != PreviewMCPServiceChange && name != PreviewSkillChange {
 		return "", false

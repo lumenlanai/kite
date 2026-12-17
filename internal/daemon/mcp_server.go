@@ -2036,6 +2036,7 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		result := textResult(normalizeErr.Error(), true)
 		var renamed *sessiontools.RenamedToolError
 		if errors.As(normalizeErr, &renamed) {
+			// compat: remove in v0.52.0 after the production audit window in transitions.md.
 			if renamed.Retire != "" && s.del != nil && mcpSessionIDFrom(ctx) != "" {
 				if secretEgressArgsHit(mcpSessionIDFrom(ctx), p.Arguments) {
 					return s.encode(req.ID, textResult(secretArgsRejected, true), nil)
