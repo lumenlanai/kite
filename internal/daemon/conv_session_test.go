@@ -221,9 +221,9 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		t.Fatal("C2: streamed uploader did not resync")
 	}
 	deferred.mu.Lock()
-	stale := deferred.inflight
+	staleBatch := deferred.inflight
 	deferred.mu.Unlock()
-	if stale == nil {
+	if staleBatch == nil {
 		t.Fatal("C2: no batch in flight before detached")
 	}
 	waiting.onConvHelloAck(storeCap)
@@ -244,14 +244,14 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		t.Fatal("C2: revived uploader did not resync")
 	}
 	deferred.markCaughtUp() // the tailer reaches the end of the record after the resync
-	caught, first := 0, int64(0)
+	caught, firstBatch := 0, int64(0)
 	for idle := time.After(5 * time.Second); idle != nil; {
 		select {
 		case f := <-waiting.send:
 			var req wire.ConvIngest
 			if f.Type == wire.TypeConvIngest && f.Decode(&req) == nil {
-				if first == 0 {
-					first = req.Batch
+				if firstBatch == 0 {
+					firstBatch = req.Batch
 				}
 				if req.CaughtUp {
 					caught, idle = caught+1, time.After(time.Second)
@@ -262,8 +262,8 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 			idle = nil
 		}
 	}
-	if caught != 1 || first == stale.Batch {
-		t.Fatalf("C2: revived uploader sent %d CaughtUp batches, first batch %d, stale batch %d", caught, first, stale.Batch)
+	if caught != 1 || firstBatch == staleBatch.Batch {
+		t.Fatalf("C2: revived uploader sent %d CaughtUp batches, first batch %d, stale batch %d", caught, firstBatch, staleBatch.Batch)
 	}
 	deferred.end(100, wire.ConvRecordOutcome{}, true)
 	var last wire.ConvIngest
