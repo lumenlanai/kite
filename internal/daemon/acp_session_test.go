@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -805,8 +807,10 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 	cfg := &Config{Archive: true, Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}
 	p := NewProcSupervisor(t.Context(), cfg, func(wire.Frame) {}, nil, zap.NewNop())
 	t.Cleanup(p.CloseAll)
+	blobs := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(blobs.Close)
 	makeLink := func() *RelayLink {
-		return &RelayLink{cfg: cfg, sup: p, log: zap.NewNop(), send: make(chan linkItem, 32)}
+		return &RelayLink{cfg: cfg, sup: p, log: zap.NewNop(), send: make(chan linkItem, 32), http: blobs.Client(), httpBase: blobs.URL}
 	}
 	link := makeLink()
 	p.convLink = link
@@ -930,14 +934,10 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 	}
 	// The relay holds only the first hand-off of the first turn's second text: the replay sends the whole text.
 	partial := slices.Clone(committed)
-	for i := range partial {
-		if partial[i].IDHash == fmt.Sprintf("%x", sha256.Sum256([]byte(tail))) && partial[i].Ver == 2 {
-			partial[i].Ver = 1
-		}
-	}
+	partial[slices.IndexFunc(partial, func(c wire.ConvSeqID) bool { return c.IDHash == fmt.Sprintf("%x", sha256.Sum256([]byte(tail))) })].Ver--
 	backfill(partial)
 	next("conv.ingest", &batch)
-	if len(batch.Items) != 1 || batch.Items[0].Item.ID != tail || batch.Items[0].Item.Text != "after tool" {
+	if len(batch.Items) != 1 || batch.Items[0].Item.ID != tail || batch.Items[0].Item.Ver != 2 || batch.Items[0].Item.Text != "after tool" {
 		t.Fatalf("ACP replay over a partly committed text sent %+v", batch.Items)
 	}
 	ack(batch)
@@ -976,9 +976,6 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 		end = wire.ConvIngest{}
 		next("conv.ingest", &end)
 	}
-	if records.Load() != 0 {
-		t.Fatalf("ACP closure: legacy uploads=%d", records.Load())
-	}
 	state := wire.ConvStreamState{SessionID: sid, Cursor: &wire.ConvCursor{}, MaxSeq: maxSeq, Committed: committed}
 	for _, truncated := range []bool{false, true} {
 		if truncated {
@@ -1002,8 +999,8 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 		ack(batch)
 	}
 	err = p.spawnACPSession("s-acp-start-failed", AgentSpec{Bin: filepath.Join(dir, "missing")}, sessionMeta{agent: "agy", vendor: "antigravity", workspace: dir, transport: wire.SessionTransportACP}, false, false)
-	if _, open := p.convLink.convStreams.Load("s-acp-start-failed"); err == nil || open {
-		t.Fatalf("ACP launch without a binary: err=%v, uploader left open=%t", err, open)
+	if _, open := p.convLink.convStreams.Load("s-acp-start-failed"); err == nil || open || records.Load() != 0 {
+		t.Fatalf("ACP launch without a binary: err=%v, uploader left open=%t; legacy uploads=%d", err, open, records.Load())
 	}
 }
 

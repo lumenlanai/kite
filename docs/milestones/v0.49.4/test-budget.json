@@ -2,7 +2,7 @@
   "functions": 2,
   "lines": 1070,
   "baseline": "fe93a5ab1f37366954febc486e3e1bc26851a97c",
-  "note": "以 fe93a5a 为基线，D 路新增测试 606 行、删除 36 行，净增 570 行，新增测试函数 1 个。D 路上限由 410 增至 450，增加的 40 行用于覆盖 ACP 仍有运行轮时推迟重同步的路径；再由 450 增至 570，增加的 120 行为 CR-INGD 两家必改回归。",
+  "note": "以 fe93a5a 为基线，D 路新增测试 603 行、删除 36 行，净增 567 行，新增测试函数 1 个。D 路上限由 410 增至 450，增加的 40 行用于覆盖 ACP 仍有运行轮时推迟重同步的路径；再由 450 增至 570，增加的 120 行为 CR-INGD 两家必改回归。",
   "backend": {"newFunctions": 2, "netTestLines": 1070},
   "lanes": {
     "R": {"newFunctions": 1, "netTestLines": 500},
