@@ -110,7 +110,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	settledBefore := first.CallID
 	for _, outcome := range []string{"failed", "succeeded"} {
 		again := open(`{"ref":"approve"}`)
-		mcpCheck.NotEqual(t, settledBefore, again.CallID, outcome)
+		mcpCheck.NotEqual(t, settledBefore, again.CallID)
 		pending, err := app.opsCalls().get(t.Context(), again.CallID)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "awaiting_confirmation", pending.Status)

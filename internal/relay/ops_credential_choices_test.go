@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
