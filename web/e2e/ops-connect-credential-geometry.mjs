@@ -80,8 +80,8 @@ async function session(size, theme, lang, query, frameMode, body) {
       const store = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s.get('webCaps')
       if (store) store.mcpCredentialVault = true
     })
-    await page.locator(T('ops-add')).click()
-    await page.locator(T('ops-cat-option')).first().click()
+    // 页头「添加服务」改去插件页；添加服务的弹框从左栏里还没接入的那一家的「连接」进
+    await page.locator('.ops-ri.off .ops-link').first().click()
     await page.locator(T('ops-add-cred')).waitFor({ timeout: 20_000 })
     await body(page, tag)
   } catch (e) {

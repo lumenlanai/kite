@@ -122,8 +122,8 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
         const store = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s.get('webCaps')
         if (store) store.mcpCredentialVault = true
       })
-      await page.locator(T('ops-add')).click()
-      await page.locator(T('ops-cat-option')).first().click()
+      // 页头「添加服务」改去插件页；添加服务的弹框从左栏里还没接入的那一家的「连接」进
+      await page.locator('.ops-ri.off .ops-link').first().click()
       const row = page.locator(T('ops-add-cred'))
       await row.waitFor({ timeout: 20_000 })
       if (mark) {
