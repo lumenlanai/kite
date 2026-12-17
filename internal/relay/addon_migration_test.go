@@ -490,8 +490,10 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		_, err = host.Open(ctx, input)
 		mcpCheck.Equal(t, "ops_upstream_rejected", opsFailureCode(err))
 		input.Tool, input.IdempotencyKey = "create_server", "changed-binding"
+		input.Args = json.RawMessage(`{"quoteId":"changed-binding"}`)
 		waiting, err := host.Open(ctx, input)
 		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "awaiting_confirmation", waiting.Status)
 		_, err = app.mcp.store.db.ExecContext(ctx, "UPDATE mcp_bindings SET updated_at_ms=updated_at_ms+1 WHERE service_id=?", service.ID)
 		mcpCheck.NoError(t, err)
 		stale, err := host.Confirm(ctx, member, waiting.CallID, member, get(waiting.CallID).PreviewHash)
