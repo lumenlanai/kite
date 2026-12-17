@@ -63,7 +63,7 @@ func MCPServiceTools() []Tool {
 			},
 		},
 	}
-	return append([]Tool{
+	return append(append([]Tool{
 		def(GetMCPLimits, agenttext.T(agenttext.ZH, "mcp.limits.tool.get", nil), true, map[string]any{}),
 		def(PreviewMCPLimitsChange, agenttext.T(agenttext.ZH, "mcp.limits.tool.preview", nil), false, map[string]any{
 			"version": map[string]any{"type": "integer", "minimum": 0}, "values": limitValues,
@@ -86,7 +86,7 @@ func MCPServiceTools() []Tool {
 			map[string]any{"op": choices("create", "update", "enable", "disable", "delete"), "scope": scope(), "skillId": str(),
 				"skill": object(), "change": mcpScopeChangeSchema()}, "op", "scope"),
 		def(GetSkillChange, agenttext.T(agenttext.ZH, "mcp.skill.tool.get_change", nil), true, map[string]any{"decisionId": str()}, "decisionId"),
-	}, OpsTools()...)
+	}, OpsTools()...), PluginTools()...)
 }
 
 func mcpScopeChangeSchema() map[string]any {
@@ -128,7 +128,7 @@ func IsMCPManagementSurface(name string) bool {
 	case ListMCPServices, ListSkills, ReadSkill, GetMCPServiceChange, GetSkillChange, PreviewMCPServiceChange, PreviewSkillChange, CallMCPTool:
 		return true
 	default:
-		return IsOps(name)
+		return IsOps(name) || IsPluginTool(name)
 	}
 }
 
@@ -138,10 +138,10 @@ func IsMCPServiceRead(name string) bool {
 		GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCatalog, ListOpsCredentials, GetOpsCall:
 		return true
 	default:
-		return false
+		return IsPluginTool(name) && !IsPluginChange(name)
 	}
 }
 
 func IsMCPServicePreview(name string) bool {
-	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == ConnectOpsService || name == SetOpsPolicy
+	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == ConnectOpsService || name == SetOpsPolicy || IsPluginChange(name)
 }

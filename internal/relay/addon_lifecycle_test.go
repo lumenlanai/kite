@@ -1,0 +1,453 @@
+package relay
+
+import (
+	"archive/zip"
+	"bytes"
+	"cmp"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"path"
+	"slices"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/internal/addonsig"
+	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/wire"
+)
+
+type addonFixtureOptions struct {
+	prefix, tools     string
+	servers, platform string
+}
+
+func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
+	t.Helper()
+	var fixture addonFixtureOptions
+	if len(options) > 0 {
+		fixture = options[0]
+	}
+	fixture.prefix = cmp.Or(fixture.prefix, "mosaic")
+	fixture.tools = cmp.Or(fixture.tools, `{"read":{"risk":"read","label":{"en":"Read"}},"unrated":{"label":{"en":"Unrated"}}}`)
+	fixture.servers = cmp.Or(fixture.servers, `{"mosaic":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}`)
+	files := fstest.MapFS{
+		"plugin.json": {Data: []byte(`{"name":"mosaic","version":"` + version + `","extensions":{"com.lumenlan.kite":{
+			"protocol":"1.0","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic"},"category":"other",
+			"tools":` + fixture.tools + extraManifest + `
+		}}}`)},
+		"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+			"mcpServers":` + fixture.servers + `}`)},
+	}
+	var archive bytes.Buffer
+	zipper := zip.NewWriter(&archive)
+	mcpCheck.NoError(t, errors.Join(zipper.AddFS(files), zipper.Close()))
+	manifestSHA := sha256.Sum256(files["plugin.json"].Data)
+	artifactSHA := sha256.Sum256(archive.Bytes())
+	artifacts := []addon.Artifact{{Platform: "any", URL: "https://fixture.example/mosaic.zip", SHA256: hex.EncodeToString(artifactSHA[:])}}
+	if fixture.platform != "" {
+		artifacts = append(artifacts, addon.Artifact{Platform: fixture.platform, URL: "https://fixture.example/mosaic-" + fixture.platform + ".zip", SHA256: artifacts[0].SHA256})
+	}
+	release, err := json.Marshal(addon.Release{
+		Name: "mosaic", Version: version, Protocol: "1.0", Source: "third_party",
+		ManifestSHA256: hex.EncodeToString(manifestSHA[:]),
+		Artifacts:      artifacts,
+	})
+	mcpCheck.NoError(t, err)
+	a.addons.download = &http.Client{Transport: opsTestTransport(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Path {
+		case "/release.json":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(release))}, nil
+		case "/mosaic.zip", "/mosaic-" + fixture.platform + ".zip":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(archive.Bytes()))}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+		}
+	})}
+	a.mcp.upstream.outbound.client.Transport = opsTestTransport(func(request *http.Request) (*http.Response, error) {
+		var in struct {
+			Method string
+			Params struct{ Name string }
+		}
+		if err := json.NewDecoder(request.Body).Decode(&in); err != nil {
+			return nil, err
+		}
+		var result any
+		switch in.Method {
+		case "initialize":
+			result = gin.H{"protocolVersion": mcpProtocolVersion, "capabilities": gin.H{"tools": gin.H{}}}
+		case "notifications/initialized":
+			return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+		case "tools/list":
+			var declared map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(fixture.tools), &declared); err != nil {
+				return nil, err
+			}
+			tools := make([]gin.H, 0, len(declared))
+			for tool := range declared {
+				tools = append(tools, gin.H{"name": tool, "inputSchema": gin.H{"type": "object"},
+					"annotations": gin.H{"readOnlyHint": true}})
+			}
+			result = gin.H{"tools": tools}
+		default:
+			result = gin.H{"content": []gin.H{{"type": "text", "text": "fixture result"}}}
+			if len(detail) > 0 {
+				result.(gin.H)["structuredContent"] = detail
+			}
+			// Tools named reject and missing answer as a failed call with their own code.
+			if code, failing := map[string]string{"reject": "fixture_private_code", "missing": "not_found"}[in.Params.Name]; failing {
+				result = gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": "fixture error"}}, "structuredContent": gin.H{"code": code}}
+			}
+		}
+		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
+			Header: http.Header{"Content-Type": []string{"application/json"}}}, err
+	})
+	t.Cleanup(func() { _, _ = a.addons.db.Exec("DELETE FROM addon_installs WHERE name='mosaic'") })
+	return "https://fixture.example/release.json"
+}
+
+func serveOfficialCredentialFixture(t *testing.T, app *App) {
+	t.Helper()
+	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"credentials":{"type":"token",
+		"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`)
+}
+
+func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra string, options ...addonFixtureOptions) {
+	t.Helper()
+	prior, priorClient := app.addons.catalog, app.addons.download
+	origin := serveAddonFixture(t, app, version, extra, nil, options...)
+	client := app.addons.download
+	record, err := downloadAddon(t.Context(), client, origin, 1<<20)
+	mcpCheck.NoError(t, err)
+	var release addon.Release
+	mcpCheck.NoError(t, json.Unmarshal(record, &release))
+	release.Source = source
+	release.Artifacts[0].URL = "https://plugins.lumenlan.com/" + version + "/mosaic.zip"
+	record, err = json.Marshal(release)
+	mcpCheck.NoError(t, err)
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	mcpCheck.NoError(t, err)
+	signature, err := json.Marshal(map[string]string{
+		"keyId": version, "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(key, record)),
+	})
+	mcpCheck.NoError(t, err)
+	index := addon.Index{}
+	if prior.index != nil {
+		index = *prior.index
+	}
+	index.Plugins = append(slices.Clone(index.Plugins), release)
+	if source == "builtin" && len(index.Builtin) == 0 {
+		index.Builtin = []addon.Builtin{{Name: release.Name, Editions: []string{"fixture"}}}
+	}
+	app.addons.catalog = addonCatalog{index: &index, keys: append(slices.Clone(prior.keys), addonsig.Key{ID: version, Public: pub})}
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		if path.Dir(req.URL.Path) != "/"+version && priorClient != nil {
+			return priorClient.Transport.RoundTrip(req)
+		}
+		var data []byte
+		switch path.Base(req.URL.Path) {
+		case "release.json":
+			data = record
+		case "release.json.sig":
+			data = signature
+		default:
+			r := req.Clone(req.Context())
+			r.URL.Path = "/" + path.Base(req.URL.Path)
+			return client.Transport.RoundTrip(r)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+}
+
+// C12/C13 exercise the web inspection and installation and normal state routes.
+func TestAddonLifecycleStates(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	origin := serveAddonFixture(t, app, "1.0.0", "", nil)
+	web := relaytestHTTP(router, "alice")
+	request := gin.H{"url": origin}
+	app.cfg.addonIndexURL = "https://fixture.example/index.json"
+	reply := web.Request(http.MethodPost, "/v1/plugins/inspect", request)
+	mcpCheck.Equal(t, http.StatusServiceUnavailable, reply.Code, reply.Body.String())
+	mcpCheck.Contains(t, reply.Body.String(), `"retryAfterSec":30`)
+	app.addons.catalog = addonCatalog{index: &addon.Index{}, names: addonCatalogNames{"mosaic": {}}}
+	reply = web.Request(http.MethodPost, "/v1/plugins/inspect", request)
+	mcpCheck.Equal(t, http.StatusConflict, reply.Code, reply.Body.String())
+	mcpCheck.Contains(t, reply.Body.String(), "plugin_prefix_taken")
+	app.addons.catalog.names = addonCatalogNames{}
+	reply = web.Request(http.MethodPost, "/v1/plugins/inspect", request)
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	var preview wire.PluginInstallPreview
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
+	input := addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+		RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "lifecycle-fixture"}
+	app.addons.catalog.names = addonCatalogNames{"mosaic": {}}
+	reply = web.Request(http.MethodPost, "/v1/plugins", input)
+	mcpCheck.Equal(t, http.StatusConflict, reply.Code, reply.Body.String())
+	app.addons.catalog.names = addonCatalogNames{}
+	reply = web.Request(http.MethodPost, "/v1/plugins", input)
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	var installed wire.PluginInstallResult
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &installed))
+	if installed.Plugin == nil {
+		t.Fatal("installation response has no plugin")
+	}
+	path := "/v1/plugins/" + installed.Plugin.InstallID
+	awaitAddonActive(t, app, installed.Plugin.InstallID)
+	for _, state := range []string{"disabled", "active"} {
+		reply = web.Request(http.MethodPost, path+":set-state", gin.H{"state": state})
+		mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+		mcpCheck.Contains(t, reply.Body.String(), `"state":"`+state+`"`)
+	}
+	reply = web.Request(http.MethodDelete, path, nil)
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	reply = web.Request(http.MethodGet, path, nil)
+	mcpCheck.Equal(t, http.StatusNotFound, reply.Code, reply.Body.String())
+	// v4.10: a pasted token can only fill a plugin that declares exactly one credential field.
+	origin = serveAddonFixture(t, app, "1.0.0", `,"credentials":{"type":"token","fields":[
+		{"key":"apiKey","label":{"en":"Key"},"secret":true,"vaultField":"apiKey"},{"key":"region","label":{"en":"Region"},"vaultField":"region"}],
+		"header":{"name":"X-Api-Key","prefix":"","field":"apiKey"}}`, nil)
+	inspected, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
+	mcpCheck.NoError(t, err)
+	paired, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: inspected.InspectID,
+		PreviewHash: inspected.PreviewHash, IdempotencyKey: "two-fields", RunOn: wire.PluginRunOn{Kind: "remote"}})
+	mcpCheck.NoError(t, err)
+	service, err := app.addonService(t.Context(), paired.Plugin.InstallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "mcp_input_invalid", mcpFailureCode(app.bindToken(t.Context(), service, "user-alice", "pasted-fixture-token", "")))
+	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", paired.Plugin.InstallID, "web"))
+	t.Run("prefix load recovers", func(t *testing.T) {
+		db := app.addons.db
+		_, err := db.ExecContext(t.Context(), "RENAME TABLE addon_installs TO addon_installs_kbe2_fixture")
+		mcpCheck.NoError(t, err)
+		restored := false
+		t.Cleanup(func() {
+			if !restored {
+				_, _ = db.Exec("RENAME TABLE addon_installs_kbe2_fixture TO addon_installs")
+			}
+		})
+		recovered := NewAppWithDeps(&Config{WebAppBaseURL: "https://kite.example"}, app.log,
+			AppDeps{DB: app.db, SecretBox: app.box, AddonContext: t.Context()})
+		serveAddonFixture(t, recovered, "1.0.0", "", nil)
+		_, err = recovered.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
+		var unavailable addonProblem
+		if !errors.As(err, &unavailable) || unavailable.Code != "plugin_unavailable" || unavailable.RetryAfterSec <= 0 {
+			t.Fatalf("loading prefixes gave %v", err)
+		}
+		_, err = db.ExecContext(t.Context(), "RENAME TABLE addon_installs_kbe2_fixture TO addon_installs")
+		mcpCheck.NoError(t, err)
+		restored = true
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			_, err := recovered.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("prefixes never became ready: %v", err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+	t.Run("machine preparation snapshot", func(t *testing.T) {
+		const machine = "m-mcp-fixture"
+		daemon, _ := app.hub.DaemonConn(machine)
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		fixture := addonFixtureOptions{
+			platform: daemon.addonHost.Platform,
+			servers:  `{"mosaic":{"type":"stdio","command":"./bin/server"}}`,
+			tools:    `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"gone":{"risk":"read","label":{"en":"Gone"}}}`,
+		}
+		origin := serveAddonFixture(t, app, "1.0.0", "", nil, fixture)
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
+		mcpCheck.NoError(t, err)
+		result, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, IdempotencyKey: "machine",
+			RunOn: wire.PluginRunOn{Kind: "machine", MachineID: machine},
+		})
+		if err != nil || result.Plugin == nil {
+			t.Fatalf("machine install: %v", err)
+		}
+		defer func() {
+			mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", result.Plugin.InstallID, "web"))
+		}()
+		var prepare wire.AddonPrepare
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		mcpCheck.Equal(t, "https://fixture.example/mosaic-linux-amd64.zip", prepare.Artifact.URL)
+		stored, err := app.addons.getInstall(t.Context(), result.Plugin.InstallID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, stored.ManifestSHA256, prepare.ManifestSHA256)
+		ready := wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version, PrepareID: "stale",
+			Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{}},{"name":"write","inputSchema":{}},{"name":"extra","inputSchema":{}},{"name":"Bad-Name","inputSchema":{}}]}`)}}
+		app.recordAddonPrepareReady(machine, daemon, ready)
+		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
+		mcpCheck.Equal(t, "installing", stored.State)
+		ready.PrepareID = prepare.PrepareID
+		app.recordAddonPrepareReady(machine, daemon, ready)
+		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
+		rows, err := app.mcp.store.listTools(t.Context(), result.Plugin.ServiceID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "active", stored.State)
+		mcpCheck.JSONEq(t, `["gone"]`, string(stored.MissingTools))
+		mcpCheck.JSONEq(t, `["Bad-Name"]`, string(stored.IgnoredTools))
+		mcpCheck.Len(t, rows, 3)
+		mcpCheck.True(t, slices.ContainsFunc(rows, func(row mcpCatalogTool) bool { return row.Name == "extra" && opsRisk(row) == "unrated" }))
+		// v4.9 reconnect: a held current version stays as it is; a lost one is prepared again.
+		isPrepare := func(f wire.Frame) bool { return f.Type == wire.TypeAddonPrepare }
+		app.reconcileMachineAddons(machine, daemon, wire.AddonInventory{Held: []wire.AddonHeld{{InstallID: prepare.InstallID, Version: prepare.Version}}})
+		mcpCheck.False(t, slices.ContainsFunc(collectDaemonFrames(daemon), isPrepare))
+		app.reconcileMachineAddons(machine, daemon, wire.AddonInventory{})
+		lost := prepare.PrepareID
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		mcpCheck.NotEqual(t, lost, prepare.PrepareID)
+		ready.PrepareID = prepare.PrepareID
+		app.recordAddonPrepareReady(machine, daemon, ready)
+		awaitAddonActive(t, app, prepare.InstallID)
+		// S4 keeps the previous version alive until a real invocation of it drains.
+		daemon.mcpServicesCap = true
+		service, err := app.addonService(t.Context(), prepare.InstallID)
+		mcpCheck.NoError(t, err)
+		inFlight := make(chan error, 1)
+		go func() {
+			_, err := app.executeAddonTool(t.Context(), opsCall{ID: "oc_in_flight", Member: "user-alice"}, service,
+				mcpCatalogTool{Name: "read", Risk: "read", ReadOnly: true}, nil, false, mcpCredential{}, mcpBinding{}, nil)
+			inFlight <- err
+		}()
+		var invoke wire.AddonInvoke
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonInvoke).Decode(&invoke))
+		mcpCheck.True(t, invoke.TimeoutMs <= invoke.BudgetMs && invoke.BudgetMs <= invoke.TimeoutMs+8000, invoke.BudgetMs)
+		serveAddonFixture(t, app, "1.1.0", "", nil, fixture)
+		_, err = app.upgradeAddon(t.Context(), "user-alice", prepare.InstallID, "1.1.0", "", true)
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		ready.Version, ready.PrepareID = prepare.Version, prepare.PrepareID
+		app.handleDaemonConnectionFrame(machine, daemon, mustFrame(t, wire.TypeAddonReady, ready))
+		groupAwaitFrame(t, daemon, wire.TypeMCPServicesChanged)
+		for _, frame := range collectDaemonFrames(daemon) {
+			mcpCheck.NotEqual(t, wire.TypeAddonStop, frame.Type)
+		}
+		app.handleDaemonConnectionFrame(machine, daemon, mustFrame(t, wire.TypeAddonResult,
+			wire.AddonResult{ReqID: invoke.ReqID, Result: json.RawMessage(`{"content":[]}`)}))
+		mcpCheck.NoError(t, <-inFlight)
+		var oldStop wire.AddonStop
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonStop).Decode(&oldStop))
+		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID, Version: "1.0.0"}, oldStop)
+		next := seedOwnedMachine(app, "user-alice", "m-addon-move", "")
+		next.addonHost = daemon.addonHost
+		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "active", &wire.PluginRunOn{Kind: "machine", MachineID: "m-addon-move"})
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonStop).Decode(&oldStop))
+		mcpCheck.True(t, oldStop.Remove, "a moved install leaves no data on its old computer")
+		mcpCheck.NoError(t, groupAwaitFrame(t, next, wire.TypeAddonPrepare).Decode(&prepare))
+		// v4.9: a recoverable failure retries itself no earlier than its backoff or the host's hint.
+		view := func() (out wire.PluginView) {
+			mcpCheck.NoError(t, json.Unmarshal(web.Request(http.MethodGet, "/v1/plugins/"+prepare.InstallID, nil).Body.Bytes(), &out))
+			return out
+		}
+		for _, failure := range []struct {
+			code, want string
+			after      int
+			wait       time.Duration
+		}{{"host_busy", "host_busy", 600, 600 * time.Second}, {"weird", "plugin_start_failed", 0, 5 * time.Minute}} {
+			failedAt := time.Now()
+			app.recordAddonPrepareFailure("m-addon-move", next, wire.AddonFailed{InstallID: prepare.InstallID,
+				PrepareID: prepare.PrepareID, Version: prepare.Version, Code: failure.code, RetryAfterSec: failure.after})
+			current := view()
+			at, err := time.Parse(time.RFC3339, current.AutoRetryAt)
+			mcpCheck.NoError(t, err)
+			wait := at.Sub(failedAt)
+			mcpCheck.True(t, current.Retryable && current.Code == failure.want && wait > failure.wait-2*time.Second && wait <= failure.wait+5*time.Second, current)
+			app.retryRecoverableAddons(t.Context(), at.Add(-time.Second))
+			mcpCheck.False(t, slices.ContainsFunc(collectDaemonFrames(next), isPrepare))
+			app.retryRecoverableAddons(t.Context(), at.Add(time.Second))
+			mcpCheck.NoError(t, groupAwaitFrame(t, next, wire.TypeAddonPrepare).Decode(&prepare))
+		}
+		ready.PrepareID, ready.Tools["other"] = prepare.PrepareID, json.RawMessage(`{"tools":[]}`)
+		app.recordAddonPrepareReady("m-addon-move", next, ready)
+		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
+		mcpCheck.Equal(t, "failed", stored.State)
+		mcpCheck.Equal(t, "plugin_package_mismatch", stored.Code.String)
+		drain(next)
+		current := view()
+		mcpCheck.True(t, !current.Retryable && current.AutoRetryAt == "", current)
+		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "active", nil)
+		mcpCheck.Equal(t, "plugin_package_mismatch", mcpFailureCode(err))
+		app.retryRecoverableAddons(t.Context(), time.Now().Add(time.Hour))
+		// Reconnect: an old version held, a permanently failed install and an unknown install's data are all stopped.
+		app.reconcileMachineAddons("m-addon-move", next, wire.AddonInventory{
+			Held: []wire.AddonHeld{{InstallID: prepare.InstallID, Version: "1.0.0"}}, Data: []string{"ad_gone"}})
+		var stops []wire.AddonStop
+		for _, f := range collectDaemonFrames(next) {
+			mcpCheck.NotEqual(t, wire.TypeAddonPrepare, f.Type)
+			var stop wire.AddonStop
+			if f.Type == wire.TypeAddonStop && f.Decode(&stop) == nil {
+				stops = append(stops, stop)
+			}
+		}
+		mcpCheck.Equal(t, []wire.AddonStop{{InstallID: prepare.InstallID, Version: "1.0.0"}, {InstallID: prepare.InstallID},
+			{InstallID: "ad_gone", Remove: true}}, stops)
+	})
+	t.Run("built-in default, automatic update and prefix change", func(t *testing.T) {
+		app.addonDefaults = []string{"mosaic"}
+		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "")
+		daemon, _ := app.hub.DaemonConn("m-mcp-fixture")
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		daemon.mcpServicesCap = true
+		drain(daemon)
+		app.installAddonDefaults(t.Context(), "user-alice")
+		app.addonDefaults = nil // Drive default installation explicitly while replacing the fixture catalog.
+		install, err := app.addonInstallNamed(t.Context(), "user", "user-alice", "mosaic")
+		mcpCheck.NoError(t, err)
+		groupAwaitFrame(t, daemon, wire.TypeMCPServicesChanged)
+		tools := `{"read":{"risk":"read","label":{"en":"Read"}},"unrated":{"label":{"en":"Unrated"}},"read_more":{"risk":"read","label":{"en":"More"}}}`
+		serveSignedAddonFixture(t, app, "builtin", "1.1.0", "", addonFixtureOptions{tools: tools})
+		app.refreshOfficialAddonUpdates(t.Context(), app.addons.catalog.index)
+		groupAwaitFrame(t, daemon, wire.TypeMCPServicesChanged)
+		listed := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesList, nil)
+		mcpCheck.Contains(t, string(listed.Data), "mosaic_read_more")
+		serveSignedAddonFixture(t, app, "builtin", "1.2.0", "", addonFixtureOptions{prefix: "mosaicnext", tools: tools})
+		_, err = app.upgradeAddon(t.Context(), "user-alice", install.ID, "1.2.0", "", false)
+		mcpCheck.Equal(t, "plugin_preview_stale", mcpFailureCode(err))
+		_, err = app.upgradeAddon(t.Context(), "user-alice", install.ID, "1.2.0", "", true)
+		mcpCheck.NoError(t, err)
+		groupAwaitFrame(t, daemon, wire.TypeMCPServicesChanged)
+		listed = mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesList, nil)
+		mcpCheck.Contains(t, string(listed.Data), "mosaicnext_read_more")
+		mcpCheck.NotContains(t, string(listed.Data), "mosaic_read_more")
+		current, err := app.addonService(t.Context(), install.ID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, addonServiceID("user-alice", addonDefaultKey("mosaic")), current.ID)
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", install.ID, "web"))
+		app.addonDefaults = []string{"mosaic"}
+		app.installAddonDefaults(t.Context(), "user-alice")
+		_, err = app.addonInstallNamed(t.Context(), "user", "user-alice", "mosaic")
+		mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
+	})
+}
+
+func awaitAddonActive(t *testing.T, app *App, id string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		current, err := app.addons.getInstall(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		if current.State == "active" {
+			return
+		}
+		if current.State != "installing" || time.Now().After(deadline) {
+			t.Fatalf("plugin preparation did not activate: %s (%s)", current.State, current.Code.String)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

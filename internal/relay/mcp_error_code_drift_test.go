@@ -60,6 +60,7 @@ func TestMCPToolDescriptionCodesExistOnServer(t *testing.T) {
 		t.Fatalf("automation tool entries = %d, want 14 user and 14 agent entries", bots)
 	}
 	relaytest.CheckMCPToolDescriptionCodes(t, "solo", tools, ".")
+	relaytest.CheckMCPToolDescriptionCodes(t, "plugins", sessiontools.PluginTools(), ".")
 	raw, err := os.ReadFile("../../scripts/guards/oss-tidy.json")
 	if err != nil {
 		t.Fatal(err)

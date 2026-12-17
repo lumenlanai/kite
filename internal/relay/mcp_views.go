@@ -205,6 +205,10 @@ type MCPCertProblem struct {
 }
 
 type MCPErrorResponse struct {
+	RetryAfterSec     int             `json:"retryAfterSec,omitempty"`
+	InstallID         string          `json:"installId,omitempty"`
+	ServiceID         string          `json:"serviceId,omitempty"`
+	NeedCore          string          `json:"needCore,omitempty"`
 	Cert              *MCPCertProblem `json:"cert,omitempty"`
 	SuggestedAuthKind string          `json:"suggestedAuthKind,omitempty"`
 	ChosenAuthKind    string          `json:"chosenAuthKind,omitempty"`
@@ -219,4 +223,5 @@ type MCPErrorResponse struct {
 	ConflictScope     wire.MCPSource  `json:"conflictScope,omitempty"`
 	Use               string          `json:"use,omitempty"`
 	Retryable         *bool           `json:"retryable,omitempty"`
+	AvailableVersion  string          `json:"availableVersion,omitempty"`
 }

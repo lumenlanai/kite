@@ -29,6 +29,7 @@ type mcpSessionIdentity struct {
 	asker        string
 	botRunID     string
 	botServices  []string
+	machine      string
 }
 
 func (a *App) mcpSessionFor(ctx context.Context, origin, sessionID string) (mcpSessionIdentity, error) {
@@ -112,6 +113,7 @@ func (a *App) handleMCPServiceAction(machine string, req wire.ActionToolRequest)
 		denied = a.mcpDenial("mcp_feature_off", mcpService{}, mcpCatalogTool{}, identity.en)
 	case req.Method == wire.MethodMCPServicesList:
 		var list wire.MCPServicesList
+		identity.machine = machine
 		list, err = a.mcpServicesList(ctx, identity)
 		if err == nil {
 			response.Data, err = json.Marshal(list)
@@ -139,14 +141,32 @@ func (a *App) handleMCPServiceAction(machine string, req wire.ActionToolRequest)
 }
 
 func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) (wire.MCPServicesList, error) {
+	a.startAddonDefaults(identity.member)
 	e, err := a.resolveMCP(ctx, identity.member)
 	if err != nil {
 		return wire.MCPServicesList{}, err
 	}
-	list := wire.MCPServicesList{LimitsManageable: a.hasRole(identity.member, RoleSystemAdmin), Tools: make([]wire.MCPServiceTool, 0)}
+	list := wire.MCPServicesList{LimitsManageable: a.hasRole(identity.member, RoleSystemAdmin),
+		Tools: make([]wire.MCPServiceTool, 0), AddonToolsComplete: true}
+	canHostAddons := true
+	if identity.machine != "" {
+		conn, online := a.hub.DaemonConn(identity.machine)
+		canHostAddons = online && conn.addonHost != nil
+	}
 	for _, s := range e.services {
 		if !identity.botAllowsService(s) {
 			continue
+		}
+		if s.AddonInstallID != "" {
+			// compat: T-13 (scripts/guards/transitions.md) — daemons without
+			// addon.host.v1 cannot run plugin tools, so their names are left out.
+			if !canHostAddons {
+				continue
+			}
+			install, err := a.addons.getInstall(ctx, s.AddonInstallID)
+			if err != nil || a.addonInvocationState(ctx, install) != nil {
+				continue
+			}
 		}
 		access, _, err := e.serviceAccess(ctx, s)
 		if err != nil {
@@ -161,6 +181,9 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			return list, err
 		}
 		for _, tool := range tools {
+			if s.AddonInstallID != "" && a.pluginToolUnavailable(tool.ExposedName) {
+				continue
+			}
 			tool = a.opsCurrentToolRisk(s, tool)
 			if tool.Access == "blocked" || (!a.opsEnabled() && !identity.attended && !tool.ReadOnly) {
 				continue
@@ -171,6 +194,13 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			mine := e.toolState(s, tool, access)
 			if mine == "needs_grant" || mine == "grant_revoked" || mine == "unknown" {
 				continue
+			}
+			if s.AddonInstallID != "" {
+				if len(list.AddonTools) < 1024 {
+					list.AddonTools = append(list.AddonTools, tool.ExposedName)
+				} else {
+					list.AddonToolsComplete = false
+				}
 			}
 			if len(list.Tools) >= mcpCatalogLimit {
 				list.Omitted++
@@ -188,7 +218,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			list.Tools = append(list.Tools, wire.MCPServiceTool{
 				Name: tool.ExposedName, Service: s.Name, ServiceTitle: s.DisplayName, Source: s.Scope, Title: tool.Title,
 				Description: description, InputSchema: tool.InputSchema, ReadOnly: tool.ReadOnly, NeedsBinding: mine == "needs_binding",
-				Risk: tool.Risk,
+				Risk: tool.Risk, Plugin: s.AddonInstallID,
 			})
 		}
 	}
@@ -262,6 +292,12 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		var reason mcpError
 		if errors.As(err, &reason) {
 			d.MachineState, d.Machine = reason.machineState, reason.machineName
+		}
+		var addonErr addonProblem
+		if errors.As(err, &addonErr) {
+			d.RetryAfterSec = addonErr.RetryAfterSec
+			d.Retryable, d.Use = addonRetryable(addonErr.Code), addonErr.Use
+			d.AvailableVersion = addonErr.AvailableVersion
 		}
 		if d.Code == "mcp_upstream_not_allowed" {
 			var refused *mcpEgressNotAllowedError
@@ -337,6 +373,32 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		call.setTool(service, tool, input.Arguments)
 		if service.Scope != "user" && call.Via == "session" {
 			call.Via = "team_member"
+		}
+	}
+	if service.AddonInstallID != "" {
+		if a.pluginToolUnavailable(input.Name) || !ops {
+			return reject("unknown_tool")
+		}
+		install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+		if err != nil {
+			return rejectRequest(addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
+		}
+		// Recorded before the state check so refused calls carry it too.
+		call.AddonVersion = install.Version
+		if err := a.addonInvocationState(ctx, install); err != nil {
+			return rejectRequest(err)
+		}
+		// A computer that cannot run the plugin now refuses the call before any
+		// card or running row exists.
+		if install.RunKind == "machine" {
+			machine := install.RunMachineID.String
+			if conn, online := a.hub.DaemonConn(machine); !online || conn.addonHost == nil {
+				state := "offline"
+				if online {
+					state = "outdated"
+				}
+				return rejectRequest(mcpError{code: "mcp_machine_unavailable", machineState: state, machineName: a.machineDisplayName(machine)})
+			}
 		}
 	}
 	if service.State == "disabled" || service.CatalogID != "" && !ops {
@@ -471,6 +533,10 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 }
 
 func mcpFailureCode(err error) string {
+	var addonErr addonProblem
+	if errors.As(err, &addonErr) {
+		return addonErr.Code
+	}
 	var result mcpError
 	if errors.As(err, &result) {
 		return result.code
@@ -531,7 +597,13 @@ func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCa
 	}
 	if call.ID != "" {
 		details["risk"], details["callId"], details["actionId"], details["via"] = call.Risk, call.ID, call.ActionID, call.Via
-		if entry, ok := a.mcp.catalog.Find(s.CatalogID); ok && strings.HasPrefix(s.Endpoint, "builtin:") {
+		if s.AddonInstallID != "" {
+			if install, err := a.addons.getInstall(a.backgroundParent(), s.AddonInstallID); err == nil {
+				if manifest, err := install.manifest(); err == nil {
+					details["hosts"] = manifest.Hosts
+				}
+			}
+		} else if entry, ok := a.mcp.catalog.Find(s.CatalogID); ok && strings.HasPrefix(s.Endpoint, "builtin:") {
 			details["hosts"] = entry.Hosts
 		}
 	}

@@ -160,6 +160,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.conversationToolsCap = wire.HasCap(hello.Caps, wire.CapConversationToolsV1)
 	conn.mcpEgressCap = wire.HasCap(hello.Caps, wire.CapMCPEgress)
 	conn.fileReadExtractCap = wire.HasCap(hello.Caps, wire.CapFileReadExtract)
+	conn.recordAddonHost(hello)
 	conn.cachePutTaggingCap = wire.HasCap(hello.Caps, wire.CapCachePutTagging)
 	conn.termComposeCap = wire.HasCap(hello.Caps, wire.CapTermCompose)
 	conn.memberEventsCap = wire.HasCap(hello.Caps, wire.CapMemberEventsV1)
@@ -473,6 +474,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	} else if a.convStore != nil {
 		go a.detachLegacyConvStreams(machineID, conn)
 	}
+	a.ackAddonHost(conn, &ackPayload)
 	if ack, e := wire.NewFrame(wire.TypeHelloAck, ackPayload); e == nil {
 		conn.enqueue(ack)
 	}
@@ -556,6 +558,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 // 超时仍未重连的机器才落 Done，宽限期内重连即不收。这既根治「僵死会话删不掉」（最终必被收尸 →
 // Running=false → 409 解除），又给网络抖动留出重连窗口。
 func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
+	a.addonInvokes.drop(conn)
 	// 摘下本连接、判断还有没有新连接接管、标离线，三步必须和新连接的「登记 + 标在线」互斥
 	// （publishDaemonAdmissionLocked 同样在 identityMu 下）。否则新连接可能恰好插在「判断不在线」与
 	// 「标离线」之间：连接活着、机器却一直显示离线，直到下一次重连（2026-11-03 生产实撞）。
@@ -1049,6 +1052,30 @@ func (a *App) handleDaemonBinary(machineID string, data []byte) {
 // handleDaemonConnectionFrame dispatches frames that need capabilities from the sending connection.
 func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire.Frame) bool {
 	switch f.Type {
+	case wire.TypeAddonResult:
+		var result wire.AddonResult
+		if conn.addonHost != nil && f.Decode(&result) == nil {
+			a.addonInvokes.resolve(conn, result)
+		}
+		return true
+	case wire.TypeAddonFailed:
+		var failure wire.AddonFailed
+		if conn.addonHost != nil && f.Decode(&failure) == nil && failure.PrepareID != "" {
+			go a.recordAddonPrepareFailure(machineID, conn, failure)
+		}
+		return true
+	case wire.TypeAddonReady:
+		var ready wire.AddonReady
+		if conn.addonHost != nil && f.Decode(&ready) == nil && ready.PrepareID != "" {
+			go a.recordAddonPrepareReady(machineID, conn, ready)
+		}
+		return true
+	case wire.TypeAddonInventory:
+		var inv wire.AddonInventory
+		if conn.addonHost != nil && f.Decode(&inv) == nil && a.hub.isCurrentDaemon(machineID, conn) {
+			go a.reconcileMachineAddons(machineID, conn, inv)
+		}
+		return true
 	case wire.TypeHeartbeat:
 		a.acceptDaemonHeartbeat(machineID, conn, f)
 		return true

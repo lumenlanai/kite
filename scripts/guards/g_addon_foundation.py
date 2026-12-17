@@ -1,4 +1,4 @@
-"""Keep the SDK manifest rules in sync and its server out of relay."""
+"""Keep the SDK manifest rules in sync and enforce relay's plugin boundary."""
 
 from pathlib import Path
 
@@ -27,7 +27,10 @@ def run(root: Path) -> list[Violation]:
         path = root / file
         if not path.is_file():
             continue
-        for imported, line in imports(path.read_text(encoding="utf-8")):
+        source = path.read_text(encoding="utf-8")
+        if not file.endswith("_test.go") and "vellumcloud" in source:
+            findings.append(Violation(file, "Fixture plugin name appears in relay production code"))
+        for imported, line in imports(source):
             if under(imported, SDK_SERVER):
                 findings.append(Violation(file, f"{file}:{line} imports the plugin SDK server"))
                 break

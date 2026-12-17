@@ -203,6 +203,10 @@ jobs:
           echo "GOTMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: bash scripts/ci_install_golangci_lint.sh
       - run: golangci-lint run
+      - name: Check the plugin SDK
+        run: |
+          go -C pluginsdk vet ./...
+          go -C pluginsdk test -count=1 ./...
       - name: Check deadcode baselines
         env:
           EVENT_NAME: ${{ github.event_name }}

@@ -30,6 +30,8 @@ const (
 	stderrExcerptSize = 4096
 	maxFrameSize      = 1 << 20
 	crashThreshold    = 3
+	MaxListedTools    = 128
+	MaxListedBytes    = 1 << 20
 )
 
 type Clock interface {
@@ -71,6 +73,13 @@ type Spec struct {
 	Root    string
 	Data    string
 	Command string
+	Args    []string
+	Cwd     string
+}
+
+func (s Spec) equal(other Spec) bool {
+	return s.Root == other.Root && s.Data == other.Data && s.Command == other.Command &&
+		s.Cwd == other.Cwd && slices.Equal(s.Args, other.Args)
 }
 
 type Request struct {
@@ -78,6 +87,9 @@ type Request struct {
 	Arguments json.RawMessage
 	Meta      json.RawMessage
 	Timeout   time.Duration
+	// Secrets are the secret credential values carried in Meta. Only these are
+	// masked in stderr; the caller owns and clears them.
+	Secrets [][]byte
 }
 
 type CallError struct {
@@ -90,14 +102,28 @@ type CallError struct {
 
 func (e *CallError) Error() string { return e.Code }
 
+// PrepareFailure maps a preparation error to the code reported to the relay.
+// Package, storage and queue codes pass through; every other failure, typed or
+// not, is plugin_start_failed and keeps any retry hint.
+func PrepareFailure(err error) (code string, retryAfterSec int) {
+	var failure *CallError
+	if !errors.As(err, &failure) {
+		return "plugin_start_failed", 0
+	}
+	switch failure.Code {
+	case "plugin_package_mismatch", "package_missing", "host_storage_failed", "host_busy":
+		return failure.Code, failure.RetryAfterSec
+	}
+	return "plugin_start_failed", failure.RetryAfterSec
+}
+
 type Host struct {
-	options     Options
-	mu          sync.Mutex
-	slots       map[Key]*slot
-	retiring    map[Key]*process
-	closed      bool
-	newPool     func(int) (*secretmem.Pool, error)
-	processArgs []string
+	options  Options
+	mu       sync.Mutex
+	slots    map[Key]*slot
+	retiring map[Key]*process
+	closed   bool
+	newPool  func(int) (*secretmem.Pool, error)
 }
 
 // closeTimeout bounds how long Close waits for plugin processes to exit.
@@ -138,11 +164,49 @@ func (h *Host) Prepare(ctx context.Context, key Key, spec Spec) (json.RawMessage
 		return nil, err
 	}
 	defer release()
-	result, _, err := p.exchange(ctx, h.options.Clock, h.options.InitializeTimeout, "tools/list", nil)
-	if err != nil {
-		return nil, unavailable(time.Second, false, p.stderr.excerpt())
+	list := []byte(`{"tools":[`)
+	var cursor string
+	var count int
+	for range 16 {
+		var params any
+		if cursor != "" {
+			params = map[string]string{"cursor": cursor}
+		}
+		raw, _, err := p.exchange(ctx, h.options.Clock, h.options.InitializeTimeout, "tools/list", params)
+		if err != nil {
+			return nil, unavailable(time.Second, false, p.stderr.excerpt())
+		}
+		var page struct {
+			Tools      []json.RawMessage `json:"tools"`
+			NextCursor string            `json:"nextCursor"`
+		}
+		if json.Unmarshal(raw, &page) != nil || page.Tools == nil {
+			return nil, &CallError{Code: "plugin_package_mismatch"}
+		}
+		for _, item := range page.Tools {
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				return nil, &CallError{Code: "plugin_package_mismatch"}
+			}
+			separator := 0
+			if count > 0 {
+				separator = 1
+			}
+			if count == MaxListedTools || len(list)+separator+len(encoded)+2 > MaxListedBytes {
+				return append(list, ']', '}'), nil
+			}
+			if separator != 0 {
+				list = append(list, ',')
+			}
+			list = append(list, encoded...)
+			count++
+		}
+		if page.NextCursor == "" || page.NextCursor == cursor || count == MaxListedTools {
+			break
+		}
+		cursor = page.NextCursor
 	}
-	return result, nil
+	return append(list, ']', '}'), nil
 }
 
 func (h *Host) Call(ctx context.Context, key Key, spec Spec, req Request) (json.RawMessage, error) {
@@ -165,9 +229,7 @@ func (h *Host) Call(ctx context.Context, key Key, spec Spec, req Request) (json.
 		return nil, err
 	}
 	defer release()
-	if err := p.stderr.protect(req.Meta, h.newPool); err != nil {
-		return nil, &CallError{Code: "mcp_input_invalid"}
-	}
+	p.stderr.protect(req.Secrets, h.newPool)
 	result, dispatched, err := p.exchange(ctx, h.options.Clock, req.Timeout, "tools/call", params)
 	if err != nil {
 		var rejection *rpcError
@@ -228,7 +290,7 @@ func (h *Host) reserve(ctx context.Context, key Key, spec Spec) (*process, func(
 		}
 		// The process ended between ready and here, typically on its idle
 		// deadline. While the slot still serves this spec, start over.
-		retry := s != nil && s.spec == spec
+		retry := s != nil && s.spec.equal(spec)
 		h.mu.Unlock()
 		if !retry {
 			return nil, nil, unavailable(time.Second, false, "")
@@ -312,17 +374,19 @@ func (h *Host) ready(ctx context.Context, key Key, spec Spec) (*process, error) 
 		}
 		if s == nil {
 			s = h.slots[key]
-			if s != nil && s.spec != spec {
+			if s != nil && !s.spec.equal(spec) {
 				// A new spec for the same key replaces the old server.
 				h.retireSlotLocked(key, s)
 				s = nil
 			}
 			if s == nil {
-				s = &slot{spec: spec, stopped: make(chan struct{})}
+				stored := spec
+				stored.Args = slices.Clone(spec.Args)
+				s = &slot{spec: stored, stopped: make(chan struct{})}
 				h.slots[key] = s
 			}
 		}
-		if h.slots[key] != s || s.spec != spec {
+		if h.slots[key] != s || !s.spec.equal(spec) {
 			h.mu.Unlock()
 			return nil, unavailable(time.Second, false, "")
 		}
@@ -356,7 +420,7 @@ func (h *Host) ready(ctx context.Context, key Key, spec Spec) (*process, error) 
 		}
 		if s.current == nil {
 			s.current = newProcess()
-			go h.run(key, s.current, spec)
+			go h.run(key, s.current, s.spec)
 		}
 		p := s.current
 		h.mu.Unlock()
@@ -384,7 +448,7 @@ func (h *Host) run(key Key, p *process, spec Spec) {
 		}
 		h.mu.Unlock()
 	}()
-	err := p.start(p.ctx, spec, h.processArgs)
+	err := p.start(p.ctx, spec)
 	if err != nil {
 		close(p.exited)
 	} else {
@@ -557,7 +621,7 @@ func (p *process) stop() {
 	p.cancel()
 }
 
-func (p *process) start(ctx context.Context, spec Spec, args []string) error {
+func (p *process) start(ctx context.Context, spec Spec) error {
 	root, err := filepath.EvalSymlinks(spec.Root)
 	if err != nil {
 		return err
@@ -566,26 +630,31 @@ func (p *process) start(ctx context.Context, spec Spec, args []string) error {
 	if err != nil {
 		return err
 	}
-	command, ok := strings.CutPrefix(spec.Command, "${PLUGIN_ROOT}/")
-	if !ok {
+	command, ok := strings.CutPrefix(spec.Command, "./")
+	if !ok || command == "" || command == "." {
 		return errors.New("invalid local plugin command")
 	}
-	executable, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(command)))
+	executable, err := resolvePluginPath(root, command)
 	if err != nil {
 		return err
-	}
-	relative, err := filepath.Rel(root, executable)
-	if err != nil || !filepath.IsLocal(relative) {
-		return errors.New("local plugin command is outside its package")
 	}
 	data, err := filepath.Abs(spec.Data)
 	if err != nil || spec.Data == "" {
 		return errors.New("invalid local plugin data directory")
 	}
 
+	cwd, err := pluginWorkingDir(root, data, spec.Cwd)
+	if err != nil {
+		return err
+	}
+	expand := strings.NewReplacer("${PLUGIN_ROOT}", root, "${PLUGIN_DATA}", data)
+	args := make([]string, len(spec.Args))
+	for i, arg := range spec.Args {
+		args[i] = expand.Replace(arg)
+	}
 	cmd := pluginCommand(ctx, executable, args)
 	home, _ := os.UserHomeDir()
-	cmd.Dir = root
+	cmd.Dir = cwd
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "PLUGIN_ROOT=" + root, "PLUGIN_DATA=" + data}
 	cmd.Stderr = &p.stderr
 	cmd.WaitDelay = time.Second
@@ -631,6 +700,44 @@ func (p *process) start(ctx context.Context, spec Spec, args []string) error {
 		close(p.exited)
 	}()
 	return nil
+}
+
+func pluginWorkingDir(root, data, cwd string) (string, error) {
+	switch {
+	case cwd == "", cwd == "${PLUGIN_ROOT}":
+		return root, nil
+	case cwd == "${PLUGIN_DATA}":
+		return resolvePluginPath(data, ".")
+	case strings.HasPrefix(cwd, "./"):
+		return resolvePluginPath(root, strings.TrimPrefix(cwd, "./"))
+	case strings.HasPrefix(cwd, "${PLUGIN_ROOT}/"):
+		return resolvePluginPath(root, strings.TrimPrefix(cwd, "${PLUGIN_ROOT}/"))
+	case strings.HasPrefix(cwd, "${PLUGIN_DATA}/"):
+		return resolvePluginPath(data, strings.TrimPrefix(cwd, "${PLUGIN_DATA}/"))
+	default:
+		return "", errors.New("invalid local plugin working directory")
+	}
+}
+
+func resolvePluginPath(root, relative string) (string, error) {
+	name := filepath.FromSlash(relative)
+	if !filepath.IsLocal(name) || filepath.Clean(name) != name || strings.ContainsAny(relative, "\\:\x00") ||
+		strings.Contains(relative, "${") {
+		return "", errors.New("invalid local plugin path")
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(canonicalRoot, name))
+	if err != nil {
+		return "", err
+	}
+	child, err := filepath.Rel(canonicalRoot, resolved)
+	if err != nil || !filepath.IsLocal(child) {
+		return "", errors.New("local plugin path escapes its root")
+	}
+	return resolved, nil
 }
 
 func (p *process) writeLoop(stdin io.WriteCloser) {
@@ -769,59 +876,50 @@ func (d *diagnostics) Write(data []byte) (int, error) {
 // masking its credentials.
 const maxCredentialPool = 64 << 10
 
-func (d *diagnostics) protect(meta json.RawMessage, newPool func(int) (*secretmem.Pool, error)) error {
-	// Keep credential values as raw JSON so no immutable string copy is made;
-	// every byte slice holding a value is cleared before returning.
-	var fields struct {
-		Credentials map[string]json.RawMessage `json:"com.lumenlan.kite/credentials"`
-	}
-	values := make([][]byte, 0, 4)
-	defer func() {
-		for _, raw := range fields.Credentials {
-			clear(raw)
-		}
-		for _, value := range values {
-			clear(value)
-		}
-	}()
-	if len(meta) > 0 && json.Unmarshal(meta, &fields) != nil {
-		return errors.New("invalid plugin metadata")
-	}
-	for _, raw := range fields.Credentials {
-		value, ok := jsonString(raw)
-		if !ok {
-			return errors.New("invalid plugin metadata")
-		}
-		if len(value) > 0 {
+// protect registers secret values with the stderr guard. Values shorter than
+// secretguard.MinVariantLen cannot be masked reliably, so any such value hides
+// stderr for this process instead.
+func (d *diagnostics) protect(secrets [][]byte, newPool func(int) (*secretmem.Pool, error)) {
+	values := make([][]byte, 0, len(secrets))
+	short := false
+	for _, value := range secrets {
+		switch {
+		case len(value) >= secretguard.MinVariantLen:
 			values = append(values, value)
+		case len(value) > 0:
+			short = true
 		}
-	}
-	if len(values) == 0 {
-		return nil
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.finished || d.suppressed {
-		return nil
+		return
+	}
+	if short {
+		d.suppressLocked()
+		return
+	}
+	if len(values) == 0 {
+		return
 	}
 	if d.guard == nil {
 		pool, err := newPool(credentialPoolSize(values))
 		if err != nil {
 			d.suppressLocked()
-			return nil
+			return
 		}
 		d.pool = pool
 		key := make([]byte, 32)
 		if _, err := rand.Read(key); err != nil {
 			clear(key)
 			d.suppressLocked()
-			return nil
+			return
 		}
 		d.guard, err = secretguard.New(secretguard.Options{Pool: pool, Key: key})
 		clear(key)
 		if err != nil {
 			d.suppressLocked()
-			return nil
+			return
 		}
 		d.registered = make(map[[sha256.Size]byte]struct{})
 	}
@@ -833,11 +931,10 @@ func (d *diagnostics) protect(meta json.RawMessage, newPool func(int) (*secretme
 		if _, err := d.guard.Add("addon", strconv.Itoa(len(d.registered)), value); err != nil {
 			// The pool cannot hold this value: hide all stderr instead.
 			d.suppressLocked()
-			return nil
+			return
 		}
 		d.registered[sum] = struct{}{}
 	}
-	return nil
 }
 
 // credentialPoolSize sizes the guard's locked pool from the first credentials
@@ -850,9 +947,9 @@ func credentialPoolSize(values [][]byte) int {
 	return min(2*size, maxCredentialPool)
 }
 
-// jsonString decodes a JSON string literal into a new byte slice; null is an
-// empty value. The input was already validated by encoding/json.
-func jsonString(raw []byte) ([]byte, bool) {
+// JSONString decodes a JSON string literal into a new byte slice without an
+// intermediate string, so the caller can clear it; null is an empty value.
+func JSONString(raw []byte) ([]byte, bool) {
 	if string(raw) == "null" {
 		return nil, true
 	}

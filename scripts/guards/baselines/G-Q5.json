@@ -15,7 +15,6 @@
     "internal/daemon/dsh_runtime_install.go::dshRuntime.install@300",
     "internal/daemon/mcp_serve.go::serveMCPConn@300",
     "internal/daemon/mcp_server.go::file@3300",
-    "internal/daemon/mcp_server.go::mcpServer.handleCheckedToolsCall@300",
     "internal/daemon/mcp_server.go::mcpServer.tools@250",
     "internal/daemon/mcp_server.go::memoryLayerTools@200",
     "internal/daemon/proc.go::ProcSupervisor.startAgentAt@200",

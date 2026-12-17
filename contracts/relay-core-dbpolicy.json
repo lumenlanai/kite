@@ -881,6 +881,21 @@
   },
   {
     "owner": "core",
+    "Name": "addon_index_state",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Keeps the newest accepted signed directory so an older one is never accepted again.",
+    "Home": "addon",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep the single row; replace it when a newer directory is accepted.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "addon_installs",
     "Class": "direct",
     "Freshness": "",
@@ -3730,7 +3745,13 @@
     "Reason": "secret",
     "Note": "Member credentials are stored as identity-bound ciphertext.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "read",
+        "Note": "Check the installer's binding state before resuming remote plugin preparation."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Removed on disconnect, service withdrawal, or account deletion.",
@@ -3840,7 +3861,7 @@
       {
         "File": "addon_store.go",
         "Kind": "read",
-        "Note": "Resolve linked service IDs when loading plugin prefixes at startup."
+        "Note": "Resolve linked service IDs when loading plugin prefixes or resuming remote plugin preparation."
       }
     ],
     "RuntimeColumns": null,
@@ -4479,7 +4500,7 @@
     ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
-    "Retention": "Kept for 180 days.",
+    "Retention": "Kept for 180 days, except one credential-free default-install receipt per plugin and member until account deletion.",
     "Pending": ""
   },
   {

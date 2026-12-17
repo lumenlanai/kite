@@ -71,6 +71,8 @@ type MCPServicesDenied struct {
 	VendorCode    string `json:"vendorCode,omitempty"`
 	Use           string `json:"use,omitempty"`
 	Retryable     *bool  `json:"retryable,omitempty"`
+	// AvailableVersion names a newer version that replaces a revoked one.
+	AvailableVersion string `json:"availableVersion,omitempty"`
 }
 
 type MCPChangePreview struct {

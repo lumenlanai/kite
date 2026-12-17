@@ -281,6 +281,14 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	for _, name := range []string{sessiontools.GetOpsOverview, sessiontools.ListOpsResources, sessiontools.ListOpsCalls, sessiontools.GetOpsCall, sessiontools.ListOpsTools} {
 		mcpCheck.True(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), name)
 	}
+	pluginRequiredFields := map[string]any{
+		sessiontools.SearchPlugins: nil, sessiontools.ListPlugins: nil, sessiontools.GetPlugin: nil,
+		sessiontools.InstallPlugin: []any{"reason"}, sessiontools.UpgradePlugin: []any{"installId", "reason"},
+		sessiontools.SetPluginState: []any{"installId", "state", "reason"}, sessiontools.UninstallPlugin: []any{"installId", "reason"},
+	}
+	for name, required := range pluginRequiredFields {
+		mcpCheck.Equal(t, required == nil, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), name)
+	}
 	mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.CallMCPTool }))
 	mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.WithdrawDecision }))
 	call := func() []byte {
@@ -307,6 +315,19 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
 	mcpCheck.Equal(t, external.CallID, rpc.Result.StructuredContent.CallID)
 	tools = listedMCPTools(t, router, func(req *http.Request) { req.Header.Set("Authorization", "Bearer delegated-alice") })
+	for name, required := range pluginRequiredFields {
+		index := slices.IndexFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name })
+		mcpCheck.True(t, index >= 0, name)
+		schema := tools[index].InputSchema
+		mcpCheck.Equal(t, []any{"object", false, required}, []any{schema["type"], schema["additionalProperties"], schema["required"]}, name)
+		mcpCheck.Equal(t, &sessiontools.ToolAnnotations{ReadOnlyHint: required == nil}, tools[index].Annotations, name)
+	}
+	for _, name := range []string{sessiontools.ReadSkill, sessiontools.PreviewSkillChange, sessiontools.PreviewMCPServiceChange} {
+		mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }))
+	}
+	removeCustom := client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": gin.H{"name": sessiontools.UninstallPlugin, "arguments": gin.H{"installId": "mcp_fixture", "reason": "Remove custom service"}}})
+	mcpCheck.Contains(t, removeCustom.Body.String(), "mcp_scope_forbidden")
 	mcpCheck.True(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.WithdrawDecision }))
 	mcpCheck.Equal(t, "not_asker", withdraw(external.DecisionIDs[0]).ErrorCode)
 	app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.read"}}
@@ -449,6 +470,76 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 			}
 			mcpCheck.NoError(t, app.finishBotRun(t.Context(), r, "failed", "fixture", "", nil, nil, now))
 		}
+	})
+	t.Run("package call claims a single approval", func(t *testing.T) {
+		app, router, daemon := setupMCP(t)
+		origin := serveAddonFixture(t, app, "1.0.0", "", nil)
+		web := relaytestHTTP(router, "alice")
+		inspected := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": origin})
+		mcpCheck.Equal(t, http.StatusOK, inspected.Code, inspected.Body.String())
+		var preview wire.PluginInstallPreview
+		mcpCheck.NoError(t, json.Unmarshal(inspected.Body.Bytes(), &preview))
+		installed := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "ops-approval-fixture",
+		})
+		var result wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal(installed.Body.Bytes(), &result))
+		if result.Plugin == nil {
+			t.Fatalf("installation did not return a plugin: %s", installed.Body.String())
+		}
+		awaitAddonActive(t, app, result.Plugin.InstallID)
+
+		called := make(chan string, 8)
+		client := app.mcp.upstream.outbound.client
+		fixture := client.Transport
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			_ = req.Body.Close()
+			req.Body = io.NopCloser(strings.NewReader(string(body)))
+			var request struct {
+				Method string
+				Params struct {
+					Name string
+					Meta struct {
+						CallID string `json:"com.lumenlan.kite/callId"`
+					} `json:"_meta"`
+				}
+			}
+			if json.Unmarshal(body, &request) == nil && request.Method == "tools/call" && request.Params.Name == "unrated" {
+				called <- request.Params.Meta.CallID
+			}
+			return fixture.RoundTrip(req)
+		})
+		reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+			wire.MCPServicesCall{Name: "mosaic_unrated", Arguments: json.RawMessage(`{}`)})
+		var pending struct {
+			Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
+		}
+		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &pending))
+		if pending.Structured.Preview == nil || pending.Structured.CallID == "" {
+			t.Fatalf("plugin did not open confirmation: %s", reply.Data)
+		}
+		path := "/v1/ops/calls/" + pending.Structured.CallID + "/confirm"
+		body := gin.H{"previewHash": pending.Structured.Preview.PreviewHash}
+		var approvals sync.WaitGroup
+		for range 2 {
+			approvals.Go(func() { web.Request(http.MethodPost, path, body) })
+		}
+		approvals.Wait()
+		close(called)
+		var calls []string
+		for callID := range called {
+			calls = append(calls, callID)
+		}
+		mcpCheck.Equal(t, []string{pending.Structured.CallID}, calls)
+		stored, err := app.opsCalls().get(t.Context(), pending.Structured.CallID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "1.0.0", stored.AddonVersion)
+		mcpCheck.Equal(t, "succeeded", stored.Status)
 	})
 }
 
@@ -698,4 +789,49 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	rejected := aliOverview(true, "partial", "ops_permission_denied")
 	mcpCheck.Equal(t, sample.Rows, rejected.Rows)
 	mcpCheck.Equal(t, sample.FetchedAt, rejected.FetchedAt)
+
+	t.Run("package error and dispatch outcomes", func(t *testing.T) {
+		for _, test := range []struct {
+			risk, returned, status, code string
+		}{
+			{"read", "fixture_private_code", "failed", "ops_upstream_rejected"},
+			{"read", "ops_outcome_unknown", "failed", "plugin_unavailable"},
+			{"write", "ops_outcome_unknown", "unknown", "ops_outcome_unknown"},
+		} {
+			result, err := addonResult(wire.AddonResult{Code: test.returned}, test.risk)
+			status, code := opsResultStatus(test.risk, result, err)
+			mcpCheck.Equal(t, test.status, status)
+			mcpCheck.Equal(t, test.code, code)
+		}
+		// A real plugin call: only listed error codes reach the caller, and every row, refused ones too, keeps the plugin version.
+		origin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{
+			tools: `{"reject":{"risk":"read","label":{"en":"Reject"}},"missing":{"risk":"read","label":{"en":"Missing"}}}`})
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
+		mcpCheck.NoError(t, err)
+		installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "record-outcomes"})
+		if err != nil || installed.Plugin == nil {
+			t.Fatalf("plugin install: %v", err)
+		}
+		awaitAddonActive(t, app, installed.Plugin.InstallID)
+		pluginCall := func(name string) string {
+			return mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: name}).ErrorCode
+		}
+		mcpCheck.Equal(t, "ops_upstream_rejected", pluginCall("mosaic_reject"))
+		mcpCheck.Equal(t, "not_found", pluginCall("mosaic_missing"))
+		_, err = app.setAddonState(t.Context(), "user-alice", installed.Plugin.InstallID, "disabled", nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "plugin_disabled", pluginCall("mosaic_reject"))
+		rows, err := app.addons.db.QueryContext(t.Context(), "SELECT status, code, addon_version FROM ops_calls WHERE service_id=?", installed.Plugin.ServiceID)
+		mcpCheck.NoError(t, err)
+		defer rows.Close()
+		var recorded []string
+		for rows.Next() {
+			var status, code, version sql.NullString
+			mcpCheck.NoError(t, rows.Scan(&status, &code, &version))
+			recorded = append(recorded, status.String+" "+code.String+" "+version.String)
+		}
+		mcpCheck.NoError(t, rows.Err())
+		mcpCheck.ElementsMatch(t, []string{"failed ops_upstream_rejected 1.0.0", "failed not_found 1.0.0", "denied plugin_disabled 1.0.0"}, recorded)
+	})
 }

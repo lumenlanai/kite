@@ -303,9 +303,10 @@ func (h hubLocal) Tools(ctx context.Context) []json.RawMessage {
 		}
 	}
 	tools, _ := h.s.fullToolsListResult(ctx)["tools"].([]mcpTool)
+	addons, _ := h.AddonToolNames(ctx)
 	out := make([]json.RawMessage, 0, len(tools))
 	for _, tool := range tools {
-		if mcpServiceToolPattern.MatchString(tool.Name) {
+		if mcpServiceToolPattern.MatchString(tool.Name) || addons[tool.Name] {
 			continue
 		}
 		raw, _ := json.Marshal(tool)
@@ -315,6 +316,14 @@ func (h hubLocal) Tools(ctx context.Context) []json.RawMessage {
 		h.s.storeHubTools(key, out)
 	}
 	return out
+}
+
+func (h hubLocal) AddonToolNames(ctx context.Context) (map[string]bool, bool) {
+	snapshot, complete := h.s.addonSnapshot(ctx)
+	if !complete {
+		return nil, false
+	}
+	return maps.Clone(snapshot.addons), true
 }
 
 // hubToolsMemo 是一次握手算出的本地工具面。目录或身份一变（emit 计数前进），或过了几秒，就重算。
@@ -1045,17 +1054,6 @@ func (s *mcpServer) servicesRead(sessionID string, version uint64) func(context.
 	}
 }
 
-// joinServicesRead 在握手之外要服务目录而缓存里没有时用：与在途的预取并成一次读取，等它读完。
-func (s *mcpServer) joinServicesRead(ctx context.Context, sessionID string, version uint64) {
-	s.catalogMu.Lock()
-	done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, sessionID, s.servicesRead(sessionID, version))
-	s.catalogMu.Unlock()
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
-}
-
 // relayIdentity 是 relay 对一条会话身份的一次回答。
 type relayIdentity struct {
 	identity *mcpIdentity
@@ -1232,11 +1230,15 @@ func (s *mcpServer) waitForRemoteCatalog(ctx context.Context) context.Context {
 func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
 	ctx = s.waitForRemoteCatalog(withMCPHandshake(ctx))
 	if hub := s.sessionHub(ctx); hub != nil {
+		addons, _ := (hubLocal{s}).AddonToolNames(ctx)
 		tools := make([]json.RawMessage, 0)
 		for _, raw := range hub.ToolsList(ctx, hubLocal{s}) {
 			var tool struct{ Name string }
 			if json.Unmarshal(raw, &tool) == nil && mcpServiceToolPattern.MatchString(tool.Name) {
 				zap.L().Warn("discarding ecosystem tool with reserved MCP service name", zap.String("tool", tool.Name))
+				continue
+			}
+			if addons[tool.Name] {
 				continue
 			}
 			tools = append(tools, raw)
@@ -1433,12 +1435,18 @@ func qualifyLocalTools(tools []mcpTool) []mcpTool {
 
 func (s *mcpServer) localToolListResult(tools []mcpTool) map[string]any {
 	tools = s.withRelaySkillEnum(s.plugins.amendToolDescriptions(s.teamSurfaceTools(tools)))
-	if relay, ok := s.del.(interface{ unavailableMCPTools() map[string]bool }); ok {
-		if hidden := relay.unavailableMCPTools(); len(hidden) > 0 {
-			tools = slices.DeleteFunc(tools, func(tool mcpTool) bool { return hidden[tool.Name] })
-		}
-	}
+	tools = slices.DeleteFunc(tools, func(tool mcpTool) bool { return s.relayHidesTool(tool.Name) })
 	return map[string]any{"tools": tools}
+}
+
+func (s *mcpServer) relayHidesTool(name string) bool {
+	if relay, ok := s.del.(interface{ hasMCPToolsAck() bool }); ok && !relay.hasMCPToolsAck() {
+		return sessiontools.RelayOptionalTool(name)
+	}
+	if relay, ok := s.del.(interface{ unavailableMCPTools() map[string]bool }); ok {
+		return relay.unavailableMCPTools()[name]
+	}
+	return false
 }
 
 func (s *mcpServer) withRelaySkillEnum(tools []mcpTool) []mcpTool {
@@ -1990,19 +1998,30 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return s.encode(req.ID, nil, &rpcError{Code: rpcErrInvalidParams, Message: "invalid params: " + err.Error()})
 	}
-	if mcpServiceToolPattern.MatchString(p.Name) || p.Name == sessiontools.CallMCPTool {
-		if secretEgressArgsHit(mcpSessionIDFrom(ctx), p.Arguments) {
-			return s.encode(req.ID, textResult(secretArgsRejected, true), nil)
-		}
-		return s.encode(req.ID, s.callServiceTool(ctx, p.Name, p.Arguments), nil)
+	// Lead and memory sessions list no service, plugin or hub tool: a tool those
+	// profiles do not list is answered as unlisted before any routing or relay
+	// check. A renamed name still gets its rename hint below.
+	route := addonRouteNotAddon
+	profile := mcpToolProfileFrom(ctx)
+	unlisted := func(name string) bool {
+		return profile == wire.ToolProfileLead && !leadProfileToolNames[name] ||
+			profile == wire.ToolProfileMemory && !memoryProfileToolNames[name]
 	}
-	if hub := s.sessionHub(ctx); hub != nil {
-		if secretEgressArgsHit(mcpSessionIDFrom(ctx), p.Arguments) {
-			return s.encode(req.ID, textResult(secretArgsRejected, true), nil)
+	if unlisted(p.Name) {
+		var renames sessiontools.ToolRenames
+		if s.plugins != nil {
+			renames = s.plugins.toolRenames
 		}
-		entry := p.Name == "search_tools" || p.Name == "load_tools" || p.Name == "call_tool" || p.Name == "get_skill"
-		if entry || (strings.Contains(p.Name, "_") && !strings.HasPrefix(p.Name, "kite_") && strings.HasPrefix(p.Name, strings.Split(p.Name, "_")[0]+"_") && daemonext.IsHubProductName(p.Name)) {
-			return s.encode(req.ID, hub.ToolsCall(ctx, hubLocal{s}, p.Name, p.Arguments), nil)
+		var renamed *sessiontools.RenamedToolError
+		if name, err := renames.NormalizeCall(p.Name); !errors.As(err, &renamed) && (err != nil || unlisted(name)) {
+			return s.encode(req.ID, toolNotFoundResult(), nil)
+		}
+	} else {
+		var result any
+		var handled bool
+		route, result, handled = s.routePluginOrHubTool(ctx, p)
+		if handled {
+			return s.encode(req.ID, result, nil)
 		}
 	}
 	// Normalize before profile and role gates. Renamed tools return their canonical replacement.
@@ -2028,13 +2047,12 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	if secretEgressArgsHit(mcpSessionIDFrom(ctx), p.Arguments) {
 		return s.encode(req.ID, textResult(secretArgsRejected, true), nil)
 	}
-	if s.teamSurfaceEnabled() && sessiontools.IsTeamHiddenTool(p.Name) {
+	if s.relayHidesTool(p.Name) || s.teamSurfaceEnabled() && sessiontools.IsTeamHiddenTool(p.Name) {
 		return s.encode(req.ID, textResult("unknown_tool", true), nil)
 	}
 	if s.del == nil { // 未接发起方（不应发生）：诚实工具错误，不 panic。
 		return s.encode(req.ID, textResult("kite: 内部错误——跨机委派发起方未就绪", true), nil)
 	}
-	profile := mcpToolProfileFrom(ctx)
 	if profile == wire.ToolProfileBot {
 		if !sessiontools.BotToolAllowlist[p.Name] {
 			return s.encode(req.ID, textResult(sessiontools.CodeBotToolNotAllowed, true), nil)
@@ -2052,28 +2070,28 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	// 🔴 tools/list 里没给的东西，模型仍然可能凭训练记忆直接叫名字调用——**清单不是闸门**。
 	// 这里是 daemon 侧那道闸；relay 侧还有一道方法白名单终判。两道都在，是因为这条边界
 	// 兜的正是「relay 是唯一派发者」：一旦漏了，领队就能绕过 harness 自己起活。
+	// 两档拒调与 tools/list 不列时同一口径：mcp_tool_not_found。
 	switch profile {
 	case wire.ToolProfileLead:
 		if !leadProfileToolNames[p.Name] {
-			return s.encode(req.ID, textResult(
-				"这次调用只有查询工具可用（设备、目录、项目位置）；派活由云鸢按你的计划安排。", true), nil)
+			return s.encode(req.ID, toolNotFoundResult(), nil)
 		}
 	case wire.ToolProfileMemory:
 		// 记忆档同理：这次调用是来整理记忆的，只给记忆三层那些工具。
 		if !memoryProfileToolNames[p.Name] {
-			return s.encode(req.ID, textResult(
-				"这次调用只有记忆与归档相关的工具可用。", true), nil)
+			return s.encode(req.ID, toolNotFoundResult(), nil)
 		}
 	case wire.ToolProfileWorker:
 		// 执行体档：清单不是闸门（模型可能凭训练记忆直接叫名字），这里是 daemon 侧那道闸。
 		// 尤其挡住派活那几件——执行体拿到它们就等于绕开 relay 自己开分身。
-		if !workerProfileToolNames[p.Name] {
+		if !workerProfileToolNames[p.Name] && !sessiontools.IsPluginTool(p.Name) {
 			return s.encode(req.ID, textResult(
 				workerToolDenied, true), nil)
 		}
 	}
 	// Discovery and invocation share one worker policy, including headless profiles.
-	if s.actionRoleForSession(ctx) == wire.ActionRoleWorker && !workerProfileToolNames[p.Name] && !(p.Name == toolDSHAskUser && s.dshAskAvailable(ctx)) {
+	if s.actionRoleForSession(ctx) == wire.ActionRoleWorker && !workerProfileToolNames[p.Name] &&
+		!sessiontools.IsPluginTool(p.Name) && !(p.Name == toolDSHAskUser && s.dshAskAvailable(ctx)) {
 		return s.encode(
 			req.ID,
 			textResult(workerToolDenied, true),
@@ -2099,187 +2117,7 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		}
 		p.Arguments = normalized
 	}
-	// 行动代号与续接（牵线 J3）：十一件工具原样转给 relay；put_action_doc 的 localPath 在本机先读成 content / 分块上传。
-	if method := sessiontools.GroupToolForMethod(p.Name); method != "" {
-		if link, ok := s.del.(*RelayLink); !ok || !link.groupsCap.Load() {
-			return s.encode(req.ID, textResult("not_offered", true), nil)
-		}
-		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
-	}
-	if method := sessiontools.BotToolForMethod(p.Name); method != "" {
-		if link, ok := s.del.(*RelayLink); !ok || !link.botsCap.Load() || method == sessiontools.BotPost || s.actionRoleForSession(ctx) != "" {
-			return s.encode(req.ID, textResult("not_offered", true), nil)
-		}
-		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
-	}
-	if method := sessiontools.AgentInstallToolForMethod(p.Name); method != "" {
-		if !s.localSessionCaps(ctx).canInstall {
-			return s.encode(req.ID, textResult(localSessionOnlyText(), true), nil)
-		}
-		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
-	}
-	if method := sessiontools.AdminRunToolForMethod(p.Name); method != "" {
-		if !s.localSessionCaps(ctx).canInstall {
-			return s.encode(req.ID, textResult("scope_denied", true), nil)
-		}
-		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
-	}
-	if method := sessiontools.CustomAgentToolForMethod(p.Name); method != "" {
-		if !s.localSessionCaps(ctx).canEnroll {
-			return s.encode(req.ID, textResult(localSessionOnlyText(), true), nil)
-		}
-		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
-	}
-	if method := sessiontools.MachineEnrollToolForMethod(p.Name); method != "" {
-		if !s.localSessionCaps(ctx).canEnroll {
-			return s.encode(req.ID, textResult(localSessionOnlyText(), true), nil)
-		}
-		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
-	}
-	if method := sessiontools.MachineUpdateMethod(p.Name); method != "" {
-		if !s.localRestartToolsAllowed(ctx) {
-			return s.encode(req.ID, textResult(localSessionOnlyText(), true), nil)
-		}
-		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
-	}
-	if sessiontools.IsSSHServerTool(p.Name) {
-		return s.encode(req.ID, s.callActionTool(ctx, p.Name, p.Arguments), nil)
-	}
-	if sessiontools.IsAgentKey(p.Name) {
-		return s.encode(req.ID, s.callActionTool(ctx, sessiontools.LoopMethod(p.Name), p.Arguments), nil)
-	}
-	if result, ok := s.plugins.callLocalTool(s, ctx, p.Name, p.Arguments); ok {
-		return s.encode(req.ID, result, nil)
-	}
-	if sessiontools.IsDossier(p.Name) {
-		return s.encode(req.ID, s.callDossierTool(ctx, p.Name, p.Arguments), nil)
-	}
-	switch p.Name {
-	case sessiontools.ATStageAttachment, sessiontools.ATUploadAttachment:
-		return s.encode(req.ID, s.callATAttachment(ctx, p.Name, p.Arguments), nil)
-	case toolDSHAskUser:
-		return s.encode(req.ID, s.callDSHAsk(ctx, p.Arguments), nil)
-	case sessiontools.List, sessiontools.Get, sessiontools.Content, sessiontools.Pending, sessiontools.Screen,
-		sessiontools.CheckAgentReadiness,
-		sessiontools.Changes, sessiontools.FileDiff, sessiontools.RunCommand, sessiontools.ListStaged,
-		sessiontools.EditStaged, sessiontools.DeleteStaged, sessiontools.SendStagedNow, sessiontools.MergeStaged, sessiontools.UndoStagedMerge, sessiontools.ResumeStaged, sessiontools.OpenDeviceShell,
-		sessiontools.Send, sessiontools.SendQueuedNow, sessiontools.Reply, sessiontools.Start, sessiontools.Input, sessiontools.Interrupt, sessiontools.Withdraw,
-		sessiontools.Menu, sessiontools.Close, sessiontools.Remove, sessiontools.Resume, sessiontools.Rename,
-		sessiontools.SwitchModel, sessiontools.CancelSwitch,
-		sessiontools.ListHistory, sessiontools.SearchHistory, sessiontools.ReadConversation, sessiontools.ReadConversationFile, sessiontools.ListConversationUtterances:
-		return s.encode(req.ID, s.callActionTool(ctx, p.Name, p.Arguments), nil)
-	case sessiontools.ReadReviewImage, sessiontools.GetDecision, sessiontools.ListDecisions, sessiontools.WithdrawDecision, sessiontools.RetryDecision,
-		sessiontools.NotifyUser, sessiontools.WaitEvents, sessiontools.HandoffTask, sessiontools.EndAction, sessiontools.ListMemberEvents, sessiontools.SetMemberEvents, sessiontools.SetDispatchNotify, sessiontools.ReportStatus,
-		sessiontools.ListActionOptions, sessiontools.StartCompanion, sessiontools.RefreshModelOptions,
-		sessiontools.GetDispatchPolicy, sessiontools.UpdateDispatchPolicy,
-		sessiontools.GrantActionDispatch, sessiontools.RevokeActionGrant, sessiontools.SetActionConcurrency,
-		sessiontools.ListAccountDeletionFailures, sessiontools.RedeliverAccountDeletion,
-		sessiontools.GetActionDefaults, sessiontools.SetActionDefaults,
-		sessiontools.ListActionDevices, sessiontools.PreviewMachineRestart, sessiontools.RestartMachine, sessiontools.GetMachineRestartResult,
-		sessiontools.ListCreatorComputers, sessiontools.GetUIPreferences, sessiontools.SetUIPreferences,
-		sessiontools.ListRules, sessiontools.WriteRule, sessiontools.UpdateRule, sessiontools.MergeRules, sessiontools.RetireRule, sessiontools.RestoreRule, sessiontools.RecordRuleRecurrence,
-		sessiontools.ReleaseList, sessiontools.ReleaseGates, sessiontools.ReleaseRehearse, sessiontools.ReleaseQuote,
-		sessiontools.ReleaseRequest, sessiontools.ReleaseStatus, sessiontools.ReleasePause, sessiontools.ReleaseRollbackRequest:
-		// 原样转给 relay（守门、限频、审计都在那边），方法名去掉 kite_ 前缀。
-		return s.encode(req.ID, s.callActionTool(ctx, sessiontools.LoopMethod(p.Name), p.Arguments), nil)
-	case toolListActions:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodListActions, p.Arguments), nil)
-	case toolGetAction:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodGetAction, p.Arguments), nil)
-	case toolListMachines:
-		return s.encode(req.ID, s.callListMachines(ctx, p.Arguments), nil)
-	case toolRemoteShell:
-		return s.encode(req.ID, s.callRemoteShell(ctx, p.Arguments), nil)
-	case toolRemoteAgent:
-		return s.encode(req.ID, s.callRemoteAgent(ctx, p.Arguments), nil)
-	case toolRemotePutFile:
-		return s.encode(req.ID, s.callRemotePutFile(ctx, p.Arguments), nil)
-	case toolRemoteReadFile:
-		return s.encode(req.ID, s.callRemoteReadFile(ctx, p.Arguments), nil)
-	case toolRequestAttach:
-		return s.encode(req.ID, s.callRequestAttach(ctx, p.Arguments), nil)
-	case toolRequestReview:
-		return s.encode(req.ID, s.callRequestReview(ctx, p.Arguments), nil)
-	case toolActionContext:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodGetContext, p.Arguments), nil)
-	case toolActionWorkReport:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodGetWorkReport, p.Arguments), nil)
-	case toolActionSnapshot:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodGetResourceSnapshot, p.Arguments), nil)
-	case toolActionList:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodListWorkOrders, p.Arguments), nil)
-	case toolActionUpdatePlan:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodUpdatePlan, p.Arguments), nil)
-	case toolActionSpawn:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodSpawnWorker, p.Arguments), nil)
-	case toolActionCancel:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodCancelWorker, p.Arguments), nil)
-	case toolActionReadInbox:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodReadInbox, p.Arguments), nil)
-	case toolActionWaitInbox:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodWaitInbox, p.Arguments), nil)
-	case toolActionAckInbox:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodAckInbox, p.Arguments), nil)
-	case toolActionAcceptReport:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodAcceptWorkReport, p.Arguments), nil)
-	case toolActionRequestUserDecision:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodRequestUserDecision, p.Arguments), nil)
-	case toolActionSubmitReport:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodSubmitWorkReport, p.Arguments), nil)
-	case toolActionRequestDecision:
-		return s.encode(req.ID, s.callActionTool(ctx, actionMethodRequestDecision, p.Arguments), nil)
-	case toolCheckWorkspace:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodCheckWorkspace, p.Arguments), nil)
-	case toolCheckHost:
-		return s.encode(req.ID, s.callCheckHost(ctx, p.Arguments), nil)
-	case toolDiagnoseDaemon:
-		return s.encode(req.ID, callDiagnoseDaemon(), nil)
-	case toolAskToShow:
-		if !s.debugPagesOffered() {
-			return s.encode(req.ID, textResult("tunnel.unconfigured", true), nil)
-		}
-		return s.encode(req.ID, s.callAskToShow(ctx, p.Arguments), nil)
-	case toolLookupWorkspace:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodLookupWorkspace, p.Arguments), nil)
-	case toolListWorkspaces:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodListWorkspaces, p.Arguments), nil)
-	case toolRememberWorkspace:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodRememberWorkspace, p.Arguments), nil)
-	case toolMemorySearch:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodSearch, p.Arguments), nil)
-	case sessiontools.TeamProposeMemory:
-		if !s.plugins.localToolOffered(sessiontools.TeamProposeMemory) {
-			return s.encode(req.ID, textResult("not_offered", true), nil)
-		}
-		return s.encode(req.ID, s.callActionTool(ctx, sessiontools.TeamProposeMemory, p.Arguments), nil)
-	case toolMemoryWrite:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodWrite, p.Arguments), nil)
-	case toolMemoryForget:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodForget, p.Arguments), nil)
-	case toolMemoryUpdate:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodUpdate, p.Arguments), nil)
-	case toolMemoryOverview:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodOverview, p.Arguments), nil)
-	case toolArchiveList:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodArchiveList, p.Arguments), nil)
-	case toolArchiveSearch:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodArchiveSearch, p.Arguments), nil)
-	case toolArchiveRead:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodArchiveRead, p.Arguments), nil)
-	case toolArchiveMarkDigested:
-		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodArchiveMarkDigested, p.Arguments), nil)
-	default:
-		// 本地工具已先行分派。适用的对话清单按需刷新后，才确认剩余工具名是否未知。
-		found, listUnavailable := s.conversationToolForCall(ctx, p.Name)
-		if listUnavailable {
-			message := agenttext.T(s.agentLocale(ctx), "mcp.conversation.tools_unavailable", nil)
-			return s.encode(req.ID, textResult(message, true), nil)
-		}
-		if found {
-			return s.encode(req.ID, s.callActionTool(ctx, p.Name, p.Arguments, true), nil)
-		}
-		return s.encode(req.ID, textResult("kite: 未知工具 "+p.Name, true), nil)
-	}
+	return s.dispatchVerifiedTool(ctx, req.ID, p, route)
 }
 
 func (s *mcpServer) callActionTool(

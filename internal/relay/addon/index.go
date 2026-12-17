@@ -2,7 +2,7 @@ package addon
 
 import (
 	"context"
-	"encoding/base64"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,10 +17,18 @@ import (
 )
 
 type Index struct {
-	GeneratedAt time.Time    `json:"generatedAt"`
-	Plugins     []Release    `json:"plugins"`
-	Builtin     []Builtin    `json:"builtin"`
-	Revocations []Revocation `json:"revoked"`
+	GeneratedAt time.Time      `json:"generatedAt"`
+	Plugins     []Release      `json:"plugins"`
+	Builtin     []Builtin      `json:"builtin"`
+	Reserved    []ReservedName `json:"reserved"`
+	Revocations []Revocation   `json:"revoked"`
+	// SHA256 is the digest of the signed index.json bytes.
+	SHA256 string `json:"-"`
+}
+
+type ReservedName struct {
+	Name       string `json:"name"`
+	ToolPrefix string `json:"toolPrefix"`
 }
 
 type Release struct {
@@ -87,18 +95,7 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", addonsig.ErrInvalid, err)
 	}
-	var envelope struct {
-		KeyID string `json:"keyId"`
-		Sig   string `json:"sig"`
-	}
-	if json.Unmarshal(data, &envelope) != nil || envelope.KeyID == "" {
-		return nil, addonsig.ErrInvalid
-	}
-	sig, err := base64.StdEncoding.DecodeString(envelope.Sig)
-	if err != nil {
-		return nil, addonsig.ErrInvalid
-	}
-	if err := keys.Verify(body, sig); err != nil {
+	if err := keys.VerifyEnvelope(body, data); err != nil {
 		return nil, err
 	}
 	var index Index
@@ -112,6 +109,15 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 		}
 	}
 	index.Plugins = accepted
+	reserved := index.Reserved[:0]
+	for _, entry := range index.Reserved {
+		if namePattern.MatchString(entry.Name) && prefixPattern.MatchString(entry.ToolPrefix) {
+			reserved = append(reserved, entry)
+		}
+	}
+	index.Reserved = reserved
+	sum := sha256.Sum256(body)
+	index.SHA256 = hex.EncodeToString(sum[:])
 	return &index, nil
 }
 

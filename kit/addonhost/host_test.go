@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,10 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 		value      = "fixture-only-example-token-2941"
 	)
 	if slices.Contains(os.Args, fixtureArg) {
+		wd, err := os.Getwd()
+		if err != nil || wd != os.Getenv("PLUGIN_ROOT") || os.Args[len(os.Args)-1] != os.Getenv("PLUGIN_DATA") {
+			os.Exit(2)
+		}
 		input := bufio.NewScanner(os.Stdin)
 		out := json.NewEncoder(os.Stdout)
 		for input.Scan() {
@@ -35,6 +40,17 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 			switch f.Method {
 			case "initialize":
 				_ = out.Encode(frame{JSONRPC: "2.0", ID: f.ID, Result: json.RawMessage(`{"protocolVersion":"2025-06-18","capabilities":{}}`)})
+			case "tools/list":
+				first, last, cursor := 1, 100, "page-two"
+				if params, _ := f.Params.(map[string]any); params["cursor"] == "page-two" {
+					first, last, cursor = 101, 130, ""
+				}
+				tools := make([]map[string]string, 0, last-first+1)
+				for n := first; n <= last; n++ {
+					tools = append(tools, map[string]string{"name": "tool_" + strconv.Itoa(n)})
+				}
+				result, _ := json.Marshal(map[string]any{"tools": tools, "nextCursor": cursor})
+				_ = out.Encode(frame{JSONRPC: "2.0", ID: f.ID, Result: result})
 			case "tools/call":
 				switch params, _ := f.Params.(map[string]any); params["name"] {
 				case "hang":
@@ -53,7 +69,6 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 	clock := &fixtureClock{now: time.Unix(1, 0)}
 	h := New(Options{Clock: clock})
 	h.newPool = func(n int) (*secretmem.Pool, error) { return secretmem.NewUnlocked(n), nil }
-	h.processArgs = []string{"-test.run=^TestHostProbeTimeoutCircuit$", "--", fixtureArg}
 	key := Key{InstallID: "ad_fixture", Version: "1.0.0", Server: "fixture"}
 	name := "fixture-plugin"
 	if runtime.GOOS == "windows" {
@@ -74,13 +89,27 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spec := Spec{Root: root, Data: root, Command: "${PLUGIN_ROOT}/" + name}
+	spec := Spec{
+		Root: root, Data: t.TempDir(), Command: "./" + name,
+		Args: []string{"-test.run=^TestHostProbeTimeoutCircuit$", "--", fixtureArg, "${PLUGIN_DATA}"},
+	}
 	t.Cleanup(func() { h.Stop(Key{InstallID: key.InstallID}) })
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	raw, err := h.Prepare(ctx, key, spec)
+	var listed struct{ Tools []struct{ Name string } }
+	if err != nil || json.Unmarshal(raw, &listed) != nil || len(listed.Tools) != MaxListedTools {
+		t.Fatalf("unexpected prepared tool list: %v, %s", err, raw)
+	}
+	for i, tool := range listed.Tools {
+		if tool.Name != "tool_"+strconv.Itoa(i+1) {
+			t.Fatalf("listed tool %d is %s", i+1, tool.Name)
+		}
+	}
 	req := Request{
-		Tool: "read",
-		Meta: json.RawMessage(`{"com.lumenlan.kite/credentials":{"token":"` + value + `"}}`),
+		Tool:    "read",
+		Meta:    json.RawMessage(`{"com.lumenlan.kite/credentials":{"token":"` + value + `"}}`),
+		Secrets: [][]byte{[]byte(value)},
 	}
 	wait := func(what string, check func() bool) {
 		t.Helper()

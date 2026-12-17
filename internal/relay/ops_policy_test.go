@@ -296,4 +296,53 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 			gin.H{"serviceId": shared.ServiceID, "policy": deniedPolicy, "reason": "Member request"})
 		mcpCheck.Equal(t, "ops_policy_forbidden", agentPatch.ErrorCode)
 	})
+	t.Run("package tool risk and capability gate", func(t *testing.T) {
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		origin := serveAddonFixture(t, app, "1.0.0", "", nil)
+		inspected := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": origin})
+		mcpCheck.Equal(t, http.StatusOK, inspected.Code, inspected.Body.String())
+		var preview wire.PluginInstallPreview
+		mcpCheck.NoError(t, json.Unmarshal(inspected.Body.Bytes(), &preview))
+		installed := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "policy-package",
+		})
+		mcpCheck.Equal(t, http.StatusOK, installed.Code, installed.Body.String())
+		var result wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal(installed.Body.Bytes(), &result))
+		if result.Plugin == nil {
+			t.Fatal("installation response has no plugin")
+		}
+		awaitAddonActive(t, app, result.Plugin.InstallID)
+		var pluginCalls atomic.Int32
+		client := app.mcp.upstream.outbound.client
+		recorded := client.Transport
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			pluginCalls.Add(1)
+			return recorded.RoundTrip(req)
+		})
+		defer func() { client.Transport = recorded }()
+		list := frame(t, wire.MethodMCPServicesList, nil)
+		mcpCheck.Contains(t, string(list.Data), "mosaic_unrated")
+		call := wire.MCPServicesCall{Name: "mosaic_unrated"}
+		pending := frame(t, wire.MethodMCPServicesCall, call)
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, pending.Status, pending.Message)
+		mcpCheck.Contains(t, string(pending.Data), `"status":"needs_confirmation"`)
+		mcpCheck.NotContains(t, string(pending.Data), "fixture result")
+		mcpCheck.Equal(t, "ops_policy_invalid", mcpFailureCode(opsPolicyValidate(wire.OpsPolicy{
+			Read: "direct", Write: "ask", Cost: "ask", Delete: "ask", Unrated: "direct",
+		})))
+		wasOff := app.cfg.opsOff
+		defer func() { app.cfg.opsOff = wasOff }()
+		app.cfg.opsOff = true
+		list = frame(t, wire.MethodMCPServicesList, nil)
+		mcpCheck.NotContains(t, string(list.Data), "mosaic_unrated")
+		blocked := frame(t, wire.MethodMCPServicesCall, call)
+		mcpCheck.Equal(t, "unknown_tool", blocked.ErrorCode, blocked.Message)
+		var count int
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(),
+			"SELECT COUNT(*) FROM ops_calls WHERE service_id=? AND tool='unrated'", result.Plugin.ServiceID).Scan(&count))
+		mcpCheck.Equal(t, 1, count, "the blocked call must leave the pending call as the only row")
+		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
+	})
 }

@@ -251,7 +251,7 @@ func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, nam
 	if id.IsDelegated() {
 		need := sessiontools.EcosystemOpsScope(name)
 		return need != "" && credential != nil && credential.Source == "lumenlanmcp" &&
-			a.mcpEnabled() && a.opsEnabled() && a.sessionScopeAllowed(id, name) &&
+			a.mcpEnabled() && (a.opsEnabled() || sessiontools.IsPluginTool(name)) && a.sessionScopeAllowed(id, name) &&
 			(hasScope(credential.Scopes, need) || need == "kite:mcp.read" && hasScope(credential.Scopes, "kite:mcp.operate"))
 	}
 	if !a.mcpEnabled() || !sessiontools.IsMCPManagementSurface(name) {
@@ -387,6 +387,9 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 	if name, normalizeErr = a.toolRenames.NormalizeCall(name); normalizeErr != nil {
 		return nil, normalizeErr
 	}
+	if a.pluginToolUnavailable(name) {
+		return nil, errors.New("unknown_tool")
+	}
 	if name == "kite_confirm_storage_cleanup" {
 		return nil, storageErr("storage_confirm_requires_user")
 	}
@@ -405,7 +408,9 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 		if !a.mcpManagementAllowed(reqOf(c).Principal, &c, name) {
 			return nil, errors.New("unknown_tool")
 		}
-		return a.mcpManagementCall(ctx, a.mcpCallerOfCredential(c), name, raw)
+		who := a.mcpCallerOfCredential(c)
+		who.delegated = reqOf(c).Principal.IsDelegated()
+		return a.mcpManagementCall(ctx, who, name, raw)
 	}
 	if !a.agentToolPermitted(c, name) {
 		if isRestartTool(name) {

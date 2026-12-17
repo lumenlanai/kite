@@ -369,7 +369,8 @@ type RelayLink struct {
 	journey daemonJourney
 
 	// bootID 是这次 daemon 进程的标识，运行时密钥与插件的密钥交付共用（initSecretGuard 生成）。
-	bootID string
+	bootID    string
+	addonHost *daemonAddonHost
 	// secretPool / secretGuard 是出口守卫与它的锁页池（secret_guard_setup.go）；建不起来时 secretGuardUnavailable 给原因。
 	secretPool             *secretmem.Pool
 	secretGuard            *secretguard.Guard
@@ -523,6 +524,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	SetOpencodeFeaturesChanged(func() { l.rescanAgents() })
 	// 出口守卫：插件启动之前装好（插件交付的值经它遮挡）。
 	l.initSecretGuard(store)
+	l.initAddonHost()
 	l.admin = newAdminRunner(cfg, l.bootID, l.emit)
 	// 插件：装配帧表与各挂点、按顺序启动，要在 MCP 端点起来之前（端点的指引、工具清单、取值通道与身份表回调要问插件）。
 	// 诊断队列在插件启动之前接上：插件启动时就可能经核心记旅程事件。
@@ -706,6 +708,9 @@ func (l *RelayLink) killSessionsBeforeExit(reason string) {
 
 // shutdown 按配置处置本机会话：graceful 只 interrupt 保活、kill 杀光。
 func (l *RelayLink) shutdown() {
+	if l.addonHost != nil {
+		l.addonHost.close()
+	}
 	if l.sup == nil { // 单测可不挂 supervisor，避免空指针。
 		return
 	}
@@ -1190,6 +1195,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.mu.Unlock()
 	reported := l.reportedCustomAgents(l.currentAgents())
 	hello, _ := wire.NewFrame(wire.TypeHello, l.dmHello(l.runtimeHello(wire.Hello{
+		AddonHost:          l.addonHostHello(),
+		BootID:             l.bootID,
 		LegacyData:         guardLegacyData(),
 		RestartOutboxKnown: restartOutbox.RestartOutboxKnown, RestartOutboxPending: restartOutbox.RestartOutboxPending,
 		RestartAttemptKnown: restartOutbox.RestartAttemptKnown, RestartAttempt: restartAttempt,
@@ -1748,6 +1755,8 @@ var (
 // dispatch 把下行命令派给 supervisor。
 func (l *RelayLink) dispatch(f wire.Frame) {
 	switch f.Type {
+	case wire.TypeAddonPrepare, wire.TypeAddonInvoke, wire.TypeAddonStop:
+		l.handleAddonFrame(f)
 	case wire.TypeAdminRunPrepare:
 		var cmd wire.AdminRunPrepare
 		if l.admin != nil && f.Decode(&cmd) == nil {
@@ -1823,7 +1832,11 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				hidden[name] = true
 			}
 		}
+		priorHidden, hadHelloAck := l.unavailableTools.Load().(map[string]bool)
 		l.unavailableTools.Store(hidden)
+		if !hadHelloAck || !maps.Equal(priorHidden, hidden) {
+			l.mcpServices.emitAll()
+		}
 		l.debugPages.Store(wire.HasCap(ack.Caps, wire.CapDebugTunnel))
 		l.mcpServicesOffered.Store(wire.HasCap(ack.Caps, wire.CapMCPServicesV1))
 		l.conversationToolsCap.Store(wire.HasCap(ack.Caps, wire.CapConversationToolsV1))
@@ -1847,6 +1860,12 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.groupsCap.Store(wire.HasCap(ack.Caps, wire.CapGroupsV1))
 		l.botsCap.Store(wire.HasCap(ack.Caps, wire.CapBotsV1))
 		l.plugins.onHelloAck(ack)
+		if wire.HasCap(ack.Caps, wire.CapAddonHost) {
+			l.mu.Lock()
+			gen := l.connectionGen
+			l.mu.Unlock()
+			go l.sendAddonInventory(gen)
+		}
 		l.sup.shellsEnabled.Store(wire.HasCap(ack.Caps, wire.CapSessionShellsV1))
 		go l.sup.resendShells()
 		go l.sup.resendConvSubtasks()
@@ -2958,93 +2977,6 @@ func (l *RelayLink) rescanAgents(scanIDs ...string) {
 	}
 }
 
-func (l *RelayLink) noteTurnStarted(started wire.TurnStarted) {
-	if started.SessionID == "" || started.Generation == "" {
-		return
-	}
-	l.turnMu.Lock()
-	if l.latestTurn == nil {
-		l.latestTurn = make(map[string]string)
-	}
-	l.latestTurn[started.SessionID] = started.Generation
-	l.turnMu.Unlock()
-	l.acceptArbiterTurnStarted(started)
-}
-
-// peekTUITurnGeneration 在 vendor 原生完成信号出现的当下捕获代际。只 peek、不提前删除：若短
-// 仲裁窗内 blocked 胜出而不发 done，原代际仍可供后续真实完成；成功 emit 时 attachTurnGeneration
-// 会在值仍相等时清掉。后续新 Enter 即刻覆盖 latest，但不会改写已捕获到旧完成闭包里的值。
-func (l *RelayLink) peekTUITurnGeneration(sessionID string) string {
-	l.turnMu.Lock()
-	generation := l.latestTurn[sessionID]
-	l.turnMu.Unlock()
-	return generation
-}
-
-func (l *RelayLink) attachTurnGeneration(f wire.Frame) wire.Frame {
-	l.turnMu.Lock()
-	defer l.turnMu.Unlock()
-	bound := l.previewTurnGenerationLocked(f)
-	l.commitTurnGenerationLocked(bound)
-	return bound
-}
-
-// previewTurnGenerationLocked binds the generation without mutating the queues. Reliable emit
-// keeps turnMu across preview→fsync→commit, so a disk failure cannot advance a generation and a
-// concurrent turn.started cannot race into the event being persisted.
-func (l *RelayLink) previewTurnGenerationLocked(f wire.Frame) wire.Frame {
-	if f.Type != wire.TypeTurnDone {
-		return f
-	}
-	var done wire.TurnDone
-	if f.Decode(&done) != nil || done.SessionID == "" {
-		return f
-	}
-	if done.Generation == "" {
-		// Bind native completion to the latest relay-issued turn.
-		done.Generation = l.latestTurn[done.SessionID]
-	}
-	if done.Generation == "" {
-		return f // 旧 relay 未下发边界：保持 legacy 空 generation
-	}
-	raw, err := json.Marshal(done)
-	if err != nil {
-		return f
-	}
-	bound := f
-	bound.Payload = raw
-	return bound
-}
-
-func (l *RelayLink) commitTurnGenerationLocked(f wire.Frame) {
-	switch f.Type {
-	case wire.TypeTurnStarted:
-		var started wire.TurnStarted
-		if f.Decode(&started) == nil && started.SessionID != "" && strings.HasPrefix(started.Generation, "d:") {
-			if l.latestTurn == nil {
-				l.latestTurn = make(map[string]string)
-			}
-			l.latestTurn[started.SessionID] = started.Generation
-		}
-	case wire.TypeSessionDone:
-		var done wire.SessionDone
-		if f.Decode(&done) == nil {
-			delete(l.latestTurn, done.SessionID)
-		}
-	case wire.TypeTurnDone:
-		var done wire.TurnDone
-		if f.Decode(&done) != nil || done.SessionID == "" || done.Generation == "" {
-			return
-		}
-		// TUI captured generation: only clear latest if it still names the same turn, never a
-		// newer Enter that arrived before persistence completed.
-		if l.latestTurn[done.SessionID] == done.Generation {
-			delete(l.latestTurn, done.SessionID)
-		}
-
-	}
-}
-
 func (l *RelayLink) currentEventOutbox() *eventOutbox {
 	l.eventOutboxMu.RLock()
 	box := l.eventOutbox
@@ -3865,6 +3797,9 @@ func (l *RelayLink) caps() []string {
 	if l.cfg.Archive {
 		caps = append(caps, wire.CapConvStoreV1)
 	}
+	if l.addonHost != nil {
+		caps = append(caps, wire.CapAddonHost)
+	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)
 	}
@@ -4448,3 +4383,5 @@ func (l *RelayLink) unavailableMCPTools() map[string]bool {
 	hidden, _ := l.unavailableTools.Load().(map[string]bool)
 	return hidden
 }
+
+func (l *RelayLink) hasMCPToolsAck() bool { return l.unavailableTools.Load() != nil }

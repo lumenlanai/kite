@@ -48,7 +48,7 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 	}
 	var items []item
 	for _, svc := range e.services {
-		entry, found := a.mcp.catalog.Find(svc.CatalogID)
+		entry, found := a.opsCatalogEntryFor(ctx, svc)
 		if !found || scope != "" && scope != string(svc.Scope) {
 			continue
 		}
@@ -90,6 +90,21 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 	return view, nil
 }
 
+func (a *App) opsCatalogEntryFor(ctx context.Context, service mcpService) (opscatalog.Entry, bool) {
+	if service.AddonInstallID == "" {
+		return a.mcp.catalog.Find(service.CatalogID)
+	}
+	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	if err != nil {
+		return opscatalog.Entry{}, false
+	}
+	manifest, err := install.manifest()
+	if err != nil || manifest.Category != "ops" {
+		return opscatalog.Entry{}, false
+	}
+	return opscatalog.Entry(manifest.OpsEntry(install.Source, install.RunKind)), true
+}
+
 func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry opscatalog.Entry, refresh bool) wire.OpsConnection {
 	key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.UpdatedAt}
 	cache := &a.mcp.overview
@@ -113,6 +128,14 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		view.Egress.Online = state == "online"
 		egressOffline = state == "offline"
 	}
+	if svc.AddonInstallID != "" {
+		if install, err := a.addons.getInstall(ctx, svc.AddonInstallID); err == nil && install.RunKind == "machine" {
+			machineID := install.RunMachineID.String
+			online := a.hub != nil && a.hub.DaemonOnline(machineID)
+			view.Egress = &wire.OpsEgress{MachineID: machineID, MachineName: a.machineDisplayName(machineID), Online: online}
+			egressOffline = !online
+		}
+	}
 	if svc.State == "disabled" {
 		view.Health = "disabled"
 		return view
@@ -130,6 +153,20 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	var probeErr error
 	var group sync.WaitGroup
 	call := func(tool string) (json.RawMessage, error) {
+		if svc.AddonInstallID != "" {
+			call := opsCall{ID: callID, Member: member, Risk: "read", Via: "internal"}
+			result, err := a.executeAddonTool(ctx, call, svc, mcpCatalogTool{Name: tool, Risk: "read"}, nil, false, credential, current, nil)
+			if err != nil {
+				return nil, err
+			}
+			var frame struct {
+				Data json.RawMessage `json:"structuredContent"`
+			}
+			if json.Unmarshal(result, &frame) != nil || !json.Valid(frame.Data) {
+				return nil, errMCPBadResponse
+			}
+			return frame.Data, nil
+		}
 		return a.mcp.upstream.opsVendorCall(ctx, svc, member, credential, current.UpdatedAt, tool, nil, callID)
 	}
 	if entry.Probe != "" {
@@ -329,7 +366,7 @@ func (a *App) visibleOpsConnection(ctx context.Context, member, id string) (mcpS
 		if svc.ID != id {
 			continue
 		}
-		entry, defined := a.mcp.catalog.Find(svc.CatalogID)
+		entry, defined := a.opsCatalogEntryFor(ctx, svc)
 		access, binding, err := e.serviceAccess(ctx, svc)
 		if err != nil {
 			return svc, binding, entry, err
