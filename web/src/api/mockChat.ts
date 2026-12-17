@@ -768,9 +768,12 @@ export function mockTailGate(sid: string, requestId: string, window: SnapshotWin
   if (!TAIL_HOLD || !window.tail) return 'pass'
   if (TAIL_HOLD === 'fail') return 'busy'
   heldTails.push({ sid, requestId })
+  if (tailReleased) later(mockLatency(), releaseTail) // 放出之后才到的尾巴请求也直接答
   return 'hold'
 }
+let tailReleased = false
 function releaseTail() {
+  tailReleased = true
   for (const h of heldTails.splice(0)) {
     const m = modelOf(h.sid)
     const last = m.items[m.items.length - 1]?.seq ?? 0

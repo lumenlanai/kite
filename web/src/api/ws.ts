@@ -1811,7 +1811,7 @@ export class KiteSocket {
         // ?chatTailHold：电脑上的尾巴压住不回（之后由 __kiteReleaseTail 放出），或一直回「正忙」。
         const gate = mockTailGate(sessionId, requestId, window)
         if (gate === 'hold') return
-        if (gate === 'busy') return void setTimeout(() => this.conv.onSnapshotDenied({ sessionId, requestId, reason: 'snapshot_busy' }), mockLatency())
+        if (gate === 'busy') return void setTimeout(() => this.conv.onSnapshotDenied({ sessionId, requestId, reason: 'mock_tail_pending' }), mockLatency())
         // ?sessionSync=reloadFail：头一次最新一窗照常回，之后的整窗重取一直没有回音（看「重新载入」失败那一行）。
         const plain = !window.beforeSeq && !window.afterSeq && !window.aroundSeq && !window.indexOnly && !window.record
         if (config.mockSessionSync === 'reloadFail' && plain && (mockSnapshotCalls.set(sessionId, (mockSnapshotCalls.get(sessionId) ?? 0) + 1).get(sessionId) ?? 0) > 1) return
