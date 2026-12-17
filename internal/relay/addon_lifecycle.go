@@ -934,7 +934,7 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 }
 
 func (a *App) cacheAddonIcon(ctx context.Context, candidate addonCandidate) {
-	if candidate.Icon == nil {
+	if candidate.Icon == nil || a.addons.db == nil {
 		return
 	}
 	if err := a.addons.putIcon(ctx, *candidate.Icon, candidate.Release.Source != "third_party", time.Now()); err != nil {
