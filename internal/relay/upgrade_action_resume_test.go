@@ -449,9 +449,11 @@ type upgradeRosterFailOnceRepo struct {
 	leadClaims atomic.Int32
 }
 
+// Only the claim (planned → pending, no attempt time yet) counts; stamping the attempt time when
+// admission reopens is a separate write.
 func (r *upgradeRosterFailOnceRepo) UpdateSession(row Session, update sessionUpdate) error {
 	if update == sessionUpdateAutoUpgradeResume && row.ID == "sLead" && row.AutoUpgradeResume.Result == "pending" &&
-		r.leadClaims.Add(1) == 1 {
+		row.AutoUpgradeResume.At.IsZero() && r.leadClaims.Add(1) == 1 {
 		return errors.New("roster write failed")
 	}
 	return r.SessionRepo.UpdateSession(row, update)
