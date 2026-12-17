@@ -2012,7 +2012,8 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		if s.plugins != nil {
 			renames = s.plugins.toolRenames
 		}
-		if name, err := renames.NormalizeCall(p.Name); err == nil && unlisted(name) {
+		var renamed *sessiontools.RenamedToolError
+		if name, err := renames.NormalizeCall(p.Name); !errors.As(err, &renamed) && (err != nil || unlisted(name)) {
 			return s.encode(req.ID, toolNotFoundResult(), nil)
 		}
 	} else {
