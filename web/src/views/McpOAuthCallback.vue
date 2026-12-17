@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// MCP 服务「网页登录授权」的回调页：授权方把用户带回这里（?code=&state=），完成绑定后跳回设置里对应服务的绑定弹框。
+// 自建服务「网页登录授权」的回调页：授权方把用户带回这里（?code=&state=），完成绑定后跳回设置 · 插件里的那一项。
 // 页面只说「正在完成授权…」；失败同样跳回设置，由顶部浮层说明原因，不在这页留错误。
 import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { pluginsLink } from '../components/plugins/pluginsLink'
 import { t, type MessageKey } from '../i18n'
 import { toastError } from '../composables/useToast'
 import { McpApiError, mcpApi } from '../api/mcpServicesApi'
@@ -18,15 +19,15 @@ onMounted(async () => {
   const state = first(route.query.state)
   if (!code || !state || first(route.query.error)) {
     toastError(t('mcp.cb.failed'))
-    await router.replace({ path: '/settings/agents' })
+    await router.replace(pluginsLink())
     return
   }
   try {
     const { serviceId } = await mcpApi.oauthComplete({ state, code })
-    await router.replace({ path: '/settings/agents', query: { mcp: serviceId } })
+    await router.replace(pluginsLink({ plugin: serviceId }))
   } catch (e) {
     toastError(t(e instanceof McpApiError ? FAIL_KEY[e.code] ?? 'mcp.cb.failed' : 'mcp.cb.failed'))
-    await router.replace({ path: '/settings/agents' })
+    await router.replace(pluginsLink())
   }
 })
 </script>

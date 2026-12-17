@@ -129,7 +129,7 @@ watch(
     if (!isSettingsTab(v)) return
     const q = { ...route.query }
     delete q.settings
-    // 窄屏的「MCP / Skills」一律走整页（弹框里放不下这一页）：带着其余参数（如 mcp=<服务>）跳过去。
+    // 窄屏的「智能体接入」走整页（钥匙列表与命令块在窄弹框里放不下）：带着其余参数跳过去。
     if (v === 'agents' && narrow.value) {
       router.replace({ path: '/settings/agents', query: q }).catch(() => {})
       return
