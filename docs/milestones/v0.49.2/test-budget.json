@@ -1,13 +1,15 @@
 {
   "functions": 7,
   "lines": 860,
-  "baseline": "568ce1b2786dcec75bf52155185c5ab21231c693",
+  "baseline": "2a7554826f557039f121e2f7798009986e1d37d5",
+  "baselineNote": "v0.49.1 正式标签（release/v0.49.2 的起点）；分支 rebase 到它之后重算，数值与原基线 568ce1b 时一致",
+  "previousBaseline": "568ce1b2786dcec75bf52155185c5ab21231c693",
   "backend": {
     "newFunctions": 4,
     "netTestLines": 605
   },
   "frontend": {
-    "branchHead": "2e612676180c456fffd409d7b46d799c98f75411",
+    "branchHead": "fd3722bbd9a4c4a54c68b8ff49b4782754d09074",
     "newFunctions": 3,
     "netTestLines": 255,
     "browserGateLines": 79,
