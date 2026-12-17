@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
@@ -17,6 +18,7 @@ import (
 func (a *App) registerAddonRoutes(router *gin.Engine, web *gin.RouterGroup) {
 	web.GET("/plugins", a.httpListAddons)
 	web.GET("/plugins/catalog", a.httpAddonCatalog)
+	web.GET("/plugins/icons/:sha256", a.httpAddonIcon)
 	web.POST("/plugins/inspect", a.httpInspectAddon)
 	web.POST("/plugins", a.httpInstallAddon)
 	web.GET("/plugins/:id", a.httpGetAddon)
@@ -363,6 +365,7 @@ func (a *App) addonCatalogListing(ctx context.Context, index *addon.Index, name 
 		return wire.PluginListing{}, err
 	}
 	listing = candidate.preview(addonInstallInput{}).Listing
+	a.cacheAddonIcon(ctx, candidate)
 	a.addons.mu.Lock()
 	if a.addons.catalog.index == index {
 		if a.addons.catalog.listings == nil {
@@ -373,6 +376,33 @@ func (a *App) addonCatalogListing(ctx context.Context, index *addon.Index, name 
 	a.addons.mu.Unlock()
 	return listing, nil
 }
+
+func (a *App) httpAddonIcon(c *gin.Context) {
+	digest := strings.ToLower(c.Param("sha256"))
+	if !addonDigest(digest) || a.addons.db == nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	icon, err := a.addons.getIcon(c.Request.Context(), digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	if icon.Type != "image/svg+xml" && icon.Type != "image/png" {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+	c.Header("Cache-Control", "private, max-age=31536000, immutable")
+	c.Header("ETag", `"`+digest+`"`)
+	c.Data(http.StatusOK, icon.Type, icon.Body)
+}
+
 func (a *App) httpAddonPackage(c *gin.Context) {
 	machine, err := a.authn.Verify(bearerToken(c.Request))
 	if err != nil || machine.MachineID == "" {

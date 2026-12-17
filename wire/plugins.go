@@ -61,6 +61,7 @@ type PluginView struct {
 	InstallID        string            `json:"installId"` // package: ad_…；custom_tools: mcp_…；custom_guide: skill_…
 	Kind             PluginKind        `json:"kind"`
 	Name             string            `json:"name"`
+	IconSHA256       string            `json:"iconSha256,omitempty"`
 	ToolPrefix       string            `json:"toolPrefix,omitempty"` // 仅 package
 	DisplayName      LocalText         `json:"displayName"`
 	Description      LocalText         `json:"description"`
@@ -120,6 +121,7 @@ type PluginToolRef struct {
 
 type PluginListing struct {
 	Name        string       `json:"name"`
+	IconSHA256  string       `json:"iconSha256,omitempty"`
 	DisplayName LocalText    `json:"displayName"`
 	Description string       `json:"description"`
 	Category    string       `json:"category"`

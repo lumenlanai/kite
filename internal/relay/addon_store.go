@@ -21,6 +21,11 @@ import (
 
 func init() {
 	dbpolicy.Register(dbpolicy.Table{
+		Name: "addon_icons", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
+		Note:      "Stores content-addressed icons from verified plugin packages.",
+		Retention: "Keep signed or installed icons; sweep unreferenced third-party icons after 24 hours.",
+	})
+	dbpolicy.Register(dbpolicy.Table{
 		Name: "addon_installs", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
 		Note: "Records installed package versions, scope and lifecycle state.", Retention: "Keep until the plugin is uninstalled.",
 		CrossCut: []dbpolicy.CrossRef{{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Load plugin prefixes with their linked service IDs at startup."}},
@@ -388,6 +393,65 @@ func (s *addonStore) putRevocation(ctx context.Context, r addonRevocation) error
 		ON DUPLICATE KEY UPDATE reason_json=IF(VALUES(seen_at_ms) >= seen_at_ms, VALUES(reason_json), reason_json),
 			seen_at_ms=GREATEST(seen_at_ms, VALUES(seen_at_ms))`, r.Name, r.Version, r.Reason, r.SeenAtMS)
 	return err
+}
+
+func (s *addonStore) putIcon(ctx context.Context, icon addon.Icon, signed bool, now time.Time) error {
+	seen := now.UnixMilli()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO addon_icons (sha256, content_type, body, signed, seen_at_ms)
+		VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE signed=GREATEST(signed, ?), seen_at_ms=GREATEST(seen_at_ms, ?)`,
+		icon.SHA256, icon.Type, icon.Body, signed, seen, signed, seen)
+	return err
+}
+
+func (s *addonStore) getIcon(ctx context.Context, sha string) (addon.Icon, error) {
+	icon := addon.Icon{IconRef: addon.IconRef{SHA256: sha}}
+	err := s.db.QueryRowContext(ctx, "SELECT content_type, body FROM addon_icons WHERE sha256=?", sha).
+		Scan(&icon.Type, &icon.Body)
+	return icon, err
+}
+
+func (s *addonStore) sweepIcons(ctx context.Context, now time.Time) error {
+	cutoff := now.Add(-24 * time.Hour).UnixMilli()
+	rows, err := s.db.QueryContext(ctx, `SELECT sha256 FROM addon_icons
+		WHERE signed=0 AND seen_at_ms<? ORDER BY seen_at_ms, sha256 LIMIT 100`, cutoff)
+	candidates, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
+		var sha string
+		err := row.Scan(&sha)
+		return sha, err
+	})
+	if err != nil || len(candidates) == 0 {
+		return err
+	}
+	rows, err = s.db.QueryContext(ctx, "SELECT manifest_json FROM addon_installs WHERE source='third_party'")
+	references, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
+		var body []byte
+		if err := row.Scan(&body); err != nil {
+			return "", err
+		}
+		var manifest struct{ Icon *addon.IconRef }
+		if err := json.Unmarshal(body, &manifest); err != nil || manifest.Icon == nil {
+			return "", err
+		}
+		return manifest.Icon.SHA256, nil
+	})
+	if err != nil {
+		return err
+	}
+	used := make(map[string]bool, len(references))
+	for _, sha := range references {
+		used[sha] = true
+	}
+	for _, sha := range candidates {
+		if used[sha] {
+			continue
+		}
+		// An install may have refreshed the icon since the candidate scan.
+		_, err := s.db.ExecContext(ctx, "DELETE FROM addon_icons WHERE sha256=? AND signed=0 AND seen_at_ms<?", sha, cutoff)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func deleteOwnerAddonInstalls(ctx context.Context, tx *sql.Tx, owner string) ([]addonInstall, error) {
