@@ -139,7 +139,7 @@ func (a *App) checkDaemonReleases(ctx context.Context) {
 		a.broadcastFleet()
 		for _, machine := range a.registry.List() {
 			if machine.Online {
-				a.maybeDispatchDeferredUpgrade(machine.ID)
+				a.wakeUpgrade(machine.ID)
 			}
 		}
 	}

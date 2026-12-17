@@ -51,10 +51,10 @@ func (a *App) machineWaiting(m Machine, target string) bool {
 // pending starts. The observation is conservative until a daemon has reported
 // activity. Idle is reached only after a continuous quiet interval.
 type machineUpdateActivity struct {
-	ids                    []string
-	reasons                []wire.UpdateWaitReason
-	pending, idle, working int
-	busy, known            bool
+	ids                     []string
+	reasons                 []wire.UpdateWaitReason
+	pending, idle, working  int
+	busy, strictBusy, known bool
 }
 
 // machineActivity derives B once from running sessions and in-flight starts.
@@ -89,31 +89,18 @@ func (a *App) machineActivity(ctx context.Context, m Machine) machineUpdateActiv
 			v.known = false
 			continue
 		}
-		reason, known := "", true
-		if session.Phase == "" {
-			reason, known = a.updateSessionActivity(ctx, session, m.UpgradeBlockers)
-		} else if session.Phase.BlocksDrain() {
-			reason = "turn"
-		} else if session.Kind == wire.SessionKindShell || upgradeShellBlocked(m.UpgradeBlockers, id) {
-			reason = "shell"
-		} else if slices.ContainsFunc(m.UpgradeBlockers, func(blocker wire.UpgradeBlocker) bool {
-			return blocker.SessionID == id && blocker.Reason == wire.UpgradeBlockerAwaitingInput
-		}) {
-			reason = "awaiting_input"
-		}
-		if hold := a.upgradeHoldReason(session, time.Now()); hold != "" {
-			reason = hold
-		}
+		reason, working, known := a.sessionUpdateActivity(session, m.UpgradeBlockers, a.sessions.now())
 		if !known {
 			v.known = false
 		}
 		if reason != "" {
-			v.busy = true
-			active[id] = true
+			v.strictBusy = true
+			v.busy = v.busy || working
+			active[id] = working
 			wait := wire.UpdateWaitReason{Code: reason, SessionID: id}
 			switch reason {
-			case "shells":
-				wait.Code, wait.Count = "background_shells", session.BackgroundShells
+			case "background_shells":
+				wait.Count = session.BackgroundShells
 				if session.PhaseAt > 0 {
 					wait.Since = time.UnixMilli(session.PhaseAt).UTC()
 				}
@@ -130,8 +117,35 @@ func (a *App) machineActivity(ctx context.Context, m Machine) machineUpdateActiv
 			v.idle++
 		}
 	}
+	v.strictBusy = v.strictBusy || v.busy
 	v.working += v.pending
 	return v
+}
+
+func (a *App) sessionUpdateActivity(s Session, blockers []wire.UpgradeBlocker, now time.Time) (code string, working, known bool) {
+	if hold := a.upgradeHoldReason(s, now, false); hold.Code != "" {
+		return hold.Code, true, true
+	}
+	if s.Phase == "" {
+		code, known = a.updateSessionActivity(context.Background(), s, blockers)
+		return code, code != "" && code != "awaiting_input", known
+	}
+	switch {
+	case s.Phase.BlocksDrain() && !s.PhaseWaiting && !s.Blocked:
+		return "turn", true, true
+	case s.Kind == wire.SessionKindShell || upgradeShellBlocked(blockers, s.ID):
+		return "shell", true, true
+	case slices.ContainsFunc(blockers, func(b wire.UpgradeBlocker) bool {
+		return b.SessionID == s.ID && b.Reason == wire.UpgradeBlockerActive
+	}):
+		return "recent_io", true, true
+	case s.PhaseWaiting || s.Blocked || slices.ContainsFunc(blockers, func(b wire.UpgradeBlocker) bool {
+		return b.SessionID == s.ID && b.Reason == wire.UpgradeBlockerAwaitingInput
+	}):
+		return "awaiting_input", false, true
+	default:
+		return "", false, true
+	}
 }
 
 // upgradeShellBlocked：daemon 是否把这个会话报成终端（shell）阻塞。
@@ -231,6 +245,7 @@ func (a *App) updateWaitingState(ctx context.Context, m Machine, now time.Time, 
 // updateSessionActivity returns false for unknown turn state so a database
 // failure cannot be interpreted as an idle machine.
 func (a *App) updateSessionActivity(_ context.Context, s Session, blockers []wire.UpgradeBlocker) (string, bool) {
+	waitingOnInput := false
 	for _, b := range blockers {
 		if b.SessionID != s.ID {
 			continue
@@ -239,14 +254,14 @@ func (a *App) updateSessionActivity(_ context.Context, s Session, blockers []wir
 		case wire.UpgradeBlockerShell:
 			return "shell", true
 		case wire.UpgradeBlockerAwaitingInput:
-			return "awaiting_input", true
+			waitingOnInput = true
 		case wire.UpgradeBlockerActive:
 			return "recent_io", true
 		default:
 			return "recent_io", true
 		}
 	}
-	if _, waiting := a.currentSessionQuestions(s.ID); waiting || s.Blocked {
+	if _, waiting := a.currentSessionQuestions(s.ID); waiting || s.Blocked || waitingOnInput {
 		return "awaiting_input", true
 	}
 	// 这一轮在不在跑只看会话阶段（与排队条、送达闸同一个判据）；阶段在内存里，不会读不出来。
@@ -283,7 +298,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 	m.UpgradeWaitingSessions = 0
 	m.UpdateState, m.UpdateUnavailable = "", ""
 	m.UpdateHeld = false
-	m.UpdateWindowUntil = nil
+	m.UpdateWindowUntil, m.UpdateScheduleMode = nil, ""
 	m.UpdateStateSince, m.UpdateWaitingSince, m.UpdateIdleSessions, m.UpdateScheduledUntil, m.UpdateLastRun = nil, nil, nil, nil, nil
 	a.upgradeWaiting.mu.Lock()
 	if last, ok := a.upgradeWaiting.lastRuns[m.ID]; ok && now.Sub(last.FinishedAt) <= 24*time.Hour && !now.Before(last.FinishedAt) {
@@ -305,7 +320,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 	if target == "" {
 		return
 	}
-	need, err := machineNeedsUpgrade(m, target)
+	need, err := a.daemonNeedsUpgrade(m, target)
 	if err != nil || !need {
 		return
 	}
@@ -357,10 +372,10 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 			state = "busy"
 		}
 	}
-	if (state == "ready" || state == "idle" || state == "busy") && !m.UpdateHeld {
-		if window := a.upgradeScheduler.activeUpdateWindow(m.ID); window.id != "" && window.target == target {
+	if (state == "ready" || state == "idle" || state == "busy" || state == "scheduled") && !m.UpdateHeld {
+		if window := a.upgradeScheduler.activeUpdateWindow(m.ID); window.id != "" && window.target == target && now.Before(window.until) {
 			m.UpdateWindowUntil = &window.until
-			if state != "busy" {
+			if state != "busy" && state != "scheduled" {
 				state = "window"
 			}
 		}
@@ -386,6 +401,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 		if state == "scheduled" && !rec.ScheduledUntil.IsZero() {
 			t := rec.ScheduledUntil
 			m.UpdateScheduledUntil = &t
+			m.UpdateScheduleMode = rec.ScheduleMode
 		}
 	}
 	a.upgradeWaiting.mu.Unlock()
@@ -411,133 +427,175 @@ func supportsUpgradeCancel(m Machine) bool {
 
 // scheduledUpdateReady is called under the machine lifecycle lock by R2.
 // It never authorizes work when activity or pending starts are unknown.
-func (a *App) scheduledUpdateReady(ctx context.Context, m Machine, now time.Time) bool {
-	var reasons []wire.UpdateWaitReason
-	defer func() { a.noteUpdateWait(m.ID, "scheduled", reasons) }()
-	if !m.Online || !m.UpgradeBlockersKnown || !supportsUpgradeCancel(m) {
-		return false
+func (a *App) scheduledUpdateWait(m Machine, run machineUpdateRunRecord, now time.Time) (reasons []wire.UpdateWaitReason, settlement string) {
+	defer func() {
+		for i := range reasons {
+			reasons[i].RunID, reasons[i].Target = run.RunID, run.Target
+		}
+	}()
+	wait := func(code string) []wire.UpdateWaitReason { return []wire.UpdateWaitReason{{Code: code}} }
+	if run.Outcome != "scheduled" {
+		return nil, ""
 	}
-	activity := a.machineActivity(ctx, m)
+	if need, err := a.daemonNeedsUpgrade(&m, run.Target); err == nil && !need {
+		return nil, "updated"
+	}
+	configured := a.cfg.DaemonManualVersion
+	if a.releaseHooks().RolloutOpen() {
+		configured = a.cfg.DaemonVersion
+	}
+	if a.daemonReleaseChecking(configured) {
+		return wait("target_unverified"), ""
+	}
+	if a.rollout.isHalted(run.Target) {
+		return wait("target_halted"), ""
+	}
+	target := a.manualTargetFor(m.ID)
+	if target == "" {
+		return wait("target_unverified"), ""
+	}
+	if target != run.Target {
+		return nil, "cancelled"
+	}
+	hello, ok := a.upgradeScheduler.candidate(m.ID)
+	if !m.Online || !ok || !supportsUpgradeCancel(m) || !wire.HasCap(hello.Caps, wire.CapAutoUpdate) {
+		return wait("not_applicable"), ""
+	}
+	if containsStr(hello.FailedVersions, run.Target) {
+		return wait("target_failed_here"), ""
+	}
+	activity := a.machineActivity(context.Background(), m)
+	if !m.UpgradeBlockersKnown || !activity.known {
+		a.noteMachineWork(m.ID, now)
+		return wait("blockers_unknown"), ""
+	}
 	for _, reason := range activity.reasons {
 		switch reason.Code {
-		case "starting", "phase_delivery", "unknown_session":
+		case "release_job", "starting", "unknown_session":
 			reasons = append(reasons, reason)
+		case "phase_delivery", "turn", "recent_io", "shell", "background_shells", "composing":
+			if run.Mode != "now" {
+				reasons = append(reasons, reason)
+			}
 		}
 	}
-	if len(reasons) != 0 || len(a.sessions.RunningByMachine(m.ID)) != 0 {
-		return false
+	if len(reasons) > 0 {
+		return reasons, ""
 	}
-	target := a.manualPendingTargetFor(&m)
-	hello, ok := a.upgradeScheduler.candidate(m.ID)
-	if target == "" || !ok || !wire.HasCap(hello.Caps, wire.CapAutoUpdate) || containsStr(hello.FailedVersions, target) {
-		return false
+	if run.Mode != "now" {
+		_, workedAt := a.machineWork(m.ID)
+		if workedAt.IsZero() {
+			a.noteMachineWork(m.ID, now)
+			workedAt = now
+		}
+		if next := workedAt.Add(fleetUpdatePolicy.Stability); now.Before(next) {
+			return []wire.UpdateWaitReason{{Code: "stability", NextAt: next}}, ""
+		}
 	}
-	state, _, _, _, _, err := a.updateWaitingState(ctx, m, now)
-	if err != nil || state != "scheduled" {
-		return false
+	if reason, _ := a.upgradeSendWaitReason(m.ID, run.Target, now, false); reason.Code != "" {
+		return []wire.UpdateWaitReason{reason}, ""
 	}
-	a.upgradeWaiting.mu.Lock()
-	rec, ok := a.upgradeWaiting.rows[m.ID]
-	a.upgradeWaiting.mu.Unlock()
-	if !ok || rec.ScheduleRunID == "" || !now.Before(rec.ScheduledUntil) || rec.IdleSince.IsZero() {
-		return false
-	}
-	if next := rec.IdleSince.Add(fleetUpdatePolicy.Stability); now.Before(next) {
-		reasons = append(reasons, wire.UpdateWaitReason{Code: "stability", Target: target, RunID: rec.ScheduleRunID, NextAt: next})
-		return false
-	}
-	return true
+	return nil, ""
 }
 
-// cancelTimedOutUpgrade sends the existing cancel frame exactly once per drain.
-// On an offline daemon it keeps the drain so that cancellation can be retried.
-func (a *App) cancelTimedOutUpgrade(ctx context.Context, machineID string, now time.Time) {
+func (a *App) cancelTimedOutUpgrade(_ context.Context, machineID string, now time.Time) {
 	unlock := a.lockMachineLifecycle(machineID)
-	defer unlock()
 	target := a.upgradeScheduler.expiredDrain(machineID, now, fleetUpdatePolicy.InstallTimeout)
 	if target == "" {
+		unlock()
 		return
 	}
-	frame, err := wire.NewFrame(wire.TypeDaemonUpgrade, wire.DaemonUpgrade{TargetVersion: target, Cancel: true, ExpiresAt: now.UTC().Add(fleetUpdatePolicy.InstallTimeout).Format(time.RFC3339Nano)})
-	if err != nil || !a.hub.SendToDaemon(machineID, frame) {
+	attempt := a.currentUpgradeAttempt(machineID)
+	if attempt != nil && attempt.Phase == "ending" {
+		unlock() // another caller is already ending this attempt
 		return
 	}
-	a.upgradeScheduler.clearDrain(machineID)
-	a.upgradeScheduler.clearShutdownForced(machineID)
+	frame, err := wire.NewFrame(wire.TypeDaemonUpgrade, wire.DaemonUpgrade{
+		TargetVersion: target, Cancel: true, ExpiresAt: now.UTC().Add(fleetUpdatePolicy.InstallTimeout).Format(time.RFC3339Nano),
+	})
+	if err == nil {
+		a.hub.SendToDaemon(machineID, frame)
+	}
+	if attempt != nil {
+		// Same order as finishUpgradeAttempt: the list is handed back before the attempt
+		// is cleared, so a wake in between cannot rebuild the attempt from planned rows.
+		attempt.Phase = "ending"
+	}
 	a.upgradeScheduler.noteFailure(machineID, target, now, time.Time{})
+	unlock()
+
+	a.resumeFromShutdownList(machineID, target, upgradeOutcomeNotRun)
+	unlock = a.lockMachineLifecycle(machineID)
+	if a.currentUpgradeAttempt(machineID) == attempt {
+		a.setUpgradeAttemptLocked(machineID, nil)
+		a.upgradeScheduler.clearDrain(machineID)
+		a.upgradeScheduler.clearShutdown(machineID)
+	}
+	unlock()
+	runID := uuid.NewString()
+	if attempt != nil {
+		runID = attempt.RunID
+	}
 	u := &a.upgradeWaiting
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	rec := u.rows[machineID]
-	runID := rec.ScheduleRunID
-	if runID == "" {
-		runID = uuid.NewString()
-	}
 	if u.lastRuns == nil {
 		u.lastRuns = map[string]MachineUpdateRunSummary{}
 	}
 	u.lastRuns[machineID] = MachineUpdateRunSummary{RunID: runID, Target: target, FinishedAt: now.UTC(), Outcome: "not_in_time"}
-	if rec.ScheduleRunID != "" && now.Before(rec.ScheduledUntil) {
-		rec.State = "scheduled"
-	} else if len(a.sessions.UpgradeBlockingByMachine(machineID)) != 0 || a.upgradeScheduler.pendingStarts(machineID) != 0 || a.upgradeScheduler.pendingPhaseDeliveries(machineID) != 0 {
-		rec.State = "busy"
-	} else {
-		rec.State = "ready"
+	u.mu.Unlock()
+	a.wakeUpgrade(machineID)
+}
+
+func (a *App) expireScheduledUpgrade(ctx context.Context, m Machine, now time.Time) {
+	rec := a.upgradeWaiting.schedule(m.ID)
+	if rec.ScheduleRunID == "" || rec.ScheduledUntil.IsZero() || now.Before(rec.ScheduledUntil) {
+		return
 	}
-	rec.StateSince = now.UTC()
-	if _, exists := u.rows[machineID]; exists {
-		if u.db != nil {
-			if _, err := u.db.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET state=?,state_since=?,updated_at=? WHERE machine_id=?`, rec.State, rec.StateSince, now.UTC(), machineID); err != nil {
-				a.log.Warn("机器等更新：超时状态落库失败", zap.Error(err))
-			}
+	run, found, err := a.loadMachineUpdateRun(ctx, rec.ScheduledBy, m.ID, rec.ScheduleRunID)
+	if err != nil || !found {
+		return
+	}
+	changed, err := a.settleScheduleTx(ctx, run, "expired", "schedule_expired", now, nil)
+	if err != nil {
+		a.log.Warn("update schedule expiration failed", zap.String("machine", m.ID), zap.Error(err))
+		return
+	}
+	a.wakeUpgrade(m.ID)
+	if !changed || !a.notifyEnabled() || isDevEscapeActor(rec.ScheduledBy) {
+		return
+	}
+	input := notify.EmitInput{AccountID: rec.ScheduledBy, Type: TypeUpgradeWaiting, Category: notify.CategorySession,
+		Title: "空闲时安装已取消", Body: fmt.Sprintf("「%s」一直没有空下来，空闲时安装已取消。", machineName(m)),
+		Payload: jsonx.Must(map[string]any{"machineId": m.ID}), DedupeKey: "kite:upgrade-schedule-expired:" + m.ID + ":" + rec.ScheduleRunID}
+	if _, _, err := a.notify.Emit(ctx, input); err != nil {
+		u := &a.upgradeWaiting
+		u.mu.Lock()
+		if u.pendingNotices == nil {
+			u.pendingNotices = make(map[string]notify.EmitInput)
 		}
-		u.rows[machineID] = rec
+		u.pendingNotices[input.DedupeKey] = input
+		u.mu.Unlock()
 	}
 }
 
-// expireScheduledUpgrade never dispatches an expired schedule. Notification
-// delivery uses the run id as its idempotency key and is retried on failure.
-func (a *App) expireScheduledUpgrade(ctx context.Context, m Machine, now time.Time) {
-	unlock := a.lockMachineLifecycle(m.ID)
-	defer unlock()
-	if a.upgradeScheduler.isDraining(m.ID) {
+func (a *App) retryUpgradeScheduleNotices(ctx context.Context) {
+	if !a.notifyEnabled() {
 		return
 	}
 	u := &a.upgradeWaiting
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	rec, ok := u.rows[m.ID]
-	if !ok || rec.State == "installing" || rec.ScheduleRunID == "" || rec.ScheduledUntil.IsZero() || now.Before(rec.ScheduledUntil) {
-		return
+	notices := make([]notify.EmitInput, 0, len(u.pendingNotices))
+	for _, notice := range u.pendingNotices {
+		notices = append(notices, notice)
 	}
-	if a.notifyEnabled() {
-		owner, owned, err := lookupMachineOwner(a.authn, m.ID)
-		if err != nil {
-			return
-		}
-		if owned && owner != "" && !isDevEscapeActor(owner) {
-			name := machineName(m)
-			_, _, err := a.notify.Emit(ctx, notify.EmitInput{AccountID: owner, Type: TypeUpgradeWaiting, Category: notify.CategorySession,
-				Title: "空闲时安装已取消", Body: fmt.Sprintf("「%s」一直没有空下来，空闲时安装已取消。", name),
-				Payload: jsonx.Must(map[string]any{"machineId": m.ID}), DedupeKey: "kite:upgrade-schedule-expired:" + m.ID + ":" + rec.ScheduleRunID})
-			if err != nil {
-				a.log.Warn("通知：排队取消提醒投递失败", zap.String("machine", m.ID), zap.Error(err))
-				return
-			}
+	u.mu.Unlock()
+	for _, notice := range notices {
+		if _, _, err := a.notify.Emit(ctx, notice); err == nil {
+			u.mu.Lock()
+			delete(u.pendingNotices, notice.DedupeKey)
+			u.mu.Unlock()
 		}
 	}
-	if u.db != nil {
-		result, err := u.db.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET scheduled_by='', scheduled_until=NULL, schedule_run_id='', updated_at=? WHERE machine_id=? AND schedule_run_id=?`, now.UTC(), m.ID, rec.ScheduleRunID)
-		if err != nil {
-			a.log.Warn("机器等更新：取消排队失败", zap.String("machine", m.ID), zap.Error(err))
-			return
-		}
-		if n, err := result.RowsAffected(); err != nil || n != 1 {
-			return
-		}
-	}
-	rec.ScheduledBy, rec.ScheduleRunID, rec.ScheduledUntil = "", "", time.Time{}
-	u.rows[m.ID] = rec
 }
 
 // refreshMachineUpdateSnapshot projects the latest state into the registry.
@@ -595,12 +653,12 @@ func (a *App) storeMachineUpdateSnapshot(machineID string, m Machine) bool {
 		!reflect.DeepEqual(current.UpdateStateSince, m.UpdateStateSince) || !reflect.DeepEqual(current.UpdateWaitingSince, m.UpdateWaitingSince) ||
 		!reflect.DeepEqual(current.UpdateWindowUntil, m.UpdateWindowUntil) || !reflect.DeepEqual(current.UpdateIdleSessions, m.UpdateIdleSessions) || !reflect.DeepEqual(current.UpdateScheduledUntil, m.UpdateScheduledUntil) || !reflect.DeepEqual(current.UpdateLastRun, m.UpdateLastRun)
 	changed = changed || current.UpdateNotifiedTarget != m.UpdateNotifiedTarget ||
-		!current.UpdateNotifiedAt.Equal(m.UpdateNotifiedAt) || current.UpdateFailures != m.UpdateFailures
+		!current.UpdateNotifiedAt.Equal(m.UpdateNotifiedAt) || current.UpdateFailures != m.UpdateFailures || current.UpdateScheduleMode != m.UpdateScheduleMode
 	current.UpdateNotifiedTarget, current.UpdateNotifiedAt, current.UpdateFailures = m.UpdateNotifiedTarget, m.UpdateNotifiedAt, m.UpdateFailures
 	current.UpdateWaitingFor = m.UpdateWaitingFor
 	current.UpgradeWaitingSessions = m.UpgradeWaitingSessions
 	current.UpdateState, current.UpdateUnavailable = m.UpdateState, m.UpdateUnavailable
-	current.UpdateWindowUntil = m.UpdateWindowUntil
+	current.UpdateWindowUntil, current.UpdateScheduleMode = m.UpdateWindowUntil, m.UpdateScheduleMode
 	current.UpdateStateSince, current.UpdateWaitingSince = m.UpdateStateSince, m.UpdateWaitingSince
 	current.UpdateIdleSessions, current.UpdateScheduledUntil, current.UpdateLastRun = m.UpdateIdleSessions, m.UpdateScheduledUntil, m.UpdateLastRun
 	return changed
@@ -615,11 +673,17 @@ func machineUpdateActions(m Machine) []string {
 	case "ready", "idle":
 		return []string{"now"}
 	case "busy":
-		return []string{"when_idle"}
+		if m.UpdateWindowUntil != nil {
+			return []string{"now", "when_idle", "skip"}
+		}
+		return []string{"now", "when_idle"}
 	case "window":
 		return []string{"now", "skip"}
 	case "scheduled":
-		return []string{"cancel"}
+		if m.UpdateWindowUntil != nil {
+			return []string{"now", "cancel", "skip"}
+		}
+		return []string{"now", "cancel"}
 	case "unavailable":
 		if m.UpdateUnavailable == "bad_version" && m.UpgradeBlockersKnown {
 			return []string{"now"}

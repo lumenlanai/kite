@@ -66,6 +66,7 @@ func TestRecordSnapshotWebSocketAfterSessionEnd(t *testing.T) {
 						t.Fatal("not ended")
 					}
 					at := sess.EndedAt.Add(recordArrivalWindow() + time.Second)
+					waitUpgradeExecutorIdle(t, a, "m-record")
 					a.sessions.now = func() time.Time { return at }
 				}
 				read := func(want string) {

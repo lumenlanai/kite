@@ -199,7 +199,7 @@ func beginAutoUpgradeResumeForTest(s *SessionStore, id string) (bool, error) {
 // 旧版接入程序自行重挂出来的已结束对话（没有在途继续）收到 session.started 时，relay 让它被终结。
 func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 	// C16-b~e：升级关停名单 + 恢复（真实 hello / healthy 帧入口）。
-	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run", "retarget_after_legacy_install"} {
+	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run", "retarget_after_legacy_install", "resume_after_drain_not_run", "resume_after_drain_updated"} {
 		t.Run(scenario, func(t *testing.T) { runUpgradeShutdownResumeScenario(t, scenario) })
 	}
 	for _, scenario := range []string{"host", "member", "ordinary", "already_attempted", "residual"} {
@@ -395,10 +395,11 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 	}
 	a.sessions.SetBlocked("sWait", true, "request_user_input")
-	unlock := a.lockMachineLifecycle(machine)
-	started := a.beginUpgradeShutdown(machine, to, "userA")
-	unlock()
-	if !started || !a.sessions.hasUpgradeShutdownWork() {
+	a.registry.SetUpgradeBlockers(machine, nil)
+	// The executor round builds the list and sends the shutdown frames; Force waits for the sessions.
+	a.upgradeScheduler.observeReconnect(machine, wire.Hello{Version: from, Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat}})
+	a.runUpgradeRound(machine, a.sessions.now())
+	if !a.sessions.hasUpgradeShutdownWork() {
 		t.Fatal("关停名单没有建立")
 	}
 	records := a.openUpgradeShutdownRecords(machine)
@@ -426,6 +427,17 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 	}
 	ids := []string{"sLead", "sSolo", "sWait", "sMember"}
+	// RC-FLK: the hook holds the executor until this batch of resumes has finished, so a
+	// resume started before the finished attempt's drain is cleared is refused every time.
+	holdResumes := func() { a.shutdownResumesStartedHook = func(_ string, wait func()) { wait() } }
+	noRefusedResume := func() {
+		t.Helper()
+		for _, id := range ids {
+			if rec := mustResumeRecord(t, a, id); rec.Code == "machine_upgrading" {
+				t.Fatalf("%s resume was refused by the finished attempt's drain: %+v", id, rec)
+			}
+		}
+	}
 	switch scenario {
 	case "member_slot_full":
 		const otherMachine = "m2"
@@ -543,7 +555,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		status(wire.UpgradeEventDeltaFallback, "delta_disabled")
 		status(wire.UpgradeEventPackFallback, "pack_missing")
 		waitDaemonUpgradeDetail(t, a, machine, "pack_missing")
-		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned || !a.upgradeScheduler.shutdownForced(machine) {
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned || !upgradeShutdownForced(a, machine) {
 			t.Fatalf("C3: fallback ended the shutdown attempt: %+v", rec)
 		}
 		status("binary-fetch-failed", "download failed")
@@ -553,22 +565,19 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
 			t.Fatalf("failed install left list open: %+v", rec)
 		}
-		if a.upgradeScheduler.shutdownForced(machine) {
+		if upgradeShutdownForced(a, machine) {
 			t.Fatal("failed install left shutdown force set")
 		}
 		if delay := a.upgradeBackoff.remaining(machine, to, time.Now()); delay <= 9*time.Minute {
 			t.Fatalf("C2: failed continued Force left only %s of backoff", delay)
 		}
 	case "healthy_lost":
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		_, frames := dialShutdownDaemon(t, a, machine, to+"-rc1", nil)
 		a.registry.mu.Lock()
 		a.registry.machines[machine].ConnectedAt = time.Now().Add(-updatepolicy.UpgradeHealthBackstop - time.Second)
 		a.registry.mu.Unlock()
-		previousHeartbeat := fleetUpdatePolicy.Heartbeat
-		fleetUpdatePolicy.Heartbeat = time.Second
-		t.Cleanup(func() { fleetUpdatePolicy.Heartbeat = previousHeartbeat })
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		a.startLoops(ctx, loopPhase("main.runUpgradeShutdownSweeper"))
 		expectResumed(t, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePending {
@@ -603,6 +612,17 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			var up wire.DaemonUpgrade
 			return f.Type == wire.TypeDaemonUpgrade && f.Decode(&up) == nil && up.Force && up.TargetVersion == to
 		}
+		noFurtherForce := func(frames *daemonFrameLog) {
+			t.Helper()
+			waitUpgradeExecutorIdle(t, a, machine)
+			time.Sleep(300 * time.Millisecond)
+			frames.mu.Lock()
+			again := slices.ContainsFunc(frames.frames, isForce)
+			frames.mu.Unlock()
+			if again {
+				t.Fatal("a forced attempt sent Force again") // D-UPD ruling 1 (I1)
+			}
+		}
 		for i := range 2 {
 			a.upgradeBackoff.mark(machine, to, time.Now().Add(-upgradeDispatchBackoff))
 			var frames *daemonFrameLog
@@ -625,10 +645,12 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 					t.Fatal("shutdown list continued before the replacement reported its blockers")
 				}
 				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
+				frames.wait(t, isForce, 5*time.Second) // D-UPD 2.2: the first known heartbeat sends Force
 			} else {
 				_, frames = dialShutdownDaemon(t, a, machine, from, nil)
+				waitFor(t, func() bool { m, _ := a.registry.Get(machine); return m.UpgradeBlockersKnown }, "second replacement heartbeat was not applied")
 			}
-			frames.wait(t, isForce, 5*time.Second)
+			noFurtherForce(frames) // exactly one Force on the first reconnect, none on the second
 			if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned {
 				t.Fatalf("midway restart should keep the list planned: %+v", rec)
 			}
@@ -710,10 +732,14 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		_, frames := dialShutdownDaemon(t, a, machine, from, []string{to})
 		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
 		expectResumed(t, frames, ids)
-		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeRolledBack {
-			t.Fatalf("outcome = %q, want rolled_back", rec.Outcome)
+		// D-UPD 2.2: a target this computer marked as bad ends the attempt as not run.
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != "not_run" {
+			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
 		}
-	case "retarget_after_legacy_install":
+	case "retarget_after_legacy_install", "resume_after_drain_not_run":
+		if scenario == "resume_after_drain_not_run" {
+			holdResumes()
+		}
 		// A daemon without heartbeat install state ends its install for the old target
 		// after the fleet target moved on. Healthy on the old version clears the marker but
 		// settles nothing itself, so only the retarget sweep can settle the old list.
@@ -725,17 +751,34 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			HasRunningSessions: true, ResumableSessions: ids,
 		}))
 		frames := startDaemonFrameLog(conn)
-		waitFor(t, func() bool { _, ok := a.upgradeScheduler.candidate(machine); return ok }, "legacy hello was not observed")
+		// Both waits hold only for the new connection, not for the seeded one.
+		waitFor(t, func() bool { c, ok := a.upgradeScheduler.candidate(machine); return ok && c.UpgradeInProgress }, "legacy hello was not observed")
 		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: from, Event: wire.UpgradeEventHealthy}))
 		waitFor(t, func() bool {
 			daemon, ok := a.hub.DaemonConn(machine)
-			return ok && daemon.upgradeProgress.Load() == nil
+			return ok && daemon.upgradeVersion == from && daemon.upgradeProgress.Load() == nil
 		}, "terminal status did not clear the legacy install marker")
 		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
 		expectResumed(t, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
 			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
 		}
+		noRefusedResume()
+	case "resume_after_drain_updated":
+		// The first round on the new connection is already past the health backstop, so it
+		// settles the list while this attempt's drain is still set.
+		holdResumes()
+		a.afterDaemonAdmissionPublished = func(string) {
+			a.registry.mu.Lock()
+			a.registry.machines[machine].ConnectedAt = time.Now().Add(-updatepolicy.UpgradeHealthBackstop - time.Second)
+			a.registry.mu.Unlock()
+		}
+		_, frames := dialShutdownDaemon(t, a, machine, to+"-rc1", nil)
+		expectResumed(t, frames, ids)
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeUpdated {
+			t.Fatalf("outcome = %q, want updated", rec.Outcome)
+		}
+		noRefusedResume()
 	case "not_run":
 		a.cfg.DaemonVersion = ""
 		_, frames := dialShutdownDaemon(t, a, machine, from, nil)

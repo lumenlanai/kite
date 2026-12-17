@@ -179,6 +179,7 @@ func TestEndedTaskListIncludesComputerTerminalOutsideFleetWindow(t *testing.T) {
 	if s, ok := a.sessions.Get(sid); !ok || s.TaskID == "" {
 		t.Fatalf("computer terminal failed to acquire a light action: %+v", s)
 	}
+	waitUpgradeExecutorIdle(t, a, machine)
 	web := fakeWebConn(actor, false)
 	a.hub.addWeb(web)
 	command := mustFrame(t, "session.last_command", wire.SessionLastCommand{

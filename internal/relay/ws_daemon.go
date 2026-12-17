@@ -364,6 +364,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	// session.start reservation 已不再可交付，先清掉，随后 reconcile 再决定是否排空升级。
 	unlockUpgrade := a.lockMachineLifecycle(machineID)
 	a.upgradeScheduler.observeReconnect(machineID, hello)
+	a.noteMachineWork(machineID, a.sessions.now())
 	a.registry.SetLauncherRecovery(machineID, recoveryFromHello(hello))
 	a.noteUpgradeOnConnect(machineID, hello) // 据 hello 置升级状态 + 聚合回滚信号
 	unlockUpgrade()
@@ -509,7 +510,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 
 	// fleet 自更新：daemon 版本落后目标且开关开 → 下发 daemon.upgrade（错峰）。
 	// 在 hello.ack + 读循环前下发——daemon 异步处理 upgrade（go handleUpgrade），不阻塞本连接收发。
-	a.maybeDispatchUpgrade(machineID, hello)
+	a.wakeUpgrade(machineID)
 
 	// 读循环：处理上行帧，直到连接断开。
 	if conn.eventAckCap {
@@ -542,6 +543,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	}
 	if offline {
 		a.registry.Disconnect(machineID)
+		a.noteMachineWork(machineID, a.sessions.now())
 		go a.sessionObserver().AppRunMachinePresence(machineID, false)
 	}
 	a.identityMu.Unlock()
@@ -859,10 +861,21 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 		if heartbeat == nil {
 			continue
 		}
-		var blockersChanged, metricsChanged, upgradeChanged bool
+		var blockersChanged, metricsChanged, upgradeChanged, newWork bool
 		if !a.hub.dispatchCurrentDaemon(machineID, conn, func() {
 			upgradeChanged = conn.applyHeartbeatUpgradeProgress(heartbeat)
+			before, _ := a.registry.Get(machineID)
 			blockersChanged = a.registry.replaceUpgradeBlockers(machineID, heartbeat.UpgradeBlockers, heartbeat.UpgradeBlockersKnown)
+			if blockersChanged {
+				newWork = !heartbeat.UpgradeBlockersKnown
+				for _, blocker := range heartbeat.UpgradeBlockers {
+					working := blocker.JobID != "" || blocker.Reason == wire.UpgradeBlockerActive || blocker.Reason == wire.UpgradeBlockerShell
+					if working && !slices.Contains(before.UpgradeBlockers, blocker) {
+						newWork = true
+						break
+					}
+				}
+			}
 			if heartbeat.MemUsedPercent > 0 || heartbeat.DiskUsedPercent > 0 || heartbeat.FileDescriptors != nil {
 				a.registry.SetMetrics(machineID, heartbeat.CPUPercent, heartbeat.MemUsedPercent,
 					heartbeat.DiskUsedPercent, heartbeat.Disks, heartbeat.FileDescriptors)
@@ -871,26 +884,17 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 		}) {
 			return
 		}
-		// Only the dispatch decision runs under the machine lifecycle lock; no SQL
-		// is done while it is held. The snapshot refresh checks this connection's
-		// generation inside each writer's own lock (waiting rows, reasons, registry),
-		// so a late heartbeat from a replaced connection writes nothing.
+
 		if blockersChanged || upgradeChanged {
-			unlock := a.lockMachineLifecycle(machineID)
-			if a.hub.isCurrentDaemon(machineID, conn) {
-				a.maybeDispatchDeferredUpgradeLocked(machineID)
+			if newWork {
+				a.noteMachineWork(machineID, a.sessions.now())
 			}
-			unlock()
+			a.wakeUpgrade(machineID)
 		}
 		if heartbeat.UpgradeBlockersKnown && conn.shutdownContinued.CompareAndSwap(false, true) {
-			// An open shutdown list continues only once this connection has reported
-			// its blockers, so a release job the hello could not show is not cut off.
-			if hello, ok := a.upgradeScheduler.candidate(machineID); ok {
-				a.continueUpgradeShutdown(machineID, hello, conn)
-			}
+			a.wakeUpgrade(machineID)
 		}
-		snapshotChanged := a.refreshMachineUpdateSnapshot(machineID, time.Now(), conn)
-		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged) && a.hub.isCurrentDaemon(machineID, conn) {
+		if metricsChanged && a.hub.isCurrentDaemon(machineID, conn) {
 			a.broadcastFleet()
 		}
 	}

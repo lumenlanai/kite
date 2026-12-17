@@ -479,13 +479,6 @@
     },
     {
       "gate": "G-Q5",
-      "key": "internal/relay/autoupdate.go::App.maybeDispatchUpgradeLocked@250",
-      "reason": "v0.44.0 建基线后 G-Q5 处于报告模式期间累积的存量超长单元；主持 2026-12-16 裁定按现状刷新基线并转阻断，拆分另行立项",
-      "owner": "主持（CI-CLEAN 裁定）",
-      "remove_by": "该单元拆到阈值内或档位变化时（守门会报豁免已无用，随即删除）"
-    },
-    {
-      "gate": "G-Q5",
       "key": "internal/relay/config.go::LoadConfig@350",
       "reason": "v0.44.0 建基线后 G-Q5 处于报告模式期间累积的存量超长单元；主持 2026-12-16 裁定按现状刷新基线并转阻断，拆分另行立项",
       "owner": "主持（CI-CLEAN 裁定）",
