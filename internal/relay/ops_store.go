@@ -25,7 +25,10 @@ func init() {
 		Name: "ops_calls", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
 		Retention: "Kept for 180 days, except one credential-free default-install receipt per plugin and member until account deletion.",
 		Note:      "Durable operation history and concurrent approval state.",
-		CrossCut:  []dbpolicy.CrossRef{{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail and deletion preview read the run's ops confirmations."}},
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail and deletion preview read the run's ops confirmations."},
+			{File: "addon_exec.go", Kind: dbpolicy.CrossMerge, Note: "Merge the plugin's reconciliation result and clear retained arguments after cleanup."},
+		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "ops_call_decisions", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,

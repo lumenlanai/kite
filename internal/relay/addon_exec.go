@@ -18,6 +18,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/lib/secrethpke"
+	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -691,8 +692,9 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	if status != "succeeded" && status != "failed" {
 		return
 	}
+	writeCtx := dbpolicy.WithCrossCut(ctx, "addon_exec.go", dbpolicy.CrossMerge)
 	if call.Status == "succeeded" {
-		_, _ = a.opsCalls().db.ExecContext(ctx, "UPDATE ops_calls SET args_ct=NULL WHERE id=? AND status='succeeded'", call.ID)
+		_, _ = a.opsCalls().db.ExecContext(writeCtx, "UPDATE ops_calls SET args_ct=NULL WHERE id=? AND status='succeeded'", call.ID)
 		return
 	}
 	call.Status, call.Code, call.Result = status, "", nil
@@ -705,7 +707,7 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 		call.Code = "ops_upstream_rejected"
 	}
 	call.FinishedAt = mcpNow()
-	if a.opsCalls().receipt(ctx, call, "unknown") == nil {
+	if a.opsCalls().receipt(writeCtx, call, "unknown") == nil {
 		a.logOpsCallToAction(ctx, call)
 		a.emitOpsSettlement(ctx, call.ID)
 	}
