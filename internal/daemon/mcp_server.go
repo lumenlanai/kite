@@ -1999,12 +1999,23 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		return s.encode(req.ID, nil, &rpcError{Code: rpcErrInvalidParams, Message: "invalid params: " + err.Error()})
 	}
 	// Lead and memory sessions list no service, plugin or hub tool: a tool those
-	// profiles do not list skips that routing and is refused by the profile gate
-	// below.
+	// profiles do not list is answered as unlisted before any routing or relay
+	// check. A renamed name still gets its rename hint below.
 	route := addonRouteNotAddon
 	profile := mcpToolProfileFrom(ctx)
-	if !(profile == wire.ToolProfileLead && !leadProfileToolNames[p.Name] ||
-		profile == wire.ToolProfileMemory && !memoryProfileToolNames[p.Name]) {
+	unlisted := func(name string) bool {
+		return profile == wire.ToolProfileLead && !leadProfileToolNames[name] ||
+			profile == wire.ToolProfileMemory && !memoryProfileToolNames[name]
+	}
+	if unlisted(p.Name) {
+		var renames sessiontools.ToolRenames
+		if s.plugins != nil {
+			renames = s.plugins.toolRenames
+		}
+		if name, err := renames.NormalizeCall(p.Name); err == nil && unlisted(name) {
+			return s.encode(req.ID, toolNotFoundResult(), nil)
+		}
+	} else {
 		var result any
 		var handled bool
 		route, result, handled = s.routePluginOrHubTool(ctx, p)
