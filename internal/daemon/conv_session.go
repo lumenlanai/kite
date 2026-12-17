@@ -41,14 +41,10 @@ func (s *ptySession) configureConv(vendor string, versions ...string) {
 	s.convPairing = convproj.NewPairing()
 	if s.sup != nil && s.sup.convLink != nil && isConvIngestVendor(s.convVendor, version) {
 		s.convStream = s.sup.convLink.newConvStream(s.sessionID, s.convVendor, version, "", s.workspace)
-		if link := s.sup.convLink; s.convStream != nil {
-			if s.convVendor == convproj.VendorOpenCode {
-				s.convStream.resyncWith = s.resyncOpenCodeConv
-			} else {
-				s.convStream.reread = func(end wire.ConvIngestEnd) {
-					if path, _ := s.convSrcPath.Load().(string); path != "" {
-						link.replayEndedConv(s.sessionID, s.convVendor, s.workspace, path, end.EndedAt, end.Complete)
-					}
+		if link := s.sup.convLink; s.convStream != nil && isArchivableFileVendor(s.convVendor) {
+			s.convStream.reread = func(end wire.ConvIngestEnd) {
+				if path, _ := s.convSrcPath.Load().(string); path != "" {
+					link.replayEndedConv(s.sessionID, s.convVendor, s.workspace, path, end.EndedAt, end.Complete)
 				}
 			}
 		}

@@ -271,6 +271,7 @@ type nativeArchive struct {
 type convSpec struct {
 	projection       string
 	configure        func(*ptySession, string)
+	ingestVersion    func(string) bool
 	interruptPrefix  string
 	resumeHistoryGap bool
 	compactScreen    func(string) convproj.CompactScreen
@@ -1743,7 +1744,7 @@ func init() {
 	opencode.account.sayHi = prepareOpenCodeSayHi
 	opencode.headless.features = opencodeHeadlessFeatures
 	opencode.conv = &convSpec{
-		projection: convproj.VendorOpenCode, configure: configureOpenCodeConvIfV2, resumeHistoryGap: true,
+		projection: convproj.VendorOpenCode, configure: configureOpenCodeConvIfV2, ingestVersion: supportsOpenCodeConv, resumeHistoryGap: true,
 	}
 	opencode.tty.askPanel = &askPanelForm{
 		parse: parseOpenCodeAsk, gone: openCodeAskPanelGone, singleQuestion: true, proofFromDrive: true, fallback: askFallbackProven,

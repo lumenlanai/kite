@@ -196,6 +196,9 @@ func toOpenCodeLines(events [][]byte) []convproj.Line {
 }
 func (s *ptySession) configureOpenCodeConv(version string) {
 	s.openCodeConv = &openCodeConvState{}
+	if s.convStream != nil {
+		s.convStream.resyncWith = s.resyncOpenCodeConv
+	}
 	s.openCodeConv.export = func(ctx context.Context, id string) ([]byte, error) {
 		if !openCode2SessionIDRe.MatchString(id) {
 			return nil, errors.New("invalid native identity")
@@ -271,8 +274,12 @@ func (s *ptySession) finishOpenCodeConv() bool {
 	return st.ready && !st.loading
 }
 
+func supportsOpenCodeConv(version string) bool {
+	return strings.HasPrefix(version, "2.")
+}
+
 func configureOpenCodeConvIfV2(s *ptySession, version string) {
-	if strings.HasPrefix(version, "2.") {
+	if supportsOpenCodeConv(version) {
 		s.configureOpenCodeConv(version)
 	}
 }

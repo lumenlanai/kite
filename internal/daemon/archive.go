@@ -88,7 +88,8 @@ func isArchivableFileVendor(vendor string) bool {
 }
 
 func isConvIngestVendor(vendor, version string) bool {
-	return isArchivableFileVendor(vendor) || vendor == "opencode" && strings.HasPrefix(version, "2.")
+	row := agentRows[wire.VendorOf(vendor)]
+	return row.archive != nil || row.conv != nil && row.conv.ingestVersion != nil && row.conv.ingestVersion(version)
 }
 
 type archiveResult int
