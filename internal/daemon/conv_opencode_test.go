@@ -229,7 +229,7 @@ func TestOpenCodeBridge(t *testing.T) {
 		}
 		link.dispatch(frame)
 	}
-	ack := func(batch wire.ConvIngest) {
+	ackBatch := func(batch wire.ConvIngest) {
 		reply(wire.TypeConvIngestAck, wire.ConvIngestAck{SessionID: sid, Batch: batch.Batch, Through: batch.Through, Result: "ok"})
 	}
 	var committed []wire.ConvSeqID
@@ -284,7 +284,7 @@ func TestOpenCodeBridge(t *testing.T) {
 		if len(committed) == 0 {
 			t.Fatal("OpenCode export uploaded no items")
 		}
-		ack(batch)
+		ackBatch(batch)
 		link.onConvHelloAck([]string{"conv.store.v1"})
 		next("conv.stream.open", &open)
 		reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Committed: committed})
@@ -292,7 +292,7 @@ func TestOpenCodeBridge(t *testing.T) {
 		if len(exports) != 1 || len(batch.Items) != 0 {
 			t.Fatalf("ordinary reconnect exported %d times and sent %d items", len(exports), len(batch.Items))
 		}
-		ack(batch)
+		ackBatch(batch)
 	})
 
 	t.Run("忙时立即发送：收件箱收下即在 OpenCode 自己的排队里（Q3）", func(t *testing.T) {
@@ -390,7 +390,7 @@ func TestOpenCodeBridge(t *testing.T) {
 	if len(exports) != 4 || len(batch.Items) != 2 || batch.Items[0].Item.Seq != n+1 || batch.Items[1].Item.Seq != n+2 {
 		t.Fatalf("restarted export count=%d, sent %d items after seq %d", len(exports), len(batch.Items), n)
 	}
-	ack(batch)
+	ackBatch(batch)
 	sup.recordUpload = func(string, []byte) error { return nil }
 	if gz := restarted.recordPayload(meta); len(gz) != 0 {
 		t.Fatal("streaming OpenCode sent a second record")
@@ -399,5 +399,5 @@ func TestOpenCodeBridge(t *testing.T) {
 	if batch.End == nil {
 		t.Fatal("OpenCode shutdown did not send End")
 	}
-	ack(batch)
+	ackBatch(batch)
 }
