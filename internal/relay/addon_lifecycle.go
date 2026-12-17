@@ -62,6 +62,7 @@ type addonCandidate struct {
 	Origin   string
 	Manifest *addon.Manifest
 	Skill    string
+	Icon     *addon.Icon
 }
 
 var addonToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
@@ -87,13 +88,14 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 	if !a.opsEnabled() {
 		return wire.PluginInstallPreview{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	scope, scopeID, err := mcpScopeArgs(actor, input.Scope, input.ScopeID)
+	scope, scopeID, err := a.mcpManageScope(ctx, actor, input.Scope, input.ScopeID)
 	if err != nil {
 		return wire.PluginInstallPreview{}, err
 	}
 	if err := a.addons.ready(); err != nil {
 		return wire.PluginInstallPreview{}, addonLoadProblem(err)
 	}
+	input.Scope, input.ScopeID = scope, scopeID
 	candidate, err := a.resolveAddonCandidate(ctx, input)
 	if err != nil {
 		return wire.PluginInstallPreview{}, err
@@ -102,6 +104,7 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 	if err := a.addonCanClaim(candidate.Manifest, source, scope, scopeID, "", false); err != nil {
 		return wire.PluginInstallPreview{}, err
 	}
+	a.cacheAddonIcon(ctx, candidate)
 	return candidate.preview(input), nil
 }
 
@@ -110,6 +113,9 @@ func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPrevi
 	listing := wire.PluginListing{
 		Name: manifest.Name, DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Description,
 		Category: manifest.Category, Version: manifest.Version, Source: wire.PluginSource(c.Release.Source),
+	}
+	if manifest.Icon != nil {
+		listing.IconSHA256 = manifest.Icon.SHA256
 	}
 	locator, _ := json.Marshal(addonInstallInput{Name: input.Name, Version: input.Version, URL: input.URL})
 	frozen, _ := json.Marshal(c.Release)
@@ -261,6 +267,7 @@ func addonServiceOf(service mcpService, install addonInstall, manifest *addon.Ma
 
 func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, candidate addonCandidate,
 	suggestion *wire.OpsCredentialRef, defaultInstall bool) (wire.PluginInstallResult, error) {
+	a.cacheAddonIcon(ctx, candidate)
 	err := a.addons.insertInstall(ctx, install, func(tx *sql.Tx) (string, error) {
 		if err := insertMCPService(ctx, tx, service, nil); err != nil {
 			return "", err
@@ -378,6 +385,9 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		Permissions: manifest.Permissions(addonRunOptions(addonCandidate{Manifest: manifest, Release: addon.Release{Source: string(install.Source)}})),
 		Cards:       make([]wire.PluginCard, 0, len(manifest.Cards)),
 		Editable:    a.mcpScopePolicy().MCPAdmin(ctx, actor, ext.MCPScopeKind(install.Scope), install.ScopeID),
+	}
+	if manifest.Icon != nil {
+		view.IconSHA256 = manifest.Icon.SHA256
 	}
 	if service.AuthKind != "none" {
 		view.CredentialState = "needs_binding"
@@ -662,6 +672,7 @@ func (a *App) addonInvocationState(ctx context.Context, install addonInstall) er
 type addonProblem struct {
 	Code          string
 	Field         string
+	Reason        string
 	RetryAfterSec int
 	InstallID     string
 	ServiceID     string
@@ -685,7 +696,22 @@ func addonLoadProblem(err error) error {
 	}
 }
 
-func addonDownloadClient() *http.Client {
+func (a *App) addonDownloadClient() *http.Client {
+	client := newMCPOutbound(a.cfg.mcpOutboundPolicy, nil, nil).client
+	client.Timeout = 30 * time.Second
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !addonURLAllowed(req.URL) || len(via) >= 10 {
+			return errMCPUpstreamDenied
+		}
+		route, _ := req.Context().Value(mcpOutboundRouteKey{}).(mcpOutboundRoute)
+		route.privateOnly = req.URL.Scheme == "http"
+		*req = *req.WithContext(context.WithValue(req.Context(), mcpOutboundRouteKey{}, route))
+		return nil
+	}
+	return client
+}
+
+func officialAddonDownloadClient() *http.Client {
 	out := newMCPOutbound(func(string) func(netip.Addr) bool {
 		return func(ip netip.Addr) bool { return dialpolicy.AllowedUpstream(ip, false, nil) }
 	}, nil, nil)
@@ -701,22 +727,31 @@ func addonDownloadClient() *http.Client {
 }
 
 func addonHTTPS(u *url.URL) bool {
-	return u != nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && u.Opaque == ""
+	return addonURLAllowed(u) && u.Scheme == "https"
 }
 
-func downloadAddon(ctx context.Context, client *http.Client, address string, limit int64) ([]byte, error) {
+func addonURLAllowed(u *url.URL) bool {
+	return mcpHTTPURL(u)
+}
+
+func downloadAddon(ctx context.Context, client *http.Client, address string, limit int64, scope wire.MCPSource) ([]byte, error) {
 	u, err := url.Parse(address)
-	if err != nil || !addonHTTPS(u) {
+	if err != nil || !addonURLAllowed(u) {
 		return nil, errMCPUpstreamDenied
 	}
-	ctx = context.WithValue(ctx, mcpOutboundRouteKey{}, mcpOutboundRoute{scope: "user"})
+	if scope == "" {
+		scope = "user"
+	}
+	ctx = context.WithValue(ctx, mcpOutboundRouteKey{}, mcpOutboundRoute{
+		scope: string(scope), addon: true, privateOnly: u.Scheme == "http",
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, errMCPUpstreamDenied
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errMCPUpstreamDenied
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -729,44 +764,89 @@ func downloadAddon(ctx context.Context, client *http.Client, address string, lim
 	return data, nil
 }
 
-func addonTextFiles(data []byte) (pluginJSON, mcpJSON []byte, skill string, err error) {
+func addonDownloadProblem(err error) addonProblem {
+	problem := addonProblem{Code: "mcp_upstream_denied", Field: "url"}
+	switch {
+	case errors.Is(err, errMCPPrivateNotAllowed):
+		problem.Reason = "private"
+	case errors.Is(err, errMCPPlaintextPublic):
+		problem.Reason = "plaintext"
+	case !errors.Is(err, errMCPUpstreamDenied):
+		problem.Code = "mcp_upstream_unreachable"
+		if mcpNetworkCode(err) == "mcp_upstream_timeout" {
+			problem.Code = "mcp_upstream_timeout"
+		}
+	}
+	return problem
+}
+
+type addonFiles struct {
+	PluginJSON, MCPJSON []byte
+	Skill               string
+	Icons               map[string][]byte
+}
+
+func addonPackageFiles(data []byte) (addonFiles, error) {
+	var files addonFiles
+	mismatch := addonProblem{Code: "plugin_package_mismatch"}
 	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, nil, "", addonProblem{Code: "plugin_package_mismatch"}
+		return files, mismatch
 	}
+	files.Icons = make(map[string][]byte)
 	seen := make(map[string]bool)
 	for _, f := range r.File {
 		name := f.Name
+		if name == "assets/icon.svg" || name == "assets/icon.png" {
+			if seen[name] {
+				delete(files.Icons, name)
+				continue
+			}
+			seen[name] = true
+			if !f.Mode().IsRegular() || f.UncompressedSize64 > addon.MaxIconBytes {
+				continue
+			}
+			reader, err := f.Open()
+			if err != nil {
+				continue
+			}
+			body, err := io.ReadAll(io.LimitReader(reader, addon.MaxIconBytes+1))
+			_ = reader.Close()
+			if err == nil && len(body) <= addon.MaxIconBytes {
+				files.Icons[name] = body
+			}
+			continue
+		}
 		isSkill := strings.HasPrefix(name, "skills/") && path.Base(name) == "SKILL.md" && strings.Count(name, "/") == 2
 		if name != "plugin.json" && name != "mcp.json" && !isSkill {
 			continue
 		}
-		if seen[name] || (isSkill && skill != "") || !f.Mode().IsRegular() || f.UncompressedSize64 > 1<<20 {
-			return nil, nil, "", addonProblem{Code: "plugin_package_mismatch"}
+		if seen[name] || (isSkill && files.Skill != "") || !f.Mode().IsRegular() || f.UncompressedSize64 > 1<<20 {
+			return addonFiles{}, mismatch
 		}
 		seen[name] = true
 		reader, err := f.Open()
 		if err != nil {
-			return nil, nil, "", addonProblem{Code: "plugin_package_mismatch"}
+			return addonFiles{}, mismatch
 		}
 		body, err := io.ReadAll(io.LimitReader(reader, (1<<20)+1))
 		_ = reader.Close()
 		if err != nil || len(body) > 1<<20 {
-			return nil, nil, "", addonProblem{Code: "plugin_package_mismatch"}
+			return addonFiles{}, mismatch
 		}
 		switch name {
 		case "plugin.json":
-			pluginJSON = body
+			files.PluginJSON = body
 		case "mcp.json":
-			mcpJSON = body
+			files.MCPJSON = body
 		default:
-			skill = string(body)
+			files.Skill = string(body)
 		}
 	}
-	if len(pluginJSON) == 0 || len(mcpJSON) == 0 {
-		return nil, nil, "", addonProblem{Code: "plugin_package_mismatch"}
+	if len(files.PluginJSON) == 0 || len(files.MCPJSON) == 0 {
+		return addonFiles{}, mismatch
 	}
-	return pluginJSON, mcpJSON, skill, nil
+	return files, nil
 }
 
 func (a *App) addonDownload() *http.Client {
@@ -790,9 +870,9 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 			return addonCandidate{}, err
 		}
 	} else {
-		data, err := downloadAddon(ctx, client, input.URL, 1<<20)
+		data, err := downloadAddon(ctx, client, input.URL, 1<<20, input.Scope)
 		if err != nil {
-			return addonCandidate{}, addonProblem{Code: "mcp_upstream_denied", Field: "url"}
+			return addonCandidate{}, addonDownloadProblem(err)
 		}
 		if json.Unmarshal(data, &candidate.Release) != nil {
 			return addonCandidate{}, addonProblem{Code: "mcp_input_invalid", Field: "url"}
@@ -813,7 +893,10 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	var data []byte
 	var err error
 	if release.Source == "third_party" {
-		data, err = downloadAddon(ctx, client, artifact.URL, addonArchiveLimit)
+		data, err = downloadAddon(ctx, client, artifact.URL, addonArchiveLimit, input.Scope)
+		if err != nil {
+			return addonCandidate{}, addonDownloadProblem(err)
+		}
 	} else {
 		data, err = a.readAddonArtifact(ctx, artifact)
 	}
@@ -823,14 +906,14 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	if !addonMatchesDigest(data, artifact.SHA256) {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
 	}
-	pluginJSON, mcpJSON, skill, err := addonTextFiles(data)
+	files, err := addonPackageFiles(data)
 	if err != nil {
 		return addonCandidate{}, err
 	}
-	if !addonMatchesDigest(pluginJSON, release.ManifestSHA256) {
+	if !addonMatchesDigest(files.PluginJSON, release.ManifestSHA256) {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
 	}
-	manifest, err := addon.Parse(pluginJSON, mcpJSON)
+	manifest, err := addon.Parse(files.PluginJSON, files.MCPJSON)
 	if err != nil {
 		var inputErr *addon.InputError
 		switch {
@@ -845,8 +928,20 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	if manifest.Name != release.Name || manifest.Version != release.Version || manifest.Protocol != release.Protocol {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
 	}
-	candidate.Manifest, candidate.Skill = manifest, skill
+	if icon, ok := addon.SelectIcon(files.Icons); ok {
+		candidate.Icon, manifest.Icon = &icon, &icon.IconRef
+	}
+	candidate.Manifest, candidate.Skill = manifest, files.Skill
 	return candidate, nil
+}
+
+func (a *App) cacheAddonIcon(ctx context.Context, candidate addonCandidate) {
+	if candidate.Icon == nil || a.addons.db == nil {
+		return
+	}
+	if err := a.addons.putIcon(ctx, *candidate.Icon, candidate.Release.Source != "third_party", time.Now()); err != nil {
+		a.log.Warn("Plugin icon could not be stored", zap.String("plugin", candidate.Manifest.Name), zap.Error(err))
+	}
 }
 
 func addonDigest(digest string) bool {
@@ -885,9 +980,9 @@ func (a *App) readAddonArtifact(ctx context.Context, artifact addon.Artifact) ([
 		}
 		return nil
 	}
-	data, err := downloadAddon(ctx, &client, artifact.URL, addonArchiveLimit)
+	data, err := downloadAddon(ctx, &client, artifact.URL, addonArchiveLimit, "user")
 	if err != nil {
-		return nil, err
+		return nil, errMCPUpstreamDenied
 	}
 	if !addonMatchesDigest(data, artifact.SHA256) {
 		return nil, addonProblem{Code: "plugin_package_mismatch"}
@@ -969,11 +1064,11 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 		}
 		return nil
 	}
-	data, err := downloadAddon(ctx, &signedClient, origin.String(), 1<<20)
+	data, err := downloadAddon(ctx, &signedClient, origin.String(), 1<<20, "user")
 	if err != nil {
 		return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
 	}
-	signature, err := downloadAddon(ctx, &signedClient, origin.String()+".sig", 4096)
+	signature, err := downloadAddon(ctx, &signedClient, origin.String()+".sig", 4096, "user")
 	if err != nil || catalog.keys.VerifyEnvelope(data, signature) != nil {
 		return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
 	}
@@ -1271,7 +1366,7 @@ func (a *App) revokeAddonInstall(ctx context.Context, install addonInstall) {
 func (a *App) addonUpdateCandidate(ctx context.Context, install addonInstall, old *addon.Manifest, version string) (addonCandidate, addon.PluginDiff, error) {
 	input := addonInstallInput{Name: install.Name, Version: version}
 	if install.Source == "third_party" {
-		input = addonInstallInput{URL: install.Origin}
+		input = addonInstallInput{URL: install.Origin, Scope: install.Scope}
 	}
 	candidate, err := a.resolveAddonCandidate(ctx, input)
 	if err != nil {
@@ -1439,6 +1534,7 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 			return
 		}
 	}
+	a.cacheAddonIcon(ctx, candidate)
 	err = a.addons.updateInstall(ctx, next, previous.UpdatedAtMS, func(tx *sql.Tx) error {
 		state := "enabled"
 		if next.State == "disabled" {

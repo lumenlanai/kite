@@ -181,7 +181,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			return list, err
 		}
 		for _, tool := range tools {
-			if s.AddonInstallID != "" && a.pluginToolUnavailable(tool.ExposedName) {
+			if s.AddonInstallID != "" && a.pluginToolUnavailable(tool.ExposedName, s) {
 				continue
 			}
 			tool = a.opsCurrentToolRisk(s, tool)
@@ -365,6 +365,9 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	if !identity.botAllowsService(service) {
 		return reject("mcp_tool_grant_required")
 	}
+	if service.AddonInstallID != "" && a.pluginToolUnavailable(input.Name, service) {
+		return reject("unknown_tool")
+	}
 	if identity.botRunID != "" && !ops && !tool.ReadOnly {
 		return reject("mcp_attended_required")
 	}
@@ -376,9 +379,6 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		}
 	}
 	if service.AddonInstallID != "" {
-		if a.pluginToolUnavailable(input.Name) || !ops {
-			return reject("unknown_tool")
-		}
 		install, err := a.addons.getInstall(ctx, service.AddonInstallID)
 		if err != nil {
 			return rejectRequest(addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
@@ -401,7 +401,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 			}
 		}
 	}
-	if service.State == "disabled" || service.CatalogID != "" && !ops {
+	if service.State == "disabled" || service.CatalogID != "" && service.AddonInstallID == "" && !ops {
 		return reject("mcp_service_disabled")
 	}
 	if ops && a.opsToolInternal(service, tool.Name) {

@@ -76,7 +76,7 @@ type runnerPreparation struct {
 
 func newPluginRunner(token, directory string) *pluginRunner {
 	app := &App{cfg: &Config{addonDir: directory}}
-	app.addons.download = addonDownloadClient()
+	app.addons.download = officialAddonDownloadClient()
 	// Nothing is prepared yet: unpacked packages on disk are left from an
 	// earlier run.
 	_ = os.RemoveAll(filepath.Join(directory, "packages"))
