@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,6 +28,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/lib/secrethpke"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -300,14 +302,17 @@ func TestAddonLifecycleStates(t *testing.T) {
 	})
 	t.Run("machine preparation snapshot", func(t *testing.T) {
 		const machine = "m-mcp-fixture"
+		const credentials = `,"credentials":{"type":"token","fields":[{"key":"apiKey","label":{"en":"Key"},"vaultField":"apiKey","secret":true}]}`
 		daemon, _ := app.hub.DaemonConn(machine)
-		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		recipient, err := ecdh.X25519().GenerateKey(rand.Reader)
+		mcpCheck.NoError(t, err)
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64", RecipientPK: base64.StdEncoding.EncodeToString(recipient.PublicKey().Bytes())}
 		fixture := addonFixtureOptions{
 			platform: daemon.addonHost.Platform,
 			servers:  `{"mosaic":{"type":"stdio","command":"./bin/server"}}`,
 			tools:    `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"gone":{"risk":"read","label":{"en":"Gone"}}}`,
 		}
-		origin := serveAddonFixture(t, app, "1.0.0", "", nil, fixture)
+		origin := serveAddonFixture(t, app, "1.0.0", credentials, nil, fixture)
 		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
 		mcpCheck.NoError(t, err)
 		result, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
@@ -356,16 +361,32 @@ func TestAddonLifecycleStates(t *testing.T) {
 		daemon.mcpServicesCap = true
 		service, err := app.addonService(t.Context(), prepare.InstallID)
 		mcpCheck.NoError(t, err)
+		// C13: a pasted single-field token travels only in sealedCredentials.
+		const token = "pasted-fixture-token"
+		bound := web.Request(http.MethodPost, "/v1/mcp/services/"+service.ID+"/binding/token", MCPBindingTokenInput{Token: token})
+		mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
+		credential, binding, err := app.credentialFor(t.Context(), service, "user-alice", 0)
+		mcpCheck.NoError(t, err)
 		inFlight := make(chan error, 1)
 		go func() {
 			_, err := app.executeAddonTool(t.Context(), opsCall{ID: "oc_in_flight", Member: "user-alice"}, service,
-				mcpCatalogTool{Name: "read", Risk: "read", ReadOnly: true}, nil, false, mcpCredential{}, mcpBinding{}, nil)
+				mcpCatalogTool{Name: "read", Risk: "read", ReadOnly: true}, nil, false, credential, binding, nil)
 			inFlight <- err
 		}()
 		var invoke wire.AddonInvoke
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonInvoke).Decode(&invoke))
+		if invoke.SealedCredentials == nil {
+			t.Fatal("pasted token was not sealed")
+		}
+		enc, _ := base64.StdEncoding.DecodeString(invoke.SealedCredentials.Enc)
+		ct, _ := base64.StdEncoding.DecodeString(invoke.SealedCredentials.Ct)
+		opened, err := secrethpke.Open(recipient.Bytes(), enc, ct, []byte(addonCredentialInfo),
+			[]byte(invoke.ReqID+"|"+invoke.InstallID+"|"+daemon.addonBootID))
+		mcpCheck.NoError(t, err)
+		mcpCheck.JSONEq(t, `{"apiKey":"`+token+`"}`, string(opened))
+		mcpCheck.NotContains(t, string(invoke.Meta), "apiKey")
 		mcpCheck.True(t, invoke.TimeoutMs <= invoke.BudgetMs && invoke.BudgetMs <= invoke.TimeoutMs+8000, invoke.BudgetMs)
-		serveAddonFixture(t, app, "1.1.0", "", nil, fixture)
+		serveAddonFixture(t, app, "1.1.0", credentials, nil, fixture)
 		_, err = app.upgradeAddon(t.Context(), "user-alice", prepare.InstallID, "1.1.0", "", true)
 		mcpCheck.NoError(t, err)
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
