@@ -94,11 +94,11 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 			dc := seedOwnedMachine(auto, "userA", "auto", "")
 			auto.registry.SetDaemonVersion("auto", "v0.1.0", "")
 			auto.registry.SetUpgradeBlockers("auto", nil)
-			auto.maybeDispatchUpgrade("auto", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate, wire.CapContainerMode}})
+			dispatchUpgradeAfterHello(auto, "auto", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate, wire.CapContainerMode}})
 			if frames := collectDaemonFrames(dc); len(frames) != 0 {
 				t.Fatalf("container daemon got a fleet rollout: %v", frames)
 			}
-			auto.maybeDispatchUpgrade("auto", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}})
+			dispatchUpgradeAfterHello(auto, "auto", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}})
 			var got *wire.DaemonUpgrade
 			for _, f := range collectDaemonFrames(dc) {
 				if f.Type == wire.TypeDaemonUpgrade {
@@ -122,7 +122,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 	dc := seedOwnedMachine(a, "userA", "m1", "")
 	a.registry.SetDaemonVersion("m1", "v0.1.0", "")
 	a.registry.SetUpgradeBlockers("m1", nil)
-	a.maybeDispatchUpgrade("m1", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}})
+	dispatchUpgradeAfterHello(a, "m1", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}})
 	for _, frame := range collectDaemonFrames(dc) {
 		if frame.Type == wire.TypeDaemonUpgrade {
 			t.Fatal("frozen fleet auto-dispatched")
@@ -253,7 +253,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		peer := seedOwnedMachine(b, "userA", "m1", "")
 		b.registry.SetDaemonVersion("m1", "v0.1.0", "")
 		b.registry.SetUpgradeBlockers("m1", nil)
-		b.upgradeScheduler.rememberHello("m1", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}})
+		b.upgradeScheduler.observeReconnect("m1", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}})
 		seedTUISession(t, b, "m1", "sJoin", "codex")
 		ticket := func() []byte {
 			out, err := b.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
@@ -304,7 +304,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 			dc := seedOwnedMachine(app, "userA", "m1", "")
 			app.registry.SetDaemonVersion("m1", "v0.1.0", "")
 			app.registry.SetUpgradeBlockers("m1", nil)
-			app.upgradeScheduler.rememberHello("m1", hello)
+			app.upgradeScheduler.observeReconnect("m1", hello)
 			if session != "" {
 				seedTUISession(t, app, "m1", session, "codex")
 			}
@@ -350,7 +350,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		// Bad version: automatic install skips a version that failed on this computer;
 		// a confirmed install-now retries it with one Force.
 		d, ddc := fixture(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9", DaemonManualVersion: "v9.9.9"}, wire.Hello{}, "")
-		d.maybeDispatchUpgrade("m1", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}, FailedVersions: []string{"v9.9.9"}})
+		dispatchUpgradeAfterHello(d, "m1", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}, FailedVersions: []string{"v9.9.9"}})
 		mcpCheck.True(t, slices.ContainsFunc(d.upgradeWaiting.updateWaitReasons("m1"), func(r wire.UpdateWaitReason) bool {
 			return r.Scope == "auto" && r.Code == "target_failed_here"
 		}), "bad version auto reason")
@@ -383,7 +383,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		dc := seedOwnedMachine(a, "userA", machineID, "")
 		a.registry.SetDaemonVersion(machineID, "v0.4.3", "")
 		a.registry.SetUpgradeBlockers(machineID, nil)
-		a.upgradeScheduler.rememberHello(machineID, wire.Hello{Version: "v0.4.3", Caps: []string{wire.CapAutoUpdate}})
+		a.upgradeScheduler.observeReconnect(machineID, wire.Hello{Version: "v0.4.3", Caps: []string{wire.CapAutoUpdate}})
 		seedTUISession(t, a, machineID, "sFrozenIdle", "claude-code")
 		raw, _ := json.Marshal(map[string]any{"machineId": machineID, "mode": "when_idle"})
 		out, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
@@ -474,7 +474,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		seedOwnedMachine(a, "userA", "rpc-machine", "")
 		a.registry.SetDaemonVersion("rpc-machine", "v0.29.5", "")
 		a.registry.SetUpgradeBlockers("rpc-machine", nil)
-		a.upgradeScheduler.rememberHello("rpc-machine", wire.Hello{Version: "v0.29.5", Caps: []string{wire.CapAutoUpdate}})
+		a.upgradeScheduler.observeReconnect("rpc-machine", wire.Hello{Version: "v0.29.5", Caps: []string{wire.CapAutoUpdate}})
 		router := gin.New()
 		router.POST("/v1/mcp", func(c *gin.Context) {
 			c.Set("identity", Identity{Actor: "userA", Kind: credentialWeb})
@@ -526,11 +526,11 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 	for _, id := range []string{"ready", "idle", "busy", "offline", "unknown"} {
 		conns[id] = seedOwnedMachine(a, "userA", id, "")
 		a.registry.SetDaemonVersion(id, "v0.29.2", "")
-		a.upgradeScheduler.rememberHello(id, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}})
+		a.upgradeScheduler.observeReconnect(id, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}})
 	}
 	conns["manual"] = seedOwnedMachine(a, "userA", "manual", "")
 	a.registry.SetDaemonVersion("manual", "v0.29.2", "")
-	a.upgradeScheduler.rememberHello("manual", wire.Hello{Version: "v0.29.2"})
+	a.upgradeScheduler.observeReconnect("manual", wire.Hello{Version: "v0.29.2"})
 	seedTUISession(t, a, "idle", "sIdle", "codex")
 	seedTUISession(t, a, "busy", "sBusy", "codex")
 	if _, _, err := a.sessions.transitionPhase("sBusy", phaseTurnStarted, "", "g-busy", nil); err != nil {
@@ -681,7 +681,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		a.upgradeWaiting.db = pg.db
 		conns[id] = seedOwnedMachine(a, "userA", id, "")
 		a.registry.SetDaemonVersion(id, "v0.29.2", "")
-		a.upgradeScheduler.rememberHello(id, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}})
+		a.upgradeScheduler.observeReconnect(id, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}})
 		seedTUISession(t, a, id, id+"-busy", "codex")
 		if _, _, err := a.sessions.transitionPhase(id+"-busy", phaseTurnStarted, "", "g-scheduled", nil); err != nil {
 			t.Fatal(err)
@@ -714,7 +714,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 				}()
 				dc := seedOwnedMachine(auto, "userA", machine, "")
 				auto.registry.SetDaemonVersion(machine, "v0.29.2", "")
-				auto.upgradeScheduler.rememberHello(machine, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}})
+				auto.upgradeScheduler.observeReconnect(machine, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}})
 				seedTUISession(t, auto, machine, "s-"+scenario, "codex")
 				auto.registry.SetUpgradeBlockers(machine, []wire.UpgradeBlocker{{JobID: "J1"}})
 				scheduled, err := confirmUpdate(t, auto, machine, "when_idle")
@@ -918,7 +918,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		// C1: the same release jobs reported in another order still confirm (wait for the job, not stale).
 		seedOwnedMachine(a, "userA", jobsID, "")
 		a.registry.SetDaemonVersion(jobsID, "v0.29.2", "")
-		a.upgradeScheduler.rememberHello(jobsID, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}})
+		a.upgradeScheduler.observeReconnect(jobsID, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}})
 		a.registry.SetUpgradeBlockers(jobsID, []wire.UpgradeBlocker{{JobID: "job-b"}, {JobID: "job-a"}})
 		ticket = previewNow(jobsID)
 		a.registry.SetUpgradeBlockers(jobsID, []wire.UpgradeBlocker{{JobID: "job-a"}, {JobID: "job-b"}})
@@ -1135,7 +1135,7 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 		t.Fatalf("C1.1: first Force left only %s of backoff", delay)
 	}
 	a.checkDaemonReleases(t.Context())
-	a.maybeDispatchDeferredUpgrade(machine)
+	a.runUpgradeRound(machine, a.sessions.now())
 	assertFrames(a, frames, 0)
 	// I8 / CR D6: a forced attempt is not held forever; the 30-minute install timeout ends it.
 	unlock := a.lockMachineLifecycle(machine)
@@ -1154,11 +1154,11 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	}
 	a.upgradeScheduler.cancelRetry(machine)
 	status(wire.UpgradeEventDeltaFallback, "delta_disabled")
-	if !a.upgradeScheduler.shutdownForced(machine) || !hasRetry() {
-		t.Fatalf("C1.3: fallback changed Force or retry state: forced=%t retry=%t", a.upgradeScheduler.shutdownForced(machine), hasRetry())
+	if !upgradeShutdownForced(a, machine) || !hasRetry() {
+		t.Fatalf("C1.3: fallback changed Force or retry state: forced=%t retry=%t", upgradeShutdownForced(a, machine), hasRetry())
 	}
 	a.upgradeBackoff.mark(machine, target, time.Now().Add(-upgradeDispatchBackoff))
-	a.maybeDispatchDeferredUpgrade(machine)
+	a.runUpgradeRound(machine, a.sessions.now())
 	assertFrames(a, frames, 0) // I1: the same attempt is not resent once the send backoff has passed
 	status("download-retry-wait", "更新下载未完成，稍后自动再试")
 	if m, _ := a.registry.Get(machine); m.UpgradeStatus != "failed" || time.Until(a.upgradeScheduler.failureBackoff(machine, target).nextAt) <= 9*time.Minute {

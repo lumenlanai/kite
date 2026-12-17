@@ -134,7 +134,7 @@ func cloneUpgradeHello(hello wire.Hello) wire.Hello {
 }
 
 // observeReconnect drops reservations belonging to the replaced socket.  The new
-// hello's running-session set is reconciled before maybeDispatchUpgrade is called.
+// hello's running-session set is reconciled before the update executor is woken.
 func (s *daemonUpgradeScheduler) observeReconnect(machineID string, hello wire.Hello) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -145,17 +145,6 @@ func (s *daemonUpgradeScheduler) observeReconnect(machineID string, hello wire.H
 	state.hello = cloneUpgradeHello(hello)
 	state.hasHello = true
 	state.pendingStarts = 0
-}
-
-func (s *daemonUpgradeScheduler) rememberHello(machineID string, hello wire.Hello) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	state := s.stateLocked(machineID)
-	if state.hasHello && state.hello.Version != hello.Version {
-		state.failure = upgradeFailBackoff{}
-	}
-	state.hello = cloneUpgradeHello(hello)
-	state.hasHello = true
 }
 
 func (s *daemonUpgradeScheduler) candidate(machineID string) (wire.Hello, bool) {
@@ -243,13 +232,6 @@ func (s *daemonUpgradeScheduler) markShutdownForced(machineID, target string) bo
 	}
 	state.shutdownForcedAt = time.Now().UTC()
 	return true
-}
-
-func (s *daemonUpgradeScheduler) shutdownForced(machineID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	state := s.machines[machineID]
-	return state != nil && !state.shutdownForcedAt.IsZero()
 }
 
 func (s *daemonUpgradeScheduler) clearShutdown(machineID string) {
@@ -350,26 +332,6 @@ func buildIDOf(version, buildRef string) string {
 
 // automaticUpgradeDrained is the automatic path's session superset gate.
 func automaticUpgradeDrained(running, pending int) bool { return running == 0 && pending == 0 }
-
-// maybeDispatchUpgrade 在 daemon 接入后判是否下发自更新。
-//
-// 守门顺序（任一不满足都静默 return，不下发）：
-//  1. 自更新总开关开（默认关， 红线）；
-//  2. relay 配了目标版本 cfg.DaemonVersion（= 完整 tag，既是下载 URL pin 也是自更新目标）；
-//  3. 该 daemon 声明了 autoupdate 能力（旧 daemon 不声明 → 不打扰、回落手动 install）；
-//  4. daemon 当前 build 标识已知且 != 目标（比 buildRef，非基线版本）；
-//  5. 目标**比当前新**（relay 侧也防降级——只推升级；daemon 侧验签 + CheckUpgrade 再挡一道）。
-//
-// 满足则下发 daemon.upgrade{TargetVersion, DelaySeconds=错峰窗口} 并记审计。
-func (a *App) maybeDispatchUpgrade(machineID string, hello wire.Hello) {
-	a.upgradeScheduler.rememberHello(machineID, hello)
-	a.runUpgradeRound(machineID, a.sessions.now())
-}
-
-// Synchronous entry for existing in-process callers of the previous evaluator.
-func (a *App) maybeDispatchDeferredUpgrade(machineID string) {
-	a.runUpgradeRound(machineID, a.sessions.now())
-}
 
 type upgradeAttempt struct {
 	ID, Owner, Target, RunID, RunOwner          string

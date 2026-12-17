@@ -97,7 +97,7 @@ func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {
 	if before == nil {
 		t.Fatal("missing shutdown record")
 	}
-	a.maybeDispatchDeferredUpgrade(machine)
+	a.runUpgradeRound(machine, a.sessions.now())
 	if after := planned("sIdle"); after == nil || !after.DecidedAt.Equal(before.DecidedAt) || after.Result != upgradeResumePlanned {
 		t.Fatalf("决定点重入改写了名单: %+v -> %+v", before, after)
 	}
@@ -134,7 +134,7 @@ func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {
 	missing := repo.sessions["sBusy"]
 	delete(repo.sessions, "sBusy")
 	repo.mu.Unlock()
-	failed.maybeDispatchUpgrade("m-write-failure", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}})
+	dispatchUpgradeAfterHello(failed, "m-write-failure", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}})
 	for _, frame := range collectDaemonFrames(dc) {
 		mcpCheck.True(t, frame.Type != wire.TypeSessionUpgradeDrain && frame.Type != wire.TypeDaemonUpgrade, "partial shutdown list dispatched", frame.Type)
 	}
@@ -276,7 +276,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			conn.upgradeHeartbeatCap = heartbeatCap
 			conn.upgradeProgress.Store(&upgradeProgress{InProgress: inProgress, Target: target, RunID: runID})
 			a.hub.addDaemon(machine, conn)
-			a.upgradeScheduler.rememberHello(machine, wire.Hello{
+			a.upgradeScheduler.observeReconnect(machine, wire.Hello{
 				Version: from, Caps: []string{wire.CapAutoUpdate}, UpgradeInProgress: inProgress, UpgradeRunID: runID,
 			})
 			return a, conn
@@ -295,7 +295,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		})
 		evaluate := func(want int) {
 			t.Helper()
-			a.maybeDispatchDeferredUpgrade(machine)
+			a.runUpgradeRound(machine, a.sessions.now())
 			var got int
 			for _, frame := range collectDaemonFrames(conn) {
 				var cmd wire.DaemonUpgrade
@@ -587,14 +587,14 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 				hello.Caps = []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}
 				_, _, err := a.sessions.transitionPhase("s-hold", phaseTurnStarted, "", "ending-turn", nil)
 				mcpCheck.NoError(t, err)
-				a.maybeDispatchUpgrade("m-hold", hello)
+				dispatchUpgradeAfterHello(a, "m-hold", hello)
 				mcpCheck.True(t, !a.hasOpenUpgradeShutdown("m-hold"), "open turn was interrupted")
 				mcpCheck.NoError(t, a.phaseTurnDone(wire.TurnDone{SessionID: "s-hold", Generation: "ending-turn"}))
 				waitUpdateFrame(t, dc, wire.TypeSessionUpgradeDrain, "s-hold")
 				mcpCheck.True(t, a.hasOpenUpgradeShutdown("m-hold"), "turn completion did not wake update")
 				return
 			}
-			a.maybeDispatchUpgrade("m-hold", hello)
+			dispatchUpgradeAfterHello(a, "m-hold", hello)
 			s, _ := a.sessions.Get("s-hold")
 			if s.AutoUpgradeResume != nil {
 				t.Fatal("active conversation was closed")
@@ -625,6 +625,7 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 				}
 				a.noteDraftActivity("s-hold", d)
 			}
+			waitUpgradeExecutorIdle(t, a, "m-hold") // the release event wakes the update executor
 			s, _ = a.sessions.Get("s-hold")
 			if s.AutoUpgradeResume == nil {
 				t.Fatal("release event did not start upgrade")
@@ -663,7 +664,7 @@ func newUpdateWindowEnv(t *testing.T, after ...func(time.Duration, func()) *time
 	hello := wire.Hello{Version: windowOld, Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat}}
 	t.Cleanup(func() { a.upgradeScheduler.forget(windowMachine) })
 	a.handleDaemonFrame(windowMachine, mustFrame(t, wire.TypeSessionShells, wire.SessionShells{SessionID: "sShells", Shells: 1}))
-	a.maybeDispatchUpgrade(windowMachine, hello)
+	dispatchUpgradeAfterHello(a, windowMachine, hello)
 	return &stagedCoreEnv{t: t, app: a, r: r, dc: dc, sid: "sSolo"}, hello, func(d time.Duration) { offset.Add(int64(d)) }
 }
 
@@ -684,7 +685,7 @@ func TestUpdateWindowHoldsIdleSendsUntilShellsFinish(t *testing.T) {
 		t.Fatal("update window opened before the waiting threshold")
 	}
 	advance(fleetUpdatePolicy.WindowAfter)
-	a.maybeDispatchUpgrade(windowMachine, hello)
+	dispatchUpgradeAfterHello(a, windowMachine, hello)
 	window := a.upgradeScheduler.activeUpdateWindow(windowMachine)
 	list := stageForUpdate(t, e, "ordinary")
 	if window.id == "" || list.Busy || list.UpdateUntil != window.until.UnixMilli() {
@@ -716,11 +717,28 @@ func TestUpdateWindowHoldsIdleSendsUntilShellsFinish(t *testing.T) {
 	})
 	e.noDelivery("ordinary")
 	a.handleDaemonFrame(windowMachine, mustFrame(t, wire.TypeSessionShells, wire.SessionShells{SessionID: "sShells", Shells: 0}))
+	waitUpgradeExecutorIdle(t, a, windowMachine)
 	for _, sid := range []string{e.sid, "sShells"} {
 		if rec := mustResumeRecord(t, a, sid); rec.Result != upgradeResumePlanned {
 			t.Fatalf("%s must join the existing shutdown: %+v", sid, rec)
 		}
 	}
+}
+
+// dispatchUpgradeAfterHello is what a daemon hello does for updates: the scheduler
+// records the hello and one update round runs (synchronously, for the test).
+func dispatchUpgradeAfterHello(a *App, machineID string, hello wire.Hello) {
+	a.upgradeScheduler.observeReconnect(machineID, hello)
+	a.runUpgradeRound(machineID, a.sessions.now())
+}
+
+// upgradeShutdownForced reports whether the machine's shutdown list has sent Force.
+func upgradeShutdownForced(a *App, machineID string) bool {
+	s := a.upgradeScheduler
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.machines[machineID]
+	return state != nil && !state.shutdownForcedAt.IsZero()
 }
 
 // waitUpgradeExecutorIdle waits until no update round is running for the machine, so a
@@ -775,15 +793,17 @@ func TestUpgradeResumeSendsStagedInOrder(t *testing.T) {
 				})
 			}
 			advance(fleetUpdatePolicy.WindowAfter)
-			a.maybeDispatchUpgrade(windowMachine, hello)
+			dispatchUpgradeAfterHello(a, windowMachine, hello)
 			stageForUpdate(t, e, "first")
 			stageForUpdate(t, e, "second")
 			a.handleDaemonFrame(windowMachine, mustFrame(t, wire.TypeSessionShells, wire.SessionShells{SessionID: "sShells", Shells: 0}))
+			waitUpgradeExecutorIdle(t, a, windowMachine)
 			for _, id := range a.sessions.RunningByMachine(windowMachine) {
 				a.handleDaemonFrame(windowMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{
 					SessionID: id, Code: wire.DSRErrorDaemonUpgrading, Resumable: true,
 				}))
 			}
+			waitUpgradeExecutorIdle(t, a, windowMachine)
 			if list := e.list(); list.Mode != wire.StagedModeEnded {
 				t.Fatalf("shutdown list mode: %+v", list)
 			}
@@ -793,7 +813,7 @@ func TestUpgradeResumeSendsStagedInOrder(t *testing.T) {
 			if !a.reconcileDaemonSessions(windowMachine, hello, a.helloStartingFor(windowMachine, hello), false, 0) {
 				t.Fatal("new version hello did not reconcile")
 			}
-			a.maybeDispatchUpgrade(windowMachine, hello)
+			dispatchUpgradeAfterHello(a, windowMachine, hello)
 			a.handleUpgradeStatus(windowMachine, wire.DaemonUpgradeStatus{Event: wire.UpgradeEventHealthy, TargetVersion: windowTarget})
 			var resume wire.SessionResume
 			frame := waitUpdateFrame(t, e.dc, wire.TypeSessionResume, e.sid)
@@ -869,7 +889,7 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 					mcpCheck.True(t, time.Now().Before(until), "opening callback did not open a window")
 				}
 			} else {
-				a.maybeDispatchUpgrade(windowMachine, hello)
+				dispatchUpgradeAfterHello(a, windowMachine, hello)
 			}
 			stageForUpdate(t, e, "release")
 			if reason == "skip" {
@@ -935,12 +955,12 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 				t.Fatalf("closing window must release idle queue: delivery=%+v err=%v state=%s", got, err, m.UpdateState)
 			}
 			advance(120*time.Minute - time.Second)
-			a.maybeDispatchUpgrade(windowMachine, hello)
+			dispatchUpgradeAfterHello(a, windowMachine, hello)
 			if w := a.upgradeScheduler.activeUpdateWindow(windowMachine); w.id != "" {
 				t.Fatalf("opened during cooldown: %+v", w)
 			}
 			advance(time.Second)
-			a.maybeDispatchUpgrade(windowMachine, hello)
+			dispatchUpgradeAfterHello(a, windowMachine, hello)
 			if w := a.upgradeScheduler.activeUpdateWindow(windowMachine); w.id == "" {
 				t.Fatal("still blocked after cooldown without a new window")
 			}

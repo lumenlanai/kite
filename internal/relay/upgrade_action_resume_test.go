@@ -397,7 +397,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 	a.sessions.SetBlocked("sWait", true, "request_user_input")
 	a.registry.SetUpgradeBlockers(machine, nil)
 	// The executor round builds the list and sends the shutdown frames; Force waits for the sessions.
-	a.upgradeScheduler.rememberHello(machine, wire.Hello{Version: from, Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat}})
+	a.upgradeScheduler.observeReconnect(machine, wire.Hello{Version: from, Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat}})
 	a.runUpgradeRound(machine, a.sessions.now())
 	if !a.sessions.hasUpgradeShutdownWork() {
 		t.Fatal("关停名单没有建立")
@@ -544,7 +544,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		status(wire.UpgradeEventDeltaFallback, "delta_disabled")
 		status(wire.UpgradeEventPackFallback, "pack_missing")
 		waitDaemonUpgradeDetail(t, a, machine, "pack_missing")
-		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned || !a.upgradeScheduler.shutdownForced(machine) {
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned || !upgradeShutdownForced(a, machine) {
 			t.Fatalf("C3: fallback ended the shutdown attempt: %+v", rec)
 		}
 		status("binary-fetch-failed", "download failed")
@@ -554,7 +554,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
 			t.Fatalf("failed install left list open: %+v", rec)
 		}
-		if a.upgradeScheduler.shutdownForced(machine) {
+		if upgradeShutdownForced(a, machine) {
 			t.Fatal("failed install left shutdown force set")
 		}
 		if delay := a.upgradeBackoff.remaining(machine, to, time.Now()); delay <= 9*time.Minute {
