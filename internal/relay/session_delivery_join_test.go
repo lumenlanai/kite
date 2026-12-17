@@ -16,6 +16,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/stagedq"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -1172,7 +1173,9 @@ func codexSubmissionReturns(t *testing.T) (*App, *wsConn, string, func(string) s
 		defer cancel()
 		body, _ := json.Marshal(actionSubmission{TargetSession: "sMember", SourceSession: "sMember", LaneKey: "J", Kind: "report", State: "submitted", Audience: "host", ReviewMode: "host_first"})
 		row, err := a.dossier.WriteActionRecord(ctx, ActionRecordWrite{
-			Record: ActionWorkRecord{Owner: "userA", TaskID: task, Kind: "submission", ID: id, Data: body}, Now: time.Now(),
+			Record: ActionWorkRecord{Owner: "userA", TaskID: task, Kind: "submission", ID: id, Data: body},
+			Idem:   &WriteKeyClaim{Key: "seed-" + id, Op: "submission", ArgsSHA: digest.JSON(string(body))},
+			Now:    time.Now(),
 		})
 		if err != nil {
 			t.Fatal(err)
