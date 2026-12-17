@@ -200,6 +200,15 @@ func TestReleaseWorkflowPackagesSignedDistribution(t *testing.T) {
 	write(work+"/deployments/nginx/nginx.conf", read("../../deployments/nginx/nginx.conf"), 0644)
 	write(work+"/bin/go", []byte(`#!/usr/bin/env bash
 set -eu
+if [[ "$1" == run ]]; then
+  [[ "$#" == 4 && "$2" == ./tools/addonpreload && "$3" == -out ]]
+  [[ ! -v GOOS && ! -v GOARCH ]]
+  mkdir -p "$4/releases/sample/1.0.0"
+  printf 'fixture release\n' > "$4/releases/sample/1.0.0/release.json"
+  printf 'fixture signature\n' > "$4/releases/sample/1.0.0/release.json.sig"
+  printf 'fixture package\n' > "$4/sample.zip"
+  exit 0
+fi
 [[ "$1" == build && "$2" == -ldflags && "$4" == -o ]]
 printf '%s %s %s %s\n' "$GOOS" "$GOARCH" "$3" "$6" > "$5"
 chmod +x "$5"
@@ -236,9 +245,12 @@ exec /usr/bin/git -C "$KITE_PACK_SOURCE" "$@"
 	defer archive.Close()
 	want := map[string]string{
 		"VERSION": tag + "\n", "web/index.html": "<html>Kite</html>",
-		"deployments/nginx/nginx.conf":     string(read("../../deployments/nginx/nginx.conf")),
-		"deployments/testenv/bootstrap.sh": string(read("../../deployments/testenv/bootstrap.sh")),
-		"kite-relay":                       "linux amd64 -s -w -X main.relayBuildVersion=v2.8.0 ./cmd/kite-relay\n",
+		"deployments/nginx/nginx.conf":                          string(read("../../deployments/nginx/nginx.conf")),
+		"deployments/testenv/bootstrap.sh":                      string(read("../../deployments/testenv/bootstrap.sh")),
+		"kite-relay":                                            "linux amd64 -s -w -X main.relayBuildVersion=v2.8.0 ./cmd/kite-relay\n",
+		"addons/preload/releases/sample/1.0.0/release.json":     "fixture release\n",
+		"addons/preload/releases/sample/1.0.0/release.json.sig": "fixture signature\n",
+		"addons/preload/sample.zip":                             "fixture package\n",
 	}
 	tr := tar.NewReader(archive)
 	for {

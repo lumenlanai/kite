@@ -119,6 +119,7 @@ jobs:
             go build -ldflags "-s -w -X main.launcherVersion=$launcher_version -X main.launcherBuildRef=$RELEASE_TAG" \
               -o "$output_dir/kite-launcher-$platform" ./cmd/kite-launcher
           done
+          unset GOOS GOARCH
 
           server_dir=$(mktemp -d "$RUNNER_TEMP/kite-server.XXXXXX")
           GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X main.relayBuildVersion=$RELEASE_TAG" \
