@@ -16,14 +16,14 @@ import PluginGuideForm from '../plugins/PluginGuideForm.vue'
 import PluginServiceForm from '../plugins/PluginServiceForm.vue'
 import PluginSignIn from '../plugins/PluginSignIn.vue'
 import PluginsOverview from '../plugins/PluginsOverview.vue'
-import { pt } from '../plugins/pluginText'
+import { pname, pt } from '../plugins/pluginText'
 import { usePluginCatalog } from '../plugins/usePluginCatalog'
 import { usePluginsHub } from '../plugins/usePluginsHub'
 
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error'] }>()
 const ui = useSettingsUiStore()
 const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close() })
-const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn } = hub
+const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, onSaved, onConfirmed, onSignedIn } = hub
 hub.mount()
 const catalog = usePluginCatalog(query, findCat)
 
@@ -35,20 +35,22 @@ const crumb = computed(() => {
   const v = view.value
   if (v.v === 'service' && !v.id) return pt('plugins.own.service')
   if (v.v === 'guide' && !v.id) return pt('plugins.own.guide')
-  if (v.v === 'add') return v.listing ? lt(v.listing.name) : pt('plugins.add.tab.url')
+  if (v.v === 'add') return v.listing ? lt(v.listing.displayName) : pt('plugins.add.tab.url')
   const p = sel.value ?? ('id' in v ? byId(v.id) : undefined)
-  return p ? lt(p.name) : ''
+  return p ? pname(p) : ''
 })
 /** 「全部」里的一项 → 安装确认；搜索框里的地址 → 读取后安装确认；菜单「从地址安装」→ 填地址。三者「‹ 返回」都回到列表页。 */
-const installListing = (x: PluginListing) => show({ v: 'add', tab: 'url', confirm: 'official', listing: x, bare: true })
-const installUrl = () => show({ v: 'add', tab: 'url', confirm: 'third_party', bare: true })
-const addUrl = () => show({ v: 'add', tab: 'url', bare: true })
+const installListing = (x: PluginListing) => show({ v: 'add', confirm: 'official', listing: x })
+const installUrl = () => show({ v: 'add', confirm: 'third_party', url: query.value.trim() })
+const addUrl = () => show({ v: 'add' })
 /** 从添加类流程返回：进流程前在列表页（没有选中项）就回列表页。 */
 function backFromAdd() { if (!selId.value) toList(); else back() }
 </script>
 
 <template>
   <div class="sp" data-testid="settings-plugins" :data-view="overview ? 'overview' : view.v">
+    <!-- 列表读到（或读不到）后出现的就绪标记，只给自动化用，不可见。 -->
+    <span v-if="list || failed" hidden data-testid="plugins-ready"></span>
     <!-- 读取中 / 读取失败：替换内容本身 -->
     <div v-if="!list && !failed" class="sp-skel" aria-busy="true" :aria-label="pt('plugins.loading')"><span v-for="i in 5" :key="i" class="sp-skel-row" /></div>
     <div v-else-if="failed" class="sp-center" role="alert" data-testid="plugins-load-failed">
@@ -75,8 +77,8 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
       <div class="sp-scroll" :class="{ flow: inFlow }">
         <div class="pv-col" data-testid="plugins-column">
           <PluginAddFlow
-            v-if="view.v === 'add'" :key="`a${viewKey}`" :tab="view.tab" :confirm="view.confirm" :listing="view.listing" :bare="view.bare"
-            @back="backFromAdd" @installed="(id, name) => onSaved(id, name, 'plugins.toast.installed')" @own="(w) => show({ v: w })"
+            v-if="view.v === 'add'" :key="`a${viewKey}`" :confirm="view.confirm" :listing="view.listing" :url="view.url"
+            @back="backFromAdd" @installed="(id, name) => onSaved(id, name, 'plugins.toast.installed')"
           />
           <PluginServiceForm
             v-else-if="view.v === 'service'" :key="`s${viewKey}`" :plugin="byId(view.id)" :focus="view.focus"
@@ -89,8 +91,8 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
           <PluginSignIn v-else-if="view.v === 'signin' && byId(view.id)" :key="`i${viewKey}`" :plugin="byId(view.id)!" @back="back" @done="onSignedIn" />
           <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" />
           <template v-else-if="sel">
-            <PluginGuideDetail v-if="sel.kind === 'custom_guide'" :key="`dg${sel.installId}`" :plugin="sel" @act="act" />
-            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" @act="act" @policy="setPolicy" @card="(l) => say(pt('plugins.toast.cardAction', { action: l }), 'info')" />
+            <PluginGuideDetail v-if="sel.kind === 'custom_guide'" :key="`dg${sel.installId}`" :plugin="sel" :plugins="list ?? []" @act="act" />
+            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" @act="act" @policy="setPolicy" />
           </template>
         </div>
       </div>

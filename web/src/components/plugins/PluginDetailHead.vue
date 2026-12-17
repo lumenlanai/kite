@@ -3,13 +3,12 @@
 // 下面一句描述；有事要你做时一条提示条（这一项自己的状态内容，固定在描述下面，带那件事的按钮；没有事就没有这一条）。
 // 标题允许换行、不截断；标记定宽不被挤压。面包屑在设置 · 插件的固定区（settings/SettingsPlugins.vue），不在这里。
 import { computed, ref } from 'vue'
-import { lt } from '../../util/opsFormat'
 import type { PluginView } from '../../api/plugins'
 import PopupMenu from '../PopupMenu.vue'
 import type { PluginAct } from './PluginDetail.vue'
 import PluginTile from './PluginTile.vue'
 import { pluginMenu, pluginTodo } from './pluginMenu'
-import { pluginStatus, pt } from './pluginText'
+import { pluginStatus, pname, pt } from './pluginText'
 
 const props = defineProps<{ plugin: PluginView; desc?: string; info?: string }>()
 const emit = defineEmits<{ act: [act: PluginAct] }>()
@@ -38,15 +37,15 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
 
 <template>
   <header class="pdh">
-    <PluginTile :name="lt(p.name)" :kind="p.kind" :size="44" />
-    <h2 data-testid="plugin-pane-title">{{ lt(p.name) }}</h2>
+    <PluginTile :name="pname(p)" :kind="p.kind" :size="44" :icon-sha256="p.iconSha256" />
+    <h2 data-testid="plugin-pane-title">{{ pname(p) }}</h2>
     <span class="pdh-r">
       <span class="pdh-mark" :data-tone="mark.tone" data-testid="plugin-state"><span v-if="mark.check" class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ mark.text }}</span>
       <button
-        ref="moreBtn" type="button" class="pdh-kebab" aria-haspopup="menu" :aria-expanded="moreOpen" :aria-label="pt('plugins.act.more')" data-testid="plugin-more"
+        v-if="moreItems.length" ref="moreBtn" type="button" class="pdh-kebab" aria-haspopup="menu" :aria-expanded="moreOpen" :aria-label="pt('plugins.act.more')" data-testid="plugin-more"
         @click="moreOpen = !moreOpen"
       ><span class="wb-ico" style="--src: url(/icons/wb/more.svg)" aria-hidden="true"></span></button>
-      <PopupMenu :open="moreOpen" :anchor="moreBtn" :items="moreItems" :label="pt('plugins.act.more')" testid="plugin-more-menu" @close="moreOpen = false" />
+      <PopupMenu v-if="moreItems.length" :open="moreOpen" :anchor="moreBtn" :items="moreItems" :label="pt('plugins.act.more')" testid="plugin-more-menu" @close="moreOpen = false" />
     </span>
   </header>
   <p v-if="desc" class="pdh-desc">{{ desc }}</p>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 「在哪里运行」：两张可选卡（在云端 / 在我的电脑上）+ 选电脑。安装确认与详情里「更改」共用。
-// 不在线的电脑列出但不可选，并写明原因。
+// 不在线的电脑列出但不可选，并写明原因。选中的是电脑的编号（接口按编号，名字只用于显示）。
 import { computed } from 'vue'
 import type { PluginMachine } from '../../api/plugins'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
@@ -9,7 +9,7 @@ import { pt } from './pluginText'
 const props = defineProps<{ options: ('cloud' | 'machine')[]; machines: PluginMachine[] }>()
 const kind = defineModel<'cloud' | 'machine'>('kind', { required: true })
 const machine = defineModel<string>('machine', { required: true })
-const machineOptions = computed<KOption[]>(() => props.machines.map((m) => ({ value: m.name, label: m.name, sub: m.online ? undefined : pt('plugins.run.offline'), disabled: !m.online })))
+const machineOptions = computed<KOption[]>(() => props.machines.map((m) => ({ value: m.id, label: m.name, sub: m.online ? undefined : pt('plugins.run.offline'), disabled: !m.online })))
 </script>
 
 <template>

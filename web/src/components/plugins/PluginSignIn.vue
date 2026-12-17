@@ -2,11 +2,10 @@
 // 登录自建服务：设置 · 插件页签右栏里的视图，不另开弹框。
 // 每人用自己账号的服务：点「去登录」在新窗口打开对方的登录页，回来后这里显示已登录；填令牌的服务：在这里填好保存。
 import { computed, ref } from 'vue'
-import { lt } from '../../util/opsFormat'
 import { pluginsApi, type PluginView } from '../../api/plugins'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
-import { pt } from './pluginText'
+import { pname, pt } from './pluginText'
 
 const props = defineProps<{ plugin: PluginView }>()
 const emit = defineEmits<{ back: []; done: [plugin: PluginView] }>()
@@ -21,7 +20,7 @@ async function go() {
   busy.value = true
   err.value = ''
   try {
-    const r = await pluginsApi.signIn(props.plugin.installId, oauth.value ? undefined : token.value)
+    const r = await pluginsApi.signIn(props.plugin, oauth.value ? undefined : token.value)
     if (r.authorizeUrl && /^https?:\/\//i.test(r.authorizeUrl)) {
       window.open(r.authorizeUrl, '_blank', 'noopener')
       waiting.value = true
@@ -37,7 +36,7 @@ async function go() {
 </script>
 
 <template>
-  <PluginPaneHead :title="pt('plugins.signin.title', { name: lt(plugin.name) })" back @back="emit('back')" />
+  <PluginPaneHead :title="pt('plugins.signin.title', { name: pname(plugin) })" back @back="emit('back')" />
   <div class="psi" data-testid="plugin-signin" :data-auth="plugin.custom?.authKind">
     <template v-if="oauth">
       <p class="psi-p">{{ pt('plugins.signin.oauthLine', { host: plugin.custom?.endpointHost ?? '' }) }}</p>

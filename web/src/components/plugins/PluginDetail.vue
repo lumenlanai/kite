@@ -5,6 +5,7 @@
 // 概览：插件自带的卡片、能做几件事、最近使用；能做什么：插件包按风险档位设定（与运维连接同一套），自建服务逐项列出。
 // 那件要你做的事只在提示条上有按钮，「更多」里不重复；提示一律浮层，提示前后任何一节的位置与高度不变。
 import { computed, ref } from 'vue'
+import { formatDate } from '../../util/datetime'
 import { lt, RISK_KEY } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
 import type { PluginView } from '../../api/plugins'
@@ -12,19 +13,20 @@ import OpsTierPicker from '../ops/OpsTierPicker.vue'
 import WbTabs from '../WbTabs.vue'
 import PluginCards from './PluginCards.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
-import { audienceText, authText, pt, runOnText, sourceText } from './pluginText'
+import { audienceText, authText, pt, runOnText, sourceText, unreadable } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 
 const props = defineProps<{ plugin: PluginView }>()
-export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops'
-const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy]; card: [label: string] }>()
+export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun'
+const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy] }>()
 
 const p = computed(() => props.plugin)
+const tools = computed(() => p.value.permissions.tools)
 const custom = computed(() => p.value.kind === 'custom_tools')
 const tab = ref<'overview' | 'abilities'>('overview')
 const tabs = computed(() => [
   { key: 'overview', label: pt('plugins.detail.overview') },
-  { key: 'abilities', label: pt('plugins.detail.abilities'), count: p.value.tools.length || undefined },
+  { key: 'abilities', label: pt('plugins.detail.abilities'), count: tools.value.length || undefined },
 ])
 
 const riskText = (r: string) => t((RISK_KEY as Record<string, MessageKey>)[r] ?? RISK_KEY.unrated)
@@ -34,10 +36,12 @@ const info = computed(() => (p.value.kind === 'package' && p.value.source === 't
 /** 概览里「能做什么」的一行：按风险档位数一数。 */
 const abilityLine = computed(() => {
   const n: Record<string, number> = {}
-  for (const x of p.value.tools) n[x.risk] = (n[x.risk] ?? 0) + 1
+  for (const x of tools.value) n[x.risk] = (n[x.risk] ?? 0) + 1
   return ['read', 'write', 'cost', 'delete', 'unrated'].filter((r) => n[r]).map((r) => `${riskText(r)} ${n[r]}`).join(' · ')
 })
 const signedIn = computed(() => p.value.credentialState === 'ready')
+/** 最近使用一行：哪个能力、什么时候；没有就是「还没用过」。 */
+const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.tool)} · ${formatDate(u.at)}` : '' })
 </script>
 
 <template>
@@ -45,7 +49,7 @@ const signedIn = computed(() => p.value.credentialState === 'ready')
     <PluginDetailHead :plugin="p" :desc="desc" :info="info" @act="(a) => emit('act', a)" />
 
     <!-- 账号卡：插件包的凭据；自建服务的地址与登录。插件包不需要凭据时没有这张卡 -->
-    <section v-if="custom || p.credentialName" class="pd-card wb-card" data-testid="plugin-account">
+    <section v-if="custom || p.credentialLabel" class="pd-card wb-card" data-testid="plugin-account">
       <p class="pd-card-t">{{ pt(custom ? 'plugins.sec.connection' : 'plugins.sec.account') }}</p>
       <template v-if="custom">
         <div class="pd-acc"><span class="k">{{ pt('plugins.row.endpoint') }}</span><code class="pd-host">{{ p.custom?.endpointHost }}</code><span></span></div>
@@ -55,12 +59,12 @@ const signedIn = computed(() => p.value.credentialState === 'ready')
             <span v-if="p.custom?.authKind !== 'none'" class="wb-ico pd-ok" :class="{ no: !signedIn }" :style="{ '--src': `url(/icons/wb/${signedIn ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
             {{ authText(p.custom?.authKind) }}<small v-if="p.credentialState === 'needs_binding'">{{ pt('plugins.row.authNotYet') }}</small><small v-else-if="signedIn && p.custom?.authKind !== 'none'">{{ pt('plugins.row.authDone') }}</small>
           </span>
-          <button v-if="p.custom?.authKind === 'token' && p.credentialState !== 'needs_binding'" type="button" class="wb-btn" @click="emit('act', 'edit')">{{ pt('plugins.row.replace') }}</button><span v-else></span>
+          <button v-if="p.custom?.authKind === 'token' && p.credentialState !== 'needs_binding' && p.editable" type="button" class="wb-btn" @click="emit('act', 'edit')">{{ pt('plugins.row.replace') }}</button><span v-else></span>
         </div>
       </template>
       <div v-else class="pd-acc">
         <span class="wb-ico pd-ok" :class="{ no: !signedIn && p.credentialState !== 'none' }" :style="{ '--src': `url(/icons/wb/${signedIn || p.credentialState === 'none' ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
-        <span class="v"><b>{{ lt(p.credentialName!) }}</b><small>{{ pt('plugins.row.credentialFrom') }}</small></span>
+        <span class="v"><b>{{ lt(p.credentialLabel!) }}</b><small>{{ pt('plugins.row.credentialFrom') }}</small></span>
         <span></span>
       </div>
     </section>
@@ -69,16 +73,16 @@ const signedIn = computed(() => p.value.credentialState === 'ready')
 
     <!-- 概览 -->
     <div v-if="tab === 'overview'" class="pd-pane" data-testid="plugin-overview">
-      <PluginCards v-if="p.cards?.length" :cards="p.cards" @action="(l) => emit('card', l)" />
+      <PluginCards :plugin="p" position="plugin_detail" />
       <div class="wb-card pd-rows">
         <div class="wb-row pd-row">
           <span class="k">{{ pt('plugins.sec.abilities') }}</span>
-          <span class="v">{{ p.tools.length ? pt('plugins.abilities.count', { n: p.tools.length }) : pt(p.unreachable ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine">{{ abilityLine }}</small></span>
-          <button v-if="p.tools.length" type="button" class="pd-link" @click="tab = 'abilities'">{{ pt('plugins.detail.seeAbilities') }}</button><span v-else></span>
+          <span class="v">{{ tools.length ? pt('plugins.abilities.count', { n: tools.length }) : pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine">{{ abilityLine }}</small></span>
+          <button v-if="tools.length" type="button" class="pd-link" @click="tab = 'abilities'">{{ pt('plugins.detail.seeAbilities') }}</button><span v-else></span>
         </div>
         <div class="wb-row pd-row">
           <span class="k">{{ pt('plugins.sec.recent') }}</span>
-          <span class="v">{{ p.recent ? lt(p.recent) : pt('plugins.recent.none') }}</span>
+          <span class="v">{{ recent || pt('plugins.recent.none') }}</span>
           <button type="button" class="pd-link" @click="emit('act', 'records')">{{ pt('plugins.act.records') }}</button>
         </div>
         <!-- 运维类插件：日常的费用、资源、操作记录与卡片按钮在运维页；这里只管装、卸、授权与版本（D-PLUG v4.3 §6.0 分工） -->
@@ -92,13 +96,13 @@ const signedIn = computed(() => p.value.credentialState === 'ready')
 
     <!-- 能做什么：插件包按风险档位设定（与运维连接同一套）；自建服务逐项列出，沿用它现有的设置，在「编辑」里改 -->
     <div v-else class="pd-pane" data-testid="plugin-abilities">
-      <OpsTierPicker v-if="!custom && p.tools.length && p.policy" v-model="policy" :tools="p.tools" :readonly="p.state === 'revoked'" />
-      <ul v-else-if="p.tools.length" class="wb-card pd-tools" data-testid="plugin-tool-list">
-        <li v-for="x in p.tools" :key="x.name" class="pd-tool"><span>{{ lt(x.label) }}</span><span class="risk-pill" :data-r="x.risk">{{ riskText(x.risk) }}</span></li>
+      <OpsTierPicker v-if="!custom && tools.length && p.policy" v-model="policy" :tools="tools" :readonly="p.state === 'revoked' || !p.editable" />
+      <ul v-else-if="tools.length" class="wb-card pd-tools" data-testid="plugin-tool-list">
+        <li v-for="x in tools" :key="x.name" class="pd-tool"><span>{{ lt(x.label) }}</span><span class="risk-pill" :data-r="x.risk">{{ riskText(x.risk) }}</span></li>
       </ul>
       <div v-else class="pd-none" data-testid="plugin-no-tools">
-        <span>{{ pt(p.unreachable ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}</span>
-        <button v-if="p.unreachable" type="button" class="pd-link" @click="emit('act', 'refresh')">{{ pt('plugins.act.refresh') }}</button>
+        <span>{{ pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}</span>
+        <button v-if="unreadable(p) && p.editable" type="button" class="pd-link" @click="emit('act', 'refresh')">{{ pt('plugins.act.refresh') }}</button>
       </div>
     </div>
 
@@ -106,7 +110,7 @@ const signedIn = computed(() => p.value.credentialState === 'ready')
     <dl class="pd-about" data-testid="plugin-rows">
       <template v-if="custom">
         <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
-        <div><dt>{{ pt('plugins.row.egress') }}</dt><dd>{{ runOnText(p) }}<small>{{ pt('plugins.row.egressHint') }}</small></dd><button type="button" class="pd-link" @click="emit('act', 'edit')">{{ pt('plugins.row.change') }}</button></div>
+        <div><dt>{{ pt('plugins.row.egress') }}</dt><dd>{{ runOnText(p) }}<small>{{ pt('plugins.row.egressHint') }}</small></dd><button v-if="p.editable" type="button" class="pd-link" @click="emit('act', 'edit')">{{ pt('plugins.row.change') }}</button></div>
         <div><dt>{{ pt('plugins.row.audience') }}</dt><dd>{{ audienceText(p) }}<small v-if="p.custom?.audience.members">{{ pt('plugins.row.members', { n: p.custom.audience.members }) }}</small></dd></div>
       </template>
       <template v-else>
@@ -114,9 +118,9 @@ const signedIn = computed(() => p.value.credentialState === 'ready')
         <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
         <div>
           <dt>{{ pt('plugins.row.runOn') }}</dt><dd>{{ runOnText(p) }}<small v-if="p.runOn.kind === 'machine'">{{ pt('plugins.row.runOnMachineHint') }}</small></dd>
-          <button v-if="p.source !== 'third_party' && p.state !== 'revoked'" type="button" class="pd-link" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
+          <button v-if="p.source !== 'third_party' && p.state !== 'revoked' && p.editable" type="button" class="pd-link" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
         </div>
-        <div v-if="p.hosts?.length"><dt>{{ pt('plugins.row.hosts') }}</dt><dd class="pd-hosts"><code v-for="h in p.hosts" :key="h" class="pd-host">{{ h }}</code></dd></div>
+        <div v-if="p.permissions.hosts.length"><dt>{{ pt('plugins.row.hosts') }}</dt><dd class="pd-hosts"><code v-for="h in p.permissions.hosts" :key="h" class="pd-host">{{ h }}</code></dd></div>
       </template>
     </dl>
   </div>

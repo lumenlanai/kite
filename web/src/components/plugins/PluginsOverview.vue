@@ -15,7 +15,7 @@ import PluginTile from './PluginTile.vue'
 import { pluginMenu } from './pluginMenu'
 import { CATALOG_CATEGORIES, looksLikeInstallUrl, type PluginCatalogState } from './usePluginCatalog'
 import type { HubGroup, ListTab } from './usePluginsHub'
-import { pluginStatus, pt, railMeta } from './pluginText'
+import { pluginStatus, pname, pt, railMeta } from './pluginText'
 
 const props = defineProps<{
   /** 按搜索词筛过的「已下载」各节（不含空节）。 */
@@ -150,11 +150,11 @@ function toFind() {
             <p v-else-if="!c.results.items.length" class="pvo-none">{{ pt('plugins.find.noMatch') }}</p>
             <template v-else>
               <div class="pvo-grid" role="list">
-                <div v-for="x in c.results.items" :key="x.id" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.id}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
-                  <PluginTile :name="lt(x.name)" />
-                  <span class="pvo-txt"><b>{{ lt(x.name) }}</b><span>{{ lt(x.description) }}</span></span>
+                <div v-for="x in c.results.items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
+                  <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
+                  <span class="pvo-txt"><b>{{ lt(x.displayName) }}</b><span>{{ x.description }}</span></span>
                   <span v-if="x.installId" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
-                  <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.id}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
+                  <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
                 </div>
                 <span v-if="c.results.loading === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
               </div>
@@ -173,11 +173,11 @@ function toFind() {
               <p v-else-if="!c.sections[k].items.length" class="pvo-none">{{ pt('plugins.find.catEmpty') }}</p>
               <template v-else>
                 <div class="pvo-grid" role="list">
-                  <div v-for="x in c.sections[k].items" :key="x.id" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.id}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
-                    <PluginTile :name="lt(x.name)" />
-                    <span class="pvo-txt"><b>{{ lt(x.name) }}</b><span>{{ lt(x.description) }}</span></span>
+                  <div v-for="x in c.sections[k].items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
+                    <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
+                    <span class="pvo-txt"><b>{{ lt(x.displayName) }}</b><span>{{ x.description }}</span></span>
                     <span v-if="x.installId" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
-                    <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.id}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
+                    <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
                   </div>
                   <span v-if="c.sections[k].loading === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
                 </div>
@@ -213,10 +213,10 @@ function toFind() {
               <div v-else class="pvo-grid" role="list">
                 <div
                   v-for="x in g.items" :key="x.installId" class="pvo-item mine" role="listitem" tabindex="0" :class="{ off: x.state === 'disabled' }" :data-tone="toneOf(x)"
-                  :data-testid="`plugins-row-${x.installId}`" :title="lt(x.name)" @click="emit('pick', x.installId)" @keydown.enter.self="emit('pick', x.installId)"
+                  :data-testid="`plugins-row-${x.installId}`" :title="pname(x)" @click="emit('pick', x.installId)" @keydown.enter.self="emit('pick', x.installId)"
                 >
-                  <PluginTile :name="lt(x.name)" :kind="x.kind" />
-                  <span class="pvo-txt"><b>{{ lt(x.name) }}</b><span class="pvo-sub">{{ subOf(x) }}</span></span>
+                  <PluginTile :name="pname(x)" :kind="x.kind" :icon-sha256="x.iconSha256" />
+                  <span class="pvo-txt"><b>{{ pname(x) }}</b><span class="pvo-sub">{{ subOf(x) }}</span></span>
                   <button
                     type="button" class="pvo-kebab" aria-haspopup="menu" :aria-expanded="rowMenu?.id === x.installId" :aria-label="pt('plugins.act.more')"
                     :data-testid="`plugins-row-more-${x.installId}`" @click.stop="openRow(x.installId, $event)"

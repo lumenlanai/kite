@@ -1,18 +1,16 @@
 <script setup lang="ts">
 // 「接入我自己的服务」/「编辑」：设置 · 插件页签右栏里的表单视图，不另开弹框。
 // 接入分两步：先填好点「检查」（读到它能做的事与登录方式），再在同一页过目「它能做什么」后「保存」；改了地址或登录方式要重新检查。
-// 编辑：服务地址与登录方式接入后不能改（只读并写明），可改名称、从哪里访问、换令牌；能做的事在详情里直接调。
-// 内部的名称前缀由服务端按地址生成，不让人填；也不显示任何内部工具名（能做的事用 OpsTierPicker 按档列中文名）。
+// 编辑：服务地址与登录方式接入后不能改（只读并写明），可改名称、从哪里访问、换令牌、逐项能力的可用情况。
+// 内部的名称前缀由这里按地址生成，不让人填；也不显示任何内部工具名（能做的事逐项列出，选「可用 / 需单独授权 / 禁用」）。
 // 错误贴在对应字段下面预留好的说明位里，出现前后布局不变；保存成功由页签外壳发浮层。
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { lt } from '../../util/opsFormat'
-import type { OpsPolicy, OpsToolView } from '../../wire/events'
-import { pluginsApi, type PluginMachine, type PluginServiceInput, type PluginView } from '../../api/plugins'
-import OpsTierPicker from '../ops/OpsTierPicker.vue'
+import { pluginsApi, type PluginMachine, type PluginServiceInput, type PluginServiceTool, type PluginTeam, type PluginView } from '../../api/plugins'
+import type { MCPToolAccess } from '../../api/mcpServices'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
-import { authText, pt } from './pluginText'
+import { authText, pname, pt } from './pluginText'
 
 const props = defineProps<{ plugin?: PluginView; focus?: 'egress' }>()
 const emit = defineEmits<{ back: []; saved: [id: string, name: string] }>()
@@ -23,38 +21,41 @@ const AUTHS: Auth[] = ['auto', 'none', 'token', 'oauth']
 const form = reactive({ displayName: '', endpoint: '', authKind: 'auto' as Auth, token: '', via: 'cloud' as 'cloud' | 'machine', machine: '', audience: 'user' as 'user' | 'team', team: '' })
 const err = reactive({ displayName: '', endpoint: '', token: '', check: '' })
 const machines = ref<PluginMachine[]>([])
-const teams = ref<string[]>([])
+const teams = ref<PluginTeam[]>([])
 const busy = ref(false)
-const checked = ref<{ tools: OpsToolView[]; authKind: 'none' | 'token' | 'oauth' } | null>(null)
-const policy = ref<OpsPolicy | null>(null)
+const checked = ref<{ authKind: 'none' | 'token' | 'oauth' } | null>(null)
+/** 逐项能力：接入时取自「检查」，编辑时取自这个服务现在的设置。 */
+const tools = ref<PluginServiceTool[]>([])
 const egressEl = ref<HTMLElement | null>(null)
 const nameEl = ref<HTMLInputElement | null>(null)
 
 onMounted(async () => {
-  ;[machines.value, teams.value] = await Promise.all([pluginsApi.machines(), pluginsApi.teams()])
   const p = props.plugin
+  ;[machines.value, teams.value, tools.value] = await Promise.all([pluginsApi.machines().catch(() => []), pluginsApi.teams().catch(() => []), p ? pluginsApi.serviceTools(p).catch(() => []) : Promise.resolve([])])
   if (p) {
-    form.displayName = lt(p.name)
+    form.displayName = pname(p)
     form.endpoint = p.custom?.endpointHost ?? ''
     form.authKind = p.custom?.authKind ?? 'none'
-    form.via = p.custom?.egress ? 'machine' : 'cloud'
-    form.machine = p.custom?.egress?.machineName ?? ''
+    form.via = p.runOn.kind === 'machine' ? 'machine' : 'cloud'
+    form.machine = p.runOn.machineId ?? ''
     form.audience = p.custom?.audience.scope ?? 'user'
     form.team = p.custom?.audience.name ?? ''
   } else {
-    form.machine = machines.value.find((m) => m.online)?.name ?? ''
-    form.team = teams.value[0] ?? ''
+    form.machine = machines.value.find((m) => m.online)?.id ?? ''
+    form.team = teams.value[0]?.id ?? ''
   }
   await nextTick()
   if (props.focus === 'egress') egressEl.value?.scrollIntoView({ block: 'center' })
   else if (!edit.value) nameEl.value?.focus()
 })
 
-const machineOptions = computed<KOption[]>(() => machines.value.map((m) => ({ value: m.name, label: m.name, sub: m.online ? undefined : pt('plugins.run.offline'), disabled: !m.online })))
-const teamOptions = computed<KOption[]>(() => teams.value.map((x) => ({ value: x, label: x })))
+const machineOptions = computed<KOption[]>(() => machines.value.map((m) => ({ value: m.id, label: m.name, sub: m.online ? undefined : pt('plugins.run.offline'), disabled: !m.online })))
+const teamOptions = computed<KOption[]>(() => teams.value.map((x) => ({ value: x.id, label: x.name })))
 const needToken = computed(() => (checked.value?.authKind ?? form.authKind) === 'token')
+/** 个人的服务只有「可用 / 禁用」；给团队用的再多一档「需单独授权」。 */
+const accessChoices = computed<MCPToolAccess[]>(() => (form.audience === 'team' ? ['open', 'grant', 'blocked'] : ['open', 'blocked']))
 
-function resetCheck() { checked.value = null; policy.value = null; err.check = '' }
+function resetCheck() { checked.value = null; tools.value = []; err.check = '' }
 function validate(): boolean {
   err.displayName = form.displayName.trim() ? '' : pt('plugins.form.err.name')
   err.endpoint = edit.value || /^https?:\/\/\S+$/.test(form.endpoint.trim()) ? '' : pt('plugins.form.err.endpoint')
@@ -63,7 +64,8 @@ function validate(): boolean {
 function input(): PluginServiceInput {
   return {
     displayName: form.displayName.trim(), endpoint: form.endpoint.trim(), authKind: checked.value?.authKind ?? form.authKind, token: form.token.trim() || undefined,
-    egressMachine: form.via === 'machine' ? form.machine : '', audience: form.audience, team: form.audience === 'team' ? form.team : undefined, policy: policy.value ?? undefined,
+    egressMachineId: form.via === 'machine' ? form.machine : '', audience: form.audience, scopeId: form.audience === 'team' ? form.team : undefined,
+    ...(tools.value.length ? { tools: tools.value.map(({ name, access, readOnly, risk }) => ({ name, access, readOnly, ...(risk ? { risk } : {}) })) } : {}),
   }
 }
 async function check() {
@@ -72,8 +74,8 @@ async function check() {
   err.check = ''
   try {
     const r = await pluginsApi.checkService(input())
-    checked.value = { tools: r.tools, authKind: r.authKind }
-    policy.value = r.policy
+    checked.value = { authKind: r.authKind }
+    tools.value = r.tools.map((x) => ({ ...x, label: x.name }))
   } catch {
     err.check = pt('plugins.form.err.unreachable')
   } finally {
@@ -84,15 +86,15 @@ async function save() {
   if (!validate() || busy.value) return
   busy.value = true
   try {
-    const p = await pluginsApi.saveService(input(), props.plugin?.installId)
-    emit('saved', p.installId, lt(p.name))
+    const p = await pluginsApi.saveService(input(), props.plugin)
+    emit('saved', p.installId, pname(p))
   } catch {
     err.check = pt('plugins.toast.failed')
   } finally {
     busy.value = false
   }
 }
-const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: lt(props.plugin!.name) }) : pt('plugins.own.service')))
+const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: pname(props.plugin!) }) : pt('plugins.own.service')))
 </script>
 
 <template>
@@ -141,22 +143,29 @@ const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: 
       <p v-if="edit" class="psf-ro">{{ form.audience === 'team' ? pt('plugins.audience.team', { name: form.team }) : pt('plugins.audience.me') }}</p>
       <div v-else class="psf-seg" role="radiogroup" :aria-label="pt('plugins.row.audience')">
         <button type="button" role="radio" class="psf-seg-b" :aria-checked="form.audience === 'user'" @click="form.audience = 'user'">{{ pt('plugins.audience.me') }}</button>
-        <button type="button" role="radio" class="psf-seg-b" :aria-checked="form.audience === 'team'" @click="form.audience = 'team'">{{ pt('plugins.form.forTeam') }}</button>
+        <button v-if="teams.length" type="button" role="radio" class="psf-seg-b" :aria-checked="form.audience === 'team'" @click="form.audience = 'team'">{{ pt('plugins.form.forTeam') }}</button>
       </div>
       <div v-if="!edit && form.audience === 'team'" class="psf-sub"><KSelect v-model="form.team" :options="teamOptions" :label="pt('plugins.form.pickTeam')" testid="plugin-team-pick" /></div>
       <span class="psf-h">{{ pt(edit ? 'plugins.form.audienceFixed' : form.audience === 'team' ? 'plugins.form.teamHint' : 'plugins.form.meHint') }}</span>
     </div>
 
-    <section v-if="checked && policy && !edit" class="psf-found" data-testid="plugin-service-found">
-      <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="psf-cnt">{{ pt('plugins.abilities.count', { n: checked.tools.length }) }}</small></p>
-      <OpsTierPicker v-model="policy" :tools="checked.tools" />
+    <section v-if="tools.length && (edit || checked)" class="psf-found" data-testid="plugin-service-found">
+      <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="psf-cnt">{{ pt('plugins.abilities.count', { n: tools.length }) }}</small></p>
+      <ul class="wb-card psf-tools" data-testid="plugin-tool-access">
+        <li v-for="x in tools" :key="x.name" class="psf-tool">
+          <span class="psf-tn">{{ x.label }}</span>
+          <div class="psf-seg" role="radiogroup" :aria-label="x.label">
+            <button v-for="a in accessChoices" :key="a" type="button" role="radio" class="psf-seg-b" :aria-checked="x.access === a" :data-testid="`plugin-access-${x.name}-${a}`" @click="x.access = a">{{ pt(`mcp.dlg.access.${a}`) }}</button>
+          </div>
+        </li>
+      </ul>
     </section>
     <button type="submit" hidden aria-hidden="true" tabindex="-1" class="psf-submit"></button>
   </form>
 
   <PluginFoot>
     <span v-if="err.check" class="pf-msg bad" role="alert" data-testid="plugin-check-error">{{ err.check }}</span>
-    <span v-else-if="checked && !edit" class="pf-msg" data-testid="plugin-check-ok">{{ pt('plugins.form.checkedOk', { n: checked.tools.length }) }}</span>
+    <span v-else-if="checked && !edit" class="pf-msg" data-testid="plugin-check-ok">{{ pt('plugins.form.checkedOk', { n: tools.length }) }}</span>
     <button v-if="edit || checked" type="button" class="primary" :disabled="busy" data-testid="plugin-save" @click="save">{{ pt('plugins.form.save') }}</button>
     <button v-else type="button" class="primary" :disabled="busy" data-testid="plugin-check" @click="check">{{ busy ? pt('plugins.form.checking') : pt('plugins.form.check') }}</button>
   </PluginFoot>
@@ -184,4 +193,8 @@ const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: 
 .psf-sub { max-width: 300px; }
 .psf-found .wb-sec { margin-top: 14px; }
 .psf-cnt { margin-left: 8px; font-weight: 400; color: var(--ink-faint); font-size: 12px; }
+.psf-tools { margin: 0; padding: 0; list-style: none; background: var(--paper); }
+.psf-tool { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 6px 12px; border-top: 1px solid var(--line-2); }
+.psf-tool:first-child { border-top: 0; }
+.psf-tn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; }
 </style>

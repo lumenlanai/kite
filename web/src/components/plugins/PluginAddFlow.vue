@@ -1,80 +1,100 @@
 <script setup lang="ts">
-// 添加插件的流程视图：从地址安装（读取 → 安装确认），或官方目录里选中的一条直接到安装确认。
-// 官方目录已并进插件页「全部插件」（已添加在上、可添加在下，PluginsOverview.vue），这里不再有「发现」页签。
-// 设置 · 插件一律用 bare（不显示页签）；不带 bare 的「从地址安装 / 自己接入」两个页签已无入口，由 K-FE 按 §6.9 删掉。
-// 主操作（读取 / 安装）放进底部动作栏，一行只有一个主按钮；标题行「‹ 返回」回上一步。
+// 添加插件的流程视图：从地址安装（读取 → 安装确认），或「全部」里选中的一条目录条目直接到安装确认。
+// 官方目录已并进插件页「全部」页签，这里只有一个输入（安装地址）与安装确认两步；主操作（读取 / 安装）放进设置弹框底栏，
+// 一行只有一个主按钮；标题行「‹ 返回」回上一步。读取被挡 / 读不到的原因写在底栏左侧固定位置，不新增提示条。
 import { computed, onMounted, ref } from 'vue'
 import { lt } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
-import { pluginsApi, type PluginInstallPreview, type PluginListing, type PluginMachine } from '../../api/plugins'
+import { PluginApiError, pluginsApi, type PluginInstallPreview, type PluginListing, type PluginMachine, type PluginRunOn } from '../../api/plugins'
 import OpsTierPicker from '../ops/OpsTierPicker.vue'
-import WbTabs from '../WbTabs.vue'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
+import { looksLikeInstallUrl } from './usePluginCatalog'
 import { pt } from './pluginText'
 
-export type AddTab = 'url' | 'own'
 export type AddCategory = 'all' | CatalogCategory
 export type CatalogCategory = 'ops' | 'product' | 'other'
-const props = defineProps<{ tab?: AddTab; confirm?: 'official' | 'third_party'; listing?: PluginListing; bare?: boolean }>()
-const emit = defineEmits<{ back: []; installed: [id: string, name: string]; own: [what: 'service' | 'guide'] }>()
+const props = defineProps<{ confirm?: 'official' | 'third_party'; listing?: PluginListing; url?: string }>()
+const emit = defineEmits<{ back: []; installed: [id: string, name: string] }>()
 
-const tab = ref<AddTab>(props.tab ?? 'url')
 const step = ref<'pick' | 'confirm'>('pick')
-const url = ref('')
+const url = ref(props.url ?? '')
 const urlBad = ref(false)
 const busy = ref(false)
 const failed = ref('')
 const machines = ref<PluginMachine[]>([])
 const preview = ref<PluginInstallPreview | null>(null)
 const runKind = ref<'cloud' | 'machine'>('cloud')
+/** 选中的电脑编号（接口按编号，名字只用于显示）。 */
 const machine = ref('')
 const policy = ref<OpsPolicy | null>(null)
+/** 进入确认视图时生成，重试复用：同一个键只安装一次。 */
+const idempotencyKey = ref('')
+let readSeq = 0
 
 onMounted(async () => {
-  machines.value = await pluginsApi.machines()
-  if (props.confirm) await openConfirm(props.confirm)
+  machines.value = await pluginsApi.machines().catch(() => [])
+  if (props.confirm === 'official' && props.listing) await openConfirm({ name: props.listing.name, version: props.listing.version })
+  else if (props.confirm === 'third_party' && url.value.trim()) await readUrl()
 })
 
-const tabs = computed(() => [
-  { key: 'url', label: pt('plugins.add.tab.url') },
-  { key: 'own', label: pt('plugins.add.tab.own') },
-])
+/** 这个插件让你选运行位置的方式：只有一种「远程」（或没得选）时不显示；有云端 / 电脑两种时可选。 */
+const runOptions = computed<('cloud' | 'machine')[]>(() => (preview.value?.permissions.runOptions ?? []).filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'))
+const third = computed(() => preview.value?.listing.source === 'third_party')
+const who = computed(() => { try { return new URL(url.value.trim()).hostname } catch { return '' } })
 
-async function openConfirm(which: 'official' | 'third_party') {
+/** 读取失败：被出站规则挡住时按原因说两句话（内网没放行 / 公网用了 http），其余照旧「没读到」。 */
+function readFailure(e: unknown): string {
+  if (e instanceof PluginApiError && e.code === 'mcp_upstream_denied') {
+    if (e.reason === 'private') return pt('plugins.add.url.private')
+    if (e.reason === 'plaintext') return pt('plugins.add.url.plain')
+  }
+  return pt('plugins.add.readFailed')
+}
+async function openConfirm(input: { name: string; version?: string } | { url: string }) {
+  const my = ++readSeq
   busy.value = true
   failed.value = ''
   try {
-    const pv = await pluginsApi.preview(which, which === 'official' ? props.listing : undefined)
+    const pv = await pluginsApi.inspect(input)
+    if (my !== readSeq) return
     preview.value = pv
-    runKind.value = pv.runOptions[0]
-    machine.value = machines.value.find((m) => m.online)?.name ?? ''
-    policy.value = { ...pv.policy }
+    const opts = pv.permissions.runOptions.filter((k) => k === 'cloud' || k === 'machine')
+    runKind.value = opts.includes('cloud') ? 'cloud' : 'machine'
+    machine.value = machines.value.find((m) => m.online)?.id ?? ''
+    policy.value = defaultPolicy()
+    idempotencyKey.value = `ins-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
     step.value = 'confirm'
-  } catch {
-    failed.value = pt('plugins.add.readFailed')
+  } catch (e) {
+    if (my === readSeq) failed.value = readFailure(e)
   } finally {
-    busy.value = false
+    if (my === readSeq) busy.value = false
   }
 }
+const defaultPolicy = (): OpsPolicy => ({ read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' })
 async function readUrl() {
-  urlBad.value = !/^https:\/\/\S+$/.test(url.value.trim())
-  if (!urlBad.value) await openConfirm('third_party')
+  urlBad.value = !looksLikeInstallUrl(url.value)
+  if (!urlBad.value) await openConfirm({ url: url.value.trim() })
 }
 function back() {
-  if (step.value === 'confirm' && !props.confirm) { step.value = 'pick'; preview.value = null; return }
+  if (step.value === 'confirm' && !props.confirm) { readSeq++; step.value = 'pick'; preview.value = null; failed.value = ''; return }
   emit('back')
 }
-const title = computed(() => (step.value === 'confirm' && preview.value ? pt('plugins.add.installTitle', { name: lt(preview.value.name) }) : props.bare ? pt('plugins.add.tab.url') : pt('plugins.add.title')))
+const title = computed(() => (step.value === 'confirm' && preview.value ? pt('plugins.add.installTitle', { name: lt(preview.value.listing.displayName) }) : pt('plugins.add.tab.url')))
 
+function runOn(): PluginRunOn {
+  if (!runOptions.value.length) return { kind: 'remote' }
+  if (runKind.value === 'machine') return { kind: 'machine', machineId: machine.value, machineName: machines.value.find((m) => m.id === machine.value)?.name }
+  return { kind: 'cloud' }
+}
 async function install() {
   if (!preview.value || !policy.value || busy.value) return
   busy.value = true
   failed.value = ''
   try {
-    const p = await pluginsApi.install({ ...preview.value, policy: policy.value }, runKind.value === 'machine' ? { kind: 'machine', machineName: machine.value } : { kind: 'cloud' })
-    emit('installed', p.installId, lt(p.name))
+    const p = await pluginsApi.install({ inspectId: preview.value.inspectId, previewHash: preview.value.previewHash, runOn: runOn(), policy: policy.value, idempotencyKey: idempotencyKey.value })
+    emit('installed', p.installId, lt(p.displayName))
   } catch {
     failed.value = pt('plugins.toast.failed')
   } finally {
@@ -87,74 +107,53 @@ async function install() {
   <PluginPaneHead :title="title" back @back="back" />
 
   <div class="paf" data-testid="plugin-add" :data-step="step">
-    <template v-if="step === 'pick'">
-      <WbTabs v-if="!bare" class="paf-tabs" :items="tabs" :model-value="tab" @update:model-value="(k) => (tab = k as AddTab)" />
-
-      <!-- 从地址安装 -->
-      <div v-if="tab === 'url'" class="paf-pane" data-testid="plugin-add-url">
-        <label class="paf-field">
-          <span class="paf-label">{{ pt('plugins.add.url.label') }}</span>
-          <input v-model="url" class="paf-input" :class="{ bad: urlBad }" type="url" placeholder="https://" :aria-invalid="urlBad" @keydown.enter="readUrl" @input="urlBad = false" />
-          <span class="paf-hint" :class="{ bad: urlBad }">{{ urlBad ? pt('plugins.add.url.bad') : pt('plugins.add.url.hint') }}</span>
-        </label>
-      </div>
-
-      <!-- 自己接入 -->
-      <div v-else class="paf-pane" data-testid="plugin-add-own">
-        <button type="button" class="paf-big" data-testid="plugin-add-own-service" @click="emit('own', 'service')">
-          <span class="paf-big-ico" style="--src: url(/icons/wb/plug-own.svg)" aria-hidden="true"></span>
-          <span><b>{{ pt('plugins.own.service') }}</b><span>{{ pt('plugins.own.serviceLine') }}</span></span>
-          <span class="paf-go" aria-hidden="true">›</span>
-        </button>
-        <button type="button" class="paf-big" data-testid="plugin-add-own-guide" @click="emit('own', 'guide')">
-          <span class="paf-big-ico" style="--src: url(/icons/wb/doc.svg)" aria-hidden="true"></span>
-          <span><b>{{ pt('plugins.own.guide') }}</b><span>{{ pt('plugins.own.guideLine') }}</span></span>
-          <span class="paf-go" aria-hidden="true">›</span>
-        </button>
-        <p class="paf-hint">{{ pt('plugins.own.note') }}</p>
-      </div>
-    </template>
+    <!-- 从地址安装 -->
+    <div v-if="step === 'pick'" class="paf-pane" data-testid="plugin-add-url">
+      <label class="paf-field">
+        <span class="paf-label">{{ pt('plugins.add.url.label') }}</span>
+        <input v-model="url" class="paf-input" :class="{ bad: urlBad }" type="url" placeholder="https://" :aria-invalid="urlBad" @keydown.enter="readUrl" @input="urlBad = false" />
+        <span class="paf-hint" :class="{ bad: urlBad }">{{ urlBad ? pt('plugins.add.url.bad') : pt('plugins.add.url.hint') }}</span>
+      </label>
+    </div>
 
     <!-- 安装确认 -->
-    <div v-else-if="preview && policy" class="paf-confirm" data-testid="plugin-add-confirm" :data-source="preview.source">
-      <div class="paf-src" :data-source="preview.source">
+    <div v-else-if="preview && policy" class="paf-confirm" data-testid="plugin-add-confirm" :data-source="third ? 'third_party' : 'official'">
+      <div class="paf-src" :data-source="third ? 'third_party' : 'official'">
         <span class="paf-src-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></span>
-        <span><b>{{ pt(preview.source === 'official' ? 'plugins.confirm.official' : 'plugins.confirm.third', { v: preview.version, who: preview.publisher }) }}</b>
-          <span>{{ pt(preview.source === 'official' ? 'plugins.confirm.officialLine' : 'plugins.confirm.thirdLine') }}</span></span>
+        <span><b>{{ pt(third ? 'plugins.confirm.third' : 'plugins.confirm.official', { v: preview.listing.version, who }) }}</b>
+          <span>{{ pt(third ? 'plugins.confirm.thirdLine' : 'plugins.confirm.officialLine') }}</span></span>
       </div>
 
-      <section>
+      <section v-if="runOptions.length">
         <p class="wb-sec">{{ pt('plugins.confirm.where') }}</p>
-        <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" :options="preview.runOptions" :machines="machines" />
+        <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" :options="runOptions" :machines="machines" />
       </section>
 
       <section>
-        <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="paf-cnt">{{ pt('plugins.abilities.count', { n: preview.tools.length }) }}</small></p>
-        <OpsTierPicker v-model="policy" :tools="preview.tools" />
+        <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="paf-cnt">{{ pt('plugins.abilities.count', { n: preview.permissions.tools.length }) }}</small></p>
+        <OpsTierPicker v-model="policy" :tools="preview.permissions.tools" />
       </section>
 
       <section>
         <p class="wb-sec">{{ pt('plugins.confirm.needs') }}</p>
         <div class="wb-card paf-rows">
-          <div v-if="preview.credential" class="wb-row paf-row"><span class="k">{{ pt('plugins.row.credential') }}</span><span class="v">{{ lt(preview.credential) }}<small>{{ pt('plugins.confirm.credentialLine') }}</small></span></div>
-          <div class="wb-row paf-row"><span class="k">{{ pt('plugins.row.hosts') }}</span><span class="v paf-hosts"><code v-for="h in preview.hosts" :key="h">{{ h }}</code></span></div>
+          <div v-for="f in preview.permissions.credentials?.fields ?? []" :key="f.key" class="wb-row paf-row"><span class="k">{{ pt('plugins.row.credential') }}</span><span class="v">{{ lt(f.label) }}<small>{{ pt('plugins.confirm.credentialLine') }}</small></span></div>
+          <div class="wb-row paf-row"><span class="k">{{ pt('plugins.row.hosts') }}</span><span class="v paf-hosts"><code v-for="h in preview.permissions.hosts" :key="h">{{ h }}</code></span></div>
         </div>
       </section>
     </div>
   </div>
 
-  <PluginFoot v-if="step === 'confirm' || tab === 'url'">
+  <PluginFoot>
     <span v-if="failed" class="pf-msg bad" role="alert">{{ failed }}</span>
-    <button v-if="step === 'confirm'" type="button" class="primary" :disabled="busy || (runKind === 'machine' && !machine)" data-testid="plugin-install" @click="install">{{ pt('plugins.add.install') }}</button>
+    <button v-if="step === 'confirm'" type="button" class="primary" :disabled="busy || (runKind === 'machine' && runOptions.length > 0 && !machine)" data-testid="plugin-install" @click="install">{{ pt('plugins.add.install') }}</button>
     <button v-else type="button" class="primary" :disabled="busy || !url.trim()" data-testid="plugin-read" @click="readUrl">{{ pt('plugins.add.url.read') }}</button>
   </PluginFoot>
 </template>
 
 <style scoped>
 .paf { padding: 12px 18px 20px; }
-.paf-tabs { margin-bottom: 14px; }
 .paf-pane { display: flex; flex-direction: column; gap: 12px; }
-.paf-big-ico, .paf-src-ico { display: inline-block; flex: none; width: 16px; height: 16px; background: var(--azure); -webkit-mask: var(--src) center/contain no-repeat; mask: var(--src) center/contain no-repeat; }
 .paf-field { display: grid; gap: 6px; max-width: 560px; }
 .paf-label { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .paf-input { width: 100%; box-sizing: border-box; padding: 8px 12px; font: inherit; font-size: 13.5px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; outline: none; }
@@ -163,12 +162,6 @@ async function install() {
 /* 说明位预留一行高度：报错替换说明文字，出现前后下方内容不动。 */
 .paf-hint { margin: 0; min-height: 1.6em; font-size: 12px; color: var(--ink-faint); line-height: 1.6; text-wrap: pretty; line-break: strict; }
 .paf-hint.bad { color: var(--verm-ink); }
-.paf-big { display: grid; grid-template-columns: 36px 1fr auto; gap: 12px; align-items: center; width: 100%; max-width: 640px; padding: 14px 16px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); font: inherit; color: var(--ink); cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
-.paf-big:hover { border-color: var(--azure-soft); background: var(--azure-wash); }
-.paf-big b { display: block; font-size: 13.5px; font-weight: 600; margin-bottom: 2px; }
-.paf-big span span { font-size: 12.5px; color: var(--ink-2); }
-.paf-big-ico { width: 24px; height: 24px; justify-self: center; }
-.paf-go { color: var(--ink-faint); font-size: 18px; }
 .paf-confirm section .wb-sec { margin-top: 20px; }
 .paf-cnt { margin-left: 8px; font-weight: 400; color: var(--ink-faint); font-size: 12px; }
 .paf-src { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--teal-wash); }

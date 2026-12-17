@@ -1,211 +1,339 @@
-// 插件：智能体能力的唯一管理入口（设计稿 D-PLUG §3.3 / §3.5）。
+// 插件（/v1/plugins）的 REST 客户端：智能体能力的唯一管理入口（设计稿 D-PLUG §3.3 / §3.5）。
 // 三种形态：插件包（官方 / 云端自带 / 第三方）、自建 · 服务（原「MCP 服务」）、自建 · 说明（原「Skills」）。
-// 自建插件只是读时投影：正式接线时 saveService / saveGuide / signIn / checkService 转调 mcpServicesApi 的原接口
-// （add / patch / addSkill / patchSkill / bindStart / bindToken），这里统一成插件的说法，界面上不出现内部工具名与名称前缀。
+// 类型就是 wire/plugins.ts 的 Plugin*；自建插件的保存、检查、登录转调原服务与说明接口（mcpApi），界面上不出现内部工具名与名称前缀。
+// relay 只回码不回文案：这里往外抛 PluginApiError(code, …)，给人看的话由界面按码查表。
 // 开发示例环境（?mock=1）由 pluginsMock.ts 给同形数据；?plugins=empty 看空态。
+import { accessToken } from '@lumenlanai/kite-web/auth'
 import { config } from './config'
-import type { LocalText, OpsPolicy, OpsToolView } from '../wire/events'
+import { locale } from '../i18n'
+import type { LocalText, OpsPolicy } from '../wire/events'
+import type {
+  PluginCard, PluginCardData, PluginCatalogPage as WireCatalogPage, PluginInstallPreview, PluginKind, PluginListing as WireListing,
+  PluginRunOn, PluginSource, PluginTool, PluginView as WireView,
+} from '../wire/plugins'
+import { mcpApi } from './mcpServicesApi'
+import type { MCPServiceInput, MCPToolInput } from './mcpServices'
+import { opsApi, type OpsCallResult } from './ops'
 
-export type PluginKind = 'package' | 'custom_tools' | 'custom_guide'
-export type PluginSource = 'official' | 'builtin' | 'third_party' | 'custom'
-export type PluginState = 'active' | 'disabled' | 'installing' | 'failed' | 'revoked' | 'broken'
-/** 自建服务的登录情况：取自原服务的绑定状态。 */
-export type PluginCredentialState = 'ready' | 'needs_binding' | 'expired' | 'none'
+export type { PluginCard, PluginCardData, PluginInstallPreview, PluginKind, PluginRunOn, PluginSource, PluginTool }
+/** 插件图标的摘要（v4.11 的 `iconSha256`）：发布线上的 wire 还没有这个字段，先在这里并上，wire 带上以后这一层交集不再起作用。 */
+export type PluginView = WireView & { iconSha256?: string }
+export type PluginListing = WireListing & { iconSha256?: string }
+export interface PluginCatalogPage { items: PluginListing[]; nextCursor?: string }
+export type PluginState = PluginView['state']
+export type PluginCredentialState = PluginView['credentialState']
+export type PluginCategory = 'ops' | 'product' | 'other'
 
-export interface PluginRunOn {
-  kind: 'cloud' | 'machine' | 'remote'
-  machineName?: string
-}
-
-/** 插件自带的轻量卡片：只有四种固定样式（设计稿 §3.3 PluginCard）。 */
-export type PluginCard =
-  | { kind: 'stat'; title: LocalText; value: string; unit?: LocalText; note?: LocalText }
-  | { kind: 'status'; title: LocalText; tone: 'ok' | 'warn' | 'bad'; label: LocalText; note?: LocalText }
-  | { kind: 'list'; title: LocalText; rows: { label: string; note?: LocalText }[] }
-  | { kind: 'actions'; title: LocalText; buttons: LocalText[] }
-
-export interface PluginCustom {
-  endpointHost?: string
-  authKind?: 'none' | 'token' | 'oauth'
-  egress?: { machineName: string } | null
-  audience: { scope: 'user' | 'team'; name?: string; members?: number }
-  /** 自建 · 说明 */
-  when?: string
-  body?: string
-  toolRefs?: { plugin: LocalText; tool: LocalText }[]
-}
-
-export interface PluginView {
-  installId: string
-  kind: PluginKind
-  name: LocalText
-  description: LocalText
-  /** 发现与筛选用：ops = 运维；product = 灵澜产品；other = 办公与协作；custom = 自建。 */
-  category: 'ops' | 'product' | 'other' | 'custom'
-  /** 它对应的服务号（wire `PluginView.serviceId`）：运维页按它认每一家服务，两边互相跳转都用它。 */
-  serviceId?: string
-  source: PluginSource
-  publisher?: string
-  version?: string
-  availableVersion?: string
-  state: PluginState
-  credentialState: PluginCredentialState
+export interface PluginCatalogQuery { q?: string; category?: 'all' | PluginCategory; cursor?: string }
+/** 从目录里的一条（name / version）或从地址（url）读取安装前的预览。 */
+export type PluginInspectInput = { name: string; version?: string } | { url: string }
+export interface PluginInstallInput {
+  inspectId: string
+  previewHash: string
   runOn: PluginRunOn
-  /** 自建服务读不到工具时为 true（服务连不上）。 */
-  unreachable?: boolean
-  tools: OpsToolView[]
-  policy?: OpsPolicy
-  hosts?: string[]
-  credentialName?: LocalText
-  cards?: PluginCard[]
-  custom?: PluginCustom
-  /** 最近使用的一句摘要。 */
-  recent?: LocalText
-}
-
-/** 官方目录的一条：插件页「可添加」区的一行。已添加的带 installId，点它直接进详情。 */
-export interface PluginListing {
-  /** 目录里的名字（inspect 时原样传回）。 */
-  id: string
-  name: LocalText
-  description: LocalText
-  /** 与 wire 同值：ops 运维 / product 灵澜产品 / other 办公与协作。「全部」页签按它分节。 */
-  category: 'ops' | 'product' | 'other'
-  source: 'official' | 'builtin'
-  installId?: string
-  version: string
-}
-/** 目录的一页：搜索与分类在服务端做，到底时用 nextCursor 取下一页。 */
-export interface PluginCatalogPage {
-  items: PluginListing[]
-  nextCursor?: string
-}
-export interface PluginCatalogQuery {
-  q?: string
-  category?: 'all' | 'ops' | 'product' | 'other'
-  cursor?: string
-}
-
-/** 安装前读到的东西（官方目录或第三方地址）：确认页照着它写。 */
-export interface PluginInstallPreview {
-  name: LocalText
-  version: string
-  source: 'official' | 'third_party'
-  publisher: string
-  runOptions: ('cloud' | 'machine')[]
-  machines: string[]
-  tools: OpsToolView[]
   policy: OpsPolicy
-  credential?: LocalText
-  hosts: string[]
+  /** 进入确认视图时生成，重试复用（同一个键只安装一次）。 */
+  idempotencyKey: string
 }
 
-/** 「接入我自己的服务」表单。内部的名称前缀由服务端按地址生成，不让人填。 */
+/** 「接入我自己的服务」表单。服务名由这里按地址生成（见 suggestServiceName），不让人填。 */
 export interface PluginServiceInput {
   displayName: string
   endpoint: string
   authKind: 'auto' | 'none' | 'token' | 'oauth'
   token?: string
-  /** '' = 经云鸢访问，否则是电脑名。 */
-  egressMachine: string
+  /** '' = 经云鸢访问，否则是电脑的编号。 */
+  egressMachineId: string
   audience: 'user' | 'team'
-  team?: string
-  policy?: OpsPolicy
+  /** 团队的编号（audience 为 team 时）。 */
+  scopeId?: string
+  /** 逐项「可用 / 需单独授权 / 禁用」（带原来的读写标注）；没给 = 沿用检查读到的。 */
+  tools?: MCPToolInput[]
 }
-/** 检查服务后读到的：它能做的事与实际的登录方式。 */
-export interface PluginServiceCheck { tools: OpsToolView[]; policy: OpsPolicy; authKind: 'none' | 'token' | 'oauth' }
+/** 自建服务的一项能力：显示名取自服务自己的标题，可用情况取自原服务接口。 */
+export interface PluginServiceTool extends MCPToolInput { label: string }
+/** 可选的团队（团队版才有；个人版没有，表单里就只给自己用）。 */
+export interface PluginTeam { id: string; name: string }
+/** 检查服务后读到的：它能做的事（逐项，带原来的读写标注）与实际的登录方式。 */
+export interface PluginServiceCheck { tools: MCPToolInput[]; authKind: 'none' | 'token' | 'oauth' }
 
-/** 「写一份说明」表单。会用到的能力按「插件 · 能力」选，ref 只在内部流转。 */
-export interface PluginGuideInput { title: string; when: string; body: string; refs: string[]; audience: 'user' | 'team'; team?: string }
+/** 「写一份说明」表单。会用到的能力按「插件 · 能力」选，ref 原样来自 toolRefs[].ref。 */
+export interface PluginGuideInput { title: string; when: string; body: string; refs: string[]; audience: 'user' | 'team'; scopeId?: string }
 export interface PluginAbilityRef { ref: string; plugin: LocalText; tool: LocalText }
 
-/** 可选的电脑（运行位置 / 访问来源）。 */
-export interface PluginMachine { name: string; online: boolean }
+/** 可选的电脑（运行位置 / 访问来源）：编号给接口，名字给人看。 */
+export interface PluginMachine { id: string; name: string; online: boolean }
 
-/** 更新前后能做的事的差异（设计稿 §2.2 PluginDiff）。 */
+/** 更新前后能做的事的差异（来自 availableDiff，设计稿 §2.2 PluginDiff）。 */
 export interface PluginDiffLine { change: 'added' | 'removed' | 'stricter'; label: LocalText; note?: LocalText }
+
+export class PluginApiError extends Error {
+  constructor(
+    public code: string,
+    public status = 0,
+    public field = '',
+    /** mcp_upstream_denied 的原因：private（内网没放行）/ plaintext（公网用了 http）；没有就是不带原因。 */
+    public reason = '',
+    public retryable?: boolean,
+    public retryAfterSec = 0,
+  ) {
+    super(code)
+    this.name = 'PluginApiError'
+  }
+}
 
 const mocked = () => import.meta.env.DEV && config.mock
 async function mock() {
   return (await import('./pluginsMock')).mockPlugins
 }
-function unavailable(): never {
-  // 正式接口随核心库 K-BE 路落地；设计分支只接示例数据。
-  throw new Error('plugins api not wired')
+const enc = encodeURIComponent
+
+async function authHeaders(): Promise<Record<string, string>> {
+  return { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', 'Accept-Language': locale.value }
+}
+
+async function call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  let resp: Response
+  try {
+    resp = await fetch(`${config.apiBase}${path}`, { method, headers: await authHeaders(), body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' })
+  } catch {
+    throw new PluginApiError('network')
+  }
+  if (!resp.ok) {
+    const data = (await resp.json().catch(() => ({}))) as { code?: unknown; error?: unknown; field?: unknown; reason?: unknown; retryable?: unknown; retryAfterSec?: unknown }
+    const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
+    throw new PluginApiError(
+      code || `http_${resp.status}`, resp.status, typeof data.field === 'string' ? data.field : '', typeof data.reason === 'string' ? data.reason : '',
+      typeof data.retryable === 'boolean' ? data.retryable : undefined, typeof data.retryAfterSec === 'number' ? data.retryAfterSec : 0,
+    )
+  }
+  if (resp.status === 204) return undefined as T
+  return (await resp.json().catch(() => ({}))) as T
+}
+
+// ── 图标：同源、要登录，只经 <img> 显示（blob: 地址）。同一个摘要在一次页面会话里只取一次，最多缓存 200 个 ──
+const ICON_CACHE_MAX = 200
+const iconCache = new Map<string, string>()
+const iconPending = new Map<string, Promise<string>>()
+export async function fetchPluginIconURL(sha: string): Promise<string> {
+  const hit = iconCache.get(sha)
+  if (hit) return hit
+  const running = iconPending.get(sha)
+  if (running) return running
+  const job = (async () => {
+    if (mocked()) return (await mock()).iconURL(sha)
+    const resp = await fetch(`${config.apiBase}/plugins/icons/${enc(sha)}`, { headers: await authHeaders() })
+    const type = (resp.headers.get('Content-Type') ?? '').split(';')[0].trim()
+    if (!resp.ok || (type !== 'image/svg+xml' && type !== 'image/png')) throw new PluginApiError(`http_${resp.status}`, resp.status)
+    return URL.createObjectURL(await resp.blob())
+  })()
+  iconPending.set(sha, job)
+  try {
+    const url = await job
+    iconCache.set(sha, url)
+    while (iconCache.size > ICON_CACHE_MAX) {
+      const oldest = iconCache.keys().next().value as string
+      const old = iconCache.get(oldest)
+      iconCache.delete(oldest)
+      if (old?.startsWith('blob:')) URL.revokeObjectURL(old)
+    }
+    return url
+  } finally {
+    iconPending.delete(sha)
+  }
+}
+
+// ── 自建服务 / 说明的名字：由这里按地址、标题生成，撞名时加后缀重试（规则同 relay：服务 `^[a-z][a-z0-9-]{1,15}$`，说明 `^[a-z][a-z0-9-]{0,63}$`）──
+const NAME_SKIP = new Set(['kite', 'lumenlan', 'cli', 'mcp', 'ext', 'deerlight', 'robin', 'flicker', 'keytail', 'beemail', 'lumi', 'platform', 'api', 'www', 'com', 'net', 'org', 'co', 'gov', 'edu', 'ac'])
+export function suggestServiceName(endpoint: string): string {
+  let host = ''
+  try { host = new URL(endpoint.trim()).hostname.toLowerCase() } catch { return 'service' }
+  if (/^[\d.]+$/.test(host) || host.includes(':')) return 'service'
+  const labels = host.split('.')
+  if (labels.length > 1) labels.pop()
+  return labels.find((l) => !NAME_SKIP.has(l) && /^[a-z][a-z0-9-]{1,15}$/.test(l)) ?? 'service'
+}
+const randomTail = (n: number) => Array.from({ length: n }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('')
+export function suggestGuideName(title: string): string {
+  const ascii = title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
+  return /^[a-z]/.test(ascii) ? ascii : `guide-${randomTail(6)}`
+}
+
+/** 更新前后的差异：新增、去掉、风险变严（风险档位变严才写成「变严」，变松不提示）。 */
+export function upgradeDiffLines(p: PluginView): PluginDiffLine[] {
+  const d = p.availableDiff
+  if (!d) return []
+  const order = ['read', 'write', 'cost', 'delete', 'unrated']
+  const label = (name: string): LocalText => p.permissions.tools.find((x) => x.name === name)?.label ?? { zh: name, en: name }
+  return [
+    ...d.added.map((x): PluginDiffLine => ({ change: 'added', label: x.label })),
+    ...d.removed.map((x): PluginDiffLine => ({ change: 'removed', label: x.label })),
+    ...d.changed.filter((c) => c.field === 'risk' && order.indexOf(c.to) > order.indexOf(c.from)).map((c): PluginDiffLine => ({ change: 'stricter', label: label(c.tool) })),
+  ]
 }
 
 export const pluginsApi = {
   async list(): Promise<PluginView[]> {
     if (mocked()) return (await mock()).list()
-    return unavailable()
+    return call('GET', '/plugins')
+  },
+  async get(id: string): Promise<PluginView> {
+    if (mocked()) return (await mock()).get(id)
+    return call('GET', `/plugins/${enc(id)}`)
   },
   async catalog(q: PluginCatalogQuery = {}): Promise<PluginCatalogPage> {
     if (mocked()) return (await mock()).catalog(q)
-    return unavailable()
+    const p = new URLSearchParams()
+    if (q.q) p.set('q', q.q)
+    if (q.category && q.category !== 'all') p.set('category', q.category)
+    if (q.cursor) p.set('cursor', q.cursor)
+    const s = p.toString()
+    return call('GET', `/plugins/catalog${s ? `?${s}` : ''}`)
   },
-  async preview(which: 'official' | 'third_party', listing?: PluginListing): Promise<PluginInstallPreview> {
-    if (mocked()) return (await mock()).preview(which, listing)
-    return unavailable()
+  async inspect(input: PluginInspectInput): Promise<PluginInstallPreview> {
+    if (mocked()) return (await mock()).inspect(input)
+    return call('POST', '/plugins/inspect', input)
   },
-  async upgradeDiff(id: string): Promise<PluginDiffLine[]> {
-    if (mocked()) return (await mock()).upgradeDiff(id)
-    return unavailable()
+  async install(input: PluginInstallInput): Promise<PluginView> {
+    if (mocked()) return (await mock()).install(input)
+    const r = await call<{ status: string; plugin?: PluginView }>('POST', '/plugins', { ...input, scope: 'user' })
+    if (!r.plugin) throw new PluginApiError('plugin_unavailable')
+    return r.plugin
   },
-  async setState(id: string, state: 'active' | 'disabled'): Promise<PluginView> {
-    if (mocked()) return (await mock()).setState(id, state)
-    return unavailable()
+  async setState(id: string, state: 'active' | 'disabled', runOn?: PluginRunOn): Promise<PluginView> {
+    if (mocked()) return (await mock()).setState(id, state, runOn)
+    return call('POST', `/plugins/${enc(id)}:set-state`, { state, ...(runOn ? { runOn } : {}) })
   },
-  async upgrade(id: string): Promise<PluginView> {
-    if (mocked()) return (await mock()).upgrade(id)
-    return unavailable()
+  /** 更新到新版本：先按目录里的新版本读一次预览取得确认哈希，再提交（第三方读不到预览时不带哈希，由服务端判断）。 */
+  async upgrade(p: PluginView): Promise<PluginView> {
+    if (mocked()) return (await mock()).upgrade(p.installId)
+    let previewHash = ''
+    if (p.source !== 'third_party') previewHash = (await call<PluginInstallPreview>('POST', '/plugins/inspect', { name: p.name, version: p.availableVersion })).previewHash
+    const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: p.availableVersion ?? '', previewHash })
+    return r.plugin ?? (await call<PluginView>('GET', `/plugins/${enc(p.installId)}`))
+  },
+  /** 检查更新：第三方去它的地址上看一次；官方的版本由目录告知，重新读一次就是最新的。 */
+  async checkUpdate(p: PluginView): Promise<PluginView> {
+    if (mocked()) return (await mock()).get(p.installId)
+    if (p.source === 'third_party') return call('POST', `/plugins/${enc(p.installId)}:check-update`, {})
+    return call('GET', `/plugins/${enc(p.installId)}`)
   },
   async uninstall(id: string): Promise<void> {
     if (mocked()) return (await mock()).uninstall(id)
-    return unavailable()
+    await call('DELETE', `/plugins/${enc(id)}`)
   },
-  async install(preview: PluginInstallPreview, runOn: PluginRunOn): Promise<PluginView> {
-    if (mocked()) return (await mock()).install(preview, runOn)
-    return unavailable()
-  },
-  async setPolicy(id: string, policy: OpsPolicy): Promise<PluginView> {
-    if (mocked()) return (await mock()).setPolicy(id, policy)
-    return unavailable()
-  },
-  async setRunOn(id: string, runOn: PluginRunOn): Promise<PluginView> {
-    if (mocked()) return (await mock()).setRunOn(id, runOn)
-    return unavailable()
+  /** 改「它能做什么」的档位：走运维连接原有的接口，按服务号。 */
+  async setPolicy(p: PluginView, policy: OpsPolicy): Promise<PluginView> {
+    if (mocked()) return (await mock()).setPolicy(p.installId, policy)
+    if (!p.serviceId) throw new PluginApiError('mcp_input_invalid', 0, 'serviceId')
+    await opsApi.setPolicy(p.serviceId, policy)
+    return call('GET', `/plugins/${enc(p.installId)}`)
   },
   async machines(): Promise<PluginMachine[]> {
     if (mocked()) return (await mock()).machines()
-    return unavailable()
+    return (await mcpApi.egressMachines()).map((m) => ({ id: m.id, name: m.name, online: m.state === 'online' }))
   },
-  async teams(): Promise<string[]> {
-    if (mocked()) return (await mock()).teams()
-    return unavailable()
+  /** 插件自带的卡片数据（详情的「概览」用 plugin_detail，运维页用 ops_connection）。 */
+  async cards(id: string, position: PluginCard['position']): Promise<PluginCardData[]> {
+    if (mocked()) return (await mock()).cards(id, position)
+    return call('GET', `/plugins/${enc(id)}/cards?position=${position}`)
   },
+  /** 卡片上的按钮：走与智能体同一道闸门（POST /v1/ops/calls），按返回显示待确认、失败或完成。 */
+  async callCard(serviceId: string, tool: string, args: Record<string, unknown>): Promise<OpsCallResult> {
+    if (mocked()) return (await mock()).callCard(serviceId, tool, args)
+    return opsApi.callTool({ serviceId, tool, arguments: args, idempotencyKey: `card-${Date.now().toString(36)}-${randomTail(6)}` })
+  },
+
+  // ── 自建 · 服务 ──
   async checkService(input: PluginServiceInput): Promise<PluginServiceCheck> {
     if (mocked()) return (await mock()).checkService(input)
-    return unavailable()
+    const { check } = await mcpApi.check(serviceBody(input, suggestServiceName(input.endpoint)))
+    return { tools: check.tools, authKind: check.authKind === 'none' || check.authKind === 'token' ? check.authKind : 'oauth' }
   },
-  async saveService(input: PluginServiceInput, id?: string): Promise<PluginView> {
-    if (mocked()) return (await mock()).saveService(input, id)
-    return unavailable()
+  /** 自建服务现在的逐项能力与可用情况（编辑表单逐项改它）；认不出这个服务时是空的。 */
+  async serviceTools(p: PluginView): Promise<PluginServiceTool[]> {
+    if (mocked()) return (await mock()).serviceTools(p.installId)
+    const s = (await mcpApi.effective()).services.find((x) => x.id === p.installId)
+    return (s?.tools ?? []).map((x) => ({ name: x.name, access: x.access, readOnly: x.readOnly, ...(x.risk ? { risk: x.risk } : {}), label: x.title || x.name }))
   },
-  async abilityRefs(): Promise<PluginAbilityRef[]> {
-    if (mocked()) return (await mock()).abilityRefs()
-    return unavailable()
+  async teams(): Promise<PluginTeam[]> {
+    if (mocked()) return (await mock()).teams()
+    return []
   },
-  async guideRefs(id: string): Promise<string[]> {
-    if (mocked()) return (await mock()).guideRefs(id)
-    return unavailable()
-  },
-  async saveGuide(input: PluginGuideInput, id?: string): Promise<PluginView> {
-    if (mocked()) return (await mock()).saveGuide(input, id)
-    return unavailable()
+  async saveService(input: PluginServiceInput, current?: PluginView): Promise<PluginView> {
+    if (mocked()) return (await mock()).saveService(input, current?.installId)
+    if (current) {
+      // 改已有的服务：名字、各项可用情况、访问来源；换令牌走登录。
+      await mcpApi.patch(current.installId, {
+        displayName: input.displayName,
+        ...(input.tools ? { tools: input.tools } : {}),
+        egressMachineId: input.egressMachineId,
+      })
+      if (input.token) await mcpApi.bindToken(current.installId, input.token)
+      return call('GET', `/plugins/${enc(current.installId)}`)
+    }
+    const base = suggestServiceName(input.endpoint)
+    for (let n = 1; ; n++) {
+      const name = n === 1 ? base : `${base.slice(0, 13)}-${n}`
+      try {
+        const body = serviceBody(input, name)
+        const saved = await mcpApi.add({ ...body, ...(input.tools ? { tools: input.tools } : {}) })
+        if (input.token) await mcpApi.bindToken(saved.id, input.token)
+        return call('GET', `/plugins/${enc(saved.id)}`)
+      } catch (e) {
+        if (!(e instanceof Error) || (e as { code?: string }).code !== 'mcp_name_taken' || n >= 9) throw e
+      }
+    }
   },
   /** 登录：每人用自己账号的服务返回登录页地址（新窗口打开）；填令牌的服务直接存好。 */
-  async signIn(id: string, token?: string): Promise<{ authorizeUrl?: string; plugin?: PluginView }> {
-    if (mocked()) return (await mock()).signIn(id, token)
-    return unavailable()
+  async signIn(p: PluginView, token?: string): Promise<{ authorizeUrl?: string; plugin?: PluginView }> {
+    if (mocked()) return (await mock()).signIn(p.installId, token)
+    if (p.custom?.authKind === 'oauth') return { authorizeUrl: (await mcpApi.bindStart(p.installId)).authorizeUrl }
+    await mcpApi.bindToken(p.installId, token ?? '')
+    return { plugin: await call<PluginView>('GET', `/plugins/${enc(p.installId)}`) }
+  },
+  async refreshService(id: string): Promise<PluginView> {
+    if (mocked()) return (await mock()).get(id)
+    await mcpApi.refresh(id)
+    return call('GET', `/plugins/${enc(id)}`)
+  },
+
+  // ── 自建 · 说明 ──
+  /** 可选的「会用到的能力」：已装插件包与自建服务的全部能力。 */
+  async abilityRefs(): Promise<PluginAbilityRef[]> {
+    if (mocked()) return (await mock()).abilityRefs()
+    return (await call<PluginView[]>('GET', '/plugins'))
+      .filter((x) => x.kind !== 'custom_guide' && x.state === 'active')
+      .flatMap((x) => x.permissions.tools.map((tl) => ({ ref: tl.name, plugin: x.displayName, tool: tl.label })))
+  },
+  async saveGuide(input: PluginGuideInput, current?: PluginView): Promise<PluginView> {
+    if (mocked()) return (await mock()).saveGuide(input, current?.installId)
+    if (current) {
+      await mcpApi.patchSkill(current.installId, { title: input.title, summary: input.when, body: input.body, toolRefs: input.refs })
+      return call('GET', `/plugins/${enc(current.installId)}`)
+    }
+    const scope = input.audience === 'team' ? 'team' : 'user'
+    const base = suggestGuideName(input.title)
+    for (let n = 1; ; n++) {
+      try {
+        const saved = await mcpApi.addSkill({ scope, ...(scope === 'team' && input.scopeId ? { scopeId: input.scopeId } : {}), name: n === 1 ? base : `${base.slice(0, 58)}-${n}`, title: input.title, summary: input.when, body: input.body, toolRefs: input.refs })
+        return call('GET', `/plugins/${enc(saved.id)}`)
+      } catch (e) {
+        if ((e as { code?: string }).code !== 'skill_name_taken' || n >= 9) throw e
+      }
+    }
   },
 }
+
+function serviceBody(input: PluginServiceInput, name: string): MCPServiceInput {
+  return {
+    scope: input.audience === 'team' ? 'team' : 'user',
+    ...(input.audience === 'team' && input.scopeId ? { scopeId: input.scopeId } : {}),
+    name,
+    displayName: input.displayName,
+    endpoint: input.endpoint.trim(),
+    auth: { kind: input.authKind },
+    ...(input.egressMachineId ? { egressMachineId: input.egressMachineId } : {}),
+  }
+}
+

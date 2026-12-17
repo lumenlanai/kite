@@ -10,9 +10,21 @@ import PluginDetailHead from './PluginDetailHead.vue'
 import { audienceText, pt, sourceText } from './pluginText'
 import type { PluginAct } from './PluginDetail.vue'
 
-const props = defineProps<{ plugin: PluginView }>()
+/** plugins：已装与自建的全部插件，用来把「会用到」的能力编号换成显示名（接口只回编号）。 */
+const props = defineProps<{ plugin: PluginView; plugins?: PluginView[] }>()
 const emit = defineEmits<{ act: [act: PluginAct] }>()
 const p = computed(() => props.plugin)
+/** 会用到的能力：插件显示名 · 能力显示名；认不出来的（插件已被移除）不显示，不露内部名。 */
+const uses = computed(() =>
+  (p.value.custom?.toolRefs ?? []).flatMap((r) => {
+    if (lt(r.plugin) && lt(r.tool)) return [{ plugin: lt(r.plugin), tool: lt(r.tool), key: r.ref }]
+    for (const x of props.plugins ?? []) {
+      const tl = x.permissions.tools.find((y) => y.name === r.ref)
+      if (tl) return [{ plugin: lt(x.displayName), tool: lt(tl.label), key: r.ref }]
+    }
+    return []
+  }),
+)
 const when = computed(() => (p.value.custom?.when ? pt('plugins.guide.whenLine', { when: p.value.custom.when }) : ''))
 </script>
 
@@ -21,14 +33,14 @@ const when = computed(() => (p.value.custom?.when ? pt('plugins.guide.whenLine',
     <PluginDetailHead :plugin="p" :desc="when" @act="(a) => emit('act', a)" />
 
     <div class="pg-sec">
-      <p class="pg-t">{{ pt('plugins.guide.content') }}<button type="button" class="pg-link" data-testid="guide-edit" @click="emit('act', 'edit')">{{ pt('plugins.act.edit') }}</button></p>
+      <p class="pg-t">{{ pt('plugins.guide.content') }}<button v-if="p.editable" type="button" class="pg-link" data-testid="guide-edit" @click="emit('act', 'edit')">{{ pt('plugins.act.edit') }}</button></p>
       <article class="pg-doc" data-testid="guide-body"><MarkdownRenderer :text="p.custom?.body ?? ''" variant="doc" no-html /></article>
     </div>
 
     <div class="pg-sec">
       <p class="pg-t">{{ pt('plugins.guide.uses') }}</p>
-      <div v-if="p.custom?.toolRefs?.length" class="pg-refs">
-        <span v-for="(r, i) in p.custom.toolRefs" :key="i" class="pg-ref"><span class="wb-ico" style="--src: url(/icons/wb/plug-own.svg)" aria-hidden="true"></span>{{ lt(r.plugin) }}<em>·</em>{{ lt(r.tool) }}</span>
+      <div v-if="uses.length" class="pg-refs">
+        <span v-for="r in uses" :key="r.key" class="pg-ref"><span class="wb-ico" style="--src: url(/icons/wb/plug-own.svg)" aria-hidden="true"></span>{{ r.plugin }}<em>·</em>{{ r.tool }}</span>
       </div>
       <p v-else class="pg-none">{{ pt('plugins.guide.usesNone') }}</p>
     </div>

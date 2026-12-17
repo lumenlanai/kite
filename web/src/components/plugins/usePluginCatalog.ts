@@ -7,8 +7,8 @@ import { reactive, ref, watch, type Ref } from 'vue'
 import { pluginsApi, type PluginListing } from '../../api/plugins'
 import type { AddCategory, CatalogCategory } from './PluginAddFlow.vue'
 
-/** 搜索框里填的是一个安装地址：「全部」页签只给「从这个地址安装」一行，不去目录里搜。 */
-export const looksLikeInstallUrl = (q: string) => /^https:\/\/\S+$/.test(q.trim())
+/** 搜索框里填的是一个安装地址（http:// 或 https:// 开头；能不能装由读取时的出站规则定）：「全部」页签只给「从这个地址安装」一行，不去目录里搜。 */
+export const looksLikeInstallUrl = (q: string) => /^https?:\/\/\S+$/i.test(q.trim())
 export const CATALOG_CATEGORIES: CatalogCategory[] = ['ops', 'product', 'other']
 
 /** 一段目录：一节（分节时）或整张搜索结果（搜索时）。first：第一页在路上；more：下一页在路上。 */

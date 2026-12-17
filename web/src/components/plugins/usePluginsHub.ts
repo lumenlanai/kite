@@ -7,23 +7,23 @@
 //
 // 深链（读一次就从地址栏抹掉，刷新不重复触发）：
 //   ?plugin=<编号> 选中（旧 ?mcp=<服务编号> 等价）；再带 &focus=egress 直接打开该服务的编辑并定位到「从哪里访问」；
-//   ?add=find（&category=ops|product|other）回到「全部」页签并滚到那一类；?tab=installed 打开「已下载」页签；?add=url 打开从地址安装；
-//   &confirm=official|third_party 直接到安装确认；?add=own 回到列表页；?own=service|guide 直接到接入表单；
+//   ?add=find（&category=ops|product|other）回到「全部」页签并滚到那一类；?tab=installed 打开「已下载」页签；?add=url 打开从地址安装（可带 &url=<地址>）；
+//   &confirm=third_party 带着 &url 直接读取并到安装确认；?add=own 回到列表页；?own=service|guide 直接到接入表单；
 //   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。开发示例另有 ?plugins=empty 看空态。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { dismissToast, toast, useToasts } from '../../composables/useToast'
 import { lt } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
 import { pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
-import type { AddCategory, AddTab } from './PluginAddFlow.vue'
+import type { AddCategory } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
 import type { PluginAct } from './PluginDetail.vue'
-import { pluginStatus, pt } from './pluginText'
+import { pluginSay } from './pluginToast'
+import { pluginStatus, pname, pt, unreadable } from './pluginText'
 
 export type HubView =
   | { v: 'detail' }
-  | { v: 'add'; tab: AddTab; confirm?: 'official' | 'third_party'; listing?: PluginListing; bare?: boolean }
+  | { v: 'add'; confirm?: 'official' | 'third_party'; listing?: PluginListing; url?: string }
   | { v: 'service'; id?: string; focus?: 'egress' }
   | { v: 'guide'; id?: string }
   | { v: 'signin'; id: string }
@@ -59,13 +59,13 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   const viewKey = ref(0)
   function show(v: HubView) { view.value = v; viewKey.value++ }
   function back() { show({ v: 'detail' }) }
-  function pick(id: string) { selId.value = id; show({ v: 'detail' }) }
+  function pick(id: string) { selId.value = id; show({ v: 'detail' }); void hydrate() }
 
   // ── 搜索 + 分组 ──
   const query = ref('')
   const matched = computed(() => {
     const q = query.value.trim().toLowerCase()
-    return (list.value ?? []).filter((x) => !q || `${lt(x.name)} ${lt(x.description)} ${x.custom?.endpointHost ?? ''}`.toLowerCase().includes(q))
+    return (list.value ?? []).filter((x) => !q || `${pname(x)} ${lt(x.description)} ${x.custom?.endpointHost ?? ''}`.toLowerCase().includes(q))
   })
   // 分组在读取列表时定下，之后启用 / 停用 / 登录等状态变化只改这一项自己的状态点与副行，不在两组之间跳、不挤动别的行；下次读取列表再归位。
   const placed = ref<Record<string, HubGroup>>({})
@@ -80,14 +80,21 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   const needCount = computed(() => (list.value ?? []).filter((x) => groupOf(x) === 'need').length)
 
   // ── 浮层提示：一次只留一条 ──
-  const toasts = useToasts().items
-  function say(msg: string, kind: 'info' | 'success' | 'error' = 'success') {
-    for (const it of [...toasts.value]) dismissToast(it.id)
-    toast(msg, kind === 'error' ? 5000 : 3500, kind)
-  }
+  const say = pluginSay
 
   function report() {
     if (list.value) opts.onSummary?.({ total: list.value.length, need: needCount.value })
+  }
+  /** 列表里说明只有摘要；选中一份说明时取回完整正文，只认最后一次选中的那份。 */
+  let hydrating = ''
+  async function hydrate() {
+    const p = sel.value
+    if (!p || p.kind !== 'custom_guide' || p.custom?.body) return
+    hydrating = p.installId
+    try {
+      const full = await pluginsApi.get(p.installId)
+      if (hydrating === p.installId && list.value) replace(full)
+    } catch { /* 取不到就先显示摘要 */ }
   }
   async function load() {
     failed.value = false
@@ -95,6 +102,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
       list.value = await pluginsApi.list()
       placed.value = Object.fromEntries(list.value.map((x) => [x.installId, groupOf(x)]))
       report()
+      void hydrate()
     } catch {
       failed.value = true
       opts.onSummary?.('error')
@@ -111,7 +119,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     const p = id ? byId(id) : sel.value
     if (!p) return
     // 从列表项菜单进的流程（卸载、更新、登录、编辑）不改选中项：「‹ 返回」与完成后都回到列表页。
-    const name = lt(p.name)
+    const name = pname(p)
     try {
       switch (a) {
         case 'enable':
@@ -119,16 +127,30 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           replace(await pluginsApi.setState(p.installId, a === 'enable' ? 'active' : 'disabled'))
           say(pt(a === 'enable' ? 'plugins.toast.enabled' : 'plugins.toast.disabled', { name }))
           return
+        case 'retry':
+          // 重新准备：再启动一次，结果由状态自己说话。
+          say(pt('plugins.toast.retrying', { name }), 'info')
+          replace(await pluginsApi.setState(p.installId, 'active'))
+          return
+        case 'moveRun': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'uninstall': show({ v: 'confirm', kind: 'uninstall', id: p.installId }); return
         case 'upgrade': show({ v: 'confirm', kind: 'upgrade', id: p.installId }); return
         case 'changeRunOn': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'signin': show({ v: 'signin', id: p.installId }); return
         case 'edit': show(p.kind === 'custom_guide' ? { v: 'guide', id: p.installId } : { v: 'service', id: p.installId }); return
-        case 'checkUpdate': say(pt('plugins.toast.upToDate', { name }), 'info'); return
-        case 'refresh':
-          if (p.unreachable) say(pt('plugins.toast.refreshFailed', { name }), 'error')
+        case 'checkUpdate': {
+          const next = await pluginsApi.checkUpdate(p)
+          replace(next)
+          say(next.availableVersion ? `${name}：${pt('plugins.short.update', { v: next.availableVersion })}` : pt('plugins.toast.upToDate', { name }), 'info')
+          return
+        }
+        case 'refresh': {
+          const next = p.kind === 'custom_tools' ? await pluginsApi.refreshService(p.installId) : p
+          replace(next)
+          if (unreadable(next)) say(pt('plugins.toast.refreshFailed', { name }), 'error')
           else say(pt('plugins.toast.refreshed', { name }))
           return
+        }
         case 'records':
           opts.beforeLeave?.()
           void router.push({ path: '/trust', query: { section: 'audit' } })
@@ -149,7 +171,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     replace({ ...p, policy })
     try {
       replace(await pluginsApi.setPolicy(p.installId, policy))
-      say(pt('plugins.toast.policy', { name: lt(p.name) }))
+      say(pt('plugins.toast.policy', { name: pname(p) }))
     } catch {
       replace(p)
       say(pt('plugins.toast.failed'), 'error')
@@ -168,7 +190,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   function toList() { selId.value = ''; show({ v: 'detail' }) }
   function onConfirmed(kind: ConfirmKind, p: PluginView | null) {
     const before = byId(view.value.v === 'confirm' ? view.value.id : '')
-    const name = before ? lt(before.name) : ''
+    const name = before ? pname(before) : ''
     if (kind === 'uninstall' && before) {
       // 卸载后回到列表页「已下载」。
       list.value = (list.value ?? []).filter((x) => x.installId !== before.installId)
@@ -187,11 +209,11 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   function onSignedIn(p: PluginView) {
     replace(p)
     back()
-    say(pt('plugins.toast.signedIn', { name: lt(p.name) }))
+    say(pt('plugins.toast.signedIn', { name: pname(p) }))
   }
 
   // ── 深链 ──
-  const DEEP = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open', 'tab'] as const
+  const DEEP = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open', 'tab', 'url'] as const
   const q1 = (k: string) => { const v = route.query[k]; return Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '' }
   function land() {
     if (!DEEP.some((k) => k in route.query)) return
@@ -209,8 +231,8 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
       const c = q1('confirm')
       const cat = q1('category')
       findCat.value = cat === 'ops' || cat === 'product' || cat === 'other' ? cat : 'all'
-      if (c === 'official' || c === 'third_party') show({ v: 'add', tab: 'url', confirm: c, bare: true })
-      else if (add === 'url') show({ v: 'add', tab: 'url', bare: true })
+      if (c === 'third_party' && q1('url')) show({ v: 'add', confirm: c, url: q1('url') })
+      else if (add === 'url') show({ v: 'add', url: q1('url') })
       else {
         selId.value = ''
         show({ v: 'detail' })

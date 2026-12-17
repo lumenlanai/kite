@@ -3,30 +3,32 @@
 // 主操作在设置弹框底栏（危险操作朱红），取消靠标题行「‹ 返回」。
 import { computed, onMounted, ref } from 'vue'
 import { lt } from '../../util/opsFormat'
-import { pluginsApi, type PluginDiffLine, type PluginMachine, type PluginView } from '../../api/plugins'
+import { pluginsApi, upgradeDiffLines, type PluginMachine, type PluginRunOn, type PluginView } from '../../api/plugins'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
-import { pt } from './pluginText'
+import { pname, pt } from './pluginText'
 
 export type ConfirmKind = 'uninstall' | 'upgrade' | 'runOn'
 const props = defineProps<{ kind: ConfirmKind; plugin: PluginView }>()
 const emit = defineEmits<{ back: []; done: [kind: ConfirmKind, plugin: PluginView | null] }>()
 
 const p = computed(() => props.plugin)
-const name = computed(() => lt(p.value.name))
-const diff = ref<PluginDiffLine[]>([])
+const name = computed(() => pname(p.value))
+const diff = computed(() => upgradeDiffLines(p.value))
+/** 这个插件能选的运行位置（云端 / 电脑）；接口没给时两种都列。 */
+const options = computed<('cloud' | 'machine')[]>(() => { const o = p.value.permissions.runOptions.filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'); return o.length ? o : ['cloud', 'machine'] })
 const machines = ref<PluginMachine[]>([])
 const runKind = ref<'cloud' | 'machine'>(p.value.runOn.kind === 'machine' ? 'machine' : 'cloud')
-const machine = ref(p.value.runOn.machineName ?? '')
+/** 选中的电脑编号。 */
+const machine = ref(p.value.runOn.machineId ?? '')
 const busy = ref(false)
 const failed = ref('')
 
 onMounted(async () => {
-  if (props.kind === 'upgrade') diff.value = await pluginsApi.upgradeDiff(p.value.installId)
   if (props.kind === 'runOn') {
-    machines.value = await pluginsApi.machines()
-    if (!machine.value) machine.value = machines.value.find((m) => m.online)?.name ?? ''
+    machines.value = await pluginsApi.machines().catch(() => [])
+    if (!machine.value) machine.value = machines.value.find((m) => m.online)?.id ?? ''
   }
 })
 
@@ -36,7 +38,7 @@ const title = computed(() => {
   if (props.kind === 'runOn') return pt('plugins.confirm.runOnTitle', { name: name.value })
   return pt(`plugins.confirm.${verb.value}Title`, { name: name.value })
 })
-const unchanged = computed(() => props.kind === 'runOn' && runKind.value === p.value.runOn.kind && (runKind.value === 'cloud' || machine.value === p.value.runOn.machineName))
+const unchanged = computed(() => props.kind === 'runOn' && runKind.value === p.value.runOn.kind && (runKind.value === 'cloud' || machine.value === p.value.runOn.machineId))
 
 async function confirm() {
   if (busy.value) return
@@ -44,8 +46,11 @@ async function confirm() {
   failed.value = ''
   try {
     if (props.kind === 'uninstall') { await pluginsApi.uninstall(p.value.installId); emit('done', 'uninstall', null) }
-    else if (props.kind === 'upgrade') emit('done', 'upgrade', await pluginsApi.upgrade(p.value.installId))
-    else emit('done', 'runOn', await pluginsApi.setRunOn(p.value.installId, runKind.value === 'machine' ? { kind: 'machine', machineName: machine.value } : { kind: 'cloud' }))
+    else if (props.kind === 'upgrade') emit('done', 'upgrade', await pluginsApi.upgrade(p.value))
+    else {
+      const to: PluginRunOn = runKind.value === 'machine' ? { kind: 'machine', machineId: machine.value, machineName: machines.value.find((m) => m.id === machine.value)?.name } : { kind: 'cloud' }
+      emit('done', 'runOn', await pluginsApi.setState(p.value.installId, 'active', to))
+    }
   } catch {
     failed.value = pt('plugins.toast.failed')
   } finally {
@@ -70,7 +75,7 @@ async function confirm() {
       </ul>
     </template>
     <template v-else>
-      <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" :options="['cloud', 'machine']" :machines="machines" />
+      <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" :options="options" :machines="machines" />
       <p class="pcp-p pcp-faint">{{ pt('plugins.confirm.runOnBody') }}</p>
     </template>
   </div>

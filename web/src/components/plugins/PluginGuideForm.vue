@@ -4,13 +4,13 @@
 // 「会用到」按「插件 · 能力」点选胶囊，内部引用只在接口里流转，界面上不出现内部工具名。
 import { computed, onMounted, reactive, ref } from 'vue'
 import { lt } from '../../util/opsFormat'
-import { pluginsApi, type PluginAbilityRef, type PluginView } from '../../api/plugins'
+import { pluginsApi, type PluginAbilityRef, type PluginTeam, type PluginView } from '../../api/plugins'
 import MarkdownRenderer from '../MarkdownRenderer.vue'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
 import WbTabs from '../WbTabs.vue'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
-import { pt } from './pluginText'
+import { pname, pt } from './pluginText'
 
 const props = defineProps<{ plugin?: PluginView }>()
 const emit = defineEmits<{ back: []; saved: [id: string, name: string] }>()
@@ -20,29 +20,42 @@ const form = reactive({ title: '', when: '', body: '', audience: 'user' as 'user
 const refs = ref<string[]>([])
 const err = reactive({ title: '', when: '', body: '', save: '' })
 const options = ref<PluginAbilityRef[]>([])
-const teams = ref<string[]>([])
+const teams = ref<PluginTeam[]>([])
+/** 编辑时先取回完整说明（列表里只有摘要）；没取回前不能保存，免得拿空正文覆盖。 */
+const loaded = ref(!props.plugin)
 const mode = ref<'write' | 'preview'>('write')
 const busy = ref(false)
 const titleEl = ref<HTMLInputElement | null>(null)
-const BODY_MAX = 20000
+/** 正文上限按字节算（64 KiB），与服务端一致；汉字占三个字节。 */
+const BODY_MAX = 64 * 1024
+const bodyBytes = (x: string) => new TextEncoder().encode(x).length
 
 onMounted(async () => {
   const p = props.plugin
-  ;[options.value, teams.value, refs.value] = await Promise.all([pluginsApi.abilityRefs(), pluginsApi.teams(), p ? pluginsApi.guideRefs(p.installId) : Promise.resolve([])])
+  ;[options.value, teams.value] = await Promise.all([pluginsApi.abilityRefs().catch(() => []), pluginsApi.teams().catch(() => [])])
   if (p) {
-    form.title = lt(p.name)
+    form.title = pname(p)
     form.when = p.custom?.when ?? ''
-    form.body = p.custom?.body ?? ''
     form.audience = p.custom?.audience.scope ?? 'user'
     form.team = p.custom?.audience.name ?? ''
+    refs.value = (p.custom?.toolRefs ?? []).map((r) => r.ref)
+    try {
+      const full = await pluginsApi.get(p.installId)
+      form.body = full.custom?.body ?? ''
+      form.when = full.custom?.when ?? form.when
+      refs.value = (full.custom?.toolRefs ?? []).map((r) => r.ref)
+      loaded.value = true
+    } catch {
+      err.save = pt('plugins.toast.failed')
+    }
   } else {
-    form.team = teams.value[0] ?? ''
+    form.team = teams.value[0]?.id ?? ''
     titleEl.value?.focus()
   }
 })
 
 const modes = computed(() => [{ key: 'write', label: pt('plugins.guideForm.write') }, { key: 'preview', label: pt('plugins.guideForm.preview') }])
-const teamOptions = computed<KOption[]>(() => teams.value.map((x) => ({ value: x, label: x })))
+const teamOptions = computed<KOption[]>(() => teams.value.map((x) => ({ value: x.id, label: x.name })))
 /** 按插件分组：每组一行标题 + 该插件的能力胶囊。 */
 const groups = computed(() => {
   const m = new Map<string, { plugin: string; items: PluginAbilityRef[] }>()
@@ -58,24 +71,24 @@ function toggle(r: string) { refs.value = refs.value.includes(r) ? refs.value.fi
 function validate(): boolean {
   err.title = form.title.trim() ? '' : pt('plugins.guideForm.err.title')
   err.when = form.when.trim() ? '' : pt('plugins.guideForm.err.when')
-  err.body = !form.body.trim() ? pt('plugins.guideForm.err.body') : form.body.length > BODY_MAX ? pt('plugins.guideForm.err.tooLong') : ''
+  err.body = !form.body.trim() ? pt('plugins.guideForm.err.body') : bodyBytes(form.body) > BODY_MAX ? pt('plugins.guideForm.err.tooLong') : ''
   if (err.body) mode.value = 'write'
   return !err.title && !err.when && !err.body
 }
 async function save() {
-  if (!validate() || busy.value) return
+  if (!loaded.value || !validate() || busy.value) return
   busy.value = true
   err.save = ''
   try {
-    const p = await pluginsApi.saveGuide({ title: form.title.trim(), when: form.when.trim(), body: form.body, refs: refs.value, audience: form.audience, team: form.audience === 'team' ? form.team : undefined }, props.plugin?.installId)
-    emit('saved', p.installId, lt(p.name))
+    const p = await pluginsApi.saveGuide({ title: form.title.trim(), when: form.when.trim(), body: form.body, refs: refs.value, audience: form.audience, scopeId: form.audience === 'team' ? form.team : undefined }, props.plugin)
+    emit('saved', p.installId, pname(p))
   } catch {
     err.save = pt('plugins.toast.failed')
   } finally {
     busy.value = false
   }
 }
-const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: lt(props.plugin!.name) }) : pt('plugins.own.guide')))
+const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: pname(props.plugin!) }) : pt('plugins.own.guide')))
 </script>
 
 <template>
@@ -140,7 +153,7 @@ const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: 
 
   <PluginFoot>
     <span v-if="err.save" class="pf-msg bad" role="alert">{{ err.save }}</span>
-    <button type="button" class="primary" :disabled="busy" data-testid="guide-save" @click="save">{{ pt('plugins.form.save') }}</button>
+    <button type="button" class="primary" :disabled="busy || !loaded" data-testid="guide-save" @click="save">{{ pt('plugins.form.save') }}</button>
   </PluginFoot>
 </template>
 
