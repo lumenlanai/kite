@@ -169,8 +169,7 @@ func TestConvIngestIdempotentBySessionSeq(t *testing.T) {
 			raw, jsonErr := json.Marshal(item)
 			const masked = "[REDACTED:github-token]"
 			if err != nil || jsonErr != nil || bytes.Contains(raw, []byte(convRedactionFixture)) ||
-				item.ID != "waiting" || item.Seq != 4 || item.Ver != 1 ||
-				item.Permission == nil || item.Permission.Command != masked ||
+				item.ID != "waiting" || item.Seq != 4 || item.Ver != 1 || item.Permission == nil || item.Permission.Command != masked ||
 				len(item.Questions) != 1 || item.Questions[0].Answer == nil || item.Questions[0].Answer.Text != masked ||
 				len(item.Embeds) != 1 || item.Embeds[0].Prompt != masked {
 				t.Fatalf("waiting item was not fully redacted or lost its identity")
@@ -338,9 +337,8 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 			VALUES (?,'archive-fixture','machine',?,'live','{"complete":true}',NOW(6))`, id, vendor)
 		mcpCheck.NoError(t, err)
 	}
-	overdueRepo := NewMysqlSessionRepo(pg)
 	ended := time.Now().UTC().Add(-31 * time.Minute)
-	mcpCheck.NoError(t, overdueRepo.SaveSession(Session{ID: overdue, MachineID: "machine", Agent: "opencode", Vendor: "opencode",
+	mcpCheck.NoError(t, NewMysqlSessionRepo(pg).SaveSession(Session{ID: overdue, MachineID: "machine", Agent: "opencode", Vendor: "opencode",
 		StartedAt: ended.Add(-time.Minute), UpdatedAt: ended, EndedAt: &ended}))
 	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM sessions WHERE id=?", overdue)
 	waiting := wire.ConvItem{ID: "a2", Seq: 2, Ver: 1, Kind: wire.ConvKindWaiting,
@@ -383,7 +381,7 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 	unpacked, err := io.ReadAll(unzip)
 	mcpCheck.NoError(t, errors.Join(err, unzip.Close()))
 	mcpCheck.True(t, !bytes.Contains(unpacked, []byte(convRedactionFixture)), "unmasked conversation in archive")
-	mcpCheck.True(t, bytes.Contains(unpacked, []byte("[REDACTED:github-token]")), "masked conversation in archive")
+	mcpCheck.Contains(t, string(unpacked), "[REDACTED:github-token]")
 	a.archiveRepo = archiveRepo
 	part := convArchivePart{Part: 1, From: 1, To: 2, ObjectKey: "conversation.conv2.1.gz", IndexKey: "conversation.conv2.1.idx.json"}
 	var blob bytes.Buffer
@@ -1013,13 +1011,15 @@ func TestConvStoreCapNegotiation(t *testing.T) {
 		log := startDaemonFrameLog(socket)
 		caps := map[bool][]string{true: {"conv.store.v1"}}
 		agents := []wire.AgentInfo{{Name: "claude", Installed: true, Conversation: &wire.ConvSupport{Supported: true}}}
-		writeDaemonFrame(t, socket, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Agents: agents, Caps: caps[storeOff]}))
+		writeDaemonFrame(t, socket, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Agents: agents, Caps: caps[storeOff], RunningSessions: []string{sid}}))
 		isType := func(typ wire.Type) func(wire.Frame) bool { return func(f wire.Frame) bool { return f.Type == typ } }
 		var ack wire.HelloAck
 		mcpCheck.NoError(t, log.wait(t, isType(wire.TypeHelloAck), 3*time.Second).Decode(&ack))
 		mcpCheck.False(t, slices.Contains(ack.Caps, "conv.store.v1"))
-		conn, _ := relay.hub.DaemonConn(machine)
-		relay.detachLegacyConvStreams(machine, conn)
+		waitFor(t, func() bool {
+			stream, err := relay.convStore.stream(t.Context(), sid)
+			return err == nil && stream.State == "detached"
+		}, "legacy hello did not detach the stored stream")
 		for _, before := range []int64{0, 5} {
 			web := fakeWebConn("userA", false)
 			request := wire.ConvSnapshotRequest{SessionID: sid, Limit: 4, BeforeSeq: before, RequestID: fmt.Sprint(before)}
