@@ -466,7 +466,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		}
 		// D-UPD 2.2: every "below target" reader follows the current connection, so the
 		// view still shows the pending target and state next to update_in_progress.
-		view, _ := a.registry.Get(machine)
+		view, _ = a.registry.Get(machine)
 		a.populateMachineUpdateView(&view, now)
 		if pending := a.manualPendingTargetFor(&view); pending != "v0.43.0-rc.4" || view.UpdateState == "" ||
 			!slices.ContainsFunc(view.UpdateWaitingFor, func(r wire.UpdateWaitReason) bool { return r.Code == "update_in_progress" }) {
