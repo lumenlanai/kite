@@ -518,6 +518,10 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 			return result, nil
 		}
 		call.Status = "running"
+		if err := a.retainAddonOpsArguments(ctx, &call, service, normalized); err != nil {
+			call.Status = ""
+			return rejectRequest(err)
+		}
 		if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
 			call.Status = ""
 			return rejectRequest(err)

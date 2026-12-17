@@ -831,7 +831,7 @@ func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mc
 	if svc.AddonInstallID != "" {
 		var preview opsStoredPreview
 		_ = json.Unmarshal(call.Preview, &preview)
-		return a.executeAddonTool(ctx, call, svc, tool, args, en, credential, binding, preview.VendorFields)
+		return a.executeAddonTool(ctx, call, svc, tool, args, en, credential, binding, preview.addonFrozenPreview())
 	}
 	if call.Via == "internal" || a.opsToolInternal(svc, tool.Name) {
 		return a.mcp.upstream.opsVendorCall(ctx, svc, call.Member, credential, binding.UpdatedAt, tool.Name, args, call.ID)
@@ -868,6 +868,12 @@ func (a *App) recordOpsOutcome(ctx context.Context, call *opsCall, result json.R
 	}
 	override, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if call.AddonVersion != "" && len(call.ArgsCT) != 0 && (call.Status == "succeeded" || call.Status == "unknown") {
+		if service, err := a.mcp.store.getService(override, call.ServiceID); err == nil && service.AddonInstallID != "" {
+			install, definition, err := a.addonOpsDefinition(override, service, call.Tool)
+			call.retainArgs = err == nil && install.Version == call.AddonVersion && definition.Reconcilable
+		}
+	}
 	if err := a.opsCalls().receipt(override, *call, from); err != nil {
 		return err
 	}
@@ -1018,18 +1024,22 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 		a.logOpsCallToAction(ctx, call)
 		return call, mcpFailure("ops_preview_stale", "")
 	}
-	if oldPreview.Reconcile != nil {
+	if svc.AddonInstallID != "" {
+		preview.PriorUnknown = oldPreview.PriorUnknown
+		preview.Reason = oldPreview.Reason
+		call.Preview, _ = json.Marshal(preview)
+	} else if oldPreview.Reconcile != nil {
 		opCtx = opsconn.WithReconcileTarget(opCtx, *oldPreview.Reconcile)
 	}
 	opCtx = opsconn.WithAliyunEffect(opCtx, oldPreview.VendorFields)
-	if preview.ServerQuote != nil {
+	if svc.AddonInstallID == "" && preview.ServerQuote != nil {
 		opCtx = opsconn.WithAliyunQuote(opCtx, preview.ServerQuote)
 		if tool.Name == "start_server" {
 			spec := preview.ServerQuote.Spec
 			args, _ = json.Marshal(map[string]string{"instanceId": spec.InstanceID, "region": spec.Region})
 		}
 	}
-	changed, err := store.db.ExecContext(ctx, "UPDATE ops_calls SET status='running' WHERE id=? AND status='confirmed'", call.ID)
+	changed, err := store.db.ExecContext(ctx, "UPDATE ops_calls SET status='running',preview_json=? WHERE id=? AND status='confirmed'", []byte(call.Preview), call.ID)
 	if err := mcpRequireWrite(changed, err); err != nil {
 		return call, err
 	}
@@ -1040,10 +1050,13 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 }
 
 func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, credential mcpCredential, binding mcpBinding) (json.RawMessage, error) {
-	if svc.AddonInstallID != "" {
-		return a.executeOpsWithCredential(ctx, call, svc, tool, args, false, credential, binding)
+	role := ""
+	if svc.AddonInstallID == "" {
+		role = tool.Name
+	} else if install, definition, err := a.addonOpsDefinition(ctx, svc, tool.Name); err == nil && install.Source == "official" {
+		role = definition.Role
 	}
-	if !a.opsToolInternal(svc, tool.Name) || tool.Name != "create_server" && tool.Name != "release_server" {
+	if (role != "create_server" && role != "release_server") || !a.opsToolInternal(svc, tool.Name) {
 		return a.executeOpsWithCredential(ctx, call, svc, tool, args, false, credential, binding)
 	}
 	hooks := installedProvider[ext.OpsInternalHooks](a.plugins, nil)
@@ -1052,10 +1065,10 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 	}
 	var approved opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &approved)
-	if approved.ServerQuote != nil && tool.Name == "create_server" {
+	if approved.ServerQuote != nil && role == "create_server" {
 		args, _ = json.Marshal(map[string]string{"quoteId": approved.QuoteRef})
 	}
-	input := ext.OpsInternalCall{Owner: call.Owner, Member: call.Member, ServiceID: svc.ID, Tool: tool.Name,
+	input := ext.OpsInternalCall{Owner: call.Owner, Member: call.Member, ServiceID: svc.ID, Tool: role,
 		Args: args, Via: call.Via, SessionID: call.SessionID, ActionID: call.ActionID, Agent: false,
 		ServerQuote: approved.ServerQuote}
 	prepared, err := hooks.PrepareOpsInternal(ctx, call.ID, input)
@@ -1120,9 +1133,17 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 	if err != nil {
 		return ext.OpsCallOutcome{}, err
 	}
+	role := tool.Name
+	if svc.AddonInstallID != "" {
+		install, definition, err := a.addonOpsDefinition(ctx, svc, tool.Name)
+		if err != nil || install.Source != "official" {
+			return ext.OpsCallOutcome{}, mcpFailure("mcp_tool_unknown", "")
+		}
+		role = definition.Role
+	}
 	if svc.Scope != "user" || svc.ScopeID != in.Owner ||
-		!(a.opsToolInternal(svc, tool.Name) && (tool.Name == "create_server" || tool.Name == "release_server") ||
-			(tool.Name == "quote_server" || tool.Name == "preview_release_server") && opsRisk(tool) == "read") {
+		!(a.opsToolInternal(svc, tool.Name) && (role == "create_server" || role == "release_server") ||
+			(role == "quote_server" || role == "release_preview" || role == "preview_release_server") && opsRisk(tool) == "read") {
 		return ext.OpsCallOutcome{}, mcpFailure("mcp_tool_unknown", "")
 	}
 	if in.PolicyOnly && (!in.Agent || opsRisk(tool) != "read") {
@@ -1130,7 +1151,7 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 	}
 	call := newOpsCall(in.Member, in.SessionID, in.ActionID, in.Via, args)
 	call.setTool(svc, tool, args)
-	if in.ServerQuote != nil && svc.CatalogID == "aliyun" && tool.Name == "create_server" {
+	if in.ServerQuote != nil && role == "create_server" {
 		var reference struct{ QuoteID string }
 		_ = json.Unmarshal(args, &reference)
 		call.savePreview(opsStoredPreview{ServerQuote: in.ServerQuote, QuoteRef: reference.QuoteID}, args)
@@ -1150,6 +1171,9 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 		return out, err
 	}
 	call.Status = "running"
+	if err := a.retainAddonOpsArguments(ctx, &call, svc, args); err != nil {
+		return ext.OpsCallOutcome{}, err
+	}
 	if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
 		return ext.OpsCallOutcome{}, err
 	}
@@ -1228,6 +1252,8 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	if a.opsEnabled() {
 		a.reconcileOpsCalls(ctx, now)
 	}
+	_, _ = store.db.ExecContext(ctx, `UPDATE ops_calls SET args_ct=NULL
+		WHERE status IN ('unknown','succeeded') AND args_ct IS NOT NULL AND finished_at_ms<?`, now.Add(-opsReconcileWindow).UnixMilli())
 	cutoff := now.Add(-opsRetention).UnixMilli()
 	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? AND tool<>? LIMIT 1000", cutoff, addonDefaultInstallOp)
 	a.sweepAddonPreparations(ctx, now)
@@ -1274,12 +1300,14 @@ func (a *App) runOpsSweeper(ctx context.Context) {
 	a.startSAJobs(ctx, opsSweepJob)
 }
 
+const opsReconcileWindow = time.Hour
+
 func (a *App) reconcileOpsCalls(ctx context.Context, now time.Time) {
 	store := a.opsCalls()
 	rows, err := store.db.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-		WHERE finished_at_ms>=? AND (status='unknown' OR (status='succeeded' AND tool='release_server'
+		WHERE finished_at_ms>=? AND (status='unknown' OR (status='succeeded' AND args_ct IS NOT NULL) OR (status='succeeded' AND tool='release_server'
 		AND JSON_LENGTH(JSON_EXTRACT(preview_json,'$.reconcile.deleteGroups'))>0))
-		ORDER BY finished_at_ms,id LIMIT 50`, now.Add(-time.Hour).UnixMilli())
+		ORDER BY finished_at_ms,id LIMIT 50`, now.Add(-opsReconcileWindow).UnixMilli())
 	unknown, err := mcpRows(rows, err, scanOpsCall)
 	if err != nil {
 		return

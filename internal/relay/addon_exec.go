@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -496,10 +497,10 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 			return nil, err
 		}
 	}
-	return formatAddonResult(content, service.DisplayName, en, cut, credential)
+	return formatAddonResult(content, service.DisplayName, definition.Risk, en, cut, credential)
 }
 
-func formatAddonResult(content json.RawMessage, displayName string, en, cut bool, credential mcpCredential) (json.RawMessage, error) {
+func formatAddonResult(content json.RawMessage, displayName, risk string, en, cut bool, credential mcpCredential) (json.RawMessage, error) {
 	safe, err := frameResult(content, displayName, en, cut, credential)
 	if err != nil {
 		return nil, err
@@ -515,8 +516,11 @@ func formatAddonResult(content json.RawMessage, displayName string, en, cut bool
 		switch code {
 		case "mcp_input_invalid", "not_found", "ops_permission_denied", "ops_upstream_rejected",
 			"server_sold_out", "server_insufficient_balance", "server_quota_exceeded", "server_release_blocked",
-			"server_billing_unknown", "ops_readback_mismatch", "ops_preview_stale", "server_quote_expired":
+			"server_billing_unknown", "ops_readback_mismatch", "ops_preview_stale", "server_quote_expired", "ops_outcome_unknown":
 		default:
+			code = "ops_upstream_rejected"
+		}
+		if code == "ops_outcome_unknown" && risk == "read" {
 			code = "ops_upstream_rejected"
 		}
 		field := ""
@@ -526,6 +530,46 @@ func formatAddonResult(content json.RawMessage, displayName string, en, cut bool
 		return safe, addonProblem{Code: code, Field: field}
 	}
 	return safe, nil
+}
+
+func (preview opsStoredPreview) addonFrozenPreview() json.RawMessage {
+	if len(preview.VendorFields) != 0 {
+		return preview.VendorFields
+	}
+	if preview.ServerQuote != nil {
+		raw, _ := json.Marshal(map[string]*ext.OpsServerQuote{"serverQuote": preview.ServerQuote})
+		return raw
+	}
+	return nil
+}
+
+func (a *App) addonOpsDefinition(ctx context.Context, service mcpService, tool string) (addonInstall, addon.Tool, error) {
+	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	if err != nil {
+		return install, addon.Tool{}, err
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return install, addon.Tool{}, err
+	}
+	return install, manifest.Tools[tool], nil
+}
+
+func (a *App) retainAddonOpsArguments(ctx context.Context, call *opsCall, service mcpService, args json.RawMessage) error {
+	if service.AddonInstallID == "" {
+		return nil
+	}
+	install, definition, err := a.addonOpsDefinition(ctx, service, call.Tool)
+	if err != nil {
+		return err
+	}
+	if call.AddonVersion == "" {
+		call.AddonVersion = install.Version
+	}
+	if definition.Reconcilable {
+		call.ArgsCT, err = a.sealMCP("ops-call-args|"+call.ID, string(args))
+	}
+	return err
 }
 
 func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mcpService, tool mcpCatalogTool,
@@ -545,10 +589,6 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 		label = wire.LocalText{ZH: tool.Name, EN: tool.Name}
 	}
 	preview.OpsPreview = wire.OpsPreview{Summary: label, Lines: []wire.LocalText{}, Reason: reason}
-	if definition.PreviewTool == "" {
-		preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, []byte(install.Version))
-		return preview, nil
-	}
 	if active == nil {
 		ctx = a.opsCredentialContext(ctx, service, call.ID)
 		credential, binding, err := a.credentialFor(ctx, service, call.Member, 0)
@@ -560,23 +600,34 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 	}
 	var old opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &old)
+	preview.QuoteRef, preview.ServerQuote = old.QuoteRef, old.ServerQuote
+	bindingVersion := []byte(strconv.FormatInt(active.binding.UpdatedAt, 10))
+	if definition.PreviewTool == "" {
+		preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, []byte(opsDigest([]byte(install.Version), bindingVersion, nil)))
+		return preview, nil
+	}
 	var envelope struct {
 		Content json.RawMessage `json:"structuredContent"`
 	}
 	backing := mcpCatalogTool{Name: definition.PreviewTool, Risk: "read", ReadOnly: true}
-	body, err := a.executeAddonTool(ctx, call, service, backing, args, false, active.credential, active.binding, old.VendorFields)
+	body, err := a.executeAddonTool(ctx, call, service, backing, args, false, active.credential, active.binding, old.addonFrozenPreview())
 	if err != nil {
 		return preview, err
 	}
 	var result struct {
 		wire.OpsPreview
-		HashFields json.RawMessage `json:"hashFields"`
+		HashFields  json.RawMessage     `json:"hashFields"`
+		ServerQuote *ext.OpsServerQuote `json:"serverQuote"`
 	}
 	if json.Unmarshal(body, &envelope) != nil || json.Unmarshal(envelope.Content, &result) != nil ||
-		definition.Risk == "delete" && len(result.Deletes) == 0 {
+		definition.Risk == "delete" && len(result.Deletes) == 0 ||
+		definition.Risk == "cost" && result.Quote == nil {
 		return preview, addonProblem{Code: "ops_upstream_rejected"}
 	}
 	preview.OpsPreview = result.OpsPreview
+	if install.Source == "official" && (definition.Role == "quote_server" || definition.Role == "create_server") && result.ServerQuote != nil {
+		preview.ServerQuote = result.ServerQuote
+	}
 	preview.Reason = redactCredential(reason, active.credential).(string)
 	if preview.Summary == (wire.LocalText{}) {
 		preview.Summary = label
@@ -586,7 +637,7 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 	if len(fields) == 0 {
 		fields = envelope.Content
 	}
-	preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, []byte(opsDigest([]byte(install.Version), fields)))
+	preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, []byte(opsDigest([]byte(install.Version), bindingVersion, fields)))
 	return preview, nil
 }
 
@@ -599,9 +650,17 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	if err != nil || !manifest.Tools[call.Tool].Reconcilable || manifest.ReconcileTool == "" {
 		return
 	}
+	plain, ok, legacy := a.openMCP(call.ArgsCT, "ops-call-args|"+call.ID)
+	if !ok || legacy {
+		return
+	}
+	arguments := json.RawMessage(plain)
+	defer clear(arguments)
 	var preview opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &preview)
-	reconcile := map[string]any{"callId": call.ID, "tool": call.Tool, "preview": preview.VendorFields}
+	frozen := preview.addonFrozenPreview()
+	defer clear(frozen)
+	reconcile := map[string]any{"callId": call.ID, "tool": call.Tool, "status": call.Status, "arguments": arguments, "preview": frozen}
 	ctx = context.WithValue(ctx, addonReconcileKey{}, reconcile)
 	raw, err := a.executeOpsTool(ctx, call, svc, mcpCatalogTool{Name: manifest.ReconcileTool, Risk: "read"}, nil, false)
 	if err != nil {
@@ -620,7 +679,12 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	if status != "succeeded" && status != "failed" {
 		return
 	}
+	if call.Status == "succeeded" {
+		_, _ = a.opsCalls().db.ExecContext(ctx, "UPDATE ops_calls SET args_ct=NULL WHERE id=? AND status='succeeded'", call.ID)
+		return
+	}
 	call.Status, call.Code, call.Result = status, "", nil
+	call.retainArgs = status == "succeeded"
 	// Same bound as recordOpsOutcome: a larger result is not stored.
 	if len(response.Structured.Result) <= 16<<10 {
 		call.Result = response.Structured.Result

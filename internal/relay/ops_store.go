@@ -46,6 +46,7 @@ type opsCall struct {
 	DecidedBy                                         string
 	Preview, Result                                   json.RawMessage
 	ArgsCT                                            []byte
+	retainArgs                                        bool
 	CreatedAt, DecidedAt, FinishedAt, ExpiresAt       int64
 }
 
@@ -193,8 +194,8 @@ func (s opsCallStore) receipt(ctx context.Context, call opsCall, from string) er
 }
 
 func settleOpsCall(ctx context.Context, writer mcpSQLWriter, call opsCall, from string) error {
-	result, err := writer.ExecContext(ctx, `UPDATE ops_calls SET status=?,code=?,result_json=?,args_ct=NULL,finished_at_ms=?
-		WHERE id=? AND status=?`, call.Status, mcpNullableString(call.Code), []byte(call.Result), call.FinishedAt, call.ID, from)
+	result, err := writer.ExecContext(ctx, `UPDATE ops_calls SET status=?,code=?,result_json=?,args_ct=IF(?,args_ct,NULL),finished_at_ms=?
+		WHERE id=? AND status=?`, call.Status, mcpNullableString(call.Code), []byte(call.Result), call.retainArgs, call.FinishedAt, call.ID, from)
 	return mcpRequireWrite(result, err)
 }
 
