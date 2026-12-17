@@ -123,19 +123,19 @@ func opsCredentialSpec(entry ext.OpsCatalogEntry) ext.OpsCredentialSpec {
 	return spec
 }
 
-func (a *App) opsCatalogCandidate(ctx context.Context, name string) (ext.OpsCatalogEntry, error) {
+func (a *App) opsCatalogCandidate(ctx context.Context, name string) (addonCandidate, ext.OpsCatalogEntry, error) {
 	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: name})
 	if err != nil {
-		return ext.OpsCatalogEntry{}, err
+		return candidate, ext.OpsCatalogEntry{}, err
 	}
 	if candidate.Manifest.Category != "ops" {
-		return ext.OpsCatalogEntry{}, mcpFailure("ops_catalog_unknown", "catalogId")
+		return candidate, ext.OpsCatalogEntry{}, mcpFailure("ops_catalog_unknown", "catalogId")
 	}
 	options := addonRunOptions(candidate)
 	if len(options) == 0 {
-		return ext.OpsCatalogEntry{}, mcpFailure("plugin_run_location_not_allowed", "")
+		return candidate, ext.OpsCatalogEntry{}, mcpFailure("plugin_run_location_not_allowed", "")
 	}
-	return a.opsOverlay(candidate.Manifest.OpsEntry(wire.PluginSource(candidate.Release.Source), options[0])), nil
+	return candidate, a.opsOverlay(candidate.Manifest.OpsEntry(wire.PluginSource(candidate.Release.Source), options[0])), nil
 }
 
 func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry ext.OpsCatalogEntry, refresh bool) wire.OpsConnection {

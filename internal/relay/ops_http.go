@@ -60,7 +60,7 @@ func (a *App) opsViews(ctx context.Context) []wire.OpsCatalogEntry {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	for _, name := range slices.Sorted(maps.Keys(names)) {
-		entry, err := a.opsCatalogCandidate(ctx, name)
+		_, entry, err := a.opsCatalogCandidate(ctx, name)
 		if err != nil {
 			continue
 		}
@@ -214,7 +214,7 @@ func (a *App) postOpsConnection(c *gin.Context) {
 }
 
 func (a *App) createOpsConnection(ctx context.Context, actor string, input opsConnectionInput) (gin.H, error) {
-	entry, err := a.opsCatalogCandidate(ctx, input.CatalogID)
+	candidate, entry, err := a.opsCatalogCandidate(ctx, input.CatalogID)
 	if err != nil {
 		return nil, err
 	}
@@ -258,10 +258,9 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 		policy.Write = input.WriteMode
 	}
 	request := addonInstallInput{Name: entry.ID, Scope: input.Scope, ScopeID: input.ScopeID, Policy: policy, IdempotencyKey: input.IdempotencyKey}
-	preview, err := a.inspectAddon(ctx, actor, request)
-	if err != nil {
-		return nil, err
-	}
+	// installAddon resolves an existing same-origin install before checking
+	// prefix availability for a new one.
+	preview := candidate.preview(request)
 	request.PreviewHash = preview.PreviewHash
 	switch {
 	case input.EgressMachine != "":

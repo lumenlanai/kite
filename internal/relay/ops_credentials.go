@@ -62,7 +62,7 @@ func (a *App) postOpsCredentials(c *gin.Context) {
 		writeOpsReply(c, nil, mcpFailure("mcp_input_invalid", "credentialId"))
 		return
 	}
-	entry, err := a.opsCatalogCandidate(c.Request.Context(), input.CatalogID)
+	_, entry, err := a.opsCatalogCandidate(c.Request.Context(), input.CatalogID)
 	if err != nil {
 		writeOpsReply(c, nil, err)
 		return
