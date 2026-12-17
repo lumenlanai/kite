@@ -618,6 +618,13 @@ func addonEffectiveTools(install addonInstall, service mcpService, rows []mcpCat
 		prior[row.Name] = row
 	}
 	out := slices.Clone(rows)
+	for i := range out {
+		// Legacy defaults stay in the database for rollback. The live
+		// package advertises its tool prefix, including for those defaults.
+		if out[i].ExposedName == service.Name+"__"+out[i].Name {
+			out[i].ExposedName = install.ToolPrefix + "_" + out[i].Name
+		}
+	}
 	var missing []string
 	if len(install.MissingTools) > 0 {
 		if err := json.Unmarshal(install.MissingTools, &missing); err != nil {
@@ -627,11 +634,11 @@ func addonEffectiveTools(install addonInstall, service mcpService, rows []mcpCat
 	out = slices.DeleteFunc(out, func(row mcpCatalogTool) bool { return slices.Contains(missing, row.Name) })
 	for _, name := range slices.Sorted(maps.Keys(manifest.Tools)) {
 		tool := manifest.Tools[name]
-		if _, exists := prior[name]; exists || slices.Contains(missing, name) || tool.Internal {
+		if _, exists := prior[name]; exists || slices.Contains(missing, name) {
 			continue
 		}
 		out = append(out, mcpCatalogTool{
-			Name: name, ExposedName: service.Name + "_" + name,
+			Name: name, ExposedName: install.ToolPrefix + "_" + name,
 			Title: addOnLabel(tool.Label), Description: addOnLabel(tool.Description),
 			Access: "open", Risk: tool.Risk, ReadOnly: tool.Risk == "read",
 			InputSchema: json.RawMessage(`{"type":"object"}`),

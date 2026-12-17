@@ -12,8 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/internal/relay/opscatalog"
-	"github.com/lumenlanai/kite/internal/relay/opsconn"
+
 	"github.com/lumenlanai/kite/internal/relay/opsredact"
 	"github.com/lumenlanai/kite/kit/keylock"
 )
@@ -26,7 +25,6 @@ type mcpRuntime struct {
 	bindingLocks, registrationLocks, decisions keylock.Keyed
 	quota                                      mcpQuota
 	resources                                  func() hostResources
-	catalog                                    opscatalog.Catalog
 	overview                                   opsOverviewCache
 }
 
@@ -34,22 +32,11 @@ func (a *App) initMCP() {
 	dialer := installedProvider[ext.MCPUpstreamDialer](a.plugins, nil)
 	outbound := newMCPOutbound(a.cfg.mcpOutboundPolicy, a.cfg.mcpPrivateElsewhere, dialer)
 	outbound.app = a
-	catalog, err := opscatalog.Load()
-	if err == nil {
-		catalog, err = catalog.Overlay(a.opsEdition())
-	}
-	if err == nil {
-		err = catalog.Validate(opsconn.Installed)
-	}
-	if err != nil {
-		panic(err)
-	}
 	a.mcp = &mcpRuntime{
 		store:     mcpStore{db: a.sqlDB()},
 		quota:     mcpQuota{db: a.sqlDB()},
 		resources: readHostResources,
 		upstream:  &mcpUpstream{outbound: outbound},
-		catalog:   catalog,
 	}
 }
 

@@ -79,6 +79,11 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 			return nil, addonProblem{Code: "mcp_input_invalid"}
 		}
 		if in.InstallID != "" {
+			if service, err := a.mcpVisibleService(ctx, who.member, in.InstallID); err == nil {
+				if view, known := a.backfillView(service, a.opsPolicyEditable(ctx, who.member, service)); known {
+					return view, nil
+				}
+			}
 			if addonCustomKind(in.InstallID) != "" {
 				return a.getCustomAddon(ctx, who.member, in.InstallID)
 			}
@@ -105,6 +110,13 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 		var in addonChangeInput
 		if decodeActionArguments(raw, &in) != nil || in.InstallID == "" || strings.TrimSpace(in.Reason) == "" {
 			return nil, addonProblem{Code: "mcp_input_invalid", Field: "reason"}
+		}
+		if method == sessiontools.SetPluginState && in.State == "active" && in.RunOn == nil {
+			if service, err := a.mcpVisibleService(ctx, who.member, in.InstallID); err == nil {
+				if _, pending := a.backfillView(service, false); pending {
+					return a.retryBackfillService(ctx, who.member, service)
+				}
+			}
 		}
 		return a.openAddonChange(ctx, who, method, in)
 	default:

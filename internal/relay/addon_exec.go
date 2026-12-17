@@ -276,20 +276,26 @@ func addonAllowsHost(allowed []string, host string) bool {
 }
 
 func (a *App) addonToolRisk(ctx context.Context, service mcpService, tool mcpCatalogTool) mcpCatalogTool {
-	tool.Risk, tool.ReadOnly = "unrated", false
 	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
 	if err != nil {
+		tool.Risk, tool.ReadOnly = "unrated", false
 		return tool
 	}
 	manifest, err := install.manifest()
 	if err != nil {
+		tool.Risk, tool.ReadOnly = "unrated", false
 		return tool
 	}
-	if definition, exists := manifest.Tools[tool.Name]; exists {
+	definition, exists := manifest.Tools[tool.Name]
+	switch {
+	case !exists:
+		tool.Risk, tool.ReadOnly = "unrated", false
+	case definition.Risk == "delete":
+		tool.Risk, tool.ReadOnly = "delete", false
+	case definition.ConfirmWrite && definition.Risk == "write":
+		tool.Risk, tool.ReadOnly, tool.WriteMode = "write", false, "ask"
+	case service.CreatedAt >= install.CreatedAtMS || service.CatalogID == "":
 		tool.Risk, tool.ReadOnly = definition.Risk, definition.Risk == "read"
-		if definition.ConfirmWrite && definition.Risk == "write" {
-			tool.WriteMode = "ask"
-		}
 	}
 	return tool
 }
@@ -431,6 +437,12 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 			return err
 		})
 		if err != nil {
+			if mcpUpstreamStatus(err, http.StatusForbidden) || mcpUpstreamStatus(err, http.StatusUnauthorized) {
+				return nil, addonProblem{Code: "ops_permission_denied"}
+			}
+			if errors.Is(err, errMCPUpstreamDenied) {
+				return nil, err
+			}
 			var upstream *mcpUpstreamError
 			if sent && (!errors.As(err, &upstream) || upstream.status >= http.StatusInternalServerError) {
 				return nil, addonCallInterrupted(definition.Risk)

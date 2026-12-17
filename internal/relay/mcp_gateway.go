@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/internal/relay/opsconn"
+
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -165,6 +165,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 		if s.AddonInstallID != "" {
 			// compat: T-13 (scripts/guards/transitions.md) — daemons without
 			// addon.host.v1 cannot run plugin tools, so their names are left out.
+			// remove in v0.51.0.
 			if !canHostAddons {
 				continue
 			}
@@ -289,10 +290,6 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		var you ext.OpsNeedsYou
 		if errors.As(err, &you) {
 			d.Reason = you.Reason
-		}
-		var upstream *opsconn.UpstreamError
-		if errors.As(err, &upstream) {
-			d.VendorCode = mcpTrimRunes(upstream.VendorCode, 64)
 		}
 		var reason mcpError
 		if errors.As(err, &reason) {
@@ -648,8 +645,6 @@ func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCa
 					details["hosts"] = manifest.Hosts
 				}
 			}
-		} else if entry, ok := a.mcp.catalog.Find(s.CatalogID); ok && strings.HasPrefix(s.Endpoint, "builtin:") {
-			details["hosts"] = entry.Hosts
 		}
 	}
 	if denied != nil && denied.Window != "" {

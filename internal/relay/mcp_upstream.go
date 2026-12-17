@@ -20,7 +20,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/internal/relay/opsconn"
 	"github.com/lumenlanai/kite/internal/relay/opsredact"
 	"github.com/lumenlanai/kite/kit/agenttext"
 )
@@ -168,16 +167,19 @@ func (u *mcpUpstream) rpc(ctx context.Context, s mcpService, credential mcpCrede
 	for name, value := range s.addonHeaders {
 		req.Header.Set(name, value)
 	}
-	if s.AddonInstallID == "" && s.CatalogID == "github" {
-		req.Header.Set("X-MCP-Toolsets", "context,repos,issues,pull_requests,users,actions")
-	}
 	member, use := mcpEgressContext(ctx)
 	if method == "tools/call" {
 		use = "call"
 	} else if use == "" || method == "tools/list" {
 		use = "catalog"
 	}
-	resp, err := u.outbound.do(s.outboundFor(member, use), req)
+	egress := s.outboundFor(member, use)
+	if s.AddonInstallID != "" && method == "tools/call" {
+		if input, ok := params.(map[string]any); ok {
+			egress.tool, _ = input["name"].(string)
+		}
+	}
+	resp, err := u.outbound.do(egress, req)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -555,18 +557,6 @@ type mcpPreventToolReplay struct{}
 
 func (u *mcpUpstream) callTool(ctx context.Context, s mcpService, member string, binding int64, credential mcpCredential,
 	tool string, args json.RawMessage) (json.RawMessage, bool, error) {
-	if strings.HasPrefix(s.Endpoint, "builtin:") || s.CatalogID == "github" && tool == "list_runners" {
-		use, _ := ext.OpsCredentialUseOf(ctx)
-		result, err := u.opsVendorCall(ctx, s, member, credential, binding, tool, args, use.CallID)
-		if err != nil {
-			return nil, false, err
-		}
-		frame, err := json.Marshal(map[string]any{
-			"content":           []map[string]string{{"type": "text", "text": string(result)}},
-			"structuredContent": result,
-		})
-		return frame, false, err
-	}
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
@@ -579,26 +569,6 @@ func (u *mcpUpstream) callTool(ctx context.Context, s mcpService, member string,
 		return err
 	})
 	return content, truncated, err
-}
-
-func (u *mcpUpstream) opsVendorCall(ctx context.Context, svc mcpService, member string, credential mcpCredential,
-	binding int64, tool string, args json.RawMessage, callID string) (json.RawMessage, error) {
-	entry, found := u.outbound.app.mcp.catalog.Find(svc.CatalogID)
-	if !found {
-		return nil, opsconn.ErrUnknownTool
-	}
-	egress := svc.outboundFor(member, "call")
-	egress.tool = tool
-	if connector := opsconn.For(entry, func(req *http.Request) (*http.Response, error) {
-		return u.outbound.do(egress, req)
-	}); connector != nil && (entry.Source != "official" || tool == "list_runners") {
-		return connector.Call(ctx, credential.Ops, tool, args, callID)
-	}
-	result, cut, err := u.callTool(ctx, svc, member, binding, credential, tool, args)
-	if err != nil {
-		return nil, err
-	}
-	return frameResult(result, svc.DisplayName, false, cut, credential)
 }
 
 func frameResult(raw json.RawMessage, name string, en, truncated bool, credential mcpCredential) (json.RawMessage, error) {

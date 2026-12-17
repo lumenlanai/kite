@@ -3877,6 +3877,16 @@
         "File": "addon_store.go",
         "Kind": "read",
         "Note": "Resolve linked service IDs when loading plugin prefixes or resuming remote plugin preparation."
+      },
+      {
+        "File": "addon_backfill.go",
+        "Kind": "read",
+        "Note": "Read connections that need plugin installation links."
+      },
+      {
+        "File": "addon_backfill.go",
+        "Kind": "migration",
+        "Note": "Link migrated connections and clear dangling plugin references."
       }
     ],
     "RuntimeColumns": null,
@@ -5250,7 +5260,13 @@
     "Reason": "statemachine",
     "Note": "Resolve effective skill state on each read.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "addon_backfill.go",
+        "Kind": "migration",
+        "Note": "Remove plugin guides whose installation no longer exists."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Removed when withdrawn or when its personal owner is deleted.",
