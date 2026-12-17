@@ -671,6 +671,7 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 }
 
 func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
+	t.Setenv("KITE_RELAY_DB_POLICY", "strict")
 	pg, ctx := historyTestMySQL(t)
 	a := newTestApp()
 	a.db, a.convStore, a.archiveRepo = pg, mysqlConvStore{db: pg.db}, NewMysqlArchiveRepo(pg)
