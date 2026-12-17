@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -199,7 +200,7 @@ func beginAutoUpgradeResumeForTest(s *SessionStore, id string) (bool, error) {
 // 旧版接入程序自行重挂出来的已结束对话（没有在途继续）收到 session.started 时，relay 让它被终结。
 func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 	// C16-b~e：升级关停名单 + 恢复（真实 hello / healthy 帧入口）。
-	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run", "retarget_after_legacy_install", "resume_after_drain_not_run", "resume_after_drain_updated"} {
+	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run", "retarget_after_legacy_install", "resume_after_drain_not_run", "resume_after_drain_updated", "roster_write_retry"} {
 		t.Run(scenario, func(t *testing.T) { runUpgradeShutdownResumeScenario(t, scenario) })
 	}
 	for _, scenario := range []string{"host", "member", "ordinary", "already_attempted", "residual"} {
@@ -372,13 +373,43 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 
 // runUpgradeShutdownResumeScenario 覆盖 C16-b~e：新版健康、兜底、中途重启、回滚、目标被撤
 // 五种结局的恢复行为；入口是真实的 hello / healthy 帧。
+type upgradeRosterFailOnceRepo struct {
+	SessionRepo
+	leadClaims atomic.Int32
+}
+
+func (r *upgradeRosterFailOnceRepo) UpdateSession(row Session, update sessionUpdate) error {
+	if update == sessionUpdateAutoUpgradeResume && row.ID == "sLead" && row.AutoUpgradeResume.Result == "pending" &&
+		r.leadClaims.Add(1) == 1 {
+		return errors.New("roster write failed")
+	}
+	return r.SessionRepo.UpdateSession(row, update)
+}
+
 func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 	a := newTestApp()
+	var elapsed atomic.Int64
+	roster := &upgradeRosterFailOnceRepo{SessionRepo: a.sessions.repo}
+	heartbeatRetry := make(chan func(), 4)
+	if scenario == "roster_write_retry" {
+		start := a.sessions.now()
+		a.sessions.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+		a.sessions.repo = roster
+		a.upgradeAfterFunc = func(delay time.Duration, run func()) *time.Timer {
+			if delay == 20*time.Second {
+				heartbeatRetry <- run
+				timer := time.NewTimer(time.Hour)
+				timer.Stop()
+				return timer
+			}
+			return time.AfterFunc(delay, run)
+		}
+	}
 	a.upgradeActionResumeConfirm = 600 * time.Millisecond
 	const machine, from, to = "m1", "v0.1.0", "v9.9.9"
 	a.cfg.DaemonAutoupdate = true
 	a.cfg.DaemonVersion = to
-	seedOwnedMachine(a, "userA", machine, "")
+	oldDaemon := seedOwnedMachine(a, "userA", machine, "")
 	a.registry.SetDaemonVersion(machine, from, "")
 	ctx := context.Background()
 	taskID := seedCodenameTask(t, a, "升级关停")
@@ -439,6 +470,35 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 	}
 	switch scenario {
+	case "roster_write_retry":
+		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
+		waitFor(t, func() bool { m, _ := a.registry.Get(machine); return m.UpgradeBlockersKnown }, "healthy connector heartbeat not observed")
+		waitUpgradeExecutorIdle(t, a, machine)
+		a.upgradeScheduler.cancelRetry(machine)
+		sendHealthyFrame(t, conn, to)
+		waitFor(t, func() bool { return roster.leadClaims.Load() != 0 }, "healthy report did not try to claim the roster")
+		waitUpgradeExecutorIdle(t, a, machine)
+		if got := roster.leadClaims.Load(); got != 1 {
+			t.Fatalf("roster claims before the next heartbeat = %d, want 1", got)
+		}
+		elapsed.Store(int64(20*time.Second - time.Millisecond))
+		a.sweepUpgradeShutdownLists(t.Context(), a.sessions.now())
+		waitUpgradeExecutorIdle(t, a, machine)
+		if got := roster.leadClaims.Load(); got != 1 {
+			t.Fatalf("roster claims before the next heartbeat = %d, want 1", got)
+		}
+		var retry func()
+		select {
+		case retry = <-heartbeatRetry:
+		default:
+			t.Fatal("no retry scheduled one heartbeat after the failed claim")
+		}
+		elapsed.Store(int64(20 * time.Second))
+		retry()
+		expectResumed(t, frames, []string{"sLead"})
+		if got := roster.leadClaims.Load(); got != 2 {
+			t.Fatalf("roster claims after the next heartbeat = %d, want 2", got)
+		}
 	case "member_slot_full":
 		const otherMachine = "m2"
 		seedOwnedMachine(a, "userA", otherMachine, "")
@@ -782,10 +842,23 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 	case "not_run":
 		a.cfg.DaemonVersion = ""
 		_, frames := dialShutdownDaemon(t, a, machine, from, nil)
+		// The seeded daemon has the same version. A heartbeat from the replacement
+		// proves its read loop opened after hello reconciliation.
+		waitFor(t, func() bool {
+			conn, ok := a.hub.DaemonConn(machine)
+			return ok && conn != oldDaemon && conn.shutdownContinued.Load()
+		}, "replacement daemon did not process its first heartbeat")
 		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
 		expectResumed(t, frames, ids)
-		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
-			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
+		for _, id := range ids {
+			if rec := mustResumeRecord(t, a, id); rec.Outcome != upgradeOutcomeNotRun {
+				t.Fatalf("%s: outcome = %q, want not_run", id, rec.Outcome)
+			}
+		}
+		for _, frame := range collectDaemonFrames(oldDaemon) {
+			if frame.Type == wire.TypeSessionResume {
+				t.Fatal("a resume was sent to the previous daemon connection")
+			}
 		}
 	}
 }

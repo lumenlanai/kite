@@ -506,7 +506,7 @@ func (a *App) cancelTimedOutUpgrade(_ context.Context, machineID string, now tim
 		return
 	}
 	attempt := a.currentUpgradeAttempt(machineID)
-	if attempt != nil && attempt.Phase == "ending" {
+	if attempt != nil && (attempt.Phase == "ending" || !attempt.RosterRetryAt.IsZero()) {
 		unlock() // another caller is already ending this attempt
 		return
 	}

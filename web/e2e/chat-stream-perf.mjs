@@ -141,8 +141,6 @@ async function onePass(index) {
   }, null, { timeout: 9000, polling: 150 })
   await page.waitForTimeout(500)
   const sceneBefore = await page.evaluate(sceneOf)
-  // 观测器自检：页里故意占 120ms，长任务观测器必须记到，否则「长任务 0」不可信。
-  await page.evaluate(() => { for (const t = performance.now(); performance.now() - t < 120;); })
   await page.waitForFunction(() => window.__kiteReplay?.started, null, { timeout: 120000 })
   await page.waitForFunction(() => window.__kiteReplay.done, null, { timeout: 180000, polling: 200 })
   // 最后一拍上屏之后再静置 3 秒（此时最后一轮仍在进行）。
@@ -170,6 +168,21 @@ async function onePass(index) {
   // 未过时的现场：滚动位置、挂着的行与占位块、状态行，失败时用来看清为什么。
   const scene = await page.evaluate(sceneOf)
   await page.screenshot({ path: path.join(out, `pass${index}-end.png`) })
+  // Calibrate the same observer after collecting the sample. Run the probe in a
+  // page timer task so Chromium can attribute it, and match its own time window.
+  const probeMidpoint = await page.evaluate(() => new Promise((resolve) => {
+    setTimeout(() => {
+      const start = performance.now()
+      while (performance.now() - start < 120) { /* occupy the main thread */ }
+      resolve(start + 60)
+    }, 0)
+  }))
+  const observerSawProbe = await page.waitForFunction((midpoint) =>
+    window.__perf.long.some(({ s, d }) => d >= 90 && s <= midpoint && s + d >= midpoint),
+  probeMidpoint, { timeout: 5000 }).then(() => true, (error) => {
+    if (error.name !== 'TimeoutError') throw error
+    return false
+  })
   await context.close()
 
   const { tickAt, tickItems, replies, ticks } = data.replay
@@ -193,7 +206,7 @@ async function onePass(index) {
     ticks,
     replies,
     longestTaskMs: longs[0]?.d ?? 0,
-    observerSawProbe: data.long.some((l) => l.d >= 90),
+    observerSawProbe,
     allLongMs: data.long.map((l) => Math.round(l.d)).sort((a, b) => b - a).slice(0, 6),
     cpu: CPU,
     topLongTasks: longs.slice(0, 3).map((l) => ({ start: Math.round(l.s), ms: Math.round(l.d), renders: rendersByComponent(data.meas, l.s - 100, l.s + l.d + 100) })),
