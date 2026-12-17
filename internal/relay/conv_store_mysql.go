@@ -107,18 +107,10 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 				out.Code = "stream_deleted"
 				return out, nil
 			}
+			if err == nil {
+				err = createConvStreamTx(ctx, tx, initial)
+			}
 		}
-		if err != nil {
-			return out, err
-		}
-		meta, err := json.Marshal(initial.Meta)
-		if err != nil {
-			return out, err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO conv_streams(session_id,owner,machine_id,vendor,state,meta_json,updated_at)
-			SELECT id,?,?,?,?,?,NOW(6) FROM sessions WHERE id=? AND machine_id=?
-			ON DUPLICATE KEY UPDATE session_id=conv_streams.session_id`,
-			initial.Owner, initial.Machine, initial.Vendor, initial.State, meta, initial.ID, initial.Machine)
 		if err != nil {
 			return out, err
 		}
@@ -160,6 +152,28 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 		}
 	}
 	return out, tx.Commit()
+}
+
+// createConvStreamTx inserts a first stream, then reads its session: stream
+// before session, the order of every other writer of both rows. No lock is
+// taken before the insert, so concurrent first opens meet only on the new key.
+// A session deleted meanwhile rolls the insert back.
+func createConvStreamTx(ctx context.Context, tx *sql.Tx, initial convStoredStream) error {
+	meta, err := json.Marshal(initial.Meta)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO conv_streams(session_id,owner,machine_id,vendor,state,meta_json,updated_at)
+		VALUES(?,?,?,?,?,?,NOW(6)) ON DUPLICATE KEY UPDATE session_id=conv_streams.session_id`,
+		initial.ID, initial.Owner, initial.Machine, initial.Vendor, initial.State, meta)
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE id=? AND machine_id=? FOR SHARE`, initial.ID, initial.Machine).Scan(new(int))
+	if errors.Is(err, sql.ErrNoRows) {
+		return errConvSessionUnknown
+	}
+	return err
 }
 
 func committedConvItems(ctx context.Context, tx *sql.Tx, s convStoredStream, after int64) ([]wire.ConvSeqID, bool, error) {
@@ -445,27 +459,29 @@ func purgeTicketsNamingArchiveTx(ctx context.Context, tx *sql.Tx, owner, archive
 
 // convArchiveUploadAllowed holds the session's stream for an archive upload,
 // the lock a deletion ticket takes first. The upload is refused when the stream
-// is frozen or deleted, or a live purge ticket of either owner names the session.
-func convArchiveUploadAllowed(ctx context.Context, tx *sql.Tx, session string, owners ...string) error {
+// is frozen or deleted, or a live purge ticket of either owner names the
+// session. It reports whether the stream exists.
+func convArchiveUploadAllowed(ctx context.Context, tx *sql.Tx, session string, owners ...string) (bool, error) {
 	var state string
 	err := tx.QueryRowContext(ctx, `SELECT state FROM conv_streams WHERE session_id=? FOR SHARE`, session).Scan(&state)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return false, err
 	}
+	streamed := err == nil
 	if state == convFrozen || state == convDeleted {
-		return errFrozenConvRecord
+		return streamed, errFrozenConvRecord
 	}
 	in, args := archiveIDPlaceholders(owners)
 	var covered bool
 	ticketRead := dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
 	if err := tx.QueryRowContext(ticketRead, `SELECT EXISTS(SELECT 1 FROM storage_cleanup_tickets t WHERE t.owner IN (`+in+`) AND `+convActivePurgeTicket+`
 		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','path',?)))`, append(args, session)...).Scan(&covered); err != nil {
-		return err
+		return streamed, err
 	}
 	if covered {
-		return errFrozenConvRecord
+		return streamed, errFrozenConvRecord
 	}
-	return nil
+	return streamed, nil
 }
 
 func (a *App) convThawFrozen(ctx context.Context, db *sql.DB) (int, error) {

@@ -279,10 +279,12 @@ func (a *App) fencePurgeArchives(ctx context.Context, machine, actor string) (in
 	return count, nil
 }
 
-// purgeTicketCoversTx reports whether a purge ticket that can still run names
-// the archive. Confirmed, executing and failed tickets always do. A preview
-// does only while confirming it would pass: the same selection resolves to the
-// same items and objects. The caller holds the owner's storage lock.
+// purgeTicketCoversTx reports whether a purge ticket that will run names the
+// archive. Confirmed and running tickets do. A preview does only while
+// confirming it would pass, judged by confirmation's own comparison; its row
+// is locked first, so a rejection either came before this check or waits for
+// the fence to commit. The caller holds the owner's storage lock, which
+// confirmation takes before the ticket row, and a rejection takes no other.
 func (p *trashStore) purgeTicketCoversTx(ctx context.Context, tx *sql.Tx, owner, archiveID string) (bool, error) {
 	ids, err := purgeTicketsNamingArchiveTx(ctx, tx, owner, archiveID)
 	if err != nil {
@@ -293,25 +295,29 @@ func (p *trashStore) purgeTicketCoversTx(ctx context.Context, tx *sql.Tx, owner,
 		if err != nil {
 			return false, err
 		}
-		if t.State != "previewed" && t.State != "awaiting_user" {
+		switch t.State {
+		case "confirmed", "executing", "partially_failed", "failed":
 			return true, nil
-		}
-		if p.checkKinds(t) != nil {
+		case "previewed", "awaiting_user":
+		default:
 			continue
 		}
-		items, err := p.selectStorageTx(ctx, tx, owner, t.Selections, t.Mode)
+		if t, err = p.storageReadTicket(ctx, tx, owner, id, true); err != nil {
+			return false, err
+		}
+		if t.State != "previewed" && t.State != "awaiting_user" || p.checkKinds(t) != nil {
+			continue
+		}
+		external, _ := p.references(ctx, owner, t.Selections)
+		_, stale, err := p.storagePreviewCurrentTx(ctx, tx, owner, t, external)
 		var domain *storageFileError
-		if errors.As(err, &domain) || err == nil && len(items) != len(t.Items) {
+		if errors.As(err, &domain) {
 			continue
 		}
 		if err != nil {
 			return false, err
 		}
-		// References are checked again at confirmation and do not decide coverage.
-		for n := range items {
-			items[n].Refs = t.Items[n].Refs
-		}
-		if storageHash(items) == t.Hash {
+		if stale == "" {
 			return true, nil
 		}
 	}

@@ -68,7 +68,7 @@ func (r *mysqlArchiveRepo) WithArchiveUpload(ctx context.Context, row SessionArc
 	if err := hold(ctx, tx); err != nil {
 		return err
 	}
-	if err := convArchiveUploadAllowed(ctx, tx, row.SessionID, row.AccountID, owner); err != nil {
+	if _, err := convArchiveUploadAllowed(ctx, tx, row.SessionID, row.AccountID, owner); err != nil {
 		return err
 	}
 	ctx = context.WithValue(ctx, recordTxKey{}, tx)
@@ -78,13 +78,42 @@ func (r *mysqlArchiveRepo) WithArchiveUpload(ctx context.Context, row SessionArc
 	// The session may have opened a stream and been deleted while the objects
 	// were written. Read committed sees that tombstone; on a live stream the
 	// shared lock makes a later deletion wait for this row.
-	if err := convArchiveUploadAllowed(ctx, tx, row.SessionID, row.AccountID, owner); err != nil {
+	streamed, err := convArchiveUploadAllowed(ctx, tx, row.SessionID, row.AccountID, owner)
+	if err != nil {
 		return err
+	}
+	if !streamed {
+		if err := holdSessionWithoutStreamTx(ctx, tx, row.SessionID); err != nil {
+			return err
+		}
 	}
 	if err := r.Save(ctx, row); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+var errArchiveUploadRaced = errors.New("conversation stream opened during archive upload")
+
+// holdSessionWithoutStreamTx keeps a session that has no stream from getting
+// one before this upload commits. A first open inserts its stream and then
+// waits for this session lock, and a deletion waits on that uncommitted stream,
+// so it finds the archive and keeps the conversation. A stream committed
+// before the lock was taken refuses the upload instead of locking the stream
+// after the session, against every other writer's order.
+func holdSessionWithoutStreamTx(ctx context.Context, tx *sql.Tx, session string) error {
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE id=? FOR UPDATE`, session).Scan(new(int))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var streamed bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conv_streams WHERE session_id=?)`, session).Scan(&streamed); err != nil {
+		return err
+	}
+	if streamed {
+		return errArchiveUploadRaced
+	}
+	return nil
 }
 
 // recordTxRetries bounds whole-transaction retries. Two uploads of the same

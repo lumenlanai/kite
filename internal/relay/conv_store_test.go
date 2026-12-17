@@ -949,8 +949,8 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 	probe, err := sql.Open("mysql", dsn)
 	mcpCheck.NoError(t, err)
 	t.Cleanup(func() { _ = probe.Close() })
-	// Returns once a lock request on this case's row of table waits; the waiter
-	// finishing first means it never waited.
+	// Returns once a lock request on this case's row of table (any table when
+	// empty) waits; the waiter finishing first means it never waited.
 	waitLock := func(t *testing.T, table, row string, finished func() bool) {
 		t.Helper()
 		wait, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -959,7 +959,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 			var blocked bool
 			mcpCheck.NoError(t, probe.QueryRowContext(wait, `SELECT EXISTS(SELECT 1 FROM performance_schema.data_lock_waits w
 				JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID
-				WHERE l.OBJECT_SCHEMA=DATABASE() AND l.OBJECT_NAME=? AND l.LOCK_DATA LIKE CONCAT('%', ?, '%'))`, table, row).Scan(&blocked))
+				WHERE l.OBJECT_SCHEMA=DATABASE() AND ? IN ('', l.OBJECT_NAME) AND l.LOCK_DATA LIKE CONCAT('%', ?, '%'))`, table, row).Scan(&blocked))
 			if blocked {
 				return
 			}
@@ -1100,6 +1100,30 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		releasePut()
 		check(t, up, 403)
 		assert(t, "0", archiveCount, late)
+		// No stream at the last check: a first open waits for the upload, and the
+		// deletion waiting on that open finds the archive and keeps the conversation.
+		raced := "j4-" + suffix
+		saveSession(t, raced, m, o, true)
+		saving, releaseSave := arm(t, false, func(_ context.Context, s schedule.Statement) bool {
+			return strings.Contains(s.Query, "INSERT INTO session_archives") &&
+				slices.ContainsFunc(s.Args, func(arg driver.NamedValue) bool { return arg.Value == raced })
+		})
+		up = async(uploadArchive(token, raced))
+		receiveConvPurge(t, saving)
+		opening, deleting := make(chan error, 1), make(chan string, 1)
+		go func() {
+			_, err := a.handleConvStreamOpen(ctx, m, o, 1, wire.ConvStreamOpen{SessionID: raced})
+			opening <- err
+		}()
+		waitLock(t, "sessions", raced, func() bool { return len(opening) != 0 })
+		go func() { deleting <- a.deleteSessionAs(ctx, o, raced, "", true) }()
+		waitLock(t, "", raced, func() bool { return len(deleting) != 0 })
+		releaseSave()
+		check(t, up, 200)
+		mcpCheck.NoError(t, receiveConvPurge(t, opening))
+		mcpCheck.Equal(t, "", receiveConvPurge(t, deleting))
+		state(t, raced, "sealed")
+		assert(t, "1", archiveCount, raced)
 	})
 	t.Run("A", func(t *testing.T) {
 		m, o, b := seedMachine(t, "A")
@@ -1352,6 +1376,41 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		check(t, recorded, 200)
 		mcpCheck.NoError(t, receiveConvPurge(t, reclaimed))
 		assert(t, "1", archiveCount, reclaim)
+		// An open arriving while reclamation holds the stream, with and without a stream row.
+		for _, label := range []string{"r-tomb", "r-first"} {
+			gone := label + "-" + suffix
+			if label == "r-tomb" {
+				seedConv(t, m, o, o, label, "sealed", true)
+			} else {
+				saveSession(t, gone, m, o, true)
+			}
+			mcpCheck.NoError(t, a.sessions.repo.ArchiveSession(gone, time.Now().UTC()))
+			held, releaseHeld := arm(t, true, func(_ context.Context, s schedule.Statement) bool {
+				return strings.HasPrefix(s.Query, "SELECT session_id FROM conv_streams WHERE session_id=? FOR UPDATE") &&
+					slices.ContainsFunc(s.Args, func(arg driver.NamedValue) bool { return arg.Value == gone })
+			})
+			reclaimed, opened := make(chan error, 1), make(chan error, 1)
+			go func() { _, err := a.sessions.repo.DeleteArchivedSessionIfUnreferenced(gone); reclaimed <- err }()
+			receiveConvPurge(t, held)
+			var out wire.ConvStreamState
+			go func() {
+				var err error
+				out, err = a.handleConvStreamOpen(ctx, m, o, 1, wire.ConvStreamOpen{SessionID: gone})
+				opened <- err
+			}()
+			waitLock(t, "conv_streams", map[string]string{"r-tomb": gone}[label], func() bool { return len(opened) != 0 })
+			releaseHeld()
+			mcpCheck.NoError(t, receiveConvPurge(t, reclaimed))
+			err := receiveConvPurge(t, opened)
+			assert(t, "0", "SELECT COUNT(*) FROM sessions WHERE id=?", gone)
+			if label == "r-tomb" {
+				mcpCheck.NoError(t, err)
+				mcpCheck.Equal(t, "stream_deleted", out.Code)
+			} else {
+				mcpCheck.Equal(t, "session_unknown", fmt.Sprint(err))
+				assert(t, "0", "SELECT COUNT(*) FROM conv_streams WHERE session_id=?", gone)
+			}
+		}
 		file := seedConv(t, m, o, o, "r-file", "sealed", true)
 		id := fileArchive(t, token, file)
 		locks = nil
@@ -1365,24 +1424,55 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		check(t, native, 200)
 		check(t, clearing, 200)
 	})
-	for _, label := range []string{"B", "C", "E", "G", "T"} {
+	for _, label := range []string{"B", "C", "E", "G", "T", "refs", "reject"} {
 		t.Run(label, func(t *testing.T) {
 			m, o, b := seedMachine(t, label)
 			sid, id := seedArchive(t, m, o, label)
 			key := files(t, sid)[0]
-			if label == "T" {
+			// A purge preview that would not run leaves the archive for a new ticket.
+			if label == "T" || label == "refs" || label == "reject" {
 				archived := []storageSelection{{Kind: "archive", ID: id}}
-				trash, err := a.storage.previewStorage(ctx, o, "user", o, "trash", archived, false)
+				selected, task, doc := archived, "task-"+label+suffix, "报告/附件.md"
+				if label == "T" {
+					trash, err := a.storage.previewStorage(ctx, o, "user", o, "trash", archived, false)
+					mcpCheck.NoError(t, err)
+					answer(t, b, trash.ID, "confirm")
+					selected = []storageSelection{{Kind: "trash", ID: id}}
+				}
+				if label == "refs" {
+					content := "附件正文"
+					exec(t, "INSERT INTO agent_tasks(id,owner,created_at,updated_at) VALUES(?,?,NOW(6),NOW(6))", task, o)
+					exec(t, "INSERT INTO agent_task_docs(task_id,path,version,owner,sha256,size,content,created_at) VALUES(?,?,1,?,SHA2(?,256),?,?,NOW(6))", task, doc, o, content, len(content), content)
+					for _, table := range []string{"agent_tasks", "agent_task_docs", "action_file_refs"} {
+						cleanup(t, "DELETE FROM "+table+" WHERE "+map[bool]string{true: "id", false: "task_id"}[table == "agent_tasks"]+"=?", task)
+					}
+					mcpCheck.NoError(t, a.storage.backfillStorageTaskRefs(ctx, o, task))
+					selected = append(archived, storageSelection{Kind: "action_file", ActionID: task, Path: doc})
+				}
+				stale, err := a.storage.previewStorage(ctx, o, "user", o, "purge", selected, false)
 				mcpCheck.NoError(t, err)
-				answer(t, b, trash.ID, "confirm")
-				_, err = a.storage.previewStorage(ctx, o, "user", o, "purge", []storageSelection{{Kind: "trash", ID: id}}, false)
-				mcpCheck.NoError(t, err)
-				_, err = a.storage.restoreStorage(ctx, o, "restore-"+id, archived)
-				mcpCheck.NoError(t, err)
-				request(t, b, "DELETE", delPath(m), "", 200)
+				switch label {
+				case "T":
+					_, err = a.storage.restoreStorage(ctx, o, "restore-"+id, archived)
+					mcpCheck.NoError(t, err)
+				case "refs":
+					exec(t, "INSERT INTO action_file_refs(owner,task_id,target_path,target_version,source_kind,source_id,created_at) VALUES(?,?,?,0,'lane_report','J',UTC_TIMESTAMP(6))", o, task, doc)
+				}
+				if label == "reject" {
+					listed, release := arm(t, true, func(_ context.Context, s schedule.Statement) bool {
+						return s.Source == "route:/v1/machines/:id" && strings.Contains(s.Query, "JSON_OBJECT('kind','archive','id',?)) ORDER BY t.id")
+					})
+					done := async(makeRequest(b, "DELETE", delPath(m), ""))
+					receiveConvPurge(t, listed)
+					answer(t, b, stale.ID, "reject")
+					release()
+					check(t, done, 200)
+				} else {
+					request(t, b, "DELETE", delPath(m), "", 200)
+				}
 				var fresh string
-				mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, `SELECT id FROM storage_cleanup_tickets WHERE owner=? AND mode='purge'
-					AND JSON_CONTAINS(selections,JSON_OBJECT('kind','archive','id',?))`, o, id).Scan(&fresh))
+				mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, `SELECT id FROM storage_cleanup_tickets WHERE owner=? AND mode='purge' AND id<>?
+					AND JSON_CONTAINS(items,JSON_OBJECT('kind','archive','id',?))`, o, stale.ID, id).Scan(&fresh))
 				confirm(t, o, b, readTicket(t, o, fresh))
 				mcpCheck.Equal(t, 0, len(files(t, sid)))
 				return
