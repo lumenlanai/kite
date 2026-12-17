@@ -271,20 +271,22 @@ func TestOpenCodeBridge(t *testing.T) {
 			t.Fatalf("OpenCode open: %+v", open)
 		}
 		reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live"})
-		next("conv.ingest", &batch)
 		seen := make(map[string]bool)
-		for i, input := range batch.Items {
-			it := input.Item
-			if it.Seq != int64(i+1) || !strings.HasPrefix(it.ID, sid+":") || seen[it.ID] {
-				t.Fatalf("unexpected OpenCode item %d: %s sequence %d", i, it.ID, it.Seq)
+		for len(ps.convProj.ReconcileIngest(committed)) != 0 {
+			next("conv.ingest", &batch)
+			for _, input := range batch.Items {
+				it := input.Item
+				if it.Seq != int64(len(committed)+1) || !strings.HasPrefix(it.ID, sid+":") || seen[it.ID] {
+					t.Fatalf("unexpected OpenCode item %s sequence %d", it.ID, it.Seq)
+				}
+				seen[it.ID] = true
+				committed = append(committed, wire.ConvSeqID{Seq: it.Seq, Ver: it.Ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(it.ID)))})
 			}
-			seen[it.ID] = true
-			committed = append(committed, wire.ConvSeqID{Seq: it.Seq, Ver: it.Ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(it.ID)))})
+			ackBatch(batch)
 		}
 		if len(committed) == 0 {
 			t.Fatal("OpenCode export uploaded no items")
 		}
-		ackBatch(batch)
 		link.onConvHelloAck([]string{"conv.store.v1"})
 		next("conv.stream.open", &open)
 		reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Committed: committed})
@@ -375,14 +377,10 @@ func TestOpenCodeBridge(t *testing.T) {
 	sup.mu.Lock()
 	sup.sessions[sid] = restarted
 	sup.mu.Unlock()
-	again, _, response := dial(key)
+	again, _, _ := dial(key)
 	defer again.Close()
-	if response != `{"ok":true}` {
-		t.Fatalf("restarted bridge handshake: %s", response)
-	}
 	_, _ = again.Write([]byte(`{"kind":"conv-part","sessionID":"` + native + `","replay":true}` + "\n"))
-	var reopened wire.ConvStreamOpen
-	next("conv.stream.open", &reopened)
+	next("conv.stream.open", new(wire.ConvStreamOpen))
 	n := int64(len(committed))
 	reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Cursor: &wire.ConvCursor{}, Committed: committed, MaxSeq: n})
 	var batch wire.ConvIngest

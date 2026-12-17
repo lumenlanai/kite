@@ -709,6 +709,10 @@ func (s *acpSession) resyncACPConv(state wire.ConvStreamState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stream := s.convStream
+	if s.proj.HasUnfinalizedWork() {
+		stream.deferResync(state)
+		return
+	}
 	stream.beginResync()
 	cursor := wire.ConvCursor{Gen: state.Gen}
 	if state.Cursor != nil {

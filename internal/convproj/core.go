@@ -559,6 +559,21 @@ func (p *Projection) CurrentTurn() (id, state string) {
 	return "", ""
 }
 
+// HasUnfinalizedWork reports whether the current projection still has a live turn, tool, or wait.
+func (p *Projection) HasUnfinalizedWork() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, item := range p.st.order {
+		switch item.Kind {
+		case wire.ConvKindTurn, wire.ConvKindAction, wire.ConvKindWaiting:
+			if !p.st.finalLocked(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // InterruptAtPrompt 收束同一轮已停在输入框的 Claude 对话。
 func (p *Projection) InterruptAtPrompt(turnID string, at int64) bool {
 	p.mu.Lock()

@@ -344,8 +344,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	}
 	orphan.onConvHelloAck([]string{"conv.store.v1"})
 	finish(orphan, true)
-
-	link := &RelayLink{}
+	link := &RelayLink{cfg: &Config{Archive: true}}
 	link.convStoreAck.Store(true)
 	// A relay that cannot decode the open refuses the stream: it ends there and uploads nothing.
 	refused := &convStream{link: link, session: "stream-refused", mode: convStreamOpening, wake: make(chan struct{}, 1), pending: map[int64]struct{}{}}

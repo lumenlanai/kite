@@ -1,13 +1,11 @@
 {
   "functions": 2,
-  "lines": 910,
-  "baseline": "64de48e82116e1b7877eeaa8210c0907c318a8c5",
-  "backend": {
-    "newFunctions": 2,
-    "netTestLines": 910
-  },
+  "lines": 950,
+  "baseline": "a52e1d0bb9064023190e3e2920a94df54ec675a9",
+  "note": "D 路净测试行数上限由 410 增至 450，增加的 40 行用于覆盖 ACP 仍有运行轮时推迟重同步的路径。当前基线是 ING-D 开工时的 FIN-B3 提交，集成时更新为 v0.49.3 标签提交。",
+  "backend": {"newFunctions": 2, "netTestLines": 950},
   "lanes": {
-    "R": { "newFunctions": 1, "netTestLines": 500 },
-    "D": { "newFunctions": 1, "netTestLines": 410 }
+    "R": {"newFunctions": 1, "netTestLines": 500},
+    "D": {"newFunctions": 1, "netTestLines": 450}
   }
 }

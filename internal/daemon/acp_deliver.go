@@ -532,6 +532,7 @@ func (s *acpSession) closeTurnLocked(state, endReason string) {
 	s.backlogChangedLocked()
 	s.clearToolOutcomesLocked()
 	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTurnClose, TurnID: key, EndReason: endReason, TurnState: state})
+	s.convStream.wakeDeferredResync()
 	code := "completed"
 	if endReason != "" {
 		code = endReason

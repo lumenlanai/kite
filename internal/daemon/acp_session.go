@@ -876,12 +876,16 @@ func (s *acpSession) closeLocked(via, code, message string, cause error) {
 	}
 	s.closeResumable = resumable
 	// 投影：开着的一轮记 ended。这一步的帧还在门里，要在门关上之前发。
+	if s.turn != nil {
+		s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTurnClose, TurnID: s.turn.key, TurnState: wire.ConvTurnEnded, At: now.UnixMilli()})
+	}
 	s.turn = nil
 	proj := s.proj
 	// 先放行投影（它自己的 Sink 会走 out），再发 SessionDone 并关门。
 	s.mu.Unlock()
 	proj.DSHProcessExited(now.UnixMilli())
 	queued := s.convStream.end(now.UnixMilli(), wire.ConvRecordOutcome{Code: code}, true)
+	s.convStream.wakeDeferredResync()
 	if !queued && s.recordUpload != nil {
 		if gz := buildRecordPayload(proj, convproj.RecordOptions{
 			MachineID: s.machineID,

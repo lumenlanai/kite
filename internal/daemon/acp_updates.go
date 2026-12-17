@@ -929,6 +929,9 @@ func (s *acpSession) closeWaitLocked(w *dshWait, state string) {
 	s.noteWaitDone(w.id) // 不论怎么关的（答了、撤回了），之后别的入口再答都得到 answer_taken
 	s.proj.ResolveWaiting(w.id, state, "")
 	s.rec.add(s.clock.Now(), "wait_close", map[string]any{"waitId": w.id, "state": state})
+	if s.state != dshClosed {
+		s.convStream.wakeDeferredResync()
+	}
 	if w.kind == dshWaitAsk {
 		for i := range s.asks {
 			if s.asks[i].WaitID == w.id {

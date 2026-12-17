@@ -114,14 +114,16 @@ func (s *ptySession) loadOpenCodeConv(native string) {
 	defer cancel()
 	raw, err := st.export(ctx, native)
 	st.mu.Lock()
-	defer st.mu.Unlock()
-	defer close(st.done)
+	done := st.done
+	defer close(done)
 	if st.closed {
+		st.mu.Unlock()
 		return
 	}
 	if st.native != native {
 		st.loading = false
 		next := st.native
+		st.mu.Unlock()
 		go s.acceptOpenCodeConv(next, nil, true)
 		return
 	}
@@ -137,12 +139,20 @@ func (s *ptySession) loadOpenCodeConv(native string) {
 	st.loading = false
 	st.ready = err == nil && !st.missing
 	st.missing = false
-	if st.rebuilding {
+	rebuilt := st.rebuilding
+	if rebuilt {
 		st.rebuilding = false
+		s.convRebuildSettled()
 		s.convReplayDone()
-		s.convCatchUp(false)
+		s.convProj.Muted(false)
+		s.convProj.FlushUnknown()
+		s.convStream.markCaughtUp()
 	}
 	s.convStream.open(s.convProj, s.convProj.ItemCount() != 0, 0)
+	st.mu.Unlock()
+	if rebuilt && s.convWatched.Load() {
+		s.emitConvSnapshot(wire.ConvSnapshotRequest{SessionID: s.sessionID})
+	}
 }
 
 func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {

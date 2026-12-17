@@ -48,34 +48,35 @@ type convBodyTry struct {
 }
 
 type convStream struct {
-	mu          sync.Mutex
-	link        *RelayLink
-	proj        *convproj.Projection
-	session     string
-	mode        string
-	req         wire.ConvStreamOpen
-	wake        chan struct{}
-	done        chan struct{}
-	first       time.Time
-	openAt      time.Time
-	initial     bool
-	awaitHello  bool
-	resync      *wire.ConvStreamState
-	resyncWith  func(wire.ConvStreamState)
-	resyncing   bool
-	committed   []wire.ConvSeqID
-	pending     map[int64]struct{}
-	hides       []wire.ConvSeqRange
-	frozen      []wire.ConvIngest
-	sealing     bool
-	reseed      bool
-	bodyQueue   map[string]convproj.ConvBody
-	bodyDone    map[string]string
-	bodyRetryAt time.Time
-	bodyTry     map[string]convBodyTry
-	incomplete  bool
-	bodyBytes   int64
-	inflight    *wire.ConvIngest
+	mu             sync.Mutex
+	link           *RelayLink
+	proj           *convproj.Projection
+	session        string
+	mode           string
+	req            wire.ConvStreamOpen
+	wake           chan struct{}
+	done           chan struct{}
+	first          time.Time
+	openAt         time.Time
+	initial        bool
+	awaitHello     bool
+	resync         *wire.ConvStreamState
+	resyncWith     func(wire.ConvStreamState)
+	resyncing      bool
+	resyncDeferred bool
+	committed      []wire.ConvSeqID
+	pending        map[int64]struct{}
+	hides          []wire.ConvSeqRange
+	frozen         []wire.ConvIngest
+	sealing        bool
+	reseed         bool
+	bodyQueue      map[string]convproj.ConvBody
+	bodyDone       map[string]string
+	bodyRetryAt    time.Time
+	bodyTry        map[string]convBodyTry
+	incomplete     bool
+	bodyBytes      int64
+	inflight       *wire.ConvIngest
 	// settled and reconcile carry acknowledgements and committed versions
 	// from the dispatch goroutine to the run goroutine, which applies them to
 	// pending with the projection; onAck and onState only record them.
@@ -327,6 +328,29 @@ func (s *convStream) restoreResync(state *wire.ConvStreamState) {
 	}
 }
 
+func (s *convStream) deferResync(state wire.ConvStreamState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resyncing = false
+	if s.mode == convStreamOpening && s.resync == nil {
+		s.resync, s.resyncDeferred = &state, true
+		s.publishDiagLocked()
+	}
+}
+
+// wakeDeferredResync wakes the uploader to flush a resync that was waiting for live work.
+func (s *convStream) wakeDeferredResync() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resync != nil && s.resyncDeferred {
+		s.resyncDeferred = false
+		s.signal()
+	}
+}
+
 func (s *convStream) beginResync() {
 	s.mu.Lock()
 	clear(s.pending)
@@ -519,7 +543,7 @@ func (s *convStream) flushOpeningLocked(now time.Time) bool {
 		go reread(end)
 		return false
 	}
-	if s.resync != nil && s.resyncWith != nil && !s.resyncing {
+	if s.resync != nil && s.resyncWith != nil && !s.resyncing && !s.resyncDeferred {
 		state := *s.resync
 		s.resync, s.resyncing = nil, true
 		s.mu.Unlock()
@@ -1237,6 +1261,7 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 			s.mode = convStreamOpening
 			s.awaitHello = false
 			s.resync = nil
+			s.resyncDeferred = false
 			s.committed = nil
 			s.openAt = time.Time{}
 			s.publishDiagLocked()

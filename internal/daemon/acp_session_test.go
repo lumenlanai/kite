@@ -468,6 +468,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		var replay [][]replayFrame
 		var prompt atomic.Int32
 		cancelled := make(chan struct{}, 1)
+		finishIngestTurn := make(chan struct{}, 1)
 		if mode == "replay" {
 			record, err := os.ReadFile(os.Getenv("KITE_ACP_FAKE_REPLAY"))
 			if err != nil {
@@ -616,6 +617,9 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				return struct{}{}, nil
 			case "session/close":
 				return struct{}{}, nil
+			case "fixture/finish_ingest_turn":
+				finishIngestTurn <- struct{}{}
+				return struct{}{}, nil
 			case "session/prompt":
 				if mode == "conv_ingest" {
 					for _, update := range []json.RawMessage{
@@ -624,6 +628,13 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 						json.RawMessage(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after tool"}}`),
 					} {
 						_ = peer.Notify("session/update", map[string]any{"sessionId": response.SessionID, "update": update})
+					}
+					if prompt.Add(1) == 2 {
+						select {
+						case <-finishIngestTurn:
+						case <-ctx.Done():
+							return nil, nil
+						}
 					}
 					return json.RawMessage(`{"stopReason":"end_turn"}`), nil
 				}
@@ -818,15 +829,40 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 	reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "live"})
 	var committed []wire.ConvSeqID
 	var maxSeq int64
-	for range 2 {
+	for round := range 2 {
+		if round == 1 {
+			link.onConvHelloAck([]string{"conv.store.v1"})
+			next("conv.stream.open", &open)
+			reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "detached"})
+		}
 		if _, err := s.Submit("Run this turn", nil); err != nil {
 			t.Fatal(err)
 		}
-		var texts []string
+		if round == 1 {
+			eventuallyWithin(t, 5*time.Second, "ACP turn running", func() bool {
+				_, state := s.proj.CurrentTurn()
+				return state == "running"
+			})
+			epoch := s.proj.Epoch()
+			link.onConvHelloAck([]string{"conv.store.v1"})
+			next("conv.stream.open", &open)
+			reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "backfilling", Cursor: &wire.ConvCursor{}, MaxSeq: maxSeq, Committed: committed})
+			eventuallyWithin(t, 5*time.Second, "ACP renew waits for the current turn", func() bool {
+				s.convStream.mu.Lock()
+				defer s.convStream.mu.Unlock()
+				return s.convStream.resyncDeferred || s.proj.Epoch() != epoch
+			})
+			if s.proj.Epoch() != epoch || len(link.send) != 0 {
+				t.Fatal("ACP replay started while a turn was running")
+			}
+			if err := s.peer.Call(t.Context(), "fixture/finish_ingest_turn", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var texts, kinds []string
 		var turn string
-		var kinds []string
 		for turn == "" || len(texts) < 2 {
-			var b wire.ConvIngest
+			b := wire.ConvIngest{}
 			next("conv.ingest", &b)
 			for _, input := range b.Items {
 				it := input.Item
@@ -838,6 +874,9 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 				committed = append(committed, wire.ConvSeqID{Seq: it.Seq, Ver: it.Ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(it.ID)))})
 				switch it.Kind {
 				case "turn":
+					if turn != "" || it.Ver != 2 || it.State != "done" {
+						t.Fatalf("ACP turn was not sent once as a final version: %+v", it)
+					}
 					turn = strings.TrimPrefix(it.ID, sid+":turn:")
 				case "text":
 					texts = append(texts, it.ID)
@@ -856,12 +895,18 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 	next("conv.stream.open", &open)
 	state := wire.ConvStreamState{SessionID: sid, State: "backfilling", Cursor: &wire.ConvCursor{}, MaxSeq: maxSeq, Committed: committed}
 	reply("conv.stream.state", state)
-	var batch wire.ConvIngest
+	batch := wire.ConvIngest{}
 	next("conv.ingest", &batch)
 	if len(batch.Items) != 0 || !batch.CaughtUp {
 		t.Fatalf("ACP same-object replay uploaded %d items, caughtUp=%t", len(batch.Items), batch.CaughtUp)
 	}
 	ack(batch)
+	s.convStream.mu.Lock()
+	incomplete := s.convStream.req.Incomplete
+	s.convStream.mu.Unlock()
+	if incomplete != "" {
+		t.Fatalf("ACP replay after turn completion incorrectly marked incomplete: %q", incomplete)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
