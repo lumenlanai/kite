@@ -52,14 +52,15 @@ type mcpFrozenChange struct {
 }
 
 type mcpCaller struct {
-	member    string
-	delegated bool
-	attended  bool
-	en        bool
-	session   string
-	asker     string
-	askerName string
-	via       string
+	member      string
+	delegated   bool
+	attended    bool
+	en          bool
+	session     string
+	asker       string
+	askerName   string
+	via         string
+	compatEntry string
 }
 
 func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolRequest) {
@@ -115,7 +116,12 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 		if session, found := a.sessions.Get(who.session); found {
 			machine = session.MachineID
 		}
-		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via, asker: who.asker}, machine, who.session, raw)
+		entry := who.compatEntry
+		if who.delegated {
+			entry = "delegated"
+		}
+		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en,
+			via: who.via, asker: who.asker, compatEntry: entry}, machine, who.session, raw)
 		if denied != nil {
 			return gin.H{"content": []gin.H{{"type": "text", "text": denied.Next}}, "isError": true, "structuredContent": denied}, nil
 		}
@@ -850,28 +856,6 @@ func (a *App) mcpManagementRead(ctx context.Context, actor, method string, raw j
 			return nil, mcpFailure("mcp_input_invalid", "")
 		}
 		return a.mcpLimitsView(ctx, actor)
-	case sessiontools.ListMCPServices, sessiontools.ListSkills:
-		var in struct {
-			Scope   wire.MCPSource
-			ScopeID string
-		}
-		if decodeActionArguments(raw, &in) != nil {
-			return nil, mcpFailure("mcp_input_invalid", "")
-		}
-		if method == sessiontools.ListSkills {
-			items, err := a.effectiveSkills(ctx, actor, in.Scope, in.ScopeID)
-			return gin.H{"skills": items}, err
-		}
-		if in.Scope != "" {
-			items, err := a.mcpManagementList(ctx, actor, in.Scope, in.ScopeID)
-			return gin.H{"services": items}, err
-		}
-		items, err := a.mcpEffectiveView(ctx, actor)
-		out := gin.H{"rev": items.Rev, "services": items.Services}
-		if items.Limits != nil {
-			out["limits"] = items.Limits
-		}
-		return out, err
 	case sessiontools.ReadSkill:
 		var in struct{ Name string }
 		if decodeActionArguments(raw, &in) != nil || in.Name == "" {

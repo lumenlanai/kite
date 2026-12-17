@@ -79,6 +79,14 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 			return nil, addonProblem{Code: "mcp_input_invalid"}
 		}
 		if in.InstallID != "" {
+			if service, err := a.mcpVisibleService(ctx, who.member, in.InstallID); err == nil && a.opsEnabled() {
+				if view, known := a.backfillView(service, a.opsPolicyEditable(ctx, who.member, service)); known {
+					return view, nil
+				}
+				if service.AddonInstallID != "" {
+					in.InstallID = service.AddonInstallID
+				}
+			}
 			if addonCustomKind(in.InstallID) != "" {
 				return a.getCustomAddon(ctx, who.member, in.InstallID)
 			}
@@ -184,7 +192,30 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 		Preview: &frozen.OpsPreview, IdempotencyKey: input.IdempotencyKey}, nil
 }
 
+// pendingBackfill finds an operations connection whose migration to a plugin
+// has not finished; starting it again retries that migration.
+func (a *App) pendingBackfill(ctx context.Context, member, id string) (mcpService, bool) {
+	if !a.opsEnabled() || addonCustomKind(id) != "custom_tools" {
+		return mcpService{}, false
+	}
+	service, err := a.mcpVisibleService(ctx, member, id)
+	if err != nil {
+		return mcpService{}, false
+	}
+	_, pending := a.backfillView(service, false)
+	return service, pending
+}
+
 func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string, change addonChangeInput) (any, error) {
+	if method == sessiontools.SetPluginState && change.State == "active" && change.RunOn == nil {
+		if service, pending := a.pendingBackfill(ctx, who.member, change.InstallID); pending {
+			if who.attended && who.via == "" && service.Scope == "user" {
+				return a.retryBackfillService(ctx, who.member, service)
+			}
+			return a.askAddonChange(ctx, who, service, addonSetStateOp, change.Reason,
+				addonFrozenChange{Change: &change, UpdatedAt: service.UpdatedAt})
+		}
+	}
 	if kind := addonCustomKind(change.InstallID); kind != "" {
 		switch method {
 		case sessiontools.UpgradePlugin:
@@ -237,7 +268,11 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 	if direct {
 		return a.applyAddonChange(ctx, who.member, op, frozen)
 	}
-	call, ids, err := a.openAddonDecision(ctx, who, service, op, change.Reason, "", frozen)
+	return a.askAddonChange(ctx, who, service, op, change.Reason, frozen)
+}
+
+func (a *App) askAddonChange(ctx context.Context, who mcpCaller, service mcpService, op, reason string, frozen addonFrozenChange) (any, error) {
+	call, ids, err := a.openAddonDecision(ctx, who, service, op, reason, "", frozen)
 	if err != nil {
 		return nil, err
 	}
@@ -304,8 +339,13 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		return a.finishAddonDecision(ctx, call, nil, addonProblem{Code: "plugin_preview_stale"})
 	}
 	if frozen.Change != nil {
-		install, _, _, err := a.getAddon(ctx, actor, frozen.Change.InstallID, true)
-		if err != nil || install.UpdatedAtMS != frozen.UpdatedAt {
+		updated := int64(-1)
+		if service, pending := a.pendingBackfill(ctx, actor, frozen.Change.InstallID); pending {
+			updated = service.UpdatedAt
+		} else if install, _, _, err := a.getAddon(ctx, actor, frozen.Change.InstallID, true); err == nil {
+			updated = install.UpdatedAtMS
+		}
+		if updated != frozen.UpdatedAt {
 			return a.finishAddonDecision(ctx, call, nil, addonProblem{Code: "plugin_preview_stale"})
 		}
 	}
@@ -358,6 +398,11 @@ func (a *App) applyAddonChange(ctx context.Context, actor, op string, frozen add
 	case addonUpgradeOp:
 		return a.upgradeAddon(ctx, actor, change.InstallID, change.Version, frozen.CandidateHash, true)
 	case addonSetStateOp:
+		if change.State == "active" && change.RunOn == nil {
+			if service, pending := a.pendingBackfill(ctx, actor, change.InstallID); pending {
+				return a.retryBackfillService(ctx, actor, service)
+			}
+		}
 		if change.State == "active" {
 			// A manual retry starts the automatic backoff over.
 			a.addons.clearRetry(change.InstallID)

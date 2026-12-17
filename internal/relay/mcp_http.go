@@ -534,6 +534,63 @@ func validMCPServiceName(name string) bool {
 	}
 }
 
+// mcpGenericHostLabels never name a service: they say nothing about it.
+var mcpGenericHostLabels = map[string]bool{"api": true, "www": true, "platform": true, "com": true, "net": true, "org": true,
+	"co": true, "gov": true, "edu": true, "ac": true}
+
+// suggestMCPServiceName names a service the person did not name after the
+// first telling label of its address host.
+func suggestMCPServiceName(endpoint string) string {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil {
+		return "service"
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || strings.Contains(host, ":") || strings.Trim(host, "0123456789.") == "" {
+		return "service"
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) > 1 {
+		labels = labels[:len(labels)-1]
+	}
+	for _, label := range labels {
+		if !mcpGenericHostLabels[label] && validMCPServiceName(label) {
+			return label
+		}
+	}
+	return "service"
+}
+
+// mcpNameCandidates is the suggested name, then up to eight numbered
+// variants that still fit within limit characters.
+func mcpNameCandidates(base string, limit int) []string {
+	names := []string{base}
+	for n := 2; n <= 9; n++ {
+		names = append(names, base[:min(len(base), limit-2)]+"-"+string(rune('0'+n)))
+	}
+	return names
+}
+
+// freeMCPServiceName picks the first suggested name that is free in the
+// scope, or that a replay of this same registration already holds.
+func (a *App) freeMCPServiceName(ctx context.Context, actor string, in MCPServiceInput) (string, error) {
+	for _, name := range mcpNameCandidates(suggestMCPServiceName(in.Endpoint), 16) {
+		if !validMCPServiceName(name) {
+			continue
+		}
+		in.Name = name
+		_, _, err := a.mcpRegistrationConflict(ctx, actor, in)
+		if err == nil {
+			return name, nil
+		}
+		var taken mcpError
+		if !errors.As(err, &taken) || taken.code != "mcp_name_taken" {
+			return "", err
+		}
+	}
+	return "", mcpError{code: "mcp_name_taken", field: "name", conflict: in.Scope}
+}
+
 func validateMCPService(in MCPServiceInput) error {
 	if in.EgressMachineID != nil && (in.Scope != "user" || len(*in.EgressMachineID) > 64) {
 		return mcpFailure("mcp_input_invalid", "egressMachineId")
@@ -816,6 +873,11 @@ func (a *App) registerMCPService(ctx context.Context, actor string, in MCPServic
 		return mcpService{}, check, err
 	}
 	in.Scope, in.ScopeID = scope, id
+	if in.Name == "" {
+		if in.Name, err = a.freeMCPServiceName(ctx, actor, in); err != nil {
+			return mcpService{}, check, err
+		}
+	}
 	if err := validateMCPService(in); err != nil {
 		return mcpService{}, check, err
 	}

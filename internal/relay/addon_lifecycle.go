@@ -36,7 +36,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-const addonArchiveLimit = 20 << 20
+const addonArchiveLimit = addon.ArchiveLimit
 
 type addonInstallInput struct {
 	Name           string           `json:"name,omitempty"`
@@ -55,6 +55,9 @@ type addonInstallInput struct {
 	// serviceID is the service id allotted when a confirmation card opened,
 	// from the requester and idempotency key; empty derives it from the caller.
 	serviceID string
+	// serverKey is the cloud server target of an official plugin that creates
+	// servers, set by the connection entry of the cloud edition.
+	serverKey *ext.OpsServerKey
 }
 
 type addonCandidate struct {
@@ -229,6 +232,7 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		CreatedBy: actor, CreatedAt: install.CreatedAtMS, UpdatedAt: install.UpdatedAtMS,
 	}
 	service = addonServiceOf(service, install, candidate.Manifest)
+	service.Auth.ServerKey = input.serverKey
 	waitingForBinding := install.RunKind == "remote" && service.AuthKind == "token"
 	if waitingForBinding {
 		install.PrepareID = sql.NullString{}
@@ -618,6 +622,13 @@ func addonEffectiveTools(install addonInstall, service mcpService, rows []mcpCat
 		prior[row.Name] = row
 	}
 	out := slices.Clone(rows)
+	for i := range out {
+		// Legacy defaults stay in the database for rollback. The live
+		// package advertises its tool prefix, including for those defaults.
+		if out[i].ExposedName == service.Name+"__"+out[i].Name {
+			out[i].ExposedName = install.ToolPrefix + "_" + out[i].Name
+		}
+	}
 	var missing []string
 	if len(install.MissingTools) > 0 {
 		if err := json.Unmarshal(install.MissingTools, &missing); err != nil {
@@ -627,11 +638,11 @@ func addonEffectiveTools(install addonInstall, service mcpService, rows []mcpCat
 	out = slices.DeleteFunc(out, func(row mcpCatalogTool) bool { return slices.Contains(missing, row.Name) })
 	for _, name := range slices.Sorted(maps.Keys(manifest.Tools)) {
 		tool := manifest.Tools[name]
-		if _, exists := prior[name]; exists || slices.Contains(missing, name) || tool.Internal {
+		if _, exists := prior[name]; exists || slices.Contains(missing, name) {
 			continue
 		}
 		out = append(out, mcpCatalogTool{
-			Name: name, ExposedName: service.Name + "_" + name,
+			Name: name, ExposedName: install.ToolPrefix + "_" + name,
 			Title: addOnLabel(tool.Label), Description: addOnLabel(tool.Description),
 			Access: "open", Risk: tool.Risk, ReadOnly: tool.Risk == "read",
 			InputSchema: json.RawMessage(`{"type":"object"}`),
@@ -1147,10 +1158,12 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	}
 	previous := install.UpdatedAtMS
 	install.UpdatedAtMS = max(mcpNow(), previous+1)
+	_, pinned := a.opsPin(service.CatalogID)
+	backfilled := pinned && service.CreatedAt < install.CreatedAtMS
 	switch state {
 	case "active":
 		switch {
-		case move, install.State == "disabled" && install.RunKind != "remote":
+		case move, install.State == "disabled" && (install.RunKind == "machine" || install.RunKind == "cloud" && !backfilled):
 			install.State = "installing"
 			install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
 			install.PendingVersion, install.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
@@ -1408,7 +1421,12 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 	if err := a.addons.updateInstall(ctx, install, install.UpdatedAtMS, nil); err != nil {
 		return wire.PluginView{}, err
 	}
-	return a.addonView(ctx, actor, install, service, manifest), nil
+	view := a.addonView(ctx, actor, install, service, manifest)
+	if install.AvailableVersion.Valid {
+		// The person confirms exactly the update shown; it is not stored.
+		view.AvailablePreviewHash = candidate.preview(addonInstallInput{}).PreviewHash
+	}
+	return view, nil
 }
 
 func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash string, confirmed bool) (wire.PluginInstallResult, error) {

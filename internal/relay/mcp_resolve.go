@@ -179,11 +179,6 @@ func (e *mcpEffective) tools(ctx context.Context, id string) ([]mcpCatalogTool, 
 				if err != nil {
 					return nil, err
 				}
-			} else if svc.CatalogID == "aliyun" || svc.CatalogID == "cloudflare" {
-				rows, err = e.app.currentOpsBuiltinTools(svc, rows)
-				if err != nil {
-					return nil, err
-				}
 			}
 			break
 		}
@@ -258,11 +253,8 @@ func (e *mcpEffective) toolState(s mcpService, tool mcpCatalogTool, access strin
 
 func (e *mcpEffective) lookupExposed(ctx context.Context, exposed string) (mcpService, mcpCatalogTool, error) {
 	for _, service := range e.services {
-		separator := "__"
-		if service.AddonInstallID != "" {
-			separator = "_"
-		}
-		if !strings.HasPrefix(exposed, service.Name+separator) || e.serviceWinners[service.Name] != service.Scope {
+		if e.serviceWinners[service.Name] != service.Scope ||
+			(service.AddonInstallID == "" && !strings.HasPrefix(exposed, service.Name+"__")) {
 			continue
 		}
 		tools, err := e.tools(ctx, service.ID)

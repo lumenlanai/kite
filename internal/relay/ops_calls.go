@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,15 +20,11 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/internal/relay/opscatalog"
-	"github.com/lumenlanai/kite/internal/relay/opsconn"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
 const opsDecisionPrefix = "mx_"
-
-var errOpsDeleteTarget = errors.New("ops_upstream_rejected")
 
 const opsAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -62,18 +57,7 @@ func opsRisk(tool mcpCatalogTool) string {
 }
 
 func (a *App) opsToolInternal(service mcpService, tool string) bool {
-	if service.AddonInstallID != "" {
-		return a.addonToolInternal(a.backgroundParent(), service, tool)
-	}
-	if a.mcp == nil {
-		return false
-	}
-	entry, found := a.mcp.catalog.Find(service.CatalogID)
-	if !found {
-		return false
-	}
-	definition, _ := entry.Tool(tool)
-	return definition.Internal
+	return service.AddonInstallID != "" && a.addonToolInternal(a.backgroundParent(), service, tool)
 }
 
 type opsVerdict uint8
@@ -110,16 +94,6 @@ func opsPolicyFor(svc mcpService, tool mcpCatalogTool) string {
 func (a *App) opsCurrentToolRisk(svc mcpService, tool mcpCatalogTool) mcpCatalogTool {
 	if svc.AddonInstallID != "" {
 		return a.addonToolRisk(a.backgroundParent(), svc, tool)
-	}
-	if entry, found := a.mcp.catalog.Find(svc.CatalogID); found {
-		if definition, listed := entry.Tool(tool.Name); listed {
-			switch {
-			case definition.Risk == "delete":
-				tool.Risk, tool.ReadOnly = "delete", false
-			case definition.Risk == "write" && definition.ConfirmWrite:
-				tool.Risk, tool.ReadOnly, tool.WriteMode = "write", false, "ask"
-			}
-		}
 	}
 	return tool
 }
@@ -189,43 +163,16 @@ func (call *opsCall) setTool(svc mcpService, tool mcpCatalogTool, args json.RawM
 	if svc.Scope != "" {
 		call.Scope, call.ScopeID = svc.Scope, svc.ScopeID
 	}
-	if svc.CatalogID == "aliyun" || svc.CatalogID == "volcengine" {
-		call.savePreview(opsStoredPreview{}, args)
-	}
 }
 
-var opsVendorIdentifier = regexp.MustCompile(`^[a-zA-Z0-9-]{1,64}$`)
-
-func (call *opsCall) savePreview(preview opsStoredPreview, args json.RawMessage) {
-	var target struct{ Region, InstanceID string }
-	_ = json.Unmarshal(args, &target)
-	if !opsVendorIdentifier.MatchString(target.Region) {
-		target.Region = ""
-	}
-	if !opsVendorIdentifier.MatchString(target.InstanceID) {
-		target.InstanceID = ""
-	}
-	if target.Region != "" || target.InstanceID != "" {
-		if preview.Reconcile == nil {
-			preview.Reconcile = &opsconn.ReconcileTarget{}
-		}
-		if preview.ServerQuote == nil {
-			preview.Reconcile.Region, preview.Reconcile.InstanceID = target.Region, target.InstanceID
-		}
-	}
+func (call *opsCall) savePreview(preview opsStoredPreview) {
 	call.Preview, _ = json.Marshal(preview)
 }
 
 func (a *App) opsCredentialContext(ctx context.Context, svc mcpService, id string) context.Context {
 	use := ext.OpsCredentialUse{CallID: id}
-	if svc.AddonInstallID != "" {
-		if install, err := a.addons.getInstall(ctx, svc.AddonInstallID); err == nil {
-			if manifest, err := install.manifest(); err == nil {
-				use.Spec = opscatalog.Entry(manifest.OpsEntry(install.Source, install.RunKind)).CredentialSpec()
-			}
-		}
-	} else if entry, ok := a.mcp.catalog.Find(svc.CatalogID); ok {
-		use.Spec = entry.CredentialSpec()
+	if entry, ok := a.opsCatalogEntryFor(ctx, svc); ok {
+		use.Spec = opsCredentialSpec(entry)
 	}
 	return ext.WithOpsCredentialUse(ctx, use)
 }
@@ -256,11 +203,11 @@ type opsCredentialExecution struct {
 
 type opsStoredPreview struct {
 	wire.OpsPreview
-	Reconcile    *opsconn.ReconcileTarget `json:"reconcile,omitempty"`
-	ServerQuote  *ext.OpsServerQuote      `json:"serverQuote,omitempty"`
-	QuoteRef     string                   `json:"quoteRef,omitempty"`
-	VendorFields json.RawMessage          `json:"vendorFields,omitempty"`
-	PriorUnknown bool                     `json:"priorUnknown,omitempty"`
+
+	ServerQuote  *ext.OpsServerQuote `json:"serverQuote,omitempty"`
+	QuoteRef     string              `json:"quoteRef,omitempty"`
+	VendorFields json.RawMessage     `json:"vendorFields,omitempty"`
+	PriorUnknown bool                `json:"priorUnknown,omitempty"`
 }
 
 func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason string, active *opsCredentialExecution) (opsStoredPreview, error) {
@@ -278,112 +225,8 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 		label = tool.Name
 	}
 	preview := opsStoredPreview{OpsPreview: wire.OpsPreview{Summary: wire.LocalText{ZH: label, EN: label}, Lines: []wire.LocalText{}, Reason: reason}}
-	entry, _ := a.mcp.catalog.Find(svc.CatalogID)
-	definition, listed := entry.Tool(tool.Name)
-	if listed {
-		preview.Summary = definition.Label
-	}
-	var fields []byte
-	if definition.PreviewTool != "" {
-		if active == nil {
-			ctx = a.opsCredentialContext(ctx, svc, call.ID)
-			cred, binding, err := a.credentialFor(ctx, svc, call.Member, 0)
-			if err != nil {
-				return preview, err
-			}
-			defer cred.Ops.Close()
-			active = &opsCredentialExecution{credential: cred, binding: binding}
-		}
-		preview.Reason = redactCredential(reason, active.credential).(string)
-		if svc.CatalogID == "aliyun" && (tool.Name == "create_server" || tool.Name == "start_server") {
-			var saved opsStoredPreview
-			_ = json.Unmarshal(call.Preview, &saved)
-			ctx = opsconn.WithAliyunQuote(ctx, saved.ServerQuote)
-			preview.QuoteRef = saved.QuoteRef
-			if saved.ServerQuote != nil && tool.Name == "start_server" {
-				args, _ = json.Marshal(map[string]string{"instanceId": saved.ServerQuote.Spec.InstanceID, "region": saved.ServerQuote.Spec.Region})
-			}
-		}
-		raw, err := a.mcp.upstream.opsVendorCall(ctx, svc, call.Member, active.credential, active.binding.UpdatedAt, definition.PreviewTool, args, call.ID)
-		if err != nil {
-			return preview, err
-		}
-		if isOpsDeleteTarget(svc.CatalogID, tool.Name) {
-			item, err := opsDeleteTarget(svc.CatalogID, args, raw)
-			if err != nil {
-				return preview, err
-			}
-			preview.Deletes = []wire.OpsPreviewItem{item}
-			fields, _ = json.Marshal(struct {
-				Target         wire.OpsPreviewItem
-				BindingVersion int64
-			}{item, active.binding.UpdatedAt})
-		} else if err := json.Unmarshal(raw, &preview); err != nil {
-			return preview, err
-		}
-		if tool.Name == "release_server" && svc.CatalogID == "aliyun" {
-			var plan struct {
-				DeleteGroups []string `json:"deleteGroups"`
-				ReleaseEIPID string   `json:"releaseEipId"`
-			}
-			if err := json.Unmarshal(raw, &plan); err != nil {
-				return preview, err
-			}
-			preview.Reconcile = &opsconn.ReconcileTarget{DeleteGroups: plan.DeleteGroups, ReleaseEIPID: plan.ReleaseEIPID}
-		}
-		if preview.ServerQuote != nil {
-			spec := preview.ServerQuote.Spec
-			preview.Reconcile = &opsconn.ReconcileTarget{Region: spec.Region, InstanceID: spec.InstanceID, NeedsEIP: spec.PublicIP == "eip"}
-		}
-		if opsRisk(tool) == "cost" && preview.Quote == nil {
-			return preview, mcpFailure("ops_upstream_rejected", "")
-		}
-		connector := opsconn.For(entry, nil)
-		if connector != nil && fields == nil {
-			fields = connector.HashFields(tool.Name, raw)
-			if svc.CatalogID == "aliyun" && (tool.Name == "associate_eip" || tool.Name == "sync_ingress_profile") {
-				preview.VendorFields = fields
-			}
-		}
-	}
-	if preview.ServerQuote != nil {
-		args = nil
-	}
-	preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, fields)
+	preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, nil)
 	return preview, nil
-}
-
-func isOpsDeleteTarget(catalog, tool string) bool {
-	return catalog == "postmark" && tool == "delete_domain" || catalog == "cloudflare" && tool == "delete_dns_record"
-}
-
-func opsDeleteTarget(catalog string, args, raw json.RawMessage) (wire.OpsPreviewItem, error) {
-	if catalog == "postmark" {
-		var input struct{ DomainID int64 }
-		var target struct {
-			ID   int64
-			Name string
-		}
-		if json.Unmarshal(args, &input) != nil || json.Unmarshal(raw, &target) != nil ||
-			input.DomainID <= 0 || target.ID != input.DomainID || strings.TrimSpace(target.Name) == "" {
-			return wire.OpsPreviewItem{}, errOpsDeleteTarget
-		}
-		return wire.OpsPreviewItem{Kind: "mail_domain", Name: target.Name}, nil
-	}
-	var input struct{ ZoneID, RecordID string }
-	var target struct {
-		ID, Name, Type, Content string
-		ZoneID                  string `json:"zone_id"`
-	}
-	if json.Unmarshal(args, &input) != nil || json.Unmarshal(raw, &target) != nil ||
-		input.ZoneID == "" || input.RecordID == "" || target.ID != input.RecordID ||
-		target.ZoneID != "" && target.ZoneID != input.ZoneID ||
-		strings.TrimSpace(target.Name) == "" || strings.TrimSpace(target.Type) == "" {
-		return wire.OpsPreviewItem{}, errOpsDeleteTarget
-	}
-	return wire.OpsPreviewItem{Kind: "dns_record", Name: target.Name, Detail: &wire.LocalText{
-		ZH: target.Type + "，" + target.Content, EN: target.Type + ", " + target.Content,
-	}}, nil
 }
 
 func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason, key string) (opsCall, []string, error) {
@@ -416,12 +259,8 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		return call, nil, err
 	}
 	call.PreviewHash = preview.PreviewHash
-	var previewArgs json.RawMessage
-	if svc.AddonInstallID == "" && (svc.CatalogID == "aliyun" || svc.CatalogID == "volcengine") {
-		previewArgs = args
-	}
 	preview.PriorUnknown = priorUnknown
-	call.savePreview(preview, previewArgs)
+	call.savePreview(preview)
 	call.ArgsCT, err = a.sealMCP("ops-call-args|"+call.ID, string(args))
 	if err != nil {
 		return call, nil, err
@@ -552,7 +391,7 @@ func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsC
 	locale := a.accountAgentLocale(viewer)
 	view := wire.OpsCallView{
 		CallID: call.ID, ServiceID: call.ServiceID, ServiceName: svc.DisplayName, Tool: call.Tool,
-		ToolLabel: a.opsToolLabel(svc.CatalogID, call.Tool, locale), CatalogID: svc.CatalogID,
+		ToolLabel: a.opsToolLabel(svc, call.Tool, locale), CatalogID: svc.CatalogID,
 		Risk: call.Risk, Status: call.Status, Code: call.Code, Kind: "call", SettledBy: call.DecidedBy,
 		Who:       wire.OpsActor{Kind: "me", SessionID: call.SessionID, ActionID: call.ActionID},
 		CreatedAt: stamp(call.CreatedAt), DecidedAt: stamp(call.DecidedAt), FinishedAt: stamp(call.FinishedAt), ExpiresAt: stamp(call.ExpiresAt),
@@ -598,12 +437,13 @@ func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsC
 }
 
 // opsToolLabel 是操作记录里给人看的动作名：取服务目录里这项工具的显示名，目录里查不到就用通用说法，不回落到工具原名。
-func (a *App) opsToolLabel(catalogID, tool string, locale agenttext.Locale) string {
+func (a *App) opsToolLabel(svc mcpService, tool string, locale agenttext.Locale) string {
 	if tool == opsPolicyTool {
 		return agenttext.T(locale, "ops.policy.label", nil)
 	}
-	if entry, ok := a.mcp.catalog.Find(catalogID); ok {
-		if item, ok := entry.Tool(tool); ok {
+	if entry, ok := a.opsCatalogEntryFor(a.backgroundParent(), svc); ok {
+		if i := slices.IndexFunc(entry.Tools, func(item ext.OpsCatalogTool) bool { return item.Name == tool }); i >= 0 {
+			item := entry.Tools[i]
 			label := item.Label.ZH
 			if locale == agenttext.EN && item.Label.EN != "" || label == "" {
 				label = item.Label.EN
@@ -660,7 +500,6 @@ func (a *App) recordDeniedOpsCall(ctx context.Context, call opsCall, code string
 func opsFailureCode(err error) string {
 	var addonErr addonProblem
 	var needsYou ext.OpsNeedsYou
-	var upstream *opsconn.UpstreamError
 	switch {
 	case err == nil:
 		return ""
@@ -672,32 +511,8 @@ func opsFailureCode(err error) string {
 		return "ops_credential_unusable"
 	case errors.Is(err, ext.ErrMCPCredentialGone):
 		return "mcp_credential_gone"
-	case errors.Is(err, opsconn.ErrInput), errors.Is(err, opsconn.ErrUnknownTool):
-		return err.Error()
-	case errors.Is(err, opsconn.ErrInstanceMissing):
-		return "not_found"
-	case errors.Is(err, errOpsDeleteTarget):
-		return "ops_upstream_rejected"
-	case errors.As(err, &upstream):
-		switch upstream.VendorCode {
-		case "server_sold_out", "Zone.NotOnSale", "OperationDenied.NoStock", "InsufficientResource", "Insufficient.InstanceCapacity":
-			return "server_sold_out"
-		case "InsufficientBalance", "InvalidBalance", "Account.Arrearage", "Insufficient.Balance":
-			return "server_insufficient_balance"
-		case "QuotaExceeded", "QuotaExceeded.Instance", "QuotaExceeded.InstanceType", "QuotaExceeded.MaximumEipInterfaceLimit":
-			return "server_quota_exceeded"
-		case "AccessDenied", "InvalidAccessKey", "SignatureDoesNotMatch", "OperationDenied.AccountWeakVerified":
-			return "ops_permission_denied"
-		case "server_billing_unknown", "ops_readback_mismatch":
-			return upstream.VendorCode
-		case "server_release_blocked", "InvalidOperation.DeletionProtection", "ChargeTypeViolation", "OperationDenied.DeletionProtection",
-			"OperationDenied.PrePaid", "InvalidInstance.DeletionProtection", "InvalidInstanceChargeType.NotSupport":
-			return "server_release_blocked"
-		}
-		if upstream.Status == http.StatusForbidden || upstream.Status == http.StatusUnauthorized {
-			return "ops_permission_denied"
-		}
-		return "ops_upstream_rejected"
+	case mcpUpstreamStatus(err, http.StatusForbidden), mcpUpstreamStatus(err, http.StatusUnauthorized):
+		return "ops_permission_denied"
 	default:
 		switch err.Error() {
 		case "mcp_vault_unreachable", "ops_needs_presence", "server_quote_expired", "ops_preview_stale", "server_release_blocked", "server_billing_unknown",
@@ -712,10 +527,6 @@ func opsInputField(err error) string {
 	var addonErr addonProblem
 	if errors.As(err, &addonErr) {
 		return addonErr.Field
-	}
-	var input *opsconn.InputFieldError
-	if errors.As(err, &input) {
-		return input.Field
 	}
 	var problem mcpError
 	if errors.As(err, &problem) {
@@ -742,13 +553,13 @@ func opsResultStatus(risk string, result json.RawMessage, err error) (string, st
 		if errors.As(err, &hook) {
 			return "failed", hook.Error()
 		}
-		var upstream *opsconn.UpstreamError
+		var upstream *mcpUpstreamError
 		code := opsFailureCode(err)
 		if code == "ops_outcome_unknown" {
 			return "unknown", code
 		}
 		if risk != "read" && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
-			errors.As(err, &upstream) && upstream.Status >= 500 || code == "mcp_machine_interrupted" ||
+			errors.As(err, &upstream) && upstream.status >= 500 || code == "mcp_machine_interrupted" ||
 			code == "mcp_upstream_unreachable" || code == "mcp_upstream_timeout") {
 			return "unknown", "ops_outcome_unknown"
 		}
@@ -780,6 +591,11 @@ func (a *App) authorizeOpsTool(ctx context.Context, member, serviceID, name stri
 	}
 	if service.ID == "" {
 		return service, tool, mcpFailure("mcp_service_not_found", "")
+	}
+	if service.AddonInstallID == "" {
+		if _, pinned := a.opsPin(service.CatalogID); pinned {
+			return service, tool, addonProblem{Code: "plugin_unavailable", ServiceID: service.ID}
+		}
 	}
 	tools, err := e.tools(ctx, service.ID)
 	if err != nil {
@@ -831,10 +647,7 @@ func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mc
 	if svc.AddonInstallID != "" {
 		var preview opsStoredPreview
 		_ = json.Unmarshal(call.Preview, &preview)
-		return a.executeAddonTool(ctx, call, svc, tool, args, en, credential, binding, preview.VendorFields)
-	}
-	if call.Via == "internal" || a.opsToolInternal(svc, tool.Name) {
-		return a.mcp.upstream.opsVendorCall(ctx, svc, call.Member, credential, binding.UpdatedAt, tool.Name, args, call.ID)
+		return a.executeAddonTool(ctx, call, svc, tool, args, en, credential, binding, preview.addonFrozenPreview())
 	}
 	if call.Risk != "read" {
 		ctx = context.WithValue(ctx, mcpPreventToolReplay{}, true)
@@ -868,6 +681,12 @@ func (a *App) recordOpsOutcome(ctx context.Context, call *opsCall, result json.R
 	}
 	override, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if call.AddonVersion != "" && len(call.ArgsCT) != 0 && (call.Status == "succeeded" || call.Status == "unknown") {
+		if service, err := a.mcp.store.getService(override, call.ServiceID); err == nil && service.AddonInstallID != "" {
+			install, definition, err := a.addonOpsDefinition(override, service, call.Tool)
+			call.retainArgs = err == nil && install.Version == call.AddonVersion && definition.Reconcilable
+		}
+	}
 	if err := a.opsCalls().receipt(override, *call, from); err != nil {
 		return err
 	}
@@ -1001,12 +820,7 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 	}
 	defer credential.Ops.Close()
 	preview, err := a.buildOpsPreview(opCtx, call, svc, tool, args, oldPreview.Reason, &opsCredentialExecution{credential, binding})
-	var upstream *opsconn.UpstreamError
-	targetStale := isOpsDeleteTarget(svc.CatalogID, tool.Name) &&
-		(errors.Is(err, errOpsDeleteTarget) || errors.As(err, &upstream) && upstream.Status == http.StatusNotFound) ||
-		// A plugin's previewTool reports a changed target with ops_preview_stale.
-		svc.AddonInstallID != "" && opsFailureCode(err) == "ops_preview_stale"
-	if err != nil && !targetStale && !errors.Is(err, opsconn.ErrAliyunPreviewStale) {
+	if err != nil && opsFailureCode(err) != "ops_preview_stale" {
 		call.Status, call.Code, call.FinishedAt = "failed", opsFailureCode(err), mcpNow()
 		return call, store.receipt(ctx, call, "confirmed")
 	}
@@ -1018,18 +832,12 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 		a.logOpsCallToAction(ctx, call)
 		return call, mcpFailure("ops_preview_stale", "")
 	}
-	if oldPreview.Reconcile != nil {
-		opCtx = opsconn.WithReconcileTarget(opCtx, *oldPreview.Reconcile)
+	if svc.AddonInstallID != "" {
+		preview.PriorUnknown = oldPreview.PriorUnknown
+		preview.Reason = oldPreview.Reason
+		call.Preview, _ = json.Marshal(preview)
 	}
-	opCtx = opsconn.WithAliyunEffect(opCtx, oldPreview.VendorFields)
-	if preview.ServerQuote != nil {
-		opCtx = opsconn.WithAliyunQuote(opCtx, preview.ServerQuote)
-		if tool.Name == "start_server" {
-			spec := preview.ServerQuote.Spec
-			args, _ = json.Marshal(map[string]string{"instanceId": spec.InstanceID, "region": spec.Region})
-		}
-	}
-	changed, err := store.db.ExecContext(ctx, "UPDATE ops_calls SET status='running' WHERE id=? AND status='confirmed'", call.ID)
+	changed, err := store.db.ExecContext(ctx, "UPDATE ops_calls SET status='running',preview_json=? WHERE id=? AND status='confirmed'", []byte(call.Preview), call.ID)
 	if err := mcpRequireWrite(changed, err); err != nil {
 		return call, err
 	}
@@ -1040,10 +848,11 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 }
 
 func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, credential mcpCredential, binding mcpBinding) (json.RawMessage, error) {
-	if svc.AddonInstallID != "" {
-		return a.executeOpsWithCredential(ctx, call, svc, tool, args, false, credential, binding)
+	role := ""
+	if install, definition, err := a.addonOpsDefinition(ctx, svc, tool.Name); err == nil && install.Source == "official" {
+		role = definition.Role
 	}
-	if !a.opsToolInternal(svc, tool.Name) || tool.Name != "create_server" && tool.Name != "release_server" {
+	if !isOpsServerMutationRole(role) || !a.opsToolInternal(svc, tool.Name) {
 		return a.executeOpsWithCredential(ctx, call, svc, tool, args, false, credential, binding)
 	}
 	hooks := installedProvider[ext.OpsInternalHooks](a.plugins, nil)
@@ -1052,10 +861,10 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 	}
 	var approved opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &approved)
-	if approved.ServerQuote != nil && tool.Name == "create_server" {
+	if approved.ServerQuote != nil && role == "create_server" {
 		args, _ = json.Marshal(map[string]string{"quoteId": approved.QuoteRef})
 	}
-	input := ext.OpsInternalCall{Owner: call.Owner, Member: call.Member, ServiceID: svc.ID, Tool: tool.Name,
+	input := ext.OpsInternalCall{Owner: call.Owner, Member: call.Member, ServiceID: svc.ID, Tool: role,
 		Args: args, Via: call.Via, SessionID: call.SessionID, ActionID: call.ActionID, Agent: false,
 		ServerQuote: approved.ServerQuote}
 	prepared, err := hooks.PrepareOpsInternal(ctx, call.ID, input)
@@ -1116,13 +925,32 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 	if err != nil {
 		return ext.OpsCallOutcome{}, err
 	}
-	svc, tool, err := a.authorizeOpsTool(ctx, in.Member, in.ServiceID, in.Tool, true)
+	svc, err := a.mcpVisibleService(ctx, in.Member, in.ServiceID)
 	if err != nil {
 		return ext.OpsCallOutcome{}, err
 	}
+	entry, ok := a.opsCatalogEntryFor(ctx, svc)
+	if !ok {
+		return ext.OpsCallOutcome{}, mcpFailure("mcp_tool_unknown", "")
+	}
+	name := in.Tool
+	if canonical := entry.Standard[in.Tool]; canonical != "" {
+		name = canonical
+	} else if in.Tool == "preview_release_server" && entry.Standard["release_preview"] != "" {
+		name = entry.Standard["release_preview"]
+	}
+	svc, tool, err := a.authorizeOpsTool(ctx, in.Member, in.ServiceID, name, true)
+	if err != nil {
+		return ext.OpsCallOutcome{}, err
+	}
+	install, definition, err := a.addonOpsDefinition(ctx, svc, tool.Name)
+	if err != nil || install.Source != "official" {
+		return ext.OpsCallOutcome{}, mcpFailure("mcp_tool_unknown", "")
+	}
+	role := definition.Role
 	if svc.Scope != "user" || svc.ScopeID != in.Owner ||
-		!(a.opsToolInternal(svc, tool.Name) && (tool.Name == "create_server" || tool.Name == "release_server") ||
-			(tool.Name == "quote_server" || tool.Name == "preview_release_server") && opsRisk(tool) == "read") {
+		!(a.opsToolInternal(svc, tool.Name) && isOpsServerMutationRole(role) ||
+			(role == "quote_server" || role == "release_preview") && opsRisk(tool) == "read") {
 		return ext.OpsCallOutcome{}, mcpFailure("mcp_tool_unknown", "")
 	}
 	if in.PolicyOnly && (!in.Agent || opsRisk(tool) != "read") {
@@ -1130,10 +958,10 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 	}
 	call := newOpsCall(in.Member, in.SessionID, in.ActionID, in.Via, args)
 	call.setTool(svc, tool, args)
-	if in.ServerQuote != nil && svc.CatalogID == "aliyun" && tool.Name == "create_server" {
+	if in.ServerQuote != nil && role == "create_server" {
 		var reference struct{ QuoteID string }
 		_ = json.Unmarshal(args, &reference)
-		call.savePreview(opsStoredPreview{ServerQuote: in.ServerQuote, QuoteRef: reference.QuoteID}, args)
+		call.savePreview(opsStoredPreview{ServerQuote: in.ServerQuote, QuoteRef: reference.QuoteID})
 	}
 	switch opsGate(svc, tool, in.Via, false, in.Agent) {
 	case opsRun:
@@ -1150,6 +978,9 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 		return out, err
 	}
 	call.Status = "running"
+	if err := a.retainAddonOpsArguments(ctx, &call, svc, args); err != nil {
+		return ext.OpsCallOutcome{}, err
+	}
 	if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
 		return ext.OpsCallOutcome{}, err
 	}
@@ -1174,12 +1005,24 @@ func (h opsInternalHost) answer(ctx context.Context, owner, callID, actor, previ
 	if err != nil {
 		return ext.OpsCallOutcome{}, err
 	}
-	if call.Owner != owner || call.Via != "web" && call.Via != "internal" ||
-		call.Tool != "create_server" && call.Tool != "release_server" {
+	if call.Owner != owner || call.Via != "web" && call.Via != "internal" {
+		return ext.OpsCallOutcome{}, mcpFailure("ops_not_approver", "")
+	}
+	service, err := h.app.mcpVisibleService(ctx, owner, call.ServiceID)
+	if err != nil {
+		return ext.OpsCallOutcome{}, err
+	}
+	install, tool, err := h.app.addonOpsDefinition(ctx, service, call.Tool)
+	if err != nil || install.Source != "official" || service.Scope != "user" || service.ScopeID != owner ||
+		!isOpsServerMutationRole(tool.Role) || !h.app.opsToolInternal(service, call.Tool) {
 		return ext.OpsCallOutcome{}, mcpFailure("ops_not_approver", "")
 	}
 	call, err = h.app.answerOpsCall(ctx, callID, actor, previewHash, reject)
 	return opsOutcome(call), err
+}
+
+func isOpsServerMutationRole(role string) bool {
+	return role == "create_server" || role == "release_server"
 }
 
 func opsOutcome(call opsCall) ext.OpsCallOutcome {
@@ -1228,6 +1071,8 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	if a.opsEnabled() {
 		a.reconcileOpsCalls(ctx, now)
 	}
+	_, _ = store.db.ExecContext(ctx, `UPDATE ops_calls SET args_ct=NULL
+		WHERE status IN ('unknown','succeeded') AND args_ct IS NOT NULL AND finished_at_ms<?`, now.Add(-opsReconcileWindow).UnixMilli())
 	cutoff := now.Add(-opsRetention).UnixMilli()
 	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? AND tool<>? LIMIT 1000", cutoff, addonDefaultInstallOp)
 	a.sweepAddonPreparations(ctx, now)
@@ -1238,6 +1083,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	}
 	a.sweepAddonRevocations(ctx)
 	a.retryRecoverableAddons(ctx, now)
+	a.retryOpsAddonBackfill(ctx, now)
 	stale, err := a.mcp.store.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+` FROM mcp_services
 		WHERE catalog_id IS NOT NULL AND addon_install_id IS NULL AND scope='user' AND created_at_ms<? AND NOT EXISTS
 		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state IN ('authorized','expired','revoked'))
@@ -1273,72 +1119,21 @@ func (a *App) runOpsSweeper(ctx context.Context) {
 	a.startSAJobs(ctx, opsSweepJob)
 }
 
+const opsReconcileWindow = time.Hour
+
 func (a *App) reconcileOpsCalls(ctx context.Context, now time.Time) {
 	store := a.opsCalls()
 	rows, err := store.db.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-		WHERE finished_at_ms>=? AND (status='unknown' OR (status='succeeded' AND tool='release_server'
-		AND JSON_LENGTH(JSON_EXTRACT(preview_json,'$.reconcile.deleteGroups'))>0))
-		ORDER BY finished_at_ms,id LIMIT 50`, now.Add(-time.Hour).UnixMilli())
+		WHERE finished_at_ms>=? AND (status='unknown' OR (status='succeeded' AND args_ct IS NOT NULL))
+		ORDER BY finished_at_ms,id LIMIT 50`, now.Add(-opsReconcileWindow).UnixMilli())
 	unknown, err := mcpRows(rows, err, scanOpsCall)
 	if err != nil {
 		return
 	}
 	for _, call := range unknown {
 		svc, err := a.mcp.store.getService(ctx, call.ServiceID)
-		if err != nil {
-			continue
-		}
-		if svc.AddonInstallID != "" {
+		if err == nil && svc.AddonInstallID != "" {
 			a.reconcileAddonCall(ctx, svc, call)
-			continue
 		}
-		entry, found := a.mcp.catalog.Find(svc.CatalogID)
-		tool, _ := entry.Tool(call.Tool)
-		if !found || !tool.Reconcilable {
-			continue
-		}
-		func() {
-			var preview opsStoredPreview
-			_ = json.Unmarshal(call.Preview, &preview)
-			callCtx, cancel := context.WithTimeout(a.opsCredentialContext(ctx, svc, call.ID), 8*time.Second)
-			defer cancel()
-			cred, _, err := a.credentialFor(callCtx, svc, call.Member, 0)
-			if err != nil {
-				return
-			}
-			defer cred.Ops.Close()
-			connector := opsconn.For(entry, func(req *http.Request) (*http.Response, error) {
-				return a.mcp.upstream.outbound.do(svc.outboundFor(call.Member, "call"), req)
-			})
-			if connector == nil {
-				return
-			}
-			if preview.Reconcile != nil {
-				callCtx = opsconn.WithReconcileTarget(callCtx, *preview.Reconcile)
-			}
-			callCtx = opsconn.WithAliyunQuote(callCtx, preview.ServerQuote)
-			outcome, err := connector.Reconcile(callCtx, cred.Ops, call.Tool, call.ID)
-			if err != nil || outcome.Status != "succeeded" && outcome.Status != "failed" {
-				return
-			}
-			if call.Status == "succeeded" {
-				if preview.Reconcile == nil {
-					return
-				}
-				preview.Reconcile.DeleteGroups = nil
-				raw, err := json.Marshal(preview)
-				if err == nil {
-					_, _ = store.db.ExecContext(ctx, "UPDATE ops_calls SET preview_json=? WHERE id=? AND status='succeeded'", raw, call.ID)
-				}
-				return
-			}
-			call.Status, call.Code, call.FinishedAt = outcome.Status, "", now.UnixMilli()
-			if len(outcome.Result) <= 16<<10 {
-				call.Result = outcome.Result
-			}
-			if err := store.receipt(ctx, call, "unknown"); err == nil {
-				a.emitOpsSettlement(ctx, call.ID)
-			}
-		}()
 	}
 }

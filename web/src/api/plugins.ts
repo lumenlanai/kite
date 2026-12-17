@@ -33,7 +33,7 @@ export interface PluginInstallInput {
   idempotencyKey: string
 }
 
-/** 「接入我自己的服务」表单。服务名由这里按地址生成（见 suggestServiceName），不让人填。 */
+/** 「接入我自己的服务」表单。服务名由服务端按地址生成，不让人填。 */
 export interface PluginServiceInput {
   displayName: string
   endpoint: string
@@ -63,6 +63,14 @@ export interface PluginMachine { id: string; name: string; online: boolean }
 
 /** 更新前后能做的事的差异（来自 availableDiff）。 */
 export interface PluginDiffLine { change: 'added' | 'removed' | 'stricter'; label: LocalText; note?: LocalText }
+
+/** 第三方的新版本在确认前又变了：带回最新内容，界面刷新后请用户再看一遍。 */
+export class PluginUpdateChangedError extends Error {
+  constructor(public plugin: PluginView) {
+    super('plugin_update_changed')
+    this.name = 'PluginUpdateChangedError'
+  }
+}
 
 export class PluginApiError extends Error {
   constructor(
@@ -144,21 +152,7 @@ export async function fetchPluginIconURL(sha: string): Promise<string> {
   }
 }
 
-// ── 自建服务 / 说明的名字：由这里按地址、标题生成，撞名时加后缀重试（规则同 relay：服务 `^[a-z][a-z0-9-]{1,15}$`，说明 `^[a-z][a-z0-9-]{0,63}$`）──
-const NAME_SKIP = new Set(['kite', 'lumenlan', 'cli', 'mcp', 'ext', 'deerlight', 'robin', 'flicker', 'keytail', 'beemail', 'lumi', 'platform', 'api', 'www', 'com', 'net', 'org', 'co', 'gov', 'edu', 'ac'])
-function suggestServiceName(endpoint: string): string {
-  let host = ''
-  try { host = new URL(endpoint.trim()).hostname.toLowerCase() } catch { return 'service' }
-  if (/^[\d.]+$/.test(host) || host.includes(':')) return 'service'
-  const labels = host.split('.')
-  if (labels.length > 1) labels.pop()
-  return labels.find((l) => !NAME_SKIP.has(l) && /^[a-z][a-z0-9-]{1,15}$/.test(l)) ?? 'service'
-}
 const randomTail = (n: number) => Array.from({ length: n }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('')
-function suggestGuideName(title: string): string {
-  const ascii = title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
-  return /^[a-z]/.test(ascii) ? ascii : `guide-${randomTail(6)}`
-}
 
 /** 更新前后的差异：新增、去掉、风险变严（风险档位变严才写成「变严」，变松不提示）。 */
 export function upgradeDiffLines(p: PluginView): PluginDiffLine[] {
@@ -205,11 +199,19 @@ export const pluginsApi = {
     if (mocked()) return (await mock()).setState(id, state, runOn)
     return call('POST', `/plugins/${enc(id)}:set-state`, { state, ...(runOn ? { runOn } : {}) })
   },
-  /** 更新到新版本：先按目录里的新版本读一次预览取得确认哈希，再提交（第三方读不到预览时不带哈希，由服务端判断）。 */
+  /**
+   * 更新到新版本：先取得确认哈希再提交。官方按目录里的新版本读一次预览；第三方先检查一次更新，
+   * 新版本与用户眼前看到的不同（地址上又换了），就不提交，抛 PluginUpdateChangedError 带回最新内容。
+   */
   async upgrade(p: PluginView): Promise<PluginView> {
     if (mocked()) return (await mock()).upgrade(p.installId)
     let previewHash = ''
     if (p.source !== 'third_party') previewHash = (await call<PluginInstallPreview>('POST', '/plugins/inspect', { name: p.name, version: p.availableVersion })).previewHash
+    else {
+      const fresh = await call<PluginView>('POST', `/plugins/${enc(p.installId)}:check-update`, {})
+      if (!fresh.availableVersion || fresh.availableVersion !== p.availableVersion || !fresh.availablePreviewHash) throw new PluginUpdateChangedError(fresh)
+      previewHash = fresh.availablePreviewHash
+    }
     const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: p.availableVersion ?? '', previewHash })
     return r.plugin ?? (await call<PluginView>('GET', `/plugins/${enc(p.installId)}`))
   },
@@ -248,7 +250,7 @@ export const pluginsApi = {
   // ── 自建 · 服务 ──
   async checkService(input: PluginServiceInput): Promise<PluginServiceCheck> {
     if (mocked()) return (await mock()).checkService(input)
-    const { check } = await mcpApi.check(serviceBody(input, suggestServiceName(input.endpoint)))
+    const { check } = await mcpApi.check(serviceBody(input))
     return { tools: check.tools, authKind: check.authKind === 'none' || check.authKind === 'token' ? check.authKind : 'oauth' }
   },
   /** 自建服务现在的逐项能力与可用情况（编辑表单逐项改它）；认不出这个服务时是空的。 */
@@ -273,18 +275,10 @@ export const pluginsApi = {
       if (input.token) await mcpApi.bindToken(current.installId, input.token)
       return call('GET', `/plugins/${enc(current.installId)}`)
     }
-    const base = suggestServiceName(input.endpoint)
-    for (let n = 1; ; n++) {
-      const name = n === 1 ? base : `${base.slice(0, 13)}-${n}`
-      try {
-        const body = serviceBody(input, name)
-        const saved = await mcpApi.add({ ...body, ...(input.tools ? { tools: input.tools } : {}) })
-        if (input.token) await mcpApi.bindToken(saved.id, input.token)
-        return call('GET', `/plugins/${enc(saved.id)}`)
-      } catch (e) {
-        if (!(e instanceof Error) || (e as { code?: string }).code !== 'mcp_name_taken' || n >= 9) throw e
-      }
-    }
+    // 名字留空，由服务端按地址起名并避开已有的。
+    const saved = await mcpApi.add({ ...serviceBody(input), ...(input.tools ? { tools: input.tools } : {}) })
+    if (input.token) await mcpApi.bindToken(saved.id, input.token)
+    return call('GET', `/plugins/${enc(saved.id)}`)
   },
   /** 登录：每人用自己账号的服务返回登录页地址（新窗口打开）；填令牌的服务直接存好。 */
   async signIn(p: PluginView, token?: string): Promise<{ authorizeUrl?: string; plugin?: PluginView }> {
@@ -314,23 +308,17 @@ export const pluginsApi = {
       return call('GET', `/plugins/${enc(current.installId)}`)
     }
     const scope = input.audience === 'team' ? 'team' : 'user'
-    const base = suggestGuideName(input.title)
-    for (let n = 1; ; n++) {
-      try {
-        const saved = await mcpApi.addSkill({ scope, ...(scope === 'team' && input.scopeId ? { scopeId: input.scopeId } : {}), name: n === 1 ? base : `${base.slice(0, 58)}-${n}`, title: input.title, summary: input.when, body: input.body, toolRefs: input.refs })
-        return call('GET', `/plugins/${enc(saved.id)}`)
-      } catch (e) {
-        if ((e as { code?: string }).code !== 'skill_name_taken' || n >= 9) throw e
-      }
-    }
+    // 名字留空，由服务端按标题起名并避开已有的。
+    const saved = await mcpApi.addSkill({ scope, ...(scope === 'team' && input.scopeId ? { scopeId: input.scopeId } : {}), name: '', title: input.title, summary: input.when, body: input.body, toolRefs: input.refs })
+    return call('GET', `/plugins/${enc(saved.id)}`)
   },
 }
 
-function serviceBody(input: PluginServiceInput, name: string): MCPServiceInput {
+function serviceBody(input: PluginServiceInput): MCPServiceInput {
   return {
     scope: input.audience === 'team' ? 'team' : 'user',
     ...(input.audience === 'team' && input.scopeId ? { scopeId: input.scopeId } : {}),
-    name,
+    name: '',
     displayName: input.displayName,
     endpoint: input.endpoint.trim(),
     auth: { kind: input.authKind },

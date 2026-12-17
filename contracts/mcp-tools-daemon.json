@@ -92,9 +92,6 @@
       "name": "kite_close_session"
     },
     {
-      "name": "kite_connect_ops_service"
-    },
-    {
       "name": "kite_create_action_draft"
     },
     {
@@ -365,16 +362,10 @@
       "name": "kite_list_machines"
     },
     {
-      "name": "kite_list_mcp_services"
-    },
-    {
       "name": "kite_list_member_events"
     },
     {
       "name": "kite_list_ops_calls"
-    },
-    {
-      "name": "kite_list_ops_catalog"
     },
     {
       "name": "kite_list_ops_credentials"
@@ -405,9 +396,6 @@
     },
     {
       "name": "kite_list_sessions"
-    },
-    {
-      "name": "kite_list_skills"
     },
     {
       "name": "kite_list_ssh_servers"

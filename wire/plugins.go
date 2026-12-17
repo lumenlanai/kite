@@ -58,36 +58,39 @@ type PluginCard struct {
 }
 
 type PluginView struct {
-	InstallID        string            `json:"installId"` // package: ad_…；custom_tools: mcp_…；custom_guide: skill_…
-	Kind             PluginKind        `json:"kind"`
-	Name             string            `json:"name"`
-	IconSHA256       string            `json:"iconSha256,omitempty"`
-	ToolPrefix       string            `json:"toolPrefix,omitempty"` // 仅 package
-	DisplayName      LocalText         `json:"displayName"`
-	Description      LocalText         `json:"description"`
-	Category         string            `json:"category"`          // custom_* 固定为 "custom"
-	Version          string            `json:"version,omitempty"` // 仅 package
-	Source           PluginSource      `json:"source"`
-	Publisher        string            `json:"publisher,omitempty"`
-	Scope            MCPSource         `json:"scope"`
-	State            string            `json:"state"`
-	Code             string            `json:"code,omitempty"`
-	RunOn            PluginRunOn       `json:"runOn"` // custom_tools: kind="remote"，有访问来源电脑时带 machineId
-	ServiceID        string            `json:"serviceId,omitempty"`
-	SkillID          string            `json:"skillId,omitempty"` // custom_guide
-	CredentialState  string            `json:"credentialState"`
-	CredentialLabel  *LocalText        `json:"credentialLabel,omitempty"`
-	Policy           *OpsPolicy        `json:"policy,omitempty"`
-	AvailableVersion string            `json:"availableVersion,omitempty"`
-	AvailableDiff    *PluginDiff       `json:"availableDiff,omitempty"`
-	MissingTools     []string          `json:"missingTools,omitempty"`
-	Permissions      PluginPermissions `json:"permissions"` // custom_tools: 工具与生效档位来自工具行；custom_guide: 空
-	Cards            []PluginCard      `json:"cards"`
-	LastUse          *PluginLastUse    `json:"lastUse,omitempty"`
-	Custom           *PluginCustom     `json:"custom,omitempty"`
-	Editable         bool              `json:"editable"`
-	Retryable        bool              `json:"retryable,omitempty"`   // failed / broken with a recoverable code
-	AutoRetryAt      string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
+	InstallID        string       `json:"installId"` // package: ad_…；custom_tools: mcp_…；custom_guide: skill_…
+	Kind             PluginKind   `json:"kind"`
+	Name             string       `json:"name"`
+	IconSHA256       string       `json:"iconSha256,omitempty"`
+	ToolPrefix       string       `json:"toolPrefix,omitempty"` // 仅 package
+	DisplayName      LocalText    `json:"displayName"`
+	Description      LocalText    `json:"description"`
+	Category         string       `json:"category"`          // custom_* 固定为 "custom"
+	Version          string       `json:"version,omitempty"` // 仅 package
+	Source           PluginSource `json:"source"`
+	Publisher        string       `json:"publisher,omitempty"`
+	Scope            MCPSource    `json:"scope"`
+	State            string       `json:"state"`
+	Code             string       `json:"code,omitempty"`
+	RunOn            PluginRunOn  `json:"runOn"` // custom_tools: kind="remote"，有访问来源电脑时带 machineId
+	ServiceID        string       `json:"serviceId,omitempty"`
+	SkillID          string       `json:"skillId,omitempty"` // custom_guide
+	CredentialState  string       `json:"credentialState"`
+	CredentialLabel  *LocalText   `json:"credentialLabel,omitempty"`
+	Policy           *OpsPolicy   `json:"policy,omitempty"`
+	AvailableVersion string       `json:"availableVersion,omitempty"`
+	AvailableDiff    *PluginDiff  `json:"availableDiff,omitempty"`
+	// AvailablePreviewHash confirms the update a third-party check just found;
+	// only the check's own reply carries it.
+	AvailablePreviewHash string            `json:"availablePreviewHash,omitempty"`
+	MissingTools         []string          `json:"missingTools,omitempty"`
+	Permissions          PluginPermissions `json:"permissions"` // custom_tools: 工具与生效档位来自工具行；custom_guide: 空
+	Cards                []PluginCard      `json:"cards"`
+	LastUse              *PluginLastUse    `json:"lastUse,omitempty"`
+	Custom               *PluginCustom     `json:"custom,omitempty"`
+	Editable             bool              `json:"editable"`
+	Retryable            bool              `json:"retryable,omitempty"`   // failed / broken with a recoverable code
+	AutoRetryAt          string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
 }
 
 type PluginLastUse struct {

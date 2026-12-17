@@ -888,7 +888,13 @@
     "Reason": "statemachine",
     "Note": "Stores content-addressed icons from verified plugin packages.",
     "Home": "addon",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "addon_backfill.go",
+        "Kind": "migration",
+        "Note": "Store the icon of each preloaded package resolved while migrating connections."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Keep signed or installed icons; sweep unreferenced third-party icons after 24 hours.",
@@ -923,6 +929,11 @@
         "File": "addon_store.go",
         "Kind": "read",
         "Note": "Load plugin prefixes with their linked service IDs at startup."
+      },
+      {
+        "File": "addon_backfill.go",
+        "Kind": "migration",
+        "Note": "Insert migrated installations and remove orphaned installations during link repair."
       }
     ],
     "RuntimeColumns": null,
@@ -3877,6 +3888,16 @@
         "File": "addon_store.go",
         "Kind": "read",
         "Note": "Resolve linked service IDs when loading plugin prefixes or resuming remote plugin preparation."
+      },
+      {
+        "File": "addon_backfill.go",
+        "Kind": "read",
+        "Note": "Read connections that need plugin installation links."
+      },
+      {
+        "File": "addon_backfill.go",
+        "Kind": "migration",
+        "Note": "Link migrated connections and clear dangling plugin references."
       }
     ],
     "RuntimeColumns": null,
@@ -4511,6 +4532,11 @@
         "File": "bot_http.go",
         "Kind": "read",
         "Note": "Automation run detail and deletion preview read the run's ops confirmations."
+      },
+      {
+        "File": "addon_exec.go",
+        "Kind": "merge",
+        "Note": "Merge the plugin's reconciliation result and clear retained arguments after cleanup."
       }
     ],
     "RuntimeColumns": null,
@@ -5250,7 +5276,13 @@
     "Reason": "statemachine",
     "Note": "Resolve effective skill state on each read.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "addon_backfill.go",
+        "Kind": "migration",
+        "Note": "Remove plugin guides whose installation no longer exists."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Removed when withdrawn or when its personal owner is deleted.",

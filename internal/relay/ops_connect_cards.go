@@ -126,16 +126,16 @@ func (a *App) opsConnectCardView(ctx context.Context, owner, id string) (gin.H, 
 		out["plugin"] = a.addonView(ctx, owner, install, service, manifest)
 		return out, nil
 	}
-	entry, found := a.mcp.catalog.Find(view.CatalogID)
-	if !found {
-		return out, nil
-	}
 	effective, err := a.resolveMCP(ctx, owner)
 	if err != nil {
 		return nil, err
 	}
 	for _, svc := range effective.services {
 		if svc.Scope != "user" || svc.ScopeID != owner || svc.CatalogID != view.CatalogID {
+			continue
+		}
+		entry, found := a.opsCatalogEntryFor(ctx, svc)
+		if !found {
 			continue
 		}
 		access, binding, err := effective.serviceAccess(ctx, svc)

@@ -23,7 +23,7 @@ import { usePluginsHub } from '../plugins/usePluginsHub'
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error'] }>()
 const ui = useSettingsUiStore()
 const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close() })
-const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, onSaved, onConfirmed, onSignedIn } = hub
+const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
 hub.mount()
 const catalog = usePluginCatalog(query, findCat)
 
@@ -89,7 +89,7 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
             @back="backFromAdd" @saved="(id, name) => onSaved(id, name, view.v === 'guide' && view.id ? 'plugins.toast.saved' : 'plugins.toast.added')"
           />
           <PluginSignIn v-else-if="view.v === 'signin' && byId(view.id)" :key="`i${viewKey}`" :plugin="byId(view.id)!" @back="back" @done="onSignedIn" />
-          <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" />
+          <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" @changed="onUpdateChanged" />
           <template v-else-if="sel">
             <PluginGuideDetail v-if="sel.kind === 'custom_guide'" :key="`dg${sel.installId}`" :plugin="sel" :plugins="list ?? []" @act="act" />
             <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" @act="act" @policy="setPolicy" />

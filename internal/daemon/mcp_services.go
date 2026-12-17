@@ -372,7 +372,7 @@ func mcpServiceCatalogTools(list wire.MCPServicesList) []mcpTool {
 
 func mcpGuideTool(name string) bool {
 	switch name {
-	case sessiontools.ReadSkill, sessiontools.ListSkills, sessiontools.ListMCPServices:
+	case sessiontools.ReadSkill:
 		return true
 	default:
 		return false

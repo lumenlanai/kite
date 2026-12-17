@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -897,6 +898,11 @@ type mcpPrivateUpstreamPolicy struct {
 func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpPrivateUpstreamPolicy) error {
 	cfg.addonIndexURL = strings.TrimSpace(getenv("KITE_ADDON_INDEX_URL", ""))
 	cfg.addonDir = strings.TrimSpace(getenv("KITE_ADDON_DIR", ""))
+	if cfg.addonDir == "" {
+		if executable, err := os.Executable(); err == nil {
+			cfg.addonDir = filepath.Join(filepath.Dir(executable), "addons")
+		}
+	}
 	cfg.addonRunnerMode = strings.TrimSpace(getenv("KITE_ADDON_RUNNER", "child"))
 	cfg.addonRunnerURL = strings.TrimSpace(getenv("KITE_ADDON_RUNNER_URL", ""))
 	cfg.addonRunnerTokenFile = strings.TrimSpace(getenv("KITE_ADDON_RUNNER_TOKEN_FILE", ""))

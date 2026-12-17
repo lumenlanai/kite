@@ -24,11 +24,17 @@ func init() {
 		Name: "addon_icons", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
 		Note:      "Stores content-addressed icons from verified plugin packages.",
 		Retention: "Keep signed or installed icons; sweep unreferenced third-party icons after 24 hours.",
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Store the icon of each preloaded package resolved while migrating connections."},
+		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "addon_installs", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
 		Note: "Records installed package versions, scope and lifecycle state.", Retention: "Keep until the plugin is uninstalled.",
-		CrossCut: []dbpolicy.CrossRef{{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Load plugin prefixes with their linked service IDs at startup."}},
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Load plugin prefixes with their linked service IDs at startup."},
+			{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Insert migrated installations and remove orphaned installations during link repair."},
+		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "addon_index_state", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,

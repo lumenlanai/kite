@@ -62,9 +62,9 @@ func (a *App) postOpsCredentials(c *gin.Context) {
 		writeOpsReply(c, nil, mcpFailure("mcp_input_invalid", "credentialId"))
 		return
 	}
-	entry, found := a.mcp.catalog.Find(input.CatalogID)
-	if !found {
-		writeOpsReply(c, nil, mcpFailure("ops_catalog_unknown", "catalogId"))
+	_, entry, err := a.opsCatalogCandidate(c.Request.Context(), input.CatalogID)
+	if err != nil {
+		writeOpsReply(c, nil, err)
 		return
 	}
 	chooser := a.opsCredentialChooser()

@@ -3,7 +3,7 @@
 // 主操作在设置弹框底栏（危险操作朱红），取消靠标题行「‹ 返回」。
 import { computed, onMounted, ref } from 'vue'
 import { lt } from '../../util/opsFormat'
-import { pluginsApi, upgradeDiffLines, type PluginMachine, type PluginRunOn, type PluginView } from '../../api/plugins'
+import { pluginsApi, PluginUpdateChangedError, upgradeDiffLines, type PluginMachine, type PluginRunOn, type PluginView } from '../../api/plugins'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
@@ -11,7 +11,7 @@ import { pname, pt } from './pluginText'
 
 export type ConfirmKind = 'uninstall' | 'upgrade' | 'runOn'
 const props = defineProps<{ kind: ConfirmKind; plugin: PluginView }>()
-const emit = defineEmits<{ back: []; done: [kind: ConfirmKind, plugin: PluginView | null] }>()
+const emit = defineEmits<{ back: []; done: [kind: ConfirmKind, plugin: PluginView | null]; changed: [plugin: PluginView] }>()
 
 const p = computed(() => props.plugin)
 const name = computed(() => pname(p.value))
@@ -51,8 +51,10 @@ async function confirm() {
       const to: PluginRunOn = runKind.value === 'machine' ? { kind: 'machine', machineId: machine.value, machineName: machines.value.find((m) => m.id === machine.value)?.name } : { kind: 'cloud' }
       emit('done', 'runOn', await pluginsApi.setState(p.value.installId, 'active', to))
     }
-  } catch {
-    failed.value = pt('plugins.toast.failed')
+  } catch (e) {
+    // 新版本在确认前又变了：交回最新内容（差异随之刷新），由浮层说明，不提交。
+    if (e instanceof PluginUpdateChangedError) emit('changed', e.plugin)
+    else failed.value = pt('plugins.toast.failed')
   } finally {
     busy.value = false
   }

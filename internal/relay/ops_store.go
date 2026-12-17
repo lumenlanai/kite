@@ -25,7 +25,10 @@ func init() {
 		Name: "ops_calls", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
 		Retention: "Kept for 180 days, except one credential-free default-install receipt per plugin and member until account deletion.",
 		Note:      "Durable operation history and concurrent approval state.",
-		CrossCut:  []dbpolicy.CrossRef{{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail and deletion preview read the run's ops confirmations."}},
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail and deletion preview read the run's ops confirmations."},
+			{File: "addon_exec.go", Kind: dbpolicy.CrossMerge, Note: "Merge the plugin's reconciliation result and clear retained arguments after cleanup."},
+		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "ops_call_decisions", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
@@ -46,6 +49,7 @@ type opsCall struct {
 	DecidedBy                                         string
 	Preview, Result                                   json.RawMessage
 	ArgsCT                                            []byte
+	retainArgs                                        bool
 	CreatedAt, DecidedAt, FinishedAt, ExpiresAt       int64
 }
 
@@ -133,10 +137,13 @@ func (s opsCallStore) exactCall(ctx context.Context, call opsCall) (opsCall, err
 		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey))
 }
 
+// opsEquivalentCall answers a replay of the same key with its call, settled or
+// not. A different key only joins a call still in flight: a settled call is
+// never handed back as the result of a new request.
 func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, error) {
 	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
 		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL
-		AND (idem_key=? OR (created_at_ms>=? AND status NOT IN ('stale','expired','unknown','rejected')
+		AND (idem_key=? OR (created_at_ms>=? AND status IN ('awaiting_confirmation','confirmed','running')
 			AND (tool<>'kite.set_policy' OR status='awaiting_confirmation')))
 		ORDER BY (idem_key=?) DESC, created_at_ms DESC, id DESC LIMIT 1`,
 		call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey,
@@ -193,8 +200,8 @@ func (s opsCallStore) receipt(ctx context.Context, call opsCall, from string) er
 }
 
 func settleOpsCall(ctx context.Context, writer mcpSQLWriter, call opsCall, from string) error {
-	result, err := writer.ExecContext(ctx, `UPDATE ops_calls SET status=?,code=?,result_json=?,args_ct=NULL,finished_at_ms=?
-		WHERE id=? AND status=?`, call.Status, mcpNullableString(call.Code), []byte(call.Result), call.FinishedAt, call.ID, from)
+	result, err := writer.ExecContext(ctx, `UPDATE ops_calls SET status=?,code=?,result_json=?,args_ct=IF(?,args_ct,NULL),finished_at_ms=?
+		WHERE id=? AND status=?`, call.Status, mcpNullableString(call.Code), []byte(call.Result), call.retainArgs, call.FinishedAt, call.ID, from)
 	return mcpRequireWrite(result, err)
 }
 

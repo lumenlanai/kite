@@ -418,7 +418,6 @@ type OpsCatalogEntry struct {
 	Standard map[string]string `json:"standard"`
 	Tools    []OpsCatalogTool  `json:"tools"`
 	TopUpURL string            `json:"topUpUrl"`
-	Regions  []string          `json:"regions"`
 }
 
 type OpsCatalogAuth struct {

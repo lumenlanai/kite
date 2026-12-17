@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,73 @@ func TestMCPToolNamesContract(t *testing.T) {
 		}
 		_, err := app.agentToolCall(t.Context(), caller, tc.name, json.RawMessage(`{}`))
 		mcpCheck.True(t, tc.text == "" && err == nil || tc.text != "" && err != nil && err.Error() == tc.text, "agentToolCall", tc.name, err)
+	}
+
+	retired := map[string]string{
+		"kite_list_mcp_services":   sessiontools.ListPlugins,
+		"kite_list_skills":         sessiontools.ListPlugins,
+		"kite_list_ops_catalog":    sessiontools.SearchPlugins,
+		"kite_connect_ops_service": sessiontools.InstallPlugin,
+	}
+	app.audit = NewMemAudit(100)
+	rpc := func(bearer, method string, params any) json.RawMessage {
+		t.Helper()
+		request, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		mcpCheck.NoError(t, err)
+		reply := relaytestHTTP(router, bearer).Request(http.MethodPost, "/v1/mcp", json.RawMessage(request))
+		mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+		var out struct{ Result json.RawMessage }
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &out))
+		return out.Result
+	}
+	for _, bearer := range []string{"alice", token} {
+		var catalog struct{ Tools []sessiontools.Tool }
+		mcpCheck.NoError(t, json.Unmarshal(rpc(bearer, "tools/list", nil), &catalog))
+		for _, tool := range catalog.Tools {
+			_, old := retired[tool.Name]
+			mcpCheck.False(t, old)
+		}
+		for name, use := range retired {
+			raw := rpc(bearer, "tools/call", sessiontools.ToolCallParams{Name: name, Arguments: json.RawMessage(`{"value":"compat-audit-canary"}`)})
+			var result sessiontools.ToolResult
+			mcpCheck.NoError(t, json.Unmarshal(raw, &result))
+			mcpCheck.True(t, result.IsError)
+			mcpCheck.Contains(t, string(raw), `"code":"mcp.tool_renamed"`)
+			mcpCheck.Contains(t, string(raw), `"use":"`+use+`"`)
+			mcpCheck.Contains(t, string(raw), `"retryable":false`)
+		}
+	}
+	audit := app.audit.Query(AuditQuery{Kind: "mcp.compat.hit", Limit: 100})
+	mcpCheck.Len(t, audit, len(retired))
+	for _, item := range audit {
+		mcpCheck.JSONEq(t, `{"entry":"session","class":"renamed"}`, item.Detail)
+		mcpCheck.NotContains(t, item.Detail, "compat-audit-canary")
+	}
+	for _, file := range []string{"../../kit/agenttext/catalog/zh.json", "../../kit/agenttext/catalog/en.json",
+		"../../mcptools/kite_skill.json", "../../contracts/mcp-tools-daemon.json"} {
+		raw, err := os.ReadFile(file)
+		mcpCheck.NoError(t, err)
+		var values any
+		mcpCheck.NoError(t, json.Unmarshal(raw, &values))
+		var inspect func(any)
+		inspect = func(value any) {
+			switch v := value.(type) {
+			case string:
+				for name := range retired {
+					mcpCheck.NotContains(t, v, name)
+				}
+			case []any:
+				for _, item := range v {
+					inspect(item)
+				}
+			case map[string]any:
+				for name, item := range v {
+					inspect(name)
+					inspect(item)
+				}
+			}
+		}
+		inspect(values)
 	}
 
 	userTools := app.userSessionTools()

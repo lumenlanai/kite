@@ -130,7 +130,14 @@ func mcpToolErrorResult(err error) map[string]any {
 	}
 	var renamed *sessiontools.RenamedToolError
 	if errors.As(err, &renamed) {
-		out["structuredContent"] = map[string]any{"error": sessiontools.ErrToolRenamed, "use": renamed.Use}
+		fields := map[string]any{"error": sessiontools.ErrToolRenamed, "use": renamed.Use}
+		if renamed.Retire != "" {
+			fields["code"], fields["retryable"] = sessiontools.ErrToolRenamed, false
+			if len(renamed.Hint) != 0 {
+				fields["hint"] = renamed.Hint
+			}
+		}
+		out["structuredContent"] = fields
 	}
 	var refs dispatchTierInUseError
 	if errors.As(err, &refs) {

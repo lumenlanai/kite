@@ -125,7 +125,7 @@ func (a *App) opsPolicyService(ctx context.Context, actor, id string) (mcpServic
 	if err != nil {
 		return svc, err
 	}
-	if _, found := a.mcp.catalog.Find(svc.CatalogID); !found || svc.Scope == "user" && svc.ScopeID != actor {
+	if _, found := a.opsCatalogEntryFor(ctx, svc); !found || svc.Scope == "user" && svc.ScopeID != actor {
 		return svc, mcpFailure("mcp_service_not_found", "")
 	}
 	if _, _, err := a.mcpManageScope(ctx, actor, svc.Scope, svc.ScopeID); err != nil {

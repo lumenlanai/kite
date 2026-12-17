@@ -41,9 +41,17 @@ func TestCardsFollowPackageWithoutCoreChange(t *testing.T) {
 	mcpCheck.NotContains(t, response.Body.String(), "extra")
 	serveAddonFixture(t, app, "1.1.0", cards, json.RawMessage(`{"value":4,
 		"buttons":[{"id":"bad","label":{"en":"Other"},"tool":"different_delete","args":{}}]}`))
-	next, err := app.resolveAddonCandidate(t.Context(), addonInstallInput{URL: origin})
-	mcpCheck.NoError(t, err)
-	response = web.Request(http.MethodPost, path+":upgrade", gin.H{"version": "1.1.0", "previewHash": next.preview(addonInstallInput{}).PreviewHash})
+	// 第三方更新要确认：不带确认哈希一律判过期；检查更新给出哈希，带上它才能更新。
+	response = web.Request(http.MethodPost, path+":upgrade", gin.H{"version": "1.1.0", "previewHash": ""})
+	mcpCheck.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	mcpCheck.Contains(t, response.Body.String(), "plugin_preview_stale")
+	response = web.Request(http.MethodPost, path+":check-update", gin.H{})
+	mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var checked wire.PluginView
+	mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &checked))
+	mcpCheck.Equal(t, "1.1.0", checked.AvailableVersion)
+	mcpCheck.NotEmpty(t, checked.AvailablePreviewHash)
+	response = web.Request(http.MethodPost, path+":upgrade", gin.H{"version": "1.1.0", "previewHash": checked.AvailablePreviewHash})
 	mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	deadline := time.Now().Add(10 * time.Second)
 	for {

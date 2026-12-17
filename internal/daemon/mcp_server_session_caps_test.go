@@ -103,7 +103,7 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 				_, write := tools["reports__write"]
 				_, generic := tools[sessiontools.CallMCPTool]
 				_, guide := tools[sessiontools.ReadSkill]
-				_, registry := tools[sessiontools.ListMCPServices]
+				_, registry := tools[sessiontools.ListPlugins]
 				for _, ops := range sessiontools.OpsTools() {
 					_, offered := tools[ops.Name]
 					if offered != test.read {
@@ -243,7 +243,7 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 		})()
 		warmRemoteCatalog(server, ctx) // 这次读取失败，随即重试
 		localTools, _ := json.Marshal(hubLocal{server}.Tools(ctx))
-		for _, name := range []string{sessiontools.ReadSkill, sessiontools.ListSkills, sessiontools.ListMCPServices, sessiontools.CallMCPTool} {
+		for _, name := range []string{sessiontools.ReadSkill, sessiontools.ListPlugins, sessiontools.CallMCPTool} {
 			if !strings.Contains(string(localTools), name) {
 				t.Fatalf("guide %s missing after catalog failure: %s", name, localTools)
 			}

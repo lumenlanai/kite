@@ -2030,11 +2030,19 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	if s.plugins != nil {
 		renames = s.plugins.toolRenames
 	}
+	requestedName := p.Name
 	p.Name, normalizeErr = renames.NormalizeCall(p.Name)
 	if normalizeErr != nil {
 		result := textResult(normalizeErr.Error(), true)
 		var renamed *sessiontools.RenamedToolError
 		if errors.As(normalizeErr, &renamed) {
+			// compat: see T-14 in transitions.md for the retirement condition.
+			if renamed.Retire != "" && s.del != nil && mcpSessionIDFrom(ctx) != "" {
+				if secretEgressArgsHit(mcpSessionIDFrom(ctx), p.Arguments) {
+					return s.encode(req.ID, textResult(secretArgsRejected, true), nil)
+				}
+				return s.encode(req.ID, s.callActionTool(ctx, requestedName, p.Arguments), nil)
+			}
 			result.StructuredContent = map[string]any{"code": sessiontools.ErrToolRenamed, "use": renamed.Use}
 		}
 		return s.encode(req.ID, result, nil)

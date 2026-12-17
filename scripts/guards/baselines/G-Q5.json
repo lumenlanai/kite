@@ -85,7 +85,6 @@
     "internal/relay/inbox_api.go::App.getDecisionsInbox@200",
     "internal/relay/main.go::New@500",
     "internal/relay/mcp_changes.go::App.previewMCPChange@200",
-    "internal/relay/mcp_gateway.go::App.mcpServicesCall@300",
     "internal/relay/mem_task_writes_ca2.go::memActionDossierStore.rawWriteActionRecordCA2@200",
     "internal/relay/member_events_queue.go::App.dispatchMemberNotices@400",
     "internal/relay/orchestrator_action_lease.go::App.reconcileActionClaims@200",
