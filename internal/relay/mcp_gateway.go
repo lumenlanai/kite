@@ -160,7 +160,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 		if s.AddonInstallID != "" {
 			// compat: daemons without addon.host.v1 cannot run plugin tools,
 			// so their names are left out. Ledger row T-13 in
-			// scripts/guards/transitions.md; remove in v0.51.0.
+			// scripts/guards/transitions.md; remove in 0.51.0.
 			if !canHostAddons {
 				continue
 			}
