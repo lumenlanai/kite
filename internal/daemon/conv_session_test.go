@@ -313,6 +313,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 						t.Fatalf("unexpected orphan open: %+v", req)
 					}
 					opens++
+					deadline = time.After(20 * time.Second) // each replay pass has the same time
 					uploader.onState(state)
 				case f.Type == "conv.ingest" && f.Decode(&batch) == nil:
 					if refuse && refused == 0 && len(batch.Reanchor) > 0 {
