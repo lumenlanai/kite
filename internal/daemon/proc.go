@@ -251,8 +251,8 @@ type ProcSupervisor struct {
 	restartProbeFlight      *restartProbeFlight
 	nativeTelemetryFailures atomic.Uint64
 
-	// kiteToolsMu pairs each Kite tools state change with its session.mcp_state frame.
-	kiteToolsMu sync.Mutex
+	// A map entry marks an active reporter. A nonzero value requests another report.
+	pendingKiteToolsReports map[string]kiteToolsReport // p.mu
 
 	// Per-supervisor read-only observations; separate from startup parameters and restore metadata.
 	// Serialize only OpenCode effort timeout and readback publication.
