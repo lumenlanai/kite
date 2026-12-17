@@ -230,7 +230,7 @@ func TestOpenCodeBridge(t *testing.T) {
 			}
 		}
 	}
-	next := func(typ wire.Type, into any) { nextFrame(link, typ, into) }
+	next := func(typ wire.Type, into any) { t.Helper(); nextFrame(link, typ, into) }
 	reply := func(typ wire.Type, value any) {
 		frame, err := wire.NewFrame(typ, value)
 		if err != nil {
@@ -461,7 +461,7 @@ func TestOpenCodeBridge(t *testing.T) {
 	switchTo("ses_01c2b34df0e7b897c5a0a2d0d2", restartedExport)
 	_, added, _, _ := collect(link, restarted.convStream, func(b wire.ConvIngest) bool { return len(b.Reanchor) > 0 })
 	released := batch
-	switchTo("ses_01c2b34df0e7b897c5a0a2d0d3", export)
+	switchTo("ses_01c2b34df0e7b897c5a0a2d0d1", export)
 	exported("export after the second change did not finish", restarted.openCodeConv, func() bool { return restarted.openCodeConv.native == meta.archiveID })
 	ackBatch(released)
 	collect(link, restarted.convStream, func(b wire.ConvIngest) bool { return len(b.Hides) > 0 })
