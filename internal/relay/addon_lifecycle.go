@@ -1163,7 +1163,7 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	switch state {
 	case "active":
 		switch {
-		case move, install.State == "disabled" && install.RunKind != "remote" && !backfilled:
+		case move, install.State == "disabled" && (install.RunKind == "machine" || install.RunKind == "cloud" && !backfilled):
 			install.State = "installing"
 			install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
 			install.PendingVersion, install.PendingSinceMS = sql.NullString{}, sql.NullInt64{}

@@ -137,7 +137,7 @@ func (a *App) runOpsAddonBackfill(parent context.Context, now time.Time) {
 			pkg.candidate, pkg.err = a.readBackfillPackage(pinByName[service.CatalogID])
 			loaded[service.CatalogID] = pkg
 		}
-		if _, err := a.backfillAddonRow(ctx, service, pkg.candidate, pkg.err); err != nil {
+		if _, err := a.backfillAddonRow(ctx, service, pkg.candidate, pkg.err, false); err != nil {
 			failed = true
 		}
 	}
@@ -277,7 +277,11 @@ func backfillRunOn(service mcpService) wire.PluginRunOn {
 	return wire.PluginRunOn{Kind: "cloud"}
 }
 
-func (a *App) backfillAddonRow(parent context.Context, service mcpService, candidate addonCandidate, packageErr error) (addonInstall, error) {
+// backfillAddonRow links one connection to a new installation. With prepare,
+// an active installation on a computer starts as installing so that computer
+// is sent the package; the startup scan leaves that to the computer's next
+// inventory when it reconnects.
+func (a *App) backfillAddonRow(parent context.Context, service mcpService, candidate addonCandidate, packageErr error, prepare bool) (addonInstall, error) {
 	fail := func(code string, err error) (addonInstall, error) {
 		a.addonBackfill.failures.Store(service.ID, code)
 		a.log.Warn("Unable to migrate operations connection", zap.String("serviceId", service.ID), zap.String("code", code), zap.Error(err))
@@ -300,6 +304,9 @@ func (a *App) backfillAddonRow(parent context.Context, service mcpService, candi
 	}
 	if service.State == "disabled" {
 		install.State = "disabled"
+	} else if prepare && install.RunKind == "machine" {
+		install.State = "installing"
+		install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
 	}
 	install.ManifestJSON, _ = json.Marshal(candidate.Manifest)
 	install.ArtifactsJSON, _ = json.Marshal(candidate.Release.Artifacts)
@@ -386,12 +393,15 @@ func (a *App) retryBackfillService(ctx context.Context, actor string, service mc
 	}
 	pin, _ := a.opsPin(current.CatalogID)
 	candidate, packageErr := a.readBackfillPackage(pin)
-	install, err := a.backfillAddonRow(ctx, current, candidate, packageErr)
+	install, err := a.backfillAddonRow(ctx, current, candidate, packageErr, true)
 	if err != nil {
 		view, _ := a.backfillView(current, true)
 		return view, nil
 	}
 	current.AddonInstallID = install.ID
+	if install.State == "installing" {
+		go a.prepareAddon(a.backgroundParent(), install, current, candidate.Manifest)
+	}
 	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 	return a.addonView(ctx, actor, install, current, candidate.Manifest), nil
 }

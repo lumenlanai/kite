@@ -148,7 +148,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 				DisplayName: "Migration fixture", Endpoint: "builtin:" + name, AuthKind: "token",
 				CreatedBy: member, CreatedAt: created, UpdatedAt: created, State: "enabled", CatalogID: name,
 				Policy: wire.OpsPolicy{Read: "direct", Write: "ask", Cost: "off", Delete: "ask", Unrated: "off"}}
-			if name == "github" {
+			if name == "github" || name == "cloudflare" {
 				service.EgressMachineID, service.EgressHosts = "m-mcp-fixture", []string{"mosaic.example"}
 			}
 			if name == "postmark" {
@@ -318,9 +318,14 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		if held.Stop() {
 			app.addonBackfill.release()
 		}
+		// 电脑在线时人工重试：在电脑上运行的那一行照常走准备，电脑收到准备帧。
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
 		retried, err := app.retryBackfillService(ctx, member, services["cloudflare"])
 		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, "active", retried.State)
+		mcpCheck.Equal(t, "installing", retried.State)
+		var prepare wire.AddonPrepare
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		mcpCheck.Equal(t, retried.InstallID, prepare.InstallID)
 		// Old relay ignores plugin IDs. Simulate losing a link and deleting one
 		// other service while that old relay is serving the same data.
 		removed, relinked := services["volcengine"].ID, services["aliyun"].ID
@@ -341,6 +346,14 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		service, err = app.mcp.store.getService(ctx, services["github"].ID)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, installs["github"].ID, service.AddonInstallID)
+		// 在电脑上运行的回填行停用后再启用，同样走准备。
+		_, err = app.setAddonState(ctx, member, installs["github"].ID, "disabled", nil)
+		mcpCheck.NoError(t, err)
+		enabled, err := app.setAddonState(ctx, member, installs["github"].ID, "active", nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "installing", enabled.State)
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		mcpCheck.Equal(t, installs["github"].ID, prepare.InstallID)
 		mcpCheck.Zero(t, downloads)
 	})
 	t.Run("frozen preview and reconciliation", func(t *testing.T) {
