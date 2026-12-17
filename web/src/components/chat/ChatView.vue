@@ -9,6 +9,7 @@ import ImageViewer, { type ViewerImage } from '../ImageViewer.vue'
 import MarkdownRenderer from '../MarkdownRenderer.vue'
 import { anchorOf, type DialogAnchor } from '../../lib/dialogMotion'
 import { interpolate, locale, t } from '../../i18n'
+import { isEditableTarget } from '../../util/clipboard'
 import { keepPhrases } from '../../util/keepPhrases'
 import { chatMessages } from '../../i18n/chat'
 import { convMessages } from '../../i18n/conv'
@@ -77,6 +78,11 @@ const props = defineProps<{
   geekless?: boolean
   /** 往上还有更早的；到顶时向宿主要。 */
   olderMore?: boolean
+  /** 被卸掉的一侧：自动预取不再取，只有用户在边缘朝那一侧有滚动意图时才放行一次。 */
+  olderHeld?: boolean
+  newerHeld?: boolean
+  /** 对话区的补齐状态：pending 满 400ms 出同步浮层，failed 给「重试」。 */
+  sync?: 'idle' | 'pending' | 'failed'
   loadingOlder?: boolean
   /** 这个文件夹自会话开始以来的改动；拿不到时变更小条整条不出现。 */
   workdir?: WorkdirChanges
@@ -159,9 +165,12 @@ const emit = defineEmits<{
   updateMachine: []
   fillKey: [action: 'setup' | 'replace']
   failureAction: [action: DsrAction]
-  older: []
+  /** intent：用户在被挡住的那一侧边缘有滚动意图（一次意图只放行一次）。 */
+  older: [opts?: { intent: true }]
   /** 离开尾部时往后取。 */
-  newer: []
+  newer: [opts?: { intent: true }]
+  /** 补不上之后点「重试」。 */
+  retrySync: []
   /** 跳到缓存外的一条（按 seq）。 */
   jump: [seq: number]
   /** 跳转定位完成 / 用户放弃：收起在途与失败浮条。 */
@@ -746,6 +755,23 @@ function onTick(seq: number, id: string) {
 }
 // 跳转在途：请求发出 300ms 内回来就不显示浮条（避免闪）。
 const jumpPillShown = ref(false)
+// 补齐中：pending 满 400ms 才出浮层（短暂补齐不闪）；failed 立刻出；离开尾部（detached）时不显示。
+const SYNC_PILL_DELAY_MS = 400
+const syncDelayed = ref(false)
+let syncTimer: ReturnType<typeof setTimeout> | null = null
+watch(
+  () => props.sync ?? 'idle',
+  (st) => {
+    if (syncTimer) clearTimeout(syncTimer)
+    syncTimer = null
+    if (st === 'pending') {
+      syncDelayed.value = false
+      syncTimer = setTimeout(() => (syncDelayed.value = true), SYNC_PILL_DELAY_MS)
+    } else syncDelayed.value = st === 'failed'
+  },
+  { immediate: true },
+)
+const syncShown = computed(() => !props.detached && props.load === 'ready' && (props.sync === 'failed' || (props.sync === 'pending' && syncDelayed.value)))
 let pillTimer: ReturnType<typeof setTimeout> | null = null
 watch(
   () => props.jump?.state ?? null,
@@ -791,6 +817,51 @@ function onUserScrollIntent() {
   if (props.jump?.state === 'failed') emit('jumpClear')
 }
 
+// 取页的滚动意图（I5）：只认用户输入（滚轮、触摸拖动、对话区里的翻页键），程序滚动、贴底、重排都不算。
+// 被卸掉的那一侧 held 时，用户在边缘（视口那一侧不到 1 屏；内容不够滚也算）朝那一侧输入，一串输入（相邻间隔不到 300ms）只放行第一个符合条件的事件。
+const INTENT_BURST_MS = 300
+const intentAt = { up: -Infinity, down: -Infinity }
+const intentFired = { up: false, down: false }
+function pageIntent(dir: 'up' | 'down') {
+  const t = Date.now()
+  if (t - intentAt[dir] >= INTENT_BURST_MS) intentFired[dir] = false
+  intentAt[dir] = t
+  if (intentFired[dir]) return
+  const el = scroller.value
+  if (!el || props.load !== 'ready') return
+  if (dir === 'up') {
+    if (!props.olderHeld || !props.olderMore || props.loadingOlder || el.scrollTop >= el.clientHeight) return
+    intentFired.up = true
+    emit('older', { intent: true })
+  } else {
+    if (!props.detached || !props.newerHeld || !props.newerMore || props.loadingNewer || el.scrollHeight - el.scrollTop - el.clientHeight >= el.clientHeight) return
+    intentFired.down = true
+    emit('newer', { intent: true })
+  }
+}
+function onScrollWheel(e: WheelEvent) {
+  onUserScrollIntent()
+  if (e.ctrlKey || !e.deltaY) return
+  pageIntent(e.deltaY < 0 ? 'up' : 'down')
+}
+let touchY: number | null = null
+function onTouchStart(e: TouchEvent) {
+  onUserScrollIntent()
+  touchY = e.touches[0]?.clientY ?? null
+}
+function onTouchMove(e: TouchEvent) {
+  const y = e.touches[0]?.clientY
+  if (y === undefined || touchY === null) return
+  const dy = y - touchY
+  touchY = y
+  if (dy) pageIntent(dy > 0 ? 'up' : 'down') // 手指往下拖 = 内容往上走
+}
+function onScrollKey(e: KeyboardEvent) {
+  if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return
+  if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') pageIntent('up')
+  else if (e.key === 'PageDown' || e.key === 'ArrowDown' || e.key === 'End') pageIntent('down')
+}
+
 // 右侧空白里的滚轮滚对话流（I1.2）：缩放手势不转发；按行 / 按页的滚动换算成像素；浮层自己能滚时让它滚。
 function onGutterWheel(e: WheelEvent) {
   if (e.ctrlKey) return
@@ -803,6 +874,7 @@ function onGutterWheel(e: WheelEvent) {
   if (typeof el.scrollBy === 'function') el.scrollBy({ top: dy })
   else el.scrollTop += dy
   onUserScrollIntent()
+  pageIntent(dy < 0 ? 'up' : 'down')
   e.preventDefault()
 }
 onMounted(() => {
@@ -816,6 +888,7 @@ onMounted(() => {
   void nextTick(toBottom)
 })
 onBeforeUnmount(() => {
+  if (syncTimer) clearTimeout(syncTimer)
   colRo?.disconnect()
   if (tick) clearInterval(tick)
   if (leavingTimer) clearTimeout(leavingTimer)
@@ -853,7 +926,7 @@ onBeforeUnmount(() => {
       </div>
       <!-- 滚动元素只占「左侧空白 + 正文栏」这么宽：滚动条贴在正文栏右边缘；右侧空白是单独一层（刻度条在这里），滚轮转发给对话流。 -->
       <div class="chv-body">
-        <div ref="scroller" class="chv-scroll" data-testid="chat-scroll" @scroll.passive="onScroll" @wheel.passive="onUserScrollIntent" @touchstart.passive="onUserScrollIntent">
+        <div ref="scroller" class="chv-scroll" data-testid="chat-scroll" @scroll.passive="onScroll" @wheel.passive="onScrollWheel" @touchstart.passive="onTouchStart" @touchmove.passive="onTouchMove" @keydown="onScrollKey">
           <div ref="column" class="chv-col">
             <p v-if="stateText" class="chv-empty" :class="{ 'chv-resuming': load === 'resuming' }" role="status" data-testid="chat-state" :data-load="load"><ChatStatusKite v-if="load === 'resuming'" state="working" class="chv-resume-ic" />{{ stateText }}</p>
             <div v-else-if="load === 'failed'" class="chv-failed" data-testid="chat-load-failed">
@@ -939,12 +1012,13 @@ onBeforeUnmount(() => {
               <ChatTurnFailure v-if="failure && !runningTurn && !detached" :code="failure.code" :failure="failure.failure" @action="(a) => emit('failureAction', a)" />
               <Transition name="km-line">
                 <ChatWorkingLine
-                  v-if="((phase === 'preparing' && !runningTurn) || runningTurn || idleCompactingSince !== undefined) && !detached"
+                  v-if="((phase === 'preparing' && !runningTurn) || runningTurn || phase === 'turn_running' || idleCompactingSince !== undefined) && !detached"
                   :kite="lineKite"
                   :started-at="runningTurn?.startedAt"
                   :compacting-since="compactingSince"
                   :wait-text="waitText"
                   :switching-mode="switchingMode"
+                  :bare="!runningTurn && phase === 'turn_running'"
                   :data-testid="lineKite === 'preparing' ? 'chat-preparing' : 'chat-working'"
                   :data-waiting="openWaiting ? true : undefined"
                   :data-compacting="compacting ? true : undefined"
@@ -955,6 +1029,13 @@ onBeforeUnmount(() => {
         </div>
         <div class="chv-gutter" data-testid="chat-gutter" @wheel="onGutterWheel">
           <ChatNavRail v-if="showRail" :ticks="ticks" :total="nav?.total ?? 0" :active="activeIds" :jumping="jump?.state === 'loading' ? jump.seq : undefined" @go="onTick" />
+        </div>
+        <div v-if="syncShown" class="chv-sync" :class="{ 'above-latest': showLatest }" data-testid="chat-sync-pill" :data-state="sync" role="status">
+          <template v-if="sync === 'failed'">
+            <span>{{ conv.syncFailed }}</span>
+            <button type="button" class="chv-jump-retry" data-testid="chat-sync-retry" @click="emit('retrySync')">{{ conv.syncRetry }}</button>
+          </template>
+          <template v-else>{{ conv.syncLoading }}</template>
         </div>
         <div v-if="jump && jumpPillShown" class="chv-jump" role="status" data-testid="chat-jump-pill" :data-state="jump.state">
           <template v-if="jump.state === 'loading'">{{ conv.loading }}</template>
@@ -1013,6 +1094,17 @@ onBeforeUnmount(() => {
 /* 行的容器与每一行：行间距与原来的栏内间距一致；没挂上的连续行合成一个占位块。 */
 .chv-rows, .chv-row { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .chv-gap { flex: none; }
+/* 补齐最新内容中 / 没补上：对话区底部居中一枚胶囊，绝对定位盖在内容上、不占位（出现与消失前后每一行的位置与高度都不变）。 */
+.chv-sync {
+  position: absolute; bottom: 12px; left: calc(var(--chv-x) + var(--chv-col) / 2); z-index: 3; transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 14px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--paper-2); color: var(--ink);
+  font-size: 12.5px; white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(var(--shadow-rgb), 0.16), 0 1px 3px rgba(var(--shadow-rgb), 0.1);
+}
+.chv.lay-full .chv-sync { left: 50%; }
+/* 「回到最新」浮在同一处时让到它上面。 */
+.chv-sync.above-latest { bottom: 52px; }
 /* 跳转在途 / 失败：对话流上方居中一枚胶囊（与「回到最新」同一种样式）。 */
 .chv-jump {
   position: absolute; top: 12px; left: calc(var(--chv-x) + var(--chv-col) / 2); z-index: 3; transform: translateX(-50%);
