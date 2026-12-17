@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -30,8 +28,9 @@ func TestGroupWalkthroughViaMCP(t *testing.T) {
 	objects, _ := groupFileTestStore(t, "local")
 	app.groupObjects = newObjectStorage(objects, "")
 
-	// Query the daemon's local catalog after it negotiates capabilities with the relay.
-	// The walkthrough below uses the existing fake daemon to supply session identities.
+	// setupMCP uses an in-memory machine registry, but its WebSocket admission
+	// checks for owner-bound machines in MySQL. Negotiate catalog capabilities
+	// against the separate in-memory WebSocket fixture.
 	stateDir := t.TempDir()
 	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(stateDir, "daemon.env"))
 	t.Setenv("KITE_DAEMON_CRED_STORE", "file")
@@ -40,15 +39,14 @@ func TestGroupWalkthroughViaMCP(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", stateDir)
 	t.Setenv("XDG_CACHE_HOME", stateDir)
 	const catalogMachine = "m-group-walkthrough-catalog"
-	server := httptest.NewServer(router)
-	t.Cleanup(server.Close)
+	catalogURL, catalogToken := daemonWSEndpoint(t, newTestApp(), catalogMachine)
 	linkCtx, cancelLink := context.WithCancel(t.Context())
 	t.Cleanup(cancelLink)
 	core, logs := observer.New(zap.InfoLevel)
 	link := daemon.NewRelayLinkWithProbe(linkCtx, &daemon.Config{
 		MachineID: catalogMachine,
-		RelayURL:  "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/daemon/connect",
-		Token:     web.SeedMachine(t, catalogMachine),
+		RelayURL:  catalogURL,
+		Token:     catalogToken,
 		Workspace: stateDir,
 		Heartbeat: time.Second,
 		MCPInject: true,
