@@ -88,6 +88,8 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     check((await overflowOf(page)) <= 0, `${tag} 运维页横向溢出 ${await overflowOf(page)}px`)
     await page.locator(`${T('ops-rail-item')}[data-service="svc_cloud_a"]`).click()
     await page.locator(T('ops-res-row')).first().waitFor()
+    // 这一家的插件带的连接卡片读回来才算页面定型（示例里这一家带了卡片）；先等它，再量打开弹框前的位置
+    await page.locator(T('plugin-cards')).waitFor({ timeout: 8000 })
     const main = async () => ({ rows: await rects(page, T('ops-res-row')), bill: await rects(page, T('ops-billing')), rail: await rects(page, T('ops-rail-item')), page: await rects(page, T('ops-page')) })
     const before = await main()
     await page.locator(T('ops-policy-open')).click()
