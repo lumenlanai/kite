@@ -629,7 +629,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 					} {
 						_ = peer.Notify("session/update", map[string]any{"sessionId": response.SessionID, "update": update})
 					}
-					if prompt.Add(1) == 2 {
+					if prompt.Add(1) == 3 {
 						select {
 						case <-finishIngestTurn:
 						case <-ctx.Done():
@@ -829,8 +829,8 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 	reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "live"})
 	var committed []wire.ConvSeqID
 	var maxSeq int64
-	for round := range 2 {
-		if round == 1 {
+	for round := range 3 {
+		if round == 2 {
 			link.onConvHelloAck([]string{"conv.store.v1"})
 			next("conv.stream.open", &open)
 			reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "detached"})
@@ -838,7 +838,7 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 		if _, err := s.Submit("Run this turn", nil); err != nil {
 			t.Fatal(err)
 		}
-		if round == 1 {
+		if round == 2 {
 			eventuallyWithin(t, 5*time.Second, "ACP turn running", func() bool {
 				_, state := s.proj.CurrentTurn()
 				return state == "running"
