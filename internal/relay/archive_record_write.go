@@ -16,6 +16,10 @@ var (
 	errFrozenConvRecord = errors.New("conversation record is frozen")
 )
 
+// Every path that holds both locks takes the conversation stream before its
+// archive rows: ingesting an End, sealing an overdue stream, publishing the last
+// archive part, thawing, purging an item and this deletion ticket. A path that
+// holds only archive rows may read the stream but never locks it.
 func lockPurgeArchiveRows(ctx context.Context, tx *sql.Tx, owner string, ids []string) error {
 	in, args := archiveIDPlaceholders(ids)
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM session_archives WHERE account_id=? AND id IN (`+in+`) ORDER BY id FOR UPDATE`,
@@ -33,8 +37,9 @@ func lockPurgeArchiveRows(ctx context.Context, tx *sql.Tx, owner string, ids []s
 	return rows.Err()
 }
 
-// The archive row is locked before the stream is frozen. Check the stream
-// while still holding that row, before any callback can publish an object.
+// Check the stream while holding the archive rows, before any callback can
+// publish an object. The read does not lock the stream: a ticket freezing it
+// waits for these rows, and lists this record's object once it gets them.
 func checkConvRecordWritable(ctx context.Context, tx *sql.Tx, row SessionArchive) error {
 	var frozen bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conv_streams
@@ -45,6 +50,28 @@ func checkConvRecordWritable(ctx context.Context, tx *sql.Tx, row SessionArchive
 		return errFrozenConvRecord
 	}
 	return nil
+}
+
+// WithArchiveUpload stores an uploaded archive's objects and index row while
+// holding its stream; the row is inserted in the same transaction. Read
+// committed keeps the lock on a missing stream from covering a gap.
+func (r *mysqlArchiveRepo) WithArchiveUpload(ctx context.Context, row SessionArchive, owner string, put func(context.Context) error) error {
+	tx, err := r.pg.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := convArchiveUploadAllowed(ctx, tx, row.SessionID, row.AccountID, owner); err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, recordTxKey{}, tx)
+	if err := put(ctx); err != nil {
+		return err
+	}
+	if err := r.Save(ctx, row); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // recordTxRetries bounds whole-transaction retries. Two uploads of the same

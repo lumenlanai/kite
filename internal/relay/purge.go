@@ -211,10 +211,10 @@ func (a *App) purgeArchivesForMachines(ctx context.Context, machineIDs []string,
 		for start := 0; start < len(selections.items); start += 100 {
 			end := min(start+100, len(selections.items))
 			ticket, err := a.storage.previewStorageWith(ctx, owner, "user", actor, "purge", selections.items[start:end], false, func(tx *sql.Tx) error {
-				if err := lockPurgeArchiveRows(ctx, tx, owner, selections.archives[start:end]); err != nil {
+				if err := freezeConvStreamsTx(ctx, tx, owner, selections.sessions[start:end]); err != nil {
 					return err
 				}
-				return freezeConvStreamsTx(ctx, tx, owner, selections.sessions[start:end])
+				return lockPurgeArchiveRows(ctx, tx, owner, selections.archives[start:end])
 			})
 			if err != nil {
 				return count, err

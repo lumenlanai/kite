@@ -767,6 +767,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		_, err := a.convArchive(ctx)
 		return err
 	}
+	const complete = "SELECT JSON_EXTRACT(meta_json,'$.complete') FROM conv_streams WHERE session_id=?"
 	state := func(t *testing.T, sid, want string) {
 		assert(t, want, "SELECT state FROM conv_streams WHERE session_id=?", sid)
 	}
@@ -777,26 +778,42 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 	row, keys := seedArchive(t, machine, owner, "z-a-", true)
 	token, err := a.authn.(*memAuthn).IssueOwnedChecked(machine, owner, MachineScope{})
 	mcpCheck.NoError(t, err)
-	upload := historyUploadRequest(t, token.Token, row.SessionID, row.ID, "in-flight native record")
-	reading, resume, uploaded := make(chan struct{}), make(chan struct{}), make(chan *httptest.ResponseRecorder, 1)
-	releaseUpload := sync.OnceFunc(func() { close(resume) })
-	defer releaseUpload()
-	upload.Body = &convPurgeUploadBody{ReadCloser: upload.Body, before: func() {
-		close(reading)
-		<-resume
-	}}
-	go func() {
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, upload)
-		uploaded <- w
-	}()
-	select {
-	case <-reading:
-	case w := <-uploaded:
-		t.Fatalf("record upload stopped before reading: %d %s", w.Code, w.Body.String())
-	case <-time.After(5 * time.Second):
-		t.Fatal("record upload did not reach its body")
+	hold := func(req *http.Request) (func(), chan *httptest.ResponseRecorder) {
+		reading, resume, done := make(chan struct{}), make(chan struct{}), make(chan *httptest.ResponseRecorder, 1)
+		release := sync.OnceFunc(func() { close(resume) })
+		t.Cleanup(release)
+		req.Body = &convPurgeUploadBody{ReadCloser: req.Body, before: func() {
+			close(reading)
+			<-resume
+		}}
+		go func() {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			done <- w
+		}()
+		select {
+		case <-reading:
+		case w := <-done:
+			t.Fatalf("upload stopped before reading: %d %s", w.Code, w.Body.String())
+		case <-time.After(5 * time.Second):
+			t.Fatal("upload did not reach its body")
+		}
+		return release, done
 	}
+	finish := func(release func(), done chan *httptest.ResponseRecorder, code int, body string) {
+		release()
+		select {
+		case w := <-done:
+			mcpCheck.Equal(t, code, w.Code, body)
+			mcpCheck.Equal(t, body, w.Body.String())
+		case <-time.After(5 * time.Second):
+			t.Fatal("frozen upload did not finish")
+		}
+	}
+	releaseRecord, recordDone := hold(historyUploadRequest(t, token.Token, row.SessionID, row.ID, "in-flight native record"))
+	archiveUpload := historyUploadRequest(t, token.Token, row.SessionID, "", "in-flight archive")
+	archiveUpload.URL.Path, archiveUpload.URL.RawQuery = "/v1/sessions/archive", "sessionId="+row.SessionID
+	releaseArchive, archiveDone := hold(archiveUpload)
 	ticket := preview(t, machine, owner, bearer)
 	mcpCheck.NoError(t, archive())
 	state(t, row.SessionID, "frozen")
@@ -805,14 +822,13 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		len(ticket.Items[0].Objects) != 3 || slices.Contains(ticket.Items[0].Keys, keys[3]) {
 		t.Fatalf("ticket has wrong key inventory: %+v", ticket)
 	}
-	releaseUpload()
-	select {
-	case w := <-uploaded:
-		mcpCheck.Equal(t, 404, w.Code, "frozen record upload")
-		mcpCheck.Equal(t, `{"error":"archive_not_found"}`, w.Body.String())
-	case <-time.After(5 * time.Second):
-		t.Fatal("frozen record upload did not finish")
+	finish(releaseRecord, recordDone, 404, `{"error":"archive_not_found"}`)
+	finish(releaseArchive, archiveDone, 403, `{"error":"archive_session_denied"}`)
+	for _, ext := range []string{archiveExtJSONL, archiveExtMD, archiveExtMeta} {
+		_, err = store.Get(ctx, archiveKey(owner, machine, row.SessionID, ext))
+		mcpCheck.ErrorIs(t, err, os.ErrNotExist)
 	}
+	assert(t, "1", "SELECT COUNT(*) FROM session_archives WHERE session_id=?", row.SessionID)
 	_, err = store.Get(ctx, recordKeyOf(row))
 	mcpCheck.ErrorIs(t, err, os.ErrNotExist)
 	mcpCheck.NoError(t, archive())
@@ -862,6 +878,11 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 				state(t, row.SessionID, "sealed")
 				assert(t, "writing", "SELECT state FROM conv_blobs WHERE session_id=? AND writer_id='writing'", row.SessionID)
 			} else {
+				live := row
+				if tc.action == "expired" {
+					live, _ = seedArchive(t, machine, owner, "z-live-", false)
+					exec(t, "UPDATE conv_streams SET state='live',ended_at=NULL WHERE session_id=?", live.SessionID)
+				}
 				ticket := preview(t, machine, owner, bearer)
 				switch tc.action {
 				case "rejected":
@@ -889,6 +910,11 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 					state(t, row.SessionID, "archived")
 					assert(t, "2", "SELECT COUNT(*) FROM conv_archive_parts WHERE session_id=?", row.SessionID)
 					assert(t, "active", "SELECT state FROM session_archives WHERE id=?", row.ID)
+					assert(t, "true", complete, row.SessionID)
+					if live.ID != row.ID {
+						state(t, live.SessionID, "sealed")
+						assert(t, "false", complete, live.SessionID)
+					}
 				}
 				assert(t, "17", "SELECT COUNT(*) FROM conv_streams WHERE owner=? AND state='frozen'", fOwner)
 			}

@@ -331,6 +331,31 @@ const convActivePurgeTicket = `t.mode='purge'
 	AND (t.state IN ('confirmed','executing','partially_failed','failed')
 		OR (t.state IN ('previewed','awaiting_user') AND t.expires_at > UTC_TIMESTAMP(6)))`
 
+// convArchiveUploadAllowed holds the session's stream for an archive upload,
+// the lock a deletion ticket takes first. The upload is refused when the stream
+// is frozen or deleted, or a live purge ticket of either owner names the session.
+func convArchiveUploadAllowed(ctx context.Context, tx *sql.Tx, session string, owners ...string) error {
+	var state string
+	err := tx.QueryRowContext(ctx, `SELECT state FROM conv_streams WHERE session_id=? FOR SHARE`, session).Scan(&state)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if state == convFrozen || state == convDeleted {
+		return errFrozenConvRecord
+	}
+	in, args := archiveIDPlaceholders(owners)
+	var covered bool
+	ticketRead := dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
+	if err := tx.QueryRowContext(ticketRead, `SELECT EXISTS(SELECT 1 FROM storage_cleanup_tickets t WHERE t.owner IN (`+in+`) AND `+convActivePurgeTicket+`
+		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','path',?)))`, append(args, session)...).Scan(&covered); err != nil {
+		return err
+	}
+	if covered {
+		return errFrozenConvRecord
+	}
+	return nil
+}
+
 func (a *App) convThawFrozen(ctx context.Context, db *sql.DB) (int, error) {
 	ticketRead := dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
 	rows, err := db.QueryContext(ticketRead, `SELECT s.session_id,s.owner FROM conv_streams s
@@ -405,9 +430,11 @@ func thawConvStream(ctx context.Context, db *sql.DB, owner, id string) (bool, er
 		if running {
 			stream.State = convDetached
 		} else {
-			stream.State, stream.Meta.Complete = convSealed, false
+			// Only a stream still receiving when it was frozen can have lost items.
+			stream.State = convSealed
 			if !stream.EndedAt.Valid {
 				stream.EndedAt = sql.NullTime{Time: time.Now().UTC(), Valid: true}
+				stream.Meta.Complete = false
 			}
 			if stream.Meta.EndedAt == 0 {
 				stream.Meta.EndedAt = stream.EndedAt.Time.UnixMilli()
