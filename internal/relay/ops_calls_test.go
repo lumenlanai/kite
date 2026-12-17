@@ -106,6 +106,27 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "succeeded", stored.Status)
 	mcpCheck.Len(t, stored.ArgsCT, 0)
+	// 新请求、同一入参：旧调用已结清（成功或失败）时不再并过去，新开一张卡，确认后上游再执行一次。
+	settledBefore := first.CallID
+	for _, outcome := range []string{"failed", "succeeded"} {
+		again := open(`{"ref":"approve"}`)
+		mcpCheck.NotEqual(t, settledBefore, again.CallID, outcome)
+		pending, err := app.opsCalls().get(t.Context(), again.CallID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "awaiting_confirmation", pending.Status)
+		attempts := callAttempts()
+		if outcome == "failed" {
+			upstream.mu.Lock()
+			upstream.nextCallStatus = http.StatusBadRequest
+			upstream.mu.Unlock()
+		}
+		web.Request(http.MethodPost, "/v1/ops/calls/"+again.CallID+"/confirm", gin.H{"previewHash": again.Preview.PreviewHash})
+		mcpCheck.Equal(t, attempts+1, callAttempts(), outcome)
+		settled, err := app.opsCalls().get(t.Context(), again.CallID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, outcome, settled.Status)
+		settledBefore = again.CallID
+	}
 	crashed := open(`{"ref":"interrupted"}`)
 	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='running',decided_at_ms=? WHERE id=?", time.Now().Add(-3*time.Minute).UnixMilli(), crashed.CallID)
 	mcpCheck.NoError(t, err)
