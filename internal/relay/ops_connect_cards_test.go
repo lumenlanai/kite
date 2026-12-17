@@ -48,8 +48,9 @@ func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
 	other := call()
 	mcpCheck.NotEqual(t, first.CallID, other.CallID)
 	mcpCheck.NotEqual(t, first.DecisionIDs, other.DecisionIDs)
-	answer := "/v1/ops/calls/" + other.CallID + "/reject"
-	mcpCheck.Equal(t, http.StatusNotFound, relaytestHTTP(router, "bob").Request(http.MethodPost, answer, nil).Code)
-	mcpCheck.Equal(t, http.StatusOK, relaytestHTTP(router, "alice").Request(http.MethodPost, answer, nil).Code)
-	mcpCheck.Equal(t, http.StatusConflict, relaytestHTTP(router, "alice").Request(http.MethodPost, answer, nil).Code)
+	answer := "/v1/decisions/" + other.DecisionIDs[0] + "/answer"
+	reject := map[string]string{"answer": "reject"}
+	mcpCheck.Equal(t, http.StatusNotFound, relaytestHTTP(router, "bob").Request(http.MethodPost, answer, reject).Code)
+	mcpCheck.Equal(t, http.StatusOK, relaytestHTTP(router, "alice").Request(http.MethodPost, answer, reject).Code)
+	mcpCheck.Equal(t, http.StatusConflict, relaytestHTTP(router, "alice").Request(http.MethodPost, answer, reject).Code)
 }
