@@ -109,8 +109,8 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		zipper := zip.NewWriter(&archive)
 		files := fstest.MapFS{
 			"plugin.json": {Data: []byte(plugin)},
-			"mcp.json":    {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"fixture":{"type":"stdio","command":"./bin/server"}}}`)},
-			"bin/server":  {Data: []byte("#!/bin/sh\ntouch \"$PLUGIN_DATA/started\"\nwhile IFS= read -r line; do\ncase \"$line\" in\n*tools/list*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"read\",\"inputSchema\":{}}]}}';;\n*notifications*) ;;\n*initialize*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}';;\nesac\ndone\n"), Mode: 0700},
+			"mcp.json":    {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"fixture":{"type":"stdio","command":"./bin/server","args":[]}}}`)},
+			"bin/server":  {Data: []byte("#!/bin/sh\nif [ \"$1\" = fail ]; then echo fixture-stderr-marker >&2; exit 1; fi\ntouch \"$PLUGIN_DATA/started\"\nwhile IFS= read -r line; do\ncase \"$line\" in\n*tools/list*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"read\",\"inputSchema\":{}}]}}';;\n*notifications*) ;;\n*initialize*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}';;\nesac\ndone\n"), Mode: 0700},
 		}
 		if err := errors.Join(zipper.AddFS(files), zipper.Close()); err != nil {
 			t.Fatal(err)
@@ -144,6 +144,24 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 			!slices.Equal(inventory.Held, []wire.AddonHeld{{InstallID: prep.InstallID, Version: prep.Version}}) ||
 			!slices.Equal(inventory.Data, []string{prep.InstallID}) {
 			t.Fatalf("inventory = %#v, %v", inventory, err)
+		}
+		// C16: a process that exits before initialize returns a stable code without stderr.
+		var failing bytes.Buffer
+		files["mcp.json"].Data = bytes.Replace(files["mcp.json"].Data, []byte(`"args":[]`), []byte(`"args":["fail"]`), 1)
+		zipper = zip.NewWriter(&failing)
+		if err := errors.Join(zipper.AddFS(files), zipper.Close()); err != nil {
+			t.Fatal(err)
+		}
+		failureServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(failing.Bytes()) }))
+		t.Cleanup(failureServer.Close)
+		l.httpBase, l.http = failureServer.URL, failureServer.Client()
+		prep.InstallID, prep.PrepareID = "ad_start_failure", "start_failure"
+		prep.Artifact.SHA256 = fmt.Sprintf("%x", sha256.Sum256(failing.Bytes()))
+		l.dispatch(frameOf(wire.TypeAddonPrepare, prep))
+		reply := receiveResumeDaemonFrame(t, l, wire.TypeAddonFailed)
+		var failure wire.AddonFailed
+		if err := reply.Decode(&failure); err != nil || failure.Code != "plugin_start_failed" || bytes.Contains(reply.Payload, []byte("fixture-stderr-marker")) {
+			t.Fatalf("startup failure: %s (%v)", reply.Payload, err)
 		}
 	}
 	name := "fixture-plugin"
