@@ -19,7 +19,7 @@ import (
 )
 
 func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
-	// F-MCP-J3/J4：首轮结束工具仍没列出，报一次 mcp_state(false)、不报「设置没生效」；之后列出报 true，hello 重报也带 true。
+	// F-MCP-J3/J4：首轮结束工具仍没列出，报一次 mcp_state(false)、不报「设置没生效」；断线期间列出后，hello.ack 补报 true。
 	for _, fixture := range []struct {
 		name         string
 		listedOffset time.Duration
@@ -41,13 +41,7 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			box, err := newEventOutbox(filepath.Join(t.TempDir(), "outbox.json"), "m")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { box.Retire(nil) })
-			link := &RelayLink{ctx: t.Context(), eventOutbox: box, eventOutboxRequired: true}
-			link.pluginStateAck.Store(true)
+			link := &RelayLink{ctx: t.Context(), cfg: &Config{}, log: zap.NewNop(), workspacePolicyRequired: true}
 			var states []bool
 			var unapplied int
 			sup := NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) {
@@ -60,8 +54,10 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 					link.emit(f)
 				}
 			}, nil, zap.NewNop())
+			link.sup = sup
 			registry := server.identities
 			sup.SetMCPIdentities(registry)
+			sup.sessions[sid] = &fakeSession{id: sid}
 			sup.sessMeta[sid] = sessionMeta{vendor: "claude-code", mcpIdentity: identity}
 			if fixture.listedOffset != 0 {
 				identity.toolsListedAt.Store(now.Add(fixture.listedOffset).UnixNano())
@@ -95,17 +91,10 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			if len(states) != 1 || states[0] {
 				t.Fatalf("reported tool state %v, want [false]", states)
 			}
-			detached, ok := box.nextEligible(1, true)
-			if !ok || detached.Type != wire.TypeSessionMCPState {
-				t.Fatal("first-turn tool state did not reach the outbox")
+			// Sample the reconnect hello while disconnected, before tools/list and before installing the new queue.
+			if live := sup.liveSessionStates(); len(live) != 1 || live[0].ToolsAttached == nil || *live[0].ToolsAttached {
+				t.Fatalf("hello sampled before tools/list should carry toolsAttached=false: %+v", live)
 			}
-			box.MarkSent(detached.DeliveryID, 1)
-			if err := box.Ack(detached.DeliveryID); err != nil {
-				t.Fatal(err)
-			}
-
-			// The relay has acknowledged false and disconnected before the MCP list arrives.
-			link.pluginStateAck.Store(false)
 			onListed := registry.onListed
 			listed := make(chan struct{})
 			registry.onListed = func(ident *mcpIdentity) {
@@ -133,14 +122,32 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			if len(states) != 2 || !states[1] {
 				t.Fatalf("reported tool state %v, want [false true]", states)
 			}
-			attached, ok := box.nextEligible(2, true)
-			var state wire.SessionMCPState
-			if !ok || attached.Type != wire.TypeSessionMCPState || attached.SessionSeq != 2 ||
-				attached.Decode(&state) != nil || state.ToolsAttached == nil || !*state.ToolsAttached {
-				t.Fatalf("outbox did not retain toolsAttached=true for the next connection: %+v", attached)
+			link.send = make(chan wire.Frame, linkSendBuffer)
+			ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{
+				OK: true, Caps: []string{wire.CapDaemonEventAck, wire.CapSessionPluginStateAck},
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if attached := sessionToolsAttached(sup.sessMeta[sid]); attached == nil || !*attached {
-				t.Fatalf("hello live state does not carry the attached tools: %v", attached)
+			link.dispatch(ack)
+
+			reports := 0
+			for len(link.send) > 0 {
+				frame := <-link.send
+				if frame.Type != wire.TypeSessionMCPState {
+					continue
+				}
+				var state wire.SessionMCPState
+				if frame.Decode(&state) != nil || state.SessionID != sid || state.ToolsAttached == nil || !*state.ToolsAttached {
+					t.Fatalf("hello.ack emitted a stale or invalid tool state: %+v", frame)
+				}
+				reports++
+			}
+			if reports == 0 {
+				t.Fatal("hello.ack did not report toolsAttached=true on the ordinary queue")
+			}
+			if live := sup.liveSessionStates(); len(live) != 1 || live[0].ToolsAttached == nil || !*live[0].ToolsAttached {
+				t.Fatalf("daemon snapshot should carry toolsAttached=true: %+v", live)
 			}
 		})
 	}

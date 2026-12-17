@@ -234,6 +234,23 @@ func (p *ProcSupervisor) kiteToolsStateForReportLocked(sessionID string, report 
 	return meta.kiteToolsState
 }
 
+// resendKiteToolsStates covers changes between the hello snapshot and the ordinary send queue becoming available.
+func (p *ProcSupervisor) resendKiteToolsStates() {
+	p.mu.Lock()
+	reports := make(map[string]kiteToolsReport)
+	for id, session := range p.sessions {
+		meta := p.sessMeta[id]
+		if meta.kiteToolsState != nil {
+			reports[id] = kiteToolsReport{session: session, identity: meta.mcpIdentity}
+		}
+	}
+	p.mu.Unlock()
+
+	for id, report := range reports {
+		p.reportKiteToolsState(id, report)
+	}
+}
+
 // liveSessionStates 重报存活会话的插件读回事实：relay 重启后内存态丢失时靠 hello 收敛。
 func (p *ProcSupervisor) liveSessionStates() []wire.SessionLiveState {
 	p.mu.Lock()

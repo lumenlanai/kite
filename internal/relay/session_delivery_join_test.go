@@ -1345,15 +1345,7 @@ func TestMemberToolConnectionNotices(t *testing.T) {
 	waitFor(t, func() bool { got := notices(); return got[notReady] == 1 && got[ready] == 0 }, "legacy tool report did not notify once")
 	attached := true
 	attachedFrame := mustFrame(t, wire.TypeSessionMCPState, wire.SessionMCPState{SessionID: "sMember", ToolsAttached: &attached})
-	reliable := attachedFrame
-	reliable.DeliveryID, reliable.SessionSeq = "tools-listed", 2
-	event, err := newTerminalInboxEvent("m1", reliable, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := app.applyTerminalInboxEvent(t.Context(), event); err != nil {
-		t.Fatal(err)
-	}
+	app.handleDaemonFrame("m1", attachedFrame)
 	if current, _ := app.sessions.Get("sMember"); current.ToolsAttached == nil || !*current.ToolsAttached {
 		t.Fatalf("late tools/list did not update the relay session: toolsAttached=%v", current.ToolsAttached)
 	}

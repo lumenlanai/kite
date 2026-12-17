@@ -1855,6 +1855,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 			l.eventAckMode.Store(eventAckModeLegacy)
 			l.log.Debug("relay 确认接入（旧版无可靠终态 ACK，legacy 退化）")
 		}
+		l.sup.resendKiteToolsStates()
 		l.signalEventOutbox()
 		l.journey.journeyReady.Store(wire.HasCap(ack.Caps, wire.CapJourneyV1))
 		l.groupsCap.Store(wire.HasCap(ack.Caps, wire.CapGroupsV1))
