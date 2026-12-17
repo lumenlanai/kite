@@ -206,6 +206,12 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     if (kind === 'upgrade' && p) say(pt('plugins.toast.upgraded', { name, v: p.version ?? '' }))
     else if (kind === 'runOn' && p) say(pt('plugins.toast.runOn', { name }))
   }
+  /** 第三方新版本在确认时已经换了：换成最新内容；还有更新就留在确认视图让用户再看一遍，没有了就回去。 */
+  function onUpdateChanged(p: PluginView) {
+    replace(p)
+    if (!p.availableVersion) back()
+    say(pt(p.availableVersion ? 'plugins.toast.updateChanged' : 'plugins.toast.upToDate', { name: pname(p), v: p.availableVersion ?? '' }), 'info')
+  }
   function onSignedIn(p: PluginView) {
     replace(p)
     back()
@@ -254,6 +260,6 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
 
   return {
     list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab,
-    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn, mount,
+    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
   }
 }

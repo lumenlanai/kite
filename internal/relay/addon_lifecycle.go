@@ -1421,7 +1421,12 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 	if err := a.addons.updateInstall(ctx, install, install.UpdatedAtMS, nil); err != nil {
 		return wire.PluginView{}, err
 	}
-	return a.addonView(ctx, actor, install, service, manifest), nil
+	view := a.addonView(ctx, actor, install, service, manifest)
+	if install.AvailableVersion.Valid {
+		// The person confirms exactly the update shown; it is not stored.
+		view.AvailablePreviewHash = candidate.preview(addonInstallInput{}).PreviewHash
+	}
+	return view, nil
 }
 
 func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash string, confirmed bool) (wire.PluginInstallResult, error) {

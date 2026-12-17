@@ -8,6 +8,7 @@ import { dismissToast, useToasts } from '../../composables/useToast'
 import { installTestAuth } from '../../test/auth.fixture'
 import { config } from '../../api/config'
 import { pluginsLink } from '../plugins/pluginsLink'
+import { pluginsApi, PluginUpdateChangedError, type PluginView } from '../../api/plugins'
 
 // 判据 C23（界面）+ C26（网页）+ C27（网页）：设置 · 插件。走真实的 REST 客户端与真实的设置弹框，只在 fetch 这一层换成假服务端
 // （夹具照 relay 的线上形态）。几何（位置、高度、两列等宽、无横向滚动）在视觉门 mcp-services-geometry 里量，jsdom 下恒为 0。
@@ -23,6 +24,8 @@ const listing = (name: string, zh: string, over: Json = {}): Json => ({ name, di
 let store: Json[]
 let reqs: Req[]
 let iconN: number
+/** 第三方地址上现在的新版本；确认哈希按版本给。 */
+let nextVersion = ''
 /** 按路径挂起的响应：取详情时先回的旧请求不覆盖后选中的项。 */
 const held: Record<string, (() => void)[]> = {}
 let holdPath = ''
@@ -70,6 +73,13 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
     const hit = store.find((x) => x.installId === st[1])!
     hit.state = body.state
     return reply(200, hit)
+  }
+  const cu = /^\/plugins\/([^/:]+):check-update$/.exec(p)
+  if (method === 'POST' && cu) return reply(200, { ...store.find((x) => x.installId === cu[1]), availableVersion: nextVersion, availablePreviewHash: `h-${nextVersion}` })
+  const up = /^\/plugins\/([^/:]+):upgrade$/.exec(p)
+  if (method === 'POST' && up) {
+    if (body.previewHash !== `h-${nextVersion}`) return reply(409, { code: 'plugin_preview_stale' })
+    return reply(200, { status: 'upgraded', plugin: { ...store.find((x) => x.installId === up[1]), version: nextVersion, availableVersion: undefined } })
   }
   const del = /^\/plugins\/([^/:]+)$/.exec(p)
   if (method === 'DELETE' && del) { store = store.filter((x) => x.installId !== del[1]); return reply(200, {}) }
@@ -351,4 +361,20 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   locale.value = 'en'
   await wait()
   expect(pane().textContent!.replace(/甲云|我的服务|发版说明|值班说明|别人写的说明|平台组|发版前|值班时|任何时候/g, '')).not.toMatch(/[一-鿿]/)
+
+  // 第三方更新：先检查一次更新拿确认哈希，再带着它提交；新版本在这之间又换了，就不提交，带回最新内容。
+  const third = base({ installId: 'ad_t', name: 'third', source: 'third_party', availableVersion: '1.1.0' })
+  store.push(third)
+  nextVersion = '1.1.0'
+  reqs = []
+  const upgraded = await pluginsApi.upgrade(third as unknown as PluginView)
+  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update', 'POST /plugins/ad_t:upgrade'])
+  expect(reqs[1]!.body).toEqual({ version: '1.1.0', previewHash: 'h-1.1.0' })
+  expect(upgraded.version).toBe('1.1.0')
+  nextVersion = '1.2.0'
+  reqs = []
+  const changed = await pluginsApi.upgrade(third as unknown as PluginView).catch((e: unknown) => e)
+  expect(changed).toBeInstanceOf(PluginUpdateChangedError)
+  expect((changed as PluginUpdateChangedError).plugin.availableVersion).toBe('1.2.0')
+  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update'])
 })

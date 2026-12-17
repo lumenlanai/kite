@@ -64,6 +64,14 @@ export interface PluginMachine { id: string; name: string; online: boolean }
 /** 更新前后能做的事的差异（来自 availableDiff）。 */
 export interface PluginDiffLine { change: 'added' | 'removed' | 'stricter'; label: LocalText; note?: LocalText }
 
+/** 第三方的新版本在确认前又变了：带回最新内容，界面刷新后请用户再看一遍。 */
+export class PluginUpdateChangedError extends Error {
+  constructor(public plugin: PluginView) {
+    super('plugin_update_changed')
+    this.name = 'PluginUpdateChangedError'
+  }
+}
+
 export class PluginApiError extends Error {
   constructor(
     public code: string,
@@ -205,11 +213,19 @@ export const pluginsApi = {
     if (mocked()) return (await mock()).setState(id, state, runOn)
     return call('POST', `/plugins/${enc(id)}:set-state`, { state, ...(runOn ? { runOn } : {}) })
   },
-  /** 更新到新版本：先按目录里的新版本读一次预览取得确认哈希，再提交（第三方读不到预览时不带哈希，由服务端判断）。 */
+  /**
+   * 更新到新版本：先取得确认哈希再提交。官方按目录里的新版本读一次预览；第三方先检查一次更新，
+   * 新版本与用户眼前看到的不同（地址上又换了），就不提交，抛 PluginUpdateChangedError 带回最新内容。
+   */
   async upgrade(p: PluginView): Promise<PluginView> {
     if (mocked()) return (await mock()).upgrade(p.installId)
     let previewHash = ''
     if (p.source !== 'third_party') previewHash = (await call<PluginInstallPreview>('POST', '/plugins/inspect', { name: p.name, version: p.availableVersion })).previewHash
+    else {
+      const fresh = await call<PluginView>('POST', `/plugins/${enc(p.installId)}:check-update`, {})
+      if (!fresh.availableVersion || fresh.availableVersion !== p.availableVersion || !fresh.availablePreviewHash) throw new PluginUpdateChangedError(fresh)
+      previewHash = fresh.availablePreviewHash
+    }
     const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: p.availableVersion ?? '', previewHash })
     return r.plugin ?? (await call<PluginView>('GET', `/plugins/${enc(p.installId)}`))
   },
