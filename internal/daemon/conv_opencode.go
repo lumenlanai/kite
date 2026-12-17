@@ -175,18 +175,29 @@ func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {
 		st.mu.Lock()
 	}
 	ended := st.closed
+	// The Seed below drops a native session change that the relay has not
+	// accepted in full; the export replayed after it rebuilds the change again.
+	rebuild := st.rebuilding || s.convStream.rebuildUnconfirmed()
 	s.convStream.beginResync()
 	cursor := wire.ConvCursor{Gen: state.Gen}
 	if state.Cursor != nil {
 		cursor = *state.Cursor
 	}
 	s.convProj.Seed(state.MaxSeq, cursor, state.Committed)
+	if rebuild {
+		st.rebuilding = true
+		s.convRebuild()
+	}
 	st.ready, st.loading = false, true
 	native := st.native
 	st.done = make(chan struct{})
 	st.mu.Unlock()
 	err := s.loadOpenCodeConv(native, ended)
-	if ended && err != nil {
+	st.mu.Lock()
+	// The session may have exited during the export with the change still unreplayed.
+	abandoned := !ended && st.closed && st.rebuilding
+	st.mu.Unlock()
+	if ended && err != nil || abandoned {
 		// The ended session cannot be replayed onto the relay's sequence; the
 		// uploader stops and the relay seals the stream as incomplete.
 		s.convStream.closeIncomplete()

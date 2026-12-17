@@ -226,6 +226,7 @@ type IngestProgress struct {
 	Reanchor      []wire.ConvReanchor
 	Rebuild       *wire.ConvRebuild
 	Settled       bool
+	Resets        uint64
 	MissingParent string
 	TurnEnded     bool
 }

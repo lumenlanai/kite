@@ -73,6 +73,9 @@ type convStream struct {
 	carry          *wire.ConvCursor
 	carrySettled   bool
 	carryEpoch     uint64
+	rebuildOpen    bool // a Rebuild not yet accepted up to batch releasing
+	releasing      int64
+	staleBelow     uint64 // ingest progress taken before the last Seed or Reset is dropped
 	frozen         []wire.ConvIngest
 	sealing        bool
 	reseed         bool
@@ -225,7 +228,7 @@ func (s *convStream) active() (int64, bool) {
 
 func (s *convStream) add(p convproj.IngestProgress) {
 	s.mu.Lock()
-	if s.mode == convStreamLegacy || s.mode == convStreamClosed {
+	if s.mode == convStreamLegacy || s.mode == convStreamClosed || p.Resets < s.staleBelow {
 		s.mu.Unlock()
 		return
 	}
@@ -272,6 +275,7 @@ func (s *convStream) add(p convproj.IngestProgress) {
 		s.carry = &wire.ConvCursor{Gen: p.Rebuild.NewGen}
 		s.carrySettled = false
 		s.carryEpoch++
+		s.rebuildOpen = true
 	}
 	if p.Settled {
 		s.carrySettled = true
@@ -375,9 +379,39 @@ func (s *convStream) beginResync() {
 	s.inflight, s.frozen = nil, nil
 	s.reanchor, s.hides, s.hideFromSrc = nil, nil, nil
 	s.dropCarryLocked()
+	s.sealing, s.rebuildOpen = false, false
+	s.dropStaleLocked()
 	s.firstSentAt.Store(0)
 	s.sentAt, s.retryAt = time.Time{}, time.Time{}
 	s.mu.Unlock()
+}
+
+// dropStaleLocked voids the progress the projection has already taken: the
+// caller replaces the projection next.
+func (s *convStream) dropStaleLocked() {
+	if s.proj != nil {
+		s.staleBelow = s.proj.Resets() + 1
+	}
+}
+
+// rebuildUnconfirmed reports a Rebuild whose hides and reanchors the relay
+// has not accepted yet.
+func (s *convStream) rebuildUnconfirmed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rebuildOpen
+}
+
+// reopenedAfterEnd takes back the End of a replay that the relay reopened,
+// so the replay from the new cursor sends it again.
+func (s *convStream) reopenedAfterEnd() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mode != convStreamOpening || s.resync == nil {
+		return false
+	}
+	s.endValue = nil
+	return true
 }
 
 func (s *convStream) dropCarryLocked() {
@@ -401,8 +435,12 @@ func (s *convStream) closeIncomplete() {
 
 func (s *convStream) finishResync(state wire.ConvStreamState) {
 	s.mu.Lock()
-	s.ackThrough = state.Through
 	s.resyncing = false
+	if s.mode == convStreamClosed {
+		s.mu.Unlock()
+		return
+	}
+	s.ackThrough = state.Through
 	s.mode, s.initial = convStreamStreaming, false
 	s.first = time.Now()
 	s.force = true
@@ -571,6 +609,7 @@ func (s *convStream) flush(now time.Time) bool {
 	}
 	if release {
 		s.dropCarryLocked()
+		s.releasing = req.Batch
 	}
 	if req.CaughtUp {
 		s.caughtUp = false
@@ -894,6 +933,8 @@ func (s *convStream) sealGeneration() {
 	seqs := s.pendingSeqs()
 	clear(s.pending)
 	s.resets++
+	resets := s.resets
+	s.dropStaleLocked()
 	nextBatch := s.nextBatch
 	carry := s.carry
 	hides, source := s.hides, s.hideFromSrc
@@ -923,6 +964,11 @@ func (s *convStream) sealGeneration() {
 		Hide: &hide, Through: last.Through, Cursor: cursor})
 
 	s.mu.Lock()
+	if s.resets != resets {
+		// A resync voided this generation while it was being sealed.
+		s.mu.Unlock()
+		return
+	}
 	if carry != nil {
 		for i := range frozen[:len(frozen)-1] {
 			frozen[i].Cursor = *carry
@@ -1054,6 +1100,9 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 	switch ack.Result {
 	case "ok":
 		s.ackThrough = max(s.ackThrough, ack.Through)
+		if s.inflight.Batch == s.releasing {
+			s.rebuildOpen = false
+		}
 		if s.inflight.End != nil {
 			s.mode = convStreamClosed
 		}
@@ -1071,7 +1120,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 		}
 		s.sentAt, s.retryAt = time.Time{}, time.Now().Add(pause)
 	case "refused":
-		if s.inflight.End != nil {
+		if s.inflight.End != nil && s.mode != convStreamClosed {
 			// Only the items are dropped; the End stays queued for the next batch.
 			s.mode = convStreamStreaming
 		}
@@ -1094,7 +1143,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 		s.releaseBatch()
 		s.retries = tries
 		s.retryAt = time.Now().Add(min(30*time.Second, (1<<min(tries-1, 5))*time.Second))
-		if reopen {
+		if reopen && s.mode != convStreamClosed {
 			// Resync even when the relay has no cursor yet: the projection is
 			// seeded again on the relay's generation.
 			s.mode, s.initial, s.reseed = convStreamOpening, true, true
@@ -1429,43 +1478,54 @@ func (l *RelayLink) replayEndedConv(sessionID, vendor, workspace, path string, e
 	s.open(proj, false, 0)
 	tick := time.NewTicker(nativeTick)
 	defer tick.Stop()
-	for !native.applyConvResync(&tail) {
+	wait := func() bool {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-s.done:
-			return
+			return false
 		case <-tick.C:
+			return true
 		}
 	}
-	prefix := tail.offset // 已确认的读起点：缺的父节点只可能在它之前
-	// A lost Codex cursor may point to a generation before a rollback.
-	// Replay the retained prefix chain before reading the replacement tail.
-	if tail.offset == 0 && len(paths) > 1 && !replayCodexChain(native, paths, func() bool { return ctx.Err() != nil }) {
-		return
-	}
-	native.convSource(tail.path)
-	limits := row.conv.subtaskTail.limits
-	for ctx.Err() == nil {
-		chunk, ok, rewound := tail.readChunk(limits)
-		if !ok || rewound {
+	// A refused reanchor or hide batch reopens the stream after the End: the
+	// record is replayed again from the relay's new cursor.
+	for {
+		for !native.applyConvResync(&tail) {
+			if !wait() {
+				return
+			}
+		}
+		prefix := tail.offset // 已确认的读起点：缺的父节点只可能在它之前
+		// A lost Codex cursor may point to a generation before a rollback.
+		// Replay the retained prefix chain before reading the replacement tail.
+		if tail.offset == 0 && len(paths) > 1 && !replayCodexChain(native, paths, func() bool { return ctx.Err() != nil }) {
 			return
 		}
-		if len(chunk) == 0 {
-			break
+		native.convSource(tail.path)
+		limits := row.conv.subtaskTail.limits
+		for ctx.Err() == nil {
+			chunk, ok, rewound := tail.readChunk(limits)
+			if !ok || rewound {
+				return
+			}
+			if len(chunk) == 0 {
+				break
+			}
+			tail.splitLines(chunk, nativeSink{line: native.queueConvLine, drop: native.convDropped})
+			native.flushConvLines(true)
 		}
-		tail.splitLines(chunk, nativeSink{line: native.queueConvLine, drop: native.convDropped})
-		native.flushConvLines(true)
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	resolveConvPrefixParent(native, tail.path, prefix)
-	native.convRebuildSettled()
-	proj.ProcessExited(endedAt)
-	s.end(endedAt, wire.ConvRecordOutcome{}, clean && len(tail.partial) == 0 && !tail.slimming)
-	select {
-	case <-ctx.Done():
-	case <-s.done:
+		if ctx.Err() != nil {
+			return
+		}
+		resolveConvPrefixParent(native, tail.path, prefix)
+		native.convRebuildSettled()
+		proj.ProcessExited(endedAt)
+		s.end(endedAt, wire.ConvRecordOutcome{}, clean && len(tail.partial) == 0 && !tail.slimming)
+		for !s.reopenedAfterEnd() {
+			if !wait() {
+				return
+			}
+		}
 	}
 }

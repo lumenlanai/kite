@@ -391,6 +391,10 @@ func TestOpenCodeBridge(t *testing.T) {
 	if len(exports) != 4 || len(batch.Items) != 2 || batch.Items[0].Item.Seq != n+1 || batch.Items[1].Item.Seq != n+2 {
 		t.Fatalf("restarted export count=%d, sent %d items after seq %d", len(exports), len(batch.Items), n)
 	}
+	withRestart := append([]wire.ConvSeqID(nil), committed...)
+	for _, input := range batch.Items {
+		withRestart = append(withRestart, wire.ConvSeqID{Seq: input.Item.Seq, Ver: input.Item.Ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(input.Item.ID)))})
+	}
 	ackBatch(batch)
 	// Renumbered with a failed export, the old generation stays until an export drops the two restart items.
 	failures := make(chan error, 1)
@@ -409,15 +413,29 @@ func TestOpenCodeBridge(t *testing.T) {
 	})
 	failures <- nil
 	_, _ = again.Write(renumbered)
-	var hides []wire.ConvSeqRange
-	for frozen, caught := false, false; len(hides) == 0 || !caught; {
-		batch = wire.ConvIngest{}
-		next("conv.ingest", &batch)
-		frozen, caught = frozen || batch.Rebuild != nil, caught || batch.CaughtUp
-		hides = append(hides, batch.Hides...)
-		ackBatch(batch)
-		if len(hides) > 0 && (!frozen || len(hides) != 1 || hides[0] != (wire.ConvSeqRange{From: n + 1, To: n + 2})) {
-			t.Fatalf("OpenCode renumbering after a failed export: rebuild sent=%t, hides %+v", frozen, hides)
+	// The first hide batch is refused: after the reopen the export is replayed
+	// on the relay's generation and hides the two restart items again.
+	for _, refuse := range []bool{true, false} {
+		var hides []wire.ConvSeqRange
+		frozen, caught := false, false
+		for !caught {
+			batch = wire.ConvIngest{}
+			next("conv.ingest", &batch)
+			frozen, caught = frozen || batch.Rebuild != nil, caught || batch.CaughtUp
+			hides = append(hides, batch.Hides...)
+			if refuse && len(batch.Hides) > 0 {
+				break
+			}
+			ackBatch(batch)
+		}
+		if !frozen || len(hides) != 1 || hides[0] != (wire.ConvSeqRange{From: n + 1, To: n + 2}) {
+			t.Fatalf("OpenCode renumbering after a failed export (refuse=%t): rebuild sent=%t, hides %+v", refuse, frozen, hides)
+		}
+		if refuse {
+			failures <- nil
+			reply(wire.TypeConvIngestAck, wire.ConvIngestAck{SessionID: sid, Batch: batch.Batch, Result: "refused", Code: "batch_invalid"})
+			next("conv.stream.open", new(wire.ConvStreamOpen))
+			reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Gen: 1, Cursor: &wire.ConvCursor{Gen: 1}, Committed: withRestart, MaxSeq: n + 2, Through: n + 2})
 		}
 	}
 	sup.recordUpload = func(string, []byte) error { return nil }
@@ -487,5 +505,42 @@ func TestOpenCodeBridge(t *testing.T) {
 	var record wire.ConvRecord
 	if err := json.NewDecoder(reader).Decode(&record); err != nil || record.Complete || failing.convStream.mode != convStreamClosed || rebuild.Rebuild == nil {
 		t.Fatalf("failed export exit: rebuild=%+v gzip decode error=%v complete=%t mode=%s", rebuild.Rebuild, err, record.Complete, failing.convStream.mode)
+	}
+	// The session exits while a resync exports again for the refused rebuild:
+	// the record closes incomplete and the resync does not reopen the uploader.
+	racing := &ptySession{sessionID: "s-oc-racing", sup: failingSup}
+	racing.configureConv("opencode", "2.2.6")
+	racing.openCodeConv.export = func(context.Context, string) ([]byte, error) { return export, nil }
+	racing.acceptOpenCodeConv(native, nil, true)
+	nextFrame(failingLink, wire.TypeConvStreamOpen, new(wire.ConvStreamOpen))
+	racing.convStream.onState(wire.ConvStreamState{SessionID: racing.sessionID, State: "live"})
+	nextFrame(failingLink, wire.TypeConvIngest, &normal)
+	racing.convStream.onAck(wire.ConvIngestAck{Batch: normal.Batch, Result: "ok", Through: normal.Through})
+	racing.openCodeConv.export = func(context.Context, string) ([]byte, error) { return nil, fmt.Errorf("export failed") }
+	racing.acceptOpenCodeConv(meta.archiveID, nil, true)
+	nextFrame(failingLink, wire.TypeConvIngest, &rebuild)
+	eventually("failed rebuild export did not finish", func() bool {
+		racing.openCodeConv.mu.Lock()
+		defer racing.openCodeConv.mu.Unlock()
+		return !racing.openCodeConv.loading
+	})
+	var exited []byte
+	racing.openCodeConv.export = func(context.Context, string) ([]byte, error) {
+		exited = racing.recordPayload(meta)
+		return nil, fmt.Errorf("export failed")
+	}
+	resynced := make(chan struct{})
+	resyncWith := racing.convStream.resyncWith
+	racing.convStream.resyncWith = func(state wire.ConvStreamState) { resyncWith(state); close(resynced) }
+	racing.convStream.onAck(wire.ConvIngestAck{Batch: rebuild.Batch, Result: "refused", Code: "batch_invalid"})
+	nextFrame(failingLink, wire.TypeConvStreamOpen, new(wire.ConvStreamOpen))
+	racing.convStream.onState(wire.ConvStreamState{SessionID: racing.sessionID, State: "live", Gen: rebuild.Gen, Cursor: &wire.ConvCursor{Gen: rebuild.Gen}})
+	select {
+	case <-resynced:
+	case <-time.After(3 * opencodeSessionListTimeout):
+		t.Fatal("resync during exit did not finish")
+	}
+	if racing.convStream.mode != convStreamClosed || racing.convStream.flush(time.Now().Add(time.Minute)) || len(failingLink.send) != 0 || len(exited) == 0 {
+		t.Fatalf("resync reopened the uploader after exit: mode=%s queued=%d record=%d", racing.convStream.mode, len(failingLink.send), len(exited))
 	}
 }

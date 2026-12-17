@@ -150,6 +150,8 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		}
 		return req
 	}
+	active := &ptySession{convProj: deferredProj, convStream: deferred}
+	active.convRebuild() // The record is replaced before the relay confirms storage.
 	waiting.onConvHelloAck([]string{wire.CapConvStoreV1})
 	if req := readOpen(); !req.HasHistory {
 		t.Fatal("C1: open sent hasHistory=false after dropping native records")
@@ -181,14 +183,13 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	replay := nativeTail{path: sparse}
-	active := &ptySession{convProj: deferredProj, convStream: deferred}
 	if !active.applyConvResync(&replay) || replay.offset != 7 || !replay.align || !deferred.incomplete || deferred.req.Incomplete != "head_skipped" {
 		t.Fatalf("C1: resync that skipped the prefix did not mark the record incomplete: %+v, incomplete=%t reason=%q", replay, deferred.incomplete, deferred.req.Incomplete)
 	}
 	// C2: the uploader has streamed; a batch is in flight when the relay detaches it.
 	for deadline := time.Now().Add(5 * time.Second); deferred.firstSentAt.Load() == 0; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("C2: streaming uploader sent no batch")
+			t.Fatal("C2: uploader replaced before hello.ack sent no batch after the Seed")
 		}
 	}
 	nextFrame := func(typ wire.Type) linkItem {
@@ -295,9 +296,10 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	<-busy
-	finish := func(link *RelayLink, complete bool) {
+	// refuse rejects the first reanchor batch: the replay reopens and sends it again.
+	finish := func(link *RelayLink, complete bool, state wire.ConvStreamState, refuse bool) {
 		t.Helper()
-		opens := 0
+		opens, refused, reanchored := 0, 0, 0
 		for deadline := time.After(20 * time.Second); ; {
 			select {
 			case f := <-link.send:
@@ -307,26 +309,37 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 				switch {
 				case f.Type == "conv.stream.open":
 					var req wire.ConvStreamOpen
-					if opens != 0 || f.Decode(&req) != nil || !req.Existing {
+					if opens != refused || f.Decode(&req) != nil || !req.Existing {
 						t.Fatalf("unexpected orphan open: %+v", req)
 					}
 					opens++
 					uploader.onState(state)
 				case f.Type == "conv.ingest" && f.Decode(&batch) == nil:
+					if refuse && refused == 0 && len(batch.Reanchor) > 0 {
+						refused++
+						uploader.onAck(wire.ConvIngestAck{Batch: batch.Batch, Result: "refused", Code: "batch_invalid"})
+						continue
+					}
+					reanchored += len(batch.Reanchor)
 					uploader.onAck(wire.ConvIngestAck{Batch: batch.Batch, Result: "ok", Through: batch.Through})
 					if batch.End != nil {
-						if opens != 1 || complete && !batch.End.Complete {
+						if opens != 1+refused || complete && !batch.End.Complete || refuse && (refused != 1 || reanchored == 0) {
 							t.Fatalf("orphan opens=%d End=%+v", opens, batch.End)
 						}
 						return
 					}
 				}
 			case <-deadline:
-				t.Fatal("replayed uploader did not send the End")
+				t.Fatalf("replayed uploader did not send the End: opens=%d refused=%d", opens, refused)
 			}
 		}
 	}
-	finish(ended, false)
+	finish(ended, false, state, false)
+	// The relay cursor names a replaced file: the replay rebuilds and reanchors every committed item.
+	rebuilt := &RelayLink{send: make(chan linkItem, 64), cfg: ended.cfg, sup: &ProcSupervisor{ctx: ctx}, http: ended.http, httpBase: ended.httpBase}
+	rebuilt.convStoreAck.Store(true)
+	go rebuilt.replayEndedConv("stream-test", convproj.VendorClaude, dir, filepath.Join(dir, file), 100, true)
+	finish(rebuilt, true, wire.ConvStreamState{State: "live", Cursor: &wire.ConvCursor{Files: []string{"replaced.jsonl"}}, MaxSeq: through, Through: through, Committed: committed}, true)
 	claudeDir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 	project := filepath.Join(claudeDir, "projects", encodeClaudeCwd(dir))
@@ -343,7 +356,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	orphan.onConvHelloAck([]string{"conv.store.v1"})
-	finish(orphan, true)
+	finish(orphan, true, state, false)
 	link := &RelayLink{cfg: &Config{Archive: true}}
 	link.convStoreAck.Store(true)
 	// A relay that cannot decode the open refuses the stream: it ends there and uploads nothing.
@@ -559,12 +572,19 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	link := &RelayLink{send: make(chan linkItem, 16), cfg: &Config{Archive: true}}
 	link.convStoreAck.Store(true)
 	stream := link.newConvStream("rollback", convproj.VendorCodex, "", "", "")
-	opt := convproj.Options{SessionID: stream.session, Vendor: convproj.VendorCodex}
+	var block chan struct{} // set: the next delta waits there once
+	opt := convproj.Options{SessionID: stream.session, Vendor: convproj.VendorCodex, Sink: func(wire.ConvDelta) {
+		if b := block; b != nil {
+			block = nil
+			b <- struct{}{}
+			<-b
+		}
+	}}
 	stream.options(&opt)
 	proj := convproj.New(opt)
 	stream.proj, stream.mode = proj, convStreamStreaming
 	session := &ptySession{convProj: proj, convStream: stream, convVendor: convproj.VendorCodex}
-	feedFrom := func(proj *convproj.Projection, generation, first, count int, start int64) {
+	feedFrom := func(proj *convproj.Projection, generation, first, count int, start int64) int64 {
 		proj.SetSource(fmt.Sprintf("rollout-%d.jsonl", generation))
 		lines := make([]convproj.Line, 0, count)
 		if generation == 2 {
@@ -582,6 +602,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 			start = end
 		}
 		proj.FeedBatchNoDefer(lines, time.Now().UnixMilli())
+		return start
 	}
 	feed := func(generation, count int) { feedFrom(proj, generation, 1, count, 0) }
 	feed(0, 1)
@@ -792,10 +813,11 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 			t.Fatalf("expected rebuild to generation %d: rebuild=%+v cursor=%+v", gen, req.Rebuild, req.Cursor)
 		}
 	}
+	var readEnd int64 // the byte after the last fixture line
 	replay := func() (*ptySession, wire.ConvIngest) {
 		t.Helper()
 		s, _ := restart(mismatch, 131, committed)
-		feedFrom(s.convProj, 2, 1, 131, 0)
+		readEnd = feedFrom(s.convProj, 2, 1, 131, 0)
 		rebuild := nextBatch(s)
 		newGeneration(rebuild, 3)
 		ack(s, rebuild)
@@ -820,7 +842,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		}
 		ack(s, firstReanchor)
 		released = nextBatch(s)
-		if len(released.Reanchor) != 2 || len(released.Hides) != 0 || !slices.Equal(released.Cursor.Files, []string{rollout}) || (released.End != nil) != ending {
+		if len(released.Reanchor) != 2 || len(released.Hides) != 0 || !slices.Equal(released.Cursor.Files, []string{rollout}) || released.Cursor.ReadOff != readEnd || (released.End != nil) != ending {
 			t.Fatalf("last reanchor batch: reanchors=%d hides=%v cursor=%+v end=%+v", len(released.Reanchor), released.Hides, released.Cursor, released.End)
 		}
 	}
@@ -854,11 +876,11 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	checkRecovery(s)
 	s, off := restart(released.Cursor, 132, releasedIDs)
 	req := nextBatch(s)
-	if req.Rebuild != nil || off != released.Cursor.ReadOff {
-		t.Fatalf("restart after committed reanchors replayed the rebuild: cursor=%+v rebuild=%+v", req.Cursor, req.Rebuild)
+	if req.Rebuild != nil || len(req.Reanchor) != 0 || len(req.Hides) != 0 || req.HideFromSrc != nil || off != readEnd {
+		t.Fatalf("restart after committed reanchors replayed the rebuild: off=%d want %d first batch=%+v", off, readEnd, req)
 	}
 	ack(s, req)
-	feedFrom(s.convProj, 2, 133, 1, off)
+	feedFrom(s.convProj, 2, 133, 1, readEnd)
 	req = nextBatch(s)
 	if req.Rebuild != nil || req.Gen != 3 || !slices.Equal(req.Cursor.Files, []string{rollout}) ||
 		len(req.Reanchor) != 0 || len(req.Hides) != 0 || req.HideFromSrc != nil ||
@@ -876,14 +898,44 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	newGeneration(nextBatch(s), 4)
 	s, _ = restart(frozen.Cursor, 132, persisted)
 	newGeneration(nextBatch(s), 4)
+	reseed := func(s *ptySession) {
+		s.convStream.link.onConvHelloAck([]string{"conv.store.v1"})
+		s.convStream.reseed = true // This reopen requires a Seed even when the relay cursor matches.
+		resync(s, cursor, 131, committed)
+	}
+	for _, settled := range []bool{true, false} {
+		s, _ = replay()
+		if settled {
+			s.convCatchUp(false)
+		}
+		reseed(s)
+		st := s.convStream
+		stale := st.inflight != nil || len(st.frozen) != 0 || st.carry != nil || len(st.hides) != 0 || st.hideFromSrc != nil
+		if req := nextBatch(s); req.Gen != 2 || len(req.Reanchor) != 0 || len(req.Hides) != 0 || !reflect.DeepEqual(req.Cursor, cursor) || stale {
+			t.Fatalf("matching Seed retained old batches (settled=%t): gen=%d reanchors=%d hides=%v cursor=%+v stale=%t", settled, req.Gen, len(req.Reanchor), req.Hides, req.Cursor, stale)
+		}
+	}
+	// A record replaced while another goroutine delivers: its Rebuild waits
+	// behind that delivery and arrives after the matching Seed.
 	s, _ = replay()
 	s.convCatchUp(false)
-	s.convStream.link.onConvHelloAck([]string{"conv.store.v1"})
-	s.convStream.reseed = true // This reopen requires a Seed even when the relay cursor matches.
-	resync(s, cursor, 131, committed)
-	stale := s.convStream.inflight != nil || len(s.convStream.frozen) != 0
-	if req := nextBatch(s); req.Gen != 2 || len(req.Reanchor) != 0 || stale {
-		t.Fatalf("matching Seed retained old batches: gen=%d reanchors=%d stale=%t", req.Gen, len(req.Reanchor), stale)
+	b, delivered := make(chan struct{}), make(chan struct{})
+	block = b
+	go func() { feedFrom(s.convProj, 2, 133, 1, readEnd); close(delivered) }()
+	<-b
+	s.convRebuild()
+	reseed(s)
+	b <- struct{}{}
+	<-delivered
+	s.convStream.end(time.Now().UnixMilli(), wire.ConvRecordOutcome{}, true)
+	// The second pass sends what the first one dropped as unknown.
+	now := time.Now().Add(time.Hour)
+	s.convStream.flush(now)
+	s.convStream.flush(now)
+	req = wire.ConvIngest{}
+	if len(s.convStream.link.send) != 1 || (<-s.convStream.link.send).Decode(&req) != nil ||
+		req.Gen != 2 || req.Rebuild != nil || !reflect.DeepEqual(req.Cursor, cursor) || req.End == nil {
+		t.Fatalf("stale rebuild after the Seed held the next batch: gen=%d cursor=%+v end=%+v", req.Gen, req.Cursor, req.End)
 	}
 	s, req = replay()
 	ack(s, req)
