@@ -49,7 +49,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 	input := addonInstallInput{Name: "opsfixture", IdempotencyKey: "ops-policy"}
 	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
 	mcpCheck.NoError(t, err)
-	input.PreviewHash = preview.PreviewHash
+	input.Name, input.InspectID, input.PreviewHash = "", preview.InspectID, preview.PreviewHash
 	service := installAddonFixture(t, app, router, "alice", input)
 	client := app.mcp.upstream.outbound.client
 	prior := client.Transport
@@ -295,6 +295,9 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, 200, added.Code, added.Body.String())
 		var shared struct{ ServiceID string }
 		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &shared))
+		sharedService, err := app.mcp.store.getService(t.Context(), shared.ServiceID)
+		mcpCheck.NoError(t, err)
+		awaitAddonActive(t, app, sharedService.AddonInstallID)
 		org.scopes["user-bob"] = ext.MCPScope{Active: true, TeamID: "A", Services: []string{shared.ServiceID}}
 		origin := seedOwnedMachine(app, "user-bob", "m-ops-member", "")
 		const memberSession = "s-ops-member"
