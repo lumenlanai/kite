@@ -70,6 +70,7 @@ type App struct {
 	planBackend               ext.ProjectPlans
 	noticeRules               notify.Rules
 	toolRenames               sessiontools.ToolRenames
+	compatHits                mcpCompatHits
 	firstActivityAt           func(context.Context, string) time.Time
 	installCodeEnabled        func() bool
 	installEnvironment        map[string]string

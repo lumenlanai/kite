@@ -12,6 +12,9 @@ func CheckToolArguments(tools []Tool, name, sessionID string, raw json.RawMessag
 }
 
 func CheckToolArgumentsForCaller(tools []Tool, name string, caller argcheck.CallerFacts, raw json.RawMessage) (json.RawMessage, []string, error) {
+	if use, ok := MovedMCPOp(name, raw); ok {
+		return nil, nil, &MovedMCPOpError{Use: use}
+	}
 	for _, tool := range tools {
 		if Canonical(tool.Name) == Canonical(name) {
 			normalized, notes, err := argcheck.Check(tool.Arguments(), caller, raw)
@@ -22,6 +25,30 @@ func CheckToolArgumentsForCaller(tools []Tool, name string, caller argcheck.Call
 		}
 	}
 	return raw, nil, nil // Unknown tools retain the existing authorization response.
+}
+
+type MovedMCPOpError struct{ Use string }
+
+func (*MovedMCPOpError) Error() string { return "mcp_op_moved" }
+
+// MovedMCPOp recognizes old public lifecycle requests before checking today's enum.
+// compat: remove in v0.52.0 after the production audit window in transitions.md.
+func MovedMCPOp(name string, raw json.RawMessage) (string, bool) {
+	if name != PreviewMCPServiceChange && name != PreviewSkillChange {
+		return "", false
+	}
+	var input struct{ Op string }
+	if json.Unmarshal(raw, &input) != nil {
+		return "", false
+	}
+	switch input.Op {
+	case "enable", "disable":
+		return SetPluginState, true
+	case "delete":
+		return UninstallPlugin, true
+	default:
+		return "", false
+	}
 }
 
 // ArgumentSchema attaches the contract's explicit normalization declarations.

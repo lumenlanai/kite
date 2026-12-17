@@ -850,28 +850,6 @@ func (a *App) mcpManagementRead(ctx context.Context, actor, method string, raw j
 			return nil, mcpFailure("mcp_input_invalid", "")
 		}
 		return a.mcpLimitsView(ctx, actor)
-	case sessiontools.ListMCPServices, sessiontools.ListSkills:
-		var in struct {
-			Scope   wire.MCPSource
-			ScopeID string
-		}
-		if decodeActionArguments(raw, &in) != nil {
-			return nil, mcpFailure("mcp_input_invalid", "")
-		}
-		if method == sessiontools.ListSkills {
-			items, err := a.effectiveSkills(ctx, actor, in.Scope, in.ScopeID)
-			return gin.H{"skills": items}, err
-		}
-		if in.Scope != "" {
-			items, err := a.mcpManagementList(ctx, actor, in.Scope, in.ScopeID)
-			return gin.H{"services": items}, err
-		}
-		items, err := a.mcpEffectiveView(ctx, actor)
-		out := gin.H{"rev": items.Rev, "services": items.Services}
-		if items.Limits != nil {
-			out["limits"] = items.Limits
-		}
-		return out, err
 	case sessiontools.ReadSkill:
 		var in struct{ Name string }
 		if decodeActionArguments(raw, &in) != nil || in.Name == "" {

@@ -800,8 +800,6 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		return a.opsOverview(ctx, who.member, "", false, &who)
 	case sessiontools.SetOpsPolicy:
 		return a.setOpsPolicy(ctx, who, raw)
-	case sessiontools.ListOpsCatalog:
-		return gin.H{"entries": a.opsViews()}, nil
 	case sessiontools.ListOpsCredentials:
 		return a.listOpsCredentialsTool(ctx, who, raw)
 	case sessiontools.ListOpsTools:
@@ -858,20 +856,6 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		}
 		svc, _ := a.mcp.store.getService(ctx, call.ServiceID)
 		return gin.H{"call": a.opsCallView(call, svc, who.member), "result": call.Result}, nil
-	case sessiontools.ConnectOpsService:
-		var input struct {
-			CatalogID    string         `json:"catalogId"`
-			Scope        wire.MCPSource `json:"scope"`
-			Reason       string         `json:"reason"`
-			CredentialID string         `json:"credentialId"`
-		}
-		if decodeActionArguments(raw, &input) != nil || input.Reason == "" || len(input.Reason) > 2000 {
-			return nil, bad
-		}
-		if input.CredentialID != "" && !opsCredentialIDRe.MatchString(input.CredentialID) {
-			return nil, mcpFailure("mcp_input_invalid", "credentialId")
-		}
-		return a.requestOpsConnection(ctx, who, input.CatalogID, input.Scope, input.Reason, input.CredentialID)
 	default:
 		return nil, mcpFailure("mcp_tool_unknown", "")
 	}
@@ -906,7 +890,7 @@ func (a *App) requestOpsConnection(ctx context.Context, who mcpCaller, catalogID
 	}
 	now := time.Now().UTC()
 	expires := now.Add(opsApprovalTTL)
-	view := wire.OpsCallView{Kind: "connect", CatalogID: entry.ID, ServiceName: entry.Name.ZH, Tool: sessiontools.ConnectOpsService,
+	view := wire.OpsCallView{Kind: "connect", CatalogID: entry.ID, ServiceName: entry.Name.ZH, Tool: sessiontools.InstallPlugin,
 		ToolLabel: entry.Name.ZH, Risk: "write", Status: "awaiting_confirmation",
 		Who:       wire.OpsActor{Kind: "agent", SessionID: who.session, Name: who.askerName},
 		Preview:   &wire.OpsPreview{Summary: entry.Name, Reason: reason, Lines: []wire.LocalText{}},

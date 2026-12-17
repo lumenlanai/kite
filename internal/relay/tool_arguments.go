@@ -15,6 +15,11 @@ func checkToolArguments(tools []sessiontools.Tool, name, sessionID string, raw j
 	return sessiontools.CheckToolArguments(tools, name, sessionID, raw, transport...)
 }
 func toolArgumentDetail(err error) json.RawMessage {
+	var moved *sessiontools.MovedMCPOpError
+	if errors.As(err, &moved) {
+		raw, _ := json.Marshal(map[string]any{"error": moved.Error(), "code": moved.Error(), "use": moved.Use, "retryable": false})
+		return raw
+	}
 	var invalidBot botFieldError
 	if errors.As(err, &invalidBot) {
 		raw, _ := json.Marshal(map[string]string{"field": invalidBot.field})

@@ -162,9 +162,16 @@ func (a *App) postSessionMCP(c *gin.Context) {
 			return
 		}
 		requestedName := p.Name
+		entry, compatActor := "session", id.Actor
+		if id.IsDelegated() {
+			entry = "delegated"
+		} else if credential != nil {
+			entry, compatActor = "credential", credential.Owner
+		}
 		if canonical, err := a.toolRenames.NormalizeCall(p.Name); err == nil {
 			p.Name = canonical
 		} else {
+			a.recordCompatError(entry, requestedName, compatActor, err)
 			respond(mcpToolErrorResult(err))
 			return
 		}
@@ -275,6 +282,7 @@ func (a *App) postSessionMCP(c *gin.Context) {
 		}
 		callCtx, normalized, meta, argumentErr := a.prepareToolArguments(callCtx, argumentTools, p.Name, owner, caller, callerSession, p.Arguments, false)
 		if argumentErr != nil {
+			a.recordCompatError(entry, requestedName, compatActor, argumentErr)
 			recordFailure(argumentErr)
 			reply := mcpToolErrorResult(argumentErr)
 			if meta != nil {

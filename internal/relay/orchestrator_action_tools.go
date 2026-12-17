@@ -170,11 +170,33 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 		var renamed *sessiontools.RenamedToolError
 		if errors.As(err, &renamed) {
 			code = sessiontools.ErrToolRenamed
+			if renamed.Retire != "" {
+				a.recordDaemonCompatHit(originMachine, request, "renamed")
+				fields := map[string]any{"code": code, "use": renamed.Use, "retryable": false}
+				if len(renamed.Hint) != 0 {
+					fields["hint"] = renamed.Hint
+				}
+				detail, _ := json.Marshal(fields)
+				a.sendActionToolResponse(originMachine, wire.ActionToolResponse{
+					ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusError,
+					ErrorCode: code, Message: err.Error(), Detail: detail,
+				})
+				return
+			}
 		}
 		a.finishActionToolRequest(originMachine, request, nil, actionError(code, err.Error()))
 		return
 	}
 	request.Method = canonical
+	if use, moved := sessiontools.MovedMCPOp(request.Method, request.Arguments); moved {
+		a.recordDaemonCompatHit(originMachine, request, "op_moved")
+		err := &sessiontools.MovedMCPOpError{Use: use}
+		a.sendActionToolResponse(originMachine, wire.ActionToolResponse{
+			ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusError,
+			ErrorCode: err.Error(), Message: err.Error(), Detail: toolArgumentDetail(err),
+		})
+		return
+	}
 	botCtx, cancelBot := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancelBot()
 	if caller, recognized, err := a.botToolCaller(botCtx, originMachine, request.SessionID); recognized {

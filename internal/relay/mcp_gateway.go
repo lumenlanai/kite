@@ -337,6 +337,23 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	if err != nil {
 		return reject(mcpFailureCode(err))
 	}
+	// compat: remove in v0.52.0 after the production audit window in transitions.md.
+	if catalog, name, old := strings.Cut(input.Name, "__"); old && name != "" {
+		for _, candidate := range e.services {
+			if candidate.Name != catalog || e.serviceWinners[candidate.Name] != candidate.Scope ||
+				candidate.CatalogID != catalog || candidate.AddonInstallID == "" || !identity.botAllowsService(candidate) {
+				continue
+			}
+			if _, known := a.opsPin(catalog); known {
+				entry := "daemon"
+				if identity.via == "delegated" {
+					entry = "delegated"
+				}
+				a.recordCompatHit(entry, input.Name, identity.member, "vendor")
+				return rejectRequest(addonProblem{Code: sessiontools.ErrToolRenamed, Use: catalog + "_" + name})
+			}
+		}
+	}
 	service, tool, err = e.lookupExposed(ctx, input.Name)
 	if err != nil {
 		if identity.botRunID != "" {

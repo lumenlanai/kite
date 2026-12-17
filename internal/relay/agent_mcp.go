@@ -383,9 +383,20 @@ func (a *App) agentMachineAllowed(c agentCredential, id string) bool {
 	return a.ownsMachine(c.Owner, id) && (len(c.Machines) == 0 || hasScope(c.Machines, id))
 }
 func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
+	requested := name
+	entry := "credential"
+	if reqOf(c).Principal.IsDelegated() {
+		entry = "delegated"
+	}
 	var normalizeErr error
 	if name, normalizeErr = a.toolRenames.NormalizeCall(name); normalizeErr != nil {
+		a.recordCompatError(entry, requested, c.Owner, normalizeErr)
 		return nil, normalizeErr
+	}
+	if use, ok := sessiontools.MovedMCPOp(name, raw); ok {
+		err := &sessiontools.MovedMCPOpError{Use: use}
+		a.recordCompatError(entry, requested, c.Owner, err)
+		return nil, err
 	}
 	if a.pluginToolUnavailable(name) {
 		return nil, errors.New("unknown_tool")
