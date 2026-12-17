@@ -64,6 +64,8 @@ type convStream struct {
 	resyncWith     func(wire.ConvStreamState)
 	resyncing      bool
 	resyncDeferred bool
+	helloResets    uint64 // hello.ack resets so far
+	resyncTaken    uint64 // helloResets when resyncWith took the state
 	committed      []wire.ConvSeqID
 	pending        map[int64]struct{}
 	hides          []wire.ConvSeqRange
@@ -332,7 +334,8 @@ func (s *convStream) deferResync(state wire.ConvStreamState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resyncing = false
-	if s.mode == convStreamOpening && s.resync == nil {
+	// A hello.ack since the state was taken belongs to a newer open; the old state is dropped.
+	if s.mode == convStreamOpening && s.resync == nil && s.resyncTaken == s.helloResets {
 		s.resync, s.resyncDeferred = &state, true
 		s.publishDiagLocked()
 	}
@@ -546,6 +549,7 @@ func (s *convStream) flushOpeningLocked(now time.Time) bool {
 	if s.resync != nil && s.resyncWith != nil && !s.resyncing && !s.resyncDeferred {
 		state := *s.resync
 		s.resync, s.resyncing = nil, true
+		s.resyncTaken = s.helloResets
 		s.mu.Unlock()
 		go s.resyncWith(state)
 		return true
@@ -1262,6 +1266,7 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 			s.awaitHello = false
 			s.resync = nil
 			s.resyncDeferred = false
+			s.helloResets++
 			s.committed = nil
 			s.openAt = time.Time{}
 			s.publishDiagLocked()

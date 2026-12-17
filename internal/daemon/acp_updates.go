@@ -327,8 +327,13 @@ func (s *acpSession) flushTextLocked() {
 		s.text.timer = nil
 	}
 	if s.text.dirty && s.text.id != "" {
-		s.proj.DSHText(s.text.id, s.text.acc, s.clock.Now().UnixMilli())
+		at := s.clock.Now().UnixMilli()
+		s.proj.DSHText(s.text.id, s.text.acc, at)
 		s.text.dirty = false
+		if s.turn != nil {
+			// An empty text fact marks where the projection took the text (see restoreProjectionHistory).
+			s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryText, TurnID: s.turn.key, At: at})
+		}
 	}
 }
 

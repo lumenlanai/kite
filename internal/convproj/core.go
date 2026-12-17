@@ -559,16 +559,20 @@ func (p *Projection) CurrentTurn() (id, state string) {
 	return "", ""
 }
 
-// HasUnfinalizedWork reports whether the current projection still has a live turn, tool, or wait.
+// HasUnfinalizedWork reports whether the running turn or an unanswered blocking
+// approval is still open. As in through(), a queued question card and a tool
+// left running by an earlier turn do not count.
 func (p *Projection) HasUnfinalizedWork() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.turnOpen {
+		if turn := p.st.get(p.turnID); turn != nil && !p.st.finalLocked(turn) {
+			return true
+		}
+	}
 	for _, item := range p.st.order {
-		switch item.Kind {
-		case wire.ConvKindTurn, wire.ConvKindAction, wire.ConvKindWaiting:
-			if !p.st.finalLocked(item) {
-				return true
-			}
+		if item.Kind == wire.ConvKindWaiting && item.WaitKind == wire.ConvWaitApproval && !item.WaitQueued && item.State == wire.ConvWaitOpen {
+			return true
 		}
 	}
 	return false

@@ -373,10 +373,6 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if resume && nativeID == "" {
 		return errors.New("dsh: no native session to resume")
 	}
-	if stream != nil {
-		stream.resyncWith = s.resyncACPConv
-		stream.open(s.proj, s.proj.ItemCount() != 0, 0)
-	}
 	start, wait := cmd.Start, cmd.Wait
 	if managed != nil {
 		managed.withRuntimeKey(keyResult)
@@ -388,6 +384,10 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	clearEnvSecret(cmd)
 	if startErr != nil {
 		return startErr
+	}
+	if stream != nil {
+		stream.resyncWith = s.resyncACPConv
+		stream.open(s.proj, s.proj.ItemCount() != 0, 0)
 	}
 	handedKey = true
 	var envNames []string
@@ -709,7 +709,8 @@ func (s *acpSession) resyncACPConv(state wire.ConvStreamState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stream := s.convStream
-	if s.proj.HasUnfinalizedWork() {
+	// A closed session has no live work left to wait for, and nothing would wake the uploader again.
+	if s.state != dshClosed && s.proj.HasUnfinalizedWork() {
 		stream.deferResync(state)
 		return
 	}
@@ -720,7 +721,15 @@ func (s *acpSession) resyncACPConv(state wire.ConvStreamState) {
 	}
 	s.proj.Seed(state.MaxSeq, cursor, state.Committed)
 	_, events, _, incomplete := s.rec.replayHistory()
+	// The replay counts the recorded patches again.
+	s.patchBytes = 0
 	s.restoreProjectionHistory(events)
+	// Seed dropped the question cards that are still open; they are not in the record.
+	for _, ask := range s.asks {
+		if w := s.waits[ask.WaitID]; w != nil && ask.ClosedAt.IsZero() {
+			s.openWaitLocked(w)
+		}
+	}
 	if incomplete {
 		stream.markIncomplete(s.rec.path, "head_skipped")
 	}
