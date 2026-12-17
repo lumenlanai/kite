@@ -4,7 +4,8 @@ import { storeToRefs } from 'pinia'
 import { useDirStore } from '../stores/dir'
 import { useFleetStore } from '../stores/fleet'
 import { kite } from '../api/ws'
-import { t, type MessageKey } from '../i18n'
+import { locale, t, type MessageKey } from '../i18n'
+import { folderErrMessages } from '../i18n/folderErr'
 import { naturalCompare } from '../util/naturalCompare'
 import { workspaceWithinPrefixes } from '../util/workspacePaths'
 import FolderIcon from './icons/FolderIcon.vue'
@@ -112,15 +113,16 @@ const DIR_ERROR_KEYS: Record<string, MessageKey> = {
   bad_path: 'dir.err.badPath',
   not_authorized: 'dir.err.notAuthorized',
   read_failed: 'dir.err.readFailed',
-  machine_unavailable: 'dir.err.machineUnavailable',
 }
 // 码 → 原文 → 通用说法；只有码、码又不认识时不把码原样上屏。
 const errorText = computed(() => {
   const key = DIR_ERROR_KEYS[errorCode.value]
   if (key) return t(key)
+  const words = folderErrMessages[locale.value]
+  if (errorCode.value === 'machine_unavailable') return words.dirMachineUnavailable
   if (timedOut.value) return t('dir.timeout')
   if (error.value && error.value !== errorCode.value) return error.value
-  return t('dir.err.unknown')
+  return words.dirUnknown
 })
 // 🔴 按**码**判断，不按文案里的字：`error.includes('超时')` 这种写法
 // 在英文界面上必然失效，daemon 那边改一次措辞也会失效。旧 daemon 不带码时回落原来的子串判断，
