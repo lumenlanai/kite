@@ -33,7 +33,7 @@ func (a *App) sessionDataTarget(actor, sessionID string) (s Session, policy *wir
 	if s.Workspace == "" || !s.Running || s.Kind == wire.SessionKindShell {
 		return s, nil, wire.SessionChangesNoBaseline
 	}
-	policy, code := a.fileGuardPolicy(actor, s.MachineID, s.Workspace, "file.read")
+	policy, code = a.fileGuardPolicy(actor, s.MachineID, s.Workspace, "file.read")
 	if code != "" {
 		return s, nil, "machine_offline"
 	}

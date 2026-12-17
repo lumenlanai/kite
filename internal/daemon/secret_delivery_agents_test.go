@@ -174,17 +174,39 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 	if after := edit(got["edit"].ID, "replay"); after != before {
 		t.Fatal("replayed patch differs")
 	}
-	// v0.49.2 C11
 	link := &RelayLink{log: zap.NewNop(), send: make(chan linkItem, 8)}
-	timed := func(f wire.Frame, exit string) emitTiming {
+	live := NewProcSupervisor(t.Context(), &Config{}, link.emit, nil, zap.NewNop())
+	live.emitTimed = func(f wire.Frame, exit string) emitTiming {
 		if !bytes.Contains(f.Payload, []byte(secrets[0])) {
 			t.Fatal("fixture marker missing before the snapshot exit")
 		}
 		return link.emitTimed(f, exit)
 	}
-	p.emit, p.emitTimed = link.emit, timed
-	restored.rawEmit, restored.rawEmitTimed = link.emit, timed
-	pty := &ptySession{sup: p, sessionID: "s-pty-mask"}
+	restored.rawEmit, restored.rawEmitTimed = live.emit, live.snapshotExit()
+	drain := func() (text string, types []wire.Type) {
+		for len(link.send) > 0 {
+			item := <-link.send
+			types = append(types, item.Type)
+			var d wire.TurnDelta
+			if item.Type == wire.TypeTurnDelta && item.Decode(&d) == nil {
+				text += d.Text
+			}
+		}
+		return text, types
+	}
+	answer := "answer " + secrets[0][:12]
+	delta, err := wire.NewFrame(wire.TypeTurnDelta, wire.TurnDelta{SessionID: id, Text: answer})
+	parityMust(t, err)
+	live.emit(delta)
+	head, _ := drain()
+	if head == answer {
+		t.Fatal("the possible value tail was not held")
+	}
+	(&ptySession{sup: live, sessionID: id}).emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: secrets[0], Tail: true})
+	if tail, types := drain(); head+tail != answer || !slices.Equal(types, []wire.Type{"turn.delta", "conv.snapshot"}) {
+		t.Fatalf("held text must leave before the snapshot: %q %v", head+tail, types)
+	}
+	pty := &ptySession{sup: live, sessionID: "s-pty-mask"}
 	calls := make(chan string, 16)
 	secretEgressScanMu.Lock()
 	secretEgressScanHook = func(exit string) { calls <- exit }

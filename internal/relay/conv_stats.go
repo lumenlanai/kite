@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/relay/schedule"
 )
 
 var convReadLatencyBounds = [...]time.Duration{10 * time.Millisecond, 50 * time.Millisecond, 200 * time.Millisecond, time.Second, 5 * time.Second, 12 * time.Second}
@@ -80,25 +82,25 @@ func (s *convStats) flush(log *zap.Logger, detached int64) {
 }
 
 func init() {
-	registerLoop("conv", "convStats", loopPhase("main.runTerminalPushOutbox"), func(ctx context.Context, a *App) {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				var detached int64
-				if store, ok := a.convStore.(mysqlConvStore); ok {
-					queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-					err := store.db.QueryRowContext(queryCtx, "SELECT COUNT(*) FROM conv_streams WHERE state=?", convDetached).Scan(&detached)
-					cancel()
-					if err != nil {
-						a.log.Debug("读取已脱离的对话流存量失败", zap.Error(err))
-					}
-				}
-				a.convStats.flush(a.log, detached)
-			}
-		}
+	registerSchedule("conv", func(a *App) (schedule.Spec, schedule.RunFunc) {
+		return schedule.Spec{
+			Name: "conv.stats.flush", Every: time.Minute, FixedInterval: true, Scope: schedule.Local, Timeout: 10 * time.Second,
+			Budget: schedule.Budget{Reads: 2},
+		}, schedule.RunWork(a.flushConvStats)
 	})
+}
+
+// flushConvStats writes one summary line for the past minute of conversation reads.
+func (a *App) flushConvStats(ctx context.Context) {
+	var detached int64
+	if store, ok := a.convStore.(mysqlConvStore); ok {
+		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		n, err := store.countDetached(queryCtx)
+		cancel()
+		if err != nil {
+			a.log.Debug("读取已脱离的对话流存量失败", zap.Error(err))
+		}
+		detached = n
+	}
+	a.convStats.flush(a.log, detached)
 }

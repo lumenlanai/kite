@@ -262,3 +262,13 @@ func (a *App) expireConvSnapshotFlight(machine string, gen uint64, session, requ
 		go a.settleDenied(flight, wire.ConvSnapshotDeniedBusy)
 	}
 }
+
+// forwardIngressConversation passes on the connection generation the conv lane
+// received the frame under; frames handled outside the lane carry none.
+func (a *App) forwardIngressConversation(machine string, f wire.Frame, ingressGen []uint64) {
+	var gen uint64
+	if len(ingressGen) != 0 {
+		gen = ingressGen[0]
+	}
+	a.forwardConversation(machine, gen, f)
+}

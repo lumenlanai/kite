@@ -242,7 +242,6 @@ func (g folderTestGate) Admit(ctx context.Context, _ string) (context.Context, f
 }
 
 func TestFolderRequestNotHeldBySlowConversation(t *testing.T) {
-	// v0.49.2 C6, C7
 	for _, scenario := range []string{"tail_then_tree", "ratelimit_then_tree", "lifecycle", "offline", "bad_shape", "not_owner", "scope", "gate", "route_fail", "boundary"} {
 		t.Run(scenario, func(t *testing.T) {
 			a := newTestApp()

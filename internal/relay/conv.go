@@ -206,6 +206,7 @@ func (r *convRequestRouter) startTimer(delay time.Duration, fn func()) *time.Tim
 	if r.afterFunc != nil {
 		return r.afterFunc(delay, fn)
 	}
+	// poll-ok: 入口绝对期限到点结算；期限本身就是主信号，回包与拒绝帧各自先经 takeFlight 摘除
 	return time.AfterFunc(delay, fn)
 }
 
@@ -254,6 +255,26 @@ func (a *App) denyExpiredConvFlights(expired []*convSnapshotFlight) {
 
 func convFlightKey(cmd wire.ConvSnapshotRequest) string {
 	return fmt.Sprintf("%q|%d|%t|%d|%d|%t|%q|%d|%d|%t|%t|%d|%t", cmd.SessionID, cmd.AfterSeq, cmd.AfterSeqSet, cmd.BeforeSeq, cmd.Limit, cmd.TurnOnly, cmd.Epoch, cmd.SinceRev, cmd.AroundSeq, cmd.Index, cmd.IndexOnly, cmd.IndexSinceSeq, cmd.Tail)
+}
+
+// startWebConvRequest admits a page's conversation read and hands it to a worker
+// that owns release. It reports whether the worker took release over.
+func (a *App) startWebConvRequest(opCtx context.Context, enteredAt time.Time, origin *wsConn, f wire.Frame, release func()) bool {
+	var cmd wire.ConvSnapshotRequest
+	if origin == nil || f.Decode(&cmd) != nil || len(cmd.RequestID) > 128 {
+		return false
+	}
+	if !origin.admitConvSnapshot(cmd.SessionID, enteredAt) {
+		a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
+		return false
+	}
+	ctx, cancel := context.WithDeadline(opCtx, enteredAt.Add(convAnswerBy))
+	go func() {
+		defer release()
+		defer cancel()
+		a.serveConvRequest(ctx, origin, cmd)
+	}()
+	return true
 }
 
 func (a *App) serveConvRequest(ctx context.Context, c *wsConn, req wire.ConvSnapshotRequest) {
@@ -539,6 +560,7 @@ func (a *App) requestConversationSnapshot(ctx context.Context, machine string, c
 // Called under the router lock after installing a flight or shortening its deadline.
 func (a *App) armConvFlight(flight *convSnapshotFlight) {
 	r := &a.convRequests
+	// poll-ok: 入口绝对期限到点结算；期限本身就是主信号，不是等状态变化
 	flight.timer = r.startTimer(max(0, flight.deadline.Sub(r.clock())), func() {
 		a.abandonConversationFlight(flight, wire.ConvSnapshotDeniedBusy)
 	})

@@ -120,19 +120,14 @@ func validFolderRequestID(id string) bool {
 	return id != "" && utf8.RuneCountInString(id) <= 128
 }
 
+// enqueueFolderFailure answers only the requesting connection. The page words
+// the failure from ErrorCode; Error carries the same code for older pages.
 func enqueueFolderFailure(origin *wsConn, kind wire.Type, id, machine, path, relative, code string) {
-	message := "没有权限读取目录"
-	switch code {
-	case "machine_unavailable":
-		message = "暂时无法连接目标电脑"
-	case "bad_path":
-		message = "目录路径无效"
-	}
 	var response any
 	if kind == wire.TypeDirListResponse {
-		response = wire.DirListResponse{ReqID: id, MachineID: machine, Path: path, Error: message, ErrorCode: code}
+		response = wire.DirListResponse{ReqID: id, MachineID: machine, Path: path, Error: code, ErrorCode: code}
 	} else {
-		response = wire.FileTreeResponse{ReqID: id, MachineID: machine, Root: path, RelPath: relative, Error: message, ErrorCode: code}
+		response = wire.FileTreeResponse{ReqID: id, MachineID: machine, Root: path, RelPath: relative, Error: code, ErrorCode: code}
 	}
 	if frame, err := wire.NewFrame(kind, response); err == nil {
 		origin.enqueue(frame)
@@ -146,7 +141,7 @@ func (a *App) rejectWebRead(origin *wsConn, f wire.Frame) {
 	switch f.Type {
 	case wire.TypeConvSnapshotRequest:
 		var cmd wire.ConvSnapshotRequest
-		if f.Decode(&cmd) == nil && len(cmd.RequestID) <= 128 {
+		if f.Decode(&cmd) == nil && cmd.RequestID != "" && len(cmd.RequestID) <= 128 {
 			a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedSessionGone)
 		}
 	case wire.TypeDirListRequest:

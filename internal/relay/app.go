@@ -3162,11 +3162,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		a.acceptWaitSnapshot(machineID, f)
 
 	case wire.TypeConvEvent, wire.TypeConvSnapshot:
-		var gen uint64
-		if len(ingressGen) != 0 {
-			gen = ingressGen[0]
-		}
-		a.forwardConversation(machineID, gen, f)
+		a.forwardIngressConversation(machineID, f, ingressGen)
 
 	case wire.TypeConvEdit:
 		a.replyConversationEdit(machineID, f)
@@ -5408,21 +5404,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		a.routeToDaemon(machineID, routed)
 
 	case wire.TypeConvSnapshotRequest:
-		var cmd wire.ConvSnapshotRequest
-		if origin == nil || f.Decode(&cmd) != nil || len(cmd.RequestID) > 128 {
-			return
-		}
-		if !origin.admitConvSnapshot(cmd.SessionID, enteredAt) {
-			a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
-			return
-		}
-		ctx, cancel := context.WithDeadline(opCtx, enteredAt.Add(convAnswerBy))
-		async = true
-		go func() {
-			defer release()
-			defer cancel()
-			a.serveConvRequest(ctx, origin, cmd)
-		}()
+		async = a.startWebConvRequest(opCtx, enteredAt, origin, f, release)
 
 	case wire.TypeConvEditRequest:
 		var cmd wire.ConvEditRequest

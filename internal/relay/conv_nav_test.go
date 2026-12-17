@@ -8,12 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -125,7 +130,6 @@ func TestReadConversationStoredMatchesPage(t *testing.T) {
 	if _, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, args); err == nil || err.Error() != "invalid_arguments" {
 		t.Fatalf("bodyRef and beforeSeq must be exclusive: %v", err)
 	}
-	// v0.49.2 C10
 	core, logs := observer.New(zap.InfoLevel)
 	log := zap.New(core)
 	a.convStats.flush(log, 0)
@@ -521,8 +525,14 @@ func (a convTestAudit) Log(entry AuditEntry) {
 	}
 }
 
+// convStuckWaiter is a waiter whose delivery does not return until released.
+type convStuckWaiter struct{ release <-chan struct{} }
+
+func (w *convStuckWaiter) waiterActor() string { return "userA" }
+func (w *convStuckWaiter) isMCP() bool         { return false }
+func (w *convStuckWaiter) deliver(wire.Frame)  { <-w.release }
+
 func TestConvFlightsAlwaysAnswered(t *testing.T) {
-	// v0.49.2 C3
 	for _, scenario := range []string{"ttl", "budget", "exactly_once", "waits_fail", "revoke", "disconnect", "replace", "daemon_denied"} {
 		t.Run(scenario, func(t *testing.T) {
 			a := newTestApp()
@@ -633,20 +643,26 @@ func TestConvFlightsAlwaysAnswered(t *testing.T) {
 				writeDaemonFrame(t, conn, mustFrame(t, "conv.snapshot", snap))
 				nextConvTestFrame(t, fresh, "conv.snapshot")
 			case "daemon_denied":
-				audit := convTestAudit{AuditSink: a.audit, release: make(chan struct{})}
-				a.audit = audit
-				defer close(audit.release)
+				stuck := make(chan struct{})
+				unstick := sync.OnceFunc(func() { close(stuck) })
+				defer unstick()
+				a.requestConversationSnapshot(t.Context(), "m-flight", &convStuckWaiter{release: stuck},
+					wire.ConvSnapshotRequest{SessionID: "s-flight", RequestID: "stuck"})
 				dispatch("conv.snapshot.denied", wire.ConvSnapshotDenied{SessionID: "different", RequestID: req.RequestID, Reason: "session_gone"})
 				noSecond()
-				dispatch("conv.snapshot.denied", wire.ConvSnapshotDenied{SessionID: req.SessionID, RequestID: req.RequestID, Reason: "session_gone"})
-				denial(web, "client", "session_gone")
 				done := make(chan struct{})
-				go func() { dispatch("heartbeat", wire.Heartbeat{}); close(done) }()
+				go func() {
+					dispatch("conv.snapshot.denied", wire.ConvSnapshotDenied{SessionID: req.SessionID, RequestID: req.RequestID, Reason: "session_gone"})
+					dispatch("heartbeat", wire.Heartbeat{})
+					close(done)
+				}()
 				select {
 				case <-done:
 				case <-time.After(500 * time.Millisecond):
-					t.Fatal("audit held the daemon read loop")
+					t.Fatal("a slow waiter held the daemon read loop")
 				}
+				unstick()
+				denial(web, "client", "session_gone")
 				fresh := fakeWebConn("userA", false)
 				ask(fresh, "unknown-code")
 				unknown := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
@@ -659,7 +675,6 @@ func TestConvFlightsAlwaysAnswered(t *testing.T) {
 }
 
 func TestConvAdmissionIsolatesSessionsAndReaders(t *testing.T) {
-	// v0.49.2 C5
 	a := newTestApp()
 	dc := seedOwnedMachine(a, "userA", "m-admit", "s-admit")
 	seedTUISession(t, a, "m-admit", "s-other", "claude")
@@ -672,16 +687,35 @@ func TestConvAdmissionIsolatesSessionsAndReaders(t *testing.T) {
 			wire.ConvSnapshotRequest{SessionID: sid, RequestID: fmt.Sprint(i), BeforeSeq: int64(i + 1)}))
 		return web
 	}
-	first := ask("s-admit", 0)
-	nextConvTestFrame(t, dc, "conv.snapshot.request")
-	ask("s-admit", 1)
-	nextConvTestFrame(t, dc, "conv.snapshot.request")
+	a.cfg.DevAllowNoWebAuth = true
+	useTestWebAuthn(a, disabledWebAuthn{})
+	left := make(chan struct{})
+	router := gin.New()
+	router.GET("/v1/web/connect", func(c *gin.Context) { a.handleWebConnect(c); close(left) })
+	server := httptest.NewServer(router)
+	defer server.Close()
+	page, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/web/connect", http.Header{"X-Kite-User": []string{"userA"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		advance.Store(int64(time.Duration(i) * 1100 * time.Millisecond)) // one read per second per page and session
+		if err := page.WriteJSON(mustFrame(t, "conv.snapshot.request",
+			wire.ConvSnapshotRequest{SessionID: "s-admit", RequestID: fmt.Sprint(i), BeforeSeq: int64(i + 1)})); err != nil {
+			t.Fatal(err)
+		}
+		nextConvTestFrame(t, dc, "conv.snapshot.request")
+	}
 	var denied wire.ConvSnapshotDenied
 	if f := nextConvTestFrame(t, ask("s-admit", 2), "conv.snapshot.denied"); f.Decode(&denied) != nil || denied.Reason != "account_inflight_limit" {
 		t.Fatalf("third window: %+v", f)
 	}
-	first.close()
-	a.dropConvWaiter(first)
+	page.Close()
+	select {
+	case <-left:
+	case <-time.After(time.Second):
+		t.Fatal("page connection did not end")
+	}
 	ask("s-admit", 3)
 	nextConvTestFrame(t, dc, "conv.snapshot.request")
 

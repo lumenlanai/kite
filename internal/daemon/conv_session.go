@@ -144,7 +144,7 @@ func (s *ptySession) emitConvFrameWithStatus(t wire.Type, v any) emitTiming {
 		return emitTiming{status: -1, marshal: marshal}
 	}
 	if t == wire.TypeConvSnapshot && s.sup.emitTimed != nil {
-		timing := s.sup.emitTimed(f, secretExitScreen)
+		timing := s.sup.emitSnapshot(f, secretExitScreen)
 		timing.marshal = marshal
 		s.sup.runtimeCheck.convFrames.Add(1)
 		s.sup.runtimeCheck.convBytes.Add(int64(timing.bytes))
@@ -644,7 +644,8 @@ func (p *ProcSupervisor) SnapshotConv(cmd wire.ConvSnapshotRequest) {
 		s.emitConvSnapshot(cmd)
 		return
 	}
-	if p.emit != nil {
+	// 没有编号或编号超长的请求对不回发起方，不回。
+	if p.emit != nil && cmd.RequestID != "" && len(cmd.RequestID) <= 128 {
 		if f, err := wire.NewFrame(wire.TypeConvSnapshotDenied, wire.ConvSnapshotDenied{
 			SessionID: cmd.SessionID, RequestID: cmd.RequestID, Reason: wire.ConvSnapshotDeniedSessionGone,
 		}); err == nil {
