@@ -1102,8 +1102,13 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 		}
 	}
 	row := logs.FilterMessage("上行帧排队偏慢").FilterField(zap.String("type", "file.tree.response")).All()
-	if len(row) != 1 || row[0].ContextMap()["queueMs"] != int64(2100) || row[0].ContextMap()["convAhead"] != int64(1) {
+	if len(row) != 1 {
 		t.Fatalf("file tree queue log: %+v", row)
+	}
+	fields := row[0].ContextMap()
+	if fields["queueMs"] != int64(2100) || fields["convAhead"] != int64(1) ||
+		fields["depth"] != int64(1) || fields["bytes"] != int64(len(tree.Payload)) {
+		t.Fatalf("file tree queue log fields: %+v", fields)
 	}
 	if rows := logs.FilterMessage("上行帧排队偏慢").FilterField(zap.String("type", "file.stat.response")).All(); len(rows) != 0 {
 		t.Fatalf("frame queued for exactly 2 seconds must not log a warning: %+v", rows)
