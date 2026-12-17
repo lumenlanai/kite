@@ -852,7 +852,7 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 	if install, definition, err := a.addonOpsDefinition(ctx, svc, tool.Name); err == nil && install.Source == "official" {
 		role = definition.Role
 	}
-	if (role != "create_server" && role != "release_server") || !a.opsToolInternal(svc, tool.Name) {
+	if !isOpsServerMutationRole(role) || !a.opsToolInternal(svc, tool.Name) {
 		return a.executeOpsWithCredential(ctx, call, svc, tool, args, false, credential, binding)
 	}
 	hooks := installedProvider[ext.OpsInternalHooks](a.plugins, nil)
@@ -949,7 +949,7 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 	}
 	role := definition.Role
 	if svc.Scope != "user" || svc.ScopeID != in.Owner ||
-		!(a.opsToolInternal(svc, tool.Name) && (role == "create_server" || role == "release_server") ||
+		!(a.opsToolInternal(svc, tool.Name) && isOpsServerMutationRole(role) ||
 			(role == "quote_server" || role == "release_preview") && opsRisk(tool) == "read") {
 		return ext.OpsCallOutcome{}, mcpFailure("mcp_tool_unknown", "")
 	}
@@ -1005,12 +1005,24 @@ func (h opsInternalHost) answer(ctx context.Context, owner, callID, actor, previ
 	if err != nil {
 		return ext.OpsCallOutcome{}, err
 	}
-	if call.Owner != owner || call.Via != "web" && call.Via != "internal" ||
-		call.Tool != "create_server" && call.Tool != "release_server" {
+	if call.Owner != owner || call.Via != "web" && call.Via != "internal" {
+		return ext.OpsCallOutcome{}, mcpFailure("ops_not_approver", "")
+	}
+	service, err := h.app.mcpVisibleService(ctx, owner, call.ServiceID)
+	if err != nil {
+		return ext.OpsCallOutcome{}, err
+	}
+	install, tool, err := h.app.addonOpsDefinition(ctx, service, call.Tool)
+	if err != nil || install.Source != "official" || service.Scope != "user" || service.ScopeID != owner ||
+		!isOpsServerMutationRole(tool.Role) || !h.app.opsToolInternal(service, call.Tool) {
 		return ext.OpsCallOutcome{}, mcpFailure("ops_not_approver", "")
 	}
 	call, err = h.app.answerOpsCall(ctx, callID, actor, previewHash, reject)
 	return opsOutcome(call), err
+}
+
+func isOpsServerMutationRole(role string) bool {
+	return role == "create_server" || role == "release_server"
 }
 
 func opsOutcome(call opsCall) ext.OpsCallOutcome {
