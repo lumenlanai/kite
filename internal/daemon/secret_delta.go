@@ -53,11 +53,34 @@ func (f *secretDeltaFunnel) emit(frame wire.Frame) {
 			return
 		}
 	} else if frame.Type != wire.TypeTermOutput {
-		for _, sid := range f.pendingFor(frame.Payload) {
-			f.settle(sid, frame.Type == wire.TypeSessionDone)
-		}
+		f.release(frame)
 	}
 	f.next(frame)
+}
+
+// release 放行这一帧所属会话扣住的正文，但不转发这一帧本身。
+func (f *secretDeltaFunnel) release(frame wire.Frame) {
+	if f == nil {
+		return
+	}
+	for _, sid := range f.pendingFor(frame.Payload) {
+		f.settle(sid, frame.Type == wire.TypeSessionDone)
+	}
+}
+
+// emitSnapshot 是对话快照的出口。快照不经 emit、直接进上行队列（守卫在队列入口扫一次），
+// 所以先放行同会话扣住的正文，先后顺序与经 emit 的帧一致。
+func (p *ProcSupervisor) emitSnapshot(frame wire.Frame, exit string) emitTiming {
+	p.deltas.release(frame)
+	return p.emitTimed(frame, exit)
+}
+
+// snapshotExit 是 ACP 会话的快照出口；没接上行队列时为 nil，会话改走普通出口。
+func (p *ProcSupervisor) snapshotExit() func(wire.Frame, string) emitTiming {
+	if p.emitTimed == nil {
+		return nil
+	}
+	return p.emitSnapshot
 }
 
 // pendingFor 列出这一帧所属的、有正文过滤器的会话。不整帧解码：大快照帧也会经过这里，而有过滤器的会话

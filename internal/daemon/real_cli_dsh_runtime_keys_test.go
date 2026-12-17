@@ -66,7 +66,7 @@ func runRealDSHRuntime(t *testing.T, withKey bool) {
 	}
 	cmd.Env = nil
 	keys := newRuntimeRig(t)
-	link := &RelayLink{runtimeKeys: keys.s, send: make(chan wire.Frame, 100), agents: []wire.AgentInfo{{Name: "deepseek", Vendor: "deepseek-harness", Installed: true}}}
+	link := &RelayLink{runtimeKeys: keys.s, send: make(chan linkItem, 100), agents: []wire.AgentInfo{{Name: "deepseek", Vendor: "deepseek-harness", Installed: true}}}
 	keys.s.service.deps.Changed = link.emitRuntimeKeyFacts
 	emitted := &dshOut{}
 	s := newACPSession(dshOptions{SessionID: "la-real", Workspace: root, Agent: "deepseek", Emit: emitted.emit, LedgerDir: filepath.Join(root, "ledger"), RecordsDir: filepath.Join(root, "records")})

@@ -50,7 +50,7 @@ func TestRealCLIClaudeDeliveryWhileBusy(t *testing.T) {
 	if !running {
 		t.Fatal("busy turn did not start; T-04 did not run")
 	}
-	l := &RelayLink{sup: r.sup, ctx: r.sup.ctx, log: zap.NewNop(), send: make(chan wire.Frame, 64)}
+	l := &RelayLink{sup: r.sup, ctx: r.sup.ctx, log: zap.NewNop(), send: make(chan linkItem, 64)}
 	var q termDeliveryQueue
 	for _, id := range []string{"A", "B"} {
 		q.enqueue(l, wire.TermDeliver{SessionID: r.sid, DeliveryID: "dab1-claude04-" + id, Text: fmt.Sprintf("Reply exactly DAB1_CLAUDE04_%s. Do not use tools.", id), Generation: "g-" + id, Source: "web", WhenBusy: "queue"})

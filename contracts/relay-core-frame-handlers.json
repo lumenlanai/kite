@@ -23,6 +23,7 @@
   "daemon_up conv.ingest",
   "daemon_up conv.shape",
   "daemon_up conv.snapshot",
+  "daemon_up conv.snapshot.denied",
   "daemon_up conv.stream.open",
   "daemon_up conv.subtask.process",
   "daemon_up conv.subtasks",

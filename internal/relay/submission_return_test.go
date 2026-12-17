@@ -251,7 +251,11 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				if acp && scenario == "idle" {
 					items := []wire.ConvItem{{DeliveryID: notice.NoticeID, Source: wire.ConvSourceKite}, {DeliveryID: notice.NoticeID, Source: wire.ConvSourceKite, Sender: &wire.ConvSender{Kind: wire.ConvSenderUser}}}
 					frame := mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{SessionID: host, Items: items})
-					projected := restoreDeliveryIDs(frame, "userA", a.convDeliveryIDs(host, frame))
+					ids, err := a.convDeliveryIDs(t.Context(), host, frame)
+					if err != nil {
+						t.Fatal(err)
+					}
+					projected := restoreDeliveryIDs(frame, "userA", ids)
 					var snapshot wire.ConvSnapshot
 					if err := projected.Decode(&snapshot); err != nil || len(snapshot.Items) != 2 {
 						t.Fatalf("notice snapshot: %+v (%v)", snapshot, err)

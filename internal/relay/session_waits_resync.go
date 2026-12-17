@@ -153,7 +153,7 @@ func (a *App) acceptWaitSnapshot(machine string, frame wire.Frame) {
 	for _, item := range snapshot.Items {
 		delta := wire.ConvDelta{SessionID: snapshot.SessionID, Epoch: snapshot.Epoch, Rev: snapshot.Rev, Op: "upsert", Item: &item}
 		if f, err := wire.NewFrame(wire.TypeConvEvent, delta); err == nil {
-			a.forwardConversation(machine, f)
+			a.forwardConversation(machine, 0, f)
 		}
 		if item.Permission != nil && stillOpen[item.MenuID] && !hadPermission[item.MenuID] {
 			a.streamToWeb(snapshot.SessionID, wire.TypePermissionReq, *item.Permission)

@@ -344,7 +344,7 @@ func TestHookHeldResendLeavesTheQueue(t *testing.T) {
 			if r := sup.deliverOnce(cmd); r.Reason != interjectPendingStage {
 				t.Fatalf("hook delivery did not reach the inbox: %+v", r)
 			}
-			link := &RelayLink{ctx: t.Context(), sup: sup, log: zap.NewNop(), send: make(chan wire.Frame, 16)}
+			link := &RelayLink{ctx: t.Context(), sup: sup, log: zap.NewNop(), send: make(chan linkItem, 16)}
 			link.waitToolCap.Store(capOn)
 			queue := &termDeliveryQueue{}
 			cmd.Join = false // relay 重投普通用户消息时不带 Join

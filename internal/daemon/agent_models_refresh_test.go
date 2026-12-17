@@ -70,7 +70,7 @@ func TestAgentModelsReadAcrossDaemonUpgrade(t *testing.T) {
 	previous := readCodexCatalog
 	defer func() { readCodexCatalog = previous }()
 	reads, probes := 0, 0
-	link := &RelayLink{modelsCache: cache, log: zap.NewNop(), send: make(chan wire.Frame, 64), agents: []wire.AgentInfo{{Name: "codex", Installed: true, Path: "missing-codex-fixture", Version: old.CLIVer}}}
+	link := &RelayLink{modelsCache: cache, log: zap.NewNop(), send: make(chan linkItem, 64), agents: []wire.AgentInfo{{Name: "codex", Installed: true, Path: "missing-codex-fixture", Version: old.CLIVer}}}
 	link.ttyProbe = func(context.Context, string, string, quotaPTYFactory) ([]string, string, string) {
 		probes++
 		return []string{"gpt-6.1-sol"}, wire.AgentRunOptionsOK, ""
@@ -222,7 +222,7 @@ func TestACPModelsHandshakeRead(t *testing.T) {
 			trace := filepath.Join(dir, "trace.jsonl")
 			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
 			cache := newAgentModelsCache()
-			link := &RelayLink{modelsCache: cache, log: zap.NewNop(), send: make(chan wire.Frame, 32),
+			link := &RelayLink{modelsCache: cache, log: zap.NewNop(), send: make(chan linkItem, 32),
 				agents: []wire.AgentInfo{{Name: tc.agent, Path: self, Installed: true, Version: "fixture-version"}}}
 			link.modelsVersionProbe = func(context.Context, string, []string) wire.AgentInfo { return link.agents[0] }
 			read := func(mode, code string, models []string, methods ...string) int {

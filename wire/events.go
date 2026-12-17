@@ -2927,6 +2927,7 @@ type FileTreeResponse struct {
 	RelPath   string      `json:"relPath"`
 	Entries   []FileEntry `json:"entries"`
 	Error     string      `json:"error,omitempty"`
+	ErrorCode string      `json:"errorCode,omitempty"`
 }
 
 // FilePutInit —— 上传申请：web 报目标路径与大小，向 relay 要预签名 PUT。web→relay（不下行 daemon）。

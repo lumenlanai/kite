@@ -33,8 +33,8 @@ func (a *App) sessionDataTarget(actor, sessionID string) (s Session, policy *wir
 	if s.Workspace == "" || !s.Running || s.Kind == wire.SessionKindShell {
 		return s, nil, wire.SessionChangesNoBaseline
 	}
-	policy, allowed := a.fileGuardPolicy(actor, s.MachineID, s.Workspace, "file.read")
-	if !allowed {
+	policy, code = a.fileGuardPolicy(actor, s.MachineID, s.Workspace, "file.read")
+	if code != "" {
 		return s, nil, "machine_offline"
 	}
 	return s, policy, ""
@@ -99,8 +99,8 @@ func (a *App) onFileStatRequest(actor string, cmd wire.FileStatRequest) {
 		reject("invalid_paths")
 		return
 	}
-	policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.read")
-	if !allowed {
+	policy, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.read")
+	if code != "" {
 		reject("无权限或机器离线")
 		return
 	}

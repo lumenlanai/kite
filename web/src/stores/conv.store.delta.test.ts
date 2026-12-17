@@ -177,7 +177,8 @@ describe('对话增量加载与浏览器缓存', () => {
     // 回包按请求投递：记录视图的回复没带记录元信息、直播视图的回复带了，都各回各的条目。
     a.conv.watch('s3', 'record'); a.conv.ensureLoaded('s3', 'record')
     a.conv.watch('s3'); a.conv.ensureLoaded('s3')
-    await vi.advanceTimersByTimeAsync(10)
+    // 同一个会话的两个视图共用一个请求节拍：第二个请求隔 1 秒多才发出。
+    await vi.advanceTimersByTimeAsync(1500)
     const sentAs = (record: boolean) => sentFor('s3').find((r) => !!r.window?.record === record)!.requestId
     a.conv.onSnapshot(full({ sessionId: 's3', requestId: sentAs(true), rev: 1, lastSeq: 1, items: [item(1)] }))
     a.conv.onSnapshot(full({ sessionId: 's3', requestId: sentAs(false), rev: 1, lastSeq: 2, items: [item(2)], record: meta }))

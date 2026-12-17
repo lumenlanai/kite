@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
@@ -40,12 +41,29 @@ func (a *App) visibleConvStream(ctx context.Context, actor, id string) (convStor
 	return s, nil
 }
 
-func (a *App) readConversation(ctx context.Context, actor string, req wire.ConvSnapshotRequest) (wire.ConvSnapshot, bool, string) {
-	if a.convStore == nil || req.Tail {
+func (a *App) readConversation(ctx context.Context, caller convCaller, req wire.ConvSnapshotRequest) (snapshot wire.ConvSnapshot, stored bool, denialCode string) {
+	start := time.Now()
+	path, reason := "stored", ""
+	defer func() {
+		a.convStats.read(path, reason, time.Since(start))
+		if denialCode != "" {
+			a.convStats.denied("stored", denialCode)
+		}
+	}()
+	if req.Tail {
+		path, reason = "daemon", "tail"
 		return wire.ConvSnapshot{}, false, ""
 	}
-	s, err := a.visibleConvStream(ctx, actor, req.SessionID)
+	if a.convStore == nil {
+		path, reason = "daemon", "no_stream"
+		return wire.ConvSnapshot{}, false, ""
+	}
+	s, err := a.visibleConvStream(ctx, caller.actor, req.SessionID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !s.readable()) {
+		path, reason = "daemon", s.State
+		if reason == "" {
+			reason = "no_stream"
+		}
 		return wire.ConvSnapshot{}, false, ""
 	}
 	if err != nil {
@@ -55,7 +73,7 @@ func (a *App) readConversation(ctx context.Context, actor string, req wire.ConvS
 		}
 		return wire.ConvSnapshot{}, true, code
 	}
-	release, denial, expired := a.convRequests.admitStoredRead(actor)
+	release, denial, expired := a.convRequests.admitStoredRead(caller, req.SessionID)
 	a.denyExpiredConvFlights(expired)
 	if denial != "" {
 		return wire.ConvSnapshot{}, true, denial

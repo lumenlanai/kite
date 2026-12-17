@@ -746,14 +746,14 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx := withMCPSessionID(t.Context(), "catalog-fixture")
 			link := &RelayLink{cfg: &Config{MachineID: "fixture"}, ctx: ctx, log: zap.NewNop(), remote: newRemoteInitiator(),
-				send: make(chan wire.Frame, 12), tunDone: make(chan struct{}), connectionGen: 1}
+				send: make(chan linkItem, 12), tunDone: make(chan struct{}), connectionGen: 1}
 			link.conversationToolsCap.Store(true)
 			link.mcpServicesOffered.Store(true)
 			link.mcpServices.retryDelays = []time.Duration{time.Second}
 			var currentServiceReads atomic.Int32
 			var failServicesOnce atomic.Bool
 			s := newMCPServer(link, link.log)
-			startStub := func(send <-chan wire.Frame, closed <-chan struct{}, revision string) {
+			startStub := func(send <-chan linkItem, closed <-chan struct{}, revision string) {
 				go func() {
 					for {
 						select {
@@ -822,7 +822,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			close(link.tunDone)
 			link.connectionGen++
 			link.tunDone = make(chan struct{})
-			link.send = make(chan wire.Frame, 12)
+			link.send = make(chan linkItem, 12)
 			link.mu.Unlock()
 			link.mcpServices.invalidate()
 			link.conversationTools.invalidate()

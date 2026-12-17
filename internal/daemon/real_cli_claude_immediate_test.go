@@ -61,7 +61,7 @@ func TestRealCLIThreeImmediateMessagesDuringClaudeTurn(t *testing.T) {
 		}
 		return time.Time{}
 	}
-	link := &RelayLink{sup: r.sup, ctx: r.sup.ctx, log: zap.NewNop(), send: make(chan wire.Frame, 128)}
+	link := &RelayLink{sup: r.sup, ctx: r.sup.ctx, log: zap.NewNop(), send: make(chan linkItem, 128)}
 	var queue termDeliveryQueue
 	started := time.Now()
 	for i := 0; i < 3; i++ {

@@ -217,6 +217,7 @@ type App struct {
 	sessionOrigins      sync.Map
 	sessionMenus        sync.Map
 	convRequests        convRequestRouter
+	convStats           convStats
 	convIngress         convIngress
 	convEdits           convEditRouter
 	convSubtasks        convSubtaskRouter
@@ -2246,7 +2247,7 @@ func (a *App) sendHistory(c *wsConn, f wire.Frame) {
 // ===================== 上行：daemon 事件 =====================
 
 // handleDaemonFrame 处理 daemon 上行的一帧：更新 store、广播给 web。
-func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
+func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...uint64) {
 	frameCtx := schedule.WithSource(context.Background(), frameSource(f.Type))
 	defer a.observeContainerSessions(machineID)
 	switch f.Type {
@@ -3161,7 +3162,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		a.acceptWaitSnapshot(machineID, f)
 
 	case wire.TypeConvEvent, wire.TypeConvSnapshot:
-		a.forwardConversation(machineID, f)
+		a.forwardIngressConversation(machineID, f, ingressGen)
 
 	case wire.TypeConvEdit:
 		a.replyConversationEdit(machineID, f)
@@ -4740,8 +4741,10 @@ func (a *App) activeMachineExecutionAllowed(actor, machineID, operation string) 
 func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wire.Frame, resolvedFlags ...bool) {
 	resolvedContainer := len(resolvedFlags) > 0 && resolvedFlags[0]
 	frameCtx := schedule.WithSource(context.Background(), frameSource(f.Type))
-	_, finish, admissionErr := a.webOpGate().Admit(frameCtx, actor)
+	enteredAt := a.convRequests.clock()
+	opCtx, finish, admissionErr := a.webOpGate().Admit(frameCtx, actor)
 	if admissionErr != nil {
+		a.rejectWebRead(origin, f)
 		var start wire.SessionStart
 		if f.Type == wire.TypeSessionStart && f.Decode(&start) == nil && start.ContainerID != "" {
 			if a.containerSessions == nil {
@@ -4752,7 +4755,13 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		}
 		return
 	}
-	defer finish()
+	release := sync.OnceFunc(finish)
+	async := false
+	defer func() {
+		if !async {
+			release()
+		}
+	}()
 
 	// 网页命令拦截器（云服务器终端等）：在账号闸之后、核心分派之前，有一个认领就不再往下走。
 	if a.interceptWebCommand(ext.BeforeWebCommand, actor, srcIP, ua, origin, f) {
@@ -5395,26 +5404,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		a.routeToDaemon(machineID, routed)
 
 	case wire.TypeConvSnapshotRequest:
-		var cmd wire.ConvSnapshotRequest
-		if f.Decode(&cmd) != nil || len(cmd.RequestID) > 128 {
-			return
-		}
-		if origin == nil {
-			return
-		}
-		if !origin.admitConvSnapshot(cmd.SessionID, time.Now()) {
-			a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
-			return
-		}
-		if cmd.Record {
-			go a.serveRecordSnapshot(origin, cmd)
-			return
-		}
-		if a.convStore != nil && !cmd.Tail {
-			go a.serveStoredSnapshot(origin, cmd)
-			return
-		}
-		a.requestLiveConversationSnapshot(origin, cmd)
+		async = a.startWebConvRequest(opCtx, enteredAt, origin, f, release)
 
 	case wire.TypeConvEditRequest:
 		var cmd wire.ConvEditRequest
@@ -5532,62 +5522,54 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		a.resolveSessionReview(actor, f, decisionViaOfConn(origin))
 
 	case wire.TypeDirListRequest:
-		// 工作区目录浏览器：owner 守门 + scope.AllowsWorkspace 约束后路由给 daemon。
 		var cmd wire.DirListRequest
-		if f.Decode(&cmd) != nil {
+		if origin == nil || f.Decode(&cmd) != nil || !validFolderRequestID(cmd.ReqID) {
+			return
+		}
+		deny := func(code string) {
+			enqueueFolderFailure(origin, wire.TypeDirListResponse, cmd.ReqID, cmd.MachineID, cmd.Path, "", code)
+		}
+		if !validMachineID(cmd.MachineID) || !validRelPath(cmd.Path) {
+			deny("bad_path")
 			return
 		}
 		if !a.ownsMachine(actor, cmd.MachineID) {
 			a.denyCrossTenant(actor, cmd.MachineID, "", "dir.list")
+			deny("not_authorized")
 			return
 		}
 		if !a.hub.DaemonOnline(cmd.MachineID) {
+			deny("machine_unavailable")
 			return
 		}
 		scope, scopeOK, scopeErr := a.effectiveScope(actor, cmd.MachineID)
-		if scopeErr != nil || !scopeOK {
-			a.log.Warn("relay: 目录浏览 scope 暂不可用或凭证已失效，fail-close",
-				zap.String("machine", cmd.MachineID), zap.Error(scopeErr))
+		if scopeErr != nil {
+			deny("machine_unavailable")
+			return
+		}
+		if !scopeOK {
+			deny("not_authorized")
 			return
 		}
 		policy, validPolicy := workspacePolicyFromScope(scope)
 		if !validPolicy || !a.daemonCanEnforceWorkspacePolicy(cmd.MachineID, policy) {
-			a.log.Warn("relay: 目录浏览无法建立 canonical workspace jail，fail-close",
-				zap.String("machine", cmd.MachineID))
+			deny("not_authorized")
 			return
 		}
 		cmd.WorkspacePolicy = policy
-		// git 仓库扫描模式：Prefixes 一律 **relay 权威覆写**（客户端自报不被信任）——
-		// 受限 scope 只在安全工作区前缀内扫（与 AllowsWorkspace 同口径）；不受限 = 清空（daemon 扫家目录）。
 		if cmd.Mode == wire.DirListModeGit {
-			cmd.Prefixes = nil
-			if len(scope.Workspaces) > 0 {
-				cmd.Prefixes = scope.Workspaces
-			}
-			if rf, e := wire.NewFrame(wire.TypeDirListRequest, cmd); e == nil {
-				f = rf
-			}
-			a.routeToDaemon(cmd.MachineID, f)
-			return
-		}
-		// scope.Workspaces 约束：受限 token / grantee 只能浏览允许前缀内的目录（防越权 ls 整机）。
-		// 空 scope（默认 onboard）不限制；空 Path（家目录起点）在受限 scope 下改从首个允许前缀起。
-		// 走 effectiveScope 单一收口——否则 grantee 用 owner 完整 scope `ls` 整机
-		// 目录树（文件 API 过了、dirlist 仍漏）。AC-8 守卫测试断言 dirlist 路径也被收口拦。绝不直读 ScopeOf。
-		if len(scope.Workspaces) > 0 {
+			cmd.Prefixes = scope.Workspaces
+		} else if len(scope.Workspaces) > 0 {
 			if cmd.Path == "" {
 				cmd.Path = scope.Workspaces[0]
-				if rf, e := wire.NewFrame(wire.TypeDirListRequest, cmd); e == nil {
-					f = rf
-				}
 			} else if !scope.AllowsWorkspace(cmd.Path) {
-				a.log.Warn("relay: 目录浏览被 scope 拒绝",
-					zap.String("machine", cmd.MachineID), zap.String("path", cmd.Path))
+				deny("not_authorized")
 				return
 			}
 		}
-		if routed, err := wire.NewFrame(wire.TypeDirListRequest, cmd); err == nil {
-			a.routeToDaemon(cmd.MachineID, routed)
+		routed, err := wire.NewFrame(wire.TypeDirListRequest, cmd)
+		if err != nil || !a.routeToDaemon(cmd.MachineID, routed) {
+			deny("machine_unavailable")
 		}
 
 	case wire.TypeGitStatusRequest:
@@ -5698,18 +5680,26 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		}
 
 	case wire.TypeFileTreeRequest:
-		// 远程文件中转列树：owner+scope 守门后路由（沙箱在 daemon 侧）。
 		var cmd wire.FileTreeRequest
-		if f.Decode(&cmd) != nil {
+		if origin == nil || f.Decode(&cmd) != nil || !validFolderRequestID(cmd.ReqID) {
 			return
 		}
-		policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree")
-		if !allowed {
+		deny := func(code string) {
+			enqueueFolderFailure(origin, wire.TypeFileTreeResponse, cmd.ReqID, cmd.MachineID, cmd.Root, cmd.RelPath, code)
+		}
+		if !validRelPath(cmd.RelPath) {
+			deny("bad_path")
+			return
+		}
+		policy, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree")
+		if code != "" {
+			deny(code)
 			return
 		}
 		cmd.WorkspacePolicy = policy
-		if routed, err := wire.NewFrame(wire.TypeFileTreeRequest, cmd); err == nil {
-			a.routeToDaemon(cmd.MachineID, routed)
+		routed, err := wire.NewFrame(wire.TypeFileTreeRequest, cmd)
+		if err != nil || !a.routeToDaemon(cmd.MachineID, routed) {
+			deny("machine_unavailable")
 		}
 
 	case wire.TypeFilePutInit:
