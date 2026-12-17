@@ -229,9 +229,9 @@ func TestAddonLifecycleStates(t *testing.T) {
 	// C12 ⑪: scope isolation, durable reservations, and reuse after uninstall.
 	otherFixture := addonFixtureOptions{name: "lark-other", prefix: "lark"}
 	other := serveAddonFixture(t, app, "1.0.0", "", nil, otherFixture)
-	second := previewAddonFixture(t, router, addonInstallInput{URL: other}, "lark-second")
+	second := previewAddonFixture(t, router, other, "lark-second")
 	origin = serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "lark-notes", prefix: "lark"})
-	input := previewAddonFixture(t, router, addonInstallInput{URL: origin}, "lark-first")
+	input := previewAddonFixture(t, router, origin, "lark-first")
 	installed := installAddonFixture(t, app, router, "alice", input)
 	path := "/v1/plugins/" + installed.InstallID
 	serveAddonFixture(t, app, "1.0.0", "", nil, otherFixture)
@@ -495,9 +495,9 @@ func TestAddonLifecycleStates(t *testing.T) {
 	})
 }
 
-func previewAddonFixture(t *testing.T, router *gin.Engine, input addonInstallInput, key string) addonInstallInput {
+func previewAddonFixture(t *testing.T, router *gin.Engine, origin, key string) addonInstallInput {
 	t.Helper()
-	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins/inspect", input)
+	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": origin})
 	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
 	var preview wire.PluginInstallPreview
 	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))

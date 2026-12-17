@@ -163,7 +163,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		mcpCheck.Equal(t, svg, icon.Body.Bytes())
 		mcpCheck.Equal(t, http.StatusUnauthorized, relaytestHTTP(router, "").Request(http.MethodGet, iconPath+svgSHA, nil).Code)
 		packageMode = 1
-		mcpCheck.Contains(t, web.Request(http.MethodPost, "/v1/plugins/inspect", addonInstallInput{Name: "mosaic"}).Body.String(), "plugin_package_mismatch")
+		mcpCheck.Contains(t, web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "mosaic"}).Body.String(), "plugin_package_mismatch")
 		packageMode = 2
 		app.cfg.addonDir = t.TempDir()
 		mcpCheck.NoError(t, os.WriteFile(filepath.Join(app.cfg.addonDir, release.Artifacts[0].SHA256+".zip"), archive, 0600))
@@ -242,9 +242,8 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		guarded := app.addonDownloadClient()
 		guarded.Transport.(*mcpScopeTransport).base["user"].TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig
 		app.addons.download = guarded
-		args := addonInstallInput{URL: tc.address, Scope: wire.MCPSource(tc.scope)}
-		reply := web.Request(http.MethodPost, "/v1/plugins/inspect", args)
-		args.Reason = "Check the configured download policy"
+		reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": tc.address, "scope": tc.scope})
+		args := addonInstallInput{URL: tc.address, Scope: wire.MCPSource(tc.scope), Reason: "Check the configured download policy"}
 		mcp := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.InstallPlugin, args)
 		mcpCheck.Equal(t, "mcp_upstream_denied", mcp.ErrorCode, tc)
 		for _, raw := range [][]byte{reply.Body.Bytes(), mcp.Detail} {
@@ -267,7 +266,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 			{"fallback", pngSHA, map[string][]byte{"assets/icon.svg": []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload=""/>`), "assets/icon.png": pngBody}},
 		} {
 			origin := serveAddonFixture(t, app, "1.1.0", "", nil, addonFixtureOptions{assets: tc.assets})
-			view := installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, addonInstallInput{URL: origin}, "icon-"+tc.key))
+			view := installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, "icon-"+tc.key))
 			mcpCheck.Equal(t, tc.sha, view.IconSHA256)
 			if tc.sha == "" {
 				mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", view.InstallID, "web"))
