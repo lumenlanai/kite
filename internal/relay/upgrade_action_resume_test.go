@@ -562,14 +562,19 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 	case "healthy_lost":
 		_, frames := dialShutdownDaemon(t, a, machine, to+"-rc1", nil)
+		// The connect wake reads the shared heartbeat policy; let it finish before the swap.
+		waitUpgradeExecutorIdle(t, a, machine)
 		a.registry.mu.Lock()
 		a.registry.machines[machine].ConnectedAt = time.Now().Add(-updatepolicy.UpgradeHealthBackstop - time.Second)
 		a.registry.mu.Unlock()
 		previousHeartbeat := fleetUpdatePolicy.Heartbeat
 		fleetUpdatePolicy.Heartbeat = time.Second
-		t.Cleanup(func() { fleetUpdatePolicy.Heartbeat = previousHeartbeat })
 		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		t.Cleanup(func() {
+			cancel()
+			waitUpgradeExecutorIdle(t, a, machine)
+			fleetUpdatePolicy.Heartbeat = previousHeartbeat
+		})
 		a.startLoops(ctx, loopPhase("main.runUpgradeShutdownSweeper"))
 		expectResumed(t, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePending {
