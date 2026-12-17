@@ -252,17 +252,18 @@ func TestOpenCodeBridge(t *testing.T) {
 	t.Run("首行 replay 重拉导出，逐事件进投影，插话与强制送达后是新的一轮", func(t *testing.T) {
 		_, _ = conn.Write([]byte(`{"kind":"conv-part","sessionID":"` + native + `","replay":true}` + "\n"))
 		_, _ = conn.Write(events)
-		eventually("replay 后应重拉一次导出", func() bool { return len(exports) == 1 })
-		eventually("又两次 session.inbox.enqueued 应计到三条", func() bool { _, n := openCodeInputState(ps); return n == 3 })
-		var turns []string
+		_, _ = conn.Write([]byte(`{"kind":"model-state","sessionID":"` + native + `","model":{"providerID":"opencode","id":"fixture-history-drained"}}` + "\n"))
 		eventually("投影应有两轮：被打断的一轮 + 处理插话的新一轮", func() bool {
-			turns = nil
+			_, enqueued := openCodeInputState(ps)
+			ps.openCodeConv.mu.Lock()
+			defer ps.openCodeConv.mu.Unlock()
+			var turns []string
 			for _, it := range ps.convProj.Snapshot(wire.ConvSnapshotRequest{Limit: 1000}).Items {
 				if it.Kind == "turn" {
 					turns = append(turns, it.State)
 				}
 			}
-			return strings.Join(turns, ",") == "interrupted,done"
+			return ps.openCodeConv.ready && enqueued == 3 && len(exports) == 1 && realOpenCodeOptions(sup, sid).Model == "opencode/fixture-history-drained" && strings.Join(turns, ",") == "interrupted,done"
 		})
 		var open wire.ConvStreamOpen
 		next("conv.stream.open", &open)
@@ -297,7 +298,6 @@ func TestOpenCodeBridge(t *testing.T) {
 		}
 		ackBatch(batch)
 	})
-
 	t.Run("忙时立即发送：收件箱收下即在 OpenCode 自己的排队里（Q3）", func(t *testing.T) {
 		live := func(inbox string) []byte {
 			return []byte(`{"kind":"conv-part","sessionID":"` + native + `","event":{"type":"session.inbox.enqueued","data":{"sessionID":"` + native + `","inboxID":"` + inbox + `","item":{"type":"user","payload":{"text":"` + inbox + `"}}}}}` + "\n")
