@@ -156,14 +156,17 @@ func TestLegacyArchiveCorpus(t *testing.T) {
 			} else if entry.Pairs > 0 && paired < entry.Pairs {
 				t.Fatalf("tool results lost: paired=%d native=%d", paired, entry.Pairs)
 			}
-			web := fakeWebConn("corpus-owner", false)
 			var oldest []wire.ConvItem
 			var before int64
 			for page := 1; page <= len(record.Items)/60+2; page++ {
+				web := fakeWebConn("corpus-owner", false)
 				req := wire.ConvSnapshotRequest{SessionID: row.SessionID, Record: true, Limit: 60, BeforeSeq: before}
 				a.handleWebCommandCtx("corpus-owner", "", "", web, mustFrame(t, wire.TypeConvSnapshotRequest, req))
 				var snap wire.ConvSnapshot
 				mcpCheck.NoError(t, nextConvTestFrame(t, web, wire.TypeConvSnapshot).Decode(&snap))
+				if before > 0 && len(snap.Items) > 0 && snap.Items[len(snap.Items)-1].Seq >= before {
+					t.Fatal("legacy page repeated IDs at or above its cursor")
+				}
 				oldest = slices.Concat(snap.Items, oldest)
 				before = snap.OlderSeq
 				if entry.File == "claude/01.jsonl" {

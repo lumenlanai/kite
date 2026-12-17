@@ -382,10 +382,9 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	unpacked, err := io.ReadAll(unzip)
 	mcpCheck.NoError(t, errors.Join(err, unzip.Close()))
-	mcpCheck.False(t, bytes.Contains(unpacked, []byte(convRedactionFixture)))
+	mcpCheck.True(t, !bytes.Contains(unpacked, []byte(convRedactionFixture)), "unmasked conversation in archive")
 	mcpCheck.True(t, bytes.Contains(unpacked, []byte("[REDACTED:github-token]")), "masked conversation in archive")
 	a.archiveRepo = archiveRepo
-
 	part := convArchivePart{Part: 1, From: 1, To: 2, ObjectKey: "conversation.conv2.1.gz", IndexKey: "conversation.conv2.1.idx.json"}
 	var blob bytes.Buffer
 	_, accepted, err := appendConvArchiveChunk(&blob, []wire.ConvItem{{ID: "first", Seq: 1, Kind: wire.ConvKindUser}})
@@ -459,7 +458,6 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, 2, remaining, "items kept without object storage")
 	mcpCheck.Equal(t, schedule.Idle, outcome)
-
 	if outcome, err := a.convPrune(ctx); err != nil || outcome != schedule.Worked {
 		t.Fatalf("prune = %v, %v", outcome, err)
 	}
@@ -708,7 +706,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		row := SessionArchive{ID: "arch-" + sid, SessionID: sid, AccountID: owner, MachineID: machine, Vendor: "claude-code",
 			Status: archiveStatusArchived, StorageStatus: archiveStored, ArchivedAt: time.Now().UTC()}
 		mcpCheck.NoError(t, a.archiveRepo.Save(ctx, row))
-		for _, table := range []string{"conv_items", "conv_hides", "conv_paths", "conv_blobs", "conv_archive_parts", "conv_streams", "sessions", "session_archives", "session_record_text"} {
+		for _, table := range []string{"conv_items", "conv_hides", "conv_paths", "conv_blobs", "conv_archive_parts", "conv_streams", "session_archives", "session_record_text"} {
 			t.Cleanup(func() { relaytest.CleanupSQL(t, pg.db, "DELETE FROM "+table+" WHERE session_id=?", sid) })
 		}
 		exec(`INSERT INTO conv_streams(session_id,owner,machine_id,vendor,state,meta_json,updated_at)
@@ -728,10 +726,10 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		if result, err := a.convStore.apply(ctx, machine, req); err != nil || result.ack.Result != "ok" || len(result.ack.Rejected) != 0 {
 			t.Fatalf("archive seed: %+v %v", result.ack, err)
 		}
-		repo := a.sessions.repo.(*mysqlSessionRepo)
-		mcpCheck.NoError(t, repo.SaveSession(Session{ID: sid, MachineID: machine, Vendor: row.Vendor, Agent: "claude",
+		t.Cleanup(func() { relaytest.CleanupSQL(t, pg.db, "DELETE FROM sessions WHERE id=?", sid) })
+		mcpCheck.NoError(t, a.sessions.repo.(*mysqlSessionRepo).SaveSession(Session{ID: sid, MachineID: machine, Vendor: row.Vendor, Agent: "claude",
 			StartedAt: now.Add(-time.Minute), UpdatedAt: now, EndedAt: &now}))
-		mcpCheck.NoError(t, repo.ArchiveSession(sid, now))
+		mcpCheck.NoError(t, a.sessions.repo.ArchiveSession(sid, now))
 		exec("UPDATE conv_streams SET archived_through=2,next_part_no=2 WHERE session_id=?", sid)
 		stream := convStoredStream{ID: sid, Owner: owner, Machine: machine}
 		object, index := convArchiveKeys(stream, 1, "fixture")
@@ -1003,7 +1001,6 @@ func TestConvStoreCapNegotiation(t *testing.T) {
 	if created, err := a.convStore.stream(t.Context(), "s-late"); err == nil && created.State == convLive {
 		t.Fatalf("late open created a live stream: %+v", created)
 	}
-
 	for _, storeOff := range []bool{false, true} {
 		relay := newTestApp()
 		relay.convStore = newMemConvStore()
@@ -1015,13 +1012,16 @@ func TestConvStoreCapNegotiation(t *testing.T) {
 		socket := openDaemonWS(t, relay, machine)
 		log := startDaemonFrameLog(socket)
 		caps := map[bool][]string{true: {"conv.store.v1"}}
-		writeDaemonFrame(t, socket, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Caps: caps[storeOff]}))
+		agents := []wire.AgentInfo{{Name: "claude", Installed: true, Conversation: &wire.ConvSupport{Supported: true}}}
+		writeDaemonFrame(t, socket, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Agents: agents, Caps: caps[storeOff]}))
 		isType := func(typ wire.Type) func(wire.Frame) bool { return func(f wire.Frame) bool { return f.Type == typ } }
 		var ack wire.HelloAck
 		mcpCheck.NoError(t, log.wait(t, isType(wire.TypeHelloAck), 3*time.Second).Decode(&ack))
 		mcpCheck.False(t, slices.Contains(ack.Caps, "conv.store.v1"))
-		web := fakeWebConn("userA", false)
+		conn, _ := relay.hub.DaemonConn(machine)
+		relay.detachLegacyConvStreams(machine, conn)
 		for _, before := range []int64{0, 5} {
+			web := fakeWebConn("userA", false)
 			request := wire.ConvSnapshotRequest{SessionID: sid, Limit: 4, BeforeSeq: before, RequestID: fmt.Sprint(before)}
 			relay.handleWebCommandCtx("userA", "", "", web, mustFrame(t, wire.TypeConvSnapshotRequest, request))
 			var forwarded wire.ConvSnapshotRequest

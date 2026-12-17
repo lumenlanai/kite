@@ -332,7 +332,8 @@ const convActivePurgeTicket = `t.mode='purge'
 		OR (t.state IN ('previewed','awaiting_user') AND t.expires_at > UTC_TIMESTAMP(6)))`
 
 func (a *App) convThawFrozen(ctx context.Context, db *sql.DB) (int, error) {
-	rows, err := db.QueryContext(ctx, `SELECT s.session_id,s.owner FROM conv_streams s
+	ticketRead := dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
+	rows, err := db.QueryContext(ticketRead, `SELECT s.session_id,s.owner FROM conv_streams s
 		WHERE s.state='frozen' AND NOT EXISTS (
 			SELECT 1 FROM storage_cleanup_tickets t WHERE t.owner=s.owner AND `+convActivePurgeTicket+`
 				AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','path',s.session_id)))
@@ -380,7 +381,8 @@ func thawConvStream(ctx context.Context, db *sql.DB, owner, id string) (bool, er
 		return false, err
 	}
 	var ticket string
-	err = tx.QueryRowContext(ctx, `SELECT t.id FROM storage_cleanup_tickets t WHERE t.owner=? AND `+convActivePurgeTicket+`
+	ticketRead := dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
+	err = tx.QueryRowContext(ticketRead, `SELECT t.id FROM storage_cleanup_tickets t WHERE t.owner=? AND `+convActivePurgeTicket+`
 		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','path',?)) LIMIT 1`, owner, id).Scan(&ticket)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
