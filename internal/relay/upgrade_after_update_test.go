@@ -31,6 +31,20 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+func readMachineUpdateWait(t *testing.T, a *App, machine string) []wire.UpdateWaitReason {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]string{"machineId": machine})
+	out, err := a.workbenchMachineToolCall(t.Context(), "userA", "user", sessiontools.GetMachineUpdateStatus, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons, ok := out.(map[string]any)["updateWaitingFor"].([]wire.UpdateWaitReason)
+	if !ok {
+		t.Fatalf("update status did not return structured wait reasons: %v", out)
+	}
+	return reasons
+}
+
 // 「更新后这个对话怎么样」只有一个判据：同一台电脑上的 Claude / codex 交互对话、终端、行动执行位，
 // 经更新预览、立即更新的回执、更新后的续接计划三处读回，逐条相同，汇总数就是「可继续」的行数。
 func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
@@ -385,6 +399,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		a.registry.SetUpgradeBlockers(machineID, nil)
 		a.upgradeScheduler.observeReconnect(machineID, wire.Hello{Version: "v0.4.3", Caps: []string{wire.CapAutoUpdate}})
 		seedTUISession(t, a, machineID, "sFrozenIdle", "claude-code")
+		seedTUISession(t, a, machineID, "sQuietPeer", "codex")
 		raw, _ := json.Marshal(map[string]any{"machineId": machineID, "mode": "when_idle"})
 		out, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
 		if err != nil {
@@ -395,6 +410,27 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		out, err = a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, confirm)
 		if err != nil || decodeJournalResult(out)["status"] != "scheduled" {
 			t.Fatalf("schedule: %v %v", out, err)
+		}
+		runID, _ := decodeJournalResult(out)["runId"].(string)
+		assertWait := func(code, session string) wire.UpdateWaitReason {
+			t.Helper()
+			waitUpgradeExecutorIdle(t, a, machineID)
+			var scheduled []wire.UpdateWaitReason
+			for _, r := range readMachineUpdateWait(t, a, machineID) {
+				if r.Scope == "scheduled" {
+					scheduled = append(scheduled, r)
+				}
+			}
+			if len(scheduled) != 1 || scheduled[0].Code != code || scheduled[0].SessionID != session ||
+				scheduled[0].RunID != runID || scheduled[0].Target != "v9.9.9" {
+				t.Fatalf("status: scheduled wait reasons = %+v, want %s for session %q", scheduled, code, session)
+			}
+			for _, f := range collectDaemonFrames(dc) {
+				if f.Type == wire.TypeDaemonUpgrade {
+					t.Fatalf("update dispatched while waiting for %s", code)
+				}
+			}
+			return scheduled[0]
 		}
 		_, _, err = a.sessions.transitionPhase("sFrozenIdle", phaseTurnStarted, "", "first", nil)
 		mcpCheck.NoError(t, err)
@@ -416,17 +452,20 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 			return wire.UpdateWaitReason{}
 		}
 		a.sweepMachineUpdateRecovery(ctx, t0)
-		mcpCheck.Equal(t, "", waitReason("stability").SessionID, "awaiting input blocked schedule")
+		waitReason("stability")
+		assertWait("stability", "")
 		mcpCheck.NoError(t, a.phaseTurnDone(wire.TurnDone{SessionID: "sFrozenIdle", Generation: "first"}))
 		a.sessions.SetBlocked("sFrozenIdle", false, "")
 		_, _, err = a.sessions.transitionPhase("sFrozenIdle", phaseTurnStarted, "", "second", nil)
 		mcpCheck.NoError(t, err)
 		a.sweepMachineUpdateRecovery(ctx, t0)
-		mcpCheck.Equal(t, "sFrozenIdle", waitReason("turn").SessionID, "working session missing from scheduled reason")
+		waitReason("turn")
+		assertWait("turn", "sFrozenIdle")
 		elapsed.Store(int64(119 * time.Second))
 		mcpCheck.NoError(t, a.phaseTurnDone(wire.TurnDone{SessionID: "sFrozenIdle", Generation: "second"}))
 		a.sweepMachineUpdateRecovery(ctx, a.sessions.now())
-		mcpCheck.True(t, waitReason("stability").NextAt.Equal(t0.Add(120*time.Second)), "quiet period must end at t0+120s")
+		waitReason("stability")
+		mcpCheck.True(t, assertWait("stability", "").NextAt.Equal(t0.Add(120*time.Second)), "quiet period must end at t0+120s")
 		elapsed.Store(int64(120 * time.Second))
 		// CR F1: a turn that starts after the claim but before the final recheck puts the schedule back.
 		var raced atomic.Bool
@@ -449,9 +488,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		scheduleRunID, _ := decodeJournalResult(out)["runId"].(string)
 		restored, found, err := a.loadMachineUpdateRun(ctx, "userA", machineID, scheduleRunID)
 		mcpCheck.True(t, err == nil && found && restored.Outcome == "scheduled" && a.upgradeWaiting.schedule(machineID).ScheduleRunID == scheduleRunID, "claimed schedule was not restored", restored, err)
-		for _, f := range collectDaemonFrames(dc) {
-			mcpCheck.True(t, f.Type != wire.TypeDaemonUpgrade, "Force sent after a failed recheck")
-		}
+		mcpCheck.True(t, assertWait("stability", "").NextAt.Equal(t0.Add(240*time.Second)), "quiet period did not restart")
 		elapsed.Store(int64(240 * time.Second))
 		a.sweepMachineUpdateRecovery(ctx, a.sessions.now())
 		frame := waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "")
@@ -700,7 +737,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 			t.Fatalf("queue state=%q run=%q err=%v", state, runID, err)
 		}
 
-		for _, scenario := range []string{"automatic", "cancel", "expired"} {
+		for _, scenario := range []string{"automatic", "cancel", "cancel_waits", "expired"} {
 			t.Run(scenario, func(t *testing.T) {
 				auto := NewApp(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9"}, zap.NewNop())
 				auto.upgradeWaiting.db = pg.db
@@ -738,15 +775,30 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 				waitAuto("release_job", "J2")
 				waitUpgradeExecutorIdle(t, auto, machine) // the confirmation's own wake may still be running
 				auto.registry.SetUpgradeBlockers(machine, nil)
+				if scenario == "cancel_waits" {
+					auto.registry.SetUpgradeBlockers(machine, []wire.UpgradeBlocker{{JobID: "J3"}})
+				}
 				switch scenario {
 				case "automatic":
 					auto.wakeUpgrade(machine)
-				case "cancel":
+				case "cancel", "cancel_waits":
 					if result, err := confirmUpdate(t, auto, machine, "cancel"); err != nil || decodeJournalResult(result)["status"] != "schedule_cancelled" {
 						t.Fatalf("cancel: %v %v", result, err)
 					}
 				case "expired":
 					auto.sweepMachineUpdateRecovery(ctx, time.Now().Add(24*time.Hour))
+				}
+				if scenario == "cancel_waits" {
+					waitAuto("release_job", "J3")
+					waitUpgradeExecutorIdle(t, auto, machine)
+					reasons := readMachineUpdateWait(t, auto, machine)
+					mcpCheck.True(t, slices.ContainsFunc(reasons, func(r wire.UpdateWaitReason) bool {
+						return r.Scope == "auto" && r.Code == "release_job" && r.JobID == "J3"
+					}), "cancel did not expose the current automatic wait reason", reasons)
+					for _, f := range collectDaemonFrames(dc) {
+						mcpCheck.True(t, f.Type != wire.TypeDaemonUpgrade, "cancel sent an update while a release job was active")
+					}
+					return
 				}
 				frame := waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "")
 				var cmd wire.DaemonUpgrade
