@@ -4,36 +4,36 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
-	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
 // onWebFileTreeRequest routes a directory listing after the owner and scope
 // check (the sandbox is on the daemon). A refused or unroutable request is
-// answered only to the connection that asked: the daemon never answers it.
+// answered with a stable code, only to the connection that asked: the daemon
+// never answers it.
 func (a *App) onWebFileTreeRequest(actor string, origin *wsConn, f wire.Frame) {
 	var cmd wire.FileTreeRequest
-	if f.Decode(&cmd) != nil {
+	if origin == nil || f.Decode(&cmd) != nil || !validFolderRequestID(cmd.ReqID) {
 		return
 	}
-	fail := func(key string) {
-		if origin != nil {
-			frame, _ := wire.NewFrame(wire.TypeFileTreeResponse, wire.FileTreeResponse{ReqID: cmd.ReqID, MachineID: cmd.MachineID,
-				Root: cmd.Root, RelPath: cmd.RelPath, Entries: []wire.FileEntry{}, Error: agenttext.T(agenttext.ZH, key, nil)})
-			origin.enqueue(frame)
-		}
+	deny := func(code string) {
+		enqueueFolderFailure(origin, wire.TypeFileTreeResponse, cmd.ReqID, cmd.MachineID, cmd.Root, cmd.RelPath, code)
 	}
-	policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree")
-	if !allowed {
-		fail("relay.files.unavailable")
+	if !validRelPath(cmd.RelPath) {
+		deny("bad_path")
+		return
+	}
+	policy, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree")
+	if code != "" {
+		deny(code)
 		return
 	}
 	cmd.WorkspacePolicy = policy
 	id := cmd.WatchID
 	var watch wire.FileTreeUnwatch
 	if cmd.Watch {
-		if id == "" || origin == nil {
-			fail("relay.files.watch_invalid")
+		if id == "" {
+			deny("watch_invalid")
 			return
 		}
 		if origin.fileTreeWatches == nil {
@@ -43,13 +43,13 @@ func (a *App) onWebFileTreeRequest(actor string, origin *wsConn, f wire.Frame) {
 		cmd.WatchID = origin.fileWatchNamespace + ":" + id
 		watch = wire.FileTreeUnwatch{MachineID: cmd.MachineID, Root: cmd.Root, RelPath: cmd.RelPath, WatchID: cmd.WatchID}
 		if prev, found := origin.fileTreeWatches[id]; found && prev != watch {
-			fail("relay.files.watch_conflict")
+			deny("watch_conflict")
 			return
 		}
 	}
 	routed, err := wire.NewFrame(wire.TypeFileTreeRequest, cmd)
 	if err != nil || !a.routeToDaemon(cmd.MachineID, routed) {
-		fail("relay.files.unavailable")
+		deny("machine_unavailable")
 		return
 	}
 	if cmd.Watch {
@@ -70,7 +70,7 @@ func (a *App) onWebFileTreeUnwatch(actor string, origin *wsConn, f wire.Frame) {
 		return
 	}
 	delete(origin.fileTreeWatches, cmd.WatchID)
-	if _, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree"); !allowed {
+	if _, code := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree"); code != "" {
 		a.log.Debug("file tree unwatch refused; the daemon lease releases it", zap.String("machine", cmd.MachineID))
 		return
 	}

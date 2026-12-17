@@ -59,6 +59,7 @@ type convStream struct {
 	first       time.Time
 	openAt      time.Time
 	initial     bool
+	awaitHello  bool
 	resync      *wire.ConvStreamState
 	committed   []wire.ConvSeqID
 	pending     map[int64]struct{}
@@ -121,13 +122,17 @@ func (s *convStream) noteReject(code string, body bool) {
 }
 
 // markIncomplete records that part of the native record could not be read:
-// the End then reports the record as incomplete.
-func (s *convStream) markIncomplete(path string) {
+// the End then reports the record as incomplete, and a non-empty reason is
+// kept on the stream as the open would carry it.
+func (s *convStream) markIncomplete(path, reason string) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	s.incomplete = true
+	if reason != "" {
+		s.req.Incomplete = reason
+	}
 	s.mu.Unlock()
 	if s.link != nil && s.link.log != nil {
 		s.link.log.Warn("conversation record prefix unreadable", zap.String("session", s.session), zap.String("path", path))
@@ -148,7 +153,7 @@ func (s *convStream) logReject(code string) {
 }
 
 func (l *RelayLink) newConvStream(session, vendor, version, title, workspace string) *convStream {
-	if !l.cfg.Archive || !l.convStoreAck.Load() {
+	if !l.cfg.Archive {
 		return nil
 	}
 	return &convStream{
@@ -213,6 +218,13 @@ func (s *convStream) active() (int64, bool) {
 func (s *convStream) add(p convproj.IngestProgress) {
 	s.mu.Lock()
 	if s.mode == convStreamLegacy || s.mode == convStreamClosed {
+		s.mu.Unlock()
+		return
+	}
+	if s.mode == convStreamOpening && s.initial && !s.link.convStoreAck.Load() {
+		s.reseed = true
+		s.req.HasHistory = true
+		s.publishDiagLocked()
 		s.mu.Unlock()
 		return
 	}
@@ -466,6 +478,7 @@ func (s *convStream) flush(now time.Time) bool {
 	if s.incomplete && req.End != nil {
 		end := *req.End
 		end.Complete = false
+		end.Incomplete = s.req.Incomplete // C1
 		req.End = &end
 	}
 	s.hides = s.hides[len(hides):]
@@ -498,7 +511,7 @@ func (s *convStream) flushOpeningLocked(now time.Time) bool {
 		go reread(end)
 		return false
 	}
-	if !s.link.convStoreAck.Load() || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
+	if !s.link.convStoreAck.Load() || s.awaitHello || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
 		s.mu.Unlock()
 		return true
 	}
@@ -840,7 +853,21 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 		return
 	}
 	if state.State == "detached" {
-		s.mode = convStreamLegacy
+		if s.req.Existing {
+			s.mode = convStreamLegacy
+		} else {
+			s.awaitHello = true
+			s.openAt = time.Time{}
+			s.committed = nil
+			s.reseed = true
+			// C2: the relay refuses ingest on a detached stream, so the batches
+			// in flight or frozen are void and the resync produces them again:
+			// they are dropped, and the wait for the next hello.ack is not timed
+			// as an upload.
+			s.inflight, s.frozen, s.hides, s.hideFromSrc = nil, nil, nil, nil
+			s.firstSentAt.Store(0)
+			s.sentAt, s.retryAt = time.Time{}, time.Time{}
+		}
 		return
 	}
 	switch state.Code {
@@ -884,7 +911,11 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 	}
 	state.Committed = s.committed
 	s.committed = nil
-	if s.initial && (s.reseed || s.req.Existing || state.Cursor != nil || state.State == "backfilling" && s.endValue == nil) {
+	// C2: only the resync's catch-up ends backfilling, so a backfilling reply
+	// takes it whether or not this uploader streamed before.
+	resync := s.reseed || state.State == "backfilling" && s.endValue == nil ||
+		s.initial && (s.req.Existing || state.Cursor != nil)
+	if resync {
 		s.reseed = false
 		s.resync = &state
 		return
@@ -1040,6 +1071,16 @@ func (s *convStream) uploadBody(body convproj.ConvBody) {
 		s.mu.Unlock()
 		return
 	}
+	if s.mode == convStreamOpening && s.initial && !s.link.convStoreAck.Load() {
+		// C1: nothing stores the body yet, so the item keeps its preview
+		// without the reference; the resync produces the body again.
+		proj := s.proj
+		s.mu.Unlock()
+		if proj != nil {
+			proj.RejectBody(body.Ref.ID)
+		}
+		return
+	}
 	if result, exists := s.bodyDone[body.Ref.ID]; exists {
 		s.mu.Unlock()
 		if result != "ok" && s.proj != nil {
@@ -1172,6 +1213,7 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 			s.publishDiagLocked()
 		} else if s.mode != convStreamLegacy && s.mode != convStreamClosed {
 			s.mode = convStreamOpening
+			s.awaitHello = false
 			s.resync = nil
 			s.committed = nil
 			s.openAt = time.Time{}

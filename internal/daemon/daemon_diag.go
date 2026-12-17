@@ -32,7 +32,7 @@ const (
 type linkDiagState struct {
 	epoch                       uint64
 	since                       time.Time
-	send                        <-chan wire.Frame
+	send                        <-chan linkItem
 	lastHeartbeatAt, lastPongAt atomic.Int64
 	inbound                     atomic.Pointer[inboundQueue]
 	blockers                    atomic.Pointer[blockerSnap]

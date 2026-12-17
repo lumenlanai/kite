@@ -2435,6 +2435,8 @@ export interface FileTreeResponse {
   error?: string
   version?: string
   unchanged?: boolean
+  /** 稳定错误码：machine_unavailable / not_authorized / bad_path；只带码不带原句的响应同样是错误。 */
+  errorCode?: string
 }
 export type { FileTreeDelta, FileTreeUnwatch, LegacyRecordProgress } from './fileTree'
 

@@ -122,7 +122,7 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			if len(states) != 2 || !states[1] {
 				t.Fatalf("reported tool state %v, want [false true]", states)
 			}
-			link.send = make(chan wire.Frame, linkSendBuffer)
+			link.send = make(chan linkItem, linkSendBuffer)
 			ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{
 				OK: true, Caps: []string{wire.CapDaemonEventAck, wire.CapSessionPluginStateAck},
 			})
@@ -163,13 +163,13 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			ps := &ptySession{sessionID: sid, sup: sup}
 			ps.configureConv("claude-code")
 			sup.sessions[sid], sup.sessMeta[sid] = ps, sessionMeta{vendor: "claude-code"}
-			link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan wire.Frame, 128)}
+			link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan linkItem, 128)}
 			go func() {
 				for {
 					select {
 					case f := <-link.send:
 						mu.Lock()
-						frames = append(frames, f)
+						frames = append(frames, f.Frame)
 						mu.Unlock()
 					case <-ctx.Done():
 						return

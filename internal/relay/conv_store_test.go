@@ -501,6 +501,7 @@ func TestConvStoreCapNegotiation(t *testing.T) {
 	if err != nil || !a.convStoreEnabled() {
 		t.Fatalf("configured store unavailable: %v", err)
 	}
+	seedConvStoreItems(t, a, "s-waits", 1)
 	a.cfg.ConvStoreOff = true
 	if a.convStoreEnabled() {
 		t.Fatal("disabled relay offered the capability")
@@ -518,12 +519,56 @@ func TestConvStoreCapNegotiation(t *testing.T) {
 	if state, err := a.convStore.stream(t.Context(), "s-waits"); err != nil || state.State != convLive {
 		t.Fatalf("legacy detach took a later connection's stream: %+v %v", state, err)
 	}
+	seedTUISession(t, a, "m-waits", "s-existing", "codex")
+	if _, err := a.handleConvStreamOpen(t.Context(), "m-waits", "userA", dc.convGen+1, wire.ConvStreamOpen{SessionID: "s-existing"}); err != nil {
+		t.Fatal(err)
+	}
+	a.convIngestQueue.raiseDetach("m-waits", dc.convGen+2)
 	if err := a.convStore.detach(t.Context(), "m-waits", dc.convGen+2); err != nil {
 		t.Fatal(err)
 	}
 	state, err := a.convStore.stream(t.Context(), "s-waits")
 	if err != nil || state.State != convDetached {
 		t.Fatalf("detached state=%+v err=%v", state, err)
+	}
+	// C2: a newer connection can reopen the detached stream and resume reads after catch-up.
+	a.cfg.ConvStoreOff = false
+	if page, err := a.handleConvStreamOpen(t.Context(), "m-waits", "userA", dc.convGen+3, wire.ConvStreamOpen{SessionID: "s-waits", CommittedAfterSeq: 1}); err != nil || page.State != "detached" || page.Code != "batch_invalid" {
+		t.Fatalf("C2: continuation reopened a detached stream: %+v err=%v", page, err)
+	}
+	reopened, err := a.handleConvStreamOpen(t.Context(), "m-waits", "userA", dc.convGen+3, wire.ConvStreamOpen{SessionID: "s-waits"})
+	if err != nil || reopened.State != "backfilling" || reopened.Code != "" || reopened.Gen != 0 ||
+		reopened.Through != 1 || reopened.MaxSeq != 1 || reopened.Cursor == nil || len(reopened.Committed) != 1 {
+		t.Fatalf("C2: reopen=%+v err=%v", reopened, err)
+	}
+	if row, err := a.convStore.stream(t.Context(), "s-waits"); err != nil || row.State != "backfilling" || row.Meta.Complete {
+		t.Fatalf("C2: reopened row is not incomplete and backfilling: %+v err=%v", row, err)
+	}
+	caller := convCaller{actor: "userA"}
+	read := wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "c2", Limit: 10}
+	if _, stored, code := a.readConversation(t.Context(), caller, read); stored || code != "" {
+		t.Fatalf("C2: backfilling read stored=%t code=%q", stored, code)
+	}
+	if out, err := a.convStore.apply(t.Context(), "m-waits", wire.ConvIngest{SessionID: "s-waits", Batch: 1, CaughtUp: true}); err != nil || out.ack.Result != "ok" {
+		t.Fatalf("C2: catch-up ack=%+v err=%v", out.ack, err)
+	}
+	if row, err := a.convStore.stream(t.Context(), "s-waits"); err != nil || row.State != "live" {
+		t.Fatalf("C2: caught-up row=%+v err=%v", row, err)
+	}
+	if snap, stored, code := a.readConversation(t.Context(), caller, read); !stored || !snap.Stored || code != "" || len(snap.Items) != 1 {
+		t.Fatalf("C2: live read stored=%t snapshot.stored=%t code=%q items=%d", stored, snap.Stored, code, len(snap.Items))
+	}
+	// C1: a prefix skipped after the open reaches the stored record with the End.
+	end := &wire.ConvIngestEnd{EndedAt: 1, Incomplete: "head_skipped"}
+	if out, err := a.convStore.apply(t.Context(), "m-waits", wire.ConvIngest{SessionID: "s-waits", Batch: 2, End: end}); err != nil || out.ack.Result != "ok" {
+		t.Fatalf("C1: End ack=%+v err=%v", out.ack, err)
+	}
+	if row, err := a.convStore.stream(t.Context(), "s-waits"); err != nil || row.Meta.Complete || row.Meta.Incomplete != "head_skipped" {
+		t.Fatalf("C1: sealed row meta=%+v err=%v", row.Meta, err)
+	}
+	probe, err := a.handleConvStreamOpen(t.Context(), "m-waits", "userA", dc.convGen+3, wire.ConvStreamOpen{SessionID: "s-existing", Existing: true})
+	if err != nil || probe.State != "detached" || probe.Code != "batch_invalid" {
+		t.Fatalf("C2: Existing open=%+v err=%v", probe, err)
 	}
 	// An open from a connection older than the legacy detach arrives late: it must not create a live stream.
 	seedTUISession(t, a, "m-waits", "s-late", "codex")

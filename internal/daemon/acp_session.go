@@ -87,6 +87,7 @@ type dshOptions struct {
 	Cmd  *exec.Cmd
 	// Emit 是上行（未过门）。对象自己在它前面加 closed 吸收门。
 	Emit          adapter.Emit
+	EmitTimed     func(wire.Frame, string) emitTiming
 	Clock         dshClock
 	Log           *zap.Logger
 	NoteConvShape func(wire.ConvShape)
@@ -169,6 +170,7 @@ type acpSession struct {
 	peer                 *acp.Peer
 	processDone          chan struct{}
 	rawEmit              adapter.Emit
+	rawEmitTimed         func(wire.Frame, string) emitTiming
 
 	// 上行门：关闭后一律丢弃。emit 持读锁，close 持写锁，所以 close 返回之后不会再有帧在途。
 	outMu     sync.RWMutex
@@ -297,7 +299,7 @@ func newACPSession(o dshOptions) *acpSession {
 		identity: o.Identity, id: o.SessionID, workspace: o.Workspace, agent: o.Agent, requestID: o.RequestID, clock: o.Clock, log: o.Log,
 		ledgerDir: o.LedgerDir, handshakeTimeout: o.HandshakeTimeout, mcpServers: o.MCPServers,
 		mcpDeclared: o.MCPDeclared, appMCPUnavailable: o.AppMCPUnavailable,
-		saveLedger: o.SaveLedger, hooks: o.Hooks, cmd: o.Cmd, peer: o.Peer, rawEmit: o.Emit,
+		saveLedger: o.SaveLedger, hooks: o.Hooks, cmd: o.Cmd, peer: o.Peer, rawEmit: o.Emit, rawEmitTimed: o.EmitTimed,
 		processDone: make(chan struct{}), state: dshStarting, emitTerminal: o.EmitTerminal,
 		recordUpload: o.RecordUpload, machineID: o.MachineID,
 		noteConvShape: o.NoteConvShape, ignoredSent: make(map[string]int),
@@ -343,11 +345,29 @@ func (s *acpSession) outFrame(t wire.Type, v any) {
 	}
 }
 
-// outConv 发 conv.* 帧：与 PTY 一样先过一遍出口遮罩。
-func (s *acpSession) outConv(t wire.Type, v any) {
-	if f, err := wire.NewFrame(t, v); err == nil {
-		s.out(secretEgressFrame(f, secretExitScreen))
+// outConv uses the common queue guard for snapshots sent through RelayLink.
+func (s *acpSession) outConv(t wire.Type, v any) emitTiming {
+	start := time.Now()
+	f, err := wire.NewFrame(t, v)
+	marshal := time.Since(start)
+	if err != nil {
+		return emitTiming{status: -1, marshal: marshal}
 	}
+	if t == wire.TypeConvSnapshot && s.rawEmitTimed != nil {
+		s.outMu.RLock()
+		defer s.outMu.RUnlock()
+		if s.outClosed {
+			return emitTiming{status: -1, marshal: marshal}
+		}
+		timing := s.rawEmitTimed(f, secretExitScreen)
+		timing.marshal = marshal
+		return timing
+	}
+	start = time.Now()
+	f = secretEgressFrame(f, secretExitScreen)
+	guard := time.Since(start)
+	s.out(f)
+	return emitTiming{status: -1, bytes: len(f.Payload), guard: guard, marshal: marshal}
 }
 
 func (s *acpSession) nativeSessionIDs() (vendor, workspace string, ids []string) {
@@ -396,7 +416,11 @@ func (s *acpSession) closeOutWith(last *wire.Frame) {
 func (s *acpSession) emitConvSnapshot(req wire.ConvSnapshotRequest) {
 	s.restoreCommonWaits(req.RestoredWaits)
 	req.SessionID = s.id
-	s.outConv(wire.TypeConvSnapshot, s.snapshotDSH(req))
+	start := time.Now()
+	snap := s.snapshotDSH(req)
+	built := time.Now()
+	timing := s.outConv(wire.TypeConvSnapshot, snap)
+	logConvSnapshot(s.log, s.id, req, snap, built.Sub(start), time.Since(built), timing)
 }
 
 func (s *acpSession) emitDelivered(res wire.TermDelivered) { s.outFrame(wire.TypeTermDelivered, res) }

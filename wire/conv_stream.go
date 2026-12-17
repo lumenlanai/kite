@@ -94,6 +94,9 @@ type ConvIngestEnd struct {
 	EndedAt  int64             `json:"endedAt"`
 	Outcome  ConvRecordOutcome `json:"outcome"`
 	Complete bool              `json:"complete"`
+	// Incomplete names why an incomplete record lacks part of its native
+	// record, as ConvStreamOpen.Incomplete does. Older relays ignore it.
+	Incomplete string `json:"incomplete,omitempty"`
 }
 
 type ConvIngestAck struct {

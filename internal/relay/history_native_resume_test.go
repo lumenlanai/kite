@@ -39,7 +39,7 @@ func TestReadConversationNativeHistoryStateMatchesWeb(t *testing.T) {
 					t.Fatalf("missing shared snapshot request: %+v", message.json)
 				}
 				snapshot.RequestID = req.RequestID
-				a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, snapshot))
+				replyFixtureSnapshot(t, a, req.SessionID, mustFrame(t, wire.TypeConvSnapshot, snapshot))
 			case <-ctx.Done():
 				t.Fatal("snapshot request not routed")
 			}

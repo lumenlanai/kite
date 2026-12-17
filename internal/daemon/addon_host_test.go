@@ -92,7 +92,7 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := &RelayLink{ctx: t.Context(), cfg: &Config{}, secretPool: pool, secretGuard: guard, bootID: "fixture-boot",
-		connectionGen: 1, tunDone: make(chan struct{}), send: make(chan wire.Frame, 16)}
+		connectionGen: 1, tunDone: make(chan struct{}), send: make(chan linkItem, 16)}
 	l.initAddonHost()
 	if l.addonHost == nil {
 		t.Fatal("plugin host did not start")

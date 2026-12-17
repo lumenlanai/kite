@@ -136,17 +136,28 @@ func (s *ptySession) emitConvFrame(t wire.Type, v any) {
 	s.emitConvFrameWithStatus(t, v)
 }
 
-func (s *ptySession) emitConvFrameWithStatus(t wire.Type, v any) (bytes int, status int) {
+func (s *ptySession) emitConvFrameWithStatus(t wire.Type, v any) emitTiming {
+	start := time.Now()
 	f, err := wire.NewFrame(t, v)
+	marshal := time.Since(start)
 	if err != nil || s.sup == nil || s.sup.emit == nil {
-		return 0, -1
+		return emitTiming{status: -1, marshal: marshal}
 	}
+	if t == wire.TypeConvSnapshot && s.sup.emitTimed != nil {
+		timing := s.sup.emitSnapshot(f, secretExitScreen)
+		timing.marshal = marshal
+		s.sup.runtimeCheck.convFrames.Add(1)
+		s.sup.runtimeCheck.convBytes.Add(int64(timing.bytes))
+		return timing
+	}
+	start = time.Now()
 	f = secretEgressFrame(f, secretExitScreen)
-	bytes = len(f.Payload)
+	guard := time.Since(start)
+	bytes := len(f.Payload)
 	s.sup.runtimeCheck.convFrames.Add(1)
 	s.sup.runtimeCheck.convBytes.Add(int64(bytes))
 	s.sup.emit(f)
-	return bytes, -1 // adapter.Emit does not return the queue status.
+	return emitTiming{bytes: bytes, status: -1, guard: guard, marshal: marshal}
 }
 
 func (s *ptySession) onConvDelta(d wire.ConvDelta) {
@@ -434,6 +445,7 @@ func (s *ptySession) applyConvResync(tail *nativeTail) bool {
 	if state.Cursor == nil && state.State == "backfilling" {
 		if size, ok := tail.size(claudeTodoReadTimeout); ok && size > convBackfillTail {
 			tail.offset, tail.align = size-convBackfillTail, true
+			s.convStream.markIncomplete(tail.path, "head_skipped") // C1
 		}
 	}
 	s.convStream.finishResync(*state)
@@ -527,13 +539,33 @@ func (s *ptySession) emitConvSnapshot(req wire.ConvSnapshotRequest) {
 	t0 := time.Now()
 	snap := s.conversationSnapshot(req)
 	t1 := time.Now()
-	bytes, status := s.emitConvFrameWithStatus(wire.TypeConvSnapshot, snap)
-	t2 := time.Now()
-	if (t2.Sub(t0) > 300*time.Millisecond || status == 2) && s.sup != nil && s.sup.log != nil {
-		s.sup.log.Warn("对话快照偏慢", zap.String("session", s.sessionID), zap.Int("items", len(snap.Items)),
-			zap.Bool("index", snap.Index != nil), zap.Int("bytes", bytes), zap.Int64("buildMs", t1.Sub(t0).Milliseconds()),
-			zap.Int64("sendMs", t2.Sub(t1).Milliseconds()), zap.Int("status", status))
+	timing := s.emitConvFrameWithStatus(wire.TypeConvSnapshot, snap)
+	if s.sup != nil {
+		logConvSnapshot(s.sup.log, s.sessionID, req, snap, t1.Sub(t0), time.Since(t1), timing)
 	}
+}
+
+func logConvSnapshot(log *zap.Logger, session string, req wire.ConvSnapshotRequest, snap wire.ConvSnapshot, build, send time.Duration, timing emitTiming) {
+	if log == nil || build+send <= 300*time.Millisecond && timing.status != 2 {
+		return
+	}
+	kind := "latest"
+	switch {
+	case req.AroundSeq != 0:
+		kind = "around"
+	case req.BeforeSeq != 0:
+		kind = "before"
+	case req.AfterSeq != 0 || req.AfterSeqSet:
+		kind = "after"
+	case req.Tail:
+		kind = "tail"
+	}
+	log.Warn("对话快照偏慢", zap.String("session", session), zap.Int("items", len(snap.Items)),
+		zap.String("kind", kind), zap.Bool("withIndex", snap.Index != nil || req.Index || req.IndexOnly),
+		zap.Int("bytes", timing.bytes), zap.Int64("buildMs", build.Milliseconds()), zap.Int64("sendMs", send.Milliseconds()),
+		zap.Bool("sendBelowMillisecond", send.Milliseconds() == 0), zap.Int("status", timing.status),
+		zap.Int64("marshalMs", timing.marshal.Milliseconds()), zap.Int64("guardMs", timing.guard.Milliseconds()),
+		zap.Int64("queueMs", timing.queue.Milliseconds()))
 }
 
 // setConvViewers 记「有人在看对话页」。false→true 推一份快照作底，之后的变化帧才接得上。
@@ -611,6 +643,15 @@ func (p *ProcSupervisor) SnapshotConv(cmd wire.ConvSnapshotRequest) {
 	}
 	if s, ok := sess.(*ptySession); ok {
 		s.emitConvSnapshot(cmd)
+		return
+	}
+	// 没有编号或编号超长的请求对不回发起方，不回。
+	if p.emit != nil && cmd.RequestID != "" && len(cmd.RequestID) <= 128 {
+		if f, err := wire.NewFrame(wire.TypeConvSnapshotDenied, wire.ConvSnapshotDenied{
+			SessionID: cmd.SessionID, RequestID: cmd.RequestID, Reason: wire.ConvSnapshotDeniedSessionGone,
+		}); err == nil {
+			p.emit(f)
+		}
 	}
 }
 

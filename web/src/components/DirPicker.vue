@@ -4,7 +4,8 @@ import { storeToRefs } from 'pinia'
 import { useDirStore } from '../stores/dir'
 import { useFleetStore } from '../stores/fleet'
 import { kite } from '../api/ws'
-import { t, type MessageKey } from '../i18n'
+import { locale, t, type MessageKey } from '../i18n'
+import { folderErrMessages } from '../i18n/folderErr'
 import { naturalCompare } from '../util/naturalCompare'
 import { workspaceWithinPrefixes } from '../util/workspacePaths'
 import FolderIcon from './icons/FolderIcon.vue'
@@ -105,7 +106,7 @@ const fsAuthTodo = computed<string[]>(() => {
 // 超时诚实降级：两条超时路都要接住——① web 侧 8s 无响应（dir store 计时，旧
 // daemon 响应黑洞）；② 新 daemon 硬顶回的「读取目录超时」错误响应（resp.error，最常见路）。两者
 // 同一套降级 UI：错误文案 + （超时类）macOS 修复指引 + 重试 +（git 视图）可切浏览。
-const degraded = computed(() => timedOut.value || !!error.value)
+const degraded = computed(() => timedOut.value || !!error.value || !!errorCode.value)
 // 界面按码查自己语言的文案；认不出的码（旧 daemon）回落显示 daemon 给的原文。
 const DIR_ERROR_KEYS: Record<string, MessageKey> = {
   dir_timeout: 'dir.err.timeout',
@@ -113,10 +114,15 @@ const DIR_ERROR_KEYS: Record<string, MessageKey> = {
   not_authorized: 'dir.err.notAuthorized',
   read_failed: 'dir.err.readFailed',
 }
+// 码 → 原文 → 通用说法；只有码、码又不认识时不把码原样上屏。
 const errorText = computed(() => {
   const key = DIR_ERROR_KEYS[errorCode.value]
   if (key) return t(key)
-  return error.value || t('dir.timeout')
+  const words = folderErrMessages[locale.value]
+  if (errorCode.value === 'machine_unavailable') return words.dirMachineUnavailable
+  if (timedOut.value) return t('dir.timeout')
+  if (error.value && error.value !== errorCode.value) return error.value
+  return words.dirUnknown
 })
 // 🔴 按**码**判断，不按文案里的字：`error.includes('超时')` 这种写法
 // 在英文界面上必然失效，daemon 那边改一次措辞也会失效。旧 daemon 不带码时回落原来的子串判断，

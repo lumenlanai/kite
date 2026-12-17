@@ -58,7 +58,7 @@ func TestContainerWorkspaceArchive(t *testing.T) {
 	if err := os.Link(filepath.Join(workspace, "hard-source"), filepath.Join(workspace, "hard-copy")); err != nil {
 		t.Fatal(err)
 	}
-	link := &RelayLink{cfg: cfg, ctx: context.Background(), log: zap.NewNop(), containerFiles: &containerArchive{}, send: make(chan wire.Frame, 2)}
+	link := &RelayLink{cfg: cfg, ctx: context.Background(), log: zap.NewNop(), containerFiles: &containerArchive{}, send: make(chan linkItem, 2)}
 	invoke := func(req wire.ContainerSnapshotRequest) wire.ContainerSnapshotResult {
 		t.Helper()
 		frame, err := wire.NewFrame(wire.TypeContainerSnapshotRequest, req)
@@ -406,7 +406,7 @@ for line in sys.stdin:
 			t.Fatal(err)
 		}
 	}
-	link := &RelayLink{cfg: cfg, ctx: ctx, sup: old, log: zap.NewNop(), containerFiles: &containerArchive{}, send: make(chan wire.Frame, 4)}
+	link := &RelayLink{cfg: cfg, ctx: ctx, sup: old, log: zap.NewNop(), containerFiles: &containerArchive{}, send: make(chan linkItem, 4)}
 	defer func() { _ = link.containerFiles.discard() }()
 	link.handleContainerSnapshot(wire.ContainerSnapshotRequest{ContainerID: cfg.ContainerID, ReqID: "state-pack", Op: "pack", Seq: 1})
 	packedFrame := <-link.send

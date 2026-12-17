@@ -103,7 +103,7 @@ func TestACPModelsProbeReadsEffortsAndPermissions(t *testing.T) {
 		fs, src, copyPath, grant := sandboxTestBinaries(t, self)
 		info.Name, info.Path, info.Installed, info.Version = "agy", src, true, version
 		link := &RelayLink{sandboxFS: fs, modelsCache: newAgentModelsCache(), agents: []wire.AgentInfo{info},
-			ctx: t.Context(), log: zap.NewNop(), send: make(chan wire.Frame, 8)}
+			ctx: t.Context(), log: zap.NewNop(), send: make(chan linkItem, 8)}
 		prior := sandboxTemplateLink.Swap(link)
 		defer sandboxTemplateLink.Store(prior)
 		link.scanSandboxSupport(info.Name, src, true)

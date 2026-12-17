@@ -106,8 +106,8 @@ func (a *App) conversationFileChecks(ctx context.Context, owner, machineID, root
 	if len(ask) > wire.MaxFileStatPaths {
 		ask = ask[:wire.MaxFileStatPaths] // 超出的留 unknown
 	}
-	policy, allowed := a.fileGuardPolicy(owner, machineID, root, "file.read")
-	if !allowed {
+	policy, code := a.fileGuardPolicy(owner, machineID, root, "file.read")
+	if code != "" {
 		return checks
 	}
 	reqID := uuid.NewString()

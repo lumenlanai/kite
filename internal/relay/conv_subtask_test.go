@@ -95,7 +95,7 @@ func TestReadConversationSubtask(t *testing.T) {
 			t.Fatal("snapshot request decode")
 		}
 		snapshot := wire.ConvSnapshot{SessionID: request.SessionID, RequestID: request.RequestID, Support: wire.ConvSupport{Vendor: "claude-code", Supported: true}, Items: fixture.Items, LastSeq: 4}
-		a.replyConversationSnapshot(request.SessionID, request.RequestID, mustFrame(t, wire.TypeConvSnapshot, snapshot))
+		replyFixtureSnapshot(t, a, request.SessionID, mustFrame(t, wire.TypeConvSnapshot, snapshot))
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
