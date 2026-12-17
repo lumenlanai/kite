@@ -687,6 +687,7 @@
   "history.store_purge_preview": "Archive cleanup preview enumerates conversation objects.",
   "history.store_purge_refs": "Archive cleanup checks whether conversation objects are still referenced.",
   "history.store_retention": "Deleted with the conversation.",
+  "history.store_thaw_ticket": "Thawing checks for a deletion ticket that still covers the conversation.",
   "install.base_unset": "<set KITE_RELAY_INSTALL_BASE_URL>",
   "install.code_expired": "This enrollment command has expired (15 minutes have passed, it has already been used, or a newer command was generated on the site). Open Add a computer on the site, generate a new command, and run it on this computer.",
   "install.code_rate_limited": "Too many attempts. Wait one minute, then run this command again.",

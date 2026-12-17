@@ -152,26 +152,9 @@ func (a *App) postSessionRecord(c *gin.Context) {
 	state := wire.ConvRecordStateReady
 	digest := ""
 	write := func(ctx context.Context) error {
-		existing, found, e := rs.ArchiveRecordState(ctx, row.ID)
-		if e != nil {
-			return e
-		}
-		if found && (existing.State == wire.ConvRecordStateReady || existing.State == wire.ConvRecordStateSuperseded) && existing.Source == wire.ConvRecordSourceNative {
-			exists, state = true, existing.State
-			return nil
-		}
-		digest, e = a.putSessionRecord(ctx, row, rec)
-		if e != nil {
-			return e
-		}
-		st := ArchiveRecordState{State: wire.ConvRecordStateReady, Source: rec.Source, Version: rec.Version, Items: len(rec.Items), At: time.Now().UTC(), Digest: digest}
-		if e = rs.SetArchiveRecord(ctx, row, st); e != nil {
-			return e
-		}
-		a.indexRecordText(ctx, row, rec)
-		current, _, e := rs.ArchiveRecordState(ctx, row.ID)
-		state = current.State
-		return e
+		var writeErr error
+		exists, state, digest, writeErr = a.saveNativeRecord(ctx, rs, row, rec)
+		return writeErr
 	}
 	if recordOnly {
 		err = a.withArchiveCredential(ctx, mt.MachineID, func(ctx context.Context, hold archiveCredentialHold) error {
@@ -198,6 +181,27 @@ func (a *App) postSessionRecord(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"id": row.ID, "state": state, "digest": digest})
+}
+
+func (a *App) saveNativeRecord(ctx context.Context, rs archiveRecordStore, row SessionArchive, rec wire.ConvRecord) (exists bool, state, digest string, err error) {
+	existing, found, err := rs.ArchiveRecordState(ctx, row.ID)
+	if err != nil {
+		return false, "", "", err
+	}
+	if found && (existing.State == wire.ConvRecordStateReady || existing.State == wire.ConvRecordStateSuperseded) && existing.Source == wire.ConvRecordSourceNative {
+		return true, existing.State, "", nil
+	}
+	digest, err = a.putSessionRecord(ctx, row, rec)
+	if err != nil {
+		return false, "", "", err
+	}
+	st := ArchiveRecordState{State: wire.ConvRecordStateReady, Source: rec.Source, Version: rec.Version, Items: len(rec.Items), At: time.Now().UTC(), Digest: digest}
+	if err = rs.SetArchiveRecord(ctx, row, st); err != nil {
+		return false, "", "", err
+	}
+	a.indexRecordText(ctx, row, rec)
+	current, _, err := rs.ArchiveRecordState(ctx, row.ID)
+	return false, current.State, digest, err
 }
 
 func readGzipBody(c *gin.Context, maxBody, maxRaw int64) ([]byte, error) {

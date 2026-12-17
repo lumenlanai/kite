@@ -713,7 +713,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 	newApp := func() *App {
 		app := NewAppWithDeps(&Config{SessionArchiveEnable: true, HistoryBackfillEnable: true, SessionArchiveLocalDir: store.base, StorageBucketAlias: "test"}, zap.NewNop(), AppDeps{
 			DB: testPG, Authn: NewMysqlAuthn(testPG, "", "", MachineScope{}), Repo: NewMysqlSessionRepo(testPG),
-			MachineRepo: NewMysqlMachineRepo(pg), Audit: NewMysqlAudit(testPG), Archive: NewMysqlArchiveRepo(pg),
+			MachineRepo: NewMysqlMachineRepo(pg), Audit: NewMysqlAudit(testPG), Archive: NewMysqlArchiveRepo(testPG),
 			Purposes: NewMysqlPurposeRepo(pg),
 		})
 		app.bootAt = time.Now().Add(-2 * reservationReconnectGrace)
@@ -1168,8 +1168,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		checkItems(t, a, o, ct)
 		after, err := a.convStore.stream(ctx, cs)
 		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, sealed.EndedAt, after.EndedAt)
-		mcpCheck.Equal(t, sealed.Meta.Complete, after.Meta.Complete)
+		mcpCheck.Equal(t, [2]any{sealed.EndedAt, sealed.Meta.Complete}, [2]any{after.EndedAt, after.Meta.Complete})
 		checkItems(t, a, o, cs)
 		var keptID string
 		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, "SELECT id FROM session_archives WHERE session_id=?", cl).Scan(&keptID))
