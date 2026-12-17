@@ -923,6 +923,11 @@
         "File": "addon_store.go",
         "Kind": "read",
         "Note": "Load plugin prefixes with their linked service IDs at startup."
+      },
+      {
+        "File": "addon_backfill.go",
+        "Kind": "migration",
+        "Note": "Insert migrated installations and remove orphaned installations during link repair."
       }
     ],
     "RuntimeColumns": null,
@@ -4521,6 +4526,11 @@
         "File": "bot_http.go",
         "Kind": "read",
         "Note": "Automation run detail and deletion preview read the run's ops confirmations."
+      },
+      {
+        "File": "addon_exec.go",
+        "Kind": "merge",
+        "Note": "Merge the plugin's reconciliation result and clear retained arguments after cleanup."
       }
     ],
     "RuntimeColumns": null,
