@@ -64,7 +64,7 @@ describe('设备页电脑菜单里的「更新云鸢」', () => {
     preview.mockResolvedValueOnce(ready)
       .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
       .mockImplementationOnce(() => new Promise((_, reject) => { rejectSecond = reject }))
-      .mockRejectedValue(stale)
+      .mockResolvedValue({ ...ready, mode: 'now' })
     const dialog = mount(MachineUpdateDialog, {
       props: { machine: machine({ updateState: 'busy' }), initialMode: 'when_idle' },
       attachTo: document.body,

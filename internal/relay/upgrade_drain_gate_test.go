@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -39,6 +40,12 @@ func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {
 		}
 	}
 	a.sessions.SetBlocked("sWaiting", true, "request_user_input")
+	old := time.Now().Add(-time.Hour)
+	_, err := a.sessions.updateSession("sIdle", sessionUpdateAutoUpgradeResume, func(s *Session) bool {
+		s.AutoUpgradeResume = &autoUpgradeResume{Result: upgradeResumePending, DecidedAt: old}
+		return true
+	})
+	mcpCheck.NoError(t, err)
 	preparing := "s_" + uuid.NewString()
 	if _, _, err := a.sessions.prepareSession(wire.SessionStart{RequestedSessionID: preparing, MachineID: machine, Agent: "claude", StartedBy: "userA"}, false); err != nil {
 		t.Fatalf("prepare: %v", err)
@@ -70,7 +77,7 @@ func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {
 		if !cmd.Shutdown {
 			t.Fatalf("%s: shutdown flag missing", id)
 		}
-		if record := planned(id); record == nil || record.Result != upgradeResumePlanned || record.ListKey != upgradeShutdownListKey(machine, target) {
+		if record := planned(id); record == nil || record.Result != upgradeResumePlanned || record.ListKey != "m_shutdown:v9.9.9" || record.DecidedAt.Equal(old) || record.ListSize != 4 {
 			t.Fatalf("%s: record not planned before the frame: %+v", id, record)
 		}
 	}
@@ -101,6 +108,32 @@ func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {
 	if err := frame.Decode(&force); err != nil || !force.Force || force.TargetVersion != target {
 		t.Fatalf("force frame = %+v err=%v", force, err)
 	}
+	failed := NewApp(&Config{DaemonAutoupdate: true, DaemonVersion: target}, zap.NewNop())
+	failed.upgradeShutdownForceDelay = time.Millisecond
+	dc := seedOwnedMachine(failed, "userA", "m-write-failure", "")
+	failed.registry.SetDaemonVersion("m-write-failure", "v0.1.0", "")
+	failed.registry.SetUpgradeBlockers("m-write-failure", nil)
+	seedTUISession(t, failed, "m-write-failure", "sIdle", "codex")
+	seedTUISession(t, failed, "m-write-failure", "sBusy", "codex")
+	repo := failed.sessions.repo.(*memSessionRepo)
+	repo.mu.Lock()
+	missing := repo.sessions["sBusy"]
+	delete(repo.sessions, "sBusy")
+	repo.mu.Unlock()
+	failed.maybeDispatchUpgrade("m-write-failure", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}})
+	for _, frame := range collectDaemonFrames(dc) {
+		mcpCheck.True(t, frame.Type != wire.TypeSessionUpgradeDrain && frame.Type != wire.TypeDaemonUpgrade, "partial shutdown list dispatched", frame.Type)
+	}
+	mcpCheck.True(t, !failed.hasOpenUpgradeShutdown("m-write-failure"), "failed preparation left a planned row")
+	mcpCheck.True(t, slices.ContainsFunc(failed.upgradeWaiting.updateWaitReasons("m-write-failure"), func(r wire.UpdateWaitReason) bool {
+		return r.Scope == "auto" && r.Code == "state_unavailable"
+	}), "missing state_unavailable")
+	repo.mu.Lock()
+	repo.sessions["sBusy"] = missing
+	repo.mu.Unlock()
+	failed.wakeUpgrade("m-write-failure")
+	waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "")
+	mcpCheck.Len(t, failed.openUpgradeShutdownRecords("m-write-failure"), 2)
 }
 
 func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
@@ -526,14 +559,19 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 					a.runReleaseGate(context.Background())
 				}
 			}
-			a.maybeDispatchUpgrade("m-hold", hello)
-			s, _ := a.sessions.Get("s-hold")
 			if kind == "expired" {
-				if s.AutoUpgradeResume == nil {
-					t.Fatal("expired draft blocked upgrade")
-				}
+				hello.Caps = []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}
+				_, _, err := a.sessions.transitionPhase("s-hold", phaseTurnStarted, "", "ending-turn", nil)
+				mcpCheck.NoError(t, err)
+				a.maybeDispatchUpgrade("m-hold", hello)
+				mcpCheck.True(t, !a.hasOpenUpgradeShutdown("m-hold"), "open turn was interrupted")
+				mcpCheck.NoError(t, a.phaseTurnDone(wire.TurnDone{SessionID: "s-hold", Generation: "ending-turn"}))
+				waitUpdateFrame(t, dc, wire.TypeSessionUpgradeDrain, "s-hold")
+				mcpCheck.True(t, a.hasOpenUpgradeShutdown("m-hold"), "turn completion did not wake update")
 				return
 			}
+			a.maybeDispatchUpgrade("m-hold", hello)
+			s, _ := a.sessions.Get("s-hold")
 			if s.AutoUpgradeResume != nil {
 				t.Fatal("active conversation was closed")
 			}
@@ -578,9 +616,12 @@ const (
 	windowOld     = "v0.1.0"
 )
 
-func newUpdateWindowEnv(t *testing.T) (*stagedCoreEnv, wire.Hello, func(time.Duration)) {
+func newUpdateWindowEnv(t *testing.T, after ...func(time.Duration, func()) *time.Timer) (*stagedCoreEnv, wire.Hello, func(time.Duration)) {
 	t.Helper()
 	a := newTestApp()
+	if len(after) != 0 {
+		a.upgradeAfterFunc = after[0]
+	}
 	a.cfg.DaemonAutoupdate, a.cfg.DaemonVersion = true, windowTarget
 	useTestWebAuthn(a, stubWebAuthn{})
 	r := gin.New()
@@ -762,11 +803,37 @@ func TestUpgradeResumeSendsStagedInOrder(t *testing.T) {
 func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 	for _, reason := range []string{"expired", "skip"} {
 		t.Run(reason, func(t *testing.T) {
-			e, hello, advance := newUpdateWindowEnv(t)
+			timers := make(chan func(), 16)
+			var after []func(time.Duration, func()) *time.Timer
+			if reason == "expired" {
+				after = append(after, func(_ time.Duration, fn func()) *time.Timer {
+					timers <- fn
+					timer := time.AfterFunc(time.Hour, func() {})
+					timer.Stop()
+					return timer
+				})
+			}
+			fire := func() {
+				t.Helper()
+				select {
+				case fn := <-timers:
+					fn()
+				case <-time.After(2 * time.Second):
+					t.Fatal("update callback was not armed")
+				}
+			}
+			e, hello, advance := newUpdateWindowEnv(t, after...)
 			a := e.app
 			ctx := context.Background()
-			advance(fleetUpdatePolicy.WindowAfter)
-			a.maybeDispatchUpgrade(windowMachine, hello)
+			advance(30 * time.Minute)
+			if reason == "expired" {
+				fire()
+				for until := time.Now().Add(2 * time.Second); a.upgradeScheduler.activeUpdateWindow(windowMachine).id == ""; time.Sleep(time.Millisecond) {
+					mcpCheck.True(t, time.Now().Before(until), "opening callback did not open a window")
+				}
+			} else {
+				a.maybeDispatchUpgrade(windowMachine, hello)
+			}
 			stageForUpdate(t, e, "release")
 			if reason == "skip" {
 				status, err := a.machineUpdateStatus(ctx, windowOwner, windowMachine, "")
@@ -774,7 +841,7 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 					t.Fatal(err)
 				}
 				m := status.(map[string]any)
-				if m["state"] != "busy" || m["windowUntil"] == nil || !slices.Equal(m["actions"].([]string), []string{"when_idle"}) {
+				if m["state"] != "busy" || m["windowUntil"] == nil || !slices.Equal(m["actions"].([]string), []string{"now", "when_idle", "skip"}) {
 					t.Fatalf("window status: %+v", m)
 				}
 				p, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.PreviewMachineUpdate, json.RawMessage(`{"machineId":"M1","mode":"skip"}`))
@@ -792,15 +859,31 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 					}
 				}
 			} else {
-				advance(fleetUpdatePolicy.WindowLength)
-				a.maybeDispatchUpgrade(windowMachine, hello)
+				advance(14 * time.Minute)
+				a.noteDraftActivity("sShells", sessionDraft{Text: "draft", UpdatedAt: a.sessions.now()})
+				advance(time.Minute)
+				fire()
+				for until := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+					if a.upgradeScheduler.activeUpdateWindow(windowMachine).id == "" && len(e.list().Items) == 0 {
+						break
+					}
+					mcpCheck.True(t, time.Now().Before(until), "window deadline did not release staged message")
+				}
+				mcpCheck.True(t, !a.hasOpenUpgradeShutdown(windowMachine), "composing conversation was interrupted at deadline")
+				advance(10 * time.Minute)
+				fire()
+				waitUpdateFrame(t, e.dc, wire.TypeSessionUpgradeDrain, "sShells")
+				s, _ := a.sessions.Get("sShells")
+				mcpCheck.True(t, s.AutoUpgradeResume != nil && s.AutoUpgradeResume.Shells == 1, "shutdown shells snapshot", s.AutoUpgradeResume)
+				mcpCheck.Contains(t, upgradeResumeNoticeText(agenttext.ZH, *s.AutoUpgradeResume, upgradeOutcomeUpdated), "它们已随更新停止")
+				return
 			}
 			got, err := a.deliveries.lookup(ctx, windowOwner, e.sid, "release")
 			m, _ := a.registry.Get(windowMachine)
 			if err != nil || got.State == "failed" || m.UpdateState != "busy" || len(e.list().Items) != 0 {
 				t.Fatalf("closing window must release idle queue: delivery=%+v err=%v state=%s", got, err, m.UpdateState)
 			}
-			advance(fleetUpdatePolicy.WindowCooldown - time.Second)
+			advance(120*time.Minute - time.Second)
 			a.maybeDispatchUpgrade(windowMachine, hello)
 			if w := a.upgradeScheduler.activeUpdateWindow(windowMachine); w.id != "" {
 				t.Fatalf("opened during cooldown: %+v", w)
