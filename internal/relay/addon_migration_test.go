@@ -99,6 +99,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		var repairPath string
 		var repairBody, repairSignature []byte
 		var hole int
+		iconSVG := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>`)
 		for _, pin := range addonpins.Official {
 			name := pin.Name
 			manifest := []byte(fmt.Sprintf(`{"name":%q,"version":%q,"extensions":{"com.lumenlan.kite":{
@@ -107,12 +108,16 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 					"list_resources":{"risk":"read","role":"resources","label":{"en":"Resources"}}}}}}`, name, pin.Version, name))
 			var archive bytes.Buffer
 			zipper := zip.NewWriter(&archive)
-			mcpCheck.NoError(t, zipper.AddFS(fstest.MapFS{
+			files := fstest.MapFS{
 				"plugin.json": {Data: manifest},
 				"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
 					"mcpServers":{"fixture":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}}`)},
 				"skills/fixture/SKILL.md": {Data: []byte("# Migration fixture\n")},
-			}))
+			}
+			if name == "aliyun" {
+				files["assets/icon.svg"] = &fstest.MapFile{Data: iconSVG}
+			}
+			mcpCheck.NoError(t, zipper.AddFS(files))
 			mcpCheck.NoError(t, zipper.Close())
 			artifact := addon.Artifact{Platform: "any", SHA256: digest(archive.Bytes()),
 				URL: addon.PackageOrigin + "/v1/packages/" + name + "/" + pin.Version + "/fixture.zip"}
@@ -179,6 +184,10 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		}
 		app.backfillOpsAddons(ctx)
 		mcpCheck.Zero(t, downloads)
+		// 回填解析预置包时顺手存下包里的图标，图标地址能取到原图。
+		icon, err := app.addons.getIcon(ctx, digest(iconSVG))
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, iconSVG, icon.Body)
 		installs := make(map[string]addonInstall)
 		for name, before := range services {
 			after, err := app.mcp.store.getService(ctx, before.ID)

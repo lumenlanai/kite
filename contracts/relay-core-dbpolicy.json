@@ -888,7 +888,13 @@
     "Reason": "statemachine",
     "Note": "Stores content-addressed icons from verified plugin packages.",
     "Home": "addon",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "addon_backfill.go",
+        "Kind": "migration",
+        "Note": "Store the icon of each preloaded package resolved while migrating connections."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Keep signed or installed icons; sweep unreferenced third-party icons after 24 hours.",

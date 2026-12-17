@@ -24,6 +24,9 @@ func init() {
 		Name: "addon_icons", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
 		Note:      "Stores content-addressed icons from verified plugin packages.",
 		Retention: "Keep signed or installed icons; sweep unreferenced third-party icons after 24 hours.",
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Store the icon of each preloaded package resolved while migrating connections."},
+		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "addon_installs", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
