@@ -126,6 +126,8 @@ const entry = computed(() => conv.entries[convKey(sid.value, props.source)])
 // 阶段（relay 状态机）：本轮失败时进程还在，输入框照常可发；只有真结束或电脑离线才挡。
 const phaseStore = useSessionPhaseStore()
 const phase = computed(() => phaseStore.phases[sid.value])
+// 补不上最新内容之后，阶段一变（新一轮开始、结束）就再试一次；补齐没卡住时这里什么都不做。
+watch(() => phase.value?.phase, () => conv.retrySync(convKey(sid.value, props.source)))
 // 对话页的状态（加载中 / 恢复中 / 空 / 读取失败 / 恢复失败 / 超时）只由这一个函数算（useConvPageState）。
 const page = useConvPageState({ source: () => props.source, sid, phase: () => phase.value?.phase, entry, resumeFailure: () => props.session.resumeFailure })
 // 占住对话区的整块说明（其余态交给 ChatView 或照常画对话）：记录还在整理 / 读不出来 / 已删除、续接超时。
@@ -1127,6 +1129,9 @@ onBeforeUnmount(() => {
       :geekless="geekless"
       :key-fill="keyFill"
       :older-more="(entry?.olderSeq ?? 0) > 0"
+      :older-held="!!entry?.prefetchHeld?.top"
+      :newer-held="!!entry?.prefetchHeld?.bottom"
+      :sync="entry?.sync ?? 'idle'"
       :loading-older="!!entry?.loadingOlder"
       :newer-more="(entry?.newerSeq ?? 0) > 0"
       :loading-newer="!!entry?.loadingNewer"
@@ -1180,8 +1185,9 @@ onBeforeUnmount(() => {
       @update-machine="goUpdateMachine(machineId)"
       @fill-key="onFillKey"
       @failure-action="onFailureAction"
-      @older="conv.loadOlder(sid, source)"
-      @newer="conv.loadNewer(sid, source)"
+      @older="(o?: { intent: true }) => conv.loadOlder(sid, source, o)"
+      @newer="(o?: { intent: true }) => conv.loadNewer(sid, source, o)"
+      @retry-sync="conv.retrySync(convKey(sid, source))"
       @jump="(seq: number) => conv.jumpTo(sid, source, seq)"
       @jump-clear="conv.clearJump(sid, source)"
       @latest="conv.backToLatest(sid, source)"

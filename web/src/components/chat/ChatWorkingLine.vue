@@ -18,6 +18,8 @@ const props = defineProps<{
   waitText: string
   /** 正在换成的模式（已取好叫法）；有值时这一行只说「正在换成…」，元素与位置不变。 */
   switchingMode?: string
+  /** 这一轮的条目还没到：只说「正在工作」，不带用时（条目到了再开始计时）。 */
+  bare?: boolean
 }>()
 const clock = useChatClock()
 const words = computed(() => chatMessages[locale.value])
@@ -26,6 +28,7 @@ const text = computed(() => {
   if (props.switchingMode) return t('sm.conv.switching', { mode: props.switchingMode })
   if (props.kite === 'preparing') return t('dsrUI.phase.preparing')
   if (props.kite === 'waiting') return props.waitText
+  if (props.bare && props.kite === 'working') return words.value.workingBare
   const now = clock()
   if (props.kite === 'compacting') return interpolate(words.value.compactingLine, { t: formatDuration(Math.max(0, now - (props.compactingSince ?? now)), durTpl.value) })
   return interpolate(words.value.working, { t: formatDuration(Math.max(0, now - (props.startedAt ?? now)), durTpl.value) })
