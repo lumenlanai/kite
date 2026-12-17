@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ import (
 )
 
 func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
-	// F-MCP-J3/J4：首轮结束工具仍没列出，报一次 mcp_state(false)、不报「设置没生效」；之后列出报 true，hello 重报也带 true。
+	// F-MCP-J3/J4：首轮结束工具仍没列出，报一次 mcp_state(false)、不报「设置没生效」；断线期间列出后，hello.ack 补报 true。
 	for _, fixture := range []struct {
 		name         string
 		listedOffset time.Duration
@@ -34,8 +35,13 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			const sid = "s-first-prompt"
-			now := time.Now().Add(time.Minute).Truncate(time.Millisecond)
-			identity := &mcpIdentity{sessionID: sid}
+			now := time.Now().Add(-3 * time.Second).Truncate(time.Millisecond)
+			server := newMCPServer(nil, zap.NewNop())
+			identity, key, err := server.identities.issue(sid, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := &RelayLink{ctx: t.Context(), cfg: &Config{}, log: zap.NewNop(), workspacePolicyRequired: true}
 			var states []bool
 			var unapplied int
 			sup := NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) {
@@ -45,10 +51,13 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 					unapplied++
 				case f.Type == wire.TypeSessionMCPState && f.Decode(&state) == nil && state.ToolsAttached != nil:
 					states = append(states, *state.ToolsAttached)
+					link.emit(f)
 				}
 			}, nil, zap.NewNop())
-			registry := newMCPIdentityRegistry()
+			link.sup = sup
+			registry := server.identities
 			sup.SetMCPIdentities(registry)
+			sup.sessions[sid] = &fakeSession{id: sid}
 			sup.sessMeta[sid] = sessionMeta{vendor: "claude-code", mcpIdentity: identity}
 			if fixture.listedOffset != 0 {
 				identity.toolsListedAt.Store(now.Add(fixture.listedOffset).UnixNano())
@@ -82,13 +91,63 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			if len(states) != 1 || states[0] {
 				t.Fatalf("reported tool state %v, want [false]", states)
 			}
-			registry.onListed(identity) // 之后才列出
-			registry.onListed(identity) // 同一状态不重报
+			// Sample the reconnect hello while disconnected, before tools/list and before installing the new queue.
+			if live := sup.liveSessionStates(); len(live) != 1 || live[0].ToolsAttached == nil || *live[0].ToolsAttached {
+				t.Fatalf("hello sampled before tools/list should carry toolsAttached=false: %+v", live)
+			}
+			onListed := registry.onListed
+			listed := make(chan struct{})
+			registry.onListed = func(ident *mcpIdentity) {
+				onListed(ident)
+				close(listed)
+			}
+			client, peer := net.Pipe()
+			defer client.Close()
+			go serveMCPConn(t.Context(), peer, server)
+			if err := client.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprint(client, helloLine(sid, key), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := readMCPReply(t, client); !ok {
+				t.Fatal("MCP tools/list response did not arrive")
+			}
+			select {
+			case <-listed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("flushing tools/list did not report the tool state")
+			}
+			onListed(identity) // 同一状态不重报
 			if len(states) != 2 || !states[1] {
 				t.Fatalf("reported tool state %v, want [false true]", states)
 			}
-			if attached := sessionToolsAttached(sup.sessMeta[sid]); attached == nil || !*attached {
-				t.Fatalf("hello live state does not carry the attached tools: %v", attached)
+			link.send = make(chan wire.Frame, linkSendBuffer)
+			ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{
+				OK: true, Caps: []string{wire.CapDaemonEventAck, wire.CapSessionPluginStateAck},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			link.dispatch(ack)
+
+			reports := 0
+			for len(link.send) > 0 {
+				frame := <-link.send
+				if frame.Type != wire.TypeSessionMCPState {
+					continue
+				}
+				var state wire.SessionMCPState
+				if frame.Decode(&state) != nil || state.SessionID != sid || state.ToolsAttached == nil || !*state.ToolsAttached {
+					t.Fatalf("hello.ack emitted a stale or invalid tool state: %+v", frame)
+				}
+				reports++
+			}
+			if reports == 0 {
+				t.Fatal("hello.ack did not report toolsAttached=true on the ordinary queue")
+			}
+			if live := sup.liveSessionStates(); len(live) != 1 || live[0].ToolsAttached == nil || !*live[0].ToolsAttached {
+				t.Fatalf("daemon snapshot should carry toolsAttached=true: %+v", live)
 			}
 		})
 	}

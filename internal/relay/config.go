@@ -737,7 +737,7 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	}
 
 	var err error
-	if err = cfg.loadMCPConfig(env); err != nil {
+	if err = loadRelayMCPConfig(cfg, env); err != nil {
 		return nil, err
 	}
 	if cfg.DBDSN, err = applyDBPasswordFile(cfg.DBDSN, env("KITE_RELAY_DB_PASSWORD_FILE", "")); err != nil {
@@ -889,7 +889,12 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	return cfg, nil
 }
 
-func (cfg *Config) loadMCPConfig(getenv func(string, string) string) error {
+type mcpPrivateUpstreamPolicy struct {
+	defaultScopes string
+	requireNone   bool
+}
+
+func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpPrivateUpstreamPolicy) error {
 	cfg.addonIndexURL = strings.TrimSpace(getenv("KITE_ADDON_INDEX_URL", ""))
 	cfg.addonDir = strings.TrimSpace(getenv("KITE_ADDON_DIR", ""))
 	cfg.addonRunnerMode = strings.TrimSpace(getenv("KITE_ADDON_RUNNER", "child"))
@@ -927,14 +932,21 @@ func (cfg *Config) loadMCPConfig(getenv func(string, string) string) error {
 		return fmt.Errorf("%s must be on or off", machineEgressKey)
 	}
 	const upstreamsKey = "KITE_RELAY_MCP_PRIVATE_UPSTREAMS"
-	if raw := strings.TrimSpace(getenv("KITE_RELAY_MCP_PRIVATE_UPSTREAMS", "")); raw != "" {
-		cfg.mcpPrivateUpstreams = make(map[string]bool)
+	raw := strings.TrimSpace(getenv("KITE_RELAY_MCP_PRIVATE_UPSTREAMS", ""))
+	if raw == "" {
+		raw = policy.defaultScopes
+	}
+	cfg.mcpPrivateUpstreams = make(map[string]bool)
+	if raw != "" && raw != "none" {
+		if policy.requireNone {
+			return errors.New("KITE_RELAY_MCP_PRIVATE_UPSTREAMS must be none in the cloud edition")
+		}
 		for _, scope := range strings.Split(raw, ",") {
 			switch scope = strings.TrimSpace(scope); scope {
 			case "org", "team", "user":
 				cfg.mcpPrivateUpstreams[scope] = true
 			default:
-				return fmt.Errorf("%s accepts org, team and user", upstreamsKey)
+				return fmt.Errorf("%s accepts org, team and user, or none by itself", upstreamsKey)
 			}
 		}
 	}

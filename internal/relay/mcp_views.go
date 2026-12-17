@@ -218,6 +218,7 @@ type MCPErrorResponse struct {
 	MachineState      string          `json:"machineState,omitempty"`
 	Code              string          `json:"code"`
 	Field             string          `json:"field,omitempty"`
+	Reason            string          `json:"reason,omitempty"`
 	Message           string          `json:"message"`
 	Limit             int             `json:"limit,omitempty"`
 	ConflictScope     wire.MCPSource  `json:"conflictScope,omitempty"`

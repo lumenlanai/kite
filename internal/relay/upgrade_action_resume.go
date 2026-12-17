@@ -34,7 +34,7 @@ type autoUpgradeResume struct {
 func (s *SessionStore) finishAutoUpgradeResume(id, result, code string) (*autoUpgradeResume, error) {
 	var finished *autoUpgradeResume
 	_, err := s.updateSession(id, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
-		if next.AutoUpgradeResume == nil || next.AutoUpgradeResume.Result != upgradeResumePending {
+		if next.AutoUpgradeResume == nil || next.AutoUpgradeResume.Result != upgradeResumePending || next.AutoUpgradeResume.awaitingDispatch() {
 			return false
 		}
 		attempt := *next.AutoUpgradeResume

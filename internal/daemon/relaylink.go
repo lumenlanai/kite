@@ -1855,6 +1855,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 			l.eventAckMode.Store(eventAckModeLegacy)
 			l.log.Debug("relay 确认接入（旧版无可靠终态 ACK，legacy 退化）")
 		}
+		l.sup.resendKiteToolsStates()
 		l.signalEventOutbox()
 		l.journey.journeyReady.Store(wire.HasCap(ack.Caps, wire.CapJourneyV1))
 		l.groupsCap.Store(wire.HasCap(ack.Caps, wire.CapGroupsV1))
@@ -3643,13 +3644,13 @@ func (l *RelayLink) emitBestEffort(f wire.Frame) {
 }
 
 func (l *RelayLink) emitDMCritical(f wire.Frame) bool {
-	// Old relays ignore unknown ordinary frames but reject unknown reliable ones. Never
-	// journal plugin frames until the relay explicitly promises to acknowledge them.
-	if (f.Type == wire.TypeSessionEffortState || f.Type == wire.TypeSessionMCPState) && !l.pluginStateAck.Load() {
+	// MCP state reports carry the current value and use the ordinary queue.
+	// Effort state can use the outbox only after the relay opts in.
+	if f.Type == wire.TypeSessionMCPState || (f.Type == wire.TypeSessionEffortState && !l.pluginStateAck.Load()) {
 		if status := l.enqueueOrdinaryJSON(f); status == 2 && l.log != nil {
-			l.log.Warn("上行队列满，丢弃未协商确认的插件状态", zap.String("type", string(f.Type)))
+			l.log.Warn("上行队列满，丢弃插件状态", zap.String("type", string(f.Type)))
 		}
-		return true // best effort also completes when disconnected; never wait for an old relay's ACK
+		return true // Best effort also completes when disconnected.
 	}
 	if !isCriticalDaemonEvent(f.Type) {
 		return false

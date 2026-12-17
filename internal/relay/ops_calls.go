@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opscatalog"
@@ -1230,6 +1231,11 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	cutoff := now.Add(-opsRetention).UnixMilli()
 	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? AND tool<>? LIMIT 1000", cutoff, addonDefaultInstallOp)
 	a.sweepAddonPreparations(ctx, now)
+	if a.addons.db != nil {
+		if err := a.addons.sweepIcons(ctx, now); err != nil {
+			a.log.Warn("Plugin icons could not be swept", zap.Error(err))
+		}
+	}
 	a.sweepAddonRevocations(ctx)
 	a.retryRecoverableAddons(ctx, now)
 	stale, err := a.mcp.store.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+` FROM mcp_services

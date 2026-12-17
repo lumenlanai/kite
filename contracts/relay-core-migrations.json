@@ -1273,5 +1273,10 @@
     "set": "core",
     "name": "0363_addon_index_state.sql",
     "sha256": "ddf7135956f7c1febc168887614fce907813bb475fbf3733d967b6102f2633d3"
+  },
+  {
+    "set": "core",
+    "name": "0364_addon_icons.sql",
+    "sha256": "79727c7af045aec833633993520b47b779197110aab3fbd5e999c822c80aada1"
   }
 ]

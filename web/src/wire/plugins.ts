@@ -58,6 +58,7 @@ export interface PluginView {
   installId: string
   kind: PluginKind
   name: string
+  iconSha256?: string
   toolPrefix?: string
   displayName: LocalText
   description: LocalText
@@ -117,6 +118,7 @@ export interface PluginToolRef {
 
 export interface PluginListing {
   name: string
+  iconSha256?: string
   displayName: LocalText
   description: string
   category: string

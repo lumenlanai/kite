@@ -74,6 +74,7 @@ KITE_RELAY_DAEMON_AUTOUPDATE=1
 
 - `KITE_RELAY_ADDR` makes the relay listen on the local machine only (its default is `0.0.0.0:8789`); nginx forwards to `127.0.0.1:8789`.
 - `KITE_RELAY_TRUSTED_PROXIES` lets the relay count failed logins by the real client address that nginx passes on.
+- Personal deployments allow private upstreams in the user scope for MCP services and plugin downloads. Set `KITE_RELAY_MCP_PRIVATE_UPSTREAMS=none` to disable private access or `KITE_RELAY_MCP_PRIVATE_ALLOWLIST` to limit it to specific addresses or networks. The relay always blocks loopback, link-local, and cloud metadata addresses. Public plugin downloads require HTTPS.
 - Set `KITE_RELAY_DB_DSN`, for example `kite:<password>@tcp(127.0.0.1:3306)/kite?charset=utf8mb4&parseTime=true&loc=UTC`. Do not write the password into files that are committed or shared, and do not print it in logs you show back. If the relay log says `No database configured`, stop: computers cannot be connected until this is set.
 - **Required: generate and set the two encryption keys before the relay first starts.** The site tells users that keys they enter (for example a coding agent's API key) are stored encrypted; that is only true when both `KITE_RELAY_ENCRYPTION_KEY` and `KITE_RELAY_SECRET_HMAC_KEY` are set. With either one missing, the relay stores those secrets in the database unencrypted. Each value is 32 random bytes in base64. Generate two different values:
 

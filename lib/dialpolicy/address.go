@@ -69,6 +69,20 @@ var privateUpstreams = [...]netip.Prefix{
 	netip.MustParsePrefix("fc00::/7"),
 }
 
+// PrivateUpstream reports whether the address can be allowed by a private upstream policy.
+func PrivateUpstream(ip netip.Addr) bool {
+	ip = ip.WithZone("").Unmap()
+	if !ip.IsGlobalUnicast() {
+		return false
+	}
+	for _, denied := range Metadata {
+		if ip == denied {
+			return false
+		}
+	}
+	return matchesPrefix(ip, privateUpstreams[:])
+}
+
 func AllowedUpstream(ip netip.Addr, allowPrivate bool, only []netip.Prefix) bool {
 	ip = ip.WithZone("").Unmap()
 	for _, denied := range Metadata {

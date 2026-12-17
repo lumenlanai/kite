@@ -291,6 +291,36 @@ func mcpTestService(t *testing.T, r *gin.Engine, user string, in MCPServiceInput
 }
 
 func TestPersonalMCPBindAndCall(t *testing.T) {
+	// C27: defaults, explicit disable, and addresses that no setting permits.
+	for _, tc := range []struct {
+		edition, setting string
+		user, invalid    bool
+	}{
+		{"solo", "", true, false}, {"solo", "none", false, false}, {"solo", "none,user", false, true},
+		{"team", "", false, false}, {"cloud", "", false, false}, {"cloud", "user", false, true},
+	} {
+		cfg := Config{Edition: tc.edition}
+		err := loadRelayMCPConfig(&cfg, func(key, fallback string) string {
+			if key == "KITE_RELAY_MCP_PRIVATE_UPSTREAMS" {
+				return tc.setting
+			}
+			return fallback
+		})
+		if tc.invalid {
+			mcpCheck.Contains(t, fmt.Sprint(err), "KITE_RELAY_MCP_PRIVATE_UPSTREAMS")
+			continue
+		}
+		mcpCheck.NoError(t, err)
+		for _, scope := range []string{"user", "team", "org"} {
+			allow := cfg.mcpOutboundPolicy(scope)
+			for _, address := range []string{"10.1.2.3", "192.168.1.5"} {
+				mcpCheck.Equal(t, tc.user && scope == "user", allow(netip.MustParseAddr(address)), tc, scope)
+			}
+			for _, address := range []string{"127.0.0.1", "::1", "169.254.169.254", "100.100.100.200", "fe80::1"} {
+				mcpCheck.False(t, allow(netip.MustParseAddr(address)))
+			}
+		}
+	}
 	app, r, daemon := setupMCP(t)
 	fixture := &mcpTestCatalog{publicCatalog: true}
 	upstream := httptest.NewServer(http.HandlerFunc(fixture.serve))

@@ -95,6 +95,15 @@ func currentMCPToolRegistry() mcpToolRegistry {
 	return reg
 }
 
+type registryFixtureDelegate struct {
+	*RelayLink
+	actions mockDelegate
+}
+
+func (d *registryFixtureDelegate) ActionCall(ctx context.Context, session, method string, args json.RawMessage) (wire.ActionToolResponse, error) {
+	return d.actions.ActionCall(ctx, session, method, args)
+}
+
 func TestMCPToolRegistrySnapshot(t *testing.T) {
 	link := &RelayLink{cfg: &Config{}, log: zap.NewNop(), sup: &ProcSupervisor{}, remote: newRemoteInitiator(), workspacePolicyRequired: true}
 	server := newMCPServer(link, link.log)
@@ -134,14 +143,23 @@ func TestMCPToolRegistrySnapshot(t *testing.T) {
 			}
 		}
 	}
-	// A tool the relay switched off is refused by name before anything is sent to the relay.
+	// C25: a disabled tool never reaches ActionCall, and a repeated ack emits no notification.
+	delegate := &registryFixtureDelegate{RelayLink: link}
+	caller := newMCPServer(delegate, link.log)
+	ctx := withMCPSessionID(t.Context(), "ssh-list")
+	defer link.mcpServices.addEmitter("ssh-list", func() {})()
 	for _, tool := range sessiontools.SSHServerTools() {
 		hide, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, UnavailableTools: []string{tool.Name}})
 		params, _ := json.Marshal(toolCallParams{Name: tool.Name, Arguments: json.RawMessage(`{}`)})
 		link.dispatch(hide)
-		reply, _ := server.handleCheckedToolsCall(context.Background(), rpcRequest{ID: json.RawMessage("1"), Params: params})
-		if err != nil || !strings.Contains(string(reply), "unknown_tool") {
-			t.Fatalf("hidden %s: %s, %v", tool.Name, reply, err)
+		reply, _ := caller.handleCheckedToolsCall(ctx, rpcRequest{ID: json.RawMessage("1"), Params: params})
+		if err != nil || delegate.actions.actionCalls != 0 || !strings.Contains(string(reply), "unknown_tool") {
+			t.Fatalf("hidden %s: %s, calls=%d, %v", tool.Name, reply, delegate.actions.actionCalls, err)
+		}
+		before := link.mcpServices.changes.Load()
+		link.dispatch(hide)
+		if link.mcpServices.changes.Load() != before {
+			t.Fatal("duplicate hello.ack emitted tools/list_changed")
 		}
 	}
 	ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapGroupsV1, wire.CapBotsV1}})

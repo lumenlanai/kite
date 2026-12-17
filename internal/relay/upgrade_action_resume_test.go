@@ -202,6 +202,57 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run"} {
 		t.Run(scenario, func(t *testing.T) { runUpgradeShutdownResumeScenario(t, scenario) })
 	}
+	t.Run("partial_list_write", func(t *testing.T) {
+		const machine, to = "m1", "v9.9.9"
+		a := newTestApp()
+		seedOwnedMachine(a, "userA", machine, "")
+		ids := []string{"sSolo", "sWait"}
+		for _, id := range ids {
+			seedTUISession(t, a, machine, id, "claude-code")
+			_, _, err := a.sessions.DoneDurable(id, wire.DSRErrorDaemonUpgrading, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = a.sessions.updateSession(id, sessionUpdateAutoUpgradeResume, func(s *Session) bool {
+				now := time.Now().UTC()
+				s.AutoUpgradeResume = &autoUpgradeResume{At: now, DecidedAt: now, Result: "planned", ListKey: machine + ":" + to, To: to, Kind: "solo"}
+				return true
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		var first, second string
+		reject := true
+		a.sessions.repo = shutdownResumeTestRepo{SessionRepo: a.sessions.repo, beforeUpdate: func(s Session, update sessionUpdate) error {
+			if update == sessionUpdateAutoUpgradeResume && s.AutoUpgradeResume.Result == "pending" && reject {
+				if first == "" {
+					first = s.ID
+				} else if s.ID != first {
+					second = s.ID
+					return errors.New("second shutdown list update failed")
+				}
+			}
+			return nil
+		}}
+		_, frames := dialShutdownDaemon(t, a, machine, to, nil)
+		a.upgradeScheduler.beginDrain(machine, to)
+		a.upgradeScheduler.markShutdown(machine, to, time.Now())
+		a.upgradeScheduler.markShutdownForced(machine, to)
+		a.resumeShutdownListForReported(machine, to)
+		if first == "" || second == "" || mustResumeRecord(t, a, second).Result != "planned" || !a.upgradeScheduler.isDraining(machine) {
+			t.Fatal("partial failure must leave the second entry planned and keep admission closed")
+		}
+		if rec := mustResumeRecord(t, a, first); rec.Result != "pending" || rec.Code == "machine_upgrading" || !rec.At.IsZero() {
+			t.Fatalf("first entry must wait without a resume attempt: %+v", rec)
+		}
+		reject = false
+		a.resumeShutdownListForReported(machine, to)
+		if a.upgradeScheduler.isDraining(machine) || a.upgradeScheduler.shutdownForced(machine) {
+			t.Fatal("retry must clear upgrade admission before dispatch")
+		}
+		expectResumed(t, a, frames, ids)
+	})
 	for _, scenario := range []string{"host", "member", "ordinary", "already_attempted", "residual"} {
 		t.Run(scenario, func(t *testing.T) {
 			a := newTestApp()
@@ -370,6 +421,18 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 	}
 }
 
+type shutdownResumeTestRepo struct {
+	SessionRepo
+	beforeUpdate func(Session, sessionUpdate) error
+}
+
+func (r shutdownResumeTestRepo) UpdateSession(s Session, update sessionUpdate) error {
+	if err := r.beforeUpdate(s, update); err != nil {
+		return err
+	}
+	return r.SessionRepo.UpdateSession(s, update)
+}
+
 // runUpgradeShutdownResumeScenario 覆盖 C16-b~e：新版健康、兜底、中途重启、回滚、目标被撤
 // 五种结局的恢复行为；入口是真实的 hello / healthy 帧。
 func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
@@ -437,7 +500,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
 		sendHealthyFrame(t, conn, to)
-		expectResumed(t, frames, []string{"sLead", "sSolo", "sWait"})
+		expectResumed(t, a, frames, []string{"sLead", "sSolo", "sWait"})
 		for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
 			rec := mustResumeRecord(t, a, "sMember")
 			if rec.Result == "failed" && rec.Code == codeActionConcurrencyFull {
@@ -483,7 +546,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			reported = to + "-rc1"
 		}
 		sendHealthyFrame(t, conn, reported)
-		resumed := expectResumed(t, frames, ids)
+		resumed := expectResumed(t, a, frames, ids)
 		for _, id := range ids {
 			noticeID := "upgrade-notice:" + id + ":" + strconv.FormatInt(decidedAt.UnixMilli(), 10)
 			for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -548,7 +611,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 		status("binary-fetch-failed", "download failed")
 		status("download-retry-wait", "更新下载未完成，稍后自动再试")
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		waitDaemonUpgradeDetail(t, a, machine, "更新下载未完成，稍后自动再试")
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
 			t.Fatalf("failed install left list open: %+v", rec)
@@ -570,7 +633,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		a.startLoops(ctx, loopPhase("main.runUpgradeShutdownSweeper"))
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePending {
 			t.Fatalf("registered sweeper did not recover: %+v", rec)
 		}
@@ -636,7 +699,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
 		sendHealthyFrame(t, conn, to)
 		sendHealthyFrame(t, conn, to)
-		got := expectResumed(t, frames, ids)
+		got := expectResumed(t, a, frames, ids)
 		sendSessionStarted(t, conn, got, ids...)
 		time.Sleep(300 * time.Millisecond)
 		for _, id := range ids {
@@ -662,7 +725,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
 		a.registry.ApplyReportedAgents(machine, []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, RunIDEcho: true}}, MachineScope{})
 		sendHealthyFrame(t, conn, to)
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		const sid = "sLead"
 		s, ok := a.sessions.Get(sid)
 		if !ok || s.RunID == "" || s.PhaseLegacy {
@@ -709,7 +772,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 	case "rolled_back":
 		_, frames := dialShutdownDaemon(t, a, machine, from, []string{to})
 		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeRolledBack {
 			t.Fatalf("outcome = %q, want rolled_back", rec.Outcome)
 		}
@@ -717,7 +780,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		a.cfg.DaemonVersion = ""
 		_, frames := dialShutdownDaemon(t, a, machine, from, nil)
 		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
 			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
 		}
@@ -760,9 +823,19 @@ func sendSessionStarted(t *testing.T, conn *websocket.Conn, resumed map[string]w
 }
 
 // expectResumed 读完每个会话的一次 session.resume。
-func expectResumed(t *testing.T, frames *daemonFrameLog, ids []string) map[string]wire.SessionResume {
+func expectResumed(t *testing.T, a *App, frames *daemonFrameLog, ids []string) map[string]wire.SessionResume {
 	t.Helper()
 	got := map[string]wire.SessionResume{}
+	defer func() {
+		if len(got) < len(ids) {
+			for _, id := range []string{"sLead", "sSolo", "sWait", "sMember"} {
+				if session, ok := a.sessions.Get(id); ok && session.AutoUpgradeResume != nil {
+					rec := session.AutoUpgradeResume
+					t.Logf("%s resume: Result=%q Code=%q", id, rec.Result, rec.Code)
+				}
+			}
+		}
+	}()
 	for len(got) < len(ids) {
 		frame := frames.wait(t, func(f wire.Frame) bool {
 			var resume wire.SessionResume

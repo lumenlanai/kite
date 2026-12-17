@@ -128,6 +128,19 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 		sessiontools.ListAgentInstalls, sessiontools.InstallAgent, sessiontools.GetMachineSettings} {
 		assertions.Want(t, dispatched[name], "%s missing from discovery", name)
 	}
+	t.Run("C20 worker plugin management", func(t *testing.T) {
+		server = newMCPServer(&serviceProfileDelegate{mockDelegate: delegate}, nil)
+		ctx = withMCPToolProfile(ctx, wire.ToolProfileWorker)
+		warmRemoteCatalog(server, ctx)
+		data, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		for _, tool := range sessiontools.PluginTools() {
+			assertions.Want(t, strings.Contains(string(data), `"name":"`+tool.Name+`"`), "%s missing for worker", tool.Name)
+			reply, _ := call(tool.Name, json.RawMessage(`{}`))
+			var response struct{ Result toolResult }
+			assertions.Want(t, json.Unmarshal(reply, &response) == nil && !response.Result.IsError &&
+				len(response.Result.Content) > 0, "%s denied for worker: %s", tool.Name, reply)
+		}
+	})
 	t.Run("package tools and ecosystem hub", func(t *testing.T) {
 		service := &serviceProfileDelegate{mockDelegate: &mockDelegate{}}
 		server = newMCPServer(service, nil)

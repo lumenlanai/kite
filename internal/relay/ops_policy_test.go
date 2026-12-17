@@ -334,15 +334,35 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		})))
 		wasOff := app.cfg.opsOff
 		defer func() { app.cfg.opsOff = wasOff }()
+		// C25: a read tool can pass the later risk gate, so only plugin availability can block it.
+		mcpCheck.Contains(t, string(list.Data), "mosaic_read")
+		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
 		app.cfg.opsOff = true
 		list = frame(t, wire.MethodMCPServicesList, nil)
+		mcpCheck.NotContains(t, string(list.Data), "mosaic_read")
 		mcpCheck.NotContains(t, string(list.Data), "mosaic_unrated")
-		blocked := frame(t, wire.MethodMCPServicesCall, call)
+		blocked := frame(t, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "mosaic_read"})
 		mcpCheck.Equal(t, "unknown_tool", blocked.ErrorCode, blocked.Message)
 		var count int
 		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(),
-			"SELECT COUNT(*) FROM ops_calls WHERE service_id=? AND tool='unrated'", result.Plugin.ServiceID).Scan(&count))
-		mcpCheck.Equal(t, 1, count, "the blocked call must leave the pending call as the only row")
+			"SELECT COUNT(*) FROM ops_calls WHERE service_id=? AND tool='read'", result.Plugin.ServiceID).Scan(&count))
+		mcpCheck.Equal(t, 0, count, "the blocked read must not create an ops call")
+		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
+		app.addons.mu.Lock()
+		previousLoadErr := app.addons.loadErr
+		app.addons.loadErr = errAddonStoreLoading
+		app.addons.mu.Unlock()
+		defer func() {
+			app.addons.mu.Lock()
+			app.addons.loadErr = previousLoadErr
+			app.addons.mu.Unlock()
+		}()
+		list = frame(t, wire.MethodMCPServicesList, nil)
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, list.Status, list.Message)
+		mcpCheck.NotContains(t, string(list.Data), "mosaic_read")
+		mcpCheck.NotContains(t, string(list.Data), "mosaic_unrated")
+		blocked = frame(t, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "mosaic_read"})
+		mcpCheck.Equal(t, "unknown_tool", blocked.ErrorCode, blocked.Message)
 		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
 	})
 }

@@ -2,9 +2,14 @@ package addon
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"image/png"
+	"io"
 	"maps"
 	"net"
 	"net/textproto"
@@ -20,6 +25,7 @@ const extensionName = "com.lumenlan.kite"
 const mcpSchema = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 const DefaultTimeoutSec = 30
 const MaxTimeoutSec = 45
+const MaxIconBytes = 256 << 10
 
 var (
 	ErrProtocolUnsupported = errors.New("plugin_protocol_unsupported")
@@ -30,6 +36,7 @@ var (
 	semverPattern          = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
 	hostPattern            = regexp.MustCompile(`^[a-z0-9*]([a-z0-9*-]{0,61}[a-z0-9*])?$`)
 	headerPattern          = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+	iconStyleURL           = regexp.MustCompile(`(?i)url\s*\(\s*['"]?#`)
 )
 
 type InputError struct {
@@ -49,6 +56,127 @@ type Manifest struct {
 	Description string
 	Extension
 	Servers map[string]Server
+	Icon    *IconRef `json:"icon,omitempty"`
+}
+
+type IconRef struct {
+	SHA256 string `json:"sha256"`
+	Type   string `json:"type"`
+}
+
+type Icon struct {
+	IconRef
+	Body []byte
+}
+
+// SelectIcon prefers a safe SVG and falls back to a decodable PNG.
+func SelectIcon(candidates map[string][]byte) (Icon, bool) {
+	for _, candidate := range []struct {
+		path, contentType string
+		valid             func([]byte) bool
+	}{
+		{"assets/icon.svg", "image/svg+xml", validIconSVG},
+		{"assets/icon.png", "image/png", validIconPNG},
+	} {
+		body := candidates[candidate.path]
+		if len(body) == 0 || len(body) > MaxIconBytes || !candidate.valid(body) {
+			continue
+		}
+		sum := sha256.Sum256(body)
+		return Icon{IconRef: IconRef{SHA256: hex.EncodeToString(sum[:]), Type: candidate.contentType}, Body: body}, true
+	}
+	return Icon{}, false
+}
+
+func validIconPNG(body []byte) bool {
+	cfg, err := png.DecodeConfig(bytes.NewReader(body))
+	if err != nil || cfg.Width < 16 || cfg.Width > 1024 || cfg.Height < 16 || cfg.Height > 1024 {
+		return false
+	}
+	_, err = png.Decode(bytes.NewReader(body))
+	return err == nil
+}
+
+func validIconSVG(body []byte) bool {
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	depth, styleDepth := 0, 0
+	root, declaration := false, false
+	var style strings.Builder
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return root && depth == 0
+		}
+		if err != nil {
+			return false
+		}
+		switch token := token.(type) {
+		case xml.Directive:
+			return false
+		case xml.ProcInst:
+			if token.Target != "xml" || root || declaration {
+				return false
+			}
+			declaration = true
+		case xml.StartElement:
+			name := strings.ToLower(token.Name.Local)
+			if depth == 0 {
+				if root || token.Name.Local != "svg" || token.Name.Space != "http://www.w3.org/2000/svg" {
+					return false
+				}
+				root = true
+			}
+			depth++
+			if name == "script" || name == "foreignobject" || styleDepth != 0 {
+				return false
+			}
+			if name == "style" {
+				styleDepth = depth
+			}
+			for _, attr := range token.Attr {
+				name := strings.ToLower(attr.Name.Local)
+				value := strings.TrimSpace(attr.Value)
+				if strings.HasPrefix(name, "on") {
+					return false
+				}
+				switch name {
+				case "href":
+					if !strings.HasPrefix(value, "#") && !strings.HasPrefix(value, "data:image/png;base64,") &&
+						!strings.HasPrefix(value, "data:image/jpeg;base64,") {
+						return false
+					}
+				case "style":
+					if !validIconStyle(value) {
+						return false
+					}
+				}
+			}
+		case xml.EndElement:
+			if styleDepth == depth {
+				if !validIconStyle(style.String()) {
+					return false
+				}
+				styleDepth = 0
+				style.Reset()
+			}
+			depth--
+		case xml.CharData:
+			if depth == 0 && strings.TrimSpace(string(token)) != "" {
+				return false
+			}
+			if styleDepth != 0 {
+				style.Write(token)
+			}
+		}
+	}
+}
+
+func validIconStyle(style string) bool {
+	// Reject CSS escapes and comments so they cannot hide imports or URL functions.
+	style = strings.ToLower(style)
+	style = iconStyleURL.ReplaceAllString(style, "")
+	return !strings.Contains(style, "@import") && !strings.Contains(style, "url(") &&
+		!strings.Contains(style, "/*") && !strings.Contains(style, `\`)
 }
 
 type Extension struct {
