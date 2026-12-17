@@ -75,6 +75,8 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		}
 	})
 	t.Run("signed preload, failure isolation and a rollback cycle", func(t *testing.T) {
+		// 按生产的严格库策略跑：回填写到别家的表（如插件图标）必须已登记横切。
+		t.Setenv("KITE_RELAY_DB_POLICY", "strict")
 		app, router, daemon := setupMCP(t)
 		ctx := t.Context()
 		public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -313,9 +315,11 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.True(t, app.addonBackfill.acquire(ctx, true))
 		held := time.AfterFunc(3*time.Second, app.addonBackfill.release)
 		waiting, stopWaiting := context.WithTimeout(ctx, 500*time.Millisecond)
+		waitStart := time.Now()
 		_, err = app.retryBackfillService(waiting, member, services["cloudflare"])
 		stopWaiting()
 		mcpCheck.ErrorIs(t, err, context.DeadlineExceeded)
+		mcpCheck.True(t, time.Since(waitStart) < 2*time.Second, time.Since(waitStart))
 		if held.Stop() {
 			app.addonBackfill.release()
 		}
