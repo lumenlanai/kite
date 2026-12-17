@@ -822,7 +822,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		_, err = app.setAddonState(t.Context(), "user-alice", installed.Plugin.InstallID, "disabled", nil)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "plugin_disabled", pluginCall("mosaic_reject"))
-		rows, err := app.db.QueryContext(t.Context(), "SELECT status, code, addon_version FROM ops_calls WHERE service_id=?", installed.Plugin.ServiceID)
+		rows, err := app.addons.db.QueryContext(t.Context(), "SELECT status, code, addon_version FROM ops_calls WHERE service_id=?", installed.Plugin.ServiceID)
 		mcpCheck.NoError(t, err)
 		defer rows.Close()
 		var recorded []string
