@@ -16,37 +16,41 @@ var (
 	errFrozenConvRecord = errors.New("conversation record is frozen")
 )
 
-// Every path that holds both locks takes the conversation stream before its
-// archive rows: ingesting an End, sealing an overdue stream, publishing the last
-// archive part, thawing, purging an item and this deletion ticket. A path that
-// holds only archive rows may read the stream but never locks it.
-func lockPurgeArchiveRows(ctx context.Context, tx *sql.Tx, owner string, ids []string) error {
-	in, args := archiveIDPlaceholders(ids)
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM session_archives WHERE account_id=? AND id IN (`+in+`) ORDER BY id FOR UPDATE`,
-		append([]any{owner}, args...)...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
+func purgeArchiveAccountsTx(ctx context.Context, tx *sql.Tx, machines []string) ([]string, error) {
+	in, args := archiveIDPlaceholders(machines)
+	return readIDList(ctx, tx, `SELECT DISTINCT account_id FROM session_archives WHERE machine_id IN (`+in+`)
+		AND status='archived' AND state='active' ORDER BY account_id`, args...)
 }
 
-// Check the stream while holding the archive rows, before any callback can
-// publish an object. The read does not lock the stream: a ticket freezing it
-// waits for these rows, and lists this record's object once it gets them.
-func checkConvRecordWritable(ctx context.Context, tx *sql.Tx, row SessionArchive) error {
-	var frozen bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conv_streams
-		WHERE session_id=? AND owner=? AND state='frozen')`, row.SessionID, row.AccountID).Scan(&frozen); err != nil {
+func lockMachinePurgeArchivesTx(ctx context.Context, tx *sql.Tx, machines []string) ([]SessionArchive, error) {
+	in, args := archiveIDPlaceholders(machines)
+	rows, err := tx.QueryContext(ctx, `SELECT id, session_id, account_id, machine_id, machine_name, title, vendor, workspace,
+		key_jsonl, key_md, key_meta, status, archive_status, redacted, raw_size, archived_at, digested_at
+		FROM session_archives WHERE machine_id IN (`+in+`) AND status='archived' AND state='active'
+		ORDER BY account_id, id FOR UPDATE`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanArchives(rows)
+}
+
+func convPurgeArchiveStateTx(ctx context.Context, tx *sql.Tx, session string) (active, archived bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM session_archives WHERE session_id=? AND status='archived' AND state='active'),
+		EXISTS(SELECT 1 FROM session_archives WHERE session_id=? AND status='archived' AND state<>'purged')`,
+		session, session).Scan(&active, &archived)
+	return
+}
+
+// Check the stream before taking archive row locks or publishing any objects.
+func checkConvRecordWritable(ctx context.Context, tx *sql.Tx, session string) error {
+	var state string
+	err := tx.QueryRowContext(ctx, `SELECT state FROM conv_streams WHERE session_id=? FOR SHARE`, session).Scan(&state)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if frozen {
+	if state == convDeleted || state == convFrozen {
 		return errFrozenConvRecord
 	}
 	return nil
@@ -55,12 +59,15 @@ func checkConvRecordWritable(ctx context.Context, tx *sql.Tx, row SessionArchive
 // WithArchiveUpload stores an uploaded archive's objects and index row while
 // holding its stream; the row is inserted in the same transaction. Read
 // committed keeps the lock on a missing stream from covering a gap.
-func (r *mysqlArchiveRepo) WithArchiveUpload(ctx context.Context, row SessionArchive, owner string, put func(context.Context) error) error {
+func (r *mysqlArchiveRepo) WithArchiveUpload(ctx context.Context, row SessionArchive, owner string, hold archiveCredentialHold, put func(context.Context) error) error {
 	tx, err := r.pg.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := hold(ctx, tx); err != nil {
+		return err
+	}
 	if err := convArchiveUploadAllowed(ctx, tx, row.SessionID, row.AccountID, owner); err != nil {
 		return err
 	}
@@ -106,16 +113,31 @@ func (r *mysqlArchiveRepo) retryRecordTx(ctx context.Context, duplicate bool, wr
 // A record-only generation is inserted and indexed in the same transaction.
 // A duplicate insert can arise when two transactions initially saw no rows.
 // Retry the entire transaction; never upsert a deleted generation.
-func (r *mysqlArchiveRepo) WithRecordOnlyWrite(ctx context.Context, row SessionArchive, fn func(context.Context) error) error {
-	return r.retryRecordTx(ctx, true, func() error { return r.recordOnlyWrite(ctx, row, fn) })
+func (r *mysqlArchiveRepo) WithRecordOnlyWrite(ctx context.Context, row SessionArchive, owner string, hold archiveCredentialHold, fn func(context.Context) error) error {
+	return r.retryRecordTx(ctx, true, func() error { return r.recordOnlyWrite(ctx, row, owner, hold, fn) })
 }
 
-func (r *mysqlArchiveRepo) recordOnlyWrite(ctx context.Context, row SessionArchive, fn func(context.Context) error) error {
+func (r *mysqlArchiveRepo) recordOnlyWrite(ctx context.Context, row SessionArchive, owner string, hold archiveCredentialHold, fn func(context.Context) error) error {
 	tx, err := r.pg.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := hold(ctx, tx); err != nil {
+		return err
+	}
+	if err := checkConvRecordWritable(ctx, tx, row.SessionID); err != nil {
+		return err
+	}
+	var sess Session
+	err = tx.QueryRowContext(ctx, `SELECT machine_id, COALESCE(started_by,'') FROM sessions WHERE id=?`, row.SessionID).
+		Scan(&sess.MachineID, &sess.StartedBy)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if errors.Is(err, sql.ErrNoRows) || sess.MachineID != row.MachineID || archiveAccountFor(owner, sess) != row.AccountID {
+		return errRecordOnlyGone
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,status,state FROM session_archives WHERE account_id=? AND session_id=? ORDER BY archived_at,id FOR UPDATE`, row.AccountID, row.SessionID)
 	if err != nil {
 		return err
@@ -139,9 +161,6 @@ func (r *mysqlArchiveRepo) recordOnlyWrite(ctx context.Context, row SessionArchi
 	if found && !eligible {
 		return errRecordOnlyGone
 	}
-	if err := checkConvRecordWritable(ctx, tx, row); err != nil {
-		return err
-	}
 	if !found {
 		_, err = tx.ExecContext(ctx, `INSERT INTO session_archives (id,session_id,account_id,machine_id,machine_name,title,vendor,workspace,key_jsonl,key_md,key_meta,status,archive_status,redacted,raw_size,archived_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, row.ID, row.SessionID, row.AccountID, row.MachineID, row.MachineName, row.Title, row.Vendor, row.Workspace, row.KeyJSONL, row.KeyMD, row.KeyMeta, row.Status, row.StorageStatus, row.Redacted, row.RawSize, row.ArchivedAt)
 		if err != nil {
@@ -154,7 +173,10 @@ func (r *mysqlArchiveRepo) recordOnlyWrite(ctx context.Context, row SessionArchi
 	return tx.Commit()
 }
 
-func (m *memArchiveRepo) WithRecordOnlyWrite(ctx context.Context, row SessionArchive, fn func(context.Context) error) error {
+func (m *memArchiveRepo) WithRecordOnlyWrite(ctx context.Context, row SessionArchive, _ string, hold archiveCredentialHold, fn func(context.Context) error) error {
+	if err := hold(ctx, nil); err != nil {
+		return err
+	}
 	m.recordWriteMu.Lock()
 	defer m.recordWriteMu.Unlock()
 	m.mu.Lock()
@@ -201,6 +223,9 @@ func (r *mysqlArchiveRepo) recordWrite(ctx context.Context, row SessionArchive, 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := checkConvRecordWritable(ctx, tx, row.SessionID); err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,status,state FROM session_archives WHERE account_id=? AND session_id=? ORDER BY archived_at,id FOR UPDATE`, row.AccountID, row.SessionID)
 	if err != nil {
 		return err
@@ -224,8 +249,12 @@ func (r *mysqlArchiveRepo) recordWrite(ctx context.Context, row SessionArchive, 
 	if !eligible {
 		return sql.ErrNoRows
 	}
-	if err := checkConvRecordWritable(ctx, tx, row); err != nil {
+	covered, err := archivesCoveredByPurgeTicketTx(ctx, tx, row.AccountID, row.ID)
+	if err != nil {
 		return err
+	}
+	if covered {
+		return errFrozenConvRecord
 	}
 	if err = fn(context.WithValue(ctx, recordTxKey{}, tx)); err != nil {
 		return err

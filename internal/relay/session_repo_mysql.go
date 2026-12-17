@@ -2439,6 +2439,14 @@ func pendingResumeAtColumn(t time.Time) any {
 // DeleteSession 在一个事务里删会话事件 + 会话行（无 FK 无级联，手动删两表）。
 // 审计表（audit_log）不动——审计流水独立持久、不可篡改。
 func (r *mysqlSessionRepo) DeleteSession(id string) error {
+	return r.deleteSession(id, false)
+}
+
+func (r *mysqlSessionRepo) DeleteSessionKeepingConversation(id string) error {
+	return r.deleteSession(id, true)
+}
+
+func (r *mysqlSessionRepo) deleteSession(id string, keep bool) error {
 	ctx, cancel := r.queryCtx()
 	defer cancel()
 	return r.sessionResidentCL().Write(ctx, func(ctx context.Context) error {
@@ -2447,44 +2455,120 @@ func (r *mysqlSessionRepo) DeleteSession(id string) error {
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
-		if err := deleteSessionTx(ctx, tx, id); err != nil {
+		if err := deleteSessionTx(ctx, tx, id, keep); err != nil {
 			return err
 		}
 		return tx.Commit()
 	})
 }
 
-func deleteSessionTx(ctx context.Context, tx *sql.Tx, id string) error {
+func convArchiveAccountTx(ctx context.Context, tx *sql.Tx, s convStoredStream) (string, error) {
+	var startedBy string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(started_by,'') FROM sessions WHERE id=?`, s.ID).Scan(&startedBy)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	return archiveAccountFor(s.Owner, Session{StartedBy: startedBy}), nil
+}
+
+func sealStreamForDelete(stream *convStoredStream) {
+	if !stream.EndedAt.Valid {
+		stream.EndedAt = sql.NullTime{Time: time.Now().UTC(), Valid: true}
+	}
+	stream.State, stream.Meta.Complete = convSealed, false
+	if stream.Meta.EndedAt == 0 {
+		stream.Meta.EndedAt = stream.EndedAt.Time.UnixMilli()
+	}
+}
+
+func keepConvForDeleteTx(ctx context.Context, tx *sql.Tx, stream *convStoredStream, archived, keep bool) (bool, error) {
+	unreadable := stream.State == convLive || stream.State == convBackfilling || stream.State == convDetached
+	hasArchive := archived
+	needsArchive := false
+	if !archived && keep {
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conv_items WHERE session_id=?)`, stream.ID).Scan(&needsArchive)
+		if err != nil {
+			return false, err
+		}
+	}
+	if needsArchive {
+		account, err := convArchiveAccountTx(ctx, tx, *stream)
+		if err != nil {
+			return false, err
+		}
+		if _, err = ensureRecordOnlyArchiveTx(ctx, tx, *stream, account, wire.ConvRecordStatePending); err != nil {
+			if errors.Is(err, errRecordOnlyGone) {
+				return false, nil
+			}
+			return false, err
+		}
+		hasArchive = true
+	}
+	if hasArchive && unreadable {
+		sealStreamForDelete(stream)
+		if err := (mysqlConvTx{ctx: ctx, tx: tx, stream: stream}).bumpStatePending(); err != nil {
+			return false, err
+		}
+		if err := saveConvStream(ctx, tx, *stream); err != nil {
+			return false, err
+		}
+	}
+	return hasArchive, nil
+}
+
+func convHasArchiveTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var archived bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_archives
+		WHERE session_id=? AND status='archived' AND state<>'purged')`, id).Scan(&archived)
+	return archived, err
+}
+
+func keepMachineConvsTx(ctx context.Context, tx *sql.Tx, lineage []string) error {
+	in, args := archiveIDPlaceholders(lineage)
+	ids, err := readIDList(ctx, tx, `SELECT session_id FROM conv_streams WHERE machine_id IN (`+in+`)
+		AND state IN ('live','backfilling','sealed','detached') ORDER BY session_id FOR UPDATE`, args...)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		var present bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?)`, id).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		stream, err := lockConvStream(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		archived, err := convHasArchiveTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err = keepConvForDeleteTx(ctx, tx, &stream, archived, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteSessionTx(ctx context.Context, tx *sql.Tx, id string, keep bool) error {
 	stream, err := lockConvStream(ctx, tx, id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err == nil {
-		// An archive row outlives the session, whatever the stream state:
-		// its stored items stay, and a stream still receiving is frozen as
-		// incomplete instead of being erased.
-		var archived bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_archives
-			WHERE session_id=? AND account_id=? AND status='archived' AND state<>'purged')`, id, stream.Owner).Scan(&archived); err != nil {
+		archived, err := convHasArchiveTx(ctx, tx, id)
+		if err != nil {
 			return err
 		}
-		switch {
-		case !archived:
+		hasArchive, err := keepConvForDeleteTx(ctx, tx, &stream, archived, keep)
+		if err != nil {
+			return err
+		}
+		if !hasArchive {
 			if err := deleteConvStreamTx(ctx, tx, id); err != nil {
-				return err
-			}
-		case stream.State == convLive || stream.State == convBackfilling:
-			if !stream.EndedAt.Valid {
-				stream.EndedAt = sql.NullTime{Time: time.Now().UTC(), Valid: true}
-			}
-			stream.State, stream.Meta.Complete = convSealed, false
-			if stream.Meta.EndedAt == 0 {
-				stream.Meta.EndedAt = stream.EndedAt.Time.UnixMilli()
-			}
-			if err := (mysqlConvTx{ctx: ctx, tx: tx, stream: &stream}).bumpStatePending(); err != nil {
-				return err
-			}
-			if err := saveConvStream(ctx, tx, stream); err != nil {
 				return err
 			}
 		}
@@ -2567,7 +2651,7 @@ func (r *mysqlSessionRepo) DeleteArchivedSessionIfUnreferenced(id string) (bool,
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err := deleteSessionTx(ctx, tx, candidate); err != nil {
+		if err := deleteSessionTx(ctx, tx, candidate, false); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {

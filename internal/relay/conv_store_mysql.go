@@ -30,6 +30,7 @@ func init() {
 		}
 		if table == "conv_streams" {
 			refs = append(refs,
+				dbpolicy.CrossRef{File: "conv_store_mysql.go", Kind: dbpolicy.CrossRead, Note: "解冻时联查仍覆盖会话的删除票"},
 				dbpolicy.CrossRef{File: "storage_files_worker.go", Kind: dbpolicy.CrossPurge, Note: agenttext.T(agenttext.ZH, "history.store_purge_lock", nil)},
 				dbpolicy.CrossRef{File: "storage_archive_shared_keys.go", Kind: dbpolicy.CrossPurge, Note: agenttext.T(agenttext.ZH, "history.store_purge_refs", nil)})
 		}
@@ -98,6 +99,18 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 	}
 	defer func() { _ = tx.Rollback() }()
 	if !req.Existing && initial.ID != "" && req.CommittedAfterSeq == 0 {
+		var exists int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM conv_streams WHERE session_id=?`, initial.ID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = initial.hold(ctx, tx)
+			if errors.Is(err, errArchiveCredentialGone) {
+				out.Code = "stream_deleted"
+				return out, nil
+			}
+		}
+		if err != nil {
+			return out, err
+		}
 		meta, err := json.Marshal(initial.Meta)
 		if err != nil {
 			return out, err
@@ -281,8 +294,8 @@ func (m mysqlConvTx) writeHide(span wire.ConvSeqRange, gen int) error {
 
 func (m mysqlConvTx) bumpStatePending() error {
 	_, err := m.tx.ExecContext(m.ctx, `UPDATE session_archives SET record_state='pending'
-		WHERE session_id=? AND account_id=? AND status='archived'
-		ORDER BY archived_at DESC,id DESC LIMIT 1`, m.stream.ID, m.stream.Owner)
+		WHERE session_id=? AND status='archived' AND state='active'
+		ORDER BY archived_at DESC,id DESC LIMIT 1`, m.stream.ID)
 	return err
 }
 
@@ -334,9 +347,32 @@ func freezeConvStreamsTx(ctx context.Context, tx *sql.Tx, owner string, sessions
 	return err
 }
 
+func lockMachineConvStreamsTx(ctx context.Context, tx *sql.Tx, machines []string) ([]string, error) {
+	in, args := archiveIDPlaceholders(machines)
+	return readIDList(ctx, tx, `SELECT session_id FROM conv_streams WHERE machine_id IN (`+in+`) ORDER BY session_id FOR UPDATE`, args...)
+}
+
+func freezeConvStreamTx(ctx context.Context, tx *sql.Tx, id string) error {
+	for _, table := range []string{"conv_archive_parts", "conv_blobs"} {
+		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET state='reaping' WHERE session_id=? AND state='writing'`, id); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE conv_streams SET state='frozen',updated_at=NOW(6) WHERE session_id=? AND state<>'deleted'`, id)
+	return err
+}
+
 const convActivePurgeTicket = `t.mode='purge'
 	AND (t.state IN ('confirmed','executing','partially_failed','failed')
 		OR (t.state IN ('previewed','awaiting_user') AND t.expires_at > UTC_TIMESTAMP(6)))`
+
+func archivesCoveredByPurgeTicketTx(ctx context.Context, tx *sql.Tx, owner, archiveID string) (bool, error) {
+	ctx = dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
+	var covered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM storage_cleanup_tickets t WHERE t.owner=? AND `+convActivePurgeTicket+`
+		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','id',?)))`, owner, archiveID).Scan(&covered)
+	return covered, err
+}
 
 // convArchiveUploadAllowed holds the session's stream for an archive upload,
 // the lock a deletion ticket takes first. The upload is refused when the stream
@@ -465,19 +501,6 @@ func purgeConvStreamTx(ctx context.Context, tx *sql.Tx, id string) error {
 		}
 	}
 	return deleteConvStreamTx(ctx, tx, id)
-}
-
-func sweepConvTombstones(ctx context.Context, db *sql.DB) (int, error) {
-	result, err := db.ExecContext(ctx, `DELETE FROM conv_streams WHERE state='deleted'
-		AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=conv_streams.session_id)
-		AND NOT EXISTS (SELECT 1 FROM conv_archive_parts p WHERE p.session_id=conv_streams.session_id)
-		AND NOT EXISTS (SELECT 1 FROM conv_blobs b WHERE b.session_id=conv_streams.session_id)
-		LIMIT ?`, convReapRound)
-	if err != nil {
-		return 0, err
-	}
-	n, err := result.RowsAffected()
-	return int(n), err
 }
 
 // The caller owns the stream row. A direct session deletion leaves the object

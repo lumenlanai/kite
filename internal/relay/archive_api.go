@@ -208,8 +208,11 @@ func (a *App) postSessionArchive(c *gin.Context) {
 		ArchivedAt:  time.Now(),
 	}
 	var putErr archivePutError
-	if err := a.saveUploadedArchive(ctx, row, owner, put); errors.Is(err, errFrozenConvRecord) {
+	if err := a.saveUploadedArchive(ctx, row, owner, mt.MachineID, put); errors.Is(err, errFrozenConvRecord) || errors.Is(err, errArchiveCredentialGone) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "archive_session_denied"})
+		return
+	} else if errors.Is(err, ErrAuthUnavailable) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth_unavailable"})
 		return
 	} else if errors.As(err, &putErr) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "归档落存储失败"})
@@ -230,22 +233,27 @@ type archivePutError struct{ error }
 func (e archivePutError) Unwrap() error { return e.error }
 
 type archiveUploadStore interface {
-	WithArchiveUpload(context.Context, SessionArchive, string, func(context.Context) error) error
+	WithArchiveUpload(context.Context, SessionArchive, string, archiveCredentialHold, func(context.Context) error) error
 }
 
 // saveUploadedArchive stores the objects, then the index row. A repository
 // that keeps conversation streams refuses a session frozen or deleted for purge.
-func (a *App) saveUploadedArchive(ctx context.Context, row SessionArchive, owner string, put func(context.Context) error) error {
+func (a *App) saveUploadedArchive(ctx context.Context, row SessionArchive, owner, machine string, put func(context.Context) error) error {
 	if put == nil {
 		put = func(context.Context) error { return nil }
 	}
-	if store, ok := a.archiveRepo.(archiveUploadStore); ok {
-		return store.WithArchiveUpload(ctx, row, owner, put)
-	}
-	if err := put(ctx); err != nil {
-		return err
-	}
-	return a.archiveRepo.Save(ctx, row)
+	return a.withArchiveCredential(ctx, machine, func(ctx context.Context, hold archiveCredentialHold) error {
+		if store, ok := a.archiveRepo.(archiveUploadStore); ok {
+			return store.WithArchiveUpload(ctx, row, owner, hold, put)
+		}
+		if err := hold(ctx, nil); err != nil {
+			return err
+		}
+		if err := put(ctx); err != nil {
+			return err
+		}
+		return a.archiveRepo.Save(ctx, row)
+	})
 }
 
 // saveSkippedArchive writes only an index, never an object.
@@ -261,23 +269,27 @@ func (a *App) saveSkippedArchive(c *gin.Context, sessionID, machineID, owner str
 		c.JSON(http.StatusForbidden, gin.H{"error": "archive_session_denied"})
 		return
 	}
+	archiveMachine := machineID
 	if found {
-		machineID = sess.ArchiveMachineOf() // 与正式归档同一个锚点
+		archiveMachine = sess.ArchiveMachineOf() // 与正式归档同一个锚点
 	}
 	title := sess.Title
 	if title == "" {
 		title = sessionID
 	}
 	machineName := ""
-	if m, ok := a.registry.Get(machineID); ok {
+	if m, ok := a.registry.Get(archiveMachine); ok {
 		machineName = m.DisplayName
 		if machineName == "" {
 			machineName = m.Hostname
 		}
 	}
-	row := SessionArchive{ID: "arch_" + uuid.NewString(), SessionID: sessionID, AccountID: archiveAccountFor(owner, sess), MachineID: machineID, MachineName: machineName, Title: title, Vendor: vendor, Workspace: sess.Workspace, Status: archiveStatusArchived, StorageStatus: archiveSkippedTooLarge, RawSize: rawSize, ArchivedAt: time.Now()}
-	if err := a.saveUploadedArchive(c.Request.Context(), row, owner, nil); errors.Is(err, errFrozenConvRecord) {
+	row := SessionArchive{ID: "arch_" + uuid.NewString(), SessionID: sessionID, AccountID: archiveAccountFor(owner, sess), MachineID: archiveMachine, MachineName: machineName, Title: title, Vendor: vendor, Workspace: sess.Workspace, Status: archiveStatusArchived, StorageStatus: archiveSkippedTooLarge, RawSize: rawSize, ArchivedAt: time.Now()}
+	if err := a.saveUploadedArchive(c.Request.Context(), row, owner, machineID, nil); errors.Is(err, errFrozenConvRecord) || errors.Is(err, errArchiveCredentialGone) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "archive_session_denied"})
+		return
+	} else if errors.Is(err, ErrAuthUnavailable) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth_unavailable"})
 		return
 	} else if err != nil {
 		a.log.Warn("会话归档写索引失败", zap.Error(err))

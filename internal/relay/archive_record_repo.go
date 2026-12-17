@@ -25,7 +25,7 @@ type ArchiveRecordState struct {
 // 只有回看这一路用它，让归档主契约替它变宽不划算（与 archiveTitleStore 同一取法）。
 type archiveRecordStore interface {
 	WithRecordWrite(context.Context, SessionArchive, func(context.Context) error) error
-	WithRecordOnlyWrite(context.Context, SessionArchive, func(context.Context) error) error
+	WithRecordOnlyWrite(context.Context, SessionArchive, string, archiveCredentialHold, func(context.Context) error) error
 	ArchiveRecordState(context.Context, string) (ArchiveRecordState, bool, error)
 	// CurrentRecordArchive 取某会话最新的一条未删归档与它的记录状态（R1：一份对话一份当前记录）。
 	CurrentRecordArchive(ctx context.Context, accountID, sessionID string) (SessionArchive, ArchiveRecordState, bool, error)

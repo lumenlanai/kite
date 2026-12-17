@@ -86,6 +86,7 @@ func (a *App) postSessionRecord(c *gin.Context) {
 	var row SessionArchive
 	var found bool
 	recordOnly := false
+	recordOwner := ""
 	if archiveID != "" {
 		row, found, err = a.archiveRepo.Get(c.Request.Context(), archiveID)
 	} else if rs, ok := a.archiveRepo.(archiveRecordStore); ok {
@@ -114,6 +115,7 @@ func (a *App) postSessionRecord(c *gin.Context) {
 		}
 		found = false
 		if exists && owned && owner != "" && sess.MachineID == mt.MachineID && a.sessionAccessibleTo(owner, sessionID) {
+			recordOwner = owner
 			owner = archiveAccountFor(owner, sess)
 			row = SessionArchive{ID: recordOnlyArchiveID(owner, mt.MachineID, sessionID, rec.EndedAt), SessionID: sessionID, AccountID: owner, MachineID: mt.MachineID, MachineName: a.machineNameOnly(mt.MachineID), Title: sess.Title, Vendor: sess.Vendor, Workspace: sess.Workspace, Status: archiveStatusArchived, StorageStatus: archiveStored, Redacted: true, ArchivedAt: time.UnixMilli(rec.EndedAt).UTC()}
 			found, recordOnly = true, true
@@ -149,11 +151,7 @@ func (a *App) postSessionRecord(c *gin.Context) {
 	exists := false
 	state := wire.ConvRecordStateReady
 	digest := ""
-	write := rs.WithRecordWrite
-	if recordOnly {
-		write = rs.WithRecordOnlyWrite
-	}
-	err = write(c.Request.Context(), row, func(ctx context.Context) error {
+	write := func(ctx context.Context) error {
 		existing, found, e := rs.ArchiveRecordState(ctx, row.ID)
 		if e != nil {
 			return e
@@ -174,8 +172,19 @@ func (a *App) postSessionRecord(c *gin.Context) {
 		current, _, e := rs.ArchiveRecordState(ctx, row.ID)
 		state = current.State
 		return e
-	})
-	if errors.Is(err, errRecordOnlyGone) || errors.Is(err, errFrozenConvRecord) {
+	}
+	if recordOnly {
+		err = a.withArchiveCredential(ctx, mt.MachineID, func(ctx context.Context, hold archiveCredentialHold) error {
+			return rs.WithRecordOnlyWrite(ctx, row, recordOwner, hold, write)
+		})
+	} else {
+		err = rs.WithRecordWrite(ctx, row, write)
+	}
+	if errors.Is(err, ErrAuthUnavailable) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth_unavailable"})
+		return
+	}
+	if errors.Is(err, errRecordOnlyGone) || errors.Is(err, errFrozenConvRecord) || errors.Is(err, errArchiveCredentialGone) {
 		c.JSON(http.StatusNotFound, gin.H{"error": wire.ConvRecordErrArchiveNotFound})
 		return
 	}

@@ -15,6 +15,40 @@ type machineRefResult struct {
 	Via    string
 }
 
+func (a *App) machineMergedAway(ctx context.Context, id string) (bool, error) {
+	if a.agentAuth == nil {
+		return false, nil
+	}
+	var found int
+	err := a.agentAuth.db.QueryRowContext(ctx, `SELECT 1 FROM machine_id_aliases WHERE old_id=? LIMIT 1`, id).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func machineLineageTx(ctx context.Context, tx *sql.Tx, id string) ([]string, error) {
+	aliases, err := readIDList(ctx, tx, `SELECT old_id FROM machine_id_aliases WHERE new_id=? ORDER BY old_id`, id)
+	return append(aliases, id), err
+}
+
+func readIDList(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // resolveMachineRef reads at most one alias. Aliases never authenticate a
 // daemon or change the origin of an in-flight request.
 func (a *App) resolveMachineRef(ctx context.Context, owner, ref string) (machineRefResult, error) {

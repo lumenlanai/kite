@@ -161,7 +161,7 @@ func (c *instrumentedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (
 	if err := rejectProbe(ctx); err != nil {
 		return nil, err
 	}
-	done, hookErr := c.statement(ctx, "", StmtBegin)
+	done, hookErr := c.statement(ctx, "", StmtBegin, nil)
 	if hookErr != nil {
 		return nil, hookErr
 	}
@@ -191,7 +191,7 @@ func (c *instrumentedConn) ExecContext(ctx context.Context, q string, args []dri
 	if !ok {
 		return nil, driver.ErrSkip
 	}
-	done, err := c.statement(ctx, q, StmtWrite)
+	done, err := c.statement(ctx, q, StmtWrite, args)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +219,7 @@ func (c *instrumentedConn) QueryContext(ctx context.Context, q string, args []dr
 	if !ok {
 		return nil, driver.ErrSkip
 	}
-	done, err := c.statement(ctx, q, StmtRead)
+	done, err := c.statement(ctx, q, StmtRead, args)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +265,7 @@ type instrumentedTx struct {
 }
 
 func (t *instrumentedTx) Commit() error {
-	done, err := t.conn.statement(t.ctx, "", StmtCommit)
+	done, err := t.conn.statement(t.ctx, "", StmtCommit, nil)
 	if err != nil {
 		return err
 	}
@@ -276,7 +276,7 @@ func (t *instrumentedTx) Commit() error {
 	return e
 }
 func (t *instrumentedTx) Rollback() error {
-	done, err := t.conn.statement(t.ctx, "", StmtRollback)
+	done, err := t.conn.statement(t.ctx, "", StmtRollback, nil)
 	if err != nil {
 		return err
 	}
@@ -325,7 +325,7 @@ func (s *instrumentedStmt) ExecContext(ctx context.Context, args []driver.NamedV
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	done, hookErr := s.conn.statement(ctx, s.query, StmtWrite)
+	done, hookErr := s.conn.statement(ctx, s.query, StmtWrite, args)
 	if hookErr != nil {
 		return nil, hookErr
 	}
@@ -361,7 +361,7 @@ func (s *instrumentedStmt) QueryContext(ctx context.Context, args []driver.Named
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	done, hookErr := s.conn.statement(ctx, s.query, StmtRead)
+	done, hookErr := s.conn.statement(ctx, s.query, StmtRead, args)
 	if hookErr != nil {
 		return nil, hookErr
 	}
