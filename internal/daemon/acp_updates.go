@@ -1280,7 +1280,7 @@ func (s *acpSession) saveStateLocked() {
 	if s.ledgerDir == "" || s.upgradeStopped || s.recordReleased {
 		return
 	}
-	doc := dshStateDoc{Identity: s.identity, RunID: s.runID, NativeID: s.agentID, ResumeMethod: s.resumeMethod, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace}
+	doc := dshStateDoc{SessionID: s.id, Identity: s.identity, RunID: s.runID, NativeID: s.agentID, ResumeMethod: s.resumeMethod, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace}
 	doc.SelectedModel = s.selectedModel
 	doc.SelectedEffort = s.selectedEffort
 	doc.IgnoredUpdates = s.ignored
@@ -1289,6 +1289,7 @@ func (s *acpSession) saveStateLocked() {
 	}
 	if s.state == dshClosed {
 		doc.ClosedAt = s.clock.Now()
+		doc.CloseCode = s.closeCode
 	}
 	if err := saveDurableJSON(s.ledgerDir, dshStateFile, doc); err != nil {
 		s.log.Warn("DSH 状态落盘失败", zap.String("session", s.id), zap.Error(err))

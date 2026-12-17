@@ -488,8 +488,8 @@ func (s *acpSession) openTurnLocked(it *deliveryItem) error {
 	key := "dsh:" + s.runID + ":" + itoa(s.turnSeq)
 	it.turnKey = key
 	s.turn = &dshTurn{runID: runID, key: key, item: it, userID: "user:" + it.id}
-	s.text = dshTextState{counter: s.text.counter}
-	s.thought = dshTextState{counter: s.thought.counter}
+	s.text = dshTextState{}
+	s.thought = dshTextState{}
 	at := s.clock.Now().UnixMilli()
 	s.proj.DSHTurnOpen(key, at)
 	source := wire.ConvSourceKite

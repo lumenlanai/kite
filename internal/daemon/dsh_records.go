@@ -265,8 +265,11 @@ func (s *acpSession) recordHistoryLocked(ev dshHistoryFact) {
 
 // restoreHistoryLocked runs before FIFO/asks and before the new peer starts.
 func (s *acpSession) restoreHistoryLocked() {
-	_, projection, seq, _ := s.rec.replayHistory()
+	_, projection, seq, incomplete := s.rec.replayHistory()
 	s.restoreProjectionHistory(projection)
+	if incomplete {
+		s.convStream.markIncomplete(s.rec.path, "head_skipped")
+	}
 	s.seq = seq
 }
 
@@ -280,6 +283,7 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 	var userID string
 	users := make(map[string]dshHistoryFact)
 	var textID, text, thoughtID, thought string
+	var texts, thoughts int
 	for _, ev := range events {
 		ev.Text = secretText(s.id, ev.Text)
 		ev.Attachments = slices.Clone(ev.Attachments)
@@ -292,6 +296,7 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 			user = ev
 		case dshHistoryTurnOpen:
 			textID, text, thoughtID, thought = "", "", "", ""
+			texts, thoughts = 0, 0
 			s.proj.DSHTurnOpen(ev.TurnID, ev.At)
 			clear(users)
 			userID = user.ProjectionID
@@ -316,8 +321,8 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 		case dshHistoryText:
 			thoughtID, thought = "", ""
 			if textID == "" {
-				s.text.counter++
-				textID = fmt.Sprintf("text:%s:%d", ev.TurnID, s.text.counter)
+				texts++
+				textID = fmt.Sprintf("text:%s:%d", ev.TurnID, texts)
 			}
 			text += ev.Text
 			s.proj.DSHText(textID, text, ev.At)
@@ -327,8 +332,8 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 				continue
 			}
 			if thoughtID == "" {
-				s.thought.counter++
-				thoughtID = fmt.Sprintf("thought:%s:%d", ev.TurnID, s.thought.counter)
+				thoughts++
+				thoughtID = fmt.Sprintf("thought:%s:%d", ev.TurnID, thoughts)
 			}
 			thought += ev.Text
 			s.proj.DSHThought(thoughtID, thought, ev.At)
@@ -400,7 +405,9 @@ type dshIdentity struct {
 }
 
 type dshStateDoc struct {
+	SessionID      string      `json:"sessionId,omitempty"`
 	ClosedAt       time.Time   `json:"closedAt,omitzero"`
+	CloseCode      string      `json:"closeCode,omitempty"`
 	Identity       dshIdentity `json:"identity,omitempty"`
 	RunID          string      `json:"runId"`
 	NativeID       string      `json:"nativeId,omitempty"`

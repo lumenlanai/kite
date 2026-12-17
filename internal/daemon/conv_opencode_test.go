@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -29,9 +31,10 @@ func TestOpenCodeConvExportBeforeLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup := &ProcSupervisor{ctx: context.Background(), log: zap.NewNop(), sessions: map[string]adapter.Session{}, sessMeta: map[string]sessionMeta{}}
-	s := &ptySession{sessionID: "s-oc", sup: sup, convVendor: convproj.VendorOpenCode, convProj: convproj.New(convproj.Options{SessionID: "s-oc", Vendor: convproj.VendorOpenCode, Version: "2.0.32"})}
+	s := &ptySession{sessionID: "s-oc", sup: sup}
+	s.configureConv("opencode", "2.0.32")
 	started, release := make(chan struct{}), make(chan struct{})
-	s.openCodeConv = &openCodeConvState{export: func(context.Context, string) ([]byte, error) { close(started); <-release; return raw, nil }}
+	s.openCodeConv.export = func(context.Context, string) ([]byte, error) { close(started); <-release; return raw, nil }
 	sup.sessions[s.sessionID] = s
 	sup.sessMeta[s.sessionID] = sessionMeta{vendor: "opencode", archiveID: "ses_xkgOCaTui20261105a"}
 	send := func(line []byte, native string) {
@@ -166,20 +169,23 @@ func TestOpenCodeBridge(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sup := NewProcSupervisor(ctx, &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
+	sup := NewProcSupervisor(ctx, &Config{Archive: true}, func(wire.Frame) {}, nil, zap.NewNop())
 	sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
+	link := &RelayLink{ctx: ctx, cfg: sup.cfg, sup: sup, log: zap.NewNop(), send: make(chan linkItem, 64), remote: newRemoteInitiator()}
+	sup.convLink = link
+	link.onConvHelloAck([]string{"conv.store.v1"})
 	tui := &openCodeFakeTUI{}
 	ps := newPTYSession(sup, sid, ttySpecFor("opencode"), "", tui, 100, 30)
 	tui.ps = ps
 	tui.render()
 	defer closeFixtureEmulator(ps)
-	ps.convVendor, ps.convProj = convproj.VendorOpenCode, convproj.New(convproj.Options{SessionID: sid, Vendor: convproj.VendorOpenCode, Version: "2.2.6"})
-	exports := make(chan string, 4)
-	ps.openCodeConv = &openCodeConvState{export: func(context.Context, string) ([]byte, error) { exports <- "export"; return export, nil }}
+	ps.configureConv("opencode", "2.2.6")
+	exports := make(chan string, 8)
+	ps.openCodeConv.export = func(context.Context, string) ([]byte, error) { exports <- "export"; return export, nil }
 	meta := sessionMeta{agent: "opencode", vendor: "opencode", ocStandalone: true}
 	sup.sessions[sid], sup.sessMeta[sid] = ps, meta
 	sup.prepareRuntimeOptions(sid, meta, false, true)
-	endpoint, err := startMCPEndpoint(ctx, &RelayLink{ctx: ctx, cfg: &Config{}, sup: sup, log: zap.NewNop(), remote: newRemoteInitiator()}, nil)
+	endpoint, err := startMCPEndpoint(ctx, link, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,6 +209,30 @@ func TestOpenCodeBridge(t *testing.T) {
 		}
 	}
 	ready := func() bool { r, _ := openCodeInputState(ps); return r }
+	next := func(typ wire.Type, into any) {
+		t.Helper()
+		for timeout := time.After(5 * time.Second); ; {
+			select {
+			case f := <-link.send:
+				if f.Type == typ && f.Decode(into) == nil {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("no OpenCode %s frame", typ)
+			}
+		}
+	}
+	reply := func(typ wire.Type, value any) {
+		frame, err := wire.NewFrame(typ, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link.dispatch(frame)
+	}
+	ack := func(batch wire.ConvIngest) {
+		reply(wire.TypeConvIngestAck, wire.ConvIngestAck{SessionID: sid, Batch: batch.Batch, Through: batch.Through, Result: "ok"})
+	}
+	var committed []wire.ConvSeqID
 	if _, _, ack := dial("wrong"); ack != `{"ok":false}` || ready() {
 		t.Fatalf("密钥不对的问候帧不该被收下：%s", ack)
 	}
@@ -234,6 +264,35 @@ func TestOpenCodeBridge(t *testing.T) {
 			}
 			return strings.Join(turns, ",") == "interrupted,done"
 		})
+		var open wire.ConvStreamOpen
+		var batch wire.ConvIngest
+		next("conv.stream.open", &open)
+		if open.Vendor != "opencode" || !open.HasHistory {
+			t.Fatalf("OpenCode open: %+v", open)
+		}
+		reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live"})
+		next("conv.ingest", &batch)
+		seen := make(map[string]bool)
+		for i, input := range batch.Items {
+			it := input.Item
+			if it.Seq != int64(i+1) || !strings.HasPrefix(it.ID, sid+":") || seen[it.ID] {
+				t.Fatalf("unexpected OpenCode item %d: %s sequence %d", i, it.ID, it.Seq)
+			}
+			seen[it.ID] = true
+			committed = append(committed, wire.ConvSeqID{Seq: it.Seq, Ver: it.Ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(it.ID)))})
+		}
+		if len(committed) == 0 {
+			t.Fatal("OpenCode export uploaded no items")
+		}
+		ack(batch)
+		link.onConvHelloAck([]string{"conv.store.v1"})
+		next("conv.stream.open", &open)
+		reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Committed: committed})
+		next("conv.ingest", &batch)
+		if len(exports) != 1 || len(batch.Items) != 0 {
+			t.Fatalf("ordinary reconnect exported %d times and sent %d items", len(exports), len(batch.Items))
+		}
+		ack(batch)
 	})
 
 	t.Run("忙时立即发送：收件箱收下即在 OpenCode 自己的排队里（Q3）", func(t *testing.T) {
@@ -297,4 +356,48 @@ func TestOpenCodeBridge(t *testing.T) {
 		_, _ = again.Write([]byte(`{"kind":"conv-part","sessionID":"` + native + `","replay":true}` + "\n"))
 		eventually("新桥首行 replay 应再拉一次导出", func() bool { return len(exports) == 2 })
 	})
+	var restartedDoc struct {
+		Info     json.RawMessage
+		Messages []json.RawMessage
+	}
+	if err := json.Unmarshal(export, &restartedDoc); err != nil {
+		t.Fatal(err)
+	}
+	restartedDoc.Messages = append(restartedDoc.Messages, json.RawMessage(`{"id":"restart-user","type":"user","text":"after restart","time":{"created":1800000000000}}`),
+		json.RawMessage(`{"type":"idle","outcome":"succeeded","time":{"created":1800000000001}}`))
+	restartedExport, err := json.Marshal(restartedDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := &ptySession{sessionID: sid, sup: sup}
+	restarted.configureConv("opencode", "2.2.6")
+	restarted.openCodeConv.export = func(context.Context, string) ([]byte, error) { exports <- "restart"; return restartedExport, nil }
+	sup.mu.Lock()
+	sup.sessions[sid] = restarted
+	sup.mu.Unlock()
+	again, _, response := dial(key)
+	defer again.Close()
+	if response != `{"ok":true}` {
+		t.Fatalf("restarted bridge handshake: %s", response)
+	}
+	_, _ = again.Write([]byte(`{"kind":"conv-part","sessionID":"` + native + `","replay":true}` + "\n"))
+	var reopened wire.ConvStreamOpen
+	next("conv.stream.open", &reopened)
+	n := int64(len(committed))
+	reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Cursor: &wire.ConvCursor{}, Committed: committed, MaxSeq: n})
+	var batch wire.ConvIngest
+	next("conv.ingest", &batch)
+	if len(exports) != 4 || len(batch.Items) != 2 || batch.Items[0].Item.Seq != n+1 || batch.Items[1].Item.Seq != n+2 {
+		t.Fatalf("restarted export count=%d, sent %d items after seq %d", len(exports), len(batch.Items), n)
+	}
+	ack(batch)
+	sup.recordUpload = func(string, []byte) error { return nil }
+	if gz := restarted.recordPayload(meta); len(gz) != 0 {
+		t.Fatal("streaming OpenCode sent a second record")
+	}
+	next("conv.ingest", &batch)
+	if batch.End == nil {
+		t.Fatal("OpenCode shutdown did not send End")
+	}
+	ack(batch)
 }

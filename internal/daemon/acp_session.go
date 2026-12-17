@@ -111,6 +111,7 @@ type dshOptions struct {
 	// 由 relay 的补算兜底。
 	RecordUpload RecordUploader
 	MachineID    string
+	ConvStream   *convStream
 }
 
 const (
@@ -252,6 +253,7 @@ type acpSession struct {
 	doneCommitted      bool
 	emitTerminal       func(wire.Frame) bool
 	recordUpload       RecordUploader
+	convStream         *convStream
 	machineID          string
 }
 
@@ -301,7 +303,7 @@ func newACPSession(o dshOptions) *acpSession {
 		mcpDeclared: o.MCPDeclared, appMCPUnavailable: o.AppMCPUnavailable,
 		saveLedger: o.SaveLedger, hooks: o.Hooks, cmd: o.Cmd, peer: o.Peer, rawEmit: o.Emit, rawEmitTimed: o.EmitTimed,
 		processDone: make(chan struct{}), state: dshStarting, emitTerminal: o.EmitTerminal,
-		recordUpload: o.RecordUpload, machineID: o.MachineID,
+		recordUpload: o.RecordUpload, machineID: o.MachineID, convStream: o.ConvStream,
 		noteConvShape: o.NoteConvShape, ignoredSent: make(map[string]int),
 		waits: map[string]*dshWait{}, permissionClasses: map[string]bool{}, permissionTools: map[string]string{},
 		toolPumps: map[string]*acpToolPump{},
@@ -312,10 +314,17 @@ func newACPSession(o dshOptions) *acpSession {
 	}
 	s.runID = newDSHRunID(o.Clock.Now())
 	s.rec = newDSHRecorder(o.RecordsDir, o.SessionID)
-	s.proj = convproj.New(convproj.Options{
+	opt := convproj.Options{
 		SessionID: o.SessionID, Cwd: o.Workspace, Vendor: acpProjectionVendor, ReportFrom: o.Clock.Now().UnixMilli(),
 		Mask: convMaskBeforeClip, Sink: s.onConvDelta, TurnSink: s.onConvTurn,
-	})
+	}
+	if s.convStream != nil {
+		s.convStream.options(&opt)
+		opt.IngestItem = func(it wire.ConvItem) bool {
+			return !strings.HasPrefix(it.ID, o.SessionID+":acp-replay:")
+		}
+	}
+	s.proj = convproj.New(opt)
 	s.textPump = newSecretOutputPump(o.SessionID, secretExitDSH, secretStreamIdleFlush, func(out filteredOutput) { s.onAgentText(string(out.Bytes())) })
 	s.thoughtPump = newSecretOutputPump(o.SessionID, secretExitDSH, secretStreamIdleFlush, func(out filteredOutput) { s.onThought(string(out.Bytes())) })
 	return s
@@ -871,9 +880,8 @@ func (s *acpSession) closeLocked(via, code, message string, cause error) {
 	// 先放行投影（它自己的 Sink 会走 out），再发 SessionDone 并关门。
 	s.mu.Unlock()
 	proj.DSHProcessExited(now.UnixMilli())
-	// ACP 会话不归档，但同样要交一份结构化记录：定格投影、gzip，归档之外单独上行。
-	// 收尾已经由 DSHProcessExited 做过，这里不再按 PTY 的方式收一遍（finalize=false）。
-	if s.recordUpload != nil {
+	queued := s.convStream.end(now.UnixMilli(), wire.ConvRecordOutcome{Code: code}, true)
+	if !queued && s.recordUpload != nil {
 		if gz := buildRecordPayload(proj, convproj.RecordOptions{
 			MachineID: s.machineID,
 			Vendor:    acpProjectionVendor,

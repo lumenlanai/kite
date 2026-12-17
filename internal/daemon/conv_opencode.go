@@ -13,21 +13,23 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/convproj"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // Bounded in-memory bridge: queue live events while the public export supplies
 // the baseline. No event journal; a missed/oversize event requests another export.
 type openCodeConvState struct {
-	done    chan struct{}
-	closed  bool
-	mu      sync.Mutex
-	native  string
-	pending [][]byte
-	bytes   int
-	loading bool
-	ready   bool
-	missing bool
-	export  func(context.Context, string) ([]byte, error)
+	done       chan struct{}
+	closed     bool
+	mu         sync.Mutex
+	native     string
+	pending    [][]byte
+	bytes      int
+	loading    bool
+	ready      bool
+	missing    bool
+	rebuilding bool
+	export     func(context.Context, string) ([]byte, error)
 
 	// 插件桥（opencode_input_state.go）：与上面的投影状态分开加锁，送达事务读它时不等导出。
 	bmu         sync.Mutex
@@ -69,15 +71,16 @@ func (p *ProcSupervisor) observeOpenCodeConv(sessionID string, raw json.RawMessa
 func (s *ptySession) acceptOpenCodeConv(native string, event []byte, replay bool) {
 	st := s.openCodeConv
 	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return
+	}
 	if st.native != "" && st.native != native {
 		st.ready = false
 		st.pending = nil
 		st.bytes = 0
-		s.convProj.Reset("")
-	}
-	if st.closed {
-		st.mu.Unlock()
-		return
+		st.rebuilding = true
+		s.convRebuild()
 	}
 	st.native = native
 	if replay {
@@ -134,6 +137,45 @@ func (s *ptySession) loadOpenCodeConv(native string) {
 	st.loading = false
 	st.ready = err == nil && !st.missing
 	st.missing = false
+	if st.rebuilding {
+		st.rebuilding = false
+		s.convReplayDone()
+		s.convCatchUp(false)
+	}
+	s.convStream.open(s.convProj, s.convProj.ItemCount() != 0, 0)
+}
+
+func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {
+	st := s.openCodeConv
+	st.mu.Lock()
+	for st.loading {
+		done := st.done
+		st.mu.Unlock()
+		select {
+		case <-done:
+		case <-s.sup.ctx.Done():
+			return
+		}
+		st.mu.Lock()
+	}
+	if st.closed {
+		st.mu.Unlock()
+		s.convStream.finishResync(state)
+		return
+	}
+	s.convStream.beginResync()
+	cursor := wire.ConvCursor{Gen: state.Gen}
+	if state.Cursor != nil {
+		cursor = *state.Cursor
+	}
+	s.convProj.Seed(state.MaxSeq, cursor, state.Committed)
+	st.ready, st.loading = false, true
+	native := st.native
+	st.done = make(chan struct{})
+	st.mu.Unlock()
+	s.loadOpenCodeConv(native)
+	s.convStream.markCaughtUp()
+	s.convStream.finishResync(state)
 }
 func toOpenCodeLines(events [][]byte) []convproj.Line {
 	lines := make([]convproj.Line, len(events))

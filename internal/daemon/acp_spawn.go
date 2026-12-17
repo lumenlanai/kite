@@ -18,6 +18,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/internal/acp"
+	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -312,6 +313,14 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	var stderr lockedBuffer
 	stderrGuard := newRuntimeGuardWriter(&stderr)
 	cmd.Stderr = stderrGuard
+	var stream *convStream
+	if p.convLink != nil {
+		version := ""
+		if managed != nil {
+			version = managed.launch.RuntimeVersion
+		}
+		stream = p.convLink.newConvStream(sessionID, meta.vendor, version, "", meta.workspace)
+	}
 	s := newACPSession(dshOptions{
 		Identity:  dshIdentity{ProjectID: meta.actionProjectID, WorkOrderID: meta.actionWorkOrderID, Role: meta.actionRole, Attempt: meta.actionAttempt, PermissionMode: meta.permissionMode, Purpose: meta.purpose},
 		SessionID: sessionID, Workspace: meta.workspace, Agent: meta.agent, Cmd: cmd, Emit: p.emit, Log: p.log,
@@ -321,6 +330,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		EmitTerminal:  p.emitTerminal,
 		EmitTimed:     p.snapshotExit(),
 		RecordUpload:  p.recordUpload,
+		ConvStream:    stream,
 		MachineID:     daemonMachineID(p.cfg),
 		NoteConvShape: p.noteConvShape,
 	})
@@ -362,6 +372,10 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	}
 	if resume && nativeID == "" {
 		return errors.New("dsh: no native session to resume")
+	}
+	if stream != nil {
+		stream.resyncWith = s.resyncACPConv
+		stream.open(s.proj, s.proj.ItemCount() != 0, 0)
 	}
 	start, wait := cmd.Start, cmd.Wait
 	if managed != nil {
@@ -689,6 +703,120 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	p.emitSessionAppsNotice(sessionID, meta)
 	p.log.Info("起 DSH ACP 会话", zap.String("session", sessionID), zap.String("agentSession", agentSession), zap.Bool("resumed", resume))
 	return nil
+}
+
+func (s *acpSession) resyncACPConv(state wire.ConvStreamState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stream := s.convStream
+	stream.beginResync()
+	cursor := wire.ConvCursor{Gen: state.Gen}
+	if state.Cursor != nil {
+		cursor = *state.Cursor
+	}
+	s.proj.Seed(state.MaxSeq, cursor, state.Committed)
+	_, events, _, incomplete := s.rec.replayHistory()
+	s.restoreProjectionHistory(events)
+	if incomplete {
+		stream.markIncomplete(s.rec.path, "head_skipped")
+	}
+	if s.state == dshClosed {
+		s.proj.DSHProcessExited(s.clock.Now().UnixMilli())
+	}
+	stream.markCaughtUp()
+	stream.finishResync(state)
+}
+
+func (l *RelayLink) finishOrphanACPConvs() {
+	if l.sup.state.path == "" {
+		return
+	}
+	root := filepath.Join(filepath.Dir(l.sup.state.path), "session-deliveries")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, dir := range dirs {
+		if l.sup.ctx.Err() != nil {
+			return
+		}
+		if !dir.IsDir() {
+			continue
+		}
+		path := filepath.Join(root, dir.Name())
+		st, err := loadDSHState(path)
+		if err != nil || st.ClosedAt.IsZero() {
+			continue
+		}
+		sid := st.SessionID
+		if sid == "" {
+			ledger, err := loadDeliveryLedger(path)
+			if err != nil {
+				continue
+			}
+			sid = ledger.SessionID
+		}
+		if sid != "" && deliveryDigest(sid) == dir.Name() {
+			l.replayEndedACPConv(sid, st)
+		}
+	}
+}
+
+func (l *RelayLink) replayEndedACPConv(sessionID string, st dshStateDoc) {
+	row, ok := rowFor(st.vendorOrLegacy())
+	if !ok || row.acp == nil {
+		return
+	}
+	slots := l.convReplaySem()
+	select {
+	case slots <- struct{}{}:
+	case <-l.sup.ctx.Done():
+		return
+	}
+	defer func() { <-slots }()
+	rec := newDSHRecorder(l.sup.acpRecordsDir(row.acp), sessionID)
+	if rec.size == 0 {
+		return
+	}
+	stream := l.newConvStream(sessionID, st.vendorOrLegacy(), "", "", st.Workspace)
+	if stream == nil {
+		return
+	}
+	stream.req.Existing = true
+	opt := convproj.Options{SessionID: sessionID, Vendor: acpProjectionVendor, Cwd: st.Workspace, Mask: convMaskBeforeClip}
+	stream.options(&opt)
+	proj := convproj.New(opt)
+	s := &acpSession{id: sessionID, proj: proj}
+	_, events, _, incomplete := rec.replayHistory()
+	if incomplete {
+		stream.markIncomplete(rec.path, "head_skipped")
+	}
+	stream.resyncWith = func(state wire.ConvStreamState) {
+		stream.beginResync()
+		cursor := wire.ConvCursor{Gen: state.Gen}
+		if state.Cursor != nil {
+			cursor = *state.Cursor
+		}
+		proj.Seed(state.MaxSeq, cursor, state.Committed)
+		s.restoreProjectionHistory(events)
+		endedAt := st.ClosedAt.UnixMilli()
+		proj.DSHProcessExited(endedAt)
+		stream.markCaughtUp()
+		stream.end(endedAt, wire.ConvRecordOutcome{Code: st.CloseCode}, !incomplete)
+		stream.finishResync(state)
+	}
+	stream.open(proj, false, 0)
+	ctx, cancel := context.WithTimeout(l.sup.ctx, 15*time.Minute)
+	defer cancel()
+	select {
+	case <-stream.done:
+	case <-ctx.Done():
+		stream.mu.Lock()
+		stream.mode = convStreamClosed
+		stream.mu.Unlock()
+		stream.signal()
+		<-stream.done
+	}
 }
 
 // dshResumeState 读出 ACP 对象的续接信息（工作区、智能体名）。没有 nativeId 就不是一个能续接的 ACP 会话。

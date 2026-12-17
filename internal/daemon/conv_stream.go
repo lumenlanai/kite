@@ -61,13 +61,14 @@ type convStream struct {
 	initial     bool
 	awaitHello  bool
 	resync      *wire.ConvStreamState
+	resyncWith  func(wire.ConvStreamState)
+	resyncing   bool
 	committed   []wire.ConvSeqID
 	pending     map[int64]struct{}
 	hides       []wire.ConvSeqRange
 	frozen      []wire.ConvIngest
 	sealing     bool
 	reseed      bool
-	genFrom     int64
 	bodyQueue   map[string]convproj.ConvBody
 	bodyDone    map[string]string
 	bodyRetryAt time.Time
@@ -159,7 +160,7 @@ func (l *RelayLink) newConvStream(session, vendor, version, title, workspace str
 	return &convStream{
 		link: l, session: session, mode: convStreamOpening, initial: true, wake: make(chan struct{}, 1),
 		req:     wire.ConvStreamOpen{SessionID: session, Vendor: vendor, AgentVersion: version, Title: title, Workspace: workspace},
-		pending: make(map[int64]struct{}), bodyQueue: make(map[string]convproj.ConvBody), bodyDone: make(map[string]string), genFrom: 1,
+		pending: make(map[int64]struct{}), bodyQueue: make(map[string]convproj.ConvBody), bodyDone: make(map[string]string),
 	}
 }
 
@@ -326,12 +327,19 @@ func (s *convStream) restoreResync(state *wire.ConvStreamState) {
 	}
 }
 
+func (s *convStream) beginResync() {
+	s.mu.Lock()
+	clear(s.pending)
+	clear(s.touched)
+	s.resets++
+	s.settled, s.reconcile, s.reconcileDue = nil, nil, false
+	s.mu.Unlock()
+}
+
 func (s *convStream) finishResync(state wire.ConvStreamState) {
 	s.mu.Lock()
 	s.ackThrough = state.Through
-	clear(s.pending)
-	s.resets++
-	s.settled, s.reconcile, s.reconcileDue = nil, nil, false
+	s.resyncing = false
 	s.mode, s.initial = convStreamStreaming, false
 	s.first = time.Now()
 	s.force = true
@@ -466,7 +474,7 @@ func (s *convStream) flush(now time.Time) bool {
 	req := wire.ConvIngest{SessionID: s.session, Batch: batch, Gen: positions[0].Cursor.Gen, Hides: hides, HideFromSrc: hideFromSrc}
 	support := s.proj.Snapshot(wire.ConvSnapshotRequest{TurnOnly: true}).Support
 	req.Support = &support
-	oversize := fitConvBatch(&req, items, positions, len(seqs), end, caught)
+	oversize := fitConvBatch(s.session, &req, items, positions, len(seqs), end, caught)
 	s.mu.Lock()
 	if s.mode != mode || s.sealing || len(s.frozen) > 0 {
 		s.mu.Unlock()
@@ -511,7 +519,14 @@ func (s *convStream) flushOpeningLocked(now time.Time) bool {
 		go reread(end)
 		return false
 	}
-	if !s.link.convStoreAck.Load() || s.awaitHello || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
+	if s.resync != nil && s.resyncWith != nil && !s.resyncing {
+		state := *s.resync
+		s.resync, s.resyncing = nil, true
+		s.mu.Unlock()
+		go s.resyncWith(state)
+		return true
+	}
+	if !s.link.convStoreAck.Load() || s.awaitHello || s.resync != nil || s.resyncing || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
 		s.mu.Unlock()
 		return true
 	}
@@ -699,7 +714,18 @@ func (s *convStream) startBatch(req wire.ConvIngest, now time.Time) {
 
 // fitConvBatch sizes the encoded frame, including its envelope and metadata.
 // A single item can exceed the batching target, but must fit the relay limit.
-func fitConvBatch(req *wire.ConvIngest, items []wire.ConvIngestItem, positions []convproj.IngestPosition, pending int, end *wire.ConvIngestEnd, caught bool) bool {
+func fitConvBatch(session string, req *wire.ConvIngest, items []wire.ConvIngestItem, positions []convproj.IngestPosition, pending int, end *wire.ConvIngestEnd, caught bool) bool {
+	oversize := false
+	for i, item := range items {
+		if wire.ConvItemTextBytes(item.Item) <= wire.ConvMaxItemText {
+			continue
+		}
+		if !oversize {
+			items = slices.Clone(items)
+			oversize = true
+		}
+		items[i] = convPreviewItem(session, item)
+	}
 	setSize := func(n int) {
 		req.Items = items[:n]
 		req.Through, req.Cursor = positions[n].Through, positions[n].Cursor
@@ -714,11 +740,11 @@ func fitConvBatch(req *wire.ConvIngest, items []wire.ConvIngestItem, positions [
 	}
 	if len(req.Items) == 1 && convIngestFrameSize(*req) > convMaxIngestFrame {
 		items = slices.Clone(items[:1])
-		items[0] = convPreviewItem(items[0])
+		items[0] = convPreviewItem(session, items[0])
 		setSize(1)
 		return true
 	}
-	return false
+	return oversize
 }
 
 func convIngestFrameSize(req wire.ConvIngest) int {
@@ -733,12 +759,13 @@ func convIngestFrameSize(req wire.ConvIngest) int {
 	return len(raw)
 }
 
-func convPreviewItem(input wire.ConvIngestItem) wire.ConvIngestItem {
+func convPreviewItem(session string, input wire.ConvIngestItem) wire.ConvIngestItem {
 	it := input.Item
 	text := it.Text
 	if text == "" {
 		text = it.Detail
 	}
+	text = redact.String(string(secretEgressText(session, []byte(text), secretExitArchive)))
 	if len(text) > 4096 {
 		text = text[:4096]
 		for !utf8.ValidString(text) {
@@ -787,7 +814,6 @@ func (s *convStream) sealGeneration() {
 	seqs := s.pendingSeqs()
 	clear(s.pending)
 	s.resets++
-	from := max(int64(1), s.genFrom)
 	nextBatch := s.nextBatch
 	hides, source := s.hides, s.hideFromSrc
 	s.hides, s.hideFromSrc = nil, nil
@@ -806,15 +832,12 @@ func (s *convStream) sealGeneration() {
 	for offset := 0; offset < len(items); {
 		count := min(len(items)-offset, convIngestItems)
 		req := wire.ConvIngest{SessionID: s.session, Gen: gen, Batch: nextBatch + int64(len(frozen)) + 1}
-		oversize = fitConvBatch(&req, items[offset:offset+count], positions[offset:offset+count+1], -1, nil, false) || oversize
+		oversize = fitConvBatch(s.session, &req, items[offset:offset+count], positions[offset:offset+count+1], -1, nil, false) || oversize
 		frozen = append(frozen, req)
 		offset += len(req.Items)
 	}
 	cursor := wire.ConvCursor{Gen: gen + 1}
 	hide := wire.ConvHideRange{Gen: gen}
-	if maxSeq := s.proj.Snapshot(wire.ConvSnapshotRequest{TurnOnly: true}).LastSeq; maxSeq >= from {
-		hide.FromSeq, hide.ToSeq = from, maxSeq
-	}
 	frozen = append(frozen, wire.ConvIngest{SessionID: s.session, Gen: gen, Rebuild: &wire.ConvRebuild{NewGen: cursor.Gen},
 		Hide: &hide, Through: last.Through, Cursor: cursor})
 
@@ -822,7 +845,6 @@ func (s *convStream) sealGeneration() {
 	if oversize {
 		s.noteReject("item_too_large", false)
 	}
-	s.genFrom = max(from, hide.ToSeq+1)
 	s.frozen = append(s.frozen, frozen...)
 	s.mu.Unlock()
 	if oversize {
@@ -1257,6 +1279,7 @@ func (l *RelayLink) finishOrphanConvs() {
 		case work <- record:
 		}
 	}
+	l.finishOrphanACPConvs()
 }
 
 func (l *RelayLink) finishOrphanConv(record persistedSession) {
@@ -1347,6 +1370,7 @@ func (l *RelayLink) replayEndedConv(sessionID, vendor, workspace, path string, e
 		return
 	}
 	resolveConvPrefixParent(native, tail.path, prefix)
+	native.convRebuildSettled()
 	proj.ProcessExited(endedAt)
 	s.end(endedAt, wire.ConvRecordOutcome{}, clean && len(tail.partial) == 0 && !tail.slimming)
 	select {

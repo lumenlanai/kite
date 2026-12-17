@@ -28,7 +28,7 @@ import (
 // convBootstrapTail 是挂上一份已有的大记录文件时，对话投影最多往回读多少字节（更早的历史不进对话页）。
 var convBootstrapTail int64 = 32 << 20
 
-// configureConv 在会话创建时调用一次。只有 Claude Code 与 Codex 有可读的原生记录，别的智能体不配投影。
+// configureConv 在会话创建时为支持对话投影的智能体接线。
 func (s *ptySession) configureConv(vendor string, versions ...string) {
 	s.convVendor = wire.VendorOf(vendor)
 	version := ""
@@ -39,12 +39,16 @@ func (s *ptySession) configureConv(vendor string, versions ...string) {
 		return
 	}
 	s.convPairing = convproj.NewPairing()
-	if s.sup != nil && s.sup.convLink != nil && isArchivableFileVendor(s.convVendor) {
+	if s.sup != nil && s.sup.convLink != nil && isConvIngestVendor(s.convVendor, version) {
 		s.convStream = s.sup.convLink.newConvStream(s.sessionID, s.convVendor, version, "", s.workspace)
 		if link := s.sup.convLink; s.convStream != nil {
-			s.convStream.reread = func(end wire.ConvIngestEnd) {
-				if path, _ := s.convSrcPath.Load().(string); path != "" {
-					link.replayEndedConv(s.sessionID, s.convVendor, s.workspace, path, end.EndedAt, end.Complete)
+			if s.convVendor == convproj.VendorOpenCode {
+				s.convStream.resyncWith = s.resyncOpenCodeConv
+			} else {
+				s.convStream.reread = func(end wire.ConvIngestEnd) {
+					if path, _ := s.convSrcPath.Load().(string); path != "" {
+						link.replayEndedConv(s.sessionID, s.convVendor, s.workspace, path, end.EndedAt, end.Complete)
+					}
 				}
 			}
 		}
@@ -345,6 +349,7 @@ func (s *ptySession) convCatchUp(on bool) {
 	}
 	if !on {
 		s.flushConvLines(true) // 补读历史不暂缓
+		s.convRebuildSettled()
 		s.convStream.markCaughtUp()
 	}
 	s.convProj.Muted(on)
@@ -370,6 +375,12 @@ func (s *ptySession) convRebuild() {
 	s.convFeedMu.Unlock()
 	s.convProj.Muted(true)
 	s.convProj.Replaying(true)
+}
+
+func (s *ptySession) convRebuildSettled() {
+	if s.convProj != nil {
+		s.convProj.SettleRebuild()
+	}
 }
 
 // convReplayDone 结束重放：此后读到的新记录照常上报一轮。
@@ -428,7 +439,8 @@ func (s *ptySession) applyConvResync(tail *nativeTail) bool {
 	}
 	if !matches {
 		if state.Cursor != nil {
-			s.convProj.Seed(state.MaxSeq, wire.ConvCursor{Gen: state.Gen}, nil)
+			s.convStream.beginResync()
+			s.convProj.Seed(state.MaxSeq, wire.ConvCursor{Gen: state.Gen}, state.Committed)
 			s.convStream.finishResync(*state)
 			s.convRebuild()
 			s.convSource(tail.path)
@@ -439,6 +451,7 @@ func (s *ptySession) applyConvResync(tail *nativeTail) bool {
 	}
 	s.convFeedMu.Lock()
 	s.convPending = nil
+	s.convStream.beginResync()
 	s.convProj.Seed(state.MaxSeq, cursor, state.Committed)
 	s.convFeedMu.Unlock()
 	*tail = nativeTail{path: tail.path, offset: cursor.ReadOff}
@@ -683,6 +696,7 @@ func (s *ptySession) convProcessExited() {
 	s.dropSubtaskProcs()   // 对话不在进行：子任务过程不再可读，缓存的投影一并清掉
 	s.flushConvLines(true) // 暂缓着的最后几行不再等
 	if s.convProj != nil {
+		s.convRebuildSettled()
 		s.convProj.ProcessExited(time.Now().UnixMilli())
 	}
 }

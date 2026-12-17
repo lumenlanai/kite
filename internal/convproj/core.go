@@ -53,6 +53,7 @@ type Options struct {
 	ShapeSink      func(wire.ConvShape)
 	SubtaskSink    func(wire.ConvSubtaskSummary)
 	Ingest         func(IngestProgress)
+	IngestItem     func(wire.ConvItem) bool
 	BodySink       func(ConvBody)
 	// Mask 在截断之前先遮住整段文字里的密钥：被截断边界劈成两半的值，事后就认不出来了。
 	Mask func(string) string
@@ -429,27 +430,74 @@ func (p *Projection) snapshot(req wire.ConvSnapshotRequest, through int64, tail 
 func (p *Projection) Reset(epoch string) {
 	p.mu.Lock()
 	var rebuild *wire.ConvRebuild
+	var committed []wire.ConvSeqID
 	if i := p.st.ingest; i != nil {
 		rebuild = &wire.ConvRebuild{NewGen: i.cursor.Gen + 1}
+		committed = make([]wire.ConvSeqID, 0, len(i.published)+len(i.committed))
+		for _, item := range i.committed {
+			committed = append(committed, item)
+		}
+		for id, version := range i.published {
+			if item := p.st.get(id); item != nil {
+				committed = append(committed, wire.ConvSeqID{Seq: item.Seq, IDHash: itemIDHash(id), Ver: version})
+			}
+		}
 	}
 	p.resetLocked(epoch)
 	if rebuild == nil {
 		p.mu.Unlock()
 		return
 	}
-	p.st.seed(p.st.lastSeq, wire.ConvCursor{Gen: rebuild.NewGen}, nil)
+	p.st.seed(p.st.lastSeq, wire.ConvCursor{Gen: rebuild.NewGen}, committed)
+	p.st.ingest.rebuildCarry = true
 	o := p.takeOutLocked()
 	o.ingest = &IngestProgress{Rebuild: rebuild}
 	p.mu.Unlock()
 	p.deliver(o)
 }
 
+// SettleRebuild hides committed items that the replacement history did not contain.
+func (p *Projection) SettleRebuild() {
+	p.mu.Lock()
+	i := p.st.ingest
+	if i == nil || !i.rebuildCarry {
+		p.mu.Unlock()
+		return
+	}
+	i.rebuildCarry = false
+	if len(i.committed) == 0 {
+		p.mu.Unlock()
+		return
+	}
+	for _, item := range p.st.order {
+		delete(i.committed, itemIDHash(item.ID))
+	}
+	seqs := make([]int64, 0, len(i.committed))
+	for _, item := range i.committed {
+		seqs = append(seqs, item.Seq)
+	}
+	i.committed = nil
+	slices.Sort(seqs)
+	firstHide := len(i.hides)
+	for _, seq := range seqs {
+		if n := len(i.hides); n > firstHide && seq <= i.hides[n-1].To+1 {
+			i.hides[n-1].To = max(i.hides[n-1].To, seq)
+		} else {
+			i.hides = append(i.hides, wire.ConvSeqRange{From: seq, To: seq})
+		}
+	}
+	i.advanced = true
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
 // Seed replaces the provisional projection at a server-confirmed cursor.
-// Only the native reader calls it, before it repositions that source.
 func (p *Projection) Seed(maxSeq int64, cursor wire.ConvCursor, committed []wire.ConvSeqID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.resetLocked("")
+	p.st.lastSeq = maxSeq
 	p.st.seed(maxSeq, cursor, committed)
 }
 
@@ -625,7 +673,7 @@ type outbox struct {
 func (p *Projection) takeOutLocked() outbox {
 	p.itemCount.Store(int64(len(p.st.items)))
 	o := outbox{seq: p.outSeq, deltas: p.flushLocked(), turns: p.turnReports, modelErrors: p.modelErrors, shapes: p.shapes, pairs: p.pairs, lateApprovalResults: p.lateApprovalResults}
-	o.ingest, o.bodies = p.st.ingestProgress(), p.bodies
+	o.ingest, o.bodies = p.st.ingestProgress(p.opt.IngestItem), p.bodies
 	if o.ingest != nil {
 		for _, turn := range o.turns {
 			if turn.State != wire.ConvTurnRunning {
@@ -853,7 +901,7 @@ func (p *Projection) ReconcileIngest(committed []wire.ConvSeqID) []int64 {
 		return seqs
 	}
 	for _, item := range p.st.order {
-		if p.st.finalLocked(item) && item.Ver > versions[itemIDHash(item.ID)] {
+		if (p.opt.IngestItem == nil || p.opt.IngestItem(*item)) && p.st.finalLocked(item) && item.Ver > versions[itemIDHash(item.ID)] {
 			seqs = append(seqs, item.Seq)
 		}
 	}
