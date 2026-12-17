@@ -8,17 +8,14 @@ import { config } from './config'
 import { locale } from '../i18n'
 import type { LocalText, OpsPolicy } from '../wire/events'
 import type {
-  PluginCard, PluginCardData, PluginInstallPreview, PluginKind, PluginListing as WireListing,
-  PluginRunOn, PluginSource, PluginTool, PluginView as WireView,
+  PluginCard, PluginCardData, PluginInstallPreview, PluginKind, PluginListing,
+  PluginRunOn, PluginSource, PluginTool, PluginView,
 } from '../wire/plugins'
 import { mcpApi } from './mcpServicesApi'
 import type { MCPServiceInput, MCPToolInput } from './mcpServices'
 import { opsApi, type OpsCallResult } from './ops'
 
-export type { PluginCard, PluginCardData, PluginInstallPreview, PluginKind, PluginRunOn, PluginSource, PluginTool }
-/** 插件图标的摘要（v4.11 的 `iconSha256`）：发布线上的 wire 还没有这个字段，先在这里并上，wire 带上以后这一层交集不再起作用。 */
-export type PluginView = WireView & { iconSha256?: string }
-export type PluginListing = WireListing & { iconSha256?: string }
+export type { PluginCard, PluginCardData, PluginInstallPreview, PluginKind, PluginListing, PluginRunOn, PluginSource, PluginTool, PluginView }
 export interface PluginCatalogPage { items: PluginListing[]; nextCursor?: string }
 export type PluginState = PluginView['state']
 export type PluginCredentialState = PluginView['credentialState']
