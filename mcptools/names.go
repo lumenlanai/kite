@@ -108,10 +108,6 @@ type RenamedToolError struct {
 func (e *RenamedToolError) Error() string { return ErrToolRenamed + ": use " + e.Use }
 
 // NormalizeCall accepts canonical names and gives the replacement for renamed tools.
-func NormalizeCall(name string) (string, error) {
-	return ToolRenames(nil).NormalizeCall(name)
-}
-
 func (extra ToolRenames) NormalizeCall(name string) (string, error) {
 	bare := strings.TrimPrefix(strings.TrimPrefix(name, "lumenlan.kite."), LegacyKitePrefix)
 	if retired, ok := retiringToolRenames[bare]; ok {
