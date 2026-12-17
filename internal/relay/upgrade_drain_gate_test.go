@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -110,6 +111,19 @@ func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {
 	}
 	failed := NewApp(&Config{DaemonAutoupdate: true, DaemonVersion: target}, zap.NewNop())
 	failed.upgradeShutdownForceDelay = time.Millisecond
+	heartbeatRetry := make(chan func(), 4)
+	failed.upgradeAfterFunc = func(d time.Duration, fn func()) *time.Timer {
+		if d != 20*time.Second {
+			return time.AfterFunc(d, fn)
+		}
+		select { // R14: the retry after a failed preparation is one heartbeat (20s) later
+		case heartbeatRetry <- fn:
+		default:
+		}
+		timer := time.AfterFunc(time.Hour, func() {})
+		timer.Stop()
+		return timer
+	}
 	dc := seedOwnedMachine(failed, "userA", "m-write-failure", "")
 	failed.registry.SetDaemonVersion("m-write-failure", "v0.1.0", "")
 	failed.registry.SetUpgradeBlockers("m-write-failure", nil)
@@ -131,7 +145,12 @@ func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {
 	repo.mu.Lock()
 	repo.sessions["sBusy"] = missing
 	repo.mu.Unlock()
-	failed.wakeUpgrade("m-write-failure")
+	select {
+	case retry := <-heartbeatRetry:
+		retry()
+	case <-time.After(2 * time.Second):
+		t.Fatal("R14: a failed preparation did not arm the heartbeat retry")
+	}
 	waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "")
 	mcpCheck.Len(t, failed.openUpgradeShutdownRecords("m-write-failure"), 2)
 }
@@ -872,7 +891,21 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 				mcpCheck.True(t, !a.hasOpenUpgradeShutdown(windowMachine), "composing conversation was interrupted at deadline")
 				advance(10 * time.Minute)
 				fire()
-				waitUpdateFrame(t, e.dc, wire.TypeSessionUpgradeDrain, "sShells")
+				// v0.49.1 C5: the message released at the deadline reaches the daemon exactly once,
+				// including across the shutdown that follows.
+				released, drained := 0, false
+				for until := time.Now().Add(4 * time.Second); !drained && time.Now().Before(until); time.Sleep(time.Millisecond) {
+					for _, f := range collectDaemonFrames(e.dc) {
+						released += bytes.Count(f.Payload, []byte("Please process release"))
+						var cmd wire.SessionUpgradeDrain
+						drained = drained || f.Type == wire.TypeSessionUpgradeDrain && f.Decode(&cmd) == nil && cmd.SessionID == "sShells"
+					}
+				}
+				mcpCheck.True(t, drained, "sShells did not receive the shutdown frame")
+				for _, f := range collectDaemonFrames(e.dc) {
+					released += bytes.Count(f.Payload, []byte("Please process release"))
+				}
+				mcpCheck.Equal(t, 1, released, "released message deliveries")
 				s, _ := a.sessions.Get("sShells")
 				mcpCheck.True(t, s.AutoUpgradeResume != nil && s.AutoUpgradeResume.Shells == 1, "shutdown shells snapshot", s.AutoUpgradeResume)
 				mcpCheck.Contains(t, upgradeResumeNoticeText(agenttext.ZH, *s.AutoUpgradeResume, upgradeOutcomeUpdated), "它们已随更新停止")

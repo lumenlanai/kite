@@ -395,10 +395,11 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 	}
 	a.sessions.SetBlocked("sWait", true, "request_user_input")
-	unlock := a.lockMachineLifecycle(machine)
-	started := a.beginUpgradeShutdown(machine, to, "userA")
-	unlock()
-	if !started || !a.sessions.hasUpgradeShutdownWork() {
+	a.registry.SetUpgradeBlockers(machine, nil)
+	// The executor round builds the list and sends the shutdown frames; Force waits for the sessions.
+	a.upgradeScheduler.rememberHello(machine, wire.Hello{Version: from, Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat}})
+	a.runUpgradeRound(machine, a.sessions.now())
+	if !a.sessions.hasUpgradeShutdownWork() {
 		t.Fatal("关停名单没有建立")
 	}
 	records := a.openUpgradeShutdownRecords(machine)
