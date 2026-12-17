@@ -569,9 +569,10 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		lines := make([]convproj.Line, 0, count)
 		var start int64
 		for i := 1; i <= count; i++ {
-			raw := []byte(fmt.Sprintf(`{"timestamp":"2026-11-01T00:00:00Z","ordinal":%d,"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"UserMessage","id":"g%d-%d","content":[{"type":"text","text":"message"}]}}}`, i, generation, i))
+			ordinal := int64(generation*1000 + i)
+			raw := []byte(fmt.Sprintf(`{"timestamp":"2026-11-01T00:00:00Z","ordinal":%d,"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"UserMessage","id":"g%d-%d","content":[{"type":"text","text":"message"}]}}}`, ordinal, generation, i))
 			end := start + int64(len(raw)) + 1
-			lines = append(lines, convproj.Line{Data: raw, Off: start, End: end, Ordinal: int64(i), Anchor: strconv.Itoa(i)})
+			lines = append(lines, convproj.Line{Data: raw, Off: start, End: end, Ordinal: ordinal, Anchor: strconv.FormatInt(ordinal, 10)})
 			start = end
 		}
 		proj.FeedBatchNoDefer(lines, time.Now().UnixMilli())
@@ -731,7 +732,6 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	if batch := stream.inflight; batch == nil || batch.Gen != 3 || len(batch.Items) != 0 || !slices.Equal(batch.Hides, []wire.ConvSeqRange{{From: last, To: last}}) {
 		t.Fatalf("mismatched cursor did not reuse the retained item and hide only %d: %+v", last, batch)
 	}
-
 	// RB-16：80 MiB 旧文件、回滚点在前 20 MiB；首次补录的 state 不带游标，Seed 之后保留的前缀仍要进对话。
 	dir := t.TempDir()
 	oldPath, newPath := filepath.Join(dir, "rollout-old.jsonl"), filepath.Join(dir, "rollout-new.jsonl")
