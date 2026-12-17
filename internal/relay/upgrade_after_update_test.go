@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -28,8 +29,50 @@ import (
 	"github.com/lumenlanai/kite/lib/release"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/notify"
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestUpdatePolicyIsPerApp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		apps := [2]*App{newTestApp(), newTestApp()}
+		want := [2]time.Duration{time.Second, 2 * time.Second}
+		var every [2]time.Duration
+		var probed [2]bool
+		for i, a := range apps {
+			a.updatePolicy.Heartbeat = want[i]
+			go func() {
+				for _, job := range a.controlJobsSB() {
+					if job.Spec.Name != "sb.machine.upgrade_shutdown" {
+						continue
+					}
+					every[i] = job.Spec.Every
+					probe := job.Spec.Probe
+					job.Spec.Probe = func(ctx context.Context) (bool, error) {
+						probed[i] = true
+						return probe(ctx)
+					}
+					scheduler := schedule.New(nil)
+					if _, err := scheduler.Register(job.Spec, job.Run); err != nil {
+						t.Error(err)
+						return
+					}
+					scheduler.Start(ctx)
+					return
+				}
+				t.Error("upgrade shutdown job is missing")
+			}()
+		}
+		synctest.Wait()
+		time.Sleep(2 * time.Second) // Virtual time: both upgrade timers have reached their first deadline.
+		synctest.Wait()
+		if every != want || probed != [2]bool{true, true} {
+			t.Fatalf("upgrade jobs: intervals %v, want %v, probes ran %v", every, want, probed)
+		}
+	})
+}
 
 func readMachineUpdateWait(t *testing.T, a *App, machine string) []wire.UpdateWaitReason {
 	t.Helper()
@@ -582,8 +625,8 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 	// Backdate observations so the live MCP clock sees a full stable interval.
 	a.upgradeWaiting.mu.Lock()
 	for id, rec := range a.upgradeWaiting.rows {
-		rec.IdleSince = time.Now().Add(-fleetUpdatePolicy.Stability - time.Second)
-		rec.Since = time.Now().Add(-upgradeWaitingNoticeAfter - time.Hour)
+		rec.IdleSince = time.Now().Add(-a.updatePolicy.Stability - time.Second)
+		rec.Since = time.Now().Add(-a.updatePolicy.BusyNotice - time.Hour)
 		a.upgradeWaiting.rows[id] = rec
 	}
 	a.upgradeWaiting.mu.Unlock()
@@ -1200,8 +1243,8 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	if phase != "forced" {
 		t.Fatalf("C1.2: attempt phase after Force = %q", phase)
 	}
-	if a.upgradeScheduler.expiredDrain(machine, attempt.ReservedAt.Add(30*time.Minute-time.Second), fleetUpdatePolicy.InstallTimeout) != "" ||
-		a.upgradeScheduler.expiredDrain(machine, attempt.ReservedAt.Add(30*time.Minute), fleetUpdatePolicy.InstallTimeout) != target {
+	if a.upgradeScheduler.expiredDrain(machine, attempt.ReservedAt.Add(30*time.Minute-time.Second), a.updatePolicy.InstallTimeout) != "" ||
+		a.upgradeScheduler.expiredDrain(machine, attempt.ReservedAt.Add(30*time.Minute), a.updatePolicy.InstallTimeout) != target {
 		t.Fatal("C1.2: the forced attempt is not bounded by the 30-minute install timeout")
 	}
 	a.upgradeScheduler.cancelRetry(machine)

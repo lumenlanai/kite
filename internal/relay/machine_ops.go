@@ -81,7 +81,7 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	if code, msg := a.checkMachineOwner(id, actor); code != 0 {
 		return machineUpgradeResult{Code: code, Err: msg}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+	ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
 	defer cancel()
 	rec := a.upgradeWaiting.schedule(id)
 	var schedule machineUpdateRunRecord
@@ -629,7 +629,7 @@ func (a *App) writeMachineUpdateSchedule(ctx context.Context, owner, credential,
 		return nil, errors.New("request_unavailable")
 	}
 	now := a.sessions.now().UTC()
-	until := now.Add(fleetUpdatePolicy.ScheduleWindow)
+	until := now.Add(a.updatePolicy.ScheduleWindow)
 	runID := uuid.NewString()
 	out := map[string]any{"status": "scheduled", "runId": runID, "until": until}
 	if mode == "now" {
@@ -702,7 +702,7 @@ func (a *App) settledScheduleCancelResult(ctx context.Context, owner, machineID,
 	case "expired":
 		return nil, errors.New("nothing_scheduled")
 	default:
-		receipt, _ := machineUpdateReceipt(run)
+		receipt, _ := a.machineUpdateReceipt(run)
 		return receipt, nil
 	}
 }

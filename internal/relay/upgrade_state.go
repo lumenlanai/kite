@@ -18,24 +18,20 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-var fleetUpdatePolicy updatepolicy.Timing
-
-func init() {
-	var err error
-	fleetUpdatePolicy, err = updatepolicy.Load()
+func loadFleetUpdatePolicy() updatepolicy.Timing {
+	policy, err := updatepolicy.Load()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kite-relay: invalid fleet update policy:", err)
 		os.Exit(1)
 	}
-	if fleetUpdatePolicy.AutoWhenIdleResumable {
+	if policy.AutoWhenIdleResumable {
 		_, _ = fmt.Fprintln(os.Stderr, "kite-relay: auto-when-idle-resumable is reserved and not implemented")
 	}
 	if !automaticUpgradeDrained(0, 0) || automaticUpgradeDrained(1, 0) || automaticUpgradeDrained(0, 1) {
 		fmt.Fprintln(os.Stderr, "kite-relay: invalid fleet update policy: invariant 6 automatic drain")
 		os.Exit(1)
 	}
-	upgradeWaitingNoticeAfter = fleetUpdatePolicy.BusyNotice
-	upgradeWaitingRenotifyAfter = fleetUpdatePolicy.Renotify
+	return policy
 }
 
 // machineWaiting：这台电脑有没有「在等更新的对话」，等待时钟（since）和提醒都据此起算。
@@ -223,7 +219,7 @@ func (a *App) updateWaitingState(ctx context.Context, m Machine, now time.Time, 
 		if rec.IdleSince.IsZero() || now.Before(rec.IdleSince) {
 			rec.IdleSince = now
 		}
-		if now.Sub(rec.IdleSince) >= fleetUpdatePolicy.Stability {
+		if now.Sub(rec.IdleSince) >= a.updatePolicy.Stability {
 			state = "idle"
 		} else {
 			state = "busy"
@@ -470,7 +466,7 @@ func (a *App) scheduledUpdateWait(m Machine, run machineUpdateRunRecord, now tim
 			a.noteMachineWork(m.ID, now)
 			workedAt = now
 		}
-		if next := workedAt.Add(fleetUpdatePolicy.Stability); now.Before(next) {
+		if next := workedAt.Add(a.updatePolicy.Stability); now.Before(next) {
 			return []wire.UpdateWaitReason{{Code: "stability", NextAt: next}}, ""
 		}
 	}
@@ -482,7 +478,7 @@ func (a *App) scheduledUpdateWait(m Machine, run machineUpdateRunRecord, now tim
 
 func (a *App) cancelTimedOutUpgrade(_ context.Context, machineID string, now time.Time) {
 	unlock := a.lockMachineLifecycle(machineID)
-	target := a.upgradeScheduler.expiredDrain(machineID, now, fleetUpdatePolicy.InstallTimeout)
+	target := a.upgradeScheduler.expiredDrain(machineID, now, a.updatePolicy.InstallTimeout)
 	if target == "" {
 		unlock()
 		return
@@ -493,7 +489,7 @@ func (a *App) cancelTimedOutUpgrade(_ context.Context, machineID string, now tim
 		return
 	}
 	frame, err := wire.NewFrame(wire.TypeDaemonUpgrade, wire.DaemonUpgrade{
-		TargetVersion: target, Cancel: true, ExpiresAt: now.UTC().Add(fleetUpdatePolicy.InstallTimeout).Format(time.RFC3339Nano),
+		TargetVersion: target, Cancel: true, ExpiresAt: now.UTC().Add(a.updatePolicy.InstallTimeout).Format(time.RFC3339Nano),
 	})
 	if err == nil {
 		a.hub.SendToDaemon(machineID, frame)

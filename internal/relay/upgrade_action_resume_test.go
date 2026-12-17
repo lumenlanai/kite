@@ -230,7 +230,7 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 		a.sessions.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
 		heartbeatRetry := make(chan func(), 16)
 		a.upgradeAfterFunc = func(delay time.Duration, run func()) *time.Timer {
-			if delay == fleetUpdatePolicy.Heartbeat {
+			if delay == a.updatePolicy.Heartbeat {
 				heartbeatRetry <- run
 				timer := time.NewTimer(time.Hour)
 				timer.Stop()
@@ -272,7 +272,7 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 		reject = false
 		mu.Unlock()
 		waitFor(t, func() bool { return len(heartbeatRetry) != 0 }, "no retry scheduled after the partial write")
-		elapsed.Store(int64(fleetUpdatePolicy.Heartbeat))
+		elapsed.Store(int64(a.updatePolicy.Heartbeat))
 		for len(heartbeatRetry) != 0 {
 			(<-heartbeatRetry)()
 		}

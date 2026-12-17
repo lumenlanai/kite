@@ -585,7 +585,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		setNow(now.Add(10 * time.Minute))
 		evaluate(1)
 		for i, delay := range []time.Duration{10 * time.Minute, 20 * time.Minute, 40 * time.Minute, time.Hour, time.Hour} {
-			setNow(now.Add(fleetUpdatePolicy.InstallTimeout)) // the Force went unanswered
+			setNow(now.Add(a.updatePolicy.InstallTimeout)) // the Force went unanswered
 			a.checkUpgradeWaiting(ctx, now)
 			at := now.Add(delay)
 			setNow(at.Add(-time.Second))
@@ -884,7 +884,7 @@ func TestUpdateWindowHoldsIdleSendsUntilShellsFinish(t *testing.T) {
 	if window := a.upgradeScheduler.activeUpdateWindow(windowMachine); window.id != "" {
 		t.Fatal("update window opened before the waiting threshold")
 	}
-	advance(fleetUpdatePolicy.WindowAfter)
+	advance(a.updatePolicy.WindowAfter)
 	dispatchUpgradeAfterHello(a, windowMachine, hello)
 	window := a.upgradeScheduler.activeUpdateWindow(windowMachine)
 	list := stageForUpdate(t, e, "ordinary")
@@ -992,7 +992,7 @@ func TestUpgradeResumeSendsStagedInOrder(t *testing.T) {
 					Workspace: "/work", StartedBy: windowOwner,
 				})
 			}
-			advance(fleetUpdatePolicy.WindowAfter)
+			advance(a.updatePolicy.WindowAfter)
 			dispatchUpgradeAfterHello(a, windowMachine, hello)
 			stageForUpdate(t, e, "first")
 			stageForUpdate(t, e, "second")

@@ -187,7 +187,7 @@ func machineUpdateReleaseJobs(blockers []wire.UpgradeBlocker) []machineUpdateRel
 
 // machineUpdateReceipt derives a confirmation's receipt from whether the run was committed,
 // so the same ticket always gets the same answer.
-func machineUpdateReceipt(run machineUpdateRunRecord) (any, error) {
+func (a *App) machineUpdateReceipt(run machineUpdateRunRecord) (any, error) {
 	if run.Mode == "cancel" || run.Mode == "when_idle" && run.Outcome == "scheduled" {
 		return decodePreviewResult(run.Receipt)
 	}
@@ -212,7 +212,7 @@ func machineUpdateReceipt(run machineUpdateRunRecord) (any, error) {
 		result["status"], result["sessionsToResume"] = "update_started", count
 	case "scheduled":
 		result["status"], result["waitingFor"] = "scheduled", "release_job"
-		result["until"] = run.StartedAt.Add(fleetUpdatePolicy.ScheduleWindow)
+		result["until"] = run.StartedAt.Add(a.updatePolicy.ScheduleWindow)
 	default:
 		result["status"] = "preview_stale"
 	}
@@ -236,7 +236,7 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 				if !machineInCredentialScope(ctx, run.MachineID) {
 					return nil, errors.New("machine_scope_denied")
 				}
-				return machineUpdateReceipt(run)
+				return a.machineUpdateReceipt(run)
 			}
 		}
 		return a.confirmAgentPreviewOnce(ctx, credential+"/"+owner, args.Confirm, wbUpdateMachine, func(key string, ticket agentStartPreview) (any, error) {

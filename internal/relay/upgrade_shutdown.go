@@ -210,7 +210,7 @@ func (a *App) prepareShutdownList(ctx context.Context, machineID string, attempt
 	previous := make(map[string]*autoUpgradeResume, len(records))
 	written := make(map[string]*autoUpgradeResume, len(records))
 	rollback := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+		ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
 		defer cancel()
 		for id, old := range previous {
 			if _, err := a.sessions.updateSessionContext(ctx, id, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
@@ -446,7 +446,7 @@ func (a *App) sendAttemptForceLocked(machineID, attemptID, detail string) (bool,
 		return false, wait
 	}
 	frame := wire.DaemonUpgrade{TargetVersion: attempt.Target, NoDelta: !a.cfg.UpdateDelta, Force: true,
-		RunID: attempt.RunID, ExpiresAt: attempt.ReservedAt.Add(fleetUpdatePolicy.InstallTimeout).Format(time.RFC3339Nano)}
+		RunID: attempt.RunID, ExpiresAt: attempt.ReservedAt.Add(a.updatePolicy.InstallTimeout).Format(time.RFC3339Nano)}
 	if attempt.Owner == "manual" {
 		frame.Reason = wire.UpgradeReasonUserForced
 	}
@@ -793,7 +793,7 @@ func (a *App) recoverUpgradeAttemptLocked(m Machine, now time.Time, runOwner str
 
 // expireIncompleteUpgradeList reports whether every row was expired.
 func (a *App) expireIncompleteUpgradeList(rows []Session) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+	ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
 	defer cancel()
 	ok := true
 	for _, row := range rows {
@@ -902,7 +902,7 @@ func (a *App) finishUpgradeAttempt(machineID string, attempt *upgradeAttempt, ou
 	} else if a.currentUpgradeAttempt(machineID) == attempt {
 		attempt.Phase = "shutdown_sent"
 		attempt.FinishOutcome = outcome
-		attempt.RosterRetryAt = a.sessions.now().Add(fleetUpdatePolicy.Heartbeat)
+		attempt.RosterRetryAt = a.sessions.now().Add(a.updatePolicy.Heartbeat)
 		retryClaim = true
 	}
 	unlock()
@@ -910,7 +910,7 @@ func (a *App) finishUpgradeAttempt(machineID string, attempt *upgradeAttempt, ou
 	// attempt has released the machine.
 	a.startShutdownResumes(machineID, resumes)
 	if retryClaim {
-		a.scheduleUpgradeRetry(machineID, fleetUpdatePolicy.Heartbeat)
+		a.scheduleUpgradeRetry(machineID, a.updatePolicy.Heartbeat)
 		return
 	}
 	a.wakeUpgrade(machineID)
