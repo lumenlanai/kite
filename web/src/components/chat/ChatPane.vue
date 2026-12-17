@@ -1054,6 +1054,13 @@ const turnFailure = computed(() => {
   const f = failureShownOf(phase.value, phaseStore.failures[sid.value], lastTurnEndReason.value)
   return f && hostedContainer.value ? { ...f, code: hostedFailureCode(f.code, true) } : f
 })
+type PageIntent = { intent: true }
+function onOlder(o?: PageIntent) {
+  conv.loadOlder(sid.value, props.source, o)
+}
+function onNewer(o?: PageIntent) {
+  conv.loadNewer(sid.value, props.source, o)
+}
 function onFailureAction(a: DsrAction) {
   if (a === 'resend') {
     const failed = lastFailedDeliveryId()
@@ -1185,8 +1192,8 @@ onBeforeUnmount(() => {
       @update-machine="goUpdateMachine(machineId)"
       @fill-key="onFillKey"
       @failure-action="onFailureAction"
-      @older="(o: { intent: true } | undefined) => conv.loadOlder(sid, source, o)"
-      @newer="(o: { intent: true } | undefined) => conv.loadNewer(sid, source, o)"
+      @older="onOlder"
+      @newer="onNewer"
       @retry-sync="conv.retrySync(convKey(sid, source))"
       @jump="(seq: number) => conv.jumpTo(sid, source, seq)"
       @jump-clear="conv.clearJump(sid, source)"
