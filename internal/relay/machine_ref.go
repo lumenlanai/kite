@@ -16,7 +16,7 @@ type machineRefResult struct {
 }
 
 func (a *App) machineMergedAway(ctx context.Context, id string) (bool, error) {
-	if a.agentAuth == nil {
+	if a.agentAuth == nil || a.agentAuth.db == nil {
 		return false, nil
 	}
 	var found int

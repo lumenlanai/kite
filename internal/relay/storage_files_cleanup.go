@@ -52,10 +52,6 @@ func (p *trashStore) previewStorageTx(ctx context.Context, tx *sql.Tx, owner, ac
 	return t, nil
 }
 func (p *trashStore) previewStorage(ctx context.Context, owner, actorKind, actorID, mode string, selections []storageSelection, unknown bool, external ...map[string][]storageFileRef) (storageCleanup, error) {
-	return p.previewStorageWith(ctx, owner, actorKind, actorID, mode, selections, unknown, nil, external...)
-}
-
-func (p *trashStore) previewStorageWith(ctx context.Context, owner, actorKind, actorID, mode string, selections []storageSelection, unknown bool, before func(*sql.Tx) error, external ...map[string][]storageFileRef) (storageCleanup, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return storageCleanup{}, err
@@ -63,11 +59,6 @@ func (p *trashStore) previewStorageWith(ctx context.Context, owner, actorKind, a
 	defer func() { _ = tx.Rollback() }()
 	if err = storageFileLock(ctx, tx, owner); err != nil {
 		return storageCleanup{}, err
-	}
-	if before != nil {
-		if err = before(tx); err != nil {
-			return storageCleanup{}, err
-		}
 	}
 	t, err := p.previewStorageTx(ctx, tx, owner, actorKind, actorID, mode, selections, unknown, external...)
 	if err != nil {

@@ -312,41 +312,6 @@ func (m mysqlConvStore) detach(ctx context.Context, machine string, below int64)
 	return err
 }
 
-// freezeConvStreamsTx runs under the owner's storage lock in the preview transaction.
-func freezeConvStreamsTx(ctx context.Context, tx *sql.Tx, owner string, sessions []string) error {
-	in, args := archiveIDPlaceholders(sessions)
-	rows, err := tx.QueryContext(ctx, `SELECT session_id FROM conv_streams WHERE owner=? AND session_id IN (`+in+`)
-		AND state IN ('live','backfilling','sealed','archived','detached','frozen')
-		ORDER BY session_id FOR UPDATE`, append([]any{owner}, args...)...)
-	if err != nil {
-		return err
-	}
-	var selected []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			break
-		}
-		selected = append(selected, id)
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil || len(selected) == 0 {
-		return err
-	}
-
-	in, args = archiveIDPlaceholders(selected)
-	for _, table := range []string{"conv_archive_parts", "conv_blobs"} {
-		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET state='reaping' WHERE session_id IN (`+in+`) AND state='writing'`, args...); err != nil {
-			return err
-		}
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE conv_streams SET state='frozen',updated_at=NOW(6) WHERE session_id IN (`+in+`)`, args...)
-	return err
-}
-
 func lockMachineConvStreamsTx(ctx context.Context, tx *sql.Tx, machines []string) ([]string, error) {
 	in, args := archiveIDPlaceholders(machines)
 	return readIDList(ctx, tx, `SELECT session_id FROM conv_streams WHERE machine_id IN (`+in+`) ORDER BY session_id FOR UPDATE`, args...)
