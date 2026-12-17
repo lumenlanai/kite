@@ -116,6 +116,23 @@ func (a *App) runOpsAddonBackfill(parent context.Context, now time.Time) {
 	}
 	readCtx := dbpolicy.WithCrossCut(ctx, "addon_backfill.go", dbpolicy.CrossRead)
 	rows, err := a.addons.db.QueryContext(readCtx, "SELECT "+mcpServiceColumns+
+		" FROM mcp_services WHERE addon_install_id IS NOT NULL AND catalog_id IN ("+mcpSQLSlots(len(names))+") ORDER BY id", names...)
+	linked, err := mcpRows(rows, err, scanMCPService)
+	if err != nil {
+		a.log.Warn("Unable to read operations connections", zap.Error(err))
+		return
+	}
+	failed := false
+	for _, service := range linked {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := a.syncBackfilledInstall(ctx, service); err != nil {
+			failed = true
+			a.log.Warn("Unable to reconcile a migrated operations connection", zap.String("serviceId", service.ID), zap.Error(err))
+		}
+	}
+	rows, err = a.addons.db.QueryContext(readCtx, "SELECT "+mcpServiceColumns+
 		" FROM mcp_services WHERE addon_install_id IS NULL AND catalog_id IN ("+mcpSQLSlots(len(names))+") ORDER BY id", names...)
 	services, err := mcpRows(rows, err, scanMCPService)
 	if err != nil {
@@ -127,7 +144,6 @@ func (a *App) runOpsAddonBackfill(parent context.Context, now time.Time) {
 		err       error
 	}
 	loaded := make(map[string]packageResult)
-	failed := false
 	for _, service := range services {
 		if ctx.Err() != nil {
 			return
@@ -144,6 +160,93 @@ func (a *App) runOpsAddonBackfill(parent context.Context, now time.Time) {
 	if !failed {
 		state.next = time.Time{}
 	}
+}
+
+// syncBackfilledInstall carries what an older relay changed on a migrated
+// connection over to its installation. The older relay only writes the
+// connection row, so that row is the newest word on whether the connection is
+// on and which computer runs it. The connection row itself is never written; a
+// consistent pair is left untouched.
+func (a *App) syncBackfilledInstall(parent context.Context, service mcpService) error {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	ctx = dbpolicy.WithCrossCut(ctx, "addon_backfill.go", dbpolicy.CrossMigration)
+	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil || install.State == "revoked" {
+		return err
+	}
+	enabled := service.State != "disabled"
+	guide := "enabled"
+	if !enabled {
+		guide = "disabled"
+	}
+	runOn := backfillRunOn(service)
+	moved := install.RunKind != runOn.Kind || install.RunMachineID.String != runOn.MachineID
+	prior, next := install, install
+	if moved {
+		next.RunKind, next.RunMachineID = runOn.Kind, mcpNullableString(runOn.MachineID)
+	}
+	switch {
+	case !enabled && install.State != "disabled":
+		next.State, next.PrepareID = "disabled", sql.NullString{}
+	case enabled && (install.State == "disabled" || moved):
+		next.State, next.PrepareID = "active", sql.NullString{}
+		if next.RunKind == "machine" {
+			next.State = "installing"
+			next.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
+		}
+	}
+	changed := moved || next.State != install.State
+	if changed {
+		next.Code = sql.NullString{}
+		next.PendingVersion, next.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
+		next.UpdatedAtMS = max(mcpNow(), install.UpdatedAtMS+1)
+	}
+	syncGuides := func(tx interface {
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+	}) (bool, error) {
+		result, err := tx.ExecContext(ctx, "UPDATE skills SET state=?,updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE addon_install_id=? AND state<>?",
+			guide, mcpNow(), install.ID, guide)
+		if err != nil {
+			return false, err
+		}
+		n, err := result.RowsAffected()
+		return n > 0, err
+	}
+	if !changed {
+		touched, err := syncGuides(a.addons.db)
+		if err == nil && touched {
+			a.notifyMCPChanged(ctx, []string{install.InstalledBy})
+		}
+		return err
+	}
+	if err := a.addons.updateInstall(ctx, next, install.UpdatedAtMS, func(tx *sql.Tx) error {
+		_, err := syncGuides(tx)
+		return err
+	}); err != nil {
+		return err
+	}
+	a.log.Info("Reconciled a migrated operations connection", zap.String("serviceId", service.ID), zap.String("installId", install.ID))
+	if next.State == "disabled" {
+		a.addons.clearRetry(install.ID)
+	}
+	if moved || next.State == "disabled" {
+		a.addons.pendingUpgrades.Delete(prior.PrepareID.String)
+		a.stopAddon(prior, "", moved)
+		a.mcp.upstream.dropService(service.ID)
+	}
+	if next.State == "installing" {
+		manifest, err := next.manifest()
+		if err != nil {
+			return err
+		}
+		go a.prepareAddon(a.backgroundParent(), next, service, manifest)
+	}
+	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
+	return nil
 }
 
 func (a *App) cleanAddonBackfillLinks(ctx context.Context) error {

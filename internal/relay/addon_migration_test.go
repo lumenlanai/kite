@@ -380,6 +380,55 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Equal(t, "installing", enabled.State)
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
 		mcpCheck.Equal(t, installs["github"].ID, prepare.InstallID)
+		// 回滚到旧版期间只改了服务行；再前滚时以服务行为准同步安装行与说明，服务行本身不动。
+		second := seedOwnedMachine(app, member, "m-mcp-second", "")
+		second.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		machineID, cloudID := installs["github"].ID, installs["postmark"].ID
+		for _, query := range []string{
+			"UPDATE addon_installs SET state='disabled',prepare_id=NULL WHERE id='" + machineID + "'",
+			"UPDATE skills SET state='disabled' WHERE addon_install_id='" + machineID + "'",
+			"UPDATE mcp_services SET state='enabled',egress_machine_id='m-mcp-second' WHERE id='" + services["github"].ID + "'",
+			"UPDATE mcp_services SET state='disabled' WHERE id='" + services["postmark"].ID + "'",
+		} {
+			_, err = app.addons.db.ExecContext(ctx, query)
+			mcpCheck.NoError(t, err)
+		}
+		written := func(table string) (total int64) {
+			t.Helper()
+			mcpCheck.NoError(t, app.addons.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(updated_at_ms),0) FROM "+table).Scan(&total))
+			return total
+		}
+		guide := func(id string) (state string) {
+			t.Helper()
+			mcpCheck.NoError(t, app.addons.db.QueryRowContext(ctx, "SELECT state FROM skills WHERE addon_install_id=?", id).Scan(&state))
+			return state
+		}
+		serviceRows := written("mcp_services")
+		collectDaemonFrames(daemon)
+		app.backfillOpsAddons(ctx)
+		mcpCheck.Equal(t, serviceRows, written("mcp_services"))
+		moved, err := app.addons.getInstall(ctx, machineID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "installing", moved.State)
+		mcpCheck.Equal(t, "m-mcp-second", moved.RunMachineID.String)
+		mcpCheck.Equal(t, "enabled", guide(machineID))
+		mcpCheck.NoError(t, groupAwaitFrame(t, second, wire.TypeAddonPrepare).Decode(&prepare))
+		mcpCheck.Equal(t, machineID, prepare.InstallID)
+		stopped, err := app.addons.getInstall(ctx, cloudID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "disabled", stopped.State)
+		mcpCheck.Equal(t, "disabled", guide(cloudID))
+		time.Sleep(300 * time.Millisecond)
+		for _, frame := range append(collectDaemonFrames(daemon), collectDaemonFrames(second)...) {
+			mcpCheck.NotContains(t, string(frame.Payload), cloudID)
+		}
+		// 再跑一次：两边已一致，不写库、不发帧。
+		installRows, guideRows := written("addon_installs"), written("skills")
+		app.backfillOpsAddons(ctx)
+		time.Sleep(300 * time.Millisecond)
+		mcpCheck.Equal(t, installRows, written("addon_installs"))
+		mcpCheck.Equal(t, guideRows, written("skills"))
+		mcpCheck.Len(t, append(collectDaemonFrames(daemon), collectDaemonFrames(second)...), 0)
 		mcpCheck.Zero(t, downloads)
 	})
 	t.Run("frozen preview and reconciliation", func(t *testing.T) {
