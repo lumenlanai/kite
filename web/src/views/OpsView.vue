@@ -4,6 +4,7 @@
 // 提示一律浮层，不往文档流里插条幅。
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { pluginsLink } from '../components/plugins/pluginsLink'
 import { locale, t, type MessageKey } from '../i18n'
 import { toast, toastError } from '../composables/useToast'
 import { newKey } from '../util/idempotencyKey'
@@ -17,6 +18,8 @@ import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsKindCo
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
 import type { ScopeOption } from '../components/mcp/McpServiceDialog.vue'
 import AddConnectionDialog from '../components/ops/AddConnectionDialog.vue'
+import PluginCards from '../components/plugins/PluginCards.vue'
+import { pluginsApi, type PluginView } from '../api/plugins'
 import OpsPolicyDialog from '../components/ops/OpsPolicyDialog.vue'
 import ServerReleaseDialog from '../components/ops/ServerReleaseDialog.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -54,6 +57,12 @@ async function load(refresh = false, connectedCatalog?: string) {
   }
 }
 onMounted(() => void load())
+
+// 这一家服务装的插件带的「连接卡片」（ops_connection）：插件视图按服务号对上，读不到就不显示卡片，不影响本页其它内容。
+const plugins = ref<PluginView[]>([])
+async function loadPlugins() { plugins.value = await pluginsApi.list().catch(() => []) }
+onMounted(() => void loadPlugins())
+const curPlugin = computed(() => (cur.value ? plugins.value.find((x) => x.serviceId === cur.value!.serviceId && x.cards.some((k) => k.position === 'ops_connection')) : undefined))
 
 const entryOf = (c: OpsConnection) => catalog.value.find((e) => e.id === c.catalogId)
 const provides = (c: OpsConnection, k: OpsProvide) => !!entryOf(c)?.provides.includes(k)
@@ -188,9 +197,14 @@ const updated = (iso: string) => {
 }
 const days = (iso?: string) => (iso ? Math.max(0, Math.ceil((Date.parse(iso) - Date.now()) / 86400000)) : 0)
 
-// ── 设置 / 去处理：都落到设置 · MCP 服务（那一项服务）或保管应用 ──
+// ── 设置 / 去处理：都落到插件（选中那一项；focus=egress 直接打开它的「从哪里访问」）或保管应用 ──
+const here = () => ({ path: route.path, query: { ...route.query } })
 function openSettings(serviceId?: string, focus?: 'egress') {
-  void router.push({ path: route.path, query: { ...route.query, settings: 'agents', ...(serviceId ? { mcp: serviceId } : {}), mcpFocus: focus } })
+  void router.push(pluginsLink({ ...(serviceId ? { plugin: serviceId } : {}), ...(focus ? { focus } : {}) }, here()))
+}
+// 页头「添加服务」：打开插件的添加，筛到「运维」。按某一家「连接」/ 换凭据仍走本页的连接弹框（只有选凭据这一步，一层）。
+function openPluginsAdd() {
+  void router.push(pluginsLink({ add: 'find', category: 'ops' }, here()))
 }
 const needsYouLine: Record<string, MessageKey> = {
   sync: 'ops.line.needsYou.sync',
@@ -286,6 +300,14 @@ function routeConnect(id: string, card: string) {
     void opsApi.test(mine.serviceId).catch(() => {})
   }
 }
+// 从设置 · 插件的「去运维页」来：?service=<服务号> 选中那一家，读一次就从地址栏抹掉。
+watch([() => route.query.service, phase], ([id, ph]) => {
+  if (typeof id !== 'string' || !id || ph !== 'ready') return
+  if (shown.value.some((c) => c.serviceId === id)) choose(id)
+  const q = { ...route.query }
+  delete q.service
+  void router.replace({ path: route.path, query: q })
+}, { immediate: true })
 watch(() => route.query.connect, (id) => {
   if (typeof id !== 'string' || !id) return
   pendingConnect.value = { id, card: typeof route.query.card === 'string' ? route.query.card : '' }
@@ -485,7 +507,7 @@ const title = computed(() => t(OPS_NAV_KEY))
           <span v-else class="ops-ok">· {{ t('ops.sum.allOk') }}</span>
         </p>
       </div>
-      <button type="button" class="ops-btn ops-add" data-testid="ops-add" @click="openAdd()">{{ t('ops.add') }}</button>
+      <button type="button" class="ops-btn ops-add" data-testid="ops-add" @click="openPluginsAdd()">{{ t('ops.add') }}</button>
     </header>
 
     <LoadFailed v-if="phase === 'failed'" :message="t('ops.loadFailed')" :retry-label="t('ops.retry')" @retry="load()" />
@@ -573,6 +595,8 @@ const title = computed(() => t(OPS_NAV_KEY))
               <span class="ops-fresh">{{ cur.billing?.status === 'unreachable' && cur.billing.fetchedAt ? updated(cur.billing.fetchedAt) : '' }}</span>
             </template>
           </div>
+
+          <PluginCards v-if="curPlugin" :key="curPlugin.installId" :plugin="curPlugin" position="ops_connection" class="ops-pcards" />
 
           <div class="ops-tabs">
             <button v-if="provides(cur, 'resources')" type="button" class="ops-tab" :class="{ on: tab === 'resources' }" data-testid="ops-tab-resources" @click="pickTab('resources')">{{ t('ops.tab.resources') }} <small>{{ resourceTotal(cur.resources) }}</small></button>
@@ -762,4 +786,5 @@ const title = computed(() => t(OPS_NAV_KEY))
   .ops-rail-sep, .ops-rail-foot, .ops-ri.off { display: none; }
   .ops-table td:nth-child(4), .ops-table th:nth-child(4), .ops-table td:nth-child(5), .ops-table th:nth-child(5) { display: none; }
 }
+.ops-pcards { flex: none; margin-top: 12px; }
 </style>

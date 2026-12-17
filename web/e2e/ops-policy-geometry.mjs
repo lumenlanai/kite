@@ -41,6 +41,8 @@ const TOOLS = [
   { name: 'rm', label: L('删除', 'Delete'), risk: 'delete' },
 ]
 const CATALOG = [{ id: 'cloud_a', name: L('Cloud A', 'Cloud A'), blurb: L('', ''), source: 'kite', authKind: 'token', fields: [{ key: 'token', label: L('令牌', 'Token'), secret: true }], provides: ['billing', 'resources', 'activity'], tools: TOOLS, help: L('', '') }]
+// 还没接入的一家：只在连接弹框那一段（地址带 cloudB=1，应用不认它）才出现在目录里，权限弹框那一段的页面不变
+const CLOUD_B = { ...CATALOG[0], id: 'cloud_b', name: L('Cloud B', 'Cloud B') }
 const ROWS = Array.from({ length: 12 }, (_, i) => ({ id: `i-${i}`, kind: 'server', name: `web-${i}`, state: 'running', region: 'cn-hangzhou', actions: ['stop'] }))
 const POLICY = { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }
 const CONN = {
@@ -63,7 +65,7 @@ async function session(size, theme, lang, query, body) {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   const json = (data, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(data) })
-  await page.route('**/ops/catalog', (r) => r.fulfill(json({ entries: CATALOG })))
+  await page.route('**/ops/catalog', (r) => r.fulfill(json({ entries: query.includes('cloudB=1') ? [...CATALOG, CLOUD_B] : CATALOG })))
   await page.route('**/ops/overview**', (r) => r.fulfill(json({ connections: [CONN] })))
   await page.route('**/ops/calls**', (r) => r.fulfill(json({ calls: [] })))
   await page.route('**/ops/connections/*/policy', (r) => r.fulfill(json({ ...CONN, policy: { ...POLICY, write: 'ask' } })))
@@ -86,6 +88,8 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     check((await overflowOf(page)) <= 0, `${tag} 运维页横向溢出 ${await overflowOf(page)}px`)
     await page.locator(`${T('ops-rail-item')}[data-service="svc_cloud_a"]`).click()
     await page.locator(T('ops-res-row')).first().waitFor()
+    // 这一家的插件带的连接卡片读回来才算页面定型（示例里这一家带了卡片）；先等它，再量打开弹框前的位置
+    await page.locator(T('plugin-cards')).waitFor({ timeout: 8000 })
     const main = async () => ({ rows: await rects(page, T('ops-res-row')), bill: await rects(page, T('ops-billing')), rail: await rects(page, T('ops-rail-item')), page: await rects(page, T('ops-page')) })
     const before = await main()
     await page.locator(T('ops-policy-open')).click()
@@ -116,14 +120,14 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
   at(`凭据一行 ${size}/${theme}/${lang}`)
   const credRow = async (query, mark) => {
     let got = []
-    await session(size, theme, lang, query, async (page, tag) => {
+    await session(size, theme, lang, `${query}&cloudB=1`, async (page, tag) => {
       // 云版才有「从凭据保管里选」这一行：示例环境里能力位没问到时按没有，这里显式打开（与线上云版一致）。
       await page.evaluate(() => {
         const store = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s.get('webCaps')
         if (store) store.mcpCredentialVault = true
       })
-      await page.locator(T('ops-add')).click()
-      await page.locator(T('ops-cat-option')).first().click()
+      // 页头「添加服务」改去插件页；连接弹框由「去连接」的地址（?connect=）打开（能力位打开之后再进）
+      await page.evaluate(() => document.querySelector('#app').__vue_app__.config.globalProperties.$router.push({ path: '/ops', query: { ...Object.fromEntries(new URLSearchParams(location.search)), connect: 'cloud_b' } }))
       const row = page.locator(T('ops-add-cred'))
       await row.waitFor({ timeout: 20_000 })
       if (mark) {

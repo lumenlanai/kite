@@ -18,6 +18,8 @@
   --kite-topbar-h:52px;
   --kite-fit-h:calc(100dvh - var(--kite-topbar-h) - var(--kite-banner-h, 0px));
   --paper:#F4F7FA; --paper-2:#FFFFFF; --paper-3:#EDF2F7;
+  /* 插件图标的底板：图标始终衬在浅色底上（很多图标是透明底、深色线条），深浅两套主题都不反色、不加滤镜 */
+  --icon-plate:#FFFFFF;
   --ink:#18222E; --ink-2:#46566A; --ink-faint:#8A99A8;
   --azure:#2F7CC2; --azure-soft:#9FC0DF; --azure-wash:#EAF2FA;
   /* 头像底色：两种模式、两种主题都用这一个（创作模式把 --azure 映射成了创作色，头像不跟着变） */
@@ -125,6 +127,7 @@
   /* 基底：浅色下 paper-3 比 paper-2 **暗**（凹陷/hover），暗色下反过来比它**亮**（抬升）。
      两边都读作「与基面可辨的另一层」，语义不变、方向自然翻转。 */
   --paper:#121A26; --paper-2:#19232F; --paper-3:#22303E;
+  --icon-plate:#ECEAE4;
   /* 浮层提示专用：比它压着的顶栏（paper-2 #19232F）只深一档（明度降约 7%），与背景的区分靠提亮的描边与阴影。
      正文 ink 13.42:1；提醒字色用 --gold-ink 9.17:1。 */
   --toast-bg:#17212C; --toast-line:#44566A; --toast-warn-ink:var(--gold-ink);

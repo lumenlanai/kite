@@ -20,6 +20,8 @@ export type SettingsTab =
   | 'sayHi'
   | 'notify'
   | 'agents'
+  // 插件：智能体能用的能力与说明（插件包、自建服务、自建说明），原「智能体接入」里的 MCP 服务、Skills 两个页签并到这里。
+  | 'plugins'
   | 'connections'
   | 'memory'
   | 'security'
@@ -33,6 +35,7 @@ const TABS: SettingsTab[] = [
   'approval',
   'sayHi',
   'notify',
+  'plugins',
   'agents',
   'connections',
   'memory',
