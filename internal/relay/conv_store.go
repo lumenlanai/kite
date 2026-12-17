@@ -131,6 +131,7 @@ type convStoreTx interface {
 	itemSequence(generation int, idHash string) (int64, error)
 	writeLiveForkHide(src wire.ConvSrc, gen int, through int64) (wire.ConvSeqRange, error)
 	writeItem(it convStoredItem) error
+	reanchorItem(seq int64, gen int, src wire.ConvSrc) error
 	writeHide(span wire.ConvSeqRange, gen int) error
 	bumpStatePending() error
 }
@@ -249,6 +250,14 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, p
 		s.MaxSeq = max(s.MaxSeq, it.Item.Seq)
 	}
 
+	// Reanchors go before the hides: a fork in this batch finds the carried
+	// items at their current position.
+	for _, r := range req.Reanchor {
+		if err := reanchorConvItem(tx, req.Gen, r); err != nil {
+			return convIngestResult{}, err
+		}
+	}
+
 	hides := slices.Clone(req.Hides)
 	if req.Rebuild != nil {
 		if req.Hide.FromSeq > 0 {
@@ -300,6 +309,27 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, p
 	return out, nil
 }
 
+// reanchorConvItem moves a row carried unchanged from an earlier generation to
+// gen and its current source position. Content is never written here: a row
+// at another version, or one already in gen, is left as it is.
+func reanchorConvItem(tx convStoreTx, gen int, r wire.ConvReanchor) error {
+	key, err := tx.itemKey(r.Seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	hash := sha256Hex([]byte(r.ID))
+	if key.IDHash != hash || key.Ver != r.Ver || key.Gen >= gen {
+		return nil
+	}
+	if _, err := tx.itemSequence(gen, hash); !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return tx.reanchorItem(r.Seq, gen, r.Src)
+}
+
 func validConvIngest(req wire.ConvIngest) bool {
 	targetGen := req.Gen
 	if req.Rebuild != nil {
@@ -314,8 +344,13 @@ func validConvIngest(req wire.ConvIngest) bool {
 	}
 	if req.Batch <= 0 || req.Gen < 0 || req.Through < 0 || req.Cursor.Gen != targetGen ||
 		req.Cursor.File < 0 || req.Cursor.File > 32767 || req.Cursor.ReadOff < 0 ||
-		len(req.Items) > convMaxBatchItems || (req.End != nil && req.End.EndedAt <= 0) {
+		len(req.Items) > convMaxBatchItems || len(req.Reanchor) > convMaxBatchItems || (req.End != nil && req.End.EndedAt <= 0) {
 		return false
+	}
+	for _, r := range req.Reanchor {
+		if r.ID == "" || r.Seq <= 0 || r.Ver <= 0 || r.Src.File < 0 || r.Src.File > 32767 || r.Src.Pos < 0 {
+			return false
+		}
 	}
 	for _, input := range req.Items {
 		it := input.Item

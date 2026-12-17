@@ -131,26 +131,34 @@ func TestConvIngestIdempotentBySessionSeq(t *testing.T) {
 			mcpCheck.Equal(t, "ok", rebuilt.ack.Result)
 			update := wire.ConvIngest{SessionID: sid, Batch: 4, Gen: 1, Through: 3, Cursor: wire.ConvCursor{Gen: 1},
 				Hides: []wire.ConvSeqRange{{From: 3, To: 3}},
-				Items: []wire.ConvIngestItem{{Item: wire.ConvItem{ID: "first", Seq: 1, Ver: 3, Kind: wire.ConvKindUser, Text: "carried edit"}}}}
+				Items: []wire.ConvIngestItem{{Item: wire.ConvItem{ID: "first", Seq: 1, Ver: 3, Kind: wire.ConvKindUser, Text: "carried edit"}, Src: wire.ConvSrc{Pos: 30}}}}
 			updated, err := a.convStore.apply(ctx, "m-waits", update)
 			mcpCheck.NoError(t, err)
 			mcpCheck.Equal(t, 0, len(updated.ack.Rejected), "carried update")
 			var generation int
-			var version int64
+			var version, pos int64
 			switch store := a.convStore.(type) {
 			case mysqlConvStore:
-				mcpCheck.NoError(t, store.db.QueryRowContext(ctx, `SELECT gen,ver FROM conv_items WHERE session_id=? AND seq=1`, sid).Scan(&generation, &version))
+				mcpCheck.NoError(t, store.db.QueryRowContext(ctx, `SELECT gen,ver,src_pos FROM conv_items WHERE session_id=? AND seq=1`, sid).Scan(&generation, &version, &pos))
 			case *memConvStore:
 				item := store.sessions[sid].items[1]
-				generation, version = item.Gen, item.Item.Ver
+				generation, version, pos = item.Gen, item.Item.Ver, item.Src.Pos
 			}
 			mcpCheck.Equal(t, 1, generation, "carried update generation")
 			mcpCheck.Equal(t, int64(3), version, "carried update version")
+			mcpCheck.Equal(t, int64(30), pos, "carried update source")
 			state, err = a.handleConvStreamOpen(ctx, "m-waits", "userA", 0, open)
 			if err != nil || len(state.Committed) != 2 || state.Committed[0].Seq != 1 || state.Committed[0].Ver != 3 ||
 				state.Committed[1].Seq != 2 || state.Committed[1].Ver != 1 {
 				t.Fatalf("reopen committed: %+v %v", state.Committed, err)
 			}
+			// Only the carried row still at its version moves; a fork in the
+			// same batch then finds it at its current position.
+			forked, err := a.convStore.apply(ctx, "m-waits", wire.ConvIngest{SessionID: sid, Batch: 5, Gen: 1, Through: 3,
+				Cursor: wire.ConvCursor{Gen: 1}, HideFromSrc: &wire.ConvSrc{Pos: 35}, Reanchor: []wire.ConvReanchor{
+					{ID: "first", Seq: 1, Ver: 2, Src: wire.ConvSrc{Pos: 99}}, {ID: "old-visible", Seq: 2, Ver: 1, Src: wire.ConvSrc{Pos: 40}}}})
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, []wire.ConvSeqRange{{From: 2, To: 3}}, forked.hides, "fork inside the carried prefix")
 			dc.convStoreCap = true
 			waiting := wire.ConvItem{ID: "waiting", Seq: 4, Ver: 1, Kind: wire.ConvKindWaiting,
 				Permission: &wire.PermissionRequest{ReqID: "permission", SessionID: sid, Action: "exec", Command: convRedactionFixture},

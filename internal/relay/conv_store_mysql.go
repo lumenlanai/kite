@@ -235,6 +235,12 @@ func (m mysqlConvTx) writeLiveForkHide(src wire.ConvSrc, gen int, through int64)
 	return span, m.writeHide(span, gen)
 }
 
+func (m mysqlConvTx) reanchorItem(seq int64, gen int, src wire.ConvSrc) error {
+	_, err := m.tx.ExecContext(m.ctx, `UPDATE conv_items SET gen=?,src_file=?,src_pos=? WHERE session_id=? AND seq=?`,
+		gen, src.File, src.Pos, m.stream.ID, seq)
+	return err
+}
+
 func (m mysqlConvTx) writeItem(it convStoredItem) error {
 	var nav []byte
 	if it.Nav != nil {
@@ -247,7 +253,8 @@ func (m mysqlConvTx) writeItem(it convStoredItem) error {
 	_, err := m.tx.ExecContext(m.ctx, `INSERT INTO conv_items
 		(session_id,seq,gen,id_hash,ver,kind,src_file,src_pos,nav_off,nav_json,body_hash,body)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-		ON DUPLICATE KEY UPDATE gen=VALUES(gen),ver=VALUES(ver),kind=VALUES(kind),nav_json=VALUES(nav_json),body_hash=VALUES(body_hash),body=VALUES(body)`,
+		ON DUPLICATE KEY UPDATE src_file=IF(gen<VALUES(gen),VALUES(src_file),src_file),src_pos=IF(gen<VALUES(gen),VALUES(src_pos),src_pos),
+			gen=VALUES(gen),ver=VALUES(ver),kind=VALUES(kind),nav_json=VALUES(nav_json),body_hash=VALUES(body_hash),body=VALUES(body)`,
 		m.stream.ID, it.Item.Seq, it.Gen, it.IDHash, it.Item.Ver, it.Item.Kind, it.Src.File, it.Src.Pos,
 		it.NavOff, nav, it.BodyHash, it.Body)
 	if err != nil {

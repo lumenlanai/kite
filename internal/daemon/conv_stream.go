@@ -48,33 +48,38 @@ type convBodyTry struct {
 }
 
 type convStream struct {
-	mu          sync.Mutex
-	link        *RelayLink
-	proj        *convproj.Projection
-	session     string
-	mode        string
-	req         wire.ConvStreamOpen
-	wake        chan struct{}
-	done        chan struct{}
-	first       time.Time
-	openAt      time.Time
-	initial     bool
-	awaitHello  bool
-	resync      *wire.ConvStreamState
-	committed   []wire.ConvSeqID
-	pending     map[int64]struct{}
-	hides       []wire.ConvSeqRange
-	frozen      []wire.ConvIngest
-	sealing     bool
-	reseed      bool
-	genFrom     int64
-	bodyQueue   map[string]convproj.ConvBody
-	bodyDone    map[string]string
-	bodyRetryAt time.Time
-	bodyTry     map[string]convBodyTry
-	incomplete  bool
-	bodyBytes   int64
-	inflight    *wire.ConvIngest
+	mu             sync.Mutex
+	link           *RelayLink
+	proj           *convproj.Projection
+	session        string
+	mode           string
+	req            wire.ConvStreamOpen
+	wake           chan struct{}
+	done           chan struct{}
+	first          time.Time
+	openAt         time.Time
+	initial        bool
+	awaitHello     bool
+	resync         *wire.ConvStreamState
+	resyncWith     func(wire.ConvStreamState)
+	resyncing      bool
+	resyncDeferred bool
+	helloResets    uint64 // hello.ack resets so far
+	resyncTaken    uint64 // helloResets when resyncWith took the state
+	committed      []wire.ConvSeqID
+	pending        map[int64]struct{}
+	hides          []wire.ConvSeqRange
+	reanchor       []wire.ConvReanchor
+	frozen         []wire.ConvIngest
+	sealing        bool
+	reseed         bool
+	bodyQueue      map[string]convproj.ConvBody
+	bodyDone       map[string]string
+	bodyRetryAt    time.Time
+	bodyTry        map[string]convBodyTry
+	incomplete     bool
+	bodyBytes      int64
+	inflight       *wire.ConvIngest
 	// settled and reconcile carry acknowledgements and committed versions
 	// from the dispatch goroutine to the run goroutine, which applies them to
 	// pending with the projection; onAck and onState only record them.
@@ -159,7 +164,7 @@ func (l *RelayLink) newConvStream(session, vendor, version, title, workspace str
 	return &convStream{
 		link: l, session: session, mode: convStreamOpening, initial: true, wake: make(chan struct{}, 1),
 		req:     wire.ConvStreamOpen{SessionID: session, Vendor: vendor, AgentVersion: version, Title: title, Workspace: workspace},
-		pending: make(map[int64]struct{}), bodyQueue: make(map[string]convproj.ConvBody), bodyDone: make(map[string]string), genFrom: 1,
+		pending: make(map[int64]struct{}), bodyQueue: make(map[string]convproj.ConvBody), bodyDone: make(map[string]string),
 	}
 }
 
@@ -244,6 +249,7 @@ func (s *convStream) add(p convproj.IngestProgress) {
 		}
 	}
 	s.hides = append(s.hides, p.Hides...)
+	s.reanchor = append(s.reanchor, p.Reanchor...)
 	for seq := range s.pending {
 		if len(p.Hides) == 0 {
 			break
@@ -326,12 +332,43 @@ func (s *convStream) restoreResync(state *wire.ConvStreamState) {
 	}
 }
 
+func (s *convStream) deferResync(state wire.ConvStreamState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resyncing = false
+	// A hello.ack since the state was taken belongs to a newer open; the old state is dropped.
+	if s.mode == convStreamOpening && s.resync == nil && s.resyncTaken == s.helloResets {
+		s.resync, s.resyncDeferred = &state, true
+		s.publishDiagLocked()
+	}
+}
+
+// wakeDeferredResync wakes the uploader to flush a resync that was waiting for live work.
+func (s *convStream) wakeDeferredResync() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resync != nil && s.resyncDeferred {
+		s.resyncDeferred = false
+		s.signal()
+	}
+}
+
+func (s *convStream) beginResync() {
+	s.mu.Lock()
+	clear(s.pending)
+	clear(s.touched)
+	s.resets++
+	s.settled, s.reconcile, s.reconcileDue = nil, nil, false
+	s.mu.Unlock()
+}
+
 func (s *convStream) finishResync(state wire.ConvStreamState) {
 	s.mu.Lock()
 	s.ackThrough = state.Through
-	clear(s.pending)
-	s.resets++
-	s.settled, s.reconcile, s.reconcileDue = nil, nil, false
+	s.resyncing = false
 	s.mode, s.initial = convStreamStreaming, false
 	s.first = time.Now()
 	s.force = true
@@ -423,7 +460,7 @@ func (s *convStream) flush(now time.Time) bool {
 		now = time.Now()
 	}
 	if s.sealing || s.parent != "" || now.Before(s.retryAt) ||
-		(len(s.frozen) == 0 && !s.force && s.endValue == nil && len(s.hides) == 0 && s.hideFromSrc == nil &&
+		(len(s.frozen) == 0 && !s.force && s.endValue == nil && len(s.hides) == 0 && len(s.reanchor) == 0 && s.hideFromSrc == nil &&
 			len(s.pending) < convIngestItems && (s.first.IsZero() || now.Sub(s.first) < 2*time.Second)) {
 		s.mu.Unlock()
 		return true
@@ -435,6 +472,7 @@ func (s *convStream) flush(now time.Time) bool {
 	}
 	seqs := s.batchSeqs(convIngestItems)
 	hides := slices.Clone(s.hides)
+	reanchor := slices.Clone(s.reanchor[:min(len(s.reanchor), convIngestItems)])
 	hideFromSrc := s.hideFromSrc
 	end, caught := s.endValue, s.caughtUp
 	limit := convIngestItems
@@ -463,10 +501,10 @@ func (s *convStream) flush(now time.Time) bool {
 	s.force = false
 	s.mu.Unlock()
 
-	req := wire.ConvIngest{SessionID: s.session, Batch: batch, Gen: positions[0].Cursor.Gen, Hides: hides, HideFromSrc: hideFromSrc}
+	req := wire.ConvIngest{SessionID: s.session, Batch: batch, Gen: positions[0].Cursor.Gen, Reanchor: reanchor, Hides: hides, HideFromSrc: hideFromSrc}
 	support := s.proj.Snapshot(wire.ConvSnapshotRequest{TurnOnly: true}).Support
 	req.Support = &support
-	oversize := fitConvBatch(&req, items, positions, len(seqs), end, caught)
+	oversize := fitConvBatch(s.session, &req, items, positions, len(seqs), end, caught)
 	s.mu.Lock()
 	if s.mode != mode || s.sealing || len(s.frozen) > 0 {
 		s.mu.Unlock()
@@ -482,6 +520,7 @@ func (s *convStream) flush(now time.Time) bool {
 		req.End = &end
 	}
 	s.hides = s.hides[len(hides):]
+	s.reanchor = s.reanchor[len(reanchor):]
 	if s.hideFromSrc == hideFromSrc {
 		s.hideFromSrc = nil
 	}
@@ -511,7 +550,15 @@ func (s *convStream) flushOpeningLocked(now time.Time) bool {
 		go reread(end)
 		return false
 	}
-	if !s.link.convStoreAck.Load() || s.awaitHello || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
+	if s.resync != nil && s.resyncWith != nil && !s.resyncing && !s.resyncDeferred {
+		state := *s.resync
+		s.resync, s.resyncing = nil, true
+		s.resyncTaken = s.helloResets
+		s.mu.Unlock()
+		go s.resyncWith(state)
+		return true
+	}
+	if !s.link.convStoreAck.Load() || s.awaitHello || s.resync != nil || s.resyncing || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
 		s.mu.Unlock()
 		return true
 	}
@@ -699,7 +746,18 @@ func (s *convStream) startBatch(req wire.ConvIngest, now time.Time) {
 
 // fitConvBatch sizes the encoded frame, including its envelope and metadata.
 // A single item can exceed the batching target, but must fit the relay limit.
-func fitConvBatch(req *wire.ConvIngest, items []wire.ConvIngestItem, positions []convproj.IngestPosition, pending int, end *wire.ConvIngestEnd, caught bool) bool {
+func fitConvBatch(session string, req *wire.ConvIngest, items []wire.ConvIngestItem, positions []convproj.IngestPosition, pending int, end *wire.ConvIngestEnd, caught bool) bool {
+	oversize := false
+	for i, item := range items {
+		if wire.ConvItemTextBytes(item.Item) <= wire.ConvMaxItemText {
+			continue
+		}
+		if !oversize {
+			items = slices.Clone(items)
+			oversize = true
+		}
+		items[i] = convPreviewItem(session, item)
+	}
 	setSize := func(n int) {
 		req.Items = items[:n]
 		req.Through, req.Cursor = positions[n].Through, positions[n].Cursor
@@ -714,11 +772,11 @@ func fitConvBatch(req *wire.ConvIngest, items []wire.ConvIngestItem, positions [
 	}
 	if len(req.Items) == 1 && convIngestFrameSize(*req) > convMaxIngestFrame {
 		items = slices.Clone(items[:1])
-		items[0] = convPreviewItem(items[0])
+		items[0] = convPreviewItem(session, items[0])
 		setSize(1)
 		return true
 	}
-	return false
+	return oversize
 }
 
 func convIngestFrameSize(req wire.ConvIngest) int {
@@ -733,12 +791,13 @@ func convIngestFrameSize(req wire.ConvIngest) int {
 	return len(raw)
 }
 
-func convPreviewItem(input wire.ConvIngestItem) wire.ConvIngestItem {
+func convPreviewItem(session string, input wire.ConvIngestItem) wire.ConvIngestItem {
 	it := input.Item
 	text := it.Text
 	if text == "" {
 		text = it.Detail
 	}
+	text = redact.String(string(secretEgressText(session, []byte(text), secretExitArchive)))
 	if len(text) > 4096 {
 		text = text[:4096]
 		for !utf8.ValidString(text) {
@@ -787,10 +846,9 @@ func (s *convStream) sealGeneration() {
 	seqs := s.pendingSeqs()
 	clear(s.pending)
 	s.resets++
-	from := max(int64(1), s.genFrom)
 	nextBatch := s.nextBatch
 	hides, source := s.hides, s.hideFromSrc
-	s.hides, s.hideFromSrc = nil, nil
+	s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil
 	s.mu.Unlock()
 
 	items, positions := s.proj.IngestBatch(seqs, len(seqs))
@@ -806,15 +864,12 @@ func (s *convStream) sealGeneration() {
 	for offset := 0; offset < len(items); {
 		count := min(len(items)-offset, convIngestItems)
 		req := wire.ConvIngest{SessionID: s.session, Gen: gen, Batch: nextBatch + int64(len(frozen)) + 1}
-		oversize = fitConvBatch(&req, items[offset:offset+count], positions[offset:offset+count+1], -1, nil, false) || oversize
+		oversize = fitConvBatch(s.session, &req, items[offset:offset+count], positions[offset:offset+count+1], -1, nil, false) || oversize
 		frozen = append(frozen, req)
 		offset += len(req.Items)
 	}
 	cursor := wire.ConvCursor{Gen: gen + 1}
 	hide := wire.ConvHideRange{Gen: gen}
-	if maxSeq := s.proj.Snapshot(wire.ConvSnapshotRequest{TurnOnly: true}).LastSeq; maxSeq >= from {
-		hide.FromSeq, hide.ToSeq = from, maxSeq
-	}
 	frozen = append(frozen, wire.ConvIngest{SessionID: s.session, Gen: gen, Rebuild: &wire.ConvRebuild{NewGen: cursor.Gen},
 		Hide: &hide, Through: last.Through, Cursor: cursor})
 
@@ -822,7 +877,6 @@ func (s *convStream) sealGeneration() {
 	if oversize {
 		s.noteReject("item_too_large", false)
 	}
-	s.genFrom = max(from, hide.ToSeq+1)
 	s.frozen = append(s.frozen, frozen...)
 	s.mu.Unlock()
 	if oversize {
@@ -864,7 +918,7 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 			// in flight or frozen are void and the resync produces them again:
 			// they are dropped, and the wait for the next hello.ack is not timed
 			// as an upload.
-			s.inflight, s.frozen, s.hides, s.hideFromSrc = nil, nil, nil, nil
+			s.inflight, s.frozen, s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil, nil, nil
 			s.firstSentAt.Store(0)
 			s.sentAt, s.retryAt = time.Time{}, time.Time{}
 		}
@@ -989,7 +1043,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 			// seeded again on the relay's generation.
 			s.mode, s.initial, s.reseed = convStreamOpening, true, true
 			s.openAt, s.resync, s.committed = time.Time{}, nil, nil
-			s.frozen, s.hides, s.hideFromSrc = nil, nil, nil
+			s.frozen, s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil, nil
 		}
 	}
 	s.signal()
@@ -1215,6 +1269,8 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 			s.mode = convStreamOpening
 			s.awaitHello = false
 			s.resync = nil
+			s.resyncDeferred = false
+			s.helloResets++
 			s.committed = nil
 			s.openAt = time.Time{}
 			s.publishDiagLocked()
@@ -1257,6 +1313,7 @@ func (l *RelayLink) finishOrphanConvs() {
 		case work <- record:
 		}
 	}
+	l.finishOrphanACPConvs()
 }
 
 func (l *RelayLink) finishOrphanConv(record persistedSession) {
@@ -1347,6 +1404,7 @@ func (l *RelayLink) replayEndedConv(sessionID, vendor, workspace, path string, e
 		return
 	}
 	resolveConvPrefixParent(native, tail.path, prefix)
+	native.convRebuildSettled()
 	proj.ProcessExited(endedAt)
 	s.end(endedAt, wire.ConvRecordOutcome{}, clean && len(tail.partial) == 0 && !tail.slimming)
 	select {

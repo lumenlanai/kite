@@ -164,9 +164,22 @@ func (m *memConvTx) writeLiveForkHide(src wire.ConvSrc, gen int, through int64) 
 
 func (m *memConvTx) writeItem(it convStoredItem) error {
 	if prev, ok := m.session.items[it.Item.Seq]; ok {
-		it.NavOff, it.Src = prev.NavOff, prev.Src
+		it.NavOff = prev.NavOff
+		if prev.Gen == it.Gen {
+			it.Src = prev.Src
+		}
 	}
 	m.items[it.Item.Seq] = it
+	return nil
+}
+
+func (m *memConvTx) reanchorItem(seq int64, gen int, src wire.ConvSrc) error {
+	it, ok := m.items[seq]
+	if !ok {
+		it = m.session.items[seq]
+	}
+	it.Gen, it.Src = gen, src
+	m.items[seq] = it
 	return nil
 }
 
