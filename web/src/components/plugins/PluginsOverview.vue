@@ -53,6 +53,7 @@ const rowItems = computed<PopupMenuItem[]>(() => {
   if (!m || !p) return []
   return pluginMenu(p, (a) => { rowMenu.value = null; emit('act', m.id, a) }, true)
 })
+const noop = () => {}
 function openRow(id: string, e: MouseEvent) { rowMenu.value = rowMenu.value?.id === id ? null : { id, el: e.currentTarget as HTMLElement } }
 
 // ── 「已下载」节的折叠：空的自建节默认收起，其余默认展开；记在本次页面里 ──
@@ -218,7 +219,7 @@ function toFind() {
                   <PluginTile :name="pname(x)" :kind="x.kind" :icon-sha256="x.iconSha256" />
                   <span class="pvo-txt"><b>{{ pname(x) }}</b><span class="pvo-sub">{{ subOf(x) }}</span></span>
                   <button
-                    type="button" class="pvo-kebab" aria-haspopup="menu" :aria-expanded="rowMenu?.id === x.installId" :aria-label="pt('plugins.act.more')"
+                    v-if="pluginMenu(x, noop, true).length" type="button" class="pvo-kebab" aria-haspopup="menu" :aria-expanded="rowMenu?.id === x.installId" :aria-label="pt('plugins.act.more')"
                     :data-testid="`plugins-row-more-${x.installId}`" @click.stop="openRow(x.installId, $event)"
                   ><span class="wb-ico" style="--src: url(/icons/wb/more.svg)" aria-hidden="true"></span></button>
                 </div>

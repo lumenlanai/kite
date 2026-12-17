@@ -51,4 +51,20 @@ it('生态入口：远程地址与本机命令各有一个复制按钮，说明�
   locale.value = 'en'
   await nextTick()
   expect(w.get('[data-testid="agent-access-plugins"]').text()).toBe('Manage the abilities and guides they can use in Plugins.Go to Plugins')
+
+  // 旧链接 /settings/agents?mcp=x&mcpFocus=egress（真实路由导航）：宽、窄两种视口都先归一化再分流，落到设置 · 插件并带 plugin / focus；不带 mcp 的仍落到智能体接入。
+  const { createRouter, createMemoryHistory } = await import('vue-router')
+  const { legacyRedirectRoutes } = await import('../router/legacyRedirects')
+  for (const narrow of [false, true]) {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: { template: '<div />' } }, ...legacyRedirectRoutes({ dialogLanding: (q) => ({ path: '/', query: q }), isNarrow: () => narrow })],
+    })
+    await router.push('/settings/agents?mcp=x&mcpFocus=egress')
+    expect([narrow, router.currentRoute.value.path, router.currentRoute.value.query]).toEqual([narrow, '/', { settings: 'plugins', plugin: 'x', focus: 'egress' }])
+    await router.push('/settings/agents?skill=s1')
+    expect([narrow, router.currentRoute.value.path, router.currentRoute.value.query]).toEqual([narrow, '/', { settings: 'plugins', plugin: 's1' }])
+    await router.push('/settings/agents')
+    expect([narrow, router.currentRoute.value.path, router.currentRoute.value.query]).toEqual(narrow ? [narrow, '/settings/agents', {}] : [narrow, '/', { settings: 'agents' }])
+  }
 })

@@ -1,0 +1,348 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { locale, t } from '../../i18n'
+import { dismissToast, useToasts } from '../../composables/useToast'
+import { installTestAuth } from '../../test/auth.fixture'
+import { pluginsLink } from '../plugins/pluginsLink'
+
+// 判据 C23（界面）+ C26（网页）+ C27（网页）：设置 · 插件。走真实的 REST 客户端与真实的设置弹框，只在 fetch 这一层换成假服务端
+// （夹具照 relay 的线上形态）。几何（位置、高度、两列等宽、无横向滚动）在视觉门 mcp-services-geometry 里量，jsdom 下恒为 0。
+type Json = Record<string, unknown>
+type Req = { method: string; path: string; body: Json; auth: string }
+const lt = (zh: string, en = zh) => ({ zh, en })
+const base = (over: Json): Json => ({
+  installId: 'x', kind: 'package', name: 'x', displayName: lt('x'), description: lt(''), category: 'other', version: '1.0.0', source: 'official', scope: 'user', state: 'active',
+  runOn: { kind: 'remote' }, credentialState: 'none', permissions: { tools: [], hosts: [], runOptions: [] }, cards: [], editable: true, ...over,
+})
+const listing = (name: string, zh: string, over: Json = {}): Json => ({ name, displayName: lt(zh), description: `${zh}的说明`, category: 'ops', version: '1.0.0', source: 'official', ...over })
+
+let store: Json[]
+let reqs: Req[]
+let iconN: number
+/** 按路径挂起的响应：取详情时先回的旧请求不覆盖后选中的项。 */
+const held: Record<string, (() => void)[]> = {}
+let holdPath = ''
+
+const reply = (status: number, data: unknown = {}, type = 'application/json') => ({
+  ok: status < 400, status, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? type : null) }, json: async () => data, blob: async () => new Blob(['<svg/>']),
+}) as unknown as Response
+
+const catalogPage = (cat: string, cursor: string, q: string): Json => {
+  if (q) return { items: [listing('alpha', '甲云', { installId: 'ad_a', iconSha256: 'sha-a' })] }
+  if (cat === 'ops' && !cursor) return { items: [listing('alpha', '甲云', { installId: 'ad_a', iconSha256: 'sha-a' }), listing('beta', '乙发信')], nextCursor: 'c-ops-2' }
+  if (cat === 'ops') return { items: [listing('gamma', '丙云', { iconSha256: 'sha-404' })] }
+  if (cat === 'product') return { items: [listing('delta', '丁产品', { category: 'product' })] }
+  return { items: [listing('eps', '戊办公', { category: 'other' })] }
+}
+const preview = (name: string): Json => ({
+  inspectId: `in-${name}`, listing: listing(name, '乙发信'), signed: true, sha256: 'x', previewHash: `h-${name}`,
+  permissions: { tools: [], hosts: ['api.example.test'], runOptions: [] },
+})
+
+async function fake(url: string, init?: RequestInit): Promise<Response> {
+  const path = url.replace(/^\/api/, '')
+  const method = init?.method ?? 'GET'
+  const body = init?.body ? (JSON.parse(init.body as string) as Json) : {}
+  const auth = (init?.headers as Record<string, string> | undefined)?.Authorization ?? ''
+  reqs.push({ method, path, body, auth })
+  const [p, qs = ''] = path.split('?')
+  const q = new URLSearchParams(qs)
+  if (method === 'GET' && p === '/plugins') return reply(200, store.map((x) => (x.kind === 'custom_guide' ? { ...x, custom: { ...(x.custom as Json), body: '' } } : x)))
+  if (method === 'GET' && p === '/plugins/catalog') return reply(200, catalogPage(q.get('category') ?? '', q.get('cursor') ?? '', q.get('q') ?? ''))
+  if (method === 'GET' && p.startsWith('/plugins/icons/')) return p.endsWith('sha-404') ? reply(404, {}) : reply(200, {}, 'image/svg+xml')
+  if (method === 'GET' && /^\/plugins\/[^/:]+$/.test(p)) {
+    if (p === holdPath) await new Promise<void>((go) => (held[p] ??= []).push(go))
+    const hit = store.find((x) => `/plugins/${x.installId}` === p)
+    return hit ? reply(200, hit) : reply(404, { code: 'not_found' })
+  }
+  if (method === 'POST' && p === '/plugins/inspect') {
+    const u = String(body.url ?? '')
+    if (u.includes('private')) return reply(400, { code: 'mcp_upstream_denied', reason: 'private' })
+    if (u.includes('plain')) return reply(400, { code: 'mcp_upstream_denied', reason: 'plaintext' })
+    return reply(200, preview(String(body.name ?? 'beta')))
+  }
+  const st = /^\/plugins\/([^/:]+):set-state$/.exec(p)
+  if (method === 'POST' && st) {
+    const hit = store.find((x) => x.installId === st[1])!
+    hit.state = body.state
+    return reply(200, hit)
+  }
+  const del = /^\/plugins\/([^/:]+)$/.exec(p)
+  if (method === 'DELETE' && del) { store = store.filter((x) => x.installId !== del[1]); return reply(200, {}) }
+  return reply(200, {})
+}
+
+const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel)
+const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)]
+const tid = (id: string) => `[data-testid="${id}"]`
+const wait = async (ms = 0) => { await new Promise((r) => setTimeout(r, ms)); await flushPromises() }
+const click = async (sel: string) => { const el = $(sel); expect(el, sel).not.toBeNull(); el!.dispatchEvent(new MouseEvent('click', { bubbles: true })); await wait() }
+async function type(sel: string, text: string) {
+  const el = $<HTMLInputElement | HTMLTextAreaElement>(sel)!
+  el.value = text
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  await wait(300)
+}
+const pane = () => $('[data-testid="settings-plugins"]')!
+const modals = () => document.querySelectorAll('[aria-modal="true"]').length
+const catalogReqs = () => reqs.filter((r) => r.path.startsWith('/plugins/catalog')).map((r) => r.path.replace('/plugins/catalog', ''))
+const tabs = () => $$(`${tid('plugins-tabs')} [role="tab"]`)
+const clickTab = async (i: number) => { tabs()[i]!.dispatchEvent(new MouseEvent('click', { bubbles: true })); await wait() }
+const selectedTab = () => tabs().find((x) => x.getAttribute('aria-selected') === 'true')?.textContent?.trim() ?? ''
+const groupIds = () => $$('[data-testid^="plugins-group-"]').map((x) => x.getAttribute('data-testid'))
+const rows = (group: string) => $$(`${tid(`plugins-group-${group}`)} [data-testid^="plugins-row-"]`).filter((x) => !x.getAttribute('data-testid')!.startsWith('plugins-row-more')).map((x) => x.getAttribute('data-testid')!.replace('plugins-row-', ''))
+const INTERNAL = /__|MCP|Skill|mcp_|ad_|skill_|svc_/
+const toasts = () => useToasts().items.value.map((x) => x.message)
+
+let w: VueWrapper
+beforeEach(() => {
+  locale.value = 'zh'
+  installTestAuth('tok')
+  setActivePinia(createPinia())
+  reqs = []
+  iconN = 0
+  holdPath = ''
+  for (const k of Object.keys(held)) delete held[k]
+  for (const x of useToasts().items.value) dismissToast(x.id)
+  store = [
+    base({ installId: 'ad_a', name: 'alpha', displayName: lt('甲云', 'Cloud A'), category: 'ops', serviceId: 'svc_a', iconSha256: 'sha-a', permissions: { tools: [], hosts: [], runOptions: [] } }),
+    base({ installId: 'ad_nb', name: 'nb', displayName: lt('丁登录', 'Login D'), category: 'product', credentialState: 'expired', credentialLabel: lt('丁账号') }),
+    base({
+      installId: 'svc_mine', kind: 'custom_tools', name: 'mine', displayName: lt('我的服务', 'My service'), source: 'custom', serviceId: 'svc_mine', category: 'other',
+      custom: { endpointHost: 'api.example.test', authKind: 'token', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] }, credentialState: 'ready',
+    }),
+    base({ installId: 'sk_g', kind: 'custom_guide', name: 'g1', displayName: lt('发版说明'), source: 'custom', custom: { endpointHost: '', authKind: 'none', audience: { scope: 'user' }, when: '发版前', body: '先跑检查', toolRefs: [] } }),
+    base({ installId: 'sk_h', kind: 'custom_guide', name: 'g2', displayName: lt('值班说明'), source: 'custom', custom: { endpointHost: '', authKind: 'none', audience: { scope: 'user' }, when: '值班时', body: '先看告警', toolRefs: [] } }),
+    base({ installId: 'sk_ro', kind: 'custom_guide', name: 'g3', displayName: lt('别人写的说明'), source: 'custom', editable: false, custom: { endpointHost: '', authKind: 'none', audience: { scope: 'team', name: '平台组' }, when: '任何时候', body: '只读', toolRefs: [] } }),
+  ]
+  vi.stubGlobal('fetch', vi.fn(fake))
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} })
+  URL.createObjectURL = vi.fn(() => `blob:icon-${++iconN}`)
+  URL.revokeObjectURL = vi.fn()
+  window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia
+  Element.prototype.scrollIntoView = () => {}
+})
+afterEach(() => {
+  w?.unmount()
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ''
+})
+
+it('设置 · 插件：入口、两个页签、目录请求、图标、从地址安装、已下载分节、流程不叠弹框、卸载、自建说明与只读项', async () => {
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  const { useSettingsUiStore } = await import('../../stores/settingsUi')
+  const router = createRouter({ history: createMemoryHistory(), routes: ['/', '/ops', '/trust'].map((path) => ({ path, component: { template: '<div />' } })) })
+  await router.push('/')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const ui = useSettingsUiStore()
+  ui.openAt('plugins')
+  w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
+  await wait(50)
+  await vi.waitFor(() => expect($(tid('plugins-ready'))).not.toBeNull())
+
+  // ── 入口：设置导航第一项是「插件」；链接一律是「当前页 + ?settings=plugins + 参数」 ──
+  expect($$('.sd-nav [data-testid^="settings-tab-"]')[0]!.getAttribute('data-tab')).toBe('plugins')
+  expect(pluginsLink({ plugin: 'x' })).toEqual({ path: '/', query: { settings: 'plugins', plugin: 'x' } })
+  const baseline = modals() // 设置弹框自己那一层
+  expect(baseline).toBeGreaterThan(0)
+
+  // ── 两个页签：默认「全部」；「全部」不搜索时每一类各发一次目录请求（带 category、不带 q 与 cursor） ──
+  expect(tabs().map((x) => x.textContent!.replace(/\s/g, ''))).toEqual(['全部', '已下载1'])
+  expect(selectedTab()).toBe('全部')
+  expect(catalogReqs().sort()).toEqual(['?category=ops', '?category=other', '?category=product'])
+  expect(['ops', 'product', 'other'].map((k) => !!$(tid(`plugins-sec-${k}`)))).toEqual([true, true, true])
+  const FIND_STATE = /^plugins-find-(url|results|failed|loading)$/
+const findItems = (root: string) => $$(`${root} [data-testid^="plugins-find-"]`).map((x) => x.getAttribute('data-testid')!).filter((x) => !FIND_STATE.test(x) && !x.startsWith('plugins-find-add-')).map((x) => x.replace('plugins-find-', ''))
+const opsItems = () => findItems(tid('plugins-sec-ops'))
+  expect(opsItems()).toEqual(['alpha', 'beta'])
+
+  // ── C26 图标：A 带 iconSha256 → img（blob: 地址，取图带 Authorization）；B 不带 → 首字；对 A 的 img 派发 error → 首字 ──
+  const tileOf = (name: string) => $(`${tid(`plugins-find-${name}`)} .ptl`)!
+  const iconReq = (sha: string) => reqs.filter((r) => r.path === `/plugins/icons/${sha}`)
+  await vi.waitFor(() => expect(tileOf('alpha').querySelector('img.ptl-i')).not.toBeNull())
+  expect(tileOf('alpha').querySelector('img.ptl-i')!.getAttribute('src')).toMatch(/^blob:icon-\d+$/)
+  expect(iconReq('sha-a').map((r) => r.auth)).toEqual(['Bearer tok'])
+  expect(tileOf('beta').querySelector('img')).toBeNull()
+  expect(tileOf('beta').textContent!.trim()).toBe('乙')
+
+  // ── CR-24：某一节「显示更多」带这一节上一页的 nextCursor，已显示的项不变；第二页里取图回 404 的显示首字 ──
+  await click(tid('plugins-more-ops'))
+  expect(catalogReqs()).toContain('?category=ops&cursor=c-ops-2')
+  expect(opsItems()).toEqual(['alpha', 'beta', 'gamma'])
+  await vi.waitFor(() => expect(iconReq('sha-404').length).toBe(1))
+  await wait()
+  expect(tileOf('gamma').querySelector('img')).toBeNull()
+  expect(tileOf('gamma').textContent!.trim()).toBe('丙')
+  const imgA = tileOf('alpha').querySelector('img.ptl-i')!
+  imgA.dispatchEvent(new Event('error'))
+  await wait()
+  expect(tileOf('alpha').querySelector('img')).toBeNull()
+  expect(tileOf('alpha').textContent!.trim()).toBe('甲')
+
+  // 目录条目带 installId 的显示「已下载」，点它进该项详情；面包屑「插件」回到进来前的页签
+  expect($(`${tid('plugins-find-alpha')} .pvo-mark`)!.textContent).toContain('已下载')
+  await click(tid('plugins-find-alpha'))
+  expect($(tid('plugin-detail'))!.getAttribute('data-kind')).toBe('package')
+  expect(modals()).toBe(baseline)
+  await click(tid('plugins-crumb-root'))
+  expect(selectedTab()).toBe('全部')
+
+  // 点第二页之外一项的「添加」：inspect 带它的 name / version；进安装确认，设置之外不叠弹框；「‹ 返回」回列表页
+  await click(tid('plugins-find-add-beta'))
+  expect(reqs.filter((r) => r.path === '/plugins/inspect').map((r) => r.body)).toEqual([{ name: 'beta', version: '1.0.0' }])
+  expect($(tid('plugin-add-confirm'))).not.toBeNull()
+  expect(modals()).toBe(baseline)
+  await click(tid('plugin-back'))
+  expect($(tid('plugins-overview'))).not.toBeNull()
+
+  // ── 搜索：输入后只发一次带同一个 q 的请求、结果不分节；切到「已下载」搜索词还在、只剩本地命中的项、不发目录请求 ──
+  const before = catalogReqs().length
+  await type(tid('plugins-search'), 'alpha')
+  expect(catalogReqs().slice(before)).toEqual(['?q=alpha'])
+  expect([!!$(tid('plugins-find-results')), !!$(tid('plugins-sec-ops'))]).toEqual([true, false])
+  const afterSearch = catalogReqs().length
+  await clickTab(1)
+  expect([selectedTab().replace(/\s|\d/g, ''), $<HTMLInputElement>(tid('plugins-search'))!.value]).toEqual(['已下载', 'alpha'])
+  expect(groupIds()).toEqual(['plugins-group-package'])
+  expect(rows('package')).toEqual(['ad_a'])
+  expect(catalogReqs().length).toBe(afterSearch)
+  expect(iconReq('sha-a').length).toBe(1) // 同一个摘要在「全部」与「已下载」各出现一次，取图只发 1 次
+
+  // ── C27：搜索框填 http:// 的内网地址：不发目录请求，只出「从这个地址安装」；读取被挡按原因说话，版面子节点数不变 ──
+  await type(tid('plugins-search'), '')
+  await clickTab(0)
+  const beforeUrl = catalogReqs().length
+  await type(tid('plugins-search'), 'http://10.0.0.5/plugin/release.json')
+  expect(catalogReqs().length).toBe(beforeUrl)
+  expect([!!$(tid('plugins-find-url')), findItems(tid('plugins-column')).length]).toEqual([true, 0])
+  await click(`${tid('plugins-find-url')} button`)
+  expect(reqs.filter((r) => r.path === '/plugins/inspect').at(-1)!.body).toEqual({ url: 'http://10.0.0.5/plugin/release.json' })
+  expect($(tid('plugin-add-url'))).not.toBeNull()
+  const nodes = () => $$(`${tid('plugin-add')} *`).length
+  const shape = nodes()
+  expect(document.body.textContent).toContain(t('plugins.add.url.private'))
+  expect(nodes()).toBe(shape)
+  // 回 reason:"plaintext"：显示 plugins.add.url.plain 的原文
+  await click(tid('plugin-back'))
+  await type(tid('plugins-search'), '')
+  await type(tid('plugins-search'), 'http://plain.example.test/release.json')
+  await click(`${tid('plugins-find-url')} button`)
+  expect(document.body.textContent).toContain(t('plugins.add.url.plain'))
+  expect(document.body.textContent).not.toContain(t('plugins.add.url.private'))
+  await click(tid('plugin-back'))
+  await type(tid('plugins-search'), '')
+
+  // ── 「已下载」：需要你处理的单列最上一节且不再出现在形态节里；三种形态按节列出；页签旁的数字等于「需要你处理」的项数 ──
+  await clickTab(1)
+  expect(groupIds()).toEqual(['plugins-group-need', 'plugins-group-package', 'plugins-group-custom_tools', 'plugins-group-custom_guide'])
+  expect([rows('need'), rows('package'), rows('custom_tools'), rows('custom_guide')]).toEqual([['ad_nb'], ['ad_a'], ['svc_mine'], ['sk_g', 'sk_h', 'sk_ro']])
+  expect(tabs()[1]!.textContent!.replace(/\s/g, '')).toBe('已下载1')
+  expect(pane().textContent).not.toMatch(INTERNAL)
+
+  // 「⋮」停用一项：它仍在原节、原位置（节在读取时定下）；提示渲染在浮层容器里，各节子节点数与顺序不变
+  const shapeOf = () => $$('[data-testid^="plugins-group-"]').map((g) => `${g.getAttribute('data-testid')}:${[...g.querySelectorAll('[data-testid^="plugins-row-"]')].map((x) => x.getAttribute('data-testid')).join(',')}:${g.children.length}`)
+  const listBefore = shapeOf()
+  await click(tid('plugins-row-more-ad_a'))
+  await click(tid('plugin-disable'))
+  expect(reqs.filter((r) => r.path === '/plugins/ad_a:set-state').map((r) => r.body)).toEqual([{ state: 'disabled' }])
+  expect(shapeOf()).toEqual(listBefore)
+  expect(toasts()).toEqual(['已停用「甲云」'])
+  expect($(tid('plugins-row-ad_a'))!.textContent).toContain('已停用')
+
+  // 自建服务 / 说明的图形不走取图：自建服务仍是 plug-own.svg 图形
+  expect($(`${tid('plugins-row-svc_mine')} .ptl-g`)!.getAttribute('style')).toContain('/icons/wb/plug-own.svg')
+  expect(reqs.filter((r) => r.path.startsWith('/plugins/icons/')).map((r) => r.path).sort()).toEqual(['/plugins/icons/sha-404', '/plugins/icons/sha-a'])
+
+  // ── CR-19：editable=false 的项，列表项「⋮」与详情「⋮」里都没有启停、编辑与删除 ──
+  expect($(tid('plugins-row-more-sk_ro'))).toBeNull()
+  await click(tid('plugins-row-sk_ro'))
+  expect($(tid('plugin-more'))).toBeNull()
+  expect($(tid('guide-edit'))).toBeNull()
+  await click(tid('plugins-crumb-root'))
+
+  // ── 流程在设置内容区换视图：「添加插件 ▾ → 接入我自己的服务」，可见 aria-modal 等于基准；主操作在设置弹框底栏；「‹ 返回」回到进来前的页签 ──
+  await click(tid('plugins-add'))
+  await click(tid('plugins-add-service'))
+  expect($(tid('plugin-service-form'))!.getAttribute('data-mode')).toBe('add')
+  expect(modals()).toBe(baseline)
+  expect($('.sd-dialog')!.contains($(tid('plugin-check')))).toBe(true)
+  expect($$('.sd-dialog button').some((b) => b.textContent!.trim() === '关闭')).toBe(true)
+  expect(pane().textContent).not.toMatch(INTERNAL)
+  await click(tid('plugin-back'))
+  expect(selectedTab().replace(/\s|\d/g, '')).toBe('已下载')
+
+  // ── 深链：?plugin=<serviceId> 先按 installId 再按 serviceId 找；&focus=egress 打开自建服务的编辑；读一次就从地址栏抹掉 ──
+  await router.push('/?settings=plugins&plugin=svc_a')
+  await wait()
+  expect($(tid('plugin-detail'))!.getAttribute('data-kind')).toBe('package')
+  expect(router.currentRoute.value.query).toEqual({ settings: 'plugins' })
+  // 运维类插件详情有「去运维页」，导航到 /ops?service=<serviceId>；非运维类没有这一行
+  expect($(tid('plugin-ops-row'))).not.toBeNull()
+  await click(tid('plugin-go-ops'))
+  expect(router.currentRoute.value.fullPath).toBe('/ops?service=svc_a')
+  await router.push('/?settings=plugins&plugin=svc_mine&focus=egress')
+  ui.openAt('plugins')
+  await wait()
+  expect($(tid('plugin-service-form'))!.getAttribute('data-mode')).toBe('edit')
+  expect(router.currentRoute.value.query).toEqual({ settings: 'plugins' })
+  await click(tid('plugin-back')) // 从详情进的编辑，返回回到这一项的详情
+  expect($(tid('plugin-detail'))!.getAttribute('data-kind')).toBe('custom_tools')
+  expect($(tid('plugin-ops-row'))).toBeNull()
+  await click(tid('plugins-crumb-root'))
+
+  // ── CR-26 自建说明：选中时按 id 取详情，先回的旧请求不覆盖后选中的项；取到正文前「保存」不可点；25 000 字节英文可保存，超过 64 KiB 字节提示过长 ──
+  holdPath = '/plugins/sk_g'
+  await click(tid('plugins-row-sk_g'))
+  await click(tid('plugins-crumb-root'))
+  await click(tid('plugins-row-sk_h'))
+  expect($(tid('guide-body'))!.textContent).toContain('先看告警')
+  held['/plugins/sk_g']!.splice(0).forEach((go) => go()) // 旧请求现在才回
+  await wait()
+  expect($(tid('guide-body'))!.textContent).toContain('先看告警')
+  expect($(tid('guide-body'))!.textContent).not.toContain('先跑检查')
+  await click(tid('plugins-crumb-root'))
+  await click(tid('plugins-row-sk_g'))
+  await click(tid('guide-edit'))
+  expect($<HTMLButtonElement>(tid('guide-save'))!.disabled).toBe(true)
+  held['/plugins/sk_g']!.splice(0).forEach((go) => go())
+  holdPath = ''
+  await wait()
+  expect($<HTMLButtonElement>(tid('guide-save'))!.disabled).toBe(false)
+  expect($<HTMLTextAreaElement>(tid('guide-field-body'))!.value).toBe('先跑检查')
+  await type(tid('guide-field-body'), '汉'.repeat(21846)) // 65 538 字节
+  await click(tid('guide-save'))
+  expect(reqs.filter((r) => r.method === 'PATCH')).toEqual([])
+  expect(pane().textContent).toContain(t('plugins.guideForm.err.tooLong'))
+  await type(tid('guide-field-body'), 'a'.repeat(25000))
+  await click(tid('guide-save'))
+  const patch = reqs.filter((r) => r.method === 'PATCH')
+  expect(patch.length).toBe(1)
+  expect(String(patch[0]!.body.body).length).toBe(25000)
+  expect(toasts()).toEqual(['已保存'])
+
+  // ── 详情「⋮ → 卸载」：设置内容区换确认视图，设置弹框底栏唯一主按钮为危险样式；确认后回到列表页「已下载」、少一项 ──
+  await click(tid('plugins-row-ad_nb'))
+  await click(tid('plugin-more'))
+  await click(tid('plugin-uninstall'))
+  expect($(tid('plugin-confirm'))).not.toBeNull()
+  expect(modals()).toBe(baseline)
+  const go = $(tid('plugin-confirm-go'))!
+  expect(go.classList.contains('danger')).toBe(true)
+  expect($$(`${tid('settings-foot-actions')} .primary, ${tid('settings-foot-actions')} .danger`).length).toBe(1)
+  await click(tid('plugin-confirm-go'))
+  expect(reqs.filter((r) => r.method === 'DELETE').map((r) => r.path)).toEqual(['/plugins/ad_nb'])
+  expect(selectedTab().replace(/\s|\d/g, '')).toBe('已下载')
+  expect(rows('need')).toEqual([])
+  expect(rows('package')).toEqual(['ad_a'])
+  expect(groupIds()).not.toContain('plugins-group-need')
+
+  // 英文文案：插件页里不留中文（专名除外）
+  locale.value = 'en'
+  await wait()
+  expect(pane().textContent!.replace(/甲云|我的服务|发版说明|值班说明|别人写的说明|平台组|发版前|值班时|任何时候/g, '')).not.toMatch(/[一-鿿]/)
+})
