@@ -202,6 +202,57 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run"} {
 		t.Run(scenario, func(t *testing.T) { runUpgradeShutdownResumeScenario(t, scenario) })
 	}
+	t.Run("partial_list_write", func(t *testing.T) {
+		const machine, to = "m1", "v9.9.9"
+		a := newTestApp()
+		seedOwnedMachine(a, "userA", machine, "")
+		ids := []string{"sSolo", "sWait"}
+		for _, id := range ids {
+			seedTUISession(t, a, machine, id, "claude-code")
+			_, _, err := a.sessions.DoneDurable(id, wire.DSRErrorDaemonUpgrading, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = a.sessions.updateSession(id, sessionUpdateAutoUpgradeResume, func(s *Session) bool {
+				now := time.Now().UTC()
+				s.AutoUpgradeResume = &autoUpgradeResume{At: now, DecidedAt: now, Result: "planned", ListKey: machine + ":" + to, To: to, Kind: "solo"}
+				return true
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		var first, second string
+		reject := true
+		a.sessions.repo = shutdownResumeTestRepo{SessionRepo: a.sessions.repo, beforeUpdate: func(s Session, update sessionUpdate) error {
+			if update == sessionUpdateAutoUpgradeResume && s.AutoUpgradeResume.Result == "pending" && reject {
+				if first == "" {
+					first = s.ID
+				} else if s.ID != first {
+					second = s.ID
+					return errors.New("second shutdown list update failed")
+				}
+			}
+			return nil
+		}}
+		_, frames := dialShutdownDaemon(t, a, machine, to, nil)
+		a.upgradeScheduler.beginDrain(machine, to)
+		a.upgradeScheduler.markShutdown(machine, to, time.Now())
+		a.upgradeScheduler.markShutdownForced(machine, to)
+		a.resumeShutdownListForReported(machine, to)
+		if first == "" || second == "" || mustResumeRecord(t, a, second).Result != "planned" || !a.upgradeScheduler.isDraining(machine) {
+			t.Fatal("partial failure must leave the second entry planned and keep admission closed")
+		}
+		if rec := mustResumeRecord(t, a, first); rec.Result != "pending" || rec.Code == "machine_upgrading" || !rec.At.IsZero() {
+			t.Fatalf("first entry must wait without a resume attempt: %+v", rec)
+		}
+		reject = false
+		a.resumeShutdownListForReported(machine, to)
+		if a.upgradeScheduler.isDraining(machine) || a.upgradeScheduler.shutdownForced(machine) {
+			t.Fatal("retry must clear upgrade admission before dispatch")
+		}
+		expectResumed(t, a, frames, ids)
+	})
 	for _, scenario := range []string{"host", "member", "ordinary", "already_attempted", "residual"} {
 		t.Run(scenario, func(t *testing.T) {
 			a := newTestApp()
@@ -368,6 +419,18 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 			})
 		}
 	}
+}
+
+type shutdownResumeTestRepo struct {
+	SessionRepo
+	beforeUpdate func(Session, sessionUpdate) error
+}
+
+func (r shutdownResumeTestRepo) UpdateSession(s Session, update sessionUpdate) error {
+	if err := r.beforeUpdate(s, update); err != nil {
+		return err
+	}
+	return r.SessionRepo.UpdateSession(s, update)
 }
 
 // runUpgradeShutdownResumeScenario 覆盖 C16-b~e：新版健康、兜底、中途重启、回滚、目标被撤

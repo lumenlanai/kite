@@ -118,6 +118,11 @@ func (a *App) hasOpenUpgradeShutdown(machineID string) bool {
 	return len(a.openUpgradeShutdownRecords(machineID)) > 0
 }
 
+// A list entry with no attempt time is waiting for upgrade admission to reopen.
+func (r *autoUpgradeResume) awaitingDispatch() bool {
+	return r != nil && r.Result == upgradeResumePending && r.ListKey != "" && r.At.IsZero()
+}
+
 // activeUpgradeShutdownList 返回这台电脑上正在进行的名单标识（可能属于另一个目标版本）。
 func (a *App) activeUpgradeShutdownList(machineID string) (string, bool) {
 	records := a.openUpgradeShutdownRecords(machineID)
@@ -164,7 +169,8 @@ func (s *SessionStore) hasUpgradeShutdownWork() bool {
 		if sess == nil || sess.AutoUpgradeResume == nil {
 			continue
 		}
-		if sess.AutoUpgradeResume.Result == upgradeResumePlanned && sess.AutoUpgradeResume.ListKey != "" ||
+		if sess.AutoUpgradeResume.awaitingDispatch() ||
+			sess.AutoUpgradeResume.Result == upgradeResumePlanned && sess.AutoUpgradeResume.ListKey != "" ||
 			sess.AutoUpgradeResume.Result == upgradeResumeExcluded {
 			return true
 		}
@@ -541,53 +547,74 @@ func (a *App) resumeFromShutdownList(machineID, version, outcome string) {
 	if machineID == "" || version == "" {
 		return
 	}
+	unlock := a.lockMachineLifecycle(machineID)
+	defer unlock()
+	a.resumeFromShutdownListLocked(machineID, version, outcome)
+}
+
+func (a *App) resumeFromShutdownListLocked(machineID, version, outcome string) {
 	listKey := upgradeShutdownListKey(machineID, version)
-	records := a.openUpgradeShutdownRecords(machineID)
-	if len(records) == 0 {
-		return
-	}
-	type recovery struct {
-		sessionID string
-		at        time.Time
-	}
-	var ready []recovery
-	for _, s := range records {
-		if s.AutoUpgradeResume.ListKey != listKey {
+	matched := false
+	for _, s := range a.sessions.ListByMachine(machineID) {
+		rec := s.AutoUpgradeResume
+		if rec == nil || rec.ListKey != listKey {
 			continue
 		}
-		now := time.Now().UTC()
-		changed, err := a.sessions.updateSession(s.ID, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
+		if rec.awaitingDispatch() {
+			matched = true
+		}
+		if rec.Result != upgradeResumePlanned {
+			continue
+		}
+		matched = true
+		_, err := a.sessions.updateSession(s.ID, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
 			if next.AutoUpgradeResume == nil || next.AutoUpgradeResume.Result != upgradeResumePlanned || next.AutoUpgradeResume.ListKey != listKey {
 				return false
 			}
 			attempt := *next.AutoUpgradeResume
-			// I8：确认从各自发出恢复的这一刻算，不从决定时刻算。
-			attempt.Result, attempt.Outcome, attempt.At = upgradeResumePending, outcome, now
+			attempt.Result, attempt.Outcome, attempt.At = upgradeResumePending, outcome, time.Time{}
 			next.AutoUpgradeResume = &attempt
 			return true
 		})
 		if err != nil {
 			a.log.Warn("升级恢复名单转移失败", zap.String("session", s.ID), zap.Error(err))
-			continue
 		}
-		if !changed {
-			continue
-		}
-		ready = append(ready, recovery{sessionID: s.ID, at: now})
 	}
-	if len(ready) == 0 {
+	if !matched || a.hasOpenUpgradeShutdown(machineID) {
 		return
 	}
-	if len(a.openUpgradeShutdownRecords(machineID)) == 0 {
-		a.upgradeScheduler.clearShutdown(machineID)
-		a.upgradeScheduler.clearDrain(machineID)
+	a.upgradeScheduler.clearShutdown(machineID)
+	a.upgradeScheduler.clearDrain(machineID)
+	started := 0
+	for _, s := range a.sessions.ListByMachine(machineID) {
+		if !s.AutoUpgradeResume.awaitingDispatch() {
+			continue
+		}
+		// I8: start the confirmation window when recovery is dispatched.
+		at := time.Now().UTC()
+		changed, err := a.sessions.updateSession(s.ID, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
+			if !next.AutoUpgradeResume.awaitingDispatch() {
+				return false
+			}
+			attempt := *next.AutoUpgradeResume
+			attempt.At = at
+			next.AutoUpgradeResume = &attempt
+			return true
+		})
+		if err != nil {
+			a.log.Warn("升级恢复发起记录保存失败", zap.String("session", s.ID), zap.Error(err))
+		}
+		if changed {
+			started++
+			go a.resumeShutdownSession(s.ID, s.AutoUpgradeResume.Outcome, at)
+		}
 	}
-	for _, session := range ready {
-		go a.resumeShutdownSession(session.sessionID, outcome, session.at)
+	if started == 0 {
+		return
 	}
 	a.audit.Log(AuditEntry{
 		Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: "relay",
-		Detail: fmt.Sprintf("resume from shutdown list %s: %d sessions outcome=%s", listKey, len(ready), outcome),
+		Detail: fmt.Sprintf("resume from shutdown list %s: %d sessions outcome=%s", listKey, started, outcome),
 	})
 	a.broadcastFleet()
 }
@@ -726,12 +753,17 @@ func upgradeResumeNoticeText(loc agenttext.Locale, record autoUpgradeResume, out
 // relay 重启后的第一次执行就是「重扫名单」。
 func (a *App) sweepUpgradeShutdownLists(ctx context.Context, now time.Time) {
 	grouped := map[string][]Session{}
+	waiting := map[string]Session{}
 	for _, s := range a.sessions.List() {
 		if ctx.Err() != nil {
 			return
 		}
 		if s.AutoUpgradeResume != nil && s.AutoUpgradeResume.Result == upgradeResumeExcluded {
 			a.settleUpgradeExclusion(s.ID, now, "")
+			continue
+		}
+		if s.AutoUpgradeResume.awaitingDispatch() {
+			waiting[s.AutoUpgradeResume.ListKey] = s
 			continue
 		}
 		if s.AutoUpgradeResume == nil || s.AutoUpgradeResume.Result != upgradeResumePlanned || s.AutoUpgradeResume.ListKey == "" {
@@ -794,7 +826,7 @@ func (a *App) sweepUpgradeShutdownLists(ctx context.Context, now time.Time) {
 				// A nil marker is a legacy install that a terminal report already ended.
 				progress := conn.upgradeProgress.Load()
 				if progress == nil || !progress.InProgress || progress.Target != "" && progress.Target != to {
-					a.resumeFromShutdownList(machineID, to, upgradeOutcomeNotRun)
+					a.resumeFromShutdownListLocked(machineID, to, upgradeOutcomeNotRun)
 				}
 			}
 			unlock()
@@ -818,18 +850,33 @@ func (a *App) sweepUpgradeShutdownLists(ctx context.Context, now time.Time) {
 			a.resumeFromShutdownList(machineID, to, upgradeOutcomeNotRun)
 		}
 	}
+	for listKey, s := range waiting {
+		if ctx.Err() != nil {
+			return
+		}
+		if len(grouped[listKey]) != 0 {
+			continue
+		}
+		if machine, ok := a.registry.Get(s.MachineID); ok && machine.Online {
+			a.resumeFromShutdownList(s.MachineID, s.AutoUpgradeResume.To, s.AutoUpgradeResume.Outcome)
+		}
+	}
 }
 
 // Healthy reports carry the immutable RC build ID even for promoted stable targets.
 func (a *App) resumeShutdownListForReported(machineID, reported string) {
-	for _, s := range a.openUpgradeShutdownRecords(machineID) {
-		to := s.AutoUpgradeResume.To
-		if release.IsAtTarget(release.Baseline(reported), reported, to) {
-			a.resumeFromShutdownList(machineID, to, upgradeOutcomeUpdated)
-		}
-	}
+	targets := map[string]bool{}
 	for _, s := range a.sessions.ListByMachine(machineID) {
-		if s.AutoUpgradeResume != nil && s.AutoUpgradeResume.Result == upgradeResumeExcluded {
+		rec := s.AutoUpgradeResume
+		if rec == nil {
+			continue
+		}
+		if (rec.Result == upgradeResumePlanned && rec.ListKey != "" || rec.awaitingDispatch()) &&
+			!targets[rec.To] && release.IsAtTarget(release.Baseline(reported), reported, rec.To) {
+			targets[rec.To] = true
+			a.resumeFromShutdownList(machineID, rec.To, upgradeOutcomeUpdated)
+		}
+		if rec.Result == upgradeResumeExcluded {
 			a.settleUpgradeExclusion(s.ID, time.Now().UTC(), reported)
 		}
 	}
