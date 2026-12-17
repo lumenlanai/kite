@@ -433,7 +433,7 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.confirm.runOnBody': 'On a computer, requests come from that computer, and your agents can’t use it while that computer is off.',
   'plugins.form.name': 'Name',
   'plugins.form.namePh': 'e.g. Ticket desk',
-  'plugins.form.nameHint': 'Shown in your plugin list and in chats',
+  'plugins.form.nameHint': 'Shown in your plugin list and in conversations',
   'plugins.form.err.name': 'Enter a name',
   'plugins.form.endpointHint': 'The address the service gives you for connecting',
   'plugins.form.fixedHint': 'The address and sign-in can’t change after connecting. To switch, remove it and connect again',
