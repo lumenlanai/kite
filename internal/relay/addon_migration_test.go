@@ -426,7 +426,13 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 				Header: http.Header{"Content-Type": {"application/json"}}}, err
 		})
 		host := app.MCP().Ops()
-		quote := &ext.OpsServerQuote{PriceCeiling: json.Number("1.25")}
+		quote := &ext.OpsServerQuote{
+			Prices: ext.OpsServerPrices{
+				Currency: "CNY", ComputePerHour: json.Number("0.7"),
+				DiskPerHour: json.Number("0.15"), OnDemandPerHour: json.Number("0.85"),
+			},
+			PriceCeiling: json.Number("1.25"),
+		}
 		input := ext.OpsInternalCall{Owner: member, Member: member, ServiceID: service.ID, Via: "internal",
 			Tool: "create_server", Args: json.RawMessage(`{"quoteId":"fixture"}`), ServerQuote: quote, IdempotencyKey: "quote"}
 		open, err := host.Open(ctx, input)
