@@ -819,6 +819,10 @@ func (a *App) continueUpgradeShutdown(m Machine, attempt *upgradeAttempt, now ti
 	if attempt.Phase == "reserved" || attempt.Phase == "joining" || attempt.Phase == "ending" {
 		return ""
 	}
+	if now.Before(attempt.RosterRetryAt) {
+		a.scheduleUpgradeRetry(m.ID, attempt.RosterRetryAt.Sub(now))
+		return ""
+	}
 	if attempt.FinishOutcome != "" {
 		attempt.Phase = "ending"
 		return attempt.FinishOutcome
@@ -883,6 +887,7 @@ func (a *App) finishUpgradeAttempt(machineID string, attempt *upgradeAttempt, ou
 	a.claimShutdownList(machineID, attempt.Target, outcome)
 	unlock := a.lockMachineLifecycle(machineID)
 	var resumes []shutdownResume
+	retryClaim := false
 	if a.currentUpgradeAttempt(machineID) == attempt && len(a.recordsForAttempt(machineID, attempt)) == 0 {
 		a.setUpgradeAttemptLocked(machineID, nil)
 		a.upgradeScheduler.clearShutdown(machineID)
@@ -896,11 +901,18 @@ func (a *App) finishUpgradeAttempt(machineID string, attempt *upgradeAttempt, ou
 		resumes = a.releaseShutdownResumesLocked(machineID)
 	} else if a.currentUpgradeAttempt(machineID) == attempt {
 		attempt.Phase = "shutdown_sent"
+		attempt.FinishOutcome = outcome
+		attempt.RosterRetryAt = a.sessions.now().Add(fleetUpdatePolicy.Heartbeat)
+		retryClaim = true
 	}
 	unlock()
 	// The resumes pass the same drain gate as a user's resume: start them only after this
 	// attempt has released the machine.
 	a.startShutdownResumes(machineID, resumes)
+	if retryClaim {
+		a.scheduleUpgradeRetry(machineID, fleetUpdatePolicy.Heartbeat)
+		return
+	}
 	a.wakeUpgrade(machineID)
 }
 

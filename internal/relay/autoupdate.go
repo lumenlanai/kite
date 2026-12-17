@@ -344,6 +344,7 @@ type upgradeAttempt struct {
 	Manual                                      *machineUpdateRunRecord
 	Legacy                                      bool
 	FinishOutcome                               string
+	RosterRetryAt                               time.Time
 	Schedule                                    machineUpdateRunRecord
 }
 
