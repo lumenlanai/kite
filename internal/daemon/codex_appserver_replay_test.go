@@ -423,7 +423,7 @@ func newCodexProtoRig(t *testing.T, version string) *codexProtoTestRig {
 		closeFixtureEmulator(ps)
 	})
 	t.Cleanup(cleanup)
-	link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan wire.Frame, 32)}
+	link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan linkItem, 32)}
 	return &codexProtoTestRig{sup: sup, link: link, ps: ps, cs: cs, srv: srv, frames: frames, cleanup: cleanup}
 }
 
@@ -455,15 +455,35 @@ func (r *codexProtoTestRig) waitState(t *testing.T, what string, pred func() boo
 // receipt 等这条送达后来补发的回执（轮末才送出的那几类）。
 func (r *codexProtoTestRig) receipt(t *testing.T, id string) wire.TermDelivered {
 	t.Helper()
-	return waitCodexDeliveryReceipt(t, r.frames, id, 5*time.Second)
+	return r.receiptWithin(t, id, 5*time.Second)
 }
 
-func waitCodexDeliveryReceipt(t *testing.T, frames <-chan wire.Frame, id string, within time.Duration) wire.TermDelivered {
+func (r *codexProtoTestRig) receiptWithin(t *testing.T, id string, within time.Duration) wire.TermDelivered {
 	t.Helper()
 	deadline := time.After(within)
 	for {
 		select {
-		case f := <-frames:
+		case f := <-r.frames:
+			if f.Type != wire.TypeTermDelivered {
+				continue
+			}
+			var d wire.TermDelivered
+			if f.Decode(&d) == nil && d.DeliveryID == id {
+				return d
+			}
+		case <-deadline:
+			t.Fatalf("没等到 %s 的回执", id)
+		}
+	}
+}
+
+// linkReceipt 等经 RelayLink 上行的这条送达回执。
+func (r *codexProtoTestRig) linkReceipt(t *testing.T, id string, within time.Duration) wire.TermDelivered {
+	t.Helper()
+	deadline := time.After(within)
+	for {
+		select {
+		case f := <-r.link.send:
 			if f.Type != wire.TypeTermDelivered {
 				continue
 			}

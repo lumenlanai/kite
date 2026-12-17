@@ -210,7 +210,7 @@ func TestCodexSteerAfterTurnEndWaits(t *testing.T) {
 			deliver := func(cmd wire.TermDeliver) wire.TermDelivered {
 				t.Helper()
 				r.dispatchDelivery(t, cmd)
-				return waitCodexDeliveryReceipt(t, r.link.send, cmd.DeliveryID, 2*time.Second)
+				return r.linkReceipt(t, cmd.DeliveryID, 2*time.Second)
 			}
 			first := wire.TermDeliver{DeliveryID: "mcp-late", Text: "请补齐证据", Source: "mcp", WhenBusy: "interject", QueuePolicy: "wait", Generation: "g-borrowed", Join: true}
 			if res := deliver(first); res.Outcome != "waiting" || res.Reason != "waiting_turn" || res.Generation != "g-borrowed" || res.Via != "appserver" {
@@ -230,7 +230,7 @@ func TestCodexSteerAfterTurnEndWaits(t *testing.T) {
 			if res := deliver(first); res.Outcome != "delivered" || res.Generation != "g-new" {
 				t.Fatalf("带新代际应送达：%+v", res)
 			}
-			if res := waitCodexDeliveryReceipt(t, r.link.send, next.DeliveryID, 2*time.Second); res.Outcome != "ready" || res.Generation != "" {
+			if res := r.linkReceipt(t, next.DeliveryID, 2*time.Second); res.Outcome != "ready" || res.Generation != "" {
 				t.Fatalf("第二条应拿到自己的 ready：%+v", res)
 			}
 			starts := r.srv.callsOf("turn/start")
