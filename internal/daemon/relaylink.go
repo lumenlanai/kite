@@ -3643,13 +3643,13 @@ func (l *RelayLink) emitBestEffort(f wire.Frame) {
 }
 
 func (l *RelayLink) emitDMCritical(f wire.Frame) bool {
-	// MCP state changes can arrive during reconnect. Keep them in the outbox until
-	// the writer can select the envelope for the new connection in ackModeForEvent.
-	if f.Type == wire.TypeSessionEffortState && !l.pluginStateAck.Load() {
+	// MCP state reports carry the current value and use the ordinary queue.
+	// Effort state can use the outbox only after the relay opts in.
+	if f.Type == wire.TypeSessionMCPState || (f.Type == wire.TypeSessionEffortState && !l.pluginStateAck.Load()) {
 		if status := l.enqueueOrdinaryJSON(f); status == 2 && l.log != nil {
-			l.log.Warn("上行队列满，丢弃未协商确认的插件状态", zap.String("type", string(f.Type)))
+			l.log.Warn("上行队列满，丢弃插件状态", zap.String("type", string(f.Type)))
 		}
-		return true // best effort also completes when disconnected; never wait for an old relay's ACK
+		return true // Best effort also completes when disconnected.
 	}
 	if !isCriticalDaemonEvent(f.Type) {
 		return false

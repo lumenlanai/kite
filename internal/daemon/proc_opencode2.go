@@ -170,17 +170,12 @@ func cloneMCPState(in map[string]string) map[string]string {
 	return out
 }
 
-// noteKiteToolsAttached 记下云鸢工具接没接上，变了才报一帧 session.mcp_state。
-// ident 不再是这个会话当前的身份（会话已重启 / 结束）时不报。
-//
-// 帧里没有序号，relay 按到达顺序取最后一个值，所以顺序由这里保证：记状态和发帧在 kiteToolsMu
-// 下成对完成，帧的先后与状态的先后一致；这份身份已经列出过工具时，「没接上」是过时的判断，不记也不发。
+// noteKiteToolsAttached 记下云鸢工具连接状态的变化。已列出工具的身份忽略迟到的「没接上」判断。
+// session.mcp_state 上报的是发送时的当前值，可以重复发。
 func (p *ProcSupervisor) noteKiteToolsAttached(sessionID string, ident *mcpIdentity, attached bool) {
 	if ident == nil {
 		return
 	}
-	p.kiteToolsMu.Lock()
-	defer p.kiteToolsMu.Unlock()
 	p.mu.Lock()
 	meta, ok := p.sessMeta[sessionID]
 	if !ok || meta.mcpIdentity != ident || (!attached && ident.toolsListedAt.Load() != 0) ||
@@ -190,9 +185,53 @@ func (p *ProcSupervisor) noteKiteToolsAttached(sessionID string, ident *mcpIdent
 	}
 	meta.kiteToolsState = &attached
 	p.sessMeta[sessionID] = meta
+	report := kiteToolsReport{session: p.sessions[sessionID], identity: ident}
 	p.mu.Unlock()
-	value := attached
-	p.emitSessionMCPState(sessionID, &value, nil)
+	p.reportKiteToolsState(sessionID, report)
+}
+
+type kiteToolsReport struct {
+	session  adapter.Session
+	identity *mcpIdentity
+}
+
+// Only one sender per session reads and emits at a time. A concurrent request
+// leaves a pending report so the sender reads the latest value again after emitting.
+func (p *ProcSupervisor) reportKiteToolsState(sessionID string, report kiteToolsReport) {
+	p.mu.Lock()
+	attached := p.kiteToolsStateForReportLocked(sessionID, report)
+	if attached == nil {
+		p.mu.Unlock()
+		return
+	}
+	if _, sending := p.pendingKiteToolsReports[sessionID]; sending {
+		p.pendingKiteToolsReports[sessionID] = report
+		p.mu.Unlock()
+		return
+	}
+	if p.pendingKiteToolsReports == nil {
+		p.pendingKiteToolsReports = make(map[string]kiteToolsReport)
+	}
+	for attached != nil {
+		p.pendingKiteToolsReports[sessionID] = kiteToolsReport{}
+		p.mu.Unlock()
+		p.emitSessionMCPState(sessionID, attached, nil)
+		p.mu.Lock()
+		attached = p.kiteToolsStateForReportLocked(sessionID, p.pendingKiteToolsReports[sessionID])
+	}
+	delete(p.pendingKiteToolsReports, sessionID)
+	p.mu.Unlock()
+}
+
+func (p *ProcSupervisor) kiteToolsStateForReportLocked(sessionID string, report kiteToolsReport) *bool {
+	meta := p.sessMeta[sessionID]
+	if report.session == nil || report.session != p.sessions[sessionID] || report.identity != meta.mcpIdentity {
+		return nil
+	}
+	if ended, ok := report.session.(runtimeEndedProbe); ok && ended.runtimeEnded() {
+		return nil
+	}
+	return meta.kiteToolsState
 }
 
 // liveSessionStates 重报存活会话的插件读回事实：relay 重启后内存态丢失时靠 hello 收敛。
