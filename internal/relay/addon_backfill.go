@@ -28,11 +28,34 @@ const (
 )
 
 type addonBackfillState struct {
-	mu       sync.Mutex
+	// gate admits one migration run at a time; a waiter can give up when its
+	// context ends instead of hanging behind a long startup scan.
+	gateOnce sync.Once
+	gate     chan struct{}
 	next     time.Time
 	attempts int
 	failures cache.Pending[string, string] // service ID → stable failure code
 }
+
+func (s *addonBackfillState) acquire(ctx context.Context, wait bool) bool {
+	s.gateOnce.Do(func() { s.gate = make(chan struct{}, 1) })
+	if !wait {
+		select {
+		case s.gate <- struct{}{}:
+			return true
+		default:
+			return false
+		}
+	}
+	select {
+	case s.gate <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s *addonBackfillState) release() { <-s.gate }
 
 func (a *App) opsPin(name string) (addonpins.Pin, bool) {
 	for _, pin := range a.opsPins() {
@@ -47,8 +70,10 @@ func (a *App) backfillOpsAddons(parent context.Context) {
 	if a.addons.db == nil || !a.opsEnabled() {
 		return
 	}
-	a.addonBackfill.mu.Lock()
-	defer a.addonBackfill.mu.Unlock()
+	if !a.addonBackfill.acquire(parent, true) {
+		return
+	}
+	defer a.addonBackfill.release()
 	a.addonBackfill.attempts = 0
 	a.runOpsAddonBackfill(parent, time.Now())
 }
@@ -58,8 +83,10 @@ func (a *App) retryOpsAddonBackfill(ctx context.Context, now time.Time) {
 		return
 	}
 	state := &a.addonBackfill
-	state.mu.Lock()
-	defer state.mu.Unlock()
+	if !state.acquire(ctx, false) {
+		return
+	}
+	defer state.release()
 	if state.next.IsZero() || now.Before(state.next) || state.attempts >= 6 {
 		return
 	}
@@ -342,8 +369,10 @@ func (a *App) retryBackfillService(ctx context.Context, actor string, service mc
 	if _, err := a.mcpAdminService(ctx, actor, service.ID); err != nil {
 		return wire.PluginView{}, err
 	}
-	a.addonBackfill.mu.Lock()
-	defer a.addonBackfill.mu.Unlock()
+	if !a.addonBackfill.acquire(ctx, true) {
+		return wire.PluginView{}, ctx.Err()
+	}
+	defer a.addonBackfill.release()
 	current, err := a.mcp.store.getService(ctx, service.ID)
 	if err != nil {
 		return wire.PluginView{}, err

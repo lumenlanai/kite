@@ -308,6 +308,16 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "", current.AddonInstallID)
 		app.addonPinsForTest[hole] = originalPin
+		// 回填正在跑时，人工重试随请求结束而放弃等待，不挂住请求。
+		mcpCheck.True(t, app.addonBackfill.acquire(ctx, true))
+		held := time.AfterFunc(3*time.Second, app.addonBackfill.release)
+		waiting, stopWaiting := context.WithTimeout(ctx, 500*time.Millisecond)
+		_, err = app.retryBackfillService(waiting, member, services["cloudflare"])
+		stopWaiting()
+		mcpCheck.ErrorIs(t, err, context.DeadlineExceeded)
+		if held.Stop() {
+			app.addonBackfill.release()
+		}
 		retried, err := app.retryBackfillService(ctx, member, services["cloudflare"])
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "active", retried.State)
