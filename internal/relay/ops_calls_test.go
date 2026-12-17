@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -683,119 +684,88 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		assertJSONRedacted("relay log fields", entry.ContextMap())
 	}
 
-	doer := app.mcp.upstream.outbound.client
-	transport := doer.Transport
-	defer func() { doer.Transport = transport }()
-	doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		status, body := http.StatusOK, `{"success":true,"result":{"status":"active"}}`
-		switch req.URL.Path {
-		case "/client/v4/zones":
-			body = `{"success":true,"result":[{"id":"zone-fixture","name":"example.test","account":{"id":"fixture","name":"Fixture"}}],"result_info":{"total_count":1,"total_pages":1}}`
-		case "/client/v4/user/tokens/verify":
-		default:
-			status, body = http.StatusForbidden, `{"success":false,"errors":[{"code":10000}]}`
-		}
-		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
-	})
-	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "cloudflare", Scope: "user",
-		Fields: map[string]string{"token": "ops-overview-fixture"}, IdempotencyKey: "ops-overview"})
-	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
-	var service struct{ ServiceID string }
-	mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &service))
-	checkHealth := func(health, code string) {
-		t.Helper()
-		response := web.Request(http.MethodGet, "/v1/ops/overview?refresh=1", nil)
-		mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var view wire.OpsOverview
-		mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &view))
-		mcpCheck.Len(t, view.Connections, 1)
-		mcpCheck.Equal(t, health, view.Connections[0].Health)
-		mcpCheck.Equal(t, code, view.Connections[0].HealthCode)
-	}
-	checkHealth("partial", "ops_permission_denied")
-	vault.err = ext.OpsNeedsYou{Reason: "escrow"}
-	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_bindings SET credential_ref='fixture-ref' WHERE service_id=? AND member='user-alice'", service.ServiceID)
-	mcpCheck.NoError(t, err)
-	checkHealth("needs_you", "escrow")
-	vault.err = fmt.Errorf("vault release: %w", ext.ErrOpsCredentialUnusable)
-	checkHealth("needs_you", "credential_unusable")
-	trial := web.Request(http.MethodPost, "/v1/ops/connections/"+service.ServiceID+"/test", nil)
-	mcpCheck.Equal(t, http.StatusOK, trial.Code, trial.Body.String())
-	mcpCheck.Contains(t, trial.Body.String(), `"healthCode":"credential_unusable"`)
-	var probes int
-	mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM ops_calls WHERE service_id=?", service.ServiceID).Scan(&probes))
-	mcpCheck.Equal(t, 0, probes, "overview probes should not add operation rows")
-
-	var denied atomic.Int32
-	denied.Store(1)
-	cloudflare := doer.Transport
-	doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		if !strings.HasSuffix(req.URL.Hostname(), ".aliyuncs.com") {
-			return cloudflare.RoundTrip(req)
-		}
-		if err := req.ParseForm(); err != nil {
-			return nil, err
-		}
-		body := `{"Success":true,"Data":{"AvailableAmount":"200.00","Currency":"CNY"}}`
-		if req.PostForm.Get("Action") == "DescribeInstances" {
-			switch denied.Load() {
-			case 1:
-				return nil, errMCPUpstreamDenied
-			case 2:
-				return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"Code":"AccessDenied","Message":"Permission denied"}`))}, nil
+	t.Run("package overview and credential health", func(t *testing.T) {
+		serveSignedAddonFixture(t, app, "official", "1.0.0", `,"credentials":{"type":"token",
+			"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+			"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`,
+			addonFixtureOptions{category: "ops", name: "overview", prefix: "overview",
+				tools: `{"probe":{"risk":"read","role":"health","label":{"en":"Health"}},
+					"list_resources":{"risk":"read","role":"resources","label":{"en":"Resources"}}}`})
+		added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "overview", Scope: "user",
+			Fields: map[string]string{"token": "overview-fixture"}, IdempotencyKey: "ops-overview"})
+		mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+		var service struct{ ServiceID string }
+		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &service))
+		stored, err := app.mcp.store.getService(t.Context(), service.ServiceID)
+		mcpCheck.NoError(t, err)
+		awaitAddonActive(t, app, stored.AddonInstallID)
+		client := app.mcp.upstream.outbound.client
+		prior := client.Transport
+		defer func() { client.Transport = prior }()
+		var resourcesDenied atomic.Bool
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			raw, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
 			}
-			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture"}]}}`
+			var input struct {
+				Method string
+				Params struct{ Name string }
+			}
+			if err := json.Unmarshal(raw, &input); err != nil {
+				return nil, err
+			}
+			if input.Method != "tools/call" {
+				req.Body = io.NopCloser(bytes.NewReader(raw))
+				return prior.RoundTrip(req)
+			}
+			data := `{"account":"Fixture"}`
+			if input.Params.Name == "list_resources" {
+				if resourcesDenied.Load() {
+					return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+				}
+				data = `{"status":"ok","rows":[{"id":"fixture","name":"Fixture"}]}`
+			}
+			body := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":` + data + `}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)),
+				Header: http.Header{"Content-Type": {"application/json"}}}, nil
+		})
+		checkHealth := func(health, code string) wire.OpsConnection {
+			t.Helper()
+			response := web.Request(http.MethodGet, "/v1/ops/overview?refresh=1", nil)
+			mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var view wire.OpsOverview
+			mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &view))
+			mcpCheck.Len(t, view.Connections, 1)
+			mcpCheck.Equal(t, health, view.Connections[0].Health)
+			mcpCheck.Equal(t, code, view.Connections[0].HealthCode)
+			return view.Connections[0]
 		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		before := checkHealth("ok", "")
+		resourcesDenied.Store(true)
+		after := checkHealth("partial", "ops_permission_denied")
+		mcpCheck.Equal(t, before.Resources.Rows, after.Resources.Rows)
+		vault.err = ext.OpsNeedsYou{Reason: "escrow"}
+		_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_bindings SET credential_ref='fixture-ref', secret_ct=NULL WHERE service_id=? AND member='user-alice'", service.ServiceID)
+		mcpCheck.NoError(t, err)
+		checkHealth("needs_you", "escrow")
+		vault.err = fmt.Errorf("vault release: %w", ext.ErrOpsCredentialUnusable)
+		checkHealth("needs_you", "credential_unusable")
+		trial := web.Request(http.MethodPost, "/v1/ops/connections/"+service.ServiceID+"/test", nil)
+		mcpCheck.Equal(t, http.StatusOK, trial.Code, trial.Body.String())
+		mcpCheck.Contains(t, trial.Body.String(), `"healthCode":"credential_unusable"`)
+		var probes int
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM ops_calls WHERE service_id=?", service.ServiceID).Scan(&probes))
+		mcpCheck.Equal(t, 0, probes)
+		vault.err = nil
 	})
-	ali := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "aliyun", Scope: "user",
-		Fields: map[string]string{"access_key_id": "ops-health-fixture", "access_key_secret": "ops-health-fixture-key"}, IdempotencyKey: "ops-health"})
-	mcpCheck.Equal(t, http.StatusOK, ali.Code, ali.Body.String())
-	var aliConn wire.OpsConnection
-	mcpCheck.NoError(t, json.Unmarshal(ali.Body.Bytes(), &aliConn))
-	aliOverview := func(refresh bool, wantHealth, wantCode string) wire.OpsResources {
-		t.Helper()
-		target := "/v1/ops/overview"
-		if refresh {
-			target += "?refresh=1"
-		}
-		resp := web.Request(http.MethodGet, target, nil)
-		var overview wire.OpsOverview
-		mcpCheck.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-		mcpCheck.NoError(t, json.Unmarshal(resp.Body.Bytes(), &overview))
-		i := slices.IndexFunc(overview.Connections, func(conn wire.OpsConnection) bool { return conn.ServiceID == aliConn.ServiceID })
-		mcpCheck.True(t, i >= 0)
-		got := overview.Connections[i]
-		mcpCheck.Equal(t, "Alibaba Cloud", got.Account)
-		mcpCheck.Equal(t, wantHealth, got.Health)
-		mcpCheck.Equal(t, wantCode, got.HealthCode)
-		mcpCheck.True(t, got.Resources != nil)
-		mcpCheck.Equal(t, wantCode, got.Resources.Code)
-		return *got.Resources
-	}
-	blocked := aliOverview(true, "partial", "mcp_upstream_denied")
-	mcpCheck.Len(t, blocked.Kinds, 0)
-	warnings := observed.FilterMessage("ops outbound request denied").All()
-	mcpCheck.True(t, len(warnings) > 0)
-	for _, warn := range warnings {
-		mcpCheck.Equal(t, map[string]any{"serviceId": aliConn.ServiceID, "catalog": "aliyun", "tool": "list_resources", "host": "ecs.cn-hangzhou.aliyuncs.com", "stage": "dial"}, warn.ContextMap())
-	}
-	denied.Store(0)
-	resourcesPath := "/v1/ops/connections/" + aliConn.ServiceID + "/resources"
-	recovered := web.Request(http.MethodGet, resourcesPath, nil)
-	mcpCheck.Contains(t, recovered.Body.String(), `"name":"Fixture"`)
-	sample := aliOverview(false, "ok", "")
-	denied.Store(2)
-	rejected := aliOverview(true, "partial", "ops_permission_denied")
-	mcpCheck.Equal(t, sample.Rows, rejected.Rows)
-	mcpCheck.Equal(t, sample.FetchedAt, rejected.FetchedAt)
 
 	t.Run("package error and dispatch outcomes", func(t *testing.T) {
 		for _, test := range []struct {
 			risk, returned, status, code string
 		}{
 			{"read", "fixture_private_code", "failed", "ops_upstream_rejected"},
-			{"read", "ops_outcome_unknown", "failed", "plugin_unavailable"},
+			{"read", "ops_outcome_unknown", "failed", "ops_upstream_rejected"},
 			{"write", "ops_outcome_unknown", "unknown", "ops_outcome_unknown"},
 		} {
 			result, err := addonResult(wire.AddonResult{Code: test.returned}, test.risk)

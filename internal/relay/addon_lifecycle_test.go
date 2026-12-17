@@ -34,10 +34,10 @@ import (
 )
 
 type addonFixtureOptions struct {
-	name, prefix, tools string
-	servers, platform   string
-	assets              map[string][]byte
-	listStatus          int
+	name, prefix, tools, category string
+	servers, platform             string
+	assets                        map[string][]byte
+	listStatus                    int
 }
 
 func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
@@ -48,11 +48,12 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 	}
 	fixture.prefix = cmp.Or(fixture.prefix, "mosaic")
 	fixture.name = cmp.Or(fixture.name, "mosaic")
+	fixture.category = cmp.Or(fixture.category, "other")
 	fixture.tools = cmp.Or(fixture.tools, `{"read":{"risk":"read","label":{"en":"Read"}},"unrated":{"label":{"en":"Unrated"}}}`)
 	fixture.servers = cmp.Or(fixture.servers, `{"mosaic":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}`)
 	files := fstest.MapFS{
 		"plugin.json": {Data: []byte(`{"name":"` + fixture.name + `","version":"` + version + `","extensions":{"com.lumenlan.kite":{
-			"protocol":"1.0","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic"},"category":"other",
+			"protocol":"1.0","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic"},"category":"` + fixture.category + `",
 			"tools":` + fixture.tools + extraManifest + `
 		}}}`)},
 		"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
@@ -136,7 +137,7 @@ func serveOfficialCredentialFixture(t *testing.T, app *App) {
 	t.Helper()
 	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"credentials":{"type":"token",
 		"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
-		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`)
+		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{category: "ops"})
 }
 
 func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra string, options ...addonFixtureOptions) {

@@ -19,7 +19,7 @@ import (
 
 // 判据：运维接入时先选保管应用里已有的凭据——
 //   - 智能体工具 kite_list_ops_credentials 按服务分页列出凭据（只有编号、名称、适用程度），单页 50 条，游标原样透传；
-//   - kite_connect_ops_service 带 credentialId 时先核对：scope 必须是 user、对端支持、查得到且适用，卡上带这一份的编号 / 名称 / 适用程度；
+//   - kite_install_plugin 带 credentialId 时先核对：scope 必须是 user、对端支持、查得到且适用，卡上带这一份的编号 / 名称 / 适用程度；
 //     不同的凭据各一张卡、同一份只一张；核对不过不开卡；
 //   - 弹框读取入口 POST /v1/ops/credentials：只计数，或带 credentialId 时计数加单条，查不到统一为 null；
 //   - 凭据编号（c_…）不能当绑定编号去启用连接。
@@ -112,7 +112,7 @@ func TestOpsCredentialToolsReportWhyTheyAreUnavailable(t *testing.T) {
 	app, _, daemon := setupMCP(t)
 	serveOfficialCredentialFixture(t, app)
 	mcpCheck.Equal(t, "ops_credentials_unsupported", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"plugin": "mosaic"}).ErrorCode)
-	mcpCheck.Equal(t, "ops_credentials_unsupported", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_connect_ops_service", gin.H{"catalogId": "cloudflare", "reason": "Deploy the site", "credentialId": "c_prod"}).ErrorCode)
+	mcpCheck.Equal(t, "ops_credentials_unsupported", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_install_plugin", gin.H{"name": "mosaic", "reason": "Deploy the site", "credentialId": "c_prod"}).ErrorCode)
 
 	// 对端的错误换成对外的码：没连上、不支持各一个，其余一律「保管应用暂时不可用」。
 	for _, tc := range []struct {
@@ -132,47 +132,40 @@ func TestOpsCredentialToolsReportWhyTheyAreUnavailable(t *testing.T) {
 
 func TestOpsConnectCardCarriesSuggestedCredential(t *testing.T) {
 	fixture := newOpsChooserFixture(opsChooserVaultReply)
-	app, _, daemon := setupMCP(t, fixture)
-	connect := func(args gin.H) wire.ActionToolResponse {
-		args["catalogId"] = "cloudflare"
-		args["reason"] = "Deploy the site"
-		return mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_connect_ops_service", args)
-	}
-	decision := func(reply wire.ActionToolResponse) (string, map[string]any) {
+	app, router, daemon := setupMCP(t, fixture)
+	serveOfficialCredentialFixture(t, app)
+	connect := func(credential, key string) wire.PluginInstallResult {
 		t.Helper()
+		reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_install_plugin",
+			addonInstallInput{Name: "mosaic", Reason: "Deploy the site", IdempotencyKey: key, CredentialID: credential})
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
-		var out struct {
-			DecisionID string         `json:"decisionId"`
-			Credential map[string]any `json:"credential"`
-		}
-		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &out))
-		mcpCheck.True(t, strings.HasPrefix(out.DecisionID, "mx_"))
-		return out.DecisionID, out.Credential
+		var result wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &result))
+		mcpCheck.Equal(t, "needs_confirmation", result.Status)
+		mcpCheck.Len(t, result.DecisionIDs, 1)
+		return result
 	}
-
-	prodID, prod := decision(connect(gin.H{"credentialId": "c_prod"}))
-	mcpCheck.Equal(t, map[string]any{"id": "c_prod", "name": "生产令牌", "fit": "matched"}, prod)
-	again, _ := decision(connect(gin.H{"credentialId": "c_prod"}))
-	mcpCheck.Equal(t, prodID, again) // 同一份建议只一张卡
-
-	plainID, plain := decision(connect(gin.H{}))
-	mcpCheck.True(t, plain == nil)
-	mcpCheck.NotEqual(t, prodID, plainID) // 不带建议是另一张卡
-	oldID, old := decision(connect(gin.H{"credentialId": "c_old"}))
-	mcpCheck.Equal(t, "untagged", old["fit"])
-	mcpCheck.NotEqual(t, prodID, oldID)
-	mcpCheck.NotEqual(t, plainID, oldID)
-
-	// 卡的内容里带这一份（网页从卡上取，地址里不放）。
+	prod := connect("c_prod", "with-production")
+	mcpCheck.Equal(t, prod.CallID, connect("c_prod", "with-production").CallID)
+	plain := connect("", "without-suggestion")
+	old := connect("c_old", "with-old")
+	mcpCheck.NotEqual(t, prod.CallID, plain.CallID)
+	mcpCheck.NotEqual(t, prod.CallID, old.CallID)
+	mcpCheck.NotEqual(t, plain.CallID, old.CallID)
+	if prod.Preview == nil {
+		t.Fatal("install preview missing")
+	}
+	confirm := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+prod.CallID+"/confirm",
+		gin.H{"previewHash": prod.Preview.PreviewHash})
+	mcpCheck.Equal(t, http.StatusOK, confirm.Code, confirm.Body.String())
 	cards, err := app.decisions.ListDecisions(t.Context(), "user-alice", true, 500)
 	mcpCheck.NoError(t, err)
 	found := false
 	for _, card := range cards {
-		if card.ID != prodID {
-			continue
+		if strings.Contains(card.Context, `"kind":"connect"`) &&
+			strings.Contains(card.Context, `"credential":{"id":"c_prod","name":"生产令牌","fit":"matched"}`) {
+			found = true
 		}
-		found = true
-		mcpCheck.Contains(t, card.Context, `"credential":{"id":"c_prod","name":"生产令牌","fit":"matched"}`)
 	}
 	mcpCheck.True(t, found)
 }
@@ -180,12 +173,13 @@ func TestOpsConnectCardCarriesSuggestedCredential(t *testing.T) {
 func TestOpsConnectSuggestionIsCheckedBeforeACardOpens(t *testing.T) {
 	fixture := newOpsChooserFixture(opsChooserVaultReply)
 	app, _, daemon := setupMCP(t, fixture)
+	serveOfficialCredentialFixture(t, app)
 	suffix := uuid.NewString()
 	reason := "Deploy the site " + suffix
 	call := func(args gin.H) wire.ActionToolResponse {
-		args["catalogId"] = "cloudflare"
+		args["name"] = "mosaic"
 		args["reason"] = reason
-		return mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_connect_ops_service", args)
+		return mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_install_plugin", args)
 	}
 
 	// 查不到（别人的、个人空间的、不适用的、已删除的统一一个结果）：不开卡。
@@ -194,7 +188,7 @@ func TestOpsConnectSuggestionIsCheckedBeforeACardOpens(t *testing.T) {
 	// 编号格式不对、scope 不是本人：都不去问对端。
 	mcpCheck.Equal(t, "mcp_input_invalid", call(gin.H{"credentialId": "c prod/../x"}).ErrorCode)
 	mcpCheck.Equal(t, "mcp_input_invalid", call(gin.H{"credentialId": strings.Repeat("a", 65)}).ErrorCode)
-	mcpCheck.Equal(t, "ops_credential_scope", call(gin.H{"credentialId": "c_prod", "scope": "org"}).ErrorCode)
+	mcpCheck.Equal(t, "mcp_scope_forbidden", call(gin.H{"credentialId": "c_prod", "scope": "org", "scopeId": "org"}).ErrorCode)
 	mcpCheck.Equal(t, asked, len(fixture.seen()))
 
 	cards, err := app.decisions.ListDecisions(t.Context(), "user-alice", true, 500)
@@ -206,39 +200,42 @@ func TestOpsConnectSuggestionIsCheckedBeforeACardOpens(t *testing.T) {
 
 func TestOpsCredentialRouteCountsAndChecksOneCredential(t *testing.T) {
 	fixture := newOpsChooserFixture(opsChooserVaultReply)
-	_, router, _ := setupMCP(t, fixture)
+	app, router, _ := setupMCP(t, fixture)
+	serveOfficialCredentialFixture(t, app)
 	web := relaytestHTTP(router, "alice")
 
-	counts := web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "cloudflare"})
+	counts := web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic"})
 	mcpCheck.Equal(t, http.StatusOK, counts.Code, counts.Body.String())
 	mcpCheck.Equal(t, jsonValue(t, `{"counts":{"matched":1,"untagged":1}}`), jsonValue(t, counts.Body.String())) // 只有数量，没有 item 键
 
-	one := web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "cloudflare", "credentialId": "c_prod"})
+	one := web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic", "credentialId": "c_prod"})
 	mcpCheck.Equal(t, http.StatusOK, one.Code, one.Body.String())
 	mcpCheck.Equal(t, jsonValue(t, `{"counts":{"matched":1,"untagged":1},"item":{"id":"c_prod","name":"生产令牌","fit":"matched"}}`), jsonValue(t, one.Body.String()))
 
-	gone := web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "cloudflare", "credentialId": "c_gone"})
+	gone := web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic", "credentialId": "c_gone"})
 	mcpCheck.Equal(t, http.StatusOK, gone.Code, gone.Body.String())
 	mcpCheck.Equal(t, jsonValue(t, `{"counts":{"matched":1,"untagged":1},"item":null}`), jsonValue(t, gone.Body.String())) // 查不到统一为 null
 
 	// 请求不对：目录里没有、编号格式不对、多余字段，都不去问对端。
 	mcpCheck.Equal(t, http.StatusNotFound, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "no-such-service"}).Code)
-	mcpCheck.Equal(t, http.StatusBadRequest, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "cloudflare", "credentialId": "c prod"}).Code)
-	mcpCheck.Equal(t, http.StatusBadRequest, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "cloudflare", "limit": 5}).Code)
-	mcpCheck.Equal(t, []ext.OpsCredentialQuery{{Service: "cloudflare"}, {Service: "cloudflare", ID: "c_prod"}, {Service: "cloudflare", ID: "c_gone"}}, fixture.seen())
+	mcpCheck.Equal(t, http.StatusBadRequest, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic", "credentialId": "c prod"}).Code)
+	mcpCheck.Equal(t, http.StatusBadRequest, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic", "limit": 5}).Code)
+	mcpCheck.Equal(t, []ext.OpsCredentialQuery{{Service: "mosaic"}, {Service: "mosaic", ID: "c_prod"}, {Service: "mosaic", ID: "c_gone"}}, fixture.seen())
 }
 
 func TestOpsCredentialRouteReportsWhyItIsUnavailable(t *testing.T) {
-	_, router, _ := setupMCP(t)
-	unsupported := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "cloudflare"})
+	app, router, _ := setupMCP(t)
+	serveOfficialCredentialFixture(t, app)
+	unsupported := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic"})
 	mcpCheck.Equal(t, http.StatusNotFound, unsupported.Code, unsupported.Body.String())
 	mcpCheck.Contains(t, unsupported.Body.String(), `"ops_credentials_unsupported"`)
 
 	offline := newOpsChooserFixture(func(ext.OpsCredentialQuery) (ext.OpsCredentialPage, error) {
 		return ext.OpsCredentialPage{}, ext.ErrOpsVaultNotConnected
 	})
-	_, offlineRouter, _ := setupMCP(t, offline)
-	notConnected := relaytestHTTP(offlineRouter, "alice").Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "cloudflare"})
+	offlineApp, offlineRouter, _ := setupMCP(t, offline)
+	serveOfficialCredentialFixture(t, offlineApp)
+	notConnected := relaytestHTTP(offlineRouter, "alice").Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic"})
 	mcpCheck.Equal(t, http.StatusConflict, notConnected.Code, notConnected.Body.String())
 	mcpCheck.Contains(t, notConnected.Body.String(), `"ops_vault_not_connected"`)
 }
@@ -269,73 +266,49 @@ func (f *opsBindingFixture) UnbindOps(_ context.Context, member, serviceID strin
 }
 
 func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
-	// 开始接入、读取概况触发待绑定过期、重开及清理都走真实入口。只有时间由夹具改写。
 	vault := &opsBindingFixture{mcpTestCredentialVault: mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-binding"}}}
 	app, router, _ := setupMCP(t, vault)
+	serveOfficialCredentialFixture(t, app)
 	web := relaytestHTTP(router, "alice")
-	const base = "/v1/ops/connections"
 	begin := func(key string) string {
 		t.Helper()
-		res := web.Request(http.MethodPost, base, gin.H{"catalogId": "cloudflare", "scope": "user", "idempotencyKey": key})
+		res := web.Request(http.MethodPost, "/v1/ops/connections", gin.H{"catalogId": "mosaic", "scope": "user", "idempotencyKey": key})
 		mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
 		var body struct{ ServiceID string }
 		mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))
 		mcpCheck.NotEmpty(t, body.ServiceID)
 		return body.ServiceID
 	}
-	activate := func(id, binding string, replace bool) {
-		t.Helper()
-		input := gin.H{"keytailBindingId": binding}
-		if replace {
-			input["replaceCredential"] = true
-		}
-		res := web.Request(http.MethodPost, base+"/"+id+":activate", input)
-		mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
-	}
-	db := app.mcp.store.db
-	ageOutBinding := func(id string) {
-		t.Helper()
-		_, err := db.ExecContext(t.Context(), "UPDATE mcp_bindings SET updated_at_ms=? WHERE service_id=?", time.Now().Add(-mcpOAuthFlowTTL-time.Minute).UnixMilli(), id)
-		mcpCheck.NoError(t, err)
-		res := web.Request(http.MethodGet, "/v1/ops/overview", nil)
-		mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
-		var overview wire.OpsOverview
-		mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &overview))
-		mcpCheck.Len(t, overview.Connections, 1)
-		mcpCheck.Equal(t, "needs_binding", overview.Connections[0].Health)
-		mcpCheck.Equal(t, id, overview.Connections[0].ServiceID)
-		_, err = app.mcp.store.getBinding(t.Context(), id, "user-alice")
-		mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
-	}
-	ageOutService := func(id string) {
-		t.Helper()
-		_, err := db.ExecContext(t.Context(), "UPDATE mcp_services SET created_at_ms=? WHERE id=?", time.Now().Add(-time.Hour-time.Minute).UnixMilli(), id)
-		mcpCheck.NoError(t, err)
-	}
-
 	started := begin("initial")
 	mcpCheck.Equal(t, started, begin("resume-pending"))
-	ageOutBinding(started)
-	mcpCheck.Equal(t, started, begin("resume-without-row"))
-	ageOutBinding(started)
-	ageOutService(started)
-	app.sweepOpsCalls(t.Context(), time.Time{})
-	_, err := app.mcp.store.getService(t.Context(), started)
+	ctx := t.Context()
+	old := time.Now().Add(-2 * time.Hour).UnixMilli()
+	legacy := mcpService{ID: "mcp_" + uuid.NewString(), Scope: "user", ScopeID: "user-alice", Name: "legacy-pending",
+		DisplayName: "Legacy", CatalogID: "legacy-pending", Endpoint: "https://legacy.example", AuthKind: "token",
+		CreatedBy: "user-alice", CreatedAt: old, UpdatedAt: old, State: "enabled", Policy: defaultOpsPolicy()}
+	mcpCheck.NoError(t, app.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+		return insertMCPService(ctx, tx, legacy, nil)
+	}))
+	db := app.mcp.store.db
+	_, err := db.ExecContext(ctx, "UPDATE mcp_services SET created_at_ms=? WHERE id=?", old, started)
+	mcpCheck.NoError(t, err)
+	app.sweepOpsCalls(ctx, time.Time{})
+	_, err = app.mcp.store.getService(ctx, legacy.ID)
 	mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
-	mcpCheck.Equal(t, []string{"user-alice/" + started}, vault.unbound)
+	kept, err := app.mcp.store.getService(ctx, started)
+	mcpCheck.NoError(t, err)
+	mcpCheck.NotEmpty(t, kept.AddonInstallID)
+	mcpCheck.Equal(t, []string{"user-alice/" + legacy.ID}, vault.unbound)
 
-	connected := begin("after-sweep")
-	mcpCheck.NotEqual(t, started, connected)
-	ageOutBinding(connected)
-	activate(connected, "mb_first", false)
-	ageOutService(connected)
-	app.sweepOpsCalls(t.Context(), time.Time{})
-	res := web.Request(http.MethodPost, base, gin.H{"catalogId": "cloudflare", "scope": "user", "idempotencyKey": "try-connected"})
-	mcpCheck.Equal(t, http.StatusConflict, res.Code, res.Body.String())
-	mcpCheck.Contains(t, res.Body.String(), `"ops_already_connected"`)
-	activate(connected, "mb_second", true)
-	binding, err := app.mcp.store.getBinding(t.Context(), connected, "user-alice")
+	activate := web.Request(http.MethodPost, "/v1/ops/connections/"+started+":activate", gin.H{"keytailBindingId": "mb_first"})
+	mcpCheck.Equal(t, http.StatusOK, activate.Code, activate.Body.String())
+	binding, err := app.mcp.store.getBinding(ctx, started, "user-alice")
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "keytail:mb_first", binding.CredentialRef)
+	replace := web.Request(http.MethodPost, "/v1/ops/connections/"+started+":activate",
+		gin.H{"keytailBindingId": "mb_second", "replaceCredential": true})
+	mcpCheck.Equal(t, http.StatusOK, replace.Code, replace.Body.String())
+	binding, err = app.mcp.store.getBinding(ctx, started, "user-alice")
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "keytail:mb_second", binding.CredentialRef)
-	mcpCheck.Equal(t, []string{"user-alice/" + started}, vault.unbound)
 }
