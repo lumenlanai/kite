@@ -122,7 +122,8 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			artifact := addon.Artifact{Platform: "any", SHA256: digest(archive.Bytes()),
 				URL: addon.PackageOrigin + "/v1/packages/" + name + "/" + pin.Version + "/fixture.zip"}
 			release, err := json.Marshal(addon.Release{Name: name, Version: pin.Version, Protocol: "1.0", Source: "official",
-				ManifestSHA256: digest(manifest), Artifacts: []addon.Artifact{artifact}})
+				ManifestSHA256: digest(manifest), Artifacts: []addon.Artifact{artifact, {Platform: "linux-amd64", SHA256: artifact.SHA256,
+					URL: addon.PackageOrigin + "/v1/packages/" + name + "/" + pin.Version + "/fixture-linux-amd64.zip"}}})
 			mcpCheck.NoError(t, err)
 			sign := func(data []byte) []byte {
 				raw, err := json.Marshal(gin.H{"keyId": "migration-fixture", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, data))})

@@ -127,6 +127,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, outcome, settled.Status)
 		settledBefore = again.CallID
 	}
+	after = callAttempts()
 	crashed := open(`{"ref":"interrupted"}`)
 	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='running',decided_at_ms=? WHERE id=?", time.Now().Add(-3*time.Minute).UnixMilli(), crashed.CallID)
 	mcpCheck.NoError(t, err)
