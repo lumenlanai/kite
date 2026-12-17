@@ -69,6 +69,7 @@ type convStream struct {
 	committed      []wire.ConvSeqID
 	pending        map[int64]struct{}
 	hides          []wire.ConvSeqRange
+	reanchor       []wire.ConvReanchor
 	frozen         []wire.ConvIngest
 	sealing        bool
 	reseed         bool
@@ -248,6 +249,7 @@ func (s *convStream) add(p convproj.IngestProgress) {
 		}
 	}
 	s.hides = append(s.hides, p.Hides...)
+	s.reanchor = append(s.reanchor, p.Reanchor...)
 	for seq := range s.pending {
 		if len(p.Hides) == 0 {
 			break
@@ -458,7 +460,7 @@ func (s *convStream) flush(now time.Time) bool {
 		now = time.Now()
 	}
 	if s.sealing || s.parent != "" || now.Before(s.retryAt) ||
-		(len(s.frozen) == 0 && !s.force && s.endValue == nil && len(s.hides) == 0 && s.hideFromSrc == nil &&
+		(len(s.frozen) == 0 && !s.force && s.endValue == nil && len(s.hides) == 0 && len(s.reanchor) == 0 && s.hideFromSrc == nil &&
 			len(s.pending) < convIngestItems && (s.first.IsZero() || now.Sub(s.first) < 2*time.Second)) {
 		s.mu.Unlock()
 		return true
@@ -470,6 +472,7 @@ func (s *convStream) flush(now time.Time) bool {
 	}
 	seqs := s.batchSeqs(convIngestItems)
 	hides := slices.Clone(s.hides)
+	reanchor := slices.Clone(s.reanchor[:min(len(s.reanchor), convIngestItems)])
 	hideFromSrc := s.hideFromSrc
 	end, caught := s.endValue, s.caughtUp
 	limit := convIngestItems
@@ -498,7 +501,7 @@ func (s *convStream) flush(now time.Time) bool {
 	s.force = false
 	s.mu.Unlock()
 
-	req := wire.ConvIngest{SessionID: s.session, Batch: batch, Gen: positions[0].Cursor.Gen, Hides: hides, HideFromSrc: hideFromSrc}
+	req := wire.ConvIngest{SessionID: s.session, Batch: batch, Gen: positions[0].Cursor.Gen, Reanchor: reanchor, Hides: hides, HideFromSrc: hideFromSrc}
 	support := s.proj.Snapshot(wire.ConvSnapshotRequest{TurnOnly: true}).Support
 	req.Support = &support
 	oversize := fitConvBatch(s.session, &req, items, positions, len(seqs), end, caught)
@@ -517,6 +520,7 @@ func (s *convStream) flush(now time.Time) bool {
 		req.End = &end
 	}
 	s.hides = s.hides[len(hides):]
+	s.reanchor = s.reanchor[len(reanchor):]
 	if s.hideFromSrc == hideFromSrc {
 		s.hideFromSrc = nil
 	}
@@ -844,7 +848,7 @@ func (s *convStream) sealGeneration() {
 	s.resets++
 	nextBatch := s.nextBatch
 	hides, source := s.hides, s.hideFromSrc
-	s.hides, s.hideFromSrc = nil, nil
+	s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil
 	s.mu.Unlock()
 
 	items, positions := s.proj.IngestBatch(seqs, len(seqs))
@@ -914,7 +918,7 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 			// in flight or frozen are void and the resync produces them again:
 			// they are dropped, and the wait for the next hello.ack is not timed
 			// as an upload.
-			s.inflight, s.frozen, s.hides, s.hideFromSrc = nil, nil, nil, nil
+			s.inflight, s.frozen, s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil, nil, nil
 			s.firstSentAt.Store(0)
 			s.sentAt, s.retryAt = time.Time{}, time.Time{}
 		}
@@ -1039,7 +1043,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 			// seeded again on the relay's generation.
 			s.mode, s.initial, s.reseed = convStreamOpening, true, true
 			s.openAt, s.resync, s.committed = time.Time{}, nil, nil
-			s.frozen, s.hides, s.hideFromSrc = nil, nil, nil
+			s.frozen, s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil, nil
 		}
 	}
 	s.signal()

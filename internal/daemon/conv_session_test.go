@@ -729,7 +729,9 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	}
 	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "ok", Through: stream.inflight.Through})
 	stream.flush(time.Now())
-	if batch := stream.inflight; batch == nil || batch.Gen != 3 || len(batch.Items) != 0 || !slices.Equal(batch.Hides, []wire.ConvSeqRange{{From: last, To: last}}) {
+	// The retained item is not sent again; it is moved to the new generation at its position in the current file.
+	if batch := stream.inflight; batch == nil || batch.Gen != 3 || len(batch.Items) != 0 || !slices.Equal(batch.Hides, []wire.ConvSeqRange{{From: last, To: last}}) ||
+		len(batch.Reanchor) != 1 || batch.Reanchor[0].ID != "rollback:g2-1" || batch.Reanchor[0].Seq != gen2[0].Seq || batch.Reanchor[0].Ver != gen2[0].Ver || batch.Reanchor[0].Src.Pos != 2001 {
 		t.Fatalf("mismatched cursor did not reuse the retained item and hide only %d: %+v", last, batch)
 	}
 	// RB-16：80 MiB 旧文件、回滚点在前 20 MiB；首次补录的 state 不带游标，Seed 之后保留的前缀仍要进对话。

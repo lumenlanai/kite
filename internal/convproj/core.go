@@ -456,7 +456,8 @@ func (p *Projection) Reset(epoch string) {
 	p.deliver(o)
 }
 
-// SettleRebuild hides committed items that the replacement history did not contain.
+// SettleRebuild hides committed items that the replacement history did not
+// contain, and moves the carried ones to the new generation and source.
 func (p *Projection) SettleRebuild() {
 	p.mu.Lock()
 	i := p.st.ingest
@@ -465,8 +466,16 @@ func (p *Projection) SettleRebuild() {
 		return
 	}
 	i.rebuildCarry = false
+	for _, item := range p.st.order {
+		if _, ok := i.carried[item.ID]; ok && item.Ver == i.published[item.ID] {
+			i.reanchor = append(i.reanchor, wire.ConvReanchor{ID: item.ID, Seq: item.Seq, Ver: item.Ver, Src: i.source[item.ID].src})
+		}
+	}
+	i.carried = nil
 	if len(i.committed) == 0 {
+		out := p.takeOutLocked()
 		p.mu.Unlock()
+		p.deliver(out)
 		return
 	}
 	for _, item := range p.st.order {

@@ -195,7 +195,9 @@ type ingestProjection struct {
 	published    map[string]int64
 	committed    map[string]wire.ConvSeqID
 	rebuildCarry bool
-	holding      bool // HoldCommitted is on
+	holding      bool                // HoldCommitted is on
+	carried      map[string]struct{} // matched to a committed version while rebuildCarry is on
+	reanchor     []wire.ConvReanchor
 	// notified holds final items handed to the uploader whose notification
 	// has not returned yet; a batch cursor must not pass them.
 	notified map[int64]string
@@ -220,6 +222,7 @@ func newIngestProjection(cursor wire.ConvCursor) *ingestProjection {
 type IngestProgress struct {
 	Final         []int64
 	Hides         []wire.ConvSeqRange
+	Reanchor      []wire.ConvReanchor
 	Rebuild       *wire.ConvRebuild
 	MissingParent string
 	TurnEnded     bool
@@ -227,10 +230,10 @@ type IngestProgress struct {
 
 func (s *store) ingestProgress(include func(wire.ConvItem) bool) *IngestProgress {
 	i := s.ingest
-	if i == nil || len(i.dirty) == 0 && len(i.hides) == 0 && !i.advanced && i.parent == "" {
+	if i == nil || len(i.dirty) == 0 && len(i.hides) == 0 && len(i.reanchor) == 0 && !i.advanced && i.parent == "" {
 		return nil
 	}
-	out := &IngestProgress{Hides: i.hides, MissingParent: i.parent}
+	out := &IngestProgress{Hides: i.hides, Reanchor: i.reanchor, MissingParent: i.parent}
 	for id := range i.dirty {
 		it := s.get(id)
 		if it != nil && include != nil && !include(*it) {
@@ -249,6 +252,12 @@ func (s *store) ingestProgress(include func(wire.ConvItem) bool) *IngestProgress
 			if it.Ver <= committed.Ver {
 				it.Ver = committed.Ver
 				i.published[id] = committed.Ver
+				if i.rebuildCarry {
+					if i.carried == nil {
+						i.carried = make(map[string]struct{})
+					}
+					i.carried[id] = struct{}{}
+				}
 				continue
 			}
 		}
@@ -259,7 +268,7 @@ func (s *store) ingestProgress(include func(wire.ConvItem) bool) *IngestProgress
 		}
 	}
 	sort.Slice(out.Final, func(a, b int) bool { return out.Final[a] < out.Final[b] })
-	i.hides, i.parent, i.advanced = nil, "", false
+	i.hides, i.reanchor, i.parent, i.advanced = nil, nil, "", false
 	return out
 }
 
