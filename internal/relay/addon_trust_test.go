@@ -273,6 +273,30 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 			}
 		}
 		mcpCheck.Equal(t, "image/png", web.Request(http.MethodGet, iconPath+pngSHA, nil).Header().Get("Content-Type"))
+		var referenced []string
+		defer func() {
+			_, err := app.addons.db.Exec("DELETE FROM addon_installs WHERE scope_id='icon-sweep-fixture'")
+			mcpCheck.NoError(t, err)
+			for _, sha := range referenced {
+				_, err := app.addons.db.Exec("DELETE FROM addon_icons WHERE sha256=?", sha)
+				mcpCheck.NoError(t, err)
+			}
+		}()
+		for i := range 100 {
+			name := fmt.Sprintf("sweep-icon-%03d", i)
+			body := fmt.Appendf(nil, `<svg xmlns="http://www.w3.org/2000/svg"><rect width="%d" height="3"/></svg>`, i+1)
+			icon, ok := addon.SelectIcon(map[string][]byte{"assets/icon.svg": body})
+			mcpCheck.True(t, ok)
+			referenced = append(referenced, icon.SHA256)
+			mcpCheck.NoError(t, app.addons.putIcon(t.Context(), icon, false, now.Add(-26*time.Hour)))
+			manifest := fmt.Sprintf(`{"icon":{"sha256":%q,"type":"image/svg+xml"}}`, icon.SHA256)
+			_, err := app.addons.db.ExecContext(t.Context(), `INSERT INTO addon_installs
+				(id, scope, scope_id, name, tool_prefix, version, source, origin, manifest_sha256, manifest_json,
+				 artifacts_json, run_kind, state, installed_by, created_at_ms, updated_at_ms)
+				VALUES (?, 'user', 'icon-sweep-fixture', ?, ?, '1.0.0', 'third_party', '', ?, ?, '[]', 'remote', 'disabled', 'user-alice', 0, 0)`,
+				name, name, name, digest, manifest)
+			mcpCheck.NoError(t, err)
+		}
 		orphan, _ := addon.SelectIcon(map[string][]byte{"assets/icon.svg": bytes.Replace(svg, []byte(`height="1"`), []byte(`height="2"`), 1)})
 		mcpCheck.NoError(t, app.addons.putIcon(t.Context(), orphan, false, now))
 		_, err = app.addons.db.Exec("UPDATE addon_icons SET seen_at_ms=? WHERE sha256 IN (?,?,?)", now.Add(-25*time.Hour).UnixMilli(), svgSHA, pngSHA, orphan.SHA256)
@@ -281,6 +305,10 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		mcpCheck.Equal(t, http.StatusNotFound, web.Request(http.MethodGet, iconPath+orphan.SHA256, nil).Code)
 		for _, sha := range []string{svgSHA, pngSHA} {
 			mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodGet, iconPath+sha, nil).Code)
+		}
+		for _, sha := range referenced {
+			_, err := app.addons.getIcon(t.Context(), sha)
+			mcpCheck.NoError(t, err)
 		}
 		_, err = app.addons.db.Exec("DELETE FROM addon_icons WHERE sha256 IN (?,?)", svgSHA, pngSHA)
 		mcpCheck.NoError(t, err)

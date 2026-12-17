@@ -412,41 +412,23 @@ func (s *addonStore) getIcon(ctx context.Context, sha string) (addon.Icon, error
 
 func (s *addonStore) sweepIcons(ctx context.Context, now time.Time) error {
 	cutoff := now.Add(-24 * time.Hour).UnixMilli()
+	const unreferenced = `NOT EXISTS (
+		SELECT 1 FROM addon_installs AS i WHERE i.source='third_party'
+		AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(i.manifest_json), i.manifest_json, '{}'), '$.icon.sha256')) = addon_icons.sha256
+	)`
 	rows, err := s.db.QueryContext(ctx, `SELECT sha256 FROM addon_icons
-		WHERE signed=0 AND seen_at_ms<? ORDER BY seen_at_ms, sha256 LIMIT 100`, cutoff)
+		WHERE signed=0 AND seen_at_ms<? AND `+unreferenced+` ORDER BY seen_at_ms, sha256 LIMIT 100`, cutoff)
 	candidates, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
 		var sha string
 		err := row.Scan(&sha)
 		return sha, err
 	})
-	if err != nil || len(candidates) == 0 {
-		return err
-	}
-	rows, err = s.db.QueryContext(ctx, "SELECT manifest_json FROM addon_installs WHERE source='third_party'")
-	references, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
-		var body []byte
-		if err := row.Scan(&body); err != nil {
-			return "", err
-		}
-		var manifest struct{ Icon *addon.IconRef }
-		if err := json.Unmarshal(body, &manifest); err != nil || manifest.Icon == nil {
-			return "", err
-		}
-		return manifest.Icon.SHA256, nil
-	})
 	if err != nil {
 		return err
 	}
-	used := make(map[string]bool, len(references))
-	for _, sha := range references {
-		used[sha] = true
-	}
 	for _, sha := range candidates {
-		if used[sha] {
-			continue
-		}
-		// An install may have refreshed the icon since the candidate scan.
-		_, err := s.db.ExecContext(ctx, "DELETE FROM addon_icons WHERE sha256=? AND signed=0 AND seen_at_ms<?", sha, cutoff)
+		// Recheck eligibility in case an install referenced or refreshed the icon after selection.
+		_, err := s.db.ExecContext(ctx, "DELETE FROM addon_icons WHERE sha256=? AND signed=0 AND seen_at_ms<? AND "+unreferenced, sha, cutoff)
 		if err != nil {
 			return err
 		}
