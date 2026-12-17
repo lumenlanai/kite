@@ -1,43 +1,101 @@
 // @vitest-environment jsdom
-// 文件夹请求被拒时，文件抽屉按错误码显示本语言文案；只带码、不带原句的响应同样是错误（判据 C7b）。
-// 走真实入口：挂载 FileDrawer，列目录经 api/files 的 fileTree → kite.sendFileRequest（这里换成 relay 拒绝回包的形态）。
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { kite } from '../api/ws'
 import { locale } from '../i18n'
-import { useDirStore } from '../stores/dir'
+import type { DirListResponse, FileTreeResponse, Frame } from '../wire/events'
+import DirPicker from './DirPicker.vue'
 import FileDrawer from './FileDrawer.vue'
 
+interface BrowseRequest {
+  reqId: string
+  machineId: string
+  path?: string
+  root?: string
+  relPath?: string
+}
+
 beforeEach(() => {
-  setActivePinia(createPinia())
-  locale.value = 'zh'
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  kite.init(pinia)
 })
 afterEach(() => {
   vi.restoreAllMocks()
+  locale.value = 'zh'
   document.body.innerHTML = ''
 })
 
-it('文件夹出错：码加原句、只有码都显示按码的文案，只有原句显示原句；目录仓库把只有码的响应当错误', async () => {
-  const shown = async (resp: Record<string, unknown>) => {
-    vi.spyOn(kite, 'sendFileRequest').mockResolvedValue({ reqId: 'r', root: '/ws', relPath: '', entries: [], ...resp } as never)
-    const w = mount(FileDrawer, { props: { machineId: 'm1', root: '/ws', active: true }, attachTo: document.body })
-    await flushPromises()
-    const text = w.find('.fd-err').text()
-    w.unmount()
-    return text
+it.each([
+  {
+    lang: 'zh', unavailable: '这台电脑暂时连不上，稍后再试',
+    drawerDenied: '没有权限打开这个位置', pickerDenied: '这台机器没有把这个目录开放给云鸢。',
+    drawerPath: '这个位置打不开', pickerPath: '这个路径不对。',
+  },
+  {
+    lang: 'en', unavailable: "This computer can't be reached right now. Try again shortly.",
+    drawerDenied: "You don't have access to this location.", pickerDenied: 'This folder has not been opened to Kite on that machine.',
+    drawerPath: "This location can't be opened.", pickerPath: 'That path is not valid.',
+  },
+] as const)('$lang: folder errors replace the listing inside the existing panel', async (words) => {
+  locale.value = words.lang
+  const transport = vi.spyOn(kite as unknown as { send(frame: Frame): boolean }, 'send').mockReturnValue(true)
+  const respond = (type: 'file.tree.response' | 'dir.list.response', response: Partial<FileTreeResponse & DirListResponse>) => {
+    const request = transport.mock.lastCall?.[0]
+    expect(request?.type).toBe(type.replace('.response', '.request'))
+    const { reqId, machineId, root, relPath, path } = request?.payload as BrowseRequest
+    kite['dispatch'](JSON.stringify({ type, payload: { reqId, machineId, root, relPath, path, entries: [], ...response } }))
   }
-  expect(await shown({ error: 'daemon offline', errorCode: 'machine_unavailable' })).toBe('这台电脑暂时连不上，稍后再试')
-  expect(await shown({ errorCode: 'machine_unavailable' })).toBe('这台电脑暂时连不上，稍后再试')
-  expect(await shown({ errorCode: 'not_authorized' })).toBe('没有权限打开这个位置')
-  expect(await shown({ error: '原始说明' })).toBe('原始说明')
+  const rejects = [
+    { payload: { errorCode: 'machine_unavailable' }, drawer: words.unavailable, picker: words.unavailable },
+    { payload: { errorCode: 'not_authorized', error: 'Connector detail' }, drawer: words.drawerDenied, picker: words.pickerDenied },
+    { payload: { errorCode: 'bad_path' }, drawer: words.drawerPath, picker: words.pickerPath },
+    { payload: { error: 'Connector detail' }, drawer: 'Connector detail', picker: 'Connector detail' },
+  ]
+  const drawer = mount(FileDrawer, { props: { machineId: 'm1', root: '/ws', active: true, split: true }, attachTo: document.body })
+  respond('file.tree.response', {})
+  const picker = mount(DirPicker, { props: { machineId: 'm1', modal: true }, attachTo: document.body })
+  try {
+    respond('dir.list.response', { path: '/ws', entries: [{ name: 'src', isDir: true }] })
+    await flushPromises()
+    const pickerBody = picker.get('.dp-body').element
+    const pickerHeader = picker.get('.dp-head').element
+    const pickerFooter = picker.get('.dp-foot').element
+    for (const { payload, picker: label } of rejects) {
+      await picker.get('.dp-body .dp-row').trigger('click')
+      respond('dir.list.response', payload)
+      await flushPromises()
+      expect(picker.get('.dp-body .dp-err').text()).toBe(label)
+      expect(picker.find('.dp-body .dp-row').exists()).toBe(false)
+      expect(picker.get('.dp-body').element).toBe(pickerBody)
+      expect(picker.get('.dp-head').element).toBe(pickerHeader)
+      expect(picker.get('.dp-foot').element).toBe(pickerFooter)
+      await picker.get('[data-testid="dp-retry"]').trigger('click')
+      respond('dir.list.response', { path: '/ws', entries: [{ name: 'src', isDir: true }] })
+      await flushPromises()
+    }
 
-  const dir = useDirStore()
-  dir.begin('d1')
-  dir.applyResponse({ reqId: 'd1', path: '/home', entries: [] })
-  dir.begin('d2')
-  dir.applyResponse({ reqId: 'd2', path: '/ws', entries: [], errorCode: 'machine_unavailable' })
-  expect(dir.errorCode).toBe('machine_unavailable')
-  expect(dir.error).not.toBe('')
-  expect(dir.current?.path).toBe('/home')
+    const drawerBody = drawer.get('.fd-drop').element
+    const drawerTools = drawer.get('[data-testid="file-tools"]').element
+    const drawerPreview = drawer.get('[data-testid="file-preview-pane"]').element
+    const refresh = () => drawer.get('.fd-reload').trigger('click')
+    for (const { payload, drawer: label } of rejects) {
+      await refresh()
+      respond('file.tree.response', { entries: [{ name: 'src', isDir: true, size: 0, mtime: 1 }] })
+      await flushPromises()
+      expect(drawer.get('.fd-drop .fd-row').text()).toContain('src')
+      await refresh()
+      respond('file.tree.response', payload)
+      await flushPromises()
+      expect(drawer.get('.fd-drop .fd-err').text()).toBe(label)
+      expect(drawer.find('.fd-drop .fd-row').exists()).toBe(false)
+      expect(drawer.get('.fd-drop').element).toBe(drawerBody)
+      expect(drawer.get('[data-testid="file-tools"]').element).toBe(drawerTools)
+      expect(drawer.get('[data-testid="file-preview-pane"]').element).toBe(drawerPreview)
+    }
+  } finally {
+    picker.unmount()
+    drawer.unmount()
+  }
 })

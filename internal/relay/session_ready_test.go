@@ -347,10 +347,20 @@ func TestFolderRequestNotHeldBySlowConversation(t *testing.T) {
 			}
 			for i, kind := range []wire.Type{"file.tree.request", "dir.list.request"} {
 				request(folder(kind))
-				var got wire.FileTreeResponse
+				var got struct {
+					ReqID     string `json:"reqId"`
+					MachineID string `json:"machineId"`
+					ErrorCode string `json:"errorCode"`
+				}
 				expectedType := []wire.Type{"file.tree.response", "dir.list.response"}[i]
-				if f := nextConvTestFrame(t, web, ""); f.Decode(&got) != nil || f.Type != expectedType || got.ReqID != tree.ReqID || got.ErrorCode != want || got.Error == "" {
-					t.Fatalf("%s: %+v", kind, f)
+				select {
+				case msg := <-web.send:
+					f := msg.json
+					if f.Decode(&got) != nil || f.Type != expectedType || got.ReqID != tree.ReqID || got.MachineID != tree.MachineID || got.ErrorCode != want {
+						t.Fatalf("%s: %+v", kind, f)
+					}
+				default:
+					t.Fatalf("%s did not respond before the request handler returned", kind)
 				}
 			}
 			if len(web.send) != 0 || len(another.send) != 0 || len(dc.send) != 0 {

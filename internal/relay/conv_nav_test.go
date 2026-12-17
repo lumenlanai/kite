@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -25,11 +26,14 @@ import (
 
 	"github.com/lumenlanai/kite/internal/convproj"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
 func TestReadConversationStoredMatchesPage(t *testing.T) {
 	a, dc := waitProjectionRig(t)
+	core, logs := observer.New(zap.InfoLevel)
+	a.log = zap.New(core)
 	a.convStore = newMemConvStore()
 	seedConvStoreItems(t, a, "s-waits", 12)
 	// A live session's newest MCP page joins the store with the daemon's unstored tail: the
@@ -130,21 +134,47 @@ func TestReadConversationStoredMatchesPage(t *testing.T) {
 	if _, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, args); err == nil || err.Error() != "invalid_arguments" {
 		t.Fatalf("bodyRef and beforeSeq must be exclusive: %v", err)
 	}
-	core, logs := observer.New(zap.InfoLevel)
-	log := zap.New(core)
-	a.convStats.flush(log, 0)
+	a.flushConvStats(t.Context())
 	logs.TakeAll()
 	for _, probe := range []wire.ConvSnapshotRequest{req, {SessionID: "s-without-stream"}, {SessionID: "s-waits", Tail: true}} {
 		a.readConversation(t.Context(), convCaller{actor: "userA"}, probe)
 	}
-	a.convStats.flush(log, 0)
-	rows := logs.TakeAll()
-	a.convStats.flush(log, 0)
-	want := map[string]int{"stored": 1, "daemon": 2, "daemon/no_stream": 1, "daemon/tail": 1}
-	if len(rows) != 1 || !reflect.DeepEqual(rows[0].ContextMap()["paths"], want) || logs.Len() != 0 {
-		t.Fatalf("statistics windows: %+v, residual logs: %d", rows, logs.Len())
-	}
-
+	synctest.Test(t, func(t *testing.T) {
+		scheduler := schedule.New(func() bool { return true })
+		for _, job := range scheduleRegistry.items {
+			if job.lane != "conv" || job.build == nil {
+				continue
+			}
+			spec, run := job.build(a)
+			if spec.Name == "conv.stats.flush" {
+				if _, err := scheduler.Register(spec, run); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer scheduler.Wait()
+		defer cancel()
+		scheduler.Start(ctx)
+		synctest.Wait()
+		time.Sleep(59 * time.Second) // Virtual time, before the first scheduled flush.
+		synctest.Wait()
+		if logs.Len() != 0 {
+			t.Fatal("conversation statistics logged before a full minute")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		rows := logs.TakeAll()
+		want := map[string]int{"stored": 1, "daemon": 2, "daemon/no_stream": 1, "daemon/tail": 1}
+		if len(rows) != 1 || rows[0].Message != "对话快照路径统计" || !reflect.DeepEqual(rows[0].ContextMap()["paths"], want) {
+			t.Fatalf("one statistics line after a minute: %+v", rows)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if logs.Len() != 0 {
+			t.Fatal("empty statistics window produced a log line")
+		}
+	})
 }
 
 func TestConvFlightKeyNavFields(t *testing.T) {
@@ -710,6 +740,16 @@ func TestConvAdmissionIsolatesSessionsAndReaders(t *testing.T) {
 	if f := nextConvTestFrame(t, ask("s-admit", 2), "conv.snapshot.denied"); f.Decode(&denied) != nil || denied.Reason != "account_inflight_limit" {
 		t.Fatalf("third window: %+v", f)
 	}
+	reply := func(req wire.ConvSnapshotRequest) {
+		replyFixtureSnapshot(t, a, req.SessionID, mustFrame(t, "conv.snapshot",
+			wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID}))
+	}
+	ask("s-other", 2)
+	other := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+	if other.SessionID != "s-other" {
+		t.Fatalf("second session request behind two active web windows: %+v", other)
+	}
+	reply(other)
 	page.Close()
 	select {
 	case <-left:
@@ -744,27 +784,55 @@ func TestConvAdmissionIsolatesSessionsAndReaders(t *testing.T) {
 			t.Fatalf("ninth MCP request should be refused without a daemon frame: %v", err)
 		}
 		ask("s-other", 30+round)
-		if req := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request")); req.SessionID != "s-other" {
-			t.Fatalf("unexpected session admitted: %s", req.SessionID)
+		other := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+		if other.SessionID != "s-other" {
+			t.Fatalf("unexpected session admitted: %s", other.SessionID)
 		}
+		reply(other)
+		ask("s-admit", 40+round)
+		reply(decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request")))
 		for _, req := range pending {
-			replyFixtureSnapshot(t, a, req.SessionID, mustFrame(t, "conv.snapshot",
-				wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID}))
+			reply(req)
 		}
 		advance.Store(int64(2 * time.Second))
+	}
+
+	var windows []wire.ConvSnapshotRequest
+	for _, payload := range []string{
+		`{"sessionId":"s-other","requestId":"latest","limit":4}`,
+		`{"sessionId":"s-other","requestId":"from-start","afterSeq":0,"limit":4}`,
+	} {
+		a.handleWebCommandCtx("userA", "", "", fakeWebConn("userA", false),
+			wire.Frame{Type: "conv.snapshot.request", Payload: json.RawMessage(payload)})
+		windows = append(windows, decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request")))
+	}
+	if windows[0].RequestID == windows[1].RequestID || windows[0].AfterSeqSet || !windows[1].AfterSeqSet || windows[1].AfterSeq != 0 {
+		t.Fatalf("latest and from-start reads did not get distinct daemon requests: %+v", windows)
+	}
+	for _, req := range windows {
+		reply(req)
 	}
 
 	a = newTestApp()
 	dc = seedOwnedMachine(a, "userA", "m-full", "s-admit")
 	t.Cleanup(func() { a.failGenFlights("m-full", dc.admissionGen) })
-	for i := range 512 {
+	var first wire.ConvSnapshotRequest
+	for i := range 511 {
 		waiter := newMCPConvWaiter(fmt.Sprintf("u-%d", i/8))
 		a.requestConversationSnapshot(t.Context(), "m-full", waiter, wire.ConvSnapshotRequest{SessionID: "s-admit", RequestID: fmt.Sprint(i), BeforeSeq: int64(i + 1)})
-		nextConvTestFrame(t, dc, "conv.snapshot.request")
+		req := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+		if i == 0 {
+			first = req
+		}
 		a.dropConvWaiter(waiter)
 	}
 
+	ask("s-admit", 511)
+	nextConvTestFrame(t, dc, "conv.snapshot.request")
 	if f := nextConvTestFrame(t, ask("s-admit", 512), "conv.snapshot.denied"); f.Decode(&denied) != nil || denied.Reason != "snapshot_busy" {
-		t.Fatalf("global bound with zero waiters: %+v", f)
+		t.Fatalf("global bound must count 511 abandoned MCP flights and one web flight: %+v", f)
 	}
+	reply(first)
+	ask("s-admit", 513)
+	nextConvTestFrame(t, dc, "conv.snapshot.request")
 }

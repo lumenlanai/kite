@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -1032,12 +1033,29 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	}
 	core, logs := observer.New(zap.WarnLevel)
 	log := zap.New(core)
+	sup.log = log
+	synctest.Test(t, func(t *testing.T) {
+		link := &RelayLink{log: log, send: make(chan linkItem, 1)}
+		sup.emitTimed = func(f wire.Frame, exit string) emitTiming {
+			time.Sleep(310 * time.Millisecond) // Virtual time spent at the send boundary.
+			return link.emitTimed(f, exit)
+		}
+		sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "slow-send", Limit: 60})
+		rows := logs.FilterMessage("对话快照偏慢").TakeAll()
+		if len(rows) != 1 || rows[0].ContextMap()["buildMs"] != int64(0) ||
+			rows[0].ContextMap()["sendMs"] != int64(310) || rows[0].ContextMap()["status"] != int64(1) {
+			t.Fatalf("slow snapshot must time build and send separately: %+v", rows)
+		}
+	})
 	now := time.Now()
-	link := &RelayLink{cfg: &Config{Heartbeat: time.Hour}, log: log, send: make(chan linkItem, 2), queueNow: func() time.Time { return now }}
-	sup.log, sup.emitTimed = log, link.emitTimed
+	link := &RelayLink{cfg: &Config{Heartbeat: time.Hour}, log: log, send: make(chan linkItem, 3), queueNow: func() time.Time { return now }}
+	sup.emitTimed = link.emitTimed
 	sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "queue-first", Limit: 60})
 	tree, _ := wire.NewFrame("file.tree.response", wire.FileTreeResponse{ReqID: "tree-after-snapshot", Root: "/home/user/work"})
 	link.emit(tree)
+	now = now.Add(100 * time.Millisecond)
+	stat, _ := wire.NewFrame("file.stat.response", wire.FileStatResponse{ReqID: "stat-at-threshold", Status: "ok"})
+	link.emit(stat)
 	sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "queue-full", Limit: 60})
 	rows := logs.FilterMessage("对话快照偏慢").FilterField(zap.Int("status", 2)).All()
 	if len(rows) != 1 || rows[0].ContextMap()["kind"] != "latest" {
@@ -1048,8 +1066,8 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 			t.Fatalf("missing %s", field)
 		}
 	}
-	now = now.Add(2100 * time.Millisecond)
-	written := make(chan wire.Type, 2)
+	now = now.Add(2 * time.Second)
+	written := make(chan wire.Type, 3)
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
@@ -1073,7 +1091,7 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	pumpDone := make(chan struct{})
 	defer close(pumpDone)
 	go link.writePump(ws, link.send, nil, nil, pumpDone, func() { _ = ws.Close() }, 1)
-	for _, want := range []wire.Type{"conv.snapshot", "file.tree.response"} {
+	for _, want := range []wire.Type{"conv.snapshot", "file.tree.response", "file.stat.response"} {
 		select {
 		case got := <-written:
 			if got != want {
@@ -1086,6 +1104,9 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	row := logs.FilterMessage("上行帧排队偏慢").FilterField(zap.String("type", "file.tree.response")).All()
 	if len(row) != 1 || row[0].ContextMap()["queueMs"] != int64(2100) || row[0].ContextMap()["convAhead"] != int64(1) {
 		t.Fatalf("file tree queue log: %+v", row)
+	}
+	if rows := logs.FilterMessage("上行帧排队偏慢").FilterField(zap.String("type", "file.stat.response")).All(); len(rows) != 0 {
+		t.Fatalf("frame queued for exactly 2 seconds must not log a warning: %+v", rows)
 	}
 
 	// A long running turn leaves through at the start: the tail frame stays bounded.

@@ -1,11 +1,29 @@
 {
   "functions": 2,
-  "lines": 240,
+  "lines": 840,
   "baseline": "ef6f2048b129f26dd139e3c7306df0c77e91073e",
-  "note": "v0.49.5 送达不卡 C2/C3；CR-DLV-OPUS M1 回归子步骤",
+  "note": "v0.49.5 送达不卡 C2/C3；CR-DLV-OPUS M1 回归子步骤。CRT-FILL 补充电脑更新和对话加载判据。",
   "backend": {
     "newFunctions": 2,
-    "netTestLines": 227
+    "netTestLines": 438
   },
-  "combinedNetTestLines": 227
+  "frontend": {
+    "newFunctions": 0,
+    "netTestLines": 71
+  },
+  "combinedNetTestLines": 509,
+  "lanes": {
+    "DLV": {
+      "baseline": "ef6f2048b129f26dd139e3c7306df0c77e91073e",
+      "newFunctions": 2,
+      "netTestLines": 227,
+      "maxNetTestLines": 240
+    },
+    "CRT-FILL": {
+      "baseline": "574f42b9322cd6600f2ebb1f50b039e9d4b757e8",
+      "newFunctions": 0,
+      "netTestLines": 282,
+      "maxNetTestLines": 600
+    }
+  }
 }
