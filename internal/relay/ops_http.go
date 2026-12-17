@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/lumenlanai/kite/ext"
@@ -261,6 +262,11 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 		policy.Write = input.WriteMode
 	}
 	request := addonInstallInput{Name: entry.ID, Scope: input.Scope, ScopeID: input.ScopeID, Policy: policy, IdempotencyKey: input.IdempotencyKey}
+	if cloud && entry.Standard["create_server"] != "" {
+		// The cloud edition keeps the servers this connection creates under one
+		// target; the web page carries it into server setup.
+		request.serverKey = &ext.OpsServerKey{TargetID: "srv_" + strings.ReplaceAll(uuid.NewString(), "-", "")}
+	}
 	// installAddon resolves an existing same-origin install before checking
 	// prefix availability for a new one.
 	preview := candidate.preview(request)

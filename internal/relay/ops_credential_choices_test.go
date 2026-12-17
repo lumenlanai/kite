@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -254,9 +256,13 @@ func TestOpsActivateRejectsACredentialIDAsABindingID(t *testing.T) {
 type opsBindingFixture struct {
 	mcpTestCredentialVault
 	unbound []string
+	targets []string
 }
 
-func (*opsBindingFixture) VerifyOpsBinding(_ context.Context, _, _, _ string, _ ext.OpsCredentialSpec, _ *ext.OpsServerKey) (int64, error) {
+func (f *opsBindingFixture) VerifyOpsBinding(_ context.Context, _, _, _ string, _ ext.OpsCredentialSpec, key *ext.OpsServerKey) (int64, error) {
+	if key != nil {
+		f.targets = append(f.targets, "verify:"+key.TargetID+":"+key.PublicKey)
+	}
 	return 0, nil
 }
 
@@ -267,27 +273,45 @@ func (*opsBindingFixture) UseMCPCredential(_ context.Context, member, ref, _ str
 	return []byte(`{"v":2,"fields":{"token":"ops-binding-fixture"}}`), nil
 }
 
-func (f *opsBindingFixture) UnbindOps(_ context.Context, member, serviceID string, _ *ext.OpsServerKey) error {
+func (f *opsBindingFixture) UnbindOps(_ context.Context, member, serviceID string, key *ext.OpsServerKey) error {
 	f.unbound = append(f.unbound, member+"/"+serviceID)
+	if key != nil {
+		f.targets = append(f.targets, "unbind:"+key.TargetID)
+	}
 	return nil
 }
 
 func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
 	vault := &opsBindingFixture{mcpTestCredentialVault: mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-binding"}}}
 	app, router, _ := setupMCP(t, vault)
-	serveOfficialCredentialFixture(t, app)
+	// 会建服务器的官方插件：云版开始接入时就分到服务器目标。
+	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"credentials":{"type":"token",
+		"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{category: "ops", tools: `{
+		"read":{"risk":"read","label":{"en":"Read"}},
+		"plan":{"risk":"read","internal":true,"label":{"en":"Plan"}},
+		"provision":{"risk":"cost","internal":true,"role":"create_server","previewTool":"plan","label":{"en":"Create"}}}`})
 	web := relaytestHTTP(router, "alice")
+	var target string
 	begin := func(key string) string {
 		t.Helper()
 		res := web.Request(http.MethodPost, "/v1/ops/connections", gin.H{"catalogId": "mosaic", "scope": "user", "idempotencyKey": key})
 		mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
-		var body struct{ ServiceID string }
+		var body struct{ ServiceID, ServerTargetID string }
 		mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))
 		mcpCheck.NotEmpty(t, body.ServiceID)
+		mcpCheck.True(t, strings.HasPrefix(body.ServerTargetID, "srv_"), res.Body.String())
+		mcpCheck.True(t, target == "" || target == body.ServerTargetID)
+		target = body.ServerTargetID
 		return body.ServiceID
 	}
 	started := begin("initial")
 	mcpCheck.Equal(t, started, begin("resume-pending"))
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	mcpCheck.NoError(t, err)
+	sshKey, err := ssh.NewPublicKey(public)
+	mcpCheck.NoError(t, err)
+	serverKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshKey)))
 	ctx := t.Context()
 	old := time.Now().Add(-2 * time.Hour).UnixMilli()
 	legacy := mcpService{ID: "mcp_" + uuid.NewString(), Scope: "user", ScopeID: "user-alice", Name: "legacy-pending",
@@ -297,7 +321,7 @@ func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
 		return insertMCPService(ctx, tx, legacy, nil)
 	}))
 	db := app.mcp.store.db
-	_, err := db.ExecContext(ctx, "UPDATE mcp_services SET created_at_ms=? WHERE id=?", old, started)
+	_, err = db.ExecContext(ctx, "UPDATE mcp_services SET created_at_ms=? WHERE id=?", old, started)
 	mcpCheck.NoError(t, err)
 	app.sweepOpsCalls(ctx, time.Time{})
 	_, err = app.mcp.store.getService(ctx, legacy.ID)
@@ -307,7 +331,7 @@ func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
 	mcpCheck.NotEmpty(t, kept.AddonInstallID)
 	mcpCheck.Equal(t, []string{"user-alice/" + legacy.ID}, vault.unbound)
 
-	activate := web.Request(http.MethodPost, "/v1/ops/connections/"+started+":activate", gin.H{"keytailBindingId": "mb_first"})
+	activate := web.Request(http.MethodPost, "/v1/ops/connections/"+started+":activate", gin.H{"keytailBindingId": "mb_first", "serverPublicKey": serverKey})
 	mcpCheck.Equal(t, http.StatusOK, activate.Code, activate.Body.String())
 	awaitAddonActive(t, app, kept.AddonInstallID)
 	binding, err := app.mcp.store.getBinding(ctx, started, "user-alice")
@@ -315,10 +339,14 @@ func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
 	mcpCheck.Equal(t, "authorized", binding.State)
 	mcpCheck.Equal(t, "keytail:mb_first", binding.CredentialRef)
 	replace := web.Request(http.MethodPost, "/v1/ops/connections/"+started+":activate",
-		gin.H{"keytailBindingId": "mb_second", "replaceCredential": true})
+		gin.H{"keytailBindingId": "mb_second", "replaceCredential": true, "serverPublicKey": serverKey})
 	mcpCheck.Equal(t, http.StatusOK, replace.Code, replace.Body.String())
 	binding, err = app.mcp.store.getBinding(ctx, started, "user-alice")
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "authorized", binding.State)
 	mcpCheck.Equal(t, "keytail:mb_second", binding.CredentialRef)
+	removed := web.Request(http.MethodDelete, "/v1/plugins/"+kept.AddonInstallID, nil)
+	mcpCheck.Equal(t, http.StatusOK, removed.Code, removed.Body.String())
+	verified := "verify:" + target + ":" + serverKey
+	mcpCheck.Equal(t, []string{verified, verified, "unbind:" + target}, vault.targets)
 }

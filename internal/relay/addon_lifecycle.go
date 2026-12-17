@@ -55,6 +55,9 @@ type addonInstallInput struct {
 	// serviceID is the service id allotted when a confirmation card opened,
 	// from the requester and idempotency key; empty derives it from the caller.
 	serviceID string
+	// serverKey is the cloud server target of an official plugin that creates
+	// servers, set by the connection entry of the cloud edition.
+	serverKey *ext.OpsServerKey
 }
 
 type addonCandidate struct {
@@ -229,6 +232,7 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		CreatedBy: actor, CreatedAt: install.CreatedAtMS, UpdatedAt: install.UpdatedAtMS,
 	}
 	service = addonServiceOf(service, install, candidate.Manifest)
+	service.Auth.ServerKey = input.serverKey
 	waitingForBinding := install.RunKind == "remote" && service.AuthKind == "token"
 	if waitingForBinding {
 		install.PrepareID = sql.NullString{}
