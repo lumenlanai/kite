@@ -750,12 +750,7 @@ func (a *App) continueUpgradeShutdown(m Machine, attempt *upgradeAttempt, now ti
 		return attempt.FinishOutcome
 	}
 	conn, online := a.hub.DaemonConn(m.ID)
-	// The current connection's own version decides "at target"; a replaced connection's
-	// late snapshot may already show the target in the registry.
-	need, err := machineNeedsUpgrade(&m, attempt.Target)
-	if online && conn.upgradeVersion != "" {
-		need, err = release.NeedsUpgrade(release.Baseline(conn.upgradeVersion), conn.upgradeBuildID, attempt.Target)
-	}
+	need, err := a.daemonNeedsUpgrade(&m, attempt.Target)
 	if online && err == nil && !need {
 		if now.Sub(m.ConnectedAt) >= updatepolicy.UpgradeHealthBackstop {
 			attempt.Phase = "ending"

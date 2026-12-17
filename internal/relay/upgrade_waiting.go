@@ -14,7 +14,6 @@ import (
 
 	"github.com/lumenlanai/kite/internal/updatepolicy"
 	"github.com/lumenlanai/kite/kit/jsonx"
-	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -279,11 +278,7 @@ func (a *App) upgradeCurrent(m *Machine) bool {
 	if target == "" {
 		return false
 	}
-	need, err := machineNeedsUpgrade(m, target)
-	// The current connection's own version wins over a replaced connection's late write.
-	if conn, online := a.hub.DaemonConn(m.ID); online && conn.upgradeVersion != "" {
-		need, err = release.NeedsUpgrade(release.Baseline(conn.upgradeVersion), conn.upgradeBuildID, target)
-	}
+	need, err := a.daemonNeedsUpgrade(m, target)
 	return err == nil && !need
 }
 

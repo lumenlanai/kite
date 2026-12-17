@@ -27,7 +27,7 @@ func (a *App) upgradePendingTargetFor(m *Machine) string {
 	if target == "" || a.rollout.isHalted(target) {
 		return ""
 	}
-	need, err := machineNeedsUpgrade(m, target)
+	need, err := a.daemonNeedsUpgrade(m, target)
 	if err != nil || !need {
 		return ""
 	}
@@ -42,11 +42,23 @@ func (a *App) manualPendingTargetFor(m *Machine) string {
 	if target == "" || a.rollout.isHalted(target) {
 		return ""
 	}
-	need, err := machineNeedsUpgrade(m, target)
+	need, err := a.daemonNeedsUpgrade(m, target)
 	if err != nil || !need {
 		return ""
 	}
 	return target
+}
+
+// daemonNeedsUpgrade is the single "below target" check for every reader. The current
+// connection's own reported version wins: the registry may still hold the version a
+// replaced connection wrote late.
+func (a *App) daemonNeedsUpgrade(m *Machine, target string) (bool, error) {
+	if a.hub != nil {
+		if conn, online := a.hub.DaemonConn(m.ID); online && conn.upgradeVersion != "" {
+			return release.NeedsUpgrade(release.Baseline(conn.upgradeVersion), conn.upgradeBuildID, target)
+		}
+	}
+	return machineNeedsUpgrade(m, target)
 }
 
 func machineNeedsUpgrade(m *Machine, target string) (bool, error) {

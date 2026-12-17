@@ -320,7 +320,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 	if target == "" {
 		return
 	}
-	need, err := machineNeedsUpgrade(m, target)
+	need, err := a.daemonNeedsUpgrade(m, target)
 	if err != nil || !need {
 		return
 	}
@@ -437,7 +437,7 @@ func (a *App) scheduledUpdateWait(m Machine, run machineUpdateRunRecord, now tim
 	if run.Outcome != "scheduled" {
 		return nil, ""
 	}
-	if need, err := machineNeedsUpgrade(&m, run.Target); err == nil && !need {
+	if need, err := a.daemonNeedsUpgrade(&m, run.Target); err == nil && !need {
 		return nil, "updated"
 	}
 	configured := a.cfg.DaemonManualVersion

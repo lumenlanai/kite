@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -190,7 +191,9 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 					return isUpgrade(f) || f.Type == wire.TypeHelloAck
 				}, time.Second)
 				if isUpgrade(frame) {
-					t.Error("reconnect replayed Force before hello.ack")
+					var early wire.DaemonUpgrade
+					_ = frame.Decode(&early)
+					t.Errorf("reconnect replayed Force before hello.ack: reason=%q runId=%q expiresAt=%q", early.Reason, early.RunID, early.ExpiresAt)
 					frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, time.Second)
 				}
 				return conn, frames
@@ -461,6 +464,14 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			t.Fatalf("replaced connection changed the new connection's wait reasons %+v -> %+v (attempt %q, registry %s online=%t known=%t)",
 				fresh, a.upgradeWaiting.updateWaitReasons(machine), phase, m.DaemonVersion, m.Online, m.UpgradeBlockersKnown)
 		}
+		// D-UPD 2.2: every "below target" reader follows the current connection, so the
+		// view still shows the pending target and state next to update_in_progress.
+		view, _ := a.registry.Get(machine)
+		a.populateMachineUpdateView(&view, now)
+		if pending := a.manualPendingTargetFor(&view); pending != "v0.43.0-rc.4" || view.UpdateState == "" ||
+			!slices.ContainsFunc(view.UpdateWaitingFor, func(r wire.UpdateWaitReason) bool { return r.Code == "update_in_progress" }) {
+			t.Fatalf("view disagrees with the forced attempt: pending=%q state=%q waitingFor=%+v", pending, view.UpdateState, view.UpdateWaitingFor)
+		}
 		// The replaced connection's late upgrade report is only logged: the new
 		// connection's drain, badge and backoff stay as they were.
 		a.upgradeScheduler.beginDrainAt(machine, target, now)
@@ -525,7 +536,8 @@ func (l *daemonFrameLog) wait(t *testing.T, match func(wire.Frame) bool, timeout
 			t.Fatalf("daemon connection closed while waiting: %v", err)
 		}
 	}
-	t.Fatal("timed out waiting for daemon frame")
+	stacks := make([]byte, 1<<20)
+	t.Fatalf("timed out waiting for daemon frame; goroutines:\n%s", stacks[:runtime.Stack(stacks, true)])
 	return wire.Frame{}
 }
 
