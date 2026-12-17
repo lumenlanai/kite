@@ -115,15 +115,19 @@ async function call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: u
 const ICON_CACHE_MAX = 200
 const iconCache = new Map<string, string>()
 const iconPending = new Map<string, Promise<string>>()
+/** 按摘要取的图是不变的：服务端说没有（404）就记下，不再反复去取。 */
+const iconMissing = new Set<string>()
 export async function fetchPluginIconURL(sha: string): Promise<string> {
   const hit = iconCache.get(sha)
   if (hit) return hit
+  if (iconMissing.has(sha)) throw new PluginApiError('http_404', 404)
   const running = iconPending.get(sha)
   if (running) return running
   const job = (async () => {
     if (mocked()) return (await mock()).iconURL(sha)
     const resp = await fetch(`${config.apiBase}/plugins/icons/${enc(sha)}`, { headers: await authHeaders() })
     const type = (resp.headers.get('Content-Type') ?? '').split(';')[0].trim()
+    if (resp.status === 404) iconMissing.add(sha)
     if (!resp.ok || (type !== 'image/svg+xml' && type !== 'image/png')) throw new PluginApiError(`http_${resp.status}`, resp.status)
     return URL.createObjectURL(await resp.blob())
   })()
