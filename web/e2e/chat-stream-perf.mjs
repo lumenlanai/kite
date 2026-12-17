@@ -287,11 +287,14 @@ async function j6(search, tag, scrollable) {
   const { context, page } = await openChat(search)
   const counts = () => page.evaluate(() => ({ ...window.__kiteConvRequests }))
   const held = () => page.evaluate(() => document.querySelector('[data-testid="chat-scroll"]').__vueParentComponent.props.olderHeld === true)
+  // 首屏的行渲染出来再量（composer 出现时对话还可能没取回来）。
+  await page.waitForFunction((n) => document.querySelectorAll('[data-testid="chat-rows"] .chv-row[data-row-key]').length >= n, scrollable ? 30 : 3, { timeout: 60000 })
   const dist = await page.evaluate(() => { const e = document.querySelector('[data-testid="chat-scroll"]'); return e.scrollHeight - e.clientHeight })
   check(scrollable ? dist > 0 : dist <= 0, `${tag} 内容${scrollable ? '应当' : '不应'}有可滚距离，实际 ${dist}px`)
   const until = Date.now() + 60000
   while (!(await held()) && Date.now() < until) {
-    await page.evaluate(() => { document.querySelector('[data-testid="chat-scroll"]').scrollTop = 0 })
+    // 取回来的更早的页多是隐藏条目、不添行，对话区不会自己再量一次：每轮补发一个滚动事件，让它按当下的缓存边缘再判断要不要预取。
+    await page.evaluate(() => { const e = document.querySelector('[data-testid="chat-scroll"]'); e.scrollTop = 0; e.dispatchEvent(new Event('scroll')) })
     await page.waitForTimeout(300)
   }
   check(await held(), `${tag} 滚到顶 60 秒后仍没有卸到被挡住的一侧`)
