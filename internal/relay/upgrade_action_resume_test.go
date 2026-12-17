@@ -437,7 +437,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
 		sendHealthyFrame(t, conn, to)
-		expectResumed(t, frames, []string{"sLead", "sSolo", "sWait"})
+		expectResumed(t, a, frames, []string{"sLead", "sSolo", "sWait"})
 		for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
 			rec := mustResumeRecord(t, a, "sMember")
 			if rec.Result == "failed" && rec.Code == codeActionConcurrencyFull {
@@ -483,7 +483,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			reported = to + "-rc1"
 		}
 		sendHealthyFrame(t, conn, reported)
-		resumed := expectResumed(t, frames, ids)
+		resumed := expectResumed(t, a, frames, ids)
 		for _, id := range ids {
 			noticeID := "upgrade-notice:" + id + ":" + strconv.FormatInt(decidedAt.UnixMilli(), 10)
 			for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -548,7 +548,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 		status("binary-fetch-failed", "download failed")
 		status("download-retry-wait", "更新下载未完成，稍后自动再试")
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		waitDaemonUpgradeDetail(t, a, machine, "更新下载未完成，稍后自动再试")
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
 			t.Fatalf("failed install left list open: %+v", rec)
@@ -570,7 +570,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		a.startLoops(ctx, loopPhase("main.runUpgradeShutdownSweeper"))
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePending {
 			t.Fatalf("registered sweeper did not recover: %+v", rec)
 		}
@@ -636,7 +636,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
 		sendHealthyFrame(t, conn, to)
 		sendHealthyFrame(t, conn, to)
-		got := expectResumed(t, frames, ids)
+		got := expectResumed(t, a, frames, ids)
 		sendSessionStarted(t, conn, got, ids...)
 		time.Sleep(300 * time.Millisecond)
 		for _, id := range ids {
@@ -662,7 +662,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
 		a.registry.ApplyReportedAgents(machine, []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, RunIDEcho: true}}, MachineScope{})
 		sendHealthyFrame(t, conn, to)
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		const sid = "sLead"
 		s, ok := a.sessions.Get(sid)
 		if !ok || s.RunID == "" || s.PhaseLegacy {
@@ -709,7 +709,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 	case "rolled_back":
 		_, frames := dialShutdownDaemon(t, a, machine, from, []string{to})
 		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeRolledBack {
 			t.Fatalf("outcome = %q, want rolled_back", rec.Outcome)
 		}
@@ -717,7 +717,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		a.cfg.DaemonVersion = ""
 		_, frames := dialShutdownDaemon(t, a, machine, from, nil)
 		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
-		expectResumed(t, frames, ids)
+		expectResumed(t, a, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
 			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
 		}
@@ -760,9 +760,19 @@ func sendSessionStarted(t *testing.T, conn *websocket.Conn, resumed map[string]w
 }
 
 // expectResumed 读完每个会话的一次 session.resume。
-func expectResumed(t *testing.T, frames *daemonFrameLog, ids []string) map[string]wire.SessionResume {
+func expectResumed(t *testing.T, a *App, frames *daemonFrameLog, ids []string) map[string]wire.SessionResume {
 	t.Helper()
 	got := map[string]wire.SessionResume{}
+	defer func() {
+		if len(got) < len(ids) {
+			for _, id := range []string{"sLead", "sSolo", "sWait", "sMember"} {
+				if session, ok := a.sessions.Get(id); ok && session.AutoUpgradeResume != nil {
+					rec := session.AutoUpgradeResume
+					t.Logf("%s resume: Result=%q Code=%q", id, rec.Result, rec.Code)
+				}
+			}
+		}
+	}()
 	for len(got) < len(ids) {
 		frame := frames.wait(t, func(f wire.Frame) bool {
 			var resume wire.SessionResume

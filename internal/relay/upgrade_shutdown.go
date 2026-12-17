@@ -546,7 +546,11 @@ func (a *App) resumeFromShutdownList(machineID, version, outcome string) {
 	if len(records) == 0 {
 		return
 	}
-	matched := 0
+	type recovery struct {
+		sessionID string
+		at        time.Time
+	}
+	var ready []recovery
 	for _, s := range records {
 		if s.AutoUpgradeResume.ListKey != listKey {
 			continue
@@ -569,19 +573,21 @@ func (a *App) resumeFromShutdownList(machineID, version, outcome string) {
 		if !changed {
 			continue
 		}
-		matched++
-		go a.resumeShutdownSession(s.ID, outcome, now)
+		ready = append(ready, recovery{sessionID: s.ID, at: now})
 	}
-	if matched == 0 {
+	if len(ready) == 0 {
 		return
 	}
 	if len(a.openUpgradeShutdownRecords(machineID)) == 0 {
 		a.upgradeScheduler.clearShutdown(machineID)
 		a.upgradeScheduler.clearDrain(machineID)
 	}
+	for _, session := range ready {
+		go a.resumeShutdownSession(session.sessionID, outcome, session.at)
+	}
 	a.audit.Log(AuditEntry{
 		Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: "relay",
-		Detail: fmt.Sprintf("resume from shutdown list %s: %d sessions outcome=%s", listKey, matched, outcome),
+		Detail: fmt.Sprintf("resume from shutdown list %s: %d sessions outcome=%s", listKey, len(ready), outcome),
 	})
 	a.broadcastFleet()
 }
