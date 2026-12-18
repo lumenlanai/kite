@@ -48,6 +48,8 @@ type turnArbiter struct {
 	retiredRuns              map[string]struct{}
 	held                     bool // R3: an upgrade drain has the arbiter; no new turn boundary may open
 	openGen, openPrompt      string
+	enterGen                 string
+	enterConfirmed           bool
 	closedPrompts            []string
 	lastTerminalAt           int64
 	// backgroundLive: the last accepted turn ended with native background work still running
@@ -195,6 +197,34 @@ func (a *turnArbiter) Begin(runID, generation string) error {
 	return nil
 }
 
+func (a *turnArbiter) ArmEnterTurn(runID, gen string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.loadErr != nil || a.runID != runID || a.openGen != gen {
+		return false
+	}
+	a.enterGen, a.enterConfirmed = gen, false
+	return true
+}
+
+func (a *turnArbiter) ConfirmEnterTurn(runID string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.runID != runID {
+		return ""
+	}
+	a.enterConfirmed = true
+	return a.enterGen
+}
+
+func (a *turnArbiter) DropEnterTurn(gen string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.enterGen == gen {
+		a.enterGen, a.enterConfirmed = "", false
+	}
+}
+
 // OpenNative reserves a durable generation only for fresh native prompt evidence.
 func (a *turnArbiter) OpenNative(runID, promptID string, atMs int64) (string, bool, error) {
 	a.mu.Lock()
@@ -254,6 +284,7 @@ func (a *turnArbiter) acceptRunLocked(runID string) error {
 	if a.runID != "" && a.runID != runID {
 		a.retiredRuns[a.runID] = struct{}{}
 		a.openGen, a.openPrompt = "", ""
+		a.enterGen, a.enterConfirmed = "", false
 	}
 	a.runID = runID
 	return nil
@@ -436,8 +467,9 @@ func (a *turnArbiter) observe(fact Fact) turnObservation {
 func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	noAgent := fact.Code == wire.TurnDoneCodeNoAgentTurn
 	if a.loadErr != nil || fact.SessionID != a.sessionID || fact.Generation == "" || fact.RunID != a.runID {
-		return turnRejected
+		return a.rejectTurnLocked(fact)
 	}
 	key := fact.RunID + "\x00" + fact.Generation
 	if _, duplicate := a.seen[key]; duplicate {
@@ -448,6 +480,9 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 		return turnDuplicate
 	}
 	if _, known := a.begun[key]; !known {
+		return a.rejectTurnLocked(fact)
+	}
+	if noAgent && !a.enterTurnCommittableLocked(fact.Generation) {
 		return turnRejected
 	}
 	code := fact.Code
@@ -504,7 +539,7 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 			return turnDuplicate
 		}
 		frame = first
-	} else {
+	} else if !noAgent {
 		a.pending[key] = frame
 		a.pendingKinds[key] = fact.Kind
 	}
@@ -540,14 +575,7 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 	a.seen[key] = struct{}{}
 	delete(a.pending, key)
 	delete(a.pendingKinds, key)
-	a.backgroundLive = fact.Completion != nil && hasLiveBackground(fact.Completion.Background)
-	if carrierExact(a.vendor) == carrierClaudeTx && a.onShells != nil {
-		var tasks []wire.BackgroundTask
-		if fact.Completion != nil {
-			tasks = fact.Completion.Background
-		}
-		a.onShells(liveShellCount(tasks), fact.RunID, fact.Generation)
-	}
+	a.settleTerminalLocked(fact, noAgent)
 	if a.openGen == "" || a.openGen == fact.Generation {
 		for _, prompt := range []string{a.openPrompt, promptID} {
 			if prompt != "" {
@@ -566,12 +594,8 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 		if len(a.closedPrompts) > 256 {
 			a.closedPrompts = a.closedPrompts[len(a.closedPrompts)-256:]
 		}
-		at := fact.At.UnixMilli()
-		if fact.At.IsZero() {
-			at = time.Now().UnixMilli()
-		}
-		if at > a.lastTerminalAt {
-			a.lastTerminalAt = at
+		if !noAgent {
+			a.noteTerminalAtLocked(fact.At)
 		}
 		a.openGen, a.openPrompt = "", ""
 	}
@@ -702,6 +726,7 @@ func (p *ProcSupervisor) bindArbiterResume(sessionID, vendor, runID string) erro
 		a.retiredRuns[a.runID] = struct{}{}
 	}
 	a.openGen, a.openPrompt, a.backgroundLive = "", "", false
+	a.enterGen, a.enterConfirmed = "", false
 	clear(a.pending)
 	clear(a.pendingKinds)
 	a.runID = runID

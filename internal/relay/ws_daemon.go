@@ -442,7 +442,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		if a.cfg.Inf.InboxWatermarkOnly {
 			ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonOutboxEpoch)
 		}
-		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonEventAck, wire.CapRuntimeOptionsAck, wire.CapSessionUsageAck, wire.CapSessionPluginStateAck, wire.CapSessionReadyV1, wire.CapDeliverWaitToolV1)
+		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonEventAck, wire.CapRuntimeOptionsAck, wire.CapSessionUsageAck, wire.CapSessionPluginStateAck, wire.CapSessionReadyV1, wire.CapDeliverWaitToolV1, wire.CapTurnNoAgentV1)
 	}
 	if conn.sessionShellsCap {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionShellsV1)
@@ -666,6 +666,11 @@ func (a *App) readHello(conn *wsConn, mt MachineToken) (wire.Hello, bool) {
 // 与 BinaryMessage（PTY 输出二进制帧，handleDaemonBinary 解头取 sessionId 后中转给 web）。旧 daemon 永不发
 // BinaryMessage（未协商），本分支不影响其行为。
 func (a *App) daemonReadLoop(machineID string, conn *wsConn) {
+	conn.ingress = a.startDaemonIngress(machineID, conn)
+	defer func() {
+		conn.ingress.finish()
+		conn.ingress = nil
+	}()
 	for {
 		mt, data, err := conn.ws.ReadMessage()
 		if err != nil {
@@ -681,7 +686,20 @@ func (a *App) daemonReadLoop(machineID string, conn *wsConn) {
 		// addDaemon 会在重连时先把 hub 指针换成新连接、再关闭旧连接。旧 readLoop 仍可能从内核
 		// 缓冲读出最后一帧；若只按 machineID 分发，它会绕过来源机器守门，以已被撤换的连接继续
 		// 写 session.done/turn.done。逐帧确认连接身份，撤换后立即停止消费。
-		if !a.dispatchCurrentDaemonMessage(machineID, conn, mt, data) {
+		if !a.hub.isCurrentDaemon(machineID, conn) {
+			return
+		}
+		a.registry.Touch(machineID)
+		_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
+		message := daemonIngressMessage{size: len(data)}
+		lane := conn.ingress.main
+		if reply, ok := replyLaneFrame(mt, data); ok {
+			lane = conn.ingress.reply
+			message.reply = reply
+		} else {
+			message.messageType, message.data = mt, data
+		}
+		if !lane.enqueue(conn.closed, message) {
 			return
 		}
 	}
@@ -1296,10 +1314,10 @@ func (a *App) handleDaemonTunnelFrame(machineID string, data []byte) {
 	}
 	closeFrame := wire.EncodeTunnelClose(tunnelID, streamID, wire.TunnelCloseGone)
 	if strings.HasPrefix(tunnelID, wire.MCPEgressTunnelPrefix) {
-		a.hub.SendEgressToDaemon(machineID, closeFrame)
+		go a.hub.SendEgressToDaemon(machineID, closeFrame)
 		return
 	}
-	a.hub.SendTunnelToDaemon(machineID, closeFrame)
+	go a.hub.SendTunnelToDaemon(machineID, closeFrame)
 }
 
 // Registry reports own their nested fact metadata; incoming hello/update buffers

@@ -237,7 +237,7 @@ func buildSessionHistoryState(events []StoredEvent, sessionID string) wire.Sessi
 			}
 		case wire.TypeTurnDone:
 			var done wire.TurnDone
-			if event.Frame.Decode(&done) != nil {
+			if event.Frame.Decode(&done) != nil || done.Code == wire.TurnDoneCodeNoAgentTurn {
 				continue
 			}
 			if usage == nil {

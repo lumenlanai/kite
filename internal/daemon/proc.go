@@ -1578,7 +1578,7 @@ func (p *ProcSupervisor) Stop(cmd wire.SessionStop) error {
 	}
 	err := sess.Stop()
 	if ps, ok := sess.(*ptySession); ok && err == nil {
-		p.settlePendingInterjects(ps, false)
+		p.settlePendingInterjects(ps, false, "")
 	}
 	return err
 }

@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import AnchoredPopover from '../AnchoredPopover.vue'
 import ActionDefaultsSave from './ActionDefaultsSave.vue'
+import { startVisiblePoll } from '../../util/visiblePoll'
 import { actionGrantErrorText, getActionGrant, grantActionDispatch, revokeActionGrant, type ActionGrantView } from '../../api/actionGrant'
 import { actionGrantMessages } from '../../i18n/actionGrant'
 import { locale } from '../../i18n'
@@ -17,7 +18,7 @@ const grant = ref<ActionGrantView | null>(null)
 const busy = ref(false)
 const error = ref('')
 const dialog = ref(false)
-let timer: ReturnType<typeof setInterval> | undefined
+let stopPoll: (() => void) | undefined
 let seq = 0
 
 async function load() {
@@ -32,10 +33,11 @@ async function load() {
 
 onMounted(() => {
   void load()
-  // 主对话每派一个，剩余个数就少一个：隔一会儿读一次；成员数变化时立刻读一次。
-  timer = setInterval(() => void load(), 20000)
+  // 主对话每派一个，剩余个数就少一个：成员数变化时立刻读一次；别处的改动每 60 秒兜底读一次，
+  // 页面在后台时不读，回到前台补读一次。
+  stopPoll = startVisiblePoll(() => void load(), 60_000)
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => stopPoll?.())
 watch(() => props.taskId, () => {
   grant.value = null
   void load()

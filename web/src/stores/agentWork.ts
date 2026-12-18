@@ -453,9 +453,10 @@ export const useAgentWorkStore = defineStore('agentWork', () => {
       endedPaging.value = 'error'
     }
   }
-  // 行动档案的修订号（group.dossierRev）靠任务记录带给各行动页：relay 每写一次档案（主持更新条件、你勾待办、
-  // 你确认申请……）都会推一份机群快照，快照到了就（节流）重读一次记录，行动页据修订号静默刷新概览，
-  // 不用等 3 分钟的兜底轮询。只在真有人需要时才拉，免得白白多出对 relay 的负载：
+  // 行动档案的修订号（group.dossierRev）靠任务记录带给各行动页：本账号的机群快照帧（fleet.snapshot，
+  // 机器或会话结构变了、断线重连后必发）到了就（节流）重读一次记录，行动页据修订号静默刷新概览。
+  // 心跳增量、智能体静态字段、无变化帧都不触发；别处的改名、档案写入靠 3 分钟兜底与概览分页的重读追上。
+  // 只在真有人需要时才拉，免得白白多出对 relay 的负载：
   //   - 只有行动页开着（trackRecords 登记过）才拉，离开行动页就不拉；
   //   - 标签页在后台不拉，期间来过快照的，切回可见时补拉一次；
   //   - 两次拉取至少隔 10 秒，连发的快照合并成一次。
@@ -476,7 +477,7 @@ export const useAgentWorkStore = defineStore('agentWork', () => {
     }, Math.max(wait, 400))
   }
   watch(
-    () => fleet.snapshotSeq,
+    () => fleet.structureSeq,
     () => {
       if (!consumers) return
       if (pageHidden()) { missedWhileHidden = true; return }

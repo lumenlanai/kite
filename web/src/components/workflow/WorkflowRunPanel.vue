@@ -12,6 +12,7 @@ import { modelDisplayName } from '../../util/modelLabel'
 import { useModelLabels } from '../../composables/useModelLabels'
 import { useWorkflowPushStore } from '../../stores/workflowPush'
 import { useDecisionsStore } from '../../stores/decisions'
+import { startVisiblePoll } from '../../util/visiblePoll'
 import WaitingEntry from '../agentloop/WaitingEntry.vue'
 import {
   cancelWorkflow,
@@ -50,7 +51,7 @@ const busy = ref(false)
 const tab = ref<'tasks' | 'plan' | 'timeline'>('tasks')
 const openTasks = ref<Set<number>>(new Set())
 
-let timer: ReturnType<typeof setInterval> | null = null
+let stopPoll: (() => void) | undefined
 
 const terminal = computed(() => !!run.value && WORKFLOW_TERMINAL.includes(run.value.status))
 const pending = computed(() => run.value?.pending ?? null)
@@ -96,13 +97,13 @@ watch(tab, (next) => {
 
 onMounted(() => {
   void load()
-  // 兜底：推送丢了也会在半分钟内追上。
-  timer = setInterval(() => {
+  // 推送是主路；兜底每 3 分钟读一次，页面在后台时不读，回到前台补读一次。
+  stopPoll = startVisiblePoll(() => {
     if (!terminal.value) void load()
-  }, 30_000)
+  }, 180_000)
 })
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
+  stopPoll?.()
 })
 
 // ── 展示 ─────────────────────────────────────────────────────────────────
