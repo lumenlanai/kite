@@ -799,6 +799,9 @@ func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string) {
 		detail["answer"] = d.Answer
 		detail["answeredBy"] = d.ResolvedBy
 	}
+	if ap, ok := a.approvalOf(d.ID); ok && approvalCanRetry(ap.Outcome) {
+		detail["outcome"], detail["hint"] = ap.Outcome, approvalRetryHint()
+	}
 	var sess *Session
 	if _, bot := opsBotRunID(d.SessionID); bot {
 		// 自动化提的运维卡：会话号位上是运行号，不是会话，按账号级事件记。

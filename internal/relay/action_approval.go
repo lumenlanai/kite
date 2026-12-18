@@ -282,6 +282,9 @@ func (a *App) approvalToolResult(t AgentTask, d AgentDecision, hint string) map[
 		out["running"], out["maxConcurrent"] = ap.Payload.Running, ap.Payload.Max
 		if ap.Outcome != nil {
 			out["outcome"] = ap.Outcome
+			if approvalCanRetry(ap.Outcome) {
+				out["hint"] = approvalRetryHint()
+			}
 			switch ap.Outcome.Status {
 			case "started":
 				out["status"] = "started"
@@ -938,6 +941,14 @@ func (s *actionGrantStore) rawReplaceApprovalOutcomeCA2(ctx context.Context, id 
 }
 
 // retryApproval 重跑一条 failed ∧ retryable 的审批。结果只有一次生效（claim CAS）。
+// approvalCanRetry：用户同意了、执行却因为可以重试的原因没成。
+func approvalCanRetry(o *actionApprovalOutcome) bool {
+	return o != nil && o.Status == "failed" && o.Retryable
+}
+
+// approvalRetryHint：告诉发起方凭原卡重试，不必再请用户批一次。
+func approvalRetryHint() string { return agenttext.T(agenttext.ZH, "approval.retry_hint", nil) }
+
 func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID string) (any, error) {
 	if decisionID == "" || len(decisionID) > 160 {
 		return nil, errInvalidArguments
@@ -950,7 +961,7 @@ func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID s
 		return nil, errors.New("decision_not_found")
 	}
 	ap, ok := a.approvalOf(d.ID)
-	if !ok || ap.Outcome == nil || ap.Outcome.Status != "failed" || !ap.Outcome.Retryable {
+	if !ok || !approvalCanRetry(ap.Outcome) {
 		return nil, errors.New("decision_not_retryable")
 	}
 	claimed, err := a.actionGrants.claimApprovalRetry(ctx, ap.DecisionID)
