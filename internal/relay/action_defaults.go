@@ -16,6 +16,7 @@ import (
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/kit/textx"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
 // action_defaults.go —— 账号的「行动默认设置」（UI 路插单）。
