@@ -19,6 +19,7 @@ import ChatPane from '../components/chat/ChatPane.vue'
 import TaskConversationList from '../components/agentloop/TaskConversationList.vue'
 import { actionSection, useAgentWorkStore } from '../stores/agentWork'
 import { markTaskOpened } from '../api/history'
+import { listHeadlessCalls } from '../api/actionCenter'
 import type { TaskListItem } from '../api/tasks'
 import ActionCenterView from './ActionCenterView.vue'
 import { mergeByTime } from './actionCenter/listOrder'
@@ -44,6 +45,21 @@ vi.mock('../api/tasks', async (orig) => ({
   ...(await orig<typeof import('../api/tasks')>()),
   listCompanionTasks: async () => Object.assign([...records], { endedNext: '' }),
 }))
+// 受控行动：只有 calls.on 时才由这里供数（其余用例仍走原实现）；listHeadlessCalls 只计数、不改行为。
+const calls = vi.hoisted(() => ({ on: false, listed: false, state: 'running' }))
+vi.mock('../api/actionCenter', async (orig) => {
+  const real = await orig<typeof import('../api/actionCenter')>()
+  const now = new Date().toISOString()
+  const project = () => ({ id: 'ap_run', title: '发布准备', objective: '完成变更与发布前审查', contextRefs: [], contractRef: { projectId: 'demo', documentId: 'contract', version: 1 }, limitsSnapshot: { maxParallelWorkers: 4, maxAttemptsPerWorkOrder: 2, maxDelegationDepth: 1 }, state: calls.state, revision: 1, createdAt: now, updatedAt: now })
+  return {
+    ...real,
+    listHeadlessCalls: vi.fn(real.listHeadlessCalls),
+    listActionProjects: (...a: Parameters<typeof real.listActionProjects>) => calls.on ? Promise.resolve({ projects: calls.listed ? [project()] : [], arranging: [], total: 1, nextCursor: '' }) : real.listActionProjects(...a),
+    getActionProject: (id: string) => calls.on ? Promise.resolve({ project: project(), workOrders: [], workReports: [], queuePositions: {} }) : real.getActionProject(id),
+    getActionInbox: (id: string) => calls.on ? Promise.resolve([]) : real.getActionInbox(id),
+    getActionPlanRevisions: (id: string) => calls.on ? Promise.resolve({ revisions: [] }) : real.getActionPlanRevisions(id),
+  }
+})
 vi.mock('../api/history', async (orig) => ({ ...(await orig<typeof import('../api/history')>()), markTaskOpened: vi.fn(async () => null) }))
 
 const STUBS = { ChatStaged: true, ChatRecordBar: true, SwitchModelPop: true, SwitchStatusBar: true, DraftConflictDialog: true, ConfirmDialog: true, RouterLink: true, MeterRing: true }
@@ -269,4 +285,46 @@ it('按活动时间插入终端卡片时保留既有列表次序', () => {
     'terminal-new', 'priority', 'project', 'terminal-middle', 'chat', 'terminal-old',
   ])
   expect(original.map((row) => row.key)).toEqual(['priority', 'project', 'chat'])
+})
+
+it('没选中进行中的受控行动时不拉在跑调用，选中后按拍拉，到终态即停', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
+  Object.assign(calls, { on: true, listed: false, state: 'running' })
+  records = []
+  route.query = {}
+  useFleetStore().synced = true
+  vi.mocked(listHeadlessCalls).mockClear()
+  const settle = async () => { await flushPromises(); await vi.advanceTimersByTimeAsync(0); await flushPromises() }
+  const asked = () => vi.mocked(listHeadlessCalls).mock.calls.length
+  try {
+    // 只有代号行动、没有受控行动：整整一分钟一次都不拉。
+    const idle = shallowMount(ActionCenterView, { global: { stubs: STUBS }, attachTo: document.body })
+    await settle()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(asked()).toBe(0)
+    idle.unmount()
+
+    // 选中进行中的受控行动：立即读一次，之后每 5 秒一拍。
+    calls.listed = true
+    route.query = { project: 'ap_run' }
+    const view = shallowMount(ActionCenterView, { global: { stubs: STUBS }, attachTo: document.body })
+    await settle()
+    expect(asked()).toBe(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(asked()).toBe(3)
+
+    // 这场行动走到终态：不再拉。
+    calls.state = 'completed'
+    await view.get('[data-testid="ac-item-row-ap_run"] button').trigger('click')
+    await settle()
+    const settled = asked()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(asked()).toBe(settled)
+    view.unmount()
+  } finally {
+    calls.on = false
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
 })

@@ -118,6 +118,9 @@ export const useFleetStore = defineStore('fleet', () => {
 
   // 每收到一帧机群更新加一：不看内容的「有动静」信号（relay 每次写行动档案也会通知）。
   const snapshotSeq = ref(0)
+  // 只在 fleet.snapshot 帧加一：本账号的机器或会话结构真的变了。心跳（delta）、智能体静态字段（agents）、
+  // 无变化帧（same）都不加——行动记录重读只认它，不认 snapshotSeq。
+  const structureSeq = ref(0)
 
   // ── 已结束会话按页取 ──
   // 机群快照只带没结束的会话 + 最近几条已结束的；较早已结束的滚动到底时按页取（loadMoreEnded）。
@@ -193,6 +196,7 @@ export const useFleetStore = defineStore('fleet', () => {
   function applySnapshot(s: FleetSnapshot) {
     synced.value = true
     snapshotSeq.value++
+    structureSeq.value++
     // agents 一律兜底为数组：relay 对刚接入、agent 扫描尚未完成的机器可能下发 agents:null（Go nil slice
     // 序列化成 null），而 wire 契约里 agents 为非空数组，全前端 m.agents.length / m.agents[0] 直接读——
     // 一台机 agents 为 null 就在 dispatch 内抛错、整帧快照 apply 失败 → 白屏（「新增主机后样式全崩」根因，
@@ -473,6 +477,7 @@ export const useFleetStore = defineStore('fleet', () => {
     markSame,
     resetAgentCache,
     snapshotSeq,
+    structureSeq,
     endedTotal,
     endedPaging,
     hasMoreEnded,

@@ -959,15 +959,31 @@ const attPreview: AttachmentRemotePreview = {
   want: (paths) => images.want(paths.filter((p) => !previews.has(p))),
 }
 let changesSeq = 0
+// 单飞：同一时刻只有一次在途；在途时边界又变了，只记一笔，等在途那次回来后补取一次，不叠发。
+let changesInFlight = false
+let changesDirty = false
 async function refreshChanges() {
   // 记录视图不读改动（要那台电脑现算）。
   if (isRecord.value || !root.value || !machineId.value) {
     workdir.value = { state: 'unavailable' }
     return
   }
+  if (changesInFlight) {
+    changesDirty = true
+    return
+  }
+  changesInFlight = true
   const mine = ++changesSeq
-  const next = await loadSessionChanges(sid.value, machineId.value, root.value)
-  if (mine === changesSeq) workdir.value = next
+  try {
+    const next = await loadSessionChanges(sid.value, machineId.value, root.value)
+    if (mine === changesSeq) workdir.value = next
+  } finally {
+    changesInFlight = false
+    if (changesDirty) {
+      changesDirty = false
+      void refreshChanges()
+    }
+  }
 }
 // 一轮开始 / 结束时刷新（改动是那台电脑对比会话基线读出来的）；挂载时读一次。
 watch(() => `${sid.value}|${runningTurn.value?.id ?? ''}|${entries.value.filter((e) => e.kind === 'turn').length}`, () => void refreshChanges(), { immediate: true })
