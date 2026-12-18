@@ -103,6 +103,20 @@ const updateSkip: DecisionApproval = {
   facts: [{ code: 'skipVersion', params: { version: '0.51.0' } }],
 }
 // 以后加的新种类：网页还不认得，显示服务端的问题原文，不套用开成员之类别的说法。
+const grantAll: DecisionApproval = {
+  kind: 'dispatch_grant', actionId: 'tk_demo', subject: '应用', running: 0, max: 0,
+  facts: [
+    { code: 'grantMachinesAll' },
+    { code: 'grantScope', params: { text: '智能体和任务类型不限，目录不限' } },
+  ],
+}
+const grantListed: DecisionApproval = {
+  kind: 'dispatch_grant', actionId: 'tk_demo', subject: '应用', running: 0, max: 0,
+  facts: [
+    { code: 'grantMachines', params: { names: 'MacBook、ubuntu' } },
+    { code: 'grantScope', params: { text: '只用 Claude Code；任务类型不限' } },
+  ],
+}
 const future: DecisionApproval = { kind: 'calendar_share', actionId: '', subject: '团队日历', running: 0, max: 0, facts: [{ code: 'calendarScope', params: { n: 3 } }] }
 
 function card(id: string, approval: DecisionApproval, over: Partial<DecisionView> = {}): DecisionView {
@@ -143,6 +157,8 @@ const scene: Scene = {
     '24-result-unknown': { props: { decision: card('ap_24', policy, answered(policy, { status: 'unknown', at: iso(0), attempt: 1 })) } },
     '25-done-group-create': { props: { decision: card('ap_25', groupCreate, answered(groupCreate, { status: 'applied', at: iso(0) })) } },
     '26-done-restart-cancel': { props: { decision: card('ap_26', restartCancel, answered(restartCancel, { status: 'applied', at: iso(0) })) } },
+    '27-pending-grant-all': { props: { decision: card('ap_27', grantAll) } },
+    '28-pending-grant-listed': { props: { decision: card('ap_28', grantListed, { asker: { kind: 'agent', name: '外部智能体 · 笔记本' } }) } },
     '14-withdrawn-by-you': { props: { decision: card('ap_14', policy, { status: 'withdrawn', withdrawnBy: 'user', approval: { ...policy, outcome: { status: 'withdrawn', at: iso(0) } } }) } },
   },
 }
