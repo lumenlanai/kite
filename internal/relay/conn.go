@@ -121,14 +121,16 @@ type wsConn struct {
 	upgradeVersion, upgradeBuildID string // immutable after admission
 	inputTracePending              atomic.Int32
 	reliableQ                      chan reliableIngressItem
-	reliableQWarned                bool // only used by the daemon read loop
+	reliableQWarned                bool // only used by the main ingress worker
+	ingress                        *daemonIngress
 	// 无 requestId 的输入失败回执限流：每会话每原因最近一次回出的时刻。只告诉发起这条连接，不广播、不落库。
 	inputNoticeMu sync.Mutex
 	inputNoticeAt map[string]time.Time
 	ws            *websocket.Conn
 
-	fleetDelta bool           // 握手后只读
-	fleetSent  fleetSentState // 由 App.fleetSendMu 保护
+	fleetDelta  bool // 握手后只读
+	fleetSendMu sync.Mutex
+	fleetSent   fleetSentState // 由本连接的 fleetSendMu 保护
 
 	// actor 是 web 连接的已验签 account 身份（多租定向广播按它过滤；daemon 连接置空）。
 	// 接入握手后只读、广播时无并发写，故无需额外锁。

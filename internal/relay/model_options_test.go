@@ -314,6 +314,7 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 	const owner, machine, agent = "user-alice", "acp-models-machine", "antigravity"
 	models := []string{"gemini-4-neon", "gemini-4-carbon"}
 	app := newTestApp()
+	app.fleetCoalescer = nil // Broadcast on this goroutine; the test rewrites daemon capabilities below.
 	useTestWebAuthn(app, stubWebAuthn{})
 	dc := seedOwnedMachine(app, owner, machine, "")
 	dc.agentACPCap, dc.acpModelCap = true, true
