@@ -113,16 +113,7 @@ func (a *App) convPrune(ctx context.Context) (schedule.Outcome, error) {
 	if db == nil {
 		return schedule.Idle, nil
 	}
-	// compat: T-07
-	stageWorked, stageErr := cleanAbandonedConvV1(ctx, db, time.Now().Add(convV1StageReapWork))
-	outcome, err := a.convReapAndPrune(ctx, db)
-	if err = errors.Join(stageErr, err); err != nil {
-		return schedule.Failed, err
-	}
-	if stageWorked || outcome == schedule.Worked {
-		return schedule.Worked, nil
-	}
-	return schedule.Idle, nil
+	return a.convReapAndPrune(ctx, db)
 }
 
 func (a *App) convReapAndPrune(ctx context.Context, db *sql.DB) (schedule.Outcome, error) {

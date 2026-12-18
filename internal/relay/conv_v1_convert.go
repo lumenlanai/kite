@@ -62,6 +62,9 @@ func (a *App) convertConvV1(ctx context.Context) (schedule.Outcome, error) {
 	db := a.sqlDB()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	if _, err := cleanAbandonedConvV1(ctx, db, time.Now().Add(convV1StageReapWork)); err != nil {
+		return schedule.Failed, err
+	}
 	progress, err := legacyRecordProgress(ctx, db, nil)
 	if err != nil {
 		return schedule.Failed, err
