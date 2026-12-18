@@ -28,9 +28,11 @@ const (
 	convReapRetry = 10 * time.Minute
 )
 
+var convV1StageReapWork = 3 * time.Second
+
 func init() {
 	registerScheduleGroup("conv", func(a *App, s *schedule.Scheduler) {
-		if a.sqlDB() == nil || a.archiveStore == nil || a.archiveStore.Backend() == "noop" {
+		if a.sqlDB() == nil {
 			return
 		}
 		// Reservations left from a time when archiving was on are reaped after it is turned off.
@@ -42,10 +44,11 @@ func init() {
 		}{
 			{"conv.archive", time.Minute, a.convArchive, schedule.Budget{Reads: 64, Writes: 64, Tx: 64, RowsWritten: convPruneBatch + 64}},
 			{"conv.v1.convert", time.Minute, a.convertConvV1, schedule.Budget{Reads: 20 * 64, Writes: 20 * 2000, Tx: 20 * 64, RowsWritten: 20 * 4000}},
-			{"conv.prune", 10 * time.Minute, a.convPrune, schedule.Budget{Reads: 64 + 4*convReapPerRun, Writes: 64 + 4*convReapPerRun,
-				Tx: 64 + convPruneBatchesPerRun, RowsWritten: convPruneBatchesPerRun*convPruneBatch + 4*convReapPerRun}},
+			{"conv.prune", 10 * time.Minute, a.convPrune, schedule.Budget{Reads: 64 + 4*convReapPerRun + 1 + 2*convV1Batch,
+				Writes: 64 + 4*convReapPerRun + 4*convV1Batch, Tx: 64 + convPruneBatchesPerRun + convV1Batch,
+				RowsWritten: convPruneBatchesPerRun*convPruneBatch + 4*convReapPerRun + 20*2000}},
 		} {
-			if (task.name == "conv.archive" || task.name == "conv.v1.convert") && !a.cfg.SessionArchiveEnable {
+			if task.name != "conv.prune" && (a.archiveStore == nil || a.archiveStore.Backend() == "noop" || !a.cfg.SessionArchiveEnable) {
 				continue
 			}
 			if _, err := s.Register(schedule.Spec{Name: task.name, Every: task.every, FixedInterval: true,
@@ -107,7 +110,23 @@ func (a *App) convSealOverdue(ctx context.Context) (schedule.Outcome, error) {
 
 func (a *App) convPrune(ctx context.Context) (schedule.Outcome, error) {
 	db := a.sqlDB()
-	if db == nil || a.archiveStore == nil || a.archiveStore.Backend() == "noop" {
+	if db == nil {
+		return schedule.Idle, nil
+	}
+	// compat: T-07
+	stageWorked, stageErr := cleanAbandonedConvV1(ctx, db, time.Now().Add(convV1StageReapWork))
+	outcome, err := a.convReapAndPrune(ctx, db)
+	if err = errors.Join(stageErr, err); err != nil {
+		return schedule.Failed, err
+	}
+	if stageWorked || outcome == schedule.Worked {
+		return schedule.Worked, nil
+	}
+	return schedule.Idle, nil
+}
+
+func (a *App) convReapAndPrune(ctx context.Context, db *sql.DB) (schedule.Outcome, error) {
+	if a.archiveStore == nil || a.archiveStore.Backend() == "noop" {
 		return schedule.Idle, nil
 	}
 	start := time.Now()

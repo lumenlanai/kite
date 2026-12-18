@@ -344,11 +344,18 @@ func (p *trashStore) purgeStorageItemPass(ctx context.Context, owner string, i s
 	if err = storageFileLock(ctx, tx, owner); err != nil {
 		return nil, err
 	}
-	if i.Kind == "archive" && i.Path != "" {
-		var streamID string
-		err = tx.QueryRowContext(ctx, `SELECT session_id FROM conv_streams WHERE session_id=? AND owner=? FOR UPDATE`,
-			i.Path, owner).Scan(&streamID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if i.Kind == "archive" {
+		// compat: T-07
+		stage := v1cStagingID(i.ID)
+		realID := i.Path
+		if realID == "" {
+			realID = stage
+		}
+		if _, err := readIDList(ctx, tx, `SELECT session_id FROM conv_streams WHERE session_id IN (?,?) AND owner=? ORDER BY session_id FOR UPDATE`,
+			realID, stage, owner); err != nil {
+			return nil, err
+		}
+		if err := deleteConvV1Stage(ctx, tx, stage); err != nil {
 			return nil, err
 		}
 	}
