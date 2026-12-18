@@ -2091,6 +2091,8 @@ export type ApprovalKind =
   | 'companion_start' | 'session_start' | 'session_close' | 'session_remove'
   | 'dispatch_policy' | 'dispatch_grant' | 'bot_delete' | 'agent_install'
   | 'machine_update' | 'machine_restart' | 'machine_settings' | 'machine_purpose' | 'authz_revoke' | 'ssh_server'
+  // 以后加的新种类：卡面显示服务端的问题原文（裁定 #24）。
+  | (string & {})
 
 /** 卡上的一条事实：code 查文案，params 填空；tone=warn 的是会打断别人、删掉东西、花掉名额这类要你特别看一眼的。 */
 export interface ApprovalFact {
@@ -2126,8 +2128,10 @@ export interface DecisionApproval {
    * 答复之后的结局：status=failed 的卡留在「等你决定」；retryable 为真时给「重试」。
    * status：applying（已同意、正在执行）/ started / applied / failed / declined / expired / withdrawn。
    * code=preview_stale：你同意之前情况已经变了，这次没执行（不可重试，请发起方重新发起）。
+   * status=unknown：执行了但没能确认是否生效（可能已生效）；可点重试，服务端先核对，已生效的不重复做。
+   * attempt：第几次执行（首次为 1，每次重试 +1）；网页按它合并接口回执与推送，旧的不覆盖新的（裁定 #25）。
    */
-  outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string }
+  outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string; attempt?: number }
 }
 
 /** 提问卡里要用户定的一点：一句话说要定什么，一句推荐，1–3 条依据。 */

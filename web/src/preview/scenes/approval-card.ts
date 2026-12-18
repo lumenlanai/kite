@@ -38,7 +38,7 @@ const close: DecisionApproval = {
   ],
 }
 const update: DecisionApproval = {
-  kind: 'machine_update', actionId: '', subject: 'MacBook', running: 0, max: 0,
+  kind: 'machine_update', variant: 'now', actionId: '', subject: 'MacBook', running: 0, max: 0,
   facts: [
     { code: 'version', params: { from: '0.50.0', to: '0.51.0' } },
     { code: 'when.now' },
@@ -58,6 +58,52 @@ const handover: DecisionApproval = {
     { code: 'slots', params: { left: 2 } },
   ],
 }
+
+// ── 裁定 #24：原有四种并入同一条路径，各有专门问法；建群 / 加人、继续原对话、取消 / 跳过各自出话 ──
+const startMember: DecisionApproval = {
+  kind: 'start_member', actionId: 'tk_demo', subject: '应用', running: 2, max: 3,
+  facts: [
+    { code: 'machine', params: { name: 'MacBook' } },
+    { code: 'agent', params: { name: 'Codex · 高' } },
+    { code: 'goal', params: { text: '修复登录页闪烁' } },
+    { code: 'running', params: { m: 2, n: 3 } },
+    { code: 'slots', params: { left: 3 } },
+  ],
+}
+const raise: DecisionApproval = {
+  kind: 'raise_concurrency', actionId: 'tk_demo', subject: '应用', running: 3, max: 3, to: 6,
+  facts: [{ code: 'limitChange', params: { from: 3, to: 6 } }, { code: 'running', params: { m: 3, n: 3 } }],
+}
+const widen: DecisionApproval = {
+  kind: 'defaults_widen', actionId: '', running: 0, max: 3,
+  facts: [{ code: 'defaultMode', params: { from: '逐个问你', to: '不逐个问' } }, { code: 'defaultMax', params: { from: 3, to: 5 } }],
+}
+const groupCreate: DecisionApproval = {
+  kind: 'group_add_member', variant: 'create', actionId: '', subject: '发布小组', running: 0, max: 0,
+  facts: [
+    { code: 'groupNew', params: { name: '发布检查', agent: 'Claude Code · Sonnet', path: '~/worktree/kite-release' } },
+    { code: 'groupJoin', params: { name: '修复登录页闪烁' } },
+    { code: 'slots', params: { left: 3 } },
+  ],
+}
+const groupAdd: DecisionApproval = {
+  kind: 'group_add_member', variant: 'add', actionId: '', subject: '发布小组', running: 0, max: 0,
+  facts: [{ code: 'groupJoin', params: { name: '整理发布说明' } }],
+}
+const cont: DecisionApproval = {
+  kind: 'action_resume', variant: 'continue', actionId: 'tk_demo', subject: '应用', running: 0, max: 0,
+  facts: [{ code: 'sameMain', params: { name: '主持 · 应用' } }, { code: 'machine', params: { name: '工作站（ubuntu）' } }, { code: 'slots', params: { left: 2 } }],
+}
+const restartCancel: DecisionApproval = {
+  kind: 'machine_restart', variant: 'cancel', actionId: '', subject: 'MacBook', running: 0, max: 0,
+  facts: [{ code: 'scheduled', params: { when: '等对话停下来再重启' } }],
+}
+const updateSkip: DecisionApproval = {
+  kind: 'machine_update', variant: 'skip', actionId: '', subject: 'MacBook', running: 0, max: 0,
+  facts: [{ code: 'skipVersion', params: { version: '0.51.0' } }],
+}
+// 以后加的新种类：网页还不认得，显示服务端的问题原文，不套用开成员之类别的说法。
+const future: DecisionApproval = { kind: 'calendar_share', actionId: '', subject: '团队日历', running: 0, max: 0, facts: [{ code: 'calendarScope', params: { n: 3 } }] }
 
 function card(id: string, approval: DecisionApproval, over: Partial<DecisionView> = {}): DecisionView {
   return {
@@ -85,6 +131,18 @@ const scene: Scene = {
     '11-declined': { props: { decision: card('ap_11', close, { status: 'answered', answer: '不同意', answerCode: 'approval.decline', answeredBy: 'user', approval: { ...close, outcome: { status: 'declined', at: iso(0) } } }) } },
     '12-expired': { props: { decision: card('ap_12', remove, { status: 'expired', approval: { ...remove, outcome: { status: 'expired', at: iso(0) } } }) } },
     '13-withdrawn-by-asker': { props: { decision: card('ap_13', handover, { status: 'withdrawn', withdrawnBy: 'asker', approval: { ...handover, outcome: { status: 'withdrawn', at: iso(0) } } }) } },
+    '15-pending-start-member': { props: { decision: card('ap_15', startMember) } },
+    '16-pending-raise': { props: { decision: card('ap_16', raise) } },
+    '17-pending-defaults': { props: { decision: card('ap_17', widen, { asker: { kind: 'agent', name: '外部智能体 · 笔记本' } }) } },
+    '18-pending-group-create': { props: { decision: card('ap_18', groupCreate) } },
+    '19-pending-group-add': { props: { decision: card('ap_19', groupAdd) } },
+    '20-pending-continue': { props: { decision: card('ap_20', cont) } },
+    '21-pending-restart-cancel': { props: { decision: card('ap_21', restartCancel) } },
+    '22-pending-update-skip': { props: { decision: card('ap_22', updateSkip) } },
+    '23-pending-unknown-kind': { props: { decision: card('ap_23', future, { question: '想把团队日历共享给 3 位同事，同意吗？' }) } },
+    '24-result-unknown': { props: { decision: card('ap_24', policy, answered(policy, { status: 'unknown', at: iso(0), attempt: 1 })) } },
+    '25-done-group-create': { props: { decision: card('ap_25', groupCreate, answered(groupCreate, { status: 'applied', at: iso(0) })) } },
+    '26-done-restart-cancel': { props: { decision: card('ap_26', restartCancel, answered(restartCancel, { status: 'applied', at: iso(0) })) } },
     '14-withdrawn-by-you': { props: { decision: card('ap_14', policy, { status: 'withdrawn', withdrawnBy: 'user', approval: { ...policy, outcome: { status: 'withdrawn', at: iso(0) } } }) } },
   },
 }

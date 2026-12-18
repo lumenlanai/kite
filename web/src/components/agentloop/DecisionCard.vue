@@ -13,8 +13,6 @@ import { agoText } from '../../util/agoText'
 import { locale, t, type MessageKey } from '../../i18n'
 import { vFullText } from '../../directives/fullText'
 import { decisionKindOf } from '../../util/decisionKind'
-import { agentDisplayOf } from '../../util/agentDisplay'
-import { agentKeyDisplay } from '../../i18n/agentKey'
 import ServerAccessCard from '../devices/ServerAccessCard.vue'
 import OpsSwitchCard from '../devices/OpsSwitchCard.vue'
 import CustomAgentDecisionCard from '../devices/CustomAgentDecisionCard.vue'
@@ -38,7 +36,7 @@ import { WORKFLOW_WAIT_KEYS } from '../../api/workflows'
 import { workflowReplyActions, workflowReplyNeedsNote } from '../../util/workflowDecision'
 import { isAdminOpDecision } from '../../util/adminOpDecision'
 import { approvalFailed, approvalOutcomeText } from '../../util/approvalOutcome'
-import { approvalAsk, approvalFactLines, approvalState, approvalStateText, isUnifiedApproval } from '../../util/approvalCard'
+import { approvalAsk, approvalFactLines, approvalState, approvalStateText } from '../../util/approvalCard'
 import { decisionsHook, opsDeskHook, secretsHook } from '@lumenlanai/kite-web/hooks'
 
 // local：对话视图（轻松模式）里的审批 / 提问也画成这张卡，但答复不走「等你决定」的服务端流程，
@@ -216,41 +214,15 @@ const remain = computed(() => {
   return t('decision.expiresIn', { m: Math.max(1, Math.ceil(left / 60000)) })
 })
 
-// 「同意才执行」的决定（开成员 / 调高同时路数）：问题与按钮都按界面语言用结构化内容拼，不显示服务端的那句话；
+// 「同意才执行」的决定（统一发卡，含原有的开成员 / 调高上限 / 放宽默认 / 群组加人）：一条渲染路径——
+// 问题按种类与做法出话，下面逐条列事实；认不出的种类或做法显示服务端的问题原文，不套用别的种类的说法（裁定 #24）。
 // 不给自由答复框——只有同意（options[0]）与不同意（options[1]）两个答案。
 const approval = computed(() => d.value.approval)
-const approvalAction = computed(() => approval.value?.actionTitle?.trim() || t('decision.approval.fallbackAction'))
-// 统一发卡（D-UNI）的种类：问题按种类出话、下面逐条列事实；认不出的种类走下面原有的说法或服务端原文。
-const unified = computed(() => isUnifiedApproval(approval.value))
-const approvalFacts = computed(() => (unified.value ? approvalFactLines(approval.value?.facts) : []))
-// 答复之后、不是失败的结局（执行中 / 已完成 / 没同意 / 到期 / 撤回）：在原位翻成一句话，卡片大小不变，点「知道了」才收起。
+const approvalFacts = computed(() => (approval.value ? approvalFactLines(approval.value.facts) : []))
+// 答复之后、不是失败的结局（执行中 / 已完成 / 结果未知 / 没同意 / 到期 / 撤回）：在原位翻成一句话，卡片大小不变，点「知道了」才收起。
 const approvalSettledText = computed(() => (approval.value && !failedApproval.value ? approvalStateText(d.value) : ''))
 const approvalSettledState = computed(() => (approval.value ? approvalState(d.value) : 'pending'))
-const approvalQuestion = computed(() => {
-  const a = approval.value
-  if (!a) return ''
-  if (unified.value) return approvalAsk(a)
-  if (a.kind === 'raise_concurrency') return t('decision.approval.raise', { action: approvalAction.value, from: a.max, to: a.to ?? a.max })
-  if (a.kind === 'defaults_widen') {
-    // 一份申请可能同时改审批方式和同时路数；路数不改时 to 为空。
-    const raise = { from: a.max, to: a.to ?? a.max }
-    if (!a.to) return t('decision.approval.widenAuto')
-    if (a.mode === 'auto') return t('decision.approval.widenAutoMax', raise)
-    if (a.mode === 'ask') return t('decision.approval.widenAskMax', raise)
-    return t('decision.approval.widenMax', raise)
-  }
-  // 开的是容器（补版 §T3.2）：目标写「容器：<名称>」，不写电脑。
-  const box = a.containerName?.trim()
-  const target = box ? `${t('approval.target.container')}${locale.value === 'zh' ? '：' : ': '}${box}` : a.machine?.trim() || t('decision.approval.fallbackMachine')
-  // 智能体写显示名（机群快照登记的那一份，与密钥界面同一口径）；取不到就换一句不提智能体的话，不露 deepseek 这类标识。
-  const id = a.agent?.trim() || ''
-  const shown = id ? agentDisplayOf(id) : undefined
-  if (!shown) return t('decision.approval.start.anyAgent', { asker: approvalAction.value, machine: target })
-  return t('decision.approval.start', { action: approvalAction.value, machine: target, agent: agentKeyDisplay(shown, id) })
-})
-// 默认设置的申请不属于某一条行动，没有「在跑几路」可说。
-const approvalLoad = computed(() => (approval.value && !unified.value && approval.value.kind !== 'defaults_widen' ? t('decision.approval.load', { m: approval.value.running, n: approval.value.max }) : ''))
-const approvalGoal = computed(() => (approval.value?.kind === 'start_member' ? approval.value.goal?.trim() || '' : ''))
+const approvalQuestion = computed(() => (approval.value ? approvalAsk(approval.value) || d.value.question : ''))
 const approveAnswer = computed(() => cardItems.value[0]?.value || '')
 const declineAnswer = computed(() => cardItems.value[1]?.value || '')
 
@@ -595,8 +567,6 @@ function wfReply(action: string) {
     <p v-else v-full-text="questionText" class="dc-question" tabindex="0">{{ questionText }}</p>
     <!-- 问题下方的附加内容（例：对话页等待卡里的命令原文，以等宽代码块显示）。 -->
     <slot name="detail" />
-    <div v-if="approvalLoad" class="dc-line" data-testid="decision-approval-load">{{ approvalLoad }}</div>
-    <div v-if="approvalGoal" v-full-text="t('decision.forGoal', { goal: approvalGoal })" class="dc-line" data-testid="decision-approval-goal">{{ t('decision.forGoal', { goal: approvalGoal }) }}</div>
     <ul v-if="approvalFacts.length" class="dc-facts" tabindex="0" data-testid="decision-approval-facts">
       <li v-for="(f, i) in approvalFacts" :key="i" :data-tone="f.warn ? 'warn' : undefined">{{ f.text }}</li>
     </ul>
@@ -685,7 +655,8 @@ function wfReply(action: string) {
     <template v-else-if="approvalSettledText">
       <p class="dc-outcome" :data-outcome="approvalSettledState" role="status" data-testid="decision-approval-state">{{ approvalSettledText }}</p>
       <div class="dc-actions dc-settled-act">
-        <button type="button" class="dc-send" :disabled="approvalSettledState === 'applying'" data-testid="decision-approval-ack" @click="acknowledge">{{ t('approval.dismiss') }}</button>
+        <button v-if="approvalSettledState === 'unknown'" type="button" class="dc-send" :disabled="busy" data-testid="decision-approval-retry" @click="retryApproval">{{ t('approval.retry') }}</button>
+        <button type="button" :class="approvalSettledState === 'unknown' ? 'dc-dismiss' : 'dc-send'" :disabled="approvalSettledState === 'applying'" data-testid="decision-approval-ack" @click="acknowledge">{{ t('approval.dismiss') }}</button>
       </div>
     </template>
 

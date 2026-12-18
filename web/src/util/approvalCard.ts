@@ -5,23 +5,17 @@ import type { ApprovalFact, ApprovalKind, DecisionApproval, DecisionView } from 
 import { messages, type MessageKey } from '../i18n/messages'
 import { locale, t } from '../i18n'
 
-/** 沿用原有字段出话的四种（开成员 / 调高路数 / 放宽默认 / 群组加成员），不走统一卡面。 */
-const LEGACY: ReadonlySet<ApprovalKind> = new Set(['start_member', 'raise_concurrency', 'defaults_widen', 'group_add_member'])
-
 /** 种类 → 对象类型：卡上「对谁」的说法（有名字 / 取不到名字）按类型取。 */
 const SUBJECT: Partial<Record<ApprovalKind, string>> = {
   action_launch: 'action', action_resume: 'action', action_handoff: 'action', action_end: 'action', action_adopt: 'action',
-  dossier_change: 'action', companion_start: 'action', dispatch_grant: 'action',
+  dossier_change: 'action', companion_start: 'action', dispatch_grant: 'action', start_member: 'action', raise_concurrency: 'action',
+  group_add_member: 'group',
   session_close: 'session', session_remove: 'session',
   session_start: 'machine', agent_install: 'machine', machine_update: 'machine', machine_restart: 'machine', machine_settings: 'machine',
   bot_delete: 'bot', machine_purpose: 'purpose', ssh_server: 'server', authz_revoke: 'grant',
 }
 
 const has = (key: string): key is MessageKey => key in messages[locale.value]
-
-export function isUnifiedApproval(a: DecisionApproval | undefined): boolean {
-  return !!a && !LEGACY.has(a.kind) && has(askKey(a))
-}
 
 function askKey(a: DecisionApproval): string {
   return a.variant ? `approval.ask.${a.kind}.${a.variant}` : `approval.ask.${a.kind}`
@@ -34,7 +28,7 @@ function subjectText(a: DecisionApproval): string {
   return name ? t(`approval.subject.${type}` as MessageKey, { name }) : t(`approval.subject.${type}.anon` as MessageKey)
 }
 
-/** 卡面的问题；认不出种类时回空，调用方用服务端的问题原文。 */
+/** 卡面的问题；认不出种类或做法时回空，调用方用服务端的问题原文（裁定 #24：不套用别的种类的说法）。 */
 export function approvalAsk(a: DecisionApproval): string {
   const key = askKey(a)
   return has(key) ? t(key, { subject: subjectText(a) }) : ''
@@ -53,7 +47,7 @@ export function approvalFactLines(facts: ApprovalFact[] | undefined): { text: st
   return out
 }
 
-export type ApprovalState = 'pending' | 'applying' | 'done' | 'failed' | 'stale' | 'declined' | 'expired' | 'withdrawn'
+export type ApprovalState = 'pending' | 'applying' | 'done' | 'unknown' | 'failed' | 'stale' | 'declined' | 'expired' | 'withdrawn'
 
 /** 这张卡此刻处在哪个结局：只看服务端给的状态与结局码，不猜。 */
 export function approvalState(d: Pick<DecisionView, 'status' | 'approval' | 'withdrawnBy'>): ApprovalState {
@@ -63,6 +57,7 @@ export function approvalState(d: Pick<DecisionView, 'status' | 'approval' | 'wit
   if (d.status === 'withdrawn') return 'withdrawn'
   if (!o || o.status === 'applying') return 'applying'
   if (o.status === 'declined') return 'declined'
+  if (o.status === 'unknown') return 'unknown'
   if (o.status === 'failed') return o.code === 'preview_stale' ? 'stale' : 'failed'
   return 'done'
 }
@@ -76,9 +71,11 @@ export function approvalStateText(d: Pick<DecisionView, 'status' | 'approval' | 
     case 'expired': return t('approval.state.expired')
     case 'withdrawn': return t(d.withdrawnBy === 'user' ? 'approval.state.withdrawnByUser' : 'approval.state.withdrawnByAsker')
     case 'stale': return t('approval.state.stale')
+    case 'unknown': return t('approval.state.unknown', { place: t('approval.place.generic') })
     case 'done': {
-      const key = a ? `approval.done.${a.kind}` : ''
-      return has(key) ? t(key) : t('approval.applied')
+      const keys = a ? [a.variant ? `approval.done.${a.kind}.${a.variant}` : '', `approval.done.${a.kind}`] : []
+      const key = keys.find((k) => k && has(k))
+      return key ? t(key as MessageKey) : t('approval.applied')
     }
     default: return ''
   }
