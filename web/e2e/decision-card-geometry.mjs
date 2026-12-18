@@ -74,7 +74,9 @@ function checkCard(label, m) {
   check(m.card.w <= m.frame.w + TOLERANCE && m.card.h <= m.frame.h + TOLERANCE, `${label}: 卡片比所在的框还大 ${JSON.stringify([m.card, m.frame])}`)
   check(m.overflowX <= TOLERANCE, `${label}: 卡片横向溢出 ${m.overflowX}`)
   check(m.overflowY <= TOLERANCE, `${label}: 卡片自己在纵向滚动（内容撑出 ${m.overflowY}px）`)
-  check(m.scrollRegions <= 1, `${label}: 卡内有 ${m.scrollRegions} 个滚动区，只允许一个`)
+  // 改前的老样子（一大段背景已点开，问题与背景各一个滚动区）只作对照，不是新设计，不查滚动区个数。
+  const before = m.case === '8-before-open' || (m.case === '0-compare' && m.index === 0)
+  check(before || m.scrollRegions <= 1, `${label}: 卡内有 ${m.scrollRegions} 个滚动区，只允许一个`)
   check(m.questionInside, `${label}: 问题没有完整落在卡内`)
   check(m.buttonsOutside.length === 0, `${label}: 按钮越出卡片 ${JSON.stringify(m.buttonsOutside)}`)
 }

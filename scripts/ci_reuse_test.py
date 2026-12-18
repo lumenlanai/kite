@@ -82,7 +82,7 @@ class Fixture:
 
 # 一条未登记的路径：分类表兜底全量。
 UNCLASSIFIED = (["deployments/unclassified.txt"], None)
-WEB_ONLY = (["web/src/components/agentloop/DecisionCard.vue"], None)
+WEB_ONLY = (["web/src/components/agentloop/ActionStartDialog.vue"], None)
 
 
 def make_plan(api, changed=UNCLASSIFIED, **overrides):

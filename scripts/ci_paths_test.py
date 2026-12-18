@@ -88,7 +88,7 @@ class TypicalChanges(unittest.TestCase):
         self.assertEqual(hits("internal/relay/api.go"), {"go-tests", "static", "windows-enrollment", "guards"})
 
     def test_web_component(self):
-        self.assertEqual(hits("web/src/components/agentloop/DecisionCard.vue"), {"web", "web-dev-weight", "guards"})
+        self.assertEqual(hits("web/src/components/agentloop/ActionStartDialog.vue"), {"web", "web-dev-weight", "guards"})
 
     def test_wire_runs_both_sides(self):
         self.assertEqual(hits("wire/events.go"), GO_SIDE | {"web", "soak", "guards"})
