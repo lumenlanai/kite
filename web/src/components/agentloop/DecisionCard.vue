@@ -639,7 +639,7 @@ function wfReply(action: string) {
           </ul>
         </li>
       </ol>
-      <template v-if="contextText">
+      <template v-if="brief.note">
         <button
           type="button"
           class="dc-ctx-toggle"
@@ -650,7 +650,7 @@ function wfReply(action: string) {
           <span class="dc-caret" :class="{ open: showContext }" aria-hidden="true">▸</span>
           {{ showContext ? t('decision.brief.noteHide') : t('decision.brief.noteShow') }}
         </button>
-        <div v-if="showContext" class="dc-note" data-testid="decision-context">{{ contextText }}</div>
+        <div v-if="showContext" class="dc-note" data-testid="decision-context">{{ brief.note }}</div>
       </template>
     </div>
     <template v-else-if="contextText && !approval">

@@ -1411,7 +1411,7 @@ export interface DecisionView {
   optionCodes?: string[]
   /**
    * 只在提问卡（智能体用 request_review 发起）上有：结构化的「要定的点」。有它时卡面直接列出每一点与推荐，依据按点展开；
-   * context 此时只是补充说明。旧发起方只给 context，没有这个字段。
+   * 补充说明在 brief.note；此时 context 只是给旧客户端看的扁平全文。旧发起方只给 context，没有这个字段。
    */
   brief?: DecisionBrief
   context?: string
@@ -2138,6 +2138,8 @@ export interface DecisionPoint {
 }
 export interface DecisionBrief {
   points: DecisionPoint[]
+  /** 补充说明（可选，发问方的自由文字）。有 brief 的卡上 context 是给旧客户端看的扁平全文，界面不读它。 */
+  note?: string
 }
 /** 「都按推荐」按钮回给服务端的码；服务端把它换成逐条写明的答复原文再交给发问方。 */
 export const BRIEF_ACCEPT_CODE = 'brief.accept'

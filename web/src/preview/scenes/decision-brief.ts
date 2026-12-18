@@ -89,11 +89,14 @@ const brief3: DecisionBrief = {
   ],
 }
 const note = '英文复数、事实清单换行等小问题已经在调试页改好，不用你定。'
+// 有 brief 的卡上 context 是服务端拼给旧客户端的扁平全文，新卡面不读它。
+const flat = (b: DecisionBrief) =>
+  b.points.map((p, i) => `${i + 1}. ${p.point}\n推荐：${p.recommend}\n依据：${p.basis.join('；')}`).join('\n') + (b.note ? `\n补充：${b.note}` : '')
 
 const question = '统一发卡还有三件事要你定，都按推荐可以吗？'
 
 const before = ask('av_before', { question, context: legacyContext, options: ['都按推荐', '我再想想'] })
-const after = ask('av_after', { question, brief: brief3, context: note })
+const after = ask('av_after', { question, brief: { ...brief3, note }, context: flat({ ...brief3, note }) })
 
 const single = ask('av_single', {
   question: '这次发布先发到哪里？',
@@ -138,7 +141,7 @@ const scene: Scene = {
     '3-after-note-open': { props: { decision: after, open: [{ testid: 'decision-context-toggle' }] } },
     '4-after-all-open': {
       props: {
-        decision: ask('av_four', { question: '统一发卡还有四件事要你定，都按推荐可以吗？', brief: fourPoints, context: note }),
+        decision: ask('av_four', { question: '统一发卡还有四件事要你定，都按推荐可以吗？', brief: { ...fourPoints, note }, context: flat({ ...fourPoints, note }) }),
         open: [0, 1, 2, 3].map((nth) => ({ testid: 'decision-brief-basis-toggle', nth })).concat([{ testid: 'decision-context-toggle', nth: 0 }]),
       },
     },
