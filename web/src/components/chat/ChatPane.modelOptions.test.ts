@@ -162,6 +162,15 @@ it('C12 第二次打开共用缓存，快照版本变化去抖后只重取一次
   expect(modelGets).toBe(2)
   expect(pop().querySelectorAll('[data-testid="switch-pop-model"]').length).toBeGreaterThan(1)
   expect(pop().textContent).not.toContain(chatSwitchMessages.zh.optionsFailed)
+  // 机群每来一帧（markSame、只改 metrics 的增量）都不重取；只有模型清单签名变了才重取一次
+  fleet.applySnapshot({ agentsSplit: true, machines: [JSON.parse(JSON.stringify(fleet.machines[0])) as Machine], sessions: [], online: 1, running: 0, pending: 0 })
+  for (let i = 0; i < 5; i++) fleet.markSame()
+  for (let i = 0; i < 3; i++) fleet.applyDelta({ machines: [{ id: machine.id, lastSeen: `2026-11-12T03:00:0${i}Z`, metrics: { cpuPercent: 10 + i, memUsedPercent: 20, diskUsedPercent: 30, at: `2026-11-12T03:00:0${i}Z` } }] })
+  await vi.advanceTimersByTimeAsync(1000); await flushPromises()
+  expect(modelGets).toBe(2)
+  fleet.machines[0]!.supportedAgents![0]!.modelsReadAt = '2026-11-12T02:05:00Z'
+  await vi.advanceTimersByTimeAsync(500); await flushPromises()
+  expect(modelGets).toBe(3)
   const auth = useAuthStore()
   auth.user = { id: 'another-account' } as NonNullable<typeof auth.user>
   response = { modelOptions: [], effortOptions: [] }

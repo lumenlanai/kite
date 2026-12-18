@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -13,15 +14,17 @@ import (
 )
 
 type cachedConversationTools struct {
-	tools   []mcpTool
-	rev     string
-	expires time.Time
+	tools    []mcpTool
+	rev      string
+	expires  time.Time
+	attached bool
 }
 
 type conversationToolState struct {
 	mu           sync.Mutex
 	version      uint64
 	cache        map[string]cachedConversationTools
+	gens         map[string]uint64
 	retrying     map[string]bool
 	retryDelays  []time.Duration
 	disconnected chan struct{}
@@ -35,8 +38,30 @@ func (s *conversationToolState) invalidate() {
 		s.disconnected = nil
 	}
 	s.version++
+	clear(s.retrying)
+	for id, entry := range s.cache {
+		entry.expires = time.Time{}
+		s.cache[id] = entry
+	}
+}
+
+func (s *conversationToolState) dropLocked(changes *atomic.Uint64) {
+	s.version++
 	clear(s.cache)
 	clear(s.retrying)
+	changes.Add(1)
+}
+
+func (s *conversationToolState) releaseSession(id string, changes *atomic.Uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gens == nil {
+		s.gens = make(map[string]uint64)
+	}
+	delete(s.cache, id)
+	s.gens[id]++
+	delete(s.retrying, id)
+	changes.Add(1)
 }
 
 func (l *RelayLink) ConversationToolsOffered() bool { return l.conversationToolsCap.Load() }
@@ -53,7 +78,7 @@ func (s *mcpServer) conversationToolForCall(ctx context.Context, name string) (f
 	}
 	state := s.conversationTools
 	state.mu.Lock()
-	entry, version := state.cache[id], state.version
+	entry, version, gen := state.cache[id], state.version, state.gens[id]
 	state.mu.Unlock()
 	if !time.Now().Before(entry.expires) {
 		// 本地工具已在调用入口处理，tools/list 则按本地可见的工具名去重。
@@ -61,7 +86,7 @@ func (s *mcpServer) conversationToolForCall(ctx context.Context, name string) (f
 		if !ok {
 			return false, true
 		}
-		changed, saved := s.cacheConversationTools(id, version, catalog)
+		changed, saved := s.cacheConversationTools(id, version, gen, catalog)
 		if !saved {
 			return false, true
 		}
@@ -76,18 +101,30 @@ func (s *mcpServer) conversationToolForCall(ctx context.Context, name string) (f
 }
 
 func (s *mcpServer) conversationToolsFor(ctx context.Context, localNames map[string]bool) []mcpTool {
+	snapshot, ok := ctx.Value(visibleCatalogKey{}).(visibleCatalog)
+	if !ok {
+		snapshot.conversation = s.visibleConversationTools(ctx)
+	}
+	return s.withoutLocalTools(mcpSessionIDFrom(ctx), slices.Clone(snapshot.conversation), localNames)
+}
+
+func (s *mcpServer) visibleConversationTools(ctx context.Context) []mcpTool {
 	id := mcpSessionIDFrom(ctx)
-	if id == "" || !s.conversationToolsOffered() || mcpToolProfileFrom(ctx) != "" {
+	if id == "" || mcpToolProfileFrom(ctx) != "" {
 		return nil
 	}
 	state := s.conversationTools
 	state.mu.Lock()
-	entry := state.cache[id]
-	state.mu.Unlock()
-	if !time.Now().Before(entry.expires) {
+	defer state.mu.Unlock()
+	if !s.conversationToolsOffered() {
 		return nil
 	}
-	return s.withoutLocalTools(id, slices.Clone(entry.tools), localNames)
+	entry, found := state.cache[id]
+	if found && !entry.attached {
+		entry.attached = true
+		state.cache[id] = entry
+	}
+	return entry.tools
 }
 
 func (s *mcpServer) withoutLocalTools(id string, tools []mcpTool, localNames map[string]bool) []mcpTool {
@@ -119,32 +156,38 @@ func (s *mcpServer) fetchConversationTools(ctx context.Context, id string, local
 	return cachedConversationTools{tools: s.withoutLocalTools(id, tools, localNames), rev: catalog.Rev}, true
 }
 
-func (s *mcpServer) cacheConversationTools(id string, version uint64, catalog cachedConversationTools) (changed, saved bool) {
+func (s *mcpServer) cacheConversationTools(id string, version, gen uint64, catalog cachedConversationTools) (changed, saved bool) {
 	state := s.conversationTools
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.version != version || !s.conversationToolsOffered() {
+	if state.version != version || state.gens[id] != gen || !s.conversationToolsOffered() {
 		return false, false
 	}
-	changed = state.cache[id].rev != catalog.rev
+	previous := state.cache[id]
+	changed = previous.rev != catalog.rev
+	catalog.attached = previous.attached
 	now := time.Now()
 	if state.cache == nil {
 		state.cache = make(map[string]cachedConversationTools)
 	}
 	for sid, entry := range state.cache {
-		if !now.Before(entry.expires) {
+		if sid != id && !entry.attached && !now.Before(entry.expires) {
 			delete(state.cache, sid)
+			s.mcpServices.changes.Add(1)
 		}
 	}
 	catalog.expires = now.Add(time.Minute)
 	state.cache[id] = catalog
+	if changed {
+		s.mcpServices.changes.Add(1)
+	}
 	return changed, true
 }
 
-func (s *mcpServer) retryConversationTools(id string, version uint64, localNames map[string]bool) {
+func (s *mcpServer) retryConversationTools(id string, version, gen uint64, localNames map[string]bool) {
 	state := s.conversationTools
 	state.mu.Lock()
-	if state.version != version || state.retrying[id] || time.Now().Before(state.cache[id].expires) {
+	if state.version != version || state.gens[id] != gen || !s.conversationToolsOffered() || state.retrying[id] || time.Now().Before(state.cache[id].expires) {
 		state.mu.Unlock()
 		return
 	}
@@ -166,7 +209,7 @@ func (s *mcpServer) retryConversationTools(id string, version uint64, localNames
 		defer func() {
 			state.mu.Lock()
 			defer state.mu.Unlock()
-			if state.version == version {
+			if state.version == version && state.gens[id] == gen {
 				delete(state.retrying, id)
 			}
 		}()
@@ -179,14 +222,16 @@ func (s *mcpServer) retryConversationTools(id string, version uint64, localNames
 			case <-timer.C:
 			}
 			state.mu.Lock()
-			done := state.version != version || time.Now().Before(state.cache[id].expires)
+			done := state.version != version || state.gens[id] != gen || time.Now().Before(state.cache[id].expires)
 			state.mu.Unlock()
 			if done {
 				return
 			}
 			if catalog, ok := s.fetchConversationTools(context.Background(), id, localNames); ok {
-				if _, saved := s.cacheConversationTools(id, version, catalog); saved {
-					s.mcpServices.emit(id)
+				if changed, saved := s.cacheConversationTools(id, version, gen, catalog); saved {
+					if changed {
+						s.mcpServices.emit(id)
+					}
 					return
 				}
 			}

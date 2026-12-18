@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,15 +149,15 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 		var fallback []wire.TermDeliver
 		sup.interjectFallback = func(cmd wire.TermDeliver) { fallback = append(fallback, cmd) }
 		deliver("ordinary", "original message", "")
-		sup.settlePendingInterjects(ps, false)
-		sup.settlePendingInterjects(ps, false)
+		sup.settlePendingInterjects(ps, false, "")
+		sup.settlePendingInterjects(ps, false, "")
 		if len(fallback) != 1 || fallback[0].Text != "original message" || fallback[0].Join || fallback[0].NativeQueue {
 			t.Fatalf("Stop must requeue the original message once: %+v", fallback)
 		}
 		// 退回时放弃的代际记进账本（I10）、仍发 waiting_turn 中间回执（I4）；带着放弃的代际再送回 ready、终端不写。
 		drop := wire.TermDeliver{SessionID: sid, DeliveryID: "dropped", Text: "dropped body", Join: true, NativeQueue: true, WhenBusy: "interject", Generation: "g-old"}
 		sup.deliverOnce(drop)
-		sup.settlePendingInterjects(ps, false)
+		sup.settlePendingInterjects(ps, false, "")
 		ledger, _ = loadDeliveryLedger(sup.deliveryDir(sid))
 		if _, e := ledger.entry("dropped"); e == nil || e.Stage != "waiting" || e.Generation != "" || e.DroppedGeneration != "g-old" {
 			t.Fatalf("returned interjection did not remember its dropped generation: %+v", e)
@@ -171,6 +173,257 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 			t.Fatalf("dropped generation must answer ready without writing: %+v writes=%d", r, len(rec.writes))
 		}
 	})
+	transcript, err := os.ReadFile("testdata/claude_delivery/2.1.352/slash-mcp/transcript.jsonl")
+	idle, idleErr := os.ReadFile("testdata/claude_delivery/2.1.332/slash-cost/00-startup.raw")
+	if err != nil || idleErr != nil {
+		t.Fatal(err, idleErr)
+	}
+	for _, scenario := range []string{"local", "prompt before local", "hook without prompt ID", "custom echo", "compact", "short write", "buffered", "append retry", "rejected", "legacy relay", "confirmation wins commitment"} {
+		t.Run("enter/"+scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			sup := NewProcSupervisor(ctx, &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
+			sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
+			be := &termReplayBackend{}
+			var backend ptyBackend = be
+			if scenario == "short write" {
+				backend = &recordingPTYBackend{}
+			}
+			const sid, run, gen = "s-local-command", "run-local-command", "g-local-command"
+			ps := newPTYSession(sup, sid, ttySpecFor("claude-code"), "", backend, 100, 30)
+			be.ps = ps
+			t.Cleanup(func() { closeFixtureEmulator(ps) })
+			ps.configureConv("claude-code", "2.1.352")
+			ps.hookInterject = true
+			be.feed(idle)
+			sup.sessions[sid] = ps
+			sup.sessMeta[sid] = sessionMeta{agent: "claude-code", vendor: "claude-code", lifecycleRunID: run, completionToken: "fixture-hook"}
+			link := &RelayLink{sup: sup, ctx: ctx, log: zap.NewNop(), send: make(chan linkItem, 32)}
+			link.waitToolCap.Store(true)
+			link.noAgentTurnCap.Store(scenario != "legacy relay")
+			outcomes := make(chan wire.TurnDone, 4)
+			firstAppend, releaseAppend := make(chan struct{}), make(chan struct{})
+			var appends, shellReports atomic.Int32
+			sup.emitCritical = func(f wire.Frame) bool {
+				if f.Type == wire.TypeTurnStarted {
+					link.send <- linkItem{Frame: f}
+				}
+				var outcome wire.TurnDone
+				if f.Type == wire.TypeTurnDone && f.Decode(&outcome) == nil {
+					if appends.Add(1) == 1 && scenario == "append retry" {
+						close(firstAppend)
+						select {
+						case <-releaseAppend:
+						case <-ctx.Done():
+						}
+						return false
+					}
+					outcomes <- outcome
+				}
+				return true
+			}
+			arb := sup.sessionTurnArbiter(sid, "claude-code")
+			if err := arb.Begin(run, "g-previous"); err != nil {
+				t.Fatal(err)
+			}
+			arb.mu.Lock()
+			arb.backgroundLive = true
+			arb.onShells = func(int, string, string) { shellReports.Add(1) }
+			arb.mu.Unlock()
+			if scenario == "buffered" && !ps.inputLock.acquire() {
+				t.Fatal("could not hold input lock")
+			}
+			frame, _ := wire.NewFrame(wire.TypeTermInput, wire.TermInput{SessionID: sid, RequestID: "enter", Generation: gen, DataB64: "DQ=="})
+			sup.emit = func(f wire.Frame) { link.send <- linkItem{Frame: f} }
+			link.dispatch(frame)
+			awaitFrame := func(accept func(wire.Frame) bool) {
+				t.Helper()
+				timeout := time.After(3 * time.Second)
+				for {
+					select {
+					case f := <-link.send:
+						if accept(f.Frame) {
+							return
+						}
+					case <-timeout:
+						t.Fatal("terminal/delivery frame did not arrive")
+					}
+				}
+			}
+			awaitFrame(func(f wire.Frame) bool {
+				var reply wire.TermInputResult
+				if f.Type != wire.TypeTermInputResult || f.Decode(&reply) != nil || reply.RequestID != "enter" {
+					return false
+				}
+				if (scenario == "short write") != (reply.Result == "failed") {
+					t.Fatalf("Enter receipt: %+v", reply)
+				}
+				return true
+			})
+			inputSettled := make(chan struct{})
+			sup.promptOrder.submit(sid, false, func() { close(inputSettled) })
+			<-inputSettled
+
+			feed := func(at time.Time, rows ...[]byte) {
+				t.Helper()
+				var lines []convproj.Line
+				for _, row := range rows {
+					var record map[string]any
+					if err := json.Unmarshal(row, &record); err != nil {
+						t.Fatal(err)
+					}
+					record["timestamp"] = at.Format(time.RFC3339Nano)
+					data, _ := json.Marshal(record)
+					lines = append(lines, convproj.Line{Data: data})
+				}
+				ps.convProj.FeedBatchNoDefer(lines, time.Now().UnixMilli())
+			}
+			rows := bytes.Split(bytes.TrimSpace(transcript), []byte("\n"))
+			time.Sleep(2 * time.Millisecond) // Ensure the transcript time follows the initial arbiter watermark.
+			at := time.Now().UTC()
+			injected := make(chan struct{})
+			prompt := []byte(`{"type":"user","uuid":"fresh-user","promptId":"fresh-prompt","message":{"role":"user","content":"a real prompt"}}`)
+			switch scenario {
+			case "prompt before local":
+				rows = append([][]byte{prompt}, rows...)
+			case "hook without prompt ID":
+				sup.reportTUIOutcome(sid, "claude-code", tuiCompletionRecord{Outcome: "prompt-submit", ObservedAtMs: at.UnixMilli()})
+			case "custom echo":
+				rows = [][]byte{[]byte(`{"type":"user","uuid":"custom-echo","message":{"role":"user","content":"<command-name>/fixture-skill</command-name>"}}`),
+					[]byte(`{"type":"user","uuid":"custom-body","isMeta":true,"message":{"role":"user","content":"expanded command"}}`)}
+			case "compact":
+				sup.reportTUIOutcome(sid, "claude-code", tuiCompletionRecord{Outcome: "compacting", ObservedAtMs: at.UnixMilli()})
+				rows = [][]byte{[]byte(`{"type":"user","uuid":"compact-summary","isCompactSummary":true,"message":{"role":"user","content":"summary"}}`)}
+			case "rejected":
+				arb.DropEnterTurn(gen)
+			case "confirmation wins commitment":
+				// A confirmation landing after the committer's projection check still wins under the arbiter lock.
+				ps.enterTurn.beforeCommit = func() {
+					sup.confirmEnterTurn(sid)
+					close(injected)
+				}
+			}
+
+			fallback := make(chan wire.TermDeliver, 3)
+			if scenario == "local" {
+				sup.interjectFallback = func(cmd wire.TermDeliver) { fallback <- cmd }
+				cmd := wire.TermDeliver{SessionID: sid, DeliveryID: "pending-local", Text: "主持发来的一条消息", Join: true, NativeQueue: true, WhenBusy: "interject", Generation: gen}
+				link.termDeliveries.enqueue(link, cmd)
+				awaitFrame(func(f wire.Frame) bool {
+					var r wire.TermDelivered
+					return f.Type == wire.TypeTermDelivered && f.Decode(&r) == nil && r.DeliveryID == cmd.DeliveryID && r.Reason == wire.WaitTool
+				})
+				cmd.DeliveryID, cmd.Generation, cmd.Text = "other-generation", "g-other", "other body"
+				if result := sup.deliverOnce(cmd); result.Reason != interjectPendingStage {
+					t.Fatalf("second inbox entry: %+v", result)
+				}
+			}
+			feed(at, rows...)
+			if scenario == "append retry" {
+				select {
+				case <-firstAppend:
+				case <-time.After(3 * time.Second):
+					t.Fatal("the first append was not attempted")
+				}
+				cmd := wire.TermDeliver{SessionID: sid, DeliveryID: "during-append", Text: "another message", Join: true, NativeQueue: true, WhenBusy: "interject", Generation: gen}
+				link.termDeliveries.enqueue(link, cmd)
+				awaitFrame(func(f wire.Frame) bool {
+					var receipt wire.TermDelivered
+					return f.Type == wire.TypeTermDelivered && f.Decode(&receipt) == nil && receipt.DeliveryID == cmd.DeliveryID && receipt.Reason == wire.WaitTool
+				})
+				close(releaseAppend)
+			}
+			if scenario != "local" && scenario != "append retry" {
+				select {
+				case outcome := <-outcomes:
+					t.Fatalf("unexpected no-agent outcome: %+v", outcome)
+				case <-time.After(250 * time.Millisecond):
+				}
+				if appends.Load() != 0 {
+					t.Fatalf("rejected or unconfirmed input attempted a terminal append: %d", appends.Load())
+				}
+				if scenario == "confirmation wins commitment" {
+					select {
+					case <-injected:
+					default:
+						t.Fatal("the committer never reached the commit after its projection check")
+					}
+				}
+				return
+			}
+			select {
+			case outcome := <-outcomes:
+				if outcome.Code != wire.TurnDoneCodeNoAgentTurn || outcome.Generation != gen {
+					t.Fatalf("wrong Enter outcome: %+v", outcome)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("local command did not close the Enter boundary")
+			}
+			if scenario == "append retry" && appends.Load() != 2 {
+				t.Fatalf("expected one retry, got %d appends", appends.Load())
+			}
+			arb.mu.Lock()
+			keptBackground, lastTerminal := arb.backgroundLive, arb.lastTerminalAt
+			arb.mu.Unlock()
+			if !keptBackground || shellReports.Load() != 0 || lastTerminal >= at.UnixMilli() {
+				t.Fatal("local command changed the prior background or native opening watermark")
+			}
+			if scenario == "local" {
+				var retry wire.TermDeliver
+				select {
+				case retry = <-fallback:
+					if retry.DeliveryID != "pending-local" || retry.Join || retry.Generation != "" || ps.memberWorking.Load() {
+						t.Fatalf("pending message not returned to ordinary delivery: %+v", retry)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("pending delivery remained waiting_tool")
+				}
+				sup.claimInterjects(sid, "fixture-hook", func(body string) bool {
+					if !strings.Contains(body, "other body") || strings.Contains(body, "pending-local") {
+						t.Fatalf("wrong generation survived: %s", body)
+					}
+					return true
+				})
+				if len(fallback) != 0 {
+					t.Fatal("fallback emitted twice")
+				}
+				// Replay the composer text with the ordinary-delivery PTY writer; the /mcp screen is not archived.
+				paintBox := func(text string) {
+					line := strings.Repeat("─", 90)
+					// A real composer always has rows above it; the first screen row is never its top rule.
+					be.feed([]byte("\x1b[?2004h\x1b[2J\x1b[H\r\n" + line + "\r\n❯ " + text + "\r\n" + line + "\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"))
+				}
+				paintBox("")
+				be.mu.Lock()
+				be.afterWrite = func(data []byte) {
+					text := strings.TrimSuffix(strings.TrimPrefix(string(data), bracketedPasteStart), bracketedPasteEnd)
+					switch text {
+					case "\r":
+						paintBox("")
+					case retry.Text:
+						paintBox(text)
+					}
+				}
+				be.mu.Unlock()
+				retry.Generation = "g-rebased"
+				link.termDeliveries.enqueue(link, retry)
+				awaitFrame(func(f wire.Frame) bool {
+					var receipt wire.TermDelivered
+					return f.Type == wire.TypeTermDelivered && f.Decode(&receipt) == nil && receipt.DeliveryID == retry.DeliveryID && receipt.Outcome == wire.DeliverWritten
+				})
+				if writes := writesOf(&be.promptWriteRecorder, "\r"); len(writes) != 2 {
+					t.Fatalf("expected one local and one ordinary submit, got %d", len(writes))
+				}
+				return
+			}
+			feed(at, prompt)
+			awaitFrame(func(f wire.Frame) bool {
+				var started wire.TurnStarted
+				return f.Type == wire.TypeTurnStarted && f.Decode(&started) == nil && strings.HasPrefix(started.Generation, wire.DaemonGenerationPrefix)
+			})
+		})
+	}
+
 	fixture, err := os.ReadFile("testdata/claude-2.1.318-send-now.txt")
 	if err != nil {
 		t.Fatal(err)

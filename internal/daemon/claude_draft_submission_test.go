@@ -405,12 +405,24 @@ func TestClaudeSlashCommandsDeliver(t *testing.T) {
 				t.Fatal(err)
 			}
 			var off int64
+			var rows []convproj.Line
 			for row := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
 				end := off + int64(len(row)) + 1
 				ps.queueConvLine(nativeLine{Data: row, Start: off, End: end})
-				off = end
+				off, rows = end, append(rows, convproj.Line{Data: row})
 			}
 			ps.flushConvLines(true)
+			var localFacts int // The output ends the local command exactly once; a replay adds nothing.
+			facts := convproj.New(convproj.Options{Vendor: convproj.VendorClaude, Version: version, UserFactSink: func(got []convproj.UserFact) {
+				localFacts += len(slices.DeleteFunc(got, func(f convproj.UserFact) bool { return f.Kind != convproj.UserFactLocalCommand }))
+			}})
+			facts.FeedBatchNoDefer(rows, 0)
+			facts.Reset("replay")
+			facts.Replaying(true)
+			facts.FeedBatchNoDefer(rows, 0)
+			if tc.paired && localFacts != 1 {
+				t.Fatalf("local command facts = %d, want 1", localFacts)
+			}
 			want := wire.DeliverNotConfirmed
 			if tc.paired {
 				want = wire.DeliverDelivered

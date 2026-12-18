@@ -872,6 +872,7 @@ export interface TurnDone {
   sessionId: string
   /** relay 绑定到对应 turn.started；缺省按旧协议处理。 */
   generation?: string
+  /** no_agent_turn 表示终端回车结束，智能体没有开轮。 */
   code?: string
   message?: string
   usage?: Usage
