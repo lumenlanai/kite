@@ -640,7 +640,10 @@ func (a *App) readHello(conn *wsConn, mt MachineToken) (wire.Hello, bool) {
 // BinaryMessage（未协商），本分支不影响其行为。
 func (a *App) daemonReadLoop(machineID string, conn *wsConn) {
 	conn.ingress = a.startDaemonIngress(machineID, conn)
-	defer conn.ingress.finish()
+	defer func() {
+		conn.ingress.finish()
+		conn.ingress = nil
+	}()
 	for {
 		mt, data, err := conn.ws.ReadMessage()
 		if err != nil {

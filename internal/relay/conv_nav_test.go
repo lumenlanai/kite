@@ -1006,6 +1006,7 @@ func TestWebConnectReadsBeforeGreeting(t *testing.T) {
 	page, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/web/connect?fleetDelta=1", http.Header{"X-Kite-User": []string{"userA"}})
 	mcpCheck.NoError(t, err)
 	defer page.Close()
+	frames := startDaemonFrameLog(page)
 	srvTestWait(t, connecting, time.Second, "web greeting did not reach notification center")
 	conn := a.hub.snapshotWebs()[0]
 	conn.fleetSendMu.Lock()
@@ -1022,27 +1023,23 @@ func TestWebConnectReadsBeforeGreeting(t *testing.T) {
 		t.Fatal("web request waited for the greeting")
 	}
 
+	isGreetingFrame := func(f wire.Frame) bool {
+		return f.Type == wire.TypeFleetSnapshot || f.Type == wire.TypeApprovalSnapshot ||
+			f.Type == wire.TypeFleetDelta || f.Type == wire.TypeFleetSame
+	}
+	frames.mu.Lock()
+	premature := slices.ContainsFunc(frames.frames, isGreetingFrame)
+	frames.mu.Unlock()
+	if premature {
+		t.Fatal("greeting frame arrived while the greeting was blocked")
+	}
 	releaseNotice()
 	unlock()
-	_ = page.SetReadDeadline(time.Now().Add(time.Second))
-	var fleetSeen bool
-readGreeting:
-	for {
-		var frame wire.Frame
-		mcpCheck.NoError(t, page.ReadJSON(&frame))
-		switch frame.Type {
-		case wire.TypeFleetDelta, wire.TypeFleetSame:
-			if !fleetSeen {
-				t.Fatal("first fleet frame was not a full snapshot")
-			}
-		case wire.TypeFleetSnapshot:
-			fleetSeen = true
-		case wire.TypeApprovalSnapshot:
-			if !fleetSeen {
-				t.Fatal("approval snapshot preceded the first fleet snapshot")
-			}
-			break readGreeting
-		}
+	if frame := frames.wait(t, isGreetingFrame, time.Second); frame.Type != wire.TypeFleetSnapshot {
+		t.Fatalf("expected full fleet snapshot before approval snapshot, got %s", frame.Type)
+	}
+	if frame := frames.wait(t, isGreetingFrame, time.Second); frame.Type != wire.TypeApprovalSnapshot {
+		t.Fatalf("expected approval snapshot after full fleet snapshot, got %s", frame.Type)
 	}
 	srvTestWait(t, auditing, time.Second, "web connect audit was not reached")
 	_ = page.Close()

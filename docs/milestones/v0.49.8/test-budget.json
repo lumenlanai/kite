@@ -1,6 +1,6 @@
 {
   "baseline": "5d5a9976d32e796b2482e60c7870168d2ae3bf80",
   "lanes": {
-    "S": {"newFunctions": 4, "netTestLines": 479, "maxNetTestLines": 480, "reason": "服务端建连问候与断开审计、机群广播与查询时限、上行分道和保活，以及单流隧道拥塞的回归断言"}
+    "S": {"newFunctions": 4, "netTestLines": 476, "maxNetTestLines": 480, "reason": "服务端建连问候与断开审计、机群广播与查询时限、上行分道和保活，以及单流隧道拥塞的回归断言"}
   }
 }

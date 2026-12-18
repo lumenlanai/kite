@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/gorilla/websocket"
+
 	"github.com/lumenlanai/kite/wire"
 )
 

@@ -53,8 +53,10 @@ func (c *fleetCoalescer) run() {
 		c.mu.Unlock()
 
 		if wait > 0 {
-			timer := time.NewTimer(wait)
-			<-timer.C
+			ready := make(chan struct{})
+			// poll-ok: Notify 登记变更后才等待一次窗口边界，flush 仍由本 worker 执行。
+			time.AfterFunc(wait, func() { close(ready) })
+			<-ready
 		}
 		c.mu.Lock()
 		c.dirty = false
