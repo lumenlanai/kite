@@ -200,7 +200,7 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 		server.mcpServices.mu.Lock()
 		server.mcpServices.cache[session] = snapshot
 		server.mcpServices.mu.Unlock()
-		service.failList = true
+		service.failList.Store(true)
 		unavailable, _ := call(name, json.RawMessage(`{}`))
 		assertions.Want(t, strings.Contains(string(unavailable), "plugin_unavailable") &&
 			strings.Contains(string(unavailable), "retryAfterSec") && service.calls == 2 && hub.calls == 1, "incomplete snapshot: %s", unavailable)
