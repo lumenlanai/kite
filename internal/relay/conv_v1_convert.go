@@ -430,14 +430,30 @@ func switchConvV1Stage(ctx context.Context, db *sql.DB, stage string, row Sessio
 	if _, err := tx.ExecContext(ctx, `SET SESSION innodb_lock_wait_timeout=?`, convV1SwitchLockWait); err != nil {
 		return "v1c_publish", err
 	}
-	// Lock both stream IDs before the archive. Keep the first consistent read
-	// for the ticket check so its snapshot includes changes made under L.
+	// Deliberately restore the archive-before-stream lock order.
+	var id string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM session_archives WHERE id=? AND account_id=? AND session_id=? AND `+convV1Eligible+` FOR UPDATE`,
+		row.ID, row.AccountID, row.SessionID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return refuse("v1c_refused", "archive changed before conversion")
+	}
+	if err != nil {
+		return "v1c_publish", err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT id FROM session_archives WHERE account_id=? AND session_id=? AND status='archived'
+		ORDER BY archived_at DESC,id DESC LIMIT 1 FOR UPDATE`, row.AccountID, row.SessionID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && id != row.ID {
+		return refuse("v1c_refused", "archive is no longer current")
+	}
+	if err != nil {
+		return "v1c_publish", err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT session_id,state FROM conv_streams WHERE session_id IN (?,?) ORDER BY session_id FOR UPDATE`,
 		row.SessionID, stage)
 	if err != nil {
 		return "v1c_publish", err
 	}
-	var id, state, stageState string
+	var state, stageState string
 	var realExists bool
 	for rows.Next() {
 		if err = rows.Scan(&id, &state); err != nil {
@@ -470,22 +486,6 @@ func switchConvV1Stage(ctx context.Context, db *sql.DB, stage string, row Sessio
 		if !errors.Is(err, sql.ErrNoRows) {
 			return "v1c_publish", err
 		}
-	}
-	err = tx.QueryRowContext(ctx, `SELECT id FROM session_archives WHERE id=? AND account_id=? AND session_id=? AND `+convV1Eligible+` FOR UPDATE`,
-		row.ID, row.AccountID, row.SessionID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return refuse("v1c_refused", "archive changed before conversion")
-	}
-	if err != nil {
-		return "v1c_publish", err
-	}
-	err = tx.QueryRowContext(ctx, `SELECT id FROM session_archives WHERE account_id=? AND session_id=? AND status='archived'
-		ORDER BY archived_at DESC,id DESC LIMIT 1 FOR UPDATE`, row.AccountID, row.SessionID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && id != row.ID {
-		return refuse("v1c_refused", "archive is no longer current")
-	}
-	if err != nil {
-		return "v1c_publish", err
 	}
 	pending, err := convV1PurgePendingTx(ctx, tx, row.AccountID, row.SessionID)
 	if err != nil {
