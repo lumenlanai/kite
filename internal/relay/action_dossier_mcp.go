@@ -816,57 +816,47 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 
 // ── 启动 / 续接 / 换主持 ─────────────────────────────────────────────────────
 
+const (
+	approvalActionLaunch = "action_launch"
+	approvalActionResume = "action_resume"
+)
+
 type startActionArgs struct {
 	Tier string `json:"tier,omitempty"`
 	dossierTarget
-	MachineID         string `json:"machineId"`
-	Workspace         string `json:"workspace"`
-	Agent             string `json:"agent"`
-	Model             string `json:"model"`
-	Effort            string `json:"effort"`
-	KeepPrevious      bool   `json:"keepPrevious"`
-	AskPrevious       *bool  `json:"askPrevious"`
-	ConfirmationToken string `json:"confirmationToken"`
+	MachineID    string `json:"machineId"`
+	Workspace    string `json:"workspace"`
+	Agent        string `json:"agent"`
+	Model        string `json:"model"`
+	Effort       string `json:"effort"`
+	KeepPrevious bool   `json:"keepPrevious"`
+	AskPrevious  *bool  `json:"askPrevious"`
+}
+
+type frozenActionStart struct {
+	Params      actionStartParams `json:"params"`
+	DossierRev  uint64            `json:"dossierRevision"`
+	LaunchRev   uint64            `json:"launchRevision"`
+	Defaults    actionDefaults    `json:"defaults"`
+	AskPrevious bool              `json:"askPrevious"`
 }
 
 func (a *App) agentStartAction(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
-	var p startActionArgs
-	if jsonx.DecodeStrict(raw, &p) != nil {
-		return nil, errInvalidArguments
+	input, err := a.consentToolInput(ctx, c, name, raw)
+	if err != nil {
+		return nil, err
 	}
-	if p.ConfirmationToken != "" {
-		other := p
-		other.ConfirmationToken = ""
-		if other != (startActionArgs{}) || p.AskPrevious != nil {
-			return nil, errConfirmTokenOnly
-		}
-		return a.dossierConfirm(ctx, c, name, p.ConfirmationToken, func(key string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			if spec.Start == nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			params := *spec.Start
-			ctx = withDispatchResolved(ctx)
-			params.Key, params.By = key, handoffByAgent
-			var (
-				out map[string]any
-				err error
-			)
-			if params.ExpectedMode == startModeHandover {
-				out, err = a.requestActionHandover(ctx, c.Owner, actor, params, spec.AskPrevious)
-			} else {
-				out, err = a.executeActionStart(ctx, c.Owner, actor, params)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if _, has := out["status"]; !has {
-				out["status"] = "requested"
-			}
-			if params.TierFallback != nil {
-				out["tierFallback"] = params.TierFallback
-			}
-			return out, nil
-		})
+	kind := approvalActionResume
+	if name == sessiontools.LaunchAction {
+		kind = approvalActionLaunch
+	}
+	id, replay, err := a.lookupConsent(ctx, c, kind, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	var p startActionArgs
+	if jsonx.DecodeStrict(input.Raw, &p) != nil {
+		return nil, errInvalidArguments
 	}
 	t, err := a.resolveDossierTask(ctx, c.Owner, p.dossierTarget)
 	if err != nil {
@@ -891,16 +881,107 @@ func (a *App) agentStartAction(ctx context.Context, c agentCredential, name stri
 	if err != nil {
 		return nil, err
 	}
-	// 预览里的情形原样带回执行：确认时情形已变（别处刚继续过）就是 handoff_conflict，不会悄悄变成换主持。
-	plan.executionParams.ExpectedMode = plan.Mode
-	if plan.Mode == startModeHandover {
-		plan.executionParams.ExpectedMain = t.MainSessionID
+	defaults, err := a.actionGrants.getDefaults(ctx, c.Owner)
+	if err != nil {
+		return nil, errors.New("request_unavailable")
 	}
-	ask := p.AskPrevious == nil || *p.AskPrevious
-	return a.dossierPreview(ctx, c, name, actionDossierPreview{TaskID: t.ID, Start: &plan.executionParams, AskPrevious: ask}, map[string]any{
-		"codename": t.Codename, "mode": plan.Mode, "preview": plan,
-		"next": "用人话告诉用户：会在哪台电脑（machineName）、用哪个智能体接着做；是接着没人主持的会话、换掉现在的主持、还是重新打开已结束的会话；会不会关掉原来的对话（closesPrevious）；要占一个并发名额；接手的新主持会先看到目标、各个成员进展、待办和最近的记录。不要把 mode、字段名原样念给用户。用户明确同意后只带 confirmationToken 再调一次；不要替用户同意。",
-	})
+	plan.executionParams.ExpectedMode, plan.executionParams.ExpectedMain = plan.Mode, t.MainSessionID
+	frozen := frozenActionStart{
+		Params: plan.executionParams, DossierRev: t.DossierRev, LaunchRev: t.LaunchRev, Defaults: defaults,
+		AskPrevious: p.AskPrevious == nil || *p.AskPrevious,
+	}
+	machines := []string{frozen.Params.MachineID}
+	if previous, ok := a.sessions.Get(t.MainSessionID); ok && plan.Mode == startModeHandover {
+		machines = append(machines, previous.MachineID)
+	}
+	payload := actionApprovalPayload{Kind: kind, Subject: t.Title, Variant: plan.Mode, MachineIDs: machines}
+	verb := map[string]string{
+		startModeLaunch: "启动", startModeResume: "续接", startModeContinue: "继续原来的主持对话",
+		startModeHandover: "换主持", startModeReopen: "重新打开",
+	}[plan.Mode]
+	ap := actionApproval{TaskID: t.ID, Kind: kind, Payload: payload}
+	return a.createConsent(ctx, c, id, input, ap, frozen, plan, "要对「"+t.Title+"」执行"+verb+"吗？", plan.MachineName)
+}
+
+func (a *App) executeActionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenActionStart](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	t, err := a.loadCodenameTask(ctx, d.Owner, frozen.Params.TaskID)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	defaults, err := a.actionGrants.getDefaults(ctx, d.Owner)
+	if err != nil {
+		return approvalFailure(errors.New("storage_unavailable")), true
+	}
+	if t.MainSessionID != frozen.Params.ExpectedMain || t.DossierRev != frozen.DossierRev ||
+		t.LaunchRev != frozen.LaunchRev || defaults.Revision != frozen.Defaults.Revision {
+		return approvalFailure(errors.New("preview_stale")), true
+	}
+	initiator := ap.Payload.Initiator
+	actor := a.dossierActorOf(agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines})
+	actor.Confirmed = true
+	ctx = context.WithValue(withDispatchResolved(ctx), approvalDefaultsKey{}, frozen.Defaults)
+	params := frozen.Params
+	params.Key, params.By = d.ID, handoffByAgent
+	var out map[string]any
+	if params.ExpectedMode == startModeHandover {
+		out, err = a.requestActionHandover(ctx, d.Owner, actor, params, frozen.AskPrevious)
+	} else {
+		out, err = a.executeActionStart(ctx, d.Owner, actor, params)
+	}
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	status, _ := out["status"].(string)
+	if status == "dispatch_unconfirmed" {
+		return actionApprovalOutcome{}, false
+	}
+	switch status {
+	case "started", "asked", "resuming":
+		receipt := map[string]string{"taskId": params.TaskID}
+		for _, field := range []string{"sessionId", "requestId"} {
+			if value, ok := out[field].(string); ok && value != "" {
+				receipt[field] = value
+			}
+		}
+		return actionApprovalOutcome{Status: "started", SessionID: receipt["sessionId"], Receipt: receipt}, true
+	}
+	return approvalFailure(errors.New("request_unavailable")), true
+}
+
+func (a *App) reconcileActionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenActionStart](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	t, err := a.loadCodenameTask(ctx, d.Owner, frozen.Params.TaskID)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if frozen.Params.ExpectedMode == startModeHandover {
+		requests, err := a.handoffRequests.list(ctx, d.Owner, t.ID)
+		if err != nil {
+			return actionApprovalOutcome{}, false
+		}
+		for _, request := range requests {
+			if request.Spec.Target != nil && request.Spec.Target.Key == d.ID {
+				return actionApprovalOutcome{Status: "started", Receipt: map[string]string{"taskId": t.ID, "requestId": request.ID}}, true
+			}
+		}
+	}
+	planned := sessionCommandSessionID(d.Owner, "action-start:"+t.ID+":"+d.ID)
+	if frozen.Params.ExpectedMode == startModeContinue {
+		planned = frozen.Params.ExpectedMain
+	}
+	if t.MainSessionID == planned {
+		if _, running := a.sessionRowState(ctx, planned); running {
+			return actionApprovalOutcome{Status: "started", SessionID: planned, Receipt: map[string]string{"taskId": t.ID, "sessionId": planned}}, true
+		}
+	}
+	return actionApprovalOutcome{}, false
 }
 
 // ── 收编 ────────────────────────────────────────────────────────────────────

@@ -23,21 +23,22 @@ import (
 // 发问方凭 decisionId 用 get_decision / wait_events 取结果。
 
 func (a *App) agentRequestReviewTool(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	if err := sessiontools.CheckReviewBrief(raw); err != nil {
+		return nil, err
+	}
 	var p struct {
-		Machine     string   `json:"machineId"`
-		Session     string   `json:"sessionId"`
-		Question    string   `json:"question"`
-		Context     string   `json:"context"`
-		Options     []string `json:"options"`
-		WaitSeconds *int     `json:"wait_seconds"`
-		ExpireAfter *int     `json:"expire_after_seconds"`
+		Machine     string             `json:"machineId"`
+		Session     string             `json:"sessionId"`
+		Question    string             `json:"question"`
+		Points      []wire.ReviewPoint `json:"points"`
+		Context     string             `json:"context"`
+		Options     []string           `json:"options"`
+		WaitSeconds *int               `json:"wait_seconds"`
+		ExpireAfter *int               `json:"expire_after_seconds"`
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if len(raw) > 32768 || d.Decode(&p) != nil || d.Decode(new(any)) != io.EOF || len(p.Options) > 20 {
-		return nil, errors.New("invalid_arguments")
-	}
-	if strings.TrimSpace(p.Question) == "" {
+	if len(raw) > 32768 || d.Decode(&p) != nil || d.Decode(new(any)) != io.EOF {
 		return nil, errors.New("invalid_arguments")
 	}
 	if p.Machine != "" && !a.agentMachineAllowed(c, p.Machine) {
@@ -65,6 +66,7 @@ func (a *App) agentRequestReviewTool(ctx context.Context, c agentCredential, raw
 	req := wire.ReviewRequest{
 		ReqID: id, MachineID: p.Machine, SessionID: p.Session, Question: strings.TrimSpace(p.Question),
 		Context: strings.TrimSpace(p.Context), Options: p.Options, Persistent: true,
+		Brief: &wire.ReviewBrief{Points: p.Points},
 	}
 	if p.ExpireAfter != nil && *p.ExpireAfter > 0 {
 		req.ExpireAfterMs = clampDecisionExpiry(time.Duration(*p.ExpireAfter) * time.Second).Milliseconds()
@@ -94,6 +96,7 @@ func (a *App) agentRequestReviewTool(ctx context.Context, c agentCredential, raw
 	}
 	a.reviews.Add(req, agent)
 	if p.Session != "" {
+		req.Context = decision.Context
 		a.streamToWeb(p.Session, wire.TypeReviewRequest, req)
 	}
 	// 推到用户的通知中心与手机锁屏：说得清是哪个会话就说会话，否则说是哪个智能体在问。

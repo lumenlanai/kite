@@ -2,6 +2,7 @@ package sessiontools
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/lumenlanai/kite/mcptools/argcheck"
@@ -12,6 +13,16 @@ func CheckToolArguments(tools []Tool, name, sessionID string, raw json.RawMessag
 }
 
 func CheckToolArgumentsForCaller(tools []Tool, name string, caller argcheck.CallerFacts, raw json.RawMessage) (json.RawMessage, []string, error) {
+	if IsConsentTool(name) {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) == nil {
+			for field := range fields {
+				if argcheck.Fold(field) == argcheck.Fold("confirmationToken") {
+					return nil, nil, errors.New("confirmation_moved")
+				}
+			}
+		}
+	}
 	if use, ok := MovedMCPOp(name, raw); ok {
 		return nil, nil, &MovedMCPOpError{Use: use}
 	}
@@ -25,6 +36,14 @@ func CheckToolArgumentsForCaller(tools []Tool, name string, caller argcheck.Call
 		}
 	}
 	return raw, nil, nil // Unknown tools retain the existing authorization response.
+}
+
+func IsConsentTool(name string) bool {
+	switch Canonical(name) {
+	case Start, Close, Remove, LaunchAction, ResumeAction, GrantActionDispatch, RestartMachine, UpdateMachine:
+		return true
+	}
+	return false
 }
 
 type MovedMCPOpError struct{ Use string }
@@ -64,13 +83,14 @@ func ArgumentSchema(name string, input map[string]any) map[string]any {
 	canonical, _ := Resolve(name)
 	switch canonical {
 	case RequestReview:
-		prop("question")["minLength"], prop("question")["x-trimLength"] = 6, true
-		prop("context")["minLength"], prop("context")["x-trimLength"] = 10, true
-		s["required"] = []string{"question", "context"}
-		s["x-example"] = map[string]any{
-			"question": "Should we enable the new notifications now?",
-			"context":  "The new version passed testing. Enabling it now notifies everyone. Waiting keeps the current settings.",
+		for name, field := range ReviewBriefSchema() {
+			if description := prop(name)["description"]; description != nil {
+				field.(map[string]any)["description"] = description
+			}
+			props[name] = field
 		}
+		s["required"] = []string{"question", "points"}
+		s["x-example"] = reviewBriefExample()
 	case "kite_get_action":
 		if p := prop("action_id"); p != nil {
 			delete(props, "action_id")
@@ -134,7 +154,14 @@ func ArgumentSchema(name string, input map[string]any) map[string]any {
 		}
 	}
 
-	if canonical == Close && prop("confirmationToken") != nil {
+	if IsConsentTool(canonical) {
+		if token := prop("confirmationToken"); token != nil {
+			token["deprecated"] = true
+		}
+		props["idempotencyKey"] = map[string]any{"type": "string", "maxLength": 160, "x-aliases": []string{"idemKey"}}
+	}
+	confirmation := prop("confirmationToken") != nil && prop("confirmationToken")["deprecated"] != true
+	if canonical == Close && confirmation {
 		s["x-guidance"] = `先用 {"sessionId":"s_example"} 预览，核对影响并获用户同意后，只用 {"confirmationToken":"预览返回的确认票"} 确认，确认时不要带 idempotencyKey；重试沿用同一张票。`
 		prop("sessionId")["minLength"] = 1
 		prop("confirmationToken")["minLength"] = 1
@@ -145,13 +172,13 @@ func ArgumentSchema(name string, input map[string]any) map[string]any {
 	// A confirmation ticket is itself a complete alternative to preview arguments.
 	if canonical != ListRules && prop("actionId") != nil && prop("codename") != nil {
 		alts := [][]string{{"actionId"}, {"codename"}}
-		if prop("confirmationToken") != nil {
+		if confirmation {
 			alts = append(alts, []string{"confirmationToken"})
 		}
 		s["x-oneOf"] = altsToAny(alts)
 	}
 
-	if prop("confirmationToken") != nil {
+	if confirmation {
 		if required, ok := s["required"].([]string); ok && len(required) > 0 {
 			if _, exists := s["x-example"]; !exists {
 				s["x-example"] = argcheck.Example(argcheck.Tool{Name: name, InputSchema: s})
@@ -231,10 +258,11 @@ func declareIdempotency(name string, s map[string]any) {
 	if p, ok := props["idempotencyKey"].(map[string]any); ok {
 		p["minLength"], p["pattern"] = 1, `\S`
 	}
-	_, confirmed := props["confirmationToken"]
+	token, confirmed := props["confirmationToken"].(map[string]any)
+	confirmed = confirmed && token["deprecated"] != true
 	// start_session also has the action-host branch, which has no confirmation
 	// ticket. Only that branch uses content derivation; ticket calls never do.
-	explicit := name == RequestSecret || name == Close || name == Remove || name == EndAction || (confirmed && name != Start) || strings.Contains(name, "release_")
+	explicit := !IsConsentTool(name) && (name == RequestSecret || name == Close || name == Remove || name == EndAction || (confirmed && name != Start) || strings.Contains(name, "release_"))
 	if explicit {
 		s["x-idempotency"] = "explicit"
 		reason := "A confirmation ticket owns this operation's idempotency; replay the same ticket. An explicit key is required wherever the preview schema requires one."

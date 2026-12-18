@@ -167,14 +167,10 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 	}
 	var idem argcheck.Idempotency
 	facts := argcheck.CallerFacts{SessionID: sessionID, Transport: transport, Idempotency: &idem}
-	previewStart := false
 	readOnly := false
 	for _, tool := range tools {
 		if sessiontools.Canonical(tool.Name) == sessiontools.Canonical(name) {
 			readOnly = tool.Annotations != nil && tool.Annotations.ReadOnlyHint
-			properties, _ := tool.Arguments().InputSchema["properties"].(map[string]any)
-			_, previewStart = properties["confirmationToken"]
-			previewStart = previewStart && sessiontools.Canonical(name) == sessiontools.Start
 			break
 		}
 	}
@@ -186,19 +182,6 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 		}
 		if readOnly {
 			return argcheck.Idempotency{}, nil
-		}
-		if previewStart {
-			c := agentCredential{Owner: owner, ID: strings.TrimPrefix(caller, "credential:")}
-			if sessionID != "" {
-				c = localSessionAgent(owner, sessionID)
-			}
-			_, inAction, err := a.startCaller(ctx, c)
-			if err != nil {
-				return argcheck.Idempotency{}, err
-			}
-			if !inAction {
-				return argcheck.Idempotency{}, nil
-			}
 		}
 		return a.derivedKeys.resolve(ctx, owner, caller, tool, hash)
 	}
@@ -215,6 +198,9 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 		return ctx, normalized, normalizedMeta(notes), err
 	}
 	normalized, notes, err := sessiontools.CheckToolArgumentsForCaller(tools, name, facts, raw)
+	if err != nil && err.Error() == "confirmation_moved" {
+		a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, SessionID: sessionID, Target: name, Result: "confirmation_moved"})
+	}
 	meta := normalizedMeta(notes)
 	if idem.Key != "" {
 		if meta == nil {

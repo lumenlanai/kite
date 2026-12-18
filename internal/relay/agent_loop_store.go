@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -130,6 +131,14 @@ func newMemAgentDecisionStore() *memAgentDecisionStore {
 
 func cloneDecision(d AgentDecision) AgentDecision {
 	d.Options = append([]string(nil), d.Options...)
+	if d.Brief != nil {
+		brief := *d.Brief
+		brief.Points = slices.Clone(brief.Points)
+		for i := range brief.Points {
+			brief.Points[i].Basis = slices.Clone(brief.Points[i].Basis)
+		}
+		d.Brief = &brief
+	}
 	return d
 }
 
@@ -214,7 +223,7 @@ func (s *memAgentDecisionStore) ResolveDecision(_ context.Context, owner, id, st
 	if !ok || d.Owner != owner {
 		return AgentDecision{}, false, sql.ErrNoRows
 	}
-	if !d.pending() {
+	if !d.pending() || (status == decisionAnswered && d.ExpiresAt != nil && !at.Before(*d.ExpiresAt)) {
 		return cloneDecision(d), false, nil
 	}
 	at = at.UTC()
@@ -376,25 +385,30 @@ func NewMysqlAgentDecisionStore(pg *MySQLStore) AgentDecisionStore {
 const agentDecisionColumns = `id, owner, machine_id, session_id, asker_credential, asker_name, question, context_text,
 	options_json, persistent, status, answer, resolved_by, resolved_via, created_at, expires_at, resolved_at,
 	delivered_via, delivered_at, task_id, intake_id, delivery_attempts, delivery_next_at, undeliverable,
-	delivery_machine_id, delivery_last_error`
+	delivery_machine_id, delivery_last_error, brief_json`
 
 func scanAgentDecision(row rowScanner) (AgentDecision, error) {
 	var (
 		d                                AgentDecision
 		ctxText, answer                  sql.NullString
-		options                          []byte
+		options, brief                   []byte
 		expires, resolved, deliveredTime sql.NullTime
 		nextAt                           sql.NullTime
 	)
 	if err := row.Scan(&d.ID, &d.Owner, &d.MachineID, &d.SessionID, &d.AskerCredential, &d.AskerName,
 		&d.Question, &ctxText, &options, &d.Persistent, &d.Status, &answer, &d.ResolvedBy, &d.ResolvedVia,
 		&d.CreatedAt, &expires, &resolved, &d.DeliveredVia, &deliveredTime, &d.TaskID, &d.IntakeID,
-		&d.DeliveryAttempts, &nextAt, &d.Undeliverable, &d.DeliveryMachineID, &d.DeliveryLastError); err != nil {
+		&d.DeliveryAttempts, &nextAt, &d.Undeliverable, &d.DeliveryMachineID, &d.DeliveryLastError, &brief); err != nil {
 		return AgentDecision{}, err
 	}
 	d.Context, d.Answer = ctxText.String, answer.String
 	if len(options) > 0 {
 		_ = json.Unmarshal(options, &d.Options)
+	}
+	if len(brief) > 0 {
+		if err := json.Unmarshal(brief, &d.Brief); err != nil {
+			return AgentDecision{}, err
+		}
 	}
 	d.CreatedAt = d.CreatedAt.UTC()
 	if expires.Valid {
@@ -424,24 +438,7 @@ func nullableTime(t *time.Time) any {
 }
 
 func (s *mysqlAgentDecisionStore) CreateDecision(ctx context.Context, d AgentDecision) (AgentDecision, bool, error) {
-	if d.ID == "" || d.Owner == "" || strings.TrimSpace(d.Question) == "" || len(d.ID) > 160 {
-		return AgentDecision{}, false, errAgentLoopInvalid
-	}
-	var options any
-	if len(d.Options) > 0 {
-		encoded, _ := json.Marshal(d.Options)
-		options = encoded
-	}
-	var ctxText any
-	if d.Context != "" {
-		ctxText = d.Context
-	}
-	_, err := s.pg.db.ExecContext(ctx, `INSERT INTO agent_decisions
-		(id, owner, machine_id, session_id, asker_credential, asker_name, question, context_text, options_json,
-		 persistent, status, created_at, expires_at, task_id, intake_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		d.ID, d.Owner, d.MachineID, d.SessionID, d.AskerCredential, d.AskerName, d.Question, ctxText, options,
-		d.Persistent, decisionPending, d.CreatedAt.UTC(), nullableTime(d.ExpiresAt), d.TaskID, d.IntakeID)
+	err := insertAgentDecision(ctx, s.pg.db, d)
 	if err != nil && !actionRuntimeDuplicate(err) {
 		return AgentDecision{}, false, err
 	}
@@ -456,6 +453,36 @@ func (s *mysqlAgentDecisionStore) CreateDecision(ctx context.Context, d AgentDec
 		return AgentDecision{}, false, errAgentLoopInvalid
 	}
 	return got, created, nil
+}
+
+func insertAgentDecision(ctx context.Context, store sqlExecer, d AgentDecision) error {
+	if d.ID == "" || d.Owner == "" || strings.TrimSpace(d.Question) == "" || len(d.ID) > 160 {
+		return errAgentLoopInvalid
+	}
+	var options any
+	if len(d.Options) > 0 {
+		encoded, _ := json.Marshal(d.Options)
+		options = encoded
+	}
+	var ctxText any
+	if d.Context != "" {
+		ctxText = d.Context
+	}
+	var brief any
+	if d.Brief != nil {
+		encoded, err := json.Marshal(d.Brief)
+		if err != nil {
+			return err
+		}
+		brief = encoded
+	}
+	_, err := store.ExecContext(ctx, `INSERT INTO agent_decisions
+		(id, owner, machine_id, session_id, asker_credential, asker_name, question, context_text, options_json,
+		 persistent, status, created_at, expires_at, task_id, intake_id, brief_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.Owner, d.MachineID, d.SessionID, d.AskerCredential, d.AskerName, d.Question, ctxText, options,
+		d.Persistent, decisionPending, d.CreatedAt.UTC(), nullableTime(d.ExpiresAt), d.TaskID, d.IntakeID, brief)
+	return err
 }
 
 func (s *mysqlAgentDecisionStore) GetDecision(ctx context.Context, owner, id string) (AgentDecision, bool, error) {
@@ -537,8 +564,8 @@ func (s *mysqlAgentDecisionStore) ResolveDecision(ctx context.Context, owner, id
 	}
 	result, err := s.pg.db.ExecContext(ctx, `UPDATE agent_decisions
 		SET status=?, answer=?, resolved_by=?, resolved_via=?, resolved_at=?
-		WHERE id=? AND owner=? AND status=?`,
-		status, answerValue, by, via, at.UTC(), id, owner, decisionPending)
+		WHERE id=? AND owner=? AND status=? AND (? <> ? OR expires_at IS NULL OR expires_at > ?)`,
+		status, answerValue, by, via, at.UTC(), id, owner, decisionPending, status, decisionAnswered, at.UTC())
 	if err != nil {
 		return AgentDecision{}, false, err
 	}

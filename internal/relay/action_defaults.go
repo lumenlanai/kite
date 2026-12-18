@@ -219,13 +219,19 @@ func (a *App) writeActionDefaults(ctx context.Context, owner, by string, byUser 
 // 选过审批方式（approvalChosen=false）、且这条行动从没有过授权行（含已收回的）时，按默认范围签一张票。
 // 都是「不存在才写」，重复调用不改已有设置。返回的错误给调用方如实回给发起人（行动已经起来了，不回滚）；
 // 存储层的原错误包一层往上抛，出口统一经 dossierErrorCode 落码（原文进日志，不回给调用方）。
+type approvalDefaultsKey struct{}
+
 func (a *App) applyActionDefaults(ctx context.Context, t AgentTask, approvalChosen bool) error {
 	if a.actionGrants == nil {
 		return nil
 	}
-	d, err := a.actionGrants.getDefaults(ctx, t.Owner)
-	if err != nil {
-		return fmt.Errorf("action defaults: read: %w", err)
+	d, frozen := ctx.Value(approvalDefaultsKey{}).(actionDefaults)
+	if !frozen {
+		var err error
+		d, err = a.actionGrants.getDefaults(ctx, t.Owner)
+		if err != nil {
+			return fmt.Errorf("action defaults: read: %w", err)
+		}
 	}
 	if d.Revision == 0 {
 		return nil
@@ -424,7 +430,7 @@ func (a *App) agentSetActionDefaults(ctx context.Context, c agentCredential, raw
 		return nil, defaultsConflictError(cur.Revision)
 	}
 	// 整份申请交给用户，连同其中收紧的那一项：用户不同意时不能留下半份改动。
-	payload := actionApprovalPayload{Kind: approvalDefaultsWiden, Host: callerSessionOf(c), Max: cur.MaxConcurrent}
+	payload := actionApprovalPayload{Kind: approvalDefaultsWiden, Host: callerSessionOf(c), Max: cur.MaxConcurrent, DefaultsRevision: p.ExpectedRevision}
 	if ch.ApprovalMode != nil && *ch.ApprovalMode != cur.ApprovalMode {
 		payload.Mode = *ch.ApprovalMode
 	}
@@ -484,7 +490,6 @@ func defaultsWidenQuestion(p actionApprovalPayload) string {
 }
 
 // executeDefaultsApproval 执行「用户同意放宽新行动默认」：按申请里的取值，以用户本人的身份走同一个写入点。
-// 同意那一刻别处可能刚改过别的项，按此刻的版本重读再写，最多三次。
 func (a *App) executeDefaultsApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
 	out := actionApprovalOutcome{At: time.Now().UTC()}
 	ch := actionDefaultsChange{}
@@ -494,22 +499,18 @@ func (a *App) executeDefaultsApproval(ctx context.Context, d AgentDecision, ap a
 	if n := ap.Payload.To; n > 0 {
 		ch.MaxConcurrent = &n
 	}
-	for range 3 {
-		cur, err := a.actionGrants.getDefaults(ctx, d.Owner)
-		if err != nil {
-			out.Status, out.Code = "failed", "request_unavailable"
-			return out
-		}
-		next, err := a.writeActionDefaults(ctx, d.Owner, "user:decision:"+d.ID, true, cur.Revision, ch, "")
-		if err == nil {
-			out.Status, out.Max = "applied", next.MaxConcurrent
-			return out
-		}
-		if err.Error() != errDefaultsConflict {
-			out.Status, out.Code = "failed", approvalErrCode(err)
-			return out
-		}
+	if ap.Payload.DefaultsRevision == nil {
+		out.Status, out.Code = "failed", "preview_stale"
+		return out
 	}
-	out.Status, out.Code = "failed", errDefaultsConflict
+	next, err := a.writeActionDefaults(ctx, d.Owner, "user:decision:"+d.ID, true, *ap.Payload.DefaultsRevision, ch, "")
+	switch {
+	case err == nil:
+		out.Status, out.Max = "applied", next.MaxConcurrent
+	case err.Error() == errDefaultsConflict:
+		out.Status, out.Code, out.Cause = "failed", "preview_stale", errDefaultsConflict
+	default:
+		out.Status, out.Code = "failed", approvalErrCode(err)
+	}
 	return out
 }

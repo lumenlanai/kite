@@ -4,35 +4,48 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/lumenlanai/kite/kit/digest"
-	"github.com/lumenlanai/kite/kit/ids"
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
 // action_grant_api.go —— 行动内一次授权的 MCP 工具与网页接口（牵线 H-3）。规则见 action_grant.go。
 
-// actionGrantStartSpec 是 grant_action_dispatch 预览下来、确认时原样执行的那次签票。
-type actionGrantStartSpec struct {
-	TaskID string          `json:"taskId"`
-	Spec   actionGrantSpec `json:"spec"`
+const approvalDispatchGrant = "dispatch_grant"
+
+type frozenDispatchGrant struct {
+	TaskID  string          `json:"taskId"`
+	Spec    actionGrantSpec `json:"spec"`
+	PriorID string          `json:"priorId,omitempty"`
 }
 
-// grantSpecView 把一份范围说成人能核对的样子（机器带名字、不限的范围明说「不限」）。
-func (a *App) grantSpecView(spec actionGrantSpec) map[string]any {
-	machines := make([]actionGrantMachineView, 0, len(spec.Machines))
-	for _, id := range spec.Machines {
+func (a *App) grantMachineViews(owner string, machineIDs []string) []actionGrantMachineView {
+	if len(machineIDs) == 0 {
+		for _, machine := range a.registry.List() {
+			if a.grantMachineOwned(owner, machine.ID) {
+				machineIDs = append(machineIDs, machine.ID)
+			}
+		}
+	}
+	machines := make([]actionGrantMachineView, 0, len(machineIDs))
+	for _, id := range machineIDs {
 		v := actionGrantMachineView{ID: id, Name: id, Online: a.hub != nil && a.hub.DaemonOnline(id)}
 		if m, ok := a.registry.Get(id); ok {
 			v.Name = machineLabel(m)
 		}
 		machines = append(machines, v)
 	}
+	return machines
+}
+
+// grantSpecView 把一份范围说成人能核对的样子（机器带名字、不限的范围明说「不限」）。
+func (a *App) grantSpecView(owner string, spec actionGrantSpec) map[string]any {
 	agents, tiers := spec.Agents, spec.Tiers
 	if agents == nil {
 		agents = []string{}
@@ -41,10 +54,11 @@ func (a *App) grantSpecView(spec actionGrantSpec) map[string]any {
 		tiers = []string{}
 	}
 	return map[string]any{
-		"machines": machines, "agents": agents, "tiers": tiers,
+		"machines": a.grantMachineViews(owner, spec.Machines), "machinesAll": len(spec.Machines) == 0,
+		"agents": agents, "tiers": tiers,
 		"agentsUnrestricted": len(agents) == 0, "tiersUnrestricted": len(tiers) == 0,
 		"coversTidyingReportedMembers": true, "expiresWith": "action_end",
-		// 不按工作区限定：直接起的成员可以落在已在线机器上的任意目录。
+		// 不按工作区限定：直接起的成员可以落在授权机器上的任意目录。
 		"workspaceUnrestricted": true,
 		"stillAsksYouFor":       []string{"ending_the_action", "quota_and_billing_changes", "sessions_outside_this_range"},
 		// 同时最多几路是另一个设置，不在这份授权里。
@@ -91,45 +105,20 @@ func notActionDispatcher() error {
 }
 
 func (a *App) agentGrantActionDispatch(ctx context.Context, c agentCredential, raw []byte) (any, error) {
+	input, err := a.consentToolInput(ctx, c, sessiontools.GrantActionDispatch, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalDispatchGrant, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p struct {
 		ActionID string `json:"actionId"`
 		actionGrantSpec
-		ConfirmationToken string `json:"confirmationToken"`
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil || len(p.ActionID) > 64 {
-		return nil, errors.New("invalid_arguments")
-	}
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.MaxMembers != 0 || p.Machines != nil || p.Agents != nil || p.Tiers != nil {
-			return nil, errors.New("invalid_arguments")
-		}
-		return a.confirmAgentPreviewOnce(ctx, c.ID, p.ConfirmationToken, sessiontools.GrantActionDispatch, func(_ string, preview agentStartPreview) (any, error) {
-			if preview.ActionGrant == nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			t, err := a.liveOwnedTask(ctx, c.Owner, preview.ActionGrant.TaskID)
-			if err != nil {
-				return nil, err
-			}
-			// 确认时再核一遍：预览之后主对话可能已交接，原调用方不再有资格。
-			if !a.mayManageGrant(ctx, c, t) {
-				return nil, notActionDispatcher()
-			}
-			// 重签：以此刻的旧票为准再核一遍「只能收紧、沿用已用个数」（预览之后用户可能已收回或重签）。
-			spec, prior, err := a.agentGrantSpecFor(ctx, c, t.ID, preview.ActionGrant.Spec)
-			if err != nil {
-				return nil, err
-			}
-			how := writeGrantFirst
-			if prior != nil {
-				how = writeGrantResign(prior.ID)
-			}
-			g, err := a.createActionGrant(ctx, t, spec, c.ID, grantViaAgent, how)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"status": "granted", "actionId": t.ID, "grant": a.actionGrantViewOf(ctx, g)}, nil
-		})
+	if jsonx.DecodeStrict(input.Raw, &p) != nil || len(p.ActionID) > 64 {
+		return nil, errInvalidArguments
 	}
 	t, err := a.liveOwnedTask(ctx, c.Owner, a.callerActionID(c, p.ActionID))
 	if err != nil {
@@ -142,27 +131,69 @@ func (a *App) agentGrantActionDispatch(ctx context.Context, c agentCredential, r
 	if err != nil {
 		return nil, err
 	}
-	token, err := ids.Random("")
-	if err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	preview := agentStartPreview{
-		Credential: c.ID, Expires: a.agentAuth.now().Add(5 * time.Minute), Tool: sessiontools.GrantActionDispatch,
-		ActionGrant: &actionGrantStartSpec{TaskID: t.ID, Spec: spec},
-	}
-	if err := a.storeAgentPreview(ctx, digest.SHA256Hex(token), preview); err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	out := map[string]any{
-		"status": "confirmation_required", "confirmationToken": token, "expiresAt": preview.Expires,
-		"actionId": t.ID, "title": t.Title, "grant": a.grantSpecView(spec),
-	}
+	frozen := frozenDispatchGrant{TaskID: t.ID, Spec: spec}
+	preview := map[string]any{"actionId": t.ID, "title": t.Title, "grant": a.grantSpecView(t.Owner, spec)}
 	if prior != nil {
-		// 重签：范围只能收紧；要放宽得用户在网页上重新设置。
-		out["replaces"] = a.actionGrantViewOf(ctx, *prior)
-		out["mayOnlyNarrow"] = true
+		frozen.PriorID = prior.ID
+		preview["replaces"] = a.actionGrantViewOf(ctx, *prior)
+		preview["mayOnlyNarrow"] = true
 	}
-	return out, nil
+	payload := actionApprovalPayload{
+		Kind: approvalDispatchGrant, Subject: t.Title, MachineIDs: spec.Machines, Initiator: consentInitiator(c),
+		Facts: []ext.DecisionApprovalFact{a.grantMachineFact(t.Owner, spec)},
+	}
+	if len(c.Machines) != 0 {
+		payload.Initiator.Machines = spec.Machines
+	}
+	ap := actionApproval{TaskID: t.ID, Kind: approvalDispatchGrant, Payload: payload}
+	return a.createConsent(ctx, c, id, input, ap, frozen, preview, "要对「"+t.Title+"」授权派发成员吗？", "")
+}
+
+func (a *App) grantMachineFact(owner string, spec actionGrantSpec) ext.DecisionApprovalFact {
+	if len(spec.Machines) == 0 {
+		return ext.DecisionApprovalFact{Code: "grantMachinesAll"}
+	}
+	var names []string
+	for _, machine := range a.grantMachineViews(owner, spec.Machines) {
+		names = append(names, machine.Name)
+	}
+	return ext.DecisionApprovalFact{Code: "grantMachines", Params: map[string]string{"names": strings.Join(names, "、")}}
+}
+
+func (a *App) executeDispatchGrantApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenDispatchGrant](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	t, err := a.liveOwnedTask(ctx, d.Owner, frozen.TaskID)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	how := writeGrantFirst
+	if frozen.PriorID != "" {
+		how = writeGrantResign(frozen.PriorID)
+	}
+	g, err := a.createActionGrant(ctx, t, frozen.Spec, ap.Payload.Initiator.ID, grantViaAgent, how)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"grantId": g.ID}}
+}
+
+func (a *App) reconcileDispatchGrantApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenDispatchGrant](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	g, found, err := a.actionGrants.get(ctx, frozen.TaskID)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if found && g.RevokedAt == nil && slices.Equal(g.Machines, frozen.Spec.Machines) &&
+		slices.Equal(g.Agents, frozen.Spec.Agents) && slices.Equal(g.Tiers, frozen.Spec.Tiers) {
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"grantId": g.ID}}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 // agentGrantSpecFor 把智能体发来的范围定下来：有旧票时没写的项沿用旧票、核对只收紧，
@@ -177,6 +208,13 @@ func (a *App) agentGrantSpecFor(ctx context.Context, c agentCredential, taskID s
 		return spec, prior, err
 	}
 	if prior != nil {
+		if len(prior.Machines) == 0 {
+			for _, id := range spec.Machines {
+				if !a.grantMachineOwned(c.Owner, id) {
+					return spec, prior, hintedError{code: "grant_cannot_widen", hint: "智能体重签只能收紧范围，请选择本账号自有的电脑。"}
+				}
+			}
+		}
 		if err := checkGrantNarrower(*prior, spec); err != nil {
 			return spec, prior, err
 		}

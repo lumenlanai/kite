@@ -399,13 +399,21 @@ func (a *App) putActionConcurrency(c *gin.Context) {
 
 // setActionConcurrency 写上限并记审计。调用方负责权限（用户本人 / 用户已同意的决定）。与智能体「调低」共用同一把行动锁，
 // 谁先谁后有确定顺序，不会互相覆盖。
-func (a *App) setActionConcurrency(ctx context.Context, t AgentTask, n int, by string) error {
+func (a *App) setActionConcurrency(ctx context.Context, t AgentTask, n int, by string, expected ...int) error {
 	unlock, err := a.lockActionStart(ctx, t.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	prev, _, _ := a.actionGrants.limitOf(ctx, t.ID) // 只用于审计明细
+	prev, _, err := a.actionGrants.limitOf(ctx, t.ID)
+	if len(expected) > 0 {
+		if err != nil {
+			return errors.New("request_unavailable")
+		}
+		if prev != expected[0] {
+			return errors.New("preview_stale")
+		}
+	}
 	if err := a.actionGrants.setLimit(ctx, t.ID, t.Owner, n, by); err != nil {
 		return errors.New("request_unavailable")
 	}

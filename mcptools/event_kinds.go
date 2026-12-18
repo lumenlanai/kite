@@ -123,7 +123,7 @@ func ClassifyEvent(kind string, detail map[string]any) (class, severity string) 
 			return ClassDispatcher, SeverityWarn
 		}
 		return ClassRoutine, SeverityInfo
-	case EventDecisionAnswered, EventDecisionExpired, EventDecisionWithdrawn, EventAgentKeyDecision, EventAgentKeyState:
+	case EventDecisionAnswered, EventDecisionExpired, EventDecisionWithdrawn, EventDecisionSettled, EventAgentKeyDecision, EventAgentKeyState:
 		return ClassOutcome, SeverityInfo
 	case EventSessionModelSwitch:
 		// 换上了（含只换上模型）：有结论；没换成与没能确认：有结论、要如实告诉用户；排队 / 生效中 / 撤销只入流。

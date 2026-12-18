@@ -2699,13 +2699,19 @@ const (
 // 单次调用上限），到点返回「还没有答复」（不是错误、不是拒绝），待决项不撤销。
 // 执行体在调用闸已拒绝这条入口，提问统一走领队决策通道。
 func (s *mcpServer) callRequestReview(ctx context.Context, args json.RawMessage) toolResult {
+	if err := sessiontools.CheckReviewBrief(args); err != nil {
+		result := textResult(err.Message(), true)
+		result.StructuredContent = err
+		return result
+	}
 	var a struct {
-		Question           string   `json:"question"`
-		Options            []string `json:"options"`
-		Context            string   `json:"context"`
-		WaitSeconds        float64  `json:"wait_seconds"`
-		TimeoutSeconds     float64  `json:"timeout_seconds"`
-		ExpireAfterSeconds float64  `json:"expire_after_seconds"`
+		Question           string             `json:"question"`
+		Points             []wire.ReviewPoint `json:"points"`
+		Options            []string           `json:"options"`
+		Context            string             `json:"context"`
+		WaitSeconds        float64            `json:"wait_seconds"`
+		TimeoutSeconds     float64            `json:"timeout_seconds"`
+		ExpireAfterSeconds float64            `json:"expire_after_seconds"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return textResult("request_review 参数无效："+err.Error(), true)
@@ -2728,6 +2734,7 @@ func (s *mcpServer) callRequestReview(ctx context.Context, args json.RawMessage)
 	req := wire.ReviewRequest{
 		SessionID:     mcpSessionIDFrom(ctx), // 桥 hello 绑定的发起会话（空=未知会话，卡片退化为机器级）
 		Question:      strings.TrimSpace(a.Question),
+		Brief:         &wire.ReviewBrief{Points: a.Points},
 		Options:       a.Options,
 		Context:       strings.TrimSpace(a.Context),
 		TimeoutMs:     timeout.Milliseconds(),

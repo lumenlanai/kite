@@ -18,7 +18,6 @@ import (
 
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/textx"
-	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 
 	"github.com/lumenlanai/kite/ext"
@@ -482,8 +481,20 @@ func machineUpdateHTTPError(c *gin.Context, err error) {
 }
 
 func (a *App) getMachineUpdatePreview(c *gin.Context) {
-	raw, _ := json.Marshal(map[string]any{"machineId": c.Param("id"), "mode": c.Query("mode")})
-	out, err := a.workbenchMachineToolCall(c.Request.Context(), webActor(c), "user", sessiontools.PreviewMachineUpdate, raw)
+	ctx, owner := c.Request.Context(), webActor(c)
+	mode := c.Query("mode")
+	switch mode {
+	case "now", "when_idle", "cancel", "skip":
+	default:
+		machineUpdateHTTPError(c, errInvalidArguments)
+		return
+	}
+	frozen, preview, err := a.planMachineUpdate(ctx, owner, machineToolArgs{MachineID: c.Param("id"), Mode: mode})
+	if err != nil {
+		machineUpdateHTTPError(c, err)
+		return
+	}
+	out, err := a.issueWorkbenchPreview(ctx, owner, "user", wbUpdateMachine, frozen, preview)
 	if err != nil {
 		machineUpdateHTTPError(c, err)
 		return
@@ -526,8 +537,27 @@ func (a *App) postMachineUpdate(c *gin.Context) {
 			return
 		}
 	}
-	raw, _ := json.Marshal(req)
-	out, err := a.workbenchMachineToolCall(c.Request.Context(), webActor(c), "user", sessiontools.UpdateMachine, raw)
+	if verified {
+		run, found, err := a.loadMachineUpdateRunByToken(ctx, owner, digest.SHA256Hex(req.ConfirmationToken))
+		if err == nil && found {
+			out, err := a.machineUpdateReceipt(run)
+			if err != nil {
+				machineUpdateHTTPError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, out)
+			return
+		}
+		machineUpdateHTTPError(c, errors.New("request_unavailable"))
+		return
+	}
+	out, err := a.confirmAgentPreviewOnce(ctx, "user/"+owner, req.ConfirmationToken, wbUpdateMachine, func(key string, ticket agentStartPreview) (any, error) {
+		var frozen frozenMachineUpdate
+		if json.Unmarshal(ticket.Desktop, &frozen) != nil || frozen.MachineID != c.Param("id") {
+			return nil, errors.New("invalid_confirmation")
+		}
+		return a.execMachineUpdatePlan(ctx, owner, "user", key, frozen)
+	})
 	if err != nil {
 		machineUpdateHTTPError(c, err)
 		return

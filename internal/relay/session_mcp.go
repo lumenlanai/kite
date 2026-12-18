@@ -324,7 +324,7 @@ func (a *App) postSessionMCP(c *gin.Context) {
 				}
 			} else if teamDirect && teamMemoryReadTool(p.Name) {
 				result, callErr = a.teamToolFilter().TeamMemoryReadCall(callCtx, id.Actor, p.Name, p.Arguments)
-			} else if teamDirect && (p.Name == sessiontools.CreateActionDraft || p.Name == sessiontools.LaunchAction) {
+			} else if !id.IsDelegated() && (p.Name == sessiontools.LaunchAction || p.Name == sessiontools.ResumeAction || teamDirect && p.Name == sessiontools.CreateActionDraft) {
 				result, callErr = a.agentDossierTool(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor, Scopes: agentScopes}, p.Name, p.Arguments)
 			} else if id.IsDelegated() && (p.Name == sessiontools.CreateActionDraft || p.Name == sessiontools.LaunchAction) {
 				appCredential := agentCredential(a.delegatedPolicy.ActionCaller(id))
@@ -357,6 +357,12 @@ func (a *App) postSessionMCP(c *gin.Context) {
 				result, callErr = a.callSSHServerTool(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor}, p.Name, p.Arguments)
 			} else if p.Name == sessiontools.OpenDeviceShell && !id.IsDelegated() {
 				result, callErr = a.openDeviceShell(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor}, p.Arguments)
+			} else if p.Name == sessiontools.Start {
+				result, callErr = a.agentStart(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor}, p.Arguments)
+			} else if p.Name == sessiontools.Close || p.Name == sessiontools.Remove {
+				result, callErr = a.agentConfirmSessionControl(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor}, p.Name, p.Arguments)
+			} else if consentDecisionTool(p.Name) {
+				result, callErr = a.agentLoopTool(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor}, p.Name, p.Arguments)
 			} else if sessiontools.IsRead(p.Name) {
 				result, callErr = a.sessionToolRead(c.Request.Context(), id.Actor, p.Name, p.Arguments)
 			} else if sessiontools.IsWrite(p.Name) {
@@ -471,7 +477,17 @@ func (a *App) userSessionTools() []sessiontools.Tool {
 }
 func (catalog relayToolCatalog) userSessionTools() []sessiontools.Tool {
 	tools := append(sessiontools.Tools(true), sessiontools.AgentKeyTools()...)
+	for _, tool := range sessiontools.LoopTools(true) {
+		if consentDecisionTool(tool.Name) {
+			tools = append(tools, tool)
+		}
+	}
 	tools = append(tools, userActionTools()...)
+	for _, tool := range sessiontools.DossierTools() {
+		if tool.Name == sessiontools.LaunchAction || tool.Name == sessiontools.ResumeAction {
+			tools = append(tools, tool)
+		}
+	}
 	tools = append(tools, sessiontools.ContainerTools()...)
 	tools = append(tools, sessiontools.GroupTools()...)
 	if botsEnabled() {
@@ -479,6 +495,14 @@ func (catalog relayToolCatalog) userSessionTools() []sessiontools.Tool {
 	}
 	tools = append(tools, sessiontools.PlanTools()...)
 	return append(tools, workbenchTools()...)
+}
+
+func consentDecisionTool(name string) bool {
+	switch name {
+	case sessiontools.GetDecision, sessiontools.WaitEvents, sessiontools.WithdrawDecision, sessiontools.RetryDecision:
+		return true
+	}
+	return false
 }
 
 func appActionWriteTools() []sessiontools.Tool {

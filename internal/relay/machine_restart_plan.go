@@ -121,7 +121,10 @@ func (a *App) restartSnapshot(ctx context.Context, owner, id string) (restartFro
 	sort.Slice(p.HostedActions, func(i, j int) bool { return p.HostedActions[i].ID < p.HostedActions[j].ID })
 	return restartFrozen{Plan: p, StartedAt: m.DaemonStartedAt, ConnectedAt: m.ConnectedAt}, nil
 }
-func (a *App) previewRestart(ctx context.Context, owner, credential, id, mode string) (plan machineRestartPlan, failure error) {
+
+const approvalMachineRestart = "machine_restart"
+
+func (a *App) planMachineRestart(ctx context.Context, owner, credential, id, mode string) (plan restartFrozen, failure error) {
 	owned := false
 	defer func() {
 		if failure != nil {
@@ -130,50 +133,58 @@ func (a *App) previewRestart(ctx context.Context, owner, credential, id, mode st
 	}()
 	if a.restartPreviewLimiter != nil {
 		if ok, _ := a.restartPreviewLimiter.Allow(restartSourceKey(owner, credential)); !ok {
-			return machineRestartPlan{}, errors.New("rate_limited")
+			return restartFrozen{}, errors.New("rate_limited")
 		}
 	}
 	if a.restartPreviewAccountLimiter != nil {
 		if ok, _ := a.restartPreviewAccountLimiter.Allow(owner); !ok {
-			return machineRestartPlan{}, errors.New("rate_limited")
+			return restartFrozen{}, errors.New("rate_limited")
 		}
 	}
 	if mode == "" {
 		mode = "now"
 	}
 	if mode != "now" && mode != "drain" && mode != "cancel" {
-		return machineRestartPlan{}, errors.New("invalid_arguments")
+		return restartFrozen{}, errors.New("invalid_arguments")
 	}
 	if _, err := a.ownedMachine(owner, id); err != nil {
-		return machineRestartPlan{}, err
+		return restartFrozen{}, err
 	}
 	owned = true
 	f, err := a.restartSnapshot(ctx, owner, id)
 	if err != nil {
-		return machineRestartPlan{}, err
+		return restartFrozen{}, err
 	}
-	f.Plan.Mode = mode
+	f.Mode, f.Plan.Mode = mode, mode
 	if f.Plan.Method == "manual" {
 		if mode == "cancel" {
-			return machineRestartPlan{}, errors.New(f.Plan.Reason)
+			return restartFrozen{}, errors.New(f.Plan.Reason)
 		}
 		a.audit.Log(AuditEntry{Kind: AuditDaemonRestart, MachineID: id, Actor: owner, Result: "manual", Detail: f.Plan.Reason})
-		return f.Plan, nil
+		return f, nil
 	}
 	if mode == "cancel" && f.Plan.PendingRestartID == "" {
-		return machineRestartPlan{}, errors.New("no_pending_restart")
+		return restartFrozen{}, errors.New("no_pending_restart")
 	}
-	if credential == "delegated" {
+	return f, nil
+}
+
+func (a *App) previewRestart(ctx context.Context, owner, credential, id, mode string) (machineRestartPlan, error) {
+	f, err := a.planMachineRestart(ctx, owner, credential, id, mode)
+	if err != nil {
+		return machineRestartPlan{}, err
+	}
+	if credential == "delegated" || f.Plan.Method == "manual" {
 		return f.Plan, nil
 	}
-	f.Mode = mode
+
 	token, err := kitids.Random("")
 	if err != nil {
 		return machineRestartPlan{}, errors.New("request_unavailable")
 	}
 	exp := a.agentAuth.now().Add(5 * time.Minute)
 	raw, _ := json.Marshal(f)
-	if err = a.storeAgentPreview(ctx, digest.SHA256Hex(token), agentStartPreview{Credential: credential + "/" + owner, Tool: sessiontools.RestartMachine, Desktop: raw, Expires: exp}); err != nil {
+	if err := a.storeAgentPreview(ctx, digest.SHA256Hex(token), agentStartPreview{Credential: credential + "/" + owner, Tool: sessiontools.RestartMachine, Desktop: raw, Expires: exp}); err != nil {
 		return machineRestartPlan{}, errors.New("request_unavailable")
 	}
 	f.Plan.PlanToken = token
@@ -240,86 +251,91 @@ func (a *App) confirmRestart(ctx context.Context, owner, credential, id, token, 
 		if !a.agentAuth.now().Before(p.Expires) {
 			return nil, errors.New("invalid_confirmation")
 		}
-		return a.sessionCommands.run(ctx, owner, sessiontools.RestartMachine, args, func() (any, error) {
-			unlock := a.lockMachineLifecycle(id)
-			defer unlock()
-			unlockReceipt := a.lockRestartResult(id)
-			defer unlockReceipt()
-			cur, err := a.restartSnapshot(ctx, owner, id)
-			if err != nil {
-				return nil, err
-			}
-			if cur.Plan.Reason == "machine_offline" {
-				return nil, errors.New("machine_offline")
-			}
-			if mode == "cancel" && (frozen.Plan.PendingRestartID == "" || cur.Plan.PendingRestartID != frozen.Plan.PendingRestartID) {
-				return nil, errors.New("preview_stale")
-			}
-			if !restartPlanStillAllowed(cur, frozen) {
-				return nil, errors.New("preview_stale")
-			}
-			ids := make([]string, 0, len(frozen.Plan.Sessions))
-			for _, s := range frozen.Plan.Sessions {
-				ids = append(ids, s.ID)
-			}
-			remoteIDs := make([]string, 0, len(frozen.Plan.ActiveRemoteCommands))
-			for _, command := range frozen.Plan.ActiveRemoteCommands {
-				remoteIDs = append(remoteIDs, command.ID)
-			}
-			requestID := sessionCommandID(owner, args.Key)
-			frame, err := wire.NewFrame(wire.TypeDaemonRestart, wire.DaemonRestart{RemoteCommandIDs: remoteIDs, Reason: "user-confirmed", Mode: mode, SessionIDs: ids, RequestID: requestID, TargetRequestID: frozen.Plan.PendingRestartID})
-			if err != nil {
-				return nil, errors.New("request_unavailable")
-			}
-			frame.MachineID = id
-			conn := a.hub.restartConnection(id)
-			if conn == nil {
-				return nil, errors.New("machine_offline")
-			}
-			conn.restartMu.Lock()
-			birth := conn.restartStartedAt
+		return a.execRestartPlan(ctx, owner, args, frozen, origin)
+	}, map[string]any{"machineId": id, "mode": mode, "requestId": sessionCommandID(owner, args.Key)})
+}
+
+func (a *App) execRestartPlan(ctx context.Context, owner string, args sessionToolArgs, frozen restartFrozen, origin auditOrigin) (any, error) {
+	id, mode := frozen.Plan.MachineID, frozen.Mode
+	return a.sessionCommands.run(ctx, owner, sessiontools.RestartMachine, args, func() (any, error) {
+		unlock := a.lockMachineLifecycle(id)
+		defer unlock()
+		unlockReceipt := a.lockRestartResult(id)
+		defer unlockReceipt()
+		cur, err := a.restartSnapshot(ctx, owner, id)
+		if err != nil {
+			return nil, err
+		}
+		if cur.Plan.Reason == "machine_offline" {
+			return nil, errors.New("machine_offline")
+		}
+		if mode == "cancel" && (frozen.Plan.PendingRestartID == "" || cur.Plan.PendingRestartID != frozen.Plan.PendingRestartID) {
+			return nil, errors.New("preview_stale")
+		}
+		if !restartPlanStillAllowed(cur, frozen) {
+			return nil, errors.New("preview_stale")
+		}
+		ids := make([]string, 0, len(frozen.Plan.Sessions))
+		for _, s := range frozen.Plan.Sessions {
+			ids = append(ids, s.ID)
+		}
+		remoteIDs := make([]string, 0, len(frozen.Plan.ActiveRemoteCommands))
+		for _, command := range frozen.Plan.ActiveRemoteCommands {
+			remoteIDs = append(remoteIDs, command.ID)
+		}
+		requestID := sessionCommandID(owner, args.Key)
+		frame, err := wire.NewFrame(wire.TypeDaemonRestart, wire.DaemonRestart{RemoteCommandIDs: remoteIDs, Reason: "user-confirmed", Mode: mode, SessionIDs: ids, RequestID: requestID, TargetRequestID: frozen.Plan.PendingRestartID})
+		if err != nil {
+			return nil, errors.New("request_unavailable")
+		}
+		frame.MachineID = id
+		conn := a.hub.restartConnection(id)
+		if conn == nil {
+			return nil, errors.New("machine_offline")
+		}
+		conn.restartMu.Lock()
+		birth := conn.restartStartedAt
+		conn.restartMu.Unlock()
+		if birth == "" || birth != cur.StartedAt {
+			return nil, errors.New("preview_stale")
+		}
+		conn.restartMu.Lock()
+		if conn.restartDispatchSeq == ^uint64(0) || len(conn.restartDispatched) >= restartAuditMaxRows {
 			conn.restartMu.Unlock()
-			if birth == "" || birth != cur.StartedAt {
-				return nil, errors.New("preview_stale")
-			}
+			return nil, errors.New("request_unavailable")
+		}
+		conn.restartDispatchSeq++
+		seq := conn.restartDispatchSeq
+		if conn.restartDispatched == nil {
+			conn.restartDispatched = map[string]uint64{}
+		}
+		conn.restartDispatched[requestID] = seq
+		conn.restartMu.Unlock()
+		var command wire.DaemonRestart
+		_ = frame.Decode(&command)
+		command.DispatchSeq = seq
+		frame, _ = wire.NewFrame(wire.TypeDaemonRestart, command)
+		frame.MachineID = id
+		metadata, _ := json.Marshal(restartDispatch{StartedAt: birth, Mode: mode, SessionIDs: ids, RemoteCommandIDs: remoteIDs, Via: origin.Via})
+		entry := origin.entry(AuditEntry{Kind: AuditDaemonRestart, MachineID: id, Actor: owner, Target: requestID, Result: "dispatched", Detail: string(metadata)})
+		entry.Detail = string(metadata)
+		if err = a.appendRestartAudit(entry); err != nil {
+			return nil, errors.New("request_unavailable")
+		}
+		conn.restartMu.Lock()
+		if conn.restartPending == nil {
+			conn.restartPending = map[string]restartPending{}
+		}
+		conn.restartPending[requestID] = restartPending{StartedAt: birth, Rank: 1, Mode: mode}
+		conn.restartMu.Unlock()
+		if !conn.enqueue(frame) {
 			conn.restartMu.Lock()
-			if conn.restartDispatchSeq == ^uint64(0) || len(conn.restartDispatched) >= restartAuditMaxRows {
-				conn.restartMu.Unlock()
-				return nil, errors.New("request_unavailable")
-			}
-			conn.restartDispatchSeq++
-			seq := conn.restartDispatchSeq
-			if conn.restartDispatched == nil {
-				conn.restartDispatched = map[string]uint64{}
-			}
-			conn.restartDispatched[requestID] = seq
+			delete(conn.restartPending, requestID)
 			conn.restartMu.Unlock()
-			var command wire.DaemonRestart
-			_ = frame.Decode(&command)
-			command.DispatchSeq = seq
-			frame, _ = wire.NewFrame(wire.TypeDaemonRestart, command)
-			frame.MachineID = id
-			metadata, _ := json.Marshal(restartDispatch{StartedAt: birth, Mode: mode, SessionIDs: ids, RemoteCommandIDs: remoteIDs, Via: origin.Via})
-			entry := origin.entry(AuditEntry{Kind: AuditDaemonRestart, MachineID: id, Actor: owner, Target: requestID, Result: "dispatched", Detail: string(metadata)})
-			entry.Detail = string(metadata)
-			if err = a.appendRestartAudit(entry); err != nil {
-				return nil, errors.New("request_unavailable")
-			}
-			conn.restartMu.Lock()
-			if conn.restartPending == nil {
-				conn.restartPending = map[string]restartPending{}
-			}
-			conn.restartPending[requestID] = restartPending{StartedAt: birth, Rank: 1, Mode: mode}
-			conn.restartMu.Unlock()
-			if !conn.enqueue(frame) {
-				conn.restartMu.Lock()
-				delete(conn.restartPending, requestID)
-				conn.restartMu.Unlock()
-				_ = a.appendRestartAudit(origin.entry(AuditEntry{Kind: AuditDaemonRestart, MachineID: id, Actor: owner, Target: requestID, Result: "rejected", Detail: "machine_offline"}))
-				return nil, errors.New("machine_offline")
-			}
-			return map[string]any{"status": "dispatched", "dispatched": true, "requestId": requestID, "machineId": id, "mode": mode, "sessionIds": ids, "remoteCommandIds": remoteIDs}, nil
-		}, map[string]any{"machineId": id, "mode": mode, "requestId": sessionCommandID(owner, args.Key)})
+			_ = a.appendRestartAudit(origin.entry(AuditEntry{Kind: AuditDaemonRestart, MachineID: id, Actor: owner, Target: requestID, Result: "rejected", Detail: "machine_offline"}))
+			return nil, errors.New("machine_offline")
+		}
+		return map[string]any{"status": "dispatched", "dispatched": true, "requestId": requestID, "machineId": id, "mode": mode, "sessionIds": ids, "remoteCommandIds": remoteIDs}, nil
 	}, map[string]any{"machineId": id, "mode": mode, "requestId": sessionCommandID(owner, args.Key)})
 }
 
@@ -456,73 +472,116 @@ func (a *App) restartToolCall(ctx context.Context, owner, credential, name strin
 		}
 		return a.actionDevices(ctx, owner, p.ActionID)
 	}
+	caller, ok := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if !ok {
+		caller = agentCredential{Owner: owner, ID: "user:" + owner}
+	}
 	if name == sessiontools.PreviewMachineRestart {
 		var p struct {
 			MachineID string `json:"machineId"`
 			Mode      string `json:"mode"`
 		}
-		if jsonx.DecodeStrict(raw, &p) != nil || p.Mode != "now" && p.Mode != "drain" && p.Mode != "cancel" {
-			return nil, errors.New("invalid_arguments")
+		if jsonx.DecodeStrict(raw, &p) != nil || !validRestartMode(p.Mode) {
+			return nil, errInvalidArguments
 		}
 		reported = true
-		plan, err := a.previewRestart(ctx, owner, credential, p.MachineID, p.Mode)
+		frozen, err := a.planMachineRestart(ctx, owner, credential, p.MachineID, p.Mode)
 		if err != nil {
 			return nil, err
 		}
-		encodedPlan, err := json.Marshal(plan)
-		if err != nil {
-			return nil, err
+		plan := frozen.Plan
+		plan.ManualSteps = nil
+		out := map[string]any{
+			"plan": plan, "method": plan.Method, "sessions": plan.Sessions, "hostedActions": plan.HostedActions,
+			"idleSessionsDisconnect": true, "remoteCommandsDisconnect": true,
 		}
-		var toolPlan map[string]any
-		if err := json.Unmarshal(encodedPlan, &toolPlan); err != nil {
-			return nil, err
-		}
-		delete(toolPlan, "manualSteps")
-		out := map[string]any{"plan": toolPlan, "method": plan.Method, "sessions": plan.Sessions, "hostedActions": plan.HostedActions, "idleSessionsDisconnect": true, "remoteCommandsDisconnect": true}
 		if plan.Method == "manual" {
-			out["manualRequired"] = true
-			out["reason"] = plan.Reason
-		}
-		if plan.PlanToken != "" {
-			out["confirmationToken"] = plan.PlanToken
-			out["expiresAt"] = plan.ExpiresAt
-			out["status"] = "confirmation_required"
+			out["manualRequired"], out["reason"] = true, plan.Reason
 		}
 		return out, nil
 	}
-	var p struct {
-		Token string `json:"confirmationToken"`
+	if a.isDemoActor(owner) {
+		return nil, errors.New("demo_denied")
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil || p.Token == "" {
-		return nil, errors.New("invalid_arguments")
-	}
-	// The deterministic MCP key lets a completed command replay after its preview expired/deleted.
-	key := digest.SHA256Hex(p.Token)
-	for _, replayKey := range []string{"machine-restart:" + key, "restart-ticket:" + key} {
-		if record, ok, e := a.sessionCommands.lookup(ctx, sessionCommandID(owner, replayKey)); e != nil {
-			return nil, errors.New("command_journal_unavailable")
-		} else if ok {
-			var replay struct {
-				MachineID string `json:"machineId"`
-				Mode      string `json:"mode"`
-			}
-			if json.Unmarshal(record.Result, &replay) != nil || replay.MachineID == "" {
-				return nil, errors.New("request_unavailable")
-			}
-			reported = true
-			return a.confirmRestart(ctx, owner, credential, replay.MachineID, p.Token, replay.Mode, key, workbenchOrigin(ctx, credential))
-		}
-	}
-	preview, err := a.loadAgentPreview(ctx, digest.SHA256Hex(p.Token))
+	input, err := a.consentToolInput(ctx, caller, name, raw)
 	if err != nil {
-		return nil, errors.New("invalid_confirmation")
+		return nil, err
 	}
-	var f restartFrozen
-	if json.Unmarshal(preview.Desktop, &f) != nil || f.Mode == "" {
-		return nil, errors.New("invalid_confirmation")
+	id, replay, err := a.lookupConsent(ctx, caller, approvalMachineRestart, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	var p struct {
+		MachineID string `json:"machineId"`
+		Mode      string `json:"mode"`
+	}
+	if jsonx.DecodeStrict(input.Raw, &p) != nil || !validRestartMode(p.Mode) {
+		return nil, errInvalidArguments
 	}
 	reported = true
-	return a.confirmRestart(ctx, owner, credential, f.Plan.MachineID, p.Token, f.Mode, digest.SHA256Hex(p.Token), workbenchOrigin(ctx, credential))
+	frozen, err := a.planMachineRestart(ctx, owner, credential, p.MachineID, p.Mode)
+	if err != nil {
+		return nil, err
+	}
+	if frozen.Plan.Method == "manual" {
+		return map[string]any{"manualRequired": true, "reason": frozen.Plan.Reason}, nil
+	}
+	subject := a.machineNameOnly(p.MachineID)
+	verb := "重启"
+	if p.Mode == "cancel" {
+		verb = "取消重启"
+	}
+	ap := actionApproval{Kind: approvalMachineRestart, Payload: actionApprovalPayload{
+		Kind: approvalMachineRestart, Subject: subject, Variant: p.Mode, MachineIDs: []string{p.MachineID},
+	}}
+	return a.createConsent(ctx, caller, id, input, ap, frozen, frozen.Plan, "要对「"+subject+"」执行"+verb+"吗？", "")
+}
+
+func validRestartMode(mode string) bool {
+	return mode == "now" || mode == "drain" || mode == "cancel"
+}
+
+func (a *App) executeRestartApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[restartFrozen](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	key := "machine-restart:" + d.ID
+	args := sessionToolArgs{Key: key, MachineID: frozen.Plan.MachineID, Text: frozen.Mode, Ref: ap.Payload.Initiator.ID}
+	if ap.Outcome.Attempt > 1 {
+		record, found, err := a.sessionCommands.lookup(ctx, sessionCommandID(d.Owner, key))
+		if err != nil {
+			return approvalFailure(errors.New("storage_unavailable"))
+		}
+		if found && record.Error == "machine_offline" {
+			if err := a.sessionCommands.forget(ctx, sessionCommandID(d.Owner, key)); err != nil {
+				return approvalFailure(errors.New("storage_unavailable"))
+			}
+		}
+	}
+	out, err := a.execRestartPlan(ctx, d.Owner, args, frozen, workbenchOrigin(ctx, ap.Payload.Initiator.ID))
+	if err != nil {
+		return approvalFailure(err)
+	}
+	if receipt := decodeJournalResult(out); receipt["status"] != "dispatched" {
+		return actionApprovalOutcome{Status: "unknown", Retryable: true}
+	}
+	return actionApprovalOutcome{Status: "started", Receipt: map[string]string{"requestId": sessionCommandID(d.Owner, key)}}
+}
+
+func (a *App) reconcileRestartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	key := sessionCommandID(d.Owner, "machine-restart:"+d.ID)
+	record, found, err := a.sessionCommands.lookup(ctx, key)
+	if err != nil || !found {
+		return actionApprovalOutcome{}, false
+	}
+	if record.Error != "" {
+		return approvalFailure(record.toolError()), true
+	}
+	if receipt := decodeJournalResult(record.Result); receipt["status"] == "dispatched" {
+		return actionApprovalOutcome{Status: "started", Receipt: map[string]string{"requestId": key}}, true
+	}
+	return actionApprovalOutcome{}, false
 }
 
 func restartHTTPOrigin(c *gin.Context) auditOrigin {

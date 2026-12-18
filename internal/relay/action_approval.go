@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -48,10 +47,17 @@ const (
 
 // actionApprovalPayload 是这条决定同意后要做的事（落库，relay 重启后照样能做）。
 type actionApprovalPayload struct {
-	Group       *groupApprovalPayload `json:"group,omitempty"`
-	Kind        string                `json:"kind"`
-	TaskID      string                `json:"taskId"`
-	ActionTitle string                `json:"actionTitle,omitempty"`
+	Fingerprint string                     `json:"fingerprint,omitempty"`
+	Initiator   *approvalInitiator         `json:"initiator,omitempty"`
+	Frozen      json.RawMessage            `json:"frozen,omitempty"`
+	MachineIDs  []string                   `json:"machineIds,omitempty"`
+	Subject     string                     `json:"subject,omitempty"`
+	Variant     string                     `json:"variant,omitempty"`
+	Facts       []ext.DecisionApprovalFact `json:"facts,omitempty"`
+	Group       *groupApprovalPayload      `json:"group,omitempty"`
+	Kind        string                     `json:"kind"`
+	TaskID      string                     `json:"taskId"`
+	ActionTitle string                     `json:"actionTitle,omitempty"`
 	// Host：提出请求的主对话会话号；开出的成员记作它派的。
 	Host string `json:"host,omitempty"`
 	// start_member
@@ -62,10 +68,19 @@ type actionApprovalPayload struct {
 	From int `json:"from,omitempty"`
 	To   int `json:"to,omitempty"`
 	// defaults_widen：申请的审批方式（空 = 不改）
-	Mode string `json:"mode,omitempty"`
+	Mode             string  `json:"mode,omitempty"`
+	DefaultsRevision *uint64 `json:"defaultsRevision,omitempty"`
 	// 请求那一刻读到的数，给用户看。
 	Running int `json:"running"`
 	Max     int `json:"max"`
+}
+
+type approvalInitiator struct {
+	Kind       string   `json:"kind"`
+	ID         string   `json:"id"`
+	Credential string   `json:"credential,omitempty"`
+	Machines   []string `json:"machines,omitempty"`
+	ClientID   string   `json:"clientId,omitempty"`
 }
 
 // actionApprovalOutcome 是同意（或不同意）之后实际发生了什么。
@@ -140,8 +155,14 @@ func (a *App) approvalViewOf(id string) *decisionApprovalView {
 		return nil
 	}
 	v := &decisionApprovalView{
+		Subject: ap.Payload.Subject, Variant: ap.Payload.Variant, Facts: ap.Payload.Facts,
 		Kind: ap.Kind, ActionID: ap.TaskID, ActionTitle: ap.Payload.ActionTitle, Machine: ap.Payload.MachineName, ContainerName: ap.Payload.ContainerName,
 		Running: ap.Payload.Running, Max: ap.Payload.Max, To: ap.Payload.To, Mode: ap.Payload.Mode, Outcome: ap.Outcome,
+	}
+	if v.Outcome != nil && v.Outcome.Receipt != nil {
+		outcome := *v.Outcome
+		outcome.Receipt = nil
+		v.Outcome = &outcome
 	}
 	if st := ap.Payload.Start; st != nil {
 		v.Agent, v.Goal = st.Agent, cleanGoal(st.Goal)
@@ -242,20 +263,31 @@ func (a *App) createApprovalDecision(ctx context.Context, owner string, host Ses
 		return AgentDecision{}, errors.New("request_unavailable")
 	}
 	ap.DecisionID, ap.Owner, ap.CreatedAt = id, owner, time.Now().UTC()
-	if err := a.actionGrants.putApproval(ctx, ap); err != nil {
-		return AgentDecision{}, errors.New("request_unavailable")
-	}
-	a.actionGrants.invalidateApprovalCA2(id)
 	req := wire.ReviewRequest{
 		ReqID: id, MachineID: host.MachineID, SessionID: host.ID, Question: question, Context: detail,
 		Options: relayChoiceLabels("approval"), Persistent: true, ExpireAfterMs: approvalTTL.Milliseconds(),
 	}
-	now := time.Now().UTC()
+	now := ap.CreatedAt
 	req.CreatedAt = &now
-	d, inserted, err := a.recordReviewDecision(ctx, owner, req, "", "")
+	expires := now.Add(approvalTTL)
+	d := AgentDecision{
+		ID: id, Owner: owner, MachineID: req.MachineID, SessionID: host.ID, Question: question,
+		Context: detail, Options: req.Options, Persistent: true, CreatedAt: now, ExpiresAt: &expires,
+		Status: decisionPending, TaskID: ap.TaskID,
+	}
+	if ap.Payload.Initiator != nil && ap.Payload.Initiator.Kind != "session" {
+		d.AskerCredential = ap.Payload.Initiator.ID
+	}
+	d, inserted, err := a.createApprovalRows(ctx, d, ap)
 	if err != nil {
+		if err.Error() == "idempotency_key_reused" {
+			return AgentDecision{}, err
+		}
 		return AgentDecision{}, errors.New("request_unavailable")
 	}
+	a.actionGrants.invalidateApprovalCA2(id)
+	a.broadcastDecision(owner, d)
+	a.emitDecisionEvent(owner, d, sessiontools.EventDecisionRequested)
 	if !inserted {
 		markToolReplay(ctx, d.CreatedAt)
 		return d, nil
@@ -268,6 +300,44 @@ func (a *App) createApprovalDecision(ctx context.Context, owner string, host Ses
 	a.broadcastFleet()
 	a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, MachineID: host.MachineID, SessionID: host.ID, Target: id, Result: "pending", Detail: "approval=" + ap.Kind + " task=" + ap.TaskID})
 	return d, nil
+}
+
+func (a *App) createApprovalRows(ctx context.Context, d AgentDecision, ap actionApproval) (AgentDecision, bool, error) {
+	store := a.actionGrants
+	switch decisions := a.decisions.(type) {
+	case *memAgentDecisionStore:
+		decisions.mu.Lock()
+		defer decisions.mu.Unlock()
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		if existing, ok := decisions.rows[d.ID]; ok {
+			prior, found := store.approvals[d.ID]
+			return cloneDecision(existing), false, checkApprovalReplay(d.Owner, ap, prior, found)
+		}
+		if store.approvals == nil {
+			store.approvals = make(map[string]actionApproval)
+		}
+		store.approvals[d.ID] = ap
+		decisions.rows[d.ID] = cloneDecision(d)
+		return d, true, nil
+	case *mysqlAgentDecisionStore:
+		if store.db == nil || store.db != decisions.pg.db {
+			return AgentDecision{}, false, errors.New("request_unavailable")
+		}
+		return store.insertApprovalDecision(ctx, d, ap)
+	default:
+		return AgentDecision{}, false, errors.New("request_unavailable")
+	}
+}
+
+func checkApprovalReplay(owner string, requested, prior actionApproval, found bool) error {
+	if !found || prior.Owner != owner {
+		return errors.New("request_unavailable")
+	}
+	if prior.Kind != requested.Kind || prior.Payload.Fingerprint != requested.Payload.Fingerprint {
+		return errors.New("idempotency_key_reused")
+	}
+	return nil
 }
 
 // approvalToolResult 是交给智能体的返回：待用户决定 / 已有结果。
@@ -388,6 +458,17 @@ func (a *App) requestStartApproval(ctx context.Context, c agentCredential, t Age
 	if run.Effort != "" {
 		detail += "\n思考深度：" + run.Effort
 	}
+	if consent, ok := ctx.Value(startConsentKey{}).(startConsent); ok {
+		defaults, err := a.actionGrants.getDefaults(ctx, t.Owner)
+		if err != nil {
+			return nil, errors.New("request_unavailable")
+		}
+		ap.Payload.DefaultsRevision = &defaults.Revision
+		ap.Payload.MachineIDs = []string{run.MachineID}
+		ap.Payload.Subject = t.Title
+		preview := map[string]any{"actionId": t.ID, "running": running, "maxConcurrent": max, "agent": run.Agent, "machineId": run.MachineID}
+		return a.createConsent(ctx, c, consent.id, consent.input, ap, stored, preview, question, detail)
+	}
 	d, err := a.createApprovalDecision(ctx, t.Owner, host, id, ap, question, detail)
 	if err != nil {
 		return nil, err
@@ -397,10 +478,8 @@ func (a *App) requestStartApproval(ctx context.Context, c agentCredential, t Age
 
 // ── 用户答复之后 ──────────────────────────────────────────────────────────────
 
-var approvalInflight sync.Map // decisionID → struct{}：正在执行的决定，清扫不碰
-
 // settleApprovalDecision 在一条决定结束（答复 / 撤下 / 到期）时调用：只有用户本人同意才执行，其余只记下结果。
-// 待决项的结束是 CAS，每条决定只会走到这里一次；清扫补做靠 approvalInflight + 命令幂等键保证仍只起一次。
+// 待决项的结束和审批认领各用一次 CAS。
 func (a *App) settleApprovalDecision(ctx context.Context, d AgentDecision) {
 	if !isApprovalRef(d.ID) || a.actionGrants == nil {
 		return
@@ -448,75 +527,130 @@ func (a *App) settleMissingApproval(ctx context.Context, d AgentDecision) {
 
 // approvalRetryable 按结局码判断能不能重试：权限 / 校验 / 找不到记录一类是确定性失败，重试只会再失败一次。
 func approvalRetryable(code string) bool {
-	switch {
-	case code == "", code == "approval_missing", code == "unknown_approval", code == "invalid_approval",
-		code == "invalid_concurrency", code == "action_has_no_host", code == "action_not_writable",
-		strings.HasPrefix(code, "invalid_"), strings.HasPrefix(code, "forbidden"), strings.HasPrefix(code, "not_found"):
-		return false
+	switch code {
+	case "machine_offline", "storage_unavailable", "relay_busy":
+		return true
 	}
-	return true
+	return false
 }
 
 func (a *App) runApproval(ctx context.Context, d AgentDecision, ap actionApproval, sweep bool) {
-	if _, busy := approvalInflight.LoadOrStore(d.ID, struct{}{}); busy {
-		return
-	}
-	defer approvalInflight.Delete(d.ID)
-	now := time.Now().UTC()
-	outcome := actionApprovalOutcome{At: now}
+	outcome := actionApprovalOutcome{At: time.Now().UTC()}
 	switch {
 	case d.Status == decisionExpired:
 		outcome.Status = "expired"
 	case d.Status == decisionWithdrawn:
 		outcome.Status = "withdrawn"
 	case d.Status != decisionAnswered || d.ResolvedBy != decisionByUser || !relayChoiceIs(d, "approval.approve"):
-		// 不是用户本人点的「同意」（含用户自己写了别的话）：不执行。
 		outcome.Status = "declined"
 	default:
-		switch ap.Kind {
-		case approvalRaiseLimit:
-			outcome = a.executeRaiseApproval(ctx, d, ap)
-		case approvalDefaultsWiden:
-			outcome = a.executeDefaultsApproval(ctx, d, ap)
-		case approvalGroupAddMember:
-			outcome = a.groupApprovalExecute(ctx, d, ap)
-		case approvalStartMember:
-			var settle bool
-			outcome, settle = a.executeStartApproval(ctx, d, ap, sweep)
-			if !settle {
-				// 结果还不确定（回执没到 / 进程在派发前后退出）：保留成可对账的中间态，由清扫按数据库里的会话与占位收敛，
-				// 不能把「还不知道」报成「已开出」。
+		if ap.Outcome == nil {
+			claimed, err := a.actionGrants.claimApprovalAttempt(ctx, d.ID, 1, false)
+			if err != nil || !claimed {
 				return
 			}
-		default:
-			outcome = actionApprovalOutcome{Status: "failed", Code: "unknown_approval", At: now}
+			ap.Outcome = &actionApprovalOutcome{Status: "applying", Attempt: 1}
+			sweep = false
+		}
+		var settle bool
+		outcome, settle = a.executeConsent(ctx, d, ap, sweep)
+		if !settle {
+			return
 		}
 	}
-	if outcome.Status == "failed" {
+	a.finishApprovalOutcome(ctx, d, ap, outcome, sweep)
+}
+
+type approvalKindDef struct {
+	Run       func(*App, context.Context, AgentDecision, actionApproval) (actionApprovalOutcome, bool)
+	Reconcile func(*App, context.Context, AgentDecision, actionApproval) (actionApprovalOutcome, bool)
+}
+
+var approvalKinds = map[string]approvalKindDef{
+	approvalRaiseLimit:     {Run: knownApprovalResult((*App).executeRaiseApproval)},
+	approvalDefaultsWiden:  {Run: knownApprovalResult((*App).executeDefaultsApproval)},
+	approvalGroupAddMember: {Run: knownApprovalResult((*App).groupApprovalExecute)},
+	approvalDispatchGrant:  {Run: knownApprovalResult((*App).executeDispatchGrantApproval), Reconcile: (*App).reconcileDispatchGrantApproval},
+	approvalActionLaunch:   {Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval},
+	approvalActionResume:   {Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval},
+	approvalMachineRestart: {Run: knownApprovalResult((*App).executeRestartApproval), Reconcile: (*App).reconcileRestartApproval},
+	approvalMachineUpdate:  {Run: knownApprovalResult((*App).executeMachineUpdateApproval), Reconcile: (*App).reconcileMachineUpdateApproval},
+	approvalSessionStart:   {Run: (*App).executeSessionStartApproval, Reconcile: (*App).reconcileSessionStartApproval},
+	approvalSessionClose:   {Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval},
+	approvalSessionRemove:  {Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval},
+	approvalStartMember: {
+		Run: func(a *App, ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+			return a.executeStartApproval(ctx, d, ap, false)
+		},
+		Reconcile: func(a *App, ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+			if ap.Payload.Start == nil {
+				return actionApprovalOutcome{Status: "failed", Code: "invalid_approval"}, true
+			}
+			run := *ap.Payload.Start
+			run.Key = "approval-start:" + d.ID
+			return a.reconcileStartApproval(ctx, d, ap, run)
+		},
+	},
+}
+
+func knownApprovalResult(run func(*App, context.Context, AgentDecision, actionApproval) actionApprovalOutcome) func(*App, context.Context, AgentDecision, actionApproval) (actionApprovalOutcome, bool) {
+	return func(a *App, ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+		return run(a, ctx, d, ap), true
+	}
+}
+
+func (a *App) executeConsent(ctx context.Context, d AgentDecision, ap actionApproval, reconcile bool) (actionApprovalOutcome, bool) {
+	def, ok := approvalKinds[ap.Kind]
+	if !ok {
+		return actionApprovalOutcome{Status: "failed", Code: "unknown_approval"}, true
+	}
+	if reconcile {
+		if def.Reconcile == nil {
+			return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+		}
+		return def.Reconcile(a, ctx, d, ap)
+	}
+	if err := a.checkApprovalInitiator(ctx, ap); err != nil {
+		return approvalFailure(err), true
+	}
+	return def.Run(a, ctx, d, ap)
+}
+
+func (a *App) finishApprovalOutcome(ctx context.Context, d AgentDecision, ap actionApproval, outcome actionApprovalOutcome, sweep bool) {
+	if outcome.At.IsZero() {
+		outcome.At = time.Now().UTC()
+	}
+	if outcome.Status == "failed" && !outcome.Retryable {
 		outcome.Retryable = approvalRetryable(outcome.Code)
 	}
+	if outcome.SessionID != "" && outcome.Receipt == nil {
+		outcome.Receipt = map[string]string{"sessionId": outcome.SessionID}
+	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	var changed bool
 	var err error
 	if ap.Outcome != nil && ap.Outcome.Status == "applying" {
-		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		err = a.actionGrants.replaceApprovalOutcome(persistCtx, ap.DecisionID, outcome)
-		cancel()
-		changed = err == nil
+		outcome.Attempt = ap.Outcome.Attempt
+		changed, err = a.actionGrants.replaceApprovalOutcome(persistCtx, ap.DecisionID, outcome)
 	} else {
-		changed, err = a.actionGrants.settleApproval(ctx, d.ID, outcome)
+		changed, err = a.actionGrants.settleApproval(persistCtx, d.ID, outcome)
 	}
 	if err != nil {
 		a.log.Warn("relay: 记下待用户决定的操作结果失败", zap.String("decision", d.ID), zap.Error(err))
 		return
 	}
-	if changed {
-		ap.Outcome, ap.SettledAt = &outcome, &outcome.At
-		a.actionGrants.invalidateApprovalCA2(d.ID)
-		a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID, Result: "approval_" + outcome.Status,
-			Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, outcome.Code, outcome.SessionID)})
-		if sweep {
-			a.deliverDecisionDirect(d) // 补做 / 对账出了结果：再告诉主对话一次（带结果）
-		}
+	if !changed {
+		return
+	}
+	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID, Result: "approval_" + outcome.Status,
+		Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, outcome.Code, outcome.SessionID)})
+	a.broadcastDecision(d.Owner, d)
+	if !d.selfWithdrawn() {
+		a.emitDecisionEvent(d.Owner, d, sessiontools.EventDecisionSettled)
+	}
+	if sweep {
+		a.deliverDecisionDirect(d)
 	}
 }
 
@@ -531,7 +665,7 @@ func (a *App) executeRaiseApproval(ctx context.Context, d AgentDecision, ap acti
 		out.Status, out.Code = "failed", "invalid_concurrency"
 		return out
 	}
-	if err := a.setActionConcurrency(ctx, t, ap.Payload.To, "user:decision:"+d.ID); err != nil {
+	if err := a.setActionConcurrency(ctx, t, ap.Payload.To, "user:decision:"+d.ID, ap.Payload.From); err != nil {
 		out.Status, out.Code = "failed", approvalErrCode(err)
 		return out
 	}
@@ -545,6 +679,16 @@ func (a *App) executeStartApproval(ctx context.Context, d AgentDecision, ap acti
 	if ap.Payload.Start == nil {
 		out.Status, out.Code = "failed", "invalid_approval"
 		return out, true
+	}
+	if ap.Payload.DefaultsRevision != nil {
+		defaults, err := a.actionGrants.getDefaults(ctx, d.Owner)
+		if err != nil {
+			return approvalFailure(errors.New("storage_unavailable")), true
+		}
+		if defaults.Revision != *ap.Payload.DefaultsRevision {
+			return approvalFailure(errors.New("preview_stale")), true
+		}
+		ctx = context.WithValue(ctx, approvalDefaultsKey{}, defaults)
 	}
 	t, err := a.liveOwnedTask(ctx, d.Owner, ap.TaskID)
 	if err != nil {
@@ -710,12 +854,7 @@ func (a *App) sweepApprovals(ctx context.Context) {
 				}
 			case d.pending():
 			default:
-				if ap.Outcome != nil && ap.Outcome.Status == "applying" && ap.Kind != approvalStartMember {
-					out := actionApprovalOutcome{Status: "failed", Code: "approval_apply_timeout", Retryable: true, At: time.Now().UTC()}
-					_ = st.replaceApprovalOutcome(ctx, ap.DecisionID, out)
-				} else {
-					a.runApproval(ctx, d, ap, true)
-				}
+				a.runApproval(ctx, d, ap, true)
 			}
 		}
 		st.mu.Lock()
@@ -860,84 +999,116 @@ func trimLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // ── 重试（EF §E1）：只对 failed ∧ retryable 的审批重跑执行，CAS 保证并发只生效一次 ──────────────
 
-// claimApprovalRetry 把 failed 原子改成 applying；抢到的一方才执行。
 func (s *actionGrantStore) claimApprovalRetry(ctx context.Context, id string) (bool, error) {
-	if s == nil {
-		return false, errors.New("request_unavailable")
+	ap, found, err := s.rawGetApprovalCA2(ctx, id)
+	if err != nil || !found || ap.Outcome == nil {
+		return false, err
 	}
-	if s.approvalEntity != nil {
-		var ok bool
-		var err error
-		werr := s.approvalEntity.Write(ctx, id, func(ctx context.Context) error {
-			ok, err = s.rawClaimApprovalRetryCA2(ctx, id)
-			return err
-		})
-		if werr != nil {
-			return false, werr
-		}
-		return ok, err
-	}
-	return s.rawClaimApprovalRetryCA2(ctx, id)
+	return s.claimApprovalAttempt(ctx, id, ap.Outcome.Attempt+1, true)
 }
 
-func (s *actionGrantStore) rawClaimApprovalRetryCA2(ctx context.Context, id string) (bool, error) {
+func (s *actionGrantStore) claimApprovalAttempt(ctx context.Context, id string, attempt int, retry bool) (bool, error) {
+	if s == nil || attempt < 1 {
+		return false, errors.New("request_unavailable")
+	}
+	var claimed bool
+	write := func(ctx context.Context) error {
+		var err error
+		claimed, err = s.rawClaimApprovalAttemptCA2(ctx, id, attempt, retry)
+		return err
+	}
+	if s.approvalEntity != nil {
+		err := s.approvalEntity.Write(ctx, id, write)
+		return claimed, err
+	}
+	err := write(ctx)
+	return claimed, err
+}
+
+func approvalCanRetry(outcome *actionApprovalOutcome) bool {
+	return outcome != nil && outcome.Retryable && (outcome.Status == "failed" || outcome.Status == "unknown")
+}
+
+func (s *actionGrantStore) rawClaimApprovalAttemptCA2(ctx context.Context, id string, attempt int, retry bool) (bool, error) {
+	outcome := actionApprovalOutcome{Status: "applying", Attempt: attempt, At: time.Now().UTC()}
 	if s.db != nil {
-		res, err := s.db.ExecContext(ctx, `UPDATE action_approvals SET outcome_json=JSON_SET(outcome_json,'$.status','applying','$.at',?,'$.retryable',CAST('false' AS JSON)),settled_at=NULL WHERE decision_id=? AND JSON_UNQUOTE(JSON_EXTRACT(outcome_json,'$.status'))='failed' AND JSON_EXTRACT(outcome_json,'$.retryable')=CAST('true' AS JSON)`, time.Now().UTC().Format(time.RFC3339Nano), id)
+		raw, _ := json.Marshal(outcome)
+		res, err := s.db.ExecContext(ctx, `UPDATE action_approvals SET outcome_json=?, settled_at=NULL
+			WHERE decision_id=? AND COALESCE(JSON_EXTRACT(outcome_json,'$.attempt')+0,0)=?
+			  AND ((?=FALSE AND outcome_json IS NULL AND settled_at IS NULL)
+			    OR (?=TRUE AND JSON_UNQUOTE(JSON_EXTRACT(outcome_json,'$.status')) IN ('failed','unknown')
+			      AND JSON_EXTRACT(outcome_json,'$.retryable')=CAST('true' AS JSON)))`,
+			raw, id, attempt-1, retry, retry)
 		if err != nil {
 			return false, err
 		}
-		n, _ := res.RowsAffected()
-		return n == 1, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ap, ok := s.approvals[id]
-	if !ok || ap.Outcome == nil || ap.Outcome.Status != "failed" || !ap.Outcome.Retryable {
-		return false, nil
-	}
-	out := *ap.Outcome
-	out.Status, out.Retryable, out.At = "applying", false, time.Now().UTC()
-	ap.Outcome, ap.SettledAt = &out, nil
-	s.approvals[id] = ap
-	return true, nil
-}
-
-func (s *actionGrantStore) replaceApprovalOutcome(ctx context.Context, id string, o actionApprovalOutcome) error {
-	if s == nil {
-		return errors.New("request_unavailable")
-	}
-	if s.approvalEntity != nil {
-		return s.approvalEntity.Write(ctx, id, func(ctx context.Context) error { return s.rawReplaceApprovalOutcomeCA2(ctx, id, o) })
-	}
-	return s.rawReplaceApprovalOutcomeCA2(ctx, id, o)
-}
-
-func (s *actionGrantStore) rawReplaceApprovalOutcomeCA2(ctx context.Context, id string, o actionApprovalOutcome) error {
-	o.At = o.At.UTC()
-	if s.db != nil {
-		raw, _ := json.Marshal(o)
-		var settled any = o.At
-		if o.Status == "applying" {
-			settled = nil
-		}
-		_, err := s.db.ExecContext(ctx, `UPDATE action_approvals SET outcome_json=?, settled_at=? WHERE decision_id=?`, raw, settled, id)
-		return err
+		n, err := res.RowsAffected()
+		return n == 1, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ap, ok := s.approvals[id]
 	if !ok {
-		return errors.New("approval_not_found")
+		return false, nil
+	}
+	if retry {
+		if !approvalCanRetry(ap.Outcome) || ap.Outcome.Attempt != attempt-1 {
+			return false, nil
+		}
+	} else if attempt != 1 || ap.Outcome != nil || ap.SettledAt != nil {
+		return false, nil
+	}
+	ap.Outcome, ap.SettledAt = &outcome, nil
+	s.approvals[id] = ap
+	return true, nil
+}
+
+func (s *actionGrantStore) replaceApprovalOutcome(ctx context.Context, id string, o actionApprovalOutcome) (bool, error) {
+	var changed bool
+	write := func(ctx context.Context) error {
+		var err error
+		changed, err = s.rawReplaceApprovalOutcomeCA2(ctx, id, o)
+		return err
+	}
+	if s.approvalEntity != nil {
+		err := s.approvalEntity.Write(ctx, id, write)
+		return changed, err
+	}
+	err := write(ctx)
+	return changed, err
+}
+
+func (s *actionGrantStore) rawReplaceApprovalOutcomeCA2(ctx context.Context, id string, o actionApprovalOutcome) (bool, error) {
+	o.At = o.At.UTC()
+	var settled any = o.At
+	if o.Status == "applying" {
+		settled = nil
+	}
+	if s.db != nil {
+		raw, _ := json.Marshal(o)
+		res, err := s.db.ExecContext(ctx, `UPDATE action_approvals SET outcome_json=?, settled_at=?
+			WHERE decision_id=? AND JSON_UNQUOTE(JSON_EXTRACT(outcome_json,'$.status'))='applying'
+			  AND COALESCE(JSON_EXTRACT(outcome_json,'$.attempt')+0,0)=?`, raw, settled, id, o.Attempt)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n == 1, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ap, ok := s.approvals[id]
+	if !ok || ap.Outcome == nil || ap.Outcome.Status != "applying" || ap.Outcome.Attempt != o.Attempt {
+		return false, nil
 	}
 	ap.Outcome, ap.SettledAt = &o, &o.At
 	if o.Status == "applying" {
 		ap.SettledAt = nil
 	}
 	s.approvals[id] = ap
-	return nil
+	return true, nil
 }
 
-// retryApproval 重跑一条 failed ∧ retryable 的审批。结果只有一次生效（claim CAS）。
 func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID string) (any, error) {
 	if decisionID == "" || len(decisionID) > 160 {
 		return nil, errInvalidArguments
@@ -946,48 +1117,34 @@ func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID s
 	if err != nil {
 		return nil, errors.New("request_unavailable")
 	}
-	if !found {
+	if !found || !a.decisionMachineAllowed(c, d) {
 		return nil, errors.New("decision_not_found")
 	}
 	ap, ok := a.approvalOf(d.ID)
-	if !ok || ap.Outcome == nil || ap.Outcome.Status != "failed" || !ap.Outcome.Retryable {
+	if !ok || !approvalCanRetry(ap.Outcome) || d.Status != decisionAnswered ||
+		d.ResolvedBy != decisionByUser || !relayChoiceIs(d, "approval.approve") {
 		return nil, errors.New("decision_not_retryable")
 	}
-	claimed, err := a.actionGrants.claimApprovalRetry(ctx, ap.DecisionID)
+	attempt := ap.Outcome.Attempt + 1
+	claimed, err := a.actionGrants.claimApprovalAttempt(ctx, d.ID, attempt, true)
 	if err != nil {
 		return nil, errors.New("request_unavailable")
 	}
 	if !claimed {
 		return nil, errors.New("decision_not_retryable")
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 40*time.Second)
 	defer cancel()
-	out := actionApprovalOutcome{At: time.Now().UTC()}
-	switch ap.Kind {
-	case approvalRaiseLimit:
-		out = a.executeRaiseApproval(runCtx, d, ap)
-	case approvalDefaultsWiden:
-		out = a.executeDefaultsApproval(runCtx, d, ap)
-	case approvalStartMember:
-		var settle bool
-		out, settle = a.executeStartApproval(runCtx, d, ap, false)
-		if !settle {
-			out.Status, out.Code, out.Retryable, out.At = "applying", "", false, time.Now().UTC()
-		}
-	default:
-		out = actionApprovalOutcome{Status: "failed", Code: "unknown_approval", Retryable: false, At: time.Now().UTC()}
+	unknown := ap.Outcome.Status == "unknown"
+	ap.Outcome = &actionApprovalOutcome{Status: "applying", Attempt: attempt}
+	outcome, settle := a.executeConsent(runCtx, d, ap, unknown)
+	if unknown && settle && outcome.Status == "unknown" && approvalKinds[ap.Kind].Reconcile != nil {
+		outcome, settle = a.executeConsent(runCtx, d, ap, false)
 	}
-	if out.Status == "failed" {
-		out.Retryable = approvalRetryable(out.Code)
+	if settle {
+		a.finishApprovalOutcome(runCtx, d, ap, outcome, false)
 	}
-	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer persistCancel()
-	if err := a.actionGrants.replaceApprovalOutcome(persistCtx, ap.DecisionID, out); err != nil {
-		return nil, errors.New("request_unavailable")
-	}
-	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID,
-		Result: "approval_retry_" + out.Status, Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, out.Code, out.SessionID)})
-	return map[string]any{"decisionId": d.ID, "status": out.Status, "approval": out}, nil
+	return map[string]any{"decision": a.decisionViewOf(d)}, nil
 }
 
 // retryDecisionMCP 是 MCP 工具 retry_decision 的入口。

@@ -84,6 +84,41 @@ func (s *actionGrantStore) rawPutApprovalCA2(ctx context.Context, ap actionAppro
 	return nil
 }
 
+func (s *actionGrantStore) insertApprovalDecision(ctx context.Context, d AgentDecision, ap actionApproval) (AgentDecision, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AgentDecision{}, false, err
+	}
+	defer tx.Rollback()
+	if err := insertAgentDecision(ctx, tx, d); err != nil {
+		if !actionRuntimeDuplicate(err) {
+			return AgentDecision{}, false, err
+		}
+		if err := tx.Rollback(); err != nil {
+			return AgentDecision{}, false, err
+		}
+		prior, found, err := s.rawGetApprovalCA2(ctx, d.ID)
+		if err != nil {
+			return AgentDecision{}, false, err
+		}
+		if err := checkApprovalReplay(d.Owner, ap, prior, found); err != nil {
+			return AgentDecision{}, false, err
+		}
+		old, err := scanAgentDecision(s.db.QueryRowContext(ctx, `SELECT `+agentDecisionColumns+` FROM agent_decisions WHERE id=? AND owner=?`, d.ID, d.Owner))
+		return old, false, err
+	}
+	payload, err := json.Marshal(ap.Payload)
+	if err != nil {
+		return AgentDecision{}, false, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO action_approvals(decision_id, owner, task_id, kind, payload_json, created_at) VALUES(?,?,?,?,?,?)`,
+		ap.DecisionID, ap.Owner, ap.TaskID, ap.Kind, payload, ap.CreatedAt.UTC())
+	if err != nil {
+		return AgentDecision{}, false, err
+	}
+	return d, true, tx.Commit()
+}
+
 func (s *actionGrantStore) rawGetApprovalCA2(ctx context.Context, id string) (actionApproval, bool, error) {
 	if s == nil {
 		return actionApproval{}, false, nil

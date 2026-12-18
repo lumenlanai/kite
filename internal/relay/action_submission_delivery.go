@@ -155,7 +155,7 @@ func (a *App) routeMemberReview(ctx context.Context, owner string, sess Session,
 	if !route || err != nil {
 		return wire.ReviewAnswer{}, route, err
 	}
-	p := submitReviewArgs{dossierTarget: dossierTarget{ActionID: t.ID}, LaneKey: sess.TaskLane, Kind: "report", Payload: submissionPayload{Question: req.Question, Context: req.Context, Options: submissionOptionsFromStrings(req.Options)}, IdempotencyKey: "review_" + digest.JSON([]string{sess.ID, req.ReqID})}
+	p := submitReviewArgs{dossierTarget: dossierTarget{ActionID: t.ID}, LaneKey: sess.TaskLane, Kind: "report", Payload: submissionPayload{Question: req.Question, Context: flattenBrief(req), Options: submissionOptionsFromStrings(req.Options)}, IdempotencyKey: "review_" + digest.JSON([]string{sess.ID, req.ReqID})}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return wire.ReviewAnswer{}, true, err

@@ -197,12 +197,19 @@ func (s *actionGrantStore) get(ctx context.Context, taskID string) (actionDispat
 			at := revoked.Time.UTC()
 			g.RevokedAt = &at
 		}
-		return g, true, nil
+		return upgradeSnapshotGrant(g), true, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, ok := s.grants[taskID]
-	return g, ok, nil
+	return upgradeSnapshotGrant(g), ok, nil
+}
+
+func upgradeSnapshotGrant(g actionDispatchGrant) actionDispatchGrant {
+	if g.Via == grantViaDefaults {
+		g.Machines = nil
+	}
+	return g
 }
 
 // listTierGrants 读取账号未收回的授权票中的档位引用，不漏掉没有启动设定的行动。
@@ -336,6 +343,9 @@ func grantInvalid(hint string) error { return hintedError{code: "invalid_grant",
 // 机器留空 = 授权这一刻账号下已在线的机器（默认只含已在线）。
 func (a *App) normalizeGrantSpec(owner string, c *agentCredential, in actionGrantSpec) (actionGrantSpec, error) {
 	out := actionGrantSpec{} // 旧参数 maxMembers 直接忽略
+	if c != nil && c.MachineMode == machineModeExhausted {
+		return out, errors.New("machine_denied")
+	}
 	allowed := func(id string) bool {
 		if c != nil {
 			return a.agentMachineAllowed(*c, id)
@@ -357,18 +367,17 @@ func (a *App) normalizeGrantSpec(owner string, c *agentCredential, in actionGran
 		seen[id] = true
 		out.Machines = append(out.Machines, id)
 	}
-	if len(out.Machines) == 0 {
-		for _, m := range a.registry.List() {
-			if len(out.Machines) >= actionGrantMaxList {
-				break
-			}
-			// 默认只含本账号自己的机器（别人分享给你的不算）且此刻在线。
-			if own, _ := a.ownsMachineStrictChecked(owner, m.ID); own && allowed(m.ID) && a.hub != nil && a.hub.DaemonOnline(m.ID) {
-				out.Machines = append(out.Machines, m.ID)
+	if len(out.Machines) == 0 && c != nil && len(c.Machines) > 0 {
+		for _, id := range c.Machines {
+			_, registered := a.registry.Get(id)
+			owned, err := a.ownsMachineStrictChecked(owner, id)
+			if registered && err == nil && owned && !seen[id] {
+				out.Machines = append(out.Machines, id)
+				seen[id] = true
 			}
 		}
 		if len(out.Machines) == 0 {
-			return out, hintedError{code: "no_online_machine", hint: "账号下现在没有在线的机器，没法确定授权范围。让用户先把要用的机器开起来，或明确写出 machines。"}
+			return out, errors.New("machine_denied")
 		}
 	}
 	sort.Strings(out.Machines)
@@ -455,8 +464,8 @@ func (a *App) grantForCaller(ctx context.Context, c agentCredential) (AgentTask,
 }
 
 // grantCoversStart 判断一次派发是否落在「不逐个问」的范围内；返回空串 = 在范围内，否则是范围外的原因码。个数不在这里判（见 action_concurrency.go）。orig 是调用方原本写的分档 / 智能体 / 模型 / 深度。
-func grantCoversStart(g actionDispatchGrant, machineID string, eff dispatchEffective, orig dispatchRequest) string {
-	if !grantListHas(g.Machines, machineID) {
+func grantCoversStart(g actionDispatchGrant, machineID string, owned bool, eff dispatchEffective, orig dispatchRequest) string {
+	if !grantCoversMachine(g, machineID, owned) {
 		return grantReasonMachine
 	}
 	if len(g.Agents) > 0 {
@@ -477,6 +486,18 @@ func grantCoversStart(g actionDispatchGrant, machineID string, eff dispatchEffec
 		}
 	}
 	return ""
+}
+
+func grantCoversMachine(g actionDispatchGrant, machineID string, owned bool) bool {
+	if len(g.Machines) == 0 {
+		return owned
+	}
+	return grantListHas(g.Machines, machineID)
+}
+
+func (a *App) grantMachineOwned(owner, machineID string) bool {
+	owned, err := a.ownsMachineStrictChecked(owner, machineID)
+	return err == nil && owned
 }
 
 func grantListHas(list []string, v string) bool {
@@ -541,7 +562,7 @@ func checkGrantNarrower(prior actionDispatchGrant, next actionGrantSpec) error {
 		}
 		return true
 	}
-	if !subset(next.Machines, prior.Machines) {
+	if len(prior.Machines) > 0 && (len(next.Machines) == 0 || !subset(next.Machines, prior.Machines)) {
 		return widen("机器")
 	}
 	if len(prior.Agents) > 0 && (len(next.Agents) == 0 || !subset(next.Agents, prior.Agents)) {
@@ -607,6 +628,7 @@ type actionGrantView struct {
 	Used        int                      `json:"used"`
 	Remaining   int                      `json:"remaining"`
 	Machines    []actionGrantMachineView `json:"machines"`
+	MachinesAll bool                     `json:"machinesAll"`
 	Agents      []string                 `json:"agents"`
 	Tiers       []string                 `json:"tiers"`
 	GrantedBy   string                   `json:"grantedBy"`
@@ -616,17 +638,9 @@ type actionGrantView struct {
 }
 
 func (a *App) actionGrantViewOf(ctx context.Context, g actionDispatchGrant) actionGrantView {
-	machines := make([]actionGrantMachineView, 0, len(g.Machines))
-	for _, id := range g.Machines {
-		v := actionGrantMachineView{ID: id, Name: id}
-		if m, ok := a.registry.Get(id); ok {
-			v.Name = machineLabel(m)
-		}
-		v.Online = a.hub != nil && a.hub.DaemonOnline(id)
-		machines = append(machines, v)
-	}
 	view := actionGrantView{
-		ID: g.ID, MaxMembers: actionConcurrencyDefault, Machines: machines,
+		ID: g.ID, MaxMembers: actionConcurrencyDefault,
+		Machines: a.grantMachineViews(g.Owner, g.Machines), MachinesAll: len(g.Machines) == 0,
 		Agents: g.Agents, Tiers: g.Tiers, GrantedBy: g.GrantedBy, Via: g.Via, CreatedAt: g.CreatedAt, ExpiresWith: "action_end",
 	}
 	if t, ok := a.taskOf(g.TaskID); ok {
@@ -791,7 +805,8 @@ func (a *App) agentStartInActionKeyed(ctx context.Context, c agentCredential, t 
 		return nil, actionConcurrencyFullError(load.Total(), max)
 	}
 	// 再判审批方式。
-	if g, ok := a.activeGrantOf(ctx, t); (p.ContainerID == "" || p.MachineID != "") && ok && grantCoversStart(g, p.MachineID, eff, orig) == "" {
+	if g, ok := a.activeGrantOf(ctx, t); (p.ContainerID == "" || p.MachineID != "") && ok &&
+		grantCoversStart(g, p.MachineID, a.grantMachineOwned(t.Owner, p.MachineID), eff, orig) == "" {
 		res, runErr := a.sessionCommands.run(withDispatchEffective(withDispatchResolved(ctx), eff), c.Owner, sessiontools.Start, run, func() (any, error) {
 			return a.startMemberUnderLimit(withDispatchEffective(withDispatchResolved(ctx), eff), t, run, caller, "auto")
 		})
@@ -815,7 +830,8 @@ func (a *App) agentStartStandaloneFromHost(ctx context.Context, c agentCredentia
 		markToolReplay(ctx, existing.CreatedAt)
 		return a.approvalToolResult(t, existing, approvalWaitHint), nil
 	}
-	if g, ok := a.activeGrantOf(ctx, t); ok && grantCoversStart(g, p.MachineID, eff, orig) == "" {
+	if g, ok := a.activeGrantOf(ctx, t); ok &&
+		grantCoversStart(g, p.MachineID, a.grantMachineOwned(t.Owner, p.MachineID), eff, orig) == "" {
 		runCtx := withDispatchEffective(withDispatchResolved(ctx), eff)
 		return a.sessionCommands.run(runCtx, c.Owner, sessiontools.Start, run, func() (any, error) {
 			return a.executeSessionToolWrite(runCtx, c.Owner, sessiontools.Start, run)
@@ -845,11 +861,11 @@ func (j *sessionCommandJournal) finished(ctx context.Context, owner, key string)
 // grantCoversTidy：票是否覆盖「关闭 / 移除」这个会话——它必须属于这条行动、不是主对话本身、所在机器在票内，
 // 并且已经结束，或者交过**仍然有效**的报告：经 report_status 声明完成 / 已交付 / 失败，报告晚于它最后一次收到的输入，
 // 并且此刻没有一轮在跑（新输入、新一轮开始就清掉之前的报告，见 declaredStatuses.noteInput）。
-func (a *App) grantCoversTidy(t AgentTask, g actionDispatchGrant, s Session) bool {
+func (a *App) grantCoversTidy(t AgentTask, g actionDispatchGrant, s Session, owned bool) bool {
 	if s.TaskID != t.ID || s.ID == t.MainSessionID || s.TaskRole == taskRoleMain || s.TaskRole == taskRoleFormer {
 		return false
 	}
-	if !grantListHas(g.Machines, s.MachineID) {
+	if !grantCoversMachine(g, s.MachineID, owned) {
 		return false
 	}
 	if !s.Running {

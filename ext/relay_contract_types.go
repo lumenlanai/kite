@@ -9,14 +9,17 @@ import (
 )
 
 type ActionApprovalOutcome struct {
-	Status string `json:"status"` // started / applied / failed / declined / expired / withdrawn
-	Code   string `json:"code,omitempty"`
+	Status  string `json:"status"` // applying / started / applied / unknown / failed / declined / expired / withdrawn
+	Code    string `json:"code,omitempty"`
+	Cause   string `json:"cause,omitempty"`
+	Attempt int    `json:"attempt,omitempty"`
 	// Retryable 只对 failed 有意义：daemon 离线、暂时性存储错误为真；权限 / 校验类为假。
-	Retryable bool      `json:"retryable,omitempty"`
-	SessionID string    `json:"sessionId,omitempty"`
-	Running   int       `json:"running,omitempty"`
-	Max       int       `json:"max,omitempty"`
-	At        time.Time `json:"at"`
+	Retryable bool              `json:"retryable,omitempty"`
+	SessionID string            `json:"sessionId,omitempty"`
+	Running   int               `json:"running,omitempty"`
+	Max       int               `json:"max,omitempty"`
+	At        time.Time         `json:"at"`
+	Receipt   map[string]string `json:"receipt,omitempty"`
 }
 
 type ActionAttemptReceipt struct {

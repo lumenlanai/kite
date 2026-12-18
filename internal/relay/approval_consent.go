@@ -1,0 +1,167 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+
+	"github.com/lumenlanai/kite/kit/digest"
+	"github.com/lumenlanai/kite/kit/jsonx"
+)
+
+type consentInput struct {
+	Key         string
+	Fingerprint string
+	Raw         json.RawMessage
+}
+
+func (a *App) consentToolInput(ctx context.Context, c agentCredential, tool string, raw json.RawMessage) (consentInput, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return consentInput{}, errInvalidArguments
+	}
+	if _, found := fields["confirmationToken"]; found {
+		return consentInput{}, errors.New("confirmation_moved")
+	}
+	var key string
+	if encoded, found := fields["idempotencyKey"]; found {
+		if json.Unmarshal(encoded, &key) != nil || len(key) > 160 {
+			return consentInput{}, errInvalidArguments
+		}
+		delete(fields, "idempotencyKey")
+	}
+	raw, _ = json.Marshal(fields)
+	fingerprint := digest.SHA256Hex(string(raw))
+	if key = strings.TrimSpace(key); key == "" {
+		derived, err := a.derivedKeys.resolve(ctx, c.Owner, c.ID, tool, fingerprint)
+		if err != nil {
+			return consentInput{}, err
+		}
+		key = derived.Key
+	}
+	return consentInput{Key: key, Fingerprint: fingerprint, Raw: raw}, nil
+}
+
+func (a *App) lookupConsent(ctx context.Context, c agentCredential, kind string, input consentInput) (string, map[string]any, error) {
+	for n := 0; ; n++ {
+		id := approvalDecisionID(c.Owner, c.ID, kind+":"+input.Key+"#"+strconv.Itoa(n))
+		ap, found, err := a.actionGrants.getApproval(ctx, id)
+		if err != nil {
+			return "", nil, errors.New("request_unavailable")
+		}
+		if !found {
+			return id, nil, nil
+		}
+		if ap.Owner != c.Owner || ap.Kind != kind || ap.Payload.Fingerprint != input.Fingerprint {
+			return "", nil, errors.New("idempotency_key_reused")
+		}
+		d, found, err := a.decisions.GetDecision(ctx, c.Owner, id)
+		if err != nil || !found {
+			return "", nil, errors.New("request_unavailable")
+		}
+		if ap.Outcome == nil || ap.Outcome.Status == "applying" || ap.Outcome.Status == "started" ||
+			ap.Outcome.Status == "applied" || ap.Outcome.Status == "unknown" {
+			markToolReplay(ctx, d.CreatedAt)
+			result := consentToolResult(d, ap, nil)
+			result["replayed"] = true
+			return id, result, nil
+		}
+	}
+}
+
+func consentToolResult(d AgentDecision, ap actionApproval, preview any) map[string]any {
+	status := d.Status
+	if ap.Outcome != nil {
+		status = ap.Outcome.Status
+	}
+	out := map[string]any{
+		"status": "user_decision_required", "decisionId": d.ID, "decisionStatus": status,
+		"expiresAt": d.ExpiresAt, "kind": ap.Kind, "hint": approvalWaitHint,
+	}
+	if preview != nil {
+		out["preview"] = preview
+	}
+	if ap.Outcome != nil {
+		out["outcome"] = ap.Outcome
+	}
+	return out
+}
+
+func consentInitiator(c agentCredential) *approvalInitiator {
+	initiator := &approvalInitiator{ID: c.ID, Kind: "credential", Credential: c.ID, Machines: c.Machines}
+	switch {
+	case callerSessionOf(c) != "":
+		initiator.Kind, initiator.Credential = "session", ""
+	case c.ClientID != "":
+		initiator.Kind, initiator.Credential = "delegated", ""
+		initiator.ClientID = c.ClientID
+	case strings.HasPrefix(c.ID, "user:"):
+		initiator.Kind, initiator.Credential = "user", ""
+	}
+	return initiator
+}
+
+func (a *App) checkApprovalInitiator(ctx context.Context, ap actionApproval) error {
+	initiator := ap.Payload.Initiator
+	if initiator == nil {
+		return nil
+	}
+	if initiator.Credential != "" {
+		credential, found, err := a.agentAuth.loadCredentialCA1(ctx, ca1CredentialKey{ID: initiator.Credential, Owner: ap.Owner})
+		if err != nil {
+			return errors.New("storage_unavailable")
+		}
+		if !found || credential.Revoked || !a.agentAuth.now().Before(credential.ExpiresAt) {
+			return errors.New("initiator_revoked")
+		}
+	}
+	for _, id := range ap.Payload.MachineIDs {
+		if len(initiator.Machines) != 0 && !grantListHas(initiator.Machines, id) {
+			return errors.New("machine_denied")
+		}
+	}
+	return nil
+}
+
+func (a *App) createConsent(ctx context.Context, c agentCredential, id string, input consentInput, ap actionApproval,
+	frozen, preview any, question, detail string) (any, error) {
+	host, _ := a.sessions.Get(callerSessionOf(c))
+	ap.Payload.Fingerprint = input.Fingerprint
+	if ap.Payload.Initiator == nil {
+		ap.Payload.Initiator = consentInitiator(c)
+	}
+	var err error
+	ap.Payload.Frozen, err = json.Marshal(frozen)
+	if err != nil {
+		return nil, errors.New("request_unavailable")
+	}
+	d, err := a.createApprovalDecision(ctx, c.Owner, host, id, ap, question, detail)
+	if err != nil {
+		return nil, err
+	}
+	got, ok := a.approvalOf(d.ID)
+	if !ok {
+		return nil, errors.New("request_unavailable")
+	}
+	return consentToolResult(d, got, preview), nil
+}
+
+func approvalFailure(err error) actionApprovalOutcome {
+	code := approvalErrCode(err)
+	out := actionApprovalOutcome{Status: "failed", Code: code}
+	switch code {
+	case "version_conflict", "handoff_conflict", "grant_changed", "settings_changed_since_preview":
+		out.Code, out.Cause = "preview_stale", code
+	}
+	return out
+}
+
+func decodeFrozenApproval[T any](ap actionApproval) (T, error) {
+	var frozen T
+	if jsonx.DecodeStrict(ap.Payload.Frozen, &frozen) != nil {
+		return frozen, errors.New("invalid_approval")
+	}
+	return frozen, nil
+}

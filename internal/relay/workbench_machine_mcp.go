@@ -71,6 +71,9 @@ func (a *App) workbenchMachineToolCall(ctx context.Context, owner, credential, n
 	if name == wbListAgentInstalls {
 		return a.workbenchListAgentInstalls(ctx, owner, credential, raw)
 	}
+	if name == wbUpdateMachine || name == sessiontools.PreviewMachineUpdate {
+		return a.workbenchUpdateMachine(ctx, owner, name, raw)
+	}
 	var args machineToolArgs
 	if jsonx.DecodeStrict(raw, &args) != nil {
 		return nil, errors.New("invalid_arguments")
@@ -85,19 +88,6 @@ func (a *App) workbenchMachineToolCall(ctx context.Context, owner, credential, n
 	switch name {
 	case sessiontools.GetMachineUpdateStatus:
 		return a.machineUpdateStatus(ctx, owner, args.MachineID, args.RunID)
-	case sessiontools.PreviewMachineUpdate:
-		if (args.Mode != "now" && args.Mode != "when_idle" && args.Mode != "cancel" && args.Mode != "skip") || args.Confirm != "" {
-			return nil, errors.New("invalid_arguments")
-		}
-		return a.workbenchUpdateMachine(ctx, owner, credential, args)
-	case wbUpdateMachine:
-		out, err := a.workbenchUpdateMachine(ctx, owner, credential, args)
-		if err == nil && args.Confirm == "" {
-			if m, ok := out.(map[string]any); ok {
-				m["_meta"] = map[string]any{"deprecated": true}
-			}
-		}
-		return out, err
 	case wbGetMachineSettings:
 		m, err := a.ownedMachine(owner, args.MachineID)
 		if err != nil {
@@ -219,118 +209,148 @@ func (a *App) machineUpdateReceipt(run machineUpdateRunRecord) (any, error) {
 	return result, nil
 }
 
-func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential string, args machineToolArgs) (any, error) {
-	if args.Confirm != "" {
-		if a.hasMachineUpdatePersistence() {
-			run, found, err := a.loadMachineUpdateRunByToken(ctx, owner, digest.SHA256Hex(args.Confirm))
-			if err != nil {
-				return nil, errors.New("request_unavailable")
-			}
-			if found {
-				if run.CredentialID != credential {
-					return nil, errors.New("invalid_confirmation")
-				}
-				if _, err := a.ownedMachine(owner, run.MachineID); err != nil {
-					return nil, err
-				}
-				if !machineInCredentialScope(ctx, run.MachineID) {
-					return nil, errors.New("machine_scope_denied")
-				}
-				return a.machineUpdateReceipt(run)
-			}
-		}
-		return a.confirmAgentPreviewOnce(ctx, credential+"/"+owner, args.Confirm, wbUpdateMachine, func(key string, ticket agentStartPreview) (any, error) {
-			frozen := ticket.Desktop
-			var f struct {
-				MachineID     string                    `json:"machineId"`
-				Mode          string                    `json:"mode"`
-				ScheduleRunID string                    `json:"scheduleRunId"`
-				WindowID      string                    `json:"windowId"`
-				Target        string                    `json:"target"`
-				Sessions      []string                  `json:"sessions"`
-				PendingStarts *int                      `json:"pendingStarts"`
-				ConnectedAt   *int64                    `json:"connectedAt"`
-				ReleaseJobs   []machineUpdateReleaseJob `json:"releaseJobs"`
-			}
-			if json.Unmarshal(frozen, &f) != nil || f.MachineID == "" || f.Target == "" {
-				return nil, errors.New("invalid_confirmation")
-			}
-			m, err := a.ownedMachine(owner, f.MachineID)
-			if err != nil {
-				return nil, err
-			}
-			if !machineInCredentialScope(ctx, f.MachineID) {
-				return nil, errors.New("machine_scope_denied")
-			}
-			if f.Mode == "cancel" {
-				return a.cancelMachineUpdateSchedule(ctx, owner, credential, f.MachineID, f.Target, f.ScheduleRunID, key)
-			}
-			if f.Mode == "skip" {
-				return a.skipMachineUpdateWindow(owner, f.MachineID, f.Target, f.WindowID)
-			}
-			if f.PendingStarts == nil || f.Sessions == nil || f.Mode != "when_idle" && (f.ConnectedAt == nil || f.ReleaseJobs == nil) {
-				return map[string]any{"status": "preview_stale"}, nil
-			}
-			if f.Mode == "when_idle" {
-				if !m.Online {
-					return nil, errors.New("machine_offline")
-				}
-				if m.UpdateUnavailable != "" {
-					return nil, errors.New("update_unavailable")
-				}
-				return a.scheduleMachineUpdate(ctx, owner, credential, f.MachineID, f.Target, key, f.Sessions, *f.PendingStarts)
-			}
-			if f.Mode != "" && f.Mode != "now" {
-				return nil, errors.New("request_unavailable")
-			}
-			// 预览之后状态可能变了：已经更新完、或掉线了，如实说，不硬发。
-			if !m.Online {
-				return nil, errors.New("machine_offline")
-			}
-			res := a.startMachineUpgradeTracked(owner, f.MachineID, true, workbenchOrigin(ctx, credential), &upgradeExpect{Target: f.Target, Sessions: f.Sessions, PendingStarts: *f.PendingStarts, ConnectedAt: *f.ConnectedAt, ReleaseJobs: f.ReleaseJobs}, key, credential)
-			switch {
-			case res.Changed:
-				return map[string]any{"status": "preview_stale"}, nil
-			case !res.ScheduledUntil.IsZero():
-				return map[string]any{"status": "scheduled", "runId": res.RunID, "target": res.Target, "until": res.ScheduledUntil, "waitingFor": "release_job"}, nil
-			case res.Code == 0:
-				return map[string]any{"status": "update_started", "runId": res.RunID, "target": res.Target, "sessionsToResume": res.Planned}, nil
-			case res.Code == http.StatusForbidden:
-				return nil, errors.New("not_owner")
-			case res.Err == "update_in_progress":
-				if res.RunID == "" {
-					return map[string]any{"status": res.Err}, nil
-				}
-				return map[string]any{"status": res.Err, "runId": res.RunID}, nil
-			case res.Err == "backoff":
-				return map[string]any{"status": res.Err, "nextAt": res.NextAt}, nil
-			case res.Err == "no_update_pending":
-				return map[string]any{"status": "preview_stale"}, nil
-			case res.Code == http.StatusConflict:
-				return nil, errors.New("machine_offline")
-			case res.Code == http.StatusBadRequest:
-				return nil, errors.New("invalid_arguments")
-			}
-			return nil, errors.New("request_unavailable")
-		})
+const approvalMachineUpdate = "machine_update"
+
+type frozenMachineUpdate struct {
+	MachineID     string                    `json:"machineId"`
+	Mode          string                    `json:"mode"`
+	ScheduleRunID string                    `json:"scheduleRunId,omitempty"`
+	WindowID      string                    `json:"windowId,omitempty"`
+	Target        string                    `json:"target"`
+	Sessions      []string                  `json:"sessions"`
+	PendingStarts *int                      `json:"pendingStarts,omitempty"`
+	ConnectedAt   *int64                    `json:"connectedAt,omitempty"`
+	ReleaseJobs   []machineUpdateReleaseJob `json:"releaseJobs"`
+}
+
+func (a *App) workbenchUpdateMachine(ctx context.Context, owner, name string, raw json.RawMessage) (any, error) {
+	caller, ok := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if !ok {
+		caller = agentCredential{Owner: owner, ID: "user:" + owner}
 	}
-	m, err := a.ownedMachine(owner, args.MachineID)
+	var input consentInput
+	var id string
+	if name == wbUpdateMachine {
+		var err error
+		input, err = a.consentToolInput(ctx, caller, name, raw)
+		if err != nil {
+			return nil, err
+		}
+		cardID, replay, err := a.lookupConsent(ctx, caller, approvalMachineUpdate, input)
+		if err != nil || replay != nil {
+			return replay, err
+		}
+		id, raw = cardID, input.Raw
+	}
+	var args struct {
+		MachineID string `json:"machineId"`
+		Mode      string `json:"mode"`
+	}
+	if jsonx.DecodeStrict(raw, &args) != nil {
+		return nil, errInvalidArguments
+	}
+	if args.Mode == "" && name == wbUpdateMachine {
+		args.Mode = "now"
+		a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, MachineID: args.MachineID, Result: "update_machine_without_mode"})
+	}
+	switch args.Mode {
+	case "now", "when_idle", "cancel", "skip":
+	default:
+		return nil, errInvalidArguments
+	}
+	frozen, preview, err := a.planMachineUpdate(ctx, owner, machineToolArgs{MachineID: args.MachineID, Mode: args.Mode})
 	if err != nil {
 		return nil, err
 	}
-	if !machineInCredentialScope(ctx, m.ID) {
+	if name == sessiontools.PreviewMachineUpdate {
+		return preview, nil
+	}
+	subject := a.machineNameOnly(frozen.MachineID)
+	ap := actionApproval{Kind: approvalMachineUpdate, Payload: actionApprovalPayload{
+		Kind: approvalMachineUpdate, Subject: subject, Variant: args.Mode, MachineIDs: []string{frozen.MachineID},
+	}}
+	verb := map[string]string{"now": "立即更新", "when_idle": "空闲时更新", "cancel": "取消更新", "skip": "跳过这次更新"}[args.Mode]
+	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, "要对「"+subject+"」执行"+verb+"吗？", "")
+}
+
+func (a *App) execMachineUpdatePlan(ctx context.Context, owner, credential, key string, f frozenMachineUpdate) (any, error) {
+	m, err := a.ownedMachine(owner, f.MachineID)
+	if err != nil {
+		return nil, err
+	}
+	if !machineInCredentialScope(ctx, f.MachineID) {
 		return nil, errors.New("machine_scope_denied")
 	}
+	if f.Mode == "cancel" {
+		return a.cancelMachineUpdateSchedule(ctx, owner, credential, f.MachineID, f.Target, f.ScheduleRunID, key)
+	}
+	if f.Mode == "skip" {
+		return a.skipMachineUpdateWindow(owner, f.MachineID, f.Target, f.WindowID)
+	}
+	if f.PendingStarts == nil || f.Sessions == nil || f.Mode != "when_idle" && (f.ConnectedAt == nil || f.ReleaseJobs == nil) {
+		return map[string]any{"status": "preview_stale"}, nil
+	}
+	if f.Mode == "when_idle" {
+		if !m.Online {
+			return nil, errors.New("machine_offline")
+		}
+		if m.UpdateUnavailable != "" {
+			return nil, errors.New("update_unavailable")
+		}
+		return a.scheduleMachineUpdate(ctx, owner, credential, f.MachineID, f.Target, key, f.Sessions, *f.PendingStarts)
+	}
+	if f.Mode != "" && f.Mode != "now" {
+		return nil, errors.New("request_unavailable")
+	}
+	// 预览之后状态可能变了：已经更新完、或掉线了，如实说，不硬发。
 	if !m.Online {
 		return nil, errors.New("machine_offline")
 	}
+	res := a.startMachineUpgradeTracked(owner, f.MachineID, true, workbenchOrigin(ctx, credential), &upgradeExpect{Target: f.Target, Sessions: f.Sessions, PendingStarts: *f.PendingStarts, ConnectedAt: *f.ConnectedAt, ReleaseJobs: f.ReleaseJobs}, key, credential)
+	switch {
+	case res.Changed:
+		return map[string]any{"status": "preview_stale"}, nil
+	case !res.ScheduledUntil.IsZero():
+		return map[string]any{"status": "scheduled", "runId": res.RunID, "target": res.Target, "until": res.ScheduledUntil, "waitingFor": "release_job"}, nil
+	case res.Code == 0:
+		return map[string]any{"status": "update_started", "runId": res.RunID, "target": res.Target, "sessionsToResume": res.Planned}, nil
+	case res.Code == http.StatusForbidden:
+		return nil, errors.New("not_owner")
+	case res.Err == "update_in_progress":
+		if res.RunID == "" {
+			return map[string]any{"status": res.Err}, nil
+		}
+		return map[string]any{"status": res.Err, "runId": res.RunID}, nil
+	case res.Err == "backoff":
+		return map[string]any{"status": res.Err, "nextAt": res.NextAt}, nil
+	case res.Err == "no_update_pending":
+		return map[string]any{"status": "preview_stale"}, nil
+	case res.Code == http.StatusConflict:
+		return nil, errors.New("machine_offline")
+	case res.Code == http.StatusBadRequest:
+		return nil, errors.New("invalid_arguments")
+	}
+	return nil, errors.New("request_unavailable")
+}
+
+func (a *App) planMachineUpdate(ctx context.Context, owner string, args machineToolArgs) (frozenMachineUpdate, map[string]any, error) {
+	m, err := a.ownedMachine(owner, args.MachineID)
+	if err != nil {
+		return frozenMachineUpdate{}, nil, err
+	}
+	if !machineInCredentialScope(ctx, m.ID) {
+		return frozenMachineUpdate{}, nil, errors.New("machine_scope_denied")
+	}
+	if !m.Online {
+		return frozenMachineUpdate{}, nil, errors.New("machine_offline")
+	}
 	target := a.manualTargetFor(m.ID)
 	if m.UpgradePendingTarget == "" || target == "" {
-		return nil, errors.New("no_update_pending")
+		return frozenMachineUpdate{}, nil, errors.New("no_update_pending")
 	}
 	snapshot, ok := a.registry.Get(m.ID)
 	if !ok || !snapshot.Online {
-		return nil, errors.New("machine_offline")
+		return frozenMachineUpdate{}, nil, errors.New("machine_offline")
 	}
 	releaseJobs := machineUpdateReleaseJobs(snapshot.UpgradeBlockers)
 	pendingStarts := a.upgradeScheduler.pendingStarts(m.ID)
@@ -338,39 +358,33 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 	sort.Strings(running)
 	resumable := 0
 	mode := args.Mode
-	if mode == "" {
-		mode = "now"
-		if m.UpdateState == "busy" {
-			mode = "when_idle"
-		}
-	}
 	if mode == "now" || mode == "when_idle" {
 		if !snapshot.UpgradeBlockersKnown || m.UpdateUnavailable == "activity_unknown" {
-			return nil, errors.New("request_unavailable")
+			return frozenMachineUpdate{}, nil, errors.New("request_unavailable")
 		}
 	}
 	if mode == "skip" {
 		window := a.upgradeScheduler.activeUpdateWindow(m.ID)
 		if m.UpdateWindowUntil == nil || window.id == "" || window.target != target || !a.sessions.now().Before(window.until) {
-			return nil, errors.New("preview_stale")
+			return frozenMachineUpdate{}, nil, errors.New("preview_stale")
 		}
 		preview := map[string]any{
 			"mode": mode, "state": m.UpdateState, "windowUntil": window.until,
 			"machine":  map[string]any{"id": m.ID, "name": machineName(m), "currentVersion": m.DaemonVersion, "targetVersion": target},
 			"sessions": []any{}, "effect": "Release waiting messages without installing now. The computer will look for another quiet moment later.",
 		}
-		frozen := map[string]any{"machineId": m.ID, "mode": mode, "target": target, "windowId": window.id}
-		return a.issueWorkbenchPreview(ctx, owner, credential, wbUpdateMachine, frozen, preview)
+		frozen := frozenMachineUpdate{MachineID: m.ID, Mode: mode, Target: target, WindowID: window.id}
+		return frozen, preview, nil
 	}
 	rows := make([]map[string]any, 0, len(running))
 	for _, id := range running {
 		session, ok := a.sessions.Get(id)
 		if !ok {
-			return nil, errors.New("request_unavailable")
+			return frozenMachineUpdate{}, nil, errors.New("request_unavailable")
 		}
 		reason, working, known := a.sessionUpdateActivity(session, snapshot.UpgradeBlockers, a.sessions.now())
 		if !known {
-			return nil, errors.New("request_unavailable")
+			return frozenMachineUpdate{}, nil, errors.New("request_unavailable")
 		}
 		row := map[string]any{"sessionId": id, "title": a.sessionDisplayTitle(session), "agent": session.Agent, "activity": "idle"}
 		if reason != "" {
@@ -448,12 +462,59 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 		if scheduledRunID == "" {
 			// 系统自己开始的升级关停：已经开始就取消不了（U5）。
 			if a.hasOpenUpgradeShutdown(m.ID) || a.upgradeScheduler.isDraining(m.ID) {
-				return nil, errors.New("update_in_progress")
+				return frozenMachineUpdate{}, nil, errors.New("update_in_progress")
 			}
-			return nil, errors.New("nothing_scheduled")
+			return frozenMachineUpdate{}, nil, errors.New("nothing_scheduled")
 		}
 	}
-	return a.issueWorkbenchPreview(ctx, owner, credential, wbUpdateMachine, map[string]any{"machineId": m.ID, "target": target, "sessions": running, "pendingStarts": pendingStarts, "mode": mode, "connectedAt": snapshot.ConnectedAt.UnixMilli(), "releaseJobs": releaseJobs, "scheduleRunId": scheduledRunID, "windowId": a.upgradeScheduler.activeUpdateWindow(m.ID).id}, preview)
+	connectedAt := snapshot.ConnectedAt.UnixMilli()
+	frozen := frozenMachineUpdate{
+		MachineID: m.ID, Target: target, Sessions: running, PendingStarts: &pendingStarts,
+		Mode: mode, ConnectedAt: &connectedAt, ReleaseJobs: releaseJobs, ScheduleRunID: scheduledRunID,
+	}
+	return frozen, preview, nil
+}
+
+func (a *App) executeMachineUpdateApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenMachineUpdate](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	res, err := a.execMachineUpdatePlan(ctx, d.Owner, ap.Payload.Initiator.ID, digest.SHA256Hex("approval:"+d.ID), frozen)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	view := decodeJournalResult(res)
+	status, _ := view["status"].(string)
+	receipt := map[string]string{}
+	if id, _ := view["runId"].(string); id != "" {
+		receipt["runId"] = id
+	}
+	switch status {
+	case "scheduled", "update_started":
+		return actionApprovalOutcome{Status: "started", Receipt: receipt}
+	case "schedule_cancelled", "window_skipped":
+		return actionApprovalOutcome{Status: "applied", Receipt: receipt}
+	case "preview_stale", "no_update_pending":
+		return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: status}
+	case "backoff", "update_in_progress":
+		return actionApprovalOutcome{Status: "failed", Code: status}
+	}
+	return approvalFailure(errors.New("request_unavailable"))
+}
+
+func (a *App) reconcileMachineUpdateApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	if !a.hasMachineUpdatePersistence() {
+		return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+	}
+	run, found, err := a.loadMachineUpdateRunByToken(ctx, d.Owner, digest.SHA256Hex("approval:"+d.ID))
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if found {
+		return actionApprovalOutcome{Status: "started", Receipt: map[string]string{"runId": run.RunID}}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 func machineName(m Machine) string {

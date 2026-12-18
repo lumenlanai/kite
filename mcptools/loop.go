@@ -172,6 +172,7 @@ const (
 	EventDecisionAnswered  = "decision.answered"  // 用户答复了
 	EventDecisionExpired   = "decision.expired"   // 到期仍没有答复（不是拒绝）
 	EventDecisionWithdrawn = "decision.withdrawn" // 被撤回（不是拒绝）
+	EventDecisionSettled   = "decision.settled"
 )
 
 // LoopTools 返回这一组工具的定义。remote=true 给远程 MCP（等待上限 50 秒），false 给会话内本地 MCP。

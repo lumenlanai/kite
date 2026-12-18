@@ -307,7 +307,7 @@ func (a *App) agentStartCompanion(ctx context.Context, c agentCredential, raw js
 		out[k] = v
 	}
 	if spec.MemberGrant != nil {
-		out["memberGrant"] = a.grantSpecView(*spec.MemberGrant)
+		out["memberGrant"] = a.grantSpecView(c.Owner, *spec.MemberGrant)
 	}
 	return out, nil
 }

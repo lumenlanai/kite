@@ -1278,5 +1278,10 @@
     "set": "core",
     "name": "0364_addon_icons.sql",
     "sha256": "79727c7af045aec833633993520b47b779197110aab3fbd5e999c822c80aada1"
+  },
+  {
+    "set": "core",
+    "name": "0365_agent_decision_brief.sql",
+    "sha256": "cdc5c7d923dd6c01644e29eb91c5a511cf1173b4928abb30b0c077d36c315218"
   }
 ]

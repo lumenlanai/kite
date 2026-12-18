@@ -373,7 +373,7 @@ func TestRetryApprovalUnknownStartRemainsApplyingAndReconciles(t *testing.T) {
 	// Simulate relay restart recovery with an old durable applying timestamp and late startup fact.
 	out := *current.Outcome
 	out.At = time.Now().Add(-3 * time.Minute)
-	if err := a.actionGrants.replaceApprovalOutcome(ctx, id, out); err != nil {
+	if changed, err := a.actionGrants.replaceApprovalOutcome(ctx, id, out); err != nil || !changed {
 		t.Fatal(err)
 	}
 	sid := sessionCommandSessionID("userA", run.Key)
