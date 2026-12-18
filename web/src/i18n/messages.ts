@@ -23,6 +23,7 @@ import { newSessionZh, newSessionEn } from './newSession'
 import { historyZh, historyEn } from './history'
 import { sessionErrorsZh, sessionErrorsEn } from './sessionErrors'
 import { approvalZh, approvalEn } from './approval'
+import { decisionBriefZh, decisionBriefEn } from './decisionBrief'
 import { attachmentsZh, attachmentsEn } from './attachments'
 import { viewerZh, viewerEn } from './viewer'
 import { machineIdentityZh, machineIdentityEn } from './machineIdentity'
@@ -4629,6 +4630,7 @@ const zh = {
   ...historyZh,
   ...sessionErrorsZh,
   ...approvalZh,
+  ...decisionBriefZh,
   ...attachmentsZh,
   ...viewerZh,
   ...machineIdentityZh,
@@ -9075,6 +9077,7 @@ const en: Record<keyof typeof zh, string> = {
   ...historyEn,
   ...sessionErrorsEn,
   ...approvalEn,
+  ...decisionBriefEn,
   ...attachmentsEn,
   ...viewerEn,
   ...machineIdentityEn,

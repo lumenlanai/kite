@@ -1409,6 +1409,11 @@ export interface DecisionView {
    * 界面按码出本语言的选项文案、点选回码。智能体自己发的卡不带，选项照原文显示、回原文。
    */
   optionCodes?: string[]
+  /**
+   * 只在提问卡（智能体用 request_review 发起）上有：结构化的「要定的点」。有它时卡面直接列出每一点与推荐，依据按点展开；
+   * context 此时只是补充说明。旧发起方只给 context，没有这个字段。
+   */
+  brief?: DecisionBrief
   context?: string
   sessionId?: string
   /** 这条待决项属于哪条行动（目前只有行动主持发问时带）；概览场景据此只数本行动的。 */
@@ -2125,6 +2130,18 @@ export interface DecisionApproval {
   outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string }
 }
 
+/** 提问卡里要用户定的一点：一句话说要定什么，一句推荐，1–3 条依据。 */
+export interface DecisionPoint {
+  point: string
+  recommend: string
+  basis: string[]
+}
+export interface DecisionBrief {
+  points: DecisionPoint[]
+}
+/** 「都按推荐」按钮回给服务端的码；服务端把它换成逐条写明的答复原文再交给发问方。 */
+export const BRIEF_ACCEPT_CODE = 'brief.accept'
+
 /**
  * agent 调 request_review 发起的评审请求（daemon→relay→web，帧类型 review.request）。
  * question 必填；options 可选（给用户可点选的候选，用户也可自由输入）；context 可选（agent 附的背景）。
@@ -2137,6 +2154,7 @@ export interface ReviewRequest {
   sessionId?: string
   question: string
   options?: string[]
+  brief?: DecisionBrief
   context?: string
   timeoutMs?: number
   expiresAt?: string
