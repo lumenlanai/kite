@@ -118,7 +118,7 @@ function pickInTip(i: TagItem) {
     <span ref="box" class="otg-row">
       <span
         v-for="(i, n) in items" :key="i.key" data-tag class="otg-tag" :class="{ off: n >= shown }" :data-tone="i.tone ?? 'plain'"
-        :role="clickable ? 'button' : undefined" :tabindex="clickable && n < shown ? 0 : -1" :aria-hidden="clickable ? undefined : 'true'"
+        :role="clickable ? 'button' : undefined" :tabindex="clickable ? (n < shown ? 0 : -1) : undefined" :aria-hidden="clickable ? undefined : 'true'"
         @click="pick(i, $event)" @keydown.enter="pick(i, $event)" @keydown.space="pick(i, $event)"
       >{{ i.label }}</span>
       <span

@@ -1658,17 +1658,21 @@ func (p *ProcSupervisor) WriteTermInput(cmd wire.TermInput, data []byte) {
 	p.writeTermInput(cmd, data, nil)
 }
 
-func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeSubmit func()) {
+func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeSubmit func()) (result string) {
 	p.mu.Lock()
 	sess := p.sessions[cmd.SessionID]
 	vendor := p.sessMeta[cmd.SessionID].vendor
 	p.mu.Unlock()
-	result := "session_unavailable"
+	result = "session_unavailable"
 	if cmd.RequestID != "" && len(cmd.RequestID) <= 96 {
 		defer func() {
-			p.log.Info("term.input.write", zap.String("session", cmd.SessionID), zap.String("request", cmd.RequestID), zap.Int("bytes", len(data)), zap.String("result", result))
-			ev := wire.TermInputResult{SessionID: cmd.SessionID, RequestID: cmd.RequestID, Result: "failed", Reason: result}
-			if result == "written" {
+			receiptResult := result
+			if result == "buffered" {
+				receiptResult = "written"
+			}
+			p.log.Info("term.input.write", zap.String("session", cmd.SessionID), zap.String("request", cmd.RequestID), zap.Int("bytes", len(data)), zap.String("result", receiptResult))
+			ev := wire.TermInputResult{SessionID: cmd.SessionID, RequestID: cmd.RequestID, Result: "failed", Reason: receiptResult}
+			if receiptResult == "written" {
 				ev.Result = "written"
 				ev.Reason = ""
 			}
@@ -1721,7 +1725,7 @@ func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeS
 	}
 	// 送达事务持锁期间：按键不进 PTY、也不丢，按原序缓冲，放回草稿后重放（(a)，I20）。
 	if ps, ok := sess.(*ptySession); ok && ps.bufferViewerInput(data) {
-		result = "written"
+		result = "buffered"
 		return
 	}
 	if ps, ok := sess.(*ptySession); ok {
@@ -1740,6 +1744,7 @@ func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeS
 	if ran {
 		result = "written"
 	}
+	return
 }
 
 func (p *ProcSupervisor) writeTermPasteAndSubmit(cmd wire.TermInput, ps *ptySession, data []byte, beforeSubmit func()) string {

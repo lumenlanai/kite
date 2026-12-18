@@ -930,6 +930,7 @@
   "notice.member.hn.tail_review": "- Submission ids and versions are also in pendingSubmissions of kite_get_action_digest.",
   "submission.not_found": "No submission {got} in this action; pending lists the open ones.",
   "argcheck.got_type": ", got {type}",
+  "argcheck.confirmation_only": "To confirm, send only confirmationToken and omit all other fields.",
   "argcheck.object_string": "Arguments arrived as a string and were parsed as a JSON object",
   "tool.list_action_projects.tail": "Use it to read the full current binding and dossierRevision before kite_bind_action_project, which replaces the whole binding.",
   "lane.coverage.support_example": "Support {laneKey}",
