@@ -178,7 +178,7 @@ func (a *App) failPhaseStart(machineID, requestID string, reasons ...string) {
 		return
 	}
 	if changed {
-		a.failStartingDeliveries(pending.sessionID, reason)
+		a.failStartingDeliveries(pending.sessionID, startDeliveryReason(reason))
 		_ = a.publishCurrentPhase(pending.sessionID)
 		a.broadcastFleet()
 	}

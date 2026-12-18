@@ -73,6 +73,7 @@
     "mcp.binding.oauth",
     "mcp.binding.revoke",
     "mcp.binding.token",
+    "mcp.compat.hit",
     "mcp.egress",
     "mcp.limits.set",
     "mcp.service.create",

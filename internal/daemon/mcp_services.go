@@ -17,10 +17,68 @@ import (
 )
 
 var mcpServiceToolPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,15}__`)
+var mcpAddonToolPattern = regexp.MustCompile(`^[a-z][a-z0-9]{1,15}_[a-z][a-z0-9_]{1,40}$`)
 
 type mcpCachedServices struct {
 	list    wire.MCPServicesList
 	expires time.Time
+	addons  map[string]bool
+}
+
+type addonRoute uint8
+
+const (
+	addonRouteNotAddon addonRoute = iota
+	addonRouteAddon
+	addonRouteUnknown
+)
+
+func (s *mcpServer) addonRoute(ctx context.Context, name string) addonRoute {
+	if !mcpAddonToolPattern.MatchString(name) || len(name) > 48 || s.plugins.localToolOffered(name) {
+		return addonRouteNotAddon
+	}
+	prefix, _, _ := strings.Cut(name, "_")
+	switch prefix {
+	case "kite", "lumenlan", "mcp", "get", "search", "load", "call":
+		return addonRouteNotAddon
+	}
+	cached, full := s.addonSnapshot(ctx)
+	if !full {
+		return addonRouteUnknown
+	}
+	if cached.addons[name] {
+		return addonRouteAddon
+	}
+	return addonRouteNotAddon
+}
+
+func (s *mcpServer) addonSnapshot(ctx context.Context) (mcpCachedServices, bool) {
+	id := mcpSessionIDFrom(ctx)
+	if id == "" || !s.mcpServicesOffered() {
+		return mcpCachedServices{}, false
+	}
+	state := s.mcpServices
+	state.mu.Lock()
+	cached, found := state.cache[id]
+	state.mu.Unlock()
+	return cached, found && time.Now().Before(cached.expires) && cached.list.AddonToolsComplete
+}
+
+func (s *mcpServer) refreshAddonRoute(ctx context.Context, name string) addonRoute {
+	id := mcpSessionIDFrom(ctx)
+	if id == "" || !s.mcpServicesOffered() {
+		return addonRouteUnknown
+	}
+	state := s.mcpServices
+	state.mu.Lock()
+	version := state.version
+	state.mu.Unlock()
+	refetch, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, ok := s.fetchMCPServices(refetch, id, version); ok {
+		state.emit(id)
+	}
+	return s.addonRoute(ctx, name)
 }
 
 type mcpServiceEmitter struct {
@@ -220,19 +278,6 @@ func (s *mcpServer) mcpServicesFor(ctx context.Context) (wire.MCPServicesList, b
 	state := s.mcpServices
 	state.mu.Lock()
 	cached, found := state.cache[id]
-	version := state.version
-	state.mu.Unlock()
-	if found && time.Now().Before(cached.expires) {
-		return cached.list, true
-	}
-	// 握手（initialize / tools/list）只读缓存：没有就先不列，读到了发 list_changed（F-MCP I1）。
-	if mcpHandshakeFrom(ctx) || ctx.Value(remoteCatalogListKey{}) != nil {
-		return wire.MCPServicesList{}, false
-	}
-	// 其余时候与在途的预取并成一次读取。
-	s.joinServicesRead(ctx, id, version)
-	state.mu.Lock()
-	cached, found = state.cache[id]
 	state.mu.Unlock()
 	if found && time.Now().Before(cached.expires) {
 		return cached.list, true
@@ -263,7 +308,11 @@ func (s *mcpServer) fetchMCPServices(ctx context.Context, id string, version uin
 			delete(state.cache, sid)
 		}
 	}
-	state.cache[id] = mcpCachedServices{list: list, expires: now.Add(time.Minute)}
+	addons := make(map[string]bool, len(list.AddonTools))
+	for _, name := range list.AddonTools {
+		addons[name] = true
+	}
+	state.cache[id] = mcpCachedServices{list: list, expires: now.Add(time.Minute), addons: addons}
 	return list, true
 }
 
@@ -282,7 +331,8 @@ func (s *mcpServer) serviceTools(ctx context.Context, worker bool) []mcpTool {
 			(!loaded || !list.LimitsManageable) {
 			continue
 		}
-		guide := mcpGuideTool(v.Name) || v.Name == sessiontools.CallMCPTool || worker && loaded && sessiontools.IsOps(v.Name)
+		guide := mcpGuideTool(v.Name) || v.Name == sessiontools.CallMCPTool ||
+			worker && loaded && (sessiontools.IsOps(v.Name) || sessiontools.IsPluginTool(v.Name))
 		if !guide && (worker || !loaded) {
 			continue
 		}
@@ -300,7 +350,11 @@ func (s *mcpServer) serviceToolsForHub(ctx context.Context) []mcpTool {
 func mcpServiceCatalogTools(list wire.MCPServicesList) []mcpTool {
 	tools := make([]mcpTool, 0, len(list.Tools))
 	for _, v := range list.Tools {
-		if len(v.Name) > 48 || !mcpServiceToolPattern.MatchString(v.Name) {
+		validName := mcpServiceToolPattern.MatchString(v.Name)
+		if v.Plugin != "" {
+			validName = mcpAddonToolPattern.MatchString(v.Name)
+		}
+		if len(v.Name) > 48 || !validName {
 			continue
 		}
 		var schema map[string]any
@@ -318,7 +372,7 @@ func mcpServiceCatalogTools(list wire.MCPServicesList) []mcpTool {
 
 func mcpGuideTool(name string) bool {
 	switch name {
-	case sessiontools.ReadSkill, sessiontools.ListSkills, sessiontools.ListMCPServices:
+	case sessiontools.ReadSkill:
 		return true
 	default:
 		return false

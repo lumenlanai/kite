@@ -69,13 +69,11 @@ func (c *recordCacheState) put(digest string, rec *wire.ConvRecord, size int) {
 }
 
 // serveRecordSnapshot 应答一次记录视图请求。守门与直播快照同一套（别人的会话一律 session_gone，不泄漏存在性）。
-func (a *App) serveRecordSnapshot(c convWaiter, cmd wire.ConvSnapshotRequest) {
+func (a *App) serveRecordSnapshot(ctx context.Context, c convWaiter, cmd wire.ConvSnapshotRequest) {
 	if c == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if snap, stored, code := a.readConversation(ctx, c.waiterActor(), cmd); stored {
+	if snap, stored, code := a.readConversation(ctx, callerOf(c), cmd); stored {
 		if code != "" {
 			a.denyConversationSnapshot("", c, cmd, code)
 		} else if f, err := wire.NewFrame(wire.TypeConvSnapshot, snap); err == nil {
@@ -83,6 +81,8 @@ func (a *App) serveRecordSnapshot(c convWaiter, cmd wire.ConvSnapshotRequest) {
 		}
 		return
 	}
+	started := time.Now()
+	defer func() { a.convStats.read("record", "", time.Since(started)) }()
 	rec, st, code := a.recordForActor(ctx, c.waiterActor(), cmd.SessionID)
 	if code != "" {
 		a.denyConversationSnapshot("", c, cmd, code)
@@ -195,12 +195,14 @@ func firstN(s string, n int) string {
 // recordSnapshotForTool 给 MCP read_conversation / list_conversation_utterances 取一窗已结束对话的记录（同步、不发帧）。
 // 窗口参数（beforeSeq / afterSeq / aroundSeq / limit）与导航索引请求都照 req；记录视图总带导航能力位。
 func (a *App) recordSnapshotForTool(ctx context.Context, actor string, req wire.ConvSnapshotRequest) (wire.ConvSnapshot, string) {
-	if snap, stored, code := a.readConversation(ctx, actor, req); stored {
+	if snap, stored, code := a.readConversation(ctx, convCaller{actor: actor, mcp: true}, req); stored {
 		if code != "" {
 			code = recordToolCode(code)
 		}
 		return snap, code
 	}
+	started := time.Now()
+	defer func() { a.convStats.read("record", "", time.Since(started)) }()
 	rec, st, code := a.recordForActor(ctx, actor, req.SessionID)
 	if code != "" {
 		return wire.ConvSnapshot{}, recordToolCode(code)

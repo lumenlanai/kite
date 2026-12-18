@@ -46,7 +46,10 @@ func init() {
 	dbpolicy.Register(dbpolicy.Table{Name: "journey_people", Class: "direct", Home: "sb", Note: "不缓存(流水)；正常；保留", Retention: "无（沿用现有业务生命周期；归属路核对保留期）", Reason: "journal", CrossCut: []dbpolicy.CrossRef{{File: "journey_repo.go", Kind: "read", Note: "存量横切引用；按所属路落实上下文标记"}}})
 
 	dbpolicy.Register(dbpolicy.Table{Name: "storage_archive_generations", Class: dbpolicy.Direct, Home: "sb", Note: "不缓存(状态机)；正常；保留", Retention: "无（沿用现有业务生命周期；归属路核对保留期）", Reason: "statemachine"})
-	dbpolicy.Register(dbpolicy.Table{Name: "storage_cleanup_tickets", Class: dbpolicy.Direct, Home: "sb", Note: "不缓存(状态机)；正常；保留", Retention: "无（沿用现有业务生命周期；归属路核对保留期）", Reason: "statemachine", CrossCut: []dbpolicy.CrossRef{{File: "action_project_api.go", Kind: "read", Note: "存量横切引用；按所属路落实上下文标记"}}})
+	dbpolicy.Register(dbpolicy.Table{Name: "storage_cleanup_tickets", Class: dbpolicy.Direct, Home: "sb", Note: "不缓存(状态机)；正常；保留", Retention: "无（沿用现有业务生命周期；归属路核对保留期）", Reason: "statemachine", CrossCut: []dbpolicy.CrossRef{
+		{File: "action_project_api.go", Kind: "read", Note: "存量横切引用；按所属路落实上下文标记"},
+		{File: "conv_store_mysql.go", Kind: dbpolicy.CrossRead, Note: "Check whether a purge ticket still covers a frozen conversation stream."},
+	}})
 	dbpolicy.Register(dbpolicy.Table{Name: "storage_file_audit", Class: dbpolicy.Direct, Home: "sb", Note: "不缓存(流水)；只写不读；保留：同上", Retention: "审计按设计只追加，沿用既有审计留证；本版不引入未经授权的裁剪", Reason: "journal"})
 	dbpolicy.Register(dbpolicy.Table{Name: "storage_file_keys", Class: dbpolicy.Direct, Home: "sb", Note: "不缓存(机密)；正常；保留", Retention: "无（沿用现有业务生命周期；归属路核对保留期）", Reason: "secret", CrossCut: []dbpolicy.CrossRef{{File: "storage_reference_queries.go", Kind: "read", Note: "CA2 原存储 JOIN 完整搬迁；只读游标经 NoStore Entity"}, {File: "storage_version_queries.go", Kind: "read", Note: "CA2 原存储 JOIN 完整搬迁；只读游标经 NoStore Entity"}, {File: "storage_reference_queries.go", Kind: "read", Note: "CA2 原存储 JOIN 完整搬迁；只读游标经 NoStore Entity"}}})
 	dbpolicy.Register(dbpolicy.Table{Name: "storage_purge_objects", Class: dbpolicy.Direct, Home: "sb", Note: "不缓存(队列)；正常；保留", Retention: "无（沿用现有业务生命周期；归属路核对保留期）", Reason: "queue"})

@@ -167,13 +167,20 @@ func (e *mcpEffective) tools(ctx context.Context, id string) ([]mcpCatalogTool, 
 	rows, err := e.app.mcp.store.listTools(ctx, id)
 	if err == nil {
 		for _, svc := range e.services {
-			if svc.ID == id && (svc.CatalogID == "aliyun" || svc.CatalogID == "cloudflare") {
-				rows, err = e.app.currentOpsBuiltinTools(svc, rows)
+			if svc.ID != id {
+				continue
+			}
+			if svc.AddonInstallID != "" {
+				install, loadErr := e.app.addons.getInstall(ctx, svc.AddonInstallID)
+				if loadErr != nil {
+					return nil, loadErr
+				}
+				rows, err = addonEffectiveTools(install, svc, rows)
 				if err != nil {
 					return nil, err
 				}
-				break
 			}
+			break
 		}
 		e.toolRows[id] = rows
 	}
@@ -198,7 +205,7 @@ func (e *mcpEffective) serviceAccess(ctx context.Context, s mcpService) (string,
 	if s.State == "disabled" {
 		return "disabled", mcpBinding{}, nil
 	}
-	if s.CatalogID != "" && !e.app.opsEnabled() {
+	if s.CatalogID != "" && s.AddonInstallID == "" && !e.app.opsEnabled() {
 		return "disabled", mcpBinding{}, nil
 	}
 	b, err := e.binding(ctx, s.ID)
@@ -245,12 +252,9 @@ func (e *mcpEffective) toolState(s mcpService, tool mcpCatalogTool, access strin
 }
 
 func (e *mcpEffective) lookupExposed(ctx context.Context, exposed string) (mcpService, mcpCatalogTool, error) {
-	name, _, ok := strings.Cut(exposed, "__")
-	if !ok {
-		return mcpService{}, mcpCatalogTool{}, mcpFailure("mcp_tool_not_found", "")
-	}
 	for _, service := range e.services {
-		if service.Name != name || e.serviceWinners[name] != service.Scope {
+		if e.serviceWinners[service.Name] != service.Scope ||
+			(service.AddonInstallID == "" && !strings.HasPrefix(exposed, service.Name+"__")) {
 			continue
 		}
 		tools, err := e.tools(ctx, service.ID)

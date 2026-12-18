@@ -66,6 +66,7 @@ func TestRecordSnapshotWebSocketAfterSessionEnd(t *testing.T) {
 						t.Fatal("not ended")
 					}
 					at := sess.EndedAt.Add(recordArrivalWindow() + time.Second)
+					waitUpgradeExecutorIdle(t, a, "m-record")
 					a.sessions.now = func() time.Time { return at }
 				}
 				read := func(want string) {
@@ -221,7 +222,7 @@ func TestRecordSnapshotAccessDenied(t *testing.T) {
 				}
 			}
 			waiter := newMCPConvWaiter(actor)
-			a.serveRecordSnapshot(waiter, wire.ConvSnapshotRequest{SessionID: "s-record", RequestID: "access-test", Record: true})
+			a.serveRecordSnapshot(t.Context(), waiter, wire.ConvSnapshotRequest{SessionID: "s-record", RequestID: "access-test", Record: true})
 			select {
 			case frame := <-waiter.ch:
 				var denied wire.ConvSnapshotDenied

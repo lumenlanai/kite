@@ -792,8 +792,12 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 		if !resume {
 			a.upgradeScheduler.completeStart(inbox.MachineID)
 		}
-		a.maybeDispatchDeferredUpgrade(inbox.MachineID)
+		a.wakeUpgrade(inbox.MachineID)
 	}()
+	if a.ignoreEndedStart(inbox.MachineID, event.SessionID, runID) {
+		// The run already ended: close it and refuse the reservation.
+		return terminalInboxPermanentAck("run_not_current")
+	}
 	switch a.admitSessionStartedLocked(inbox.MachineID, event, runID) {
 	case startedNACK:
 		return terminalInboxPermanentAck("run_not_current")
@@ -1152,7 +1156,7 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 	defer func() {
 		unlockLifecycle()
 		if retErr == nil {
-			a.maybeDispatchDeferredUpgradeLocked(inbox.MachineID)
+			a.wakeUpgrade(inbox.MachineID)
 		}
 		unlockMachine()
 		if failStarting {

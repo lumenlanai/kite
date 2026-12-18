@@ -142,7 +142,7 @@ func (a *App) readConversationFile(ctx context.Context, owner string, raw json.R
 	}
 	// Keys use the platform's case rules; preserve the requested spelling on wire.
 	rel := strings.Join(strings.Split(target, "/")[len(strings.Split(strings.TrimSuffix(root, "/"), "/")):], "/")
-	if _, allowed := a.fileGuardPolicy(owner, s.MachineID, s.Workspace, "file.read"); !allowed {
+	if _, code := a.fileGuardPolicy(owner, s.MachineID, s.Workspace, "file.read"); code != "" {
 		return nil, errors.New("scope_denied")
 	}
 	if !a.hub.DaemonSupportsFileReadExtract(s.MachineID) {

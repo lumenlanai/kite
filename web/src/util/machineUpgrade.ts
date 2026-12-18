@@ -32,9 +32,22 @@ const BADGES: Record<MachineUpgradeKind, { key: MessageKey; cls: string }> = {
 
 const DAY_MS = 24 * 3600_000
 
-export function machineUpdateBadge(m: Pick<Machine, 'updateState' | 'updateUnavailable' | 'updateLastRun' | 'upgradePendingTarget' | 'updateHeld' | 'owned' | 'online' | 'upgradeBlockersKnown'>, now = Date.now()): MachineUpdateBadge | null {
+/** 版本低于最低兼容版本时 relay 给的原因（机器离线后也保留）；没有就是 null。 */
+function belowMin(m: Pick<Machine, 'updateWaitingFor'>): { cause: string; target: string } | null {
+  const r = m.updateWaitingFor?.[0]
+  return r?.code === 'below_min_version' ? { cause: r.cause ?? '', target: r.target ?? '' } : null
+}
+
+export function machineUpdateBadge(m: Pick<Machine, 'updateWaitingFor' | 'updateState' | 'updateUnavailable' | 'updateLastRun' | 'upgradePendingTarget' | 'updateHeld' | 'owned' | 'online' | 'upgradeBlockersKnown'>, now = Date.now()): MachineUpdateBadge | null {
   const mk = (kind: MachineUpdateKind, key: MessageKey, shortKey: MessageKey, cls: string, open: MachineUpdateBadge['open'], n?: number): MachineUpdateBadge =>
     ({ kind, label: t(key, { n: n ?? 0 }), short: t(shortKey, { n: n ?? 0 }), cls, open })
+  // 版本太旧：自动更新中显示「正在更新」，没法自动更新或没成功显示「需要手动更新」；都没有可点的操作。
+  const low = belowMin(m)
+  if (low) {
+    return low.cause === 'cannot_self_update' || low.cause === 'update_failed'
+      ? mk('manual', 'dev.update.badge.manual', 'dev.update.badge.manual', 'up-update-manual', null)
+      : mk('installing', 'dev.update.badge.installing', 'dev.update.badge.installing', 'up-update-installing', null)
+  }
   const state = m.updateState
   const mine = m.owned !== false
   if (!state) {
@@ -109,11 +122,19 @@ export function updateWaitedText(since: string | undefined, now = Date.now()): s
 }
 
 /** 详情面板里「更新」块要说的那句话的键与参数；null = 没有要说的。 */
-export function machineUpdateNote(m: Pick<Machine, 'updateState' | 'updateUnavailable' | 'updateIdleSessions' | 'upgradeWaitingSessions' | 'upgradeBlockersKnown' | 'upgradePendingTarget' | 'updateScheduledUntil' | 'updateWindowUntil' | 'updateHeld'>): { key: MessageKey; params: Record<string, string | number> } | null {
+export function machineUpdateNote(m: Pick<Machine, 'updateState' | 'updateUnavailable' | 'updateIdleSessions' | 'upgradeWaitingSessions' | 'upgradeBlockersKnown' | 'upgradePendingTarget' | 'updateScheduledUntil' | 'updateScheduleMode' | 'updateWaitingFor' | 'updateWindowUntil' | 'updateHeld'>): { key: MessageKey; params: Record<string, string | number> } | null {
+  const low = belowMin(m)
+  if (low) {
+    const target = low.target
+    if (low.cause === 'cannot_self_update') return { key: 'dev.update.minVersion.cannotSelf', params: {} }
+    if (low.cause === 'update_failed') return { key: 'dev.update.minVersion.failed', params: { target } }
+    return target ? { key: 'dev.update.minVersion.updating', params: { target } } : { key: 'dev.update.minVersion.preparing', params: {} }
+  }
   const v = m.upgradePendingTarget ?? ''
+  if (m.updateWindowUntil || m.updateState === 'window') {
+    return { key: 'dev.update.window', params: { v, t: formatDateTime(m.updateWindowUntil, { year: undefined, month: undefined, day: undefined }) } }
+  }
   switch (m.updateState) {
-    case 'window':
-      return { key: 'dev.update.window', params: { v, t: formatDateTime(m.updateWindowUntil, { year: undefined, month: undefined, day: undefined }) } }
     case 'busy': {
       const n = m.upgradeBlockersKnown ? m.upgradeWaitingSessions : undefined
       if (m.updateHeld) return n ? { key: 'dev.update.held.busy', params: { n } } : { key: 'dev.update.manual.unknown', params: {} }
@@ -122,8 +143,12 @@ export function machineUpdateNote(m: Pick<Machine, 'updateState' | 'updateUnavai
     case 'idle':
       if (m.updateHeld) return m.updateIdleSessions ? { key: 'dev.update.held.idle', params: { n: m.updateIdleSessions } } : { key: 'dev.update.manual.unknown', params: {} }
       return m.updateIdleSessions ? { key: 'dev.update.idle', params: { n: m.updateIdleSessions } } : { key: 'dev.update.idleUnknown', params: {} }
-    case 'scheduled':
-      return { key: 'dev.update.scheduled', params: { v, t: formatDateTime(m.updateScheduledUntil, { year: undefined }) } }
+    case 'scheduled': {
+      if (m.updateScheduleMode === 'now') return { key: 'dev.update.scheduled.release', params: { v } }
+      const n = new Set(m.updateWaitingFor?.filter((r) => r.scope === 'scheduled' && r.sessionId && r.code !== 'stability').map((r) => r.sessionId)).size
+      const params = { v, t: formatDateTime(m.updateScheduledUntil, { year: undefined }) }
+      return n ? { key: n === 1 ? 'dev.update.scheduled.waiting.one' : 'dev.update.scheduled.waiting', params: { ...params, n } } : { key: 'dev.update.scheduled', params }
+    }
     case 'installing':
       return { key: 'dev.update.installing', params: { v } }
     case 'unavailable':

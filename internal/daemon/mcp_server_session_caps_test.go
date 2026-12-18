@@ -103,7 +103,7 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 				_, write := tools["reports__write"]
 				_, generic := tools[sessiontools.CallMCPTool]
 				_, guide := tools[sessiontools.ReadSkill]
-				_, registry := tools[sessiontools.ListMCPServices]
+				_, registry := tools[sessiontools.ListPlugins]
 				for _, ops := range sessiontools.OpsTools() {
 					_, offered := tools[ops.Name]
 					if offered != test.read {
@@ -243,7 +243,7 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 		})()
 		warmRemoteCatalog(server, ctx) // 这次读取失败，随即重试
 		localTools, _ := json.Marshal(hubLocal{server}.Tools(ctx))
-		for _, name := range []string{sessiontools.ReadSkill, sessiontools.ListSkills, sessiontools.ListMCPServices, sessiontools.CallMCPTool} {
+		for _, name := range []string{sessiontools.ReadSkill, sessiontools.ListPlugins, sessiontools.CallMCPTool} {
 			if !strings.Contains(string(localTools), name) {
 				t.Fatalf("guide %s missing after catalog failure: %s", name, localTools)
 			}
@@ -746,14 +746,14 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx := withMCPSessionID(t.Context(), "catalog-fixture")
 			link := &RelayLink{cfg: &Config{MachineID: "fixture"}, ctx: ctx, log: zap.NewNop(), remote: newRemoteInitiator(),
-				send: make(chan wire.Frame, 12), tunDone: make(chan struct{}), connectionGen: 1}
+				send: make(chan linkItem, 12), tunDone: make(chan struct{}), connectionGen: 1}
 			link.conversationToolsCap.Store(true)
 			link.mcpServicesOffered.Store(true)
 			link.mcpServices.retryDelays = []time.Duration{time.Second}
 			var currentServiceReads atomic.Int32
 			var failServicesOnce atomic.Bool
 			s := newMCPServer(link, link.log)
-			startStub := func(send <-chan wire.Frame, closed <-chan struct{}, revision string) {
+			startStub := func(send <-chan linkItem, closed <-chan struct{}, revision string) {
 				go func() {
 					for {
 						select {
@@ -822,7 +822,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			close(link.tunDone)
 			link.connectionGen++
 			link.tunDone = make(chan struct{})
-			link.send = make(chan wire.Frame, 12)
+			link.send = make(chan linkItem, 12)
 			link.mu.Unlock()
 			link.mcpServices.invalidate()
 			link.conversationTools.invalidate()
@@ -892,15 +892,23 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 // stalledRelayDelegate 是一个先不回话的 relay：open 关闭前每次请求都挂到 ctx 结束，并记下请求数。
 type stalledRelayDelegate struct {
 	*mockDelegate
-	calls atomic.Int32
-	open  chan struct{}
+	calls     atomic.Int32
+	open      chan struct{}
+	fleetOpen chan struct{}
 }
+
+const stalledRelayMachineName = "fixture-remote-catalog-machine"
 
 func (*stalledRelayDelegate) MCPServicesOffered() bool       { return true }
 func (*stalledRelayDelegate) ConversationToolsOffered() bool { return true }
 func (d *stalledRelayDelegate) RemoteList(ctx context.Context) (wire.RemoteListResponse, error) {
-	_, err := d.ActionCall(ctx, "", "", nil)
-	return wire.RemoteListResponse{}, err
+	d.calls.Add(1)
+	select {
+	case <-d.fleetOpen:
+	case <-ctx.Done():
+		return wire.RemoteListResponse{}, ctx.Err()
+	}
+	return wire.RemoteListResponse{Machines: []wire.RemoteMachineInfo{{MachineID: "m-fmcp", DisplayName: stalledRelayMachineName, Online: true}}}, nil
 }
 func (d *stalledRelayDelegate) ActionCall(ctx context.Context, _, method string, _ json.RawMessage) (wire.ActionToolResponse, error) {
 	d.calls.Add(1)
@@ -919,7 +927,7 @@ func (d *stalledRelayDelegate) ActionCall(ctx context.Context, _, method string,
 func TestMCPHandshakeNeverWaitsForRelay(t *testing.T) {
 	const sid = "s-fmcp"
 	for _, hub := range []bool{false, true} {
-		d := &stalledRelayDelegate{mockDelegate: &mockDelegate{}, open: make(chan struct{})}
+		d := &stalledRelayDelegate{mockDelegate: &mockDelegate{}, open: make(chan struct{}), fleetOpen: make(chan struct{})}
 		s := newMCPServer(d, nil)
 		ident, _, _ := s.identities.issue(sid, false)
 		ident.markAgentLocale("en")
@@ -945,14 +953,50 @@ func TestMCPHandshakeNeverWaitsForRelay(t *testing.T) {
 			}
 		})()
 		close(d.open)
-		warmRemoteCatalog(s, ctx) // 首次列出写出之后，连接补读缺的目录
+		timeout := time.NewTimer(2 * time.Second)
+		defer timeout.Stop()
+		pending := s.startRemoteCatalog(sid, "")
+		if len(pending) < 2 {
+			t.Fatalf("hub=%v: expected separate fleet and session catalog reads", hub)
+		}
+		for _, done := range pending[1:] {
+			select {
+			case <-done:
+			case <-timeout.C:
+				t.Fatalf("hub=%v: a session catalog did not refresh", hub)
+			}
+		}
+		// The notification can trail the read it belongs to (a read joined from the
+		// handshake, or its retry), so wait for it instead of sampling the channel.
+		for notified, deadline := false, time.After(5*time.Second); !notified || !strings.Contains(list(), "reports__read"); {
+			select {
+			case <-changed:
+				notified = true
+			case <-deadline:
+				t.Fatalf("hub=%v: service refresh did not change tools/list (list_changed seen: %v)", hub, notified)
+			}
+		}
+		for len(changed) > 0 {
+			<-changed
+		}
+		close(d.fleetOpen)
 		select {
 		case <-changed:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("hub=%v: no list_changed after the catalog arrived", hub)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("hub=%v: no list_changed after the fleet arrived", hub)
 		}
-		if second := list(); !strings.Contains(second, "reports__read") {
-			t.Fatalf("hub=%v: list after list_changed lacks the service tool: %s", hub, second)
+		var reply struct {
+			Result struct {
+				Tools []struct{ Name, Description string }
+			}
+		}
+		if err := json.Unmarshal([]byte(list()), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(reply.Result.Tools, func(tool struct{ Name, Description string }) bool {
+			return tool.Name == "kite_run_remote_shell" && strings.Contains(tool.Description, stalledRelayMachineName)
+		}) {
+			t.Fatalf("hub=%v: tools/list did not include the refreshed fleet in kite_run_remote_shell", hub)
 		}
 	}
 }

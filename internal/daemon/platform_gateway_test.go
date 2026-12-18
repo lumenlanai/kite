@@ -102,7 +102,7 @@ func checkGatewayTicketStaysInMemory(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runtime := &runtimeKeys{pool: pool, guard: guard}
-	link := &RelayLink{send: make(chan wire.Frame, 10), ctx: ctx, cfg: &Config{ContainerMode: true, ContainerID: "dc_gateway", Agents: []string{"deepseek-harness"}}, runtimeKeys: runtime, log: zap.NewNop()}
+	link := &RelayLink{send: make(chan linkItem, 10), ctx: ctx, cfg: &Config{ContainerMode: true, ContainerID: "dc_gateway", Agents: []string{"deepseek-harness"}}, runtimeKeys: runtime, log: zap.NewNop()}
 	link.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{stubGatewayPlugin{}})
 	apply := func(ticket, id string) {
 		t.Helper()

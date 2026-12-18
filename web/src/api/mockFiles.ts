@@ -72,10 +72,23 @@ const SRC_ENTRIES: FileEntry[] = [
 ]
 
 // mockFileTree 回演示文件树（根目录 + src 子目录）。
-export function mockFileTree(payload: { reqId: string; machineId: string; root: string; relPath?: string }): FileTreeResponse {
+export function mockFileTree(payload: { reqId: string; machineId: string; root: string; relPath?: string; known?: string }): FileTreeResponse {
   const rel = (payload.relPath ?? '').replace(/^\/+|\/+$/g, '')
   const entries = rel === 'src' ? SRC_ENTRIES : ROOT_ENTRIES
-  return { reqId: payload.reqId, machineId: payload.machineId, root: payload.root, relPath: rel, entries }
+  const version = mockTreeVersion(entries)
+  const head = { reqId: payload.reqId, machineId: payload.machineId, root: payload.root, relPath: rel, version }
+  // 带着上次的版本来、目录没变：只回「没变」，不再重传整列。
+  if (payload.known && payload.known === version) return { ...head, entries: [], unchanged: true }
+  return { ...head, entries }
+}
+
+// 演示用的目录版本：按名字、大小、修改时间、是否目录算一个摘要（真实的由那台电脑算）。
+function mockTreeVersion(entries: FileEntry[]): string {
+  let h = 0xcbf29ce4
+  for (const ch of [...entries].sort((a, b) => a.name.localeCompare(b.name)).map((e) => `${e.name}|${e.size}|${e.mtime}|${e.isDir}`).join('\n')) {
+    h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0
+  }
+  return h.toString(16).padStart(8, '0').repeat(2)
 }
 
 // mockFileStat：演示根目录里有的文件算「在」，其余算「不在」（与真实一样不报错、带上原因：根目录外 outside，其余 missing）。

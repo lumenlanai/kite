@@ -4,8 +4,6 @@ import "github.com/lumenlanai/kite/kit/agenttext"
 
 const (
 	CallMCPTool             = "kite_call_mcp_tool"
-	ListMCPServices         = "kite_list_mcp_services"
-	ListSkills              = "kite_list_skills"
 	ReadSkill               = "kite_read_skill"
 	GetMCPBindingLink       = "kite_get_mcp_binding_link"
 	PreviewMCPServiceChange = "kite_preview_mcp_service_change"
@@ -21,11 +19,6 @@ func MCPServiceTools() []Tool {
 	object := func() map[string]any { return map[string]any{"type": "object"} }
 	scope := func() map[string]any { return map[string]any{"type": "string", "enum": []string{"user"}} }
 	choices := func(options ...string) map[string]any { return map[string]any{"type": "string", "enum": options} }
-	scopeField := func(values ...string) map[string]any {
-		field := choices(values...)
-		field["description"] = agenttext.T(agenttext.ZH, "mcp.schema.scope", nil)
-		return field
-	}
 	scopeID := func() map[string]any {
 		return map[string]any{"type": "string", "description": agenttext.T(agenttext.ZH, "mcp.schema.scope_id", nil)}
 	}
@@ -63,30 +56,26 @@ func MCPServiceTools() []Tool {
 			},
 		},
 	}
-	return append([]Tool{
+	return append(append([]Tool{
 		def(GetMCPLimits, agenttext.T(agenttext.ZH, "mcp.limits.tool.get", nil), true, map[string]any{}),
 		def(PreviewMCPLimitsChange, agenttext.T(agenttext.ZH, "mcp.limits.tool.preview", nil), false, map[string]any{
 			"version": map[string]any{"type": "integer", "minimum": 0}, "values": limitValues,
 		}, "version", "values"),
 		def(CallMCPTool, agenttext.T(agenttext.ZH, "mcp.service.tool.call", nil), false,
 			map[string]any{"name": str(), "arguments": object()}, "name"),
-		def(ListMCPServices, agenttext.T(agenttext.ZH, "mcp.service.tool.list", nil), true,
-			map[string]any{"scope": scopeField("user", "team", "org"), "scopeId": scopeID()}),
-		def(ListSkills, agenttext.T(agenttext.ZH, "mcp.skill.tool.list", nil), true,
-			map[string]any{"scope": scopeField("user", "team", "org"), "scopeId": scopeID()}),
 		def(ReadSkill, agenttext.T(agenttext.ZH, "mcp.skill.tool.read", nil), true,
 			map[string]any{"name": str()}, "name"),
 		def(GetMCPBindingLink, agenttext.T(agenttext.ZH, "mcp.service.tool.binding", nil), true,
 			map[string]any{"serviceId": str()}, "serviceId"),
 		def(PreviewMCPServiceChange, agenttext.T(agenttext.ZH, "mcp.service.tool.preview", nil), false,
-			map[string]any{"op": choices("create", "update", "enable", "disable", "delete", "refresh", "disconnect", "set_egress"),
+			map[string]any{"op": choices("create", "update", "refresh", "disconnect", "set_egress"),
 				"scope": scope(), "serviceId": str(), "egressMachineId": str(), "service": service, "tools": map[string]any{"type": "array", "items": object()}, "change": mcpScopeChangeSchema()}, "op", "scope"),
 		def(GetMCPServiceChange, agenttext.T(agenttext.ZH, "mcp.service.tool.get_change", nil), true, map[string]any{"decisionId": str()}, "decisionId"),
 		def(PreviewSkillChange, agenttext.T(agenttext.ZH, "mcp.skill.tool.preview", nil), false,
-			map[string]any{"op": choices("create", "update", "enable", "disable", "delete"), "scope": scope(), "skillId": str(),
+			map[string]any{"op": choices("create", "update"), "scope": scope(), "skillId": str(),
 				"skill": object(), "change": mcpScopeChangeSchema()}, "op", "scope"),
 		def(GetSkillChange, agenttext.T(agenttext.ZH, "mcp.skill.tool.get_change", nil), true, map[string]any{"decisionId": str()}, "decisionId"),
-	}, OpsTools()...)
+	}, OpsTools()...), PluginTools()...)
 }
 
 func mcpScopeChangeSchema() map[string]any {
@@ -125,23 +114,23 @@ func MCPManagementSurfaceTools() []Tool {
 
 func IsMCPManagementSurface(name string) bool {
 	switch name {
-	case ListMCPServices, ListSkills, ReadSkill, GetMCPServiceChange, GetSkillChange, PreviewMCPServiceChange, PreviewSkillChange, CallMCPTool:
+	case ReadSkill, GetMCPServiceChange, GetSkillChange, PreviewMCPServiceChange, PreviewSkillChange, CallMCPTool:
 		return true
 	default:
-		return IsOps(name)
+		return IsOps(name) || IsPluginTool(name)
 	}
 }
 
 func IsMCPServiceRead(name string) bool {
 	switch name {
-	case GetMCPLimits, ListMCPServices, ListSkills, ReadSkill, GetMCPBindingLink, GetMCPServiceChange, GetSkillChange,
-		GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCatalog, ListOpsCredentials, GetOpsCall:
+	case GetMCPLimits, ReadSkill, GetMCPBindingLink, GetMCPServiceChange, GetSkillChange,
+		GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCredentials, GetOpsCall:
 		return true
 	default:
-		return false
+		return IsPluginTool(name) && !IsPluginChange(name)
 	}
 }
 
 func IsMCPServicePreview(name string) bool {
-	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == ConnectOpsService || name == SetOpsPolicy
+	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == SetOpsPolicy || IsPluginChange(name)
 }

@@ -18,6 +18,7 @@ import { DRAFT_MAX_BYTES, useSessionDraft, utf8Bytes } from '../../composables/u
 import { useSessionLifecycle } from '../../composables/useSessionLifecycle'
 import DraftConflictDialog from '../conv/DraftConflictDialog.vue'
 import { interpolate, locale, t, type MessageKey } from '../../i18n'
+import { startingElapsedText } from './chatDeliveryText'
 import { chatMessages } from '../../i18n/chat'
 import { chatAskMessages } from '../../i18n/chatAsk'
 import { chatStagedMessages } from '../../i18n/chatStaged'
@@ -126,6 +127,8 @@ const entry = computed(() => conv.entries[convKey(sid.value, props.source)])
 // 阶段（relay 状态机）：本轮失败时进程还在，输入框照常可发；只有真结束或电脑离线才挡。
 const phaseStore = useSessionPhaseStore()
 const phase = computed(() => phaseStore.phases[sid.value])
+// 补不上最新内容之后，阶段一变（新一轮开始、结束）就再试一次；补齐没卡住时这里什么都不做。
+watch(() => phase.value?.phase, () => conv.retrySync(convKey(sid.value, props.source)))
 // 对话页的状态（加载中 / 恢复中 / 空 / 读取失败 / 恢复失败 / 超时）只由这一个函数算（useConvPageState）。
 const page = useConvPageState({ source: () => props.source, sid, phase: () => phase.value?.phase, entry, resumeFailure: () => props.session.resumeFailure })
 // 占住对话区的整块说明（其余态交给 ChatView 或照常画对话）：记录还在整理 / 读不出来 / 已删除、续接超时。
@@ -237,6 +240,14 @@ const availability = computed<'ok' | 'terminalOnly' | 'degraded' | 'managedVersi
 // ── 条目：记录 + 本机刚发出的 ──
 const now = ref(Date.now())
 const clock = setInterval(() => (now.value = Date.now()), 5000)
+// 「正在启动 · 已等 X」每秒走一次：只在显示这一行的时候才转。
+const startClock = ref(Date.now())
+const startSeen = Date.now()
+let startTimer: ReturnType<typeof setInterval> | undefined
+function stopStartClock() {
+  if (startTimer !== undefined) clearInterval(startTimer)
+  startTimer = undefined
+}
 // 发送者本页还留着本地文件时给卡片一个预览地址（按文件在那台电脑上的绝对路径认）；别处没有就只画类型图标。
 const previews = new Map<string, string>()
 const previewOf = (path: string) => previews.get(path)
@@ -1022,6 +1033,21 @@ function onDrop(e: DragEvent) {
 
 // 对话还在启动：消息先收下，启动好了自动送出；这期间输入框照常可发，但同一条话不重复入队。
 const starting = computed(() => !isRecord.value && phase.value?.phase === 'preparing')
+// 已等多久：起点取最早那条消息（启动时一起交出的首条）的发出时刻，没有消息就取会话开始的时刻，都读不出来就取本页第一次看到它的时刻。
+const startingShown = computed(() => page.state.value === 'loading' && phase.value?.phase === 'preparing')
+const startingFrom = computed(() => {
+  const sent = deliveries.list(sid.value).map((d) => Date.parse(d.createdAt)).filter((n) => Number.isFinite(n))
+  if (sent.length) return Math.min(...sent)
+  const at = Date.parse(props.session.startedAt)
+  return Number.isFinite(at) ? at : startSeen
+})
+const startingWaited = computed(() => interpolate(chatWords.value.startingWaited, { elapsed: startingElapsedText(locale.value, Math.max(0, startClock.value - startingFrom.value)) }))
+watch(startingShown, (on) => {
+  stopStartClock()
+  if (!on) return
+  startClock.value = Date.now()
+  startTimer = setInterval(() => (startClock.value = Date.now()), 1000)
+}, { immediate: true })
 // 启动没成：对话已结束、还没有过任何一轮。说明原因并给「重新打开」（失败的消息各自在气泡上带重发）。
 const startFailed = computed(() => !isRecord.value && phase.value?.phase === 'ended' && !!phase.value.code && !entries.value.some((e) => e.kind === 'turn'))
 const sessionActions = useSessionActions()
@@ -1052,6 +1078,13 @@ const turnFailure = computed(() => {
   const f = failureShownOf(phase.value, phaseStore.failures[sid.value], lastTurnEndReason.value)
   return f && hostedContainer.value ? { ...f, code: hostedFailureCode(f.code, true) } : f
 })
+type PageIntent = { intent: true }
+function onOlder(o?: PageIntent) {
+  conv.loadOlder(sid.value, props.source, o)
+}
+function onNewer(o?: PageIntent) {
+  conv.loadNewer(sid.value, props.source, o)
+}
 function onFailureAction(a: DsrAction) {
   if (a === 'resend') {
     const failed = lastFailedDeliveryId()
@@ -1090,6 +1123,7 @@ const { lines: unappliedText } = useUnappliedToast(() => sid.value, {
 
 onBeforeUnmount(() => {
   clearInterval(clock)
+  stopStartClock()
   images.dispose()
   videos.dispose()
   for (const u of new Set(previews.values())) URL.revokeObjectURL(u)
@@ -1127,6 +1161,9 @@ onBeforeUnmount(() => {
       :geekless="geekless"
       :key-fill="keyFill"
       :older-more="(entry?.olderSeq ?? 0) > 0"
+      :older-held="!!entry?.prefetchHeld?.top"
+      :newer-held="!!entry?.prefetchHeld?.bottom"
+      :sync="entry?.sync ?? 'idle'"
       :loading-older="!!entry?.loadingOlder"
       :newer-more="(entry?.newerSeq ?? 0) > 0"
       :loading-newer="!!entry?.loadingNewer"
@@ -1180,8 +1217,9 @@ onBeforeUnmount(() => {
       @update-machine="goUpdateMachine(machineId)"
       @fill-key="onFillKey"
       @failure-action="onFailureAction"
-      @older="conv.loadOlder(sid, source)"
-      @newer="conv.loadNewer(sid, source)"
+      @older="onOlder"
+      @newer="onNewer"
+      @retry-sync="conv.retrySync(convKey(sid, source))"
       @jump="(seq: number) => conv.jumpTo(sid, source, seq)"
       @jump-clear="conv.clearJump(sid, source)"
       @latest="conv.backToLatest(sid, source)"
@@ -1233,7 +1271,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <p v-if="modeSwitch.state.value === 'failed' || modeSwitch.state.value === 'conflict'" class="cpn-mode-note" role="status" data-testid="chat-mode-note">{{ modeSwitch.note.value }}</p>
-        <p v-if="page.state.value === 'loading' && phase?.phase === 'preparing'" class="cpn-hint" role="status" data-testid="chat-starting">{{ chatWords.startingNotice }}</p>
+        <p v-if="startingShown" class="cpn-hint" role="status" data-testid="chat-starting">{{ startingWaited }}</p>
         <p v-else-if="startFailed" class="cpn-notice" role="alert" data-testid="chat-start-failed">
           <span>{{ chatWords.startFailedNotice }}</span>
           <button type="button" class="cpn-force" data-testid="chat-start-reopen" @click="onReopenStart">{{ chatWords.startFailedReopen }}</button>

@@ -1,7 +1,6 @@
 package relay
 
 import (
-	"context"
 	"time"
 
 	"go.uber.org/zap"
@@ -18,7 +17,7 @@ type updateWindow struct {
 type updateWindowClose string
 
 const (
-	updateWindowExpired    updateWindowClose = "expired"
+	updateWindowDeadline   updateWindowClose = "deadline"
 	updateWindowSkipped    updateWindowClose = "skipped"
 	updateWindowTargetGone updateWindowClose = "target_gone"
 	updateWindowHandedOff  updateWindowClose = "handed_off"
@@ -44,7 +43,7 @@ func (a *App) scheduleUpdateWindowRetryLocked(machineID string, delay time.Durat
 		state.windowRetry.Stop()
 	}
 	// poll-ok: activity changes drive dispatch; open, expiry and cooldown have one-shot deadlines.
-	state.windowRetry = time.AfterFunc(delay, func() { a.maybeDispatchDeferredUpgrade(machineID) })
+	state.windowRetry = a.upgradeAfterFunc(delay, func() { a.wakeUpgrade(machineID) })
 }
 
 func (a *App) maybeOpenUpdateWindowLocked(machineID, target string, now time.Time) {
@@ -53,13 +52,7 @@ func (a *App) maybeOpenUpdateWindowLocked(machineID, target string, now time.Tim
 	}
 	since, ok := a.upgradeWaiting.sinceOf(machineID, target)
 	if !ok {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		var err error
-		since, ok, err = a.upgradeWaiting.observe(ctx, machineID, true, false, now)
-		cancel()
-		if err != nil || !ok {
-			return
-		}
+		return
 	}
 	s := a.upgradeScheduler
 	s.mu.Lock()
@@ -68,7 +61,7 @@ func (a *App) maybeOpenUpdateWindowLocked(machineID, target string, now time.Tim
 		s.mu.Unlock()
 		return
 	}
-	openAt := since.Add(fleetUpdatePolicy.WindowAfter)
+	openAt := since.Add(a.updatePolicy.WindowAfter)
 	if state.window.cooldownUntil.After(openAt) {
 		openAt = state.window.cooldownUntil
 	}
@@ -78,11 +71,9 @@ func (a *App) maybeOpenUpdateWindowLocked(machineID, target string, now time.Tim
 		a.scheduleUpdateWindowRetryLocked(machineID, openAt.Sub(now))
 		return
 	}
-	state.window = updateWindow{id: uuid.NewString(), target: target, until: now.Add(fleetUpdatePolicy.WindowLength)}
+	state.window = updateWindow{id: uuid.NewString(), target: target, until: now.Add(a.updatePolicy.WindowLength)}
 	s.mu.Unlock()
-	a.scheduleUpdateWindowRetryLocked(machineID, fleetUpdatePolicy.WindowLength)
-	a.refreshMachineUpdateSnapshot(machineID, now)
-	a.broadcastFleet()
+	a.scheduleUpdateWindowRetryLocked(machineID, a.updatePolicy.WindowLength)
 }
 
 func (a *App) closeUpdateWindowLocked(machineID string, reason updateWindowClose, now time.Time) {
@@ -109,29 +100,47 @@ func (a *App) closeUpdateWindowLocked(machineID string, reason updateWindowClose
 	switch reason {
 	case updateWindowHandedOff:
 		state.window.handedOff = true
-	case updateWindowExpired, updateWindowSkipped:
-		state.window = updateWindow{cooldownUntil: now.Add(fleetUpdatePolicy.WindowCooldown)}
+	case updateWindowSkipped:
+		state.window = updateWindow{cooldownUntil: now.Add(a.updatePolicy.WindowCooldown)}
 	default:
 		state.window = updateWindow{}
 	}
-	s.mu.Unlock()
-
 	if reason != updateWindowHandedOff {
+		state.windowReleases = append(state.windowReleases, window.id)
+	}
+	s.mu.Unlock()
+	if reason == updateWindowSkipped {
+		a.scheduleUpdateWindowRetryLocked(machineID, a.updatePolicy.WindowCooldown)
+	}
+}
+
+func (a *App) flushUpgradeWindowReleases(machineID string) {
+	s := a.upgradeScheduler
+	s.mu.Lock()
+	state := s.stateLocked(machineID)
+	windows := state.windowReleases
+	state.windowReleases = nil
+	s.mu.Unlock()
+	for _, id := range windows {
 		for _, sid := range a.sessions.RunningByMachine(machineID) {
 			session, ok := a.sessions.Get(sid)
-			if !ok {
-				continue
-			}
-			if kind, _ := a.shutdownKindOf(session); kind != "" {
-				a.stagedKick(sid, "window:"+window.id, true)
+			if ok {
+				if kind, _ := a.shutdownKindOf(session); kind != "" {
+					a.stagedKick(sid, "window:"+id, true)
+				}
 			}
 		}
 	}
-	if reason == updateWindowExpired || reason == updateWindowSkipped {
-		a.scheduleUpdateWindowRetryLocked(machineID, fleetUpdatePolicy.WindowCooldown)
+}
+
+func (a *App) closeExpiredUpdateWindow(machineID string, expected updateWindow, now time.Time) {
+	unlock := a.lockMachineLifecycle(machineID)
+	window := a.upgradeScheduler.activeUpdateWindow(machineID)
+	if window.id == expected.id && !now.Before(window.until) {
+		a.closeUpdateWindowLocked(machineID, updateWindowDeadline, now)
 	}
-	a.refreshMachineUpdateSnapshot(machineID, now)
-	a.broadcastFleet()
+	unlock()
+	a.flushUpgradeWindowReleases(machineID)
 }
 
 // updateWindowHolds returns the window gating ordinary sends to this idle
@@ -141,7 +150,7 @@ func (a *App) updateWindowHolds(session Session) updateWindow {
 		return updateWindow{}
 	}
 	window := a.upgradeScheduler.activeUpdateWindow(session.MachineID)
-	if window.id == "" {
+	if window.id == "" || !a.sessions.now().Before(window.until) {
 		return updateWindow{}
 	}
 	if kind, _ := a.shutdownKindOf(session); kind == "" {

@@ -35,6 +35,7 @@ type OpsCatalogEntry struct {
 	Tools        []OpsToolView  `json:"tools"`
 	Help         LocalText      `json:"help"`
 	CloudServers bool           `json:"cloudServers,omitempty"`
+	PluginSource string         `json:"pluginSource,omitempty"`
 }
 
 type OpsEgress struct {

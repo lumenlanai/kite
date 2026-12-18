@@ -169,6 +169,11 @@
       "key": "internal/relay/app.go::sessionNativeQueues::process-cache",
       "category": "inflight",
       "reason": "那台电脑最近一次上报的原生排队快照（按对话），下一次快照覆盖或清空；不保存数据库实体副本，丢了只是少显示一次排队数。"
+    },
+    {
+      "key": "internal/relay/app.go::pendingStartKills::process-cache",
+      "category": "inflight",
+      "reason": "离线时关闭的启动中会话等 daemon 重连补发关闭的在途索引（会话 id → run id），hello 对账时清掉已不存在的项；不保存数据库实体副本。"
     }
   ]
 }

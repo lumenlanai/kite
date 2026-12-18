@@ -1,0 +1,169 @@
+<script setup lang="ts">
+// 插件详情（插件包与自建 · 服务），按参考图的节奏从上到下：
+// 头部（图标、名称、已下载标记、「更多」）→ 一句描述 → 提示条（有事要你做才有）→ 账号卡（插件包的凭据 / 自建服务的地址与登录）
+// →「概览 | 能做什么」两个页签 → 版本与运行信息。
+// 概览：插件自带的卡片、能做几件事、最近使用；能做什么：插件包按风险档位设定（与运维连接同一套），自建服务逐项列出。
+// 那件要你做的事只在提示条上有按钮，「更多」里不重复；提示一律浮层，提示前后任何一节的位置与高度不变。
+import { computed, ref } from 'vue'
+import PhraseText from '../PhraseText.vue'
+import { formatDate } from '../../util/datetime'
+import { lt, RISK_KEY } from '../../util/opsFormat'
+import type { OpsPolicy } from '../../wire/events'
+import type { PluginView } from '../../api/plugins'
+import OpsTierPicker from '../ops/OpsTierPicker.vue'
+import WbTabs from '../WbTabs.vue'
+import PluginCards from './PluginCards.vue'
+import PluginDetailHead from './PluginDetailHead.vue'
+import { audienceText, authText, pt, runOnText, sourceText, unreadable } from './pluginText'
+import { t, type MessageKey } from '../../i18n'
+
+const props = defineProps<{ plugin: PluginView }>()
+export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun'
+const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy] }>()
+
+const p = computed(() => props.plugin)
+const tools = computed(() => p.value.permissions.tools)
+const custom = computed(() => p.value.kind === 'custom_tools')
+const tab = ref<'overview' | 'abilities'>('overview')
+const tabs = computed(() => [
+  { key: 'overview', label: pt('plugins.detail.overview') },
+  { key: 'abilities', label: pt('plugins.detail.abilities'), count: tools.value.length || undefined },
+])
+
+const riskText = (r: string) => t((RISK_KEY as Record<string, MessageKey>)[r] ?? RISK_KEY.unrated)
+const policy = computed({ get: () => p.value.policy!, set: (v: OpsPolicy) => emit('policy', v) })
+const desc = computed(() => lt(p.value.description) || (custom.value ? sourceText(p.value) : ''))
+const info = computed(() => (p.value.kind === 'package' && p.value.source === 'third_party' ? pt('plugins.note.thirdParty') : ''))
+/** 概览里「能做什么」的一行：按风险档位数一数。 */
+const abilityLine = computed(() => {
+  const n: Record<string, number> = {}
+  for (const x of tools.value) n[x.risk] = (n[x.risk] ?? 0) + 1
+  return ['read', 'write', 'cost', 'delete', 'unrated'].filter((r) => n[r]).map((r) => `${riskText(r)} ${n[r]}`).join(' · ')
+})
+const signedIn = computed(() => p.value.credentialState === 'ready')
+/** 最近使用一行：哪个能力、什么时候；没有就是「还没用过」。 */
+const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.tool)} · ${formatDate(u.at)}` : '' })
+</script>
+
+<template>
+  <div class="pd" data-testid="plugin-detail" :data-kind="p.kind">
+    <PluginDetailHead :plugin="p" :desc="desc" :info="info" @act="(a) => emit('act', a)" />
+
+    <!-- 账号卡：插件包的凭据；自建服务的地址与登录。插件包不需要凭据时没有这张卡 -->
+    <section v-if="custom || p.credentialLabel" class="pd-card wb-card" data-testid="plugin-account">
+      <p class="pd-card-t">{{ pt(custom ? 'plugins.sec.connection' : 'plugins.sec.account') }}</p>
+      <template v-if="custom">
+        <div class="pd-acc"><span class="k">{{ pt('plugins.row.endpoint') }}</span><code class="pd-host">{{ p.custom?.endpointHost }}</code><span></span></div>
+        <div class="pd-acc">
+          <span class="k">{{ pt('plugins.row.auth') }}</span>
+          <span class="v">
+            <span v-if="p.custom?.authKind !== 'none'" class="wb-ico pd-ok" :class="{ no: !signedIn }" :style="{ '--src': `url(/icons/wb/${signedIn ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
+            {{ authText(p.custom?.authKind) }}<small v-if="p.credentialState === 'needs_binding'">{{ pt('plugins.row.authNotYet') }}</small><small v-else-if="signedIn && p.custom?.authKind !== 'none'">{{ pt('plugins.row.authDone') }}</small>
+          </span>
+          <button v-if="p.custom?.authKind === 'token' && p.credentialState !== 'needs_binding' && p.editable" type="button" class="wb-btn" @click="emit('act', 'edit')">{{ pt('plugins.row.replace') }}</button><span v-else></span>
+        </div>
+      </template>
+      <div v-else class="pd-acc">
+        <span class="wb-ico pd-ok" :class="{ no: !signedIn && p.credentialState !== 'none' }" :style="{ '--src': `url(/icons/wb/${signedIn || p.credentialState === 'none' ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
+        <span class="v"><b>{{ lt(p.credentialLabel!) }}</b><small>{{ pt('plugins.row.credentialFrom') }}</small></span>
+        <span></span>
+      </div>
+    </section>
+
+    <div class="pd-tabs"><WbTabs v-model="tab" :items="tabs" data-testid="plugin-tabs" /></div>
+
+    <!-- 概览 -->
+    <div v-if="tab === 'overview'" class="pd-pane" data-testid="plugin-overview">
+      <PluginCards :plugin="p" position="plugin_detail" />
+      <div class="wb-card pd-rows">
+        <div class="wb-row pd-row">
+          <span class="k">{{ pt('plugins.sec.abilities') }}</span>
+          <span class="v">{{ tools.length ? pt('plugins.abilities.count', { n: tools.length }) : pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine"><PhraseText :text="abilityLine" /></small></span>
+          <button v-if="tools.length" type="button" class="pd-link" @click="tab = 'abilities'">{{ pt('plugins.detail.seeAbilities') }}</button><span v-else></span>
+        </div>
+        <div class="wb-row pd-row">
+          <span class="k">{{ pt('plugins.sec.recent') }}</span>
+          <span class="v">{{ recent || pt('plugins.recent.none') }}</span>
+          <button type="button" class="pd-link" @click="emit('act', 'records')">{{ pt('plugins.act.records') }}</button>
+        </div>
+        <!-- 运维类插件：日常的费用、资源、操作记录与卡片按钮在运维页；这里只管装、卸、授权与版本（分工见运维页） -->
+        <div v-if="p.category === 'ops' && p.serviceId && p.state !== 'installing'" class="wb-row pd-row" data-testid="plugin-ops-row">
+          <span class="k">{{ pt('plugins.sec.ops') }}</span>
+          <span class="v">{{ pt('plugins.ops.line') }}</span>
+          <button type="button" class="pd-link" data-testid="plugin-go-ops" @click="emit('act', 'ops')">{{ pt('plugins.act.ops') }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 能做什么：插件包按风险档位设定（与运维连接同一套）；自建服务逐项列出，沿用它现有的设置，在「编辑」里改 -->
+    <div v-else class="pd-pane" data-testid="plugin-abilities">
+      <OpsTierPicker v-if="!custom && tools.length && p.policy" v-model="policy" :tools="tools" :readonly="p.state === 'revoked' || !p.editable" />
+      <ul v-else-if="tools.length" class="wb-card pd-tools" data-testid="plugin-tool-list">
+        <li v-for="x in tools" :key="x.name" class="pd-tool"><span>{{ lt(x.label) }}</span><span class="risk-pill" :data-r="x.risk">{{ riskText(x.risk) }}</span></li>
+      </ul>
+      <div v-else class="pd-none" data-testid="plugin-no-tools">
+        <span>{{ pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}</span>
+        <button v-if="unreadable(p) && p.editable" type="button" class="pd-link" @click="emit('act', 'refresh')">{{ pt('plugins.act.refresh') }}</button>
+      </div>
+    </div>
+
+    <!-- 版本与运行：参考图最下面的「版本」一块，我们把运行位置、会访问的地址也放在这里 -->
+    <dl class="pd-about" data-testid="plugin-rows">
+      <template v-if="custom">
+        <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
+        <div><dt>{{ pt('plugins.row.egress') }}</dt><dd>{{ runOnText(p) }}<small>{{ pt('plugins.row.egressHint') }}</small></dd><button v-if="p.editable" type="button" class="pd-link" @click="emit('act', 'edit')">{{ pt('plugins.row.change') }}</button></div>
+        <div><dt>{{ pt('plugins.row.audience') }}</dt><dd>{{ audienceText(p) }}<small v-if="p.custom?.audience.members">{{ pt('plugins.row.members', { n: p.custom.audience.members }) }}</small></dd></div>
+      </template>
+      <template v-else>
+        <div><dt>{{ pt('plugins.row.version') }}</dt><dd>{{ p.version }}<small v-if="p.source === 'third_party' && p.publisher">{{ pt('plugins.from', { who: p.publisher }) }}</small></dd></div>
+        <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
+        <div>
+          <dt>{{ pt('plugins.row.runOn') }}</dt><dd>{{ runOnText(p) }}<small v-if="p.runOn.kind === 'machine'">{{ pt('plugins.row.runOnMachineHint') }}</small></dd>
+          <button v-if="p.source !== 'third_party' && p.state !== 'revoked' && p.editable" type="button" class="pd-link" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
+        </div>
+        <div v-if="p.permissions.hosts.length"><dt>{{ pt('plugins.row.hosts') }}</dt><dd class="pd-hosts"><code v-for="h in p.permissions.hosts" :key="h" class="pd-host">{{ h }}</code></dd></div>
+      </template>
+    </dl>
+  </div>
+</template>
+
+<style scoped>
+.pd { display: flex; flex-direction: column; padding: 26px 0 28px; }
+.pd-card { margin-top: 18px; padding: 12px 14px; background: var(--paper); }
+.pd-card-t { margin: 0 0 8px; color: var(--ink); font-size: 13px; font-weight: 600; }
+.pd-acc { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 40px; padding: 6px 10px; border-radius: 8px; background: var(--paper-2); }
+.pd-acc + .pd-acc { margin-top: 6px; }
+.pd-acc .k { color: var(--ink-2); font-size: 12.5px; min-width: 5em; }
+.pd-acc .v { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-width: 0; font-size: 13px; color: var(--ink); }
+.pd-acc .v small { color: var(--ink-faint); font-size: 12px; }
+.pd-ok { color: var(--teal-ink, var(--azure-ink)); }
+.pd-ok.no { color: var(--gold-ink); }
+
+.pd-tabs { margin-top: 22px; }
+.pd-pane { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+.pd-rows { background: var(--paper); }
+.pd-row { grid-template-columns: 96px minmax(0, 1fr) auto; min-height: 48px; padding-top: 9px; padding-bottom: 9px; }
+.pd-row:hover { background: transparent; }
+.pd-row .k { color: var(--ink-2); font-size: 12.5px; }
+.pd-row .v { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; font-size: 13px; }
+.pd-row .v small { color: var(--ink-faint); font-size: 12px; }
+.pd-tools { margin: 0; padding: 0; list-style: none; background: var(--paper); }
+.pd-tool { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 6px 14px; border-top: 1px solid var(--line-2); font-size: 13px; color: var(--ink); }
+.pd-tool:first-child { border-top: 0; }
+.pd-none { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--ink-2); font-size: 13px; }
+
+/* 版本与运行：分隔线下一组键值，灰字小号，和参考图最下面的「版本」同一种分量 */
+.pd-about { margin: 26px 0 0; padding-top: 16px; border-top: 1px solid var(--line-2); display: flex; flex-direction: column; gap: 12px; }
+.pd-about > div { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; align-items: start; gap: 10px; }
+.pd-about dt { color: var(--ink-faint); font-size: 12px; padding-top: 1px; }
+.pd-about dd { margin: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; color: var(--ink); font-size: 13px; }
+.pd-about dd small { color: var(--ink-faint); font-size: 12px; }
+.pd-hosts { flex-direction: row !important; flex-wrap: wrap; gap: 6px !important; }
+.pd-host { display: inline-block; max-width: 100%; padding: 1px 8px; border-radius: 6px; background: var(--paper-3); font-size: 12px; overflow-wrap: anywhere; }
+.pd-link { border: 0; background: none; padding: 2px 4px; color: var(--azure-ink); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; border-radius: 6px; }
+.pd-link:hover { background: var(--azure-wash); }
+@media (max-width: 680px) {
+  .pd-row, .pd-about > div { grid-template-columns: 1fr auto; }
+  .pd-row .k, .pd-about dt { grid-column: 1 / -1; }
+}
+</style>

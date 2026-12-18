@@ -92,9 +92,6 @@
       "name": "kite_close_session"
     },
     {
-      "name": "kite_connect_ops_service"
-    },
-    {
       "name": "kite_create_action_draft"
     },
     {
@@ -195,6 +192,9 @@
     },
     {
       "name": "kite_get_ops_overview"
+    },
+    {
+      "name": "kite_get_plugin"
     },
     {
       "name": "kite_get_project"
@@ -302,6 +302,9 @@
       "name": "kite_install_agent"
     },
     {
+      "name": "kite_install_plugin"
+    },
+    {
       "name": "kite_interrupt_session"
     },
     {
@@ -359,16 +362,10 @@
       "name": "kite_list_machines"
     },
     {
-      "name": "kite_list_mcp_services"
-    },
-    {
       "name": "kite_list_member_events"
     },
     {
       "name": "kite_list_ops_calls"
-    },
-    {
-      "name": "kite_list_ops_catalog"
     },
     {
       "name": "kite_list_ops_credentials"
@@ -378,6 +375,9 @@
     },
     {
       "name": "kite_list_ops_tools"
+    },
+    {
+      "name": "kite_list_plugins"
     },
     {
       "name": "kite_list_project_plans"
@@ -396,9 +396,6 @@
     },
     {
       "name": "kite_list_sessions"
-    },
-    {
-      "name": "kite_list_skills"
     },
     {
       "name": "kite_list_ssh_servers"
@@ -653,6 +650,9 @@
       "name": "kite_search_memory"
     },
     {
+      "name": "kite_search_plugins"
+    },
+    {
       "name": "kite_send_queued_now"
     },
     {
@@ -681,6 +681,9 @@
     },
     {
       "name": "kite_set_ops_policy"
+    },
+    {
+      "name": "kite_set_plugin_state"
     },
     {
       "name": "kite_set_ssh_server_state"
@@ -728,6 +731,9 @@
       "name": "kite_undo_staged_merge"
     },
     {
+      "name": "kite_uninstall_plugin"
+    },
+    {
       "name": "kite_update_action_criteria_status"
     },
     {
@@ -747,6 +753,9 @@
     },
     {
       "name": "kite_update_ssh_server"
+    },
+    {
+      "name": "kite_upgrade_plugin"
     },
     {
       "name": "kite_upload_session_attachment"

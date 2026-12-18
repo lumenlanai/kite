@@ -78,18 +78,6 @@ func newDispatchBackoff() *dispatchBackoff {
 	return &dispatchBackoff{last: make(map[string]time.Time)}
 }
 
-// ready only checks the recent-send window. sendUpgradeForceLocked records the
-// send after enqueue succeeds, so a disconnect cannot consume the retry budget.
-func (b *dispatchBackoff) ready(machineID, target string, now time.Time) bool {
-	key := machineID + "\x00" + target
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if ts, ok := b.last[key]; ok && now.Sub(ts) < upgradeDispatchBackoff {
-		return false
-	}
-	return true
-}
-
 func (b *dispatchBackoff) mark(machineID, target string, now time.Time) {
 	key := machineID + "\x00" + target
 	b.mu.Lock()

@@ -11,8 +11,7 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/internal/relay/opscatalog"
-	"github.com/lumenlanai/kite/internal/relay/opsconn"
+
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -44,11 +43,11 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 	type item struct {
 		svc     mcpService
 		binding mcpBinding
-		entry   opscatalog.Entry
+		entry   ext.OpsCatalogEntry
 	}
 	var items []item
 	for _, svc := range e.services {
-		entry, found := a.mcp.catalog.Find(svc.CatalogID)
+		entry, found := a.opsCatalogEntryFor(ctx, svc)
 		if !found || scope != "" && scope != string(svc.Scope) {
 			continue
 		}
@@ -90,7 +89,56 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 	return view, nil
 }
 
-func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry opscatalog.Entry, refresh bool) wire.OpsConnection {
+func (a *App) opsCatalogEntryFor(ctx context.Context, service mcpService) (ext.OpsCatalogEntry, bool) {
+	if service.AddonInstallID == "" {
+		return ext.OpsCatalogEntry{}, false
+	}
+	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	if err != nil {
+		return ext.OpsCatalogEntry{}, false
+	}
+	manifest, err := install.manifest()
+	if err != nil || manifest.Category != "ops" {
+		return ext.OpsCatalogEntry{}, false
+	}
+	return a.opsOverlay(manifest.OpsEntry(install.Source, install.RunKind)), true
+}
+
+func (a *App) opsOverlay(entry ext.OpsCatalogEntry) ext.OpsCatalogEntry {
+	if a.addonOpsOverlay != nil {
+		for _, projected := range a.addonOpsOverlay([]ext.OpsCatalogEntry{entry}) {
+			if projected.ID == entry.ID {
+				return projected
+			}
+		}
+	}
+	return entry
+}
+
+func opsCredentialSpec(entry ext.OpsCatalogEntry) ext.OpsCredentialSpec {
+	spec := ext.OpsCredentialSpec{Type: entry.Auth.CredentialType, Fields: make(map[string]string, len(entry.Auth.Fields))}
+	for _, field := range entry.Auth.Fields {
+		spec.Fields[field.Key] = field.VaultField
+	}
+	return spec
+}
+
+func (a *App) opsCatalogCandidate(ctx context.Context, name string) (addonCandidate, ext.OpsCatalogEntry, error) {
+	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: name})
+	if err != nil {
+		return candidate, ext.OpsCatalogEntry{}, err
+	}
+	if candidate.Manifest.Category != "ops" {
+		return candidate, ext.OpsCatalogEntry{}, mcpFailure("ops_catalog_unknown", "catalogId")
+	}
+	options := addonRunOptions(candidate)
+	if len(options) == 0 {
+		return candidate, ext.OpsCatalogEntry{}, mcpFailure("plugin_run_location_not_allowed", "")
+	}
+	return candidate, a.opsOverlay(candidate.Manifest.OpsEntry(wire.PluginSource(candidate.Release.Source), options[0])), nil
+}
+
+func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry ext.OpsCatalogEntry, refresh bool) wire.OpsConnection {
 	key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.UpdatedAt}
 	cache := &a.mcp.overview
 	now := time.Now()
@@ -113,6 +161,14 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		view.Egress.Online = state == "online"
 		egressOffline = state == "offline"
 	}
+	if svc.AddonInstallID != "" {
+		if install, err := a.addons.getInstall(ctx, svc.AddonInstallID); err == nil && install.RunKind == "machine" {
+			machineID := install.RunMachineID.String
+			online := a.hub != nil && a.hub.DaemonOnline(machineID)
+			view.Egress = &wire.OpsEgress{MachineID: machineID, MachineName: a.machineDisplayName(machineID), Online: online}
+			egressOffline = !online
+		}
+	}
 	if svc.State == "disabled" {
 		view.Health = "disabled"
 		return view
@@ -130,7 +186,18 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	var probeErr error
 	var group sync.WaitGroup
 	call := func(tool string) (json.RawMessage, error) {
-		return a.mcp.upstream.opsVendorCall(ctx, svc, member, credential, current.UpdatedAt, tool, nil, callID)
+		call := opsCall{ID: callID, Member: member, Risk: "read", Via: "internal"}
+		result, err := a.executeAddonTool(ctx, call, svc, mcpCatalogTool{Name: tool, Risk: "read"}, nil, false, credential, current, nil)
+		if err != nil {
+			return nil, err
+		}
+		var frame struct {
+			Data json.RawMessage `json:"structuredContent"`
+		}
+		if json.Unmarshal(result, &frame) != nil || !json.Valid(frame.Data) {
+			return nil, errMCPBadResponse
+		}
+		return frame.Data, nil
 	}
 	if entry.Probe != "" {
 		group.Go(func() {
@@ -256,9 +323,7 @@ func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, p
 		return "disabled", ""
 	}
 	code := opsFailureCode(probeErr)
-	var upstream *opsconn.UpstreamError
 	if binding.State == "expired" || code == "mcp_binding_expired" || code == "mcp_credential_gone" || code == "ops_permission_denied" ||
-		errors.As(probeErr, &upstream) && (upstream.Status == http.StatusUnauthorized || upstream.Status == http.StatusForbidden) ||
 		mcpUpstreamStatus(probeErr, http.StatusUnauthorized) || mcpUpstreamStatus(probeErr, http.StatusForbidden) {
 		return "auth_failed", code
 	}
@@ -285,7 +350,7 @@ func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, p
 	if egressOffline {
 		return "unreachable", "egress_offline"
 	}
-	if svc.CatalogID == "volcengine" && view.Billing != nil && view.Billing.Status == "unreachable" {
+	if view.Billing != nil && view.Billing.Status == "unreachable" {
 		return "partial", ""
 	}
 	if probeErr != nil || view.Egress != nil && !view.Egress.Online {
@@ -320,16 +385,16 @@ func opsBlockStatus(err error) string {
 	return "unreachable"
 }
 
-func (a *App) visibleOpsConnection(ctx context.Context, member, id string) (mcpService, mcpBinding, opscatalog.Entry, error) {
+func (a *App) visibleOpsConnection(ctx context.Context, member, id string) (mcpService, mcpBinding, ext.OpsCatalogEntry, error) {
 	e, err := a.resolveMCP(ctx, member)
 	if err != nil {
-		return mcpService{}, mcpBinding{}, opscatalog.Entry{}, err
+		return mcpService{}, mcpBinding{}, ext.OpsCatalogEntry{}, err
 	}
 	for _, svc := range e.services {
 		if svc.ID != id {
 			continue
 		}
-		entry, defined := a.mcp.catalog.Find(svc.CatalogID)
+		entry, defined := a.opsCatalogEntryFor(ctx, svc)
 		access, binding, err := e.serviceAccess(ctx, svc)
 		if err != nil {
 			return svc, binding, entry, err
@@ -338,7 +403,7 @@ func (a *App) visibleOpsConnection(ctx context.Context, member, id string) (mcpS
 			return svc, binding, entry, nil
 		}
 	}
-	return mcpService{}, mcpBinding{}, opscatalog.Entry{}, mcpFailure("mcp_service_not_found", "")
+	return mcpService{}, mcpBinding{}, ext.OpsCatalogEntry{}, mcpFailure("mcp_service_not_found", "")
 }
 
 func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string, who *mcpCaller) (wire.OpsResources, error) {
@@ -386,7 +451,7 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 	}
 	if executionErr != nil {
 		code := opsFailureCode(executionErr)
-		if errors.Is(executionErr, opsconn.ErrInput) {
+		if code == "mcp_input_invalid" || code == "invalid_arguments" {
 			return view, mcpFailure(code, opsInputField(executionErr))
 		}
 		return wire.OpsResources{Status: opsBlockStatus(executionErr), Code: code, Rows: []wire.OpsResource{}}, nil

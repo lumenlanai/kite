@@ -188,12 +188,17 @@ type ingestPoint struct {
 }
 
 type ingestProjection struct {
-	cursor    wire.ConvCursor
-	current   ingestPoint
-	source    map[string]ingestPoint
-	dirty     map[string]struct{} // changed items and open items that may become final
-	published map[string]int64
-	committed map[string]wire.ConvSeqID
+	cursor       wire.ConvCursor
+	current      ingestPoint
+	source       map[string]ingestPoint
+	dirty        map[string]struct{} // changed items and open items that may become final
+	published    map[string]int64
+	committed    map[string]wire.ConvSeqID
+	rebuildCarry bool
+	settled      bool
+	holding      bool                // HoldCommitted is on
+	carried      map[string]struct{} // matched to a committed version while rebuildCarry is on
+	reanchor     []wire.ConvReanchor
 	// notified holds final items handed to the uploader whose notification
 	// has not returned yet; a batch cursor must not pass them.
 	notified map[int64]string
@@ -218,28 +223,44 @@ func newIngestProjection(cursor wire.ConvCursor) *ingestProjection {
 type IngestProgress struct {
 	Final         []int64
 	Hides         []wire.ConvSeqRange
+	Reanchor      []wire.ConvReanchor
 	Rebuild       *wire.ConvRebuild
+	Settled       bool
+	Resets        uint64
 	MissingParent string
 	TurnEnded     bool
 }
 
-func (s *store) ingestProgress() *IngestProgress {
+func (s *store) ingestProgress(include func(wire.ConvItem) bool) *IngestProgress {
 	i := s.ingest
-	if i == nil || len(i.dirty) == 0 && len(i.hides) == 0 && !i.advanced && i.parent == "" {
+	if i == nil || len(i.dirty) == 0 && len(i.hides) == 0 && len(i.reanchor) == 0 && !i.advanced && !i.settled && i.parent == "" {
 		return nil
 	}
-	out := &IngestProgress{Hides: i.hides, MissingParent: i.parent}
+	out := &IngestProgress{Hides: i.hides, Reanchor: i.reanchor, Settled: i.settled, MissingParent: i.parent}
 	for id := range i.dirty {
 		it := s.get(id)
+		if it != nil && include != nil && !include(*it) {
+			delete(i.dirty, id)
+			continue
+		}
 		if it == nil || !s.finalLocked(it) {
 			continue
 		}
 		delete(i.dirty, id)
 		if committed, replayed := i.committed[itemIDHash(id)]; replayed {
+			if it.Ver <= committed.Ver && i.holding {
+				continue // a later replayed update of the item is compared again
+			}
 			delete(i.committed, itemIDHash(id))
 			if it.Ver <= committed.Ver {
 				it.Ver = committed.Ver
 				i.published[id] = committed.Ver
+				if i.rebuildCarry {
+					if i.carried == nil {
+						i.carried = make(map[string]struct{})
+					}
+					i.carried[id] = struct{}{}
+				}
 				continue
 			}
 		}
@@ -250,7 +271,8 @@ func (s *store) ingestProgress() *IngestProgress {
 		}
 	}
 	sort.Slice(out.Final, func(a, b int) bool { return out.Final[a] < out.Final[b] })
-	i.hides, i.parent, i.advanced = nil, "", false
+	i.hides, i.reanchor, i.parent, i.advanced = nil, nil, "", false
+	i.settled = false
 	return out
 }
 

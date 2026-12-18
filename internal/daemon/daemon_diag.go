@@ -32,7 +32,7 @@ const (
 type linkDiagState struct {
 	epoch                       uint64
 	since                       time.Time
-	send                        <-chan wire.Frame
+	send                        <-chan linkItem
 	lastHeartbeatAt, lastPongAt atomic.Int64
 	inbound                     atomic.Pointer[inboundQueue]
 	blockers                    atomic.Pointer[blockerSnap]
@@ -151,7 +151,7 @@ func collectDiagSummary(l *RelayLink, now time.Time, signals stallSignalSet) dia
 		Shape: map[string]int{
 			"entries": shape.Entries, "held": shape.Held, "fpSessions": shape.FPSessions, "fpLens": shape.FPLens,
 			"legacyGroups": shape.LegacyGroups, "machineLens": shape.MachineLens, "taintScopes": shape.TaintScopes,
-			"taintsMaxPerScope": shape.TaintsMaxPerScope, "coversMax": shape.CoversMax,
+			"taintsMaxPerScope": shape.TaintsMaxPerScope,
 		}}
 	scans := guard.Inflight()
 	sort.Slice(scans, func(i, j int) bool { return scans[i].Took > scans[j].Took })
@@ -526,7 +526,6 @@ type diagGrowthSummary struct {
 	OutboxWatermarks  int           `json:"outboxWatermarks"`
 	OutboxEpoch       bool          `json:"outboxEpoch"`
 	TaintScopes       int           `json:"taintScopes"`
-	CoversMax         int           `json:"coversMax"`
 }
 
 type diagUpgradeSummary struct {
@@ -554,7 +553,7 @@ func (l *RelayLink) collectOutboxDiag(now time.Time) diagOutboxSummary {
 }
 
 func (l *RelayLink) collectGrowthDiag(guard diagGuardSummary) diagGrowthSummary {
-	out := diagGrowthSummary{TaintScopes: guard.Shape["taintScopes"], CoversMax: guard.Shape["coversMax"]}
+	out := diagGrowthSummary{TaintScopes: guard.Shape["taintScopes"]}
 	if box := l.eventOutboxDiag.Load(); box != nil {
 		if shape := box.diagShape.Load(); shape != nil {
 			out.OutboxWatermarks, out.OutboxEpoch = shape.watermarks, shape.epoch

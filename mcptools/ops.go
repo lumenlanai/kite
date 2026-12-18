@@ -7,10 +7,8 @@ const (
 	ListOpsResources   = "kite_list_ops_resources"
 	ListOpsTools       = "kite_list_ops_tools"
 	ListOpsCalls       = "kite_list_ops_calls"
-	ListOpsCatalog     = "kite_list_ops_catalog"
 	ListOpsCredentials = "kite_list_ops_credentials"
 	GetOpsCall         = "kite_get_ops_call"
-	ConnectOpsService  = "kite_connect_ops_service"
 	SetOpsPolicy       = "kite_set_ops_policy"
 )
 
@@ -47,18 +45,15 @@ func OpsTools() []Tool {
 		def(ListOpsResources, agenttext.T(agenttext.ZH, "tool.list_ops_resources.desc", nil), true, []string{"serviceId", "kind", "cursor"}, []string{"serviceId"}),
 		def(ListOpsTools, agenttext.T(agenttext.ZH, "ops.tool.list_tools", nil), true, nil, nil),
 		def(ListOpsCalls, agenttext.T(agenttext.ZH, "tool.list_ops_calls.desc", nil), true,
-			[]string{"serviceId", "member", "sessionId", "actionId", "since", "cursor"}, nil),
-		def(ListOpsCatalog, agenttext.T(agenttext.ZH, "tool.list_ops_catalog.desc", nil), true, nil, nil),
-		def(ListOpsCredentials, agenttext.T(agenttext.ZH, "tool.list_ops_credentials.desc", nil), true, []string{"catalogId", "cursor"}, []string{"catalogId"}),
+			[]string{"serviceId", "installId", "member", "sessionId", "actionId", "since", "cursor"}, nil),
+		def(ListOpsCredentials, agenttext.T(agenttext.ZH, "tool.list_ops_credentials.desc", nil), true, []string{"plugin", "cursor"}, []string{"plugin"}),
 		def(GetOpsCall, agenttext.T(agenttext.ZH, "tool.get_ops_call.desc", nil), true, []string{"callId"}, []string{"callId"}),
-		def(ConnectOpsService, agenttext.T(agenttext.ZH, "tool.connect_ops_service.desc", nil), false,
-			[]string{"catalogId", "scope", "reason", "credentialId"}, []string{"catalogId", "reason"}),
 	}
 }
 
 func IsOps(name string) bool {
 	switch name {
-	case GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCatalog, ListOpsCredentials, GetOpsCall, ConnectOpsService, SetOpsPolicy:
+	case GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCredentials, GetOpsCall, SetOpsPolicy:
 		return true
 	}
 	return false

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -279,7 +280,19 @@ func TestSkillSectionEnumFollowsEditionSkill(t *testing.T) {
 		var reply wire.ActionToolResponse
 		var section sessiontools.ProductSkill
 		// The relay also accepts each ID on the daemon's tool-call channel.
-		mcpCheck.NoError(t, peer.Expect(t, wire.TypeActionToolResponse).Decode(&reply))
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			frame, err := peer.ReadUntil(deadline)
+			var viewers wire.SessionViewers
+			if err == nil && frame.Type == wire.TypeSessionViewers && frame.Decode(&viewers) == nil && viewers.SessionID == sid {
+				continue
+			}
+			if err != nil || frame.Type != wire.TypeActionToolResponse {
+				t.Fatalf("want frame %s, got %s: %v", wire.TypeActionToolResponse, frame.Type, err)
+			}
+			mcpCheck.NoError(t, frame.Decode(&reply))
+			break
+		}
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.ErrorCode, reply.Message)
 		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &section))
 		mcpCheck.Equal(t, []string{id}, ids(section))

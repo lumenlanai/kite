@@ -12,7 +12,6 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/lumenlanai/kite/internal/updatepolicy"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
@@ -20,15 +19,10 @@ import (
 
 // upgrade_waiting.go —— 升级饥饿：一直有会话在跑的机器按「空下来再更新」可能永远等不到空窗
 // （协调者常驻的 Linux 停在 两天，新能力一直到不了）。不替用户结束会话；等待超过
-// upgradeWaitingNoticeAfter 后，主动告诉用户一次，指向机群里已有的「现在更新」（会在更新后接回支持接续的对话）。
-
-var upgradeWaitingNoticeAfter = updatepolicy.BusyNotice
+// BusyNotice 配置的时长后，主动告诉用户一次，指向机群里已有的「现在更新」（会在更新后接回支持接续的对话）。
 
 // TypeUpgradeWaiting 是「有一台机器在等更新」的站内通知类型。
 const TypeUpgradeWaiting = "machine.upgrade_waiting"
-
-// upgradeWaitingRenotifyAfter：同一台机器两次提醒之间至少隔这么久（目标版本按天多次更新时不至于每发一版就提醒一次）。
-var upgradeWaitingRenotifyAfter = updatepolicy.Renotify
 
 // upgradeWaitRecord 是一台机器的等待记录。
 type upgradeWaitRecord struct {
@@ -40,6 +34,7 @@ type upgradeWaitRecord struct {
 	IdleSince      time.Time
 	ScheduledBy    string
 	ScheduledUntil time.Time
+	ScheduleMode   string
 	ScheduleRunID  string
 }
 
@@ -65,13 +60,20 @@ type upgradeWaitingTracker struct {
 	reasonWake     chan struct{}
 	reasons        map[string]*updateWaitReasons
 	pendingReasons map[string]*updateWaitReasons
+	pendingNotices map[string]notify.EmitInput
+}
+
+func (u *upgradeWaitingTracker) schedule(machineID string) upgradeWaitRecord {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.rows[machineID]
 }
 
 func (u *upgradeWaitingTracker) load(ctx context.Context) error {
 	if u.db == nil {
 		return nil
 	}
-	rows, err := u.db.QueryContext(ctx, `SELECT machine_id, since, notified_target, notified_at, state, state_since, scheduled_by, scheduled_until, schedule_run_id, wait_reasons, last_wait_reasons FROM machine_upgrade_waiting`)
+	rows, err := u.db.QueryContext(ctx, `SELECT machine_id, since, notified_target, notified_at, state, state_since, scheduled_by, scheduled_until, schedule_run_id, wait_reasons, last_wait_reasons, COALESCE((SELECT mode FROM machine_update_runs WHERE run_id=machine_upgrade_waiting.schedule_run_id),'') FROM machine_upgrade_waiting`)
 	if err != nil {
 		return err
 	}
@@ -82,9 +84,9 @@ func (u *upgradeWaitingTracker) load(ctx context.Context) error {
 		var id, target string
 		var since time.Time
 		var notified, stateSince, scheduledUntil sql.NullTime
-		var state, scheduledBy, runID string
+		var state, scheduledBy, runID, mode string
 		var currentReasons, lastReasons []byte
-		if err := rows.Scan(&id, &since, &target, &notified, &state, &stateSince, &scheduledBy, &scheduledUntil, &runID, &currentReasons, &lastReasons); err != nil {
+		if err := rows.Scan(&id, &since, &target, &notified, &state, &stateSince, &scheduledBy, &scheduledUntil, &runID, &currentReasons, &lastReasons, &mode); err != nil {
 			return err
 		}
 		if len(currentReasons) > 0 || len(lastReasons) > 0 {
@@ -104,7 +106,7 @@ func (u *upgradeWaitingTracker) load(ctx context.Context) error {
 		if !validUpgradeWaitingState(state) {
 			return fmt.Errorf("invalid machine update state %q for %s", state, id)
 		}
-		loaded[id] = upgradeWaitRecord{Since: since.UTC(), NotifiedTarget: target, NotifiedAt: notified.Time.UTC(), State: state, StateSince: stateSince.Time.UTC(), ScheduledBy: scheduledBy, ScheduledUntil: scheduledUntil.Time.UTC(), ScheduleRunID: runID}
+		loaded[id] = upgradeWaitRecord{Since: since.UTC(), NotifiedTarget: target, NotifiedAt: notified.Time.UTC(), State: state, StateSince: stateSince.Time.UTC(), ScheduledBy: scheduledBy, ScheduledUntil: scheduledUntil.Time.UTC(), ScheduleRunID: runID, ScheduleMode: mode}
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -179,6 +181,9 @@ func (u *upgradeWaitingTracker) observe(ctx context.Context, machineID string, w
 	rec, ok := u.rows[machineID]
 	switch {
 	case current:
+		if rec.ScheduleRunID != "" {
+			return time.Time{}, false, nil
+		}
 		u.reasonMu.Lock()
 		_, hasReasons := u.reasons[machineID]
 		u.reasonMu.Unlock()
@@ -230,15 +235,15 @@ func (u *upgradeWaitingTracker) sinceOf(machineID, target string) (time.Time, bo
 	return rec.Since, true
 }
 
-// shouldNotify：同一目标版本只提醒一次；同一台机器两次提醒至少隔 upgradeWaitingRenotifyAfter。
-func (u *upgradeWaitingTracker) shouldNotify(machineID, target string, now time.Time) bool {
+// shouldNotify：同一目标版本只提醒一次；同一台机器两次提醒至少隔 renotify。
+func (u *upgradeWaitingTracker) shouldNotify(machineID, target string, now time.Time, renotify time.Duration) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	rec, ok := u.rows[machineID]
 	if !ok || rec.NotifiedTarget == target {
 		return false
 	}
-	return rec.NotifiedAt.IsZero() || now.Sub(rec.NotifiedAt) >= upgradeWaitingRenotifyAfter
+	return rec.NotifiedAt.IsZero() || now.Sub(rec.NotifiedAt) >= renotify
 }
 
 func (u *upgradeWaitingTracker) markNotified(ctx context.Context, machineID, target string, now time.Time) error {
@@ -267,7 +272,7 @@ func (a *App) upgradeCurrent(m *Machine) bool {
 	if target == "" {
 		return false
 	}
-	need, err := machineNeedsUpgrade(m, target)
+	need, err := a.daemonNeedsUpgrade(m, target)
 	return err == nil && !need
 }
 
@@ -289,8 +294,8 @@ func (a *App) checkUpgradeWaiting(ctx context.Context, now time.Time) {
 			a.log.Warn("机器等更新：记录状态失败", zap.String("machine", m.ID), zap.Error(err))
 			continue
 		}
-		due := state == "idle" && !stateSince.IsZero() && now.Sub(stateSince) >= fleetUpdatePolicy.IdleNotice || (state == "busy" || state == "idle") && now.Sub(since) >= upgradeWaitingNoticeAfter
-		if !a.releaseHooks().RolloutOpen() || !waiting || !due || !a.notifyEnabled() || !a.upgradeWaiting.shouldNotify(m.ID, target, now) {
+		due := state == "idle" && !stateSince.IsZero() && now.Sub(stateSince) >= a.updatePolicy.IdleNotice || (state == "busy" || state == "idle") && now.Sub(since) >= a.updatePolicy.BusyNotice
+		if !a.releaseHooks().RolloutOpen() || !waiting || !due || !a.notifyEnabled() || !a.upgradeWaiting.shouldNotify(m.ID, target, now, a.updatePolicy.Renotify) {
 			continue
 		}
 		owner, owned, err := lookupMachineOwner(a.authn, m.ID)
@@ -303,7 +308,7 @@ func (a *App) checkUpgradeWaiting(ctx context.Context, now time.Time) {
 		}
 		title := "有一台电脑在等更新"
 		var body string
-		if state == "idle" && now.Sub(stateSince) >= fleetUpdatePolicy.IdleNotice {
+		if state == "idle" && now.Sub(stateSince) >= a.updatePolicy.IdleNotice {
 			body = fmt.Sprintf("「%s」有新版本 %s。上面开着的 %d 个对话都没有在工作，开着的对话会挡住自动更新。可以在设备页安装，支持接着聊的对话会在更新后接回。", name, target, idleCount)
 		} else {
 			body = fmt.Sprintf("「%s」有新版本 %s，上面的对话一直在工作，已经等了 %d 小时。可以在设备页选择空闲时安装。", name, target, int(now.Sub(since).Hours()))

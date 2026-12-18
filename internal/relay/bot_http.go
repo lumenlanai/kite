@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -622,28 +623,39 @@ func (a *App) botOptions(ctx context.Context, owner string) (any, error) {
 		events = append(events, event)
 	}
 	slices.Sort(events)
+	var unavailable []string
 	tz, err := a.accountTimezone(ctx, owner)
 	if err != nil {
-		return nil, err
+		tz = time.UTC
+		unavailable = append(unavailable, "timezone")
+		a.log.Warn("bot options timezone unavailable", zap.Error(err))
 	}
 	groups, err := a.groupList(ctx, groupCaller{Owner: owner}, groupToolInput{Limit: 50})
 	if err != nil {
-		return nil, err
+		groups = []wire.GroupView{}
+		unavailable = append(unavailable, "groups")
+		a.log.Warn("bot options groups unavailable", zap.Error(err))
 	}
 	services := make([]map[string]string, 0)
 	if a.mcpEnabled() {
 		resolver, err := a.resolveMCP(ctx, owner)
 		if err != nil {
-			return nil, err
-		}
-		for _, svc := range resolver.services {
-			if svc.State != "disabled" {
-				services = append(services, map[string]string{"id": svc.ID, "name": svc.Name, "displayName": svc.DisplayName})
+			unavailable = append(unavailable, "services")
+			a.log.Warn("bot options services unavailable", zap.Error(err))
+		} else {
+			for _, svc := range resolver.services {
+				if svc.State != "disabled" {
+					services = append(services, map[string]string{"id": svc.ID, "name": svc.Name, "displayName": svc.DisplayName})
+				}
 			}
 		}
 	}
-	return map[string]any{"machines": machines, "groups": groups, "events": events, "timezone": tz.String(), "services": services,
-		"modelOptions": a.modelOptionsFor(ctx, owner), "effortOptions": a.effortOptionsFor(ctx, owner)}, nil
+	out := map[string]any{"machines": machines, "groups": groups, "events": events, "timezone": tz.String(), "services": services,
+		"modelOptions": a.modelOptionsFor(ctx, owner), "effortOptions": a.effortOptionsFor(ctx, owner)}
+	if len(unavailable) != 0 {
+		out["unavailable"] = unavailable
+	}
+	return out, nil
 }
 
 func (s *botStore) byIdem(ctx context.Context, owner, key string) (botRow, error) {

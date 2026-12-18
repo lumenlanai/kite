@@ -13,21 +13,23 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/convproj"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // Bounded in-memory bridge: queue live events while the public export supplies
 // the baseline. No event journal; a missed/oversize event requests another export.
 type openCodeConvState struct {
-	done    chan struct{}
-	closed  bool
-	mu      sync.Mutex
-	native  string
-	pending [][]byte
-	bytes   int
-	loading bool
-	ready   bool
-	missing bool
-	export  func(context.Context, string) ([]byte, error)
+	done       chan struct{}
+	closed     bool
+	mu         sync.Mutex
+	native     string
+	pending    [][]byte
+	bytes      int
+	loading    bool
+	ready      bool
+	missing    bool
+	rebuilding bool
+	export     func(context.Context, string) ([]byte, error)
 
 	// 插件桥（opencode_input_state.go）：与上面的投影状态分开加锁，送达事务读它时不等导出。
 	bmu         sync.Mutex
@@ -69,15 +71,17 @@ func (p *ProcSupervisor) observeOpenCodeConv(sessionID string, raw json.RawMessa
 func (s *ptySession) acceptOpenCodeConv(native string, event []byte, replay bool) {
 	st := s.openCodeConv
 	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return
+	}
 	if st.native != "" && st.native != native {
 		st.ready = false
 		st.pending = nil
 		st.bytes = 0
-		s.convProj.Reset("")
-	}
-	if st.closed {
-		st.mu.Unlock()
-		return
+		st.rebuilding = true
+		s.convStream.noteChange()
+		s.convRebuild()
 	}
 	st.native = native
 	if replay {
@@ -103,24 +107,29 @@ func (s *ptySession) acceptOpenCodeConv(native string, event []byte, replay bool
 	st.loading = true
 	st.done = make(chan struct{})
 	st.mu.Unlock()
-	go s.loadOpenCodeConv(native)
+	go func() { _ = s.loadOpenCodeConv(native, false) }()
 }
-func (s *ptySession) loadOpenCodeConv(native string) {
+
+// loadOpenCodeConv replays the export and the buffered events. ended lets the
+// resync of a session that already ended replay its export once more.
+func (s *ptySession) loadOpenCodeConv(native string, ended bool) error {
 	st := s.openCodeConv
 	ctx, cancel := context.WithTimeout(s.sup.ctx, opencodeSessionListTimeout)
 	defer cancel()
 	raw, err := st.export(ctx, native)
 	st.mu.Lock()
-	defer st.mu.Unlock()
-	defer close(st.done)
-	if st.closed {
-		return
+	done := st.done
+	defer close(done)
+	if st.closed && !ended {
+		st.mu.Unlock()
+		return nil
 	}
 	if st.native != native {
 		st.loading = false
 		next := st.native
+		st.mu.Unlock()
 		go s.acceptOpenCodeConv(next, nil, true)
-		return
+		return nil
 	}
 	if err == nil {
 		err = s.convProj.ReplayOpenCodeExport(raw)
@@ -134,6 +143,84 @@ func (s *ptySession) loadOpenCodeConv(native string) {
 	st.loading = false
 	st.ready = err == nil && !st.missing
 	st.missing = false
+	// A failed export keeps the rebuild open: settling it would hide every
+	// committed item of the old generation. The next event exports again.
+	rebuilt := st.rebuilding && err == nil
+	if rebuilt {
+		st.rebuilding = false
+		s.convRebuildSettled()
+		s.convReplayDone()
+		s.convProj.Muted(false)
+		s.convProj.FlushUnknown()
+		s.convStream.markCaughtUp()
+	}
+	s.convStream.open(s.convProj, s.convProj.ItemCount() != 0, 0)
+	st.mu.Unlock()
+	if rebuilt && s.convWatched.Load() {
+		s.emitConvSnapshot(wire.ConvSnapshotRequest{SessionID: s.sessionID})
+	}
+	return err
+}
+
+func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {
+	st := s.openCodeConv
+	st.mu.Lock()
+	for st.loading {
+		done := st.done
+		st.mu.Unlock()
+		select {
+		case <-done:
+		case <-s.sup.ctx.Done():
+			return
+		}
+		st.mu.Lock()
+	}
+	ended := st.closed
+	// The Seed below drops a native session change that the relay has not
+	// accepted in full; the export replayed after it rebuilds the change again.
+	rebuild := s.convStream.changeUnconfirmed()
+	s.convStream.beginResync()
+	cursor := wire.ConvCursor{Gen: state.Gen}
+	if state.Cursor != nil {
+		cursor = *state.Cursor
+	}
+	s.convProj.Seed(state.MaxSeq, cursor, state.Committed)
+	if rebuild {
+		st.rebuilding = true
+		s.convStream.noteChange()
+		s.convRebuild()
+	}
+	st.ready, st.loading = false, true
+	native := st.native
+	st.done = make(chan struct{})
+	st.mu.Unlock()
+	err := s.loadOpenCodeConv(native, ended)
+	st.mu.Lock()
+	// The session may have exited during the export with the change still unreplayed.
+	abandoned := !ended && st.closed && st.rebuilding
+	st.mu.Unlock()
+	if ended && err != nil || abandoned {
+		// The ended session cannot be replayed onto the relay's sequence; the
+		// uploader stops and the relay seals the stream as incomplete.
+		s.convStream.closeIncomplete()
+		return
+	}
+	if ended {
+		s.convProj.ProcessExited(time.Now().UnixMilli())
+	}
+	s.convStream.markCaughtUp()
+	s.convStream.finishResync(state)
+}
+
+// openCodeRebuildPending reports a native session change whose export has not been replayed yet.
+func (s *ptySession) openCodeRebuildPending() bool {
+	st := s.openCodeConv
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.rebuilding
 }
 func toOpenCodeLines(events [][]byte) []convproj.Line {
 	lines := make([]convproj.Line, len(events))
@@ -144,6 +231,9 @@ func toOpenCodeLines(events [][]byte) []convproj.Line {
 }
 func (s *ptySession) configureOpenCodeConv(version string) {
 	s.openCodeConv = &openCodeConvState{}
+	if s.convStream != nil {
+		s.convStream.resyncWith = s.resyncOpenCodeConv
+	}
 	s.openCodeConv.export = func(ctx context.Context, id string) ([]byte, error) {
 		if !openCode2SessionIDRe.MatchString(id) {
 			return nil, errors.New("invalid native identity")
@@ -219,8 +309,12 @@ func (s *ptySession) finishOpenCodeConv() bool {
 	return st.ready && !st.loading
 }
 
+func supportsOpenCodeConv(version string) bool {
+	return strings.HasPrefix(version, "2.")
+}
+
 func configureOpenCodeConvIfV2(s *ptySession, version string) {
-	if strings.HasPrefix(version, "2.") {
+	if supportsOpenCodeConv(version) {
 		s.configureOpenCodeConv(version)
 	}
 }

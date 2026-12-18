@@ -173,21 +173,16 @@ func (p *trashStore) confirmStorage(ctx context.Context, owner, id, key string, 
 	if (refs || (t.Mode == "purge" && t.ExternalRefsUnknown)) && !refsAcknowledged {
 		return t, storageErr("storage_references_ack_required")
 	}
-	items, err := p.selectStorageTx(ctx, tx, owner, t.Selections, t.Mode)
+	var current map[string][]storageFileRef
+	if len(external) > 0 {
+		current = external[0]
+	}
+	items, stale, err := p.storagePreviewCurrentTx(ctx, tx, owner, t, current)
 	if err != nil {
-		var domain *storageFileError
-		if errors.As(err, &domain) {
-			return t, p.storageClosePreviewTx(ctx, tx, &t, "stale", domain.Code)
-		}
 		return t, err
 	}
-	if len(external) > 0 {
-		if err = storageMergeExternal(items, external[0]); err != nil {
-			return t, err
-		}
-	}
-	if storageHash(items) != t.Hash {
-		return t, p.storageClosePreviewTx(ctx, tx, &t, "stale", "storage_preview_stale")
+	if stale != "" {
+		return t, p.storageClosePreviewTx(ctx, tx, &t, "stale", stale)
 	}
 	if t.Mode == "trash" {
 		for _, i := range items {
@@ -233,6 +228,27 @@ func (p *trashStore) confirmStorage(ctx context.Context, owner, id, key string, 
 		return t, err
 	}
 	return p.getStorageCleanup(ctx, owner, id)
+}
+
+// storagePreviewCurrentTx reselects a preview's items, adds the current
+// external references and compares the result with what the user was shown.
+// A non-empty stale code means confirming the preview would close it.
+func (p *trashStore) storagePreviewCurrentTx(ctx context.Context, tx *sql.Tx, owner string, t storageCleanup, external map[string][]storageFileRef) ([]storageFileItem, string, error) {
+	items, err := p.selectStorageTx(ctx, tx, owner, t.Selections, t.Mode)
+	if err != nil {
+		var domain *storageFileError
+		if errors.As(err, &domain) {
+			return nil, domain.Code, nil
+		}
+		return nil, "", err
+	}
+	if err = storageMergeExternal(items, external); err != nil {
+		return nil, "", err
+	}
+	if storageHash(items) != t.Hash {
+		return nil, "storage_preview_stale", nil
+	}
+	return items, "", nil
 }
 func storageItemWhere(i storageFileItem) (string, string, []any) {
 	switch i.Kind {

@@ -24,10 +24,6 @@ import (
 // 正文重放窗口比 daemon 墓碑压缩的年龄短：窗口内同一个送达编号带不同正文才算冲突。
 const sessionDeliveryReplayWindow = sessiontools.DeliveryReplayWindow
 
-// initialDSHReadyTimeout bounds the time an initial ACP message waits for
-// the receiving process to become ready for the relay's generation handshake.
-const initialDSHReadyTimeout = 30 * time.Second
-
 // A pairing window must fit strictly inside the total delivery deadline.
 const _ = uint64(sessionDeliveryReplayWindow - wire.DeliverPairTimeout - time.Nanosecond)
 
@@ -358,6 +354,20 @@ func hookHeld(d sessionDelivery) bool {
 	return hookWaiting(d) && d.Generation != ""
 }
 
+// staleBorrowedGeneration：行上的代际是借来并入别的那一轮的（不是这条自己开的轮），而那一轮已经不是当前在跑的轮。
+// 钩子待取的行与 ACP 会话的行由各自的回执分支管代际，这里不动。
+func (a *App) staleBorrowedGeneration(d sessionDelivery, s Session) bool {
+	if d.Generation == "" || isACPSession(s) || hookWaiting(d) {
+		return false
+	}
+	if s.Phase == wire.PhaseTurnRunning && s.PhaseGeneration == d.Generation {
+		return false
+	}
+	// 查不到开轮记录时分不清来源，照旧不动。
+	opened, ok := a.sessions.TurnStartedBy(s.ID, d.Generation)
+	return ok && opened != daemonDeliveryID(d)
+}
+
 func acpWaitForTurn(d sessionDelivery, s Session) bool {
 	return isACPSession(s) && d.Generation == "" && d.Outcome == wire.DeliverWaiting &&
 		(d.Reason == wire.WaitTurn || d.Reason == wire.WaitTurnNoInterject) &&
@@ -521,12 +531,6 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 		d.BlockedBy = ""
 	}
 	s, code := a.deliverySession(d.Owner, d.SessionID, true)
-	if code == "" && d.Initial && isACPSession(s) && d.Generation == "" {
-		a.expireInitialDSHReady(ctx, &d)
-		if !deliveryPending(d) {
-			return
-		}
-	}
 	owner, owned, ownerErr := lookupMachineOwner(a.authn, s.MachineID)
 	if code != "" || ownerErr != nil || !owned || owner != d.Recipient || d.Reason == "permission_revoked" {
 		a.cancelUnwrittenSessionDelivery(ctx, d, s)
@@ -539,8 +543,20 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 		a.holdDeliveryForTurn(ctx, &d, s, "native_queue_daemon_update_required")
 		return
 	}
+	if a.staleBorrowedGeneration(d, s) {
+		// 借来的那一轮已经结束（并入被退回的回执丢了，没走到回执分支清代际）：先清掉旧代际落库，
+		// 再按不带代际的握手发出，不能拿旧代际写进下一轮。
+		d.Generation = ""
+		if a.deliveries.update(ctx, d) != nil {
+			return
+		}
+	}
 	if internal && !isACPSession(s) && s.Phase == wire.PhaseTurnRunning && s.PhaseGeneration != "" && !hookWaiting(d) {
 		d.Generation = s.PhaseGeneration
+	}
+	if _, started := replayBase(d); !started {
+		now := a.deliveries.timeNow().UTC()
+		d.InitialReadyAt = &now
 	}
 	deadline := a.deliveryDeadline(d, s)
 	if deadline != nil && *deadline <= 0 {
@@ -707,7 +723,13 @@ func (a *App) noteSessionDelivered(machineID string, res wire.TermDelivered) {
 	if err != nil {
 		return
 	}
-	defer unlock()
+	var wake bool
+	defer func() {
+		unlock()
+		if wake {
+			a.wakeSessionDeliveries(s.ID)
+		}
+	}()
 	rows, err := a.deliveries.list(ctx, "", s.ID, true)
 	if err != nil {
 		return
@@ -716,7 +738,7 @@ func (a *App) noteSessionDelivered(machineID string, res wire.TermDelivered) {
 		if daemonDeliveryID(d) != res.DeliveryID {
 			continue
 		}
-		a.applyDeliveryResult(ctx, s, d, res)
+		wake = a.applyDeliveryResult(ctx, s, d, res)
 		return
 	}
 	if a.reviveProvisionalDelivery(ctx, s, res) {
@@ -916,21 +938,15 @@ func (a *App) markUnavailableExhausted(d sessionDelivery, s Session) bool {
 	return now.Sub(*d.WaitingSince) >= markUnavailableRetryWindow
 }
 
-func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDelivery, res wire.TermDelivered) {
+func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDelivery, res wire.TermDelivered) bool {
 	if d.Source == deliverySourceAutoContinue {
 		a.applyModelContinueResult(ctx, s, d, res)
-		return
-	}
-	if d.Initial && isACPSession(s) && d.Generation == "" {
-		a.expireInitialDSHReady(ctx, &d)
-		if !deliveryPending(d) {
-			return
-		}
+		return false
 	}
 	if dshACPSession(s) && res.Outcome == wire.DeliverFailed &&
 		(res.Reason == wire.DeliverReasonKeyMissing || res.Reason == wire.DeliverReasonAgentError) &&
 		(d.Generation == "" || res.Generation != d.Generation) {
-		return
+		return false
 	}
 	// Older daemons may report an absent process as ended in the interval
 	// between relay registration and process registration. No generation was
@@ -943,7 +959,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 	beforeReceipt, beforeReason, beforeAttempt := receiptOf(d), d.Reason, d.Attempt
 	if d.Reason == "interrupt_requested" && (res.Outcome == wire.DeliverReady || res.Outcome == wire.DeliverWaiting) {
 		a.sendDeliveryCancel(s, d)
-		return
+		return false
 	}
 	if d.Reason == "interrupt_requested" && (res.Outcome == wire.DeliverFailed && (res.Reason == "canceled" || res.Reason == "cancelled") || res.Outcome == wire.DeliverWritten) {
 		res.Outcome, res.Reason = wire.DeliverFailed, wire.DeliverReasonSessionInterrupted
@@ -953,38 +969,38 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 	if expiring {
 		// 已经让 daemon 撤回、在等权威结果：等待与握手回执都不再有意义，只认最终结果。
 		if res.Outcome == wire.DeliverWaiting || res.Outcome == wire.DeliverReady {
-			return
+			return false
 		}
 	} else if !(deadlineInherit(s) && d.Generation != "" && d.State == "inflight") {
 		// 开了截止继承、已经带着轮次标记发出去的行：daemon 自己按截止判，relay 不抢在回执前结案（由过期扫描走撤回流程）。
 		if expired, err := a.expireSessionDelivery(ctx, &d); err != nil || expired {
-			return
+			return false
 		}
 	}
 	if res.Outcome == wire.DeliverReady {
 		if acpWaitForTurn(d, s) {
-			return
+			return false
 		}
 		owner, owned, ownerErr := lookupMachineOwner(a.authn, s.MachineID)
 		if _, code := a.deliverySession(d.Owner, s.ID, true); code != "" || ownerErr != nil || !owned || owner != d.Recipient || d.Reason == "permission_revoked" {
 			a.cancelUnwrittenSessionDelivery(ctx, d, s)
-			return
+			return false
 		}
 		if wire.VerifiedSlashCommand(s.Vendor, d.Text) && a.hub.DaemonSupportsTermDeliverCommand(machineID) {
 			// 斜杠命令：不签发轮次标记、不开轮，直接按 command 写进去。
 			d.Generation = ""
 			if a.deliveries.update(ctx, d, isACPSession(s)) != nil {
-				return
+				return false
 			}
 			deadline := a.deliveryDeadline(d, s)
 			if deadline != nil && *deadline <= 0 {
-				return
+				return false
 			}
 			f, e := wire.NewFrame(wire.TypeTermDeliver, wire.TermDeliver{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Text: d.Text, Source: d.Source, QueuePolicy: "wait", Kind: wire.DeliverKindCommand, Attachments: d.Attachments, OnQuestion: d.OnQuestion, WhenBusy: d.WhenBusy, Initial: d.Initial, DeadlineInMs: deadline})
 			if e == nil {
 				a.hub.SendToDaemon(machineID, f)
 			}
-			return
+			return false
 		}
 		shell := a.shellDelivery(d, s)
 		// 钩子待取的行收到 ready：daemon 已放手，借来的代际作废，不并入正在跑的这一轮（I6）。
@@ -993,7 +1009,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 			d.Generation = ""
 			if turnStartBlockedReason(s, false) == turnStartBlockedRunning {
 				_ = a.deliveries.update(ctx, d, isACPSession(s)) // 这一轮还没结束：静默等 turn.done 后重新握手
-				return
+				return false
 			}
 		}
 		// 握手只在内部：不对外成功、不写 PTY。daemon 看到输入框可写之后，relay 才落下本次的轮次标记再重发。
@@ -1019,28 +1035,28 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 				// 用户在网页上点了「立即发送」：不签发新代际，沿用这一轮的代际直接写进去。
 				d.Generation = gate.Generation
 				if a.deliveries.update(ctx, d, isACPSession(s)) != nil {
-					return
+					return false
 				}
 				deadline := a.deliveryDeadline(d, s)
 				if deadline != nil && *deadline <= 0 {
-					return
+					return false
 				}
 				f, e := wire.NewFrame(wire.TypeTermDeliver, wire.TermDeliver{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Text: d.Text, Source: d.Source, QueuePolicy: "wait", Generation: d.Generation, Join: true, NativeQueue: a.nativeQueueDelivery(d, s.Vendor) && a.hub.DaemonSupportsTermDeliverNativeQueue(machineID), Attachments: d.Attachments, OnQuestion: d.OnQuestion, WhenBusy: d.WhenBusy, Initial: d.Initial, DeadlineInMs: deadline})
 				if e == nil {
 					a.hub.SendToDaemon(machineID, f)
 				}
-				return
+				return false
 			case deliveryGateHold:
 				// 有界重试：轮次标记落不了库时，30 秒内仍不行就如实失败（原文保留，可重发）。
 				if gate.Reason == wire.DeliverReasonTurnMarkUnavailable && a.markUnavailableExhausted(d, s) {
 					a.failDeliveryAs(ctx, &d, s, wire.DeliverReasonTurnMarkUnavailable, wire.DeliverFailed)
-					return
+					return false
 				}
 				a.holdDeliveryForTurn(ctx, &d, s, gate.Reason)
-				return
+				return false
 			case deliveryGateFail:
 				a.failDeliveryAs(ctx, &d, s, gate.Reason, wire.DeliverFailed)
-				return
+				return false
 			}
 			boundary, startReason, started := a.prepareTurnStartedReason(s.ID, false, false, daemonDeliveryID(d))
 			if !started {
@@ -1051,31 +1067,31 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 						a.holdDeliveryForTurn(ctx, &d, s, wire.DeliverReasonTurnMarkUnavailable)
 					}
 				}
-				return
+				return false
 			}
 			d.Generation = boundary.Generation
 			if a.deliveries.update(ctx, d, isACPSession(s)) != nil {
 				a.cancelTurnStarted(boundary)
-				return
+				return false
 			}
 		}
 		deadline := a.deliveryDeadline(d, s)
 		if deadline != nil && *deadline <= 0 {
-			return
+			return false
 		}
 		f, e := wire.NewFrame(wire.TypeTermDeliver, wire.TermDeliver{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Text: d.Text, Source: d.Source, QueuePolicy: "wait", Generation: d.Generation, Join: d.Generation != "" && s.Phase == wire.PhaseTurnRunning && (a.actionInternalDelivery(d) || d.WhenBusy == "interject"), NativeQueue: !shell && a.nativeQueueDelivery(d, s.Vendor) && a.hub.DaemonSupportsTermDeliverNativeQueue(machineID), Kind: shellKind(shell), Attachments: d.Attachments, OnQuestion: d.OnQuestion, WhenBusy: d.WhenBusy, Initial: d.Initial, DeadlineInMs: deadline})
 		if e == nil {
 			a.hub.SendToDaemon(machineID, f)
 		}
-		return
+		return false
 	}
 	if d.Reason == "withdraw_requested" && res.Outcome == wire.DeliverWaiting {
 		a.sendDeliveryCancel(s, d)
-		return
+		return false
 	}
 	if d.Reason == "permission_revoked" && res.Outcome == wire.DeliverWaiting {
 		a.cancelUnwrittenSessionDelivery(ctx, d, s)
-		return
+		return false
 	}
 	prev := d
 	acceptDelivered := deliveredFact(s, res)
@@ -1091,7 +1107,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 			if res.Reason == wire.WaitTurn || res.Reason == wire.WaitTurnNoInterject {
 				// 原因保持 waiting_tool，不广播、不改 WaitingSince（I4）。
 				_ = a.deliveries.update(ctx, d, isACPSession(s))
-				return
+				return false
 			}
 		}
 		// 等待不是失败：状态与原因如实记在这条消息上，同样的等待不重复广播。
@@ -1103,7 +1119,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 			d.Generation = ""
 		}
 		if d.State == "inflight" && d.Outcome == res.Outcome && d.Reason == res.Reason && d.Attempt == res.Attempt && d.Generation == prev.Generation {
-			return
+			return false
 		}
 		if d.Outcome != res.Outcome || d.Reason != res.Reason {
 			now := a.deliveries.timeNow().UTC()
@@ -1114,7 +1130,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 		d.State = "inflight"
 	case wire.DeliverWritten, wire.DeliverDelivered, wire.DeliverNotConfirmed:
 		if res.Outcome != wire.DeliverNotConfirmed && !(d.Initial && res.Via == "argv" && res.Generation == "") && !(res.Via == "command" && d.Generation == "" && wire.VerifiedSlashCommand(s.Vendor, d.Text) && a.hub.DaemonSupportsTermDeliverCommand(machineID)) && !acceptDelivered && (d.Generation == "" || res.Generation != d.Generation && !a.receiptGenerationMatches(s, d, res)) {
-			return
+			return false
 		}
 		if acceptDelivered && res.Generation != "" {
 			d.Generation = res.Generation
@@ -1127,7 +1143,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 		}
 	case wire.DeliverFailed:
 		if !a.requeueCarrierReceipt(ctx, s, d, &res) {
-			return
+			return false
 		}
 		if res.Via == wire.DeliverViaACPJoinRejected {
 			d.Via = res.Via
@@ -1141,7 +1157,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 			res.Reason = "timeout"
 		}
 	default:
-		return
+		return false
 	}
 	d.Outcome, d.Reason = res.Outcome, res.Reason
 	changed := beforeReceipt != receiptOf(d) || beforeReason != d.Reason || beforeAttempt != d.Attempt
@@ -1149,7 +1165,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 		d.Revision++
 	}
 	if a.deliveries.update(ctx, d, isACPSession(s)) != nil {
-		return
+		return false
 	}
 	if acceptDelivered && d.Generation != prev.Generation {
 		a.cancelDeliveryTurn(prev, machineID, turnInputAlreadyDeliveredCode, agenttext.T(agenttext.ZH, "relay.delivery.already_delivered", nil))
@@ -1178,6 +1194,8 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 		a.emitDeliveryEvent(d)
 	}
 	a.deliveryWake(d)
+	return res.Outcome == wire.DeliverWaiting && res.Reason == wire.WaitTurn && res.Via != "hook" &&
+		prev.Generation != "" && d.Generation == ""
 }
 
 func (a *App) runSessionDeliveries(ctx context.Context) {
@@ -1486,8 +1504,21 @@ func (a *App) pendingSessionDeliveries(sid string) int {
 	return count
 }
 
-// Caller holds the per-session lane. Creation time, never a retry timestamp,
-// bounds replay even while the daemon is offline or its receipt is lost.
+// replayBase keeps the window open until initial delivery can begin.
+func replayBase(d sessionDelivery) (time.Time, bool) {
+	if !d.Initial {
+		return d.CreatedAt, true
+	}
+	if d.InitialReadyAt != nil {
+		return *d.InitialReadyAt, true
+	}
+	if d.Generation != "" {
+		return d.CreatedAt, true
+	}
+	return time.Time{}, false
+}
+
+// expireSessionDelivery runs under the delivery lane lock.
 func (a *App) expireSessionDelivery(ctx context.Context, d *sessionDelivery) (bool, error) {
 	if !deliveryPending(*d) {
 		return false, nil
@@ -1495,7 +1526,7 @@ func (a *App) expireSessionDelivery(ctx context.Context, d *sessionDelivery) (bo
 	if s, ok := a.sessions.Get(d.SessionID); ok && deadlineInherit(s) && d.Generation != "" {
 		return a.expireInheritedDelivery(ctx, d, s)
 	}
-	if a.deliveries.timeNow().Sub(d.CreatedAt) < sessionDeliveryReplayWindow {
+	if base, started := replayBase(*d); !started || a.deliveries.timeNow().Sub(base) < sessionDeliveryReplayWindow {
 		return false, nil
 	}
 	reason := "timeout"
@@ -1540,17 +1571,6 @@ func (a *App) retrySessionDeliveryPage(ctx context.Context, after string) string
 			if a.retryATInitial(d) {
 				continue
 			}
-			if s, ok := a.sessions.Get(d.SessionID); ok && d.Initial && isACPSession(s) && d.Generation == "" &&
-				(d.Reason == "" || d.Reason == wire.WaitStart) && atInitialReadyElapsed(d, a.deliveries.timeNow()) >= initialDSHReadyTimeout {
-				unlock, lockErr := a.deliveryLanes.LockCtx(ctx, d.SessionID)
-				if lockErr == nil {
-					if fresh, err := a.deliveries.lookup(ctx, d.Owner, d.SessionID, d.DeliveryID); err == nil {
-						a.expireInitialDSHReady(ctx, &fresh)
-					}
-					unlock()
-				}
-				continue
-			}
 			if a.sessionEndedFor(d) {
 				unlock, lockErr := a.deliveryLanes.LockCtx(ctx, d.SessionID)
 				if lockErr == nil {
@@ -1561,7 +1581,7 @@ func (a *App) retrySessionDeliveryPage(ctx context.Context, after string) string
 				}
 				continue
 			}
-			if a.deliveries.timeNow().Sub(d.CreatedAt) >= sessionDeliveryReplayWindow {
+			if base, started := replayBase(d); started && a.deliveries.timeNow().Sub(base) >= sessionDeliveryReplayWindow {
 				unlock, lockErr := a.deliveryLanes.LockCtx(ctx, d.SessionID)
 				if lockErr == nil {
 					fresh, err := a.deliveries.lookup(ctx, d.Owner, d.SessionID, d.DeliveryID)
@@ -1587,7 +1607,7 @@ func (a *App) sessionEndedFor(d sessionDelivery) bool {
 	s, ok := a.sessions.Get(d.SessionID)
 	if !ok {
 		// Initial rows are created before session.started. Until an attempt is
-		// sent, absence means startup is pending; its own deadline settles it.
+		// sent, treat absence as a pending startup.
 		if d.Initial && d.InitialRequestID != "" && d.Attempts == 0 {
 			return false
 		}
@@ -1596,36 +1616,18 @@ func (a *App) sessionEndedFor(d sessionDelivery) bool {
 	return s.EndedAt != nil
 }
 
-// expireInitialDSHReady runs under the delivery lane lock. A message without
-// a generation cannot be submitted by ACP; cancel its daemon-side queue and
-// ignore any late ready reply after recording the failure.
-func (a *App) expireInitialDSHReady(ctx context.Context, d *sessionDelivery) {
-	s, ok := a.sessions.Get(d.SessionID)
-	if !ok || !d.Initial || !isACPSession(s) || !deliveryPending(*d) || d.Generation != "" ||
-		(d.Reason != "" && d.Reason != wire.WaitStart) || atInitialReadyElapsed(*d, a.deliveries.timeNow()) < initialDSHReadyTimeout {
-		return
-	}
-	if s.EndedAt != nil {
-		_, _ = a.closeEndedDelivery(ctx, d)
-		return
-	}
-	d.State, d.Outcome, d.Reason = "failed", wire.DeliverFailed, "start_timeout"
-	d.Revision++
-	if a.deliveries.update(ctx, *d) != nil {
-		return
-	}
-	a.sendDeliveryCancel(s, *d)
-	a.broadcastDeliveryResult(*d, wire.TermDelivered{SessionID: d.SessionID, Outcome: d.Outcome, Reason: d.Reason})
-	a.emitDeliveryEvent(*d)
-	a.deliveryWake(*d)
-}
-
 // closeEndedDelivery 让还没写进终端的送达随会话一起收尾：不再重发；正文留着，让用户在会话恢复后能重发。调用方持会话的送达锁。
 func (a *App) closeEndedDelivery(ctx context.Context, d *sessionDelivery) (bool, error) {
 	if !deliveryPending(*d) || !a.sessionEndedFor(*d) {
 		return false, nil
 	}
-	d.State, d.Outcome, d.Reason = "failed", "failed", "session_ended"
+	reason := "session_ended"
+	if s, ok := a.sessions.Get(d.SessionID); ok && d.Initial && s.Code == "agent_exited" {
+		reason = "agent_exited"
+	} else if ok && d.Initial && d.InitialReadyAt == nil && s.Code == wire.DSRErrorStartFailed {
+		reason = "start_failed"
+	}
+	d.State, d.Outcome, d.Reason = "failed", "failed", reason
 	d.Revision++
 	if err := a.deliveries.update(ctx, *d); err != nil {
 		return false, err
@@ -1644,7 +1646,11 @@ func (a *App) deliveryDeadline(d sessionDelivery, s Session) *int64 {
 	if !deadlineInherit(s) {
 		return nil
 	}
-	ms := (sessionDeliveryReplayWindow - a.deliveries.timeNow().Sub(d.CreatedAt)).Milliseconds()
+	base, started := replayBase(d)
+	if !started {
+		return nil
+	}
+	ms := (sessionDeliveryReplayWindow - a.deliveries.timeNow().Sub(base)).Milliseconds()
 	return &ms
 }
 
@@ -1656,8 +1662,12 @@ func (a *App) deliveryDeadline(d sessionDelivery, s Session) *int64 {
 // 返回 true 表示这一行已经由过期流程接管（调用方不要再按普通路径处理）。
 func (a *App) expireInheritedDelivery(ctx context.Context, d *sessionDelivery, s Session) (bool, error) {
 	now := a.deliveries.timeNow()
+	base, started := replayBase(*d)
+	if !started {
+		return false, nil
+	}
 	if d.Reason != deliveryReasonExpiring {
-		if now.Sub(d.CreatedAt) < sessionDeliveryReplayWindow {
+		if now.Sub(base) < sessionDeliveryReplayWindow {
 			return false, nil
 		}
 		d.State, d.Reason = "inflight", deliveryReasonExpiring
@@ -1846,12 +1856,13 @@ func (a *App) initialSessionStarted(machineID, sid string) {
 		return
 	}
 	for _, d := range rows {
-		if !d.Initial {
+		if !d.Initial || !deliveryPending(d) {
 			continue
 		}
 		if d.InitialLegacy {
 			now := a.deliveries.timeNow().UTC()
 			d.State, d.Outcome, d.WrittenAt, d.Via = "done", wire.DeliverWritten, &now, "argv"
+			d.InitialReadyAt = &now
 			d.Revision++
 			if a.deliveries.update(ctx, d, isACPSession(session)) == nil {
 				a.broadcastDeliveryResult(d, wire.TermDelivered{SessionID: sid, Outcome: d.Outcome})
@@ -1861,22 +1872,31 @@ func (a *App) initialSessionStarted(machineID, sid string) {
 			unlock()
 			return
 		}
-		unlock()
 		if len(d.StagedAttachmentIDs) > 0 && !d.StagedAttachmentsResolved {
+			unlock()
 			a.launchATInitial(d)
 			return
 		}
+		if _, started := replayBase(d); !started {
+			now := a.deliveries.timeNow().UTC()
+			d.InitialReadyAt = &now
+			if err := a.deliveries.update(ctx, d); err != nil {
+				unlock()
+				return
+			}
+		}
+		unlock()
 		a.sendSessionDelivery(ctx, d)
 		return
 	}
 	unlock()
 }
 
-func (a *App) failInitialStarts(ctx context.Context, machine, request string, cutoff *time.Time) {
-	if machine == "" && request == "" && cutoff == nil {
+func (a *App) failInitialStarts(ctx context.Context, machine, request, reason string) {
+	if machine == "" || request == "" {
 		return
 	}
-	rows, err := a.deliveries.pendingInitialStarts(ctx, machine, request, cutoff)
+	rows, err := a.deliveries.pendingInitialStarts(ctx, machine, request)
 	if err != nil {
 		return
 	}
@@ -1888,10 +1908,6 @@ func (a *App) failInitialStarts(ctx context.Context, machine, request string, cu
 		d, err := a.deliveries.lookup(ctx, candidate.Owner, candidate.SessionID, candidate.DeliveryID)
 		if err == nil && d.Initial && deliveryPending(d) {
 			if _, started := a.sessions.Get(d.SessionID); !started {
-				reason := "session_ended"
-				if cutoff != nil {
-					reason = "start_timeout"
-				}
 				d.State, d.Outcome, d.Reason = "failed", wire.DeliverFailed, reason
 				d.Revision++
 				if a.deliveries.update(ctx, d) == nil {
@@ -1998,7 +2014,7 @@ func (a *App) settleNativeQueueBounds(ctx context.Context) {
 		reason := ""
 		if a.sessionEndedFor(d) {
 			reason = "session_ended"
-		} else if !a.actionInternalDelivery(d) && a.deliveries.timeNow().Sub(d.CreatedAt) >= sessionDeliveryReplayWindow {
+		} else if base, started := replayBase(d); started && !a.actionInternalDelivery(d) && a.deliveries.timeNow().Sub(base) >= sessionDeliveryReplayWindow {
 			reason = "timeout"
 		}
 		if reason != "" {

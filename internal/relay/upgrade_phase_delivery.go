@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -11,8 +12,8 @@ var errDeliveryUpgradeDraining = errors.New("daemon_upgrading")
 
 func (a *App) wakePhaseDrain(sessionID string) {
 	s, ok := a.sessions.Get(sessionID)
-	if ok && a.upgradeScheduler.isDraining(s.MachineID) {
-		go a.maybeDispatchDeferredUpgrade(s.MachineID)
+	if ok && a.manualTargetFor(s.MachineID) != "" {
+		a.wakeUpgrade(s.MachineID)
 	}
 }
 
@@ -26,6 +27,8 @@ func (s *daemonUpgradeScheduler) reservePhaseDelivery(machineID string) bool {
 		return false
 	}
 	state.pendingDeliveries++
+	state.workGen++
+	state.workAt = time.Now()
 	return true
 }
 
@@ -60,9 +63,7 @@ func (a *App) createPhaseDelivery(ctx context.Context, machineID string, d sessi
 
 func (a *App) releasePhaseDelivery(machineID string) {
 	a.upgradeScheduler.completePhaseDelivery(machineID)
-	if a.upgradeScheduler.isDraining(machineID) {
-		go a.maybeDispatchDeferredUpgrade(machineID)
-	}
+	a.wakeUpgrade(machineID)
 }
 
 func (a *App) reservePhaseDeliveryDispatch(sessionID string) (func(), bool) {

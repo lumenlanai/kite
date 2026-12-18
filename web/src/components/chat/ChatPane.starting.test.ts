@@ -51,7 +51,8 @@ const rec = (over: Partial<DeliveryRecord> = {}): DeliveryRecord => ({
   sessionId: 's1', deliveryId: 'd1', text: '你好', source: 'web', state: 'pending', outcome: 'waiting', reason: 'waiting_start', attempts: 0,
   createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...over,
 }) as DeliveryRecord
-const mountPane = () => mount(ChatPane, { props: { session }, global: { stubs: STUBS } })
+const mountPane = (over: Partial<Session> = {}) => mount(ChatPane, { props: { session: { ...session, ...over } as Session }, global: { stubs: STUBS } })
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -68,6 +69,9 @@ describe('启动中发的消息', () => {
     expect(wait.delivery).toBe('waiting_start')
     expect(deliveryStateText('zh', wait.delivery, {})).toBe('等待启动，启动后自动送出')
     expect(deliveryStateText('en', wait.delivery, {})).toBe('Waiting to start. It will be sent once ready')
+    // 智能体还没启动就退出了：说清这条没送到、可以重发。
+    expect(deliveryStateText('zh', 'failed', { reason: 'agent_exited' })).toBe('智能体还没启动就退出了，这条没送到，可以重发')
+    expect(deliveryStateText('en', 'failed', { reason: 'agent_exited' })).toBe("The agent quit before it started. This message wasn't sent. You can resend it")
     // 等了很久也不翻成「还没回音 / 没送到」：它在等对话启动。
     const old = withLocalDeliveries([], [rec({ createdAt: new Date(Date.now() - 120_000).toISOString() })], Date.now()).find((e) => e.kind === 'user') as Extract<ChatEntry, { kind: 'user' }>
     expect(old.delivery).toBe('waiting_start')
@@ -199,9 +203,9 @@ describe('启动中的对话页', () => {
   it('输入框上方一行说明，输入框不禁用；启动好后说明消失', async () => {
     seed([user])
     setPhase('preparing')
-    const w = mountPane()
+    const w = mountPane({ startedAt: ago(83_500) })
     await nextTick()
-    expect(w.find('[data-testid="chat-starting"]').text()).toBe('正在启动，消息会在启动完成后自动发出')
+    expect(w.find('[data-testid="chat-starting"]').text()).toBe('正在启动 · 已等 1 分 23 秒，消息会在启动完成后自动发出')
     expect(w.findComponent(ChatComposer).attributes('data-blocked')).toBe('')
     // C6：换模式期间同一行只换文字，位置与高度不变。
     const line = () => w.get('[data-testid="chat-preparing"]')
@@ -227,10 +231,10 @@ describe('启动中的对话页', () => {
     locale.value = 'en'
     seed([user])
     setPhase('preparing')
-    const w = mountPane()
+    const w = mountPane({ startedAt: ago(3 * 3600_000 + 5 * 60_000 + 500) })
     await nextTick()
     const t = w.find('[data-testid="chat-starting"]').text()
-    expect(t).toBe('Starting up. Messages will be sent automatically once it is ready')
+    expect(t).toBe("Starting · 3h 5m so far. Messages will be sent automatically once it's ready")
     expect(t).not.toMatch(/[一-鿿]/)
   })
 

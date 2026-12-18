@@ -77,8 +77,8 @@ func TestUpdateHoldSurvivesRelayRestart(t *testing.T) {
 	}()
 	a.staged = newStagedStore(db.db)
 	a.sessions.repo = repo
-	advance(fleetUpdatePolicy.WindowAfter)
-	a.maybeDispatchUpgrade(windowMachine, hello)
+	advance(a.updatePolicy.WindowAfter)
+	dispatchUpgradeAfterHello(a, windowMachine, hello)
 	stageForUpdate(t, e, "restart")
 	e.noDelivery("restart")
 

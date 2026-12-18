@@ -2,12 +2,16 @@ package daemon
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,13 +23,226 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
-	"github.com/lumenlanai/kite/lib/agents"
+	"github.com/lumenlanai/kite/kit/secretguard"
+	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestHelloAndHeartbeatReportLegacyGuardData(t *testing.T) {
+	const key = "v049-fixture-test-key-0123456789"
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
+	openGuard := func() *secretguard.Guard {
+		t.Helper()
+		pool := secretmem.NewUnlocked(secretmem.DaemonPoolSize)
+		g, err := secretguard.New(secretguard.Options{Pool: pool, Key: []byte(key), PersistLowEntropy: true})
+		if err != nil {
+			_ = pool.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { g.Close(); _ = pool.Close() })
+		return g
+	}
+	load := func(path string, guard *secretguard.Guard) []secretguard.ExportEntry {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []secretguard.ExportEntry
+		if err := json.Unmarshal(raw, &entries); err != nil || len(entries) == 0 {
+			t.Fatalf("guard fixture %s: entries=%d, error=%v", path, len(entries), err)
+		}
+		for _, entry := range entries {
+			guard.LoadFile(entry.SessionID, entry.RequestID, entry.Fingerprint)
+		}
+		return entries
+	}
+	legacyGuard := openGuard()
+	entries := load("../../kit/secretguard/testdata/guard-v049.json", legacyGuard)
+	writing := openGuard()
+	if _, err := writing.Add("modern", "modern", []byte("synthetic-modern-guard-713affc9")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(writing.Export())
+	if err != nil {
+		t.Fatal(err)
+	}
+	modernFile := filepath.Join(t.TempDir(), "modern.json")
+	if err := os.WriteFile(modernFile, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	modernGuard := openGuard()
+	load(modernFile, modernGuard)
+	defer installSecretEgress(nil, nil)
+	for _, tc := range []struct {
+		name  string
+		guard *secretguard.Guard
+		want  []string
+	}{
+		{"legacy", legacyGuard, []string{"guard.legacy-prefilter"}},
+		{"modern", modernGuard, nil},
+		{"missing guard", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			frames := make(chan wire.Frame, 32)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer ws.Close()
+				for {
+					var frame wire.Frame
+					if ws.ReadJSON(&frame) != nil {
+						return
+					}
+					select {
+					case frames <- frame:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}))
+			defer server.Close()
+			link := NewRelayLink(ctx, &Config{MachineID: "m-legacy-guard", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: t.TempDir(), Heartbeat: 50 * time.Millisecond}, zap.NewNop())
+			// NewRelayLink installs its own guard; the fixture replaces it afterwards.
+			installSecretEgress(tc.guard, nil)
+			done := make(chan error, 1)
+			go func() { done <- link.ConnectOnce(ctx) }()
+			defer func() { cancel(); <-done }()
+			waitData := func(kind wire.Type, want []string) {
+				t.Helper()
+				timer := time.NewTimer(2 * time.Second)
+				defer timer.Stop()
+				for {
+					select {
+					case frame := <-frames:
+						if frame.Type != kind {
+							continue
+						}
+						var payload struct{ LegacyData []string }
+						if err := frame.Decode(&payload); err != nil {
+							t.Fatal(err)
+						}
+						if slices.Equal(payload.LegacyData, want) {
+							return
+						}
+					case <-timer.C:
+						t.Fatalf("no %s with legacy data %v", kind, want)
+					}
+				}
+			}
+			waitData(wire.TypeHello, tc.want)
+			waitData(wire.TypeHeartbeat, tc.want)
+			if tc.guard == legacyGuard {
+				for _, entry := range entries {
+					legacyGuard.Expire(entry.SessionID)
+				}
+				waitData(wire.TypeHeartbeat, nil)
+			}
+		})
+	}
+}
+
+func TestACPStartWaitsForAgentWithoutDeadline(t *testing.T) {
+	const sid = "s_7dba44b5-ad34-49b2-b940-e288592ebbc9"
+	const request = "fixture-acp-start"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, mode, code string }{
+		{"slow creation", "slow_new", ""},
+		{"process exits before creation", "exit_before_new", "agent_exited"},
+		{"user cancels startup", "slow_new", "start_cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			trace := filepath.Join(dir, "trace.jsonl")
+			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+			t.Setenv("KITE_ACP_FAKE_MODE", tc.mode)
+			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+			cfg := &Config{Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}
+			errorsSeen := make(chan wire.SessionError, 4)
+			p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
+				var event wire.SessionError
+				if f.Type == wire.TypeSessionError && f.Decode(&event) == nil {
+					errorsSeen <- event
+				}
+			}, nil, zap.NewNop())
+			t.Cleanup(p.CloseAll)
+			var barrier atomic.Bool
+			p.SetSessionStartedBarrier(func(ctx context.Context, _ wire.Frame, timeout time.Duration) error {
+				if _, deadline := ctx.Deadline(); deadline || timeout != 0 {
+					t.Errorf("startup barrier has deadline=%t timeout=%s", deadline, timeout)
+				}
+				barrier.Store(true)
+				return nil
+			})
+			at := time.Now()
+			done := make(chan error, 1)
+			go func() {
+				_, err := p.startAgentAt(wire.SessionStart{RequestID: request, RequestedSessionID: sid, RunID: "fixture-run",
+					Agent: "antigravity", Workspace: dir, Transport: wire.SessionTransportACP}, at)
+				done <- err
+			}()
+			if tc.code == "start_cancelled" {
+				cutoff := time.Now().Add(4 * time.Second)
+				for {
+					raw, _ := os.ReadFile(trace)
+					if strings.Contains(string(raw), `"Method":"session/new"`) {
+						break
+					}
+					if time.Now().After(cutoff) {
+						t.Fatal("fixture did not enter session/new")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if err := p.Kill(wire.SessionKill{SessionID: sid, RequestID: "reservation-cancel:x"}); !errors.Is(err, errKillSessionStarting) {
+					t.Fatalf("reservation close during startup: %v", err)
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("reservation close stopped the process: %v", err)
+				default:
+				}
+				if err := p.Kill(wire.SessionKill{SessionID: sid}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			limit := 2 * time.Second
+			if tc.code == "" {
+				limit = 52 * time.Second
+			}
+			select {
+			case err := <-done:
+				if tc.code == "" {
+					if err != nil || time.Since(at) < 45*time.Second || !barrier.Load() || len(errorsSeen) != 0 {
+						t.Fatalf("slow ACP startup: %v, duration %s, barrier=%t, errors=%d", err, time.Since(at), barrier.Load(), len(errorsSeen))
+					}
+					return
+				}
+				if err == nil || len(errorsSeen) != 1 {
+					t.Fatalf("ACP startup outcome: %v, errors=%d", err, len(errorsSeen))
+				}
+				ev := <-errorsSeen
+				if ev.Code != tc.code || ev.RequestID != request || ev.SessionID != sid || barrier.Load() {
+					t.Fatalf("early startup error: %+v, barrier=%t", ev, barrier.Load())
+				}
+			case <-time.After(limit):
+				t.Fatal("ACP startup did not settle on the observed event")
+			}
+		})
+	}
+}
 
 func TestACPUnrecognizedUpdatesAreCounted(t *testing.T) {
 	const id, secret = "s-acp-diagnostics", "fixture-sensitive-acp-content-7129"
@@ -467,6 +684,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		var replay [][]replayFrame
 		var prompt atomic.Int32
 		cancelled := make(chan struct{}, 1)
+		finishIngestTurn := make(chan struct{}, 1)
 		if mode == "replay" {
 			record, err := os.ReadFile(os.Getenv("KITE_ACP_FAKE_REPLAY"))
 			if err != nil {
@@ -498,8 +716,14 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			_ = trace.Close()
 			switch req.Method {
 			case "initialize":
+				if mode == "conv_ingest" {
+					return json.RawMessage(`{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"version":"1.5.25"}}`), nil
+				}
 				return map[string]any{"protocolVersion": 1, "agentCapabilities": fixture.AgentCapabilities, "agentInfo": map[string]string{"version": "1.5.25"}}, nil
 			case "session/resume", "session/load":
+				if mode == "conv_ingest" && req.Method == "session/load" {
+					_ = peer.Notify("session/update", map[string]any{"sessionId": response.SessionID, "update": json.RawMessage(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"native history"}}`)})
+				}
 				if mode == "resume_error" {
 					return nil, &acp.Error{Code: -32603, Message: "session not found"}
 				}
@@ -507,6 +731,14 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			case "session/new":
 				if req.Method == "session/new" {
 					switch mode {
+					case "slow_new":
+						select {
+						case <-time.After(45 * time.Second):
+						case <-ctx.Done():
+							return nil, nil
+						}
+					case "exit_before_new":
+						os.Exit(3)
 					case "login_required":
 						return nil, &acp.Error{Code: -32000, Message: "login required"}
 					case "reject_meta":
@@ -609,7 +841,40 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				return struct{}{}, nil
 			case "session/close":
 				return struct{}{}, nil
+			case "fixture/finish_ingest_turn":
+				finishIngestTurn <- struct{}{}
+				return struct{}{}, nil
 			case "session/prompt":
+				if mode == "conv_ingest" {
+					n := prompt.Add(1)
+					updates := []string{
+						`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before tool"}}`,
+						`{"sessionUpdate":"tool_call","toolCallId":"read-file","title":"Read example.txt","kind":"read","status":"completed"}`,
+						`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after"}}`,
+						`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" tool"}}`,
+					}
+					switch n {
+					case 4: // a question card that stays open after the turn, and an edit with a patch
+						updates = []string{`{"sessionUpdate":"tool_call","toolCallId":"question","title":"mcp__` + mcpServerName + `__kite_ask_user","kind":"other","status":"completed","rawInput":{"question":"Keep going?","options":["Yes"],"multi":false}}`,
+							`{"sessionUpdate":"tool_call","toolCallId":"edit","title":"Edit notes.txt","kind":"edit","status":"completed","content":[{"type":"diff","path":"/w/notes.txt","oldText":"old\n","newText":"new\n"}]}`}
+					case 5: // a tool that never reports completion
+						updates = []string{`{"sessionUpdate":"tool_call","toolCallId":"build","title":"Run build","kind":"execute","status":"pending"}`}
+					}
+					for i, update := range updates {
+						if n == 1 && i == 3 {
+							time.Sleep(time.Second) // the projection takes "after" before the rest arrives
+						}
+						_ = peer.Notify("session/update", map[string]any{"sessionId": response.SessionID, "update": json.RawMessage(update)})
+					}
+					if n == 3 {
+						select {
+						case <-finishIngestTurn:
+						case <-ctx.Done():
+							return nil, nil
+						}
+					}
+					return json.RawMessage(`{"stopReason":"end_turn"}`), nil
+				}
 				if mode != "replay" {
 					return nil, &acp.Error{Code: -32601, Message: req.Method}
 				}
@@ -747,6 +1012,217 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		return struct{}{}, nil
 	}, nil)
 	_ = peer.Serve(ctx)
+}
+
+func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
+	const sid, native = "s-acp-ingest", "ae67a542-17bc-43f1-bbc5-f00284d715e2"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+	t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+	t.Setenv("KITE_ACP_FAKE_MODE", "conv_ingest")
+	t.Setenv("KITE_ACP_FAKE_TRACE", filepath.Join(dir, "trace.jsonl"))
+	cfg := &Config{Archive: true, Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}
+	p := NewProcSupervisor(t.Context(), cfg, func(wire.Frame) {}, nil, zap.NewNop())
+	t.Cleanup(p.CloseAll)
+	blobs := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(blobs.Close)
+	makeLink := func() *RelayLink {
+		return &RelayLink{cfg: cfg, sup: p, log: zap.NewNop(), send: make(chan linkItem, 32), http: blobs.Client(), httpBase: blobs.URL}
+	}
+	link := makeLink()
+	p.convLink = link
+	var records atomic.Int32
+	p.recordUpload = func(string, []byte) error { records.Add(1); return nil }
+	if err := saveDurableJSON(p.deliveryDir(sid), "dsh-state", dshStateDoc{NativeID: native, Agent: "agy", Workspace: dir}); err != nil {
+		t.Fatal(err)
+	}
+	link.onConvHelloAck([]string{"conv.store.v1"})
+	if err := p.spawnACPSession(sid, cfg.AgentSpecFor("antigravity"), sessionMeta{agent: "agy", vendor: "antigravity", workspace: dir, transport: wire.SessionTransportACP}, true, true); err != nil {
+		t.Fatal(err)
+	}
+	s := p.acpSessionFor(sid)
+	next := func(typ wire.Type, v any) {
+		t.Helper()
+		select {
+		case f := <-link.send:
+			if f.Type != typ || f.Decode(v) != nil {
+				t.Fatalf("expected %s, got %s", typ, f.Type)
+			}
+		case <-time.After(6 * time.Second):
+			t.Fatalf("no ACP %s frame", typ)
+		}
+	}
+	reply := func(typ wire.Type, v any) { f, _ := wire.NewFrame(typ, v); link.dispatch(f) }
+	ack := func(b wire.ConvIngest) {
+		reply("conv.ingest.ack", wire.ConvIngestAck{SessionID: sid, Batch: b.Batch, Through: b.Through, Result: "ok"})
+	}
+	var open wire.ConvStreamOpen
+	next("conv.stream.open", &open)
+	if open.Vendor != "antigravity" || open.Existing {
+		t.Fatalf("live ACP open: %+v", open)
+	}
+	reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "live"})
+	var committed []wire.ConvSeqID
+	var maxSeq int64
+	var tail string
+	commit := func(it wire.ConvItem) {
+		maxSeq = max(maxSeq, it.Seq)
+		committed = append(committed, wire.ConvSeqID{Seq: it.Seq, Ver: it.Ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(it.ID)))})
+	}
+	for round := range 3 {
+		if round == 2 {
+			link.onConvHelloAck([]string{"conv.store.v1"})
+			next("conv.stream.open", &open)
+			reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "detached"})
+		}
+		if _, err := s.Submit("Run this turn", nil); err != nil {
+			t.Fatal(err)
+		}
+		if round == 2 {
+			eventuallyWithin(t, 5*time.Second, "ACP turn running", func() bool {
+				_, state := s.proj.CurrentTurn()
+				return state == "running"
+			})
+			epoch := s.proj.Epoch()
+			link.onConvHelloAck([]string{"conv.store.v1"})
+			next("conv.stream.open", &open)
+			reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "backfilling", Cursor: &wire.ConvCursor{}, MaxSeq: maxSeq, Committed: committed})
+			eventuallyWithin(t, 5*time.Second, "ACP renew waits for the current turn", func() bool {
+				s.convStream.mu.Lock()
+				defer s.convStream.mu.Unlock()
+				return s.convStream.resyncDeferred || s.proj.Epoch() != epoch
+			})
+			if s.proj.Epoch() != epoch || len(link.send) != 0 {
+				t.Fatal("ACP replay started while a turn was running")
+			}
+			if err := s.peer.Call(t.Context(), "fixture/finish_ingest_turn", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var texts, kinds []string
+		var turn string
+		for turn == "" || len(texts) < 2 {
+			b := wire.ConvIngest{}
+			next("conv.ingest", &b)
+			for _, input := range b.Items {
+				it := input.Item
+				if strings.HasPrefix(it.ID, sid+":acp-replay:") {
+					t.Fatal("session/load replay was uploaded")
+				}
+				kinds = append(kinds, it.Kind)
+				commit(it)
+				switch it.Kind {
+				case "turn":
+					if turn != "" || it.Ver != 2 || it.State != "done" {
+						t.Fatalf("ACP turn was not sent once as a final version: %+v", it)
+					}
+					turn = strings.TrimPrefix(it.ID, sid+":turn:")
+				case "text":
+					texts = append(texts, it.ID)
+				}
+			}
+			ack(b)
+		}
+		if !slices.Equal(texts, []string{sid + ":text:" + turn + ":1", sid + ":text:" + turn + ":2"}) || !slices.Contains(kinds, "user") {
+			t.Fatalf("ACP turn %s uploaded kinds %v and text IDs %v", turn, kinds, texts)
+		}
+		tail = cmp.Or(tail, texts[1])
+	}
+	link.onConvHelloAck([]string{"conv.store.v1"})
+	next("conv.stream.open", &open)
+	reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "detached"})
+	backfill := func(committed []wire.ConvSeqID) {
+		link.onConvHelloAck([]string{"conv.store.v1"})
+		next("conv.stream.open", &open)
+		reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "backfilling", Cursor: &wire.ConvCursor{}, MaxSeq: maxSeq, Committed: committed})
+	}
+	backfill(committed)
+	batch := wire.ConvIngest{}
+	next("conv.ingest", &batch)
+	if len(batch.Items) != 0 || !batch.CaughtUp {
+		t.Fatalf("ACP same-object replay uploaded %d items, caughtUp=%t", len(batch.Items), batch.CaughtUp)
+	}
+	ack(batch)
+	s.convStream.mu.Lock()
+	incomplete := s.convStream.req.Incomplete
+	s.convStream.mu.Unlock()
+	if incomplete != "" {
+		t.Fatalf("ACP replay after turn completion incorrectly marked incomplete: %q", incomplete)
+	}
+	// The relay holds only the first hand-off of the first turn's second text: the replay sends the whole text.
+	partial := slices.Clone(committed)
+	partial[slices.IndexFunc(partial, func(c wire.ConvSeqID) bool { return c.IDHash == fmt.Sprintf("%x", sha256.Sum256([]byte(tail))) })].Ver--
+	backfill(partial)
+	next("conv.ingest", &batch)
+	if len(batch.Items) != 1 || batch.Items[0].Item.ID != tail || batch.Items[0].Item.Ver != 2 || batch.Items[0].Item.Text != "after tool" {
+		t.Fatalf("ACP replay over a partly committed text sent %+v", batch.Items)
+	}
+	ack(batch)
+	collectTurn := func() {
+		for turn, b := false, (wire.ConvIngest{}); !turn; ack(b) {
+			b = wire.ConvIngest{}
+			next("conv.ingest", &b)
+			for _, input := range b.Items {
+				commit(input.Item)
+				turn = turn || input.Item.Kind == "turn"
+			}
+		}
+	}
+	if _, err := s.Submit("Ask a question", nil); err != nil {
+		t.Fatal(err)
+	}
+	collectTurn()
+	live := s.patchBytes
+	backfill(committed)
+	batch = wire.ConvIngest{}
+	next("conv.ingest", &batch)
+	card := slices.ContainsFunc(s.proj.Snapshot(wire.ConvSnapshotRequest{Limit: 1000}).Items, func(it wire.ConvItem) bool { return it.MenuID == "ask-question" && it.State == wire.ConvWaitOpen })
+	if len(batch.Items) != 0 || !batch.CaughtUp || !card || live == 0 || s.patchBytes != live {
+		t.Fatalf("ACP replay with an open question card: items=%d caughtUp=%t card=%t patch bytes %d, live %d", len(batch.Items), batch.CaughtUp, card, s.patchBytes, live)
+	}
+	ack(batch)
+	if _, err := s.Submit("Start a build", nil); err != nil {
+		t.Fatal(err)
+	}
+	collectTurn()
+	backfill(committed)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for end := (wire.ConvIngest{}); end.End == nil; ack(end) {
+		end = wire.ConvIngest{}
+		next("conv.ingest", &end)
+	}
+	state := wire.ConvStreamState{SessionID: sid, Cursor: &wire.ConvCursor{}, MaxSeq: maxSeq, Committed: committed}
+	for _, truncated := range []bool{false, true} {
+		if truncated {
+			raw, err := os.ReadFile(s.rec.path)
+			if err != nil || os.WriteFile(s.rec.path, append([]byte("{\"t\":1,\"kind\":\"truncated\"}\n"), raw...), 0o600) != nil {
+				t.Fatal("could not prepend truncation marker")
+			}
+		}
+		link = makeLink()
+		link.onConvHelloAck([]string{"conv.store.v1"})
+		next("conv.stream.open", &open)
+		if !open.Existing || (open.Incomplete == "head_skipped") != truncated {
+			t.Fatalf("ACP orphan open: %+v", open)
+		}
+		state.State = "live"
+		reply("conv.stream.state", state)
+		next("conv.ingest", &batch)
+		if len(batch.Items) != 0 || batch.End == nil || batch.End.Complete == truncated {
+			t.Fatalf("ACP orphan replay: truncated=%t items=%d end=%+v", truncated, len(batch.Items), batch.End)
+		}
+		ack(batch)
+	}
+	err = p.spawnACPSession("s-acp-start-failed", AgentSpec{Bin: filepath.Join(dir, "missing")}, sessionMeta{agent: "agy", vendor: "antigravity", workspace: dir, transport: wire.SessionTransportACP}, false, false)
+	if _, open := p.convLink.convStreams.Load("s-acp-start-failed"); err == nil || open || records.Load() != 0 {
+		t.Fatalf("ACP launch without a binary: err=%v, uploader left open=%t; legacy uploads=%d", err, open, records.Load())
+	}
 }
 
 func TestDSHSessionCommandListsDeclaredMCP(t *testing.T) {
@@ -934,7 +1410,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				cfg.PermissionModeAgentsConfigured = defaults.PermissionModeAgentsConfigured
 			}
 			link := &RelayLink{cfg: cfg, modelsCache: newAgentModelsCache(), log: zap.NewNop(),
-				send: make(chan wire.Frame, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
+				send: make(chan linkItem, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
 			starts := make(chan wire.SessionStarted, 4)
 			startErrors := make(chan wire.SessionError, 4)
 			var startedSeen atomic.Bool
@@ -1000,6 +1476,12 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				}
 				if failed := <-startErrors; failed.Code != tc.startError {
 					t.Fatalf("session.error = %+v, want %s", failed, tc.startError)
+				}
+				// The daemon killed the agent itself: its exit must not turn the
+				// refusal into agent_exited, nor add a second terminal error.
+				var startup acpStartupError
+				if errors.As(err, &startup) || !errors.Is(err, errACPPermissionUnsupported) || len(startErrors) != 0 {
+					t.Fatalf("start error = %v (startup classification %+v), extra session.error=%d", err, startup, len(startErrors))
 				}
 				return
 			}
@@ -1383,8 +1865,6 @@ func TestACPPlanAndToolLocationsReachPanels(t *testing.T) {
 }
 
 func TestACPSessionSwitchesMidConversation(t *testing.T) {
-	const flash = `["deepseek-official","deepseek-v4-flash"]`
-	const pro = `["deepseek-official","deepseek-v4-pro"]`
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -1398,37 +1878,14 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			[]string{"low", "medium", "high", "xhigh"}},
 		{"grok", "grok", "grok_switch", "grok-4.7-build-fast", "reasoning_effort",
 			[]string{"grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"}, []string{"xhigh", "high", "medium", "low"}},
-		{"deepseek", "deepseek-harness", "dsh_shape", pro, "reasoning_effort",
-			[]string{flash, `["deepseek-official","deepseek-flash"]`, pro}, []string{"off", "low", "high", "max"}},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
-			deepseek := tc.mode == "dsh_shape"
-			if deepseek && runtime.GOOS == "windows" {
-				t.Skip("the managed fixture uses a POSIX launcher")
-			}
 			dir := t.TempDir()
 			trace := filepath.Join(dir, "trace.jsonl")
 			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
 			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
 			t.Setenv("KITE_ACP_FAKE_MODE", tc.mode)
 			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
-			if deepseek {
-				script := filepath.Join(dir, "dsh")
-				body := fmt.Sprintf("#!/bin/sh\nexport KITE_ACP_FAKE_ENTRY=main KITE_ACP_FAKE_MODE=dsh_shape KITE_ACP_FAKE_TRACE=%q\nexec %q \"$@\"\n", trace, self)
-				if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv(dshBinEnv, script)
-				dshManagerMu.Lock()
-				previous := dshManagerInst
-				dshManagerInst = newManagedDSHManager(filepath.Join(dir, "agents", "dsh"), agents.Lock{})
-				dshManagerMu.Unlock()
-				t.Cleanup(func() {
-					dshManagerMu.Lock()
-					dshManagerInst = previous
-					dshManagerMu.Unlock()
-				})
-			}
 			cfg := &Config{Workspace: dir, AgentBins: map[string]AgentSpec{tc.vendor: {Bin: self}}}
 			starts := make(chan wire.SessionStarted, 2)
 			updates := make(chan wire.SessionRuntimeOptions, 16)
@@ -1447,15 +1904,7 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				}
 			}, nil, zap.NewNop())
 			t.Cleanup(p.CloseAll)
-			sid := "s_dsh_switch_fixture"
-			var err error
-			if deepseek {
-				meta := sessionMeta{agent: tc.agent, vendor: tc.vendor, workspace: dir, transport: wire.SessionTransportACP,
-					lifecycleRunID: "start", keyPlan: runtimePlan(wire.AgentKeySourceLocal, nil)}
-				err = p.spawnACPSession(sid, cfg.AgentSpecFor(tc.vendor), meta, false, true)
-			} else {
-				sid, err = p.StartAgent(wire.SessionStart{Agent: tc.agent, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"})
-			}
+			sid, err := p.StartAgent(wire.SessionStart{Agent: tc.agent, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1486,9 +1935,6 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			choices := initial.RuntimeOptions.Choices
 			if !slices.Equal(values(choices.Models), tc.models) || !slices.Equal(values(choices.Efforts), tc.efforts) {
 				t.Fatalf("ACP choices differ from recorded native choices: %+v", choices)
-			}
-			if deepseek && choices.Models[0].Group != "deepseek-official" {
-				t.Fatalf("model group must come from the native model pair: %+v", choices.Models[0])
 			}
 			switchTo := func(id, model, effort string) wire.SessionSwitchResult {
 				return p.SwitchModel(wire.SessionSwitchModel{SessionID: sid, RequestID: id, Model: model, Effort: effort})
@@ -1561,11 +2007,7 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				}
 				return getStart()
 			}
-			refusals := []string{tc.effortID}
-			if deepseek {
-				refusals = append(refusals, "model")
-			}
-			for _, refuse := range refusals {
+			for _, refuse := range []string{tc.effortID} {
 				failed := resume("refused-"+refuse, refuse)
 				code := "effort"
 				if refuse == "model" {
@@ -1584,16 +2026,6 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				t.Fatalf("resume did not restore model and effort: %+v", start.RuntimeOptions)
 			}
 			checkTrace()
-			if deepseek {
-				s := p.acpSessionFor(sid)
-				s.mu.Lock()
-				s.selectedModel, s.selectedEffort = "", ""
-				s.saveStateLocked()
-				s.mu.Unlock()
-				if old := resume("legacy-resume", ""); old.Model != pro {
-					t.Fatalf("legacy state with only Model restored %q, want %q", old.Model, pro)
-				}
-			}
 			if tc.mode == "no_effort_model" {
 				const noEffort, delayed = "gemini-4-hydrogen", "gemini-pro-orchestrator-neon"
 				if got := switchTo("refused", "gemini-pro-orchestrator-argon", ""); got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonNotApplied {

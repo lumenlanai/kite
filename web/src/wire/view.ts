@@ -202,6 +202,8 @@ export interface Machine {
   // 该机 daemon 的终端闸现态（默认开；本机 KITE_DAEMON_ALLOW_SHELL=0 为硬关闭，与 shellAllowed 独立）。
   // 三态：true=可用；false=不可用（原因见 shellOffReason）；缺省=旧 daemon 未报（不置灰，撞墙回退）。
   shellEnabled?: boolean
+  /** 这台电脑支持目录增量：打开目录时可带上次的版本、订阅增量；缺省 = 旧版本不支持，文件面板只用缓存加普通刷新。 */
+  fileTreeWatch?: boolean
   /** 这台电脑能否以管理员身份执行登记过的操作（有哪些、不能用的原因）；缺省 = 旧版本未报。 */
   adminRun?: AdminRunAvailability
   /** 这台电脑上正在进行的一项管理员操作（只给机主，非终态才有）；缺省 = 没有。 */
@@ -256,6 +258,7 @@ export interface Machine {
   // 自动更新已暂停，这台电脑只能由本人手动升级；为真时 upgradePendingTarget 是手动可升的版本。
   updateHeld?: boolean
   updateScheduledUntil?: string
+  updateScheduleMode?: 'when_idle' | 'now'
   updateWindowUntil?: string
   updateLastRun?: { runId: string; target: string; finishedAt: string; outcome: 'updated' | 'not_in_time' | 'failed'; notReopened: number }
   // 这台电脑在线、但接入程序太旧收不到对话模式的消息（relay 现算）：选电脑时标「需更新」，发送被拒时指向更新入口。

@@ -1087,6 +1087,9 @@ func (s *ptySession) recordPayload(meta sessionMeta) []byte {
 		proj = convproj.New(convproj.Options{SessionID: s.sessionID, Vendor: s.convVendor})
 	}
 	complete := s.finishOpenCodeConv()
+	if !complete && s.openCodeRebuildPending() {
+		s.convStream.closeIncomplete()
+	}
 	endedAt := time.Now().UnixMilli()
 	if s.convStream != nil {
 		_, active := s.convStream.active()

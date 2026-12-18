@@ -36,32 +36,49 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 	web := relaytestHTTP(router, "alice")
 	const session = "s-mcp-fixture"
 	var upstreamCalls atomic.Int32
-	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		upstreamCalls.Add(1)
-		if err := req.ParseForm(); err != nil {
+	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "opsfixture", prefix: "opsfixture", category: "ops", tools: `{
+		"get_account":{"risk":"read","role":"health","label":{"en":"Account"}},
+		"list_resources":{"risk":"read","role":"resources","label":{"en":"Resources"}},
+		"quote_server":{"risk":"read","role":"quote_server","label":{"en":"Quote"}},
+		"start_server":{"risk":"cost","previewTool":"make_preview","label":{"en":"Start"}},
+		"release_server":{"risk":"delete","previewTool":"make_preview","label":{"en":"Release"}},
+		"stop_server":{"risk":"write","label":{"en":"Stop"}},
+		"ensure_network":{"label":{"en":"Network"}},
+		"make_preview":{"risk":"read","internal":true,"label":{"en":"Preview"}}
+	}`})
+	input := addonInstallInput{Name: "opsfixture", IdempotencyKey: "ops-policy"}
+	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
+	mcpCheck.NoError(t, err)
+	input.Name, input.InspectID, input.PreviewHash = "", preview.InspectID, preview.PreviewHash
+	service := installAddonFixture(t, app, router, "alice", input)
+	client := app.mcp.upstream.outbound.client
+	prior := client.Transport
+	client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		var in struct {
+			Method string
+			Params struct{ Name string }
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 			return nil, err
 		}
-		var body string
-		switch req.PostForm.Get("Action") {
-		case "DescribeInstances":
-			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture","Status":"Running","InstanceType":"ecs.e-c1m1.large","ImageId":"ubuntu-fixture","ZoneId":"cn-hangzhou-h","SpotStrategy":"NoSpot","InstanceChargeType":"PostPaid","InternetMaxBandwidthOut":5,"PublicIpAddress":{"IpAddress":["192.0.2.12"]}}]}}`
-		case "DescribeDisks":
-			body = `{"Disks":{"Disk":[{"DiskId":"d-fixture","Type":"system","Size":40,"Category":"cloud_essd_entry","DiskChargeType":"PostPaid"}]}}`
-		case "DescribeEipAddresses":
-			body = `{"TotalCount":0,"EipAddresses":{"EipAddress":[]}}`
-		case "DescribePrice":
-			body = `{"PriceInfo":{"Price":{"TradePrice":1.23,"Currency":"CNY","DetailInfos":{"DetailInfo":[{"Resource":"instanceType","TradePrice":1.20},{"Resource":"systemDisk","TradePrice":0.03}]}}}}`
-		default:
-			body = `{"Success":true,"Data":{"AvailableAmount":"200.00","Currency":"CNY"}}`
+		if in.Method == "tools/call" {
+			upstreamCalls.Add(1)
+			detail := `{}`
+			switch in.Params.Name {
+			case "get_account":
+				detail = `{"account":"Fixture"}`
+			case "list_resources":
+				detail = `{"status":"ok","rows":[{"id":"i-fixture","name":"Fixture","region":"test","kind":"server","publicAddresses":["192.0.2.12"]}]}`
+			case "make_preview":
+				detail = `{"summary":{"en":"Preview"},"quote":{"amountMinor":123,"currency":"CNY"},"deletes":[{"kind":"server","name":"Fixture"}]}`
+			}
+			body := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":` + detail + `}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)),
+				Header: http.Header{"Content-Type": {"application/json"}}}, nil
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		req.Body = io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"` + in.Method + `"}`))
+		return prior.RoundTrip(req)
 	})
-	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "aliyun", Scope: "user",
-		Fields: map[string]string{"access_key_id": "ops-policy-fixture", "access_key_secret": "policy-fixture-secret"}, IdempotencyKey: "ops-policy"})
-	mcpCheck.Equal(t, 200, added.Code, added.Body.String())
-	var service struct{ ServiceID string }
-	mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &service))
-	mcpCheck.NotEmpty(t, service.ServiceID)
 	path := "/v1/ops/connections/" + service.ServiceID + "/policy"
 	deniedPolicy := gin.H{"read": "off", "write": "off", "cost": "off", "delete": "off", "unrated": "off"}
 	saved := web.Request(http.MethodPatch, path, gin.H{"policy": deniedPolicy, "idempotencyKey": "deny-agents"})
@@ -72,17 +89,18 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		t.Helper()
 		return mcpTestCall(t, app, daemon, session, name, args)
 	}
-	cost := wire.MCPServicesCall{Name: "aliyun__start_server", Arguments: json.RawMessage(`{"region":"cn-hangzhou","instanceId":"i-fixture"}`)}
+	cost := wire.MCPServicesCall{Name: "opsfixture_start_server", Arguments: json.RawMessage(`{"region":"cn-hangzhou","instanceId":"i-fixture"}`)}
 	t.Run("session cost", func(t *testing.T) {
 		got := frame(t, wire.MethodMCPServicesCall, cost)
 		mcpCheck.Equal(t, "ops_not_allowed", got.ErrorCode, got.Message)
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
 		list := frame(t, wire.MethodMCPServicesList, nil)
-		mcpCheck.NotContains(t, string(list.Data), "aliyun__start_server")
+		mcpCheck.NotContains(t, string(list.Data), "opsfixture_start_server")
 	})
 	t.Run("other agent tiers", func(t *testing.T) {
 		_, err := app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_service_tools SET risk=NULL WHERE service_id=? AND tool_name='ensure_network'", service.ServiceID)
 		mcpCheck.NoError(t, err)
-		for _, name := range []string{"aliyun__get_account", "aliyun__stop_server", "aliyun__release_server", "aliyun__ensure_network"} {
+		for _, name := range []string{"opsfixture_get_account", "opsfixture_stop_server", "opsfixture_release_server", "opsfixture_ensure_network"} {
 			got := frame(t, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: name})
 			mcpCheck.Equal(t, "ops_not_allowed", got.ErrorCode, name)
 		}
@@ -218,7 +236,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 			SET risk='write',write_mode='direct' WHERE service_id=? AND tool_name='release_server'`, service.ServiceID)
 		mcpCheck.NoError(t, err)
 		release := frame(t, wire.MethodMCPServicesCall, wire.MCPServicesCall{
-			Name: "aliyun__release_server", Arguments: json.RawMessage(`{"region":"cn-hangzhou","instanceId":"i-fixture"}`),
+			Name: "opsfixture_release_server", Arguments: json.RawMessage(`{"region":"cn-hangzhou","instanceId":"i-fixture"}`),
 		})
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, release.Status, release.Message)
 		mcpCheck.Contains(t, string(release.Data), `"status":"needs_confirmation"`)
@@ -272,12 +290,14 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 	})
 	t.Run("member session and member web", func(t *testing.T) {
 		admin := relaytestHTTP(router, "admin")
-		input := gin.H{"catalogId": "aliyun", "scope": "org", "policy": deniedPolicy, "idempotencyKey": "ops-org-policy",
-			"fields": gin.H{"access_key_id": "ops-team-fixture", "access_key_secret": "ops-team-fixture-secret"}}
+		input := gin.H{"catalogId": "opsfixture", "scope": "org", "policy": deniedPolicy, "idempotencyKey": "ops-org-policy"}
 		added := admin.Request(http.MethodPost, "/v1/ops/connections", input)
 		mcpCheck.Equal(t, 200, added.Code, added.Body.String())
 		var shared struct{ ServiceID string }
 		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &shared))
+		sharedService, err := app.mcp.store.getService(t.Context(), shared.ServiceID)
+		mcpCheck.NoError(t, err)
+		awaitAddonActive(t, app, sharedService.AddonInstallID)
 		org.scopes["user-bob"] = ext.MCPScope{Active: true, TeamID: "A", Services: []string{shared.ServiceID}}
 		origin := seedOwnedMachine(app, "user-bob", "m-ops-member", "")
 		const memberSession = "s-ops-member"
@@ -295,5 +315,74 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		agentPatch := mcpTestCall(t, app, origin, memberSession, sessiontools.SetOpsPolicy,
 			gin.H{"serviceId": shared.ServiceID, "policy": deniedPolicy, "reason": "Member request"})
 		mcpCheck.Equal(t, "ops_policy_forbidden", agentPatch.ErrorCode)
+	})
+	t.Run("package tool risk and capability gate", func(t *testing.T) {
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		origin := serveAddonFixture(t, app, "1.0.0", "", nil)
+		inspected := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": origin})
+		mcpCheck.Equal(t, http.StatusOK, inspected.Code, inspected.Body.String())
+		var preview wire.PluginInstallPreview
+		mcpCheck.NoError(t, json.Unmarshal(inspected.Body.Bytes(), &preview))
+		installed := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "policy-package",
+		})
+		mcpCheck.Equal(t, http.StatusOK, installed.Code, installed.Body.String())
+		var result wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal(installed.Body.Bytes(), &result))
+		if result.Plugin == nil {
+			t.Fatal("installation response has no plugin")
+		}
+		awaitAddonActive(t, app, result.Plugin.InstallID)
+		var pluginCalls atomic.Int32
+		client := app.mcp.upstream.outbound.client
+		recorded := client.Transport
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			pluginCalls.Add(1)
+			return recorded.RoundTrip(req)
+		})
+		defer func() { client.Transport = recorded }()
+		list := frame(t, wire.MethodMCPServicesList, nil)
+		mcpCheck.Contains(t, string(list.Data), "mosaic_unrated")
+		call := wire.MCPServicesCall{Name: "mosaic_unrated"}
+		pending := frame(t, wire.MethodMCPServicesCall, call)
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, pending.Status, pending.Message)
+		mcpCheck.Contains(t, string(pending.Data), `"status":"needs_confirmation"`)
+		mcpCheck.NotContains(t, string(pending.Data), "fixture result")
+		mcpCheck.Equal(t, "ops_policy_invalid", mcpFailureCode(opsPolicyValidate(wire.OpsPolicy{
+			Read: "direct", Write: "ask", Cost: "ask", Delete: "ask", Unrated: "direct",
+		})))
+		wasOff := app.cfg.opsOff
+		defer func() { app.cfg.opsOff = wasOff }()
+		// C25: a read tool can pass the later risk gate, so only plugin availability can block it.
+		mcpCheck.Contains(t, string(list.Data), "mosaic_read")
+		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
+		app.cfg.opsOff = true
+		list = frame(t, wire.MethodMCPServicesList, nil)
+		mcpCheck.NotContains(t, string(list.Data), "mosaic_read")
+		mcpCheck.NotContains(t, string(list.Data), "mosaic_unrated")
+		blocked := frame(t, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "mosaic_read"})
+		mcpCheck.Equal(t, "unknown_tool", blocked.ErrorCode, blocked.Message)
+		var count int
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(),
+			"SELECT COUNT(*) FROM ops_calls WHERE service_id=? AND tool='read'", result.Plugin.ServiceID).Scan(&count))
+		mcpCheck.Equal(t, 0, count, "the blocked read must not create an ops call")
+		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
+		app.addons.mu.Lock()
+		previousLoadErr := app.addons.loadErr
+		app.addons.loadErr = errAddonStoreLoading
+		app.addons.mu.Unlock()
+		defer func() {
+			app.addons.mu.Lock()
+			app.addons.loadErr = previousLoadErr
+			app.addons.mu.Unlock()
+		}()
+		list = frame(t, wire.MethodMCPServicesList, nil)
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, list.Status, list.Message)
+		mcpCheck.NotContains(t, string(list.Data), "mosaic_read")
+		mcpCheck.NotContains(t, string(list.Data), "mosaic_unrated")
+		blocked = frame(t, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "mosaic_read"})
+		mcpCheck.Equal(t, "unknown_tool", blocked.ErrorCode, blocked.Message)
+		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
 	})
 }

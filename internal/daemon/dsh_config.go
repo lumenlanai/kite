@@ -110,6 +110,8 @@ func (s *acpSession) configure(model, effort string) error {
 	return s.configureContext(context.Background(), model, effort)
 }
 
+type startPhaseKey struct{}
+
 func (s *acpSession) configureContext(parent context.Context, model, effort string) (err error) {
 	if model == "" && effort == "" {
 		return nil
@@ -132,7 +134,13 @@ func (s *acpSession) configureContext(parent context.Context, model, effort stri
 	agentID := s.agentID
 	s.mu.Unlock()
 	defer s.finishConfig()
-	ctx, cancel := context.WithTimeout(parent, wire.SwitchTxMax)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if parent.Value(startPhaseKey{}) != nil {
+		ctx, cancel = context.WithCancel(parent)
+	} else {
+		ctx, cancel = context.WithTimeout(parent, wire.SwitchTxMax)
+	}
 	defer cancel()
 	for _, choice := range []struct{ id, value string }{{dshOptModel, model}, {dshOptEffort, effort}} {
 		if choice.value == "" {

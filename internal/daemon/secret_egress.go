@@ -61,6 +61,8 @@ type secretEgressState struct {
 }
 
 var secretEgress atomic.Pointer[secretEgressState]
+var secretEgressScanHook func(exit string)
+var secretEgressScanMu sync.RWMutex
 
 // installSecretEgress 装上（或换掉）进程级守卫。g 为 nil 时卸下。
 func installSecretEgress(g *secretguard.Guard, m *daemonext.GuardSink) {
@@ -116,6 +118,12 @@ func secretEgressFrame(f wire.Frame, exit string) wire.Frame {
 	g := secretEgressGuard()
 	if !g.Active() || len(f.Payload) == 0 {
 		return f
+	}
+	secretEgressScanMu.RLock()
+	hook := secretEgressScanHook
+	secretEgressScanMu.RUnlock()
+	if hook != nil {
+		hook(exit)
 	}
 	out, n := g.JSON(f.Payload)
 	if n == 0 {
@@ -300,4 +308,13 @@ func secretEgressDecodedArgsHit(args json.RawMessage) bool {
 		return false
 	}
 	return decode(string(args))
+}
+
+// guardLegacyData reports local data that still needs the legacy read path:
+// guard entries without the modern prefilter. Nothing when there is no guard.
+func guardLegacyData() []string {
+	if g := secretEgressGuard(); g != nil && g.LegacyCount() > 0 {
+		return []string{wire.LegacyDataGuardPrefilter}
+	}
+	return nil
 }

@@ -28,6 +28,8 @@ type SessionToolHub interface {
 type HubLocal interface {
 	// Tools is the full local tool list of the connection, one JSON object per tool.
 	Tools(ctx context.Context) []json.RawMessage
+	// AddonToolNames reports the complete exposed plugin names for this session when known.
+	AddonToolNames(ctx context.Context) (names map[string]bool, complete bool)
 	// ActionRole is the action role of the connection's session (a wire.ActionRole), "" outside actions.
 	ActionRole(ctx context.Context) string
 	// Call runs a local tool through every local gate and returns the JSON of the tool result.

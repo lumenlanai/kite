@@ -545,6 +545,42 @@ type ConvItem struct {
 	NoteKind string `json:"noteKind,omitempty"`
 }
 
+// ConvMaxItemText is the maximum text size of an ingested conversation item in bytes.
+const ConvMaxItemText = 512 << 10
+
+// ConvItemTextBytes counts the text bytes checked against ConvMaxItemText.
+func ConvItemTextBytes(it ConvItem) int {
+	n := len(it.Text) + len(it.Prompt) + len(it.Detail) + len(it.Answer) + len(it.MentionText)
+	if it.Shell != nil {
+		n += len(it.Shell.Command) + len(it.Shell.Stdout) + len(it.Shell.Stderr)
+	}
+	if it.Result != nil {
+		n += len(it.Result.Preview)
+	}
+	if it.Summary != nil {
+		n += len(it.Summary.Command) + len(it.Summary.Desc) + len(it.Summary.Path) + len(it.Summary.Pattern) + len(it.Summary.URL)
+	}
+	if child := it.Subtask; child != nil {
+		n += len(child.Title) + len(child.Role) + len(child.Result) + len(child.Failure)
+		for _, step := range child.Recent {
+			n += len(step.Label)
+		}
+	}
+	for _, question := range it.Questions {
+		n += len(question.Text) + len(question.Header)
+		if question.Answer != nil {
+			n += len(question.Answer.Text) + len(question.Answer.Raw)
+		}
+		for _, option := range question.Options {
+			n += len(option.Label) + len(option.Hint) + len(option.Preview)
+		}
+	}
+	for _, option := range it.Options {
+		n += len(option.Label) + len(option.Hint) + len(option.Hotkey)
+	}
+	return n
+}
+
 // ConvCompacting describes context compaction while a turn is open.
 type ConvCompacting struct {
 	Since  string `json:"since"`

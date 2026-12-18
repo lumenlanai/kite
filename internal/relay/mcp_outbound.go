@@ -29,6 +29,8 @@ import (
 )
 
 var errMCPUpstreamDenied = errors.New("mcp_upstream_denied")
+var errMCPPrivateNotAllowed = errors.New("mcp_private_not_allowed")
+var errMCPPlaintextPublic = errors.New("mcp_plaintext_public")
 
 type mcpOutbound struct {
 	client         *http.Client
@@ -60,6 +62,7 @@ type mcpOutboundRoute struct {
 	scope, origin, trustKey string
 	certs                   []*x509.Certificate
 	oneShot                 bool
+	addon, privateOnly      bool
 }
 
 type mcpTrustedTransport struct {
@@ -133,7 +136,7 @@ func newMCPOutbound(policy func(string) func(netip.Addr) bool, elsewhere func(st
 		allowed := policy(scope)
 		dial := &net.Dialer{
 			Timeout: 5 * time.Second,
-			Control: func(_, address string, _ syscall.RawConn) error {
+			ControlContext: func(ctx context.Context, _, address string, _ syscall.RawConn) error {
 				host, _, err := net.SplitHostPort(address)
 				if err != nil {
 					return errMCPUpstreamDenied
@@ -142,14 +145,14 @@ func newMCPOutbound(policy func(string) func(netip.Addr) bool, elsewhere func(st
 				if err != nil {
 					return errMCPUpstreamDenied
 				}
-				return checkMCPDialIP(scope, ip, allowed, elsewhere)
+				return checkMCPDialIP(ctx, scope, ip, allowed, elsewhere)
 			},
 		}
 		dialContext := dial.DialContext
 		if upstream != nil {
 			dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 				return dialMCPUpstream(ctx, network, address, upstream, func(ip netip.Addr) error {
-					return checkMCPDialIP(scope, ip, allowed, elsewhere)
+					return checkMCPDialIP(ctx, scope, ip, allowed, elsewhere)
 				})
 			}
 		}
@@ -173,10 +176,17 @@ func newMCPOutbound(policy func(string) func(netip.Addr) bool, elsewhere func(st
 	}}
 }
 
-func checkMCPDialIP(scope string, ip netip.Addr, allowed func(netip.Addr) bool, elsewhere func(string, netip.Addr) []string) error {
+func checkMCPDialIP(ctx context.Context, scope string, ip netip.Addr, allowed func(netip.Addr) bool, elsewhere func(string, netip.Addr) []string) error {
 	ip = ip.WithZone("").Unmap()
+	route, _ := ctx.Value(mcpOutboundRouteKey{}).(mcpOutboundRoute)
 	if allowed(ip) {
+		if route.addon && route.privateOnly && dialpolicy.Allowed(ip, nil) {
+			return errMCPPlaintextPublic
+		}
 		return nil
+	}
+	if route.addon && dialpolicy.PrivateUpstream(ip) {
+		return errMCPPrivateNotAllowed
 	}
 	if elsewhere != nil {
 		if scopes := elsewhere(scope, ip); len(scopes) != 0 {
@@ -352,9 +362,8 @@ func (o *mcpOutbound) do(egress mcpEgress, req *http.Request) (_ *http.Response,
 	var sent atomic.Bool
 	if egress.MachineID != "" {
 		var err error
-		if egress.service.CatalogID != "" && o.app != nil {
-			entry, ok := o.app.mcp.catalog.Find(egress.service.CatalogID)
-			if !ok || !entry.AllowsHost(req.URL.Hostname()) || req.URL.Scheme != "https" ||
+		if egress.service.AddonInstallID != "" {
+			if !addonAllowsHost(egress.service.addonHosts, req.URL.Hostname()) || req.URL.Scheme != "https" ||
 				req.URL.Port() != "" && req.URL.Port() != "443" {
 				err = errMCPUpstreamDenied
 			}

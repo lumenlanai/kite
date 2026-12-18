@@ -444,6 +444,13 @@ func (a *App) removeMachineTx(ctx context.Context, tx *sql.Tx, req machineRemova
 	if err = revokeMachineTokensTxCA1(ctx, tx, id); err != nil {
 		return err
 	}
+	lineage, err := machineLineageTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if err = keepMachineConvsTx(ctx, tx, lineage); err != nil {
+		return err
+	}
 	if err = removeMachineScopesTx(ctx, tx, owner, id); err != nil {
 		return err
 	}

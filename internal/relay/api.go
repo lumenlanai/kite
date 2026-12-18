@@ -169,6 +169,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	r.GET("/v1/groups/:id/files/*path", a.cors(), nosniff(), a.auditContext(), a.agentMCPAuth(), a.getGroupFile)
 	a.registerMCPRoutes(web)
 	a.registerOpsRoutes(web)
+	a.registerAddonRoutes(r, web)
 	if a.personalVault() != nil {
 		vault := r.Group("/v1/agent-keys", personalVaultNoStore)
 		vault.Use(webChain...)
@@ -1355,6 +1356,15 @@ func (a *App) deleteMachine(c *gin.Context) {
 	defer unlockMachine()
 	if err := a.guardContainerMachineIdentity(c.Request.Context(), actor, id); err != nil {
 		writeMachineIdentityError(c, a.log, err)
+		return
+	}
+	merged, err := a.machineMergedAway(c.Request.Context(), id)
+	if err != nil {
+		writeMachineIdentityError(c, a.log, err)
+		return
+	}
+	if merged {
+		writeMachineIdentityError(c, a.log, errMachineTargetNotFound)
 		return
 	}
 	purgeArchives := strings.EqualFold(strings.TrimSpace(c.Query("purgeArchives")), "true")

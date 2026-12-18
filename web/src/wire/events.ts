@@ -8,6 +8,9 @@ export type { DSRErrorCode } from './dsrRegistry'
 
 import type { Cleanup } from '../api/storageTypes'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
+import type {
+  AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields, PluginOpsCatalogFields,
+} from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
@@ -168,6 +171,8 @@ export type WireType =
   // 远程文件中转：列树 / 上传两步 / 下载 / 整理；走 OSS 旁路、relay 不过字节
   | 'file.tree.request'
   | 'file.tree.response'
+  | 'file.tree.delta'
+  | 'file.tree.unwatch'
   | 'file.put.init'
   | 'file.put.init.response'
   | 'file.put.commit'
@@ -1266,6 +1271,8 @@ export interface RemoteMachineInfo {
   agents?: string[]
   /** true 才表示 upgradeWaitingSessions 是这台电脑自己报的清单长度；缺省 = 还不知道，不要把缺省的 0 当成 0 个。 */
   upgradeWaitingKnown?: boolean
+  updateWaitingFor?: UpdateWaitReason[]
+  legacyData?: string[]
 }
 export interface RemoteListResponse {
   reqId: string
@@ -1524,7 +1531,7 @@ export interface MCPServicesChanged {
 
 export type MCPSource = 'org' | 'team' | 'user'
 
-export interface MCPServicesList {
+export interface MCPServicesList extends PluginMCPServicesFields {
   limitsManageable?: boolean
   rev: string
   tools: MCPServiceTool[]
@@ -1533,7 +1540,7 @@ export interface MCPServicesList {
   skillsOmitted?: number
 }
 
-export interface MCPServiceTool {
+export interface MCPServiceTool extends PluginMCPServiceToolFields {
   name: string
   service: string
   serviceTitle: string
@@ -1557,7 +1564,7 @@ export interface MCPServicesCall {
   arguments?: Record<string, unknown>
 }
 
-export interface MCPServicesDenied {
+export interface MCPServicesDenied extends PluginMCPErrorFields {
   machine?: string
   machineState?: 'deployment_off' | 'removed' | 'shared' | 'offline' | 'outdated' | 'egress_off'
   window?: 'binding_minute' | 'user_minute' | 'user_day'
@@ -2414,6 +2421,9 @@ export interface FileTreeRequest {
   machineId: string
   root: string
   relPath?: string
+  known?: string
+  watch?: boolean
+  watchId?: string
 }
 
 export interface FileTreeResponse {
@@ -2423,7 +2433,12 @@ export interface FileTreeResponse {
   relPath: string
   entries: FileEntry[]
   error?: string
+  version?: string
+  unchanged?: boolean
+  /** 稳定错误码：machine_unavailable / not_authorized / bad_path；只带码不带原句的响应同样是错误。 */
+  errorCode?: string
 }
+export type { FileTreeDelta, FileTreeUnwatch, LegacyRecordProgress } from './fileTree'
 
 export interface FilePutInit {
   cacheTagging?: boolean
@@ -3948,6 +3963,7 @@ export interface DaemonUpgrade {
 }
 
 export interface Heartbeat {
+  legacyData?: string[]
   nativeTelemetryFailuresTotal?: number
   reconnectsTotal?: number
   heartbeatFailuresTotal?: number
@@ -3970,6 +3986,9 @@ export interface UpdateWaitReason {
   jobId?: string
   runId?: string
   target?: string
+  minVersion?: string
+  version?: string
+  cause?: string
   count?: number
   since?: string
   nextAt?: string
@@ -4011,6 +4030,7 @@ export interface RunningRun {
 }
 
 export interface Hello {
+  legacyData?: string[]
   customAgentsRev?: number
   lastUpdateDownload?: UpdateDownload
   eventOutboxEpoch?: string
@@ -4051,6 +4071,7 @@ export interface Hello {
   fsAuthPending?: string[]
   credFileFallback?: boolean
   secretUnavailable?: string
+  addonHost?: AddonHostHello
 }
 
 export interface AgentsUpdated {
@@ -4345,7 +4366,7 @@ export interface HistorySessionItem {
   historyAt?: number
   conversations: HistoryConversation[]
 }
-export interface HistorySessionPage { items: HistorySessionItem[]; next?: string }
+export interface HistorySessionPage { items: HistorySessionItem[]; next?: string; legacyRecords?: import('./fileTree').LegacyRecordProgress }
 /** read_conversation 的返回：进行中取 daemon 窗口（与网页同一快照），已结束取记录。 */
 export interface ConversationRead {
   sessionId: string
@@ -4507,7 +4528,7 @@ export type OpsScope = 'user' | 'team' | 'org'
 
 export interface OpsCredField { key: string; label: LocalText; secret: boolean }
 export interface OpsToolView { name: string; label: LocalText; risk: OpsRisk }
-export interface OpsCatalogEntry {
+export interface OpsCatalogEntry extends PluginOpsCatalogFields {
   id: string
   name: LocalText
   blurb: LocalText

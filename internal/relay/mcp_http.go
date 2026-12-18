@@ -19,6 +19,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/ext/daemonext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -264,6 +265,11 @@ func (e mcpError) response(message string, en bool) MCPErrorResponse {
 }
 
 func writeMCPError(c *gin.Context, err error) {
+	var addonErr addonProblem
+	if errors.As(err, &addonErr) {
+		addonHTTPResult(c, nil, err)
+		return
+	}
 	var e mcpError
 	if !errors.As(err, &e) {
 		var extra *mcpExtraHostError
@@ -528,13 +534,61 @@ func validMCPServiceName(name string) bool {
 	}
 }
 
-func mcpSecretKey(key string) bool {
-	switch strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(key)) {
-	case "token", "accesstoken", "refreshtoken", "clientsecret", "oauthclientsecret", "apikey", "key", "secret", "password", "authorization":
-		return true
-	default:
-		return false
+// mcpGenericHostLabels never name a service: they say nothing about it.
+var mcpGenericHostLabels = map[string]bool{"api": true, "www": true, "platform": true, "com": true, "net": true, "org": true,
+	"co": true, "gov": true, "edu": true, "ac": true}
+
+// suggestMCPServiceName names a service the person did not name after the
+// first telling label of its address host.
+func suggestMCPServiceName(endpoint string) string {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil {
+		return "service"
 	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || strings.Contains(host, ":") || strings.Trim(host, "0123456789.") == "" {
+		return "service"
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) > 1 {
+		labels = labels[:len(labels)-1]
+	}
+	for _, label := range labels {
+		if !mcpGenericHostLabels[label] && validMCPServiceName(label) {
+			return label
+		}
+	}
+	return "service"
+}
+
+// mcpNameCandidates is the suggested name, then up to eight numbered
+// variants that still fit within limit characters.
+func mcpNameCandidates(base string, limit int) []string {
+	names := []string{base}
+	for n := 2; n <= 9; n++ {
+		names = append(names, base[:min(len(base), limit-2)]+"-"+string(rune('0'+n)))
+	}
+	return names
+}
+
+// freeMCPServiceName picks the first suggested name that is free in the
+// scope, or that a replay of this same registration already holds.
+func (a *App) freeMCPServiceName(ctx context.Context, actor string, in MCPServiceInput) (string, error) {
+	for _, name := range mcpNameCandidates(suggestMCPServiceName(in.Endpoint), 16) {
+		if !validMCPServiceName(name) {
+			continue
+		}
+		in.Name = name
+		_, _, err := a.mcpRegistrationConflict(ctx, actor, in)
+		if err == nil {
+			return name, nil
+		}
+		var taken mcpError
+		if !errors.As(err, &taken) || taken.code != "mcp_name_taken" {
+			return "", err
+		}
+	}
+	return "", mcpError{code: "mcp_name_taken", field: "name", conflict: in.Scope}
 }
 
 func validateMCPService(in MCPServiceInput) error {
@@ -563,7 +617,7 @@ func validateMCPService(in MCPServiceInput) error {
 		}
 	}
 	for key := range u.Query() {
-		if mcpSecretKey(key) {
+		if addon.SecretKeyName(key) {
 			return mcpFailure("mcp_input_invalid", "endpoint")
 		}
 	}
@@ -819,6 +873,11 @@ func (a *App) registerMCPService(ctx context.Context, actor string, in MCPServic
 		return mcpService{}, check, err
 	}
 	in.Scope, in.ScopeID = scope, id
+	if in.Name == "" {
+		if in.Name, err = a.freeMCPServiceName(ctx, actor, in); err != nil {
+			return mcpService{}, check, err
+		}
+	}
 	if err := validateMCPService(in); err != nil {
 		return mcpService{}, check, err
 	}
@@ -996,6 +1055,9 @@ func (a *App) changeMCPService(ctx context.Context, actor, id string, p MCPServi
 	if err != nil {
 		return s, err
 	}
+	if s.AddonInstallID != "" {
+		return s, addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_set_plugin_state"}
+	}
 	if expected != 0 && s.UpdatedAt != expected {
 		return s, mcpFailure("decision_stale", "")
 	}
@@ -1164,6 +1226,9 @@ func (a *App) changeMCPEgress(ctx context.Context, actor string, old mcpService,
 }
 
 func (a *App) refreshServiceCatalog(ctx context.Context, s mcpService, actor string) error {
+	if s.AddonInstallID != "" {
+		return addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_set_plugin_state"}
+	}
 	credential, b, err := a.credentialFor(withMCPEgressActor(ctx, actor, "oauth"), s, actor, 0)
 	if err != nil {
 		var code mcpError
@@ -1214,6 +1279,9 @@ func (a *App) withdrawMCPService(ctx context.Context, actor, id string, expected
 	s, err := a.mcpAdminService(ctx, actor, id)
 	if err != nil {
 		return err
+	}
+	if s.AddonInstallID != "" {
+		return addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_uninstall_plugin"}
 	}
 	if expected != 0 && s.UpdatedAt != expected {
 		return mcpFailure("decision_stale", "")

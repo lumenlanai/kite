@@ -53,6 +53,14 @@ var legacyRenames = map[string]string{
 	"get_review": "get_decision",
 }
 
+// compat: see T-14 in transitions.md for the retirement condition.
+var retiringToolRenames = map[string]RenamedToolError{
+	"list_mcp_services":   {Use: ListPlugins, Retire: "v0.52.0", Hint: map[string]string{"kind": "custom_tools"}},
+	"list_skills":         {Use: ListPlugins, Retire: "v0.52.0", Hint: map[string]string{"kind": "custom_guide"}},
+	"list_ops_catalog":    {Use: SearchPlugins, Retire: "v0.52.0", Hint: map[string]string{"category": "ops"}},
+	"connect_ops_service": {Use: InstallPlugin, Retire: "v0.52.0"},
+}
+
 // ToolRenames maps a former bare name to its replacement bare name.
 type ToolRenames map[string]string
 
@@ -72,6 +80,9 @@ func (extra ToolRenames) resolve(name string) (string, NameForm) {
 	if !dotted {
 		bare = strings.TrimPrefix(name, LegacyKitePrefix)
 	}
+	if retired, ok := retiringToolRenames[bare]; ok {
+		return retired.Use, FormLegacyKite
+	}
 	if renamed := extra[bare]; renamed != "" {
 		return LegacyKitePrefix + renamed, FormLegacyKite
 	}
@@ -89,19 +100,18 @@ func (extra ToolRenames) resolve(name string) (string, NameForm) {
 
 // RenamedToolError 是旧名被拒时的结构化原因：MCP 回 content 文本，同时把 code 与正名放进 structuredContent。
 type RenamedToolError struct {
-	Use string
+	Use    string
+	Retire string
+	Hint   map[string]string
 }
 
 func (e *RenamedToolError) Error() string { return ErrToolRenamed + ": use " + e.Use }
 
 // NormalizeCall accepts canonical names and gives the replacement for renamed tools.
-func NormalizeCall(name string) (string, error) {
-	return normalizeResolved(Resolve(name))
-}
-
 func (extra ToolRenames) NormalizeCall(name string) (string, error) {
-	if len(extra) == 0 {
-		return NormalizeCall(name)
+	bare := strings.TrimPrefix(strings.TrimPrefix(name, "lumenlan.kite."), LegacyKitePrefix)
+	if retired, ok := retiringToolRenames[bare]; ok {
+		return "", &retired
 	}
 	return normalizeResolved(extra.resolve(name))
 }

@@ -251,7 +251,7 @@ func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, nam
 	if id.IsDelegated() {
 		need := sessiontools.EcosystemOpsScope(name)
 		return need != "" && credential != nil && credential.Source == "lumenlanmcp" &&
-			a.mcpEnabled() && a.opsEnabled() && a.sessionScopeAllowed(id, name) &&
+			a.mcpEnabled() && (a.opsEnabled() || sessiontools.IsPluginTool(name)) && a.sessionScopeAllowed(id, name) &&
 			(hasScope(credential.Scopes, need) || need == "kite:mcp.read" && hasScope(credential.Scopes, "kite:mcp.operate"))
 	}
 	if !a.mcpEnabled() || !sessiontools.IsMCPManagementSurface(name) {
@@ -271,7 +271,7 @@ func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, nam
 }
 
 func (a *App) mcpCallerOfCredential(c agentCredential) mcpCaller {
-	who := mcpCaller{member: c.Owner, session: callerSessionOf(c), asker: decisionAskerOf(c), via: "external"}
+	who := mcpCaller{member: c.Owner, session: callerSessionOf(c), asker: decisionAskerOf(c), via: "external", compatEntry: "credential"}
 	if who.session == "" {
 		who.attended = true
 		who.en = a.accountAgentLocale(c.Owner) == agenttext.EN
@@ -383,9 +383,23 @@ func (a *App) agentMachineAllowed(c agentCredential, id string) bool {
 	return a.ownsMachine(c.Owner, id) && (len(c.Machines) == 0 || hasScope(c.Machines, id))
 }
 func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
+	requested := name
+	entry := "credential"
+	if reqOf(c).Principal.IsDelegated() {
+		entry = "delegated"
+	}
 	var normalizeErr error
 	if name, normalizeErr = a.toolRenames.NormalizeCall(name); normalizeErr != nil {
+		a.recordCompatError(entry, requested, c.Owner, normalizeErr)
 		return nil, normalizeErr
+	}
+	if use, ok := sessiontools.MovedMCPOp(name, raw); ok {
+		err := &sessiontools.MovedMCPOpError{Use: use}
+		a.recordCompatError(entry, requested, c.Owner, err)
+		return nil, err
+	}
+	if a.pluginToolUnavailable(name) {
+		return nil, errors.New("unknown_tool")
 	}
 	if name == "kite_confirm_storage_cleanup" {
 		return nil, storageErr("storage_confirm_requires_user")
@@ -405,7 +419,9 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 		if !a.mcpManagementAllowed(reqOf(c).Principal, &c, name) {
 			return nil, errors.New("unknown_tool")
 		}
-		return a.mcpManagementCall(ctx, a.mcpCallerOfCredential(c), name, raw)
+		who := a.mcpCallerOfCredential(c)
+		who.delegated = reqOf(c).Principal.IsDelegated()
+		return a.mcpManagementCall(ctx, who, name, raw)
 	}
 	if !a.agentToolPermitted(c, name) {
 		if isRestartTool(name) {

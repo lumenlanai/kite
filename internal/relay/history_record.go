@@ -33,6 +33,12 @@ const (
 
 var errRecordNotFound = errors.New("record_not_found")
 
+type recordDecodeError struct{}
+
+func (recordDecodeError) Error() string { return errRecordNotFound.Error() }
+
+func (recordDecodeError) Unwrap() error { return errRecordNotFound }
+
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -86,6 +92,7 @@ func (a *App) postSessionRecord(c *gin.Context) {
 	var row SessionArchive
 	var found bool
 	recordOnly := false
+	recordOwner := ""
 	if archiveID != "" {
 		row, found, err = a.archiveRepo.Get(c.Request.Context(), archiveID)
 	} else if rs, ok := a.archiveRepo.(archiveRecordStore); ok {
@@ -114,6 +121,7 @@ func (a *App) postSessionRecord(c *gin.Context) {
 		}
 		found = false
 		if exists && owned && owner != "" && sess.MachineID == mt.MachineID && a.sessionAccessibleTo(owner, sessionID) {
+			recordOwner = owner
 			owner = archiveAccountFor(owner, sess)
 			row = SessionArchive{ID: recordOnlyArchiveID(owner, mt.MachineID, sessionID, rec.EndedAt), SessionID: sessionID, AccountID: owner, MachineID: mt.MachineID, MachineName: a.machineNameOnly(mt.MachineID), Title: sess.Title, Vendor: sess.Vendor, Workspace: sess.Workspace, Status: archiveStatusArchived, StorageStatus: archiveStored, Redacted: true, ArchivedAt: time.UnixMilli(rec.EndedAt).UTC()}
 			found, recordOnly = true, true
@@ -124,7 +132,10 @@ func (a *App) postSessionRecord(c *gin.Context) {
 		return
 	}
 
-	redactRecordText(&rec)
+	if err := redactRecordText(&rec); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "record_index_unavailable"})
+		return
+	}
 	rec.Source = wire.ConvRecordSourceNative
 	ctx, finish, admissionErr := a.operationHooks().Admit(c.Request.Context(), row.AccountID)
 	if admissionErr != nil {
@@ -146,33 +157,22 @@ func (a *App) postSessionRecord(c *gin.Context) {
 	exists := false
 	state := wire.ConvRecordStateReady
 	digest := ""
-	write := rs.WithRecordWrite
-	if recordOnly {
-		write = rs.WithRecordOnlyWrite
+	write := func(ctx context.Context) error {
+		var writeErr error
+		exists, state, digest, writeErr = a.saveNativeRecord(ctx, rs, row, rec)
+		return writeErr
 	}
-	err = write(c.Request.Context(), row, func(ctx context.Context) error {
-		existing, found, e := rs.ArchiveRecordState(ctx, row.ID)
-		if e != nil {
-			return e
+	err = a.withArchiveCredential(ctx, mt.MachineID, func(ctx context.Context, hold archiveCredentialHold) error {
+		if recordOnly {
+			return rs.WithRecordOnlyWrite(ctx, row, recordOwner, hold, write)
 		}
-		if found && (existing.State == wire.ConvRecordStateReady || existing.State == wire.ConvRecordStateSuperseded) && existing.Source == wire.ConvRecordSourceNative {
-			exists, state = true, existing.State
-			return nil
-		}
-		digest, e = a.putSessionRecord(ctx, row, rec)
-		if e != nil {
-			return e
-		}
-		st := ArchiveRecordState{State: wire.ConvRecordStateReady, Source: rec.Source, Version: rec.Version, Items: len(rec.Items), At: time.Now().UTC(), Digest: digest}
-		if e = rs.SetArchiveRecord(ctx, row, st); e != nil {
-			return e
-		}
-		a.indexRecordText(ctx, row, rec)
-		current, _, e := rs.ArchiveRecordState(ctx, row.ID)
-		state = current.State
-		return e
+		return rs.WithRecordWrite(ctx, row, hold, write)
 	})
-	if errors.Is(err, errRecordOnlyGone) {
+	if errors.Is(err, ErrAuthUnavailable) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth_unavailable"})
+		return
+	}
+	if errors.Is(err, errRecordOnlyGone) || errors.Is(err, errFrozenConvRecord) || errors.Is(err, errArchiveCredentialGone) {
 		c.JSON(http.StatusNotFound, gin.H{"error": wire.ConvRecordErrArchiveNotFound})
 		return
 	}
@@ -186,6 +186,27 @@ func (a *App) postSessionRecord(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"id": row.ID, "state": state, "digest": digest})
+}
+
+func (a *App) saveNativeRecord(ctx context.Context, rs archiveRecordStore, row SessionArchive, rec wire.ConvRecord) (exists bool, state, digest string, err error) {
+	existing, found, err := rs.ArchiveRecordState(ctx, row.ID)
+	if err != nil {
+		return false, "", "", err
+	}
+	if found && (existing.State == wire.ConvRecordStateReady || existing.State == wire.ConvRecordStateSuperseded) && existing.Source == wire.ConvRecordSourceNative {
+		return true, existing.State, "", nil
+	}
+	digest, err = a.putSessionRecord(ctx, row, rec)
+	if err != nil {
+		return false, "", "", err
+	}
+	st := ArchiveRecordState{State: wire.ConvRecordStateReady, Source: rec.Source, Version: rec.Version, Items: len(rec.Items), At: time.Now().UTC(), Digest: digest}
+	if err = rs.SetArchiveRecord(ctx, row, st); err != nil {
+		return false, "", "", err
+	}
+	a.indexRecordText(ctx, row, rec)
+	current, _, err := rs.ArchiveRecordState(ctx, row.ID)
+	return false, current.State, digest, err
 }
 
 func readGzipBody(c *gin.Context, maxBody, maxRaw int64) ([]byte, error) {
@@ -209,60 +230,33 @@ func readGzipBody(c *gin.Context, maxBody, maxRaw int64) ([]byte, error) {
 	return raw, nil
 }
 
-// redactRecordText 对记录里会展示 / 检索的文本字段再过一遍脱敏（R9）：不对 JSON 原文整体跑
-// redact.Bytes（转义后的字符串会漏认）。
-func redactRecordText(rec *wire.ConvRecord) {
+func redactRecordText(rec *wire.ConvRecord) error {
 	for i := range rec.Items {
-		redactConvItem(&rec.Items[i])
+		if err := redactConvItem(&rec.Items[i]); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func redactConvItem(it *wire.ConvItem) {
-	it.Text = redact.String(it.Text)
-	it.MentionText = redact.String(it.MentionText)
-	it.Prompt = redact.String(it.Prompt)
-	it.Detail = redact.String(it.Detail)
-	it.Answer = redact.String(it.Answer)
-	if it.Result != nil {
-		it.Result.Preview = redact.String(it.Result.Preview)
+func redactConvItem(it *wire.ConvItem) error {
+	raw, err := json.Marshal(it)
+	if err != nil {
+		return err
 	}
-	if it.Shell != nil {
-		it.Shell.Command = redact.String(it.Shell.Command)
-		it.Shell.Stdout = redact.String(it.Shell.Stdout)
-		it.Shell.Stderr = redact.String(it.Shell.Stderr)
+	masked := redact.JSONLines(raw)
+	if bytes.Equal(masked, raw) {
+		return nil
 	}
-	if it.Summary != nil {
-		it.Summary.Command = redact.String(it.Summary.Command)
-		it.Summary.Desc = redact.String(it.Summary.Desc)
-		it.Summary.Pattern = redact.String(it.Summary.Pattern)
-		it.Summary.URL = redact.String(it.Summary.URL)
+	var item wire.ConvItem
+	if err := json.Unmarshal(masked, &item); err != nil {
+		return err
 	}
-	if it.Subtask != nil {
-		it.Subtask.Title = redact.String(it.Subtask.Title)
-		it.Subtask.Result = redact.String(it.Subtask.Result)
-		it.Subtask.Failure = redact.String(it.Subtask.Failure)
-		for i := range it.Subtask.Recent {
-			it.Subtask.Recent[i].Label = redact.String(it.Subtask.Recent[i].Label)
-		}
+	if item.ID != it.ID || item.Seq != it.Seq || item.Ver != it.Ver || item.Kind != it.Kind || item.Turn != it.Turn {
+		return errors.New("redaction changed conversation item identity")
 	}
-	for j := range it.Options {
-		it.Options[j].Label = redact.String(it.Options[j].Label)
-		it.Options[j].Hint = redact.String(it.Options[j].Hint)
-	}
-	for j := range it.Questions {
-		it.Questions[j].Text = redact.String(it.Questions[j].Text)
-		it.Questions[j].Header = redact.String(it.Questions[j].Header)
-		for k := range it.Questions[j].Options {
-			option := &it.Questions[j].Options[k]
-			option.Label = redact.String(option.Label)
-			option.Hint = redact.String(option.Hint)
-			option.Preview = redact.String(option.Preview)
-		}
-		if it.Questions[j].Answer != nil {
-			it.Questions[j].Answer.Text = redact.String(it.Questions[j].Answer.Text)
-			it.Questions[j].Answer.Raw = redact.String(it.Questions[j].Answer.Raw)
-		}
-	}
+	*it = item
+	return nil
 }
 
 // recordKeyOf 由归档的 jsonl 键推出记录键：同一代际、同一目录，只换扩展名。
@@ -308,16 +302,16 @@ func (a *App) loadSessionRecord(ctx context.Context, row SessionArchive) (wire.C
 	}
 	gr, err := gzip.NewReader(bytes.NewReader(gz))
 	if err != nil {
-		return wire.ConvRecord{}, errRecordNotFound
+		return wire.ConvRecord{}, recordDecodeError{}
 	}
 	defer gr.Close()
 	raw, err := io.ReadAll(io.LimitReader(gr, maxRecordRawBytes))
 	if err != nil {
-		return wire.ConvRecord{}, errRecordNotFound
+		return wire.ConvRecord{}, recordDecodeError{}
 	}
 	var rec wire.ConvRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return wire.ConvRecord{}, errRecordNotFound
+		return wire.ConvRecord{}, recordDecodeError{}
 	}
 	return rec, nil
 }

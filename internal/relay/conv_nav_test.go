@@ -4,20 +4,36 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/internal/convproj"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
 func TestReadConversationStoredMatchesPage(t *testing.T) {
 	a, dc := waitProjectionRig(t)
+	core, logs := observer.New(zap.InfoLevel)
+	a.log = zap.New(core)
 	a.convStore = newMemConvStore()
 	seedConvStoreItems(t, a, "s-waits", 12)
 	// A live session's newest MCP page joins the store with the daemon's unstored tail: the
@@ -55,7 +71,7 @@ func TestReadConversationStoredMatchesPage(t *testing.T) {
 		for _, seq := range frame.seqs {
 			tail.Items = append(tail.Items, wire.ConvItem{ID: fmt.Sprintf("item-%06d", seq), Seq: seq, Ver: 1, Kind: wire.ConvKindUser, Text: "user message"})
 		}
-		a.replyConversationSnapshot("s-waits", sent.RequestID, mustFrame(t, wire.TypeConvSnapshot, tail))
+		replyFixtureSnapshot(t, a, "s-waits", mustFrame(t, wire.TypeConvSnapshot, tail))
 	}
 	select {
 	case got := <-liveRead:
@@ -79,7 +95,7 @@ func TestReadConversationStoredMatchesPage(t *testing.T) {
 	}
 	a.sessions.Done("s-waits", "completed")
 	req := wire.ConvSnapshotRequest{SessionID: "s-waits", BeforeSeq: 11, Limit: 4}
-	page, stored, code := a.readConversation(t.Context(), "userA", req)
+	page, stored, code := a.readConversation(t.Context(), convCaller{actor: "userA"}, req)
 	if !stored || code != "" || len(page.Items) != 4 {
 		t.Fatalf("stored page: stored=%t, code=%q, items=%d", stored, code, len(page.Items))
 	}
@@ -88,7 +104,7 @@ func TestReadConversationStoredMatchesPage(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"sessionId":"s-waits","afterSeq":0,"limit":4}`), &fromStart); err != nil {
 		t.Fatal(err)
 	}
-	if head, _, _ := a.readConversation(t.Context(), "userA", fromStart); len(head.Items) != 4 || head.Items[0].Seq != 1 || !head.More {
+	if head, _, _ := a.readConversation(t.Context(), convCaller{actor: "userA"}, fromStart); len(head.Items) != 4 || head.Items[0].Seq != 1 || !head.More {
 		t.Fatalf("afterSeq=0 page: more=%t items=%+v", head.More, head.Items)
 	}
 	// MCP keeps an explicit afterSeq=0 as the forward cursor from the start, like the web request.
@@ -118,11 +134,143 @@ func TestReadConversationStoredMatchesPage(t *testing.T) {
 	if _, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, args); err == nil || err.Error() != "invalid_arguments" {
 		t.Fatalf("bodyRef and beforeSeq must be exclusive: %v", err)
 	}
+	a.flushConvStats(t.Context())
+	initial := logs.FilterMessage("对话快照路径统计").All()
+	if len(initial) != 1 {
+		t.Fatalf("statistics after joining the daemon tail: %+v", initial)
+	}
+	logs.TakeAll()
+	latency, ok := initial[0].ContextMap()["latencyBuckets"].(map[string][7]int)
+	if !ok || convLatencyTotal(latency["daemon"]) != 2 {
+		t.Fatalf("expected both daemon tail replies in latency buckets: %+v", latency)
+	}
+	for _, probe := range []wire.ConvSnapshotRequest{req, {SessionID: "s-waits", Tail: true}} {
+		a.readConversation(t.Context(), convCaller{actor: "userA"}, probe)
+	}
+	web := fakeWebConn("userA", false)
+	a.serveConvRequest(t.Context(), web, wire.ConvSnapshotRequest{SessionID: "s-without-stream", RequestID: "missing"})
+	nextConvTestFrame(t, web, "conv.snapshot.denied")
+	a.serveConvRequest(t.Context(), web, wire.ConvSnapshotRequest{SessionID: "s-without-stream", RequestID: "missing-record", Record: true})
+	frame := nextConvTestFrame(t, web, "conv.snapshot.denied")
+	var recordDenial wire.ConvSnapshotDenied
+	if err := frame.Decode(&recordDenial); err != nil || recordDenial.Reason != "record_missing" {
+		t.Fatalf("missing record reply: %+v (%v)", frame, err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		scheduler := schedule.New(func() bool { return true })
+		for _, job := range scheduleRegistry.items {
+			if job.lane != "conv" || job.build == nil {
+				continue
+			}
+			spec, run := job.build(a)
+			if spec.Name == "conv.stats.flush" {
+				if _, err := scheduler.Register(spec, run); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer scheduler.Wait()
+		defer cancel()
+		scheduler.Start(ctx)
+		synctest.Wait()
+		time.Sleep(59 * time.Second) // Virtual time, before the first scheduled flush.
+		synctest.Wait()
+		stats := func() *observer.ObservedLogs { return logs.FilterMessage("对话快照路径统计") }
+		if stats().Len() != 0 {
+			t.Fatal("conversation statistics logged before a full minute")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		rows := stats().All()
+		logs.TakeAll()
+		want := map[string]int{"stored": 1, "daemon": 3, "daemon/no_stream": 2, "daemon/tail": 1, "record": 1}
+		if len(rows) != 1 || rows[0].Message != "对话快照路径统计" || !reflect.DeepEqual(rows[0].ContextMap()["paths"], want) {
+			t.Fatalf("one statistics line after a minute: %+v", rows)
+		}
+		fields := rows[0].ContextMap()
+		denials := map[string]int{"web/session_gone": 1, "record/record_missing": 1}
+		if !reflect.DeepEqual(fields["denials"], denials) {
+			t.Fatalf("denials by source and code: %+v", fields["denials"])
+		}
+		buckets, ok := fields["latencyBuckets"].(map[string][7]int)
+		if !ok || convLatencyTotal(buckets["stored"]) != 1 || convLatencyTotal(buckets["record"]) != 1 {
+			t.Fatalf("stored and record latency buckets: %+v", fields["latencyBuckets"])
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if stats().Len() != 0 {
+			t.Fatal("empty statistics window produced a log line")
+		}
+	})
+
+	t.Run("web_write_queue", func(t *testing.T) {
+		snapshot := mustFrame(t, "conv.snapshot", page)
+		tree := mustFrame(t, "file.tree.response", wire.FileTreeResponse{ReqID: "opened-tree", Root: "/home/user/work"})
+		router := gin.New()
+		router.GET("/ws", func(ctx *gin.Context) {
+			ws, err := (&websocket.Upgrader{}).Upgrade(ctx.Writer, ctx.Request, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			c := newWSConn(ws, a.log)
+			defer c.close()
+			c.observeWebQueue = true
+			if !c.enqueue(snapshot) || !c.enqueue(tree) {
+				t.Error("could not enqueue the snapshots")
+				return
+			}
+			first, second := <-c.send, <-c.send
+			if first.enqueuedAt.IsZero() || second.enqueuedAt.IsZero() {
+				t.Error("the enqueue path did not stamp both frames")
+				return
+			}
+			second.enqueuedAt = second.enqueuedAt.Add(-2100 * time.Millisecond)
+			c.send <- first
+			c.send <- second
+			close(c.send)
+			c.writePump()
+		})
+		server := httptest.NewServer(router)
+		defer server.Close()
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close()
+		if err := ws.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []wire.Type{"conv.snapshot", "file.tree.response"} {
+			var f wire.Frame
+			if err := ws.ReadJSON(&f); err != nil || f.Type != want {
+				t.Fatalf("write pump reply = %s %v, want %s", f.Type, err, want)
+			}
+		}
+		slow := logs.FilterMessage("网页帧排队偏慢").All()
+		if len(slow) != 1 {
+			t.Fatalf("expected exactly one slow relay frame, got %+v", slow)
+		}
+		fields := slow[0].ContextMap()
+		if fields["type"] != "file.tree.response" || fields["convAhead"] != int64(1) ||
+			fields["depth"] != int64(0) || fields["bytes"] != int64(len(tree.Payload)) {
+			t.Fatalf("slow relay frame log: %+v", fields)
+		}
+	})
+}
+
+func convLatencyTotal(buckets [7]int) int {
+	total := 0
+	for _, count := range buckets {
+		total += count
+	}
+	return total
 }
 
 func TestConvFlightKeyNavFields(t *testing.T) {
 	base := wire.ConvSnapshotRequest{SessionID: "s"}
-	cases := []wire.ConvSnapshotRequest{{SessionID: "s", AroundSeq: 4}, {SessionID: "s", IndexOnly: true}, {SessionID: "s", Index: true}, {SessionID: "s", IndexSinceSeq: 3}}
+	cases := []wire.ConvSnapshotRequest{{SessionID: "s", AfterSeqSet: true}, {SessionID: "s", AroundSeq: 4}, {SessionID: "s", IndexOnly: true}, {SessionID: "s", Index: true}, {SessionID: "s", IndexSinceSeq: 3}}
 	for _, c := range cases {
 		if convFlightKey(c) == convFlightKey(base) {
 			t.Fatalf("requests merged: %+v", c)
@@ -139,8 +287,8 @@ func TestConvFlightKeyDeltaVsWindow(t *testing.T) {
 	a, dc := waitProjectionRig(t)
 	first := ingestWait(t, a, 2, waitItem(1))
 	w1, w2 := newMCPConvWaiter("userA"), newMCPConvWaiter("userA")
-	a.requestConversationSnapshot("m-waits", w1, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "window"})
-	a.requestConversationSnapshot("m-waits", w2, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "delta", Epoch: "epoch-waits", SinceRev: first.Rev})
+	a.requestConversationSnapshot(t.Context(), "m-waits", w1, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "window"})
+	a.requestConversationSnapshot(t.Context(), "m-waits", w2, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "delta", Epoch: "epoch-waits", SinceRev: first.Rev})
 	var requests []wire.ConvSnapshotRequest
 	for range 2 {
 		select {
@@ -159,7 +307,7 @@ func TestConvFlightKeyDeltaVsWindow(t *testing.T) {
 	}
 	for _, req := range requests {
 		snap := wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID, Delta: req.SinceRev > 0, Items: []wire.ConvItem{}}
-		a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, snap))
+		replyFixtureSnapshot(t, a, req.SessionID, mustFrame(t, wire.TypeConvSnapshot, snap))
 	}
 	for _, tc := range []struct {
 		w     *mcpConvWaiter
@@ -214,7 +362,7 @@ func TestServeRecordSnapshotAroundAndIndex(t *testing.T) {
 	req := wire.ConvSnapshotRequest{SessionID: "s-nav", AroundSeq: 4, Limit: 4, Index: true}
 	want := p.Snapshot(req)
 	waiter := newMCPConvWaiter("u-nav")
-	a.serveRecordSnapshot(waiter, req)
+	a.serveRecordSnapshot(t.Context(), waiter, req)
 	var got wire.ConvSnapshot
 	f := <-waiter.ch
 	if f.Type != wire.TypeConvSnapshot || f.Decode(&got) != nil {
@@ -251,7 +399,7 @@ func TestReadConversationWindowsReachDaemon(t *testing.T) {
 				t.Fatalf("request %+v", sent)
 			}
 			snap := wire.ConvSnapshot{SessionID: sent.SessionID, RequestID: sent.RequestID, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{{ID: "answer", Seq: 6}}}
-			a.replyConversationSnapshot(sent.SessionID, sent.RequestID, mustFrame(t, wire.TypeConvSnapshot, snap))
+			replyFixtureSnapshot(t, a, sent.SessionID, mustFrame(t, wire.TypeConvSnapshot, snap))
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
@@ -283,10 +431,10 @@ func TestReadConversationWindowsReachDaemon(t *testing.T) {
 			// Two requests from one connection on one window: each keeps its own request ID.
 			waiter := &mcpConvWaiter{who: actor, ch: make(chan wire.Frame, 2)}
 			request := wire.ConvSnapshotRequest{SessionID: session, RequestID: "client", Limit: 60}
-			a.requestConversationSnapshot(machine, waiter, request)
+			a.requestConversationSnapshot(t.Context(), machine, waiter, request)
 			second := request
 			second.RequestID = "client-2"
-			a.requestConversationSnapshot(machine, waiter, second)
+			a.requestConversationSnapshot(t.Context(), machine, waiter, second)
 			var sent wire.ConvSnapshotRequest
 			select {
 			case msg := <-dc.send:
@@ -299,7 +447,7 @@ func TestReadConversationWindowsReachDaemon(t *testing.T) {
 			a.convRequests.mu.Lock()
 			flight := a.convRequests.pending[convFlightKey(request)]
 			if flight != nil {
-				flight.until = flight.until.Add(-tc.age)
+				flight.deadline = flight.deadline.Add(-tc.age)
 			}
 			a.convRequests.mu.Unlock()
 			if flight == nil {
@@ -307,7 +455,7 @@ func TestReadConversationWindowsReachDaemon(t *testing.T) {
 			}
 			if tc.sweep {
 				other := wire.ConvSnapshotRequest{SessionID: session, RequestID: "other", Limit: 30}
-				a.requestConversationSnapshot(machine, newMCPConvWaiter(actor), other)
+				a.requestConversationSnapshot(t.Context(), machine, newMCPConvWaiter(actor), other)
 				select {
 				case <-dc.send:
 				case <-time.After(time.Second):
@@ -316,7 +464,7 @@ func TestReadConversationWindowsReachDaemon(t *testing.T) {
 			} else {
 				// The reply arrives through the daemon read loop's conversation ingress.
 				response := wire.ConvSnapshot{SessionID: session, RequestID: sent.RequestID, Epoch: "e-nav", Rev: 1, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{}}
-				a.enqueueConvIngress(machine, session, mustFrame(t, wire.TypeConvSnapshot, response))
+				a.enqueueConvIngress(machine, session, mustFrame(t, wire.TypeConvSnapshot, response), a.hub.DaemonGen(machine))
 			}
 			got := map[string]bool{}
 			for range 2 {
@@ -370,7 +518,7 @@ func TestConversationOutline(t *testing.T) {
 					snap.Support.Features = []string{wire.ConvFeatureNavV1}
 					snap.Index = &wire.ConvIndex{Entries: []wire.ConvIndexEntry{{Seq: 10, ID: "one"}}, Since: 9, More: true}
 				}
-				a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, snap))
+				replyFixtureSnapshot(t, a, req.SessionID, mustFrame(t, wire.TypeConvSnapshot, snap))
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
@@ -420,7 +568,7 @@ func TestReadConversationAfterAtEnd(t *testing.T) {
 			t.Fatalf("request %+v", req)
 		}
 		snap := p.Snapshot(req)
-		a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, snap))
+		replyFixtureSnapshot(t, a, req.SessionID, mustFrame(t, wire.TypeConvSnapshot, snap))
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -436,4 +584,346 @@ func TestReadConversationAfterAtEnd(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+}
+
+func replyFixtureSnapshot(t *testing.T, a *App, session string, f wire.Frame) {
+	t.Helper()
+	machine, ok := a.sessions.MachineOf(session)
+	if !ok {
+		t.Fatalf("session %s has no daemon", session)
+	}
+	a.handleDaemonFrame(machine, f, a.hub.DaemonGen(machine))
+}
+
+func nextConvTestFrame(t *testing.T, conn *wsConn, kind wire.Type) wire.Frame {
+	t.Helper()
+	timeout := time.NewTimer(500 * time.Millisecond)
+	defer timeout.Stop()
+	for {
+		select {
+		case msg := <-conn.send:
+			if kind == "" || msg.json.Type == kind {
+				return msg.json
+			}
+		case <-timeout.C:
+			t.Fatalf("no %q frame", kind)
+		}
+	}
+}
+
+func decodeConvTestRequest(t *testing.T, frame wire.Frame) (req wire.ConvSnapshotRequest) {
+	t.Helper()
+	if err := frame.Decode(&req); err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+type convTestStore struct {
+	convStore
+	read func(context.Context) error
+}
+
+func (s convTestStore) stream(ctx context.Context, _ string) (convStoredStream, error) {
+	return convStoredStream{}, s.read(ctx)
+}
+
+type convTestWaitRepo struct {
+	SessionRepo
+	load func() ([]sessionWait, error)
+}
+
+func (r convTestWaitRepo) LoadSessionWaits(string) ([]sessionWait, error) { return r.load() }
+
+type convTestAudit struct {
+	AuditSink
+	release <-chan struct{}
+}
+
+func (a convTestAudit) Log(entry AuditEntry) {
+	if entry.Kind == AuditConvSnapshotDenied {
+		<-a.release
+	}
+}
+
+// convStuckWaiter is a waiter whose delivery does not return until released.
+type convStuckWaiter struct{ release <-chan struct{} }
+
+func (w *convStuckWaiter) waiterActor() string { return "userA" }
+func (w *convStuckWaiter) isMCP() bool         { return false }
+func (w *convStuckWaiter) deliver(wire.Frame)  { <-w.release }
+
+func TestConvFlightsAlwaysAnswered(t *testing.T) {
+	for _, scenario := range []string{"ttl", "budget", "exactly_once", "waits_fail", "revoke", "disconnect", "replace", "daemon_denied"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := newTestApp()
+			dc := seedOwnedMachine(a, "userA", "m-flight", "s-flight")
+			web := fakeWebConn("userA", false)
+			now := time.Now()
+			var advance atomic.Int64
+			a.convRequests.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
+			type alarm struct {
+				delay time.Duration
+				fire  func()
+			}
+			alarms := make(chan alarm, 8)
+			a.convRequests.afterFunc = func(d time.Duration, fn func()) *time.Timer {
+				alarms <- alarm{d, fn}
+				return time.NewTimer(time.Hour)
+			}
+			switch scenario {
+			case "budget":
+				a.convStore = convTestStore{read: func(context.Context) error {
+					advance.Store(int64(9 * time.Second))
+					return sql.ErrNoRows
+				}}
+			case "waits_fail":
+				a.sessions.repo = convTestWaitRepo{a.sessions.repo, func() ([]sessionWait, error) { return nil, errors.New("waits unavailable") }}
+			}
+			ask := func(web *wsConn, id string) {
+				a.handleWebCommandCtx("userA", "", "", web, mustFrame(t, wire.TypeConvSnapshotRequest,
+					wire.ConvSnapshotRequest{SessionID: "s-flight", RequestID: id}))
+			}
+			denial := func(web *wsConn, id, code string) {
+				var got wire.ConvSnapshotDenied
+				if f := nextConvTestFrame(t, web, ""); f.Type != "conv.snapshot.denied" || f.Decode(&got) != nil || got.RequestID != id || got.Reason != code {
+					t.Fatalf("request %q: denial %+v, want %s", id, got, code)
+				}
+			}
+			dispatch := func(kind wire.Type, payload any) {
+				data, _ := json.Marshal(mustFrame(t, kind, payload))
+				a.dispatchCurrentDaemonMessage("m-flight", dc, websocket.TextMessage, data)
+			}
+			noSecond := func() {
+				t.Helper()
+				select {
+				case frame := <-web.send:
+					t.Fatalf("extra frame: %+v", frame.json)
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			ask(web, "client")
+			var timer alarm
+			select {
+			case timer = <-alarms:
+			case <-time.After(500 * time.Millisecond):
+				t.Fatal("no deadline timer")
+			}
+			if scenario == "waits_fail" {
+				denial(web, "client", "snapshot_busy")
+				return
+			}
+			req := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+			snap := wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID, Support: wire.ConvSupport{Supported: true}}
+			switch scenario {
+			case "ttl", "budget":
+				want := 12 * time.Second
+				if scenario == "budget" {
+					want = 3 * time.Second
+				}
+				if timer.delay != want {
+					t.Fatalf("timer=%v, want %v", timer.delay, want)
+				}
+				noSecond()
+				advance.Store(int64(12 * time.Second))
+				timer.fire()
+				denial(web, "client", "snapshot_busy")
+			case "exactly_once":
+				dispatch("conv.snapshot", snap)
+				nextConvTestFrame(t, web, "conv.snapshot")
+				fresh := fakeWebConn("userA", false)
+				ask(fresh, "new")
+				newReq := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+				timer.fire()
+				dispatch("conv.snapshot", snap)
+				snap.RequestID = newReq.RequestID
+				dispatch("conv.snapshot", snap)
+				nextConvTestFrame(t, fresh, "conv.snapshot")
+			case "revoke":
+				if _, err := a.authn.(*memAuthn).IssueOwnedChecked("m-flight", "other-owner", MachineScope{}); err != nil {
+					t.Fatal(err)
+				}
+				dispatch("conv.snapshot", snap)
+				denial(web, "client", "session_gone")
+			case "disconnect":
+				a.cleanupDaemonDisconnect("m-flight", dc)
+				denial(web, "client", "snapshot_busy")
+			case "replace":
+				conn := openDaemonWS(t, a, "m-flight")
+				log := startDaemonFrameLog(conn)
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: "m-flight", Version: "v0.49.0",
+					Workspace: "~/work", RunningSessions: []string{"s-flight"}, HasRunningSessions: true,
+					Agents: []wire.AgentInfo{{Name: "claude", Installed: true, Conversation: &wire.ConvSupport{Supported: true}}}}))
+				denial(web, "client", "snapshot_busy")
+				fresh := fakeWebConn("userA", false)
+				ask(fresh, "new")
+				f := log.wait(t, func(f wire.Frame) bool { return f.Type == "conv.snapshot.request" }, time.Second)
+				newReq := decodeConvTestRequest(t, f)
+				a.cleanupDaemonDisconnect("m-flight", dc)
+				snap.RequestID = newReq.RequestID
+				writeDaemonFrame(t, conn, mustFrame(t, "conv.snapshot", snap))
+				nextConvTestFrame(t, fresh, "conv.snapshot")
+			case "daemon_denied":
+				stuck := make(chan struct{})
+				unstick := sync.OnceFunc(func() { close(stuck) })
+				defer unstick()
+				a.requestConversationSnapshot(t.Context(), "m-flight", &convStuckWaiter{release: stuck},
+					wire.ConvSnapshotRequest{SessionID: "s-flight", RequestID: "stuck"})
+				dispatch("conv.snapshot.denied", wire.ConvSnapshotDenied{SessionID: "different", RequestID: req.RequestID, Reason: "session_gone"})
+				noSecond()
+				done := make(chan struct{})
+				go func() {
+					dispatch("conv.snapshot.denied", wire.ConvSnapshotDenied{SessionID: req.SessionID, RequestID: req.RequestID, Reason: "session_gone"})
+					dispatch("heartbeat", wire.Heartbeat{})
+					close(done)
+				}()
+				select {
+				case <-done:
+				case <-time.After(500 * time.Millisecond):
+					t.Fatal("a slow waiter held the daemon read loop")
+				}
+				unstick()
+				denial(web, "client", "session_gone")
+				fresh := fakeWebConn("userA", false)
+				ask(fresh, "unknown-code")
+				unknown := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+				dispatch("conv.snapshot.denied", wire.ConvSnapshotDenied{SessionID: unknown.SessionID, RequestID: unknown.RequestID, Reason: "unexpected"})
+				denial(fresh, "unknown-code", "snapshot_busy")
+			}
+			noSecond()
+		})
+	}
+}
+
+func TestConvAdmissionIsolatesSessionsAndReaders(t *testing.T) {
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "userA", "m-admit", "s-admit")
+	seedTUISession(t, a, "m-admit", "s-other", "claude")
+	now := time.Now()
+	var advance atomic.Int64
+	a.convRequests.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
+	ask := func(sid string, i int) *wsConn {
+		web := fakeWebConn("userA", false)
+		a.handleWebCommandCtx("userA", "", "", web, mustFrame(t, "conv.snapshot.request",
+			wire.ConvSnapshotRequest{SessionID: sid, RequestID: fmt.Sprint(i), BeforeSeq: int64(i + 1)}))
+		return web
+	}
+	a.cfg.DevAllowNoWebAuth = true
+	useTestWebAuthn(a, disabledWebAuthn{})
+	left := make(chan struct{})
+	router := gin.New()
+	router.GET("/v1/web/connect", func(c *gin.Context) { a.handleWebConnect(c); close(left) })
+	server := httptest.NewServer(router)
+	defer server.Close()
+	page, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/web/connect", http.Header{"X-Kite-User": []string{"userA"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		advance.Store(int64(time.Duration(i) * 1100 * time.Millisecond)) // one read per second per page and session
+		if err := page.WriteJSON(mustFrame(t, "conv.snapshot.request",
+			wire.ConvSnapshotRequest{SessionID: "s-admit", RequestID: fmt.Sprint(i), BeforeSeq: int64(i + 1)})); err != nil {
+			t.Fatal(err)
+		}
+		nextConvTestFrame(t, dc, "conv.snapshot.request")
+	}
+	var denied wire.ConvSnapshotDenied
+	if f := nextConvTestFrame(t, ask("s-admit", 2), "conv.snapshot.denied"); f.Decode(&denied) != nil || denied.Reason != "account_inflight_limit" {
+		t.Fatalf("third window: %+v", f)
+	}
+	reply := func(req wire.ConvSnapshotRequest) {
+		replyFixtureSnapshot(t, a, req.SessionID, mustFrame(t, "conv.snapshot",
+			wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID}))
+	}
+	ask("s-other", 2)
+	other := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+	if other.SessionID != "s-other" {
+		t.Fatalf("second session request behind two active web windows: %+v", other)
+	}
+	reply(other)
+	page.Close()
+	select {
+	case <-left:
+	case <-time.After(time.Second):
+		t.Fatal("page connection did not end")
+	}
+	ask("s-admit", 3)
+	nextConvTestFrame(t, dc, "conv.snapshot.request")
+
+	for round := range 2 {
+		var pending []wire.ConvSnapshotRequest
+		for i := range 8 {
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{}, 1)
+			go func() {
+				_, _ = a.navToolRead(ctx, "userA", sessionToolArgs{SessionID: "s-admit", AroundSeq: int64(i + 1)})
+				close(done)
+			}()
+			pending = append(pending, decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request")))
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(500 * time.Millisecond):
+				t.Fatal("MCP request did not leave")
+			}
+		}
+		bounded, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		_, err := a.navToolRead(bounded, "userA", sessionToolArgs{SessionID: "s-admit", AroundSeq: 10})
+		canceled := bounded.Err()
+		cancel()
+		if err == nil || err.Error() != "search_unavailable" || canceled != nil || len(dc.send) != 0 {
+			t.Fatalf("ninth MCP request should be refused without a daemon frame: %v", err)
+		}
+		ask("s-other", 30+round)
+		other := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+		if other.SessionID != "s-other" {
+			t.Fatalf("unexpected session admitted: %s", other.SessionID)
+		}
+		reply(other)
+		ask("s-admit", 40+round)
+		reply(decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request")))
+		for _, req := range pending {
+			reply(req)
+		}
+		advance.Store(int64(2 * time.Second))
+	}
+
+	var windows []wire.ConvSnapshotRequest
+	for _, payload := range []string{
+		`{"sessionId":"s-other","requestId":"latest","limit":4}`,
+		`{"sessionId":"s-other","requestId":"from-start","afterSeq":0,"limit":4}`,
+	} {
+		a.handleWebCommandCtx("userA", "", "", fakeWebConn("userA", false),
+			wire.Frame{Type: "conv.snapshot.request", Payload: json.RawMessage(payload)})
+		windows = append(windows, decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request")))
+	}
+	if windows[0].RequestID == windows[1].RequestID || windows[0].AfterSeqSet || !windows[1].AfterSeqSet || windows[1].AfterSeq != 0 {
+		t.Fatalf("latest and from-start reads did not get distinct daemon requests: %+v", windows)
+	}
+	for _, req := range windows {
+		reply(req)
+	}
+
+	a = newTestApp()
+	dc = seedOwnedMachine(a, "userA", "m-full", "s-admit")
+	t.Cleanup(func() { a.failGenFlights("m-full", dc.admissionGen) })
+	var first wire.ConvSnapshotRequest
+	for i := range 511 {
+		waiter := newMCPConvWaiter(fmt.Sprintf("u-%d", i/8))
+		a.requestConversationSnapshot(t.Context(), "m-full", waiter, wire.ConvSnapshotRequest{SessionID: "s-admit", RequestID: fmt.Sprint(i), BeforeSeq: int64(i + 1)})
+		req := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+		if i == 0 {
+			first = req
+		}
+		a.dropConvWaiter(waiter)
+	}
+
+	ask("s-admit", 511)
+	nextConvTestFrame(t, dc, "conv.snapshot.request")
+	if f := nextConvTestFrame(t, ask("s-admit", 512), "conv.snapshot.denied"); f.Decode(&denied) != nil || denied.Reason != "snapshot_busy" {
+		t.Fatalf("global bound must count 511 abandoned MCP flights and one web flight: %+v", f)
+	}
+	reply(first)
+	ask("s-admit", 513)
+	nextConvTestFrame(t, dc, "conv.snapshot.request")
 }

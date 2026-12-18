@@ -241,7 +241,10 @@ func (c *wsConn) enqueueInputJSON(f wire.Frame) inputResult {
 	}
 	c.inp.open = nil
 	select {
-	case c.send <- outMsg{kind: outJSON, json: f}:
+	case c.send <- c.queuedJSON(f):
+		if c.observeWebQueue && isQueuedConversation(f.Type) {
+			c.queuedConv++
+		}
 		return inputQueued
 	default:
 		return inputFull

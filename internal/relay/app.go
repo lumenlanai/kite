@@ -24,6 +24,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/cnworkday"
+	"github.com/lumenlanai/kite/internal/updatepolicy"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ratelimit"
 	"github.com/lumenlanai/kite/kit/textx"
@@ -70,6 +71,7 @@ type App struct {
 	planBackend               ext.ProjectPlans
 	noticeRules               notify.Rules
 	toolRenames               sessiontools.ToolRenames
+	compatHits                mcpCompatHits
 	firstActivityAt           func(context.Context, string) time.Time
 	installCodeEnabled        func() bool
 	installEnvironment        map[string]string
@@ -190,9 +192,14 @@ type App struct {
 	upgradeActionResumeConfirm time.Duration
 	// upgradeShutdownForceDelay 是关停截止点（I2：CloseLimit + 10s）。字段而非常量：用例要把它调短。
 	upgradeShutdownForceDelay time.Duration
-	restartResultLocks        keyedLock
-	restartAuditLimiter       *ratelimit.Keyed
-	sessionSnapshotWaits      sync.Map
+	upgradeAfterFunc          func(time.Duration, func()) *time.Timer
+	// upgradeRecheckHook 只给确定性竞态测试用：执行者写完名单与 run、回锁复核之前调用。生产不设。
+	upgradeRecheckHook func(machineID string)
+	// shutdownResumesStartedHook 只给确定性竞态测试用：名单的恢复全部起完之后调用，wait 等它们跑完。生产不设。
+	shutdownResumesStartedHook func(machineID string, wait func())
+	restartResultLocks         keyedLock
+	restartAuditLimiter        *ratelimit.Keyed
+	sessionSnapshotWaits       sync.Map
 	// resumeTexts：resume_session 带的话送到哪一步了（内存态，见 session_resume_text.go）。
 	resumeTexts    resumeTextTracker
 	termInputWaits sync.Map
@@ -212,6 +219,7 @@ type App struct {
 	sessionOrigins      sync.Map
 	sessionMenus        sync.Map
 	convRequests        convRequestRouter
+	convStats           convStats
 	convIngress         convIngress
 	convEdits           convEditRouter
 	convSubtasks        convSubtaskRouter
@@ -278,6 +286,7 @@ type App struct {
 	rules                        ruleRepo                   // 账号守则（account_rules.go）：独立于结论层记忆，不受其开关影响
 	declared                     *declaredStatuses          // 会话经 report_status 的自述
 	updateRunRepo                machineUpdateRunRepository // optional injected repository (tests); production uses MySQL
+	updatePolicy                 updatepolicy.Timing        // read-only once the App starts
 	upgradeWaiting               upgradeWaitingTracker      // 一直有会话在跑、更新在等的机器
 	waitLeases                   *waitLeaseStore            // 在途等待的租约，relay 重启后恢复
 	closeIntents                 sessionCloseIntents        // 谁请求关闭了哪个会话：派发者自己关的，结束时不再提醒它
@@ -285,6 +294,7 @@ type App struct {
 	releaseAccess                ext.ReleaseAccess
 	webReleaseGate               releaseGate
 	daemonRelease                *daemonReleaseCheck
+	restrictedDaemons            restrictedDaemons
 	draftActivity                draftActivity
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）
 	toolNotices                  toolNoticeQueue     // 成员工具状态提醒在后台按序写出
@@ -341,6 +351,7 @@ type App struct {
 	terminalFinalizationHandoffMu sync.Mutex
 	terminalFinalizationHandoffs  map[string]terminalFinalizationIntent
 	phaseStarts                   sync.Map
+	pendingStartKills             sync.Map // session ID -> closed startup run ID
 	deviceShellStarts             *targetReplyRouter[wire.SessionError]
 	// Bounded striped locks serialize compound session lifecycle transitions
 	// (Done→finalization, old-finalization→Start/Delete/Reopen) without an unbounded
@@ -393,6 +404,7 @@ type App struct {
 	storage            *trashStore
 	archiveStore       archiveStore
 	convStore          convStore
+	convV1             convV1Converter
 	convIngestQueue    convIngestQueue
 	convArchiveIndexes convArchiveIndexCache
 	fileXferObjects    fileXferObjectRepo
@@ -578,6 +590,7 @@ type App struct {
 	sshDialContext func(context.Context, string, string) (net.Conn, error)
 	hostedTerms    hostedTerminalState
 	mcp            *mcpRuntime
+	addonRuntime
 	// opPassword —— 操作密码（二级密码）高危二次确认门（Path P·纯产品安全）：argon2id
 	// 6 位口令 + 短时效放行 grant，挂删机器 / 发起分享。总非 nil。
 	opPassword *OpPassword
@@ -803,6 +816,9 @@ type AppDeps struct {
 
 	// Plugins —— 要装的插件（按安装顺序）；nil → 按配置的版本选（relayPluginsFor）。
 	Plugins []ext.RelayPlugin
+
+	// AddonContext is the relay lifetime for plugin startup and background work.
+	AddonContext context.Context
 }
 
 // NewApp 装配 relay 各部件（持久层走内存 fallback：DSN 空 / 本地 / 单测）。
@@ -830,6 +846,7 @@ func NewAppWithDeps(cfg *Config, log *zap.Logger, deps AppDeps) *App {
 }
 
 func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.RelayPlugin) *App {
+	updatePolicy := loadFleetUpdatePolicy()
 	deps.Plugins = slices.Clone(deps.Plugins)
 	var accountOps ext.OperationHooks
 	for _, plugin := range deps.Plugins {
@@ -1009,6 +1026,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		restartAuditSlots:            make(chan struct{}, restartRecoverConcurrency),
 		upgradeActionResumeConfirm:   3 * time.Minute,
 		upgradeShutdownForceDelay:    wire.UpgradeShutdownCloseLimit + upgradeShutdownForceGrace,
+		upgradeAfterFunc:             time.AfterFunc,
 		cfg:                          cfg,
 		plugins:                      deps.Plugins,
 		accountOps:                   accountOps,
@@ -1086,6 +1104,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		rollout:              newRolloutTracker(cfg.DaemonUpgradeHaltThreshold, log),
 		dualDetect:           newDualTracker(),
 		upgradeBackoff:       newDispatchBackoff(),
+		updatePolicy:         updatePolicy,
 		upgradeScheduler:     newDaemonUpgradeScheduler(),
 		shares:               newShareStore(deps.Shares),
 		accountHTTP:          &http.Client{Timeout: 6 * time.Second},
@@ -1148,6 +1167,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.tunnelStreams.sendEgress = app.hub.SendEgressToDaemon
 	// 隧道登记与公网边缘。cookie 用审计链那把 HMAC 钥派生——它已是 prod 必填，
 	// 不再多引入一个「忘了配就默默不安全」的密钥。
+	app.sessions.onWork = app.noteMachineWork
 	app.debugPorts = newDebugPortsRouter()
 	app.tunnelStore = newTunnelStore(deriveTunnelKey(cfg.AuditHMACKey))
 	app.tunnelEdge = newTunnelEdge(cfg.TunnelDomain, cfg.WebAppBaseURL, app.tunnelStore, app.tunnelStreams, log)
@@ -1418,6 +1438,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		}
 	}
 	app.initMCP()
+	app.initAddonRuntime(deps.AddonContext)
 	app.installPromptEpisodes(deps)
 	app.installJourney()
 	//  原 step-up（E1 TOTP 二次鉴别）已退役——全部门重构为下方操作密码门。
@@ -1511,10 +1532,9 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		s.robinSyncLabel = app.textOverlay.Unit("eco.rt.robin_sync.log", nil)
 	}
 	app.startRestartReceiptAuditRecovery()
-	app.registry.onRemoved = app.forgetMachinePurposes
+	app.registry.onRemoved = app.onMachineRemoved
 	if daemonReleaseKey != nil {
-		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase,
-			[]string{cfg.DaemonVersion, cfg.DaemonManualVersion}, time.Now)
+		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase, daemonReleaseVersions(cfg), time.Now)
 	}
 	if err := app.initInfStates(); err != nil {
 		panic(err)
@@ -2239,7 +2259,7 @@ func (a *App) sendHistory(c *wsConn, f wire.Frame) {
 // ===================== 上行：daemon 事件 =====================
 
 // handleDaemonFrame 处理 daemon 上行的一帧：更新 store、广播给 web。
-func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
+func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...uint64) {
 	frameCtx := schedule.WithSource(context.Background(), frameSource(f.Type))
 	defer a.observeContainerSessions(machineID)
 	switch f.Type {
@@ -2391,12 +2411,12 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			unlockLifecycle()
 			unlockMachine()
 			a.upgradeScheduler.completeStart(machineID)
-			a.maybeDispatchDeferredUpgrade(machineID)
-			if a.refreshMachineUpdateSnapshot(machineID, time.Now()) {
-				a.broadcastFleet()
-			}
+			a.wakeUpgrade(machineID)
 		}()
 		runID := phaseFrameRunID(f)
+		if a.ignoreEndedStart(machineID, ev.SessionID, runID) {
+			return
+		}
 		switch a.admitSessionStartedLocked(machineID, ev, runID) {
 		case startedKillThenACK:
 			a.killDaemonSession(machineID, ev.SessionID)
@@ -2992,12 +3012,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		defer func() {
 			unlockLifecycle()
 			if triggerUpgrade {
-				a.maybeDispatchDeferredUpgradeLocked(machineID)
+				a.wakeUpgrade(machineID)
 			}
 			unlockMachine()
-			if a.refreshMachineUpdateSnapshot(machineID, time.Now()) {
-				a.broadcastFleet()
-			}
 		}()
 		sess, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeSessionDone)
 		if !ok {
@@ -3160,7 +3177,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		a.acceptWaitSnapshot(machineID, f)
 
 	case wire.TypeConvEvent, wire.TypeConvSnapshot:
-		a.forwardConversation(machineID, f)
+		a.forwardIngressConversation(machineID, f, ingressGen)
 
 	case wire.TypeConvEdit:
 		a.replyConversationEdit(machineID, f)
@@ -3191,7 +3208,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if a.sessions.SetBackgroundShells(ev.SessionID, ev.Shells) {
 			_ = a.publishCurrentPhase(ev.SessionID)
 			if ev.Shells == 0 {
-				a.maybeDispatchDeferredUpgrade(machineID)
+				a.wakeUpgrade(machineID)
 			}
 		}
 	case wire.TypeConvSubtasks:
@@ -3233,9 +3250,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			a.failInterruptedJoins(ev.SessionID)
 		}
 		// 排队条出队不在这里：它只跟会话阶段的一轮结束走（phaseTurnDone → stagedOnTurnDone，I2）。
-		if a.refreshMachineUpdateSnapshot(machineID, time.Now()) {
-			a.broadcastFleet()
-		}
+		a.wakeUpgrade(machineID)
 
 	case wire.TypeConvShape:
 		// 按会话所属机器核对诊断来源。
@@ -3393,7 +3408,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if ev.RequestID != "" {
 			a.failPhaseStart(machineID, ev.RequestID, ev.Code)
 			a.notifyDeviceShellStart(machineID, ev.RequestID, "", orDefault(ev.Code, "start_failed"))
-			a.failInitialStarts(context.Background(), machineID, ev.RequestID, nil)
+			a.failInitialStarts(context.Background(), machineID, ev.RequestID, startDeliveryReason(ev.Code))
 			if sid, ok := plannedSessionIDOfStartRequest(ev.RequestID); ok && (ev.SessionID == "" || ev.SessionID == sid) {
 				ctx, cancel := context.WithTimeout(frameCtx, 10*time.Second)
 				err := a.fenceFailedMemberStart(ctx, machineID, sid)
@@ -3418,7 +3433,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			// creating a session ID. Release its reservation and re-evaluate a deferred
 			// upgrade; otherwise one failed start could pin this machine indefinitely.
 			a.upgradeScheduler.completeStart(machineID)
-			a.maybeDispatchDeferredUpgrade(machineID)
+			a.wakeUpgrade(machineID)
 		}
 		// resume 在途标记随该会话的错误回流即清（resume 失败诚实报因 / 会话异常——
 		// 不该继续压制重连对账的孤儿 kill 收口）。非 resume 场景的 session.error 清标记无副作用（标记不存在）。
@@ -3588,11 +3603,8 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			})
 		}
 
-	case wire.TypeFileTreeResponse:
-		var ev wire.FileTreeResponse
-		if f.Decode(&ev) == nil {
-			a.onFileTreeResponse(machineID, ev)
-		}
+	case wire.TypeFileTreeResponse, wire.TypeFileTreeDelta:
+		a.onDaemonFileTree(machineID, f)
 
 	case wire.TypeFilePutResult:
 		var ev wire.FilePutResult
@@ -4741,8 +4753,10 @@ func (a *App) activeMachineExecutionAllowed(actor, machineID, operation string) 
 func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wire.Frame, resolvedFlags ...bool) {
 	resolvedContainer := len(resolvedFlags) > 0 && resolvedFlags[0]
 	frameCtx := schedule.WithSource(context.Background(), frameSource(f.Type))
-	_, finish, admissionErr := a.webOpGate().Admit(frameCtx, actor)
+	enteredAt := a.convRequests.clock()
+	opCtx, finish, admissionErr := a.webOpGate().Admit(frameCtx, actor)
 	if admissionErr != nil {
+		a.rejectWebRead(origin, f)
 		var start wire.SessionStart
 		if f.Type == wire.TypeSessionStart && f.Decode(&start) == nil && start.ContainerID != "" {
 			if a.containerSessions == nil {
@@ -4753,7 +4767,13 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		}
 		return
 	}
-	defer finish()
+	release := sync.OnceFunc(finish)
+	async := false
+	defer func() {
+		if !async {
+			release()
+		}
+	}()
 
 	// 网页命令拦截器（云服务器终端等）：在账号闸之后、核心分派之前，有一个认领就不再往下走。
 	if a.interceptWebCommand(ext.BeforeWebCommand, actor, srcIP, ua, origin, f) {
@@ -5396,26 +5416,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		a.routeToDaemon(machineID, routed)
 
 	case wire.TypeConvSnapshotRequest:
-		var cmd wire.ConvSnapshotRequest
-		if f.Decode(&cmd) != nil || len(cmd.RequestID) > 128 {
-			return
-		}
-		if origin == nil {
-			return
-		}
-		if !origin.admitConvSnapshot(cmd.SessionID, time.Now()) {
-			a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
-			return
-		}
-		if cmd.Record {
-			go a.serveRecordSnapshot(origin, cmd)
-			return
-		}
-		if a.convStore != nil && !cmd.Tail {
-			go a.serveStoredSnapshot(origin, cmd)
-			return
-		}
-		a.requestLiveConversationSnapshot(origin, cmd)
+		async = a.startWebConvRequest(opCtx, enteredAt, origin, f, release)
 
 	case wire.TypeConvEditRequest:
 		var cmd wire.ConvEditRequest
@@ -5533,62 +5534,54 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		a.resolveSessionReview(actor, f, decisionViaOfConn(origin))
 
 	case wire.TypeDirListRequest:
-		// 工作区目录浏览器：owner 守门 + scope.AllowsWorkspace 约束后路由给 daemon。
 		var cmd wire.DirListRequest
-		if f.Decode(&cmd) != nil {
+		if origin == nil || f.Decode(&cmd) != nil || !validFolderRequestID(cmd.ReqID) {
+			return
+		}
+		deny := func(code string) {
+			enqueueFolderFailure(origin, wire.TypeDirListResponse, cmd.ReqID, cmd.MachineID, cmd.Path, "", code)
+		}
+		if !validMachineID(cmd.MachineID) || !validRelPath(cmd.Path) {
+			deny("bad_path")
 			return
 		}
 		if !a.ownsMachine(actor, cmd.MachineID) {
 			a.denyCrossTenant(actor, cmd.MachineID, "", "dir.list")
+			deny("not_authorized")
 			return
 		}
 		if !a.hub.DaemonOnline(cmd.MachineID) {
+			deny("machine_unavailable")
 			return
 		}
 		scope, scopeOK, scopeErr := a.effectiveScope(actor, cmd.MachineID)
-		if scopeErr != nil || !scopeOK {
-			a.log.Warn("relay: 目录浏览 scope 暂不可用或凭证已失效，fail-close",
-				zap.String("machine", cmd.MachineID), zap.Error(scopeErr))
+		if scopeErr != nil {
+			deny("machine_unavailable")
+			return
+		}
+		if !scopeOK {
+			deny("not_authorized")
 			return
 		}
 		policy, validPolicy := workspacePolicyFromScope(scope)
 		if !validPolicy || !a.daemonCanEnforceWorkspacePolicy(cmd.MachineID, policy) {
-			a.log.Warn("relay: 目录浏览无法建立 canonical workspace jail，fail-close",
-				zap.String("machine", cmd.MachineID))
+			deny("not_authorized")
 			return
 		}
 		cmd.WorkspacePolicy = policy
-		// git 仓库扫描模式：Prefixes 一律 **relay 权威覆写**（客户端自报不被信任）——
-		// 受限 scope 只在安全工作区前缀内扫（与 AllowsWorkspace 同口径）；不受限 = 清空（daemon 扫家目录）。
 		if cmd.Mode == wire.DirListModeGit {
-			cmd.Prefixes = nil
-			if len(scope.Workspaces) > 0 {
-				cmd.Prefixes = scope.Workspaces
-			}
-			if rf, e := wire.NewFrame(wire.TypeDirListRequest, cmd); e == nil {
-				f = rf
-			}
-			a.routeToDaemon(cmd.MachineID, f)
-			return
-		}
-		// scope.Workspaces 约束：受限 token / grantee 只能浏览允许前缀内的目录（防越权 ls 整机）。
-		// 空 scope（默认 onboard）不限制；空 Path（家目录起点）在受限 scope 下改从首个允许前缀起。
-		// 走 effectiveScope 单一收口——否则 grantee 用 owner 完整 scope `ls` 整机
-		// 目录树（文件 API 过了、dirlist 仍漏）。AC-8 守卫测试断言 dirlist 路径也被收口拦。绝不直读 ScopeOf。
-		if len(scope.Workspaces) > 0 {
+			cmd.Prefixes = scope.Workspaces
+		} else if len(scope.Workspaces) > 0 {
 			if cmd.Path == "" {
 				cmd.Path = scope.Workspaces[0]
-				if rf, e := wire.NewFrame(wire.TypeDirListRequest, cmd); e == nil {
-					f = rf
-				}
 			} else if !scope.AllowsWorkspace(cmd.Path) {
-				a.log.Warn("relay: 目录浏览被 scope 拒绝",
-					zap.String("machine", cmd.MachineID), zap.String("path", cmd.Path))
+				deny("not_authorized")
 				return
 			}
 		}
-		if routed, err := wire.NewFrame(wire.TypeDirListRequest, cmd); err == nil {
-			a.routeToDaemon(cmd.MachineID, routed)
+		routed, err := wire.NewFrame(wire.TypeDirListRequest, cmd)
+		if err != nil || !a.routeToDaemon(cmd.MachineID, routed) {
+			deny("machine_unavailable")
 		}
 
 	case wire.TypeGitStatusRequest:
@@ -5699,19 +5692,9 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		}
 
 	case wire.TypeFileTreeRequest:
-		// 远程文件中转列树：owner+scope 守门后路由（沙箱在 daemon 侧）。
-		var cmd wire.FileTreeRequest
-		if f.Decode(&cmd) != nil {
-			return
-		}
-		policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree")
-		if !allowed {
-			return
-		}
-		cmd.WorkspacePolicy = policy
-		if routed, err := wire.NewFrame(wire.TypeFileTreeRequest, cmd); err == nil {
-			a.routeToDaemon(cmd.MachineID, routed)
-		}
+		a.onWebFileTreeRequest(actor, origin, f)
+	case wire.TypeFileTreeUnwatch:
+		a.onWebFileTreeUnwatch(actor, origin, f)
 
 	case wire.TypeFilePutInit:
 		var cmd wire.FilePutInit
@@ -6347,6 +6330,9 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 		Kind: AuditSessionKill, MachineID: machineID, SessionID: cmd.SessionID, Actor: actor,
 		SourceIP: srcIP, UA: ua, Result: "ok", Detail: strings.TrimSpace(auditExtra),
 	})
+	if code, handled := a.closeStartingOfflineFor(actor, origin, cmd, machineID); handled {
+		return code
+	}
 	routed, err := wire.NewFrame(wire.TypeSessionKill, cmd)
 	if err != nil || !a.routeToDaemon(machineID, routed) {
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillFailed, Code: "route_unavailable", Message: "关闭请求未能送达目标机器"})

@@ -1,0 +1,264 @@
+package wire
+
+import (
+	"encoding/json"
+	"time"
+)
+
+type PluginSource string // "official" | "builtin" | "third_party" | "custom"
+type PluginKind string   // "package" | "custom_tools" | "custom_guide"
+
+type PluginRunOn struct {
+	Kind        string `json:"kind"` // "remote" | "cloud" | "machine"
+	MachineID   string `json:"machineId,omitempty"`
+	MachineName string `json:"machineName,omitempty"`
+}
+
+type PluginTool struct {
+	Name         string    `json:"name"` // 暴露名
+	Label        LocalText `json:"label"`
+	Risk         string    `json:"risk"` // read|write|cost|delete|unrated
+	ConfirmWrite bool      `json:"confirmWrite,omitempty"`
+}
+
+type PluginPermissions struct {
+	Tools       []PluginTool       `json:"tools"` // 不含 internal
+	Credentials *PluginCredentials `json:"credentials,omitempty"`
+	Hosts       []string           `json:"hosts"`
+	RunOptions  []string           `json:"runOptions"`
+}
+
+type PluginCredentials struct {
+	Fields []OpsCredField `json:"fields"`
+	Help   LocalText      `json:"help"`
+}
+
+type PluginRiskChange struct {
+	Tool  string `json:"tool"`
+	Field string `json:"field"` // risk|confirmWrite|previewTool|internal|server
+	From  string `json:"from"`
+	To    string `json:"to"`
+}
+
+type PluginDiff struct {
+	Added              []PluginTool       `json:"added"`
+	Removed            []PluginTool       `json:"removed"`
+	Changed            []PluginRiskChange `json:"changed"`
+	CredentialsChanged bool               `json:"credentialsChanged"`
+	HostsChanged       []string           `json:"hostsChanged"`
+	ServersChanged     bool               `json:"serversChanged"`
+	Widens             bool               `json:"widens"`
+}
+
+type PluginCard struct {
+	ID       string    `json:"id"`
+	Position string    `json:"position"` // plugin_detail | ops_connection
+	Kind     string    `json:"kind"`     // status | metric | list | actions
+	Title    LocalText `json:"title"`
+}
+
+type PluginView struct {
+	InstallID        string       `json:"installId"` // package: ad_…；custom_tools: mcp_…；custom_guide: skill_…
+	Kind             PluginKind   `json:"kind"`
+	Name             string       `json:"name"`
+	IconSHA256       string       `json:"iconSha256,omitempty"`
+	ToolPrefix       string       `json:"toolPrefix,omitempty"` // 仅 package
+	DisplayName      LocalText    `json:"displayName"`
+	Description      LocalText    `json:"description"`
+	Category         string       `json:"category"`          // custom_* 固定为 "custom"
+	Version          string       `json:"version,omitempty"` // 仅 package
+	Source           PluginSource `json:"source"`
+	Publisher        string       `json:"publisher,omitempty"`
+	Scope            MCPSource    `json:"scope"`
+	State            string       `json:"state"`
+	Code             string       `json:"code,omitempty"`
+	RunOn            PluginRunOn  `json:"runOn"` // custom_tools: kind="remote"，有访问来源电脑时带 machineId
+	ServiceID        string       `json:"serviceId,omitempty"`
+	SkillID          string       `json:"skillId,omitempty"` // custom_guide
+	CredentialState  string       `json:"credentialState"`
+	CredentialLabel  *LocalText   `json:"credentialLabel,omitempty"`
+	Policy           *OpsPolicy   `json:"policy,omitempty"`
+	AvailableVersion string       `json:"availableVersion,omitempty"`
+	AvailableDiff    *PluginDiff  `json:"availableDiff,omitempty"`
+	// AvailablePreviewHash confirms the update a third-party check just found;
+	// only the check's own reply carries it.
+	AvailablePreviewHash string            `json:"availablePreviewHash,omitempty"`
+	MissingTools         []string          `json:"missingTools,omitempty"`
+	Permissions          PluginPermissions `json:"permissions"` // custom_tools: 工具与生效档位来自工具行；custom_guide: 空
+	Cards                []PluginCard      `json:"cards"`
+	LastUse              *PluginLastUse    `json:"lastUse,omitempty"`
+	Custom               *PluginCustom     `json:"custom,omitempty"`
+	Editable             bool              `json:"editable"`
+	Retryable            bool              `json:"retryable,omitempty"`   // failed / broken with a recoverable code
+	AutoRetryAt          string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
+}
+
+type PluginLastUse struct {
+	At         string    `json:"at"`
+	Tool       LocalText `json:"tool"`
+	CountToday int       `json:"countToday"`
+}
+
+type PluginCustom struct {
+	EndpointHost string          `json:"endpointHost,omitempty"`
+	AuthKind     string          `json:"authKind,omitempty"` // none|token|oauth
+	Egress       *OpsEgress      `json:"egress,omitempty"`
+	Audience     PluginAudience  `json:"audience"`
+	When         string          `json:"when,omitempty"`
+	Body         string          `json:"body,omitempty"`
+	ToolRefs     []PluginToolRef `json:"toolRefs,omitempty"`
+}
+
+type PluginAudience struct {
+	Scope   string `json:"scope"` // user|team
+	Name    string `json:"name,omitempty"`
+	Members int    `json:"members,omitempty"`
+}
+
+type PluginToolRef struct {
+	Plugin LocalText `json:"plugin"`
+	Tool   LocalText `json:"tool"`
+	Name   string    `json:"name"`
+	Ref    string    `json:"ref"`
+}
+
+type PluginListing struct {
+	Name        string       `json:"name"`
+	IconSHA256  string       `json:"iconSha256,omitempty"`
+	DisplayName LocalText    `json:"displayName"`
+	Description string       `json:"description"`
+	Category    string       `json:"category"`
+	Version     string       `json:"version"`
+	Source      PluginSource `json:"source"`
+	InstallID   string       `json:"installId,omitempty"`
+}
+
+type PluginInstallPreview struct {
+	InspectID   string            `json:"inspectId"`
+	Listing     PluginListing     `json:"listing"`
+	Permissions PluginPermissions `json:"permissions"`
+	Signed      bool              `json:"signed"`
+	SHA256      string            `json:"sha256"`
+	PreviewHash string            `json:"previewHash"`
+}
+
+type PluginCardData struct {
+	ID     string          `json:"id"`
+	Status string          `json:"status"` // ok|empty|unreachable|permission_denied|unsupported
+	Data   json.RawMessage `json:"data,omitempty"`
+	At     time.Time       `json:"at"`
+}
+
+type PluginInstallResult struct {
+	Status      string      `json:"status"` // installed|needs_confirmation|already_installed|upgraded
+	Plugin      *PluginView `json:"plugin,omitempty"`
+	CallID      string      `json:"callId,omitempty"`
+	DecisionIDs []string    `json:"decisionIds,omitempty"`
+	Preview     *OpsPreview `json:"preview,omitempty"`
+	ConnectCard string      `json:"connectCard,omitempty"`
+
+	// IdempotencyKey comes back with needs_confirmation; retrying with it
+	// reuses the same pending install and service id.
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+}
+
+type PluginCatalogPage struct {
+	Items      []PluginListing `json:"items"`
+	NextCursor string          `json:"nextCursor,omitempty"`
+}
+
+const CapAddonHost = "addon.host.v1"
+
+const (
+	TypeAddonPrepare Type = "addon.prepare"
+	TypeAddonReady   Type = "addon.ready"
+	TypeAddonFailed  Type = "addon.failed"
+	TypeAddonInvoke  Type = "addon.invoke"
+	TypeAddonResult  Type = "addon.result"
+	TypeAddonStop    Type = "addon.stop"
+
+	TypeAddonInventory Type = "addon.inventory"
+)
+
+type AddonHostHello struct {
+	Platform    string `json:"platform"`
+	RecipientPK string `json:"recipientPk"`
+}
+
+type AddonArtifact struct {
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+}
+
+type AddonPrepare struct {
+	InstallID      string        `json:"installId"`
+	PrepareID      string        `json:"prepareId"`
+	Name           string        `json:"name"`
+	Version        string        `json:"version"`
+	ManifestSHA256 string        `json:"manifestSha256"`
+	Artifact       AddonArtifact `json:"artifact"`
+	Signed         bool          `json:"signed"`
+}
+
+type AddonReady struct {
+	InstallID string                     `json:"installId"`
+	PrepareID string                     `json:"prepareId"`
+	Version   string                     `json:"version"`
+	Tools     map[string]json.RawMessage `json:"tools"`
+}
+
+type AddonFailed struct {
+	InstallID     string `json:"installId"`
+	PrepareID     string `json:"prepareId"`
+	Version       string `json:"version"`
+	Code          string `json:"code"`
+	RetryAfterSec int    `json:"retryAfterSec,omitempty"`
+}
+
+type AddonSealedCredentials struct {
+	Suite string `json:"suite"`
+	Enc   string `json:"enc"`
+	Ct    string `json:"ct"`
+}
+
+type AddonInvoke struct {
+	ReqID             string                  `json:"reqId"`
+	InstallID         string                  `json:"installId"`
+	Version           string                  `json:"version"`
+	Server            string                  `json:"server"`
+	Tool              string                  `json:"tool"`
+	Arguments         json.RawMessage         `json:"arguments"`
+	Meta              json.RawMessage         `json:"meta"`
+	SealedCredentials *AddonSealedCredentials `json:"sealedCredentials,omitempty"`
+	TimeoutMs         int                     `json:"timeoutMs"`
+	// BudgetMs is how long after receipt the host may still start the call
+	// and answer before the relay settles it (1..60000, relative).
+	BudgetMs int `json:"budgetMs"`
+}
+
+type AddonResult struct {
+	ReqID         string          `json:"reqId"`
+	Result        json.RawMessage `json:"result,omitempty"`
+	Code          string          `json:"code,omitempty"`
+	RetryAfterSec int             `json:"retryAfterSec,omitempty"` // with plugin_unavailable: seconds until a retry can succeed
+}
+
+type AddonStop struct {
+	InstallID string `json:"installId"`
+	Version   string `json:"version,omitempty"`
+	Remove    bool   `json:"remove"`
+}
+
+// AddonHeld is one package a host has prepared in memory.
+type AddonHeld struct {
+	InstallID string `json:"installId"`
+	Version   string `json:"version"`
+}
+
+// AddonInventory is what a host reports after it (re)connects: prepared
+// packages and the install ids that own a data directory. Each list is capped
+// at 1024 entries.
+type AddonInventory struct {
+	Held []AddonHeld `json:"held"`
+	Data []string    `json:"data"`
+}

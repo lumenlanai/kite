@@ -62,9 +62,9 @@ func (a *App) postOpsCredentials(c *gin.Context) {
 		writeOpsReply(c, nil, mcpFailure("mcp_input_invalid", "credentialId"))
 		return
 	}
-	entry, found := a.mcp.catalog.Find(input.CatalogID)
-	if !found {
-		writeOpsReply(c, nil, mcpFailure("ops_catalog_unknown", "catalogId"))
+	_, entry, err := a.opsCatalogCandidate(c.Request.Context(), input.CatalogID)
+	if err != nil {
+		writeOpsReply(c, nil, err)
 		return
 	}
 	chooser := a.opsCredentialChooser()
@@ -87,21 +87,24 @@ func (a *App) postOpsCredentials(c *gin.Context) {
 // listOpsCredentialsTool 是智能体工具 kite_list_ops_credentials：按服务分页列出可选的凭据（编号、名称、适用程度）。
 func (a *App) listOpsCredentialsTool(ctx context.Context, who mcpCaller, raw json.RawMessage) (any, error) {
 	var input struct {
-		CatalogID string `json:"catalogId"`
-		Cursor    string `json:"cursor"`
+		Plugin string `json:"plugin"`
+		Cursor string `json:"cursor"`
 	}
-	if decodeActionArguments(raw, &input) != nil || input.CatalogID == "" || len(input.Cursor) > opsCursorMaxLen {
+	if decodeActionArguments(raw, &input) != nil || input.Plugin == "" || len(input.Cursor) > opsCursorMaxLen {
 		return nil, mcpFailure("mcp_input_invalid", "")
 	}
-	entry, found := a.mcp.catalog.Find(input.CatalogID)
-	if !found {
-		return nil, mcpFailure("ops_catalog_unknown", "catalogId")
+	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: input.Plugin})
+	if err != nil {
+		return nil, err
+	}
+	if candidate.Release.Source != "official" || candidate.Manifest.Credentials == nil {
+		return nil, mcpFailure("ops_credentials_unsupported", "plugin")
 	}
 	chooser := a.opsCredentialChooser()
 	if chooser == nil {
 		return nil, mcpFailure("ops_credentials_unsupported", "")
 	}
-	page, err := chooser.ListOpsCredentials(ctx, who.member, ext.OpsCredentialQuery{Service: entry.ID, Cursor: input.Cursor, Limit: opsCredentialPageSize})
+	page, err := chooser.ListOpsCredentials(ctx, who.member, ext.OpsCredentialQuery{Service: candidate.Manifest.Name, Cursor: input.Cursor, Limit: opsCredentialPageSize})
 	if err != nil {
 		return nil, opsChooserFailure(err)
 	}
@@ -114,7 +117,7 @@ func (a *App) listOpsCredentialsTool(ctx context.Context, who mcpCaller, raw jso
 	for _, item := range page.Items {
 		items = append(items, row{CredentialID: item.Ref, Name: item.Name, Fit: item.Fit})
 	}
-	out := gin.H{"catalogId": entry.ID, "counts": page.Counts, "items": items}
+	out := gin.H{"plugin": candidate.Manifest.Name, "counts": page.Counts, "items": items}
 	if page.NextCursor != "" {
 		out["nextCursor"] = page.NextCursor
 	}

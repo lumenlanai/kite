@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,16 +30,12 @@ func TestMessageBeforeReadyHeldAsWaitingStart(t *testing.T) {
 			}
 			web := fakeWebConn("userA", false)
 			a.handleWebCommandCtx("userA", "", "", web, mustFrame(t, wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: sid, RequestID: "startup-snapshot"}))
-			denied := false
-			for _, f := range collectDaemonFrames(web) {
-				var d wire.ConvSnapshotDenied
-				if f.Type == wire.TypeConvSnapshotDenied && f.Decode(&d) == nil && d.Reason == wire.ConvSnapshotDeniedSessionStarting {
-					denied = true
-				}
-			}
-			if !denied || len(collectDaemonFrames(dc)) != 0 {
+			var denied wire.ConvSnapshotDenied
+			if f := nextConvTestFrame(t, web, "conv.snapshot.denied"); f.Decode(&denied) != nil ||
+				denied.Reason != "session_starting" || len(collectDaemonFrames(dc)) != 0 {
 				t.Fatal("starting snapshot was forwarded or not explicitly denied")
 			}
+
 			if _, _, code := a.navToolSnapshot(context.Background(), "userA", wire.ConvSnapshotRequest{SessionID: sid}); code != wire.ConvSnapshotDeniedSessionStarting {
 				t.Fatalf("MCP startup reason=%s", code)
 			}
@@ -232,4 +230,142 @@ func TestReadyResendsConversationViewer(t *testing.T) {
 		ready(t, a)
 		want(t, "没人在看时不凭空说有人在看", flags(dc), false)
 	})
+}
+
+type folderTestGate struct {
+	openAccountOperations
+	admit func(context.Context) (context.Context, func(), error)
+}
+
+func (g folderTestGate) Admit(ctx context.Context, _ string) (context.Context, func(), error) {
+	return g.admit(ctx)
+}
+
+func TestFolderRequestNotHeldBySlowConversation(t *testing.T) {
+	for _, scenario := range []string{"tail_then_tree", "ratelimit_then_tree", "lifecycle", "offline", "bad_shape", "not_owner", "scope", "gate", "route_fail", "boundary"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := newTestApp()
+			dc := seedOwnedMachine(a, "userA", "m-folder", "s-folder")
+			actor := "userA"
+			if scenario == "not_owner" {
+				actor = "userB"
+			}
+			web, another := fakeWebConn(actor, false), fakeWebConn(actor, false)
+			a.hub.addWeb(another)
+			request := func(f wire.Frame) { a.handleWebCommandCtx(actor, "", "", web, f) }
+			conv := func(id string, tail bool) wire.Frame {
+				return mustFrame(t, "conv.snapshot.request", wire.ConvSnapshotRequest{SessionID: "s-folder", RequestID: id, Tail: tail})
+			}
+			tree := wire.FileTreeRequest{MachineID: "m-folder", ReqID: "folder", Root: "/home/user/work"}
+			folder := func(kind wire.Type) wire.Frame {
+				if kind == "file.tree.request" {
+					return mustFrame(t, kind, tree)
+				}
+				return mustFrame(t, kind, wire.DirListRequest{MachineID: tree.MachineID, ReqID: tree.ReqID, Path: tree.Root})
+			}
+			switch scenario {
+			case "tail_then_tree", "ratelimit_then_tree":
+				hold := make(chan struct{})
+				defer close(hold)
+				a.sessions.repo = convTestWaitRepo{a.sessions.repo, func() ([]sessionWait, error) { <-hold; return nil, nil }}
+				if scenario == "ratelimit_then_tree" {
+					a.audit = convTestAudit{AuditSink: a.audit, release: hold}
+				}
+				first, second, list := conv("first", true), conv("second", true), folder("file.tree.request")
+				go func() {
+					request(first)
+					if scenario == "ratelimit_then_tree" {
+						request(second)
+					}
+					request(list)
+				}()
+				nextConvTestFrame(t, dc, "file.tree.request")
+				return
+			case "lifecycle":
+				started, released := make(chan struct{}), make(chan struct{}, 2)
+				op, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				a.accountOps = folderTestGate{admit: func(context.Context) (context.Context, func(), error) {
+					return op, func() { released <- struct{}{} }, nil
+				}}
+				a.convStore = convTestStore{read: func(ctx context.Context) error {
+					close(started)
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+				request(conv("lifecycle", false))
+				select {
+				case <-started:
+				case <-time.After(500 * time.Millisecond):
+					t.Fatal("read did not start")
+				}
+				if len(released) != 0 {
+					t.Fatal("operation finished while reading")
+				}
+				cancel()
+				nextConvTestFrame(t, web, "conv.snapshot.denied")
+				select {
+				case <-released:
+				case <-time.After(500 * time.Millisecond):
+					t.Fatal("account operation was not released")
+				}
+				if len(released) != 0 {
+					t.Fatal("operation released twice")
+				}
+				return
+			case "offline":
+				a.hub.removeDaemon("m-folder", dc)
+			case "bad_shape":
+				tree.Root = "invalid\npath"
+			case "scope":
+				if _, err := updateMachineScope(a.authn, "m-folder", MachineScope{Workspaces: []string{"/allowed"}}); err != nil {
+					t.Fatal(err)
+				}
+				dc.workspaceJailCap = true
+			case "gate":
+				a.accountOps = folderTestGate{admit: func(context.Context) (context.Context, func(), error) {
+					return nil, nil, errors.New("account closing")
+				}}
+			case "route_fail":
+				dc.close()
+			case "boundary":
+				for _, id := range []string{"", strings.Repeat("验", 129)} {
+					tree.ReqID = id
+					request(folder("file.tree.request"))
+					request(folder("dir.list.request"))
+				}
+				request(wire.Frame{Type: "file.tree.request", Payload: json.RawMessage(`{"reqId":[]}`)})
+				a.handleWebCommandCtx(actor, "", "", nil, mustFrame(t, "file.tree.request", wire.FileTreeRequest{ReqID: "no-origin", MachineID: "m-folder"}))
+				if len(web.send) != 0 || len(dc.send) != 0 {
+					t.Fatal("invalid request was answered or sent to daemon")
+				}
+				return
+			}
+			want := map[string]string{"offline": "machine_unavailable", "route_fail": "machine_unavailable", "bad_shape": "bad_path"}[scenario]
+			if want == "" {
+				want = "not_authorized"
+			}
+			for i, kind := range []wire.Type{"file.tree.request", "dir.list.request"} {
+				request(folder(kind))
+				var got struct {
+					ReqID     string `json:"reqId"`
+					MachineID string `json:"machineId"`
+					ErrorCode string `json:"errorCode"`
+				}
+				expectedType := []wire.Type{"file.tree.response", "dir.list.response"}[i]
+				select {
+				case msg := <-web.send:
+					f := msg.json
+					if f.Decode(&got) != nil || f.Type != expectedType || got.ReqID != tree.ReqID || got.MachineID != tree.MachineID || got.ErrorCode != want {
+						t.Fatalf("%s: %+v", kind, f)
+					}
+				default:
+					t.Fatalf("%s did not respond before the request handler returned", kind)
+				}
+			}
+			if len(web.send) != 0 || len(another.send) != 0 || len(dc.send) != 0 {
+				t.Fatal("a rejection reached more than one recipient or the daemon")
+			}
+		})
+	}
 }

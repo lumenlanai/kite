@@ -53,7 +53,6 @@ const (
 // forever. Thirty seconds spans ordinary reconnect jitter while still giving the user a bounded
 // failure. The already-durable started record is followed by a durable compensating done before
 // the caller is released.
-const sessionStartBarrierTimeout = 30 * time.Second
 
 var errSessionStartNotDurable = errors.New("daemon: reliable session start is unavailable")
 var errSessionStartRejected = errors.New("daemon: relay rejected session start")
@@ -106,7 +105,7 @@ type causalSendState struct {
 	epoch                        uint64
 	jsonAccepted, binaryAccepted uint64
 	jsonWritten, binaryWritten   atomic.Uint64
-	jsonCh                       chan wire.Frame
+	jsonCh                       chan linkItem
 	binaryCh                     chan []byte
 }
 
@@ -137,6 +136,8 @@ const (
 // RelayLink 维护 daemon → relay 的出站长连接：拨号、重连（指数退避 + jitter）、
 // 连接提供心跳和双向消息泵。relay 不反向连入本机，因此本机无需入站端口。
 type RelayLink struct {
+	queueNow                   func() time.Time
+	queuedConv                 *atomic.Int64
 	convStoreAck               atomic.Bool
 	convStreams                sync.Map
 	convOpenRefused            atomic.Int64
@@ -270,12 +271,12 @@ type RelayLink struct {
 	connFailStreak int
 
 	mu            sync.Mutex
-	send          chan wire.Frame // 当前连接的 JSON 发送通道；断开时置 nil
-	sendBin       chan []byte     // 当前连接的二进制 PTY 子流发送通道；断开时置 nil
-	sendTun       chan []byte     // 当前连接的调试隧道发送通道；断开时置 nil
-	connectionGen uint64          // guarded by mu, published with send and tunDone
-	tunDone       chan struct{}   // 当前连接的 done 信号：隧道发送阻塞在背压上时据此立即失败，不等满超时
-	tunnels       *tunnel.Client  // 本机这一侧的隧道流；每条连接一份
+	send          chan linkItem  // 当前连接的 JSON 发送通道；断开时置 nil
+	sendBin       chan []byte    // 当前连接的二进制 PTY 子流发送通道；断开时置 nil
+	sendTun       chan []byte    // 当前连接的调试隧道发送通道；断开时置 nil
+	connectionGen uint64         // guarded by mu, published with send and tunDone
+	tunDone       chan struct{}  // 当前连接的 done 信号：隧道发送阻塞在背压上时据此立即失败，不等满超时
+	tunnels       *tunnel.Client // 本机这一侧的隧道流；每条连接一份
 
 	// eventOutbox is the durable, ACK-driven path for P0 terminal outcomes. It does not share the
 	// ordinary 128-slot send queue: a term.output/control burst can never evict turn.done or
@@ -370,10 +371,12 @@ type RelayLink struct {
 	journey daemonJourney
 
 	// bootID 是这次 daemon 进程的标识，运行时密钥与插件的密钥交付共用（initSecretGuard 生成）。
-	bootID string
+	bootID    string
+	addonHost *daemonAddonHost
 	// secretPool / secretGuard 是出口守卫与它的锁页池（secret_guard_setup.go）；建不起来时 secretGuardUnavailable 给原因。
 	secretPool             *secretmem.Pool
 	secretGuard            *secretguard.Guard
+	fileTrees              atomic.Pointer[treeWatcher]
 	secretGuardUnavailable wire.SecretErrorCode
 	guardSinkAttached      bool
 	// secretOwner 是本机登录身份（账号 id）的来源与补救。
@@ -476,6 +479,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 			zap.String("path", a.Path), zap.String("version", a.Version))
 	}
 	l.sup = NewProcSupervisor(ctx, cfg, l.emit, l.fetchBlob, log)
+	l.sup.emitTimed = l.emitTimed
 	var outboxErr error
 	l.eventOutbox, outboxErr = l.openEventOutbox()
 	l.eventOutboxDiag.Store(l.eventOutbox)
@@ -523,6 +527,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	SetOpencodeFeaturesChanged(func() { l.rescanAgents() })
 	// 出口守卫：插件启动之前装好（插件交付的值经它遮挡）。
 	l.initSecretGuard(store)
+	l.initAddonHost()
 	l.admin = newAdminRunner(cfg, l.bootID, l.emit)
 	// 插件：装配帧表与各挂点、按顺序启动，要在 MCP 端点起来之前（端点的指引、工具清单、取值通道与身份表回调要问插件）。
 	// 诊断队列在插件启动之前接上：插件启动时就可能经核心记旅程事件。
@@ -706,6 +711,9 @@ func (l *RelayLink) killSessionsBeforeExit(reason string) {
 
 // shutdown 按配置处置本机会话：graceful 只 interrupt 保活、kill 杀光。
 func (l *RelayLink) shutdown() {
+	if l.addonHost != nil {
+		l.addonHost.close()
+	}
 	if l.sup == nil { // 单测可不挂 supervisor，避免空指针。
 		return
 	}
@@ -1190,6 +1198,9 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.mu.Unlock()
 	reported := l.reportedCustomAgents(l.currentAgents())
 	hello, _ := wire.NewFrame(wire.TypeHello, l.dmHello(l.runtimeHello(wire.Hello{
+		AddonHost:          l.addonHostHello(),
+		BootID:             l.bootID,
+		LegacyData:         guardLegacyData(),
 		RestartOutboxKnown: restartOutbox.RestartOutboxKnown, RestartOutboxPending: restartOutbox.RestartOutboxPending,
 		RestartAttemptKnown: restartOutbox.RestartAttemptKnown, RestartAttempt: restartAttempt,
 		ActiveRemoteCommands: activeRemoteCommands, RemoteWorkSequence: remoteWorkSequence,
@@ -1248,12 +1259,14 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.conversationToolsCap.Store(false)
 	l.conversationTools.invalidate()
 
-	ch := make(chan wire.Frame, linkSendBuffer)
+	ch := make(chan linkItem, linkSendBuffer)
 	chBin := make(chan []byte, linkSendBuffer) // 二进制 PTY 子流发送队列
 	// 调试隧道有自己的发送队列。它与 PTY 队列分开，是因为两者的背压策略相反——
 	// PTY 满了可以丢中间帧（状态序列能自愈），隧道是字节流，丢一个字节就是内容损坏。
 	chTun := make(chan []byte, linkSendBuffer)
 	done := make(chan struct{})
+	queuedConv := new(atomic.Int64)
+	trees := l.startFileTrees(ch, queuedConv, done)
 	linkState.epoch = eventEpoch
 	linkState.since = time.Now()
 	linkState.send = ch
@@ -1263,6 +1276,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.connectionGen = eventEpoch
 	l.tunDone = done
 	l.send = ch
+	l.queuedConv = queuedConv
 	l.sendBin = chBin
 	l.sendTun = chTun
 	l.eventCausalState = &causalSendState{epoch: eventEpoch, jsonCh: ch, binaryCh: chBin}
@@ -1287,6 +1301,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	var closeOnce sync.Once
 	teardown := func() {
 		closeOnce.Do(func() {
+			l.fileTrees.CompareAndSwap(trees, nil)
+			trees.closeAll()
 			l.diagLink.CompareAndSwap(linkState, nil)
 			l.mu.Lock()
 			l.eventCausalMu.Lock()
@@ -1416,7 +1432,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	}
 }
 
-func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chTun chan []byte, done <-chan struct{}, teardown func(), eventEpoch uint64) {
+func (l *RelayLink) writePump(ws *websocket.Conn, ch chan linkItem, chBin, chTun chan []byte, done <-chan struct{}, teardown func(), eventEpoch uint64) {
 	hb := time.NewTicker(l.cfg.Heartbeat)
 	defer hb.Stop()
 	retry := time.NewTicker(time.Second)
@@ -1430,9 +1446,12 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 	// frames overtake the start ACK: ordinary frames are not durable across connections anyway,
 	// and the reconnect hello makes the relay reconcile running sessions, while blocking the
 	// pump would stall every other session's frames and drop them at the full send queue.
-	held := map[string][]wire.Frame{}
+	held := map[string][]linkItem{}
 	heldCount := 0
-	writeFrame := func(f wire.Frame) bool {
+	slowTypes := make(map[wire.Type]time.Time)
+	writeFrame := func(item linkItem) bool {
+		l.logSlowLinkItem(item, len(ch), slowTypes)
+		f := item.Frame
 		_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
 		if err := ws.WriteJSON(f); err != nil {
 			l.heartbeatFailures.Add(1)
@@ -1440,14 +1459,18 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 		}
 		return true
 	}
-	writeOrdinary := func(f wire.Frame) bool {
+	writeOrdinary := func(item linkItem) bool {
+		if item.queuedConv != nil {
+			item.queuedConv.Add(-1)
+		}
+		f := item.Frame
 		sessionID, hold := l.startHeld(f)
 		if !hold && len(held) > 0 {
 			sessionID = frameSessionID(f.Payload)
 			_, hold = held[sessionID]
 		}
 		if !hold {
-			return writeFrame(f)
+			return writeFrame(item)
 		}
 		if heldCount >= linkSendBuffer {
 			if l.log != nil {
@@ -1456,7 +1479,7 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 			}
 			return false
 		}
-		held[sessionID] = append(held[sessionID], f)
+		held[sessionID] = append(held[sessionID], item)
 		heldCount++
 		return true
 	}
@@ -1661,6 +1684,7 @@ func (l *RelayLink) writeHeartbeat(ws *websocket.Conn, eventEpoch uint64) bool {
 		progress = *snapshot
 	}
 	hbFrame, _ := wire.NewFrame(wire.TypeHeartbeat, wire.Heartbeat{
+		LegacyData:                   guardLegacyData(),
 		FileDescriptors:              l.metrics.descriptorSnapshot(),
 		ReconnectsTotal:              l.reconnects.Load(),
 		NativeTelemetryFailuresTotal: l.nativeTelemetryFailureCount(),
@@ -1743,6 +1767,8 @@ var (
 // dispatch 把下行命令派给 supervisor。
 func (l *RelayLink) dispatch(f wire.Frame) {
 	switch f.Type {
+	case wire.TypeAddonPrepare, wire.TypeAddonInvoke, wire.TypeAddonStop:
+		l.handleAddonFrame(f)
 	case wire.TypeAdminRunPrepare:
 		var cmd wire.AdminRunPrepare
 		if l.admin != nil && f.Decode(&cmd) == nil {
@@ -1818,7 +1844,11 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				hidden[name] = true
 			}
 		}
+		priorHidden, hadHelloAck := l.unavailableTools.Load().(map[string]bool)
 		l.unavailableTools.Store(hidden)
+		if !hadHelloAck || !maps.Equal(priorHidden, hidden) {
+			l.mcpServices.emitAll()
+		}
 		l.debugPages.Store(wire.HasCap(ack.Caps, wire.CapDebugTunnel))
 		l.mcpServicesOffered.Store(wire.HasCap(ack.Caps, wire.CapMCPServicesV1))
 		l.conversationToolsCap.Store(wire.HasCap(ack.Caps, wire.CapConversationToolsV1))
@@ -1837,11 +1867,18 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 			l.eventAckMode.Store(eventAckModeLegacy)
 			l.log.Debug("relay 确认接入（旧版无可靠终态 ACK，legacy 退化）")
 		}
+		l.sup.resendKiteToolsStates()
 		l.signalEventOutbox()
 		l.journey.journeyReady.Store(wire.HasCap(ack.Caps, wire.CapJourneyV1))
 		l.groupsCap.Store(wire.HasCap(ack.Caps, wire.CapGroupsV1))
 		l.botsCap.Store(wire.HasCap(ack.Caps, wire.CapBotsV1))
 		l.plugins.onHelloAck(ack)
+		if wire.HasCap(ack.Caps, wire.CapAddonHost) {
+			l.mu.Lock()
+			gen := l.connectionGen
+			l.mu.Unlock()
+			go l.sendAddonInventory(gen)
+		}
 		l.sup.shellsEnabled.Store(wire.HasCap(ack.Caps, wire.CapSessionShellsV1))
 		go l.sup.resendShells()
 		go l.sup.resendConvSubtasks()
@@ -1999,7 +2036,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 			}
 			// A delivery immediately behind the resume sees it starting, before the
 			// spawn goroutine gets to its first instruction.
-			run.settleStarting = l.sup.markStarting(cmd.SessionID)
+			run.settleStarting = l.sup.markStartingRun(cmd.SessionID, cmd.RunID)
 			go func() {
 				if err := l.sup.resumeSessionAt(cmd, receivedAt, run); err != nil && !run.cancelled.Load() {
 					l.log.Warn("恢复会话失败", zap.String("session", cmd.SessionID), zap.Error(err))
@@ -2240,12 +2277,17 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				}
 				return
 			}
+			if l.watchFileTree(cmd) {
+				return
+			}
 			go func() {
 				if rf, err := wire.NewFrame(wire.TypeFileTreeResponse, fileTreeFn(cmd)); err == nil {
 					l.emit(rf)
 				}
 			}()
 		}
+	case wire.TypeFileTreeUnwatch:
+		l.unwatchFileTree(f)
 	case wire.TypeFilePutCommit:
 		// 投喂落盘：拉字节（OSS 预签名 / relay blob）→ 沙箱 → 原子写。异步（含网络 IO，别堵读循环）。
 		var cmd wire.FilePutCommit
@@ -2948,93 +2990,6 @@ func (l *RelayLink) rescanAgents(scanIDs ...string) {
 	}
 }
 
-func (l *RelayLink) noteTurnStarted(started wire.TurnStarted) {
-	if started.SessionID == "" || started.Generation == "" {
-		return
-	}
-	l.turnMu.Lock()
-	if l.latestTurn == nil {
-		l.latestTurn = make(map[string]string)
-	}
-	l.latestTurn[started.SessionID] = started.Generation
-	l.turnMu.Unlock()
-	l.acceptArbiterTurnStarted(started)
-}
-
-// peekTUITurnGeneration 在 vendor 原生完成信号出现的当下捕获代际。只 peek、不提前删除：若短
-// 仲裁窗内 blocked 胜出而不发 done，原代际仍可供后续真实完成；成功 emit 时 attachTurnGeneration
-// 会在值仍相等时清掉。后续新 Enter 即刻覆盖 latest，但不会改写已捕获到旧完成闭包里的值。
-func (l *RelayLink) peekTUITurnGeneration(sessionID string) string {
-	l.turnMu.Lock()
-	generation := l.latestTurn[sessionID]
-	l.turnMu.Unlock()
-	return generation
-}
-
-func (l *RelayLink) attachTurnGeneration(f wire.Frame) wire.Frame {
-	l.turnMu.Lock()
-	defer l.turnMu.Unlock()
-	bound := l.previewTurnGenerationLocked(f)
-	l.commitTurnGenerationLocked(bound)
-	return bound
-}
-
-// previewTurnGenerationLocked binds the generation without mutating the queues. Reliable emit
-// keeps turnMu across preview→fsync→commit, so a disk failure cannot advance a generation and a
-// concurrent turn.started cannot race into the event being persisted.
-func (l *RelayLink) previewTurnGenerationLocked(f wire.Frame) wire.Frame {
-	if f.Type != wire.TypeTurnDone {
-		return f
-	}
-	var done wire.TurnDone
-	if f.Decode(&done) != nil || done.SessionID == "" {
-		return f
-	}
-	if done.Generation == "" {
-		// Bind native completion to the latest relay-issued turn.
-		done.Generation = l.latestTurn[done.SessionID]
-	}
-	if done.Generation == "" {
-		return f // 旧 relay 未下发边界：保持 legacy 空 generation
-	}
-	raw, err := json.Marshal(done)
-	if err != nil {
-		return f
-	}
-	bound := f
-	bound.Payload = raw
-	return bound
-}
-
-func (l *RelayLink) commitTurnGenerationLocked(f wire.Frame) {
-	switch f.Type {
-	case wire.TypeTurnStarted:
-		var started wire.TurnStarted
-		if f.Decode(&started) == nil && started.SessionID != "" && strings.HasPrefix(started.Generation, "d:") {
-			if l.latestTurn == nil {
-				l.latestTurn = make(map[string]string)
-			}
-			l.latestTurn[started.SessionID] = started.Generation
-		}
-	case wire.TypeSessionDone:
-		var done wire.SessionDone
-		if f.Decode(&done) == nil {
-			delete(l.latestTurn, done.SessionID)
-		}
-	case wire.TypeTurnDone:
-		var done wire.TurnDone
-		if f.Decode(&done) != nil || done.SessionID == "" || done.Generation == "" {
-			return
-		}
-		// TUI captured generation: only clear latest if it still names the same turn, never a
-		// newer Enter that arrived before persistence completed.
-		if l.latestTurn[done.SessionID] == done.Generation {
-			delete(l.latestTurn, done.SessionID)
-		}
-
-	}
-}
-
 func (l *RelayLink) currentEventOutbox() *eventOutbox {
 	l.eventOutboxMu.RLock()
 	box := l.eventOutbox
@@ -3339,7 +3294,7 @@ func (l *RelayLink) compensateUnstartedSession(box *eventOutbox, started wire.Fr
 	var startedFact wire.SessionStarted
 	_ = started.Decode(&startedFact)
 	frame, err := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{
-		SessionID: sessionID, RunID: startedFact.RunID, Code: "start_barrier_cancelled", Message: cause.Error(),
+		SessionID: sessionID, RunID: startedFact.RunID, Code: barrierFailureCode(cause), Message: cause.Error(),
 	})
 	if err != nil {
 		return err
@@ -3486,10 +3441,10 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 		err = fmt.Errorf("relay did not apply session.started within %s", timeout)
 		l.removeSessionStartBarrier(stored.DeliveryID, ready)
 	}
+	if cause := context.Cause(ctx); cause != nil {
+		err = cause
+	}
 	if run != nil {
-		if cause := context.Cause(ctx); cause != nil {
-			err = cause
-		}
 		return startBarrierFailed{deliveryID: stored.DeliveryID, cause: err}
 	}
 	if compensateErr := l.compensateUnstartedSession(box, stored, err); compensateErr != nil {
@@ -3497,6 +3452,9 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 	}
 	if l.markSessionStartCanceled(stored.DeliveryID) {
 		l.startAckTerminalEventWithBox(l.currentEventOutbox(), stored.DeliveryID)
+	}
+	if code := startupFailureCode(err); code != "" {
+		return acpStartupError{code: code, cause: err, terminalSent: true}
 	}
 	return fmt.Errorf("session.started barrier failed after durable reservation: %w", err)
 }
@@ -3606,39 +3564,6 @@ func (l *RelayLink) clearCausalBarrier(deliveryID string) {
 	l.eventCausalMu.Unlock()
 }
 
-// enqueueOrdinaryJSON makes queue acceptance and its causal watermark one atomic observation.
-// status is 0=disconnected, 1=accepted, 2=queue full.
-//
-// 密钥交付的出口守卫 ⑤ 挂在这里：emit / emitSecretFrame / 将来新增的任何 emitX 最终都汇到这三处
-// 最底层入队点之一（另两处是 enqueueOrdinaryBinary 与 eventOutbox.Enqueue），所以绕不过去。
-func (l *RelayLink) enqueueOrdinaryJSON(frame wire.Frame) int {
-	return l.enqueueOrdinaryJSONForGeneration(frame, 0)
-}
-
-func (l *RelayLink) enqueueOrdinaryJSONForGeneration(frame wire.Frame, gen uint64) int {
-	frame = secretEgressFrame(frame, secretExitOrdinaryJSON)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if gen != 0 && (l.connectionGen != gen || l.tunDone == nil) {
-		return 0
-	}
-	ch := l.send
-	if ch == nil {
-		return 0
-	}
-	l.eventCausalMu.Lock()
-	defer l.eventCausalMu.Unlock()
-	select {
-	case ch <- frame:
-		if state := l.eventCausalState; state != nil && state.jsonCh == ch {
-			state.jsonAccepted++
-		}
-		return 1
-	default:
-		return 2
-	}
-}
-
 func (l *RelayLink) enqueueOrdinaryBinary(payload []byte) int {
 	payload = secretEgressBinary(payload)
 	l.mu.Lock()
@@ -3698,13 +3623,13 @@ func (l *RelayLink) emitBestEffort(f wire.Frame) {
 }
 
 func (l *RelayLink) emitDMCritical(f wire.Frame) bool {
-	// Old relays ignore unknown ordinary frames but reject unknown reliable ones. Never
-	// journal plugin frames until the relay explicitly promises to acknowledge them.
-	if (f.Type == wire.TypeSessionEffortState || f.Type == wire.TypeSessionMCPState) && !l.pluginStateAck.Load() {
+	// MCP state reports carry the current value and use the ordinary queue.
+	// Effort state can use the outbox only after the relay opts in.
+	if f.Type == wire.TypeSessionMCPState || (f.Type == wire.TypeSessionEffortState && !l.pluginStateAck.Load()) {
 		if status := l.enqueueOrdinaryJSON(f); status == 2 && l.log != nil {
-			l.log.Warn("上行队列满，丢弃未协商确认的插件状态", zap.String("type", string(f.Type)))
+			l.log.Warn("上行队列满，丢弃插件状态", zap.String("type", string(f.Type)))
 		}
-		return true // best effort also completes when disconnected; never wait for an old relay's ACK
+		return true // Best effort also completes when disconnected.
 	}
 	if !isCriticalDaemonEvent(f.Type) {
 		return false
@@ -3840,7 +3765,7 @@ func (l *RelayLink) caps() []string {
 	caps := []string{
 		wire.CapEnrollCodeFile, wire.CapUnappliedDetailsV1, wire.CapAgentACPV1, wire.CapACPModelV1,
 		wire.CapDaemonRestartPlan, wire.CapUpgradeStateInHeartbeat, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
-		wire.CapFileReadExtract, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
+		wire.CapFileReadExtract, wire.CapFileTreeWatch, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
 		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1, wire.CapClaudeForceEscV1,
 		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
 		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1, wire.CapBotRunV1,
@@ -3851,6 +3776,9 @@ func (l *RelayLink) caps() []string {
 	}
 	if l.cfg.Archive {
 		caps = append(caps, wire.CapConvStoreV1)
+	}
+	if l.addonHost != nil {
+		caps = append(caps, wire.CapAddonHost)
 	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)
@@ -3940,6 +3868,8 @@ func (l *RelayLink) handleSessionKill(cmd wire.SessionKill) {
 		switch {
 		case errors.Is(err, errKillSessionNotFound):
 			result.Code = wire.SessionKillCodeNotFound
+		case errors.Is(err, errKillSessionStarting):
+			result.Code = "session_starting"
 		case errors.Is(err, errKillPermissionMode), errors.Is(err, errKillResumeUnavailable):
 			result.Code = err.Error()
 			l.sup.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, result.Code, "", "")
@@ -4433,3 +4363,5 @@ func (l *RelayLink) unavailableMCPTools() map[string]bool {
 	hidden, _ := l.unavailableTools.Load().(map[string]bool)
 	return hidden
 }
+
+func (l *RelayLink) hasMCPToolsAck() bool { return l.unavailableTools.Load() != nil }

@@ -37,7 +37,10 @@ type dshRealMCPDelegate struct {
 	badIdentity bool
 	sessionID   string
 	reportOrder string
+	addonGate   *realCLIAddonGate
 }
+
+func (d *dshRealMCPDelegate) MCPServicesOffered() bool { return d.addonGate != nil }
 
 func (d *dshRealMCPDelegate) dshQuestionSession(id string) bool {
 	d.mu.Lock()
@@ -51,7 +54,7 @@ func (d *dshRealMCPDelegate) dshQuestionSession(id string) bool {
 	provider, ok := any(l).(interface{ dshQuestionSession(string) bool })
 	return ok && provider.dshQuestionSession(id)
 }
-func (d *dshRealMCPDelegate) ActionCall(_ context.Context, sid, method string, args json.RawMessage) (wire.ActionToolResponse, error) {
+func (d *dshRealMCPDelegate) ActionCall(ctx context.Context, sid, method string, args json.RawMessage) (wire.ActionToolResponse, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	wantID := d.sessionID
@@ -61,6 +64,9 @@ func (d *dshRealMCPDelegate) ActionCall(_ context.Context, sid, method string, a
 	if sid != wantID {
 		d.badIdentity = true
 		return wire.ActionToolResponse{}, errors.New("out of test session scope")
+	}
+	if d.addonGate != nil {
+		return d.addonGate.call(ctx, method, args)
 	}
 	var data any
 	switch method {
@@ -112,6 +118,10 @@ func (d *dshRealMCPDelegate) ActionCall(_ context.Context, sid, method string, a
 
 func TestRealCLI_DSH_MCP(t *testing.T) {
 	requireRealCLI(t)
+	if os.Getenv("KITE_REAL_CLI_ADDON_MCP_URL") != "" {
+		t.Run("plugin_lifecycle", runRealCLIAddonLifecycle)
+		return
+	}
 	if os.Getenv("KITE_REAL_CLI_ACP_MODELS") == "1" {
 		for _, vendor := range []string{"antigravity", "grok"} {
 			t.Run(vendor+"_models", func(t *testing.T) {
@@ -166,7 +176,7 @@ func TestRealCLI_DSH_MCP(t *testing.T) {
 				}
 				cfg := &Config{Workspace: work, AgentBins: map[string]AgentSpec{vendor: {Bin: proxy}}}
 				cache := newAgentModelsCache()
-				link := &RelayLink{cfg: cfg, modelsCache: cache, log: zap.NewNop(), send: make(chan wire.Frame, 32),
+				link := &RelayLink{cfg: cfg, modelsCache: cache, log: zap.NewNop(), send: make(chan linkItem, 32),
 					agents: []wire.AgentInfo{{Name: vendor, Vendor: vendor, Installed: true, Path: proxy}}}
 				link.modelsVersionProbe = func(context.Context, string, []string) wire.AgentInfo { return link.agents[0] }
 				startedAt := time.Now()
@@ -311,7 +321,7 @@ func TestRealCLI_DSH_MCP(t *testing.T) {
 	h, w, l, records := dshRealDirs(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	ep, del := startRealMCPFixture(t, ctx, "s_p5g", "")
+	ep, del := startRealMCPFixture(t, ctx, "s_p5g", "", nil)
 	// 走生产那一处签发（含「可提问」标记），不手抄：手抄漏一步，DSH 就会卡在第一个 MCP 探测上。
 	ident, key, err := issueDSHMCPIdentity(ep.identities, "s_p5g", wire.ActionRoleWorker)
 	if err != nil {
@@ -446,7 +456,7 @@ func assertRealSettingsStable(t *testing.T, relativePath string) {
 	})
 }
 
-func startRealMCPFixture(t *testing.T, ctx context.Context, sessionID, order string) (*mcpEndpoint, *dshRealMCPDelegate) {
+func startRealMCPFixture(t *testing.T, ctx context.Context, sessionID, order string, gate *realCLIAddonGate) (*mcpEndpoint, *dshRealMCPDelegate) {
 	t.Helper()
 	socketRoot, err := os.MkdirTemp(os.Getenv("TMPDIR"), "mcp-")
 	if err != nil {
@@ -454,7 +464,7 @@ func startRealMCPFixture(t *testing.T, ctx context.Context, sessionID, order str
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(socketRoot) })
 	t.Setenv("XDG_RUNTIME_DIR", socketRoot)
-	delegate := &dshRealMCPDelegate{calls: map[string]int{}, sessionID: sessionID, reportOrder: order}
+	delegate := &dshRealMCPDelegate{calls: map[string]int{}, sessionID: sessionID, reportOrder: order, addonGate: gate}
 	endpoint, err := startMCPEndpoint(ctx, delegate, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
@@ -462,13 +472,13 @@ func startRealMCPFixture(t *testing.T, ctx context.Context, sessionID, order str
 	return endpoint, delegate
 }
 
-func startRealCLIWorkTools(t *testing.T, ctx context.Context, home, sessionID string) (*mcpEndpoint, string, *dshRealMCPDelegate) {
+func startRealCLIWorkTools(t *testing.T, ctx context.Context, home, sessionID string, gate *realCLIAddonGate) (*mcpEndpoint, string, *dshRealMCPDelegate) {
 	t.Helper()
 	conf := filepath.Join(home, "daemon.env")
 	t.Setenv("KITE_DAEMON_CONF_FILE", conf)
 	t.Setenv("KITE_REAL_CLI_ISOLATED_ROOT", home)
 	installEgressGuard(t, sessionID)
-	endpoint, delegate := startRealMCPFixture(t, ctx, sessionID, "fixture-order")
+	endpoint, delegate := startRealMCPFixture(t, ctx, sessionID, "fixture-order", gate)
 	bridge := filepath.Join(home, "fixture-mcp")
 	script := "#!/bin/sh\nexport KITE_REAL_CLI_TEST=1 KITE_REAL_CLI_ISOLATED_ROOT=" + dshRealShellQuote(home) +
 		" KITE_DAEMON_CONF_FILE=" + dshRealShellQuote(conf) +
@@ -506,7 +516,7 @@ func runRealCLIACPMember(t *testing.T, vendor string) {
 	}
 	ctx := t.Context()
 	sessionID := "s_" + uuid.NewString()
-	endpoint, bridge, delegate := startRealCLIWorkTools(t, ctx, home, sessionID)
+	endpoint, bridge, delegate := startRealCLIWorkTools(t, ctx, home, sessionID, nil)
 	if key := []byte(os.Getenv("DEEPSEEK_API_KEY")); vendor == "hermes" && len(key) > 0 {
 		_, err := secretEgressGuard().Add(sessionID, "fixture-provider-key", key)
 		clear(key)

@@ -268,11 +268,18 @@ func convArchiveKeys(s convStoredStream, part int, writer string) (string, strin
 }
 
 func (a *App) convArchive(ctx context.Context) (schedule.Outcome, error) {
+	db := a.sqlDB()
+	thawed, err := a.convThawFrozen(ctx, db)
+	if err != nil {
+		return schedule.Failed, err
+	}
 	sealed, err := a.convSealOverdue(ctx)
 	if err != nil {
 		return schedule.Failed, err
 	}
-	db := a.sqlDB()
+	if thawed > 0 {
+		sealed = schedule.Worked
+	}
 	s, err := scanConvStream(db.QueryRowContext(ctx, `SELECT `+convStreamColumns+` FROM conv_streams
 		WHERE state='sealed' AND NOT EXISTS (
 			SELECT 1 FROM conv_archive_parts p WHERE p.session_id=conv_streams.session_id AND p.state='writing')
@@ -287,6 +294,15 @@ func (a *App) convArchive(ctx context.Context) (schedule.Outcome, error) {
 	if err != nil {
 		return schedule.Failed, err
 	}
+	outcome, err := a.archiveSealedConv(ctx, s)
+	if err == nil && outcome == schedule.Idle {
+		return sealed, nil
+	}
+	return outcome, err
+}
+
+func (a *App) archiveSealedConv(ctx context.Context, s convStoredStream) (schedule.Outcome, error) {
+	db := a.sqlDB()
 	body, idx, through, count, err := a.buildConvArchivePart(ctx, s)
 	if err != nil {
 		return schedule.Failed, err
@@ -297,7 +313,7 @@ func (a *App) convArchive(ctx context.Context) (schedule.Outcome, error) {
 		return schedule.Failed, err
 	}
 	if !ok {
-		return sealed, nil
+		return schedule.Idle, nil
 	}
 	idx.Part = part.Part
 	index, err := json.Marshal(idx)
@@ -322,14 +338,14 @@ func (a *App) convArchive(ctx context.Context) (schedule.Outcome, error) {
 	published, err := a.publishConvArchivePart(ctx, db, s, writer, part, sha256Hex(index), searchItems)
 	if errors.Is(err, errRecordOnlyGone) {
 		a.abandonConvArchivePart(ctx, db, s.ID, writer, part)
-		return sealed, nil
+		return schedule.Idle, nil
 	}
 	if err != nil {
 		return schedule.Failed, err
 	}
 	if !published {
 		a.abandonConvArchivePart(ctx, db, s.ID, writer, part)
-		return sealed, nil
+		return schedule.Idle, nil
 	}
 	return schedule.Worked, nil
 }
@@ -424,7 +440,6 @@ func (a *App) buildConvArchivePart(ctx context.Context, s convStoredStream) ([]b
 		if err != nil {
 			return nil, idx, 0, 0, err
 		}
-		redactConvItem(&item)
 		encoded, err := json.Marshal(item)
 		if err != nil {
 			return nil, idx, 0, 0, err
@@ -537,32 +552,55 @@ func (a *App) publishConvArchivePart(ctx context.Context, db *sql.DB, s convStor
 	return true, tx.Commit()
 }
 
+func ensureRecordOnlyArchiveTx(ctx context.Context, tx *sql.Tx, s convStoredStream, account, recordState string) (SessionArchive, error) {
+	row, _, err := scanArchiveRecord(tx.QueryRowContext(ctx, `SELECT `+archiveRecordColumns+` FROM session_archives
+		WHERE session_id=? AND status='archived' AND state='active'
+		ORDER BY archived_at DESC,id DESC LIMIT 1 FOR UPDATE`, s.ID))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return row, err
+	}
+	var blocked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_archives
+		WHERE session_id=? AND (status='deleted' OR state<>'active'))`, s.ID).Scan(&blocked); err != nil {
+		return SessionArchive{}, err
+	}
+	if blocked {
+		return SessionArchive{}, errRecordOnlyGone
+	}
+	archivedAt := s.EndedAt.Time
+	if !s.EndedAt.Valid {
+		archivedAt = time.Now().UTC()
+	}
+	endedAt := s.Meta.EndedAt
+	if endedAt == 0 {
+		endedAt = archivedAt.UnixMilli()
+	}
+	row = SessionArchive{ID: recordOnlyArchiveID(account, s.Machine, s.ID, endedAt),
+		SessionID: s.ID, AccountID: account, MachineID: s.Machine, Title: s.Meta.Title, Vendor: s.Vendor,
+		Workspace: s.Meta.Workspace, Status: archiveStatusArchived, StorageStatus: archiveStored, Redacted: true,
+		ArchivedAt: archivedAt}
+	columns := `id,session_id,account_id,machine_id,machine_name,title,vendor,workspace,key_jsonl,key_md,key_meta,status,archive_status,redacted,raw_size,archived_at`
+	values := `?,?,?,?,'',?,?,?,'','','',?,?,TRUE,0,?`
+	args := []any{row.ID, row.SessionID, row.AccountID, row.MachineID, row.Title, row.Vendor, row.Workspace, row.Status, row.StorageStatus, row.ArchivedAt}
+	if recordState != "" {
+		columns += `,record_state,record_source,record_at`
+		values += `,?,'native',UTC_TIMESTAMP(6)`
+		args = append(args, recordState)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO session_archives (`+columns+`) VALUES (`+values+`)`, args...)
+	return row, err
+}
+
 func (a *App) publishConvArchiveRecord(ctx context.Context, tx *sql.Tx, s convStoredStream, digest string, searchItems []wire.ConvItem) error {
 	rs, ok := a.archiveRepo.(archiveRecordStore)
 	if !ok {
 		return errors.New("conversation archive record index unavailable")
 	}
-	row, _, err := scanArchiveRecord(tx.QueryRowContext(ctx, `SELECT `+archiveRecordColumns+` FROM session_archives
-		WHERE account_id=? AND session_id=? AND status='archived' AND state='active'
-		ORDER BY archived_at DESC,id DESC LIMIT 1 FOR UPDATE`, s.Owner, s.ID))
-	if errors.Is(err, sql.ErrNoRows) {
-		var blocked bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_archives
-			WHERE account_id=? AND session_id=? AND (status='deleted' OR state<>'active'))`, s.Owner, s.ID).Scan(&blocked); err != nil {
-			return err
-		}
-		if blocked {
-			return errRecordOnlyGone
-		}
-		row = SessionArchive{ID: recordOnlyArchiveID(s.Owner, s.Machine, s.ID, s.Meta.EndedAt),
-			SessionID: s.ID, AccountID: s.Owner, MachineID: s.Machine, Title: s.Meta.Title, Vendor: s.Vendor,
-			Workspace: s.Meta.Workspace, Status: archiveStatusArchived, StorageStatus: archiveStored, Redacted: true,
-			ArchivedAt: s.EndedAt.Time}
-		_, err = tx.ExecContext(ctx, `INSERT INTO session_archives
-			(id,session_id,account_id,machine_id,machine_name,title,vendor,workspace,key_jsonl,key_md,key_meta,status,archive_status,redacted,raw_size,archived_at)
-			VALUES (?,?,?,?,'',?,?,?,'','','',?,?,TRUE,0,?)`, row.ID, row.SessionID, row.AccountID, row.MachineID,
-			row.Title, row.Vendor, row.Workspace, row.Status, row.StorageStatus, row.ArchivedAt)
+	account, err := convArchiveAccountTx(ctx, tx, s)
+	if err != nil {
+		return err
 	}
+	row, err := ensureRecordOnlyArchiveTx(ctx, tx, s, account, "")
 	if err != nil {
 		return err
 	}
@@ -608,13 +646,17 @@ func recordObjectKeys(ctx context.Context, q queryer, row SessionArchive) ([]str
 	if err != nil {
 		return nil, err
 	}
-	objects, err := convSessionObjectKeys(ctx, q, stream)
+	objects, err := convSessionObjectKeys(ctx, q, stream, false)
 	return append(keys, objects...), err
 }
 
-func convSessionObjectKeys(ctx context.Context, q queryer, stream convStoredStream) ([]string, error) {
+func convSessionObjectKeys(ctx context.Context, q queryer, stream convStoredStream, ready bool) ([]string, error) {
 	var keys []string
-	parts, err := q.QueryContext(ctx, `SELECT object_key,index_key FROM conv_archive_parts WHERE session_id=? ORDER BY part_no`, stream.ID)
+	filter := ""
+	if ready {
+		filter = " AND state<>'reaping'"
+	}
+	parts, err := q.QueryContext(ctx, `SELECT object_key,index_key FROM conv_archive_parts WHERE session_id=?`+filter+` ORDER BY part_no`, stream.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -631,7 +673,7 @@ func convSessionObjectKeys(ctx context.Context, q queryer, stream convStoredStre
 	if err != nil {
 		return nil, err
 	}
-	blobs, err := q.QueryContext(ctx, `SELECT blob_id,writer_id FROM conv_blobs WHERE session_id=? ORDER BY blob_id`, stream.ID)
+	blobs, err := q.QueryContext(ctx, `SELECT blob_id,writer_id FROM conv_blobs WHERE session_id=?`+filter+` ORDER BY blob_id`, stream.ID)
 	if err != nil {
 		return nil, err
 	}

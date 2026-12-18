@@ -22,6 +22,7 @@ const (
 	convLive        = "live"
 	convSealed      = "sealed"
 	convArchived    = "archived"
+	convFrozen      = "frozen"
 	convDetached    = "detached"
 	convDeleted     = "deleted"
 
@@ -33,7 +34,6 @@ const (
 	convItemTooLarge     = "item_too_large"
 
 	convMaxBatchItems = 128
-	convMaxItemText   = 512 << 10
 	convCommittedPage = 2000
 )
 
@@ -68,6 +68,7 @@ type convStoredStream struct {
 	// without stream storage has detached this machine; such an open must not
 	// create or revive a stream. Not stored.
 	superseded func() bool
+	hold       archiveCredentialHold
 }
 
 // convOpenSuperseded answers an open from a connection older than the
@@ -92,7 +93,7 @@ func nextConvConnGen() int64 {
 }
 
 func (s convStoredStream) readable() bool {
-	return s.State == convLive || s.State == convSealed || s.State == convArchived
+	return s.State == convLive || s.State == convSealed || s.State == convArchived || s.State == convFrozen
 }
 
 type convStoredItem struct {
@@ -131,16 +132,21 @@ type convStoreTx interface {
 	itemSequence(generation int, idHash string) (int64, error)
 	writeLiveForkHide(src wire.ConvSrc, gen int, through int64) (wire.ConvSeqRange, error)
 	writeItem(it convStoredItem) error
+	reanchorItem(seq int64, gen int, src wire.ConvSrc) error
 	writeHide(span wire.ConvSeqRange, gen int) error
 	bumpStatePending() error
 }
 
 func openConvState(stream *convStoredStream, req wire.ConvStreamOpen) wire.ConvStreamState {
-	if stream.State == convDeleted {
+	if stream.State == convDeleted || stream.State == convFrozen {
 		return wire.ConvStreamState{SessionID: req.SessionID, Code: convStreamDeleted}
 	}
 	if stream.State == convDetached {
-		return wire.ConvStreamState{SessionID: req.SessionID, State: stream.State, Code: convBatchInvalid}
+		if req.Existing || req.CommittedAfterSeq != 0 {
+			return wire.ConvStreamState{SessionID: req.SessionID, State: stream.State, Code: convBatchInvalid}
+		}
+		stream.State = convBackfilling
+		stream.Meta.Complete = false
 	}
 	if !req.Existing && req.CommittedAfterSeq == 0 {
 		switch stream.State {
@@ -187,7 +193,7 @@ func prepareConvIngest(req wire.ConvIngest) ([]convPreparedItem, error) {
 func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, prepared []convPreparedItem) (convIngestResult, error) {
 	out := convIngestResult{ack: wire.ConvIngestAck{SessionID: req.SessionID, Batch: req.Batch, Result: "ok", Through: s.Through}}
 	switch {
-	case s.State == convDeleted:
+	case s.State == convDeleted || s.State == convFrozen:
 		out.ack.Result, out.ack.Code = "refused", convStreamDeleted
 		return out, nil
 	case s.State == convDetached:
@@ -219,12 +225,13 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, p
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return convIngestResult{}, err
 			}
+			carriedUpdate := existing.Gen < req.Gen && existing.IDHash == it.IDHash && it.Item.Ver > existing.Ver
 			switch {
 			case existing.Seq != 0 && existing.Gen == req.Gen && existing.IDHash == it.IDHash && existing.Ver == it.Item.Ver && existing.BodyHash == it.BodyHash:
 				continue
 			case it.Item.Seq <= s.ArchivedThrough:
 				code = convArchivedConflict
-			case (seq != 0 && seq != it.Item.Seq) || (existing.Seq != 0 && (existing.Gen != req.Gen || existing.IDHash != it.IDHash || it.Item.Ver <= existing.Ver)):
+			case (seq != 0 && seq != it.Item.Seq) || (existing.Seq != 0 && (existing.Gen != req.Gen || existing.IDHash != it.IDHash || it.Item.Ver <= existing.Ver) && !carriedUpdate):
 				code = convItemConflict
 			}
 		}
@@ -242,6 +249,14 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, p
 			return convIngestResult{}, err
 		}
 		s.MaxSeq = max(s.MaxSeq, it.Item.Seq)
+	}
+
+	// Reanchors go before the hides: a fork in this batch finds the carried
+	// items at their current position.
+	for _, r := range req.Reanchor {
+		if err := reanchorConvItem(tx, req.Gen, r); err != nil {
+			return convIngestResult{}, err
+		}
 	}
 
 	hides := slices.Clone(req.Hides)
@@ -284,12 +299,36 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, p
 		s.State = convSealed
 		s.EndedAt = sql.NullTime{Time: time.UnixMilli(req.End.EndedAt).UTC(), Valid: true}
 		s.Meta.EndedAt, s.Meta.Outcome = req.End.EndedAt, req.End.Outcome
+		if req.End.Incomplete != "" {
+			s.Meta.Incomplete = req.End.Incomplete // C1
+		}
 		if err := tx.bumpStatePending(); err != nil {
 			return convIngestResult{}, err
 		}
 	}
 	out.ack.Through = s.Through
 	return out, nil
+}
+
+// reanchorConvItem moves a row carried unchanged from an earlier generation to
+// gen and its current source position. Content is never written here: a row
+// at another version, or one already in gen, is left as it is.
+func reanchorConvItem(tx convStoreTx, gen int, r wire.ConvReanchor) error {
+	key, err := tx.itemKey(r.Seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	hash := sha256Hex([]byte(r.ID))
+	if key.IDHash != hash || key.Ver != r.Ver || key.Gen >= gen {
+		return nil
+	}
+	if _, err := tx.itemSequence(gen, hash); !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return tx.reanchorItem(r.Seq, gen, r.Src)
 }
 
 func validConvIngest(req wire.ConvIngest) bool {
@@ -306,8 +345,13 @@ func validConvIngest(req wire.ConvIngest) bool {
 	}
 	if req.Batch <= 0 || req.Gen < 0 || req.Through < 0 || req.Cursor.Gen != targetGen ||
 		req.Cursor.File < 0 || req.Cursor.File > 32767 || req.Cursor.ReadOff < 0 ||
-		len(req.Items) > convMaxBatchItems || (req.End != nil && req.End.EndedAt <= 0) {
+		len(req.Items) > convMaxBatchItems || len(req.Reanchor) > convMaxBatchItems || (req.End != nil && req.End.EndedAt <= 0) {
 		return false
+	}
+	for _, r := range req.Reanchor {
+		if r.ID == "" || r.Seq <= 0 || r.Ver <= 0 || r.Src.File < 0 || r.Src.File > 32767 || r.Src.Pos < 0 {
+			return false
+		}
 	}
 	for _, input := range req.Items {
 		it := input.Item
@@ -332,10 +376,12 @@ func validConvIngest(req wire.ConvIngest) bool {
 
 func prepareConvItem(input wire.ConvIngestItem, gen int) (convStoredItem, string, error) {
 	it := &input.Item
-	if convItemTextBytes(*it) > convMaxItemText {
+	if wire.ConvItemTextBytes(*it) > wire.ConvMaxItemText {
 		return convStoredItem{}, convItemTooLarge, nil
 	}
-	redactConvItem(it)
+	if err := redactConvItem(it); err != nil {
+		return convStoredItem{}, "", err
+	}
 	raw, err := json.Marshal(it)
 	if err != nil {
 		return convStoredItem{}, "", err
@@ -361,38 +407,6 @@ func prepareConvItem(input wire.ConvIngestItem, gen int) (convStoredItem, string
 		}
 	}
 	return item, "", nil
-}
-
-func convItemTextBytes(it wire.ConvItem) int {
-	n := len(it.Text) + len(it.Prompt) + len(it.Detail) + len(it.Answer) + len(it.MentionText)
-	if it.Shell != nil {
-		n += len(it.Shell.Command) + len(it.Shell.Stdout) + len(it.Shell.Stderr)
-	}
-	if it.Result != nil {
-		n += len(it.Result.Preview)
-	}
-	if it.Summary != nil {
-		n += len(it.Summary.Command) + len(it.Summary.Desc) + len(it.Summary.Path) + len(it.Summary.Pattern) + len(it.Summary.URL)
-	}
-	if child := it.Subtask; child != nil {
-		n += len(child.Title) + len(child.Role) + len(child.Result) + len(child.Failure)
-		for _, step := range child.Recent {
-			n += len(step.Label)
-		}
-	}
-	for _, question := range it.Questions {
-		n += len(question.Text) + len(question.Header)
-		if question.Answer != nil {
-			n += len(question.Answer.Text) + len(question.Answer.Raw)
-		}
-		for _, option := range question.Options {
-			n += len(option.Label) + len(option.Hint) + len(option.Preview)
-		}
-	}
-	for _, option := range it.Options {
-		n += len(option.Label) + len(option.Hint) + len(option.Hotkey)
-	}
-	return n
 }
 
 func decodeConvStoredItem(body []byte) (wire.ConvItem, error) {

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -24,6 +25,7 @@ const (
 )
 
 type mcpServiceChange struct {
+	CustomPlugin    bool                `json:"customPlugin,omitempty"`
 	EgressMachineID *string             `json:"egressMachineId,omitempty"`
 	Op              string              `json:"op"`
 	Scope           wire.MCPSource      `json:"scope,omitempty"`
@@ -35,11 +37,12 @@ type mcpServiceChange struct {
 }
 
 type mcpSkillChange struct {
-	Op      string              `json:"op"`
-	Scope   wire.MCPSource      `json:"scope"`
-	SkillID string              `json:"skillId,omitempty"`
-	Skill   json.RawMessage     `json:"skill,omitempty"`
-	Change  *ext.MCPScopeChange `json:"change,omitempty"`
+	CustomPlugin bool                `json:"customPlugin,omitempty"`
+	Op           string              `json:"op"`
+	Scope        wire.MCPSource      `json:"scope"`
+	SkillID      string              `json:"skillId,omitempty"`
+	Skill        json.RawMessage     `json:"skill,omitempty"`
+	Change       *ext.MCPScopeChange `json:"change,omitempty"`
 }
 
 type mcpFrozenChange struct {
@@ -49,13 +52,15 @@ type mcpFrozenChange struct {
 }
 
 type mcpCaller struct {
-	member    string
-	attended  bool
-	en        bool
-	session   string
-	asker     string
-	askerName string
-	via       string
+	member      string
+	delegated   bool
+	attended    bool
+	en          bool
+	session     string
+	asker       string
+	askerName   string
+	via         string
+	compatEntry string
 }
 
 func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolRequest) {
@@ -71,7 +76,8 @@ func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolR
 	if err != nil {
 		code, next, detail := mcpManagementError(err, request.Method, who.en)
 		var problem mcpError
-		if errors.As(err, &problem) {
+		var addonErr addonProblem
+		if errors.As(err, &problem) || errors.As(err, &addonErr) {
 			raw, _ := json.Marshal(detail)
 			a.sendActionToolResponse(machine, wire.ActionToolResponse{
 				ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusError,
@@ -93,6 +99,12 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 	if !a.mcpEnabled() {
 		return nil, actionError("mcp_feature_off", "")
 	}
+	if sessiontools.IsPluginTool(method) {
+		if a.pluginToolUnavailable(method) {
+			return nil, actionError("unknown_tool", "")
+		}
+		return a.callAddonTool(ctx, who, method, raw)
+	}
 	if sessiontools.IsOps(method) {
 		if !a.opsEnabled() {
 			return nil, actionError("mcp_feature_off", "")
@@ -104,7 +116,12 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 		if session, found := a.sessions.Get(who.session); found {
 			machine = session.MachineID
 		}
-		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via, asker: who.asker}, machine, who.session, raw)
+		entry := who.compatEntry
+		if who.delegated {
+			entry = "delegated"
+		}
+		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en,
+			via: who.via, asker: who.asker, compatEntry: entry}, machine, who.session, raw)
 		if denied != nil {
 			return gin.H{"content": []gin.H{{"type": "text", "text": denied.Next}}, "isError": true, "structuredContent": denied}, nil
 		}
@@ -156,7 +173,19 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 	if message := mcpCheckMessage(code, en, problem, true); message != "" {
 		next = message
 	}
-	return code, next, problem.response(next, en)
+	detail = problem.response(next, en)
+	var addonErr addonProblem
+	if errors.As(err, &addonErr) {
+		detail.Field = addonErr.Field
+		detail.Reason = addonErr.Reason
+		detail.RetryAfterSec = addonErr.RetryAfterSec
+		detail.InstallID, detail.ServiceID = addonErr.InstallID, addonErr.ServiceID
+		detail.NeedCore = addonErr.NeedCore
+		detail.Use = addonErr.Use
+		detail.Retryable = addonRetryable(addonErr.Code)
+		detail.AvailableVersion = addonErr.AvailableVersion
+	}
+	return code, next, detail
 }
 
 func isMCPChangeRef(id string) bool {
@@ -167,7 +196,7 @@ func mcpHasSecretFields(v any) bool {
 	switch value := v.(type) {
 	case map[string]any:
 		for key, field := range value {
-			if mcpSecretKey(key) || mcpHasSecretFields(field) {
+			if addon.SecretKeyName(key) || mcpHasSecretFields(field) {
 				return true
 			}
 		}
@@ -476,6 +505,12 @@ func (a *App) previewMCPChange(ctx context.Context, actor string, r mcpServiceCh
 	if r.Scope != service.Scope {
 		return p, 0, nil, mcpFailure("mcp_input_invalid", "scope")
 	}
+	if r.CustomPlugin && (service.AddonInstallID != "" || service.CatalogID != "") {
+		return p, 0, nil, mcpFailure("mcp_scope_forbidden", "")
+	}
+	if service.AddonInstallID != "" {
+		return p, 0, nil, mcpFailure("mcp_service_managed_by_plugin", "")
+	}
 	p.Name, p.DisplayName, p.AuthKind = service.Name, service.DisplayName, service.AuthKind
 	if r.Op == "set_egress" {
 		if service.Scope != "user" || r.EgressMachineID == nil || len(*r.EgressMachineID) > 64 {
@@ -596,6 +631,9 @@ func (a *App) previewMCPSkillChange(ctx context.Context, actor string, r mcpSkil
 	s, _, err := a.skillRecordFor(ctx, actor, r.SkillID, true)
 	if err != nil {
 		return p, 0, nil, err
+	}
+	if r.CustomPlugin && s.AddonInstallID != "" {
+		return p, 0, nil, mcpFailure("mcp_scope_forbidden", "")
 	}
 	if r.Scope != s.Scope {
 		return p, 0, nil, mcpFailure("mcp_input_invalid", "scope")
@@ -818,28 +856,6 @@ func (a *App) mcpManagementRead(ctx context.Context, actor, method string, raw j
 			return nil, mcpFailure("mcp_input_invalid", "")
 		}
 		return a.mcpLimitsView(ctx, actor)
-	case sessiontools.ListMCPServices, sessiontools.ListSkills:
-		var in struct {
-			Scope   wire.MCPSource
-			ScopeID string
-		}
-		if decodeActionArguments(raw, &in) != nil {
-			return nil, mcpFailure("mcp_input_invalid", "")
-		}
-		if method == sessiontools.ListSkills {
-			items, err := a.effectiveSkills(ctx, actor, in.Scope, in.ScopeID)
-			return gin.H{"skills": items}, err
-		}
-		if in.Scope != "" {
-			items, err := a.mcpManagementList(ctx, actor, in.Scope, in.ScopeID)
-			return gin.H{"services": items}, err
-		}
-		items, err := a.mcpEffectiveView(ctx, actor)
-		out := gin.H{"rev": items.Rev, "services": items.Services}
-		if items.Limits != nil {
-			out["limits"] = items.Limits
-		}
-		return out, err
 	case sessiontools.ReadSkill:
 		var in struct{ Name string }
 		if decodeActionArguments(raw, &in) != nil || in.Name == "" {

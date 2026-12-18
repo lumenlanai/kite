@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -88,17 +89,18 @@ func (a *App) runHistoryBackfill(ctx context.Context, limit int) (int, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		a.backfillOneRecord(ctx, row)
-		done++
+		if a.backfillOneRecord(ctx, row) {
+			done++
+		}
 	}
 	return done, nil
 }
 
 // backfillOneRecord 补算一份归档并写回状态。失败写 record_state=failed 与原因码，不重试超过 3 次（由下一轮
 // 只在 record_state IS NULL 上扫描自然限制：失败会写 failed，不再被捡起）。
-func (a *App) backfillOneRecord(ctx context.Context, row SessionArchive) {
+func (a *App) backfillOneRecord(ctx context.Context, row SessionArchive) bool {
 	rs := a.archiveRepo.(archiveRecordStore)
-	if err := rs.WithRecordWrite(ctx, row, func(ctx context.Context) error {
+	err := rs.WithRecordWrite(ctx, row, nil, func(ctx context.Context) error {
 		st, found, err := rs.ArchiveRecordState(ctx, row.ID)
 		if err != nil {
 			return err
@@ -108,9 +110,14 @@ func (a *App) backfillOneRecord(ctx context.Context, row SessionArchive) {
 		}
 		a.backfillOneRecordLocked(context.WithValue(ctx, missingRecordKey{}, true), row)
 		return nil
-	}); err != nil {
+	})
+	if errors.Is(err, errFrozenConvRecord) {
+		return false
+	}
+	if err != nil {
 		a.log.Warn("补算记录加锁失败", zap.String("archive", row.ID), zap.Error(err))
 	}
+	return true
 }
 func (a *App) backfillOneRecordLocked(ctx context.Context, row SessionArchive) {
 	rs := a.archiveRepo.(archiveRecordStore)

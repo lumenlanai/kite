@@ -443,6 +443,9 @@ func (s *SessionStore) transitionPhase(sessionID string, event phaseEvent, code,
 		current.PhaseGeneration, current.PhaseFailure = snap.PhaseGeneration, snap.PhaseFailure
 		current.PhaseWaitStartedAt, current.PhaseWaitNotifiedAt = snap.PhaseWaitStartedAt, snap.PhaseWaitNotifiedAt
 		current.PhaseWaiting = snap.PhaseWaiting
+		if event == phaseTurnStarted && s.onWork != nil {
+			s.onWork(current.MachineID, snap.UpdatedAt)
+		}
 	}
 	s.mu.Unlock()
 	return snap, true, nil
@@ -556,6 +559,9 @@ func (s *SessionStore) SetBackgroundShells(id string, n int) bool {
 		return false
 	}
 	next := *sess
+	if n > sess.BackgroundShells && s.onWork != nil {
+		s.onWork(sess.MachineID, s.now())
+	}
 	next.BackgroundShells = n
 	stampPhaseAt(sess, &next, s.now())
 	sess.PhaseAt = next.PhaseAt

@@ -353,6 +353,7 @@ func (s *codexReplayServer) answerTurnStart(turn string) {
 
 type codexProtoTestRig struct {
 	sup     *ProcSupervisor
+	link    *RelayLink
 	ps      *ptySession
 	cs      *codexProtoSession
 	srv     *codexReplayServer
@@ -422,7 +423,18 @@ func newCodexProtoRig(t *testing.T, version string) *codexProtoTestRig {
 		closeFixtureEmulator(ps)
 	})
 	t.Cleanup(cleanup)
-	return &codexProtoTestRig{sup: sup, ps: ps, cs: cs, srv: srv, frames: frames, cleanup: cleanup}
+	link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan linkItem, 32)}
+	return &codexProtoTestRig{sup: sup, link: link, ps: ps, cs: cs, srv: srv, frames: frames, cleanup: cleanup}
+}
+
+func (r *codexProtoTestRig) dispatchDelivery(t *testing.T, cmd wire.TermDeliver) {
+	t.Helper()
+	cmd.SessionID = r.ps.sessionID
+	frame, err := wire.NewFrame(wire.TypeTermDeliver, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.link.dispatch(frame)
 }
 
 func (r *codexProtoTestRig) deliver(cmd wire.TermDeliver) wire.TermDelivered {
@@ -452,6 +464,26 @@ func (r *codexProtoTestRig) receiptWithin(t *testing.T, id string, within time.D
 	for {
 		select {
 		case f := <-r.frames:
+			if f.Type != wire.TypeTermDelivered {
+				continue
+			}
+			var d wire.TermDelivered
+			if f.Decode(&d) == nil && d.DeliveryID == id {
+				return d
+			}
+		case <-deadline:
+			t.Fatalf("没等到 %s 的回执", id)
+		}
+	}
+}
+
+// linkReceipt 等经 RelayLink 上行的这条送达回执。
+func (r *codexProtoTestRig) linkReceipt(t *testing.T, id string, within time.Duration) wire.TermDelivered {
+	t.Helper()
+	deadline := time.After(within)
+	for {
+		select {
+		case f := <-r.link.send:
 			if f.Type != wire.TypeTermDelivered {
 				continue
 			}

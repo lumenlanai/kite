@@ -1,7 +1,7 @@
 import { fileURLToPath, URL } from 'node:url'
 import { execSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { mergeConfig } from 'vite'
+import { mergeConfig, type Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
 
@@ -51,6 +51,23 @@ function htmlLang(web: Record<string, unknown>) {
   }
 }
 
+// 「推给用户看」的开发模式（vite --mode show）：开发服务器给每个模块尾部拼的内联 sourcemap 占整页一半以上的字节，
+// 这个模式下让每个模块的 map 变成空的，服务器就不再拼。只在开发服务器生效（apply: 'serve'），构建不跑；普通 `vite` 不受影响。
+function showModeNoSourcemap(): Plugin {
+  let on = false
+  return {
+    name: 'kite-show-no-sourcemap',
+    apply: 'serve',
+    enforce: 'post',
+    configResolved(config) {
+      on = config.mode === 'show'
+    },
+    transform(code) {
+      return on ? { code, map: { mappings: '' } } : undefined
+    },
+  }
+}
+
 const webProfile = deployWebProfile()
 
 // 云鸢 web 控制台构建配置。
@@ -62,7 +79,7 @@ const base = defineConfig({
     __KITE_DEFAULT_EDITION__: JSON.stringify('solo'),
     __KITE_PROFILE__: JSON.stringify(webProfile),
   },
-  plugins: [vue(), htmlLang(webProfile)],
+  plugins: [vue(), htmlLang(webProfile), showModeNoSourcemap()],
   build: {
     // 压缩器用 terser，**不可换回默认 esbuild**：
     // @xterm/xterm 发布的是**已压缩**的 .mjs，Vite 默认 esbuild 对其**二次压缩**会把 InputHandler.requestMode

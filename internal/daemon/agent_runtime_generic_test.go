@@ -111,7 +111,7 @@ func assertInstallReason(t *testing.T, r *agentVendorRuntime, err error, want st
 
 // installLink 是收安装帧的真实 RelayLink：上行帧进 send，重探不碰本机真实 CLI。
 func installLink() *RelayLink {
-	return &RelayLink{log: zap.NewNop(), ctx: context.Background(), send: make(chan wire.Frame, 256),
+	return &RelayLink{log: zap.NewNop(), ctx: context.Background(), send: make(chan linkItem, 256),
 		agentProbe: func(context.Context, []string, agentDiscoveryFunc) []wire.AgentInfo { return nil }}
 }
 

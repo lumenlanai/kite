@@ -48,8 +48,15 @@ var containerToolNames = sync.OnceValue(func() map[string]bool {
 	return names
 })
 
-// pluginToolUnavailable is used by both tools/list and tools/call.
-func (a *App) pluginToolUnavailable(name string) bool {
+// pluginToolUnavailable is used by both tools/list and tools/call. The gateway
+// supplies the resolved service when checking a package tool.
+func (a *App) pluginToolUnavailable(name string, service ...mcpService) bool {
+	if !a.opsEnabled() {
+		prefix, loadErr := a.addonPrefixOf(name)
+		if prefix != "" || len(service) != 0 && service[0].AddonInstallID != "" && (loadErr != nil || service[0].CatalogID != "") {
+			return true
+		}
+	}
 	if sessiontools.IsSSHServerTool(name) && !a.sshServersOn {
 		return true
 	}

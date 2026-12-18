@@ -27,6 +27,21 @@ func (*namesContractHub) Instructions(context.Context, daemonext.HubLocal, strin
 	return "get_skill"
 }
 
+type addonContractHub struct{ namesContractHub }
+
+func (h *addonContractHub) SessionHub(string) (daemonext.SessionToolHub, bool) { return h, true }
+
+func (*addonContractHub) ToolsList(ctx context.Context, local daemonext.HubLocal) []json.RawMessage {
+	return append(local.Tools(ctx),
+		json.RawMessage(`{"name":"robin_x","inputSchema":{"type":"object"}}`),
+		json.RawMessage(`{"name":"robin_sample_read","inputSchema":{"type":"object"}}`))
+}
+
+func (h *addonContractHub) ToolsCall(context.Context, daemonext.HubLocal, string, json.RawMessage) json.RawMessage {
+	h.calls++
+	return json.RawMessage(`{"content":[{"type":"text","text":"hub reply"}]}`)
+}
+
 // tools/list 的命名契约：本地 MCP 各族工具并集，每个名字都必须是正名。
 func TestMCPToolNamesContract(t *testing.T) {
 	raw, err := json.Marshal(currentMCPToolRegistry())
@@ -113,4 +128,81 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 		sessiontools.ListAgentInstalls, sessiontools.InstallAgent, sessiontools.GetMachineSettings} {
 		assertions.Want(t, dispatched[name], "%s missing from discovery", name)
 	}
+	t.Run("C20 worker plugin management", func(t *testing.T) {
+		server = newMCPServer(&serviceProfileDelegate{mockDelegate: delegate}, nil)
+		ctx = withMCPToolProfile(ctx, wire.ToolProfileWorker)
+		warmRemoteCatalog(server, ctx)
+		data, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		for _, tool := range sessiontools.PluginTools() {
+			assertions.Want(t, strings.Contains(string(data), `"name":"`+tool.Name+`"`), "%s missing for worker", tool.Name)
+			reply, _ := call(tool.Name, json.RawMessage(`{}`))
+			var response struct{ Result toolResult }
+			assertions.Want(t, json.Unmarshal(reply, &response) == nil && !response.Result.IsError &&
+				len(response.Result.Content) > 0, "%s denied for worker: %s", tool.Name, reply)
+		}
+	})
+	t.Run("package tools and ecosystem hub", func(t *testing.T) {
+		service := &serviceProfileDelegate{mockDelegate: &mockDelegate{}}
+		server = newMCPServer(service, nil)
+		const (
+			session = "s-addon-registry"
+			name    = "robin_sample_read"
+		)
+		hub := &addonContractHub{}
+		server.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{hub})
+		identity, _, err := server.identities.issue(session, false)
+		assertions.Want(t, err == nil, "issue hub identity: %v", err)
+		ctx = withMCPIdentity(withMCPSessionID(t.Context(), session), identity)
+		warmRemoteCatalog(server, ctx)
+		snapshot := mcpCachedServices{
+			expires: time.Now().Add(time.Minute),
+			addons:  map[string]bool{name: true, "sample_echo": true},
+			list: wire.MCPServicesList{
+				Rev: "addon", AddonTools: []string{name, "sample_echo"}, AddonToolsComplete: true,
+				Tools: []wire.MCPServiceTool{
+					{Name: name, Plugin: "robin", InputSchema: json.RawMessage(`{"type":"object"}`)},
+					{Name: "sample_echo", Plugin: "sample", InputSchema: json.RawMessage(`{"type":"object"}`)},
+				},
+			},
+		}
+		server.mcpServices.mu.Lock()
+		server.mcpServices.cache[session] = snapshot
+		server.mcpServices.mu.Unlock()
+		listed, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		assertions.Want(t, strings.Count(string(listed), `"name":"robin_sample_read"`) == 1 &&
+			strings.Contains(string(listed), `"name":"robin_x"`) && strings.Contains(string(listed), `"name":"sample_echo"`),
+			"effective tool list: %s", listed)
+		local, err := json.Marshal((hubLocal{server}).Tools(ctx))
+		assertions.Want(t, err == nil && !strings.Contains(string(local), name), "hub local surface includes package tool: %s", local)
+
+		plugin, _ := call(name, json.RawMessage(`{}`))
+		assertions.Want(t, strings.Contains(string(plugin), "service reply") && service.calls == 1 && hub.calls == 0, "plugin dispatch: %s", plugin)
+		eco, _ := call("robin_x", json.RawMessage(`{}`))
+		assertions.Want(t, strings.Contains(string(eco), "hub reply") && service.calls == 1 && hub.calls == 1, "hub dispatch: %s", eco)
+		echo, _ := call("sample_echo", json.RawMessage(`{}`))
+		assertions.Want(t, strings.Contains(string(echo), "service reply") && service.calls == 2 && hub.calls == 1, "sample dispatch: %s", echo)
+		// Lead and memory sessions list neither plugin nor hub tools, and calling them by name reaches neither.
+		for _, profile := range []string{wire.ToolProfileLead, wire.ToolProfileMemory} {
+			for _, tool := range []string{"sample_echo", "robin_x"} {
+				params, _ := json.Marshal(toolCallParams{Name: tool, Arguments: json.RawMessage(`{}`)})
+				raw, _ := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("3"), Method: "tools/call", Params: params})
+				denied, _ := server.handleMessage(withMCPToolProfile(ctx, profile), raw)
+				assertions.Want(t, strings.Contains(string(denied), `"code":"mcp_tool_not_found"`) && service.calls == 2 && hub.calls == 1, "%s %s: %s", profile, tool, denied)
+			}
+		}
+
+		installEgressGuard(t, session)
+		args, _ := json.Marshal(map[string]string{"value": egressValue})
+		blocked, _ := call("sample_echo", args)
+		assertions.Want(t, !strings.Contains(string(blocked), "service reply") && service.calls == 2 && hub.calls == 1, "credential call reached a backend")
+
+		snapshot.expires = time.Now().Add(-time.Minute)
+		server.mcpServices.mu.Lock()
+		server.mcpServices.cache[session] = snapshot
+		server.mcpServices.mu.Unlock()
+		service.failList = true
+		unavailable, _ := call(name, json.RawMessage(`{}`))
+		assertions.Want(t, strings.Contains(string(unavailable), "plugin_unavailable") &&
+			strings.Contains(string(unavailable), "retryAfterSec") && service.calls == 2 && hub.calls == 1, "incomplete snapshot: %s", unavailable)
+	})
 }

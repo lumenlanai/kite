@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,7 +17,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/internal/relay/opscatalog"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -40,12 +40,45 @@ func (a *App) registerOpsRoutes(web *gin.RouterGroup) {
 	web.POST("/ops/calls/:id/reject", func(c *gin.Context) { a.postOpsAnswer(c, true) })
 }
 
-func (a *App) opsViews() []wire.OpsCatalogEntry {
-	views := make([]wire.OpsCatalogEntry, 0, len(a.mcp.catalog))
+func (a *App) opsViews(ctx context.Context) []wire.OpsCatalogEntry {
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	names := make(map[string]bool)
+	if index != nil {
+		for _, release := range index.Plugins {
+			names[release.Name] = true
+		}
+		for _, builtin := range index.Builtin {
+			names[builtin.Name] = true
+		}
+	}
+	for _, pin := range a.opsPins() {
+		names[pin.Name] = true
+	}
+	views := make([]wire.OpsCatalogEntry, 0, len(names))
 	_, cloud := a.mcpCredentialVault().(ext.OpsVaultBinding)
-	for _, entry := range a.mcp.catalog {
-		view := entry.View()
-		view.CloudServers = cloud && entry.Standard["create_server"] != ""
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		_, entry, err := a.opsCatalogCandidate(ctx, name)
+		if err != nil {
+			continue
+		}
+		view := wire.OpsCatalogEntry{
+			ID: entry.ID, Name: entry.Name, Blurb: entry.Blurb, Source: entry.Source,
+			AuthKind: entry.Auth.Kind, Fields: make([]wire.OpsCredField, 0, len(entry.Auth.Fields)),
+			Provides: entry.Provides, Help: entry.Auth.Help, CloudServers: cloud && entry.Standard["create_server"] != "",
+			Tools: make([]wire.OpsToolView, 0, len(entry.Tools)),
+		}
+		for _, field := range entry.Auth.Fields {
+			view.Fields = append(view.Fields, field.OpsCredField)
+		}
+		for _, tool := range entry.Tools {
+			if !tool.Internal {
+				view.Tools = append(view.Tools, wire.OpsToolView{Name: tool.Name, Label: tool.Label, Risk: tool.Risk})
+			}
+		}
 		views = append(views, view)
 	}
 	return views
@@ -53,7 +86,7 @@ func (a *App) opsViews() []wire.OpsCatalogEntry {
 
 func (a *App) getOpsCatalog(c *gin.Context) {
 	if _, ok := a.mcpWebActor(c, false); ok {
-		c.JSON(http.StatusOK, gin.H{"entries": a.opsViews()})
+		c.JSON(http.StatusOK, gin.H{"entries": a.opsViews(c.Request.Context())})
 	}
 }
 
@@ -84,6 +117,16 @@ func (a *App) opsAuditAccess(actor string) (ext.AuditQuery, error) {
 
 func (a *App) listOpsCalls(ctx context.Context, actor string, filters opsFilters) (wire.OpsCallsPage, error) {
 	page := wire.OpsCallsPage{Calls: make([]wire.OpsCallView, 0, opsPageSize)}
+	if filters.InstallID != "" {
+		_, service, _, err := a.getAddon(ctx, actor, filters.InstallID, false)
+		if err != nil {
+			return page, err
+		}
+		if filters.ServiceID != "" && filters.ServiceID != service.ID {
+			return page, mcpFailure("mcp_input_invalid", "installId")
+		}
+		filters.ServiceID = service.ID
+	}
 	access, err := a.opsAuditAccess(actor)
 	if err != nil {
 		return page, err
@@ -137,6 +180,7 @@ func (a *App) getOpsCalls(c *gin.Context) {
 		return
 	}
 	filters := opsFilters{
+		InstallID: c.Query("installId"),
 		ServiceID: c.Query("serviceId"), Member: c.Query("member"), SessionID: c.Query("sessionId"),
 		ActionID: c.Query("actionId"), Since: c.Query("since"), Cursor: c.Query("cursor"),
 	}
@@ -170,56 +214,43 @@ func (a *App) postOpsConnection(c *gin.Context) {
 	writeOpsReply(c, result, err)
 }
 
-func opsCatalogDescription(tool opscatalog.Tool) string {
-	if tool.Description.ZH != "" {
-		return tool.Description.ZH
-	}
-	return tool.Label.ZH
-}
-
-func catalogTools(entry opscatalog.Entry, svc mcpService) ([]mcpCatalogTool, error) {
-	tools := make([]mcpCatalogTool, 0, len(entry.Tools))
-	for _, definition := range entry.Tools {
-		tools = append(tools, mcpCatalogTool{
-			Name: definition.Name, Title: definition.Label.ZH, Description: opsCatalogDescription(definition), InputSchema: definition.InputSchema,
-			Risk: definition.Risk, ReadOnly: definition.Risk == "read", Access: "open",
-		})
-	}
-	return tools, assignExposedNames(svc.Name, tools, nil)
-}
-
-// Keep existing connections on the shipped schema while retaining access overrides.
-func (a *App) currentOpsBuiltinTools(svc mcpService, rows []mcpCatalogTool) ([]mcpCatalogTool, error) {
-	entry, ok := a.mcp.catalog.Find(svc.CatalogID)
-	if !ok || entry.Endpoint != svc.Endpoint {
-		return rows, nil
-	}
-	current, err := catalogTools(entry, svc)
+func (a *App) createOpsConnection(ctx context.Context, actor string, input opsConnectionInput) (gin.H, error) {
+	candidate, entry, err := a.opsCatalogCandidate(ctx, input.CatalogID)
 	if err != nil {
 		return nil, err
 	}
-	prior := make(map[string]mcpCatalogTool, len(rows))
-	for _, row := range rows {
-		prior[row.Name] = row
+	if len(input.Fields) > 0 && input.Scope != "" && input.Scope != "user" {
+		return nil, mcpFailure("mcp_scope_forbidden", "")
 	}
-	for i := range current {
-		row := &current[i]
-		if old, ok := prior[row.Name]; ok {
-			row.Access, row.WriteMode, row.ReadOnly, row.Risk = old.Access, old.WriteMode, old.ReadOnly, old.Risk
+	_, cloud := a.mcpCredentialVault().(ext.OpsVaultBinding)
+	// The cloud edition takes the credential from the vault; a local relay
+	// needs every credential field of the plugin, and nothing else.
+	spec := opsCredentialSpec(entry)
+	if cloud && len(input.Fields) != 0 || !cloud && len(input.Fields) != len(spec.Fields) {
+		return nil, mcpFailure("mcp_input_invalid", "fields")
+	}
+	if !cloud {
+		for key := range spec.Fields {
+			if value, found := input.Fields[key]; !found || !validMCPToken(value) {
+				return nil, mcpFailure("mcp_input_invalid", "fields")
+			}
 		}
 	}
-	err = assignExposedNames(svc.Name, current, prior)
-	return current, err
-}
-
-func (a *App) createOpsConnection(ctx context.Context, actor string, input opsConnectionInput) (gin.H, error) {
-	entry, ok := a.mcp.catalog.Find(input.CatalogID)
-	if !ok {
-		return nil, mcpFailure("ops_catalog_unknown", "catalogId")
-	}
-	scope, scopeID, err := a.mcpManageScope(ctx, actor, input.Scope, input.ScopeID)
-	if err != nil {
-		return nil, err
+	if input.ReplaceService != "" {
+		service, err := a.mcpAdminService(ctx, actor, input.ReplaceService)
+		if err != nil {
+			return nil, err
+		}
+		installed, ok := a.opsCatalogEntryFor(ctx, service)
+		if !ok || installed.ID != entry.ID || service.Scope != "user" || service.ScopeID != actor {
+			return nil, mcpFailure("mcp_service_not_found", "")
+		}
+		if len(input.Fields) > 0 {
+			if err := a.saveLocalOpsFields(ctx, service, actor, input.Fields, true); err != nil {
+				return nil, err
+			}
+		}
+		return opsBegunResult(service), nil
 	}
 	policy := defaultOpsPolicy()
 	if input.Policy != nil {
@@ -230,158 +261,60 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 		}
 		policy.Write = input.WriteMode
 	}
-	policy, adjustment, err := opsPolicyInput(policy)
-	if err != nil {
-		return nil, err
-	}
-	if input.IdempotencyKey == "" || len(input.IdempotencyKey) > 128 {
-		return nil, mcpFailure("mcp_input_invalid", "")
-	}
-	id := "mcp_" + uuid.NewSHA1(uuid.NameSpaceURL, []byte(opsDigest([]byte(actor), []byte(input.IdempotencyKey)))).String()
-	svc := mcpService{ID: id, Scope: scope, ScopeID: scopeID, CatalogID: entry.ID, Name: entry.ID, DisplayName: entry.Name.ZH, Endpoint: entry.Endpoint,
-		State: "enabled", CreatedBy: actor, AuthKind: "token", Policy: policy, EgressMachineID: input.EgressMachine, CreatedAt: mcpNow(), UpdatedAt: mcpNow()}
-	if entry.Auth.Header != nil {
-		svc.Auth.TokenHeader, svc.Auth.TokenPrefix = entry.Auth.Header.Name, entry.Auth.Header.Prefix
-	}
-	if err := a.checkMCPEgress(ctx, svc, false); err != nil {
-		return nil, err
-	}
-	_, cloud := a.mcpCredentialVault().(ext.OpsVaultBinding)
-	if cloud && scope != "user" {
-		return nil, mcpFailure("mcp_scope_forbidden", "")
-	}
+	request := addonInstallInput{Name: entry.ID, Scope: input.Scope, ScopeID: input.ScopeID, Policy: policy, IdempotencyKey: input.IdempotencyKey}
 	if cloud && entry.Standard["create_server"] != "" {
-		svc.Auth.ServerKey = &ext.OpsServerKey{TargetID: "srv_" + strings.ReplaceAll(uuid.NewString(), "-", "")}
+		// The cloud edition keeps the servers this connection creates under one
+		// target; the web page carries it into server setup.
+		request.serverKey = &ext.OpsServerKey{TargetID: "srv_" + strings.ReplaceAll(uuid.NewString(), "-", "")}
 	}
-	if cloud && len(input.Fields) != 0 || !cloud && len(input.Fields) != len(entry.Auth.Fields) {
-		return nil, mcpFailure("mcp_input_invalid", "fields")
+	// installAddon resolves an existing same-origin install before checking
+	// prefix availability for a new one.
+	preview := candidate.preview(request)
+	request.PreviewHash = preview.PreviewHash
+	switch {
+	case input.EgressMachine != "":
+		request.RunOn = wire.PluginRunOn{Kind: "machine", MachineID: input.EgressMachine}
+	case slices.Contains(preview.Permissions.RunOptions, "cloud"):
+		request.RunOn = wire.PluginRunOn{Kind: "cloud"}
 	}
-	fields := make(map[string][]byte, len(input.Fields))
-	defer func() {
-		for _, value := range fields {
-			clear(value)
-		}
-	}()
-	if !cloud {
-		for _, field := range entry.Auth.Fields {
-			value, found := input.Fields[field.Key]
-			if !found || !validMCPToken(value) {
-				return nil, mcpFailure("mcp_input_invalid", "fields")
-			}
-			fields[field.Key] = []byte(value)
-		}
-	}
-	if input.ReplaceService != "" {
-		if scope != "user" {
-			return nil, mcpFailure("mcp_scope_forbidden", "")
-		}
-		return a.replaceOpsCredential(ctx, actor, input, cloud)
-	}
-	tools, err := catalogTools(entry, svc)
+	result, err := a.installAddon(ctx, mcpCaller{member: actor, via: "web"}, request)
 	if err != nil {
 		return nil, err
 	}
-	binding := mcpBinding{ServiceID: id, Member: actor, State: "pending", CreatedAt: svc.CreatedAt, UpdatedAt: svc.UpdatedAt}
-	if !cloud && scope == "user" {
-		binding.SecretCT, err = a.sealOpsFields(id, actor, input.Fields)
-		if err != nil {
-			return nil, err
-		}
-		binding.State = "authorized"
-	}
-	if scope == "user" {
-		limits, _, _, _, err := a.mcp.store.limits(ctx)
-		if err != nil {
-			return nil, mcpFailure("mcp_quota_unavailable", "")
-		}
-		if limits.MaxUserServices > 0 {
-			unlock, err := a.lockUserMCPServices(ctx, actor)
-			if err != nil {
-				return nil, err
-			}
-			defer unlock()
-			if _, err := a.mcp.store.nameVisibleConflict(ctx, scope, scopeID, svc.Name, nil); errors.Is(err, sql.ErrNoRows) {
-				count, err := a.mcp.store.countUserServices(ctx, actor)
-				if err != nil {
-					return nil, mcpFailure("mcp_quota_unavailable", "")
-				}
-				if count >= limits.MaxUserServices {
-					return nil, mcpError{code: "mcp_service_limit", limit: limits.MaxUserServices}
-				}
-			} else if err != nil {
-				return nil, err
-			}
-		}
-	}
-	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-		if err := insertMCPService(ctx, tx, svc, tools); err != nil {
-			return err
-		}
-		if scope != "user" {
-			variant := a.opsEdition()
-			if variant == nil {
-				return mcpFailure("mcp_scope_forbidden", "")
-			}
-			return variant.PutSharedCredentialTx(ctx, tx, id, actor, fields, nil)
-		}
-		return a.mcp.store.insertBinding(ctx, tx, binding)
-	})
-	created := err == nil
-	changed := created
-	if mcpDuplicate(err) {
-		svc, changed, err = a.reuseOpsConnection(ctx, svc, binding, input.Fields, cloud)
-		if err != nil {
-			return nil, err
-		}
-	} else if err != nil {
-		return nil, err
-	}
-	if changed {
-		a.mcp.upstream.dropService(svc.ID)
-		if !cloud && entry.Source == "official" {
-			a.refreshOpsOfficialCatalog(ctx, svc, actor)
-		}
-		a.notifyMCPChanged(ctx, nil)
-	}
-	result := opsBegunResult(svc)
-	if !created {
-		result["policy"] = svc.Policy
-	}
-	if adjustment != nil {
-		result["policy"] = svc.Policy
-		if svc.Policy.Delete == adjustment.Applied {
-			result["policyAdjustment"] = adjustment
-		}
-	}
-	return result, nil
-}
-
-func (a *App) replaceOpsCredential(ctx context.Context, actor string, input opsConnectionInput, cloud bool) (gin.H, error) {
-	svc, err := a.mcp.store.getService(ctx, input.ReplaceService)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	if svc.Scope != "user" || svc.ScopeID != actor || svc.CatalogID != input.CatalogID {
+	if result.Plugin == nil {
 		return nil, mcpFailure("mcp_service_not_found", "")
 	}
-	if !cloud {
-		ct, err := a.sealOpsFields(svc.ID, actor, input.Fields)
-		if err != nil {
-			return nil, err
-		}
-		if err := a.saveOpsBinding(ctx, svc, actor, ct, sql.NullInt64{}, "", true); err != nil {
-			return nil, err
-		}
-		a.mcp.upstream.dropService(svc.ID)
-		a.notifyMCPChanged(ctx, []string{actor})
+	service, err := a.mcpAdminService(ctx, actor, result.Plugin.ServiceID)
+	if err != nil {
+		return nil, err
 	}
-	return opsBegunResult(svc), nil
+	if len(input.Fields) > 0 {
+		if service.Scope != "user" {
+			return nil, mcpFailure("mcp_scope_forbidden", "")
+		}
+		if err := a.saveLocalOpsFields(ctx, service, actor, input.Fields, false); err != nil {
+			return nil, err
+		}
+	}
+	return opsBegunResult(service), nil
 }
 
-func (a *App) sealOpsFields(serviceID, member string, fields map[string]string) ([]byte, error) {
-	plain, _ := json.Marshal(map[string]any{"v": 2, "fields": fields})
+func (a *App) saveLocalOpsFields(ctx context.Context, service mcpService, actor string, fields map[string]string, replace bool) error {
+	plain, err := json.Marshal(map[string]any{"v": 2, "fields": fields})
+	if err != nil {
+		return err
+	}
 	defer clear(plain)
-	return a.sealMCP(bindingMCPAAD(serviceID, member), string(plain))
+	ct, err := a.sealMCP(bindingMCPAAD(service.ID, actor), string(plain))
+	if err != nil {
+		return err
+	}
+	if err := a.saveOpsBinding(ctx, service, actor, ct, sql.NullInt64{}, "", replace); err != nil {
+		return err
+	}
+	a.mcp.upstream.dropService(service.ID)
+	a.mcpBindingChanged(ctx, service, actor)
+	return nil
 }
 
 func opsBegunResult(svc mcpService) gin.H {
@@ -390,80 +323,6 @@ func opsBegunResult(svc mcpService) gin.H {
 		result["serverTargetId"] = svc.Auth.ServerKey.TargetID
 	}
 	return result
-}
-
-func (a *App) reuseOpsConnection(ctx context.Context, requested mcpService, binding mcpBinding, fields map[string]string, cloud bool) (mcpService, bool, error) {
-	var previous mcpService
-	var changed bool
-	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-		var err error
-		previous, err = scanMCPService(tx.QueryRowContext(ctx, "SELECT "+mcpServiceColumns+
-			" FROM mcp_services WHERE scope=? AND scope_id=? AND name=? FOR UPDATE", requested.Scope, requested.ScopeID, requested.Name))
-		if errors.Is(err, sql.ErrNoRows) {
-			return mcpFailure("mcp_name_conflict", "catalogId")
-		}
-		if err != nil {
-			return err
-		}
-		if previous.CreatedBy != requested.CreatedBy || previous.CatalogID != requested.CatalogID {
-			return mcpFailure("mcp_name_conflict", "catalogId")
-		}
-		if previous.Scope != "user" {
-			if previous.ID == requested.ID {
-				return nil
-			}
-			return mcpFailure("mcp_name_conflict", "catalogId")
-		}
-		current, err := a.mcp.store.bindingForUpdate(ctx, tx, previous.ID, binding.Member)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if current.State != "" && current.State != "pending" {
-			if !cloud && previous.ID == requested.ID {
-				return nil
-			}
-			return mcpFailure("ops_already_connected", "catalogId")
-		}
-		if !cloud {
-			binding.SecretCT, err = a.sealOpsFields(previous.ID, binding.Member, fields)
-			if err != nil {
-				return err
-			}
-		}
-		// Recreate the row if the login timeout removed it so the returned service can still be activated.
-		if current.State == "" {
-			binding.ServiceID = previous.ID
-			changed = true
-			return a.mcp.store.insertBinding(ctx, tx, binding)
-		}
-		if !cloud {
-			changed = true
-			return a.mcp.store.transitionBinding(ctx, tx, current, []string{"pending"}, "authorized", binding.SecretCT, sql.NullInt64{})
-		}
-		return nil
-	})
-	return previous, changed && err == nil, err
-}
-
-func (a *App) refreshOpsOfficialCatalog(ctx context.Context, svc mcpService, actor string) {
-	ctx = a.opsCredentialContext(ctx, svc, newOpsID(time.Now()))
-	cred, binding, err := a.credentialFor(ctx, svc, actor, 0)
-	if err != nil {
-		return
-	}
-	defer cred.Ops.Close()
-	tools, err := a.mcp.upstream.listTools(withMCPEgressActor(ctx, actor, "catalog"), svc, actor, binding.UpdatedAt, cred, true)
-	if err != nil {
-		return
-	}
-	known, _ := a.mcp.catalog.Find(svc.CatalogID)
-	for _, extra := range known.Tools {
-		if !slices.ContainsFunc(tools, func(t mcpCatalogTool) bool { return t.Name == extra.Name }) {
-			tools = append(tools, mcpCatalogTool{Name: extra.Name, Title: extra.Label.ZH, Description: opsCatalogDescription(extra),
-				InputSchema: extra.InputSchema, ReadOnly: extra.Risk == "read", Risk: extra.Risk, Access: "open"})
-		}
-	}
-	_ = a.mcp.store.replaceCatalog(ctx, svc, tools)
 }
 
 func (a *App) activateOpsConnection(c *gin.Context) {
@@ -505,8 +364,12 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 		}
 		key.PublicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(publicKey)))
 	}
-	entry, _ := a.mcp.catalog.Find(svc.CatalogID)
-	expires, err := vault.VerifyOpsBinding(ctx, actor, id, input.KeytailBindingID, entry.CredentialSpec(), key)
+	entry, ok := a.opsCatalogEntryFor(ctx, svc)
+	if !ok {
+		writeOpsReply(c, nil, mcpFailure("mcp_service_not_found", ""))
+		return
+	}
+	expires, err := vault.VerifyOpsBinding(ctx, actor, id, input.KeytailBindingID, opsCredentialSpec(entry), key)
 	if err != nil {
 		writeOpsReply(c, nil, err)
 		return
@@ -514,12 +377,7 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 	err = a.saveOpsBinding(ctx, svc, actor, nil, opsTimestamp(expires), "keytail:"+input.KeytailBindingID, input.ReplaceCredential)
 	if err == nil {
 		a.mcp.upstream.dropService(id)
-		if entry.Source == "official" {
-			if current, readErr := a.mcp.store.getService(ctx, id); readErr == nil {
-				a.refreshOpsOfficialCatalog(ctx, current, actor)
-			}
-		}
-		a.notifyMCPChanged(ctx, []string{actor})
+		a.mcpBindingChanged(ctx, svc, actor)
 		a.settleOpsConnectCards(ctx, actor, svc.CatalogID)
 	}
 	writeOpsReply(c, gin.H{"serviceId": id}, err)
@@ -576,7 +434,7 @@ func (a *App) dropPendingOps(ctx context.Context, svc mcpService) error {
 	var removed bool
 	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		var lockedID string
-		err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? AND catalog_id IS NOT NULL AND scope='user' AND scope_id=? FOR UPDATE",
+		err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? AND catalog_id IS NOT NULL AND addon_install_id IS NULL AND scope='user' AND scope_id=? FOR UPDATE",
 			svc.ID, svc.ScopeID).Scan(&lockedID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -665,6 +523,14 @@ func (a *App) postOpsCall(c *gin.Context) {
 		svc, tool, err = a.authorizeOpsTool(ctx, actor, input.ServiceID, input.Tool, false)
 		call.setTool(svc, tool, args)
 	}
+	if err == nil && svc.AddonInstallID != "" {
+		var install addonInstall
+		install, err = a.addons.getInstall(ctx, svc.AddonInstallID)
+		if err == nil {
+			err = a.addonInvocationState(ctx, install)
+			call.AddonVersion = install.Version
+		}
+	}
 	if err != nil {
 		a.recordDeniedOpsCall(ctx, call, opsFailureCode(err))
 		writeOpsReply(c, nil, err)
@@ -722,7 +588,7 @@ func writeOpsReply(c *gin.Context, value any, err error) {
 		return
 	}
 	code := opsFailureCode(err)
-	status := mcpWebStatus(code)
+	status := addonHTTPStatus(code)
 	switch code {
 	case "mcp_tool_unknown", "mcp_service_not_found", "ops_catalog_unknown", "ops_credentials_unsupported", "ops_credential_not_found":
 		status = http.StatusNotFound
@@ -781,8 +647,6 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		return a.opsOverview(ctx, who.member, "", false, &who)
 	case sessiontools.SetOpsPolicy:
 		return a.setOpsPolicy(ctx, who, raw)
-	case sessiontools.ListOpsCatalog:
-		return gin.H{"entries": a.opsViews()}, nil
 	case sessiontools.ListOpsCredentials:
 		return a.listOpsCredentialsTool(ctx, who, raw)
 	case sessiontools.ListOpsTools:
@@ -839,69 +703,7 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		}
 		svc, _ := a.mcp.store.getService(ctx, call.ServiceID)
 		return gin.H{"call": a.opsCallView(call, svc, who.member), "result": call.Result}, nil
-	case sessiontools.ConnectOpsService:
-		var input struct {
-			CatalogID    string         `json:"catalogId"`
-			Scope        wire.MCPSource `json:"scope"`
-			Reason       string         `json:"reason"`
-			CredentialID string         `json:"credentialId"`
-		}
-		if decodeActionArguments(raw, &input) != nil || input.Reason == "" || len(input.Reason) > 2000 {
-			return nil, bad
-		}
-		if input.CredentialID != "" && !opsCredentialIDRe.MatchString(input.CredentialID) {
-			return nil, mcpFailure("mcp_input_invalid", "credentialId")
-		}
-		return a.requestOpsConnection(ctx, who, input.CatalogID, input.Scope, input.Reason, input.CredentialID)
 	default:
 		return nil, mcpFailure("mcp_tool_unknown", "")
 	}
-}
-
-func (a *App) requestOpsConnection(ctx context.Context, who mcpCaller, catalogID string, scope wire.MCPSource, reason, credentialID string) (any, error) {
-	entry, found := a.mcp.catalog.Find(catalogID)
-	if !found {
-		return nil, mcpFailure("ops_catalog_unknown", "catalogId")
-	}
-	if a.hasTeamPolicy() && scope == "" {
-		scope = "team"
-	}
-	var scopeID string
-	if scope == "team" {
-		membership, err := a.mcpScopeFor(ctx, who.member)
-		if err != nil {
-			return nil, err
-		}
-		scopeID = membership.TeamID
-	}
-	// 带了建议的凭据：先核对（scope 必须是 user、对端支持、查得到且适用），再发卡。
-	var credential *wire.OpsCredentialRef
-	if credentialID != "" {
-		var err error
-		if credential, err = a.checkOpsCredentialSuggestion(ctx, who.member, entry.ID, scope, credentialID); err != nil {
-			return nil, err
-		}
-	}
-	if _, _, err := a.mcpManageScope(ctx, who.member, scope, scopeID); err != nil {
-		return nil, mcpFailure("ops_not_approver", "")
-	}
-	now := time.Now().UTC()
-	expires := now.Add(opsApprovalTTL)
-	view := wire.OpsCallView{Kind: "connect", CatalogID: entry.ID, ServiceName: entry.Name.ZH, Tool: sessiontools.ConnectOpsService,
-		ToolLabel: entry.Name.ZH, Risk: "write", Status: "awaiting_confirmation",
-		Who:       wire.OpsActor{Kind: "agent", SessionID: who.session, Name: who.askerName},
-		Preview:   &wire.OpsPreview{Summary: entry.Name, Reason: reason, Lines: []wire.LocalText{}},
-		CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: expires.Format(time.RFC3339Nano), Credential: credential}
-	card, added, err := a.openOpsConnectCard(ctx, who, view, scope, credentialID, entry.Name.ZH, expires)
-	if err != nil {
-		return nil, err
-	}
-	if added {
-		a.emitDecisionEvent(card.Owner, card, "created")
-	}
-	out := gin.H{"status": "needs_confirmation", "decisionId": card.ID}
-	if credential != nil {
-		out["credential"] = credential
-	}
-	return out, nil
 }

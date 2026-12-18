@@ -14,6 +14,7 @@ import { rulesZh, rulesEn } from './rules'
 import { gatesZh, gatesEn } from './gates'
 import { deviceTabsZh, deviceTabsEn } from './deviceTabs'
 import { webUpdateZh, webUpdateEn } from './webUpdate'
+import { deviceUpdateZh, deviceUpdateEn } from './deviceUpdate'
 import { endRetroZh, endRetroEn } from './endRetro'
 import { endRefusalZh, endRefusalEn } from './endRefusal'
 import { resumeFailureZh, resumeFailureEn } from './resumeFailure'
@@ -35,6 +36,8 @@ import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 import { opsZh, opsEn } from './ops'
 import { groupsZh, groupsEn } from './groups'
 import { automationsZh, automationsEn } from './automations'
+import { pluginsZh, pluginsEn } from './plugins'
+import { machineFilesZh, machineFilesEn } from './machineFiles'
 
 export type Locale = 'zh' | 'en'
 
@@ -2095,11 +2098,7 @@ const zh = {
   'connections.confirmMsg': '断开后，新开的对话里不再有{app}的工具；正在运行的对话不受影响。随时可以重新连接。',
   'connections.hub.partlyDown': '部分能力暂时不可用',
   'connections.loadFailed': '暂时读不到连接状态，请稍后刷新',
-  'agentAccess.title': 'MCP / Skills',
-  'agentAccess.tab.mcp': 'MCP 服务',
-  'agentAccess.tab.skills': 'Skills',
-  'agentAccess.tab.connect': '接入',
-  'agentAccess.navSummary': 'MCP 服务 · Skills · 接入',
+  'agentAccess.navSummary': '让你的编程智能体接入云鸢',
   'agentAccess.eco.intro': '在任何编程智能体里接入生态应用：只配一个入口，登录一次，就能用你开通的全部产品。',
   'agentAccess.eco.remote': '远程地址',
   'agentAccess.eco.local': '本机命令',
@@ -2458,7 +2457,7 @@ const zh = {
   'tree.upgradeNowAction': '立即更新',
   // 有更新时徽标接管了版本号的位置，当前版本改在这里交代——它仍是判断「这台机器停在哪一版」的依据。
   // ── 电脑更新：状态徽标、详情块、预览→确认对话框（relay 只回码，这里按码查；认不出的码走兜底，不露码）──
-  'dev.update.window': '正在找空档安装 {v}：新消息先排着，后台命令跑完就装，最晚到 {t}。',
+  'dev.update.window': '正在找空档安装 {v}：新消息先排着，后台命令跑完就装；到 {t} 就不再等后台命令，它们会被停下。',
   'dev.update.act.skip': '这次先不装',
   'dev.update.dlg.titleSkip': '这次先不装 {v}？',
   'dev.update.dlg.bodySkip': '排着的消息会马上按顺序发出，过一阵子再找空档。',
@@ -2522,7 +2521,7 @@ const zh = {
   'dev.update.dlg.titleWhenIdle': '空闲时安装 {v}？',
   'dev.update.dlg.titleCancel': '取消排队的更新？',
   'dev.update.dlg.bodyNow': '安装时会断开开着的对话，支持接着聊的对话会在更新后接回。',
-  'dev.update.dlg.bodyWhenIdle': '等这台电脑上的对话都空闲时再安装，不打断正在进行的工作。开着但空闲的对话届时会断开，支持接着聊的会接回。',
+  'dev.update.dlg.bodyWhenIdle': '等这台电脑上没有对话在工作时再安装。开着但空闲、或在等你回复的对话届时会断开，能接着聊的会接回。',
   'dev.update.dlg.bodyCancel': '取消后不再自动安装，也不会动任何对话。',
   'dev.update.dlg.modeLabel': '安装时机',
   'dev.update.dlg.noSessions': '这台电脑上没有开着的对话。',
@@ -4621,6 +4620,7 @@ const zh = {
   ...gatesZh,
   ...deviceTabsZh,
   ...webUpdateZh,
+  ...deviceUpdateZh,
   ...endRetroZh,
   ...endRefusalZh,
   ...resumeFailureZh,
@@ -4641,6 +4641,8 @@ const zh = {
   ...mcpServicesZh,
   ...groupsZh,
   ...automationsZh,
+  ...pluginsZh,
+  ...machineFilesZh,
   ...opsZh,
 } as const
 
@@ -6579,11 +6581,7 @@ const en: Record<keyof typeof zh, string> = {
   'connections.confirmMsg': 'After you disconnect, new conversations will no longer have {app}’s tools; running conversations are not affected. You can reconnect any time.',
   'connections.hub.partlyDown': 'Some features are temporarily unavailable',
   'connections.loadFailed': 'Couldn\u2019t load connection status. Please refresh later.',
-  'agentAccess.title': 'MCP / Skills',
-  'agentAccess.tab.mcp': 'MCP services',
-  'agentAccess.tab.skills': 'Skills',
-  'agentAccess.tab.connect': 'Connect',
-  'agentAccess.navSummary': 'MCP · Skills · Connect',
+  'agentAccess.navSummary': 'Connect your coding agents to Kite',
   'agentAccess.eco.intro': 'Connect any coding agent to the ecosystem apps: one entry, one sign-in, all your products.',
   'agentAccess.eco.remote': 'Remote address',
   'agentAccess.eco.local': 'Local command',
@@ -6934,7 +6932,7 @@ const en: Record<keyof typeof zh, string> = {
   // 动词单词 + 描边样式已经足以说清「这里可以点」，不必把话说满。
   'tree.upgradeNowAction': 'Update',
   // ── Computer updates: status badges, detail block, preview → confirm dialog (the relay returns codes only; unknown codes fall back, never shown) ──
-  'dev.update.window': 'Finding a quiet moment to install {v}: new messages wait until background commands finish, until {t} at the latest.',
+  'dev.update.window': 'Finding a quiet moment to install {v}: new messages wait. It installs when background commands finish; from {t} it stops waiting for them and they will be stopped.',
   'dev.update.act.skip': 'Not now',
   'dev.update.dlg.titleSkip': 'Skip installing {v} for now?',
   'dev.update.dlg.bodySkip': 'Waiting messages are sent in order right away. It will look for another quiet moment later.',
@@ -6998,7 +6996,7 @@ const en: Record<keyof typeof zh, string> = {
   'dev.update.dlg.titleWhenIdle': 'Install {v} when idle?',
   'dev.update.dlg.titleCancel': 'Cancel the scheduled update?',
   'dev.update.dlg.bodyNow': 'Open conversations disconnect during installation. Conversations that support resuming reconnect after the update.',
-  'dev.update.dlg.bodyWhenIdle': 'It installs once every conversation on this computer is idle, without interrupting work in progress. Open but idle conversations disconnect then, and those that can continue reopen.',
+  'dev.update.dlg.bodyWhenIdle': 'Installs once no conversation on this computer is working. Open conversations that are idle or waiting for your reply disconnect then; those that can continue are resumed.',
   'dev.update.dlg.bodyCancel': 'It will no longer install by itself, and no conversation is touched.',
   'dev.update.dlg.modeLabel': 'When to install',
   'dev.update.dlg.noSessions': 'No conversations are open on this computer.',
@@ -9068,6 +9066,7 @@ const en: Record<keyof typeof zh, string> = {
   ...gatesEn,
   ...deviceTabsEn,
   ...webUpdateEn,
+  ...deviceUpdateEn,
   ...endRetroEn,
   ...endRefusalEn,
   ...resumeFailureEn,
@@ -9088,6 +9087,8 @@ const en: Record<keyof typeof zh, string> = {
   ...mcpServicesEn,
   ...groupsEn,
   ...automationsEn,
+  ...pluginsEn,
+  ...machineFilesEn,
   ...opsEn,
 }
 

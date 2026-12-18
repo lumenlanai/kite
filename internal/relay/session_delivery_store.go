@@ -133,7 +133,8 @@ type sessionDelivery struct {
 	// 升级前的旧行与超时结案行没有它。
 	SentAt *time.Time `json:"sentAt,omitempty"`
 	// WrittenAt records the first written receipt on every carrier; withdrawal age starts here.
-	WrittenAt *time.Time `json:"writtenAt,omitempty"`
+	WrittenAt      *time.Time `json:"writtenAt,omitempty"`
+	InitialReadyAt *time.Time `json:"-"`
 	// AcceptedAt 只在创建时用：首次受理的时刻（暂存那一刻）。非零就用它当 CreatedAt，一小时截止从它起算。
 	AcceptedAt time.Time `json:"-"`
 	// exclusive：创建时同一会话里别的发送者已有同编号的行，就当别人先到了，回 errAnswerTaken；自己重试同一条仍走幂等。
@@ -255,14 +256,14 @@ func (s *sessionDeliveryStore) putDraft(ctx context.Context, owner, sid string, 
 	return want, tx.Commit()
 }
 
-const deliveryColumns = `owner,recipient,session_id,delivery_id,source,text_hash,text_length,text,state,outcome,reason,generation,draft_rev,attempts,origin_kind,origin_page,origin_request,origin_session,attachments,mention_text,created_at,updated_at,written_at,answer_shown,on_question,initial_delivery,waiting_since,delivery_attempt,blocked_by,delivery_via,initial_seq,delivery_revision,initial_legacy,when_busy,initial_request_id,initial_machine_id,failed_attachments,staged_attachment_ids,staged_attachments_resolved,staged_resolved_at,sent_at`
+const deliveryColumns = `owner,recipient,session_id,delivery_id,source,text_hash,text_length,text,state,outcome,reason,generation,draft_rev,attempts,origin_kind,origin_page,origin_request,origin_session,attachments,mention_text,created_at,updated_at,written_at,answer_shown,on_question,initial_delivery,waiting_since,delivery_attempt,blocked_by,delivery_via,initial_seq,delivery_revision,initial_legacy,when_busy,initial_request_id,initial_machine_id,failed_attachments,staged_attachment_ids,staged_attachments_resolved,staged_resolved_at,sent_at,initial_ready_at`
 
 func scanDelivery(row interface{ Scan(...any) error }) (d sessionDelivery, err error) {
 	var kind, page, request, session string
 	var atts, mention, shown, failures, stagedIDs sql.NullString
-	var written, waiting, resolved, sent sql.NullTime
+	var written, waiting, resolved, sent, initialReady sql.NullTime
 	var seq sql.NullInt64
-	err = row.Scan(&d.Owner, &d.Recipient, &d.SessionID, &d.DeliveryID, &d.Source, &d.TextHash, &d.TextLength, &d.Text, &d.State, &d.Outcome, &d.Reason, &d.Generation, &d.DraftRev, &d.Attempts, &kind, &page, &request, &session, &atts, &mention, &d.CreatedAt, &d.UpdatedAt, &written, &shown, &d.OnQuestion, &d.Initial, &waiting, &d.Attempt, &d.BlockedBy, &d.Via, &seq, &d.Revision, &d.InitialLegacy, &d.WhenBusy, &d.InitialRequestID, &d.InitialMachineID, &failures, &stagedIDs, &d.StagedAttachmentsResolved, &resolved, &sent)
+	err = row.Scan(&d.Owner, &d.Recipient, &d.SessionID, &d.DeliveryID, &d.Source, &d.TextHash, &d.TextLength, &d.Text, &d.State, &d.Outcome, &d.Reason, &d.Generation, &d.DraftRev, &d.Attempts, &kind, &page, &request, &session, &atts, &mention, &d.CreatedAt, &d.UpdatedAt, &written, &shown, &d.OnQuestion, &d.Initial, &waiting, &d.Attempt, &d.BlockedBy, &d.Via, &seq, &d.Revision, &d.InitialLegacy, &d.WhenBusy, &d.InitialRequestID, &d.InitialMachineID, &failures, &stagedIDs, &d.StagedAttachmentsResolved, &resolved, &sent, &initialReady)
 	if err != nil {
 		return
 	}
@@ -280,6 +281,10 @@ func scanDelivery(row interface{ Scan(...any) error }) (d sessionDelivery, err e
 	if sent.Valid {
 		t := sent.Time
 		d.SentAt = &t
+	}
+	if initialReady.Valid {
+		t := initialReady.Time
+		d.InitialReadyAt = &t
 	}
 	if waiting.Valid {
 		t := waiting.Time
@@ -688,7 +693,7 @@ func createSessionDeliveryTx(ctx context.Context, tx *sql.Tx, d sessionDelivery)
 	if err != nil {
 		return d, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO session_deliveries (`+deliveryColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,NULL,?)`, d.Owner, d.Recipient, d.SessionID, d.DeliveryID, d.Source, d.TextHash, d.TextLength, d.Text, d.State, d.Outcome, d.Reason, d.Generation, d.DraftRev, d.Attempts, kind, page, request, session, atts, deliveryMentionColumn(d), d.CreatedAt, d.UpdatedAt, writtenAtColumn(d.WrittenAt), answerShownColumn(d), d.OnQuestion, d.Initial, writtenAtColumn(d.WaitingSince), d.Attempt, d.BlockedBy, d.Via, initialSeqColumn(d), d.Revision, d.InitialLegacy, d.WhenBusy, d.InitialRequestID, d.InitialMachineID, stagedAttachmentIDsColumn(d), d.StagedAttachmentsResolved, writtenAtColumn(d.SentAt))
+	_, err = tx.ExecContext(ctx, `INSERT INTO session_deliveries (`+deliveryColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,NULL,?,NULL)`, d.Owner, d.Recipient, d.SessionID, d.DeliveryID, d.Source, d.TextHash, d.TextLength, d.Text, d.State, d.Outcome, d.Reason, d.Generation, d.DraftRev, d.Attempts, kind, page, request, session, atts, deliveryMentionColumn(d), d.CreatedAt, d.UpdatedAt, writtenAtColumn(d.WrittenAt), answerShownColumn(d), d.OnQuestion, d.Initial, writtenAtColumn(d.WaitingSince), d.Attempt, d.BlockedBy, d.Via, initialSeqColumn(d), d.Revision, d.InitialLegacy, d.WhenBusy, d.InitialRequestID, d.InitialMachineID, stagedAttachmentIDsColumn(d), d.StagedAttachmentsResolved, writtenAtColumn(d.SentAt))
 	if err != nil {
 		return d, err
 	}
@@ -783,6 +788,9 @@ func (s *sessionDeliveryStore) update(ctx context.Context, d sessionDelivery, ds
 		if !deliveryPending(old) {
 			return nil
 		}
+		if old.InitialReadyAt != nil {
+			d.InitialReadyAt = old.InitialReadyAt
+		}
 		d.startClaimed = old.startClaimed
 		d.withdrawStatus, d.withdrawReceipt = old.withdrawStatus, old.withdrawReceipt
 		d.MentionText = old.MentionText
@@ -822,7 +830,7 @@ func (s *sessionDeliveryStore) update(ctx context.Context, d sessionDelivery, ds
 	if err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE session_deliveries SET failed_attachments=?,staged_attachment_ids=?,staged_attachments_resolved=?,staged_resolved_at=?,attachments=?,state=?,outcome=?,reason=?,generation=?,attempts=?,text=?,answer_shown=IF(?,NULL,answer_shown),mention_text=IF(?,NULL,mention_text),updated_at=?,written_at=?,waiting_since=?,delivery_attempt=?,blocked_by=?,delivery_via=?,delivery_revision=? WHERE owner=? AND session_id=? AND delivery_id=? AND state IN ('pending','inflight')`, failures, stagedAttachmentIDsColumn(d), d.StagedAttachmentsResolved, writtenAtColumn(d.StagedResolvedAt), atts, d.State, d.Outcome, d.Reason, d.Generation, d.Attempts, d.Text, d.Text == "", (d.State == "failed" || notConfirmedRow(d)) && !keepsFailedText(d) && !keepsUnconfirmedText(d), d.UpdatedAt, writtenAtColumn(d.WrittenAt), writtenAtColumn(d.WaitingSince), d.Attempt, d.BlockedBy, d.Via, d.Revision, d.Owner, d.SessionID, d.DeliveryID)
+	result, err := tx.ExecContext(ctx, `UPDATE session_deliveries SET failed_attachments=?,staged_attachment_ids=?,staged_attachments_resolved=?,staged_resolved_at=?,attachments=?,state=?,outcome=?,reason=?,generation=?,attempts=?,text=?,answer_shown=IF(?,NULL,answer_shown),mention_text=IF(?,NULL,mention_text),updated_at=?,written_at=?,waiting_since=?,delivery_attempt=?,blocked_by=?,delivery_via=?,delivery_revision=?,initial_ready_at=COALESCE(initial_ready_at,?) WHERE owner=? AND session_id=? AND delivery_id=? AND state IN ('pending','inflight')`, failures, stagedAttachmentIDsColumn(d), d.StagedAttachmentsResolved, writtenAtColumn(d.StagedResolvedAt), atts, d.State, d.Outcome, d.Reason, d.Generation, d.Attempts, d.Text, d.Text == "", (d.State == "failed" || notConfirmedRow(d)) && !keepsFailedText(d) && !keepsUnconfirmedText(d), d.UpdatedAt, writtenAtColumn(d.WrittenAt), writtenAtColumn(d.WaitingSince), d.Attempt, d.BlockedBy, d.Via, d.Revision, writtenAtColumn(d.InitialReadyAt), d.Owner, d.SessionID, d.DeliveryID)
 	if err != nil {
 		return err
 	}
@@ -1059,7 +1067,7 @@ func (s *sessionDeliveryStore) insertFailedTimeout(ctx context.Context, d sessio
 	if err != nil {
 		return false, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO session_deliveries (`+deliveryColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,NULL,NULL)`, d.Owner, d.Recipient, d.SessionID, d.DeliveryID, d.Source, d.TextHash, d.TextLength, d.Text, d.State, d.Outcome, d.Reason, d.Generation, d.DraftRev, d.Attempts, kind, page, request, session, atts, deliveryMentionColumn(d), d.CreatedAt, d.UpdatedAt, nil, answerShownColumn(d), d.OnQuestion, d.Initial, writtenAtColumn(d.WaitingSince), d.Attempt, d.BlockedBy, d.Via, initialSeqColumn(d), d.Revision, d.InitialLegacy, d.WhenBusy, d.InitialRequestID, d.InitialMachineID, stagedAttachmentIDsColumn(d), d.StagedAttachmentsResolved); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO session_deliveries (`+deliveryColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,NULL,NULL,NULL)`, d.Owner, d.Recipient, d.SessionID, d.DeliveryID, d.Source, d.TextHash, d.TextLength, d.Text, d.State, d.Outcome, d.Reason, d.Generation, d.DraftRev, d.Attempts, kind, page, request, session, atts, deliveryMentionColumn(d), d.CreatedAt, d.UpdatedAt, nil, answerShownColumn(d), d.OnQuestion, d.Initial, writtenAtColumn(d.WaitingSince), d.Attempt, d.BlockedBy, d.Via, initialSeqColumn(d), d.Revision, d.InitialLegacy, d.WhenBusy, d.InitialRequestID, d.InitialMachineID, stagedAttachmentIDsColumn(d), d.StagedAttachmentsResolved); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -1217,13 +1225,14 @@ func (s *sessionDeliveryStore) expiredUnconfirmed(ctx context.Context, cutoff ti
 		defer s.mu.Unlock()
 		var out []sessionDelivery
 		for _, d := range s.deliveries {
-			if notConfirmedRow(d) && d.Generation != "" && !d.CreatedAt.After(cutoff) {
+			base, started := replayBase(d)
+			if notConfirmedRow(d) && d.Generation != "" && started && !base.After(cutoff) {
 				out = append(out, d)
 			}
 		}
 		return out, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+deliveryColumns+` FROM session_deliveries d WHERE state='done' AND outcome='not_confirmed' AND generation<>'' AND created_at<=? AND NOT EXISTS (SELECT 1 FROM session_events e WHERE e.session_id=d.session_id AND e.type='turn.done' AND e.generation=d.generation)`, cutoff)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+deliveryColumns+` FROM session_deliveries d WHERE state='done' AND outcome='not_confirmed' AND generation<>'' AND (CASE WHEN initial_delivery THEN COALESCE(initial_ready_at,created_at) ELSE created_at END)<=? AND NOT EXISTS (SELECT 1 FROM session_events e WHERE e.session_id=d.session_id AND e.type='turn.done' AND e.generation=d.generation)`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -1267,13 +1276,13 @@ func (s *sessionDeliveryStore) writtenDeliveries(ctx context.Context, sid string
 	return out, rows.Err()
 }
 
-func (s *sessionDeliveryStore) pendingInitialStarts(ctx context.Context, machine, request string, cutoff *time.Time) ([]sessionDelivery, error) {
+func (s *sessionDeliveryStore) pendingInitialStarts(ctx context.Context, machine, request string) ([]sessionDelivery, error) {
 	if s.db == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		var out []sessionDelivery
 		for _, d := range s.deliveries {
-			if d.Initial && deliveryPending(d) && (machine == "" || d.InitialMachineID == machine) && (request == "" || d.InitialRequestID == request) && (cutoff == nil || !d.CreatedAt.After(*cutoff)) {
+			if d.Initial && deliveryPending(d) && (machine == "" || d.InitialMachineID == machine) && (request == "" || d.InitialRequestID == request) {
 				out = append(out, d)
 			}
 		}
@@ -1288,10 +1297,6 @@ func (s *sessionDeliveryStore) pendingInitialStarts(ctx context.Context, machine
 	if request != "" {
 		q += ` AND initial_request_id=?`
 		args = append(args, request)
-	}
-	if cutoff != nil {
-		q += ` AND created_at<=?`
-		args = append(args, *cutoff)
 	}
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {

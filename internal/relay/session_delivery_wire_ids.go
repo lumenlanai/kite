@@ -72,17 +72,17 @@ func (s *sessionDeliveryStore) wireIDs(ctx context.Context, sid string) (map[str
 
 // convDeliveryIDs 给一帧对话（conv.event / conv.snapshot）取换编号要用的映射。
 // 帧里没有送达编号时不查库，回 nil（restoreDeliveryIDs 见 nil 原样返回）。
-// 查不到映射不丢帧：照原样转，并记一行日志。
-func (a *App) convDeliveryIDs(session string, f wire.Frame) map[string]wireDeliveryRef {
+// 广播可用部分映射继续转发，定向快照按剩余预算处理查询错误。
+func (a *App) convDeliveryIDs(ctx context.Context, session string, f wire.Frame) (map[string]wireDeliveryRef, error) {
 	if !bytes.Contains(f.Payload, []byte(`"deliveryId":"`+wireDeliveryPrefix)) && !bytes.Contains(f.Payload, []byte(`"deliveryId":"`+noticeBatchPrefix)) {
-		return nil
+		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ids, err := a.deliveries.wireIDs(ctx, session)
 	if err != nil {
-		a.log.Warn("relay: 读送达编号失败，对话回显按 daemon 编号转给网页", zap.String("session", session), zap.Error(err))
-		return nil
+		a.log.Warn("relay: 读对话送达编号失败", zap.String("session", session), zap.Error(err))
+		return nil, err
 	}
 	for k, ref := range ids {
 		ref.fromName, ref.fromRole = a.deliverySender(ref.d)
@@ -91,15 +91,15 @@ func (a *App) convDeliveryIDs(session string, f wire.Frame) map[string]wireDeliv
 	// 通知背后的编号：按条目上的送达编号补上。查不到（升级前的历史条目、读库失败）就原样转发，帧不丢，只是没有小标签。
 	notices, err := a.noticeRefs.forSession(ctx, session)
 	if err != nil {
-		a.log.Warn("relay: 读通知编号失败，对话回显不带小标签", zap.String("session", session), zap.Error(err))
-		return ids
+		a.log.Warn("relay: 读对话通知编号失败", zap.String("session", session), zap.Error(err))
+		return ids, err
 	}
 	for noticeID, rec := range notices {
 		ref := ids[noticeID]
 		ref.notice = &rec
 		ids[noticeID] = ref
 	}
-	return ids
+	return ids, nil
 }
 
 // noticeFromRelay 说明这条对话条目是云鸢自己送来的话（提醒、决策结论），而不是别的对话里的智能体发来的。

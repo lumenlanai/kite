@@ -11,8 +11,6 @@
     "internal/daemon/proc_pty_common.go::ptySession.Stop::time.Sleep",
     "internal/daemon/proc_pty_common.go::ptySession.emitOutput::call:bumpAITitle",
     "internal/daemon/upgrade_defer.go::RelayLink.graceSleep::time.Sleep",
-    "internal/relay/autoupdate.go::App.handleUpgradeStatus::call:scheduleRetry",
-    "internal/relay/autoupdate.go::daemonUpgradeScheduler.scheduleRetry::time.AfterFunc",
     "internal/relay/remote_park.go::App.parkRemoteWrite::call:park",
     "internal/relay/remote_park.go::remoteParkRouter.park::time.AfterFunc",
     "internal/relay/remote_routing.go::App.scheduleRemoteTimeoutAfter::time.AfterFunc",

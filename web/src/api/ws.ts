@@ -30,7 +30,7 @@ import { useAgentReadinessStore } from '../stores/agentReadiness'
 import { useSessionPhaseStore } from '../stores/sessionPhase'
 import { toast } from '../composables/useToast'
 import { menuAnswerFailureMessage } from '../util/menuAnswerFailure'
-import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, GroupEvent, BotEvent } from '../wire/events'
+import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, GroupEvent, BotEvent, FileTreeDelta, FileTreeUnwatch } from '../wire/events'
 import { CapBotsV1, CapGroupsV1, SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
 import { decodeTermOutputBinary, encodeTermInputBinary } from '../wire/binary'
 import { TermAckThrottle } from '../util/termAckThrottle'
@@ -272,6 +272,7 @@ export class KiteSocket {
   private gitExecWaiters = new Map<string, (resp: GitExecResponse) => void>()
   private sessionStartListeners = new Set<(outcome: SessionStarted | SessionError) => void>()
   private sessionKillListeners = new Set<(result: SessionKillResult) => void>()
+  private fileTreeDeltaListeners = new Set<(delta: FileTreeDelta) => void>()
 
   newSessionRequestID(prefix = 'start'): string {
     const random = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -281,6 +282,18 @@ export class KiteSocket {
   onSessionStartOutcome(listener: (outcome: SessionStarted | SessionError) => void): () => void {
     this.sessionStartListeners.add(listener)
     return () => this.sessionStartListeners.delete(listener)
+  }
+
+  /** 目录的增量到了（订阅过的目录有文件增删改，或监听被收回）。 */
+  onFileTreeDelta(listener: (delta: FileTreeDelta) => void): () => void {
+    this.fileTreeDeltaListeners.add(listener)
+    return () => this.fileTreeDeltaListeners.delete(listener)
+  }
+
+  /** 退订一个目录的增量；没连上就算了（连接断开时电脑那边会放掉全部订阅）。 */
+  sendFileTreeUnwatch(payload: FileTreeUnwatch) {
+    if (import.meta.env.DEV && config.mock) return
+    this.send({ type: 'file.tree.unwatch', payload })
   }
 
   onSessionKillResult(listener: (result: SessionKillResult) => void): () => void {
@@ -789,6 +802,9 @@ export class KiteSocket {
       case 'attach.closed':
         // 接入被收回 / TTL 到期 / 远端断开：拆对应 PiP。
         this.attach.applyClosed(f.payload as Parameters<typeof this.attach.applyClosed>[0])
+        break
+      case 'file.tree.delta':
+        for (const listener of [...this.fileTreeDeltaListeners]) listener(f.payload as FileTreeDelta)
         break
       case 'file.tree.response':
       case 'file.stat.response':
@@ -1806,8 +1822,12 @@ export class KiteSocket {
         })
         return
       }
-      void import('./mockChat').then(async ({ mockSnapshot, mockReady, mockLatency }) => {
+      void import('./mockChat').then(async ({ mockSnapshot, mockReady, mockLatency, mockTailGate }) => {
         await mockReady()
+        // ?chatTailHold：电脑上的尾巴压住不回（之后由 __kiteReleaseTail 放出），或一直回「正忙」。
+        const gate = mockTailGate(sessionId, requestId, window)
+        if (gate === 'hold') return
+        if (gate === 'busy') return void setTimeout(() => this.conv.onSnapshotDenied({ sessionId, requestId, reason: 'mock_tail_pending' }), mockLatency())
         // ?sessionSync=reloadFail：头一次最新一窗照常回，之后的整窗重取一直没有回音（看「重新载入」失败那一行）。
         const plain = !window.beforeSeq && !window.afterSeq && !window.aroundSeq && !window.indexOnly && !window.record
         if (config.mockSessionSync === 'reloadFail' && plain && (mockSnapshotCalls.set(sessionId, (mockSnapshotCalls.get(sessionId) ?? 0) + 1).get(sessionId) ?? 0) > 1) return

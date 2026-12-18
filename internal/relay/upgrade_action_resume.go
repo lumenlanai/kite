@@ -21,6 +21,11 @@ type autoUpgradeResume struct {
 	At        time.Time       `json:"at"`
 	Result    string          `json:"result"`
 	Code      string          `json:"code,omitempty"`
+	AttemptID string          `json:"attemptId,omitempty"`
+	ListSize  int             `json:"listSize,omitempty"`
+	RunID     string          `json:"runId,omitempty"`
+	Owner     string          `json:"owner,omitempty"`
+	Shells    int             `json:"shells,omitempty"`
 	ListKey   string          `json:"listKey,omitempty"`
 	From      string          `json:"from,omitempty"`
 	To        string          `json:"to,omitempty"`
@@ -34,7 +39,7 @@ type autoUpgradeResume struct {
 func (s *SessionStore) finishAutoUpgradeResume(id, result, code string) (*autoUpgradeResume, error) {
 	var finished *autoUpgradeResume
 	_, err := s.updateSession(id, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
-		if next.AutoUpgradeResume == nil || next.AutoUpgradeResume.Result != upgradeResumePending {
+		if next.AutoUpgradeResume == nil || next.AutoUpgradeResume.Result != upgradeResumePending || next.AutoUpgradeResume.awaitingDispatch() {
 			return false
 		}
 		attempt := *next.AutoUpgradeResume
@@ -144,29 +149,6 @@ func (a *App) notifyUpgradeResumeFailed(owner, sessionID, code string, decidedAt
 		return err
 	}
 	return nil
-}
-
-// Reuse the durable outcome slot without a ListKey, so an exclusion can survive
-// relay restart and can never be selected for automatic resume.
-func (a *App) trackUpgradeExclusion(id, to string, now time.Time) error {
-	_, err := a.sessions.updateSession(id, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
-		if !next.Running || next.EndedAt != nil {
-			return false
-		}
-		if old := next.AutoUpgradeResume; old != nil {
-			switch old.Result {
-			case upgradeResumePlanned, upgradeResumePending:
-				return false
-			case upgradeResumeExcluded:
-				if old.To == to && now.Sub(old.DecidedAt) <= updatepolicy.UpgradeShutdownListTTL {
-					return false
-				}
-			}
-		}
-		next.AutoUpgradeResume = &autoUpgradeResume{Result: upgradeResumeExcluded, Code: "not_resumable", To: to, At: now, DecidedAt: now}
-		return true
-	})
-	return err
 }
 
 // Settle only when the excluded conversation has durably ended and the device

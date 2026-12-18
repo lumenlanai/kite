@@ -187,8 +187,8 @@ func (a *App) atPut(ctx context.Context, actor string, session Session, name, mi
 	if !a.attachmentScopeOK(actor, "", session.ID) {
 		return wire.SessionAttachmentResponse{}, errors.New("unavailable")
 	}
-	policy, allowed := a.fileGuardPolicy(actor, session.MachineID, session.Workspace, "file.put")
-	if !allowed {
+	policy, code := a.fileGuardPolicy(actor, session.MachineID, session.Workspace, "file.put")
+	if code != "" {
 		return wire.SessionAttachmentResponse{}, errors.New("unavailable")
 	}
 	owner, _, ownerErr := lookupMachineOwner(a.authn, session.MachineID)
@@ -296,7 +296,11 @@ func (a *App) postATSessionAttachments(c *gin.Context) {
 // resolveATInitial holds the delivery lane until every staged file is on the
 // session machine and the resolved paths have been stored with the delivery.
 func (a *App) resolveATInitial(candidate sessionDelivery) {
-	ctx, cancel := context.WithDeadline(context.Background(), candidate.CreatedAt.Add(sessionDeliveryReplayWindow))
+	ctx := context.Background()
+	cancel := func() {}
+	if base, started := replayBase(candidate); started {
+		ctx, cancel = context.WithDeadline(ctx, base.Add(sessionDeliveryReplayWindow))
+	}
 	defer cancel()
 	unlock, err := a.deliveryLanes.LockCtx(ctx, candidate.SessionID)
 	if err != nil {
@@ -339,7 +343,7 @@ func (a *App) resolveATInitial(candidate sessionDelivery) {
 			break
 		}
 		seen[id] = true
-		err = a.deliveries.db.QueryRowContext(ctx, `SELECT object_key,name,mime,size,expires_at FROM staged_attachments WHERE id=? AND owner=? AND ready=TRUE AND expires_at>?`, id, d.Owner, time.Now().UTC()).Scan(&key, &item.Name, &item.MIME, &item.Size, &item.Expires)
+		err = a.deliveries.db.QueryRowContext(ctx, `SELECT object_key,name,mime,size,expires_at FROM staged_attachments WHERE id=? AND owner=? AND ready=TRUE AND expires_at>?`, id, d.Owner, a.deliveries.timeNow().UTC()).Scan(&key, &item.Name, &item.MIME, &item.Size, &item.Expires)
 		if err != nil || !strings.HasPrefix(key, (fileXferKey(archiveUserID(d.Owner), "")+"/")) {
 			failure = &wire.AttachmentFailure{ID: id, Name: item.Name, Code: wire.DSRErrorAttachmentFailed}
 			break
@@ -445,14 +449,45 @@ func (a *App) sweepATAttachments(ctx context.Context, now time.Time) {
 }
 
 func (a *App) retryATInitial(d sessionDelivery) bool {
-	if !d.Initial || d.StagedAttachmentsResolved || len(d.StagedAttachmentIDs) == 0 || a.deliveries.timeNow().Sub(d.CreatedAt) >= sessionDeliveryReplayWindow {
+	if !d.Initial || d.StagedAttachmentsResolved || len(d.StagedAttachmentIDs) == 0 {
 		return false
 	}
-	if sess, ok := a.sessions.Get(d.SessionID); ok && sess.Running {
+	if base, started := replayBase(d); started && a.deliveries.timeNow().Sub(base) >= sessionDeliveryReplayWindow {
+		return false
+	}
+	sess, ok := a.sessions.Get(d.SessionID)
+	if ok && sess.Running && sess.Phase != wire.PhasePreparing {
 		a.launchATInitial(d)
 		return true
 	}
+	if ok && sess.EndedAt == nil && sess.Phase == wire.PhasePreparing {
+		a.renewATInitialLease(d)
+	}
 	return false
+}
+
+// renewATInitialLease keeps a first message's staged attachments alive while
+// its session is still starting (startup has no fixed limit). It renews only
+// leases with less than 30 minutes left, to one hour from now, and never
+// revives an expired one. Once the delivery settles renewal stops and the
+// attachments expire within the hour.
+func (a *App) renewATInitialLease(d sessionDelivery) {
+	if a.deliveries.db == nil {
+		return
+	}
+	now := a.deliveries.timeNow().UTC()
+	args := []any{now.Add(time.Hour), d.Owner}
+	marks := make([]string, 0, len(d.StagedAttachmentIDs))
+	for _, id := range d.StagedAttachmentIDs {
+		marks = append(marks, "?")
+		args = append(args, id)
+	}
+	args = append(args, now, now.Add(30*time.Minute))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := a.deliveries.db.ExecContext(ctx, `UPDATE staged_attachments SET expires_at=? WHERE owner=? AND id IN (`+strings.Join(marks, ",")+`) AND expires_at>? AND expires_at<?`, args...); err != nil {
+		a.log.Warn("first message attachment lease renewal failed", zap.String("session", d.SessionID), zap.Error(err))
+	}
 }
 
 func (a *App) launchATInitial(d sessionDelivery) {
@@ -467,11 +502,4 @@ func (a *App) launchATInitial(d sessionDelivery) {
 		defer unlock()
 		a.resolveATInitial(d)
 	}()
-}
-
-func atInitialReadyElapsed(d sessionDelivery, now time.Time) time.Duration {
-	if d.StagedResolvedAt != nil {
-		return now.Sub(*d.StagedResolvedAt)
-	}
-	return now.Sub(d.CreatedAt)
 }

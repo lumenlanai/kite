@@ -19,6 +19,11 @@
       "key": "internal/relay/conv_ingress.go::App.runConvLane::Reset",
       "category": "stream-consumer",
       "reason": "每会话对话帧通道的处理者：取帧后重置 30 秒空闲期限，空闲到期即回收通道并退出；随通道存在，不轮询、不读数据库。"
+    },
+    {
+      "key": "internal/relay/daemon_min_version.go::App.serveRestrictedDaemon::time.NewTicker",
+      "category": "conn-heartbeat",
+      "reason": "受限接入连接自己的 WebSocket Ping 心跳，与 conn.go writePump 同类；每条连接一个，随连接退出，不读写数据库。"
     }
   ]
 }

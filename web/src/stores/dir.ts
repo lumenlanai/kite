@@ -58,8 +58,9 @@ export const useDirStore = defineStore('dir', () => {
     loading.value = false
     timedOut.value = false
     awaiting.value = null
-    if (resp.error) {
-      error.value = resp.error
+    // 只带码不带原句的响应同样是错误（relay 拒绝回包只保证有码）。
+    if (resp.error || resp.errorCode) {
+      error.value = resp.error || resp.errorCode || ''
       errorCode.value = resp.errorCode ?? ''
       return
     }

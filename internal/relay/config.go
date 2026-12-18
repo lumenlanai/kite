@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/configenv"
 	"github.com/lumenlanai/kite/lib/containerprovider"
 	"github.com/lumenlanai/kite/lib/dialpolicy"
@@ -105,11 +107,16 @@ type tunnelPortRange struct{ first, last int }
 // Config 是 relay 的运行时配置。全部从环境变量加载，**禁硬编码**域名 / 名单
 // 生产模式（KITE_RELAY_ENV=prod）缺少关键配置时启动失败。
 type Config struct {
-	groupObjects     objectStorageConfig
-	identityConfig   ext.IdentityConfiguration
-	Edition          string
-	deployment       ext.DeploymentSettings
-	pluginConfigKeys map[string][]string
+	groupObjects         objectStorageConfig
+	identityConfig       ext.IdentityConfiguration
+	Edition              string
+	deployment           ext.DeploymentSettings
+	pluginConfigKeys     map[string][]string
+	addonIndexURL        string
+	addonDir             string
+	addonRunnerMode      string
+	addonRunnerURL       string
+	addonRunnerTokenFile string
 
 	CreatorUploadHosts         []string
 	CreatorOwnEnabled          bool
@@ -193,6 +200,7 @@ type Config struct {
 	// 比对它落后即下发 daemon.upgrade。
 	DaemonVersion       string
 	DaemonManualVersion string
+	DaemonMinVersion    string
 
 	// DaemonAutoupdate 是 fleet 自更新总开关（KITE_RELAY_DAEMON_AUTOUPDATE）。
 	// **默认关**（红线：签名链路全绿前默认关、仅自控内测机手动开）。开后 relay 才会在
@@ -532,6 +540,13 @@ func warnRetiredActionUsageConfig(log *zap.Logger) {
 
 // LoadConfig 从环境变量构建 Config 并做生产硬门校验。edition 由组合根在此之前定下（relayEdition），
 // 生产必填项里只属于某一版的那几项按它的能力判断。
+// daemonMinVersionFloor is the lowest value KITE_RELAY_DAEMON_MIN_VERSION may take: the
+// first release whose daemons announce wire.CapUpgradeStateInHeartbeat and report install
+// state in every heartbeat. The update executor no longer keeps the wait that older daemons
+// needed (holding the update while a conversation was active); retiring that wait is only
+// safe because every admitted daemon is at least this release.
+const daemonMinVersionFloor = "v0.49.0"
+
 func LoadConfig(edition ext.Edition) (*Config, error) {
 	// Retired names must fail before any other startup validation, including when
 	// the replacement is also configured. Never echo configuration values.
@@ -603,6 +618,7 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		DaemonReleaseBase:          strings.TrimRight(env("KITE_RELAY_DAEMON_RELEASE_BASE", ""), "/"),
 		DaemonVersion:              strings.TrimSpace(env("KITE_RELAY_DAEMON_VERSION", "")),
 		DaemonManualVersion:        strings.TrimSpace(env("KITE_RELAY_DAEMON_MANUAL_VERSION", "")),
+		DaemonMinVersion:           strings.TrimSpace(env("KITE_RELAY_DAEMON_MIN_VERSION", "")),
 		DaemonAutoupdate:           envBool("KITE_RELAY_DAEMON_AUTOUPDATE", false),
 		UpdateDelta:                envBool("KITE_RELAY_UPDATE_DELTA", true),
 		AgentStore:                 envBool("KITE_RELAY_AGENT_STORE", true),
@@ -730,7 +746,7 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	}
 
 	var err error
-	if err = cfg.loadMCPConfig(env); err != nil {
+	if err = loadRelayMCPConfig(cfg, env); err != nil {
 		return nil, err
 	}
 	if cfg.DBDSN, err = applyDBPasswordFile(cfg.DBDSN, env("KITE_RELAY_DB_PASSWORD_FILE", "")); err != nil {
@@ -850,6 +866,12 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	if err := loadBundledSettings(cfg); err != nil {
 		return nil, err
 	}
+	if cfg.DaemonMinVersion == "" && cfg.DaemonVersion != "" {
+		return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION is required with KITE_RELAY_DAEMON_VERSION")
+	}
+	if err := checkDaemonMinVersion(cfg); err != nil {
+		return nil, err
+	}
 	if v := cfg.DaemonManualVersion; v != "" {
 		if _, err := release.Compare(v, v); err != nil || release.Baseline(v) != v {
 			fmt.Fprintln(os.Stderr, "KITE_RELAY_DAEMON_MANUAL_VERSION ignored: invalid stable version")
@@ -869,7 +891,51 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	return cfg, nil
 }
 
-func (cfg *Config) loadMCPConfig(getenv func(string, string) string) error {
+type mcpPrivateUpstreamPolicy struct {
+	defaultScopes string
+	requireNone   bool
+}
+
+// checkDaemonMinVersion validates KITE_RELAY_DAEMON_MIN_VERSION against its floor and the target.
+func checkDaemonMinVersion(cfg *Config) error {
+	minimum := cfg.DaemonMinVersion
+	if minimum == "" {
+		return nil
+	}
+	if _, err := release.Compare(minimum, minimum); err != nil {
+		return fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION: %w", err)
+	}
+	if cmp, err := release.Compare(minimum, daemonMinVersionFloor); err != nil || cmp < 0 {
+		return fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION: %s", agenttext.T(agenttext.ZH, "relay.config.daemon_min_version_floor", agenttext.P{"floor": daemonMinVersionFloor}))
+	}
+	if cfg.DaemonVersion != "" {
+		if cmp, err := release.Compare(minimum, cfg.DaemonVersion); err != nil || cmp > 0 {
+			return fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION must be no higher than KITE_RELAY_DAEMON_VERSION")
+		}
+	}
+	return nil
+}
+
+func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpPrivateUpstreamPolicy) error {
+	cfg.addonIndexURL = strings.TrimSpace(getenv("KITE_ADDON_INDEX_URL", ""))
+	cfg.addonDir = strings.TrimSpace(getenv("KITE_ADDON_DIR", ""))
+	if cfg.addonDir == "" {
+		if executable, err := os.Executable(); err == nil {
+			cfg.addonDir = filepath.Join(filepath.Dir(executable), "addons")
+		}
+	}
+	cfg.addonRunnerMode = strings.TrimSpace(getenv("KITE_ADDON_RUNNER", "child"))
+	cfg.addonRunnerURL = strings.TrimSpace(getenv("KITE_ADDON_RUNNER_URL", ""))
+	cfg.addonRunnerTokenFile = strings.TrimSpace(getenv("KITE_ADDON_RUNNER_TOKEN_FILE", ""))
+	switch cfg.addonRunnerMode {
+	case "child", "off":
+	case "url":
+		if !addonRunnerURL(cfg.addonRunnerURL) {
+			return errors.New("invalid KITE_ADDON_RUNNER_URL")
+		}
+	default:
+		return errors.New("KITE_ADDON_RUNNER must be child, url or off")
+	}
 	switch getenv("KITE_OPS", "on") {
 	case "on":
 	case "off":
@@ -893,14 +959,21 @@ func (cfg *Config) loadMCPConfig(getenv func(string, string) string) error {
 		return fmt.Errorf("%s must be on or off", machineEgressKey)
 	}
 	const upstreamsKey = "KITE_RELAY_MCP_PRIVATE_UPSTREAMS"
-	if raw := strings.TrimSpace(getenv("KITE_RELAY_MCP_PRIVATE_UPSTREAMS", "")); raw != "" {
-		cfg.mcpPrivateUpstreams = make(map[string]bool)
+	raw := strings.TrimSpace(getenv("KITE_RELAY_MCP_PRIVATE_UPSTREAMS", ""))
+	if raw == "" {
+		raw = policy.defaultScopes
+	}
+	cfg.mcpPrivateUpstreams = make(map[string]bool)
+	if raw != "" && raw != "none" {
+		if policy.requireNone {
+			return errors.New("KITE_RELAY_MCP_PRIVATE_UPSTREAMS must be none in the cloud edition")
+		}
 		for _, scope := range strings.Split(raw, ",") {
 			switch scope = strings.TrimSpace(scope); scope {
 			case "org", "team", "user":
 				cfg.mcpPrivateUpstreams[scope] = true
 			default:
-				return fmt.Errorf("%s accepts org, team and user", upstreamsKey)
+				return fmt.Errorf("%s accepts org, team and user, or none by itself", upstreamsKey)
 			}
 		}
 	}

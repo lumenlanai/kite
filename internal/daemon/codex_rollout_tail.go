@@ -404,6 +404,9 @@ func (t *codexPanelTailer) follow(chain []string, rebuild bool) {
 		next, _ := readCodexRolloutMeta(chain[i+1])
 		t.replayPrefix(chain[i], next.BaseEndOrdinal)
 	}
+	if rebuild && t.sess != nil {
+		t.sess.convRebuildSettled()
+	}
 	last := chain[len(chain)-1]
 	t.chain = chain
 	t.nativeTail = nativeTail{path: last}
@@ -432,7 +435,11 @@ func (t *codexPanelTailer) follow(chain []string, rebuild bool) {
 
 // resync 接上 relay 给的续读点。补录从头开始时，Seed 已清掉 follow 时重放过的前缀：按链重放一次，再读最后一个文件。
 func (t *codexPanelTailer) resync() {
-	if t.sess.applyConvResync(&t.nativeTail) && t.offset == 0 && len(t.chain) > 1 {
+	if !t.sess.applyConvResync(&t.nativeTail) {
+		return
+	}
+	t.catchingUp = true
+	if t.offset == 0 && len(t.chain) > 1 {
 		replayCodexChain(t.sess, t.chain, func() bool { return t.sup != nil && t.sup.ctx.Err() != nil })
 	}
 }
@@ -562,7 +569,7 @@ func (t *codexPanelTailer) replayPrefix(path string, endOrdinal int64) bool {
 // prefixUnreadable 记下沿用的旧文件没能读全：这份记录的 End 不再报完整。
 func (t *codexPanelTailer) prefixUnreadable(path string) {
 	if t.sess != nil {
-		t.sess.convStream.markIncomplete(path)
+		t.sess.convStream.markIncomplete(path, "")
 	}
 }
 
