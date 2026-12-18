@@ -393,6 +393,11 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		c.readReleaseGate()
 		c.wakeUpgrade("m1")
 		waitUpdateFrame(t, cdc, wire.TypeSessionUpgradeDrain, "sClosing")
+		// The drain frame goes out while the executor still holds the lifecycle lock and has yet
+		// to decide on Force; take the lock once so that decision sees the session running and the
+		// rollout open, then close the rollout.
+		c.lockMachineLifecycle("m1")()
+		mcpCheck.True(t, len(forces(cdc)) == 0, "Force sent before the rollout closed")
 		mcpCheck.NoError(t, os.Remove(gate))
 		c.readReleaseGate()
 		_, _, err = c.sessions.DoneDurable("sClosing", wire.DSRErrorDaemonUpgrading, true)
