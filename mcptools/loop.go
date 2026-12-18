@@ -291,7 +291,7 @@ func LoopTools(remote bool, extraKinds ...string) []Tool {
 				"接手对话正在作答时返回 successor_waiting_question，交接尚未成立，等它答完再发起交接。" +
 				agenttext.T(agenttext.ZH, "tool.handoff_task.close_previous", nil) +
 				"用户在网页上已经确认过交接时，云鸢会在你的对话里给出 requestId：带上它和 summary 直接执行，不必再问用户。" +
-				"否则第一次调用只拿预览（谁接手、会不会关掉你），把它告诉用户、得到同意后只带 confirmationToken 再调一次；确认是幂等的。" +
+				coreText("tool.handoff_task.consent") + coreText("tool.consent.flow") +
 				"远程调用（不在任务的对话里）时必须给 taskId。",
 			InputSchema: obj(map[string]any{
 				"taskId":             str(64),
@@ -314,7 +314,7 @@ func LoopTools(remote bool, extraKinds ...string) []Tool {
 				"closeSessionIds 不给时：会话里仍在对话列表中的主持的对话与成员（在跑与否）都收起；给了就只收起列出的这些，没列出的保留（解除归属、继续存在；空数组 = 一个都不收起）。要全部收起就别传 closeSessionIds，不要只列在跑的——已关闭、还能继续的成员不在名单里就会留在对话列表里。" +
 				agenttext.T(agenttext.ZH, "tool.end_action.host_in_tidy", nil) +
 				"用户在网页上已经确认过结束时，云鸢会在你的对话里给出 requestId：带上它和 summary 直接执行，不必再问用户。" +
-				agenttext.T(agenttext.ZH, "tool.end_action.preview", nil) +
+				agenttext.T(agenttext.ZH, "tool.end_action.preview", nil) + coreText("tool.consent.flow") +
 				"已经结束的会话再结束只回现状。不在这个会话里调用时（远程，或你是派出它的另一个会话的主持的对话）必须给 actionId（tk_ 开头，取自 list_actions 的 companions）；这个会话自己的成员不能结束它。" +
 				agenttext.T(agenttext.ZH, "tool.end_action.remove_now", nil) +
 				agenttext.T(agenttext.ZH, "tool.end_action.read_after", nil),

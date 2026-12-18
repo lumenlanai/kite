@@ -119,6 +119,23 @@ func TestKiteSkillHasNoNewRetiredTerms(t *testing.T) {
 			t.Errorf("%s 的说明还按「已在线」讲授权范围", tool.Name)
 		}
 	}
+	// 要用户同意的工具只发卡：说明里不再教智能体「带确认票再调一次」。
+	surfaces := [][]Tool{AgentTools(), DossierTools(), ActionCreateTools(), LoopTools(true), GroupTools(), BotTools(), SSHServerTools(), AgentInstallTools(), RestartTools(), MachineUpdateTools()}
+	consent := 0
+	for _, tools := range surfaces {
+		for _, tool := range tools {
+			if !IsConsentTool(tool.Name) {
+				continue
+			}
+			consent++
+			if strings.Contains(tool.Description, "confirmationToken") || strings.Contains(tool.Description, "确认票") {
+				t.Errorf("%s 的说明还教智能体带确认票确认", tool.Name)
+			}
+		}
+	}
+	if consent < 20 {
+		t.Errorf("只找到 %d 件要用户同意的工具，工具面清单不全", consent)
+	}
 }
 
 func excerpt(skill map[string]any, path string) string {

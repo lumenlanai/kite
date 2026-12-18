@@ -223,8 +223,7 @@ func ActionCreateTools() []Tool {
 			Name:        UpdateDispatchPolicy,
 			Annotations: Mutating(),
 			Description: "修改账号的「派活分档」（整份替换，没写进 tiers 的档位视为删除；被会话启动设定或未收回的授权票引用的档位拒绝删除（tier_in_use，文案说明引用者，编号只在 MCP structuredContent.references），删除默认档会明确提示默认会被清空）。这会改变用户以后派活的默认，所以先预览、凭用户同意执行：" +
-				"第一次调用带 policy 与 expectedRevision（取自 get_dispatch_policy 的 revision；从没设置过就是 0），只拿预览（改前改后对照），把它告诉用户；" +
-				"用户明确同意后只带 confirmationToken 再调一次，确认是幂等的。预览之后别人改过 → conflict，重新读、重新预览。" +
+				coreText("tool.dispatch_policy.consent") + coreText("tool.consent.flow") +
 				"新增档位省略 key，由服务端生成；修改和改名保留 key，不允许自行指定新 key。label 是名称（1–40 字、新写或改名时同账号唯一，未改的存量名称原样保留），description 是用途说明（1–240 字）；最多 20 档。tiers 数组顺序就是排序；defaultTier 用 key 或名称、空串清空。新增时 agent 必填；已有档位三个派发取值都留空可取消配置而保留身份；model / effort 不填 = 智能体默认，取值用 list_action_options 里列出的原名。" +
 				"存的时候不判这台机器上现在能不能选——派发时才判，不可选会被拒绝（tier_option_unavailable）。",
 			InputSchema: obj(map[string]any{
