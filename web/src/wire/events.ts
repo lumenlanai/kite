@@ -7,6 +7,7 @@ export type { DSRErrorCode } from './dsrRegistry'
 // web 只认这套 schema；各家 agent 的差异在 daemon 侧 adapter 被抹平。
 
 import type { Cleanup } from '../api/storageTypes'
+import type { ApprovalFact, ApprovalKind, DecisionBrief } from './decisionCard'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
 import type {
   AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields, PluginOpsCatalogFields,
@@ -1409,11 +1410,7 @@ export interface DecisionView {
    * 界面按码出本语言的选项文案、点选回码。智能体自己发的卡不带，选项照原文显示、回原文。
    */
   optionCodes?: string[]
-  /**
-   * 只在提问卡（智能体用 request_review 发起）上有：结构化的「要定的点」。有它时卡面直接列出每一点与推荐，依据按点展开；
-   * 补充说明在 brief.note；此时 context 只是给旧客户端看的扁平全文。旧发起方只给 context，没有这个字段。
-   */
-  brief?: DecisionBrief
+  brief?: DecisionBrief // 提问卡的「要定的点」；有它时 context 只是给旧客户端看的扁平全文，补充说明在 brief.note
   context?: string
   sessionId?: string
   /** 这条待决项属于哪条行动（目前只有行动主持发问时带）；概览场景据此只数本行动的。 */
@@ -2081,36 +2078,13 @@ export interface CriteriaChangeView {
   outcome?: CriteriaOutcome
 }
 
-/**
- * 统一发卡（D-UNI）：要你本人同意的操作。前四种沿用原有字段；其余种类一律用 subject + facts 说清「对谁、做什么、会怎样」，
- * 卡面问题按 `approval.ask.<kind>[.<variant>]` 出话，事实逐条按 `approval.fact.<code>` 出话；认不出的种类用 question 原文兜底。
- */
-export type ApprovalKind =
-  | 'start_member' | 'raise_concurrency' | 'defaults_widen' | 'group_add_member'
-  | 'action_launch' | 'action_resume' | 'action_handoff' | 'action_end' | 'action_adopt' | 'dossier_change'
-  | 'companion_start' | 'session_start' | 'session_close' | 'session_remove'
-  | 'dispatch_policy' | 'dispatch_grant' | 'bot_delete' | 'agent_install'
-  | 'machine_update' | 'machine_restart' | 'machine_settings' | 'machine_purpose' | 'authz_revoke' | 'ssh_server'
-  // 以后加的新种类：卡面显示服务端的问题原文（裁定 #24）。
-  | (string & {})
-
-/** 卡上的一条事实：code 查文案，params 填空；tone=warn 的是会打断别人、删掉东西、花掉名额这类要你特别看一眼的。 */
-export interface ApprovalFact {
-  code: string
-  params?: Record<string, string | number>
-  tone?: 'warn'
-}
-
 /** 「同意才执行」的决定要做的事（relay 只给事实，文案在页面里按语言出）。 */
 export interface DecisionApproval {
   /** defaults_widen：智能体申请放宽新行动的默认（改成「不逐个问」和 / 或调高同时路数），不属于某一条行动（actionId 为空）；max 是现在的默认路数。 */
   kind: ApprovalKind
-  /** 统一发卡的种类才有：这件事作用在谁身上（显示名，取不到时为空，卡面换通用说法）。 */
-  subject?: string
-  /** 统一发卡的种类才有：发起那一刻冻结的事实，按顺序逐条显示。 */
-  facts?: ApprovalFact[]
-  /** 同一种类下的不同做法（如 action_resume 的 resume / handover / reopen），问题按 `<kind>.<variant>` 出话。 */
-  variant?: string
+  subject?: string // 统一发卡：作用在谁身上（显示名，取不到时为空）
+  facts?: ApprovalFact[] // 统一发卡：发起那一刻冻结的事实，按顺序逐条显示
+  variant?: string // 同一种类下的做法，问题按 `<kind>.<variant>` 出话
   actionId: string
   actionTitle?: string
   machine?: string
@@ -2124,29 +2098,10 @@ export interface DecisionApproval {
   to?: number
   /** defaults_widen：申请的审批方式（不改时没有）。 */
   mode?: 'ask' | 'auto'
-  /**
-   * 答复之后的结局：status=failed 的卡留在「等你决定」；retryable 为真时给「重试」。
-   * status：applying（已同意、正在执行）/ started / applied / failed / declined / expired / withdrawn。
-   * code=preview_stale：你同意之前情况已经变了，这次没执行（不可重试，请发起方重新发起）。
-   * status=unknown：执行了但没能确认是否生效（可能已生效）；可点重试，服务端先核对，已生效的不重复做。
-   * attempt：第几次执行（首次为 1，每次重试 +1）；网页按它合并接口回执与推送，旧的不覆盖新的（裁定 #25）。
-   */
+  /** 答复之后的结局：status=failed 的卡留在「等你决定」；retryable 为真时给「重试」。 */
+  // status 另有 unknown（没能确认是否生效，可重试）；attempt 是第几次执行，网页按它合并回执与推送、旧的不覆盖新的（裁定 #25）。
   outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string; attempt?: number }
 }
-
-/** 提问卡里要用户定的一点：一句话说要定什么，一句推荐，1–3 条依据。 */
-export interface DecisionPoint {
-  point: string
-  recommend: string
-  basis: string[]
-}
-export interface DecisionBrief {
-  points: DecisionPoint[]
-  /** 补充说明（可选，发问方的自由文字）。有 brief 的卡上 context 是给旧客户端看的扁平全文，界面不读它。 */
-  note?: string
-}
-/** 「都按推荐」按钮回给服务端的码；服务端把它换成逐条写明的答复原文再交给发问方。 */
-export const BRIEF_ACCEPT_CODE = 'brief.accept'
 
 /**
  * agent 调 request_review 发起的评审请求（daemon→relay→web，帧类型 review.request）。

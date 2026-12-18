@@ -5,7 +5,8 @@
 import { defineComponent, h, nextTick, onMounted, ref, type PropType } from 'vue'
 import DecisionCard from '../../components/agentloop/DecisionCard.vue'
 import type { Scene } from '../main'
-import type { DecisionBrief, DecisionView } from '../../wire/events'
+import type { DecisionView } from '../../wire/events'
+import type { DecisionBrief } from '../../wire/decisionCard'
 
 const now = Date.now()
 const iso = (offsetMin: number) => new Date(now + offsetMin * 60000).toISOString()

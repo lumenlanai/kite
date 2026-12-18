@@ -1,7 +1,8 @@
 // 统一发卡（D-UNI）的卡面怎么说：纯函数。relay 只给种类、对象名、事实码与结局码，文案一律在这里按界面语言查。
 // 认不出的种类 / 事实码 / 结局码都不显示码本身：种类认不出用服务端的问题原文兜底，事实认不出就不画那一行，
 // 结局认不出落「执行时出了问题」。
-import type { ApprovalFact, ApprovalKind, DecisionApproval, DecisionView } from '../wire/events'
+import type { DecisionApproval, DecisionView } from '../wire/events'
+import type { ApprovalFact, ApprovalKind } from '../wire/decisionCard'
 import { messages, type MessageKey } from '../i18n/messages'
 import { locale, t } from '../i18n'
 
