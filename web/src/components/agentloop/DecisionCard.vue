@@ -38,6 +38,7 @@ import { WORKFLOW_WAIT_KEYS } from '../../api/workflows'
 import { workflowReplyActions, workflowReplyNeedsNote } from '../../util/workflowDecision'
 import { isAdminOpDecision } from '../../util/adminOpDecision'
 import { approvalFailed, approvalOutcomeText } from '../../util/approvalOutcome'
+import { approvalAsk, approvalFactLines, approvalState, approvalStateText, isUnifiedApproval } from '../../util/approvalCard'
 import { decisionsHook, opsDeskHook, secretsHook } from '@lumenlanai/kite-web/hooks'
 
 // local：对话视图（轻松模式）里的审批 / 提问也画成这张卡，但答复不走「等你决定」的服务端流程，
@@ -195,6 +196,8 @@ const askedLabel = computed(() => {
 const remain = computed(() => {
   // 申请默认 7 天到期：按分钟倒数没有意义，申请卡不显示。
   if (isCrit.value) return ''
+  // 已经有结局的卡不再倒数。
+  if (d.value.status !== 'pending') return ''
   const iso = d.value.expiresAt
   if (!iso) return ''
   const ms = Date.parse(iso)
@@ -208,9 +211,16 @@ const remain = computed(() => {
 // 不给自由答复框——只有同意（options[0]）与不同意（options[1]）两个答案。
 const approval = computed(() => d.value.approval)
 const approvalAction = computed(() => approval.value?.actionTitle?.trim() || t('decision.approval.fallbackAction'))
+// 统一发卡（D-UNI）的种类：问题按种类出话、下面逐条列事实；认不出的种类走下面原有的说法或服务端原文。
+const unified = computed(() => isUnifiedApproval(approval.value))
+const approvalFacts = computed(() => (unified.value ? approvalFactLines(approval.value?.facts) : []))
+// 答复之后、不是失败的结局（执行中 / 已完成 / 没同意 / 到期 / 撤回）：在原位翻成一句话，卡片大小不变，点「知道了」才收起。
+const approvalSettledText = computed(() => (approval.value && !failedApproval.value ? approvalStateText(d.value) : ''))
+const approvalSettledState = computed(() => (approval.value ? approvalState(d.value) : 'pending'))
 const approvalQuestion = computed(() => {
   const a = approval.value
   if (!a) return ''
+  if (unified.value) return approvalAsk(a)
   if (a.kind === 'raise_concurrency') return t('decision.approval.raise', { action: approvalAction.value, from: a.max, to: a.to ?? a.max })
   if (a.kind === 'defaults_widen') {
     // 一份申请可能同时改审批方式和同时路数；路数不改时 to 为空。
@@ -230,7 +240,7 @@ const approvalQuestion = computed(() => {
   return t('decision.approval.start', { action: approvalAction.value, machine: target, agent: agentKeyDisplay(shown, id) })
 })
 // 默认设置的申请不属于某一条行动，没有「在跑几路」可说。
-const approvalLoad = computed(() => (approval.value && approval.value.kind !== 'defaults_widen' ? t('decision.approval.load', { m: approval.value.running, n: approval.value.max }) : ''))
+const approvalLoad = computed(() => (approval.value && !unified.value && approval.value.kind !== 'defaults_widen' ? t('decision.approval.load', { m: approval.value.running, n: approval.value.max }) : ''))
 const approvalGoal = computed(() => (approval.value?.kind === 'start_member' ? approval.value.goal?.trim() || '' : ''))
 const approveAnswer = computed(() => cardItems.value[0]?.value || '')
 const declineAnswer = computed(() => cardItems.value[1]?.value || '')
@@ -565,7 +575,7 @@ function wfReply(action: string) {
       </div>
     </div>
   </article>
-  <article v-else class="dc" :class="{ 'dc-crit': isCrit, 'dc-flow': isActionAsk, 'dc-settled': settled, 'dc-local': !!local }" data-testid="decision-card" :data-kind="kind" :aria-busy="busy || undefined">
+  <article v-else class="dc" :class="{ 'dc-crit': isCrit, 'dc-flow': isActionAsk, 'dc-settled': settled || !!approvalSettledText, 'dc-local': !!local }" data-testid="decision-card" :data-kind="kind" :aria-busy="busy || undefined">
     <div class="dc-meta">
       <span v-if="actionCodename" class="dc-action" data-testid="decision-action">{{ t('actionCodename.decisionFrom', { name: actionCodename }) }}</span>
       <span v-else-if="isActionAsk" v-full-text="aaAction ? t('actionAsk.from', { name: aaAction }) : t('actionAsk.fromFallback')" class="dc-action" data-testid="decision-action-ask">{{ aaAction ? t('actionAsk.from', { name: aaAction }) : t('actionAsk.fromFallback') }}</span>
@@ -578,6 +588,9 @@ function wfReply(action: string) {
     <slot name="detail" />
     <div v-if="approvalLoad" class="dc-line" data-testid="decision-approval-load">{{ approvalLoad }}</div>
     <div v-if="approvalGoal" v-full-text="t('decision.forGoal', { goal: approvalGoal })" class="dc-line" data-testid="decision-approval-goal">{{ t('decision.forGoal', { goal: approvalGoal }) }}</div>
+    <ul v-if="approvalFacts.length" class="dc-facts" tabindex="0" data-testid="decision-approval-facts">
+      <li v-for="(f, i) in approvalFacts" :key="i" :data-tone="f.warn ? 'warn' : undefined">{{ f.text }}</li>
+    </ul>
     <ul v-if="isCrit && changeRows.length" class="dc-diff" tabindex="0" :aria-label="t('decision.criteria.changesLabel', { n: changeRows.length })" data-testid="decision-criteria-changes">
       <li v-for="(c, i) in changeRows" :key="i" :data-op="c.op">
         <span class="dc-diff-op">{{ t(`decision.criteria.${c.op}` as MessageKey) }}</span>
@@ -619,7 +632,14 @@ function wfReply(action: string) {
       <p class="dc-outcome" data-outcome="failed" role="status" data-testid="decision-approval-outcome">{{ failedOutcome }}</p>
       <div class="dc-actions dc-settled-act">
         <button v-if="d.approval?.outcome?.retryable" type="button" class="dc-send" :disabled="busy" data-testid="decision-approval-retry" @click="retryApproval">{{ t('approval.retry') }}</button>
-        <button type="button" class="dc-dismiss" data-testid="decision-approval-ack" @click="acknowledge">{{ t('approval.dismiss') }}</button>
+        <button type="button" :class="d.approval?.outcome?.retryable ? 'dc-dismiss' : 'dc-send'" data-testid="decision-approval-ack" @click="acknowledge">{{ t('approval.dismiss') }}</button>
+      </div>
+    </template>
+
+    <template v-else-if="approvalSettledText">
+      <p class="dc-outcome" :data-outcome="approvalSettledState" role="status" data-testid="decision-approval-state">{{ approvalSettledText }}</p>
+      <div class="dc-actions dc-settled-act">
+        <button type="button" class="dc-send" :disabled="approvalSettledState === 'applying'" data-testid="decision-approval-ack" @click="acknowledge">{{ t('approval.dismiss') }}</button>
       </div>
     </template>
 
@@ -655,7 +675,7 @@ function wfReply(action: string) {
       </Teleport>
     </div>
 
-    <div v-if="!settled && !failedApproval && !local && !isBotResult" class="dc-input">
+    <div v-if="!settled && !failedApproval && !approvalSettledText && !local && !isBotResult" class="dc-input">
       <textarea
         v-if="!approval"
         v-model="draft"
@@ -745,6 +765,13 @@ function wfReply(action: string) {
 .dc-flow .dc-input { margin-top: 0; }
 .dc-outcome { flex: none; margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--paper-3); color: var(--ink-2); font-size: 12.5px; line-height: 1.6; text-wrap: pretty; line-break: strict; }
 .dc-outcome[data-outcome='applied'] { background: var(--teal-wash); color: var(--teal-ink); }
+.dc-outcome[data-outcome='done'] { background: var(--teal-wash); color: var(--teal-ink); }
+/* 统一发卡的事实清单：一条一项，长的换行；会打断别人、删东西这类用提醒色。整块在卡内滚动，不撑高卡片。 */
+.dc-facts { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 6px 10px; list-style: none; display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--paper); font-size: 12.5px; line-height: 1.55; color: var(--ink-2); outline: none; }
+.dc-facts:focus-visible { box-shadow: 0 0 0 2px var(--azure-soft); }
+.dc-facts li { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; line-break: strict; }
+.dc-facts li[data-tone='warn'] { color: var(--gold-ink); }
+.dc-settled .dc-facts { opacity: 0.75; }
 .dc-outcome[data-outcome='stale'], .dc-outcome[data-outcome='failed'] { background: var(--gold-wash); color: var(--gold-ink); }
 .dc .dc-settled-act { margin-top: auto; justify-content: flex-end; }
 .dc-unknown-body { flex: none; margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-2); text-wrap: pretty; line-break: strict; }

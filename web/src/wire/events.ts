@@ -2076,10 +2076,34 @@ export interface CriteriaChangeView {
   outcome?: CriteriaOutcome
 }
 
+/**
+ * 统一发卡（D-UNI）：要你本人同意的操作。前四种沿用原有字段；其余种类一律用 subject + facts 说清「对谁、做什么、会怎样」，
+ * 卡面问题按 `decision.approval.ask.<kind>` 出话，事实逐条按 `decision.approval.fact.<code>` 出话；认不出的种类用 question 原文兜底。
+ */
+export type ApprovalKind =
+  | 'start_member' | 'raise_concurrency' | 'defaults_widen' | 'group_add_member'
+  | 'action_launch' | 'action_resume' | 'action_handoff' | 'action_end' | 'action_adopt' | 'dossier_change'
+  | 'companion_start' | 'session_start' | 'session_close' | 'session_remove'
+  | 'dispatch_policy' | 'dispatch_grant' | 'bot_delete' | 'agent_install'
+  | 'machine_update' | 'machine_restart' | 'machine_settings' | 'machine_purpose' | 'authz_revoke' | 'ssh_server'
+
+/** 卡上的一条事实：code 查文案，params 填空；tone=warn 的是会打断别人、删掉东西、花掉名额这类要你特别看一眼的。 */
+export interface ApprovalFact {
+  code: string
+  params?: Record<string, string | number>
+  tone?: 'warn'
+}
+
 /** 「同意才执行」的决定要做的事（relay 只给事实，文案在页面里按语言出）。 */
 export interface DecisionApproval {
   /** defaults_widen：智能体申请放宽新行动的默认（改成「不逐个问」和 / 或调高同时路数），不属于某一条行动（actionId 为空）；max 是现在的默认路数。 */
-  kind: 'start_member' | 'raise_concurrency' | 'defaults_widen'
+  kind: ApprovalKind
+  /** 统一发卡的种类才有：这件事作用在谁身上（显示名，取不到时为空，卡面换通用说法）。 */
+  subject?: string
+  /** 统一发卡的种类才有：发起那一刻冻结的事实，按顺序逐条显示。 */
+  facts?: ApprovalFact[]
+  /** 同一种类下的不同做法（如 action_resume 的 resume / handover / reopen），问题按 `<kind>.<variant>` 出话。 */
+  variant?: string
   actionId: string
   actionTitle?: string
   machine?: string
@@ -2093,7 +2117,11 @@ export interface DecisionApproval {
   to?: number
   /** defaults_widen：申请的审批方式（不改时没有）。 */
   mode?: 'ask' | 'auto'
-  /** 答复之后的结局：status=failed 的卡留在「等你决定」；retryable 为真时给「重试」。 */
+  /**
+   * 答复之后的结局：status=failed 的卡留在「等你决定」；retryable 为真时给「重试」。
+   * status：applying（已同意、正在执行）/ started / applied / failed / declined / expired / withdrawn。
+   * code=preview_stale：你同意之前情况已经变了，这次没执行（不可重试，请发起方重新发起）。
+   */
   outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string }
 }
 
