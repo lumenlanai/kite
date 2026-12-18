@@ -52,11 +52,6 @@ type ArgError struct {
 	Guidance  string    `json:"guidance,omitempty"`
 }
 
-var confirmationGuidance = agenttext.NewCatalog(
-	[]byte(`{"argcheck.confirmation_only":"确认时只带 confirmationToken，不要同时带其它字段。"}`),
-	[]byte(`{"argcheck.confirmation_only":"To confirm, send only confirmationToken and omit all other fields."}`),
-)
-
 func (e *ArgError) Error() string { return e.Code }
 func (e *ArgError) Message() string {
 	if e.Code != "invalid_arguments" {
@@ -107,7 +102,7 @@ func newError(tool Tool, args map[string]any, problems ...Problem) *ArgError {
 		for _, problem := range problems {
 			if problem.Issue == "one_of" {
 				e.Example = map[string]any{"confirmationToken": token}
-				e.Guidance = confirmationGuidance.Text(agenttext.ZH, "argcheck.confirmation_only", nil) + e.Guidance
+				e.Guidance = agenttext.T(agenttext.ZH, "argcheck.confirmation_only", nil) + e.Guidance
 				break
 			}
 		}

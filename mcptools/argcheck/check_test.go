@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lumenlanai/kite/mcptools"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/mcptools/argcheck"
 )
 

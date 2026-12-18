@@ -1,6 +1,7 @@
 {
   "baseline": "d8780cd1d712b39fabcf2686199dae76cd875845",
   "lanes": {
-    "W": {"newFunctions": 0, "netTestLines": 13, "maxNetTestLines": 13, "reason": "网页两处修复各补一条断言：模型清单不再重复读取、不可点的标签不带 tabindex"}
+    "W": {"newFunctions": 0, "netTestLines": 13, "maxNetTestLines": 13, "reason": "网页两处修复各补一条断言：模型清单不再重复读取、不可点的标签不带 tabindex"},
+    "K": {"newFunctions": 0, "netTestLines": 38, "maxNetTestLines": 40, "reason": "确认失败的重试示例只带确认码：改为外部测试包后补一条断言，并核对登记工具的示例"}
   }
 }
