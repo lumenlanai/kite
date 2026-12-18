@@ -458,6 +458,50 @@ func purgeTicketsNamingArchiveTx(ctx context.Context, tx *sql.Tx, owner, archive
 		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','id',?)) ORDER BY t.id`, owner, archiveID)
 }
 
+// compat: T-07
+func purgeTicketArchivesNamingSessionTx(ctx context.Context, tx *sql.Tx, owner, session string) ([]string, error) {
+	ctx = dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
+	rows, err := tx.QueryContext(ctx, `SELECT t.items, t.job FROM storage_cleanup_tickets t WHERE t.owner=? AND `+convActivePurgeTicket+`
+		AND JSON_CONTAINS(t.items, JSON_OBJECT('kind','archive','path',?))`, owner, session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := make(map[string]bool)
+	var ids []string
+	for rows.Next() {
+		var rawItems, rawResults []byte
+		if err := rows.Scan(&rawItems, &rawResults); err != nil {
+			return nil, err
+		}
+		var items []storageFileItem
+		if err := json.Unmarshal(rawItems, &items); err != nil {
+			return nil, err
+		}
+		var results []storageCleanupResult
+		if len(rawResults) != 0 {
+			if err := json.Unmarshal(rawResults, &results); err != nil {
+				return nil, err
+			}
+		}
+		byKey := make(map[string]storageCleanupResult, len(results))
+		for _, result := range results {
+			byKey[storageResultKey(result)] = result
+		}
+		for _, item := range items {
+			if item.Kind != "archive" || item.Path != session || seen[item.ID] {
+				continue
+			}
+			result := byKey[storageItemKey(item)]
+			if result.State != "purged" && !result.Exhausted {
+				ids = append(ids, item.ID)
+				seen[item.ID] = true
+			}
+		}
+	}
+	return ids, rows.Err()
+}
+
 // convArchiveUploadAllowed holds the session's stream for an archive upload,
 // the lock a deletion ticket takes first. The upload is refused when the stream
 // is frozen or deleted, or a live purge ticket of either owner names the

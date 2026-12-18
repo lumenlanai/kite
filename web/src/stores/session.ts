@@ -985,14 +985,19 @@ export const useSessionStore = defineStore('session', () => {
         ensure(sid)
         // 累计 / 记录本 turn 用量。
         const done = f.payload as TurnDone
-        recordUsage(sid, done)
+        const noAgent = done.code === 'no_agent_turn'
+        if (!noAgent) recordUsage(sid, done)
         useSessionPhaseStore().applyTurnDone(done)
         // 仅当前 generation 的完成能结束本轮 / 设置子智能体屏障。旧轮迟到 done 仍保留其用量，
         // 但不能把已开始的新轮误判完成，也不能把新轮后续 active update 全挡掉。
         if (settleTurn(sid, done.generation)) {
-          activityPhases[sid] = 'completed'
-          // git 卡刷新信号：当前 headless 轮明确结束才标 stale。
-          useGitStatusStore().markStale(sid)
+          if (noAgent) {
+            delete activityPhases[sid]
+          } else {
+            activityPhases[sid] = 'completed'
+            // git 卡刷新信号：当前 headless 轮明确结束才标 stale。
+            useGitStatusStore().markStale(sid)
+          }
         }
         break
       }

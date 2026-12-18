@@ -245,6 +245,9 @@ func (srv *mcpServer) serveToolSignal(conn net.Conn, ask toolSignalAsk, accepted
 	reply := []byte(`{"ok":false}` + "\n")
 	if _, err := srv.identities.verifyAt(ask.sessionID, ask.sessionKey, conn, acceptedAt); err == nil {
 		if sink, ok := srv.del.(toolSignalSink); ok {
+			if link, ok := srv.del.(*RelayLink); ok && link.sup != nil && ask.sig.Event == convproj.ToolPre {
+				link.sup.confirmEnterTurn(ask.sessionID)
+			}
 			sink.observeToolSignal(ask.sessionID, ask.sig)
 			reply = []byte(`{"ok":true}` + "\n")
 		}

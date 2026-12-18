@@ -858,7 +858,7 @@ export interface TurnStarted {
 }
 
 /**
- * 一个 turn（一问一答轮次）完成；会话仍存活、可接下一句。
+ * 一个 turn（一问一答轮次）完成；会话仍存活、可接下一句。code 为 no_agent_turn 表示终端回车结束，智能体没有开轮。
  *
  * 用量字段：claude `result` 自带成本 / 用量 / 上下文窗口，随 turn 收尾透出，
  * web 据此显「用量 / 成本 / 上下文占用」（常驻面板，胜过 TUI 临时 /usage 弹窗）。

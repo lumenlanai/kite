@@ -1,17 +1,30 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import { durationText, leadRetryReasonText } from './leadCallText'
-import { listHeadlessCalls, stopHeadlessCall, type HeadlessCall, type LeadInvocation } from '../../api/actionCenter'
+import { listHeadlessCalls, stopHeadlessCall, type ActionProject, type HeadlessCall, type LeadInvocation } from '../../api/actionCenter'
 import { t } from '../../i18n'
+import { terminalStates } from './labels'
 
 /** 在跑的调用要读的外部状态：都由行动中心页面提供。 */
 export interface RunningCallsDeps {
   leadInvocations: Readonly<Ref<LeadInvocation[]>>
   machineName: (id: string) => string
   selectedId: Readonly<Ref<string>>
+  selectedProject: Readonly<Ref<ActionProject | null>>
 }
 
 export function useRunningCalls(deps: RunningCallsDeps) {
-  const { leadInvocations, machineName, selectedId } = deps
+  const { leadInvocations, machineName, selectedId, selectedProject } = deps
+
+  // 在跑的调用只用于选中的、进行中的受控行动：没选中或已到终态时不拉，免得白白占请求。
+  const pollWanted = computed(() => {
+    const p = selectedProject.value
+    return !!selectedId.value && !!p && p.id === selectedId.value && !terminalStates.includes(p.state)
+  })
+  // 选中的受控行动进入「进行中」那一刻读一次；之后按 5 秒一拍。
+  watch(
+    () => (pollWanted.value ? selectedId.value : ''),
+    (id) => { if (id) void refreshRunningCalls() },
+  )
 
   // 这一刻真的在跑的一次性调用：领队评估、目标选择、无人值守执行都走它，
   // 没有会话、不在机群树里。不可见就是不可管理，所以它在流的末尾有一条活动指示，并且只给一个
@@ -141,7 +154,7 @@ export function useRunningCalls(deps: RunningCallsDeps) {
         return
       }
       nowTick.value = Date.now()
-      if (document.visibilityState !== 'hidden' && !stoppingCallId.value) {
+      if (document.visibilityState !== 'hidden' && !stoppingCallId.value && pollWanted.value) {
         void refreshRunningCalls()
       }
     }, 5_000)

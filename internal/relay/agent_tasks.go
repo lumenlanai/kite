@@ -143,7 +143,10 @@ func (a *App) decorateSessionTask(s Session) Session {
 	}
 	view := &sessionTaskView{ID: t.ID, Title: t.Title, Role: taskRoleOf(t, s), MainSessionID: t.MainSessionID, Ended: t.EndedAt != nil, Codename: t.Codename, Lane: s.TaskLane, LaunchClient: t.LaunchClient, owner: t.Owner}
 	if s.TaskLane != "" && a.dossier != nil {
-		if l, found, err := a.dossier.GetLane(context.Background(), t.Owner, t.ID, s.TaskLane); err == nil && found {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		l, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, s.TaskLane)
+		cancel()
+		if err == nil && found {
 			view.Coordinator = l.Role == "coordinator"
 		}
 	}

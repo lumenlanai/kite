@@ -54,6 +54,7 @@ type fleetWireBuild struct {
 }
 
 type fleetSentState struct {
+	round  uint64
 	valid  bool
 	core   [32]byte
 	vol    map[string][32]byte
@@ -119,9 +120,19 @@ func splitFleetForWire(s fleetSnapshot) fleetWireBuild {
 	return build
 }
 
-// sendFleetTo must run with fleetSendMu held. Fingerprints track only frames
+func (a *App) sendFleetBuilt(c *wsConn, round uint64, legacy wire.Frame, build *fleetWireBuild) {
+	c.fleetSendMu.Lock()
+	defer c.fleetSendMu.Unlock()
+	if round < c.fleetSent.round {
+		return
+	}
+	a.sendFleetTo(c, legacy, build)
+	c.fleetSent.round = round
+}
+
+// sendFleetTo must run with c.fleetSendMu held. Fingerprints track only frames
 // successfully queued for this connection.
-func (a *App) sendFleetTo(c *wsConn, legacy func() (wire.Frame, bool), build func() *fleetWireBuild) {
+func (a *App) sendFleetTo(c *wsConn, legacy wire.Frame, b *fleetWireBuild) {
 	enqueue := func(kind string, frame wire.Frame) bool {
 		if !c.enqueue(frame) {
 			return false
@@ -135,9 +146,7 @@ func (a *App) sendFleetTo(c *wsConn, legacy func() (wire.Frame, bool), build fun
 		return true
 	}
 	if !c.fleetDelta {
-		if frame, ok := legacy(); ok {
-			enqueue("legacy", frame)
-		}
+		enqueue("legacy", legacy)
 		return
 	}
 	send := func(kind string, typ wire.Type, payload any) bool {
@@ -145,7 +154,6 @@ func (a *App) sendFleetTo(c *wsConn, legacy func() (wire.Frame, bool), build fun
 		return err == nil && enqueue(kind, frame)
 	}
 
-	b := build()
 	if b.vol == nil {
 		return // This view could not be serialized.
 	}
