@@ -355,6 +355,9 @@ func (a *App) approvalToolResult(t AgentTask, d AgentDecision, hint string) map[
 		out["running"], out["maxConcurrent"] = ap.Payload.Running, ap.Payload.Max
 		if ap.Outcome != nil {
 			out["outcome"] = ap.Outcome
+			if approvalCanRetry(ap.Outcome) {
+				out["hint"] = approvalRetryHint()
+			}
 			switch ap.Outcome.Status {
 			case "started":
 				out["status"] = "started"
@@ -1205,6 +1208,9 @@ func (s *actionGrantStore) rawReplaceApprovalOutcomeCA2(ctx context.Context, id 
 	s.approvals[id] = ap
 	return true, nil
 }
+
+// approvalRetryHint：告诉发起方凭原卡重试，不必再请用户批一次。
+func approvalRetryHint() string { return agenttext.T(agenttext.ZH, "approval.retry_hint", nil) }
 
 func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID string) (any, error) {
 	if decisionID == "" || len(decisionID) > 160 {
