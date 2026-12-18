@@ -794,13 +794,10 @@ func (a *App) storeLoopEventContext(parent context.Context, owner, kind string, 
 }
 
 func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string) {
-	detail := map[string]any{"status": d.Status, "question": textx.TruncRunes(d.Question, 200)}
+	detail := a.decisionEventDetail(d)
 	if d.Status == decisionAnswered {
 		detail["answer"] = d.Answer
 		detail["answeredBy"] = d.ResolvedBy
-	}
-	if ap, ok := a.approvalOf(d.ID); ok && approvalCanRetry(ap.Outcome) {
-		detail["outcome"], detail["hint"] = ap.Outcome, approvalRetryHint()
 	}
 	var sess *Session
 	if _, bot := opsBotRunID(d.SessionID); bot {

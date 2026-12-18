@@ -17,6 +17,7 @@ import (
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
+	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -948,6 +949,15 @@ func approvalCanRetry(o *actionApprovalOutcome) bool {
 
 // approvalRetryHint：告诉发起方凭原卡重试，不必再请用户批一次。
 func approvalRetryHint() string { return agenttext.T(agenttext.ZH, "approval.retry_hint", nil) }
+
+// decisionEventDetail 是待决项事件的基本内容；同意后可重试失败的卡另带结局与凭原卡重试的指引。
+func (a *App) decisionEventDetail(d AgentDecision) map[string]any {
+	detail := map[string]any{"status": d.Status, "question": textx.TruncRunes(d.Question, 200)}
+	if ap, ok := a.approvalOf(d.ID); ok && approvalCanRetry(ap.Outcome) {
+		detail["outcome"], detail["hint"] = ap.Outcome, approvalRetryHint()
+	}
+	return detail
+}
 
 func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID string) (any, error) {
 	if decisionID == "" || len(decisionID) > 160 {

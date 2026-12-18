@@ -198,7 +198,7 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 	}
 	a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: "sLead", RunID: "run-after-update", MachineID: "m1", Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, StartedBy: "userA"}))
 	a.enterUnhosted(ctx, head())
-	if s, _ := a.sessions.Get("sLead"); s.RunID != "run-after-update" || s.TaskID != id || head().State != actionStateUnhosted {
+	if s, _ := a.sessions.Get("sLead"); !s.Running || s.TaskID != id || head().State != actionStateUnhosted {
 		t.Fatalf("host was not resumed into an unhosted session: %+v %q", s, head().State)
 	}
 	replayed, err := call(sessiontools.DispatchLane, retryArgs)
