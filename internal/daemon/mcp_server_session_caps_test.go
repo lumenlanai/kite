@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -955,15 +956,33 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			// for conversation tools. Registering a new connection must be able to proceed.
 			key, _ := s.hubToolsKey(withMCPHandshake(ctx))
 			s.storeHubTools(key, []json.RawMessage{json.RawMessage(`{"name":"old_tool"}`)})
+			// A goroutine parked on a mutex is not durably blocked: while the lock is held the
+			// bubble can neither Wait nor advance its clock, so yield instead.
+			yieldUntil := func(done func() bool) bool {
+				for range 100000 {
+					if done() {
+						return true
+					}
+					runtime.Gosched()
+				}
+				return done()
+			}
 			s.conversationTools.mu.Lock()
 			released := make(chan struct{})
 			go func() { release(); close(released) }()
-			synctest.Wait()
+			if !yieldUntil(func() bool {
+				s.hubToolsMu.Lock()
+				defer s.hubToolsMu.Unlock()
+				_, kept := s.hubTools[sid]
+				return !kept
+			}) {
+				t.Error("the last release did not reach the conversation catalog")
+			}
 			newRelease := make(chan func(), 1)
 			go func() { newRelease <- startEmitter() }()
 			var closeNew func()
-			select {
-			case closeNew = <-newRelease:
+			if yieldUntil(func() bool { return len(newRelease) > 0 }) {
+				closeNew = <-newRelease
 				state.mu.Lock()
 				version, currentGen := state.version, state.gens[sid]
 				state.mu.Unlock()
@@ -971,7 +990,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 				if !saved {
 					t.Error("new connection could not write services while the old one released")
 				}
-			case <-time.After(3 * time.Second):
+			} else {
 				t.Error("new emitter blocked on the conversation catalog lock")
 			}
 			s.conversationTools.mu.Unlock()

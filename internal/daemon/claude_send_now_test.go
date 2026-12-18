@@ -242,16 +242,14 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 			awaitFrame := func(accept func(wire.Frame) bool) {
 				t.Helper()
 				timeout := time.After(3 * time.Second)
-				var seen []string
 				for {
 					select {
 					case f := <-link.send:
 						if accept(f.Frame) {
 							return
 						}
-						seen = append(seen, string(f.Frame.Type)+" "+string(f.Frame.Payload))
 					case <-timeout:
-						t.Fatalf("terminal/delivery frame did not arrive; other frames: %s", strings.Join(seen, " | "))
+						t.Fatal("terminal/delivery frame did not arrive")
 					}
 				}
 			}
@@ -399,7 +397,8 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 				// The /mcp screen itself is not part of the archived transcript.
 				paintBox := func(text string) {
 					line := strings.Repeat("─", 90)
-					be.feed([]byte("\x1b[?2004h\x1b[2J\x1b[H" + line + "\r\n❯ " + text + "\r\n" + line + "\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"))
+					// A real composer always has rows above it; the first screen row is never its top rule.
+					be.feed([]byte("\x1b[?2004h\x1b[2J\x1b[H\r\n" + line + "\r\n❯ " + text + "\r\n" + line + "\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"))
 				}
 				paintBox("")
 				be.mu.Lock()
@@ -414,20 +413,6 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 				}
 				be.mu.Unlock()
 				retry.Generation = "g-rebased"
-				defer func() {
-					if !t.Failed() {
-						return
-					}
-					box, ok := ps.deliveryInputBox("claude-code")
-					ps.inputLock.mu.Lock()
-					held := ps.inputLock.held
-					ps.inputLock.mu.Unlock()
-					ledger, _ := loadDeliveryLedger(sup.deliveryDir(sid))
-					be.promptWriteRecorder.mu.Lock()
-					writes := fmt.Sprintf("%+v", be.promptWriteRecorder.writes)
-					be.promptWriteRecorder.mu.Unlock()
-					t.Logf("box=%q recognized=%v lockHeld=%v stash=%v writes=%s ledger=%+v screen=%q", box, ok, held, ps.claudeUserStash.Load(), writes, ledger.Entries, stripANSI(ps.inputScreen()))
-				}()
 				link.termDeliveries.enqueue(link, retry)
 				awaitFrame(func(f wire.Frame) bool {
 					var receipt wire.TermDelivered
