@@ -64,6 +64,19 @@ func (s *ptySession) configureConv(vendor string, versions ...string) {
 				go s.sup.openNativeTurn(s.sessionID, promptID, atMs, "transcript")
 			}
 		},
+		UserFactSink: func(facts []convproj.UserFact) {
+			if s.sup == nil {
+				return
+			}
+			for _, fact := range facts {
+				switch fact.Kind {
+				case convproj.UserFactPrompt, convproj.UserFactCompact:
+					s.sup.confirmEnterTurn(s.sessionID)
+				case convproj.UserFactLocalCommand:
+					s.sup.recordLocalCommand(s.sessionID, fact.AtMs)
+				}
+			}
+		},
 		ModelErrorSink: s.onConvModelError,
 		ShapeSink:      s.onConvShape,
 		SubtaskSink:    s.onConvSubtasks,
@@ -183,6 +196,9 @@ func (s *ptySession) maybeSettleStop(data []byte) {
 
 // onConvTurn 不论有没有观看者都上报。
 func (s *ptySession) onConvTurn(t wire.ConvTurn) {
+	if t.State == wire.ConvTurnRunning && s.sup != nil {
+		s.sup.confirmEnterTurn(s.sessionID)
+	}
 	if arm := s.stopArm.Load(); arm != nil && (t.State != wire.ConvTurnRunning || t.TurnID != arm.turnID) {
 		s.stopArm.CompareAndSwap(arm, nil)
 	}

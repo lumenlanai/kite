@@ -957,9 +957,9 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		defer cancel()
 		for {
 			var blocked bool
-			mcpCheck.NoError(t, probe.QueryRowContext(wait, `SELECT EXISTS(SELECT 1 FROM performance_schema.data_lock_waits w
-				JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID
-				WHERE l.OBJECT_SCHEMA=DATABASE() AND ? IN ('', l.OBJECT_NAME) AND l.LOCK_DATA LIKE CONCAT('%', ?, '%'))`, table, row).Scan(&blocked))
+			mcpCheck.NoError(t, probe.QueryRowContext(wait, `SELECT EXISTS(SELECT 1 FROM performance_schema.data_locks l
+				WHERE l.LOCK_STATUS='WAITING' AND l.OBJECT_SCHEMA=DATABASE()
+					AND ? IN ('', l.OBJECT_NAME) AND l.LOCK_DATA LIKE CONCAT('%', ?, '%'))`, table, row).Scan(&blocked))
 			if blocked {
 				return
 			}

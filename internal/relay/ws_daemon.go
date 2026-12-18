@@ -417,7 +417,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		if a.cfg.Inf.InboxWatermarkOnly {
 			ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonOutboxEpoch)
 		}
-		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonEventAck, wire.CapRuntimeOptionsAck, wire.CapSessionUsageAck, wire.CapSessionPluginStateAck, wire.CapSessionReadyV1, wire.CapDeliverWaitToolV1)
+		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonEventAck, wire.CapRuntimeOptionsAck, wire.CapSessionUsageAck, wire.CapSessionPluginStateAck, wire.CapSessionReadyV1, wire.CapDeliverWaitToolV1, wire.CapTurnNoAgentV1)
 	}
 	if conn.sessionShellsCap {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionShellsV1)
