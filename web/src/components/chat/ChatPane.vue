@@ -986,7 +986,15 @@ async function refreshChanges() {
   }
 }
 // 一轮开始 / 结束时刷新（改动是那台电脑对比会话基线读出来的）；挂载时读一次。
-watch(() => `${sid.value}|${runningTurn.value?.id ?? ''}|${entries.value.filter((e) => e.kind === 'turn').length}`, () => void refreshChanges(), { immediate: true })
+// 键 =「会话 | 进行中轮 | 最新一条已结束的轮」：往前翻页补进的是更早的轮，键不变；有轮结束时才变。
+function lastEndedTurnId(): string {
+  for (let i = entries.value.length - 1; i >= 0; i--) {
+    const e = entries.value[i]!
+    if (e.kind === 'turn' && e.state !== 'running') return e.id
+  }
+  return ''
+}
+watch(() => `${sid.value}|${runningTurn.value?.id ?? ''}|${lastEndedTurnId()}`, () => void refreshChanges(), { immediate: true })
 const loadDiff = (path: string) => loadSessionFileDiff(sid.value, relToRoot(root.value, path))
 const loadEdit = (actionId: string, index: number, ref?: ConvBodyRef) => loadEditDiff(sid.value, actionId, index, ref)
 // 子任务自己的过程：只有进行中的对话读得到；回看页（对话已结束）如实说「不在进行」。
