@@ -287,6 +287,7 @@ type ptySession struct {
 	lastInputNano    atomic.Int64
 	memberOutputNano atomic.Int64
 	memberWorking    atomic.Bool
+	enterTurn        enterTurnState
 	// spawnedAt 是 PTY 拉起的时刻（只写一次）；enterWritten 表示这个终端收到过提交回车（任一入口）。
 	// 两者合起来判 Codex 是否还在启动期：初始化完成前它会丢掉终端里待处理的输入（app/startup.rs）。
 	spawnedAt    time.Time
@@ -410,7 +411,8 @@ func (s *ptySession) Run() {
 	}
 	s.waitOK.Store(werr == nil)
 	s.waitDone.Store(true)
-	s.sup.settlePendingInterjects(s, true)
+	s.sup.dropEnterTurn(s, "")
+	s.sup.settlePendingInterjects(s, true, "")
 	endStep("reaped")
 	// Codex rollout 写盘与 PTY EOF 没有共同事件边界。同步追读并 join 面板 tailer，保证最后一条
 	// todo.update 已进入普通发送队列，随后 session.done 的 causal watermark 才会
@@ -1195,7 +1197,10 @@ func (s *ptySession) WriteInput(data []byte) error {
 	}
 	n, err := s.backend().Write(data)
 	// Pasted line breaks are drafts. Only a separately submitted Enter can begin work.
-	if err == nil && n == len(data) && (string(data) == "\r" || string(data) == "\n") {
+	if err == nil && (string(data) == "\r" || string(data) == "\n") {
+		if n != len(data) {
+			return io.ErrShortWrite
+		}
 		s.memberWorking.Store(true)
 		s.enterWritten.Store(true)
 		if s.sup != nil {
