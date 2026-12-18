@@ -1012,7 +1012,6 @@ func TestWebConnectReadsBeforeGreeting(t *testing.T) {
 	conn.fleetSendMu.Lock()
 	unlock := sync.OnceFunc(conn.fleetSendMu.Unlock)
 	defer unlock()
-
 	mcpCheck.NoError(t, page.WriteJSON(mustFrame(t, "conv.snapshot.request", wire.ConvSnapshotRequest{SessionID: "s-greet", RequestID: "before-greeting", BeforeSeq: 7})))
 	select {
 	case out := <-dc.send:

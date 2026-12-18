@@ -351,9 +351,7 @@ func TestDaemonSlowFrameDoesNotBlockReplies(t *testing.T) {
 		a := newTestApp()
 		dc, _ := runningTurn(t, a, sid, "claude-code")
 		delivery, frames := sendAndReady(t, a, dc, sid, "d1", "interject")
-		if len(frames) != 1 {
-			t.Fatalf("expected one pending delivery, got %d", len(frames))
-		}
+		mcpCheck.Len(t, frames, 1)
 		writes := make(chan bool, 32)
 		a.sessions.repo = ingressSessionWrites{SessionRepo: a.sessions.repo, writes: writes}
 		entered, resume := make(chan struct{}), make(chan struct{})
