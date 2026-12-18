@@ -274,6 +274,7 @@
   "answer.approval.fail.request_unavailable": "Kite cannot handle this request right now",
   "answer.approval.fail.session_ended": "the session has ended",
   "answer.approval.failed": "The user agreed, but the action could not be carried out.",
+  "approval.retry_hint": "The user approved this card, but it could not be carried out this time and can be retried: call kite_retry_decision with this card's decisionId to run it again without asking the user again. Do not start over with a new idempotencyKey; that would make the user approve again.",
   "answer.approval.failed_reason": "The user agreed, but the action could not be carried out ({reason}).",
   "answer.approval.full": "The user agreed, but when it ran the session was already at its member limit ({running} running, limit {max}) so no member was started; close members that have delivered first, and ask the user to raise the limit if needed.",
   "answer.approval.raised": "The user agreed; this session's concurrent member limit is now {to}.",

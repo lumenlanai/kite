@@ -274,6 +274,7 @@
   "answer.approval.fail.request_unavailable": "云鸢这会儿处理不了这个请求",
   "answer.approval.fail.session_ended": "会话已经结束",
   "answer.approval.failed": "用户同意了，但这次没能执行。",
+  "approval.retry_hint": "用户已经同意了这张卡，但这次没能执行成功，可以重试：用 kite_retry_decision 带上这张卡的 decisionId 再执行一次，不需要用户再同意；不要换新的 idempotencyKey 重新发起，那会让用户再批一次。",
   "answer.approval.failed_reason": "用户同意了，但这次没能执行（{reason}）。",
   "answer.approval.full": "用户同意了，但执行时这个会话的成员已满（在跑 {running}、上限 {max}），没有开出成员；先收起已交付的成员，需要的话再请用户调高上限。",
   "answer.approval.raised": "用户同意了，这个会话同时在跑的成员上限已调到 {to}。",

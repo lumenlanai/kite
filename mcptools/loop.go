@@ -111,6 +111,8 @@ func LoopToolForMethod(method string) string {
 		return ListDecisions
 	case MethodWithdrawDecision:
 		return WithdrawDecision
+	case MethodRetryDecision:
+		return RetryDecision
 	case MethodNotifyUser:
 		return NotifyUser
 	case MethodWaitEvents:
