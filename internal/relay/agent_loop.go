@@ -94,7 +94,9 @@ func (a *App) agentCredentialName(owner, credentialID string) string {
 	if a.agentAuth == nil || credentialID == "" {
 		return ""
 	}
-	creds, err := a.agentAuth.listCredentials(context.Background(), owner)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	creds, err := a.agentAuth.listCredentials(ctx, owner)
 	if err != nil {
 		return ""
 	}

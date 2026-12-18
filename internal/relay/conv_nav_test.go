@@ -24,6 +24,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/convproj"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/schedule"
@@ -926,4 +927,136 @@ func TestConvAdmissionIsolatesSessionsAndReaders(t *testing.T) {
 	reply(first)
 	ask("s-admit", 513)
 	nextConvTestFrame(t, dc, "conv.snapshot.request")
+}
+
+type ingressAuditFixture struct {
+	AuditSink
+	log func(AuditEntry)
+}
+
+func (a ingressAuditFixture) Log(entry AuditEntry) { a.log(entry) }
+
+type greetingNotifyFixture struct {
+	ext.HostedNotificationCenter
+	entered, disconnected chan struct{}
+	release               <-chan struct{}
+}
+
+func (n greetingNotifyFixture) ConnectWeb(string) {
+	close(n.entered)
+	<-n.release
+}
+
+func (n greetingNotifyFixture) DisconnectWeb(string) { close(n.disconnected) }
+
+func srvTestWait(t *testing.T, signal <-chan struct{}, limit time.Duration, failure string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(limit):
+		t.Fatal(failure)
+	}
+}
+
+func srvTestEventually(t *testing.T, condition func() bool, limit time.Duration, failure string) {
+	t.Helper()
+	ticks := time.NewTicker(time.Millisecond)
+	defer ticks.Stop()
+	timeout := time.NewTimer(limit)
+	defer timeout.Stop()
+	for !condition() {
+		select {
+		case <-ticks.C:
+		case <-timeout.C:
+			t.Fatal(failure)
+		}
+	}
+}
+
+func TestWebConnectReadsBeforeGreeting(t *testing.T) {
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "userA", "m-greet", "s-greet")
+	notice, audit := make(chan struct{}), make(chan struct{})
+	releaseNotice, releaseAudit := sync.OnceFunc(func() { close(notice) }), sync.OnceFunc(func() { close(audit) })
+	defer releaseNotice()
+	defer releaseAudit()
+	connecting, disconnected := make(chan struct{}), make(chan struct{})
+	a.notifyCenter = greetingNotifyFixture{entered: connecting, disconnected: disconnected, release: notice}
+	auditing := make(chan struct{})
+	audited := make(chan AuditKind, 2)
+	a.audit = ingressAuditFixture{AuditSink: a.audit, log: func(entry AuditEntry) {
+		switch entry.Kind {
+		case AuditWebConnect:
+			close(auditing)
+			<-audit
+			audited <- entry.Kind
+		case AuditWebDisconnect:
+			audited <- entry.Kind
+		}
+	}}
+
+	a.cfg.FleetDelta = true
+	a.cfg.DevAllowNoWebAuth = true
+	useTestWebAuthn(a, disabledWebAuthn{})
+	left := make(chan struct{})
+	router := gin.New()
+	router.GET("/v1/web/connect", func(c *gin.Context) { a.handleWebConnect(c); close(left) })
+	server := httptest.NewServer(router)
+	defer server.Close()
+	page, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/web/connect?fleetDelta=1", http.Header{"X-Kite-User": []string{"userA"}})
+	mcpCheck.NoError(t, err)
+	defer page.Close()
+	srvTestWait(t, connecting, time.Second, "web greeting did not reach notification center")
+	conn := a.hub.snapshotWebs()[0]
+	conn.fleetSendMu.Lock()
+	unlock := sync.OnceFunc(conn.fleetSendMu.Unlock)
+	defer unlock()
+
+	mcpCheck.NoError(t, page.WriteJSON(mustFrame(t, "conv.snapshot.request", wire.ConvSnapshotRequest{SessionID: "s-greet", RequestID: "before-greeting"})))
+	select {
+	case out := <-dc.send:
+		if req := decodeConvTestRequest(t, out.json); req.RequestID != "before-greeting" {
+			t.Fatalf("unexpected daemon request: %+v", req)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("web request waited for the greeting")
+	}
+
+	releaseNotice()
+	unlock()
+	_ = page.SetReadDeadline(time.Now().Add(time.Second))
+	var fleetSeen bool
+readGreeting:
+	for {
+		var frame wire.Frame
+		mcpCheck.NoError(t, page.ReadJSON(&frame))
+		switch frame.Type {
+		case wire.TypeFleetDelta, wire.TypeFleetSame:
+			if !fleetSeen {
+				t.Fatal("first fleet frame was not a full snapshot")
+			}
+		case wire.TypeFleetSnapshot:
+			fleetSeen = true
+		case wire.TypeApprovalSnapshot:
+			if !fleetSeen {
+				t.Fatal("approval snapshot preceded the first fleet snapshot")
+			}
+			break readGreeting
+		}
+	}
+	srvTestWait(t, auditing, time.Second, "web connect audit was not reached")
+	_ = page.Close()
+	srvTestEventually(t, func() bool { return a.hub.WebCount() == 0 }, time.Second, "closed web remained registered")
+	select {
+	case <-disconnected:
+		t.Fatal("notification disconnect ran before greeting finished")
+	case first := <-audited:
+		t.Fatalf("web audit ran before greeting finished: %s", first)
+	case <-time.After(100 * time.Millisecond):
+	}
+	releaseAudit()
+	srvTestWait(t, left, time.Second, "web disconnect did not finish after greeting")
+	if first, second := <-audited, <-audited; first != AuditWebConnect || second != AuditWebDisconnect {
+		t.Fatalf("web audit order: %s then %s", first, second)
+	}
 }

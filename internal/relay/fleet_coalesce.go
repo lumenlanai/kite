@@ -21,9 +21,9 @@ type fleetCoalescer struct {
 	now    func() time.Time
 	flush  func()
 
-	last  time.Time
-	dirty bool
-	timer *time.Timer
+	last    time.Time
+	dirty   bool
+	running bool
 }
 
 func newFleetCoalescer(window time.Duration, flush func()) *fleetCoalescer {
@@ -33,34 +33,33 @@ func newFleetCoalescer(window time.Duration, flush func()) *fleetCoalescer {
 // Notify 登记一次「机群状态变了」。
 func (c *fleetCoalescer) Notify() {
 	c.mu.Lock()
-	now := c.now()
-	if c.timer == nil && (c.last.IsZero() || now.Sub(c.last) >= c.window) {
-		c.last = now
-		c.mu.Unlock()
-		c.flush()
-		return
-	}
+	defer c.mu.Unlock()
 	c.dirty = true
-	if c.timer == nil {
-		wait := c.window - now.Sub(c.last)
-		if wait < time.Millisecond {
-			wait = time.Millisecond
-		}
-		// poll-ok: 合并窗口结束时的一次补发；主信号是 Notify（状态变化），这里只是把窗口内的多次变化收成一次
-		c.timer = time.AfterFunc(wait, c.fire)
+	if !c.running {
+		c.running = true
+		go c.run()
 	}
-	c.mu.Unlock()
 }
 
-func (c *fleetCoalescer) fire() {
-	c.mu.Lock()
-	c.timer = nil
-	if !c.dirty {
+func (c *fleetCoalescer) run() {
+	for {
+		c.mu.Lock()
+		if !c.dirty {
+			c.running = false
+			c.mu.Unlock()
+			return
+		}
+		wait := c.window - c.now().Sub(c.last)
 		c.mu.Unlock()
-		return
+
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			<-timer.C
+		}
+		c.mu.Lock()
+		c.dirty = false
+		c.last = c.now()
+		c.mu.Unlock()
+		c.flush()
 	}
-	c.dirty = false
-	c.last = c.now()
-	c.mu.Unlock()
-	c.flush()
 }

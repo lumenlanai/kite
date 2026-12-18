@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"time"
 )
 
 type agentKeyResult struct {
@@ -11,7 +12,12 @@ type agentKeyResult struct {
 }
 
 func (a *App) enrichAgentKeyMachine(owner string, m *Machine) {
-	managed := a.containerSessions != nil && a.containerSessions.UsesManagedContainerChannel(context.Background(), owner, m.ID, m.ContainerID)
+	var managed bool
+	if a.containerSessions != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		managed = a.containerSessions.UsesManagedContainerChannel(ctx, owner, m.ID, m.ContainerID)
+		cancel()
+	}
 	for i := range m.SupportedAgents {
 		view := &m.SupportedAgents[i]
 		oneShot := a.vendorOneShotOn(m.ID, view.Vendor)

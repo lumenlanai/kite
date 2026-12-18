@@ -421,7 +421,7 @@ type App struct {
 	rollout *rolloutTracker
 	// fleetCoalescer 合并短时间内的多次机群快照广播（见 fleet_coalesce.go）；nil = 每次立即广播（单测直接构造的 App）。
 	fleetCoalescer *fleetCoalescer
-	fleetSendMu    sync.Mutex // serializes fleet frame decisions and enqueue across broadcasts and connections opening
+	fleetRound     atomic.Uint64
 	// dualDetect —— 疑似双实例探测：同机活连接短窗高频被替换 → 审计告警 + 机群徽标。
 	dualDetect *dualTracker
 	// upgradeBackoff 对同一台机器和同一目标版本的升级下发做限频。
@@ -2123,8 +2123,7 @@ func (a *App) notifySessionRemoved(sess Session) {
 // broadcastFleetNow 把机群快照按账号构建、按连接声明的能力选内容：声明了会话分页的连接收瘦身快照，
 // 其余客户端（包括旧网页和手机应用）接收完整数据。同一账号的同类内容每轮只构建一次。
 func (a *App) broadcastFleetNow() {
-	a.fleetSendMu.Lock()
-	defer a.fleetSendMu.Unlock()
+	round := a.fleetRound.Add(1)
 
 	type key struct {
 		actor      string
@@ -2141,23 +2140,25 @@ func (a *App) broadcastFleetNow() {
 	builds := map[key]*fleetWireBuild{}
 	for _, c := range a.hub.snapshotWebs() {
 		k := key{c.actor, c.sessionPaging, c.agentRuntimeView, c.delegated, c.fleetDelta}
-		a.sendFleetTo(c, func() (wire.Frame, bool) {
-			result, cached := legacy[k]
-			if !cached {
-				frame, err := wire.NewFrame(wire.TypeFleetSnapshot, a.webFleetSnapshotFor(c))
-				result = legacyResult{frame: frame, ok: err == nil}
-				legacy[k] = result
-			}
-			return result.frame, result.ok
-		}, func() *fleetWireBuild {
+		if c.fleetDelta {
 			build := builds[k]
 			if build == nil {
 				split := splitFleetForWire(a.webFleetSnapshotFor(c))
 				build = &split
 				builds[k] = build
 			}
-			return build
-		})
+			a.sendFleetBuilt(c, round, wire.Frame{}, build)
+			continue
+		}
+		result, cached := legacy[k]
+		if !cached {
+			frame, err := wire.NewFrame(wire.TypeFleetSnapshot, a.webFleetSnapshotFor(c))
+			result = legacyResult{frame: frame, ok: err == nil}
+			legacy[k] = result
+		}
+		if result.ok {
+			a.sendFleetBuilt(c, round, result.frame, nil)
+		}
 	}
 }
 
@@ -2172,15 +2173,14 @@ func (a *App) broadcastApproval() {
 // 控制队列，立即自断并进入重连风暴。历史改由当前打开 / PiP 会话按需发
 // session.history.window.request，一页一个有界信封。
 func (a *App) pushSnapshots(c *wsConn) {
-	a.fleetSendMu.Lock()
-	a.sendFleetTo(c, func() (wire.Frame, bool) {
-		frame, err := wire.NewFrame(wire.TypeFleetSnapshot, a.webFleetSnapshotFor(c))
-		return frame, err == nil
-	}, func() *fleetWireBuild {
-		build := splitFleetForWire(a.webFleetSnapshotFor(c))
-		return &build
-	})
-	a.fleetSendMu.Unlock()
+	round := a.fleetRound.Add(1)
+	snapshot := a.webFleetSnapshotFor(c)
+	if c.fleetDelta {
+		build := splitFleetForWire(snapshot)
+		a.sendFleetBuilt(c, round, wire.Frame{}, &build)
+	} else if frame, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot); err == nil {
+		a.sendFleetBuilt(c, round, frame, nil)
+	}
 	if f, err := wire.NewFrame(wire.TypeApprovalSnapshot, a.buildApprovalSnapshotFor(c.actor)); err == nil {
 		c.enqueue(f)
 	}
