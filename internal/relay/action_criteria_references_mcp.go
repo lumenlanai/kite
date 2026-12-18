@@ -79,6 +79,7 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 			return nil, err
 		}
 		before := g.CriterionRefs
+		var allOf *frozenMilestoneCodes
 		refs := slices.Clone(g.CriterionRefs)
 		if tool == sessiontools.RemoveActionCriterionRef {
 			ref := ActionCriterionRef{ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Code: p.Code}
@@ -94,17 +95,10 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 			}
 			codes := p.Codes
 			if p.All {
-				ms, err := a.bindingProjection(ctx, t, ActionBinding{Projects: []ActionProjectBinding{project}})
-				if err != nil {
+				if codes, err = a.milestoneCriterionCodes(ctx, t, project, p.MilestoneID); err != nil {
 					return nil, err
 				}
-				for _, m := range ms {
-					if m.ID == p.MilestoneID {
-						for _, v := range m.Criteria {
-							codes = append(codes, v.Code)
-						}
-					}
-				}
+				allOf = &frozenMilestoneCodes{ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Codes: codes}
 			}
 			for _, code := range codes {
 				if code == "*" {
@@ -128,7 +122,7 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 			result, view, err = a.setActionCriterionRefs(ctx, c.Owner, actor, t.ID, expected, refs)
 		}
 		if bindingNeedsConfirm(err) {
-			frozen := frozenDossierChange{Tool: tool, TaskID: t.ID, Revision: expected, Refs: refs}
+			frozen := frozenDossierChange{Tool: tool, TaskID: t.ID, Revision: expected, Refs: refs, AllOf: allOf}
 			if tool == sessiontools.RemoveActionCriterionRef {
 				frozen.Removal = &ActionCriterionRef{ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Code: p.Code}
 			}
@@ -151,4 +145,44 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 		return out, nil
 	}
 	return apply(p, a.dossierActorOf(c))
+}
+
+// frozenMilestoneCodes：all=true 发卡时这个里程碑的判据编号（按里程碑里的顺序），执行前重算比对。
+type frozenMilestoneCodes struct {
+	ProjectID   string   `json:"projectId"`
+	MilestoneID string   `json:"milestoneId"`
+	Codes       []string `json:"codes"`
+}
+
+func (a *App) milestoneCriterionCodes(ctx context.Context, t AgentTask, project ActionProjectBinding, milestoneID string) ([]string, error) {
+	ms, err := a.bindingProjection(ctx, t, ActionBinding{Projects: []ActionProjectBinding{project}})
+	if err != nil {
+		return nil, err
+	}
+	codes := []string{}
+	for _, m := range ms {
+		if m.ID == milestoneID {
+			for _, v := range m.Criteria {
+				codes = append(codes, v.Code)
+			}
+		}
+	}
+	return codes, nil
+}
+
+// milestoneCodesChanged：发卡后里程碑的判据增删或换了顺序，返回 true。
+func (a *App) milestoneCodesChanged(ctx context.Context, t AgentTask, frozen *frozenMilestoneCodes) (bool, error) {
+	g, err := governanceOf(t)
+	if err != nil {
+		return false, err
+	}
+	project, ok := g.Binding.project(frozen.ProjectID)
+	if !ok {
+		return true, nil
+	}
+	codes, err := a.milestoneCriterionCodes(ctx, t, project, frozen.MilestoneID)
+	if err != nil {
+		return false, err
+	}
+	return !slices.Equal(codes, frozen.Codes), nil
 }

@@ -263,6 +263,11 @@ func (a *App) agentGroupTool(ctx context.Context, c agentCredential, method stri
 	who := groupCaller{Owner: c.Owner, SessionID: callerSessionOf(c)}
 	switch method {
 	case sessiontools.GroupCreate:
+		// 只拉已有对话建群不新开对话，直接建；要新开对话才发卡。
+		var create groupCreateInput
+		if json.Unmarshal(raw, &create) == nil && len(create.Members.New) == 0 {
+			return a.callGroupService(ctx, who, method, raw)
+		}
 		return a.groupRequestCreate(ctx, c, raw)
 	case sessiontools.GroupUpdateMembers:
 		var update groupUpdateMembersInput

@@ -900,6 +900,8 @@ func TestStartSessionStandaloneStaysOutOfCallerAction(t *testing.T) {
 				if ap, found := a.approvalOf(card); found && ap.Outcome != nil {
 					sid = ap.Outcome.SessionID
 				}
+				// 发卡时调用方看到的起对话结果是卡上的预览。
+				m, _ = m["preview"].(map[string]any)
 			}
 			child, ok := a.sessions.Get(sid)
 			if !ok || !child.Running {

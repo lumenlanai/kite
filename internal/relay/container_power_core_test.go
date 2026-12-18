@@ -339,7 +339,8 @@ func TestContainerMemberStartReleasesPendingReservation(t *testing.T) {
 	reused := wire.ContainerState{ContainerID: first.ID}
 	secondView := wire.ContainerState{ContainerID: second.ID}
 	a.InitContainerRuntimeForTest()
-	caller := agentCredential{ID: "kat-fixture", Owner: owner}
+	caller := agentCredential{ID: "kat-fixture", Owner: owner, Hash: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", ExpiresAt: time.Now().Add(time.Hour)}
+	check(a.agentAuth.createCredential(ctx, caller) == nil, "register credential")
 	preview, err := a.agentStart(ctx, caller, json.RawMessage(`{"containerId":"`+secondView.ContainerID+`","idempotencyKey":"preview"}`))
 	before, _ := store.get(ctx, owner, secondView.ContainerID)
 	check(!(err != nil || before.State != "stopped"), "stopped preview", preview, err, before)

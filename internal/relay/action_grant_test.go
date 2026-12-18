@@ -52,7 +52,13 @@ func TestGrantCoversOwnedMachinesAtDispatch(t *testing.T) {
 			return
 		}
 	}()
-	dispatch, _ := json.Marshal(map[string]any{"machineId": "m2", "workspace": "~/work", "agent": "claude", "goal": "在后接入的电脑上核对结果"})
+	if _, err := a.dossier.PutDoc(ctx, ActionDocPut{Owner: owner, TaskID: taskID, Path: "任务单/P.md", Kind: "brief", Content: []byte("核对结果"), WriterKind: "session", Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.dossier.UpsertLane(ctx, ActionLane{Owner: owner, TaskID: taskID, LaneKey: "P", Title: "核对结果", BriefDoc: "任务单/P.md", Contract: &LaneContract{Covers: []LaneCover{{Kind: "support", LaneKey: "J", Reason: "独立核对J的成果"}}}, Status: laneStatusQueued, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	dispatch, _ := json.Marshal(map[string]any{"machineId": "m2", "workspace": "~/work", "agent": "claude", "goal": "在后接入的电脑上核对结果", "lane": "P"})
 	out, err := a.agentToolCall(ctx, localSessionAgent(owner, "sLead"), sessiontools.Start, dispatch)
 	select {
 	case <-answered:

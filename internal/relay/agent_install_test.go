@@ -95,7 +95,10 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &body)
 		return w.Code, body
 	}
-	cred := agentCredential{ID: "cred-1", Owner: owner, Scopes: agentScopes}
+	cred := agentCredential{ID: "cred-1", Owner: owner, Scopes: agentScopes, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := a.agentAuth.createCredential(ctx, cred); err != nil {
+		t.Fatal(err)
+	}
 	call := func(c agentCredential, name string, args map[string]any) (map[string]any, error) {
 		raw, _ := json.Marshal(args)
 		out, err := a.agentToolCall(ctx, c, name, raw)

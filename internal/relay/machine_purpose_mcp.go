@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 
@@ -270,7 +271,7 @@ func (a *App) purposeToolSetMachine(ctx context.Context, caller agentCredential,
 			return nil, err
 		}
 		return a.requestMachinePurposeApproval(ctx, caller, id, input,
-			frozenMachinePurpose{Variant: "set", Args: args, Basis: basis}, machineName(m), []string{m.ID},
+			frozenMachinePurpose{Variant: "set", Args: args, Basis: basis, PurposeMachines: snap.purposeMachineSets(m.ID, *args.PurposeIDs)}, machineName(m), []string{m.ID},
 			map[string]any{
 				"machine": map[string]any{"id": m.ID, "name": machineName(m)}, "from": cur, "to": next, "running": a.runningWork([]string{m.ID}),
 				"effect": "New sessions and dispatched work can no longer start on this computer. Sessions already running and remote commands are unaffected.",
@@ -290,6 +291,22 @@ type frozenMachinePurpose struct {
 	Args        purposeToolArgs `json:"args"`
 	Basis       string          `json:"basis"`
 	DeleteBasis string          `json:"deleteBasis,omitempty"`
+	// PurposeMachines：set 发卡时，这台电脑改前改后涉及的每个用途此刻挂着的电脑（排序后）；执行前重算比对。
+	PurposeMachines map[string][]string `json:"purposeMachines,omitempty"`
+}
+
+func (s *purposeSnapshot) purposeMachineSets(machineID string, next []string) map[string][]string {
+	out := map[string][]string{}
+	ids := slices.Clone(next)
+	for _, p := range s.forMachine(machineID) {
+		ids = append(ids, p.ID)
+	}
+	for _, id := range ids {
+		machines := slices.Clone(s.machinesOf(id))
+		slices.Sort(machines)
+		out[id] = append([]string{}, machines...)
+	}
+	return out
 }
 
 func (a *App) machinePurposeApprovalBasis(owner string, args purposeToolArgs) (string, error) {
@@ -343,6 +360,15 @@ func (a *App) executeMachinePurposeApproval(ctx context.Context, d AgentDecision
 	}
 	if basis != frozen.Basis {
 		return approvalFailure(errPurposePreviewStale)
+	}
+	if frozen.PurposeMachines != nil {
+		snap, err := a.purposes.snapshot(d.Owner)
+		if err != nil {
+			return approvalFailure(purposeToolError(err))
+		}
+		if !maps.EqualFunc(snap.purposeMachineSets(args.MachineID, *args.PurposeIDs), frozen.PurposeMachines, slices.Equal[[]string]) {
+			return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: "purpose_machines_changed"}
+		}
 	}
 	origin := workbenchOrigin(ctx, ap.Payload.Initiator.ID)
 	switch frozen.Variant {

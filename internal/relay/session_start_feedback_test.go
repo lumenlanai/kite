@@ -326,7 +326,10 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			var result any
 			if confirmed {
 				// 智能体发起、用户在卡上同意：按发起时的档位起对话，之后改档位不影响它。
-				cred := agentCredential{ID: "preview-credential", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}}
+				cred := agentCredential{ID: "preview-credential", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}, ExpiresAt: time.Now().Add(time.Hour)}
+				if e := a.agentAuth.createCredential(ctx, cred); e != nil {
+					t.Fatal(e)
+				}
 				card, e := a.agentStart(ctx, cred, raw)
 				id, _ := decodeJournalResult(card)["decisionId"].(string)
 				if e != nil || id == "" {

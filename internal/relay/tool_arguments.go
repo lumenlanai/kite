@@ -178,9 +178,12 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 			break
 		}
 	}
+	// 身份判断先于派生：没通过的调用方不领派生键，回身份拒绝，不让派生失败盖掉它。
+	identityDenied := false
 	facts.ResolveKey = func(tool, hash string) (argcheck.Idempotency, error) {
 		for _, guard := range authorize {
 			if err := guard(); err != nil {
+				identityDenied = true
 				return argcheck.Idempotency{}, err
 			}
 		}
@@ -202,6 +205,9 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 		return ctx, normalized, normalizedMeta(notes), err
 	}
 	normalized, notes, err := sessiontools.CheckToolArgumentsForCaller(tools, name, facts, raw)
+	if identityDenied {
+		return ctx, nil, nil, actionError("session_identity_denied", "session_identity_denied")
+	}
 	if err != nil && err.Error() == "confirmation_moved" {
 		a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, SessionID: sessionID, Target: name, Result: "confirmation_moved"})
 	}

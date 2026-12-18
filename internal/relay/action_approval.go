@@ -1104,14 +1104,6 @@ func trimLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // ── 重试（EF §E1）：只对 failed ∧ retryable 的审批重跑执行，CAS 保证并发只生效一次 ──────────────
 
-func (s *actionGrantStore) claimApprovalRetry(ctx context.Context, id string) (bool, error) {
-	ap, found, err := s.rawGetApprovalCA2(ctx, id)
-	if err != nil || !found || ap.Outcome == nil {
-		return false, err
-	}
-	return s.claimApprovalAttempt(ctx, id, ap.Outcome.Attempt+1, true)
-}
-
 func (s *actionGrantStore) claimApprovalAttempt(ctx context.Context, id string, attempt int, retry bool) (bool, error) {
 	if s == nil || attempt < 1 {
 		return false, errors.New("request_unavailable")

@@ -273,7 +273,10 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	a.retirePreviousMain(owner, action, former, false)
 	waitTidy(former)
 	archived(former)
-	credential := agentCredential{ID: "archive-fixture", Owner: owner, Scopes: agentScopes, Machines: []string{machine}}
+	credential := agentCredential{ID: "archive-fixture", Owner: owner, Scopes: agentScopes, Machines: []string{machine}, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := a.agentAuth.createCredential(ctx, credential); err != nil {
+		t.Fatal(err)
+	}
 	guestCredential := agentCredential{ID: "guest-fixture", Owner: guest, Scopes: agentScopes, Machines: []string{machine}}
 	otherMachine := credential
 	otherMachine.Machines = []string{"m-elsewhere"}

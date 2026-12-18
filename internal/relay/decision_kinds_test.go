@@ -169,25 +169,6 @@ func TestLegacyTruncatedApprovalCannotExecute(t *testing.T) {
 	}
 }
 
-func TestApprovalRetryClaimOnlyOnce(t *testing.T) {
-	a := newTestApp()
-	id := "ap_retry_once"
-	ap := actionApproval{DecisionID: id, Owner: "userA", TaskID: "tk_1", Kind: approvalRaiseLimit, CreatedAt: time.Now(),
-		Outcome: &actionApprovalOutcome{Status: "failed", Code: "machine_offline", Retryable: true, At: time.Now()}}
-	if err := a.actionGrants.putApproval(context.Background(), ap); err != nil {
-		t.Fatal(err)
-	}
-	first, err := a.actionGrants.claimApprovalRetry(context.Background(), id)
-	if err != nil || !first {
-		t.Fatalf("第一次应抢到重试：ok=%v err=%v", first, err)
-	}
-	second, err := a.actionGrants.claimApprovalRetry(context.Background(), id)
-	if err != nil || second {
-		t.Fatalf("并发第二次不应抢到：ok=%v err=%v", second, err)
-	}
-
-}
-
 func TestRaiseApprovalApprovedAppliesMySQL(t *testing.T) {
 	pg, err := OpenMySQL(context.Background(), mysqlDSN(t), zap.NewNop())
 	if err != nil {
@@ -207,6 +188,10 @@ func TestRaiseApprovalApprovedAppliesMySQL(t *testing.T) {
 		_, _ = pg.db.Exec("DELETE FROM agent_task_concurrency WHERE task_id=?", id)
 	})
 	caller := agentCredential{ID: "session:sLead", Source: "session", Owner: "userA"}
+	// 只有调高才发卡（调低直接生效）：先把上限放到 2，再请求调到 6。
+	if err := a.actionGrants.setLimit(ctx, id, "userA", 2, "web"); err != nil {
+		t.Fatal(err)
+	}
 	args, _ := json.Marshal(map[string]any{"actionId": task.ID, "maxConcurrent": 6})
 	result, err := a.agentSetActionConcurrency(ctx, caller, args)
 	if err != nil {
@@ -247,6 +232,48 @@ func TestRaiseApprovalApprovedAppliesMySQL(t *testing.T) {
 	}
 	if n, _, err := restarted.limitOf(ctx, id); err != nil || n != 6 {
 		t.Fatalf("approved limit not durable: %d %v", n, err)
+	}
+	card := func(to int) string {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"actionId": task.ID, "maxConcurrent": to})
+		out, err := a.agentSetActionConcurrency(ctx, caller, raw)
+		cardID, _ := decodeJournalResult(out)["decisionId"].(string)
+		if err != nil || cardID == "" {
+			t.Fatalf("raise to %d: %v %v", to, out, err)
+		}
+		return cardID
+	}
+	// #21：发卡后用户先手改成 10，再点旧卡 → 情况已变，上限仍是用户写的 10。
+	stale := card(8)
+	if err := a.actionGrants.setLimit(ctx, id, "userA", 10, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.finishDecision(ctx, "userA", stale, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := restarted.getApproval(ctx, stale); got.Outcome == nil || got.Outcome.Status != "failed" || got.Outcome.Code != "preview_stale" || got.Outcome.Retryable {
+		t.Fatalf("stale raise outcome: %+v", got.Outcome)
+	}
+	if n, _, err := restarted.limitOf(ctx, id); err != nil || n != 10 {
+		t.Fatalf("stale raise overwrote the user's limit: %d %v", n, err)
+	}
+	// #11：卡到期后迟到的同意被拒，不执行。
+	late := card(12)
+	store := a.decisions.(*memAgentDecisionStore)
+	store.mu.Lock()
+	row := store.rows[late]
+	past := time.Now().Add(-time.Minute)
+	row.ExpiresAt = &past
+	store.rows[late] = row
+	store.mu.Unlock()
+	if _, changed, err := a.finishDecision(ctx, "userA", late, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil || changed {
+		t.Fatalf("late answer accepted: %v %v", changed, err)
+	}
+	if got, _, _ := restarted.getApproval(ctx, late); got.Outcome != nil {
+		t.Fatalf("expired raise ran: %+v", got.Outcome)
+	}
+	if n, _, err := restarted.limitOf(ctx, id); err != nil || n != 10 {
+		t.Fatalf("expired raise changed the limit: %d %v", n, err)
 	}
 }
 
@@ -438,49 +465,62 @@ func TestMysqlApprovalRetryClaimIsAtomic(t *testing.T) {
 	id := "ap_" + uuid.NewString()
 	old := time.Now().Add(-time.Hour).UTC()
 	t.Cleanup(func() { _, _ = pg.db.Exec("DELETE FROM action_approvals WHERE decision_id=?", id) })
-	ap := actionApproval{DecisionID: id, Owner: "xkf-mysql", TaskID: "tk_mysql", Kind: approvalRaiseLimit, CreatedAt: old, SettledAt: &old, Outcome: &actionApprovalOutcome{Status: "failed", Code: "machine_offline", Retryable: true, At: old}}
-	if err := store.putApproval(ctx, ap); err != nil {
+	if err := store.putApproval(ctx, actionApproval{DecisionID: id, Owner: "xkf-mysql", TaskID: "tk_mysql", Kind: approvalRaiseLimit, CreatedAt: old}); err != nil {
 		t.Fatal(err)
 	}
-	// Production inserts a pending approval, then records the failed outcome.
-	// The SQL insert intentionally does not accept caller-supplied settlement.
-	if ok, err := store.settleApproval(ctx, id, *ap.Outcome); err != nil || !ok {
+	// 首次执行、清扫、重试三种认领各自并发 8 路，都只能有一个赢家。
+	race := func(step string, claim func() (bool, error)) {
+		t.Helper()
+		results := make(chan error, 8)
+		won := make(chan struct{}, 8)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				ok, err := claim()
+				if ok {
+					won <- struct{}{}
+				}
+				results <- err
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(results)
+		for err := range results {
+			if err != nil {
+				t.Fatal(step, err)
+			}
+		}
+		if len(won) != 1 {
+			t.Fatalf("%s: concurrent claims=%d", step, len(won))
+		}
+	}
+	state := func(step string, attempt int) actionApproval {
+		t.Helper()
+		got, ok, err := store.getApproval(ctx, id)
+		if err != nil || !ok || got.Outcome == nil || got.Outcome.Status != "applying" || got.Outcome.Attempt != attempt ||
+			got.Outcome.Retryable || !got.Outcome.At.After(old) || got.SettledAt != nil {
+			t.Fatalf("%s: claim state = %+v err=%v", step, got, err)
+		}
+		return got
+	}
+	race("first", func() (bool, error) { return store.claimApprovalAttempt(ctx, id, 1, false) })
+	first := state("first", 1)
+	race("sweep", func() (bool, error) { return store.claimApprovalReconcile(ctx, first) })
+	if swept := state("sweep", 1); !swept.Outcome.At.After(first.Outcome.At) {
+		t.Fatalf("sweep did not take the attempt: %+v", swept.Outcome)
+	}
+	if ok, err := store.replaceApprovalOutcome(ctx, id, actionApprovalOutcome{Status: "failed", Code: "machine_offline", Retryable: true, Attempt: 1, At: old}); err != nil || !ok {
 		t.Fatalf("seed failed outcome: %v %v", ok, err)
 	}
-	type result struct {
-		ok  bool
-		err error
-	}
-	results := make(chan result, 8)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			ok, err := store.claimApprovalRetry(ctx, id)
-			results <- result{ok, err}
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(results)
-	claimed := 0
-	for r := range results {
-		if r.err != nil {
-			t.Fatal(r.err)
-		}
-		if r.ok {
-			claimed++
-		}
-	}
-	if claimed != 1 {
-		t.Fatalf("concurrent claims=%d", claimed)
-	}
-	got, ok, err := store.getApproval(ctx, id)
-	if err != nil || !ok || got.Outcome == nil || got.Outcome.Status != "applying" || got.Outcome.Retryable || !got.Outcome.At.After(old) || got.SettledAt != nil {
-		t.Fatalf("retry state not refreshed: %+v err=%v", got, err)
+	race("retry", func() (bool, error) { return store.claimApprovalAttempt(ctx, id, 2, true) })
+	state("retry", 2)
+	if ok, err := store.claimApprovalAttempt(ctx, id, 1, false); err != nil || ok {
+		t.Fatalf("first claim reran after retry: %v %v", ok, err)
 	}
 }
 

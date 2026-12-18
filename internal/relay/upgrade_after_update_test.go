@@ -556,6 +556,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		a.registry.SetDaemonVersion("rpc-machine", "v0.29.5", "")
 		a.registry.SetUpgradeBlockers("rpc-machine", nil)
 		a.upgradeScheduler.observeReconnect("rpc-machine", wire.Hello{Version: "v0.29.5", Caps: []string{wire.CapAutoUpdate}})
+		mcpCheck.NoError(t, a.agentAuth.createCredential(ctx, agentCredential{ID: "ac_update_fixture", Owner: "userA", Scopes: []string{"machines.read", "sessions.write"}, ExpiresAt: time.Now().Add(time.Hour)}))
 		router := gin.New()
 		router.POST("/v1/mcp", func(c *gin.Context) {
 			c.Set("identity", Identity{Actor: "userA", Kind: credentialWeb})

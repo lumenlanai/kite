@@ -535,11 +535,85 @@ func TestConsentStaleTable(t *testing.T) {
 					return strconv.Itoa(cur.MaxConcurrent) + "/" + task.MainSessionID
 				}
 		}},
+		{"criteria_refs_milestone", func(t *testing.T, a *App) (func() string, func(), func() string) {
+			ctx := t.Context()
+			id := seedCodenameTask(t, a, "发卡后里程碑加判据")
+			fixture := robinScaleFixture("prj-grow", "mls-grow", 12)
+			a.projectDocuments = fixture
+			task, _ := a.loadCodenameTask(ctx, owner, id)
+			bind, _ := json.Marshal(map[string]any{"actionId": id, "expectedRevision": task.DossierRev, "binding": map[string]any{"projects": []any{map[string]any{"robinProjectId": "prj-grow", "milestoneIds": []string{"mls-grow"}}}}})
+			if _, err := a.agentToolCall(ctx, host, sessiontools.BindActionProject, bind); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.dossier.(*memActionDossierStore).finalizeDocs(ctx, owner, id, []string{"目标.md"}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			refs := func() string {
+				task, _ := a.loadCodenameTask(ctx, owner, id)
+				g, _ := governanceOf(task)
+				raw, _ := json.Marshal(g.CriterionRefs)
+				return string(raw)
+			}
+			before := refs()
+			return func() string {
+					task, _ := a.loadCodenameTask(ctx, owner, id)
+					return call(t, a, host, "kite_add_action_criteria_refs", map[string]any{"actionId": id, "expectedRevision": task.DossierRev, "projectId": "prj-grow", "milestoneId": "mls-grow", "all": true})
+				}, func() {
+					// 里程碑那边新加了一条判据，行动档案没动。
+					milestones := fixture.milestones["prj-grow"]
+					milestones[0].Criteria = append(milestones[0].Criteria, ext.ProjectCriterion{Code: "C99", Text: "发卡之后新加的判据"})
+				}, func() string {
+					if refs() != before {
+						return refs()
+					}
+					return "kept"
+				}
+		}},
+		{"machine_purpose_set", func(t *testing.T, a *App) (func() string, func(), func() string) {
+			seedOwnedMachine(a, owner, "ps1", "")
+			seedOwnedMachine(a, owner, "ps2", "")
+			purpose, err := a.createMachinePurpose(owner, owner, "生产机", true, auditOrigin{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func() string {
+					return call(t, a, host, "kite_set_machine_purposes", map[string]any{"machineId": "ps1", "purposeIds": []string{purpose.ID}})
+				}, func() {
+					if _, err := a.setMachinePurposes(owner, owner, "ps2", []string{purpose.ID}, auditOrigin{}); err != nil {
+						t.Fatal(err)
+					}
+				}, func() string {
+					list, _ := a.listMachinePurposes(owner)
+					for _, item := range list {
+						if item.ID == purpose.ID && !slices.Contains(item.MachineIDs, "ps1") && slices.Contains(item.MachineIDs, "ps2") {
+							return "user"
+						}
+					}
+					return "changed"
+				}
+		}},
+		{"adopt_new_member", func(t *testing.T, a *App) (func() string, func(), func() string) {
+			id := seedCodenameTask(t, a, "收编前加了成员")
+			seedTUISession(t, a, "m1", "sLoose", "claude-code")
+			seedTUISession(t, a, "m1", "sJoined", "claude-code")
+			return func() string {
+					return call(t, a, host, sessiontools.AdoptActionMembers, map[string]any{"actionId": id, "items": []any{map[string]any{"sessionId": "sLoose", "laneKey": "K"}}})
+				}, func() {
+					sessionMutationOK(a.sessions.SetTask("sJoined", id, taskRoleMember))
+				}, func() string {
+					loose, _ := a.sessions.Get("sLoose")
+					if loose.TaskID == id {
+						return "adopted"
+					}
+					return "kept"
+				}
+		}},
 	}
 	want := map[string]string{
 		"dispatch_policy": "low", "machine_settings": "用户起的名字", "put_action_doc": "# 目标\n用户改的", "criteria_refs_all": "user",
 		"bind_after_rename": "用户改的代号", "dispatch_grant": "web", "authz_revoke": "user", "bot_delete": "paused",
 		"machine_purpose": "user", "handoff": "sMember", "launch_defaults": "5/",
+		"criteria_refs_milestone": "kept", "machine_purpose_set": "user", "adopt_new_member": "kept",
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

@@ -715,13 +715,14 @@ type putDocArgs struct {
 const approvalDossierChange = "dossier_change"
 
 type frozenDossierChange struct {
-	Tool     string               `json:"tool"`
-	TaskID   string               `json:"taskId"`
-	Revision uint64               `json:"revision"`
-	Doc      *putDocArgs          `json:"doc,omitempty"`
-	Binding  *ActionBinding       `json:"binding,omitempty"`
-	Removal  *ActionCriterionRef  `json:"removal,omitempty"`
-	Refs     []ActionCriterionRef `json:"refs"`
+	Tool     string                `json:"tool"`
+	TaskID   string                `json:"taskId"`
+	Revision uint64                `json:"revision"`
+	Doc      *putDocArgs           `json:"doc,omitempty"`
+	Binding  *ActionBinding        `json:"binding,omitempty"`
+	Removal  *ActionCriterionRef   `json:"removal,omitempty"`
+	Refs     []ActionCriterionRef  `json:"refs"`
+	AllOf    *frozenMilestoneCodes `json:"allOf,omitempty"`
 }
 
 func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
@@ -864,6 +865,15 @@ func (a *App) executeDossierChangeApproval(ctx context.Context, d AgentDecision,
 	}
 	if task.DossierRev != frozen.Revision {
 		return approvalFailure(errors.New("preview_stale"))
+	}
+	if frozen.AllOf != nil {
+		changed, err := a.milestoneCodesChanged(ctx, task, frozen.AllOf)
+		if err != nil {
+			return approvalFailure(a.dossierMCPError(err))
+		}
+		if changed {
+			return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: "criteria_changed"}
+		}
 	}
 	switch {
 	case frozen.Doc != nil:
@@ -1106,6 +1116,17 @@ type frozenActionAdopt struct {
 	Items    []adoptItem `json:"items"`
 	Snapshot string      `json:"snapshot"`
 	Sessions string      `json:"sessions"`
+	// Members：发卡时目标会话的成员会话（排序后）；执行前重算比对，有新成员加入就不收编。
+	Members []string `json:"members,omitempty"`
+}
+
+func (a *App) adoptTargetMembers(taskID string) []string {
+	members := []string{}
+	for _, s := range a.taskSessions(taskID) {
+		members = append(members, s.ID)
+	}
+	slices.Sort(members)
+	return members
 }
 
 func (a *App) agentAdoptMembers(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
@@ -1143,7 +1164,7 @@ func (a *App) agentAdoptMembers(ctx context.Context, c agentCredential, raw json
 		}
 		machines = append(machines, member.MachineID)
 	}
-	frozen := frozenActionAdopt{TaskID: t.ID, Items: p.Items, Snapshot: adoptSnapshotOf(plan.Items), Sessions: approvalSessionBasis(affected)}
+	frozen := frozenActionAdopt{TaskID: t.ID, Items: p.Items, Snapshot: adoptSnapshotOf(plan.Items), Sessions: approvalSessionBasis(affected), Members: a.adoptTargetMembers(t.ID)}
 	ap := actionApproval{TaskID: t.ID, Kind: approvalActionAdopt, Payload: actionApprovalPayload{
 		Kind: approvalActionAdopt, Subject: t.Title, MachineIDs: machines,
 	}}
@@ -1174,6 +1195,9 @@ func (a *App) executeActionAdoptApproval(ctx context.Context, d AgentDecision, a
 	if err != nil || adoptSnapshotOf(current.Items) != frozen.Snapshot ||
 		approvalSessionBasis(a.adoptAffectedSessions(current)) != frozen.Sessions {
 		return approvalFailure(errors.New("preview_stale"))
+	}
+	if frozen.Members != nil && !slices.Equal(a.adoptTargetMembers(frozen.TaskID), frozen.Members) {
+		return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: "members_changed"}
 	}
 	if _, err := a.adoptActionMembers(ctx, d.Owner, actor, frozen.TaskID, frozen.Items); err != nil {
 		return approvalFailure(err)

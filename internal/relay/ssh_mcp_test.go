@@ -35,7 +35,10 @@ func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 	a.log = zap.New(obs)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	caller := agentCredential{ID: "ssh-model-test", Owner: actor, Scopes: []string{"sessions.write", "machines.read"}}
+	caller := agentCredential{ID: "ssh-model-test", Owner: actor, Scopes: []string{"sessions.write", "machines.read"}, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := a.agentAuth.createCredential(ctx, caller); err != nil {
+		t.Fatal(err)
+	}
 	add := json.RawMessage(`{"idempotencyKey":"redaction","name":"redaction fixture","host":"fixture.test","username":"operator","authMethod":"password"}`)
 	preview, err := a.agentToolCall(ctx, caller, sessiontools.AddSSHServer, add)
 	if err != nil {
