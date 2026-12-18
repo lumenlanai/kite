@@ -1056,9 +1056,11 @@ watch(
 // （sid 未变 → 不重跑 initTerm / 不重请求快照 / 不重 pushResize），故断连期丢掉的 resize 不会自动纠回。
 // 监听连接面 false→true，重连落定即 forceResize，把 xterm 真实 cols 重新同步给 daemon PTY。
 // （daemon 自更新那条轴——relay 不断、socket 不翻——由 daemon 侧 ResizeTerm 回写持久尺寸兜住，见 proc_term.go。）
+let firstPullSent = false
 watch(
   () => conn.connected,
   (now, was) => {
+    if (!now) firstPullSent = false
     if (now && !was) {
       // follower 不重发尺寸（重发=以本容器打 PTY，正是要根治的乒乓）；
       // 断连期的权威行列漂移由下方重连 resync 的快照锚定行列纠回；断连期本容器若变了（旋转/改窗），
@@ -1073,7 +1075,7 @@ watch(
       if (reattach?.applied) {
         reattach.cancelResync()
         execActions(reattach.forceResync())
-      } else if (props.sessionId) {
+      } else if (props.sessionId && !firstPullSent) {
         // 评审修③：断连期挂载的组件，其首拉快照请求已被 send() 静默丢弃（socket 非 OPEN）——若重连
         // 早于 800ms 空兜底，applied=false 走不到 forceResync，此后 TUI 静默即长期空屏。补发首拉。
         kite.requestTermSnapshot(props.sessionId)
@@ -1359,6 +1361,7 @@ function initTerm() {
     // 重连补屏：快照回包 → 状态机（首个=锚定重放+flush pending；
     // 晚到=保序+尾帧重放+rebase；ended 最终屏晚到覆盖一次的语义由状态机内 lateUsed 承接）。
     unsubSnap = session.onTermSnapshot(sid, (bytes, lastSeq, cols, rows) => {
+      firstPullSent = false
       // 真快照到达即取消空兜底计时器（旧实现靠幂等挡后续空帧，这里显式取消防漂移）。
       if (snapTimer) {
         clearTimeout(snapTimer)
@@ -1390,7 +1393,8 @@ function initTerm() {
         armActivationRepaint()
       }
     })
-    kite.requestTermSnapshot(sid)
+    // 首拉已成功写进连接（send 返回 true）、回包还没到：重连落定不再补发第二份；断连或快照到达即清。
+    firstPullSent = kite.requestTermSnapshot(sid)
     // 失败兜底：snapshot 800ms 未回（旧 daemon 无此能力 / 网络慢）→ 空兜底放行 pending，不卡白屏（G1 降级
     // 可用）；状态机同时开启尾帧留存，真快照晚到时精确拼接（晚到竞态修复）。
     snapTimer = setTimeout(() => {

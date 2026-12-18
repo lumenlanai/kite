@@ -350,7 +350,7 @@ it('首次打开不补播，新成员推门进来，离开太久、变化太多�
   await update(lanes(8))
   expect(root().desks).toBe('10')
   await setActionConcurrency('t_qx', 7)
-  await tick(20_000)
+  await tick(60_000)
   expect(root().desks).toBe('8')
   wrapper!.unmount()
   // 上限 12、在岗 10：J（带派出记录，先坐飞机）与 K 推门进来，坐第三排；门洞里正面出门，单程封顶 8 秒。
@@ -485,4 +485,21 @@ it('点目标板、成员、主持、交付区、已下班、提醒各自先有�
   expect(one('[data-testid="aov-member-alerts"]')).not.toBeNull()
   await close()
   expect(one('[data-testid="scene-pop"]')).toBeNull()
+})
+
+it('同时几路上限隐藏时不读，回到前台补读一次', async () => {
+  await show()
+  const chip = mount(ActionConcurrencyChip, { props: { taskId: 't_qx', running: 1, memberCount: 1 }, attachTo: document.body })
+  await flushPromises()
+  // 胶囊与场景同时挂着：共用同一个轮询，每一拍只有一笔。
+  expect(getActionConcurrency).toHaveBeenCalledTimes(1)
+  await tick(60_000)
+  expect(getActionConcurrency).toHaveBeenCalledTimes(2)
+  hidden(true)
+  await tick(180_000)
+  expect(getActionConcurrency).toHaveBeenCalledTimes(2)
+  hidden(false)
+  await flushPromises()
+  expect(getActionConcurrency).toHaveBeenCalledTimes(3)
+  chip.unmount()
 })

@@ -592,6 +592,8 @@ func (a *App) activeShareGrant(actor, machine string) (ShareGrant, bool, error) 
 	if !found {
 		return grant, false, nil
 	}
-	allowed, err := a.teamPolicy().ShareGrantAllowed(context.Background(), machine, grant.SharerAccount, grant.GranteeAccount)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	allowed, err := a.teamPolicy().ShareGrantAllowed(ctx, machine, grant.SharerAccount, grant.GranteeAccount)
 	return grant, allowed, err
 }

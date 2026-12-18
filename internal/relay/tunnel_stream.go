@@ -30,10 +30,9 @@ import (
 const (
 	// tunnelChunkBytes 是搬字节时的分片上限。分片是为了不撞 relay/daemon 的单帧读上限
 	// （PTY 子流那条 16 MB 护栏同样罩着隧道帧），也让背压的粒度细一些。
-	tunnelChunkBytes = 128 << 10
-	// tunnelStreamRecvBuffer 是单条流的入向缓冲条数。它与 tunOut 一起构成两级缓冲：
-	// 满了就不再从 chan 取，daemon 侧的 enqueue 随之阻塞，压力最终传导回本机 dev server。
+	tunnelChunkBytes       = 128 << 10
 	tunnelStreamRecvBuffer = 64
+	tunnelStreamInboxMax   = 8 << 20
 )
 
 // errTunnelGone 表示这条隧道已经不在了（用户关闭 / 凭据到期 / daemon 断线）。
@@ -171,7 +170,7 @@ func (h *tunnelStreamHub) Dial(ctx context.Context, tunnelID string) (net.Conn, 
 	s := h.newStreamLocked(tunnelID, e)
 	h.mu.Unlock()
 	if !h.send(s.machineID, wire.EncodeTunnelOpen(tunnelID, s.streamID, s.port)) {
-		h.drop(tunnelID, s.streamID)
+		s.shutdown(wire.TunnelCloseGone, false)
 		return nil, fmt.Errorf("relay: 这台机器现在收不了隧道开流请求")
 	}
 	if ctx != nil {
@@ -216,9 +215,11 @@ func (h *tunnelStreamHub) newStreamLocked(tunnelID string, e *tunnelEntry) *tunn
 		port:      e.port,
 		streamID:  sid,
 		recv:      make(chan []byte, tunnelStreamRecvBuffer),
+		inboxWake: make(chan struct{}, 1),
 		closed:    make(chan struct{}),
 	}
 	e.streams[sid] = s
+	go s.runInbox()
 	return s
 }
 
@@ -263,7 +264,14 @@ func (h *tunnelStreamHub) OnDaemonFrame(machineID string, frame []byte) bool {
 		if s.port != 0 {
 			h.countDown(machineID, s.port, len(buf))
 		}
-		return s.deliver(buf)
+		if s.deliver(buf) {
+			return true
+		}
+		s.mu.Lock()
+		congested := s.inboxCongested
+		s.mu.Unlock()
+		// 超限已由该流回拥塞帧，无需再回一个 gone。
+		return congested
 	case wire.BinTunnelClose:
 		_, _, reason, derr := wire.DecodeTunnelClose(frame)
 		if derr != nil {
@@ -302,27 +310,69 @@ type tunnelStream struct {
 	closeOnce sync.Once
 	closed    chan struct{}
 
-	mu       sync.Mutex
-	reason   byte
-	rdlDeadl time.Time
-	wrDeadl  time.Time
+	mu             sync.Mutex
+	inbox          [][]byte
+	inboxBytes     int // 尚未被 Read 消费的字节，包含 recv 和 pending
+	inboxCongested bool
+	inboxWake      chan struct{}
+	reason         byte
+	rdlDeadl       time.Time
+	wrDeadl        time.Time
 }
 
-// deliver 把一段来自 daemon 的字节交给这条流。队列满时阻塞——不丢字节，压力回传给 daemon。
+// deliver 把字节交给本流的暂存，由 runInbox 推给读端。
 func (s *tunnelStream) deliver(b []byte) bool {
-	timer := time.NewTimer(tunnelEnqueueWait)
-	defer timer.Stop()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	select {
 	case <-s.closed:
 		return false
-	case s.recv <- b:
-		return true
-	case <-timer.C:
-		s.hub.log.Warn("调试隧道入向缓冲满且等待超时，收掉该流",
-			zap.String("tunnel", s.tunnelID), zap.Uint32("stream", s.streamID))
-		s.shutdown(wire.TunnelCloseCongested, true)
+	default:
+	}
+	if s.inboxCongested {
 		return false
 	}
+	if s.inboxBytes+len(b) > tunnelStreamInboxMax {
+		s.inboxCongested = true
+		go s.shutdown(wire.TunnelCloseCongested, true)
+		return false
+	}
+	if len(b) > 0 {
+		s.inbox = append(s.inbox, b)
+		s.inboxBytes += len(b)
+		s.wakeInbox()
+	}
+	return true
+}
+
+func (s *tunnelStream) wakeInbox() {
+	select {
+	case s.inboxWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *tunnelStream) runInbox() {
+	for {
+		select {
+		case <-s.closed:
+			return
+		case <-s.inboxWake:
+		}
+		s.mu.Lock()
+		for len(s.inbox) > 0 && len(s.recv) < cap(s.recv) {
+			s.recv <- s.popInbox()
+		}
+		s.mu.Unlock()
+	}
+}
+
+// popInbox is called with s.mu held and the inbox nonempty.
+func (s *tunnelStream) popInbox() []byte {
+	b := s.inbox[0]
+	s.inbox[0] = nil
+	s.inbox = s.inbox[1:]
+	return b
 }
 
 // shutdown 收掉这条流。notifyPeer 决定要不要给 daemon 回一条 close 帧
@@ -330,9 +380,12 @@ func (s *tunnelStream) deliver(b []byte) bool {
 func (s *tunnelStream) shutdown(reason byte, notifyPeer bool) {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
+		if s.inboxCongested {
+			reason, notifyPeer = wire.TunnelCloseCongested, true
+		}
 		s.reason = reason
-		s.mu.Unlock()
 		close(s.closed)
+		s.mu.Unlock()
 		s.hub.drop(s.tunnelID, s.streamID)
 		if notifyPeer {
 			s.sendFrame(wire.EncodeTunnelClose(s.tunnelID, s.streamID, reason))
@@ -343,9 +396,7 @@ func (s *tunnelStream) shutdown(reason byte, notifyPeer bool) {
 // Read 实现 net.Conn。流被对端正常关闭时返回 io.EOF；其它收尾原因返回可读的错误。
 func (s *tunnelStream) Read(p []byte) (int, error) {
 	if len(s.pending) > 0 {
-		n := copy(p, s.pending)
-		s.pending = s.pending[n:]
-		return n, nil
+		return s.readChunk(p, s.pending)
 	}
 	var timeout <-chan time.Time
 	s.mu.Lock()
@@ -358,26 +409,39 @@ func (s *tunnelStream) Read(p []byte) (int, error) {
 	}
 	select {
 	case b := <-s.recv:
-		n := copy(p, b)
-		if n < len(b) {
-			s.pending = b[n:]
-		}
-		return n, nil
+		s.wakeInbox()
+		return s.readChunk(p, b)
 	case <-s.closed:
-		// 关闭前还留在 chan 里的字节要读完再报结束，否则最后一段响应体会丢。
+		// 收流前已收到的字节仍按顺序交付。
+		s.mu.Lock()
+		var b []byte
 		select {
-		case b := <-s.recv:
-			n := copy(p, b)
-			if n < len(b) {
-				s.pending = b[n:]
-			}
-			return n, nil
+		case b = <-s.recv:
 		default:
+			if len(s.inbox) > 0 {
+				b = s.popInbox()
+			}
+		}
+		s.mu.Unlock()
+		if b != nil {
+			return s.readChunk(p, b)
 		}
 		return 0, s.closeErr()
 	case <-timeout:
 		return 0, os.ErrDeadlineExceeded
 	}
+}
+
+func (s *tunnelStream) readChunk(p, b []byte) (int, error) {
+	n := copy(p, b)
+	s.pending = b[n:]
+	if len(s.pending) == 0 {
+		s.pending = nil
+	}
+	s.mu.Lock()
+	s.inboxBytes -= n
+	s.mu.Unlock()
+	return n, nil
 }
 
 // Write 实现 net.Conn：按 tunnelChunkBytes 分片发给 daemon。
