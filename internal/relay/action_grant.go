@@ -209,8 +209,9 @@ func (s *actionGrantStore) get(ctx context.Context, taskID string) (actionDispat
 	return upgradeSnapshotGrant(g), ok, nil
 }
 
+// 兼容 K6（v0.53.0 删）：账号默认与网页签的旧票只可能是机器留空签下的在线快照（X6=A），读出时按「本账号自有的电脑」处理，不回写库。
 func upgradeSnapshotGrant(g actionDispatchGrant) actionDispatchGrant {
-	if g.Via == grantViaDefaults {
+	if g.Via == grantViaDefaults || g.Via == grantViaWeb {
 		g.Machines = nil
 	}
 	return g

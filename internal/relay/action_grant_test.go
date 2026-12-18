@@ -70,6 +70,7 @@ func TestGrantCoversOwnedMachinesAtDispatch(t *testing.T) {
 		machinesAll bool
 	}{
 		{"tk_legacy_default", "defaults", true},
+		{"tk_legacy_web", "web", true},
 		{"tk_legacy_agent", "agent_confirm", false},
 	} {
 		old := actionDispatchGrant{ID: row.taskID, TaskID: row.taskID, Owner: owner, Machines: []string{"m1"}, Via: row.via}
