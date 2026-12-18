@@ -148,8 +148,17 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 				return clock.hasTimerBefore(clock.Now().Add(h.options.PingInterval))
 			})
 			clock.advance(h.options.PingInterval)
+			late := false
 			wait("probe deadline", func() bool {
-				return clock.hasTimerBefore(clock.Now().Add(h.options.PingTimeout))
+				if clock.hasTimerBefore(clock.Now().Add(h.options.PingTimeout)) {
+					return true
+				}
+				// Same late wake-up as the idle exit below: armed after the advance, one ping interval out.
+				if miss == 1 && !late && clock.hasTimerBefore(clock.Now().Add(h.options.PingInterval)) {
+					late = true
+					clock.advance(h.options.PingInterval)
+				}
+				return false
 			})
 			clock.advance(h.options.PingTimeout)
 			if miss == 1 && current(key) != p {
@@ -187,14 +196,28 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 	p := current(idle)
 	wait("idle monitor timer", func() bool { return clock.hasTimerBefore(clock.Now().Add(h.options.PingInterval)) })
 	clock.advance(h.options.IdleTimeout)
+	// The monitor reads the clock and arms its wake-up in two steps, and the call's release
+	// wakes it; an advance between the two steps arms the wake-up from the advanced time.
+	// Every timer due by now has fired, so a live one is that late wake-up: fire it once.
+	late := false
 	wait("idle plugin process exit", func() bool {
 		select {
 		case <-p.exited:
 			return current(idle) == nil
 		default:
-			return false
 		}
+		if !late && clock.hasTimerBefore(clock.Now().Add(h.options.PingInterval)) {
+			late = true
+			clock.advance(h.options.PingInterval)
+		}
+		return false
 	})
+	h.mu.Lock()
+	idleCrashes := len(h.slots[idle].crashes)
+	h.mu.Unlock()
+	if idleCrashes != 0 {
+		t.Fatalf("idle exit counted as a crash: %d", idleCrashes)
+	}
 
 	// Callers giving up on dispatched calls are not crashes.
 	held := key
