@@ -524,3 +524,45 @@ func TestSubmittedReviewReachesAskerSession(t *testing.T) {
 
 func flagTestRun() string                 { return flag.Lookup("test.run").Value.String() }
 func cacheForReviewTest() *cache.Registry { return cache.NewRegistry(cache.NoopBus(), nil) }
+
+func TestTunnelBacklogClosesOnlyThatStream(t *testing.T) {
+	const tunnel, machine = "backlog", "m1"
+	congested := make(chan uint32, 1)
+	streams := newTunnelStreamHub(zap.NewNop(), func(_ string, frame []byte) bool {
+		if _, sid, reason, err := wire.DecodeTunnelClose(frame); err == nil && reason == wire.TunnelCloseCongested {
+			congested <- sid
+		}
+		return true
+	}, nil)
+	streams.Register(tunnel, machine, 5173)
+	defer streams.Close(tunnel, wire.TunnelCloseGone)
+	a, err := streams.Dial(t.Context(), tunnel)
+	mcpCheck.NoError(t, err)
+	b, err := streams.Dial(t.Context(), tunnel)
+	mcpCheck.NoError(t, err)
+	stalled, flowing := a.(*tunnelStream), b.(*tunnelStream)
+	data := make([]byte, 128<<10)
+	frame := wire.EncodeTunnelData(tunnel, stalled.streamID, data)
+	for i := 0; i <= (8<<20)/len(data); i++ {
+		delivered := make(chan struct{})
+		go func() { streams.OnDaemonFrame(machine, frame); close(delivered) }()
+		srvTestWait(t, delivered, 50*time.Millisecond, "tunnel frame waited for the stalled reader")
+	}
+	select {
+	case sid := <-congested:
+		if sid != stalled.streamID {
+			t.Fatalf("congestion closed stream %d, want %d", sid, stalled.streamID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stalled tunnel stream did not close as congested")
+	}
+	want := []byte("independent stream")
+	if !streams.OnDaemonFrame(machine, wire.EncodeTunnelData(tunnel, flowing.streamID, want)) {
+		t.Fatal("second stream stopped accepting data")
+	}
+	_ = flowing.SetReadDeadline(time.Now().Add(time.Second))
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(flowing, got); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("second stream read %q, err=%v", got, err)
+	}
+}
