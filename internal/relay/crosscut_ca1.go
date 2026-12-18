@@ -75,6 +75,53 @@ func revokeMachineTokensTxCA1(ctx context.Context, tx *sql.Tx, id string) error 
 	_, err := tx.ExecContext(ctx, `UPDATE machine_tokens SET revoked=TRUE, removed=TRUE WHERE machine_id=?`, id)
 	return err
 }
+
+type archiveCredentialHold func(context.Context, *sql.Tx) error
+
+var errArchiveCredentialGone = errors.New("archive credential revoked")
+
+func holdLiveMachineCredentialTxCA1(ctx context.Context, tx *sql.Tx, machine string) error {
+	if tx == nil {
+		return ErrAuthUnavailable
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM machine_tokens
+		WHERE machine_id=? AND revoked=FALSE AND removed=FALSE FOR SHARE`, machine).Scan(&count); err != nil {
+		return err
+	}
+	if count == 0 {
+		return errArchiveCredentialGone
+	}
+	return nil
+}
+
+func (a *App) withArchiveCredential(ctx context.Context, machine string, write func(context.Context, archiveCredentialHold) error) error {
+	if ca1UnwrapAuthn(a.authn) != nil {
+		entity := cache.NewEntity(cache.NewRegistry(cache.NoopBus(), nil), cache.EntitySpec[string, struct{}]{
+			Name: "ca1.archive.token-lock", Table: "machine_tokens", MaxEntries: 1, NoStore: true,
+			Owner: func(string) string { return "" },
+			Load:  func(context.Context, string) (struct{}, bool, error) { return struct{}{}, false, nil },
+		})
+		return entity.Write(ctx, machine, func(ctx context.Context) error {
+			return write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				return holdLiveMachineCredentialTxCA1(ctx, tx, machine)
+			})
+		})
+	}
+	if auth, ok := a.authn.(*memAuthn); ok {
+		auth.mu.RLock()
+		defer auth.mu.RUnlock()
+		return write(ctx, func(context.Context, *sql.Tx) error {
+			for _, token := range auth.byTok {
+				if token.MachineID == machine && !token.Revoked && !token.Removed {
+					return nil
+				}
+			}
+			return errArchiveCredentialGone
+		})
+	}
+	return ErrAuthUnavailable
+}
 func (s *agentAuthStore) credentialOwnerCA1(ctx context.Context, id string) string {
 	v, err := readOnceCA1(ctx, "agent_credentials", func(ctx context.Context) (string, error) {
 		var owner string

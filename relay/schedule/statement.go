@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"database/sql/driver"
 	"time"
 )
 
@@ -17,6 +18,7 @@ const (
 
 type Statement struct {
 	Query   string
+	Args    []driver.NamedValue
 	Kind    StmtKind
 	InTx    bool
 	Source  string
@@ -40,8 +42,8 @@ func WithStatementHook(before, after StatementHook) InstrumentOption {
 }
 func SourceOf(ctx context.Context) string { return source(ctx) }
 func InProbe(ctx context.Context) bool    { return probe(ctx) }
-func (c *instrumentedConn) statement(ctx context.Context, q string, k StmtKind) (func(int64, error), error) {
-	st := Statement{Query: q, Kind: k, InTx: c.tx != nil, Source: source(ctx)}
+func (c *instrumentedConn) statement(ctx context.Context, q string, k StmtKind, args []driver.NamedValue) (func(int64, error), error) {
+	st := Statement{Query: q, Args: args, Kind: k, InTx: c.tx != nil, Source: source(ctx)}
 	for _, h := range c.config.before {
 		if err := h(ctx, st); err != nil {
 			return nil, err

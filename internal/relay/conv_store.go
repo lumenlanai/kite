@@ -68,6 +68,7 @@ type convStoredStream struct {
 	// without stream storage has detached this machine; such an open must not
 	// create or revive a stream. Not stored.
 	superseded func() bool
+	hold       archiveCredentialHold
 }
 
 // convOpenSuperseded answers an open from a connection older than the

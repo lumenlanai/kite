@@ -142,6 +142,10 @@ type Projection struct {
 	// 送出顺序：每次在锁内取出的一包按取出的先后编号，锁外按编号顺序依次送，多路生产者（tailer、钩子 socket、
 	// 定时补时钟、菜单）并发时也不会让后取出的一包抢先——网页按 rev 连续应用，乱序会触发整份重取。
 	outSeq uint64 // 下一包的编号（p.mu 保护）
+	// resets counts Seed and Reset calls; each ingest progress carries the
+	// count it was taken under, so the uploader can drop one that a later
+	// Seed or Reset made stale while it waited behind another delivery.
+	resets atomic.Uint64
 
 	sendMu      sync.Mutex
 	sendPending map[uint64]outbox
@@ -429,6 +433,7 @@ func (p *Projection) snapshot(req wire.ConvSnapshotRequest, through int64, tail 
 // 读取器要把「沿用的前半段 + 新文件」重新喂一遍时用；不发变化帧，重建完由调用方推快照。
 func (p *Projection) Reset(epoch string) {
 	p.mu.Lock()
+	p.resets.Add(1)
 	var rebuild *wire.ConvRebuild
 	var committed []wire.ConvSeqID
 	if i := p.st.ingest; i != nil {
@@ -451,7 +456,7 @@ func (p *Projection) Reset(epoch string) {
 	p.st.seed(p.st.lastSeq, wire.ConvCursor{Gen: rebuild.NewGen}, committed)
 	p.st.ingest.rebuildCarry = true
 	o := p.takeOutLocked()
-	o.ingest = &IngestProgress{Rebuild: rebuild}
+	o.ingest = &IngestProgress{Rebuild: rebuild, Resets: p.resets.Load()}
 	p.mu.Unlock()
 	p.deliver(o)
 }
@@ -466,6 +471,7 @@ func (p *Projection) SettleRebuild() {
 		return
 	}
 	i.rebuildCarry = false
+	i.settled = true
 	for _, item := range p.st.order {
 		if _, ok := i.carried[item.ID]; ok && item.Ver == i.published[item.ID] {
 			i.reanchor = append(i.reanchor, wire.ConvReanchor{ID: item.ID, Seq: item.Seq, Ver: item.Ver, Src: i.source[item.ID].src})
@@ -530,6 +536,7 @@ func (p *Projection) HoldCommitted(on bool) {
 func (p *Projection) Seed(maxSeq int64, cursor wire.ConvCursor, committed []wire.ConvSeqID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.resets.Add(1)
 	p.resetLocked("")
 	p.st.lastSeq = maxSeq
 	p.st.seed(maxSeq, cursor, committed)
@@ -728,6 +735,7 @@ func (p *Projection) takeOutLocked() outbox {
 	o := outbox{seq: p.outSeq, deltas: p.flushLocked(), turns: p.turnReports, modelErrors: p.modelErrors, shapes: p.shapes, pairs: p.pairs, lateApprovalResults: p.lateApprovalResults}
 	o.ingest, o.bodies = p.st.ingestProgress(p.opt.IngestItem), p.bodies
 	if o.ingest != nil {
+		o.ingest.Resets = p.resets.Load()
 		for _, turn := range o.turns {
 			if turn.State != wire.ConvTurnRunning {
 				o.ingest.TurnEnded = true
@@ -748,6 +756,9 @@ func (p *Projection) takeOutLocked() outbox {
 	p.lateApprovalResults = nil
 	return o
 }
+
+// Resets reports how many times Seed and Reset have replaced the projection.
+func (p *Projection) Resets() uint64 { return p.resets.Load() }
 
 // ItemCount reports the number of projected items without taking the projection lock.
 func (p *Projection) ItemCount() int { return int(p.itemCount.Load()) }
@@ -826,7 +837,9 @@ func (p *Projection) send(o outbox) {
 		p.opt.Ingest(*o.ingest)
 		if len(o.ingest.Final) > 0 {
 			p.mu.Lock()
-			if i := p.st.ingest; i != nil {
+			// A package taken before a Seed or Reset must not clear the
+			// replacement projection's notifications.
+			if i := p.st.ingest; i != nil && o.ingest.Resets == p.resets.Load() {
 				for _, seq := range o.ingest.Final {
 					delete(i.notified, seq)
 				}

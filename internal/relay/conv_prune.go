@@ -115,12 +115,8 @@ func (a *App) convPrune(ctx context.Context) (schedule.Outcome, error) {
 	if err != nil {
 		return schedule.Failed, err
 	}
-	swept, err := sweepConvTombstones(ctx, db)
-	if err != nil {
-		return schedule.Failed, err
-	}
 	outcome := schedule.Idle
-	if recovered || swept > 0 {
+	if recovered {
 		outcome = schedule.Worked
 	}
 	if !a.cfg.SessionArchiveEnable {

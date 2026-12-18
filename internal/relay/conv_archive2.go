@@ -552,32 +552,55 @@ func (a *App) publishConvArchivePart(ctx context.Context, db *sql.DB, s convStor
 	return true, tx.Commit()
 }
 
+func ensureRecordOnlyArchiveTx(ctx context.Context, tx *sql.Tx, s convStoredStream, account, recordState string) (SessionArchive, error) {
+	row, _, err := scanArchiveRecord(tx.QueryRowContext(ctx, `SELECT `+archiveRecordColumns+` FROM session_archives
+		WHERE session_id=? AND status='archived' AND state='active'
+		ORDER BY archived_at DESC,id DESC LIMIT 1 FOR UPDATE`, s.ID))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return row, err
+	}
+	var blocked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_archives
+		WHERE session_id=? AND (status='deleted' OR state<>'active'))`, s.ID).Scan(&blocked); err != nil {
+		return SessionArchive{}, err
+	}
+	if blocked {
+		return SessionArchive{}, errRecordOnlyGone
+	}
+	archivedAt := s.EndedAt.Time
+	if !s.EndedAt.Valid {
+		archivedAt = time.Now().UTC()
+	}
+	endedAt := s.Meta.EndedAt
+	if endedAt == 0 {
+		endedAt = archivedAt.UnixMilli()
+	}
+	row = SessionArchive{ID: recordOnlyArchiveID(account, s.Machine, s.ID, endedAt),
+		SessionID: s.ID, AccountID: account, MachineID: s.Machine, Title: s.Meta.Title, Vendor: s.Vendor,
+		Workspace: s.Meta.Workspace, Status: archiveStatusArchived, StorageStatus: archiveStored, Redacted: true,
+		ArchivedAt: archivedAt}
+	columns := `id,session_id,account_id,machine_id,machine_name,title,vendor,workspace,key_jsonl,key_md,key_meta,status,archive_status,redacted,raw_size,archived_at`
+	values := `?,?,?,?,'',?,?,?,'','','',?,?,TRUE,0,?`
+	args := []any{row.ID, row.SessionID, row.AccountID, row.MachineID, row.Title, row.Vendor, row.Workspace, row.Status, row.StorageStatus, row.ArchivedAt}
+	if recordState != "" {
+		columns += `,record_state,record_source,record_at`
+		values += `,?,'native',UTC_TIMESTAMP(6)`
+		args = append(args, recordState)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO session_archives (`+columns+`) VALUES (`+values+`)`, args...)
+	return row, err
+}
+
 func (a *App) publishConvArchiveRecord(ctx context.Context, tx *sql.Tx, s convStoredStream, digest string, searchItems []wire.ConvItem) error {
 	rs, ok := a.archiveRepo.(archiveRecordStore)
 	if !ok {
 		return errors.New("conversation archive record index unavailable")
 	}
-	row, _, err := scanArchiveRecord(tx.QueryRowContext(ctx, `SELECT `+archiveRecordColumns+` FROM session_archives
-		WHERE account_id=? AND session_id=? AND status='archived' AND state='active'
-		ORDER BY archived_at DESC,id DESC LIMIT 1 FOR UPDATE`, s.Owner, s.ID))
-	if errors.Is(err, sql.ErrNoRows) {
-		var blocked bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_archives
-			WHERE account_id=? AND session_id=? AND (status='deleted' OR state<>'active'))`, s.Owner, s.ID).Scan(&blocked); err != nil {
-			return err
-		}
-		if blocked {
-			return errRecordOnlyGone
-		}
-		row = SessionArchive{ID: recordOnlyArchiveID(s.Owner, s.Machine, s.ID, s.Meta.EndedAt),
-			SessionID: s.ID, AccountID: s.Owner, MachineID: s.Machine, Title: s.Meta.Title, Vendor: s.Vendor,
-			Workspace: s.Meta.Workspace, Status: archiveStatusArchived, StorageStatus: archiveStored, Redacted: true,
-			ArchivedAt: s.EndedAt.Time}
-		_, err = tx.ExecContext(ctx, `INSERT INTO session_archives
-			(id,session_id,account_id,machine_id,machine_name,title,vendor,workspace,key_jsonl,key_md,key_meta,status,archive_status,redacted,raw_size,archived_at)
-			VALUES (?,?,?,?,'',?,?,?,'','','',?,?,TRUE,0,?)`, row.ID, row.SessionID, row.AccountID, row.MachineID,
-			row.Title, row.Vendor, row.Workspace, row.Status, row.StorageStatus, row.ArchivedAt)
+	account, err := convArchiveAccountTx(ctx, tx, s)
+	if err != nil {
+		return err
 	}
+	row, err := ensureRecordOnlyArchiveTx(ctx, tx, s, account, "")
 	if err != nil {
 		return err
 	}

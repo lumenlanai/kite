@@ -70,6 +70,14 @@ type convStream struct {
 	pending        map[int64]struct{}
 	hides          []wire.ConvSeqRange
 	reanchor       []wire.ConvReanchor
+	carry          *wire.ConvCursor
+	carrySettled   bool
+	carryEpoch     uint64
+	change         uint64 // native session changes noted so far
+	changeOpen     bool   // the last change is not accepted up to batch releasing
+	releasing      int64
+	releasingFor   uint64 // the change whose cursor batch releasing released
+	staleBelow     uint64 // ingest progress taken before the last Seed or Reset is dropped
 	frozen         []wire.ConvIngest
 	sealing        bool
 	reseed         bool
@@ -222,7 +230,7 @@ func (s *convStream) active() (int64, bool) {
 
 func (s *convStream) add(p convproj.IngestProgress) {
 	s.mu.Lock()
-	if s.mode == convStreamLegacy || s.mode == convStreamClosed {
+	if s.mode == convStreamLegacy || s.mode == convStreamClosed || p.Resets < s.staleBelow {
 		s.mu.Unlock()
 		return
 	}
@@ -266,6 +274,13 @@ func (s *convStream) add(p convproj.IngestProgress) {
 	}
 	if p.Rebuild != nil {
 		s.sealing = false
+		s.carry = &wire.ConvCursor{Gen: p.Rebuild.NewGen}
+		s.carrySettled = false
+		s.carryEpoch++
+	}
+	if p.Settled {
+		s.carrySettled = true
+		s.force = true
 	}
 	s.force = s.force || p.TurnEnded
 	s.publishDiagLocked()
@@ -362,13 +377,88 @@ func (s *convStream) beginResync() {
 	clear(s.touched)
 	s.resets++
 	s.settled, s.reconcile, s.reconcileDue = nil, nil, false
+	s.inflight, s.frozen = nil, nil
+	s.reanchor, s.hides, s.hideFromSrc = nil, nil, nil
+	s.dropCarryLocked()
+	s.sealing, s.changeOpen = false, false
+	s.dropStaleLocked()
+	s.firstSentAt.Store(0)
+	s.sentAt, s.retryAt = time.Time{}, time.Time{}
 	s.mu.Unlock()
+}
+
+// dropStaleLocked voids the progress the projection has already taken: the
+// caller replaces the projection next.
+func (s *convStream) dropStaleLocked() {
+	if s.proj != nil {
+		s.staleBelow = s.proj.Resets() + 1
+	}
+}
+
+// noteChange records a native session change when it is detected, before its
+// Rebuild reaches the uploader. A release sent for an earlier change does not
+// confirm it, and none is sent until the change's Rebuild arrives.
+func (s *convStream) noteChange() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.change++
+	s.changeOpen, s.sealing = true, true
+	s.dropStaleLocked()
+	s.mu.Unlock()
+}
+
+// changeUnconfirmed reports a native session change whose hides and
+// reanchors the relay has not accepted yet.
+func (s *convStream) changeUnconfirmed() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changeOpen
+}
+
+// reopenedAfterEnd takes back the End of a replay that the relay reopened,
+// so the replay from the new cursor sends it again.
+func (s *convStream) reopenedAfterEnd() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mode != convStreamOpening || s.resync == nil {
+		return false
+	}
+	s.endValue = nil
+	return true
+}
+
+func (s *convStream) dropCarryLocked() {
+	s.carry = nil
+	s.carrySettled = false
+	s.carryEpoch++
+}
+
+func (s *convStream) closeIncomplete() {
+	if s == nil {
+		return
+	}
+	s.markIncomplete("", "")
+	s.mu.Lock()
+	s.mode = convStreamClosed
+	s.firstSentAt.Store(0)
+	s.publishDiagLocked()
+	s.mu.Unlock()
+	s.signal()
 }
 
 func (s *convStream) finishResync(state wire.ConvStreamState) {
 	s.mu.Lock()
-	s.ackThrough = state.Through
 	s.resyncing = false
+	if s.mode == convStreamClosed {
+		s.mu.Unlock()
+		return
+	}
+	s.ackThrough = state.Through
 	s.mode, s.initial = convStreamStreaming, false
 	s.first = time.Now()
 	s.force = true
@@ -475,6 +565,14 @@ func (s *convStream) flush(now time.Time) bool {
 	reanchor := slices.Clone(s.reanchor[:min(len(s.reanchor), convIngestItems)])
 	hideFromSrc := s.hideFromSrc
 	end, caught := s.endValue, s.caughtUp
+	takesAll := len(reanchor) == len(s.reanchor) && len(hides) == len(s.hides) && hideFromSrc == s.hideFromSrc
+	release := s.carry != nil && s.carrySettled && takesAll
+	hold := s.carry != nil && !release
+	var held wire.ConvCursor
+	if hold {
+		held, end = *s.carry, nil
+	}
+	epoch := s.carryEpoch
 	limit := convIngestItems
 	if hideFromSrc != nil {
 		limit = 0
@@ -506,12 +604,15 @@ func (s *convStream) flush(now time.Time) bool {
 	req.Support = &support
 	oversize := fitConvBatch(s.session, &req, items, positions, len(seqs), end, caught)
 	s.mu.Lock()
-	if s.mode != mode || s.sealing || len(s.frozen) > 0 {
+	if s.mode != mode || s.sealing || len(s.frozen) > 0 || s.carryEpoch != epoch {
 		s.mu.Unlock()
 		return true
 	}
 	if oversize {
 		s.noteReject("item_too_large", false)
+	}
+	if hold {
+		req.Cursor = held
 	}
 	if s.incomplete && req.End != nil {
 		end := *req.End
@@ -523,6 +624,10 @@ func (s *convStream) flush(now time.Time) bool {
 	s.reanchor = s.reanchor[len(reanchor):]
 	if s.hideFromSrc == hideFromSrc {
 		s.hideFromSrc = nil
+	}
+	if release {
+		s.dropCarryLocked()
+		s.releasing, s.releasingFor = req.Batch, s.change
 	}
 	if req.CaughtUp {
 		s.caughtUp = false
@@ -846,7 +951,10 @@ func (s *convStream) sealGeneration() {
 	seqs := s.pendingSeqs()
 	clear(s.pending)
 	s.resets++
+	resets := s.resets
+	s.dropStaleLocked()
 	nextBatch := s.nextBatch
+	carry := s.carry
 	hides, source := s.hides, s.hideFromSrc
 	s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil
 	s.mu.Unlock()
@@ -874,6 +982,17 @@ func (s *convStream) sealGeneration() {
 		Hide: &hide, Through: last.Through, Cursor: cursor})
 
 	s.mu.Lock()
+	if s.resets != resets {
+		// A resync voided this generation while it was being sealed.
+		s.mu.Unlock()
+		return
+	}
+	if carry != nil {
+		for i := range frozen[:len(frozen)-1] {
+			frozen[i].Cursor = *carry
+		}
+	}
+	s.dropCarryLocked()
 	if oversize {
 		s.noteReject("item_too_large", false)
 	}
@@ -919,6 +1038,7 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 			// they are dropped, and the wait for the next hello.ack is not timed
 			// as an upload.
 			s.inflight, s.frozen, s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil, nil, nil
+			s.dropCarryLocked()
 			s.firstSentAt.Store(0)
 			s.sentAt, s.retryAt = time.Time{}, time.Time{}
 		}
@@ -998,6 +1118,9 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 	switch ack.Result {
 	case "ok":
 		s.ackThrough = max(s.ackThrough, ack.Through)
+		if s.inflight.Batch == s.releasing && s.releasingFor == s.change {
+			s.changeOpen = false
+		}
 		if s.inflight.End != nil {
 			s.mode = convStreamClosed
 		}
@@ -1015,7 +1138,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 		}
 		s.sentAt, s.retryAt = time.Time{}, time.Now().Add(pause)
 	case "refused":
-		if s.inflight.End != nil {
+		if s.inflight.End != nil && s.mode != convStreamClosed {
 			// Only the items are dropped; the End stays queued for the next batch.
 			s.mode = convStreamStreaming
 		}
@@ -1024,9 +1147,9 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 		case "session_unknown", "stream_deleted":
 			s.mode = convStreamClosed
 		case "batch_invalid":
-			// The relay stays on the old generation after refusing a rebuild.
-			// Reopen and resync so the next generation is built from its cursor.
-			reopen = s.inflight.Rebuild != nil
+			// Reopen at the relay cursor to replay the rejected generation or
+			// regenerate reanchors and hides that did not commit.
+			reopen = s.inflight.Rebuild != nil || len(s.inflight.Reanchor) > 0 || len(s.inflight.Hides) > 0 || s.inflight.HideFromSrc != nil
 		}
 		if ack.Code != "stream_deleted" {
 			s.noteReject(ack.Code, false)
@@ -1038,12 +1161,13 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 		s.releaseBatch()
 		s.retries = tries
 		s.retryAt = time.Now().Add(min(30*time.Second, (1<<min(tries-1, 5))*time.Second))
-		if reopen {
+		if reopen && s.mode != convStreamClosed {
 			// Resync even when the relay has no cursor yet: the projection is
 			// seeded again on the relay's generation.
 			s.mode, s.initial, s.reseed = convStreamOpening, true, true
 			s.openAt, s.resync, s.committed = time.Time{}, nil, nil
 			s.frozen, s.hides, s.reanchor, s.hideFromSrc = nil, nil, nil, nil
+			s.dropCarryLocked()
 		}
 	}
 	s.signal()
@@ -1372,43 +1496,54 @@ func (l *RelayLink) replayEndedConv(sessionID, vendor, workspace, path string, e
 	s.open(proj, false, 0)
 	tick := time.NewTicker(nativeTick)
 	defer tick.Stop()
-	for !native.applyConvResync(&tail) {
+	wait := func() bool {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-s.done:
-			return
+			return false
 		case <-tick.C:
+			return true
 		}
 	}
-	prefix := tail.offset // 已确认的读起点：缺的父节点只可能在它之前
-	// A lost Codex cursor may point to a generation before a rollback.
-	// Replay the retained prefix chain before reading the replacement tail.
-	if tail.offset == 0 && len(paths) > 1 && !replayCodexChain(native, paths, func() bool { return ctx.Err() != nil }) {
-		return
-	}
-	native.convSource(tail.path)
-	limits := row.conv.subtaskTail.limits
-	for ctx.Err() == nil {
-		chunk, ok, rewound := tail.readChunk(limits)
-		if !ok || rewound {
+	// A refused reanchor or hide batch reopens the stream after the End: the
+	// record is replayed again from the relay's new cursor.
+	for {
+		for !native.applyConvResync(&tail) {
+			if !wait() {
+				return
+			}
+		}
+		prefix := tail.offset // 已确认的读起点：缺的父节点只可能在它之前
+		// A lost Codex cursor may point to a generation before a rollback.
+		// Replay the retained prefix chain before reading the replacement tail.
+		if tail.offset == 0 && len(paths) > 1 && !replayCodexChain(native, paths, func() bool { return ctx.Err() != nil }) {
 			return
 		}
-		if len(chunk) == 0 {
-			break
+		native.convSource(tail.path)
+		limits := row.conv.subtaskTail.limits
+		for ctx.Err() == nil {
+			chunk, ok, rewound := tail.readChunk(limits)
+			if !ok || rewound {
+				return
+			}
+			if len(chunk) == 0 {
+				break
+			}
+			tail.splitLines(chunk, nativeSink{line: native.queueConvLine, drop: native.convDropped})
+			native.flushConvLines(true)
 		}
-		tail.splitLines(chunk, nativeSink{line: native.queueConvLine, drop: native.convDropped})
-		native.flushConvLines(true)
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	resolveConvPrefixParent(native, tail.path, prefix)
-	native.convRebuildSettled()
-	proj.ProcessExited(endedAt)
-	s.end(endedAt, wire.ConvRecordOutcome{}, clean && len(tail.partial) == 0 && !tail.slimming)
-	select {
-	case <-ctx.Done():
-	case <-s.done:
+		if ctx.Err() != nil {
+			return
+		}
+		resolveConvPrefixParent(native, tail.path, prefix)
+		native.convRebuildSettled()
+		proj.ProcessExited(endedAt)
+		s.end(endedAt, wire.ConvRecordOutcome{}, clean && len(tail.partial) == 0 && !tail.slimming)
+		for !s.reopenedAfterEnd() {
+			if !wait() {
+				return
+			}
+		}
 	}
 }

@@ -2556,6 +2556,11 @@
         "Note": "归档清理预览只读枚举对话对象"
       },
       {
+        "File": "conv_store_mysql.go",
+        "Kind": "read",
+        "Note": "解冻时联查仍覆盖会话的删除票"
+      },
+      {
         "File": "storage_files_worker.go",
         "Kind": "purge",
         "Note": "归档清理按流、归档行顺序加锁"
