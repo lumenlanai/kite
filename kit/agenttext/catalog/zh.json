@@ -1059,5 +1059,11 @@
   "tool.grant.member_grant": "memberGrant 可选：用户希望这个会话里的主持的对话派成员不用逐个问他时带上（不填 machines = 本账号自己的所有电脑，派发时判断，之后接入的也算，别人共享的不算；用限定了机器的凭据签时，等于那枚凭据允许的电脑；agents / tiers 默认不限；maxMembers 已不再使用，写了会被忽略），卡片会把范围一并列给用户，用户同意那一次就同时授权；不带就逐个问用户。授权只给这个会话当前的主持，会话结束即失效，之后可用 revoke_action_grant 收回。每个会话另有「最多同时几个成员」的上限（默认 10），两个设置互不相干。",
   "tool.grant.scope": "不再逐个确认关闭 / 移除；结束会话本身仍要用户确认。只有**派出这个会话、且不属于这个会话**的对话 / 凭据能发起：这个会话自己的主持、成员都不能给自己授权（得到 not_action_dispatcher 就请用户在云鸢会话页头自己授权）。已经有授权时智能体只能收紧（不写的项沿用原范围，放宽返回 grant_cannot_widen，用户收回过返回 grant_revoked）；放宽只有用户在网页上能做。授权不按目录限定，派出的对话可落在授权电脑的任意目录。不填 machines = 本账号自己的所有电脑，派发时判断，之后接入的也算，别人共享的不算。maxMembers 已不再使用，写了会被忽略。这会放宽用户的确认，云鸢会提交给用户决定。",
   "tool.grant.receipt": "回执带 decisionId，使用 wait_events 等待 decision.settled，或用 get_decision 读取结局。用户同意后云鸢按卡上的授权范围执行。actionId 不填 = 你自己所在的会话。",
-  "tool.start_companion.consent": "调用后云鸢把这次新建连同占用的并发名额、生效的智能体与深度做成一张卡交给用户决定，回执带 decisionId 和预览，把预览告诉用户（concurrentSlotsRemaining 为 null 且 concurrentSlotsUnlimited=true 表示这个账号的并发对话不限，如实说「不限」，不要当成 0 或缺失）；用 wait_events 等 decision.settled，或用 get_decision 读结局。用户同意后云鸢只执行一次，没有可以自己确认的凭据；同一请求重调回同一张卡，不要换参数反复发起。深度不在可选清单里会被拒绝（effort_unsupported），模型不在可选清单里会被拒绝（invalid_model），机器上的云鸢太旧不认模型会被拒绝（model_upgrade_required），都不会悄悄改成默认。"
+  "tool.start_companion.consent": "调用后云鸢把这次新建连同占用的并发名额、生效的智能体与深度做成一张卡交给用户决定，回执带 decisionId 和预览，把预览告诉用户（concurrentSlotsRemaining 为 null 且 concurrentSlotsUnlimited=true 表示这个账号的并发对话不限，如实说「不限」，不要当成 0 或缺失）；用 wait_events 等 decision.settled，或用 get_decision 读结局。用户同意后云鸢只执行一次，没有可以自己确认的凭据；同一请求重调回同一张卡，不要换参数反复发起。深度不在可选清单里会被拒绝（effort_unsupported），模型不在可选清单里会被拒绝（invalid_model），机器上的云鸢太旧不认模型会被拒绝（model_upgrade_required），都不会悄悄改成默认。",
+  "audit.authz.revoked_rule": " · 撤销命令规则（用户在卡片上同意）",
+  "audit.authz.revoked_delegation": " · 撤销点对点委派（用户在卡片上同意）",
+  "audit.authz.revoked_fleet": "全部设备解锁 · 立即锁定（用户在卡片上同意）",
+  "approval.ask.authz_revoke.command_rule": "要收回「{machine}」上这条一直允许的命令吗？",
+  "approval.ask.authz_revoke.delegation": "要收回对「{machine}」的委派吗？",
+  "approval.ask.authz_revoke.fleet_unlock": "要立即结束全部设备解锁吗？"
 }

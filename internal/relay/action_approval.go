@@ -603,6 +603,8 @@ func approvalDefinition(kind string) approvalKindDef {
 		return approvalKindDef{Run: knownApprovalResult((*App).executeSSHServerApproval), Reconcile: (*App).reconcileSSHServerApproval}
 	case approvalDossierChange:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeDossierChangeApproval), Reconcile: (*App).reconcileDossierChangeApproval}
+	case approvalAuthzRevoke:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeAuthzRevokeApproval), Reconcile: (*App).reconcileAuthzRevokeApproval}
 	case approvalMachinePurpose:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeMachinePurposeApproval), Reconcile: (*App).reconcileMachinePurposeApproval}
 	case approvalStartMember:

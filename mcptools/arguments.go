@@ -46,7 +46,7 @@ func IsConsentTool(name string) bool {
 		return true
 	case PutActionDoc, BindActionProject, UnbindActionProject, AddActionCriteriaRefs, RemoveActionCriterionRef:
 		return true
-	case "kite_update_machine_purpose", "kite_delete_machine_purpose", "kite_set_machine_purposes",
+	case "kite_update_machine_purpose", "kite_delete_machine_purpose", "kite_set_machine_purposes", "kite_revoke_authorization",
 		SetActionConcurrency, SetActionDefaults:
 		return true
 	}
