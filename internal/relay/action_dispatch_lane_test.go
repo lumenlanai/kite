@@ -169,6 +169,80 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 	if err := declare(lane); err != nil {
 		t.Fatal(err)
 	}
+	// 用户同意了卡、执行时电脑正在更新；主持的对话随后被更新关掉又自动接回（同一个会话号），会话一度没人主持：
+	// 落定事件带凭原卡重试的指引；同一个键再派回放这张卡（结局与指引），不报 not_action_host，也不另发一张；
+	// 回到进行中后，在对话里凭接回前发的这张卡重试，能开出成员。
+	if err := declare(map[string]any{"laneKey": "R", "title": "重试检查", "briefDoc": "任务单/K.md", "covers": lane["covers"]}); err != nil {
+		t.Fatal(err)
+	}
+	retryArgs := map[string]any{"laneKey": "R", "machineId": "m1", "workspace": "~/work", "agent": "claude", "idempotencyKey": "retry-card"}
+	first, err := call(sessiontools.DispatchLane, retryArgs)
+	cardID, _ := decodeJournalResult(first)["decisionId"].(string)
+	if err != nil || !isApprovalRef(cardID) {
+		t.Fatalf("dispatch without a grant should ask the user: %v %v", first, err)
+	}
+	answered, _, err := a.decisions.ResolveDecision(ctx, "userA", cardID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web", time.Now())
+	card, found := a.approvalOf(cardID)
+	if err != nil || !found {
+		t.Fatalf("approve card: %v %v", err, found)
+	}
+	a.finishApprovalOutcome(ctx, answered, card, approvalFailure(hintedError{code: "machine_upgrading"}), false)
+	page, err := a.agentToolCall(ctx, localSessionAgent("userA", "sLead"), sessiontools.WaitEvents, json.RawMessage(`{"cursor":"0","wait_seconds":0}`))
+	settledHint := ""
+	events, _ := decodeJournalResult(page)["events"].([]map[string]any)
+	for _, ev := range events {
+		if detail, _ := ev["detail"].(map[string]any); ev["decisionId"] == cardID && ev["kind"] == sessiontools.EventDecisionSettled && detail != nil {
+			settledHint, _ = detail["hint"].(string)
+		}
+	}
+	if err != nil || !strings.Contains(settledHint, sessiontools.RetryDecision) {
+		t.Fatalf("settled event lacks the retry hint: %q %v", settledHint, err)
+	}
+	a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: "sLead", RunID: "run-after-update", MachineID: "m1", Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, StartedBy: "userA"}))
+	a.enterUnhosted(ctx, head())
+	if s, _ := a.sessions.Get("sLead"); !s.Running || s.TaskID != id || head().State != actionStateUnhosted {
+		t.Fatalf("host was not resumed into an unhosted session: %+v %q", s, head().State)
+	}
+	replayed, err := call(sessiontools.DispatchLane, retryArgs)
+	receipt := decodeJournalResult(replayed)
+	outcome, _ := json.Marshal(receipt["outcome"])
+	if err != nil || receipt["decisionId"] != cardID || receipt["replayed"] != true || !strings.Contains(fmt.Sprint(receipt["hint"]), sessiontools.RetryDecision) ||
+		!strings.Contains(string(outcome), `"code":"machine_upgrading"`) || !strings.Contains(string(outcome), `"retryable":true`) {
+		t.Fatalf("same-key dispatch did not replay the card: %v %s %v", receipt, outcome, err)
+	}
+	if _, again, _ := a.actionGrants.getApproval(ctx, approvalDecisionID("userA", "session:sLead", approvalStartMember+":retry-card#1")); again {
+		t.Fatal("same-key dispatch issued a second card")
+	}
+	a.leaveUnhosted(ctx, head())
+	replies := make(chan wire.ActionToolResponse, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case message := <-dc.send:
+				var start wire.SessionStart
+				var reply wire.ActionToolResponse
+				if message.json.Type == wire.TypeActionToolResponse && message.json.Decode(&reply) == nil && reply.ReqID == "retry" {
+					replies <- reply
+					return
+				}
+				if message.json.Type == wire.TypeSessionStart && message.json.Decode(&start) == nil {
+					a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID, MachineID: "m1", Agent: start.Agent, Vendor: "claude-code", Workspace: start.Workspace, StartedBy: "userA", TUI: true, AwaitReady: true}))
+					a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionReady, wire.SessionReady{SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID}))
+				}
+			}
+		}
+	}()
+	a.handleActionToolRequest("m1", mustFrame(t, wire.TypeActionToolRequest, wire.ActionToolRequest{ReqID: "retry", SessionID: "sLead", Method: sessiontools.MethodRetryDecision, Arguments: json.RawMessage(`{"decisionId":"` + cardID + `"}`)}))
+	select {
+	case reply := <-replies:
+		if card, _ := a.approvalOf(cardID); reply.ErrorCode != "" || card.Outcome == nil || card.Outcome.Status != "started" {
+			t.Fatalf("retry after resume: %+v %+v", reply, card.Outcome)
+		}
+	case <-ctx.Done():
+		t.Fatal("retry after resume got no reply")
+	}
 	if _, err := a.createActionGrant(ctx, head(), actionGrantSpec{Machines: []string{"m1"}, Agents: []string{"claude"}}, "userA", grantViaWeb, writeGrantReplace); err != nil {
 		t.Fatal(err)
 	}
