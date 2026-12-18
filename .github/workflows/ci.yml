@@ -370,7 +370,7 @@ jobs:
     # 按实测单门耗时（秒，两轮取整）均衡分片，每片约 280 秒的门 + 约 85 秒的装环境：
     #   1: admin-decision 207 + install-steps 40 + agent-caps 29
     #   2: ops-connect-credential 171 + agent-quota 53 + ops-policy 36 + new-work-failure 22
-    #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + history-record 5
+    #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + history-record 5 + decision-card（新增，耗时待首轮实测回填）
     #   4: chat-stream-perf 111 + sandbox-support 103 + groups 43 + terminal-dock 24
     # 新增几何门时按它的实测耗时放进最轻的一片。
     strategy:
@@ -382,7 +382,7 @@ jobs:
           - shard: 2
             gates: ops-connect-credential-geometry agent-quota-geometry ops-policy-geometry new-work-failure-geometry
           - shard: 3
-            gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry history-record-geometry
+            gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry history-record-geometry decision-card-geometry
           - shard: 4
             gates: chat-stream-perf sandbox-support-geometry groups-geometry terminal-dock-geometry
     steps:

@@ -7,16 +7,16 @@ import { useDecisionsStore } from '../../stores/decisions'
 import type { DecisionView } from '../../wire/events'
 import DecisionCard from './DecisionCard.vue'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
-import { resetAgentDisplays, setAgentDisplays } from '../../util/agentDisplay'
+import { resetAgentDisplays } from '../../util/agentDisplay'
 import { storageSize } from '../../util/storageSize'
 import { OpsApiError, opsApi } from '../../api/ops'
 import { dismissToast, useToasts } from '../../composables/useToast'
-import { answerDecision, DecisionApiError } from '../../api/decisions'
+import { answerDecision, dismissDecision, retryDecision, DecisionApiError } from '../../api/decisions'
 import { useSessionStore } from '../../stores/session'
 
 const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', async (orig) => ({ ...(await orig<typeof import('vue-router')>()), useRouter: () => ({ push }) }))
-vi.mock('../../api/decisions', async (orig) => ({ ...(await orig<typeof import('../../api/decisions')>()), answerDecision: vi.fn() }))
+vi.mock('../../api/decisions', async (orig) => ({ ...(await orig<typeof import('../../api/decisions')>()), answerDecision: vi.fn(), dismissDecision: vi.fn(), retryDecision: vi.fn() }))
 vi.mock('../../api/ops', async (orig) => {
   const real = await orig<typeof import('../../api/ops')>()
   return { ...real, opsApi: { confirm: vi.fn(), reject: vi.fn() } }
@@ -35,7 +35,7 @@ const CLOSED: { name: string; d: DecisionView; zh: string[]; en: string[] }[] = 
     name: '同意才执行',
     d: card({
       id: 'ap_1', options: ['同意', '不同意'], optionCodes: ['approval.approve', 'approval.decline'],
-      approval: { kind: 'start_member', actionId: 't1', actionTitle: 'Login', machine: 'PC-B', agent: 'codex', running: 1, max: 4 },
+      approval: { kind: 'start_member', subject: 'Login', actionId: 't1', actionTitle: 'Login', machine: 'PC-B', agent: 'codex', running: 1, max: 4 },
     }),
     zh: ['同意', '不同意'],
     en: ['Allow', 'Decline'],
@@ -84,17 +84,12 @@ describe('决策卡选项按码', () => {
         expect(answer).toHaveBeenLastCalledWith(c.d.id, c.d.optionCodes![1])
       }
     }
-    // 开成员的卡：智能体写显示名、不露标识；取不到显示名写「智能体」；开容器时目标是「容器：<名称>」。
+    // 开成员的卡：问法按种类出话，对象写会话名；取不到名字时用通用说法。事实另列在问题下面。
     const q = (d: DecisionView) => mount(DecisionCard, { props: { decision: d } }).get('[data-testid="decision-approval-question"]').text()
-    expect(q(CLOSED[0].d)).toBe('"Login" wants to start a member on "PC-B". Start it?')
-    // 目录每次整表替换，后面的容器卡也从这一份查显示名。
-    setAgentDisplays([
-      { name: 'codex', vendor: 'codex', display: 'Codex' },
-      { name: 'deepseek', vendor: 'deepseek-harness', display: 'DeepSeek Harness' },
-    ])
-    expect(q(CLOSED[0].d)).toBe('"Login" wants to start a Codex member on "PC-B". Start it?')
+    expect(q(CLOSED[0].d)).toContain('session "Login"')
     locale.value = 'zh'
-    expect(q(card({ id: 'ap_2', approval: { kind: 'start_member', actionId: 't1', actionTitle: '登录', containerName: 'DSH 1', agent: 'deepseek', running: 0, max: 2 } }))).toBe('「登录」想在「容器：DSH 1」上开一个 DeepSeek 成员，要开吗？')
+    expect(q(card({ id: 'ap_2', approval: { kind: 'start_member', subject: '登录', actionId: 't1', containerName: 'DSH 1', agent: 'deepseek', running: 0, max: 2 } }))).toContain('会话「登录」')
+    expect(q(card({ id: 'ap_3', approval: { kind: 'start_member', actionId: 't1', running: 0, max: 2 } }))).toContain('这个会话')
 
     // 智能体提议添加自定义智能体：标题与正文逐字带电脑、名称与命令；两个按钮回服务端下发的码。
     const ca = card({
@@ -264,5 +259,191 @@ describe('换档卡', () => {
     expect(toastTexts()[1]).toMatch(/^「Fix deploy」已换成「.+」模式，会接着刚才的事继续。$/)
     session.applyPermissionSwitch({ ...frame, state: 'failed', code: 'switch_reverted', at: 3 })
     expect(toastTexts()).toHaveLength(2)
+  })
+})
+
+// 统一发卡（D-UNI）：卡面按种类和做法出话，认不出的显示服务端的问题原文；答复之后卡片留在原位翻成结局，点「知道了」才收起。
+// 预期文案都是这里写死的固定字符串，不用被测的翻译函数生成。
+describe('统一发卡', () => {
+  type Approval = NonNullable<DecisionView['approval']>
+  const ap = (id: string, a: Partial<Approval> & Pick<Approval, 'kind'>, over: Partial<DecisionView> = {}): DecisionView =>
+    card({ id, question: '服务端写的问题原文', options: ['同意', '不同意'], optionCodes: ['approval.approve', 'approval.decline'], approval: { actionId: '', running: 0, max: 0, ...a }, ...over })
+  const shown = (d: DecisionView) => {
+    const w = mount(DecisionCard, { props: { decision: d } })
+    return { w, question: w.get('[data-testid="decision-approval-question"]').text(), facts: w.findAll('[data-testid="decision-approval-facts"] li').map((li) => li.text()) }
+  }
+
+  const ROWS: { name: string; d: DecisionView; zh: [string, string[]]; en: [string, string[]] }[] = [
+    {
+      name: '建群',
+      d: ap('ap_g1', { kind: 'group_add_member', variant: 'create', subject: 'Release', facts: [{ code: 'groupNew', params: { name: 'Web', agent: 'Claude Code', path: '/work/web' } }, { code: 'groupJoin', params: { name: 'Api' } }] }),
+      zh: ['想新建群组「Release」并把下面的对话拉进来，同意吗？', ['新开对话：Web（Claude Code，目录 /work/web）', '拉进已有对话：Api']],
+      en: ['Wants to create group "Release" and bring in the conversations below. Allow it?', ['New conversation: Web (Claude Code, folder /work/web)', 'Existing conversation: Api']],
+    },
+    {
+      name: '加人',
+      d: ap('ap_g2', { kind: 'group_add_member', variant: 'add', subject: 'Release', facts: [{ code: 'groupJoin', params: { name: 'Api' } }] }),
+      zh: ['想把下面的对话加进群组「Release」，同意吗？', ['拉进已有对话：Api']],
+      en: ['Wants to add the conversations below to group "Release". Allow it?', ['Existing conversation: Api']],
+    },
+    {
+      name: '继续原对话',
+      d: ap('ap_c1', { kind: 'action_resume', variant: 'continue', subject: 'Login', facts: [{ code: 'sameMain', params: { name: 'Host A' } }] }),
+      zh: ['想让会话「Login」用原来的主持对话接着做，要继续吗？', ['接着用原来的主持对话「Host A」，不新开']],
+      en: ['Wants session "Login" to carry on with its original host conversation. Continue?', ['Keeps using the original host conversation "Host A"']],
+    },
+    {
+      name: '取消重启',
+      d: ap('ap_r1', { kind: 'machine_restart', variant: 'cancel', subject: 'MacBook', facts: [{ code: 'scheduled', params: { when: '23:00' } }] }),
+      zh: ['想取消「MacBook」已安排的重启，要取消吗？', ['已安排：23:00']],
+      en: ['Wants to cancel the restart scheduled on "MacBook". Cancel it?', ['Scheduled: 23:00']],
+    },
+    {
+      name: '跳过版本',
+      d: ap('ap_u1', { kind: 'machine_update', variant: 'skip', subject: 'MacBook', facts: [{ code: 'skipVersion', params: { version: '0.51.0' } }] }),
+      zh: ['想跳过「MacBook」这次的新版本，同意吗？', ['跳过的版本：0.51.0，之后的新版本照常提醒']],
+      en: ['Wants to skip this new version on "MacBook". Allow it?', ['Version skipped: 0.51.0. Later versions are offered as usual']],
+    },
+    {
+      // 这一版页面不认得的种类，或认得种类却没有这个做法：显示服务端写的问题原文，不套用别的种类的说法；认不出的事实码不画。
+      name: '认不出的种类',
+      d: ap('ap_x1', { kind: 'brand_new_kind', subject: 'Login', facts: [{ code: 'brandNewFact' }] }),
+      zh: ['服务端写的问题原文', []],
+      en: ['服务端写的问题原文', []],
+    },
+    {
+      name: '认不出的做法',
+      d: ap('ap_x2', { kind: 'machine_restart', variant: 'brand_new_variant', subject: 'MacBook' }),
+      zh: ['服务端写的问题原文', []],
+      en: ['服务端写的问题原文', []],
+    },
+  ]
+
+  it('每种操作按自己的问法出话，事实逐条列在下面，认不出的显示原问题', () => {
+    for (const lang of ['zh', 'en'] as const) {
+      locale.value = lang
+      for (const row of ROWS) {
+        const got = shown(row.d)
+        expect([got.question, got.facts], `${row.name}/${lang}`).toEqual(row[lang])
+      }
+    }
+  })
+
+  it('已同意但没能确认是否生效：原位写明可能已生效，给「重试」与「知道了」', async () => {
+    const retry = vi.spyOn(useDecisionsStore(), 'retryApproval').mockResolvedValue(true)
+    const unknown = ap('ap_k1', { kind: 'machine_update', variant: 'now', subject: 'MacBook', outcome: { status: 'unknown', attempt: 1 } }, { status: 'answered' })
+    const zh = mount(DecisionCard, { props: { decision: unknown } })
+    expect(zh.get('[data-testid="decision-approval-state"]').text()).toBe('已同意，但没能确认是否生效：可能已经生效，请到对应的页面看一眼。点重试会先核对，已生效的不会重复做。')
+    expect(zh.findAll('button').map((b) => b.text())).toEqual(['重试', '知道了'])
+    await zh.get('[data-testid="decision-approval-retry"]').trigger('click')
+    expect(retry).toHaveBeenCalledWith('ap_k1')
+    locale.value = 'en'
+    const en = mount(DecisionCard, { props: { decision: unknown } })
+    expect(en.get('[data-testid="decision-approval-state"]').text()).toBe("Approved, but we couldn't confirm it took effect. It may already have — check the related page. Retry checks first and won't repeat what's done.")
+    // 正在执行时不给「知道了」可点。
+    const applying = mount(DecisionCard, { props: { decision: ap('ap_k2', { kind: 'machine_update', variant: 'now', outcome: { status: 'applying', attempt: 1 } }, { status: 'answered' }) } })
+    expect(applying.get('[data-testid="decision-approval-state"]').text()).toBe('Approved, carrying it out…')
+    expect(applying.get('[data-testid="decision-approval-ack"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('答复、撤下、重试之后卡都留在原位翻成结局，旧尝试的迟到推送不盖掉新结局，点「知道了」才收起', async () => {
+    const store = useDecisionsStore()
+    const pending = ap('ap_s1', { kind: 'machine_update', variant: 'now', subject: 'MacBook', facts: [{ code: 'version', params: { from: '0.50.0', to: '0.51.0' } }] }, { status: 'pending' })
+    const settle = (outcome: Approval['outcome'], over: Partial<DecisionView> = {}): DecisionView => ({ ...pending, status: 'answered', approval: { ...pending.approval!, outcome }, ...over })
+    const row = () => store.items.find((x) => x.id === 'ap_s1')
+    const outcomeOf = () => row()?.approval?.outcome
+
+    // 同意：接口先回「执行中」，卡留着；结局由推送送到，仍在原位。
+    store.applyUpdate(pending)
+    vi.mocked(answerDecision).mockResolvedValueOnce(settle({ status: 'applying', attempt: 1 }))
+    await store.answer('ap_s1', 'approval.approve')
+    expect(outcomeOf()).toEqual({ status: 'applying', attempt: 1 })
+    store.applyUpdate(settle({ status: 'failed', code: 'machine_offline', retryable: true, attempt: 1 }))
+    expect(outcomeOf()?.status).toBe('failed')
+
+    // 重试：回带新尝试号的整张卡；迟到的第 1 次失败推送不能盖掉第 2 次的结局。
+    vi.mocked(retryDecision).mockResolvedValueOnce(settle({ status: 'applying', attempt: 2 }))
+    expect(await store.retryApproval('ap_s1')).toBe(true)
+    expect(outcomeOf()).toEqual({ status: 'applying', attempt: 2 })
+    store.applyUpdate(settle({ status: 'applied', attempt: 2 }))
+    store.applyUpdate(settle({ status: 'failed', code: 'machine_offline', retryable: true, attempt: 1 }))
+    expect(outcomeOf()).toEqual({ status: 'applied', attempt: 2 })
+
+    // 点「知道了」才离开。
+    store.acknowledge('ap_s1')
+    expect(row()).toBeUndefined()
+
+    // 不同意与「不需要了」同样原位翻成结局。
+    const other = (id: string) => ({ ...pending, id })
+    store.applyUpdate(other('ap_s2'))
+    vi.mocked(answerDecision).mockResolvedValueOnce({ ...other('ap_s2'), status: 'answered', approval: { ...pending.approval!, outcome: { status: 'declined', attempt: 0 } } })
+    await store.answer('ap_s2', 'approval.decline')
+    expect(store.items.find((x) => x.id === 'ap_s2')?.approval?.outcome?.status).toBe('declined')
+    store.applyUpdate(other('ap_s3'))
+    vi.mocked(dismissDecision).mockResolvedValueOnce({ ...other('ap_s3'), status: 'withdrawn', withdrawnBy: 'user' })
+    await store.dismiss('ap_s3')
+    expect(store.items.find((x) => x.id === 'ap_s3')?.status).toBe('withdrawn')
+    const gone = mount(DecisionCard, { props: { decision: store.items.find((x) => x.id === 'ap_s3')! } })
+    expect(gone.get('[data-testid="decision-approval-state"]').text()).toBe('你已撤下，这次不执行。')
+  })
+
+  // C4：授权卡写清电脑范围。
+  it('机器留空签的授权卡写「你自己的所有电脑，包括之后接入的」，不写在线', () => {
+    const d = ap('ap_gr1', { kind: 'dispatch_grant', subject: 'Login', facts: [{ code: 'grantMachinesAll' }] })
+    locale.value = 'zh'
+    const zh = shown(d)
+    expect(zh.question).toBe('想让会话「Login」在下面的范围内派成员时不再逐个问你，同意吗？')
+    expect(zh.facts).toEqual(['电脑：你自己的所有电脑，包括之后接入的；别人共享给你的不算'])
+    locale.value = 'en'
+    expect(shown(d).facts).toEqual(['Computers: all of your own, including ones you add later; not ones shared with you'])
+  })
+
+  it('显式列了机器的授权卡写「只限」哪几台', () => {
+    const d = (names: string) => ap('ap_gr2', { kind: 'dispatch_grant', subject: 'Login', facts: [{ code: 'grantMachines', params: { names } }] })
+    locale.value = 'zh'
+    expect(shown(d('MacBook、ubuntu')).facts).toEqual(['电脑：只限 MacBook、ubuntu'])
+    locale.value = 'en'
+    expect(shown(d('MacBook, ubuntu')).facts).toEqual(['Computers: only MacBook, ubuntu'])
+  })
+})
+
+// C3：提问卡的「要定的点」。
+describe('提问卡要定的点', () => {
+  const points = [
+    { point: '先发测试环境，还是直接发生产？', recommend: '先发测试环境', basis: ['这次改了登录流程', '多等半天'] },
+    { point: '要不要给截图打码？', recommend: '打码后再发', basis: ['报告会发到外部群'] },
+  ]
+  const ask = (over: Partial<DecisionView> = {}) =>
+    card({ id: 'dec_brief', question: '这次发布怎么走？', context: '扁平全文：1. 先发测试环境……', brief: { points, note: '补充：旧版本仍可回滚' }, ...over })
+
+  it('一挂载就看到每一点和推荐，依据默认收起、按点展开；补充说明取 brief.note', async () => {
+    const w = mount(DecisionCard, { props: { decision: ask() } })
+    expect(w.findAll('[data-testid="decision-brief-point"]').map((p) => p.find('.dc-pt').text())).toEqual(['先发测试环境，还是直接发生产？', '要不要给截图打码？'])
+    expect(w.findAll('[data-testid="decision-brief-recommend"]').map((r) => r.text())).toEqual(['推荐：先发测试环境', '推荐：打码后再发'])
+    expect(w.find('[data-testid="decision-brief-basis"]').exists()).toBe(false)
+    await w.findAll('[data-testid="decision-brief-basis-toggle"]')[1].trigger('click')
+    expect(w.findAll('[data-testid="decision-brief-basis"]').map((b) => b.text())).toEqual(['报告会发到外部群'])
+    expect(w.find('[data-testid="decision-context"]').exists()).toBe(false)
+    await w.get('[data-testid="decision-context-toggle"]').trigger('click')
+    expect(w.get('[data-testid="decision-context"]').text()).toBe('补充：旧版本仍可回滚')
+    expect(w.text()).not.toContain('扁平全文')
+  })
+
+  it('多条时只给「都按推荐」，点下回 brief.accept；输入框提示怎么改某一条', async () => {
+    const answer = vi.spyOn(useDecisionsStore(), 'answer').mockResolvedValue(true)
+    const w = mount(DecisionCard, { props: { decision: ask() } })
+    expect(w.findAll('[data-testid="decision-option"]').map((b) => b.text())).toEqual(['都按推荐'])
+    expect(w.get('[data-testid="decision-input"]').attributes('placeholder')).toBe('要改哪一条，直接写「第 2 条改成…」')
+    await w.get('[data-testid="decision-option"]').trigger('click')
+    expect(answer).toHaveBeenLastCalledWith('dec_brief', 'brief.accept')
+  })
+
+  it('一条带选项时推荐项带标签；没有 brief 的旧卡仍是「看背景」', () => {
+    const one = mount(DecisionCard, { props: { decision: ask({ options: ['先发测试环境', '直接发生产'], brief: { points: [points[0]] } }) } })
+    expect(one.findAll('[data-testid="decision-option"]').map((b) => b.text().replace(/\s+/g, ''))).toEqual(['先发测试环境推荐', '直接发生产'])
+    expect(one.findAll('[data-testid="decision-option-recommended"]')).toHaveLength(1)
+    const old = mount(DecisionCard, { props: { decision: ask({ brief: undefined }) } })
+    expect(old.find('[data-testid="decision-brief"]').exists()).toBe(false)
+    expect(old.get('[data-testid="decision-context-toggle"]').text()).toContain('看背景')
   })
 })

@@ -1859,8 +1859,6 @@ export const mockTasksApi = {
   },
   async startCompanion(req: CompanionStartRequest): Promise<CompanionStartResult> {
     await mockDelay(null)
-    // ?mockDefaults=noMachine：扮演账号下没有在线的电脑（接口回 409 no_online_machine，行动没有创建），给视觉门看新建弹框里的那句话。
-    if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('mockDefaults') === 'noMachine') throw new TaskApiError('no_online_machine', 409)
     const { fleet } = await stores()
     // 视觉门夹具：服务端拒绝所选的模型 / 思考深度（见 validationFlags.ts）。
     const fixtureRejected = mockRunOptionRejection(req.model, req.effort)
@@ -1916,7 +1914,7 @@ export const mockTasksApi = {
     const defaultsFail = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mockDefaults') === 'fail'
     return {
       taskId, taskKey: `task:${taskId}`, sessionId, effective: { agent: req.agent, effort: req.effort ?? '', ...(req.model ? { model: req.model } : {}) },
-      ...(defaultsFail ? { defaultsNotApplied: { code: 'no_online_machine', effective: { approvalMode: 'ask' as const, maxConcurrent: 10 } } } : {}),
+      ...(defaultsFail ? { defaultsNotApplied: { code: 'machine_denied', effective: { approvalMode: 'ask' as const, maxConcurrent: 10 } } } : {}),
     }
   },
 }

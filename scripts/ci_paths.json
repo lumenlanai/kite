@@ -264,6 +264,11 @@
         "^(web/src/editionEntries\\.ts)",
         "^(web/src/lib/edition\\.ts)",
         "^(web/e2e/downstream-entry)",
+        "^(web/src/components/agentloop/DecisionCard)",
+        "^(web/src/i18n/(approval|decisionBrief)\\.ts)",
+        "^(web/src/util/approval(Card|Outcome)\\.ts)",
+        "^(web/src/stores/decisions\\.ts)",
+        "^(web/src/preview/)",
         "^(web/e2e/fixtures/conv-frame)",
         "^web/e2e/",
         "^\\.github/actions/keep-evidence/"

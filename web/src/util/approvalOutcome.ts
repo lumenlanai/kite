@@ -12,5 +12,6 @@ export function approvalFailed(d: Pick<DecisionView, 'approval' | 'status'>): bo
 export function approvalOutcomeText(outcome: NonNullable<DecisionApproval['outcome']>): string {
   if (outcome.status === 'applied') return t('approval.applied')
   if (outcome.code === 'approval_missing') return t('approval.missing')
+  if (outcome.code === 'preview_stale') return t('approval.state.stale')
   return t('approval.failed', { reason: OFFLINE.has(outcome.code ?? '') ? t('approval.reason.offline') : t('approval.reason.generic') })
 }
