@@ -157,6 +157,16 @@ func TestConvV1RecordConvertsToStream(t *testing.T) {
 			t.Fatalf("retry left %d staged rows in %s", n, table)
 		}
 	}
+	seed("arch-tomb", "s-v1-tomb", "ready", true)
+	tomb := v1cStagingID("arch-tomb")
+	if _, err := pg.db.ExecContext(ctx, "INSERT INTO conv_streams(session_id,owner,machine_id,vendor,state,updated_at) VALUES (?,?,'m-v1','codex','deleted',NOW(6))", tomb, owner); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	assertRecord("s-v1-tomb", 2)
+	if count("conv_streams", tomb) != 0 {
+		t.Fatal("conversion left the staging tombstone")
+	}
 }
 
 func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {

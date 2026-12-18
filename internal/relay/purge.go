@@ -226,6 +226,13 @@ func (a *App) fencePurgeArchives(ctx context.Context, machine, actor string) (in
 		return 0, err
 	}
 	for _, sid := range streams {
+		// compat: T-07
+		if isConvV1Stage(sid) {
+			if err := deleteConvV1Stage(ctx, tx, sid); err != nil {
+				return 0, err
+			}
+			continue
+		}
 		active, archived, err := convPurgeArchiveStateTx(ctx, tx, sid)
 		if err != nil {
 			return 0, err

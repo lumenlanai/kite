@@ -24,6 +24,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
@@ -731,11 +732,15 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		mcpCheck.NoError(t, err)
 	}
 	cleanup := func(t *testing.T, q string, args ...any) { t.Cleanup(func() { exec(t, q, args...) }) }
+	scalar := func(t *testing.T, query string, args ...any) string {
+		t.Helper()
+		var value string
+		mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, query, args...).Scan(&value))
+		return value
+	}
 	assert := func(t *testing.T, want string, query string, args ...any) {
 		t.Helper()
-		var got string
-		mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, query, args...).Scan(&got))
-		mcpCheck.Equal(t, want, got, query)
+		mcpCheck.Equal(t, want, scalar(t, query, args...), query)
 	}
 	suffix := uuid.NewString()
 	issue := func(t *testing.T, machine, owner string) string {
@@ -794,9 +799,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 	onlyTicket := func(t *testing.T, owner string) storageCleanup {
 		t.Helper()
 		assert(t, "1", "SELECT COUNT(*) FROM storage_cleanup_tickets WHERE owner=?", owner)
-		var id string
-		mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, "SELECT id FROM storage_cleanup_tickets WHERE owner=?", owner).Scan(&id))
-		return readTicket(t, owner, id)
+		return readTicket(t, owner, scalar(t, "SELECT id FROM storage_cleanup_tickets WHERE owner=?", owner))
 	}
 	preview := func(t *testing.T, machine, owner, bearer string) storageCleanup {
 		t.Helper()
@@ -1514,6 +1517,233 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 			}
 		})
 	}
+	rows := func(t *testing.T, table, sid string) string {
+		return scalar(t, "SELECT COUNT(*) FROM "+table+" WHERE session_id=?", sid)
+	}
+	stageRows := func(t *testing.T, stage string) [3]string {
+		return [3]string{rows(t, "conv_streams", stage), rows(t, "conv_items", stage), rows(t, "conv_paths", stage)}
+	}
+	seedV1 := func(t *testing.T, machine, owner, sid string, archivedAt time.Time) (string, SessionArchive) {
+		if sid == "" {
+			sid = "legacy-" + uuid.NewString()
+			saveSession(t, sid, machine, owner, false)
+		}
+		row := SessionArchive{ID: uuid.NewString(), SessionID: sid, AccountID: owner, MachineID: machine, Vendor: "claude-code",
+			Status: archiveStatusArchived, StorageStatus: archiveStored, ArchivedAt: archivedAt}
+		cleanSession(t, v1cStagingID(row.ID))
+		mcpCheck.NoError(t, a.archiveRepo.Save(ctx, row))
+		rec := wire.ConvRecord{Schema: wire.ConvRecordSchema, Version: 1, SessionID: sid, MachineID: machine, Vendor: row.Vendor,
+			StartedAt: archivedAt.Add(-time.Minute).UnixMilli(), EndedAt: archivedAt.UnixMilli(), Complete: true, LastSeq: 3,
+			Source: wire.ConvRecordSourceNative, Outcome: wire.ConvRecordOutcome{Code: "ok"}, Counts: wire.ConvRecordCounts{Messages: 3},
+			Items: []wire.ConvItem{{ID: "one", Seq: 1, Ver: 1, Kind: "user", Text: "旧记录第一条", Attachments: []wire.ConvAttachment{{Path: "/tmp/old.txt"}}},
+				{ID: "two", Seq: 2, Ver: 1, Kind: "text", Text: "旧记录第二条"}, {ID: "three", Seq: 3, Ver: 1, Kind: "text", Text: "旧记录第三条"}}}
+		digest, err := a.putSessionRecord(ctx, row, rec)
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, a.archiveRepo.(archiveRecordStore).SetArchiveRecord(ctx, row, ArchiveRecordState{
+			State: "ready", Source: rec.Source, Version: 1, Items: 3, Digest: digest, At: archivedAt}))
+		return sid, row
+	}
+	due := func(t *testing.T, id string) {
+		exec(t, "UPDATE session_archives SET record_at=NOW(6)-INTERVAL 1 HOUR WHERE id=?", id)
+	}
+	runV1 := func(t *testing.T, retry ...string) {
+		t.Helper()
+		for _, id := range retry {
+			due(t, id)
+		}
+		_, err := a.convertConvV1(ctx)
+		mcpCheck.NoError(t, err)
+	}
+	resetV1 := func(t *testing.T) {
+		a.convV1.after = ""
+		t.Cleanup(func() { a.convV1.beforeSwitch = nil })
+	}
+	observe := func(t *testing.T) *observer.ObservedLogs {
+		prior := a.log
+		core, logs := observer.New(zap.WarnLevel)
+		a.log = zap.New(core)
+		t.Cleanup(func() { a.log = prior })
+		return logs
+	}
+	previewV1 := func(t *testing.T, owner, id string) storageCleanup {
+		ticket, err := a.storage.previewStorage(ctx, owner, "user", owner, "purge", []storageSelection{{Kind: "archive", ID: id}}, false)
+		mcpCheck.NoError(t, err)
+		return ticket
+	}
+	const recordFailure = "SELECT COALESCE(record_failure,'') FROM session_archives WHERE id=?"
+	const rowState = "SELECT state FROM session_archives WHERE id=?"
+	const streamState = "SELECT COALESCE((SELECT state FROM conv_streams WHERE session_id=?),'')"
+	emptyStage := [3]string{"0", "0", "0"}
+	t.Run("V1", func(t *testing.T) {
+		resetV1(t)
+		m, o, b := seedMachine(t, "V1")
+		now := time.Now().UTC()
+		sid, row := seedV1(t, m, o, "", now)
+		ticket := preview(t, m, o, b)
+		runV1(t)
+		failure := scalar(t, recordFailure, row.ID)
+		counts := [3]string{rows(t, "conv_streams", sid), rows(t, "conv_streams", v1cStagingID(row.ID)), rows(t, "conv_archive_parts", sid)}
+		w := send(makeRequest(b, "POST", "/v1/decisions/"+ticket.ID+"/answer", `{"answer":"confirm","idempotencyKey":"conv-purge-`+ticket.ID+`"}`))
+		status, body := w.Code, w.Body.String()
+		executionErr := a.storage.executeStorageTicketAt(ctx, o, ticket.ID, time.Now().UTC())
+		finished, remaining := readTicket(t, o, ticket.ID).State, files(t, sid)
+		missing := send(makeRequest(b, "GET", "/v1/archives/"+row.ID, "")).Code
+		mcpCheck.Equal(t, 200, status, body)
+		mcpCheck.NoError(t, executionErr)
+		mcpCheck.Equal(t, [2]string{"done", "v1c_refused"}, [2]string{finished, failure})
+		mcpCheck.Equal(t, emptyStage, counts)
+		mcpCheck.Equal(t, [2]int{0, 404}, [2]int{len(remaining), missing})
+		s2, old := seedV1(t, m, o, "", now.Add(-time.Hour))
+		_, current := seedV1(t, m, o, s2, now)
+		p := previewV1(t, o, old.ID)
+		runV1(t)
+		blocked, before := scalar(t, recordFailure, current.ID), rows(t, "conv_streams", s2)
+		confirm(t, o, b, p)
+		exec(t, "UPDATE storage_cleanup_tickets SET state='partially_failed' WHERE id=?", p.ID)
+		runV1(t, current.ID)
+		after, stage := scalar(t, streamState, s2), rows(t, "conv_streams", v1cStagingID(current.ID))
+		mcpCheck.Equal(t, [2]string{"v1c_refused", "0"}, [2]string{blocked, before})
+		mcpCheck.True(t, (after == "sealed" || after == "archived") && stage == "0", after, stage)
+		s3, old := seedV1(t, m, o, "", now.Add(-time.Hour))
+		seedV1(t, m, o, s3, now)
+		p = previewV1(t, o, old.ID)
+		answer(t, b, p.ID, "confirm")
+		exec(t, "UPDATE session_archives SET state='purging' WHERE id=?", old.ID)
+		job, err := json.Marshal([]storageCleanupResult{{Kind: "archive", ID: old.ID, Path: s3, State: "failed",
+			Attempts: storageCleanupMaxAttempts, Exhausted: true, Error: "storage_delete_failed"}})
+		mcpCheck.NoError(t, err)
+		exec(t, "UPDATE storage_cleanup_tickets SET state='failed',updated_at='9999-01-01',job=? WHERE id=?", job, p.ID)
+		runV1(t)
+		stream, archiveStatus, ticketStatus := scalar(t, streamState, s3), scalar(t, rowState, old.ID), readTicket(t, o, p.ID).State
+		mcpCheck.True(t, stream == "sealed" || stream == "archived", stream)
+		mcpCheck.Equal(t, [2]string{"purging", "failed"}, [2]string{archiveStatus, ticketStatus})
+	})
+	t.Run("V9", func(t *testing.T) {
+		resetV1(t)
+		original := convV1SwitchLockWait
+		convV1SwitchLockWait = 30
+		t.Cleanup(func() { convV1SwitchLockWait = original })
+		logs := observe(t)
+		m, o, b := seedMachine(t, "V9")
+		sid, row := seedV1(t, m, o, "", time.Now().UTC())
+		hit, resume, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(resume) })
+		a.convV1.beforeSwitch = func() error { close(hit); <-resume; return nil }
+		converted := make(chan error, 1)
+		go func() { defer close(stopped); _, err := a.convertConvV1(ctx); converted <- err }()
+		t.Cleanup(func() { release(); <-stopped })
+		receiveConvPurge(t, hit)
+		opened, err := a.handleConvStreamOpen(t.Context(), m, o, 1, wire.ConvStreamOpen{SessionID: sid})
+		mcpCheck.True(t, err == nil && opened.Code == "", opened.Code, err)
+		bodies := []string{"守护进程首条", "守护进程次条", "守护进程末条"}
+		req := wire.ConvIngest{SessionID: sid, Batch: 1, Through: 3}
+		for n, body := range bodies {
+			req.Items = append(req.Items, wire.ConvIngestItem{Item: wire.ConvItem{ID: fmt.Sprint(n), Seq: int64(n + 1), Ver: 1, Kind: "text", Text: body}})
+		}
+		applied, err := a.convStore.apply(ctx, m, req)
+		mcpCheck.True(t, err == nil && applied.ack.Result == "ok", applied.ack, err)
+		locked, unlock := arm(t, true, func(_ context.Context, s schedule.Statement) bool {
+			return strings.Contains(s.Query, "FROM conv_streams WHERE session_id=? FOR UPDATE") &&
+				slices.ContainsFunc(s.Args, func(arg driver.NamedValue) bool { return arg.Value == sid })
+		})
+		removed := async(makeRequest(b, "DELETE", "/v1/machines/"+m, ""))
+		receiveConvPurge(t, locked)
+		release()
+		waitLock(t, "conv_streams", sid, func() bool { return len(converted) != 0 })
+		unlock()
+		w, conversionErr := receiveConvPurge(t, removed), receiveConvPurge(t, converted)
+		entries := logs.FilterField(zap.String("archive", row.ID)).All()
+		realState, realCount := scalar(t, streamState, sid), rows(t, "conv_items", sid)
+		stage, hidden := stageRows(t, v1cStagingID(row.ID)), rows(t, "conv_hides", v1cStagingID(row.ID))
+		items, found := snapshotFor(a, o, sid)
+		archives, recordState := scalar(t, archiveCount, sid), scalar(t, "SELECT record_state FROM session_archives WHERE id=?", row.ID)
+		mcpCheck.True(t, len(entries) == 1 && entries[0].ContextMap()["code"] == "v1c_stream_exists", entries)
+		mcpCheck.Equal(t, 200, w.Code, w.Body.String())
+		mcpCheck.NoError(t, conversionErr)
+		mcpCheck.Equal(t, [2]string{"sealed", "3"}, [2]string{realState, realCount})
+		mcpCheck.True(t, found && slices.EqualFunc(items, bodies, func(item wire.ConvItem, body string) bool { return item.Text == body }), items)
+		mcpCheck.True(t, stage == emptyStage && hidden == "0", stage, hidden)
+		mcpCheck.Equal(t, [2]string{"1", "pending"}, [2]string{archives, recordState})
+	})
+	t.Run("V10", func(t *testing.T) {
+		resetV1(t)
+		m, o, b := seedMachine(t, "V10")
+		_, row := seedV1(t, m, o, "", time.Now().UTC())
+		stage := v1cStagingID(row.ID)
+		a.convV1.beforeSwitch = func() error { return errors.New("interrupted after staging") }
+		runV1(t)
+		initial := stageRows(t, stage)
+		mcpCheck.True(t, initial[1] == "3" && initial[2] != "0", initial)
+		off := newApp()
+		off.cfg.SessionArchiveEnable, off.archiveStore = false, &noopArchiveStore{}
+		var tasks []string
+		for _, spec := range newRelaySchedule(off, nil).Snapshot() {
+			if strings.HasPrefix(spec.Name, "conv.") {
+				tasks = append(tasks, spec.Name)
+			}
+		}
+		const ageStage = "UPDATE conv_streams SET updated_at=NOW(6)-INTERVAL 2 HOUR WHERE session_id=?"
+		exec(t, ageStage, stage)
+		_, err := off.convPrune(ctx)
+		removed := stageRows(t, stage)
+		mcpCheck.Equal(t, emptyStage, removed)
+		mcpCheck.True(t, slices.Equal(tasks, []string{"conv.prune"}) && err == nil, tasks, err)
+		runV1(t, row.ID)
+		exec(t, ageStage, stage)
+		type pruneResult struct {
+			outcome schedule.Outcome
+			err     error
+		}
+		runPrune := func(release func()) <-chan pruneResult {
+			done, stopped := make(chan pruneResult, 1), make(chan struct{})
+			go func() { defer close(stopped); outcome, err := off.convPrune(ctx); done <- pruneResult{outcome, err} }()
+			t.Cleanup(func() { release(); <-stopped })
+			return done
+		}
+		selected, release := arm(t, true, func(_ context.Context, s schedule.Statement) bool {
+			return strings.HasPrefix(s.Query, "SELECT session_id FROM conv_streams WHERE session_id LIKE")
+		})
+		pruned := runPrune(release)
+		receiveConvPurge(t, selected)
+		runV1(t, row.ID)
+		release()
+		result := receiveConvPurge(t, pruned)
+		items, fresh := rows(t, "conv_items", stage), scalar(t, "SELECT updated_at>=NOW(6)-INTERVAL 1 HOUR FROM conv_streams WHERE session_id=?", stage)
+		mcpCheck.True(t, result.err == nil && items == "3" && fresh == "1", items, fresh, result.err)
+		first, second := "v1c:"+suffix+"-a", "v1c:"+suffix+"-b"
+		for _, id := range []string{first, second} {
+			cleanSession(t, id)
+			exec(t, "INSERT INTO conv_streams(session_id,owner,machine_id,vendor,state,through_seq,max_seq,ended_at,updated_at) VALUES(?,?,?,'claude-code','converting',1,1,NOW(6),NOW(6)-INTERVAL 2 HOUR)", id, o, "reap-"+suffix)
+			exec(t, `INSERT INTO conv_items(session_id,seq,gen,id_hash,ver,kind,src_file,src_pos,nav_off,nav_json,body_hash,body)
+				SELECT ?,seq,gen,id_hash,ver,kind,src_file,src_pos,nav_off,nav_json,body_hash,body FROM conv_items WHERE session_id=? AND seq=1`, id, stage)
+		}
+		due(t, row.ID)
+		ticket := preview(t, m, o, b)
+		before := rows(t, "conv_streams", stage)
+		runV1(t, row.ID)
+		written := rows(t, "conv_items", stage)
+		answer(t, b, ticket.ID, "confirm")
+		err = a.storage.executeStorageTicketAt(ctx, o, ticket.ID, time.Now().UTC())
+		finished, after := readTicket(t, o, ticket.ID).State, stageRows(t, stage)
+		mcpCheck.Equal(t, [2]string{"0", "3"}, [2]string{before, written})
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, [4]string{"done", "0", "0", "0"}, [4]string{finished, after[0], after[1], after[2]})
+		original := convV1StageReapWork
+		convV1StageReapWork = 200 * time.Millisecond
+		t.Cleanup(func() { convV1StageReapWork = original })
+		deleted, release := arm(t, true, func(_ context.Context, s schedule.Statement) bool {
+			return strings.HasPrefix(s.Query, "DELETE FROM conv_streams") &&
+				slices.ContainsFunc(s.Args, func(arg driver.NamedValue) bool { return arg.Value == first })
+		})
+		pruned = runPrune(release)
+		receiveConvPurge(t, deleted)
+		time.Sleep(250 * time.Millisecond)
+		release()
+		result = receiveConvPurge(t, pruned)
+		remaining := [2]string{rows(t, "conv_streams", first), rows(t, "conv_streams", second)}
+		mcpCheck.True(t, result.err == nil && result.outcome == schedule.Worked, result)
+		mcpCheck.Equal(t, [2]string{"0", "1"}, remaining)
+	})
 }
 
 func receiveConvPurge[T any](t *testing.T, ch <-chan T) T {
