@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -952,53 +951,18 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			}
 			state.reread.Store(reread)
 
-			// Releasing the last connection must not hold the service lock while it waits
-			// for conversation tools. Registering a new connection must be able to proceed.
+			// Same identity reconnects; the release racing a registration runs on the real clock below.
 			key, _ := s.hubToolsKey(withMCPHandshake(ctx))
 			s.storeHubTools(key, []json.RawMessage{json.RawMessage(`{"name":"old_tool"}`)})
-			// A goroutine parked on a mutex is not durably blocked: while the lock is held the
-			// bubble can neither Wait nor advance its clock, so yield instead.
-			yieldUntil := func(done func() bool) bool {
-				for range 100000 {
-					if done() {
-						return true
-					}
-					runtime.Gosched()
-				}
-				return done()
-			}
-			s.conversationTools.mu.Lock()
-			released := make(chan struct{})
-			go func() { release(); close(released) }()
-			if !yieldUntil(func() bool {
-				s.hubToolsMu.Lock()
-				defer s.hubToolsMu.Unlock()
-				_, kept := s.hubTools[sid]
-				return !kept
-			}) {
-				t.Error("the last release did not reach the conversation catalog")
-			}
-			newRelease := make(chan func(), 1)
-			go func() { newRelease <- startEmitter() }()
-			var closeNew func()
-			if yieldUntil(func() bool { return len(newRelease) > 0 }) {
-				closeNew = <-newRelease
-				state.mu.Lock()
-				version, currentGen := state.version, state.gens[sid]
-				state.mu.Unlock()
-				_, _, saved := s.fetchMCPServices(ctx, sid, version, currentGen)
-				if !saved {
-					t.Error("new connection could not write services while the old one released")
-				}
-			} else {
-				t.Error("new emitter blocked on the conversation catalog lock")
-			}
-			s.conversationTools.mu.Unlock()
-			<-released
-			if closeNew == nil {
-				closeNew = <-newRelease
-			}
+			release()
+			closeNew := startEmitter()
 			defer closeNew()
+			state.mu.Lock()
+			version, currentGen := state.version, state.gens[sid]
+			state.mu.Unlock()
+			if _, _, saved := s.fetchMCPServices(ctx, sid, version, currentGen); !saved {
+				t.Error("new connection could not write its services")
+			}
 			s.hubToolsMu.Lock()
 			_, retained := s.hubTools[sid]
 			s.hubToolsMu.Unlock()
@@ -1018,6 +982,97 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 				t.Fatalf("hello.ack capability withdrawal did not remove both catalogs in one notification: %d", len(notices))
 			}
 		})
+	})
+
+	// A goroutine parked on a mutex is not durably blocked, so a bubble cannot hold the
+	// conversation lock while a new connection reads: this part runs on the real clock.
+	t.Run("last release while a new connection registers", func(t *testing.T) {
+		const sid = "catalog-fixture"
+		ctx := withMCPSessionID(t.Context(), sid)
+		link := &RelayLink{cfg: &Config{MachineID: "fixture"}, ctx: ctx, log: zap.NewNop(), remote: newRemoteInitiator(),
+			send: make(chan linkItem, 24), tunDone: make(chan struct{}), connectionGen: 1, workspacePolicyRequired: true}
+		defer close(link.tunDone)
+		link.sup = NewProcSupervisor(ctx, link.cfg, func(wire.Frame) {}, nil, link.log)
+		link.mcpServicesOffered.Store(true)
+		s := newMCPServer(link, link.log)
+		go func() {
+			for {
+				select {
+				case <-link.tunDone:
+					return
+				case frame := <-link.send:
+					var request wire.ActionToolRequest
+					if frame.Type != wire.TypeActionToolRequest || frame.Decode(&request) != nil {
+						continue
+					}
+					time.Sleep(10 * time.Millisecond)
+					response, _ := wire.NewFrame(wire.TypeActionToolResponse, wire.ActionToolResponse{ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusOK,
+						Data: json.RawMessage(`{"rev":"current","tools":[{"name":"reports__read","inputSchema":{"type":"object"}}]}`)})
+					link.dispatch(response)
+				}
+			}
+		}()
+		ident, _, err := s.identities.issue(sid, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx = withMCPIdentity(ctx, ident)
+		s.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{&stubSessionHubPlugin{}})
+		defer s.plugins.registerSessionHub(ctx, sid, &wire.AppMCPAccess{Hub: &wire.AppMCPHub{ConnectionID: "hub", Endpoint: "https://example.invalid/mcp"}}, nil, "codex")()
+		startEmitter := func() func() { return s.mcpServices.addEmitter(sid, func() {}) }
+		release := startEmitter()
+		key, _ := s.hubToolsKey(withMCPHandshake(ctx))
+		s.storeHubTools(key, []json.RawMessage{json.RawMessage(`{"name":"old_tool"}`)})
+		// Releasing the last connection must not hold the service lock while it waits
+		// for conversation tools. Registering a new connection must be able to proceed.
+		s.conversationTools.mu.Lock()
+		released := make(chan struct{})
+		go func() { release(); close(released) }()
+		time.Sleep(50 * time.Millisecond)
+		s.hubToolsMu.Lock()
+		_, kept := s.hubTools[sid]
+		s.hubToolsMu.Unlock()
+		select {
+		case <-released:
+			t.Error("the last release did not wait for the conversation catalog")
+		default:
+			if kept {
+				t.Error("the last release did not reach the conversation catalog")
+			}
+		}
+		registered := make(chan bool, 1)
+		var closeNew func()
+		go func() {
+			closeNew = startEmitter()
+			s.mcpServices.mu.Lock()
+			version, gen := s.mcpServices.version, s.mcpServices.gens[sid]
+			s.mcpServices.mu.Unlock()
+			_, _, saved := s.fetchMCPServices(ctx, sid, version, gen)
+			registered <- saved
+		}()
+		var saved bool
+		select {
+		case saved = <-registered:
+		case <-time.After(3 * time.Second):
+			s.conversationTools.mu.Unlock()
+			t.Fatal("new connection blocked on the conversation catalog lock")
+		}
+		s.conversationTools.mu.Unlock()
+		defer closeNew()
+		if !saved {
+			t.Error("new connection could not write services while the old one released")
+		}
+		select {
+		case <-released:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the last release did not finish once the conversation catalog was free")
+		}
+		s.mcpServices.mu.Lock()
+		rev := s.mcpServices.cache[sid].list.Rev
+		s.mcpServices.mu.Unlock()
+		if rev != "current" {
+			t.Fatal("old release removed the service catalog written by the new connection")
+		}
 	})
 
 }
