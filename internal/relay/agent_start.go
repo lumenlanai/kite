@@ -22,19 +22,12 @@ type agentStartPreview struct {
 	Args        sessionToolArgs  `json:"args"`
 	// Tool 是这份预览要确认的工具（关闭 / 移除会话也走同一张预览表）。
 	// 空 = 起会话（存下的旧预览没有这个字段，语义不变）。
-	Tool string `json:"tool,omitempty"`
-	// Handoff 是 handoff_task 预览下来的那次交接。
-	Handoff *handoffSpec `json:"handoff,omitempty"`
-	// TaskEnd 是 end_action 预览下来的那次结束。
-	TaskEnd *taskEndSpec `json:"taskEnd,omitempty"`
-	// Companion 是 start_companion 预览下来的那次新建。
-	Companion *companionStartSpec `json:"companion,omitempty"`
+	Tool    string       `json:"tool,omitempty"`
+	TaskEnd *taskEndSpec `json:"taskEnd,omitempty"` // Web confirmation freezes this form.
 	// Resolved 是 start_companion 预览时按派活分档解析出的生效配置（确认结果据此回显来源）。
 	Resolved *dispatchEffective `json:"resolved,omitempty"`
 	// ActionDossier 是行动代号工具（牵线 J3）预览下来、确认时原样执行的那次操作。
 	ActionDossier *actionDossierPreview `json:"actionDossier,omitempty"`
-	// DispatchPolicy 是 update_dispatch_policy 预览下来、确认时原样写入的那次修改。
-	DispatchPolicy *dispatchPolicyUpdateSpec `json:"dispatchPolicy,omitempty"`
 	// ClaimedAt / Result：确认票的原子消费与结果。确认先查 Result（有就原样回，哪怕已过期），
 	// 再判过期，再原子占位（ClaimedAt 从无到有只成功一次）；执行完把结果写回同一行——relay 重启后同票再确认也不会重复创建。
 	ClaimedAt *time.Time      `json:"claimedAt,omitempty"`

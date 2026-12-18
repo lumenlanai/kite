@@ -191,7 +191,10 @@ func (s *actionGrantStore) get(ctx context.Context, taskID string) (actionDispat
 		if err != nil {
 			return actionDispatchGrant{}, false, err
 		}
-		g.Machines, g.Agents, g.Tiers = unmarshalList(machines), unmarshalList(agents), unmarshalList(tiers)
+		if err := json.Unmarshal(machines, &g.Machines); err != nil || g.Machines == nil {
+			return actionDispatchGrant{}, false, grantInvalid("机器列表不对。")
+		}
+		g.Agents, g.Tiers = unmarshalList(agents), unmarshalList(tiers)
 		g.CreatedAt = g.CreatedAt.UTC()
 		if revoked.Valid {
 			at := revoked.Time.UTC()

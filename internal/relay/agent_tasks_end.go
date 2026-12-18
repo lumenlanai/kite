@@ -1149,17 +1149,27 @@ func (a *App) checkTaskEndMachines(ctx context.Context, c agentCredential, taskI
 	return nil
 }
 
+const approvalActionEnd = "action_end"
+
+type frozenActionEnd struct {
+	Spec     taskEndSpec `json:"spec"`
+	Sessions string      `json:"sessions"`
+}
+
 func (a *App) agentEndActionTool(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
-	var p struct {
-		ActionID          string    `json:"actionId"`
-		RequestID         string    `json:"requestId"`
-		Summary           string    `json:"summary"`
-		Reason            string    `json:"reason"`
-		Note              string    `json:"note"`
-		CloseSessionIDs   *[]string `json:"closeSessionIds"`
-		ConfirmationToken string    `json:"confirmationToken"`
+	input, err := a.consentToolInput(ctx, c, sessiontools.EndAction, raw)
+	if err != nil {
+		return nil, err
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil || len(p.Summary) > taskEndSummaryMaxBytes || len(p.ActionID) > 64 || len(p.RequestID) > 64 ||
+	var p struct {
+		ActionID        string    `json:"actionId"`
+		RequestID       string    `json:"requestId"`
+		Summary         string    `json:"summary"`
+		Reason          string    `json:"reason"`
+		Note            string    `json:"note"`
+		CloseSessionIDs *[]string `json:"closeSessionIds"`
+	}
+	if jsonx.DecodeStrict(input.Raw, &p) != nil || len(p.Summary) > taskEndSummaryMaxBytes || len(p.ActionID) > 64 || len(p.RequestID) > 64 ||
 		len([]rune(p.Note)) > taskEndNoteMaxRunes || (p.CloseSessionIDs != nil && len(*p.CloseSessionIDs) > 64) {
 		return nil, errors.New("invalid_arguments")
 	}
@@ -1167,40 +1177,6 @@ func (a *App) agentEndActionTool(ctx context.Context, c agentCredential, raw jso
 		return nil, errors.New("request_unavailable")
 	}
 	caller := callerSessionOf(c)
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.RequestID != "" || p.Summary != "" || p.Reason != "" || p.Note != "" || p.CloseSessionIDs != nil {
-			return nil, errConfirmTokenOnly
-		}
-		preview, err := a.loadAgentPreview(ctx, kitdigest.SHA256Hex(p.ConfirmationToken))
-		if err != nil || preview.Tool != sessiontools.EndAction || preview.Credential != c.ID || preview.TaskEnd == nil {
-			return nil, errors.New(endInvalidConfirmation)
-		}
-		if !a.agentAuth.now().Before(preview.Expires) {
-			return nil, errors.New(endConfirmationExpired) // 过期只说过期：重新预览拿新票，选择不变
-		}
-		key := "agent-end:" + kitdigest.SHA256Hex(p.ConfirmationToken)
-		if done, ok := a.handoffDone.Load(key); ok {
-			return done, nil // 确认幂等：同一张票再调，回同一个结果
-		}
-		if err := a.checkTaskEndMachines(ctx, c, preview.TaskEnd.TaskID); err != nil {
-			return nil, err
-		}
-		// 确认时再核一遍结束资格：以此刻的调用身份为准（预览之后主对话可能已交接）。
-		if t, found, getErr := a.tasks.GetTask(ctx, preview.TaskEnd.TaskID); getErr != nil || !found || t.Owner != c.Owner {
-			return nil, errors.New("task_not_found")
-		} else if !a.mayEndAction(ctx, c, t) {
-			return nil, notActionDispatcher()
-		}
-		out, err := a.performTaskEnd(ctx, c.Owner, *preview.TaskEnd)
-		if err == nil {
-			a.handoffDone.Store(key, out)
-		} else {
-			_, body, blockers := endErrorBody(err)
-			code, _ := body["error"].(string)
-			a.logTaskEndRefusal(c.Owner, preview.TaskEnd.TaskID, handoffByAgent, endStageConfirm, code, blockers, err)
-		}
-		return out, err
-	}
 	if p.RequestID != "" {
 		req, ok := a.takeEndRequest(p.RequestID, c.Owner)
 		if !ok {
@@ -1219,6 +1195,10 @@ func (a *App) agentEndActionTool(ctx context.Context, c agentCredential, raw jso
 		spec.Summary, spec.By, spec.Caller = p.Summary, handoffByAgent, caller
 		spec.Digest = "" // 主对话收尾期间自己写的复盘、改的条件会让摘要变：用户确认的是「结束」，门照常重算、不核对旧摘要
 		return a.performTaskEnd(ctx, c.Owner, spec)
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalActionEnd, input)
+	if err != nil || replay != nil {
+		return replay, err
 	}
 	// 预览。会话内智能体不给 actionId 时就是它自己主持的那条行动。
 	taskID := p.ActionID
@@ -1343,23 +1323,61 @@ func (a *App) agentEndActionTool(ctx context.Context, c agentCredential, raw jso
 		}
 	}
 	spec := taskEndSpec{TaskID: t.ID, Reason: reason, Note: strings.TrimSpace(p.Note), Summary: p.Summary, Close: closeIDs, By: handoffByAgent, Caller: caller, Digest: digest}
-	token, err := kitids.Random("")
-	if err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	preview := agentStartPreview{Credential: c.ID, Expires: a.agentAuth.now().Add(5 * time.Minute), Tool: sessiontools.EndAction, TaskEnd: &spec}
-	if err := a.storeAgentPreview(ctx, kitdigest.SHA256Hex(token), preview); err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
 	result := map[string]any{
-		"status": "confirmation_required", "confirmationToken": token, "expiresAt": preview.Expires,
 		"actionId": t.ID, "title": t.Title, "reason": reason, "summaryFromYou": strings.TrimSpace(p.Summary) != "",
 		"sessions": sessions, "runningSessions": running, "members": len(rec.Members), "handoffs": len(rec.Handoffs),
 		"effect": "ends_the_action_and_tidies_marked_sessions",
 		// 门全过才会走到这里：blockers 恒为空；mainReach 说明「请主对话写收尾记录」此刻行不行（结束本身不依赖它）。
 		"blockers": []endBlocker{}, "mainReach": previewed["mainReach"], "bindingView": previewed["bindingView"],
 	}
-	return result, nil
+	members := a.taskSessions(t.ID)
+	machines := make([]string, 0, len(members))
+	for _, member := range members {
+		machines = append(machines, member.MachineID)
+	}
+	payload := actionApprovalPayload{Kind: approvalActionEnd, Subject: t.Title, MachineIDs: machines}
+	ap := actionApproval{TaskID: t.ID, Kind: approvalActionEnd, Payload: payload}
+	frozen := frozenActionEnd{Spec: spec, Sessions: approvalSessionBasis(members)}
+	return a.createConsent(ctx, c, id, input, ap, frozen, result, "要结束会话「"+t.Title+"」吗？", "")
+}
+
+func (a *App) executeActionEndApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenActionEnd](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	if approvalSessionBasis(a.taskSessions(frozen.Spec.TaskID)) != frozen.Sessions {
+		return approvalFailure(errors.New("preview_stale"))
+	}
+	out, err := a.performTaskEnd(ctx, d.Owner, frozen.Spec)
+	if err != nil {
+		_, body, blockers := endErrorBody(err)
+		code, _ := body["error"].(string)
+		a.logTaskEndRefusal(d.Owner, frozen.Spec.TaskID, handoffByAgent, endStageConfirm, code, blockers, err)
+		if code == endActionConflict {
+			return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: code}
+		}
+		return approvalFailure(errors.New(code))
+	}
+	if out["status"] == "ended" {
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": frozen.Spec.TaskID}}
+	}
+	return approvalFailure(errors.New("request_unavailable"))
+}
+
+func (a *App) reconcileActionEndApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenActionEnd](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	task, found, err := a.tasks.GetTask(ctx, frozen.Spec.TaskID)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if found && task.Owner == d.Owner && task.EndedAt != nil {
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": task.ID}}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 // taskEffective 回显陪同主对话的生效配置：任务上记下的为准；老任务没记，就看此刻主对话。

@@ -40,7 +40,9 @@ func CheckToolArgumentsForCaller(tools []Tool, name string, caller argcheck.Call
 
 func IsConsentTool(name string) bool {
 	switch Canonical(name) {
-	case Start, Close, Remove, LaunchAction, ResumeAction, GrantActionDispatch, RestartMachine, UpdateMachine:
+	case Start, Close, Remove, LaunchAction, ResumeAction, GrantActionDispatch, RestartMachine, UpdateMachine,
+		InstallAgent, UpdateDispatchPolicy, StartCompanion, EndAction, HandoffTask, AdoptActionMembers, GroupCreate,
+		GroupUpdateMembers, AddSSHServer, UpdateSSHServer, SetSSHServerState, RemoveSSHServer, BotDelete, "kite_update_machine_settings":
 		return true
 	}
 	return false

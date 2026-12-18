@@ -566,31 +566,64 @@ type approvalKindDef struct {
 	Reconcile func(*App, context.Context, AgentDecision, actionApproval) (actionApprovalOutcome, bool)
 }
 
-var approvalKinds = map[string]approvalKindDef{
-	approvalRaiseLimit:     {Run: knownApprovalResult((*App).executeRaiseApproval)},
-	approvalDefaultsWiden:  {Run: knownApprovalResult((*App).executeDefaultsApproval)},
-	approvalGroupAddMember: {Run: knownApprovalResult((*App).groupApprovalExecute)},
-	approvalDispatchGrant:  {Run: knownApprovalResult((*App).executeDispatchGrantApproval), Reconcile: (*App).reconcileDispatchGrantApproval},
-	approvalActionLaunch:   {Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval},
-	approvalActionResume:   {Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval},
-	approvalMachineRestart: {Run: knownApprovalResult((*App).executeRestartApproval), Reconcile: (*App).reconcileRestartApproval},
-	approvalMachineUpdate:  {Run: knownApprovalResult((*App).executeMachineUpdateApproval), Reconcile: (*App).reconcileMachineUpdateApproval},
-	approvalSessionStart:   {Run: (*App).executeSessionStartApproval, Reconcile: (*App).reconcileSessionStartApproval},
-	approvalSessionClose:   {Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval},
-	approvalSessionRemove:  {Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval},
-	approvalStartMember: {
-		Run: func(a *App, ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
-			return a.executeStartApproval(ctx, d, ap, false)
-		},
-		Reconcile: func(a *App, ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
-			if ap.Payload.Start == nil {
-				return actionApprovalOutcome{Status: "failed", Code: "invalid_approval"}, true
-			}
-			run := *ap.Payload.Start
-			run.Key = "approval-start:" + d.ID
-			return a.reconcileStartApproval(ctx, d, ap, run)
-		},
-	},
+func approvalDefinition(kind string) approvalKindDef {
+	switch kind {
+	case approvalRaiseLimit:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeRaiseApproval)}
+	case approvalDefaultsWiden:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeDefaultsApproval)}
+	case approvalGroupAddMember:
+		return approvalKindDef{Run: knownApprovalResult((*App).groupApprovalExecute), Reconcile: (*App).reconcileGroupApproval}
+	case approvalDispatchGrant:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeDispatchGrantApproval), Reconcile: (*App).reconcileDispatchGrantApproval}
+	case approvalActionLaunch:
+		return approvalKindDef{Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval}
+	case approvalActionResume:
+		return approvalKindDef{Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval}
+	case approvalMachineRestart:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeRestartApproval), Reconcile: (*App).reconcileRestartApproval}
+	case approvalMachineUpdate:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeMachineUpdateApproval), Reconcile: (*App).reconcileMachineUpdateApproval}
+	case approvalMachineSettings:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeMachineSettingsApproval), Reconcile: (*App).reconcileMachineSettingsApproval}
+	case approvalAgentInstall:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeAgentInstallApproval), Reconcile: (*App).reconcileAgentInstallApproval}
+	case approvalDispatchPolicy:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeDispatchPolicyApproval), Reconcile: (*App).reconcileDispatchPolicyApproval}
+	case approvalCompanionStart:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeCompanionStartApproval), Reconcile: (*App).reconcileCompanionStartApproval}
+	case approvalActionEnd:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeActionEndApproval), Reconcile: (*App).reconcileActionEndApproval}
+	case approvalActionHandoff:
+		return approvalKindDef{Run: (*App).executeHandoffApproval, Reconcile: (*App).reconcileHandoffApproval}
+	case approvalSessionStart:
+		return approvalKindDef{Run: (*App).executeSessionStartApproval, Reconcile: (*App).reconcileSessionStartApproval}
+	case approvalSessionClose:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval}
+	case approvalSessionRemove:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval}
+	case approvalActionAdopt:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeActionAdoptApproval), Reconcile: (*App).reconcileActionAdoptApproval}
+	case approvalBotDelete:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeBotDeleteApproval), Reconcile: (*App).reconcileBotDeleteApproval}
+	case approvalSSHServer:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeSSHServerApproval), Reconcile: (*App).reconcileSSHServerApproval}
+	case approvalStartMember:
+		return approvalKindDef{
+			Run: func(a *App, ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+				return a.executeStartApproval(ctx, d, ap, false)
+			},
+			Reconcile: func(a *App, ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+				if ap.Payload.Start == nil {
+					return actionApprovalOutcome{Status: "failed", Code: "invalid_approval"}, true
+				}
+				run := *ap.Payload.Start
+				run.Key = "approval-start:" + d.ID
+				return a.reconcileStartApproval(ctx, d, ap, run)
+			},
+		}
+	}
+	return approvalKindDef{}
 }
 
 func knownApprovalResult(run func(*App, context.Context, AgentDecision, actionApproval) actionApprovalOutcome) func(*App, context.Context, AgentDecision, actionApproval) (actionApprovalOutcome, bool) {
@@ -600,8 +633,8 @@ func knownApprovalResult(run func(*App, context.Context, AgentDecision, actionAp
 }
 
 func (a *App) executeConsent(ctx context.Context, d AgentDecision, ap actionApproval, reconcile bool) (actionApprovalOutcome, bool) {
-	def, ok := approvalKinds[ap.Kind]
-	if !ok {
+	def := approvalDefinition(ap.Kind)
+	if def.Run == nil {
 		return actionApprovalOutcome{Status: "failed", Code: "unknown_approval"}, true
 	}
 	if reconcile {
@@ -647,7 +680,7 @@ func (a *App) finishApprovalOutcome(ctx context.Context, d AgentDecision, ap act
 		Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, outcome.Code, outcome.SessionID)})
 	a.broadcastDecision(d.Owner, d)
 	if !d.selfWithdrawn() {
-		a.emitDecisionEvent(d.Owner, d, sessiontools.EventDecisionSettled)
+		a.emitDecisionEvent(d.Owner, d, sessiontools.EventDecisionSettled, outcome)
 	}
 	if sweep {
 		a.deliverDecisionDirect(d)
@@ -853,6 +886,11 @@ func (a *App) sweepApprovals(ctx context.Context) {
 					}
 				}
 			case d.pending():
+			case ap.SettledAt != nil && ap.Outcome != nil && ap.Outcome.Status != "applying":
+				if !d.selfWithdrawn() {
+					a.emitDecisionEvent(d.Owner, d, decisionEventKind(d.Status))
+					a.emitDecisionEvent(d.Owner, d, sessiontools.EventDecisionSettled, *ap.Outcome)
+				}
 			default:
 				a.runApproval(ctx, d, ap, true)
 			}
@@ -1138,7 +1176,7 @@ func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID s
 	unknown := ap.Outcome.Status == "unknown"
 	ap.Outcome = &actionApprovalOutcome{Status: "applying", Attempt: attempt}
 	outcome, settle := a.executeConsent(runCtx, d, ap, unknown)
-	if unknown && settle && outcome.Status == "unknown" && approvalKinds[ap.Kind].Reconcile != nil {
+	if unknown && settle && outcome.Status == "unknown" && approvalDefinition(ap.Kind).Reconcile != nil {
 		outcome, settle = a.executeConsent(runCtx, d, ap, false)
 	}
 	if settle {

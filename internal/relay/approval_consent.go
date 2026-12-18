@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -152,7 +153,7 @@ func approvalFailure(err error) actionApprovalOutcome {
 	code := approvalErrCode(err)
 	out := actionApprovalOutcome{Status: "failed", Code: code}
 	switch code {
-	case "version_conflict", "handoff_conflict", "grant_changed", "settings_changed_since_preview":
+	case "version_conflict", "handoff_conflict", "grant_changed", "settings_changed_since_preview", errPolicyConflict:
 		out.Code, out.Cause = "preview_stale", code
 	}
 	return out
@@ -164,4 +165,16 @@ func decodeFrozenApproval[T any](ap actionApproval) (T, error) {
 		return frozen, errors.New("invalid_approval")
 	}
 	return frozen, nil
+}
+
+func approvalSessionBasis(sessions []Session) string {
+	basis := make([]frozenSessionControl, 0, len(sessions))
+	for _, session := range sessions {
+		basis = append(basis, frozenSessionControl{
+			SessionID: session.ID, MachineID: session.MachineID,
+			Owner: session.StartedBy, RunID: session.RunID, Running: session.Running,
+		})
+	}
+	sort.Slice(basis, func(i, j int) bool { return basis[i].SessionID < basis[j].SessionID })
+	return digest.JSON(basis)
 }

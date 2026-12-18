@@ -832,16 +832,15 @@ func (a *App) storeLoopEventContext(parent context.Context, owner, kind string, 
 	return nil
 }
 
-func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string) {
+func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string, outcome ...actionApprovalOutcome) {
 	detail := map[string]any{"status": d.Status, "question": textx.TruncRunes(d.Question, 200)}
 	key := kind + ":" + d.ID
 	if kind == sessiontools.EventDecisionSettled {
-		ap, ok := a.approvalOf(d.ID)
-		if !ok || ap.Outcome == nil || ap.Outcome.Status == "applying" {
+		if len(outcome) != 1 {
 			return
 		}
-		detail["outcome"] = ap.Outcome
-		key += ":" + strconv.Itoa(ap.Outcome.Attempt)
+		detail["outcome"] = outcome[0]
+		key += ":" + strconv.Itoa(outcome[0].Attempt)
 	}
 	if d.Status == decisionAnswered {
 		detail["answer"] = d.Answer

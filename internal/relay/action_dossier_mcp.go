@@ -986,40 +986,30 @@ func (a *App) reconcileActionStartApproval(ctx context.Context, d AgentDecision,
 
 // ── 收编 ────────────────────────────────────────────────────────────────────
 
+const approvalActionAdopt = "action_adopt"
+
+type frozenActionAdopt struct {
+	TaskID   string      `json:"taskId"`
+	Items    []adoptItem `json:"items"`
+	Snapshot string      `json:"snapshot"`
+	Sessions string      `json:"sessions"`
+}
+
 func (a *App) agentAdoptMembers(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, sessiontools.AdoptActionMembers, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalActionAdopt, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p struct {
 		dossierTarget
-		Items             []adoptItem `json:"items"`
-		ConfirmationToken string      `json:"confirmationToken"`
+		Items []adoptItem `json:"items"`
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil {
+	if jsonx.DecodeStrict(input.Raw, &p) != nil {
 		return nil, errInvalidArguments
-	}
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.Codename != "" || len(p.Items) > 0 {
-			return nil, errConfirmTokenOnly
-		}
-		return a.dossierConfirm(ctx, c, sessiontools.AdoptActionMembers, p.ConfirmationToken, func(_ string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			var q struct {
-				Items []adoptItem `json:"items"`
-			}
-			if json.Unmarshal(spec.Args, &q) != nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			// 预览之后原行动里可能又起了新成员（会被一起放出来）、行动状态也可能变了：影响和用户看到的不一样就不执行。
-			now, err := a.previewAdoptMembers(ctx, c.Owner, actor, spec.TaskID, q.Items)
-			if err != nil {
-				return nil, err
-			}
-			if adoptSnapshotOf(now.Items) != spec.AdoptSnapshot {
-				return nil, hintedError{code: "preview_stale", hint: agenttext.T(agenttext.ZH, "runtime.dossier.adoption_preview_stale", nil)}
-			}
-			res, err := a.adoptActionMembers(ctx, c.Owner, actor, spec.TaskID, q.Items)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"status": "adopted", "actionId": spec.TaskID, "adopted": res.Adopted, "endedActions": res.Ended}, nil
-		})
 	}
 	if len(p.Items) == 0 {
 		return nil, errAdoptItemsRequired
@@ -1032,11 +1022,64 @@ func (a *App) agentAdoptMembers(ctx context.Context, c agentCredential, raw json
 	if err != nil {
 		return nil, err
 	}
-	stored, _ := json.Marshal(map[string]any{"items": p.Items})
-	return a.dossierPreview(ctx, c, sessiontools.AdoptActionMembers, actionDossierPreview{TaskID: t.ID, Args: stored, AdoptSnapshot: adoptSnapshotOf(plan.Items)}, map[string]any{
-		"codename": t.Codename, "items": plan.Items,
-		"next": "用人话逐个告诉用户：每个对话原来属于哪条会话、那个会话会因此结束、原会话里还有哪些在跑的对话会被放出来不再归任何会话。对话本身都不会中断。用户明确同意后只带 confirmationToken 再调一次；预览之后情形变了会得到 preview_stale，重新预览。",
-	})
+	affected := a.adoptAffectedSessions(plan)
+	machines := make([]string, 0, len(affected))
+	for _, member := range affected {
+		if !a.agentMachineAllowed(c, member.MachineID) {
+			return nil, errMachineDenied
+		}
+		machines = append(machines, member.MachineID)
+	}
+	frozen := frozenActionAdopt{TaskID: t.ID, Items: p.Items, Snapshot: adoptSnapshotOf(plan.Items), Sessions: approvalSessionBasis(affected)}
+	ap := actionApproval{TaskID: t.ID, Kind: approvalActionAdopt, Payload: actionApprovalPayload{
+		Kind: approvalActionAdopt, Subject: t.Title, MachineIDs: machines,
+	}}
+	preview := map[string]any{"codename": t.Codename, "items": plan.Items}
+	return a.createConsent(ctx, c, id, input, ap, frozen, preview, "要把这些对话收编到「"+t.Title+"」吗？", "")
+}
+
+func (a *App) adoptAffectedSessions(plan adoptPlan) []Session {
+	var sessions []Session
+	for _, item := range plan.plans {
+		sessions = append(sessions, item.sess)
+		if item.old != nil {
+			sessions = append(sessions, a.taskSessions(item.old.ID)...)
+		}
+	}
+	return sessions
+}
+
+func (a *App) executeActionAdoptApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenActionAdopt](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	initiator := ap.Payload.Initiator
+	actor := a.dossierActorOf(agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines})
+	actor.Confirmed = true
+	current, err := a.previewAdoptMembers(ctx, d.Owner, actor, frozen.TaskID, frozen.Items)
+	if err != nil || adoptSnapshotOf(current.Items) != frozen.Snapshot ||
+		approvalSessionBasis(a.adoptAffectedSessions(current)) != frozen.Sessions {
+		return approvalFailure(errors.New("preview_stale"))
+	}
+	if _, err := a.adoptActionMembers(ctx, d.Owner, actor, frozen.TaskID, frozen.Items); err != nil {
+		return approvalFailure(err)
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": frozen.TaskID}}
+}
+
+func (a *App) reconcileActionAdoptApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenActionAdopt](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	for _, item := range frozen.Items {
+		s, found := a.sessions.Get(item.SessionID)
+		if !found || s.TaskID != frozen.TaskID || s.TaskLane != item.LaneKey {
+			return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+		}
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": frozen.TaskID}}, true
 }
 
 // ── 大文件上传（会话内本地 MCP 的 localPath）─────────────────────────────────

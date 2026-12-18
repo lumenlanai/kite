@@ -3,41 +3,63 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
-	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
 type groupApprovalPayload struct {
-	GroupID     string          `json:"groupId,omitempty"`
-	RequestedBy string          `json:"requestedBy"`
-	Arguments   json.RawMessage `json:"arguments"`
+	GroupID     string                      `json:"groupId,omitempty"`
+	RequestedBy string                      `json:"requestedBy"`
+	Initiator   string                      `json:"initiator,omitempty"`
+	Arguments   json.RawMessage             `json:"arguments"`
+	FrozenRetry map[string]groupMemberStart `json:"frozenRetry,omitempty"`
 }
 
-func (a *App) groupRequestInvite(ctx context.Context, c agentCredential, g groupState, raw json.RawMessage) (any, error) {
-	var update groupUpdateMembersInput
-	if json.Unmarshal(raw, &update) != nil || len(update.Remove) > 0 || len(update.Retry) > 0 ||
-		len(update.Add.New)+len(update.Add.Pick) == 0 {
-		return nil, errGroupInviteDenied
-	}
+func (a *App) groupRequestInvite(ctx context.Context, c agentCredential, g groupState, id string, input consentInput, update groupUpdateMembersInput) (any, error) {
 	if g.Topic.State == "ending" || g.Topic.State == "ended" {
 		return nil, errGroupTopicNotOpen
 	}
-	result, err := a.groupRequestApproval(ctx, c, g.ID, g.Name, raw)
+	if _, err := a.groupPickMembers(c.Owner, update.Add.Pick, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	members := append([]groupMemberStart(nil), update.Add.New...)
+	for _, memberID := range update.Retry {
+		m := g.Members[memberID]
+		if m.ID == "" || m.LeftAt != nil || m.JoinState != "failed" {
+			return nil, errInvalidArguments
+		}
+		members = append(members, m.Start)
+	}
+	frozen, effective, err := a.freezeGroupMembers(ctx, c, members)
 	if err != nil {
 		return nil, err
 	}
-	decisionID, _ := result["decisionId"].(string)
+	update.Add.New = frozen[:len(update.Add.New)]
+	retry := make(map[string]groupMemberStart, len(update.Retry))
+	for i, memberID := range update.Retry {
+		retry[memberID] = frozen[len(update.Add.New)+i]
+	}
+	raw, _ := json.Marshal(struct {
+		groupUpdateMembersInput
+		GroupID string `json:"groupId"`
+	}{update, g.ID})
+	result, err := a.groupRequestApproval(ctx, c, id, input,
+		groupApprovalPayload{GroupID: g.ID, Arguments: raw, FrozenRetry: retry}, g.Name, effective)
+	if err != nil || callerSessionOf(c) == "" {
+		return result, err
+	}
 	updated, err := a.groupMutate(ctx, c.Owner, g.ID, func(tx *groupTransaction) error {
-		if _, exists, err := tx.byIdem("invite:" + decisionID); err != nil {
+		if _, exists, err := tx.byIdem("invite:" + id); err != nil {
 			return err
 		} else if exists {
 			return nil
 		}
-		groupSystem(tx, "invite_requested", map[string]string{"decisionId": decisionID})
-		tx.state.Messages[len(tx.state.Messages)-1].IdemKey = "invite:" + decisionID
+		groupSystem(tx, "invite_requested", map[string]string{"decisionId": id})
+		tx.state.Messages[len(tx.state.Messages)-1].IdemKey = "invite:" + id
 		tx.state.touch()
 		return nil
 	})
@@ -48,52 +70,89 @@ func (a *App) groupRequestInvite(ctx context.Context, c agentCredential, g group
 }
 
 func (a *App) groupRequestCreate(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
-	var create groupCreateInput
-	if json.Unmarshal(raw, &create) != nil {
-		return nil, errInvalidArguments
-	}
-	// Run the same checks as creating the group, so an approved card does not fail afterwards.
-	if err := create.check(); err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	if _, err := a.groupPickMembers(c.Owner, create.Members.Pick, now); err != nil {
-		return nil, err
-	}
-	if _, err := groupPrepareNewMembers(create.Members.New, now); err != nil {
-		return nil, err
-	}
-	if _, err := a.groupResolveNew(ctx, c.Owner, create.Members.New); err != nil {
-		return nil, err
-	}
-	return a.groupRequestApproval(ctx, c, "", create.Name, raw)
-}
-
-func (a *App) groupRequestApproval(ctx context.Context, c agentCredential, gid, name string, raw json.RawMessage) (map[string]any, error) {
-	host, ok := a.sessions.Get(callerSessionOf(c))
-	if !ok {
-		return nil, errGroupMemberRequired
-	}
-	var input struct {
-		IdempotencyKey string `json:"idempotencyKey"`
-	}
-	if json.Unmarshal(raw, &input) != nil {
-		return nil, errInvalidArguments
-	}
-	id := approvalIDPrefix + digest.JSON([]string{c.Owner, c.ID, gid, input.IdempotencyKey, string(raw)})[:40]
-	payload := actionApprovalPayload{Kind: approvalGroupAddMember, TaskID: host.TaskID, ActionTitle: name, Host: host.ID,
-		Group: &groupApprovalPayload{GroupID: gid, RequestedBy: host.ID, Arguments: raw}}
-	loc := a.agentLocaleOf(host.ID)
-	question, detail := "group.approval.question", "group.approval.detail"
-	if gid == "" {
-		question, detail = "group.approval.create_question", "group.approval.create_detail"
-	}
-	d, err := a.createApprovalDecision(ctx, c.Owner, host, id, actionApproval{TaskID: host.TaskID, Kind: approvalGroupAddMember, Payload: payload},
-		agenttext.T(loc, question, agenttext.P{"name": name}), agenttext.T(loc, detail, nil))
+	input, err := a.consentToolInput(ctx, c, sessiontools.GroupCreate, raw)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"status": "user_decision_required", "decisionId": d.ID, "hint": approvalWaitHint}, nil
+	id, replay, err := a.lookupConsent(ctx, c, approvalGroupAddMember, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	var create groupCreateInput
+	if json.Unmarshal(input.Raw, &create) != nil {
+		return nil, errInvalidArguments
+	}
+	if err := create.check(); err != nil {
+		return nil, err
+	}
+	if _, err := a.groupPickMembers(c.Owner, create.Members.Pick, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	frozen, effective, err := a.freezeGroupMembers(ctx, c, create.Members.New)
+	if err != nil {
+		return nil, err
+	}
+	create.Members.New = frozen
+	raw, _ = json.Marshal(create)
+	return a.groupRequestApproval(ctx, c, id, input, groupApprovalPayload{Arguments: raw}, create.Name, effective)
+}
+
+func (a *App) freezeGroupMembers(ctx context.Context, c agentCredential, members []groupMemberStart) ([]groupMemberStart, []map[string]any, error) {
+	effective, err := a.groupResolveNew(ctx, c.Owner, members)
+	if err != nil {
+		return nil, nil, err
+	}
+	frozen := make([]groupMemberStart, len(members))
+	for i, member := range members {
+		if !a.agentMachineAllowed(c, member.MachineID) {
+			return nil, nil, errors.New("machine_denied")
+		}
+		dispatch := effective[i]["effective"].(dispatchEffective)
+		member.Agent, member.Model, member.Effort, member.Tier = dispatch.Agent, dispatch.Model, dispatch.Effort, ""
+		member.Workspace, _ = effective[i]["workspace"].(string)
+		frozen[i] = member
+	}
+	if _, err := groupPrepareNewMembers(frozen, time.Now().UTC()); err != nil {
+		return nil, nil, err
+	}
+	return frozen, effective, nil
+}
+
+func (a *App) groupRequestApproval(ctx context.Context, c agentCredential, id string, input consentInput,
+	group groupApprovalPayload, name string, members []map[string]any) (any, error) {
+	budget, _, denied := a.gateProvider().Concurrency(ctx, c.Owner, ext.GateDispatchPreview)
+	if denied != nil {
+		return nil, errors.New(denied.Code)
+	}
+	running, err := a.runningSessionCountForActorChecked(c.Owner)
+	if err != nil {
+		return nil, err
+	}
+	remaining, _ := concurrentSlots(budget, running)
+	group.RequestedBy, group.Initiator = callerSessionOf(c), "account"
+	if group.RequestedBy != "" {
+		group.Initiator = "session"
+	}
+	loc := a.accountAgentLocale(c.Owner)
+	if group.RequestedBy != "" {
+		loc = a.agentLocaleOf(group.RequestedBy)
+	}
+	question, detail, variant := "group.approval.question", "group.approval.detail", "add"
+	if group.GroupID == "" {
+		question, detail, variant = "group.approval.create_question", "group.approval.create_detail", "create"
+	}
+	var machines []string
+	for _, member := range members {
+		if id, _ := member["machineId"].(string); id != "" {
+			machines = append(machines, id)
+		}
+	}
+	payload := actionApprovalPayload{Kind: approvalGroupAddMember, Subject: name, Variant: variant, Group: &group, MachineIDs: machines}
+	preview := map[string]any{
+		"members": members, "concurrentSlotsRequired": len(members), "concurrentSlotsRemaining": remaining,
+	}
+	return a.createConsent(ctx, c, id, input, actionApproval{Kind: approvalGroupAddMember, Payload: payload}, nil,
+		preview, agenttext.T(loc, question, agenttext.P{"name": name}), agenttext.T(loc, detail, nil))
 }
 
 func (a *App) groupApprovalExecute(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
@@ -122,11 +181,11 @@ func (a *App) groupApprovalExecute(ctx context.Context, d AgentDecision, ap acti
 				return nil, err
 			}
 			member := groupMemberBySession(g, payload.RequestedBy)
-			if !member.CanInvite || g.Topic.State == "ended" || g.Topic.State == "ending" {
+			if (payload.RequestedBy != "" && !member.CanInvite) || g.Topic.State == "ended" || g.Topic.State == "ending" {
 				return nil, errGroupInviteDenied
 			}
 		}
-		return a.callGroupService(ctx, groupCaller{Owner: ap.Owner}, method, raw)
+		return a.callGroupService(ctx, groupCaller{Owner: ap.Owner, FrozenStarts: payload.Initiator != "", FrozenRetries: payload.FrozenRetry}, method, raw)
 	})
 	if err != nil {
 		_, out.Code = groupErrorCode(err)
@@ -134,4 +193,18 @@ func (a *App) groupApprovalExecute(ctx context.Context, d AgentDecision, ap acti
 	}
 	out.Status = "applied"
 	return out
+}
+
+func (a *App) reconcileGroupApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	record, found, err := a.sessionCommands.lookup(ctx, sessionCommandID(d.Owner, d.ID))
+	if err != nil || !found {
+		return actionApprovalOutcome{}, false
+	}
+	if record.Error != "" {
+		return approvalFailure(record.toolError()), true
+	}
+	if len(record.Result) != 0 {
+		return actionApprovalOutcome{Status: "applied"}, true
+	}
+	return actionApprovalOutcome{}, false
 }

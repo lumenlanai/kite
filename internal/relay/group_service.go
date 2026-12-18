@@ -33,8 +33,6 @@ type groupService struct {
 	joinSeen      map[string]time.Time
 	waitMu        sync.Mutex
 	changed       chan struct{}
-	previewMu     sync.Mutex
-	previews      map[string]groupPreview
 }
 
 type groupWork struct {
@@ -74,6 +72,8 @@ func groupGateIndex(id string) uint64 {
 
 type groupCaller struct {
 	Owner, SessionID, PrincipalID string
+	FrozenStarts                  bool
+	FrozenRetries                 map[string]groupMemberStart
 }
 
 type groupMembersRequest struct {
@@ -243,6 +243,9 @@ func (a *App) groupCreate(ctx context.Context, who groupCaller, in groupCreateIn
 	start, err := groupPrepareNewMembers(in.Members.New, now)
 	if err != nil {
 		return groupState{}, err
+	}
+	for i := range start {
+		start[i].DispatchResolved = who.FrozenStarts
 	}
 	row := groupRow{ID: groupIDWithPrefix("gg_"), Owner: who.Owner, Name: in.Name, Purpose: in.Purpose,
 		MaxChars: in.MaxChars, MaxRounds: in.MaxRounds, Budget: budget, NextSeq: 1, Rev: 1,

@@ -40,7 +40,7 @@ func workbenchMachineTools() []sessiontools.Tool {
 		return sessiontools.Tool{Annotations: &sessiontools.ToolAnnotations{ReadOnlyHint: readOnly}, Name: name, Description: desc, InputSchema: map[string]any{"type": "object", "properties": props, "additionalProperties": false}}
 	}
 	return []sessiontools.Tool{
-		tool(wbUpdateMachineSettings, "Change one computer's settings. Give machineId plus only the fields to change: displayName, allowedAgents (non-empty list of agent names), shellAllowed, workspaces (list of folder prefixes; [] = any folder), defaultAgent ('' clears = follow the computer; must be allowed and installed), defaultWorkspace (absolute folder used when a task or session does not say where to work; '' clears = use the folder the computer reports; must be inside the allowed workspace folders), agentOrder, agentPermissions (agent name → mode; {} clears all; 'default' removes one). Only changes that keep or reduce what the computer can do are accepted here (turn agent terminal access off, fewer agents, fewer folders or a limit where there was none, permission mode 'attended', name, order, default agent). A change that makes the computer able to do more (agent terminal access on, any folder or more folders, more agents, any other permission mode, or going back to the default mode) is refused with needs_user_confirmation_in_web: tell the user to change it themselves on the console's Devices page. Preview first: it shows each change as from → to. After the user agrees call again with confirmationToken alone; if any setting changed meanwhile the confirmation is refused and a new preview is needed. Rotating the access credential and removing the computer are not available here; restart uses preview_machine_restart and restart_machine.", false, map[string]any{
+		tool(wbUpdateMachineSettings, "Change one computer's settings. Give machineId plus only the fields to change: displayName, allowedAgents (non-empty list of agent names), shellAllowed, workspaces (list of folder prefixes; [] = any folder), defaultAgent ('' clears = follow the computer; must be allowed and installed), defaultWorkspace (absolute folder used when a task or session does not say where to work; '' clears = use the folder the computer reports; must be inside the allowed workspace folders), agentOrder, agentPermissions (agent name → mode; {} clears all; 'default' removes one). Only changes that keep or reduce what the computer can do are accepted here (turn agent terminal access off, fewer agents, fewer folders or a limit where there was none, permission mode 'attended', name, order, default agent). A change that makes the computer able to do more (agent terminal access on, any folder or more folders, more agents, any other permission mode, or going back to the default mode) is refused with needs_user_confirmation_in_web: tell the user to change it themselves on the console's Devices page. This sends a decision showing each change to the user. Wait for decision.settled with decisionIds. If any setting changes while the card is pending, the server asks for a fresh decision. Rotating the access credential and removing the computer are not available here; restart uses preview_machine_restart and restart_machine.", false, map[string]any{
 			"machineId": str, "displayName": str, "allowedAgents": strs, "shellAllowed": map[string]any{"type": "boolean"},
 			"workspaces": strs, "defaultAgent": str, "defaultWorkspace": str, "agentOrder": strs,
 			"agentPermissions":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string", "maxLength": 64}},
@@ -66,13 +66,16 @@ type machineToolArgs struct {
 
 func (a *App) workbenchMachineToolCall(ctx context.Context, owner, credential, name string, raw json.RawMessage) (any, error) {
 	if name == wbInstallAgent {
-		return a.workbenchInstallAgent(ctx, owner, credential, raw)
+		return a.workbenchInstallAgent(ctx, owner, raw)
 	}
 	if name == wbListAgentInstalls {
 		return a.workbenchListAgentInstalls(ctx, owner, credential, raw)
 	}
 	if name == wbUpdateMachine || name == sessiontools.PreviewMachineUpdate {
 		return a.workbenchUpdateMachine(ctx, owner, name, raw)
+	}
+	if name == wbUpdateMachineSettings {
+		return a.workbenchUpdateMachineSettings(ctx, owner, raw)
 	}
 	var args machineToolArgs
 	if jsonx.DecodeStrict(raw, &args) != nil {
@@ -106,8 +109,6 @@ func (a *App) workbenchMachineToolCall(ctx context.Context, owner, credential, n
 			m.AdminRun, m.AdminRunActive = nil, nil
 		}
 		return machineSettingsView(m, cur), nil
-	case wbUpdateMachineSettings:
-		return a.workbenchUpdateMachineSettings(ctx, owner, credential, args)
 	}
 	return nil, errors.New("unknown_tool")
 }
@@ -930,42 +931,31 @@ func broaderRefusal(machineID string, changes []settingsChange) error {
 		hint: "这项设置会放宽权限，请你在云鸢「设备」页亲自修改：" + link + "（涉及：" + strings.Join(fields, "、") + "）。请把这句话和链接转告用户；不要重试，也不要换别的工具绕开。"}
 }
 
-func (a *App) workbenchUpdateMachineSettings(ctx context.Context, owner, credential string, args machineToolArgs) (any, error) {
-	if args.Confirm != "" {
-		return a.confirmWorkbench(ctx, owner, credential, wbUpdateMachineSettings, args.Confirm, func(frozen json.RawMessage) (any, error) {
-			var f struct {
-				MachineID string          `json:"machineId"`
-				Body      json.RawMessage `json:"body"`
-				Expect    machineSettings `json:"expect"`
-			}
-			var req machineSettingsReq
-			if json.Unmarshal(frozen, &f) != nil || f.MachineID == "" || len(f.Body) == 0 || json.Unmarshal(f.Body, &req) != nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			if _, err := a.ownedMachine(owner, f.MachineID); err != nil {
-				return nil, err
-			}
-			if !machineInCredentialScope(ctx, f.MachineID) {
-				return nil, errors.New("machine_scope_denied")
-			}
-			// 预览之后设置被别处改过（任何一项）：不覆盖，要求重新预览。比对与写入在同一把锁里。
-			res := a.applyMachineSettings(owner, f.MachineID, req, workbenchOrigin(ctx, credential), &f.Expect)
-			switch {
-			case res.Changed:
-				return map[string]any{"status": "settings_changed_since_preview"}, nil
-			case res.Code == 0:
-				return map[string]any{"status": "updated"}, nil
-			case res.Code == http.StatusForbidden:
-				return nil, errors.New("not_owner")
-			case res.Code == http.StatusNotFound:
-				return nil, errors.New("not_found")
-			case res.Code == http.StatusBadRequest:
-				return nil, errors.New("invalid_arguments")
-			case res.Code == http.StatusConflict:
-				return map[string]any{"status": "not_saved", "reason": "stale_record"}, nil
-			}
-			return nil, errors.New("request_unavailable")
-		})
+const approvalMachineSettings = "machine_settings"
+
+type frozenMachineSettings struct {
+	MachineID string          `json:"machineId"`
+	Body      json.RawMessage `json:"body"`
+	Expect    machineSettings `json:"expect"`
+	Desired   machineSettings `json:"desired"`
+}
+
+func (a *App) workbenchUpdateMachineSettings(ctx context.Context, owner string, raw json.RawMessage) (any, error) {
+	caller, ok := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if !ok {
+		caller = agentCredential{Owner: owner, ID: "user:" + owner}
+	}
+	input, err := a.consentToolInput(ctx, caller, wbUpdateMachineSettings, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, caller, approvalMachineSettings, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	var args machineToolArgs
+	if jsonx.DecodeStrict(input.Raw, &args) != nil {
+		return nil, errInvalidArguments
 	}
 	m, err := a.ownedMachine(owner, args.MachineID)
 	if err != nil {
@@ -978,7 +968,7 @@ func (a *App) workbenchUpdateMachineSettings(ctx context.Context, owner, credent
 	if err != nil {
 		return nil, err
 	}
-	_, changes, body, err := proposeMachineSettingsFrom(m, cur, args)
+	desired, changes, body, err := proposeMachineSettingsFrom(m, cur, args)
 	if err != nil {
 		return nil, err
 	}
@@ -990,11 +980,61 @@ func (a *App) workbenchUpdateMachineSettings(ctx context.Context, owner, credent
 			return nil, broaderRefusal(m.ID, changes)
 		}
 	}
-	return a.issueWorkbenchPreview(ctx, owner, credential, wbUpdateMachineSettings,
-		map[string]any{"machineId": m.ID, "body": body, "expect": cur},
-		map[string]any{
-			"machine": map[string]any{"id": m.ID, "name": machineName(m)},
-			"changes": changes,
-			"effect":  "Takes effect right away; the computer does not need to reconnect.",
-		})
+	frozen := frozenMachineSettings{MachineID: m.ID, Expect: cur, Desired: desired}
+	frozen.Body, _ = json.Marshal(body)
+	preview := map[string]any{
+		"machine": map[string]any{"id": m.ID, "name": machineName(m)},
+		"changes": changes,
+		"effect":  "Takes effect right away; the computer does not need to reconnect.",
+	}
+	ap := actionApproval{Kind: approvalMachineSettings, Payload: actionApprovalPayload{
+		Kind: approvalMachineSettings, Subject: machineName(m), MachineIDs: []string{m.ID},
+	}}
+	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, "要修改「"+machineName(m)+"」的电脑设置吗？", "")
+}
+
+func (a *App) executeMachineSettingsApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenMachineSettings](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	var req machineSettingsReq
+	if json.Unmarshal(frozen.Body, &req) != nil {
+		return approvalFailure(errors.New("invalid_approval"))
+	}
+	res := a.applyMachineSettings(d.Owner, frozen.MachineID, req, workbenchOrigin(ctx, ap.Payload.Initiator.ID), &frozen.Expect)
+	switch {
+	case res.Changed:
+		return approvalFailure(errors.New("settings_changed_since_preview"))
+	case res.Code == 0:
+		return actionApprovalOutcome{Status: "applied"}
+	case res.Code == http.StatusForbidden:
+		return approvalFailure(errors.New("not_owner"))
+	case res.Code == http.StatusNotFound:
+		return approvalFailure(errors.New("not_found"))
+	case res.Code == http.StatusBadRequest:
+		return approvalFailure(errInvalidArguments)
+	case res.Code == http.StatusConflict:
+		return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: "not_saved"}
+	}
+	return approvalFailure(errors.New("request_unavailable"))
+}
+
+func (a *App) reconcileMachineSettingsApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenMachineSettings](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	m, err := a.ownedMachine(d.Owner, frozen.MachineID)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	current, err := a.machineSettingsNow(m)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if reflect.DeepEqual(current, frozen.Desired) {
+		return actionApprovalOutcome{Status: "applied"}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
