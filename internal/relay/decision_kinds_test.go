@@ -418,8 +418,12 @@ func TestApplyingApprovalTimeoutReturnsRetryableFailure(t *testing.T) {
 	}
 	a.sweepApprovals(ctx)
 	current, ok := a.approvalOf(id)
-	if !ok || current.Outcome == nil || current.Outcome.Status != "failed" || !current.Outcome.Retryable || current.Outcome.Code != "approval_apply_timeout" {
-		t.Fatalf("applying permanently hidden: %+v", current)
+	// 调上限的下游没有幂等层：超时不自动重跑，记成「结果未知」交给用户核对后重试。
+	if !ok || current.Outcome == nil || current.Outcome.Status != "unknown" || !current.Outcome.Retryable {
+		t.Fatalf("applying permanently hidden: %+v", current.Outcome)
+	}
+	if rows := a.audit.Query(AuditQuery{Kind: AuditActionGrant, Result: "limit_set", MaxRows: 100}); len(rows) != 0 {
+		t.Fatalf("timed-out approval ran again: %+v", rows)
 	}
 }
 
