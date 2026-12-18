@@ -1013,10 +1013,10 @@ func TestWebConnectReadsBeforeGreeting(t *testing.T) {
 	unlock := sync.OnceFunc(conn.fleetSendMu.Unlock)
 	defer unlock()
 
-	mcpCheck.NoError(t, page.WriteJSON(mustFrame(t, "conv.snapshot.request", wire.ConvSnapshotRequest{SessionID: "s-greet", RequestID: "before-greeting"})))
+	mcpCheck.NoError(t, page.WriteJSON(mustFrame(t, "conv.snapshot.request", wire.ConvSnapshotRequest{SessionID: "s-greet", RequestID: "before-greeting", BeforeSeq: 7})))
 	select {
 	case out := <-dc.send:
-		if req := decodeConvTestRequest(t, out.json); req.RequestID != "before-greeting" {
+		if req := decodeConvTestRequest(t, out.json); req.SessionID != "s-greet" || req.BeforeSeq != 7 {
 			t.Fatalf("unexpected daemon request: %+v", req)
 		}
 	case <-time.After(300 * time.Millisecond):

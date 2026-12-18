@@ -391,7 +391,9 @@ func TestFleetBroadcastOffCallerAndOutsideLock(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a := newTestApp()
 			seedOwnedMachine(a, "userA", "m1", "")
-			seedCodenameTask(t, a, "fleet-lane")
+			taskID := seedCodenameTask(t, a, "fleet-lane")
+			// Former members still get a lane view without resolving a notification recipient.
+			sessionMutationOK(a.sessions.SetTask("sMember", taskID, taskRoleFormer))
 			entered, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			defer release()
