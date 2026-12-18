@@ -383,17 +383,17 @@ func TestFleetBroadcastOffCallerAndOutsideLock(t *testing.T) {
 		srvTestWait(t, done, time.Second, "account B did not finish its broadcast")
 	})
 
-	for _, timeout := range []bool{false, true} {
-		name := "round"
-		if timeout {
-			name = "lane deadline"
-		}
+	// The coordinator case keeps sMember a dispatched member, so the build resolves its notification recipient first.
+	for _, name := range []string{"round", "lane deadline", "coordinator deadline"} {
+		timeout := name != "round"
 		t.Run(name, func(t *testing.T) {
 			a := newTestApp()
 			seedOwnedMachine(a, "userA", "m1", "")
 			taskID := seedCodenameTask(t, a, "fleet-lane")
-			// Former members still get a lane view without resolving a notification recipient.
-			sessionMutationOK(a.sessions.SetTask("sMember", taskID, taskRoleFormer))
+			if name != "coordinator deadline" {
+				// Former members still get a lane view without resolving a notification recipient.
+				sessionMutationOK(a.sessions.SetTask("sMember", taskID, taskRoleFormer))
+			}
 			entered, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			defer release()
