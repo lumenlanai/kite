@@ -86,6 +86,7 @@ func (a *App) postSessionRecord(c *gin.Context) {
 	var row SessionArchive
 	var found bool
 	recordOnly := false
+	recordOwner := ""
 	if archiveID != "" {
 		row, found, err = a.archiveRepo.Get(c.Request.Context(), archiveID)
 	} else if rs, ok := a.archiveRepo.(archiveRecordStore); ok {
@@ -114,6 +115,7 @@ func (a *App) postSessionRecord(c *gin.Context) {
 		}
 		found = false
 		if exists && owned && owner != "" && sess.MachineID == mt.MachineID && a.sessionAccessibleTo(owner, sessionID) {
+			recordOwner = owner
 			owner = archiveAccountFor(owner, sess)
 			row = SessionArchive{ID: recordOnlyArchiveID(owner, mt.MachineID, sessionID, rec.EndedAt), SessionID: sessionID, AccountID: owner, MachineID: mt.MachineID, MachineName: a.machineNameOnly(mt.MachineID), Title: sess.Title, Vendor: sess.Vendor, Workspace: sess.Workspace, Status: archiveStatusArchived, StorageStatus: archiveStored, Redacted: true, ArchivedAt: time.UnixMilli(rec.EndedAt).UTC()}
 			found, recordOnly = true, true
@@ -149,33 +151,22 @@ func (a *App) postSessionRecord(c *gin.Context) {
 	exists := false
 	state := wire.ConvRecordStateReady
 	digest := ""
-	write := rs.WithRecordWrite
-	if recordOnly {
-		write = rs.WithRecordOnlyWrite
+	write := func(ctx context.Context) error {
+		var writeErr error
+		exists, state, digest, writeErr = a.saveNativeRecord(ctx, rs, row, rec)
+		return writeErr
 	}
-	err = write(c.Request.Context(), row, func(ctx context.Context) error {
-		existing, found, e := rs.ArchiveRecordState(ctx, row.ID)
-		if e != nil {
-			return e
+	err = a.withArchiveCredential(ctx, mt.MachineID, func(ctx context.Context, hold archiveCredentialHold) error {
+		if recordOnly {
+			return rs.WithRecordOnlyWrite(ctx, row, recordOwner, hold, write)
 		}
-		if found && (existing.State == wire.ConvRecordStateReady || existing.State == wire.ConvRecordStateSuperseded) && existing.Source == wire.ConvRecordSourceNative {
-			exists, state = true, existing.State
-			return nil
-		}
-		digest, e = a.putSessionRecord(ctx, row, rec)
-		if e != nil {
-			return e
-		}
-		st := ArchiveRecordState{State: wire.ConvRecordStateReady, Source: rec.Source, Version: rec.Version, Items: len(rec.Items), At: time.Now().UTC(), Digest: digest}
-		if e = rs.SetArchiveRecord(ctx, row, st); e != nil {
-			return e
-		}
-		a.indexRecordText(ctx, row, rec)
-		current, _, e := rs.ArchiveRecordState(ctx, row.ID)
-		state = current.State
-		return e
+		return rs.WithRecordWrite(ctx, row, hold, write)
 	})
-	if errors.Is(err, errRecordOnlyGone) || errors.Is(err, errFrozenConvRecord) {
+	if errors.Is(err, ErrAuthUnavailable) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth_unavailable"})
+		return
+	}
+	if errors.Is(err, errRecordOnlyGone) || errors.Is(err, errFrozenConvRecord) || errors.Is(err, errArchiveCredentialGone) {
 		c.JSON(http.StatusNotFound, gin.H{"error": wire.ConvRecordErrArchiveNotFound})
 		return
 	}
@@ -189,6 +180,27 @@ func (a *App) postSessionRecord(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"id": row.ID, "state": state, "digest": digest})
+}
+
+func (a *App) saveNativeRecord(ctx context.Context, rs archiveRecordStore, row SessionArchive, rec wire.ConvRecord) (exists bool, state, digest string, err error) {
+	existing, found, err := rs.ArchiveRecordState(ctx, row.ID)
+	if err != nil {
+		return false, "", "", err
+	}
+	if found && (existing.State == wire.ConvRecordStateReady || existing.State == wire.ConvRecordStateSuperseded) && existing.Source == wire.ConvRecordSourceNative {
+		return true, existing.State, "", nil
+	}
+	digest, err = a.putSessionRecord(ctx, row, rec)
+	if err != nil {
+		return false, "", "", err
+	}
+	st := ArchiveRecordState{State: wire.ConvRecordStateReady, Source: rec.Source, Version: rec.Version, Items: len(rec.Items), At: time.Now().UTC(), Digest: digest}
+	if err = rs.SetArchiveRecord(ctx, row, st); err != nil {
+		return false, "", "", err
+	}
+	a.indexRecordText(ctx, row, rec)
+	current, _, err := rs.ArchiveRecordState(ctx, row.ID)
+	return false, current.State, digest, err
 }
 
 func readGzipBody(c *gin.Context, maxBody, maxRaw int64) ([]byte, error) {

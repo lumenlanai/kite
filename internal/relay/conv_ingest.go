@@ -195,7 +195,17 @@ func (a *App) handleConvStreamOpen(ctx context.Context, machine, owner string, c
 			initial.Meta.StartedAt = session.StartedAt.UnixMilli()
 		}
 	}
-	return a.convStore.open(ctx, initial, req)
+	if _, ok := a.convStore.(mysqlConvStore); !ok {
+		return a.convStore.open(ctx, initial, req)
+	}
+	var out wire.ConvStreamState
+	err := a.withArchiveCredential(ctx, machine, func(ctx context.Context, hold archiveCredentialHold) error {
+		initial.hold = hold
+		var err error
+		out, err = a.convStore.open(ctx, initial, req)
+		return err
+	})
+	return out, err
 }
 
 // convOpenInvalid 回给载荷解码不了的 open；ingest 的同类情况回 batch_invalid。
