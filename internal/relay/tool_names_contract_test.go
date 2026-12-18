@@ -102,13 +102,13 @@ func TestMCPToolNamesContract(t *testing.T) {
 			if sessiontools.IsConsentTool(tool.Name) {
 				for _, branch := range []string{"required", "oneOf", "anyOf", "x-oneOf"} {
 					raw, _ := json.Marshal(tool.InputSchema[branch])
-					mcpCheck.NotContains(t, string(raw), "confirmationToken", tool.Name, branch)
+					mcpCheck.True(t, !strings.Contains(string(raw), "confirmationToken"), tool.Name, branch)
 				}
 			}
 			if tool.Name == sessiontools.PreviewMachineRestart || tool.Name == sessiontools.PreviewMachineUpdate {
 				raw, _ := json.Marshal(tool.InputSchema)
 				mcpCheck.True(t, tool.Annotations != nil && tool.Annotations.ReadOnlyHint, tool.Name)
-				mcpCheck.NotContains(t, string(raw), "confirmationToken", tool.Name)
+				mcpCheck.True(t, !strings.Contains(string(raw), "confirmationToken"), tool.Name)
 			}
 		}
 	}
