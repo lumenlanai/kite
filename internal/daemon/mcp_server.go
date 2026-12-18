@@ -255,7 +255,7 @@ func (s *mcpServer) encode(id json.RawMessage, result any, rerr *rpcError) ([]by
 }
 
 func (s *mcpServer) initializeResult(ctx context.Context) map[string]any {
-	ctx = withMCPHandshake(ctx)
+	ctx = s.withVisibleCatalog(withMCPHandshake(ctx))
 	capabilities := map[string]any{"tools": map[string]any{"listChanged": true}}
 	if s.dshAskAvailable(ctx) {
 		capabilities["resources"] = map[string]any{}
@@ -298,6 +298,9 @@ func (s *mcpServer) sessionHub(ctx context.Context) daemonext.SessionToolHub {
 type hubLocal struct{ s *mcpServer }
 
 func (h hubLocal) Tools(ctx context.Context) []json.RawMessage {
+	if _, ok := ctx.Value(visibleCatalogKey{}).(visibleCatalog); !ok {
+		ctx = h.s.withVisibleCatalog(ctx)
+	}
 	key, memo := h.s.hubToolsKey(ctx)
 	if memo {
 		if out, ok := h.s.cachedHubTools(key); ok {

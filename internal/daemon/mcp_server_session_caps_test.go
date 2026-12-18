@@ -221,6 +221,9 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 		if addonNames, ok := (hubLocal{server}).AddonToolNames(snapshot); !ok || !addonNames["robin_list_projects"] {
 			t.Fatal("expired addon catalog was not available for hub deduplication")
 		}
+		if local, _ := json.Marshal(hubLocal{server}.Tools(ctx)); strings.Contains(string(local), "robin_list_projects") {
+			t.Fatalf("expired addon tool leaked into the hub local tools: %s", local)
+		}
 		listReply, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		var listed struct {
 			Result struct{ Tools []struct{ Name string } }
