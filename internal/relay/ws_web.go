@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -127,24 +128,10 @@ func (a *App) handleWebConnect(c *gin.Context) {
 		a.dropConvWaiter(conn)
 		return
 	}
-	if a.notifyCenter != nil {
-		a.notifyCenter.ConnectWeb(actor)
-	}
 	go conn.writePump()
-	a.pushSnapshots(conn)
-	// 线上网页版本 / 最低兼容版本：每次（重）连都带，relay 重建后旧标签页靠这一帧知道该刷新。
-	a.pushWebVersion(conn)
-	// 已停在选项菜单上的在跑会话：补发当前菜单（只读），刷新 / 重连后「等你决定」牌堆不缺卡。
-	a.pushSessionMenus(conn)
-	// 重算观众。声明 termWatch=1 的新 web 此刻是空 watch，
-	// 不会误唤醒所有会话；随后收到首个 term.watch 时会再次重算并只恢复所选会话。
-	go a.viewers.syncAll()
-	// 连接审计：web account 身份接入落 web.connect（按连接一条，含 IP/UA）。
-	// delegated 短票接入：Detail="delegated" 作跨库持久 + 入链的来源锚点 + 结构化 authMode/scopes 标注。
-	a.observeJourney("web_connected", actor, "", "", "", "completed", "")
-	loginEntry := AuditEntry{Kind: AuditWebConnect, Actor: actor, SourceIP: conn.sourceIP, UA: conn.ua, Result: "ok"}
-	annotateDelegated(&loginEntry, id)
-	a.audit.Log(loginEntry)
+	done := make(chan struct{})
+	go a.greetWeb(conn, id, done)
+	_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
 	a.log.Info("web 接入", zap.Int("webCount", a.hub.WebCount()))
 
 	for {
@@ -238,9 +225,6 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	conn.close()
 	a.hub.removeWeb(conn)
 	a.dropConvWaiter(conn)
-	if a.notifyCenter != nil {
-		a.notifyCenter.DisconnectWeb(actor)
-	}
 	// 连接走了 → 某些会话可能「有观众→无观众」（关网页的主场景）→ 通知 daemon 停上推。
 	// 须在 removeWeb 之后：判据要看到「这条连接已不在册」的 hub。
 	go a.viewers.syncAll()
@@ -250,12 +234,41 @@ func (a *App) handleWebConnect(c *gin.Context) {
 		a.unwatchFileTree(watch)
 	}
 	a.agentQuotaReqs.dropConn(conn) // 额度响应只服务原请求连接的存活期；断开即撤 pending，不收迟到/重放帧
+	<-done
+	if a.notifyCenter != nil {
+		a.notifyCenter.DisconnectWeb(actor)
+	}
 	// 连接审计：web 连接断开落 web.disconnect。 同标注 delegated 来源。
 	a.observeJourney("web_disconnected", actor, "", "", "", "completed", "")
 	logoutEntry := AuditEntry{Kind: AuditWebDisconnect, Actor: actor, SourceIP: conn.sourceIP, UA: conn.ua, Result: "ok"}
 	annotateDelegated(&logoutEntry, id)
 	a.audit.Log(logoutEntry)
 	a.log.Info("web 断开", zap.Int("webCount", a.hub.WebCount()))
+}
+
+func (a *App) greetWeb(conn *wsConn, id Identity, done chan<- struct{}) {
+	defer close(done)
+	if a.notifyCenter != nil {
+		a.notifyCenter.ConnectWeb(id.Actor)
+	}
+	if !conn.closedNow() {
+		a.pushSnapshots(conn)
+	}
+	// 重连时补发网页版本和最低兼容版本，以及停在选项菜单上的会话。
+	if !conn.closedNow() {
+		a.pushWebVersion(conn)
+	}
+	if !conn.closedNow() {
+		a.pushSessionMenus(conn)
+	}
+	if !conn.closedNow() {
+		go a.viewers.syncAll()
+	}
+	// 即使网页已断开，接入旅程与审计也要先于断开记录。
+	a.observeJourney("web_connected", id.Actor, "", "", "", "completed", "")
+	entry := AuditEntry{Kind: AuditWebConnect, Actor: id.Actor, SourceIP: conn.sourceIP, UA: conn.ua, Result: "ok"}
+	annotateDelegated(&entry, id)
+	a.audit.Log(entry)
 }
 
 func (a *App) handleAdminWebFrame(ctx context.Context, id Identity, conn *wsConn, f wire.Frame) bool {

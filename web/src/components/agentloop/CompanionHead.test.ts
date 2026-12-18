@@ -16,7 +16,11 @@ import TaskConversationList from './TaskConversationList.vue'
 import CompanionHead from './CompanionHead.vue'
 import MemberAlertsRow from './MemberAlertsRow.vue'
 import * as memberEvents from '../../api/memberEvents'
+import { getActionGrant } from '../../api/actionGrant'
 import { useAgentWorkStore } from '../../stores/agentWork'
+
+// 派活授权只在这条用例里用真实组件，读取走计数桩；别的用例里它仍被整体替换。
+vi.mock('../../api/actionGrant', async (orig) => ({ ...(await orig<object>()), getActionGrant: vi.fn(async () => null) }))
 
 // 经网页连接的真实帧入口收一帧 relay 推来的帧。
 async function relay(frame: unknown) {
@@ -179,4 +183,38 @@ it('确认后只关这一路：取消不发请求，确认只对这个成员发�
   w.unmount()
   vi.restoreAllMocks()
   locale.value = 'zh'
+})
+
+it('派活授权隐藏时不读，回到前台补读一次，成员数变化仍立即读', async () => {
+  vi.useFakeTimers()
+  const hide = (v: boolean) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => v })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  setActivePinia(createPinia())
+  locale.value = 'zh'
+  vi.spyOn(kite, 'requestHistory').mockImplementation(() => {})
+  vi.mocked(getActionGrant).mockClear()
+  const fleet = useFleetStore()
+  fleet.sessions = [mk('s1', 'main')]
+  const w = mount(CompanionTaskPanel, { props: { groupKey: 'task:tk_1', sessionId: 's1' }, global: { stubs: { ...STUBS, ActionGrantChip: false } } })
+  try {
+    await flushPromises()
+    expect(getActionGrant).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(getActionGrant).toHaveBeenCalledTimes(2)
+    hide(true)
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(getActionGrant).toHaveBeenCalledTimes(2)
+    hide(false)
+    await flushPromises()
+    expect(getActionGrant).toHaveBeenCalledTimes(3)
+    fleet.sessions = [mk('s1', 'main'), mk('s3', 'member')]
+    await flushPromises()
+    expect(getActionGrant).toHaveBeenCalledTimes(4)
+  } finally {
+    w.unmount()
+    hide(false)
+    vi.useRealTimers()
+  }
 })

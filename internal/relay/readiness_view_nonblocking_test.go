@@ -47,16 +47,21 @@ func TestFleetBroadcastNeverWaitsOnExpiredDeepSeekReadiness(t *testing.T) {
 	}
 
 	var view *Session
-	for len(web.send) > 0 {
-		m := <-web.send
-		var snap fleetSnapshot
-		if m.json.Type != wire.TypeFleetSnapshot || m.json.Decode(&snap) != nil {
-			continue
-		}
-		for i := range snap.Sessions {
-			if snap.Sessions[i].ID == sid {
-				view = &snap.Sessions[i]
+	snapshotDeadline := time.After(2 * time.Second)
+	for view == nil {
+		select {
+		case m := <-web.send:
+			var snap fleetSnapshot
+			if m.json.Type != wire.TypeFleetSnapshot || m.json.Decode(&snap) != nil {
+				continue
 			}
+			for i := range snap.Sessions {
+				if snap.Sessions[i].ID == sid {
+					view = &snap.Sessions[i]
+				}
+			}
+		case <-snapshotDeadline:
+			t.Fatal("等待包含 DeepSeek 会话及其模型切换状态的机群快照超时")
 		}
 	}
 	if view == nil || view.SwitchModel == nil || !view.SwitchModel.Available {

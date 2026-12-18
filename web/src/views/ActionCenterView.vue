@@ -154,7 +154,7 @@ const confirmationCopy = computed(() => {
 const pageEl = ref<HTMLElement | null>(null)
 const flowEl = ref<HTMLElement | null>(null)
 
-const { stoppingCallId, stopCallError, nowTick, projectRunningCalls, leadEvaluating, refreshRunningCalls, stopRunningCall, runningCallLabel, runningCallMeta, elapsedText, startCallClock, stopCallClock } = useRunningCalls({ leadInvocations, machineName, selectedId })
+const { stoppingCallId, stopCallError, nowTick, projectRunningCalls, leadEvaluating, refreshRunningCalls, stopRunningCall, runningCallLabel, runningCallMeta, elapsedText, startCallClock, stopCallClock } = useRunningCalls({ leadInvocations, machineName, selectedId, selectedProject })
 
 const { lastLoadedMark, markViewGone, listFailureText, retryListLoad, loadProject, refreshProjects, refreshAll, projectsNext, projectsPaging, loadMoreProjects } = useProjectLoader({ agentWork, arrangingIds, dataAsOf, detail, detailLoading, detailsPanelOpen, inbox, listLoadFailed, loadProjectImages, loading, newActionRequested, planRevisionNodes, planRevisions, projects, refreshWorkflows, refreshing, requestedProjectId, resetProjectScopedState, resourceError, resourceLoading, resources, selectWorkflow, selectedId, selectedTaskKey, selectedWorkflowId, wideDetailsDefault, workflowRuns, skipDefaultPick: () => !!machineFilter.value })
 
@@ -932,7 +932,8 @@ watch(
   { immediate: true },
 )
 
-// 行动页开着期间，机群快照（relay 每写一次行动档案都会推）才会触发重读行动记录，概览据修订号静默刷新；离开就不拉。
+// 行动页开着期间，本账号的机群快照帧（机器或会话结构变了、重连后必发）才会触发重读行动记录，概览据修订号静默刷新；
+// 别处的改名、档案写入靠 3 分钟兜底与概览分页的重读追上；离开就不拉。
 let releaseRecords: (() => void) | undefined
 onMounted(async () => {
   void sessionDrafts.load()
@@ -941,7 +942,6 @@ onMounted(async () => {
   requestedProjectId.value = typeof initial === 'string' ? initial.trim() : ''
   window.addEventListener('resize', onViewportResize)
   await refreshAll()
-  await refreshRunningCalls()
   await scrollFlowToBottom(true)
   measureClips()
   syncAxisPixel()
