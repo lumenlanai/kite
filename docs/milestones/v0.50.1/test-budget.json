@@ -3,7 +3,7 @@
   "lanes": {
     "A": {
       "newFunctions": 0,
-      "netTestLines": 240,
+      "netTestLines": 238,
       "maxNetTestLines": 240
     }
   }

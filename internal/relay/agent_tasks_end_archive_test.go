@@ -164,9 +164,7 @@ func TestConvV1RecordConvertsToStream(t *testing.T) {
 	}
 	run()
 	assertRecord("s-v1-tomb", 2)
-	if count("conv_streams", tomb) != 0 {
-		t.Fatal("conversion left the staging tombstone")
-	}
+	mcpCheck.Equal(t, 0, count("conv_streams", tomb), "conversion left the staging tombstone")
 }
 
 func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
