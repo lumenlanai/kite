@@ -414,6 +414,20 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 				}
 				be.mu.Unlock()
 				retry.Generation = "g-rebased"
+				defer func() {
+					if !t.Failed() {
+						return
+					}
+					box, ok := ps.deliveryInputBox("claude-code")
+					ps.inputLock.mu.Lock()
+					held := ps.inputLock.held
+					ps.inputLock.mu.Unlock()
+					ledger, _ := loadDeliveryLedger(sup.deliveryDir(sid))
+					be.promptWriteRecorder.mu.Lock()
+					writes := fmt.Sprintf("%+v", be.promptWriteRecorder.writes)
+					be.promptWriteRecorder.mu.Unlock()
+					t.Logf("box=%q recognized=%v lockHeld=%v stash=%v writes=%s ledger=%+v screen=%q", box, ok, held, ps.claudeUserStash.Load(), writes, ledger.Entries, stripANSI(ps.inputScreen()))
+				}()
 				link.termDeliveries.enqueue(link, retry)
 				awaitFrame(func(f wire.Frame) bool {
 					var receipt wire.TermDelivered
