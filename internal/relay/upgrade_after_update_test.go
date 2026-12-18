@@ -1212,12 +1212,15 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	}
 	seedTUISession(t, manual, machine, "s-waiting", "claude-code")
 	if _, err := manual.sessions.updateSession("s-waiting", sessionUpdateAutoUpgradeResume, func(s *Session) bool {
-		s.AutoUpgradeResume = &autoUpgradeResume{ListKey: upgradeShutdownListKey(machine, target), Result: upgradeResumePlanned, DecidedAt: now, To: target, From: from}
+		// 自动更新关着的站点上只会有手动发起的关停名单；旧式名单会被恢复成自动尝试，在发布关闭时直接结掉，测不到「目标还在核验」。
+		s.AutoUpgradeResume = &autoUpgradeResume{ListKey: upgradeShutdownListKey(machine, target), Result: upgradeResumePlanned, DecidedAt: now, To: target, From: from,
+			AttemptID: "attempt-manual-checking", ListSize: 1, Owner: "manual", RunID: "run-manual-checking"}
 		return true
 	}); err != nil {
 		t.Fatal(err)
 	}
 	manual.sweepUpgradeShutdownLists(t.Context(), now.Add(2*time.Minute))
+	waitUpgradeExecutorIdle(t, manual, machine) // 名单由唤醒的执行器判定，等它这一轮跑完再看
 	if len(manual.openUpgradeShutdownRecords(machine)) != 1 {
 		t.Fatal("shutdown list was settled while its target was still being checked")
 	}

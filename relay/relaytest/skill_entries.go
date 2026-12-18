@@ -19,8 +19,8 @@ var SkillSectionGaps = func() map[string][]SkillEntry {
 		"user": `criticalRules servers agents tool_calls host member decisions release remote sessions resume
 			dependencies effort memory retro kite_end_action evidence mixed_criteria handoff_closure dispatch_grant
 			action_defaults ui_mode session_mention action_scene session_switch machine-update machine-restart
-			agent-install machine-enroll machine-purposes rules storage request-secret deepseek-key coordinator
-			history from-another-app conversation_files`,
+			machine-enroll machine-purposes rules storage request-secret deepseek-key coordinator
+			from-another-app conversation_files`,
 		"agent": "member decisions release sessions resume dispatch_grant action_scene machine-enroll request-secret deepseek-key from-another-app",
 	} {
 		for _, section := range strings.Fields(sections) {
