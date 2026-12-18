@@ -1358,6 +1358,15 @@ func (a *App) deleteMachine(c *gin.Context) {
 		writeMachineIdentityError(c, a.log, err)
 		return
 	}
+	merged, err := a.machineMergedAway(c.Request.Context(), id)
+	if err != nil {
+		writeMachineIdentityError(c, a.log, err)
+		return
+	}
+	if merged {
+		writeMachineIdentityError(c, a.log, errMachineTargetNotFound)
+		return
+	}
 	purgeArchives := strings.EqualFold(strings.TrimSpace(c.Query("purgeArchives")), "true")
 	credentialRevoked := false
 	_, archives, purgeErr := a.purgeMachineDataWithCredentialLocked(c.Request.Context(), id, actor, purgeArchives,

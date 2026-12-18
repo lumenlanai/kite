@@ -673,6 +673,7 @@
   "history.store_purge_refs": "归档清理校验对话对象是否仍有引用",
   "history.store_v1_convert": "旧记录一次性转写为对话流，暂存后切换到真实会话名下",
   "history.store_retention": "随会话删除",
+  "history.store_thaw_ticket": "解冻时联查仍覆盖会话的删除票",
   "install.base_unset": "<设置 KITE_RELAY_INSTALL_BASE_URL>",
   "install.code_expired": "这条接入命令已失效（超过 15 分钟、已经用过，或网页上已生成了新的命令）。请回到网页「添加电脑」重新生成命令，再在这台电脑上执行。",
   "install.code_rate_limited": "尝试太频繁，请过一分钟再执行这条命令。",

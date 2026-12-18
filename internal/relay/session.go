@@ -297,6 +297,7 @@ type SessionRepo interface {
 	MaxSeq() (int64, error)
 	// DeleteSession 物理删一个会话及其全部事件；审计流水不在此删。
 	DeleteSession(id string) error
+	DeleteSessionKeepingConversation(id string) error
 }
 
 // memSessionEventCap 是内存 fallback 每会话事件的**硬上界**（超界淘汰最旧）。
@@ -621,6 +622,10 @@ func (r *memSessionRepo) DeleteArchivedSessionIfUnreferenced(id string) (bool, e
 }
 
 // DeleteSession 删一个会话及其事件。
+func (r *memSessionRepo) DeleteSessionKeepingConversation(id string) error {
+	return r.DeleteSession(id)
+}
+
 func (r *memSessionRepo) DeleteSession(id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -2245,12 +2250,16 @@ func (s *SessionStore) Delete(sessionID string) bool {
 // DeleteDurable preserves the hot and stored conversation if its task record or
 // repository deletion fails. User-facing callers can report a retryable failure.
 func (s *SessionStore) DeleteDurable(sessionID string) (bool, error) {
-	return s.deleteDurable(sessionID, false)
+	return s.deleteDurable(sessionID, false, s.repo.DeleteSession)
+}
+
+func (s *SessionStore) DeleteDurableKeepingConversation(sessionID string) (bool, error) {
+	return s.deleteDurable(sessionID, false, s.repo.DeleteSessionKeepingConversation)
 }
 
 // DeleteEndedDurable retains an unexpired arrival ticket for an ended session.
 func (s *SessionStore) DeleteEndedDurable(sessionID string) (bool, error) {
-	return s.deleteDurable(sessionID, true)
+	return s.deleteDurable(sessionID, true, s.repo.DeleteSession)
 }
 
 func (s *SessionStore) ArchiveEndedDurable(sessionID string) (bool, error) {
@@ -2327,7 +2336,7 @@ func (s *SessionStore) RecentlyEnded(sessionID string) (endedTicket, bool) {
 	return ticket, ok
 }
 
-func (s *SessionStore) deleteDurable(sessionID string, keepEndedTicket bool) (bool, error) {
+func (s *SessionStore) deleteDurable(sessionID string, keepEndedTicket bool, deleteSession func(string) error) (bool, error) {
 	writeLock := s.sessionWriteLock(sessionID)
 	writeLock.Lock()
 	defer writeLock.Unlock()
@@ -2346,7 +2355,7 @@ func (s *SessionStore) deleteDurable(sessionID string, keepEndedTicket bool) (bo
 			return false, err
 		}
 	}
-	if err := s.repo.DeleteSession(sessionID); err != nil {
+	if err := deleteSession(sessionID); err != nil {
 		return false, err
 	}
 	s.evictSession(snap, keepEndedTicket)

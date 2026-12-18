@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"go.uber.org/zap"
@@ -123,14 +124,6 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 	if err := a.prepareSessionsForPurgeLocked(ctx, machineID, "machine_removed"); err != nil {
 		return 0, 0, err
 	}
-	// Archive bytes require their owner's permanent-delete card. Prepare before
-	// removing credentials or session evidence; failure leaves machine removal retryable.
-	if purgeArchives {
-		archives, err = a.purgeArchivesForMachines(ctx, []string{machineID}, actor)
-		if err != nil {
-			return 0, 0, err
-		}
-	}
 	// 0) 永久移机必须同步撤销该机的 say-hi opt-in。否则稳定指纹会让重新入册
 	// 继续使用同 machine_id，隐藏的旧策略会在未经用户再次同意时复活。历史运行账本保留。
 	if a.agentSayHi != nil {
@@ -146,9 +139,25 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 			return 0, 0, fmt.Errorf("durably remove machine credential before purge: %w", err)
 		}
 	}
+	if purgeArchives {
+		if a.sqlDB() != nil || a.storage != nil && a.storage.db != nil {
+			archives, err = a.fencePurgeArchives(ctx, machineID, actor)
+		} else {
+			archives, err = a.purgeArchivesForMachines(ctx, []string{machineID})
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	deleteResident := a.sessions.DeleteDurable
+	deleteArchived := a.sessions.repo.DeleteSession
+	if !purgeArchives {
+		deleteResident = a.sessions.DeleteDurableKeepingConversation
+		deleteArchived = a.sessions.repo.DeleteSessionKeepingConversation
+	}
 	// 1) 活会话（含事件）：逐个 Delete（已级联删事件，session.go）。断连后活会话无意义，无条件清。
 	for _, s := range a.sessions.ListByMachine(machineID) {
-		deleted, deleteErr := a.sessions.DeleteDurable(s.ID)
+		deleted, deleteErr := deleteResident(s.ID)
 		if deleteErr != nil {
 			return sessions, archives, deleteErr
 		}
@@ -159,7 +168,7 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 		}
 	}
 	for _, id := range archivedIDs {
-		if err := a.sessions.repo.DeleteSession(id); err != nil {
+		if err := deleteArchived(id); err != nil {
 			return sessions, archives, err
 		}
 		sessions++
@@ -175,55 +184,144 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 	return sessions, archives, nil
 }
 
-// purgeArchivesForMachines freezes the selected streams and opens deletion tickets for their archives.
-func (a *App) purgeArchivesForMachines(ctx context.Context, machineIDs []string, actor string) (int, error) {
-	if len(machineIDs) == 0 {
-		return 0, nil
-	}
+// purgeArchivesForMachines is the in-memory fallback, which has no durable tickets.
+func (a *App) purgeArchivesForMachines(ctx context.Context, machineIDs []string) (int, error) {
 	rows, err := a.archiveRepo.ListByMachineIDs(ctx, machineIDs, 0)
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	return 0, a.storageReady()
+}
+
+var errPurgeRetry = errors.New("archive accounts changed during machine purge")
+
+// fencePurgeArchives runs after credential removal commits. Holding all streams
+// in the lineage keeps relay publication from changing the ticket inventory.
+func (a *App) fencePurgeArchives(ctx context.Context, machine, actor string) (int, error) {
+	if err := a.storageReady(); err != nil {
+		return 0, err
+	}
+	tx, err := a.storage.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return 0, err
 	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	if err = a.storageReady(); err != nil {
+	defer func() { _ = tx.Rollback() }()
+	lineage, err := machineLineageTx(ctx, tx, machine)
+	if err != nil {
 		return 0, err
 	}
-	type archiveSelections struct {
-		items    []storageSelection
-		archives []string
-		sessions []string
+	accounts, err := purgeArchiveAccountsTx(ctx, tx, lineage)
+	if err != nil {
+		return 0, err
 	}
-	byOwner := map[string]*archiveSelections{}
-	for _, row := range rows {
-		batch := byOwner[row.AccountID]
-		if batch == nil {
-			batch = &archiveSelections{}
-			byOwner[row.AccountID] = batch
+	selections := make(map[string][]storageSelection, len(accounts))
+	for _, account := range accounts {
+		if err := storageFileLock(ctx, tx, account); err != nil {
+			return 0, err
 		}
-		batch.items = append(batch.items, storageSelection{Kind: "archive", ID: row.ID})
-		batch.archives = append(batch.archives, row.ID)
-		batch.sessions = append(batch.sessions, row.SessionID)
+		selections[account] = nil
+	}
+	streams, err := lockMachineConvStreamsTx(ctx, tx, lineage)
+	if err != nil {
+		return 0, err
+	}
+	for _, sid := range streams {
+		active, archived, err := convPurgeArchiveStateTx(ctx, tx, sid)
+		if err != nil {
+			return 0, err
+		}
+		switch {
+		case active:
+			err = freezeConvStreamTx(ctx, tx, sid)
+		case !archived:
+			err = deleteConvStreamTx(ctx, tx, sid)
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	rows, err := lockMachinePurgeArchivesTx(ctx, tx, lineage)
+	if err != nil {
+		return 0, err
 	}
 	count := 0
-	for owner, selections := range byOwner {
-		for start := 0; start < len(selections.items); start += 100 {
-			end := min(start+100, len(selections.items))
-			ticket, err := a.storage.previewStorageWith(ctx, owner, "user", actor, "purge", selections.items[start:end], false, func(tx *sql.Tx) error {
-				if err := freezeConvStreamsTx(ctx, tx, owner, selections.sessions[start:end]); err != nil {
-					return err
-				}
-				return lockPurgeArchiveRows(ctx, tx, owner, selections.archives[start:end])
-			})
-			if err != nil {
-				return count, err
-			}
-			a.broadcastStorageDecision(ticket)
-			count += end - start
+	for _, row := range rows {
+		if _, locked := selections[row.AccountID]; !locked {
+			return 0, errPurgeRetry
+		}
+		covered, err := a.storage.purgeTicketCoversTx(ctx, tx, row.AccountID, row.ID)
+		if err != nil {
+			return 0, err
+		}
+		if !covered {
+			selections[row.AccountID] = append(selections[row.AccountID], storageSelection{Kind: "archive", ID: row.ID})
+			count++
 		}
 	}
+	var tickets []storageCleanup
+	for _, account := range accounts {
+		items := selections[account]
+		for start := 0; start < len(items); start += 100 {
+			end := min(start+100, len(items))
+			ticket, err := a.storage.previewStorageTx(ctx, tx, account, "user", actor, "purge", items[start:end], false)
+			if err != nil {
+				return 0, err
+			}
+			tickets = append(tickets, ticket)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	for _, ticket := range tickets {
+		a.broadcastStorageDecision(ticket)
+	}
 	return count, nil
+}
+
+// purgeTicketCoversTx reports whether a purge ticket that will run names the
+// archive. Confirmed and running tickets do. A preview does only while
+// confirming it would pass, judged by confirmation's own comparison; its row
+// is locked first, so a rejection either came before this check or waits for
+// the fence to commit. The caller holds the owner's storage lock, which
+// confirmation takes before the ticket row, and a rejection takes no other.
+func (p *trashStore) purgeTicketCoversTx(ctx context.Context, tx *sql.Tx, owner, archiveID string) (bool, error) {
+	ids, err := purgeTicketsNamingArchiveTx(ctx, tx, owner, archiveID)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		t, err := p.storageReadTicket(ctx, tx, owner, id, false)
+		if err != nil {
+			return false, err
+		}
+		switch t.State {
+		case "confirmed", "executing", "partially_failed", "failed":
+			return true, nil
+		case "previewed", "awaiting_user":
+		default:
+			continue
+		}
+		if t, err = p.storageReadTicket(ctx, tx, owner, id, true); err != nil {
+			return false, err
+		}
+		if t.State != "previewed" && t.State != "awaiting_user" || p.checkKinds(t) != nil {
+			continue
+		}
+		external, _ := p.references(ctx, owner, t.Selections)
+		_, stale, err := p.storagePreviewCurrentTx(ctx, tx, owner, t, external)
+		var domain *storageFileError
+		if errors.As(err, &domain) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if stale == "" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // itoaSmall 小整数转字符串（审计 detail 拼装，避免引 strconv 仅为此）。

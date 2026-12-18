@@ -100,7 +100,7 @@ func (a *App) runHistoryBackfill(ctx context.Context, limit int) (int, error) {
 // 只在 record_state IS NULL 上扫描自然限制：失败会写 failed，不再被捡起）。
 func (a *App) backfillOneRecord(ctx context.Context, row SessionArchive) bool {
 	rs := a.archiveRepo.(archiveRecordStore)
-	err := rs.WithRecordWrite(ctx, row, func(ctx context.Context) error {
+	err := rs.WithRecordWrite(ctx, row, nil, func(ctx context.Context) error {
 		st, found, err := rs.ArchiveRecordState(ctx, row.ID)
 		if err != nil {
 			return err

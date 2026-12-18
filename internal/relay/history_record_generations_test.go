@@ -46,8 +46,10 @@ func generationApp(t *testing.T, mysql bool) (*App, string, *generationStore) {
 				t.Fatal(err)
 			}
 		}
-		a.db = pg
-		a.archiveRepo = NewMysqlArchiveRepo(pg)
+		repo := NewMysqlSessionRepo(pg)
+		session, _ := a.sessions.Get("s-record")
+		mcpCheck.NoError(t, repo.SaveSession(session))
+		a.db, a.archiveRepo, a.sessions.repo = pg, NewMysqlArchiveRepo(pg), repo
 	}
 	store := &generationStore{archiveStore: a.archiveStore}
 	a.archiveStore = store
