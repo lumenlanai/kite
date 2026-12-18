@@ -92,8 +92,21 @@ func (e *ArgError) Message() string {
 	return b.String()
 }
 func NewError(tool Tool, problems ...Problem) *ArgError {
+	return newError(tool, nil, problems...)
+}
+
+func newError(tool Tool, args map[string]any, problems ...Problem) *ArgError {
 	e := &ArgError{Code: "invalid_arguments", Tool: tool.Name, Problems: problems, Example: Example(tool)}
 	e.Guidance, _ = tool.InputSchema["x-guidance"].(string)
+	if token, ok := args["confirmationToken"].(string); ok && token != "" {
+		for _, problem := range problems {
+			if problem.Issue == "one_of" {
+				e.Example = map[string]any{"confirmationToken": token}
+				e.Guidance = agenttext.T(agenttext.ZH, "argcheck.confirmation_only", nil) + e.Guidance
+				break
+			}
+		}
+	}
 	if len(e.Problems) > 8 {
 		e.Remaining = len(e.Problems) - 8
 		e.Problems = e.Problems[:8]
@@ -130,7 +143,8 @@ func Check(tool Tool, caller CallerFacts, raw json.RawMessage) (json.RawMessage,
 			}
 		}
 	}
-	if _, ok := v.(map[string]any); !ok {
+	args, ok := v.(map[string]any)
+	if !ok {
 		return nil, nil, NewError(tool, Problem{Path: "$", Issue: "type", Expected: "object", Got: v})
 	}
 	var problems []Problem
@@ -221,7 +235,7 @@ func Check(tool Tool, caller CallerFacts, raw json.RawMessage) (json.RawMessage,
 	}
 	normalized, _ := json.Marshal(v)
 	if len(problems) > 0 {
-		return normalized, notes, NewError(tool, problems...)
+		return normalized, notes, newError(tool, args, problems...)
 	}
 	return normalized, notes, nil
 }

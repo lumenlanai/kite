@@ -563,6 +563,7 @@ func (q *termDeliveryQueue) fallbackInterjection(l *RelayLink, cmd wire.TermDeli
 }
 
 func (q *termDeliveryQueue) enqueue(l *RelayLink, cmd wire.TermDeliver) {
+	l.sup.retryRetainedEnterTurn(cmd.SessionID)
 	l.logDelivery("受理", cmd.SessionID, cmd.DeliveryID, zap.String("source", cmd.Source), zap.Bool("withGeneration", cmd.Generation != ""))
 	q.mu.Lock()
 	if q.lanes == nil {

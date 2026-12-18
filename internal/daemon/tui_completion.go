@@ -1599,6 +1599,7 @@ func (p *ProcSupervisor) reportTUIOutcome(sessionID, vendor string, record tuiCo
 	}
 	switch record.Outcome {
 	case "prompt-submit":
+		p.confirmEnterTurn(sessionID)
 		if ident == nil || record.ObservedAtMs <= 0 || !ident.firstPromptAt.CompareAndSwap(0, record.ObservedAtMs) {
 			return false
 		}
@@ -1613,6 +1614,7 @@ func (p *ProcSupervisor) reportTUIOutcome(sessionID, vendor string, record tuiCo
 		})
 		return true
 	case "compacting":
+		p.confirmEnterTurn(sessionID)
 		if observed != nil && carrierExact(observed.convVendor) == carrierClaudeTx && observed.convProj != nil {
 			p.log.Info("claude compacting hook", zap.String("session", sessionID), zap.Int64("observedAt", record.ObservedAtMs))
 			observed.convProj.ObserveCompacting("hook", record.ObservedAtMs)
@@ -2385,8 +2387,11 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 				// was waiting on this exact critical section must stand down.
 				latch.mu.Unlock()
 				p.finishTUICompletion(sessionID, record, true)
-				if ps, ok := current.(*ptySession); sameEpoch && ok {
-					p.settlePendingInterjects(ps, false)
+				if ps, ok := current.(*ptySession); ok {
+					p.dropEnterTurn(ps, generation)
+					if sameEpoch {
+						p.settlePendingInterjects(ps, false, "")
+					}
 				}
 				if p.log != nil {
 					p.log.Info("真 TUI turn 完成事件已归一化", zap.String("session", sessionID), zap.String("vendor", vendor))

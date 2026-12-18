@@ -71,11 +71,11 @@ func (s *mcpServer) refreshAddonRoute(ctx context.Context, name string) addonRou
 	}
 	state := s.mcpServices
 	state.mu.Lock()
-	version := state.version
+	version, gen := state.version, state.gens[id]
 	state.mu.Unlock()
 	refetch, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if _, ok := s.fetchMCPServices(refetch, id, version); ok {
+	if _, changed, _ := s.fetchMCPServices(refetch, id, version, gen); changed {
 		state.emit(id)
 	}
 	return s.addonRoute(ctx, name)
@@ -88,18 +88,20 @@ type mcpServiceEmitter struct {
 
 // A session's services catalog is in one of three states: not read yet (no cache
 // entry), failed (retrying holds it until a read succeeds or the connection changes), or
-// loaded (a cache entry with a revision; its list may be empty). An entry past its expiry
-// counts as not read: the handshake lists nothing for it, so every read that loads the
-// catalog announces list_changed.
+// loaded (a cache entry with a revision; its list may be empty). An expired catalog
+// stays visible while a refresh is pending.
 type mcpServiceState struct {
 	// changes 每发一次目录变更（emit）或作废一次缓存就前进，握手记下的工具面据此失效。
-	changes     atomic.Uint64
-	mu          sync.Mutex
-	cache       map[string]mcpCachedServices
-	retrying    map[string]bool
-	retryDelays []time.Duration
-	emitters    map[string]map[*mcpServiceEmitter]struct{}
-	version     uint64
+	changes       atomic.Uint64
+	mu            sync.Mutex
+	cache         map[string]mcpCachedServices
+	gens          map[string]uint64
+	onLastRelease func(string, uint64)
+	dropHubTools  func(string)
+	retrying      map[string]bool
+	retryDelays   []time.Duration
+	emitters      map[string]map[*mcpServiceEmitter]struct{}
+	version       uint64
 	// disconnected is closed when the connection changes (invalidate): pending retries stop at once.
 	disconnected chan struct{}
 	// refetch reads the remote catalogs again for every running session: set by the MCP
@@ -124,7 +126,6 @@ func (s *mcpServer) mcpServicesOffered() bool {
 }
 
 func (s *mcpServiceState) invalidate() {
-	s.changes.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.disconnected != nil {
@@ -132,16 +133,26 @@ func (s *mcpServiceState) invalidate() {
 		s.disconnected = nil
 	}
 	s.version++
+	clear(s.retrying)
+	for id, entry := range s.cache {
+		entry.expires = time.Time{}
+		s.cache[id] = entry
+	}
+}
+
+func (s *mcpServiceState) dropLocked() {
+	s.version++
 	clear(s.cache)
 	clear(s.retrying)
+	s.changes.Add(1)
 }
 
 // retryMCPServices reads a failed catalog again until it loads, then announces it. A new
 // connection changes the version and ends the retries; hello.ack reads it afresh.
-func (s *mcpServer) retryMCPServices(id string, version uint64) {
+func (s *mcpServer) retryMCPServices(id string, version, gen uint64) {
 	state := s.mcpServices
 	state.mu.Lock()
-	if state.version != version || state.retrying[id] || !s.mcpServicesOffered() {
+	if state.version != version || state.gens[id] != gen || state.retrying[id] || !s.mcpServicesOffered() || time.Now().Before(state.cache[id].expires) {
 		state.mu.Unlock()
 		return
 	}
@@ -161,7 +172,7 @@ func (s *mcpServer) retryMCPServices(id string, version uint64) {
 	go func() {
 		defer func() {
 			state.mu.Lock()
-			if state.version == version {
+			if state.version == version && state.gens[id] == gen {
 				delete(state.retrying, id)
 			}
 			state.mu.Unlock()
@@ -175,13 +186,15 @@ func (s *mcpServer) retryMCPServices(id string, version uint64) {
 			case <-timer.C:
 			}
 			state.mu.Lock()
-			stale := state.version != version
+			stale := state.version != version || state.gens[id] != gen || time.Now().Before(state.cache[id].expires)
 			state.mu.Unlock()
 			if stale {
 				return
 			}
-			if _, ok := s.fetchMCPServices(context.Background(), id, version); ok {
-				state.emit(id)
+			if _, changed, ok := s.fetchMCPServices(context.Background(), id, version, gen); ok {
+				if changed {
+					state.emit(id)
+				}
 				return
 			}
 		}
@@ -194,19 +207,34 @@ func (s *mcpServiceState) addEmitter(session string, emit func()) func() {
 	if s.emitters == nil {
 		s.emitters = make(map[string]map[*mcpServiceEmitter]struct{})
 	}
-	if s.emitters[session] == nil {
+	if len(s.emitters[session]) == 0 {
+		if s.gens == nil {
+			s.gens = make(map[string]uint64)
+		}
+		s.gens[session]++
+		delete(s.retrying, session)
 		s.emitters[session] = make(map[*mcpServiceEmitter]struct{})
 	}
 	s.emitters[session][emitter] = struct{}{}
 	s.mu.Unlock()
 	return func() {
 		s.mu.Lock()
+		_, registered := s.emitters[session][emitter]
 		delete(s.emitters[session], emitter)
-		if len(s.emitters[session]) == 0 {
+		last := registered && len(s.emitters[session]) == 0
+		var relGen uint64
+		if last {
 			delete(s.emitters, session)
 			delete(s.cache, session)
+			s.gens[session]++
+			delete(s.retrying, session)
+			relGen = s.gens[session]
+			s.changes.Add(1)
 		}
 		s.mu.Unlock()
+		if last && s.onLastRelease != nil {
+			s.onLastRelease(session, relGen)
+		}
 		emitter.mu.Lock()
 		emitter.emit = nil
 		emitter.mu.Unlock()
@@ -220,20 +248,22 @@ func (l *RelayLink) handleMCPServicesChanged(f wire.Frame) {
 	}
 	state := &l.mcpServices
 	state.mu.Lock()
-	state.version++
-	for _, id := range changed.SessionIDs {
-		delete(state.cache, id)
+	if state.gens == nil {
+		state.gens = make(map[string]uint64)
 	}
-	// Retries still running belong to the previous version and stop without clearing their
-	// marks; left in place, the marks would keep every later read of those sessions from starting.
-	clear(state.retrying)
+	for _, id := range changed.SessionIDs {
+		state.gens[id]++
+		delete(state.retrying, id)
+		if entry, found := state.cache[id]; found {
+			entry.expires = time.Time{}
+			state.cache[id] = entry
+		}
+	}
 	state.mu.Unlock()
 	reread := state.reread.Load()
 	for _, id := range changed.SessionIDs {
 		if reread != nil {
 			go (*reread)(id)
-		} else {
-			state.emit(id)
 		}
 	}
 }
@@ -270,42 +300,52 @@ func (s *mcpServiceState) emitAll() {
 }
 
 func (s *mcpServer) mcpServicesFor(ctx context.Context) (wire.MCPServicesList, bool) {
+	if snapshot, ok := ctx.Value(visibleCatalogKey{}).(visibleCatalog); ok {
+		return snapshot.services.list, snapshot.servicesLoaded
+	}
+	entry, loaded := s.visibleServices(ctx)
+	return entry.list, loaded
+}
+
+func (s *mcpServer) visibleServices(ctx context.Context) (mcpCachedServices, bool) {
 	id := mcpSessionIDFrom(ctx)
 	profile := mcpToolProfileFrom(ctx)
-	if id == "" || !s.mcpServicesOffered() || profile == wire.ToolProfileLead || profile == wire.ToolProfileMemory {
-		return wire.MCPServicesList{}, false
+	if id == "" || profile == wire.ToolProfileLead || profile == wire.ToolProfileMemory {
+		return mcpCachedServices{}, false
 	}
 	state := s.mcpServices
 	state.mu.Lock()
-	cached, found := state.cache[id]
-	state.mu.Unlock()
-	if found && time.Now().Before(cached.expires) {
-		return cached.list, true
+	defer state.mu.Unlock()
+	if !s.mcpServicesOffered() {
+		return mcpCachedServices{}, false
 	}
-	return wire.MCPServicesList{}, false
+	cached, found := state.cache[id]
+	return cached, found
 }
 
-func (s *mcpServer) fetchMCPServices(ctx context.Context, id string, version uint64) (wire.MCPServicesList, bool) {
+func (s *mcpServer) fetchMCPServices(ctx context.Context, id string, version, gen uint64) (wire.MCPServicesList, bool, bool) {
 	state := s.mcpServices
 	readCtx, cancel := context.WithTimeout(ctx, remoteCatalogReadTimeout)
 	defer cancel()
 	response, err := s.del.ActionCall(readCtx, id, wire.MethodMCPServicesList, nil)
 	var list wire.MCPServicesList
 	if err != nil || response.Status != wire.ActionToolStatusOK || json.Unmarshal(response.Data, &list) != nil || list.Rev == "" {
-		return wire.MCPServicesList{}, false
+		return wire.MCPServicesList{}, false, false
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.version != version || !s.mcpServicesOffered() {
-		return wire.MCPServicesList{}, false
+	if state.version != version || state.gens[id] != gen || !s.mcpServicesOffered() {
+		return wire.MCPServicesList{}, false, false
 	}
+	changed := state.cache[id].list.Rev != list.Rev
 	if state.cache == nil {
 		state.cache = make(map[string]mcpCachedServices)
 	}
 	now := time.Now()
 	for sid, entry := range state.cache {
-		if !now.Before(entry.expires) {
+		if sid != id && len(state.emitters[sid]) == 0 && !now.Before(entry.expires) {
 			delete(state.cache, sid)
+			state.changes.Add(1)
 		}
 	}
 	addons := make(map[string]bool, len(list.AddonTools))
@@ -313,11 +353,18 @@ func (s *mcpServer) fetchMCPServices(ctx context.Context, id string, version uin
 		addons[name] = true
 	}
 	state.cache[id] = mcpCachedServices{list: list, expires: now.Add(time.Minute), addons: addons}
-	return list, true
+	if changed {
+		state.changes.Add(1)
+	}
+	return list, changed, true
 }
 
 func (s *mcpServer) serviceTools(ctx context.Context, worker bool) []mcpTool {
-	if mcpSessionIDFrom(ctx) == "" || !s.mcpServicesOffered() {
+	if mcpSessionIDFrom(ctx) == "" {
+		return nil
+	}
+	snapshot, captured := ctx.Value(visibleCatalogKey{}).(visibleCatalog)
+	if (captured && !snapshot.servicesOffered) || (!captured && !s.mcpServicesOffered()) {
 		return nil
 	}
 	profile := mcpToolProfileFrom(ctx)

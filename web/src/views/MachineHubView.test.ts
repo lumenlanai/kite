@@ -60,7 +60,7 @@ it('设备卡片打开终端三态', async () => {
   Object.assign(kite, { pinia }) // 不调 init：它会真连 relay
   ;(kite as unknown as { ws: unknown }).ws = { readyState: WebSocket.OPEN, send: (raw: string) => sent.push(JSON.parse(raw)) }
   const fleet = useFleetStore(pinia)
-  fleet.machines = [pc('ok'), pc('off', { online: false }), pc('mine-no', { shellAllowed: false }), pc('shared-no', { shellAllowed: false, owned: false }), pc('local-off', { shellEnabled: false, shellOffReason: 'local_off' }), pc('needs-update', { shellEnabled: false, shellOffReason: 'update_required' })]
+  fleet.machines = [pc('ok', { agents: [{ name: 'codex', vendor: 'codex', installed: true }] as Machine['agents'] }), pc('off', { online: false }), pc('mine-no', { shellAllowed: false }), pc('shared-no', { shellAllowed: false, owned: false }), pc('local-off', { shellEnabled: false, shellOffReason: 'local_off' }), pc('needs-update', { shellEnabled: false, shellOffReason: 'update_required' })]
   fleet.synced = true
   const router = createRouter({ history: createMemoryHistory(), routes: ['/devices', '/actions'].map((path) => ({ path, component: { render: () => null } })) })
   await router.push('/devices')
@@ -73,6 +73,10 @@ it('设备卡片打开终端三态', async () => {
   const card = (id: string) => cards().find((c) => c.find('.dv-id b').text() === id)!
   const shellBtn = (id: string) => card(id).get('[data-testid="open-shell"]')
   expect(cards()).toHaveLength(6)
+  // 不可点的标签不带 tabindex（先断言有这样的标签，防止断言落空）
+  const dead = w.findAll('.otg-tag[aria-hidden="true"]')
+  expect(dead.length).toBeGreaterThan(0)
+  for (const tag of dead) expect(tag.attributes('tabindex')).toBeUndefined()
 
   // 机主不看智能体授权：shellAllowed=false 的机主电脑照样可点。
   expect(shellBtn('mine-no').attributes('aria-disabled')).toBeUndefined()

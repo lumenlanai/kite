@@ -49,6 +49,7 @@ type Options struct {
 	Sink           func(wire.ConvDelta)
 	TurnSink       func(wire.ConvTurn)
 	PromptSink     func(promptID string, atMs int64)
+	UserFactSink   func([]UserFact)
 	ModelErrorSink func(ModelError)
 	ShapeSink      func(wire.ConvShape)
 	SubtaskSink    func(wire.ConvSubtaskSummary)
@@ -73,6 +74,17 @@ type Options struct {
 	Child bool
 }
 
+type UserFact struct {
+	Kind string
+	AtMs int64
+}
+
+const (
+	UserFactPrompt       = "prompt"
+	UserFactLocalCommand = "local_command"
+	UserFactCompact      = "compact"
+)
+
 // ModelError is a live native record ending a turn with a model error.
 type ModelError struct {
 	TurnKey, PromptID, Native, Message string
@@ -90,6 +102,7 @@ type Projection struct {
 	lastSubtaskSummary *wire.ConvSubtaskSummary
 	processExited      bool
 	bodies             []ConvBody
+	userFacts          []UserFact
 
 	srcPath string // 当前读的记录文件，配对的偏移比较用
 	// nativeQueued：智能体自己的输入排队里还有几句（Claude 记录里的 queue-operation 累计：enqueue +1，
@@ -578,6 +591,7 @@ func (p *Projection) resetLocked(epoch string) {
 	p.modelErrors = nil
 	p.lateApprovalResults = nil
 	p.bodies = nil
+	p.userFacts = nil
 }
 
 // Epoch 与 Rev 给读取器在整体重建后判断用。
@@ -726,6 +740,7 @@ type outbox struct {
 	lateApprovalResults []string
 	ingest              *IngestProgress
 	bodies              []ConvBody
+	userFacts           []UserFact
 }
 
 // takeOutLocked 在锁内取出待送的包并领一个序号。取号后必须在解锁后配对调一次 deliver：
@@ -743,6 +758,7 @@ func (p *Projection) takeOutLocked() outbox {
 		}
 	}
 	p.bodies = nil
+	o.userFacts, p.userFacts = p.userFacts, nil
 	if p.opt.SubtaskSink != nil {
 		summary := p.subtasksLocked()
 		if p.lastSubtaskSummary == nil || *p.lastSubtaskSummary != summary {
@@ -799,6 +815,9 @@ func (p *Projection) deliver(o outbox) {
 }
 
 func (p *Projection) send(o outbox) {
+	if len(o.userFacts) != 0 && p.opt.UserFactSink != nil {
+		p.opt.UserFactSink(o.userFacts)
+	}
 	if o.subtasks != nil && p.opt.SubtaskSink != nil {
 		p.opt.SubtaskSink(*o.subtasks)
 	}

@@ -161,7 +161,7 @@ func (p *ProcSupervisor) claimInterjects(sessionID, token string, send func(stri
 	ps.interjectInbox = nil
 }
 
-func (p *ProcSupervisor) settlePendingInterjects(ps *ptySession, ended bool) {
+func (p *ProcSupervisor) settlePendingInterjects(ps *ptySession, ended bool, onlyGen string) {
 	if !ps.hookInterject {
 		return
 	}
@@ -172,10 +172,18 @@ func (p *ProcSupervisor) settlePendingInterjects(ps *ptySession, ended bool) {
 		ps.deliveryMu.Unlock()
 		return
 	}
-	var fallback []wire.TermDeliver
+	var fallback, remaining []wire.TermDeliver
 	var results []wire.TermDelivered
 	for _, cmd := range ps.interjectInbox {
 		_, entry := ledger.entry(cmd.DeliveryID)
+		gen := cmd.Generation
+		if entry != nil {
+			gen = entry.Generation
+		}
+		if onlyGen != "" && gen != onlyGen {
+			remaining = append(remaining, cmd)
+			continue
+		}
 		if entry == nil || entry.Stage != interjectPendingStage {
 			continue
 		}
@@ -207,7 +215,7 @@ func (p *ProcSupervisor) settlePendingInterjects(ps *ptySession, ended bool) {
 		ps.deliveryMu.Unlock()
 		return
 	}
-	ps.interjectInbox = nil
+	ps.interjectInbox = remaining
 	ps.deliveryMu.Unlock()
 	for _, result := range results {
 		p.emitDeliveryResult(result)
