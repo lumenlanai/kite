@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -330,4 +333,124 @@ func TestFleetSnapshotSizeDropsWithAgentSplit(t *testing.T) {
 	mcpCheck.False(t, slices.ContainsFunc(snapshot.Machines, func(machine Machine) bool { return machine.ID == removed }))
 	_, found := split.fleetSent.agents[removed]
 	mcpCheck.False(t, found)
+}
+
+type fleetTestOwnerLookup struct {
+	Authn
+	wait func()
+}
+
+func (f fleetTestOwnerLookup) MachineIDsForOwnerChecked(owner string) ([]string, error) {
+	if owner == "userB" {
+		f.wait()
+	}
+	return f.Authn.MachineIDsForOwnerChecked(owner)
+}
+
+type fleetTestLaneLookup struct {
+	ActionDossierStore
+	wait func(context.Context) error
+}
+
+func (f fleetTestLaneLookup) GetLane(ctx context.Context, owner, id, lane string) (ActionLane, bool, error) {
+	if err := f.wait(ctx); err != nil {
+		return ActionLane{}, false, err
+	}
+	return f.ActionDossierStore.GetLane(ctx, owner, id, lane)
+}
+
+func TestFleetBroadcastOffCallerAndOutsideLock(t *testing.T) {
+	t.Run("accounts", func(t *testing.T) {
+		a := newTestApp()
+		seedOwnedMachine(a, "userA", "m-a", "s-a")
+		seedOwnedMachine(a, "userB", "m-b", "s-b")
+		entered, resume := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(resume) })
+		defer release()
+		a.authn = fleetTestOwnerLookup{Authn: a.authn, wait: sync.OnceFunc(func() { close(entered); <-resume })}
+		a.hub.addWeb(fakeWebConn("userB", false))
+		done := make(chan struct{})
+		go func() { a.broadcastFleetNow(); close(done) }()
+		srvTestWait(t, entered, time.Second, "account B broadcast did not reach its owner query")
+		web := fakeWebConn("userA", false)
+		pushed := make(chan struct{})
+		go func() { a.pushSnapshots(web); close(pushed) }()
+		srvTestWait(t, pushed, 300*time.Millisecond, "account A snapshot waited for account B")
+		if len(web.send) == 0 || (<-web.send).json.Type != wire.TypeFleetSnapshot {
+			t.Fatal("account A did not receive its snapshot")
+		}
+		release()
+		srvTestWait(t, done, time.Second, "account B did not finish its broadcast")
+	})
+
+	// The coordinator case keeps sMember a dispatched member, so the build resolves its notification recipient first.
+	for _, name := range []string{"round", "lane deadline", "coordinator deadline"} {
+		timeout := name != "round"
+		t.Run(name, func(t *testing.T) {
+			a := newTestApp()
+			seedOwnedMachine(a, "userA", "m1", "")
+			taskID := seedCodenameTask(t, a, "fleet-lane")
+			if name != "coordinator deadline" {
+				// Former members still get a lane view without resolving a notification recipient.
+				sessionMutationOK(a.sessions.SetTask("sMember", taskID, taskRoleFormer))
+			}
+			entered, resume := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			var first atomic.Bool
+			a.dossier = fleetTestLaneLookup{ActionDossierStore: a.dossier, wait: func(ctx context.Context) error {
+				if !first.CompareAndSwap(false, true) {
+					return nil
+				}
+				close(entered)
+				select {
+				case <-resume:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}}
+			web := fakeWebConn("userA", false)
+			a.hub.addWeb(web)
+			done := make(chan struct{})
+			var broadcasts atomic.Int32
+			a.fleetCoalescer = newFleetCoalescer(fleetBroadcastWindow, func() {
+				a.broadcastFleetNow()
+				if count := broadcasts.Add(1); count == 2 && timeout || count == 1 && !timeout {
+					close(done)
+				}
+			})
+			go a.broadcastFleet()
+			srvTestWait(t, entered, time.Second, "fleet build did not look up the lane")
+			if timeout {
+				other := fakeWebConn("userB", false)
+				a.hub.addWeb(other) // Not in the connection list captured by the first round.
+				go a.broadcastFleet()
+				srvTestWait(t, done, 2600*time.Millisecond, "fleet worker did not continue after the lane query deadline")
+				if len(other.send) == 0 || (<-other.send).json.Type != wire.TypeFleetSnapshot {
+					t.Fatal("next account did not receive a fleet snapshot")
+				}
+				return
+			}
+
+			seedTUISession(t, a, "m1", "s-new", "claude-code")
+			pushed := make(chan struct{})
+			go func() { a.pushSnapshots(web); close(pushed) }()
+			srvTestWait(t, pushed, 300*time.Millisecond, "new fleet round waited for older build")
+			var snapshot fleetSnapshot
+			if f := (<-web.send).json; f.Type != wire.TypeFleetSnapshot || f.Decode(&snapshot) != nil {
+				t.Fatalf("expected full snapshot from the new round, got %s", f.Type)
+			}
+			if !slices.ContainsFunc(snapshot.Sessions, func(s Session) bool { return s.ID == "s-new" }) {
+				t.Fatal("new fleet round omitted the new session")
+			}
+			release()
+			srvTestWait(t, done, time.Second, "older fleet build did not finish")
+			for _, f := range collectDaemonFrames(web) {
+				if f.Type == wire.TypeFleetSnapshot {
+					t.Fatal("older fleet round enqueued a snapshot after the new round")
+				}
+			}
+		})
+	}
 }

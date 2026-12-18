@@ -1719,13 +1719,14 @@ export class KiteSocket {
   }
 
   // 真 TUI 重连补屏：点开/重连终端时请求当前回滚缓冲，一次性重放。
-  requestTermSnapshot(sessionId: string) {
-    if (!sessionId) return
-    if (import.meta.env.DEV && config.mock) return
+  requestTermSnapshot(sessionId: string): boolean {
+    if (!sessionId) return false
+    if (import.meta.env.DEV && config.mock) return false
     const sent = this.send({ type: 'term.snapshot.request', payload: { sessionId } })
     // onTermOutput 订阅已同步触发 term.watch；只在 snapshot 真入队后预热，
     // 因此同一 websocket FIFO 顺序稳定为 watch → snapshot → history。
     if (sent) this.historyWindows.warmAfterSnapshot(sessionId)
+    return sent
   }
 
   // CLI 选项点选：把 term.menu 的某项回传 daemon，daemon 翻译成按键注入 PTY（数字+回车 /

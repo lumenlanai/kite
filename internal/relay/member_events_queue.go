@@ -83,11 +83,13 @@ func (a *App) coordinatorSessionOf(s Session) string {
 	if !ok || task.DeletedAt != nil || task.codenameState() == actionStateEnded {
 		return ""
 	}
-	lane, found, err := a.dossier.GetLane(context.Background(), task.Owner, task.ID, s.TaskLane)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	lane, found, err := a.dossier.GetLane(ctx, task.Owner, task.ID, s.TaskLane)
 	if err != nil || !found || lane.Coordinator == "" {
 		return ""
 	}
-	coord, found, err := a.dossier.GetLane(context.Background(), task.Owner, task.ID, lane.Coordinator)
+	coord, found, err := a.dossier.GetLane(ctx, task.Owner, task.ID, lane.Coordinator)
 	if err != nil || !found || coord.Role != "coordinator" || coord.SessionID == "" {
 		return ""
 	}
