@@ -54,24 +54,25 @@ it('打开会话时变更小条只取一次，往前翻页不重取，轮结束�
     support: { vendor: 'claude-code', version: '1', supported: true }, hydrated: true, loadFailed: false, unavailable: null, loadingOlder: false, watchers: 1, record: null, recordTries: 0,
     newerSeq: 0, detached: false, loadingNewer: false, tailNew: false, jump: null, nav: null, navState: 'none', viewport: null,
   }
+  // 对话仓的条目表是浅响应式：改条目要换整个对象（与仓里 patch 的写法一致）。
+  const put = (change: Partial<(typeof conv.entries)[string]>) => { conv.entries[key] = { ...conv.entries[key]!, ...change } }
   pane = mount(ChatPane, { props: { session }, global: { stubs: STUBS }, attachTo: document.body })
   await flushPromises()
   expect(loadSessionChanges).toHaveBeenCalledTimes(1)
 
   // 快照又到一份，随后往前翻两页补进更早的轮：边界没变，不重取。
-  conv.entries[key]!.rev = 2
-  conv.entries[key]!.items = [turn(2), turn(3)]
+  put({ rev: 2, items: [turn(2), turn(3)] })
   await flushPromises()
-  conv.entries[key]!.items = [turn(1), turn(2), turn(3)]
+  put({ items: [turn(1), turn(2), turn(3)] })
   await flushPromises()
   expect(loadSessionChanges).toHaveBeenCalledTimes(1)
 
   // 新一轮开始：取一次；这次还在途时那一轮就结束了：只记一笔，在途那次回来后补取一次。
   held.on = true
-  conv.entries[key]!.items = [turn(1), turn(2), turn(3), turn(4, 'running')]
+  put({ items: [turn(1), turn(2), turn(3), turn(4, 'running')] })
   await flushPromises()
   expect(loadSessionChanges).toHaveBeenCalledTimes(2)
-  conv.entries[key]!.items = [turn(1), turn(2), turn(3), turn(4)]
+  put({ items: [turn(1), turn(2), turn(3), turn(4)] })
   await flushPromises()
   expect(loadSessionChanges).toHaveBeenCalledTimes(2)
   held.gates.shift()!()
