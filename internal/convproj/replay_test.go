@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -228,6 +230,38 @@ func TestClaudeUserShellCommandIsOneItem(t *testing.T) {
 	if err != nil || facts.UserText != 1 || facts.Ignored["shell-output"] != 1 {
 		t.Fatalf("回看事实：想要 userText=1、shell-output 并入 1 条，得到 %+v err=%v", facts, err)
 	}
+
+	factOpts := newRecorder().opts("claude-code")
+	var proj *Projection
+	var userFacts []string
+	factOpts.UserFactSink = func(facts []UserFact) {
+		proj.CurrentTurn() // A sink that runs under the projection lock would deadlock here.
+		for _, fact := range facts {
+			userFacts = append(userFacts, fact.Kind)
+		}
+	}
+	proj = New(factOpts)
+	model := lines("claude/local-command-model.jsonl")
+	batch := make([]Line, 0, len(model)+3)
+	for _, data := range model {
+		batch = append(batch, Line{Data: data})
+	}
+	batch = append(batch,
+		Line{Data: []byte(`{"type":"user","uuid":"custom","message":{"role":"user","content":"<command-name>/custom</command-name>"}}`)},
+		Line{Data: []byte(`{"type":"user","uuid":"stderr","message":{"role":"user","content":"<local-command-stderr>command failed</local-command-stderr>"}}`)},
+		Line{Data: []byte(`{"type":"user","uuid":"compact","isCompactSummary":true,"message":{"role":"user","content":"summary"}}`)},
+	)
+	done := make(chan struct{})
+	go func() { proj.FeedBatchNoDefer(batch, 0); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("user-fact delivery held the projection lock")
+	}
+	if want := []string{UserFactPrompt, UserFactLocalCommand, UserFactLocalCommand, UserFactCompact}; !slices.Equal(userFacts, want) {
+		t.Fatalf("ordered user facts = %v, want %v", userFacts, want)
+	}
+
 }
 
 const sudoCommand = "sudo -u lumenlan-runner rm -rf /home/userymuvkkiskbu/actions-runner-02/_work/kite/kite"

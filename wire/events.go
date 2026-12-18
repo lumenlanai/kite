@@ -1306,6 +1306,9 @@ type MachineUpdateScheduled struct {
 
 const CapSessionReadyV1 = "session.ready.v1"
 
+// CapTurnNoAgentV1 permits no_agent_turn on the reliable terminal event channel.
+const CapTurnNoAgentV1 = "turn.no-agent.v1"
+
 type SessionReady struct {
 	SessionID string `json:"sessionId"`
 	RunID     string `json:"runId,omitempty"`
@@ -1558,6 +1561,9 @@ type TurnStarted struct {
 	Generation string `json:"generation,omitempty"` // relay 分配；空值兼容旧 relay / 历史帧
 	OpenedBy   string `json:"openedBy,omitempty"`   // 开这一轮的送达在 daemon 账本里的编号；空表示不是由送达开的轮。
 }
+
+// TurnDoneCodeNoAgentTurn closes a terminal Enter boundary without an agent turn.
+const TurnDoneCodeNoAgentTurn = "no_agent_turn"
 
 // TurnDone —— 一个 turn（一问一答轮次）完成。
 //

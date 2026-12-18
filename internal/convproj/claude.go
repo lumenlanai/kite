@@ -449,6 +449,7 @@ func (c *claudeImpl) user(p *Projection, r *claudeRecord, at, off int64) {
 		parts = append(parts, b.text())
 	}
 	text := strings.Join(parts, "\n")
+	live := !p.replaying && !p.st.muted && !p.opt.Child && at >= p.opt.ReportFrom
 
 	switch {
 	case strings.HasPrefix(text, "[Request interrupted by user"):
@@ -459,6 +460,9 @@ func (c *claudeImpl) user(p *Projection, r *claudeRecord, at, off int64) {
 		p.endTurnLocked(wire.ConvTurnInterrupted, r.UUID, at, 0)
 		return
 	case r.IsCompactSummary:
+		if live && p.opt.UserFactSink != nil {
+			p.userFacts = append(p.userFacts, UserFact{Kind: UserFactCompact, AtMs: at})
+		}
 		id := p.id(r.UUID)
 		p.addItem(wire.ConvItem{ID: id, Kind: wire.ConvKindNote, At: at, NoteKind: wire.ConvNoteCompacted})
 		c.own(r.UUID, id)
@@ -477,6 +481,11 @@ func (c *claudeImpl) user(p *Projection, r *claudeRecord, at, off int64) {
 		return
 	case isClaudeLocalCommand(text):
 		// 本地命令没有相应的助手轮次。只投影能配对到云鸢送达的命令回显。
+		echo := strings.TrimSpace(text)
+		if live && p.opt.UserFactSink != nil &&
+			(strings.HasPrefix(echo, "<local-command-stdout>") || strings.HasPrefix(echo, "<local-command-stderr>")) {
+			p.userFacts = append(p.userFacts, UserFact{Kind: UserFactLocalCommand, AtMs: at})
+		}
 		c.pairLocalCommand(p, r.UUID, text, at, off)
 		return
 	case r.IsMeta:
@@ -486,8 +495,13 @@ func (c *claudeImpl) user(p *Projection, r *claudeRecord, at, off int64) {
 		}
 		return
 	}
-	if !p.replaying && !p.st.muted && !p.opt.Child && at >= p.opt.ReportFrom && p.opt.PromptSink != nil {
-		p.opt.PromptSink(r.PromptID, at)
+	if live {
+		if p.opt.UserFactSink != nil {
+			p.userFacts = append(p.userFacts, UserFact{Kind: UserFactPrompt, AtMs: at})
+		}
+		if p.opt.PromptSink != nil {
+			p.opt.PromptSink(r.PromptID, at)
+		}
 	}
 	if c.beginTurn(p, r.UUID, at) {
 		p.turnPrompt = r.PromptID

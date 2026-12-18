@@ -299,6 +299,7 @@ type RelayLink struct {
 	usageAck                         atomic.Bool
 	runtimeOptionsAck                atomic.Bool
 	sessionReadyAck                  atomic.Bool
+	noAgentTurnCap                   atomic.Bool // relay 认得 no_agent_turn 结束码（CapTurnNoAgentV1，且走可靠事件通道）
 	waitToolCap                      atomic.Bool // relay 认得 waiting_tool 与钩子待取的行（CapDeliverWaitToolV1）
 	pluginStateAck                   atomic.Bool
 	eventEpoch                       atomic.Uint64
@@ -418,6 +419,12 @@ type RelayLink struct {
 	// remoteAgentKeepPorts 是一次性执行里执行方声明「收尾时留着」的调试服务端口，
 	// 键与 remoteAgentCancel 相同（reqId），同一把锁保护。见 proc_reap_spare.go。
 	remoteAgentKeepPorts map[string]map[int]bool
+}
+
+// resetCatalogsForConnection 在换连接时把两份目录标为待补读：已读到的目录与能力标记保留到下一次 hello.ack。
+func (l *RelayLink) resetCatalogsForConnection() {
+	l.mcpServices.invalidate()
+	l.conversationTools.invalidate()
 }
 
 // wireSessionSettled 把「会话起好（或起不来）」接到送达队列：窗口里等着的送达当场被叫醒，不靠 30 秒兜底。
@@ -1245,11 +1252,9 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.runtimeOptionsAck.Store(false)
 	l.sessionReadyAck.Store(false)
 	l.waitToolCap.Store(false)
+	l.noAgentTurnCap.Store(false)
 	l.pluginStateAck.Store(false)
-	l.mcpServicesOffered.Store(false)
-	l.mcpServices.invalidate()
-	l.conversationToolsCap.Store(false)
-	l.conversationTools.invalidate()
+	l.resetCatalogsForConnection()
 
 	ch := make(chan linkItem, linkSendBuffer)
 	chBin := make(chan []byte, linkSendBuffer) // 二进制 PTY 子流发送队列
@@ -1294,8 +1299,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 			l.diagLink.CompareAndSwap(linkState, nil)
 			l.mu.Lock()
 			l.eventCausalMu.Lock()
-			l.conversationToolsCap.Store(false)
-			l.conversationTools.invalidate()
+			l.resetCatalogsForConnection()
 			l.send = nil
 			l.sendBin = nil
 			l.sendTun = nil
@@ -1818,6 +1822,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.runtimeOptionsAck.Store(wire.HasCap(ack.Caps, wire.CapRuntimeOptionsAck))
 		l.sessionReadyAck.Store(wire.HasCap(ack.Caps, wire.CapSessionReadyV1))
 		l.waitToolCap.Store(wire.HasCap(ack.Caps, wire.CapDeliverWaitToolV1))
+		l.noAgentTurnCap.Store(wire.HasCap(ack.Caps, wire.CapTurnNoAgentV1) && wire.HasCap(ack.Caps, wire.CapDaemonEventAck))
 		l.pluginStateAck.Store(wire.HasCap(ack.Caps, wire.CapSessionPluginStateAck))
 		l.releaseTools.Store(wire.HasCap(ack.Caps, wire.CapReleaseToolsV1))
 		l.teamSurface.Store(wire.HasCap(ack.Caps, wire.CapTeamSurfaceV1))
@@ -1831,8 +1836,26 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		}
 		l.unavailableTools.Store(hidden)
 		l.debugPages.Store(wire.HasCap(ack.Caps, wire.CapDebugTunnel))
-		l.mcpServicesOffered.Store(wire.HasCap(ack.Caps, wire.CapMCPServicesV1))
-		l.conversationToolsCap.Store(wire.HasCap(ack.Caps, wire.CapConversationToolsV1))
+		servicesOffered := wire.HasCap(ack.Caps, wire.CapMCPServicesV1)
+		conversationOffered := wire.HasCap(ack.Caps, wire.CapConversationToolsV1)
+		l.mcpServices.mu.Lock()
+		servicesDropped := l.mcpServicesOffered.Swap(servicesOffered) && !servicesOffered
+		if servicesDropped {
+			l.mcpServices.dropLocked()
+		}
+		l.mcpServices.mu.Unlock()
+		l.conversationTools.mu.Lock()
+		conversationDropped := l.conversationToolsCap.Swap(conversationOffered) && !conversationOffered
+		if conversationDropped {
+			l.conversationTools.dropLocked(&l.mcpServices.changes)
+		}
+		l.conversationTools.mu.Unlock()
+		if servicesDropped || conversationDropped {
+			if drop := l.mcpServices.dropHubTools; drop != nil {
+				drop("")
+			}
+			l.mcpServices.emitAll()
+		}
 		l.mcpServices.linkReady()
 		l.onConvHelloAck(ack.Caps)
 		setAgentStoreCapability(wire.HasCap(ack.Caps, wire.CapAgentStoreV1))
@@ -2457,7 +2480,18 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 						return
 					}
 					noteTurn()
-					l.sup.writeTermInput(cmd, data, nil)
+					var ps *ptySession
+					if cmd.Generation != "" && l.noAgentTurnCap.Load() && (string(data) == "\r" || string(data) == "\n") {
+						ps = l.sup.armEnterTurn(cmd.SessionID, cmd.Generation, &l.noAgentTurnCap)
+					}
+					result := l.sup.writeTermInput(cmd, data, nil)
+					if ps != nil {
+						if result == "written" {
+							l.sup.activateEnterTurn(ps, cmd.Generation)
+						} else {
+							l.sup.dropEnterTurn(ps, cmd.Generation)
+						}
+					}
 				}) {
 					// 输入排队满：带 requestId 的照常回执；不带的回一条限流的失败回执。
 					// 都不再发 session.error——那会写进会话历史、广播给账号的所有连接。

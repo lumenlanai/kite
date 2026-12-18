@@ -122,6 +122,17 @@ func newMCPServer(del remoteDelegate, log *zap.Logger) *mcpServer {
 		reread := server.prefetchRemoteCatalog
 		link.mcpServices.reread.Store(&reread)
 	}
+	server.mcpServices.dropHubTools = server.dropHubTools
+	server.mcpServices.onLastRelease = func(id string, relGen uint64) {
+		server.dropHubTools(id)
+		state := server.mcpServices
+		state.mu.Lock()
+		released := len(state.emitters[id]) == 0 && state.gens[id] == relGen
+		state.mu.Unlock()
+		if released {
+			server.conversationTools.releaseSession(id, &state.changes)
+		}
+	}
 	// The catalogs are read when a PTY or ACP session is issued its identity, before the
 	// process starts, so the first tools/list usually finds them in the cache.
 	server.identities.onSpawn = func(sessionID string) { server.prefetchRemoteCatalog(sessionID) }
@@ -331,7 +342,24 @@ func (s *mcpServer) hubToolsKey(ctx context.Context) (hubToolsKey, bool) {
 	if !mcpHandshakeFrom(ctx) || ident == nil || ident.sessionID != mcpSessionIDFrom(ctx) {
 		return hubToolsKey{}, false
 	}
-	return hubToolsKey{ident: ident, changes: s.mcpServices.changes.Load(), gen: s.catalogGeneration()}, true
+	changes := s.mcpServices.changes.Load()
+	if snapshot, ok := ctx.Value(visibleCatalogKey{}).(visibleCatalog); ok {
+		if changes != snapshot.changes {
+			return hubToolsKey{}, false
+		}
+		changes = snapshot.changes
+	}
+	return hubToolsKey{ident: ident, changes: changes, gen: s.catalogGeneration()}, true
+}
+
+func (s *mcpServer) dropHubTools(id string) {
+	s.hubToolsMu.Lock()
+	defer s.hubToolsMu.Unlock()
+	if id == "" {
+		clear(s.hubTools)
+	} else {
+		delete(s.hubTools, id)
+	}
 }
 
 func (s *mcpServer) cachedHubTools(key hubToolsKey) ([]json.RawMessage, bool) {
@@ -898,9 +926,26 @@ const (
 
 type remoteCatalogListKey struct{}
 
+type visibleCatalogKey struct{}
+
+type visibleCatalog struct {
+	services        mcpCachedServices
+	servicesLoaded  bool
+	servicesOffered bool
+	conversation    []mcpTool
+	changes         uint64
+}
+
+func (s *mcpServer) withVisibleCatalog(ctx context.Context) context.Context {
+	snapshot := visibleCatalog{changes: s.mcpServices.changes.Load(), servicesOffered: s.mcpServicesOffered()}
+	snapshot.services, snapshot.servicesLoaded = s.visibleServices(ctx)
+	snapshot.conversation = s.visibleConversationTools(ctx)
+	return context.WithValue(ctx, visibleCatalogKey{}, snapshot)
+}
+
 type catalogReadKey struct {
 	sessionID, kind string
-	gen             uint64
+	gen, entryGen   uint64
 }
 
 type fleetCache struct {
@@ -962,6 +1007,24 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 		return nil
 	}
 	now := time.Now()
+	var services, conversation catalogReadKey
+	if sessionID != "" && s.mcpServicesOffered() {
+		state := s.mcpServices
+		state.mu.Lock()
+		if !state.retrying[sessionID] && !now.Before(state.cache[sessionID].expires) {
+			services = catalogReadKey{sessionID: sessionID, kind: "services", gen: state.version, entryGen: state.gens[sessionID]}
+		}
+		state.mu.Unlock()
+	}
+	if sessionID != "" && profile == "" && s.conversationToolsOffered() {
+		state := s.conversationTools
+		state.mu.Lock()
+		if !state.retrying[sessionID] && !now.Before(state.cache[sessionID].expires) {
+			conversation = catalogReadKey{sessionID: sessionID, kind: "conversation", gen: state.version, entryGen: state.gens[sessionID]}
+		}
+		state.mu.Unlock()
+	}
+
 	s.catalogMu.Lock()
 	defer s.catalogMu.Unlock()
 	var pending []<-chan struct{}
@@ -992,54 +1055,54 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 			s.fetchRelayIdentity(ctx, sessionID, gen)
 		})
 	}
-	if s.mcpServicesOffered() {
-		state := s.mcpServices
-		state.mu.Lock()
-		cached, version := state.cache[sessionID], state.version
-		retrying := state.retrying[sessionID]
-		state.mu.Unlock()
-		if !retrying && !now.Before(cached.expires) {
-			add(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, s.servicesRead(sessionID, version))
-		}
+	if services.kind != "" {
+		add(services, s.servicesRead(sessionID, services.gen, services.entryGen))
 	}
-	if profile == "" && s.conversationToolsOffered() {
-		state := s.conversationTools
-		state.mu.Lock()
-		cached, version := state.cache[sessionID], state.version
-		retrying := state.retrying[sessionID]
-		state.mu.Unlock()
-		if !retrying && !now.Before(cached.expires) {
-			add(catalogReadKey{sessionID: sessionID, kind: "conversation", gen: version}, func(ctx context.Context) {
-				if catalog, ok := s.fetchConversationTools(ctx, sessionID, nil); ok {
-					// The entry was missing or expired, so the handshake listed none of these tools.
-					if _, saved := s.cacheConversationTools(sessionID, version, catalog); saved {
-						s.mcpServices.emit(sessionID)
-					}
-					return
+	if conversation.kind != "" {
+		add(conversation, func(ctx context.Context) {
+			state := s.conversationTools
+			state.mu.Lock()
+			stale := state.version != conversation.gen || state.gens[sessionID] != conversation.entryGen ||
+				state.retrying[sessionID] || time.Now().Before(state.cache[sessionID].expires)
+			state.mu.Unlock()
+			if stale {
+				return
+			}
+			if catalog, ok := s.fetchConversationTools(ctx, sessionID, nil); ok {
+				if changed, saved := s.cacheConversationTools(sessionID, conversation.gen, conversation.entryGen, catalog); saved && changed {
+					s.mcpServices.emit(sessionID)
 				}
-				s.retryConversationTools(sessionID, version, nil)
-			})
-		}
+				return
+			}
+			s.retryConversationTools(sessionID, conversation.gen, conversation.entryGen, nil)
+		})
 	}
 	return pending
 }
 
-// servicesRead 是一次服务目录读取：只在缓存缺失或过期时起，那时握手列不出这些工具，
-// 所以读到就通知；失败转入重试。
-func (s *mcpServer) servicesRead(sessionID string, version uint64) func(context.Context) {
+// servicesRead refreshes the services catalog and retries a failed read.
+func (s *mcpServer) servicesRead(sessionID string, version, gen uint64) func(context.Context) {
 	return func(ctx context.Context) {
-		if _, ok := s.fetchMCPServices(ctx, sessionID, version); !ok {
-			s.retryMCPServices(sessionID, version)
-		} else {
+		state := s.mcpServices
+		state.mu.Lock()
+		stale := state.version != version || state.gens[sessionID] != gen ||
+			state.retrying[sessionID] || time.Now().Before(state.cache[sessionID].expires)
+		state.mu.Unlock()
+		if stale {
+			return
+		}
+		if _, changed, ok := s.fetchMCPServices(ctx, sessionID, version, gen); !ok {
+			s.retryMCPServices(sessionID, version, gen)
+		} else if changed {
 			s.mcpServices.emit(sessionID)
 		}
 	}
 }
 
 // joinServicesRead 在握手之外要服务目录而缓存里没有时用：与在途的预取并成一次读取，等它读完。
-func (s *mcpServer) joinServicesRead(ctx context.Context, sessionID string, version uint64) {
+func (s *mcpServer) joinServicesRead(ctx context.Context, sessionID string, version, gen uint64) {
 	s.catalogMu.Lock()
-	done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, sessionID, s.servicesRead(sessionID, version))
+	done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "services", gen: version, entryGen: gen}, sessionID, s.servicesRead(sessionID, version, gen))
 	s.catalogMu.Unlock()
 	select {
 	case <-done:
@@ -1217,8 +1280,16 @@ func (s *mcpServer) waitForRemoteCatalog(ctx context.Context) context.Context {
 // 拉清单是尽力而为——失败 / 超时 / 未连 relay 时回落纯静态工具（agent 仍可用 list_machines 实时查），
 // 绝不因机群暂不可达而让 tools/list 报错。清单只是**描述文本**：不注入 key、不覆盖 HOME。
 func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
-	ctx = s.waitForRemoteCatalog(withMCPHandshake(ctx))
+	ctx = s.withVisibleCatalog(s.waitForRemoteCatalog(withMCPHandshake(ctx)))
 	if hub := s.sessionHub(ctx); hub != nil {
+		var serviceTools []json.RawMessage
+		names := make(map[string]bool)
+		for _, tool := range s.serviceToolsForHub(ctx) {
+			if raw, err := json.Marshal(tool); err == nil && !names[tool.Name] {
+				names[tool.Name] = true
+				serviceTools = append(serviceTools, raw)
+			}
+		}
 		tools := make([]json.RawMessage, 0)
 		for _, raw := range hub.ToolsList(ctx, hubLocal{s}) {
 			var tool struct{ Name string }
@@ -1226,15 +1297,13 @@ func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
 				zap.L().Warn("discarding ecosystem tool with reserved MCP service name", zap.String("tool", tool.Name))
 				continue
 			}
+			if names[tool.Name] {
+				continue
+			}
+			names[tool.Name] = true
 			tools = append(tools, raw)
 		}
-		for _, tool := range s.serviceToolsForHub(ctx) {
-			raw, err := json.Marshal(tool)
-			if err == nil {
-				tools = append(tools, raw)
-			}
-		}
-		return map[string]any{"tools": tools}
+		return map[string]any{"tools": append(tools, serviceTools...)}
 	}
 	return s.fullToolsListResult(ctx)
 }
@@ -1365,7 +1434,7 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 		}
 	}
 	result := s.localToolListResult(tools)
-	if role == wire.ActionRoleWorker || !s.conversationToolsOffered() {
+	if role == wire.ActionRoleWorker {
 		return result
 	}
 	local, _ := result["tools"].([]mcpTool)

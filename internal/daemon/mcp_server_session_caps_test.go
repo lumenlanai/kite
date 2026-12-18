@@ -31,8 +31,10 @@ func (teamSurfaceDelegate) TeamSurfaceEnabled() bool { return true }
 type serviceProfileDelegate struct {
 	*mockDelegate
 	calls, guides    int
-	failList         bool
+	failList         atomic.Bool
+	lists            atomic.Int32
 	limitsManageable bool
+	withdraw         atomic.Bool
 }
 
 func (*serviceProfileDelegate) MCPServicesOffered() bool { return true }
@@ -40,8 +42,8 @@ func (*serviceProfileDelegate) MCPServicesOffered() bool { return true }
 func (d *serviceProfileDelegate) ActionCall(_ context.Context, sid, method string, raw json.RawMessage) (wire.ActionToolResponse, error) {
 	switch method {
 	case wire.MethodMCPServicesList:
-		if d.failList {
-			d.failList = false
+		d.lists.Add(1)
+		if d.failList.Swap(false) {
 			return wire.ActionToolResponse{Status: wire.ActionToolStatusDenied}, nil
 		}
 		tools := []wire.MCPServiceTool{
@@ -50,12 +52,22 @@ func (d *serviceProfileDelegate) ActionCall(_ context.Context, sid, method strin
 		if sid == "s-interactive" || sid == "s-orchestrator" {
 			tools = append(tools, wire.MCPServiceTool{Name: "reports__write", Service: "reports", InputSchema: json.RawMessage(`{"type":"object"}`)})
 		}
-		list, _ := json.Marshal(wire.MCPServicesList{Rev: "one", Omitted: 1, LimitsManageable: d.limitsManageable, Tools: tools, Skills: []wire.MCPSkillIndex{{Name: "report-guide", Summary: "Guide"}}})
+		listing := wire.MCPServicesList{Rev: "one", Omitted: 1, LimitsManageable: d.limitsManageable, Tools: tools, Skills: []wire.MCPSkillIndex{{Name: "report-guide", Summary: "Guide"}}}
+		if d.limitsManageable {
+			listing.Rev = "limits"
+		}
+		if d.withdraw.Load() {
+			listing.Rev, listing.Tools = "withdrawn", listing.Tools[1:]
+		}
+		list, _ := json.Marshal(listing)
 		return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: list}, nil
 	case wire.MethodMCPServicesCall:
 		d.calls++
 		var call wire.MCPServicesCall
 		_ = json.Unmarshal(raw, &call)
+		if d.withdraw.Load() && call.Name == "reports__read" {
+			return wire.ActionToolResponse{Status: wire.ActionToolStatusDenied, Message: "mcp_tool_not_found"}, nil
+		}
 		if sid != "s-interactive" && sid != "s-orchestrator" && call.Name == "reports__write" {
 			return wire.ActionToolResponse{Status: wire.ActionToolStatusDenied, ErrorCode: "mcp_attended_required", Message: "mcp_attended_required",
 				Detail: json.RawMessage(`{"code":"mcp_attended_required"}`)}, nil
@@ -173,6 +185,8 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 	t.Run("ecosystem hub coexists", func(t *testing.T) {
 		link := &RelayLink{}
 		server.mcpServices = &link.mcpServices
+		reread := server.prefetchRemoteCatalog
+		link.mcpServices.reread.Store(&reread)
 		plugin := &stubSessionHubPlugin{}
 		server.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{plugin})
 		register := func(ctx context.Context, id string) context.Context {
@@ -191,6 +205,11 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 		hub, _ := plugin.SessionHub("s-interactive")
 		stub := hub.(*stubSessionHub)
 
+		server.mcpServices.mu.Lock()
+		expired := server.mcpServices.cache["s-interactive"]
+		expired.expires = time.Time{}
+		server.mcpServices.cache["s-interactive"] = expired
+		server.mcpServices.mu.Unlock()
 		listReply, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		var listed struct {
 			Result struct{ Tools []struct{ Name string } }
@@ -231,54 +250,44 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 			t.Fatalf("skill did not route to relay: %s", guide)
 		}
 
-		server.mcpServices.invalidate()
-		d.failList = true
-		link.mcpServices.retryDelays = []time.Duration{0}
-		arrived := make(chan struct{}, 8)
-		defer link.mcpServices.addEmitter("s-interactive", func() {
-			select {
-			case arrived <- struct{}{}:
-			default:
+		synctest.Test(t, func(t *testing.T) {
+			ctx := withMCPIdentity(withMCPSessionID(t.Context(), "s-interactive"), mcpIdentityFrom(ctx))
+			arrived := make(chan struct{}, 8)
+			defer link.mcpServices.addEmitter("s-interactive", func() { arrived <- struct{}{} })()
+			link.mcpServices.retryDelays = []time.Duration{time.Millisecond}
+			server.mcpServices.invalidate()
+			d.failList.Store(true)
+			reads := d.lists.Load()
+			warmRemoteCatalog(server, ctx)
+			time.Sleep(2 * time.Millisecond) // poll-ok: synctest advances the retry timer
+			synctest.Wait()
+			if d.lists.Load() != reads+2 || len(arrived) != 0 {
+				t.Fatalf("same-revision retry: reads=%d, notifications=%d", d.lists.Load()-reads, len(arrived))
 			}
-		})()
-		warmRemoteCatalog(server, ctx) // 这次读取失败，随即重试
-		localTools, _ := json.Marshal(hubLocal{server}.Tools(ctx))
-		for _, name := range []string{sessiontools.ReadSkill, sessiontools.ListSkills, sessiontools.ListMCPServices, sessiontools.CallMCPTool} {
-			if !strings.Contains(string(localTools), name) {
-				t.Fatalf("guide %s missing after catalog failure: %s", name, localTools)
+			localTools, _ := json.Marshal(hubLocal{server}.Tools(ctx))
+			for _, name := range []string{sessiontools.ReadSkill, sessiontools.ListSkills, sessiontools.ListMCPServices, sessiontools.CallMCPTool} {
+				if !strings.Contains(string(localTools), name) {
+					t.Fatalf("guide %s missing after catalog failure: %s", name, localTools)
+				}
 			}
-		}
-		localTools, _ = json.Marshal(hubLocal{server}.Tools(ctx))
-		if strings.Contains(string(localTools), "reports__") {
-			t.Fatalf("third-party tool in hub local catalog: %s", localTools)
-		}
-		for loaded := false; !loaded; {
-			select {
-			case <-arrived:
-			case <-time.After(time.Second):
-				t.Fatal("failed services catalog was not read again")
+			if strings.Contains(string(localTools), "reports__") {
+				t.Fatalf("third-party tool in hub local catalog: %s", localTools)
 			}
-			link.mcpServices.mu.Lock()
-			_, loaded = link.mcpServices.cache["s-interactive"]
-			link.mcpServices.mu.Unlock()
-		}
-		initReply, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`))
-		if !strings.Contains(string(initReply), "report-guide") || !strings.Contains(string(initReply), "call_tool") {
-			t.Fatalf("hub initialize omitted the skill index or call_tool guidance: %s", initReply)
-		}
-
-		changed := make(chan struct{}, 1)
-		defer link.mcpServices.addEmitter("s-interactive", func() { changed <- struct{}{} })()
-		frame, err := wire.NewFrame(wire.TypeMCPServicesChanged, wire.MCPServicesChanged{SessionIDs: []string{"s-interactive"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		link.handleMCPServicesChanged(frame)
-		select {
-		case <-changed:
-		case <-time.After(time.Second):
-			t.Fatal("hub session did not receive list_changed")
-		}
+			initReply, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`))
+			if !strings.Contains(string(initReply), "report-guide") || !strings.Contains(string(initReply), "call_tool") {
+				t.Fatalf("hub initialize omitted skill index or call_tool guidance: %s", initReply)
+			}
+			d.withdraw.Store(true)
+			frame, _ := wire.NewFrame(wire.TypeMCPServicesChanged, wire.MCPServicesChanged{SessionIDs: []string{"s-interactive"}})
+			link.dispatch(frame)
+			synctest.Wait()
+			if len(arrived) != 1 {
+				t.Fatalf("changed services catalog notifications = %d", len(arrived))
+			}
+			if got := call(ctx, "reports__read", map[string]any{}); !strings.Contains(got, "mcp_tool_not_found") {
+				t.Fatalf("relay did not reject withdrawn service tool: %s", got)
+			}
+		})
 	})
 }
 
@@ -558,6 +567,7 @@ type conversationFixtureDelegate struct {
 	retryReady   chan struct{}
 	catalog      atomic.Value // json.RawMessage
 	failList     atomic.Bool
+	failNextList atomic.Bool
 }
 
 func (d *conversationFixtureDelegate) ConversationToolsOffered() bool { return d.offered }
@@ -565,7 +575,7 @@ func (d *conversationFixtureDelegate) ActionCall(ctx context.Context, sid, name 
 	data := json.RawMessage(`{}`)
 	switch name {
 	case wire.MethodConversationToolsList:
-		if d.lists.Add(1) == 1 || d.failList.Load() {
+		if d.lists.Add(1) == 1 || d.failList.Load() || d.failNextList.Swap(false) {
 			return wire.ActionToolResponse{Status: wire.ActionToolStatusDenied}, nil
 		}
 		select {
@@ -679,14 +689,28 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		for _, want := range []string{`"isError":true`, `"error":"server_quote_expired"`, `"field":"quoteId"`, `"replayed":true`, "Obtain a fresh quote."} {
 			assert(strings.Contains(got, want), got)
 		}
-		// 目录过期后再列出：这次列不出远端工具；列出之后补读，读到就通知，下一次列出带回来。
-		time.Sleep(61 * time.Second) // poll-ok: synctest fake clock, moves the catalog past its expiry
-		send(list + "\n")
-		assert(!strings.Contains(receive(), remote), "expired catalog was listed")
-		assert(strings.Contains(receive(), `"method":"notifications/tools/list_changed"`), "expired catalog was not read again after tools/list")
-		send(list + "\n")
-		got = receive()
-		assert(strings.Contains(got, remote) && d.lists.Load() == 6, got)
+		for _, tc := range []struct {
+			newRev, failFirst bool
+			reads, notices    int
+		}{{false, false, 1, 0}, {false, true, 2, 0}, {true, false, 1, 1}} {
+			time.Sleep(61 * time.Second) // poll-ok: synctest expires both the catalog and fixed fleet facts
+			reads := d.lists.Load()
+			d.failNextList.Store(tc.failFirst)
+			if tc.newRev {
+				d.catalog.Store(json.RawMessage(`{"rev":"next","tools":[{"name":"kite_team_fixture_read","inputSchema":{"type":"object"}}]}`))
+			}
+			send(list + "\n")
+			got = receive()
+			assert(strings.Contains(got, remote) && strings.Contains(got, `"name":"kite_list_machines"`), "expired catalog lost tools: "+got)
+			synctest.Wait()
+			assert(d.lists.Load()-reads == int32(tc.reads), "unexpected number of catalog reads")
+			for range tc.notices {
+				assert(strings.Contains(receive(), `"method":"notifications/tools/list_changed"`), "changed revision notification missing")
+			}
+			send(list + "\n")
+			got = receive()
+			assert(strings.Contains(got, remote) && strings.Contains(got, `"name":"kite_list_machines"`), "unexpected directory notification or incomplete list: "+got)
+		}
 
 		// 同一身份一条连接先列出，目录在两次列出之间读到，另一条后列出：后列出的那条在自己的列出结果之后收到通知，
 		// 不因同身份的另一条已列出而在列出前就收到（列出前的通知客户端不认）。
@@ -744,15 +768,19 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 	})
 	t.Run("directory deadline and connection replacement", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			ctx := withMCPSessionID(t.Context(), "catalog-fixture")
-			link := &RelayLink{cfg: &Config{MachineID: "fixture"}, ctx: ctx, log: zap.NewNop(), remote: newRemoteInitiator(),
-				send: make(chan linkItem, 12), tunDone: make(chan struct{}), connectionGen: 1}
+			const sid, other = "catalog-fixture", "other-fixture"
+			ctx := withMCPSessionID(t.Context(), sid)
+			cfg := &Config{MachineID: "fixture"}
+			log := zap.NewNop()
+			link := &RelayLink{cfg: cfg, ctx: ctx, log: log, remote: newRemoteInitiator(),
+				send: make(chan linkItem, 24), tunDone: make(chan struct{}), connectionGen: 1, workspacePolicyRequired: true}
+			link.sup = NewProcSupervisor(ctx, cfg, func(wire.Frame) {}, nil, log)
 			link.conversationToolsCap.Store(true)
 			link.mcpServicesOffered.Store(true)
 			link.mcpServices.retryDelays = []time.Duration{time.Second}
-			var currentServiceReads atomic.Int32
-			var failServicesOnce atomic.Bool
-			s := newMCPServer(link, link.log)
+			var serviceReads atomic.Int32
+			var failOnce atomic.Bool
+			s := newMCPServer(link, log)
 			startStub := func(send <-chan linkItem, closed <-chan struct{}, revision string) {
 				go func() {
 					for {
@@ -763,19 +791,12 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 							switch frame.Type {
 							case wire.TypeRemoteListRequest:
 								var request wire.RemoteListRequest
-								if frame.Decode(&request) != nil {
-									continue
-								}
-								go func() {
-									time.Sleep(5 * time.Second)
-									response, _ := wire.NewFrame(wire.TypeRemoteListResponse, wire.RemoteListResponse{ReqID: request.ReqID})
-									link.dispatch(response)
-								}()
+								_ = frame.Decode(&request)
+								response, _ := wire.NewFrame(wire.TypeRemoteListResponse, wire.RemoteListResponse{ReqID: request.ReqID})
+								link.dispatch(response)
 							case wire.TypeActionToolRequest:
 								var request wire.ActionToolRequest
-								if frame.Decode(&request) != nil {
-									continue
-								}
+								_ = frame.Decode(&request)
 								go func() {
 									data := json.RawMessage(`{}`)
 									switch request.Method {
@@ -783,10 +804,11 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 										time.Sleep(5 * time.Second)
 										data = json.RawMessage(`{"rev":"` + revision + `","tools":[{"name":"kite_team_fixture_read","inputSchema":{"type":"object"}}]}`)
 									case wire.MethodMCPServicesList:
+										serviceReads.Add(1)
+										failed := request.SessionID == sid && failOnce.Swap(false)
 										time.Sleep(5 * time.Second)
-										data = json.RawMessage(`{"rev":"` + revision + `"}`)
-										if revision == "current" && (currentServiceReads.Add(1) == 1 || failServicesOnce.Swap(false)) {
-											data = json.RawMessage(`{}`) // the first read on the new connection fails, and one more on demand
+										if !failed {
+											data = json.RawMessage(`{"rev":"` + revision + `","tools":[{"name":"reports__read","inputSchema":{"type":"object"}}]}`)
 										}
 									}
 									response, _ := wire.NewFrame(wire.TypeActionToolResponse, wire.ActionToolResponse{ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusOK, Data: data})
@@ -798,23 +820,60 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 				}()
 			}
 			startStub(link.send, link.tunDone, "old")
-			ident, _, _ := s.identities.issue("catalog-fixture", false)
-			ident.markActionRole("") // the session is spawned: its catalogs are read before the process starts
-			listChanged := make(chan struct{}, 4)
-			defer s.mcpServices.addEmitter("catalog-fixture", func() {
-				select {
-				case listChanged <- struct{}{}:
-				default:
-				}
-			})()
-			at := time.Now()
-			initial, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
-			if time.Since(at) > 500*time.Millisecond || strings.Contains(string(initial), "kite_team_fixture_read") {
-				t.Fatalf("initial list waited for network: %v", time.Since(at))
+			ident, _, err := s.identities.issue(sid, false)
+			if err != nil {
+				t.Fatal(err)
 			}
+			ctx = withMCPIdentity(ctx, ident)
+			s.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{&stubSessionHubPlugin{}})
+			defer s.plugins.registerSessionHub(ctx, sid, &wire.AppMCPAccess{
+				Hub: &wire.AppMCPHub{ConnectionID: "hub", Endpoint: "https://example.invalid/mcp"},
+			}, nil, "codex")()
+			notices := make(chan struct{}, 32)
+			startEmitter := func() func() { return s.mcpServices.addEmitter(sid, func() { notices <- struct{}{} }) }
+			release := startEmitter()
+			defer release()
+			list := func() string {
+				raw, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+				return string(raw)
+			}
+			requireTools := func(stage string) {
+				t.Helper()
+				if got := list(); !strings.Contains(got, "kite_team_fixture_read") || !strings.Contains(got, "reports__read") {
+					t.Fatalf("%s lost a catalog", stage)
+				}
+			}
+			serviceRev := func() string {
+				state := s.mcpServices
+				state.mu.Lock()
+				defer state.mu.Unlock()
+				return state.cache[sid].list.Rev
+			}
+			drain := func() {
+				for len(notices) > 0 {
+					<-notices
+				}
+			}
+			changed := func(id string) {
+				frame, _ := wire.NewFrame(wire.TypeMCPServicesChanged, wire.MCPServicesChanged{SessionIDs: []string{id}})
+				link.dispatch(frame)
+			}
+			ack := func(caps ...string) {
+				frame, _ := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, MachineID: "fixture", Caps: caps})
+				link.dispatch(frame)
+			}
+			at := time.Now()
+			_ = list()
+			if time.Since(at) > 500*time.Millisecond {
+				t.Fatal("initial list waited for remote catalogs")
+			}
+			warmRemoteCatalog(s, ctx)
+			requireTools("initial connection")
+			link.mcpServices.invalidate()
+			inFlight := s.startRemoteCatalog(sid, "")
 			result := make(chan error, 1)
 			go func() {
-				_, err := link.ActionCall(ctx, "catalog-fixture", wire.MethodConversationToolsList, nil)
+				_, err := link.ActionCall(ctx, sid, wire.MethodConversationToolsList, nil)
 				result <- err
 			}()
 			synctest.Wait()
@@ -822,67 +881,121 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			close(link.tunDone)
 			link.connectionGen++
 			link.tunDone = make(chan struct{})
-			link.send = make(chan linkItem, 12)
+			link.send = make(chan linkItem, 24)
 			link.mu.Unlock()
-			link.mcpServices.invalidate()
-			link.conversationTools.invalidate()
-			at = time.Now()
-			if err := <-result; !errors.Is(err, errRelayConnectionReset) || time.Since(at) > time.Millisecond {
-				t.Fatalf("request lived past replacement: %v", err)
+			link.resetCatalogsForConnection()
+			requireTools("before hello.ack")
+			for _, done := range inFlight {
+				<-done
+			}
+			if err := <-result; !errors.Is(err, errRelayConnectionReset) || serviceRev() != "old" {
+				t.Fatalf("old connection read escaped reset: %v / %q", err, serviceRev())
 			}
 			startStub(link.send, link.tunDone, "current")
 			defer close(link.tunDone)
-			for len(listChanged) > 0 {
-				<-listChanged
-			}
-			link.mcpServices.linkReady() // what hello.ack runs on the new connection
-			time.Sleep(5*time.Second + time.Millisecond)
+			failOnce.Store(true)
+			ack(wire.CapMCPServicesV1, wire.CapConversationToolsV1)
 			synctest.Wait()
+			s.prefetchRemoteCatalog(sid)
+			time.Sleep(5*time.Second + time.Millisecond) // poll-ok: synctest delivers the failed read
+			synctest.Wait()
+			drain()
+			requireTools("after a failed read")
+			if serviceRev() != "old" || failOnce.Load() {
+				t.Fatalf("failed read did not preserve the old revision: %q", serviceRev())
+			}
+
+			reads := serviceReads.Load()
+			changed(sid)
+			synctest.Wait()
+			requireTools("after a directory change")
+			changed(other) // B's change must leave A's in-flight read valid.
+			otherCtx := withMCPSessionID(t.Context(), other)
+			if _, found := s.visibleServices(otherCtx); found {
+				t.Fatal("change for an unread session inserted an empty catalog")
+			}
+			for _, tool := range s.serviceTools(otherCtx, true) {
+				if sessiontools.IsOps(tool.Name) {
+					t.Fatalf("unread session listed gated tool %s", tool.Name)
+				}
+			}
+			time.Sleep(5*time.Second + time.Millisecond) // poll-ok: synctest completes both catalog reads
+			synctest.Wait()
+			if serviceRev() != "current" || serviceReads.Load()-reads != 2 || len(notices) != 1 {
+				t.Fatalf("targeted catalog refresh: revision=%q reads=%d notifications=%d", serviceRev(), serviceReads.Load()-reads, len(notices))
+			}
+
+			// An older retry wakes after a second change has installed its successor.
+			// Hold the automatic reread so the retry marks can be observed independently.
+			reread := s.mcpServices.reread.Swap(nil)
+			state := s.mcpServices
+			state.mu.Lock()
+			ver, gen := state.version, state.gens[sid]
+			state.mu.Unlock()
+			s.retryMCPServices(sid, ver, gen)
+			changed(sid)
+			state.mu.Lock()
+			state.retryDelays = []time.Duration{2 * time.Second}
+			gen = state.gens[sid]
+			state.mu.Unlock()
+			s.retryMCPServices(sid, ver, gen)
+			reads = serviceReads.Load()
+			time.Sleep(time.Second + time.Millisecond) // poll-ok: the obsolete retry wakes first
+			synctest.Wait()
+			state.mu.Lock()
+			retrying := state.retrying[sid]
+			state.mu.Unlock()
+			if !retrying || serviceReads.Load() != reads {
+				t.Fatal("obsolete retry removed or duplicated its successor")
+			}
+			state.reread.Store(reread)
+
+			// Releasing the last connection must not hold the service lock while it waits
+			// for conversation tools. Registering a new connection must be able to proceed.
+			key, _ := s.hubToolsKey(withMCPHandshake(ctx))
+			s.storeHubTools(key, []json.RawMessage{json.RawMessage(`{"name":"old_tool"}`)})
 			s.conversationTools.mu.Lock()
-			rev := s.conversationTools.cache["catalog-fixture"].rev
+			released := make(chan struct{})
+			go func() { release(); close(released) }()
+			synctest.Wait()
+			newRelease := make(chan func(), 1)
+			go func() { newRelease <- startEmitter() }()
+			var closeNew func()
+			select {
+			case closeNew = <-newRelease:
+				state.mu.Lock()
+				version, currentGen := state.version, state.gens[sid]
+				state.mu.Unlock()
+				_, _, saved := s.fetchMCPServices(ctx, sid, version, currentGen)
+				if !saved {
+					t.Error("new connection could not write services while the old one released")
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("new emitter blocked on the conversation catalog lock")
+			}
 			s.conversationTools.mu.Unlock()
-			if rev != "current" || len(listChanged) == 0 {
-				t.Fatalf("new connection did not refetch and announce the catalog: revision=%q notifications=%d", rev, len(listChanged))
+			<-released
+			if closeNew == nil {
+				closeNew = <-newRelease
 			}
-			for len(listChanged) > 0 {
-				<-listChanged
+			defer closeNew()
+			s.hubToolsMu.Lock()
+			_, retained := s.hubTools[sid]
+			s.hubToolsMu.Unlock()
+			reconnected := list()
+			if retained || strings.Contains(reconnected, "kite_team_fixture_read") || !strings.Contains(reconnected, "robin_list_projects") {
+				t.Fatal("same identity reconnected with the released or incomplete tool surface")
 			}
-			// The services change arrives while the failed read is waiting to retry: the new
-			// catalog is read before it is announced, and the stale retry does not block that read.
-			servicesChanged, _ := wire.NewFrame(wire.TypeMCPServicesChanged, wire.MCPServicesChanged{SessionIDs: []string{"catalog-fixture"}})
-			link.dispatch(servicesChanged)
+			if serviceRev() != "current" {
+				t.Fatal("old release removed the service catalog written by the new connection")
+			}
+			warmRemoteCatalog(s, ctx)
+			requireTools("new connection")
+			drain()
+			ack()
 			synctest.Wait()
-			if len(listChanged) != 0 {
-				t.Fatal("services change was announced before the new catalog was read")
-			}
-			// The failed services read is retried by itself and announced once it loads.
-			time.Sleep(6*time.Second + time.Millisecond)
-			synctest.Wait()
-			link.mcpServices.mu.Lock()
-			services := link.mcpServices.cache["catalog-fixture"].list.Rev
-			link.mcpServices.mu.Unlock()
-			if services != "current" || len(listChanged) == 0 {
-				t.Fatalf("failed services catalog did not recover: revision=%q notifications=%d", services, len(listChanged))
-			}
-			// A failed read with no services change after it: only the automatic retry can load it.
-			failServicesOnce.Store(true)
-			link.mcpServices.invalidate()
-			link.mcpServices.linkReady()
-			time.Sleep(5*time.Second + time.Millisecond)
-			synctest.Wait()
-			link.mcpServices.mu.Lock()
-			services = link.mcpServices.cache["catalog-fixture"].list.Rev
-			link.mcpServices.mu.Unlock()
-			if services != "" || failServicesOnce.Load() {
-				t.Fatalf("the services read did not fail: revision=%q", services)
-			}
-			time.Sleep(6*time.Second + time.Millisecond)
-			synctest.Wait()
-			link.mcpServices.mu.Lock()
-			services = link.mcpServices.cache["catalog-fixture"].list.Rev
-			link.mcpServices.mu.Unlock()
-			if services != "current" {
-				t.Fatalf("a failed services catalog with no change after it was not retried: revision=%q", services)
+			if got := list(); strings.Contains(got, "reports__read") || strings.Contains(got, "kite_team_fixture_read") || len(notices) != 1 {
+				t.Fatalf("hello.ack capability withdrawal did not remove both catalogs in one notification: %d", len(notices))
 			}
 		})
 	})

@@ -948,7 +948,8 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	// 未被消费，而 daemon 报的是它自签的逐轮代号（d:<sid>:n）。只认序号严格前进的合法自签值，
 	// 并折成 relay 本轮代号走完后面的去重 / 消费 / 历史，保证同一轮只有一个终态口径。
 	applied := inbox.Frame
-	if !phaseTurnMatches(sess, event.Generation) {
+	noAgent := event.Code == wire.TurnDoneCodeNoAgentTurn
+	if !noAgent && !phaseTurnMatches(sess, event.Generation) {
 		relayGeneration, accepted := a.acceptDaemonTurnGenerationForACP(sess, event.Generation)
 		if !accepted {
 			if sess.PhaseLegacy {
@@ -970,7 +971,7 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	if alreadyPersisted && existing.Type != wire.TypeTurnDone {
 		return terminalInboxPermanent("deliveryId already belongs to another session event type")
 	}
-	if !alreadyPersisted && sess.Phase == wire.PhaseEnded {
+	if !alreadyPersisted && !noAgent && sess.Phase == wire.PhaseEnded {
 		_ = a.phaseFrameAllowed(inbox.MachineID, event.SessionID, phaseFrameRunID(inbox.Frame), wire.TypeTurnDone)
 		return nil
 	}
@@ -985,6 +986,9 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 			// history proves this exact delivery was consumed, while a later turn/session
 			// boundary proves the live state belongs to a newer generation.  ACK it without
 			// rebroadcasting or completing the current turn.
+			return nil
+		}
+		if noAgent && sess.PhaseGeneration != event.Generation {
 			return nil
 		}
 	}
@@ -1009,6 +1013,10 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	}
 	seq := existing.Seq
 	if !alreadyPersisted {
+		if noAgent && (event.Generation == "" || strings.HasPrefix(event.Generation, wire.DaemonGenerationPrefix) ||
+			sess.Phase != wire.PhaseTurnRunning || sess.PhaseGeneration != event.Generation) {
+			return terminalInboxPermanent("no_agent_turn requires the active relay generation")
+		}
 		seq, _, err = a.sessions.AppendDurable(event.SessionID, applied, inbox.DeliveryID)
 		if err != nil {
 			return fmt.Errorf("persist turn.done history: %w", err)
@@ -1023,6 +1031,10 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 
 	frame := applied
 	frame.Seq = seq
+	if noAgent {
+		a.broadcastSessionEvent(event.SessionID, frame)
+		return nil
+	}
 	if event.ModelStop != nil {
 		a.broadcastSessionEvent(event.SessionID, frame)
 		return a.storeLoopTurnDone(ctx, sess, event.Generation, event.Message, event.ModelStop, turnDoneSucceeded(event), event.Background...)
