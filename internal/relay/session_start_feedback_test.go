@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/internal/cnworkday"
-	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )

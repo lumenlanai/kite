@@ -91,12 +91,12 @@ func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cardID, _ := request.(map[string]any)["decisionId"].(string)
-	card, found, err := a.decisions.GetDecision(ctx, actor, cardID)
+	trustID, _ := request.(map[string]any)["decisionId"].(string)
+	card, found, err := a.decisions.GetDecision(ctx, actor, trustID)
 	if err != nil || !found {
 		t.Fatal("missing host identity decision")
 	}
-	if _, changed, err := a.finishDecision(ctx, actor, cardID, decisionAnswered, "trust", actor, "web"); err != nil || !changed {
+	if _, changed, err := a.finishDecision(ctx, actor, trustID, decisionAnswered, "trust", actor, "web"); err != nil || !changed {
 		t.Fatalf("answer host key card: changed=%v err=%v", changed, err)
 	}
 	open()

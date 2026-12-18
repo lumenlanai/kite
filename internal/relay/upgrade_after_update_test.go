@@ -529,7 +529,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 				return r.Scope == "scheduled" && r.Code == "stability" && r.NextAt.Equal(t0.Add(240*time.Second))
 			})
 		}, "restored schedule must wait for a new quiet period")
-		scheduleRunID, _ := decodeJournalResult(out)["runId"].(string)
+		scheduleRunID := runID
 		restored, found, err := a.loadMachineUpdateRun(ctx, "userA", machineID, scheduleRunID)
 		mcpCheck.True(t, err == nil && found && restored.Outcome == "scheduled" && a.upgradeWaiting.schedule(machineID).ScheduleRunID == scheduleRunID, "claimed schedule was not restored", restored, err)
 		mcpCheck.True(t, assertWait("stability", "").NextAt.Equal(t0.Add(240*time.Second)), "quiet period did not restart")
@@ -537,7 +537,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		a.sweepMachineUpdateRecovery(ctx, a.sessions.now())
 		frame := waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "")
 		var cmd wire.DaemonUpgrade
-		mcpCheck.True(t, frame.Decode(&cmd) == nil && cmd.Force && cmd.TargetVersion == "v9.9.9" && cmd.RunID == decodeJournalResult(out)["runId"], cmd, out)
+		mcpCheck.True(t, frame.Decode(&cmd) == nil && cmd.Force && cmd.TargetVersion == "v9.9.9" && cmd.RunID == runID, cmd, runID)
 		row, _ := a.sessions.Get("sFrozenIdle")
 		mcpCheck.True(t, row.AutoUpgradeResume != nil && row.AutoUpgradeResume.Result == upgradeResumePlanned, "idle conversation missing from shutdown list")
 	})
