@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	kitids "github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
@@ -527,14 +528,10 @@ func (a *App) restartToolCall(ctx context.Context, owner, credential, name strin
 		return map[string]any{"manualRequired": true, "reason": frozen.Plan.Reason}, nil
 	}
 	subject := a.machineNameOnly(p.MachineID)
-	verb := "重启"
-	if p.Mode == "cancel" {
-		verb = "取消重启"
-	}
 	ap := actionApproval{Kind: approvalMachineRestart, Payload: actionApprovalPayload{
 		Kind: approvalMachineRestart, Subject: subject, Variant: p.Mode, MachineIDs: []string{p.MachineID},
 	}}
-	return a.createConsent(ctx, caller, id, input, ap, frozen, frozen.Plan, "要对「"+subject+"」执行"+verb+"吗？", "")
+	return a.createConsent(ctx, caller, id, input, ap, frozen, frozen.Plan, approvalAsk(approvalMachineRestart, p.Mode, agenttext.P{"machine": subject}), "")
 }
 
 func validRestartMode(mode string) bool {

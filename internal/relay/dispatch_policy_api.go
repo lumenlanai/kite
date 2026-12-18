@@ -284,7 +284,7 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 	}
 	frozen := dispatchPolicyUpdateSpec{ExpectedRevision: *p.ExpectedRevision, Policy: next, TeamID: p.TeamID, Ignored: ignored}
 	ap := actionApproval{Kind: approvalDispatchPolicy, Payload: actionApprovalPayload{Kind: approvalDispatchPolicy}}
-	return a.createConsent(ctx, c, id, input, ap, frozen, result, "要更新派活分档吗？", "")
+	return a.createConsent(ctx, c, id, input, ap, frozen, result, approvalAsk(approvalDispatchPolicy, "", nil), "")
 }
 
 func (a *App) executeDispatchPolicyApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {

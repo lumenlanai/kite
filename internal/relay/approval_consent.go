@@ -8,9 +8,22 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/jsonx"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
+
+// approvalAskPrefix：卡上问题句（服务端原文，推送与智能体读回都用它）的目录键前缀，键是 approval.ask.<kind>[.<variant>]。
+const approvalAskPrefix = "approval.ask."
+
+func approvalAsk(kind, variant string, p agenttext.P) string {
+	key := approvalAskPrefix + kind
+	if variant != "" {
+		key += "." + variant
+	}
+	return agenttext.T(agenttext.ZH, key, p)
+}
 
 type consentInput struct {
 	Key         string
@@ -180,4 +193,41 @@ func approvalSessionBasis(sessions []Session) string {
 	}
 	sort.Slice(basis, func(i, j int) bool { return basis[i].SessionID < basis[j].SessionID })
 	return digest.JSON(basis)
+}
+
+func (a *App) checkConsentDecisionScope(ctx context.Context, c agentCredential, name string, raw json.RawMessage) error {
+	scopes := ecosystemAgentScopes(c.Scopes)
+	if !consentDecisionTool(name) || !hasScope(scopes, "sessions.write") || hasScope(scopes, "review.request") {
+		return nil
+	}
+	if callerSessionOf(c) != "" || strings.HasPrefix(c.ID, "user:") {
+		return nil
+	}
+	var input struct {
+		DecisionID  string   `json:"decisionId"`
+		DecisionIDs []string `json:"decisionIds"`
+	}
+	if json.Unmarshal(raw, &input) != nil {
+		return errInvalidArguments
+	}
+	decisionIDs := input.DecisionIDs
+	if name != sessiontools.WaitEvents {
+		decisionIDs = []string{input.DecisionID}
+	}
+	if len(decisionIDs) == 0 && !hasScope(scopes, "machines.read") {
+		return errors.New("scope_denied")
+	}
+	for _, id := range decisionIDs {
+		if !isApprovalRef(id) {
+			return errors.New("not_found")
+		}
+		d, found, err := a.decisions.GetDecision(ctx, c.Owner, id)
+		if err != nil {
+			return errors.New("request_unavailable")
+		}
+		if !found || !decisionAskedBy(c, d) {
+			return errors.New("not_found")
+		}
+	}
+	return nil
 }

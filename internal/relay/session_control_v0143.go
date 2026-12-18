@@ -975,10 +975,7 @@ func (a *App) agentConfirmSessionControl(ctx context.Context, c agentCredential,
 	if err != nil {
 		return nil, err
 	}
-	kind := approvalSessionClose
-	if name == sessiontools.Remove {
-		kind = approvalSessionRemove
-	}
+	kind := map[bool]string{false: approvalSessionClose, true: approvalSessionRemove}[name == sessiontools.Remove]
 	id, replay, err := a.lookupConsent(ctx, c, kind, input)
 	if err != nil || replay != nil {
 		return replay, err
@@ -1110,20 +1107,16 @@ func (a *App) agentConfirmSessionControl(ctx context.Context, c agentCredential,
 		// 关的正是某条行动当前的主持：说清关闭后行动没有主持（之后可以再接手），让用户在确认前知道。
 		if t, hosted := a.hostedActionOf(s); hosted {
 			out["hostOfAction"] = map[string]any{"actionId": t.ID, "codename": t.Codename}
-			out["warning"] = "关闭后会话「" + t.Codename + "」将没有主持，可以之后再接手。"
+			out["warning"] = agenttext.T(agenttext.ZH, "approval.warn.host_leaves", agenttext.P{"action": t.Codename})
 		}
 	}
 	frozen := frozenSessionControl{SessionID: s.ID, MachineID: s.MachineID, Owner: s.StartedBy, RunID: s.RunID, Running: s.Running}
 	subject := a.sessionDisplayTitle(s)
-	verb := "关闭"
-	if name == sessiontools.Remove {
-		verb = "移除"
-	}
 	ap := actionApproval{Kind: kind, TaskID: s.TaskID, Payload: actionApprovalPayload{
 		Kind: kind, Subject: subject, MachineIDs: []string{s.MachineID},
 	}}
 	warning, _ := out["warning"].(string)
-	return a.createConsent(ctx, c, id, input, ap, frozen, out, "要"+verb+"对话「"+subject+"」吗？", warning)
+	return a.createConsent(ctx, c, id, input, ap, frozen, out, approvalAsk(kind, "", agenttext.P{"name": subject}), warning)
 }
 
 func (a *App) executeSessionControlApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {

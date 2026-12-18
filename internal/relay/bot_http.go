@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -648,7 +649,7 @@ func (a *App) requestBotDeleteApproval(ctx context.Context, who botCaller, botID
 	frozen := frozenBotDelete{BotID: row.BotID, Revision: row.Rev}
 	ap := actionApproval{Kind: approvalBotDelete, Payload: actionApprovalPayload{Kind: approvalBotDelete, Subject: row.Name}}
 	preview := map[string]any{"name": row.Name, "runs": runs, "pendingConfirms": pending}
-	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, "要删除自动化「"+row.Name+"」吗？", "")
+	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, approvalAsk(approvalBotDelete, "", agenttext.P{"name": row.Name}), "")
 }
 
 func (a *App) executeBotDeleteApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {

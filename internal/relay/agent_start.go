@@ -368,7 +368,7 @@ func (a *App) agentStart(ctx context.Context, c agentCredential, raw json.RawMes
 		Kind: approvalSessionStart, Subject: cleanGoal(p.Goal), MachineIDs: []string{p.MachineID},
 	}}
 	return a.createConsent(ctx, c, id, input, ap, p, a.withPeakHoursNotice(out, eff.Agent),
-		"要在「"+a.machineNameOnly(p.MachineID)+"」上新开一个 "+p.Agent+" 对话吗？", p.Workspace)
+		approvalAsk(approvalSessionStart, "", agenttext.P{"machine": a.machineNameOnly(p.MachineID), "agent": p.Agent}), p.Workspace)
 }
 
 const approvalSessionStart = "session_start"

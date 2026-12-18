@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
@@ -145,7 +146,7 @@ func (a *App) agentGrantActionDispatch(ctx context.Context, c agentCredential, r
 		payload.Initiator.Machines = spec.Machines
 	}
 	ap := actionApproval{TaskID: t.ID, Kind: approvalDispatchGrant, Payload: payload}
-	return a.createConsent(ctx, c, id, input, ap, frozen, preview, "要对「"+t.Title+"」授权派发成员吗？", "")
+	return a.createConsent(ctx, c, id, input, ap, frozen, preview, approvalAsk(approvalDispatchGrant, "", agenttext.P{"action": trimLine(t.Title)}), "")
 }
 
 func (a *App) grantMachineFact(owner string, spec actionGrantSpec) ext.DecisionApprovalFact {
@@ -210,7 +211,7 @@ func (a *App) agentGrantSpecFor(ctx context.Context, c agentCredential, taskID s
 		if len(prior.Machines) == 0 {
 			for _, id := range spec.Machines {
 				if !a.grantMachineOwned(c.Owner, id) {
-					return spec, prior, hintedError{code: "grant_cannot_widen", hint: "智能体重签只能收紧范围，请选择本账号自有的电脑。"}
+					return spec, prior, hintedError{code: "grant_cannot_widen", hint: agenttext.T(agenttext.ZH, "grant.cannot_widen_owned", nil)}
 				}
 			}
 		}

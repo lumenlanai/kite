@@ -169,14 +169,13 @@ func (a *App) callSSHServerTool(ctx context.Context, caller agentCredential, nam
 	if args.Name != nil {
 		subject = *args.Name
 	}
-	verb := map[string]string{"add": "添加", "update": "修改", "disable": "停用", "enable": "启用", "remove": "移除"}[variant]
 	preview["request"] = args
 	args.IdempotencyKey = id
 	ap := actionApproval{Kind: approvalSSHServer, Payload: actionApprovalPayload{
 		Kind: approvalSSHServer, Subject: subject, Variant: variant,
 	}}
 	return a.createConsent(ctx, caller, id, input, ap, frozenSSHServer{Tool: name, Args: args}, preview,
-		"要"+verb+"服务器「"+subject+"」的连接记录吗？", "")
+		approvalAsk(approvalSSHServer, variant, agenttext.P{"name": subject}), "")
 }
 
 func (a *App) executeSSHServerApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {

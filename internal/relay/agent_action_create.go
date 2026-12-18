@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -258,7 +259,7 @@ func (a *App) agentStartCompanion(ctx context.Context, c agentCredential, raw js
 	}
 	frozen := frozenCompanionStart{Spec: spec, Effective: eff, Defaults: defaults}
 	ap := actionApproval{Kind: approvalCompanionStart, Payload: payload}
-	return a.createConsent(ctx, c, id, input, ap, frozen, out, "要新建会话「"+cleanGoal(spec.Goal)+"」吗？", spec.Workspace)
+	return a.createConsent(ctx, c, id, input, ap, frozen, out, approvalAsk(approvalCompanionStart, "", agenttext.P{"goal": cleanGoal(spec.Goal)}), spec.Workspace)
 }
 
 func (a *App) executeCompanionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {

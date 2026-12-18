@@ -271,71 +271,6 @@ func (a *App) broadcastDecision(owner string, d AgentDecision) {
 	a.hub.BroadcastFiltered(f, func(actor string) bool { return actor == owner || isDevEscapeActor(owner) })
 }
 
-// recordReviewDecision 把一条评审请求落成待决项（daemon 上行与远程凭据两条入口共用）。
-// 行动执行体的一次性调用（hl_…）不走这里：它们的提问进行动收件箱，那是另一份持久状态。
-func (a *App) recordReviewDecision(ctx context.Context, owner string, req wire.ReviewRequest, askerCredential, askerName string) (AgentDecision, bool, error) {
-	now := time.Now().UTC()
-	d := AgentDecision{
-		ID: req.ReqID, Owner: owner, MachineID: req.MachineID, SessionID: req.SessionID,
-		AskerCredential: askerCredential, AskerName: textx.TruncRunes(askerName, 60),
-		Question: strings.TrimSpace(req.Question), Context: flattenBrief(req),
-		Options: req.Options, Persistent: req.Persistent, CreatedAt: now,
-	}
-	if req.Brief != nil {
-		d.Brief = &ext.DecisionBrief{Points: req.Brief.Points, Note: strings.TrimSpace(req.Context)}
-	}
-	// 发问的是某条代号行动的主持时记下行动号（牵线 J2）：主持换人 / 没人主持时，用户的答复按它找到此刻的主对话。
-	// 成员（任务对话）的提问不记——那是成员自己的事，答复一律原路送回它自己，不能被改投给主持。
-	if s, ok := a.sessions.Get(req.SessionID); ok && s.TaskID != "" {
-		if t, ok := a.taskOf(s.TaskID); ok && t.hasCodename() && t.Owner == owner && t.MainSessionID == s.ID {
-			d.TaskID = s.TaskID
-		}
-	}
-	if req.Persistent && req.ExpireAfterMs > 0 {
-		exp := now.Add(time.Duration(req.ExpireAfterMs) * time.Millisecond)
-		d.ExpiresAt = &exp
-	}
-	created, inserted, err := a.decisions.CreateDecision(ctx, d)
-	if err != nil {
-		return AgentDecision{}, false, err
-	}
-	if inserted {
-		a.broadcastDecision(owner, created)
-		a.emitDecisionEvent(owner, created, sessiontools.EventDecisionRequested)
-	}
-	return created, inserted, nil
-}
-
-func flattenBrief(req wire.ReviewRequest) string {
-	note := strings.TrimSpace(req.Context)
-	if req.Brief == nil {
-		return note
-	}
-	var lines []string
-	for i, point := range req.Brief.Points {
-		lines = append(lines, strconv.Itoa(i+1)+". "+point.Point+" / 推荐："+point.Recommend+" / 依据："+strings.Join(point.Basis, "；"))
-	}
-	if note != "" {
-		lines = append(lines, "补充："+note)
-	}
-	return strings.Join(lines, "\n")
-}
-
-func normalizeBriefAnswer(brief *ext.DecisionBrief, answer string) string {
-	if brief == nil || answer != "brief.accept" || len(brief.Points) == 0 {
-		return answer
-	}
-	var recommendations []string
-	for i, point := range brief.Points {
-		recommendations = append(recommendations, strconv.Itoa(i+1)+". "+point.Point+"："+point.Recommend)
-	}
-	key := "answer.brief.accept"
-	if len(recommendations) == 1 {
-		key = "answer.brief.acceptOne"
-	}
-	return agenttext.T(agenttext.ZH, key, agenttext.P{"recommendations": strings.Join(recommendations, "；")})
-}
-
 // decisionInjectText 是送回发问会话的那条输入：给智能体看的，带来源标注。正文只写结论，待决项编号放在 Refs 里；
 // 要核实这是用户本人的答复，就在 get_notice_refs 的清单里找这一条（来源是 decision）。
 func decisionInjectText(loc agenttext.Locale, d AgentDecision, extensions ...relayChoiceSet) noticeText {
@@ -1335,43 +1270,6 @@ func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string,
 		return a.agentWaitEvents(ctx, c, raw)
 	}
 	return nil, errors.New("unknown_tool")
-}
-
-func (a *App) checkConsentDecisionScope(ctx context.Context, c agentCredential, name string, raw json.RawMessage) error {
-	scopes := ecosystemAgentScopes(c.Scopes)
-	if !consentDecisionTool(name) || !hasScope(scopes, "sessions.write") || hasScope(scopes, "review.request") {
-		return nil
-	}
-	if callerSessionOf(c) != "" || strings.HasPrefix(c.ID, "user:") {
-		return nil
-	}
-	var input struct {
-		DecisionID  string   `json:"decisionId"`
-		DecisionIDs []string `json:"decisionIds"`
-	}
-	if json.Unmarshal(raw, &input) != nil {
-		return errInvalidArguments
-	}
-	decisionIDs := input.DecisionIDs
-	if name != sessiontools.WaitEvents {
-		decisionIDs = []string{input.DecisionID}
-	}
-	if len(decisionIDs) == 0 && !hasScope(scopes, "machines.read") {
-		return errors.New("scope_denied")
-	}
-	for _, id := range decisionIDs {
-		if !isApprovalRef(id) {
-			return errors.New("not_found")
-		}
-		d, found, err := a.decisions.GetDecision(ctx, c.Owner, id)
-		if err != nil {
-			return errors.New("request_unavailable")
-		}
-		if !found || !decisionAskedBy(c, d) {
-			return errors.New("not_found")
-		}
-	}
-	return nil
 }
 
 func decisionAskerOf(c agentCredential) string {

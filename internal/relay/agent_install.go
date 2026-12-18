@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/lib/agents"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -523,7 +524,7 @@ func (a *App) workbenchInstallAgent(ctx context.Context, owner string, raw json.
 		Kind: approvalAgentInstall, Subject: machineName(m), MachineIDs: []string{m.ID},
 	}}
 	return a.createConsent(ctx, caller, id, input, ap, frozen, preview,
-		"要在「"+machineName(m)+"」上安装 "+vendor+" 吗？", target.Version)
+		approvalAsk(approvalAgentInstall, "", agenttext.P{"machine": machineName(m), "agent": vendor}), target.Version)
 }
 
 func (a *App) executeAgentInstallApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {

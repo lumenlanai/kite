@@ -1338,7 +1338,7 @@ func (a *App) agentEndActionTool(ctx context.Context, c agentCredential, raw jso
 	payload := actionApprovalPayload{Kind: approvalActionEnd, Subject: t.Title, MachineIDs: machines}
 	ap := actionApproval{TaskID: t.ID, Kind: approvalActionEnd, Payload: payload}
 	frozen := frozenActionEnd{Spec: spec, Sessions: approvalSessionBasis(members)}
-	return a.createConsent(ctx, c, id, input, ap, frozen, result, "要结束会话「"+t.Title+"」吗？", "")
+	return a.createConsent(ctx, c, id, input, ap, frozen, result, approvalAsk(approvalActionEnd, "", agenttext.P{"action": trimLine(t.Title)}), "")
 }
 
 func (a *App) executeActionEndApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {

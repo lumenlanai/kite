@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
@@ -192,7 +193,7 @@ func (s *actionGrantStore) get(ctx context.Context, taskID string) (actionDispat
 			return actionDispatchGrant{}, false, err
 		}
 		if err := json.Unmarshal(machines, &g.Machines); err != nil || g.Machines == nil {
-			return actionDispatchGrant{}, false, grantInvalid("机器列表不对。")
+			return actionDispatchGrant{}, false, grantInvalid(agenttext.T(agenttext.ZH, "grant.bad_machines", nil))
 		}
 		g.Agents, g.Tiers = unmarshalList(agents), unmarshalList(tiers)
 		g.CreatedAt = g.CreatedAt.UTC()
@@ -362,7 +363,7 @@ func (a *App) normalizeGrantSpec(owner string, c *agentCredential, in actionGran
 			continue
 		}
 		if len(id) > 160 || len(out.Machines) >= actionGrantMaxList {
-			return out, grantInvalid("机器列表不对。")
+			return out, grantInvalid(agenttext.T(agenttext.ZH, "grant.bad_machines", nil))
 		}
 		if _, registered := a.registry.Get(id); !registered || !allowed(id) {
 			return out, errors.New("machine_denied")
@@ -371,7 +372,7 @@ func (a *App) normalizeGrantSpec(owner string, c *agentCredential, in actionGran
 		out.Machines = append(out.Machines, id)
 	}
 	if len(in.Machines) > 0 && len(out.Machines) == 0 {
-		return out, grantInvalid("机器列表不对。")
+		return out, grantInvalid(agenttext.T(agenttext.ZH, "grant.bad_machines", nil))
 	}
 	if len(out.Machines) == 0 && c != nil && len(c.Machines) > 0 {
 		for _, id := range c.Machines {

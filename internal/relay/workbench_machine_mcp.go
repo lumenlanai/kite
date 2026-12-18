@@ -270,8 +270,7 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, name string, ra
 	ap := actionApproval{Kind: approvalMachineUpdate, Payload: actionApprovalPayload{
 		Kind: approvalMachineUpdate, Subject: subject, Variant: args.Mode, MachineIDs: []string{frozen.MachineID},
 	}}
-	verb := map[string]string{"now": "立即更新", "when_idle": "空闲时更新", "cancel": "取消更新", "skip": "跳过这次更新"}[args.Mode]
-	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, "要对「"+subject+"」执行"+verb+"吗？", "")
+	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, approvalAsk(approvalMachineUpdate, args.Mode, agenttext.P{"machine": subject}), "")
 }
 
 func (a *App) execMachineUpdatePlan(ctx context.Context, owner, credential, key string, f frozenMachineUpdate) (any, error) {
@@ -990,7 +989,7 @@ func (a *App) workbenchUpdateMachineSettings(ctx context.Context, owner string, 
 	ap := actionApproval{Kind: approvalMachineSettings, Payload: actionApprovalPayload{
 		Kind: approvalMachineSettings, Subject: machineName(m), MachineIDs: []string{m.ID},
 	}}
-	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, "要修改「"+machineName(m)+"」的电脑设置吗？", "")
+	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, approvalAsk(approvalMachineSettings, "", agenttext.P{"machine": machineName(m)}), "")
 }
 
 func (a *App) executeMachineSettingsApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {

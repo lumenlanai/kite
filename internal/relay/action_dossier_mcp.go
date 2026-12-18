@@ -836,14 +836,15 @@ func (a *App) mcpActionDocContent(c agentCredential, args putDocArgs) ([]byte, e
 func (a *App) requestDossierChangeApproval(ctx context.Context, c agentCredential, t AgentTask, id string, input consentInput,
 	frozen frozenDossierChange, preview map[string]any) (any, error) {
 	payload := actionApprovalPayload{Kind: approvalDossierChange, Subject: t.Title, Variant: "binding"}
-	question := "要修改「" + t.Title + "」的项目和达成条件引用吗？"
+	params := agenttext.P{"action": trimLine(t.Title)}
 	if frozen.Doc != nil {
 		payload.Variant = "doc"
 		payload.UploadID = frozen.Doc.UploadID
-		question = "要更新「" + t.Title + "」的档案 " + frozen.Doc.Path + " 吗？"
+		params["path"] = frozen.Doc.Path
 	} else if frozen.Binding == nil {
 		payload.Variant = "criterion_refs"
 	}
+	question := approvalAsk(approvalDossierChange, payload.Variant, params)
 	ap := actionApproval{Kind: approvalDossierChange, TaskID: t.ID, Payload: payload}
 	return a.createConsent(ctx, c, id, input, ap, frozen, preview, question, "")
 }
@@ -1007,12 +1008,12 @@ func (a *App) agentStartAction(ctx context.Context, c agentCredential, name stri
 		machines = append(machines, previous.MachineID)
 	}
 	payload := actionApprovalPayload{Kind: kind, Subject: t.Title, Variant: plan.Mode, MachineIDs: machines}
-	verb := map[string]string{
-		startModeLaunch: "启动", startModeResume: "续接", startModeContinue: "继续原来的主持对话",
-		startModeHandover: "换主持", startModeReopen: "重新打开",
-	}[plan.Mode]
+	variant := plan.Mode
+	if kind == approvalActionLaunch {
+		variant = ""
+	}
 	ap := actionApproval{TaskID: t.ID, Kind: kind, Payload: payload}
-	return a.createConsent(ctx, c, id, input, ap, frozen, plan, "要对「"+t.Title+"」执行"+verb+"吗？", plan.MachineName)
+	return a.createConsent(ctx, c, id, input, ap, frozen, plan, approvalAsk(kind, variant, agenttext.P{"action": trimLine(t.Title)}), plan.MachineName)
 }
 
 func (a *App) executeActionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
@@ -1147,7 +1148,7 @@ func (a *App) agentAdoptMembers(ctx context.Context, c agentCredential, raw json
 		Kind: approvalActionAdopt, Subject: t.Title, MachineIDs: machines,
 	}}
 	preview := map[string]any{"codename": t.Codename, "items": plan.Items}
-	return a.createConsent(ctx, c, id, input, ap, frozen, preview, "要把这些对话收编到「"+t.Title+"」吗？", "")
+	return a.createConsent(ctx, c, id, input, ap, frozen, preview, approvalAsk(approvalActionAdopt, "", agenttext.P{"action": trimLine(t.Title)}), "")
 }
 
 func (a *App) adoptAffectedSessions(plan adoptPlan) []Session {

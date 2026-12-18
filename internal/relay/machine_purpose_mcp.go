@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -324,11 +325,10 @@ func (a *App) machinePurposeApprovalBasis(owner string, args purposeToolArgs) (s
 
 func (a *App) requestMachinePurposeApproval(ctx context.Context, c agentCredential, id string, input consentInput,
 	frozen frozenMachinePurpose, subject string, machines []string, preview map[string]any) (any, error) {
-	verb := map[string]string{"update": "更新用途", "delete": "删除用途", "set": "修改电脑用途"}[frozen.Variant]
 	ap := actionApproval{Kind: approvalMachinePurpose, Payload: actionApprovalPayload{
 		Kind: approvalMachinePurpose, Subject: subject, Variant: frozen.Variant, MachineIDs: machines,
 	}}
-	return a.createConsent(ctx, c, id, input, ap, frozen, preview, "要对「"+subject+"」执行"+verb+"吗？", "")
+	return a.createConsent(ctx, c, id, input, ap, frozen, preview, approvalAsk(approvalMachinePurpose, frozen.Variant, agenttext.P{"name": subject}), "")
 }
 
 func (a *App) executeMachinePurposeApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {

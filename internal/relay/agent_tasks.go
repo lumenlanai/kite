@@ -830,7 +830,7 @@ func (a *App) agentHandoffTool(ctx context.Context, c agentCredential, raw json.
 	ap := actionApproval{TaskID: t.ID, Kind: approvalActionHandoff, Payload: actionApprovalPayload{
 		Kind: approvalActionHandoff, Subject: t.Title, MachineIDs: machines,
 	}}
-	return a.createConsent(ctx, c, id, input, ap, spec, out, "要交接会话「"+t.Title+"」的主持吗？", "")
+	return a.createConsent(ctx, c, id, input, ap, spec, out, approvalAsk(approvalActionHandoff, "", agenttext.P{"action": trimLine(t.Title)}), "")
 }
 
 func (a *App) executeHandoffApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
