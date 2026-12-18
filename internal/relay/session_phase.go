@@ -517,20 +517,21 @@ func turnDoneSucceeded(ev wire.TurnDone) bool {
 }
 
 func (a *App) phaseTurnDone(event wire.TurnDone) error {
-	// 结束原因是「这个账号用不了这个模型」时，模型名与原生那一行随会话阶段视图带给网页；
-	// 只有码、没有这两项的老 daemon 仍按码走文案。failure 只做载体，不改变失败判定。
-	failure := event.Failure
-	if failure == nil && event.Code == wire.DSRErrorModelNotAvailableForAccount && (event.Model != "" || event.Detail != "") {
-		failure = &wire.TurnFailure{Model: event.Model, Detail: event.Detail}
-	}
-	kind := phaseTurnSucceeded
-	_, registeredError := phaseErrorCodes[event.Code]
-	if event.Failure != nil || event.ModelStop != nil || (event.Code != "" && event.Code != "completed" && event.Code != "success" && event.Code != "cancelled") {
-		kind = phaseTurnFailed
-	}
-	code := event.Code
-	if event.Failure != nil && !registeredError {
-		code = ""
+	kind, code, failure := phaseTurnSucceeded, event.Code, event.Failure
+	if event.Code == wire.TurnDoneCodeNoAgentTurn {
+		code, failure = "", nil
+	} else {
+		// 账号无法使用模型时附上原生诊断，兼容只有结束码的旧 daemon。
+		if failure == nil && event.Code == wire.DSRErrorModelNotAvailableForAccount && (event.Model != "" || event.Detail != "") {
+			failure = &wire.TurnFailure{Model: event.Model, Detail: event.Detail}
+		}
+		_, registeredError := phaseErrorCodes[event.Code]
+		if event.Failure != nil || event.ModelStop != nil || (event.Code != "" && event.Code != "completed" && event.Code != "success" && event.Code != "cancelled") {
+			kind = phaseTurnFailed
+		}
+		if event.Failure != nil && !registeredError {
+			code = ""
+		}
 	}
 	err := a.transitionAndPublish(event.SessionID, kind, code, event.Generation, failure)
 	if err == nil {

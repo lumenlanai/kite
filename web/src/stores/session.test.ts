@@ -156,6 +156,16 @@ describe('session store applyEvent', () => {
     // 不应落 ended 终止行（只有真正 session.done 才落）。
     const rows = s.rowsOf('s1')
     expect(rows.some((r) => r.kind === 'ended')).toBe(false)
+    const usage = { ...s.usageOf('s1') }
+    s.applyEvent({ type: 'turn.started', payload: { sessionId: 's1', generation: 'local' } } as Frame)
+    expect(s.activityPhaseOf('s1')).toBe('running')
+    s.applyEvent({ type: 'turn.done', payload: { sessionId: 's1', generation: 'local', code: 'no_agent_turn' } } as Frame)
+    expect(s.activityPhaseOf('s1')).toBeUndefined()
+    expect(s.usageOf('s1')).toEqual(usage)
+    s.applyEvent({ type: 'turn.started', payload: { sessionId: 's1', generation: 'next' } } as Frame)
+    s.applyEvent({ type: 'turn.done', payload: { sessionId: 's1', generation: 'local', code: 'no_agent_turn' } } as Frame)
+    expect(s.activityPhaseOf('s1')).toBe('running')
+    expect(s.usageOf('s1')).toEqual(usage)
     // 真正结束才只读。
     s.applyEvent({ type: 'session.done', payload: { sessionId: 's1', code: 'closed' } } as Frame)
     expect(s.isRunning('s1')).toBe(false)

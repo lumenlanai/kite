@@ -948,7 +948,8 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	// 未被消费，而 daemon 报的是它自签的逐轮代号（d:<sid>:n）。只认序号严格前进的合法自签值，
 	// 并折成 relay 本轮代号走完后面的去重 / 消费 / 历史，保证同一轮只有一个终态口径。
 	applied := inbox.Frame
-	if !phaseTurnMatches(sess, event.Generation) {
+	noAgent := event.Code == wire.TurnDoneCodeNoAgentTurn
+	if !noAgent && !phaseTurnMatches(sess, event.Generation) {
 		relayGeneration, accepted := a.acceptDaemonTurnGenerationForACP(sess, event.Generation)
 		if !accepted {
 			if sess.PhaseLegacy {
@@ -970,7 +971,7 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	if alreadyPersisted && existing.Type != wire.TypeTurnDone {
 		return terminalInboxPermanent("deliveryId already belongs to another session event type")
 	}
-	if !alreadyPersisted && sess.Phase == wire.PhaseEnded {
+	if !alreadyPersisted && !noAgent && sess.Phase == wire.PhaseEnded {
 		_ = a.phaseFrameAllowed(inbox.MachineID, event.SessionID, phaseFrameRunID(inbox.Frame), wire.TypeTurnDone)
 		return nil
 	}
@@ -985,6 +986,9 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 			// history proves this exact delivery was consumed, while a later turn/session
 			// boundary proves the live state belongs to a newer generation.  ACK it without
 			// rebroadcasting or completing the current turn.
+			return nil
+		}
+		if noAgent && sess.PhaseGeneration != event.Generation {
 			return nil
 		}
 	}
@@ -1009,6 +1013,10 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	}
 	seq := existing.Seq
 	if !alreadyPersisted {
+		if noAgent && (event.Generation == "" || strings.HasPrefix(event.Generation, wire.DaemonGenerationPrefix) ||
+			sess.Phase != wire.PhaseTurnRunning || sess.PhaseGeneration != event.Generation) {
+			return terminalInboxPermanent("no_agent_turn requires the active relay generation")
+		}
 		seq, _, err = a.sessions.AppendDurable(event.SessionID, applied, inbox.DeliveryID)
 		if err != nil {
 			return fmt.Errorf("persist turn.done history: %w", err)
@@ -1023,10 +1031,31 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 
 	frame := applied
 	frame.Seq = seq
+	if noAgent {
+		a.broadcastSessionEvent(event.SessionID, frame)
+		return nil
+	}
 	if event.ModelStop != nil {
 		a.broadcastSessionEvent(event.SessionID, frame)
 		return a.storeLoopTurnDone(ctx, sess, event.Generation, event.Message, event.ModelStop, turnDoneSucceeded(event), event.Background...)
 	}
+	if err := a.notifyReliableTurnDone(ctx, inbox, sess, event); err != nil {
+		return err
+	}
+	a.broadcastSessionEvent(event.SessionID, frame)
+	// 这一轮做完了：派它的智能体可以醒了（事件按会话 + 轮次去重，重投不重复记）。
+	source := event.Generation
+	if source == "" {
+		source = inbox.DeliveryID
+	}
+	// Agent event persistence is part of applying the reliable fact; a DB error
+	// must leave the inbox retryable. The delivery ID also deduplicates old daemons.
+	return a.storeLoopTurnDone(ctx, sess, source, event.Message, nil, turnDoneSucceeded(event), event.Background...)
+}
+
+// notifyReliableTurnDone tells the session owner that a reliable turn.done arrived: the
+// durable in-app item and, for a turn with a summary, the lock-screen push.
+func (a *App) notifyReliableTurnDone(ctx context.Context, inbox TerminalInboxEvent, sess Session, event wire.TurnDone) error {
 	// reliable frame 已在 daemon 的 blocked/完成仲裁之后产生；重放时 sess.Blocked 可能
 	// 已属于下一轮，不能用当前态抑制上一轮通知。legacy 路仍保留原纵深门。
 	owner, ownerOK, ownerErr := a.sessionNotificationRecipient(sess)
@@ -1038,7 +1067,7 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 		a.log.Debug("relay: 行动有主持，成员 turn.done 不通知用户", zap.String("session", event.SessionID))
 	} else if ownerOK {
 		notifyCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		err = a.emitTurnDoneDurable(notifyCtx, owner, sess, event.Generation, inbox.DeliveryID, event.Message)
+		err := a.emitTurnDoneDurable(notifyCtx, owner, sess, event.Generation, inbox.DeliveryID, event.Message)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("persist turn.done notification: %w", err)
@@ -1061,15 +1090,7 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 		a.log.Info("relay: turn.done 发起者已无会话可见权，跳过通知并继续收敛",
 			zap.String("session", event.SessionID), zap.String("startedBy", sess.StartedBy))
 	}
-	a.broadcastSessionEvent(event.SessionID, frame)
-	// 这一轮做完了：派它的智能体可以醒了（事件按会话 + 轮次去重，重投不重复记）。
-	source := event.Generation
-	if source == "" {
-		source = inbox.DeliveryID
-	}
-	// Agent event persistence is part of applying the reliable fact; a DB error
-	// must leave the inbox retryable. The delivery ID also deduplicates old daemons.
-	return a.storeLoopTurnDone(ctx, sess, source, event.Message, nil, turnDoneSucceeded(event), event.Background...)
+	return nil
 }
 
 // J16: diagnostic drops belong to metrics and structured logs, not platform audit.
