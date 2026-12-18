@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { Terminal } from '@xterm/xterm'
 import { kite } from '../api/ws'
+import { useConnStore } from '../stores/conn'
 import { useFleetStore } from '../stores/fleet'
 import { useSessionStore } from '../stores/session'
 import { useTermPrefsStore } from '../stores/termPrefs'
@@ -86,4 +87,26 @@ it('C18 重绘：内联渲染（普通屏）只本地重绘、不发改行列；
   await w.get('[data-testid="term-repaint"]').trigger('click')
   await vi.advanceTimersByTimeAsync(300)
   expect(resize.mock.calls.filter((c) => c[3] === true)).toHaveLength(2)
+})
+
+it('连接已开但未回包时重连落定不补发快照请求', async () => {
+  const conn = useConnStore()
+  conn.markDisconnected()
+  const ask = vi.mocked(kite.requestTermSnapshot)
+  const first = await mountTerm()
+  const initial = ask.mock.calls.length
+  // 首拉请求已经写进连接（send 返回 true）：重连落定时不再补发第二份。
+  conn.markConnected()
+  await flushPromises()
+  expect(ask).toHaveBeenCalledTimes(initial)
+  first.unmount()
+  document.body.innerHTML = ''
+  // 首拉请求被静默丢弃（send 返回 false）：重连落定仍补发一次。
+  conn.markDisconnected()
+  ask.mockImplementation(() => false)
+  await mountTerm()
+  const dropped = ask.mock.calls.length
+  conn.markConnected()
+  await flushPromises()
+  expect(ask).toHaveBeenCalledTimes(dropped + 1)
 })
