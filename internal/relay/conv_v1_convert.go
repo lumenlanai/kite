@@ -487,13 +487,6 @@ func switchConvV1Stage(ctx context.Context, db *sql.DB, stage string, row Sessio
 	if err != nil {
 		return "v1c_publish", err
 	}
-	pending, err := convV1PurgePendingTx(ctx, tx, row.AccountID, row.SessionID)
-	if err != nil {
-		return "v1c_publish", err
-	}
-	if pending {
-		return refuse("v1c_refused", "purge ticket still covers the conversation")
-	}
 	renameError := func(err error) (string, error) {
 		if isMySQLErrorNumber(err, 1062) {
 			return "v1c_busy", err
