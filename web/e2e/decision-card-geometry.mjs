@@ -1,0 +1,225 @@
+// 决策卡几何门（统一发卡 · 提问卡要定的点）：真浏览器里打开调试页的三个场景（approval-card、approval-flow、decision-brief），
+// ① 正文和按钮都可见、不越出卡片，卡片自己不横向溢出、不纵向滚动，卡内至多一个滚动区；
+// ② 同一场景里所有卡片大小一致（卡片放在与「等你决定」弹框同尺寸的框里）；
+// ③ 答复前后卡片外框不变：点同意 / 不同意 / 不需要了 / 重试，卡在原位翻成结局，点「知道了」才收起，期间位置与大小前后不变；
+// ④ 点开依据、补充说明前后卡片外框不变（展开的内容在卡内滚动）。
+// 中 / 英 × 浅 / 深。在 dev 服务器上运行：BASE_URL、PLAYWRIGHT_CORE_MODULE、CHROME_BIN、GATE_OUT。
+// 有断言失败时退出码为 1；测量结果写进 GATE_OUT/assertions.json，截图同目录。
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+const origin = process.env.BASE_URL || 'http://127.0.0.1:5761'
+const out = path.resolve(process.env.GATE_OUT || 'decision-card-gate')
+await mkdir(out, { recursive: true })
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE_MODULE || 'playwright-core')
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true })
+const failures = []
+const results = []
+const check = (ok, msg) => { if (!ok) failures.push(msg) }
+
+const THEMES = ['light', 'dark']
+const LANGS = [{ name: 'zh', locale: 'zh-CN' }, { name: 'en', locale: 'en-US' }]
+const TOLERANCE = 1
+
+function sceneUrl(scene, lang, theme, extra = {}) {
+  const url = new URL('/preview.html', origin)
+  url.search = new URLSearchParams({ scene, lang, theme, ...extra })
+  return url.href
+}
+
+async function openScene(page, url) {
+  await page.goto(url)
+  await page.locator('[data-testid="decision-card"]').first().waitFor({ timeout: 30000 })
+  await page.evaluate(() => document.fonts.ready)
+  await page.waitForTimeout(300)
+}
+
+// 量每张卡：外框、所在框、溢出、卡内滚动区个数、问题与按钮是否都在卡内。caseName 为空量整页。
+const measure = (page, caseName) => page.evaluate((only) => {
+  const box = (e) => { const b = e.getBoundingClientRect(); return { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1) } }
+  const figures = [...document.querySelectorAll('figure[data-case]')].filter((f) => !only || f.dataset.case === only)
+  return figures.flatMap((fig) => [...fig.querySelectorAll('[data-testid="decision-card"]')].map((card, index) => {
+    const frame = card.parentElement
+    const cardBox = box(card)
+    const inside = (el) => {
+      const b = el.getBoundingClientRect()
+      return b.width > 0 && b.height > 0 && b.left >= cardBox.l - 1 && b.right <= cardBox.l + cardBox.w + 1 && b.top >= cardBox.t - 1 && b.bottom <= cardBox.t + cardBox.h + 1
+    }
+    // 在可滚动内容区里的按钮（如展开依据）可以被滚出视野，只查直接摆在卡上的按钮。
+    const buttons = [...card.querySelectorAll('button')].filter((b) => !b.closest('.dc-brief, .dc-facts'))
+    const question = card.querySelector('.dc-question')
+    const scrolling = [...card.querySelectorAll('*')].filter((el) => {
+      const overflow = getComputedStyle(el).overflowY
+      return (overflow === 'auto' || overflow === 'scroll') && el.scrollHeight > el.clientHeight + 1
+    })
+    return {
+      case: fig.dataset.case,
+      index,
+      card: cardBox,
+      frame: box(frame),
+      overflowX: card.scrollWidth - card.clientWidth,
+      overflowY: card.scrollHeight - card.clientHeight,
+      scrollRegions: scrolling.length,
+      questionInside: question ? inside(question) : true,
+      buttonsOutside: buttons.filter((b) => !inside(b)).map((b) => b.dataset.testid || b.textContent.trim().slice(0, 12)),
+      buttons: buttons.length,
+    }
+  }))
+}, caseName ?? null)
+
+const sameBox = (a, b) => ['l', 't', 'w', 'h'].every((k) => Math.abs(a[k] - b[k]) <= TOLERANCE)
+
+// 一张静态卡自己的断言。
+function checkCard(label, m) {
+  check(m.card.w <= m.frame.w + TOLERANCE && m.card.h <= m.frame.h + TOLERANCE, `${label}: 卡片比所在的框还大 ${JSON.stringify([m.card, m.frame])}`)
+  check(m.overflowX <= TOLERANCE, `${label}: 卡片横向溢出 ${m.overflowX}`)
+  check(m.overflowY <= TOLERANCE, `${label}: 卡片自己在纵向滚动（内容撑出 ${m.overflowY}px）`)
+  check(m.scrollRegions <= 1, `${label}: 卡内有 ${m.scrollRegions} 个滚动区，只允许一个`)
+  check(m.questionInside, `${label}: 问题没有完整落在卡内`)
+  check(m.buttonsOutside.length === 0, `${label}: 按钮越出卡片 ${JSON.stringify(m.buttonsOutside)}`)
+}
+
+// 同一场景里所有卡一样大。
+function checkSameSize(label, cards) {
+  const first = cards[0]
+  for (const m of cards) check(Math.abs(m.card.w - first.card.w) <= TOLERANCE && Math.abs(m.card.h - first.card.h) <= TOLERANCE, `${label}: ${m.case}#${m.index} 与 ${first.case}#${first.index} 大小不同 ${JSON.stringify([m.card, first.card])}`)
+}
+
+const ackEnabled = () => {
+  const b = document.querySelector('[data-testid="decision-approval-ack"]')
+  return !!b && !b.disabled
+}
+const retryShown = () => !!document.querySelector('[data-testid="decision-approval-retry"]')
+const settledAfterRetry = () => {
+  const b = document.querySelector('[data-testid="decision-approval-ack"]')
+  return !!b && !b.disabled && !document.querySelector('[data-testid="decision-approval-retry"]')
+}
+
+// 答复流程：每一步都是「点一个按钮 → 等到结局出现」，前后卡片外框不变；最后点「知道了」，卡片收起，所在的框不变。
+const FLOWS = {
+  '1-approve-success': [
+    { click: 'decision-approve', until: ackEnabled },
+    { click: 'decision-approval-ack', gone: true },
+  ],
+  '2-approve-fail-retry': [
+    { click: 'decision-approve', until: retryShown },
+    { click: 'decision-approval-retry', until: settledAfterRetry },
+    { click: 'decision-approval-ack', gone: true },
+  ],
+  '3-approve-unknown': [
+    { click: 'decision-approve', until: retryShown },
+    { click: 'decision-approval-retry', until: settledAfterRetry },
+    { click: 'decision-approval-ack', gone: true },
+  ],
+  '4-dismiss': [
+    { click: 'decision-dismiss', until: ackEnabled },
+    { click: 'decision-approval-ack', gone: true },
+  ],
+  '5-decline': [
+    { click: 'decision-decline', until: ackEnabled },
+    { click: 'decision-approval-ack', gone: true },
+  ],
+}
+
+async function runFlow(page, label, name) {
+  const [first] = await measure(page, name)
+  check(!!first, `${label}: 没找到卡片`)
+  if (!first) return null
+  checkCard(`${label} 答复前`, first)
+  const steps = []
+  let n = 0
+  for (const step of FLOWS[name]) {
+    n++
+    const button = page.locator(`[data-testid="${step.click}"]`).first()
+    await button.waitFor({ state: 'visible', timeout: 10000 })
+    await button.click()
+    if (step.gone) {
+      await page.locator('[data-testid="flow-gone"]').waitFor({ timeout: 5000 }).catch(() => {})
+      const gone = await page.locator('[data-testid="flow-gone"]').count()
+      check(gone === 1, `${label} 第 ${n} 步（${step.click}）: 点「知道了」之后卡片没有收起`)
+      const frame = await page.evaluate(() => {
+        const e = document.querySelector('[data-testid="decision-frame"]')
+        const b = e.getBoundingClientRect()
+        return { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1) }
+      })
+      check(sameBox(frame, first.frame), `${label}: 卡片收起后所在的框变了 ${JSON.stringify([first.frame, frame])}`)
+      steps.push({ step: step.click, frame })
+      continue
+    }
+    // 点下去的当下（执行中）先量一次，再等到结局出现。
+    await page.waitForTimeout(150)
+    const [during] = await measure(page, name)
+    await page.waitForFunction(step.until, null, { timeout: 10000 }).catch(() => failures.push(`${label} 第 ${n} 步（${step.click}）: 等不到结局`))
+    await page.waitForTimeout(300)
+    const [after] = await measure(page, name)
+    for (const [when, m] of [['执行中', during], ['结局', after]]) {
+      if (!m) { failures.push(`${label} 第 ${n} 步（${step.click}）${when}: 卡片不在了`); continue }
+      check(sameBox(m.card, first.card), `${label} 第 ${n} 步（${step.click}）${when}: 卡片外框变了 ${JSON.stringify([first.card, m.card])}`)
+      checkCard(`${label} 第 ${n} 步（${step.click}）${when}`, m)
+    }
+    steps.push({ step: step.click, during: during?.card, after: after?.card })
+  }
+  return { before: first.card, steps }
+}
+
+try {
+  for (const lang of LANGS) for (const theme of THEMES) {
+    const tag = `${lang.name}-${theme}`
+    const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: lang.locale, colorScheme: theme })
+    const page = await ctx.newPage()
+    const consoleErrors = []
+    page.on('pageerror', (e) => consoleErrors.push(String(e)))
+    page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) consoleErrors.push(m.text()) })
+    try {
+      // approval-card：28 张静态卡，每张都要看得全、一样大。
+      await openScene(page, sceneUrl('approval-card', lang.name, theme))
+      const cards = await measure(page)
+      check(cards.length >= 28, `${tag} approval-card: 只找到 ${cards.length} 张卡`)
+      for (const m of cards) checkCard(`${tag} approval-card/${m.case}`, m)
+      if (cards.length) checkSameSize(`${tag} approval-card`, cards)
+      await page.screenshot({ path: path.join(out, `${tag}-approval-card.png`), fullPage: true })
+
+      // decision-brief：要定的点；点开依据、补充说明前后卡片外框不变。
+      await openScene(page, sceneUrl('decision-brief', lang.name, theme))
+      const briefs = await measure(page)
+      check(briefs.length >= 10, `${tag} decision-brief: 只找到 ${briefs.length} 张卡`)
+      for (const m of briefs) checkCard(`${tag} decision-brief/${m.case}#${m.index}`, m)
+      if (briefs.length) checkSameSize(`${tag} decision-brief`, briefs)
+      const caseName = '1-after-three-points'
+      const [folded] = await measure(page, caseName)
+      const figure = page.locator(`figure[data-case="${caseName}"]`)
+      for (const id of ['decision-brief-basis-toggle', 'decision-context-toggle']) {
+        const toggles = figure.locator(`[data-testid="${id}"]`)
+        const count = await toggles.count()
+        check(count > 0, `${tag} decision-brief: 没找到 ${id}`)
+        for (let i = 0; i < count; i++) await toggles.nth(i).click()
+      }
+      await page.waitForTimeout(300)
+      const [opened] = await measure(page, caseName)
+      check(!!folded && !!opened && sameBox(folded.card, opened.card), `${tag} decision-brief: 点开依据与补充说明后卡片外框变了 ${JSON.stringify([folded?.card, opened?.card])}`)
+      if (opened) checkCard(`${tag} decision-brief/${caseName} 展开后`, opened)
+      await page.screenshot({ path: path.join(out, `${tag}-decision-brief.png`), fullPage: true })
+
+      // approval-flow：五个答复流程（只在浅色下走一遍，深色只换配色、不影响布局）。
+      const flows = {}
+      if (theme === 'light') {
+        for (const name of Object.keys(FLOWS)) {
+          await openScene(page, sceneUrl('approval-flow', lang.name, theme, { case: name }))
+          flows[name] = await runFlow(page, `${tag} approval-flow/${name}`, name)
+        }
+      }
+      check(consoleErrors.length === 0, `${tag}: 控制台有报错 ${JSON.stringify(consoleErrors.slice(0, 3))}`)
+      results.push({ tag, approvalCards: cards.length, briefCards: briefs.length, brief: { folded: folded?.card, opened: opened?.card }, flows })
+    } finally {
+      await ctx.close()
+    }
+  }
+} finally {
+  await writeFile(path.join(out, 'assertions.json'), JSON.stringify({ failures, results }, null, 2))
+  await browser.close()
+}
+if (failures.length) {
+  console.error(failures.join('\n'))
+  process.exit(1)
+}
+console.log(`decision-card-geometry: ${results.length} 组全部通过`)

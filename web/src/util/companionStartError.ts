@@ -1,7 +1,6 @@
 // 陪同行动起不来时，把服务端回的码说成用户听得懂的话。新建行动页与新建会话弹框共用这一份，
 // 码只在这里翻译：认不出的码落到笼统的一句，不把码本身露出来。
-import { locale, t } from '../i18n'
-import { actionGrantMessages } from '../i18n/actionGrant'
+import { t } from '../i18n'
 import { TaskApiError } from '../api/tasks'
 import { actionErrorText } from './actionCodenameError'
 
@@ -25,8 +24,6 @@ export function companionStartErrorText(error: unknown, ctx: { agent: string; co
       return t('workflow.composer.startRateLimited')
     case 'human_identity_required':
       return t('tasks.err.humanRequired')
-    case 'no_online_machine':
-      return actionGrantMessages[locale.value].createNoOnlineMachine
     case 'demo_denied':
       return t('actionCodename.error.demo_denied')
     case 'machine_kind_not_dispatchable':

@@ -13,13 +13,15 @@ export interface ActionGrantView {
   maxMembers?: number
   used?: number
   remaining?: number
+  /** true = 机器留空签的票：派发时按「本账号自有的机器」判断，之后接入的也算；此时 machines 是此刻自有的机器，供核对。 */
+  machinesAll?: boolean
   machines: { id: string; name: string; online: boolean }[]
   agents: string[]
   tiers: string[]
   createdAt: string
 }
 
-/** 设成「不逐个问」时的范围；什么都不写 = 你已在线的电脑、智能体与任务类型不限。 */
+/** 设成「不逐个问」时的范围；什么都不写 = 你自己的所有电脑（之后接入的也算）、智能体与任务类型不限。 */
 export type ActionGrantRequest = Record<string, never>
 
 async function request(taskId: string, method: 'GET' | 'PUT' | 'DELETE', body?: ActionGrantRequest): Promise<ActionGrantView | null> {
@@ -66,6 +68,5 @@ export function actionGrantErrorText(error: unknown): string {
   const words = actionGrantMessages[locale.value]
   const code = error instanceof TaskApiError ? error.code : ''
   if (code === 'action_ended') return words.actionEnded
-  if (code === 'no_online_machine') return words.noOnlineMachine
   return words.failed
 }

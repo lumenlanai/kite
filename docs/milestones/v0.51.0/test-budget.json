@@ -1,0 +1,11 @@
+{
+  "UF": {
+    "functions": 0,
+    "lines": 440,
+    "linesNote": "统一发卡 · 网页路：vitest describe('统一发卡') +200、视觉门 decision-card-geometry 及 CI 登记 +130、C3 网页部分 +90（vitest 约 80 + 视觉门登记场景约 10）、C4 vitest 2 个 it +20，相加得 440（设计稿 §8、§12.7、§13.8）",
+    "frontend": { "groups": 2, "cases": 8 },
+    "gateScripts": {
+      "web/e2e/decision-card-geometry.mjs": 225
+    }
+  }
+}
