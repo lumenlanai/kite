@@ -126,7 +126,7 @@ func (a *App) dispatchLane(ctx context.Context, c agentCredential, raw json.RawM
 		return nil, errNotActionHost
 	}
 	// 同一个幂等键已经开过这条路的卡：原样回这张卡（含结局与重试指引），不重新校验、不再写派发记录。
-	// 主持的对话刚被自动接回、会话还没回到「进行中」时，下面带主持核对的写入会拒绝，这里先回放才不会误报 not_action_host。
+	// 主持的对话刚被自动接回、会话还没回到「进行中」时，下面写派发记录会被拒绝，这里先回放才不会误报 not_action_host。
 	replay, err := a.replayKeyedConsent(ctx, c, approvalStartMember, p.IdempotencyKey, func(ap actionApproval) bool {
 		return ap.TaskID == t.ID && ap.Payload.Start != nil && ap.Payload.Start.Lane == p.LaneKey
 	})
