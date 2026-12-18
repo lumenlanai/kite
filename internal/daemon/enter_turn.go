@@ -68,6 +68,24 @@ func (p *ProcSupervisor) armEnterTurn(sessionID, gen string, capability *atomic.
 	return ps
 }
 
+// writeTermEnterInput writes a non-paste terminal input. A bare Enter that carries a relay
+// generation is registered before the write and becomes active only once it reached the PTY.
+func (l *RelayLink) writeTermEnterInput(cmd wire.TermInput, data []byte) {
+	var ps *ptySession
+	if cmd.Generation != "" && l.noAgentTurnCap.Load() && (string(data) == "\r" || string(data) == "\n") {
+		ps = l.sup.armEnterTurn(cmd.SessionID, cmd.Generation, &l.noAgentTurnCap)
+	}
+	result := l.sup.writeTermInput(cmd, data, nil)
+	if ps == nil {
+		return
+	}
+	if result == "written" {
+		l.sup.activateEnterTurn(ps, cmd.Generation)
+	} else {
+		l.sup.dropEnterTurn(ps, cmd.Generation)
+	}
+}
+
 func (p *ProcSupervisor) activateEnterTurn(ps *ptySession, gen string) {
 	ps.enterTurn.mu.Lock()
 	defer ps.enterTurn.mu.Unlock()
@@ -190,6 +208,7 @@ func (p *ProcSupervisor) runEnterTurnCommit(ps *ptySession, turn *enterTurnRecor
 			case turn.retries < len(enterTurnRetryDelays):
 				delay := enterTurnRetryDelays[turn.retries]
 				turn.retries++
+				// poll-ok: 投递触发的额外尝试；这里只是追加失败后的有限退避，不等任何状态变化
 				time.AfterFunc(delay, func() { p.runEnterTurnCommit(ps, turn) })
 			default:
 				turn.committing = false
@@ -221,5 +240,58 @@ func (a *turnArbiter) logEnterTurn(gen, result string) {
 	enterTurnClosed.WithLabelValues(result).Inc()
 	if a.log != nil {
 		a.log.Info("terminal Enter outcome", zap.String("session", a.sessionID), zap.String("generation", gen), zap.String("result", result))
+	}
+}
+
+// rejectTurnLocked refuses a terminal fact; a refused no-agent close is counted. Caller holds a.mu.
+func (a *turnArbiter) rejectTurnLocked(fact Fact) turnObservation {
+	if fact.Code == wire.TurnDoneCodeNoAgentTurn {
+		a.logEnterTurn(fact.Generation, "rejected")
+	}
+	return turnRejected
+}
+
+// enterTurnCommittableLocked is the final check of a no-agent close: the Enter boundary is
+// still the open one and nothing confirmed an agent turn. Caller holds a.mu, so the check
+// and the commit that follows see the same confirmation state.
+func (a *turnArbiter) enterTurnCommittableLocked(gen string) bool {
+	if a.enterGen == gen && a.openGen == gen && !a.enterConfirmed {
+		return true
+	}
+	if a.enterGen == gen && a.enterConfirmed {
+		a.logEnterTurn(gen, "confirmed")
+	} else {
+		a.logEnterTurn(gen, "rejected")
+	}
+	return false
+}
+
+// settleTerminalLocked records what an accepted terminal fact leaves behind. A no-agent
+// close only clears the Enter boundary: background work and shell counts of the previous
+// agent turn stay as they were. Caller holds a.mu.
+func (a *turnArbiter) settleTerminalLocked(fact Fact, noAgent bool) {
+	if noAgent {
+		a.enterGen, a.enterConfirmed = "", false
+		return
+	}
+	a.backgroundLive = fact.Completion != nil && hasLiveBackground(fact.Completion.Background)
+	if carrierExact(a.vendor) == carrierClaudeTx && a.onShells != nil {
+		var tasks []wire.BackgroundTask
+		if fact.Completion != nil {
+			tasks = fact.Completion.Background
+		}
+		a.onShells(liveShellCount(tasks), fact.RunID, fact.Generation)
+	}
+}
+
+// noteTerminalAtLocked advances the terminal watermark that stale native opens are judged by.
+// Caller holds a.mu.
+func (a *turnArbiter) noteTerminalAtLocked(at time.Time) {
+	ms := at.UnixMilli()
+	if at.IsZero() {
+		ms = time.Now().UnixMilli()
+	}
+	if ms > a.lastTerminalAt {
+		a.lastTerminalAt = ms
 	}
 }

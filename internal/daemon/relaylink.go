@@ -421,12 +421,6 @@ type RelayLink struct {
 	remoteAgentKeepPorts map[string]map[int]bool
 }
 
-// resetCatalogsForConnection 在换连接时把两份目录标为待补读：已读到的目录与能力标记保留到下一次 hello.ack。
-func (l *RelayLink) resetCatalogsForConnection() {
-	l.mcpServices.invalidate()
-	l.conversationTools.invalidate()
-}
-
 // wireSessionSettled 把「会话起好（或起不来）」接到送达队列：窗口里等着的送达当场被叫醒，不靠 30 秒兜底。
 func (l *RelayLink) wireSessionSettled() {
 	l.sup.SetSessionSettled(l.termDeliveries.wake)
@@ -1836,26 +1830,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		}
 		l.unavailableTools.Store(hidden)
 		l.debugPages.Store(wire.HasCap(ack.Caps, wire.CapDebugTunnel))
-		servicesOffered := wire.HasCap(ack.Caps, wire.CapMCPServicesV1)
-		conversationOffered := wire.HasCap(ack.Caps, wire.CapConversationToolsV1)
-		l.mcpServices.mu.Lock()
-		servicesDropped := l.mcpServicesOffered.Swap(servicesOffered) && !servicesOffered
-		if servicesDropped {
-			l.mcpServices.dropLocked()
-		}
-		l.mcpServices.mu.Unlock()
-		l.conversationTools.mu.Lock()
-		conversationDropped := l.conversationToolsCap.Swap(conversationOffered) && !conversationOffered
-		if conversationDropped {
-			l.conversationTools.dropLocked(&l.mcpServices.changes)
-		}
-		l.conversationTools.mu.Unlock()
-		if servicesDropped || conversationDropped {
-			if drop := l.mcpServices.dropHubTools; drop != nil {
-				drop("")
-			}
-			l.mcpServices.emitAll()
-		}
+		l.applyCatalogCaps(ack.Caps)
 		l.mcpServices.linkReady()
 		l.onConvHelloAck(ack.Caps)
 		setAgentStoreCapability(wire.HasCap(ack.Caps, wire.CapAgentStoreV1))
@@ -2480,18 +2455,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 						return
 					}
 					noteTurn()
-					var ps *ptySession
-					if cmd.Generation != "" && l.noAgentTurnCap.Load() && (string(data) == "\r" || string(data) == "\n") {
-						ps = l.sup.armEnterTurn(cmd.SessionID, cmd.Generation, &l.noAgentTurnCap)
-					}
-					result := l.sup.writeTermInput(cmd, data, nil)
-					if ps != nil {
-						if result == "written" {
-							l.sup.activateEnterTurn(ps, cmd.Generation)
-						} else {
-							l.sup.dropEnterTurn(ps, cmd.Generation)
-						}
-					}
+					l.writeTermEnterInput(cmd, data)
 				}) {
 					// 输入排队满：带 requestId 的照常回执；不带的回一条限流的失败回执。
 					// 都不再发 session.error——那会写进会话历史、广播给账号的所有连接。
