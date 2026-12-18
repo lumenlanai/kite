@@ -14,5 +14,10 @@
     "gateScripts": {
       "web/e2e/decision-card-geometry.mjs": 227
     }
+  },
+  "APR": {
+    "functions": 0,
+    "lines": 49,
+    "linesNote": "已同意的卡可重试失败的指引与同键回放：TestDispatchLaneCoverageReceiptListsEachProblem 内加断言 +49（落定事件带重试指引、会话没人主持时同键再派回放原卡且不另发卡、对话里调 kite_retry_decision 能走到重试本身）"
   }
 }

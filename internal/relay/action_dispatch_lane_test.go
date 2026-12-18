@@ -169,6 +169,55 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 	if err := declare(lane); err != nil {
 		t.Fatal(err)
 	}
+	// 用户同意了卡、执行时电脑正在更新：落定事件带凭原卡重试的指引；主持的对话被自动接回、会话还没回到进行中时，
+	// 同一个键再派回放这张卡（结局与指引），不报 not_action_host，也不另发一张。
+	args["idempotencyKey"] = "coverage-card"
+	first, err := call(sessiontools.DispatchLane, args)
+	cardID, _ := decodeJournalResult(first)["decisionId"].(string)
+	if err != nil || !isApprovalRef(cardID) {
+		t.Fatalf("dispatch without a grant should ask the user: %v %v", first, err)
+	}
+	answered, _, err := a.decisions.ResolveDecision(ctx, "userA", cardID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web", time.Now())
+	card, found := a.approvalOf(cardID)
+	if err != nil || !found {
+		t.Fatalf("approve card: %v %v", err, found)
+	}
+	a.finishApprovalOutcome(ctx, answered, card, approvalFailure(hintedError{code: "machine_upgrading"}), false)
+	page, err := a.agentToolCall(ctx, localSessionAgent("userA", "sLead"), sessiontools.WaitEvents, json.RawMessage(`{"cursor":"0","wait_seconds":0}`))
+	settledHint := ""
+	events, _ := decodeJournalResult(page)["events"].([]map[string]any)
+	for _, ev := range events {
+		if detail, _ := ev["detail"].(map[string]any); ev["decisionId"] == cardID && ev["kind"] == sessiontools.EventDecisionSettled && detail != nil {
+			settledHint, _ = detail["hint"].(string)
+		}
+	}
+	if err != nil || !strings.Contains(settledHint, sessiontools.RetryDecision) {
+		t.Fatalf("settled event lacks the retry hint: %q %v", settledHint, err)
+	}
+	a.enterUnhosted(ctx, head())
+	replayed, err := call(sessiontools.DispatchLane, args)
+	receipt := decodeJournalResult(replayed)
+	outcome, _ := json.Marshal(receipt["outcome"])
+	if err != nil || receipt["decisionId"] != cardID || receipt["replayed"] != true || !strings.Contains(fmt.Sprint(receipt["hint"]), sessiontools.RetryDecision) ||
+		!strings.Contains(string(outcome), `"code":"machine_upgrading"`) || !strings.Contains(string(outcome), `"retryable":true`) {
+		t.Fatalf("same-key dispatch did not replay the card: %v %s %v", receipt, outcome, err)
+	}
+	if _, again, _ := a.actionGrants.getApproval(ctx, approvalDecisionID("userA", "session:sLead", approvalStartMember+":coverage-card#1")); again {
+		t.Fatal("same-key dispatch issued a second card")
+	}
+	a.leaveUnhosted(ctx, head())
+	// 对话里调 kite_retry_decision 走到重试本身（这里卡号不存在），不被当成没有身份的调用挡掉。
+	a.handleActionToolRequest("m1", mustFrame(t, wire.TypeActionToolRequest, wire.ActionToolRequest{ReqID: "retry", SessionID: "sLead", Method: sessiontools.MethodRetryDecision, Arguments: json.RawMessage(`{"decisionId":"ap_missing"}`)}))
+	routed := false
+	for _, frame := range collectDaemonFrames(dc) {
+		var reply wire.ActionToolResponse
+		if frame.Type == wire.TypeActionToolResponse && frame.Decode(&reply) == nil {
+			routed = reply.ReqID == "retry" && reply.ErrorCode != "" && reply.ErrorCode != "action_identity_denied"
+		}
+	}
+	if !routed {
+		t.Fatal("in-conversation retry was not routed to the retry itself")
+	}
 	if _, err := a.createActionGrant(ctx, head(), actionGrantSpec{Machines: []string{"m1"}, Agents: []string{"claude"}}, "userA", grantViaWeb, writeGrantReplace); err != nil {
 		t.Fatal(err)
 	}

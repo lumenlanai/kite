@@ -75,13 +75,44 @@ func (a *App) lookupConsent(ctx context.Context, c agentCredential, kind string,
 		if err != nil || !found {
 			return "", nil, errors.New("request_unavailable")
 		}
-		if ap.Outcome == nil || ap.Outcome.Status == "applying" || ap.Outcome.Status == "started" ||
-			ap.Outcome.Status == "applied" || ap.Outcome.Status == "unknown" {
+		if consentReplayable(ap.Outcome) {
 			markToolReplay(ctx, d.CreatedAt)
 			result := consentToolResult(d, ap, nil)
 			result["replayed"] = true
 			return id, result, nil
 		}
+	}
+}
+
+// consentReplayable：同一个幂等键再来时，这张卡仍然算数、应当原样回它——在等用户、在执行、已执行、结果未知，
+// 或者用户同意后因为可以重试的原因没执行成（凭原卡重试，不另发一张让用户再批）。
+func consentReplayable(o *actionApprovalOutcome) bool {
+	return o == nil || o.Status == "applying" || o.Status == "started" || o.Status == "applied" || o.Status == "unknown" || approvalCanRetry(o)
+}
+
+// replayKeyedConsent 在派发前的校验与写入之前，按幂等键找回仍然算数的那张卡并原样返回；没有就回 nil，调用方照常往下走。
+// same 判断卡里记的是不是同一件事（不是就不回放，让正常路径报 idempotency_key_reused）。只读，不发卡、不执行。
+func (a *App) replayKeyedConsent(ctx context.Context, c agentCredential, kind, key string, same func(actionApproval) bool) (map[string]any, error) {
+	for n := 0; ; n++ {
+		id := approvalDecisionID(c.Owner, c.ID, kind+":"+key+"#"+strconv.Itoa(n))
+		ap, found, err := a.actionGrants.getApproval(ctx, id)
+		if err != nil {
+			return nil, errors.New("request_unavailable")
+		}
+		if !found || ap.Owner != c.Owner || ap.Kind != kind || !same(ap) {
+			return nil, nil
+		}
+		if !consentReplayable(ap.Outcome) {
+			continue
+		}
+		d, found, err := a.decisions.GetDecision(ctx, c.Owner, id)
+		if err != nil || !found {
+			return nil, errors.New("request_unavailable")
+		}
+		markToolReplay(ctx, d.CreatedAt)
+		result := consentToolResult(d, ap, nil)
+		result["replayed"] = true
+		return result, nil
 	}
 }
 
@@ -99,6 +130,9 @@ func consentToolResult(d AgentDecision, ap actionApproval, preview any) map[stri
 	}
 	if ap.Outcome != nil {
 		out["outcome"] = ap.Outcome
+		if approvalCanRetry(ap.Outcome) {
+			out["hint"] = approvalRetryHint()
+		}
 	}
 	return out
 }

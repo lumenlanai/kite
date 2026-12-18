@@ -355,6 +355,9 @@ func (a *App) approvalToolResult(t AgentTask, d AgentDecision, hint string) map[
 		out["running"], out["maxConcurrent"] = ap.Payload.Running, ap.Payload.Max
 		if ap.Outcome != nil {
 			out["outcome"] = ap.Outcome
+			if approvalCanRetry(ap.Outcome) {
+				out["hint"] = approvalRetryHint()
+			}
 			switch ap.Outcome.Status {
 			case "started":
 				out["status"] = "started"
@@ -368,6 +371,9 @@ func (a *App) approvalToolResult(t AgentTask, d AgentDecision, hint string) map[
 	}
 	return out
 }
+
+// approvalRetryHint：用户已经同意、执行却因为可以重试的原因没成的卡，告诉发起方凭原卡重试，不必再请用户批一次。
+func approvalRetryHint() string { return agenttext.T(agenttext.ZH, "approval.retry_hint", nil) }
 
 const approvalWaitHint = "已转给用户决定：用 wait_events（decisionIds）或 get_decision 等结果，同意后云鸢会自动执行一次并告诉你，拒绝或到期就不执行。不要重复提交，也没有可以自己确认的凭据。"
 
@@ -510,7 +516,7 @@ func (a *App) settleMissingApproval(ctx context.Context, d AgentDecision) {
 // approvalRetryable 按结局码判断能不能重试：权限 / 校验 / 找不到记录一类是确定性失败，重试只会再失败一次。
 func approvalRetryable(code string) bool {
 	switch code {
-	case "machine_offline", "storage_unavailable", "relay_busy":
+	case "machine_offline", "machine_upgrading", "storage_unavailable", "relay_busy":
 		return true
 	}
 	return false

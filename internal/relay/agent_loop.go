@@ -775,6 +775,9 @@ func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string, outc
 			return
 		}
 		detail["outcome"] = outcome[0]
+		if approvalCanRetry(&outcome[0]) {
+			detail["hint"] = approvalRetryHint()
+		}
 		key += ":" + strconv.Itoa(outcome[0].Attempt)
 	}
 	if d.Status == decisionAnswered {
