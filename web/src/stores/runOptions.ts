@@ -69,10 +69,9 @@ export const useRunOptionsStore = defineStore('runOptions', () => {
   }
   // Snapshot sequence distinguishes an empty initial fleet from a received empty snapshot.
   const signature = computed(() => JSON.stringify(fleet.machines.map((m) => [m.id, (m.supportedAgents ?? []).map((a) => [a.name, a.version, a.modelsReadAt, a.modelsReading])]).sort()))
-  const fleetReady = computed(() => fleet.snapshotSeq > 0)
-  watch(() => (fleetReady.value ? signature.value : null), (sig, previous) => {
-    if (sig === null) return
-    if ((previous === null || previous === undefined) && !hasLoaded.value) void ensure()
+  watch(() => [fleet.snapshotSeq > 0, signature.value] as const, ([ready], previous) => {
+    if (!ready) return
+    if (!previous?.[0] && !hasLoaded.value) void ensure()
     else revalidate()
   }, { immediate: true })
   // A late response from the previous account must not repopulate this cache.
