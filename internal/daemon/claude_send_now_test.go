@@ -242,14 +242,16 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 			awaitFrame := func(accept func(wire.Frame) bool) {
 				t.Helper()
 				timeout := time.After(3 * time.Second)
+				var seen []string
 				for {
 					select {
 					case f := <-link.send:
 						if accept(f.Frame) {
 							return
 						}
+						seen = append(seen, string(f.Frame.Type)+" "+string(f.Frame.Payload))
 					case <-timeout:
-						t.Fatal("terminal/delivery frame did not arrive")
+						t.Fatalf("terminal/delivery frame did not arrive; other frames: %s", strings.Join(seen, " | "))
 					}
 				}
 			}

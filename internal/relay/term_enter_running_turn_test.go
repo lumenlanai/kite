@@ -126,7 +126,9 @@ func TestTermEnterJoinsRunningPTYTurn(t *testing.T) {
 		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, hello))
 		frames := startDaemonFrameLog(conn)
 		var ack wire.HelloAck
-		frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 3*time.Second).Decode(&ack)
+		if err := frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 3*time.Second).Decode(&ack); err != nil {
+			t.Fatal(err)
+		}
 		if !ack.OK || wire.HasCap(ack.Caps, wire.CapTurnNoAgentV1) != reliable {
 			t.Fatalf("可靠通道 %v 的 hello.ack 能力：%v", reliable, ack.Caps)
 		}

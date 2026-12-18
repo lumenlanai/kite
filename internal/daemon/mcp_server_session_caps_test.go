@@ -910,7 +910,8 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			synctest.Wait()
 			requireTools("after a directory change")
 			changed(other) // B's change must leave A's in-flight read valid.
-			otherCtx := withMCPSessionID(t.Context(), other)
+			// A handshake never joins a read, so it sees the entry as it stands before the reread.
+			otherCtx := withMCPHandshake(withMCPSessionID(t.Context(), other))
 			if _, found := s.visibleServices(otherCtx); found {
 				t.Fatal("change for an unread session inserted an empty catalog")
 			}
