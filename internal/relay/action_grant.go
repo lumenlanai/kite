@@ -370,6 +370,9 @@ func (a *App) normalizeGrantSpec(owner string, c *agentCredential, in actionGran
 		seen[id] = true
 		out.Machines = append(out.Machines, id)
 	}
+	if len(in.Machines) > 0 && len(out.Machines) == 0 {
+		return out, grantInvalid("机器列表不对。")
+	}
 	if len(out.Machines) == 0 && c != nil && len(c.Machines) > 0 {
 		for _, id := range c.Machines {
 			_, registered := a.registry.Get(id)

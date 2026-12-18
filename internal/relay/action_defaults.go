@@ -388,13 +388,20 @@ func (a *App) agentGetActionDefaults(ctx context.Context, c agentCredential, raw
 // agentSetActionDefaults：只收紧的直接写；有一项放宽就整份转成用户的一条决定，同意前什么都不写。
 // 幂等：同一个 idempotencyKey 重放——直接写过的回当时的结果（last_write_key 对得上），转成决定的回同一条决定。
 func (a *App) agentSetActionDefaults(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, sessiontools.SetActionDefaults, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalDefaultsWiden, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p struct {
 		ExpectedRevision *uint64 `json:"expectedRevision"`
 		ApprovalMode     *string `json:"approvalMode"`
 		MaxConcurrent    *int    `json:"maxConcurrent"`
-		IdempotencyKey   string  `json:"idempotencyKey"`
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil || p.ExpectedRevision == nil || strings.TrimSpace(p.IdempotencyKey) == "" || len(p.IdempotencyKey) > 120 {
+	if jsonx.DecodeStrict(input.Raw, &p) != nil || p.ExpectedRevision == nil || len(input.Key) > 120 {
 		return nil, errors.New("invalid_arguments")
 	}
 	ch := actionDefaultsChange{ApprovalMode: p.ApprovalMode, MaxConcurrent: p.MaxConcurrent}
@@ -405,8 +412,8 @@ func (a *App) agentSetActionDefaults(ctx context.Context, c agentCredential, raw
 	if caller == "" {
 		caller = "cred:" + c.ID
 	}
-	writeKey := textx.TruncRunes(caller+":"+p.IdempotencyKey, 191)
-	decisionID := approvalDecisionID(c.Owner, caller, "defaults:"+p.IdempotencyKey)
+	writeKey := textx.TruncRunes(caller+":"+input.Key, 191)
+	decisionID := approvalDecisionID(c.Owner, caller, "defaults:"+input.Key)
 	// 重放一：这个键已经转成一条给用户的决定。
 	if existing, found, err := a.decisions.GetDecision(ctx, c.Owner, decisionID); err == nil && found {
 		return a.defaultsApprovalResult(ctx, c.Owner, existing), nil
@@ -437,13 +444,8 @@ func (a *App) agentSetActionDefaults(ctx context.Context, c agentCredential, raw
 	if ch.MaxConcurrent != nil && *ch.MaxConcurrent != cur.MaxConcurrent {
 		payload.From, payload.To = cur.MaxConcurrent, *ch.MaxConcurrent
 	}
-	host, _ := a.sessions.Get(callerSessionOf(c))
 	ap := actionApproval{Kind: approvalDefaultsWiden, Payload: payload}
-	d, err := a.createApprovalDecision(ctx, c.Owner, host, decisionID, ap, defaultsWidenQuestion(payload), "")
-	if err != nil {
-		return nil, err
-	}
-	return a.defaultsApprovalResult(ctx, c.Owner, d), nil
+	return a.createConsent(ctx, c, id, input, ap, nil, map[string]any{"defaults": cur}, defaultsWidenQuestion(payload), "")
 }
 
 // defaultsApprovalResult 是交给智能体的返回：待用户决定 / 已有结果，附此刻的默认。

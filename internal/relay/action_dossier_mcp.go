@@ -703,87 +703,39 @@ func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw jso
 
 type putDocArgs struct {
 	dossierTarget
-	Path              string  `json:"path"`
-	Kind              string  `json:"kind"`
-	Content           *string `json:"content"`
-	LocalPath         string  `json:"localPath"`
-	UploadID          string  `json:"uploadId"`
-	ExpectedRevision  *uint64 `json:"expectedRevision"`
-	ExpectedVersion   *int    `json:"expectedVersion,omitempty"`
-	ConfirmationToken string  `json:"confirmationToken"`
+	Path             string  `json:"path"`
+	Kind             string  `json:"kind"`
+	Content          *string `json:"content"`
+	LocalPath        string  `json:"localPath"`
+	UploadID         string  `json:"uploadId"`
+	ExpectedRevision *uint64 `json:"expectedRevision"`
+	ExpectedVersion  *int    `json:"expectedVersion,omitempty"`
+}
+
+const approvalDossierChange = "dossier_change"
+
+type frozenDossierChange struct {
+	Tool     string               `json:"tool"`
+	TaskID   string               `json:"taskId"`
+	Revision uint64               `json:"revision"`
+	Doc      *putDocArgs          `json:"doc,omitempty"`
+	Binding  *ActionBinding       `json:"binding,omitempty"`
+	Removal  *ActionCriterionRef  `json:"removal,omitempty"`
+	Refs     []ActionCriterionRef `json:"refs"`
 }
 
 func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, sessiontools.PutActionDoc, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalDossierChange, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p putDocArgs
-	if jsonx.DecodeStrictMax(raw, &p, dossierArgMaxBytes) != nil {
+	if jsonx.DecodeStrictMax(input.Raw, &p, dossierArgMaxBytes) != nil {
 		return nil, errInvalidArguments
-	}
-	write := func(taskID string, q putDocArgs, actor dossierActor) (any, error) {
-		var content []byte
-		switch {
-		case q.UploadID != "" && q.Content == nil:
-			data, err := a.takeDocUpload(c.Owner, callerSessionOf(c), q.UploadID)
-			if err != nil {
-				return nil, err
-			}
-			content = data
-		case q.Content != nil && q.UploadID == "":
-			content = []byte(*q.Content)
-		default:
-			return nil, errInvalidArguments
-		}
-		kind := q.Kind
-		if kind == "" {
-			kind = docKindOf(q.Path)
-		}
-		if !validDocKind(kind) {
-			return nil, errInvalidArguments
-		}
-		doc, rev, err := a.putActionDoc(ctx, c.Owner, actor, taskID, q.Path, kind, content, q.ExpectedRevision, q.ExpectedVersion)
-		if err != nil {
-			// 要预览的先留着（确认时还要用）；其余失败（拒收、冲突、越权…）这份暂存没有用了，马上放掉名额。
-			// daemon 每次调用都会重新上传，不会复用旧的 uploadId。
-			if q.UploadID != "" && !errors.Is(err, errNeedsConfirm) {
-				a.dropDocUpload(c.Owner, q.UploadID)
-			}
-			if errors.Is(err, errActionNotWritable) && actor.Kind == dossierActorSession {
-				if session, ok := a.sessions.Get(actor.ID); ok && session.TaskID == taskID && session.TaskLane != "" {
-					return nil, hintedError{code: "dossier_not_writable", hint: agenttext.T(a.agentLocaleOf(actor.ID), "dossier.member_path", agenttext.P{"lane": session.TaskLane, "prefix": agenttext.T(agenttext.ZH, "dossier.report_prefix", nil)})}
-				}
-			}
-			return nil, err
-		}
-		if q.UploadID != "" {
-			a.dropDocUpload(c.Owner, q.UploadID)
-		}
-		usage, err := a.dossierUsage(ctx, c.Owner, taskID)
-		if err != nil {
-			return nil, err
-		}
-		out := map[string]any{"status": "written", "actionId": taskID, "doc": viewActionFile(doc), "dossierRevision": rev, "dossier": usage}
-		var warnings []string
-		if usage.State == "near" || usage.State == "full" {
-			warnings = append(warnings, "dossier_near_full")
-		}
-		if usage.EssentialBytes > usage.LimitBytes/2 {
-			warnings = append(warnings, "dossier_essential_large")
-		}
-		if len(warnings) > 0 {
-			out["warnings"] = warnings
-		}
-		return out, nil
-	}
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.Codename != "" || p.Path != "" || p.Kind != "" || p.Content != nil || p.LocalPath != "" || p.UploadID != "" || p.ExpectedRevision != nil || p.ExpectedVersion != nil {
-			return nil, errConfirmTokenOnly
-		}
-		return a.dossierConfirm(ctx, c, sessiontools.PutActionDoc, p.ConfirmationToken, func(_ string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			var q putDocArgs
-			if jsonx.DecodeStrictMax(spec.Args, &q, dossierArgMaxBytes) != nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			return write(spec.TaskID, q, actor)
-		})
 	}
 	if p.LocalPath != "" {
 		return nil, hintedError{code: "local_path_unavailable", hint: "localPath 只有对话内的本地 MCP 能用（由那台电脑上的 daemon 读文件上传）；远程调用请把文本放进 content（≤ 512 KB）。"}
@@ -798,7 +750,7 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	out, err := write(t.ID, p, a.dossierActorOf(c))
+	out, err := a.writeMCPActionDoc(ctx, c, t.ID, p, a.dossierActorOf(c))
 	if err == nil {
 		return out, nil
 	}
@@ -807,11 +759,171 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 		return nil, err
 	}
 	p.dossierTarget = dossierTarget{ActionID: t.ID}
-	stored, _ := json.Marshal(p)
-	return a.dossierPreview(ctx, c, sessiontools.PutActionDoc, actionDossierPreview{TaskID: t.ID, Args: stored}, map[string]any{
-		"codename": t.Codename, "path": p.Path, "reasons": reasons,
-		"next": "这个文件已经定稿。用人话告诉用户：要改哪份文件、为什么改；覆盖会写出新版本，旧版本仍然保留。用户明确同意后只带 confirmationToken 再调一次。",
-	})
+	current, exists, err := a.dossier.GetDoc(ctx, c.Owner, t.ID, p.Path, 0)
+	if err != nil {
+		return nil, errors.New("request_unavailable")
+	}
+	version := 0
+	if exists {
+		version = current.Version
+	}
+	if p.ExpectedVersion == nil {
+		p.ExpectedVersion = &version
+	}
+	if p.ExpectedRevision == nil {
+		p.ExpectedRevision = &t.DossierRev
+	}
+	frozen := frozenDossierChange{Tool: sessiontools.PutActionDoc, TaskID: t.ID, Revision: *p.ExpectedRevision, Doc: &p}
+	return a.requestDossierChangeApproval(ctx, c, t, id, input, frozen,
+		map[string]any{"codename": t.Codename, "path": p.Path, "reasons": reasons, "version": version})
+}
+
+func (a *App) writeMCPActionDoc(ctx context.Context, c agentCredential, taskID string, args putDocArgs, actor dossierActor) (any, error) {
+	content, err := a.mcpActionDocContent(c, args)
+	if err != nil {
+		return nil, err
+	}
+	kind := args.Kind
+	if kind == "" {
+		kind = docKindOf(args.Path)
+	}
+	if !validDocKind(kind) {
+		return nil, errInvalidArguments
+	}
+	doc, rev, err := a.putActionDoc(ctx, c.Owner, actor, taskID, args.Path, kind, content, args.ExpectedRevision, args.ExpectedVersion)
+	if err != nil {
+		if args.UploadID != "" && !actor.Confirmed && !errors.Is(err, errNeedsConfirm) {
+			a.dropDocUpload(c.Owner, args.UploadID)
+		}
+		if errors.Is(err, errActionNotWritable) && actor.Kind == dossierActorSession {
+			if session, ok := a.sessions.Get(actor.ID); ok && session.TaskID == taskID && session.TaskLane != "" {
+				return nil, hintedError{code: "dossier_not_writable", hint: agenttext.T(a.agentLocaleOf(actor.ID), "dossier.member_path", agenttext.P{"lane": session.TaskLane, "prefix": agenttext.T(agenttext.ZH, "dossier.report_prefix", nil)})}
+			}
+		}
+		return nil, err
+	}
+	if args.UploadID != "" && !actor.Confirmed {
+		a.dropDocUpload(c.Owner, args.UploadID)
+	}
+	usage, err := a.dossierUsage(ctx, c.Owner, taskID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"status": "written", "actionId": taskID, "doc": viewActionFile(doc), "dossierRevision": rev, "dossier": usage}
+	var warnings []string
+	if usage.State == "near" || usage.State == "full" {
+		warnings = append(warnings, "dossier_near_full")
+	}
+	if usage.EssentialBytes > usage.LimitBytes/2 {
+		warnings = append(warnings, "dossier_essential_large")
+	}
+	if len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
+	return out, nil
+}
+
+func (a *App) mcpActionDocContent(c agentCredential, args putDocArgs) ([]byte, error) {
+	switch {
+	case args.UploadID != "" && args.Content == nil:
+		return a.takeDocUpload(c.Owner, callerSessionOf(c), args.UploadID)
+	case args.Content != nil && args.UploadID == "":
+		return []byte(*args.Content), nil
+	}
+	return nil, errInvalidArguments
+}
+
+func (a *App) requestDossierChangeApproval(ctx context.Context, c agentCredential, t AgentTask, id string, input consentInput,
+	frozen frozenDossierChange, preview map[string]any) (any, error) {
+	payload := actionApprovalPayload{Kind: approvalDossierChange, Subject: t.Title, Variant: "binding"}
+	question := "要修改「" + t.Title + "」的项目和达成条件引用吗？"
+	if frozen.Doc != nil {
+		payload.Variant = "doc"
+		payload.UploadID = frozen.Doc.UploadID
+		question = "要更新「" + t.Title + "」的档案 " + frozen.Doc.Path + " 吗？"
+	} else if frozen.Binding == nil {
+		payload.Variant = "criterion_refs"
+	}
+	ap := actionApproval{Kind: approvalDossierChange, TaskID: t.ID, Payload: payload}
+	return a.createConsent(ctx, c, id, input, ap, frozen, preview, question, "")
+}
+
+func (a *App) executeDossierChangeApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenDossierChange](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	initiator := ap.Payload.Initiator
+	caller := agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines}
+	actor := a.dossierActorOf(caller)
+	actor.Confirmed = true
+	task, err := a.loadCodenameTask(ctx, d.Owner, frozen.TaskID)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	if task.DossierRev != frozen.Revision {
+		return approvalFailure(errors.New("preview_stale"))
+	}
+	switch {
+	case frozen.Doc != nil:
+		content, readErr := a.mcpActionDocContent(caller, *frozen.Doc)
+		if readErr != nil {
+			return approvalFailure(readErr)
+		}
+		kind := frozen.Doc.Kind
+		if kind == "" {
+			kind = docKindOf(frozen.Doc.Path)
+		}
+		_, _, err = a.putActionDoc(ctx, d.Owner, actor, task.ID, frozen.Doc.Path, kind, content, frozen.Doc.ExpectedRevision, frozen.Doc.ExpectedVersion)
+	case frozen.Binding != nil:
+		_, _, err = a.changeActionBindingWithCriteria(ctx, d.Owner, actor, task.ID, frozen.Revision, *frozen.Binding, false, &frozen.Refs)
+	case frozen.Removal != nil:
+		_, _, err = a.removeActionCriterionRef(ctx, d.Owner, actor, task.ID, &frozen.Revision, *frozen.Removal)
+	default:
+		_, _, err = a.setActionCriterionRefs(ctx, d.Owner, actor, task.ID, frozen.Revision, frozen.Refs)
+	}
+	if errors.Is(err, errDossierConflict) {
+		return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: "conflict"}
+	}
+	if err != nil {
+		return approvalFailure(a.dossierMCPError(err))
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": task.ID}}
+}
+
+func (a *App) reconcileDossierChangeApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenDossierChange](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	t, err := a.loadCodenameTask(ctx, d.Owner, frozen.TaskID)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	var equal bool
+	if frozen.Doc != nil {
+		caller := agentCredential{ID: ap.Payload.Initiator.ID, Owner: d.Owner}
+		content, err := a.mcpActionDocContent(caller, *frozen.Doc)
+		if err != nil {
+			return approvalFailure(err), true
+		}
+		current, found, err := a.dossier.GetDoc(ctx, d.Owner, t.ID, frozen.Doc.Path, 0)
+		if err != nil {
+			return actionApprovalOutcome{}, false
+		}
+		equal = found && bytes.Equal(current.Content, content)
+	} else {
+		governance, err := governanceOf(t)
+		if err != nil {
+			return actionApprovalOutcome{}, false
+		}
+		equal = slices.Equal(governance.CriterionRefs, frozen.Refs) &&
+			(frozen.Binding == nil || digest.JSON(governance.Binding) == digest.JSON(*frozen.Binding))
+	}
+	if equal {
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": t.ID}}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 // ── 启动 / 续接 / 换主持 ─────────────────────────────────────────────────────
@@ -1190,6 +1302,14 @@ func (a *App) dropDocUpload(owner, id string) {
 	a.docUploadMu.Lock()
 	delete(a.docUploads, a.docUploadKey(owner, id))
 	a.docUploadMu.Unlock()
+}
+
+func (a *App) pinDocUpload(owner, id string, expires time.Time) {
+	a.docUploadMu.Lock()
+	defer a.docUploadMu.Unlock()
+	if upload := a.docUploads[a.docUploadKey(owner, id)]; upload != nil && upload.expires.Before(expires) {
+		upload.expires = expires
+	}
 }
 
 // ── start_session 的 lane ──────────────────────────────────────────────

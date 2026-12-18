@@ -14,7 +14,6 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
-	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -52,6 +51,7 @@ type actionApprovalPayload struct {
 	Frozen      json.RawMessage            `json:"frozen,omitempty"`
 	MachineIDs  []string                   `json:"machineIds,omitempty"`
 	Subject     string                     `json:"subject,omitempty"`
+	UploadID    string                     `json:"uploadId,omitempty"`
 	Variant     string                     `json:"variant,omitempty"`
 	Facts       []ext.DecisionApprovalFact `json:"facts,omitempty"`
 	Group       *groupApprovalPayload      `json:"group,omitempty"`
@@ -292,6 +292,9 @@ func (a *App) createApprovalDecision(ctx context.Context, owner string, host Ses
 		markToolReplay(ctx, d.CreatedAt)
 		return d, nil
 	}
+	if ap.Payload.UploadID != "" {
+		a.pinDocUpload(owner, ap.Payload.UploadID, expires)
+	}
 	a.reviews.Add(req, host.Agent)
 	if host.ID != "" {
 		a.streamToWeb(host.ID, wire.TypeReviewRequest, req)
@@ -369,28 +372,10 @@ func (a *App) approvalToolResult(t AgentTask, d AgentDecision, hint string) map[
 const approvalWaitHint = "已转给用户决定：用 wait_events（decisionIds）或 get_decision 等结果，同意后云鸢会自动执行一次并告诉你，拒绝或到期就不执行。不要重复提交，也没有可以自己确认的凭据。"
 
 // requestRaiseApproval：智能体想把上限调高，生成给用户的决定（同一件事已经在等就回同一条）。
-func (a *App) requestRaiseApproval(ctx context.Context, c agentCredential, t AgentTask, from, to int) (any, error) {
-	if list, err := a.decisions.ListDecisions(ctx, t.Owner, true, 200); err == nil {
-		for _, d := range list {
-			if !isApprovalRef(d.ID) {
-				continue
-			}
-			if ap, ok := a.approvalOf(d.ID); ok && ap.Kind == approvalRaiseLimit && ap.TaskID == t.ID && ap.Payload.To == to {
-				return a.approvalToolResult(t, d, approvalWaitHint), nil
-			}
-		}
-	}
-	host, ok := a.sessions.Get(t.MainSessionID)
-	if !ok {
+func (a *App) requestRaiseApproval(ctx context.Context, c agentCredential, t AgentTask, id string, input consentInput, from, to int) (any, error) {
+	if _, ok := a.sessions.Get(t.MainSessionID); !ok {
 		return nil, hintedError{code: "action_has_no_host", hint: "这个会话现在没有主持的对话，没法把请求转给用户；让用户在云鸢会话页直接调整。"}
 	}
-	random, err := ids.Random("")
-	if err != nil {
-		return nil, errors.New("request_unavailable")
-	}
-	// action_approvals.decision_id is VARCHAR(64); a prefixed 64-character
-	// random value would be silently truncated by INSERT IGNORE.
-	id := approvalIDPrefix + random[:60]
 	load, loadErr := a.actionLoad(ctx, t, "")
 	if loadErr != nil {
 		return nil, loadErr
@@ -400,11 +385,8 @@ func (a *App) requestRaiseApproval(ctx context.Context, c agentCredential, t Age
 		Kind: approvalRaiseLimit, TaskID: t.ID, ActionTitle: t.Title, Host: callerSessionOf(c), From: from, To: to, Running: running, Max: from,
 	}}
 	question := fmt.Sprintf("会话「%s」想把同时在跑的成员上限从 %d 个成员调到 %d 个成员（现在在跑 %d 个成员）。同意吗？", trimLine(t.Title), from, to, running)
-	d, err := a.createApprovalDecision(ctx, t.Owner, host, id, ap, question, "")
-	if err != nil {
-		return nil, err
-	}
-	return a.approvalToolResult(t, d, approvalWaitHint), nil
+	preview := map[string]any{"actionId": t.ID, "running": running, "from": from, "to": to}
+	return a.createConsent(ctx, c, id, input, ap, nil, preview, question, "")
 }
 
 // requestStartApproval：行动主对话想开成员，但需要用户逐个决定。
@@ -551,6 +533,16 @@ func (a *App) runApproval(ctx context.Context, d AgentDecision, ap actionApprova
 			}
 			ap.Outcome = &actionApprovalOutcome{Status: "applying", Attempt: 1}
 			sweep = false
+		} else if sweep {
+			claimed, err := a.actionGrants.claimApprovalReconcile(ctx, ap)
+			if err != nil || !claimed {
+				return
+			}
+			if !approvalDefinition(ap.Kind).Idempotent || ap.Kind == approvalMachineUpdate && ap.Payload.Variant == "skip" {
+				outcome.Status, outcome.Retryable = "unknown", true
+				a.finishApprovalOutcome(ctx, d, ap, outcome, true)
+				return
+			}
 		}
 		var settle bool
 		outcome, settle = a.executeConsent(ctx, d, ap, sweep)
@@ -562,54 +554,60 @@ func (a *App) runApproval(ctx context.Context, d AgentDecision, ap actionApprova
 }
 
 type approvalKindDef struct {
-	Run       func(*App, context.Context, AgentDecision, actionApproval) (actionApprovalOutcome, bool)
-	Reconcile func(*App, context.Context, AgentDecision, actionApproval) (actionApprovalOutcome, bool)
+	Idempotent bool
+	Run        func(*App, context.Context, AgentDecision, actionApproval) (actionApprovalOutcome, bool)
+	Reconcile  func(*App, context.Context, AgentDecision, actionApproval) (actionApprovalOutcome, bool)
 }
 
 func approvalDefinition(kind string) approvalKindDef {
 	switch kind {
 	case approvalRaiseLimit:
-		return approvalKindDef{Run: knownApprovalResult((*App).executeRaiseApproval)}
+		return approvalKindDef{Run: knownApprovalResult((*App).executeRaiseApproval), Reconcile: (*App).reconcileRaiseApproval}
 	case approvalDefaultsWiden:
-		return approvalKindDef{Run: knownApprovalResult((*App).executeDefaultsApproval)}
+		return approvalKindDef{Run: knownApprovalResult((*App).executeDefaultsApproval), Reconcile: (*App).reconcileDefaultsApproval}
 	case approvalGroupAddMember:
-		return approvalKindDef{Run: knownApprovalResult((*App).groupApprovalExecute), Reconcile: (*App).reconcileGroupApproval}
+		return approvalKindDef{Idempotent: true, Run: knownApprovalResult((*App).groupApprovalExecute), Reconcile: (*App).reconcileGroupApproval}
 	case approvalDispatchGrant:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeDispatchGrantApproval), Reconcile: (*App).reconcileDispatchGrantApproval}
 	case approvalActionLaunch:
-		return approvalKindDef{Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval}
+		return approvalKindDef{Idempotent: true, Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval}
 	case approvalActionResume:
-		return approvalKindDef{Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval}
+		return approvalKindDef{Idempotent: true, Run: (*App).executeActionStartApproval, Reconcile: (*App).reconcileActionStartApproval}
 	case approvalMachineRestart:
-		return approvalKindDef{Run: knownApprovalResult((*App).executeRestartApproval), Reconcile: (*App).reconcileRestartApproval}
+		return approvalKindDef{Idempotent: true, Run: knownApprovalResult((*App).executeRestartApproval), Reconcile: (*App).reconcileRestartApproval}
 	case approvalMachineUpdate:
-		return approvalKindDef{Run: knownApprovalResult((*App).executeMachineUpdateApproval), Reconcile: (*App).reconcileMachineUpdateApproval}
+		return approvalKindDef{Idempotent: true, Run: knownApprovalResult((*App).executeMachineUpdateApproval), Reconcile: (*App).reconcileMachineUpdateApproval}
 	case approvalMachineSettings:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeMachineSettingsApproval), Reconcile: (*App).reconcileMachineSettingsApproval}
 	case approvalAgentInstall:
-		return approvalKindDef{Run: knownApprovalResult((*App).executeAgentInstallApproval), Reconcile: (*App).reconcileAgentInstallApproval}
+		return approvalKindDef{Idempotent: true, Run: knownApprovalResult((*App).executeAgentInstallApproval), Reconcile: (*App).reconcileAgentInstallApproval}
 	case approvalDispatchPolicy:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeDispatchPolicyApproval), Reconcile: (*App).reconcileDispatchPolicyApproval}
 	case approvalCompanionStart:
-		return approvalKindDef{Run: knownApprovalResult((*App).executeCompanionStartApproval), Reconcile: (*App).reconcileCompanionStartApproval}
+		return approvalKindDef{Idempotent: true, Run: knownApprovalResult((*App).executeCompanionStartApproval), Reconcile: (*App).reconcileCompanionStartApproval}
 	case approvalActionEnd:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeActionEndApproval), Reconcile: (*App).reconcileActionEndApproval}
 	case approvalActionHandoff:
-		return approvalKindDef{Run: (*App).executeHandoffApproval, Reconcile: (*App).reconcileHandoffApproval}
+		return approvalKindDef{Idempotent: true, Run: (*App).executeHandoffApproval, Reconcile: (*App).reconcileHandoffApproval}
 	case approvalSessionStart:
-		return approvalKindDef{Run: (*App).executeSessionStartApproval, Reconcile: (*App).reconcileSessionStartApproval}
+		return approvalKindDef{Idempotent: true, Run: (*App).executeSessionStartApproval, Reconcile: (*App).reconcileSessionStartApproval}
 	case approvalSessionClose:
-		return approvalKindDef{Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval}
+		return approvalKindDef{Idempotent: true, Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval}
 	case approvalSessionRemove:
-		return approvalKindDef{Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval}
+		return approvalKindDef{Idempotent: true, Run: knownApprovalResult((*App).executeSessionControlApproval), Reconcile: (*App).reconcileSessionControlApproval}
 	case approvalActionAdopt:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeActionAdoptApproval), Reconcile: (*App).reconcileActionAdoptApproval}
 	case approvalBotDelete:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeBotDeleteApproval), Reconcile: (*App).reconcileBotDeleteApproval}
 	case approvalSSHServer:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeSSHServerApproval), Reconcile: (*App).reconcileSSHServerApproval}
+	case approvalDossierChange:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeDossierChangeApproval), Reconcile: (*App).reconcileDossierChangeApproval}
+	case approvalMachinePurpose:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeMachinePurposeApproval), Reconcile: (*App).reconcileMachinePurposeApproval}
 	case approvalStartMember:
 		return approvalKindDef{
+			Idempotent: true,
 			Run: func(a *App, ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
 				return a.executeStartApproval(ctx, d, ap, false)
 			},
@@ -653,9 +651,6 @@ func (a *App) finishApprovalOutcome(ctx context.Context, d AgentDecision, ap act
 	if outcome.At.IsZero() {
 		outcome.At = time.Now().UTC()
 	}
-	if outcome.Status == "failed" && !outcome.Retryable {
-		outcome.Retryable = approvalRetryable(outcome.Code)
-	}
 	if outcome.SessionID != "" && outcome.Receipt == nil {
 		outcome.Receipt = map[string]string{"sessionId": outcome.SessionID}
 	}
@@ -675,6 +670,9 @@ func (a *App) finishApprovalOutcome(ctx context.Context, d AgentDecision, ap act
 	}
 	if !changed {
 		return
+	}
+	if ap.Payload.UploadID != "" && !approvalCanRetry(&outcome) {
+		a.dropDocUpload(d.Owner, ap.Payload.UploadID)
 	}
 	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID, Result: "approval_" + outcome.Status,
 		Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, outcome.Code, outcome.SessionID)})
@@ -704,6 +702,29 @@ func (a *App) executeRaiseApproval(ctx context.Context, d AgentDecision, ap acti
 	}
 	out.Status, out.Max = "applied", ap.Payload.To
 	return out
+}
+
+func (a *App) reconcileRaiseApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	current, _, err := a.actionGrants.limitOf(ctx, ap.TaskID)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if current == ap.Payload.To {
+		return actionApprovalOutcome{Status: "applied", Max: current}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+}
+
+func (a *App) reconcileDefaultsApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	current, err := a.actionGrants.getDefaults(ctx, d.Owner)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if (ap.Payload.Mode == "" || ap.Payload.Mode == current.ApprovalMode) &&
+		(ap.Payload.To == 0 || ap.Payload.To == current.MaxConcurrent) {
+		return actionApprovalOutcome{Status: "applied", Max: current.MaxConcurrent}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 // executeStartApproval 执行「用户同意开成员」。settle=false：结果还不确定，不记结果、留给对账。
@@ -750,7 +771,7 @@ func (a *App) executeStartApproval(ctx context.Context, d AgentDecision, ap acti
 	})
 	// A processing claim has no outcome yet; only a sweep may reconcile it.
 	if err != nil && approvalErrCode(err) != codeCommandInProgress {
-		out.Status, out.Code = "failed", approvalErrCode(err)
+		out = approvalFailure(err)
 		var full hintedError
 		if errors.As(err, &full) && full.code == codeActionConcurrencyFull {
 			load, _ := a.actionLoad(ctx, t, "")
@@ -779,6 +800,45 @@ func (a *App) executeStartApproval(ctx context.Context, d AgentDecision, ap acti
 		return out, false
 	}
 	return a.reconcileStartApproval(ctx, d, ap, run)
+}
+
+func (s *actionGrantStore) claimApprovalReconcile(ctx context.Context, ap actionApproval) (bool, error) {
+	var won bool
+	write := func(ctx context.Context) error {
+		now := time.Now().UTC()
+		if s.db != nil {
+			result, err := s.db.ExecContext(ctx, `UPDATE action_approvals
+				SET outcome_json=JSON_SET(outcome_json,'$.at',?)
+				WHERE decision_id=? AND JSON_UNQUOTE(JSON_EXTRACT(outcome_json,'$.status'))='applying'
+				  AND COALESCE(JSON_EXTRACT(outcome_json,'$.attempt')+0,0)=?
+				  AND JSON_UNQUOTE(JSON_EXTRACT(outcome_json,'$.at'))=?`,
+				now.Format(time.RFC3339Nano), ap.DecisionID, ap.Outcome.Attempt, ap.Outcome.At.UTC().Format(time.RFC3339Nano))
+			if err != nil {
+				return err
+			}
+			count, err := result.RowsAffected()
+			won = count == 1
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		current, exists := s.approvals[ap.DecisionID]
+		if exists && current.Outcome != nil && current.Outcome.Status == "applying" &&
+			current.Outcome.Attempt == ap.Outcome.Attempt && current.Outcome.At.Equal(ap.Outcome.At) {
+			next := *current.Outcome
+			next.At = now
+			current.Outcome = &next
+			s.approvals[ap.DecisionID] = current
+			won = true
+		}
+		return nil
+	}
+	if s.approvalEntity != nil {
+		err := s.approvalEntity.Write(ctx, ap.DecisionID, write)
+		return won, err
+	}
+	err := write(ctx)
+	return won, err
 }
 
 // reconcileStartApproval 对账一个「同意了、但派发结果不确定」的开成员：按稳定的会话号看数据库——
@@ -811,7 +871,12 @@ func (a *App) reconcileStartApproval(ctx context.Context, d AgentDecision, ap ac
 	if time.Since(ap.CreatedAt) < 2*approvalSweepAfter {
 		return out, false
 	}
-	_ = a.sessionCommands.forget(ctx, sessionCommandID(d.Owner, run.Key))
+	if err := a.checkApprovalInitiator(ctx, ap); err != nil {
+		return approvalFailure(err), true
+	}
+	if err := a.sessionCommands.forget(ctx, sessionCommandID(d.Owner, run.Key)); err != nil {
+		return actionApprovalOutcome{}, false
+	}
 	return a.executeStartApproval(ctx, d, ap, false)
 }
 

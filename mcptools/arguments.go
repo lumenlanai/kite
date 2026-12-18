@@ -44,6 +44,11 @@ func IsConsentTool(name string) bool {
 		InstallAgent, UpdateDispatchPolicy, StartCompanion, EndAction, HandoffTask, AdoptActionMembers, GroupCreate,
 		GroupUpdateMembers, AddSSHServer, UpdateSSHServer, SetSSHServerState, RemoveSSHServer, BotDelete, "kite_update_machine_settings":
 		return true
+	case PutActionDoc, BindActionProject, UnbindActionProject, AddActionCriteriaRefs, RemoveActionCriterionRef:
+		return true
+	case "kite_update_machine_purpose", "kite_delete_machine_purpose", "kite_set_machine_purposes",
+		SetActionConcurrency, SetActionDefaults:
+		return true
 	}
 	return false
 }

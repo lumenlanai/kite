@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 
 	"github.com/lumenlanai/kite/kit/jsonx"
@@ -13,19 +12,26 @@ import (
 
 type criterionRefsArgs struct {
 	dossierTarget
-	ExpectedRevision  *uint64  `json:"expectedRevision,omitempty"`
-	Include           []string `json:"include,omitempty"`
-	ProjectID         string   `json:"projectId,omitempty"`
-	MilestoneID       string   `json:"milestoneId,omitempty"`
-	Codes             []string `json:"codes,omitempty"`
-	Code              string   `json:"code,omitempty"`
-	All               bool     `json:"all,omitempty"`
-	ConfirmationToken string   `json:"confirmationToken,omitempty"`
+	ExpectedRevision *uint64  `json:"expectedRevision,omitempty"`
+	Include          []string `json:"include,omitempty"`
+	ProjectID        string   `json:"projectId,omitempty"`
+	MilestoneID      string   `json:"milestoneId,omitempty"`
+	Codes            []string `json:"codes,omitempty"`
+	Code             string   `json:"code,omitempty"`
+	All              bool     `json:"all,omitempty"`
 }
 
 func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, tool string, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, tool, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalDossierChange, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p criterionRefsArgs
-	if jsonx.DecodeStrictMax(raw, &p, dossierArgMaxBytes) != nil {
+	if jsonx.DecodeStrictMax(input.Raw, &p, dossierArgMaxBytes) != nil {
 		return nil, errInvalidArguments
 	}
 	apply := func(p criterionRefsArgs, actor dossierActor) (any, error) {
@@ -122,8 +128,12 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 			result, view, err = a.setActionCriterionRefs(ctx, c.Owner, actor, t.ID, expected, refs)
 		}
 		if bindingNeedsConfirm(err) {
-			original, _ := json.Marshal(p)
-			return a.dossierPreview(ctx, c, tool, actionDossierPreview{TaskID: t.ID, Args: original}, map[string]any{"criterionRefs": refs, "reason": "scope_change_requires_decision"})
+			frozen := frozenDossierChange{Tool: tool, TaskID: t.ID, Revision: expected, Refs: refs}
+			if tool == sessiontools.RemoveActionCriterionRef {
+				frozen.Removal = &ActionCriterionRef{ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Code: p.Code}
+			}
+			return a.requestDossierChangeApproval(ctx, c, t, id, input, frozen,
+				map[string]any{"criterionRefs": refs, "reason": "scope_change_requires_decision"})
 		}
 		if err != nil {
 			return nil, err
@@ -139,18 +149,6 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 			out["criterionRefs"] = view.Governance.CriterionRefs
 		}
 		return out, nil
-	}
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.Codename != "" || p.ExpectedRevision != nil || len(p.Include) > 0 || p.ProjectID != "" || p.MilestoneID != "" || len(p.Codes) > 0 || p.Code != "" || p.All {
-			return nil, errConfirmTokenOnly
-		}
-		return a.dossierConfirm(ctx, c, tool, p.ConfirmationToken, func(_ string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			var original criterionRefsArgs
-			if json.Unmarshal(spec.Args, &original) != nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			return apply(original, actor)
-		})
 	}
 	return apply(p, a.dossierActorOf(c))
 }

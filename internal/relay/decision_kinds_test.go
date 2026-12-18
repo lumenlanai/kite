@@ -206,7 +206,9 @@ func TestRaiseApprovalApprovedAppliesMySQL(t *testing.T) {
 		_, _ = pg.db.Exec("DELETE FROM action_approvals WHERE task_id=?", id)
 		_, _ = pg.db.Exec("DELETE FROM agent_task_concurrency WHERE task_id=?", id)
 	})
-	result, err := a.requestRaiseApproval(ctx, agentCredential{ID: "session:sLead", Source: "session", Owner: "userA"}, task, 2, 6)
+	caller := agentCredential{ID: "session:sLead", Source: "session", Owner: "userA"}
+	raw, _ := json.Marshal(map[string]any{"actionId": task.ID, "maxConcurrent": 6})
+	result, err := a.agentSetActionConcurrency(ctx, caller, raw)
 	if err != nil {
 		t.Fatal(err)
 	}

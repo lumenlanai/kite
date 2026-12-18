@@ -34,7 +34,7 @@ func (a *App) consentToolInput(ctx context.Context, c agentCredential, tool stri
 		delete(fields, "idempotencyKey")
 	}
 	raw, _ = json.Marshal(fields)
-	fingerprint := digest.SHA256Hex(string(raw))
+	fingerprint := digest.JSON([]string{tool, string(raw)})
 	if key = strings.TrimSpace(key); key == "" {
 		derived, err := a.derivedKeys.resolve(ctx, c.Owner, c.ID, tool, fingerprint)
 		if err != nil {
@@ -155,7 +155,10 @@ func approvalFailure(err error) actionApprovalOutcome {
 	switch code {
 	case "version_conflict", "handoff_conflict", "grant_changed", "settings_changed_since_preview", errPolicyConflict:
 		out.Code, out.Cause = "preview_stale", code
+	case "machine.offline":
+		out.Code, out.Cause = "machine_offline", code
 	}
+	out.Retryable = approvalRetryable(out.Code)
 	return out
 }
 

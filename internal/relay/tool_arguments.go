@@ -14,6 +14,11 @@ func checkToolArguments(tools []sessiontools.Tool, name, sessionID string, raw j
 	return sessiontools.CheckToolArguments(tools, name, sessionID, raw, transport...)
 }
 func toolArgumentDetail(err error) json.RawMessage {
+	switch err.Error() {
+	case "confirmation_moved", "idempotency_key_reused":
+		raw, _ := json.Marshal(map[string]any{"error": err.Error(), "code": err.Error(), "retryable": false})
+		return raw
+	}
 	var moved *sessiontools.MovedMCPOpError
 	if errors.As(err, &moved) {
 		raw, _ := json.Marshal(map[string]any{"error": moved.Error(), "code": moved.Error(), "use": moved.Use, "retryable": false})

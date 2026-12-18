@@ -20,12 +20,19 @@ type bindActionArgs struct {
 	RobinProjectID     string         `json:"robinProjectId,omitempty"`
 	Binding            *ActionBinding `json:"binding,omitempty"`
 	ExpectedRevision   *uint64        `json:"expectedRevision,omitempty"`
-	ConfirmationToken  string         `json:"confirmationToken,omitempty"`
 }
 
 func (a *App) bindAction(ctx context.Context, c agentCredential, tool string, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, tool, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalDossierChange, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p bindActionArgs
-	if jsonx.DecodeStrict(raw, &p) != nil {
+	if jsonx.DecodeStrict(input.Raw, &p) != nil {
 		return nil, errInvalidArguments
 	}
 	apply := func(p bindActionArgs, actor dossierActor) (any, error) {
@@ -73,7 +80,10 @@ func (a *App) bindAction(ctx context.Context, c agentCredential, tool string, ra
 		}
 		result, view, err := a.changeActionBindingWithCriteria(ctx, c.Owner, actor, t.ID, *p.ExpectedRevision, *p.Binding, p.IncludeAllCriteria)
 		if bindingNeedsConfirm(err) {
-			return a.dossierPreview(ctx, c, tool, actionDossierPreview{TaskID: t.ID, Args: raw}, map[string]any{"binding": view.Governance.Binding, "criteria": view.Criteria, "reason": "scope_change_requires_decision"})
+			frozen := frozenDossierChange{Tool: tool, TaskID: t.ID, Revision: *p.ExpectedRevision,
+				Binding: &view.Governance.Binding, Refs: view.Governance.CriterionRefs}
+			return a.requestDossierChangeApproval(ctx, c, t, id, input, frozen,
+				map[string]any{"binding": view.Governance.Binding, "criteria": view.Criteria, "reason": "scope_change_requires_decision"})
 		}
 		if err != nil {
 			return nil, err
@@ -92,18 +102,6 @@ func (a *App) bindAction(ctx context.Context, c agentCredential, tool string, ra
 			out["criterionRefs"] = view.Governance.CriterionRefs
 		}
 		return out, nil
-	}
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.Codename != "" || p.Binding != nil || p.ExpectedRevision != nil || p.RobinProjectID != "" || p.IncludeAllCriteria || len(p.Include) > 0 {
-			return nil, errInvalidArguments
-		}
-		return a.dossierConfirm(ctx, c, tool, p.ConfirmationToken, func(_ string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			var original bindActionArgs
-			if json.Unmarshal(spec.Args, &original) != nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			return apply(original, actor)
-		})
 	}
 	return apply(p, a.dossierActorOf(c))
 }
