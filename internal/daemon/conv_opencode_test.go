@@ -217,6 +217,14 @@ func TestOpenCodeBridge(t *testing.T) {
 			return !st.loading && done()
 		})
 	}
+	// A change sealed while an acknowledged batch is still in pending freezes its items again ahead of the Rebuild.
+	settled := func(st *convStream) {
+		eventually("acknowledged batch not settled", func() bool {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			return len(st.settled) == 0 && st.settling == 0 && len(st.pending) == 0
+		})
+	}
 	nextFrame := func(link *RelayLink, typ wire.Type, into any) {
 		t.Helper()
 		for timeout := time.After(5 * time.Second); ; {
@@ -403,6 +411,7 @@ func TestOpenCodeBridge(t *testing.T) {
 		withRestart = append(withRestart, wire.ConvSeqID{Seq: input.Item.Seq, Ver: input.Item.Ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(input.Item.ID)))})
 	}
 	ackBatch(batch)
+	settled(restarted.convStream)
 	// Renumbered with a failed export, the old generation stays until an export drops the two restart items.
 	failures := make(chan error, 1)
 	failures <- fmt.Errorf("export failed")
@@ -522,6 +531,7 @@ func TestOpenCodeBridge(t *testing.T) {
 	var normal, rebuild wire.ConvIngest
 	nextFrame(failingLink, wire.TypeConvIngest, &normal)
 	failing.convStream.onAck(wire.ConvIngestAck{Batch: normal.Batch, Result: "ok", Through: normal.Through})
+	settled(failing.convStream)
 	st := failing.openCodeConv
 	st.export = func(context.Context, string) ([]byte, error) { return nil, fmt.Errorf("export failed") }
 	failing.acceptOpenCodeConv(meta.archiveID, nil, true)
@@ -551,6 +561,7 @@ func TestOpenCodeBridge(t *testing.T) {
 	racing.convStream.onState(wire.ConvStreamState{SessionID: racing.sessionID, State: "live"})
 	nextFrame(failingLink, wire.TypeConvIngest, &normal)
 	racing.convStream.onAck(wire.ConvIngestAck{Batch: normal.Batch, Result: "ok", Through: normal.Through})
+	settled(racing.convStream)
 	racing.openCodeConv.export = func(context.Context, string) ([]byte, error) { return nil, fmt.Errorf("export failed") }
 	racing.acceptOpenCodeConv(meta.archiveID, nil, true)
 	nextFrame(failingLink, wire.TypeConvIngest, &rebuild)
