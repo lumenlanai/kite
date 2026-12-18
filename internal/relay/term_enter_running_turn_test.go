@@ -7,6 +7,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -15,6 +16,8 @@ import (
 func TestTermEnterJoinsRunningPTYTurn(t *testing.T) {
 	a := newTestApp()
 	sid := "s_00000000-0000-4000-8000-0000000000e2"
+	a.authn.Issue("m1", MachineScope{})
+	a.authn.BindOwner("m1", "u")
 	session := startNonLegacySession(t, a, "m1", sid)
 	if a.termEnterJoinsRunningTurn(sid) {
 		t.Fatal("就绪时回车照常开一轮，不该走「并入本轮」")
@@ -40,10 +43,23 @@ func TestTermEnterJoinsRunningPTYTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _, _ := a.buildHistoryWindow(wire.SessionHistoryWindowRequest{SessionID: sid})
-	done := wire.TurnDone{SessionID: sid, RunID: session.RunID, Generation: first.Generation, Code: wire.TurnDoneCodeNoAgentTurn}
+	// 带一句摘要：撤掉提前返回时，站内通知与派出方事件都会各多一条。
+	done := wire.TurnDone{SessionID: sid, RunID: session.RunID, Generation: first.Generation, Code: wire.TurnDoneCodeNoAgentTurn, Message: "MCP 已重连"}
 	inbox := TerminalInboxEvent{MachineID: "m1", SessionID: sid, DeliveryID: "enter-local", Frame: mustFrame(t, wire.TypeTurnDone, done)}
+	counts := func() (notices, events int) {
+		list, err := a.notify.Store().(notify.LocalCenterStore).List(t.Context(), "u", notify.CategorySession, "", 100)
+		agentEvents, eventsErr := a.agentEvents.ListAgentEvents(t.Context(), "u", 0, 100)
+		if err != nil || eventsErr != nil {
+			t.Fatal(err, eventsErr)
+		}
+		return len(list), len(agentEvents)
+	}
+	noticesBefore, eventsBefore := counts()
 	if err := a.applyReliableTurnDone(t.Context(), inbox); err != nil {
 		t.Fatal(err)
+	}
+	if notices, events := counts(); notices != noticesBefore || events != eventsBefore {
+		t.Fatalf("本地命令结束不该通知或记智能体轮次：通知 %d→%d，事件 %d→%d", noticesBefore, notices, eventsBefore, events)
 	}
 	got, _ = a.sessions.Get(sid)
 	if got.Phase != wire.PhaseReady || got.Code != "" || got.PhaseFailure != nil {

@@ -23,6 +23,9 @@ var enterTurnRetryDelays = [...]time.Duration{200 * time.Millisecond, time.Secon
 type enterTurnState struct {
 	mu     sync.Mutex
 	record *enterTurnRecord
+	// beforeCommit is a test seam between the projection check and the arbiter commit.
+	// It is set before the session receives input and is nil in production.
+	beforeCommit func()
 }
 
 // All mutable fields are guarded by the owning PTY's enterTurn.mu.
@@ -179,6 +182,9 @@ func (p *ProcSupervisor) runEnterTurnCommit(ps *ptySession, turn *enterTurnRecor
 			a.logEnterTurn(turn.gen, "projection_running")
 			return
 		}
+	}
+	if ps.enterTurn.beforeCommit != nil {
+		ps.enterTurn.beforeCommit()
 	}
 
 	fact := Fact{Kind: FactTurnSucceeded, Code: wire.TurnDoneCodeNoAgentTurn, Source: "process",

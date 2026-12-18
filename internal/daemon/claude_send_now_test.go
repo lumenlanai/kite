@@ -284,6 +284,7 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 			rows := bytes.Split(bytes.TrimSpace(transcript), []byte("\n"))
 			time.Sleep(2 * time.Millisecond) // Ensure the transcript time follows the initial arbiter watermark.
 			at := time.Now().UTC()
+			injected := make(chan struct{})
 			prompt := []byte(`{"type":"user","uuid":"fresh-user","promptId":"fresh-prompt","message":{"role":"user","content":"a real prompt"}}`)
 			switch scenario {
 			case "prompt before local":
@@ -299,17 +300,12 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 			case "rejected":
 				arb.DropEnterTurn(gen)
 			case "confirmation wins commitment":
-				// The final arbitration check must reject a fact even if a submitter has
-				// already passed its projection check and has no current leaf confirmation.
-				if _, state := ps.convProj.CurrentTurn(); state == wire.ConvTurnRunning {
-					t.Fatal("unexpected running projection")
+				// A confirmation that lands after the committer passed its projection check
+				// must still win: the arbiter rejects the close under the same lock.
+				ps.enterTurn.beforeCommit = func() {
+					sup.confirmEnterTurn(sid)
+					close(injected)
 				}
-				arb.ConfirmEnterTurn(run)
-				result := arb.observePrompt(Fact{Kind: FactTurnSucceeded, Code: wire.TurnDoneCodeNoAgentTurn, Source: "process", RunID: run, SessionID: sid, Generation: gen}, "")
-				if result != turnRejected || appends.Load() != 0 {
-					t.Fatalf("confirmation did not win arbitration: %v", result)
-				}
-				return
 			}
 
 			fallback := make(chan wire.TermDeliver, 3)
@@ -351,6 +347,13 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 				}
 				if appends.Load() != 0 {
 					t.Fatalf("rejected or unconfirmed input attempted a terminal append: %d", appends.Load())
+				}
+				if scenario == "confirmation wins commitment" {
+					select {
+					case <-injected:
+					default:
+						t.Fatal("the committer never reached the commit after its projection check")
+					}
 				}
 				return
 			}
