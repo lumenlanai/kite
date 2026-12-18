@@ -125,18 +125,18 @@ func TestExclusiveSelector(t *testing.T) {
 		}
 	}
 
-	var launch argcheck.Tool
+	var dossier argcheck.Tool
 	for _, registered := range sessiontools.DossierTools() {
-		if registered.Name == sessiontools.LaunchAction {
-			launch = registered.Arguments()
+		if registered.Name == sessiontools.UpdateActionDossier {
+			dossier = registered.Arguments()
 			break
 		}
 	}
-	if launch.Name == "" {
-		t.Fatal("kite_launch_action is missing from the registry")
+	if dossier.Name == "" {
+		t.Fatal("kite_update_action_dossier is missing from the registry")
 	}
 
-	_, _, err := argcheck.Check(launch, argcheck.CallerFacts{}, json.RawMessage(`{"actionId":"tk_x","confirmationToken":"ct_x"}`))
+	_, _, err := argcheck.Check(dossier, argcheck.CallerFacts{}, json.RawMessage(`{"actionId":"tk_x","confirmationToken":"ct_x"}`))
 	if err == nil || err.Problems[0].Issue != "one_of" {
 		t.Fatalf("expected one_of for mixed preview and confirmation arguments, got %+v", err)
 	}
@@ -147,16 +147,16 @@ func TestExclusiveSelector(t *testing.T) {
 	if !strings.Contains(err.Message(), "确认时只带 confirmationToken，不要同时带其它字段") {
 		t.Fatal(err.Message())
 	}
-	if _, _, retryErr := argcheck.Check(launch, argcheck.CallerFacts{}, example); retryErr != nil {
+	if _, _, retryErr := argcheck.Check(dossier, argcheck.CallerFacts{}, example); retryErr != nil {
 		t.Fatalf("confirmation example failed argument checking: %s", retryErr.Message())
 	}
 
-	_, _, err = argcheck.Check(launch, argcheck.CallerFacts{}, json.RawMessage(`{}`))
+	_, _, err = argcheck.Check(dossier, argcheck.CallerFacts{}, json.RawMessage(`{}`))
 	if err == nil || err.Problems[0].Issue != "one_of" {
 		t.Fatalf("expected one_of for empty arguments, got %+v", err)
 	}
 	example, _ = json.Marshal(err.Example)
-	if string(example) != `{"actionId":"…"}` {
+	if string(example) != `{"actionId":"tk_example","expectedRevision":0,"ops":[{"op":"set_brief","text":"…"}]}` {
 		t.Fatalf("preview example = %s", example)
 	}
 }
