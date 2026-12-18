@@ -278,19 +278,22 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	otherMachine := credential
 	otherMachine.Machines = []string{"m-elsewhere"}
 	removeArgs := json.RawMessage(`{"sessionId":"` + removed + `"}`)
-	removePreview, err := a.agentToolCall(ctx, credential, sessiontools.Remove, removeArgs)
-	if err != nil || removePreview.(map[string]any)["status"] != "confirmation_required" {
-		t.Fatalf("remove preview: %v %v", removePreview, err)
+	removeCard, err := a.agentToolCall(ctx, credential, sessiontools.Remove, removeArgs)
+	removeID, _ := decodeJournalResult(removeCard)["decisionId"].(string)
+	if err != nil || decodeJournalResult(removeCard)["status"] != "user_decision_required" || removeID == "" {
+		t.Fatalf("remove card: %v %v", removeCard, err)
 	}
 	if _, ok := a.sessions.Get(removed); !ok {
-		t.Fatal("remove preview archived the member before confirmation")
+		t.Fatal("remove card archived the member before the user agreed")
 	}
-	removeTicket, _ := json.Marshal(map[string]any{"confirmationToken": removePreview.(map[string]any)["confirmationToken"]})
-	for _, args := range []json.RawMessage{removeTicket, removeArgs, removeTicket} {
-		out, err := a.agentToolCall(ctx, credential, sessiontools.Remove, args)
-		if err != nil || out.(map[string]any)["status"] != "archived" || out.(map[string]any)["sessionId"] != removed {
-			t.Fatalf("remove action member: %v %v", out, err)
-		}
+	if _, _, err := a.finishDecision(ctx, owner, removeID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if ap, _ := a.approvalOf(removeID); ap.Outcome == nil || ap.Outcome.Status != "applied" {
+		t.Fatalf("remove outcome: %+v", ap.Outcome)
+	}
+	if again, err := a.agentToolCall(ctx, credential, sessiontools.Remove, removeArgs); err != nil || decodeJournalResult(again)["decisionId"] != removeID {
+		t.Fatalf("repeat remove: %v %v", again, err)
 	}
 	for _, denied := range []agentCredential{guestCredential, otherMachine} {
 		if out, err := a.agentToolCall(ctx, denied, sessiontools.Remove, removeArgs); err == nil || err.Error() != "not_found" {
@@ -304,10 +307,11 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 
 	caller := localSessionAgent(owner, host)
 	out, err := a.agentEndActionTool(ctx, caller, json.RawMessage(`{"summary":"所有记录应保留"}`))
-	if err != nil || out.(map[string]any)["status"] != "confirmation_required" {
-		t.Fatalf("end_action preview = %v, err=%v", out, err)
+	endID, _ := decodeJournalResult(out)["decisionId"].(string)
+	if err != nil || decodeJournalResult(out)["status"] != "user_decision_required" || endID == "" {
+		t.Fatalf("end_action card = %v, err=%v", out, err)
 	}
-	preview := out.(map[string]any)
+	preview, _ := decodeJournalResult(out)["preview"].(map[string]any)
 	var effects []struct{ SessionID, Effect string }
 	raw, err := json.Marshal(preview["sessions"])
 	if err != nil || json.Unmarshal(raw, &effects) != nil {
@@ -340,9 +344,11 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 			}
 		}
 	}()
-	ticket, _ := json.Marshal(map[string]any{"confirmationToken": preview["confirmationToken"]})
-	if out, err := a.agentEndActionTool(ctx, caller, ticket); err != nil || out.(map[string]any)["status"] != "ended" {
-		t.Fatalf("end_action confirm = %v, err=%v", out, err)
+	if _, _, err := a.finishDecision(ctx, owner, endID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if ap, _ := a.approvalOf(endID); ap.Outcome == nil || ap.Outcome.Status != "applied" {
+		t.Fatalf("end_action outcome: %+v", ap.Outcome)
 	}
 	select {
 	case <-closed:

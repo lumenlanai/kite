@@ -262,7 +262,7 @@ func TestRetryFailedApprovalAppliesOnce(t *testing.T) {
 	if _, _, err := a.decisions.ResolveDecision(ctx, d.Owner, d.ID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web", now); err != nil {
 		t.Fatal(err)
 	}
-	ap := actionApproval{DecisionID: d.ID, Owner: d.Owner, TaskID: id, Kind: approvalRaiseLimit, Payload: actionApprovalPayload{To: 6}, CreatedAt: now, Outcome: &actionApprovalOutcome{Status: "failed", Code: "request_unavailable", Retryable: true, At: now}}
+	ap := actionApproval{DecisionID: d.ID, Owner: d.Owner, TaskID: id, Kind: approvalRaiseLimit, Payload: actionApprovalPayload{From: a.actionMaxConcurrent(ctx, id), To: 6}, CreatedAt: now, Outcome: &actionApprovalOutcome{Status: "failed", Code: "request_unavailable", Retryable: true, At: now}}
 	if err := a.actionGrants.putApproval(ctx, ap); err != nil {
 		t.Fatal(err)
 	}

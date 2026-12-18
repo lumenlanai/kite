@@ -892,14 +892,15 @@ func TestStartSessionStandaloneStaysOutOfCallerAction(t *testing.T) {
 				t.Fatal(err)
 			}
 			m := decodeJournalResult(result)
-			if m["status"] == "confirmation_required" {
-				result, err = call(map[string]any{"confirmationToken": m["confirmationToken"]})
-				if err != nil {
+			sid, _ := m["sessionId"].(string)
+			if card, _ := m["decisionId"].(string); card != "" {
+				if _, _, err := a.finishDecision(ctx, "userA", card, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
 					t.Fatal(err)
 				}
-				m = decodeJournalResult(result)
+				if ap, found := a.approvalOf(card); found && ap.Outcome != nil {
+					sid = ap.Outcome.SessionID
+				}
 			}
-			sid, _ := m["sessionId"].(string)
 			child, ok := a.sessions.Get(sid)
 			if !ok || !child.Running {
 				t.Fatalf("start result: %v", m)

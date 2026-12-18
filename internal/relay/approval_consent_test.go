@@ -41,7 +41,7 @@ func TestConsentLaunchActionRunsOnce(t *testing.T) {
 			}
 			router := gin.New()
 			router.POST("/v1/mcp", func(c *gin.Context) {
-				c.Set("identity", Identity{Actor: owner})
+				c.Set("identity", Identity{Actor: owner, Kind: credentialWeb})
 				if entry == "credential" {
 					c.Set("agentCredential", ext.AgentCredential(credential))
 				}
@@ -49,7 +49,7 @@ func TestConsentLaunchActionRunsOnce(t *testing.T) {
 			})
 			router.POST("/v1/decisions/:id/answer", func(c *gin.Context) {
 				c.Set(ext.CtxActor, owner)
-				c.Set("identity", Identity{Actor: owner})
+				c.Set("identity", Identity{Actor: owner, Kind: credentialWeb})
 				a.postDecisionAnswer(c)
 			})
 			call := func(raw json.RawMessage) (map[string]any, string) {
@@ -177,13 +177,13 @@ func TestConsentRestartRunsFrozenPlan(t *testing.T) {
 	}
 	router := gin.New()
 	router.POST("/v1/mcp", func(c *gin.Context) {
-		c.Set("identity", Identity{Actor: owner})
+		c.Set("identity", Identity{Actor: owner, Kind: credentialWeb})
 		c.Set("agentCredential", ext.AgentCredential(caller))
 		a.postSessionMCP(c)
 	})
 	router.POST("/v1/decisions/:id/answer", func(c *gin.Context) {
 		c.Set(ext.CtxActor, owner)
-		c.Set("identity", Identity{Actor: owner})
+		c.Set("identity", Identity{Actor: owner, Kind: credentialWeb})
 		a.postDecisionAnswer(c)
 	})
 	call := func(tool string) *httptest.ResponseRecorder {
@@ -261,7 +261,7 @@ func TestConsentStaleTable(t *testing.T) {
 		router := gin.New()
 		router.POST("/v1/decisions/:id/answer", func(c *gin.Context) {
 			c.Set(ext.CtxActor, owner)
-			c.Set("identity", Identity{Actor: owner})
+			c.Set("identity", Identity{Actor: owner, Kind: credentialWeb})
 			a.postDecisionAnswer(c)
 		})
 		w := httptest.NewRecorder()

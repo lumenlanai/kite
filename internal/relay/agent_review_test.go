@@ -94,7 +94,7 @@ func TestReviewBriefAnswerAndOldFrame(t *testing.T) {
 	})
 	router.POST("/v1/decisions/:id/answer", func(c *gin.Context) {
 		c.Set(ext.CtxActor, owner)
-		c.Set("identity", Identity{Actor: owner})
+		c.Set("identity", Identity{Actor: owner, Kind: credentialWeb})
 		a.postDecisionAnswer(c)
 	})
 	mcpCall := func(name, args string) json.RawMessage {

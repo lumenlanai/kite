@@ -89,7 +89,7 @@ func (s *actionGrantStore) insertApprovalDecision(ctx context.Context, d AgentDe
 	if err != nil {
 		return AgentDecision{}, false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := insertAgentDecision(ctx, tx, d); err != nil {
 		if !actionRuntimeDuplicate(err) {
 			return AgentDecision{}, false, err

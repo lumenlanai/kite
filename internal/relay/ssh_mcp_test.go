@@ -46,17 +46,19 @@ func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 	if len(page.Servers) != 0 {
 		t.Fatal("preview created a server")
 	}
-	token, _ := preview.(map[string]any)["confirmationToken"].(string)
-	args, err := json.Marshal(map[string]string{"confirmationToken": token})
-	if err != nil || token == "" {
-		t.Fatal("preview lacks confirmation")
+	cardID, _ := decodeJournalResult(preview)["decisionId"].(string)
+	if cardID == "" {
+		t.Fatalf("add did not produce a card: %v", preview)
 	}
-	confirmed, err := a.agentToolCall(ctx, caller, sessiontools.AddSSHServer, args)
-	if err != nil {
+	if _, _, err := a.finishDecision(ctx, actor, cardID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.agentToolCall(ctx, caller, sessiontools.AddSSHServer, args); err != nil {
-		t.Fatalf("confirm retry was not idempotent: %v", err)
+	confirmed, _ := a.approvalOf(cardID)
+	if confirmed.Outcome == nil || confirmed.Outcome.Status != "applied" {
+		t.Fatalf("add outcome: %+v", confirmed.Outcome)
+	}
+	if again, err := a.agentToolCall(ctx, caller, sessiontools.AddSSHServer, add); err != nil || decodeJournalResult(again)["decisionId"] != cardID {
+		t.Fatalf("repeated add was not the same card: %v %v", again, err)
 	}
 	sshFixtureRequest(t, router, http.MethodGet, wire.SSHServersPath, nil, http.StatusOK, &page)
 	if len(page.Servers) != 1 {
