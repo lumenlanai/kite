@@ -197,7 +197,7 @@ func TestSessionAgentInstallTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	pendingDecision("s-host", "host-granted")
-	if confirm := call("s-host", "kite_group_create", map[string]any{"confirmationToken": "self-confirmed"}); confirm.ErrorCode != "invalid_arguments" {
+	if confirm := call("s-host", "kite_group_create", map[string]any{"confirmationToken": "self-confirmed"}); confirm.ErrorCode != "confirmation_moved" {
 		t.Fatalf("main conversation confirmed its own request: %+v", confirm)
 	}
 	for _, tc := range []struct {

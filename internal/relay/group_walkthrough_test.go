@@ -214,7 +214,7 @@ func TestGroupWalkthroughViaMCP(t *testing.T) {
 		}
 	}
 	call(moderatorSession, "kite_group_update_members", gin.H{
-		"groupId": groupID, "add": gin.H{"new": []gin.H{{"machineId": frozenMachine, "tier": "group"}}},
+		"groupId": groupID, "add": gin.H{"new": []gin.H{{"machineId": frozenMachine, "agent": "claude", "tier": "group"}}},
 	}, &tierCard)
 	mcpCheck.Equal(t, "user_decision_required", tierCard.Status)
 	mcpCheck.Len(t, tierCard.Preview.Members, 1)
