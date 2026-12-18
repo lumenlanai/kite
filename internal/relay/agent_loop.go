@@ -794,7 +794,7 @@ func (a *App) storeLoopEventContext(parent context.Context, owner, kind string, 
 }
 
 func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string) {
-	detail := map[string]any{"status": d.Status, "question": textx.TruncRunes(d.Question, 200)}
+	detail := a.decisionEventDetail(d)
 	if d.Status == decisionAnswered {
 		detail["answer"] = d.Answer
 		detail["answeredBy"] = d.ResolvedBy
