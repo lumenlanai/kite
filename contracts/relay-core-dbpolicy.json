@@ -1037,6 +1037,11 @@
     "Home": "cl",
     "CrossCut": [
       {
+        "File": "approval_entity_ca2.go",
+        "Kind": "read",
+        "Note": "审批卡与决定同一事务写入，重复卡号时读回原决定；清扫查已结算但缺事件的卡"
+      },
+      {
         "File": "agent_loop_store.go",
         "Kind": "read",
         "Note": "存量横切引用；按所属路落实上下文标记"
@@ -1098,6 +1103,11 @@
     "Note": "不缓存(流水)；正常；保留",
     "Home": "cl",
     "CrossCut": [
+      {
+        "File": "approval_entity_ca2.go",
+        "Kind": "read",
+        "Note": "清扫查已结算但缺 decision.settled 事件的审批卡，补发一次"
+      },
       {
         "File": "agent_loop_store.go",
         "Kind": "read",
