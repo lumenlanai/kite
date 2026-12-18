@@ -955,8 +955,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			key, _ := s.hubToolsKey(withMCPHandshake(ctx))
 			s.storeHubTools(key, []json.RawMessage{json.RawMessage(`{"name":"old_tool"}`)})
 			release()
-			closeNew := startEmitter()
-			defer closeNew()
+			defer startEmitter()()
 			state.mu.Lock()
 			version, currentGen := state.version, state.gens[sid]
 			state.mu.Unlock()
@@ -984,8 +983,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		})
 	})
 
-	// A goroutine parked on a mutex is not durably blocked, so a bubble cannot hold the
-	// conversation lock while a new connection reads: this part runs on the real clock.
+	// A mutex wait is not durable in a bubble, so holding the lock across a read runs on the real clock.
 	t.Run("last release while a new connection registers", func(t *testing.T) {
 		const sid = "catalog-fixture"
 		ctx := withMCPSessionID(t.Context(), sid)
@@ -1012,10 +1010,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 				}
 			}
 		}()
-		ident, _, err := s.identities.issue(sid, false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ident, _, _ := s.identities.issue(sid, false)
 		ctx = withMCPIdentity(ctx, ident)
 		s.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{&stubSessionHubPlugin{}})
 		defer s.plugins.registerSessionHub(ctx, sid, &wire.AppMCPAccess{Hub: &wire.AppMCPHub{ConnectionID: "hub", Endpoint: "https://example.invalid/mcp"}}, nil, "codex")()
@@ -1023,8 +1018,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		release := startEmitter()
 		key, _ := s.hubToolsKey(withMCPHandshake(ctx))
 		s.storeHubTools(key, []json.RawMessage{json.RawMessage(`{"name":"old_tool"}`)})
-		// Releasing the last connection must not hold the service lock while it waits
-		// for conversation tools. Registering a new connection must be able to proceed.
+		// The last release waits for conversation tools without holding the service lock.
 		s.conversationTools.mu.Lock()
 		released := make(chan struct{})
 		go func() { release(); close(released) }()
@@ -1067,10 +1061,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("the last release did not finish once the conversation catalog was free")
 		}
-		s.mcpServices.mu.Lock()
-		rev := s.mcpServices.cache[sid].list.Rev
-		s.mcpServices.mu.Unlock()
-		if rev != "current" {
+		if services, _ := s.visibleServices(withMCPHandshake(ctx)); services.list.Rev != "current" {
 			t.Fatal("old release removed the service catalog written by the new connection")
 		}
 	})

@@ -181,7 +181,15 @@ func (c *claudeImpl) feed(p *Projection, line []byte, off, end int64) {
 		case "compact_boundary":
 			p.clearCompactingLocked()
 		case "local_command":
-			if !c.pairLocalCommand(p, r.UUID, r.Content, at, off) {
+			// 本地命令的输出也会写成这种记录：与用户记录同一口径产出本地命令事实，不看配对结果。
+			echo := strings.TrimSpace(r.Content)
+			live := !p.replaying && !p.st.muted && !p.opt.Child && at >= p.opt.ReportFrom
+			if live && p.opt.UserFactSink != nil &&
+				(strings.HasPrefix(echo, "<local-command-stdout>") || strings.HasPrefix(echo, "<local-command-stderr>")) {
+				p.userFacts = append(p.userFacts, UserFact{Kind: UserFactLocalCommand, AtMs: at})
+			}
+			c.pairLocalCommand(p, r.UUID, r.Content, at, off)
+			if !isClaudeLocalCommand(r.Content) {
 				p.unknown("system:" + r.Subtype)
 			}
 		case "turn_duration":
