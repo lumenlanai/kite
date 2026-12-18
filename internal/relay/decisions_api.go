@@ -180,7 +180,7 @@ func (a *App) postDecisionAnswer(c *gin.Context) {
 		return
 	}
 	f, _ := wire.NewFrame(wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: id, Answer: req.Answer})
-	if !a.resolveSessionReview(actor, f, a.decisionViaOfRequest(c)) {
+	if !a.resolveSessionReview(actor, f, a.decisionViaOfRequest(c), true) {
 		// 并发里被别处先答 / 撤下了，或这一刻不允许送达（凭据失效）：如实回现状。
 		if current, ok, _ := a.decisions.GetDecision(c.Request.Context(), actor, id); ok && !current.pending() {
 			c.JSON(http.StatusConflict, gin.H{"error": "decision_not_pending", "decision": a.decisionViewOf(current)})
@@ -357,6 +357,9 @@ func (a *App) dismissProposalDecision(c *gin.Context, actor, id string) {
 // postDecisionRetry 重试一条用户已同意、但执行失败的审批卡（EF §E1）。
 // 与 MCP 的 retry_decision 共用 retryApproval；不可重试的返回 409，让网页按码显示原因。
 func (a *App) postDecisionRetry(c *gin.Context) {
+	if !a.requireDecisionUser(c) {
+		return
+	}
 	actor, err := a.resolveWebActor(c)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})

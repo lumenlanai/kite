@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/internal/cnworkday"
-	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -326,18 +325,24 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			raw, _ := json.Marshal(args)
 			var result any
 			if confirmed {
-				cred := agentCredential{ID: "preview-credential", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}}
-				eff, e := a.resolveDispatch(ctx, "userA", "m-model", dispatchRequest{Tier: "design", Agent: "claude"})
-				if e != nil {
+				// 智能体发起、用户在卡上同意：按发起时的档位起对话，之后改档位不影响它。
+				cred := agentCredential{ID: "preview-credential", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}, ExpiresAt: time.Now().Add(time.Hour)}
+				if e := a.agentAuth.createCredential(ctx, cred); e != nil {
 					t.Fatal(e)
 				}
-				args.Agent, args.Model, args.Effort, args.Tier = eff.Agent, eff.Model, eff.Effort, ""
-				token := "confirmed-tier-preview"
-				if e = a.storeAgentPreview(ctx, digest.SHA256Hex(token), agentStartPreview{Credential: cred.ID, Expires: a.agentAuth.now().Add(time.Minute), Args: args, Resolved: &eff}); e != nil {
+				card, e := a.agentStart(ctx, cred, raw)
+				id, _ := decodeJournalResult(card)["decisionId"].(string)
+				if e != nil || id == "" {
+					t.Fatalf("start card: %v %v", card, e)
+				}
+				if _, _, e := a.finishDecision(ctx, "userA", id, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); e != nil {
 					t.Fatal(e)
 				}
-				confirm, _ := json.Marshal(map[string]any{"confirmationToken": token})
-				result, err = a.agentStart(ctx, cred, confirm)
+				ap, _ := a.approvalOf(id)
+				if ap.Outcome == nil || ap.Outcome.Status != "started" || ap.Outcome.SessionID == "" {
+					t.Fatalf("start outcome: %+v", ap.Outcome)
+				}
+				result = map[string]any{"sessionId": ap.Outcome.SessionID}
 			} else {
 				result, err = a.sessionToolWrite(ctx, "userA", sessiontools.Start, raw)
 			}
@@ -345,11 +350,11 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				t.Fatal(err)
 			}
 			receipt := result.(map[string]any)
-			if receipt["permissionMode"] != wire.PermissionMode("acceptEdits") || receipt["canReceiveSecrets"] != true {
+			sid, _ := receipt["sessionId"].(string)
+			if !confirmed && (receipt["permissionMode"] != wire.PermissionMode("acceptEdits") || receipt["canReceiveSecrets"] != true) {
 				t.Fatalf("tool receipt lost permission mode: %+v", receipt)
 			}
-			sid, _ := receipt["sessionId"].(string)
-			if receipt["origin"] != origin || origin != wire.RuntimeOriginAgentDefault && (receipt["modelApplied"] != true || receipt["effortApplied"] != true) {
+			if !confirmed && (receipt["origin"] != origin || origin != wire.RuntimeOriginAgentDefault && (receipt["modelApplied"] != true || receipt["effortApplied"] != true)) {
 				t.Fatalf("tool receipt lost selection: %+v", receipt)
 			}
 			select {
@@ -622,6 +627,10 @@ func TestStartPreviewWarnsAtDeepSeekPeakHours(t *testing.T) {
 				t.Fatal(err)
 			}
 			m := decodeJournalResult(result)
+			if preview, ok := m["preview"].(map[string]any); ok && !tc.lane {
+				// 起对话发卡：高峰提示写在卡上的预览里。
+				m = preview
+			}
 			count := 0
 			switch warnings := m["warnings"].(type) {
 			case []string:

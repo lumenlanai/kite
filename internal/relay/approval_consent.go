@@ -1,0 +1,233 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/digest"
+	"github.com/lumenlanai/kite/kit/jsonx"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+)
+
+// approvalAskPrefix：卡上问题句（服务端原文，推送与智能体读回都用它）的目录键前缀，键是 approval.ask.<kind>[.<variant>]。
+const approvalAskPrefix = "approval.ask."
+
+func approvalAsk(kind, variant string, p agenttext.P) string {
+	key := approvalAskPrefix + kind
+	if variant != "" {
+		key += "." + variant
+	}
+	return agenttext.T(agenttext.ZH, key, p)
+}
+
+type consentInput struct {
+	Key         string
+	Fingerprint string
+	Raw         json.RawMessage
+}
+
+func (a *App) consentToolInput(ctx context.Context, c agentCredential, tool string, raw json.RawMessage) (consentInput, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return consentInput{}, errInvalidArguments
+	}
+	if _, found := fields["confirmationToken"]; found {
+		return consentInput{}, errors.New("confirmation_moved")
+	}
+	var key string
+	if encoded, found := fields["idempotencyKey"]; found {
+		if json.Unmarshal(encoded, &key) != nil || len(key) > 160 {
+			return consentInput{}, errInvalidArguments
+		}
+		delete(fields, "idempotencyKey")
+	}
+	raw, _ = json.Marshal(fields)
+	fingerprint := digest.JSON([]string{tool, string(raw)})
+	if key = strings.TrimSpace(key); key == "" {
+		derived, err := a.derivedKeys.resolve(ctx, c.Owner, c.ID, tool, fingerprint)
+		if err != nil {
+			return consentInput{}, err
+		}
+		key = derived.Key
+	}
+	return consentInput{Key: key, Fingerprint: fingerprint, Raw: raw}, nil
+}
+
+func (a *App) lookupConsent(ctx context.Context, c agentCredential, kind string, input consentInput) (string, map[string]any, error) {
+	for n := 0; ; n++ {
+		id := approvalDecisionID(c.Owner, c.ID, kind+":"+input.Key+"#"+strconv.Itoa(n))
+		ap, found, err := a.actionGrants.getApproval(ctx, id)
+		if err != nil {
+			return "", nil, errors.New("request_unavailable")
+		}
+		if !found {
+			return id, nil, nil
+		}
+		if ap.Owner != c.Owner || ap.Kind != kind || ap.Payload.Fingerprint != input.Fingerprint {
+			return "", nil, errors.New("idempotency_key_reused")
+		}
+		d, found, err := a.decisions.GetDecision(ctx, c.Owner, id)
+		if err != nil || !found {
+			return "", nil, errors.New("request_unavailable")
+		}
+		if ap.Outcome == nil || ap.Outcome.Status == "applying" || ap.Outcome.Status == "started" ||
+			ap.Outcome.Status == "applied" || ap.Outcome.Status == "unknown" {
+			markToolReplay(ctx, d.CreatedAt)
+			result := consentToolResult(d, ap, nil)
+			result["replayed"] = true
+			return id, result, nil
+		}
+	}
+}
+
+func consentToolResult(d AgentDecision, ap actionApproval, preview any) map[string]any {
+	status := d.Status
+	if ap.Outcome != nil {
+		status = ap.Outcome.Status
+	}
+	out := map[string]any{
+		"status": "user_decision_required", "decisionId": d.ID, "decisionStatus": status,
+		"expiresAt": d.ExpiresAt, "kind": ap.Kind, "hint": approvalWaitHint,
+	}
+	if preview != nil {
+		out["preview"] = preview
+	}
+	if ap.Outcome != nil {
+		out["outcome"] = ap.Outcome
+	}
+	return out
+}
+
+func consentInitiator(c agentCredential) *approvalInitiator {
+	initiator := &approvalInitiator{ID: c.ID, Kind: "credential", Credential: c.ID, Machines: c.Machines}
+	switch {
+	case callerSessionOf(c) != "":
+		initiator.Kind, initiator.Credential = "session", ""
+	case c.ClientID != "":
+		initiator.Kind, initiator.Credential = "delegated", ""
+		initiator.ClientID = c.ClientID
+	case strings.HasPrefix(c.ID, "user:"):
+		initiator.Kind, initiator.Credential = "user", ""
+	}
+	return initiator
+}
+
+func (a *App) checkApprovalInitiator(ctx context.Context, ap actionApproval) error {
+	initiator := ap.Payload.Initiator
+	if initiator == nil {
+		return nil
+	}
+	if initiator.Credential != "" {
+		credential, found, err := a.agentAuth.loadCredentialCA1(ctx, ca1CredentialKey{ID: initiator.Credential, Owner: ap.Owner})
+		if err != nil {
+			return errors.New("storage_unavailable")
+		}
+		if !found || credential.Revoked || !a.agentAuth.now().Before(credential.ExpiresAt) {
+			return errors.New("initiator_revoked")
+		}
+	}
+	for _, id := range ap.Payload.MachineIDs {
+		if len(initiator.Machines) != 0 && !grantListHas(initiator.Machines, id) {
+			return errors.New("machine_denied")
+		}
+	}
+	return nil
+}
+
+func (a *App) createConsent(ctx context.Context, c agentCredential, id string, input consentInput, ap actionApproval,
+	frozen, preview any, question, detail string) (any, error) {
+	host, _ := a.sessions.Get(callerSessionOf(c))
+	ap.Payload.Fingerprint = input.Fingerprint
+	if ap.Payload.Initiator == nil {
+		ap.Payload.Initiator = consentInitiator(c)
+	}
+	var err error
+	ap.Payload.Frozen, err = json.Marshal(frozen)
+	if err != nil {
+		return nil, errors.New("request_unavailable")
+	}
+	d, err := a.createApprovalDecision(ctx, c.Owner, host, id, ap, question, detail)
+	if err != nil {
+		return nil, err
+	}
+	got, ok := a.approvalOf(d.ID)
+	if !ok {
+		return nil, errors.New("request_unavailable")
+	}
+	return consentToolResult(d, got, preview), nil
+}
+
+func approvalFailure(err error) actionApprovalOutcome {
+	code := approvalErrCode(err)
+	out := actionApprovalOutcome{Status: "failed", Code: code}
+	switch code {
+	case "version_conflict", "handoff_conflict", "grant_changed", "settings_changed_since_preview", errPolicyConflict:
+		out.Code, out.Cause = "preview_stale", code
+	case "machine.offline":
+		out.Code, out.Cause = "machine_offline", code
+	}
+	out.Retryable = approvalRetryable(out.Code)
+	return out
+}
+
+func decodeFrozenApproval[T any](ap actionApproval) (T, error) {
+	var frozen T
+	if jsonx.DecodeStrict(ap.Payload.Frozen, &frozen) != nil {
+		return frozen, errors.New("invalid_approval")
+	}
+	return frozen, nil
+}
+
+func approvalSessionBasis(sessions []Session) string {
+	basis := make([]frozenSessionControl, 0, len(sessions))
+	for _, session := range sessions {
+		basis = append(basis, frozenSessionControl{
+			SessionID: session.ID, MachineID: session.MachineID,
+			Owner: session.StartedBy, RunID: session.RunID, Running: session.Running,
+		})
+	}
+	sort.Slice(basis, func(i, j int) bool { return basis[i].SessionID < basis[j].SessionID })
+	return digest.JSON(basis)
+}
+
+func (a *App) checkConsentDecisionScope(ctx context.Context, c agentCredential, name string, raw json.RawMessage) error {
+	scopes := ecosystemAgentScopes(c.Scopes)
+	if !consentDecisionTool(name) || !hasScope(scopes, "sessions.write") || hasScope(scopes, "review.request") {
+		return nil
+	}
+	if callerSessionOf(c) != "" || strings.HasPrefix(c.ID, "user:") {
+		return nil
+	}
+	var input struct {
+		DecisionID  string   `json:"decisionId"`
+		DecisionIDs []string `json:"decisionIds"`
+	}
+	if json.Unmarshal(raw, &input) != nil {
+		return errInvalidArguments
+	}
+	decisionIDs := input.DecisionIDs
+	if name != sessiontools.WaitEvents {
+		decisionIDs = []string{input.DecisionID}
+	}
+	if len(decisionIDs) == 0 && !hasScope(scopes, "machines.read") {
+		return errors.New("scope_denied")
+	}
+	for _, id := range decisionIDs {
+		if !isApprovalRef(id) {
+			return errors.New("not_found")
+		}
+		d, found, err := a.decisions.GetDecision(ctx, c.Owner, id)
+		if err != nil {
+			return errors.New("request_unavailable")
+		}
+		if !found || !decisionAskedBy(c, d) {
+			return errors.New("not_found")
+		}
+	}
+	return nil
+}

@@ -1101,19 +1101,20 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 				if m["state"] != "busy" || m["windowUntil"] == nil || !slices.Equal(m["actions"].([]string), []string{"now", "when_idle", "skip"}) {
 					t.Fatalf("window status: %+v", m)
 				}
-				p, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.PreviewMachineUpdate, json.RawMessage(`{"machineId":"M1","mode":"skip"}`))
-				if err != nil {
+				skip := json.RawMessage(`{"machineId":"M1","mode":"skip"}`)
+				p, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.UpdateMachine, skip)
+				card, _ := decodeJournalResult(p)["decisionId"].(string)
+				if err != nil || card == "" {
+					t.Fatalf("skip card: %+v err=%v", p, err)
+				}
+				if _, _, err := a.finishDecision(ctx, windowOwner, card, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
 					t.Fatal(err)
 				}
-				req, err := json.Marshal(map[string]any{"confirmationToken": p.(map[string]any)["confirmationToken"]})
-				if err != nil {
-					t.Fatal(err)
+				if ap, _ := a.approvalOf(card); ap.Outcome == nil || ap.Outcome.Status != "applied" {
+					t.Fatalf("skip outcome: %+v", ap.Outcome)
 				}
-				for range 2 {
-					got, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.UpdateMachine, req)
-					if err != nil || got.(map[string]any)["status"] != "window_skipped" {
-						t.Fatalf("skip confirmation: %+v err=%v", got, err)
-					}
+				if again, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.UpdateMachine, skip); err != nil || decodeJournalResult(again)["decisionId"] != card {
+					t.Fatalf("repeated skip: %+v err=%v", again, err)
 				}
 			} else {
 				advance(14 * time.Minute)

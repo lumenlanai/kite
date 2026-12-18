@@ -53,20 +53,21 @@ type DecisionView struct {
 	SurfacedAt *time.Time `json:"surfacedAt,omitempty"`
 	// ResolvedAt 只在 kind=view 且已撤回 / 已过期时有：这条请求不再等用户的时刻（「调试」页已结束一组显示处理时间用）。
 	// 已打开的看 answeredAt；旧行没有记下撤回时间时不带，网页就不显示时间，而不是拿别的时间顶替。
-	ResolvedAt   *time.Time    `json:"resolvedAt,omitempty"`
-	Status       string        `json:"status"`
-	Question     string        `json:"question"`
-	Options      []string      `json:"options,omitempty"`
-	Context      string        `json:"context,omitempty"`
-	SessionID    string        `json:"sessionId,omitempty"`
-	TaskID       string        `json:"taskId,omitempty"` // 属于哪条行动（目前只有行动主持发问时记下），网页只数某条行动的「等你决定」
-	MachineID    string        `json:"machineId,omitempty"`
-	SessionTitle string        `json:"sessionTitle,omitempty"`
-	Asker        DecisionAsker `json:"asker"`
-	Goal         string        `json:"goal,omitempty"`
-	CreatedAt    time.Time     `json:"createdAt"`
-	ExpiresAt    *time.Time    `json:"expiresAt,omitempty"`
-	Answer       string        `json:"answer,omitempty"`
+	ResolvedAt   *time.Time     `json:"resolvedAt,omitempty"`
+	Status       string         `json:"status"`
+	Question     string         `json:"question"`
+	Options      []string       `json:"options,omitempty"`
+	Context      string         `json:"context,omitempty"`
+	Brief        *DecisionBrief `json:"brief,omitempty"`
+	SessionID    string         `json:"sessionId,omitempty"`
+	TaskID       string         `json:"taskId,omitempty"` // 属于哪条行动（目前只有行动主持发问时记下），网页只数某条行动的「等你决定」
+	MachineID    string         `json:"machineId,omitempty"`
+	SessionTitle string         `json:"sessionTitle,omitempty"`
+	Asker        DecisionAsker  `json:"asker"`
+	Goal         string         `json:"goal,omitempty"`
+	CreatedAt    time.Time      `json:"createdAt"`
+	ExpiresAt    *time.Time     `json:"expiresAt,omitempty"`
+	Answer       string         `json:"answer,omitempty"`
 	// OptionCodes / AnswerCode 是 relay 自拟五类卡的选项码：网页按码出话、点选回码。
 	// 只有这几类卡带，且与 Options 同长同序；不是这几类卡就不带，网页照原文显示。
 	OptionCodes []string   `json:"optionCodes,omitempty"`
@@ -92,6 +93,11 @@ type DecisionView struct {
 	OpsCall      *wire.OpsCallView `json:"opsCall,omitempty"`
 	SkillChange  json.RawMessage   `json:"skillChange,omitempty"`
 	MachineQuota json.RawMessage   `json:"machineQuota,omitempty"`
+}
+
+type DecisionBrief struct {
+	Points []wire.ReviewPoint `json:"points"`
+	Note   string             `json:"note,omitempty"`
 }
 
 type DecisionCriteriaText struct {
@@ -206,6 +212,9 @@ type AccessDefaultAgent struct {
 
 type DecisionApprovalView struct {
 	Kind          string                 `json:"kind"`
+	Subject       string                 `json:"subject,omitempty"`
+	Variant       string                 `json:"variant,omitempty"`
+	Facts         []DecisionApprovalFact `json:"facts,omitempty"`
 	ActionID      string                 `json:"actionId"`
 	ActionTitle   string                 `json:"actionTitle,omitempty"`
 	Machine       string                 `json:"machine,omitempty"`
@@ -217,6 +226,11 @@ type DecisionApprovalView struct {
 	To            int                    `json:"to,omitempty"`
 	Mode          string                 `json:"mode,omitempty"`
 	Outcome       *ActionApprovalOutcome `json:"outcome,omitempty"`
+}
+
+type DecisionApprovalFact struct {
+	Code   string            `json:"code"`
+	Params map[string]string `json:"params,omitempty"`
 }
 
 type DecisionActionAsk struct {

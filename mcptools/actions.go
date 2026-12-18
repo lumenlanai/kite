@@ -155,7 +155,7 @@ func ActionCreateTools() []Tool {
 		"type": "object",
 		"properties": map[string]any{
 			"maxMembers": map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "description": "已不再使用，写了也会被忽略：授权只管「要不要逐个问用户」，同时最多几路由 set_action_concurrency 管。"},
-			"machines":   map[string]any{"type": "array", "maxItems": 50, "items": str(160), "description": "票覆盖的机器；不填 = 授权这一刻账号下已在线的机器。"},
+			"machines":   map[string]any{"type": "array", "maxItems": 50, "items": str(160), "description": agenttext.T(agenttext.ZH, "tool.grant.machines", nil)},
 			"agents":     map[string]any{"type": "array", "maxItems": 16, "items": str(64), "description": "票覆盖的智能体；不填 = 不限。"},
 			"tiers":      map[string]any{"type": "array", "maxItems": DispatchTierMaxCount, "items": str(64), "description": "票只覆盖这些档位 key 或名称（服务端转为稳定 key）（派发时必须用 tier 点名且不改写取值）；不填 = 不限。"},
 		},
@@ -203,9 +203,8 @@ func ActionCreateTools() []Tool {
 				"tier 可选：按账号「派活分档」（get_dispatch_policy）按用户分档表里的 key 或名称点名；找不到回 tier_not_found，agent / model / effort 没写的按这一档补；不带 tier 时用账号默认档位，都没设置就是智能体默认。" +
 				"显式写的 agent / model / effort 永远优先；预览的 effective 如实回显生效的 agent / model / effort 与 source（explicit = 自己写的，tier = 来自你点名的分档，default = 账号默认档位或智能体默认），把 source 告诉用户；" +
 				"分档里的取值在这台机器上不可选会被拒绝（tier_option_unavailable，hint 说明缺哪一项、能选什么），不会悄悄改成默认——把情况告诉用户，由他决定。" +
-				"第一次调用只拿预览（占用的并发名额、剩余额度、生效的智能体与深度），把它告诉用户（concurrentSlotsRemaining 为 null 且 concurrentSlotsUnlimited=true 表示这个账号的并发对话不限，如实说「不限」，不要当成 0 或缺失），得到同意后只带 confirmationToken 再调一次；起对话有账号级频率限制，超了得到 session_start_rate_limited，等一会儿再用同一张确认票重试，不要反复另起；" +
-				"确认是幂等的，结果不确定就用同一个确认票再调，不要重新预览。深度不在可选清单里会被拒绝（effort_unsupported），模型不在可选清单里会被拒绝（invalid_model），机器上的云鸢太旧不认模型会被拒绝（model_upgrade_required），都不会悄悄改成默认。" +
-				"memberGrant 可选：用户希望这个会话里的主持的对话派成员不用逐个问他时带上（machines 默认账号下已在线的机器；agents / tiers 默认不限；maxMembers 已不再使用，写了会被忽略），预览会把范围一并列给用户，用户同意那一次就同时授权；不带就逐个问用户。授权只给这个会话当前的主持，会话结束即失效，之后可用 revoke_action_grant 收回。每个会话另有「最多同时几个成员」的上限（默认 10），两个设置互不相干。",
+				agenttext.T(agenttext.ZH, "tool.start_companion.consent", nil) +
+				agenttext.T(agenttext.ZH, "tool.grant.member_grant", nil),
 			InputSchema: obj(map[string]any{
 				"initialDeliveryId": str(160), "initialAttachments": map[string]any{"type": "array", "maxItems": 10, "items": map[string]any{"type": "object", "required": []string{"path"}, "properties": map[string]any{"path": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "mime": map[string]any{"type": "string"}, "size": map[string]any{"type": "integer"}}}}, "machineId": str(160), "workspace": str(4096), "agent": str(64),
 				"goal":   map[string]any{"type": "string", "maxLength": 16000},
@@ -224,8 +223,7 @@ func ActionCreateTools() []Tool {
 			Name:        UpdateDispatchPolicy,
 			Annotations: Mutating(),
 			Description: "修改账号的「派活分档」（整份替换，没写进 tiers 的档位视为删除；被会话启动设定或未收回的授权票引用的档位拒绝删除（tier_in_use，文案说明引用者，编号只在 MCP structuredContent.references），删除默认档会明确提示默认会被清空）。这会改变用户以后派活的默认，所以先预览、凭用户同意执行：" +
-				"第一次调用带 policy 与 expectedRevision（取自 get_dispatch_policy 的 revision；从没设置过就是 0），只拿预览（改前改后对照），把它告诉用户；" +
-				"用户明确同意后只带 confirmationToken 再调一次，确认是幂等的。预览之后别人改过 → conflict，重新读、重新预览。" +
+				coreText("tool.dispatch_policy.consent") + coreText("tool.consent.flow") +
 				"新增档位省略 key，由服务端生成；修改和改名保留 key，不允许自行指定新 key。label 是名称（1–40 字、新写或改名时同账号唯一，未改的存量名称原样保留），description 是用途说明（1–240 字）；最多 20 档。tiers 数组顺序就是排序；defaultTier 用 key 或名称、空串清空。新增时 agent 必填；已有档位三个派发取值都留空可取消配置而保留身份；model / effort 不填 = 智能体默认，取值用 list_action_options 里列出的原名。" +
 				"存的时候不判这台机器上现在能不能选——派发时才判，不可选会被拒绝（tier_option_unavailable）。",
 			InputSchema: obj(map[string]any{
@@ -263,8 +261,8 @@ func ActionCreateTools() []Tool {
 			Description: "会话（工具里叫 action）：给一个会话设成「不逐个问用户」：之后这个会话**当前的主持**用 start_session 开成员，落在授权范围内（机器 / 智能体 / 任务类型）就直接起，不再每个都转给用户决定；" +
 				"范围外的开成员、会员或额度要用户拍板的，照旧转给用户。这个授权只回答「要不要先问用户」，不带数字——同时最多几个成员是另一个设置（set_action_concurrency），两种审批方式下上限都生效，满了就拒绝。" +
 				"授权随会话结束失效，主持交接后跟着新主持走；成员派成员、远程凭据都不能凭它。它还覆盖「收起本会话里已经交了报告（report_status 声明 done / delivered / failed）或已经结束的成员」，" +
-				"不再逐个确认关闭 / 移除；结束会话本身仍要用户确认。只有**派出这个会话、且不属于这个会话**的对话 / 凭据能发起：这个会话自己的主持、成员都不能给自己授权（得到 not_action_dispatcher 就请用户在云鸢会话页头自己授权）。已经有授权时智能体只能收紧（不写的项沿用原范围，放宽返回 grant_cannot_widen，用户收回过返回 grant_revoked）；放宽只有用户在网页上能做。授权不按目录限定，派出的对话可落在已在线机器的任意目录。maxMembers 已不再使用，写了会被忽略。这会放宽用户的确认，所以先预览、凭用户同意执行：" +
-				"第一次调用只拿预览（授权范围、会替换哪份旧授权），把它原样告诉用户；用户明确同意后只带 confirmationToken 再调一次，确认是幂等的。actionId 不填 = 你自己所在的会话。",
+				agenttext.T(agenttext.ZH, "tool.grant.scope", nil) +
+				agenttext.T(agenttext.ZH, "tool.grant.receipt", nil),
 			InputSchema: obj(map[string]any{
 				"actionId": str(64), "maxMembers": grantSpec["properties"].(map[string]any)["maxMembers"], "machines": grantSpec["properties"].(map[string]any)["machines"],
 				"agents": grantSpec["properties"].(map[string]any)["agents"], "tiers": grantSpec["properties"].(map[string]any)["tiers"], "confirmationToken": str(200),

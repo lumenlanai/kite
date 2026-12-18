@@ -6,12 +6,9 @@ import (
 	"errors"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
-	"github.com/lumenlanai/kite/kit/digest"
-	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -80,6 +77,13 @@ func (a *App) resolveSSHServer(ctx context.Context, actor, ref string) (sshServe
 	return sshServerRecord{}, nil, errSSHServerNotFound
 }
 
+const approvalSSHServer = "ssh_server"
+
+type frozenSSHServer struct {
+	Tool string          `json:"tool"`
+	Args sshMCPArguments `json:"args"`
+}
+
 func (a *App) callSSHServerTool(ctx context.Context, caller agentCredential, name string, raw json.RawMessage) (any, error) {
 	if !a.sshServersOn || a.sshDB == nil {
 		return nil, errSSHUnavailable
@@ -93,6 +97,20 @@ func (a *App) callSSHServerTool(ctx context.Context, caller agentCredential, nam
 		}
 		return a.runSSHCommand(ctx, caller, raw)
 	}
+	var input consentInput
+	var id string
+	if sessiontools.IsConsentTool(name) {
+		var err error
+		input, err = a.consentToolInput(ctx, caller, name, raw)
+		if err != nil {
+			return nil, err
+		}
+		cardID, replay, err := a.lookupConsent(ctx, caller, approvalSSHServer, input)
+		if err != nil || replay != nil {
+			return replay, err
+		}
+		id, raw = cardID, input.Raw
+	}
 	var args sshMCPArguments
 	if jsonx.DecodeStrict(raw, &args) != nil {
 		return nil, errSSHInvalid
@@ -105,20 +123,6 @@ func (a *App) callSSHServerTool(ctx context.Context, caller agentCredential, nam
 	}
 	if a.isDemoActor(caller.Owner) {
 		return nil, errors.New("demo_denied")
-	}
-	if args.ConfirmationToken != "" {
-		var keys map[string]json.RawMessage
-		if json.Unmarshal(raw, &keys) != nil || len(keys) != 1 {
-			return nil, errors.New("invalid_confirmation")
-		}
-		return a.confirmWorkbench(ctx, caller.Owner, caller.ID, name, args.ConfirmationToken,
-			func(frozen json.RawMessage) (any, error) {
-				var preview sshMCPArguments
-				if jsonx.DecodeStrict(frozen, &preview) != nil {
-					return nil, errors.New("invalid_confirmation")
-				}
-				return a.commitSSHPreview(ctx, caller.Owner, name, preview)
-			})
 	}
 	preview := map[string]any{}
 	if name != sessiontools.AddSSHServer {
@@ -151,26 +155,70 @@ func (a *App) callSSHServerTool(ctx context.Context, caller agentCredential, nam
 				args.Username != nil && s.Username != strings.TrimSpace(*args.Username)) {
 			preview["message"] = agenttext.T(agenttext.ZH, "sshsrv.edit.credential_reset", nil)
 		}
-	} else if args.Name == nil || args.Host == nil || args.Username == nil || args.IdempotencyKey == "" {
+	} else if args.Name == nil || args.Host == nil || args.Username == nil {
 		return nil, errSSHInvalid
+	}
+	variant := map[string]string{
+		sessiontools.AddSSHServer: "add", sessiontools.UpdateSSHServer: "update",
+		sessiontools.SetSSHServerState: "disable", sessiontools.RemoveSSHServer: "remove",
+	}[name]
+	if args.State == "active" {
+		variant = "enable"
+	}
+	subject := args.Server
+	if args.Name != nil {
+		subject = *args.Name
 	}
 	preview["request"] = args
-	payload, err := json.Marshal(args)
+	args.IdempotencyKey = id
+	ap := actionApproval{Kind: approvalSSHServer, Payload: actionApprovalPayload{
+		Kind: approvalSSHServer, Subject: subject, Variant: variant,
+	}}
+	return a.createConsent(ctx, caller, id, input, ap, frozenSSHServer{Tool: name, Args: args}, preview,
+		approvalAsk(approvalSSHServer, variant, agenttext.P{"name": subject}), "")
+}
+
+func (a *App) executeSSHServerApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenSSHServer](ap)
 	if err != nil {
-		return nil, errSSHInvalid
+		return approvalFailure(err)
 	}
-	token, err := ids.Random("")
+	result, err := a.commitSSHPreview(ctx, d.Owner, frozen.Tool, frozen.Args)
 	if err != nil {
-		return nil, errors.New("request_unavailable")
+		return approvalFailure(err)
 	}
-	expires := a.agentAuth.now().Add(10 * time.Minute)
-	err = a.storeAgentPreview(ctx, digest.SHA256Hex(token), agentStartPreview{
-		Credential: caller.ID + "/" + caller.Owner, Tool: name, Expires: expires, Desktop: payload,
-	})
+	out := decodeJournalResult(result)
+	var receipt map[string]string
+	if server, ok := out["server"].(wire.SSHServerView); ok {
+		receipt = map[string]string{"serverId": server.ServerID}
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: receipt}
+}
+
+func (a *App) reconcileSSHServerApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenSSHServer](ap)
 	if err != nil {
-		return nil, errors.New("request_unavailable")
+		return approvalFailure(err), true
 	}
-	return map[string]any{"preview": preview, "confirmationToken": token}, nil
+	args := frozen.Args
+	if frozen.Tool == sessiontools.AddSSHServer {
+		// The underlying create is keyed by the card and returns its original record.
+		return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+	}
+	server, _, err := a.resolveSSHServer(ctx, d.Owner, args.Server)
+	if frozen.Tool == sessiontools.RemoveSSHServer && errors.Is(err, errSSHServerNotFound) {
+		return actionApprovalOutcome{Status: "applied"}, true
+	}
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if frozen.Tool == sessiontools.SetSSHServerState && server.State == args.State ||
+		frozen.Tool == sessiontools.UpdateSSHServer && (args.Name == nil || server.Name == strings.TrimSpace(*args.Name)) &&
+			(args.Host == nil || server.Host == strings.TrimSpace(*args.Host)) && (args.Port == nil || server.Port == *args.Port) &&
+			(args.Username == nil || server.Username == strings.TrimSpace(*args.Username)) {
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"serverId": args.Server}}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 func (a *App) commitSSHPreview(ctx context.Context, owner, name string, args sshMCPArguments) (any, error) {

@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/kit/jsonx"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
 // action_concurrency.go —— 行动的「最多同时几路」。
@@ -399,13 +400,21 @@ func (a *App) putActionConcurrency(c *gin.Context) {
 
 // setActionConcurrency 写上限并记审计。调用方负责权限（用户本人 / 用户已同意的决定）。与智能体「调低」共用同一把行动锁，
 // 谁先谁后有确定顺序，不会互相覆盖。
-func (a *App) setActionConcurrency(ctx context.Context, t AgentTask, n int, by string) error {
+func (a *App) setActionConcurrency(ctx context.Context, t AgentTask, n int, by string, expected ...int) error {
 	unlock, err := a.lockActionStart(ctx, t.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	prev, _, _ := a.actionGrants.limitOf(ctx, t.ID) // 只用于审计明细
+	prev, _, err := a.actionGrants.limitOf(ctx, t.ID)
+	if len(expected) > 0 {
+		if err != nil {
+			return errors.New("request_unavailable")
+		}
+		if prev != expected[0] {
+			return errors.New("preview_stale")
+		}
+	}
 	if err := a.actionGrants.setLimit(ctx, t.ID, t.Owner, n, by); err != nil {
 		return errors.New("request_unavailable")
 	}
@@ -440,11 +449,19 @@ func (a *App) lowerActionConcurrency(ctx context.Context, t AgentTask, n int, by
 // ── 改上限：智能体（调低直接生效，调高转用户决定）────────────────────────────
 
 func (a *App) agentSetActionConcurrency(ctx context.Context, c agentCredential, raw []byte) (any, error) {
+	input, err := a.consentToolInput(ctx, c, sessiontools.SetActionConcurrency, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalRaiseLimit, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p struct {
 		ActionID      string `json:"actionId"`
 		MaxConcurrent int    `json:"maxConcurrent"`
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil || len(p.ActionID) > 64 || !validActionConcurrency(p.MaxConcurrent) {
+	if jsonx.DecodeStrict(input.Raw, &p) != nil || len(p.ActionID) > 64 || !validActionConcurrency(p.MaxConcurrent) {
 		return nil, errors.New("invalid_arguments")
 	}
 	t, err := a.liveOwnedTask(ctx, c.Owner, a.callerActionID(c, p.ActionID))
@@ -477,7 +494,7 @@ func (a *App) agentSetActionConcurrency(ctx context.Context, c agentCredential, 
 		return map[string]any{"status": "unchanged", "actionId": t.ID, "view": a.actionConcurrencyViewOf(ctx, t)}, nil
 	}
 	// 调高：只有用户本人能点头。生成一条「等你决定」，同意才生效；同一件事已经在等就回同一条，不重复发。
-	return a.requestRaiseApproval(ctx, c, t, current, p.MaxConcurrent)
+	return a.requestRaiseApproval(ctx, c, t, id, input, current, p.MaxConcurrent)
 }
 
 // revertLaneDispatch 撤回 reserveMemberSlot 在路上写的「已派出」记录（派出时间、派发键、越权理由）。

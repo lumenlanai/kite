@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 
 	"github.com/lumenlanai/kite/kit/jsonx"
@@ -13,19 +12,26 @@ import (
 
 type criterionRefsArgs struct {
 	dossierTarget
-	ExpectedRevision  *uint64  `json:"expectedRevision,omitempty"`
-	Include           []string `json:"include,omitempty"`
-	ProjectID         string   `json:"projectId,omitempty"`
-	MilestoneID       string   `json:"milestoneId,omitempty"`
-	Codes             []string `json:"codes,omitempty"`
-	Code              string   `json:"code,omitempty"`
-	All               bool     `json:"all,omitempty"`
-	ConfirmationToken string   `json:"confirmationToken,omitempty"`
+	ExpectedRevision *uint64  `json:"expectedRevision,omitempty"`
+	Include          []string `json:"include,omitempty"`
+	ProjectID        string   `json:"projectId,omitempty"`
+	MilestoneID      string   `json:"milestoneId,omitempty"`
+	Codes            []string `json:"codes,omitempty"`
+	Code             string   `json:"code,omitempty"`
+	All              bool     `json:"all,omitempty"`
 }
 
 func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, tool string, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, tool, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalDossierChange, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p criterionRefsArgs
-	if jsonx.DecodeStrictMax(raw, &p, dossierArgMaxBytes) != nil {
+	if jsonx.DecodeStrictMax(input.Raw, &p, dossierArgMaxBytes) != nil {
 		return nil, errInvalidArguments
 	}
 	apply := func(p criterionRefsArgs, actor dossierActor) (any, error) {
@@ -73,6 +79,7 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 			return nil, err
 		}
 		before := g.CriterionRefs
+		var allOf *frozenMilestoneCodes
 		refs := slices.Clone(g.CriterionRefs)
 		if tool == sessiontools.RemoveActionCriterionRef {
 			ref := ActionCriterionRef{ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Code: p.Code}
@@ -88,17 +95,10 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 			}
 			codes := p.Codes
 			if p.All {
-				ms, err := a.bindingProjection(ctx, t, ActionBinding{Projects: []ActionProjectBinding{project}})
-				if err != nil {
+				if codes, err = a.milestoneCriterionCodes(ctx, t, project, p.MilestoneID); err != nil {
 					return nil, err
 				}
-				for _, m := range ms {
-					if m.ID == p.MilestoneID {
-						for _, v := range m.Criteria {
-							codes = append(codes, v.Code)
-						}
-					}
-				}
+				allOf = &frozenMilestoneCodes{ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Codes: codes}
 			}
 			for _, code := range codes {
 				if code == "*" {
@@ -122,8 +122,12 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 			result, view, err = a.setActionCriterionRefs(ctx, c.Owner, actor, t.ID, expected, refs)
 		}
 		if bindingNeedsConfirm(err) {
-			original, _ := json.Marshal(p)
-			return a.dossierPreview(ctx, c, tool, actionDossierPreview{TaskID: t.ID, Args: original}, map[string]any{"criterionRefs": refs, "reason": "scope_change_requires_decision"})
+			frozen := frozenDossierChange{Tool: tool, TaskID: t.ID, Revision: expected, Refs: refs, AllOf: allOf}
+			if tool == sessiontools.RemoveActionCriterionRef {
+				frozen.Removal = &ActionCriterionRef{ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Code: p.Code}
+			}
+			return a.requestDossierChangeApproval(ctx, c, t, id, input, frozen,
+				map[string]any{"criterionRefs": refs, "reason": "scope_change_requires_decision"})
 		}
 		if err != nil {
 			return nil, err
@@ -140,17 +144,45 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 		}
 		return out, nil
 	}
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.Codename != "" || p.ExpectedRevision != nil || len(p.Include) > 0 || p.ProjectID != "" || p.MilestoneID != "" || len(p.Codes) > 0 || p.Code != "" || p.All {
-			return nil, errConfirmTokenOnly
-		}
-		return a.dossierConfirm(ctx, c, tool, p.ConfirmationToken, func(_ string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			var original criterionRefsArgs
-			if json.Unmarshal(spec.Args, &original) != nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			return apply(original, actor)
-		})
-	}
 	return apply(p, a.dossierActorOf(c))
+}
+
+// frozenMilestoneCodes：all=true 发卡时这个里程碑的判据编号（按里程碑里的顺序），执行前重算比对。
+type frozenMilestoneCodes struct {
+	ProjectID   string   `json:"projectId"`
+	MilestoneID string   `json:"milestoneId"`
+	Codes       []string `json:"codes"`
+}
+
+func (a *App) milestoneCriterionCodes(ctx context.Context, t AgentTask, project ActionProjectBinding, milestoneID string) ([]string, error) {
+	ms, err := a.bindingProjection(ctx, t, ActionBinding{Projects: []ActionProjectBinding{project}})
+	if err != nil {
+		return nil, err
+	}
+	codes := []string{}
+	for _, m := range ms {
+		if m.ID == milestoneID {
+			for _, v := range m.Criteria {
+				codes = append(codes, v.Code)
+			}
+		}
+	}
+	return codes, nil
+}
+
+// milestoneCodesChanged：发卡后里程碑的判据增删或换了顺序，返回 true。
+func (a *App) milestoneCodesChanged(ctx context.Context, t AgentTask, frozen *frozenMilestoneCodes) (bool, error) {
+	g, err := governanceOf(t)
+	if err != nil {
+		return false, err
+	}
+	project, ok := g.Binding.project(frozen.ProjectID)
+	if !ok {
+		return true, nil
+	}
+	codes, err := a.milestoneCriterionCodes(ctx, t, project, frozen.MilestoneID)
+	if err != nil {
+		return false, err
+	}
+	return !slices.Equal(codes, frozen.Codes), nil
 }

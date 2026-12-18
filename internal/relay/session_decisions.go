@@ -72,7 +72,7 @@ func (a *App) resolveSessionPermission(actor string, f wire.Frame) (bool, error)
 	return true, nil
 }
 
-func (a *App) resolveSessionReview(actor string, f wire.Frame, via string) bool {
+func (a *App) resolveSessionReview(actor string, f wire.Frame, via string, userAnswer ...bool) bool {
 	// 用户答复评审：多租守门 → 出队 → 答案回流 daemon（唤醒阻塞的 MCP 调用）
 	// → 各端 review.resolved 收卡 → 熄灯。
 	//
@@ -81,6 +81,9 @@ func (a *App) resolveSessionReview(actor string, f wire.Frame, via string) bool 
 	// 派它的协调会话可能正等着这个答复。
 	var cmd wire.ReviewAnswer
 	if f.Decode(&cmd) != nil {
+		return false
+	}
+	if isApprovalRef(cmd.ReqID) && (len(userAnswer) == 0 || !userAnswer[0]) {
 		return false
 	}
 	if strings.TrimSpace(cmd.Answer) == "" {

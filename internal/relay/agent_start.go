@@ -10,7 +10,6 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
-	"github.com/lumenlanai/kite/kit/ids"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
@@ -23,21 +22,12 @@ type agentStartPreview struct {
 	Args        sessionToolArgs  `json:"args"`
 	// Tool 是这份预览要确认的工具（关闭 / 移除会话也走同一张预览表）。
 	// 空 = 起会话（存下的旧预览没有这个字段，语义不变）。
-	Tool string `json:"tool,omitempty"`
-	// Handoff 是 handoff_task 预览下来的那次交接。
-	Handoff *handoffSpec `json:"handoff,omitempty"`
-	// TaskEnd 是 end_action 预览下来的那次结束。
-	TaskEnd *taskEndSpec `json:"taskEnd,omitempty"`
-	// Companion 是 start_companion 预览下来的那次新建。
-	Companion *companionStartSpec `json:"companion,omitempty"`
+	Tool    string       `json:"tool,omitempty"`
+	TaskEnd *taskEndSpec `json:"taskEnd,omitempty"` // Web confirmation freezes this form.
 	// Resolved 是 start_companion 预览时按派活分档解析出的生效配置（确认结果据此回显来源）。
 	Resolved *dispatchEffective `json:"resolved,omitempty"`
-	// ActionGrant 是 grant_action_dispatch 预览下来、确认时执行的那次签票。
-	ActionGrant *actionGrantStartSpec `json:"actionGrant,omitempty"`
 	// ActionDossier 是行动代号工具（牵线 J3）预览下来、确认时原样执行的那次操作。
 	ActionDossier *actionDossierPreview `json:"actionDossier,omitempty"`
-	// DispatchPolicy 是 update_dispatch_policy 预览下来、确认时原样写入的那次修改。
-	DispatchPolicy *dispatchPolicyUpdateSpec `json:"dispatchPolicy,omitempty"`
 	// ClaimedAt / Result：确认票的原子消费与结果。确认先查 Result（有就原样回，哪怕已过期），
 	// 再判过期，再原子占位（ClaimedAt 从无到有只成功一次）；执行完把结果写回同一行——relay 重启后同票再确认也不会重复创建。
 	ClaimedAt *time.Time      `json:"claimedAt,omitempty"`
@@ -206,48 +196,28 @@ func (a *App) storeAgentPreview(ctx context.Context, key string, preview agentSt
 // durable command journal claims the resulting key before any dispatch.
 func (a *App) agentStart(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	ctx = withStartCallerFacts(ctx)
-	var input map[string]json.RawMessage
-	if json.Unmarshal(raw, &input) != nil {
-		return nil, errors.New("invalid_arguments")
-	}
-	if confirm, ok := input["confirmationToken"]; ok {
-		if len(input) != 1 {
-			return nil, errors.New("invalid_arguments")
-		}
-		var token string
-		if json.Unmarshal(confirm, &token) != nil {
-			return nil, errors.New("invalid_arguments")
-		}
-		preview, err := a.loadAgentPreview(ctx, digest.SHA256Hex(token))
-		if err != nil {
-			return nil, errors.New("invalid_confirmation")
-		}
-		if preview.Tool != "" && preview.Tool != sessiontools.Start || preview.Credential != c.ID || !a.agentAuth.now().Before(preview.Expires) {
-			return nil, errors.New("invalid_confirmation")
-		}
-		if !(preview.Args.ContainerID != "" && preview.Args.MachineID == "" && len(c.Machines) == 0 && c.MachineMode != machineModeExhausted) && !a.agentMachineAllowed(c, preview.Args.MachineID) {
-			return nil, errors.New("machine_denied")
-		}
-		// 行动的主对话没有可以自己确认的凭据：开成员要么直接起（不逐个问且在范围内），要么转成用户的决定。
-		// 带着早先拿到的 token 回来自己确认，服务端分不清是不是用户同意的，一律不认。
-		_, inAction, callerErr := a.startCaller(ctx, c)
-		if callerErr != nil {
-			return nil, callerErr // 读不到行动：拒绝，不能降级成旧的确认流程
-		}
-		if inAction {
-			return nil, hintedError{code: "user_decision_required", hint: "你是这个会话的主持的对话：开成员不再有可以自己确认的凭据。直接带 idempotencyKey 调 start_session——不逐个问且在范围内会直接起，否则会转成一条给用户的决定（返回 decisionId，等用户答复）。"}
-		}
-		encoded, _ := json.Marshal(preview.Args)
-		// 预览时分档已解析完：确认执行的就是预览里的取值，不再按此刻的策略重新补一遍（预览之后策略可能被改）。
-		if preview.Resolved != nil {
-			ctx = withDispatchEffective(ctx, *preview.Resolved)
-		}
-		return a.sessionToolWrite(withDispatchResolved(ctx), c.Owner, sessiontools.Start, encoded)
-	}
-	p, err := decodeSessionToolArgs(raw)
+	input, err := a.consentToolInput(ctx, c, sessiontools.Start, raw)
 	if err != nil {
 		return nil, err
 	}
+	t, inAction, callerErr := a.startCaller(ctx, c)
+	if callerErr != nil {
+		return nil, callerErr
+	}
+	kind := approvalSessionStart
+	if inAction {
+		kind = approvalStartMember
+	}
+	id, replay, err := a.lookupConsent(ctx, c, kind, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	ctx = context.WithValue(ctx, startConsentKey{}, startConsent{id: id, input: input})
+	p, err := decodeSessionToolArgs(input.Raw)
+	if err != nil {
+		return nil, err
+	}
+	p.Key = input.Key
 	ctx, err = a.resolveContainerMachineStart(withSessionToolAgent(ctx, c), c.Owner, &p)
 	if err != nil {
 		return nil, err
@@ -318,10 +288,6 @@ func (a *App) agentStart(ctx context.Context, c agentCredential, raw json.RawMes
 		}
 	}
 	// 行动的主对话：先判「最多同时几路」，再判审批方式；不走下面的预览 / 确认票。
-	t, inAction, callerErr := a.startCaller(ctx, c)
-	if callerErr != nil {
-		return nil, callerErr // 读不到行动：拒绝（fail closed），不发预览、不走旧 token 流程
-	}
 	if code := a.checkAgentLaunch(c.Owner, p.MachineID, p.Agent, inAction && !p.Standalone, true); code != "" {
 		if hint := shellDenialMessage(code, agenttext.ZH); hint != "" {
 			return nil, hintedError{code: code, hint: hint}
@@ -353,17 +319,7 @@ func (a *App) agentStart(ctx context.Context, c agentCredential, raw json.RawMes
 		return nil, errors.New("quota_unavailable")
 	}
 	remaining, unlimited := concurrentSlots(limit, running)
-	token, err := ids.Random("")
-	if err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	key := digest.SHA256Hex(token)
-	p.Key = "agent-start:" + key
-	preview := agentStartPreview{Credential: c.ID, Expires: a.agentAuth.now().Add(5 * time.Minute), Args: p, Resolved: &eff}
-	if err := a.storeAgentPreview(ctx, key, preview); err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	out := map[string]any{"status": "confirmation_required", "confirmationToken": token, "expiresAt": preview.Expires, "machineId": p.MachineID, "agent": p.Agent, "workspace": p.Workspace, "concurrentSlotsRequired": 1, "concurrentSlotsRemaining": remaining}
+	out := map[string]any{"machineId": p.MachineID, "agent": p.Agent, "workspace": p.Workspace, "concurrentSlotsRequired": 1, "concurrentSlotsRemaining": remaining}
 	if p.ContainerID != "" {
 		v, err := a.Operations().store.get(ctx, c.Owner, p.ContainerID)
 		if err != nil {
@@ -407,7 +363,78 @@ func (a *App) agentStart(ctx context.Context, c agentCredential, raw json.RawMes
 	if notice := a.machineUpdateNotice(p.MachineID); notice != nil {
 		out["machineUpdateNeeded"] = notice
 	}
-	return a.withPeakHoursNotice(out, eff.Agent), nil
+	p.Key = ""
+	ap := actionApproval{Kind: approvalSessionStart, Payload: actionApprovalPayload{
+		Kind: approvalSessionStart, Subject: cleanGoal(p.Goal), MachineIDs: []string{p.MachineID},
+	}}
+	return a.createConsent(ctx, c, id, input, ap, frozenSessionStart{Args: p, Effective: eff}, a.withPeakHoursNotice(out, eff.Agent),
+		approvalAsk(approvalSessionStart, "", agenttext.P{"machine": a.machineNameOnly(p.MachineID), "agent": p.Agent}), p.Workspace)
+}
+
+const approvalSessionStart = "session_start"
+
+// frozenSessionStart：卡上冻结的起对话参数，连同发起时解析出的生效配置（来源是显式还是分档），执行时原样带上。
+type frozenSessionStart struct {
+	Args      sessionToolArgs   `json:"args"`
+	Effective dispatchEffective `json:"effective"`
+}
+
+type startConsentKey struct{}
+
+type startConsent struct {
+	id    string
+	input consentInput
+}
+
+func (a *App) executeSessionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenSessionStart](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	args := frozen.Args
+	args.Key = "approval-start:" + d.ID
+	initiator := ap.Payload.Initiator
+	ctx = withDispatchResolved(withSessionToolAgent(ctx, agentCredential{ID: initiator.ID, Owner: d.Owner, Machines: initiator.Machines}))
+	if frozen.Effective.Source != "" {
+		ctx = withDispatchEffective(ctx, frozen.Effective)
+	}
+	out, err := a.sessionCommands.run(ctx, d.Owner, sessiontools.Start, args, func() (any, error) {
+		return a.executeSessionToolWrite(ctx, d.Owner, sessiontools.Start, args)
+	})
+	if err != nil {
+		if approvalErrCode(err) == codeCommandInProgress {
+			return actionApprovalOutcome{}, false
+		}
+		return approvalFailure(err), true
+	}
+	result := decodeJournalResult(out)
+	switch result["status"] {
+	case "started":
+		sessionID, _ := result["sessionId"].(string)
+		return actionApprovalOutcome{Status: "started", SessionID: sessionID}, true
+	case "dispatch_unconfirmed":
+		return actionApprovalOutcome{}, false
+	}
+	if started, _ := result["containerStarting"].(bool); started {
+		return actionApprovalOutcome{Status: "started"}, true
+	}
+	return approvalFailure(errors.New("request_unavailable")), true
+}
+
+func (a *App) reconcileSessionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	key := "approval-start:" + d.ID
+	sid := sessionCommandSessionID(d.Owner, key)
+	if exists, running := a.sessionRowState(ctx, sid); exists {
+		if running {
+			return actionApprovalOutcome{Status: "started", SessionID: sid}, true
+		}
+		return approvalFailure(errors.New("session_ended")), true
+	}
+	record, found, err := a.sessionCommands.lookup(ctx, sessionCommandID(d.Owner, key))
+	if err != nil || !found || record.Error == "" {
+		return actionApprovalOutcome{}, false
+	}
+	return approvalFailure(record.toolError()), true
 }
 
 // storeAppLaunchPreview commits both preview tickets and the draft's quota transition.

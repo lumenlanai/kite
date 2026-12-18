@@ -173,6 +173,69 @@ func TestGroupWalkthroughViaMCP(t *testing.T) {
 			return member.SessionID == sid && member.MemberID != "" && member.JoinFailCode == ""
 		}), "missing group session after approval", sid)
 	}
+	// 远程凭据给已有群加人：同样发卡，用户同意后照常执行。
+	const remoteSession = "group-walkthrough-remote"
+	seedTUISession(t, app, machine, remoteSession, "claude-code")
+	remote := relaytestHTTP(router, seedManagementCredential(t, app, agentCredential{ID: "ac_group_walkthrough_remote", Owner: "user-alice", Scopes: agentScopes}))
+	var remoteCard struct{ Status, DecisionID string }
+	remote.Tool(t, "kite_group_update_members", gin.H{"groupId": groupID, "add": gin.H{"pick": []string{remoteSession}}}, &remoteCard)
+	mcpCheck.Equal(t, "user_decision_required", remoteCard.Status)
+	mcpCheck.NotEmpty(t, remoteCard.DecisionID)
+	approved = web.Request(http.MethodPost, "/v1/decisions/"+remoteCard.DecisionID+"/answer", gin.H{"answer": "approval.approve"})
+	mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+	call(moderatorSession, "kite_group_get", gin.H{"groupId": groupID}, &group)
+	mcpCheck.True(t, slices.ContainsFunc(group.Members, func(member wire.GroupMemberView) bool {
+		return member.SessionID == remoteSession && member.MemberID != ""
+	}), "remote invitation was not applied after approval")
+
+	// 卡上冻结了档位解析出的模型和目录：发卡后用户改了档位，同意时仍按卡上的派。
+	const frozenMachine = "m-group-walkthrough-frozen"
+	frozenDaemon := seedOwnedMachine(app, "user-alice", frozenMachine, "")
+	frozenDaemon.ttyModelCap, frozenDaemon.ttyEffortCap = true, true
+	app.registry.Connect(frozenMachine, "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle,
+		Models: []string{"claude-sonnet-5-5", "claude-opus-5-5"}, Efforts: []string{"medium", "high"}}}, MachineScope{})
+	priorPolicy, err := app.dispatchPolicies.get(t.Context(), "user-alice")
+	mcpCheck.NoError(t, err)
+	t.Cleanup(func() {
+		if current, err := app.dispatchPolicies.get(context.Background(), "user-alice"); err == nil {
+			_, _ = app.dispatchPolicies.put(context.Background(), "user-alice", current.Revision, priorPolicy.Policy, "fixture-restore")
+		}
+	})
+	policy, err := app.dispatchPolicies.put(t.Context(), "user-alice", priorPolicy.Revision,
+		dispatchPolicy{Tiers: []dispatchTier{{Key: "group", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "high"}}}, "fixture")
+	mcpCheck.NoError(t, err)
+	var tierCard struct {
+		Status, DecisionID string
+		Preview            struct {
+			Members []struct {
+				Workspace string
+				Effective struct{ Model, Effort string }
+			}
+		}
+	}
+	call(moderatorSession, "kite_group_update_members", gin.H{
+		"groupId": groupID, "add": gin.H{"new": []gin.H{{"machineId": frozenMachine, "agent": "claude", "tier": "group"}}},
+	}, &tierCard)
+	mcpCheck.Equal(t, "user_decision_required", tierCard.Status)
+	mcpCheck.Len(t, tierCard.Preview.Members, 1)
+	frozenMember := tierCard.Preview.Members[0]
+	mcpCheck.Equal(t, "claude-sonnet-5-5", frozenMember.Effective.Model)
+	mcpCheck.NotEmpty(t, frozenMember.Workspace)
+	_, err = app.dispatchPolicies.put(t.Context(), "user-alice", policy.Revision,
+		dispatchPolicy{Tiers: []dispatchTier{{Key: "group", Agent: "claude", Model: "claude-opus-5-5", Effort: "medium"}}}, "changed-after-card")
+	mcpCheck.NoError(t, err)
+	approved = web.Request(http.MethodPost, "/v1/decisions/"+tierCard.DecisionID+"/answer", gin.H{"answer": "approval.approve"})
+	mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+	var frozenStart wire.SessionStart
+	mcpCheck.NoError(t, groupAwaitFrame(t, frozenDaemon, wire.TypeSessionStart).Decode(&frozenStart))
+	mcpCheck.Equal(t, "claude-sonnet-5-5", frozenStart.Model)
+	mcpCheck.Equal(t, "high", frozenStart.Effort)
+	mcpCheck.Equal(t, frozenMember.Workspace, frozenStart.Workspace)
+	groupDaemonFrame(t, app, frozenDaemon, frozenMachine, wire.TypeSessionStarted, wire.SessionStarted{
+		SessionID: frozenStart.RequestedSessionID, RequestID: frozenStart.RequestID, RunID: frozenStart.RunID, MachineID: frozenMachine,
+		Agent: frozenStart.Agent, Vendor: "claude-code", Workspace: frozenStart.Workspace, StartedBy: "user-alice", TUI: true,
+	})
+
 	const invitedNickname = "Reviewer"
 	call(invitedSession, "kite_group_set_nickname", gin.H{"groupId": groupID, "nickname": invitedNickname}, &member)
 	mcpCheck.Equal(t, invitedNickname, member.Name)

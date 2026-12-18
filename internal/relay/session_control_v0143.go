@@ -870,7 +870,10 @@ func (a *App) executeSessionControl(ctx context.Context, owner, method string, p
 	}
 	if method == sessiontools.Close {
 		if _, failed, ok := a.closeSettleState(s.ID); ok && failed {
-			return nil, true, hintedError{code: "close_unconfirmed", hint: agenttext.T(agenttext.ZH, "session.close_unconfirmed", nil)}
+			if fromApproval, _ := ctx.Value(approvalCloseKey{}).(bool); !fromApproval {
+				return nil, true, hintedError{code: "close_unconfirmed", hint: agenttext.T(agenttext.ZH, "session.close_unconfirmed", nil)}
+			}
+			a.forgetCloseSettle(s.ID)
 		}
 	}
 	if !(method == sessiontools.Close && s.Phase == wire.PhasePreparing) && (!s.Running || !a.hub.DaemonOnline(s.MachineID)) {
@@ -952,29 +955,30 @@ func localSessionAgent(owner, sessionID string) agentCredential {
 	}
 }
 
-// ── 智能体凭据：关闭与移除先预览、凭确认执行（与 start_session 同一张预览表、同一条幂等日志）──
+const (
+	approvalSessionClose  = "session_close"
+	approvalSessionRemove = "session_remove"
+)
+
+type frozenSessionControl struct {
+	SessionID string `json:"sessionId"`
+	MachineID string `json:"machineId"`
+	Owner     string `json:"owner"`
+	RunID     string `json:"runId"`
+	Running   bool   `json:"running"`
+}
+
+type approvalCloseKey struct{}
 
 func (a *App) agentConfirmSessionControl(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
-	var p struct {
-		SessionID string `json:"sessionId"`
-		Key       string `json:"idempotencyKey"`
-		Token     string `json:"confirmationToken"`
+	input, err := a.consentToolInput(ctx, c, name, raw)
+	if err != nil {
+		return nil, err
 	}
-	if json.Unmarshal(raw, &p) == nil && name == sessiontools.Close && p.Token == "" && p.Key != "" {
-		if len(p.Key) > 160 {
-			return nil, errors.New("invalid_arguments")
-		}
-		if target, ok := a.sessions.Get(p.SessionID); !ok || !a.agentMachineAllowed(c, target.MachineID) || !a.sessionAccessibleTo(c.Owner, p.SessionID) {
-			return nil, errors.New("not_found")
-		}
-		return a.runSessionControlPreview(ctx, c, name, p.SessionID, p.Key, func() (any, error) { return a.agentConfirmSessionControlInner(ctx, c, name, raw) })
-	}
-	return a.agentConfirmSessionControlInner(ctx, c, name, raw)
-}
-func (a *App) agentConfirmSessionControlInner(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
-	var input map[string]json.RawMessage
-	if json.Unmarshal(raw, &input) != nil {
-		return nil, errors.New("invalid_arguments")
+	kind := map[bool]string{false: approvalSessionClose, true: approvalSessionRemove}[name == sessiontools.Remove]
+	id, replay, err := a.lookupConsent(ctx, c, kind, input)
+	if err != nil || replay != nil {
+		return replay, err
 	}
 	archivedRemoval := func(sid string) (map[string]any, bool) {
 		if name != sessiontools.Remove {
@@ -986,43 +990,14 @@ func (a *App) agentConfirmSessionControlInner(ctx context.Context, c agentCreden
 		}
 		return map[string]any{"status": "archived", "sessionId": archived.ID}, true
 	}
-	if confirm, ok := input["confirmationToken"]; ok {
-		if len(input) != 1 && !(name == sessiontools.Close && len(input) == 2 && input["sessionId"] != nil) {
-			return nil, errors.New("invalid_arguments")
-		}
-		var token string
-		if json.Unmarshal(confirm, &token) != nil || token == "" {
-			return nil, errors.New("invalid_arguments")
-		}
-		preview, err := a.loadAgentPreview(ctx, digest.SHA256Hex(token))
-		if err != nil || preview.Tool != name || preview.Credential != c.ID || !a.agentAuth.now().Before(preview.Expires) {
-			return nil, errors.New("invalid_confirmation")
-		}
-		if sid, ok := input["sessionId"]; ok {
-			var given string
-			if json.Unmarshal(sid, &given) != nil || given != preview.Args.SessionID {
-				return nil, errors.New("invalid_confirmation")
-			}
-		}
-		s, ok := a.sessions.Get(preview.Args.SessionID)
-		if !ok {
-			if result, archived := archivedRemoval(preview.Args.SessionID); archived {
-				return result, nil
-			}
-		}
-		if !ok || !a.agentMachineAllowed(c, s.MachineID) {
-			return nil, errors.New("not_found")
-		}
-		encoded, _ := json.Marshal(preview.Args)
-		return a.sessionToolWrite(ctx, c.Owner, name, encoded)
-	}
 	var args struct {
 		SessionID string `json:"sessionId"`
-		Key       string `json:"idempotencyKey"`
+		Key       string `json:"-"`
 	}
-	if (len(input) != 1 && !(name == sessiontools.Close && len(input) == 2 && input["idempotencyKey"] != nil)) || jsonx.DecodeStrict(raw, &args) != nil || len(args.Key) > 160 || input["sessionId"] == nil || args.SessionID == "" || len(args.SessionID) > 160 {
-		return nil, errors.New("invalid_arguments")
+	if jsonx.DecodeStrict(input.Raw, &args) != nil || args.SessionID == "" || len(args.SessionID) > 160 {
+		return nil, errInvalidArguments
 	}
+	args.Key = input.Key
 	s, ok := a.sessions.Get(args.SessionID)
 	if !ok {
 		if result, archived := archivedRemoval(args.SessionID); archived {
@@ -1090,7 +1065,7 @@ func (a *App) agentConfirmSessionControlInner(ctx context.Context, c agentCreden
 		}
 	}
 	// 行动内一次授权（牵线 H-3）：行动当前主对话收起本行动里已交报告 / 已结束的成员，不再逐个确认。
-	if t, g, ok := a.grantForCaller(ctx, c); ok && a.grantCoversTidy(t, g, s) {
+	if t, g, ok := a.grantForCaller(ctx, c); ok && a.grantCoversTidy(t, g, s, a.grantMachineOwned(t.Owner, s.MachineID)) {
 		random, rerr := ids.Random("")
 		if rerr != nil {
 			return nil, errors.New("preview_unavailable")
@@ -1112,21 +1087,8 @@ func (a *App) agentConfirmSessionControlInner(ctx context.Context, c agentCreden
 			Detail: "task=" + t.ID + " grant=" + g.ID + " caller=" + callerSessionOf(c) + " tool=" + name + " scope=tidy"})
 		return out, nil
 	}
-	token, err := ids.Random("")
-	if err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	key := digest.SHA256Hex(token)
-	preview := agentStartPreview{
-		Credential: c.ID, Expires: a.agentAuth.now().Add(5 * time.Minute), Tool: name,
-		Args: sessionToolArgs{SessionID: s.ID, Key: "agent-" + name + ":" + key},
-	}
-	if err := a.storeAgentPreview(ctx, key, preview); err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
 	view := a.sessionToolViewOf(s, a.sessionPendingIndexFor(c.Owner))
 	out := map[string]any{
-		"status": "confirmation_required", "confirmationToken": token, "expiresAt": preview.Expires,
 		"sessionId": s.ID, "title": a.sessionDisplayTitle(s), "agent": s.Agent, "workspace": s.Workspace, "running": s.Running,
 	}
 	if view.MachineName != "" {
@@ -1145,10 +1107,63 @@ func (a *App) agentConfirmSessionControlInner(ctx context.Context, c agentCreden
 		// 关的正是某条行动当前的主持：说清关闭后行动没有主持（之后可以再接手），让用户在确认前知道。
 		if t, hosted := a.hostedActionOf(s); hosted {
 			out["hostOfAction"] = map[string]any{"actionId": t.ID, "codename": t.Codename}
-			out["warning"] = "关闭后会话「" + t.Codename + "」将没有主持，可以之后再接手。"
+			out["warning"] = agenttext.T(agenttext.ZH, "approval.warn.host_leaves", agenttext.P{"action": t.Codename})
 		}
 	}
-	return out, nil
+	frozen := frozenSessionControl{SessionID: s.ID, MachineID: s.MachineID, Owner: s.StartedBy, RunID: s.RunID, Running: s.Running}
+	subject := a.sessionDisplayTitle(s)
+	ap := actionApproval{Kind: kind, TaskID: s.TaskID, Payload: actionApprovalPayload{
+		Kind: kind, Subject: subject, MachineIDs: []string{s.MachineID},
+	}}
+	warning, _ := out["warning"].(string)
+	return a.createConsent(ctx, c, id, input, ap, frozen, out, approvalAsk(kind, "", agenttext.P{"name": subject}), warning)
+}
+
+func (a *App) executeSessionControlApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenSessionControl](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	s, found := a.sessions.Get(frozen.SessionID)
+	if !found {
+		return approvalFailure(errors.New("not_found"))
+	}
+	if s.StartedBy != frozen.Owner || s.MachineID != frozen.MachineID || s.RunID != frozen.RunID || s.Running != frozen.Running {
+		return approvalFailure(errors.New("preview_stale"))
+	}
+	method := sessiontools.Close
+	if ap.Kind == approvalSessionRemove {
+		method = sessiontools.Remove
+	}
+	args := sessionToolArgs{SessionID: s.ID, Key: "approval-control:" + d.ID + ":" + fmt.Sprint(ap.Outcome.Attempt)}
+	initiator := ap.Payload.Initiator
+	ctx = withSessionToolAgent(ctx, agentCredential{ID: initiator.ID, Owner: d.Owner, Machines: initiator.Machines})
+	ctx = context.WithValue(ctx, approvalCloseKey{}, true)
+	encoded, _ := json.Marshal(args)
+	res, err := a.sessionToolWrite(ctx, d.Owner, method, encoded)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	switch decodeJournalResult(res)["status"] {
+	case "closing":
+		return actionApprovalOutcome{Status: "started", SessionID: s.ID}
+	case "closed", "removed", "archived":
+		return actionApprovalOutcome{Status: "applied", SessionID: s.ID}
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}
+}
+
+func (a *App) reconcileSessionControlApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenSessionControl](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	s, found := a.sessions.Get(frozen.SessionID)
+	if ap.Kind == approvalSessionClose && found && s.EndedAt != nil ||
+		ap.Kind == approvalSessionRemove && !found {
+		return actionApprovalOutcome{Status: "applied", SessionID: frozen.SessionID}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 // hostedActionOf 报告会话是不是某条带代号、还没结束的行动的当前主持。

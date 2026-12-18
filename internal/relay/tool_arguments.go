@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -15,6 +14,11 @@ func checkToolArguments(tools []sessiontools.Tool, name, sessionID string, raw j
 	return sessiontools.CheckToolArguments(tools, name, sessionID, raw, transport...)
 }
 func toolArgumentDetail(err error) json.RawMessage {
+	switch err.Error() {
+	case "confirmation_moved", "idempotency_key_reused":
+		raw, _ := json.Marshal(map[string]any{"error": err.Error(), "code": err.Error(), "retryable": false})
+		return raw
+	}
 	var moved *sessiontools.MovedMCPOpError
 	if errors.As(err, &moved) {
 		raw, _ := json.Marshal(map[string]any{"error": moved.Error(), "code": moved.Error(), "use": moved.Use, "retryable": false})
@@ -167,38 +171,24 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 	}
 	var idem argcheck.Idempotency
 	facts := argcheck.CallerFacts{SessionID: sessionID, Transport: transport, Idempotency: &idem}
-	previewStart := false
 	readOnly := false
 	for _, tool := range tools {
 		if sessiontools.Canonical(tool.Name) == sessiontools.Canonical(name) {
 			readOnly = tool.Annotations != nil && tool.Annotations.ReadOnlyHint
-			properties, _ := tool.Arguments().InputSchema["properties"].(map[string]any)
-			_, previewStart = properties["confirmationToken"]
-			previewStart = previewStart && sessiontools.Canonical(name) == sessiontools.Start
 			break
 		}
 	}
+	// 身份判断先于派生：没通过的调用方不领派生键，回身份拒绝，不让派生失败盖掉它。
+	identityDenied := false
 	facts.ResolveKey = func(tool, hash string) (argcheck.Idempotency, error) {
 		for _, guard := range authorize {
 			if err := guard(); err != nil {
+				identityDenied = true
 				return argcheck.Idempotency{}, err
 			}
 		}
 		if readOnly {
 			return argcheck.Idempotency{}, nil
-		}
-		if previewStart {
-			c := agentCredential{Owner: owner, ID: strings.TrimPrefix(caller, "credential:")}
-			if sessionID != "" {
-				c = localSessionAgent(owner, sessionID)
-			}
-			_, inAction, err := a.startCaller(ctx, c)
-			if err != nil {
-				return argcheck.Idempotency{}, err
-			}
-			if !inAction {
-				return argcheck.Idempotency{}, nil
-			}
 		}
 		return a.derivedKeys.resolve(ctx, owner, caller, tool, hash)
 	}
@@ -215,6 +205,12 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 		return ctx, normalized, normalizedMeta(notes), err
 	}
 	normalized, notes, err := sessiontools.CheckToolArgumentsForCaller(tools, name, facts, raw)
+	if identityDenied {
+		return ctx, nil, nil, actionError("session_identity_denied", "session_identity_denied")
+	}
+	if err != nil && err.Error() == "confirmation_moved" {
+		a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, SessionID: sessionID, Target: name, Result: "confirmation_moved"})
+	}
 	meta := normalizedMeta(notes)
 	if idem.Key != "" {
 		if meta == nil {

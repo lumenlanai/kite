@@ -7,6 +7,7 @@ export type { DSRErrorCode } from './dsrRegistry'
 // web 只认这套 schema；各家 agent 的差异在 daemon 侧 adapter 被抹平。
 
 import type { Cleanup } from '../api/storageTypes'
+import type { ApprovalFact, ApprovalKind, DecisionBrief } from './decisionCard'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
 import type {
   AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields, PluginOpsCatalogFields,
@@ -1409,6 +1410,7 @@ export interface DecisionView {
    * 界面按码出本语言的选项文案、点选回码。智能体自己发的卡不带，选项照原文显示、回原文。
    */
   optionCodes?: string[]
+  brief?: DecisionBrief // 提问卡的「要定的点」；有它时 context 只是给旧客户端看的扁平全文，补充说明在 brief.note
   context?: string
   sessionId?: string
   /** 这条待决项属于哪条行动（目前只有行动主持发问时带）；概览场景据此只数本行动的。 */
@@ -2079,7 +2081,10 @@ export interface CriteriaChangeView {
 /** 「同意才执行」的决定要做的事（relay 只给事实，文案在页面里按语言出）。 */
 export interface DecisionApproval {
   /** defaults_widen：智能体申请放宽新行动的默认（改成「不逐个问」和 / 或调高同时路数），不属于某一条行动（actionId 为空）；max 是现在的默认路数。 */
-  kind: 'start_member' | 'raise_concurrency' | 'defaults_widen'
+  kind: ApprovalKind
+  subject?: string // 统一发卡：作用在谁身上（显示名，取不到时为空）
+  facts?: ApprovalFact[] // 统一发卡：发起那一刻冻结的事实，按顺序逐条显示
+  variant?: string // 同一种类下的做法，问题按 `<kind>.<variant>` 出话
   actionId: string
   actionTitle?: string
   machine?: string
@@ -2094,7 +2099,8 @@ export interface DecisionApproval {
   /** defaults_widen：申请的审批方式（不改时没有）。 */
   mode?: 'ask' | 'auto'
   /** 答复之后的结局：status=failed 的卡留在「等你决定」；retryable 为真时给「重试」。 */
-  outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string }
+  // status 另有 unknown（没能确认是否生效，可重试）；attempt 是第几次执行，网页按它合并回执与推送、旧的不覆盖新的（裁定 #25）。
+  outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string; attempt?: number }
 }
 
 /**
@@ -2109,6 +2115,7 @@ export interface ReviewRequest {
   sessionId?: string
   question: string
   options?: string[]
+  brief?: DecisionBrief
   context?: string
   timeoutMs?: number
   expiresAt?: string

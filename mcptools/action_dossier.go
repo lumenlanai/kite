@@ -296,8 +296,7 @@ func DossierTools() []Tool {
 			Name:        PutActionDoc,
 			Annotations: Mutating(),
 			Description: coreText("tool.put_action_doc.desc") +
-				"路径形如 任务单/J3.md、报告/J3.md、规格/xx.md，最多 6 级。最新版本已定稿的，第一次调用返回 confirmation_required（reasons 含 overwrite_finalized:路径）和 confirmationToken，" +
-				"用户明确同意后只带 confirmationToken 再调一次；成员只能写 报告/<laneKey>…。含密钥形态的内容整体拒收（secret_like_content）。",
+				coreText("tool.put_action_doc.paths") + "\n\n" + coreText("tool.consent.flow"),
 			InputSchema: obj(map[string]any{
 				"actionId": actionID, "codename": codename, "path": described(str(255), "档案内路径。"),
 				"kind":              map[string]any{"type": "string", "enum": []string{"goal", "spec", "brief", "report", "review", "launch", "other"}, "description": "不填按路径前缀推断。"},
@@ -322,15 +321,14 @@ func DossierTools() []Tool {
 		{
 			Name:        LaunchAction,
 			Annotations: Mutating(),
-			Description: coreText("tool.launch_action.desc"),
+			Description: coreText("tool.launch_action.desc") + "\n\n" + coreText("tool.consent.flow"),
 			InputSchema: obj(startProps()),
 		},
 		{
 			Name:        ResumeAction,
 			Annotations: Mutating(),
 			Description: "会话（工具里叫 action）：给一条已启动过的会话起新主持：没人主持（unhosted）= 续接；进行中（active）= 换主持；已结束（ended）= 重新打开。任意在线的电脑与智能体，前任不在也能续。" +
-				"先预览、凭确认执行：预览里的 mode 是此刻的情形，确认时若情形已变（别处刚继续过）得到 handoff_conflict，重新预览，不会悄悄变成换主持。换主持默认先请在跑的前任写交接说明。" +
-				"第一次调用只拿预览，用人话告诉用户（不要念字段名）；用户明确同意后只带 confirmationToken 再调一次，确认幂等。本会话的成员和前任主持不能调用；状态是 draft 会得到 action_state_invalid，改用 launch_action。" +
+				coreText("tool.resume_action.consent") + coreText("tool.consent.flow") +
 				"新主持在那台电脑上没起来会得到 start_session_exited（会话原样停着、没有换主持），换一台在线的电脑重新预览。",
 			InputSchema: obj(resumeProps),
 		},
@@ -338,7 +336,7 @@ func DossierTools() []Tool {
 			Name:        AdoptActionMembers,
 			Annotations: Mutating(),
 			Description: "会话（工具里叫 action）：把在跑的对话收编为本会话的某个成员（迁移用）：对话不中断，提醒改投给本会话的主持；原来的独立陪同会话以「并入」结束且不收起对话。" +
-				"先预览、凭确认执行：预览逐个列出对话从哪条会话来、那个会话会因此结束、原会话里会被放出来的其它在跑成员；用人话告诉用户，同意后只带 confirmationToken 再调一次。" +
+				coreText("tool.adopt_action_members.consent") + coreText("tool.consent.flow") +
 				"只能收编自己账号下、还没结束的对话，主持自己和别的有代号的会话的成员不行。",
 			InputSchema: obj(map[string]any{
 				"actionId": actionID, "codename": codename,
@@ -471,14 +469,14 @@ func DossierTools() []Tool {
 			Description: coreText("tool.list_action_dependencies.desc"),
 			InputSchema: ref(),
 		},
-		{Name: BindActionProject, Annotations: Mutating(), Description: coreText("tool.bind_action_project.desc"), InputSchema: obj(map[string]any{
+		{Name: BindActionProject, Annotations: Mutating(), Description: coreText("tool.bind_action_project.desc") + "\n\n" + coreText("tool.consent.flow"), InputSchema: obj(map[string]any{
 			"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "confirmationToken": token,
 			"binding": actionBindingSchema(), "includeAllCriteria": map[string]any{"type": "boolean", "description": "绑定时把全部绑定里程碑的当前判据引用加入条件，不复制状态。"},
 			"include": include("binding", "criteria", "criterionRefs"),
 		})},
-		{Name: UnbindActionProject, Annotations: Mutating(), Description: "会话（工具里叫 action）：按本次触及的对象核对。删除会话的一个项目绑定。默认回执只给本次移除的项目、最新版本号与引用总数；要当前完整绑定传 include:[\"binding\"]，要引用判据全文传 include:[\"criteria\"]。先读取修订号；已定稿的目标需要预览与本人确认。", InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "robinProjectId": str(160), "confirmationToken": token, "include": include("binding", "criteria", "criterionRefs")})},
-		{Name: AddActionCriteriaRefs, Annotations: Mutating(), Description: coreText("tool.add_action_criteria_refs.desc") + "\n\n" + coreText("lane.coverage.description"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "projectId": str(160), "milestoneId": str(160), "codes": map[string]any{"type": "array", "maxItems": 10000, "items": str(64)}, "all": map[string]any{"type": "boolean"}, "confirmationToken": token, "include": include("criteria", "criterionRefs")})},
-		{Name: RemoveActionCriterionRef, Annotations: Mutating(), Description: coreText("tool.remove_action_criterion_ref.desc"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "projectId": str(160), "milestoneId": str(160), "code": str(64), "confirmationToken": token, "include": include("criteria", "criterionRefs")})},
+		{Name: UnbindActionProject, Annotations: Mutating(), Description: "会话（工具里叫 action）：按本次触及的对象核对。删除会话的一个项目绑定。默认回执只给本次移除的项目、最新版本号与引用总数；要当前完整绑定传 include:[\"binding\"]，要引用判据全文传 include:[\"criteria\"]。先读取修订号；已定稿的目标需要预览与本人确认。" + "\n\n" + coreText("tool.consent.flow"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "robinProjectId": str(160), "confirmationToken": token, "include": include("binding", "criteria", "criterionRefs")})},
+		{Name: AddActionCriteriaRefs, Annotations: Mutating(), Description: coreText("tool.add_action_criteria_refs.desc") + "\n\n" + coreText("lane.coverage.description") + "\n\n" + coreText("tool.consent.flow"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "projectId": str(160), "milestoneId": str(160), "codes": map[string]any{"type": "array", "maxItems": 10000, "items": str(64)}, "all": map[string]any{"type": "boolean"}, "confirmationToken": token, "include": include("criteria", "criterionRefs")})},
+		{Name: RemoveActionCriterionRef, Annotations: Mutating(), Description: coreText("tool.remove_action_criterion_ref.desc") + "\n\n" + coreText("tool.consent.flow"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "projectId": str(160), "milestoneId": str(160), "code": str(64), "confirmationToken": token, "include": include("criteria", "criterionRefs")})},
 		{Name: ListActionProjects, Annotations: ReadOnly(), Description: "会话（工具里叫 action）：列出会话关联的项目和关联依据。每个项目带 basis.kind：manual 是人或主持绑定的；milestone 是派出成员时 relay 发现这个成员覆盖了它的里程碑而自动关联的（basis.laneKey 是哪个成员）；workspace 是这个成员的工作目录对应账号登记过的仓库而自动关联的（basis 里有 laneKey、machineId、path、repo）。unlinkedProjects 是被取消过关联的项目，自动关联不会再把它们加回来；用 bind_action_project 重新绑定才解除。关联错了用 unbind_action_project 取消。只读，与网页「项目」页签同一份。" + coreText("tool.list_action_projects.tail"), InputSchema: ref()},
 		{Name: RetriageIntake, Annotations: Mutating(), Description: agenttext.T(agenttext.ZH, "intake_reopen.tool", nil), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "intakeId": str(64), "expectedVersion": map[string]any{"type": "integer", "minimum": 1}, "triage": obj(map[string]any{"state": str(32), "laneKey": str(64), "planItemId": str(160), "robinProjectId": str(160), "milestoneId": str(160), "mergedInto": str(160), "reason": str(2000), "decisionId": str(160)}, "state"), "lane": obj(map[string]any{"laneKey": str(64), "title": str(400), "briefDoc": str(255), "agent": str(64), "model": str(80), "effort": str(40), "machineId": str(160), "workspace": str(1000), "tier": TierSchema(), "covers": LaneContractSchema()["properties"].(map[string]any)["covers"], "dependsOn": LaneContractSchema()["properties"].(map[string]any)["dependsOn"]}, "laneKey", "title", "briefDoc", "covers"), "reason": str(500), "decisionId": str(160), "idempotencyKey": str(80)}, "intakeId", "expectedVersion", "triage", "reason", "idempotencyKey")},
 		{Name: DispatchLane, Annotations: Mutating(), Description: agenttext.T(agenttext.ZH, "dispatch.tool.peak_hours", nil) + "会话（工具里叫 action）：按成员名单派出一个成员。先写任务单、标题、覆盖、依赖。派出可直接带承载；分拣新成员可直接在成员声明中带 agent/model/effort/machineId/workspace 或 tier。缺计划承载时自动使用 set_launch 的启动设定，返回 carrierDefaults；也没有默认则 lane_carrier_required 附最小正确示例。服务端校验后复用会话派活授权；缺授权转用户决策卡，同一 idempotencyKey 重试只派一次。" + ActionContractInstructions(), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "laneKey": str(64), "agent": str(64), "model": str(80), "effort": str(40), "machineId": str(160), "workspace": str(1000), "tier": TierSchema(), "idempotencyKey": str(80), "overrideReason": str(2000), "permissionMode": permissionModeSchema()}, "laneKey", "idempotencyKey")},

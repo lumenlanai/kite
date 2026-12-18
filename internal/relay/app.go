@@ -171,7 +171,6 @@ type App struct {
 	agentAuth             *agentAuthStore
 	derivedKeys           derivedKeyRegistry
 	sessionCommands       *sessionCommandJournal
-	controlPreviews       sessionControlPreviewCache
 	restartPreviewLimiter *ratelimit.Keyed
 	// Total preview budget per account across every credential source (S7): the
 	// per-source buckets stay independent, this one bounds their sum.
@@ -2701,6 +2700,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			return
 		}
 		ev.MachineID = machineID // 以连接登记身份为准（daemon 自报仅审计留证）
+		if ev.Brief == nil {
+			a.audit.Log(AuditEntry{Kind: AuditReviewRequest, MachineID: machineID, SessionID: ev.SessionID, Result: "review_without_points"})
+		}
 		if ev.TimeoutMs > 0 {
 			exp := time.Now().Add(time.Duration(ev.TimeoutMs) * time.Millisecond)
 			ev.ExpiresAt = &exp // relay 钟推算（web 据此倒计时，免 daemon/web 钟偏斜）
@@ -2734,6 +2736,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			Kind: AuditReviewRequest, MachineID: machineID, SessionID: ev.SessionID,
 			Actor: "agent", Detail: textx.TruncForAudit(ev.Question),
 		})
+		ev.Context = flattenBrief(ev)
 		a.streamToWeb(ev.SessionID, wire.TypeReviewRequest, ev)
 		// 评审正文不进通知；同一固定 copy 同时用于站内、WS 与锁屏推送。
 		if sessionOK {
@@ -5531,7 +5534,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 			}
 			return
 		}
-		a.resolveSessionReview(actor, f, decisionViaOfConn(origin))
+		a.resolveSessionReview(actor, f, decisionViaOfConn(origin), origin != nil && origin.userWeb)
 
 	case wire.TypeDirListRequest:
 		var cmd wire.DirListRequest

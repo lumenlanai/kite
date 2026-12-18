@@ -78,14 +78,15 @@ const ReviewDefaultSyncWait = 8 * time.Minute
 // 输入）；context 可选（agent 附的背景，展示给用户）。TimeoutMs 是**发起方**的等待窗（daemon 侧权威
 // 超时）；ExpiresAt 由 relay 收帧时按本地钟推算填入（供 web 倒计时，避免 daemon/web 钟偏斜）。
 type ReviewRequest struct {
-	ReqID     string     `json:"reqId"`
-	MachineID string     `json:"machineId,omitempty"` // relay 补全（以连接登记为准），便于 web 关联
-	SessionID string     `json:"sessionId,omitempty"` // 发起会话（MCP 桥按会话绑定注入；空=未知会话）
-	Question  string     `json:"question"`
-	Options   []string   `json:"options,omitempty"`
-	Context   string     `json:"context,omitempty"`
-	TimeoutMs int64      `json:"timeoutMs,omitempty"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"` // relay 填（relay 钟），web 据此倒计时
+	ReqID     string       `json:"reqId"`
+	MachineID string       `json:"machineId,omitempty"` // relay 补全（以连接登记为准），便于 web 关联
+	SessionID string       `json:"sessionId,omitempty"` // 发起会话（MCP 桥按会话绑定注入；空=未知会话）
+	Question  string       `json:"question"`
+	Options   []string     `json:"options,omitempty"`
+	Context   string       `json:"context,omitempty"`
+	Brief     *ReviewBrief `json:"brief,omitempty"`
+	TimeoutMs int64        `json:"timeoutMs,omitempty"`
+	ExpiresAt *time.Time   `json:"expiresAt,omitempty"` // relay 填（relay 钟），web 据此倒计时
 
 	// Persistent：这是一条持久待决项。发起方的同步等待到点**不撤销**它（不发
 	// review.cancel），它一直挂在用户的待决队列里，直到用户答复、发问方撤回，或到了 ExpireAfterMs 给的期限。
@@ -95,6 +96,16 @@ type ReviewRequest struct {
 	ExpireAfterMs int64 `json:"expireAfterMs,omitempty"`
 	// CreatedAt 由 relay 收帧时填（relay 钟），上行帧不带。
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
+}
+
+type ReviewBrief struct {
+	Points []ReviewPoint `json:"points"`
+}
+
+type ReviewPoint struct {
+	Point     string   `json:"point"`
+	Recommend string   `json:"recommend"`
+	Basis     []string `json:"basis"`
 }
 
 // ReviewAnswer —— 用户对评审的答复（web→relay→daemon，帧类型 review.response）。

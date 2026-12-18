@@ -78,6 +78,64 @@ func TestKiteSkillHasNoNewRetiredTerms(t *testing.T) {
 			}
 		}
 	}
+	// 统一发卡与授权按派发时判断之后的写法：要用户同意的工具没有确认票，提问写三段式，授权范围不再说「已在线」。
+	// team-edition 一节讲的是团队版插件自己的工具，确认票随插件按兼容表退出，不在这里查。
+	sections, _ := skill["sections"].([]any)
+	var reviewParagraphs int
+	for _, raw := range sections {
+		section, _ := raw.(map[string]any)
+		for field, value := range section {
+			text, ok := value.(string)
+			if !ok || field == "id" || section["id"] == "team-edition" {
+				continue
+			}
+			for _, paragraph := range strings.Split(text, "\n") {
+				if strings.Contains(paragraph, "confirmationToken") || strings.Contains(paragraph, "确认票") {
+					t.Errorf("Skill %s.%s 还让智能体带确认票：%s", section["id"], field, paragraph)
+				}
+				if strings.Contains(paragraph, "已在线") || strings.Contains(paragraph, "online now") {
+					t.Errorf("Skill %s.%s 还按「已在线」讲授权范围：%s", section["id"], field, paragraph)
+				}
+				if strings.Contains(paragraph, "请用户拍板用 kite_request_review") {
+					reviewParagraphs++
+					for _, want := range []string{"points", "recommend", "basis"} {
+						if !strings.Contains(paragraph, want) {
+							t.Errorf("Skill %s.%s 讲 kite_request_review 时没写 %s", section["id"], field, want)
+						}
+					}
+					if strings.Contains(paragraph, "都必填") {
+						t.Errorf("Skill %s.%s 还写着 context 必填：%s", section["id"], field, paragraph)
+					}
+				}
+			}
+		}
+	}
+	if reviewParagraphs == 0 {
+		t.Error("Skill 里找不到讲 kite_request_review 的段落")
+	}
+	for _, tool := range ActionCreateTools() {
+		described, _ := json.Marshal(tool)
+		if strings.Contains(string(described), "已在线") || strings.Contains(string(described), "online now") {
+			t.Errorf("%s 的说明还按「已在线」讲授权范围", tool.Name)
+		}
+	}
+	// 要用户同意的工具只发卡：说明里不再教智能体「带确认票再调一次」。
+	surfaces := [][]Tool{AgentTools(), DossierTools(), ActionCreateTools(), LoopTools(true), GroupTools(), BotTools(), SSHServerTools(), AgentInstallTools(), RestartTools(), MachineUpdateTools()}
+	consent := 0
+	for _, tools := range surfaces {
+		for _, tool := range tools {
+			if !IsConsentTool(tool.Name) {
+				continue
+			}
+			consent++
+			if strings.Contains(tool.Description, "confirmationToken") || strings.Contains(tool.Description, "确认票") {
+				t.Errorf("%s 的说明还教智能体带确认票确认", tool.Name)
+			}
+		}
+	}
+	if consent < 20 {
+		t.Errorf("只找到 %d 件要用户同意的工具，工具面清单不全", consent)
+	}
 }
 
 func excerpt(skill map[string]any, path string) string {

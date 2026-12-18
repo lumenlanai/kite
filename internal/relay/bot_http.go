@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -147,6 +148,15 @@ func (a *App) callBotService(ctx context.Context, caller botCaller, method strin
 	var in botArguments
 	if len(raw) == 0 {
 		raw = json.RawMessage("{}")
+	}
+	if method == sessiontools.BotDelete {
+		ctx = context.WithValue(ctx, botDeleteMCPKey{}, raw)
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return nil, botInvalid("arguments")
+		}
+		delete(fields, "idempotencyKey")
+		raw, _ = json.Marshal(fields)
 	}
 	if err := decodeActionArguments(raw, &in); err != nil {
 		return nil, botInvalid("arguments")
@@ -563,6 +573,9 @@ func (a *App) botDelete(ctx context.Context, who botCaller, in botArguments, now
 	if who.subject == "" {
 		return nil, errBotToolNotAllowed
 	}
+	if raw, ok := ctx.Value(botDeleteMCPKey{}).(json.RawMessage); ok {
+		return a.requestBotDeleteApproval(ctx, who, in.BotID, raw)
+	}
 	if in.ConfirmationToken != "" {
 		return a.confirmAgentPreviewOnce(ctx, who.subject, in.ConfirmationToken, sessiontools.BotDelete, func(_ string, p agentStartPreview) (any, error) {
 			id := p.Args.Ref
@@ -601,6 +614,78 @@ func (a *App) botDelete(ctx context.Context, who botCaller, in botArguments, now
 		return nil, errors.New("request_unavailable")
 	}
 	return map[string]any{"name": row.Name, "runs": runs, "pendingConfirms": pending, "confirmationToken": token}, nil
+}
+
+const approvalBotDelete = "bot_delete"
+
+type botDeleteMCPKey struct{}
+
+type frozenBotDelete struct {
+	BotID    string `json:"botId"`
+	Revision uint64 `json:"revision"`
+}
+
+func (a *App) requestBotDeleteApproval(ctx context.Context, who botCaller, botID string, raw json.RawMessage) (any, error) {
+	caller, ok := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if !ok {
+		caller = agentCredential{ID: "user:" + who.owner, Owner: who.owner}
+	}
+	input, err := a.consentToolInput(ctx, caller, sessiontools.BotDelete, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, caller, approvalBotDelete, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	row, err := a.bots.get(ctx, who.owner, botID)
+	if err != nil {
+		return nil, err
+	}
+	runs, pending, err := a.botCounts(ctx, row.Owner, row.BotID)
+	if err != nil {
+		return nil, err
+	}
+	frozen := frozenBotDelete{BotID: row.BotID, Revision: row.Rev}
+	ap := actionApproval{Kind: approvalBotDelete, Payload: actionApprovalPayload{Kind: approvalBotDelete, Subject: row.Name}}
+	preview := map[string]any{"name": row.Name, "runs": runs, "pendingConfirms": pending}
+	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, approvalAsk(approvalBotDelete, "", agenttext.P{"name": row.Name}), "")
+}
+
+func (a *App) executeBotDeleteApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenBotDelete](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	row, changed, err := a.bots.softDelete(ctx, d.Owner, frozen.BotID, time.Now().UTC(), frozen.Revision)
+	if errors.Is(err, errBotRevConflict) {
+		return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: errBotRevConflict.Error()}
+	}
+	if err != nil {
+		return approvalFailure(err)
+	}
+	if err := a.removeBotMember(ctx, row.Owner, row.Deliver.GroupID, row.GroupMemberID); err != nil {
+		return approvalFailure(err)
+	}
+	if changed {
+		a.botChanged(row, "bot.deleted")
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"botId": frozen.BotID}}
+}
+
+func (a *App) reconcileBotDeleteApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenBotDelete](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	row, err := a.bots.get(ctx, d.Owner, frozen.BotID)
+	if err != nil && !errors.Is(err, errBotNotFound) {
+		return actionApprovalOutcome{}, false
+	}
+	if row.DeletedAt != nil || errors.Is(err, errBotNotFound) {
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"botId": frozen.BotID}}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 func (a *App) botOptions(ctx context.Context, owner string) (any, error) {

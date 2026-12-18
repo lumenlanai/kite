@@ -8,13 +8,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/kit/digest"
-	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
@@ -206,47 +203,26 @@ func (a *App) agentGetDispatchPolicy(ctx context.Context, c agentCredential, raw
 	return view, nil
 }
 
+const approvalDispatchPolicy = "dispatch_policy"
+
 func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
-	var p struct {
-		Policy            *dispatchPolicy `json:"policy"`
-		ExpectedRevision  *uint64         `json:"expectedRevision"`
-		ConfirmationToken string          `json:"confirmationToken"`
-		TeamID            string          `json:"teamId"`
+	input, err := a.consentToolInput(ctx, c, sessiontools.UpdateDispatchPolicy, raw)
+	if err != nil {
+		return nil, err
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil || !a.hasTeamPolicy() && p.TeamID != "" {
-		return nil, errors.New("invalid_arguments")
+	id, replay, err := a.lookupConsent(ctx, c, approvalDispatchPolicy, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	var p struct {
+		Policy           *dispatchPolicy `json:"policy"`
+		ExpectedRevision *uint64         `json:"expectedRevision"`
+		TeamID           string          `json:"teamId"`
+	}
+	if jsonx.DecodeStrict(input.Raw, &p) != nil || !a.hasTeamPolicy() && p.TeamID != "" {
+		return nil, errInvalidArguments
 	}
 	target := c.Owner
-	if p.ConfirmationToken != "" {
-		if p.Policy != nil || p.ExpectedRevision != nil || p.TeamID != "" {
-			return nil, errors.New("invalid_arguments")
-		}
-		return a.confirmAgentPreviewOnce(ctx, c.ID, p.ConfirmationToken, sessiontools.UpdateDispatchPolicy, func(_ string, preview agentStartPreview) (any, error) {
-			if preview.DispatchPolicy == nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			if a.hasTeamPolicy() {
-				team, err := a.teamPolicy().TeamDispatchScope(ctx, c.Owner, preview.DispatchPolicy.TeamID, true)
-				if err != nil {
-					return nil, err
-				}
-				target = "team:" + team
-			}
-			rec, err := a.writeDispatchPolicy(ctx, target, "agent", preview.DispatchPolicy.ExpectedRevision, preview.DispatchPolicy.Policy, true)
-			if err != nil {
-				return nil, err
-			}
-			result := map[string]any{"status": "updated", "revision": rec.Revision, "tiers": rec.Policy.Tiers}
-			if a.hasTeamPolicy() {
-				if len(preview.DispatchPolicy.Ignored) != 0 {
-					result["ignored"] = preview.DispatchPolicy.Ignored
-				}
-			} else {
-				result["defaultTier"] = rec.Policy.DefaultTier
-			}
-			return result, nil
-		})
-	}
 	if p.Policy == nil || p.ExpectedRevision == nil {
 		return nil, errors.New("invalid_arguments")
 	}
@@ -295,21 +271,9 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 		}
 		return result, nil
 	}
-	token, err := ids.Random("")
-	if err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	preview := agentStartPreview{
-		Credential: c.ID, Expires: a.agentAuth.now().Add(5 * time.Minute), Tool: sessiontools.UpdateDispatchPolicy,
-		DispatchPolicy: &dispatchPolicyUpdateSpec{ExpectedRevision: *p.ExpectedRevision, Policy: next, TeamID: p.TeamID, Ignored: ignored},
-	}
-	if err := a.storeAgentPreview(ctx, digest.SHA256Hex(token), preview); err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
 	currentView := map[string]any{"tiers": current.Policy.Tiers}
 	proposed := map[string]any{"tiers": next.Tiers}
 	result := map[string]any{
-		"status": "confirmation_required", "confirmationToken": token, "expiresAt": preview.Expires,
 		"expectedRevision": *p.ExpectedRevision, "changes": changes, "current": currentView, "proposed": proposed,
 	}
 	if p.TeamID == "" {
@@ -318,7 +282,44 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 	if len(ignored) != 0 {
 		result["ignored"] = ignored
 	}
-	return result, nil
+	frozen := dispatchPolicyUpdateSpec{ExpectedRevision: *p.ExpectedRevision, Policy: next, TeamID: p.TeamID, Ignored: ignored}
+	ap := actionApproval{Kind: approvalDispatchPolicy, Payload: actionApprovalPayload{Kind: approvalDispatchPolicy}}
+	return a.createConsent(ctx, c, id, input, ap, frozen, result, approvalAsk(approvalDispatchPolicy, "", nil), "")
+}
+
+func (a *App) executeDispatchPolicyApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[dispatchPolicyUpdateSpec](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	target := d.Owner
+	if frozen.TeamID != "" {
+		target = "team:" + frozen.TeamID
+	}
+	_, err = a.writeDispatchPolicy(ctx, target, ap.Payload.Initiator.ID, frozen.ExpectedRevision, frozen.Policy, true)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	return actionApprovalOutcome{Status: "applied"}
+}
+
+func (a *App) reconcileDispatchPolicyApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[dispatchPolicyUpdateSpec](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	target := d.Owner
+	if frozen.TeamID != "" {
+		target = "team:" + frozen.TeamID
+	}
+	current, err := a.dispatchPolicies.get(ctx, target)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if len(describeDispatchPolicyChange(current.Policy, frozen.Policy)) == 0 {
+		return actionApprovalOutcome{Status: "applied"}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 // ── 网页 ─────────────────────────────────────────────────────────────────────

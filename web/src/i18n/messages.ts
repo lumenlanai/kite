@@ -23,6 +23,7 @@ import { newSessionZh, newSessionEn } from './newSession'
 import { historyZh, historyEn } from './history'
 import { sessionErrorsZh, sessionErrorsEn } from './sessionErrors'
 import { approvalZh, approvalEn } from './approval'
+import { decisionBriefZh, decisionBriefEn } from './decisionBrief'
 import { attachmentsZh, attachmentsEn } from './attachments'
 import { viewerZh, viewerEn } from './viewer'
 import { machineIdentityZh, machineIdentityEn } from './machineIdentity'
@@ -4029,17 +4030,6 @@ const zh = {
   'decision.answer.send': '答复',
   'decision.answer.sending': '送出中…',
   'decision.dismiss': '不需要了',
-  'decision.approval.fallbackAction': '这个会话',
-  'decision.approval.fallbackMachine': '一台电脑',
-  'approval.target.container': '容器',
-  'decision.approval.start': '「{action}」想在「{machine}」上开一个 {agent} 成员，要开吗？',
-  'decision.approval.start.anyAgent': '「{asker}」想在「{machine}」上开一个成员，要开吗？',
-  'decision.approval.raise': '「{action}」想把同时在跑的成员上限从 {from} 个成员调到 {to} 个成员，同意吗？',
-  'decision.approval.load': '现在在跑 {m} 个成员，上限 {n} 个成员',
-  'decision.approval.widenAuto': '想把新会话的默认改成「不逐个问」：之后新开的会话会自动按这个设置派出成员，不再逐个问你，会话结束后失效。同意吗？',
-  'decision.approval.widenMax': '想把新会话默认的同时成员数从 {from} 个成员调到 {to} 个成员：之后新开的会话最多同时派出 {to} 个成员。同意吗？',
-  'decision.approval.widenAutoMax': '想把新会话的默认改成「不逐个问」、同时成员数从 {from} 个成员调到 {to} 个成员：之后新开的会话会自动按这个设置派出成员，最多同时 {to} 个，不再逐个问你，会话结束后失效。同意吗？',
-  'decision.approval.widenAskMax': '想把新会话的默认改成「逐个问」、同时成员数从 {from} 个成员调到 {to} 个成员：之后新开的会话最多同时派出 {to} 个成员，每开一个先问你。同意吗？',
   'decision.approval.approve': '同意',
   'decision.approval.decline': '不同意',
   'decision.dismiss.hint': '从你的待办里拿掉，智能体会知道你没答，这不算拒绝',
@@ -4629,6 +4619,7 @@ const zh = {
   ...historyZh,
   ...sessionErrorsZh,
   ...approvalZh,
+  ...decisionBriefZh,
   ...attachmentsZh,
   ...viewerZh,
   ...machineIdentityZh,
@@ -8477,17 +8468,6 @@ const en: Record<keyof typeof zh, string> = {
   'decision.answer.send': 'Send',
   'decision.answer.sending': 'Sending…',
   'decision.dismiss': 'Dismiss',
-  'decision.approval.fallbackAction': 'This session',
-  'decision.approval.fallbackMachine': 'a computer',
-  'approval.target.container': 'Container',
-  'decision.approval.start': '"{action}" wants to start a {agent} member on "{machine}". Start it?',
-  'decision.approval.start.anyAgent': '"{asker}" wants to start a member on "{machine}". Start it?',
-  'decision.approval.raise': '"{action}" wants to raise the most members running at once from {from} to {to}. Allow it?',
-  'decision.approval.load': '{m} running now, up to {n}',
-  'decision.approval.widenAuto': 'Wants new sessions to default to no asking: new sessions will then start members automatically without asking you each time. It ends when each session ends. Allow it?',
-  'decision.approval.widenMax': 'Wants new sessions to run up to {to} members at once by default, up from {from}. Allow it?',
-  'decision.approval.widenAutoMax': 'Wants new sessions to default to no asking and up to {to} members at once, up from {from}: new sessions will then start members automatically without asking you each time. It ends when each session ends. Allow it?',
-  'decision.approval.widenAskMax': 'Wants new sessions to default to asking you before each member and up to {to} members at once, up from {from}. Allow it?',
   'decision.approval.approve': 'Allow',
   'decision.approval.decline': 'Decline',
   'decision.dismiss.hint': `Take it off your list. The agent will know you didn't answer — this is not a "no".`,
@@ -9075,6 +9055,7 @@ const en: Record<keyof typeof zh, string> = {
   ...historyEn,
   ...sessionErrorsEn,
   ...approvalEn,
+  ...decisionBriefEn,
   ...attachmentsEn,
   ...viewerEn,
   ...machineIdentityEn,

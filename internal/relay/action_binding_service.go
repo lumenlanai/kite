@@ -12,7 +12,7 @@ import (
 )
 
 // changeActionBindingWithCriteria is the domain boundary shared by dossier Web and MCP writes.
-func (a *App) changeActionBindingWithCriteria(ctx context.Context, owner string, actor dossierActor, taskID string, expected uint64, b ActionBinding, includeAll bool) (dossierUpdateResult, actionBindingView, error) {
+func (a *App) changeActionBindingWithCriteria(ctx context.Context, owner string, actor dossierActor, taskID string, expected uint64, b ActionBinding, includeAll bool, frozenRefs ...*[]ActionCriterionRef) (dossierUpdateResult, actionBindingView, error) {
 	return a.changeActionGovernance(ctx, owner, actor, taskID, expected, func(t AgentTask, g ActionGovernance) (ActionGovernance, error) {
 		if err := validateActionBinding(b); err != nil {
 			return g, err
@@ -35,7 +35,9 @@ func (a *App) changeActionBindingWithCriteria(ctx context.Context, owner string,
 			}
 		}
 		g.Binding, g.UnlinkedProjects = normalizeBindingBasis(g, b)
-		if includeAll {
+		if len(frozenRefs) > 0 && frozenRefs[0] != nil {
+			g.CriterionRefs = *frozenRefs[0]
+		} else if includeAll {
 			ms, err := a.bindingProjection(ctx, t, b)
 			if err != nil {
 				return g, err

@@ -174,6 +174,37 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 }
 
 func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
+	// 智能体发起更新只得到一张卡；用户同意后按卡上冻结的计划执行一次，结局与回执写在卡上。
+	seq := 0
+	askUpdate := func(t *testing.T, app *App, args json.RawMessage) string {
+		t.Helper()
+		var m map[string]any
+		mcpCheck.NoError(t, json.Unmarshal(args, &m))
+		seq++
+		m["idempotencyKey"] = fmt.Sprintf("manual-update-%d", seq)
+		raw, _ := json.Marshal(m)
+		out, err := app.workbenchMachineToolCall(context.Background(), "userA", "user", sessiontools.UpdateMachine, raw)
+		id, _ := decodeJournalResult(out)["decisionId"].(string)
+		if err != nil || id == "" || decodeJournalResult(out)["confirmationToken"] != nil {
+			t.Fatalf("update card: %v %v", out, err)
+		}
+		return id
+	}
+	agree := func(t *testing.T, app *App, id string) map[string]any {
+		t.Helper()
+		if _, _, err := app.finishDecision(context.Background(), "userA", id, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+			t.Fatal(err)
+		}
+		ap, _ := app.approvalOf(id)
+		if ap.Outcome == nil {
+			t.Fatalf("no outcome on %s", id)
+		}
+		res := map[string]any{"status": ap.Outcome.Status, "code": ap.Outcome.Code}
+		if run := ap.Outcome.Receipt["runId"]; run != "" {
+			res["runId"] = run
+		}
+		return res
+	}
 	a := NewApp(&Config{DaemonAutoupdate: false, DaemonVersion: "v0.1.0", DaemonManualVersion: "v9.9.9"}, zap.NewNop())
 	a.updateRunRepo = newMemoryMachineUpdateRunRepo()
 	dc := seedOwnedMachine(a, "userA", "m1", "")
@@ -199,22 +230,18 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 	if preview["held"] != true {
 		t.Fatalf("preview: %v", preview)
 	}
-	confirm, _ := json.Marshal(map[string]any{"confirmationToken": preview["confirmationToken"]})
-	var runID any
-	for i := 0; i < 2; i++ {
-		out, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, confirm)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m := decodeJournalResult(out)
-		if m["status"] != "update_started" || m["runId"] == nil {
-			t.Fatalf("confirmation: %v", m)
-		}
-		if i == 0 {
-			runID = m["runId"]
-		} else if runID != m["runId"] {
-			t.Fatal("retry created a second run")
-		}
+	card, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, raw)
+	cardID, _ := decodeJournalResult(card)["decisionId"].(string)
+	if err != nil || cardID == "" {
+		t.Fatalf("update card: %v %v", card, err)
+	}
+	m := agree(t, a, cardID)
+	if m["status"] != "started" || m["runId"] == nil {
+		t.Fatalf("approval: %v", m)
+	}
+	runID := m["runId"]
+	if again, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, raw); err != nil || decodeJournalResult(again)["decisionId"] != cardID {
+		t.Fatalf("repeated request must return the same card: %v %v", again, err)
 	}
 	n := 0
 	for _, frame := range collectDaemonFrames(dc) {
@@ -237,10 +264,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		a.registry.SetUpgradeBlockers("m1", nil)
 		for _, blockers := range [][]wire.UpgradeBlocker{{{JobID: "new-job"}}, nil} {
 			a.registry.SetUpgradeBlockers("m1", nil)
-			preview, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
-			if err != nil {
-				t.Fatal(err)
-			}
+			card := askUpdate(t, a, raw)
 			if blockers == nil {
 				a.registry.mu.Lock()
 				a.registry.machines["m1"].UpgradeBlockersKnown = false
@@ -248,17 +272,16 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 			} else {
 				a.registry.SetUpgradeBlockers("m1", blockers)
 			}
-			token, _ := json.Marshal(map[string]any{"confirmationToken": decodeJournalResult(preview)["confirmationToken"]})
-			got, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, token)
-			if err != nil || decodeJournalResult(got)["status"] != "preview_stale" || a.hasOpenUpgradeShutdown("m1") {
-				t.Fatalf("stale confirmation: %v, %v", got, err)
+			got := agree(t, a, card)
+			if got["status"] != "failed" || got["code"] != "preview_stale" || a.hasOpenUpgradeShutdown("m1") {
+				t.Fatalf("stale approval: %v", got)
 			}
 			if _, found, err := a.updateRunRepo.Load("userA", "m1", ""); err != nil || found {
-				t.Fatalf("stale confirmation recorded a run: %v %v", found, err)
+				t.Fatalf("stale approval recorded a run: %v %v", found, err)
 			}
 			for _, frame := range collectDaemonFrames(dc) {
 				if frame.Type == wire.TypeDaemonUpgrade {
-					t.Fatal("stale confirmation dispatched an upgrade")
+					t.Fatal("stale approval dispatched an upgrade")
 				}
 			}
 		}
@@ -274,6 +297,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 			mcpCheck.NoError(t, err)
 			rows := preview.(map[string]any)["sessions"].([]map[string]any)
 			mcpCheck.True(t, len(rows) == 1 && rows[0]["activity"] == "working" && rows[0]["workingReason"] == "turn", rows)
+			card := askUpdate(t, a, raw)
 			if change == "pending start" {
 				a.upgradeScheduler.reserveStart("m1")
 			} else if change == "replacement connection" {
@@ -282,15 +306,12 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 				a.registry.SetDaemonVersion("m1", "v0.1.0", "")
 				a.registry.SetUpgradeBlockers("m1", nil)
 			}
-			token, _ := json.Marshal(map[string]any{"confirmationToken": decodeJournalResult(preview)["confirmationToken"]})
-			got, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, token)
-			mcpCheck.NoError(t, err)
-			result := decodeJournalResult(got)
+			result := agree(t, a, card)
 			if change == "pending start" {
 				a.upgradeScheduler.completeStart("m1")
 			}
 			if change != "working" {
-				mcpCheck.Equal(t, "preview_stale", result["status"], change)
+				mcpCheck.True(t, result["status"] == "failed" && result["code"] == "preview_stale", change, result)
 				continue
 			}
 			n := 0
@@ -301,8 +322,8 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 					n++
 				}
 			}
-			mcpCheck.Equal(t, "update_started", result["status"])
-			mcpCheck.Equal(t, 1, n, "busy confirmation Force count")
+			mcpCheck.Equal(t, "started", result["status"])
+			mcpCheck.Equal(t, 1, n, "busy approval Force count")
 		}
 		b := NewApp(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9"}, zap.NewNop())
 		b.updateRunRepo = newMemoryMachineUpdateRunRepo()
@@ -312,39 +333,21 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		b.registry.SetUpgradeBlockers("m1", nil)
 		b.upgradeScheduler.observeReconnect("m1", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}})
 		seedTUISession(t, b, "m1", "sJoin", "codex")
-		ticket := func() []byte {
-			out, err := b.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
-			mcpCheck.NoError(t, err)
-			data, _ := json.Marshal(map[string]any{"confirmationToken": decodeJournalResult(out)["confirmationToken"]})
-			return data
-		}
-		before := ticket()
+		var out any
+		before := askUpdate(t, b, raw)
 		b.wakeUpgrade("m1")
 		waitUpdateFrame(t, peer, wire.TypeSessionUpgradeDrain, "sJoin")
-		out, err := b.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, before)
-		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, "update_started", decodeJournalResult(out)["status"], "manual joins unforced automatic list")
+		joined := agree(t, b, before)
+		mcpCheck.Equal(t, "started", joined["status"], "manual joins unforced automatic list")
 		var cmd wire.DaemonUpgrade
 		mcpCheck.NoError(t, waitUpdateFrame(t, peer, wire.TypeDaemonUpgrade, "").Decode(&cmd))
-		mcpCheck.Equal(t, decodeJournalResult(out)["runId"], cmd.RunID)
-		out, err = b.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, ticket())
-		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, "update_in_progress", decodeJournalResult(out)["status"], "already forced")
+		mcpCheck.Equal(t, joined["runId"], cmd.RunID)
+		forced := agree(t, b, askUpdate(t, b, raw))
+		mcpCheck.True(t, forced["status"] == "failed" && forced["code"] == "update_in_progress", "already forced", forced)
 		for _, f := range collectDaemonFrames(peer) {
 			mcpCheck.True(t, f.Type != wire.TypeDaemonUpgrade, "second Force")
 		}
 		mcpCheck.Equal(t, "manual", mustResumeRecord(t, b, "sJoin").Owner, "the join is recorded on the list") // CR D4
-		ticketOf := func(app *App) []byte {
-			out, err := app.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
-			mcpCheck.NoError(t, err)
-			data, _ := json.Marshal(map[string]any{"confirmationToken": decodeJournalResult(out)["confirmationToken"]})
-			return data
-		}
-		confirmWith := func(app *App, ticket []byte) map[string]any {
-			out, err := app.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, ticket)
-			mcpCheck.NoError(t, err)
-			return decodeJournalResult(out)
-		}
 		forces := func(dc *wsConn) (runIDs []string) {
 			for _, f := range collectDaemonFrames(dc) {
 				var cmd wire.DaemonUpgrade
@@ -371,9 +374,9 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		// CR D4: a relay restart rebuilds the attempt still bound to the manual run; a second confirmation
 		// is told the install is in progress instead of inserting that run again.
 		e, edc := fixture(&Config{DaemonManualVersion: "v9.9.9"}, shutdownHello, "sBound")
-		first := confirmWith(e, ticketOf(e))
-		mcpCheck.Equal(t, "update_started", first["status"])
-		second := ticketOf(e)
+		first := agree(t, e, askUpdate(t, e, raw))
+		mcpCheck.Equal(t, "started", first["status"])
+		second := askUpdate(t, e, raw)
 		unlock := e.lockMachineLifecycle("m1")
 		e.setUpgradeAttemptLocked("m1", nil) // the in-memory attempt does not survive a relay restart
 		e.upgradeScheduler.clearDrain("m1")
@@ -383,8 +386,8 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		e.registry.mu.Unlock()
 		e.runUpgradeRound("m1", e.sessions.now())
 		e.registry.SetUpgradeBlockers("m1", nil)
-		again := confirmWith(e, second)
-		mcpCheck.True(t, again["status"] == "update_in_progress" && again["runId"] == first["runId"], "confirmation after restart", again, first)
+		again := agree(t, e, second)
+		mcpCheck.True(t, again["status"] == "failed" && again["code"] == "update_in_progress", "approval after restart", again, first)
 		mcpCheck.Equal(t, []string{first["runId"].(string)}, forces(edc), "Force frames after restart")
 		// CR D2: an automatic attempt that has not sent Force ends when the rollout closes.
 		gate := filepath.Join(t.TempDir(), "web-live")
@@ -420,9 +423,8 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		out, err = d.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, true, decodeJournalResult(out)["failedHere"])
-		data, _ := json.Marshal(map[string]any{"confirmationToken": decodeJournalResult(out)["confirmationToken"]})
-		retried := confirmWith(d, data)
-		mcpCheck.Equal(t, "update_started", retried["status"])
+		retried := agree(t, d, askUpdate(t, d, raw))
+		mcpCheck.Equal(t, "started", retried["status"])
 		mcpCheck.Equal(t, []string{retried["runId"].(string)}, forces(ddc), "bad version retry Force frames")
 	})
 	t.Run("when_idle_MySQL", func(t *testing.T) {
@@ -449,17 +451,11 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		seedTUISession(t, a, machineID, "sFrozenIdle", "claude-code")
 		seedTUISession(t, a, machineID, "sQuietPeer", "codex")
 		raw, _ := json.Marshal(map[string]any{"machineId": machineID, "mode": "when_idle"})
-		out, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
-		if err != nil {
-			t.Fatal(err)
+		scheduled := agree(t, a, askUpdate(t, a, raw))
+		runID, _ := scheduled["runId"].(string)
+		if scheduled["status"] != "started" || runID == "" {
+			t.Fatalf("schedule: %v", scheduled)
 		}
-		preview := decodeJournalResult(out)
-		confirm, _ := json.Marshal(map[string]any{"confirmationToken": preview["confirmationToken"]})
-		out, err = a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, confirm)
-		if err != nil || decodeJournalResult(out)["status"] != "scheduled" {
-			t.Fatalf("schedule: %v %v", out, err)
-		}
-		runID, _ := decodeJournalResult(out)["runId"].(string)
 		assertWait := func(code, session string) wire.UpdateWaitReason {
 			t.Helper()
 			waitUpgradeExecutorIdle(t, a, machineID)
@@ -533,7 +529,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 				return r.Scope == "scheduled" && r.Code == "stability" && r.NextAt.Equal(t0.Add(240*time.Second))
 			})
 		}, "restored schedule must wait for a new quiet period")
-		scheduleRunID, _ := decodeJournalResult(out)["runId"].(string)
+		scheduleRunID := runID
 		restored, found, err := a.loadMachineUpdateRun(ctx, "userA", machineID, scheduleRunID)
 		mcpCheck.True(t, err == nil && found && restored.Outcome == "scheduled" && a.upgradeWaiting.schedule(machineID).ScheduleRunID == scheduleRunID, "claimed schedule was not restored", restored, err)
 		mcpCheck.True(t, assertWait("stability", "").NextAt.Equal(t0.Add(240*time.Second)), "quiet period did not restart")
@@ -541,7 +537,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		a.sweepMachineUpdateRecovery(ctx, a.sessions.now())
 		frame := waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "")
 		var cmd wire.DaemonUpgrade
-		mcpCheck.True(t, frame.Decode(&cmd) == nil && cmd.Force && cmd.TargetVersion == "v9.9.9" && cmd.RunID == decodeJournalResult(out)["runId"], cmd, out)
+		mcpCheck.True(t, frame.Decode(&cmd) == nil && cmd.Force && cmd.TargetVersion == "v9.9.9" && cmd.RunID == runID, cmd, runID)
 		row, _ := a.sessions.Get("sFrozenIdle")
 		mcpCheck.True(t, row.AutoUpgradeResume != nil && row.AutoUpgradeResume.Result == upgradeResumePlanned, "idle conversation missing from shutdown list")
 	})
@@ -560,6 +556,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		a.registry.SetDaemonVersion("rpc-machine", "v0.29.5", "")
 		a.registry.SetUpgradeBlockers("rpc-machine", nil)
 		a.upgradeScheduler.observeReconnect("rpc-machine", wire.Hello{Version: "v0.29.5", Caps: []string{wire.CapAutoUpdate}})
+		mcpCheck.NoError(t, a.agentAuth.createCredential(ctx, agentCredential{ID: "ac_update_fixture", Owner: "userA", Scopes: []string{"machines.read", "sessions.write"}, ExpiresAt: time.Now().Add(time.Hour)}))
 		router := gin.New()
 		router.POST("/v1/mcp", func(c *gin.Context) {
 			c.Set("identity", Identity{Actor: "userA", Kind: credentialWeb})
@@ -587,7 +584,8 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 				props := tool.InputSchema["properties"].(map[string]any)
 				mcpCheck.Equal(t, []any{"now", "when_idle", "cancel", "skip"}, props["mode"].(map[string]any)["enum"])
 			} else if tool.Name == sessiontools.UpdateMachine {
-				mcpCheck.True(t, tool.InputSchema["properties"].(map[string]any)["confirmationToken"] != nil, "update token schema")
+				props := tool.InputSchema["properties"].(map[string]any)
+				mcpCheck.True(t, props["machineId"] != nil && props["mode"] != nil, "update asks with machineId and mode", props)
 			}
 		}
 		call := func(name string, args gin.H) map[string]any {
@@ -599,8 +597,13 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 			mcpCheck.NoError(t, json.Unmarshal([]byte(out.Content[0].Text), &result))
 			return result
 		}
-		previewRPC := call(sessiontools.PreviewMachineUpdate, gin.H{"machineId": "rpc-machine", "mode": "now"})
-		mcpCheck.Equal(t, "update_started", call(sessiontools.UpdateMachine, gin.H{"confirmationToken": previewRPC["confirmationToken"]})["status"])
+		card := call(sessiontools.UpdateMachine, gin.H{"machineId": "rpc-machine", "mode": "now"})
+		cardID, _ := card["decisionId"].(string)
+		mcpCheck.True(t, card["status"] == "user_decision_required" && cardID != "", "update card", card)
+		_, _, err := a.finishDecision(context.Background(), "userA", cardID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web")
+		mcpCheck.NoError(t, err)
+		approved, _ := a.approvalOf(cardID)
+		mcpCheck.True(t, approved.Outcome != nil && approved.Outcome.Status == "started" && approved.Outcome.Receipt["runId"] != "", "update outcome", approved.Outcome)
 	})
 	wantTarget := a.cfg.DaemonManualVersion
 	conns := map[string]*wsConn{}
@@ -679,14 +682,16 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		raw, _ := json.Marshal(map[string]any{"machineId": id, "mode": "now"})
 		out, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
 		if id == "busy" {
-			mcpCheck.True(t, err == nil && decodeJournalResult(out)["confirmationToken"] != nil, "busy now preview", out, err)
+			mcpCheck.True(t, err == nil && decodeJournalResult(out)["mode"] == "now", "busy now preview", out, err)
 		} else {
 			mcpCheck.True(t, err != nil && err.Error() == "request_unavailable", "unknown now preview", out, err)
 		}
 	}
+	// 不带 mode 时按「现在更新」发卡（兼容旧调用）。
 	preview, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, json.RawMessage(`{"machineId":"busy"}`))
-	if err != nil || decodeJournalResult(preview)["mode"] != "when_idle" {
-		t.Fatalf("default busy preview=%v err=%v", preview, err)
+	card, _ := decodeJournalResult(preview)["preview"].(map[string]any)
+	if err != nil || decodeJournalResult(preview)["status"] != "user_decision_required" || card["mode"] != "now" {
+		t.Fatalf("default busy card=%v err=%v", preview, err)
 	}
 	notices, err := testLocalNotificationCenter(t, a.notifyStore).List(ctx, "userA", notify.CategorySession, "", 100)
 	if err != nil {
@@ -742,15 +747,29 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		t.Errorf("C5: current computer missing or still offered an RC update: %+v", current)
 	}
 	a.cfg.DaemonAutoupdate, a.cfg.DaemonVersion, a.cfg.DaemonManualVersion, wantTarget = false, "v0.29.5", "v0.29.7", "v0.29.7"
-	confirmUpdate := func(t *testing.T, a *App, id, mode string) (any, error) {
+	// 发卡并由用户同意，返回卡上的结局（status / code）与回执里的 runId。
+	asked := 0
+	confirmUpdate := func(t *testing.T, a *App, id, mode string) map[string]any {
 		t.Helper()
-		raw, _ := json.Marshal(map[string]any{"machineId": id, "mode": mode})
-		preview, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
-		if err != nil {
+		asked++
+		raw, _ := json.Marshal(map[string]any{"machineId": id, "mode": mode, "idempotencyKey": fmt.Sprintf("fleet-update-%d", asked)})
+		card, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, raw)
+		cardID, _ := decodeJournalResult(card)["decisionId"].(string)
+		if err != nil || cardID == "" {
+			t.Fatalf("update card: %v %v", card, err)
+		}
+		if _, _, err := a.finishDecision(ctx, "userA", cardID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
 			t.Fatal(err)
 		}
-		confirm, _ := json.Marshal(map[string]any{"confirmationToken": decodeJournalResult(preview)["confirmationToken"]})
-		return a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, confirm)
+		ap, _ := a.approvalOf(cardID)
+		if ap.Outcome == nil {
+			t.Fatalf("no outcome on %s", cardID)
+		}
+		out := map[string]any{"status": ap.Outcome.Status, "code": ap.Outcome.Code, "decisionId": cardID}
+		if run := ap.Outcome.Receipt["runId"]; run != "" {
+			out["runId"] = run
+		}
+		return out
 	}
 	t.Run("when_idle_MySQL", func(t *testing.T) {
 		pg, err := OpenMySQL(ctx, mysqlDSN(t), zap.NewNop())
@@ -772,9 +791,8 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 			t.Fatal(err)
 		}
 		heartbeat(id)
-		out, err := confirmUpdate(t, a, id, "when_idle")
-		if err != nil || decodeJournalResult(out)["status"] != "scheduled" {
-			t.Fatalf("schedule=%v err=%v", out, err)
+		if out := confirmUpdate(t, a, id, "when_idle"); out["status"] != "started" || out["runId"] == nil {
+			t.Fatalf("schedule=%v", out)
 		}
 		heartbeat(id)
 		heartbeat(id)
@@ -802,11 +820,9 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 				auto.upgradeScheduler.observeReconnect(machine, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}})
 				seedTUISession(t, auto, machine, "s-"+scenario, "codex")
 				auto.registry.SetUpgradeBlockers(machine, []wire.UpgradeBlocker{{JobID: "J1"}})
-				scheduled, err := confirmUpdate(t, auto, machine, "when_idle")
-				mcpCheck.NoError(t, err)
-				r := decodeJournalResult(scheduled)
+				r := confirmUpdate(t, auto, machine, "when_idle")
 				rid, ok := r["runId"].(string)
-				mcpCheck.True(t, r["status"] == "scheduled" && ok, scenario, r)
+				mcpCheck.True(t, r["status"] == "started" && ok, scenario, r)
 				auto.registry.SetUpgradeBlockers(machine, []wire.UpgradeBlocker{{JobID: "J2"}})
 				auto.wakeUpgrade(machine)
 				waitAuto := func(code, job string) {
@@ -830,8 +846,8 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 				case "automatic":
 					auto.wakeUpgrade(machine)
 				case "cancel", "cancel_waits":
-					if result, err := confirmUpdate(t, auto, machine, "cancel"); err != nil || decodeJournalResult(result)["status"] != "schedule_cancelled" {
-						t.Fatalf("cancel: %v %v", result, err)
+					if result := confirmUpdate(t, auto, machine, "cancel"); result["status"] != "applied" {
+						t.Fatalf("cancel: %v", result)
 					}
 				case "expired":
 					auto.sweepMachineUpdateRecovery(ctx, time.Now().Add(24*time.Hour))
@@ -908,8 +924,8 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: id, Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}}))
 		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 		waitDaemonUpgradeObservation(t, a, id, "C6: ready state", func(m Machine) bool { return m.UpdateState == "ready" })
-		if out, err := confirmUpdate(t, a, id, "now"); err != nil || decodeJournalResult(out)["status"] != "update_started" {
-			t.Fatalf("C6: confirmation=%v err=%v", out, err)
+		if out := confirmUpdate(t, a, id, "now"); out["status"] != "started" {
+			t.Fatalf("C6: approval=%v", out)
 		}
 		var upgrade wire.DaemonUpgrade
 		frames.wait(t, func(f wire.Frame) bool {
@@ -977,19 +993,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("an upgrade report waiting on SQL stalled the daemon read loop")
 		}
-		previewNow := func(machine string) []byte {
-			raw, _ := json.Marshal(map[string]any{"machineId": machine, "mode": "now"})
-			out, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
-			mcpCheck.NoError(t, err)
-			ticket, _ := json.Marshal(map[string]any{"confirmationToken": decodeJournalResult(out)["confirmationToken"]})
-			return ticket
-		}
-		confirmTicket := func(ticket []byte) map[string]any {
-			out, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, ticket)
-			mcpCheck.NoError(t, err)
-			return decodeJournalResult(out)
-		}
-		// 3a / CR D1: after the daemon reports a failed install, the same ticket still answers update_started.
+		// 3a / CR D1: after the daemon reports a failed install, asking again with the same request returns the same card and run.
 		failedID, jobsID := id+"-failed", id+"-jobs"
 		t.Cleanup(func() {
 			_, _ = pg.db.ExecContext(ctx, "DELETE FROM machine_update_runs WHERE machine_id IN (?,?)", failedID, jobsID)
@@ -1001,29 +1005,33 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		writeDaemonFrame(t, failedConn, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: failedID, Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}}))
 		writeDaemonFrame(t, failedConn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 		waitDaemonUpgradeObservation(t, a, failedID, "ready", func(m Machine) bool { return m.UpdateState == "ready" })
-		ticket := previewNow(failedID)
-		started := confirmTicket(ticket)
+		started := confirmUpdate(t, a, failedID, "now")
 		var forced wire.DaemonUpgrade
 		failedFrames.wait(t, func(f wire.Frame) bool {
 			return f.Type == wire.TypeDaemonUpgrade && f.Decode(&forced) == nil && forced.RunID != ""
 		}, time.Second)
-		mcpCheck.True(t, started["status"] == "update_started" && started["runId"] == forced.RunID, started, forced)
+		mcpCheck.True(t, started["status"] == "started" && started["runId"] == forced.RunID, started, forced)
 		writeDaemonFrame(t, failedConn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{RunID: forced.RunID, TargetVersion: rcTarget, Event: "signature-invalid"}))
 		waitFor(t, func() bool {
 			var outcome string
 			return pg.db.QueryRowContext(ctx, "SELECT outcome FROM machine_update_runs WHERE run_id=?", forced.RunID).Scan(&outcome) == nil && outcome == "failed"
 		}, "D1: the failed install was not recorded")
-		retried := confirmTicket(ticket)
-		mcpCheck.True(t, retried["status"] == "update_started" && retried["runId"] == started["runId"], "D1: same ticket after a failed install", retried, started)
+		again, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, json.RawMessage(`{"machineId":"`+failedID+`","mode":"now","idempotencyKey":"`+fmt.Sprintf("fleet-update-%d", asked)+`"}`))
+		mcpCheck.True(t, err == nil && decodeJournalResult(again)["decisionId"] == started["decisionId"], "D1: same request after a failed install", again, started)
 		// C1: the same release jobs reported in another order still confirm (wait for the job, not stale).
 		seedOwnedMachine(a, "userA", jobsID, "")
 		a.registry.SetDaemonVersion(jobsID, "v0.29.2", "")
 		a.upgradeScheduler.observeReconnect(jobsID, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}})
 		a.registry.SetUpgradeBlockers(jobsID, []wire.UpgradeBlocker{{JobID: "job-b"}, {JobID: "job-a"}})
-		ticket = previewNow(jobsID)
+		asked++
+		jobsCard, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, json.RawMessage(`{"machineId":"`+jobsID+`","mode":"now"}`))
+		jobsCardID, _ := decodeJournalResult(jobsCard)["decisionId"].(string)
+		mcpCheck.True(t, err == nil && jobsCardID != "", "jobs card", jobsCard, err)
 		a.registry.SetUpgradeBlockers(jobsID, []wire.UpgradeBlocker{{JobID: "job-a"}, {JobID: "job-b"}})
-		reordered := confirmTicket(ticket)
-		mcpCheck.True(t, reordered["status"] == "scheduled" && reordered["waitingFor"] == "release_job", "reordered release jobs", reordered)
+		_, _, err = a.finishDecision(ctx, "userA", jobsCardID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web")
+		mcpCheck.NoError(t, err)
+		reordered, _ := a.approvalOf(jobsCardID)
+		mcpCheck.True(t, reordered.Outcome != nil && reordered.Outcome.Status == "started", "reordered release jobs", reordered.Outcome)
 	})
 }
 
@@ -1204,12 +1212,15 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	}
 	seedTUISession(t, manual, machine, "s-waiting", "claude-code")
 	if _, err := manual.sessions.updateSession("s-waiting", sessionUpdateAutoUpgradeResume, func(s *Session) bool {
-		s.AutoUpgradeResume = &autoUpgradeResume{ListKey: upgradeShutdownListKey(machine, target), Result: upgradeResumePlanned, DecidedAt: now, To: target, From: from}
+		// 自动更新关着的站点上只会有手动发起的关停名单；旧式名单会被恢复成自动尝试，在发布关闭时直接结掉，测不到「目标还在核验」。
+		s.AutoUpgradeResume = &autoUpgradeResume{ListKey: upgradeShutdownListKey(machine, target), Result: upgradeResumePlanned, DecidedAt: now, To: target, From: from,
+			AttemptID: "attempt-manual-checking", ListSize: 1, Owner: "manual", RunID: "run-manual-checking"}
 		return true
 	}); err != nil {
 		t.Fatal(err)
 	}
 	manual.sweepUpgradeShutdownLists(t.Context(), now.Add(2*time.Minute))
+	waitUpgradeExecutorIdle(t, manual, machine) // 名单由唤醒的执行器判定，等它这一轮跑完再看
 	if len(manual.openUpgradeShutdownRecords(machine)) != 1 {
 		t.Fatal("shutdown list was settled while its target was still being checked")
 	}
