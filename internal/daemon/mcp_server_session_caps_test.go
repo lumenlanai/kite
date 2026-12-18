@@ -955,10 +955,18 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			key, _ := s.hubToolsKey(withMCPHandshake(ctx))
 			s.storeHubTools(key, []json.RawMessage{json.RawMessage(`{"name":"old_tool"}`)})
 			release()
+			s.retryMCPServices(sid, ver, gen+1) // a read that failed before the first connection registers
 			defer startEmitter()()
 			state.mu.Lock()
 			version, currentGen := state.version, state.gens[sid]
 			state.mu.Unlock()
+			reads = serviceReads.Load()
+			s.retryMCPServices(sid, version, currentGen)
+			time.Sleep(2*time.Second + time.Millisecond) // poll-ok: the retry after registration wakes
+			synctest.Wait()
+			if serviceReads.Load() == reads {
+				t.Fatal("registration kept the earlier retry mark, so the catalog is never read again")
+			}
 			if _, _, saved := s.fetchMCPServices(ctx, sid, version, currentGen); !saved {
 				t.Error("new connection could not write its services")
 			}

@@ -154,6 +154,7 @@ func (s *mcpServiceState) addEmitter(session string, emit func()) func() {
 			s.gens = make(map[string]uint64)
 		}
 		s.gens[session]++
+		delete(s.retrying, session)
 		s.emitters[session] = make(map[*mcpServiceEmitter]struct{})
 	}
 	s.emitters[session][emitter] = struct{}{}

@@ -174,12 +174,9 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 		}
 	})
 	transcript, err := os.ReadFile("testdata/claude_delivery/2.1.352/slash-mcp/transcript.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	idle, err := os.ReadFile("testdata/claude_delivery/2.1.332/slash-cost/00-startup.raw")
-	if err != nil {
-		t.Fatal(err)
+	idle, idleErr := os.ReadFile("testdata/claude_delivery/2.1.332/slash-cost/00-startup.raw")
+	if err != nil || idleErr != nil {
+		t.Fatal(err, idleErr)
 	}
 	for _, scenario := range []string{"local", "prompt before local", "hook without prompt ID", "custom echo", "compact", "short write", "buffered", "append retry", "rejected", "legacy relay", "confirmation wins commitment"} {
 		t.Run("enter/"+scenario, func(t *testing.T) {
@@ -300,8 +297,7 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 			case "rejected":
 				arb.DropEnterTurn(gen)
 			case "confirmation wins commitment":
-				// A confirmation that lands after the committer passed its projection check
-				// must still win: the arbiter rejects the close under the same lock.
+				// A confirmation landing after the committer's projection check still wins under the arbiter lock.
 				ps.enterTurn.beforeCommit = func() {
 					sup.confirmEnterTurn(sid)
 					close(injected)
@@ -329,13 +325,11 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("the first append was not attempted")
 				}
-				cmd := wire.TermDeliver{SessionID: sid, DeliveryID: "during-append", Text: "another message",
-					Join: true, NativeQueue: true, WhenBusy: "interject", Generation: gen}
+				cmd := wire.TermDeliver{SessionID: sid, DeliveryID: "during-append", Text: "another message", Join: true, NativeQueue: true, WhenBusy: "interject", Generation: gen}
 				link.termDeliveries.enqueue(link, cmd)
 				awaitFrame(func(f wire.Frame) bool {
 					var receipt wire.TermDelivered
-					return f.Type == wire.TypeTermDelivered && f.Decode(&receipt) == nil &&
-						receipt.DeliveryID == cmd.DeliveryID && receipt.Reason == wire.WaitTool
+					return f.Type == wire.TypeTermDelivered && f.Decode(&receipt) == nil && receipt.DeliveryID == cmd.DeliveryID && receipt.Reason == wire.WaitTool
 				})
 				close(releaseAppend)
 			}
@@ -393,8 +387,7 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 				if len(fallback) != 0 {
 					t.Fatal("fallback emitted twice")
 				}
-				// Replay the composer text with the ordinary-delivery PTY writer.
-				// The /mcp screen itself is not part of the archived transcript.
+				// Replay the composer text with the ordinary-delivery PTY writer; the /mcp screen is not archived.
 				paintBox := func(text string) {
 					line := strings.Repeat("─", 90)
 					// A real composer always has rows above it; the first screen row is never its top rule.
@@ -416,8 +409,7 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 				link.termDeliveries.enqueue(link, retry)
 				awaitFrame(func(f wire.Frame) bool {
 					var receipt wire.TermDelivered
-					return f.Type == wire.TypeTermDelivered && f.Decode(&receipt) == nil &&
-						receipt.DeliveryID == retry.DeliveryID && receipt.Outcome == wire.DeliverWritten
+					return f.Type == wire.TypeTermDelivered && f.Decode(&receipt) == nil && receipt.DeliveryID == retry.DeliveryID && receipt.Outcome == wire.DeliverWritten
 				})
 				if writes := writesOf(&be.promptWriteRecorder, "\r"); len(writes) != 2 {
 					t.Fatalf("expected one local and one ordinary submit, got %d", len(writes))
