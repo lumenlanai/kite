@@ -279,7 +279,7 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	}
 	guestCredential := agentCredential{ID: "guest-fixture", Owner: guest, Scopes: agentScopes, Machines: []string{machine}}
 	otherMachine := credential
-	otherMachine.Machines = []string{"m-elsewhere"}
+	otherMachine.ID, otherMachine.Machines = "archive-elsewhere", []string{"m-elsewhere"} // 另一枚只限别的电脑的凭据
 	removeArgs := json.RawMessage(`{"sessionId":"` + removed + `"}`)
 	removeCard, err := a.agentToolCall(ctx, credential, sessiontools.Remove, removeArgs)
 	removeID, _ := decodeJournalResult(removeCard)["decisionId"].(string)
@@ -309,6 +309,31 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	}
 
 	caller := localSessionAgent(owner, host)
+	// 预览之后，已结束的成员又恢复运行：卡上冻结的会话状态对不上，同意后不执行，回「情况已变」。
+	staleOut, err := a.agentEndActionTool(ctx, caller, json.RawMessage(`{"summary":"预览后成员恢复运行"}`))
+	staleID, _ := decodeJournalResult(staleOut)["decisionId"].(string)
+	if err != nil || staleID == "" {
+		t.Fatalf("stale end_action card = %v, err=%v", staleOut, err)
+	}
+	if err := a.sessions.Start(wire.SessionStarted{SessionID: member, MachineID: machine,
+		Agent: "claude", Vendor: "claude-code", Workspace: "/home/a", StartedBy: owner}); err != nil {
+		t.Fatal(err)
+	}
+	if resumed, _ := a.sessions.Get(member); !resumed.Running {
+		t.Fatalf("member did not resume: %+v", resumed)
+	}
+	if _, _, err := a.finishDecision(ctx, owner, staleID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if ap, _ := a.approvalOf(staleID); ap.Outcome == nil || ap.Outcome.Status != "failed" || ap.Outcome.Code != "preview_stale" {
+		t.Fatalf("end_action after a member resumed: %+v", ap.Outcome)
+	}
+	if still, _, _ := a.tasks.GetTask(ctx, action); still.State != actionStateActive {
+		t.Fatalf("stale end_action changed the action: %q", still.State)
+	}
+	if _, _, err := a.sessions.DoneDurable(member, "ok", false); err != nil {
+		t.Fatal(err)
+	}
 	out, err := a.agentEndActionTool(ctx, caller, json.RawMessage(`{"summary":"所有记录应保留"}`))
 	endID, _ := decodeJournalResult(out)["decisionId"].(string)
 	if err != nil || decodeJournalResult(out)["status"] != "user_decision_required" || endID == "" {

@@ -376,7 +376,7 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 	_, err := call(agentCredential{ID: "cred-2", Owner: "user-u2", Scopes: agentScopes}, wbInstallAgent, map[string]any{"machineId": "m1", "agent": "qoder"})
 	wantErr(err, "not_found")
 	narrow := cred
-	narrow.Machines = []string{"m2"}
+	narrow.ID, narrow.Machines = "cred-narrow", []string{"m2"} // 另一枚只限 m2 的凭据；同一枚凭据重调会回放它自己发过的卡
 	_, err = call(narrow, wbInstallAgent, map[string]any{"machineId": "m1", "agent": "qoder"})
 	wantErr(err, "machine_scope_denied")
 	if got := installFrames(); len(got) != 0 {

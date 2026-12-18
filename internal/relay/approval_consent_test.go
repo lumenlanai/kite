@@ -572,7 +572,7 @@ func TestConsentStaleTable(t *testing.T) {
 		{"machine_purpose_set", func(t *testing.T, a *App) (func() string, func(), func() string) {
 			seedOwnedMachine(a, owner, "ps1", "")
 			seedOwnedMachine(a, owner, "ps2", "")
-			purpose, err := a.createMachinePurpose(owner, owner, "生产机", true, auditOrigin{})
+			purpose, err := a.createMachinePurpose(owner, owner, "打包专用", true, auditOrigin{})
 			if err != nil {
 				t.Fatal(err)
 			}

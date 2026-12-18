@@ -541,6 +541,13 @@ func TestHostClosesRosterMemberWithoutExtraConfirmation(t *testing.T) {
 	if kills != 1 {
 		t.Fatalf("host close of its own probe dispatched %d kill frames, want exactly 1: %s", kills, encoded)
 	}
+	// #31：名单内与主持自己派出的对话一次调用直接关，不建卡。
+	a.actionGrants.mu.Lock()
+	cards := len(a.actionGrants.approvals)
+	a.actionGrants.mu.Unlock()
+	if cards != 0 || strings.Contains(string(encoded), "decisionId") {
+		t.Fatalf("host close created %d approval cards: %s", cards, encoded)
+	}
 }
 
 // endFailRepo 让指定会话的结束落不了库（模拟持久化故障）。
@@ -637,6 +644,29 @@ func TestCloseSessionSettlesWhenDaemonNeverEnds(t *testing.T) {
 	})
 	if _, err := mcpClose("sWeb", "close-web-2"); err == nil || !strings.HasPrefix(err.Error(), "close_unconfirmed") {
 		t.Fatalf("收尾失败后再关应回 close_unconfirmed: %v", err)
+	}
+	// #12：用户在卡上同意的关闭按实时状态处理：对话还在跑就重发关闭，不被上一次的 close_unconfirmed 永久挡住。
+	asker := agentCredential{ID: "close-card", Owner: "userA", Scopes: agentScopes, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := a.agentAuth.createCredential(context.Background(), asker); err != nil {
+		t.Fatal(err)
+	}
+	card, err := a.agentConfirmSessionControl(context.Background(), asker, sessiontools.Close, json.RawMessage(`{"sessionId":"sWeb","idempotencyKey":"close-web-card"}`))
+	cardID, _ := decodeJournalResult(card)["decisionId"].(string)
+	if err != nil || cardID == "" {
+		t.Fatalf("close card: %v %v", card, err)
+	}
+	collectDaemonFrames(dc)
+	if _, _, err := a.finishDecision(context.Background(), "userA", cardID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	resent := 0
+	for _, f := range collectDaemonFrames(dc) {
+		if f.Type == wire.TypeSessionKill {
+			resent++
+		}
+	}
+	if ap, _ := a.approvalOf(cardID); ap.Outcome == nil || ap.Outcome.Code == "close_unconfirmed" || resent == 0 {
+		t.Fatalf("approved close after close_unconfirmed: outcome=%+v kills=%d", ap.Outcome, resent)
 	}
 	repo.fail.Store(false)
 	a.killSessionAs("userA", nil, "", "", wire.SessionKill{RequestID: "web-close", SessionID: "sWeb"}, "")

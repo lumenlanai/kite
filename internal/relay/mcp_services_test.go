@@ -1560,6 +1560,32 @@ func TestMCPChangesNeedUserDecision(t *testing.T) {
 			mcpCheck.Equal(t, decisionAsker{Kind: "agent", Name: entry.asker}, app.decisionViewOf(card).Asker)
 		}
 	}
+	// #1：ap_ 卡只认本人在网页 / 应用上的答复；其它三条路都被拒，卡仍待答。
+	seedOwnedMachine(app, "user-alice", "m-mcp-target", "")
+	app.crossAuthz.AddCommandRule(CommandRule{Owner: "user-alice", OriginMachine: "m-mcp-fixture", TargetMachine: "m-mcp-target", Action: "exec", Command: "ls", CreatedAt: time.Now().Add(-time.Hour).UTC()})
+	revoke, _ := json.Marshal(gin.H{"kind": "command_rule", "originMachine": "m-mcp-fixture", "targetMachine": "m-mcp-target", "action": "exec", "command": "ls"})
+	issued, err := app.agentToolCall(t.Context(), agentCredential{ID: "session:s-mcp-fixture", Owner: "user-alice", Scopes: agentScopes}, "kite_revoke_authorization", revoke)
+	cardID, _ := decodeJournalResult(issued)["decisionId"].(string)
+	mcpCheck.True(t, err == nil && isApprovalRef(cardID), issued, err)
+	pending := func(path string) {
+		t.Helper()
+		d, found, err := app.decisions.GetDecision(t.Context(), "user-alice", cardID)
+		ap, _ := app.approvalOf(cardID)
+		mcpCheck.True(t, err == nil && found && d.Status == decisionPending && ap.Outcome == nil, path, d.Status, ap.Outcome)
+	}
+	// 用户通道 Reply(review)：卡就在这个对话的待答里，外层校验放行，被本人答复拦截挡下。
+	_, peeked := app.reviews.Peek(cardID)
+	mcpCheck.True(t, peeked, "card is not pending on the conversation")
+	reply := httpError(client, sessiontools.Reply, gin.H{"sessionId": "s-mcp-fixture", "kind": "review", "interactionId": cardID, "answer": "approval.approve"})
+	mcpCheck.Contains(t, reply.Content[0].Text, "interaction_not_pending")
+	pending("user channel reply")
+	// 远程凭据的答复接口：凭据有效（不是 401 / 403），到本人答复拦截回 404。
+	answered := agent.Request(http.MethodPost, "/v1/agent-auth/reviews/"+cardID+"/answer", gin.H{"answer": "approval.approve"})
+	mcpCheck.Equal(t, http.StatusNotFound, answered.Code, answered.Body.String())
+	pending("agent answer route")
+	// 不是本人网页登录的 WS 连接发来的 review.response。
+	app.handleWebCommandCtx("user-alice", "", "", fakeWebConn("user-alice", false), mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: cardID, Answer: "approval.approve"}))
+	pending("ws review.response")
 	app.audit = NewMemAudit(20)
 	for range 2 {
 		retired := mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_catalog", gin.H{"value": "daemon-compat-canary"})

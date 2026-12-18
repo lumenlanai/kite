@@ -367,11 +367,17 @@ func (a *App) agentStart(ctx context.Context, c agentCredential, raw json.RawMes
 	ap := actionApproval{Kind: approvalSessionStart, Payload: actionApprovalPayload{
 		Kind: approvalSessionStart, Subject: cleanGoal(p.Goal), MachineIDs: []string{p.MachineID},
 	}}
-	return a.createConsent(ctx, c, id, input, ap, p, a.withPeakHoursNotice(out, eff.Agent),
+	return a.createConsent(ctx, c, id, input, ap, frozenSessionStart{Args: p, Effective: eff}, a.withPeakHoursNotice(out, eff.Agent),
 		approvalAsk(approvalSessionStart, "", agenttext.P{"machine": a.machineNameOnly(p.MachineID), "agent": p.Agent}), p.Workspace)
 }
 
 const approvalSessionStart = "session_start"
+
+// frozenSessionStart：卡上冻结的起对话参数，连同发起时解析出的生效配置（来源是显式还是分档），执行时原样带上。
+type frozenSessionStart struct {
+	Args      sessionToolArgs   `json:"args"`
+	Effective dispatchEffective `json:"effective"`
+}
 
 type startConsentKey struct{}
 
@@ -381,13 +387,17 @@ type startConsent struct {
 }
 
 func (a *App) executeSessionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
-	args, err := decodeFrozenApproval[sessionToolArgs](ap)
+	frozen, err := decodeFrozenApproval[frozenSessionStart](ap)
 	if err != nil {
 		return approvalFailure(err), true
 	}
+	args := frozen.Args
 	args.Key = "approval-start:" + d.ID
 	initiator := ap.Payload.Initiator
 	ctx = withDispatchResolved(withSessionToolAgent(ctx, agentCredential{ID: initiator.ID, Owner: d.Owner, Machines: initiator.Machines}))
+	if frozen.Effective.Source != "" {
+		ctx = withDispatchEffective(ctx, frozen.Effective)
+	}
 	out, err := a.sessionCommands.run(ctx, d.Owner, sessiontools.Start, args, func() (any, error) {
 		return a.executeSessionToolWrite(ctx, d.Owner, sessiontools.Start, args)
 	})

@@ -148,10 +148,16 @@ func (a *App) groupRequestApproval(ctx context.Context, c agentCredential, id st
 		}
 	}
 	payload := actionApprovalPayload{Kind: approvalGroupAddMember, Subject: name, Variant: variant, Group: &group, MachineIDs: machines}
+	var taskID string
+	// 会话发起的卡跟着发起对话自己所在的行动走（主对话就是那条行动的主持）。
+	if host, ok := a.sessions.Get(group.RequestedBy); ok && group.RequestedBy != "" {
+		taskID = host.TaskID
+		payload.TaskID, payload.Host = host.TaskID, host.ID
+	}
 	preview := map[string]any{
 		"members": members, "concurrentSlotsRequired": len(members), "concurrentSlotsRemaining": remaining,
 	}
-	return a.createConsent(ctx, c, id, input, actionApproval{Kind: approvalGroupAddMember, Payload: payload}, nil,
+	return a.createConsent(ctx, c, id, input, actionApproval{Kind: approvalGroupAddMember, TaskID: taskID, Payload: payload}, nil,
 		preview, agenttext.T(loc, question, agenttext.P{"name": name}), agenttext.T(loc, detail, nil))
 }
 

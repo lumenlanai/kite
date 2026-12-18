@@ -567,7 +567,6 @@
       "TestAppActionCarrierMustBeExplicit": 0.0,
       "TestAppRunRecoveryPersistsFailures": 1.7,
       "TestApplyingApprovalTimeoutReturnsRetryableFailure": 0.0,
-      "TestApprovalRetryClaimOnlyOnce": 0.0,
       "TestArchiveLocate": 0.0,
       "TestArchiveToolsUnchanged": 0.7,
       "TestArchiveTrashWithoutCloud": 0.7,

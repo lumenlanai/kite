@@ -576,6 +576,51 @@ func TestDecisionAnswerTakenByWaitEventsIsNotSentAgain(t *testing.T) {
 			if delivery, err := app.deliveries.lookup(ctx, owner, sid, "decision:"+id); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("waiter answer was injected: %+v, %v", delivery, err)
 			}
+			// #14：发卡的结局走默认 wait_events，先 answered 再 settled；发起方自己撤回不唤醒自己。
+			if _, err := app.dispatchPolicies.put(ctx, owner, 0, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "medium"}}}, "fixture"); err != nil {
+				t.Fatal(err)
+			}
+			issue := func(effort string) string {
+				t.Helper()
+				current, _ := app.dispatchPolicies.get(ctx, owner)
+				raw, _ := json.Marshal(map[string]any{"expectedRevision": current.Revision, "policy": dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: effort}}}})
+				out, err := app.agentToolCall(ctx, caller, sessiontools.UpdateDispatchPolicy, raw)
+				card, _ := decodeJournalResult(out)["decisionId"].(string)
+				if err != nil || !isApprovalRef(card) {
+					t.Fatalf("policy card: %v %v", out, err)
+				}
+				return card
+			}
+			kinds := func(card string) []any {
+				t.Helper()
+				out, err := app.agentToolCall(ctx, caller, sessiontools.WaitEvents, json.RawMessage(`{"cursor":"0","wait_seconds":0}`))
+				page, _ := out.(map[string]any)
+				events, _ := page["events"].([]map[string]any)
+				var got []any
+				for _, ev := range events {
+					if ev["decisionId"] == card {
+						got = append(got, ev["kind"])
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			applied := issue("high")
+			if _, _, err := app.finishDecision(ctx, owner, applied, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+				t.Fatal(err)
+			}
+			if got := kinds(applied); !slices.Equal(got, []any{sessiontools.EventDecisionAnswered, sessiontools.EventDecisionSettled}) {
+				t.Fatalf("approved card events = %v", got)
+			}
+			withdrawn := issue("low")
+			if _, err := app.agentToolCall(ctx, caller, sessiontools.WithdrawDecision, json.RawMessage(`{"decisionId":"`+withdrawn+`"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if got := kinds(withdrawn); len(got) != 0 {
+				t.Fatalf("self-withdrawn card woke its asker: %v", got)
+			}
 		})
 	}
 }

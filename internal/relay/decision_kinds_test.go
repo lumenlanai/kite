@@ -178,6 +178,7 @@ func TestRaiseApprovalApprovedAppliesMySQL(t *testing.T) {
 	ctx := context.Background()
 	a := newTestApp()
 	a.actionGrants = &actionGrantStore{db: pg.db}
+	a.decisions = NewMysqlAgentDecisionStore(pg) // 发卡把审批行与决定写进同一个事务
 	id := seedCodenameTask(t, a, "审批上限")
 	task, err := a.loadCodenameTask(ctx, "userA", id)
 	if err != nil {
@@ -186,6 +187,7 @@ func TestRaiseApprovalApprovedAppliesMySQL(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = pg.db.Exec("DELETE FROM action_approvals WHERE task_id=?", id)
 		_, _ = pg.db.Exec("DELETE FROM agent_task_concurrency WHERE task_id=?", id)
+		_, _ = pg.db.Exec("DELETE FROM agent_decisions WHERE task_id=?", id)
 	})
 	caller := agentCredential{ID: "session:sLead", Source: "session", Owner: "userA"}
 	// 只有调高才发卡（调低直接生效）：先把上限放到 2，再请求调到 6。
@@ -259,13 +261,9 @@ func TestRaiseApprovalApprovedAppliesMySQL(t *testing.T) {
 	}
 	// #11：卡到期后迟到的同意被拒，不执行。
 	late := card(12)
-	store := a.decisions.(*memAgentDecisionStore)
-	store.mu.Lock()
-	row := store.rows[late]
-	past := time.Now().Add(-time.Minute)
-	row.ExpiresAt = &past
-	store.rows[late] = row
-	store.mu.Unlock()
+	if _, err := pg.db.Exec("UPDATE agent_decisions SET expires_at=? WHERE id=?", time.Now().Add(-48*time.Hour).UTC(), late); err != nil {
+		t.Fatal(err)
+	}
 	if _, changed, err := a.finishDecision(ctx, "userA", late, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil || changed {
 		t.Fatalf("late answer accepted: %v %v", changed, err)
 	}
@@ -412,6 +410,26 @@ func TestRetryApprovalUnknownStartRemainsApplyingAndReconciles(t *testing.T) {
 	if !ok || current.Outcome == nil || current.Outcome.Status != "started" || current.Outcome.SessionID != sid {
 		b, _ := json.Marshal(current)
 		t.Fatalf("late start did not reconcile: %s", b)
+	}
+	// #13：行动外起对话（session_start）也按卡号派生的会话号对账，清扫后记为 started。
+	startCard := AgentDecision{ID: "ap_session_start_reconcile", Owner: "userA", SessionID: "sLead", Question: "start?", Options: relayChoiceLabels("approval"), CreatedAt: time.Now().Add(-time.Hour)}
+	if _, _, err := a.decisions.CreateDecision(ctx, startCard); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.decisions.ResolveDecision(ctx, "userA", startCard.ID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	frozenStart, _ := json.Marshal(frozenSessionStart{Args: sessionToolArgs{MachineID: "m1", Agent: "claude", Workspace: "~/work"}})
+	if err := a.actionGrants.putApproval(ctx, actionApproval{DecisionID: startCard.ID, Owner: "userA", Kind: approvalSessionStart, CreatedAt: startCard.CreatedAt,
+		Payload: actionApprovalPayload{Kind: approvalSessionStart, MachineIDs: []string{"m1"}, Frozen: frozenStart},
+		Outcome: &actionApprovalOutcome{Status: "applying", Attempt: 1, At: time.Now().Add(-3 * time.Minute)}}); err != nil {
+		t.Fatal(err)
+	}
+	startSID := sessionCommandSessionID("userA", "approval-start:"+startCard.ID)
+	seedTUISession(t, a, "m1", startSID, "claude-code")
+	a.sweepApprovals(ctx)
+	if got, ok := a.approvalOf(startCard.ID); !ok || got.Outcome == nil || got.Outcome.Status != "started" || got.Outcome.SessionID != startSID {
+		t.Fatalf("session start did not reconcile: %+v", got.Outcome)
 	}
 	for _, row := range []struct{ target, agent, want string }{
 		{"dc_dsh", "deepseek-harness", "deepseek"}, {"dc_opencode", "opencode", "opencode"}, {"", "claude-code", "claude-code"},
