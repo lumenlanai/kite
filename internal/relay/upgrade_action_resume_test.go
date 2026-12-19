@@ -899,6 +899,9 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
 		}
 		noRefusedResume()
+		if slices.ContainsFunc(collectDaemonFrames(oldDaemon), func(f wire.Frame) bool { return f.Type == wire.TypeSessionResume }) {
+			t.Fatal("a resume was sent to the previous daemon connection")
+		}
 	case "resume_after_drain_updated":
 		// The first round on the new connection is already past the health backstop, so it
 		// settles the list while this attempt's drain is still set.
@@ -939,6 +942,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 }
 func dialShutdownDaemon(t *testing.T, a *App, machine, version string, failed []string) (*websocket.Conn, *daemonFrameLog) {
 	t.Helper()
+	prev, _ := a.hub.DaemonConn(machine)
 	conn := openDaemonWS(t, a, machine)
 	hello, _ := wire.NewFrame(wire.TypeHello, wire.Hello{
 		MachineID: machine, Hostname: "test", Version: version, FailedVersions: failed,
@@ -948,11 +952,13 @@ func dialShutdownDaemon(t *testing.T, a *App, machine, version string, failed []
 	writeDaemonFrame(t, conn, hello)
 	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if candidate, ok := a.upgradeScheduler.candidate(machine); ok && candidate.Version == version {
+		// The previous connection may report the same version: return only once this one is current and its heartbeat applied.
+		current, ok := a.hub.DaemonConn(machine)
+		if candidate, seen := a.upgradeScheduler.candidate(machine); seen && candidate.Version == version && ok && current != prev && current.shutdownContinued.Load() {
 			return conn, startDaemonFrameLog(conn)
 		}
 	}
-	t.Fatalf("hello with version %s was not observed", version)
+	t.Fatalf("connection with version %s did not become current", version)
 	return nil, nil
 }
 func writeDaemonFrame(t *testing.T, conn *websocket.Conn, frame wire.Frame) {

@@ -20,7 +20,7 @@ import (
 //
 // F13：与会话里的智能体发问落在同一张待决项表里（AgentDecisionStore）。此前这里只有一张
 // 10 分钟过期的内存表，过期后用户的答复无处可去；现在待决项挂到用户答复、发问方撤回或显式期限为止，
-// 发问方凭 decisionId 用 get_decision / wait_events 取结果。
+// 发问方凭 decisionId 用 get_decision 取结果；答复也会送回发问的对话。
 
 func (a *App) agentRequestReviewTool(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	var p struct {
@@ -128,7 +128,7 @@ func (a *App) agentReviewView(d AgentDecision) map[string]any {
 
 // waitDecisionSettled 在上限内等一条待决项结束；到点返回它此刻的状态（仍是 pending，不是拒绝）。
 func (a *App) waitDecisionSettled(ctx context.Context, owner string, d AgentDecision, wait time.Duration) AgentDecision {
-	waiter := &agentEventWaiter{owner: owner, decisions: map[string]bool{d.ID: true}, kick: make(chan struct{}, 1)}
+	waiter := &agentEventWaiter{owner: owner, kick: make(chan struct{}, 1)}
 	a.agentEventWaiters.add(waiter)
 	defer a.agentEventWaiters.remove(waiter)
 	deadline := time.NewTimer(wait)

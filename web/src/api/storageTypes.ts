@@ -114,10 +114,18 @@ export interface CleanupResultItem {
   exhausted?: boolean
 }
 
+/** 同一次删电脑里同一账号的各批票合起来的总数；卡上的条目与结果最多 100 条，总数看这里。 */
+export interface StorageCleanupGroup {
+  id: string
+  tickets: number
+  items: number
+  bytes: number
+}
+
 /** 预览票（本人在网页里预览的是 previewed，智能体发起、等你确认的是 awaiting_user）。 */
 export interface Cleanup {
   id: string
-  /** 智能体发起时等于 id（「等你决定」里那张卡）；本人在网页里预览为空。 */
+  /** 智能体发起，或删电脑时勾选清除时，等于卡号（「等你决定」里那张卡）；本人在网页里预览时为空。 */
   decisionId: string
   mode: CleanupMode
   /** previewed / awaiting_user / confirmed / executing / done / partially_failed / failed / rejected / expired / stale。 */
@@ -134,6 +142,8 @@ export interface Cleanup {
   results: CleanupResultItem[]
   confirmedAt?: string
   job?: CleanupJob
+  /** 合计：组票（删电脑时勾选清除）与决策视图里的单票都带；没有时按 items 的条数算。 */
+  group?: StorageCleanupGroup
 }
 
 /** 一次删除 / 清理要动的对象。 */

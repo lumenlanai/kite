@@ -835,16 +835,13 @@ export interface QuestionRequest {
   questions: Question[]
 }
 
-/**
- * 一个 turn 的 token 用量。
- * 来源 = Claude Code stream-json `result.usage`（本机 claude 2.1.183 实测，
- * daemon 把 snake_case 原文映射成此处 camelCase。
- */
+/** 一个 turn 的 token 用量。来源 = Claude Code stream-json `result.usage`（本机 claude 2.1.183 实测），daemon 把 snake_case 原文映射成此处 camelCase；reasoningTokens 已含在 outputTokens 里，只作说明。 */
 export interface Usage {
   inputTokens?: number
   outputTokens?: number
   cacheReadTokens?: number
   cacheCreationTokens?: number
+  reasoningTokens?: number
 }
 
 /** 用户已提交下一轮输入；relay 合成并广播，作为跨客户端一致的 turn generation 边界。 */
@@ -1455,8 +1452,8 @@ export interface DecisionView {
   opsSwitch?: OpsSwitchAsk
   serverAccess?: DecisionServerAccess
   /**
-   * 只在 kind=storage_cleanup 时有：智能体发起、等你本人确认的那张清理票（与 GET /v1/storage/cleanup/:id 同一份，
-   * 确认之后带作业与逐项结果）。卡号就是票号。
+   * 只在 kind=storage_cleanup 时有：智能体发起、或删电脑时勾选清除，等你本人确认的那张清理票（确认之后带作业与逐项结果；
+   * 条目与结果最多 100 条，总数看 group）。卡号就是票号或组键。
    */
   storageCleanup?: Cleanup
   /** 只在 kind=dossier_expand 时有：哪个会话想把档案加大到多少、现在用了多少、占用最多的文件。 */
@@ -4131,9 +4128,18 @@ export interface SessionUsageReport {
   tokens: UsageTokens
   messages: number
   estimatedUsd?: number
+  models?: UsageModelTotal[] // 按模型分开的累计（绝对量）
   firstAt: string
   lastAt: string
   at: string
+}
+export interface UsageModelTotal {
+  model: string
+  tokens: UsageTokens
+  reasoning?: number
+  calls?: number
+  turns?: number
+  cliUsd?: number
 }
 export interface SessionUsageResync {
   sessionId: string

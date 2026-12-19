@@ -11,7 +11,7 @@ import { resetAgentDisplays, setAgentDisplays } from '../../util/agentDisplay'
 import { storageSize } from '../../util/storageSize'
 import { OpsApiError, opsApi } from '../../api/ops'
 import { dismissToast, useToasts } from '../../composables/useToast'
-import { answerDecision, DecisionApiError } from '../../api/decisions'
+import { answerDecision, coreStorageCleanupApi, DecisionApiError } from '../../api/decisions'
 import { useSessionStore } from '../../stores/session'
 
 const push = vi.hoisted(() => vi.fn())
@@ -109,6 +109,19 @@ describe('决策卡选项按码', () => {
     expect(answer).toHaveBeenLastCalledWith('ca_1', 'approve')
     await cw.get('[data-testid="custom-agent-reject"]').trigger('click')
     expect(answer).toHaveBeenLastCalledWith('ca_1', 'reject')
+
+    // 删电脑时勾选清除出的清除卡：没有云版卡体、也没注入清除钩子，核心网页自己也能确认，走核心接口、不走通用的 answer。
+    const sc = card({ id: 'sc_grp', kind: 'storage_cleanup', storageCleanup: { id: 'sc_grp', mode: 'purge', state: 'previewed', items: [], group: { id: 'sc_grp', tickets: 2, items: 101, bytes: 1 } } as never })
+    useDecisionsStore().items.push(sc)
+    const confirm = vi.spyOn(coreStorageCleanupApi, 'confirm').mockResolvedValue({ id: 'sc_grp', mode: 'purge', state: 'executing', items: [] } as never)
+    const calls = answer.mock.calls.length
+    const sw = mount(DecisionCard, { props: { decision: sc } })
+    expect(sw.text()).toContain('永久清除 101 条历史归档')
+    expect(sw.findAll('[data-testid="decision-option"]')).toHaveLength(0)
+    await sw.get('[data-testid="csc-confirm"]').trigger('click')
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm).toHaveBeenCalledWith('sc_grp', { idempotencyKey: 'card-sc_grp', acknowledgeReferences: false, mode: 'purge' })
+    expect(answer.mock.calls.length).toBe(calls)
   })
 
   it('智能体自己发的卡没有码：选项照原文显示，点选回原文', async () => {

@@ -1549,13 +1549,13 @@ type QuestionRequest struct {
 //
 //	input_tokens / output_tokens / cache_read_input_tokens / cache_creation_input_tokens
 //
-// daemon adapter 把 snake_case 原文映射成此处 camelCase（改字段名须同步真机核对）。
-// 全 omitempty：旧 daemon / 无用量的 turn 解出零值不影响。
+// daemon adapter 把 snake_case 原文映射成此处 camelCase（改字段名须同步真机核对）；全 omitempty：旧 daemon / 无用量的 turn 解出零值不影响。
 type Usage struct {
 	InputTokens         int64 `json:"inputTokens,omitempty"`
 	OutputTokens        int64 `json:"outputTokens,omitempty"`
 	CacheReadTokens     int64 `json:"cacheReadTokens,omitempty"`
 	CacheCreationTokens int64 `json:"cacheCreationTokens,omitempty"`
+	ReasoningTokens     int64 `json:"reasoningTokens,omitempty"` // 输出里的推理部分（已含在 OutputTokens 内），只作说明，不另计入合计
 }
 
 // TurnStarted —— 用户已提交下一轮输入的会话级边界。relay 只在输入通过 所有权、scope 和提供方准入
@@ -3478,21 +3478,22 @@ type UsageTokens struct {
 	CacheWrite int64 `json:"cacheWrite"`
 }
 type SessionUsageReport struct {
-	SessionID       string      `json:"sessionId"`
-	NativeSessionID string      `json:"nativeSessionId"`
-	Source          string      `json:"source"`
-	LedgerEpoch     string      `json:"ledgerEpoch"`
-	PrevRevision    uint64      `json:"prevRevision,omitempty"`
-	Revision        uint64      `json:"revision"`
-	Mode            string      `json:"mode"`
-	Final           bool        `json:"final"`
-	Coverage        string      `json:"coverage"`
-	Tokens          UsageTokens `json:"tokens"`
-	Messages        int64       `json:"messages"`
-	EstimatedUSD    *float64    `json:"estimatedUsd,omitempty"`
-	FirstAt         time.Time   `json:"firstAt"`
-	LastAt          time.Time   `json:"lastAt"`
-	At              time.Time   `json:"at"`
+	SessionID       string            `json:"sessionId"`
+	NativeSessionID string            `json:"nativeSessionId"`
+	Source          string            `json:"source"`
+	LedgerEpoch     string            `json:"ledgerEpoch"`
+	PrevRevision    uint64            `json:"prevRevision,omitempty"`
+	Revision        uint64            `json:"revision"`
+	Mode            string            `json:"mode"`
+	Final           bool              `json:"final"`
+	Coverage        string            `json:"coverage"`
+	Tokens          UsageTokens       `json:"tokens"`
+	Messages        int64             `json:"messages"`
+	EstimatedUSD    *float64          `json:"estimatedUsd,omitempty"`
+	Models          []UsageModelTotal `json:"models,omitempty"` // 按模型分开的累计（绝对值，delta 模式下也是绝对值）；只发给声明了 CapSessionUsageModels 的 relay。
+	FirstAt         time.Time         `json:"firstAt"`
+	LastAt          time.Time         `json:"lastAt"`
+	At              time.Time         `json:"at"`
 }
 type SessionUsageResync struct {
 	SessionID       string `json:"sessionId"`

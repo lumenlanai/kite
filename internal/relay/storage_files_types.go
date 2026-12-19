@@ -53,12 +53,9 @@ func (p *trashStore) fileAudit(ctx context.Context, tx *sql.Tx, owner, actor, op
 // One per-owner lock serializes namespace edits, preview validation, confirmation and restore.
 // It never participates in system byte writes, which retain their existing independent locks.
 func storageFileLock(ctx context.Context, tx *sql.Tx, owner string) error {
-	_, err := tx.ExecContext(ctx, "INSERT IGNORE INTO storage_file_keys(owner,op,idem_key,args_sha,result,created_at) VALUES(?,'lock','','',JSON_OBJECT(),UTC_TIMESTAMP(6))", owner)
-	if err != nil {
-		return err
-	}
-	var ignored string
-	return tx.QueryRowContext(ctx, "SELECT args_sha FROM storage_file_keys WHERE owner=? AND op='lock' AND idem_key='' FOR UPDATE", owner).Scan(&ignored)
+	// One statement: a duplicate key takes X at once, so several waiters never hold S together and upgrade into 1213.
+	_, err := tx.ExecContext(ctx, "INSERT INTO storage_file_keys(owner,op,idem_key,args_sha,result,created_at) VALUES(?,'lock','','',JSON_OBJECT(),UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE args_sha=args_sha", owner)
+	return err
 }
 func storageKeyReplay(ctx context.Context, tx *sql.Tx, owner, op, key string, args any, out any) (bool, error) {
 	if !ids.ValidIdemKey(key) {

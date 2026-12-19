@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"slices"
 )
 
@@ -12,8 +11,9 @@ import (
 // tickets cannot both observe the other purging row and leak the object. No
 // object is touched under the locks: keys still to delete are claimed, the pass
 // commits its purging state and returns them for deletion outside, and a later
-// pass that finds none left retires the row.
-func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, ticket string, item storageFileItem, deleted map[string]bool) ([]string, error) {
+// pass that finds none left retires the row. crossRefs reports other accounts'
+// rows for the same session, which keep its stream.
+func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, ticket string, item storageFileItem, deleted map[string]bool, crossRefs bool) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,machine_id,session_id,key_jsonl,key_md,key_meta
  FROM session_archives WHERE account_id=? AND id<>? AND status<>'deleted' AND state<>'purged'
  ORDER BY id FOR UPDATE`, owner, item.ID)
@@ -21,7 +21,7 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 		return nil, err
 	}
 	referenced := map[string]bool{}
-	sharedSession := false
+	sharedSession := crossRefs
 	for rows.Next() {
 		var row SessionArchive
 		row.AccountID = owner
@@ -40,11 +40,17 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 	if err != nil {
 		return nil, err
 	}
-	var stream convStoredStream
-	err = tx.QueryRowContext(ctx, `SELECT session_id,owner,machine_id,state FROM conv_streams WHERE session_id=? AND owner=?`,
-		item.Path, owner).Scan(&stream.ID, &stream.Owner, &stream.Machine, &stream.State)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var machine string
+	if err = tx.QueryRowContext(ctx, `SELECT machine_id FROM session_archives WHERE account_id=? AND id=?`, owner, item.ID).Scan(&machine); err != nil {
 		return nil, err
+	}
+	stream, match, err := archiveStreamTx(ctx, tx, item.Path, machine, " FOR UPDATE")
+	if err != nil {
+		return nil, err
+	}
+	if match == streamMismatch {
+		// A stream on another lineage is never deleted, and the item is not reported purged.
+		return nil, storageErr("storage_archive_unverified")
 	}
 	purgeStream := stream.ID != "" && !sharedSession
 	if stream.ID != "" {

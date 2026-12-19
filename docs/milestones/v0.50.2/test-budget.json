@@ -1,0 +1,9 @@
+{
+  "baseline": "01ea4684d775b08007319a8f8feccc5365ba50d2",
+  "lanes": {
+    "D-502": {
+      "newFunctions": 0,
+      "maxNetTestLines": 160
+    }
+  }
+}

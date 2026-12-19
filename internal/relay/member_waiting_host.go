@@ -69,7 +69,7 @@ func (a *App) sweepMembersWaitingHost(ctx context.Context, now time.Time) {
 			if recipient == "" || isHoldRecipient(recipient) {
 				continue
 			}
-			if a.agentEventWaiters.waitingNow(t.Owner, recipient, member.ID) || a.turnInFlight(recipient) {
+			if a.turnInFlight(recipient) {
 				continue
 			}
 			subject, ref := "", ""

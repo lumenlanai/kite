@@ -718,9 +718,6 @@ func (a *App) classifyUpdateRow(ctx context.Context, row memberNoticeRow) (strin
 		return "done", a.memberNoticeDrop(ctx, row, "expired")
 	}
 	// 不看「成员动静」的类型开关：那是主持挑选要不要收成员的动静，用户自己在概览里做的事一律要让主持知道。
-	if a.agentEventWaiters.coversMember(row.Owner, row.Recipient, row.Member, row.Event) {
-		return "wait", nil // 主持正在 wait_events 里等：事件交给等待方
-	}
 	if !row.Event.CreatedAt.IsZero() && time.Since(row.Event.CreatedAt) < memberNoticeDebounce {
 		return "wait", nil // 合并去抖：3 秒内的多条并成一条
 	}
@@ -764,15 +761,6 @@ func (a *App) markUpdateRepliesDelivered(rows []memberNoticeRow) {
 			a.broadcastFleet()
 		}
 	}
-}
-
-// updateTaskIDOf 取一条用户动静事件所属的行动号。
-func updateTaskIDOf(ev AgentEvent) string {
-	var d struct {
-		TaskID string `json:"taskId"`
-	}
-	_ = json.Unmarshal(ev.Payload, &d)
-	return d.TaskID
 }
 
 func todoLinkTexts(links []TodoLink) []string {

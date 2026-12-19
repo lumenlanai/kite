@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
 
 	"github.com/lumenlanai/kite/wire"
@@ -25,6 +26,7 @@ func addNativeTokens(to *wire.Usage, from wire.Usage) {
 	to.OutputTokens += from.OutputTokens
 	to.CacheReadTokens += from.CacheReadTokens
 	to.CacheCreationTokens += from.CacheCreationTokens
+	to.ReasoningTokens += from.ReasoningTokens
 }
 
 type Fact struct {
@@ -37,11 +39,15 @@ type Fact struct {
 	LaneKey      string            `json:"laneKey,omitempty"`
 	Scope        string            `json:"scope"`
 	Event        wire.SessionUsage `json:"event"`
+	// Models 是按模型分开的累计（见 wire.UsageModelTotal）。
+	Models []wire.UsageModelTotal `json:"models,omitempty"`
 }
 
 type usageMessageSnapshot struct {
-	Usage wire.Usage `json:"usage"`
-	At    time.Time  `json:"at"`
+	Usage  wire.Usage `json:"usage"`
+	At     time.Time  `json:"at"`
+	Model  string     `json:"model,omitempty"`
+	CLIUSD *float64   `json:"cliUsd,omitempty"`
 }
 type usageWatermark struct {
 	At  time.Time `json:"at"`
@@ -55,6 +61,10 @@ type nativeUsageAggregate struct {
 	Counter        *usageMessageSnapshot           `json:"counter,omitempty"`
 	CostAt         time.Time                       `json:"costAt,omitempty"`
 	ContextAt      time.Time                       `json:"contextAt,omitempty"`
+	// Models 按模型记累计；Messages 窗口外被挤掉的消息照样留在这里，与总数同一口径。
+	Models map[string]*wire.UsageModelTotal `json:"models,omitempty"`
+	// MessageUSD 是逐条消息自报金额的合计（OpenCode）。Claude 的金额走 cost 快照，不进这里。
+	MessageUSD *float64 `json:"messageUsd,omitempty"`
 }
 
 func Merge(old json.RawMessage, fact Fact) ([]byte, error) {
@@ -83,6 +93,16 @@ func Merge(old json.RawMessage, fact Fact) ([]byte, error) {
 		if a.Counter != nil {
 			subtractNativeTokens(a.Fact.Event.Usage, a.Counter.Usage)
 		}
+		if a.Counter != nil {
+			delta := *v.Usage
+			subtractNativeTokens(&delta, a.Counter.Usage)
+			// 计数回退（缓存回退等）：总数照旧跟着累计值走，这一段不归到任何模型名下。
+			if delta.InputTokens >= 0 && delta.OutputTokens >= 0 && delta.CacheReadTokens >= 0 && delta.CacheCreationTokens >= 0 {
+				a.addModel(v.Model, delta, nil, false, false)
+			}
+		} else {
+			a.addModel(v.Model, *v.Usage, nil, false, false)
+		}
 		addNativeTokens(a.Fact.Event.Usage, *v.Usage)
 		a.Counter = &usageMessageSnapshot{Usage: *v.Usage, At: v.At}
 	case "cost":
@@ -101,6 +121,10 @@ func Merge(old json.RawMessage, fact Fact) ([]byte, error) {
 	default:
 		return nil, ErrInvalid
 	}
+	if a.MessageUSD != nil && a.CostAt.IsZero() {
+		cost := *a.MessageUSD
+		a.Fact.Event.EstimatedUSD = &cost
+	}
 	usage, cost, used, window := a.Fact.Event.Usage, a.Fact.Event.EstimatedUSD, a.Fact.Event.ContextUsed, a.Fact.Event.ContextWindow
 	if !v.At.Before(a.Fact.Event.At) {
 		truncated, count := a.Fact.Truncated, a.Fact.MessageCount
@@ -110,6 +134,7 @@ func Merge(old json.RawMessage, fact Fact) ([]byte, error) {
 	a.Fact.Event.Usage, a.Fact.Event.EstimatedUSD = usage, cost
 	a.Fact.Event.ContextUsed, a.Fact.Event.ContextWindow = used, window
 	a.Fact.Event.Kind, a.Fact.Event.EventID = "aggregate", "native-session"
+	a.Fact.Models = a.ModelTotals()
 	return json.Marshal(a)
 }
 
@@ -141,14 +166,29 @@ func (a *nativeUsageAggregate) mergeMessage(v wire.SessionUsage) bool {
 	if a.Fact.Event.Usage == nil {
 		a.Fact.Event.Usage = &wire.Usage{}
 	}
+	turn := v.Source == "daemon.turn"
 	if exists {
 		subtractNativeTokens(a.Fact.Event.Usage, prev.Usage)
+		neg := prev.Usage
+		negateNativeTokens(&neg)
+		var negUSD *float64
+		if prev.CLIUSD != nil {
+			x := -*prev.CLIUSD
+			negUSD = &x
+		}
+		a.addModel(prev.Model, neg, negUSD, false, false)
 	}
 	addNativeTokens(a.Fact.Event.Usage, *v.Usage)
+	a.addModel(v.Model, *v.Usage, v.EstimatedUSD, !exists && !turn, !exists && turn)
 	if a.Messages == nil {
 		a.Messages = map[string]usageMessageSnapshot{}
 	}
-	a.Messages[key] = usageMessageSnapshot{Usage: *v.Usage, At: v.At}
+	snapshot := usageMessageSnapshot{Usage: *v.Usage, At: v.At, Model: v.Model}
+	if v.EstimatedUSD != nil {
+		cost := *v.EstimatedUSD
+		snapshot.CLIUSD = &cost
+	}
+	a.Messages[key] = snapshot
 	return true
 }
 
@@ -172,6 +212,70 @@ func subtractNativeTokens(to *wire.Usage, from wire.Usage) {
 	to.OutputTokens -= from.OutputTokens
 	to.CacheReadTokens -= from.CacheReadTokens
 	to.CacheCreationTokens -= from.CacheCreationTokens
+	to.ReasoningTokens -= from.ReasoningTokens
+}
+
+func negateNativeTokens(u *wire.Usage) {
+	u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheCreationTokens, u.ReasoningTokens = -u.InputTokens, -u.OutputTokens, -u.CacheReadTokens, -u.CacheCreationTokens, -u.ReasoningTokens
+}
+
+// addModel 把一段用量记到模型名下。模型数到上限后，新模型并入空名那一项（模型未知）。
+// usd 是这条消息自报的金额（可为负，用于撤回被修订的旧快照），同时进 MessageUSD 合计。
+func (a *nativeUsageAggregate) addModel(model string, u wire.Usage, usd *float64, call, turn bool) {
+	if a.Models == nil {
+		a.Models = map[string]*wire.UsageModelTotal{}
+	}
+	m := a.Models[model]
+	if m == nil {
+		if len(a.Models) >= wire.UsageModelsMax {
+			model = ""
+			m = a.Models[model]
+		}
+		if m == nil {
+			m = &wire.UsageModelTotal{Model: model}
+			a.Models[model] = m
+		}
+	}
+	m.Tokens.Input += u.InputTokens
+	m.Tokens.Output += u.OutputTokens
+	m.Tokens.CacheRead += u.CacheReadTokens
+	m.Tokens.CacheWrite += u.CacheCreationTokens
+	m.Reasoning += u.ReasoningTokens
+	if call {
+		m.Calls++
+	}
+	if turn {
+		m.Turns++
+	}
+	if usd != nil {
+		x := *usd
+		if m.CLIUSD != nil {
+			x += *m.CLIUSD
+		}
+		m.CLIUSD = &x
+		total := *usd
+		if a.MessageUSD != nil {
+			total += *a.MessageUSD
+		}
+		a.MessageUSD = &total
+	}
+}
+
+// ModelTotals 按模型名排序给出累计（拷贝）。
+func (a *nativeUsageAggregate) ModelTotals() []wire.UsageModelTotal {
+	if len(a.Models) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(a.Models))
+	for name := range a.Models {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]wire.UsageModelTotal, 0, len(names))
+	for _, name := range names {
+		out = append(out, cloneModelTotal(*a.Models[name]))
+	}
+	return out
 }
 
 // Aggregate is the persisted native-message aggregation state shared with daemon.

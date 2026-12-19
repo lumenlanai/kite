@@ -1,0 +1,294 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// 主持不再挂着等：成员有实质进展时，云鸢把提醒送进主持的对话。要紧的插进主持正在做的这一轮，
+// 其余等这一轮做完再送；没有进展不送，说的事已经不成立的不送。等待工具整套下线。
+
+// hostWakeFixture：代号会话「sLead 主持、sMember 成员」，主持此刻正在一轮里。
+func hostWakeFixture(t *testing.T, join bool) (*App, *wsConn, string, string) {
+	t.Helper()
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "userA", "m1", "")
+	dc.memberEventsCap, dc.termDeliverJoinCap, dc.termDeliverNativeQueueCap = true, join, join
+	id := seedCodenameTask(t, a, "唤醒主持")
+	b, ok := a.prepareTurnStarted("sLead")
+	if !ok {
+		t.Fatal("cannot open the host turn")
+	}
+	collectDaemonFrames(dc)
+	return a, dc, id, b.Generation
+}
+
+func hostNotices(t *testing.T, dc *wsConn) []wire.MemberNotice {
+	t.Helper()
+	var out []wire.MemberNotice
+	for _, f := range collectDaemonFrames(dc) {
+		var n wire.MemberNotice
+		if f.Type == wire.TypeMemberNotice && f.Decode(&n) == nil && n.SessionID == "sLead" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func endTurn(t *testing.T, a *App, session, generation string) {
+	t.Helper()
+	a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: session, Generation: generation, Code: "completed", Message: "做完了"}))
+}
+
+// W1：成员停下等人、声明失败、协理路检查没过——主持正忙也立即并进它这一轮，不靠主持去等。
+// 协理路的成员对话已经收起时，提醒照样按路找到主持（不再当成「成员不在了」丢掉）。
+func TestActionHostUrgentNoticeJoinsRunningTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		act  func(t *testing.T, a *App, id string)
+	}{
+		{"member waits for approval", func(t *testing.T, a *App, _ string) {
+			a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+		}},
+		{"member reports failure", func(t *testing.T, a *App, _ string) {
+			mem, _ := a.sessions.Get("sMember")
+			if err := a.storeLoopEventContext(context.Background(), "userA", sessiontools.EventSessionStatus, &mem, "", "", map[string]any{"state": sessiontools.StatusFailed, "summary": "构建一直失败"}, "status-failed"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"lane check fails after the member is folded", func(t *testing.T, a *App, id string) {
+			row := laneGitRow{Owner: "userA", TaskID: id, LaneKey: "J", Repo: "acme/repo", Branch: "main", HeadSHA: strings.Repeat("b", 40), CIState: laneGitCIStateFailure}
+			slot := laneGitPending{Head: row.HeadSHA, SourceEventID: "ci-failed", At: time.Now()}
+			if err := a.emitLaneGitEvent(context.Background(), row, laneGitEventCI, slot); err != nil {
+				t.Fatal(err)
+			}
+			a.sessions.Delete("sMember")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, dc, id, hostTurn := hostWakeFixture(t, true)
+			tc.act(t, a, id)
+			if err := a.dispatchMemberNotices(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got := hostNotices(t, dc)
+			if len(got) != 1 || !got[0].Join || !got[0].NativeQueue || got[0].Generation != hostTurn || strings.TrimSpace(got[0].Text) == "" || strings.Contains(got[0].Text, "：。") {
+				t.Fatalf("urgent notice must join the running host turn: %+v", got)
+			}
+			if host, _ := a.sessions.Get("sLead"); host.Phase != wire.PhaseTurnRunning || host.PhaseGeneration != hostTurn {
+				t.Fatalf("an interjection must not open another turn: %+v", host)
+			}
+		})
+	}
+}
+
+// W2：成员做完一轮是普通进展，主持忙时不打断；主持这一轮做完后另起一轮送到，只送一次。
+func TestActionHostRoutineNoticeQueuesUntilTurnEnds(t *testing.T) {
+	a, dc, _, hostTurn := hostWakeFixture(t, true)
+	ctx := context.Background()
+	member, ok := a.prepareTurnStarted("sMember")
+	if !ok {
+		t.Fatal("cannot open the member turn")
+	}
+	endTurn(t, a, "sMember", member.Generation)
+	for range 2 {
+		if err := a.dispatchMemberNotices(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hostNotices(t, dc); len(got) != 0 {
+		t.Fatalf("routine progress interrupted a busy host: %+v", got)
+	}
+	endTurn(t, a, "sLead", hostTurn)
+	if err := a.dispatchMemberNotices(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := hostNotices(t, dc)
+	if len(got) != 1 || got[0].Join || got[0].Generation == "" || got[0].Generation == hostTurn {
+		t.Fatalf("routine progress must arrive as a new host turn after the busy one: %+v", got)
+	}
+	if err := a.dispatchMemberNotices(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if again := hostNotices(t, dc); len(again) != 0 {
+		t.Fatalf("notice sent twice: %+v", again)
+	}
+}
+
+// W3：一轮结束时后台还在跑——后台做完才报「做完了」一次；一直在跑，满一小时、没开新一轮才报一次没有新动静。
+// 没到点、没进展，什么都不送。
+func TestBackgroundTurnEndReportsOnlyWhenStuck(t *testing.T) {
+	quiet, stuck := memberFollowupQuiet, memberBackgroundQuietAfter
+	t.Cleanup(func() { memberFollowupQuiet, memberBackgroundQuietAfter = quiet, stuck })
+	memberFollowupQuiet = 0
+	for _, tc := range []struct {
+		name       string
+		shells     int
+		finish     bool
+		stuckAfter time.Duration
+		want       string
+	}{
+		{"background finishes", 2, true, time.Hour, followupReasonBackgroundDone},
+		{"still running within the hour", 2, false, time.Hour, ""},
+		{"still running past the hour", 2, false, 0, followupReasonBackground},
+		{"count never reported past the hour", 0, false, 0, followupReasonBackground},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memberBackgroundQuietAfter = tc.stuckAfter
+			a := newTestApp()
+			seedOwnedMachine(a, "alice", "M1", "")
+			seedTUISession(t, a, "M1", "s-host", "codex")
+			a.sessions.NoteDispatch("s-mem", sessionDispatch{BySession: "s-host"})
+			seedTUISession(t, a, "M1", "s-mem", "codex")
+			a.sessions.SetBackgroundShells("s-mem", tc.shells)
+			a.memberFollowups.resumed = true
+			ctx := context.Background()
+			mem, _ := a.sessions.Get("s-mem")
+			if err := a.storeLoopEventContext(ctx, "alice", sessiontools.EventSessionBackground, &mem, "", "", map[string]any{"background": []any{map[string]any{"command": "go test ./..."}}}, "bg"); err != nil {
+				t.Fatal(err)
+			}
+			a.stepMemberFollowups(ctx)
+			if tc.finish {
+				a.sessions.SetBackgroundShells("s-mem", 0)
+			}
+			for range 3 {
+				a.stepMemberFollowups(ctx)
+			}
+			events, err := a.agentEvents.ListAgentEvents(ctx, "alice", 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reasons []string
+			for _, ev := range events {
+				if ev.Kind == sessiontools.EventSessionIdle && ev.SessionID == "s-mem" {
+					reason, _ := eventDetail(ev)["reason"].(string)
+					reasons = append(reasons, reason)
+				}
+			}
+			if want := slices.DeleteFunc([]string{tc.want}, func(s string) bool { return s == "" }); !slices.Equal(reasons, want) {
+				t.Fatalf("follow-up reports = %q, want %q", reasons, want)
+			}
+		})
+	}
+}
+
+// W4：提醒排着队时它说的事已经不成立——交审已被裁定、成员已经不等了、成员又开始了新的一轮——主持忙完后也不再送。
+// 这台电脑接不了并入（join=false），要紧的提醒也退回排队，正好让它们在队里等到复核。
+func TestMemberNoticeRecheckDropsResolved(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		queue   func(t *testing.T, a *App, id string) string
+		resolve func(t *testing.T, a *App, id, ref string)
+	}{
+		{"submission decided", func(t *testing.T, a *App, id string) string {
+			raw, _ := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "交付报告", "artifacts": []submissionArtifact{{Kind: "pr", Ref: "https://github.com/lumenlanai/kite/pull/7"}}}, "idempotencyKey": "wake-submit"})
+			out, err := a.agentToolCall(context.Background(), localSessionAgent("userA", "sMember"), sessiontools.SubmitForReview, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out.(submitReceipt).SubmissionID
+		}, func(t *testing.T, a *App, id, ref string) {
+			raw, _ := json.Marshal(decideSubmissionArgs{dossierTarget: dossierTarget{ActionID: id}, SubmissionID: ref, ExpectedVersion: 1, Decision: "pass", IdempotencyKey: "wake-pass"})
+			if _, err := a.agentToolCall(context.Background(), localSessionAgent("userA", "sLead"), sessiontools.DecideSubmission, raw); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"member no longer waiting", func(t *testing.T, a *App, _ string) string {
+			// 等授权发生在成员的一轮里。
+			if _, ok := a.prepareTurnStarted("sMember"); !ok {
+				t.Fatal("cannot open the member turn")
+			}
+			a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+			return ""
+		}, func(t *testing.T, a *App, _, _ string) {
+			a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: false, Source: "vendor-hook"}))
+		}},
+		{"member started another turn", func(t *testing.T, a *App, _ string) string {
+			b, _ := a.prepareTurnStarted("sMember")
+			endTurn(t, a, "sMember", b.Generation)
+			return ""
+		}, func(t *testing.T, a *App, _, _ string) {
+			if _, ok := a.prepareTurnStarted("sMember"); !ok {
+				t.Fatal("cannot open the next member turn")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, dc, id, hostTurn := hostWakeFixture(t, false)
+			ctx := context.Background()
+			ref := tc.queue(t, a, id)
+			if err := a.dispatchMemberNotices(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := hostNotices(t, dc); len(got) != 0 {
+				t.Fatalf("notice reached a host that cannot take an interjection: %+v", got)
+			}
+			tc.resolve(t, a, id, ref)
+			endTurn(t, a, "sLead", hostTurn)
+			for range 2 {
+				if err := a.dispatchMemberNotices(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := hostNotices(t, dc); len(got) != 0 {
+				t.Fatalf("resolved notice was still sent: %+v", got)
+			}
+		})
+	}
+}
+
+// W5：等待工具从两个入口的清单里撤下；照旧按名字调用的立即拿到指向推送的结构化原因，不阻塞。
+// 查询成员动态时带等待参数也立即返回。
+func TestWaitEventsRetired(t *testing.T) {
+	app, router := newEnrollApp()
+	caller := agentCredential{ID: "ac_wait_retired", Owner: "user-alice", Scopes: agentScopes}
+	token := seedManagementCredential(t, app, caller)
+	for _, tool := range append(append(app.agentMCPTools(caller), app.userSessionTools()...), sessiontools.LoopTools(true)...) {
+		if tool.Name == sessiontools.WaitEvents {
+			t.Fatalf("retired tool still listed: %s", tool.Name)
+		}
+	}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": sessiontools.ToolCallParams{Name: sessiontools.WaitEvents, Arguments: json.RawMessage(`{"wait_seconds":540}`)}})
+	for _, bearer := range []string{"alice", token} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/mcp", strings.NewReader(string(body)))
+		reply := httptest.NewRecorder()
+		relaytestHTTP(router, bearer).ServeHTTP(reply, req)
+		var rpc struct {
+			Result struct {
+				IsError           bool           `json:"isError"`
+				StructuredContent map[string]any `json:"structuredContent"`
+			}
+		}
+		if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &rpc) != nil || !rpc.Result.IsError ||
+			rpc.Result.StructuredContent["error"] != sessiontools.ErrToolRetired || rpc.Result.StructuredContent["replacedBy"] != "push" {
+			t.Fatalf("retired call over /v1/mcp: %d %s", reply.Code, reply.Body)
+		}
+	}
+
+	a := newTestApp()
+	seedOwnedMachine(a, "alice", "M1", "")
+	seedTUISession(t, a, "M1", "s-host", "codex")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	local := localSessionAgent("alice", "s-host")
+	_, err := a.agentToolCall(ctx, local, sessiontools.WaitEvents, json.RawMessage(`{"wait_seconds":540}`))
+	var retired *sessiontools.RetiredToolError
+	if !errors.As(err, &retired) || ctx.Err() != nil {
+		t.Fatalf("in-conversation call must return the retired reason at once: %v", err)
+	}
+	out, err := a.agentToolCall(ctx, local, sessiontools.ListMemberEvents, json.RawMessage(`{"wait_seconds":540}`))
+	page, _ := out.(map[string]any)
+	if err != nil || ctx.Err() != nil || page["wait"] != "retired" {
+		t.Fatalf("list_member_events must not wait: %+v %v", out, err)
+	}
+}

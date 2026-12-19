@@ -496,6 +496,10 @@ func (a *App) getDecision(c *gin.Context) {
 		a.getAgentKeyDecisionHTTP(c, actor, id)
 		return
 	}
+	if isStorageDecision(id) {
+		a.getStorageDecision(c, actor, id)
+		return
+	}
 	if !isAccessRef(id) || !a.isUserWebSession(c) || actor == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return

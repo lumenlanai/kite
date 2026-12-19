@@ -722,9 +722,6 @@ func (t *codexPanelTailer) feed(chunk []byte) (todoChanged, subChanged bool) {
 		tc, sc := t.state.applyLine(line)
 		t.observeOptionsLine(line)
 		if t.sup != nil {
-			if v, ok := codexNativeUsage(line, t.sessionID, t.nativeUsageID); ok {
-				t.sup.emitNativeUsage(v)
-			}
 			// 上下文用量：每一轮的 token_count 都有，有变化才上报。
 			if used, window, ok := codexTokenCount(line); ok {
 				t.sup.reportContextUsage(t.sessionID, used, window)

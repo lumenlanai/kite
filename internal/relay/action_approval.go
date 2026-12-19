@@ -17,6 +17,7 @@ import (
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
+	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -282,6 +283,9 @@ func (a *App) approvalToolResult(t AgentTask, d AgentDecision, hint string) map[
 		out["running"], out["maxConcurrent"] = ap.Payload.Running, ap.Payload.Max
 		if ap.Outcome != nil {
 			out["outcome"] = ap.Outcome
+			if approvalCanRetry(ap.Outcome) {
+				out["hint"] = approvalRetryHint()
+			}
 			switch ap.Outcome.Status {
 			case "started":
 				out["status"] = "started"
@@ -296,7 +300,7 @@ func (a *App) approvalToolResult(t AgentTask, d AgentDecision, hint string) map[
 	return out
 }
 
-const approvalWaitHint = "已转给用户决定：用 wait_events（decisionIds）或 get_decision 等结果，同意后云鸢会自动执行一次并告诉你，拒绝或到期就不执行。不要重复提交，也没有可以自己确认的凭据。"
+var approvalWaitHint = agenttext.T(agenttext.ZH, "approval.tool.wait_hint", nil)
 
 // requestRaiseApproval：智能体想把上限调高，生成给用户的决定（同一件事已经在等就回同一条）。
 func (a *App) requestRaiseApproval(ctx context.Context, c agentCredential, t AgentTask, from, to int) (any, error) {
@@ -938,6 +942,23 @@ func (s *actionGrantStore) rawReplaceApprovalOutcomeCA2(ctx context.Context, id 
 }
 
 // retryApproval 重跑一条 failed ∧ retryable 的审批。结果只有一次生效（claim CAS）。
+// approvalCanRetry：用户同意了、执行却因为可以重试的原因没成。
+func approvalCanRetry(o *actionApprovalOutcome) bool {
+	return o != nil && o.Status == "failed" && o.Retryable
+}
+
+// approvalRetryHint：告诉发起方凭原卡重试，不必再请用户批一次。
+func approvalRetryHint() string { return agenttext.T(agenttext.ZH, "approval.retry_hint", nil) }
+
+// decisionEventDetail 是待决项事件的基本内容；同意后可重试失败的卡另带结局与凭原卡重试的指引。
+func (a *App) decisionEventDetail(d AgentDecision) map[string]any {
+	detail := map[string]any{"status": d.Status, "question": textx.TruncRunes(d.Question, 200)}
+	if ap, ok := a.approvalOf(d.ID); ok && approvalCanRetry(ap.Outcome) {
+		detail["outcome"], detail["hint"] = ap.Outcome, approvalRetryHint()
+	}
+	return detail
+}
+
 func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID string) (any, error) {
 	if decisionID == "" || len(decisionID) > 160 {
 		return nil, errInvalidArguments
@@ -950,7 +971,7 @@ func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID s
 		return nil, errors.New("decision_not_found")
 	}
 	ap, ok := a.approvalOf(d.ID)
-	if !ok || ap.Outcome == nil || ap.Outcome.Status != "failed" || !ap.Outcome.Retryable {
+	if !ok || !approvalCanRetry(ap.Outcome) {
 		return nil, errors.New("decision_not_retryable")
 	}
 	claimed, err := a.actionGrants.claimApprovalRetry(ctx, ap.DecisionID)

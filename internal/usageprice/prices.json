@@ -1,0 +1,19 @@
+{
+  "version": "2026-12-18",
+  "currency": "USD",
+  "unit": "per 1M tokens",
+  "rows": [
+    {"vendor": "anthropic", "model": "claude-opus-5-5", "input": 4, "cacheRead": 0.2, "cacheWrite": 5, "output": 20, "source": "https://platform.claude.com/docs/en/about-claude/pricing", "checkedAt": "2026-12-18", "note": "缓存写按 5 分钟缓存价"},
+    {"vendor": "anthropic", "model": "claude-sonnet-5-5", "input": 2, "cacheRead": 0.1, "cacheWrite": 2.5, "output": 10, "source": "https://platform.claude.com/docs/en/about-claude/pricing", "checkedAt": "2026-12-18", "note": "缓存写按 5 分钟缓存价"},
+    {"vendor": "anthropic", "model": "claude-fable-5-2", "input": 8, "cacheRead": 0.2, "cacheWrite": 10, "output": 40, "source": "https://platform.claude.com/docs/en/about-claude/pricing", "checkedAt": "2026-12-18", "note": "缓存写按 5 分钟缓存价"},
+    {"vendor": "openai", "model": "gpt-6.2-sol", "input": 2, "cacheRead": 0.1, "cacheWrite": 2.5, "output": 10, "source": "https://developers.openai.com/api/docs/pricing", "checkedAt": "2026-12-18", "note": "标准档、输入不超过 272K 的调用；缓存写按 30 分钟价"},
+    {"vendor": "openai", "model": "gpt-6.2-sol@long", "input": 4, "cacheRead": 0.2, "cacheWrite": 5, "output": 15, "source": "https://developers.openai.com/api/docs/pricing", "checkedAt": "2026-12-18", "note": "标准档、输入超过 272K 的调用（整次调用按长上下文价）"},
+    {"vendor": "openai", "model": "gpt-6.3-astra", "input": 8, "cacheRead": 0.4, "cacheWrite": 10, "output": 40, "source": "https://developers.openai.com/api/docs/pricing", "checkedAt": "2026-12-18", "note": "标准档、输入不超过 272K 的调用；缓存写按 30 分钟价"},
+    {"vendor": "openai", "model": "gpt-6.3-astra@long", "input": 16, "cacheRead": 0.8, "cacheWrite": 20, "output": 60, "source": "https://developers.openai.com/api/docs/pricing", "checkedAt": "2026-12-18", "note": "标准档、输入超过 272K 的调用（整次调用按长上下文价）"},
+    {"vendor": "google", "model": "gemini-4-neon", "input": 3, "cacheRead": 0.15, "output": 15, "source": "https://aistudio.google.com/docs/pricing", "checkedAt": "2026-12-18", "note": "标准档付费价；只有隐式缓存，没有缓存写价"},
+    {"vendor": "deepseek", "model": "deepseek-flash", "input": 0.3, "cacheRead": 0.006, "output": 1.2, "source": "https://api-docs.deepseek.com/quick_start/pricing", "checkedAt": "2026-12-18", "note": "高峰时段价（UTC 周一至周五 01:00–04:00、06:00–10:00）；不区分中国法定节假日"},
+    {"vendor": "deepseek", "model": "deepseek-flash@offpeak", "input": 0.15, "cacheRead": 0.003, "output": 0.6, "source": "https://api-docs.deepseek.com/quick_start/pricing", "checkedAt": "2026-12-18", "note": "非高峰时段价（高峰价的一半）"},
+    {"vendor": "deepseek", "model": "deepseek-v4-pro", "input": 1.32, "cacheRead": 0.044, "output": 3.96, "source": "https://api-docs.deepseek.com/quick_start/pricing", "checkedAt": "2026-12-18", "note": "高峰时段价"},
+    {"vendor": "deepseek", "model": "deepseek-v4-pro@offpeak", "input": 0.66, "cacheRead": 0.022, "output": 1.98, "source": "https://api-docs.deepseek.com/quick_start/pricing", "checkedAt": "2026-12-18", "note": "非高峰时段价"}
+  ]
+}

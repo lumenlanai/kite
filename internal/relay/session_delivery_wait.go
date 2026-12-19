@@ -55,35 +55,6 @@ func (w *deliveryWaiterSet) wake(key string) {
 
 func (a *App) deliveryWake(d sessionDelivery) {
 	a.deliveryWaiters.wake(deliveryKey(d.Owner, d.SessionID, d.DeliveryID))
-	a.wakeWaitEventsForUserDelivery(d)
-}
-
-func isWaitingUserMessage(d sessionDelivery) bool {
-	// 网页和 App 共用 web 送达来源，暂存自动送出也保留该来源。
-	if d.Source != "web" || !deliveryPending(d) || d.Outcome != wire.DeliverWaiting {
-		return false
-	}
-	return d.Reason == wire.WaitTurn || d.Reason == wire.WaitTurnNoInterject || d.Reason == wire.WaitPrevious
-}
-
-func (a *App) wakeWaitEventsForUserDelivery(d sessionDelivery) {
-	if isWaitingUserMessage(d) {
-		a.userMessageWaiters.wake(deliveryScope(d.Recipient, d.SessionID))
-	}
-}
-
-func (a *App) waitingUserMessageCount(ctx context.Context, recipient, sessionID string) (int, error) {
-	rows, err := a.deliveries.list(ctx, "", sessionID, true)
-	if err != nil {
-		return 0, err
-	}
-	count := 0
-	for _, d := range rows {
-		if d.Recipient == recipient && isWaitingUserMessage(d) {
-			count++
-		}
-	}
-	return count, nil
 }
 
 // deliveryReceiptWait 是 MCP 发送调用等回执的上限。等待不是失败：到点还在等就把「在等」和原因如实回给发起方。

@@ -27,6 +27,7 @@ import { attachmentsZh, attachmentsEn } from './attachments'
 import { viewerZh, viewerEn } from './viewer'
 import { machineIdentityZh, machineIdentityEn } from './machineIdentity'
 import { limitDecisionZh, limitDecisionEn } from './limitDecision'
+import { storageCardZh, storageCardEn } from './storageCard'
 import { containersZh, containersEn } from './containers'
 import { sharedCopyZh, sharedCopyEn } from './sharedCopy'
 import { agentCustomZh, agentCustomEn } from './agentCustom'
@@ -2356,7 +2357,7 @@ const zh = {
   'fleet.remove.dialogConfirm': '永久移除',
   'fleet.remove.purgeArchives': '同时清除该机历史归档',
   'fleet.remove.purgeHint': '默认保留。历史对话归档是你的资产，删机器不会删它们。',
-  'fleet.remove.purgeWarn': '勾选后该机所有历史归档一并永久删除，不可恢复。',
+  'fleet.remove.purgeWarn': '勾选后会请你再确认一次；确认后，这台电脑的历史归档会永久删除，无法恢复。',
   'fleet.remove.done': '机器已移除。',
   'fleet.remove.uninstallGuide':
     '该机上的云鸢服务仍在运行，无法从网页远程卸载。如不再使用，请在该机本地执行：',
@@ -4633,6 +4634,7 @@ const zh = {
   ...viewerZh,
   ...machineIdentityZh,
   ...limitDecisionZh,
+  ...storageCardZh,
   ...containersZh,
   ...sharedCopyZh,
   ...agentCustomZh,
@@ -6839,7 +6841,7 @@ const en: Record<keyof typeof zh, string> = {
   'fleet.remove.dialogConfirm': 'Permanently remove',
   'fleet.remove.purgeArchives': 'Also delete this machine’s archives',
   'fleet.remove.purgeHint': 'Kept by default. Conversation archives are yours; removing a machine does not delete them.',
-  'fleet.remove.purgeWarn': 'If checked, all of this machine’s archives are permanently deleted and cannot be recovered.',
+  'fleet.remove.purgeWarn': 'If checked, you’ll be asked to confirm once more. After that, this machine’s archives are permanently deleted and can’t be recovered.',
   'fleet.remove.done': 'Machine removed.',
   'fleet.remove.uninstallGuide':
     'Kite is still running on that machine — it cannot be uninstalled remotely. If you no longer need it, run on that machine:',
@@ -9079,6 +9081,7 @@ const en: Record<keyof typeof zh, string> = {
   ...viewerEn,
   ...machineIdentityEn,
   ...limitDecisionEn,
+  ...storageCardEn,
   ...containersEn,
   ...sharedCopyEn,
   ...agentCustomEn,

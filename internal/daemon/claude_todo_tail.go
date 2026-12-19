@@ -295,11 +295,7 @@ func (t *claudeTodoTailer) feed(chunk []byte) bool {
 			return
 		}
 		line := l.Data
-		if t.sup != nil {
-			if v, ok := claudeNativeUsage(line, t.sessionID, t.transcript, time.Time{}); ok {
-				t.sup.emitNativeUsage(v)
-			}
-		}
+		// 用量只由 usageTranscriptTail 记（它有自己的游标与接入时刻），面板尾窗不再另报一份。
 		t.observeOptionsLine(line)
 		changed = t.state.applyLine(line) || changed
 	}, drop: t.sess.convDropped})
