@@ -1025,7 +1025,7 @@ func (a *App) renderResumePack(t AgentTask, p actionResumePack, budgets ...int) 
 	}
 	held := ""
 	if p.HeldNotices > 0 {
-		held = fmt.Sprintf(qualifyKiteText("\n## 攒下的成员动静\n没人主持期间攒下了 %d 条成员动静，还没送出；你接手后它们会补送到你这里，也可以直接用 wait_events（不带 cursor）取。\n"), p.HeldNotices)
+		held = qualifyKiteText(agenttext.T(agenttext.ZH, "resume.held_notices", agenttext.P{"count": p.HeldNotices}))
 	}
 	if n := p.Truncated["finishedLanes"]; n > 0 {
 		held += fmt.Sprintf(resumeFinishedLanesNote, n)
@@ -2108,12 +2108,5 @@ func hostOpeningText(t AgentTask, mode string) string {
 		startModeHandover: "这场会话换由你主持，前任交接后只读。",
 		startModeReopen:   "这场会话被重新打开，由你主持。",
 	}[mode]
-	return fmt.Sprintf(qualifyKiteText(`你是云鸢会话「%s」（%s）的主持。%s
-
-开场不附档案，按需自己读（都带 actionId=%s）：
-- get_action_resume_pack：目标、达成条件（含更新状态要带的 version）、成员名单、开着的待办、最近的运行记录与前任交接说明；
-- list_action_log：往前翻完整的运行记录；
-- read_action_doc / list_action_files：读档案文件（目标.md、任务单、报告），不读前任机器上的本地路径。
-
-接手第一步：先读续接包，再用 list_sessions 核对各成员对话此刻的状态，挂上 wait_events 等成员的动静，然后处理「等用户」的待办，并按进展更新达成条件的状态与进度。每做一个裁定、派出、审查、合入，都记一条运行记录。`), t.Codename, t.ID, how, t.ID)
+	return qualifyKiteText(agenttext.T(agenttext.ZH, "resume.host_opening", agenttext.P{"codename": t.Codename, "id": t.ID, "how": how}))
 }

@@ -1,7 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
+	"strconv"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -10,30 +13,74 @@ import (
 )
 
 // Parse native structured records only. Context counters are not spent tokens.
-// Codex total_token_usage includes cached input; Usage stores disjoint buckets.
-func codexNativeUsage(line []byte, sid, native string) (wire.SessionUsage, bool) {
+//
+// codex 每次模型调用后写一条 token_count：last_token_usage 是这一次调用的用量，total_token_usage 是整条
+// 原生会话的累计。按调用记账（kind=message），事件号取累计 total_tokens：同一次调用重复写出的 token_count
+// 累计不变，自然去重；info 为空（只报额度）或累计为 0 的不算一次调用。input_tokens 含命中缓存的部分，
+// 拆成互斥的桶；reasoning_output_tokens 已含在 output_tokens 里，只作说明。model 由调用方从最近一条
+// turn_context 带入。
+func codexNativeUsage(line []byte, sid, native, model string, since time.Time) (wire.SessionUsage, bool) {
+	type counts struct {
+		Input      int64 `json:"input_tokens"`
+		Cached     int64 `json:"cached_input_tokens"`
+		CacheWrite int64 `json:"cache_write_input_tokens"`
+		Output     int64 `json:"output_tokens"`
+		Reasoning  int64 `json:"reasoning_output_tokens"`
+		Total      int64 `json:"total_tokens"`
+	}
 	var v struct {
 		Type    string    `json:"type"`
 		At      time.Time `json:"timestamp"`
 		Payload struct {
 			Type string `json:"type"`
 			Info *struct {
-				Total *struct {
-					Input  int64 `json:"input_tokens"`
-					Output int64 `json:"output_tokens"`
-					Cached int64 `json:"cached_input_tokens"`
-				} `json:"total_token_usage"`
+				Total *counts `json:"total_token_usage"`
+				Last  *counts `json:"last_token_usage"`
 			} `json:"info"`
 		} `json:"payload"`
 	}
-	if native == "" || json.Unmarshal(line, &v) != nil || v.Type != "event_msg" || v.Payload.Type != "token_count" || v.Payload.Info == nil || v.Payload.Info.Total == nil || v.At.IsZero() {
+	if native == "" || !bytes.Contains(line, []byte(`"token_count"`)) || json.Unmarshal(line, &v) != nil || v.Type != "event_msg" || v.Payload.Type != "token_count" || v.Payload.Info == nil || v.Payload.Info.Total == nil || v.Payload.Info.Last == nil || v.At.IsZero() || v.At.Before(since) {
 		return wire.SessionUsage{}, false
 	}
-	n := v.Payload.Info.Total
-	if n.Input < 0 || n.Output < 0 || n.Cached < 0 || n.Cached > n.Input {
+	n, total := v.Payload.Info.Last, v.Payload.Info.Total
+	if total.Total <= 0 || n.Input < 0 || n.Output < 0 || n.Cached < 0 || n.CacheWrite < 0 || n.Reasoning < 0 || n.Cached > n.Input || n.Reasoning > n.Output {
 		return wire.SessionUsage{}, false
 	}
-	return wire.SessionUsage{SessionID: sid, NativeSessionID: native, EventID: "total", Kind: "cumulative", Source: "codex.rollout", Usage: &wire.Usage{InputTokens: n.Input - n.Cached, OutputTokens: n.Output, CacheReadTokens: n.Cached}, At: v.At}, true
+	// OpenAI 对输入超过 272K 的调用整次按长上下文价计费（官方价目页，2026-12-18 核对），这种调用记在
+	// 「模型@long」名下，价目表分开列价。
+	if model != "" && n.Input > codexLongContextInput {
+		model += "@long"
+	}
+	// 缓存写入按含在 input_tokens 里拆出；若某个版本没含进去，未命中输入不减它，不出负数。
+	uncached := n.Input - n.Cached - n.CacheWrite
+	if uncached < 0 {
+		uncached = n.Input - n.Cached
+	}
+	return wire.SessionUsage{SessionID: sid, NativeSessionID: native, EventID: "tc:" + strconv.FormatInt(total.Total, 10), Kind: "message", Source: "codex.rollout", Model: model,
+		Usage: &wire.Usage{InputTokens: uncached, OutputTokens: n.Output, CacheReadTokens: n.Cached, CacheCreationTokens: n.CacheWrite, ReasoningTokens: n.Reasoning}, At: v.At}, true
+}
+
+const codexLongContextInput = 272_000
+
+// codexTurnModel 读 turn_context 里这一轮用的模型；后面的 token_count 都记在它名下。
+func codexTurnModel(line []byte) (string, bool) {
+	if !bytes.Contains(line, []byte(`"turn_context"`)) {
+		return "", false
+	}
+	var v struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Model string `json:"model"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(line, &v) != nil || v.Type != "turn_context" {
+		return "", false
+	}
+	model := strings.TrimSpace(v.Payload.Model)
+	if model == "" || len(model) > 80 {
+		return "", false
+	}
+	return model, true
 }
 
 func claudeNativeUsage(line []byte, sid, native string, since time.Time) (wire.SessionUsage, bool) {

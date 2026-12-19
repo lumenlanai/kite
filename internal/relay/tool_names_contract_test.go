@@ -90,12 +90,12 @@ func TestMCPToolNamesContract(t *testing.T) {
 			mcpCheck.Contains(t, string(raw), `"retryable":false`)
 		}
 	}
-	// #3、#31：用户通道、完整凭据、只有 sessions.write 的凭据都列出四件决定工具；甲类工具的声明没有确认票分支，预览工具只读。
+	// #3、#31：用户通道、完整凭据、只有 sessions.write 的凭据都列出三件决定工具（等事件的工具已下线）；甲类工具的声明没有确认票分支，预览工具只读。
 	writeOnly := seedManagementCredential(t, app, agentCredential{ID: "ac_names_write_only", Owner: "user-alice", Scopes: []string{"sessions.write"}})
 	for _, bearer := range []string{"alice", token, writeOnly} {
 		var catalog struct{ Tools []sessiontools.Tool }
 		mcpCheck.NoError(t, json.Unmarshal(rpc(bearer, "tools/list", nil), &catalog))
-		for _, name := range []string{sessiontools.GetDecision, sessiontools.WaitEvents, sessiontools.WithdrawDecision, sessiontools.RetryDecision} {
+		for _, name := range []string{sessiontools.GetDecision, sessiontools.WithdrawDecision, sessiontools.RetryDecision} {
 			mcpCheck.True(t, slices.ContainsFunc(catalog.Tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), "decision tool missing", name)
 		}
 		for _, tool := range catalog.Tools {

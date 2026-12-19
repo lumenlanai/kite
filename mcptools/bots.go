@@ -75,7 +75,7 @@ func BotTools() []Tool {
 		botToolDefinition(BotTry, "Run once with the configured limits. The run counts toward monthly cost and runs. "+CodeBotBusy+", "+
 			CodeBotPaused+", "+CodeBotMachineOffline+", "+CodeBotMachineOutdated+", "+CodeBotLimitReached+".",
 			map[string]any{"botId": str(40), "idemKey": str(116)}, "botId"),
-		botToolDefinition(BotDelete, "Delete an automation by botId. The call puts the deletion to the user as a card and replies with decisionId; wait for decision.settled with wait_events or read it with get_decision. After the user agrees it is deleted once; if the automation was changed after you asked, the outcome is preview_stale and nothing is deleted. Repeating the same request returns the same card. request_unavailable.",
+		botToolDefinition(BotDelete, "Delete an automation by botId. The call puts the deletion to the user as a card and replies with decisionId; the result arrives in your conversation, and get_decision also shows it. After the user agrees it is deleted once; if the automation was changed after you asked, the outcome is preview_stale and nothing is deleted. Repeating the same request returns the same card. request_unavailable.",
 			map[string]any{"botId": str(40), "confirmationToken": str(160)}),
 		botToolDefinition(BotListRuns, "List an automation’s runs, newest first. Pass nextBefore as before for the next page.",
 			map[string]any{"botId": str(40), "before": str(200), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}, "botId"),

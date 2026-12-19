@@ -236,6 +236,9 @@
       "name": "kite_get_ui_preferences"
     },
     {
+      "name": "kite_get_usage_report"
+    },
+    {
       "name": "kite_get_work_report"
     },
     {
@@ -759,9 +762,6 @@
     },
     {
       "name": "kite_upload_session_attachment"
-    },
-    {
-      "name": "kite_wait_events"
     },
     {
       "name": "kite_withdraw_decision"

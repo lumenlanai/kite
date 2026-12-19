@@ -157,7 +157,6 @@ type App struct {
 	deliveryLanes      keyedLock
 	queueWithdrawWaits sync.Map
 	deliveryWaiters    deliveryWaiterSet
-	userMessageWaiters deliveryWaiterSet // 按收件账号与对话唤醒 wait_events
 	deliveryReceipts   deliveryReceiptQueue
 	interruptEndedAt   sync.Map // session ID → most recent native turn end observed by this relay
 	// leadSweepMu / leadSweepCursor：领队结算维护扫描的键集游标（跨轮保留，见 reconcileActionLeadSettlements）。
@@ -287,7 +286,6 @@ type App struct {
 	updateRunRepo                machineUpdateRunRepository // optional injected repository (tests); production uses MySQL
 	updatePolicy                 updatepolicy.Timing        // read-only once the App starts
 	upgradeWaiting               upgradeWaitingTracker      // 一直有会话在跑、更新在等的机器
-	waitLeases                   *waitLeaseStore            // 在途等待的租约，relay 重启后恢复
 	closeIntents                 sessionCloseIntents        // 谁请求关闭了哪个会话：派发者自己关的，结束时不再提醒它
 	closeSettles                 closeSettles               // 已送到 daemon 的关闭：到点没结束由 relay 记成 close_forced
 	releaseAccess                ext.ReleaseAccess
@@ -298,7 +296,7 @@ type App struct {
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）
 	toolNotices                  toolNoticeQueue     // 成员工具状态提醒在后台按序写出
 	eventSettle                  atomic.Int64        // 行动结束后成员动态的稳定窗口（纳秒）；0 = 默认（测试里调短）
-	agentEventWaiters            *agentEventHub      // wait_events 长轮询的唤醒点
+	agentEventWaiters            *agentEventHub      // request_review 同步等待的唤醒点
 	agentNotices                 *agentNoticeLimiter // notify_user 的限频与去重（ F14）
 	// 陪同行动：任务存储、读缓存（机群快照每次广播都要问）、建任务的互斥、网页留给原主对话的交接请求、
 	// 智能体确认交接的幂等结果。
@@ -1064,7 +1062,6 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		uiPrefs:                      &uiPrefsStore{},
 		rules:                        newMemRuleRepo(),
 		declared:                     &declaredStatuses{},
-		waitLeases:                   &waitLeaseStore{},
 		memberQueue:                  newMemberNoticeQueue(),
 		memberFollowups:              newMemberFollowups(),
 		agentEvents:                  agentEvents,
@@ -1453,7 +1450,6 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		app.appRuns.db = pg.db
 		app.rules = newMysqlRuleRepo(pg.db)
 		app.handoffRequests.db = pg.db
-		app.waitLeases.db = pg.db
 		app.upgradeWaiting.db = pg.db
 		app.agentAuth = newAgentAuthStore(pg)
 

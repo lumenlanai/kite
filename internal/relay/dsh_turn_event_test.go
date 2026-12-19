@@ -3,136 +3,14 @@ package relay
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/gin-gonic/gin"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
-// Signals when wait_events has begun reading events, after its initial delivery check.
-type waitEventsObservedLog struct {
-	AgentEventLog
-	reading chan struct{}
-}
-
-func (l waitEventsObservedLog) ListAgentEvents(ctx context.Context, owner string, since uint64, limit int) ([]AgentEvent, error) {
-	select {
-	case l.reading <- struct{}{}:
-	default:
-	}
-	return l.AgentEventLog.ListAgentEvents(ctx, owner, since, limit)
-}
-
-func TestWaitEventsUserMessage(t *testing.T) {
-	const hostID = "s-wait-user-message"
-	caller := agentCredential{Owner: "alice", ID: "session:" + hostID, Source: "session", Scopes: agentScopes}
-	type result struct {
-		out any
-		err error
-	}
-	wait := func(t *testing.T, a *App) <-chan result {
-		t.Helper()
-		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-		done := make(chan result, 1)
-		go func() {
-			out, err := a.agentToolCall(ctx, caller, sessiontools.WaitEvents, json.RawMessage(`{"wait_seconds":60,"kinds":["session.idle"]}`))
-			done <- result{out, err}
-		}()
-		return done
-	}
-	send := func(t *testing.T, a *App, id string) {
-		t.Helper()
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Set("actor", caller.Owner)
-		c.Params = gin.Params{{Key: "id", Value: hostID}}
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1/sessions/"+hostID+"/messages", strings.NewReader(`{"deliveryId":"`+id+`","text":"等一下，先看这条"}`))
-		c.Request.Header.Set("Content-Type", "application/json")
-		a.postSessionMessage(c)
-		if w.Code != http.StatusAccepted {
-			t.Fatalf("send user message: %d %s", w.Code, w.Body)
-		}
-	}
-	ackWaiting := func(a *App, id, reason string) {
-		a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: hostID, DeliveryID: daemonDeliveryID(sessionDelivery{Owner: caller.Owner, SessionID: hostID, DeliveryID: id}), Outcome: wire.DeliverWaiting, Reason: reason})
-	}
-	assertWaiting := func(t *testing.T, a *App, id, reason string) {
-		t.Helper()
-		d, err := a.deliveries.lookup(context.Background(), caller.Owner, hostID, id)
-		if err != nil || d.Outcome != wire.DeliverWaiting || d.Reason != reason || d.Text != "等一下，先看这条" {
-			t.Fatalf("delivery %s should still be waiting (%s): %+v, %v", id, reason, d, err)
-		}
-	}
-	assertWake := func(t *testing.T, done <-chan result, count int) {
-		t.Helper()
-		select {
-		case got := <-done:
-			page, _ := got.out.(map[string]any)
-			if got.err != nil || page["userMessageWaiting"] != true || page["userMessageWaitingCount"] != count || page["timedOut"] != false {
-				t.Fatalf("wait_events should report %d waiting user messages: %+v, %v", count, got.out, got.err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("wait_events did not return within 5 seconds for a waiting user message")
-		}
-	}
-	for _, timing := range []string{"during-wait", "already-queued"} {
-		t.Run(timing, func(t *testing.T) {
-			a := newTestApp()
-			runningTurn(t, a, hostID, "codex")
-			if timing == "already-queued" {
-				send(t, a, "first")
-				ackWaiting(a, "first", wire.WaitTurn)
-				send(t, a, "second")
-				assertWaiting(t, a, "first", wire.WaitTurn)
-				assertWaiting(t, a, "second", wire.WaitPrevious)
-				assertWake(t, wait(t, a), 2)
-				assertWaiting(t, a, "first", wire.WaitTurn)
-				assertWaiting(t, a, "second", wire.WaitPrevious)
-				return
-			}
-			reading := make(chan struct{}, 1)
-			a.agentEvents = waitEventsObservedLog{AgentEventLog: a.agentEvents, reading: reading}
-			done := wait(t, a)
-			select {
-			case <-reading:
-			case <-time.After(5 * time.Second):
-				t.Fatal("wait_events did not start reading")
-			}
-			send(t, a, "first")
-			ackWaiting(a, "first", wire.WaitTurnNoInterject)
-			assertWaiting(t, a, "first", wire.WaitTurnNoInterject)
-			assertWake(t, done, 1)
-			assertWaiting(t, a, "first", wire.WaitTurnNoInterject)
-		})
-	}
-	t.Run("agent-message", func(t *testing.T) {
-		a := newTestApp()
-		runningTurn(t, a, hostID, "codex")
-		seedTUISession(t, a, "M1", "s-member", "codex")
-		_, err := a.queueSessionDelivery(context.Background(), caller.Owner, hostID, "from-agent", "等一下，先看这条", "mcp", nil, deliveryOpts{
-			Origin: &wire.DeliveryOrigin{Kind: wire.OriginSession, SessionID: "s-member"},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ackWaiting(a, "from-agent", wire.WaitTurn)
-		assertWaiting(t, a, "from-agent", wire.WaitTurn)
-		out, err := a.agentToolCall(context.Background(), caller, sessiontools.WaitEvents, json.RawMessage(`{"wait_seconds":0}`))
-		page, _ := out.(map[string]any)
-		if err != nil || page["userMessageWaiting"] != nil || page["timedOut"] != true {
-			t.Fatalf("agent delivery should leave wait_events waiting: %+v, %v", out, err)
-		}
-	})
-}
-
-// DSH（ACP）成员一轮结束 → 派出方 wait_events 必须收到一条。
+// DSH（ACP）成员一轮结束 → 派出方的成员事件里必须有一条。
 // 现场： A3（XAB 00:23Z 收轮，主持 cursor 23806→23815 events=[]）。
 // 回归验证：把 storeLoopSessionIdle 的落库去掉（或让 applyReliableTurnDone 在 ACP 分支提前返回）→ 这里红。
 func TestDSHTurnDoneReachesDispatcherWaitEvents(t *testing.T) {
@@ -196,7 +74,7 @@ func TestDSHTurnDoneReachesDispatcherWaitEvents(t *testing.T) {
 	for _, ev := range all {
 		t.Logf("事件流水：kind=%s session=%s cursor=%d payload=%s", ev.Kind, ev.SessionID, ev.Cursor, ev.Payload)
 	}
-	// 派出方用 wait_events（不是 list）读：cursor=0、只看这一个成员。
+	// 派出方按 cursor=0、只看这一个成员读。
 	raw := json.RawMessage(`{"cursor":"0","sessionId":"` + member + `"}`)
 	out, err := a.agentListMemberEvents(context.Background(), agentCredential{ID: "session:" + hostID, Owner: owner}, raw)
 	if err != nil {

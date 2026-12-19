@@ -33,7 +33,7 @@ func validUsageReportUS(v wire.SessionUsageReport, final bool) bool {
 		return false
 	}
 	switch v.Source {
-	case "claude.transcript", "claude.statusline", "codex.rollout", "daemon.turn":
+	case "claude.transcript", "claude.statusline", "codex.rollout", "daemon.turn", wire.UsageSourceDSHProjCache, wire.UsageSourceOpenCodePlugin:
 	default:
 		return false
 	}
@@ -60,7 +60,9 @@ func (a *App) usageIdentityUS(ctx context.Context, machine string, v wire.Sessio
 	if !found || !task.hasCodename() {
 		return actionUsageSummaryUS{}, false, "", nil
 	}
-	if v.At.Before(task.CreatedAt) || task.EndedAt != nil && v.LastAt.After(*task.EndedAt) {
+	// 行动结束之后才到的汇总照收：它记的是行动结束前就开始的那段用量（收尾时还在跑的成员），
+	// 此前整份丢弃，那一段整段不计。结束之后才开始的用量不归这个行动。
+	if v.At.Before(task.CreatedAt) || task.EndedAt != nil && v.FirstAt.After(*task.EndedAt) {
 		return actionUsageSummaryUS{}, false, "", nil
 	}
 	fenced, err := a.operationHooks().Fenced(ctx, task.Owner)

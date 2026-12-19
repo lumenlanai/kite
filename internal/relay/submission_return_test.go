@@ -19,13 +19,14 @@ import (
 )
 
 func TestActionMemberNoticeDelivery(t *testing.T) {
-	for _, name := range []string{"idle", "busy", "waiting", "replacement", "acp/idle", "acp/busy", "acp/waiting", "acp/replacement", "acp/failed", "acp/unconfirmed"} {
+	for _, name := range []string{"idle", "busy", "replacement", "acp/idle", "acp/busy", "acp/replacement", "acp/failed", "acp/unconfirmed"} {
 		t.Run(name, func(t *testing.T) {
 			scenario, acp := strings.CutPrefix(name, "acp/")
 			a := newTestApp()
 			ctx := t.Context()
 			dc := seedOwnedMachine(a, "userA", "m1", "")
-			dc.memberEventsCap, dc.termDeliverJoinCap = true, true
+			// busy / replacement：这台电脑接不了并入当前一轮，要紧的提醒也退回排队，等主持这一轮做完。
+			dc.memberEventsCap, dc.termDeliverJoinCap = true, scenario != "busy" && scenario != "replacement"
 			id := seedCodenameTask(t, a, "成员通知")
 			seedHost := func(sid string) {
 				if acp {
@@ -140,60 +141,6 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				finishTurn("sMember", memberTurn)
 			case "busy":
 				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
-			case "waiting":
-				finishTurn("sMember", startTurn("sMember"))
-				// The host begins its first wait after the member stops but before
-				// a terminal notice is sent, as when it finishes another tool call.
-				wait, cancel := context.WithTimeout(ctx, 3*time.Second)
-				defer cancel()
-				out, err := a.agentToolCall(wait, localSessionAgent("userA", host), sessiontools.WaitEvents, json.RawMessage(`{"kinds":["session.idle"]}`))
-				if err != nil {
-					t.Fatal(err)
-				}
-				result := out.(map[string]any)
-				events := result["events"].([]map[string]any)
-				if result["timedOut"] != false || len(events) != 1 || events[0]["kind"] != sessiontools.EventSessionIdle || events[0]["sessionId"] != "sMember" {
-					t.Fatalf("host wait must return the unread member turn: %+v", result)
-				}
-				step()
-				if got := notices(); len(got) != 0 {
-					t.Fatalf("waited event also reached the terminal: %+v", got)
-				}
-				state("watched")
-				// A subsequent wait is already blocked when the next member turn ends.
-				waiting := make(chan any, 1)
-				go func() {
-					raw, _ := json.Marshal(map[string]any{"cursor": result["cursor"], "kinds": []string{sessiontools.EventSessionIdle}})
-					next, err := a.agentToolCall(wait, localSessionAgent("userA", host), sessiontools.WaitEvents, raw)
-					if err != nil {
-						next = err
-					}
-					waiting <- next
-				}()
-				tick := time.NewTicker(time.Millisecond)
-				defer tick.Stop()
-				for !a.agentEventWaiters.waitingNow("userA", host, "sMember") {
-					select {
-					case <-wait.Done():
-						t.Fatal("host never began waiting for the next member turn")
-					case <-tick.C:
-					}
-				}
-				finishTurn("sMember", startTurn("sMember"))
-				select {
-				case next := <-waiting:
-					got, ok := next.(map[string]any)
-					if !ok || got["timedOut"] != false || len(got["events"].([]map[string]any)) != 1 {
-						t.Fatalf("active waiter did not wake for the next member turn: %+v", next)
-					}
-				case <-wait.Done():
-					t.Fatal("active waiter did not wake before its deadline")
-				}
-				step()
-				if got := notices(); len(got) != 0 {
-					t.Fatalf("live waiter and terminal both received the member event: %+v", got)
-				}
-				return
 			}
 			if idle && !step() {
 				t.Fatal("empty notice queue never became runnable after submission")
@@ -324,15 +271,15 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 					t.Fatalf("missing submission reference in reminder: %+v", notice)
 				}
 				caller := localSessionAgent("userA", host)
-				wait, stop := context.WithTimeout(ctx, 3*time.Second)
-				defer stop()
-				events, err := a.agentToolCall(wait, caller, sessiontools.WaitEvents, json.RawMessage(`{"cursor":"0","kinds":["submission.requested"]}`))
-				if err != nil {
-					t.Fatal(err)
+				logged, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 500)
+				var entries []AgentEvent
+				for _, ev := range logged {
+					if ev.Kind == sessiontools.EventSubmissionRequested {
+						entries = append(entries, ev)
+					}
 				}
-				entries := events.(map[string]any)["events"].([]map[string]any)
-				if len(entries) != 1 || entries[0]["detail"].(map[string]any)["submissionVersion"] != float64(1) {
-					t.Fatalf("submission event: %+v", entries)
+				if err != nil || len(entries) != 1 || eventDetail(entries[0])["submissionVersion"] != float64(1) {
+					t.Fatalf("submission event: %+v %v", entries, err)
 				}
 				cursor := ""
 				for i := range 2 {
@@ -956,13 +903,6 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 		}
 		return n, nn
 	}
-	waiter := &agentEventWaiter{owner: "userA", session: "sLead", byDefault: true, blocking: true, kick: make(chan struct{}, 1)}
-	a.agentEventWaiters.add(waiter)
-	a.sweepMembersWaitingHost(ctx, since.Add(11*time.Minute))
-	if n, nn := counts(); n != 0 || nn != 0 {
-		t.Fatalf("waiting host: %d/%d", n, nn)
-	}
-	a.agentEventWaiters.remove(waiter)
 	a.sweepMembersWaitingHost(ctx, since.Add(9*time.Minute))
 	if n, nn := counts(); n != 0 || nn != 0 {
 		t.Fatalf("early notice: %d/%d", n, nn)

@@ -7,24 +7,37 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// This reader has its own cursor: presentation tail windows and spawnedAt must
-// never exclude billable history. Only complete lines committed with their
-// aggregate are used after a crash; an unfinished line is read again.
+// This reader has its own cursor: presentation tail windows must never exclude
+// billable history. Only complete lines committed with their aggregate are used
+// after a crash; an unfinished line is read again.
+//
+// since 是本会话接入的时刻：之前写进原生记录的用量（续接带过来的历史）只读不计，不算进本行动。
+// 已有游标时从游标接着读，since 不会挡掉接入之后、重启之前的记录。
+// model 是 codex 最近一条 turn_context 的模型，随游标一起落盘，重启后接着用。
 type usageTranscriptTail struct {
 	nativeTail
 	sessionID       string
 	nativeID        string
 	source          string
 	partialCoverage bool
+	since           time.Time
+	model           string
 }
 
-func newUsageTranscriptTail(path, sid, native, source, machine string) *usageTranscriptTail {
-	t := &usageTranscriptTail{nativeTail: nativeTail{path: path}, sessionID: sid, nativeID: native, source: source}
+// usageSinceSkew 放宽接入时刻：原生记录与 daemon 用同一台机器的时钟，留两秒容差。
+const usageSinceSkew = 2 * time.Second
+
+func newUsageTranscriptTail(path, sid, native, source, machine string, since time.Time) *usageTranscriptTail {
+	if !since.IsZero() {
+		since = since.Add(-usageSinceSkew)
+	}
+	t := &usageTranscriptTail{nativeTail: nativeTail{path: path}, sessionID: sid, nativeID: native, source: source, since: since}
 	ledgerPath := filepath.Join(filepath.Dir(daemonEventOutboxPath()), "usage-ledger.json")
 	if d, err := readUsageLedger(ledgerPath); err == nil && d.MachineID == machine {
 		if r := d.Records[native]; r != nil && r.Cursor != nil && r.Cursor.PathHash == usagePathHash(path) && r.Cursor.Offset >= 0 && !usageRecordExpired(r, time.Now()) {
 			t.offset = r.Cursor.Offset
 			t.partialCoverage = r.Cursor.Partial
+			t.model = r.Cursor.Model
 		}
 	}
 	return t
@@ -42,6 +55,7 @@ func (t *usageTranscriptTail) drain(p *ProcSupervisor) {
 	limits := nativeLimits{chunk: 512 * 1024, timeout: 2 * time.Second}
 	for i := 0; i < 4; i++ {
 		before := t.clone() // 深拷贝：半截行与瘦身器都不能与回退点共享
+		beforeModel := t.model
 		chunk, ok, rewound := t.readChunk(limits)
 		if !ok {
 			return
@@ -63,12 +77,16 @@ func (t *usageTranscriptTail) drain(p *ProcSupervisor) {
 			var valid bool
 			switch t.source {
 			case "claude.transcript":
-				v, valid = claudeNativeUsage(line, t.sessionID, t.nativeID, time.Time{})
+				v, valid = claudeNativeUsage(line, t.sessionID, t.nativeID, t.since)
 			case "codex.rollout":
-				v, valid = codexNativeUsage(line, t.sessionID, t.nativeID)
+				if model, ok := codexTurnModel(line); ok {
+					t.model = model
+					return
+				}
+				v, valid = codexNativeUsage(line, t.sessionID, t.nativeID, t.model, t.since)
 			}
 			if valid {
-				accepted = p.emitNativeUsageCursor(v, &usageReadCursor{PathHash: usagePathHash(t.path), Offset: end, Partial: t.partialCoverage})
+				accepted = p.emitNativeUsageCursor(v, &usageReadCursor{PathHash: usagePathHash(t.path), Offset: end, Partial: t.partialCoverage, Model: t.model})
 			}
 		}, drop: func(d nativeDrop) {
 			t.partialCoverage = true
@@ -76,6 +94,7 @@ func (t *usageTranscriptTail) drain(p *ProcSupervisor) {
 		}})
 		if !accepted {
 			t.nativeTail = before
+			t.model = beforeModel
 			return
 		}
 		if len(chunk) < int(limits.chunk) {
@@ -93,7 +112,7 @@ func (t *claudeTodoTailer) drainUsageLedger() {
 		if t.sup.cfg != nil {
 			machine = t.sup.cfg.MachineID
 		}
-		t.usageTail = newUsageTranscriptTail(t.path, t.sessionID, t.transcript, "claude.transcript", machine)
+		t.usageTail = newUsageTranscriptTail(t.path, t.sessionID, t.transcript, "claude.transcript", machine, t.spawnedAt)
 	}
 	drainFinalUsageTail(t.usageTail, t.sup, t.sess != nil && t.sess.waitDone.Load())
 }
@@ -106,7 +125,7 @@ func (t *codexPanelTailer) drainUsageLedger() {
 		if t.sup.cfg != nil {
 			machine = t.sup.cfg.MachineID
 		}
-		t.usageTail = newUsageTranscriptTail(t.path, t.sessionID, t.nativeUsageID, "codex.rollout", machine)
+		t.usageTail = newUsageTranscriptTail(t.path, t.sessionID, t.nativeUsageID, "codex.rollout", machine, t.spawnedAt)
 		if t.root != "" && t.root != t.path {
 			t.usageTail.partialCoverage = true
 		}

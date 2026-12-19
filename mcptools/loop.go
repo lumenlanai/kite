@@ -30,7 +30,7 @@ const (
 	RetryDecision = "kite_retry_decision"
 	// NotifyUser 给用户发一条进展 / 完成 / 卡住通知（进通知中心并推到手机锁屏）。
 	NotifyUser = "kite_notify_user"
-	// WaitEvents 长轮询：等一组会话或待决项的状态变化，事件到达即返回。
+	// WaitEvents 已下线：只留名字，按名字调用立即回 RetiredToolError。
 	WaitEvents = "kite_wait_events"
 	// HandoffTask 把陪同行动的主对话交给另一个对话：主对话上下文太长时用。
 	HandoffTask = "kite_handoff_task"
@@ -177,14 +177,10 @@ const (
 	EventDecisionSettled   = "decision.settled"
 )
 
-// LoopTools 返回这一组工具的定义。remote=true 给远程 MCP（等待上限 50 秒），false 给会话内本地 MCP。
+// LoopTools 返回这一组工具的定义。remote=true 给远程 MCP，false 给会话内本地 MCP。
+// 等事件的 kite_wait_events 已下线：不在清单里，按名字调用回 RetiredToolError。
 func LoopTools(remote bool, extraKinds ...string) []Tool {
 	str := func(max int) map[string]any { return map[string]any{"type": "string", "maxLength": max} }
-	waitMax, waitDef := int(WaitEventsLocalMax/time.Second), int(WaitEventsLocalDef/time.Second)
-	if remote {
-		waitMax, waitDef = int(WaitEventsRemoteMax/time.Second), int(WaitEventsRemoteDef/time.Second)
-	}
-	ids := map[string]any{"type": "array", "maxItems": 50, "items": str(160)}
 	obj := func(props map[string]any, required ...string) map[string]any {
 		if required == nil {
 			required = []string{}
@@ -259,29 +255,6 @@ func LoopTools(remote bool, extraKinds ...string) []Tool {
 				"message": map[string]any{"type": "string", "minLength": 1, "maxLength": NotifyMessageMaxRune * 4},
 				"title":   str(NotifyTitleMaxRune * 4),
 			}, "kind", "message"),
-		},
-		{
-			Name:        WaitEvents,
-			Annotations: Mutating(), // 认领并确认已送达的成员通知、推进行动的通知游标、登记等待租约（见 agent_loop.go agentWaitEvents）
-			Description: agenttext.T(agenttext.ZH, "wait.tool.member_waiting", nil) + "对话（工具里叫 session）：等事件：你派出去的对话做完了一轮、停下来等人、结束了，或你关心的待决项被用户答复 / 过期 / 撤回时返回。" +
-				"sessionIds、decisionIds 与 actionIds 都不给时，默认等「你派出的对话」与「你发起的待决项」。" +
-				"actionIds 按事件的 detail.taskId 订阅某条行动（协理路没有对话时也要收到 lane.pushed / lane.ci）。" +
-				"agent.install {machineId, agent, state, reason?} 在任何 installState 变化时发出，包括进入或离开 updating / updateFailed。事件只是提醒，以 get_machine_settings 为准。" +
-				agenttext.T(agenttext.ZH, "wait.tool.return_conditions", agenttext.P{"default": waitDef, "max": waitMax}) +
-				"拿返回的 cursor 再调一次即可接着等，不会漏事件。返回里的 watching 是被等对象此刻的状态，" +
-				"不带 cursor 的首次调用给完整状态，据它判断「是不是早就做完了」；带 cursor 续等时只给仍在运行、仍待答复或本批有事件的对象，没有这些对象就省略 watching。摘要没有变化时也省略 digest。" +
-				"Claude Code 推荐在后台运行命令 `kite-daemon wait-events`（同一语义，等到即退出、叫醒你，不占住这一轮）；" +
-				"Codex / OpenCode 没有后台叫醒，不必阻塞等：你没在等时，云鸢会在你空闲时往你的终端送一条标明来源的提醒。",
-			InputSchema: obj(map[string]any{
-				"sessionIds":   ids,
-				"decisionIds":  ids,
-				"actionIds":    ids,
-				"kinds":        map[string]any{"type": "array", "maxItems": 20, "items": str(48)},
-				"classes":      map[string]any{"type": "array", "maxItems": 4, "items": str(16)},
-				"minSeverity":  str(16),
-				"cursor":       str(40),
-				"wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": waitMax},
-			}),
 		},
 		{
 			Name:        HandoffTask,

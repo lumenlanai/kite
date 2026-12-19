@@ -222,7 +222,7 @@ func TestFreshCodexRolloutPublishesFirstTurn(t *testing.T) {
 				link := newDMTestLink(t)
 				link.dmUsage.summaryCap.Store(true)
 				sup.emitCritical = link.emitCritical
-				billable := fmt.Sprintf(`{"type":"event_msg","ordinal":2,"timestamp":%q,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":50}}}}`, time.Now().UTC().Format(time.RFC3339Nano))
+				billable := fmt.Sprintf(`{"type":"event_msg","ordinal":2,"timestamp":%q,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":50,"total_tokens":150},"last_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":50,"total_tokens":150}}}}`, time.Now().UTC().Format(time.RFC3339Nano))
 				if err := os.WriteFile(path, append(content, []byte(billable+"\n")...), 0o600); err != nil {
 					t.Fatal(err)
 				}
