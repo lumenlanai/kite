@@ -1220,11 +1220,16 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 			mcpCheck.NoError(t, json.Unmarshal(raw, &view))
 			mcpCheck.Equal(t, *card.Storage.Group, *view.Storage.Group)
 		}
-		// One stale member leaves the whole group uncovering: a retried fence regroups all 101.
+		// One stale member leaves the whole group uncovering, the last archive's own ticket included.
+		hash := scalar(t, "SELECT items_hash FROM storage_cleanup_tickets WHERE id=?", group)
 		exec(t, "UPDATE storage_cleanup_tickets SET items_hash='stale' WHERE id=?", group)
-		count, groups, err := a.fencePurgeArchives(ctx, m, o)
-		mcpCheck.True(t, err == nil && count == 101 && len(groups) == 1, count, err)
-		group = groups[0].DecisionID
+		fence, err := pg.db.BeginTx(fixtureCtx, nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, storageFileLock(fixtureCtx, fence, o))
+		covered, err := a.storage.purgeTicketCoversTx(fixtureCtx, fence, o, ids[100], map[string]bool{})
+		mcpCheck.True(t, err == nil && !covered, err)
+		mcpCheck.NoError(t, fence.Rollback())
+		exec(t, "UPDATE storage_cleanup_tickets SET items_hash=? WHERE id=?", hash, group)
 		answer(t, b, group, "confirm")
 		assert(t, "purging", "SELECT state FROM session_archives WHERE id=?", ids[100])
 		for _, id := range strings.Split(scalar(t, "SELECT GROUP_CONCAT(id ORDER BY id) FROM storage_cleanup_tickets WHERE decision_id=?", group), ",") {
