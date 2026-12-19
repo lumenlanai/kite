@@ -253,11 +253,12 @@ func (a *App) fencePurgeArchives(ctx context.Context, machine, actor string) (in
 		return 0, nil, err
 	}
 	count := 0
+	groupCovers := map[string]bool{}
 	for _, row := range rows {
 		if _, locked := selections[row.AccountID]; !locked {
 			return 0, nil, errPurgeRetry
 		}
-		covered, err := a.storage.purgeTicketCoversTx(ctx, tx, row.AccountID, row.ID)
+		covered, err := a.storage.purgeTicketCoversTx(ctx, tx, row.AccountID, row.ID, groupCovers)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -307,11 +308,14 @@ type machinePurgeGroup struct {
 
 // purgeTicketCoversTx reports whether a purge ticket that will run names the
 // archive. Confirmed and running tickets do. A machine removal's group ticket
-// does only while confirming it would pass, judged by confirmation's own
-// comparison under its row lock; a group's rejection takes the owner's storage
-// lock first, as the fence does. A web or agent preview no longer covers and is
-// not read under a lock: the archive joins the new group.
-func (p *trashStore) purgeTicketCoversTx(ctx context.Context, tx *sql.Tx, owner, archiveID string) (bool, error) {
+// does only while confirming its whole group would pass: under the owner lock
+// the caller holds, every member is locked by primary key and must be an open
+// preview that passes confirmation's own checks. One member that would not
+// pass leaves the whole group uncovering, as confirming it would close the
+// group. groupCovers keeps each group's answer for one fence. A web or agent
+// preview no longer covers and is not read under a lock: the archive joins the
+// new group.
+func (p *trashStore) purgeTicketCoversTx(ctx context.Context, tx *sql.Tx, owner, archiveID string, groupCovers map[string]bool) (bool, error) {
 	ids, err := purgeTicketsNamingArchiveTx(ctx, tx, owner, archiveID)
 	if err != nil {
 		return false, err
@@ -327,26 +331,44 @@ func (p *trashStore) purgeTicketCoversTx(ctx context.Context, tx *sql.Tx, owner,
 		if t.State != "previewed" || t.ActorKind != "user" || t.DecisionID == "" {
 			continue
 		}
-		if t, err = p.storageReadTicket(ctx, tx, owner, id, true); err != nil {
-			return false, err
+		covers, seen := groupCovers[t.DecisionID]
+		if !seen {
+			if covers, err = p.purgeGroupCoversTx(ctx, tx, owner, t.DecisionID); err != nil {
+				return false, err
+			}
+			groupCovers[t.DecisionID] = covers
 		}
-		if t.State != "previewed" || p.checkKinds(t) != nil {
-			continue
-		}
-		external, _ := p.references(ctx, owner, t.Selections)
-		_, stale, err := p.storagePreviewCurrentTx(ctx, tx, owner, t, external)
-		var domain *storageFileError
-		if errors.As(err, &domain) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if stale == "" {
+		if covers {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// purgeGroupCoversTx reports whether confirming the group now would pass.
+func (p *trashStore) purgeGroupCoversTx(ctx context.Context, tx *sql.Tx, owner, group string) (bool, error) {
+	tickets, err := p.storageLockGroupMembersTx(ctx, tx, owner, group)
+	var domain *storageFileError
+	if errors.As(err, &domain) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, t := range tickets {
+		if t.State != "previewed" || p.checkKinds(t) != nil {
+			return false, nil
+		}
+		external, _ := p.references(ctx, owner, t.Selections)
+		_, stale, err := p.storagePreviewCurrentTx(ctx, tx, owner, t, external)
+		if errors.As(err, &domain) || err == nil && stale != "" {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // itoaSmall 小整数转字符串（审计 detail 拼装，避免引 strconv 仅为此）。

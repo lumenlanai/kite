@@ -1220,6 +1220,11 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 			mcpCheck.NoError(t, json.Unmarshal(raw, &view))
 			mcpCheck.Equal(t, *card.Storage.Group, *view.Storage.Group)
 		}
+		// One stale member leaves the whole group uncovering: a retried fence regroups all 101.
+		exec(t, "UPDATE storage_cleanup_tickets SET items_hash='stale' WHERE id=?", group)
+		count, groups, err := a.fencePurgeArchives(ctx, m, o)
+		mcpCheck.True(t, err == nil && count == 101 && len(groups) == 1, count, err)
+		group = groups[0].DecisionID
 		answer(t, b, group, "confirm")
 		assert(t, "purging", "SELECT state FROM session_archives WHERE id=?", ids[100])
 		for _, id := range strings.Split(scalar(t, "SELECT GROUP_CONCAT(id ORDER BY id) FROM storage_cleanup_tickets WHERE decision_id=?", group), ",") {

@@ -418,6 +418,12 @@ func (p *trashStore) storageLockGroupTx(ctx context.Context, tx *sql.Tx, owner, 
 	if err := storageFileLock(ctx, tx, owner); err != nil {
 		return nil, err
 	}
+	return p.storageLockGroupMembersTx(ctx, tx, owner, group)
+}
+
+// storageLockGroupMembersTx is storageLockGroupTx for a caller already holding
+// the owner lock.
+func (p *trashStore) storageLockGroupMembersTx(ctx context.Context, tx *sql.Tx, owner, group string) ([]storageCleanup, error) {
 	members, err := readIDList(ctx, tx, `SELECT id FROM storage_cleanup_tickets WHERE owner=? AND decision_id=? ORDER BY id`, owner, group)
 	if err != nil {
 		return nil, err
