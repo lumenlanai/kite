@@ -555,7 +555,8 @@ func TestApprovalCardEventsAnsweredThenSettled(t *testing.T) {
 		}
 		var got []string
 		for _, ev := range events {
-			if ev.DecisionID == card {
+			// 只看结局类事件（答复 / 结算 / 撤回 / 过期）；发起时的 decision.requested 不是对发起方的通知。
+			if ev.DecisionID == card && ev.Kind != sessiontools.EventDecisionRequested {
 				got = append(got, ev.Kind)
 			}
 		}
