@@ -3043,8 +3043,6 @@
     "mcptools/loop.go::LoopTools::ee4345243c",
     "mcptools/loop.go::LoopTools::f0896a20e7",
     "mcptools/loop.go::LoopTools::f3abea1571",
-    "mcptools/loop.go::LoopTools::f8bbf2a636",
-    "mcptools/loop.go::LoopTools::fe4329b5e7",
     "mcptools/machine_restart.go::RestartTools::5055b8eff4",
     "mcptools/member_events.go::MemberEventTools::446a216217",
     "mcptools/member_events.go::MemberEventTools::633807a162",
