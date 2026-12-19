@@ -324,6 +324,8 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 		return skill, nil
 	case sessiontools.GetActionRetroFacts:
 		return a.getActionRetroFacts(ctx, c, raw)
+	case sessiontools.GetUsageReport:
+		return a.getUsageReport(ctx, c, raw)
 	case sessiontools.RequestDossierExpansion:
 		return a.requestDossierExpansion(ctx, c, raw)
 	case sessiontools.RequestActionForceEnd:

@@ -836,16 +836,13 @@ export interface QuestionRequest {
   questions: Question[]
 }
 
-/**
- * 一个 turn 的 token 用量。
- * 来源 = Claude Code stream-json `result.usage`（本机 claude 2.1.183 实测，
- * daemon 把 snake_case 原文映射成此处 camelCase。
- */
+/** 一个 turn 的 token 用量。来源 = Claude Code stream-json `result.usage`（本机 claude 2.1.183 实测），daemon 把 snake_case 原文映射成此处 camelCase；reasoningTokens 已含在 outputTokens 里，只作说明。 */
 export interface Usage {
   inputTokens?: number
   outputTokens?: number
   cacheReadTokens?: number
   cacheCreationTokens?: number
+  reasoningTokens?: number
 }
 
 /** 用户已提交下一轮输入；relay 合成并广播，作为跨客户端一致的 turn generation 边界。 */
@@ -3455,27 +3452,21 @@ export interface SessionUsage {
   at: string
 }
 
-/** DSH 用量的来源名（SessionUsage.source，与 internal/wire/usage_segment.go 逐字一致）。 */
-export const USAGE_SOURCE_DSH_PROJCACHE = 'dsh.projcache'
+export const USAGE_SOURCE_DSH_PROJCACHE = 'dsh.projcache' // DSH 用量的来源名（SessionUsage.source，与 internal/wire/usage_segment.go 逐字一致）
 export const USAGE_SOURCE_DSH_SEGMENT = 'dsh.segment'
 /** DSH 一段同模型同深度的用量增量；不确定的段（certain=false）只计 token、不计价。与 Go `wire.UsageSegment` 逐字段对齐。 */
 export interface UsageSegment {
-  /** 会话内从 1 递增；段的身份。 */
-  seq: number
-  /** 段内唯一；不确定段可为空。 */
-  model: string
+  seq: number // 会话内从 1 递增；段的身份
+  model: string // 段内唯一；不确定段可为空
   effort?: string
-  /** 起点水位的确认时刻（毫秒）。 */
-  startAt: number
-  /** 0 / 缺省 = 仍开着。 */
-  endAt?: number
+  startAt: number // 起点水位的确认时刻（毫秒）
+  endAt?: number // 0 / 缺省 = 仍开着
   input: number
   cacheRead: number
   cacheCreation: number
   output: number
   certain: boolean
-  /** 不确定的原因：watermark_timeout / version_gate / regress。 */
-  reason?: 'watermark_timeout' | 'version_gate' | 'regress'
+  reason?: 'watermark_timeout' | 'version_gate' | 'regress' // 不确定的原因
 }
 
 // Daemon process telemetry; absent when unsupported or unavailable.
@@ -4137,9 +4128,18 @@ export interface SessionUsageReport {
   tokens: UsageTokens
   messages: number
   estimatedUsd?: number
+  models?: UsageModelTotal[] // 按模型分开的累计（绝对量）
   firstAt: string
   lastAt: string
   at: string
+}
+export interface UsageModelTotal {
+  model: string
+  tokens: UsageTokens
+  reasoning?: number
+  calls?: number
+  turns?: number
+  cliUsd?: number
 }
 export interface SessionUsageResync {
   sessionId: string

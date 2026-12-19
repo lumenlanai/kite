@@ -4,26 +4,31 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
+	"github.com/lumenlanai/kite/internal/usageprice"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/wire"
 )
 
 type retroMemberFacts struct {
 	taskMemberView
-	Vendor              string              `json:"vendor"`
-	CarrierStatus       string              `json:"carrierStatus"`
-	Carriers            []actionCarrierFact `json:"carriers"`
-	UsageStatus         string              `json:"usageStatus"`
-	Usage               *wire.Usage         `json:"usage"`
-	UsageAsOf           *time.Time          `json:"usageAsOf,omitempty"`
-	EstimatedUSD        *float64            `json:"estimatedUsd"`
-	ReportedStartEvents int                 `json:"reportedStartEvents"`
-	ReportedResumes     *int                `json:"reportedResumes"`
-	ResumeStatus        string              `json:"resumeStatus"`
-	ResumeUnreported    int                 `json:"resumeUnreported"`
+	Vendor              string                 `json:"vendor"`
+	CarrierStatus       string                 `json:"carrierStatus"`
+	Carriers            []actionCarrierFact    `json:"carriers"`
+	UsageStatus         string                 `json:"usageStatus"`
+	Usage               *wire.Usage            `json:"usage"`
+	UsageAsOf           *time.Time             `json:"usageAsOf,omitempty"`
+	EstimatedUSD        *float64               `json:"estimatedUsd"`
+	Models              []wire.UsageModelTotal `json:"models,omitempty"`
+	PriceEstimate       *usageprice.Estimate   `json:"priceEstimate,omitempty"`
+	ReportedStartEvents int                    `json:"reportedStartEvents"`
+	ReportedResumes     *int                   `json:"reportedResumes"`
+	ResumeStatus        string                 `json:"resumeStatus"`
+	ResumeUnreported    int                    `json:"resumeUnreported"`
 }
 type retroLaneFacts struct {
 	SessionIDs      []string          `json:"sessionIds"`
@@ -47,29 +52,31 @@ type retroDecisionFacts struct {
 	WaitMS     *int64     `json:"waitMs"`
 }
 type actionRetroFacts struct {
-	Rules                *retroRuleFacts      `json:"rules"`
-	ToolFailures         []retroToolFailure   `json:"toolFailures"`
-	ToolFailuresStatus   string               `json:"toolFailuresStatus"`
-	ActionID             string               `json:"actionId"`
-	Codename             string               `json:"codename"`
-	CreatedAt            time.Time            `json:"createdAt"`
-	EndedAt              *time.Time           `json:"endedAt"`
-	SessionCount         int                  `json:"sessionCount"`
-	MemberCount          int                  `json:"memberCount"`
-	Members              []retroMemberFacts   `json:"members"`
-	Lanes                []retroLaneFacts     `json:"lanes"`
-	Files                []ActionDoc          `json:"files"`
-	Decisions            []retroDecisionFacts `json:"decisions"`
-	DecisionsTruncated   bool                 `json:"decisionsTruncated"`
-	UsageStatus          string               `json:"usageStatus"`
-	Usage                *wire.Usage          `json:"usage"`
-	EstimatedUSD         *float64             `json:"estimatedUsd"`
-	NativeFacts          []actionUsageFact    `json:"nativeFacts"`
-	NativeFactsCount     int                  `json:"nativeFactsCount"`
-	NativeFactsTruncated bool                 `json:"nativeFactsTruncated"`
-	LaneCount            int                  `json:"laneCount"`
-	CI                   []retroCIFacts       `json:"ci"`
-	Notes                []string             `json:"notes"`
+	Rules                *retroRuleFacts        `json:"rules"`
+	ToolFailures         []retroToolFailure     `json:"toolFailures"`
+	ToolFailuresStatus   string                 `json:"toolFailuresStatus"`
+	ActionID             string                 `json:"actionId"`
+	Codename             string                 `json:"codename"`
+	CreatedAt            time.Time              `json:"createdAt"`
+	EndedAt              *time.Time             `json:"endedAt"`
+	SessionCount         int                    `json:"sessionCount"`
+	MemberCount          int                    `json:"memberCount"`
+	Members              []retroMemberFacts     `json:"members"`
+	Lanes                []retroLaneFacts       `json:"lanes"`
+	Files                []ActionDoc            `json:"files"`
+	Decisions            []retroDecisionFacts   `json:"decisions"`
+	DecisionsTruncated   bool                   `json:"decisionsTruncated"`
+	UsageStatus          string                 `json:"usageStatus"`
+	Usage                *wire.Usage            `json:"usage"`
+	EstimatedUSD         *float64               `json:"estimatedUsd"`
+	Models               []wire.UsageModelTotal `json:"models,omitempty"`
+	PriceEstimate        *usageprice.Estimate   `json:"priceEstimate,omitempty"`
+	NativeFacts          []actionUsageFact      `json:"nativeFacts"`
+	NativeFactsCount     int                    `json:"nativeFactsCount"`
+	NativeFactsTruncated bool                   `json:"nativeFactsTruncated"`
+	LaneCount            int                    `json:"laneCount"`
+	CI                   []retroCIFacts         `json:"ci"`
+	Notes                []string               `json:"notes"`
 }
 
 func addNativeTokens(to *wire.Usage, from wire.Usage) {
@@ -77,6 +84,35 @@ func addNativeTokens(to *wire.Usage, from wire.Usage) {
 	to.OutputTokens += from.OutputTokens
 	to.CacheReadTokens += from.CacheReadTokens
 	to.CacheCreationTokens += from.CacheCreationTokens
+	to.ReasoningTokens += from.ReasoningTokens
+}
+
+// addModelTotals 按模型名合并（金额只在两边都有时相加，缺失不当零）。
+func addModelTotals(to []wire.UsageModelTotal, from []wire.UsageModelTotal) []wire.UsageModelTotal {
+	for _, m := range from {
+		i := slices.IndexFunc(to, func(x wire.UsageModelTotal) bool { return x.Model == m.Model })
+		if i < 0 {
+			to = append(to, m)
+			if m.CLIUSD != nil {
+				v := *m.CLIUSD
+				to[len(to)-1].CLIUSD = &v
+			}
+			continue
+		}
+		x := &to[i]
+		x.Tokens.Input += m.Tokens.Input
+		x.Tokens.Output += m.Tokens.Output
+		x.Tokens.CacheRead += m.Tokens.CacheRead
+		x.Tokens.CacheWrite += m.Tokens.CacheWrite
+		x.Reasoning += m.Reasoning
+		x.Calls += m.Calls
+		x.Turns += m.Turns
+		if m.CLIUSD != nil {
+			x.CLIUSD = addUSD(x.CLIUSD, *m.CLIUSD)
+		}
+	}
+	sort.Slice(to, func(i, j int) bool { return to[i].Model < to[j].Model })
+	return to
 }
 
 func (a *App) getActionRetroFacts(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
@@ -117,14 +153,16 @@ func (a *App) getActionRetroFacts(ctx context.Context, c agentCredential, raw js
 	return out, nil
 }
 
-// Read-only source projection. No terminal scraping, price table, planned model,
-// document rewrites, or migration-on-read is permitted here.
+// Read-only source projection. No terminal scraping, planned model, document
+// rewrites, or migration-on-read is permitted here. priceEstimate is computed on
+// read from the versioned price table and never stored.
 func (a *App) buildActionRetroFacts(ctx context.Context, t AgentTask) (actionRetroFacts, error) {
 	out := actionRetroFacts{ActionID: t.ID, Codename: t.Codename, CreatedAt: t.CreatedAt, EndedAt: t.EndedAt, UsageStatus: "未上报", Members: []retroMemberFacts{}, Lanes: []retroLaneFacts{}, NativeFacts: []actionUsageFact{}, Decisions: []retroDecisionFacts{}, CI: []retroCIFacts{}, Notes: []string{
 		"token 合计仅含已上报的互斥桶；上下文读数不计入花费。缺失不当零，不估算补齐。",
 		"sessionCount 包含主持及所有成员的对话；memberCount 只计 role=member 的对话；laneCount 是成员名单成员数。原生明细最多展示200条，合计覆盖全部已存事实。",
 		"Codex 累计及原生费用按 native_session_lifetime 标注，可能包含接入会话前的原生历史；Claude 消息仅统计本次进程观察到的记录。",
 		"费用来自 CLI 原生估算，不是账单或订阅实付。续接计数只认 daemon 源头明确的 resumed 标记；旧启动未上报不推断。",
+		agenttext.T(agenttext.ZH, "retro.notes.price_estimate", nil),
 		"CI 是关联仓在会话时间窗内的运行数及 failure 数，不声称全部由本会话触发。",
 		"遥测尽力而为：每类每会话最多512行；原生消息累计无条数上限，仅最近256条快照可修订，窗口外旧消息忽略。触顶、窗口外迟到修订或写入失败可能漏报，不声明完整花费。",
 	}}
@@ -292,26 +330,20 @@ func (a *App) collectActionRetroCarriers(ctx context.Context, t AgentTask, out *
 }
 
 func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *actionRetroFacts, index map[string]int) error {
-	records, err := a.dossier.ListActionRecords(ctx, t.Owner, t.ID, "usage")
+	facts, err := a.actionUsageFacts(ctx, t)
 	if err != nil {
 		return err
 	}
-	legacy := make([]actionUsageFact, 0, len(records))
-	for _, r := range records {
-		var aggregate nativeUsageAggregate
-		if err = json.Unmarshal(r.Data, &aggregate); err != nil {
-			return err
-		}
-		if aggregate.Fact.Event.Kind != "aggregate" {
-			return errors.New("invalid_usage_fact")
-		}
-		legacy = append(legacy, aggregate.Fact)
-	}
-	summaries, err := a.readActionUsageRowsUS(ctx, t)
+	carriers, err := a.latestActionCarriers(ctx, t)
 	if err != nil {
 		return err
 	}
-	for _, f := range mergeUsageFactsUS(legacy, summaries) {
+	for _, f := range facts {
+		models := usageFactModels(f, carriers[f.SessionID].Model)
+		out.Models = addModelTotals(out.Models, models)
+		if i, ok := index[f.SessionID]; ok {
+			out.Members[i].Models = addModelTotals(out.Members[i].Models, models)
+		}
 		if f.Truncated {
 			out.Notes = append(out.Notes, "原生对话消息去重容量已满：合计不完整，仅含已接纳的消息；不会估算补齐。")
 		}
@@ -357,6 +389,17 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 	}
 	if out.Usage != nil || out.EstimatedUSD != nil {
 		out.UsageStatus = "已上报部分原生事实"
+	}
+	table := usageprice.Current()
+	if len(out.Models) > 0 {
+		e := table.EstimateModels(out.Models)
+		out.PriceEstimate = &e
+	}
+	for i := range out.Members {
+		if len(out.Members[i].Models) > 0 {
+			e := table.EstimateModels(out.Members[i].Models)
+			out.Members[i].PriceEstimate = &e
+		}
 	}
 	return nil
 }

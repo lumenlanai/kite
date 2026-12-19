@@ -90,6 +90,7 @@ const (
 var dossierToolMethods = map[string]string{
 	ListActionSync: "kite_list_action_sync", RetryActionSync: "kite_retry_action_sync",
 	GetActionRetroFacts:     "kite_get_action_retro_facts",
+	GetUsageReport:          GetUsageReport,
 	RequestDossierExpansion: RequestDossierExpansion,
 	GetSkill:                "kite_get_skill",
 	GetNoticeRefs:           MethodGetNoticeRefs,
@@ -133,7 +134,7 @@ func DossierToolForMethod(method string) string {
 // IsDossier 判断是不是本组工具；IsDossierRead 判断其中只读的四件。
 func IsDossier(name string) bool { return DossierMethod(name) != "" }
 func IsDossierRead(name string) bool {
-	return (IsStorageTool(name) && StorageMethodRead(name)) || name == ListActionSync || name == ListActionFiles || name == ListActionLog || name == GetActionRetroFacts || name == GetSkill || name == GetNoticeRefs || name == GetActionDigest || name == FindAction || name == GetActionResumePack || name == ReadActionDoc || name == ListActionTodos || name == ListActionDependencies || name == ListActionProjects || name == GetBatchBoard || name == ListProjects || name == GetProject
+	return (IsStorageTool(name) && StorageMethodRead(name)) || name == ListActionSync || name == ListActionFiles || name == ListActionLog || name == GetActionRetroFacts || name == GetUsageReport || name == GetSkill || name == GetNoticeRefs || name == GetActionDigest || name == FindAction || name == GetActionResumePack || name == ReadActionDoc || name == ListActionTodos || name == ListActionDependencies || name == ListActionProjects || name == GetBatchBoard || name == ListProjects || name == GetProject
 }
 
 // DossierContentMaxBytes 是 put_action_doc 的 content 上限；更大的文件只有会话内本地 MCP 能用 localPath。
@@ -425,7 +426,7 @@ func DossierTools() []Tool {
 			Description: "会话（工具里叫 action）：申请修改达成条件本身（增、删、改名称或口径、调排序）。**这个会话此刻的主持**，或**用户的远程智能体**（替用户提，按账号级处理，不受机器范围约束）能调；成员把建议写进自己的报告交给主持。任何智能体都不能直接改条件本身。" +
 				"申请不会直接生效：它出现在用户的「等你决定」里，用户同意才一次应用全部改动；不同意、撤下或到期（7 天）都不改。这个工具没有任何参数能自己宣布「已确认」。" +
 				"changes 里每条是 op（add 新增：title 必填，detail 可选 / edit 改名称或口径：id 必填 / remove 删除：id 必填 / reorder 只调排序：id 与 sortOrder），一次最多 30 条；reason 写清为什么要改（用户会看到，≤ 500 字）。" +
-				"返回 decisionId（cc_ 开头）：用 get_decision 查结论，withdraw_decision 撤回，或用 wait_events 等；结论也会作为一条带来源标注的提醒送进你的终端。" +
+				agenttext.T(agenttext.ZH, "dossier.tool.criteria_change_result", nil) +
 				"结论分三种：用户同意（改动已全部生效）、用户没同意（条件保持不变，附用户的话）、条件在你申请之后被用户改过（一条都没应用，请读最新的条件再重新申请，stale）。" +
 				"每个会话同时最多 3 条在等的申请；必须带 idempotencyKey，同键同参重发回原结果、不重复申请。",
 			InputSchema: obj(map[string]any{

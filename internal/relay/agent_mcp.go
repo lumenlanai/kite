@@ -134,7 +134,7 @@ func (catalog relayToolCatalog) scope(name string) string {
 	switch name {
 	case sessiontools.ReadReviewImage, sessiontools.RequestReview, sessiontools.GetDecision, sessiontools.ListDecisions, sessiontools.WithdrawDecision, sessiontools.RetryDecision, sessiontools.NotifyUser:
 		return "review.request"
-	case sessiontools.WaitEvents, sessiontools.ListMemberEvents, sessiontools.ListActionOptions, sessiontools.ReportStatus, sessiontools.GetDispatchPolicy,
+	case sessiontools.ListMemberEvents, sessiontools.ListActionOptions, sessiontools.ReportStatus, sessiontools.GetDispatchPolicy,
 		sessiontools.ListAccountDeletionFailures,
 		sessiontools.GetActionDefaults, sessiontools.ListCreatorComputers, sessiontools.GetUIPreferences:
 		return "machines.read"
@@ -370,7 +370,7 @@ func (catalog relayToolCatalog) agentTools(c agentCredential, extraKinds ...stri
 		return sessiontools.Tool{Name: name, Annotations: annotations, Description: description, InputSchema: map[string]any{"type": "object", "properties": properties, "additionalProperties": false}}
 	}
 	for _, tool := range []sessiontools.Tool{
-		define(sessiontools.RequestReview, "Ask the user to decide something. "+agenttext.T(agenttext.EN, "tool.review.requirements", nil)+" It becomes a pending decision in the user's queue (web and phone lock screen) and stays there until the user answers, you withdraw it, or the optional expire_after_seconds passes. Returns decisionId (also as reviewId). Optional wait_seconds (max 50) waits for the answer before returning; status pending means the user has not answered yet — it is NOT a rejection. Afterwards use get_decision or wait_events with decisionIds to get the answer. Do not ask the same question again.", map[string]any{"machineId": text, "sessionId": text, "question": text, "context": text, "options": map[string]any{"type": "array", "maxItems": 20, "items": text}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 50}, "expire_after_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 2592000}}, false),
+		define(sessiontools.RequestReview, "Ask the user to decide something. "+agenttext.T(agenttext.EN, "tool.review.requirements", nil)+" It becomes a pending decision in the user's queue (web and phone lock screen) and stays there until the user answers, you withdraw it, or the optional expire_after_seconds passes. Returns decisionId (also as reviewId). Optional wait_seconds (max 50) waits for the answer before returning; status pending means the user has not answered yet — it is NOT a rejection. The answer then arrives in your conversation; get_decision also shows it. Do not ask the same question again.", map[string]any{"machineId": text, "sessionId": text, "question": text, "context": text, "options": map[string]any{"type": "array", "maxItems": 20, "items": text}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 50}, "expire_after_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 2592000}}, false),
 		define("kite_read_remote_file", "Read a workspace-relative file. Without an allow rule the call waits for the user's approval in the console's Waiting for you; inline content is limited to 64 KiB. dest_path is unsupported.", map[string]any{"machineId": text, "path": text}, false),
 		define("kite_put_remote_file", "Write UTF-8 content to a workspace-relative file. Without an allow rule the call waits for the user's approval in the console's Waiting for you. source_path is unsupported.", map[string]any{"machineId": text, "path": text, "content": text}, false),
 		define("kite_run_remote_shell", "Run a foreground shell command on a computer you own. The computer's settings must explicitly let agents use its terminal; otherwise the call returns agent_shell_not_allowed. Without an allow rule the call waits for the user's approval in the console's Waiting for you. timeout_seconds defaults to 60 (also for nonpositive values), maximum 3600; older targets allow at most 600 and longer requests require upgrade. Keep long tasks foreground and wait for direct children. Detached children are unmanaged: parent exit is reported after at most 2 seconds output drain; outputIncomplete means output may be partial. Timeout cleanup is best effort. On Windows use foreground execution instead of WMI launch; never change security settings or arguments to bypass approval. The client must allow the same execution duration plus approval/reply time. This tool cannot stop or restart the Kite connector (daemon_control_refused): use preview_machine_restart / restart_machine instead, and when that computer is offline ask the user to handle it locally. Do not retry with a different spelling.", map[string]any{"machineId": text, "command": text, "workdir": text, "timeout_seconds": map[string]any{"type": "number", "maximum": 3600}}, false),
@@ -409,6 +409,10 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 	}
 	if name == "kite_confirm_storage_cleanup" {
 		return nil, storageErr("storage_confirm_requires_user")
+	}
+	if name == sessiontools.WaitEvents {
+		// 已下线：不在任何清单里；照旧习惯按名字调用的立即拿到指向推送的结构化提示，不阻塞。
+		return nil, sessiontools.WaitEventsRetired()
 	}
 	tool := a.contributedTools[name]
 	if name == sessiontools.GetTeamBundle && tool.call == nil {

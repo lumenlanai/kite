@@ -68,6 +68,7 @@ type Fact struct {
 	Failure    *FailureFact
 	Usage      *wire.Usage
 	transport  wire.SessionTransport
+	usageModel string // ACP：这一轮结束时会话的模型，只用于用量分桶
 	Model      string
 	Effort     string
 	StopReason string // native successful stop reason, e.g. max_tokens/refusal

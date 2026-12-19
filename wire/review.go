@@ -30,7 +30,7 @@ const (
 	TypeReviewResolved Type = "review.resolved"
 	// TypeReviewDelivered —— 一条已答复的待决项在发问会话里送到了哪儿（daemon→relay，上行）：
 	// via=waiter（发问的那次调用还在等，直接交给它）/ inject（等待已结束，作为一条带来源标注的输入送进
-	// 会话）/ none（会话已不在，没能送进去；答复仍可经 get_decision / wait_events 取到）。
+	// 会话）/ none（会话已不在，没能送进去；答复仍可经 get_decision 取到）。
 	TypeReviewDelivered Type = "review.delivered"
 	// TypeDecisionUpdated —— 待决项新增或状态变化（relay→web，按账号广播）：载荷是网页的待决项视图
 	// 网页重连后以 GET /v1/decisions 纠偏，帧只做加速。

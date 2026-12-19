@@ -375,7 +375,7 @@ func (a *App) approvalToolResult(t AgentTask, d AgentDecision, hint string) map[
 // approvalRetryHint：用户已经同意、执行却因为可以重试的原因没成的卡，告诉发起方凭原卡重试，不必再请用户批一次。
 func approvalRetryHint() string { return agenttext.T(agenttext.ZH, "approval.retry_hint", nil) }
 
-const approvalWaitHint = "已转给用户决定：用 wait_events（decisionIds）或 get_decision 等结果，同意后云鸢会自动执行一次并告诉你，拒绝或到期就不执行。不要重复提交，也没有可以自己确认的凭据。"
+var approvalWaitHint = agenttext.T(agenttext.ZH, "approval.tool.wait_hint", nil)
 
 // requestRaiseApproval：智能体想把上限调高，生成给用户的决定（同一件事已经在等就回同一条）。
 func (a *App) requestRaiseApproval(ctx context.Context, c agentCredential, t AgentTask, id string, input consentInput, from, to int) (any, error) {
