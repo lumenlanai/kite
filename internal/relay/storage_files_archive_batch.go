@@ -3,6 +3,9 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"maps"
+	"slices"
 	"sort"
 )
 
@@ -15,7 +18,9 @@ func (p *trashStore) storageArchiveItems(ctx context.Context, q queryer, owner, 
 		return nil, err
 	}
 	items := []storageFileItem{}
-	hashes := []string{}
+	machines := []string{}
+	// Inventory is asked per namespace: a grantee's conversation objects sit under the stream owner's keys.
+	hashes := map[string][]string{}
 	seen := map[string]bool{}
 	// The conversation record is derived later and many archives never get one.
 	// It is still listed so a purge removes it when present, but its absence from
@@ -41,11 +46,12 @@ func (p *trashStore) storageArchiveItems(ctx context.Context, q queryer, owner, 
 				hash := storageHash(storageObject{Bucket: p.bucket, Key: key})
 				if !seen[hash] {
 					seen[hash] = true
-					hashes = append(hashes, hash)
+					hashes[owner] = append(hashes[owner], hash)
 				}
 			}
 		}
 		items = append(items, i)
+		machines = append(machines, machineID)
 	}
 	if err == nil {
 		err = rows.Err()
@@ -57,33 +63,40 @@ func (p *trashStore) storageArchiveItems(ctx context.Context, q queryer, owner, 
 	if len(items) > 50000 {
 		return nil, storageErr("storage_listing_too_large")
 	}
-	extraKeys, err := storageConvKeys(ctx, q, owner, items)
+	streams, extraKeys, err := storageConvKeys(ctx, q, items, machines)
 	if err != nil {
 		return nil, err
 	}
 	for n := range items {
-		for _, object := range extraKeys[items[n].Path] {
+		for _, object := range extraKeys[streams[n].ID] {
 			items[n].Keys = append(items[n].Keys, object.key)
 			optional[object.key] = object.writing
 			hash := storageHash(storageObject{Bucket: p.bucket, Key: object.key})
 			if !seen[hash] {
 				seen[hash] = true
-				hashes = append(hashes, hash)
+				hashes[streams[n].Owner] = append(hashes[streams[n].Owner], hash)
 			}
 		}
 	}
-	var objects map[string]storageObjectPreview
+	objects := map[string]storageObjectPreview{}
 	if p.kinds != nil {
-		objects, err = p.kinds.ArchiveInventory(ctx, q, owner, hashes)
-		if err != nil {
-			return nil, err
+		namespaces := make([]string, 0, len(hashes))
+		for namespace := range hashes {
+			namespaces = append(namespaces, namespace)
+		}
+		sort.Strings(namespaces)
+		for _, namespace := range namespaces {
+			found, err := p.kinds.ArchiveInventory(ctx, q, namespace, hashes[namespace])
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(objects, found)
 		}
 	} else {
 		backend, ok := p.store.(storageHeadStore)
 		if !ok {
 			return nil, storageErr("storage_usage_unavailable")
 		}
-		objects = map[string]storageObjectPreview{}
 		for _, item := range items {
 			for _, key := range item.Keys {
 				id := storageHash(storageObject{Bucket: p.bucket, Key: key})
@@ -122,29 +135,71 @@ type storageConvObject struct {
 	writing bool
 }
 
-func storageConvKeys(ctx context.Context, q queryer, owner string, items []storageFileItem) (map[string][]storageConvObject, error) {
+// storageConvKeys lists the conversation objects of each archive row. The
+// stream is found by session and must sit on the row's machine lineage; its keys
+// follow the stream's owner and machine, which for a grantee's session are the
+// machine owner's. A row whose stream is on another lineage gets none, and its
+// zero stream in the result names no keys.
+func storageConvKeys(ctx context.Context, q queryer, items []storageFileItem, machines []string) ([]convStoredStream, map[string][]storageConvObject, error) {
 	sessions := make(map[string]bool)
 	for _, item := range items {
 		if item.Path != "" {
 			sessions[item.Path] = true
 		}
 	}
-	ids := make([]string, 0, len(sessions))
-	for id := range sessions {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	keys := make(map[string][]storageConvObject)
-	for len(ids) > 0 {
-		n := min(len(ids), 100)
-		in, values := archiveIDPlaceholders(ids[:n])
-		ids = ids[n:]
-		params := append([]any{owner}, values...)
-		rows, err := q.QueryContext(ctx, `SELECT p.session_id,p.object_key,p.index_key,p.state
-			FROM conv_archive_parts p JOIN conv_streams s ON s.session_id=p.session_id
-			WHERE s.owner=? AND p.session_id IN (`+in+`) AND p.state<>'reaping' ORDER BY p.session_id,p.part_no`, params...)
+	found := make(map[string]convStoredStream)
+	err := storageConvBatches(slices.Collect(maps.Keys(sessions)), func(in string, values []any) error {
+		rows, err := q.QueryContext(ctx, `SELECT session_id,owner,machine_id FROM conv_streams WHERE session_id IN (`+in+`)`, values...)
 		if err != nil {
-			return nil, err
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s convStoredStream
+			if err = rows.Scan(&s.ID, &s.Owner, &s.Machine); err != nil {
+				return err
+			}
+			found[s.ID] = s
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	terminals := make(map[string]string)
+	terminal := func(id string) (string, error) {
+		if end, ok := terminals[id]; ok {
+			return end, nil
+		}
+		end, err := machineTerminalTx(ctx, q, id)
+		terminals[id] = end
+		return end, err
+	}
+	streams := make([]convStoredStream, len(items))
+	matched := make(map[string]convStoredStream)
+	for n, item := range items {
+		s, ok := found[item.Path]
+		if !ok {
+			continue
+		}
+		streamEnd, err := terminal(s.Machine)
+		if err != nil {
+			return nil, nil, err
+		}
+		rowEnd, err := terminal(machines[n])
+		if err != nil {
+			return nil, nil, err
+		}
+		if streamEnd == rowEnd {
+			streams[n], matched[s.ID] = s, s
+		}
+	}
+	keys := make(map[string][]storageConvObject)
+	err = storageConvBatches(slices.Collect(maps.Keys(matched)), func(in string, values []any) error {
+		rows, err := q.QueryContext(ctx, `SELECT session_id,object_key,index_key,state FROM conv_archive_parts
+			WHERE session_id IN (`+in+`) AND state<>'reaping' ORDER BY session_id,part_no`, values...)
+		if err != nil {
+			return err
 		}
 		for rows.Next() {
 			var id, object, index, state string
@@ -153,34 +208,39 @@ func storageConvKeys(ctx context.Context, q queryer, owner string, items []stora
 			}
 			keys[id] = append(keys[id], storageConvObject{object, state != "ready"}, storageConvObject{index, state != "ready"})
 		}
-		if err == nil {
-			err = rows.Err()
-		}
+		err = errors.Join(err, rows.Err())
 		rows.Close()
 		if err != nil {
-			return nil, err
+			return err
 		}
-		rows, err = q.QueryContext(ctx, `SELECT b.session_id,s.machine_id,b.blob_id,b.writer_id,b.state
-			FROM conv_blobs b JOIN conv_streams s ON s.session_id=b.session_id
-			WHERE s.owner=? AND b.session_id IN (`+in+`) AND b.state<>'reaping' ORDER BY b.session_id,b.blob_id`, params...)
+		rows, err = q.QueryContext(ctx, `SELECT session_id,blob_id,writer_id,state FROM conv_blobs
+			WHERE session_id IN (`+in+`) AND state<>'reaping' ORDER BY session_id,blob_id`, values...)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
-			s := convStoredStream{Owner: owner}
-			var id, writer, state string
-			if err = rows.Scan(&s.ID, &s.Machine, &id, &writer, &state); err != nil {
-				break
+			var sid, id, writer, state string
+			if err = rows.Scan(&sid, &id, &writer, &state); err != nil {
+				return err
 			}
-			keys[s.ID] = append(keys[s.ID], storageConvObject{convBlobKey(s, id, writer), state != "ready"})
+			keys[sid] = append(keys[sid], storageConvObject{convBlobKey(matched[sid], id, writer), state != "ready"})
 		}
-		if err == nil {
-			err = rows.Err()
-		}
-		rows.Close()
-		if err != nil {
-			return nil, err
+		return rows.Err()
+	})
+	return streams, keys, err
+}
+
+// storageConvBatches runs read in sorted session batches of 100.
+func storageConvBatches(ids []string, read func(in string, values []any) error) error {
+	sort.Strings(ids)
+	for len(ids) > 0 {
+		n := min(len(ids), 100)
+		in, values := archiveIDPlaceholders(ids[:n])
+		ids = ids[n:]
+		if err := read(in, values); err != nil {
+			return err
 		}
 	}
-	return keys, nil
+	return nil
 }

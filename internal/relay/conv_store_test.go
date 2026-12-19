@@ -1010,6 +1010,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 			if scenario == "H3" {
 				actor = "user-grantee-" + suffix
 				cleanTickets(t, actor)
+				a.opPassword.Grant(actor)
 			}
 			sid := seedConv(t, m, o, actor, "late-"+scenario, "sealed", false)
 			base := "base-" + scenario + "-" + suffix
@@ -1034,7 +1035,23 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 				check(t, done, 503)
 				assert(t, "0", "SELECT COUNT(*) FROM conv_streams WHERE machine_id=? AND state='frozen'", m)
 				request(t, b, "DELETE", delPath(m), "", 200)
-				itemFor(t, onlyTicket(t, actor), sid)
+				ticket, gb := onlyTicket(t, actor), "grantee-"+suffix
+				item := itemFor(t, ticket, sid)
+				mcpCheck.NoError(t, archive())
+				state(t, sid, "frozen")
+				mcpCheck.Equal(t, 2, len(keys))
+				mcpCheck.True(t, slices.Contains(item.Keys, keys[0]) && slices.Contains(item.Keys, keys[1]), item.Keys, keys)
+				mcpCheck.Equal(t, 404, send(answerRequest(b, ticket.ID, "confirm")).Code)
+				confirm(t, o, b, onlyTicket(t, o))
+				mcpCheck.Equal(t, "previewed", readTicket(t, actor, ticket.ID).State)
+				confirm(t, actor, gb, ticket)
+				for _, reader := range []string{o, actor} {
+					_, found := snapshotFor(a, reader, sid)
+					mcpCheck.False(t, found, reader)
+				}
+				assert(t, "deleted:0", "SELECT CONCAT(GROUP_CONCAT(state), ':', (SELECT COUNT(*) FROM conv_items WHERE session_id=?)) FROM conv_streams WHERE session_id=?", sid, sid)
+				mcpCheck.Equal(t, 0, len(files(t, sid)))
+				request(t, gb, "GET", "/v1/archives/"+item.ID, "", 404)
 				return
 			}
 			check(t, done, 200)
