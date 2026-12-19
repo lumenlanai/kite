@@ -32,8 +32,19 @@ func machineLineageTx(ctx context.Context, tx *sql.Tx, id string) ([]string, err
 	return append(aliases, id), err
 }
 
-func readIDList(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
+// machineTerminalTx resolves a machine to the end of its merge lineage. Merges
+// flatten aliases (A→C, B→C), so one hop reaches the end for any owner.
+func machineTerminalTx(ctx context.Context, q queryRower, id string) (string, error) {
+	var target string
+	err := q.QueryRowContext(ctx, `SELECT new_id FROM machine_id_aliases WHERE old_id=?`, id).Scan(&target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return id, nil
+	}
+	return target, err
+}
+
+func readIDList(ctx context.Context, q queryer, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

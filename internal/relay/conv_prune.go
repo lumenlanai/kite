@@ -42,7 +42,10 @@ func init() {
 			run    schedule.RunFunc
 			budget schedule.Budget
 		}{
-			{"conv.archive", time.Minute, a.convArchive, schedule.Budget{Reads: 64, Writes: 64, Tx: 64, RowsWritten: convPruneBatch + 64}},
+			// convThawFrozen reads 1 + convReapRound*8 at most a round, a stream
+			// reading its accounts 2, its row 1, the recheck 2, tickets 1, the
+			// first named archive 1 and whether the session runs 1.
+			{"conv.archive", time.Minute, a.convArchive, schedule.Budget{Reads: 64 + 1 + convReapRound*8, Writes: 64, Tx: 64, RowsWritten: convPruneBatch + 64}},
 			{"conv.v1.convert", time.Minute, a.convertConvV1, schedule.Budget{Reads: 20 * 64, Writes: 20 * 2000, Tx: 20 * 64, RowsWritten: 20 * 4000}},
 			{"conv.prune", 10 * time.Minute, a.convPrune, schedule.Budget{Reads: 64 + 4*convReapPerRun + 1 + 2*convV1Batch,
 				Writes: 64 + 4*convReapPerRun + 4*convV1Batch, Tx: 64 + convPruneBatchesPerRun + convV1Batch,

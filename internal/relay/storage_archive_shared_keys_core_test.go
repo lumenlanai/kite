@@ -14,11 +14,11 @@ func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
 	pg, ctx := historyTestMySQL(t)
 	const owner = "xkg-core-shared-archive-keys"
 	store := &localArchiveStore{base: t.TempDir()}
-	current := ext.SessionArchive{ID: "arch_core_xkg_shared", AccountID: owner, MachineID: "m1", SessionID: "s1",
+	current := ext.SessionArchive{ID: "arch_core_xkg_shared", AccountID: owner, MachineID: "m1", SessionID: "s1-core-shared-keys",
 		Status: archiveStatusArchived, StorageStatus: archiveStored, ArchivedAt: time.Now().UTC()}
-	current.KeyJSONL = archiveKey(owner, "m1", "s1", archiveExtJSONL)
-	current.KeyMD = archiveKey(owner, "m1", "s1", archiveExtMD)
-	current.KeyMeta = archiveKey(owner, "m1", "s1", archiveExtMeta)
+	current.KeyJSONL = archiveKey(owner, "m1", "s1-core-shared-keys", archiveExtJSONL)
+	current.KeyMD = archiveKey(owner, "m1", "s1-core-shared-keys", archiveExtMD)
+	current.KeyMeta = archiveKey(owner, "m1", "s1-core-shared-keys", archiveExtMeta)
 	if err := NewMysqlArchiveRepo(pg).Save(ctx, current); err != nil {
 		t.Fatal(err)
 	}
@@ -30,14 +30,14 @@ func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
 		}
 	}
 	// The stored conversation body is removed with the ticket.
-	relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1' AND owner=?", owner)
-	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_blobs WHERE session_id='s1'")
-	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1' AND owner=?", owner)
-	blobKey := convBlobKey(convStoredStream{ID: "s1", Owner: owner, Machine: "m1"}, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "")
-	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_streams (session_id,owner,machine_id,state,updated_at) VALUES ('s1',?,'m1','archived',NOW(6))`, owner); err != nil {
+	relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1-core-shared-keys' AND owner=?", owner)
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_blobs WHERE session_id='s1-core-shared-keys'")
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1-core-shared-keys' AND owner=?", owner)
+	blobKey := convBlobKey(convStoredStream{ID: "s1-core-shared-keys", Owner: owner, Machine: "m1"}, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "")
+	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_streams (session_id,owner,machine_id,state,updated_at) VALUES ('s1-core-shared-keys',?,'m1','archived',NOW(6))`, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_blobs (session_id,blob_id,bytes,created_at) VALUES ('s1',?,4,NOW(6))`, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"); err != nil {
+	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_blobs (session_id,blob_id,bytes,created_at) VALUES ('s1-core-shared-keys',?,4,NOW(6))`, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Put(ctx, blobKey, []byte("body"), "text/plain"); err != nil {
@@ -116,7 +116,7 @@ func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
 		t.Fatalf("ticket kept its conversation body: %+v %v", head, err)
 	}
 	var blobs int
-	if err := pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conv_blobs WHERE session_id='s1'`).Scan(&blobs); err != nil || blobs != 0 {
+	if err := pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conv_blobs WHERE session_id='s1-core-shared-keys'`).Scan(&blobs); err != nil || blobs != 0 {
 		t.Fatalf("ticket left %d conversation body rows: %v", blobs, err)
 	}
 }

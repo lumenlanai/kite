@@ -22,7 +22,7 @@ import {
   requestAgentInstall,
 } from '../api/machine'
 import type { Machine } from '../wire/view'
-import type { CustomAgentDraft } from '../api/machine'
+import type { CustomAgentDraft, RemovedMachine } from '../api/machine'
 
 export function useMachineActions() {
   const fleet = useFleetStore()
@@ -117,7 +117,7 @@ export function useMachineActions() {
   async function remove(
     machine: Machine,
     purgeArchives = false,
-  ): Promise<{ uninstallHint: string }> {
+  ): Promise<RemovedMachine> {
     return await removeMachine(machine.id, purgeArchives)
   }
 

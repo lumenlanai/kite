@@ -18,6 +18,17 @@ type StorageCleanup struct {
 	Results                                     []StorageCleanupResult `json:"results"`
 	Owner, ActorKind, ActorID, Hash, ConfirmKey string                 `json:"-"`
 	Selections                                  []StorageSelection     `json:"selections"`
+	// Group is last so the card's JSON still opens with the ticket id.
+	Group *StorageCleanupGroup `json:"group,omitempty"`
+}
+
+// StorageCleanupGroup totals the tickets one machine removal raised for an
+// account, which are confirmed or rejected together; a card shows these totals.
+type StorageCleanupGroup struct {
+	ID      string `json:"id"`
+	Tickets int    `json:"tickets"`
+	Items   int    `json:"items"`
+	Bytes   int64  `json:"bytes"`
 }
 type StorageCleanupRetry struct {
 	Done          bool       `json:"done,omitempty"`

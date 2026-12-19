@@ -17,6 +17,7 @@ import ServerAccessCard from '../devices/ServerAccessCard.vue'
 import OpsSwitchCard from '../devices/OpsSwitchCard.vue'
 import CustomAgentDecisionCard from '../devices/CustomAgentDecisionCard.vue'
 import AccessDecisionCard from './AccessDecisionCard.vue'
+import CoreStorageCleanupCard from './CoreStorageCleanupCard.vue'
 import AcceptancePlanCard from './AcceptancePlanCard.vue'
 import MachineIdentityDecisionCard from './MachineIdentityDecisionCard.vue'
 import McpChangeCard from '../mcp/McpChangeCard.vue'
@@ -424,6 +425,7 @@ function wfReply(action: string) {
 <template>
   <AccessDecisionCard v-if="kind === 'access'" :decision="d" />
   <component :is="bodies.storage_cleanup" v-else-if="kind === 'storage_cleanup' && bodies.storage_cleanup" :decision="d" />
+  <CoreStorageCleanupCard v-else-if="kind === 'storage_cleanup'" :decision="d" />
   <MachineIdentityDecisionCard v-else-if="kind === 'machine_identity'" :decision="d" />
   <McpChangeCard v-else-if="kind === 'mcp_change'" :decision="d" />
   <SkillChangeCard v-else-if="kind === 'skill_change'" :decision="d" />
