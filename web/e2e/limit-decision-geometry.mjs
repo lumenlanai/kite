@@ -91,8 +91,8 @@ async function openDeck(page) {
   await page.waitForFunction(() => typeof window.__KITE_MOCK_PUSH_DECISION__ === 'function', null, { timeout: 30000 })
 }
 
-async function showCard(page, kind) {
-  for (let i = 0; i < 14; i++) {
+async function showCard(page, kind, max = 14) {
+  for (let i = 0; i < max; i++) {
     if (await page.locator(`[data-testid="waiting-deck-top"] [data-kind="${kind}"]`).count()) return true
     const next = page.getByTestId('waiting-deck-next')
     if (!(await next.isVisible()) || (await next.isDisabled())) return false
@@ -167,7 +167,7 @@ try {
       }, scSel)
       await page.evaluate((c) => window.__KITE_MOCK_PUSH_DECISION__(c), storageCard(new Date().toISOString()))
       await page.waitForTimeout(1500)
-      const scShown = await showCard(page, 'storage_cleanup')
+      const scShown = await showCard(page, 'storage_cleanup', 60)
       check(scShown, `${label}: 没找到 storage_cleanup 卡`)
       const storage = {}
       if (scShown) {
