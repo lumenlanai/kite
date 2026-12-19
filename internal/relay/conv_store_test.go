@@ -1170,6 +1170,33 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 			mcpCheck.Equal(t, 0, len(files(t, sid)))
 		})
 	})
+	t.Run("C5", func(t *testing.T) {
+		m, o, _ := seedMachine(t, "C5")
+		_, id := seedArchive(t, m, o, "c5")
+		holder, err := pg.db.BeginTx(t.Context(), nil)
+		mcpCheck.NoError(t, err)
+		defer func() { _ = holder.Rollback() }()
+		mcpCheck.NoError(t, storageFileLock(fixtureCtx, holder, o))
+		previewed := make(chan error, 3)
+		for range 3 {
+			go func() {
+				_, err := a.storage.previewStorage(ctx, o, "user", o, "purge", []storageSelection{{Kind: "archive", ID: id}}, false)
+				previewed <- err
+			}()
+		}
+		wait, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		for waiting := 0; waiting < 3; {
+			mcpCheck.NoError(t, probe.QueryRowContext(wait, `SELECT COUNT(DISTINCT l.ENGINE_TRANSACTION_ID) FROM performance_schema.data_locks l
+				WHERE l.LOCK_STATUS='WAITING' AND l.OBJECT_SCHEMA=DATABASE() AND l.OBJECT_NAME='storage_file_keys'
+					AND l.INDEX_NAME='PRIMARY' AND l.LOCK_DATA LIKE CONCAT('%', ?, '%')`, o).Scan(&waiting))
+		}
+		mcpCheck.NoError(t, holder.Commit())
+		for range 3 {
+			mcpCheck.NoError(t, receiveConvPurge(t, previewed))
+		}
+		assert(t, "3", "SELECT COUNT(*) FROM storage_cleanup_tickets WHERE owner=?", o)
+	})
 	t.Run("M", func(t *testing.T) {
 		ma, o, b := seedMachine(t, "M")
 		mb := "into-" + ma
