@@ -1453,8 +1453,8 @@ export interface DecisionView {
   opsSwitch?: OpsSwitchAsk
   serverAccess?: DecisionServerAccess
   /**
-   * 只在 kind=storage_cleanup 时有：智能体发起、等你本人确认的那张清理票（与 GET /v1/storage/cleanup/:id 同一份，
-   * 确认之后带作业与逐项结果）。卡号就是票号。
+   * 只在 kind=storage_cleanup 时有：智能体发起、或删电脑时勾选清除，等你本人确认的那张清理票（确认之后带作业与逐项结果；
+   * 条目与结果最多 100 条，总数看 group）。卡号就是票号或组键。
    */
   storageCleanup?: Cleanup
   /** 只在 kind=dossier_expand 时有：哪个会话想把档案加大到多少、现在用了多少、占用最多的文件。 */

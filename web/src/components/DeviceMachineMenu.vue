@@ -21,6 +21,9 @@ import { useMachineActions } from '../composables/useMachineActions'
 import { useFleetStore } from '../stores/fleet'
 import { useWebCapsStore } from '../stores/webCaps'
 import { isOpPwCancelled } from '../api/opPassword'
+import type { RemovedMachine } from '../api/machine'
+import { useRouteDialogsStore } from '../stores/routeDialogs'
+import { formatDateTime } from '../util/datetime'
 import { inlineCommands, uninstallCommands } from '../util/osCommands'
 import { toast } from '../composables/useToast'
 import { t } from '../i18n'
@@ -33,6 +36,7 @@ const emit = defineEmits<{ close: []; upgrade: [Machine, MachineUpdateMode | und
 
 const fleet = useFleetStore()
 const actions = useMachineActions()
+const routeDialogs = useRouteDialogsStore()
 
 type Dialog = 'rename' | 'scope' | 'files' | 'restart' | 'debug' | 'delegate' | 'share' | 'revoke' | 'remove' | 'removeOffline' | 'merge' | 'removed'
 const dialog = ref<Dialog | null>(null)
@@ -40,6 +44,8 @@ const dialog = ref<Dialog | null>(null)
 const target = ref<Machine | null>(null)
 const purgeArchives = ref(false)
 const removedLines = ref<string[]>([])
+// 勾选了清除时，删机响应里本账号这一组清除卡；弹框据此多一行和「去确认」。
+const removedPurge = ref<RemovedMachine['archivePurge'] | null>(null)
 
 const label = (m: Machine) => m.displayName || m.hostname || ''
 function pick(kind: Dialog, m: Machine) {
@@ -117,8 +123,14 @@ async function doRemove() {
   dialog.value = null
   if (!m) return
   try {
-    await actions.remove(m, purgeArchives.value)
-    removedLines.value = [t('fleet.remove.uninstallGuide'), ...uninstallCommands(m.os).map((c) => `${c.label}: ${c.cmd}`)]
+    const res = await actions.remove(m, purgeArchives.value)
+    removedPurge.value = res.archivePurge ?? null
+    removedLines.value = [
+      ...(res.archivePurge ? [t('fleet.remove.purgePending', { n: res.archivePurge.archives, time: formatDateTime(res.archivePurge.expiresAt) })] : []),
+      ...(res.archivesOtherAccounts ? [t('fleet.remove.purgeOthers', { n: res.archivesOtherAccounts })] : []),
+      t('fleet.remove.uninstallGuide'),
+      ...uninstallCommands(m.os).map((c) => `${c.label}: ${c.cmd}`),
+    ]
     dialog.value = 'removed'
   } catch (e) {
     if (isOpPwCancelled(e)) return
@@ -127,6 +139,12 @@ async function doRemove() {
 }
 function closeDialog() {
   dialog.value = null
+}
+// 已移除弹框里的「去确认」：打开「等你决定」并定位到那张清除卡。
+function reviewPurge() {
+  const id = removedPurge.value?.decisionId
+  closeDialog()
+  if (id) routeDialogs.open('waiting', { decision: id })
 }
 // 机器设置里「去更新」：带上快照里这台电脑此刻的样子，不是打开菜单那一刻的。
 function upgradeFromScope() {
@@ -171,6 +189,15 @@ function upgradeFromScope() {
     </ConfirmDialog>
     <MachineMergeDialog v-if="dialog === 'merge'" :key="target.id" :machine="target" @close="closeDialog" @done="closeDialog" />
     <MachineRemoveDialog v-if="dialog === 'removeOffline'" :machine-id="target.id" :name="label(target) || target.id" @close="closeDialog" @done="closeDialog" />
-    <ConfirmDialog :open="dialog === 'removed'" acknowledge :title="t('fleet.remove.done')" :lines="removedLines" :confirm-label="t('common.close')" @confirm="closeDialog" @cancel="closeDialog" />
+    <ConfirmDialog
+      :open="dialog === 'removed'"
+      :acknowledge="!removedPurge"
+      :title="t('fleet.remove.done')"
+      :lines="removedLines"
+      :confirm-label="removedPurge ? t('fleet.remove.purgeGo') : t('common.close')"
+      :cancel-label="t('common.close')"
+      @confirm="removedPurge ? reviewPurge() : closeDialog()"
+      @cancel="closeDialog"
+    />
   </template>
 </template>

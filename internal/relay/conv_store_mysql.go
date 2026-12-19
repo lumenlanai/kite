@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
@@ -529,37 +532,69 @@ func convArchiveUploadAllowed(ctx context.Context, tx *sql.Tx, session string, o
 	return streamed, nil
 }
 
+// archiveStreamMatch tells how a session's stream relates to an archive row.
+type archiveStreamMatch int
+
+const (
+	streamNone     archiveStreamMatch = iota // no stream for the session
+	streamMatch                              // the stream sits on the row's machine lineage
+	streamMismatch                           // a stream exists but its lineage does not reach the row's machine
+)
+
+// archiveStreamTx finds the stream holding an archive row's conversation. An
+// archive belongs to its row's account; the stream may belong to the machine's
+// owner (a grantee's session), so it is found by session and checked by
+// lineage. Object keys follow the stream's own owner and original machine.
+func archiveStreamTx(ctx context.Context, q queryer, sessionID, machineID, lock string) (convStoredStream, archiveStreamMatch, error) {
+	var s convStoredStream
+	err := q.QueryRowContext(ctx, `SELECT session_id,owner,machine_id,state FROM conv_streams WHERE session_id=?`+lock, sessionID).Scan(&s.ID, &s.Owner, &s.Machine, &s.State)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, streamNone, nil
+	}
+	if err != nil {
+		return s, streamNone, err
+	}
+	same, err := sameMachineLineageTx(ctx, q, s.Machine, machineID)
+	if err != nil || !same {
+		return s, streamMismatch, err
+	}
+	return s, streamMatch, nil
+}
+
+func sameMachineLineageTx(ctx context.Context, q queryRower, a, b string) (bool, error) {
+	left, err := machineTerminalTx(ctx, q, a)
+	if err != nil {
+		return false, err
+	}
+	right, err := machineTerminalTx(ctx, q, b)
+	return left == right, err
+}
+
+// convThawFrozen thaws frozen streams no live purge ticket still holds. It
+// walks the frozen streams from a cursor, so blocked ones do not starve the
+// rest; a short round starts over from the beginning next time.
 func (a *App) convThawFrozen(ctx context.Context, db *sql.DB) (int, error) {
-	ticketRead := dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
-	rows, err := db.QueryContext(ticketRead, `SELECT s.session_id,s.owner FROM conv_streams s
-		WHERE s.state='frozen' AND NOT EXISTS (
-			SELECT 1 FROM storage_cleanup_tickets t WHERE t.owner=s.owner AND `+convActivePurgeTicket+`
-				AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','path',s.session_id)))
-		ORDER BY s.session_id LIMIT ?`, convReapRound)
+	ids, err := readIDList(ctx, db, `SELECT session_id FROM conv_streams WHERE state='frozen' AND session_id>? ORDER BY session_id LIMIT ?`,
+		a.convThawAfter, convReapRound)
 	if err != nil {
 		return 0, err
 	}
-	type candidate struct{ id, owner string }
-	var candidates []candidate
-	for rows.Next() {
-		var c candidate
-		if err = rows.Scan(&c.id, &c.owner); err != nil {
-			break
-		}
-		candidates = append(candidates, c)
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil {
-		return 0, err
+	a.convThawAfter = ""
+	if len(ids) == convReapRound {
+		a.convThawAfter = ids[len(ids)-1]
 	}
 	thawed := 0
-	for _, c := range candidates {
-		changed, err := thawConvStream(ctx, db, c.owner, c.id)
+	for _, id := range ids {
+		accounts, err := convThawAccounts(ctx, db, id)
 		if err != nil {
 			return thawed, err
+		}
+		changed, blocked, err := thawConvStream(ctx, db, id, accounts)
+		if err != nil {
+			return thawed, err
+		}
+		if blocked != "" {
+			a.log.Debug("conversation stays frozen", zap.String("session", id), zap.String("reason", blocked))
 		}
 		if changed {
 			thawed++
@@ -568,29 +603,52 @@ func (a *App) convThawFrozen(ctx context.Context, db *sql.DB) (int, error) {
 	return thawed, nil
 }
 
-func thawConvStream(ctx context.Context, db *sql.DB, owner, id string) (bool, error) {
-	tx, err := db.BeginTx(ctx, nil)
+// convThawAccounts lists, in order, the accounts whose locks guard a thaw: the
+// stream owner and every account with an archive row of the session.
+func convThawAccounts(ctx context.Context, q queryer, id string) ([]string, error) {
+	accounts, err := readIDList(ctx, q, `SELECT owner FROM conv_streams WHERE session_id=?`, id)
 	if err != nil {
-		return false, err
+		return nil, err
+	}
+	rows, err := readIDList(ctx, q, `SELECT DISTINCT account_id FROM session_archives WHERE session_id=?`, id)
+	accounts = append(accounts, rows...)
+	slices.Sort(accounts)
+	return slices.Compact(accounts), err
+}
+
+// thawConvStream runs at read committed like the fence: it takes the accounts'
+// locks in order, then the stream, and every later read sees the latest
+// commit. A change in the accounts gives up rather than lock more after the
+// stream; the next round retries. A non-empty reason says why it stayed frozen.
+func thawConvStream(ctx context.Context, db *sql.DB, id string, accounts []string) (bool, string, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
 	// Preview, confirmation and execution all acquire this lock before examining a ticket.
-	if err := storageFileLock(ctx, tx, owner); err != nil {
-		return false, err
-	}
-	var ticket string
-	ticketRead := dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
-	err = tx.QueryRowContext(ticketRead, `SELECT t.id FROM storage_cleanup_tickets t WHERE t.owner=? AND `+convActivePurgeTicket+`
-		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','path',?)) LIMIT 1`, owner, id).Scan(&ticket)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, err
+	for _, account := range accounts {
+		if err := storageFileLock(ctx, tx, account); err != nil {
+			return false, "", err
+		}
 	}
 	stream, err := lockConvStream(ctx, tx, id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, "", nil
 	}
-	if err != nil || stream.State != convFrozen || stream.Owner != owner {
-		return false, err
+	if err != nil || stream.State != convFrozen {
+		return false, "", err
+	}
+	current, err := convThawAccounts(ctx, tx, id)
+	if err != nil {
+		return false, "", err
+	}
+	if !slices.Equal(current, accounts) {
+		return false, "thaw_accounts_moved", nil
+	}
+	blocked, err := thawBlockedTx(ctx, tx, id, accounts)
+	if err != nil || blocked != "" {
+		return false, blocked, err
 	}
 
 	if stream.ArchivedThrough >= stream.MaxSeq && stream.EndedAt.Valid {
@@ -598,7 +656,7 @@ func thawConvStream(ctx context.Context, db *sql.DB, owner, id string) (bool, er
 	} else {
 		running, err := convArchiveSessionRunning(ctx, tx, id)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		if running {
 			stream.State = convDetached
@@ -613,14 +671,61 @@ func thawConvStream(ctx context.Context, db *sql.DB, owner, id string) (bool, er
 				stream.Meta.EndedAt = stream.EndedAt.Time.UnixMilli()
 			}
 			if err := (mysqlConvTx{ctx: ctx, tx: tx, stream: &stream}).bumpStatePending(); err != nil {
-				return false, err
+				return false, "", err
 			}
 		}
 	}
 	if err := saveConvStream(ctx, tx, stream); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return true, tx.Commit()
+	return true, "", tx.Commit()
+}
+
+// thawBlockedTx judges each item: a live purge ticket of one of the accounts
+// holds the stream while it names an archive row of the session that still
+// exists and is neither purged nor deleted. A ticket can only name its owner's
+// rows, so tickets outside the accounts never hold it.
+func thawBlockedTx(ctx context.Context, tx *sql.Tx, id string, accounts []string) (string, error) {
+	in, args := archiveIDPlaceholders(accounts)
+	ticketRead := dbpolicy.WithCrossCut(ctx, "conv_store_mysql.go", dbpolicy.CrossRead)
+	rows, err := tx.QueryContext(ticketRead, `SELECT t.id,t.items FROM storage_cleanup_tickets t WHERE t.owner IN (`+in+`) AND `+convActivePurgeTicket+`
+		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','path',?)) ORDER BY t.id`, append(args, id)...)
+	if err != nil {
+		return "", err
+	}
+	type named struct{ ticket, archive string }
+	var archives []named
+	for rows.Next() {
+		var ticket string
+		var raw []byte
+		var items []storageFileItem
+		if err = rows.Scan(&ticket, &raw); err == nil {
+			err = json.Unmarshal(raw, &items)
+		}
+		if err != nil {
+			break
+		}
+		for _, item := range items {
+			if item.Kind == "archive" && item.Path == id {
+				archives = append(archives, named{ticket, item.ID})
+			}
+		}
+	}
+	err = errors.Join(err, rows.Err())
+	rows.Close()
+	if err != nil {
+		return "", err
+	}
+	for _, n := range archives {
+		var live bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_archives WHERE id=? AND state<>'purged' AND status<>'deleted')`, n.archive).Scan(&live); err != nil {
+			return "", err
+		}
+		if live {
+			return "thaw_ticket_active:" + n.ticket + ":" + n.archive, nil
+		}
+	}
+	return "", nil
 }
 
 // purgeConvStreamTx retires the rows for objects already removed by the ticket.

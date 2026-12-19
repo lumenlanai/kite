@@ -948,6 +948,12 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	}
 	resync(s, replayed.Cursor, 132, persisted)
 	checkRecovery(s)
+	// The refused batch was replayed in full after the reopen, so the record still ends complete.
+	ack(s, *s.convStream.inflight)
+	s.convStream.end(time.Now().UnixMilli(), wire.ConvRecordOutcome{}, true)
+	if req = nextBatch(s); req.End == nil || !req.End.Complete {
+		t.Fatalf("a refusal replayed after reopening marked the record incomplete: %+v", req.End)
+	}
 	// RB-16：80 MiB 旧文件、回滚点在前 20 MiB；首次补录的 state 不带游标，Seed 之后保留的前缀仍要进对话。
 	dir := t.TempDir()
 	oldPath, newPath := filepath.Join(dir, "rollout-old.jsonl"), filepath.Join(dir, "rollout-new.jsonl")

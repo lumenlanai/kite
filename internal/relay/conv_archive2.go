@@ -284,9 +284,8 @@ func (a *App) convArchive(ctx context.Context) (schedule.Outcome, error) {
 		WHERE state='sealed' AND NOT EXISTS (
 			SELECT 1 FROM conv_archive_parts p WHERE p.session_id=conv_streams.session_id AND p.state='writing')
 		AND (EXISTS (SELECT 1 FROM session_archives a WHERE a.session_id=conv_streams.session_id
-			AND a.account_id=conv_streams.owner AND a.status='archived' AND a.state='active')
-			OR NOT EXISTS (SELECT 1 FROM session_archives a WHERE a.session_id=conv_streams.session_id
-				AND a.account_id=conv_streams.owner))
+			AND a.status='archived' AND a.state='active')
+			OR NOT EXISTS (SELECT 1 FROM session_archives a WHERE a.session_id=conv_streams.session_id))
 		ORDER BY ended_at,session_id LIMIT 1`))
 	if errors.Is(err, sql.ErrNoRows) {
 		return sealed, nil

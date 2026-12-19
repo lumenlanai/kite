@@ -128,10 +128,16 @@ type convUploadReject struct {
 
 func (s *convStream) noteReject(code string, body bool) {
 	s.incomplete = true
-	s.lastReject.Store(&convUploadReject{Code: code, At: time.Now()})
+	s.recordReject(code)
 	if body {
 		s.bodyRejected.Add(1)
 	}
+}
+
+// recordReject keeps the last refusal for diagnostics without marking the
+// record incomplete: a refusal followed by a reopen replays what was refused.
+func (s *convStream) recordReject(code string) {
+	s.lastReject.Store(&convUploadReject{Code: code, At: time.Now()})
 }
 
 // markIncomplete records that part of the native record could not be read:
@@ -1152,7 +1158,11 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 			reopen = s.inflight.Rebuild != nil || len(s.inflight.Reanchor) > 0 || len(s.inflight.Hides) > 0 || s.inflight.HideFromSrc != nil
 		}
 		if ack.Code != "stream_deleted" {
-			s.noteReject(ack.Code, false)
+			if reopen && s.mode != convStreamClosed {
+				s.recordReject(ack.Code)
+			} else {
+				s.noteReject(ack.Code, false)
+			}
 			warn = ack.Code
 		}
 		// The next batch waits longer after each refusal in a row, so an End
