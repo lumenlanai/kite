@@ -1369,7 +1369,7 @@ func (a *App) deleteMachine(c *gin.Context) {
 	}
 	purgeArchives := strings.EqualFold(strings.TrimSpace(c.Query("purgeArchives")), "true")
 	credentialRevoked := false
-	_, archives, purgeErr := a.purgeMachineDataWithCredentialLocked(c.Request.Context(), id, actor, purgeArchives,
+	_, archives, purgeGroups, purgeErr := a.purgeMachineDataWithCredentialLocked(c.Request.Context(), id, actor, purgeArchives,
 		func() error {
 			var removeErr error
 			credentialRevoked, removeErr = removeMachineTokens(a.authn, id)
@@ -1411,7 +1411,7 @@ func (a *App) deleteMachine(c *gin.Context) {
 	// ?purgeArchives=true（前端确认框勾选「同时清除历史归档」）才连带删归档。
 	// 4) 推机群视图（web 实时感知机器消失）。
 	a.broadcastFleet()
-	c.JSON(http.StatusOK, gin.H{
+	resp := gin.H{
 		"removed": removed,
 		// 归档处置回执（web 据此提示「已保留历史归档」/「已清除 N 条归档」）。
 		"archivesPurged":           false,
@@ -1419,7 +1419,20 @@ func (a *App) deleteMachine(c *gin.Context) {
 		"archivesAffected":         archives,
 		// web 据此提示「本机服务仍在跑，如不再用请本机执行卸载」——relay 卸不了本机服务。
 		"uninstallHint": "kite-daemon service uninstall",
-	})
+	}
+	// 清除卡：发起人自己那组给卡号，别的账号只给条数（各自在「等你决定」里确认）。
+	others := 0
+	for _, g := range purgeGroups {
+		if g.Owner == actor {
+			resp["archivePurge"] = gin.H{"decisionId": g.DecisionID, "archives": g.Archives, "expiresAt": g.ExpiresAt.UTC().Format(time.RFC3339)}
+		} else {
+			others += g.Archives
+		}
+	}
+	if others > 0 {
+		resp["archivesOtherAccounts"] = others
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // patchMachine 改机器显示名+ 改可驱动 agent / 工作区 scope。

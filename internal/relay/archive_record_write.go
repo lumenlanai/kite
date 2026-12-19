@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -16,10 +17,15 @@ var (
 	errFrozenConvRecord = errors.New("conversation record is frozen")
 )
 
+// purgeArchiveAccountsTx returns the accounts in byte order, the order every
+// caller taking several accounts' storage locks uses (see convThawAccounts);
+// the table's collation does not decide it.
 func purgeArchiveAccountsTx(ctx context.Context, tx *sql.Tx, machines []string) ([]string, error) {
 	in, args := archiveIDPlaceholders(machines)
-	return readIDList(ctx, tx, `SELECT DISTINCT account_id FROM session_archives WHERE machine_id IN (`+in+`)
-		AND status='archived' AND state='active' ORDER BY account_id`, args...)
+	accounts, err := readIDList(ctx, tx, `SELECT DISTINCT account_id FROM session_archives WHERE machine_id IN (`+in+`)
+		AND status='archived' AND state='active'`, args...)
+	slices.Sort(accounts)
+	return slices.Compact(accounts), err
 }
 
 func lockMachinePurgeArchivesTx(ctx context.Context, tx *sql.Tx, machines []string) ([]SessionArchive, error) {

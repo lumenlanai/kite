@@ -344,6 +344,7 @@ func (p *trashStore) purgeStorageItemPass(ctx context.Context, owner string, i s
 	if err = storageFileLock(ctx, tx, owner); err != nil {
 		return nil, err
 	}
+	var crossRefs []string
 	if i.Kind == "archive" {
 		// compat: T-07
 		stage := v1cStagingID(i.ID)
@@ -351,9 +352,19 @@ func (p *trashStore) purgeStorageItemPass(ctx context.Context, owner string, i s
 		if realID == "" {
 			realID = stage
 		}
-		if _, err := readIDList(ctx, tx, `SELECT session_id FROM conv_streams WHERE session_id IN (?,?) AND owner=? ORDER BY session_id FOR UPDATE`,
-			realID, stage, owner); err != nil {
+		// A grantee's archive names a stream the machine owner holds: lock it by session.
+		if _, err := readIDList(ctx, tx, `SELECT session_id FROM conv_streams WHERE session_id IN (?,?) ORDER BY session_id FOR UPDATE`,
+			realID, stage); err != nil {
 			return nil, err
+		}
+		// Other accounts' rows for the session keep its stream. They are read
+		// before deleting the stage leaves gap locks, so after that this pass
+		// only waits on rows of its own account.
+		if i.Path != "" {
+			if crossRefs, err = readIDList(ctx, tx, `SELECT id FROM session_archives WHERE session_id=? AND account_id<>? AND status<>'deleted' AND state<>'purged' ORDER BY id FOR SHARE`,
+				i.Path, owner); err != nil {
+				return nil, err
+			}
 		}
 		if err := deleteConvV1Stage(ctx, tx, stage); err != nil {
 			return nil, err
@@ -410,7 +421,7 @@ func (p *trashStore) purgeStorageItemPass(ctx context.Context, owner string, i s
 	// Persist the claim before deleting any object. Failure retains its source row
 	// and state; the same job resumes after restart, including delete/HEAD gaps.
 	if i.Kind == "archive" {
-		pending, err := p.purgeArchiveItemTx(ctx, tx, owner, ticket, i, deleted)
+		pending, err := p.purgeArchiveItemTx(ctx, tx, owner, ticket, i, deleted, len(crossRefs) > 0)
 		if err != nil || len(pending) > 0 {
 			return pending, err
 		}

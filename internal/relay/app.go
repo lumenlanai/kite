@@ -403,6 +403,7 @@ type App struct {
 	archiveStore       archiveStore
 	convStore          convStore
 	convV1             convV1Converter
+	convThawAfter      string // the last frozen stream a full thaw round reached
 	convIngestQueue    convIngestQueue
 	convArchiveIndexes convArchiveIndexCache
 	fileXferObjects    fileXferObjectRepo
