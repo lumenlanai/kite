@@ -26,8 +26,11 @@ import (
 //
 //   - 旧 daemon 上的 Claude Code：每 memberFollowupPoll 读一次终端快照的输出序号。序号前进过（它又动了）、
 //     随后静止满 memberFollowupQuiet（停下了），补一条 session.idle（outcome，detail.reason=inferred）。
-//   - 结束时还有后台在跑：满 memberBackgroundQuietAfter 仍没有任何新事件、且屏幕已静止，补一条
-//     session.idle（outcome，detail.reason=background_quiet，带当时的后台清单）。只补一次。
+//   - 结束时还有后台在跑：看这个对话此刻的后台计数（Session.BackgroundShells，WAKE v0.49.10）——
+//     计数曾大于 0、现在清零，没开新一轮、屏幕静 memberFollowupQuiet，补一条 session.idle（reason=background_done，
+//     按「这一轮做完了」写）；后台一直在跑，满 memberBackgroundQuietAfter（60 分钟）仍没有新事件、没开新一轮、
+//     屏幕静止，才判卡住，补一条 session.idle（reason=background_quiet，带当时的后台清单）。都只补一次。
+//     从没收到过大于 0 的计数（旧 daemon 不报）时只走 60 分钟这一条。成员把等 CI 放在后台是常态，不算卡住。
 //
 // 宁可多报不可漏报：读不到快照（离线 / 超时）时后台补报照常按时发；旧 daemon 的推断不依赖屏幕布局，
 // 只看输出序号。补报本身也是一轮结束，落库后按同一规则重新开始盯，直到会话结束、出现别的事件
@@ -36,7 +39,7 @@ import (
 var (
 	memberFollowupPoll         = 30 * time.Second
 	memberFollowupQuiet        = 90 * time.Second
-	memberBackgroundQuietAfter = 10 * time.Minute
+	memberBackgroundQuietAfter = 60 * time.Minute
 	memberFollowupMaxAge       = 6 * time.Hour
 	memberFollowupTick         = 5 * time.Second
 	// memberFollowupSettle：一轮结束后先等屏幕把最后的输出画完再取基线，免得把收尾重绘当成「又动了」。
@@ -48,8 +51,9 @@ var (
 const selfContinuedTurnDaemon = "0.15.1"
 
 const (
-	followupReasonInferred   = "inferred"
-	followupReasonBackground = "background_quiet"
+	followupReasonInferred       = "inferred"
+	followupReasonBackground     = "background_quiet"
+	followupReasonBackgroundDone = "background_done"
 )
 
 type memberFollowupWatch struct {
@@ -59,6 +63,8 @@ type memberFollowupWatch struct {
 	screen     bool   // 旧 daemon：按输出序号推断自己续上的一轮
 	background []any  // 非空：结束时后台仍在跑
 	bgDue      time.Time
+	sawShells  bool      // 盯的过程中见过大于 0 的后台计数（新 daemon 会报）
+	shellsZero time.Time // 后台计数清零的时刻（见过大于 0 之后）
 	baseSeq    int64
 	lastSeq    int64
 	haveSeq    bool
@@ -153,6 +159,7 @@ func (a *App) observeMemberFollowup(owner string, sess Session, ev AgentEvent, d
 	}
 	w := &memberFollowupWatch{owner: owner, armedAt: now, cursor: ev.Cursor, nextPoll: now.Add(memberFollowupSettle)}
 	w.screen = sess.TUI && wire.VendorOf(sess.Vendor) == "claude-code" && !a.daemonReportsSelfContinuedTurns(sess.MachineID)
+	w.sawShells = sess.BackgroundShells > 0
 	if ev.Kind == sessiontools.EventSessionBackground {
 		if bg, ok := detail["background"].([]any); ok && len(bg) > 0 {
 			w.background = bg
@@ -205,10 +212,24 @@ func (a *App) stepMemberFollowups(ctx context.Context) {
 			continue
 		}
 		quiet := !w.haveSeq || now.Sub(w.lastChange) >= memberFollowupQuiet
+		// 后台此刻还在不在跑：按实时计数判，不按一轮结束时的清单。
+		if w.background != nil {
+			switch {
+			case sess.BackgroundShells > 0:
+				w.sawShells, w.shellsZero = true, time.Time{}
+			case w.sawShells && w.shellsZero.IsZero():
+				w.shellsZero = now
+			}
+		}
+		idleNow := sess.Phase != wire.PhaseTurnRunning
+		// 后台仍在跑；从没见过计数的旧 daemon 按一直在跑算（只走 60 分钟这一条）。
+		stillRunning := sess.BackgroundShells > 0 || !w.sawShells
 		switch {
 		case w.screen && w.haveSeq && w.lastSeq != w.baseSeq && quiet:
 			work = append(work, due{id: id, w: *w, report: followupReasonInferred})
-		case w.background != nil && !now.Before(w.bgDue) && quiet:
+		case w.background != nil && idleNow && !w.shellsZero.IsZero() && now.Sub(w.shellsZero) >= memberFollowupQuiet && quiet:
+			work = append(work, due{id: id, w: *w, report: followupReasonBackgroundDone})
+		case w.background != nil && idleNow && stillRunning && !now.Before(w.bgDue) && quiet:
 			work = append(work, due{id: id, w: *w, report: followupReasonBackground})
 		case !w.polling && !now.Before(w.nextPoll) && a.hub != nil && a.hub.DaemonOnline(sess.MachineID):
 			w.polling = true

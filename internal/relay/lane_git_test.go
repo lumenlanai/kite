@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -415,39 +414,6 @@ func TestDigestConflictCountOnlyRealConflicts(t *testing.T) {
 	digest := renderActionDigest(task, actionDigestState{Lanes: got}, "", 1<<20)
 	if !strings.Contains(digest.Text, "状态冲突 13") {
 		t.Fatalf("digest count mismatch: %s", digest.Text)
-	}
-}
-
-func TestWaitEventsActionIDsRequiresBoardReadAccess(t *testing.T) {
-	a := newTestApp()
-	filterArgs := json.RawMessage(`{"kinds":["session.*"],"classes":["routine"],"minSeverity":"warn","wait_seconds":0}`)
-	if _, _, err := checkToolArguments(a.actionArgumentTools("sMember"), sessiontools.WaitEvents, "sMember", filterArgs, true); err != nil {
-		t.Fatalf("wait_events filter arguments rejected at entry: %v", err)
-	}
-	if (sessiontools.EventFilter{}).Match(sessiontools.EventSessionDelivery, nil) {
-		t.Fatal("routine delivery must not wake the default filter")
-	}
-	if !(sessiontools.EventFilter{Kinds: []string{"session.*"}, Classes: []string{"routine"}}).Match(sessiontools.EventSessionDelivery, nil) {
-		t.Fatal("explicit routine filter should include delivery")
-	}
-	seedOwnedMachine(a, "userA", "m-wait", "s-wait")
-	ctx := context.Background()
-	if _, _, err := a.agentEvents.AppendAgentEvent(ctx, AgentEvent{Owner: "userA", Kind: sessiontools.EventSessionDelivery, SessionID: "s-wait", DispatcherSession: "sMember", Payload: json.RawMessage(`{"class":"delivery","severity":"info"}`), CreatedAt: time.Now()}, ""); err != nil {
-		t.Fatal(err)
-	}
-	caller := agentCredential{Owner: "userA", ID: "session:sMember", Source: "session", Scopes: agentScopes}
-	result, err := a.agentWaitEvents(ctx, caller, json.RawMessage(`{"cursor":"0","wait_seconds":0}`))
-	if err != nil || result.(map[string]any)["timedOut"] != true {
-		t.Fatalf("delivery woke the default wait: %+v %v", result, err)
-	}
-	result, err = a.agentWaitEvents(ctx, caller, json.RawMessage(`{"cursor":"0","wait_seconds":0,"kinds":["session.*"],"classes":["delivery"],"minSeverity":"info"}`))
-	if err != nil || result.(map[string]any)["timedOut"] != false {
-		t.Fatalf("explicit delivery filter missed event: %+v %v", result, err)
-	}
-	id := seedCodenameTask(t, a, "事件权限")
-	raw, _ := json.Marshal(map[string]any{"actionIds": []string{id}, "wait_seconds": 0, "kinds": []string{sessiontools.EventLanePushed}})
-	if _, err := a.agentWaitEvents(context.Background(), agentCredential{Owner: "userA", ID: "session:sMember", Source: "session", Scopes: agentScopes}, raw); !errors.Is(err, errBatchBoardNotHost) {
-		t.Fatalf("member subscribed to arbitrary lanes: %v", err)
 	}
 }
 

@@ -226,9 +226,6 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 	if request.Method == actionMethodWaitInbox {
 		toolTimeout = actionInboxWaitMax + 5*time.Second
 	}
-	if request.Method == sessiontools.MethodWaitEvents {
-		toolTimeout = sessiontools.WaitEventsLocalMax + 5*time.Second
-	}
 	if request.Method == sessiontools.GroupWait {
 		var input struct {
 			TimeoutSec int `json:"timeoutSec"`

@@ -367,8 +367,10 @@ func (a *App) collectMemberNotices(ctx context.Context) error {
 		for _, ev := range page {
 			if usesMemberNoticeQueue(ev, eventDetail(ev)) {
 				if s, ok := a.sessions.Get(ev.SessionID); ok {
-					if recipient := a.memberEventRecipient(s, ev); recipient != "" {
-						if err := a.upsertMemberNotice(ctx, memberNoticeRow{Owner: owner, Recipient: recipient, Member: s.ID, Event: ev}); err != nil {
+					row := memberNoticeRow{Owner: owner, Member: s.ID, Event: ev}
+					if recipient, _ := a.noticeRecipientOf(row); recipient != "" {
+						row.Recipient = recipient
+						if err := a.upsertMemberNotice(ctx, row); err != nil {
 							return err
 						}
 					}
@@ -519,6 +521,10 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 		if state == "" && stateKey != "" {
 			state = agenttext.T(loc, stateKey, nil)
 		}
+		if state == "" {
+			// 没登记写法的种类：不留空白的「：。」，按「有新进展」写。
+			state = agenttext.T(loc, "notice.member.state.updated", nil)
+		}
 		if selfReported {
 			state += agenttext.T(loc, "notice.member.state.self_reported_suffix", nil)
 		}
@@ -545,7 +551,7 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 	return noticeText{Body: strings.Join(lines, "\n"), Refs: mergeNoticeRefs(refs)}
 }
 
-// memberNoticeDrop 把一条不再送的提醒落定（对象不在了、过期了、关掉了）。事件本身仍可经 wait_events 拉取。
+// memberNoticeDrop 把一条不再送的提醒落定（对象不在了、过期了、关掉了）。事件本身仍可经 list_member_events 查到。
 func (a *App) memberNoticeDrop(ctx context.Context, row memberNoticeRow, status string) error {
 	return a.markMemberNotice(ctx, row, status)
 }
@@ -584,20 +590,24 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			}
 			continue
 		}
-		externalRecipient, externalSubmission := a.credentialSubmissionRecipient(row)
-		child, ok := a.sessions.Get(row.Member)
-		if !ok && !externalSubmission {
+		child, haveChild := a.sessions.Get(row.Member)
+		recipient, known := a.noticeRecipientOf(row)
+		if !known {
 			if err := a.memberNoticeDrop(ctx, row, "member_gone"); err != nil {
 				return err
 			}
 			continue
 		}
-		recipient := a.memberEventRecipient(child, row.Event)
-		if externalSubmission {
-			recipient = externalRecipient
-		}
 		if row.Status == "failed" && recipient == row.Recipient {
 			continue // preserve existing failure policy unless assignment changed
+		}
+		// 送前复核：只看此刻的事实。已经不成立的（交审已裁定、成员已结束、已经不等了、又开始了新一轮）落定，不送。
+		if reason := a.memberNoticeStale(ctx, row, child, haveChild); reason != "" {
+			a.hnTrace(row, "stale_"+reason)
+			if err := a.markMemberNotice(ctx, row, "superseded"); err != nil {
+				return err
+			}
+			continue
 		}
 		if recipient != row.Recipient {
 			// An issued frame keeps its original recipient until its receipt or
@@ -643,7 +653,7 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			maxAge = heldNoticeMaxAge
 		}
 		actionHost := false
-		if task, ok := a.codenameTaskOfSession(child); ok {
+		if task, ok := a.noticeTaskOf(row, child, haveChild); ok {
 			actionHost = task.MainSessionID == recipient && row.Member != recipient
 		}
 		if a.memberQueue.hnHostBusyHeld(row.Recipient) {
@@ -680,18 +690,13 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			continue
 		}
 		a.memberQueue.noteState(row.Member, row.Event.Cursor, "pending")
-		// 主路径：派发者有一次等待覆盖这条事件（或刚结束一次、正在续等）——事件交给等待方，不往终端里推。
-		if a.agentEventWaiters.coversMember(row.Owner, row.Recipient, row.Member, row.Event) {
-			a.hnTrace(row, "skip_waiter")
-			continue
-		}
 		// 合并去抖：不需要派发者马上处理的，等这阵动静静下来 3 秒再送，并成一条。
 		if !actionHost && class != sessiontools.ClassDispatcher && !row.Event.CreatedAt.IsZero() && time.Since(row.Event.CreatedAt) < memberNoticeDebounce {
 			a.hnTrace(row, "skip_debounce")
 			continue
 		}
 		// 没人主持的代号行动：提醒挂在行动名下等新主对话，不当作「派发者没了」丢掉；每个行动名下最多留 heldNoticeMaxRows 条，
-		// 超出的从最旧的丢（事件本身仍在事件日志里，wait_events 取得到）。
+		// 超出的从最旧的丢（事件本身仍在事件日志里，list_member_events 查得到）。
 		if isHoldRecipient(recipient) {
 			a.hnTrace(row, "held_no_host")
 			heldKept[recipient] = append(heldKept[recipient], row)
@@ -851,7 +856,14 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		if awaitingReceipt {
 			continue
 		}
-		if actionHost && !exists && target.Phase == wire.PhaseTurnRunning {
+		// 主持正在一轮里：要紧的（交审、停下等人、异常结束、CI 失败）用「立即发送」并进这一轮；
+		// 其余、或这台电脑 / 这种对话接不了并入的，等主持这一轮做完再送。
+		interject := false
+		for _, row := range group {
+			interject = interject || memberNoticeInterjects(row.Event)
+		}
+		canJoin := !isACPSession(target) && a.hub.DaemonSupportsTermDeliverJoin(target.MachineID)
+		if actionHost && !exists && target.Phase == wire.PhaseTurnRunning && !(interject && canJoin) {
 			a.memberQueue.hnMarkHostBusy(recipient)
 			a.hnTraceGroup(group, "skip_turn_not_started")
 			for _, row := range group {
@@ -874,10 +886,10 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			a.log.Warn("relay: 成员提醒的编号没能落库，这一轮先不发", zap.String("recipient", recipient), zap.Error(err))
 			continue
 		}
-		// 普通派发的提醒可以并入当前轮。代号会话的成员提醒由主持在轮末另起一轮处理。
+		// 普通派发的提醒可以并入当前轮；代号会话的主持只并入要紧的，其余在它轮末另起一轮处理。
 		join, joinGeneration := false, ""
 		joinCurrent := func() bool {
-			if actionHost || isACPSession(target) || !a.hub.DaemonSupportsTermDeliverJoin(target.MachineID) {
+			if (actionHost && !interject) || !canJoin {
 				return false
 			}
 			cur, ok := a.sessions.Get(recipient)
@@ -1017,7 +1029,7 @@ func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, re
 	for _, row := range rows {
 		status := receiptStatus
 		if status != "injected" {
-			if child, ok := a.sessions.Get(row.Member); ok && a.memberEventRecipient(child, row.Event) != row.Recipient {
+			if to, known := a.noticeRecipientOf(row); known && to != row.Recipient {
 				status = "pending"
 			}
 		}
@@ -1033,42 +1045,6 @@ func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, re
 }
 func (a *App) runMemberNotices(ctx context.Context) {
 	a.startSAJobs(ctx, "member.notices")
-}
-
-func (a *App) claimReadMemberNotices(c agentCredential, events []AgentEvent) {
-	caller := callerSessionOf(c)
-	if caller == "" || a.memberQueue == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for _, ev := range events {
-		if ev.Kind == sessiontools.EventActionUserUpdate {
-			// 主持已经经 wait_events 取走了这条用户动静：队列里对应的行记为已被等待方消费，不再往终端里推第二遍。
-			if t, ok := a.taskOf(updateTaskIDOf(ev)); ok && t.MainSessionID == caller {
-				row := memberNoticeRow{Owner: c.Owner, Recipient: caller, Member: updateMemberKey(t.ID, ev.Cursor), Event: ev}
-				if err := a.upsertMemberNotice(ctx, row); err == nil {
-					_ = a.markMemberNotice(ctx, row, "waiter")
-				}
-			}
-			continue
-		}
-		if !isMemberEvent(ev.Kind) {
-			continue
-		}
-		s, ok := a.sessions.Get(ev.SessionID)
-		if !ok || a.memberEventRecipient(s, ev) != caller {
-			continue
-		}
-		row := memberNoticeRow{Owner: c.Owner, Recipient: caller, Member: s.ID, Event: ev}
-		if err := a.upsertMemberNotice(ctx, row); err != nil {
-			a.log.Warn("member event consumption pending", zap.Error(err))
-			continue
-		}
-		if err := a.markMemberNotice(ctx, row, "waiter"); err != nil {
-			a.log.Warn("member event consumption pending", zap.Error(err))
-		}
-	}
 }
 
 // noteAttemptLocked 记一次投递尝试的结果：送进去了就清零；派发者忙 / 有草稿 / 认不出屏幕就退避。
@@ -1112,54 +1088,6 @@ func memberPrefsAllow(p memberEventPrefs, kind string) bool {
 		return false
 	}
 	return !p.explicit(kind)
-}
-
-// markMemberNoticesRead：派发者带 cursor 续等 / 续读，说明 cursor 之前送进它终端的提醒它已处理——记为已读。
-func (a *App) markMemberNoticesRead(owner, recipient string, cursor uint64) {
-	if a.memberQueue == nil || cursor == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if db := a.memberPrefs.db; db != nil {
-		rows, err := db.QueryContext(ctx, `SELECT member,cursor_id FROM agent_member_notice_queue WHERE owner=? AND recipient=? AND status='injected' AND cursor_id<=?`, owner, recipient, cursor)
-		if err != nil {
-			return
-		}
-		members := map[string]uint64{}
-		for rows.Next() {
-			var m string
-			var seen uint64
-			if rows.Scan(&m, &seen) == nil {
-				members[m] = seen
-			}
-		}
-		_ = rows.Close()
-		if len(members) == 0 {
-			return
-		}
-		if _, err := db.ExecContext(ctx, `UPDATE agent_member_notice_queue SET status='read',updated_at=? WHERE owner=? AND recipient=? AND status='injected' AND cursor_id<=?`, time.Now().UTC(), owner, recipient, cursor); err != nil {
-			return
-		}
-		for m, seen := range members {
-			a.memberQueue.noteState(m, seen, "read")
-		}
-		return
-	}
-	q := a.memberQueue
-	q.mu.Lock()
-	marked := map[string]uint64{}
-	for key, row := range q.rows {
-		if row.Owner == owner && row.Recipient == recipient && row.Status == "injected" && row.Event.Cursor <= cursor {
-			row.Status = "read"
-			q.rows[key] = row
-			marked[row.Member] = row.Event.Cursor
-		}
-	}
-	q.mu.Unlock()
-	for m, seen := range marked {
-		q.noteState(m, seen, "read")
-	}
 }
 
 // modelStopNoticeText 给派出方解释停下的原因；不向它暴露内部码。

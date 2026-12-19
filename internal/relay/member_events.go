@@ -76,23 +76,6 @@ func (a *App) agentListMemberEvents(ctx context.Context, c agentCredential, raw 
 	if p.Before != "" || p.Limit != 0 {
 		return nil, errors.New("invalid_arguments")
 	}
-	maxWait := 50
-	if callerSessionOf(c) != "" {
-		maxWait = 540
-	}
-	if p.WaitSeconds > maxWait {
-		p.WaitSeconds = maxWait
-	}
-	// 查流水：全部语义层都返回；作为「等待」时也覆盖全部层级。
-	waiter := &agentEventWaiter{owner: c.Owner, session: callerSessionOf(c), byDefault: true, filter: sessiontools.EventFilter{Classes: sessiontools.AllEventClasses}, blocking: p.WaitSeconds > 0, kick: make(chan struct{}, 1)}
-	defer a.leaseWaiter(waiter, time.Duration(p.WaitSeconds)*time.Second)()
-	if caller := callerSessionOf(c); caller != "" && p.Cursor != "" {
-		if seen, perr := strconv.ParseUint(p.Cursor, 10, 64); perr == nil {
-			a.markMemberNoticesRead(c.Owner, caller, seen)
-		}
-	}
-	a.agentEventWaiters.add(waiter)
-	defer a.agentEventWaiters.remove(waiter)
 	oldest, head, err := a.agentEvents.AgentEventBounds(ctx, c.Owner)
 	if err != nil {
 		return nil, errors.New("request_unavailable")
@@ -112,39 +95,32 @@ func (a *App) agentListMemberEvents(ctx context.Context, c agentCredential, raw 
 		cursor = oldest - 1
 		reset = p.Cursor != ""
 	}
-	deadline := time.NewTimer(time.Duration(p.WaitSeconds) * time.Second)
-	defer deadline.Stop()
+	// 等待已下线（v0.49.10）：wait_seconds 照收、不再阻塞，读到的就是此刻的；进展由云鸢推送进对话。
+	matched := []AgentEvent{}
 	for {
-		matched := []AgentEvent{}
-		for {
-			page, err := a.agentEvents.ListAgentEvents(ctx, c.Owner, cursor, 200)
-			if err != nil {
-				return nil, errors.New("request_unavailable")
+		page, err := a.agentEvents.ListAgentEvents(ctx, c.Owner, cursor, 200)
+		if err != nil {
+			return nil, errors.New("request_unavailable")
+		}
+		for _, ev := range page {
+			cursor = ev.Cursor
+			if (p.SessionID == "" || ev.SessionID == p.SessionID) && a.memberEventVisible(c, ev) {
+				matched = append(matched, ev)
 			}
-			for _, ev := range page {
-				cursor = ev.Cursor
-				if (p.SessionID == "" || ev.SessionID == p.SessionID) && a.memberEventVisible(c, ev) {
-					matched = append(matched, ev)
-				}
-				if len(matched) == 50 {
-					break
-				}
-			}
-			if len(page) < 200 || len(matched) == 50 {
+			if len(matched) == 50 {
 				break
 			}
 		}
-		if len(matched) > 0 || p.WaitSeconds == 0 {
-			return a.waitEventsResult(c, matched, cursor, len(matched) == 0, reset, nil, nil, true, callerSessionOf(c))
-		}
-		select {
-		case <-waiter.kick:
-		case <-deadline.C:
-			return a.waitEventsResult(c, nil, cursor, true, reset, nil, nil, true, callerSessionOf(c))
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if len(page) < 200 || len(matched) == 50 {
+			break
 		}
 	}
+	out, err := a.waitEventsResult(c, matched, cursor, len(matched) == 0, reset, nil, nil, true, callerSessionOf(c))
+	if err == nil && p.WaitSeconds > 0 {
+		out["wait"] = "retired"
+		out["waitHint"] = sessiontools.WaitRetiredHint()
+	}
+	return out, err
 }
 
 // agentListTaskMemberEvents 是 list_member_events 带 task_id 的形态：一条行动的成员动态，

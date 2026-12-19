@@ -752,9 +752,6 @@
       "name": "kite_upload_session_attachment"
     },
     {
-      "name": "kite_wait_events"
-    },
-    {
       "name": "kite_withdraw_decision"
     },
     {

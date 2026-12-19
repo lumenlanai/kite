@@ -168,6 +168,11 @@ func (a *App) postSessionMCP(c *gin.Context) {
 			respond(mcpToolErrorResult(err))
 			return
 		}
+		if p.Name == sessiontools.WaitEvents {
+			// 已下线的等待工具：不在清单里，按名字调用立即回指向推送的结构化提示（v0.52.0 删除）。
+			respond(mcpToolErrorResult(sessiontools.WaitEventsRetired()))
+			return
+		}
 		installedTool := a.contributedTools[p.Name]
 		bundle := p.Name == sessiontools.GetTeamBundle
 		bundleUnavailable := bundle && credential != nil && installedTool.call == nil

@@ -18,14 +18,13 @@ import (
 
 // dispatch_notify.go —— 派出的会话有动静时，云鸢提醒派发它的会话。
 //
-// 主路径是派发者自己等：wait_events 或命令行 `kite-daemon wait-events`（Claude Code 放在后台跑，
-// 等到即被叫醒）。派发者此刻没有等待覆盖这个派出会话时（忘了等、等到点没续、或它的智能体根本没有
-// 「后台命令结束即叫醒」的能力），云鸢把一条标明来源的简短提醒送进派发者的终端——这是兜底。
+// 这是唯一的唤醒方式（WAKE v0.49.10 起同步等待整套下线）：派出会话有实质进展时，云鸢把一条标明来源的
+// 简短提醒送进派发者的对话；要紧的插进它正在做的这一轮，其余等这一轮做完再送。
 // 提醒默认开启，派发时可以关（start_session notifyDispatcher=false），之后在网页或
 // set_dispatch_notify 里随时改。
 
 // memberNoticeMaxAge 之后还没送出去的提醒不再送：派发者那时早该自己看过一眼，迟到的一串提醒只会添乱。
-// 事件本身仍可经 wait_events 拉取。
+// 事件本身仍在事件日志里，可经 list_member_events 查到。
 var memberNoticeMaxAge = 30 * time.Minute
 
 // dispatchNotifyStore 记显式设置过的「是否提醒派发者」（默认提醒，只存设过的）。
@@ -137,10 +136,6 @@ func (a *App) dispatcherNoticeView(s Session) *dispatcherNotice {
 	out := &dispatcherNotice{Enabled: a.dispatchNotify.enabled(s.ID)}
 	if !out.Enabled {
 		out.State = "off"
-		return out
-	}
-	if a.agentEventWaiters.waitingNow(a.loopOwnerOf(s), recipient, s.ID) {
-		out.State = "watching"
 		return out
 	}
 	if st, ok := a.memberQueue.stateOf(s.ID); ok {
