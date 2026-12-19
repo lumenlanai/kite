@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import { answerDecision, answerAcceptancePlanDecision, answerCreateConfirmDecision, answerMediaQuoteDecision, retryDecision, answerWorkflowDecision, DecisionApiError, dismissDecision, listActionAskDecisions, ACTION_ASK_LIST_LIMIT, listDecisions, listInbox, listWorkflowDecisions, openDecision, WORKFLOW_LIST_LIMIT } from '../api/decisions'
+import { answerDecision, answerAcceptancePlanDecision, coreStorageCleanupApi, answerCreateConfirmDecision, answerMediaQuoteDecision, retryDecision, answerWorkflowDecision, DecisionApiError, dismissDecision, listActionAskDecisions, ACTION_ASK_LIST_LIMIT, listDecisions, listInbox, listWorkflowDecisions, openDecision, WORKFLOW_LIST_LIMIT } from '../api/decisions'
 import { debugTunnelMessage, type DebugAsk } from '../api/debugTunnels'
 import { config } from '../api/config'
 import { toastError, toastSuccess } from '../composables/useToast'
@@ -748,6 +748,8 @@ export const useDecisionsStore = defineStore('decisions', () => {
   // 只有本人能确认：卡上的「确认清理」「不同意」调的是存储的确认接口（与网页里的预览对话框同一套，幂等键绑在这张卡上，
   // 重复点只会执行一次）。卡不先拿掉：确认后在原位翻成结果，点「知道了」才收起；内容变了（stale）同样在原位说一句。
   // 卡上的数据就是这张清理票（storageCleanup）：结果只按票上的作业与逐项结果说，「再看一次结果」重新读这张票。
+  /** 清除卡背后的接口：版本自带的优先（云版），没有就用核心网页自己的（删电脑时勾选清除的卡在核心里也要能答）。 */
+  const storageCleanupApi = () => decisionsHook().storageCleanup ?? coreStorageCleanupApi
   /** 卡上那句话的来源码：只记这个浏览器里刚点出来的失败。 */
   const storageNotes = ref<Record<string, string>>({})
   /** 正在提交的是哪个按钮（confirm / reject）。 */
@@ -759,8 +761,8 @@ export const useDecisionsStore = defineStore('decisions', () => {
   async function answerStorageCleanup(id: string, action: 'confirm' | 'reject', ack = false): Promise<boolean> {
     const d = items.value.find((x) => x.id === id)
     const sc = d?.storageCleanup
-    const api = decisionsHook().storageCleanup
-    if (!d || !sc || !api || d.status !== 'pending' || inflight.value[id]) return false
+    const api = storageCleanupApi()
+    if (!d || !sc || d.status !== 'pending' || inflight.value[id]) return false
     inflight.value = { ...inflight.value, [id]: 'answer' }
     storageActing.value = { ...storageActing.value, [id]: action }
     const note = { ...storageNotes.value }
@@ -1121,8 +1123,8 @@ export const useDecisionsStore = defineStore('decisions', () => {
   async function recheckStorageCleanup(id: string): Promise<void> {
     const d = items.value.find((x) => x.id === id)
     const sc = d?.storageCleanup
-    const api = decisionsHook().storageCleanup
-    if (!d || !sc || !api || storageRechecking.value[id]) return
+    const api = storageCleanupApi()
+    if (!d || !sc || storageRechecking.value[id]) return
     storageRechecking.value = { ...storageRechecking.value, [id]: true }
     const errs = { ...storageRecheckErrors.value }
     delete errs[id]
@@ -1324,7 +1326,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
     if (!key) return null
     return result === 'unavailable' ? { text: t(key), tone: 'error' } : { text: t(key) }
   })
-  const storageErrorText = (code: string) => decisionsHook().storageCleanup?.errorText(code) ?? ''
+  const storageErrorText = (code: string) => storageCleanupApi().errorText(code)
   watchResultCodes(storageNotes, (_id, code) => ({ text: storageErrorText(code), tone: 'error' }))
   watchResultCodes(storageRecheckErrors, (_id, code) => ({ text: storageErrorText(code), tone: 'error' }))
   watchResultCodes(identityNotes, (_id, code) => ({ text: machineIdentityErrorText(new MachineIdentityError(code)), tone: 'error' }))

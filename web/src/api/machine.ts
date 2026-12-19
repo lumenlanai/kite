@@ -176,10 +176,28 @@ export async function removeCustomAgent(machineId: string, id: string): Promise<
 // removeMachine 永久移除机器（DELETE /v1/machines/:id）。
 // purgeArchives：默认 false = 保留历史归档（用户资产）；确认框勾选「同时清除归档」→ true。
 // 经 guardedFetch：relay 操作密码门未过（401 op_password_required）→ 弹操作密码层 → 通过后重发本请求（删机高危）。
+/** 删电脑时勾选了清除：本账号这一组清除卡的卡号、条数与有效期（没有要确认的清除时没有这一项）。 */
+interface MachineArchivePurge {
+  decisionId: string
+  archives: number
+  expiresAt: string
+}
+
+export interface RemovedMachine {
+  uninstallHint: string
+  archivePurge?: MachineArchivePurge
+  /** 这台电脑上属于其他账号的归档条数，由他们各自确认。 */
+  archivesOtherAccounts?: number
+}
+
 export async function removeMachine(
   id: string,
   purgeArchives = false,
-): Promise<{ uninstallHint: string }> {
+): Promise<RemovedMachine> {
+  // 仅本地调试页（视觉门用）：没有真服务端，勾选清除时回一组示例，弹框按它画「还差一步」。
+  if (import.meta.env.DEV && config.mock) {
+    return { uninstallHint: 'kite-daemon service uninstall', ...(purgeArchives ? { archivePurge: { decisionId: 'sc_mock', archives: 101, expiresAt: new Date(Date.now() + 86_400_000).toISOString() }, archivesOtherAccounts: 2 } : {}) }
+  }
   const qs = purgeArchives ? '?purgeArchives=true' : ''
   const resp = await guardedFetch(async () => {
     const token = await accessToken()
@@ -192,8 +210,13 @@ export async function removeMachine(
     const text = await resp.text().catch(() => '')
     throw new Error(humanizeError(text, t('err.machine.remove', { status: resp.status })))
   }
-  const body = (await resp.json().catch(() => ({}))) as { uninstallHint?: string }
-  return { uninstallHint: body.uninstallHint || 'kite-daemon service uninstall' }
+  const body = (await resp.json().catch(() => ({}))) as { uninstallHint?: string; archivePurge?: MachineArchivePurge; archivesOtherAccounts?: number }
+  const purge = body.archivePurge
+  return {
+    uninstallHint: body.uninstallHint || 'kite-daemon service uninstall',
+    ...(purge?.decisionId && purge.archives > 0 ? { archivePurge: purge } : {}),
+    ...(body.archivesOtherAccounts ? { archivesOtherAccounts: body.archivesOtherAccounts } : {}),
+  }
 }
 
 // rescanAgents 远程触发该机 daemon 重新探测本机 agent（
