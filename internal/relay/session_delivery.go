@@ -903,7 +903,6 @@ func (a *App) holdDeliveryForTurn(ctx context.Context, d *sessionDelivery, s Ses
 	}
 	a.broadcastDeliveryResult(*d, wire.TermDelivered{SessionID: d.SessionID, DeliveryID: d.DeliveryID, Outcome: d.Outcome, Reason: d.Reason})
 	a.emitDeliveryEvent(*d)
-	a.wakeWaitEventsForUserDelivery(*d)
 }
 
 // failDeliveryAs 把这条送达落到终态失败（原文保留，可按 replaces 重发）。

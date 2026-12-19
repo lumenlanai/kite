@@ -252,7 +252,7 @@ func (l *RelayLink) ActionCall(
 // 它们断线时结果未知，照旧等到上限，免得调用方以为没做而重做一遍。
 func actionCallResetOnDrop(method string) bool {
 	switch method {
-	case sessiontools.MethodWaitEvents, "kite_list_member_events", actionMethodWaitInbox,
+	case actionMethodWaitInbox,
 		wire.MethodConversationToolsList, wire.MethodMCPServicesList, actionMethodIdentity:
 		return true
 	}
@@ -323,9 +323,6 @@ func actionCallWaitCap(method string) time.Duration {
 		return actionInboxWaitInitiateCap
 	case sessiontools.GroupWait:
 		return sessiontools.WaitEventsRemoteMax + 30*time.Second
-	case sessiontools.MethodWaitEvents, "kite_list_member_events":
-		// wait_events：relay 最多等 9 分钟，到点返回 timedOut 与续等游标。
-		return sessiontools.WaitEventsLocalMax + 30*time.Second
 	}
 	return actionToolInitiateCap
 }

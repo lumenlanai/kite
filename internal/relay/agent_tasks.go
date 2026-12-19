@@ -191,7 +191,7 @@ func (a *App) taskSessions(taskID string) []Session {
 	return out
 }
 
-// sessionLedBy 回答「这个会话是不是 caller 此刻主持的任务里的对话」（wait_events 默认范围用）：
+// sessionLedBy 回答「这个会话是不是 caller 此刻主持的任务里的对话」（成员事件的默认可见范围用）：
 // 交接之后，任务对话的事件要叫醒**新的**主对话，而派发记录上写的还是原来那个。
 func (a *App) sessionLedBy(sessionID, caller string) bool {
 	if sessionID == "" || caller == "" || sessionID == caller {

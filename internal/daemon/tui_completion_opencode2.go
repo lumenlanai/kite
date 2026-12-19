@@ -77,6 +77,7 @@ const armed = new Set()
 const settled = new Map()
 const lastEffective = new Map()
 const lastState = new Map()
+const usageSteps = new Map()
 // Same rule as wire.EffortValueValid: starts with a lowercase letter or digit, only lowercase letters, digits, _ and -, at most 32.
 const validEffort = (value) => typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(value)
 
@@ -375,6 +376,16 @@ export default {
       for await (const ev of ctx.event.subscribe({ signal: abort.signal })) {
         const d = ev.data || {}
         const sessionID = d.sessionID || (d.form && d.form.sessionID) || ""
+        // Usage of every model call, child sessions included: one session.step.ended per step, keyed by message id and step number.
+        if (ev.type === "session.step.ended" && sessionID && d.tokens && typeof d.tokens === "object") {
+          const messageID = typeof d.assistantMessageID === "string" ? d.assistantMessageID : ""
+          const stepKey = sessionID + "/" + messageID
+          const step = (usageSteps.get(stepKey) || 0) + 1
+          usageSteps.set(stepKey, step)
+          if (usageSteps.size > 4096) usageSteps.delete(usageSteps.keys().next().value)
+          const model = await readSessionModel(ctx, sessionID)
+          toBridge({ kind: "usage", sessionID, messageID, step, model: model || undefined, cost: typeof d.cost === "number" ? d.cost : undefined, tokens: d.tokens, at: Date.now() })
+        }
         if (sessionID && (ev.type.startsWith("session.") || ev.type.startsWith("permission.") || ev.type.startsWith("form.")) && await isRoot(sessionID)) {
           await announceRoot(sessionID)
           const event = { type: ev.type, data: d, at: Date.now() }

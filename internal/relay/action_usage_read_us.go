@@ -80,6 +80,7 @@ func usageSummaryFactUS(s actionUsageSummaryUS) (actionUsageFact, bool) {
 			Usage: &wire.Usage{InputTokens: total.Tokens.Input, OutputTokens: total.Tokens.Output,
 				CacheReadTokens: total.Tokens.CacheRead, CacheCreationTokens: total.Tokens.CacheWrite},
 			EstimatedUSD: total.EstimatedUSD},
+		Models: usageagg.CloneModelTotals(total.Models), FirstAt: total.FirstAt, LastAt: total.LastAt,
 	}, true
 }
 
@@ -96,7 +97,7 @@ func mergeUsageFactsUS(legacy []actionUsageFact, rows []actionUsageSummaryUS) []
 		if u := f.Event.Usage; u != nil {
 			tokens = wire.UsageTokens{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadTokens, CacheWrite: u.CacheCreationTokens}
 		}
-		segments[k] = append(segments[k], usageagg.Segment{Epoch: "legacy", Revision: 1, Coverage: "partial", Tokens: tokens, Messages: int64(f.MessageCount), EstimatedUSD: f.Event.EstimatedUSD, FirstAt: f.Event.At, LastAt: f.Event.At})
+		segments[k] = append(segments[k], usageagg.Segment{Epoch: "legacy", Revision: 1, Coverage: "partial", Tokens: tokens, Messages: int64(f.MessageCount), EstimatedUSD: f.Event.EstimatedUSD, Models: f.Models, FirstAt: f.Event.At, LastAt: f.Event.At})
 	}
 	for _, row := range rows {
 		f, ok := usageSummaryFactUS(row)
@@ -128,6 +129,10 @@ func mergeUsageFactsUS(legacy []actionUsageFact, rows []actionUsageSummaryUS) []
 			s, _ := usageagg.MergeSegments(segments[k])
 			f.Event.Usage = &wire.Usage{InputTokens: s.Tokens.Input, OutputTokens: s.Tokens.Output, CacheReadTokens: s.Tokens.CacheRead, CacheCreationTokens: s.Tokens.CacheWrite}
 			f.Event.EstimatedUSD, f.MessageCount = s.EstimatedUSD, int(s.Messages)
+			f.Models, f.FirstAt, f.LastAt = usageagg.CloneModelTotals(s.Models), s.FirstAt, s.LastAt
+		}
+		if f.FirstAt.IsZero() {
+			f.FirstAt, f.LastAt = f.Event.At, f.Event.At
 		}
 		out = append(out, f)
 	}

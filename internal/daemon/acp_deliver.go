@@ -260,6 +260,7 @@ func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 	err := pd.Wait(context.Background(), &result)
 	s.flushOutputPumps()
 	s.mu.Lock()
+	dshUsage := s.dshUsageReadLocked()
 	defer func() {
 		shapes := s.shapeBacklog
 		s.shapeBacklog = nil
@@ -267,6 +268,8 @@ func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 		for _, c := range shapes {
 			s.reportShape(c)
 		}
+		// DSH 一轮结束（成功或出错）都读一次它自己的累计用量；文件读写不占会话锁。
+		dshUsage.emit(s)
 	}()
 	if s.state == dshClosed {
 		return
@@ -293,9 +296,11 @@ func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 		read, hasRead := usage["cachedReadTokens"]
 		write, hasWrite := usage["cachedWriteTokens"]
 		if hasInput || hasOutput || hasRead || hasWrite {
+			// thoughtTokens 已含在 outputTokens 里（agy 实录：totalTokens = input + cachedRead + output）。
 			turnUsage = &wire.Usage{
 				InputTokens: max(0, input), OutputTokens: max(0, output),
 				CacheReadTokens: max(0, read), CacheCreationTokens: max(0, write),
+				ReasoningTokens: min(max(0, usage["thoughtTokens"]), max(0, output)),
 			}
 		}
 		fields := make(map[string]any, len(usage))
@@ -306,6 +311,9 @@ func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 			}
 		}
 		s.rec.add(s.clock.Now(), "usage", fields)
+	}
+	if turnUsage != nil {
+		dshUsage = nil // 应答自己带了用量就以它为准（经 daemon.turn 入账），不再读累计，免得同一轮记两次
 	}
 	sequence, _ := pd.Received()
 	s.settlePromptLocked(it, result.StopReason, turnUsage, rpcErr, sequence)
@@ -562,6 +570,7 @@ func (s *acpSession) closeTurnLocked(state, endReason string) {
 		SessionID: s.id, RunID: s.turn.runID, Generation: s.turn.item.cmd.Generation,
 		Kind: kind, Source: "vendor", Code: code, Text: message, Failure: failure,
 		Usage: s.turn.usage, At: s.clock.Now().UTC(), transport: wire.SessionTransportACP,
+		usageModel: s.modelRawLocked(),
 	})
 	s.turn = nil
 }

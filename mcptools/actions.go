@@ -281,7 +281,7 @@ func ActionCreateTools() []Tool {
 			Annotations: Mutating(),
 			Description: "会话（工具里叫 action）：调整一个会话「最多同时几个成员」（1–20，新建会话默认 10；在跑的成员数达到上限，start_session 会得到 action_concurrency_full 被拒，成员结束或被收起后名额自动还回来）。" +
 				"**调低立即生效**（status=updated，在跑的成员不受影响，只是暂时不能再开）；**调高只有用户本人能点头**：返回 status=user_decision_required 与 decisionId，已经转成一条给用户的决定，" +
-				"用 wait_events（decisionIds）或 get_decision 等结果，用户同意才生效，别重复提交、也别换个参数再试一遍绕过。" +
+				agenttext.T(agenttext.ZH, "action.tool.concurrency_decision", nil) +
 				"只有这个会话当前的主持、或派出这个会话的对话 / 凭据能调用。maxConcurrent 等于现状返回 unchanged。actionId 不填 = 你自己所在的会话。",
 			InputSchema: obj(map[string]any{
 				"actionId": str(64), "maxConcurrent": map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "description": "想要的同时在跑成员数上限。"},
@@ -314,7 +314,7 @@ func ActionCreateTools() []Tool {
 			Annotations: Mutating(),
 			Description: "会话（工具里叫 action）：改账号的「新会话默认设置」，只影响之后第一次启动的会话。expectedRevision 取自 get_action_defaults（从没设过就是 0），读到之后别处改过返回 defaults_conflict，重新读再改；idempotencyKey 必填，同一个键重放回同一个结果。" +
 				"只收紧的修改（调低或不改 maxConcurrent、approvalMode=ask 改回逐个问）直接生效，返回 status=updated 与新的 defaults。放宽（approvalMode=auto 改成不逐个问、把 maxConcurrent 调高）只有用户本人能点头：返回 status=user_decision_required 与 decisionId，已经转成用户「等你决定」里的一条；" +
-				"一次调用里只要有一项放宽，整份都等用户，同意前一项都不写，拒绝或到期保持原样。用 wait_events（decisionIds）或 get_decision 等结果。不要换个键或参数重复申请。",
+				agenttext.T(agenttext.ZH, "action.tool.defaults_decision", nil),
 			InputSchema: obj(map[string]any{
 				"expectedRevision": map[string]any{"type": "integer", "minimum": 0},
 				"approvalMode":     map[string]any{"type": "string", "enum": []string{"ask", "auto"}},

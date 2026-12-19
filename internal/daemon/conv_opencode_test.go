@@ -171,6 +171,17 @@ func TestOpenCodeBridge(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sup := NewProcSupervisor(ctx, &Config{Archive: true}, func(wire.Frame) {}, nil, zap.NewNop())
+	usageFrames := make(chan wire.SessionUsage, 8)
+	sup.SetCriticalEmitter(func(f wire.Frame) bool {
+		var v wire.SessionUsage
+		if f.Type == wire.TypeSessionUsage && f.Decode(&v) == nil && v.Source == wire.UsageSourceOpenCodePlugin {
+			select {
+			case usageFrames <- v:
+			default:
+			}
+		}
+		return true
+	})
 	sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
 	link := &RelayLink{ctx: ctx, cfg: sup.cfg, sup: sup, log: zap.NewNop(), send: make(chan linkItem, 64), remote: newRemoteInitiator()}
 	sup.convLink = link
@@ -334,6 +345,24 @@ func TestOpenCodeBridge(t *testing.T) {
 			o := realOpenCodeOptions(sup, sid)
 			return o.Model == "opencode/deepseek-v4.1-flash-free" && o.Effort == "high" && o.Source == wire.RuntimeSourceReadback && o.ModelUnknown == "" && o.EffortUnknown == ""
 		})
+	})
+
+	t.Run("每次模型调用的用量带模型记账，推理并进输出", func(t *testing.T) {
+		// 插件转出的一行：tokens 与 cost 原样取自 testdata 里 2.2.6 的 session.step.ended。
+		step := `{"kind":"usage","sessionID":"` + native + `","messageID":"msg_1bf49fae9001Pvxma4fX78f1Go","step":1,"model":{"providerID":"opencode","id":"deepseek-v4.1-flash-free"},"cost":0,` +
+			`"tokens":{"input":624,"output":7,"reasoning":30,"cache":{"read":7424,"write":0}},"at":1794210660827}`
+		_, _ = conn.Write([]byte(step + "\n"))
+		var got wire.SessionUsage
+		select {
+		case got = <-usageFrames:
+		case <-time.After(5 * time.Second):
+			t.Fatal("插件转出的用量没有记账")
+		}
+		want := wire.Usage{InputTokens: 624, OutputTokens: 37, CacheReadTokens: 7424, ReasoningTokens: 30}
+		if got.SessionID != sid || got.Source != wire.UsageSourceOpenCodePlugin || got.Kind != "message" || got.Model != "opencode/deepseek-v4.1-flash-free" ||
+			got.EventID != "oc:"+native+":msg_1bf49fae9001Pvxma4fX78f1Go:1" || got.Usage == nil || *got.Usage != want || got.EstimatedUSD == nil || *got.EstimatedUSD != 0 {
+			t.Fatalf("OpenCode 用量：%+v usage=%+v", got, got.Usage)
+		}
 	})
 
 	t.Run("换模型只认读回", func(t *testing.T) {

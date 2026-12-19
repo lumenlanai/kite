@@ -25,6 +25,10 @@ type actionUsageFact struct {
 	LaneKey      string            `json:"laneKey,omitempty"`
 	Scope        string            `json:"scope"`
 	Event        wire.SessionUsage `json:"event"`
+	// Models 是按模型分开的累计；FirstAt / LastAt 是这条原生会话用量的起止（汇总按时间段取数用）。
+	Models  []wire.UsageModelTotal `json:"models,omitempty"`
+	FirstAt time.Time              `json:"firstAt,omitzero"`
+	LastAt  time.Time              `json:"lastAt,omitzero"`
 }
 
 type actionCarrierFact struct {
@@ -35,6 +39,7 @@ type actionCarrierFact struct {
 	Vendor    string    `json:"vendor,omitempty"`
 	Model     string    `json:"model,omitempty"`
 	Effort    string    `json:"effort,omitempty"`
+	Tier      string    `json:"tier,omitempty"` // 承载档位（会话开始时定下的派活档）
 	MachineID string    `json:"machineId"`
 	At        time.Time `json:"at"`
 	Kind      string    `json:"kind"`
@@ -45,7 +50,7 @@ func validNativeUsage(v wire.SessionUsage) bool {
 		return false
 	}
 	switch v.Source {
-	case "codex.rollout", "claude.transcript", "claude.statusline", "native.context", "daemon.turn":
+	case "codex.rollout", "claude.transcript", "claude.statusline", "native.context", "daemon.turn", wire.UsageSourceDSHProjCache, wire.UsageSourceOpenCodePlugin:
 	default:
 		return false
 	}
@@ -54,7 +59,7 @@ func validNativeUsage(v wire.SessionUsage) bool {
 		if v.Usage == nil {
 			return false
 		}
-		for _, n := range []int64{v.Usage.InputTokens, v.Usage.OutputTokens, v.Usage.CacheReadTokens, v.Usage.CacheCreationTokens} {
+		for _, n := range []int64{v.Usage.InputTokens, v.Usage.OutputTokens, v.Usage.CacheReadTokens, v.Usage.CacheCreationTokens, v.Usage.ReasoningTokens} {
 			if n < 0 || n > 1e15 {
 				return false
 			}
@@ -71,7 +76,9 @@ func validNativeUsage(v wire.SessionUsage) bool {
 		return false
 	}
 	// A source has one counter model; arbitrary mixtures cannot be double counted.
-	return v.Kind == "message" && (v.Source == "claude.transcript" || v.Source == "daemon.turn") || v.Kind == "cumulative" && v.Source == "codex.rollout" || v.Kind == "cost" && v.Source == "claude.statusline" || v.Kind == "context" && v.Source == "native.context"
+	// codex 现按调用记（message）；更早的 daemon 仍发累计（cumulative）。
+	return v.Kind == "message" && (v.Source == "claude.transcript" || v.Source == "daemon.turn" || v.Source == "codex.rollout" || v.Source == wire.UsageSourceOpenCodePlugin) ||
+		v.Kind == "cumulative" && (v.Source == "codex.rollout" || v.Source == wire.UsageSourceDSHProjCache) || v.Kind == "cost" && v.Source == "claude.statusline" || v.Kind == "context" && v.Source == "native.context"
 }
 
 func (a *App) notifyContextPressure(t AgentTask, s Session, v wire.SessionUsage) error {
@@ -106,7 +113,7 @@ func (a *App) recordActionCarrier(ctx context.Context, s Session, kind, key stri
 		at = time.Now().UTC()
 	}
 	s = applySessionModelView(s)
-	fact := actionCarrierFact{LaneKey: s.TaskLane, SessionID: s.ID, Agent: s.Agent, Vendor: s.Vendor, Model: s.Model, Effort: s.Effort, MachineID: s.MachineID, Kind: kind, At: at}
+	fact := actionCarrierFact{LaneKey: s.TaskLane, SessionID: s.ID, Agent: s.Agent, Vendor: s.Vendor, Model: s.Model, Effort: s.Effort, Tier: sessionTier(s), MachineID: s.MachineID, Kind: kind, At: at}
 	if len(resumed) > 0 {
 		fact.Resumed = resumed[0]
 	}
@@ -297,4 +304,11 @@ func (a *App) noteActionTelemetryFailure(err error) {
 	}
 	Metrics().actionTelemetryFailures.Inc()
 	a.log.Warn("relay: best-effort action telemetry dropped", zap.Error(err))
+}
+
+func sessionTier(s Session) string {
+	if s.RuntimeOptions == nil {
+		return ""
+	}
+	return s.RuntimeOptions.Tier
 }
