@@ -166,6 +166,7 @@ try {
         return { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1), overflow: e.scrollWidth - e.clientWidth }
       }, scSel)
       await page.evaluate((c) => window.__KITE_MOCK_PUSH_DECISION__(c), storageCard(new Date().toISOString()))
+      await page.waitForTimeout(1500)
       const scShown = await showCard(page, 'storage_cleanup')
       check(scShown, `${label}: 没找到 storage_cleanup 卡`)
       const storage = {}
