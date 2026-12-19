@@ -12,8 +12,8 @@ import (
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
-// wait_events_cli.go —— `kite-daemon wait-events` 已下线（v0.49.10）：成员与协理路的进展由云鸢直接推送进收件对话，
-// 不再有同步阻塞的等待。照旧习惯调用的立即以退出码 2 结束，标准错误打印一句指向推送的提示（v0.52.0 删除）。
+// wait_events_cli.go —— `kite-daemon wait-events` 已下线：成员与协理路的进展由云鸢直接推送进收件对话，
+// 不再有同步阻塞的等待。照旧习惯调用的立即以退出码 2 结束，标准错误打印一句指向推送的提示。
 
 const (
 	waitEventsSessionEnv = daemonext.SessionIDEnv

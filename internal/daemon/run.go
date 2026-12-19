@@ -508,7 +508,7 @@ func runSubcommand(args []string) (int, bool) {
 		// claude 状态栏命令的短命旁听：记下上下文用量，再把同一份输入交给用户自己的状态栏命令。
 		return runStatuslineTap(args[1:]), true
 	case "wait-events":
-		// 已下线（v0.49.10）：不再列在帮助里；照旧调用的立即退出并提示改用推送（v0.52.0 删除）。
+		// 已下线：不再列在帮助里；照旧调用的立即退出并提示改用推送。
 		return runWaitEvents(args[1:], os.Stdout, os.Stderr), true
 	case "tui-event":
 		// agent 官方 hook/notify 的短命本机桥：只向当前会话私有 0600 文件追加

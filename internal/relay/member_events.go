@@ -95,7 +95,7 @@ func (a *App) agentListMemberEvents(ctx context.Context, c agentCredential, raw 
 		cursor = oldest - 1
 		reset = p.Cursor != ""
 	}
-	// 等待已下线（v0.49.10）：wait_seconds 照收、不再阻塞，读到的就是此刻的；进展由云鸢推送进对话。
+	// 等待已下线：wait_seconds 照收、不再阻塞，读到的就是此刻的；进展由云鸢推送进对话。
 	matched := []AgentEvent{}
 	for {
 		page, err := a.agentEvents.ListAgentEvents(ctx, c.Owner, cursor, 200)

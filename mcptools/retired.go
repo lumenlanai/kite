@@ -6,7 +6,7 @@ import "github.com/lumenlanai/kite/kit/agenttext"
 const ErrToolRetired = "tool_retired"
 
 // waitRetiredHint 给照旧习惯调用等待工具的智能体：立即返回，告诉它进展会被推送、要看状态用哪些查询。
-// 这句提示与 RetiredToolError 在 v0.52.0 删除（在线的智能体都已拿到不含等待工具的 Skill 之后）。
+// 这句提示与 RetiredToolError 在在线的智能体都已拿到不含等待工具的 Skill 之后删除。
 var waitRetiredHint = agenttext.T(agenttext.ZH, "tool.wait_events.retired", nil)
 
 // RetiredReadTools 是替代等待的查询工具。

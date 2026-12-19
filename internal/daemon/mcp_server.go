@@ -1947,7 +1947,7 @@ func (s *mcpServer) handleToolsCall(ctx context.Context, req rpcRequest) ([]byte
 	return s.handleLocalArgumentCall(ctx, req)
 }
 
-// retiredToolResult 是已下线工具被照旧调用时的回答：错误文本 + structuredContent 里的结构化原因（v0.52.0 删除）。
+// retiredToolResult 是已下线工具被照旧调用时的回答：错误文本 + structuredContent 里的结构化原因（在线的智能体都拿到不含等待工具的 Skill 后删除）。
 func retiredToolResult(name string) toolResult {
 	retired := &sessiontools.RetiredToolError{Tool: name}
 	result := textResult(retired.Error(), true)
@@ -1993,7 +1993,7 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	if p.Name == "kite_confirm_storage_cleanup" {
 		return s.encode(req.ID, textResult("storage_confirm_requires_user", true), nil)
 	}
-	if p.Name == sessiontools.WaitEvents { // 已下线（v0.49.10）：就地回指向推送的结构化提示，不转给 relay、不阻塞
+	if p.Name == sessiontools.WaitEvents { // 已下线：就地回指向推送的结构化提示，不转给 relay、不阻塞
 		return s.encode(req.ID, retiredToolResult(p.Name), nil)
 	}
 	// ⑥ MCP 参数守卫：参数里带了交给会话的值（任一变形）就不发出——任何工具都一样，

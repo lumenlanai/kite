@@ -391,7 +391,7 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 		return nil, storageErr("storage_confirm_requires_user")
 	}
 	if name == sessiontools.WaitEvents {
-		// 已下线（v0.49.10）：不在任何清单里；照旧习惯按名字调用的立即拿到指向推送的结构化提示，不阻塞。
+		// 已下线：不在任何清单里；照旧习惯按名字调用的立即拿到指向推送的结构化提示，不阻塞。
 		return nil, sessiontools.WaitEventsRetired()
 	}
 	tool := a.contributedTools[name]

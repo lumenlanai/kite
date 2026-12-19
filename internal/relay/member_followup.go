@@ -26,7 +26,7 @@ import (
 //
 //   - 旧 daemon 上的 Claude Code：每 memberFollowupPoll 读一次终端快照的输出序号。序号前进过（它又动了）、
 //     随后静止满 memberFollowupQuiet（停下了），补一条 session.idle（outcome，detail.reason=inferred）。
-//   - 结束时还有后台在跑：看这个对话此刻的后台计数（Session.BackgroundShells，WAKE v0.49.10）——
+//   - 结束时还有后台在跑：看这个对话此刻的后台计数（Session.BackgroundShells）——
 //     计数曾大于 0、现在清零，没开新一轮、屏幕静 memberFollowupQuiet，补一条 session.idle（reason=background_done，
 //     按「这一轮做完了」写）；后台一直在跑，满 memberBackgroundQuietAfter（60 分钟）仍没有新事件、没开新一轮、
 //     屏幕静止，才判卡住，补一条 session.idle（reason=background_quiet，带当时的后台清单）。都只补一次。

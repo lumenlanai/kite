@@ -30,7 +30,7 @@ const (
 	RetryDecision = "kite_retry_decision"
 	// NotifyUser 给用户发一条进展 / 完成 / 卡住通知（进通知中心并推到手机锁屏）。
 	NotifyUser = "kite_notify_user"
-	// WaitEvents 已下线（v0.49.10）：只留名字，按名字调用立即回 RetiredToolError（提示在 v0.52.0 删除）。
+	// WaitEvents 已下线：只留名字，按名字调用立即回 RetiredToolError。
 	WaitEvents = "kite_wait_events"
 	// HandoffTask 把陪同行动的主对话交给另一个对话：主对话上下文太长时用。
 	HandoffTask = "kite_handoff_task"
@@ -177,7 +177,7 @@ const (
 )
 
 // LoopTools 返回这一组工具的定义。remote=true 给远程 MCP，false 给会话内本地 MCP。
-// 等事件的 kite_wait_events 已下线（v0.49.10）：不在清单里，按名字调用回 RetiredToolError。
+// 等事件的 kite_wait_events 已下线：不在清单里，按名字调用回 RetiredToolError。
 func LoopTools(remote bool, extraKinds ...string) []Tool {
 	str := func(max int) map[string]any { return map[string]any{"type": "string", "maxLength": max} }
 	obj := func(props map[string]any, required ...string) map[string]any {

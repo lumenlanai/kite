@@ -9,7 +9,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// member_notice_recheck.go —— 成员提醒送出前的三件事（WAKE，v0.49.10）：
+// member_notice_recheck.go —— 成员提醒送出前的三件事：
 //
 //  1. 收件人只有一个算法（noticeRecipientOf）：协理路事件按路找，凭据交审按行动此刻的主持，其余跟成员当下的
 //     唯一收件方。收集、发送、回执三处都用它——不再出现「收进队列时算一个、发送时又算另一个」。
