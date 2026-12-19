@@ -574,11 +574,14 @@ func TestUsageCheckpointWaitsFiftyMinutesAndNeverRegresses(t *testing.T) {
 	f.assertSQL(t, "native-checkpoint", 1, 2, false, want)
 
 	// 会话收尾时还在跑的成员：汇总在会话结束之后才到，但用量开始于结束之前，照收（此前整份丢弃）。
-	if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE agent_tasks SET ended_at=? WHERE id=?", f.firstAt.Add(time.Minute), f.taskID); err != nil {
+	if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE agent_tasks SET ended_at=?, history_at=? WHERE id=?", f.firstAt.Add(time.Minute), f.firstAt.Add(time.Minute), f.taskID); err != nil {
 		t.Fatal(err)
 	}
 	f.app.invalidateTaskCA2(f.taskID)
-	f.reliable(t, f.summary(t, "sMember", "native-late", 40, 41, 1))
+	late := f.taskID + "-late" // 自己的会话：送达序号不和别的用例共用的 sMember 撞
+	seedTUISession(t, f.app, "m1", late, "codex")
+	sessionMutationOK(f.app.sessions.SetTask(late, f.taskID, taskRoleMember))
+	f.reliable(t, f.summary(t, late, "native-late", 40, 41, 1))
 	f.assertSQL(t, "native-late", 1, 41, true, wire.UsageTokens{Input: 680, Output: 200, CacheRead: 120, CacheWrite: 80})
 }
 
@@ -631,15 +634,16 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.app.invalidateTaskCA2(taskB)
+	own := taskA + "-" // 会话名带本用例的会话编号，送达序号不和别的用例撞
 	half := 0.5
 	for _, sample := range []struct {
 		id, vendor, task, source string
 		model                    wire.UsageModelTotal
 		cliUSD                   *float64
 	}{
-		{"uA1", "codex", taskA, "codex.rollout", wire.UsageModelTotal{Model: "gpt-6.2-sol", Tokens: wire.UsageTokens{Input: 1_000_000, Output: 100_000}, Calls: 2}, nil},
-		{"uA2", "opencode", taskA, wire.UsageSourceOpenCodePlugin, wire.UsageModelTotal{Model: "opencode/mystery-model", Tokens: wire.UsageTokens{Input: 500, Output: 10}, Calls: 1, CLIUSD: &half}, &half},
-		{"uB1", "claude-code", taskB, "claude.transcript", wire.UsageModelTotal{Model: "claude-sonnet-5-5", Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, CacheWrite: 1_000_000}, Calls: 3}, nil},
+		{own + "uA1", "codex", taskA, "codex.rollout", wire.UsageModelTotal{Model: "gpt-6.2-sol", Tokens: wire.UsageTokens{Input: 1_000_000, Output: 100_000}, Calls: 2}, nil},
+		{own + "uA2", "opencode", taskA, wire.UsageSourceOpenCodePlugin, wire.UsageModelTotal{Model: "opencode/mystery-model", Tokens: wire.UsageTokens{Input: 500, Output: 10}, Calls: 1, CLIUSD: &half}, &half},
+		{own + "uB1", "claude-code", taskB, "claude.transcript", wire.UsageModelTotal{Model: "claude-sonnet-5-5", Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, CacheWrite: 1_000_000}, Calls: 3}, nil},
 	} {
 		seedTUISession(t, f.app, "m1", sample.id, sample.vendor)
 		sessionMutationOK(f.app.sessions.SetTask(sample.id, sample.task, taskRoleMember))
@@ -648,7 +652,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		report.Models = []wire.UsageModelTotal{sample.model}
 		f.reliable(t, reliableFrame(t, wire.TypeSessionUsageSummary, report, "usage-report-"+sample.id, 1))
 	}
-	seedTUISession(t, f.app, "m1", "uSolo", "claude-code")
+	seedTUISession(t, f.app, "m1", own+"uSolo", "claude-code")
 
 	call := func(caller agentCredential, args map[string]any) (usageReport, error) {
 		t.Helper()
@@ -672,7 +676,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 	}
 	near := func(p *float64, want float64) bool { return p != nil && math.Abs(*p-want) < 1e-9 }
 	user := agentCredential{ID: "usage-fixture", Owner: "userA", Scopes: agentScopes}
-	for _, caller := range []agentCredential{user, localSessionAgent("userA", "uSolo")} {
+	for _, caller := range []agentCredential{user, localSessionAgent("userA", own+"uSolo")} {
 		r, err := call(caller, map[string]any{"groupBy": []string{"action"}, "limit": 200})
 		if err != nil {
 			t.Fatal(err)
@@ -688,7 +692,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		}
 	}
 
-	member := localSessionAgent("userA", "uA1")
+	member := localSessionAgent("userA", own+"uA1")
 	r, err := call(member, map[string]any{"groupBy": []string{"model"}})
 	if err != nil {
 		t.Fatal(err)

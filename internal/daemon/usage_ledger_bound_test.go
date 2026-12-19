@@ -174,6 +174,7 @@ func TestACPTurnUsageEntersLedger(t *testing.T) {
 			}
 			link := newDMTestLink(t)
 			link.dmUsage.summaryCap.Store(true)
+			link.dmUsage.modelsCap.Store(tc.before == "") // 第二种情形模拟还不认得新来源的 relay
 			rig := newSendNowRig(t, "deepseek-harness", "0.0.1", dshHooks{})
 			rig.link.sup.emitCritical = link.emitCritical
 			rig.s.mu.Lock()

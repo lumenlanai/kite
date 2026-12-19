@@ -76,7 +76,7 @@ func validNativeUsage(v wire.SessionUsage) bool {
 		return false
 	}
 	// A source has one counter model; arbitrary mixtures cannot be double counted.
-	// codex 自 v0.49.10 起按调用记（message）；旧 daemon 仍发累计（cumulative）。
+	// codex 现按调用记（message）；更早的 daemon 仍发累计（cumulative）。
 	return v.Kind == "message" && (v.Source == "claude.transcript" || v.Source == "daemon.turn" || v.Source == "codex.rollout" || v.Source == wire.UsageSourceOpenCodePlugin) ||
 		v.Kind == "cumulative" && (v.Source == "codex.rollout" || v.Source == wire.UsageSourceDSHProjCache) || v.Kind == "cost" && v.Source == "claude.statusline" || v.Kind == "context" && v.Source == "native.context"
 }

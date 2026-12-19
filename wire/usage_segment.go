@@ -34,3 +34,21 @@ type UsageSegment struct {
 	Certain       bool   `json:"certain"`
 	Reason        string `json:"reason,omitempty"` // 不确定的原因，取 UsageSegment* 常量
 }
+
+// CapSessionUsageModels：relay 收按模型分桶的用量，以及 dsh.projcache / opencode.plugin 两个来源。
+const CapSessionUsageModels = "session.usage-models.v1"
+
+// UsageModelTotal 是一条原生会话里某个模型名下的累计用量（四个桶互斥，推理只是输出的子项）。
+// Model 为空表示模型未知。Calls 是模型调用次数，Turns 是只能按轮拿到用量的家（ACP）的轮数。
+// CLIUSD 是 CLI 自己报的金额（OpenCode），不是价目估算。
+type UsageModelTotal struct {
+	Model     string      `json:"model"`
+	Tokens    UsageTokens `json:"tokens"`
+	Reasoning int64       `json:"reasoning,omitempty"`
+	Calls     int64       `json:"calls,omitempty"`
+	Turns     int64       `json:"turns,omitempty"`
+	CLIUSD    *float64    `json:"cliUsd,omitempty"`
+}
+
+// UsageModelsMax 是一条用量记录里最多分开记的模型数，超出的并入 Model 为空的那一项。
+const UsageModelsMax = 8

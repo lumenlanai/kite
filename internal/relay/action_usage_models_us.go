@@ -14,8 +14,6 @@ import (
 // 金额以微美元存；"ku" 为 1 表示有 CLI 自报金额。
 const usageModelFieldPrefixUS = "m."
 
-var usageModelBucketsUS = []string{"i", "o", "r", "w", "x", "c", "t", "u", "ku"}
-
 func usageModelFieldUS(model, bucket string) string {
 	return usageModelFieldPrefixUS + base64.RawURLEncoding.EncodeToString([]byte(model)) + "." + bucket
 }

@@ -107,14 +107,21 @@ func parseUsageReportTime(s string, end bool) (time.Time, bool, error) {
 	return t.UTC(), true, nil
 }
 
-func (a *App) getUsageReport(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+// usageReportWindow 是解析好的时间段与翻页起点。
+type usageReportWindow struct {
+	from, to time.Time
+	offset   int
+}
+
+func parseUsageReportParams(raw json.RawMessage) (usageReportParams, usageReportWindow, error) {
 	var p usageReportParams
+	var w usageReportWindow
 	if jsonx.DecodeStrict(raw, &p) != nil || p.Limit < 0 || p.Limit > usageReportMaxLimit || len(p.GroupBy) > 3 {
-		return nil, errInvalidArguments
+		return p, w, errInvalidArguments
 	}
 	for i, d := range p.GroupBy {
 		if !slices.Contains(usageReportDimensions, d) || slices.Contains(p.GroupBy[:i], d) {
-			return nil, errInvalidArguments
+			return p, w, errInvalidArguments
 		}
 	}
 	if len(p.GroupBy) == 0 {
@@ -123,32 +130,41 @@ func (a *App) getUsageReport(ctx context.Context, c agentCredential, raw json.Ra
 	if p.Limit == 0 {
 		p.Limit = 50
 	}
-	offset := 0
 	if p.Cursor != "" {
 		n, err := strconv.Atoi(p.Cursor)
 		if err != nil || n < 0 {
-			return nil, errInvalidArguments
+			return p, w, errInvalidArguments
 		}
-		offset = n
+		w.offset = n
 	}
 	now := time.Now().UTC()
 	to, hasTo, err := parseUsageReportTime(p.To, true)
 	if err != nil {
-		return nil, err
+		return p, w, err
 	}
 	if !hasTo {
 		to = now
 	}
 	from, hasFrom, err := parseUsageReportTime(p.From, false)
 	if err != nil {
-		return nil, err
+		return p, w, err
 	}
 	if !hasFrom {
 		from = to.Add(-7 * 24 * time.Hour)
 	}
 	if !from.Before(to) || to.Sub(from) > usageReportMaxWindow {
-		return nil, errInvalidArguments
+		return p, w, errInvalidArguments
 	}
+	w.from, w.to = from, to
+	return p, w, nil
+}
+
+func (a *App) getUsageReport(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	p, w, err := parseUsageReportParams(raw)
+	if err != nil {
+		return nil, err
+	}
+	from, to := w.from, w.to
 	if a.tasks == nil || a.dossier == nil {
 		return nil, errors.New("request_unavailable")
 	}
@@ -223,13 +239,19 @@ func (a *App) getUsageReport(ctx context.Context, c agentCredential, raw json.Ra
 			}
 		}
 	}
+	out.finish(groups, usedPrices, w.offset, p.Limit, truncated)
+	return out, nil
+}
+
+// finish 排序、翻页，并写上用到的单价与说明。
+func (r *usageReport) finish(groups map[string]*usageReportRow, usedPrices map[string]usageprice.Row, offset, limit int, truncated bool) {
 	for _, row := range groups {
 		row.finish()
-		out.Rows = append(out.Rows, *row)
+		r.Rows = append(r.Rows, *row)
 	}
-	out.Total.finish()
-	sort.Slice(out.Rows, func(i, j int) bool {
-		x, y := out.Rows[i], out.Rows[j]
+	r.Total.finish()
+	sort.Slice(r.Rows, func(i, j int) bool {
+		x, y := r.Rows[i], r.Rows[j]
 		xv, yv := 0.0, 0.0
 		if x.EstimateUSD != nil {
 			xv = *x.EstimateUSD
@@ -244,21 +266,21 @@ func (a *App) getUsageReport(ctx context.Context, c agentCredential, raw json.Ra
 		if xt != yt {
 			return xt > yt
 		}
-		return strings.Join(groupValues(x.Group, p.GroupBy), "\x00") < strings.Join(groupValues(y.Group, p.GroupBy), "\x00")
+		return strings.Join(groupValues(x.Group, r.GroupBy), "\x00") < strings.Join(groupValues(y.Group, r.GroupBy), "\x00")
 	})
-	if offset > len(out.Rows) {
-		offset = len(out.Rows)
+	if offset > len(r.Rows) {
+		offset = len(r.Rows)
 	}
-	end := min(offset+p.Limit, len(out.Rows))
-	if end < len(out.Rows) {
-		out.NextCursor = strconv.Itoa(end)
+	end := min(offset+limit, len(r.Rows))
+	if end < len(r.Rows) {
+		r.NextCursor = strconv.Itoa(end)
 	}
-	out.Rows = out.Rows[offset:end]
-	for _, r := range usedPrices {
-		out.Prices = append(out.Prices, usageReportPrice{Model: r.Model, Input: r.Input, CacheRead: r.CacheRead, CacheWrite: r.CacheWrite, Output: r.Output, Source: r.Source, CheckedAt: r.CheckedAt, Note: r.Note})
+	r.Rows = r.Rows[offset:end]
+	for _, price := range usedPrices {
+		r.Prices = append(r.Prices, usageReportPrice{Model: price.Model, Input: price.Input, CacheRead: price.CacheRead, CacheWrite: price.CacheWrite, Output: price.Output, Source: price.Source, CheckedAt: price.CheckedAt, Note: price.Note})
 	}
-	sort.Slice(out.Prices, func(i, j int) bool { return out.Prices[i].Model < out.Prices[j].Model })
-	out.Notes = []string{
+	sort.Slice(r.Prices, func(i, j int) bool { return r.Prices[i].Model < r.Prices[j].Model })
+	r.Notes = []string{
 		agenttext.T(agenttext.ZH, "usage_report.note.estimate", nil),
 		agenttext.T(agenttext.ZH, "usage_report.note.unpriced", nil),
 		agenttext.T(agenttext.ZH, "usage_report.note.cli", nil),
@@ -266,9 +288,8 @@ func (a *App) getUsageReport(ctx context.Context, c agentCredential, raw json.Ra
 		agenttext.T(agenttext.ZH, "usage_report.note.tiers", nil),
 	}
 	if truncated {
-		out.Notes = append(out.Notes, agenttext.T(agenttext.ZH, "usage_report.note.truncated", agenttext.P{"limit": usageReportMaxActions}))
+		r.Notes = append(r.Notes, agenttext.T(agenttext.ZH, "usage_report.note.truncated", agenttext.P{"limit": usageReportMaxActions}))
 	}
-	return out, nil
 }
 
 func groupValues(g map[string]string, dims []string) []string {

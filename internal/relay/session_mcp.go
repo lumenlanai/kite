@@ -321,6 +321,8 @@ func (a *App) postSessionMCP(c *gin.Context) {
 			} else if id.IsDelegated() && (p.Name == sessiontools.CreateActionDraft || p.Name == sessiontools.LaunchAction) {
 				appCredential := agentCredential(a.delegatedPolicy.ActionCaller(id))
 				result, callErr = a.agentDossierTool(callCtx, appCredential, p.Name, p.Arguments)
+			} else if p.Name == sessiontools.GetUsageReport {
+				result, callErr = a.agentDossierTool(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor, Scopes: agentScopes}, p.Name, p.Arguments)
 			} else if sessiontools.IsContainer(p.Name) {
 				result, callErr = a.containerProduct.CallTool(callCtx, ext.AgentCaller{ID: "user:" + id.Actor, Owner: id.Actor, Scopes: agentScopes}, p.Name, p.Arguments, bearerToken(c.Request))
 			} else if sessiontools.IsAgentKey(p.Name) {
@@ -470,7 +472,18 @@ func (catalog relayToolCatalog) userSessionTools() []sessiontools.Tool {
 		tools = append(tools, sessiontools.BotTools()...)
 	}
 	tools = append(tools, sessiontools.PlanTools()...)
+	tools = append(tools, usageReportTools()...)
 	return append(tools, workbenchTools()...)
+}
+
+// usageReportTools：看花费只读，用户以本人身份直连时也能用，看本账号全部会话。
+func usageReportTools() []sessiontools.Tool {
+	for _, tool := range sessiontools.DossierTools() {
+		if tool.Name == sessiontools.GetUsageReport {
+			return []sessiontools.Tool{tool}
+		}
+	}
+	return nil
 }
 
 func appActionWriteTools() []sessiontools.Tool {

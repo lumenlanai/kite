@@ -3448,13 +3448,11 @@ type AgentRuntimeKeyFacts struct {
 
 // INF: daemon-only event delivery epoch and usage contracts.
 const (
-	CapDaemonOutboxEpoch    = "daemon.outbox-epoch.v1"
-	CapSessionContextNotice = "session.context-notice.v1"
-	CapSessionResumeModeV1  = "session.resume-mode.v1"
-	CapSessionRunCancelV1   = "session.run-cancel.v1"
-	CapSessionUsageSummary  = "session.usage-summary.v1"
-	// CapSessionUsageModels：relay 收按模型分桶的用量，以及 dsh.projcache / opencode.plugin 两个来源。
-	CapSessionUsageModels        = "session.usage-models.v1"
+	CapDaemonOutboxEpoch         = "daemon.outbox-epoch.v1"
+	CapSessionContextNotice      = "session.context-notice.v1"
+	CapSessionResumeModeV1       = "session.resume-mode.v1"
+	CapSessionRunCancelV1        = "session.run-cancel.v1"
+	CapSessionUsageSummary       = "session.usage-summary.v1"
 	TypeSessionUsageDelta   Type = "session.usage_delta"
 	TypeSessionUsageSummary Type = "session.usage_summary"
 	TypeSessionUsageResync  Type = "session.usage_resync"
@@ -3466,22 +3464,6 @@ type UsageTokens struct {
 	CacheRead  int64 `json:"cacheRead"`
 	CacheWrite int64 `json:"cacheWrite"`
 }
-
-// UsageModelTotal 是一条原生会话里某个模型名下的累计用量（四个桶互斥，推理只是输出的子项）。
-// Model 为空表示模型未知。Calls 是模型调用次数，Turns 是只能按轮拿到用量的家（ACP）的轮数。
-// CLIUSD 是 CLI 自己报的金额（OpenCode），不是价目估算。
-type UsageModelTotal struct {
-	Model     string      `json:"model"`
-	Tokens    UsageTokens `json:"tokens"`
-	Reasoning int64       `json:"reasoning,omitempty"`
-	Calls     int64       `json:"calls,omitempty"`
-	Turns     int64       `json:"turns,omitempty"`
-	CLIUSD    *float64    `json:"cliUsd,omitempty"`
-}
-
-// UsageModelsMax 是一条用量记录里最多分开记的模型数，超出的并入 Model 为空的那一项。
-const UsageModelsMax = 8
-
 type SessionUsageReport struct {
 	SessionID       string      `json:"sessionId"`
 	NativeSessionID string      `json:"nativeSessionId"`
