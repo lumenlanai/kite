@@ -95,25 +95,33 @@ func (a *App) memberNoticeStale(ctx context.Context, row memberNoticeRow, child 
 	if submission {
 		return ""
 	}
-	// PhaseAt 在阶段、等人标记、后台计数任一变化时前进；这条事件之后它动过，才谈得上「已经不是这样了」。
-	changed := !row.Event.CreatedAt.IsZero() && child.PhaseAt >= row.Event.CreatedAt.UnixMilli()
+	// 只凭事件游标与代际判断「之后变过」，不比时钟（同一毫秒里的先后分不清）。
 	switch kind {
 	case sessiontools.EventSessionWaiting:
-		if changed && !child.PhaseWaiting && !child.Blocked {
+		// 每种等待解除（授权给了、菜单变了、提问答了、又开始输出）都会落一条 session.resumed。
+		if !child.PhaseWaiting && !child.Blocked && a.memberEventAfter(ctx, row, sessiontools.EventSessionResumed) {
 			return "no_longer_waiting"
 		}
 	case sessiontools.EventMemberWaitingHost:
 		if st := a.lastStatusOf(child.ID); st == nil || st.State != sessiontools.StatusNeedsInput {
 			return "no_longer_waiting"
 		}
-	case sessiontools.EventSessionIdle, sessiontools.EventSessionBackground, sessiontools.EventSessionStalled, sessiontools.EventSessionStalledByModel:
-		// 这一轮停下之后成员又开始了新的一轮：这条说的是过去的事。一轮中途的声明（session.status）不按这个判，
-		// 它之后后台计数变化也会让 PhaseAt 前进，不能当成新的一轮。
-		if changed && child.Phase == wire.PhaseTurnRunning && !child.PhaseWaiting && !child.Blocked {
+	case sessiontools.EventSessionIdle, sessiontools.EventSessionBackground:
+		// 这一轮结束之后成员又开始了新的一轮：这条说的是上一轮。事件里记着结束的那一轮的代际。
+		if g := str("generation"); g != "" && child.Phase == wire.PhaseTurnRunning && child.PhaseGeneration != "" && child.PhaseGeneration != g {
 			return "member_moved_on"
 		}
 	}
 	return ""
+}
+
+// memberEventAfter：这条提醒的事件之后，同一成员是否又落了给定种类的事件。读不到时按没有（宁可多送一次）。
+func (a *App) memberEventAfter(ctx context.Context, row memberNoticeRow, kinds ...string) bool {
+	if row.Event.Cursor == 0 || a.agentEvents == nil {
+		return false
+	}
+	later, err := a.agentEvents.ListSessionEvents(ctx, AgentEventQuery{Owner: row.Owner, SessionIDs: []string{row.Member}, Kinds: kinds, After: row.Event.Cursor, Limit: 1})
+	return err == nil && len(later) > 0
 }
 
 // submissionStillPending：交审仍在等主持处理。读不到时按仍在等（宁可多送一次，不悄悄吞掉）。

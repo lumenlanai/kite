@@ -204,6 +204,10 @@ func TestMemberNoticeRecheckDropsResolved(t *testing.T) {
 			}
 		}},
 		{"member no longer waiting", func(t *testing.T, a *App, _ string) string {
+			// 等授权发生在成员的一轮里。
+			if _, ok := a.prepareTurnStarted("sMember"); !ok {
+				t.Fatal("cannot open the member turn")
+			}
 			a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
 			return ""
 		}, func(t *testing.T, a *App, _, _ string) {

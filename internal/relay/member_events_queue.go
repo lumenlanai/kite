@@ -1075,7 +1075,8 @@ func (q *memberNoticeQueue) noteAttemptLocked(recipient, status string) {
 // memberPrefsAllow：任务设置里勾掉的类型不推；设置早于某个类型出现时（例如 的 session.status），
 // 新类型按默认开启——不能因为旧设置里没有它就悄悄不送。
 func memberPrefsAllow(p memberEventPrefs, kind string) bool {
-	if kind == sessiontools.EventMemberWaitingHost {
+	// 成员等主持、协理路的推送与检查结论不在可勾选的类型里：它们是点名送给收件人的，偏好管不着。
+	if kind == sessiontools.EventMemberWaitingHost || isLaneEvent(kind) {
 		return true
 	}
 	for _, k := range p.Events {

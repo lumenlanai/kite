@@ -722,6 +722,7 @@ func (a *App) storeLoopSessionIdle(sess Session, generation, message string, bac
 	dedupe := ""
 	if generation != "" {
 		dedupe = "idle:" + sess.ID + ":" + generation
+		detail["generation"] = generation // 送前复核凭它认出「成员已经开始了新的一轮」
 	}
 	kind := sessiontools.EventSessionIdle
 	running := []map[string]any{}
