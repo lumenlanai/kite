@@ -5,7 +5,6 @@ import "time"
 // StorageCleanup is the shared cleanup ticket. Authorization fields remain internal to the relay.
 type StorageCleanup struct {
 	Job                                         *StorageCleanupJob     `json:"job,omitempty"`
-	Group                                       *StorageCleanupGroup   `json:"group,omitempty"`
 	ConfirmedAt                                 *time.Time             `json:"confirmedAt,omitempty"`
 	ID                                          string                 `json:"id"`
 	DecisionID                                  string                 `json:"decisionId"`
@@ -19,6 +18,8 @@ type StorageCleanup struct {
 	Results                                     []StorageCleanupResult `json:"results"`
 	Owner, ActorKind, ActorID, Hash, ConfirmKey string                 `json:"-"`
 	Selections                                  []StorageSelection     `json:"selections"`
+	// Group is last so the card's JSON still opens with the ticket id.
+	Group *StorageCleanupGroup `json:"group,omitempty"`
 }
 
 // StorageCleanupGroup totals the tickets one machine removal raised for an
