@@ -835,17 +835,12 @@ export interface QuestionRequest {
   questions: Question[]
 }
 
-/**
- * 一个 turn 的 token 用量。
- * 来源 = Claude Code stream-json `result.usage`（本机 claude 2.1.183 实测，
- * daemon 把 snake_case 原文映射成此处 camelCase。
- */
+/** 一个 turn 的 token 用量。来源 = Claude Code stream-json `result.usage`（本机 claude 2.1.183 实测），daemon 把 snake_case 原文映射成此处 camelCase；reasoningTokens 已含在 outputTokens 里，只作说明。 */
 export interface Usage {
   inputTokens?: number
   outputTokens?: number
   cacheReadTokens?: number
   cacheCreationTokens?: number
-  /** 推理 token，已含在 outputTokens 里，只作说明。 */
   reasoningTokens?: number
 }
 
@@ -4133,8 +4128,7 @@ export interface SessionUsageReport {
   tokens: UsageTokens
   messages: number
   estimatedUsd?: number
-  /** 按模型分开的累计（绝对量）。 */
-  models?: UsageModelTotal[]
+  models?: UsageModelTotal[] // 按模型分开的累计（绝对量）
   firstAt: string
   lastAt: string
   at: string
