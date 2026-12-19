@@ -2,6 +2,8 @@
 // ① 其它卡（牌堆顶的卡、后面的卡、整个弹框）的位置与高度前后不变；
 // ② 两张新卡本身没有横向溢出、文字行没有末行孤字；
 // ③ 换档卡点了模式后卡离开，受理浮层不在文档流里，弹框与牌堆其余盒子不变。
+// ④ 清除卡（删电脑时勾选清除出的卡）在待决、正在清除、终态三种样子之间切换：卡的外框与弹框、牌堆其余盒子前后不变，只换状态行与按钮行；
+//    删机完成弹框带「还差一步」一行与「去确认」，弹框是模态的，页面上的电脑卡片位置不变。
 // 1440 / 390 两种宽度 × 浅 / 深 × 中 / 英。在 dev mock 页上运行：BASE_URL、PLAYWRIGHT_CORE_MODULE、CHROME_BIN、GATE_OUT。
 // 有断言失败时退出码为 1；测量结果写进 GATE_OUT/assertions.json，截图同目录。
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -31,6 +33,15 @@ const modeCard = (now) => ({
   secretMode: {
     sessionId: 's_gate', sessionTitle: 'Fix deploy', machineId: 'PC-B', machineName: 'PC-B', agent: 'claude-code', name: 'CLOUDFLARE_API_TOKEN', purpose: 'update DNS records',
     reason: 'permission_mode', currentMode: 'bypassPermissions', modes: [{ mode: 'auto', label: 'auto' }, { mode: 'acceptEdits', label: 'acceptEdits' }], recommended: 'auto', resumable: true,
+  },
+})
+
+const storageCard = (now) => ({
+  id: 'sc_gate', kind: 'storage_cleanup', status: 'pending', question: 'Permanently delete 101 archives',
+  asker: { kind: 'product', name: 'Kite' }, createdAt: now,
+  storageCleanup: {
+    id: 'sc_gate', decisionId: 'sc_gate', mode: 'purge', state: 'previewed', items: [], bytes: 413696, externalRefsUnknown: false,
+    expiresAt: now, createdAt: now, selections: [], results: [], group: { id: 'sc_gate', tickets: 1, items: 101, bytes: 413696 },
   },
 })
 
@@ -146,7 +157,63 @@ try {
       check(same(picked.after.backs, picked.before.backs.slice(0, picked.after.backs.length)), `${label}: 答换档卡后后面的卡位置或大小变了 ${JSON.stringify([picked.before.backs, picked.after.backs])}`)
       check(/Fix deploy/.test(picked.toast.text) && ['fixed', 'absolute'].includes(picked.toast.position), `${label}: 受理浮层不对 ${JSON.stringify(picked.toast)}`)
       check(!(await page.locator('[data-kind="secret_mode"][data-testid="decision-card"]').count()), `${label}: 换档卡点了模式后还在牌堆里`)
-      results.push({ label, before, after, cards, picked })
+      // 清除卡：待决 → 确认后「正在清除」→ 再看一次结果「已清除」→ 知道了。三种样子里卡的外框与弹框、牌堆其余盒子不变。
+      const scSel = '[data-testid="waiting-deck-top"] [data-kind="storage_cleanup"]'
+      const scBox = () => page.evaluate((sel) => {
+        const e = document.querySelector(sel)
+        if (!e) return null
+        const b = e.getBoundingClientRect()
+        return { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1), overflow: e.scrollWidth - e.clientWidth }
+      }, scSel)
+      await page.evaluate((c) => window.__KITE_MOCK_PUSH_DECISION__(c), storageCard(new Date().toISOString()))
+      const scShown = await showCard(page, 'storage_cleanup')
+      check(scShown, `${label}: 没找到 storage_cleanup 卡`)
+      const storage = {}
+      if (scShown) {
+        const stage = async (name, stageName) => {
+          await page.locator(`${scSel}[data-stage="${stageName}"]`).waitFor({ timeout: 5000 })
+          await page.waitForTimeout(400)
+          storage[name] = { card: await scBox(), deck: await measure(page), text: (await page.locator(`${scSel} [data-testid="csc-status"], ${scSel} [data-testid="csc-hint"]`).first().textContent())?.trim() }
+          await page.screenshot({ path: path.join(out, `${label}-storage-${name}.png`) })
+        }
+        await stage('pending', 'pending')
+        await page.locator(`${scSel} [data-testid="csc-confirm"]`).click()
+        await stage('deleting', 'deleting')
+        await page.locator(`${scSel} [data-testid="csc-recheck"]`).click()
+        await stage('final', 'final')
+        for (const name of ['deleting', 'final']) {
+          check(same(storage.pending.card && { ...storage.pending.card, overflow: 0 }, storage[name].card && { ...storage[name].card, overflow: 0 }), `${label}: 清除卡 待决→${name} 外框位置或大小变了 ${JSON.stringify([storage.pending.card, storage[name].card])}`)
+          check(same(storage.pending.deck, storage[name].deck), `${label}: 清除卡 待决→${name} 弹框或牌堆的盒子变了 ${JSON.stringify([storage.pending.deck, storage[name].deck])}`)
+        }
+        check(storage.pending.card.overflow <= 1 && storage.final.card.overflow <= 1 && !!storage.final.text && storage.final.text !== storage.pending.text, `${label}: 清除卡横向溢出或终态没有状态行 ${JSON.stringify(storage)}`)
+        await page.locator(`${scSel} [data-testid="csc-ack"]`).click()
+        await page.waitForTimeout(600)
+        check(!(await page.locator('[data-kind="storage_cleanup"][data-testid="decision-card"]').count()), `${label}: 清除卡点「知道了」后还在牌堆里`)
+      }
+      // 删机完成弹框（1440 浅色各语言各一次）：勾选清除并移除后弹出「还差一步」一行与「去确认」；弹框是模态的，背后的电脑卡片位置不变。
+      const removed = {}
+      if (viewport.width === 1440 && theme === 'light') {
+        await page.keyboard.press('Escape')
+        await page.getByTestId('waiting-dialog').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
+        const pcBoxes = () => page.evaluate(() => [...document.querySelectorAll('[data-testid="dev-pc"]')].map((e) => { const b = e.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)] }))
+        const online = page.locator('[data-testid="dev-pc"]:not(.off)').first()
+        await online.waitFor({ timeout: 15000 })
+        removed.before = await pcBoxes()
+        await online.click({ button: 'right' })
+        await page.locator('.ctx-item.danger').click()
+        await page.locator('.apt-box').check()
+        await page.locator('.cd-confirm').click()
+        await page.locator('.cd-box .cd-lines li').nth(2).waitFor({ timeout: 5000 })
+        await page.waitForTimeout(400)
+        removed.after = await pcBoxes()
+        removed.lines = await page.locator('.cd-box .cd-lines li').allTextContents()
+        removed.buttons = await page.locator('.cd-box .cd-btn').allTextContents()
+        await page.screenshot({ path: path.join(out, `${label}-removed-dialog.png`) })
+        check(same(removed.before, removed.after), `${label}: 删机完成弹框出现后电脑卡片位置变了 ${JSON.stringify([removed.before, removed.after])}`)
+        check(removed.lines.length >= 4 && /101/.test(removed.lines[0]) && /2/.test(removed.lines[1]), `${label}: 删机完成弹框缺「还差一步」或「其他账号」一行 ${JSON.stringify(removed.lines)}`)
+        check(removed.buttons.map((x) => x.trim()).join('|') === (lang.name === 'zh' ? '关闭|去确认' : 'Close|Review'), `${label}: 删机完成弹框的按钮不对 ${JSON.stringify(removed.buttons)}`)
+      }
+      results.push({ label, before, after, cards, picked, storage, removed })
     } finally {
       await ctx.close()
     }

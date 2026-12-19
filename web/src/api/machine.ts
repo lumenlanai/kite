@@ -177,7 +177,7 @@ export async function removeCustomAgent(machineId: string, id: string): Promise<
 // purgeArchives：默认 false = 保留历史归档（用户资产）；确认框勾选「同时清除归档」→ true。
 // 经 guardedFetch：relay 操作密码门未过（401 op_password_required）→ 弹操作密码层 → 通过后重发本请求（删机高危）。
 /** 删电脑时勾选了清除：本账号这一组清除卡的卡号、条数与有效期（没有要确认的清除时没有这一项）。 */
-export interface MachineArchivePurge {
+interface MachineArchivePurge {
   decisionId: string
   archives: number
   expiresAt: string
