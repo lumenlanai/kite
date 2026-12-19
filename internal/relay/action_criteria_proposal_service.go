@@ -272,7 +272,7 @@ func proposalAsDecision(loc agenttext.Locale, p CriteriaProposal) AgentDecision 
 		CreatedAt: p.CreatedAt, TaskID: p.TaskID, ResolvedAt: p.ResolvedAt,
 	}
 	if p.ProposerCredential != "" {
-		// 远程凭据提的：没有会话可送，对方凭 get_decision / wait_events 取；答复不改投给主持。
+		// 远程凭据提的：没有会话可送，对方凭 get_decision 取；答复不改投给主持。
 		d.AskerCredential, d.AskerName, d.TaskID = p.ProposerCredential, p.ProposerName, ""
 	}
 	return d

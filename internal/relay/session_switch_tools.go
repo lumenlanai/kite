@@ -24,14 +24,14 @@ var switchRejectionHints = map[string]string{
 	errSwitchAckRequired:     "换模型必须带 acknowledgeQualityImpact=true：先告诉用户「对话进行到一半换模型，可能影响回答质量」并得到同意，不要替用户默认同意。只换深度不需要。",
 	errSwitchSessionEnded:    "这个对话已经结束，不能再换模型。",
 	errSwitchMachineOffline:  "这台电脑不在线，什么都没记；等它连上再请求。",
-	errSwitchInProgress:      "上一次切换正在生效，等它结束（wait_events 的 session.model_switch，或 get_session 的 lastSwitch）再说。",
+	errSwitchInProgress:      agenttext.T(agenttext.ZH, "tool.switch_session_model.in_progress", nil),
 }
 
 // executeSessionSwitchTool 是 switch_session_model / cancel_session_switch 的 MCP 实现。调用方已核过会话归属。
 func (a *App) executeSessionSwitchTool(ctx context.Context, owner string, s Session, method string, p sessionToolArgs) (any, error) {
 	switch method {
 	case sessiontools.SwitchModel:
-		// 提请之前的事件游标：换得快的请求在智能体转头去等之前就结束了，不带游标的 wait_events 只从「现在」起等，会错过它。
+		// 提请之前的事件游标：随结果一并返回，供按游标补拉 session.model_switch 事件的调用方使用。
 		head, headErr := uint64(0), errors.New("no_event_owner")
 		if evOwner := a.loopOwnerOf(s); evOwner != "" {
 			_, head, headErr = a.agentEvents.AgentEventBounds(ctx, evOwner)

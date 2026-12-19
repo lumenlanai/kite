@@ -255,7 +255,6 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	}
 	// F13：库里仍在等的待决项放回内存索引（会话卡片、等待灯、等你决定都读它），重启不丢。
 	app.restorePendingDecisions(ctx)
-	app.restoreWaitLeases(ctx)
 	if err := app.dispatchNotify.load(ctx); err != nil {
 		log.Warn("relay: 读取派发提醒设置失败（按默认提醒）", zap.Error(err))
 	}

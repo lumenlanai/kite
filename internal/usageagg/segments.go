@@ -17,8 +17,10 @@ type Segment struct {
 	Tokens       wire.UsageTokens `json:"tokens"`
 	Messages     int64            `json:"messages"`
 	EstimatedUSD *float64         `json:"estimatedUsd,omitempty"`
-	FirstAt      time.Time        `json:"firstAt"`
-	LastAt       time.Time        `json:"lastAt"`
+	// Models 是按模型分开的累计；旧版本写入的段没有这一项。
+	Models  []wire.UsageModelTotal `json:"models,omitempty"`
+	FirstAt time.Time              `json:"firstAt"`
+	LastAt  time.Time              `json:"lastAt"`
 }
 
 // MergeSegments retains the highest revision per epoch, then selects the latest
@@ -57,6 +59,7 @@ func MergeSegments(in []Segment) (Segment, bool) {
 		result.Tokens.CacheRead = max(result.Tokens.CacheRead, s.Tokens.CacheRead)
 		result.Tokens.CacheWrite = max(result.Tokens.CacheWrite, s.Tokens.CacheWrite)
 		result.Messages = max(result.Messages, s.Messages)
+		result.Models = maxModelTotals(result.Models, s.Models)
 		if s.EstimatedUSD != nil && (result.EstimatedUSD == nil || *s.EstimatedUSD > *result.EstimatedUSD) {
 			cost := *s.EstimatedUSD
 			result.EstimatedUSD = &cost
@@ -66,4 +69,61 @@ func MergeSegments(in []Segment) (Segment, bool) {
 		}
 	}
 	return result, true
+}
+
+// maxModelTotals 按模型逐桶取较大值：两个都不完整的纪元不相加，与总数的取法一致。
+func maxModelTotals(a, b []wire.UsageModelTotal) []wire.UsageModelTotal {
+	if len(b) == 0 {
+		return a
+	}
+	byModel := make(map[string]wire.UsageModelTotal, len(a)+len(b))
+	order := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]wire.UsageModelTotal{a, b} {
+		for _, m := range list {
+			old, ok := byModel[m.Model]
+			if !ok {
+				order = append(order, m.Model)
+				byModel[m.Model] = cloneModelTotal(m)
+				continue
+			}
+			old.Tokens.Input = max(old.Tokens.Input, m.Tokens.Input)
+			old.Tokens.Output = max(old.Tokens.Output, m.Tokens.Output)
+			old.Tokens.CacheRead = max(old.Tokens.CacheRead, m.Tokens.CacheRead)
+			old.Tokens.CacheWrite = max(old.Tokens.CacheWrite, m.Tokens.CacheWrite)
+			old.Reasoning = max(old.Reasoning, m.Reasoning)
+			old.Calls = max(old.Calls, m.Calls)
+			old.Turns = max(old.Turns, m.Turns)
+			if m.CLIUSD != nil && (old.CLIUSD == nil || *m.CLIUSD > *old.CLIUSD) {
+				v := *m.CLIUSD
+				old.CLIUSD = &v
+			}
+			byModel[m.Model] = old
+		}
+	}
+	sort.Strings(order)
+	out := make([]wire.UsageModelTotal, 0, len(order))
+	for _, model := range order {
+		out = append(out, byModel[model])
+	}
+	return out
+}
+
+func cloneModelTotal(m wire.UsageModelTotal) wire.UsageModelTotal {
+	if m.CLIUSD != nil {
+		v := *m.CLIUSD
+		m.CLIUSD = &v
+	}
+	return m
+}
+
+// CloneModelTotals 深拷贝（金额是指针）。
+func CloneModelTotals(in []wire.UsageModelTotal) []wire.UsageModelTotal {
+	if in == nil {
+		return nil
+	}
+	out := make([]wire.UsageModelTotal, len(in))
+	for i, m := range in {
+		out[i] = cloneModelTotal(m)
+	}
+	return out
 }

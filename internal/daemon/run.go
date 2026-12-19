@@ -443,7 +443,7 @@ func daemonUsage(commands map[string]daemonext.Command) string {
 	if commands["app-mcp-stdio"] != nil {
 		names = append(names, "app-mcp-stdio")
 	}
-	names = append(names, "statusline-tap", "wait-events")
+	names = append(names, "statusline-tap")
 	for _, name := range slices.Sorted(maps.Keys(commands)) {
 		if name != "app-mcp-stdio" {
 			names = append(names, name)
@@ -508,7 +508,7 @@ func runSubcommand(args []string) (int, bool) {
 		// claude 状态栏命令的短命旁听：记下上下文用量，再把同一份输入交给用户自己的状态栏命令。
 		return runStatuslineTap(args[1:]), true
 	case "wait-events":
-		// 会话里的智能体在后台等它派出的会话：等到即退出（退出码 0），供「后台命令结束即叫醒」的智能体用。
+		// 已下线：不再列在帮助里；照旧调用的立即退出并提示改用推送。
 		return runWaitEvents(args[1:], os.Stdout, os.Stderr), true
 	case "tui-event":
 		// agent 官方 hook/notify 的短命本机桥：只向当前会话私有 0600 文件追加

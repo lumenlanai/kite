@@ -1556,6 +1556,8 @@ type Usage struct {
 	OutputTokens        int64 `json:"outputTokens,omitempty"`
 	CacheReadTokens     int64 `json:"cacheReadTokens,omitempty"`
 	CacheCreationTokens int64 `json:"cacheCreationTokens,omitempty"`
+	// ReasoningTokens 是输出里的推理部分（已含在 OutputTokens 内），只作说明，不另计入合计。
+	ReasoningTokens int64 `json:"reasoningTokens,omitempty"`
 }
 
 // TurnStarted —— 用户已提交下一轮输入的会话级边界。relay 只在输入通过 所有权、scope 和提供方准入
@@ -3490,9 +3492,11 @@ type SessionUsageReport struct {
 	Tokens          UsageTokens `json:"tokens"`
 	Messages        int64       `json:"messages"`
 	EstimatedUSD    *float64    `json:"estimatedUsd,omitempty"`
-	FirstAt         time.Time   `json:"firstAt"`
-	LastAt          time.Time   `json:"lastAt"`
-	At              time.Time   `json:"at"`
+	// Models 是按模型分开的累计（绝对值，delta 模式下也是绝对值）；只发给声明了 CapSessionUsageModels 的 relay。
+	Models  []UsageModelTotal `json:"models,omitempty"`
+	FirstAt time.Time         `json:"firstAt"`
+	LastAt  time.Time         `json:"lastAt"`
+	At      time.Time         `json:"at"`
 }
 type SessionUsageResync struct {
 	SessionID       string `json:"sessionId"`

@@ -40,6 +40,12 @@ func hnCategory(kind string, detail map[string]any) string {
 		return hnCatAsk
 	case sessiontools.EventSubmissionRequested:
 		return hnCatReview
+	case sessiontools.EventMemberWaitingHost:
+		// 交审或等输入超过 10 分钟没人接：按它等的是什么归类（以前没归类，正文成了空的「：。」）。
+		if str("subject") == "submission" {
+			return hnCatReview
+		}
+		return hnCatAsk
 	case sessiontools.EventSessionStalledByModel:
 		return hnCatModel
 	case sessiontools.EventSessionStalled:

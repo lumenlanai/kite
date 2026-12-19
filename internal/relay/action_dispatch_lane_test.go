@@ -186,12 +186,11 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 		t.Fatalf("settle card: %v %v", changed, err)
 	}
 	a.emitDecisionEvent("userA", answered, sessiontools.EventDecisionAnswered)
-	page, err := a.agentToolCall(ctx, localSessionAgent("userA", "sLead"), sessiontools.WaitEvents, json.RawMessage(`{"cursor":"0","wait_seconds":0}`))
+	events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 500)
 	hint := ""
-	events, _ := decodeJournalResult(page)["events"].([]map[string]any)
 	for _, ev := range events {
-		if detail, _ := ev["detail"].(map[string]any); ev["decisionId"] == cardID && detail != nil {
-			hint, _ = detail["hint"].(string)
+		if ev.DecisionID == cardID && ev.Kind == sessiontools.EventDecisionAnswered {
+			hint, _ = eventDetail(ev)["hint"].(string)
 		}
 	}
 	if err != nil || !strings.Contains(hint, sessiontools.RetryDecision) {
@@ -473,7 +472,7 @@ func TestHostDispatchAttachesMatchingRulesToBrief(t *testing.T) {
 
 // 派出的 codex 成员首条任务不放在启动参数里，只能在 session.ready 之后由 relay 下发。daemon 紧跟 ready 发出的
 // 「应用工具未能全部装载」提示（session.error）可能先于 ready 被处理，此时对话还在准备中——它不能把首条判死。
-// 首条最终没送到时，派发者要能在 wait_events 的默认订阅里被叫醒。
+// 首条最终没送到时，派发者要收到一条提醒。
 func TestDispatchLaneCodexInitialDelivery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

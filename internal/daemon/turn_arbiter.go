@@ -563,7 +563,7 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 		usage, err := wire.NewFrame(wire.TypeSessionUsage, wire.SessionUsage{
 			SessionID: a.sessionID, NativeSessionID: a.sessionID,
 			EventID: "turn:" + fact.RunID + ":" + fact.Generation,
-			Kind:    "message", Source: "daemon.turn", Usage: done.Usage, At: at,
+			Kind:    "message", Source: "daemon.turn", Model: fact.usageModel, Usage: done.Usage, At: at,
 		})
 		if err == nil {
 			_ = a.emit(usage)

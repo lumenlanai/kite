@@ -131,7 +131,7 @@ func (s *mcpServer) dispatchNamedSessionTool(ctx context.Context, id json.RawMes
 		sessiontools.ListHistory, sessiontools.SearchHistory, sessiontools.ReadConversation, sessiontools.ReadConversationFile, sessiontools.ListConversationUtterances:
 		return s.encode(id, s.callActionTool(ctx, p.Name, p.Arguments), nil)
 	case sessiontools.ReadReviewImage, sessiontools.GetDecision, sessiontools.ListDecisions, sessiontools.WithdrawDecision, sessiontools.RetryDecision,
-		sessiontools.NotifyUser, sessiontools.WaitEvents, sessiontools.HandoffTask, sessiontools.EndAction, sessiontools.ListMemberEvents, sessiontools.SetMemberEvents, sessiontools.SetDispatchNotify, sessiontools.ReportStatus,
+		sessiontools.NotifyUser, sessiontools.HandoffTask, sessiontools.EndAction, sessiontools.ListMemberEvents, sessiontools.SetMemberEvents, sessiontools.SetDispatchNotify, sessiontools.ReportStatus,
 		sessiontools.ListActionOptions, sessiontools.StartCompanion, sessiontools.RefreshModelOptions,
 		sessiontools.GetDispatchPolicy, sessiontools.UpdateDispatchPolicy,
 		sessiontools.GrantActionDispatch, sessiontools.RevokeActionGrant, sessiontools.SetActionConcurrency,

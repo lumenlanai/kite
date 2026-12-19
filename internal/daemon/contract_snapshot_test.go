@@ -13,7 +13,7 @@ import (
 
 func TestFrameHandlerSnapshot(t *testing.T) {
 	// 核心只编进个人版：命令、提示与帧都是个人版这一份。编进私版插件后的合集快照在私侧。
-	const commands = "mcp-stdio|statusline-tap|wait-events|tui-event"
+	const commands = "mcp-stdio|statusline-tap|tui-event"
 	t.Setenv("KITE_DAEMON_EDITION", "solo")
 	edition := daemonCommandEdition()
 	if help := daemonUsage(edition.commands()); help != "用法: kite-daemon [version|status|service|logout|"+commands+"]" {
