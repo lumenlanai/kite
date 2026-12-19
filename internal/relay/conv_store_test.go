@@ -1047,7 +1047,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 				confirm(t, actor, gb, ticket)
 				for _, reader := range []string{o, actor} {
 					_, found := snapshotFor(a, reader, sid)
-					mcpCheck.False(t, found, reader)
+					mcpCheck.True(t, !found, reader)
 				}
 				assert(t, "deleted:0", "SELECT CONCAT(GROUP_CONCAT(state), ':', (SELECT COUNT(*) FROM conv_items WHERE session_id=?)) FROM conv_streams WHERE session_id=?", sid, sid)
 				mcpCheck.Equal(t, 0, len(files(t, sid)))
