@@ -8,10 +8,11 @@ import (
 	"slices"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
-	"go.uber.org/zap"
 )
 
 type mysqlConvStore struct{ db *sql.DB }
