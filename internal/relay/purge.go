@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.uber.org/zap"
 )
@@ -101,11 +102,11 @@ func (a *App) prepareSessionsForPurgeLocked(ctx context.Context, machineID, code
 
 func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineID, actor string, purgeArchives bool,
 	credentialMutation func() error,
-) (sessions, archives int, err error) {
+) (sessions, archives int, groups []machinePurgeGroup, err error) {
 	candidates := a.sessions.ListByMachine(machineID)
 	archivedIDs, err := a.sessions.repo.ListArchivedSessionIDsByMachine(machineID)
 	if err != nil {
-		return 0, 0, fmt.Errorf("list archived sessions before purge: %w", err)
+		return 0, 0, nil, fmt.Errorf("list archived sessions before purge: %w", err)
 	}
 	sessionIDs := make([]string, 0, len(candidates)+len(archivedIDs))
 	for _, sess := range candidates {
@@ -116,37 +117,37 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 	defer unlockSessions()
 	archivedIDs, err = a.sessions.repo.ListArchivedSessionIDsByMachine(machineID)
 	if err != nil {
-		return 0, 0, fmt.Errorf("list archived sessions before purge: %w", err)
+		return 0, 0, nil, fmt.Errorf("list archived sessions before purge: %w", err)
 	}
 	// End every lifecycle and durably hand off shell audit/notification/traffic before
 	// deleting the session row or its history.  A transient 0044/auth failure must leave
 	// the evidence available for a safe retry.
 	if err := a.prepareSessionsForPurgeLocked(ctx, machineID, "machine_removed"); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	// 0) 永久移机必须同步撤销该机的 say-hi opt-in。否则稳定指纹会让重新入册
 	// 继续使用同 machine_id，隐藏的旧策略会在未经用户再次同意时复活。历史运行账本保留。
 	if a.agentSayHi != nil {
 		if err := a.agentSayHi.DeleteMachine(ctx, actor, machineID); err != nil {
-			return 0, 0, fmt.Errorf("delete machine say-hi policy before purge: %w", err)
+			return 0, 0, nil, fmt.Errorf("delete machine say-hi policy before purge: %w", err)
 		}
 	}
 	if err := a.removeMachineReadiness(ctx, machineID); err != nil {
-		return 0, 0, fmt.Errorf("delete machine readiness before purge: %w", err)
+		return 0, 0, nil, fmt.Errorf("delete machine readiness before purge: %w", err)
 	}
 	if credentialMutation != nil {
 		if err := credentialMutation(); err != nil {
-			return 0, 0, fmt.Errorf("durably remove machine credential before purge: %w", err)
+			return 0, 0, nil, fmt.Errorf("durably remove machine credential before purge: %w", err)
 		}
 	}
 	if purgeArchives {
 		if a.sqlDB() != nil || a.storage != nil && a.storage.db != nil {
-			archives, err = a.fencePurgeArchives(ctx, machineID, actor)
+			archives, groups, err = a.fencePurgeArchives(ctx, machineID, actor)
 		} else {
 			archives, err = a.purgeArchivesForMachines(ctx, []string{machineID})
 		}
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, nil, err
 		}
 	}
 	deleteResident := a.sessions.DeleteDurable
@@ -159,7 +160,7 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 	for _, s := range a.sessions.ListByMachine(machineID) {
 		deleted, deleteErr := deleteResident(s.ID)
 		if deleteErr != nil {
-			return sessions, archives, deleteErr
+			return sessions, archives, nil, deleteErr
 		}
 		if deleted {
 			a.resumeInflight.clear(s.ID)
@@ -169,7 +170,7 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 	}
 	for _, id := range archivedIDs {
 		if err := deleteArchived(id); err != nil {
-			return sessions, archives, err
+			return sessions, archives, nil, err
 		}
 		sessions++
 	}
@@ -181,7 +182,7 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 		Kind: AuditSecurityPurge, MachineID: machineID, Actor: actor, Result: "ok",
 		Target: machineID, Detail: detail,
 	})
-	return sessions, archives, nil
+	return sessions, archives, groups, nil
 }
 
 // purgeArchivesForMachines is the in-memory fallback, which has no durable tickets.
@@ -197,45 +198,45 @@ var errPurgeRetry = errors.New("archive accounts changed during machine purge")
 
 // fencePurgeArchives runs after credential removal commits. Holding all streams
 // in the lineage keeps relay publication from changing the ticket inventory.
-func (a *App) fencePurgeArchives(ctx context.Context, machine, actor string) (int, error) {
+func (a *App) fencePurgeArchives(ctx context.Context, machine, actor string) (int, []machinePurgeGroup, error) {
 	if err := a.storageReady(); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	tx, err := a.storage.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	lineage, err := machineLineageTx(ctx, tx, machine)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	accounts, err := purgeArchiveAccountsTx(ctx, tx, lineage)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	selections := make(map[string][]storageSelection, len(accounts))
 	for _, account := range accounts {
 		if err := storageFileLock(ctx, tx, account); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		selections[account] = nil
 	}
 	streams, err := lockMachineConvStreamsTx(ctx, tx, lineage)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	for _, sid := range streams {
 		// compat: T-07
 		if isConvV1Stage(sid) {
 			if err := deleteConvV1Stage(ctx, tx, sid); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 			continue
 		}
 		active, archived, err := convPurgeArchiveStateTx(ctx, tx, sid)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		switch {
 		case active:
@@ -244,54 +245,72 @@ func (a *App) fencePurgeArchives(ctx context.Context, machine, actor string) (in
 			err = deleteConvStreamTx(ctx, tx, sid)
 		}
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 	}
 	rows, err := lockMachinePurgeArchivesTx(ctx, tx, lineage)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	count := 0
 	for _, row := range rows {
 		if _, locked := selections[row.AccountID]; !locked {
-			return 0, errPurgeRetry
+			return 0, nil, errPurgeRetry
 		}
 		covered, err := a.storage.purgeTicketCoversTx(ctx, tx, row.AccountID, row.ID)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if !covered {
 			selections[row.AccountID] = append(selections[row.AccountID], storageSelection{Kind: "archive", ID: row.ID})
 			count++
 		}
 	}
-	var tickets []storageCleanup
+	var groups []machinePurgeGroup
 	for _, account := range accounts {
 		items := selections[account]
+		var tickets []storageCleanup
 		for start := 0; start < len(items); start += 100 {
 			end := min(start+100, len(items))
 			ticket, err := a.storage.previewStorageTx(ctx, tx, account, "user", actor, "purge", items[start:end], false)
 			if err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 			tickets = append(tickets, ticket)
 		}
+		if len(tickets) == 0 {
+			continue
+		}
+		// Each account answers its own archives once, however many tickets they took.
+		if err := storageGroupPreviewsTx(ctx, tx, account, tickets); err != nil {
+			return 0, nil, err
+		}
+		groups = append(groups, machinePurgeGroup{Owner: account, DecisionID: tickets[0].ID, Archives: len(items), ExpiresAt: tickets[0].ExpiresAt})
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	for _, ticket := range tickets {
-		a.broadcastStorageDecision(ticket)
+	for _, g := range groups {
+		if card, err := a.storage.getStorageCleanup(ctx, g.Owner, g.DecisionID); err == nil {
+			a.broadcastStorageDecision(card)
+		}
 	}
-	return count, nil
+	return count, groups, nil
+}
+
+// machinePurgeGroup is the card one machine removal raised for an account.
+type machinePurgeGroup struct {
+	Owner, DecisionID string
+	Archives          int
+	ExpiresAt         time.Time
 }
 
 // purgeTicketCoversTx reports whether a purge ticket that will run names the
-// archive. Confirmed and running tickets do. A preview does only while
-// confirming it would pass, judged by confirmation's own comparison; its row
-// is locked first, so a rejection either came before this check or waits for
-// the fence to commit. The caller holds the owner's storage lock, which
-// confirmation takes before the ticket row, and a rejection takes no other.
+// archive. Confirmed and running tickets do. A machine removal's group ticket
+// does only while confirming it would pass, judged by confirmation's own
+// comparison under its row lock; a group's rejection takes the owner's storage
+// lock first, as the fence does. A web or agent preview no longer covers and is
+// not read under a lock: the archive joins the new group.
 func (p *trashStore) purgeTicketCoversTx(ctx context.Context, tx *sql.Tx, owner, archiveID string) (bool, error) {
 	ids, err := purgeTicketsNamingArchiveTx(ctx, tx, owner, archiveID)
 	if err != nil {
@@ -302,17 +321,16 @@ func (p *trashStore) purgeTicketCoversTx(ctx context.Context, tx *sql.Tx, owner,
 		if err != nil {
 			return false, err
 		}
-		switch t.State {
-		case "confirmed", "executing", "partially_failed", "failed":
+		if t.State == "confirmed" || t.State == "executing" {
 			return true, nil
-		case "previewed", "awaiting_user":
-		default:
+		}
+		if t.State != "previewed" || t.ActorKind != "user" || t.DecisionID == "" {
 			continue
 		}
 		if t, err = p.storageReadTicket(ctx, tx, owner, id, true); err != nil {
 			return false, err
 		}
-		if t.State != "previewed" && t.State != "awaiting_user" || p.checkKinds(t) != nil {
+		if t.State != "previewed" || p.checkKinds(t) != nil {
 			continue
 		}
 		external, _ := p.references(ctx, owner, t.Selections)

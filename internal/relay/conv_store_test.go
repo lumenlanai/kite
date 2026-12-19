@@ -1187,6 +1187,52 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 			mcpCheck.Equal(t, 0, len(files(t, sid)))
 		})
 	})
+	t.Run("C2", func(t *testing.T) {
+		m, o, b := seedMachine(t, "C2")
+		token, sids, ids := issue(t, m, o), make([]string, 101), make([]string, 101)
+		for n := range sids {
+			sids[n] = fmt.Sprintf("c2-%d-%s", n, suffix)
+			saveSession(t, sids[n], m, o, false)
+			ids[n] = fileArchive(t, token, sids[n])
+		}
+		slices.Sort(ids)
+		var removed struct{ ArchivePurge map[string]any }
+		mcpCheck.NoError(t, json.Unmarshal([]byte(request(t, b, "DELETE", delPath(m), "", 200)), &removed))
+		group, _ := removed.ArchivePurge["decisionId"].(string)
+		mcpCheck.Equal(t, float64(101), removed.ArchivePurge["archives"])
+		assert(t, "2:2", "SELECT CONCAT(COUNT(*), ':', SUM(decision_id=?)) FROM storage_cleanup_tickets WHERE owner=?", group, o)
+		var inbox struct{ Decisions []decisionView }
+		mcpCheck.NoError(t, json.Unmarshal([]byte(request(t, b, "GET", "/v1/decisions?kind=storage_cleanup&status=pending", "", 200)), &inbox))
+		mcpCheck.Equal(t, 1, len(inbox.Decisions))
+		card := inbox.Decisions[0]
+		mcpCheck.True(t, card.Kind == decisionKindStorage && card.ID == group && card.Status == decisionPending &&
+			card.Storage.Group.Items == 101 && len(card.Storage.Items) == 100, card)
+		var byID struct{ Decision decisionView }
+		mcpCheck.NoError(t, json.Unmarshal([]byte(request(t, b, "GET", "/v1/decisions/"+group, "", 200)), &byID))
+		cred := agentCredential{ID: "cred-c2", Owner: o}
+		listed, err := a.agentLoopTool(ctx, cred, sessiontools.ListDecisions, json.RawMessage(`{"kind":"storage_cleanup","status":"pending"}`))
+		mcpCheck.NoError(t, err)
+		got, err := a.agentLoopTool(ctx, cred, sessiontools.GetDecision, json.RawMessage(`{"decisionId":"`+group+`"}`))
+		mcpCheck.NoError(t, err)
+		for _, read := range []any{byID.Decision, listed.(map[string]any)["decisions"].([]map[string]any)[0], got} {
+			var view decisionView
+			raw, _ := json.Marshal(read)
+			mcpCheck.NoError(t, json.Unmarshal(raw, &view))
+			mcpCheck.Equal(t, *card.Storage.Group, *view.Storage.Group)
+		}
+		answer(t, b, group, "confirm")
+		assert(t, "purging", "SELECT state FROM session_archives WHERE id=?", ids[100])
+		for _, id := range strings.Split(scalar(t, "SELECT GROUP_CONCAT(id ORDER BY id) FROM storage_cleanup_tickets WHERE decision_id=?", group), ",") {
+			mcpCheck.NoError(t, a.storage.executeStorageTicketAt(ctx, o, id, time.Now().UTC()))
+		}
+		assert(t, "2", "SELECT COUNT(*) FROM storage_cleanup_tickets WHERE decision_id=? AND state='done'", group)
+		for n, sid := range sids {
+			request(t, b, "GET", "/v1/archives/"+ids[n], "", 404)
+			mcpCheck.Equal(t, 0, len(files(t, sid)))
+		}
+		assert(t, "0", "SELECT COUNT(*) FROM session_archives WHERE account_id=? AND state<>'purged'", o)
+		answer(t, b, group, "confirm")
+	})
 	t.Run("C5", func(t *testing.T) {
 		m, o, _ := seedMachine(t, "C5")
 		_, id := seedArchive(t, m, o, "c5")
