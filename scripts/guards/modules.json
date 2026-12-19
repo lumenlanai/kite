@@ -573,7 +573,6 @@
         "cloud/usage_report.go",
         "validate.go",
         "view_store.go",
-        "wait_leases.go",
         "web_version.go",
         "workbench_machine_mcp.go",
         "workbench_mcp.go",

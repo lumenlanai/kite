@@ -230,7 +230,7 @@ func (a *App) notifyActionUnhosted(t AgentTask, reminder bool) {
 	}
 }
 
-// advanceNoticeCursorForCaller：主对话从 wait_events 拿走了游标之前的事件，行动的 notice_cursor 跟着走。
+// advanceNoticeCursorForCaller：主对话收到了游标之前的提醒，行动的 notice_cursor 跟着走。
 func (a *App) advanceNoticeCursorForCaller(callerSession string, cursor uint64) {
 	if callerSession == "" || cursor == 0 || a.tasks == nil {
 		return

@@ -46,7 +46,7 @@ func NoticeRefReadWith(kind string) []string {
 	case "intake":
 		return []string{ListActionLog}
 	case "event_cursor":
-		return []string{"kite_wait_events"}
+		return []string{ListMemberEvents}
 	}
 	return nil
 }

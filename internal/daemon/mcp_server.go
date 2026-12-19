@@ -856,7 +856,7 @@ func requestReviewTool() mcpTool {
 			"本调用会先同步等一段时间（wait_seconds，默认 " + fmt.Sprint(waitDef) + " 秒，单次最长 9 分钟）：" +
 			"等到了就返回用户的答复与待决项编号（decisionId）；没等到就返回「用户还没有答复」——**那不是拒绝**，" +
 			"待决项仍留在用户的待决队列里，用户答复后答复会作为一条带来源标注的输入送回这个对话。" +
-			"在那之前可以先做不依赖它的事，或在后台调 wait_events 等它，或用 get_decision 查它的状态；" +
+			agenttext.T(agenttext.ZH, "review.tool.meanwhile", nil) +
 			"问题不再需要回答时用 withdraw_decision 撤回。**不要重复发起同一个问题。**" +
 			"expire_after_seconds 可给一个期限（不给 = 一直等到用户答复或你撤回）；到期没有答复同样不是拒绝。",
 		InputSchema: map[string]any{
@@ -1947,6 +1947,14 @@ func (s *mcpServer) handleToolsCall(ctx context.Context, req rpcRequest) ([]byte
 	return s.handleLocalArgumentCall(ctx, req)
 }
 
+// retiredToolResult 是已下线工具被照旧调用时的回答：错误文本 + structuredContent 里的结构化原因（在线的智能体都拿到不含等待工具的 Skill 后删除）。
+func retiredToolResult(name string) toolResult {
+	retired := &sessiontools.RetiredToolError{Tool: name}
+	result := textResult(retired.Error(), true)
+	result.StructuredContent = retired.Detail()
+	return result
+}
+
 func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) ([]byte, bool) {
 	var p toolCallParams
 	if err := json.Unmarshal(req.Params, &p); err != nil {
@@ -1984,6 +1992,9 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	}
 	if p.Name == "kite_confirm_storage_cleanup" {
 		return s.encode(req.ID, textResult("storage_confirm_requires_user", true), nil)
+	}
+	if p.Name == sessiontools.WaitEvents { // 已下线：就地回指向推送的结构化提示，不转给 relay、不阻塞
+		return s.encode(req.ID, retiredToolResult(p.Name), nil)
 	}
 	// ⑥ MCP 参数守卫：参数里带了交给会话的值（任一变形）就不发出——任何工具都一样，
 	// 智能体把值写进 remote_shell 的命令、记忆或报告，值就离开了这台电脑。
@@ -2131,7 +2142,7 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		sessiontools.ListHistory, sessiontools.SearchHistory, sessiontools.ReadConversation, sessiontools.ReadConversationFile, sessiontools.ListConversationUtterances:
 		return s.encode(req.ID, s.callActionTool(ctx, p.Name, p.Arguments), nil)
 	case sessiontools.ReadReviewImage, sessiontools.GetDecision, sessiontools.ListDecisions, sessiontools.WithdrawDecision, sessiontools.RetryDecision,
-		sessiontools.NotifyUser, sessiontools.WaitEvents, sessiontools.HandoffTask, sessiontools.EndAction, sessiontools.ListMemberEvents, sessiontools.SetMemberEvents, sessiontools.SetDispatchNotify, sessiontools.ReportStatus,
+		sessiontools.NotifyUser, sessiontools.HandoffTask, sessiontools.EndAction, sessiontools.ListMemberEvents, sessiontools.SetMemberEvents, sessiontools.SetDispatchNotify, sessiontools.ReportStatus,
 		sessiontools.ListActionOptions, sessiontools.StartCompanion, sessiontools.RefreshModelOptions,
 		sessiontools.GetDispatchPolicy, sessiontools.UpdateDispatchPolicy,
 		sessiontools.GrantActionDispatch, sessiontools.RevokeActionGrant, sessiontools.SetActionConcurrency,
