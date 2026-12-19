@@ -6,6 +6,10 @@
 import { config } from './config'
 import { mockActionAskDecisions } from './actionCenter'
 import { accessToken } from '@lumenlanai/kite-web/auth'
+import { t } from '../i18n'
+import { guardedFetch, isOpPwCancelled } from './opPassword'
+import type { StorageCleanupApi } from '../kite-core/hooks'
+import type { Cleanup } from './storageTypes'
 import type { DecisionView } from '../wire/events'
 import type { DebugTunnel, EndedDebugAsk } from './debugTunnels'
 
@@ -39,14 +43,16 @@ async function call<T>(path: string, method: 'GET' | 'POST', body?: unknown, sig
   } catch {
     throw new DecisionApiError('network', 0)
   }
-  if (!resp.ok) {
-    const data = (await resp.json().catch(() => ({}))) as { error?: unknown; code?: unknown; reason?: unknown; decision?: unknown; shortfall?: unknown }
-    const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
-    const current = data.decision && typeof data.decision === 'object' && typeof (data.decision as DecisionView).id === 'string' ? (data.decision as DecisionView) : null
-    throw new DecisionApiError(code || `http_${resp.status}`, resp.status, typeof data.reason === 'string' ? data.reason : '', current, Number.isFinite(Number(data.shortfall)) ? Number(data.shortfall) : 0)
-  }
+  if (!resp.ok) throw await apiError(resp)
   if (resp.status === 204) return undefined as T
   return (await resp.json().catch(() => ({}))) as T
+}
+
+async function apiError(resp: Response): Promise<DecisionApiError> {
+  const data = (await resp.json().catch(() => ({}))) as { error?: unknown; code?: unknown; reason?: unknown; decision?: unknown; shortfall?: unknown }
+  const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
+  const current = data.decision && typeof data.decision === 'object' && typeof (data.decision as DecisionView).id === 'string' ? (data.decision as DecisionView) : null
+  return new DecisionApiError(code || `http_${resp.status}`, resp.status, typeof data.reason === 'string' ? data.reason : '', current, Number.isFinite(Number(data.shortfall)) ? Number(data.shortfall) : 0)
 }
 
 // listDecisions 取待决项（默认只要还在等的）。
@@ -257,4 +263,49 @@ export async function answerMediaQuoteDecision(id: string, a: MediaQuoteAnswer):
   if (import.meta.env.DEV && config.mock) return (await import('./gatesMock')).mockGatesApi.answerMediaQuote(id, a)
   const data = await call<{ result?: string }>(`/${encodeURIComponent(id)}/answer`, 'POST', { action: a.action, requestDigest: a.requestDigest })
   return data?.result === 'rejected' ? 'rejected' : data?.result === 'approved' ? 'approved' : a.action === 'approve' ? 'approved' : 'rejected'
+}
+
+// 清除卡（kind=storage_cleanup）在核心网页里的接口：没有云版扩展时确认、拒绝、重读都走这里，与云版同一份 StorageCleanupApi。
+// 确认 / 拒绝经 guardedFetch（本人操作密码）POST /v1/decisions/:id/answer，取响应里的 decision.storageCleanup；
+// 重读走 GET /v1/decisions/:id（按卡号读，不受列表条数限制）。id 可以是组内任意一张票，卡上用的是组键。
+function storageCleanupOf(data: { decision?: { storageCleanup?: Cleanup } } | undefined, status: number): Cleanup {
+  const cleanup = data?.decision?.storageCleanup
+  if (!cleanup?.id) throw new DecisionApiError('storage_bad_response', status)
+  return cleanup
+}
+
+async function answerStorageCard(id: string, body: { answer: 'confirm' | 'reject'; idempotencyKey?: string; mode?: string; acknowledgeReferences?: boolean }): Promise<Cleanup> {
+  if (import.meta.env.DEV && config.mock) return (await import('./storageCleanupMock')).mockStorageCleanup.answer(id, body.answer)
+  let resp: Response
+  try {
+    resp = await guardedFetch(async () => {
+      const token = await accessToken()
+      return fetch(`${config.apiBase}/decisions/${encodeURIComponent(id)}/answer`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        cache: 'no-store',
+      })
+    })
+  } catch (e) {
+    if (isOpPwCancelled(e)) throw e
+    throw new DecisionApiError('network', 0)
+  }
+  if (!resp.ok) throw await apiError(resp)
+  return storageCleanupOf(await resp.json().catch(() => undefined), resp.status)
+}
+
+export const coreStorageCleanupApi: StorageCleanupApi = {
+  confirm: (id, req) => answerStorageCard(id, { answer: 'confirm', idempotencyKey: req.idempotencyKey, mode: req.mode, acknowledgeReferences: req.acknowledgeReferences }),
+  reject: (id) => answerStorageCard(id, { answer: 'reject' }),
+  async get(id) {
+    if (import.meta.env.DEV && config.mock) return (await import('./storageCleanupMock')).mockStorageCleanup.get(id)
+    try {
+      return storageCleanupOf(await call<{ decision?: { storageCleanup?: Cleanup } }>(`/${encodeURIComponent(id)}`, 'GET'), 200)
+    } catch {
+      throw new DecisionApiError('storage_read_failed', 0)
+    }
+  },
+  errorCode: (e) => (e instanceof DecisionApiError ? e.code : 'network'),
+  errorText: (code) => t(code === 'storage_archive_unverified' ? 'storageCard.unverified' : code === 'storage_read_failed' ? 'storageCard.recheckError' : 'storageCard.error'),
 }
