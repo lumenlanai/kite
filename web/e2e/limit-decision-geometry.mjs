@@ -165,6 +165,9 @@ try {
         const b = e.getBoundingClientRect()
         return { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1), overflow: e.scrollWidth - e.clientWidth }
       }, scSel)
+      // 前面换档卡走完之后牌堆是空的：重新打开一次，在干净的牌堆里量清除卡。
+      await openDeck(page)
+      await page.waitForTimeout(1800)
       await page.evaluate((c) => window.__KITE_MOCK_PUSH_DECISION__(c), storageCard(new Date().toISOString()))
       await page.waitForTimeout(1500)
       const scShown = await showCard(page, 'storage_cleanup', 60)
