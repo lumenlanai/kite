@@ -19,7 +19,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-const usageLedgerMaxBytes = 64 << 10
+const usageLedgerMaxBytes = 512 << 10
 const usageLedgerMaxSessions = 64
 const usageLedgerRetention = 30 * 24 * time.Hour
 
@@ -33,6 +33,7 @@ type usageReadCursor struct {
 	PathHash string `json:"pathHash"`
 	Offset   int64  `json:"offset"`
 	Partial  bool   `json:"partial,omitempty"`
+	Model    string `json:"model,omitempty"` // codex 最近一轮的模型，重启后从游标处接着记
 }
 type localUsageInput struct {
 	wire.SessionUsage
@@ -73,6 +74,7 @@ type daemonUsageState struct {
 	epochCap       atomic.Bool
 	contextCap     atomic.Bool
 	summaryCap     atomic.Bool
+	modelsCap      atomic.Bool // relay 收按模型分桶与 dsh.projcache / opencode.plugin 两个来源
 }
 
 func usagePathHash(path string) string {
@@ -135,6 +137,11 @@ func newUsageLedger(path, machineID string, now time.Time) *daemonUsageState {
 		u.loadErr = errors.New("usage ledger belongs to another machine")
 	default:
 		u.disk = d
+		// 旧版本腾位时把整本账永久标成 partial；这一标记已不再使用，载入时清掉，各条记录按自己的游标定覆盖。
+		if u.disk.Partial {
+			u.disk.Partial = false
+			u.dirty = true
+		}
 		u.expireLocked(now)
 		for _, r := range u.disk.Records {
 			if r.ReservedUntil > r.Report.Revision {
@@ -318,7 +325,10 @@ func shrinkLargestUsageWindow(records map[string]*usageLedgerRecord) bool {
 	return false
 }
 
-// evictOldestUsageRecordLocked 腾出最久没动的那一条，将账本和未定稿记录标成 partial。
+// evictOldestUsageRecordLocked 腾出最久没动的那一条，把此刻未定稿的记录标成 partial。
+// 只标这一次：别的记录本身没丢东西，它们下一次带完整游标入账时恢复 complete。被腾出的那条会话之后
+// 再来用量时从头另起一条（新纪元），relay 不把两个纪元相加。此前还把整本账永久置 partial，之后所有记录
+// 再也回不到 complete（2026-12-18 本机账本：45 条全是 partial）。
 //
 // 两道上限并不相容：一条记录缩空窗口后仍有约 1.4 KB，usageLedgerMaxSessions 条撑满就超过 usageLedgerMaxBytes。
 // 此前窗口都缩空后直接报错，每 30 秒重试一次、次次失败，用量检查点再也落不了盘（2026-11-04 生产：48 条、64 KB）。
@@ -334,7 +344,6 @@ func (u *daemonUsageState) evictOldestUsageRecordLocked() bool {
 	}
 	delete(u.disk.Records, oldest)
 	delete(u.sent, oldest)
-	u.disk.Partial = true
 	for _, row := range u.disk.Records {
 		if !row.Report.Final {
 			row.Report.Coverage = "partial"
@@ -346,9 +355,11 @@ func (u *daemonUsageState) evictOldestUsageRecordLocked() bool {
 
 func (u *daemonUsageState) record(in localUsageInput, now time.Time) error {
 	v := in.SessionUsage
-	// Model/effort are not fields of SessionUsageReport. Do not retain unbounded
-	// optional CLI metadata in the bounded aggregation journal.
-	v.Model, v.Effort = "", ""
+	// 模型按名分桶（每条记录至多 wire.UsageModelsMax 个）；深度不记。
+	v.Effort = ""
+	if len(v.Model) > 80 {
+		v.Model = v.Model[:80]
+	}
 	if v.SessionID == "" {
 		return errors.New("usage has no session")
 	}
@@ -402,6 +413,7 @@ func (u *daemonUsageState) record(in localUsageInput, now time.Time) error {
 		copyRecord.Report.Final = false
 		copyRecord.Report.Messages = int64(a.Fact.MessageCount)
 		copyRecord.Report.EstimatedUSD = a.Fact.Event.EstimatedUSD
+		copyRecord.Report.Models = a.ModelTotals()
 		if a.Fact.Event.Usage != nil {
 			x := a.Fact.Event.Usage
 			copyRecord.Report.Tokens = wire.UsageTokens{Input: x.InputTokens, Output: x.OutputTokens, CacheRead: x.CacheReadTokens, CacheWrite: x.CacheCreationTokens}
@@ -442,7 +454,7 @@ func mergeUsageLedgerReports(previous, candidate wire.SessionUsageReport) wire.S
 		if r.Revision == 0 {
 			continue
 		}
-		segments = append(segments, usageagg.Segment{Epoch: r.LedgerEpoch, Revision: r.Revision, Final: r.Final, Coverage: r.Coverage, Tokens: r.Tokens, Messages: r.Messages, EstimatedUSD: r.EstimatedUSD, FirstAt: r.FirstAt, LastAt: r.LastAt})
+		segments = append(segments, usageagg.Segment{Epoch: r.LedgerEpoch, Revision: r.Revision, Final: r.Final, Coverage: r.Coverage, Tokens: r.Tokens, Messages: r.Messages, EstimatedUSD: r.EstimatedUSD, Models: r.Models, FirstAt: r.FirstAt, LastAt: r.LastAt})
 	}
 	if merged, ok := usageagg.MergeSegments(segments); ok {
 		candidate.LedgerEpoch = merged.Epoch
@@ -452,6 +464,7 @@ func mergeUsageLedgerReports(previous, candidate wire.SessionUsageReport) wire.S
 		candidate.Tokens = merged.Tokens
 		candidate.Messages = merged.Messages
 		candidate.EstimatedUSD = merged.EstimatedUSD
+		candidate.Models = usageagg.CloneModelTotals(merged.Models)
 		candidate.FirstAt = merged.FirstAt
 		candidate.LastAt = merged.LastAt
 	}

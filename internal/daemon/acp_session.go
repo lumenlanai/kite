@@ -193,6 +193,7 @@ type acpSession struct {
 	upgradeStopped    bool // old instance is quiesced; its durable resume snapshot is frozen
 	agentID           string
 	nativeIDs         []string
+	dshUsageBase      map[string]wire.Usage // DSH：每个原生会话 id 认下时的累计用量（基线），见 acp_usage_dsh.go
 	lastPlanSig       string
 	led               deliveryLedger
 	fifo              []*deliveryItem
@@ -748,6 +749,7 @@ func (s *acpSession) rememberNativeIDLocked(id string) {
 		s.nativeIDs = slices.Delete(s.nativeIDs, i, i+1)
 	}
 	s.nativeIDs = append(s.nativeIDs, id)
+	s.noteDSHUsageBaseLocked(id)
 	const maxNativeIDs = 16
 	if len(s.nativeIDs) > maxNativeIDs {
 		s.nativeIDs = slices.Delete(s.nativeIDs, 0, len(s.nativeIDs)-maxNativeIDs)

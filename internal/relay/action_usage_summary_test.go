@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"os"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -470,23 +474,41 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 	}
 	f.assertRetro(t, wire.Usage{InputTokens: 680, OutputTokens: 200, CacheReadTokens: 120, CacheCreationTokens: 80})
 	expected := map[string]wire.Usage{}
+	// 价目估算的预期按官方价目页（2026-12-18）的单价手算，单位美元 / 百万 token：
+	// gpt-6.2-sol 输入 2、缓存读 0.10、输出 10；deepseek-flash（高峰）未命中 0.30、命中 0.006、输出 1.20。
+	priced := map[string]float64{
+		"retro-codex":         (80*2 + 20*0.10 + 50*10) / 1e6,
+		"retro-dsh-projcache": (20000*0.30 + 1500*0.006 + 2090*1.20) / 1e6,
+	}
 	for _, sample := range []struct {
-		vendor, source string
-		tokens         wire.UsageTokens
+		id, vendor, source string
+		tokens             wire.UsageTokens
+		models             []wire.UsageModelTotal
 	}{
-		{"codex", "codex.rollout", wire.UsageTokens{Input: 80, Output: 50, CacheRead: 20}},
-		{"deepseek-harness", "daemon.turn", wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}},
+		{"retro-codex", "codex", "codex.rollout", wire.UsageTokens{Input: 80, Output: 50, CacheRead: 20},
+			[]wire.UsageModelTotal{{Model: "gpt-6.2-sol", Tokens: wire.UsageTokens{Input: 80, Output: 50, CacheRead: 20}, Calls: 1}}},
+		{"retro-deepseek-harness", "deepseek-harness", "daemon.turn", wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}, nil},
+		{"retro-dsh-projcache", "deepseek-harness", wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500},
+			[]wire.UsageModelTotal{{Model: "deepseek-official/deepseek-flash", Tokens: wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500}}}},
 	} {
-		id := "retro-" + sample.vendor
+		id := sample.id
 		seedTUISession(t, f.app, "m1", id, sample.vendor)
 		sessionMutationOK(f.app.sessions.SetTask(id, f.taskID, taskRoleMember))
 		report := f.report(t, "final", id, id, 1, 1)
-		report.Source, report.Tokens, report.Messages = sample.source, sample.tokens, 1
+		report.Source, report.Tokens, report.Messages, report.Models = sample.source, sample.tokens, 1, sample.models
 		frame := reliableFrame(t, wire.TypeSessionUsageSummary, report, f.taskID+"-"+id, 1)
 		f.reliable(t, frame)
 		f.reliable(t, frame)
 		expected[id] = wire.Usage{InputTokens: sample.tokens.Input, OutputTokens: sample.tokens.Output,
 			CacheReadTokens: sample.tokens.CacheRead, CacheCreationTokens: sample.tokens.CacheWrite}
+		if sample.models != nil {
+			row, found, err := f.app.usageSettler.store.load(dbpolicytest.FixtureContext(t.Context()), actionUsageSummaryKeyUS{
+				Owner: "userA", TaskID: f.taskID, MachineID: "m1", NativeSessionID: id,
+			})
+			if err != nil || !found || len(row.Segments) != 1 || !reflect.DeepEqual(row.Segments[0].Models, sample.models) {
+				t.Fatalf("%s: models not settled: %+v found=%v err=%v", id, row.Segments, found, err)
+			}
+		}
 	}
 	args, _ := json.Marshal(map[string]string{"actionId": f.taskID})
 	raw, err := f.app.agentToolCall(t.Context(), localSessionAgent("userA", "sLead"), sessiontools.GetActionRetroFacts, args)
@@ -495,8 +517,16 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 	}
 	for _, member := range raw.(actionRetroFacts).Members {
 		if want, ok := expected[member.SessionID]; ok {
-			if member.Usage == nil || *member.Usage != want || member.EstimatedUSD != nil {
+			if member.Usage == nil || *member.Usage != want || member.EstimatedUSD != nil || member.PriceEstimate == nil {
 				t.Fatalf("member native usage: %+v", member)
+			}
+			if usd, ok := priced[member.SessionID]; ok {
+				if !member.PriceEstimate.Priced || math.Abs(member.PriceEstimate.USD-usd) > 1e-12 || len(member.PriceEstimate.Unpriced) != 0 {
+					t.Fatalf("%s price estimate %+v, want %v", member.SessionID, member.PriceEstimate, usd)
+				}
+			} else if member.PriceEstimate.Priced || len(member.PriceEstimate.Unpriced) != 1 {
+				// 没有模型名的用量：花费未知，列为无价目，不当零。
+				t.Fatalf("%s without a model must be unpriced: %+v", member.SessionID, member.PriceEstimate)
 			}
 			delete(expected, member.SessionID)
 		}
@@ -542,6 +572,14 @@ func TestUsageCheckpointWaitsFiftyMinutesAndNeverRegresses(t *testing.T) {
 	}
 	f.checkpoint(t)
 	f.assertSQL(t, "native-checkpoint", 1, 2, false, want)
+
+	// 会话收尾时还在跑的成员：汇总在会话结束之后才到，但用量开始于结束之前，照收（此前整份丢弃）。
+	if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE agent_tasks SET ended_at=? WHERE id=?", f.firstAt.Add(time.Minute), f.taskID); err != nil {
+		t.Fatal(err)
+	}
+	f.app.invalidateTaskCA2(f.taskID)
+	f.reliable(t, f.summary(t, "sMember", "native-late", 40, 41, 1))
+	f.assertSQL(t, "native-late", 1, 41, true, wire.UsageTokens{Input: 680, Output: 200, CacheRead: 120, CacheWrite: 80})
 }
 
 func TestUsageSurvivesRedisOutage(t *testing.T) {
@@ -580,4 +618,94 @@ func TestUsageSurvivesRedisOutage(t *testing.T) {
 	f.reliable(t, f.summary(t, "sMember", "native-outage", 40, 41, 1))
 	f.assertSQL(t, "native-outage", 1, 41, true, wire.UsageTokens{Input: 680, Output: 200, CacheRead: 120, CacheWrite: 80})
 	f.assertRetro(t, wire.Usage{InputTokens: 680, OutputTokens: 200, CacheReadTokens: 120, CacheCreationTokens: 80})
+}
+
+// 跨会话看花费：用户凭据与不在会话里的对话看全部会话，在会话里的对话只看自己所在的那一个；
+// 金额按测试里写死的官方单价手算（gpt-6.2-sol 输入 2、输出 10；claude-sonnet-5-5 输入 2、缓存读 0.10、
+// 缓存写 2.5；美元 / 百万 token，2026-12-18 核对），没有价目的模型列出来、不当零。
+func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
+	f := newUsageSummaryFixture(t, false)
+	taskA := f.taskID
+	taskB := seedCodenameTask(t, f.app, fmt.Sprintf("UTB%09d", time.Now().UnixNano()%1_000_000_000))
+	if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE agent_tasks SET created_at=? WHERE id=?", f.firstAt.Add(-time.Second), taskB); err != nil {
+		t.Fatal(err)
+	}
+	f.app.invalidateTaskCA2(taskB)
+	half := 0.5
+	for _, sample := range []struct {
+		id, vendor, task, source string
+		model                    wire.UsageModelTotal
+		cliUSD                   *float64
+	}{
+		{"uA1", "codex", taskA, "codex.rollout", wire.UsageModelTotal{Model: "gpt-6.2-sol", Tokens: wire.UsageTokens{Input: 1_000_000, Output: 100_000}, Calls: 2}, nil},
+		{"uA2", "opencode", taskA, wire.UsageSourceOpenCodePlugin, wire.UsageModelTotal{Model: "opencode/mystery-model", Tokens: wire.UsageTokens{Input: 500, Output: 10}, Calls: 1, CLIUSD: &half}, &half},
+		{"uB1", "claude-code", taskB, "claude.transcript", wire.UsageModelTotal{Model: "claude-sonnet-5-5", Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, CacheWrite: 1_000_000}, Calls: 3}, nil},
+	} {
+		seedTUISession(t, f.app, "m1", sample.id, sample.vendor)
+		sessionMutationOK(f.app.sessions.SetTask(sample.id, sample.task, taskRoleMember))
+		report := f.report(t, "final", sample.id, sample.id, 1, 1)
+		report.Source, report.Tokens, report.Messages, report.EstimatedUSD = sample.source, sample.model.Tokens, sample.model.Calls, sample.cliUSD
+		report.Models = []wire.UsageModelTotal{sample.model}
+		f.reliable(t, reliableFrame(t, wire.TypeSessionUsageSummary, report, "usage-report-"+sample.id, 1))
+	}
+	seedTUISession(t, f.app, "m1", "uSolo", "claude-code")
+
+	call := func(caller agentCredential, args map[string]any) (usageReport, error) {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		out, err := f.app.agentToolCall(t.Context(), caller, sessiontools.GetUsageReport, raw)
+		if err != nil {
+			return usageReport{}, err
+		}
+		return out.(usageReport), nil
+	}
+	ours := func(r usageReport) map[string]usageReportRow {
+		rows := map[string]usageReportRow{}
+		for _, row := range r.Rows {
+			for _, id := range []string{taskA, taskB} {
+				if strings.HasSuffix(row.Group["action"], id) {
+					rows[id] = row
+				}
+			}
+		}
+		return rows
+	}
+	near := func(p *float64, want float64) bool { return p != nil && math.Abs(*p-want) < 1e-9 }
+	user := agentCredential{ID: "usage-fixture", Owner: "userA", Scopes: agentScopes}
+	for _, caller := range []agentCredential{user, localSessionAgent("userA", "uSolo")} {
+		r, err := call(caller, map[string]any{"groupBy": []string{"action"}, "limit": 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := ours(r)
+		a, b := rows[taskA], rows[taskB]
+		if !near(a.EstimateUSD, 2+1) || !slices.Equal(a.UnpricedModels, []string{"opencode/mystery-model"}) || !near(a.CLIUSD, 0.5) ||
+			a.Conversations != 2 || a.Tokens != (wire.UsageTokens{Input: 1_000_500, Output: 100_010}) {
+			t.Fatalf("%s: session A row %+v", caller.ID, a)
+		}
+		if !near(b.EstimateUSD, 2+0.10+2.5) || len(b.UnpricedModels) != 0 || b.CLIUSD != nil || b.Conversations != 1 {
+			t.Fatalf("%s: session B row %+v", caller.ID, b)
+		}
+	}
+
+	member := localSessionAgent("userA", "uA1")
+	r, err := call(member, map[string]any{"groupBy": []string{"model"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Rows) != 2 || r.Rows[0].Group["model"] != "gpt-6.2-sol" || !near(r.Rows[0].EstimateUSD, 3) ||
+		r.Rows[1].Group["model"] != "opencode/mystery-model" || r.Rows[1].EstimateUSD != nil || !near(r.Total.EstimateUSD, 3) {
+		t.Fatalf("member sees only its own session, by model: %+v", r.Rows)
+	}
+	if len(r.Prices) != 1 || r.Prices[0].Model != "gpt-6.2-sol" || r.Prices[0].Source == "" || r.Prices[0].CheckedAt == "" {
+		t.Fatalf("prices used must carry their source: %+v", r.Prices)
+	}
+	if _, err := call(member, map[string]any{"actionId": taskB}); err == nil {
+		t.Fatal("a member must not read another session's usage")
+	}
+	later := time.Now().Add(time.Minute)
+	r, err = call(user, map[string]any{"groupBy": []string{"action"}, "from": later.Format(time.RFC3339), "to": later.Add(time.Hour).Format(time.RFC3339)})
+	if err != nil || len(ours(r)) != 0 {
+		t.Fatalf("usage outside the window must not count: %+v, %v", r.Rows, err)
+	}
 }

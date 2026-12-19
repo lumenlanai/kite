@@ -1028,5 +1028,13 @@
   "bot.reason.result_missing": "智能体没有交回结果",
   "bot.reason.agent_start_failed": "智能体没能启动",
   "bot.reason.other": "运行没有完成",
-  "choice.acknowledge": "知道了"
+  "choice.acknowledge": "知道了",
+  "tool.get_usage_report.desc": "看一段时间里各会话（工具里叫 action）花了多少：按 groupBy 选的维度汇总 token、推理 token、调用次数、对话数与金额。维度：会话（工具里叫 action）、成员（工具里叫 lane）、tier 派活档位、role 主持或成员、agent 智能体、model 模型、day 日期，最多选三个。estimateUsd 按各家官方价目估算，跨工具比较用它；cliUsd 是工具自己显示的金额，只作参考；没有价目的模型列在 unpricedModels，花费未知，不当零。prices 给每个用到的单价及出处和核实日期。from/to 可写日期（YYYY-MM-DD）或时刻（RFC3339），默认最近 7 天，最长 93 天；一条对话的用量起止与时间段有重叠就整条计入。可用 actionId 或 codename 只看一个会话。用户凭据与不在会话里的对话可读本账号全部会话；在会话里的对话只能看自己所在的会话。结果按金额从高到低排，用 nextCursor 翻页。只读。",
+  "usage_report.note.estimate": "estimateUsd 按各家官方价目估算（价目版本见 priceVersion，每个模型的单价、出处与核实日期见 prices），不是账单；按订阅使用时实付以订阅为准。不同工具之间比较花费请用 estimateUsd。",
+  "usage_report.note.unpriced": "没有价目的模型不计入 estimateUsd，单列在 unpricedModels；它们的花费未知，不是零。",
+  "usage_report.note.cli": "cliUsd 是各工具自己显示的金额，各家口径不同，只作参考。",
+  "usage_report.note.window": "时间段按对话计：一条对话的用量起止与时间段有重叠就整条计入。day 按这条对话最后一次用量的 UTC 日期归日。",
+  "usage_report.note.tiers": "模型名带 @long 的是输入超过 272K 的调用，带 @offpeak 的是非高峰时段的调用，两者都按对应的价目计价。",
+  "usage_report.note.truncated": "时间段内的会话超过 {limit} 个，只统计了其中最近的 {limit} 个；请缩短时间段。",
+  "retro.notes.price_estimate": "priceEstimate 按官方价目估算（带价目版本），跨工具比较花费请用它；estimatedUsd 是工具自己显示的金额。没有价目的模型列在 priceEstimate.unpriced，花费未知，不当零。"
 }

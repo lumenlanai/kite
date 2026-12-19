@@ -411,7 +411,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	}
 	if conn.eventAckCap {
 		if a.usageCapabilityUS(conn.eventAckCap) {
-			ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionUsageSummary)
+			ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionUsageSummary, wire.CapSessionUsageModels)
 		}
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionContextNotice)
 		if a.cfg.Inf.InboxWatermarkOnly {

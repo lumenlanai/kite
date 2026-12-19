@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -221,10 +222,68 @@ func (p *ProcSupervisor) openCodeBridgeLine(sessionID string, b *openCodeBridge,
 			effort = ""
 		}
 		p.readbackOpenCodeOptions(sessionID, ms.Model.ProviderID+"/"+ms.Model.ID, effort, time.Now().UTC())
+	case "usage":
+		if v, ok := openCodeUsageLine(sessionID, line); ok {
+			p.emitNativeUsage(v)
+		}
 	case "switch-result":
 		var reply openCodeSwitchReply
 		if head.RequestID != "" && json.Unmarshal(line, &reply) == nil {
 			st.noteSwitchResult(head.RequestID, reply)
 		}
 	}
+}
+
+// openCodeUsageLine 解插件转出的一次模型调用用量（OpenCode 2.x 的 session.step.ended）。
+// 桶的口径（opencode 2.2.6 实录，testdata/opencode-2.2.6-bridge.jsonl）：input 不含缓存读，
+// reasoning 不含在 output 里——这里把它并进输出，推理另记子项，与其它家一致。
+// 一个云鸢会话记一条（含子会话），按「会话 / 消息 / 第几步」去重；cost 是 OpenCode 自报的金额。
+func openCodeUsageLine(sessionID string, line []byte) (wire.SessionUsage, bool) {
+	var v struct {
+		SessionID string `json:"sessionID"`
+		MessageID string `json:"messageID"`
+		Step      int    `json:"step"`
+		Model     *struct {
+			ProviderID string `json:"providerID"`
+			ID         string `json:"id"`
+		} `json:"model"`
+		Cost   *float64 `json:"cost"`
+		Tokens *struct {
+			Input     int64 `json:"input"`
+			Output    int64 `json:"output"`
+			Reasoning int64 `json:"reasoning"`
+			Cache     struct {
+				Read  int64 `json:"read"`
+				Write int64 `json:"write"`
+			} `json:"cache"`
+		} `json:"tokens"`
+		At int64 `json:"at"`
+	}
+	if sessionID == "" || json.Unmarshal(line, &v) != nil || v.Tokens == nil || v.At <= 0 || v.Step <= 0 ||
+		!openCode2SessionIDRe.MatchString(v.SessionID) || len(v.MessageID) > 128 {
+		return wire.SessionUsage{}, false
+	}
+	t := v.Tokens
+	if t.Input < 0 || t.Output < 0 || t.Reasoning < 0 || t.Cache.Read < 0 || t.Cache.Write < 0 {
+		return wire.SessionUsage{}, false
+	}
+	model := ""
+	if v.Model != nil && v.Model.ID != "" {
+		model = strings.TrimSpace(v.Model.ProviderID + "/" + v.Model.ID)
+		if len(model) > 80 {
+			model = ""
+		}
+	}
+	var cost *float64
+	if v.Cost != nil && *v.Cost >= 0 && *v.Cost < 1e6 {
+		c := *v.Cost
+		cost = &c
+	}
+	return wire.SessionUsage{
+		SessionID: sessionID, NativeSessionID: sessionID,
+		EventID: "oc:" + v.SessionID + ":" + v.MessageID + ":" + strconv.Itoa(v.Step),
+		Kind:    "message", Source: wire.UsageSourceOpenCodePlugin, Model: model,
+		Usage:        &wire.Usage{InputTokens: t.Input, OutputTokens: t.Output + t.Reasoning, CacheReadTokens: t.Cache.Read, CacheCreationTokens: t.Cache.Write, ReasoningTokens: t.Reasoning},
+		EstimatedUSD: cost, At: time.UnixMilli(v.At).UTC(),
+	}, true
 }

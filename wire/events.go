@@ -1548,6 +1548,8 @@ type Usage struct {
 	OutputTokens        int64 `json:"outputTokens,omitempty"`
 	CacheReadTokens     int64 `json:"cacheReadTokens,omitempty"`
 	CacheCreationTokens int64 `json:"cacheCreationTokens,omitempty"`
+	// ReasoningTokens 是输出里的推理部分（已含在 OutputTokens 内），只作说明，不另计入合计。
+	ReasoningTokens int64 `json:"reasoningTokens,omitempty"`
 }
 
 // TurnStarted —— 用户已提交下一轮输入的会话级边界。relay 只在输入通过 所有权、scope 和提供方准入
@@ -3446,11 +3448,13 @@ type AgentRuntimeKeyFacts struct {
 
 // INF: daemon-only event delivery epoch and usage contracts.
 const (
-	CapDaemonOutboxEpoch         = "daemon.outbox-epoch.v1"
-	CapSessionContextNotice      = "session.context-notice.v1"
-	CapSessionResumeModeV1       = "session.resume-mode.v1"
-	CapSessionRunCancelV1        = "session.run-cancel.v1"
-	CapSessionUsageSummary       = "session.usage-summary.v1"
+	CapDaemonOutboxEpoch    = "daemon.outbox-epoch.v1"
+	CapSessionContextNotice = "session.context-notice.v1"
+	CapSessionResumeModeV1  = "session.resume-mode.v1"
+	CapSessionRunCancelV1   = "session.run-cancel.v1"
+	CapSessionUsageSummary  = "session.usage-summary.v1"
+	// CapSessionUsageModels：relay 收按模型分桶的用量，以及 dsh.projcache / opencode.plugin 两个来源。
+	CapSessionUsageModels        = "session.usage-models.v1"
 	TypeSessionUsageDelta   Type = "session.usage_delta"
 	TypeSessionUsageSummary Type = "session.usage_summary"
 	TypeSessionUsageResync  Type = "session.usage_resync"
@@ -3462,6 +3466,22 @@ type UsageTokens struct {
 	CacheRead  int64 `json:"cacheRead"`
 	CacheWrite int64 `json:"cacheWrite"`
 }
+
+// UsageModelTotal 是一条原生会话里某个模型名下的累计用量（四个桶互斥，推理只是输出的子项）。
+// Model 为空表示模型未知。Calls 是模型调用次数，Turns 是只能按轮拿到用量的家（ACP）的轮数。
+// CLIUSD 是 CLI 自己报的金额（OpenCode），不是价目估算。
+type UsageModelTotal struct {
+	Model     string      `json:"model"`
+	Tokens    UsageTokens `json:"tokens"`
+	Reasoning int64       `json:"reasoning,omitempty"`
+	Calls     int64       `json:"calls,omitempty"`
+	Turns     int64       `json:"turns,omitempty"`
+	CLIUSD    *float64    `json:"cliUsd,omitempty"`
+}
+
+// UsageModelsMax 是一条用量记录里最多分开记的模型数，超出的并入 Model 为空的那一项。
+const UsageModelsMax = 8
+
 type SessionUsageReport struct {
 	SessionID       string      `json:"sessionId"`
 	NativeSessionID string      `json:"nativeSessionId"`
@@ -3475,9 +3495,11 @@ type SessionUsageReport struct {
 	Tokens          UsageTokens `json:"tokens"`
 	Messages        int64       `json:"messages"`
 	EstimatedUSD    *float64    `json:"estimatedUsd,omitempty"`
-	FirstAt         time.Time   `json:"firstAt"`
-	LastAt          time.Time   `json:"lastAt"`
-	At              time.Time   `json:"at"`
+	// Models 是按模型分开的累计（绝对值，delta 模式下也是绝对值）；只发给声明了 CapSessionUsageModels 的 relay。
+	Models  []UsageModelTotal `json:"models,omitempty"`
+	FirstAt time.Time         `json:"firstAt"`
+	LastAt  time.Time         `json:"lastAt"`
+	At      time.Time         `json:"at"`
 }
 type SessionUsageResync struct {
 	SessionID       string `json:"sessionId"`

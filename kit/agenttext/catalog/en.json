@@ -1028,5 +1028,13 @@
   "bot.reason.result_missing": "The agent didn't return a result",
   "bot.reason.agent_start_failed": "The agent couldn't start",
   "bot.reason.other": "The run didn't finish",
-  "choice.acknowledge": "Got it"
+  "choice.acknowledge": "Got it",
+  "tool.get_usage_report.desc": "See what sessions cost over a period: tokens, reasoning tokens, calls, conversations and amounts, summed by the dimensions chosen in groupBy (up to three): session (in tools called action), member (in tools called lane), tier, role (host or member), agent, model, day. estimateUsd is estimated from each vendor's official prices; use it to compare tools. cliUsd is the amount the tool itself shows, for reference only. Models without a price are listed in unpricedModels; their cost is unknown, not zero. prices gives every price used with its source and the date it was checked. from/to take a date (YYYY-MM-DD) or a time (RFC3339); the default is the last 7 days, at most 93 days. A conversation counts in full when its usage overlaps the period. Pass actionId or codename to look at one session. A user credential, or a conversation outside any session, can read every session of the account; a conversation inside a session can read only its own session. Rows are sorted by amount, highest first; page with nextCursor. Read-only.",
+  "usage_report.note.estimate": "estimateUsd is estimated from each vendor's official prices (price table version in priceVersion; every price, its source and check date in prices). It is not a bill; with a subscription, the subscription is what is paid. Use estimateUsd to compare tools.",
+  "usage_report.note.unpriced": "Models without a price are left out of estimateUsd and listed in unpricedModels; their cost is unknown, not zero.",
+  "usage_report.note.cli": "cliUsd is the amount each tool shows itself; tools count differently, so use it for reference only.",
+  "usage_report.note.window": "Periods count whole conversations: a conversation counts in full when its usage overlaps the period. day is the UTC date of the conversation's last usage.",
+  "usage_report.note.tiers": "Model names ending in @long are calls with more than 272K input tokens; @offpeak marks off-peak calls. Both are priced at the matching rate.",
+  "usage_report.note.truncated": "More than {limit} sessions fall in the period; only the latest {limit} were counted. Shorten the period.",
+  "retro.notes.price_estimate": "priceEstimate is estimated from official prices (with the price table version); use it to compare tools. estimatedUsd is the amount the tool itself shows. Models without a price are listed in priceEstimate.unpriced; their cost is unknown, not zero."
 }

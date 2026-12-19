@@ -66,8 +66,8 @@ func validUsageSegmentUS(s actionUsageSegmentUS) bool {
 		s.Tokens.CacheRead < 0 || s.Tokens.CacheWrite < 0 || s.Messages < 0 {
 		return false
 	}
-	return s.EstimatedUSD == nil || !math.IsNaN(*s.EstimatedUSD) && !math.IsInf(*s.EstimatedUSD, 0) &&
-		*s.EstimatedUSD >= 0 && *s.EstimatedUSD < float64(math.MaxInt64)/1e6
+	return validUsageModelsUS(s.Models) && (s.EstimatedUSD == nil || !math.IsNaN(*s.EstimatedUSD) && !math.IsInf(*s.EstimatedUSD, 0) &&
+		*s.EstimatedUSD >= 0 && *s.EstimatedUSD < float64(math.MaxInt64)/1e6)
 }
 
 func copyUsageSegmentUS(s actionUsageSegmentUS) actionUsageSegmentUS {
@@ -75,6 +75,7 @@ func copyUsageSegmentUS(s actionUsageSegmentUS) actionUsageSegmentUS {
 		v := *s.EstimatedUSD
 		s.EstimatedUSD = &v
 	}
+	s.Models = usageagg.CloneModelTotals(s.Models)
 	return s
 }
 

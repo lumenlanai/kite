@@ -90,6 +90,7 @@ const (
 var dossierToolMethods = map[string]string{
 	ListActionSync: "kite_list_action_sync", RetryActionSync: "kite_retry_action_sync",
 	GetActionRetroFacts:     "kite_get_action_retro_facts",
+	GetUsageReport:          GetUsageReport,
 	RequestDossierExpansion: RequestDossierExpansion,
 	GetSkill:                "kite_get_skill",
 	GetNoticeRefs:           MethodGetNoticeRefs,
@@ -133,7 +134,7 @@ func DossierToolForMethod(method string) string {
 // IsDossier 判断是不是本组工具；IsDossierRead 判断其中只读的四件。
 func IsDossier(name string) bool { return DossierMethod(name) != "" }
 func IsDossierRead(name string) bool {
-	return (IsStorageTool(name) && StorageMethodRead(name)) || name == ListActionSync || name == ListActionFiles || name == ListActionLog || name == GetActionRetroFacts || name == GetSkill || name == GetNoticeRefs || name == GetActionDigest || name == FindAction || name == GetActionResumePack || name == ReadActionDoc || name == ListActionTodos || name == ListActionDependencies || name == ListActionProjects || name == GetBatchBoard || name == ListProjects || name == GetProject
+	return (IsStorageTool(name) && StorageMethodRead(name)) || name == ListActionSync || name == ListActionFiles || name == ListActionLog || name == GetActionRetroFacts || name == GetUsageReport || name == GetSkill || name == GetNoticeRefs || name == GetActionDigest || name == FindAction || name == GetActionResumePack || name == ReadActionDoc || name == ListActionTodos || name == ListActionDependencies || name == ListActionProjects || name == GetBatchBoard || name == ListProjects || name == GetProject
 }
 
 // DossierContentMaxBytes 是 put_action_doc 的 content 上限；更大的文件只有会话内本地 MCP 能用 localPath。

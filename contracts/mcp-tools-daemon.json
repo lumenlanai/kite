@@ -236,6 +236,9 @@
       "name": "kite_get_ui_preferences"
     },
     {
+      "name": "kite_get_usage_report"
+    },
+    {
       "name": "kite_get_work_report"
     },
     {

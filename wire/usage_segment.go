@@ -1,6 +1,6 @@
 package wire
 
-// DSH 用量的两个来源名（SessionUsage.Source）。P0 只定名字与类型，relay 的来源白名单在用量实现那一版再开。
+// DSH 与 OpenCode 的用量来源名（SessionUsage.Source）。relay 只对声明了 CapSessionUsageModels 的连接收这些来源。
 const (
 	// UsageSourceDSHProjCache：token 累计总量（kind=cumulative）。daemon 读 projcache 的 totals，
 	// 同一个 EventID 下单调覆盖；与模型、分段无关，relay 只聚合不计价。
@@ -8,6 +8,8 @@ const (
 	// UsageSourceDSHSegment：分段费用的依据（kind=message），每段一个 EventID `seg:<seq>`。
 	// 价格只在 relay 端算，daemon 只报原始 token 与模型。
 	UsageSourceDSHSegment = "dsh.segment"
+	// UsageSourceOpenCodePlugin：OpenCode 插件转出的每条 assistant 回复的用量与自报金额（kind=message）。
+	UsageSourceOpenCodePlugin = "opencode.plugin"
 )
 
 // UsageSegment.Reason 的取值：这一段为什么不确定。
