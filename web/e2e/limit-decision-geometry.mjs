@@ -168,7 +168,15 @@ try {
       await page.evaluate((c) => window.__KITE_MOCK_PUSH_DECISION__(c), storageCard(new Date().toISOString()))
       await page.waitForTimeout(1500)
       const scShown = await showCard(page, 'storage_cleanup', 60)
-      check(scShown, `${label}: 没找到 storage_cleanup 卡`)
+      const scDebug = scShown ? null : await page.evaluate(() => ({
+        topKinds: [...document.querySelectorAll('[data-testid="waiting-deck-top"] [data-kind]')].map((e) => e.getAttribute('data-kind')),
+        anyKinds: [...new Set([...document.querySelectorAll('[data-kind]')].map((e) => e.getAttribute('data-kind')))],
+        backs: document.querySelectorAll('[data-testid^="waiting-deck-back-"]').length,
+        next: (() => { const n = document.querySelector('[data-testid="waiting-deck-next"]'); return n ? { disabled: n.disabled, text: n.textContent?.trim() } : null })(),
+        dialog: !!document.querySelector('[data-testid="waiting-dialog"]'),
+        url: location.href,
+      }))
+      check(scShown, `${label}: 没找到 storage_cleanup 卡 ${JSON.stringify(scDebug)}`)
       const storage = {}
       if (scShown) {
         const stage = async (name, stageName) => {
