@@ -430,10 +430,9 @@ func decisionEventKind(status string) string {
 }
 
 // deliverDecisionToAsker 把结束的待决项送回发问的会话：
-//   - 远程凭据发问：没有会话可送，对方凭 get_decision / wait_events 取；
+//   - 远程凭据发问：没有会话可送，对方凭 get_decision 取；
 //   - 老 daemon（非持久）只在答复时回帧——它不认 expired / withdrawn，也一直在自己的等待窗里；
-//   - 持久待决项：匹配的 wait_events 交出事件时记为已送达。没有匹配的等待者时，
-//     答复作为一条带来源标注的输入送进会话（daemon 送完回 review.delivered）。
+//   - 持久待决项：答复作为一条带来源标注的输入送进会话（daemon 送完回 review.delivered）。
 func (a *App) deliverDecisionToAsker(d AgentDecision) {
 	if d.selfWithdrawn() {
 		return
@@ -459,24 +458,22 @@ func (a *App) deliverDecisionDirect(d AgentDecision) {
 	out := wire.ReviewAnswer{ReqID: d.ID, SessionID: d.SessionID, Answer: d.Answer}
 	if d.Persistent {
 		out.Status = d.Status
-		if !a.agentEventWaiters.watching(d.Owner, d.SessionID, d.ID, decisionEventKind(d.Status)) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			// 事件唤醒后，等待者可能已经记账并离开；补送清扫也可能拿的是记账前的快照。
-			current, found, err := a.decisions.GetDecision(ctx, d.Owner, d.ID)
-			if err != nil {
-				a.log.Warn("decision delivery status unavailable", zap.String("decision", d.ID), zap.Error(err))
-			}
-			if !found || current.DeliveredVia != wire.ReviewDeliveredWaiter {
-				loc := a.agentLocaleOf(d.SessionID)
-				text := decisionInjectText(loc, d, a.decisionFamilies...).join(a.approvalNote(loc, d))
-				// 用户本人的答复当场写进终端、交给它自己排队，不等发问的这一轮结束（用户 2026-11-06）。
-				if _, err := a.queueNoticeDelivery(ctx, d.Owner, d.SessionID, "decision:"+d.ID, text, "decision", noticeSourceDecision, deliveryOpts{WhenBusy: "interject"}); err != nil {
-					a.log.Warn("decision delivery rejected", zap.String("decision", d.ID), zap.Error(err))
-					a.noteDecisionDeliveryAttempt(d, d.MachineID, err)
-				}
-			}
-			cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// 事件唤醒后，等待者可能已经记账并离开；补送清扫也可能拿的是记账前的快照。
+		current, found, err := a.decisions.GetDecision(ctx, d.Owner, d.ID)
+		if err != nil {
+			a.log.Warn("decision delivery status unavailable", zap.String("decision", d.ID), zap.Error(err))
 		}
+		if !found || current.DeliveredVia != wire.ReviewDeliveredWaiter {
+			loc := a.agentLocaleOf(d.SessionID)
+			text := decisionInjectText(loc, d, a.decisionFamilies...).join(a.approvalNote(loc, d))
+			// 用户本人的答复当场写进终端、交给它自己排队，不等发问的这一轮结束（用户 2026-11-06）。
+			if _, err := a.queueNoticeDelivery(ctx, d.Owner, d.SessionID, "decision:"+d.ID, text, "decision", noticeSourceDecision, deliveryOpts{WhenBusy: "interject"}); err != nil {
+				a.log.Warn("decision delivery rejected", zap.String("decision", d.ID), zap.Error(err))
+				a.noteDecisionDeliveryAttempt(d, d.MachineID, err)
+			}
+		}
+		cancel()
 	}
 	if f, err := wire.NewFrame(wire.TypeReviewResponse, out); err == nil {
 		a.routeToDaemon(d.MachineID, f)
@@ -553,141 +550,33 @@ func (a *App) sweepDueDecisions(ctx context.Context, now time.Time) {
 
 // ── 事件 ───────────────────────────────────────────────────────────────────
 
-// agentEventWaiter 是一次正在等的 wait_events。
+// agentEventWaiter 是一次正在等的单条待决项（request_review 带 wait_seconds 时的同步等待）。
+// 智能体挂等待事件的工具已经下线：成员与协理路的进展一律由云鸢推送进收件对话。
 type agentEventWaiter struct {
-	owner     string
-	session   string // 会话内智能体在等时是它的会话；远程凭据为空
-	decisions map[string]bool
-	sessions  map[string]bool          // 指定了 sessionIds 时等的那几个会话
-	byDefault bool                     // 没指定对象：等「我派出的会话」与「我发起的待决项」
-	filter    sessiontools.EventFilter // 类型 / 语义层 / 严重度过滤（零值 = 默认）
-	blocking  bool                     // 真的在等（wait_seconds>0）；立即返回的查询不算「派发者在等」，也不留续等宽限
-	kick      chan struct{}
+	owner string
+	kick  chan struct{}
 }
 
-// agentEventHub 登记正在等事件的调用，事件落库后按账号唤醒。
+// agentEventHub 登记正在等待决项的调用，事件落库后按账号唤醒。
 type agentEventHub struct {
 	mu      sync.Mutex
 	waiters map[*agentEventWaiter]struct{}
-	// ended 记每个会话最近一次等待结束的时刻：派发者用命令行或工具循环等待时，两次调用之间
-	// 有一个很短的空档；空档里落的事件交给下一次等待，不必往终端里推。
-	ended map[string]endedWait
-	// restored 是 relay 启动时从租约恢复的等待：调用方那次调用可能还挂着，到期或同一会话
-	// 重新挂上新的等待之前，照样算「在等」。
-	restored map[string][]restoredWait
 }
-
-type restoredWait struct {
-	expires time.Time
-	w       *agentEventWaiter
-}
-
-// restore 挂回一条租约。
-func (h *agentEventHub) restore(l waitLease) {
-	sessions := map[string]bool{}
-	for _, id := range l.Sessions {
-		sessions[id] = true
-	}
-	w := &agentEventWaiter{owner: l.Owner, session: l.Session, byDefault: l.ByDefault, sessions: sessions, filter: l.Filter, blocking: true}
-	h.mu.Lock()
-	if h.restored == nil {
-		h.restored = map[string][]restoredWait{}
-	}
-	key := l.Owner + "/" + l.Session
-	h.restored[key] = append(h.restored[key], restoredWait{expires: l.ExpiresAt, w: w})
-	h.mu.Unlock()
-}
-
-// endedWait 是某会话最近一次结束的等待：宽限期内它的对象与过滤器仍算数。
-type endedWait struct {
-	at time.Time
-	w  *agentEventWaiter
-}
-
-func (w *agentEventWaiter) covers(member string, event []AgentEvent) bool {
-	if !w.byDefault && !w.sessions[member] {
-		return false
-	}
-	return len(event) == 0 || w.filter.Match(event[0].Kind, eventDetail(event[0]))
-}
-
-// waiterRenewGrace 是两次等待之间的空档宽限：超过它还没续上，视为派发者已不在等。
-var waiterRenewGrace = 15 * time.Second
 
 func newAgentEventHub() *agentEventHub {
-	return &agentEventHub{waiters: make(map[*agentEventWaiter]struct{}), ended: make(map[string]endedWait)}
+	return &agentEventHub{waiters: make(map[*agentEventWaiter]struct{})}
 }
 
 func (h *agentEventHub) add(w *agentEventWaiter) {
 	h.mu.Lock()
 	h.waiters[w] = struct{}{}
-	// 同一会话重新挂上了真正的等待：重启前那次已经结束（调用方拿到断线或超时后续等了），恢复的租约作废。
-	if w.blocking && w.session != "" && h.restored != nil {
-		delete(h.restored, w.owner+"/"+w.session)
-	}
 	h.mu.Unlock()
 }
 
 func (h *agentEventHub) remove(w *agentEventWaiter) {
 	h.mu.Lock()
 	delete(h.waiters, w)
-	if w.session != "" && w.blocking {
-		if h.ended == nil {
-			h.ended = make(map[string]endedWait)
-		}
-		h.ended[w.owner+"/"+w.session] = endedWait{at: time.Now(), w: w}
-		if len(h.ended) > 4096 {
-			for k, e := range h.ended {
-				if time.Since(e.at) > waiterRenewGrace {
-					delete(h.ended, k)
-				}
-			}
-		}
-	}
 	h.mu.Unlock()
-}
-
-// coversMember 回答「派发者此刻是否有一次等待覆盖这条事件」（兜底推送的前提）：
-// 有一次等待正在进行、对象含这个派出会话、且过滤器命中这条事件；或派发者刚结束一次等待、还在续等的宽限里。
-// 覆盖时事件只交给等待方。kind 为空时只看对象（界面「派发者正在等它」）。
-func (h *agentEventHub) coversMember(owner, recipient, member string, event ...AgentEvent) bool {
-	if h == nil || recipient == "" {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for w := range h.waiters {
-		if w.blocking && w.owner == owner && w.session == recipient && w.covers(member, event) {
-			return true
-		}
-	}
-	for _, r := range h.restored[owner+"/"+recipient] {
-		if time.Now().Before(r.expires) && r.w.covers(member, event) {
-			return true
-		}
-	}
-	e, ok := h.ended[owner+"/"+recipient]
-	return ok && time.Since(e.at) < waiterRenewGrace && e.w.covers(member, event)
-}
-
-// waitingNow 回答派发者此刻是否正有一次等待（不含宽限），供界面显示。
-func (h *agentEventHub) waitingNow(owner, recipient, member string) bool {
-	if h == nil || recipient == "" {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for w := range h.waiters {
-		if w.blocking && w.owner == owner && w.session == recipient && (w.byDefault || w.sessions[member]) {
-			return true
-		}
-	}
-	for _, r := range h.restored[owner+"/"+recipient] {
-		if time.Now().Before(r.expires) && (r.w.byDefault || r.w.sessions[member]) {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *agentEventHub) notify(owner string) {
@@ -701,23 +590,6 @@ func (h *agentEventHub) notify(owner string) {
 			}
 		}
 	}
-}
-
-// watching 回答「发问的那个会话此刻是否正有一次 wait_events 在等这条待决项」——在等就由它接走答复，
-// 不再往会话里送一条输入（免得同一个答复说两遍）。
-func (h *agentEventHub) watching(owner, sessionID, decisionID, kind string) bool {
-	if h == nil || sessionID == "" {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for w := range h.waiters {
-		if w.owner == owner && w.session == sessionID &&
-			(w.byDefault || w.decisions[decisionID]) && w.filter.Match(kind, nil) {
-			return true
-		}
-	}
-	return false
 }
 
 // emitLoopEvent 落一条可等待事件并唤醒等待方；会话属于某条委托任务时同一件事再进委托事件流。
@@ -850,6 +722,7 @@ func (a *App) storeLoopSessionIdle(sess Session, generation, message string, bac
 	dedupe := ""
 	if generation != "" {
 		dedupe = "idle:" + sess.ID + ":" + generation
+		detail["generation"] = generation // 送前复核凭它认出「成员已经开始了新的一轮」
 	}
 	kind := sessiontools.EventSessionIdle
 	running := []map[string]any{}
@@ -1282,7 +1155,7 @@ func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string,
 	case sessiontools.NotifyUser:
 		return a.agentNotifyUser(ctx, c, raw)
 	case sessiontools.WaitEvents:
-		return a.agentWaitEvents(ctx, c, raw)
+		return nil, sessiontools.WaitEventsRetired()
 	}
 	return nil, errors.New("unknown_tool")
 }
@@ -1529,314 +1402,15 @@ func noticeTitle(kind, who string) string {
 	return textx.SanitizeForNotify(title, 48)
 }
 
-// agentWaitEvents 是 wait_events：有匹配事件立即返回，否则等到上限返回可续的游标。
-// Leave room for watching/digest metadata and the outer 4 MiB link envelope.
-const waitEventsBatchBytes = 2 << 20
-
-func (a *App) agentWaitEvents(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
-	var p struct {
-		SessionIDs  []string `json:"sessionIds"`
-		DecisionIDs []string `json:"decisionIds"`
-		ActionIDs   []string `json:"actionIds"`
-		Cursor      string   `json:"cursor"`
-		WaitSeconds *int     `json:"wait_seconds"`
-		// 派发事件协议 v1：按类型 / 语义层 / 严重度订阅。
-		Kinds       []string `json:"kinds"`
-		Classes     []string `json:"classes"`
-		MinSeverity string   `json:"minSeverity"`
-	}
-	if jsonx.DecodeStrict(raw, &p) != nil || len(p.SessionIDs) > 50 || len(p.DecisionIDs) > 50 || len(p.ActionIDs) > 50 || len(p.Cursor) > 40 {
-		return nil, errors.New("invalid_arguments")
-	}
-	filter := sessiontools.EventFilter{Kinds: p.Kinds, Classes: p.Classes, MinSeverity: p.MinSeverity}
-	if !filter.Valid() {
-		return nil, errors.New("invalid_arguments")
-	}
-	if len(filter.Classes) == 0 {
-		filter.Classes = []string{sessiontools.ClassDispatcher, sessiontools.ClassOutcome}
-	}
-	callerSession := callerSessionOf(c)
-	maxWait, defWait := sessiontools.WaitEventsRemoteMax, sessiontools.WaitEventsRemoteDef
-	if callerSession != "" {
-		maxWait, defWait = sessiontools.WaitEventsLocalMax, sessiontools.WaitEventsLocalDef
-	}
-	wait := defWait
-	if p.WaitSeconds != nil {
-		if *p.WaitSeconds < 0 {
-			return nil, errors.New("invalid_arguments")
-		}
-		wait = time.Duration(*p.WaitSeconds) * time.Second
-	}
-	if wait > maxWait {
-		wait = maxWait
-	}
-	sessions := map[string]bool{}
-	for _, id := range p.SessionIDs {
-		if s, ok := a.sessions.Get(id); ok && a.sessionAccessibleTo(c.Owner, id) && a.agentMachineAllowed(c, s.MachineID) {
-			sessions[id] = true
-		}
-	}
-	decisions := map[string]bool{}
-	for _, id := range p.DecisionIDs {
-		if a.decisionHooks().DecisionRoute(id) == decisionRouteAgentKey {
-			if _, err := a.agentKeyToolGet(ctx, c, id); err == nil {
-				decisions[id] = true
-			}
-			continue
-		}
-		if d, err := a.decisionVisibleTo(ctx, c, id); err == nil {
-			decisions[d.ID] = true
-		}
-	}
-	actionIDs := map[string]bool{}
-	for _, id := range p.ActionIDs {
-		if id == "" || len(id) > 64 {
-			continue
-		}
-		if t, ok := a.taskOf(id); ok && t.Owner == c.Owner {
-			if err := a.authorizeBoardRead(t, c); err != nil {
-				return nil, err
-			}
-			actionIDs[id] = true
-		}
-	}
-	byDefault := len(p.SessionIDs) == 0 && len(p.DecisionIDs) == 0 && len(p.ActionIDs) == 0
-	var replayAction string
-	var replayHead uint64
-	match := func(ev AgentEvent) bool {
-		detail := eventDetail(ev)
-		if !filter.Match(ev.Kind, detail) {
-			return false
-		}
-
-		if ev.Kind == sessiontools.EventSessionDelivery {
-			target, ok := a.sessions.Get(ev.SessionID)
-			if callerSession == "" || ev.DispatcherSession != callerSession || !ok || !a.sessionAccessibleTo(c.Owner, ev.SessionID) || !a.agentMachineAllowed(c, target.MachineID) {
-				return false
-			}
-			return byDefault || sessions[ev.SessionID]
-		}
-		// 协理路事件：按 detail.taskId 订阅，或按当下该收的会话（协理在跑 / 主持）。
-		if ev.Kind == sessiontools.EventLanePushed || ev.Kind == sessiontools.EventLaneCI {
-			taskID, _ := detail["taskId"].(string)
-			if taskID == "" {
-				return false
-			}
-			if actionIDs[taskID] {
-				return true
-			}
-			if callerSession == "" {
-				return false
-			}
-			t, ok := a.taskOf(taskID)
-			if !ok || t.Owner != c.Owner {
-				return false
-			}
-			laneKey, _ := detail["laneKey"].(string)
-			lane, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, laneKey)
-			if err != nil || !found {
-				return false
-			}
-			return a.laneEventRecipient(t, lane) == callerSession
-		}
-		if ev.Kind == sessiontools.EventAgentInstall {
-			machineID, _ := detail["machineId"].(string)
-			return byDefault && machineID != "" && a.machineVisibleTo(c.Owner, machineID) && a.agentMachineAllowed(c, machineID)
-		}
-		if !byDefault {
-			return (ev.SessionID != "" && sessions[ev.SessionID]) || (ev.DecisionID != "" && decisions[ev.DecisionID])
-		}
-		if callerSession != "" {
-			// 用户在行动概览里的动静：叫醒此刻主持这条行动的会话（交接后跟着新主持走）。
-			if ev.Kind == sessiontools.EventActionUserUpdate {
-				t, ok := a.taskOf(updateTaskIDOf(ev))
-				return ok && t.Owner == c.Owner && t.MainSessionID == callerSession
-			}
-			// 密钥请求（汇流 KY）：只叫醒发起请求的会话本身，不打扰它的派发者。
-			if ev.Kind == sessiontools.EventSecretRequestUpdated || ev.Kind == sessiontools.EventAgentKeyDecision || ev.Kind == sessiontools.EventAgentKeyState {
-				return ev.SessionID == callerSession
-			}
-			// Member events follow the current single recipient.
-			if isMemberEvent(ev.Kind) {
-				child, ok := a.sessions.Get(ev.SessionID)
-				return ok && a.memberEventRecipient(child, ev) == callerSession
-			}
-			// 交接之后，任务对话的事件叫醒的是**此刻**主持任务的那个会话。
-			if ev.DispatcherSession == callerSession || a.sessionLedBy(ev.SessionID, callerSession) {
-				return true
-			}
-			return ev.DecisionID != "" && ev.AskerCredential == "" && ev.SessionID == callerSession
-		}
-		return ev.DispatcherCredential == c.ID || ((ev.DecisionID != "" || ev.Kind == sessiontools.EventAgentKeyState) && ev.AskerCredential == c.ID)
-	}
-	waiter := &agentEventWaiter{owner: c.Owner, session: callerSession, decisions: decisions, sessions: sessions, byDefault: byDefault, filter: filter, blocking: wait > 0, kick: make(chan struct{}, 1)}
-	defer a.leaseWaiter(waiter, wait)()
-	// 带上次的 cursor 来续等 = 之前交给它的事件它已处理：送进它终端的提醒记为已读。
-	if callerSession != "" && p.Cursor != "" {
-		if seen, perr := strconv.ParseUint(p.Cursor, 10, 64); perr == nil {
-			a.markMemberNoticesRead(c.Owner, callerSession, seen)
-		}
-	}
-	// Register before reading the log so an event arriving during the read wakes this wait.
-	a.agentEventWaiters.add(waiter)
-	defer a.agentEventWaiters.remove(waiter)
-
-	var userMessageWake chan struct{}
-	if callerSession != "" {
-		// Register before reading the delivery queue so a concurrent enqueue cannot be missed.
-		key := deliveryScope(c.Owner, callerSession)
-		userMessageWake = a.userMessageWaiters.wait(key)
-		defer a.userMessageWaiters.drop(key, userMessageWake)
-	}
-	checkUserMessages := userMessageWake != nil
-
-	cursor, cursorReset := uint64(0), false
-	err := func() error {
-		oldest, head, err := a.agentEvents.AgentEventBounds(ctx, c.Owner)
-		if err != nil {
-			return errors.New("request_unavailable")
-		}
-		cursor = head
-		// 代号行动的新主对话第一次不带游标等事件：从行动的 notice_cursor 起（牵线 J2），没人主持期间的事件一条不漏。
-		if p.Cursor == "" && byDefault && callerSession != "" {
-			if s, ok := a.sessions.Get(callerSession); ok {
-				if t, ok := a.codenameTaskOfSession(s); ok && t.MainSessionID == callerSession && t.NoticeCursor < head {
-					if t.NoticeCursor == 0 {
-						replayAction, replayHead = t.ID, head
-					}
-					if oldest == 0 || t.NoticeCursor+1 >= oldest {
-						cursor = t.NoticeCursor
-					} else {
-						cursor, cursorReset = oldest-1, true
-					}
-				}
-			}
-		}
-		if p.Cursor != "" {
-			parsed, perr := strconv.ParseUint(p.Cursor, 10, 64)
-			if perr != nil {
-				return errors.New("invalid_cursor")
-			}
-			switch {
-			case parsed > head:
-				cursorReset = true // 游标超前（例如换过库）：从现在起等，如实告知。
-			case oldest > 0 && parsed+1 < oldest:
-				cursorReset = true // 中间那段已过留存期：从现在起等，如实告知。
-			default:
-				cursor = parsed
-			}
-		}
-		return nil
-	}()
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
-	for {
-		if checkUserMessages {
-			checkUserMessages = false
-			count, err := a.waitingUserMessageCount(ctx, c.Owner, callerSession)
-			if err != nil {
-				return nil, errors.New("request_unavailable")
-			}
-			if count > 0 {
-				out, err := a.waitEventsResult(c, nil, cursor, false, cursorReset, sessions, decisions, byDefault, callerSession, p.Cursor != "")
-				if err != nil {
-					return nil, err
-				}
-				out["userMessageWaiting"] = true
-				out["userMessageWaitingCount"] = count
-				return out, nil
-			}
-		}
-		matched := []AgentEvent{}
-		matchedBytes, batchFull := 0, false
-		for {
-			page, err := a.agentEvents.ListAgentEvents(ctx, c.Owner, cursor, 200)
-			if err != nil {
-				return nil, errors.New("request_unavailable")
-			}
-			for _, ev := range page {
-				if (replayAction == "" || ev.Cursor > replayHead || eventDetail(ev)["taskId"] == replayAction) && match(ev) {
-					// Session messages can each carry 64 KiB of user text (up to
-					// six times that after JSON escaping). Keep the MCP response
-					// below its wire budget, and never advance/ack omitted events.
-					size := len(ev.Payload) + 512
-					if len(matched) > 0 && (len(matched) >= 50 || matchedBytes+size > waitEventsBatchBytes) {
-						batchFull = true
-						break
-					}
-					matched = append(matched, ev)
-					matchedBytes += size
-				}
-				cursor = ev.Cursor
-			}
-			if batchFull || len(page) < 200 || len(matched) >= 50 {
-				break
-			}
-		}
-		if len(matched) > 0 {
-			return a.waitEventsResult(c, matched, cursor, false, cursorReset, sessions, decisions, byDefault, callerSession, p.Cursor != "")
-		}
-		select {
-		case <-waiter.kick:
-		case <-userMessageWake:
-			checkUserMessages = true
-		case <-deadline.C:
-			return a.waitEventsResult(c, nil, cursor, true, cursorReset, sessions, decisions, byDefault, callerSession, p.Cursor != "")
-		case <-ctx.Done():
-			return a.waitEventsResult(c, nil, cursor, true, cursorReset, sessions, decisions, byDefault, callerSession, p.Cursor != "")
-		}
-	}
-}
-
-func (a *App) claimWaiterDecisions(c agentCredential, callerSession string, events []AgentEvent) {
-	if callerSession == "" || len(events) == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for _, ev := range events {
-		if ev.DecisionID == "" || ev.SessionID != callerSession || ev.AskerCredential != "" {
-			continue
-		}
-		switch ev.Kind {
-		case sessiontools.EventDecisionAnswered, sessiontools.EventDecisionExpired, sessiontools.EventDecisionWithdrawn:
-		default:
-			continue
-		}
-		d, found, err := a.decisions.GetDecision(ctx, c.Owner, ev.DecisionID)
-		if err != nil {
-			a.log.Warn("读取等待者接走的答复失败", zap.String("decision", ev.DecisionID), zap.Error(err))
-			continue
-		}
-		if !found || !d.Persistent || d.SessionID != callerSession || d.AskerCredential != "" || d.DeliveredVia != "" {
-			continue
-		}
-		if err := a.decisions.MarkDecisionDelivered(ctx, c.Owner, d.ID, wire.ReviewDeliveredWaiter, time.Now()); err != nil {
-			a.log.Warn("记录等待者接走的答复失败", zap.String("decision", d.ID), zap.Error(err))
-			continue
-		}
-		a.audit.Log(AuditEntry{
-			Kind: AuditReviewResolve, Actor: c.Owner, MachineID: d.MachineID, SessionID: d.SessionID, Target: d.ID,
-			Result: "delivered", Detail: "via=" + wire.ReviewDeliveredWaiter,
-		})
-	}
-}
-
 func (a *App) waitEventsResult(c agentCredential, events []AgentEvent, cursor uint64, timedOut, cursorReset bool,
 	sessions, decisions map[string]bool, byDefault bool, callerSession string, continuation ...bool) (map[string]any, error) {
-	// Only wait_events passes this option; member-event readers retain their contract.
+	// 查询不改推送状态：读到的事件不算「已送达」，提醒照常按等级送。
 	resumed := len(continuation) > 0 && continuation[0]
 	changedSessions, changedDecisions := map[string]bool{}, map[string]bool{}
 	for _, ev := range events {
 		changedSessions[ev.SessionID] = true
 		changedDecisions[ev.DecisionID] = true
 	}
-	a.claimReadMemberNotices(c, events)
-	a.claimWaiterDecisions(c, callerSession, events)
-	a.advanceNoticeCursorForCaller(callerSession, cursor)
 	evs := make([]map[string]any, 0, len(events))
 	for _, ev := range events {
 		id := strconv.FormatUint(ev.Cursor, 10)

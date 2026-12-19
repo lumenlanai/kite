@@ -1,7 +1,5 @@
 package sessiontools
 
-import "strings"
-
 // 派发事件协议 v1 的类型表。
 // 每个 kind 在这里登记它的语义层（class）与严重度（severity）；没登记的按 routine / info 处理，
 // 消费方只入流、不打扰。等待、命令行、推送、网页共用这一张表。
@@ -59,12 +57,6 @@ const (
 
 // StatusStates 是 report_status 的 state 闭词表。
 var StatusStates = []string{StatusProgress, StatusNeedsInput, StatusNeedsApproval, StatusDelivered, StatusDone, StatusFailed, StatusBlocked}
-
-// DefaultEventClasses 是等待与推送默认订阅的语义层。
-var DefaultEventClasses = []string{ClassDispatcher, ClassOutcome, ClassDelivery}
-
-// AllEventClasses 按严重程度从高到低。
-var AllEventClasses = []string{ClassDispatcher, ClassOutcome, ClassRoutine, ClassDelivery}
 
 // ClassifyEvent 给一条事件定语义层与严重度。detail 是事件自带的结构化字段（可为 nil）；
 // 事件落库时已写进 detail 的 class / severity 优先（一轮结束的判定只有落库那一刻知道全貌）。
@@ -168,68 +160,4 @@ func validClass(c string) bool {
 
 func validSeverity(s string) bool {
 	return s == SeverityInfo || s == SeverityWarn || s == SeverityAlert
-}
-
-// SeverityRank 越大越严重；不认识的按 info。
-func SeverityRank(s string) int {
-	switch s {
-	case SeverityAlert:
-		return 2
-	case SeverityWarn:
-		return 1
-	}
-	return 0
-}
-
-// EventFilter 是等待、命令行、推送共用的过滤器（零值 = 默认：dispatcher + outcome，全部类型，info 起）。
-type EventFilter struct {
-	Kinds       []string // 精确 kind，或以 ".*" 结尾的命名空间前缀；空 = 全部
-	Classes     []string // 空 = DefaultEventClasses
-	MinSeverity string   // 空 = info
-}
-
-// Valid 校验过滤器参数：类型最多 20 条、每条 ≤48 字节；语义层与严重度只认闭词表。
-func (f EventFilter) Valid() bool {
-	if len(f.Kinds) > 20 || len(f.Classes) > 4 {
-		return false
-	}
-	for _, k := range f.Kinds {
-		if k == "" || len(k) > 48 || strings.ContainsAny(k, " \t\r\n") {
-			return false
-		}
-	}
-	for _, c := range f.Classes {
-		if !validClass(c) {
-			return false
-		}
-	}
-	return f.MinSeverity == "" || validSeverity(f.MinSeverity)
-}
-
-// Match 判断一条事件是否命中过滤器。
-func (f EventFilter) Match(kind string, detail map[string]any) bool {
-	class, severity := ClassifyEvent(kind, detail)
-	classes := f.Classes
-	if len(classes) == 0 {
-		classes = DefaultEventClasses
-	}
-	ok := false
-	for _, c := range classes {
-		if c == class {
-			ok = true
-			break
-		}
-	}
-	if !ok || SeverityRank(severity) < SeverityRank(f.MinSeverity) {
-		return false
-	}
-	if len(f.Kinds) == 0 {
-		return true
-	}
-	for _, k := range f.Kinds {
-		if k == kind || (strings.HasSuffix(k, ".*") && strings.HasPrefix(kind, strings.TrimSuffix(k, "*"))) {
-			return true
-		}
-	}
-	return false
 }

@@ -116,35 +116,6 @@ func TestRealCLICodexQuestionsDispatcherNetwork(t *testing.T) {
 		}
 		c.JSON(200, out)
 	})
-	r.POST("/fixture/wait", func(c *gin.Context) {
-		var p struct {
-			SessionID   string `json:"sessionId"`
-			Cursor      string `json:"cursor"`
-			WaitSeconds *int   `json:"waitSeconds"`
-		}
-		if c.ShouldBindJSON(&p) != nil {
-			c.JSON(400, gin.H{})
-			return
-		}
-		waitSeconds := 45
-		if p.WaitSeconds != nil {
-			waitSeconds = *p.WaitSeconds
-		}
-		args, _ := json.Marshal(map[string]any{"sessionIds": []string{p.SessionID}, "cursor": p.Cursor, "kinds": []string{"session.waiting"}, "wait_seconds": waitSeconds})
-		out, err := a.agentToolCall(c.Request.Context(), caller, sessiontools.WaitEvents, args)
-		if err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(200, out)
-	})
-	r.POST("/fixture/waiting", func(c *gin.Context) {
-		var p struct {
-			SessionID string `json:"sessionId"`
-		}
-		_ = c.ShouldBindJSON(&p)
-		c.JSON(200, gin.H{"waiting": a.agentEventWaiters.waitingNow(owner, parent, p.SessionID)})
-	})
 	r.POST("/fixture/interactions", func(c *gin.Context) {
 		var p struct {
 			SessionID string `json:"sessionId"`

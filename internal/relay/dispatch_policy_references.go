@@ -132,6 +132,10 @@ func mcpToolErrorResult(err error) map[string]any {
 	if errors.As(err, &renamed) {
 		out["structuredContent"] = map[string]any{"error": sessiontools.ErrToolRenamed, "use": renamed.Use}
 	}
+	var retired *sessiontools.RetiredToolError
+	if errors.As(err, &retired) {
+		out["structuredContent"] = retired.Detail()
+	}
 	var refs dispatchTierInUseError
 	if errors.As(err, &refs) {
 		out["structuredContent"] = map[string]any{"error": errTierInUse, "message": refs.hint, "references": refs.References}

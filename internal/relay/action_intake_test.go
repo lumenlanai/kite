@@ -229,10 +229,9 @@ func TestIntakeDeclineCardAnswerSettlesIntake(t *testing.T) {
 			args := triageIntakeArgs{dossierTarget: dossierTarget{ActionID: taskID}, IntakeID: initial.ID, ExpectedVersion: initial.Version, Triage: intakeTriage{State: "declined"}, IdempotencyKey: "ask-primary"}
 			id := ask(args)
 			finish(id, decisionAnswered, tc.answer, true)
-			out := call(sessiontools.WaitEvents, map[string]any{"cursor": "0", "wait_seconds": 0}).(map[string]any)
-			events := out["events"].([]map[string]any)
-			if !slices.ContainsFunc(events, func(ev map[string]any) bool {
-				return ev["kind"] == sessiontools.EventDecisionAnswered && ev["decisionId"] == id
+			events, err := a.agentEvents.ListAgentEvents(ctx, c.Owner, 0, 500)
+			if err != nil || !slices.ContainsFunc(events, func(ev AgentEvent) bool {
+				return ev.Kind == sessiontools.EventDecisionAnswered && ev.DecisionID == id
 			}) {
 				t.Fatalf("host missed answered decision %s: %+v", id, events)
 			}

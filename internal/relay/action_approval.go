@@ -300,7 +300,7 @@ func (a *App) approvalToolResult(t AgentTask, d AgentDecision, hint string) map[
 	return out
 }
 
-const approvalWaitHint = "已转给用户决定：用 wait_events（decisionIds）或 get_decision 等结果，同意后云鸢会自动执行一次并告诉你，拒绝或到期就不执行。不要重复提交，也没有可以自己确认的凭据。"
+var approvalWaitHint = agenttext.T(agenttext.ZH, "approval.tool.wait_hint", nil)
 
 // requestRaiseApproval：智能体想把上限调高，生成给用户的决定（同一件事已经在等就回同一条）。
 func (a *App) requestRaiseApproval(ctx context.Context, c agentCredential, t AgentTask, from, to int) (any, error) {
