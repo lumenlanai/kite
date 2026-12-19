@@ -23,6 +23,7 @@ func (l *RelayLink) resetDMConnection() {
 		u.epochCap.Store(false)
 		u.contextCap.Store(false)
 		u.summaryCap.Store(false)
+		u.modelsCap.Store(false)
 		u.sent = map[string]usageSentState{}
 		u.mu.Unlock()
 	}
@@ -114,6 +115,7 @@ func (l *RelayLink) onDMHelloAck(ack wire.HelloAck) {
 	u.contextCap.Store(wire.HasCap(ack.Caps, wire.CapSessionContextNotice))
 	u.summaryCap.Store(wire.HasCap(ack.Caps, wire.CapSessionUsageSummary) && u.loadErr == nil && (l.cfg == nil || u.disk.MachineID == l.cfg.MachineID))
 	u.epochCap.Store(wire.HasCap(ack.Caps, wire.CapDaemonOutboxEpoch))
+	u.modelsCap.Store(wire.HasCap(ack.Caps, wire.CapSessionUsageModels))
 	u.sent = map[string]usageSentState{}
 	// Even an unchanged absolute resync must advance revision: relay treats rev<=cur as duplicate.
 	for _, r := range u.disk.Records {
@@ -178,6 +180,11 @@ func (l *RelayLink) recordDMUsage(frame wire.Frame) bool {
 	return true
 }
 
+// usageSourceNeedsModelsCap：这两个来源旧 relay 不认，会整份拒收；只发给声明了 CapSessionUsageModels 的 relay。
+func usageSourceNeedsModelsCap(source string) bool {
+	return source == wire.UsageSourceDSHProjCache || source == wire.UsageSourceOpenCodePlugin
+}
+
 func (l *RelayLink) dmCanSendUsage() bool { return l.dmUsage != nil && l.dmUsage.summaryCap.Load() }
 func (l *RelayLink) dmOutbound(f wire.Frame) wire.Frame {
 	if l.dmUsage == nil || !l.dmUsage.epochCap.Load() {
@@ -212,8 +219,9 @@ func (l *RelayLink) flushDMUsage(now time.Time) {
 		return
 	}
 	reports := []wire.SessionUsageReport{}
+	modelsCap := u.modelsCap.Load()
 	for id, r := range u.disk.Records {
-		if r.Rejected {
+		if r.Rejected || !modelsCap && usageSourceNeedsModelsCap(r.Report.Source) {
 			continue
 		}
 		previous := u.sent[id]
@@ -234,6 +242,11 @@ func (l *RelayLink) flushDMUsage(now time.Time) {
 		reports = append(reports, report)
 	}
 	u.mu.Unlock()
+	if !modelsCap {
+		for i := range reports {
+			reports[i].Models = nil
+		}
+	}
 	// Never acquire the causal send lock while holding the ledger lock: terminal
 	// commits take the causal lock first, then the ledger lock, then the journal.
 	for _, report := range reports {
@@ -364,8 +377,9 @@ func (l *RelayLink) enqueueDMTerminal(box *eventOutbox, f wire.Frame) ([]wire.Fr
 		l.logEventOutboxError("旧 relay 路径的本机用量账本落盘失败", err, wire.TypeSessionUsageSummary)
 	}
 	if u.summaryCap.Load() {
+		modelsCap := u.modelsCap.Load()
 		for id, r := range u.disk.Records {
-			if r.Report.SessionID != done.SessionID {
+			if r.Report.SessionID != done.SessionID || !modelsCap && usageSourceNeedsModelsCap(r.Report.Source) {
 				continue
 			}
 			report := r.Report
@@ -374,7 +388,11 @@ func (l *RelayLink) enqueueDMTerminal(box *eventOutbox, f wire.Frame) ([]wire.Fr
 			report.Mode = "absolute"
 			report.PrevRevision = 0
 			report.At = now
-			frame, err := wire.NewFrame(wire.TypeSessionUsageSummary, report)
+			sent := report
+			if !modelsCap {
+				sent.Models = nil // 旧 relay 不认按模型的分桶
+			}
+			frame, err := wire.NewFrame(wire.TypeSessionUsageSummary, sent)
 			if err != nil {
 				return nil, err
 			}

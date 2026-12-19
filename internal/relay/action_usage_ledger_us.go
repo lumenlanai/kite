@@ -64,6 +64,7 @@ func usageFieldsUS(meta usageMetadataUS, s actionUsageSegmentUS) map[string]int6
 		fields["usd_known"] = 1
 		fields["usd_micros"] = int64(math.Round(*s.EstimatedUSD * 1e6))
 	}
+	putUsageModelFieldsUS(fields, s.Models)
 	return fields
 }
 func usageMetadataFromFieldsUS(fields map[string]int64) (usageMetadataUS, error) {
@@ -109,6 +110,7 @@ func usageRowFromSnapshotUS(s cache.Snapshot) (actionUsageSummaryUS, actionUsage
 		v := float64(s.Fields["usd_micros"]) / 1e6
 		segment.EstimatedUSD = &v
 	}
+	segment.Models = usageModelsFromFieldsUS(s.Fields)
 	row := actionUsageSummaryUS{Key: actionUsageSummaryKeyUS{Owner: s.Key.Owner, TaskID: meta.TaskID, MachineID: s.Key.Scope, NativeSessionID: usageNativeSessionUS(s.Key)}, SessionID: meta.SessionID, LaneKey: meta.LaneKey, Agent: meta.Agent, UpdatedAt: s.UpdatedAt, Segments: []actionUsageSegmentUS{segment}}
 	if !row.Key.valid() || !validUsageSegmentUS(segment) {
 		return row, segment, errors.New("invalid_usage_snapshot")
@@ -272,5 +274,5 @@ func (b usageBackendUS) MarkFinal(ctx context.Context, k cache.LedgerKey, ep str
 }
 
 func usageReportSegmentUS(v wire.SessionUsageReport) usageagg.Segment {
-	return usageagg.Segment{Epoch: v.LedgerEpoch, Revision: v.Revision, Final: v.Final, Coverage: v.Coverage, Tokens: v.Tokens, Messages: v.Messages, EstimatedUSD: v.EstimatedUSD, FirstAt: v.FirstAt, LastAt: v.LastAt}
+	return usageagg.Segment{Epoch: v.LedgerEpoch, Revision: v.Revision, Final: v.Final, Coverage: v.Coverage, Tokens: v.Tokens, Messages: v.Messages, EstimatedUSD: v.EstimatedUSD, Models: usageagg.CloneModelTotals(v.Models), FirstAt: v.FirstAt, LastAt: v.LastAt}
 }

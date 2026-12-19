@@ -840,6 +840,8 @@ export interface Usage {
   outputTokens?: number
   cacheReadTokens?: number
   cacheCreationTokens?: number
+  /** 推理 token，已含在 outputTokens 里，只作说明。 */
+  reasoningTokens?: number
 }
 
 /** 用户已提交下一轮输入；relay 合成并广播，作为跨客户端一致的 turn generation 边界。 */
@@ -4112,9 +4114,19 @@ export interface SessionUsageReport {
   tokens: UsageTokens
   messages: number
   estimatedUsd?: number
+  /** 按模型分开的累计（绝对量）。 */
+  models?: UsageModelTotal[]
   firstAt: string
   lastAt: string
   at: string
+}
+export interface UsageModelTotal {
+  model: string
+  tokens: UsageTokens
+  reasoning?: number
+  calls?: number
+  turns?: number
+  cliUsd?: number
 }
 export interface SessionUsageResync {
   sessionId: string
