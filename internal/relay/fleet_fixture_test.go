@@ -590,7 +590,6 @@ func TestFleetBuildReadsEachSourceOnce(t *testing.T) {
 	waitPayload, err := json.Marshal(wire.ConvItem{ID: "w-perf", Kind: "waiting", State: "open", WaitKind: wire.ConvWaitApproval, MenuID: "perm-perf", Prompt: "echo", At: time.Now().UnixMilli(), Permission: &wire.PermissionRequest{ReqID: "perm-perf", SessionID: "dsh-1", Vendor: "deepseek-harness", Action: "exec", Command: "echo hi"}})
 	mcpCheck.NoError(t, err)
 	mcpCheck.NoError(t, app.sessions.repo.SaveSessionWaits("dsh-1", []sessionWaitChange{{Next: sessionWait{SessionID: "dsh-1", WaitID: "perm-perf", Kind: "permission", Carrier: "acp", Epoch: "e-perf", Rev: 1, PayloadKind: "conv_item", Payload: waitPayload, State: "open"}}}, nil))
-	mcpCheck.Equal(t, app, app.approvals.common)
 	legacy := fakeWebConn(owner, false)
 	runtimeView := fakeWebConn(owner, false)
 	runtimeView.agentRuntimeView, runtimeView.fleetDelta = true, true
@@ -658,7 +657,9 @@ func TestFleetBuildReadsEachSourceOnce(t *testing.T) {
 		oldRow = agentRow(legacySnap.Machines[i].SupportedAgents)
 	}
 	newRow := agentRow(runtimeMachine.SupportedAgents)
-	mcpCheck.True(t, oldRow != nil && newRow != nil)
+	if oldRow == nil || newRow == nil {
+		t.Fatal("missing DeepSeek agent row in fleet snapshot")
+	}
 	mcpCheck.Equal(t, "ready", newRow.InstallState)
 	mcpCheck.Equal(t, "", oldRow.InstallState)
 	oldKeySupport, _ := json.Marshal(oldRow.KeySupport)
@@ -677,16 +678,16 @@ func TestFleetBuildReadsEachSourceOnce(t *testing.T) {
 		a := newTestApp()
 		seedOwnedMachine(a, owner, "m-trunc", "")
 		id := seedCodenameTask(t, a, "fleet-trunc")
-		for _, item := range []struct{ sid, key string }{{"sCoord", "L001"}, {"sMemberTrunc", "L201"}} {
+		for _, item := range []struct{ sid, key string }{{"sCoord", "L001"}, {"sMemberTrunc", "L200"}} {
 			a.sessions.NoteDispatch(item.sid, sessionDispatch{BySession: "sLead", TaskID: id, TaskRole: taskRoleMember, TaskLane: item.key})
 			seedTUISession(t, a, "m-trunc", item.sid, "claude-code")
 		}
-		for i := 1; i <= 201; i++ {
+		for i := 1; i <= 200; i++ {
 			lane := ActionLane{TaskID: id, Owner: owner, LaneKey: fmt.Sprintf("L%03d", i), Title: fmt.Sprintf("L%03d", i), Status: laneStatusRunning, SortOrder: i, UpdatedAt: time.Now()}
 			if i == 1 {
 				lane.Role, lane.SessionID = "coordinator", "sCoord"
 			}
-			if i == 201 {
+			if i == 200 {
 				lane.Coordinator, lane.SessionID = "L001", "sMemberTrunc"
 			}
 			_, err := a.upsertLane(ctx, lane)

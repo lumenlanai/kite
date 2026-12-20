@@ -9,7 +9,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/cnworkday"
 	"github.com/lumenlanai/kite/internal/updatepolicy"
@@ -22,16 +34,6 @@ import (
 	"github.com/lumenlanai/kite/relay/cache"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
-	"go.uber.org/zap"
-	"net"
-	"net/http"
-	"net/netip"
-	"slices"
-	"sort"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
 )
 
 // readinessProbe 是 readyz 就绪探针依赖：抽成接口便于注入 fake 测 503。
@@ -160,9 +162,8 @@ type App struct {
 	leadSweepMu     sync.Mutex
 	leadSweepCursor string
 	// historyBackfillAt / historyBackfillID：旧归档补算的进程内游标（archived_at, id），跨轮保留。
-	historyBackfillAt time.Time
-	historyBackfillID string
-
+	historyBackfillAt     time.Time
+	historyBackfillID     string
 	promptEpisodes        *promptEpisodeStore
 	agentAuth             *agentAuthStore
 	derivedKeys           derivedKeyRegistry
@@ -297,16 +298,15 @@ type App struct {
 	agentNotices                 *agentNoticeLimiter // notify_user 的限频与去重（ F14）
 	// 陪同行动：任务存储、读缓存（机群快照每次广播都要问）、建任务的互斥、网页留给原主对话的交接请求、
 	// 智能体确认交接的幂等结果。
-	tasks             AgentTaskStore
-	robinSyncWake     chan struct{}
-	dossier           ActionDossierStore
-	laneGit           laneGitStore
-	laneGitHTTP       *laneGitHTTPClient // 装配的 Git 读客户端；nil 时匿名读取
-	laneGitPolling    atomic.Bool
-	laneGitBackoff    atomic.Int64 // UnixNano；限流时退避到 GitHub 给的 reset
-	laneGitResetNanos atomic.Int64
-	laneGitPRSeen     sync.Map // taskID+laneKey → 上次复查 PR 的时刻
-
+	tasks                AgentTaskStore
+	robinSyncWake        chan struct{}
+	dossier              ActionDossierStore
+	laneGit              laneGitStore
+	laneGitHTTP          *laneGitHTTPClient // 装配的 Git 读客户端；nil 时匿名读取
+	laneGitPolling       atomic.Bool
+	laneGitBackoff       atomic.Int64 // UnixNano；限流时退避到 GitHub 给的 reset
+	laneGitResetNanos    atomic.Int64
+	laneGitPRSeen        sync.Map      // taskID+laneKey → 上次复查 PR 的时刻
 	laneNames            laneNameCache // 分路名缓存，见 session_display_name.go
 	taskCreateMu         sync.Mutex
 	taskEndMu            sync.Mutex
