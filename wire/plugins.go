@@ -183,15 +183,24 @@ type PluginCatalogPage struct {
 	NextCursor string          `json:"nextCursor,omitempty"`
 }
 
-const CapAddonHost = "addon.host.v1"
+const (
+	CapAddonHost  = "addon.host.v1"
+	CapAddonLocal = "addon.local.v1"
+	CapAddonApp   = "addon.app.v1"
+)
 
 const (
-	TypeAddonPrepare Type = "addon.prepare"
-	TypeAddonReady   Type = "addon.ready"
-	TypeAddonFailed  Type = "addon.failed"
-	TypeAddonInvoke  Type = "addon.invoke"
-	TypeAddonResult  Type = "addon.result"
-	TypeAddonStop    Type = "addon.stop"
+	TypeAddonPrepare   Type = "addon.prepare"
+	TypeAddonReady     Type = "addon.ready"
+	TypeAddonFailed    Type = "addon.failed"
+	TypeAddonInvoke    Type = "addon.invoke"
+	TypeAddonResult    Type = "addon.result"
+	TypeAddonStop      Type = "addon.stop"
+	TypeAddonPack      Type = "addon.pack"
+	TypeAddonPacked    Type = "addon.packed"
+	TypeAddonViewGet   Type = "addon.view.get"
+	TypeAddonView      Type = "addon.view"
+	TypeAddonLocalKeep Type = "addon.local.keep"
 
 	TypeAddonInventory Type = "addon.inventory"
 )
@@ -277,4 +286,39 @@ type AddonHeld struct {
 type AddonInventory struct {
 	Held []AddonHeld `json:"held"`
 	Data []string    `json:"data"`
+}
+
+type AddonPack struct {
+	ReqID string `json:"reqId"`
+	Path  string `json:"path"`
+}
+
+type AddonPacked struct {
+	ReqID      string            `json:"reqId"`
+	Code       string            `json:"code,omitempty"`
+	Sha256     string            `json:"sha256,omitempty"`
+	Size       int64             `json:"size,omitempty"`
+	PluginJSON string            `json:"pluginJson,omitempty"`
+	MCPJSON    string            `json:"mcpJson,omitempty"`
+	Skill      string            `json:"skill,omitempty"`
+	Icons      map[string]string `json:"icons,omitempty"`
+	Views      []AddonPackedView `json:"views,omitempty"`
+}
+
+type AddonViewGet struct {
+	ReqID     string `json:"reqId"`
+	PkgSha256 string `json:"pkgSha256"`
+	File      string `json:"file"`
+	Sha256    string `json:"sha256"`
+}
+
+type AddonView struct {
+	ReqID   string `json:"reqId"`
+	Ok      bool   `json:"ok"`
+	Code    string `json:"code,omitempty"`
+	BodyB64 string `json:"bodyB64,omitempty"`
+}
+
+type AddonLocalKeep struct {
+	Packages []string `json:"packages"`
 }

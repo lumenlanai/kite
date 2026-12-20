@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/hpke"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -38,6 +39,9 @@ type daemonAddonJob struct {
 	prepare *wire.AddonPrepare
 	pending *daemonAddonPreparation
 	invoke  *wire.AddonInvoke
+	pack    *wire.AddonPack
+	view    *wire.AddonViewGet
+	keep    *wire.AddonLocalKeep
 	gen     uint64
 	// deadline is when an invoke must have answered, from its budget on receipt.
 	deadline time.Time
@@ -170,6 +174,26 @@ func (l *RelayLink) handleAddonFrame(frame wire.Frame) {
 			}()
 		}
 		return
+	case wire.TypeAddonPack:
+		var pack wire.AddonPack
+		if frame.Decode(&pack) != nil || pack.ReqID == "" || pack.Path == "" || len(pack.Path) > 4096 {
+			return
+		}
+		job.pack = &pack
+	case wire.TypeAddonViewGet:
+		var view wire.AddonViewGet
+		if frame.Decode(&view) != nil || view.ReqID == "" || len(view.PkgSha256) != 64 || len(view.Sha256) != 64 ||
+			!strings.HasPrefix(view.File, "com.lumenlan.kite/ui/") || !strings.HasSuffix(view.File, ".html") ||
+			!filepath.IsLocal(view.File) {
+			return
+		}
+		job.view = &view
+	case wire.TypeAddonLocalKeep:
+		var keep wire.AddonLocalKeep
+		if frame.Decode(&keep) == nil && len(keep.Packages) <= 1024 {
+			h.writeLocalKeep(keep)
+		}
+		return
 	}
 	select {
 	case h.jobs <- job:
@@ -180,6 +204,10 @@ func (l *RelayLink) handleAddonFrame(frame wire.Frame) {
 			l.replyAddonReady(gen, *job.prepare, nil, &addonhost.CallError{Code: "host_busy", RetryAfterSec: 1})
 		case job.invoke != nil:
 			l.replyAddonResult(gen, wire.AddonResult{ReqID: job.invoke.ReqID, Code: "plugin_unavailable", RetryAfterSec: 1})
+		case job.pack != nil:
+			l.replyAddonPacked(gen, wire.AddonPacked{ReqID: job.pack.ReqID, Code: "unreadable"})
+		case job.view != nil:
+			l.replyAddonView(gen, wire.AddonView{ReqID: job.view.ReqID, Code: "file_missing"})
 		}
 	}
 }
@@ -211,6 +239,10 @@ func (l *RelayLink) runAddonJobs(ctx context.Context, h *daemonAddonHost) {
 				l.runAddonPrepare(h, job)
 			case job.invoke != nil:
 				l.invokeAddonPackage(ctx, h, job.gen, *job.invoke, job.deadline)
+			case job.pack != nil:
+				l.runAddonPack(h, job.gen, *job.pack)
+			case job.view != nil:
+				l.runAddonView(h, job.gen, *job.view)
 			}
 		}
 	}
@@ -301,6 +333,20 @@ func (l *RelayLink) replyAddonResult(gen uint64, result wire.AddonResult) {
 	}
 }
 
+func (l *RelayLink) replyAddonPacked(gen uint64, packed wire.AddonPacked) {
+	frame, err := wire.NewFrame(wire.TypeAddonPacked, packed)
+	if err == nil {
+		l.sendAddonFrame(frame, gen, zap.String("reqId", packed.ReqID))
+	}
+}
+
+func (l *RelayLink) replyAddonView(gen uint64, view wire.AddonView) {
+	frame, err := wire.NewFrame(wire.TypeAddonView, view)
+	if err == nil {
+		l.sendAddonFrame(frame, gen, zap.String("reqId", view.ReqID))
+	}
+}
+
 // sendAddonFrame sends an addon answer on its connection generation. A frame
 // lost to a full send buffer is not resent: the relay settles it by deadline
 // and the next reconnect reconciles what this host holds.
@@ -373,7 +419,7 @@ func (l *RelayLink) prepareAddonPackage(parent context.Context, h *daemonAddonHo
 		}
 	}()
 	specs, err := addonhost.PackageServers(root, data, prep.Name, prep.Version, prep.ManifestSHA256)
-	if err != nil || len(specs) == 0 {
+	if err != nil {
 		return nil, &addonhost.CallError{Code: "plugin_package_mismatch"}
 	}
 	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
@@ -408,6 +454,18 @@ func (l *RelayLink) fetchAddonPackage(ctx context.Context, prep wire.AddonPrepar
 	sha, err := hex.DecodeString(prep.Artifact.SHA256)
 	if err != nil || len(sha) != 32 {
 		return nil, errors.New("invalid plugin package digest")
+	}
+	if strings.HasPrefix(prep.Artifact.URL, "kite-local:") {
+		dir := filepath.Join(l.addonHost.dir, "local")
+		body, err := os.ReadFile(filepath.Join(dir, strings.ToLower(prep.Artifact.SHA256)+".zip"))
+		if err != nil || len(body) > addonhost.PackageLimit {
+			return nil, errors.New("local plugin package unavailable")
+		}
+		sum := sha256.Sum256(body)
+		if hex.EncodeToString(sum[:]) != strings.ToLower(prep.Artifact.SHA256) {
+			return nil, errors.New("local plugin package digest mismatch")
+		}
+		return body, nil
 	}
 	address, client := prep.Artifact.URL, &http.Client{}
 	if prep.Signed {

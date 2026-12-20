@@ -1765,7 +1765,8 @@ var (
 // dispatch 把下行命令派给 supervisor。
 func (l *RelayLink) dispatch(f wire.Frame) {
 	switch f.Type {
-	case wire.TypeAddonPrepare, wire.TypeAddonInvoke, wire.TypeAddonStop:
+	case wire.TypeAddonPrepare, wire.TypeAddonInvoke, wire.TypeAddonStop,
+		wire.TypeAddonPack, wire.TypeAddonViewGet, wire.TypeAddonLocalKeep:
 		l.handleAddonFrame(f)
 	case wire.TypeAdminRunPrepare:
 		var cmd wire.AdminRunPrepare
@@ -3776,7 +3777,7 @@ func (l *RelayLink) caps() []string {
 		caps = append(caps, wire.CapConvStoreV1)
 	}
 	if l.addonHost != nil {
-		caps = append(caps, wire.CapAddonHost)
+		caps = append(caps, wire.CapAddonHost, wire.CapAddonLocal, wire.CapAddonApp)
 	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)

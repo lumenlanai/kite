@@ -107,7 +107,10 @@ func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended, agent bo
 	case "read":
 		return opsRun
 	case "write":
-		if via != "web" && (via == "external" || via == "team_member" || !attended || mode == "ask") {
+		if via == "web" || via == "app" && !agent {
+			return opsRun
+		}
+		if via == "external" || via == "team_member" || !attended || mode == "ask" {
 			return opsAsk
 		}
 		return opsRun
@@ -230,6 +233,10 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 }
 
 func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason, key string) (opsCall, []string, error) {
+	return a.openOpsCallKey(ctx, call, svc, tool, args, reason, key, false)
+}
+
+func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason, key string, rawKey bool) (opsCall, []string, error) {
 	if svc.AddonInstallID != "" && call.AddonVersion == "" {
 		install, err := a.addons.getInstall(ctx, svc.AddonInstallID)
 		if err != nil {
@@ -238,9 +245,14 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		call.AddonVersion = install.Version
 	}
 	store := a.opsCalls()
-	call.IdemKey = call.ID
-	if key != "" {
+	if key == "" {
+		call.IdemKey = call.ID
+	} else if rawKey {
+		call.IdemKey = key
+	} else {
 		call.IdemKey = opsDigest([]byte(key))
+	}
+	if key != "" {
 		previous, err := store.exactCall(ctx, call)
 		if err == nil {
 			ids, err := store.listDecisions(ctx, previous.ID)
@@ -308,15 +320,8 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if call.SessionID != "" {
-			var count int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls WHERE session_id=? AND status='awaiting_confirmation' AND expires_at_ms>?`,
-				call.SessionID, call.CreatedAt).Scan(&count); err != nil {
-				return err
-			}
-			if count >= 5 {
-				return mcpFailure("ops_pending_limit", "")
-			}
+		if err := opsPendingLimitTx(ctx, tx, call); err != nil {
+			return err
 		}
 		if err := insertOpsCall(ctx, tx, call); err != nil {
 			return err
@@ -347,7 +352,7 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		}
 		return nil
 	})
-	if err != nil && call.Tool == addonInstallOp && mcpDuplicate(err) {
+	if err != nil && (call.Tool == addonInstallOp || key != "") && mcpDuplicate(err) {
 		// A concurrent request with the same key won the insert: answer with its
 		// call. Install calls do not lock a service row, so this can happen.
 		err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
@@ -371,6 +376,27 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		a.emitDecisionEvent(card.Owner, card, "created")
 	}
 	return call, ids, nil
+}
+
+func opsPendingLimitTx(ctx context.Context, tx *sql.Tx, call opsCall) error {
+	var count int
+	if call.AppInstallID != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls WHERE app_install_id=? AND status='awaiting_confirmation' AND expires_at_ms>?`,
+			call.AppInstallID, call.CreatedAt).Scan(&count); err != nil {
+			return err
+		}
+	} else if call.SessionID != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls WHERE session_id=? AND status='awaiting_confirmation' AND expires_at_ms>?`,
+			call.SessionID, call.CreatedAt).Scan(&count); err != nil {
+			return err
+		}
+	} else {
+		return nil
+	}
+	if count >= 5 {
+		return mcpFailure("ops_pending_limit", "")
+	}
+	return nil
 }
 
 func insertOpsDecision(ctx context.Context, tx *sql.Tx, d AgentDecision, callID string) error {
@@ -411,6 +437,9 @@ func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsC
 	if svc.Scope != "" && svc.Scope != "user" {
 		// 网页按成员筛选靠这个字段对回账号，团队成员这一类仍给账号号。
 		view.Who.Kind, view.Who.Name = "member", call.Member
+	}
+	if call.AppInstallID != "" {
+		view.Who = wire.OpsActor{Kind: "app", AppName: a.appDisplayName(a.backgroundParent(), call.AppInstallID, locale)}
 	}
 	if runID, bot := opsBotRunID(call.SessionID); bot && a.bots != nil {
 		view.Who = wire.OpsActor{Kind: "automation"} // 自动化已删：不带名字与运行号，网页写「已删除的自动化」
@@ -1079,6 +1108,9 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	if a.addons.db != nil {
 		if err := a.addons.sweepIcons(ctx, now); err != nil {
 			a.log.Warn("Plugin icons could not be swept", zap.Error(err))
+		}
+		if err := a.addons.sweepUIViews(ctx, now); err != nil {
+			a.log.Warn("Plugin view files could not be swept", zap.Error(err))
 		}
 	}
 	a.sweepAddonRevocations(ctx)

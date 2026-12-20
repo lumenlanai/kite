@@ -2,8 +2,10 @@ package relay
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -191,6 +193,40 @@ func TestUIPrefsFocusSharedBetweenWebAndAgent(t *testing.T) {
 	var runOn, ask string
 	if err = pg.db.QueryRowContext(ctx, `SELECT create_run_on,create_own_ask FROM account_ui_prefs WHERE owner=?`, owner).Scan(&runOn, &ask); err != nil || runOn != "cloud" || ask != "yes" {
 		t.Fatalf("creator persisted: %q %q %v", runOn, ask, err)
+	}
+
+	cur := read()
+	navBody, err := json.Marshal(map[string]any{"appNav": map[string]any{"order": []string{"ops"}, "hidden": []string{"cal"}, "home": "ops"},
+		"expectedRevision": cur.Revision, "idempotencyKey": "appnav-agent"})
+	mcpCheck.NoError(t, err)
+	_, err = app.agentSetUIPreferences(ctx, agentCredential{ID: "focus-agent", Owner: owner}, navBody)
+	mcpCheck.NoError(t, err)
+	gotNav := read()
+	if gotNav.Revision != cur.Revision+1 || gotNav.SetBy != "agent" || gotNav.AppNav == nil ||
+		!slices.Equal(gotNav.AppNav.Order, []string{"ops"}) || !slices.Equal(gotNav.AppNav.Hidden, []string{"cal"}) || gotNav.AppNav.Home != "ops" {
+		t.Fatalf("agent appNav: %+v", gotNav)
+	}
+	w = uiPrefsLocaleCall(t, router, http.MethodGet, "")
+	var webNav uiPrefs
+	if json.Unmarshal(w.Body.Bytes(), &webNav) != nil || w.Code != 200 || webNav.Revision != gotNav.Revision ||
+		webNav.AppNav == nil || webNav.AppNav.Home != "ops" {
+		t.Fatalf("appNav shared web: %d %s", w.Code, w.Body.String())
+	}
+	tooMany := make([]string, 65)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("app-%02d", i)
+	}
+	for _, nav := range []any{
+		map[string]any{"order": []string{}, "hidden": []string{}, "home": "Bad Name"},
+		map[string]any{"order": tooMany, "hidden": []string{}, "home": ""},
+	} {
+		raw, _ := json.Marshal(map[string]any{"appNav": nav, "expectedRevision": gotNav.Revision, "idempotencyKey": fmt.Sprintf("appnav-invalid-%d", len(tooMany))})
+		if _, err := app.agentSetUIPreferences(ctx, agentCredential{ID: "focus-agent", Owner: owner}, raw); err == nil {
+			t.Fatalf("invalid appNav accepted: %v", nav)
+		}
+	}
+	if after := read(); after.Revision != gotNav.Revision || after.AppNav == nil || after.AppNav.Home != "ops" {
+		t.Fatalf("invalid appNav changed state: %+v", after)
 	}
 
 }

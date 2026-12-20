@@ -1,11 +1,14 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -144,4 +147,93 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 				app.mcpManagementAllowed(Identity{Actor: "user-alice"}, nil, name), name)
 		}
 	}
+	t.Run("C10 agent app walkthrough", func(t *testing.T) {
+		wapp, wrouter, wdaemon := setupMCP(t)
+		view := []byte(`<!doctype html><html><body>ops</body></html>`)
+		appDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview"],"nav":{"default":"shown"}},"requires":[]`
+		serveSignedAddonFixture(t, wapp, "official", "1.0.0", "", addonFixtureOptions{name: "opsfixture", prefix: "opsfixture", category: "ops", protocol: "1.1",
+			tools: `{"read":{"risk":"read","role":"health","label":{"zh":"读","en":"Read"}},"list_resources":{"risk":"read","role":"resources","label":{"zh":"资源","en":"Resources"}},
+				"preview_start":{"risk":"read","internal":true,"label":{"zh":"预览","en":"Preview"}},
+				"start_server":{"risk":"cost","previewTool":"preview_start","label":{"zh":"开机","en":"Start"},"resourceAction":{"action":"start","kinds":["server"],"arguments":{"instanceId":"$id","region":"$region"}}}}`})
+		officialPreview, err := wapp.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsfixture"})
+		mcpCheck.NoError(t, err)
+		official, err := wapp.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
+			InspectID: officialPreview.InspectID, PreviewHash: officialPreview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "walk-app-official",
+		})
+		mcpCheck.NoError(t, err)
+		awaitAddonActive(t, wapp, official.Plugin.InstallID)
+		serveSignedAddonFixture(t, wapp, "builtin", "1.0.0", "", addonFixtureOptions{name: "opsapp", prefix: "opsapp", category: "ops",
+			protocol: "1.1", servers: `{}`, tools: `{}`, app: appDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
+		appPreview, err := wapp.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsapp"})
+		mcpCheck.NoError(t, err)
+		installed, err := wapp.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
+			InspectID: appPreview.InspectID, PreviewHash: appPreview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "walk-app-builtin",
+		})
+		mcpCheck.NoError(t, err)
+		awaitAddonActive(t, wapp, installed.Plugin.InstallID)
+		prior := wapp.mcp.upstream.outbound.client.Transport
+		wapp.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			body, _ := io.ReadAll(req.Body)
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			var in struct {
+				Method string
+				Params struct{ Name string }
+			}
+			_ = json.Unmarshal(body, &in)
+			if in.Method == "tools/call" && (in.Params.Name == "list_resources" || in.Params.Name == "preview_start") {
+				detail := `{"status":"ok","rows":[{"id":"i-1","name":"web-1","region":"cn-h","kind":"server","actions":["start"]}]}`
+				if in.Params.Name == "preview_start" {
+					detail = `{"summary":{"zh":"开机","en":"Start"},"quote":{"amountMinor":100,"currency":"CNY"}}`
+				}
+				resp := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":` + detail + `}}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(resp)),
+					Header: http.Header{"Content-Type": {"application/json"}}}, nil
+			}
+			return prior.RoundTrip(req)
+		})
+		call := func(method string, input any) wire.ActionToolResponse {
+			t.Helper()
+			return mcpTestCall(t, wapp, wdaemon, "s-mcp-fixture", method, input)
+		}
+		apps := call(sessiontools.ListPlugins, gin.H{"kind": "app"})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, apps.Status, apps.Message)
+		mcpCheck.Contains(t, string(apps.Data), `"name":"opsapp"`)
+		mcpCheck.Contains(t, string(apps.Data), `"app":{`)
+		opened := call(sessiontools.OpenApp, gin.H{"name": "opsapp", "path": "/servers", "query": gin.H{"service": "svc_1"}})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, opened.Status, opened.Message)
+		var link struct{ URL, Title string }
+		mcpCheck.NoError(t, json.Unmarshal(opened.Data, &link))
+		mcpCheck.Equal(t, "/apps/opsapp/servers?service=svc_1", link.URL)
+		mcpCheck.True(t, link.Title != "")
+		cur, err := wapp.uiPrefs.get(t.Context(), "user-alice")
+		mcpCheck.NoError(t, err)
+		rawNav, _ := json.Marshal(map[string]any{"appNav": map[string]any{"order": []string{"opsapp"}, "hidden": []string{}, "home": "opsapp"},
+			"expectedRevision": cur.Revision, "idempotencyKey": "walk-app-nav"})
+		_, err = wapp.agentSetUIPreferences(t.Context(), agentCredential{ID: "walk-app", Owner: "user-alice"}, rawNav)
+		mcpCheck.NoError(t, err)
+		nav, err := wapp.uiPrefs.get(t.Context(), "user-alice")
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, nav.AppNav != nil && nav.AppNav.Home == "opsapp" && slices.Equal(nav.AppNav.Order, []string{"opsapp"}))
+		tested := call(sessiontools.TestOpsConnection, gin.H{"serviceId": official.Plugin.ServiceID})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, tested.Status, tested.Message)
+		resources := call(sessiontools.ListOpsResources, gin.H{"serviceId": official.Plugin.ServiceID})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, resources.Status, resources.Message)
+		var rs wire.OpsResources
+		mcpCheck.NoError(t, json.Unmarshal(resources.Data, &rs))
+		var actionCalls []wire.OpsResourceActionCall
+		for _, row := range rs.Rows {
+			actionCalls = append(actionCalls, row.ActionCalls...)
+		}
+		mcpCheck.Len(t, actionCalls, 1)
+		mcpCheck.Equal(t, "start", actionCalls[0].Action)
+		mcpCheck.Equal(t, "opsfixture_start_server", actionCalls[0].Tool)
+		mcpCheck.JSONEq(t, `{"instanceId":"i-1","region":"cn-h"}`, string(actionCalls[0].Arguments))
+		needs := call(wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: actionCalls[0].Tool, Arguments: actionCalls[0].Arguments})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, needs.Status, needs.Message)
+		mcpCheck.Contains(t, string(needs.Data), `"status":"needs_confirmation"`)
+		_ = wrouter
+	})
+
 }

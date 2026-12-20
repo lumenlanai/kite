@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"path"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -35,7 +36,9 @@ import (
 
 type addonFixtureOptions struct {
 	name, prefix, tools, category string
-	servers, platform             string
+	servers, platform, protocol   string
+	app                           string
+	views                         map[string][]byte
 	assets                        map[string][]byte
 	listStatus                    int
 }
@@ -51,15 +54,19 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 	fixture.category = cmp.Or(fixture.category, "other")
 	fixture.tools = cmp.Or(fixture.tools, `{"read":{"risk":"read","label":{"en":"Read"}},"unrated":{"label":{"en":"Unrated"}}}`)
 	fixture.servers = cmp.Or(fixture.servers, `{"mosaic":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}`)
+	protocol := cmp.Or(fixture.protocol, "1.0")
 	files := fstest.MapFS{
 		"plugin.json": {Data: []byte(`{"name":"` + fixture.name + `","version":"` + version + `","extensions":{"com.lumenlan.kite":{
-			"protocol":"1.0","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic"},"category":"` + fixture.category + `",
-			"tools":` + fixture.tools + extraManifest + `
+			"protocol":"` + protocol + `","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic"},"category":"` + fixture.category + `",
+			"tools":` + fixture.tools + extraManifest + fixture.app + `
 		}}}`)},
 		"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
 			"mcpServers":` + fixture.servers + `}`)},
 	}
 	for name, body := range fixture.assets {
+		files[name] = &fstest.MapFile{Data: body}
+	}
+	for name, body := range fixture.views {
 		files[name] = &fstest.MapFile{Data: body}
 	}
 	var archive bytes.Buffer
@@ -72,7 +79,7 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 		artifacts = append(artifacts, addon.Artifact{Platform: fixture.platform, URL: "https://fixture.example/mosaic-" + fixture.platform + ".zip", SHA256: artifacts[0].SHA256})
 	}
 	release, err := json.Marshal(addon.Release{
-		Name: fixture.name, Version: version, Protocol: "1.0", Source: "third_party",
+		Name: fixture.name, Version: version, Protocol: protocol, Source: "third_party",
 		ManifestSHA256: hex.EncodeToString(manifestSHA[:]),
 		Artifacts:      artifacts,
 	})
@@ -530,6 +537,101 @@ func TestAddonLifecycleStates(t *testing.T) {
 		app.installAddonDefaults(t.Context(), "user-alice")
 		_, err = app.addonInstallNamed(t.Context(), "user", "user-alice", "mosaic")
 		mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
+	})
+
+	t.Run("C6 private state boundary isolation and cleanup", func(t *testing.T) {
+		policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "app-state-policy"}, scopes: map[string]ext.MCPScope{
+			"user-alice": {Active: true, TeamID: "team-T", TeamLayer: true},
+			"user-bob":   {Active: true, TeamID: "team-T", TeamLayer: true},
+		}}
+		stateApp, stateRouter, _ := setupMCP(t, policy)
+		view := []byte(`<!doctype html><html><body>state</body></html>`)
+		decl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"状态","en":"State"}}],"entry":"main","uses":["self:*"]}`
+		serveSignedAddonFixture(t, stateApp, "official", "1.0.0", "", addonFixtureOptions{name: "stateapp", prefix: "stateapp",
+			protocol: "1.1", servers: `{}`, tools: `{}`, app: decl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
+		preview, err := stateApp.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "stateapp", Scope: "team", ScopeID: "team-T"})
+		mcpCheck.NoError(t, err)
+		installed, err := stateApp.installAddon(t.Context(), mcpCaller{member: "user-alice", via: "web"}, addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, Scope: "team", ScopeID: "team-T",
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "state-team",
+		})
+		mcpCheck.NoError(t, err)
+		id := installed.Plugin.InstallID
+		awaitAddonActive(t, stateApp, id)
+		alice, bob := relaytestHTTP(stateRouter, "alice"), relaytestHTTP(stateRouter, "bob")
+		statePath := "/v1/apps/" + id + "/state/main"
+		value := strings.Repeat("x", 65534)
+		ok := alice.Request(http.MethodPut, statePath, map[string]any{"state": value})
+		mcpCheck.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
+		var got wire.AppStateView
+		mcpCheck.NoError(t, json.Unmarshal(alice.Request(http.MethodGet, statePath, nil).Body.Bytes(), &got))
+		var gotValue string
+		mcpCheck.NoError(t, json.Unmarshal(got.State, &gotValue))
+		mcpCheck.Equal(t, value, gotValue)
+		mcpCheck.Equal(t, 65536, got.MaxBytes)
+		tooLarge := alice.Request(http.MethodPut, statePath, map[string]any{"state": strings.Repeat("x", 65535)})
+		mcpCheck.Equal(t, http.StatusRequestEntityTooLarge, tooLarge.Code)
+		mcpCheck.Contains(t, tooLarge.Body.String(), "app_state_too_large")
+		bobPut := bob.Request(http.MethodPut, statePath, map[string]any{"state": map[string]any{"bob": true}})
+		mcpCheck.Equal(t, http.StatusOK, bobPut.Code, bobPut.Body.String())
+		var bobState, aliceState wire.AppStateView
+		mcpCheck.NoError(t, json.Unmarshal(bob.Request(http.MethodGet, statePath, nil).Body.Bytes(), &bobState))
+		mcpCheck.NoError(t, json.Unmarshal(alice.Request(http.MethodGet, statePath, nil).Body.Bytes(), &aliceState))
+		mcpCheck.Contains(t, string(bobState.State), `"bob":true`)
+		var aliceValue string
+		mcpCheck.NoError(t, json.Unmarshal(aliceState.State, &aliceValue))
+		mcpCheck.Equal(t, value, aliceValue)
+		disabled := relaytestHTTP(stateRouter, "alice").Request(http.MethodPost, "/v1/plugins/"+id+":set-state", gin.H{"state": "disabled"})
+		mcpCheck.Equal(t, http.StatusOK, disabled.Code, disabled.Body.String())
+		mcpCheck.Equal(t, http.StatusOK, alice.Request(http.MethodGet, statePath, nil).Code)
+		mcpCheck.NoError(t, stateApp.uninstallAddon(t.Context(), "user-alice", id, "web"))
+		var rows int
+		mcpCheck.NoError(t, stateApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_app_state WHERE install_id=?", id).Scan(&rows))
+		mcpCheck.Equal(t, 0, rows)
+		_, err = stateApp.addons.db.ExecContext(t.Context(), "INSERT INTO addon_app_state (owner, install_id, view, body, bytes, updated_at_ms) VALUES ('user-alice','ad_purge','main','{}',2,0)")
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, stateApp.mcp.store.purgeOwner(t.Context(), "user-alice"))
+		mcpCheck.NoError(t, stateApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_app_state WHERE owner='user-alice'").Scan(&rows))
+		mcpCheck.Equal(t, 0, rows)
+	})
+
+	t.Run("C11 local app immediate errors keep bytes off relay", func(t *testing.T) {
+		localApp, localRouter, localDaemon := setupMCP(t)
+		view := []byte(`<!doctype html><html><body>local view</body></html>`)
+		decl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"本地","en":"Local"}}],"entry":"main","uses":["self:*"]}`
+		origin := serveAddonFixture(t, localApp, "1.0.0", "", nil, addonFixtureOptions{name: "localapp", prefix: "localapp",
+			protocol: "1.1", app: decl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
+		installed := installAddonFixture(t, localApp, localRouter, "alice", previewAddonFixture(t, localRouter, origin, "local-view"))
+		id := installed.InstallID
+		defer func() {
+			mcpCheck.NoError(t, localApp.uninstallAddon(context.WithoutCancel(t.Context()), "user-alice", id, "web"))
+		}()
+		loaded, err := localApp.addons.getInstall(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		record, found := localApp.appViewRecord(loaded, "main")
+		mcpCheck.True(t, found)
+		_, err = localApp.addons.db.ExecContext(t.Context(), "DELETE FROM addon_ui_views WHERE sha256=?", record.Sha256)
+		mcpCheck.NoError(t, err)
+		_, err = localApp.addons.db.ExecContext(t.Context(), "UPDATE addon_installs SET origin=? WHERE id=?", "kite-local://m-mcp-fixture//tmp/localapp", id)
+		mcpCheck.NoError(t, err)
+		localDaemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		localDaemon.addonAppCap = false
+		web := relaytestHTTP(localRouter, "alice")
+		open := func() *httptest.ResponseRecorder {
+			return web.Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+		}
+		old := open()
+		mcpCheck.Equal(t, http.StatusConflict, old.Code)
+		mcpCheck.Contains(t, old.Body.String(), "app_machine_update_required")
+		mcpCheck.Len(t, collectDaemonFrames(localDaemon), 0)
+		_, err = localApp.addons.db.ExecContext(t.Context(), "UPDATE addon_installs SET origin=? WHERE id=?", "kite-local://m-offline//tmp/localapp", id)
+		mcpCheck.NoError(t, err)
+		offline := open()
+		mcpCheck.Equal(t, http.StatusConflict, offline.Code)
+		mcpCheck.Contains(t, offline.Body.String(), "app_machine_offline")
+		var stored int
+		mcpCheck.NoError(t, localApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_ui_views WHERE sha256=?", record.Sha256).Scan(&stored))
+		mcpCheck.Equal(t, 0, stored)
 	})
 }
 

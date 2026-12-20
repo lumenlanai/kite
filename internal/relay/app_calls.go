@@ -1,0 +1,401 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"net/url"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/agenttext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// appIdentity is the installed application behind an application call.
+type appIdentity struct {
+	installID string
+	name      string
+	builtin   bool
+	source    wire.PluginSource
+}
+
+var appCoreTools = map[string]bool{
+	sessiontools.GetOpsOverview:     true,
+	sessiontools.ListOpsResources:   true,
+	sessiontools.ListOpsTools:       true,
+	sessiontools.ListOpsCalls:       true,
+	sessiontools.GetOpsCall:         true,
+	sessiontools.ListOpsCredentials: true,
+	sessiontools.SetOpsPolicy:       true,
+	sessiontools.TestOpsConnection:  true,
+	sessiontools.ListPluginCards:    true,
+	sessiontools.ListPlugins:        true,
+	sessiontools.GetPlugin:          true,
+	"kite_list_servers":             true,
+	"kite_get_server":               true,
+}
+
+type appRateWindow struct {
+	start time.Time
+	count int
+}
+
+type appRateLimiter struct {
+	mu      sync.Mutex
+	windows map[string]appRateWindow
+}
+
+func (r *appRateLimiter) allow(key string, limit int, window time.Duration, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.windows == nil {
+		r.windows = make(map[string]appRateWindow)
+	}
+	if len(r.windows) > 4096 {
+		for old, value := range r.windows {
+			if now.Sub(value.start) >= window {
+				delete(r.windows, old)
+			}
+		}
+	}
+	current := r.windows[key]
+	if current.start.IsZero() || now.Sub(current.start) >= window {
+		r.windows[key] = appRateWindow{start: now, count: 1}
+		return true
+	}
+	if current.count >= limit {
+		return false
+	}
+	current.count++
+	r.windows[key] = current
+	return true
+}
+
+func (a *App) validateAddonAppManifest(m *addon.Manifest, source wire.PluginSource) error {
+	if m == nil || m.App == nil {
+		return nil
+	}
+	if source != "builtin" {
+		for _, selector := range m.App.Uses {
+			if selector == "self:*" {
+				continue
+			}
+			if strings.HasPrefix(selector, "kite:") || strings.HasPrefix(selector, "category:") {
+				return addonProblem{Code: "plugin_app_uses_forbidden"}
+			}
+			tool, found := m.Tools[selector]
+			if !found || tool.Internal {
+				return addonProblem{Code: "plugin_app_uses_forbidden"}
+			}
+		}
+		return nil
+	}
+	for _, selector := range m.App.Uses {
+		if name, ok := strings.CutPrefix(selector, "kite:"); ok && !appCoreTools[appCoreToolName(name)] {
+			return addonProblem{Code: "plugin_app_uses_forbidden", Field: "app.uses"}
+		}
+	}
+	return nil
+}
+
+type appToolTarget struct {
+	core    bool
+	service mcpService
+	tool    mcpCatalogTool
+}
+
+func (a *App) expandAppUses(ctx context.Context, actor string, install addonInstall, manifest *addon.Manifest, service mcpService) (map[string]appToolTarget, error) {
+	out := make(map[string]appToolTarget)
+	if manifest.App == nil {
+		return out, nil
+	}
+	ownTool := func(name string) {
+		definition := manifest.Tools[name]
+		out[install.ToolPrefix+"_"+name] = appToolTarget{
+			service: service,
+			tool: mcpCatalogTool{
+				Name: name, ExposedName: install.ToolPrefix + "_" + name,
+				Title: addOnLabel(definition.Label), Risk: definition.Risk,
+				ReadOnly: definition.Risk == "read",
+			},
+		}
+	}
+	e, err := a.resolveMCP(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	for _, selector := range manifest.App.Uses {
+		switch {
+		case selector == "self:*":
+			names := mapsKeys(manifest.Tools)
+			slices.Sort(names)
+			for _, name := range names {
+				if !manifest.Tools[name].Internal {
+					ownTool(name)
+				}
+			}
+		case strings.HasPrefix(selector, "kite:"):
+			name := appCoreToolName(strings.TrimPrefix(selector, "kite:"))
+			if appCoreTools[name] {
+				out[name] = appToolTarget{core: true}
+			}
+		case selector == "category:ops":
+			if !a.isBuiltinInstall(install) {
+				continue
+			}
+			for _, candidate := range e.services {
+				if candidate.AddonInstallID == "" || candidate.State == "disabled" {
+					continue
+				}
+				installed, err := a.addons.getInstall(ctx, candidate.AddonInstallID)
+				if err != nil || installed.Source != "official" && installed.Source != "builtin" {
+					continue
+				}
+				man, err := installed.manifest()
+				if err != nil || man.Category != "ops" || a.addonInvocationState(ctx, installed) != nil {
+					continue
+				}
+				access, _, err := e.serviceAccess(ctx, candidate)
+				if err != nil || access == "disabled" || access == "revoked" || access == "shadowed" {
+					continue
+				}
+				tools, err := e.tools(ctx, candidate.ID)
+				if err != nil {
+					continue
+				}
+				for _, tool := range tools {
+					if tool.Access == "blocked" || a.addonToolInternal(ctx, candidate, tool.Name) {
+						continue
+					}
+					out[tool.ExposedName] = appToolTarget{service: candidate, tool: tool}
+				}
+			}
+		default:
+			if _, found := manifest.Tools[selector]; found {
+				ownTool(selector)
+			}
+		}
+	}
+	return out, nil
+}
+
+func appCoreToolName(name string) string {
+	if strings.HasPrefix(name, "kite_") {
+		return name
+	}
+	return "kite_" + name
+}
+
+func mapsKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for key := range m {
+		out = append(out, key)
+	}
+	return out
+}
+
+func (a *App) isBuiltinInstall(install addonInstall) bool {
+	return install.Source == "builtin"
+}
+
+// appCallerFor is the single place deciding whether an application call behaves
+// like an agent (true) or like the owner on the web page (false).
+func (a *App) appCallerFor(ctx context.Context, app *appIdentity, service mcpService) bool {
+	if app == nil || !app.builtin {
+		return true
+	}
+	if service.AddonInstallID == "" {
+		return true
+	}
+	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	if err != nil {
+		return true
+	}
+	return !(install.Source == "official" || install.Source == "builtin")
+}
+
+func (a *App) appDisplayName(ctx context.Context, installID string, locale agenttext.Locale) string {
+	if installID == "" {
+		return ""
+	}
+	install, err := a.addons.getInstall(ctx, installID)
+	if err != nil {
+		return ""
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return ""
+	}
+	label := manifest.DisplayName
+	value := label.ZH
+	if locale == agenttext.EN && label.EN != "" || value == "" {
+		value = label.EN
+	}
+	return value
+}
+
+func (a *App) mcpAppDisplayName(member, installID string) string {
+	return a.appDisplayName(context.Background(), installID, a.accountAgentLocale(member))
+}
+
+func (a *App) findAppByName(ctx context.Context, actor, name string) (addonInstall, *addon.Manifest, error) {
+	e, err := a.resolveMCP(ctx, actor)
+	if err != nil {
+		return addonInstall{}, nil, err
+	}
+	var selected addonInstall
+	var selectedManifest *addon.Manifest
+	disabled := false
+	rank := -1
+	for _, service := range e.services {
+		if service.AddonInstallID == "" || e.serviceWinners[service.Name] != service.Scope {
+			continue
+		}
+		install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+		if err != nil || install.Name != name {
+			continue
+		}
+		manifest, err := install.manifest()
+		if err != nil || manifest.App == nil {
+			continue
+		}
+		access, _, err := e.serviceAccess(ctx, service)
+		if err != nil || access == "revoked" || access == "shadowed" {
+			continue
+		}
+		if install.State == "disabled" || service.State == "disabled" {
+			disabled = true
+			continue
+		}
+		if current := mcpScopeRank(service.Scope); current > rank {
+			selected, selectedManifest, rank = install, manifest, current
+		}
+	}
+	if selected.ID == "" {
+		if disabled {
+			return addonInstall{}, nil, addonProblem{Code: wire.AppErrDisabled}
+		}
+		return addonInstall{}, nil, addonProblem{Code: wire.AppErrNotFound}
+	}
+	return selected, selectedManifest, nil
+}
+
+func (a *App) openAppTool(ctx context.Context, actor, name, subpath string, query map[string]string) (gin.H, error) {
+	install, manifest, err := a.findAppByName(ctx, actor, name)
+	if err != nil {
+		return nil, err
+	}
+	if subpath == "" {
+		subpath = "/"
+	}
+	if !strings.HasPrefix(subpath, "/") || path.Clean(subpath) != subpath || strings.Contains(subpath, "..") ||
+		strings.ContainsAny(subpath, "?#\\") {
+		return nil, addonProblem{Code: "mcp_input_invalid", Field: "path"}
+	}
+	locale := a.accountAgentLocale(actor)
+	title := ""
+	for _, view := range manifest.App.Views {
+		if view.Name == manifest.App.Entry {
+			title = view.Title.ZH
+			if locale == agenttext.EN && view.Title.EN != "" || title == "" {
+				title = view.Title.EN
+			}
+			break
+		}
+	}
+	if title == "" {
+		title = manifest.DisplayName.ZH
+		if locale == agenttext.EN && manifest.DisplayName.EN != "" || title == "" {
+			title = manifest.DisplayName.EN
+		}
+	}
+	address := "/apps/" + url.PathEscape(install.Name)
+	if subpath != "/" {
+		address += subpath
+	}
+	if len(query) > 0 {
+		values := url.Values{}
+		for key, value := range query {
+			values.Set(key, value)
+		}
+		address += "?" + values.Encode()
+	}
+	return gin.H{"url": address, "title": title}, nil
+}
+
+func (a *App) auditAppUndeclared(actor string, app *appIdentity, name, view string) {
+	if a.audit == nil {
+		return
+	}
+	display := a.appDisplayName(a.backgroundParent(), app.installID, a.accountAgentLocale(actor))
+	if display == "" {
+		display = app.name
+	}
+	detail, _ := json.Marshal(map[string]string{
+		"appInstallId": app.installID, "app": display, "tool": name, "view": view,
+	})
+	a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: "app.call_undeclared", Actor: actor, Target: app.installID, Result: "denied", Detail: string(detail)})
+}
+
+func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage) (any, error) {
+	who := mcpCaller{member: actor, attended: true, via: "app", app: app, en: a.accountAgentLocale(actor) == agenttext.EN}
+	if len(raw) == 0 {
+		raw = json.RawMessage(`{}`)
+	}
+	switch {
+	case sessiontools.IsOps(name):
+		if !a.opsEnabled() {
+			return nil, mcpFailure("mcp_feature_off", "")
+		}
+		return a.callOpsTool(ctx, who, name, raw)
+	case sessiontools.IsPluginTool(name) && !sessiontools.IsPluginChange(name):
+		if a.pluginToolUnavailable(name) {
+			return nil, mcpFailure("mcp_tool_unknown", "")
+		}
+		return a.callAddonTool(ctx, who, name, raw)
+	case sessiontools.CloudServerToolScope(name) != "":
+		if tool := a.contributedTools[name]; tool.call != nil {
+			req := ext.ToolRequest{Principal: ext.Principal{Actor: actor, Kind: credentialWeb}}
+			return tool.call(ctx, sessionToolCall(req, name, raw, ""))
+		}
+		if tool := a.gatedTools[name]; tool.call != nil {
+			req := ext.ToolRequest{Principal: ext.Principal{Actor: actor, Kind: credentialWeb}}
+			return tool.call(ctx, sessionToolCall(req, name, raw, ""))
+		}
+		return nil, mcpFailure("mcp_tool_unknown", "")
+	default:
+		return nil, mcpFailure("mcp_tool_unknown", "")
+	}
+}
+
+func (a *App) runAppCoreCall(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage) (json.RawMessage, string, error) {
+	result, err := a.callToolAs(ctx, actor, app, name, raw)
+	if err != nil {
+		return nil, mcpFailureCode(err), err
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return nil, "mcp_upstream_error", err
+	}
+	reply, _ := json.Marshal(gin.H{"content": []gin.H{{"type": "text", "text": string(encoded)}}})
+	return reply, "", nil
+}
+
+func appIdentityOf(install addonInstall) *appIdentity {
+	return &appIdentity{installID: install.ID, name: install.Name, builtin: install.Source == "builtin", source: install.Source}
+}
+
+func appCallDeniedCode(denied *wire.MCPServicesDenied) string {
+	if denied == nil || denied.Code == "" {
+		return wire.AppErrToolFailed
+	}
+	return denied.Code
+}

@@ -564,6 +564,87 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, "1.0.0", stored.AddonVersion)
 		mcpCheck.Equal(t, "succeeded", stored.Status)
 	})
+
+	t.Run("C3 app calls share one key end to end", func(t *testing.T) {
+		app, router, _ := setupMCP(t)
+		view := []byte(`<!doctype html><html><body>ops</body></html>`)
+		builtinDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview"],"nav":{"default":"shown"}},"requires":[]`
+		serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "opsfixture", prefix: "opsfixture",
+			category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"ask":{"risk":"unrated","label":{"en":"Ask"}}}`})
+		installAddonFixture(t, app, router, "alice", func() addonInstallInput {
+			preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsfixture"})
+			mcpCheck.NoError(t, err)
+			return addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+				RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "app-c3-ops"}
+		}())
+		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", addonFixtureOptions{name: "ops", prefix: "ops",
+			category: "ops", protocol: "1.1", servers: `{}`, tools: `{}`, app: builtinDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
+		builtinPreview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "ops"})
+		mcpCheck.NoError(t, err)
+		builtinInstall, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
+			InspectID: builtinPreview.InspectID, PreviewHash: builtinPreview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "app-c3-builtin",
+		})
+		mcpCheck.NoError(t, err)
+		appID := builtinInstall.Plugin.InstallID
+		awaitAddonActive(t, app, appID)
+		web := relaytestHTTP(router, "alice")
+		call := func(key, name string, args map[string]any) wire.AppCallReply {
+			t.Helper()
+			raw, err := json.Marshal(args)
+			mcpCheck.NoError(t, err)
+			res := web.Request(http.MethodPost, "/v1/apps/"+appID+"/calls", wire.AppCallRequest{
+				View: "main", Name: name, Arguments: raw, IdempotencyKey: key,
+			})
+			mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			var reply wire.AppCallReply
+			mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &reply))
+			return reply
+		}
+		countCalls := func() int {
+			var n int
+			mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM ops_calls WHERE app_install_id=?", appID).Scan(&n))
+			return n
+		}
+		directBefore := countCalls()
+		first := call("app:direct", "opsfixture_write", map[string]any{"value": 1})
+		mcpCheck.Equal(t, "done", first.Status, string(first.Result))
+		if first.Status != "done" {
+			t.Fatalf("builtin app write did not run directly: %+v", first)
+		}
+		rows := countCalls()
+		mcpCheck.Equal(t, directBefore+1, rows)
+		replay := call("app:direct", "opsfixture_write", map[string]any{"value": 1})
+		mcpCheck.Equal(t, "done", replay.Status)
+		mcpCheck.Equal(t, rows, countCalls(), "settled replay must not add a row")
+		var via string
+		var appInstallID string
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT via, app_install_id FROM ops_calls WHERE app_install_id=? ORDER BY created_at_ms DESC, id DESC LIMIT 1`, appID).Scan(&via, &appInstallID))
+		mcpCheck.Equal(t, "app", via)
+		mcpCheck.Equal(t, appID, appInstallID)
+		ask := call("app:cost", "opsfixture_ask", map[string]any{"region": "cn"})
+		mcpCheck.Equal(t, "needs_confirmation", ask.Status)
+		mcpCheck.True(t, ask.CallID != "" && ask.Decision != nil && len(ask.Decision.DecisionIDs) == 1)
+		rowsAfterAsk := countCalls()
+		sameAsk := call("app:cost", "opsfixture_ask", map[string]any{"region": "cn"})
+		mcpCheck.Equal(t, ask.CallID, sameAsk.CallID)
+		mcpCheck.Equal(t, rowsAfterAsk, countCalls(), "pending replay must not add a row")
+		confirmed := web.Request(http.MethodPost, "/v1/ops/calls/"+ask.CallID+"/confirm", gin.H{"previewHash": ask.Decision.Preview.PreviewHash})
+		mcpCheck.Equal(t, http.StatusOK, confirmed.Code, confirmed.Body.String())
+		got := web.Request(http.MethodGet, "/v1/apps/"+appID+"/calls/"+ask.CallID, nil)
+		var result wire.AppCallReply
+		mcpCheck.NoError(t, json.Unmarshal(got.Body.Bytes(), &result))
+		mcpCheck.Equal(t, "done", result.Status)
+		afterSettle := countCalls()
+		again := call("app:cost", "opsfixture_ask", map[string]any{"region": "cn"})
+		mcpCheck.Equal(t, "done", again.Status)
+		mcpCheck.Equal(t, afterSettle, countCalls(), "settled ask replay must not add a row")
+		_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='running' WHERE id=?", ask.CallID)
+		mcpCheck.NoError(t, err)
+		inProgress := call("app:cost", "opsfixture_ask", map[string]any{"region": "cn"})
+		mcpCheck.Equal(t, "failed", inProgress.Status)
+		mcpCheck.Equal(t, wire.AppErrCallInProgress, inProgress.Code)
+	})
 }
 
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
@@ -830,4 +911,82 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		mcpCheck.NoError(t, rows.Err())
 		mcpCheck.ElementsMatch(t, []string{"failed ops_upstream_rejected 1.0.0", "failed not_found 1.0.0", "denied plugin_disabled 1.0.0"}, recorded)
 	})
+	t.Run("C3 app undeclared core and plugin read records", func(t *testing.T) {
+		app, router, _ := setupMCP(t)
+		view := []byte(`<!doctype html><html><body>ops</body></html>`)
+		appDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview"],"nav":{"default":"shown"}},"requires":[]`
+		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", addonFixtureOptions{name: "ops", prefix: "ops", category: "ops",
+			protocol: "1.1", servers: `{}`, tools: `{}`, app: appDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
+		serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "opsfixture", prefix: "opsfixture",
+			category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`})
+		official := installAddonFixture(t, app, router, "alice", func() addonInstallInput {
+			preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsfixture"})
+			mcpCheck.NoError(t, err)
+			return addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+				RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "app-record-official"}
+		}())
+		thirdOrigin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "thirdops", prefix: "thirdops",
+			category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`})
+		installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, thirdOrigin, "app-record-third"))
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "ops"})
+		mcpCheck.NoError(t, err)
+		builtin, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "app-record-builtin",
+		})
+		mcpCheck.NoError(t, err)
+		appID := builtin.Plugin.InstallID
+		awaitAddonActive(t, app, appID)
+		web := relaytestHTTP(router, "alice")
+		call := func(key, name string) wire.AppCallReply {
+			t.Helper()
+			res := web.Request(http.MethodPost, "/v1/apps/"+appID+"/calls", wire.AppCallRequest{
+				View: "main", Name: name, Arguments: json.RawMessage(`{}`), IdempotencyKey: key,
+			})
+			mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			var reply wire.AppCallReply
+			mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &reply))
+			return reply
+		}
+		countAppCalls := func() int {
+			var n int
+			mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM ops_calls WHERE app_install_id=?", appID).Scan(&n))
+			return n
+		}
+		auditCount := func() int { return len(app.audit.Query(AuditQuery{Kind: "app.call_undeclared", Limit: 100})) }
+		beforeCalls, beforeAudit := countAppCalls(), auditCount()
+		undeclared := call("app:undeclared", "kite_get_ops_call")
+		mcpCheck.Equal(t, "failed", undeclared.Status)
+		mcpCheck.Equal(t, wire.AppErrToolUndeclared, undeclared.Code)
+		mcpCheck.Equal(t, beforeCalls, countAppCalls())
+		mcpCheck.Equal(t, beforeAudit+1, auditCount())
+		third := call("app:third", "thirdops_read")
+		mcpCheck.Equal(t, wire.AppErrToolUndeclared, third.Code)
+		mcpCheck.Equal(t, beforeCalls, countAppCalls())
+		mcpCheck.Equal(t, beforeAudit+2, auditCount())
+		coreRead := call("app:core-read", "kite_get_ops_overview")
+		mcpCheck.Equal(t, "done", coreRead.Status, string(coreRead.Result))
+		mcpCheck.Equal(t, beforeCalls, countAppCalls(), "core tool must not enter ops_calls")
+		pluginRead := call("app:plugin-read", "opsfixture_read")
+		mcpCheck.Equal(t, "done", pluginRead.Status, string(pluginRead.Result))
+		mcpCheck.Equal(t, beforeCalls+1, countAppCalls())
+		var via, install, status string
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT via, app_install_id, status FROM ops_calls WHERE app_install_id=? ORDER BY created_at_ms DESC, id DESC LIMIT 1`, appID).
+			Scan(&via, &install, &status))
+		mcpCheck.Equal(t, "app", via)
+		mcpCheck.Equal(t, appID, install)
+		mcpCheck.Equal(t, "succeeded", status)
+		page := web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+official.ServiceID, nil)
+		var calls wire.OpsCallsPage
+		mcpCheck.NoError(t, json.Unmarshal(page.Body.Bytes(), &calls))
+		found := false
+		for _, row := range calls.Calls {
+			if row.Who.Kind == "app" {
+				found = true
+				mcpCheck.True(t, row.Who.AppName != "")
+			}
+		}
+		mcpCheck.True(t, found)
+	})
+
 }

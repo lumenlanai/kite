@@ -19,6 +19,7 @@ import (
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/kit/textx"
 	"github.com/lumenlanai/kite/relay/cache"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // ui_prefs.go —— 账号的「使用方式」偏好（段二 S2-5）：极客模式（原样终端）/ 对话模式（对话视图）。
@@ -55,17 +56,19 @@ type uiPrefsPatch struct {
 	Focus        *string
 	CreateRunOn  *string
 	CreateOwnAsk *string
+	AppNav       *wire.AppNavPrefs
 }
 
 // uiPrefs 是一个账号的偏好。UIMode=nil（JSON null）= 还没选过，Revision=0 = 从没写过。
 // Locale=nil（JSON null）= 还没选过语言，按 zh 读。
 type uiPrefs struct {
-	UIMode       *string `json:"uiMode"`
-	Locale       *string `json:"locale"`
-	Focus        *string `json:"focus"`
-	CreateRunOn  *string `json:"createRunOn"`
-	CreateOwnAsk *string `json:"createOwnAsk"`
-	Revision     uint64  `json:"revision"`
+	UIMode       *string           `json:"uiMode"`
+	Locale       *string           `json:"locale"`
+	Focus        *string           `json:"focus"`
+	CreateRunOn  *string           `json:"createRunOn"`
+	CreateOwnAsk *string           `json:"createOwnAsk"`
+	AppNav       *wire.AppNavPrefs `json:"appNav"`
+	Revision     uint64            `json:"revision"`
 	// SetBy：最近一次写入是 "user"（网页）还是 "agent"（智能体）；没写过为空串。
 	SetBy        string    `json:"setBy"`
 	UpdatedAt    time.Time `json:"updatedAt,omitzero"`
@@ -131,9 +134,10 @@ func (s *uiPrefsStore) load(ctx context.Context, owner string) (uiPrefs, error) 
 			focus  sql.NullString
 			runOn  sql.NullString
 			ownAsk sql.NullString
+			appNav []byte
 		)
-		err := s.db.QueryRowContext(ctx, `SELECT ui_mode, locale, focus, create_run_on, create_own_ask, revision, last_write_key, updated_by, updated_at FROM account_ui_prefs WHERE owner=?`, owner).
-			Scan(&mode, &locale, &focus, &runOn, &ownAsk, &p.Revision, &p.lastWriteKey, &p.updatedBy, &p.UpdatedAt)
+		err := s.db.QueryRowContext(ctx, `SELECT ui_mode, locale, focus, create_run_on, create_own_ask, revision, last_write_key, updated_by, updated_at, app_nav FROM account_ui_prefs WHERE owner=?`, owner).
+			Scan(&mode, &locale, &focus, &runOn, &ownAsk, &p.Revision, &p.lastWriteKey, &p.updatedBy, &p.UpdatedAt, &appNav)
 		if errors.Is(err, sql.ErrNoRows) {
 			return uiPrefs{}, nil
 		}
@@ -157,6 +161,12 @@ func (s *uiPrefsStore) load(ctx context.Context, owner string) (uiPrefs, error) 
 		}
 		if ownAsk.Valid {
 			p.CreateOwnAsk = &ownAsk.String
+		}
+		if len(appNav) > 0 {
+			var nav wire.AppNavPrefs
+			if json.Unmarshal(appNav, &nav) == nil {
+				p.AppNav = &nav
+			}
 		}
 		p.UpdatedAt, p.SetBy = p.UpdatedAt.UTC(), uiPrefsSetBy(p.updatedBy)
 		return p, nil
@@ -182,16 +192,20 @@ func (s *uiPrefsStore) putUncached(ctx context.Context, owner string, expected u
 			res sql.Result
 			err error
 		)
+		appNav := []byte(nil)
+		if next.AppNav != nil {
+			appNav, _ = json.Marshal(next.AppNav)
+		}
 		if expected == 0 {
-			res, err = s.db.ExecContext(ctx, `INSERT INTO account_ui_prefs(owner, ui_mode, locale, focus, create_run_on, create_own_ask, revision, last_write_key, updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-				owner, next.UIMode, next.Locale, next.Focus, next.CreateRunOn, next.CreateOwnAsk, next.Revision, next.lastWriteKey, next.updatedBy, next.UpdatedAt)
+			res, err = s.db.ExecContext(ctx, `INSERT INTO account_ui_prefs(owner, ui_mode, locale, focus, create_run_on, create_own_ask, revision, last_write_key, updated_by, updated_at, app_nav) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+				owner, next.UIMode, next.Locale, next.Focus, next.CreateRunOn, next.CreateOwnAsk, next.Revision, next.lastWriteKey, next.updatedBy, next.UpdatedAt, appNav)
 			var me *mysql.MySQLError
 			if errors.As(err, &me) && me.Number == 1062 {
 				return errUIPrefsRevision
 			}
 		} else {
-			res, err = s.db.ExecContext(ctx, `UPDATE account_ui_prefs SET ui_mode=?, locale=?, focus=?, create_run_on=?, create_own_ask=?, revision=?, last_write_key=?, updated_by=?, updated_at=? WHERE owner=? AND revision=?`,
-				next.UIMode, next.Locale, next.Focus, next.CreateRunOn, next.CreateOwnAsk, next.Revision, next.lastWriteKey, next.updatedBy, next.UpdatedAt, owner, expected)
+			res, err = s.db.ExecContext(ctx, `UPDATE account_ui_prefs SET ui_mode=?, locale=?, focus=?, create_run_on=?, create_own_ask=?, revision=?, last_write_key=?, updated_by=?, updated_at=?, app_nav=? WHERE owner=? AND revision=?`,
+				next.UIMode, next.Locale, next.Focus, next.CreateRunOn, next.CreateOwnAsk, next.Revision, next.lastWriteKey, next.updatedBy, next.UpdatedAt, appNav, owner, expected)
 		}
 		if err != nil {
 			return err
@@ -222,8 +236,13 @@ func (a *App) writeUIPrefs(ctx context.Context, owner, by string, expected uint6
 	if strings.TrimSpace(writeKey) == "" {
 		return uiPrefs{}, false, errors.New("invalid_arguments")
 	}
-	if patch.UIMode == nil && patch.Locale == nil && patch.Focus == nil && patch.CreateRunOn == nil && patch.CreateOwnAsk == nil {
+	if patch.UIMode == nil && patch.Locale == nil && patch.Focus == nil && patch.CreateRunOn == nil && patch.CreateOwnAsk == nil && patch.AppNav == nil {
 		return uiPrefs{}, false, errors.New("invalid_arguments")
+	}
+	if patch.AppNav != nil {
+		if err := validateAppNavPrefs(*patch.AppNav); err != nil {
+			return uiPrefs{}, false, err
+		}
 	}
 	if patch.Focus != nil && *patch.Focus != "developer" && *patch.Focus != "creator" {
 		return uiPrefs{}, false, errors.New("invalid_arguments")
@@ -252,7 +271,9 @@ func (a *App) writeUIPrefs(ctx context.Context, owner, by string, expected uint6
 	}
 	// 已经就是这个值：不加版本、不改「是谁设的」，免得智能体重复设同一个值时界面又弹一次提示。
 	// 只带一项时另一项原样保留；两项都带时按补丁一起写。
-	if uiPrefsSameValue(cur.UIMode, patch.UIMode) && uiPrefsSameValue(cur.Locale, patch.Locale) && uiPrefsSameValue(cur.Focus, patch.Focus) && uiPrefsSameValue(cur.CreateRunOn, patch.CreateRunOn) && uiPrefsSameValue(cur.CreateOwnAsk, patch.CreateOwnAsk) {
+	if uiPrefsSameValue(cur.UIMode, patch.UIMode) && uiPrefsSameValue(cur.Locale, patch.Locale) &&
+		uiPrefsSameValue(cur.Focus, patch.Focus) && uiPrefsSameValue(cur.CreateRunOn, patch.CreateRunOn) &&
+		uiPrefsSameValue(cur.CreateOwnAsk, patch.CreateOwnAsk) && uiPrefsSameAppNav(cur.AppNav, patch.AppNav) {
 		return cur, false, nil
 	}
 	next := cur
@@ -281,6 +302,12 @@ func (a *App) writeUIPrefs(ctx context.Context, owner, by string, expected uint6
 		focus := *patch.Focus
 		next.Focus = &focus
 	}
+	if patch.AppNav != nil {
+		nav := *patch.AppNav
+		nav.Order = append([]string{}, nav.Order...)
+		nav.Hidden = append([]string{}, nav.Hidden...)
+		next.AppNav = &nav
+	}
 	if err := a.uiPrefs.put(ctx, owner, expected, next); err != nil {
 		if errors.Is(err, errUIPrefsRevision) {
 			latest, _ := a.uiPrefs.get(ctx, owner)
@@ -300,6 +327,45 @@ func uiPrefsSameValue(cur, next *string) bool {
 		return true
 	}
 	return cur != nil && *cur == *next
+}
+
+func uiPrefsSameAppNav(cur, next *wire.AppNavPrefs) bool {
+	if next == nil {
+		return true
+	}
+	if cur == nil {
+		return false
+	}
+	left, _ := json.Marshal(cur)
+	right, _ := json.Marshal(next)
+	return string(left) == string(right)
+}
+
+func validPluginPrefName(name string) bool {
+	if len(name) < 2 || len(name) > 40 || name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func validateAppNavPrefs(nav wire.AppNavPrefs) error {
+	if len(nav.Order) > 64 || len(nav.Hidden) > 64 {
+		return errors.New("invalid_arguments")
+	}
+	for _, name := range append(append([]string(nil), nav.Order...), nav.Hidden...) {
+		if !validPluginPrefName(name) {
+			return errors.New("invalid_arguments")
+		}
+	}
+	if nav.Home != "" && !validPluginPrefName(nav.Home) {
+		return errors.New("invalid_arguments")
+	}
+	return nil
 }
 
 func uiPrefsValue(v *string) string {
@@ -393,19 +459,20 @@ func (a *App) putUIPrefs(c *gin.Context) {
 		return
 	}
 	var req struct {
-		ExpectedRevision *uint64 `json:"expectedRevision"`
-		UIMode           *string `json:"uiMode"`
-		Locale           *string `json:"locale"`
-		Focus            *string `json:"focus"`
-		CreateRunOn      *string `json:"createRunOn"`
-		CreateOwnAsk     *string `json:"createOwnAsk"`
-		IdempotencyKey   string  `json:"idempotencyKey"`
+		ExpectedRevision *uint64           `json:"expectedRevision"`
+		UIMode           *string           `json:"uiMode"`
+		Locale           *string           `json:"locale"`
+		Focus            *string           `json:"focus"`
+		CreateRunOn      *string           `json:"createRunOn"`
+		CreateOwnAsk     *string           `json:"createOwnAsk"`
+		AppNav           *wire.AppNavPrefs `json:"appNav"`
+		IdempotencyKey   string            `json:"idempotencyKey"`
 	}
-	if decodeStrictJSONBody(c, 4<<10, &req) != nil || req.ExpectedRevision == nil || strings.TrimSpace(req.IdempotencyKey) == "" || len(req.IdempotencyKey) > 120 {
+	if decodeStrictJSONBody(c, 32<<10, &req) != nil || req.ExpectedRevision == nil || strings.TrimSpace(req.IdempotencyKey) == "" || len(req.IdempotencyKey) > 120 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_arguments"})
 		return
 	}
-	p, _, err := a.writeUIPrefs(c.Request.Context(), actor, uiPrefsByUser+":"+actor, *req.ExpectedRevision, uiPrefsPatch{UIMode: req.UIMode, Locale: req.Locale, Focus: req.Focus, CreateRunOn: req.CreateRunOn, CreateOwnAsk: req.CreateOwnAsk}, "web:"+req.IdempotencyKey)
+	p, _, err := a.writeUIPrefs(c.Request.Context(), actor, uiPrefsByUser+":"+actor, *req.ExpectedRevision, uiPrefsPatch{UIMode: req.UIMode, Locale: req.Locale, Focus: req.Focus, CreateRunOn: req.CreateRunOn, CreateOwnAsk: req.CreateOwnAsk, AppNav: req.AppNav}, "web:"+req.IdempotencyKey)
 	if err != nil {
 		switch code := a.dossierErrorCode(err); code {
 		case errUIPrefsConflict:
@@ -437,13 +504,14 @@ func (a *App) agentGetUIPreferences(ctx context.Context, c agentCredential, raw 
 // agentSetUIPreferences：替用户切换使用方式。普通设置，直接写；同一个 idempotencyKey 重放回当前值。
 func (a *App) agentSetUIPreferences(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	var p struct {
-		ExpectedRevision *uint64 `json:"expectedRevision"`
-		UIMode           *string `json:"uiMode"`
-		Locale           *string `json:"locale"`
-		Focus            *string `json:"focus"`
-		CreateRunOn      *string `json:"createRunOn"`
-		CreateOwnAsk     *string `json:"createOwnAsk"`
-		IdempotencyKey   string  `json:"idempotencyKey"`
+		ExpectedRevision *uint64           `json:"expectedRevision"`
+		UIMode           *string           `json:"uiMode"`
+		Locale           *string           `json:"locale"`
+		Focus            *string           `json:"focus"`
+		CreateRunOn      *string           `json:"createRunOn"`
+		CreateOwnAsk     *string           `json:"createOwnAsk"`
+		AppNav           *wire.AppNavPrefs `json:"appNav"`
+		IdempotencyKey   string            `json:"idempotencyKey"`
 	}
 	if jsonx.DecodeStrict(raw, &p) != nil || p.ExpectedRevision == nil || strings.TrimSpace(p.IdempotencyKey) == "" || len(p.IdempotencyKey) > 120 {
 		return nil, errors.New("invalid_arguments")
@@ -452,7 +520,7 @@ func (a *App) agentSetUIPreferences(ctx context.Context, c agentCredential, raw 
 	if caller == "" {
 		caller = "cred:" + c.ID
 	}
-	cur, replayed, err := a.writeUIPrefs(ctx, c.Owner, uiPrefsByAgent+":"+c.ID, *p.ExpectedRevision, uiPrefsPatch{UIMode: p.UIMode, Locale: p.Locale, Focus: p.Focus, CreateRunOn: p.CreateRunOn, CreateOwnAsk: p.CreateOwnAsk}, textx.TruncRunes(caller+":"+p.IdempotencyKey, 191))
+	cur, replayed, err := a.writeUIPrefs(ctx, c.Owner, uiPrefsByAgent+":"+c.ID, *p.ExpectedRevision, uiPrefsPatch{UIMode: p.UIMode, Locale: p.Locale, Focus: p.Focus, CreateRunOn: p.CreateRunOn, CreateOwnAsk: p.CreateOwnAsk, AppNav: p.AppNav}, textx.TruncRunes(caller+":"+p.IdempotencyKey, 191))
 	if err != nil {
 		return nil, err
 	}

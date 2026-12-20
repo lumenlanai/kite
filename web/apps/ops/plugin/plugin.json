@@ -1,0 +1,56 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "ops",
+  "version": "1.0.0",
+  "description": "Operations overview for connected services",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.1",
+      "toolPrefix": "ops",
+      "displayName": {
+        "zh": "运维",
+        "en": "Ops"
+      },
+      "category": "ops",
+      "hosts": [],
+      "tools": {},
+      "app": {
+        "views": [
+          {
+            "name": "main",
+            "file": "com.lumenlan.kite/ui/main.html",
+            "title": {
+              "zh": "运维",
+              "en": "Ops"
+            }
+          }
+        ],
+        "entry": "main",
+        "uses": [
+          "kite:kite_get_ops_overview",
+          "kite:kite_list_ops_resources",
+          "kite:kite_list_ops_tools",
+          "kite:kite_list_ops_calls",
+          "kite:kite_get_ops_call",
+          "kite:kite_list_ops_credentials",
+          "kite:kite_set_ops_policy",
+          "kite:kite_test_ops_connection",
+          "kite:kite_list_plugin_cards",
+          "kite:kite_list_plugins",
+          "kite:kite_get_plugin",
+          "kite:kite_list_servers",
+          "kite:kite_get_server",
+          "category:ops"
+        ],
+        "nav": {
+          "default": "shown"
+        }
+      },
+      "requires": []
+    }
+  }
+}

@@ -20,6 +20,10 @@ type addonRuntime struct {
 	addonPinsForTest     []addonpins.Pin
 	addonKeysForTest     addonsig.KeySet
 	addonBackfill        addonBackfillState
+	addonLocal           addonLocalCalls
+	appTickets           appTicketStore
+	appCallRate          appRateLimiter
+	appStateRate         appRateLimiter
 }
 
 func (a *App) opsPins() []addonpins.Pin {

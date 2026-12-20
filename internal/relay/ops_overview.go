@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lumenlanai/kite/ext"
-
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -83,6 +86,9 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 		resources.Rows = slices.Clone(resources.Rows)
 		if err := a.linkOpsServers(ctx, member, conn.ServiceID, resources.Rows); err != nil {
 			return view, err
+		}
+		if svc, err := a.mcp.store.getService(ctx, conn.ServiceID); err == nil {
+			a.opsResourceActionCalls(ctx, svc, resources.Rows, member)
 		}
 		conn.Resources = &resources
 	}
@@ -282,7 +288,11 @@ func (a *App) opsReadDenied(ctx context.Context, who *mcpCaller, svc mcpService,
 	}
 	tool := mcpCatalogTool{Name: name, Risk: "read"}
 	call := a.opsAgentCall(*who, svc, tool, args)
-	if opsGate(svc, tool, call.Via, who.attended, true) != opsDeny {
+	agent := true
+	if who.via == "app" && who.app != nil {
+		agent = a.appCallerFor(ctx, who.app, svc)
+	}
+	if opsGate(svc, tool, call.Via, who.attended, agent) != opsDeny {
 		return false
 	}
 	a.recordDeniedOpsCall(ctx, call, "ops_not_allowed")
@@ -466,6 +476,7 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 	if err := a.linkOpsServers(ctx, member, id, view.Rows); err != nil {
 		return view, err
 	}
+	a.opsResourceActionCalls(ctx, svc, view.Rows, member)
 	if kind == "" && cursor == "" && view.Status == "ok" {
 		key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.UpdatedAt}
 		cache := &a.mcp.overview
@@ -496,4 +507,143 @@ func (a *App) opsTestConnection(ctx context.Context, member, id string) (wire.Op
 		a.settleOpsConnectCards(ctx, member, svc.CatalogID)
 	}
 	return view, nil
+}
+
+func (a *App) opsResourceActionCalls(ctx context.Context, svc mcpService, rows []wire.OpsResource, member string) {
+	if svc.AddonInstallID == "" || len(rows) == 0 {
+		return
+	}
+	install, err := a.addons.getInstall(ctx, svc.AddonInstallID)
+	if err != nil || install.Source != "official" && install.Source != "builtin" {
+		return
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return
+	}
+	locale := string(a.accountAgentLocale(member))
+	catalogID := svc.CatalogID
+	if catalogID == "" {
+		catalogID = install.Name
+	}
+	for i := range rows {
+		row := &rows[i]
+		var calls []wire.OpsResourceActionCall
+		if manifest.Protocol == "1.0" {
+			// compat: K1 (scripts/guards/transitions.md) — 1.0 ops plugins keep
+			// their legacy resource actions until 0.53.0.
+			calls = legacyOpsActionCalls(install, manifest, catalogID, row, locale)
+		} else {
+			calls = a.manifestOpsActionCalls(install, manifest, row, locale)
+		}
+		if len(calls) > 0 {
+			row.ActionCalls = calls
+		}
+	}
+}
+
+func (a *App) manifestOpsActionCalls(install addonInstall, manifest *addon.Manifest, row *wire.OpsResource, locale string) []wire.OpsResourceActionCall {
+	var calls []wire.OpsResourceActionCall
+	for _, name := range slices.Sorted(maps.Keys(manifest.Tools)) {
+		tool := manifest.Tools[name]
+		if tool.Internal || tool.ResourceAction == nil {
+			continue
+		}
+		if !slices.Contains(tool.ResourceAction.Kinds, row.Kind) {
+			continue
+		}
+		args, err := resourceActionArguments(tool.ResourceAction.Arguments, *row)
+		if err != nil {
+			continue
+		}
+		calls = append(calls, wire.OpsResourceActionCall{
+			Action: tool.ResourceAction.Action, Tool: install.ToolPrefix + "_" + name,
+			Risk: tool.Risk, Label: opsActionLabelLocalized(wire.LocalText(tool.Label), locale), Arguments: args,
+		})
+	}
+	return calls
+}
+
+func resourceActionArguments(template map[string]json.RawMessage, row wire.OpsResource) (json.RawMessage, error) {
+	values := make(map[string]json.RawMessage, len(template))
+	for key, raw := range template {
+		var literal string
+		if json.Unmarshal(raw, &literal) == nil && strings.HasPrefix(literal, "$") {
+			switch literal {
+			case "$id":
+				literal = row.ID
+			case "$name":
+				literal = row.Name
+			case "$region":
+				literal = row.Region
+			case "$kind":
+				literal = row.Kind
+			default:
+				return nil, errors.New("unknown placeholder")
+			}
+			encoded, _ := json.Marshal(literal)
+			values[key] = encoded
+			continue
+		}
+		values[key] = raw
+	}
+	if len(values) == 0 {
+		return json.RawMessage(`{}`), nil
+	}
+	return json.Marshal(values)
+}
+
+func legacyOpsActionCalls(install addonInstall, manifest *addon.Manifest, catalogID string, row *wire.OpsResource, locale string) []wire.OpsResourceActionCall {
+	var calls []wire.OpsResourceActionCall
+	add := func(action, toolName string, args map[string]any) {
+		tool, found := manifest.Tools[toolName]
+		if !found || tool.Internal {
+			return
+		}
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return
+		}
+		calls = append(calls, wire.OpsResourceActionCall{
+			Action: action, Tool: install.ToolPrefix + "_" + toolName, Risk: tool.Risk,
+			Label: opsActionLabelLocalized(wire.LocalText(tool.Label), locale), Arguments: raw,
+		})
+	}
+	for _, action := range row.Actions {
+		switch action {
+		case "start", "stop":
+			toolName := action + "_server"
+			if catalogID == "volcengine" {
+				add(action, toolName, map[string]any{"instanceId": row.ID, "region": row.Region})
+			} else {
+				add(action, toolName, map[string]any{"id": row.ID, "kind": row.Kind})
+			}
+		case "delete":
+			if catalogID == "postmark" && row.Kind == "mail_domain" {
+				id, err := strconv.ParseInt(row.ID, 10, 64)
+				if err != nil || id <= 0 {
+					continue
+				}
+				add(action, "delete_domain", map[string]any{"domainId": id})
+				continue
+			}
+			if catalogID == "volcengine" {
+				add(action, "delete_"+row.Kind, map[string]any{"instanceId": row.ID, "region": row.Region})
+			} else {
+				add(action, "delete_"+row.Kind, map[string]any{"id": row.ID, "kind": row.Kind})
+			}
+		}
+	}
+	return calls
+}
+
+func opsActionLabelLocalized(label wire.LocalText, locale string) string {
+	value := label.ZH
+	if locale == "en" && label.EN != "" || value == "" {
+		value = label.EN
+	}
+	if utf8.RuneCountInString(value) > 120 {
+		value = string([]rune(value)[:120])
+	}
+	return value
 }

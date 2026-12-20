@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -234,6 +235,105 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	// C11: deterministic local packing, view metadata/serving and retention.
+	folder := filepath.Join(t.TempDir(), "local-app")
+	mcpCheckNoErr := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	viewBody := []byte(`<!doctype html><html><body>local app</body></html>`)
+	pluginJSON := `{"name":"localapp","version":"1.0.0","extensions":{"com.lumenlan.kite":{"protocol":"1.1","toolPrefix":"localapp","displayName":{"en":"Local App"},"category":"other","tools":{"read":{"risk":"read","label":{"en":"Read"}}},"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"本地","en":"Local"}}],"entry":"main","uses":["self:*"]}}}}`
+	mcpJSON := `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{}}`
+	mcpCheckNoErr(os.MkdirAll(filepath.Join(folder, "com.lumenlan.kite", "ui"), 0700))
+	mcpCheckNoErr(os.MkdirAll(filepath.Join(folder, ".git"), 0700))
+	mcpCheckNoErr(os.WriteFile(filepath.Join(folder, "plugin.json"), []byte(pluginJSON), 0600))
+	mcpCheckNoErr(os.WriteFile(filepath.Join(folder, "mcp.json"), []byte(mcpJSON), 0600))
+	mcpCheckNoErr(os.WriteFile(filepath.Join(folder, "com.lumenlan.kite", "ui", "main.html"), viewBody, 0600))
+	mcpCheckNoErr(os.WriteFile(filepath.Join(folder, ".git", "secret"), []byte("skip"), 0600))
+	pack := func(reqID string) wire.AddonPacked {
+		t.Helper()
+		l.dispatch(frameOf(wire.TypeAddonPack, wire.AddonPack{ReqID: reqID, Path: folder}))
+		var packed wire.AddonPacked
+		if err := receiveResumeDaemonFrame(t, l, wire.TypeAddonPacked).Decode(&packed); err != nil {
+			t.Fatal(err)
+		}
+		return packed
+	}
+	first := pack("pack-1")
+	if first.Code != "" || len(first.Sha256) != 64 || first.Size <= 0 || first.PluginJSON == "" || len(first.Views) != 1 ||
+		first.Views[0].File != "com.lumenlan.kite/ui/main.html" ||
+		first.Views[0].Sha256 != fmt.Sprintf("%x", sha256.Sum256(viewBody)) || first.Views[0].Bytes != len(viewBody) {
+		t.Fatalf("local pack = %+v", first)
+	}
+	if second := pack("pack-2"); second.Sha256 != first.Sha256 {
+		t.Fatalf("local packing is not deterministic: %s vs %s", first.Sha256, second.Sha256)
+	}
+	localZip := filepath.Join(host.dir, "local", first.Sha256+".zip")
+	archive, err := os.ReadFile(localZip)
+	mcpCheckNoErr(err)
+	zipReader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	mcpCheckNoErr(err)
+	for _, entry := range zipReader.File {
+		if strings.HasPrefix(entry.Name, ".git/") {
+			t.Fatalf("packed .git entry: %s", entry.Name)
+		}
+	}
+	viewReq := func(reqID, file, digest string) wire.AddonView {
+		t.Helper()
+		l.dispatch(frameOf(wire.TypeAddonViewGet, wire.AddonViewGet{ReqID: reqID, PkgSha256: first.Sha256, File: file, Sha256: digest}))
+		var view wire.AddonView
+		if err := receiveResumeDaemonFrame(t, l, wire.TypeAddonView).Decode(&view); err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	served := viewReq("view-1", first.Views[0].File, first.Views[0].Sha256)
+	decoded, err := base64.StdEncoding.DecodeString(served.BodyB64)
+	mcpCheckNoErr(err)
+	if !served.Ok || !bytes.Equal(decoded, viewBody) {
+		t.Fatalf("local view = %+v", served)
+	}
+	if wrong := viewReq("view-2", first.Views[0].File, strings.Repeat("0", 64)); wrong.Code != "digest_mismatch" {
+		t.Fatalf("wrong digest = %+v", wrong)
+	}
+	if missing := viewReq("view-3", "com.lumenlan.kite/ui/other.html", first.Views[0].Sha256); missing.Code != "file_missing" {
+		t.Fatalf("missing view = %+v", missing)
+	}
+	fetched, err := l.fetchAddonPackage(t.Context(), wire.AddonPrepare{Artifact: wire.AddonArtifact{URL: "kite-local:fixture", SHA256: first.Sha256}})
+	if err != nil || !bytes.Equal(fetched, archive) {
+		t.Fatalf("local fetch: %d bytes, %v", len(fetched), err)
+	}
+	mcpCheckNoErr(os.WriteFile(filepath.Join(folder, "com.lumenlan.kite", "ui", "main.html"), []byte(`<!doctype html><html><body><script src="https://evil.example/x.js"></script></body></html>`), 0600))
+	if bad := pack("pack-bad"); bad.Code != "view_invalid" {
+		t.Fatalf("invalid view pack = %+v", bad)
+	}
+	mcpCheckNoErr(os.WriteFile(filepath.Join(folder, "com.lumenlan.kite", "ui", "main.html"), viewBody, 0600))
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(folder, "linked")
+		mcpCheckNoErr(os.Symlink(filepath.Join(folder, "plugin.json"), link))
+		if bad := pack("pack-link"); bad.Code != "unreadable" {
+			t.Fatalf("symlink pack = %+v", bad)
+		}
+		mcpCheckNoErr(os.Remove(link))
+	}
+	localDir := filepath.Join(host.dir, "local")
+	kept := fmt.Sprintf("%064x", 1)
+	now := time.Now()
+	for i := 0; i < 12; i++ {
+		name := filepath.Join(localDir, fmt.Sprintf("%064x", i+10)+".zip")
+		mcpCheckNoErr(os.WriteFile(name, []byte("zip"), 0600))
+		mcpCheckNoErr(os.Chtimes(name, now.Add(-time.Duration(20-i)*time.Minute), now.Add(-time.Duration(20-i)*time.Minute)))
+	}
+	mcpCheckNoErr(os.WriteFile(filepath.Join(localDir, kept+".zip"), []byte("keep"), 0600))
+	host.writeLocalKeep(wire.AddonLocalKeep{Packages: []string{kept}})
+	if _, err := os.Stat(filepath.Join(localDir, kept+".zip")); err != nil {
+		t.Fatalf("keep package removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(localDir, fmt.Sprintf("%064x", 10)+".zip")); !os.IsNotExist(err) {
+		t.Fatalf("oldest unkept package survived: %v", err)
 	}
 	host.close()
 	for len(host.jobs) < cap(host.jobs) {

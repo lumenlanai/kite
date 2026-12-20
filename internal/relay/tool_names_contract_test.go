@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -167,6 +168,29 @@ func TestMCPToolNamesContract(t *testing.T) {
 		mcpCheck.True(t, sessiontools.IsMCPManagementSurface(tool.Name), tool.Name)
 		mcpCheck.Equal(t, wantGrant, sessiontools.EcosystemOpsScope(tool.Name), tool.Name)
 		mcpCheck.Equal(t, wantScope, app.catalog.scope(tool.Name), tool.Name)
+	}
+	// Reverse check: every tool named by the changed Skill sections is in tools/list or the daemon contract.
+	known := map[string]bool{}
+	for _, tool := range tools {
+		known[tool.Name] = true
+	}
+	contractRaw, err := os.ReadFile("../../contracts/mcp-tools-daemon.json")
+	mcpCheck.NoError(t, err)
+	var contract struct {
+		Tools []struct{ Name string } `json:"tools"`
+	}
+	mcpCheck.NoError(t, json.Unmarshal(contractRaw, &contract))
+	for _, item := range contract.Tools {
+		known[item.Name] = true
+	}
+	namePattern := regexp.MustCompile(`\bkite_[a-z][a-z0-9_]*\b`)
+	for _, section := range sessiontools.KiteSkill().Sections {
+		if section.ID != "plugins" && section.ID != "ops" && section.ID != "naming" {
+			continue
+		}
+		for _, name := range namePattern.FindAllString(section.Body, -1) {
+			mcpCheck.True(t, known[name], section.ID, name)
+		}
 	}
 }
 

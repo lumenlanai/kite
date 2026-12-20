@@ -881,6 +881,27 @@
   },
   {
     "owner": "core",
+    "Name": "addon_app_state",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Per-owner application view state, scoped by installation and view.",
+    "Home": "addon",
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "merge",
+        "Note": "Application state is deleted with its installation or owner."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep while installed; delete with the installation and on account purge.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "addon_icons",
     "Class": "direct",
     "Freshness": "",
@@ -954,6 +975,27 @@
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Keep observed name and version revocations.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "addon_ui_views",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Content-addressed application view files served by one-time tickets.",
+    "Home": "addon",
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "merge",
+        "Note": "Application view files are added or refreshed in the installation transaction."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep views referenced by an installation; sweep unreferenced views after 24 hours.",
     "Pending": ""
   },
   {

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -323,4 +324,45 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		_, err = app.addons.db.Exec("DELETE FROM addon_icons WHERE sha256 IN (?,?)", svgSHA, pngSHA)
 		mcpCheck.NoError(t, err)
 	})
+	t.Run("C1 app manifest views and forbidden uses", func(t *testing.T) {
+		goodView := []byte(`<!doctype html><html><body><p>ok</p></body></html>`)
+		appDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"日历","en":"Calendar"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}},"requires":[]`
+		badOrigin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{protocol: "1.1",
+			app: strings.Replace(appDecl, `"self:*"`, `"category:ops"`, 1), views: map[string][]byte{"com.lumenlan.kite/ui/main.html": goodView}})
+		_, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: badOrigin})
+		mcpCheck.Equal(t, "plugin_app_uses_forbidden", mcpFailureCode(err))
+		serveSignedAddonFixture(t, app, "official", "1.1.0", "", addonFixtureOptions{prefix: "relcal", protocol: "1.1",
+			servers: `{}`, app: appDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": goodView},
+			tools: `{"read":{"risk":"read","label":{"zh":"读","en":"Read"}}}`})
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "mosaic"})
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, preview.Listing.App)
+		installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, IdempotencyKey: "app-c1",
+			RunOn: wire.PluginRunOn{Kind: "remote"},
+		})
+		mcpCheck.NoError(t, err)
+		id := installed.Plugin.InstallID
+		defer func() {
+			mcpCheck.NoError(t, app.uninstallAddon(context.WithoutCancel(t.Context()), "user-alice", id, "web"))
+		}()
+		mcpCheck.True(t, installed.Plugin.App != nil)
+		webOpen := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+		var ticket wire.AppViewTicket
+		mcpCheck.NoError(t, json.Unmarshal(webOpen.Body.Bytes(), &ticket))
+		doc := relaytestHTTP(router, "").Request(http.MethodGet, ticket.URL, nil)
+		mcpCheck.Equal(t, http.StatusOK, doc.Code)
+		mcpCheck.Equal(t, string(goodView), doc.Body.String())
+		loaded, err := app.addons.getInstall(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		record, found := app.appViewRecord(loaded, "main")
+		mcpCheck.True(t, found)
+		tampered := bytes.Replace(goodView, []byte("ok"), []byte("no"), 1)
+		_, err = app.addons.db.ExecContext(t.Context(), "UPDATE addon_ui_views SET body=? WHERE sha256=?", tampered, record.Sha256)
+		mcpCheck.NoError(t, err)
+		again := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+		mcpCheck.Equal(t, http.StatusConflict, again.Code)
+		mcpCheck.Contains(t, again.Body.String(), "app_view_unavailable")
+	})
+
 }

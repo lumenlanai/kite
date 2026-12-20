@@ -1,15 +1,23 @@
 package contract_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/pluginsdk/contract"
+	"github.com/lumenlanai/kite/pluginsdk/devhost"
+	"github.com/lumenlanai/kite/pluginsdk/manifest"
 	"github.com/lumenlanai/kite/pluginsdk/server"
 )
 
@@ -60,10 +68,18 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 		}
 	}
 	plugin := `{"name":"vellumcloud","version":"1.0.0","extensions":{"com.lumenlan.kite":{
-		"protocol":"1.0","toolPrefix":"vellumcloud","displayName":{"en":"Vellum Cloud"},
-		"category":"other","tools":{"read":{"label":{"en":"Read"},"risk":"read"}}
+		"protocol":"1.1","toolPrefix":"vellumcloud","displayName":{"en":"Vellum Cloud"},
+		"category":"other","tools":{"read":{"label":{"zh":"读取","en":"Read"},"risk":"read"}},
+		"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"演示","en":"Demo"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}}
 	}}}`
 	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(plugin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	view := []byte(`<!doctype html><html><body>ok</body></html>`)
+	if err := os.MkdirAll(filepath.Join(root, "com.lumenlan.kite", "ui"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "com.lumenlan.kite", "ui", "main.html"), view, 0600); err != nil {
 		t.Fatal(err)
 	}
 	mcp := `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"vellumcloud":{"type":"stdio","command":"./bin/` + name + `",
@@ -92,4 +108,60 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 			}
 		},
 	}}})
+	if err := manifest.CheckView(view); err != nil {
+		t.Fatalf("valid view rejected: %v", err)
+	}
+	if manifest.CheckView([]byte(`<!doctype html><html><body><script src="https://evil.example/x.js"></script></body></html>`)) == nil {
+		t.Fatal("external script view accepted")
+	}
+	if manifest.CheckView(bytes.Repeat([]byte("a"), manifest.MaxViewBytes+1)) == nil {
+		t.Fatal("oversized view accepted")
+	}
+	badPlugin := strings.Replace(plugin, `"tools":{"read":{"label":{"zh":"读取","en":"Read"},"risk":"read"}}`,
+		`"tools":{"read":{"label":{"zh":"读取","en":"Read"},"risk":"read"},"hidden":{"label":{"zh":"内部","en":"Internal"},"risk":"read","internal":true}}`, 1)
+	badPlugin = strings.Replace(badPlugin, `"uses":["self:*"]`, `"uses":["self:*","hidden"]`, 1)
+	if _, err := manifest.Parse([]byte(badPlugin), []byte(mcp)); err == nil {
+		t.Fatal("internal tool selector accepted")
+	}
+	// devhost serves the same headers as the host view route from the current package root.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := probe.Addr().String()
+	_ = probe.Close()
+	prior, _ := os.Getwd()
+	_ = os.Chdir(root)
+	defer func() { _ = os.Chdir(prior) }()
+	srv, _ := server.New("vellumcloud", "1.0.0", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _ = devhost.Serve(ctx, address, srv) }()
+	deadline := time.Now().Add(3 * time.Second)
+	var resp *http.Response
+	for time.Now().Before(deadline) {
+		resp, err = http.Get("http://" + address + "/app/view/main")
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	defer cancel()
+	if err != nil || resp == nil {
+		t.Fatalf("devhost did not start: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	wantHeaders := map[string]string{"Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff",
+		"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin",
+		"Permissions-Policy": "camera=(), microphone=(), geolocation=(), clipboard-read=(), payment=(), usb=()"}
+	for key, want := range wantHeaders {
+		if resp.Header.Get(key) != want {
+			t.Fatalf("devhost %s = %q", key, resp.Header.Get(key))
+		}
+	}
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, view) ||
+		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox allow-scripts") {
+		t.Fatalf("devhost app view response: %d %v", resp.StatusCode, resp.Header)
+	}
+
 }

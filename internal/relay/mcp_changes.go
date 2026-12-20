@@ -61,6 +61,13 @@ type mcpCaller struct {
 	askerName   string
 	via         string
 	compatEntry string
+	app         *appIdentity
+}
+
+// userDirect reports whether the caller acts as the account owner directly:
+// the web page, or a built-in application acting through its own UI.
+func (c mcpCaller) userDirect() bool {
+	return c.via == "web" || c.via == "app" && c.app != nil && c.app.builtin
 }
 
 func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolRequest) {

@@ -1,0 +1,95 @@
+package relay
+
+import (
+	"encoding/json"
+	"github.com/lumenlanai/kite/wire"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestAppViewSandbox covers the one-time ticket, document headers and cross-account isolation.
+func TestAppViewSandbox(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	view := []byte(`<!doctype html><html><head><style>body{color:red}</style></head><body><p>calendar</p></body></html>`)
+	appDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"日历","en":"Calendar"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}},"requires":[]`
+	origin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "calapp", prefix: "calapp",
+		protocol: "1.1", app: appDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
+	installed := installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, "app-http"))
+	id := installed.InstallID
+	defer func() { mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", id, "web")) }()
+	alice, bob, guest := relaytestHTTP(router, "alice"), relaytestHTTP(router, "bob"), relaytestHTTP(router, "")
+	openPath := "/v1/apps/" + id + "/views/main:open"
+	opened := alice.Request(http.MethodPost, openPath, nil)
+	mcpCheck.Equal(t, http.StatusOK, opened.Code, opened.Body.String())
+	var ticket wire.AppViewTicket
+	mcpCheck.NoError(t, json.Unmarshal(opened.Body.Bytes(), &ticket))
+	mcpCheck.True(t, len(ticket.URL) > len("/v1/apps/views/") && ticket.Sha256 != "" && ticket.Version == "1.0.0")
+	doc := guest.Request(http.MethodGet, ticket.URL, nil)
+	mcpCheck.Equal(t, http.StatusOK, doc.Code)
+	mcpCheck.Equal(t, string(view), doc.Body.String())
+	for key, want := range map[string]string{
+		"Content-Type": "text/html; charset=utf-8",
+		"Content-Security-Policy": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+			"img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; " +
+			"object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors https://kite.example",
+		"X-Content-Type-Options":       "nosniff",
+		"Cache-Control":                "no-store",
+		"Referrer-Policy":              "no-referrer",
+		"Cross-Origin-Resource-Policy": "same-origin",
+		"Permissions-Policy":           "camera=(), microphone=(), geolocation=(), clipboard-read=(), payment=(), usb=()",
+	} {
+		mcpCheck.Equal(t, want, doc.Header().Get(key), key)
+	}
+	mcpCheck.Equal(t, "", doc.Header().Get("Set-Cookie"))
+	mcpCheck.Equal(t, http.StatusNotFound, guest.Request(http.MethodGet, ticket.URL, nil).Code, "ticket reused")
+	now := time.Now()
+	app.appTickets.now = func() time.Time { return now }
+	expired := alice.Request(http.MethodPost, openPath, nil)
+	mcpCheck.NoError(t, json.Unmarshal(expired.Body.Bytes(), &ticket))
+	now = now.Add(61 * time.Second)
+	mcpCheck.Equal(t, http.StatusNotFound, guest.Request(http.MethodGet, ticket.URL, nil).Code)
+	app.appTickets.now = nil
+	uninstalled := alice.Request(http.MethodPost, openPath, nil)
+	mcpCheck.NoError(t, json.Unmarshal(uninstalled.Body.Bytes(), &ticket))
+	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", id, "web"))
+	mcpCheck.Equal(t, http.StatusNotFound, guest.Request(http.MethodGet, ticket.URL, nil).Code)
+	installed = installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, "app-http-2"))
+	id = installed.InstallID
+	changed := alice.Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+	mcpCheck.NoError(t, json.Unmarshal(changed.Body.Bytes(), &ticket))
+	loaded, err := app.addons.getInstall(t.Context(), id)
+	mcpCheck.NoError(t, err)
+	views := loaded.appViews()
+	views[0].Sha256 = strings.Repeat("a", 64)
+	raw, _ := json.Marshal(views)
+	_, err = app.addons.db.ExecContext(t.Context(), "UPDATE addon_installs SET app_views_json=? WHERE id=?", raw, id)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, http.StatusNotFound, guest.Request(http.MethodGet, ticket.URL, nil).Code)
+	for _, req := range []struct{ user, method, path string }{
+		{"bob", http.MethodPost, "/v1/apps/" + id + "/views/main:open"},
+		{"bob", http.MethodPost, "/v1/apps/" + id + "/calls"},
+		{"bob", http.MethodGet, "/v1/apps/" + id + "/state/main"},
+		{"bob", http.MethodPut, "/v1/apps/" + id + "/state/main"},
+	} {
+		var body any
+		if req.method == http.MethodPut {
+			body = map[string]any{"state": map[string]any{"bob": true}}
+		}
+		caller := bob
+		if req.user != "bob" {
+			caller = alice
+		}
+		res := caller.Request(req.method, req.path, body)
+		mcpCheck.Equal(t, http.StatusNotFound, res.Code, req.method+" "+req.path+" "+res.Body.String())
+	}
+	statePath := "/v1/apps/" + id + "/state/main"
+	mcpCheck.Equal(t, http.StatusOK, alice.Request(http.MethodPut, statePath, map[string]any{"state": map[string]any{"kept": true}}).Code)
+	again := bob.Request(http.MethodPut, statePath, map[string]any{"state": map[string]any{"bob": true}})
+	mcpCheck.Equal(t, http.StatusNotFound, again.Code)
+	var stored wire.AppStateView
+	read := alice.Request(http.MethodGet, statePath, nil)
+	mcpCheck.NoError(t, json.Unmarshal(read.Body.Bytes(), &stored))
+	mcpCheck.Contains(t, string(stored.State), `"kept":true`)
+}

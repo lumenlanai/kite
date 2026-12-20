@@ -42,6 +42,8 @@ type addonInstallInput struct {
 	Name           string           `json:"name,omitempty"`
 	Version        string           `json:"version,omitempty"`
 	URL            string           `json:"url,omitempty"`
+	Path           string           `json:"path,omitempty"`
+	MachineID      string           `json:"machineId,omitempty"`
 	InspectID      string           `json:"inspectId,omitempty"`
 	PreviewHash    string           `json:"previewHash,omitempty"`
 	RunOn          wire.PluginRunOn `json:"runOn"`
@@ -52,6 +54,7 @@ type addonInstallInput struct {
 	IdempotencyKey string           `json:"idempotencyKey,omitempty"`
 	Reason         string           `json:"reason,omitempty"`
 	defaultInstall bool
+	actor          string
 	// serviceID is the service id allotted when a confirmation card opened,
 	// from the requester and idempotency key; empty derives it from the caller.
 	serviceID string
@@ -61,11 +64,21 @@ type addonInstallInput struct {
 }
 
 type addonCandidate struct {
-	Release  addon.Release
-	Origin   string
-	Manifest *addon.Manifest
-	Skill    string
-	Icon     *addon.Icon
+	Release    addon.Release
+	Origin     string
+	Manifest   *addon.Manifest
+	Skill      string
+	Icon       *addon.Icon
+	Views      []appViewRecord
+	ViewBodies map[string][]byte
+}
+
+func (c addonCandidate) appViewsJSON() json.RawMessage {
+	if len(c.Views) == 0 {
+		return nil
+	}
+	raw, _ := json.Marshal(c.Views)
+	return raw
 }
 
 var addonToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
@@ -99,6 +112,7 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 		return wire.PluginInstallPreview{}, addonLoadProblem(err)
 	}
 	input.Scope, input.ScopeID = scope, scopeID
+	input.actor = actor
 	candidate, err := a.resolveAddonCandidate(ctx, input)
 	if err != nil {
 		return wire.PluginInstallPreview{}, err
@@ -116,11 +130,14 @@ func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPrevi
 	listing := wire.PluginListing{
 		Name: manifest.Name, DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Description,
 		Category: manifest.Category, Version: manifest.Version, Source: wire.PluginSource(c.Release.Source),
+		App: manifest.App != nil,
 	}
 	if manifest.Icon != nil {
 		listing.IconSHA256 = manifest.Icon.SHA256
 	}
-	locator, _ := json.Marshal(addonInstallInput{Name: input.Name, Version: input.Version, URL: input.URL})
+	locator, _ := json.Marshal(addonInstallInput{
+		Name: input.Name, Version: input.Version, URL: input.URL, Path: input.Path, MachineID: input.MachineID,
+	})
 	frozen, _ := json.Marshal(c.Release)
 	contents, _ := json.Marshal(c.Manifest)
 	return wire.PluginInstallPreview{
@@ -149,7 +166,9 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 			return wire.PluginInstallResult{}, addonProblem{Code: "mcp_input_invalid", Field: "inspectId"}
 		}
 		input.Name, input.Version, input.URL = request.Name, request.Version, request.URL
+		input.Path, input.MachineID = request.Path, request.MachineID
 	}
+	input.actor = actor
 	candidate, err := a.resolveAddonCandidate(ctx, input)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
@@ -173,6 +192,15 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	}
 	runOn := input.RunOn
 	options := addonRunOptions(candidate)
+	localMachine := addonLocalMachine(candidate.Origin)
+	if localMachine != "" && slices.Contains(options, "machine") {
+		if runOn.Kind == "" || runOn.Kind == "machine" && runOn.MachineID == "" {
+			runOn = wire.PluginRunOn{Kind: "machine", MachineID: input.MachineID}
+		}
+		if runOn.Kind != "machine" || runOn.MachineID != input.MachineID {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+		}
+	}
 	if runOn.Kind == "" && len(options) == 1 && options[0] == "remote" {
 		runOn.Kind = "remote"
 	}
@@ -223,7 +251,7 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		Version: candidate.Manifest.Version, Source: source, Origin: candidate.Origin,
 		ManifestSHA256: candidate.Release.ManifestSHA256, ManifestJSON: manifestJSON, ArtifactsJSON: artifacts,
 		RunKind: runOn.Kind, RunMachineID: mcpNullableString(runOn.MachineID), State: "installing", InstalledBy: actor,
-		CreatedAtMS: now.UnixMilli(), UpdatedAtMS: now.UnixMilli(),
+		CreatedAtMS: now.UnixMilli(), UpdatedAtMS: now.UnixMilli(), AppViewsJSON: candidate.appViewsJSON(),
 		PrepareID: mcpNullableString(newOpsID(now)[3:]),
 	}
 	service := mcpService{
@@ -273,6 +301,11 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 	suggestion *wire.OpsCredentialRef, defaultInstall bool) (wire.PluginInstallResult, error) {
 	a.cacheAddonIcon(ctx, candidate)
 	err := a.addons.insertInstall(ctx, install, func(tx *sql.Tx) (string, error) {
+		if len(candidate.ViewBodies) > 0 {
+			if err := putUIViewsTx(ctx, tx, candidate.ViewBodies, install.CreatedAtMS); err != nil {
+				return "", err
+			}
+		}
 		if err := insertMCPService(ctx, tx, service, nil); err != nil {
 			return "", err
 		}
@@ -310,6 +343,9 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 		return wire.PluginInstallResult{}, err
 	}
 	view := a.addonView(ctx, who.member, install, service, candidate.Manifest)
+	if machine := addonLocalMachine(install.Origin); machine != "" {
+		a.syncAddonLocalKeepForMachine(a.backgroundParent(), machine)
+	}
 	result := wire.PluginInstallResult{Status: "installed", Plugin: &view}
 	if install.Code.String == "mcp_binding_required" {
 		result.ConnectCard = a.openAddonConnectCard(ctx, who, install, service, suggestion)
@@ -392,6 +428,26 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 	}
 	if manifest.Icon != nil {
 		view.IconSHA256 = manifest.Icon.SHA256
+	}
+	if manifest.App != nil {
+		app := &wire.PluginApp{
+			Entry: manifest.App.Entry, NavDefault: manifest.App.Nav.Default,
+			Uses: slices.Clone(manifest.App.Uses), Opens: "/apps/" + install.Name,
+			Views: make([]wire.PluginAppView, 0, len(manifest.App.Views)),
+		}
+		if app.NavDefault == "" {
+			app.NavDefault = "shown"
+		}
+		for _, item := range manifest.App.Views {
+			app.Views = append(app.Views, wire.PluginAppView{Name: item.Name, Title: wire.LocalText(item.Title)})
+		}
+		if machine := addonLocalMachine(install.Origin); machine != "" {
+			app.NeedsMachine = a.machineDisplayName(machine)
+			if app.NeedsMachine == "" {
+				app.NeedsMachine = machine
+			}
+		}
+		view.App = app
 	}
 	if service.AuthKind != "none" {
 		view.CredentialState = "needs_binding"
@@ -795,6 +851,7 @@ type addonFiles struct {
 	PluginJSON, MCPJSON []byte
 	Skill               string
 	Icons               map[string][]byte
+	ViewBodies          map[string][]byte
 }
 
 func addonPackageFiles(data []byte) (addonFiles, error) {
@@ -805,9 +862,27 @@ func addonPackageFiles(data []byte) (addonFiles, error) {
 		return files, mismatch
 	}
 	files.Icons = make(map[string][]byte)
+	files.ViewBodies = make(map[string][]byte)
 	seen := make(map[string]bool)
 	for _, f := range r.File {
 		name := f.Name
+		if strings.HasPrefix(name, "com.lumenlan.kite/ui/") && strings.HasSuffix(name, ".html") {
+			if seen[name] || !f.Mode().IsRegular() || f.UncompressedSize64 > addon.MaxViewBytes {
+				return addonFiles{}, mismatch
+			}
+			seen[name] = true
+			reader, err := f.Open()
+			if err != nil {
+				return addonFiles{}, mismatch
+			}
+			body, err := io.ReadAll(io.LimitReader(reader, addon.MaxViewBytes+1))
+			_ = reader.Close()
+			if err != nil || len(body) > addon.MaxViewBytes {
+				return addonFiles{}, mismatch
+			}
+			files.ViewBodies[name] = body
+			continue
+		}
 		if name == "assets/icon.svg" || name == "assets/icon.png" {
 			if seen[name] {
 				delete(files.Icons, name)
@@ -867,8 +942,24 @@ func (a *App) addonDownload() *http.Client {
 }
 
 func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput) (addonCandidate, error) {
-	if (input.Name == "") == (input.URL == "") || input.URL != "" && input.Version != "" {
+	sources := 0
+	if input.Name != "" {
+		sources++
+	}
+	if input.URL != "" {
+		sources++
+	}
+	if input.Path != "" {
+		sources++
+	}
+	if sources != 1 || input.URL != "" && input.Version != "" || input.Path != "" && input.Version != "" {
 		return addonCandidate{}, addonProblem{Code: "mcp_input_invalid", Field: "name"}
+	}
+	if input.Path != "" {
+		if input.MachineID == "" {
+			return addonCandidate{}, addonProblem{Code: "mcp_input_invalid", Field: "machineId"}
+		}
+		return a.packLocalCandidate(ctx, input.actor, input)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -930,6 +1021,8 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 		switch {
 		case errors.Is(err, addon.ErrProtocolUnsupported):
 			return addonCandidate{}, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: release.MinCore}
+		case errors.Is(err, addon.ErrRequiresUnsupported):
+			return addonCandidate{}, addonProblem{Code: "plugin_requires_unsupported"}
 		case errors.As(err, &inputErr):
 			return addonCandidate{}, addonProblem{Code: "mcp_input_invalid", Field: inputErr.Field}
 		default:
@@ -938,6 +1031,25 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	}
 	if manifest.Name != release.Name || manifest.Version != release.Version || manifest.Protocol != release.Protocol {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
+	}
+	if err := a.validateAddonAppManifest(manifest, wire.PluginSource(release.Source)); err != nil {
+		return addonCandidate{}, err
+	}
+	if manifest.App != nil {
+		for _, view := range manifest.App.Views {
+			body, ok := files.ViewBodies[view.File]
+			if !ok || addon.CheckView(body) != nil {
+				return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
+			}
+			sum := sha256.Sum256(body)
+			candidate.Views = append(candidate.Views, appViewRecord{
+				Name: view.Name, File: view.File, Sha256: hex.EncodeToString(sum[:]), Bytes: len(body),
+			})
+			if candidate.ViewBodies == nil {
+				candidate.ViewBodies = make(map[string][]byte)
+			}
+			candidate.ViewBodies[view.File] = body
+		}
 	}
 	if icon, ok := addon.SelectIcon(files.Icons); ok {
 		candidate.Icon, manifest.Icon = &icon, &icon.IconRef
@@ -1325,6 +1437,9 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 	a.addons.clearRetry(install.ID)
 	a.addons.pendingUpgrades.Delete(install.PrepareID.String)
 	a.stopAddon(install, "", true)
+	if machine := addonLocalMachine(install.Origin); machine != "" {
+		a.syncAddonLocalKeepForMachine(a.backgroundParent(), machine)
+	}
 	a.mcp.upstream.dropService(service.ID)
 	after := context.WithoutCancel(ctx)
 	for _, call := range calls {
@@ -1376,10 +1491,14 @@ func (a *App) revokeAddonInstall(ctx context.Context, install addonInstall) {
 	}
 }
 
-func (a *App) addonUpdateCandidate(ctx context.Context, install addonInstall, old *addon.Manifest, version string) (addonCandidate, addon.PluginDiff, error) {
-	input := addonInstallInput{Name: install.Name, Version: version}
-	if install.Source == "third_party" {
-		input = addonInstallInput{URL: install.Origin, Scope: install.Scope}
+func (a *App) addonUpdateCandidate(ctx context.Context, actor string, install addonInstall, old *addon.Manifest, version string) (addonCandidate, addon.PluginDiff, error) {
+	input := addonInstallInput{Name: install.Name, Version: version, actor: actor}
+	if machine := addonLocalMachine(install.Origin); machine != "" {
+		rest, _ := strings.CutPrefix(install.Origin, "kite-local://")
+		_, folder, _ := strings.Cut(rest, "/")
+		input = addonInstallInput{Path: folder, MachineID: machine, Scope: "user", actor: actor}
+	} else if install.Source == "third_party" {
+		input = addonInstallInput{URL: install.Origin, Scope: install.Scope, actor: actor}
 	}
 	candidate, err := a.resolveAddonCandidate(ctx, input)
 	if err != nil {
@@ -1408,7 +1527,7 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 	if install.Source != "third_party" {
 		return wire.PluginView{}, addonProblem{Code: "plugin_kind_unsupported"}
 	}
-	candidate, diff, err := a.addonUpdateCandidate(ctx, install, manifest, "")
+	candidate, diff, err := a.addonUpdateCandidate(ctx, actor, install, manifest, "")
 	if err != nil {
 		return wire.PluginView{}, err
 	}
@@ -1434,11 +1553,16 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	candidate, diff, err := a.addonUpdateCandidate(ctx, install, manifest, version)
+	candidate, diff, err := a.addonUpdateCandidate(ctx, actor, install, manifest, version)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	if !newerAddonVersion(candidate.Manifest.Version, install.Version) || install.PendingVersion.Valid {
+	local := addonLocalMachine(install.Origin) != ""
+	if local && candidate.Release.Artifacts[0].SHA256 == localArtifactSHA(install) {
+		view := a.addonView(ctx, actor, install, service, manifest)
+		return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
+	}
+	if (!local && !newerAddonVersion(candidate.Manifest.Version, install.Version)) || install.PendingVersion.Valid {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
 	}
 	frozen := candidate.preview(addonInstallInput{}).PreviewHash
@@ -1504,6 +1628,7 @@ func addonUpgradeInstall(previous addonInstall, candidate addonCandidate) addonI
 	next.ManifestSHA256 = candidate.Release.ManifestSHA256
 	next.ManifestJSON, _ = json.Marshal(candidate.Manifest)
 	next.ArtifactsJSON, _ = json.Marshal(candidate.Release.Artifacts)
+	next.AppViewsJSON = candidate.appViewsJSON()
 	return next
 }
 
@@ -1554,6 +1679,11 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	}
 	a.cacheAddonIcon(ctx, candidate)
 	err = a.addons.updateInstall(ctx, next, previous.UpdatedAtMS, func(tx *sql.Tx) error {
+		if len(candidate.ViewBodies) > 0 {
+			if err := putUIViewsTx(ctx, tx, candidate.ViewBodies, next.UpdatedAtMS); err != nil {
+				return err
+			}
+		}
 		state := "enabled"
 		if next.State == "disabled" {
 			state = "disabled"

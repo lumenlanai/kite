@@ -385,4 +385,63 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, "unknown_tool", blocked.ErrorCode, blocked.Message)
 		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
 	})
+	t.Run("C3 builtin and third-party app gate table", func(t *testing.T) {
+		savedTransport := app.mcp.upstream.outbound.client.Transport
+		view := []byte(`<!doctype html><html><body>ops</body></html>`)
+		decl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview","kite:kite_set_ops_policy"],"nav":{"default":"shown"}},"requires":[]`
+		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", addonFixtureOptions{name: "opsapp", prefix: "opsapp", category: "ops",
+			protocol: "1.1", servers: `{}`, tools: `{}`, app: decl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
+		builtinPreview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsapp"})
+		mcpCheck.NoError(t, err)
+		builtin, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
+			InspectID: builtinPreview.InspectID, PreviewHash: builtinPreview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "gate-builtin-app",
+		})
+		mcpCheck.NoError(t, err)
+		call := func(appID, key, name string, args any) wire.AppCallReply {
+			t.Helper()
+			raw, err := json.Marshal(args)
+			mcpCheck.NoError(t, err)
+			res := web.Request(http.MethodPost, "/v1/apps/"+appID+"/calls", wire.AppCallRequest{
+				View: "main", Name: name, Arguments: raw, IdempotencyKey: key,
+			})
+			mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			var reply wire.AppCallReply
+			mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &reply))
+			return reply
+		}
+		appID := builtin.Plugin.InstallID
+		read := call(appID, "gate:read", "opsfixture_get_account", gin.H{})
+		mcpCheck.Equal(t, "done", read.Status, read.Code)
+		write := call(appID, "gate:write", "opsfixture_stop_server", gin.H{"id": "i-fixture"})
+		mcpCheck.Equal(t, "done", write.Status, write.Code)
+		costCall := call(appID, "gate:cost", "opsfixture_start_server", gin.H{"instanceId": "i-fixture", "region": "cn-hangzhou"})
+		mcpCheck.Equal(t, "needs_confirmation", costCall.Status, costCall.Code)
+		policy := call(appID, "gate:policy", "kite_set_ops_policy", gin.H{
+			"serviceId": service.ServiceID,
+			"policy":    gin.H{"read": "direct", "write": "direct", "cost": "ask", "delete": "ask", "unrated": "ask"},
+		})
+		mcpCheck.Equal(t, "done", policy.Status, policy.Code)
+		var writeMode string
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT write_mode FROM mcp_services WHERE id=?", service.ServiceID).Scan(&writeMode))
+		mcpCheck.Equal(t, "direct", writeMode)
+		thirdDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"自建","en":"Own"}}],"entry":"main","uses":["self:*"]}`
+		thirdOrigin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "ownops", prefix: "ownops",
+			protocol: "1.1", category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}}}`,
+			app: thirdDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
+		third := installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, thirdOrigin, "gate-third-app"))
+		app.mcp.upstream.outbound.client.Transport = savedTransport
+		thirdRead := call(third.InstallID, "gate:own-read", "ownops_read", gin.H{})
+		mcpCheck.Equal(t, "done", thirdRead.Status, thirdRead.Code)
+		_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_services SET write_mode='ask' WHERE id=?", third.ServiceID)
+		mcpCheck.NoError(t, err)
+		thirdWrite := call(third.InstallID, "gate:own-write", "ownops_write", gin.H{})
+		mcpCheck.Equal(t, "needs_confirmation", thirdWrite.Status, thirdWrite.Code)
+		_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_services SET write_mode='off' WHERE id=?", third.ServiceID)
+		mcpCheck.NoError(t, err)
+		off := call(third.InstallID, "gate:own-off", "ownops_write", gin.H{})
+		mcpCheck.Equal(t, "failed", off.Status)
+		mcpCheck.Equal(t, "ops_not_allowed", off.Code)
+	})
+
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
@@ -21,7 +22,7 @@ func TestManifestContract(t *testing.T) {
 	}{
 		{name: "valid", extra: `,"risk":"read"`, risk: "read"},
 		{name: "major", protocol: "2.0", err: addon.ErrProtocolUnsupported},
-		{name: "minor", protocol: "1.1", err: addon.ErrProtocolUnsupported},
+		{name: "minor", protocol: "1.2", err: addon.ErrProtocolUnsupported},
 		{name: "default risk", risk: "unrated"},
 		{name: "reserved prefix", prefix: "get", field: "toolPrefix"},
 		{name: "registered name", prefix: "vellum", err: addon.ErrPrefixTaken},
@@ -82,6 +83,54 @@ func TestManifestContract(t *testing.T) {
 				if err != nil || string(provides) != `["activity"]` {
 					t.Fatalf("ops entry provides = %s, %v", provides, err)
 				}
+			}
+		})
+	}
+	appBase := `{"name":"relcal","version":"1.0.0","extensions":{"com.lumenlan.kite":{
+		"protocol":"1.1","toolPrefix":"relcal","displayName":{"en":"Release calendar"},"category":"other",
+		"tools":{"read":{"risk":"read","label":{"en":"Read"}},"preview":{"risk":"read","label":{"en":"Preview"}},"internal":{"risk":"read","internal":true,"label":{"en":"Internal"}},
+			"start":{"risk":"cost","previewTool":"preview","label":{"en":"Start"},"resourceAction":{"action":"start","kinds":["server"],"arguments":{"instanceId":"$id","region":"$region"}}},
+			"drop":{"risk":"delete","previewTool":"preview","label":{"en":"Drop"},"resourceAction":{"action":"delete","kinds":["domain"],"arguments":{"domainId":"$id"}}}},
+		"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"发版日历","en":"Release calendar"}}],
+			"entry":"main","uses":["self:*"],"nav":{"default":"hidden"}},"requires":[]
+	}}}`
+	appMCP := `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"relcal":{"type":"streamable-http","url":"https://relcal.example/mcp"}}}`
+	valid, err := addon.Parse([]byte(appBase), []byte(appMCP))
+	if err != nil || valid.App == nil || valid.App.Nav.Default != "hidden" || len(valid.ViewFiles()) != 1 {
+		t.Fatalf("valid app manifest: %+v %v", valid, err)
+	}
+	for _, tc := range []struct {
+		name, plugin, mcp string
+		field             string
+		err               error
+	}{
+		{"app needs 1.1", strings.Replace(appBase, `"protocol":"1.1"`, `"protocol":"1.0"`, 1), appMCP, "app", nil},
+		{"requires non-empty", strings.Replace(appBase, `"requires":[]`, `"requires":["other"]`, 1), appMCP, "", addon.ErrRequiresUnsupported},
+		{"views empty", strings.Replace(appBase, `"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"发版日历","en":"Release calendar"}}]`, `"views":[]`, 1), appMCP, "app.views", nil},
+		{"view name", strings.Replace(appBase, `"name":"main"`, `"name":"Main"`, 1), appMCP, "app.views", nil},
+		{"view file prefix", strings.Replace(appBase, `com.lumenlan.kite/ui/main.html`, `ui/main.html`, 1), appMCP, "app.views.file", nil},
+		{"view title missing zh", strings.Replace(appBase, `"zh":"发版日历",`, ``, 1), appMCP, "app.views.title", nil},
+		{"entry unknown", strings.Replace(appBase, `"entry":"main"`, `"entry":"other"`, 1), appMCP, "app.entry", nil},
+		{"uses empty", strings.Replace(appBase, `"uses":["self:*"]`, `"uses":[]`, 1), appMCP, "app.uses", nil},
+		{"uses internal tool", strings.Replace(appBase, `"uses":["self:*"]`, `"uses":["internal"]`, 1), appMCP, "app.uses", nil},
+		{"uses category other", strings.Replace(appBase, `"uses":["self:*"]`, `"uses":["category:other"]`, 1), appMCP, "app.uses", nil},
+		{"nav invalid", strings.Replace(appBase, `"default":"hidden"`, `"default":"pinned"`, 1), appMCP, "app.nav", nil},
+		{"resource action risk", strings.Replace(appBase, `"drop":{"risk":"delete"`, `"drop":{"risk":"read"`, 1), appMCP, "tools.drop.resourceAction", nil},
+		{"resource action kind duplicate", strings.Replace(appBase, `"kinds":["domain"]`, `"kinds":["domain","domain"]`, 1), appMCP, "tools.drop.resourceAction", nil},
+		{"resource action placeholder", strings.Replace(appBase, `"domainId":"$id"`, `"domainId":"$bad"`, 1), appMCP, "tools.drop.resourceAction", nil},
+		{"resource action duplicate action kind", strings.Replace(appBase, `"action":"delete","kinds":["domain"]`, `"action":"start","kinds":["server"]`, 1), appMCP, "tools.drop.resourceAction", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := addon.Parse([]byte(tc.plugin), []byte(tc.mcp))
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("want %v, got %v", tc.err, err)
+				}
+				return
+			}
+			var invalid *addon.InputError
+			if !errors.As(err, &invalid) || invalid.Field != tc.field {
+				t.Fatalf("want invalid field %q, got %v", tc.field, err)
 			}
 		})
 	}
