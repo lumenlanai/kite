@@ -1,0 +1,59 @@
+[
+  {
+    "question": "哪个范围？",
+    "header": "范围",
+    "options": [
+      {
+        "label": "小",
+        "description": "最小范围"
+      },
+      {
+        "label": "中",
+        "description": "中等范围"
+      },
+      {
+        "label": "大",
+        "description": "最大范围"
+      }
+    ],
+    "multiSelect": false
+  },
+  {
+    "question": "哪些模块？",
+    "header": "模块",
+    "options": [
+      {
+        "label": "流量",
+        "description": "流量模块"
+      },
+      {
+        "label": "存储",
+        "description": "存储模块"
+      },
+      {
+        "label": "网络",
+        "description": "网络模块"
+      }
+    ],
+    "multiSelect": false
+  },
+  {
+    "question": "这次改动什么时候发布，是否需要等这一轮完整验收和回归测试全部结束之后再安排上线？",
+    "header": "排期",
+    "options": [
+      {
+        "label": "本周",
+        "description": "本周发布"
+      },
+      {
+        "label": "下周",
+        "description": "下周发布"
+      },
+      {
+        "label": "暂缓",
+        "description": "暂缓发布"
+      }
+    ],
+    "multiSelect": false
+  }
+]
