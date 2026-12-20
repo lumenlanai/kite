@@ -125,7 +125,7 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	if attempt := a.currentUpgradeAttempt(id); attempt != nil {
 		connProgress := conn.upgradeProgress.Load()
 		if attempt.Target == target && attempt.RunOwner == "" && attempt.ForcedAt.IsZero() &&
-			attempt.Phase == "shutdown_sent" &&
+			attempt.Phase == "shutdown_sent" && !attempt.Legacy &&
 			(connProgress == nil || !connProgress.InProgress) {
 			attempt.Phase = "joining"
 			rows, _ := a.updateRunSessionRows(id)
