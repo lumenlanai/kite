@@ -289,6 +289,7 @@ func (a *App) findAppByName(ctx context.Context, actor, name string) (addonInsta
 }
 
 func (a *App) openAppTool(ctx context.Context, actor, name, subpath string, query map[string]string) (gin.H, error) {
+	return nil, addonProblem{Code: wire.AppErrNotFound}
 	install, manifest, err := a.findAppByName(ctx, actor, name)
 	if err != nil {
 		return nil, err
