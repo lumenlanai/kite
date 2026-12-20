@@ -169,7 +169,6 @@ func TestMCPToolNamesContract(t *testing.T) {
 		mcpCheck.Equal(t, wantGrant, sessiontools.EcosystemOpsScope(tool.Name), tool.Name)
 		mcpCheck.Equal(t, wantScope, app.catalog.scope(tool.Name), tool.Name)
 	}
-	// Reverse check: every tool named by the changed Skill sections is in tools/list or the daemon contract.
 	known := map[string]bool{}
 	for _, tool := range tools {
 		known[tool.Name] = true
