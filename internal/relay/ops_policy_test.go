@@ -411,6 +411,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		}
 		appID := builtin.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
+		app.mcp.upstream.outbound.client.Transport = savedTransport
 		read := call(appID, "gate:read", "opsfixture_get_account", gin.H{})
 		mcpCheck.Equal(t, "done", read.Status, read.Code)
 		write := call(appID, "gate:write", "opsfixture_stop_server", gin.H{"id": "i-fixture"})
@@ -430,7 +431,6 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 			protocol: "1.1", category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}}}`,
 			app: thirdDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
 		third := installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, thirdOrigin, "gate-third-app"))
-		app.mcp.upstream.outbound.client.Transport = savedTransport
 		thirdRead := call(third.InstallID, "gate:own-read", "ownops_read", gin.H{})
 		mcpCheck.Equal(t, "done", thirdRead.Status, thirdRead.Code)
 		_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_services SET write_mode='ask' WHERE id=?", third.ServiceID)
