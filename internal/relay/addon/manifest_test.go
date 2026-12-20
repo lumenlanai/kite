@@ -118,7 +118,7 @@ func TestManifestContract(t *testing.T) {
 		{"resource action risk", strings.Replace(appBase, `"drop":{"risk":"delete"`, `"drop":{"risk":"read"`, 1), appMCP, "tools.drop.resourceAction", nil},
 		{"resource action kind duplicate", strings.Replace(appBase, `"kinds":["domain"]`, `"kinds":["domain","domain"]`, 1), appMCP, "tools.drop.resourceAction", nil},
 		{"resource action placeholder", strings.Replace(appBase, `"domainId":"$id"`, `"domainId":"$bad"`, 1), appMCP, "tools.drop.resourceAction", nil},
-		{"resource action duplicate action kind", strings.Replace(appBase, `"action":"delete","kinds":["domain"]`, `"action":"start","kinds":["server"]`, 1), appMCP, "tools.drop.resourceAction", nil},
+		{"resource action duplicate action kind", strings.Replace(appBase, `"action":"delete","kinds":["domain"]`, `"action":"start","kinds":["server"]`, 1), appMCP, "tools.start.resourceAction", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := addon.Parse([]byte(tc.plugin), []byte(tc.mcp))
