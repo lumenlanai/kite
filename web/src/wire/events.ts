@@ -13,7 +13,6 @@ import type {
   AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields, PluginOpsCatalogFields,
 } from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
-
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
 export interface TeamMemoryProposal {
@@ -4948,3 +4947,4 @@ export interface PlanDocView {
   savedAt: string
   markdown: string
 }
+export * from './apps'
