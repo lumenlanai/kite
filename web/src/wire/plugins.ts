@@ -54,6 +54,20 @@ export interface PluginCard {
   title: LocalText
 }
 
+export interface PluginAppView {
+  name: string
+  title: LocalText
+}
+
+export interface PluginApp {
+  views: PluginAppView[]
+  entry: string
+  navDefault: 'shown' | 'hidden'
+  uses: string[]
+  opens: string
+  needsMachine?: string
+}
+
 export interface PluginView {
   installId: string
   kind: PluginKind
@@ -87,6 +101,7 @@ export interface PluginView {
   editable: boolean
   retryable?: boolean
   autoRetryAt?: string
+  app?: PluginApp
 }
 
 export interface PluginLastUse {
@@ -127,6 +142,7 @@ export interface PluginListing {
   version: string
   source: PluginSource
   installId?: string
+  app?: boolean
 }
 
 export interface PluginInstallPreview {

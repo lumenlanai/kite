@@ -91,6 +91,21 @@ type PluginView struct {
 	Editable             bool              `json:"editable"`
 	Retryable            bool              `json:"retryable,omitempty"`   // failed / broken with a recoverable code
 	AutoRetryAt          string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
+	App                  *PluginApp        `json:"app,omitempty"`
+}
+
+type PluginApp struct {
+	Views        []PluginAppView `json:"views"`
+	Entry        string          `json:"entry"`
+	NavDefault   string          `json:"navDefault"`             // shown | hidden
+	Uses         []string        `json:"uses"`                   // 展开前的选择器，原样
+	Opens        string          `json:"opens"`                  // "/apps/<name>"，网页直接用
+	NeedsMachine string          `json:"needsMachine,omitempty"` // 本机来源：运行所在电脑的名字
+}
+
+type PluginAppView struct {
+	Name  string    `json:"name"`
+	Title LocalText `json:"title"`
 }
 
 type PluginLastUse struct {
@@ -131,6 +146,7 @@ type PluginListing struct {
 	Version     string       `json:"version"`
 	Source      PluginSource `json:"source"`
 	InstallID   string       `json:"installId,omitempty"`
+	App         bool         `json:"app,omitempty"`
 }
 
 type PluginInstallPreview struct {
