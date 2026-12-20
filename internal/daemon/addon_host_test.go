@@ -339,7 +339,7 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		mcpCheckNoErr(os.Remove(link))
 	}
 	localDir := filepath.Join(host.dir, "local")
-	activeZip := filepath.Join(localDir, fixturePackage+".zip")
+	activeZip := filepath.Join(localDir, secondPackage+".zip")
 	mcpCheckNoErr(os.WriteFile(activeZip, []byte("active"), 0600))
 	mcpCheckNoErr(os.Chtimes(activeZip, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour)))
 	kept := fmt.Sprintf("%064x", 1)

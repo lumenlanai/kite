@@ -451,7 +451,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, "direct", writeMode)
 		thirdDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"自建","en":"Own"}}],"entry":"main","uses":["self:*"]}`
 		thirdOrigin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "ownops", prefix: "ownops",
-			protocol: "1.1", category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}}}`,
+			protocol: "1.1", category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"health":{"risk":"read","role":"health","label":{"en":"Health"}}}`,
 			app: thirdDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
 		third := installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, thirdOrigin, "gate-third-app"))
 		thirdRead := call(third.InstallID, "gate:own-read", "ownops_read", gin.H{})

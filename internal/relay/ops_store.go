@@ -140,14 +140,6 @@ func (s opsCallStore) exactCall(ctx context.Context, call opsCall) (opsCall, err
 		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey, call.AppInstallID))
 }
 
-// byIdem finds the row for one idempotency key, settled or not.
-func (s opsCallStore) byIdem(ctx context.Context, call opsCall) (opsCall, error) {
-	if call.AppInstallID != "" {
-		return s.appCallByKey(ctx, call)
-	}
-	return s.exactCall(ctx, call)
-}
-
 // appCallByKey is the application idempotency scope: account, initiating
 // installation and a non-empty key. It deliberately ignores tool and arguments
 // so the same key with a different payload is detected instead of opening a

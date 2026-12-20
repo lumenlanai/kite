@@ -461,17 +461,32 @@ func boundOpsResult(result json.RawMessage, en bool) json.RawMessage {
 		return result
 	}
 	var envelope struct {
-		IsError bool `json:"isError"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool           `json:"isError"`
+		Meta    map[string]any `json:"_meta"`
 	}
 	_ = json.Unmarshal(result, &envelope)
 	locale := agenttext.ZH
 	if en {
 		locale = agenttext.EN
 	}
+	content := make([]map[string]any, 0, 2)
+	if len(envelope.Content) > 0 && envelope.Content[0].Type == "text" && len([]rune(envelope.Content[0].Text)) <= 4096 {
+		content = append(content, map[string]any{"type": "text", "text": envelope.Content[0].Text})
+	}
+	content = append(content, map[string]any{"type": "text", "text": agenttext.T(locale, "mcp.result.truncated", nil)})
+	meta := envelope.Meta
+	if meta == nil {
+		meta = make(map[string]any)
+	}
+	meta["kite/truncated"] = true
 	body := map[string]any{
-		"content":           []map[string]string{{"type": "text", "text": agenttext.T(locale, "mcp.result.truncated", nil)}},
+		"content":           content,
 		"structuredContent": map[string]any{"truncated": true, "originalBytes": len(result)},
-		"_meta":             map[string]bool{"kite/truncated": true},
+		"_meta":             meta,
 	}
 	if envelope.IsError {
 		body["isError"] = true
