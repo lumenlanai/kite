@@ -427,6 +427,12 @@ func (s *acpSession) closeOutWith(last *wire.Frame) {
 func (s *acpSession) emitConvSnapshot(req wire.ConvSnapshotRequest) {
 	s.restoreCommonWaits(req.RestoredWaits)
 	req.SessionID = s.id
+	if s.convStream.tailBusy(req) {
+		if f, ok := snapshotBusyFrame(req); ok {
+			s.out(f)
+			return
+		}
+	}
 	start := time.Now()
 	snap := s.snapshotDSH(req)
 	built := time.Now()

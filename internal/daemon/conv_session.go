@@ -561,6 +561,12 @@ func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.Con
 }
 
 func (s *ptySession) emitConvSnapshot(req wire.ConvSnapshotRequest) {
+	if s.convStream.tailBusy(req) {
+		if f, ok := snapshotBusyFrame(req); ok && s.sup != nil && s.sup.emit != nil {
+			s.sup.emit(f)
+			return
+		}
+	}
 	t0 := time.Now()
 	snap := s.conversationSnapshot(req)
 	t1 := time.Now()

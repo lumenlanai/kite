@@ -228,6 +228,28 @@ func (s *convStream) active() (int64, bool) {
 	return s.ackThrough, s.mode == convStreamStreaming || s.mode == convStreamClosing
 }
 
+// tailBusy 判断一个带编号的 Tail 请求是否撞上了还在 opening 的入库流。
+// 重连后流回到 opening（打开请求收到 retry，或已提交条目还在分页）时，库里的首屏仍可读，
+// 网页会发 Tail；这时给不出可靠的尾页，回 tail=false 的整窗网页会直接丢掉。
+// 终端会话与 ACP 会话共用这一个判据：返回真就按原请求号回可重试的 snapshot_busy。
+// 没有编号（内部自发的快照）或编号超长的请求对不回发起方，仍走原路。
+func (s *convStream) tailBusy(req wire.ConvSnapshotRequest) bool {
+	if s == nil || !req.Tail || req.RequestID == "" || len(req.RequestID) > 128 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mode == convStreamOpening
+}
+
+// snapshotBusyFrame 是 tailBusy 为真时回给发起方的拒绝帧，请求号与原请求一致。
+func snapshotBusyFrame(req wire.ConvSnapshotRequest) (wire.Frame, bool) {
+	f, err := wire.NewFrame(wire.TypeConvSnapshotDenied, wire.ConvSnapshotDenied{
+		SessionID: req.SessionID, RequestID: req.RequestID, Reason: wire.ConvSnapshotDeniedBusy,
+	})
+	return f, err == nil
+}
+
 func (s *convStream) add(p convproj.IngestProgress) {
 	s.mu.Lock()
 	if s.mode == convStreamLegacy || s.mode == convStreamClosed || p.Resets < s.staleBelow {

@@ -704,6 +704,25 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	if _, pending := stream.pending[snap.Turn.Seq]; pending {
 		t.Fatal("running turn entered the upload queue")
 	}
+	// 入库流重新回到 opening 时，带编号的 Tail 按原请求号收到 snapshot_busy；回到 streaming 后收到 tail=true 的尾页。
+	var sent []wire.Frame
+	session.sup = NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) { sent = append(sent, f) }, nil, zap.NewNop())
+	t.Cleanup(session.sup.CloseAll)
+	stream.mu.Lock()
+	stream.mode = convStreamOpening
+	stream.mu.Unlock()
+	session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-opening", Tail: true})
+	stream.mu.Lock()
+	stream.mode = convStreamStreaming
+	stream.mu.Unlock()
+	session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-streaming", Tail: true})
+	var denied wire.ConvSnapshotDenied
+	var tailed wire.ConvSnapshot
+	if len(sent) != 2 || sent[0].Type != wire.TypeConvSnapshotDenied || sent[0].Decode(&denied) != nil ||
+		denied.RequestID != "tail-opening" || denied.Reason != wire.ConvSnapshotDeniedBusy ||
+		sent[1].Type != wire.TypeConvSnapshot || sent[1].Decode(&tailed) != nil || tailed.RequestID != "tail-streaming" || !tailed.Tail {
+		t.Fatalf("tail around the opening stream was answered with %d frames: %+v", len(sent), sent)
+	}
 	stream.force = true
 	stream.flush(time.Now())
 	if batch := stream.inflight; batch != nil {
