@@ -41,7 +41,6 @@ type daemonAddonJob struct {
 	invoke  *wire.AddonInvoke
 	pack    *wire.AddonPack
 	view    *wire.AddonViewGet
-	keep    *wire.AddonLocalKeep
 	gen     uint64
 	// deadline is when an invoke must have answered, from its budget on receipt.
 	deadline time.Time

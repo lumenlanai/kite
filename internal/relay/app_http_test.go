@@ -2,14 +2,14 @@ package relay
 
 import (
 	"encoding/json"
-	"github.com/lumenlanai/kite/wire"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lumenlanai/kite/wire"
 )
 
-// TestAppViewSandbox covers the one-time ticket, document headers and cross-account isolation.
 func TestAppViewSandbox(t *testing.T) {
 	app, router, _ := setupMCP(t)
 	view := []byte(`<!doctype html><html><head><style>body{color:red}</style></head><body><p>calendar</p></body></html>`)
