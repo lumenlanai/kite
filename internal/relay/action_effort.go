@@ -356,5 +356,8 @@ func (a *App) runOptionsSnapshots(ctx context.Context, machineID string) (map[st
 	if batch, ok := ctx.Value(runOptionsBatchKey{}).(runOptionsBatch); ok {
 		return batch.rows, batch.err
 	}
+	if r := snapshotReadsFrom(ctx); r != nil {
+		return r.runOptions(ctx, machineID)
+	}
 	return a.agentOptions.ListAgentRunOptions(ctx, []string{machineID})
 }

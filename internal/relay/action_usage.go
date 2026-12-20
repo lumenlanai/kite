@@ -215,7 +215,7 @@ func (a *App) applyToolsState(sessionID string, toolsAttached *bool, mcp map[str
 		key, reason = "action.member.tools_ready", "tools_ready"
 	}
 	if !a.toolNotices.enqueue(func() {
-		loc := a.agentLocaleOf(a.memberRecipient(session))
+		loc := a.agentLocaleOf(a.memberRecipient(nil, session))
 		a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "",
 			map[string]any{"reason": reason, "text": agenttext.T(loc, key, nil)},
 			"kite-tools-"+reason+":"+session.ID+":"+session.RunID)

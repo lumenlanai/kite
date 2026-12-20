@@ -649,7 +649,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 	}
 	check := func(id, state, reason string, actions []string) {
 		t.Helper()
-		view := fleetMachine(a.buildWebFleetSnapshotFor("userA"), id)
+		view := fleetMachine(a.buildFleetSnapshotForKeeping(nil, "userA", fleetSnapshotRecentEnded, false), id)
 		raw, _ := json.Marshal(map[string]any{"machineId": id})
 		result, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.GetMachineUpdateStatus, raw)
 		if err != nil {
@@ -736,7 +736,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 	a.cfg.DaemonAutoupdate, a.cfg.DaemonVersion = true, rcTarget
 	seedOwnedMachine(a, "userA", "current", "")
 	a.registry.SetDaemonVersion("current", rcTarget, "")
-	fleet := a.buildWebFleetSnapshotFor("userA")
+	fleet := a.buildFleetSnapshotForKeeping(nil, "userA", fleetSnapshotRecentEnded, false)
 	if busy := fleetMachine(fleet, "busy"); busy.UpgradePendingTarget != rcTarget || busy.UpdateHeld {
 		t.Errorf("C5: busy computer did not get the automatic RC target: %+v", busy)
 	}

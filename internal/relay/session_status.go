@@ -242,7 +242,7 @@ func (a *App) agentReportStatus(ctx context.Context, c agentCredential, raw json
 	a.broadcastFleet()
 	result := map[string]any{"sessionId": caller, "state": p.State, "class": class, "severity": severity,
 		"delivery": func() string {
-			if a.memberRecipient(sess) == "" {
+			if a.memberRecipient(nil, sess) == "" {
 				return "recorded"
 			}
 			if class == sessiontools.ClassRoutine {

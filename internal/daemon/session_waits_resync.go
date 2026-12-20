@@ -104,7 +104,8 @@ func (l *RelayLink) resyncAllWaits() {
 	}
 }
 
-func (l *RelayLink) noteDroppedWaitFrame(f wire.Frame) {
+func (l *RelayLink) noteDroppedWaitFrame(sf scannedFrame) {
+	f := sf.frame
 	var sid string
 	switch f.Type {
 	case wire.TypeConvEvent:

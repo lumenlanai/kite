@@ -480,7 +480,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 			zap.String("path", a.Path), zap.String("version", a.Version))
 	}
 	l.sup = NewProcSupervisor(ctx, cfg, l.emit, l.fetchBlob, log)
-	l.sup.emitTimed = l.emitTimed
+	l.sup.emitScanned = l.emitScanned
 	var outboxErr error
 	l.eventOutbox, outboxErr = l.openEventOutbox()
 	l.eventOutboxDiag.Store(l.eventOutbox)
@@ -3723,9 +3723,10 @@ func (l *RelayLink) emit(f wire.Frame) {
 		}
 		return
 	}
-	if status := l.enqueueOrdinaryJSON(f); status == 2 {
-		l.noteDroppedWaitFrame(f)
-		l.log.Warn("上行队列满，丢弃事件", zap.String("type", string(f.Type)))
+	sf := scanEgress(f, secretExitOrdinaryJSON)
+	if status := l.enqueueScanned(sf, 0).status; status == 2 {
+		l.noteDroppedWaitFrame(sf)
+		l.log.Warn("上行队列满，丢弃事件", zap.String("type", string(sf.frame.Type)))
 	}
 }
 

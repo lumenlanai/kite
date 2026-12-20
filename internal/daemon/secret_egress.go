@@ -113,6 +113,20 @@ func noteSecretHit(sessionID, exit string) {
 	go st.m.NoteGuardHit(sessionID, exit)
 }
 
+// scannedFrame 是已过出口守卫的上行帧。同包内约定只经 scanEgress 构造（字面量 scannedFrame{…} 只允许出现在 scanEgress 里）。
+type scannedFrame struct {
+	frame wire.Frame
+	exit  string
+	guard time.Duration // 扫描耗时，填进 emitTiming.guard
+}
+
+// scanEgress 是上行普通队列唯一的扫描入口；scannedFrame 只经它构造。
+func scanEgress(f wire.Frame, exit string) scannedFrame {
+	start := time.Now()
+	out := secretEgressFrame(f, exit)
+	return scannedFrame{frame: out, exit: exit, guard: time.Since(start)}
+}
+
 // secretEgressFrame 改写一条 JSON 帧：解码后的字符串字段里命中的变形换成遮罩。没有命中原样返回。
 func secretEgressFrame(f wire.Frame, exit string) wire.Frame {
 	g := secretEgressGuard()

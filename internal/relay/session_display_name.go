@@ -5,8 +5,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"go.uber.org/zap"
 )
 
 // 会话「给人看的名称」的唯一出处。
@@ -59,12 +57,16 @@ type laneNameFlight struct {
 }
 
 // load 按行动合并在途读取；失败退避也按行动，不因修订号前进而绕开。
-func (c *laneNameCache) load(taskID string, rev uint64, read func() (map[string]string, bool)) (map[string]string, bool) {
+func (c *laneNameCache) load(taskID string, rev uint64, deadline time.Time, read func() (map[string]string, uint64, bool)) (map[string]string, bool) {
 	for {
 		c.mu.Lock()
 		now := time.Now()
 		if c.now != nil {
 			now = c.now()
+		}
+		if !deadline.IsZero() && !now.Before(deadline) {
+			c.mu.Unlock()
+			return nil, false
 		}
 		if e, ok := c.byTask[taskID]; ok && e.rev == rev {
 			c.mu.Unlock()
@@ -76,7 +78,18 @@ func (c *laneNameCache) load(taskID string, rev uint64, read func() (map[string]
 		}
 		if f := c.inflight[taskID]; f != nil {
 			c.mu.Unlock()
-			<-f.done
+			if deadline.IsZero() {
+				<-f.done
+			} else {
+				waitCtx, cancel := context.WithDeadline(context.Background(), deadline)
+				select {
+				case <-f.done:
+					cancel()
+				case <-waitCtx.Done():
+					cancel()
+					return nil, false
+				}
+			}
 			if f.rev == rev {
 				return f.names, f.ok
 			}
@@ -89,13 +102,16 @@ func (c *laneNameCache) load(taskID string, rev uint64, read func() (map[string]
 		c.inflight[taskID] = f
 		c.mu.Unlock()
 
-		f.names, f.ok = read()
+		var sourceRev uint64
+		f.names, sourceRev, f.ok = read()
 		c.mu.Lock()
 		if f.ok {
-			if c.byTask == nil {
-				c.byTask = map[string]laneNameEntry{}
+			if sourceRev == rev {
+				if c.byTask == nil {
+					c.byTask = map[string]laneNameEntry{}
+				}
+				c.byTask[taskID] = laneNameEntry{rev: rev, names: f.names}
 			}
-			c.byTask[taskID] = laneNameEntry{rev: rev, names: f.names}
 			delete(c.retryAt, taskID)
 		} else {
 			if c.retryAt == nil {
@@ -128,28 +144,31 @@ func (c *laneNameCache) shouldWarn(taskID string, now time.Time) bool {
 	return true
 }
 
-// laneNamesOf 取一个行动各分路的名称；同一档案修订号下只查一次分路表。
-func (a *App) laneNamesOf(t AgentTask) (map[string]string, bool) {
-	return a.laneNames.load(t.ID, t.DossierRev, func() (map[string]string, bool) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		rows, err := a.dossier.ListLanes(ctx, t.Owner, t.ID)
-		if err != nil {
-			if a.laneNames.shouldWarn(t.ID, time.Now()) {
-				a.log.Warn("relay: 读分路名称失败，会话名称暂用会话自己的标题", zap.String("task", t.ID), zap.Error(err))
-			}
-			return nil, false
+// laneNamesWith 取一个行动各分路的名称；同一档案修订号下只查一次分路表。
+func (a *App) laneNamesWith(r *snapshotReads, t AgentTask) (map[string]string, bool) {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	deadline := r.laneDeadline(t)
+	return a.laneNames.load(t.ID, t.DossierRev, deadline, func() (map[string]string, uint64, bool) {
+		rows, sourceRev, ok := r.laneRowsWithRev(t)
+		if !ok {
+			return nil, 0, false
 		}
 		names := make(map[string]string, len(rows))
 		for _, l := range rows {
 			names[l.LaneKey] = strings.TrimSpace(l.Title)
 		}
-		return names, true
+		return names, sourceRev, true
 	})
 }
 
 // sessionDisplayTitle 取会话给人看的名称。
 func (a *App) sessionDisplayTitle(s Session) string {
+	return a.sessionDisplayTitleWith(nil, s)
+}
+
+func (a *App) sessionDisplayTitleWith(r *snapshotReads, s Session) string {
 	if s.TaskID == "" || s.TaskLane == "" || a.dossier == nil || s.TitleSource == titleSourceUser {
 		return s.Title
 	}
@@ -157,7 +176,7 @@ func (a *App) sessionDisplayTitle(s Session) string {
 	if !ok || !t.hasCodename() || t.DeletedAt != nil {
 		return s.Title
 	}
-	names, ok := a.laneNamesOf(t)
+	names, ok := a.laneNamesWith(r, t)
 	if !ok {
 		return s.Title
 	}

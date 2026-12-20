@@ -199,7 +199,7 @@ func TestEndedTaskListIncludesComputerTerminalOutsideFleetWindow(t *testing.T) {
 
 	a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: sid, Code: "exited"}))
 
-	if snapshot := a.buildFleetSnapshotForKeeping(actor, 0); len(snapshot.Sessions) != 0 {
+	if snapshot := a.buildFleetSnapshotForKeeping(nil, actor, 0, false); len(snapshot.Sessions) != 0 {
 		t.Fatalf("fleet history window is not empty: %+v", snapshot.Sessions)
 	}
 	page := historyWebPage(t, historyTestRouter(a, actor), "", 20)

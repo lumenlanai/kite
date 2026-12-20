@@ -240,14 +240,18 @@ func (a *App) autoReadRunOptions(machineID, agent string) {
 // buildSupportedAgents adds relay's short request window to the outbound view only.
 // Daemon facts, including installState and dispatch eligibility, stay unchanged.
 // Both the web snapshot and MCP settings use this projection.
-func (a *App) buildSupportedAgents(machineID string, reported []AgentInfo, runtimeV1 ...bool) []SupportedAgentView {
-	agents := buildSupportedAgents(reported, runtimeV1...)
+func (a *App) buildSupportedAgents(r *snapshotReads, machineID string, reported []AgentInfo, runtimeV1 bool) []SupportedAgentView {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	agents := buildSupportedAgents(reported, runtimeV1)
 	infoByName := make(map[string]AgentInfo, len(reported))
 	for _, info := range reported {
 		infoByName[info.Name] = info
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	ctx = withSnapshotReads(ctx, r)
 	for i := range agents {
 		ag := &agents[i]
 		if info, ok := infoByName[ag.Name]; ok {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing/fstest"
 
+	"sync"
 	"testing"
 	"time"
 
@@ -185,6 +186,186 @@ func TestAuditChainMySQL(t *testing.T) {
 	if ok, broke, err := restarted.VerifyChain(); !ok || broke != 0 || err != nil {
 		t.Fatalf("verify after full prune: ok=%t brokeAt=%d err=%v", ok, broke, err)
 	}
+
+	resetAudit := func(t *testing.T) *mysqlAudit {
+		truncateExtra(t, pg, "audit_chain_anchor")
+		_, err := pg.db.Exec(`TRUNCATE TABLE audit_log`)
+		mcpCheck.NoError(t, err)
+		a := NewMysqlAudit(pg)
+		a.auditHMACKey = key
+		return a
+	}
+	type auditOutcome struct {
+		ok       bool
+		broke, n int64
+		err      error
+	}
+	waitCall := func(t *testing.T, done <-chan error, what string) {
+		select {
+		case err := <-done:
+			mcpCheck.NoError(t, err)
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal(what)
+		}
+	}
+	oldAt := time.Now().Add(-200 * 24 * time.Hour)
+	t.Run("prune", func(t *testing.T) {
+		audit := resetAudit(t)
+		for i := 0; i < 5; i++ {
+			mcpCheck.NoError(t, audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", At: oldAt, Detail: "old"}))
+		}
+		for i := 0; i < 2; i++ {
+			mcpCheck.NoError(t, audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", Detail: "new"}))
+		}
+		anchored, release := make(chan struct{}), make(chan struct{})
+		var releaseOnce, anchoredOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		audit.testHookMaint = func(stage string) {
+			if stage == "prune.anchored" {
+				anchoredOnce.Do(func() { close(anchored) })
+				<-release
+			}
+		}
+		pruneDone := make(chan auditOutcome, 1)
+		go func() { n, err := audit.Prune(180); pruneDone <- auditOutcome{n: n, err: err} }()
+		srvTestWait(t, anchored, 3*time.Second, "prune did not reach its anchor hook")
+		lateDone := make(chan error, 1)
+		go func() {
+			lateDone <- audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", At: time.Now().Add(-190 * 24 * time.Hour), Detail: "late-old"})
+		}()
+		waitCall(t, lateDone, "LogChecked waited for the blocked prune")
+		unblock()
+		result := <-pruneDone
+		mcpCheck.NoError(t, result.err)
+		mcpCheck.Equal(t, int64(5), result.n)
+		var anchorSeq int64
+		mcpCheck.NoError(t, pg.db.QueryRow(`SELECT anchor_seq FROM audit_chain_anchor WHERE id=1`).Scan(&anchorSeq))
+		var atOrBefore int
+		mcpCheck.NoError(t, pg.db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE chain_seq <= ?`, anchorSeq).Scan(&atOrBefore))
+		mcpCheck.Equal(t, 0, atOrBefore)
+		rows, err := pg.db.Query(`SELECT chain_seq, detail FROM audit_log ORDER BY chain_seq`)
+		mcpCheck.NoError(t, err)
+		defer rows.Close()
+		var seqs []int64
+		lateFound := false
+		for rows.Next() {
+			var seq int64
+			var detail string
+			mcpCheck.NoError(t, rows.Scan(&seq, &detail))
+			seqs = append(seqs, seq)
+			lateFound = lateFound || detail == "late-old"
+		}
+		mcpCheck.NoError(t, rows.Err())
+		mcpCheck.Equal(t, []int64{6, 7, 8}, seqs)
+		mcpCheck.True(t, lateFound, "late old row missing")
+		ok, broke, err := audit.VerifyChain()
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, ok && broke == 0)
+		second, err := audit.Prune(180)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, int64(0), second)
+		var remaining int
+		mcpCheck.NoError(t, pg.db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE chain_seq BETWEEN 6 AND 8`).Scan(&remaining))
+		mcpCheck.Equal(t, 3, remaining)
+		mcpCheck.NoError(t, pg.db.QueryRow(`SELECT anchor_seq FROM audit_chain_anchor WHERE id=1`).Scan(&anchorSeq))
+		mcpCheck.Equal(t, int64(5), anchorSeq)
+		ok, broke, err = audit.VerifyChain()
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, ok && broke == 0)
+	})
+	t.Run("verify", func(t *testing.T) {
+		oldPage := auditVerifyPage
+		auditVerifyPage = 2
+		t.Cleanup(func() { auditVerifyPage = oldPage })
+		audit := resetAudit(t)
+		for i := 0; i < 3; i++ {
+			mcpCheck.NoError(t, audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", At: oldAt, Detail: "old"}))
+		}
+		entered, release := make(chan struct{}), make(chan struct{})
+		var releaseOnce, pageOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		pruneAnchored := make(chan struct{}, 1)
+		audit.testHookMaint = func(stage string) {
+			switch stage {
+			case "verify.page":
+				pageOnce.Do(func() { close(entered); <-release })
+			case "prune.anchored":
+				select {
+				case pruneAnchored <- struct{}{}:
+				default:
+				}
+			}
+		}
+		verifyDone := make(chan auditOutcome, 1)
+		go func() {
+			ok, broke, err := audit.VerifyChain()
+			verifyDone <- auditOutcome{ok: ok, broke: broke, err: err}
+		}()
+		srvTestWait(t, entered, 3*time.Second, "verify did not reach its page hook")
+		appendDone := make(chan error, 1)
+		go func() {
+			appendDone <- audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", Detail: "new-during-verify"})
+		}()
+		waitCall(t, appendDone, "LogChecked waited for the blocked verify")
+		pruneErr := make(chan error, 1)
+		go func() { _, err := audit.Prune(180); pruneErr <- err }()
+		select {
+		case <-pruneAnchored:
+			t.Fatal("prune reached its anchor hook while verify held maintMu")
+		case <-time.After(100 * time.Millisecond):
+		}
+		unblock()
+		verify := <-verifyDone
+		mcpCheck.NoError(t, verify.err)
+		mcpCheck.True(t, verify.ok && verify.broke == 0)
+		mcpCheck.NoError(t, <-pruneErr)
+	})
+	t.Run("empty", func(t *testing.T) {
+		audit := resetAudit(t)
+		ok, broke, err := audit.VerifyChain()
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, ok && broke == 0)
+		for i := 0; i < 3; i++ {
+			mcpCheck.NoError(t, audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", At: oldAt, Detail: "old"}))
+		}
+		_, err = audit.Prune(180)
+		mcpCheck.NoError(t, err)
+		ok, broke, err = audit.VerifyChain()
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, ok && broke == 0)
+	})
+	t.Run("empty page", func(t *testing.T) {
+		oldPage := auditVerifyPage
+		auditVerifyPage = 2
+		t.Cleanup(func() { auditVerifyPage = oldPage })
+		audit := resetAudit(t)
+		for i := 0; i < 4; i++ {
+			mcpCheck.NoError(t, audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", Detail: "new"}))
+		}
+		entered, release := make(chan struct{}), make(chan struct{})
+		var releaseOnce, pageOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		audit.testHookMaint = func(stage string) {
+			if stage == "verify.page" {
+				pageOnce.Do(func() { close(entered); <-release })
+			}
+		}
+		verifyDone := make(chan auditOutcome, 1)
+		go func() {
+			ok, broke, err := audit.VerifyChain()
+			verifyDone <- auditOutcome{ok: ok, broke: broke, err: err}
+		}()
+		srvTestWait(t, entered, 3*time.Second, "verify did not reach its page hook")
+		_, err := pg.db.Exec(`DELETE FROM audit_log WHERE chain_seq IN (3,4)`)
+		mcpCheck.NoError(t, err)
+		unblock()
+		verify := <-verifyDone
+		mcpCheck.NoError(t, verify.err)
+		mcpCheck.True(t, verify.ok && verify.broke == 0)
+	})
 }
 
 // 注：原 TestStepUpRepoMySQL（step-up secret 加密落库 round-trip）已删——step-up TOTP 子系统退役

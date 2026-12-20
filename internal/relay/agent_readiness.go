@@ -25,10 +25,41 @@ type readinessCoordinator struct {
 	dshBalance   map[dshBalanceKey]dshBalanceEntry
 	balanceScope map[string]readinessBalanceScope
 	mu           sync.Mutex
+	stateMu      sync.Mutex
 	epochs       map[string]uint64
 	dirty        map[string]bool
 	ownerFacts   map[string]ext.AgentKeyAnswer
 	kicked       map[string]time.Time // 只读视图最近一次触发后台核实的时刻（kickReadinessRefresh 节流）
+	seq          map[string]uint64
+	memo         map[string]readinessMemo
+}
+
+type readinessMemo struct {
+	result wire.AgentReadiness
+	found  bool
+}
+
+func (c *readinessCoordinator) beginWrite(key string, mutate func()) {
+	c.stateMu.Lock()
+	if mutate != nil {
+		mutate()
+	}
+	c.seq[key]++
+	c.stateMu.Unlock()
+}
+
+func (c *readinessCoordinator) endWrite(key string, post readinessMemo, known bool) {
+	c.stateMu.Lock()
+	c.seq[key]++
+	if known {
+		if c.memo == nil {
+			c.memo = make(map[string]readinessMemo)
+		}
+		c.memo[key] = post
+	} else {
+		delete(c.memo, key)
+	}
+	c.stateMu.Unlock()
 }
 
 func readinessToolTimeout() time.Duration { return 60 * time.Second }
@@ -130,7 +161,7 @@ func newReadinessCoordinator(deps AppDeps) *readinessCoordinator {
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
 		store = mysqlReadinessStore{db: pg.db}
 	}
-	return &readinessCoordinator{store: store, waiters: newTargetReplyRouter(256, func(r wire.AgentReadiness) string { return r.CheckID }), epochs: make(map[string]uint64), dirty: make(map[string]bool), ownerFacts: make(map[string]ext.AgentKeyAnswer)}
+	return &readinessCoordinator{store: store, waiters: newTargetReplyRouter(256, func(r wire.AgentReadiness) string { return r.CheckID }), epochs: make(map[string]uint64), dirty: make(map[string]bool), ownerFacts: make(map[string]ext.AgentKeyAnswer), seq: make(map[string]uint64), memo: make(map[string]readinessMemo)}
 }
 
 func (a *App) invalidateReadiness(machine string) {
@@ -140,11 +171,18 @@ func (a *App) invalidateReadiness(machine string) {
 	key := agentRunOptionsKey(machine, "deepseek")
 	c := a.agentReadiness
 	c.mu.Lock()
-	c.epochs[key]++
-	c.dirty[key] = true
+	c.beginWrite(key, func() {
+		c.epochs[key]++
+		c.dirty[key] = true
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = c.store.Invalidate(ctx, machine, "deepseek")
+	err := c.store.Invalidate(ctx, machine, "deepseek")
 	cancel()
+	if err == nil {
+		c.endWrite(key, readinessMemo{found: false}, true)
+	} else {
+		c.endWrite(key, readinessMemo{}, false)
+	}
 	c.mu.Unlock()
 }
 
@@ -156,9 +194,17 @@ func (a *App) removeMachineReadiness(ctx context.Context, machine string) error 
 	key := agentRunOptionsKey(machine, "deepseek")
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.epochs[key]++
-	c.dirty[key] = true
-	return c.store.Delete(ctx, machine, "deepseek")
+	c.beginWrite(key, func() {
+		c.epochs[key]++
+		c.dirty[key] = true
+	})
+	err := c.store.Delete(ctx, machine, "deepseek")
+	if err == nil {
+		c.endWrite(key, readinessMemo{found: false}, true)
+	} else {
+		c.endWrite(key, readinessMemo{}, false)
+	}
+	return err
 }
 
 func (a *App) agentKeyReadinessChanged(owner string) {
@@ -366,12 +412,40 @@ func (a *App) latestAgentReadiness(ctx context.Context, machine, agent string) (
 	if isDSHVendor(agent) {
 		agent = "deepseek"
 	}
+	if readinessCacheOnly(ctx) {
+		if r := snapshotReadsFrom(ctx); r != nil {
+			return r.readiness(ctx, machine, agent)
+		}
+	}
 	c := a.agentReadiness
 	key := agentRunOptionsKey(machine, agent)
-	c.mu.Lock()
-	dirty := c.dirty[key]
-	result, found, err := c.store.Get(ctx, machine, agent)
-	c.mu.Unlock()
+	c.stateMu.Lock()
+	s1 := c.seq[key]
+	d1 := c.dirty[key]
+	m1 := c.memo[key]
+	c.stateMu.Unlock()
+	var result wire.AgentReadiness
+	var found bool
+	var err error
+	if s1%2 == 0 {
+		result, found, err = c.store.Get(ctx, machine, agent)
+	}
+	c.stateMu.Lock()
+	s2 := c.seq[key]
+	var dirty bool
+	if s1%2 == 0 && s2 == s1 {
+		dirty = d1
+		if err == nil {
+			if c.memo == nil {
+				c.memo = make(map[string]readinessMemo)
+			}
+			c.memo[key] = readinessMemo{result: result, found: found}
+		}
+	} else {
+		result, found, err = m1.result, m1.found, nil
+		dirty = true
+	}
+	c.stateMu.Unlock()
 	if err != nil {
 		return wire.AgentReadiness{}, err
 	}
@@ -431,23 +505,23 @@ func (a *App) kickReadinessRefresh(machine string) {
 	}
 	key := agentRunOptionsKey(machine, "deepseek")
 	now := time.Now()
-	c.mu.Lock()
+	c.stateMu.Lock()
 	if c.kicked == nil {
 		c.kicked = make(map[string]time.Time)
 	}
 	if last, ok := c.kicked[key]; ok && now.Sub(last) < readinessRefreshThrottle {
-		c.mu.Unlock()
+		c.stateMu.Unlock()
 		return
 	}
 	c.kicked[key] = now
-	c.mu.Unlock()
-	owner, ok, err := lookupMachineOwner(a.authn, machine)
-	if err != nil || !ok || owner == "" {
-		return
-	}
+	c.stateMu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
+		owner, ok, err := lookupMachineOwner(a.authn, machine)
+		if err != nil || !ok || owner == "" {
+			return
+		}
 		if _, err := a.checkAgentReadinessMode(ctx, owner, machine, "deepseek", readinessFull); err == nil {
 			a.broadcastFleet() // 新结果已落库：视图按它重算（这次是缓存命中，不会再触发核实）
 		}
@@ -645,15 +719,16 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 	}
 	key := agentRunOptionsKey(machine, agent)
 	balanceKey := dshBalanceKey{owner: owner, machine: machine}
-	a.agentReadiness.mu.Lock()
-	epoch := a.agentReadiness.epochs[key]
-	a.agentReadiness.mu.Unlock()
+	c := a.agentReadiness
+	c.stateMu.Lock()
+	epoch := c.epochs[key]
+	c.stateMu.Unlock()
 	save := func() (wire.AgentReadiness, error) {
 		finishReadiness(&result)
 		if mode == readinessBalanceView {
-			a.agentReadiness.mu.Lock()
-			current := a.agentReadiness.epochs[key]
-			a.agentReadiness.mu.Unlock()
+			c.stateMu.Lock()
+			current := c.epochs[key]
+			c.stateMu.Unlock()
 			if current != epoch {
 				return wire.AgentReadiness{}, errors.New("check_superseded")
 			}
@@ -661,34 +736,49 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 		}
 		storeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		a.agentReadiness.mu.Lock()
-		defer a.agentReadiness.mu.Unlock()
-		if a.agentReadiness.epochs[key] != epoch {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.stateMu.Lock()
+		current := c.epochs[key]
+		c.stateMu.Unlock()
+		if current != epoch {
 			return wire.AgentReadiness{}, errors.New("check_superseded")
 		}
-		if err := a.agentReadiness.store.Put(storeCtx, result); err != nil {
+		c.beginWrite(key, nil)
+		if err := c.store.Put(storeCtx, result); err != nil {
+			c.endWrite(key, readinessMemo{}, false)
 			return result, err
 		}
-		stored, found, err := a.agentReadiness.store.Get(storeCtx, machine, agent)
+		stored, found, err := c.store.Get(storeCtx, machine, agent)
 		if err != nil {
+			c.endWrite(key, readinessMemo{}, false)
 			return result, err
 		}
 		if !found {
+			c.endWrite(key, readinessMemo{}, false)
 			return wire.AgentReadiness{}, errors.New("check_superseded")
 		}
 		if keyBalanceOnly {
-			if err := a.agentReadiness.store.Invalidate(storeCtx, machine, agent); err != nil {
+			err := c.store.Invalidate(storeCtx, machine, agent)
+			c.stateMu.Lock()
+			c.dirty[key] = true
+			c.stateMu.Unlock()
+			if err != nil {
+				c.endWrite(key, readinessMemo{}, false)
 				return wire.AgentReadiness{}, err
 			}
-			a.agentReadiness.dirty[key] = true
+			c.endWrite(key, readinessMemo{found: false}, true)
 		} else {
-			delete(a.agentReadiness.dirty, key)
+			c.stateMu.Lock()
+			delete(c.dirty, key)
+			c.stateMu.Unlock()
 			if stored.CheckID == result.CheckID && balanceKey.source != "" {
-				if a.agentReadiness.balanceScope == nil {
-					a.agentReadiness.balanceScope = make(map[string]readinessBalanceScope)
+				if c.balanceScope == nil {
+					c.balanceScope = make(map[string]readinessBalanceScope)
 				}
-				a.agentReadiness.balanceScope[machine] = readinessBalanceScope{dshBalanceKey: balanceKey, checkID: stored.CheckID}
+				c.balanceScope[machine] = readinessBalanceScope{dshBalanceKey: balanceKey, checkID: stored.CheckID}
 			}
+			c.endWrite(key, readinessMemo{result: stored, found: true}, true)
 		}
 		return stored, nil
 	}
@@ -716,9 +806,9 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 	if plan.Version != nil {
 		balanceKey.version = *plan.Version
 	}
-	a.agentReadiness.mu.Lock()
-	epoch = a.agentReadiness.epochs[key]
-	a.agentReadiness.mu.Unlock()
+	c.stateMu.Lock()
+	epoch = c.epochs[key]
+	c.stateMu.Unlock()
 	// A0：本机密钥（Source=local）由 daemon 判 key_bound；relay 只预置 ok，回包里再采纳 daemon 的答案（R17）。
 	localKey := !keyHandled && code == "" && plan.Source == wire.AgentKeySourceLocal
 	keyBlocking := false

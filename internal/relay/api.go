@@ -624,7 +624,7 @@ func webActor(c *gin.Context) string {
 // 无主的机器、会话、审批，绝不返回他人机群。dev 逃生身份（actor==""/"web"）不过滤、返回全量。
 
 func (a *App) getFleet(c *gin.Context) {
-	c.JSON(http.StatusOK, a.projectAgentRuntimeSnapshot(a.buildFleetSnapshotFor(webActor(c)), webWantsAgentRuntime(c)))
+	c.JSON(http.StatusOK, a.buildFleetSnapshotForKeeping(nil, webActor(c), keepAllEnded, webWantsAgentRuntime(c)))
 }
 
 // sessionsForActor 返回 actor 可见（owner 匹配 / 无主机器）的会话列表。
@@ -817,7 +817,7 @@ func (a *App) finishSessionRemoval(actor string, sess Session, auditExtra string
 }
 
 func (a *App) getApprovals(c *gin.Context) {
-	c.JSON(http.StatusOK, a.buildApprovalSnapshotFor(webActor(c)))
+	c.JSON(http.StatusOK, a.buildApprovalSnapshotFor(nil, webActor(c)))
 }
 
 // reopenSession 用户主动重开一个**已终结、未删除**会话。守门：① 非 owner/scope 外 →

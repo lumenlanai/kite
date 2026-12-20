@@ -2,11 +2,26 @@ package relay
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
 )
+
+type blockingInvalidateReadinessStore struct {
+	ext.AgentReadinessStore
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func (s *blockingInvalidateReadinessStore) Invalidate(ctx context.Context, machine, agent string) error {
+	err := s.AgentReadinessStore.Invalidate(ctx, machine, agent)
+	s.once.Do(func() { close(s.entered) })
+	<-s.release
+	return err
+}
 
 // 防：机群快照在 daemon 读循环里同步组装，组装时为 DeepSeek 会话判「能不能换模型」若现场核实，
 // 就会在读循环里等那台机器回话——回话正要经同样被卡住的读循环送回来，所有机器一起收不到 pong、
@@ -68,6 +83,38 @@ func TestFleetBroadcastNeverWaitsOnExpiredDeepSeekReadiness(t *testing.T) {
 		t.Fatalf("过期的核实结果仍是最近的事实，快照应据它判出能换模型：%+v", view)
 	}
 
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	app.agentReadiness.store = &blockingInvalidateReadinessStore{
+		AgentReadinessStore: app.agentReadiness.store,
+		entered:             entered,
+		release:             release,
+	}
+	invalidated := make(chan struct{})
+	go func() { app.invalidateReadiness(machine); close(invalidated) }()
+	srvTestWait(t, entered, time.Second, "invalidateReadiness did not reach its write segment")
+	drain(web)
+	broadcastDone := make(chan struct{})
+	go func() { app.broadcastFleetNow(); close(broadcastDone) }()
+	srvTestWait(t, broadcastDone, 300*time.Millisecond, "broadcast waited on the readiness write segment")
+	available := false
+	for _, frame := range collectDaemonFrames(web) {
+		var snap fleetSnapshot
+		if frame.Type == wire.TypeFleetSnapshot && frame.Decode(&snap) == nil {
+			for _, session := range snap.Sessions {
+				if session.ID == sid && session.SwitchModel != nil && session.SwitchModel.Available {
+					available = true
+				}
+			}
+		}
+	}
+	if !available {
+		t.Fatal("broadcast during invalidation lost the pre-write readiness result")
+	}
+	unblock()
+	srvTestWait(t, invalidated, time.Second, "invalidateReadiness did not finish after release")
 	deadline := time.After(3 * time.Second)
 waitForRefresh:
 	for {
@@ -92,7 +139,7 @@ waitForRefresh:
 	}
 	dc.acpSwitchCap = false
 	session, _ := app.sessions.Get(sid)
-	if view := app.decorateSessionSwitch(session); view.SwitchModel == nil || view.SwitchModel.Available {
+	if view := app.decorateSessionSwitch(nil, session); view.SwitchModel == nil || view.SwitchModel.Available {
 		t.Fatalf("legacy DSH daemon must still need a readable catalogue: %+v", view.SwitchModel)
 	}
 	dc.acpSwitchCap = true

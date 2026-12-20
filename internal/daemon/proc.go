@@ -228,7 +228,7 @@ func (t *procTransport) Close() error {
 
 // ProcSupervisor 管理本机的 agent 会话子进程生命周期。
 type ProcSupervisor struct {
-	emitTimed               func(wire.Frame, string) emitTiming
+	emitScanned             func(scannedFrame) emitTiming
 	diagSessions            atomic.Pointer[diagSessionState]
 	convLink                *RelayLink
 	runtimeCheck            runtimeSelfCheckCounts

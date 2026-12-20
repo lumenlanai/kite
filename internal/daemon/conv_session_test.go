@@ -1255,9 +1255,9 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	sup.log = log
 	synctest.Test(t, func(t *testing.T) {
 		link := &RelayLink{log: log, send: make(chan linkItem, 1)}
-		sup.emitTimed = func(f wire.Frame, exit string) emitTiming {
+		sup.emitScanned = func(sf scannedFrame) emitTiming {
 			time.Sleep(310 * time.Millisecond) // Virtual time spent at the send boundary.
-			return link.emitTimed(f, exit)
+			return link.emitScanned(sf)
 		}
 		sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "slow-send", Limit: 60})
 		rows := logs.FilterMessage("对话快照偏慢").TakeAll()
@@ -1268,7 +1268,7 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	})
 	now := time.Now()
 	link := &RelayLink{cfg: &Config{Heartbeat: time.Hour}, log: log, send: make(chan linkItem, 3), queueNow: func() time.Time { return now }}
-	sup.emitTimed = link.emitTimed
+	sup.emitScanned = link.emitScanned
 	sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "queue-first", Limit: 60})
 	tree, _ := wire.NewFrame("file.tree.response", wire.FileTreeResponse{ReqID: "tree-after-snapshot", Root: "/home/user/work"})
 	link.emit(tree)
