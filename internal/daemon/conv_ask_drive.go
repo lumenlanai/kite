@@ -436,11 +436,38 @@ func (d *askDriver) submitReview() error {
 	if len(rev.tabs) > 0 && len(rev.tabs) != len(d.qs) || len(rev.review.items) != len(d.qs) {
 		return d.stop(wire.MenuReasonChanged, "核对页的题数对不上")
 	}
+	if rev.review.modern {
+		seen := map[string]bool{}
+		bad := len(rev.tabs) != len(d.qs)
+		for _, q := range d.qs {
+			h := askNorm(q.Header)
+			if h == "" || strings.HasSuffix(h, "…") || seen[h] {
+				bad = true
+			}
+			seen[h] = true
+		}
+		for i, tab := range rev.tabs {
+			h := askNorm(tab.header)
+			if !tab.done || h == "" || strings.HasSuffix(h, "…") || h != askNorm(d.qs[i].Header) {
+				bad = true
+			}
+		}
+		if bad {
+			return d.stop(wire.MenuReasonChanged, "review_tabs_ambiguous")
+		}
+	}
 	for i, it := range rev.review.items {
-		if !askSame(it.question, d.qs[i].Text) {
+		questionOK := askSame(it.question, d.qs[i].Text)
+		answerOK := reviewAnswerHolds(it.answer, d.qs[i], d.answers[i])
+		if rev.review.modern {
+			h := askNorm(it.question)
+			questionOK = h != "" && !strings.HasSuffix(h, "…") && h == askNorm(d.qs[i].Header)
+			answerOK = reviewAnswerHoldsModern(it.answer, d.qs[i], d.answers[i])
+		}
+		if !questionOK {
 			return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题对不上", i+1))
 		}
-		if !reviewAnswerHolds(it.answer, d.qs[i], d.answers[i]) {
+		if !answerOK {
 			return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题的答案与要交的不一致", i+1))
 		}
 	}
@@ -465,6 +492,36 @@ func reviewAnswerHolds(shown string, q wire.ConvQuestion, a wire.ConvAnswerPick)
 		return false
 	}
 	return true
+}
+
+// reviewAnswerHoldsModern：新版核对页的单选答案必须整项相同，避免「不同意」包含「同意」。
+func reviewAnswerHoldsModern(shown string, q wire.ConvQuestion, a wire.ConvAnswerPick) bool {
+	n := askNorm(shown)
+	if n == "" {
+		return false
+	}
+	if len(a.Picks) > 0 {
+		if !q.Multi {
+			if len(a.Picks) != 1 {
+				return false
+			}
+			k := a.Picks[0]
+			return k >= 0 && k < len(q.Options) && n == askNorm(q.Options[k].Label)
+		}
+		for _, k := range a.Picks {
+			if k < 0 || k >= len(q.Options) || !strings.Contains(n, askNorm(q.Options[k].Label)) {
+				return false
+			}
+		}
+		if t := normalizeMenuText(a.Text); t != "" && !strings.Contains(n, askNorm(t)) {
+			return false
+		}
+		return true
+	}
+	if t := normalizeMenuText(a.Text); t != "" {
+		return n == askNorm(t)
+	}
+	return false
 }
 
 // discuss：在当前页移到「Chat about this」行回车。这一组问题作废，对话回到输入框；终态等记录里的 clarify 结果。

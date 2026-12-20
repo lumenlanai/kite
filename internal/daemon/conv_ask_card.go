@@ -90,6 +90,8 @@ type askAttempt struct {
 type askCard struct {
 	menuID         string
 	proven         bool      // 见过「此刻真在等人」的证明
+	hookProof      bool      // 见过该提问的 AskUserQuestion 钩子事件（屏幕认不出时仍按钩子题面开卡）
+	panelSeen      bool      // 曾识别出该提问面板；识别过再离开的不再回到降级卡
 	goneSince      time.Time // 面板从屏幕上消失的起点
 	timerSet       bool      // 已为这一次消失排了去抖定时器
 	taken          bool      // 一份答案已被受理（I5）
@@ -170,6 +172,10 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 			// 临时编号换成真编号：状态原样接过来（同一张卡，不换、不重复）。
 			next := *prev
 			next.menuID = item.MenuID
+			if strings.HasPrefix(item.MenuID, "q:pending:") {
+				next.hookProof = false
+				next.panelSeen = false
+			}
 			s.ask = &next
 		} else if prev != nil {
 			s.rememberEndedLocked(prev)
@@ -181,6 +187,17 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 	}
 	if signal != nil && signal.Kind == "question" {
 		card.proven = true
+		if s.convSignalOpensQuestion(signal) {
+			match := false
+			if signal.ToolUseID != "" {
+				match = item.MenuID == convproj.QuestionMenuID(signal.ToolUseID)
+			} else if strings.HasPrefix(item.MenuID, "q:pending:") {
+				match = item.MenuID == "q:pending:"+strconv.FormatUint(signal.generation, 10)
+			}
+			if match {
+				card.hookProof = true
+			}
+		}
 	}
 	card.askQueued = item.WaitQueued
 	s.convWaitStatusLocked(!item.WaitQueued)
@@ -212,6 +229,11 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 	screen := s.askScreen()
 	vendor := s.convVendor
 	gone := askPanelGone(vendor, view)
+	panel, panelParsed := askParse(vendor, screen)
+	if panelParsed {
+		card.panelSeen = true
+	}
+	hookFallback := card.hookProof && len(item.Questions) > 0 && !panelParsed && !card.taken && !card.stopped && !card.panelSeen
 	phase, terminalOnly, drive := item.Phase, item.TerminalOnly, item.Drive
 	now := time.Now()
 	switch {
@@ -220,9 +242,14 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 			card.goneSince = now
 		}
 		if now.Sub(card.goneSince) >= convWaitGrace {
-			phase = wire.ConvPhaseLeft
-			if phase != item.Phase {
-				drive = nil
+			if hookFallback {
+				card.goneSince = time.Time{}
+				phase, terminalOnly = "", true
+			} else {
+				phase = wire.ConvPhaseLeft
+				if phase != item.Phase {
+					drive = nil
+				}
 			}
 		} else if !card.timerSet {
 			card.timerSet = true
@@ -276,17 +303,28 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 				card.unmatchedSince = time.Time{}
 				phase, terminalOnly = "", false
 			default:
-				phase = wire.ConvPhaseLoading
-				// Native question proof without a supported terminal panel must
-				// eventually offer the terminal instead of loading forever.
-				if fallback := askFallbackOf(vendor); (fallback == askFallbackLoading || (fallback == askFallbackProven && card.proven)) && s.askTerminalFallbackLocked(card, now) {
+				if hookFallback {
+					card.unmatchedSince = time.Time{}
 					phase, terminalOnly = "", true
+				} else {
+					phase = wire.ConvPhaseLoading
+					// Native question proof without a supported terminal panel must
+					// eventually offer the terminal instead of loading forever.
+					if fallback := askFallbackOf(vendor); (fallback == askFallbackLoading || (fallback == askFallbackProven && card.proven)) && s.askTerminalFallbackLocked(card, now) {
+						phase, terminalOnly = "", true
+					}
 				}
 			}
 		}
 	}
 	if phase != item.Phase || terminalOnly != item.TerminalOnly || (drive == nil) != (item.Drive == nil) {
 		s.convProj.SetQuestionView(item.MenuID, phase, drive, terminalOnly)
+		if updated, ok := s.convProj.OpenQuestionItem(); ok && updated.MenuID == item.MenuID {
+			item = updated
+		}
+	}
+	dismissible := panelParsed && panel.review == nil && panel.rowOf(askRowChat) >= 0 && !terminalOnly
+	if s.convProj.SetQuestionDismissible(item.MenuID, dismissible) {
 		if updated, ok := s.convProj.OpenQuestionItem(); ok && updated.MenuID == item.MenuID {
 			item = updated
 		}
@@ -320,7 +358,7 @@ func (s *ptySession) askTerminalFallbackLocked(card *askCard, now time.Time) boo
 func questionCardInfo(item wire.ConvItem) wire.TermQuestionCard {
 	answerable := item.State == wire.ConvWaitOpen && (item.Reply == nil || item.Reply.State == wire.ConvReplyFailed || item.Reply.State == wire.ConvReplyNotConfirmed) && len(item.Questions) > 0 && !item.TerminalOnly &&
 		(item.Phase == "" || item.Phase == wire.ConvPhaseDriving)
-	return wire.TermQuestionCard{WaitID: item.MenuID, Answerable: answerable, Dismissible: item.Dismissible && !item.WaitQueued, Queued: item.WaitQueued, Phase: item.Phase}
+	return wire.TermQuestionCard{WaitID: item.MenuID, Answerable: answerable, Dismissible: item.Dismissible && !item.WaitQueued && !item.TerminalOnly, Queued: item.WaitQueued, Phase: item.Phase}
 }
 
 // publishQuestionCardLocked 把卡状态交给 relay（M1 靠它判「这张卡能在这里答」）：按卡发一帧 term.questions，
@@ -506,6 +544,9 @@ func (s *ptySession) AnswerConv(cmd wire.ConvAnswer, expectedViewer ...uint64) w
 		return fail(wire.ConvReasonNativeGone)
 	}
 	if item.TerminalOnly || len(item.Questions) == 0 || item.Phase != "" {
+		return fail(wire.ConvReasonUnsupported)
+	}
+	if cmd.Discuss && !item.Dismissible {
 		return fail(wire.ConvReasonUnsupported)
 	}
 	if cmd.Discuss == (len(cmd.Answers) > 0) {

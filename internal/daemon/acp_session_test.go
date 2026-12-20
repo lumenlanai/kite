@@ -1026,7 +1026,16 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 	t.Setenv("KITE_ACP_FAKE_MODE", "conv_ingest")
 	t.Setenv("KITE_ACP_FAKE_TRACE", filepath.Join(dir, "trace.jsonl"))
 	cfg := &Config{Archive: true, Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}
-	p := NewProcSupervisor(t.Context(), cfg, func(wire.Frame) {}, nil, zap.NewNop())
+	snapshots := make(chan wire.ConvSnapshot, 16)
+	p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
+		var snap wire.ConvSnapshot
+		if f.Type == wire.TypeConvSnapshot && f.Decode(&snap) == nil {
+			select {
+			case snapshots <- snap:
+			default:
+			}
+		}
+	}, nil, zap.NewNop())
 	t.Cleanup(p.CloseAll)
 	blobs := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(blobs.Close)
@@ -1131,6 +1140,28 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 			t.Fatalf("ACP turn %s uploaded kinds %v and text IDs %v", turn, kinds, texts)
 		}
 		tail = cmp.Or(tail, texts[1])
+	}
+	// 已入库的对话页向电脑要尾巴：只回入库位置之后的条目，不回整窗。
+	reply(wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: sid, RequestID: "tail-1", Tail: true})
+	for got := false; !got; {
+		select {
+		case snap := <-snapshots:
+			if snap.RequestID != "tail-1" {
+				continue
+			}
+			got = true
+			through, _ := s.convStream.active()
+			if !snap.Tail || snap.Through == 0 || snap.Through != through {
+				t.Fatalf("ACP tail request answered with a full window: tail=%t through=%d acked=%d items=%d", snap.Tail, snap.Through, through, len(snap.Items))
+			}
+			for _, it := range snap.Items {
+				if it.Seq <= snap.Through {
+					t.Fatalf("ACP tail carried stored sequence %d (through %d)", it.Seq, snap.Through)
+				}
+			}
+		case <-time.After(6 * time.Second):
+			t.Fatal("no ACP tail snapshot")
+		}
 	}
 	link.onConvHelloAck([]string{"conv.store.v1"})
 	next("conv.stream.open", &open)
