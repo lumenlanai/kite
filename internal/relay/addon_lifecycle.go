@@ -667,7 +667,7 @@ func (install addonInstall) manifest() (*addon.Manifest, error) {
 }
 
 func storeAddonViews(ctx context.Context, writer mcpSQLWriter, install addonInstall, candidate addonCandidate, now int64) error {
-	if addonLocalMachine(install.Origin) != "" || len(candidate.ViewBodies) == 0 {
+	if len(candidate.ViewBodies) == 0 {
 		return nil
 	}
 	return putUIViewsTx(ctx, writer, candidate.ViewBodies, now)
