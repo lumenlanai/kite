@@ -593,7 +593,7 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 		tab1 := "  Ask  " + askActiveOpen + "测试" + askActiveClose + "   生产   Submit"
 		tab1Done := "  Ask  测试 ✔   " + askActiveOpen + "生产" + askActiveClose + "   Submit"
 		askFooter := "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"
-		body := "\n\n是否启用？\n\n  ❯ 1. 不同意\n     不行\n    2. 同意\n     行\n    4. Type something else\n\n" + askFooter + "\n"
+		body := "\n\n是否启用？\n\n  ❯ 1. 不同意\n     不行\n    2. 同意\n     行\n    3. Type something else\n\n" + askFooter + "\n"
 		p1open := tab1 + body
 		p1down := strings.Replace(strings.Replace(p1open, "  ❯ 1. 不同意", "    1. 不同意", 1), "    2. 同意", "  ❯ 2. 同意", 1)
 		p2open := tab1Done + body

@@ -324,7 +324,7 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 		}
 	}
 	dismissible := panelParsed && panel.review == nil && panel.rowOf(askRowChat) >= 0 && !terminalOnly
-	if vendor == convproj.VendorClaude && s.convProj.SetQuestionDismissible(item.MenuID, dismissible) {
+	if s.convProj.SetQuestionDismissible(item.MenuID, dismissible) {
 		if updated, ok := s.convProj.OpenQuestionItem(); ok && updated.MenuID == item.MenuID {
 			item = updated
 		}

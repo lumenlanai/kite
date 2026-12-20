@@ -437,41 +437,38 @@ func (d *askDriver) submitReview() error {
 		return d.stop(wire.MenuReasonChanged, "核对页的题数对不上")
 	}
 	if rev.review.modern {
-		if len(rev.tabs) != len(d.qs) {
-			return d.stop(wire.MenuReasonChanged, "核对页的页签对不上")
-		}
 		seen := map[string]bool{}
+		bad := len(rev.tabs) != len(d.qs)
 		for _, q := range d.qs {
 			h := askNorm(q.Header)
 			if h == "" || strings.HasSuffix(h, "…") || seen[h] {
-				return d.stop(wire.MenuReasonChanged, "核对页的题目短名不唯一")
+				bad = true
 			}
 			seen[h] = true
 		}
 		for i, tab := range rev.tabs {
 			h := askNorm(tab.header)
 			if !tab.done || h == "" || strings.HasSuffix(h, "…") || h != askNorm(d.qs[i].Header) {
-				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题的页签对不上", i+1))
+				bad = true
 			}
 		}
-		for i, it := range rev.review.items {
+		if bad {
+			return d.stop(wire.MenuReasonChanged, "review_tabs_ambiguous")
+		}
+	}
+	for i, it := range rev.review.items {
+		questionOK := askSame(it.question, d.qs[i].Text)
+		answerOK := reviewAnswerHolds(it.answer, d.qs[i], d.answers[i])
+		if rev.review.modern {
 			h := askNorm(it.question)
-			if h == "" || strings.HasSuffix(h, "…") || h != askNorm(d.qs[i].Header) {
-				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题对不上", i+1))
-			}
-			if !reviewAnswerHoldsModern(it.answer, d.qs[i], d.answers[i]) {
-				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题的答案与要交的不一致", i+1))
-			}
+			questionOK = h != "" && !strings.HasSuffix(h, "…") && h == askNorm(d.qs[i].Header)
+			answerOK = reviewAnswerHoldsModern(it.answer, d.qs[i], d.answers[i])
 		}
-	} else {
-		// 旧版核对页只核完整题干，不接受短名。
-		for i, it := range rev.review.items {
-			if !askSame(it.question, d.qs[i].Text) {
-				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题对不上", i+1))
-			}
-			if !reviewAnswerHolds(it.answer, d.qs[i], d.answers[i]) {
-				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题的答案与要交的不一致", i+1))
-			}
+		if !questionOK {
+			return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题对不上", i+1))
+		}
+		if !answerOK {
+			return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题的答案与要交的不一致", i+1))
 		}
 	}
 	if err := d.press(askKeyEnter, true, func(s string) bool { return ok(s) }); err != nil {
