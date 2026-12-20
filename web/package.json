@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "vite",
     "dev:show": "vite --mode show",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "vue-tsc --noEmit && vite build && pnpm build:apps",
+    "build:apps": "vite build -c apps/ops/vite.config.ts",
+    "build:ops-plugin": "node scripts/build-ops-plugin.mjs",
     "preview": "vite preview",
     "type-check": "vue-tsc --noEmit",
     "test:unit": "vitest run",

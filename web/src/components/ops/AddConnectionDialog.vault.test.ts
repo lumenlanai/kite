@@ -120,6 +120,10 @@ it('Cloudflare：先读数量（只发一次）→ 框里选好并允许 → 一
   expect(opsApi.activate).toHaveBeenCalledTimes(1)
   expect(opsApi.activate).toHaveBeenCalledWith('svc_pending', { keytailBindingId: BINDING })
   expect(q('ops-add-test')).not.toBeNull()
+  // 「运维」应用经 host.open 打开这个弹框，宿主靠这两个信号给应用回「有没有改动」：完成 = connected + close，应用只拿到一个布尔值
+  await vi.waitFor(() => expect(q('ops-add-done')).not.toBeNull())
+  await click(q('ops-add-done'))
+  expect([w.emitted('connected'), w.emitted('close')?.length, w.emitted('refresh')]).toEqual([[['cloudflare']], 1, undefined])
   w.unmount()
 })
 
@@ -172,6 +176,9 @@ it('智能体建议的凭据：带着编号核对一次，还可用就在行里�
   await click(q('ops-add-vault'))
   expect(hash().get('cred')).toBe('c_prod') // 预选编号只在 # 片段里
   expect(frameUrl().search).not.toContain('c_prod')
+  // 只核对、没连上就关掉：不发 connected / refresh（应用那边回 changed:false），待接入的连接被丢弃
+  await click(document.querySelector('.acd-h .acd-x:last-child'))
+  expect([w.emitted('connected'), w.emitted('refresh'), w.emitted('close')?.length]).toEqual([undefined, undefined, 1])
   w.unmount()
 
   document.body.innerHTML = ''

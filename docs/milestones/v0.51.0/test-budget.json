@@ -34,5 +34,17 @@
     "functions": 1,
     "lines": 1004,
     "linesNote": "D-APP1 后端（v2）：新 TestAppViewSandbox 140（含跨账号 open/calls/state）；TestManifestContract +100（含 resourceAction 与 risk 对应）；TestAddonSignatureAndRevocation +40；TestOpsCallConfirmRunsOnce +90（两条路同键重放、含已结清）、TestOpsCallsRecordEveryOutcome +50（核心读不入表、未声明审计）、TestOpsPolicyGatesAgents +70（第三方 category:ops 不展开、agent 判定）；TestAddonLifecycleStates +100（私有存储与团队两账号 70、本机来源 30）；TestUIPrefsFocusSharedBetweenWebAndAgent +30；TestAgentWalkthroughViaMCP +80；TestMCPToolNamesContract +20；TestLocalAddonCredentialStaysInMemory +70（视图元数据、纯界面取视图、保留名单、旧 daemon 不发帧）；TestContractSuiteAgainstFixture +40；R1（CR1/CR2 返工）：净增 174 行（相对 614078b），全部加在既有测试函数内，未新增测试函数。"
+  },
+  "APPF": {
+    "functions": 0,
+    "lines": 870,
+    "linesNote": "D-APP1 网页（v2）：AppHostView.test.ts 新 1 组 6 例 240（含端口通道与二次 load）；kite-app-ui 新 1 组 5 例 160；SettingsPlugins +55；createKiteApp +25；home.test +20；routeRegistry +15；OpsApp.test.ts 搬迁并重写净增 +60；AddConnectionDialog.vault.test +30；DecisionCard.choices / McpServicesPanel 地址断言 ±0；视觉门 app-host-geometry 250（含侧栏一致与主题切换）与 CI 登记",
+    "frontend": {
+      "groups": 2,
+      "cases": 11
+    },
+    "gateScripts": {
+      "web/e2e/app-host-geometry.mjs": 250
+    }
   }
 }

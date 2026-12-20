@@ -8,6 +8,7 @@ import { dismissToast, useToasts } from '../../composables/useToast'
 import { installTestAuth } from '../../test/auth.fixture'
 import { config } from '../../api/config'
 import { pluginsLink } from '../plugins/pluginsLink'
+import { useUiModeStore } from '../../stores/uiMode'
 import { pluginsApi, PluginUpdateChangedError, type PluginView } from '../../api/plugins'
 
 // 判据 C23（界面）+ C26（网页）+ C27（网页）：设置 · 插件。走真实的 REST 客户端与真实的设置弹框，只在 fetch 这一层换成假服务端
@@ -104,7 +105,7 @@ const tabs = () => $$(`${tid('plugins-tabs')} [role="tab"]`)
 const clickTab = async (i: number) => { tabs()[i]!.dispatchEvent(new MouseEvent('click', { bubbles: true })); await wait() }
 const selectedTab = () => tabs().find((x) => x.getAttribute('aria-selected') === 'true')?.textContent?.trim() ?? ''
 const groupIds = () => $$('[data-testid^="plugins-group-"]').map((x) => x.getAttribute('data-testid'))
-const rows = (group: string) => $$(`${tid(`plugins-group-${group}`)} [data-testid^="plugins-row-"]`).filter((x) => !x.getAttribute('data-testid')!.startsWith('plugins-row-more')).map((x) => x.getAttribute('data-testid')!.replace('plugins-row-', ''))
+const rows = (group: string) => $$(`${tid(`plugins-group-${group}`)} [data-testid^="plugins-row-"]`).filter((x) => !/^plugins-row-(more|open)-/.test(x.getAttribute('data-testid')!)).map((x) => x.getAttribute('data-testid')!.replace('plugins-row-', ''))
 const INTERNAL = /__|MCP|Skill|mcp_|ad_|skill_|svc_/
 const toasts = () => useToasts().items.value.map((x) => x.message)
 
@@ -123,6 +124,7 @@ beforeEach(() => {
   for (const x of useToasts().items.value) dismissToast(x.id)
   store = [
     base({ installId: 'ad_a', name: 'alpha', displayName: lt('甲云', 'Cloud A'), category: 'ops', serviceId: 'svc_a', iconSha256: 'sha-a', permissions: { tools: [], hosts: [], runOptions: [] } }),
+    base({ installId: 'ad_ops', name: 'ops', displayName: lt('运维', 'Ops'), category: 'ops', source: 'builtin', app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' } }),
     base({ installId: 'ad_nb', name: 'nb', displayName: lt('丁登录', 'Login D'), category: 'product', credentialState: 'expired', credentialLabel: lt('丁账号') }),
     base({
       installId: 'svc_mine', kind: 'custom_tools', name: 'mine', displayName: lt('我的服务', 'My service'), source: 'custom', serviceId: 'svc_mine', category: 'other',
@@ -150,7 +152,7 @@ afterEach(() => {
 it('设置 · 插件：入口、两个页签、目录请求、图标、从地址安装、已下载分节、流程不叠弹框、卸载、自建说明与只读项', async () => {
   const { default: SettingsDialog } = await import('./SettingsDialog.vue')
   const { useSettingsUiStore } = await import('../../stores/settingsUi')
-  const router = createRouter({ history: createMemoryHistory(), routes: ['/', '/ops', '/trust'].map((path) => ({ path, component: { template: '<div />' } })) })
+  const router = createRouter({ history: createMemoryHistory(), routes: ['/', '/apps/ops', '/trust'].map((path) => ({ path, component: { template: '<div />' } })) })
   await router.push('/')
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -171,6 +173,7 @@ it('设置 · 插件：入口、两个页签、目录请求、图标、从地址
   expect(selectedTab()).toBe('全部')
   expect(catalogReqs().sort()).toEqual(['?category=ops', '?category=other', '?category=product'])
   expect(['ops', 'product', 'other'].map((k) => !!$(tid(`plugins-sec-${k}`)))).toEqual([true, true, true])
+  expect($(tid('plugins-sec-product'))!.textContent).toContain('生态产品')
   const FIND_STATE = /^plugins-find-(url|results|failed|loading)$/
 const findItems = (root: string) => $$(`${root} [data-testid^="plugins-find-"]`).map((x) => x.getAttribute('data-testid')!).filter((x) => !FIND_STATE.test(x) && !x.startsWith('plugins-find-add-')).map((x) => x.replace('plugins-find-', ''))
 const opsItems = () => findItems(tid('plugins-sec-ops'))
@@ -254,10 +257,25 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
 
   // ── 「已下载」：需要你处理的单列最上一节且不再出现在形态节里；三种形态按节列出；页签旁的数字等于「需要你处理」的项数 ──
   await clickTab(1)
-  expect(groupIds()).toEqual(['plugins-group-need', 'plugins-group-package', 'plugins-group-custom_tools', 'plugins-group-custom_guide'])
-  expect([rows('need'), rows('package'), rows('custom_tools'), rows('custom_guide')]).toEqual([['ad_nb'], ['ad_a'], ['svc_mine'], ['sk_g', 'sk_h', 'sk_ro']])
+  expect(groupIds()).toEqual(['plugins-group-need', 'plugins-group-app', 'plugins-group-package', 'plugins-group-custom_tools', 'plugins-group-custom_guide'])
+  expect([rows('need'), rows('app'), rows('package'), rows('custom_tools'), rows('custom_guide')]).toEqual([['ad_nb'], ['ad_ops'], ['ad_a'], ['svc_mine'], ['sk_g', 'sk_h', 'sk_ro']])
   expect(tabs()[1]!.textContent!.replace(/\s/g, '')).toBe('已下载1')
   expect(pane().textContent).not.toMatch(INTERNAL)
+
+  // ── 应用：单独一组、行上有「应用」标；详情的「在顶栏」三个动作只经账号偏好保存，保存结果是浮层、不挤动页面 ──
+  expect($(`${tid('plugins-row-ad_ops')} .pvo-app`)!.textContent).toBe('应用')
+  const saveNav = vi.spyOn(useUiModeStore(), 'saveAppNav').mockResolvedValue(true)
+  await click(tid('plugins-row-ad_ops'))
+  expect($(tid('plugin-app-badge'))!.textContent).toBe('应用')
+  const navCard = $(tid('plugin-app-nav'))!
+  const navShape = navCard.querySelectorAll('*').length
+  await click(tid('plugin-nav-home'))
+  await click(tid('plugin-nav-toggle'))
+  expect(saveNav.mock.calls.map(([n]) => n)).toEqual([{ order: ['ops'], hidden: [], home: 'ops' }, { order: ['ops'], hidden: ['ops'], home: '' }])
+  expect([toasts(), navCard.querySelectorAll('*').length]).toEqual([['已更新顶栏', '已更新顶栏'], navShape])
+  for (const x of useToasts().items.value) dismissToast(x.id)
+  await click(tid('plugin-back'))
+  expect(selectedTab().replace(/\s|\d/g, '')).toBe('已下载')
 
   // 「⋮」停用一项：它仍在原节、原位置（节在读取时定下）；提示渲染在浮层容器里，各节子节点数与顺序不变
   const shapeOf = () => $$('[data-testid^="plugins-group-"]').map((g) => `${g.getAttribute('data-testid')}:${[...g.querySelectorAll('[data-testid^="plugins-row-"]')].map((x) => x.getAttribute('data-testid')).join(',')}:${g.children.length}`)
@@ -299,7 +317,7 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   // 运维类插件详情有「去运维页」，导航到 /ops?service=<serviceId>；非运维类没有这一行
   expect($(tid('plugin-ops-row'))).not.toBeNull()
   await click(tid('plugin-go-ops'))
-  expect(router.currentRoute.value.fullPath).toBe('/ops?service=svc_a')
+  expect(router.currentRoute.value.fullPath).toBe('/apps/ops?service=svc_a')
   await router.push('/?settings=plugins&plugin=svc_mine&focus=egress')
   ui.openAt('plugins')
   await wait()
@@ -361,6 +379,10 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   locale.value = 'en'
   await wait()
   expect(pane().textContent!.replace(/甲云|我的服务|发版说明|值班说明|别人写的说明|平台组|发版前|值班时|任何时候/g, '')).not.toMatch(/[一-鿿]/)
+
+  // 应用行的「打开」：关掉设置、去 /apps/{名字}
+  await click(tid('plugins-row-open-ad_ops'))
+  expect(router.currentRoute.value.path).toBe('/apps/ops')
 
   // 第三方更新：先检查一次更新拿确认哈希，再带着它提交；新版本在这之间又换了，就不提交，带回最新内容。
   const third = base({ installId: 'ad_t', name: 'third', source: 'third_party', availableVersion: '1.1.0' })

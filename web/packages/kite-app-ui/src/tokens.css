@@ -1,0 +1,97 @@
+/* 云鸢应用界面令牌。
+   只定义 --k-* 别名；值一律写成 var(<MCP Apps 标准变量>, <云鸢默认值>)：
+   宿主经 hostContext.styles.variables 给了标准变量就取宿主的值，没给（单独预览、别的宿主只给一部分）就落到默认值。
+   应用与组件只认 --k-* 或标准变量，不认云鸢私有变量名。深浅两套默认值取自云鸢当前主题。
+
+   标准变量的用法约定（宿主映射表按此填值）：
+   背景 primary=页面底 / secondary=卡片面 / tertiary=悬停与凹陷面；info/success/warning/danger=对应语气的浅底
+   文字 primary/secondary/tertiary=正文/次要/弱化；inverse=压在实心色块上的反白；info/success/warning/danger=语气文字色
+   边框 primary=实线 / secondary=虚线；info=强调描边；warning/danger/success=语气描边
+   焦点环 primary=强调色加深（选中项文字）/ secondary=焦点环 / info,success,warning,danger=对应语气的实心色（圆点、色块） */
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --k-bg: var(--color-background-primary, #F4F7FA);
+  --k-surface: var(--color-background-secondary, #FFFFFF);
+  --k-surface-2: var(--color-background-tertiary, #EDF2F7);
+  --k-text: var(--color-text-primary, #18222E);
+  --k-text-2: var(--color-text-secondary, #46566A);
+  --k-text-3: var(--color-text-tertiary, #8A99A8);
+  --k-on-accent: var(--color-text-inverse, #FFFFFF);
+  --k-line: var(--color-border-primary, #DCE5EE);
+  --k-line-2: var(--color-border-secondary, #E7EDF3);
+  --k-accent: var(--color-text-info, #2F7CC2);
+  --k-accent-bg: var(--color-background-info, #EAF2FA);
+  --k-accent-soft: var(--color-border-info, #9FC0DF);
+  --k-accent-solid: var(--color-ring-info, #2F7CC2);
+  --k-accent-strong: var(--color-ring-primary, #2A70B2);
+  --k-ring: var(--color-ring-secondary, rgba(47, 124, 194, .42));
+  --k-ok: var(--color-text-success, #3E9E84);
+  --k-ok-bg: var(--color-background-success, #E9F5F1);
+  --k-ok-line: var(--color-border-success, #3E9E84);
+  --k-ok-solid: var(--color-ring-success, #3E9E84);
+  --k-warn: var(--color-text-warning, #9A6A16);
+  --k-warn-bg: var(--color-background-warning, #FBF3E4);
+  --k-warn-line: var(--color-border-warning, #ECD7A8);
+  --k-warn-solid: var(--color-ring-warning, #E0A23C);
+  --k-bad: var(--color-text-danger, #CF5A45);
+  --k-bad-bg: var(--color-background-danger, #FCF1EF);
+  --k-bad-line: var(--color-border-danger, #CF5A45);
+  --k-bad-solid: var(--color-ring-danger, #CF5A45);
+  --k-scrim: rgba(24, 34, 46, .32);
+  --k-scrollbar: 70, 86, 106;
+  --k-shadow-sm: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, .06), 0 1px 2px rgba(0, 0, 0, .04));
+  --k-shadow-lg: var(--shadow-lg, 0 24px 60px -16px rgba(24, 34, 46, .45));
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --k-bg: var(--color-background-primary, #121A26);
+  --k-surface: var(--color-background-secondary, #19232F);
+  --k-surface-2: var(--color-background-tertiary, #22303E);
+  --k-text: var(--color-text-primary, #E3EAF2);
+  --k-text-2: var(--color-text-secondary, #A7B7C7);
+  --k-text-3: var(--color-text-tertiary, #8A9AAA);
+  --k-on-accent: var(--color-text-inverse, #FFFFFF);
+  --k-line: var(--color-border-primary, #2E3D4D);
+  --k-line-2: var(--color-border-secondary, #26323F);
+  --k-accent: var(--color-text-info, #6BA9DF);
+  --k-accent-bg: var(--color-background-info, #17293B);
+  --k-accent-soft: var(--color-border-info, #3E6E9B);
+  --k-accent-solid: var(--color-ring-info, #2F7CC2);
+  --k-accent-strong: var(--color-ring-primary, #3A8AD0);
+  --k-ring: var(--color-ring-secondary, rgba(107, 169, 223, .55));
+  --k-ok: var(--color-text-success, #4FB79A);
+  --k-ok-bg: var(--color-background-success, #16302A);
+  --k-ok-line: var(--color-border-success, #3E9E84);
+  --k-ok-solid: var(--color-ring-success, #3E9E84);
+  --k-warn: var(--color-text-warning, #E8BC6A);
+  --k-warn-bg: var(--color-background-warning, #2C2416);
+  --k-warn-line: var(--color-border-warning, #4A3D22);
+  --k-warn-solid: var(--color-ring-warning, #E0A23C);
+  --k-bad: var(--color-text-danger, #E27059);
+  --k-bad-bg: var(--color-background-danger, #2E1C18);
+  --k-bad-line: var(--color-border-danger, #CF5A45);
+  --k-bad-solid: var(--color-ring-danger, #CF5A45);
+  --k-scrim: rgba(0, 0, 0, .5);
+  --k-scrollbar: 150, 168, 188;
+  --k-shadow-sm: var(--shadow-sm, 0 12px 32px -12px rgba(0, 0, 0, .55));
+  --k-shadow-lg: var(--shadow-lg, 0 24px 60px -16px rgba(0, 0, 0, .6));
+}
+:root {
+  --k-font: var(--font-sans, "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", Inter, system-ui, sans-serif);
+  --k-mono: var(--font-mono, "JetBrains Mono", "Fira Code", "Noto Sans Mono CJK SC", Menlo, Consolas, monospace);
+  --k-r-xs: var(--border-radius-xs, 6px);
+  --k-r-sm: var(--border-radius-sm, 8px);
+  --k-r-md: var(--border-radius-md, 12px);
+  --k-r-lg: var(--border-radius-lg, 14px);
+  --k-r-full: var(--border-radius-full, 999px);
+  --k-bw: var(--border-width-regular, 1px);
+  /* 间距：4 的倍数 */
+  --k-s-1: 4px; --k-s-2: 8px; --k-s-3: 12px; --k-s-4: 16px; --k-s-5: 20px; --k-s-6: 24px;
+  /* 字号阶：12 / 13 / 15 / 18（左栏分组与副行沿用工作台的 11 / 11.5，视觉与「安全」页侧栏逐项一致） */
+  --k-fs-xs: 12px; --k-fs-sm: 13px; --k-fs-md: 15px; --k-fs-lg: 18px;
+  --k-ease-out: cubic-bezier(.22, 1, .36, 1);
+  --k-ease-spring: cubic-bezier(.34, 1.62, .5, 1);
+  --k-z-dialog: 90;
+  --k-z-toast: 200;
+}

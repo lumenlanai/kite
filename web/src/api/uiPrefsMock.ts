@@ -55,7 +55,7 @@ export const mockUiPrefs = {
         const { UiPrefsApiError } = await import('./uiPrefs')
         throw new UiPrefsApiError('ui_prefs_conflict', 409, { ...cur })
       }
-      if (body.uiMode === undefined && body.locale === undefined && body.focus === undefined && body.createRunOn === undefined && body.createOwnAsk === undefined) {
+      if (body.uiMode === undefined && body.locale === undefined && body.focus === undefined && body.createRunOn === undefined && body.createOwnAsk === undefined && body.appNav === undefined) {
         const { UiPrefsApiError } = await import('./uiPrefs')
         throw new UiPrefsApiError('invalid_arguments', 400)
       }
@@ -68,9 +68,10 @@ export const mockUiPrefs = {
       const nextFocus: Focus | null = body.focus ?? cur.focus ?? null
       const nextRunOn = body.createRunOn ?? cur.createRunOn ?? null
       const nextAsk = body.createOwnAsk ?? cur.createOwnAsk ?? null
+      const nextNav = body.appNav ?? cur.appNav ?? null
       // 与服务端一致：值与现值相同时不加版本。
-      if (nextMode !== cur.uiMode || nextLocale !== (cur.locale ?? null) || nextFocus !== (cur.focus ?? null) || nextRunOn !== (cur.createRunOn ?? null) || nextAsk !== (cur.createOwnAsk ?? null)) {
-        write({ uiMode: nextMode, locale: nextLocale, focus: nextFocus, createRunOn: nextRunOn, createOwnAsk: nextAsk, revision: cur.revision + 1, setBy: 'user', updatedAt: new Date().toISOString() })
+      if (nextMode !== cur.uiMode || nextLocale !== (cur.locale ?? null) || nextFocus !== (cur.focus ?? null) || nextRunOn !== (cur.createRunOn ?? null) || nextAsk !== (cur.createOwnAsk ?? null) || JSON.stringify(nextNav) !== JSON.stringify(cur.appNav ?? null)) {
+        write({ uiMode: nextMode, locale: nextLocale, focus: nextFocus, createRunOn: nextRunOn, createOwnAsk: nextAsk, appNav: nextNav, revision: cur.revision + 1, setBy: 'user', updatedAt: new Date().toISOString() })
       }
     }
     // 首次读也落一份，之后刷新沿用这一份，不再随 URL 参数变。

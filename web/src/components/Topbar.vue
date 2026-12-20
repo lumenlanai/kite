@@ -26,7 +26,8 @@ import { useInboxCount, useWaitingCount } from '../composables/useWaitingCount'
 import { useRouteDialogsStore } from '../stores/routeDialogs'
 import { SURFACE, surfaceComponent, topbarEntryVisible } from '@lumenlanai/kite-web/surface'
 import { topNavHook, type TopNavItem } from '@lumenlanai/kite-web/hooks'
-import { OPS_AFTER, OPS_NAV_KEY, OPS_PATH } from './ops/opsEntry'
+import { useAppsStore } from '../stores/apps'
+import AppNavDialog from './AppNavDialog.vue'
 
 const fleet = useFleetStore()
 const conn = useConnStore()
@@ -85,7 +86,7 @@ type NavItem = TopNavItem
 // 插件可以在同一份导航上过滤、改名、追加（团队版：按版本收页、按角色多一格「团队」；公网版：按需补上「发布」「密钥」）；没有插件改写时原样。
 const topNav = topNavHook()
 const showTop = (name: string) => topbarEntryVisible(name)
-const cloudNavItems = computed<NavItem[]>(() => withOpsEntry([
+const cloudNavItems = computed<NavItem[]>(() => [
   {
     to: '/actions', label: t('topbar.tab.actions'), match: ['/actions'], testid: 'nav-actions',
     badge: actionWaiting.value > 0 ? { text: actionBadge.value, testid: 'actions-badge' } : undefined,
@@ -102,18 +103,18 @@ const cloudNavItems = computed<NavItem[]>(() => withOpsEntry([
   { to: '/storage', label: t('topbar.tab.storage'), match: ['/storage'], testid: 'nav-storage' },
   { to: '/devices', label: t('devices.title'), match: ['/devices'], testid: 'nav-devices', tour: 'nav-fleet' },
   { to: '/trust', label: t('topbar.tab.security'), match: ['/trust', '/authz', '/audit'], testid: 'nav-authz', tour: 'nav-authz' }, // retired-path-ok: 旧地址窄屏整页仍归「安全」标签高亮（legacyRedirects.ts）
-]))
-// 「运维」入口：这个部署开了运维才有，紧跟在 OPS_AFTER 那一格后面（名字与位置集中在 components/ops/opsEntry.ts）。
-function withOpsEntry(items: NavItem[]): NavItem[] {
-  if (!webCaps.ops) return items
-  return items.flatMap((it) => (it.to === OPS_AFTER ? [it, { to: OPS_PATH, label: t(OPS_NAV_KEY), match: [OPS_PATH], testid: 'nav-ops' }] : [it]))
-}
+])
+// 应用（带界面的插件，含自带的「运维」）排在核心各页之后、一道细分隔线隔开，按账号偏好显示与排序；放不下时从最后一个应用起收进「更多」。
+const appsStore = useAppsStore()
+const appItems = computed<NavItem[]>(() => appsStore.navApps.map((a) => ({ to: `/apps/${a.name}`, label: a.title, match: [`/apps/${a.name}`], testid: `nav-app-${a.name}` })))
+const firstAppTo = computed(() => appItems.value[0]?.to ?? '')
+const navAdjustOpen = ref(false)
 // 只列这个版本里确实有的页面：地址落在兜底路由上（没有插件登记这一页，例如个人版的邮件 / 项目 / 存储）就不出这一格。
 const router = useRouter()
 const pageRegistered = (to: string) => router.resolve(to).matched.some((r) => r.path !== '/:pathMatch(.*)*')
 // 「自动化」入口：relay 声明了能力位 bots.v1（网页特性里的 bots）才有。
 const baseNavItems = computed(() => cloudNavItems.value.filter((it) => pageRegistered(it.to) && (it.to !== '/automations' || webCaps.bots)))
-const navItems = computed<NavItem[]>(() => (topNav ? topNav.items(baseNavItems.value) : baseNavItems.value))
+const navItems = computed<NavItem[]>(() => [...(topNav ? topNav.items(baseNavItems.value) : baseNavItems.value), ...appItems.value])
 const pathOn = (prefixes: string[]) => prefixes.some((p) => route.path === p || route.path.startsWith(p + '/'))
 const isNavOn = (it: NavItem) => pathOn(it.match)
 // 厂商筛选只管设备（机器）页，别的页放着它是误导。
@@ -169,7 +170,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => navResize?.disconnect())
 // 角标数字、语言会改格子宽度；换页要把选中块挪到新格子，并收起「更多」。
-watch([actionWaiting, locale, () => topNav?.key()], () => void fitNav())
+watch([actionWaiting, locale, () => topNav?.key(), () => appItems.value.map((a) => `${a.to}:${a.label}`).join('|')], () => void fitNav())
 watch(() => route.path, () => {
   moreOpen.value = false
   void nextTick(placeNavInd)
@@ -183,6 +184,7 @@ onMounted(() => {
     void decisions.load()
     // 通知中心等入口按这个部署提供什么来显示：先问一次能力位（没问到就按「有」，入口不闪退）。
     void webCaps.load()
+    void appsStore.load()
   }
 })
 
@@ -300,7 +302,7 @@ function toggleMore() {
         v-for="it in navItems"
         :key="it.to"
         :to="it.to"
-        :class="{ on: isNavOn(it), 'nav-authz': !!it.badge, 'nav-hidden': hiddenNav.includes(it.to) }"
+        :class="{ on: isNavOn(it), 'nav-authz': !!it.badge, 'nav-hidden': hiddenNav.includes(it.to), 'nav-app-first': it.to === firstAppTo }"
         :data-tour="it.tour"
         :data-testid="it.testid"
       >
@@ -317,10 +319,12 @@ function toggleMore() {
               {{ it.label }}
               <span v-if="it.badge" class="nav-badge">{{ it.badge.text }}</span>
             </router-link>
+            <button v-if="appsStore.apps.length" type="button" class="nav-more-adjust" role="menuitem" data-testid="nav-more-adjust" @click="moreOpen = false; navAdjustOpen = true">{{ t('apps.nav.adjust') }}</button>
           </div>
         </AnchoredPopover>
       </div>
     </nav>
+    <AppNavDialog v-if="navAdjustOpen" @close="navAdjustOpen = false" />
     <div class="top-right">
       <!-- 手机应用下载入口（位置由 owner 在指定为「全部厂商」左边）：
            把活派出去之后，「有人在等你回复」那一刻往往发生在用户离开电脑之后——
@@ -480,6 +484,11 @@ function toggleMore() {
   transition: transform 0.52s cubic-bezier(0.34, 1.62, 0.5, 1), width 0.4s cubic-bezier(0.34, 1.4, 0.6, 1), opacity 0.2s;
 }
 .nav-more { position: relative; flex: none; }
+/* 核心各页与应用之间一道细分隔线（挂在第一个应用的左缘，不另占格位） */
+.nav-tabs a.nav-app-first { margin-left: 9px; }
+.nav-tabs a.nav-app-first::before { content: ''; position: absolute; left: -6px; top: 25%; bottom: 25%; width: 1px; background: var(--line); }
+.nav-more-adjust { display: block; width: 100%; margin-top: 4px; padding: 7px 10px; border: 0; border-top: 1px solid var(--line-2); border-radius: 0 0 7px 7px; background: none; color: var(--ink-2); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.nav-more-adjust:hover { background: var(--paper-3); color: var(--ink); }
 .nav-more-btn {
   display: flex;
   align-items: center;

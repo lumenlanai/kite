@@ -1,0 +1,300 @@
+<script setup lang="ts">
+// /apps/{名字}/{子路径}?{参数}：应用页。顶栏是云鸢自己的，下面整块是应用的界面（不透明源的沙箱框架）。
+// 凭一次性地址取界面，握手后换成专属端口通道（见 apps/appBridge.ts）；应用要做需要你同意的事时，确认卡由宿主画在应用区上方；
+// 应用离开云鸢、没有响应、停用、取不到时，应用区换成一句说明与一个按钮（替换内容本身，不插进文档流）。
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { locale, t, type MessageKey } from '../i18n'
+import { toast } from '../composables/useToast'
+import { appsApi, appViewSrc, AppApiError } from '../api/apps'
+import { useAppsStore } from '../stores/apps'
+import { useDecisionsStore } from '../stores/decisions'
+import { useThemeStore } from '../stores/theme'
+import { pluginsLink } from '../components/plugins/pluginsLink'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import AppConfirmLayer from '../apps/AppConfirmLayer.vue'
+import AppHostDialogs from '../apps/AppHostDialogs.vue'
+import { createAppBridge, type AppBridge, type BridgeStatus, type ConfirmOutcome } from '../apps/appBridge'
+import { hostStyleVariables, readDocumentThemeVar } from '../apps/hostStyles'
+import { useHostOpen } from '../apps/hostOpen'
+import { APP_ERROR_CODES, type OpsNeedsConfirmation } from '../wire/apps'
+import { lt } from '../util/opsFormat'
+
+type Block = 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left'
+
+const route = useRoute()
+const router = useRouter()
+const apps = useAppsStore()
+const theme = useThemeStore()
+const decisions = useDecisionsStore()
+
+const name = computed(() => String(route.params.name ?? ''))
+const rest = computed(() => {
+  const r = route.params.rest
+  return (Array.isArray(r) ? r.join('/') : String(r ?? '')).replace(/^\/+/, '')
+})
+const app = computed(() => apps.byName(name.value))
+const block = ref<Block | null>(null)
+const opened = ref(false)
+const src = ref('')
+const frameKey = ref(0)
+const frameEl = ref<HTMLIFrameElement | null>(null)
+const stageEl = ref<HTMLElement | null>(null)
+const ready = ref(false)
+const openedVersion = ref('')
+let bridge: AppBridge | null = null
+let retriedTicket = false
+let openSeq = 0
+
+// ── 确认卡（状态先声明：打开流程里会清掉它）──
+interface Card { decision: OpsNeedsConfirmation; resolve: (o: ConfirmOutcome) => void }
+const card = shallowRef<Card | null>(null)
+let cardSeen = false
+let cardPoll: ReturnType<typeof setInterval> | undefined
+
+const machine = computed(() => app.value?.needsMachine ?? '')
+const third = computed(() => app.value?.source === 'third_party')
+
+function here() {
+  const q: Record<string, string> = {}
+  for (const [k, v] of Object.entries(route.query)) if (typeof v === 'string') q[k] = v
+  return { path: route.path, query: q }
+}
+const hostOpen = useHostOpen({ push: (to) => void router.push(to), here })
+
+function teardown() {
+  bridge?.dispose()
+  bridge = null
+  ready.value = false
+  src.value = ''
+  card.value = null
+}
+
+async function open() {
+  const mine = ++openSeq
+  teardown()
+  block.value = null
+  opened.value = false
+  await apps.load()
+  if (mine !== openSeq) return
+  const a = app.value
+  if (!a) { block.value = 'missing'; return }
+  if (a.state === 'disabled' || a.state === 'revoked') { block.value = 'disabled'; return }
+  const entry = a.plugin.app?.entry
+  try {
+    const ticket = await appsApi.openView(a.installId, entry ?? '')
+    if (mine !== openSeq) return
+    openedVersion.value = ticket.version
+    src.value = appViewSrc(ticket)
+    frameKey.value++
+    opened.value = true
+  } catch (e) {
+    if (mine !== openSeq) return
+    const code = e instanceof AppApiError ? e.code : ''
+    block.value = code === APP_ERROR_CODES.disabled ? 'disabled'
+      : code === APP_ERROR_CODES.notFound ? 'missing'
+      : code === APP_ERROR_CODES.machineOffline ? 'offline'
+      : code === APP_ERROR_CODES.machineUpdateRequired ? 'oldMachine'
+      : code === APP_ERROR_CODES.packageMissing ? 'packageMissing'
+      : 'broken'
+  }
+}
+watch(name, () => { retriedTicket = false; void open() }, { immediate: true })
+
+// ── 通道 ──
+const ERR_KEYS: Record<string, MessageKey> = {
+  invalid_params: 'apps.err.invalid_params',
+  method_not_found: 'apps.err.method_not_found',
+  ops_call_rejected: 'apps.err.ops_call_rejected',
+  decision_deferred: 'apps.err.decision_deferred',
+  app_tool_undeclared: 'apps.err.app_tool_undeclared',
+  app_not_allowed: 'apps.err.app_not_allowed',
+  ops_not_allowed: 'apps.err.ops_not_allowed',
+  app_unavailable: 'apps.err.app_unavailable',
+  app_not_found: 'apps.err.app_unavailable',
+  app_disabled: 'apps.err.app_unavailable',
+  app_busy: 'apps.err.app_busy',
+  ops_call_expired: 'apps.err.ops_call_expired',
+  app_call_in_progress: 'apps.err.app_call_in_progress',
+  app_rate_limited: 'apps.err.app_rate_limited',
+  app_state_too_large: 'apps.err.app_state_too_large',
+  app_state_rate_limited: 'apps.err.app_state_rate_limited',
+}
+const errorText = (code: string) => t(ERR_KEYS[code] ?? 'apps.err.generic')
+
+function context() {
+  const query: Record<string, string> = {}
+  for (const [k, v] of Object.entries(route.query)) if (typeof v === 'string') query[k] = v
+  const f = frameEl.value
+  return {
+    theme: theme.resolved,
+    locale: locale.value === 'en' ? ('en-US' as const) : ('zh-CN' as const),
+    variables: hostStyleVariables(readDocumentThemeVar),
+    route: { path: `/${rest.value}`, query },
+    size: { width: f?.clientWidth ?? 0, height: f?.clientHeight ?? 0 },
+  }
+}
+
+function onStatus(status: BridgeStatus) {
+  if (status === 'ready') { ready.value = true; return }
+  card.value = null
+  // 取到的界面没握手（多半是票刚好失效）：自动重换一次票；再失败才说没有响应。
+  if (status === 'no_response' && !retriedTicket) { retriedTicket = true; void open(); return }
+  block.value = status === 'left' ? 'left' : 'noResponse'
+}
+
+function attach(el: HTMLIFrameElement | null) {
+  bridge?.dispose()
+  bridge = null
+  const a = app.value
+  if (!el || !a) return
+  bridge = createAppBridge({
+    frame: el,
+    installId: a.installId,
+    view: a.plugin.app?.entry ?? '',
+    builtin: a.source === 'builtin',
+    api: appsApi,
+    hostVersion: __APP_VERSION__,
+    context,
+    tools: () => (a.plugin.permissions.tools ?? []).map((tool) => ({ name: tool.name, description: lt(tool.label) })),
+    confirm,
+    navigate: (path, query, replace) => {
+      const to = { path: `/apps/${a.name}${path === '/' ? '' : path}`, query }
+      void (replace ? router.replace(to) : router.push(to))
+    },
+    hostOpen: (target, params) => hostOpen.open(target, params),
+    openLink,
+    errorText,
+    onStatus,
+  })
+}
+watch(frameEl, (el) => attach(el), { flush: 'post' })
+
+// 主题、语言、路由、尺寸变化：重发 hostContext。
+let pushTimer: ReturnType<typeof setTimeout> | undefined
+function pushSoon() {
+  clearTimeout(pushTimer)
+  pushTimer = setTimeout(() => bridge?.pushContext(), 60)
+}
+watch([() => theme.resolved, locale, () => route.fullPath], () => void nextTick(pushSoon))
+let resize: ResizeObserver | undefined
+watch(stageEl, (el) => {
+  resize?.disconnect()
+  if (el && typeof ResizeObserver !== 'undefined') { resize = new ResizeObserver(pushSoon); resize.observe(el) }
+})
+onBeforeUnmount(() => { clearTimeout(pushTimer); resize?.disconnect(); teardown(); openSeq++ })
+
+// 安装版本变了（升级、重新读取）：旧界面继续可用，浮层提示后由用户点「重新打开」。
+watch(() => app.value?.plugin.version, (v) => {
+  const a = app.value
+  if (!opened.value || !a || !v || !openedVersion.value || v === openedVersion.value) return
+  openedVersion.value = v
+  toast(t('apps.updated', { app: a.title }), 8000, 'info', { label: t('apps.reopen'), run: () => reopen() })
+})
+
+const cardView = computed(() => {
+  const id = card.value?.decision.decisionIds[0]
+  return id ? decisions.items.find((d) => d.id === id) ?? null : null
+})
+function settleCard(outcome: ConfirmOutcome) {
+  const c = card.value
+  if (!c) return
+  card.value = null
+  clearInterval(cardPoll)
+  c.resolve(outcome)
+}
+function confirm(decision: OpsNeedsConfirmation): Promise<ConfirmOutcome> {
+  return new Promise((resolve) => {
+    cardSeen = false
+    card.value = { decision, resolve }
+    void decisions.load()
+    // 卡在别处（手机、「等你决定」）被处理，或在这里点了同意 / 不同意：调用落定后收起卡，由通道取结果。
+    clearInterval(cardPoll)
+    cardPoll = setInterval(async () => {
+      const a = app.value
+      if (!a || !card.value) return
+      const got = await appsApi.getCall(a.installId, decision.callId).catch(() => null)
+      if (got && got.status !== 'needs_confirmation') settleCard('settled')
+    }, 2000)
+  })
+}
+watch(cardView, (v) => {
+  if (v) cardSeen = true
+  else if (cardSeen && card.value) settleCard('settled')
+})
+const cardAction = computed(() => lt(cardView.value?.opsCall?.preview?.summary) || cardView.value?.opsCall?.toolLabel || '')
+const cardPlugin = computed(() => cardView.value?.opsCall?.serviceName ?? '')
+onBeforeUnmount(() => clearInterval(cardPoll))
+
+// ── 外链：宿主自己的浮层确认，点了「打开」才开新窗口 ──
+const link = ref<{ host: string; resolve: (ok: boolean) => void } | null>(null)
+function openLink(url: URL): Promise<boolean> {
+  return new Promise((resolve) => { link.value = { host: url.host, resolve } })
+}
+function answerLink(ok: boolean) {
+  link.value?.resolve(ok)
+  link.value = null
+}
+
+// ── 替换内容 ──
+function reopen() {
+  retriedTicket = false
+  void open()
+}
+const notice = computed(() => {
+  const a = app.value
+  const id = a?.installId ?? ''
+  const plugin = () => void router.push(pluginsLink({ plugin: id }, here()))
+  switch (block.value) {
+    case 'disabled': return { text: t('apps.state.disabled'), go: t('apps.state.disabled.go'), run: plugin }
+    case 'missing': return { text: t('apps.state.missing'), go: t('apps.state.missing.go'), run: () => void router.push(pluginsLink({}, here())) }
+    case 'broken': return { text: t('apps.state.broken'), go: t('apps.state.broken.go'), run: plugin }
+    case 'offline': return { text: t('apps.state.offline', { machine: machine.value }), go: t('apps.reopen'), run: reopen }
+    case 'oldMachine': return { text: t('apps.state.oldMachine', { machine: machine.value }), go: t('apps.state.oldMachine.go'), run: () => void router.push('/devices') }
+    case 'packageMissing': return { text: t('apps.state.packageMissing', { machine: machine.value }), go: t('apps.state.packageMissing.go'), run: () => void router.push(pluginsLink({ plugin: id, open: 'upgrade' }, here())) }
+    case 'noResponse': return { text: t('apps.state.noResponse'), go: t('apps.reopen'), run: reopen }
+    case 'left': return { text: t('apps.state.left'), go: t('apps.reopen'), run: reopen }
+    default: return null
+  }
+})
+</script>
+
+<template>
+  <div class="ah" data-testid="app-host">
+    <div v-if="notice" class="ah-empty" data-testid="app-notice" :data-block="block">
+      <p>{{ notice.text }}</p>
+      <button type="button" class="wb-btn" data-testid="app-notice-go" @click="notice.run()">{{ notice.go }}</button>
+    </div>
+    <template v-else>
+      <!-- 第三方应用：宿主画的一道常驻细条（随应用一起出现，不是临时提示） -->
+      <div v-if="third" class="ah-third" data-testid="app-third-strip">
+        <span class="wb-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></span>{{ t('apps.third.strip') }}
+      </div>
+      <div ref="stageEl" class="ah-stage">
+        <!-- sandbox 只给 allow-scripts：不透明源，读不到云鸢的登录与页面数据；不许导航顶层、不许弹窗、不许表单 -->
+        <iframe
+          v-if="opened && src" :key="frameKey" ref="frameEl" class="ah-frame" :src="src" :title="app?.title ?? ''"
+          sandbox="allow-scripts" referrerpolicy="no-referrer" v-bind="card ? { inert: '' } : {}" data-testid="app-frame"
+        ></iframe>
+        <div v-if="!ready" class="ah-loading" role="status">{{ t('apps.loading') }}</div>
+        <AppConfirmLayer v-if="card" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />
+      </div>
+    </template>
+    <AppHostDialogs :dialog="hostOpen.dialog.value" />
+    <ConfirmDialog
+      :open="!!link" :title="t('apps.link.title', { host: link?.host ?? '' })" :confirm-label="t('apps.link.go')"
+      @confirm="answerLink(true)" @cancel="answerLink(false)"
+    />
+  </div>
+</template>
+
+<style scoped>
+.ah { position: relative; display: flex; flex-direction: column; height: var(--kite-fit-h, calc(100dvh - 56px)); min-height: 0; }
+.ah-third { flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; padding: 0 16px; border-bottom: 1px solid var(--line-2); background: var(--paper-3); color: var(--ink-2); font-size: 12px; }
+.ah-third .wb-ico { width: 12px; height: 12px; }
+.ah-stage { position: relative; flex: 1 1 auto; min-height: 0; }
+.ah-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--paper); }
+.ah-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ink-faint); font-size: 13px; background: var(--paper); pointer-events: none; }
+.ah-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; height: 100%; color: var(--ink-2); text-align: center; }
+.ah-empty p { margin: 0; color: var(--ink); font-size: 15px; }
+</style>

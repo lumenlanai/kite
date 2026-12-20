@@ -26,6 +26,7 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: '/archives/:id', kind: 'redirect', note: '旧归档回放页（v0.27.1 撤）：落行动页并按归档编号定位到对应会话（?locate=）' },
   { key: '/memory', kind: 'redirect', note: '旧记忆页：落知识页记忆分页' },
   { key: '/archives', kind: 'redirect', note: '旧归档页（v0.27.1 撤）：落行动页；带 ?archive= 的定位到对应会话' },
+  { key: '/ops', kind: 'redirect', note: '旧运维页：落 /apps/ops，参数原样带过去（?service= / ?tab= / ?connect=&card= / ?terminal=&server=）' },
   // retired-path-allow-block-end
   { key: 'debug-unavailable', kind: 'page', entry: { via: 'external', why: '调试隧道子域失效后的落地说明' } },
   { key: '/shares', kind: 'dialog' },
@@ -40,7 +41,7 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: 'actions', kind: 'page', entry: { via: 'nav' } },
   { key: 'knowledge', kind: 'page', entry: { via: 'nav' } },
   { key: 'automations', kind: 'page', entry: { via: 'nav' }, note: '自动化：顶栏紧跟「会话」；通知与「等你决定」里的自动化确认卡用 ?automation=&run= 落到某一次运行' },
-  { key: 'ops', kind: 'page', entry: { via: 'nav' }, note: '运维：顶栏入口由 /v1/features 的 ops 决定，紧跟「设备」' },
+  { key: 'app', kind: 'page', entry: { via: 'nav' }, note: '应用页 /apps/{名字}/…：顶栏上的应用（含自带的「运维」），界面在沙箱框架里；顶栏显示、顺序与首页是账号偏好' },
   { key: 'trust', kind: 'page', entry: { via: 'nav' } },
   { key: 'audit', kind: 'page', entry: { via: 'link' }, note: '窄屏整页；桌面落到 /trust?section=audit' },
   { key: 'debug', kind: 'page', entry: { via: 'link' } },

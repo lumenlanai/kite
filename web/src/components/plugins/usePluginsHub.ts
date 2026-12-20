@@ -15,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { lt } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
 import { pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
+import { useAppsStore } from '../../stores/apps'
 import type { AddCategory } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
 import type { PluginAct } from './PluginDetail.vue'
@@ -30,13 +31,15 @@ export type HubView =
   | { v: 'confirm'; kind: ConfirmKind; id: string }
 
 /** 「已下载」页签的分节：需要你处理的单列一节在最上，其余按形态分节。一项只进一节；停用的留在自己那一节、排在节末。 */
-export type HubGroup = 'need' | 'package' | 'custom_tools' | 'custom_guide'
-const HUB_GROUPS: HubGroup[] = ['need', 'package', 'custom_tools', 'custom_guide']
+export type HubGroup = 'need' | 'app' | 'package' | 'custom_tools' | 'custom_guide'
+const HUB_GROUPS: HubGroup[] = ['need', 'app', 'package', 'custom_tools', 'custom_guide']
 function groupOf(x: PluginView): HubGroup {
   if (x.state !== 'disabled') {
     const s = pluginStatus(x)
     if (s.cls === 'bad' || s.cls === 'warn') return 'need'
   }
+  // 带界面的插件（应用）单列一节，排在插件包前面。
+  if (x.app && x.kind === 'package') return 'app'
   return x.kind
 }
 /** 列表页的两个页签：全部（官方目录，已下载的也列在里面）/ 已下载（本人已有的插件包、自建服务、自建说明）。 */
@@ -82,8 +85,12 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   // ── 浮层提示：一次只留一条 ──
   const say = pluginSay
 
+  const appsStore = useAppsStore()
   function report() {
-    if (list.value) opts.onSummary?.({ total: list.value.length, need: needCount.value })
+    if (!list.value) return
+    // 顶栏上的应用跟着插件列表走：安装、停用、卸载、升级后立刻对上。
+    appsStore.setPlugins(list.value)
+    opts.onSummary?.({ total: list.value.length, need: needCount.value })
   }
   /** 列表里说明只有摘要；选中一份说明时取回完整正文，只认最后一次选中的那份。 */
   let hydrating = ''
@@ -156,9 +163,9 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           void router.push({ path: '/trust', query: { section: 'audit' } })
           return
         case 'ops':
-          // 运维页按服务号选中这一家（OpsView 读 ?service= 一次后抹掉）。
+          // 「运维」应用按服务号选中这一家（?service=）。
           opts.beforeLeave?.()
-          void router.push({ path: '/ops', query: p.serviceId ? { service: p.serviceId } : {} })
+          void router.push({ path: '/apps/ops', query: p.serviceId ? { service: p.serviceId } : {} })
           return
       }
     } catch {

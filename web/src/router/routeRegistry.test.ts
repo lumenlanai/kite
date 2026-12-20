@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { KitePlugin, RouteRow } from '@lumenlanai/kite-web'
 import { createKiteRouter } from './index'
+import { rewriteLegacyPath } from './legacyRedirects'
 import { registryFor } from './routeRegistry'
 
 // 核对各版本插件提供的路由登记表。
@@ -221,5 +222,11 @@ describe('G-R1 路由登记表', () => {
       expect(fresh.map(([, message]) => message)).toEqual([])
       expect(stale).toEqual([])
     }
+  })
+
+  it('旧运维地址原样带参数落到 /apps/ops；应用页是子路径可变的一条路由', () => {
+    expect(rewriteLegacyPath('/ops?service=x&tab=calls')).toBe('/apps/ops?service=x&tab=calls')
+    expect(rewriteLegacyPath('/ops?connect=aliyun&card=mx_1')).toBe('/apps/ops?connect=aliyun&card=mx_1')
+    expect(createKiteRouter([]).resolve('/apps/ops/a/b?c=1').params).toMatchObject({ name: 'ops' })
   })
 })
