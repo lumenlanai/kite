@@ -625,6 +625,7 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 	backing := mcpCatalogTool{Name: definition.PreviewTool, Risk: "read", ReadOnly: true}
 	body, err := a.executeAddonTool(ctx, call, service, backing, args, false, active.credential, active.binding, old.addonFrozenPreview())
 	if err != nil {
+		println("DEBUG_PREVIEW_EXEC", err.Error(), tool.Name, definition.PreviewTool)
 		return preview, err
 	}
 	var result struct {
@@ -635,6 +636,7 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 	if json.Unmarshal(body, &envelope) != nil || json.Unmarshal(envelope.Content, &result) != nil ||
 		definition.Risk == "delete" && len(result.Deletes) == 0 ||
 		definition.Risk == "cost" && result.Quote == nil {
+		println("DEBUG_PREVIEW_BAD", string(body), string(envelope.Content), definition.Risk)
 		return preview, addonProblem{Code: "ops_upstream_rejected"}
 	}
 	preview.OpsPreview = result.OpsPreview
