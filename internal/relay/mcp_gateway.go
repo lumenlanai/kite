@@ -545,17 +545,7 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 	agent := true
 	if identity.app != nil {
 		agent = a.appCallerFor(ctx, identity.app, service)
-		call.IdemKey = identity.idemKey
-		if call.IdemKey == "" {
-			call.IdemKey = call.ID
-		}
-		if identity.idemKey != "" {
-			if previous, err := a.opsCalls().byIdem(ctx, *call); err == nil {
-				return a.appReplayOpsCall(ctx, state, previous)
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return nil, a.mcpServiceError(state, err)
-			}
-		}
+		call.IdemKey = ""
 	}
 	verdict := opsGate(service, tool, call.Via, identity.attended, agent)
 	if verdict == opsDeny {
