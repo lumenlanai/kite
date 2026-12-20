@@ -307,6 +307,9 @@ type mcpServiceCallState struct {
 }
 
 func (a *App) mcpServiceDenial(state *mcpServiceCallState, code string) *wire.MCPServicesDenied {
+	if code == "mcp_upstream_error" {
+		println("DEBUG_DENY", code, state.service.Name, state.service.AddonInstallID, state.tool.Name, state.tool.ExposedName, state.identity.idemKey)
+	}
 	return a.mcpDenial(code, state.service, state.tool, state.identity.en)
 }
 
@@ -362,6 +365,7 @@ func (a *App) resolveMCPServiceCall(ctx context.Context, state *mcpServiceCallSt
 	identity := state.identity
 	e, err := a.resolveMCP(ctx, identity.member)
 	if err != nil {
+		println("DEBUG_RESOLVE", err.Error(), mcpFailureCode(err))
 		return e, a.mcpServiceDenial(state, mcpFailureCode(err))
 	}
 	// compat: legacy vendor names are tracked in T-15 of transitions.md.
@@ -383,6 +387,7 @@ func (a *App) resolveMCPServiceCall(ctx context.Context, state *mcpServiceCallSt
 	}
 	state.service, state.tool, err = e.lookupExposed(ctx, name)
 	if err != nil {
+		println("DEBUG_LOOKUP", name, err.Error(), mcpFailureCode(err))
 		if identity.botRunID != "" {
 			return e, a.mcpServiceDenial(state, "mcp_tool_grant_required")
 		}
@@ -489,6 +494,7 @@ func (a *App) checkMCPServiceCallAccess(ctx context.Context, state *mcpServiceCa
 	}
 	access, _, err := e.serviceAccess(ctx, service)
 	if err != nil {
+		println("DEBUG_ACCESS", err.Error(), mcpFailureCode(err))
 		return a.mcpServiceDenial(state, mcpFailureCode(err))
 	}
 	switch access {

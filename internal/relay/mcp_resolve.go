@@ -259,6 +259,7 @@ func (e *mcpEffective) lookupExposed(ctx context.Context, exposed string) (mcpSe
 		}
 		tools, err := e.tools(ctx, service.ID)
 		if err != nil {
+			println("DEBUG_TOOLS", exposed, service.Name, err.Error())
 			return mcpService{}, mcpCatalogTool{}, err
 		}
 		for _, tool := range tools {
