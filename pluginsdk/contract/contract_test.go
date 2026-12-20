@@ -123,7 +123,6 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 	if _, err := manifest.Parse([]byte(badPlugin), []byte(mcp)); err == nil {
 		t.Fatal("internal tool selector accepted")
 	}
-	// devhost serves the same headers as the host view route from the current package root.
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

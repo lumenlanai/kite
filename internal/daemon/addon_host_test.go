@@ -236,7 +236,6 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// C11: deterministic local packing, view metadata/serving and retention.
 	folder := filepath.Join(t.TempDir(), "local-app")
 	mcpCheckNoErr := func(err error) {
 		t.Helper()
