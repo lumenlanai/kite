@@ -25,9 +25,12 @@ func TestReconnectDuringOfflineCleanupStaysOnline(t *testing.T) {
 	a.afterDaemonOfflineCheck = func() {
 		a.afterDaemonOfflineCheck = nil
 		go func() {
+			gate := a.hub.daemonIngressLock("m1")
+			gate.Lock()
 			a.identityMu.Lock()
 			a.publishDaemonAdmissionLocked("m1", fresh, "host-m1", "~/work", nil, MachineScope{})
 			a.identityMu.Unlock()
+			gate.Unlock()
 			close(admitted)
 		}()
 		// 给新连接足够的时间插进来：清理与登记若不互斥，它会在这里完成登记。
@@ -226,4 +229,19 @@ func TestReconnectHelloOnlyJudgesEarlierLifecycles(t *testing.T) {
 			})
 		})
 	}
+}
+
+// addDaemon / removeDaemon 是产品代码取门版本的测试辅助，语义与基线一致。
+func (h *Hub) addDaemon(machineID string, c *wsConn) (prev *wsConn) {
+	gate := h.daemonIngressLock(machineID)
+	gate.Lock()
+	defer gate.Unlock()
+	return h.addDaemonHeld(machineID, c)
+}
+
+func (h *Hub) removeDaemon(machineID string, c *wsConn) {
+	gate := h.daemonIngressLock(machineID)
+	gate.Lock()
+	defer gate.Unlock()
+	h.removeDaemonHeld(machineID, c)
 }

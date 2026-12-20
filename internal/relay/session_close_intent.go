@@ -83,7 +83,7 @@ func (a *App) closedByOwnDispatcher(sess Session) bool {
 		return false
 	}
 	if in.BySession != "" {
-		return in.BySession != sess.ID && (in.BySession == a.memberRecipient(sess) || in.BySession == sess.DispatchedBySession)
+		return in.BySession != sess.ID && (in.BySession == a.memberRecipient(nil, sess) || in.BySession == sess.DispatchedBySession)
 	}
 	return in.ByCredential != "" && in.ByCredential == sess.DispatchedByCredential
 }

@@ -156,21 +156,11 @@ func (s *ptySession) emitConvFrameWithStatus(t wire.Type, v any) emitTiming {
 	if err != nil || s.sup == nil || s.sup.emit == nil {
 		return emitTiming{status: -1, marshal: marshal}
 	}
-	if t == wire.TypeConvSnapshot && s.sup.emitTimed != nil {
-		timing := s.sup.emitSnapshot(f, secretExitScreen)
-		timing.marshal = marshal
-		s.sup.runtimeCheck.convFrames.Add(1)
-		s.sup.runtimeCheck.convBytes.Add(int64(timing.bytes))
-		return timing
-	}
-	start = time.Now()
-	f = secretEgressFrame(f, secretExitScreen)
-	guard := time.Since(start)
-	bytes := len(f.Payload)
+	timing := s.sup.emitConv(f)
+	timing.marshal = marshal
 	s.sup.runtimeCheck.convFrames.Add(1)
-	s.sup.runtimeCheck.convBytes.Add(int64(bytes))
-	s.sup.emit(f)
-	return emitTiming{bytes: bytes, status: -1, guard: guard, marshal: marshal}
+	s.sup.runtimeCheck.convBytes.Add(int64(timing.bytes))
+	return timing
 }
 
 func (s *ptySession) onConvDelta(d wire.ConvDelta) {

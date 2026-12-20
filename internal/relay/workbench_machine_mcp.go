@@ -129,7 +129,7 @@ func (a *App) ownedMachine(owner, id string) (Machine, error) {
 		}
 		// 本版 MCP 明确消费 runtime.v1，原始原因不经旧网页投影。
 		if m.SupportedAgents != nil {
-			m.SupportedAgents = a.buildSupportedAgents(m.ID, m.ReportedAgents, true)
+			m.SupportedAgents = a.buildSupportedAgents(nil, m.ID, m.ReportedAgents, true)
 			a.enrichAgentKeyMachine(owner, &m)
 		}
 		return m, nil

@@ -128,7 +128,7 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 	if failed := got["failed"]; len(failed.Changes) != 0 || failed.Result == nil || !failed.Result.IsError {
 		t.Fatalf("failed tool outcome = %+v", failed)
 	}
-	if result := got["exec"].Result; result == nil || !strings.Contains(result.Preview, secretguard.Mask) {
+	if result := got["exec"].Result; result == nil || !strings.Contains(result.Preview, "••••••") {
 		t.Fatal("missing masked command preview")
 	}
 	edit := func(actionID, req string) string {
@@ -137,7 +137,7 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 		frames := parityFrames(sink, id, wire.TypeConvEdit)
 		var reply wire.ConvEdit
 		if len(frames) == 0 || frames[len(frames)-1].Decode(&reply) != nil || reply.RequestID != req ||
-			!reply.OK || !strings.Contains(reply.Patch, secretguard.Mask) {
+			!reply.OK || !strings.Contains(reply.Patch, "••••••") {
 			t.Fatal("missing masked edit reply")
 		}
 		return reply.Patch
@@ -174,13 +174,46 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 	if after := edit(got["edit"].ID, "replay"); after != before {
 		t.Fatal("replayed patch differs")
 	}
+	maskedTarget := func(f wire.Frame) string {
+		switch f.Type {
+		case wire.TypeConvSnapshot:
+			var v wire.ConvSnapshot
+			parityMust(t, f.Decode(&v))
+			return v.RequestID
+		case wire.TypeConvEvent:
+			var v wire.ConvDelta
+			parityMust(t, f.Decode(&v))
+			if v.Item != nil {
+				return v.Item.Text
+			}
+		case wire.TypeConvEdit:
+			var v wire.ConvEdit
+			parityMust(t, f.Decode(&v))
+			if v.Path != "" {
+				return v.Path
+			}
+			return v.ActionID
+		case wire.TypeConvShape:
+			var v wire.ConvShape
+			parityMust(t, f.Decode(&v))
+			return v.Field
+		case wire.TypeConvSubtaskProcess:
+			var v wire.ConvSubtaskProcess
+			parityMust(t, f.Decode(&v))
+			return v.ActionID
+		}
+		return ""
+	}
 	link := &RelayLink{log: zap.NewNop(), send: make(chan linkItem, 8)}
 	live := NewProcSupervisor(t.Context(), &Config{}, link.emit, nil, zap.NewNop())
-	live.emitTimed = func(f wire.Frame, exit string) emitTiming {
-		if !bytes.Contains(f.Payload, []byte(secrets[0])) {
-			t.Fatal("fixture marker missing before the snapshot exit")
+	live.emitScanned = func(sf scannedFrame) emitTiming {
+		if bytes.Contains(sf.frame.Payload, []byte(secrets[0])) {
+			t.Fatal("fixture marker still present after the snapshot exit")
 		}
-		return link.emitTimed(f, exit)
+		if !strings.Contains(maskedTarget(sf.frame), "••••••") {
+			t.Fatal("fixture marker missing the mask after the snapshot exit")
+		}
+		return link.emitScanned(sf)
 	}
 	restored.rawEmit, restored.rawEmitTimed = live.emit, live.snapshotExit()
 	drain := func() (text string, types []wire.Type) {
@@ -235,6 +268,84 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 		t.Fatal("ordinary frame lost its original exit tag")
 	}
 
+	live.mu.Lock()
+	live.sessMeta["s-pty-mask"] = sessionMeta{}
+	live.sessMeta[id] = sessionMeta{}
+	live.sessions["s-fallback-edit"] = &fakeSession{id: "s-fallback-edit"}
+	live.mu.Unlock()
+	restored.noteConvShape = live.noteConvShape
+	pty.convWatched.Store(true)
+	secret := secrets[0]
+	for _, tc := range []struct {
+		name         string
+		shapeSession string
+		run          func()
+	}{
+		{"pty onConvDelta", "", func() {
+			pty.onConvDelta(wire.ConvDelta{SessionID: "s-pty-mask", Op: "upsert", Item: &wire.ConvItem{ID: "p1", Kind: wire.ConvKindText, Text: secret}})
+		}},
+		{"acp onConvDelta", "", func() {
+			restored.onConvDelta(wire.ConvDelta{SessionID: id, Op: "upsert", Item: &wire.ConvItem{ID: "a1", Kind: wire.ConvKindText, Text: secret}})
+		}},
+		{"acp emitConvFrame", "", func() {
+			restored.emitConvFrame(wire.TypeConvEdit, wire.ConvEdit{SessionID: id, RequestID: "edit", ActionID: "act", OK: true, Path: secret})
+		}},
+		{"pty onConvShape", "s-pty-mask", func() {
+			pty.onConvShape(wire.ConvShape{SessionID: "s-pty-mask", Vendor: "claude-code", RecordType: "event", Field: secret})
+		}},
+		{"acp reportShape", id, func() {
+			restored.reportShape(wire.ConvShape{SessionID: id, Vendor: "antigravity", RecordType: "event", Field: secret})
+		}},
+		{"supervisor EditConv fallback", "", func() {
+			live.EditConv(wire.ConvEditRequest{SessionID: "s-fallback-edit", RequestID: "edit-fallback", ActionID: secret})
+		}},
+		{"supervisor SubtaskConv ended", "", func() {
+			live.SubtaskConv(wire.ConvSubtaskRequest{SessionID: "s-ended", RequestID: "sub-ended", ActionID: secret})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.run()
+			if len(link.send) != 1 {
+				t.Fatalf("queued %d frames, want 1", len(link.send))
+			}
+			select {
+			case exit := <-calls:
+				if exit != "rendered_screen" {
+					t.Fatalf("scan exit = %q, want rendered_screen", exit)
+				}
+			default:
+				t.Fatal("conversation frame was not scanned")
+			}
+			select {
+			case extra := <-calls:
+				t.Fatalf("conversation frame scanned more than once: %q", extra)
+			default:
+			}
+			item := <-link.send
+			for i, value := range secrets {
+				if bytes.Contains(item.Payload, []byte(value)) {
+					t.Fatalf("%s queued payload leaked marker %d", tc.name, i)
+				}
+			}
+			if got := maskedTarget(item.Frame); got != "••••••" {
+				t.Fatalf("%s masked target = %q, want literal mask", tc.name, got)
+			}
+			if tc.shapeSession != "" {
+				live.mu.Lock()
+				saved, err := json.Marshal(live.sessMeta[tc.shapeSession].convShapes)
+				count := len(live.sessMeta[tc.shapeSession].convShapes)
+				live.mu.Unlock()
+				if err != nil || count == 0 {
+					t.Fatalf("%s reconnect copy missing", tc.name)
+				}
+				for i, value := range secrets {
+					if bytes.Contains(saved, []byte(value)) {
+						t.Fatalf("%s reconnect copy leaked marker %d", tc.name, i)
+					}
+				}
+			}
+		})
+	}
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
 	for _, frame := range sink.frames {

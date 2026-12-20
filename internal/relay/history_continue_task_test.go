@@ -34,7 +34,7 @@ func testContinueReopensTask(t *testing.T, codename string) {
 	if got.MainSessionID != sid || !got.CreatedAt.Equal(created) || got.HistoryAt == nil || !got.HistoryAt.Equal(history) {
 		t.Fatalf("continue replaced host or history dates: %+v", got)
 	}
-	if view := a.decorateSessionTask(mustGetContinueSession(t, a, sid)).Task; view == nil || view.Ended {
+	if view := a.decorateSessionTask(nil, mustGetContinueSession(t, a, sid)).Task; view == nil || view.Ended {
 		t.Fatal("fleet label still says ended")
 	}
 	if got := a.reopenSessionAs(ctx, owner, sid, "", ""); got != "resuming" {

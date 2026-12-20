@@ -75,7 +75,10 @@ func newMemberNoticeQueue() *memberNoticeQueue {
 }
 
 // coordinatorSessionOf resolves ownership by stable lane key on every use.
-func (a *App) coordinatorSessionOf(s Session) string {
+func (a *App) coordinatorSessionOf(r *snapshotReads, s Session) string {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	if s.TaskID == "" || s.TaskLane == "" || a.dossier == nil {
 		return ""
 	}
@@ -83,14 +86,12 @@ func (a *App) coordinatorSessionOf(s Session) string {
 	if !ok || task.DeletedAt != nil || task.codenameState() == actionStateEnded {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	lane, found, err := a.dossier.GetLane(ctx, task.Owner, task.ID, s.TaskLane)
-	if err != nil || !found || lane.Coordinator == "" {
+	lane, found := r.lane(task, s.TaskLane)
+	if !found || lane.Coordinator == "" {
 		return ""
 	}
-	coord, found, err := a.dossier.GetLane(ctx, task.Owner, task.ID, lane.Coordinator)
-	if err != nil || !found || coord.Role != "coordinator" || coord.SessionID == "" {
+	coord, found := r.lane(task, lane.Coordinator)
+	if !found || coord.Role != "coordinator" || coord.SessionID == "" {
 		return ""
 	}
 	target, found := a.sessions.Get(coord.SessionID)
@@ -100,11 +101,14 @@ func (a *App) coordinatorSessionOf(s Session) string {
 	return target.ID
 }
 
-func (a *App) memberRecipient(s Session) string {
+func (a *App) memberRecipient(r *snapshotReads, s Session) string {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	if s.TaskRole == taskRoleFormer {
 		return ""
 	}
-	if coord := a.coordinatorSessionOf(s); coord != "" {
+	if coord := a.coordinatorSessionOf(r, s); coord != "" {
 		return coord
 	}
 	if s.TaskID != "" {
@@ -131,7 +135,7 @@ func (a *App) memberEventRecipient(s Session, ev AgentEvent) string {
 	if to, held := stagedHeldRecipient(ev); held {
 		return to
 	}
-	return a.memberRecipient(s)
+	return a.memberRecipient(nil, s)
 }
 
 func (a *App) upsertMemberNotice(ctx context.Context, row memberNoticeRow) error {
@@ -348,7 +352,7 @@ func (a *App) collectMemberNotices(ctx context.Context) error {
 	}()
 	if replay {
 		for _, s := range a.sessions.List() {
-			if a.memberRecipient(s) != "" {
+			if a.memberRecipient(nil, s) != "" {
 				if owner := a.loopOwnerOf(s); owner != "" {
 					owners[owner] = true
 				}

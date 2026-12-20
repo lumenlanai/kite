@@ -38,6 +38,7 @@ const (
 type askTab struct {
 	header string
 	done   bool
+	active bool
 }
 
 type askReviewItem struct{ question, answer string }
@@ -47,18 +48,20 @@ type askReview struct {
 	submitCursor    bool
 	cancelCursor    bool
 	hasSubmitCancel bool
+	modern          bool
 }
 
 // askPanel 是屏幕上一页提问的结构。
 type askPanel struct {
-	tabs    []askTab // Claude 的页签行（单题单选没有）
-	title   string   // 没有页签行时的单题标题
-	prompt  string   // 去掉全部空白后的题干，用来和 questions[] 做规范化比较
-	multi   bool
-	preview bool
-	rows    []askRow // 屏幕自上而下的顺序 = 方向键导航的顺序
-	cursor  int      // rows 里光标所在的行，-1 = 没有
-	review  *askReview
+	tabs      []askTab // Claude 的页签行（单题单选没有）
+	activeTab int      // 当前激活页签下标；-1 认不出，-2 不唯一
+	title     string   // 没有页签行时的单题标题
+	prompt    string   // 去掉全部空白后的题干，用来和 questions[] 做规范化比较
+	multi     bool
+	preview   bool
+	rows      []askRow // 屏幕自上而下的顺序 = 方向键导航的顺序
+	cursor    int      // rows 里光标所在的行，-1 = 没有
+	review    *askReview
 
 	// topCut：面板顶部（页签行 / 标题与题干开头）不在屏上，prompt 只是题面尾段。
 	topCut bool
@@ -69,15 +72,19 @@ type askPanel struct {
 const askSubmitGlyphs = "✔✓"
 
 var (
-	claudeAskTabRowRE   = regexp.MustCompile(`^←  (.+)  [` + askSubmitGlyphs + `] Submit  →$`)
-	askSubmitMentionRE  = regexp.MustCompile(`[` + askSubmitGlyphs + `] Submit`)
-	claudeAskTitleRE    = regexp.MustCompile(`^ [☐☑☒] (\S.*)$`)
-	claudeAskOptionRE   = regexp.MustCompile(`^(❯| ) (\d{1,2})\.(?: (.*))?$`) // 预览左栏放不下时标签整段折到下一行，编号行只剩「  2.」
-	claudeAskMultiRowRE = regexp.MustCompile(`^\[([ ✔])\] (.*)$`)
-	claudeAskAdvanceRE  = regexp.MustCompile(`^(❯| ) +(Next|Submit)$`)
-	claudeAskReviewQRE  = regexp.MustCompile(`^● (\S.*)$`)
-	claudeAskReviewARE  = regexp.MustCompile(`^→ ?(.*)$`)
-	claudeAskTabItemRE  = regexp.MustCompile(`([☐☒☑]) `)
+	claudeAskTabRowRE     = regexp.MustCompile(`^←  (.+)  [` + askSubmitGlyphs + `] Submit  →$`)
+	claudeAskTabRowNewRE  = regexp.MustCompile(`^  Ask  (.+)   Submit$`)
+	askSubmitMentionRE    = regexp.MustCompile(`[` + askSubmitGlyphs + `] Submit`)
+	claudeAskTitleRE      = regexp.MustCompile(`^ [☐☑☒] (\S.*)$`)
+	claudeAskTitleNewRE   = regexp.MustCompile(`^  Ask · (\S.*)$`)
+	claudeAskOptionRE     = regexp.MustCompile(`^(?:  )?(❯| ) (\d{1,2})\.(?: (.*))?$`) // 预览左栏放不下时标签整段折到下一行，编号行只剩「  2.」
+	claudeAskMultiRowRE   = regexp.MustCompile(`^\[([ ✔])\] (.*)$`)
+	claudeAskAdvanceRE    = regexp.MustCompile(`^(❯| ) +(Next|Submit)$`)
+	claudeAskReviewQRE    = regexp.MustCompile(`^● (\S.*)$`)
+	claudeAskReviewARE    = regexp.MustCompile(`^→ ?(.*)$`)
+	claudeAskTabItemRE    = regexp.MustCompile(`([☐☒☑]) `)
+	claudeReviewSummaryRE = regexp.MustCompile(`^  ([^:]+):  (.*)$`)
+	claudeReviewRowNewRE  = regexp.MustCompile(`^(?:  )?(❯| ) (\d)\. (Submit answers|Cancel)$`)
 )
 
 // askNorm 去掉全部空白：折行、全角空格、对齐用的空格都不影响比较。
@@ -114,7 +121,11 @@ func askHeaderSame(screen, full string) bool {
 }
 
 func claudeAskFooter(hint string) bool {
-	return strings.HasPrefix(hint, "Enter to select · ") && strings.HasSuffix(hint, "Esc to cancel") && strings.Contains(hint, "to navigate")
+	if strings.HasPrefix(hint, "Enter to select · ") && strings.HasSuffix(hint, "Esc to cancel") && strings.Contains(hint, "to navigate") {
+		return true
+	}
+	return strings.HasPrefix(hint, "↑/↓ to navigate · ") && strings.HasSuffix(hint, "esc to cancel") &&
+		(strings.Contains(hint, "enter to select") || strings.Contains(hint, "enter to submit"))
 }
 
 // claudeAskFooterAt joins the trailing, contiguous footer lines. Its start is
@@ -132,7 +143,8 @@ func claudeAskFooterAt(lines []string, last int) (start int, ok bool) {
 		line := strings.TrimSpace(lines[start])
 		if line == "" || strings.HasPrefix(line, "│") || isHorizontalRule(line) ||
 			claudeAskOptionRE.MatchString(lines[start]) || claudeAskAdvanceRE.MatchString(lines[start]) ||
-			claudeAskTabRowRE.MatchString(lines[start]) || claudeAskTitleRE.MatchString(lines[start]) {
+			claudeAskTabRowRE.MatchString(lines[start]) || claudeAskTabRowNewRE.MatchString(lines[start]) ||
+			claudeAskTitleRE.MatchString(lines[start]) || claudeAskTitleNewRE.MatchString(lines[start]) {
 			break
 		}
 		hint = strings.TrimSpace(line + " " + hint)
@@ -160,13 +172,59 @@ func splitClaudeTabs(inner string) ([]askTab, bool) {
 			}
 			end -= 2
 		}
-		header := strings.TrimSpace(inner[m[1]:end])
+		raw := inner[m[1]:end]
+		active := strings.Contains(raw, askActiveOpen) || strings.Contains(raw, askActiveClose)
+		header := strings.TrimSpace(askStripActiveMarks(raw))
 		if header == "" {
 			return nil, false
 		}
-		tabs = append(tabs, askTab{header: header, done: inner[m[2]:m[3]] != "☐"})
+		tabs = append(tabs, askTab{header: header, done: inner[m[2]:m[3]] != "☐", active: active})
 	}
 	return tabs, len(tabs) > 0
+}
+
+func askStripActiveMarks(s string) string {
+	return strings.NewReplacer(askActiveOpen, "", askActiveClose, "").Replace(s)
+}
+
+func splitClaudeTabsNew(inner string) ([]askTab, bool) {
+	parts := strings.Split(inner, "   ")
+	if len(parts) == 0 {
+		return nil, false
+	}
+	var tabs []askTab
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		active := strings.Contains(part, askActiveOpen) || strings.Contains(part, askActiveClose)
+		part = strings.TrimSpace(askStripActiveMarks(part))
+		done := false
+		for _, glyph := range askSubmitGlyphs {
+			if strings.HasSuffix(part, " "+string(glyph)) {
+				part = strings.TrimSpace(strings.TrimSuffix(part, " "+string(glyph)))
+				done = true
+				break
+			}
+		}
+		if part == "" || strings.ContainsAny(part, "☐☒☑") {
+			return nil, false
+		}
+		tabs = append(tabs, askTab{header: part, done: done, active: active})
+	}
+	return tabs, len(tabs) > 0
+}
+
+func claudeTabActiveIndex(tabs []askTab) int {
+	active := -1
+	for i, t := range tabs {
+		if !t.active {
+			continue
+		}
+		if active >= 0 {
+			return -2
+		}
+		active = i
+	}
+	return active
 }
 
 // parseClaudeAsk 解析 Claude Code 的提问页（含多题分页和提交前的核对页）。
@@ -181,16 +239,33 @@ func parseClaudeAsk(screen string) (askPanel, bool) {
 	if anchor < 0 {
 		return parseClaudeAskTopCut(lines)
 	}
-	p := askPanel{cursor: -1}
-	if m := claudeAskTabRowRE.FindStringSubmatch(lines[anchor]); m != nil {
+	p := askPanel{cursor: -1, activeTab: -1}
+	modern := false
+	switch {
+	case claudeAskTabRowRE.MatchString(lines[anchor]):
+		m := claudeAskTabRowRE.FindStringSubmatch(lines[anchor])
 		tabs, ok := splitClaudeTabs(m[1])
 		if !ok {
 			return askPanel{}, false
 		}
 		p.tabs = tabs
-	} else {
+	case claudeAskTabRowNewRE.MatchString(lines[anchor]):
+		m := claudeAskTabRowNewRE.FindStringSubmatch(lines[anchor])
+		tabs, ok := splitClaudeTabsNew(m[1])
+		if !ok {
+			return askPanel{}, false
+		}
+		p.tabs = tabs
+		modern = true
+	case claudeAskTitleRE.MatchString(lines[anchor]):
 		p.title = strings.TrimSpace(claudeAskTitleRE.FindStringSubmatch(lines[anchor])[1])
+	case claudeAskTitleNewRE.MatchString(lines[anchor]):
+		p.title = strings.TrimSpace(claudeAskTitleNewRE.FindStringSubmatch(lines[anchor])[1])
+		modern = true
+	default:
+		return askPanel{}, false
 	}
+	p.activeTab = claudeTabActiveIndex(p.tabs)
 	next := anchor + 1
 	for next < len(lines) && strings.TrimSpace(lines[next]) == "" {
 		next++
@@ -201,6 +276,11 @@ func parseClaudeAsk(screen string) (askPanel, bool) {
 	footer, ok := claudeAskFooterAt(lines, len(lines)-1)
 	if !ok || footer <= anchor {
 		return askPanel{}, false
+	}
+	if modern && len(p.tabs) > 0 {
+		if reviewed, ok := parseClaudeReviewModern(p, lines, anchor+1, footer); ok {
+			return reviewed, true
+		}
 	}
 	var promptLines []string
 	i := anchor + 1
@@ -213,13 +293,17 @@ func parseClaudeAsk(screen string) (askPanel, bool) {
 	// Claude may draw a vertical frame at the start of each question line.
 	// It is presentation, not part of the question supplied by the hook.
 	for n, line := range promptLines {
+		if modern {
+			line = strings.TrimPrefix(line, "  ")
+			line = strings.TrimPrefix(line, "│ ")
+		}
 		promptLines[n] = strings.TrimPrefix(line, "│")
 	}
 	p.prompt = askNorm(strings.Join(promptLines, ""))
 	if p.prompt == "" || i >= footer {
 		return askPanel{}, false
 	}
-	if !parseClaudeAskRows(&p, lines, i, footer) {
+	if !parseClaudeAskRows(&p, lines, i, footer, modern) {
 		return askPanel{}, false
 	}
 	return p, true
@@ -238,7 +322,8 @@ func claudeAskAnchor(lines []string) int {
 		if !(i > 0 && isHorizontalRule(lines[i-1])) && i != first {
 			continue
 		}
-		if claudeAskTabRowRE.MatchString(line) || claudeAskTitleRE.MatchString(line) {
+		if claudeAskTabRowRE.MatchString(line) || claudeAskTabRowNewRE.MatchString(line) ||
+			claudeAskTitleRE.MatchString(line) || claudeAskTitleNewRE.MatchString(line) {
 			anchor = i
 		}
 	}
@@ -257,7 +342,11 @@ func parseClaudeAskTopCut(lines []string) (askPanel, bool) {
 	for first < footer && strings.TrimSpace(lines[first]) == "" {
 		first++
 	}
-	if first >= footer || !strings.HasPrefix(lines[first], "│") {
+	if first >= footer {
+		return askPanel{}, false
+	}
+	modern := strings.HasPrefix(lines[first], "  ")
+	if !modern && !strings.HasPrefix(lines[first], "│") {
 		return askPanel{}, false
 	}
 	numbered := -1
@@ -266,7 +355,13 @@ func parseClaudeAskTopCut(lines []string) (askPanel, bool) {
 			numbered = i
 			break
 		}
-		if strings.TrimSpace(lines[i]) != "" && !strings.HasPrefix(lines[i], "│") {
+		if strings.TrimSpace(lines[i]) == "" {
+			continue
+		}
+		if modern && !strings.HasPrefix(lines[i], "  ") {
+			return askPanel{}, false
+		}
+		if !modern && !strings.HasPrefix(lines[i], "│") {
 			return askPanel{}, false
 		}
 	}
@@ -275,14 +370,18 @@ func parseClaudeAskTopCut(lines []string) (askPanel, bool) {
 	}
 	var promptLines []string
 	for _, line := range lines[first:numbered] {
+		if modern {
+			line = strings.TrimPrefix(line, "  ")
+			line = strings.TrimPrefix(line, "│ ")
+		}
 		promptLines = append(promptLines, strings.TrimPrefix(line, "│"))
 	}
-	p := askPanel{cursor: -1, topCut: true}
+	p := askPanel{cursor: -1, activeTab: -1, topCut: true}
 	p.prompt = askNorm(strings.Join(promptLines, ""))
 	if p.prompt == "" {
 		return askPanel{}, false
 	}
-	if !parseClaudeAskRows(&p, lines, numbered, footer) {
+	if !parseClaudeAskRows(&p, lines, numbered, footer, modern) {
 		return askPanel{}, false
 	}
 	return p, true
@@ -291,7 +390,7 @@ func parseClaudeAskTopCut(lines []string) (askPanel, bool) {
 // parseClaudeAskRows 校验第一个编号行到页脚之间的结构：编号行、说明行、Next / Submit 行、
 // 唯一一条分隔线、Chat 行、光标、自由填写行。原路径与缺顶解析共用这一套（T4）。
 // 说明行会把自己的 askNorm 追加上一个选项行的 hint（T6 用）。
-func parseClaudeAskRows(p *askPanel, lines []string, from, footer int) bool {
+func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bool) bool {
 	if column := claudePreviewColumn(lines, from, footer); column >= 0 {
 		lines = append([]string(nil), lines...)
 		for i := from; i < footer && !(strings.HasPrefix(lines[i], "─") && isHorizontalRule(lines[i])); i++ {
@@ -323,6 +422,9 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int) bool {
 			continue
 		}
 		if isHorizontalRule(line) {
+			if modern {
+				return false
+			}
 			separators++
 			if separators > 1 || len(p.rows) == 0 {
 				return false
@@ -338,7 +440,7 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int) bool {
 			continue
 		}
 		if m := claudeAskAdvanceRE.FindStringSubmatch(line); m != nil {
-			if separators > 0 {
+			if modern || separators > 0 {
 				return false
 			}
 			if m[1] == "❯" && !chatCursor {
@@ -358,7 +460,7 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int) bool {
 				return false
 			}
 			label, checked := m[3], false
-			if mm := claudeAskMultiRowRE.FindStringSubmatch(label); mm != nil && separators == 0 {
+			if mm := claudeAskMultiRowRE.FindStringSubmatch(label); mm != nil && separators == 0 && !modern {
 				if len(p.rows) == 0 {
 					p.multi = true
 				}
@@ -391,7 +493,21 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int) bool {
 			row.hint += askNorm(line)
 		}
 	}
-	if cursors != 1 || separators != 1 {
+	if cursors != 1 {
+		return false
+	}
+	if modern {
+		if separators != 0 || len(p.rows) < 2 || p.rows[len(p.rows)-1].kind != askRowOption {
+			return false
+		}
+		last := len(p.rows) - 1
+		if p.rows[last].label == "" {
+			return false
+		}
+		p.rows[last].kind = askRowFree
+		return true
+	}
+	if separators != 1 {
 		return false
 	}
 	// 位置决定种类：分隔线下的是 Chat；Next / Submit 行前一行、或（没有 Next / Submit 时）分隔线前最后一个编号行是自由填写。
@@ -534,6 +650,55 @@ func parseClaudeReview(p askPanel, rest []string) (askPanel, bool) {
 	return p, true
 }
 
+// parseClaudeReviewModern 解析新版提交页：页签行下方是逐题摘要（页签短名 + 答案），
+// 再往下是编号的 Submit answers / Cancel 两行和页脚。不做版本判断，按这组结构逐行认。
+func parseClaudeReviewModern(p askPanel, lines []string, from, footer int) (askPanel, bool) {
+	r := &askReview{modern: true}
+	rows := false
+	submitRow := false
+	for i := from; i < footer; i++ {
+		line := lines[i]
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if m := claudeReviewRowNewRE.FindStringSubmatch(line); m != nil {
+			rows = true
+			switch m[3] {
+			case "Submit answers":
+				if m[2] != "1" {
+					return askPanel{}, false
+				}
+				submitRow = true
+				r.submitCursor = m[1] == "❯"
+			case "Cancel":
+				if m[2] != "2" {
+					return askPanel{}, false
+				}
+				r.cancelCursor = m[1] == "❯"
+				r.hasSubmitCancel = true
+			}
+			continue
+		}
+		if rows {
+			return askPanel{}, false
+		}
+		if m := claudeReviewSummaryRE.FindStringSubmatch(line); m != nil {
+			r.items = append(r.items, askReviewItem{question: strings.TrimSpace(m[1]), answer: strings.TrimSpace(m[2])})
+			continue
+		}
+		if len(r.items) > 0 && strings.HasPrefix(line, "   ") {
+			r.items[len(r.items)-1].answer += strings.TrimSpace(line)
+			continue
+		}
+		return askPanel{}, false
+	}
+	if len(r.items) == 0 || !rows || !submitRow || !r.hasSubmitCancel || r.submitCursor == r.cancelCursor {
+		return askPanel{}, false
+	}
+	p.review = r
+	return p, true
+}
+
 // ── 与记录里的题面比对 ───────────────────────────────────────────────────────────
 
 // pageMatches：这一页屏幕是不是 questions[i] 那一页。题干、选项名规范化后逐项对上，页签序列对上 questions[].header。
@@ -578,7 +743,7 @@ func (p askPanel) pageMatches(vendor string, qs []wire.ConvQuestion, i int) bool
 			return false
 		}
 	}
-	return true
+	return p.activeTab == i
 }
 
 // topCutMatches：缺顶的这一页是不是 questions[i] 那一页。内容对上，且别的题都没有同样对上（T8）——

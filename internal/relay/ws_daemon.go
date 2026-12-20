@@ -50,6 +50,94 @@ var daemonUpgrader = websocket.Upgrader{
 	CheckOrigin:     func(*http.Request) bool { return true },
 }
 
+type daemonAdmission struct {
+	identity     MachineToken
+	decision     belowMinAdmission
+	offlineSince time.Time
+	prev         *wsConn
+	wasOffline   bool
+}
+
+func (a *App) admitDaemon(ctx context.Context, conn *wsConn, hello wire.Hello, mt MachineToken, token, machineID string, reported []AgentInfo) (daemonAdmission, bool) {
+	gate := a.hub.daemonIngressLock(machineID)
+	if hook := admissionGateWaitHook; hook != nil {
+		hook(machineID)
+	}
+	if !gate.lockWithin(daemonAdmissionGateWait) {
+		a.log.Warn("daemon 接入等待上一条连接的在途处理超时，拒绝本次接入", zap.String("machine", machineID))
+		a.metrics.daemonConnClosed.WithLabelValues(daemonCloseAdmissionBusy).Inc()
+		conn.close()
+		return daemonAdmission{}, false
+	}
+	a.identityMu.Lock()
+	release := func() {
+		a.identityMu.Unlock()
+		gate.Unlock()
+	}
+	current, verifyErr := a.authn.Verify(token)
+	if verifyErr != nil || current.MachineID != mt.MachineID || current.Owner != mt.Owner {
+		release()
+		a.log.Warn("daemon admission authority changed or unavailable", zap.String("machine", machineID), zap.Error(verifyErr))
+		conn.close()
+		return daemonAdmission{}, false
+	}
+	if a.agentAuth != nil && a.agentAuth.db != nil {
+		exists, retired, err := a.machineExistenceCA1(ctx, machineID)
+		// Legacy ownerless bootstrap credentials can predate the machine row.
+		if err != nil || retired || (!exists && current.Owner != "") {
+			release()
+			a.log.Warn("daemon admission machine unavailable or retired", zap.String("machine", machineID), zap.Error(err))
+			conn.close()
+			return daemonAdmission{}, false
+		}
+	}
+	if a.hasTeamPolicy() && current.Owner != "" {
+		computer, err := a.teamPolicy().TeamMemberComputerMachine(ctx, machineID)
+		if err == nil && computer {
+			allowed, checkErr := a.teamPolicy().TeamComputerEnrollEnabled(ctx, current.Owner)
+			if checkErr != nil {
+				err = checkErr
+			} else if !allowed {
+				err = errors.New(teamCodeMemberDevicesDisabled)
+			}
+		}
+		if err != nil {
+			release()
+			a.log.Warn("team computer admission refused", zap.String("machine", machineID), zap.String("reason", redact.SafeRequestError(err)))
+			conn.close()
+			return daemonAdmission{}, false
+		}
+	}
+	mt = current
+	decision := a.belowMinDecision(machineID, hello)
+	restricted, priorRestricted := a.replaceRestrictedDaemon(machineID, conn, decision.restricted)
+	if decision.restricted {
+		// I6: a restricted connection replaces this machine's normal connection
+		// exactly like a normal admission would, so nothing is routed to it any more.
+		priorLive := a.retireLiveDaemonLocked(machineID)
+		release()
+		if priorRestricted != nil {
+			priorRestricted.close()
+		}
+		if priorLive != nil {
+			priorLive.close()
+		}
+		a.serveRestrictedDaemon(machineID, restricted, hello, decision)
+		return daemonAdmission{}, false
+	}
+	a.noteAgentInstallReport(machineID, reported)
+	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
+	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
+	a.registry.SetLegacyData(machineID, hello.LegacyData)
+	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
+	a.registry.ClearBelowMin(machineID)
+	release()
+	if priorRestricted != nil {
+		priorRestricted.close()
+	}
+	return daemonAdmission{identity: mt, decision: decision, offlineSince: offlineSince, prev: prev, wasOffline: wasOffline}, true
+}
+
 // handleDaemonConnect 是 daemon **出站**接入的 WS 端点（[D5]：daemon 主动拨入，relay 不反连）。
 //
 //	GET /v1/daemon/connect   Authorization: Bearer <per-machine-token>（或 ?token=）
@@ -260,69 +348,13 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	// 会话」降级挂起而非判死。OfflineSince 须在下方 registry.Connect **之前**读取（Connect 重连即清零）。
 	reported := agentInfosFromHello(hello, conn)
 	// The first Verify precedes the upgrade. Serialize the final authority
-	// check and hub publication with all machine identity changes.
-	a.identityMu.Lock()
-	current, verifyErr := a.authn.Verify(token)
-	if verifyErr != nil || current.MachineID != mt.MachineID || current.Owner != mt.Owner {
-		a.identityMu.Unlock()
-		a.log.Warn("daemon admission authority changed or unavailable", zap.String("machine", machineID), zap.Error(verifyErr))
-		conn.close()
+	// check and hub publication with all machine identity changes. The machine
+	// ingress gate is taken outside identityMu, bounded by daemonAdmissionGateWait.
+	admission, admitted := a.admitDaemon(c.Request.Context(), conn, hello, mt, token, machineID, reported)
+	if !admitted {
 		return
 	}
-	if a.agentAuth != nil && a.agentAuth.db != nil {
-		exists, retired, err := a.machineExistenceCA1(c.Request.Context(), machineID)
-		// Legacy ownerless bootstrap credentials can predate the machine row.
-		if err != nil || retired || (!exists && current.Owner != "") {
-			a.identityMu.Unlock()
-			a.log.Warn("daemon admission machine unavailable or retired", zap.String("machine", machineID), zap.Error(err))
-			conn.close()
-			return
-		}
-	}
-	if a.hasTeamPolicy() && current.Owner != "" {
-		computer, err := a.teamPolicy().TeamMemberComputerMachine(c.Request.Context(), machineID)
-		if err == nil && computer {
-			allowed, checkErr := a.teamPolicy().TeamComputerEnrollEnabled(c.Request.Context(), current.Owner)
-			if checkErr != nil {
-				err = checkErr
-			} else if !allowed {
-				err = errors.New(teamCodeMemberDevicesDisabled)
-			}
-		}
-		if err != nil {
-			a.identityMu.Unlock()
-			a.log.Warn("team computer admission refused", zap.String("machine", machineID), zap.String("reason", redact.SafeRequestError(err)))
-			conn.close()
-			return
-		}
-	}
-	mt = current
-	decision := a.belowMinDecision(machineID, hello)
-	restricted, priorRestricted := a.replaceRestrictedDaemon(machineID, conn, decision.restricted)
-	if decision.restricted {
-		// I6: a restricted connection replaces this machine's normal connection
-		// exactly like a normal admission would, so nothing is routed to it any more.
-		priorLive := a.retireLiveDaemonLocked(machineID)
-		a.identityMu.Unlock()
-		if priorRestricted != nil {
-			priorRestricted.close()
-		}
-		if priorLive != nil {
-			priorLive.close()
-		}
-		a.serveRestrictedDaemon(machineID, restricted, hello, decision)
-		return
-	}
-	a.noteAgentInstallReport(machineID, reported)
-	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
-	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
-	a.registry.SetLegacyData(machineID, hello.LegacyData)
-	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
-	a.registry.ClearBelowMin(machineID)
-	a.identityMu.Unlock()
-	if priorRestricted != nil {
-		priorRestricted.close()
-	}
+	mt, decision, offlineSince, prev, wasOffline := admission.identity, admission.decision, admission.offlineSince, admission.prev, admission.wasOffline
 	if decision.cause == "version_incomparable" {
 		a.log.Warn("daemon version is incomparable", zap.String("machine", machineID), zap.String("version", hello.Version))
 	}
@@ -568,8 +600,10 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	// 摘下本连接、判断还有没有新连接接管、标离线，三步必须和新连接的「登记 + 标在线」互斥
 	// （publishDaemonAdmissionLocked 同样在 identityMu 下）。否则新连接可能恰好插在「判断不在线」与
 	// 「标离线」之间：连接活着、机器却一直显示离线，直到下一次重连（2026-11-03 生产实撞）。
+	gate := a.hub.daemonIngressLock(machineID)
+	gate.Lock()
 	a.identityMu.Lock()
-	a.hub.removeDaemon(machineID, conn)
+	a.hub.removeDaemonHeld(machineID, conn)
 	offline := !a.hub.DaemonOnline(machineID)
 	if a.afterDaemonOfflineCheck != nil {
 		a.afterDaemonOfflineCheck() // 测试缝：竞态窗口就在这里
@@ -580,6 +614,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		go a.sessionObserver().AppRunMachinePresence(machineID, false)
 	}
 	a.identityMu.Unlock()
+	gate.Unlock()
 	a.failGenFlights(machineID, conn.admissionGen)
 	// Do not let a replaced connection tear down the new daemon's streams. Real
 	// disconnects release streams but preserve pages for a later reconnect.
@@ -637,7 +672,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 // OfflineSince 要在 Connect 之前读（Connect 重连即清零），供幽灵嫌疑判定。
 func (a *App) publishDaemonAdmissionLocked(machineID string, conn *wsConn, hostname, workspace string, reported []AgentInfo, scope MachineScope) (offlineSince time.Time, prev *wsConn, wasOffline bool) {
 	offlineSince = a.registry.OfflineSinceOf(machineID)
-	prev = a.hub.addDaemon(machineID, conn)
+	prev = a.hub.addDaemonHeld(machineID, conn)
 	wasOffline = a.registry.Connect(machineID, hostname, workspace, reported, scope, conn.customAgentsRev)
 	return offlineSince, prev, wasOffline
 }
