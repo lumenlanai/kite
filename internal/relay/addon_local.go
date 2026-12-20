@@ -188,9 +188,6 @@ func (a *App) localAddonView(ctx context.Context, install addonInstall, file, di
 	if !online {
 		return nil, addonProblem{Code: wire.AppErrMachineOffline}
 	}
-	if conn.addonHost == nil || !conn.addonAppCap {
-		return nil, addonProblem{Code: wire.AppErrMachineUpdateRequired}
-	}
 	packageSHA := localArtifactSHA(install)
 	if !addonDigest(packageSHA) {
 		return nil, addonProblem{Code: wire.AppErrPackageMissing}
