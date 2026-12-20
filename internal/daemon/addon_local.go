@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/appview"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -78,7 +78,7 @@ func localViewMetadata(declared []string, files map[string][]byte) ([]wire.Addon
 	views := make([]wire.AddonPackedView, 0, len(declared))
 	for _, file := range declared {
 		body, ok := files[file]
-		if !ok || addon.CheckView(body) != nil {
+		if !ok || appview.CheckView(body) != nil {
 			return nil, localPackProblem{code: "view_invalid"}
 		}
 		sum := sha256.Sum256(body)
@@ -341,7 +341,7 @@ func packLocalZip(data []byte) (localPackResult, error) {
 		if err != nil {
 			return localPackResult{}, localPackProblem{code: "unreadable"}
 		}
-		limit := int64(addon.MaxViewBytes + 1)
+		limit := int64(appview.MaxViewBytes + 1)
 		if !strings.HasPrefix(name, "com.lumenlan.kite/ui/") {
 			limit = 2<<20 + 1
 		}
@@ -404,7 +404,7 @@ func localSmallFiles(files map[string][]byte) (string, map[string]string) {
 	}
 	icons := make(map[string]string)
 	for _, name := range []string{"assets/icon.svg", "assets/icon.png"} {
-		if body := files[name]; len(body) > 0 && len(body) <= addon.MaxIconBytes {
+		if body := files[name]; len(body) > 0 && len(body) <= appview.MaxIconBytes {
 			icons[name] = base64.StdEncoding.EncodeToString(body)
 		}
 	}
@@ -593,7 +593,7 @@ func (l *RelayLink) runAddonView(h *daemonAddonHost, gen uint64, req wire.AddonV
 		if entry.Name != req.File || entry.FileInfo().IsDir() {
 			continue
 		}
-		if !entry.Mode().IsRegular() || entry.UncompressedSize64 > addon.MaxViewBytes {
+		if !entry.Mode().IsRegular() || entry.UncompressedSize64 > appview.MaxViewBytes {
 			l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "file_missing"})
 			return
 		}
@@ -603,9 +603,9 @@ func (l *RelayLink) runAddonView(h *daemonAddonHost, gen uint64, req wire.AddonV
 			l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "file_missing"})
 			return
 		}
-		body, err = io.ReadAll(io.LimitReader(handle, addon.MaxViewBytes+1))
+		body, err = io.ReadAll(io.LimitReader(handle, appview.MaxViewBytes+1))
 		_ = handle.Close()
-		if err != nil || len(body) > addon.MaxViewBytes {
+		if err != nil || len(body) > appview.MaxViewBytes {
 			l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "file_missing"})
 			return
 		}
@@ -615,7 +615,7 @@ func (l *RelayLink) runAddonView(h *daemonAddonHost, gen uint64, req wire.AddonV
 		l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "file_missing"})
 		return
 	}
-	if sha256Hex(body) != strings.ToLower(req.Sha256) || addon.CheckView(body) != nil {
+	if sha256Hex(body) != strings.ToLower(req.Sha256) || appview.CheckView(body) != nil {
 		l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "digest_mismatch"})
 		return
 	}

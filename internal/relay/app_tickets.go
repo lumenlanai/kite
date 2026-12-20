@@ -3,11 +3,18 @@ package relay
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"sync"
 	"time"
 )
 
-const appViewTicketTTL = 60 * time.Second
+const (
+	appViewTicketTTL      = 60 * time.Second
+	appViewTicketMax      = 64
+	appViewTicketMaxBytes = 16 << 20
+)
+
+var errAppViewTicketCapacity = errors.New("app_view_ticket_capacity")
 
 type appViewTicket struct {
 	Owner     string
@@ -21,6 +28,7 @@ type appViewTicket struct {
 type appTicketStore struct {
 	mu      sync.Mutex
 	tickets map[string]appViewTicket
+	bytes   int
 	now     func() time.Time
 }
 
@@ -37,6 +45,9 @@ func (s *appTicketStore) issue(ticket appViewTicket, body []byte) (string, time.
 		return "", time.Time{}, err
 	}
 	token := base64.RawURLEncoding.EncodeToString(entropy[:])
+	if len(body) > appViewTicketMaxBytes {
+		return "", time.Time{}, errAppViewTicketCapacity
+	}
 	now := s.clock()
 	ticket.ExpiresAt = now.Add(appViewTicketTTL)
 	ticket.body = append([]byte(nil), body...)
@@ -47,9 +58,15 @@ func (s *appTicketStore) issue(ticket appViewTicket, body []byte) (string, time.
 	for key, value := range s.tickets {
 		if !now.Before(value.ExpiresAt) {
 			delete(s.tickets, key)
+			s.bytes -= len(value.body)
 		}
 	}
+	if len(s.tickets) >= appViewTicketMax || s.bytes+len(ticket.body) > appViewTicketMaxBytes {
+		s.mu.Unlock()
+		return "", time.Time{}, errAppViewTicketCapacity
+	}
 	s.tickets[token] = ticket
+	s.bytes += len(ticket.body)
 	s.mu.Unlock()
 	return token, ticket.ExpiresAt, nil
 }
@@ -62,6 +79,7 @@ func (s *appTicketStore) redeem(token string) (appViewTicket, bool) {
 		return appViewTicket{}, false
 	}
 	delete(s.tickets, token)
+	s.bytes -= len(ticket.body)
 	if !s.clock().Before(ticket.ExpiresAt) {
 		return appViewTicket{}, false
 	}

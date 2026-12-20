@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,12 @@ func TestAppViewSandbox(t *testing.T) {
 	var ticket wire.AppViewTicket
 	mcpCheck.NoError(t, json.Unmarshal(opened.Body.Bytes(), &ticket))
 	mcpCheck.True(t, len(ticket.URL) > len("/v1/apps/views/") && ticket.Sha256 != "" && ticket.Version == "1.0.0")
+	evil := httptest.NewRequest(http.MethodPost, openPath, nil)
+	evil.Header.Set("Origin", "https://evil.example")
+	denied := httptest.NewRecorder()
+	alice.ServeHTTP(denied, evil)
+	mcpCheck.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	mcpCheck.Contains(t, denied.Body.String(), "user_identity_required")
 	doc := guest.Request(http.MethodGet, ticket.URL, nil)
 	mcpCheck.Equal(t, http.StatusOK, doc.Code)
 	mcpCheck.Equal(t, string(view), doc.Body.String())

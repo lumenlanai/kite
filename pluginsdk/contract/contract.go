@@ -400,7 +400,7 @@ func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
 	}
 	for name := range expanded {
 		tool := m.Tools[name]
-		if tool.Risk == "" || strings.TrimSpace(tool.Label.ZH) == "" || strings.TrimSpace(tool.Label.EN) == "" {
+		if tool.Risk == "" || tool.Risk == "unrated" || strings.TrimSpace(tool.Label.ZH) == "" || strings.TrimSpace(tool.Label.EN) == "" {
 			t.Fatalf("app tool %s needs a risk and zh/en labels", name)
 		}
 	}

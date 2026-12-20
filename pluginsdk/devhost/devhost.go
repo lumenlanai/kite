@@ -367,7 +367,7 @@ async function mcp(method, params, confirmed) {
   return msg.result || {};
 }
 function handlePort(event) {
-  let msg; try { msg = JSON.parse(event.data); } catch { return; }
+  let msg; try { msg = typeof event.data === 'string' ? JSON.parse(event.data) : event.data; } catch { return; }
   if (!msg || typeof msg.method !== 'string') return;
   if (msg.method === 'tools/list') {
     mcp('tools/list', {}).then(r => rpcResult(msg.id, r)).catch(e => rpcError(msg.id, -32603, 'tools/list failed', e));
