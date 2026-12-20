@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { APP_ERROR_CODES, APP_RPC_CODES, APP_RPC_METHODS } from './apps'
+import { APP_ERROR_CODES, APP_RPC_CODES, APP_RPC_METHODS } from './events'
 import type { AddonPackedView, AppCallReply, AppCallRequest, AppNavPrefs, AppStateView, AppViewTicket, OpsNeedsConfirmation } from './apps'
 
 describe('app wire contract', () => {
