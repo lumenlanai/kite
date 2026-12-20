@@ -266,13 +266,19 @@ func claudePanel(screen []byte) claudePanelResult {
 			m.options[chatAt].kind = wire.ConvOptionChat
 			m.options[chatAt].freeText = true
 		}
+		reviewPage := modern && len(m.options) >= 2 && m.options[len(m.options)-1].label == "Cancel" && m.options[len(m.options)-2].label == "Submit answers"
 		markFree := freeAt >= 0 && freeAt < len(m.options) && (chatAt >= 0 || submitAt >= 0 || modern)
-		if modern && len(m.options) >= 2 && m.options[len(m.options)-1].label == "Cancel" && m.options[len(m.options)-2].label == "Submit answers" {
+		if reviewPage {
 			markFree = false
 		}
 		if markFree {
 			m.options[freeAt].kind = wire.ConvOptionFreeText
 			m.options[freeAt].freeText = true
+		}
+		if reviewPage {
+			// 新版核对页只由提问驱动处理，普通菜单不能点选。
+			p.menu = m
+			return p
 		}
 	}
 	p.menu = m

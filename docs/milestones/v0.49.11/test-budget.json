@@ -3,9 +3,9 @@
   "lanes": {
     "FIX-ASK": {
       "newFunctions": 0,
-      "netTestLines": 200,
-      "maxNetTestLines": 200,
-      "reason": "Claude Code 2.1.353 新版提问面板的屏幕识别、Submit 页与自由填写作答、钩子兜底，均加在已有录屏用例内"
+      "netTestLines": 349,
+      "maxNetTestLines": 350,
+      "reason": "Claude Code 2.1.353 新版提问面板的屏幕识别、Submit 页与自由填写作答、钩子兜底，以及 R1 的激活页签/严格核答/编号绑定/离开面板用例，均加在已有录屏用例内"
     }
   }
 }

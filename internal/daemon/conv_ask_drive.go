@@ -436,12 +436,42 @@ func (d *askDriver) submitReview() error {
 	if len(rev.tabs) > 0 && len(rev.tabs) != len(d.qs) || len(rev.review.items) != len(d.qs) {
 		return d.stop(wire.MenuReasonChanged, "核对页的题数对不上")
 	}
-	for i, it := range rev.review.items {
-		if !askSame(it.question, d.qs[i].Text) && !askSame(it.question, d.qs[i].Header) {
-			return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题对不上", i+1))
+	if rev.review.modern {
+		if len(rev.tabs) != len(d.qs) {
+			return d.stop(wire.MenuReasonChanged, "核对页的页签对不上")
 		}
-		if !reviewAnswerHolds(it.answer, d.qs[i], d.answers[i]) {
-			return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题的答案与要交的不一致", i+1))
+		seen := map[string]bool{}
+		for _, q := range d.qs {
+			h := askNorm(q.Header)
+			if h == "" || strings.HasSuffix(h, "…") || seen[h] {
+				return d.stop(wire.MenuReasonChanged, "核对页的题目短名不唯一")
+			}
+			seen[h] = true
+		}
+		for i, tab := range rev.tabs {
+			h := askNorm(tab.header)
+			if !tab.done || h == "" || strings.HasSuffix(h, "…") || h != askNorm(d.qs[i].Header) {
+				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题的页签对不上", i+1))
+			}
+		}
+		for i, it := range rev.review.items {
+			h := askNorm(it.question)
+			if h == "" || strings.HasSuffix(h, "…") || h != askNorm(d.qs[i].Header) {
+				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题对不上", i+1))
+			}
+			if !reviewAnswerHoldsModern(it.answer, d.qs[i], d.answers[i]) {
+				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题的答案与要交的不一致", i+1))
+			}
+		}
+	} else {
+		// 旧版核对页只核完整题干，不接受短名。
+		for i, it := range rev.review.items {
+			if !askSame(it.question, d.qs[i].Text) {
+				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题对不上", i+1))
+			}
+			if !reviewAnswerHolds(it.answer, d.qs[i], d.answers[i]) {
+				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题的答案与要交的不一致", i+1))
+			}
 		}
 	}
 	if err := d.press(askKeyEnter, true, func(s string) bool { return ok(s) }); err != nil {
@@ -465,6 +495,36 @@ func reviewAnswerHolds(shown string, q wire.ConvQuestion, a wire.ConvAnswerPick)
 		return false
 	}
 	return true
+}
+
+// reviewAnswerHoldsModern：新版核对页的单选答案必须整项相同，避免「不同意」包含「同意」。
+func reviewAnswerHoldsModern(shown string, q wire.ConvQuestion, a wire.ConvAnswerPick) bool {
+	n := askNorm(shown)
+	if n == "" {
+		return false
+	}
+	if len(a.Picks) > 0 {
+		if !q.Multi {
+			if len(a.Picks) != 1 {
+				return false
+			}
+			k := a.Picks[0]
+			return k >= 0 && k < len(q.Options) && n == askNorm(q.Options[k].Label)
+		}
+		for _, k := range a.Picks {
+			if k < 0 || k >= len(q.Options) || !strings.Contains(n, askNorm(q.Options[k].Label)) {
+				return false
+			}
+		}
+		if t := normalizeMenuText(a.Text); t != "" && !strings.Contains(n, askNorm(t)) {
+			return false
+		}
+		return true
+	}
+	if t := normalizeMenuText(a.Text); t != "" {
+		return n == askNorm(t)
+	}
+	return false
 }
 
 // discuss：在当前页移到「Chat about this」行回车。这一组问题作废，对话回到输入框；终态等记录里的 clarify 结果。

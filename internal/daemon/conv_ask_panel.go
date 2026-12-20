@@ -38,6 +38,7 @@ const (
 type askTab struct {
 	header string
 	done   bool
+	active bool
 }
 
 type askReviewItem struct{ question, answer string }
@@ -47,18 +48,20 @@ type askReview struct {
 	submitCursor    bool
 	cancelCursor    bool
 	hasSubmitCancel bool
+	modern          bool
 }
 
 // askPanel 是屏幕上一页提问的结构。
 type askPanel struct {
-	tabs    []askTab // Claude 的页签行（单题单选没有）
-	title   string   // 没有页签行时的单题标题
-	prompt  string   // 去掉全部空白后的题干，用来和 questions[] 做规范化比较
-	multi   bool
-	preview bool
-	rows    []askRow // 屏幕自上而下的顺序 = 方向键导航的顺序
-	cursor  int      // rows 里光标所在的行，-1 = 没有
-	review  *askReview
+	tabs      []askTab // Claude 的页签行（单题单选没有）
+	activeTab int      // 当前激活页签下标；-1 认不出，-2 不唯一
+	title     string   // 没有页签行时的单题标题
+	prompt    string   // 去掉全部空白后的题干，用来和 questions[] 做规范化比较
+	multi     bool
+	preview   bool
+	rows      []askRow // 屏幕自上而下的顺序 = 方向键导航的顺序
+	cursor    int      // rows 里光标所在的行，-1 = 没有
+	review    *askReview
 
 	// topCut：面板顶部（页签行 / 标题与题干开头）不在屏上，prompt 只是题面尾段。
 	topCut bool
@@ -169,13 +172,19 @@ func splitClaudeTabs(inner string) ([]askTab, bool) {
 			}
 			end -= 2
 		}
-		header := strings.TrimSpace(inner[m[1]:end])
+		raw := inner[m[1]:end]
+		active := strings.Contains(raw, askActiveOpen) || strings.Contains(raw, askActiveClose)
+		header := strings.TrimSpace(askStripActiveMarks(raw))
 		if header == "" {
 			return nil, false
 		}
-		tabs = append(tabs, askTab{header: header, done: inner[m[2]:m[3]] != "☐"})
+		tabs = append(tabs, askTab{header: header, done: inner[m[2]:m[3]] != "☐", active: active})
 	}
 	return tabs, len(tabs) > 0
+}
+
+func askStripActiveMarks(s string) string {
+	return strings.NewReplacer(askActiveOpen, "", askActiveClose, "").Replace(s)
 }
 
 func splitClaudeTabsNew(inner string) ([]askTab, bool) {
@@ -186,6 +195,8 @@ func splitClaudeTabsNew(inner string) ([]askTab, bool) {
 	var tabs []askTab
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
+		active := strings.Contains(part, askActiveOpen) || strings.Contains(part, askActiveClose)
+		part = strings.TrimSpace(askStripActiveMarks(part))
 		done := false
 		for _, glyph := range askSubmitGlyphs {
 			if strings.HasSuffix(part, " "+string(glyph)) {
@@ -197,9 +208,23 @@ func splitClaudeTabsNew(inner string) ([]askTab, bool) {
 		if part == "" || strings.ContainsAny(part, "☐☒☑") {
 			return nil, false
 		}
-		tabs = append(tabs, askTab{header: part, done: done})
+		tabs = append(tabs, askTab{header: part, done: done, active: active})
 	}
 	return tabs, len(tabs) > 0
+}
+
+func claudeTabActiveIndex(tabs []askTab) int {
+	active := -1
+	for i, t := range tabs {
+		if !t.active {
+			continue
+		}
+		if active >= 0 {
+			return -2
+		}
+		active = i
+	}
+	return active
 }
 
 // parseClaudeAsk 解析 Claude Code 的提问页（含多题分页和提交前的核对页）。
@@ -214,7 +239,7 @@ func parseClaudeAsk(screen string) (askPanel, bool) {
 	if anchor < 0 {
 		return parseClaudeAskTopCut(lines)
 	}
-	p := askPanel{cursor: -1}
+	p := askPanel{cursor: -1, activeTab: -1}
 	modern := false
 	switch {
 	case claudeAskTabRowRE.MatchString(lines[anchor]):
@@ -240,6 +265,7 @@ func parseClaudeAsk(screen string) (askPanel, bool) {
 	default:
 		return askPanel{}, false
 	}
+	p.activeTab = claudeTabActiveIndex(p.tabs)
 	next := anchor + 1
 	for next < len(lines) && strings.TrimSpace(lines[next]) == "" {
 		next++
@@ -350,7 +376,7 @@ func parseClaudeAskTopCut(lines []string) (askPanel, bool) {
 		}
 		promptLines = append(promptLines, strings.TrimPrefix(line, "│"))
 	}
-	p := askPanel{cursor: -1, topCut: true}
+	p := askPanel{cursor: -1, activeTab: -1, topCut: true}
 	p.prompt = askNorm(strings.Join(promptLines, ""))
 	if p.prompt == "" {
 		return askPanel{}, false
@@ -627,7 +653,7 @@ func parseClaudeReview(p askPanel, rest []string) (askPanel, bool) {
 // parseClaudeReviewModern 解析新版提交页：页签行下方是逐题摘要（页签短名 + 答案），
 // 再往下是编号的 Submit answers / Cancel 两行和页脚。不做版本判断，按这组结构逐行认。
 func parseClaudeReviewModern(p askPanel, lines []string, from, footer int) (askPanel, bool) {
-	r := &askReview{}
+	r := &askReview{modern: true}
 	rows := false
 	submitRow := false
 	for i := from; i < footer; i++ {
@@ -717,7 +743,7 @@ func (p askPanel) pageMatches(vendor string, qs []wire.ConvQuestion, i int) bool
 			return false
 		}
 	}
-	return true
+	return p.activeTab == i
 }
 
 // topCutMatches：缺顶的这一页是不是 questions[i] 那一页。内容对上，且别的题都没有同样对上（T8）——
