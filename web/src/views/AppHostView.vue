@@ -284,7 +284,7 @@ const notice = computed(() => {
         <!-- sandbox 只给 allow-scripts：不透明源，读不到云鸢的登录与页面数据；不许导航顶层、不许弹窗、不许表单 -->
         <iframe
           v-if="opened && src" :key="frameKey" ref="frameEl" class="ah-frame" :src="src" :title="app?.title ?? ''"
-          sandbox="allow-scripts" referrerpolicy="no-referrer" v-bind="card ? { inert: '' } : {}" data-testid="app-frame"
+          sandbox="allow-scripts" referrerpolicy="no-referrer" :inert="card ? true : undefined" data-testid="app-frame"
         ></iframe>
         <div v-if="!ready" class="ah-loading" role="status">{{ t('apps.loading') }}</div>
         <AppConfirmLayer v-if="card" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />

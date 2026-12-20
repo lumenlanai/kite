@@ -21,11 +21,12 @@ function inlineSingleFile(): Plugin {
           // 内联脚本里出现 </script 会提前结束标签：转义。
           const code = item.code.replace(/<\/script/gi, '<\\/script')
           source = source.replace(ref, '')
-          source = source.replace('</body>', `<script type="module">${code}</script>\n</body>`)
+          // 用函数做替换：压缩后的脚本里常有 $& $' 之类，字符串替换会把它们当特殊写法展开。
+          source = source.replace('</body>', () => `<script type="module">${code}</script>\n</body>`)
           delete bundle[name]
         } else if (item.type === 'asset' && name.endsWith('.css') && ref.test(source)) {
           source = source.replace(ref, '')
-          source = source.replace('</head>', `<style>${String(item.source)}</style>\n</head>`)
+          source = source.replace('</head>', () => `<style>${String(item.source)}</style>\n</head>`)
           delete bundle[name]
         }
       }

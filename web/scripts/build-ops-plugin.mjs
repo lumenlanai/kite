@@ -1,5 +1,5 @@
 // 把运维应用打成自带插件包：ops-<版本>.zip，并写一份未签名的 release.json（签名与上架在发布环节另做）。
-// 包里是：plugin.json、mcp.json（有就带）、assets/ 与 com.lumenlan.kite/ui/main.html（apps/ops/dist/index.html，单个自包含文件）。
+// 包里是：plugin.json、mcp.json（有就带）、assets/ 与界面文件 ui/main.html（取自 apps/ops/dist/index.html，单个自包含文件，路径见 VIEW_PATH）。
 // 文件顺序与时间戳固定，同样的输入得到同样的 zip。
 // 用法（在 web/ 下，先 pnpm build:apps）：node scripts/build-ops-plugin.mjs [--out <目录>] [--min-core <核心版本>]
 import { createHash } from 'node:crypto'

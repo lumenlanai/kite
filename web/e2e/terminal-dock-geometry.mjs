@@ -55,8 +55,10 @@ async function verify(width, height, theme, lang) {
   page.setDefaultTimeout(12_000)
   page.on('pageerror', (err) => failures.push(`${tag}: page error: ${err.message}`))
   await context.addInitScript(([theme, lang]) => {
-    localStorage.setItem('kite.theme', theme)
-    localStorage.setItem('kite.lang', lang)
+    try {
+      localStorage.setItem('kite.theme', theme)
+      localStorage.setItem('kite.lang', lang)
+    } catch { /* 沙箱里的应用框架没有存储 */ }
   }, [theme, lang])
   const json = (data) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
   const text = (data) => ({ status: 'done', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } })

@@ -30,7 +30,7 @@ const seed = (): PluginView[] => [
   pkg({
     installId: 'ad_ops', name: 'ops', displayName: L('运维', 'Ops'), description: L('各家云与服务的费用、资源与操作记录，在一页里看', 'Costs, resources and activity across your cloud services, on one page'),
     category: 'ops', source: 'builtin', publisher: 'lumenlan', version: '1.0.0', runOn: { kind: 'remote' }, credentialState: 'none', policy: policy(),
-    app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: ['kite:*', 'category:ops'], opens: '/apps/ops' },
+    app: { views: [{ name: 'main', title: L('主界面', 'Main') }], entry: 'main', navDefault: 'shown', uses: ['kite:*', 'category:ops'], opens: '/apps/ops' },
     permissions: {
       tools: [
         tool('kite_get_ops_overview', '查看各家服务的概况与费用', 'View service overview and costs', 'read'), tool('kite_list_ops_resources', '查看资源', 'View resources', 'read'),
@@ -41,7 +41,7 @@ const seed = (): PluginView[] => [
   pkg({
     installId: 'ad_relcal', name: 'release-calendar', displayName: L('发版日历', 'Release calendar'), description: L('把各条发布线的发版安排排在一张日历上', 'Release plans across release lines, on one calendar'),
     category: 'other', source: 'third_party', publisher: 'github.com/acme-tools', version: '0.2.0', runOn: { kind: 'machine', machineId: 'mc_ws', machineName: '工作站' }, credentialState: 'none', policy: policy(),
-    app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/release-calendar' },
+    app: { views: [{ name: 'main', title: L('主界面', 'Main') }], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/release-calendar' },
     permissions: { tools: [tool('list_entries', '查看发版安排', 'View release plans', 'read'), tool('add_entry', '添加发版安排', 'Add a release plan', 'write'), tool('delete_entry', '删除发版安排', 'Delete a release plan', 'delete')], hosts: [], runOptions: ['machine'] },
   }),
   pkg({
