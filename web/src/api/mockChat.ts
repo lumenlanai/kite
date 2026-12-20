@@ -744,12 +744,21 @@ function playDshReply(sid: string, menuId: string) {
   step(4000, (cur) => ({ ...cur, reply: { ...cur.reply!, state: 'written', cancellable: false } }))
   step(9000, (cur) => ({ ...cur, state: 'answered', answeredVia: 'card', reply: { ...cur.reply!, state: 'delivered' } }))
 }
-// ?chatMockItems=<n>&chatHiddenHead=<m>（浏览器门 J6 用）：对话是 n 条消息，最早的 m 条是隐藏的思考（不占行），其余是一行一条的文字；
+// 对话预览场景（src/preview/scenes）用：按会话配置长对话与尾巴状态，不读网址参数。
+// 长对话：items 条消息，最早的 hiddenHead 条是隐藏的思考（不占行），其余是一行一条的文字；
 // window.__kiteConvRequests 按种类数演示服务收到的取快照请求。
-const MOCK_ITEMS = Number(new URLSearchParams(location.search).get('chatMockItems') ?? '') || 0
-const HIDDEN_HEAD = Number(new URLSearchParams(location.search).get('chatHiddenHead') ?? '') || 0
+// tailHold：库里读出的首屏之后，电脑上的尾巴一直不回（__kiteReleaseTail() 放出一份没有新条目的尾巴）；=fail：尾巴一直被回「正忙」，用尽重试后落成补不上。
+// tailHold 都让这个对话的阶段是「进行中」（turn_running）。
+interface PreviewChatConfig {
+  items?: number
+  hiddenHead?: number
+  tailHold?: string
+}
+const previewChatConfig = new Map<string, PreviewChatConfig>()
+function previewChatOf(sid: string): PreviewChatConfig {
+  return previewChatConfig.get(sid) ?? {}
+}
 const requestCounts: Record<string, number> = { latest: 0, older: 0, newer: 0, tail: 0, jump: 0, index: 0 }
-if (MOCK_ITEMS > 0) (window as unknown as { __kiteConvRequests?: Record<string, number> }).__kiteConvRequests = requestCounts
 function synthItems(n: number, hidden: number): ConvItem[] {
   const now = Date.now()
   return Array.from({ length: n }, (_, i): ConvItem => {
@@ -759,14 +768,12 @@ function synthItems(n: number, hidden: number): ConvItem[] {
   })
 }
 
-// ?chatTailHold=1：库里读出的首屏之后，电脑上的尾巴一直不回（__kiteReleaseTail() 放出一份没有新条目的尾巴）；=fail：尾巴一直被回「正忙」，用尽重试后落成补不上。
-// 两种都让这个对话的阶段是「进行中」（turn_running）。
-const TAIL_HOLD = new URLSearchParams(location.search).get('chatTailHold') ?? ''
 const heldTails: { sid: string; requestId: string }[] = []
 /** 尾巴请求怎么答：pass = 照常；hold = 先压住；busy = 回「正忙」。 */
 export function mockTailGate(sid: string, requestId: string, window: SnapshotWindow): 'pass' | 'hold' | 'busy' {
-  if (!TAIL_HOLD || !window.tail) return 'pass'
-  if (TAIL_HOLD === 'fail') return 'busy'
+  const hold = previewChatOf(sid).tailHold ?? ''
+  if (!hold || !window.tail) return 'pass'
+  if (hold === 'fail') return 'busy'
   heldTails.push({ sid, requestId })
   if (tailReleased) later(mockLatency(), releaseTail) // 放出之后才到的尾巴请求也直接答
   return 'hold'
@@ -780,16 +787,22 @@ function releaseTail() {
     sink?.snapshot({ requestId: h.requestId, sessionId: h.sid, epoch: EPOCH, rev: m.rev, lastSeq: last, support: m.support, items: [], tail: true, through: last, compacting: null })
   }
 }
-if (TAIL_HOLD) (window as unknown as { __kiteReleaseTail?: () => void }).__kiteReleaseTail = releaseTail
-let tailPhaseSet = false
+/** 预览场景入口：按会话配置演示数据（长对话 / 压住尾巴）。 */
+export function configureMockChatPreview(sid: string, cfg: PreviewChatConfig): void {
+  previewChatConfig.set(sid, cfg)
+  if ((cfg.items ?? 0) > 0) (window as unknown as { __kiteConvRequests?: Record<string, number> }).__kiteConvRequests = requestCounts
+  if (cfg.tailHold) (window as unknown as { __kiteReleaseTail?: () => void }).__kiteReleaseTail = releaseTail
+}
+const tailPhaseSet = new Set<string>()
 function markTurnRunning(sid: string) {
-  if (!TAIL_HOLD || tailPhaseSet) return
-  tailPhaseSet = true
+  if (!previewChatOf(sid).tailHold || tailPhaseSet.has(sid)) return
+  tailPhaseSet.add(sid)
   void import('../stores/sessionPhase').then(({ useSessionPhaseStore }) => useSessionPhaseStore().applyPhase({ sessionId: sid, runId: 'mock-run', phase: 'turn_running', waiting: false, at: Date.now() }))
 }
 
-function build(scene: MockScene): Model {
-  if (MOCK_ITEMS > 0) return { scene, items: synthItems(MOCK_ITEMS, HIDDEN_HEAD), rev: 1, support: { vendor: 'claude-code', version: '', supported: true }, patches: {} }
+function build(scene: MockScene, sid: string): Model {
+  const preview = previewChatOf(sid)
+  if ((preview.items ?? 0) > 0) return { scene, items: synthItems(preview.items!, preview.hiddenHead ?? 0), rev: 1, support: { vendor: 'claude-code', version: '', supported: true }, patches: {} }
   const back = /-(running|approve|question)$/.test(scene) ? 40_000 : 20_000
   const support: ConvSupport = { vendor: 'claude-code', version: '', supported: true }
   if (scene === 'empty') return { scene, items: [], rev: 1, support, patches: {} }
@@ -1052,7 +1065,7 @@ function modelOf(sid: string): Model {
   // perf-large 的样本是异步取回的：样本到之前被别的请求（发送列表、改动统计）先建出来的是空模型，样本到了就重建。
   const perfLate = m?.scene === 'perf-large' && m.items.length === 0 && perfLargeItems().length > 0
   if (!m || m.scene !== mockControl.scene || perfLate) {
-    m = withoutLineCounts(build(mockControl.scene))
+    m = withoutLineCounts(build(mockControl.scene, sid))
     models.set(sid, m)
     if (m.scene === 'claude-run-row') playRunRow(sid)
     if (m.scene === 'claude-compacting' || m.scene === 'claude-compacting-idle') playCompacting(sid, m.scene === 'claude-compacting-idle')
@@ -1153,8 +1166,8 @@ export function mockSnapshot(sid: string, requestId: string | undefined, window:
   const m = modelOf(sid)
   const kind = window.indexOnly ? 'index' : window.tail ? 'tail' : window.aroundSeq !== undefined ? 'jump' : window.beforeSeq !== undefined ? 'older' : window.afterSeq !== undefined ? 'newer' : 'latest'
   requestCounts[kind] = (requestCounts[kind] ?? 0) + 1
-  // 库里读出的首屏（只在 ?chatTailHold 下）：带 stored，电脑上的尾巴另要。
-  const storedFirstPaint = !!TAIL_HOLD && kind === 'latest' && !window.record && !window.epoch
+  // 库里读出的首屏（只在预览场景压住尾巴时）：带 stored，电脑上的尾巴另要。
+  const storedFirstPaint = !!previewChatOf(sid).tailHold && kind === 'latest' && !window.record && !window.epoch
   if (storedFirstPaint) markTurnRunning(sid)
   if (REPLAY_ON && m.scene === 'perf-large') {
     if (replay.started) replay.replies++

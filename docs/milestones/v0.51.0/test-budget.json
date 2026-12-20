@@ -19,5 +19,10 @@
     "functions": 0,
     "lines": 74,
     "linesNote": "已同意的卡可重试失败的指引与同键回放：TestDispatchLaneCoverageReceiptListsEachProblem 内加断言 +74（落定事件带重试指引；主持对话更新后接回、会话没人主持时同键再派回放原卡且不另发卡；接回后在对话里凭接回前发的卡 kite_retry_decision 能开出成员）"
+  },
+  "RET": {
+    "functions": 0,
+    "lines": -6,
+    "linesNote": "v0.51 到期兼容项：按 RET-XR1 评审与主持裁定撤回 #356/T-17/T-18 后，Go 测试夹具与用例全部恢复基线（净 0）；web/e2e/chat-stream-perf.mjs 的 J5/J6 改用预览场景 +12/-18，净 -6；新增的 src/preview/scenes 预览场景不计测试行；新增函数 0"
   }
 }
