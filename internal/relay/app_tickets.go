@@ -61,7 +61,6 @@ func (s *appTicketStore) redeem(token string) (appViewTicket, bool) {
 	if !found {
 		return appViewTicket{}, false
 	}
-	delete(s.tickets, token)
 	if !s.clock().Before(ticket.ExpiresAt) {
 		return appViewTicket{}, false
 	}

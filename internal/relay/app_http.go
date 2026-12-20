@@ -94,10 +94,6 @@ func (a *App) appInstallFor(ctx context.Context, actor, installID string) (addon
 	if err != nil {
 		return install, service, nil, notFound
 	}
-	policy, err := a.mcpScopeFor(ctx, actor)
-	if err != nil || !mcpServiceVisible(service, actor, policy) {
-		return install, service, nil, notFound
-	}
 	manifest, err := install.manifest()
 	if err != nil {
 		return install, service, nil, notFound
