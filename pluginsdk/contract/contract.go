@@ -60,6 +60,7 @@ func Run(t *testing.T, o Options) {
 	if err != nil {
 		t.Fatalf("invalid plugin package: %v", err)
 	}
+	checkAppSection(t, root, m)
 
 	data := t.TempDir()
 	servers := make(map[string]*process)
@@ -354,5 +355,53 @@ func (p *process) close(t *testing.T, name string) {
 		p.cancel()
 		<-p.exited
 		t.Errorf("%s: plugin did not exit after closing stdin", name)
+	}
+}
+
+func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
+	t.Helper()
+	if m.App == nil {
+		return
+	}
+	for _, view := range m.App.Views {
+		resolved, err := resolve(root, view.File)
+		if err != nil {
+			t.Fatalf("app view %s: %v", view.Name, err)
+		}
+		body, err := os.ReadFile(resolved)
+		if err != nil {
+			t.Fatalf("app view %s: %v", view.Name, err)
+		}
+		if err := manifest.CheckView(body); err != nil {
+			t.Fatalf("app view %s: %v", view.Name, err)
+		}
+	}
+	expanded := make(map[string]bool)
+	for _, selector := range m.App.Uses {
+		switch {
+		case selector == "self:*":
+			for name, tool := range m.Tools {
+				if !tool.Internal {
+					expanded[name] = true
+				}
+			}
+		case strings.HasPrefix(selector, "kite:") || strings.HasPrefix(selector, "category:"):
+			t.Fatalf("third-party app uses %q", selector)
+		default:
+			tool, found := m.Tools[selector]
+			if !found || tool.Internal {
+				t.Fatalf("app uses invalid tool %q", selector)
+			}
+			expanded[selector] = true
+		}
+	}
+	if len(expanded) == 0 {
+		t.Fatalf("app uses expands to no tools")
+	}
+	for name := range expanded {
+		tool := m.Tools[name]
+		if tool.Risk == "" || tool.Risk == "unrated" || strings.TrimSpace(tool.Label.ZH) == "" || strings.TrimSpace(tool.Label.EN) == "" {
+			t.Fatalf("app tool %s needs a risk and zh/en labels", name)
+		}
 	}
 }

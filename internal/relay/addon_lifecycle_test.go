@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"path"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -35,7 +36,9 @@ import (
 
 type addonFixtureOptions struct {
 	name, prefix, tools, category string
-	servers, platform             string
+	servers, platform, protocol   string
+	app                           string
+	views                         map[string][]byte
 	assets                        map[string][]byte
 	listStatus                    int
 }
@@ -51,15 +54,19 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 	fixture.category = cmp.Or(fixture.category, "other")
 	fixture.tools = cmp.Or(fixture.tools, `{"read":{"risk":"read","label":{"en":"Read"}},"unrated":{"label":{"en":"Unrated"}}}`)
 	fixture.servers = cmp.Or(fixture.servers, `{"mosaic":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}`)
+	protocol := cmp.Or(fixture.protocol, "1.0")
 	files := fstest.MapFS{
 		"plugin.json": {Data: []byte(`{"name":"` + fixture.name + `","version":"` + version + `","extensions":{"com.lumenlan.kite":{
-			"protocol":"1.0","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic"},"category":"` + fixture.category + `",
-			"tools":` + fixture.tools + extraManifest + `
+			"protocol":"` + protocol + `","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic"},"category":"` + fixture.category + `",
+			"tools":` + fixture.tools + extraManifest + fixture.app + `
 		}}}`)},
 		"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
 			"mcpServers":` + fixture.servers + `}`)},
 	}
 	for name, body := range fixture.assets {
+		files[name] = &fstest.MapFile{Data: body}
+	}
+	for name, body := range fixture.views {
 		files[name] = &fstest.MapFile{Data: body}
 	}
 	var archive bytes.Buffer
@@ -72,7 +79,7 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 		artifacts = append(artifacts, addon.Artifact{Platform: fixture.platform, URL: "https://fixture.example/mosaic-" + fixture.platform + ".zip", SHA256: artifacts[0].SHA256})
 	}
 	release, err := json.Marshal(addon.Release{
-		Name: fixture.name, Version: version, Protocol: "1.0", Source: "third_party",
+		Name: fixture.name, Version: version, Protocol: protocol, Source: "third_party",
 		ManifestSHA256: hex.EncodeToString(manifestSHA[:]),
 		Artifacts:      artifacts,
 	})
@@ -129,7 +136,10 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
 			Header: http.Header{"Content-Type": []string{"application/json"}}}, err
 	})
-	t.Cleanup(func() { _, _ = a.addons.db.Exec("DELETE FROM addon_installs WHERE name=?", fixture.name) })
+	t.Cleanup(func() {
+		_, _ = a.addons.db.Exec("DELETE FROM mcp_services WHERE addon_install_id IN (SELECT id FROM addon_installs WHERE name=?)", fixture.name)
+		_, _ = a.addons.db.Exec("DELETE FROM addon_installs WHERE name=?", fixture.name)
+	})
 	return "https://fixture.example/release.json"
 }
 
@@ -369,12 +379,13 @@ func TestAddonLifecycleStates(t *testing.T) {
 		stored, err := app.addons.getInstall(t.Context(), result.Plugin.InstallID)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, stored.ManifestSHA256, prepare.ManifestSHA256)
-		ready := wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version, PrepareID: "stale",
+		oldPackage := prepare.Artifact.SHA256
+		ready := wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version, PrepareID: "stale", PackageSha256: oldPackage,
 			Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{}},{"name":"write","inputSchema":{}},{"name":"extra","inputSchema":{}},{"name":"Bad-Name","inputSchema":{}}]}`)}}
 		app.recordAddonPrepareReady(machine, daemon, ready)
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
 		mcpCheck.Equal(t, "installing", stored.State)
-		ready.PrepareID = prepare.PrepareID
+		ready.PrepareID, ready.PackageSha256 = prepare.PrepareID, prepare.Artifact.SHA256
 		app.recordAddonPrepareReady(machine, daemon, ready)
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
 		rows, err := app.mcp.store.listTools(t.Context(), result.Plugin.ServiceID)
@@ -428,7 +439,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		_, err = app.upgradeAddon(t.Context(), "user-alice", prepare.InstallID, "1.1.0", "", true)
 		mcpCheck.NoError(t, err)
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
-		ready.Version, ready.PrepareID = prepare.Version, prepare.PrepareID
+		ready.Version, ready.PrepareID, ready.PackageSha256 = prepare.Version, prepare.PrepareID, prepare.Artifact.SHA256
 		app.handleDaemonConnectionFrame(machine, daemon, mustFrame(t, wire.TypeAddonReady, ready))
 		groupAwaitFrame(t, daemon, wire.TypeMCPServicesChanged)
 		for _, frame := range collectDaemonFrames(daemon) {
@@ -439,7 +450,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.NoError(t, <-inFlight)
 		var oldStop wire.AddonStop
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonStop).Decode(&oldStop))
-		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID, Version: "1.0.0"}, oldStop)
+		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID, Version: "1.0.0", PackageSha256: oldPackage}, oldStop)
 		next := seedOwnedMachine(app, "user-alice", "m-addon-move", "")
 		next.addonHost = daemon.addonHost
 		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "active", &wire.PluginRunOn{Kind: "machine", MachineID: "m-addon-move"})
@@ -459,7 +470,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		}{{"host_busy", "host_busy", 600, 600 * time.Second}, {"weird", "plugin_start_failed", 0, 5 * time.Minute}} {
 			failedAt := time.Now()
 			app.recordAddonPrepareFailure("m-addon-move", next, wire.AddonFailed{InstallID: prepare.InstallID,
-				PrepareID: prepare.PrepareID, Version: prepare.Version, Code: failure.code, RetryAfterSec: failure.after})
+				PrepareID: prepare.PrepareID, Version: prepare.Version, PackageSha256: prepare.Artifact.SHA256, Code: failure.code, RetryAfterSec: failure.after})
 			current := view()
 			at, err := time.Parse(time.RFC3339, current.AutoRetryAt)
 			mcpCheck.NoError(t, err)
@@ -470,7 +481,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 			app.retryRecoverableAddons(t.Context(), at.Add(time.Second))
 			mcpCheck.NoError(t, groupAwaitFrame(t, next, wire.TypeAddonPrepare).Decode(&prepare))
 		}
-		ready.PrepareID, ready.Tools["other"] = prepare.PrepareID, json.RawMessage(`{"tools":[]}`)
+		ready.PrepareID, ready.PackageSha256, ready.Tools["other"] = prepare.PrepareID, prepare.Artifact.SHA256, json.RawMessage(`{"tools":[]}`)
 		app.recordAddonPrepareReady("m-addon-move", next, ready)
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
 		mcpCheck.Equal(t, "failed", stored.State)
@@ -530,6 +541,169 @@ func TestAddonLifecycleStates(t *testing.T) {
 		app.installAddonDefaults(t.Context(), "user-alice")
 		_, err = app.addonInstallNamed(t.Context(), "user", "user-alice", "mosaic")
 		mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
+	})
+
+	t.Run("C6 private state boundary isolation and cleanup", func(t *testing.T) {
+		policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "app-state-policy"}, scopes: map[string]ext.MCPScope{
+			"user-alice": {Active: true, TeamID: "team-T", TeamLayer: true},
+			"user-bob":   {Active: true, TeamID: "team-T", TeamLayer: true},
+		}}
+		stateApp, stateRouter, _ := setupMCP(t, policy)
+		view := []byte(`<!doctype html><html><body>state</body></html>`)
+		decl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"状态","en":"State"}}],"entry":"main","uses":["self:*"]}`
+		serveSignedAddonFixture(t, stateApp, "official", "1.0.0", "", addonFixtureOptions{name: "stateapp", prefix: "stateapp",
+			protocol: "1.1", servers: `{}`, tools: `{}`, app: decl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
+		preview, err := stateApp.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "stateapp", Scope: "team", ScopeID: "team-T"})
+		mcpCheck.NoError(t, err)
+		installed, err := stateApp.installAddon(t.Context(), mcpCaller{member: "user-alice", via: "web"}, addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, Scope: "team", ScopeID: "team-T",
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "state-team",
+		})
+		mcpCheck.NoError(t, err)
+		id := installed.Plugin.InstallID
+		awaitAddonActive(t, stateApp, id)
+		alice, bob := relaytestHTTP(stateRouter, "alice"), relaytestHTTP(stateRouter, "bob")
+		statePath := "/v1/apps/" + id + "/state/main"
+		value := strings.Repeat("x", 65534)
+		ok := alice.Request(http.MethodPut, statePath, map[string]any{"state": value})
+		mcpCheck.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
+		var got wire.AppStateView
+		mcpCheck.NoError(t, json.Unmarshal(alice.Request(http.MethodGet, statePath, nil).Body.Bytes(), &got))
+		var gotValue string
+		mcpCheck.NoError(t, json.Unmarshal(got.State, &gotValue))
+		mcpCheck.Equal(t, value, gotValue)
+		mcpCheck.Equal(t, 65536, got.MaxBytes)
+		tooLarge := alice.Request(http.MethodPut, statePath, map[string]any{"state": strings.Repeat("x", 65535)})
+		mcpCheck.Equal(t, http.StatusRequestEntityTooLarge, tooLarge.Code)
+		mcpCheck.Contains(t, tooLarge.Body.String(), "app_state_too_large")
+		bobPut := bob.Request(http.MethodPut, statePath, map[string]any{"state": map[string]any{"bob": true}})
+		mcpCheck.Equal(t, http.StatusOK, bobPut.Code, bobPut.Body.String())
+		var bobState, aliceState wire.AppStateView
+		mcpCheck.NoError(t, json.Unmarshal(bob.Request(http.MethodGet, statePath, nil).Body.Bytes(), &bobState))
+		mcpCheck.NoError(t, json.Unmarshal(alice.Request(http.MethodGet, statePath, nil).Body.Bytes(), &aliceState))
+		mcpCheck.Contains(t, string(bobState.State), `"bob":true`)
+		var aliceValue string
+		mcpCheck.NoError(t, json.Unmarshal(aliceState.State, &aliceValue))
+		mcpCheck.Equal(t, value, aliceValue)
+		disabled := relaytestHTTP(stateRouter, "alice").Request(http.MethodPost, "/v1/plugins/"+id+":set-state", gin.H{"state": "disabled"})
+		mcpCheck.Equal(t, http.StatusOK, disabled.Code, disabled.Body.String())
+		mcpCheck.Equal(t, http.StatusOK, alice.Request(http.MethodGet, statePath, nil).Code)
+		mcpCheck.NoError(t, stateApp.uninstallAddon(t.Context(), "user-alice", id, "web"))
+		var rows int
+		mcpCheck.NoError(t, stateApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_app_state WHERE install_id=?", id).Scan(&rows))
+		mcpCheck.Equal(t, 0, rows)
+		_, err = stateApp.addons.db.ExecContext(t.Context(), "INSERT INTO addon_app_state (owner, install_id, view, body, bytes, updated_at_ms) VALUES ('user-alice','ad_purge','main','{}',2,0)")
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, stateApp.mcp.store.purgeOwner(t.Context(), "user-alice"))
+		mcpCheck.NoError(t, stateApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_app_state WHERE owner='user-alice'").Scan(&rows))
+		mcpCheck.Equal(t, 0, rows)
+	})
+
+	t.Run("C11 local app immediate errors keep bytes off relay", func(t *testing.T) {
+		localApp, localRouter, localDaemon := setupMCP(t)
+		view := []byte(`<!doctype html><html><body>local view</body></html>`)
+		const viewFile = "com.lumenlan.kite/ui/main.html"
+		pluginJSON := `{"name":"localapp","version":"1.0.0","extensions":{"com.lumenlan.kite":{
+			"protocol":"1.1","toolPrefix":"localapp","displayName":{"en":"Local App"},"category":"other","tools":{},
+			"app":{"views":[{"name":"main","file":"` + viewFile + `","title":{"zh":"本地","en":"Local"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}}}}}`
+		mcpJSON := `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{}}`
+		viewSum := sha256.Sum256(view)
+		pkgSum := sha256.Sum256([]byte(pluginJSON + mcpJSON))
+		viewSHA, pkgSHA := hex.EncodeToString(viewSum[:]), hex.EncodeToString(pkgSum[:])
+		const machine, folder = "m-mcp-fixture", "/tmp/localapp"
+		localDaemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		localDaemon.addonLocalCap, localDaemon.addonAppCap = true, true
+		web := relaytestHTTP(localRouter, "alice")
+		await := func(do func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- do() }()
+			timer := time.NewTimer(5 * time.Second)
+			defer timer.Stop()
+			for {
+				select {
+				case msg := <-localDaemon.send:
+					switch msg.json.Type {
+					case wire.TypeAddonPack:
+						var req wire.AddonPack
+						mcpCheck.NoError(t, msg.json.Decode(&req))
+						localApp.handleDaemonConnectionFrame(machine, localDaemon, mustFrame(t, wire.TypeAddonPacked, wire.AddonPacked{
+							ReqID: req.ReqID, Sha256: pkgSHA, Size: int64(len(view)), PluginJSON: pluginJSON, MCPJSON: mcpJSON,
+							Views: []wire.AddonPackedView{{File: viewFile, Sha256: viewSHA, Bytes: len(view)}},
+						}))
+					case wire.TypeAddonViewGet:
+						var req wire.AddonViewGet
+						mcpCheck.NoError(t, msg.json.Decode(&req))
+						mcpCheck.Equal(t, pkgSHA, req.PkgSha256)
+						mcpCheck.Equal(t, viewFile, req.File)
+						mcpCheck.Equal(t, viewSHA, req.Sha256)
+						localApp.handleDaemonConnectionFrame(machine, localDaemon, mustFrame(t, wire.TypeAddonView,
+							wire.AddonView{ReqID: req.ReqID, Ok: true, BodyB64: base64.StdEncoding.EncodeToString(view)}))
+					}
+				case reply := <-done:
+					return reply
+				case <-timer.C:
+					t.Fatal("local addon request timed out")
+				}
+			}
+		}
+		inspected := await(func() *httptest.ResponseRecorder {
+			return web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"path": folder, "machineId": machine})
+		})
+		mcpCheck.Equal(t, http.StatusOK, inspected.Code, inspected.Body.String())
+		var preview wire.PluginInstallPreview
+		mcpCheck.NoError(t, json.Unmarshal(inspected.Body.Bytes(), &preview))
+		installed := await(func() *httptest.ResponseRecorder {
+			return web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{
+				InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, IdempotencyKey: "local-real",
+			})
+		})
+		mcpCheck.Equal(t, http.StatusOK, installed.Code, installed.Body.String())
+		var result wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal(installed.Body.Bytes(), &result))
+		mcpCheck.True(t, result.Plugin != nil)
+		id := result.Plugin.InstallID
+		defer func() {
+			mcpCheck.NoError(t, localApp.uninstallAddon(context.WithoutCancel(t.Context()), "user-alice", id, "web"))
+		}()
+		awaitAddonActive(t, localApp, id)
+		loaded, err := localApp.addons.getInstall(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, machine, addonLocalMachineFromInstall(loaded))
+		record, found := localApp.appViewRecord(loaded, "main")
+		mcpCheck.True(t, found)
+		mcpCheck.Equal(t, viewFile, record.File)
+		mcpCheck.Equal(t, viewSHA, record.Sha256)
+		var stored int
+		mcpCheck.NoError(t, localApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_ui_views WHERE sha256=?", viewSHA).Scan(&stored))
+		mcpCheck.Equal(t, 0, stored)
+		drain(localDaemon)
+		ticketReply := await(func() *httptest.ResponseRecorder {
+			return web.Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+		})
+		mcpCheck.Equal(t, http.StatusOK, ticketReply.Code, ticketReply.Body.String())
+		var ticket wire.AppViewTicket
+		mcpCheck.NoError(t, json.Unmarshal(ticketReply.Body.Bytes(), &ticket))
+		doc := relaytestHTTP(localRouter, "").Request(http.MethodGet, ticket.URL, nil)
+		mcpCheck.Equal(t, http.StatusOK, doc.Code)
+		mcpCheck.Equal(t, string(view), doc.Body.String())
+		mcpCheck.NoError(t, localApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_ui_views WHERE sha256=?", viewSHA).Scan(&stored))
+		mcpCheck.Equal(t, 0, stored)
+		localDaemon.addonAppCap = false
+		drain(localDaemon)
+		old := await(func() *httptest.ResponseRecorder {
+			return web.Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+		})
+		mcpCheck.Equal(t, http.StatusConflict, old.Code, old.Body.String())
+		mcpCheck.Contains(t, old.Body.String(), "app_machine_update_required")
+		mcpCheck.Len(t, collectDaemonFrames(localDaemon), 0)
+		localDaemon.addonAppCap = true
+		localApp.hub.removeDaemon(machine, localDaemon)
+		offline := await(func() *httptest.ResponseRecorder {
+			return web.Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+		})
+		mcpCheck.Equal(t, http.StatusConflict, offline.Code, offline.Body.String())
+		mcpCheck.Contains(t, offline.Body.String(), "app_machine_offline")
+		mcpCheck.Len(t, collectDaemonFrames(localDaemon), 0)
 	})
 }
 

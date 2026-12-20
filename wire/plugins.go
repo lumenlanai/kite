@@ -91,6 +91,21 @@ type PluginView struct {
 	Editable             bool              `json:"editable"`
 	Retryable            bool              `json:"retryable,omitempty"`   // failed / broken with a recoverable code
 	AutoRetryAt          string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
+	App                  *PluginApp        `json:"app,omitempty"`
+}
+
+type PluginApp struct {
+	Views        []PluginAppView `json:"views"`
+	Entry        string          `json:"entry"`
+	NavDefault   string          `json:"navDefault"`             // shown | hidden
+	Uses         []string        `json:"uses"`                   // 展开前的选择器，原样
+	Opens        string          `json:"opens"`                  // "/apps/<name>"，网页直接用
+	NeedsMachine string          `json:"needsMachine,omitempty"` // 本机来源：运行所在电脑的名字
+}
+
+type PluginAppView struct {
+	Name  string    `json:"name"`
+	Title LocalText `json:"title"`
 }
 
 type PluginLastUse struct {
@@ -131,6 +146,7 @@ type PluginListing struct {
 	Version     string       `json:"version"`
 	Source      PluginSource `json:"source"`
 	InstallID   string       `json:"installId,omitempty"`
+	App         bool         `json:"app,omitempty"`
 }
 
 type PluginInstallPreview struct {
@@ -167,15 +183,24 @@ type PluginCatalogPage struct {
 	NextCursor string          `json:"nextCursor,omitempty"`
 }
 
-const CapAddonHost = "addon.host.v1"
+const (
+	CapAddonHost  = "addon.host.v1"
+	CapAddonLocal = "addon.local.v1"
+	CapAddonApp   = "addon.app.v1"
+)
 
 const (
-	TypeAddonPrepare Type = "addon.prepare"
-	TypeAddonReady   Type = "addon.ready"
-	TypeAddonFailed  Type = "addon.failed"
-	TypeAddonInvoke  Type = "addon.invoke"
-	TypeAddonResult  Type = "addon.result"
-	TypeAddonStop    Type = "addon.stop"
+	TypeAddonPrepare   Type = "addon.prepare"
+	TypeAddonReady     Type = "addon.ready"
+	TypeAddonFailed    Type = "addon.failed"
+	TypeAddonInvoke    Type = "addon.invoke"
+	TypeAddonResult    Type = "addon.result"
+	TypeAddonStop      Type = "addon.stop"
+	TypeAddonPack      Type = "addon.pack"
+	TypeAddonPacked    Type = "addon.packed"
+	TypeAddonViewGet   Type = "addon.view.get"
+	TypeAddonView      Type = "addon.view"
+	TypeAddonLocalKeep Type = "addon.local.keep"
 
 	TypeAddonInventory Type = "addon.inventory"
 )
@@ -201,16 +226,18 @@ type AddonPrepare struct {
 }
 
 type AddonReady struct {
-	InstallID string                     `json:"installId"`
-	PrepareID string                     `json:"prepareId"`
-	Version   string                     `json:"version"`
-	Tools     map[string]json.RawMessage `json:"tools"`
+	InstallID     string                     `json:"installId"`
+	PrepareID     string                     `json:"prepareId"`
+	Version       string                     `json:"version"`
+	PackageSha256 string                     `json:"packageSha256,omitempty"`
+	Tools         map[string]json.RawMessage `json:"tools"`
 }
 
 type AddonFailed struct {
 	InstallID     string `json:"installId"`
 	PrepareID     string `json:"prepareId"`
 	Version       string `json:"version"`
+	PackageSha256 string `json:"packageSha256,omitempty"`
 	Code          string `json:"code"`
 	RetryAfterSec int    `json:"retryAfterSec,omitempty"`
 }
@@ -225,6 +252,7 @@ type AddonInvoke struct {
 	ReqID             string                  `json:"reqId"`
 	InstallID         string                  `json:"installId"`
 	Version           string                  `json:"version"`
+	PackageSha256     string                  `json:"packageSha256,omitempty"`
 	Server            string                  `json:"server"`
 	Tool              string                  `json:"tool"`
 	Arguments         json.RawMessage         `json:"arguments"`
@@ -244,15 +272,17 @@ type AddonResult struct {
 }
 
 type AddonStop struct {
-	InstallID string `json:"installId"`
-	Version   string `json:"version,omitempty"`
-	Remove    bool   `json:"remove"`
+	InstallID     string `json:"installId"`
+	Version       string `json:"version,omitempty"`
+	PackageSha256 string `json:"packageSha256,omitempty"`
+	Remove        bool   `json:"remove"`
 }
 
 // AddonHeld is one package a host has prepared in memory.
 type AddonHeld struct {
-	InstallID string `json:"installId"`
-	Version   string `json:"version"`
+	InstallID     string `json:"installId"`
+	Version       string `json:"version"`
+	PackageSha256 string `json:"packageSha256,omitempty"`
 }
 
 // AddonInventory is what a host reports after it (re)connects: prepared
@@ -261,4 +291,39 @@ type AddonHeld struct {
 type AddonInventory struct {
 	Held []AddonHeld `json:"held"`
 	Data []string    `json:"data"`
+}
+
+type AddonPack struct {
+	ReqID string `json:"reqId"`
+	Path  string `json:"path"`
+}
+
+type AddonPacked struct {
+	ReqID      string            `json:"reqId"`
+	Code       string            `json:"code,omitempty"`
+	Sha256     string            `json:"sha256,omitempty"`
+	Size       int64             `json:"size,omitempty"`
+	PluginJSON string            `json:"pluginJson,omitempty"`
+	MCPJSON    string            `json:"mcpJson,omitempty"`
+	Skill      string            `json:"skill,omitempty"`
+	Icons      map[string]string `json:"icons,omitempty"`
+	Views      []AddonPackedView `json:"views,omitempty"`
+}
+
+type AddonViewGet struct {
+	ReqID     string `json:"reqId"`
+	PkgSha256 string `json:"pkgSha256"`
+	File      string `json:"file"`
+	Sha256    string `json:"sha256"`
+}
+
+type AddonView struct {
+	ReqID   string `json:"reqId"`
+	Ok      bool   `json:"ok"`
+	Code    string `json:"code,omitempty"`
+	BodyB64 string `json:"bodyB64,omitempty"`
+}
+
+type AddonLocalKeep struct {
+	Packages []string `json:"packages"`
 }

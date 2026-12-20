@@ -346,7 +346,10 @@ func ActionCreateTools() []Tool {
 				"createRunOn":      str(64),
 				"createOwnAsk":     map[string]any{"type": "string", "enum": []string{"yes", "later"}},
 				"focus":            map[string]any{"type": "string", "enum": []string{"developer", "creator"}},
-				"idempotencyKey":   str(120),
+				"appNav": map[string]any{"type": "object", "additionalProperties": false,
+					"properties": map[string]any{"order": map[string]any{"type": "array", "maxItems": 64, "items": str(40)},
+						"hidden": map[string]any{"type": "array", "maxItems": 64, "items": str(40)}, "home": str(40)}},
+				"idempotencyKey": str(120),
 			}, "expectedRevision", "idempotencyKey"),
 		},
 	}

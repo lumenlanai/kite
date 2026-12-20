@@ -28,6 +28,8 @@ const opsDecisionPrefix = "mx_"
 
 const opsAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
+const opsResultMaxBytes = 16 << 10
+
 func newOpsID(now time.Time) string {
 	var stamp [10]byte
 	millis := uint64(now.UnixMilli())
@@ -107,7 +109,10 @@ func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended, agent bo
 	case "read":
 		return opsRun
 	case "write":
-		if via != "web" && (via == "external" || via == "team_member" || !attended || mode == "ask") {
+		if via == "web" || via == "app" && !agent {
+			return opsRun
+		}
+		if via == "external" || via == "team_member" || !attended || mode == "ask" {
 			return opsAsk
 		}
 		return opsRun
@@ -230,6 +235,10 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 }
 
 func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason, key string) (opsCall, []string, error) {
+	return a.openOpsCallKey(ctx, call, svc, tool, args, reason, key, false)
+}
+
+func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason, key string, rawKey bool) (opsCall, []string, error) {
 	if svc.AddonInstallID != "" && call.AddonVersion == "" {
 		install, err := a.addons.getInstall(ctx, svc.AddonInstallID)
 		if err != nil {
@@ -238,11 +247,26 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		call.AddonVersion = install.Version
 	}
 	store := a.opsCalls()
-	call.IdemKey = call.ID
-	if key != "" {
+	if key == "" {
+		call.IdemKey = call.ID
+	} else if rawKey {
+		call.IdemKey = key
+	} else {
 		call.IdemKey = opsDigest([]byte(key))
-		previous, err := store.exactCall(ctx, call)
+	}
+	appDedup := call.AppInstallID != "" && key != "" && rawKey
+	if key != "" {
+		var previous opsCall
+		var err error
+		if appDedup {
+			previous, err = store.appCallByKey(ctx, call)
+		} else {
+			previous, err = store.exactCall(ctx, call)
+		}
 		if err == nil {
+			if appDedup && !opsAppCallMatches(previous, call) {
+				return call, nil, mcpFailure("idempotency_conflict", "")
+			}
 			ids, err := store.listDecisions(ctx, previous.ID)
 			return previous, ids, err
 		}
@@ -281,7 +305,26 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 	}
 	var cards []AgentDecision
 	var reused bool
-	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+	call, cards, reused, err = a.commitOpenOpsCall(ctx, call, svc, preview, approvers, appDedup, key)
+	if err != nil {
+		return call, nil, err
+	}
+	if reused {
+		ids, err := store.listDecisions(ctx, call.ID)
+		return call, ids, err
+	}
+	ids := make([]string, 0, len(cards))
+	for _, card := range cards {
+		ids = append(ids, card.ID)
+		a.emitDecisionEvent(card.Owner, card, "created")
+	}
+	return call, ids, nil
+}
+
+func (a *App) commitOpenOpsCall(ctx context.Context, call opsCall, svc mcpService, preview opsStoredPreview, approvers []string, appDedup bool, key string) (opsCall, []AgentDecision, bool, error) {
+	var cards []AgentDecision
+	var reused bool
+	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		var id string
 		if call.SessionID != "" {
 			if runID, bot := opsBotRunID(call.SessionID); bot {
@@ -289,10 +332,8 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 					call.Member, runID).Scan(&id); err != nil {
 					return mcpFailure("bot_not_found", "")
 				}
-			} else {
-				if err := lockOpsSessionTx(ctx, tx, call.SessionID); err != nil {
-					return err
-				}
+			} else if err := lockOpsSessionTx(ctx, tx, call.SessionID); err != nil {
+				return err
 			}
 		}
 		if call.Tool != addonInstallOp {
@@ -300,23 +341,33 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 				return err
 			}
 		}
-		previous, err := opsEquivalentCall(ctx, tx, call)
-		if err == nil {
+		if appDedup {
+			if err := lockAddonInstallForUpdate(ctx, tx, call.AppInstallID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return mcpFailure("app_unavailable", "")
+				}
+				return err
+			}
+		}
+		var previous opsCall
+		var matchErr error
+		if appDedup {
+			previous, matchErr = appCallByKeyTx(ctx, tx, call)
+			if matchErr == nil && !opsAppCallMatches(previous, call) {
+				return mcpFailure("idempotency_conflict", "")
+			}
+		} else {
+			previous, matchErr = opsEquivalentCall(ctx, tx, call)
+		}
+		if matchErr == nil {
 			call, reused = previous, true
 			return nil
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
+		if !errors.Is(matchErr, sql.ErrNoRows) {
+			return matchErr
 		}
-		if call.SessionID != "" {
-			var count int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls WHERE session_id=? AND status='awaiting_confirmation' AND expires_at_ms>?`,
-				call.SessionID, call.CreatedAt).Scan(&count); err != nil {
-				return err
-			}
-			if count >= 5 {
-				return mcpFailure("ops_pending_limit", "")
-			}
+		if err := opsPendingLimitTx(ctx, tx, call); err != nil {
+			return err
 		}
 		if err := insertOpsCall(ctx, tx, call); err != nil {
 			return err
@@ -347,30 +398,136 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		}
 		return nil
 	})
-	if err != nil && call.Tool == addonInstallOp && mcpDuplicate(err) {
-		// A concurrent request with the same key won the insert: answer with its
-		// call. Install calls do not lock a service row, so this can happen.
+	if err != nil && (call.Tool == addonInstallOp || key != "") && mcpDuplicate(err) {
 		err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-			previous, err := opsEquivalentCall(ctx, tx, call)
-			if err == nil {
+			var previous opsCall
+			var readErr error
+			if appDedup {
+				previous, readErr = appCallByKeyTx(ctx, tx, call)
+				if readErr == nil && !opsAppCallMatches(previous, call) {
+					return mcpFailure("idempotency_conflict", "")
+				}
+			} else {
+				previous, readErr = opsEquivalentCall(ctx, tx, call)
+			}
+			if readErr == nil {
 				call, reused = previous, true
 			}
-			return err
+			return readErr
 		})
 	}
+	return call, cards, reused, err
+}
+
+func (a *App) claimRunningOpsCall(ctx context.Context, call opsCall) (opsCall, bool, error) {
+	if call.AppInstallID == "" {
+		if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
+			return call, false, err
+		}
+		return call, false, nil
+	}
+	tx, err := a.opsCalls().db.BeginTx(ctx, nil)
 	if err != nil {
-		return call, nil, err
+		return call, false, err
 	}
-	if reused {
-		ids, err := store.listDecisions(ctx, call.ID)
-		return call, ids, err
+	defer func() { _ = tx.Rollback() }()
+	if err := lockAddonInstallForUpdate(ctx, tx, call.AppInstallID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return call, false, mcpFailure("app_unavailable", "")
+		}
+		return call, false, err
 	}
-	ids := make([]string, 0, len(cards))
-	for _, card := range cards {
-		ids = append(ids, card.ID)
-		a.emitDecisionEvent(card.Owner, card, "created")
+	existing, err := appCallByKeyTx(ctx, tx, call)
+	if err == nil {
+		if !opsAppCallMatches(existing, call) {
+			return call, false, mcpFailure("idempotency_conflict", "")
+		}
+		return existing, true, nil
 	}
-	return call, ids, nil
+	if !errors.Is(err, sql.ErrNoRows) {
+		return call, false, err
+	}
+	if err := insertOpsCall(ctx, tx, call); err != nil {
+		return call, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return call, false, err
+	}
+	return call, false, nil
+}
+
+func boundOpsResult(result json.RawMessage, en bool) json.RawMessage {
+	if len(result) <= opsResultMaxBytes {
+		return result
+	}
+	var envelope struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool           `json:"isError"`
+		Meta    map[string]any `json:"_meta"`
+	}
+	_ = json.Unmarshal(result, &envelope)
+	locale := agenttext.ZH
+	if en {
+		locale = agenttext.EN
+	}
+	content := make([]map[string]any, 0, 2)
+	if len(envelope.Content) > 0 && envelope.Content[0].Type == "text" && len([]rune(envelope.Content[0].Text)) <= 4096 {
+		content = append(content, map[string]any{"type": "text", "text": envelope.Content[0].Text})
+	}
+	content = append(content, map[string]any{"type": "text", "text": agenttext.T(locale, "mcp.result.truncated", nil)})
+	meta := envelope.Meta
+	if meta == nil {
+		meta = make(map[string]any)
+	}
+	meta["kite/truncated"] = true
+	body := map[string]any{
+		"content":           content,
+		"structuredContent": map[string]any{"truncated": true, "originalBytes": len(result)},
+		"_meta":             meta,
+	}
+	if envelope.IsError {
+		body["isError"] = true
+	}
+	bounded, err := json.Marshal(body)
+	if err != nil {
+		return json.RawMessage(`{"content":[],"isError":true}`)
+	}
+	return bounded
+}
+
+func opsConfirmationForCall(call opsCall, decisions []string) wire.OpsNeedsConfirmation {
+	var preview *wire.OpsPreview
+	var stored opsStoredPreview
+	if len(call.Preview) > 0 && json.Unmarshal(call.Preview, &stored) == nil {
+		preview = &stored.OpsPreview
+	}
+	return wire.OpsNeedsConfirmation{
+		Status: "needs_confirmation", CallID: call.ID, DecisionIDs: decisions, Preview: preview,
+	}
+}
+
+func opsPendingLimitTx(ctx context.Context, tx *sql.Tx, call opsCall) error {
+	var count int
+	if call.AppInstallID != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls WHERE app_install_id=? AND status='awaiting_confirmation' AND expires_at_ms>?`,
+			call.AppInstallID, call.CreatedAt).Scan(&count); err != nil {
+			return err
+		}
+	} else if call.SessionID != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls WHERE session_id=? AND status='awaiting_confirmation' AND expires_at_ms>?`,
+			call.SessionID, call.CreatedAt).Scan(&count); err != nil {
+			return err
+		}
+	} else {
+		return nil
+	}
+	if count >= 5 {
+		return mcpFailure("ops_pending_limit", "")
+	}
+	return nil
 }
 
 func insertOpsDecision(ctx context.Context, tx *sql.Tx, d AgentDecision, callID string) error {
@@ -411,6 +568,9 @@ func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsC
 	if svc.Scope != "" && svc.Scope != "user" {
 		// 网页按成员筛选靠这个字段对回账号，团队成员这一类仍给账号号。
 		view.Who.Kind, view.Who.Name = "member", call.Member
+	}
+	if call.AppInstallID != "" {
+		view.Who = wire.OpsActor{Kind: "app", AppName: a.appDisplayName(a.backgroundParent(), call.AppInstallID, locale)}
 	}
 	if runID, bot := opsBotRunID(call.SessionID); bot && a.bots != nil {
 		view.Who = wire.OpsActor{Kind: "automation"} // 自动化已删：不带名字与运行号，网页写「已删除的自动化」
@@ -469,7 +629,7 @@ func opsConfirmationResult(call opsCall, decisions []string, en bool) (json.RawM
 	}
 	return json.Marshal(map[string]any{
 		"content":           []map[string]string{{"type": "text", "text": message + " (callId=" + call.ID + ")"}},
-		"structuredContent": wire.OpsNeedsConfirmation{Status: "needs_confirmation", CallID: call.ID, DecisionIDs: decisions, Preview: &preview.OpsPreview},
+		"structuredContent": opsConfirmationForCall(call, decisions),
 	})
 }
 
@@ -640,7 +800,11 @@ func (a *App) executeOpsTool(ctx context.Context, call opsCall, svc mcpService, 
 		return nil, err
 	}
 	defer credential.Ops.Close()
-	return a.executeOpsWithCredential(ctx, call, svc, tool, args, en, credential, binding)
+	result, err := a.executeOpsWithCredential(ctx, call, svc, tool, args, en, credential, binding)
+	if err != nil {
+		return nil, err
+	}
+	return boundOpsResult(result, en), nil
 }
 
 func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, en bool, credential mcpCredential, binding mcpBinding) (json.RawMessage, error) {
@@ -676,9 +840,7 @@ func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mc
 func (a *App) recordOpsOutcome(ctx context.Context, call *opsCall, result json.RawMessage, executionErr error, from string) error {
 	call.Status, call.Code = opsResultStatus(call.Risk, result, executionErr)
 	call.FinishedAt = mcpNow()
-	if len(result) <= 16<<10 {
-		call.Result = result
-	}
+	call.Result = result
 	override, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if call.AddonVersion != "" && len(call.ArgsCT) != 0 && (call.Status == "succeeded" || call.Status == "unknown") {
@@ -843,6 +1005,9 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 	}
 	call.Status = "running"
 	result, executionErr := a.executeClaimedOps(opCtx, call, svc, tool, args, credential, binding)
+	if executionErr == nil {
+		result = boundOpsResult(result, a.accountAgentLocale(call.Member) == agenttext.EN)
+	}
 	err = a.recordOpsOutcome(ctx, &call, result, executionErr, "running")
 	return call, err
 }
@@ -1079,6 +1244,9 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	if a.addons.db != nil {
 		if err := a.addons.sweepIcons(ctx, now); err != nil {
 			a.log.Warn("Plugin icons could not be swept", zap.Error(err))
+		}
+		if err := a.addons.sweepUIViews(ctx, now); err != nil {
+			a.log.Warn("Plugin view files could not be swept", zap.Error(err))
 		}
 	}
 	a.sweepAddonRevocations(ctx)

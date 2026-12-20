@@ -10,6 +10,7 @@ const (
 	UpgradePlugin   = "kite_upgrade_plugin"
 	SetPluginState  = "kite_set_plugin_state"
 	UninstallPlugin = "kite_uninstall_plugin"
+	OpenApp         = "kite_open_app"
 )
 
 func IsPluginChange(name string) bool {
@@ -22,7 +23,7 @@ func IsPluginChange(name string) bool {
 }
 
 func IsPluginTool(name string) bool {
-	return name == SearchPlugins || name == ListPlugins || name == GetPlugin || IsPluginChange(name)
+	return name == SearchPlugins || name == ListPlugins || name == GetPlugin || name == OpenApp || IsPluginChange(name)
 }
 
 func PluginTools() []Tool {
@@ -48,11 +49,14 @@ func PluginTools() []Tool {
 		}),
 		tool(GetPlugin, "tool.get_plugin.desc", map[string]any{"installId": str, "name": str, "version": str}),
 		tool(InstallPlugin, "tool.install_plugin.desc",
-			map[string]any{"name": str, "url": str, "version": str, "runOn": runOn, "scope": scope, "scopeId": str,
+			map[string]any{"name": str, "url": str, "path": str, "machineId": str, "version": str, "runOn": runOn, "scope": scope, "scopeId": str,
 				"reason": str, "credentialId": str, "idempotencyKey": str}, "reason"),
 		tool(UpgradePlugin, "tool.upgrade_plugin.desc", map[string]any{"installId": str, "version": str, "reason": str}, "installId", "reason"),
 		tool(SetPluginState, "tool.set_plugin_state.desc", map[string]any{"installId": str,
 			"state": map[string]any{"type": "string", "enum": []string{"active", "disabled"}}, "runOn": runOn, "reason": str}, "installId", "state", "reason"),
 		tool(UninstallPlugin, "tool.uninstall_plugin.desc", map[string]any{"installId": str, "reason": str}, "installId", "reason"),
+		tool(OpenApp, "tool.open_app.desc", map[string]any{
+			"name": str, "path": str, "query": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+		}, "name"),
 	}
 }

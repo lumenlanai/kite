@@ -29,5 +29,10 @@
     "functions": 2,
     "lines": 891,
     "linesNote": "打开会话剩余性能项：快照读库计数新函数 +212、就绪读方不读写到一半的库 +45、分路桩改包 ListLanes 与名称缓存预热 +13、守卫预筛等价性新函数 +160、对话帧七个出口一次扫描 +70、两处夹具改接已扫描出口 +6、审计裁剪 / 验链放锁与空表、空页四个子测 +145、接入限时等门与钥匙通道发帧子测 +120、登记辅助搬进测试文件 +22、离线清理竞态用例随改 +3；R1 评审必改：审批归属错误隐藏断言、同轮改名共享缓存断言、裁剪第二轮保留断言、遮罩字面量解码核对，净 +96，合计净 891"
+  },
+  "APPB": {
+    "functions": 1,
+    "lines": 1073,
+    "linesNote": "D-APP1 后端（v2）：新 TestAppViewSandbox 140（含跨账号 open/calls/state）；TestManifestContract +100（含 resourceAction 与 risk 对应）；TestAddonSignatureAndRevocation +40；TestOpsCallConfirmRunsOnce +90（两条路同键重放、含已结清）、TestOpsCallsRecordEveryOutcome +50（核心读不入表、未声明审计）、TestOpsPolicyGatesAgents +70（第三方 category:ops 不展开、agent 判定）；TestAddonLifecycleStates +100（私有存储与团队两账号 70、本机来源 30）；TestUIPrefsFocusSharedBetweenWebAndAgent +30；TestAgentWalkthroughViaMCP +80；TestMCPToolNamesContract +20；TestLocalAddonCredentialStaysInMemory +70（视图元数据、纯界面取视图、保留名单、旧 daemon 不发帧）；TestContractSuiteAgainstFixture +40；R1（CR1/CR2 返工及补单 21–28）：净增 243 行（相对 614078b），全部加在既有测试函数内，未新增测试函数。"
   }
 }

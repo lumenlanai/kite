@@ -526,6 +526,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		go a.recoverRestartConnection(machineID, conn, hello.StartedAt)
 	}
 	a.broadcastFleet()
+	if conn.addonLocalCap {
+		go a.sendAddonLocalKeep(machineID, conn)
+	}
 	a.deliverPendingStartKills(machineID, conn, hello)
 
 	// daemon 重启 reconcile：据 hello 上报的现存会话集对账，把库里仍 Running
@@ -593,6 +596,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 // Running=false → 409 解除），又给网络抖动留出重连窗口。
 func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	a.addonInvokes.drop(conn)
+	a.addonLocal.drop(conn)
 	// 摘下本连接、判断还有没有新连接接管、标离线，三步必须和新连接的「登记 + 标在线」互斥
 	// （publishDaemonAdmissionLocked 同样在 identityMu 下）。否则新连接可能恰好插在「判断不在线」与
 	// 「标离线」之间：连接活着、机器却一直显示离线，直到下一次重连（2026-11-03 生产实撞）。
@@ -1136,6 +1140,18 @@ func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire
 		var inv wire.AddonInventory
 		if conn.addonHost != nil && f.Decode(&inv) == nil && a.hub.isCurrentDaemon(machineID, conn) {
 			go a.reconcileMachineAddons(machineID, conn, inv)
+		}
+		return true
+	case wire.TypeAddonPacked:
+		var packed wire.AddonPacked
+		if conn.addonHost != nil && f.Decode(&packed) == nil {
+			a.addonLocal.resolvePacked(conn, packed)
+		}
+		return true
+	case wire.TypeAddonView:
+		var view wire.AddonView
+		if conn.addonHost != nil && f.Decode(&view) == nil {
+			a.addonLocal.resolveView(conn, view)
 		}
 		return true
 	case wire.TypeHeartbeat:

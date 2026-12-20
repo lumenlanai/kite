@@ -71,8 +71,33 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 		if decodeActionArguments(raw, &in) != nil {
 			return nil, addonProblem{Code: "mcp_input_invalid"}
 		}
-		items, err := a.listAddons(ctx, who.member, in.Scope, in.ScopeID, in.Kind, in.Manageable)
+		kind := in.Kind
+		filterApp := kind == "app" || kind == "plugin"
+		if filterApp {
+			kind = "package"
+		}
+		items, err := a.listAddons(ctx, who.member, in.Scope, in.ScopeID, kind, in.Manageable)
+		if err == nil && filterApp {
+			wantApp := in.Kind == "app"
+			filtered := make([]wire.PluginView, 0, len(items))
+			for _, item := range items {
+				if (item.App != nil) == wantApp {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
 		return gin.H{"plugins": items}, err
+	case sessiontools.OpenApp:
+		var in struct {
+			Name  string            `json:"name"`
+			Path  string            `json:"path"`
+			Query map[string]string `json:"query"`
+		}
+		if decodeActionArguments(raw, &in) != nil || strings.TrimSpace(in.Name) == "" {
+			return nil, addonProblem{Code: "mcp_input_invalid"}
+		}
+		return a.openAppTool(ctx, who.member, in.Name, in.Path, in.Query)
 	case sessiontools.GetPlugin:
 		var in struct{ InstallID, Name, Version string }
 		if decodeActionArguments(raw, &in) != nil || (in.InstallID == "") == (in.Name == "") {
@@ -130,10 +155,15 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	if selfInstall != "on" && selfInstall != "approval" {
 		return wire.PluginInstallResult{}, mcpFailure("mcp_scope_forbidden", "")
 	}
-	if input.URL != "" && !policy.ThirdPartyAllowed(ctx, scope, scopeID, who.member) {
+	if (input.URL != "" || input.Path != "") && !policy.ThirdPartyAllowed(ctx, scope, scopeID, who.member) {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 	}
-	input.Scope, input.ScopeID = scope, scopeID
+	if input.Path != "" && input.MachineID == "" && who.session != "" {
+		if session, found := a.sessions.Get(who.session); found {
+			input.MachineID = session.MachineID
+		}
+	}
+	input.Scope, input.ScopeID, input.actor = scope, scopeID, who.member
 	if err := a.addons.ready(); err != nil {
 		return wire.PluginInstallResult{}, addonLoadProblem(err)
 	}
@@ -153,6 +183,14 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	preview := candidate.preview(input)
 	input.PreviewHash = preview.PreviewHash
 	runOptions := addonRunOptions(candidate)
+	if addonLocalMachine(candidate.Origin) != "" && slices.Contains(runOptions, "machine") {
+		if input.RunOn.Kind == "" || input.RunOn.Kind == "machine" && input.RunOn.MachineID == "" {
+			input.RunOn = wire.PluginRunOn{Kind: "machine", MachineID: input.MachineID}
+		}
+		if input.RunOn.Kind != "machine" || input.RunOn.MachineID != input.MachineID {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+		}
+	}
 	if input.RunOn.Kind == "" && slices.Contains(runOptions, "remote") {
 		input.RunOn.Kind = "remote"
 	}
@@ -250,9 +288,14 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 	switch method {
 	case sessiontools.UpgradePlugin:
 		op = addonUpgradeOp
-		candidate, diff, err := a.addonUpdateCandidate(ctx, install, manifest, change.Version)
+		candidate, diff, err := a.addonUpdateCandidate(ctx, who.member, install, manifest, change.Version)
 		if err != nil {
 			return nil, err
+		}
+		if addonLocalMachine(install.Origin) != "" && len(candidate.Release.Artifacts) > 0 &&
+			candidate.Release.Artifacts[0].SHA256 == localArtifactSHA(install) {
+			view := a.addonView(ctx, who.member, install, service, manifest)
+			return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
 		}
 		preview := candidate.preview(addonInstallInput{})
 		wireDiff := diff.Wire()

@@ -43,6 +43,7 @@ type opsCall struct {
 	ID, Owner, Member, ScopeID, ServiceID, Tool, Risk string
 	Scope                                             wire.MCPSource
 	SessionID, ActionID, Via, ArgsSHA, IdemKey        string
+	AppInstallID                                      string
 	AskerCredential                                   string
 	AddonVersion                                      string
 	PreviewHash, ApproverKind, Status, Code           string
@@ -53,17 +54,18 @@ type opsCall struct {
 	CreatedAt, DecidedAt, FinishedAt, ExpiresAt       int64
 }
 
-const opsCallColumns = "id,owner,member,scope,scope_id,service_id,tool,risk,session_id,action_id,via,args_sha,idem_key,preview_hash,preview_json,approver_kind,status,code,result_json,args_ct,created_at_ms,decided_at_ms,decided_by,finished_at_ms,expires_at_ms,addon_version"
+const opsCallColumns = "id,owner,member,scope,scope_id,service_id,tool,risk,session_id,action_id,via,args_sha,idem_key,preview_hash,preview_json,approver_kind,status,code,result_json,args_ct,created_at_ms,decided_at_ms,decided_by,finished_at_ms,expires_at_ms,addon_version,app_install_id"
 
 func scanOpsCall(row interface{ Scan(...any) error }) (opsCall, error) {
 	var call opsCall
 	var session, action, idem, hash, kind, code, decider, addonVersion sql.NullString
+	var appInstallID sql.NullString
 	var decided, finished, expires sql.NullInt64
 	var preview, result []byte
 	err := row.Scan(&call.ID, &call.Owner, &call.Member, &call.Scope, &call.ScopeID, &call.ServiceID, &call.Tool, &call.Risk,
 		&session, &action, &call.Via, &call.ArgsSHA, &idem, &hash, &preview, &kind, &call.Status, &code, &result, &call.ArgsCT,
-		&call.CreatedAt, &decided, &decider, &finished, &expires, &addonVersion)
-	call.AddonVersion = addonVersion.String
+		&call.CreatedAt, &decided, &decider, &finished, &expires, &addonVersion, &appInstallID)
+	call.AddonVersion, call.AppInstallID = addonVersion.String, appInstallID.String
 	call.SessionID, call.ActionID, call.IdemKey, call.PreviewHash = session.String, action.String, idem.String, hash.String
 	call.ApproverKind, call.Code, call.DecidedBy = kind.String, code.String, decider.String
 	call.DecidedAt, call.FinishedAt, call.ExpiresAt = decided.Int64, finished.Int64, expires.Int64
@@ -114,11 +116,12 @@ func (s mcpStore) deleteOpsCalls(ctx context.Context, selectIDs string, args ...
 }
 
 func insertOpsCall(ctx context.Context, db mcpSQLWriter, call opsCall) error {
-	_, err := db.ExecContext(ctx, "INSERT INTO ops_calls ("+opsCallColumns+") VALUES ("+mcpSQLSlots(26)+")",
+	_, err := db.ExecContext(ctx, "INSERT INTO ops_calls ("+opsCallColumns+") VALUES ("+mcpSQLSlots(27)+")",
 		call.ID, call.Owner, call.Member, call.Scope, call.ScopeID, call.ServiceID, call.Tool, call.Risk,
 		mcpNullableString(call.SessionID), mcpNullableString(call.ActionID), call.Via, call.ArgsSHA, mcpNullableString(call.IdemKey),
 		mcpNullableString(call.PreviewHash), []byte(call.Preview), mcpNullableString(call.ApproverKind), call.Status, mcpNullableString(call.Code),
-		[]byte(call.Result), call.ArgsCT, call.CreatedAt, nil, nil, opsTimestamp(call.FinishedAt), opsTimestamp(call.ExpiresAt), mcpNullableString(call.AddonVersion))
+		[]byte(call.Result), call.ArgsCT, call.CreatedAt, nil, nil, opsTimestamp(call.FinishedAt), opsTimestamp(call.ExpiresAt), mcpNullableString(call.AddonVersion),
+		call.AppInstallID)
 	return err
 }
 
@@ -133,16 +136,38 @@ func opsTimestamp(ms int64) sql.NullInt64 { return sql.NullInt64{Int64: ms, Vali
 
 func (s opsCallStore) exactCall(ctx context.Context, call opsCall) (opsCall, error) {
 	return scanOpsCall(s.db.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key=?
-		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey))
+		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key=? AND app_install_id=?
+		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey, call.AppInstallID))
+}
+
+// appCallByKey is the application idempotency scope: account, initiating
+// installation and a non-empty key. It deliberately ignores tool and arguments
+// so the same key with a different payload is detected instead of opening a
+// second call.
+func (s opsCallStore) appCallByKey(ctx context.Context, call opsCall) (opsCall, error) {
+	return scanOpsCall(s.db.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
+		WHERE member=? AND app_install_id=? AND idem_key=?
+		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.Member, call.AppInstallID, call.IdemKey))
+}
+
+func appCallByKeyTx(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, error) {
+	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
+		WHERE member=? AND app_install_id=? AND idem_key=?
+		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.Member, call.AppInstallID, call.IdemKey))
+}
+
+func opsAppCallMatches(existing, call opsCall) bool {
+	return existing.ServiceID == call.ServiceID && existing.Tool == call.Tool && existing.ArgsSHA == call.ArgsSHA
 }
 
 // opsEquivalentCall answers a replay of the same key with its call, settled or
-// not. A different key only joins a call still in flight: a settled call is
-// never handed back as the result of a new request.
+// not for non-application sources. A different key only joins a call still in
+// flight: a settled call is never handed back as the result of a new request.
+// Application calls never join cards across keys and never share cards with
+// agent or web calls, so this query excludes application rows.
 func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, error) {
 	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL
+		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL AND app_install_id=''
 		AND (idem_key=? OR (created_at_ms>=? AND status IN ('awaiting_confirmation','confirmed','running')
 			AND (tool<>'kite.set_policy' OR status='awaiting_confirmation')))
 		ORDER BY (idem_key=?) DESC, created_at_ms DESC, id DESC LIMIT 1`,
@@ -153,9 +178,9 @@ func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, 
 func (s opsCallStore) priorUnknown(ctx context.Context, call opsCall) (bool, error) {
 	var found bool
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT status='unknown' FROM ops_calls
-		WHERE service_id=? AND member=? AND tool=? AND args_sha=?
+		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND app_install_id=?
 		ORDER BY created_at_ms DESC, id DESC LIMIT 1), FALSE)`,
-		call.ServiceID, call.Member, call.Tool, call.ArgsSHA).Scan(&found)
+		call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.AppInstallID).Scan(&found)
 	return found, err
 }
 

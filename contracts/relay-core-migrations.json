@@ -1283,5 +1283,15 @@
     "set": "core",
     "name": "0365_agent_decision_brief.sql",
     "sha256": "cdc5c7d923dd6c01644e29eb91c5a511cf1173b4928abb30b0c077d36c315218"
+  },
+  {
+    "set": "core",
+    "name": "0366_app_calls_and_nav.sql",
+    "sha256": "8571c4968fcd4a341d530972b8277d2fc40cbdf0d98d774fe5ea52a9e1ff8f95"
+  },
+  {
+    "set": "core",
+    "name": "0367_app_views_state.sql",
+    "sha256": "70384e0551ddf1c5fb1542d43dfd1da2d13dac8c1f9fe8b2b17b933dafa3a8bc"
   }
 ]

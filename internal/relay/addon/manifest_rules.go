@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const extensionName = "com.lumenlan.kite"
@@ -26,17 +27,24 @@ const mcpSchema = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 const DefaultTimeoutSec = 30
 const MaxTimeoutSec = 45
 const MaxIconBytes = 256 << 10
+const MaxViewBytes = 2 << 20
 
 var (
-	ErrProtocolUnsupported = errors.New("plugin_protocol_unsupported")
-	namePattern            = regexp.MustCompile(`^[a-z][a-z0-9-]{1,39}$`)
-	prefixPattern          = regexp.MustCompile(`^[a-z][a-z0-9]{1,15}$`)
-	toolPattern            = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
-	protocolPattern        = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-	semverPattern          = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
-	hostPattern            = regexp.MustCompile(`^[a-z0-9*]([a-z0-9*-]{0,61}[a-z0-9*])?$`)
-	headerPattern          = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-	iconStyleURL           = regexp.MustCompile(`(?i)url\s*\(\s*['"]?#`)
+	ErrProtocolUnsupported  = errors.New("plugin_protocol_unsupported")
+	ErrRequiresUnsupported  = errors.New("plugin_requires_unsupported")
+	ErrViewInvalid          = errors.New("view_invalid")
+	namePattern             = regexp.MustCompile(`^[a-z][a-z0-9-]{1,39}$`)
+	prefixPattern           = regexp.MustCompile(`^[a-z][a-z0-9]{1,15}$`)
+	toolPattern             = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
+	viewNamePattern         = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	coreToolPattern         = regexp.MustCompile(`^[a-z][a-z0-9_]{1,60}$`)
+	protocolPattern         = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	semverPattern           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+	hostPattern             = regexp.MustCompile(`^[a-z0-9*]([a-z0-9*-]{0,61}[a-z0-9*])?$`)
+	headerPattern           = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+	iconStyleURL            = regexp.MustCompile(`(?i)url\s*\(\s*['"]?#`)
+	viewTagPattern          = regexp.MustCompile(`(?is)<[a-z][^>]*>`)
+	viewExternalAttrPattern = regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 )
 
 type InputError struct {
@@ -189,20 +197,86 @@ type Extension struct {
 	ReconcileTool string          `json:"reconcileTool,omitempty"`
 	Credentials   *Credentials    `json:"credentials,omitempty"`
 	Cards         []Card          `json:"cards,omitempty"`
+	App           *App            `json:"app,omitempty"`
+	Requires      []string        `json:"requires,omitempty"`
+}
+
+type App struct {
+	Views []AppView `json:"views"`
+	Entry string    `json:"entry"`
+	Uses  []string  `json:"uses"`
+	Nav   AppNav    `json:"nav,omitempty"`
+}
+
+type AppView struct {
+	Name  string    `json:"name"`
+	File  string    `json:"file"`
+	Title LocalText `json:"title"`
+}
+
+type AppNav struct {
+	Default string `json:"default,omitempty"`
+}
+
+type ResourceAction struct {
+	Action    string                     `json:"action"`
+	Kinds     []string                   `json:"kinds"`
+	Arguments map[string]json.RawMessage `json:"arguments,omitempty"`
 }
 
 type Tool struct {
-	Server       string    `json:"server,omitempty"`
-	Risk         string    `json:"risk,omitempty"`
-	Label        LocalText `json:"label"`
-	Description  LocalText `json:"description,omitempty"`
-	PreviewTool  string    `json:"previewTool,omitempty"`
-	ConfirmWrite bool      `json:"confirmWrite,omitempty"`
-	Internal     bool      `json:"internal,omitempty"`
-	Reconcilable bool      `json:"reconcilable,omitempty"`
-	Role         string    `json:"role,omitempty"`
-	TopUpURL     string    `json:"topUpUrl,omitempty"`
-	TimeoutSec   int       `json:"timeoutSec,omitempty"`
+	Server         string          `json:"server,omitempty"`
+	Risk           string          `json:"risk,omitempty"`
+	Label          LocalText       `json:"label"`
+	Description    LocalText       `json:"description,omitempty"`
+	PreviewTool    string          `json:"previewTool,omitempty"`
+	ConfirmWrite   bool            `json:"confirmWrite,omitempty"`
+	Internal       bool            `json:"internal,omitempty"`
+	Reconcilable   bool            `json:"reconcilable,omitempty"`
+	Role           string          `json:"role,omitempty"`
+	TopUpURL       string          `json:"topUpUrl,omitempty"`
+	TimeoutSec     int             `json:"timeoutSec,omitempty"`
+	ResourceAction *ResourceAction `json:"resourceAction,omitempty"`
+}
+
+// ViewFiles lists the UI view files declared by the manifest.
+func (m *Manifest) ViewFiles() []string {
+	if m.App == nil {
+		return nil
+	}
+	out := make([]string, 0, len(m.App.Views))
+	for _, view := range m.App.Views {
+		out = append(out, view.File)
+	}
+	return out
+}
+
+// CheckView checks a single self-contained application view document.
+func CheckView(body []byte) error {
+	if len(body) == 0 || len(body) > MaxViewBytes || !utf8.Valid(body) {
+		return ErrViewInvalid
+	}
+	text := string(body)
+	lower := strings.ToLower(text)
+	if !strings.Contains(lower, "<html") && !strings.Contains(lower, "<!doctype html") {
+		return ErrViewInvalid
+	}
+	for _, tag := range viewTagPattern.FindAllString(text, -1) {
+		for _, match := range viewExternalAttrPattern.FindAllStringSubmatch(tag, -1) {
+			value := ""
+			for _, candidate := range match[1:] {
+				if candidate != "" {
+					value = strings.TrimSpace(candidate)
+					break
+				}
+			}
+			if value == "" || strings.HasPrefix(value, "#") || strings.HasPrefix(strings.ToLower(value), "data:") {
+				continue
+			}
+			return ErrViewInvalid
+		}
+	}
+	return nil
 }
 
 type Credentials struct {
@@ -386,7 +460,7 @@ func (m *Manifest) Validate() error {
 		return ErrProtocolUnsupported
 	}
 	minor, err := strconv.ParseUint(v[2], 10, 64)
-	if v[1] != "1" || err != nil || minor > 0 {
+	if v[1] != "1" || err != nil || minor > 1 {
 		return ErrProtocolUnsupported
 	}
 	if err := m.validateServers(); err != nil {
@@ -405,10 +479,148 @@ func (m *Manifest) Validate() error {
 			return &InputError{Field: "reconcileTool"}
 		}
 	}
+	if err := m.validateResourceActions(); err != nil {
+		return err
+	}
 	if err := m.validateCredentials(); err != nil {
 		return err
 	}
-	return m.validateCards()
+	if err := m.validateCards(); err != nil {
+		return err
+	}
+	if len(m.Requires) != 0 {
+		return ErrRequiresUnsupported
+	}
+	return m.validateApp(protocolPattern.FindStringSubmatch(m.Protocol)[2] == "1")
+}
+
+func (m *Manifest) validateResourceActions() error {
+	seen := make(map[string]bool)
+	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
+		t := m.Tools[name]
+		action := t.ResourceAction
+		if action == nil {
+			continue
+		}
+		field := "tools." + name + ".resourceAction"
+		switch action.Action {
+		case "start", "stop", "reboot":
+			if t.Risk != "write" && t.Risk != "cost" && t.Risk != "delete" {
+				return &InputError{Field: field}
+			}
+		case "delete", "release":
+			if t.Risk != "delete" {
+				return &InputError{Field: field}
+			}
+		default:
+			return &InputError{Field: field}
+		}
+		if len(action.Kinds) == 0 || len(action.Kinds) > 8 {
+			return &InputError{Field: field}
+		}
+		for _, kind := range action.Kinds {
+			kind = strings.TrimSpace(kind)
+			if kind == "" || len(kind) > 64 {
+				return &InputError{Field: field}
+			}
+			key := action.Action + "\x00" + kind
+			if seen[key] {
+				return &InputError{Field: field}
+			}
+			seen[key] = true
+		}
+		if len(action.Arguments) > 32 {
+			return &InputError{Field: field}
+		}
+		for key, raw := range action.Arguments {
+			if key == "" || len(key) > 128 || !validActionArgument(raw) {
+				return &InputError{Field: field}
+			}
+		}
+	}
+	return nil
+}
+
+func validActionArgument(raw json.RawMessage) bool {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	switch v := value.(type) {
+	case string:
+		if strings.HasPrefix(v, "$") {
+			switch v {
+			case "$id", "$name", "$region", "$kind":
+				return true
+			}
+			return false
+		}
+		return len(v) <= 1024
+	case float64, bool:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *Manifest) validateApp(protocol11 bool) error {
+	app := m.App
+	if app == nil {
+		return nil
+	}
+	if !protocol11 {
+		return &InputError{Field: "app"}
+	}
+	if len(app.Views) < 1 || len(app.Views) > 8 {
+		return &InputError{Field: "app.views"}
+	}
+	names := make(map[string]bool)
+	for _, view := range app.Views {
+		if !viewNamePattern.MatchString(view.Name) || names[view.Name] {
+			return &InputError{Field: "app.views"}
+		}
+		if !strings.HasPrefix(view.File, "com.lumenlan.kite/ui/") || !strings.HasSuffix(view.File, ".html") ||
+			!validLocalPath(view.File) {
+			return &InputError{Field: "app.views.file"}
+		}
+		if strings.TrimSpace(view.Title.ZH) == "" || strings.TrimSpace(view.Title.EN) == "" ||
+			utf8.RuneCountInString(view.Title.ZH) > 24 || utf8.RuneCountInString(view.Title.EN) > 24 {
+			return &InputError{Field: "app.views.title"}
+		}
+		names[view.Name] = true
+	}
+	if !names[app.Entry] {
+		return &InputError{Field: "app.entry"}
+	}
+	if app.Nav.Default == "" {
+		app.Nav.Default = "shown"
+	}
+	if app.Nav.Default != "shown" && app.Nav.Default != "hidden" {
+		return &InputError{Field: "app.nav"}
+	}
+	if len(app.Uses) < 1 || len(app.Uses) > 64 {
+		return &InputError{Field: "app.uses"}
+	}
+	for _, selector := range app.Uses {
+		switch {
+		case selector == "self:*":
+		case selector == "category:ops":
+		case strings.HasPrefix(selector, "category:"):
+			return &InputError{Field: "app.uses"}
+		case strings.HasPrefix(selector, "kite:"):
+			if !coreToolPattern.MatchString(strings.TrimPrefix(selector, "kite:")) {
+				return &InputError{Field: "app.uses"}
+			}
+		case strings.HasPrefix(selector, "self:"):
+			return &InputError{Field: "app.uses"}
+		default:
+			tool, ok := m.Tools[selector]
+			if !ok || tool.Internal {
+				return &InputError{Field: "app.uses"}
+			}
+		}
+	}
+	return nil
 }
 
 func validSemver(version string) bool {

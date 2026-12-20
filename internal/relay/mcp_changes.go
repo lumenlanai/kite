@@ -61,6 +61,13 @@ type mcpCaller struct {
 	askerName   string
 	via         string
 	compatEntry string
+	app         *appIdentity
+}
+
+// userDirect reports whether the caller acts as the account owner directly:
+// the web page, or a built-in application acting through its own UI.
+func (c mcpCaller) userDirect() bool {
+	return c.via == "web" || c.via == "app" && c.app != nil && c.app.builtin
 }
 
 func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolRequest) {
@@ -120,7 +127,7 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 		if who.delegated {
 			entry = "delegated"
 		}
-		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en,
+		result, denied, _ := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en,
 			via: who.via, asker: who.asker, compatEntry: entry}, machine, who.session, raw)
 		if denied != nil {
 			return gin.H{"content": []gin.H{{"type": "text", "text": denied.Next}}, "isError": true, "structuredContent": denied}, nil

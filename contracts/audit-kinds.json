@@ -19,6 +19,7 @@
     "app-connect.first-party",
     "app-connect.revoke",
     "app-connect.rotate",
+    "app.call_undeclared",
     "archive.clear",
     "attach.close",
     "attach.control",

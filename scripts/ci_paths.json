@@ -36,6 +36,7 @@
     "journey",
     "kit/addonhost",
     "kit/agenttext",
+    "kit/appview",
     "kit/digest",
     "kit/durablefile",
     "kit/gitremote",

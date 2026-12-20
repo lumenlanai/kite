@@ -10,7 +10,7 @@ import type { Cleanup } from '../api/storageTypes'
 import type { ApprovalFact, ApprovalKind, DecisionBrief } from './decisionCard'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
 import type {
-  AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields, PluginOpsCatalogFields,
+  AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields,
 } from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
 
@@ -4535,19 +4535,6 @@ export type OpsScope = 'user' | 'team' | 'org'
 
 export interface OpsCredField { key: string; label: LocalText; secret: boolean }
 export interface OpsToolView { name: string; label: LocalText; risk: OpsRisk }
-export interface OpsCatalogEntry extends PluginOpsCatalogFields {
-  id: string
-  name: LocalText
-  blurb: LocalText
-  source: 'official' | 'kite'
-  authKind: string
-  fields: OpsCredField[]
-  provides: OpsProvide[]
-  tools: OpsToolView[]
-  help: LocalText
-  /** 能一键开云服务器的服务：连接时还要在保管应用里准备一份登录密钥对。 */
-  cloudServers?: boolean
-}
 export interface OpsEgress { machineId: string; machineName: string; online: boolean }
 export interface OpsBillItem { label: string; amount: Money }
 export interface OpsBilling {
@@ -4568,6 +4555,7 @@ export interface OpsTerminal {
   name?: string
   joinable: boolean
 }
+export interface OpsResourceActionCall { action: string; tool: string; risk: OpsRisk; label: string; arguments: unknown }
 export interface OpsResource {
   terminal?: OpsTerminal
   publicAddresses?: string[]
@@ -4581,6 +4569,7 @@ export interface OpsResource {
   deviceId?: string
   kiteManaged?: boolean
   actions: OpsResourceAction[]
+  actionCalls?: OpsResourceActionCall[]
 }
 export interface OpsKindCount {
   kind: string
@@ -4623,10 +4612,9 @@ export interface OpsConnection {
   resources?: OpsResources
   writeMode: OpsWriteMode
 }
-export interface OpsOverview { connections: OpsConnection[] }
 
 /** kind=automation：自动化在你不在时想做的事；name 是自动化名，botId / runId / runAt 指向那一次运行（卡上「看这次运行」）。 */
-export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite' | 'automation'; name: string; sessionId?: string; actionId?: string; actionName?: string; botId?: string; runId?: string; runAt?: string }
+export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite' | 'automation' | 'app'; name: string; sessionId?: string; actionId?: string; actionName?: string; botId?: string; runId?: string; runAt?: string; appName?: string }
 export interface OpsPreviewItem { kind: string; name: string; detail?: LocalText; note?: LocalText; cost?: Money; costPer?: 'hour' | 'day' | 'month' }
 export interface OpsQuote { unit: Money; per: 'hour' | 'month' | 'once'; bandwidth?: Money; bandwidthPer?: 'GB'; monthlyEstimate?: Money; revalidatedAt?: string }
 export interface OpsPreview {
@@ -4948,3 +4936,4 @@ export interface PlanDocView {
   savedAt: string
   markdown: string
 }
+export * from './apps'

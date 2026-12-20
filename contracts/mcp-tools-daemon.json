@@ -380,6 +380,9 @@
       "name": "kite_list_ops_tools"
     },
     {
+      "name": "kite_list_plugin_cards"
+    },
+    {
       "name": "kite_list_plugins"
     },
     {
@@ -435,6 +438,9 @@
     },
     {
       "name": "kite_notify_user"
+    },
+    {
+      "name": "kite_open_app"
     },
     {
       "name": "kite_open_device_shell"
@@ -720,6 +726,9 @@
     },
     {
       "name": "kite_switch_session_model"
+    },
+    {
+      "name": "kite_test_ops_connection"
     },
     {
       "name": "kite_triage_intake"

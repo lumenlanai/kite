@@ -15,8 +15,33 @@ const addonDefaultInstallOp = "kite.default_plugin"
 
 func addonDefaultKey(name string) string { return "builtin-default:" + name }
 
+func (a *App) builtinDefaultAddons() []string {
+	out := slices.Clone(a.addonDefaults)
+	if a.opsEnabled() && !slices.Contains(out, "ops") {
+		out = append(out, "ops")
+	}
+	return out
+}
+
 func (a *App) startAddonDefaults(actor string) {
-	if actor == "" || len(a.addonDefaults) == 0 || !a.opsEnabled() || a.addons.db == nil {
+	if actor == "" || len(a.builtinDefaultAddons()) == 0 || !a.opsEnabled() || a.addons.db == nil {
+		return
+	}
+	defaults := a.builtinDefaultAddons()
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	if index == nil {
+		return
+	}
+	wanted := false
+	for _, builtin := range index.Builtin {
+		if slices.Contains(defaults, builtin.Name) {
+			wanted = true
+			break
+		}
+	}
+	if !wanted {
 		return
 	}
 	if _, running := a.addons.defaultLoads.LoadOrStore(actor, struct{}{}); running {
@@ -37,8 +62,9 @@ func (a *App) installAddonDefaults(ctx context.Context, actor string) {
 	if index == nil {
 		return
 	}
+	defaults := a.builtinDefaultAddons()
 	for _, builtin := range index.Builtin {
-		if !slices.Contains(a.addonDefaults, builtin.Name) {
+		if !slices.Contains(defaults, builtin.Name) {
 			continue
 		}
 		input := addonInstallInput{Name: builtin.Name, Scope: "user", ScopeID: actor,

@@ -170,7 +170,7 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		if err != nil {
 			continue
 		}
-		candidate, diff, err := a.addonUpdateCandidate(ctx, install, old, release.Version)
+		candidate, diff, err := a.addonUpdateCandidate(ctx, install.InstalledBy, install, old, release.Version)
 		if err != nil {
 			continue
 		}

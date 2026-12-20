@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -15,6 +16,8 @@ func (conn *wsConn) recordAddonHost(hello wire.Hello) {
 	if wire.HasCap(hello.Caps, wire.CapAddonHost) && hello.AddonHost != nil && hello.BootID != "" {
 		conn.addonHost = hello.AddonHost
 		conn.addonBootID = hello.BootID
+		conn.addonLocalCap = wire.HasCap(hello.Caps, wire.CapAddonLocal)
+		conn.addonAppCap = wire.HasCap(hello.Caps, wire.CapAddonApp)
 	}
 }
 
@@ -76,6 +79,15 @@ func (a *App) addonPrepareFromMachine(ctx context.Context, machine string, conn 
 		!install.PendingVersion.Valid && install.State == "installing" && install.Version == version
 }
 
+func addonCandidateSHA(candidate addonCandidate) string {
+	for _, artifact := range candidate.Release.Artifacts {
+		if addonDigest(artifact.SHA256) {
+			return strings.ToLower(artifact.SHA256)
+		}
+	}
+	return ""
+}
+
 func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.AddonReady) {
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), time.Minute)
 	defer cancel()
@@ -88,11 +100,14 @@ func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.A
 		return
 	}
 	if install.PendingVersion.Valid {
-		value, ok := a.addons.pendingUpgrades.LoadAndDelete(ready.PrepareID)
-		if !ok {
+		value, ok := a.addons.pendingUpgrades.Load(ready.PrepareID)
+		if !ok || !strings.EqualFold(addonCandidateSHA(value), ready.PackageSha256) {
 			return
 		}
 		a.finishAddonUpgrade(ctx, install, service, value, ready.Tools)
+		return
+	}
+	if !strings.EqualFold(localArtifactSHA(install), ready.PackageSha256) {
 		return
 	}
 	manifest, err := install.manifest()
@@ -108,6 +123,15 @@ func (a *App) recordAddonPrepareFailure(machine string, conn *wsConn, failed wir
 	defer cancel()
 	install, ok := a.addonPrepareFromMachine(ctx, machine, conn, failed.InstallID, failed.PrepareID, failed.Version)
 	if !ok {
+		return
+	}
+	expected := localArtifactSHA(install)
+	if install.PendingVersion.Valid {
+		value, ok := a.addons.pendingUpgrades.Load(failed.PrepareID)
+		if !ok || !strings.EqualFold(addonCandidateSHA(value), failed.PackageSha256) {
+			return
+		}
+	} else if !strings.EqualFold(expected, failed.PackageSha256) {
 		return
 	}
 	a.failAddonPrepareAfter(ctx, install, failed.Version, addonHostPrepareCode(failed.Code), failed.RetryAfterSec)
@@ -199,16 +223,20 @@ func (a *App) reconcileMachineAddons(machine string, conn *wsConn, inv wire.Addo
 // the holder lost, stop what it should no longer hold, and leave intact what it
 // still runs.
 func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv wire.AddonInventory) {
-	held := make(map[string]map[string]bool)
+	held := make(map[string]map[string]map[string]bool)
 	for i, item := range inv.Held {
 		if i == addonInventoryLimit {
 			break
 		}
 		if addonRunnerKeyPart(item.InstallID) && addonRunnerKeyPart(item.Version) {
 			if held[item.InstallID] == nil {
-				held[item.InstallID] = make(map[string]bool)
+				held[item.InstallID] = make(map[string]map[string]bool)
 			}
-			held[item.InstallID][item.Version] = true
+			if held[item.InstallID][item.Version] == nil {
+				held[item.InstallID][item.Version] = make(map[string]bool)
+			}
+			pkg := strings.ToLower(item.PackageSha256)
+			held[item.InstallID][item.Version][pkg] = true
 		}
 	}
 	reported := make(map[string]bool, len(held))
@@ -235,9 +263,28 @@ func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv 
 		}
 		delete(reported, install.ID)
 		versions := held[install.ID]
-		for version := range versions {
-			if version != install.Version && (!install.PendingVersion.Valid || version != install.PendingVersion.String) {
-				holder.stop(wire.AddonStop{InstallID: install.ID, Version: version})
+		currentPackage := strings.ToLower(localArtifactSHA(install))
+		pendingPackage := ""
+		if install.PendingVersion.Valid {
+			if value, ok := a.addons.pendingUpgrades.Load(install.PrepareID.String); ok {
+				pendingPackage = addonCandidateSHA(value)
+			}
+		}
+		for version, packages := range versions {
+			for pkg := range packages {
+				if version != install.Version && (!install.PendingVersion.Valid || version != install.PendingVersion.String) {
+					holder.stop(wire.AddonStop{InstallID: install.ID, Version: version, PackageSha256: pkg})
+					continue
+				}
+				if version == install.Version && pkg != "" && pkg != currentPackage && pkg != pendingPackage {
+					holder.stop(wire.AddonStop{InstallID: install.ID, Version: version, PackageSha256: pkg})
+				}
+			}
+		}
+		hasCurrent := false
+		for pkg := range versions[install.Version] {
+			if pkg == "" || pkg == pendingPackage || pkg == currentPackage {
+				hasCurrent = true
 			}
 		}
 		failed := install.State == "failed" || install.State == "broken"
@@ -258,7 +305,7 @@ func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv 
 			// runner are synchronous and may be in flight right now.
 		case install.PendingVersion.Valid:
 			a.resumeAddonUpgrade(ctx, install)
-		case install.State == "active" && (versions[install.Version] || cloud):
+		case install.State == "active" && (hasCurrent || cloud):
 			// The runner prepares an active install it lacks on its next call.
 		case install.State == "active", install.State == "installing":
 			a.reprepareAddon(ctx, install)

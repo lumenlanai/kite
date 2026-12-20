@@ -495,7 +495,8 @@ func (a *App) testOpsConnection(c *gin.Context) {
 	if !ok {
 		return
 	}
-	value, err := a.opsTestConnection(c.Request.Context(), actor, c.Param("serviceId"))
+	who := mcpCaller{member: actor, attended: true, via: "web"}
+	value, err := a.opsTestConnection(c.Request.Context(), &who, actor, c.Param("serviceId"))
 	writeOpsReply(c, value, err)
 }
 
@@ -644,7 +645,40 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 	bad := mcpFailure("mcp_input_invalid", "")
 	switch method {
 	case sessiontools.GetOpsOverview:
-		return a.opsOverview(ctx, who.member, "", false, &who)
+		var input struct {
+			Scope          string `json:"scope"`
+			Refresh        bool   `json:"refresh"`
+			IncludeCatalog bool   `json:"includeCatalog"`
+		}
+		if len(raw) == 0 || string(raw) == "null" {
+			raw = json.RawMessage(`{}`)
+		}
+		if decodeActionArguments(raw, &input) != nil {
+			return nil, bad
+		}
+		view, err := a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who)
+		if err == nil && input.IncludeCatalog {
+			view.Catalog = a.opsViews(ctx)
+		}
+		return view, err
+	case sessiontools.TestOpsConnection:
+		var input struct {
+			ServiceID string `json:"serviceId"`
+		}
+		if decodeActionArguments(raw, &input) != nil || input.ServiceID == "" {
+			return nil, bad
+		}
+		return a.opsTestConnection(ctx, &who, who.member, input.ServiceID)
+	case sessiontools.ListPluginCards:
+		var input struct {
+			InstallID string `json:"installId"`
+			Position  string `json:"position"`
+		}
+		if decodeActionArguments(raw, &input) != nil || input.InstallID == "" ||
+			input.Position != "plugin_detail" && input.Position != "ops_connection" {
+			return nil, bad
+		}
+		return a.addonCardData(ctx, who.member, input.InstallID, input.Position)
 	case sessiontools.SetOpsPolicy:
 		return a.setOpsPolicy(ctx, who, raw)
 	case sessiontools.ListOpsCredentials:
@@ -653,7 +687,7 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		if decodeActionArguments(raw, &struct{}{}) != nil {
 			return nil, bad
 		}
-		list, err := a.mcpServicesList(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via})
+		list, err := a.mcpServicesList(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via, app: who.app})
 		if err != nil {
 			return nil, err
 		}

@@ -1,15 +1,24 @@
 package contract_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/pluginsdk/contract"
+	"github.com/lumenlanai/kite/pluginsdk/devhost"
+	"github.com/lumenlanai/kite/pluginsdk/manifest"
 	"github.com/lumenlanai/kite/pluginsdk/server"
 )
 
@@ -23,18 +32,26 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 			os.Args[len(os.Args)-1] != os.Getenv("PLUGIN_ROOT") {
 			os.Exit(2)
 		}
-		p, err := server.New("vellumcloud", "1.0.0", []server.Tool{{
-			Name: "read",
-			Call: func(_ context.Context, call server.Call) (server.Result, error) {
-				return server.Result{StructuredContent: map[string]json.RawMessage{
-					"args": call.Arguments, "fixture": call.Meta["fixture"],
-				}}, nil
+		p, err := server.New("vellumcloud", "1.0.0", []server.Tool{
+			{
+				Name: "read",
+				Call: func(_ context.Context, call server.Call) (server.Result, error) {
+					return server.Result{StructuredContent: map[string]json.RawMessage{
+						"args": call.Arguments, "fixture": call.Meta["fixture"],
+					}}, nil
+				},
 			},
-		}})
+			{Name: "internal", Call: func(context.Context, server.Call) (server.Result, error) { return server.Result{}, nil }},
+			{Name: "confirm", Call: func(context.Context, server.Call) (server.Result, error) { return server.Result{}, nil }},
+		})
 		if err != nil || p.ServeStdio(context.Background(), os.Stdin, os.Stdout) != nil {
 			os.Exit(2)
 		}
 		os.Exit(0)
+	}
+	if slices.Contains(os.Args, "invalid-contract-app") {
+		contract.Run(t, contract.Options{Root: os.Args[len(os.Args)-1]})
+		return
 	}
 
 	root := t.TempDir()
@@ -60,10 +77,18 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 		}
 	}
 	plugin := `{"name":"vellumcloud","version":"1.0.0","extensions":{"com.lumenlan.kite":{
-		"protocol":"1.0","toolPrefix":"vellumcloud","displayName":{"en":"Vellum Cloud"},
-		"category":"other","tools":{"read":{"label":{"en":"Read"},"risk":"read"}}
+		"protocol":"1.1","toolPrefix":"vellumcloud","displayName":{"en":"Vellum Cloud"},
+		"category":"other","tools":{"read":{"label":{"zh":"读取","en":"Read"},"risk":"read"},"internal":{"label":{"zh":"内部","en":"Internal"},"risk":"read","internal":true},"confirm":{"label":{"zh":"确认","en":"Confirm"},"risk":"write","confirmWrite":true}},
+		"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"演示","en":"Demo"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}}
 	}}}`
 	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(plugin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	view := []byte(`<!doctype html><html><body>ok</body></html>`)
+	if err := os.MkdirAll(filepath.Join(root, "com.lumenlan.kite", "ui"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "com.lumenlan.kite", "ui", "main.html"), view, 0600); err != nil {
 		t.Fatal(err)
 	}
 	mcp := `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"vellumcloud":{"type":"stdio","command":"./bin/` + name + `",
@@ -92,4 +117,125 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 			}
 		},
 	}}})
+	if err := manifest.CheckView(view); err != nil {
+		t.Fatalf("valid view rejected: %v", err)
+	}
+	if manifest.CheckView([]byte(`<!doctype html><html><body><script src="https://evil.example/x.js"></script></body></html>`)) == nil {
+		t.Fatal("external script view accepted")
+	}
+	if manifest.CheckView(bytes.Repeat([]byte("a"), manifest.MaxViewBytes+1)) == nil {
+		t.Fatal("oversized view accepted")
+	}
+	badRoot := t.TempDir()
+	badPluginJSON := `{"name":"badapp","version":"1.0.0","extensions":{"com.lumenlan.kite":{
+		"protocol":"1.1","toolPrefix":"badapp","displayName":{"en":"Bad App"},"category":"other","tools":{},
+		"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"演示","en":"Demo"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}}
+	}}}`
+	if err := os.WriteFile(filepath.Join(badRoot, "plugin.json"), []byte(badPluginJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badRoot, "mcp.json"), []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(badRoot, "com.lumenlan.kite", "ui"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badRoot, "com.lumenlan.kite", "ui", "main.html"),
+		[]byte(`<!doctype html><html><body><script src="https://evil.example/x.js"></script></body></html>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestContractSuiteAgainstFixture$", "--", "invalid-contract-app", badRoot)
+	if err := cmd.Run(); err == nil {
+		t.Fatal("contract suite accepted an app view with an external script")
+	}
+	badPlugin := strings.Replace(plugin, `"uses":["self:*"]`, `"uses":["self:*","hidden"]`, 1)
+	if _, err := manifest.Parse([]byte(badPlugin), []byte(mcp)); err == nil {
+		t.Fatal("internal tool selector accepted")
+	}
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := probe.Addr().String()
+	_ = probe.Close()
+	prior, _ := os.Getwd()
+	_ = os.Chdir(root)
+	defer func() { _ = os.Chdir(prior) }()
+	toolCalls := map[string]int{}
+	callTool := func(name string) func(context.Context, server.Call) (server.Result, error) {
+		return func(context.Context, server.Call) (server.Result, error) {
+			toolCalls[name]++
+			return server.Result{}, nil
+		}
+	}
+	srv, err := server.New("vellumcloud", "1.0.0", []server.Tool{
+		{Name: "read", Call: callTool("read")}, {Name: "internal", Call: callTool("internal")},
+		{Name: "confirm", Call: callTool("confirm")}, {Name: "undeclared", Call: callTool("undeclared")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _ = devhost.Serve(ctx, address, srv) }()
+	deadline := time.Now().Add(3 * time.Second)
+	var resp *http.Response
+	for time.Now().Before(deadline) {
+		resp, err = http.Get("http://" + address + "/app/view/main")
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	defer cancel()
+	if err != nil || resp == nil {
+		t.Fatalf("devhost did not start: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	wantHeaders := map[string]string{"Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff",
+		"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin",
+		"Permissions-Policy": "camera=(), microphone=(), geolocation=(), clipboard-read=(), payment=(), usb=()"}
+	for key, want := range wantHeaders {
+		if resp.Header.Get(key) != want {
+			t.Fatalf("devhost %s = %q", key, resp.Header.Get(key))
+		}
+	}
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, view) ||
+		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox allow-scripts") {
+		t.Fatalf("devhost app view response: %d %v", resp.StatusCode, resp.Header)
+	}
+	devRPC := func(method, tool string) string {
+		t.Helper()
+		params := map[string]any{}
+		if tool != "" {
+			params = map[string]any{"name": tool, "arguments": map[string]any{}}
+		}
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		request, err := http.NewRequest(http.MethodPost, "http://"+address+"/mcp", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		reply, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reply.Body.Close()
+		out, _ := io.ReadAll(reply.Body)
+		return string(out)
+	}
+	listed := devRPC("tools/list", "")
+	if !strings.Contains(listed, `"name":"read"`) || !strings.Contains(listed, `"name":"confirm"`) ||
+		strings.Contains(listed, `"name":"internal"`) || strings.Contains(listed, `"name":"undeclared"`) {
+		t.Fatalf("devhost tools/list did not filter by manifest: %s", listed)
+	}
+	for _, name := range []string{"internal", "undeclared", "confirm"} {
+		result := devRPC("tools/call", name)
+		if !strings.Contains(result, `"error"`) || toolCalls[name] != 0 {
+			t.Fatalf("devhost called %s before allowing it: %s", name, result)
+		}
+	}
+	if result := devRPC("tools/call", "read"); !strings.Contains(result, `"result"`) || toolCalls["read"] != 1 {
+		t.Fatalf("devhost read call: %s", result)
+	}
 }

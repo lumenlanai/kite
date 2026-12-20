@@ -86,8 +86,8 @@ type addonPendingKey struct {
 }
 
 type addonPendingCall struct {
-	install, version string
-	reply            chan wire.AddonResult
+	install, version, pkg string
+	reply                 chan wire.AddonResult
 }
 
 type addonPendingCalls struct {
@@ -96,13 +96,13 @@ type addonPendingCalls struct {
 	changed chan struct{}
 }
 
-func (p *addonPendingCalls) add(key addonPendingKey, install, version string) <-chan wire.AddonResult {
+func (p *addonPendingCalls) add(key addonPendingKey, install, version, pkg string) <-chan wire.AddonResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.calls == nil {
 		p.calls = make(map[addonPendingKey]addonPendingCall)
 	}
-	call := addonPendingCall{install: install, version: version, reply: make(chan wire.AddonResult, 1)}
+	call := addonPendingCall{install: install, version: version, pkg: pkg, reply: make(chan wire.AddonResult, 1)}
 	p.calls[key] = call
 	return call.reply
 }
@@ -144,14 +144,14 @@ func (p *addonPendingCalls) drop(conn *wsConn) {
 	}
 }
 
-func (p *addonPendingCalls) waitForVersion(ctx context.Context, install, version string) {
+func (p *addonPendingCalls) waitForPackage(ctx context.Context, install, version, pkg string) {
 	timer := time.NewTimer(55 * time.Second)
 	defer timer.Stop()
 	for {
 		p.mu.Lock()
 		var pending bool
 		for _, call := range p.calls {
-			if call.install == install && call.version == version {
+			if call.install == install && call.version == version && (pkg == "" || strings.EqualFold(call.pkg, pkg)) {
 				pending = true
 				break
 			}
@@ -202,11 +202,11 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, risk 
 		}
 	}
 	key := addonPendingKey{conn: conn, id: invoke.ReqID}
-	reply := a.addonInvokes.add(key, install.ID, install.Version)
+	reply := a.addonInvokes.add(key, install.ID, install.Version, invoke.PackageSha256)
 	defer a.addonInvokes.remove(key)
 	current, err := a.addons.getInstall(ctx, install.ID)
 	if err != nil || current.Version != install.Version || current.RunKind != install.RunKind ||
-		current.RunMachineID != install.RunMachineID {
+		current.RunMachineID != install.RunMachineID || !strings.EqualFold(localArtifactSHA(current), invoke.PackageSha256) {
 		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 	}
 	if err := a.addonInvocationState(ctx, current); err != nil {
@@ -475,17 +475,18 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 			defer clear(secrets)
 		}
 		invoke := wire.AddonInvoke{
-			ReqID: uuid.NewString(), InstallID: install.ID, Version: install.Version, Server: definition.Server,
-			Tool: tool.Name, Arguments: args, Meta: metaJSON, TimeoutMs: timeout * 1000,
+			ReqID: uuid.NewString(), InstallID: install.ID, Version: install.Version, PackageSha256: localArtifactSHA(install),
+			Server: definition.Server, Tool: tool.Name, Arguments: args, Meta: metaJSON, TimeoutMs: timeout * 1000,
 		}
 		if install.RunKind == "machine" {
 			content, err = a.addonInvokeDaemon(localCtx, install, definition.Risk, invoke, secrets)
 		} else {
 			key := addonPendingKey{id: invoke.ReqID}
-			a.addonInvokes.add(key, install.ID, install.Version)
+			a.addonInvokes.add(key, install.ID, install.Version, invoke.PackageSha256)
 			defer a.addonInvokes.remove(key)
 			current, loadErr := a.addons.getInstall(localCtx, install.ID)
-			if loadErr != nil || current.Version != install.Version || current.RunKind != "cloud" {
+			if loadErr != nil || current.Version != install.Version || current.RunKind != "cloud" ||
+				!strings.EqualFold(localArtifactSHA(current), invoke.PackageSha256) {
 				return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 			}
 			if err := a.addonInvocationState(localCtx, current); err != nil {
@@ -697,12 +698,9 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 		_, _ = a.opsCalls().db.ExecContext(writeCtx, "UPDATE ops_calls SET args_ct=NULL WHERE id=? AND status='succeeded'", call.ID)
 		return
 	}
-	call.Status, call.Code, call.Result = status, "", nil
+	call.Status, call.Code = status, ""
 	call.retainArgs = status == "succeeded"
-	// Same bound as recordOpsOutcome: a larger result is not stored.
-	if len(response.Structured.Result) <= 16<<10 {
-		call.Result = response.Structured.Result
-	}
+	call.Result = boundOpsResult(response.Structured.Result, false)
 	if status == "failed" {
 		call.Code = "ops_upstream_rejected"
 	}

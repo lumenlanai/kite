@@ -127,13 +127,13 @@ func (r *pluginRunner) run(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if input.Invoke == nil || input.Invoke.ReqID == "" || input.Invoke.InstallID != prep.InstallID || input.Invoke.Version != prep.Version ||
-		input.Invoke.BudgetMs < 1 || input.Invoke.BudgetMs > 60000 {
+		!strings.EqualFold(input.Invoke.PackageSha256, prep.Artifact.SHA256) || input.Invoke.BudgetMs < 1 || input.Invoke.BudgetMs > 60000 {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	deadline := time.Now().Add(time.Duration(input.Invoke.BudgetMs) * time.Millisecond)
 	timeout := time.Duration(input.Invoke.TimeoutMs) * time.Millisecond
-	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
+	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version, PackageSHA256: strings.ToLower(prep.Artifact.SHA256)}
 	var pkg runnerPackage
 	var err error
 	// The budget is checked before preparing and again before running: a call
@@ -182,14 +182,16 @@ func (r *pluginRunner) prepareHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(code)
 		return
 	}
-	pkg, err := r.prepare(req.Context(), addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}, prep)
+	pkg, err := r.prepare(req.Context(), addonhost.Key{InstallID: prep.InstallID, Version: prep.Version, PackageSHA256: strings.ToLower(prep.Artifact.SHA256)}, prep)
 	var response addonRunnerPrepareResponse
+	packageSha := strings.ToLower(prep.Artifact.SHA256)
 	if err == nil {
-		response.Ready = &wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version, Tools: pkg.tools}
+		response.Ready = &wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version,
+			PackageSha256: packageSha, Tools: pkg.tools}
 	} else {
 		code, retryAfter := addonhost.PrepareFailure(err)
 		response.Failed = &wire.AddonFailed{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version,
-			Code: code, RetryAfterSec: retryAfter}
+			PackageSha256: packageSha, Code: code, RetryAfterSec: retryAfter}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
@@ -217,7 +219,7 @@ func (r *pluginRunner) inventoryHTTP(w http.ResponseWriter, req *http.Request) {
 		if len(inv.Held) == addonInventoryLimit {
 			break
 		}
-		inv.Held = append(inv.Held, wire.AddonHeld{InstallID: key.InstallID, Version: key.Version})
+		inv.Held = append(inv.Held, wire.AddonHeld{InstallID: key.InstallID, Version: key.Version, PackageSha256: key.PackageSHA256})
 	}
 	r.mu.Unlock()
 	entries, _ := os.ReadDir(filepath.Join(r.app.cfg.addonDir, "data"))
@@ -420,12 +422,14 @@ func (r *pluginRunner) stop(w http.ResponseWriter, req *http.Request) {
 	}
 	var input wire.AddonStop
 	if json.NewDecoder(http.MaxBytesReader(w, req.Body, 4096)).Decode(&input) != nil ||
-		!addonRunnerKeyPart(input.InstallID) || input.Version != "" && !addonRunnerKeyPart(input.Version) {
+		!addonRunnerKeyPart(input.InstallID) || input.Version != "" && !addonRunnerKeyPart(input.Version) ||
+		input.PackageSha256 != "" && !addonDigest(input.PackageSha256) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	matches := func(key addonhost.Key) bool {
-		return key.InstallID == input.InstallID && (input.Version == "" || input.Version == key.Version)
+		return key.InstallID == input.InstallID && (input.Version == "" || input.Version == key.Version) &&
+			(input.PackageSha256 == "" || strings.EqualFold(input.PackageSha256, key.PackageSHA256))
 	}
 	var roots []string
 	r.mu.Lock()
@@ -442,7 +446,7 @@ func (r *pluginRunner) stop(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	r.mu.Unlock()
-	r.host.Stop(addonhost.Key{InstallID: input.InstallID, Version: input.Version})
+	r.host.Stop(addonhost.Key{InstallID: input.InstallID, Version: input.Version, PackageSHA256: strings.ToLower(input.PackageSha256)})
 	for _, root := range roots {
 		_ = os.RemoveAll(root)
 	}
@@ -685,11 +689,13 @@ func (a *App) prepareRunnerAddon(ctx context.Context, install addonInstall) (map
 		return nil, addonProblem{Code: "runner_unavailable"}
 	}
 	if reply.Ready != nil && reply.Failed == nil && reply.Ready.InstallID == prep.InstallID &&
-		reply.Ready.PrepareID == prep.PrepareID && reply.Ready.Version == prep.Version {
+		reply.Ready.PrepareID == prep.PrepareID && reply.Ready.Version == prep.Version &&
+		strings.EqualFold(reply.Ready.PackageSha256, prep.Artifact.SHA256) {
 		return reply.Ready.Tools, nil
 	}
 	if reply.Failed != nil && reply.Ready == nil && reply.Failed.InstallID == prep.InstallID &&
-		reply.Failed.PrepareID == prep.PrepareID && reply.Failed.Version == prep.Version && reply.Failed.Code != "" {
+		reply.Failed.PrepareID == prep.PrepareID && reply.Failed.Version == prep.Version &&
+		strings.EqualFold(reply.Failed.PackageSha256, prep.Artifact.SHA256) && reply.Failed.Code != "" {
 		return nil, addonProblem{Code: addonHostPrepareCode(reply.Failed.Code), RetryAfterSec: reply.Failed.RetryAfterSec}
 	}
 	return nil, addonProblem{Code: "plugin_package_mismatch"}

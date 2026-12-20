@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,9 @@ type mcpSessionIdentity struct {
 	botRunID     string
 	botServices  []string
 	machine      string
+	app          *appIdentity
+	idemKey      string
+	appTarget    *appDispatchTarget
 }
 
 func (a *App) mcpSessionFor(ctx context.Context, origin, sessionID string) (mcpSessionIdentity, error) {
@@ -120,7 +124,7 @@ func (a *App) handleMCPServiceAction(machine string, req wire.ActionToolRequest)
 			response.Data, err = json.Marshal(list)
 		}
 	case req.Method == wire.MethodMCPServicesCall:
-		response.Data, denied = a.mcpServicesCall(ctx, identity, machine, req.SessionID, req.Arguments)
+		response.Data, denied, _ = a.mcpServicesCall(ctx, identity, machine, req.SessionID, req.Arguments)
 		if identity.botRunID != "" && denied != nil {
 			switch denied.Code {
 			case "ops_pending_limit":
@@ -195,7 +199,9 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 				continue
 			}
 			if a.opsEnabled() && opsPolicyFor(s, tool) == "off" {
-				continue
+				if identity.app == nil || a.appCallerFor(ctx, identity.app, s) {
+					continue
+				}
 			}
 			mine := e.toolState(s, tool, access)
 			if mine == "needs_grant" || mine == "grant_revoked" || mine == "unknown" {
@@ -237,7 +243,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 	return list, nil
 }
 
-func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, machine, session string, args json.RawMessage) (raw json.RawMessage, denied *wire.MCPServicesDenied) {
+func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, machine, session string, args json.RawMessage) (raw json.RawMessage, denied *wire.MCPServicesDenied, confirmation *wire.OpsNeedsConfirmation) {
 	begin := time.Now()
 	ctx, cancel := context.WithTimeout(withMCPEgressActor(ctx, identity.member, "catalog"), 60*time.Second)
 	defer cancel()
@@ -260,6 +266,9 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		}
 		state.call = newOpsCall(identity.member, session, action, via, args)
 		state.call.AskerCredential = identity.asker
+		if identity.app != nil {
+			state.call.AppInstallID = identity.app.installID
+		}
 	}
 	defer func() {
 		if state.ops && denied != nil && state.call.Status == "" {
@@ -269,25 +278,31 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	}()
 	var input wire.MCPServicesCall
 	if len(args) > 64<<10 || decodeActionArguments(args, &input) != nil || len(input.Name) > 48 {
-		return nil, a.mcpServiceDenial(&state, "mcp_input_invalid")
+		return nil, a.mcpServiceDenial(&state, "mcp_input_invalid"), nil
 	}
 	if len(input.Arguments) > 0 {
 		params := bytes.TrimSpace(input.Arguments)
 		if len(params) == 0 || params[0] != '{' {
-			return nil, a.mcpServiceDenial(&state, "mcp_input_invalid")
+			return nil, a.mcpServiceDenial(&state, "mcp_input_invalid"), nil
 		}
 	}
 	effective, denied := a.resolveMCPServiceCall(ctx, &state, input.Name)
 	if denied != nil {
-		return nil, denied
+		return nil, denied, nil
+	}
+	if want := state.identity.appTarget; want != nil {
+		if state.service.ID != want.serviceID || state.service.AddonInstallID != want.installID || state.tool.Name != want.toolName {
+			return nil, a.mcpServiceDenial(&state, "mcp_tool_unknown"), nil
+		}
 	}
 	if denied := a.checkMCPServiceCallAccess(ctx, &state, effective, input); denied != nil {
-		return nil, denied
+		return nil, denied, nil
 	}
 	if state.ops {
 		return a.runMCPServiceOpsCall(ctx, &state, input.Arguments)
 	}
-	return a.runMCPServiceUpstreamCall(ctx, &state, input.Arguments)
+	raw, denied = a.runMCPServiceUpstreamCall(ctx, &state, input.Arguments)
+	return raw, denied, nil
 }
 
 type mcpServiceCallState struct {
@@ -526,60 +541,143 @@ func (a *App) checkMCPServiceCallAccess(ctx context.Context, state *mcpServiceCa
 	return nil
 }
 
-func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {
+func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied, *wire.OpsNeedsConfirmation) {
 	identity, service, tool := state.identity, state.service, state.tool
 	call := &state.call
 	normalized, err := normalizedOpsArgs(args)
 	if err != nil {
-		return nil, a.mcpServiceError(state, err)
+		return nil, a.mcpServiceError(state, err), nil
 	}
 	call.setTool(service, tool, normalized)
-	verdict := opsGate(service, tool, call.Via, identity.attended, true)
+	agent := true
+	if identity.app != nil {
+		agent = a.appCallerFor(ctx, identity.app, service)
+		call.IdemKey = identity.idemKey
+		if call.IdemKey == "" {
+			call.IdemKey = call.ID
+		} else {
+			previous, err := a.opsCalls().appCallByKey(ctx, *call)
+			if err == nil {
+				if !opsAppCallMatches(previous, *call) {
+					return nil, a.mcpServiceError(state, mcpFailure("idempotency_conflict", "")), nil
+				}
+				return a.appReplayOpsCall(ctx, state, previous)
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return nil, a.mcpServiceError(state, err), nil
+			}
+		}
+	}
+	verdict := opsGate(service, tool, call.Via, identity.attended, agent)
 	if verdict == opsDeny {
-		return nil, a.mcpServiceDenial(state, "ops_not_allowed")
+		return nil, a.mcpServiceDenial(state, "ops_not_allowed"), nil
 	}
 	confirm := verdict == opsAsk
-	if !confirm && call.Risk != "read" {
+	if agent && !confirm && call.Risk != "read" {
 		confirm, err = a.opsCalls().priorUnknown(ctx, *call)
 		if err != nil {
-			return nil, a.mcpServiceError(state, err)
+			return nil, a.mcpServiceError(state, err), nil
 		}
 	}
 	if confirm {
-		opened, ids, err := a.openOpsCall(ctx, *call, service, tool, normalized, "", "")
+		key := ""
+		rawKey := false
+		if identity.app != nil && identity.idemKey != "" {
+			key, rawKey = identity.idemKey, true
+		}
+		opened, ids, err := a.openOpsCallKey(ctx, *call, service, tool, normalized, "", key, rawKey)
 		if err != nil {
-			return nil, a.mcpServiceError(state, err)
+			return nil, a.mcpServiceError(state, err), nil
 		}
 		*call = opened
+		if opsIsTerminal(opened.Status) || opened.Status == "confirmed" || opened.Status == "running" {
+			if identity.app != nil {
+				return a.appReplayOpsCall(ctx, state, opened)
+			}
+		}
 		if opsIsTerminal(opened.Status) {
 			if len(opened.Result) != 0 {
-				return opened.Result, nil
+				return opened.Result, nil, nil
 			}
-			return nil, a.mcpServiceDenial(state, "ops_call_settled")
+			return nil, a.mcpServiceDenial(state, "ops_call_settled"), nil
 		}
 		result, err := opsConfirmationResult(*call, ids, identity.en)
 		if err != nil {
-			return nil, a.mcpServiceError(state, err)
+			return nil, a.mcpServiceError(state, err), nil
 		}
-		return result, nil
+		if identity.app != nil {
+			conf := opsConfirmationForCall(*call, ids)
+			return result, nil, &conf
+		}
+		return result, nil, nil
 	}
 	call.Status = "running"
 	if err := a.retainAddonOpsArguments(ctx, call, service, normalized); err != nil {
 		call.Status = ""
-		return nil, a.mcpServiceError(state, err)
+		return nil, a.mcpServiceError(state, err), nil
 	}
-	if err := insertOpsCall(ctx, a.opsCalls().db, *call); err != nil {
+	if identity.app != nil {
+		existing, reused, err := a.claimRunningOpsCall(ctx, *call)
+		if err != nil {
+			call.Status = ""
+			return nil, a.mcpServiceError(state, err), nil
+		}
+		if reused {
+			*call = existing
+			return a.appReplayOpsCall(ctx, state, existing)
+		}
+	} else if err := insertOpsCall(ctx, a.opsCalls().db, *call); err != nil {
 		call.Status = ""
-		return nil, a.mcpServiceError(state, err)
+		return nil, a.mcpServiceError(state, err), nil
 	}
 	result, executionErr := a.executeOpsTool(ctx, *call, service, tool, normalized, identity.en)
 	if err := a.recordOpsOutcome(ctx, call, result, executionErr, "running"); err != nil {
-		return nil, a.mcpServiceError(state, err)
+		return nil, a.mcpServiceError(state, err), nil
 	}
 	if executionErr != nil {
-		return nil, a.mcpServiceError(state, executionErr)
+		return nil, a.mcpServiceError(state, executionErr), nil
 	}
-	return result, nil
+	return call.Result, nil, nil
+}
+
+// appReplayOpsCall returns the first outcome for one application call key.
+func (a *App) appReplayOpsCall(ctx context.Context, state *mcpServiceCallState, previous opsCall) (json.RawMessage, *wire.MCPServicesDenied, *wire.OpsNeedsConfirmation) {
+	ids, err := a.opsCalls().listDecisions(ctx, previous.ID)
+	if err != nil {
+		return nil, a.mcpServiceError(state, err), nil
+	}
+	switch previous.Status {
+	case "awaiting_confirmation":
+		result, err := opsConfirmationResult(previous, ids, state.identity.en)
+		if err != nil {
+			return nil, a.mcpServiceError(state, err), nil
+		}
+		conf := opsConfirmationForCall(previous, ids)
+		return result, nil, &conf
+	case "confirmed", "running":
+		return nil, a.mcpServiceDenial(state, "app_call_in_progress"), nil
+	case "succeeded":
+		if len(previous.Result) != 0 {
+			return previous.Result, nil, nil
+		}
+	case "rejected":
+		return nil, a.mcpServiceDenial(state, "ops_call_rejected"), nil
+	case "expired":
+		return nil, a.mcpServiceDenial(state, "ops_call_expired"), nil
+	case "denied":
+		code := previous.Code
+		if code == "" {
+			code = "ops_not_allowed"
+		}
+		return nil, a.mcpServiceDenial(state, code), nil
+	}
+	if len(previous.Result) != 0 {
+		return previous.Result, nil, nil
+	}
+	if previous.Code != "" {
+		return nil, a.mcpServiceDenial(state, previous.Code), nil
+	}
+	return nil, a.mcpServiceDenial(state, "ops_call_settled"), nil
 }
 
 func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {
@@ -674,6 +772,9 @@ func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCa
 	}
 	if call.ID != "" {
 		details["risk"], details["callId"], details["actionId"], details["via"] = call.Risk, call.ID, call.ActionID, call.Via
+		if call.AppInstallID != "" {
+			details["app"] = a.appDisplayName(a.backgroundParent(), call.AppInstallID, a.accountAgentLocale(actor))
+		}
 		if s.AddonInstallID != "" {
 			if install, err := a.addons.getInstall(a.backgroundParent(), s.AddonInstallID); err == nil {
 				if manifest, err := install.manifest(); err == nil {

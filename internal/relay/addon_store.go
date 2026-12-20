@@ -2,7 +2,9 @@ package relay
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -45,6 +47,22 @@ func init() {
 		Name: "addon_revocations", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
 		Note: "Retains signed revocations when the directory is offline.", Retention: "Keep observed name and version revocations.",
 	})
+	dbpolicy.Register(dbpolicy.Table{
+		Name: "addon_ui_views", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
+		Note:      "Content-addressed application view files served by one-time tickets.",
+		Retention: "Keep views referenced by an installation; sweep unreferenced views after 24 hours.",
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "addon_store.go", Kind: dbpolicy.CrossMerge, Note: "Application view files are added or refreshed in the installation transaction."},
+		},
+	})
+	dbpolicy.Register(dbpolicy.Table{
+		Name: "addon_app_state", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
+		Note:      "Per-owner application view state, scoped by installation and view.",
+		Retention: "Keep while installed; delete with the installation and on account purge.",
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "addon_store.go", Kind: dbpolicy.CrossMerge, Note: "Application state is deleted with its installation or owner."},
+		},
+	})
 }
 
 type addonInstall struct {
@@ -56,8 +74,16 @@ type addonInstall struct {
 	RunMachineID, Code, PendingVersion, PrepareID                  sql.NullString
 	AvailableVersion                                               sql.NullString
 	MissingTools, IgnoredTools, AvailableDiff                      json.RawMessage
+	AppViewsJSON                                                   json.RawMessage
 	PendingSinceMS                                                 sql.NullInt64
 	CreatedAtMS, UpdatedAtMS                                       int64
+}
+
+type appViewRecord struct {
+	Name   string `json:"name"`
+	File   string `json:"file"`
+	Sha256 string `json:"sha256"`
+	Bytes  int    `json:"bytes"`
 }
 
 type addonRevocation struct {
@@ -275,7 +301,7 @@ func (s *addonStore) release(key addonPrefixKey, installID string) {
 const addonInstallColumns = `id, scope, scope_id, name, tool_prefix, version, source, origin, manifest_sha256,
 	manifest_json, artifacts_json, run_kind, run_machine_id, state, code, missing_tools, ignored_tools,
 	pending_version, pending_since_ms, prepare_id, available_version, available_diff, installed_by,
-	created_at_ms, updated_at_ms`
+	created_at_ms, updated_at_ms, app_views_json`
 
 func (s *addonStore) getInstall(ctx context.Context, id string) (addonInstall, error) {
 	return scanAddonInstall(s.db.QueryRowContext(ctx, "SELECT "+addonInstallColumns+" FROM addon_installs WHERE id=?", id))
@@ -283,12 +309,12 @@ func (s *addonStore) getInstall(ctx context.Context, id string) (addonInstall, e
 
 func scanAddonInstall(row interface{ Scan(...any) error }) (addonInstall, error) {
 	var a addonInstall
-	var missingTools, ignoredTools, availableDiff []byte
+	var missingTools, ignoredTools, availableDiff, appViews []byte
 	err := row.Scan(&a.ID, &a.Scope, &a.ScopeID, &a.Name, &a.ToolPrefix, &a.Version, &a.Source,
 		&a.Origin, &a.ManifestSHA256, &a.ManifestJSON, &a.ArtifactsJSON, &a.RunKind, &a.RunMachineID,
 		&a.State, &a.Code, &missingTools, &ignoredTools, &a.PendingVersion, &a.PendingSinceMS,
-		&a.PrepareID, &a.AvailableVersion, &availableDiff, &a.InstalledBy, &a.CreatedAtMS, &a.UpdatedAtMS)
-	a.MissingTools, a.IgnoredTools, a.AvailableDiff = missingTools, ignoredTools, availableDiff
+		&a.PrepareID, &a.AvailableVersion, &availableDiff, &a.InstalledBy, &a.CreatedAtMS, &a.UpdatedAtMS, &appViews)
+	a.MissingTools, a.IgnoredTools, a.AvailableDiff, a.AppViewsJSON = missingTools, ignoredTools, availableDiff, appViews
 	return a, err
 }
 
@@ -304,11 +330,11 @@ func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked f
 	}
 	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(ctx, "INSERT INTO addon_installs ("+addonInstallColumns+") VALUES ("+
-		"?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		"?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		a.ID, a.Scope, a.ScopeID, a.Name, a.ToolPrefix, a.Version, a.Source, a.Origin, a.ManifestSHA256,
 		a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID, a.State, a.Code, a.MissingTools, a.IgnoredTools,
 		a.PendingVersion, a.PendingSinceMS, a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.InstalledBy,
-		a.CreatedAtMS, a.UpdatedAtMS)
+		a.CreatedAtMS, a.UpdatedAtMS, a.AppViewsJSON)
 	if err != nil {
 		return err
 	}
@@ -334,10 +360,10 @@ func (s *addonStore) updateInstall(ctx context.Context, a addonInstall, ifUpdate
 	res, err := tx.ExecContext(ctx, `UPDATE addon_installs SET
 		tool_prefix=?, version=?, manifest_sha256=?, manifest_json=?, artifacts_json=?, run_kind=?, run_machine_id=?,
 		state=?, code=?, missing_tools=?, ignored_tools=?, pending_version=?, pending_since_ms=?,
-		prepare_id=?, available_version=?, available_diff=?, updated_at_ms=? WHERE id=? AND updated_at_ms=?`,
+		prepare_id=?, available_version=?, available_diff=?, updated_at_ms=?, app_views_json=? WHERE id=? AND updated_at_ms=?`,
 		a.ToolPrefix, a.Version, a.ManifestSHA256, a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID,
 		a.State, a.Code, a.MissingTools, a.IgnoredTools, a.PendingVersion, a.PendingSinceMS,
-		a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.UpdatedAtMS, a.ID, ifUpdatedAtMS)
+		a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.UpdatedAtMS, a.AppViewsJSON, a.ID, ifUpdatedAtMS)
 	if err != nil {
 		return err
 	}
@@ -371,6 +397,9 @@ func (s *addonStore) deleteInstall(ctx context.Context, a addonInstall, linked f
 	}
 	if affected == 0 {
 		return sql.ErrNoRows
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM addon_app_state WHERE install_id=?", a.ID); err != nil {
+		return err
 	}
 	if linked != nil {
 		if err := linked(tx); err != nil {
@@ -447,6 +476,9 @@ func deleteOwnerAddonInstalls(ctx context.Context, tx *sql.Tx, owner string) ([]
 		" FROM addon_installs WHERE scope='user' AND scope_id=? FOR UPDATE", owner)
 	installs, err := mcpRows(rows, err, scanAddonInstall)
 	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM addon_app_state WHERE owner=?", owner); err != nil {
 		return nil, err
 	}
 	_, err = tx.ExecContext(ctx, "DELETE FROM addon_installs WHERE scope='user' AND scope_id=?", owner)
@@ -548,4 +580,141 @@ func (s *addonStore) acceptIndexFloor(ctx context.Context, generatedAtMS int64, 
 	}
 	affected, err := res.RowsAffected()
 	return affected == 1, err
+}
+
+func (install addonInstall) appViews() []appViewRecord {
+	if len(install.AppViewsJSON) == 0 {
+		return nil
+	}
+	var views []appViewRecord
+	if json.Unmarshal(install.AppViewsJSON, &views) != nil {
+		return nil
+	}
+	return views
+}
+
+// putUIViewsTx stores content-addressed view bodies in the installation transaction.
+func putUIViewsTx(ctx context.Context, tx mcpSQLWriter, bodies map[string][]byte, now int64) error {
+	for file, body := range bodies {
+		sum := sha256.Sum256(body)
+		digest := hex.EncodeToString(sum[:])
+		if _, err := tx.ExecContext(ctx, `INSERT INTO addon_ui_views (sha256, body, bytes, seen_at_ms)
+			VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE seen_at_ms=GREATEST(seen_at_ms, VALUES(seen_at_ms))`,
+			digest, body, len(body), now); err != nil {
+			return err
+		}
+		_ = file
+	}
+	return nil
+}
+
+func (s *addonStore) getUIView(ctx context.Context, digest string) ([]byte, error) {
+	var body []byte
+	err := s.db.QueryRowContext(ctx, "SELECT body FROM addon_ui_views WHERE sha256=?", strings.ToLower(digest)).Scan(&body)
+	return body, err
+}
+
+func (s *addonStore) sweepUIViews(ctx context.Context, now time.Time) error {
+	cutoff := now.Add(-24 * time.Hour).UnixMilli()
+	rows, err := s.db.QueryContext(ctx, "SELECT app_views_json FROM addon_installs WHERE app_views_json IS NOT NULL")
+	installs, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
+		var raw []byte
+		err := row.Scan(&raw)
+		return string(raw), err
+	})
+	if err != nil {
+		return err
+	}
+	referenced := make(map[string]bool)
+	for _, raw := range installs {
+		var views []appViewRecord
+		if json.Unmarshal([]byte(raw), &views) != nil {
+			continue
+		}
+		for _, view := range views {
+			referenced[strings.ToLower(view.Sha256)] = true
+		}
+	}
+	rows, err = s.db.QueryContext(ctx, `SELECT sha256 FROM addon_ui_views
+		WHERE seen_at_ms<? ORDER BY seen_at_ms, sha256 LIMIT 100`, cutoff)
+	candidates, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
+		var digest string
+		err := row.Scan(&digest)
+		return digest, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, digest := range candidates {
+		if referenced[strings.ToLower(digest)] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, "DELETE FROM addon_ui_views WHERE sha256=? AND seen_at_ms<?", digest, cutoff); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *addonStore) getAppState(ctx context.Context, owner, installID, view string) (json.RawMessage, error) {
+	var body []byte
+	err := s.db.QueryRowContext(ctx, "SELECT body FROM addon_app_state WHERE owner=? AND install_id=? AND view=?",
+		owner, installID, view).Scan(&body)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(body), nil
+}
+
+func lockAddonInstallForUpdate(ctx context.Context, tx *sql.Tx, id string) error {
+	var found string
+	return tx.QueryRowContext(ctx, "SELECT id FROM addon_installs WHERE id=? FOR UPDATE", id).Scan(&found)
+}
+
+func (s *addonStore) putAppState(ctx context.Context, owner, installID, view string, body json.RawMessage, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var id string
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM addon_installs WHERE id=? FOR UPDATE", installID).Scan(&id); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO addon_app_state (owner, install_id, view, body, bytes, updated_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE body=VALUES(body), bytes=VALUES(bytes), updated_at_ms=VALUES(updated_at_ms)`,
+		owner, installID, view, []byte(body), len(body), now.UnixMilli())
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *addonStore) localAddonPackages(ctx context.Context, machine string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT artifacts_json FROM addon_installs
+		WHERE origin LIKE ? AND state<>'revoked' ORDER BY id`, "kite-local://"+machine+"/%")
+	records, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
+		var raw []byte
+		err := row.Scan(&raw)
+		return string(raw), err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(records))
+	for _, raw := range records {
+		var artifacts []struct {
+			SHA256 string `json:"sha256"`
+		}
+		if json.Unmarshal([]byte(raw), &artifacts) != nil {
+			continue
+		}
+		for _, artifact := range artifacts {
+			if addonDigest(artifact.SHA256) {
+				out = append(out, artifact.SHA256)
+				break
+			}
+		}
+	}
+	return out, nil
 }
