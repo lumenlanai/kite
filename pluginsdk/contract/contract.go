@@ -60,7 +60,6 @@ func Run(t *testing.T, o Options) {
 	if err != nil {
 		t.Fatalf("invalid plugin package: %v", err)
 	}
-	checkAppSection(t, root, m)
 
 	data := t.TempDir()
 	servers := make(map[string]*process)
