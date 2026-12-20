@@ -87,7 +87,8 @@ describe('应用宿主', () => {
     const { win } = await open()
     const app = await handshake(win)
     api.call.mockResolvedValue(needs)
-    api.getCall.mockResolvedValueOnce({ status: 'done', result: { structuredContent: { ok: true } } })
+    // 取结果有两处会读：宿主每 2 秒看一眼调用落定没有，通道在卡落定后取结果；所以按调用返回固定结果，不用只管一次的回包。
+    api.getCall.mockResolvedValue({ status: 'done', result: { structuredContent: { ok: true } } })
     seeCard()
     app.call(10)
     await settle(() => q('app-confirm'))
@@ -97,16 +98,12 @@ describe('应用宿主', () => {
     expect(api.call.mock.calls[0][1]).toMatchObject({ view: 'main', name: 'kite_get_ops_overview', idempotencyKey: expect.stringMatching(/^app:[0-9a-f]{56}$/) })
 
     seeCard()
-    api.getCall.mockResolvedValueOnce({ status: 'failed', code: 'ops_call_rejected' })
-    const t0 = performance.now()
+    api.getCall.mockResolvedValue({ status: 'failed', code: 'ops_call_rejected' })
     app.call(11)
     await settle(() => q('app-confirm'))
     vi.advanceTimersByTime(500)
-    const t1 = performance.now()
     q('dc-approve')!.click()
-    const r11 = await app.reply(11)
-    console.log('DIAG', JSON.stringify({ toCard: Math.round(t1 - t0), toReply: Math.round(performance.now() - t1), getCall: api.getCall.mock.calls.length, code: r11.error?.code }))
-    expect(r11.error?.code).toBe(-32001)
+    expect((await app.reply(11)).error?.code).toBe(-32001)
 
     seeCard()
     app.call(12)

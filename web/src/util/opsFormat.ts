@@ -16,29 +16,12 @@ export function opsMoney(m: Money | undefined, per?: 'hour' | 'day' | 'month'): 
   return per ? `${s}${t(`ops.per.${per}` as MessageKey)}` : s
 }
 
-export const HEALTH_KEY: Record<OpsHealth, MessageKey> = {
-  ok: 'ops.health.ok',
-  partial: 'ops.health.partial',
-  credential_expiring: 'ops.health.credential_expiring',
-  balance_low: 'ops.health.balance_low',
-  needs_you: 'ops.health.needs_you',
-  needs_binding: 'ops.health.needs_binding',
-  auth_failed: 'ops.health.auth_failed',
-  unreachable: 'ops.health.unreachable',
-  disabled: 'ops.health.disabled',
-}
-
 export function opsConnectionIssue(health: OpsHealth, code?: string) {
   if (health === 'needs_you') return code === 'credential_unusable' ? 'credentialUnusable' : 'needsYou'
   if (health !== 'unreachable') return health
   if (code === 'egress_offline') return 'egressOffline'
   if (code === 'mcp_vault_unreachable' || code === 'vault_unreachable') return 'vaultUnreachable'
   return 'noResponse'
-}
-/** 「需要你处理」的具体原因（说明行按它分别说人话）；其它原因或没有原因回空串。 */
-export function opsNeedsYouReason(code?: string): '' | 'sync' | 'escrow' | 'approval' | 'aiAccess' | 'connect' {
-  const reasons = { sync: 'sync', escrow: 'escrow', approval: 'approval', ai_access: 'aiAccess', connect: 'connect' } as const
-  return (code && reasons[code as keyof typeof reasons]) || ''
 }
 export const RISK_KEY: Record<OpsRisk, MessageKey> = {
   read: 'ops.risk.read',
@@ -51,15 +34,6 @@ export const RISK_KEY: Record<OpsRisk, MessageKey> = {
 /** 保管应用的叫法：核心库是中性叫法，云版用自己的 i18n 把 ops.vault 覆盖成品牌名。 */
 export function vaultParams(): { vault: string } {
   return { vault: t('ops.vault') }
-}
-
-/** 列表里的一个时间：当天只显示时分，其余带月日。 */
-export function opsTime(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  const month = locale.value === 'en' ? d.toLocaleString('en-US', { month: 'short' }) : d.getMonth() + 1
-  return `${t('listTime.monthDay', { month, day: d.getDate() })} ${hm}`
 }
 
 /** 「A、B、C」/「A, B, C」。 */
