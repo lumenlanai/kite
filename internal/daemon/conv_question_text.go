@@ -59,10 +59,7 @@ func cleanQuestionText(raw []string, cols int) string {
 	lines := make([]questionLine, 0, len(raw))
 	for _, r := range raw {
 		t := strings.TrimRight(r, " ")
-		body := t
-		if strings.HasPrefix(body, "  ") {
-			body = strings.TrimPrefix(body, "  ")
-		}
+		body := strings.TrimPrefix(t, "  ")
 		if strings.HasPrefix(body, "│") {
 			body = strings.TrimPrefix(strings.TrimPrefix(body, "│"), " ")
 		}
