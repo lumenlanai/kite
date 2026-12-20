@@ -239,7 +239,11 @@ func mcpCheckMessage(code string, en bool, e mcpError, agent bool) string {
 			}
 		}
 	default:
-		return ""
+		message := agenttext.T(locale, "mcp.error."+code, nil)
+		if message == "mcp.error."+code {
+			return ""
+		}
+		return message
 	}
 	return agenttext.T(locale, key, params)
 }

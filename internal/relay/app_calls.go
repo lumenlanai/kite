@@ -121,8 +121,30 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 	if manifest.App == nil {
 		return out, nil
 	}
+	e, err := a.resolveMCP(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	ownRows := make(map[string]mcpCatalogTool)
+	if rows, err := e.tools(ctx, service.ID); err != nil {
+		return nil, err
+	} else {
+		for _, row := range rows {
+			ownRows[row.Name] = row
+		}
+	}
 	ownTool := func(name string) {
+		if row, ok := ownRows[name]; ok {
+			if row.Access == "blocked" || a.addonToolInternal(ctx, service, name) {
+				return
+			}
+			out[row.ExposedName] = appToolTarget{service: service, tool: row}
+			return
+		}
 		definition := manifest.Tools[name]
+		if definition.Internal {
+			return
+		}
 		out[install.ToolPrefix+"_"+name] = appToolTarget{
 			service: service,
 			tool: mcpCatalogTool{
@@ -131,10 +153,6 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 				ReadOnly: definition.Risk == "read",
 			},
 		}
-	}
-	e, err := a.resolveMCP(ctx, actor)
-	if err != nil {
-		return nil, err
 	}
 	for _, selector := range manifest.App.Uses {
 		switch {
@@ -148,7 +166,7 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 			}
 		case strings.HasPrefix(selector, "kite:"):
 			name := appCoreToolName(strings.TrimPrefix(selector, "kite:"))
-			if appCoreTools[name] {
+			if appCoreTools[name] && a.isBuiltinInstall(install) {
 				out[name] = appToolTarget{core: true}
 			}
 		case selector == "category:ops":

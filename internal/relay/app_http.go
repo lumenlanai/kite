@@ -191,7 +191,7 @@ func (a *App) setAppViewHeaders(c *gin.Context) {
 }
 
 func (a *App) postAppViewOpen(c *gin.Context) {
-	actor, ok := a.mcpWebActor(c, false)
+	actor, ok := a.mcpWebActor(c, true)
 	if !ok {
 		return
 	}
@@ -272,6 +272,12 @@ func (a *App) httpAppView(c *gin.Context) {
 	if !hasBody {
 		body, err = a.appViewBody(ctx, install, record)
 		if err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"code": wire.AppErrViewUnavailable})
+			return
+		}
+	} else {
+		sum := sha256.Sum256(body)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), ticket.Sha256) {
 			c.JSON(http.StatusNotFound, gin.H{"code": wire.AppErrViewUnavailable})
 			return
 		}
