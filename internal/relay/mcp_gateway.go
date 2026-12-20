@@ -545,7 +545,7 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 	agent := true
 	if identity.app != nil {
 		agent = a.appCallerFor(ctx, identity.app, service)
-		call.IdemKey = identity.idemKey
+		call.IdemKey = ""
 		if call.IdemKey == "" {
 			call.IdemKey = call.ID
 		}
