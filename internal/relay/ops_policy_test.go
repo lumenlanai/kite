@@ -53,7 +53,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 	service := installAddonFixture(t, app, router, "alice", input)
 	client := app.mcp.upstream.outbound.client
 	prior := client.Transport
-	client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+	custom := opsTestTransport(func(req *http.Request) (*http.Response, error) {
 		var in struct {
 			Method string
 			Params struct{ Name string }
@@ -79,6 +79,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		req.Body = io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"` + in.Method + `"}`))
 		return prior.RoundTrip(req)
 	})
+	client.Transport = custom
 	path := "/v1/ops/connections/" + service.ServiceID + "/policy"
 	deniedPolicy := gin.H{"read": "off", "write": "off", "cost": "off", "delete": "off", "unrated": "off"}
 	saved := web.Request(http.MethodPatch, path, gin.H{"policy": deniedPolicy, "idempotencyKey": "deny-agents"})
@@ -386,7 +387,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
 	})
 	t.Run("C3 builtin and third-party app gate table", func(t *testing.T) {
-		savedTransport := app.mcp.upstream.outbound.client.Transport
+		savedTransport := custom
 		view := []byte(`<!doctype html><html><body>ops</body></html>`)
 		decl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview","kite:kite_set_ops_policy"],"nav":{"default":"shown"}},"requires":[]`
 		serveSignedAddonFixture(t, app, "builtin", "1.0.1", "", addonFixtureOptions{name: "opsapp", prefix: "opsapp", category: "ops",
@@ -443,5 +444,4 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, "failed", off.Status)
 		mcpCheck.Equal(t, "ops_not_allowed", off.Code)
 	})
-
 }
