@@ -721,7 +721,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	if len(sent) != 2 || sent[0].Type != wire.TypeConvSnapshotDenied || sent[0].Decode(&denied) != nil ||
 		denied.RequestID != "tail-opening" || denied.Reason != wire.ConvSnapshotDeniedBusy ||
 		sent[1].Type != wire.TypeConvSnapshot || sent[1].Decode(&tailed) != nil || tailed.RequestID != "tail-streaming" || !tailed.Tail {
-		t.Fatalf("tail around the opening stream was answered with %d frames: %+v", len(sent), sent)
+		t.Fatalf("tail around the opening stream was answered with %d frames, denied %+v, tail snapshot %t", len(sent), denied, tailed.Tail)
 	}
 	stream.force = true
 	stream.flush(time.Now())
