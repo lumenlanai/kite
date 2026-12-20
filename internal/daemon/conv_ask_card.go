@@ -90,6 +90,7 @@ type askAttempt struct {
 type askCard struct {
 	menuID         string
 	proven         bool      // 见过「此刻真在等人」的证明
+	hookProof      bool      // 见过该提问的 AskUserQuestion 钩子事件（屏幕认不出时仍按钩子题面开卡）
 	goneSince      time.Time // 面板从屏幕上消失的起点
 	timerSet       bool      // 已为这一次消失排了去抖定时器
 	taken          bool      // 一份答案已被受理（I5）
@@ -181,6 +182,9 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 	}
 	if signal != nil && signal.Kind == "question" {
 		card.proven = true
+		if s.convSignalOpensQuestion(signal) {
+			card.hookProof = true
+		}
 	}
 	card.askQueued = item.WaitQueued
 	s.convWaitStatusLocked(!item.WaitQueued)
@@ -212,6 +216,8 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 	screen := s.askScreen()
 	vendor := s.convVendor
 	gone := askPanelGone(vendor, view)
+	_, panelParsed := askParse(vendor, screen)
+	hookFallback := card.hookProof && len(item.Questions) > 0 && !panelParsed && !card.taken && !card.stopped
 	phase, terminalOnly, drive := item.Phase, item.TerminalOnly, item.Drive
 	now := time.Now()
 	switch {
@@ -220,9 +226,14 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 			card.goneSince = now
 		}
 		if now.Sub(card.goneSince) >= convWaitGrace {
-			phase = wire.ConvPhaseLeft
-			if phase != item.Phase {
-				drive = nil
+			if hookFallback {
+				card.goneSince = time.Time{}
+				phase, terminalOnly = "", true
+			} else {
+				phase = wire.ConvPhaseLeft
+				if phase != item.Phase {
+					drive = nil
+				}
 			}
 		} else if !card.timerSet {
 			card.timerSet = true
@@ -276,11 +287,16 @@ func (s *ptySession) syncQuestionLocked(signal *convSignal) {
 				card.unmatchedSince = time.Time{}
 				phase, terminalOnly = "", false
 			default:
-				phase = wire.ConvPhaseLoading
-				// Native question proof without a supported terminal panel must
-				// eventually offer the terminal instead of loading forever.
-				if fallback := askFallbackOf(vendor); (fallback == askFallbackLoading || (fallback == askFallbackProven && card.proven)) && s.askTerminalFallbackLocked(card, now) {
+				if hookFallback {
+					card.unmatchedSince = time.Time{}
 					phase, terminalOnly = "", true
+				} else {
+					phase = wire.ConvPhaseLoading
+					// Native question proof without a supported terminal panel must
+					// eventually offer the terminal instead of loading forever.
+					if fallback := askFallbackOf(vendor); (fallback == askFallbackLoading || (fallback == askFallbackProven && card.proven)) && s.askTerminalFallbackLocked(card, now) {
+						phase, terminalOnly = "", true
+					}
 				}
 			}
 		}

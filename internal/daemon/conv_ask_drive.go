@@ -437,7 +437,7 @@ func (d *askDriver) submitReview() error {
 		return d.stop(wire.MenuReasonChanged, "核对页的题数对不上")
 	}
 	for i, it := range rev.review.items {
-		if !askSame(it.question, d.qs[i].Text) {
+		if !askSame(it.question, d.qs[i].Text) && !askSame(it.question, d.qs[i].Header) {
 			return d.stop(wire.MenuReasonChanged, fmt.Sprintf("核对页第 %d 题对不上", i+1))
 		}
 		if !reviewAnswerHolds(it.answer, d.qs[i], d.answers[i]) {
