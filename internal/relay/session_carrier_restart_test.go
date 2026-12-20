@@ -45,7 +45,7 @@ func TestMysqlACPCarrierSurvivesRelayRestart(t *testing.T) {
 	if !isACPSession(resumed) || !acceptsDelivery(resumed) {
 		t.Fatalf("resumed session transport=%q acceptsDelivery=%t", resumed.Transport, acceptsDelivery(resumed))
 	}
-	snapshot := restarted.buildWebFleetSnapshotFor(owner)
+	snapshot := restarted.buildFleetSnapshotForKeeping(nil, owner, fleetSnapshotRecentEnded, false)
 	index := slices.IndexFunc(snapshot.Sessions, func(session Session) bool { return session.ID == sid })
 	if index < 0 || snapshot.Sessions[index].Transport != wire.SessionTransportACP {
 		t.Fatalf("web fleet snapshot lacks the ACP session: %+v", snapshot.Sessions)

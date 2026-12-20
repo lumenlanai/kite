@@ -353,6 +353,7 @@ const (
 	daemonCloseUsageStoreFailed       = "usage_store_failed"
 	daemonCloseAckEnqueueFailed       = "ack_enqueue_failed"
 	daemonCloseReconcileSaveFailed    = "reconcile_save_failed"
+	daemonCloseAdmissionBusy          = "admission_busy"
 )
 
 // closeDaemonForReliableFrame 写结构化 Warn 并计数，返回 false 让调用方关连接。

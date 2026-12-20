@@ -5,8 +5,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"go.uber.org/zap"
 )
 
 // 会话「给人看的名称」的唯一出处。
@@ -130,14 +128,16 @@ func (c *laneNameCache) shouldWarn(taskID string, now time.Time) bool {
 
 // laneNamesOf 取一个行动各分路的名称；同一档案修订号下只查一次分路表。
 func (a *App) laneNamesOf(t AgentTask) (map[string]string, bool) {
+	return a.laneNamesWith(nil, t)
+}
+
+func (a *App) laneNamesWith(r *snapshotReads, t AgentTask) (map[string]string, bool) {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	return a.laneNames.load(t.ID, t.DossierRev, func() (map[string]string, bool) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		rows, err := a.dossier.ListLanes(ctx, t.Owner, t.ID)
-		if err != nil {
-			if a.laneNames.shouldWarn(t.ID, time.Now()) {
-				a.log.Warn("relay: 读分路名称失败，会话名称暂用会话自己的标题", zap.String("task", t.ID), zap.Error(err))
-			}
+		rows, ok := r.laneRows(t)
+		if !ok {
 			return nil, false
 		}
 		names := make(map[string]string, len(rows))
@@ -150,6 +150,13 @@ func (a *App) laneNamesOf(t AgentTask) (map[string]string, bool) {
 
 // sessionDisplayTitle 取会话给人看的名称。
 func (a *App) sessionDisplayTitle(s Session) string {
+	return a.sessionDisplayTitleWith(nil, s)
+}
+
+func (a *App) sessionDisplayTitleWith(r *snapshotReads, s Session) string {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	if s.TaskID == "" || s.TaskLane == "" || a.dossier == nil || s.TitleSource == titleSourceUser {
 		return s.Title
 	}
@@ -157,7 +164,7 @@ func (a *App) sessionDisplayTitle(s Session) string {
 	if !ok || !t.hasCodename() || t.DeletedAt != nil {
 		return s.Title
 	}
-	names, ok := a.laneNamesOf(t)
+	names, ok := a.laneNamesWith(r, t)
 	if !ok {
 		return s.Title
 	}

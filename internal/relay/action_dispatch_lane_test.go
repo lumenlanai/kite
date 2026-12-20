@@ -994,7 +994,7 @@ func TestStartSessionStandaloneStaysOutOfCallerAction(t *testing.T) {
 				if child.TaskID == id || child.TaskID == "" || child.TaskRole != taskRoleMain || listed || loadAfter.Total() != loadBefore.Total() || m["standalone"] != true {
 					t.Fatalf("standalone child=%+v result=%v load=%v/%v", child, m, loadBefore, loadAfter)
 				}
-				if child.DispatchedBySession != tc.caller || a.memberRecipient(child) != tc.caller {
+				if child.DispatchedBySession != tc.caller || a.memberRecipient(nil, child) != tc.caller {
 					t.Fatalf("dispatcher lost: %+v", child)
 				}
 				raw, _ := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "结果"}, "idempotencyKey": "unrelated-review"})

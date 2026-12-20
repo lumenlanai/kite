@@ -256,7 +256,7 @@ func (a *App) memberControlAllowed(ctx context.Context, s Session) bool {
 					return false
 				}
 				if exists && lane.Role == "coordinator" && lane.SessionID == caller {
-					return a.coordinatorSessionOf(s) == caller
+					return a.coordinatorSessionOf(nil, s) == caller
 				}
 			}
 		}
@@ -265,7 +265,7 @@ func (a *App) memberControlAllowed(ctx context.Context, s Session) bool {
 		return true
 	}
 	if caller := callerSessionOf(c); caller != "" {
-		return caller == s.DispatchedBySession || a.sessionLedBy(s.ID, caller) || a.coordinatorSessionOf(s) == caller
+		return caller == s.DispatchedBySession || a.sessionLedBy(s.ID, caller) || a.coordinatorSessionOf(nil, s) == caller
 	}
 	return c.ID != "" && c.ID == s.DispatchedByCredential
 }

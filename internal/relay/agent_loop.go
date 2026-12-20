@@ -62,28 +62,31 @@ func (a *App) sessionRunning(sessionID string) bool {
 }
 
 // decorateSessionView 现算视图派生字段（不入库）：派发者的名字。派它的会话查不到标题时只说「智能体」。
-func (a *App) decorateSessionView(s Session) Session {
+func (a *App) decorateSessionView(r *snapshotReads, s Session) Session {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	s = applySessionModelView(s)
 	if conn, online := a.hub.DaemonConn(s.MachineID); online && !conn.sessionShellsCap {
 		s.BackgroundShells = 0
 	}
 	s.StartRequestID = liveStartRequestID(s) // 过期的开对话请求编号不再带给网页
-	s = a.decorateSessionSwitch(s)
+	s = a.decorateSessionSwitch(r, s)
 	s.PermissionSwitch = a.permissionSwitchView(s.ID)
-	s.Title = a.sessionDisplayTitle(s)
+	s.Title = a.sessionDisplayTitleWith(r, s)
 	s.LastStatus = a.lastStatusOf(s.ID)
 	switch {
 	case s.DispatchedBySession != "":
 		name := ""
 		if parent, ok := a.sessions.Get(s.DispatchedBySession); ok {
-			name = strings.TrimSpace(a.sessionDisplayTitle(parent))
+			name = strings.TrimSpace(a.sessionDisplayTitleWith(r, parent))
 		}
 		s.DispatchedBy = &sessionDispatcher{Key: "s:" + s.DispatchedBySession, SessionID: s.DispatchedBySession, Name: name}
-		s.NotifyDispatcher = a.dispatcherNoticeView(s)
+		s.NotifyDispatcher = a.dispatcherNoticeView(r, s)
 	case s.DispatchedByCredential != "":
 		s.DispatchedBy = &sessionDispatcher{Key: dispatcherCredentialKey(s.DispatchedByCredential), Credential: true, Name: a.agentCredentialName(s.Owner(), s.DispatchedByCredential)}
 	}
-	return a.decorateSessionTask(s)
+	return a.decorateSessionTask(r, s)
 }
 
 // Owner 是会话所属账号（起会话的人）。
@@ -1438,7 +1441,7 @@ func (a *App) waitEventsResult(c agentCredential, events []AgentEvent, cursor ui
 	for _, s := range a.sessions.List() {
 		include := sessions[s.ID]
 		if byDefault {
-			include = (callerSession != "" && a.memberRecipient(s) == callerSession) ||
+			include = (callerSession != "" && a.memberRecipient(nil, s) == callerSession) ||
 				(callerSession == "" && s.DispatchedByCredential == c.ID)
 		}
 		if resumed && !s.Running && !changedSessions[s.ID] {

@@ -82,6 +82,18 @@ func (chain *ChainWriter) Append(micros int64, fields []string) (Row, error) {
 	return record, nil
 }
 
+// VerifyLinks 从 tip 起逐行核对 prev 与 entry_hash；全对返回新 tip 与 0，断在哪行返回该行序号。
+func VerifyLinks(key []byte, tip string, rows []Row) (next string, brokenSeq int64) {
+	for _, record := range rows {
+		payload := Canonical(record.Seq, record.TimeMicro, record.Fields)
+		if record.PrevHash != tip || record.EntryHash != EntryHash(key, payload, tip) {
+			return tip, record.Seq
+		}
+		tip = record.EntryHash
+	}
+	return tip, 0
+}
+
 func (chain *ChainWriter) VerifyChain() (bool, int64, error) {
 	start, tip, err := chain.backend.LoadAnchor()
 	if err != nil {
@@ -90,12 +102,12 @@ func (chain *ChainWriter) VerifyChain() (bool, int64, error) {
 	var broken int64
 	mismatch := errors.New("audit link mismatch")
 	err = chain.backend.ScanFrom(start, func(record Row) error {
-		payload := Canonical(record.Seq, record.TimeMicro, record.Fields)
-		if record.PrevHash != tip || record.EntryHash != EntryHash(chain.key, payload, tip) {
-			broken = record.Seq
+		next, bad := VerifyLinks(chain.key, tip, []Row{record})
+		if bad != 0 {
+			broken = bad
 			return mismatch
 		}
-		tip = record.EntryHash
+		tip = next
 		return nil
 	})
 	if errors.Is(err, mismatch) {

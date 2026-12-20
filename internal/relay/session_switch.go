@@ -286,7 +286,10 @@ func (a *App) switchCapability(ctx context.Context, s Session) bool {
 }
 
 // decorateSessionSwitch 把槽与能力现算成视图字段。
-func (a *App) decorateSessionSwitch(s Session) Session {
+func (a *App) decorateSessionSwitch(r *snapshotReads, s Session) Session {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	s.SwitchModel, s.PendingSwitch, s.LastSwitch = nil, nil, nil
 	if dshACPSession(s) && s.RuntimeOptions != nil && s.RuntimeOptions.Choices != nil &&
 		a.teamPolicy().TeamWorkspaceMachine(s.MachineID) {
@@ -298,7 +301,7 @@ func (a *App) decorateSessionSwitch(s Session) Session {
 		return s
 	}
 	// 视图路径只读已有的核实结果（机群快照在 daemon 读循环里同步组装，不能在这里等任何机器回话）。
-	view := &switchModelView{Available: a.switchCapability(withReadinessCacheOnly(context.Background()), s)}
+	view := &switchModelView{Available: a.switchCapability(withSnapshotReads(withReadinessCacheOnly(context.Background()), r), s)}
 	if s.SwitchSlot != nil {
 		s.PendingSwitch = viewOfSwitch(s.SwitchSlot.Pending)
 		s.LastSwitch = viewOfSwitch(s.SwitchSlot.Last)

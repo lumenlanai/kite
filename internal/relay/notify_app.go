@@ -317,7 +317,7 @@ func (a *App) audienceMatches(accountID string, aud notify.Audience) bool {
 
 // machinesOf 返回某 account 拥有 / 可见的机器（用于受众按 OS / 版本定向）。
 func (a *App) machinesOf(accountID string) []Machine {
-	owned, _ := a.snapshotMachineIDsFor(accountID)
+	owned, _ := a.snapshotMachineIDsFor(nil, accountID)
 	out := make([]Machine, 0, len(owned))
 	for id := range owned {
 		if machine, ok := a.registry.Get(id); ok {

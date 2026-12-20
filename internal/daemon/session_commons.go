@@ -85,9 +85,9 @@ func (p *ProcSupervisor) noteConvShape(c wire.ConvShape) {
 		return
 	}
 	// Keep the reconnect copy behind the same secret filter as the live frame.
-	f = secretEgressFrame(f, secretExitScreen)
+	sf := scanEgress(f, secretExitScreen)
 	var safe wire.ConvShape
-	if err := f.Decode(&safe); err != nil {
+	if err := sf.frame.Decode(&safe); err != nil {
 		return
 	}
 	p.mu.Lock()
@@ -103,7 +103,11 @@ func (p *ProcSupervisor) noteConvShape(c wire.ConvShape) {
 		p.sessMeta[c.SessionID] = meta
 	}
 	p.mu.Unlock()
-	p.emit(f)
+	if p.emitScanned != nil {
+		p.emitConvScanned(sf)
+	} else {
+		p.emit(sf.frame)
+	}
 }
 
 type convEditSource interface {
@@ -129,6 +133,6 @@ func (p *ProcSupervisor) EditConv(cmd wire.ConvEditRequest) {
 	}
 	reply.Reason = wire.ConvEditUnavailable
 	if f, err := wire.NewFrame(wire.TypeConvEdit, reply); err == nil {
-		p.emit(secretEgressFrame(f, secretExitScreen))
+		p.emitConv(f)
 	}
 }

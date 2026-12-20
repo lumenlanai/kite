@@ -442,7 +442,7 @@ func TestHostedTerminalPushesLastCommandWithoutWatchingOutput(t *testing.T) {
 		if len(ended.Sessions) != 1 || ended.Sessions[0].EndedAt == nil || ended.Sessions[0].LastCommand != nil {
 			t.Fatalf("ended fleet retained command state: %+v", ended.Sessions)
 		}
-		if got := a.buildFleetSnapshotForKeeping(actor, 0); len(got.Sessions) != 0 {
+		if got := a.buildFleetSnapshotForKeeping(nil, actor, 0, false); len(got.Sessions) != 0 {
 			t.Fatalf("ended terminal remained in a fleet with no history window: %+v", got.Sessions)
 		}
 		page := historyWebPage(t, historyTestRouter(a, actor), "", 20)

@@ -91,6 +91,7 @@ type Guard struct {
 	onSlowScan func(ScanStat)
 
 	testHookFPScan        func()
+	testHookFPProbe       func()
 	testHookBeforePublish func()
 }
 
@@ -768,7 +769,27 @@ type fpGroup struct {
 	byLength map[int]int
 	pow      []uint64
 	tables   []map[uint64][]fpCand
+	filters  []fpFilter
 }
+
+// fpFilter 是一个长度槽的预筛：只放行表里可能有候选的哈希。发布后不可变。
+type fpFilter struct {
+	single bool       // 槽里只有一个哈希值
+	pre    uint64     // single 时的那个值
+	bits   [32]uint64 // 多个值时的 2048 位图：第 h&2047 位与第 (h>>11)&2047 位
+}
+
+func (f *fpFilter) mayHave(h uint64) bool {
+	if f.single {
+		return h == f.pre
+	}
+	lo := h & 2047
+	hi := (h >> 11) & 2047
+	return f.bits[lo>>6]&(1<<(lo&63)) != 0 && f.bits[hi>>6]&(1<<(hi&63)) != 0
+}
+
+// minScanLen：任何匹配需要的最少字节数（I6）。
+const minScanLen = MinVariantLen - 1
 
 type fpCand struct {
 	lenIdx       int
@@ -828,6 +849,12 @@ func buildIndex(prev *fpIndex, key []byte, in []indexInput) *fpIndex {
 			}
 		}
 	}
+	if idx.machine != nil {
+		idx.machine.sealFilters()
+	}
+	for _, group := range idx.legacy {
+		group.sealFilters()
+	}
 	return idx
 }
 
@@ -839,6 +866,27 @@ func newFPGroup(prev *fpGroup, base func() uint64) *fpGroup {
 		group.base = base()
 	}
 	return group
+}
+
+func (s *fpGroup) sealFilters() {
+	s.filters = make([]fpFilter, len(s.tables))
+	for i, table := range s.tables {
+		var f fpFilter
+		if len(table) == 1 {
+			f.single = true
+			for h := range table {
+				f.pre = h
+			}
+		} else {
+			for h := range table {
+				lo := h & 2047
+				hi := (h >> 11) & 2047
+				f.bits[lo>>6] |= 1 << (lo & 63)
+				f.bits[hi>>6] |= 1 << (hi & 63)
+			}
+		}
+		s.filters[i] = f
+	}
 }
 
 func (s *fpGroup) addLength(n int, prev *fpGroup) int {
@@ -949,6 +997,12 @@ func (g *Guard) scanFP(idx *fpIndex, b []byte, scope string) []interval {
 					continue
 				}
 				start := i - L + 1
+				if !s.filters[n].mayHave(h) {
+					continue
+				}
+				if g.testHookFPProbe != nil {
+					g.testHookFPProbe()
+				}
 				for _, c := range table[h] {
 					want := confirmValue(key, c.ownerSession, c.kind, b[start:i+1])
 					if hmac.Equal(want[:], c.c) {
@@ -1011,7 +1065,10 @@ func (g *Guard) Bytes(b []byte) ([]byte, int) { return g.BytesIn(AllSessions, b)
 
 // BytesIn applies the byte matcher to input from scope.
 func (g *Guard) BytesIn(scope string, b []byte) ([]byte, int) {
-	if len(b) == 0 || !g.Active() || !g.enter() {
+	if len(b) < minScanLen {
+		return b, 0
+	}
+	if !g.Active() || !g.enter() {
 		return b, 0
 	}
 	slot, sample := g.beginScan(len(b), scope)
@@ -1038,7 +1095,10 @@ func (g *Guard) Text(b []byte) ([]byte, int) { return g.TextIn(AllSessions, b) }
 
 // TextIn uses scope to select continuation records.
 func (g *Guard) TextIn(scope string, b []byte) ([]byte, int) {
-	if len(b) == 0 || !g.Active() || !g.enter() {
+	if len(b) < minScanLen {
+		return b, 0
+	}
+	if !g.Active() || !g.enter() {
 		return b, 0
 	}
 	iv := mergeIntervals(g.findText(b, scope))

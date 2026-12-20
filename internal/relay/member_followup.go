@@ -133,7 +133,7 @@ func versionAtLeast(have, want string) bool {
 // observeMemberFollowup 在每条派出会话事件落库后调用：一轮结束就（重新）开始盯，其它事件停止盯。
 func (a *App) observeMemberFollowup(owner string, sess Session, ev AgentEvent, detail map[string]any) {
 	f := a.memberFollowups
-	if f == nil || ev.SessionID == "" || a.memberRecipient(sess) == "" {
+	if f == nil || ev.SessionID == "" || a.memberRecipient(nil, sess) == "" {
 		return
 	}
 	now := time.Now()
@@ -318,7 +318,7 @@ func (a *App) resumeMemberFollowups(ctx context.Context) {
 	}
 	owners := map[string]bool{}
 	for _, s := range a.sessions.List() {
-		if s.Running && a.memberRecipient(s) != "" {
+		if s.Running && a.memberRecipient(nil, s) != "" {
 			if owner := a.loopOwnerOf(s); owner != "" {
 				owners[owner] = true
 			}

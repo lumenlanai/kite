@@ -168,7 +168,7 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 	if agentRuntimeUsable(AgentInfo{Vendor: "deepseek-harness", Installed: true, InstallState: wire.AgentInstallStateAbsent}) {
 		t.Fatal("DSH 只认云鸢装的那份")
 	}
-	for _, v := range a.buildSupportedAgents("m1", m.ReportedAgents, true) {
+	for _, v := range a.buildSupportedAgents(nil, "m1", m.ReportedAgents, true) {
 		if v.Name == "copilot" && v.InstallSource != wire.AgentInstallSourceSelf {
 			t.Fatalf("网页快照的 installSource 应以 daemon 上报为准：%+v", v)
 		}

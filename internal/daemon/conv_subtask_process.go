@@ -82,7 +82,7 @@ func (p *ProcSupervisor) SubtaskConv(cmd wire.ConvSubtaskRequest) {
 	if !ok || s.waitDone.Load() {
 		reply := wire.ConvSubtaskProcess{SessionID: cmd.SessionID, RequestID: cmd.RequestID, ActionID: cmd.ActionID, Reason: wire.ConvSubtaskProcessEnded}
 		if f, err := wire.NewFrame(wire.TypeConvSubtaskProcess, reply); err == nil {
-			p.emit(f)
+			p.emitConv(f)
 		}
 		return
 	}

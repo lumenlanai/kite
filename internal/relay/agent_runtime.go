@@ -49,31 +49,3 @@ func agentRuntimeUsable(info AgentInfo) bool {
 	// 旧 daemon 没报来源：受管那份可用，或 PATH 上有用户自己装的那份，都算能用。
 	return managedUsable || info.Installed
 }
-
-// scoped 快照已经完成 owner/share/scope 投影；不为无权限机器恢复安装事实。
-func (a *App) projectAgentRuntimeSnapshot(snapshot fleetSnapshot, runtimeV1 bool) fleetSnapshot {
-	if runtimeV1 {
-		for i := range snapshot.Machines {
-			m := &snapshot.Machines[i]
-			if m.Owned && m.SupportedAgents != nil {
-				previous := m.SupportedAgents
-				m.SupportedAgents = a.buildSupportedAgents(m.ID, m.ReportedAgents, true)
-				// Runtime installation projection must preserve the already
-				// owner-scoped key answer and relay-authored launch shape.
-				for j := range m.SupportedAgents {
-					for _, old := range previous {
-						if old.Vendor == m.SupportedAgents[j].Vendor {
-							m.SupportedAgents[j].KeySupport = old.KeySupport
-							m.SupportedAgents[j].KeyResult = old.KeyResult
-							if old.OneShot != nil {
-								m.SupportedAgents[j].OneShot = old.OneShot
-							}
-							break
-						}
-					}
-				}
-			}
-		}
-	}
-	return snapshot
-}

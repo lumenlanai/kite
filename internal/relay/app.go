@@ -1676,7 +1676,10 @@ func trimEndedSessions(sessions []Session, keepEnded int) ([]Session, int, strin
 
 // buildFleetSnapshotFromKeeping：运行数 / 阻塞灯等统计一律按全量会话算；keepEnded>=0 时只对保留下来的会话
 // 做视图装饰（装饰要查凭据名、行动归属，对几千条已结束会话做是白费）。
-func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Session, keepEnded int) fleetSnapshot {
+func (a *App) buildFleetSnapshotFromKeeping(r *snapshotReads, machines []Machine, sessions []Session, keepEnded int, runtimeV1 bool) fleetSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	online, running := 0, 0
 	visible := map[string]bool{}
 	for _, m := range machines {
@@ -1685,7 +1688,11 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 			online++
 		}
 	}
-	pendingByMachine := a.approvals.PendingByMachine()
+	pendingByMachine := make(map[string]int)
+	pendingApprovals := r.approvalsPending()
+	for _, p := range pendingApprovals {
+		pendingByMachine[p.MachineID]++
+	}
 	runningAgents := map[string]map[string]struct{}{}
 	blockedAgents := map[string]map[string]string{}
 	for _, session := range sessions {
@@ -1705,7 +1712,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 			}
 		}
 	}
-	waitingAgents := a.fleetWaitingAgents(visible, blockedAgents)
+	waitingAgents := a.fleetWaitingAgents(r, visible, blockedAgents)
 
 	for i := range machines {
 		m := &machines[i]
@@ -1766,7 +1773,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 		// 「可驱动智能体」弹窗数据：支持全集(S) ⋈ 本机已装(I)。owner-only（grantee 在
 		// projectGrantView 清空）。放在 scope 分支外——无 scope 记录（A 不限）时也要列全 S 供勾选。
 		if capabilitiesConfirmed {
-			m.SupportedAgents = a.buildSupportedAgents(m.ID, m.ReportedAgents)
+			m.SupportedAgents = a.buildSupportedAgents(r, m.ID, m.ReportedAgents, runtimeV1)
 		}
 		// agent 运行态实时派生：未装→「未安装」（不参与运行态）；有待审批→wait；有在跑会话→run；
 		// 否则 idle（能力清单缺省）。未装项保持 idle 但 Detail 标「未安装」，web 据 installed 置灰。
@@ -1800,7 +1807,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 		trimmed, n, next := trimEndedSessions(sessions, keepEnded)
 		sessions, endedTotal, endedNext = trimmed, &n, next
 	}
-	a.decorateSessionsForWeb(sessions)
+	a.decorateSessionsForWeb(r, sessions)
 	catalogs := make(map[string]map[string]string)
 	for _, machine := range machines {
 		for _, row := range machine.SupportedAgents {
@@ -1825,7 +1832,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 		Sessions: sessions,
 		Online:   online,
 		Running:  running,
-		Pending:  a.approvals.PendingCount(),
+		Pending:  len(pendingApprovals),
 
 		EndedTotal: endedTotal,
 		EndedNext:  endedNext,
@@ -1833,12 +1840,15 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 }
 
 // decorateSessionsForWeb 把会话原地装饰成网页看到的样子（机群快照与按页取会话共用，两处口径不漂移）。
-func (a *App) decorateSessionsForWeb(sessions []Session) {
+func (a *App) decorateSessionsForWeb(r *snapshotReads, sessions []Session) {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	// BlockedTool is internal diagnostic state. Fleet consumers only receive
 	// AgentInfo.attentionKind, never raw daemon tool/protocol keys.
 	for i := range sessions {
 		sessions[i].BlockedTool = ""
-		sessions[i] = a.decorateSessionView(sessions[i])
+		sessions[i] = a.decorateSessionView(r, sessions[i])
 	}
 	// 「被控中」标：视图派生态，据 attach registry 现算——该会话是某在途接入的镜像
 	// 会话即 true。web 据此在机器会话列表打徽标 + 禁点击激活；接入收回后下一帧自然消失。
@@ -1852,7 +1862,10 @@ func (a *App) decorateSessionsForWeb(sessions []Session) {
 }
 
 // fleetWaitingAgents derives attention only for machines selected by the caller.
-func (a *App) fleetWaitingAgents(visible map[string]bool, blockedAgents map[string]map[string]string) map[string]map[string]AttentionKind {
+func (a *App) fleetWaitingAgents(r *snapshotReads, visible map[string]bool, blockedAgents map[string]map[string]string) map[string]map[string]AttentionKind {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	// 每机「等人」的 (machine, agent) → 结构化语义（派生 agent 等待态，点亮牵丝金灯）。三路数据源
 	// headless 审批 Inbox（存量）/ MCP 评审 pending（主路）/ 会话阻塞信号（兜底）。
 	// 先到先占（审批 > 评审 > 阻塞的登记序）：同 agent 多路等人时详情取最强语义，灯只有一盏。
@@ -1870,7 +1883,7 @@ func (a *App) fleetWaitingAgents(visible map[string]bool, blockedAgents map[stri
 			set[agent] = kind
 		}
 	}
-	for _, p := range a.approvals.Pending() {
+	for _, p := range r.approvalsPending() {
 		markWaiting(p.MachineID, p.Agent, AttentionApproval)
 	}
 	for _, p := range a.reviews.Pending() {
@@ -1914,16 +1927,14 @@ func projectNoExecutableCapabilities(m *Machine) {
 // buildFleetSnapshotFor 构建按 owner 过滤后的机群快照：
 // 只含 actor 拥有 / 无主的机器与会话，统计数随之只算可见范围。dev 逃生身份不过滤、返回全量。
 func (a *App) buildFleetSnapshotFor(actor string) fleetSnapshot {
-	return a.buildFleetSnapshotForKeeping(actor, keepAllEnded)
+	return a.buildFleetSnapshotForKeeping(nil, actor, keepAllEnded, false)
 }
 
-// buildWebFleetSnapshotFor 是推给网页的那一份：会话只带没结束的 + 最近几条已结束的（见 fleetSnapshotRecentEnded）。
-func (a *App) buildWebFleetSnapshotFor(actor string) fleetSnapshot {
-	return a.buildFleetSnapshotForKeeping(actor, fleetSnapshotRecentEnded)
-}
-
-func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSnapshot {
-	owned, filter := a.snapshotMachineIDsFor(actor)
+func (a *App) buildFleetSnapshotForKeeping(r *snapshotReads, actor string, keepEnded int, runtimeV1 bool) fleetSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	owned, filter := a.snapshotMachineIDsFor(r, actor)
 	selected := []Machine{}
 	for id := range owned {
 		if m, ok := a.registry.Get(id); ok {
@@ -1945,7 +1956,7 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 			rawSessions = append(rawSessions, session)
 		}
 	}
-	scoped := a.buildFleetSnapshotFromKeeping(selected, rawSessions, keepEnded)
+	scoped := a.buildFleetSnapshotFromKeeping(r, selected, rawSessions, keepEnded, runtimeV1)
 	markForeignTasks(scoped.Sessions, actor)
 	if !filter {
 		// dev 逃生：全量可见、全部视为本人拥有（无隔离）。
@@ -1984,7 +1995,7 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 		}
 	}
 	pending := 0
-	for _, p := range a.approvals.Pending() {
+	for _, p := range r.approvalsPending() {
 		if _, ok := owned[p.MachineID]; ok {
 			pending++
 		}
@@ -2065,30 +2076,37 @@ func hasDetail(set map[string]AttentionKind, agent string) bool {
 	return ok
 }
 
-func (a *App) buildApprovalSnapshot() approvalSnapshot {
+func (a *App) buildApprovalSnapshot(r *snapshotReads) approvalSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	pending := r.approvalsPending()
 	return approvalSnapshot{
-		Pending:  a.approvals.Pending(),
-		Resolved: a.approvals.Resolved(),
-		Count:    a.approvals.PendingCount(),
+		Pending:  pending,
+		Resolved: r.approvalsResolved(),
+		Count:    len(pending),
 	}
 }
 
 // buildApprovalSnapshotFor 构建按 owner 过滤后的审批快照（pending + resolved 都只含可见机器）。
-func (a *App) buildApprovalSnapshotFor(actor string) approvalSnapshot {
-	owned, filter := a.snapshotMachineIDsFor(actor)
+func (a *App) buildApprovalSnapshotFor(r *snapshotReads, actor string) approvalSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	owned, filter := a.snapshotMachineIDsFor(r, actor)
 	if !filter {
-		return a.buildApprovalSnapshot()
+		return a.buildApprovalSnapshot(r)
 	}
 	pending := make([]PendingApproval, 0)
-	for _, p := range a.approvals.Pending() {
+	for _, p := range r.approvalsPending() {
 		if _, ok := owned[p.MachineID]; ok {
 			pending = append(pending, p)
 		}
 	}
 	resolved := make([]ResolvedApproval, 0)
-	for _, r := range a.approvals.Resolved() {
-		if _, ok := owned[r.MachineID]; ok {
-			resolved = append(resolved, r)
+	for _, p := range r.approvalsResolved() {
+		if _, ok := owned[p.MachineID]; ok {
+			resolved = append(resolved, p)
 		}
 	}
 	return approvalSnapshot{Pending: pending, Resolved: resolved, Count: len(pending)}
@@ -2132,6 +2150,7 @@ func (a *App) notifySessionRemoved(sess Session) {
 // 其余客户端（包括旧网页和手机应用）接收完整数据。同一账号的同类内容每轮只构建一次。
 func (a *App) broadcastFleetNow() {
 	round := a.fleetRound.Add(1)
+	r := a.newSnapshotReads()
 
 	type key struct {
 		actor      string
@@ -2151,7 +2170,7 @@ func (a *App) broadcastFleetNow() {
 		if c.fleetDelta {
 			build := builds[k]
 			if build == nil {
-				split := splitFleetForWire(a.webFleetSnapshotFor(c))
+				split := splitFleetForWire(a.webFleetSnapshotFor(c, r))
 				build = &split
 				builds[k] = build
 			}
@@ -2160,7 +2179,7 @@ func (a *App) broadcastFleetNow() {
 		}
 		result, cached := legacy[k]
 		if !cached {
-			frame, err := wire.NewFrame(wire.TypeFleetSnapshot, a.webFleetSnapshotFor(c))
+			frame, err := wire.NewFrame(wire.TypeFleetSnapshot, a.webFleetSnapshotFor(c, r))
 			result = legacyResult{frame: frame, ok: err == nil}
 			legacy[k] = result
 		}
@@ -2171,7 +2190,8 @@ func (a *App) broadcastFleetNow() {
 }
 
 func (a *App) broadcastApproval() {
-	a.broadcastSnapshotPerAccount(wire.TypeApprovalSnapshot, func(actor string) any { return a.buildApprovalSnapshotFor(actor) })
+	r := a.newSnapshotReads()
+	a.broadcastSnapshotPerAccount(wire.TypeApprovalSnapshot, func(actor string) any { return a.buildApprovalSnapshotFor(r, actor) })
 }
 
 // pushSnapshots 给新接入的 web 只推**按 owner 过滤后**的两个轻量状态快照。
@@ -2182,26 +2202,29 @@ func (a *App) broadcastApproval() {
 // session.history.window.request，一页一个有界信封。
 func (a *App) pushSnapshots(c *wsConn) {
 	round := a.fleetRound.Add(1)
-	snapshot := a.webFleetSnapshotFor(c)
+	r := a.newSnapshotReads()
+	snapshot := a.webFleetSnapshotFor(c, r)
 	if c.fleetDelta {
 		build := splitFleetForWire(snapshot)
 		a.sendFleetBuilt(c, round, wire.Frame{}, &build)
 	} else if frame, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot); err == nil {
 		a.sendFleetBuilt(c, round, frame, nil)
 	}
-	if f, err := wire.NewFrame(wire.TypeApprovalSnapshot, a.buildApprovalSnapshotFor(c.actor)); err == nil {
+	if f, err := wire.NewFrame(wire.TypeApprovalSnapshot, a.buildApprovalSnapshotFor(r, c.actor)); err == nil {
 		c.enqueue(f)
 	}
 }
 
-func (a *App) webFleetSnapshotFor(c *wsConn) fleetSnapshot {
+func (a *App) webFleetSnapshotFor(c *wsConn, r *snapshotReads) fleetSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	var snapshot fleetSnapshot
 	if c.sessionPaging {
-		snapshot = a.buildWebFleetSnapshotFor(c.actor)
+		snapshot = a.buildFleetSnapshotForKeeping(r, c.actor, fleetSnapshotRecentEnded, c.agentRuntimeView)
 	} else {
-		snapshot = a.buildFleetSnapshotFor(c.actor)
+		snapshot = a.buildFleetSnapshotForKeeping(r, c.actor, keepAllEnded, c.agentRuntimeView)
 	}
-	snapshot = a.projectAgentRuntimeSnapshot(snapshot, c.agentRuntimeView)
 	if c.delegated {
 		for i := range snapshot.Machines {
 			snapshot.Machines[i].AdminRun, snapshot.Machines[i].AdminRunActive = nil, nil

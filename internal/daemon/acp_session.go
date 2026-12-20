@@ -364,7 +364,7 @@ func (s *acpSession) outConv(t wire.Type, v any) emitTiming {
 	if err != nil {
 		return emitTiming{status: -1, marshal: marshal}
 	}
-	if t == wire.TypeConvSnapshot && s.rawEmitTimed != nil {
+	if s.rawEmitTimed != nil {
 		s.outMu.RLock()
 		defer s.outMu.RUnlock()
 		if s.outClosed {
@@ -394,6 +394,10 @@ func (s *acpSession) EditPatch(actionID string, index int) (path, patch, reason 
 // A requested edit reply still has to reach the relay if the session closes while it is being read.
 func (s *acpSession) emitConvFrame(t wire.Type, v any) {
 	if f, err := wire.NewFrame(t, v); err == nil && s.rawEmit != nil {
+		if s.rawEmitTimed != nil {
+			s.rawEmitTimed(f, secretExitScreen)
+			return
+		}
 		s.rawEmit(secretEgressFrame(f, secretExitScreen))
 	}
 }

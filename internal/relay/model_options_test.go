@@ -275,9 +275,9 @@ func TestModelOptionsReadsCacheOnlyAndStates(t *testing.T) {
 	if len(stale.Models) != 1 || !reflect.DeepEqual(stale.Models[0].Models, []string{"deepseek-v4"}) {
 		t.Fatalf("GET waited on live verification instead of returning stale facts: %+v", stale)
 	}
-	ds.agentReadiness.mu.Lock()
+	ds.agentReadiness.stateMu.Lock()
 	kicked := len(ds.agentReadiness.kicked)
-	ds.agentReadiness.mu.Unlock()
+	ds.agentReadiness.stateMu.Unlock()
 	if kicked != 1 {
 		t.Fatal("expired result did not queue one background verification")
 	}
@@ -406,7 +406,7 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 		}},
 	})
 	session, _ := app.sessions.Get(sid)
-	if view := app.decorateSessionSwitch(session); view.SwitchModel == nil || !view.SwitchModel.Available {
+	if view := app.decorateSessionSwitch(nil, session); view.SwitchModel == nil || !view.SwitchModel.Available {
 		t.Fatalf("ACP with session choices must be available: %+v", view.SwitchModel)
 	}
 	for _, tc := range []struct {
@@ -441,7 +441,7 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 		t.Fatalf("switch downlink = %+v", sent)
 	}
 	dc.acpSwitchCap = false
-	if app.decorateSessionSwitch(session).SwitchModel.Available {
+	if app.decorateSessionSwitch(nil, session).SwitchModel.Available {
 		t.Fatal("old ACP daemon must not advertise switching")
 	}
 	if _, err := app.executeSessionSwitchTool(t.Context(), owner, session, sessiontools.SwitchModel, sessionToolArgs{Effort: "low"}); err == nil || err.Error() != errSwitchUnsupported {
@@ -451,12 +451,12 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 	options := *session.RuntimeOptions
 	options.Choices = &wire.RuntimeChoices{Efforts: []wire.RuntimeChoice{{Value: "low"}}}
 	session.RuntimeOptions = &options
-	if !app.decorateSessionSwitch(session).SwitchModel.Available {
+	if !app.decorateSessionSwitch(nil, session).SwitchModel.Available {
 		t.Fatal("ACP with effort choices alone must advertise switching")
 	}
 	unverified := session
 	unverified.Agent, unverified.Vendor = "kiro", "kiro"
-	if app.decorateSessionSwitch(unverified).SwitchModel.Available {
+	if app.decorateSessionSwitch(nil, unverified).SwitchModel.Available {
 		t.Fatal("ACP switching must remain closed to unverified vendors")
 	}
 	app.plugins = append(app.plugins, mcpTestWorkspacePolicy{RelayPlugin: frameTestPlugin{name: "switch-team"}})
@@ -468,13 +468,13 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 	}}, MachineScope{})
 	team := session
 	team.MachineID, team.Agent, team.Vendor = teamMachine, "deepseek", "deepseek-harness"
-	teamView := app.decorateSessionSwitch(team)
+	teamView := app.decorateSessionSwitch(nil, team)
 	if !teamView.SwitchModel.Available || teamView.RuntimeOptions.Choices != nil || team.RuntimeOptions.Choices == nil {
 		t.Fatalf("team DSH must keep the team catalogue without exposing session choices: %+v", teamView)
 	}
 	options.Choices = nil
 	session.RuntimeOptions = &options
-	if app.decorateSessionSwitch(session).SwitchModel.Available {
+	if app.decorateSessionSwitch(nil, session).SwitchModel.Available {
 		t.Fatal("ACP without choices must not advertise switching")
 	}
 }

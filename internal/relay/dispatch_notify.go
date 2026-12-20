@@ -128,8 +128,11 @@ type dispatcherNotice struct {
 	At      *time.Time `json:"at,omitempty"`
 }
 
-func (a *App) dispatcherNoticeView(s Session) *dispatcherNotice {
-	recipient := a.memberRecipient(s)
+func (a *App) dispatcherNoticeView(r *snapshotReads, s Session) *dispatcherNotice {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	recipient := a.memberRecipient(r, s)
 	if recipient == "" {
 		return nil
 	}
@@ -231,7 +234,7 @@ func (a *App) setDispatchNotify(ctx context.Context, owner, sessionID string, en
 	if !ok || !a.sessionAccessibleTo(owner, sessionID) {
 		return nil, errors.New("not_found")
 	}
-	if a.memberRecipient(s) == "" {
+	if a.memberRecipient(nil, s) == "" {
 		return nil, errors.New("not_dispatched")
 	}
 	if err := a.dispatchNotify.set(ctx, owner, sessionID, enabled); err != nil {
@@ -239,7 +242,7 @@ func (a *App) setDispatchNotify(ctx context.Context, owner, sessionID string, en
 	}
 	a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: owner, MachineID: s.MachineID, SessionID: sessionID, Result: "configured", Detail: "dispatch_notify=" + boolWord(enabled)})
 	a.broadcastFleet()
-	return map[string]any{"sessionId": sessionID, "notifyDispatcher": a.dispatcherNoticeView(s)}, nil
+	return map[string]any{"sessionId": sessionID, "notifyDispatcher": a.dispatcherNoticeView(nil, s)}, nil
 }
 
 func boolWord(v bool) string {
@@ -262,7 +265,7 @@ func (a *App) agentSetDispatchNotify(ctx context.Context, c agentCredential, raw
 		return nil, errors.New("not_found")
 	}
 	if caller := callerSessionOf(c); caller != "" {
-		if a.memberRecipient(s) != caller {
+		if a.memberRecipient(nil, s) != caller {
 			return nil, errors.New("not_dispatcher")
 		}
 	} else if c.ID == "" || s.DispatchedByCredential != c.ID {

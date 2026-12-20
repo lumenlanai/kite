@@ -260,11 +260,23 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	// 会话」降级挂起而非判死。OfflineSince 须在下方 registry.Connect **之前**读取（Connect 重连即清零）。
 	reported := agentInfosFromHello(hello, conn)
 	// The first Verify precedes the upgrade. Serialize the final authority
-	// check and hub publication with all machine identity changes.
+	// check and hub publication with all machine identity changes. The machine
+	// ingress gate is taken outside identityMu, bounded by daemonAdmissionGateWait.
+	gate := a.hub.daemonIngressLock(machineID)
+	if hook := admissionGateWaitHook; hook != nil {
+		hook(machineID)
+	}
+	if !gate.lockWithin(daemonAdmissionGateWait) {
+		a.log.Warn("daemon 接入等待上一条连接的在途处理超时，拒绝本次接入", zap.String("machine", machineID))
+		a.metrics.daemonConnClosed.WithLabelValues(daemonCloseAdmissionBusy).Inc()
+		conn.close()
+		return
+	}
 	a.identityMu.Lock()
 	current, verifyErr := a.authn.Verify(token)
 	if verifyErr != nil || current.MachineID != mt.MachineID || current.Owner != mt.Owner {
 		a.identityMu.Unlock()
+		gate.Unlock()
 		a.log.Warn("daemon admission authority changed or unavailable", zap.String("machine", machineID), zap.Error(verifyErr))
 		conn.close()
 		return
@@ -274,6 +286,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		// Legacy ownerless bootstrap credentials can predate the machine row.
 		if err != nil || retired || (!exists && current.Owner != "") {
 			a.identityMu.Unlock()
+			gate.Unlock()
 			a.log.Warn("daemon admission machine unavailable or retired", zap.String("machine", machineID), zap.Error(err))
 			conn.close()
 			return
@@ -291,6 +304,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		}
 		if err != nil {
 			a.identityMu.Unlock()
+			gate.Unlock()
 			a.log.Warn("team computer admission refused", zap.String("machine", machineID), zap.String("reason", redact.SafeRequestError(err)))
 			conn.close()
 			return
@@ -304,6 +318,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		// exactly like a normal admission would, so nothing is routed to it any more.
 		priorLive := a.retireLiveDaemonLocked(machineID)
 		a.identityMu.Unlock()
+		gate.Unlock()
 		if priorRestricted != nil {
 			priorRestricted.close()
 		}
@@ -320,6 +335,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
 	a.registry.ClearBelowMin(machineID)
 	a.identityMu.Unlock()
+	gate.Unlock()
 	if priorRestricted != nil {
 		priorRestricted.close()
 	}
@@ -564,8 +580,10 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	// 摘下本连接、判断还有没有新连接接管、标离线，三步必须和新连接的「登记 + 标在线」互斥
 	// （publishDaemonAdmissionLocked 同样在 identityMu 下）。否则新连接可能恰好插在「判断不在线」与
 	// 「标离线」之间：连接活着、机器却一直显示离线，直到下一次重连（2026-11-03 生产实撞）。
+	gate := a.hub.daemonIngressLock(machineID)
+	gate.Lock()
 	a.identityMu.Lock()
-	a.hub.removeDaemon(machineID, conn)
+	a.hub.removeDaemonHeld(machineID, conn)
 	offline := !a.hub.DaemonOnline(machineID)
 	if a.afterDaemonOfflineCheck != nil {
 		a.afterDaemonOfflineCheck() // 测试缝：竞态窗口就在这里
@@ -576,6 +594,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		go a.sessionObserver().AppRunMachinePresence(machineID, false)
 	}
 	a.identityMu.Unlock()
+	gate.Unlock()
 	a.failGenFlights(machineID, conn.admissionGen)
 	// Do not let a replaced connection tear down the new daemon's streams. Real
 	// disconnects release streams but preserve pages for a later reconnect.
@@ -633,7 +652,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 // OfflineSince 要在 Connect 之前读（Connect 重连即清零），供幽灵嫌疑判定。
 func (a *App) publishDaemonAdmissionLocked(machineID string, conn *wsConn, hostname, workspace string, reported []AgentInfo, scope MachineScope) (offlineSince time.Time, prev *wsConn, wasOffline bool) {
 	offlineSince = a.registry.OfflineSinceOf(machineID)
-	prev = a.hub.addDaemon(machineID, conn)
+	prev = a.hub.addDaemonHeld(machineID, conn)
 	wasOffline = a.registry.Connect(machineID, hostname, workspace, reported, scope, conn.customAgentsRev)
 	return offlineSince, prev, wasOffline
 }

@@ -884,7 +884,7 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 			if ev.Kind == sessiontools.EventMemberWaitingHost {
 				n++
 				member, _ := a.sessions.Get(ev.SessionID)
-				if ev.SessionID != "sMember" || a.memberRecipient(member) != "sLead" {
+				if ev.SessionID != "sMember" || a.memberRecipient(nil, member) != "sLead" {
 					t.Fatalf("wrong recipient: %+v", ev)
 				}
 			}

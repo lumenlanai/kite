@@ -244,7 +244,7 @@ func (a *App) sessionToolViewOf(s Session, idx sessionPendingIndex) sessionToolV
 		return a.archivedSessionToolView(s)
 	}
 	view := sessionToolView{
-		Session: a.decorateSessionView(s), TitleAuto: s.TitleSource == "default" || s.TitleSource == "ai",
+		Session: a.decorateSessionView(nil, s), TitleAuto: s.TitleSource == "default" || s.TitleSource == "ai",
 	}
 	view.Subtasks = a.sessionSubtasksOf(s, time.Now())
 	if s.RuntimeOptions != nil && wire.EffortValueValid(s.RuntimeOptions.Effort) {

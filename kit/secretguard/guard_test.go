@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	mathrand "math/rand"
 	"os"
 	"strings"
 	"sync"
@@ -511,5 +512,126 @@ func TestCanPersistReflectsKeyringAvailability(t *testing.T) {
 	}
 	if (*Guard)(nil).CanPersist([]byte("x")) {
 		t.Fatal("没有守卫时不能落盘")
+	}
+}
+
+func TestFingerprintScanMatchesEveryOccurrence(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	rng := mathrand.New(mathrand.NewSource(20261220))
+	pick := func(alphabet string, n int) string {
+		out := make([]byte, n)
+		for i := range out {
+			out[i] = alphabet[rng.Intn(len(alphabet))]
+		}
+		return string(out)
+	}
+	const lower = "abcdefghijklmnopqrstuvwxyz"
+	const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	const digits = "0123456789"
+	const alnum = lower + upper + digits
+	const upperNum = upper + digits
+	const hexLower = "0123456789abcdef"
+	var pem strings.Builder
+	pem.WriteString("-----BEGIN PRIVATE KEY-----\n")
+	for pem.Len() < 3072 {
+		pem.WriteString(pick(upperNum, 64))
+		pem.WriteByte('\n')
+	}
+	secrets := []struct{ name, value, req string }{
+		{"ghp", "ghp_" + pick(alnum, 36), "sr_ghp"},
+		{"akia", "AKIA" + pick(upperNum, 16), "sr_akia"},
+		{"sk", "sk-" + pick(hexLower, 32), "sr_sk"},
+		{"hex64", pick(hexLower, 64), "sr_hex64"},
+		{"pem", pem.String(), "sr_pem"},
+	}
+
+	newFixed := func(opts Options) *Guard {
+		t.Helper()
+		pool := secretmem.NewUnlocked(secretmem.DaemonPoolSize)
+		opts.Pool, opts.Key = pool, key
+		g, err := New(opts)
+		if err != nil {
+			_ = pool.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { g.Close(); _ = pool.Close() })
+		return g
+	}
+	g := newFixed(Options{PersistLowEntropy: true, ExactMaxLen: 2048})
+	for _, s := range secrets {
+		if _, err := g.Add("s_guard", s.req, []byte(s.value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range secrets {
+		g.DropValue(s.req)
+	}
+
+	formNames := []string{"raw", "b64", "b64raw", "b64url", "b32", "hexl", "hexu", "utf16le", "utf16be", "basic-auth", "basic-nl", "off2", "off1"}
+	var inserted []string
+	items := make([]any, 0, 400)
+	for _, s := range secrets {
+		forms := allForms(s.value)
+		for _, name := range formNames {
+			form := forms[name]
+			if s.name == "ghp" && name == "b64" {
+				half := len(form) / 2
+				form = form[:half] + "\r\n" + form[half:]
+			}
+			inserted = append(inserted, form)
+			items = append(items, map[string]any{"t": "片段：" + form + "：结束", "k": "v", "n": len(items)})
+		}
+	}
+	const filler = "这是一段用于对话记录的普通中文内容，模拟真实会话里的短键与正文。"
+	for i := len(items); i < 330; i++ {
+		items = append(items, map[string]any{"t": filler, "k": "v", "n": i})
+	}
+	doc, err := json.Marshal(map[string]any{"sessionId": "s_guard", "items": items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, hits := g.JSON(doc)
+	if hits != len(inserted) {
+		t.Fatalf("JSON hits = %d, want %d", hits, len(inserted))
+	}
+	for _, form := range inserted {
+		if bytes.Index(out, []byte(form)) >= 0 {
+			t.Fatalf("inserted form still present in output (prefix %q)", form[:min(len(form), 24)])
+		}
+	}
+
+	single := newFixed(Options{PersistLowEntropy: true})
+	rawLens := []int{40, 20, 35, 64}
+	for i, s := range secrets[:4] {
+		var raw []Fingerprint
+		for _, fp := range g.Fingerprints(s.req) {
+			if fp.Kind == "raw" {
+				raw = append(raw, fp)
+			}
+		}
+		if len(raw) != 1 || raw[0].Len != rawLens[i] {
+			t.Fatalf("%s raw fingerprints = %+v, want one with len %d", s.name, raw, rawLens[i])
+		}
+		single.Load("s_guard", s.req, raw)
+	}
+	probes := 0
+	single.testHookFPProbe = func() { probes++ }
+	var plain strings.Builder
+	for i := 0; i < 800; i++ {
+		fmt.Fprintf(&plain, `{"k":"短键","t":"中文对话正文第%d段，记录普通内容。"}`, i)
+		if i < 4 {
+			plain.WriteString("片段：" + secrets[i].value + "：结束")
+		}
+	}
+	if _, n := single.BytesIn("external", []byte(plain.String())); n != 4 || probes != 4 {
+		t.Fatalf("deduplicated body hits=%d probes=%d, want 4 and 4", n, probes)
+	}
+
+	short := newFixed(Options{PersistLowEntropy: true, ExactMaxLen: 7})
+	if _, err := short.Add("s_short", "sr_short", []byte("abcdefgh")); err != nil {
+		t.Fatal(err)
+	}
+	if out, n := short.TextIn("s_short", []byte("abcdefg")); n != 1 || string(out) != Mask {
+		t.Fatalf("seven-byte prefix: out=%q hits=%d, want one mask", out, n)
 	}
 }

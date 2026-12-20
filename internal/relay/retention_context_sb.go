@@ -16,17 +16,8 @@ func pruneAuditContextSB(ctx context.Context, store pruner, days int) (int64, er
 	if days <= 0 {
 		return 0, nil
 	}
-	chain := audit.writer(ctx)
-	chain.mu.Lock()
-	defer chain.mu.Unlock()
-	if chain.store != nil {
-		chain.store.operationCtx = ctx
-		defer func() { chain.store.operationCtx = nil }()
-	}
-	if err := chain.recoverLocked(); err != nil {
-		return 0, err
-	}
-	return chain.writer.Prune(audit.now().Add(-time.Duration(days) * 24 * time.Hour).UnixMicro())
+	cutoff := audit.now().Add(-time.Duration(days) * 24 * time.Hour).UnixMicro()
+	return audit.pruneBatched(ctx, cutoff)
 }
 func pruneEventsContextSB(ctx context.Context, store eventPruner, days int) (int64, error) {
 	repo, ok := store.(*mysqlSessionRepo)

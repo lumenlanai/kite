@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"sync"
+	"time"
 
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/wire"
@@ -71,16 +72,35 @@ func (f *secretDeltaFunnel) release(frame wire.Frame) {
 // emitSnapshot 是对话快照的出口。快照不经 emit、直接进上行队列（守卫在队列入口扫一次），
 // 所以先放行同会话扣住的正文，先后顺序与经 emit 的帧一致。
 func (p *ProcSupervisor) emitSnapshot(frame wire.Frame, exit string) emitTiming {
-	p.deltas.release(frame)
-	return p.emitTimed(frame, exit)
+	return p.emitConvScanned(scanEgress(frame, exit))
 }
 
 // snapshotExit 是 ACP 会话的快照出口；没接上行队列时为 nil，会话改走普通出口。
 func (p *ProcSupervisor) snapshotExit() func(wire.Frame, string) emitTiming {
-	if p.emitTimed == nil {
+	if p.emitScanned == nil {
 		return nil
 	}
 	return p.emitSnapshot
+}
+
+// emitConvScanned 把已扫描的对话帧放行同会话扣住的正文后交给上行队列。
+func (p *ProcSupervisor) emitConvScanned(sf scannedFrame) emitTiming {
+	p.deltas.release(sf.frame)
+	return p.emitScanned(sf)
+}
+
+// emitConv 是对话帧的统一出口：接了上行队列时只扫一次后直接入队；没接队列（单测）时本处扫一次再走普通 emit。
+func (p *ProcSupervisor) emitConv(f wire.Frame) emitTiming {
+	if p.emitScanned != nil {
+		return p.emitConvScanned(scanEgress(f, secretExitScreen))
+	}
+	start := time.Now()
+	out := secretEgressFrame(f, secretExitScreen)
+	guard := time.Since(start)
+	if p.emit != nil {
+		p.emit(out)
+	}
+	return emitTiming{status: -1, bytes: len(out.Payload), guard: guard}
 }
 
 // pendingFor 列出这一帧所属的、有正文过滤器的会话。不整帧解码：大快照帧也会经过这里，而有过滤器的会话
