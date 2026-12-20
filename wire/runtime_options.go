@@ -69,7 +69,6 @@ const (
 	RuntimeSourceUserSwitch       = "user_switch"
 	RuntimeSourceReadback         = "opencode_readback"
 	RuntimeSourceImage            = "image_capability"
-	RuntimeSourceSendNow          = "send_now_capability"
 	RuntimeSourceObserved         = "observed" // 承载实际报出的值（智能体默认这条路）
 	RuntimeSourceUnknown          = "unknown"  // 还不知道，带原因码
 	RuntimeOriginExplicit         = "explicit"
@@ -149,7 +148,7 @@ func CopyRuntimeOptionsForAgent(options *RuntimeOptions, agent string) *RuntimeO
 		return nil
 	}
 	switch options.Source {
-	case "startup", "startup_correction", "user_switch", "opencode_readback", "image_capability", RuntimeSourceSendNow, "observed", "unknown":
+	case "startup", "startup_correction", "user_switch", "opencode_readback", "image_capability", "observed", "unknown":
 	default:
 		return nil
 	}

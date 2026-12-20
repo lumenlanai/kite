@@ -120,7 +120,7 @@ func TestMysqlTerminalInboxRoundTripAndConcurrentDedupe(t *testing.T) {
 	// F-AGY3 R2：MySQL 与内存实现同一语义。seq1 未结掉时 started 等前驱；barrier 行过了
 	// available_at 才归后台 worker。
 	runtime := reliableFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: "s2",
-		Options: wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: now}}, "s2-runtime", 1)
+		Options: wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: now}}, "s2-runtime", 1)
 	started := reliableFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: "s2", MachineID: "M1"}, "s2-started", 2)
 	for _, f := range []wire.Frame{runtime, started} {
 		e, err := newTerminalInboxEvent("M1", f, now)
@@ -155,7 +155,7 @@ func TestMysqlTerminalInboxRoundTripAndConcurrentDedupe(t *testing.T) {
 	// A rejected started stays rejected after a later event raises the watermark past it.
 	deadStarted := reliableFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: "s3", MachineID: "M1"}, "s3-started", 1)
 	afterDead := reliableFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: "s3",
-		Options: wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: now}}, "s3-runtime", 2)
+		Options: wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: now}}, "s3-runtime", 2)
 	for i, f := range []wire.Frame{deadStarted, afterDead} {
 		e, err := newTerminalInboxEvent("M1", f, now)
 		if err != nil {
@@ -441,8 +441,8 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	}
 }
 
-// 按旧版 daemon ACP 起会话的真实帧顺序（seq1 runtime_options source=send_now_capability，
-// seq2 session.started），会话先经 prepareSession 登记。
+// 按 daemon ACP 起会话的真实帧顺序（seq1 runtime_options，seq2 session.started），
+// 会话先经 prepareSession 登记。
 func TestSessionStartedBarrierWaitsForEarlierEvents(t *testing.T) {
 	const sid = "s_11111111-1111-4111-8111-1111111111f3"
 	counted := func(t *testing.T, c interface{ Write(*dto.Metric) error }) float64 {
@@ -467,7 +467,7 @@ func TestSessionStartedBarrierWaitsForEarlierEvents(t *testing.T) {
 			t.Fatal(err)
 		}
 		runtime := reliableFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: sid,
-			Options: wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: time.Now()}}, "d-runtime", 1)
+			Options: wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: time.Now()}}, "d-runtime", 1)
 		if !app.acceptReliableTerminalFrame("M1", conn, runtime) {
 			t.Fatal("seq1 runtime_options was not admitted")
 		}

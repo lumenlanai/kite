@@ -243,28 +243,6 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 		return false, nil
 	}
 	// 图片能力帧只带 ImageInput：并进已有快照，不动模型、深度、来源与时间；还没有快照就丢（启动帧会带上它）。
-	if options.Source == wire.RuntimeSourceSendNow {
-		if !wire.ValidSendNowMode(options.SendNowMode) || !isACPSession(snap) {
-			return false, nil
-		}
-		next := wire.CopyRuntimeOptionsForAgent(snap.RuntimeOptions, snap.Agent)
-		if next == nil {
-			next = receivedRuntimeOptions(&wire.RuntimeOptions{Source: wire.RuntimeSourceUnknown, SendNowMode: options.SendNowMode, At: s.now()}, s.now(), snap.Agent)
-		} else if next.SendNowMode == options.SendNowMode {
-			return false, nil
-		}
-		next.SendNowMode = options.SendNowMode
-		snap.RuntimeOptions = next
-		if err := s.persistRuntimeOptions(snap); err != nil {
-			return false, err
-		}
-		s.mu.Lock()
-		if current := s.sessions[sessionID]; current != nil {
-			current.RuntimeOptions = next
-		}
-		s.mu.Unlock()
-		return true, nil
-	}
 	if options.Source == "image_capability" {
 		if snap.RuntimeOptions == nil || sameBoolPtr(snap.RuntimeOptions.ImageInput, options.ImageInput) {
 			return false, nil
