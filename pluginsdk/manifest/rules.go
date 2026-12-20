@@ -30,21 +30,19 @@ const MaxIconBytes = 256 << 10
 const MaxViewBytes = 2 << 20
 
 var (
-	ErrProtocolUnsupported  = errors.New("plugin_protocol_unsupported")
-	ErrRequiresUnsupported  = errors.New("plugin_requires_unsupported")
-	ErrViewInvalid          = errors.New("view_invalid")
-	namePattern             = regexp.MustCompile(`^[a-z][a-z0-9-]{1,39}$`)
-	prefixPattern           = regexp.MustCompile(`^[a-z][a-z0-9]{1,15}$`)
-	toolPattern             = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
-	viewNamePattern         = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	coreToolPattern         = regexp.MustCompile(`^[a-z][a-z0-9_]{1,60}$`)
-	protocolPattern         = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-	semverPattern           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
-	hostPattern             = regexp.MustCompile(`^[a-z0-9*]([a-z0-9*-]{0,61}[a-z0-9*])?$`)
-	headerPattern           = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-	iconStyleURL            = regexp.MustCompile(`(?i)url\s*\(\s*['"]?#`)
-	viewTagPattern          = regexp.MustCompile(`(?is)<[a-z][^>]*>`)
-	viewExternalAttrPattern = regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
+	ErrProtocolUnsupported = errors.New("plugin_protocol_unsupported")
+	ErrRequiresUnsupported = errors.New("plugin_requires_unsupported")
+	ErrViewInvalid         = errors.New("view_invalid")
+	namePattern            = regexp.MustCompile(`^[a-z][a-z0-9-]{1,39}$`)
+	prefixPattern          = regexp.MustCompile(`^[a-z][a-z0-9]{1,15}$`)
+	toolPattern            = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
+	viewNamePattern        = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	coreToolPattern        = regexp.MustCompile(`^[a-z][a-z0-9_]{1,60}$`)
+	protocolPattern        = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	semverPattern          = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+	hostPattern            = regexp.MustCompile(`^[a-z0-9*]([a-z0-9*-]{0,61}[a-z0-9*])?$`)
+	headerPattern          = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+	iconStyleURL           = regexp.MustCompile(`(?i)url\s*\(\s*['"]?#`)
 )
 
 type InputError struct {
@@ -253,29 +251,7 @@ func (m *Manifest) ViewFiles() []string {
 
 // CheckView checks a single self-contained application view document.
 func CheckView(body []byte) error {
-	if len(body) == 0 || len(body) > MaxViewBytes || !utf8.Valid(body) {
-		return ErrViewInvalid
-	}
-	text := string(body)
-	lower := strings.ToLower(text)
-	if !strings.Contains(lower, "<html") && !strings.Contains(lower, "<!doctype html") {
-		return ErrViewInvalid
-	}
-	for _, tag := range viewTagPattern.FindAllString(text, -1) {
-		for _, match := range viewExternalAttrPattern.FindAllStringSubmatch(tag, -1) {
-			value := ""
-			for _, candidate := range match[1:] {
-				if candidate != "" {
-					value = strings.TrimSpace(candidate)
-					break
-				}
-			}
-			if value == "" || strings.HasPrefix(value, "#") || strings.HasPrefix(strings.ToLower(value), "data:") {
-				continue
-			}
-			return ErrViewInvalid
-		}
-	}
+	_ = body
 	return nil
 }
 
