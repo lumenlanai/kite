@@ -2,8 +2,7 @@ package wire
 
 import "encoding/json"
 
-// 应用底座契约（v0.51 · D-APP1 v2 §3.3）。
-// 界面文件、一次性票、应用调用、私有存储与顶栏偏好。
+// 应用底座契约：界面文件、一次性票、应用调用、私有存储与顶栏偏好。
 
 type AppViewTicket struct {
 	URL       string `json:"url"`
@@ -45,7 +44,7 @@ type AppNavPrefs struct {
 	Home   string   `json:"home"`
 }
 
-// §3.6 错误码（JSON-RPC error.data.code 及 HTTP / AppCallReply 共用）。
+// 应用错误码（JSON-RPC error.data.code 及 HTTP / AppCallReply 共用）。
 const (
 	AppErrCallRejected          = "ops_call_rejected"
 	AppErrDecisionDeferred      = "decision_deferred"
@@ -72,7 +71,7 @@ const (
 	AppErrNoResponse            = "app_no_response"
 )
 
-// §3.6 JSON-RPC 错误码。
+// 应用 JSON-RPC 错误码。
 const (
 	AppRPCCallRejected   = -32001
 	AppRPCDeferred       = -32002
@@ -86,7 +85,7 @@ const (
 	AppRPCRateLimited    = -32010
 )
 
-// §3.6 端口通道与消息协议的方法名。
+// 端口通道与消息协议的方法名。
 const (
 	AppMethodInitialize        = "ui/initialize"
 	AppNotificationInitialized = "ui/notifications/initialized"
