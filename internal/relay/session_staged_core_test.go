@@ -225,7 +225,7 @@ func TestStagedListCorePath(t *testing.T) {
 				t.Fatal("session not running")
 			}
 			if tc.observed != "" {
-				_, err := app.sessions.SetRuntimeOptions("cap", wire.RuntimeOptions{Source: wire.RuntimeSourceObserved, At: time.Now(), SendNowMode: tc.observed})
+				_, err := app.sessions.SetRuntimeOptions("cap", wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: time.Now(), SendNowMode: tc.observed})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -250,7 +250,7 @@ func TestStagedListCorePath(t *testing.T) {
 		web.actor = "alice"
 		app.hub.addWeb(web)
 		update := mustFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: s.ID, Options: wire.RuntimeOptions{
-			Source: wire.RuntimeSourceObserved, At: time.Now(), SendNowMode: wire.SendNowNone}})
+			Source: wire.RuntimeSourceSendNow, At: time.Now(), SendNowMode: wire.SendNowNone}})
 		raw, err := json.Marshal(update)
 		if err != nil {
 			t.Fatal(err)
