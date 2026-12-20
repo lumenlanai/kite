@@ -405,7 +405,6 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.GET("/machines/:id/update/preview", a.getMachineUpdatePreview)
 	web.POST("/machines/:id/update", a.denyDemo("machine.upgrade"), a.postMachineUpdate)
 	web.GET("/machines/:id/update/status", a.getMachineUpdateStatus)
-	web.POST("/machines/:id/upgrade", a.denyDemo("machine.upgrade"), a.postForceUpgrade) // 立即升级 daemon（Force 跳过避让门，owner 守门 + 审计）
 	web.GET("/machines/:id/restart-plan", a.getRestartPlan)
 	web.GET("/machines/:id/restarts/:requestId", a.getRestartResult)
 	web.GET("/actions/:id/devices", a.getActionDevices)
@@ -1289,49 +1288,6 @@ func (a *App) refreshAgentRunOptions(ctx context.Context, machineID, agent, acto
 		}
 	}
 	return labelAgentRunOptions(agent, response), "", 0
-}
-
-// postForceUpgrade 用户从 web 触发「立即升级」某机 daemon（POST /v1/machines/:id/upgrade）。
-//
-//   - owner 守门（复用 guardMachineOwner）：跨租触发他人机器 = 越权，硬拦（决策 #5）。
-//   - 授权口径（决策 #5）：owner-scoped + 一次确认（web 侧弹窗）+ 落审计；TOTP step-up 已推迟，不上二次鉴别。
-//   - 下发 DaemonUpgrade{Force:true} → daemon **跳过升级避让门**直落地 + 设计 B 同步强制清理会话（闭合孤儿）。
-//   - 目标版本 = 该机自更新目标（targetVersionFor，当前全局 cfg.DaemonVersion）。未配 → 409、离线 → 409，
-//     诚实拒绝不假装已触发。
-//
-// 诚实红线（G1）：强制升级会**结束该机活跃会话**（claude 不可 resume、上下文丢失）——web 侧须二次确认告知，
-// daemon 侧走 C.5 短宽限预告 + D.3 诚实终态 done，不冒充「稍后恢复」。
-func (a *App) postForceUpgrade(c *gin.Context) {
-	id := c.Param("id")
-	actor := webActor(c)
-	if !a.guardMachineOwner(c, id, actor) {
-		return // guard 内部已写 403（跨租触发在此被拒）
-	}
-	// {"resumeSessions": true}：更新完、机器重新连上后，把此刻在跑的交互会话按原会话恢复。
-	// 不带 body 的旧调用照旧（只更新、不恢复）。
-	var opts struct {
-		ResumeSessions bool `json:"resumeSessions"`
-	}
-	if c.Request.ContentLength > 0 {
-		if err := c.ShouldBindJSON(&opts); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_arguments"})
-			return
-		}
-	}
-	res := a.startMachineUpgrade(actor, id, opts.ResumeSessions, originFromGin(c), nil)
-	if res.Code != 0 {
-		if res.Err == "backoff" {
-			c.JSON(res.Code, gin.H{"error": res.Err, "nextAt": res.NextAt})
-			return
-		}
-		c.JSON(res.Code, gin.H{"error": res.Err})
-		return
-	}
-	if res.Unknown {
-		c.JSON(http.StatusOK, gin.H{"status": "result_unknown", "runId": res.RunID, "target": res.Target})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"dispatched": true, "target": res.Target, "resumeSessions": res.Planned})
 }
 
 // deleteMachine 永久移除一台机器（DELETE /v1/machines/:id）。

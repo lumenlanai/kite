@@ -264,7 +264,6 @@
   "POST /v1/machines/:id/revoke",
   "POST /v1/machines/:id/shares",
   "POST /v1/machines/:id/update",
-  "POST /v1/machines/:id/upgrade",
   "POST /v1/machines/enroll",
   "POST /v1/machines/enroll-code",
   "POST /v1/machines/enroll-requests",

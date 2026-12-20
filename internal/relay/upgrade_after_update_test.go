@@ -132,9 +132,6 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 		t.Fatalf("preview summary = %v / %v, rows say %d / %d", preview["resumedAfterUpdate"], preview["notResumedAfterUpdate"], continuable, len(rows)-continuable)
 	}
 
-	if res := a.startMachineUpgrade("userA", "m1", true, auditOrigin{}, nil); res.Code != http.StatusConflict || res.Err != "preview_stale" {
-		t.Fatalf("legacy immediate update with an open terminal: %+v", res)
-	}
 	planned, resumes := a.updateRunSessionRows("m1")
 	if len(planned) != len(want) || len(resumes) != continuable {
 		t.Fatalf("shutdown plan = %+v, resume = %v", planned, resumes)
@@ -1103,8 +1100,18 @@ func TestReleaseGateOrdersWebBeforeDaemons(t *testing.T) {
 	seedOwnedMachine(a, "userA", "m-manual", "")
 	a.registry.SetDaemonVersion("m-manual", "v0.1.0", "")
 	a.registry.SetUpgradeBlockers("m-manual", nil)
-	if result := a.startMachineUpgrade("userA", "m-manual", true, auditOrigin{}, nil); result.Code != 0 {
-		t.Fatalf("manual blocked by marker: %+v", result)
+	raw, _ := json.Marshal(map[string]any{"machineId": "m-manual", "mode": "now"})
+	card, err := a.workbenchMachineToolCall(context.Background(), "userA", "user", sessiontools.UpdateMachine, raw)
+	cardID, _ := decodeJournalResult(card)["decisionId"].(string)
+	if err != nil || cardID == "" {
+		t.Fatalf("manual update card: %v %v", card, err)
+	}
+	if _, _, err := a.finishDecision(context.Background(), "userA", cardID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	ap, _ := a.approvalOf(cardID)
+	if ap.Outcome == nil || ap.Outcome.Status != "started" {
+		t.Fatalf("manual update blocked by marker: %+v", ap.Outcome)
 	}
 }
 

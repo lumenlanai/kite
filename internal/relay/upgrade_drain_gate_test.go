@@ -806,9 +806,8 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 			if kind == "manual" || kind == "composing" {
 				router := coreLifecycleRouter(a, Identity{Actor: "userA", Kind: credentialWeb})
 				result := lifecycleRequest(router, http.MethodPost, "/v1/machines/m-hold/upgrade", nil)
-				if result.Code != http.StatusConflict || !strings.Contains(result.Body.String(), "preview_stale") ||
-					a.hasOpenUpgradeShutdown("m-hold") {
-					t.Fatalf("legacy upgrade during %s: %d %s", kind, result.Code, result.Body.String())
+				if result.Code != http.StatusNotFound || a.hasOpenUpgradeShutdown("m-hold") {
+					t.Fatalf("legacy upgrade route should not exist during %s: %d %s", kind, result.Code, result.Body.String())
 				}
 				for _, frame := range collectDaemonFrames(dc) {
 					if frame.Type == wire.TypeDaemonUpgrade {

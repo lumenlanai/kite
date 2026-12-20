@@ -20,7 +20,7 @@ import (
 // 电脑页（设备）对应的智能体工具：现在更新、读 / 改机器设置。
 //
 // 与网页走同一条路：读的是同一份机群快照；写调用的是网页那两个处理函数共用的内部函数
-// （startMachineUpgrade、applyMachineSettings，见 machine_ops.go），owner 校验、锁、审计、广播只有一份，
+// （startMachineUpgradeTracked、applyMachineSettings，见 machine_ops.go），owner 校验、锁、审计、广播只有一份，
 // 来源（凭据标识、来源 IP）随参数传入，每次操作只落一条审计。写类一律先预览、用户同意后凭确认票执行，
 // 确认幂等（同一张票只执行一次）。
 //
