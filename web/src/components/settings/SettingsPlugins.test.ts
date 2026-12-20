@@ -82,6 +82,11 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
     if (body.previewHash !== `h-${nextVersion}`) return reply(409, { code: 'plugin_preview_stale' })
     return reply(200, { status: 'upgraded', plugin: { ...store.find((x) => x.installId === up[1]), version: nextVersion, availableVersion: undefined } })
   }
+  if (method === 'POST' && p === '/plugins/install') {
+    const added = base({ installId: 'ad_beta', name: 'beta', displayName: lt('乙发信') })
+    store.push(added)
+    return reply(200, added)
+  }
   const del = /^\/plugins\/([^/:]+)$/.exec(p)
   if (method === 'DELETE' && del) { store = store.filter((x) => x.installId !== del[1]); return reply(200, {}) }
   return reply(200, {})
@@ -375,10 +380,20 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   expect(rows('package')).toEqual(['ad_a'])
   expect(groupIds()).not.toContain('plugins-group-need')
 
+  // ── 装好提示：写清新开的对话就能用 ──
+  await clickTab(0)
+  await click(tid('plugins-find-add-beta'))
+  await click(tid('plugin-install'))
+  await wait()
+  expect(toasts()).toEqual(['已安装「乙发信」，新开的对话就能用'])
+  for (const x of useToasts().items.value) dismissToast(x.id)
+  await click(tid('plugins-crumb-root'))
+  await clickTab(1)
+
   // 英文文案：插件页里不留中文（专名除外）
   locale.value = 'en'
   await wait()
-  expect(pane().textContent!.replace(/甲云|我的服务|发版说明|值班说明|别人写的说明|平台组|发版前|值班时|任何时候/g, '')).not.toMatch(/[一-鿿]/)
+  expect(pane().textContent!.replace(/甲云|乙发信|我的服务|发版说明|值班说明|别人写的说明|平台组|发版前|值班时|任何时候/g, '')).not.toMatch(/[一-鿿]/)
 
   // 应用行的「打开」：关掉设置、去 /apps/{名字}
   await click(tid('plugins-row-open-ad_ops'))
