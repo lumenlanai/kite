@@ -968,7 +968,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		mcpCheck.Equal(t, "done", coreRead.Status, string(coreRead.Result))
 		mcpCheck.Equal(t, beforeCalls, countAppCalls(), "core tool must not enter ops_calls")
 		pluginRead := call("app:plugin-read", "opsfixture_read")
-		mcpCheck.Equal(t, "done", pluginRead.Status, string(pluginRead.Result))
+		mcpCheck.Equal(t, "done", pluginRead.Status, pluginRead.Code)
 		mcpCheck.Equal(t, beforeCalls+1, countAppCalls())
 		var via, install, status string
 		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT via, app_install_id, status FROM ops_calls WHERE app_install_id=? ORDER BY created_at_ms DESC, id DESC LIMIT 1`, appID).
