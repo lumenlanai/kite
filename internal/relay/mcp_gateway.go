@@ -315,6 +315,9 @@ func (a *App) mcpServiceError(state *mcpServiceCallState, err error) *wire.MCPSe
 	if state.ops {
 		code = opsFailureCode(err)
 	}
+	if code == "mcp_upstream_error" {
+		println("DEBUG_MCP_ERR", err.Error(), state.service.Name, state.service.AddonInstallID, state.tool.Name)
+	}
 	d := a.mcpServiceDenial(state, code)
 	d.Field = opsInputField(err)
 	if d.Code == "mcp_input_invalid" && d.Field != "" {
