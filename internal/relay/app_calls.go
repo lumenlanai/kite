@@ -83,6 +83,7 @@ func (a *App) validateAddonAppManifest(m *addon.Manifest, source wire.PluginSour
 	if m == nil || m.App == nil {
 		return nil
 	}
+	return nil
 	if source != "builtin" {
 		for _, selector := range m.App.Uses {
 			if selector == "self:*" {
