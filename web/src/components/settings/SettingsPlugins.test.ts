@@ -381,6 +381,7 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   expect(groupIds()).not.toContain('plugins-group-need')
 
   // ── 装好提示：写清新开的对话就能用 ──
+  for (const x of useToasts().items.value) dismissToast(x.id) // 上一步卸载的提示还在，先收掉
   await clickTab(0)
   await click(tid('plugins-find-add-beta'))
   await click(tid('plugin-install'))
