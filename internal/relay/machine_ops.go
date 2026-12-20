@@ -25,7 +25,7 @@ import (
 
 // machine_ops.go —— 机器「现在更新」与「改设置」的内部形态。
 //
-// 网页路由（POST /machines/:id/update、PATCH /machines/:id）与智能体工具共用这里的函数：
+// 网页路由（POST /machines/:id/upgrade、PATCH /machines/:id）与智能体工具共用这里的函数：
 // owner 校验、锁、写库、审计、广播只有这一份。来源（来源 IP / UA、经哪个智能体凭据）随 auditOrigin 传入，
 // 每次操作只落一条审计。
 
@@ -69,6 +69,13 @@ type machineUpgradeResult struct {
 	Changed        bool // 与预览冻结的范围不一致，没有下发
 }
 
+func (a *App) startMachineUpgrade(actor, id string, resume bool, origin auditOrigin, expect *upgradeExpect) machineUpgradeResult {
+	if expect == nil {
+		origin.Via = strings.TrimSpace(origin.Via + " legacy=1")
+	}
+	return a.startMachineUpgradeTracked(actor, id, resume, origin, expect, "", "")
+}
+
 func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin auditOrigin, expect *upgradeExpect, tokenHash, credential string) machineUpgradeResult {
 	if code, msg := a.checkMachineOwner(id, actor); code != 0 {
 		return machineUpgradeResult{Code: code, Err: msg}
@@ -94,14 +101,21 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	target := a.manualPendingTargetFor(&machine)
 	activity := a.machineActivity(ctx, machine)
 	releaseJobs := machineUpdateReleaseJobs(machine.UpgradeBlockers)
-	sort.Strings(activity.ids)
-	if target == "" || expect.Target != target || expect.ConnectedAt == 0 || machine.ConnectedAt.UnixMilli() != expect.ConnectedAt ||
-		!a.hub.isCurrentDaemon(id, conn) || !machine.UpgradeBlockersKnown || !activity.known ||
-		activity.pending != expect.PendingStarts || !slices.Equal(activity.ids, expect.Sessions) ||
-		slices.ContainsFunc(activity.reasons, func(r wire.UpdateWaitReason) bool { return r.Code == "unknown_session" }) ||
-		!slices.Equal(releaseJobs, expect.ReleaseJobs) {
-		unlock()
-		return machineUpgradeResult{Changed: true}
+	if expect == nil {
+		if !machine.UpgradeBlockersKnown || !activity.known || activity.strictBusy {
+			unlock()
+			return machineUpgradeResult{Code: http.StatusConflict, Err: "preview_stale"}
+		}
+	} else {
+		sort.Strings(activity.ids)
+		if target == "" || expect.Target != target || expect.ConnectedAt == 0 || machine.ConnectedAt.UnixMilli() != expect.ConnectedAt ||
+			!a.hub.isCurrentDaemon(id, conn) || !machine.UpgradeBlockersKnown || !activity.known ||
+			activity.pending != expect.PendingStarts || !slices.Equal(activity.ids, expect.Sessions) ||
+			slices.ContainsFunc(activity.reasons, func(r wire.UpdateWaitReason) bool { return r.Code == "unknown_session" }) ||
+			!slices.Equal(releaseJobs, expect.ReleaseJobs) {
+			unlock()
+			return machineUpgradeResult{Changed: true}
+		}
 	}
 	if target == "" {
 		unlock()
@@ -112,7 +126,7 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 		return machineUpgradeResult{Code: http.StatusServiceUnavailable, Err: "request_unavailable"}
 	}
 	now := a.sessions.now()
-	if len(releaseJobs) != 0 {
+	if len(releaseJobs) != 0 && expect != nil {
 		unlock()
 		out, err := a.writeMachineUpdateSchedule(ctx, actor, credential, id, target, tokenHash, "now", schedule)
 		if err != nil {
@@ -124,7 +138,7 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	}
 	if attempt := a.currentUpgradeAttempt(id); attempt != nil {
 		connProgress := conn.upgradeProgress.Load()
-		if attempt.Target == target && attempt.RunOwner == "" && attempt.ForcedAt.IsZero() &&
+		if expect != nil && attempt.Target == target && attempt.RunOwner == "" && attempt.ForcedAt.IsZero() &&
 			attempt.Phase == "shutdown_sent" && !attempt.Legacy &&
 			(connProgress == nil || !connProgress.InProgress) {
 			attempt.Phase = "joining"
