@@ -308,6 +308,7 @@ func (a *App) writeUIPrefs(ctx context.Context, owner, by string, expected uint6
 		nav.Hidden = append([]string{}, nav.Hidden...)
 		next.AppNav = &nav
 	}
+	next.AppNav = nil
 	if err := a.uiPrefs.put(ctx, owner, expected, next); err != nil {
 		if errors.Is(err, errUIPrefsRevision) {
 			latest, _ := a.uiPrefs.get(ctx, owner)
