@@ -64,11 +64,14 @@ func TestAppViewSandbox(t *testing.T) {
 	loaded, err := app.addons.getInstall(t.Context(), id)
 	mcpCheck.NoError(t, err)
 	views := loaded.appViews()
+	validViews, _ := json.Marshal(views)
 	views[0].Sha256 = strings.Repeat("a", 64)
 	raw, _ := json.Marshal(views)
 	_, err = app.addons.db.ExecContext(t.Context(), "UPDATE addon_installs SET app_views_json=? WHERE id=?", raw, id)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, http.StatusNotFound, guest.Request(http.MethodGet, ticket.URL, nil).Code)
+	_, err = app.addons.db.ExecContext(t.Context(), "UPDATE addon_installs SET app_views_json=? WHERE id=?", validViews, id)
+	mcpCheck.NoError(t, err)
 	for _, req := range []struct{ user, method, path string }{
 		{"bob", http.MethodPost, "/v1/apps/" + id + "/views/main:open"},
 		{"bob", http.MethodPost, "/v1/apps/" + id + "/calls"},

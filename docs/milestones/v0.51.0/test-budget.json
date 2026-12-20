@@ -32,7 +32,7 @@
   },
   "APPB": {
     "functions": 1,
-    "lines": 1001,
-    "linesNote": "D-APP1 后端（v2）：新 TestAppViewSandbox 140（含跨账号 open/calls/state）；TestManifestContract +100（含 resourceAction 与 risk 对应）；TestAddonSignatureAndRevocation +40；TestOpsCallConfirmRunsOnce +90（两条路同键重放、含已结清）、TestOpsCallsRecordEveryOutcome +50（核心读不入表、未声明审计）、TestOpsPolicyGatesAgents +70（第三方 category:ops 不展开、agent 判定）；TestAddonLifecycleStates +100（私有存储与团队两账号 70、本机来源 30）；TestUIPrefsFocusSharedBetweenWebAndAgent +30；TestAgentWalkthroughViaMCP +80；TestMCPToolNamesContract +20；TestLocalAddonCredentialStaysInMemory +70（视图元数据、纯界面取视图、保留名单、旧 daemon 不发帧）；TestContractSuiteAgainstFixture +40；R1（CR1/CR2 返工）：净增 171 行（相对 614078b），全部加在既有测试函数内，未新增测试函数。"
+    "lines": 1004,
+    "linesNote": "D-APP1 后端（v2）：新 TestAppViewSandbox 140（含跨账号 open/calls/state）；TestManifestContract +100（含 resourceAction 与 risk 对应）；TestAddonSignatureAndRevocation +40；TestOpsCallConfirmRunsOnce +90（两条路同键重放、含已结清）、TestOpsCallsRecordEveryOutcome +50（核心读不入表、未声明审计）、TestOpsPolicyGatesAgents +70（第三方 category:ops 不展开、agent 判定）；TestAddonLifecycleStates +100（私有存储与团队两账号 70、本机来源 30）；TestUIPrefsFocusSharedBetweenWebAndAgent +30；TestAgentWalkthroughViaMCP +80；TestMCPToolNamesContract +20；TestLocalAddonCredentialStaysInMemory +70（视图元数据、纯界面取视图、保留名单、旧 daemon 不发帧）；TestContractSuiteAgainstFixture +40；R1（CR1/CR2 返工）：净增 174 行（相对 614078b），全部加在既有测试函数内，未新增测试函数。"
   }
 }

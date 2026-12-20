@@ -52,7 +52,7 @@ func TestRunnerRefusesThirdParty(t *testing.T) {
 	digest := strings.Repeat("ab", 32)
 	reply := serve(http.MethodPost, "/v1/run", `{"source":"official","prepare":{"signed":true,"installId":"ad_fixture","prepareId":"p1",
 		"name":"mosaic","version":"1.0.0","manifestSha256":"`+digest+`","artifact":{"url":"https://plugins.lumenlan.com/m.zip","sha256":"`+digest+`"}},
-		"invoke":{"reqId":"r1","installId":"ad_fixture","version":"1.0.0","server":"mosaic","tool":"read","timeoutMs":3000,"budgetMs":2999}}`)
+		"invoke":{"reqId":"r1","installId":"ad_fixture","version":"1.0.0","packageSha256":"`+digest+`","server":"mosaic","tool":"read","timeoutMs":3000,"budgetMs":2999}}`)
 	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
 	mcpCheck.JSONEq(t, `{"result":{"reqId":"r1","code":"plugin_unavailable","retryAfterSec":1}}`, reply.Body.String())
 	mcpCheck.Len(t, runner.packages, 0)
@@ -72,7 +72,7 @@ func TestRunnerRefusesThirdParty(t *testing.T) {
 	runBody := func(install string) string {
 		return `{"source":"official","prepare":{"signed":true,"installId":"` + install + `","prepareId":"p-` + install + `","name":"mosaic",
 			"version":"1.0.0","manifestSha256":"` + digest + `","artifact":{"url":"https://plugins.lumenlan.com/` + install + `.zip","sha256":"` + digest + `"}},
-			"invoke":{"reqId":"r-` + install + `","installId":"` + install + `","version":"1.0.0","server":"mosaic","tool":"read","timeoutMs":3000,"budgetMs":60000}}`
+			"invoke":{"reqId":"r-` + install + `","installId":"` + install + `","version":"1.0.0","packageSha256":"` + digest + `","server":"mosaic","tool":"read","timeoutMs":3000,"budgetMs":60000}}`
 	}
 	within := func(what string, do func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 		t.Helper()
