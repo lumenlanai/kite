@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/updatepolicy"
@@ -291,7 +290,7 @@ func (a *App) commitShutdownLocked(machineID string, attempt *upgradeAttempt) {
 func (a *App) recordsForAttempt(machineID string, attempt *upgradeAttempt) []Session {
 	var rows []Session
 	for _, s := range a.openUpgradeShutdownRecords(machineID) {
-		if s.AutoUpgradeResume.AttemptID == attempt.ID || attempt.Legacy && s.AutoUpgradeResume.To == attempt.Target && s.AutoUpgradeResume.AttemptID == "" {
+		if s.AutoUpgradeResume.AttemptID == attempt.ID {
 			rows = append(rows, s)
 		}
 	}
@@ -749,7 +748,7 @@ func (a *App) recoverUpgradeAttemptLocked(m Machine, now time.Time, runOwner str
 			group = append(group, row)
 		}
 	}
-	if record.AttemptID != "" && len(group) != record.ListSize {
+	if record.AttemptID == "" || len(group) != record.ListSize {
 		return nil, group
 	}
 	owner := record.Owner
@@ -765,9 +764,7 @@ func (a *App) recoverUpgradeAttemptLocked(m Machine, now time.Time, runOwner str
 	}
 	attempt := &upgradeAttempt{ID: record.AttemptID, Target: record.To, Owner: owner, RunID: record.RunID,
 		ReservedAt: record.DecidedAt, Deadline: now, Phase: "shutdown_sent", ListSize: len(group)}
-	if attempt.ID == "" {
-		attempt.ID, attempt.Legacy, attempt.Owner = uuid.NewString(), true, "auto"
-	} else if owner == "manual" || owner == "scheduled" || attempt.RunID != attempt.ID {
+	if owner == "manual" || owner == "scheduled" || attempt.RunID != attempt.ID {
 		// CR D4: the run this attempt was bound to stays bound after a relay restart.
 		attempt.RunOwner = runOwner
 		if attempt.RunOwner == "" {

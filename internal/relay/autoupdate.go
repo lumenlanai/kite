@@ -342,7 +342,6 @@ type upgradeAttempt struct {
 	Phase                                       string
 	WorkGen                                     uint64
 	Manual                                      *machineUpdateRunRecord
-	Legacy                                      bool
 	FinishOutcome                               string
 	RosterRetryAt                               time.Time
 	Schedule                                    machineUpdateRunRecord

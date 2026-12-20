@@ -217,7 +217,8 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 			}
 			_, err = a.sessions.updateSession(id, sessionUpdateAutoUpgradeResume, func(s *Session) bool {
 				now := time.Now().UTC()
-				s.AutoUpgradeResume = &autoUpgradeResume{At: now, DecidedAt: now, Result: "planned", ListKey: machine + ":" + to, To: to, Kind: "solo"}
+				s.AutoUpgradeResume = &autoUpgradeResume{At: now, DecidedAt: now, Result: "planned", ListKey: machine + ":" + to, To: to, Kind: "solo",
+					AttemptID: "attempt-partial", ListSize: 2, Owner: "auto", RunID: "run-partial"}
 				return true
 			})
 			if err != nil {
@@ -279,6 +280,27 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 		expectResumed(t, a, frames, ids)
 		if a.upgradeScheduler.isDraining(machine) || upgradeShutdownForced(a, machine) {
 			t.Fatal("retry must clear upgrade admission before dispatch")
+		}
+	})
+	t.Run("legacy_planned_without_attempt_expires", func(t *testing.T) {
+		const machine, to = "m1", "v9.9.9"
+		a := newTestApp()
+		seedOwnedMachine(a, "userA", machine, "")
+		seedTUISession(t, a, machine, "s-legacy", "claude-code")
+		if _, _, err := a.sessions.DoneDurable("s-legacy", wire.DSRErrorDaemonUpgrading, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.sessions.updateSession("s-legacy", sessionUpdateAutoUpgradeResume, func(s *Session) bool {
+			now := time.Now().UTC()
+			s.AutoUpgradeResume = &autoUpgradeResume{At: now, DecidedAt: now, Result: "planned", ListKey: machine + ":" + to, To: to, Kind: "solo"}
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		a.runUpgradeRound(machine, a.sessions.now())
+		rec := mustResumeRecord(t, a, "s-legacy")
+		if rec.Result != upgradeResumeExpired || rec.Code != "list_incomplete" || a.currentUpgradeAttempt(machine) != nil {
+			t.Fatalf("legacy planned list without attemptId must expire: %+v attempt=%+v", rec, a.currentUpgradeAttempt(machine))
 		}
 	})
 	for _, scenario := range []string{"host", "member", "ordinary", "already_attempted", "residual"} {

@@ -1219,7 +1219,7 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	}
 	seedTUISession(t, manual, machine, "s-waiting", "claude-code")
 	if _, err := manual.sessions.updateSession("s-waiting", sessionUpdateAutoUpgradeResume, func(s *Session) bool {
-		// 自动更新关着的站点上只会有手动发起的关停名单；旧式名单会被恢复成自动尝试，在发布关闭时直接结掉，测不到「目标还在核验」。
+		// 自动更新关着的站点上只会有手动发起的关停名单。
 		s.AutoUpgradeResume = &autoUpgradeResume{ListKey: upgradeShutdownListKey(machine, target), Result: upgradeResumePlanned, DecidedAt: now, To: target, From: from,
 			AttemptID: "attempt-manual-checking", ListSize: 1, Owner: "manual", RunID: "run-manual-checking"}
 		return true
