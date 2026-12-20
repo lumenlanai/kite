@@ -1021,7 +1021,13 @@ func (s *acpSession) serveACP(ctx context.Context) {
 }
 
 func (s *acpSession) snapshotDSH(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
-	snapshot := s.proj.Snapshot(req)
+	var snapshot wire.ConvSnapshot
+	// 对话已入库时网页先读库里的首屏，再向电脑要尾巴：只回入库位置之后的条目与进行中层。
+	if through, active := s.convStream.active(); active && req.Tail {
+		snapshot = s.proj.TailSnapshot(req, through)
+	} else {
+		snapshot = s.proj.Snapshot(req)
+	}
 	for i := range snapshot.Items {
 		// E7：快照是回到上下文与网页的出口，先过密钥守卫，再走通用脱敏。
 		text := secretEgressText(s.id, []byte(snapshot.Items[i].Text), secretExitDSH)
