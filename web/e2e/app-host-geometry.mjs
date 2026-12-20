@@ -161,6 +161,13 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     const txt = (await F.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')
     check(!KEY_LEAK.test(txt) && (lang === 'zh' ? /[一-鿿]/.test(txt) : !/[一-鿿]/.test(txt)), `${tag} 应用里漏文案键或混语言：${txt.slice(0, 120)}`)
     await page.screenshot({ path: path.join(out, `ops-${size}-${theme}-${lang}.png`) })
+    if (size === 'narrow') {
+      // 顶栏放不下时应用收进「更多」：打开菜单留一张图
+      await page.locator(T('nav-more')).click()
+      await page.locator('[role="menu"]').first().waitFor({ timeout: 5000 })
+      await page.screenshot({ path: path.join(out, `more-${size}-${theme}-${lang}.png`) })
+      await page.keyboard.press('Escape')
+    }
 
     if (size === 'desktop') railSeen[`${theme}-${lang}`] = await railMetrics(F, SEL.app)
 
@@ -234,6 +241,15 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     await page.waitForTimeout(500)
     check(ctx.calls.includes('list_entries'), `${tag} 第三方应用经端口发的工具调用没有送到：${ctx.calls}`)
     await page.screenshot({ path: path.join(out, `third-${size}-${theme}-${lang}.png`) })
+  })
+
+  at(`设置 · 插件 ${size}/${theme}/${lang}`)
+  await session(size, theme, lang, '/?settings=plugins&mock=1&apps=1', async (page, tag) => {
+    await page.waitForSelector(T('plugins-ready'), { state: 'attached', timeout: 60_000 })
+    await page.locator(`${T('plugins-tabs')} [role="tab"]`).nth(1).click()
+    await page.locator(T('plugins-group-app')).waitFor({ timeout: 10_000 })
+    check((await page.locator(`${T('plugins-group-app')} .pvo-app`).count()) >= 1, `${tag} 「已下载」里应用单独一组、行上有「应用」标`)
+    await page.screenshot({ path: path.join(out, `plugins-${size}-${theme}-${lang}.png`) })
   })
 
   if (size === 'desktop') {
