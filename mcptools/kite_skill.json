@@ -299,7 +299,7 @@
     {
       "id": "team-edition-install",
       "title": "内网团队版：取得离线包",
-      "body": "仅{{eco.rt.skill.cloud_only}}提供。先用 kite_get_team_bundle 取能下载的最新离线包版本和下载地址（要装指定版本就带 version；没有离线包的版本会回 team_bundle_unavailable）。下载不需要登录。按顺序核对：用 kite-relay-linux-amd64.sha256 核对验证程序；读 SHA256SUMS 得到分卷名，逐个下载并核对；把分卷按编号拼成 kite-team-<版本>.tar 后再核对整包；运行 kite-relay team-bundle verify，输出的版本必须等于要装的版本，不等或报错就停下，不要换别的来源。之后按包内 deployments/team/README.md 安装。席位与期限由{{eco.rt.skill.license_issuer}}的授权证书决定，证书向部署管理员索取，不要自己生成。 对 v0.39.0 起的包，可按安装手册用 kite-relay team-bundle fetch 自动核对分卷和签名并解出安装器。"
+      "body": "仅{{eco.rt.skill.cloud_only}}提供。先用团队离线包工具取能下载的最新离线包版本和下载地址（要装指定版本就带 version；没有离线包的版本会回 team_bundle_unavailable）。下载不需要登录。按顺序核对：用 kite-relay-linux-amd64.sha256 核对验证程序；读 SHA256SUMS 得到分卷名，逐个下载并核对；把分卷按编号拼成 kite-team-<版本>.tar 后再核对整包；运行 kite-relay team-bundle verify，输出的版本必须等于要装的版本，不等或报错就停下，不要换别的来源。之后按包内 deployments/team/README.md 安装。席位与期限由{{eco.rt.skill.license_issuer}}的授权证书决定，证书向部署管理员索取，不要自己生成。 对 v0.39.0 起的包，可按安装手册用 kite-relay team-bundle fetch 自动核对分卷和签名并解出安装器。"
     },
     {
       "id": "groups",
