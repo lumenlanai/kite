@@ -4568,13 +4568,7 @@ export interface OpsTerminal {
   name?: string
   joinable: boolean
 }
-export interface OpsResourceActionCall {
-  action: string
-  tool: string
-  risk: OpsRisk
-  label: string
-  arguments: unknown
-}
+export interface OpsResourceActionCall { action: string; tool: string; risk: OpsRisk; label: string; arguments: unknown }
 export interface OpsResource {
   terminal?: OpsTerminal
   publicAddresses?: string[]
@@ -4587,8 +4581,7 @@ export interface OpsResource {
   detail?: string
   deviceId?: string
   kiteManaged?: boolean
-  actions: OpsResourceAction[]
-  actionCalls?: OpsResourceActionCall[]
+  actions: OpsResourceAction[]; actionCalls?: OpsResourceActionCall[]
 }
 export interface OpsKindCount {
   kind: string
@@ -4674,104 +4667,6 @@ export interface OpsCallView {
 export interface OpsCallsPage { calls: OpsCallView[]; next?: string }
 /** 释放前清单：三组资源 + 本月已花（POST /v1/servers/:id/release 前的 GET release-preview）。 */
 export interface OpsReleasePreview extends OpsPreview { monthToDate?: Money; serverName: string; provider: LocalText }
-
-// ── 应用（/v1/apps/*，v0.51 D-APP1 v2 §3.3 / §3.6）：与 Go 一侧 wire/apps.go 逐字段对齐 ──────────────
-
-export interface AppViewTicket {
-  url: string
-  expiresAt: string
-  sha256: string
-  version: string
-}
-export interface AppCallRequest {
-  view: string
-  name: string
-  arguments: unknown
-  idempotencyKey: string
-}
-export interface AppCallReply {
-  status: 'done' | 'needs_confirmation' | 'failed'
-  result?: unknown
-  callId?: string
-  decision?: OpsNeedsConfirmation
-  code?: string
-}
-export interface OpsNeedsConfirmation {
-  status: 'needs_confirmation'
-  callId: string
-  decisionIds: string[]
-  preview?: OpsPreview
-}
-export interface AppStateView {
-  state: unknown | null
-  maxBytes: number
-}
-export interface AddonPackedView {
-  file: string
-  sha256: string
-  bytes: number
-}
-export interface AppNavPrefs {
-  order: string[]
-  hidden: string[]
-  home: string
-}
-
-export const APP_ERROR_CODES = {
-  callRejected: 'ops_call_rejected',
-  decisionDeferred: 'decision_deferred',
-  toolUndeclared: 'app_tool_undeclared',
-  notAllowed: 'app_not_allowed',
-  opsNotAllowed: 'ops_not_allowed',
-  unavailable: 'app_unavailable',
-  busy: 'app_busy',
-  callExpired: 'ops_call_expired',
-  toolFailed: 'mcp_tool_failed',
-  callInProgress: 'app_call_in_progress',
-  rateLimited: 'app_rate_limited',
-  notFound: 'app_not_found',
-  disabled: 'app_disabled',
-  viewUnavailable: 'app_view_unavailable',
-  machineOffline: 'app_machine_offline',
-  machineUpdateRequired: 'app_machine_update_required',
-  packageMissing: 'app_package_missing',
-  stateTooLarge: 'app_state_too_large',
-  stateRateLimited: 'app_state_rate_limited',
-  callNotFound: 'app_call_not_found',
-  storeDown: 'app_store_down',
-  left: 'app_left',
-  noResponse: 'app_no_response',
-} as const
-export type AppErrorCode = (typeof APP_ERROR_CODES)[keyof typeof APP_ERROR_CODES]
-
-export const APP_RPC_CODES = {
-  callRejected: -32001,
-  deferred: -32002,
-  toolUndeclared: -32003,
-  notAllowed: -32004,
-  unavailable: -32005,
-  busy: -32006,
-  callExpired: -32007,
-  toolFailed: -32008,
-  callInProgress: -32009,
-  rateLimited: -32010,
-} as const
-
-export const APP_RPC_METHODS = {
-  initialize: 'ui/initialize',
-  initialized: 'ui/notifications/initialized',
-  toolsCall: 'tools/call',
-  toolsList: 'tools/list',
-  sizeChanged: 'ui/notifications/size-changed',
-  hostContextChanged: 'ui/notifications/host-context-changed',
-  openLink: 'ui/open-link',
-  setViewState: 'ui/set-view-state',
-  logMessage: 'notifications/message',
-  navigate: 'kite/navigate',
-  hostOpen: 'kite/host.open',
-  port: 'kite/port',
-} as const
-
 // ── 群聊：relay → web 的 group.event 与群聊接口返回的视图。字段与 contracts/group-wire-v1.json 逐一对应（dsrContract.test.ts 比对）。──
 export type GroupEventKind = 'group' | 'member' | 'topic' | 'message' | 'file' | 'removed'
 export type GroupTopicState = 'discussing' | 'paused' | 'ending' | 'ended'
