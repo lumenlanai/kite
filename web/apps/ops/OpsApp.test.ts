@@ -177,6 +177,7 @@ it('主卡片在原说明行提供选择凭据和更换凭据的入口；需要�
   h.catalog = [entry('aliyun', '阿里云', ['health', 'resources'])]
   h.conns = [conn('aliyun', '阿里云', { health: 'partial', healthCode: 'mcp_upstream_denied', resources: { status: 'unreachable', code: 'mcp_upstream_denied', total: 0, rows: [], fetchedAt: '' } })]
   h.replies.kite_list_ops_resources = () => emptyPage // 重试读回来了
+  h.opens.splice(0)
   const partial = await mountPage()
   await pick(partial, 'aliyun')
   expect(partial.get('[data-testid="ops-health-line"]').text()).toBe('账号可连接，暂时无法读取此地区的资源。 重试')

@@ -179,6 +179,8 @@ it('智能体建议的凭据：带着编号核对一次，还可用就在行里�
   // 只核对、没连上就关掉：不发 connected / refresh（应用那边回 changed:false），待接入的连接被丢弃
   await click(document.querySelector('.acd-h .acd-x:last-child'))
   expect([w.emitted('connected'), w.emitted('refresh'), w.emitted('close')?.length]).toEqual([undefined, undefined, 1])
+  expect(opsApi.discard).toHaveBeenCalledWith('svc_pending')
+  vi.mocked(opsApi.discard).mockClear()
   w.unmount()
 
   document.body.innerHTML = ''

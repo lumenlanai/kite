@@ -222,7 +222,7 @@ function toFind() {
                   :data-testid="`plugins-row-${x.installId}`" :title="pname(x)" @click="emit('pick', x.installId)" @keydown.enter.self="emit('pick', x.installId)"
                 >
                   <PluginTile :name="pname(x)" :kind="x.kind" :icon-sha256="x.iconSha256" />
-                  <span class="pvo-txt"><b>{{ pname(x) }}</b><span class="pvo-sub">{{ subOf(x) }}</span></span>
+                  <span class="pvo-txt"><b>{{ pname(x) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span class="pvo-sub">{{ subOf(x) }}</span></span>
                   <button v-if="x.app && x.state !== 'disabled'" type="button" class="wb-btn" :data-testid="`plugins-row-open-${x.installId}`" @click.stop="openApp(x)">{{ pt('apps.open') }}</button>
                   <button
                     v-if="pluginMenu(x, noop, true).length" type="button" class="pvo-kebab" aria-haspopup="menu" :aria-expanded="rowMenu?.id === x.installId" :aria-label="pt('plugins.act.more')"

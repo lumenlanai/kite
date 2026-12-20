@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import { KButton, KFailed, KTable, KTag, type KTableColumn, type KTableRow } from '../../packages/kite-app-ui/src'
 import { RISK_KEY, opsTime } from './format'
 import { t, type MessageKey } from './i18n'
+import terminalIcon from './icons/terminal.svg'
 import { useOpsState } from './ops'
 import type { OpsCallView } from '../../src/wire/events'
 
@@ -50,7 +51,11 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
       <template #cell-detail="{ row }"><span class="k-dim">{{ row.detail }}</span></template>
       <template #cell-actions="{ row }">
         <span class="ops-acts">
-          <KButton v-if="ops.canTerminal(row)" size="sm" data-testid="ops-terminal" @click="ops.openTerminal(row)"><i v-if="ops.terminalCount(row)" class="ops-dot" aria-hidden="true"></i>{{ ops.terminalLabel(row) }}</KButton>
+          <KButton v-if="ops.canTerminal(row)" size="sm" class="ops-terminal" data-testid="ops-terminal" @click="ops.openTerminal(row)">
+            <i v-if="ops.terminalCount(row)" class="ops-dot" aria-hidden="true"></i>
+            <i v-else-if="row.terminal.state === 'ready'" class="ops-ticon" :style="{ '--src': `url(${terminalIcon})` }" aria-hidden="true"></i>
+            {{ ops.terminalLabel(row) }}
+          </KButton>
           <KButton
             v-for="a in row.actionCalls ?? []" :key="a.action + a.tool" size="sm" :class="{ 'ops-danger': a.risk === 'delete' }" :data-act="a.action" :disabled="!!ops.busy"
             @click="ops.runAction(row, a)"
@@ -83,7 +88,9 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
 
 <style scoped>
 .ops-tablebox { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; padding: 12px 16px 16px; }
-.ops-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--k-ok); vertical-align: 1px; }
+.ops-terminal { display: inline-flex; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; width: 96px; white-space: nowrap; }
+.ops-ticon { flex: none; width: 12px; height: 12px; background: currentColor; -webkit-mask: var(--src) center / contain no-repeat; mask: var(--src) center / contain no-repeat; }
+.ops-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--k-ok); }
 .ops-nm { font-weight: 600; }
 .ops-acts { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .ops-danger { color: var(--k-bad); }
