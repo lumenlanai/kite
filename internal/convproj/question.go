@@ -220,6 +220,24 @@ func (p *Projection) SetQuestionView(menuID, phase string, drive *wire.ConvDrive
 	return changed
 }
 
+// SetQuestionDismissible 改一张还开着的提问卡是否声明可讨论（仅在当前面板确实有 Chat 行时打开）。
+func (p *Projection) SetQuestionDismissible(menuID string, dismissible bool) bool {
+	p.mu.Lock()
+	changed := false
+	if p.opt.Vendor != VendorClaude {
+		dismissible = false
+	}
+	if cur := p.st.get(p.waitingID(menuID)); cur != nil && cur.WaitKind == wire.ConvWaitQuestion && cur.State == wire.ConvWaitOpen {
+		it := *cur
+		it.Dismissible = dismissible
+		changed = p.st.put(it)
+	}
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+	return changed
+}
+
 // NoteQuestionSubmitted 记下一次被受理的提交（来源与答案）：记录到达时据此写 answeredVia，并做一致性核对。
 func (p *Projection) NoteQuestionSubmitted(menuID, via string, answers []wire.ConvAnswerPick) {
 	p.mu.Lock()

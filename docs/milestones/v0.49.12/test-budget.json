@@ -1,0 +1,6 @@
+{
+  "baseline": "e64fe92c10134a9f0e250c6f4ae490c32f555186",
+  "lanes": {
+    "DSH-LOAD": {"newFunctions": 0, "netTestLines": 32, "maxNetTestLines": 200, "reason": "ACP 会话已入库时，网页向电脑要尾巴只回入库位置之后的条目：在已有的 ACP 入库用例里经 relay 转来的取快照请求断言回的是尾巴、条目都在入库位置之后"}
+  }
+}
