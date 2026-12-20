@@ -299,8 +299,7 @@ func (a *App) recordsForAttempt(machineID string, attempt *upgradeAttempt) []Ses
 }
 
 func (a *App) sendUpgradeShutdownFrames(machineID string, records []Session) {
-	hello, ok := a.upgradeScheduler.candidate(machineID)
-	if !ok || !wire.HasCap(hello.Caps, wire.CapSessionUpgradeShutdown) {
+	if _, ok := a.upgradeScheduler.candidate(machineID); !ok {
 		return
 	}
 	for _, s := range records {
@@ -329,8 +328,7 @@ func (a *App) noteSessionStartedDuringShutdown(machineID, sessionID, runID strin
 	if len(records) != attempt.ListSize {
 		return
 	}
-	hello, ok := a.upgradeScheduler.candidate(machineID)
-	if !ok || !wire.HasCap(hello.Caps, wire.CapSessionUpgradeShutdown) {
+	if _, ok := a.upgradeScheduler.candidate(machineID); !ok {
 		return
 	}
 	for _, s := range records {
@@ -719,10 +717,6 @@ func upgradeResumeNoticeText(loc agenttext.Locale, record autoUpgradeResume, out
 }
 
 func (a *App) shutdownListSettled(machineID string, attempt *upgradeAttempt) bool {
-	hello, _ := a.upgradeScheduler.candidate(machineID)
-	if !wire.HasCap(hello.Caps, wire.CapSessionUpgradeShutdown) {
-		return true
-	}
 	for _, row := range a.recordsForAttempt(machineID, attempt) {
 		if row.Running && row.SuspendedAt == nil {
 			return false
