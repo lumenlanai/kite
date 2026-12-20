@@ -577,7 +577,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 			return addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
 				RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "app-c3-ops"}
 		}())
-		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", addonFixtureOptions{name: "ops", prefix: "ops",
+		serveSignedAddonFixture(t, app, "builtin", "1.0.1", "", addonFixtureOptions{name: "ops", prefix: "ops",
 			category: "ops", protocol: "1.1", servers: `{}`, tools: `{}`, app: builtinDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
 		builtinPreview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "ops"})
 		mcpCheck.NoError(t, err)
@@ -915,7 +915,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		app, router, _ := setupMCP(t)
 		view := []byte(`<!doctype html><html><body>ops</body></html>`)
 		appDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview"],"nav":{"default":"shown"}},"requires":[]`
-		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", addonFixtureOptions{name: "ops", prefix: "ops", category: "ops",
+		serveSignedAddonFixture(t, app, "builtin", "1.0.1", "", addonFixtureOptions{name: "ops", prefix: "ops", category: "ops",
 			protocol: "1.1", servers: `{}`, tools: `{}`, app: appDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
 		serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "opsfixture", prefix: "opsfixture",
 			category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`})

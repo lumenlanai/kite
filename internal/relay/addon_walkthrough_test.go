@@ -163,7 +163,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		})
 		mcpCheck.NoError(t, err)
 		awaitAddonActive(t, wapp, official.Plugin.InstallID)
-		serveSignedAddonFixture(t, wapp, "builtin", "1.0.0", "", addonFixtureOptions{name: "opsapp", prefix: "opsapp", category: "ops",
+		serveSignedAddonFixture(t, wapp, "builtin", "1.0.1", "", addonFixtureOptions{name: "opsapp", prefix: "opsapp", category: "ops",
 			protocol: "1.1", servers: `{}`, tools: `{}`, app: appDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
 		appPreview, err := wapp.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsapp"})
 		mcpCheck.NoError(t, err)

@@ -27,6 +27,23 @@ func (a *App) startAddonDefaults(actor string) {
 	if actor == "" || len(a.builtinDefaultAddons()) == 0 || !a.opsEnabled() || a.addons.db == nil {
 		return
 	}
+	defaults := a.builtinDefaultAddons()
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	if index == nil {
+		return
+	}
+	wanted := false
+	for _, builtin := range index.Builtin {
+		if slices.Contains(defaults, builtin.Name) {
+			wanted = true
+			break
+		}
+	}
+	if !wanted {
+		return
+	}
 	if _, running := a.addons.defaultLoads.LoadOrStore(actor, struct{}{}); running {
 		return
 	}

@@ -333,7 +333,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		mcpCheck.Equal(t, "plugin_app_uses_forbidden", mcpFailureCode(err))
 		serveSignedAddonFixture(t, app, "official", "1.1.0", "", addonFixtureOptions{prefix: "relcal", protocol: "1.1",
 			servers: `{}`, app: appDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": goodView},
-			tools: `{"read":{"risk":"read","label":{"zh":"读","en":"Read"}}}`})
+			tools: `{}`})
 		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "mosaic"})
 		mcpCheck.NoError(t, err)
 		mcpCheck.True(t, preview.Listing.App)

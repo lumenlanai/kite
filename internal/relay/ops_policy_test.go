@@ -389,7 +389,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		savedTransport := app.mcp.upstream.outbound.client.Transport
 		view := []byte(`<!doctype html><html><body>ops</body></html>`)
 		decl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview","kite:kite_set_ops_policy"],"nav":{"default":"shown"}},"requires":[]`
-		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", addonFixtureOptions{name: "opsapp", prefix: "opsapp", category: "ops",
+		serveSignedAddonFixture(t, app, "builtin", "1.0.1", "", addonFixtureOptions{name: "opsapp", prefix: "opsapp", category: "ops",
 			protocol: "1.1", servers: `{}`, tools: `{}`, app: decl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
 		builtinPreview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsapp"})
 		mcpCheck.NoError(t, err)
