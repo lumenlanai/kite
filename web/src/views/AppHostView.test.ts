@@ -27,6 +27,8 @@ const settle = async (cond: () => unknown) => {
   while (!cond() && performance.now() - t0 < 3000) await new Promise<void>((r) => setImmediate(r))
   expect(cond()).toBeTruthy()
 }
+// 等确认卡进入可点状态：计时用假时钟，每次推进一小步，直到卡上标出已生效（卡上的计时是挂载之后才起的）。
+const arm = () => settle(() => { vi.advanceTimersByTime(100); return document.querySelector('.ac-card')?.getAttribute('data-armed') === 'true' })
 const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
 
 let pinia: Pinia
@@ -92,7 +94,7 @@ describe('应用宿主', () => {
     seeCard()
     app.call(10)
     await settle(() => q('app-confirm'))
-    vi.advanceTimersByTime(500)
+    await arm()
     q('dc-approve')!.click()
     expect((await app.reply(10)).result).toEqual({ structuredContent: { ok: true } })
     expect(api.call.mock.calls[0][1]).toMatchObject({ view: 'main', name: 'kite_get_ops_overview', idempotencyKey: expect.stringMatching(/^app:[0-9a-f]{56}$/) })
@@ -101,7 +103,7 @@ describe('应用宿主', () => {
     api.getCall.mockResolvedValue({ status: 'failed', code: 'ops_call_rejected' })
     app.call(11)
     await settle(() => q('app-confirm'))
-    vi.advanceTimersByTime(500)
+    await arm()
     q('dc-approve')!.click()
     expect((await app.reply(11)).error?.code).toBe(-32001)
 
