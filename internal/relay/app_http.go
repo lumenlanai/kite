@@ -142,7 +142,11 @@ func (a *App) appViewRecord(install addonInstall, name string) (appViewRecord, b
 
 func (a *App) appViewBody(ctx context.Context, install addonInstall, record appViewRecord) ([]byte, error) {
 	if addonLocalMachine(install.Origin) != "" {
-		return a.localAddonView(ctx, install, record.File, record.Sha256)
+		body, err := a.localAddonView(ctx, install, record.File, record.Sha256)
+		if err == nil {
+			_ = putUIViewsTx(ctx, a.addons.db, map[string][]byte{record.File: body}, mcpNow())
+		}
+		return body, err
 	}
 	body, err := a.addons.getUIView(ctx, record.Sha256)
 	if err != nil {
