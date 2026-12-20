@@ -495,7 +495,8 @@ func (a *App) testOpsConnection(c *gin.Context) {
 	if !ok {
 		return
 	}
-	value, err := a.opsTestConnection(c.Request.Context(), actor, c.Param("serviceId"))
+	who := mcpCaller{member: actor, attended: true, via: "web"}
+	value, err := a.opsTestConnection(c.Request.Context(), &who, actor, c.Param("serviceId"))
 	writeOpsReply(c, value, err)
 }
 
@@ -667,7 +668,7 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		if decodeActionArguments(raw, &input) != nil || input.ServiceID == "" {
 			return nil, bad
 		}
-		return a.opsTestConnection(ctx, who.member, input.ServiceID)
+		return a.opsTestConnection(ctx, &who, who.member, input.ServiceID)
 	case sessiontools.ListPluginCards:
 		var input struct {
 			InstallID string `json:"installId"`

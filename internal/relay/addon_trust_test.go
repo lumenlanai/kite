@@ -128,7 +128,8 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	var prepare wire.AddonPrepare
 	mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
 	app.recordAddonPrepareReady("m-mcp-fixture", daemon, wire.AddonReady{InstallID: id, Version: "1.0.0", PrepareID: prepare.PrepareID,
-		Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{}},{"name":"unrated","inputSchema":{}}]}`)}})
+		PackageSha256: prepare.Artifact.SHA256,
+		Tools:         map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{}},{"name":"unrated","inputSchema":{}}]}`)}})
 	awaitAddonActive(t, app, id)
 	t.Run("C26 signed icon and preloaded package", func(t *testing.T) {
 		signedClient := app.addonDownload()

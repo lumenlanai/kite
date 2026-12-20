@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -92,4 +94,23 @@ func TestAppViewSandbox(t *testing.T) {
 	read := alice.Request(http.MethodGet, statePath, nil)
 	mcpCheck.NoError(t, json.Unmarshal(read.Body.Bytes(), &stored))
 	mcpCheck.Contains(t, string(stored.State), `"kept":true`)
+	ticketReq := alice.Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+	mcpCheck.Equal(t, http.StatusOK, ticketReq.Code, ticketReq.Body.String())
+	mcpCheck.NoError(t, json.Unmarshal(ticketReq.Body.Bytes(), &ticket))
+	mcpCheck.NoError(t, app.addons.putRevocation(t.Context(), addonRevocation{Name: "calapp", Version: "1.0.0", Reason: json.RawMessage(`null`), SeenAtMS: mcpNow()}))
+	defer func() {
+		_, _ = app.addons.db.Exec("DELETE FROM addon_revocations WHERE name='calapp' AND version='1.0.0'")
+	}()
+	mcpCheck.Equal(t, http.StatusNotFound, guest.Request(http.MethodGet, ticket.URL, nil).Code, "revoked ticket")
+	revokedOpen := alice.Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+	mcpCheck.Equal(t, http.StatusConflict, revokedOpen.Code)
+	mcpCheck.Contains(t, revokedOpen.Body.String(), wire.AppErrDisabled)
+	revokedCall := alice.Request(http.MethodPost, "/v1/apps/"+id+"/calls", wire.AppCallRequest{View: "main", Name: "calapp_read", Arguments: json.RawMessage(`{}`), IdempotencyKey: "revoked-call"})
+	var revokedReply wire.AppCallReply
+	mcpCheck.NoError(t, json.Unmarshal(revokedCall.Body.Bytes(), &revokedReply))
+	mcpCheck.Equal(t, "failed", revokedReply.Status)
+	mcpCheck.Equal(t, wire.AppErrUnavailable, revokedReply.Code)
+	if err := app.addons.putAppState(t.Context(), "user-alice", "ad_missing", "main", json.RawMessage(`{}`), time.Now()); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("state write after uninstall: %v", err)
+	}
 }

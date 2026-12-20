@@ -3,6 +3,9 @@ package devhost
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"io"
@@ -12,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/lumenlanai/kite/pluginsdk/manifest"
@@ -31,7 +35,13 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 	if err != nil || !ip.IsLoopback() || plugin == nil {
 		return errors.New("a loopback address and plugin server are required")
 	}
-	views, entry := devHostViews()
+	views, entry, rules := devHostViews()
+	tokenBytes := make([]byte, 16)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return err
+	}
+	confirmToken := hex.EncodeToString(tokenBytes)
+	confirmJSON, _ := json.Marshal(rules.confirm)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/app/" {
@@ -40,7 +50,9 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = devHostPage.Execute(w, map[string]any{"Entry": entry})
+		_ = devHostPage.Execute(w, map[string]any{
+			"Entry": entry, "ConfirmTools": template.JS(confirmJSON), "ConfirmToken": confirmToken,
+		})
 	})
 	mux.HandleFunc("GET /app/view/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
@@ -76,10 +88,30 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 			http.Error(w, "Unable to read request", http.StatusBadRequest)
 			return
 		}
+		var request struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(body, &request) == nil && request.Method == "tools/call" {
+			if !rules.allowed[request.Params.Name] {
+				writeDevHostRPCError(w, request.ID, -32003, "app_tool_undeclared", "app_tool_undeclared")
+				return
+			}
+			if rules.confirm[request.Params.Name] && r.Header.Get("X-Kite-Devhost-Confirm") != confirmToken {
+				writeDevHostRPCError(w, request.ID, -32001, "Rejected", "ops_call_rejected")
+				return
+			}
+		}
 		response := plugin.Handle(r.Context(), body)
 		if response == nil {
 			w.WriteHeader(http.StatusAccepted)
 			return
+		}
+		if request.Method == "tools/list" {
+			response = filterDevHostTools(response, rules.allowed)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(response)
@@ -103,16 +135,22 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 	return nil
 }
 
-func devHostViews() (map[string][]byte, string) {
+type devHostRules struct {
+	allowed map[string]bool
+	confirm map[string]bool
+}
+
+func devHostViews() (map[string][]byte, string, devHostRules) {
 	views := make(map[string][]byte)
 	entry := ""
+	rules := devHostRules{allowed: make(map[string]bool), confirm: make(map[string]bool)}
 	root, err := os.Getwd()
 	if err != nil {
-		return views, entry
+		return views, entry, rules
 	}
 	pluginJSON, err := os.ReadFile(filepath.Join(root, "plugin.json"))
 	if err != nil {
-		return views, entry
+		return views, entry, rules
 	}
 	mcpJSON, _ := os.ReadFile(filepath.Join(root, "mcp.json"))
 	if len(mcpJSON) == 0 {
@@ -120,9 +158,30 @@ func devHostViews() (map[string][]byte, string) {
 	}
 	m, err := manifest.Parse(pluginJSON, mcpJSON)
 	if err != nil || m.App == nil {
-		return views, entry
+		return views, entry, rules
 	}
 	entry = m.App.Entry
+	for _, selector := range m.App.Uses {
+		switch {
+		case selector == "self:*":
+			for name, definition := range m.Tools {
+				if !definition.Internal {
+					rules.allowed[name] = true
+				}
+			}
+		case strings.HasPrefix(selector, "kite:"), strings.HasPrefix(selector, "category:"):
+		default:
+			if definition, ok := m.Tools[selector]; ok && !definition.Internal {
+				rules.allowed[selector] = true
+			}
+		}
+	}
+	for name := range rules.allowed {
+		definition := m.Tools[name]
+		if definition.ConfirmWrite || definition.Risk != "read" {
+			rules.confirm[name] = true
+		}
+	}
 	for _, view := range m.App.Views {
 		clean := filepath.Clean(filepath.FromSlash(view.File))
 		if !filepath.IsLocal(clean) {
@@ -134,7 +193,65 @@ func devHostViews() (map[string][]byte, string) {
 		}
 		views[view.Name] = body
 	}
-	return views, entry
+	return views, entry, rules
+}
+
+func writeDevHostRPCError(w http.ResponseWriter, id json.RawMessage, code int, message, problem string) {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": id,
+		"error": map[string]any{"code": code, "message": message, "data": map[string]string{"code": problem}},
+	})
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+}
+
+func filterDevHostTools(response []byte, allowed map[string]bool) []byte {
+	var message map[string]json.RawMessage
+	if json.Unmarshal(response, &message) != nil {
+		return response
+	}
+	rawResult, ok := message["result"]
+	if !ok {
+		return response
+	}
+	var result map[string]json.RawMessage
+	if json.Unmarshal(rawResult, &result) != nil {
+		return response
+	}
+	rawTools, ok := result["tools"]
+	if !ok {
+		return response
+	}
+	var tools []json.RawMessage
+	if json.Unmarshal(rawTools, &tools) != nil {
+		return response
+	}
+	filtered := make([]json.RawMessage, 0, len(tools))
+	for _, raw := range tools {
+		var item struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(raw, &item) == nil && allowed[item.Name] {
+			filtered = append(filtered, raw)
+		}
+	}
+	encodedTools, err := json.Marshal(filtered)
+	if err != nil {
+		return response
+	}
+	result["tools"] = encodedTools
+	message["result"], err = json.Marshal(result)
+	if err != nil {
+		return response
+	}
+	filteredResponse, err := json.Marshal(message)
+	if err != nil {
+		return response
+	}
+	return filteredResponse
 }
 
 func setDevHostViewHeaders(w http.ResponseWriter) {
@@ -165,6 +282,8 @@ button{font:inherit;padding:4px 10px;border:1px solid var(--k-border);border-rad
 <button id="theme" type="button">切换主题 / Theme</button></header>
 <iframe id="app" sandbox="allow-scripts" src="/app/view/{{.Entry}}"></iframe>
 <script>
+const confirmTools = {{.ConfirmTools}};
+const confirmToken = '{{.ConfirmToken}}';
 const frame = document.getElementById('app');
 const status = document.getElementById('status');
 let loads = 0, initialized = false, port = null, nextId = 1;
@@ -236,8 +355,10 @@ function context() {
 function sendPort(msg) { if (port) port.postMessage(msg); }
 function rpcResult(id, result) { sendPort({ jsonrpc: '2.0', id, result }); }
 function rpcError(id, code, message, data) { sendPort({ jsonrpc: '2.0', id, error: { code, message, data } }); }
-async function mcp(method, params) {
-  const res = await fetch('/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+async function mcp(method, params, confirmed) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (confirmed) headers['X-Kite-Devhost-Confirm'] = confirmToken;
+  const res = await fetch('/mcp', { method: 'POST', headers,
     body: JSON.stringify({ jsonrpc: '2.0', id: nextId++, method, params }) });
   const text = await res.text();
   if (!text) return { result: {} };
@@ -252,11 +373,12 @@ function handlePort(event) {
     mcp('tools/list', {}).then(r => rpcResult(msg.id, r)).catch(e => rpcError(msg.id, -32603, 'tools/list failed', e));
   } else if (msg.method === 'tools/call') {
     const p = msg.params || {};
-    mcp('tools/call', { name: p.name, arguments: p.arguments || {} }).then(r => {
-      const sc = r && r.structuredContent;
-      if (sc && sc.status === 'needs_confirmation') {
-        if (!window.confirm('Allow this action?')) { rpcError(msg.id, -32001, 'Rejected', { code: 'ops_call_rejected' }); return; }
-      }
+    let confirmed = false;
+    if (confirmTools[p.name]) {
+      if (!window.confirm('Allow this action?')) { rpcError(msg.id, -32001, 'Rejected', { code: 'ops_call_rejected' }); return; }
+      confirmed = true;
+    }
+    mcp('tools/call', { name: p.name, arguments: p.arguments || {} }, confirmed).then(r => {
       rpcResult(msg.id, r);
     }).catch(e => rpcError(msg.id, -32008, 'Tool failed', { code: 'mcp_tool_failed', error: e }));
   } else if (msg.method === 'ui/open-link') {
@@ -281,7 +403,6 @@ function handlePort(event) {
     console.debug('app:', msg.params);
   } else if (msg.method === 'kite/host.open') {
     rpcError(msg.id, -32004, 'app_not_allowed', { code: 'app_not_allowed' });
-  } else if (msg.method === 'tools/call' || msg.method === 'tools/list') {
   } else if (msg.id !== undefined) {
     rpcError(msg.id, -32601, 'Method not found');
   }

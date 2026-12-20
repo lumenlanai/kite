@@ -127,7 +127,7 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 		if who.delegated {
 			entry = "delegated"
 		}
-		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en,
+		result, denied, _ := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en,
 			via: who.via, asker: who.asker, compatEntry: entry}, machine, who.session, raw)
 		if denied != nil {
 			return gin.H{"content": []gin.H{{"type": "text", "text": denied.Next}}, "isError": true, "structuredContent": denied}, nil

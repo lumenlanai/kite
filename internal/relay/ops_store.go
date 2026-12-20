@@ -136,21 +136,46 @@ func opsTimestamp(ms int64) sql.NullInt64 { return sql.NullInt64{Int64: ms, Vali
 
 func (s opsCallStore) exactCall(ctx context.Context, call opsCall) (opsCall, error) {
 	return scanOpsCall(s.db.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key=?
-		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey))
+		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key=? AND app_install_id=?
+		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey, call.AppInstallID))
 }
 
 // byIdem finds the row for one idempotency key, settled or not.
 func (s opsCallStore) byIdem(ctx context.Context, call opsCall) (opsCall, error) {
+	if call.AppInstallID != "" {
+		return s.appCallByKey(ctx, call)
+	}
 	return s.exactCall(ctx, call)
 }
 
+// appCallByKey is the application idempotency scope: account, initiating
+// installation and a non-empty key. It deliberately ignores tool and arguments
+// so the same key with a different payload is detected instead of opening a
+// second call.
+func (s opsCallStore) appCallByKey(ctx context.Context, call opsCall) (opsCall, error) {
+	return scanOpsCall(s.db.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
+		WHERE member=? AND app_install_id=? AND idem_key=?
+		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.Member, call.AppInstallID, call.IdemKey))
+}
+
+func appCallByKeyTx(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, error) {
+	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
+		WHERE member=? AND app_install_id=? AND idem_key=?
+		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.Member, call.AppInstallID, call.IdemKey))
+}
+
+func opsAppCallMatches(existing, call opsCall) bool {
+	return existing.ServiceID == call.ServiceID && existing.Tool == call.Tool && existing.ArgsSHA == call.ArgsSHA
+}
+
 // opsEquivalentCall answers a replay of the same key with its call, settled or
-// not. A different key only joins a call still in flight: a settled call is
-// never handed back as the result of a new request.
+// not for non-application sources. A different key only joins a call still in
+// flight: a settled call is never handed back as the result of a new request.
+// Application calls never join cards across keys and never share cards with
+// agent or web calls, so this query excludes application rows.
 func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, error) {
 	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL
+		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL AND app_install_id=''
 		AND (idem_key=? OR (created_at_ms>=? AND status IN ('awaiting_confirmation','confirmed','running')
 			AND (tool<>'kite.set_policy' OR status='awaiting_confirmation')))
 		ORDER BY (idem_key=?) DESC, created_at_ms DESC, id DESC LIMIT 1`,
@@ -161,9 +186,9 @@ func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, 
 func (s opsCallStore) priorUnknown(ctx context.Context, call opsCall) (bool, error) {
 	var found bool
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT status='unknown' FROM ops_calls
-		WHERE service_id=? AND member=? AND tool=? AND args_sha=?
+		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND app_install_id=?
 		ORDER BY created_at_ms DESC, id DESC LIMIT 1), FALSE)`,
-		call.ServiceID, call.Member, call.Tool, call.ArgsSHA).Scan(&found)
+		call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.AppInstallID).Scan(&found)
 	return found, err
 }
 

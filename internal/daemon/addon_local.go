@@ -110,6 +110,14 @@ func (l *RelayLink) runAddonPack(h *daemonAddonHost, gen uint64, req wire.AddonP
 	l.replyAddonPacked(gen, packed)
 }
 
+func validAddonDigest(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
 func packLocalFolderOrZip(rawPath string) (localPackResult, error) {
 	if !filepath.IsAbs(rawPath) {
 		return localPackResult{}, localPackProblem{code: "unreadable"}
@@ -118,7 +126,20 @@ func packLocalFolderOrZip(rawPath string) (localPackResult, error) {
 	if len(clean) > 400 {
 		return localPackResult{}, localPackProblem{code: "unreadable"}
 	}
-	info, err := os.Lstat(clean)
+	base := filepath.Base(clean)
+	parent := filepath.Dir(clean)
+	if base == "." || base == string(filepath.Separator) || base == "" {
+		return localPackResult{}, localPackProblem{code: "not_plugin"}
+	}
+	parentRoot, err := os.OpenRoot(parent)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return localPackResult{}, localPackProblem{code: "not_found"}
+		}
+		return localPackResult{}, localPackProblem{code: "unreadable"}
+	}
+	defer parentRoot.Close()
+	info, err := parentRoot.Lstat(base)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return localPackResult{}, localPackProblem{code: "not_found"}
@@ -132,8 +153,13 @@ func packLocalFolderOrZip(rawPath string) (localPackResult, error) {
 		if info.Size() > addonLocalMaxPackage {
 			return localPackResult{}, localPackProblem{code: "too_large"}
 		}
-		body, err := os.ReadFile(clean)
+		handle, err := parentRoot.Open(base)
 		if err != nil {
+			return localPackResult{}, localPackProblem{code: "unreadable"}
+		}
+		body, readErr := io.ReadAll(io.LimitReader(handle, addonLocalMaxPackage+1))
+		_ = handle.Close()
+		if readErr != nil {
 			return localPackResult{}, localPackProblem{code: "unreadable"}
 		}
 		if len(body) > addonLocalMaxPackage {
@@ -144,16 +170,20 @@ func packLocalFolderOrZip(rawPath string) (localPackResult, error) {
 	if !info.IsDir() {
 		return localPackResult{}, localPackProblem{code: "not_plugin"}
 	}
-	files, err := readLocalFolder(clean)
+	root, err := parentRoot.OpenRoot(base)
+	if err != nil {
+		return localPackResult{}, localPackProblem{code: "unreadable"}
+	}
+	defer root.Close()
+	files, err := readLocalFolder(root)
 	if err != nil {
 		return localPackResult{}, err
 	}
 	return packLocalFiles(files)
 }
 
-func readLocalFolder(root string) ([]localPackFile, error) {
-	rootPlugin := filepath.Join(root, "plugin.json")
-	rootInfo, err := os.Lstat(rootPlugin)
+func readLocalFolder(root *os.Root) ([]localPackFile, error) {
+	rootInfo, err := root.Lstat("plugin.json")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, localPackProblem{code: "not_plugin"}
@@ -168,16 +198,21 @@ func readLocalFolder(root string) ([]localPackFile, error) {
 	}
 	var files []localPackFile
 	total := int64(0)
-	var walk func(dir, rel string) error
-	walk = func(dir, rel string) error {
-		entries, err := os.ReadDir(dir)
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		dirHandle, err := root.Open(dir)
+		if err != nil {
+			return localPackProblem{code: "unreadable"}
+		}
+		entries, err := dirHandle.ReadDir(-1)
+		_ = dirHandle.Close()
 		if err != nil {
 			return localPackProblem{code: "unreadable"}
 		}
 		for _, entry := range entries {
 			name := entry.Name()
 			full := filepath.Join(dir, name)
-			info, err := entry.Info()
+			info, err := root.Lstat(full)
 			if err != nil {
 				return localPackProblem{code: "unreadable"}
 			}
@@ -188,11 +223,7 @@ func readLocalFolder(root string) ([]localPackFile, error) {
 				if name == ".git" {
 					continue
 				}
-				nextRel := name
-				if rel != "" {
-					nextRel = rel + "/" + name
-				}
-				if err := walk(full, nextRel); err != nil {
+				if err := walk(full); err != nil {
 					return err
 				}
 				continue
@@ -203,8 +234,13 @@ func readLocalFolder(root string) ([]localPackFile, error) {
 			if len(files) >= addonLocalMaxFiles {
 				return localPackProblem{code: "too_large"}
 			}
-			body, err := os.ReadFile(full)
+			handle, err := root.Open(full)
 			if err != nil {
+				return localPackProblem{code: "unreadable"}
+			}
+			body, readErr := io.ReadAll(io.LimitReader(handle, addonLocalMaxTotal-total+1))
+			_ = handle.Close()
+			if readErr != nil {
 				return localPackProblem{code: "unreadable"}
 			}
 			total += int64(len(body))
@@ -212,14 +248,14 @@ func readLocalFolder(root string) ([]localPackFile, error) {
 				return localPackProblem{code: "too_large"}
 			}
 			fileRel := name
-			if rel != "" {
-				fileRel = rel + "/" + name
+			if dir != "" && dir != "." {
+				fileRel = filepath.ToSlash(filepath.Join(dir, name))
 			}
 			files = append(files, localPackFile{path: fileRel, body: body, mode: info.Mode()})
 		}
 		return nil
 	}
-	if err := walk(root, ""); err != nil {
+	if err := walk("."); err != nil {
 		return nil, err
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
@@ -472,6 +508,18 @@ func (h *daemonAddonHost) pruneLocalPackages() {
 		return
 	}
 	keep := h.readLocalKeep()
+	h.mu.Lock()
+	for key := range h.packages {
+		if key.PackageSHA256 != "" {
+			keep[strings.ToLower(key.PackageSHA256)] = true
+		}
+	}
+	for key := range h.preparing {
+		if key.PackageSHA256 != "" {
+			keep[strings.ToLower(key.PackageSHA256)] = true
+		}
+	}
+	h.mu.Unlock()
 	type candidate struct {
 		name    string
 		modTime time.Time
@@ -506,9 +554,31 @@ func (h *daemonAddonHost) pruneLocalPackages() {
 }
 
 func (l *RelayLink) runAddonView(h *daemonAddonHost, gen uint64, req wire.AddonViewGet) {
-	dir := h.localDir()
-	archive, err := os.ReadFile(filepath.Join(dir, strings.ToLower(req.PkgSha256)+".zip"))
+	if !validAddonDigest(req.PkgSha256) || !validAddonDigest(req.Sha256) || !strings.HasPrefix(req.File, "com.lumenlan.kite/ui/") ||
+		!strings.HasSuffix(req.File, ".html") || !filepath.IsLocal(req.File) {
+		l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "file_missing"})
+		return
+	}
+	root, err := os.OpenRoot(h.localDir())
 	if err != nil {
+		l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "package_missing"})
+		return
+	}
+	defer root.Close()
+	name := strings.ToLower(req.PkgSha256) + ".zip"
+	info, err := root.Lstat(name)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > addonLocalMaxPackage {
+		l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "package_missing"})
+		return
+	}
+	handle, err := root.Open(name)
+	if err != nil {
+		l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "package_missing"})
+		return
+	}
+	archive, err := io.ReadAll(io.LimitReader(handle, addonLocalMaxPackage+1))
+	_ = handle.Close()
+	if err != nil || len(archive) > addonLocalMaxPackage {
 		l.replyAddonView(gen, wire.AddonView{ReqID: req.ReqID, Code: "package_missing"})
 		return
 	}

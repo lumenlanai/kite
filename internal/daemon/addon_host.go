@@ -144,7 +144,8 @@ func (l *RelayLink) handleAddonFrame(frame wire.Frame) {
 	case wire.TypeAddonPrepare:
 		var prepare wire.AddonPrepare
 		if frame.Decode(&prepare) != nil || !addonCoordinate(prepare.InstallID) || !addonCoordinate(prepare.Version) ||
-			prepare.PrepareID == "" || prepare.Name == "" || !addonhost.ValidManifestSHA256(prepare.ManifestSHA256) {
+			prepare.PrepareID == "" || prepare.Name == "" || !addonhost.ValidManifestSHA256(prepare.ManifestSHA256) ||
+			!validAddonDigest(prepare.Artifact.SHA256) {
 			return
 		}
 		job.prepare = &prepare
@@ -152,15 +153,16 @@ func (l *RelayLink) handleAddonFrame(frame wire.Frame) {
 	case wire.TypeAddonInvoke:
 		var invoke wire.AddonInvoke
 		if frame.Decode(&invoke) != nil || invoke.ReqID == "" || !addonCoordinate(invoke.InstallID) ||
-			!addonCoordinate(invoke.Version) || invoke.Server == "" || invoke.Tool == "" || invoke.TimeoutMs < 1 || invoke.TimeoutMs > 45000 ||
-			invoke.BudgetMs < 1 || invoke.BudgetMs > 60000 {
+			!addonCoordinate(invoke.Version) || !validAddonDigest(invoke.PackageSha256) || invoke.Server == "" || invoke.Tool == "" ||
+			invoke.TimeoutMs < 1 || invoke.TimeoutMs > 45000 || invoke.BudgetMs < 1 || invoke.BudgetMs > 60000 {
 			return
 		}
 		job.invoke = &invoke
 		job.deadline = time.Now().Add(time.Duration(invoke.BudgetMs) * time.Millisecond)
 	case wire.TypeAddonStop:
 		var stop wire.AddonStop
-		if frame.Decode(&stop) != nil || !addonCoordinate(stop.InstallID) || stop.Version != "" && !addonCoordinate(stop.Version) {
+		if frame.Decode(&stop) != nil || !addonCoordinate(stop.InstallID) || stop.Version != "" && !addonCoordinate(stop.Version) ||
+			stop.PackageSha256 != "" && !validAddonDigest(stop.PackageSha256) {
 			return
 		}
 		packages := h.stop(stop)
@@ -181,7 +183,7 @@ func (l *RelayLink) handleAddonFrame(frame wire.Frame) {
 		job.pack = &pack
 	case wire.TypeAddonViewGet:
 		var view wire.AddonViewGet
-		if frame.Decode(&view) != nil || view.ReqID == "" || len(view.PkgSha256) != 64 || len(view.Sha256) != 64 ||
+		if frame.Decode(&view) != nil || view.ReqID == "" || !validAddonDigest(view.PkgSha256) || !validAddonDigest(view.Sha256) ||
 			!strings.HasPrefix(view.File, "com.lumenlan.kite/ui/") || !strings.HasSuffix(view.File, ".html") ||
 			!filepath.IsLocal(view.File) {
 			return
@@ -204,9 +206,9 @@ func (l *RelayLink) handleAddonFrame(frame wire.Frame) {
 		case job.invoke != nil:
 			l.replyAddonResult(gen, wire.AddonResult{ReqID: job.invoke.ReqID, Code: "plugin_unavailable", RetryAfterSec: 1})
 		case job.pack != nil:
-			l.replyAddonPacked(gen, wire.AddonPacked{ReqID: job.pack.ReqID, Code: "unreadable"})
+			l.replyAddonPacked(gen, wire.AddonPacked{ReqID: job.pack.ReqID, Code: "busy"})
 		case job.view != nil:
-			l.replyAddonView(gen, wire.AddonView{ReqID: job.view.ReqID, Code: "file_missing"})
+			l.replyAddonView(gen, wire.AddonView{ReqID: job.view.ReqID, Code: "busy"})
 		}
 	}
 }
@@ -250,7 +252,7 @@ func (l *RelayLink) runAddonJobs(ctx context.Context, h *daemonAddonHost) {
 func (h *daemonAddonHost) registerPrepare(prep wire.AddonPrepare) *daemonAddonPreparation {
 	ctx, cancel := context.WithCancel(h.ctx)
 	pending := &daemonAddonPreparation{ctx: ctx, cancel: cancel, done: make(chan struct{})}
-	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
+	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version, PackageSHA256: strings.ToLower(prep.Artifact.SHA256)}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if previous := h.preparing[key]; previous != nil {
@@ -263,7 +265,7 @@ func (h *daemonAddonHost) registerPrepare(prep wire.AddonPrepare) *daemonAddonPr
 
 func (h *daemonAddonHost) finishPrepare(prep wire.AddonPrepare, pending *daemonAddonPreparation) {
 	pending.cancel()
-	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
+	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version, PackageSHA256: strings.ToLower(prep.Artifact.SHA256)}
 	h.mu.Lock()
 	if h.preparing[key] == pending {
 		delete(h.preparing, key)
@@ -296,26 +298,30 @@ func (h *daemonAddonHost) stop(stop wire.AddonStop) []daemonAddonPackage {
 	defer h.mu.Unlock()
 	var stopped []daemonAddonPackage
 	for key, pending := range h.preparing {
-		if key.InstallID == stop.InstallID && (stop.Version == "" || stop.Version == key.Version) {
+		if key.InstallID == stop.InstallID && (stop.Version == "" || stop.Version == key.Version) &&
+			(stop.PackageSha256 == "" || strings.EqualFold(stop.PackageSha256, key.PackageSHA256)) {
 			pending.cancel()
 		}
 	}
 	for key, pkg := range h.packages {
-		if key.InstallID == stop.InstallID && (stop.Version == "" || stop.Version == key.Version) {
+		if key.InstallID == stop.InstallID && (stop.Version == "" || stop.Version == key.Version) &&
+			(stop.PackageSha256 == "" || strings.EqualFold(stop.PackageSha256, key.PackageSHA256)) {
 			delete(h.packages, key)
 			stopped = append(stopped, pkg)
 		}
 	}
-	h.host.Stop(addonhost.Key{InstallID: stop.InstallID, Version: stop.Version})
+	h.host.Stop(addonhost.Key{InstallID: stop.InstallID, Version: stop.Version, PackageSHA256: strings.ToLower(stop.PackageSha256)})
 	return stopped
 }
 
 func (l *RelayLink) replyAddonReady(gen uint64, prep wire.AddonPrepare, tools map[string]json.RawMessage, resultErr error) {
 	typ := wire.TypeAddonReady
-	var result any = wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version, Tools: tools}
+	packageSha := strings.ToLower(prep.Artifact.SHA256)
+	var result any = wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version,
+		PackageSha256: packageSha, Tools: tools}
 	if resultErr != nil {
 		typ = wire.TypeAddonFailed
-		failed := wire.AddonFailed{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version}
+		failed := wire.AddonFailed{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version, PackageSha256: packageSha}
 		failed.Code, failed.RetryAfterSec = addonhost.PrepareFailure(resultErr)
 		result = failed
 	}
@@ -381,7 +387,7 @@ func (h *daemonAddonHost) inventory() wire.AddonInventory {
 		if len(inv.Held) == addonInventoryLimit {
 			break
 		}
-		inv.Held = append(inv.Held, wire.AddonHeld{InstallID: key.InstallID, Version: key.Version})
+		inv.Held = append(inv.Held, wire.AddonHeld{InstallID: key.InstallID, Version: key.Version, PackageSha256: key.PackageSHA256})
 	}
 	h.mu.Unlock()
 	entries, _ := os.ReadDir(filepath.Join(h.dir, "data"))
@@ -421,7 +427,7 @@ func (l *RelayLink) prepareAddonPackage(parent context.Context, h *daemonAddonHo
 	if err != nil {
 		return nil, &addonhost.CallError{Code: "plugin_package_mismatch"}
 	}
-	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
+	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version, PackageSHA256: strings.ToLower(prep.Artifact.SHA256)}
 	tools := make(map[string]json.RawMessage, len(specs))
 	for server, spec := range specs {
 		serverKey := key
@@ -455,8 +461,22 @@ func (l *RelayLink) fetchAddonPackage(ctx context.Context, prep wire.AddonPrepar
 		return nil, errors.New("invalid plugin package digest")
 	}
 	if strings.HasPrefix(prep.Artifact.URL, "kite-local:") {
-		dir := filepath.Join(l.addonHost.dir, "local")
-		body, err := os.ReadFile(filepath.Join(dir, strings.ToLower(prep.Artifact.SHA256)+".zip"))
+		root, err := os.OpenRoot(filepath.Join(l.addonHost.dir, "local"))
+		if err != nil {
+			return nil, errors.New("local plugin package unavailable")
+		}
+		defer root.Close()
+		name := strings.ToLower(prep.Artifact.SHA256) + ".zip"
+		info, err := root.Lstat(name)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > addonhost.PackageLimit {
+			return nil, errors.New("local plugin package unavailable")
+		}
+		handle, err := root.Open(name)
+		if err != nil {
+			return nil, errors.New("local plugin package unavailable")
+		}
+		body, err := io.ReadAll(io.LimitReader(handle, addonhost.PackageLimit+1))
+		_ = handle.Close()
 		if err != nil || len(body) > addonhost.PackageLimit {
 			return nil, errors.New("local plugin package unavailable")
 		}
@@ -529,7 +549,7 @@ func (l *RelayLink) invokeAddonPackage(ctx context.Context, h *daemonAddonHost, 
 		l.replyAddonResult(gen, result)
 		return
 	}
-	key := addonhost.Key{InstallID: invoke.InstallID, Version: invoke.Version}
+	key := addonhost.Key{InstallID: invoke.InstallID, Version: invoke.Version, PackageSHA256: strings.ToLower(invoke.PackageSha256)}
 	h.mu.Lock()
 	pkg := h.packages[key]
 	spec, found := pkg.specs[invoke.Server]

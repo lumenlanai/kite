@@ -235,6 +235,7 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 			if err == nil && json.Unmarshal(raw, &resources) != nil {
 				err = errMCPBadResponse
 			}
+			clearOpsActionCalls(resources.Rows)
 			resources.Code = ""
 			if err != nil {
 				if old.connection.Resources != nil {
@@ -472,6 +473,7 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 	if json.Unmarshal(result, &wrapped) != nil || json.Unmarshal(wrapped.Structured, &view) != nil {
 		return view, errMCPBadResponse
 	}
+	clearOpsActionCalls(view.Rows)
 	view.Code = ""
 	if err := a.linkOpsServers(ctx, member, id, view.Rows); err != nil {
 		return view, err
@@ -494,7 +496,7 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 	return view, nil
 }
 
-func (a *App) opsTestConnection(ctx context.Context, member, id string) (wire.OpsConnection, error) {
+func (a *App) opsTestConnection(ctx context.Context, who *mcpCaller, member, id string) (wire.OpsConnection, error) {
 	svc, binding, entry, err := a.visibleOpsConnection(ctx, member, id)
 	if err != nil {
 		return wire.OpsConnection{}, err
@@ -502,11 +504,20 @@ func (a *App) opsTestConnection(ctx context.Context, member, id string) (wire.Op
 	if !slices.Contains(entry.Provides, "health") {
 		return wire.OpsConnection{}, mcpFailure("mcp_tool_unknown", "")
 	}
+	if a.opsReadDenied(ctx, who, svc, "kite_test_ops_connection", nil) {
+		return wire.OpsConnection{}, mcpFailure("ops_not_allowed", "")
+	}
 	view := a.probeOpsConnection(ctx, member, svc, binding, entry, true)
 	if view.Health == "ok" {
 		a.settleOpsConnectCards(ctx, member, svc.CatalogID)
 	}
 	return view, nil
+}
+
+func clearOpsActionCalls(rows []wire.OpsResource) {
+	for i := range rows {
+		rows[i].ActionCalls = nil
+	}
 }
 
 func (a *App) opsResourceActionCalls(ctx context.Context, svc mcpService, rows []wire.OpsResource, member string) {
@@ -528,6 +539,7 @@ func (a *App) opsResourceActionCalls(ctx context.Context, svc mcpService, rows [
 	}
 	for i := range rows {
 		row := &rows[i]
+		row.ActionCalls = nil
 		var calls []wire.OpsResourceActionCall
 		if manifest.Protocol == "1.0" {
 			// compat: K1 (scripts/guards/transitions.md) — 1.0 ops plugins keep

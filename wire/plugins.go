@@ -226,16 +226,18 @@ type AddonPrepare struct {
 }
 
 type AddonReady struct {
-	InstallID string                     `json:"installId"`
-	PrepareID string                     `json:"prepareId"`
-	Version   string                     `json:"version"`
-	Tools     map[string]json.RawMessage `json:"tools"`
+	InstallID     string                     `json:"installId"`
+	PrepareID     string                     `json:"prepareId"`
+	Version       string                     `json:"version"`
+	PackageSha256 string                     `json:"packageSha256,omitempty"`
+	Tools         map[string]json.RawMessage `json:"tools"`
 }
 
 type AddonFailed struct {
 	InstallID     string `json:"installId"`
 	PrepareID     string `json:"prepareId"`
 	Version       string `json:"version"`
+	PackageSha256 string `json:"packageSha256,omitempty"`
 	Code          string `json:"code"`
 	RetryAfterSec int    `json:"retryAfterSec,omitempty"`
 }
@@ -250,6 +252,7 @@ type AddonInvoke struct {
 	ReqID             string                  `json:"reqId"`
 	InstallID         string                  `json:"installId"`
 	Version           string                  `json:"version"`
+	PackageSha256     string                  `json:"packageSha256,omitempty"`
 	Server            string                  `json:"server"`
 	Tool              string                  `json:"tool"`
 	Arguments         json.RawMessage         `json:"arguments"`
@@ -269,15 +272,17 @@ type AddonResult struct {
 }
 
 type AddonStop struct {
-	InstallID string `json:"installId"`
-	Version   string `json:"version,omitempty"`
-	Remove    bool   `json:"remove"`
+	InstallID     string `json:"installId"`
+	Version       string `json:"version,omitempty"`
+	PackageSha256 string `json:"packageSha256,omitempty"`
+	Remove        bool   `json:"remove"`
 }
 
 // AddonHeld is one package a host has prepared in memory.
 type AddonHeld struct {
-	InstallID string `json:"installId"`
-	Version   string `json:"version"`
+	InstallID     string `json:"installId"`
+	Version       string `json:"version"`
+	PackageSha256 string `json:"packageSha256,omitempty"`
 }
 
 // AddonInventory is what a host reports after it (re)connects: prepared

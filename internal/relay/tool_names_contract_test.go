@@ -184,11 +184,10 @@ func TestMCPToolNamesContract(t *testing.T) {
 	}
 	namePattern := regexp.MustCompile(`\bkite_[a-z][a-z0-9_]*\b`)
 	for _, section := range sessiontools.KiteSkill().Sections {
-		if section.ID != "plugins" && section.ID != "ops" && section.ID != "naming" {
-			continue
-		}
-		for _, name := range namePattern.FindAllString(section.Body, -1) {
-			mcpCheck.True(t, known[name], section.ID, name)
+		for _, text := range []string{section.Title, section.Body, section.TeamBody, section.PersonalBody, section.DaemonNote} {
+			for _, name := range namePattern.FindAllString(text, -1) {
+				mcpCheck.True(t, known[name], section.ID, name)
+			}
 		}
 	}
 }

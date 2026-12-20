@@ -78,6 +78,20 @@ func writeAppError(c *gin.Context, err error) {
 	c.JSON(status, body)
 }
 
+func (a *App) appInstallRevoked(ctx context.Context, install addonInstall) error {
+	if install.State == "revoked" {
+		return addonProblem{Code: "plugin_revoked", AvailableVersion: install.AvailableVersion.String}
+	}
+	revoked, err := a.addonReleaseRevoked(ctx, install.Name, install.Version)
+	if err != nil {
+		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
+	if revoked {
+		return addonProblem{Code: "plugin_revoked"}
+	}
+	return nil
+}
+
 func (a *App) appInstallFor(ctx context.Context, actor, installID string) (addonInstall, mcpService, *addon.Manifest, error) {
 	notFound := addonProblem{Code: wire.AppErrNotFound}
 	if a.addons.db == nil || installID == "" || strings.HasPrefix(installID, "mcp_") || strings.HasPrefix(installID, "skill_") {
@@ -194,6 +208,14 @@ func (a *App) postAppViewOpen(c *gin.Context) {
 		return
 	}
 	_ = service
+	if err := a.appInstallRevoked(ctx, install); err != nil {
+		var addonErr addonProblem
+		if errors.As(err, &addonErr) && addonErr.Code == "plugin_revoked" {
+			err = addonProblem{Code: wire.AppErrDisabled}
+		}
+		writeAppError(c, err)
+		return
+	}
 	if install.State == "disabled" {
 		writeAppError(c, addonProblem{Code: wire.AppErrDisabled})
 		return
@@ -234,7 +256,7 @@ func (a *App) httpAppView(c *gin.Context) {
 	body, hasBody := ticket.body, len(ticket.body) > 0
 	ctx := c.Request.Context()
 	install, _, manifest, err := a.appInstallFor(ctx, ticket.Owner, ticket.InstallID)
-	if err != nil || install.State == "disabled" {
+	if err != nil || install.State == "disabled" || a.appInstallRevoked(ctx, install) != nil {
 		c.JSON(http.StatusNotFound, gin.H{"code": wire.AppErrViewUnavailable})
 		return
 	}
@@ -296,7 +318,7 @@ func (a *App) postAppCall(c *gin.Context) {
 			return
 		}
 	}
-	if install.State != "active" {
+	if install.State != "active" || a.appInstallRevoked(ctx, install) != nil {
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrUnavailable})
 		return
 	}
@@ -330,11 +352,16 @@ func (a *App) postAppCall(c *gin.Context) {
 	}
 	callRaw, _ := json.Marshal(wire.MCPServicesCall{Name: target.tool.ExposedName, Arguments: args})
 	en := a.accountAgentLocale(actor) == agenttext.EN
-	raw, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{
+	raw, denied, confirmation := a.mcpServicesCall(ctx, mcpSessionIdentity{
 		member: actor, attended: true, en: en, via: "app", app: identity, idemKey: req.IdempotencyKey,
+		appTarget: &appDispatchTarget{serviceID: target.service.ID, installID: target.service.AddonInstallID, toolName: target.tool.Name},
 	}, "", "", callRaw)
 	if denied != nil {
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: appCallDeniedCode(denied)})
+		return
+	}
+	if confirmation != nil {
+		c.JSON(http.StatusOK, wire.AppCallReply{Status: "needs_confirmation", CallID: confirmation.CallID, Decision: confirmation})
 		return
 	}
 	c.JSON(http.StatusOK, appCallReplyFromRaw(raw))
@@ -345,20 +372,7 @@ func appCallReplyFromRaw(raw json.RawMessage) wire.AppCallReply {
 		Structured json.RawMessage `json:"structuredContent"`
 		IsError    bool            `json:"isError"`
 	}
-	if json.Unmarshal(raw, &envelope) == nil && len(envelope.Structured) > 0 {
-		var status struct {
-			Status string `json:"status"`
-		}
-		if json.Unmarshal(envelope.Structured, &status) == nil && status.Status == "needs_confirmation" {
-			var confirmation wire.OpsNeedsConfirmation
-			if json.Unmarshal(envelope.Structured, &confirmation) == nil {
-				return wire.AppCallReply{
-					Status: "needs_confirmation", CallID: confirmation.CallID, Decision: &confirmation,
-				}
-			}
-		}
-	}
-	if envelope.IsError {
+	if json.Unmarshal(raw, &envelope) == nil && envelope.IsError {
 		var failure struct {
 			Code string `json:"code"`
 		}
@@ -391,15 +405,8 @@ func (a *App) getAppCall(c *gin.Context) {
 	ids, _ := a.opsCalls().listDecisions(ctx, call.ID)
 	switch call.Status {
 	case "awaiting_confirmation":
-		var preview *wire.OpsPreview
-		var stored opsStoredPreview
-		if len(call.Preview) > 0 && json.Unmarshal(call.Preview, &stored) == nil {
-			preview = &stored.OpsPreview
-		}
-		confirmation := &wire.OpsNeedsConfirmation{
-			Status: "needs_confirmation", CallID: call.ID, DecisionIDs: ids, Preview: preview,
-		}
-		c.JSON(http.StatusOK, wire.AppCallReply{Status: "needs_confirmation", CallID: call.ID, Decision: confirmation})
+		confirmation := opsConfirmationForCall(call, ids)
+		c.JSON(http.StatusOK, wire.AppCallReply{Status: "needs_confirmation", CallID: call.ID, Decision: &confirmation})
 	case "confirmed", "running":
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrCallInProgress})
 	case "succeeded":
@@ -489,6 +496,10 @@ func (a *App) putAppState(c *gin.Context) {
 		return
 	}
 	if err := a.addons.putAppState(ctx, actor, install.ID, view, body, time.Now()); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeAppError(c, addonProblem{Code: wire.AppErrNotFound})
+			return
+		}
 		writeAppError(c, addonProblem{Code: wire.AppErrStoreDown})
 		return
 	}

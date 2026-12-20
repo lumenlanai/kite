@@ -594,7 +594,7 @@ func (install addonInstall) appViews() []appViewRecord {
 }
 
 // putUIViewsTx stores content-addressed view bodies in the installation transaction.
-func putUIViewsTx(ctx context.Context, tx *sql.Tx, bodies map[string][]byte, now int64) error {
+func putUIViewsTx(ctx context.Context, tx mcpSQLWriter, bodies map[string][]byte, now int64) error {
 	for file, body := range bodies {
 		sum := sha256.Sum256(body)
 		digest := hex.EncodeToString(sum[:])
@@ -666,11 +666,28 @@ func (s *addonStore) getAppState(ctx context.Context, owner, installID, view str
 	return json.RawMessage(body), nil
 }
 
+func lockAddonInstallForUpdate(ctx context.Context, tx *sql.Tx, id string) error {
+	var found string
+	return tx.QueryRowContext(ctx, "SELECT id FROM addon_installs WHERE id=? FOR UPDATE", id).Scan(&found)
+}
+
 func (s *addonStore) putAppState(ctx context.Context, owner, installID, view string, body json.RawMessage, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO addon_app_state (owner, install_id, view, body, bytes, updated_at_ms)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var id string
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM addon_installs WHERE id=? FOR UPDATE", installID).Scan(&id); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO addon_app_state (owner, install_id, view, body, bytes, updated_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE body=VALUES(body), bytes=VALUES(bytes), updated_at_ms=VALUES(updated_at_ms)`,
 		owner, installID, view, []byte(body), len(body), now.UnixMilli())
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *addonStore) localAddonPackages(ctx context.Context, machine string) ([]string, error) {

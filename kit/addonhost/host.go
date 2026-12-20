@@ -64,9 +64,10 @@ type Options struct {
 }
 
 type Key struct {
-	InstallID string
-	Version   string
-	Server    string
+	InstallID     string
+	Version       string
+	PackageSHA256 string
+	Server        string
 }
 
 type Spec struct {
@@ -316,6 +317,7 @@ func (h *Host) Stop(key Key) {
 	defer h.mu.Unlock()
 	for k, s := range h.slots {
 		if k.InstallID == key.InstallID && (key.Version == "" || key.Version == k.Version) &&
+			(key.PackageSHA256 == "" || key.PackageSHA256 == k.PackageSHA256) &&
 			(key.Server == "" || key.Server == k.Server) {
 			h.retireSlotLocked(k, s)
 			delete(h.slots, k)

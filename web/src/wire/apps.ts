@@ -1,4 +1,5 @@
-import type { OpsPreview } from './events'
+import type { LocalText, OpsConnection, OpsCredField, OpsPreview, OpsProvide, OpsToolView } from './events'
+import type { PluginOpsCatalogFields } from './plugins'
 
 export interface AppViewTicket {
   url: string
@@ -23,7 +24,7 @@ export interface OpsNeedsConfirmation {
   status: 'needs_confirmation'
   callId: string
   decisionIds: string[]
-  preview?: OpsPreview
+  preview: OpsPreview | null
 }
 export interface AppStateView {
   state: unknown | null
@@ -39,6 +40,21 @@ export interface AppNavPrefs {
   hidden: string[]
   home: string
 }
+
+export interface OpsCatalogEntry extends PluginOpsCatalogFields {
+  id: string
+  name: LocalText
+  blurb: LocalText
+  source: 'official' | 'kite'
+  authKind: string
+  fields: OpsCredField[]
+  provides: OpsProvide[]
+  tools: OpsToolView[]
+  help: LocalText
+  /** 能一键开云服务器的服务：连接时还要在保管应用里准备一份登录密钥对。 */
+  cloudServers?: boolean
+}
+export interface OpsOverview { connections: OpsConnection[]; catalog?: OpsCatalogEntry[] }
 
 export const APP_ERROR_CODES = {
   callRejected: 'ops_call_rejected',

@@ -163,6 +163,9 @@ func (a *App) packLocalAddon(ctx context.Context, actor, machineID, folder strin
 	defer timer.Stop()
 	select {
 	case packed := <-ch:
+		if packed.Code == "busy" {
+			return wire.AddonPacked{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+		}
 		if packed.Code != "" {
 			return wire.AddonPacked{}, addonProblem{Code: "plugin_local_unreadable", Reason: packed.Code}
 		}
@@ -215,6 +218,8 @@ func (a *App) localAddonView(ctx context.Context, install addonInstall, file, di
 				return nil, addonProblem{Code: wire.AppErrPackageMissing}
 			case "digest_mismatch":
 				return nil, addonProblem{Code: wire.AppErrViewUnavailable}
+			case "busy", "":
+				return nil, addonProblem{Code: wire.AppErrMachineOffline}
 			default:
 				return nil, addonProblem{Code: wire.AppErrMachineOffline}
 			}

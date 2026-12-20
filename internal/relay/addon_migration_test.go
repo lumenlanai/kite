@@ -672,7 +672,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Equal(t, "failed", read.Status)
 		mcpCheck.Len(t, read.ArgsCT, 0)
 
-		_, denied := app.mcpServicesCall(ctx, mcpSessionIdentity{member: member, via: "external", attended: true}, "", session,
+		_, denied, _ := app.mcpServicesCall(ctx, mcpSessionIdentity{member: member, via: "external", attended: true}, "", session,
 			json.RawMessage(`{"name":"mosaic_invalid"}`))
 		if denied == nil {
 			t.Fatal("expected invalid delegated arguments")

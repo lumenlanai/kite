@@ -272,8 +272,8 @@ func (a *App) saveOpsPolicy(ctx context.Context, svc mcpService, who mcpCaller, 
 		if key != "" {
 			call.IdemKey = opsDigest([]byte(key))
 			previous, err := scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-				WHERE service_id=? AND member=? AND tool=? AND idem_key=? LIMIT 1`,
-				svc.ID, who.member, opsPolicyTool, call.IdemKey))
+				WHERE service_id=? AND member=? AND tool=? AND idem_key=? AND app_install_id=? LIMIT 1`,
+				svc.ID, who.member, opsPolicyTool, call.IdemKey, call.AppInstallID))
 			switch {
 			case err == nil:
 				if previous.ArgsSHA != call.ArgsSHA {

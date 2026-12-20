@@ -13,6 +13,7 @@ import type {
   AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields, PluginOpsCatalogFields,
 } from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
+
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
 export interface TeamMemoryProposal {
@@ -4534,19 +4535,6 @@ export type OpsScope = 'user' | 'team' | 'org'
 
 export interface OpsCredField { key: string; label: LocalText; secret: boolean }
 export interface OpsToolView { name: string; label: LocalText; risk: OpsRisk }
-export interface OpsCatalogEntry extends PluginOpsCatalogFields {
-  id: string
-  name: LocalText
-  blurb: LocalText
-  source: 'official' | 'kite'
-  authKind: string
-  fields: OpsCredField[]
-  provides: OpsProvide[]
-  tools: OpsToolView[]
-  help: LocalText
-  /** 能一键开云服务器的服务：连接时还要在保管应用里准备一份登录密钥对。 */
-  cloudServers?: boolean
-}
 export interface OpsEgress { machineId: string; machineName: string; online: boolean }
 export interface OpsBillItem { label: string; amount: Money }
 export interface OpsBilling {
@@ -4580,7 +4568,8 @@ export interface OpsResource {
   detail?: string
   deviceId?: string
   kiteManaged?: boolean
-  actions: OpsResourceAction[]; actionCalls?: OpsResourceActionCall[]
+  actions: OpsResourceAction[]
+  actionCalls?: OpsResourceActionCall[]
 }
 export interface OpsKindCount {
   kind: string
@@ -4623,7 +4612,6 @@ export interface OpsConnection {
   resources?: OpsResources
   writeMode: OpsWriteMode
 }
-export interface OpsOverview { connections: OpsConnection[]; catalog?: OpsCatalogEntry[] }
 
 /** kind=automation：自动化在你不在时想做的事；name 是自动化名，botId / runId / runAt 指向那一次运行（卡上「看这次运行」）。 */
 export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite' | 'automation' | 'app'; name: string; sessionId?: string; actionId?: string; actionName?: string; botId?: string; runId?: string; runAt?: string; appName?: string }
@@ -4666,6 +4654,7 @@ export interface OpsCallView {
 export interface OpsCallsPage { calls: OpsCallView[]; next?: string }
 /** 释放前清单：三组资源 + 本月已花（POST /v1/servers/:id/release 前的 GET release-preview）。 */
 export interface OpsReleasePreview extends OpsPreview { monthToDate?: Money; serverName: string; provider: LocalText }
+
 // ── 群聊：relay → web 的 group.event 与群聊接口返回的视图。字段与 contracts/group-wire-v1.json 逐一对应（dsrContract.test.ts 比对）。──
 export type GroupEventKind = 'group' | 'member' | 'topic' | 'message' | 'file' | 'removed'
 export type GroupTopicState = 'discussing' | 'paused' | 'ending' | 'ended'

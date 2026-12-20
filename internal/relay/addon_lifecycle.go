@@ -301,10 +301,8 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 	suggestion *wire.OpsCredentialRef, defaultInstall bool) (wire.PluginInstallResult, error) {
 	a.cacheAddonIcon(ctx, candidate)
 	err := a.addons.insertInstall(ctx, install, func(tx *sql.Tx) (string, error) {
-		if len(candidate.ViewBodies) > 0 {
-			if err := putUIViewsTx(ctx, tx, candidate.ViewBodies, install.CreatedAtMS); err != nil {
-				return "", err
-			}
+		if err := storeAddonViews(ctx, tx, install, candidate, install.CreatedAtMS); err != nil {
+			return "", err
 		}
 		if err := insertMCPService(ctx, tx, service, nil); err != nil {
 			return "", err
@@ -668,6 +666,13 @@ func (install addonInstall) manifest() (*addon.Manifest, error) {
 	return &manifest, nil
 }
 
+func storeAddonViews(ctx context.Context, writer mcpSQLWriter, install addonInstall, candidate addonCandidate, now int64) error {
+	if addonLocalMachine(install.Origin) != "" || len(candidate.ViewBodies) == 0 {
+		return nil
+	}
+	return putUIViewsTx(ctx, writer, candidate.ViewBodies, now)
+}
+
 func addonEffectiveTools(install addonInstall, service mcpService, rows []mcpCatalogTool) ([]mcpCatalogTool, error) {
 	manifest, err := install.manifest()
 	if err != nil {
@@ -715,14 +720,12 @@ func addOnLabel(label addon.LocalText) string {
 }
 
 func (a *App) addonInvocationState(ctx context.Context, install addonInstall) error {
-	if install.Source != "third_party" {
-		revoked, err := a.addonReleaseRevoked(ctx, install.Name, install.Version)
-		if err != nil {
-			return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-		}
-		if revoked {
-			return addonProblem{Code: "plugin_revoked", AvailableVersion: install.AvailableVersion.String}
-		}
+	revoked, err := a.addonReleaseRevoked(ctx, install.Name, install.Version)
+	if err != nil {
+		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
+	if revoked {
+		return addonProblem{Code: "plugin_revoked", AvailableVersion: install.AvailableVersion.String}
 	}
 	switch install.State {
 	case "active":
@@ -1393,11 +1396,16 @@ func (a *App) addonReleaseRevoked(ctx context.Context, name, version string) (bo
 }
 
 func (a *App) stopAddon(install addonInstall, version string, remove bool) {
+	packageSha := ""
+	if version != "" {
+		packageSha = localArtifactSHA(install)
+	}
+	stop := wire.AddonStop{InstallID: install.ID, Version: version, PackageSha256: packageSha, Remove: remove}
 	if install.RunKind == "cloud" {
 		if client := a.addonRunner.Load(); client != nil {
 			ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
 			defer cancel()
-			_, _ = client.post(ctx, "/v1/stop", wire.AddonStop{InstallID: install.ID, Version: version, Remove: remove}, nil)
+			_, _ = client.post(ctx, "/v1/stop", stop, nil)
 		}
 		return
 	}
@@ -1408,7 +1416,7 @@ func (a *App) stopAddon(install addonInstall, version string, remove bool) {
 	if !online || conn.addonHost == nil {
 		return
 	}
-	frame, err := wire.NewFrame(wire.TypeAddonStop, wire.AddonStop{InstallID: install.ID, Version: version, Remove: remove})
+	frame, err := wire.NewFrame(wire.TypeAddonStop, stop)
 	if err == nil {
 		a.hub.sendToDaemonConn(conn, frame)
 	}
@@ -1679,10 +1687,8 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	}
 	a.cacheAddonIcon(ctx, candidate)
 	err = a.addons.updateInstall(ctx, next, previous.UpdatedAtMS, func(tx *sql.Tx) error {
-		if len(candidate.ViewBodies) > 0 {
-			if err := putUIViewsTx(ctx, tx, candidate.ViewBodies, next.UpdatedAtMS); err != nil {
-				return err
-			}
+		if err := storeAddonViews(ctx, tx, next, candidate, next.UpdatedAtMS); err != nil {
+			return err
 		}
 		state := "enabled"
 		if next.State == "disabled" {
@@ -1714,8 +1720,11 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	a.mcp.upstream.dropService(service.ID)
 	a.notifyMCPChanged(ctx, []string{next.InstalledBy})
 	parent := a.backgroundParent()
-	a.addonInvokes.waitForVersion(parent, previous.ID, previous.Version)
+	a.addonInvokes.waitForPackage(parent, previous.ID, previous.Version, localArtifactSHA(previous))
 	a.stopAddon(previous, previous.Version, false)
+	if machine := addonLocalMachine(next.Origin); machine != "" {
+		a.syncAddonLocalKeepForMachine(parent, machine)
+	}
 }
 
 func addonServiceID(actor, key string) string {

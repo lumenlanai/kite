@@ -379,12 +379,13 @@ func TestAddonLifecycleStates(t *testing.T) {
 		stored, err := app.addons.getInstall(t.Context(), result.Plugin.InstallID)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, stored.ManifestSHA256, prepare.ManifestSHA256)
-		ready := wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version, PrepareID: "stale",
+		oldPackage := prepare.Artifact.SHA256
+		ready := wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version, PrepareID: "stale", PackageSha256: oldPackage,
 			Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{}},{"name":"write","inputSchema":{}},{"name":"extra","inputSchema":{}},{"name":"Bad-Name","inputSchema":{}}]}`)}}
 		app.recordAddonPrepareReady(machine, daemon, ready)
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
 		mcpCheck.Equal(t, "installing", stored.State)
-		ready.PrepareID = prepare.PrepareID
+		ready.PrepareID, ready.PackageSha256 = prepare.PrepareID, prepare.Artifact.SHA256
 		app.recordAddonPrepareReady(machine, daemon, ready)
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
 		rows, err := app.mcp.store.listTools(t.Context(), result.Plugin.ServiceID)
@@ -438,7 +439,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		_, err = app.upgradeAddon(t.Context(), "user-alice", prepare.InstallID, "1.1.0", "", true)
 		mcpCheck.NoError(t, err)
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
-		ready.Version, ready.PrepareID = prepare.Version, prepare.PrepareID
+		ready.Version, ready.PrepareID, ready.PackageSha256 = prepare.Version, prepare.PrepareID, prepare.Artifact.SHA256
 		app.handleDaemonConnectionFrame(machine, daemon, mustFrame(t, wire.TypeAddonReady, ready))
 		groupAwaitFrame(t, daemon, wire.TypeMCPServicesChanged)
 		for _, frame := range collectDaemonFrames(daemon) {
@@ -449,7 +450,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.NoError(t, <-inFlight)
 		var oldStop wire.AddonStop
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonStop).Decode(&oldStop))
-		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID, Version: "1.0.0"}, oldStop)
+		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID, Version: "1.0.0", PackageSha256: oldPackage}, oldStop)
 		next := seedOwnedMachine(app, "user-alice", "m-addon-move", "")
 		next.addonHost = daemon.addonHost
 		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "active", &wire.PluginRunOn{Kind: "machine", MachineID: "m-addon-move"})
@@ -469,7 +470,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		}{{"host_busy", "host_busy", 600, 600 * time.Second}, {"weird", "plugin_start_failed", 0, 5 * time.Minute}} {
 			failedAt := time.Now()
 			app.recordAddonPrepareFailure("m-addon-move", next, wire.AddonFailed{InstallID: prepare.InstallID,
-				PrepareID: prepare.PrepareID, Version: prepare.Version, Code: failure.code, RetryAfterSec: failure.after})
+				PrepareID: prepare.PrepareID, Version: prepare.Version, PackageSha256: prepare.Artifact.SHA256, Code: failure.code, RetryAfterSec: failure.after})
 			current := view()
 			at, err := time.Parse(time.RFC3339, current.AutoRetryAt)
 			mcpCheck.NoError(t, err)
@@ -480,7 +481,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 			app.retryRecoverableAddons(t.Context(), at.Add(time.Second))
 			mcpCheck.NoError(t, groupAwaitFrame(t, next, wire.TypeAddonPrepare).Decode(&prepare))
 		}
-		ready.PrepareID, ready.Tools["other"] = prepare.PrepareID, json.RawMessage(`{"tools":[]}`)
+		ready.PrepareID, ready.PackageSha256, ready.Tools["other"] = prepare.PrepareID, prepare.Artifact.SHA256, json.RawMessage(`{"tools":[]}`)
 		app.recordAddonPrepareReady("m-addon-move", next, ready)
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
 		mcpCheck.Equal(t, "failed", stored.State)
@@ -633,6 +634,12 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.Equal(t, http.StatusConflict, offline.Code)
 		mcpCheck.Contains(t, offline.Body.String(), "app_machine_offline")
 		var stored int
+		mcpCheck.NoError(t, localApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_ui_views WHERE sha256=?", record.Sha256).Scan(&stored))
+		mcpCheck.Equal(t, 0, stored)
+		storedInstall, err := localApp.addons.getInstall(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, storeAddonViews(t.Context(), localApp.addons.db, storedInstall,
+			addonCandidate{ViewBodies: map[string][]byte{record.File: view}}, mcpNow()))
 		mcpCheck.NoError(t, localApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_ui_views WHERE sha256=?", record.Sha256).Scan(&stored))
 		mcpCheck.Equal(t, 0, stored)
 	})

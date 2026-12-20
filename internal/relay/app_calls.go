@@ -112,6 +112,10 @@ type appToolTarget struct {
 	tool    mcpCatalogTool
 }
 
+type appDispatchTarget struct {
+	serviceID, installID, toolName string
+}
+
 func (a *App) expandAppUses(ctx context.Context, actor string, install addonInstall, manifest *addon.Manifest, service mcpService) (map[string]appToolTarget, error) {
 	out := make(map[string]appToolTarget)
 	if manifest.App == nil {
@@ -269,6 +273,13 @@ func (a *App) findAppByName(ctx context.Context, actor, name string) (addonInsta
 		}
 		access, _, err := e.serviceAccess(ctx, service)
 		if err != nil || access == "revoked" || access == "shadowed" {
+			continue
+		}
+		if err := a.appInstallRevoked(ctx, install); err != nil {
+			if _, ok := err.(addonProblem); ok {
+				disabled = true
+				continue
+			}
 			continue
 		}
 		if install.State == "disabled" || service.State == "disabled" {

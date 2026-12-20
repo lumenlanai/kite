@@ -28,6 +28,8 @@ const opsDecisionPrefix = "mx_"
 
 const opsAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
+const opsResultMaxBytes = 16 << 10
+
 func newOpsID(now time.Time) string {
 	var stamp [10]byte
 	millis := uint64(now.UnixMilli())
@@ -252,9 +254,19 @@ func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, 
 	} else {
 		call.IdemKey = opsDigest([]byte(key))
 	}
+	appDedup := call.AppInstallID != "" && key != "" && rawKey
 	if key != "" {
-		previous, err := store.exactCall(ctx, call)
+		var previous opsCall
+		var err error
+		if appDedup {
+			previous, err = store.appCallByKey(ctx, call)
+		} else {
+			previous, err = store.exactCall(ctx, call)
+		}
 		if err == nil {
+			if appDedup && !opsAppCallMatches(previous, call) {
+				return call, nil, mcpFailure("idempotency_conflict", "")
+			}
 			ids, err := store.listDecisions(ctx, previous.ID)
 			return previous, ids, err
 		}
@@ -293,7 +305,26 @@ func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, 
 	}
 	var cards []AgentDecision
 	var reused bool
-	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+	call, cards, reused, err = a.commitOpenOpsCall(ctx, call, svc, preview, approvers, appDedup, key)
+	if err != nil {
+		return call, nil, err
+	}
+	if reused {
+		ids, err := store.listDecisions(ctx, call.ID)
+		return call, ids, err
+	}
+	ids := make([]string, 0, len(cards))
+	for _, card := range cards {
+		ids = append(ids, card.ID)
+		a.emitDecisionEvent(card.Owner, card, "created")
+	}
+	return call, ids, nil
+}
+
+func (a *App) commitOpenOpsCall(ctx context.Context, call opsCall, svc mcpService, preview opsStoredPreview, approvers []string, appDedup bool, key string) (opsCall, []AgentDecision, bool, error) {
+	var cards []AgentDecision
+	var reused bool
+	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		var id string
 		if call.SessionID != "" {
 			if runID, bot := opsBotRunID(call.SessionID); bot {
@@ -301,10 +332,8 @@ func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, 
 					call.Member, runID).Scan(&id); err != nil {
 					return mcpFailure("bot_not_found", "")
 				}
-			} else {
-				if err := lockOpsSessionTx(ctx, tx, call.SessionID); err != nil {
-					return err
-				}
+			} else if err := lockOpsSessionTx(ctx, tx, call.SessionID); err != nil {
+				return err
 			}
 		}
 		if call.Tool != addonInstallOp {
@@ -312,13 +341,30 @@ func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, 
 				return err
 			}
 		}
-		previous, err := opsEquivalentCall(ctx, tx, call)
-		if err == nil {
+		if appDedup {
+			if err := lockAddonInstallForUpdate(ctx, tx, call.AppInstallID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return mcpFailure("app_unavailable", "")
+				}
+				return err
+			}
+		}
+		var previous opsCall
+		var matchErr error
+		if appDedup {
+			previous, matchErr = appCallByKeyTx(ctx, tx, call)
+			if matchErr == nil && !opsAppCallMatches(previous, call) {
+				return mcpFailure("idempotency_conflict", "")
+			}
+		} else {
+			previous, matchErr = opsEquivalentCall(ctx, tx, call)
+		}
+		if matchErr == nil {
 			call, reused = previous, true
 			return nil
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
+		if !errors.Is(matchErr, sql.ErrNoRows) {
+			return matchErr
 		}
 		if err := opsPendingLimitTx(ctx, tx, call); err != nil {
 			return err
@@ -353,29 +399,99 @@ func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, 
 		return nil
 	})
 	if err != nil && (call.Tool == addonInstallOp || key != "") && mcpDuplicate(err) {
-		// A concurrent request with the same key won the insert: answer with its
-		// call. Install calls do not lock a service row, so this can happen.
 		err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-			previous, err := opsEquivalentCall(ctx, tx, call)
-			if err == nil {
+			var previous opsCall
+			var readErr error
+			if appDedup {
+				previous, readErr = appCallByKeyTx(ctx, tx, call)
+				if readErr == nil && !opsAppCallMatches(previous, call) {
+					return mcpFailure("idempotency_conflict", "")
+				}
+			} else {
+				previous, readErr = opsEquivalentCall(ctx, tx, call)
+			}
+			if readErr == nil {
 				call, reused = previous, true
 			}
-			return err
+			return readErr
 		})
 	}
+	return call, cards, reused, err
+}
+
+func (a *App) claimRunningOpsCall(ctx context.Context, call opsCall) (opsCall, bool, error) {
+	if call.AppInstallID == "" {
+		if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
+			return call, false, err
+		}
+		return call, false, nil
+	}
+	tx, err := a.opsCalls().db.BeginTx(ctx, nil)
 	if err != nil {
-		return call, nil, err
+		return call, false, err
 	}
-	if reused {
-		ids, err := store.listDecisions(ctx, call.ID)
-		return call, ids, err
+	defer func() { _ = tx.Rollback() }()
+	if err := lockAddonInstallForUpdate(ctx, tx, call.AppInstallID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return call, false, mcpFailure("app_unavailable", "")
+		}
+		return call, false, err
 	}
-	ids := make([]string, 0, len(cards))
-	for _, card := range cards {
-		ids = append(ids, card.ID)
-		a.emitDecisionEvent(card.Owner, card, "created")
+	existing, err := appCallByKeyTx(ctx, tx, call)
+	if err == nil {
+		if !opsAppCallMatches(existing, call) {
+			return call, false, mcpFailure("idempotency_conflict", "")
+		}
+		return existing, true, nil
 	}
-	return call, ids, nil
+	if !errors.Is(err, sql.ErrNoRows) {
+		return call, false, err
+	}
+	if err := insertOpsCall(ctx, tx, call); err != nil {
+		return call, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return call, false, err
+	}
+	return call, false, nil
+}
+
+func boundOpsResult(result json.RawMessage, en bool) json.RawMessage {
+	if len(result) <= opsResultMaxBytes {
+		return result
+	}
+	var envelope struct {
+		IsError bool `json:"isError"`
+	}
+	_ = json.Unmarshal(result, &envelope)
+	locale := agenttext.ZH
+	if en {
+		locale = agenttext.EN
+	}
+	body := map[string]any{
+		"content":           []map[string]string{{"type": "text", "text": agenttext.T(locale, "mcp.result.truncated", nil)}},
+		"structuredContent": map[string]any{"truncated": true, "originalBytes": len(result)},
+		"_meta":             map[string]bool{"kite/truncated": true},
+	}
+	if envelope.IsError {
+		body["isError"] = true
+	}
+	bounded, err := json.Marshal(body)
+	if err != nil {
+		return json.RawMessage(`{"content":[],"isError":true}`)
+	}
+	return bounded
+}
+
+func opsConfirmationForCall(call opsCall, decisions []string) wire.OpsNeedsConfirmation {
+	var preview *wire.OpsPreview
+	var stored opsStoredPreview
+	if len(call.Preview) > 0 && json.Unmarshal(call.Preview, &stored) == nil {
+		preview = &stored.OpsPreview
+	}
+	return wire.OpsNeedsConfirmation{
+		Status: "needs_confirmation", CallID: call.ID, DecisionIDs: decisions, Preview: preview,
+	}
 }
 
 func opsPendingLimitTx(ctx context.Context, tx *sql.Tx, call opsCall) error {
@@ -498,7 +614,7 @@ func opsConfirmationResult(call opsCall, decisions []string, en bool) (json.RawM
 	}
 	return json.Marshal(map[string]any{
 		"content":           []map[string]string{{"type": "text", "text": message + " (callId=" + call.ID + ")"}},
-		"structuredContent": wire.OpsNeedsConfirmation{Status: "needs_confirmation", CallID: call.ID, DecisionIDs: decisions, Preview: &preview.OpsPreview},
+		"structuredContent": opsConfirmationForCall(call, decisions),
 	})
 }
 
@@ -669,7 +785,11 @@ func (a *App) executeOpsTool(ctx context.Context, call opsCall, svc mcpService, 
 		return nil, err
 	}
 	defer credential.Ops.Close()
-	return a.executeOpsWithCredential(ctx, call, svc, tool, args, en, credential, binding)
+	result, err := a.executeOpsWithCredential(ctx, call, svc, tool, args, en, credential, binding)
+	if err != nil {
+		return nil, err
+	}
+	return boundOpsResult(result, en), nil
 }
 
 func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, en bool, credential mcpCredential, binding mcpBinding) (json.RawMessage, error) {
@@ -705,9 +825,7 @@ func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mc
 func (a *App) recordOpsOutcome(ctx context.Context, call *opsCall, result json.RawMessage, executionErr error, from string) error {
 	call.Status, call.Code = opsResultStatus(call.Risk, result, executionErr)
 	call.FinishedAt = mcpNow()
-	if len(result) <= 16<<10 {
-		call.Result = result
-	}
+	call.Result = result
 	override, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if call.AddonVersion != "" && len(call.ArgsCT) != 0 && (call.Status == "succeeded" || call.Status == "unknown") {
@@ -872,6 +990,9 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 	}
 	call.Status = "running"
 	result, executionErr := a.executeClaimedOps(opCtx, call, svc, tool, args, credential, binding)
+	if executionErr == nil {
+		result = boundOpsResult(result, a.accountAgentLocale(call.Member) == agenttext.EN)
+	}
 	err = a.recordOpsOutcome(ctx, &call, result, executionErr, "running")
 	return call, err
 }
