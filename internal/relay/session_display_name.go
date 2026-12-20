@@ -154,9 +154,6 @@ func (a *App) sessionDisplayTitle(s Session) string {
 }
 
 func (a *App) sessionDisplayTitleWith(r *snapshotReads, s Session) string {
-	if r == nil {
-		r = a.newSnapshotReads()
-	}
 	if s.TaskID == "" || s.TaskLane == "" || a.dossier == nil || s.TitleSource == titleSourceUser {
 		return s.Title
 	}
@@ -164,7 +161,12 @@ func (a *App) sessionDisplayTitleWith(r *snapshotReads, s Session) string {
 	if !ok || !t.hasCodename() || t.DeletedAt != nil {
 		return s.Title
 	}
-	names, ok := a.laneNamesWith(r, t)
+	var names map[string]string
+	if r == nil {
+		names, ok = a.laneNamesOf(t)
+	} else {
+		names, ok = a.laneNamesWith(r, t)
+	}
 	if !ok {
 		return s.Title
 	}
