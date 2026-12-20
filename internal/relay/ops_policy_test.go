@@ -399,7 +399,6 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		})
 		mcpCheck.NoError(t, err)
 		call := func(appID, key, name string, args any) wire.AppCallReply {
-			t.Helper()
 			raw, err := json.Marshal(args)
 			mcpCheck.NoError(t, err)
 			res := web.Request(http.MethodPost, "/v1/apps/"+appID+"/calls", wire.AppCallRequest{
@@ -411,6 +410,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 			return reply
 		}
 		appID := builtin.Plugin.InstallID
+		awaitAddonActive(t, app, appID)
 		read := call(appID, "gate:read", "opsfixture_get_account", gin.H{})
 		mcpCheck.Equal(t, "done", read.Status, read.Code)
 		write := call(appID, "gate:write", "opsfixture_stop_server", gin.H{"id": "i-fixture"})

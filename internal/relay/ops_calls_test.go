@@ -938,6 +938,18 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		appID := builtin.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
 		web := relaytestHTTP(router, "alice")
+		baseTransport := app.mcp.upstream.outbound.client.Transport
+		app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			body, _ := io.ReadAll(req.Body)
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			resp, err := baseTransport.RoundTrip(req)
+			if err == nil && resp != nil {
+				out, _ := io.ReadAll(resp.Body)
+				resp.Body = io.NopCloser(bytes.NewReader(out))
+				t.Logf("upstream %s -> %s", string(body), string(out))
+			}
+			return resp, err
+		})
 		call := func(key, name string) wire.AppCallReply {
 			t.Helper()
 			res := web.Request(http.MethodPost, "/v1/apps/"+appID+"/calls", wire.AppCallRequest{
