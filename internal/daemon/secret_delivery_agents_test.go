@@ -240,8 +240,6 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 
 	live.mu.Lock()
 	live.sessMeta["s-pty-mask"] = sessionMeta{}
-	live.mu.Unlock()
-	live.mu.Lock()
 	live.sessMeta[id] = sessionMeta{}
 	live.sessions["s-fallback-edit"] = &fakeSession{id: "s-fallback-edit"}
 	live.mu.Unlock()
