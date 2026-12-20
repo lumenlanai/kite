@@ -196,6 +196,7 @@ describe('应用宿主', () => {
     expect(hello.hostContext.theme).toMatch(/^(light|dark)$/)
     expect(Object.keys(hello.hostContext.styles.variables)).toContain('--color-background-primary')
     expect(hello.hostCapabilities).toHaveProperty('viewState')
+    expect((hello.hostContext as Record<string, unknown>)['com.lumenlan.kite/terminals']).toEqual({}) // 自带应用拿得到每台服务器的终端会话数
     api.call.mockResolvedValue({ status: 'done', result: { n: 1 } })
     app.call(5)
     expect((await app.reply(5)).result).toEqual({ n: 1 })

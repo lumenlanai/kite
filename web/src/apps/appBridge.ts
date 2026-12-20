@@ -17,6 +17,8 @@ interface HostContextInput {
   variables: Record<string, string>
   route: { path: string; query: Record<string, string> }
   size: { width: number; height: number }
+  /** 只给自带应用：每台服务器现在开着几个终端会话（键是服务器编号）。 */
+  terminals?: Record<string, number>
 }
 
 interface BridgeOptions {
@@ -124,6 +126,7 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
       styles: { variables: c.variables },
       ...(canSaveState && viewState !== undefined ? { viewState } : {}),
       'com.lumenlan.kite/route': c.route,
+      ...(c.terminals ? { 'com.lumenlan.kite/terminals': c.terminals } : {}),
     }
   }
 

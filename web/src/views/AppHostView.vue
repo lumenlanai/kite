@@ -9,6 +9,7 @@ import { toast } from '../composables/useToast'
 import { appsApi, appViewSrc, AppApiError } from '../api/apps'
 import { useAppsStore } from '../stores/apps'
 import { useDecisionsStore } from '../stores/decisions'
+import { useTerminalDockStore } from '../stores/terminalDock'
 import { useThemeStore } from '../stores/theme'
 import { pluginsLink } from '../components/plugins/pluginsLink'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -27,6 +28,7 @@ const router = useRouter()
 const apps = useAppsStore()
 const theme = useThemeStore()
 const decisions = useDecisionsStore()
+const dock = useTerminalDockStore()
 
 const name = computed(() => String(route.params.name ?? ''))
 const rest = computed(() => {
@@ -122,6 +124,13 @@ const ERR_KEYS: Record<string, MessageKey> = {
 }
 const errorText = (code: string) => t(ERR_KEYS[code] ?? 'apps.err.generic')
 
+// 自带应用（运维）要在「终端」按钮上写会话数：宿主把每台服务器开着的终端数随上下文给它。
+function terminalCounts() {
+  const out: Record<string, number> = {}
+  for (const tab of dock.openTabs) if (tab.target.kind !== 'device') out[tab.target.serverId] = (out[tab.target.serverId] ?? 0) + 1
+  return out
+}
+
 function context() {
   const query: Record<string, string> = {}
   for (const [k, v] of Object.entries(route.query)) if (typeof v === 'string') query[k] = v
@@ -132,6 +141,7 @@ function context() {
     variables: hostStyleVariables(readDocumentThemeVar),
     route: { path: `/${rest.value}`, query },
     size: { width: f?.clientWidth ?? 0, height: f?.clientHeight ?? 0 },
+    ...(app.value?.source === 'builtin' ? { terminals: terminalCounts() } : {}),
   }
 }
 
@@ -176,7 +186,7 @@ function pushSoon() {
   clearTimeout(pushTimer)
   pushTimer = setTimeout(() => bridge?.pushContext(), 60)
 }
-watch([() => theme.resolved, locale, () => route.fullPath], () => void nextTick(pushSoon))
+watch([() => theme.resolved, locale, () => route.fullPath, () => JSON.stringify(terminalCounts())], () => void nextTick(pushSoon))
 let resize: ResizeObserver | undefined
 watch(stageEl, (el) => {
   resize?.disconnect()

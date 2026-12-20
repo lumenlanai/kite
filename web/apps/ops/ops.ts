@@ -340,6 +340,23 @@ export function useOps(app: KiteApp) {
   async function release(row: OpsResource) {
     if (await hostOpen('server.release', { serverId: row.deviceId, name: row.name })) await load(true)
   }
+  // 终端会话数：宿主随上下文给每台服务器开着几个会话（只有自带应用拿得到）
+  const terminals = ref<Record<string, number>>({})
+  const readTerminals = (ctx: { [key: string]: unknown }) => { terminals.value = (ctx['com.lumenlan.kite/terminals'] as Record<string, number> | undefined) ?? {} }
+  const terminalCount = (row: OpsResource) => (row.terminal?.serverId ? terminals.value[row.terminal.serverId] ?? 0 : 0)
+  const terminalLabel = (row: OpsResource) => {
+    if (row.terminal?.state !== 'ready') return t('terminal.join')
+    const n = terminalCount(row)
+    return n ? t(n === 1 ? 'terminal.sessions.one' : 'terminal.sessions', { n }) : t('terminal.label')
+  }
+  // 打不开终端的原因：一条浮在页面上的提示（不占位），几秒后自己消失
+  const tip = ref('')
+  let tipTimer: ReturnType<typeof setTimeout> | undefined
+  function showTip(message: string) {
+    tip.value = message
+    clearTimeout(tipTimer)
+    tipTimer = setTimeout(() => { tip.value = '' }, 5000)
+  }
   function linkUnavailable(row: OpsResource | undefined) {
     const terminal = row?.terminal
     const reasons: Record<string, MessageKey> = {
@@ -348,7 +365,7 @@ export function useOps(app: KiteApp) {
       needs_fix: terminal?.kind === 'host' ? 'terminal.noHostAccess' : 'terminal.needsFix',
       stopped: 'terminal.stopped',
     }
-    toast(t(reasons[terminal?.state ?? ''] ?? 'terminal.linkFailed'))
+    showTip(t(reasons[terminal?.state ?? ''] ?? 'terminal.linkFailed'))
   }
 
   // ── 地址承接：读一次、先从地址里抹掉，再做事 ──
@@ -396,7 +413,8 @@ export function useOps(app: KiteApp) {
     const init = await app.ready.catch(() => undefined)
     if (!init) { phase.value = 'failed'; return }
     setLocale(app.locale)
-    app.onHostContext((ctx) => setLocale(ctx.locale))
+    readTerminals(app.hostContext)
+    app.onHostContext((ctx) => { setLocale(ctx.locale); readTerminals(ctx) })
     app.onRoute((route) => { pending = route; void take() })
     pending = app.route
     void loadPlugins()
@@ -412,6 +430,7 @@ export function useOps(app: KiteApp) {
     isTeam, members, kindLabel, resourceTotal, resourceCounts, showResources, hasMore, rowCount,
     healthLine, accountLine, policyOpen, policyBusy,
     start, load, choose, pickTab, pickKind, refreshTable, more, connect, settings, runAction, canTerminal, openTerminal, canRelease, release, savePolicy,
+    terminalCount, terminalLabel, tip,
   })
 }
 

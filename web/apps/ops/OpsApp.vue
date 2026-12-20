@@ -123,11 +123,13 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
       v-if="ops.cur && entry" :open="ops.policyOpen" :name="ops.cur.name" :tools="entry.tools" :policy="ops.cur.policy" :editable="ops.cur.policyEditable !== false"
       :busy="ops.policyBusy" @close="ops.policyOpen = false" @save="(policy) => ops.cur && ops.savePolicy(ops.cur, policy)"
     />
+    <p v-if="ops.tip" class="ops-tip" role="tooltip" data-testid="ops-terminal-tip">{{ ops.tip }}</p>
     <KToast />
   </div>
 </template>
 
 <style scoped>
+.ops-tip { position: fixed; right: 24px; top: 72px; z-index: 30; box-sizing: border-box; width: 270px; margin: 0; padding: 10px 12px; border: 1px solid var(--k-line); border-radius: 10px; background: var(--k-paper-2, var(--k-bg)); color: var(--k-text-2); font-size: 12.5px; line-height: 1.6; box-shadow: 0 10px 30px -12px rgba(0, 0, 0, .35); }
 .ops-line { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--k-text-2); font-size: 13px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .ops-line b { color: var(--k-text); font-variant-numeric: tabular-nums; }
 .ops-line[data-h] { color: var(--k-warn); }

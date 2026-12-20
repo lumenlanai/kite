@@ -50,7 +50,7 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
       <template #cell-detail="{ row }"><span class="k-dim">{{ row.detail }}</span></template>
       <template #cell-actions="{ row }">
         <span class="ops-acts">
-          <KButton v-if="ops.canTerminal(row)" size="sm" data-testid="ops-terminal" @click="ops.openTerminal(row)">{{ row.terminal.state === 'ready' ? t('terminal.label') : t('terminal.join') }}</KButton>
+          <KButton v-if="ops.canTerminal(row)" size="sm" data-testid="ops-terminal" @click="ops.openTerminal(row)"><i v-if="ops.terminalCount(row)" class="ops-dot" aria-hidden="true"></i>{{ ops.terminalLabel(row) }}</KButton>
           <KButton
             v-for="a in row.actionCalls ?? []" :key="a.action + a.tool" size="sm" :class="{ 'ops-danger': a.risk === 'delete' }" :data-act="a.action" :disabled="!!ops.busy"
             @click="ops.runAction(row, a)"
@@ -83,6 +83,7 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
 
 <style scoped>
 .ops-tablebox { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; padding: 12px 16px 16px; }
+.ops-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--k-ok); vertical-align: 1px; }
 .ops-nm { font-weight: 600; }
 .ops-acts { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .ops-danger { color: var(--k-bad); }
