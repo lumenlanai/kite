@@ -136,7 +136,10 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
 			Header: http.Header{"Content-Type": []string{"application/json"}}}, err
 	})
-	t.Cleanup(func() { _, _ = a.addons.db.Exec("DELETE FROM addon_installs WHERE name=?", fixture.name) })
+	t.Cleanup(func() {
+		_, _ = a.addons.db.Exec("DELETE FROM mcp_services WHERE addon_install_id IN (SELECT id FROM addon_installs WHERE name=?)", fixture.name)
+		_, _ = a.addons.db.Exec("DELETE FROM addon_installs WHERE name=?", fixture.name)
+	})
 	return "https://fixture.example/release.json"
 }
 
