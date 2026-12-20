@@ -119,6 +119,29 @@ func (a *App) appInstallFor(ctx context.Context, actor, installID string) (addon
 	return install, service, manifest, nil
 }
 
+func (a *App) appInstallForViewOpen(ctx context.Context, installID string) (addonInstall, mcpService, *addon.Manifest, error) {
+	notFound := addonProblem{Code: wire.AppErrNotFound}
+	if a.addons.db == nil || installID == "" || strings.HasPrefix(installID, "mcp_") || strings.HasPrefix(installID, "skill_") {
+		return addonInstall{}, mcpService{}, nil, notFound
+	}
+	install, err := a.addons.getInstall(ctx, installID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return install, mcpService{}, nil, notFound
+		}
+		return install, mcpService{}, nil, err
+	}
+	service, err := a.mcp.store.serviceForAddon(ctx, install.ID)
+	if err != nil {
+		return install, service, nil, notFound
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return install, service, nil, notFound
+	}
+	return install, service, manifest, nil
+}
+
 func (a *App) appManifestView(manifest *addon.Manifest, name string) (addon.AppView, bool) {
 	if manifest == nil || manifest.App == nil {
 		return addon.AppView{}, false
@@ -202,7 +225,7 @@ func (a *App) postAppViewOpen(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	install, service, manifest, err := a.appInstallFor(ctx, actor, c.Param("installId"))
+	install, service, manifest, err := a.appInstallForViewOpen(ctx, c.Param("installId"))
 	if err != nil {
 		writeAppError(c, err)
 		return
