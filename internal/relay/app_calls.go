@@ -234,16 +234,8 @@ func (a *App) appCallerFor(ctx context.Context, app *appIdentity, service mcpSer
 	if app == nil || !app.builtin {
 		return true
 	}
-	if service.AddonInstallID == "" {
-		return true
-	}
-	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
-	if err != nil {
-		return true
-	}
-	return !(install.Source == "official" || install.Source == "builtin")
+	return false
 }
-
 func (a *App) appDisplayName(ctx context.Context, installID string, locale agenttext.Locale) string {
 	if installID == "" {
 		return ""
