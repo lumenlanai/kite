@@ -128,7 +128,7 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 	if failed := got["failed"]; len(failed.Changes) != 0 || failed.Result == nil || !failed.Result.IsError {
 		t.Fatalf("failed tool outcome = %+v", failed)
 	}
-	if result := got["exec"].Result; result == nil || !strings.Contains(result.Preview, secretguard.Mask) {
+	if result := got["exec"].Result; result == nil || !strings.Contains(result.Preview, "••••••") {
 		t.Fatal("missing masked command preview")
 	}
 	edit := func(actionID, req string) string {
@@ -137,7 +137,7 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 		frames := parityFrames(sink, id, wire.TypeConvEdit)
 		var reply wire.ConvEdit
 		if len(frames) == 0 || frames[len(frames)-1].Decode(&reply) != nil || reply.RequestID != req ||
-			!reply.OK || !strings.Contains(reply.Patch, secretguard.Mask) {
+			!reply.OK || !strings.Contains(reply.Patch, "••••••") {
 			t.Fatal("missing masked edit reply")
 		}
 		return reply.Patch
@@ -174,13 +174,43 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 	if after := edit(got["edit"].ID, "replay"); after != before {
 		t.Fatal("replayed patch differs")
 	}
+	maskedTarget := func(f wire.Frame) string {
+		switch f.Type {
+		case wire.TypeConvSnapshot:
+			var v wire.ConvSnapshot
+			parityMust(t, f.Decode(&v))
+			return v.RequestID
+		case wire.TypeConvEvent:
+			var v wire.ConvDelta
+			parityMust(t, f.Decode(&v))
+			if v.Item != nil {
+				return v.Item.Text
+			}
+		case wire.TypeConvEdit:
+			var v wire.ConvEdit
+			parityMust(t, f.Decode(&v))
+			if v.Path != "" {
+				return v.Path
+			}
+			return v.ActionID
+		case wire.TypeConvShape:
+			var v wire.ConvShape
+			parityMust(t, f.Decode(&v))
+			return v.Field
+		case wire.TypeConvSubtaskProcess:
+			var v wire.ConvSubtaskProcess
+			parityMust(t, f.Decode(&v))
+			return v.ActionID
+		}
+		return ""
+	}
 	link := &RelayLink{log: zap.NewNop(), send: make(chan linkItem, 8)}
 	live := NewProcSupervisor(t.Context(), &Config{}, link.emit, nil, zap.NewNop())
 	live.emitScanned = func(sf scannedFrame) emitTiming {
 		if bytes.Contains(sf.frame.Payload, []byte(secrets[0])) {
 			t.Fatal("fixture marker still present after the snapshot exit")
 		}
-		if !bytes.Contains(sf.frame.Payload, []byte(secretguard.Mask)) {
+		if !strings.Contains(maskedTarget(sf.frame), "••••••") {
 			t.Fatal("fixture marker missing the mask after the snapshot exit")
 		}
 		return link.emitScanned(sf)
@@ -297,8 +327,8 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 					t.Fatalf("%s queued payload leaked marker %d", tc.name, i)
 				}
 			}
-			if !bytes.Contains(item.Payload, []byte(secretguard.Mask)) {
-				t.Fatalf("%s queued payload missing mask", tc.name)
+			if got := maskedTarget(item.Frame); got != "••••••" {
+				t.Fatalf("%s masked target = %q, want literal mask", tc.name, got)
 			}
 			if tc.shapeSession != "" {
 				live.mu.Lock()

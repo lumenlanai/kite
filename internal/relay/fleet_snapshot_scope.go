@@ -10,7 +10,10 @@ import (
 // or decorating machine/session payloads. It never enumerates machine_tokens.
 // The result is request-local; ownership and grants retain their existing authority.
 func (a *App) snapshotMachineIDsFor(r *snapshotReads, actor string) (map[string]struct{}, bool) {
-	ids, filter, _ := a.visibleMachineIDsWith(r, actor)
+	ids, filter, err := a.visibleMachineIDsWith(r, actor)
+	if err != nil {
+		return nil, true
+	}
 	return ids, filter
 }
 

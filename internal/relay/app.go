@@ -122,6 +122,7 @@ type App struct {
 	infSBState
 	infCA1State
 	infCA2State
+
 	updateRecoverySchedule *schedule.Handle
 	// identityMu serializes machine identity changes with daemon admission.
 	identityMu sync.Mutex
@@ -162,8 +163,9 @@ type App struct {
 	leadSweepMu     sync.Mutex
 	leadSweepCursor string
 	// historyBackfillAt / historyBackfillID：旧归档补算的进程内游标（archived_at, id），跨轮保留。
-	historyBackfillAt     time.Time
-	historyBackfillID     string
+	historyBackfillAt time.Time
+	historyBackfillID string
+
 	promptEpisodes        *promptEpisodeStore
 	agentAuth             *agentAuthStore
 	derivedKeys           derivedKeyRegistry
@@ -298,15 +300,16 @@ type App struct {
 	agentNotices                 *agentNoticeLimiter // notify_user 的限频与去重（ F14）
 	// 陪同行动：任务存储、读缓存（机群快照每次广播都要问）、建任务的互斥、网页留给原主对话的交接请求、
 	// 智能体确认交接的幂等结果。
-	tasks                AgentTaskStore
-	robinSyncWake        chan struct{}
-	dossier              ActionDossierStore
-	laneGit              laneGitStore
-	laneGitHTTP          *laneGitHTTPClient // 装配的 Git 读客户端；nil 时匿名读取
-	laneGitPolling       atomic.Bool
-	laneGitBackoff       atomic.Int64 // UnixNano；限流时退避到 GitHub 给的 reset
-	laneGitResetNanos    atomic.Int64
-	laneGitPRSeen        sync.Map      // taskID+laneKey → 上次复查 PR 的时刻
+	tasks             AgentTaskStore
+	robinSyncWake     chan struct{}
+	dossier           ActionDossierStore
+	laneGit           laneGitStore
+	laneGitHTTP       *laneGitHTTPClient // 装配的 Git 读客户端；nil 时匿名读取
+	laneGitPolling    atomic.Bool
+	laneGitBackoff    atomic.Int64 // UnixNano；限流时退避到 GitHub 给的 reset
+	laneGitResetNanos atomic.Int64
+	laneGitPRSeen     sync.Map // taskID+laneKey → 上次复查 PR 的时刻
+
 	laneNames            laneNameCache // 分路名缓存，见 session_display_name.go
 	taskCreateMu         sync.Mutex
 	taskEndMu            sync.Mutex
@@ -2072,41 +2075,6 @@ func hasDetail(set map[string]AttentionKind, agent string) bool {
 	_, ok := set[agent]
 	return ok
 }
-func (a *App) buildApprovalSnapshot(r *snapshotReads) approvalSnapshot {
-	if r == nil {
-		r = a.newSnapshotReads()
-	}
-	pending := r.approvalsPending()
-	return approvalSnapshot{
-		Pending:  pending,
-		Resolved: r.approvalsResolved(),
-		Count:    len(pending),
-	}
-}
-
-// buildApprovalSnapshotFor 构建按 owner 过滤后的审批快照（pending + resolved 都只含可见机器）。
-func (a *App) buildApprovalSnapshotFor(r *snapshotReads, actor string) approvalSnapshot {
-	if r == nil {
-		r = a.newSnapshotReads()
-	}
-	owned, filter := a.snapshotMachineIDsFor(r, actor)
-	if !filter {
-		return a.buildApprovalSnapshot(r)
-	}
-	pending := make([]PendingApproval, 0)
-	for _, p := range r.approvalsPending() {
-		if _, ok := owned[p.MachineID]; ok {
-			pending = append(pending, p)
-		}
-	}
-	resolved := make([]ResolvedApproval, 0)
-	for _, p := range r.approvalsResolved() {
-		if _, ok := owned[p.MachineID]; ok {
-			resolved = append(resolved, p)
-		}
-	}
-	return approvalSnapshot{Pending: pending, Resolved: resolved, Count: len(pending)}
-}
 
 // broadcastFleet / broadcastApproval 把最新视图态按 owner 定向推给每条 web 连接
 // 每条连接只收到其 actor 拥有 / 无主机器的快照，绝不泄露他人机群。
@@ -2206,6 +2174,7 @@ func (a *App) pushSnapshots(c *wsConn) {
 	} else if frame, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot); err == nil {
 		a.sendFleetBuilt(c, round, frame, nil)
 	}
+	r.refreshApprovals()
 	if f, err := wire.NewFrame(wire.TypeApprovalSnapshot, a.buildApprovalSnapshotFor(r, c.actor)); err == nil {
 		c.enqueue(f)
 	}

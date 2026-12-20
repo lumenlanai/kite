@@ -340,10 +340,14 @@ func TestFleetSnapshotSizeDropsWithAgentSplit(t *testing.T) {
 type fleetTestOwnerLookup struct {
 	Authn
 	wait func()
+	fail error
 }
 
 func (f fleetTestOwnerLookup) MachineIDsForOwnerChecked(owner string) ([]string, error) {
-	if owner == "userB" {
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	if owner == "userB" && f.wait != nil {
 		f.wait()
 	}
 	return f.Authn.MachineIDsForOwnerChecked(owner)
@@ -401,7 +405,7 @@ func TestFleetBroadcastOffCallerAndOutsideLock(t *testing.T) {
 				sessionMutationOK(a.sessions.SetTask("sMember", taskID, taskRoleFormer))
 			}
 			task, _ := a.taskOf(taskID)
-			a.laneNamesOf(task)
+			a.laneNamesWith(nil, task)
 			entered, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			defer release()
@@ -604,33 +608,33 @@ func TestFleetBuildReadsEachSourceOnce(t *testing.T) {
 	app.agentReadiness.store = perfReadiness{AgentReadinessStore: app.agentReadiness.store, counts: counts}
 	app.sessions.repo = perfRepo{SessionRepo: app.sessions.repo, counts: counts}
 	app.agentOptions = perfOptions{agentRunOptionsStore: app.agentOptions, counts: counts}
-	check := func(point string) {
+	check := func(point string, approvals int) {
 		mcpCheck.Equal(t, 1, counts.count("list"), point+" ListLanes")
 		mcpCheck.Equal(t, 0, counts.count("get"), point+" GetLane")
 		mcpCheck.Equal(t, 1, counts.count("readiness"), point+" readiness Get")
-		mcpCheck.Equal(t, 1, counts.count("open"), point+" LoadOpenSessionWaits")
-		mcpCheck.Equal(t, 1, counts.count("answered"), point+" LoadAnsweredPermissionWaits")
+		mcpCheck.Equal(t, approvals, counts.count("open"), point+" LoadOpenSessionWaits")
+		mcpCheck.Equal(t, approvals, counts.count("answered"), point+" LoadAnsweredPermissionWaits")
 		mcpCheck.Equal(t, 1, counts.optionCount("m-tui"), point+" ListAgentRunOptions(m-tui)")
 	}
 	counts.reset()
 	app.broadcastFleetNow()
-	check("first broadcast")
+	check("first broadcast", 1)
 	legacyFrames, runtimeFrames := collectDaemonFrames(legacy), collectDaemonFrames(runtimeView)
 	collectDaemonFrames(devWeb)
 	counts.reset()
 	app.broadcastFleetNow()
-	check("warm broadcast")
+	check("warm broadcast", 1)
 	collectDaemonFrames(legacy)
 	collectDaemonFrames(runtimeView)
 	collectDaemonFrames(devWeb)
 	counts.reset()
 	app.pushSnapshots(runtimeView)
-	check("userA push")
+	check("userA push", 2)
 	collectDaemonFrames(runtimeView)
 	counts.reset()
 	app.pushSnapshots(devWeb)
-	mcpCheck.Equal(t, 1, counts.count("open"))
-	mcpCheck.Equal(t, 1, counts.count("answered"))
+	mcpCheck.Equal(t, 2, counts.count("open"))
+	mcpCheck.Equal(t, 2, counts.count("answered"))
 	iLegacy := slices.IndexFunc(legacyFrames, func(f wire.Frame) bool { return f.Type == wire.TypeFleetSnapshot })
 	mcpCheck.True(t, iLegacy >= 0)
 	var legacySnap fleetSnapshot
@@ -713,5 +717,56 @@ func TestFleetBuildReadsEachSourceOnce(t *testing.T) {
 		mcpCheck.True(t, member.Task != nil)
 		mcpCheck.False(t, member.Task.Coordinator)
 		mcpCheck.True(t, member.NotifyDispatcher != nil && member.NotifyDispatcher.Enabled)
+	})
+	t.Run("approval visibility error hides other account", func(t *testing.T) {
+		a := newTestApp()
+		mcpCheck.NoError(t, a.approvals.Add(wire.PermissionRequest{ReqID: "perm-b", MachineID: "m-b", SessionID: "s-b", Action: "exec", Command: "echo b"}, "claude"))
+		a.authn = fleetTestOwnerLookup{Authn: a.authn, fail: context.DeadlineExceeded}
+		web := fakeWebConn("userA", false)
+		a.pushSnapshots(web)
+		var approval *approvalSnapshot
+		for _, f := range collectDaemonFrames(web) {
+			if f.Type != wire.TypeApprovalSnapshot {
+				continue
+			}
+			var snap approvalSnapshot
+			mcpCheck.NoError(t, f.Decode(&snap))
+			approval = &snap
+		}
+		if approval == nil {
+			t.Fatal("missing approval snapshot")
+		}
+		mcpCheck.Len(t, approval.Pending, 0)
+		mcpCheck.Len(t, approval.Resolved, 0)
+	})
+	t.Run("lane rename not published at higher revision", func(t *testing.T) {
+		a := newTestApp()
+		seedOwnedMachine(a, owner, "m1", "")
+		taskID := seedCodenameTask(t, a, "lane-rename")
+		task, ok := a.taskOf(taskID)
+		mcpCheck.True(t, ok)
+		r := a.newSnapshotReads()
+		names, ok := a.laneNamesWith(r, task)
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, "J 设计", names["J"])
+		lane, ok, err := a.dossier.GetLane(ctx, owner, taskID, "J")
+		mcpCheck.True(t, ok)
+		mcpCheck.NoError(t, err)
+		lane.Title, lane.UpdatedAt = "J 改名", time.Now()
+		_, err = a.upsertLane(ctx, lane)
+		mcpCheck.NoError(t, err)
+		renamed, ok := a.taskOf(taskID)
+		mcpCheck.True(t, ok)
+		mcpCheck.True(t, renamed.DossierRev > task.DossierRev)
+		names, ok = a.laneNamesWith(r, renamed)
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, "J 设计", names["J"])
+		a.laneNames.mu.Lock()
+		entry, cached := a.laneNames.byTask[taskID]
+		a.laneNames.mu.Unlock()
+		mcpCheck.True(t, !cached || entry.rev != renamed.DossierRev)
+		fresh, ok := a.laneNamesWith(nil, renamed)
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, "J 改名", fresh["J"])
 	})
 }

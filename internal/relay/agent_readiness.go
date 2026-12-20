@@ -515,13 +515,13 @@ func (a *App) kickReadinessRefresh(machine string) {
 	}
 	c.kicked[key] = now
 	c.stateMu.Unlock()
-	owner, ok, err := lookupMachineOwner(a.authn, machine)
-	if err != nil || !ok || owner == "" {
-		return
-	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
+		owner, ok, err := lookupMachineOwner(a.authn, machine)
+		if err != nil || !ok || owner == "" {
+			return
+		}
 		if _, err := a.checkAgentReadinessMode(ctx, owner, machine, "deepseek", readinessFull); err == nil {
 			a.broadcastFleet() // 新结果已落库：视图按它重算（这次是缓存命中，不会再触发核实）
 		}

@@ -262,6 +262,17 @@ func TestAuditChainMySQL(t *testing.T) {
 		ok, broke, err := audit.VerifyChain()
 		mcpCheck.NoError(t, err)
 		mcpCheck.True(t, ok && broke == 0)
+		second, err := audit.Prune(180)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, int64(0), second)
+		var remaining int
+		mcpCheck.NoError(t, pg.db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE chain_seq BETWEEN 6 AND 8`).Scan(&remaining))
+		mcpCheck.Equal(t, 3, remaining)
+		mcpCheck.NoError(t, pg.db.QueryRow(`SELECT anchor_seq FROM audit_chain_anchor WHERE id=1`).Scan(&anchorSeq))
+		mcpCheck.Equal(t, int64(5), anchorSeq)
+		ok, broke, err = audit.VerifyChain()
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, ok && broke == 0)
 	})
 	t.Run("verify", func(t *testing.T) {
 		oldPage := auditVerifyPage

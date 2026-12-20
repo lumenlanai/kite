@@ -33,6 +33,8 @@ type visibleMachinesRead struct {
 
 type snapshotLaneRows struct {
 	deadline time.Time
+	rev      uint64
+	loaded   bool
 	rows     []ActionLane
 	ok       bool
 	byKey    map[string]ActionLane
@@ -88,7 +90,15 @@ func (r *snapshotReads) approvalsResolved() []ResolvedApproval {
 	return r.resolved
 }
 
+func (r *snapshotReads) refreshApprovals() {
+	r.pendingLoaded = false
+	r.pending = nil
+	r.resolvedLoaded = false
+	r.resolved = nil
+}
+
 func (r *snapshotReads) visibleMachines(actor string) (map[string]struct{}, bool, error) {
+	actor = strings.TrimSpace(actor)
 	if r.visible == nil {
 		r.visible = map[string]visibleMachinesRead{}
 	}
@@ -109,16 +119,14 @@ func (r *snapshotReads) visibleMachines(actor string) (map[string]struct{}, bool
 	for _, p := range r.approvalsResolved() {
 		candidates[p.MachineID] = struct{}{}
 	}
-	var out map[string]struct{}
-	var filter bool
-	var err error
+	var memo visibleMachinesRead
 	if isDevEscapeActor(actor) {
-		out, filter = candidates, false
+		memo = visibleMachinesRead{ids: candidates}
 	} else {
-		actor = strings.TrimSpace(actor)
+		memo.filter = true
 		ids, ownedErr := a.authn.MachineIDsForOwnerChecked(actor)
 		if ownedErr != nil {
-			err = ownedErr
+			memo.err = ownedErr
 		} else {
 			for _, id := range ids {
 				candidates[id] = struct{}{}
@@ -134,57 +142,67 @@ func (r *snapshotReads) visibleMachines(actor string) (map[string]struct{}, bool
 			for id := range candidates {
 				visible, visibleErr := a.machineVisibleToChecked(actor, id)
 				if visibleErr != nil {
-					err = visibleErr
+					memo.err = visibleErr
 					break
 				}
 				if visible {
 					filtered[id] = struct{}{}
 				}
 			}
-			if err == nil {
-				out, filter = filtered, true
-			} else {
-				out, filter = nil, true
+			if memo.err == nil {
+				memo.ids = filtered
 			}
 		}
 	}
-	memo := visibleMachinesRead{ids: out, filter: filter, err: err}
 	r.visible[actor] = memo
-	if err != nil {
-		return nil, true, err
-	}
-	return out, filter, nil
+	return memo.ids, memo.filter, memo.err
 }
 
-func (r *snapshotReads) laneRows(t AgentTask) ([]ActionLane, bool) {
+func (r *snapshotReads) laneMemo(t AgentTask) *snapshotLaneRows {
 	if r.lanes == nil {
 		r.lanes = map[string]*snapshotLaneRows{}
 	}
-	if memo, ok := r.lanes[t.ID]; ok {
-		return memo.rows, memo.ok
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	memo := &snapshotLaneRows{deadline: deadline, byKey: map[string]ActionLane{}}
-	if r.app.dossier == nil {
+	memo := r.lanes[t.ID]
+	if memo == nil {
+		memo = &snapshotLaneRows{deadline: time.Now().Add(2 * time.Second), byKey: map[string]ActionLane{}}
 		r.lanes[t.ID] = memo
-		return nil, false
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	return memo
+}
+
+func (r *snapshotReads) laneDeadline(t AgentTask) time.Time {
+	return r.laneMemo(t).deadline
+}
+
+func (r *snapshotReads) laneRows(t AgentTask) ([]ActionLane, bool) {
+	rows, _, ok := r.laneRowsWithRev(t)
+	return rows, ok
+}
+
+func (r *snapshotReads) laneRowsWithRev(t AgentTask) ([]ActionLane, uint64, bool) {
+	memo := r.laneMemo(t)
+	if memo.loaded {
+		return memo.rows, memo.rev, memo.ok
+	}
+	if r.app.dossier == nil || !time.Now().Before(memo.deadline) {
+		memo.loaded = true
+		return nil, 0, false
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), memo.deadline)
 	rows, err := r.app.dossier.ListLanes(ctx, t.Owner, t.ID)
 	cancel()
 	if err != nil {
 		if r.app.laneNames.shouldWarn(t.ID, time.Now()) {
 			r.app.log.Warn("relay: 读分路名称失败，会话名称暂用会话自己的标题", zap.String("task", t.ID), zap.Error(err))
 		}
-		r.lanes[t.ID] = memo
-		return nil, false
+		memo.loaded = true
+		return nil, 0, false
 	}
-	memo.rows, memo.ok = rows, true
+	memo.rows, memo.rev, memo.ok, memo.loaded = rows, t.DossierRev, true, true
 	for _, l := range rows {
 		memo.byKey[l.LaneKey] = l
 	}
-	r.lanes[t.ID] = memo
-	return rows, true
+	return rows, memo.rev, true
 }
 
 func (r *snapshotReads) lane(t AgentTask, laneKey string) (ActionLane, bool) {
@@ -254,4 +272,40 @@ func (r *snapshotReads) runOptions(ctx context.Context, machine string) (map[str
 	}
 	r.runOptionsMemo[machine] = snapshotRunOptionsRead{rows: rows, err: err}
 	return rows, err
+}
+
+func (a *App) buildApprovalSnapshot(r *snapshotReads) approvalSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	pending := r.approvalsPending()
+	return approvalSnapshot{
+		Pending:  pending,
+		Resolved: r.approvalsResolved(),
+		Count:    len(pending),
+	}
+}
+
+// buildApprovalSnapshotFor 构建按 owner 过滤后的审批快照（pending + resolved 都只含可见机器）。
+func (a *App) buildApprovalSnapshotFor(r *snapshotReads, actor string) approvalSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	owned, filter := a.snapshotMachineIDsFor(r, actor)
+	if !filter {
+		return a.buildApprovalSnapshot(r)
+	}
+	pending := make([]PendingApproval, 0)
+	for _, p := range r.approvalsPending() {
+		if _, ok := owned[p.MachineID]; ok {
+			pending = append(pending, p)
+		}
+	}
+	resolved := make([]ResolvedApproval, 0)
+	for _, p := range r.approvalsResolved() {
+		if _, ok := owned[p.MachineID]; ok {
+			resolved = append(resolved, p)
+		}
+	}
+	return approvalSnapshot{Pending: pending, Resolved: resolved, Count: len(pending)}
 }

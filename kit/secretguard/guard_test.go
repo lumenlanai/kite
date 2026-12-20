@@ -612,7 +612,7 @@ func TestFingerprintScanMatchesEveryOccurrence(t *testing.T) {
 	if _, err := short.Add("s_short", "sr_short", []byte("abcdefgh")); err != nil {
 		t.Fatal(err)
 	}
-	if out, n := short.TextIn("s_short", []byte("abcdefg")); n != 1 || string(out) != Mask {
+	if out, n := short.TextIn("s_short", []byte("abcdefg")); n != 1 || string(out) != "••••••" {
 		t.Fatalf("seven-byte prefix: out=%q hits=%d, want one mask", out, n)
 	}
 }

@@ -254,7 +254,15 @@ func (a *mysqlAudit) pruneBatched(ctx context.Context, cutoffMicro int64) (int64
 	if !ok || store == nil {
 		return 0, errors.New("audit store unavailable")
 	}
-	seq, hash, exists, err := store.tailBeforeCtx(ctx, cutoffMicro)
+	afterSeq, _, err := store.loadAnchorCtx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	stopSeq, hasStop, err := store.firstRetainedCtx(ctx, afterSeq, cutoffMicro)
+	if err != nil {
+		return 0, err
+	}
+	seq, hash, exists, err := store.tailBeforeCtx(ctx, cutoffMicro, afterSeq, stopSeq, hasStop)
 	if err != nil {
 		return 0, err
 	}
@@ -277,7 +285,10 @@ func (a *mysqlAudit) pruneBatched(ctx context.Context, cutoffMicro int64) (int64
 		if a.testHookMaint != nil {
 			a.testHookMaint("prune.batch")
 		}
-		if n < pruneBatchLimit || ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		if n < pruneBatchLimit {
 			break
 		}
 	}
@@ -424,14 +435,35 @@ func (s *mysqlAuditStore) UpsertAnchor(seq int64, hash string) error {
 	return s.upsertAnchorCtx(s.context(), seq, hash)
 }
 
-func (s *mysqlAuditStore) tailBeforeCtx(ctx context.Context, cutoffMicro int64) (int64, string, bool, error) {
+func (s *mysqlAuditStore) firstRetainedCtx(ctx context.Context, afterSeq, cutoffMicro int64) (int64, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	var seq int64
+	err := s.pg.db.QueryRowContext(ctx,
+		`SELECT chain_seq FROM audit_log WHERE chain_seq > ? AND at >= ? ORDER BY chain_seq ASC LIMIT 1`,
+		afterSeq, time.UnixMicro(cutoffMicro)).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return seq, true, nil
+}
+
+func (s *mysqlAuditStore) tailBeforeCtx(ctx context.Context, cutoffMicro, afterSeq, stopSeq int64, hasStop bool) (int64, string, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	query := `SELECT chain_seq, entry_hash FROM audit_log WHERE chain_seq > ? AND at < ?`
+	args := []any{afterSeq, time.UnixMicro(cutoffMicro)}
+	if hasStop {
+		query += ` AND chain_seq < ?`
+		args = append(args, stopSeq)
+	}
+	query += ` ORDER BY chain_seq DESC LIMIT 1`
 	var seq sql.NullInt64
 	var hash sql.NullString
-	err := s.pg.db.QueryRowContext(ctx,
-		`SELECT chain_seq, entry_hash FROM audit_log WHERE at < ? ORDER BY chain_seq DESC LIMIT 1`,
-		time.UnixMicro(cutoffMicro)).Scan(&seq, &hash)
+	err := s.pg.db.QueryRowContext(ctx, query, args...).Scan(&seq, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", false, nil
 	}
@@ -443,7 +475,7 @@ func (s *mysqlAuditStore) tailBeforeCtx(ctx context.Context, cutoffMicro int64) 
 
 // TailBefore 取「早于 cutoffMicro 的最大 chain_seq 那条」的 (seq, entry_hash)；无此行 ok=false（供裁剪前重锚）。
 func (s *mysqlAuditStore) TailBefore(cutoffMicro int64) (int64, string, bool, error) {
-	return s.tailBeforeCtx(s.context(), cutoffMicro)
+	return s.tailBeforeCtx(s.context(), cutoffMicro, 0, 0, false)
 }
 
 func (s *mysqlAuditStore) deleteBatchCtx(ctx context.Context, cutoffMicro, throughSeq int64) (int64, error) {
