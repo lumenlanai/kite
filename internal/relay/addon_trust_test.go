@@ -327,7 +327,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	t.Run("C1 app manifest views and forbidden uses", func(t *testing.T) {
 		goodView := []byte(`<!doctype html><html><body><p>ok</p></body></html>`)
 		appDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"日历","en":"Calendar"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}},"requires":[]`
-		badOrigin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{protocol: "1.1",
+		badOrigin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "badcal", prefix: "badcal", protocol: "1.1",
 			app: strings.Replace(appDecl, `"self:*"`, `"category:ops"`, 1), views: map[string][]byte{"com.lumenlan.kite/ui/main.html": goodView}})
 		_, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: badOrigin})
 		mcpCheck.Equal(t, "plugin_app_uses_forbidden", mcpFailureCode(err))
