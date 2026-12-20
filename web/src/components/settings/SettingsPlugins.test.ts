@@ -274,7 +274,7 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   expect(saveNav.mock.calls.map(([n]) => n)).toEqual([{ order: ['ops'], hidden: [], home: 'ops' }, { order: ['ops'], hidden: ['ops'], home: '' }])
   expect([toasts(), navCard.querySelectorAll('*').length]).toEqual([['已更新顶栏', '已更新顶栏'], navShape])
   for (const x of useToasts().items.value) dismissToast(x.id)
-  await click(tid('plugin-back'))
+  await click(tid('plugins-crumb-root'))
   expect(selectedTab().replace(/\s|\d/g, '')).toBe('已下载')
 
   // 「⋮」停用一项：它仍在原节、原位置（节在读取时定下）；提示渲染在浮层容器里，各节子节点数与顺序不变

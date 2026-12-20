@@ -3,7 +3,7 @@
 //   嵌入框打不开时，退路替换的是框所在区域，高度不变；选择那一步弹框内只有一个滚动容器；底部按钮完整可见、能用键盘聚焦；
 //   试连前后弹框各区块矩形不变，三类说明在原有结果区内出现。
 //   凭据一行的说明中英文末行不只剩一个字。1280×720、390×844、844×390 三种视口，浅色中文与深色英文各一。
-// 页面是 dev server 的 mock 环境（/apps/ops?mock=1；运维应用的界面取 apps/ops/dist/index.html（先 pnpm build:apps），应用的工具调用、宿主弹框用的运维接口——目录、建待绑定连接与删除——和密钥保管应用的嵌入页由本脚本拦截供数）。
+// 页面是 dev server 的 mock 环境（/apps/ops?mock=1&apps=1；运维应用的界面取 apps/ops/dist/index.html（先 pnpm build:apps），应用的工具调用、宿主弹框用的运维接口——目录、建待绑定连接与删除——和密钥保管应用的嵌入页由本脚本拦截供数）。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/ops-connect-credential-geometry.mjs
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -81,7 +81,7 @@ async function session(size, theme, lang, query, frameMode, body) {
   })
   await page.route(`${KEYTAIL}/**`, (r) => r.fulfill({ status: 200, contentType: 'text/html', body: stubHtml(FRAME_H[size], frameMode) }))
   try {
-    await page.goto(`${base}/apps/ops?mock=1${query}`, { waitUntil: 'load' })
+    await page.goto(`${base}/apps/ops?mock=1&apps=1${query}`, { waitUntil: 'load' })
     const app = page.frameLocator(T('app-frame'))
     await app.locator(T('ops-page')).waitFor({ timeout: 60_000 })
     await page.evaluate(() => {

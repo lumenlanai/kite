@@ -66,7 +66,7 @@ const seeCard = (id = 'mx_1') => useDecisionsStore().items.push({ id, opsCall: {
 const needs = { status: 'needs_confirmation', callId: 'c1', decision: { status: 'needs_confirmation', callId: 'c1', decisionIds: ['mx_1'], preview: null } } as never
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   pinia = createPinia()
   setActivePinia(pinia)
   vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined)

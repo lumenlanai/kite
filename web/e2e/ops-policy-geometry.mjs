@@ -1,5 +1,5 @@
 // 运维应用「权限」几何门：真浏览器里量连接弹框的凭据一行与权限弹框。
-// 页面是 dev server 的 mock 环境（/apps/ops?mock=1；应用界面取 apps/ops/dist/index.html（先 pnpm build:apps），应用的工具调用与连接弹框用的运维接口由本脚本拦截供数）。
+// 页面是 dev server 的 mock 环境（/apps/ops?mock=1&apps=1；应用界面取 apps/ops/dist/index.html（先 pnpm build:apps），应用的工具调用与连接弹框用的运维接口由本脚本拦截供数）。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/ops-policy-geometry.mjs
 // 断言：权限弹框打开前后页面主体位置不变（浮层不占位）；保存后的提示是浮层、前后页面主体不动；费用与删除两组没有「直接执行」；
@@ -82,7 +82,7 @@ async function session(size, theme, lang, query, body) {
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
   await page.route('**/apps/*/calls', (r) => r.fulfill(json(text(replyTo(r.request().postDataJSON().name, query)))))
   try {
-    await page.goto(`${base}/apps/ops?mock=1${query}`, { waitUntil: 'load' })
+    await page.goto(`${base}/apps/ops?mock=1&apps=1${query}`, { waitUntil: 'load' })
     await page.frameLocator(T('app-frame')).locator(T('ops-page')).waitFor({ timeout: 60_000 })
     await body(page, tag)
   } catch (e) {

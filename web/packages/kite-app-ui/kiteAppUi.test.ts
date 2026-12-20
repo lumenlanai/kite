@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, h, ref } from 'vue'
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { applyHostContext, createKiteApp, type HostLink } from './src/kiteApp'
 import { PortTransport } from './src/portTransport'
 import { METHODS, ROUTE_KEY, type JsonRpcMessage } from './src/protocol'
@@ -11,7 +12,7 @@ import KRailItem from './src/components/KRailItem.vue'
 import KTable from './src/components/KTable.vue'
 
 // 样式表按文本读（vitest 对 css 的 ?raw 可能给空串）
-const tokens = readFileSync(new URL('./src/tokens.css', import.meta.url), 'utf8')
+const tokens = readFileSync(resolve(process.cwd(), 'packages/kite-app-ui/src/tokens.css'), 'utf8')
 
 function fakeHost() {
   let push: (method: string, params: unknown) => void = () => {}

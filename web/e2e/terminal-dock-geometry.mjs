@@ -73,7 +73,7 @@ async function verify(width, height, theme, lang) {
   await page.route('**/auth/op-password/status', (route) => route.fulfill(json({ required: false, hasPin: false })))
   const copy = localeText[lang]
   try {
-    await page.goto(`${base}/apps/ops?mock=1`)
+    await page.goto(`${base}/apps/ops?mock=1&apps=1`)
     const app = page.frameLocator(id('app-frame'))
     await app.locator(`${id('k-rail-item')}[data-key="svc_geometry"]`).click()
     const button = app.locator(id('ops-terminal'))

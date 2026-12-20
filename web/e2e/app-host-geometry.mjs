@@ -1,5 +1,5 @@
 // 应用宿主几何门：真浏览器里量「应用页」（沙箱框架里的运维应用与一个第三方应用）。
-// 页面是 dev server 的 mock 环境（/apps/ops?mock=1、/apps/release-calendar?mock=1；插件列表来自示例数据，
+// 页面是 dev server 的 mock 环境（/apps/ops?mock=1&apps=1、/apps/release-calendar?mock=1&apps=1；插件列表来自示例数据，
 // 应用的界面票、界面 HTML、工具调用、私有状态由本脚本拦截供数）。运维应用的界面取 apps/ops/dist/index.html（先 pnpm build:apps）。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/app-host-geometry.mjs
@@ -139,7 +139,7 @@ const railSeen = {}
 for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
   const vp = SIZES[size]
   at(`运维应用 ${size}/${theme}/${lang}`)
-  await session(size, theme, lang, '/apps/ops?mock=1', async (page, tag) => {
+  await session(size, theme, lang, '/apps/ops?mock=1&apps=1', async (page, tag) => {
     const F = page.frameLocator(T('app-frame'))
     await F.locator(`${T('k-rail-item')}[data-key="svc_cloud_a"]`).waitFor({ timeout: 60_000 })
     await frameChecks(page, tag, vp, false)
@@ -199,7 +199,9 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     check(await toast.evaluate((e) => { for (let n = e; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false }), `${tag} 应用里的提示不是浮层`)
     await page.waitForTimeout(400)
     check(same(hostBefore, await host()), `${tag} 确认卡关闭、提示出现后顶栏或应用区位置变了`)
-    check(same(appBefore, await app()), `${tag} 应用里提示出现后主体位置变了（提示占了位）`)
+    const appAfter = await app()
+    const moved = Object.keys(appBefore).filter((k) => !same(appBefore[k], appAfter[k]))
+    check(!moved.length, `${tag} 应用里提示出现后主体位置变了（提示占了位）：${moved.map((k) => `${k} ${JSON.stringify(appBefore[k])} → ${JSON.stringify(appAfter[k])}`).join('；').slice(0, 600)}`)
     check(await page.locator(`${T('app-frame')}[inert]`).count() === 0, `${tag} 确认卡关闭后应用区仍不可操作`)
 
     // 主题：宿主切换后应用跟着变，底色与宿主一致（不闪白）
@@ -216,7 +218,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
   })
 
   at(`第三方应用 ${size}/${theme}/${lang}`)
-  await session(size, theme, lang, '/apps/release-calendar?mock=1', async (page, tag, ctx) => {
+  await session(size, theme, lang, '/apps/release-calendar?mock=1&apps=1', async (page, tag, ctx) => {
     await page.locator(T('app-third-strip')).waitFor({ timeout: 30_000 })
     await page.frameLocator(T('app-frame')).locator('#go').waitFor({ timeout: 30_000 })
     await page.waitForTimeout(500)

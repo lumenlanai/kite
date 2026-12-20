@@ -34,7 +34,7 @@ const HOST_STYLE_VARIABLES: Record<string, string> = {
   '--color-border-success': '--teal',
   '--color-border-warning': '--gold-line',
   '--color-border-disabled': '--line-2',
-  '--color-ring-primary': '--azure',
+  '--color-ring-primary': '--azure-strong',
   '--color-ring-secondary': '--line',
   '--color-ring-inverse': '--paper',
   '--color-ring-info': '--azure',
