@@ -19,10 +19,10 @@ type snapshotReads struct {
 	resolvedLoaded bool
 	resolved       []ResolvedApproval
 
-	visible         map[string]visibleMachinesRead
-	lanes           map[string]*snapshotLaneRows
-	readinessCache  map[string]snapshotReadinessRead
-	runOptionsCache map[string]snapshotRunOptionsRead
+	visible        map[string]visibleMachinesRead
+	lanes          map[string]*snapshotLaneRows
+	readinessMemo  map[string]snapshotReadinessRead
+	runOptionsMemo map[string]snapshotRunOptionsRead
 }
 
 type visibleMachinesRead struct {
@@ -224,8 +224,8 @@ func (r *snapshotReads) readiness(ctx context.Context, machine, agent string) (w
 		agent = "deepseek"
 	}
 	key := agentRunOptionsKey(machine, agent)
-	if r.readinessCache != nil {
-		if memo, ok := r.readinessCache[key]; ok {
+	if r.readinessMemo != nil {
+		if memo, ok := r.readinessMemo[key]; ok {
 			return memo.result, memo.err
 		}
 	}
@@ -233,25 +233,25 @@ func (r *snapshotReads) readiness(ctx context.Context, machine, agent string) (w
 	defer cancel()
 	readCtx = withSnapshotReads(readCtx, nil)
 	result, err := r.app.latestAgentReadiness(readCtx, machine, agent)
-	if r.readinessCache == nil {
-		r.readinessCache = map[string]snapshotReadinessRead{}
+	if r.readinessMemo == nil {
+		r.readinessMemo = map[string]snapshotReadinessRead{}
 	}
-	r.readinessCache[key] = snapshotReadinessRead{result: result, err: err}
+	r.readinessMemo[key] = snapshotReadinessRead{result: result, err: err}
 	return result, err
 }
 
 func (r *snapshotReads) runOptions(ctx context.Context, machine string) (map[string]agentRunOptionsSnapshot, error) {
-	if r.runOptionsCache != nil {
-		if memo, ok := r.runOptionsCache[machine]; ok {
+	if r.runOptionsMemo != nil {
+		if memo, ok := r.runOptionsMemo[machine]; ok {
 			return memo.rows, memo.err
 		}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	rows, err := r.app.agentOptions.ListAgentRunOptions(callCtx, []string{machine})
-	if r.runOptionsCache == nil {
-		r.runOptionsCache = map[string]snapshotRunOptionsRead{}
+	if r.runOptionsMemo == nil {
+		r.runOptionsMemo = map[string]snapshotRunOptionsRead{}
 	}
-	r.runOptionsCache[machine] = snapshotRunOptionsRead{rows: rows, err: err}
+	r.runOptionsMemo[machine] = snapshotRunOptionsRead{rows: rows, err: err}
 	return rows, err
 }

@@ -111,7 +111,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	if !exempt {
 		a.authLockout.Reset(daemonLockoutKey(ip))
 	}
-
 	ws, err := daemonUpgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		a.log.Debug("daemon ws 升级失败", zap.Error(err))
@@ -124,7 +123,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	}
 	// hello 在 prepareRead 之前读（hello 是 JSON、不超 4MB）；读到后据 caps 决定是否启用二进制子流 + 放宽读上限。
 	conn.prepareRead()
-
 	// 读首帧 hello，确认机器标识与 scope。
 	hello, ok := a.readHello(conn, mt)
 	if !ok {
@@ -238,7 +236,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	// ACK 能力是数据安全承诺，不是普通功能探测：必须 daemon 主动声明且 relay 使用
 	// durable(MySQL) inbox。无 DSN 的内存 fallback 绝不置位/宣告，避免 ACK 后重启丢事件。
 	conn.eventAckCap = a.terminalInboxReady && terminalEventAckNegotiated(hello.Caps, a.terminalInbox)
-
 	conn.heartbeatWake = make(chan struct{}, 1)
 	conn.upgradeProgress.Store(&upgradeProgress{InProgress: hello.UpgradeInProgress, RunID: hello.UpgradeRunID})
 	conn.upgradeVersion, conn.upgradeBuildID = hello.Version, daemonBuildID(hello)
@@ -372,7 +369,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		a.log.Warn("机器闪断窄窗内重连接入（幽灵嫌疑守门生效）：本次 hello 未上报的在跑会话将挂起等待重连、不判死",
 			zap.String("machine", machineID), zap.Duration("offline", time.Since(offlineSince)))
 	}
-
 	// 上报的是**完整能力集**（scope 过滤前）：registry 落库它（10b 跨重启回填），
 	// 并按当前 scope 实时过滤出可见 agents（可见 = 已装 ∩ scope）。
 	if wasOffline {
@@ -421,7 +417,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		}
 		a.audit.Log(AuditEntry{Kind: AuditMachineConnect, MachineID: machineID, Actor: "daemon", SourceIP: ip, Result: "ok", Detail: hello.Hostname})
 	}
-
 	a.noteInboxHello(machineID, hello, inboxHelloAt)
 	// 回 hello.ack + 推机群视图刷新。
 	ackPayload := wire.HelloAck{MachineID: machineID, OK: true, UnavailableTools: a.helloAckUnavailableTools(), SkillSections: a.skillSectionIDs()}
@@ -511,7 +506,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	}
 	a.broadcastFleet()
 	a.deliverPendingStartKills(machineID, conn, hello)
-
 	// daemon 重启 reconcile：据 hello 上报的现存会话集对账，把库里仍 Running
 	// 却没在上报集里的僵尸会话（daemon 重启后真没了、没人发 session.done）落 Done(daemon_restart)。
 	// 在 addDaemon + 推 fleet 之后跑——确保对的是「刚回来的这台机」的最新视图。
@@ -528,7 +522,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		a.broadcastFleet()
 	}
 	a.pushMachineBusyStaged(machineID)
-
 	a.log.Info("daemon 接入", zap.String("machine", machineID), zap.String("host", hello.Hostname))
 	// 对账做完（上次的会话已收成已结束 / 可恢复）后再看这次更新落到了哪一步；恢复由关停名单驱动。
 	a.reconcileMachineUpdateHello(machineID, hello)
@@ -540,22 +533,18 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	}
 	// 这台电脑以带收消息能力的版本回来了：此前因它太旧而没送出的答复续送一次（对账之后跑，看到的是最新的会话视图）。
 	go a.rearmUpdateRequiredDecisions(machineID)
-
 	// 补发该机在跑会话的**全量**观众态（无视边沿）。
 	// 🔴 防「永久静默」致命态：daemon 侧会话默认有观众，而 relay 的边沿记忆可能停在 false —— 若不补发，
 	// 断连期间发生的观众态变化就永久丢失（用户点开会话却永远黑屏 / 或没人看却一直烧流量）。
 	// 在 reconcile 之后跑：对的是「刚回来的这台机」的最新会话视图。goroutine 分发——不阻塞读循环启动。
 	go a.viewers.refreshAllViewerStates(machineID)
-
 	// 密钥交付（汇流 KY）：补发离线期间到了的「可以取件」与没送达的撤销。
 	if conn.secretDeliveryCap {
 		go a.sessionObserver().SecretOnDaemonConnected(machineID)
 	}
-
 	// fleet 自更新：daemon 版本落后目标且开关开 → 下发 daemon.upgrade（错峰）。
 	// 在 hello.ack + 读循环前下发——daemon 异步处理 upgrade（go handleUpgrade），不阻塞本连接收发。
 	a.wakeUpgrade(machineID)
-
 	// 读循环：处理上行帧，直到连接断开。
 	if conn.eventAckCap {
 		conn.reliableQ = make(chan reliableIngressItem, a.reliableIngressQueueSize)
@@ -563,7 +552,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	}
 	go a.sessionObserver().AppRunMachinePresence(machineID, true)
 	a.daemonReadLoop(machineID, conn)
-
 	a.cleanupDaemonDisconnect(machineID, conn)
 }
 

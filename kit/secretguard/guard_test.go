@@ -10,6 +10,7 @@ import (
 	"fmt"
 	mathrand "math/rand"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -525,12 +526,8 @@ func TestFingerprintScanMatchesEveryOccurrence(t *testing.T) {
 		}
 		return string(out)
 	}
-	const lower = "abcdefghijklmnopqrstuvwxyz"
-	const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	const digits = "0123456789"
-	const alnum = lower + upper + digits
-	const upperNum = upper + digits
-	const hexLower = "0123456789abcdef"
+	const lower, upper, digits = "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
+	const alnum, upperNum, hexLower = lower + upper + digits, upper + digits, "0123456789abcdef"
 	var pem strings.Builder
 	pem.WriteString("-----BEGIN PRIVATE KEY-----\n")
 	for pem.Len() < 3072 {
@@ -538,23 +535,17 @@ func TestFingerprintScanMatchesEveryOccurrence(t *testing.T) {
 		pem.WriteByte('\n')
 	}
 	secrets := []struct{ name, value, req string }{
-		{"ghp", "ghp_" + pick(alnum, 36), "sr_ghp"},
-		{"akia", "AKIA" + pick(upperNum, 16), "sr_akia"},
-		{"sk", "sk-" + pick(hexLower, 32), "sr_sk"},
-		{"hex64", pick(hexLower, 64), "sr_hex64"},
-		{"pem", pem.String(), "sr_pem"},
+		{"ghp", "ghp_" + pick(alnum, 36), "sr_ghp"}, {"akia", "AKIA" + pick(upperNum, 16), "sr_akia"}, {"sk", "sk-" + pick(hexLower, 32), "sr_sk"}, {"hex64", pick(hexLower, 64), "sr_hex64"}, {"pem", pem.String(), "sr_pem"},
 	}
-
 	newFixed := func(opts Options) *Guard {
-		t.Helper()
 		pool := secretmem.NewUnlocked(secretmem.DaemonPoolSize)
+		t.Cleanup(func() { _ = pool.Close() })
 		opts.Pool, opts.Key = pool, key
 		g, err := New(opts)
 		if err != nil {
-			_ = pool.Close()
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { g.Close(); _ = pool.Close() })
+		t.Cleanup(func() { g.Close() })
 		return g
 	}
 	g := newFixed(Options{PersistLowEntropy: true, ExactMaxLen: 2048})
@@ -566,7 +557,6 @@ func TestFingerprintScanMatchesEveryOccurrence(t *testing.T) {
 	for _, s := range secrets {
 		g.DropValue(s.req)
 	}
-
 	formNames := []string{"raw", "b64", "b64raw", "b64url", "b32", "hexl", "hexu", "utf16le", "utf16be", "basic-auth", "basic-nl", "off2", "off1"}
 	var inserted []string
 	items := make([]any, 0, 400)
@@ -582,9 +572,8 @@ func TestFingerprintScanMatchesEveryOccurrence(t *testing.T) {
 			items = append(items, map[string]any{"t": "片段：" + form + "：结束", "k": "v", "n": len(items)})
 		}
 	}
-	const filler = "这是一段用于对话记录的普通中文内容，模拟真实会话里的短键与正文。"
 	for i := len(items); i < 330; i++ {
-		items = append(items, map[string]any{"t": filler, "k": "v", "n": i})
+		items = append(items, map[string]any{"t": "这是一段用于对话记录的普通中文内容，模拟真实会话里的短键与正文。", "k": "v", "n": i})
 	}
 	doc, err := json.Marshal(map[string]any{"sessionId": "s_guard", "items": items})
 	if err != nil {
@@ -595,22 +584,15 @@ func TestFingerprintScanMatchesEveryOccurrence(t *testing.T) {
 		t.Fatalf("JSON hits = %d, want %d", hits, len(inserted))
 	}
 	for _, form := range inserted {
-		if bytes.Index(out, []byte(form)) >= 0 {
+		if bytes.Contains(out, []byte(form)) {
 			t.Fatalf("inserted form still present in output (prefix %q)", form[:min(len(form), 24)])
 		}
 	}
-
 	single := newFixed(Options{PersistLowEntropy: true})
-	rawLens := []int{40, 20, 35, 64}
-	for i, s := range secrets[:4] {
-		var raw []Fingerprint
-		for _, fp := range g.Fingerprints(s.req) {
-			if fp.Kind == "raw" {
-				raw = append(raw, fp)
-			}
-		}
-		if len(raw) != 1 || raw[0].Len != rawLens[i] {
-			t.Fatalf("%s raw fingerprints = %+v, want one with len %d", s.name, raw, rawLens[i])
+	for _, s := range secrets[:4] {
+		raw := slices.DeleteFunc(g.Fingerprints(s.req), func(fp Fingerprint) bool { return fp.Kind != "raw" })
+		if len(raw) != 1 || raw[0].Len != len(s.value) {
+			t.Fatalf("%s raw fingerprints = %+v, want one with len %d", s.name, raw, len(s.value))
 		}
 		single.Load("s_guard", s.req, raw)
 	}
@@ -626,7 +608,6 @@ func TestFingerprintScanMatchesEveryOccurrence(t *testing.T) {
 	if _, n := single.BytesIn("external", []byte(plain.String())); n != 4 || probes != 4 {
 		t.Fatalf("deduplicated body hits=%d probes=%d, want 4 and 4", n, probes)
 	}
-
 	short := newFixed(Options{PersistLowEntropy: true, ExactMaxLen: 7})
 	if _, err := short.Add("s_short", "sr_short", []byte("abcdefgh")); err != nil {
 		t.Fatal(err)

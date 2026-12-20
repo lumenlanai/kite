@@ -239,30 +239,15 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 	}
 
 	live.mu.Lock()
-	if live.sessMeta == nil {
-		live.sessMeta = map[string]sessionMeta{}
-	}
 	live.sessMeta["s-pty-mask"] = sessionMeta{}
+	live.mu.Unlock()
+	live.mu.Lock()
 	live.sessMeta[id] = sessionMeta{}
 	live.sessions["s-fallback-edit"] = &fakeSession{id: "s-fallback-edit"}
 	live.mu.Unlock()
 	restored.noteConvShape = live.noteConvShape
 	pty.convWatched.Store(true)
 	secret := secrets[0]
-	drainSend := func() {
-		for len(link.send) > 0 {
-			<-link.send
-		}
-	}
-	drainCalls := func() {
-		for {
-			select {
-			case <-calls:
-			default:
-				return
-			}
-		}
-	}
 	for _, tc := range []struct {
 		name         string
 		shapeSession string
@@ -291,8 +276,6 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			drainSend()
-			drainCalls()
 			tc.run()
 			if len(link.send) != 1 {
 				t.Fatalf("queued %d frames, want 1", len(link.send))
@@ -311,15 +294,11 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 			default:
 			}
 			item := <-link.send
-			checkNoSecrets := func(label string, data []byte) {
-				t.Helper()
-				for i, value := range secrets {
-					if bytes.Contains(data, []byte(value)) {
-						t.Fatalf("%s leaked fixture marker %d", label, i)
-					}
+			for i, value := range secrets {
+				if bytes.Contains(item.Payload, []byte(value)) {
+					t.Fatalf("%s queued payload leaked marker %d", tc.name, i)
 				}
 			}
-			checkNoSecrets(tc.name+" queued payload", item.Payload)
 			if !bytes.Contains(item.Payload, []byte(secretguard.Mask)) {
 				t.Fatalf("%s queued payload missing mask", tc.name)
 			}
@@ -331,11 +310,14 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 				if err != nil || count == 0 {
 					t.Fatalf("%s reconnect copy missing", tc.name)
 				}
-				checkNoSecrets(tc.name+" reconnect copy", saved)
+				for i, value := range secrets {
+					if bytes.Contains(saved, []byte(value)) {
+						t.Fatalf("%s reconnect copy leaked marker %d", tc.name, i)
+					}
+				}
 			}
 		})
 	}
-
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
 	for _, frame := range sink.frames {

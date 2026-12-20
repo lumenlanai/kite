@@ -478,11 +478,10 @@ func TestDaemonSlowFrameDoesNotBlockReplies(t *testing.T) {
 		frames1.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 3*time.Second)
 		writeDaemonFrame(t, conn1, install)
 		srvTestWait(t, entered, 3*time.Second, "daemon install audit did not block")
-		c1, ok := a.hub.DaemonConn(M1)
-		if !ok || c1 == nil {
+		c1, _ := a.hub.DaemonConn(M1)
+		if c1 == nil {
 			t.Fatal("M1 has no registered connection")
 		}
-
 		oldWait, oldHook := daemonAdmissionGateWait, admissionGateWaitHook
 		daemonAdmissionGateWait = 2 * time.Second
 		waitingM1 := make(chan struct{})
@@ -492,32 +491,23 @@ func TestDaemonSlowFrameDoesNotBlockReplies(t *testing.T) {
 				waitOnce.Do(func() { close(waitingM1) })
 			}
 		}
-		t.Cleanup(func() {
-			daemonAdmissionGateWait, admissionGateWaitHook = oldWait, oldHook
-		})
+		t.Cleanup(func() { daemonAdmissionGateWait, admissionGateWaitHook = oldWait, oldHook })
 		conn2 := openDaemonWS(t, a, M1)
 		conn2Ack, conn2Closed := make(chan struct{}, 1), make(chan struct{}, 1)
 		go func() {
 			for {
 				var f wire.Frame
 				if err := conn2.ReadJSON(&f); err != nil {
-					select {
-					case conn2Closed <- struct{}{}:
-					default:
-					}
+					close(conn2Closed)
 					return
 				}
 				if f.Type == wire.TypeHelloAck {
-					select {
-					case conn2Ack <- struct{}{}:
-					default:
-					}
+					conn2Ack <- struct{}{}
 				}
 			}
 		}()
 		writeDaemonFrame(t, conn2, helloFrame(M1, "host-M1-second"))
 		srvTestWait(t, waitingM1, 3*time.Second, "M1 second connection did not wait for the gate")
-
 		connM2 := openDaemonWS(t, a, M2)
 		framesM2 := startDaemonFrameLog(connM2)
 		writeDaemonFrame(t, connM2, helloFrame(M2, "host-M2-first"))
@@ -545,7 +535,6 @@ func TestDaemonSlowFrameDoesNotBlockReplies(t *testing.T) {
 		if m, ok := a.registry.Get(M1); !ok || !m.Online {
 			t.Fatal("M1 went offline after rejecting its second connection")
 		}
-
 		p := a.agentKeyPeerFor(M1, owner, c1, wire.Hello{})
 		peerFrame := wire.Frame{Type: "test.reconnect.peer", Payload: json.RawMessage(`{"ok":true}`)}
 		sentCh := make(chan bool, 1)
@@ -563,7 +552,6 @@ func TestDaemonSlowFrameDoesNotBlockReplies(t *testing.T) {
 			t.Fatal("AgentKeyPeer.Send waited for the machine gate while identityMu was held")
 		}
 		frames1.wait(t, func(f wire.Frame) bool { return f.Type == peerFrame.Type }, 2*time.Second)
-
 		releaseAudit()
 		conn3 := openDaemonWS(t, a, M1)
 		frames3 := startDaemonFrameLog(conn3)

@@ -9,19 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
-	"net/netip"
-	"slices"
-	"sort"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
-
 	"github.com/google/uuid"
-	"go.uber.org/zap"
-
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/cnworkday"
 	"github.com/lumenlanai/kite/internal/updatepolicy"
@@ -34,6 +22,16 @@ import (
 	"github.com/lumenlanai/kite/relay/cache"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
+	"go.uber.org/zap"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // readinessProbe 是 readyz 就绪探针依赖：抽成接口便于注入 fake 测 503。
@@ -122,7 +120,6 @@ type App struct {
 	infSBState
 	infCA1State
 	infCA2State
-
 	updateRecoverySchedule *schedule.Handle
 	// identityMu serializes machine identity changes with daemon admission.
 	identityMu sync.Mutex
@@ -2075,7 +2072,6 @@ func hasDetail(set map[string]AttentionKind, agent string) bool {
 	_, ok := set[agent]
 	return ok
 }
-
 func (a *App) buildApprovalSnapshot(r *snapshotReads) approvalSnapshot {
 	if r == nil {
 		r = a.newSnapshotReads()

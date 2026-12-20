@@ -93,17 +93,11 @@ func TestFleetBroadcastNeverWaitsOnExpiredDeepSeekReadiness(t *testing.T) {
 		release:             release,
 	}
 	invalidated := make(chan struct{})
-	go func() {
-		app.invalidateReadiness(machine)
-		close(invalidated)
-	}()
+	go func() { app.invalidateReadiness(machine); close(invalidated) }()
 	srvTestWait(t, entered, time.Second, "invalidateReadiness did not reach its write segment")
 	drain(web)
 	broadcastDone := make(chan struct{})
-	go func() {
-		app.broadcastFleetNow()
-		close(broadcastDone)
-	}()
+	go func() { app.broadcastFleetNow(); close(broadcastDone) }()
 	srvTestWait(t, broadcastDone, 300*time.Millisecond, "broadcast waited on the readiness write segment")
 	available := false
 	for _, frame := range collectDaemonFrames(web) {
@@ -121,7 +115,6 @@ func TestFleetBroadcastNeverWaitsOnExpiredDeepSeekReadiness(t *testing.T) {
 	}
 	unblock()
 	srvTestWait(t, invalidated, time.Second, "invalidateReadiness did not finish after release")
-
 	deadline := time.After(3 * time.Second)
 waitForRefresh:
 	for {
