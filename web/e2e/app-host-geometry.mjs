@@ -69,7 +69,13 @@ document.getElementById('go').onclick = () => port && port.postMessage({ jsonrpc
 </script>`
 
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-3d-apis'] })
-const rects = (scope, sel) => scope.locator(sel).evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [+(r.x + scrollX).toFixed(1), +(r.y + scrollY).toFixed(1), +r.width.toFixed(1), +r.height.toFixed(1)] }))
+// 位置按「内容坐标」量：加上各层祖先的滚动偏移。点击会把目标滚进视口（表格横向滚动、列表纵向滚动），容器滚了不等于内容挪了位。
+const rects = (scope, sel) => scope.locator(sel).evaluateAll((els) => els.map((e) => {
+  const r = e.getBoundingClientRect()
+  let dx = 0, dy = 0
+  for (let n = e.parentElement; n; n = n.parentElement) { dx += n.scrollLeft; dy += n.scrollTop }
+  return [+(r.x + dx).toFixed(1), +(r.y + dy).toFixed(1), +r.width.toFixed(1), +r.height.toFixed(1)]
+}))
 const overflowOf = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
 const store = (page, id, fn, arg) => page.evaluate(([i, f, a]) => new Function('s', 'a', `return (${f})(s, a)`)(document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get(i), a), [id, fn.toString(), arg])
 

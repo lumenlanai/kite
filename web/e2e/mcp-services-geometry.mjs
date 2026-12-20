@@ -56,7 +56,13 @@ async function open(page, url, ready = READY) {
   await page.waitForSelector('[data-testid="plugins-overview"]', { timeout: 20_000 })
   await settle(page)
 }
-const rects = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => { const r = e.getBoundingClientRect(); return { l: r.left + scrollX, t: r.top + scrollY, w: r.width, h: r.height, r: r.right + scrollX, id: e.getAttribute('data-testid') || '' } }), sel)
+// 位置按「内容坐标」量：加上各层祖先的滚动偏移。点击会把目标滚进视口，滚动容器滚了不等于内容挪了位。
+const rects = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => {
+  const r = e.getBoundingClientRect()
+  let dx = 0, dy = 0
+  for (let n = e.parentElement; n; n = n.parentElement) { dx += n.scrollLeft; dy += n.scrollTop }
+  return { l: r.left + dx, t: r.top + dy, w: r.width, h: r.height, r: r.right + dx, id: e.getAttribute('data-testid') || '' }
+}), sel)
 // 失败时说出是哪几项变了（id、前后的位置与尺寸）。
 const rectDiff = (a, b) => a.length !== b.length ? `数量 ${a.length} → ${b.length}` : a.map((x, i) => ['l', 't', 'w', 'h'].some((k) => !close(x[k], b[i][k], 0.5)) ? `${x.id || '节头'} ${[x.l, x.t, x.w, x.h].map(Math.round)} → ${[b[i].l, b[i].t, b[i].w, b[i].h].map(Math.round)}` : '').filter(Boolean).join('；').slice(0, 500)
 const sameRects = (a, b) => a.length === b.length && a.every((x, i) => ['l', 't', 'w', 'h'].every((k) => close(x[k], b[i][k], 0.5)))

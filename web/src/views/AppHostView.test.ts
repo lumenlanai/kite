@@ -66,7 +66,7 @@ const seeCard = (id = 'mx_1') => useDecisionsStore().items.push({ id, opsCall: {
 const needs = { status: 'needs_confirmation', callId: 'c1', decision: { status: 'needs_confirmation', callId: 'c1', decisionIds: ['mx_1'], preview: null } } as never
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   pinia = createPinia()
   setActivePinia(pinia)
   vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined)
@@ -101,7 +101,10 @@ describe('应用宿主', () => {
     app.call(11)
     await settle(() => q('app-confirm'))
     vi.advanceTimersByTime(500)
+    console.log('DIAG before-click', JSON.stringify({ armed: document.querySelector('.ac-card')?.getAttribute('data-armed'), items: useDecisionsStore().items.length, getCall: api.getCall.mock.calls.length }))
     q('dc-approve')!.click()
+    await flushPromises()
+    console.log('DIAG after-click', JSON.stringify({ layer: !!q('app-confirm'), items: useDecisionsStore().items.length, getCall: api.getCall.mock.calls.length }))
     expect((await app.reply(11)).error?.code).toBe(-32001)
 
     seeCard()
