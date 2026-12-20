@@ -659,7 +659,7 @@ func (s *addonStore) sweepUIViews(ctx context.Context, now time.Time) error {
 func (s *addonStore) getAppState(ctx context.Context, owner, installID, view string) (json.RawMessage, error) {
 	var body []byte
 	err := s.db.QueryRowContext(ctx, "SELECT body FROM addon_app_state WHERE owner=? AND install_id=? AND view=?",
-		owner, installID, view).Scan(&body)
+		"", installID, view).Scan(&body)
 	if err != nil {
 		return nil, err
 	}
@@ -669,7 +669,7 @@ func (s *addonStore) getAppState(ctx context.Context, owner, installID, view str
 func (s *addonStore) putAppState(ctx context.Context, owner, installID, view string, body json.RawMessage, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO addon_app_state (owner, install_id, view, body, bytes, updated_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE body=VALUES(body), bytes=VALUES(bytes), updated_at_ms=VALUES(updated_at_ms)`,
-		owner, installID, view, []byte(body), len(body), now.UnixMilli())
+		"", installID, view, []byte(body), len(body), now.UnixMilli())
 	return err
 }
 
