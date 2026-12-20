@@ -19,5 +19,10 @@
     "functions": 0,
     "lines": 74,
     "linesNote": "已同意的卡可重试失败的指引与同键回放：TestDispatchLaneCoverageReceiptListsEachProblem 内加断言 +74（落定事件带重试指引；主持对话更新后接回、会话没人主持时同键再派回放原卡且不另发卡；接回后在对话里凭接回前发的卡 kite_retry_decision 能开出成员）"
+  },
+  "RET": {
+    "functions": 0,
+    "lines": -6,
+    "linesNote": "v0.51 到期兼容项删除与续期：Go 测试夹具只在 #356 删 send_now_capability 时换来源（session_staged_core_test.go +2/-2、terminal_event_inbox_test.go +5/-5，净 0）；web/e2e/chat-stream-perf.mjs 的 J5/J6 改用预览场景 +12/-18，净 -6；新增的 src/preview/scenes 预览场景不计测试行"
   }
 }
