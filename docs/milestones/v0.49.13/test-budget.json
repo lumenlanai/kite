@@ -1,0 +1,11 @@
+{
+  "baseline": "e64fe92c10134a9f0e250c6f4ae490c32f555186",
+  "lanes": {
+    "MULTI": {
+      "newFunctions": 0,
+      "netTestLines": 17,
+      "maxNetTestLines": 120,
+      "reason": "Claude Code 2.1.353 单题多选面板（勾选框、Submit 行、space to toggle 页脚）的识别与勾选提交作答，夹具与断言加在已有的 2.1.353 录屏用例内"
+    }
+  }
+}

@@ -132,6 +132,18 @@ func (d *askDriver) run() error {
 			if _, ok := d.t.waitFor(d.wait(), d.gone); !ok {
 				return d.stop(wire.MenuReasonSubmitNotReached, "提交后面板没有消失")
 			}
+		case len(d.qs) == 1:
+			// 单题多选：Submit 行回车后，面板直接消失，或者先到核对页再交。哪个先出现就走哪条。
+			last, ok := d.t.waitFor(menuReviewWait, func(s string) bool {
+				p, parsed := d.parse(s)
+				return d.gone(s) || parsed && p.review != nil
+			})
+			if !ok {
+				return d.stop(wire.MenuReasonSubmitNotReached, "提交后面板没有消失")
+			}
+			if !d.gone(last) {
+				return d.submitReview()
+			}
 		default:
 			return d.submitReview()
 		}

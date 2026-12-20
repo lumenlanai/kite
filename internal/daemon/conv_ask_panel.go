@@ -79,7 +79,7 @@ var (
 	claudeAskTitleNewRE   = regexp.MustCompile(`^  Ask · (\S.*)$`)
 	claudeAskOptionRE     = regexp.MustCompile(`^(?:  )?(❯| ) (\d{1,2})\.(?: (.*))?$`) // 预览左栏放不下时标签整段折到下一行，编号行只剩「  2.」
 	claudeAskMultiRowRE   = regexp.MustCompile(`^\[([ ✔])\] (.*)$`)
-	claudeAskAdvanceRE    = regexp.MustCompile(`^(❯| ) +(Next|Submit)$`)
+	claudeAskAdvanceRE    = regexp.MustCompile(`^(?:  )?(❯| ) +(Next|Submit)$`)
 	claudeAskReviewQRE    = regexp.MustCompile(`^● (\S.*)$`)
 	claudeAskReviewARE    = regexp.MustCompile(`^→ ?(.*)$`)
 	claudeAskTabItemRE    = regexp.MustCompile(`([☐☒☑]) `)
@@ -125,7 +125,8 @@ func claudeAskFooter(hint string) bool {
 		return true
 	}
 	return strings.HasPrefix(hint, "↑/↓ to navigate · ") && strings.HasSuffix(hint, "esc to cancel") &&
-		(strings.Contains(hint, "enter to select") || strings.Contains(hint, "enter to submit"))
+		(strings.Contains(hint, "enter to select") || strings.Contains(hint, "enter to submit") ||
+			strings.Contains(hint, "enter to confirm") || strings.Contains(hint, "space to toggle"))
 }
 
 // claudeAskFooterAt joins the trailing, contiguous footer lines. Its start is
@@ -439,8 +440,8 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bo
 			p.rows = append(p.rows, askRow{kind: askRowChat, label: "Chat about this"})
 			continue
 		}
-		if m := claudeAskAdvanceRE.FindStringSubmatch(line); m != nil {
-			if modern || separators > 0 {
+		if m := claudeAskAdvanceRE.FindStringSubmatch(line); m != nil && (!modern || (p.multi && lastContentLine(lines, i, footer))) {
+			if separators > 0 {
 				return false
 			}
 			if m[1] == "❯" && !chatCursor {
@@ -460,7 +461,7 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bo
 				return false
 			}
 			label, checked := m[3], false
-			if mm := claudeAskMultiRowRE.FindStringSubmatch(label); mm != nil && separators == 0 && !modern {
+			if mm := claudeAskMultiRowRE.FindStringSubmatch(label); mm != nil && separators == 0 {
 				if len(p.rows) == 0 {
 					p.multi = true
 				}
@@ -497,10 +498,17 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bo
 		return false
 	}
 	if modern {
-		if separators != 0 || len(p.rows) < 2 || p.rows[len(p.rows)-1].kind != askRowOption {
+		last := len(p.rows) - 1
+		if p.multi {
+			// 多选最后一行是 Next / Submit，自由填写行在它前面。
+			if last < 1 || p.rows[last].kind != askRowNext && p.rows[last].kind != askRowSubmit {
+				return false
+			}
+			last--
+		}
+		if separators != 0 || len(p.rows) < 2 || p.rows[last].kind != askRowOption {
 			return false
 		}
-		last := len(p.rows) - 1
 		if p.rows[last].label == "" {
 			return false
 		}
@@ -538,6 +546,17 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bo
 		return false
 	}
 	p.rows[free].kind = askRowFree
+	return true
+}
+
+// lastContentLine：第 i 行到页脚之间再没有别的非空行。新版多选的 Next / Submit 行是面板的最后一行，
+// 不在最后时同样的字是选项说明里碰巧写的。
+func lastContentLine(lines []string, i, footer int) bool {
+	for k := i + 1; k < footer; k++ {
+		if strings.TrimSpace(lines[k]) != "" {
+			return false
+		}
+	}
 	return true
 }
 
@@ -732,7 +751,7 @@ func (p askPanel) pageMatches(vendor string, qs []wire.ConvQuestion, i int) bool
 	if form != nil && form.singleQuestion {
 		return len(qs) == 1 && i == 0 && !q.Multi
 	}
-	if len(qs) == 1 && !q.Multi {
+	if len(qs) == 1 && (!q.Multi || len(p.tabs) == 0) {
 		return len(p.tabs) == 0 && askHeaderSame(p.title, q.Header)
 	}
 	if len(p.tabs) != len(qs) {

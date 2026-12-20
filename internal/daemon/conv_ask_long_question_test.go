@@ -436,16 +436,19 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 		for _, fixture := range []struct {
 			name       string
 			cols, rows uint16
+			multi      bool
 		}{
-			{"claude-2.1.353-single-80x24", 80, 24},
-			{"claude-2.1.353-single-160x40", 160, 40},
+			{"claude-2.1.353-single-80x24", 80, 24, false},
+			{"claude-2.1.353-single-160x40", 160, 40, false},
+			{"claude-2.1.353-multi-80x24", 80, 24, true},
+			{"claude-2.1.353-multi-160x40", 160, 40, true},
 		} {
 			t.Run(fixture.name, func(t *testing.T) {
 				qs := tallPanelQuestions(t, fixture.name+".json")
 				raw := tallPanelBytes(t, fixture.name+".ansi")
-				if fixture.name == "claude-2.1.353-single-80x24" {
+				if fixture.name == "claude-2.1.353-single-80x24" || fixture.multi {
 					cuts := readCuts(fixture.name)
-					if len(cuts) != 2 {
+					if len(cuts) != map[bool]int{false: 2, true: 7}[fixture.multi] {
 						t.Fatalf("cuts=%+v", cuts)
 					}
 					raw = raw[:cuts[0].End]
@@ -460,8 +463,21 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 				free := panel.rowOf(askRowFree)
 				if !questionCardInfo(item).Answerable || !ok || !panel.pageMatches(convproj.VendorClaude, item.Questions, 0) ||
 					len(panel.tabs) != 0 || panel.cursor != 0 || free < 0 || !isFreeTextPlaceholder(panel.rows[free].label) ||
-					item.Dismissible || questionCardInfo(item).Dismissible {
+					item.Dismissible || questionCardInfo(item).Dismissible || panel.multi != fixture.multi {
 					t.Fatalf("%s panel: item=%+v ok=%v panel=%+v\n%s", fixture.name, item, ok, panel, ps.askScreen())
+				}
+				if fixture.multi {
+					// 多选：三个选项都没勾，自由填写行也带勾选框，最后一行是 Submit。
+					last := len(panel.rows) - 1
+					if free != last-1 || panel.rows[last].kind != askRowSubmit || panel.optionRow(2) != 2 {
+						t.Fatalf("%s multi rows: %+v", fixture.name, panel.rows)
+					}
+					for _, row := range panel.rows {
+						if row.checked {
+							t.Fatalf("%s multi row checked: %+v", fixture.name, panel.rows)
+						}
+					}
+					return
 				}
 				if native := claudePanel([]byte(ps.askScreen())); !native.present || !native.ok || native.kind != "question" {
 					t.Fatalf("%s native panel: %+v", fixture.name, native)
@@ -554,6 +570,7 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 			{"claude-2.1.353-single-80x24", "353-single", []wire.ConvAnswerPick{{Picks: []int{0}}}},
 			{"claude-2.1.353-submit-80x24", "353-submit", []wire.ConvAnswerPick{{Picks: []int{0}}, {Picks: []int{1}}, {Picks: []int{0}}}},
 			{"claude-2.1.353-free-input-80x24", "353-free", []wire.ConvAnswerPick{{Text: "自定义答案"}, {Picks: []int{1}}, {Picks: []int{0}}}},
+			{"claude-2.1.353-multi-80x24", "353-multi", []wire.ConvAnswerPick{{Picks: []int{1}}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				qs := tallPanelQuestions(t, tc.name+".json")

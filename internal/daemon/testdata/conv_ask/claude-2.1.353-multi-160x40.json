@@ -1,0 +1,21 @@
+[
+  {
+    "question": "Which colors should the panel use?",
+    "header": "Colors",
+    "options": [
+      {
+        "label": "Red",
+        "description": "Use red"
+      },
+      {
+        "label": "Green",
+        "description": "Use green"
+      },
+      {
+        "label": "Blue",
+        "description": "Use blue"
+      }
+    ],
+    "multiSelect": true
+  }
+]
