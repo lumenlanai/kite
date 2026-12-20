@@ -415,6 +415,206 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 			t.Fatalf("两题内容雷同时不该猜是哪一题：%+v", item)
 		}
 	})
+
+	// Claude Code 2.1.353 改版后的真实录屏：新版页签行、题干行、页脚、Type something else 与 Submit 页。
+	t.Run("claude-2.1.353-panels", func(t *testing.T) {
+		type panelCut struct {
+			Key string `json:"key"`
+			End int    `json:"end"`
+		}
+		readCuts := func(name string) []panelCut {
+			t.Helper()
+			var cuts []panelCut
+			if err := json.Unmarshal(tallPanelBytes(t, name+".cuts.json"), &cuts); err != nil {
+				t.Fatal(err)
+			}
+			return cuts
+		}
+		for _, fixture := range []struct {
+			name       string
+			cols, rows uint16
+		}{
+			{"claude-2.1.353-single-80x24", 80, 24},
+			{"claude-2.1.353-single-160x40", 160, 40},
+		} {
+			t.Run(fixture.name, func(t *testing.T) {
+				qs := tallPanelQuestions(t, fixture.name+".json")
+				raw := tallPanelBytes(t, fixture.name+".ansi")
+				if fixture.name == "claude-2.1.353-single-80x24" {
+					cuts := readCuts(fixture.name)
+					if len(cuts) != 2 {
+						t.Fatalf("cuts=%+v", cuts)
+					}
+					raw = raw[:cuts[0].End]
+				}
+				_, ps, _ := newTallPanelRig(t, fixture.name, qs)
+				if err := ps.Resize(fixture.cols, fixture.rows); err != nil {
+					t.Fatal(err)
+				}
+				feedTallPanel(t, ps, raw)
+				item := syncTallPanel(t, ps)
+				panel, ok := parseClaudeAsk(ps.askScreen())
+				free := panel.rowOf(askRowFree)
+				if !questionCardInfo(item).Answerable || !ok || !panel.pageMatches(convproj.VendorClaude, item.Questions, 0) ||
+					len(panel.tabs) != 0 || panel.cursor != 0 || free < 0 || !isFreeTextPlaceholder(panel.rows[free].label) {
+					t.Fatalf("%s panel: item=%+v ok=%v panel=%+v\n%s", fixture.name, item, ok, panel, ps.askScreen())
+				}
+				if native := claudePanel([]byte(ps.askScreen())); !native.present || !native.ok || native.kind != "question" {
+					t.Fatalf("%s native panel: %+v", fixture.name, native)
+				}
+			})
+		}
+		for _, fixture := range []struct {
+			name       string
+			cols, rows uint16
+		}{
+			{"claude-2.1.353-three-tabs-80x24", 80, 24},
+			{"claude-2.1.353-three-tabs-160x40", 160, 40},
+		} {
+			t.Run(fixture.name, func(t *testing.T) {
+				qs := tallPanelQuestions(t, fixture.name+".json")
+				raw := tallPanelBytes(t, fixture.name+".ansi")
+				cuts := readCuts(fixture.name)
+				if len(cuts) != 4 {
+					t.Fatalf("cuts=%+v", cuts)
+				}
+				_, ps, _ := newTallPanelRig(t, fixture.name, qs)
+				if err := ps.Resize(fixture.cols, fixture.rows); err != nil {
+					t.Fatal(err)
+				}
+				feedTallPanel(t, ps, raw[:cuts[0].End])
+				item := syncTallPanel(t, ps)
+				panel, ok := parseClaudeAsk(ps.askScreen())
+				if !questionCardInfo(item).Answerable || !ok || !panel.pageMatches(convproj.VendorClaude, item.Questions, 0) || len(panel.tabs) != 3 {
+					t.Fatalf("%s initial: item=%+v ok=%v panel=%+v\n%s", fixture.name, item, ok, panel, ps.askScreen())
+				}
+				for k := 1; k < len(cuts); k++ {
+					feedTallPanel(t, ps, raw[cuts[k-1].End:cuts[k].End])
+					panel, ok := parseClaudeAsk(ps.askScreen())
+					if k < len(cuts)-1 {
+						if !ok || !panel.pageMatches(convproj.VendorClaude, item.Questions, k) || len(panel.tabs) != 3 {
+							t.Fatalf("%s page %d: ok=%v panel=%+v\n%s", fixture.name, k, ok, panel, ps.askScreen())
+						}
+						continue
+					}
+					if !ok || panel.review == nil || len(panel.review.items) != 3 || !panel.review.submitCursor || len(panel.tabs) != 3 {
+						t.Fatalf("%s submit page: ok=%v panel=%+v\n%s", fixture.name, ok, panel, ps.askScreen())
+					}
+					for i, it := range panel.review.items {
+						if !askSame(it.question, item.Questions[i].Header) || it.answer != "Not answered" {
+							t.Fatalf("%s submit item %d: %+v", fixture.name, i, it)
+						}
+					}
+				}
+			})
+		}
+		t.Run("type-something-else", func(t *testing.T) {
+			name := "claude-2.1.353-free-input-80x24"
+			qs := tallPanelQuestions(t, name+".json")
+			raw := tallPanelBytes(t, name+".ansi")
+			cuts := readCuts(name)
+			if len(cuts) != 10 {
+				t.Fatalf("cuts=%+v", cuts)
+			}
+			_, ps, _ := newTallPanelRig(t, name, qs)
+			item, ok := ps.convProj.QuestionItem("q:" + name)
+			if !ok {
+				t.Fatal("question item missing")
+			}
+			feedTallPanel(t, ps, raw[:cuts[3].End])
+			panel, ok := parseClaudeAsk(ps.askScreen())
+			free := panel.rowOf(askRowFree)
+			if !ok || free < 0 || !isFreeTextPlaceholder(panel.rows[free].label) || panel.cursor != free ||
+				!panel.pageMatches(convproj.VendorClaude, item.Questions, 0) {
+				t.Fatalf("free row: ok=%v panel=%+v\n%s", ok, panel, ps.askScreen())
+			}
+			feedTallPanel(t, ps, raw[cuts[3].End:cuts[4].End])
+			panel, ok = parseClaudeAsk(ps.askScreen())
+			free = panel.rowOf(askRowFree)
+			if !ok || free < 0 || panel.rows[free].label != "自定义答案" || panel.cursor != free ||
+				!panel.pageMatches(convproj.VendorClaude, item.Questions, 0) || askPanelGone(convproj.VendorClaude, ps.askScreen()) {
+				t.Fatalf("typed free row: ok=%v panel=%+v\n%s", ok, panel, ps.askScreen())
+			}
+		})
+	})
+
+	// 2.1.353 录屏驱动作答：单题、三题选到 Submit 页提交、Type something else 自填后再提交。
+	t.Run("claude-2.1.353-drive", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, request string
+			answers       []wire.ConvAnswerPick
+		}{
+			{"claude-2.1.353-single-80x24", "353-single", []wire.ConvAnswerPick{{Picks: []int{0}}}},
+			{"claude-2.1.353-submit-80x24", "353-submit", []wire.ConvAnswerPick{{Picks: []int{0}}, {Picks: []int{1}}, {Picks: []int{0}}}},
+			{"claude-2.1.353-free-input-80x24", "353-free", []wire.ConvAnswerPick{{Text: "自定义答案"}, {Picks: []int{1}}, {Picks: []int{0}}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				qs := tallPanelQuestions(t, tc.name+".json")
+				raw := tallPanelBytes(t, tc.name+".ansi")
+				var cuts []struct {
+					Key string `json:"key"`
+					End int    `json:"end"`
+				}
+				if err := json.Unmarshal(tallPanelBytes(t, tc.name+".cuts.json"), &cuts); err != nil {
+					t.Fatal(err)
+				}
+				_, ps, be := newTallPanelRig(t, tc.name, qs)
+				feedTallPanel(t, ps, raw[:cuts[0].End])
+				if item := syncTallPanel(t, ps); !questionCardInfo(item).Answerable {
+					t.Fatalf("%s initial: %+v\n%s", tc.name, item, ps.askScreen())
+				}
+				step := 1
+				be.onWrite = func(key []byte) {
+					if step >= len(cuts) || string(key) != cuts[step].Key {
+						t.Fatalf("%s unexpected key %q step=%d", tc.name, key, step)
+					}
+					feedTallPanel(t, ps, raw[cuts[step-1].End:cuts[step].End])
+					step++
+				}
+				res := ps.AnswerConv(wire.ConvAnswer{SessionID: ps.sessionID, WaitID: ps.ask.menuID, RequestID: tc.request, Answers: tc.answers})
+				var keys []string
+				for _, cut := range cuts[1:] {
+					keys = append(keys, cut.Key)
+				}
+				if res.Result != wire.ConvAnswerApplied || step != len(cuts) || tallPanelWrites(be) != strings.Join(keys, "|") ||
+					!askPanelGone(convproj.VendorClaude, ps.askScreen()) {
+					t.Fatalf("%s drive: result=%+v step=%d/%d keys=%q want=%q\n%s", tc.name, res, step, len(cuts), tallPanelWrites(be), strings.Join(keys, "|"), ps.askScreen())
+				}
+			})
+		}
+	})
+
+	// 面板认不出来但有该提问的钩子事件：按钩子题面开卡（降级为终端作答卡），不再只剩横幅。
+	t.Run("claude-2.1.353-hook-fallback", func(t *testing.T) {
+		qs := tallPanelQuestions(t, "claude-2.1.353-three-tabs-80x24.json")
+		rawQuestions, err := json.Marshal(qs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signal := &convSignal{Kind: "question", AskTool: true, ToolUseID: "hook-fallback", ask: newConvAsk("hook-fallback", rawQuestions)}
+		if signal.ask == nil || len(signal.ask.Questions) != len(qs) {
+			t.Fatalf("hook questions: %+v", signal.ask)
+		}
+		_, ps, _ := newTallPanelRig(t, "hook-fallback", qs)
+		ps.convMu.Lock()
+		ps.ask = nil
+		ps.convMu.Unlock()
+		feedTallPanel(t, ps, []byte("? Which color?\r\n  Red\r\n  Green\r\n"))
+		if _, ok := parseClaudeAsk(ps.askScreen()); ok {
+			t.Fatal("unrecognized screen must not parse as a panel")
+		}
+		ps.convMu.Lock()
+		ps.syncQuestionLocked(signal)
+		ps.ask.goneSince = time.Now().Add(-convWaitGrace - time.Second)
+		ps.syncQuestionLocked(signal)
+		ps.convMu.Unlock()
+		item, ok := ps.convProj.OpenQuestionItem()
+		if !ok || item.State != wire.ConvWaitOpen || len(item.Questions) != len(qs) || !item.TerminalOnly ||
+			item.Phase == wire.ConvPhaseLoading || item.Phase == wire.ConvPhaseLeft || questionCardInfo(item).Answerable ||
+			item.Questions[0].Text != qs[0]["question"].(string) {
+			t.Fatalf("hook fallback card: ok=%v item=%+v", ok, item)
+		}
+	})
 }
 
 func TestClaudeQuestionProofSurvivesSelfContinuedTurn(t *testing.T) {

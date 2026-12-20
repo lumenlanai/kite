@@ -60,6 +60,9 @@ func cleanQuestionText(raw []string, cols int) string {
 	for _, r := range raw {
 		t := strings.TrimRight(r, " ")
 		body := t
+		if strings.HasPrefix(body, "  ") {
+			body = strings.TrimPrefix(body, "  ")
+		}
 		if strings.HasPrefix(body, "│") {
 			body = strings.TrimPrefix(strings.TrimPrefix(body, "│"), " ")
 		}

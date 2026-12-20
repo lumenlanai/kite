@@ -1,0 +1,11 @@
+{
+  "baseline": "e64fe92c10134a9f0e250c6f4ae490c32f555186",
+  "lanes": {
+    "FIX-ASK": {
+      "newFunctions": 0,
+      "netTestLines": 200,
+      "maxNetTestLines": 200,
+      "reason": "Claude Code 2.1.353 新版提问面板的屏幕识别、Submit 页与自由填写作答、钩子兜底，均加在已有录屏用例内"
+    }
+  }
+}
