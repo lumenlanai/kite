@@ -29,6 +29,7 @@ const settle = async (cond: () => unknown) => {
 }
 // 等确认卡进入可点状态：计时用假时钟，每次推进一小步，直到卡上标出已生效（卡上的计时是挂载之后才起的）。
 const arm = () => settle(() => { vi.advanceTimersByTime(100); return document.querySelector('.ac-card')?.getAttribute('data-armed') === 'true' })
+const snap = (tag: string) => console.log('DIAG', tag, JSON.stringify({ items: useDecisionsStore().items.map((d) => d.id), layers: document.querySelectorAll('[data-testid="app-confirm"]').length, armed: [...document.querySelectorAll('.ac-card')].map((e) => e.getAttribute('data-armed')), getCall: api.getCall.mock.calls.length, call: api.call.mock.calls.length }))
 const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
 
 let pinia: Pinia
@@ -99,17 +100,21 @@ describe('应用宿主', () => {
     expect((await app.reply(10)).result).toEqual({ structuredContent: { ok: true } })
     expect(api.call.mock.calls[0][1]).toMatchObject({ view: 'main', name: 'kite_get_ops_overview', idempotencyKey: expect.stringMatching(/^app:[0-9a-f]{56}$/) })
 
+    snap('c2-before-seed')
     seeCard()
     api.getCall.mockResolvedValue({ status: 'failed', code: 'ops_call_rejected' })
     app.call(11)
     await settle(() => q('app-confirm'))
     await arm()
+    snap('c2-before-click')
     q('dc-approve')!.click()
     expect((await app.reply(11)).error?.code).toBe(-32001)
+    snap('c2-after-reply')
 
     seeCard()
     app.call(12)
     await settle(() => q('app-confirm'))
+    snap('c3-before-later')
     q('app-confirm-later')!.click()
     const deferred = await app.reply(12)
     expect([deferred.error?.code, deferred.error?.data?.decisionId]).toEqual([-32002, 'mx_1'])
