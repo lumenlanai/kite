@@ -22,7 +22,7 @@
   },
   "RET": {
     "functions": 0,
-    "lines": -6,
-    "linesNote": "v0.51 到期兼容项删除与续期：Go 测试夹具只在 #356 删 send_now_capability 时换来源（session_staged_core_test.go +2/-2、terminal_event_inbox_test.go +5/-5，净 0）；web/e2e/chat-stream-perf.mjs 的 J5/J6 改用预览场景 +12/-18，净 -6；新增的 src/preview/scenes 预览场景不计测试行"
+    "lines": 22,
+    "linesNote": "v0.51 到期兼容项删除与续期：Go 测试改动 session_staged_core_test.go +2/-2、terminal_event_inbox_test.go +5/-5、upgrade_action_resume_test.go +23/-1（T-18 删除旧 planned 名单接手，用例改为完整名单并加旧名单过期子测试）、upgrade_after_update_test.go +13/-6（T-17 改走 MCP 预览→确认）、upgrade_drain_gate_test.go +2/-3（T-17 manual/composing 断言路由 404）；web/e2e/chat-stream-perf.mjs 的 J5/J6 改用预览场景 +12/-18；合计 +57/-35，净 +22；新增函数 0"
   }
 }
