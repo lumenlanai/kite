@@ -9,7 +9,7 @@
     },
     "DOCROOT": {
       "newFunctions": 0,
-      "netTestLines": 48,
+      "netTestLines": 53,
       "maxNetTestLines": 70,
       "reason": "档案按本机路径上传认 worktree 根：在已有的 dossier 本机文件用例里加断言（同级 -artifacts 目录能读、根外被拒且工作区与 worktree 根各自带标签出现、根下隐藏路径照样拒、配成主目录 / 主目录上级 / 隐藏目录 / 文件系统根时当没配）"
     },

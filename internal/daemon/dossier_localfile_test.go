@@ -114,7 +114,12 @@ func TestDossierLocalFileHiddenSegments(t *testing.T) {
 			file = filepath.Join(home, "w", "a.md")
 		}
 		_, err = readDossierLocalFile(ws2, bad, file)
-		if err == nil || !strings.HasPrefix(err.Error(), "doc_local_path_outside_roots:") || (bad != string(filepath.Separator) && strings.Contains(err.Error(), bad)) {
+		// 文件自己就在隐藏目录下时，回更具体的 sensitive（它会写出用户给的文件路径）；其余回 outside_roots。
+		code := "doc_local_path_outside_roots:"
+		if bad == hidden {
+			code = "doc_local_path_sensitive:"
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), code) || strings.Contains(err.Error(), bad+"（") || (bad != hidden && bad != string(filepath.Separator) && strings.Contains(err.Error(), bad)) {
 			t.Fatalf("unusable worktree root %q: %v", bad, err)
 		}
 	}
