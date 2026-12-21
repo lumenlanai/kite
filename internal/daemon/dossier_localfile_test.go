@@ -84,14 +84,38 @@ func TestDossierLocalFileHiddenSegments(t *testing.T) {
 	if got, err := readDossierLocalFile(workspace, wtRoot, filepath.Join(wtRoot, "task-artifacts/a.md")); err != nil || string(got) != "# a" {
 		t.Fatalf("sibling artifacts dir: %q %v", got, err)
 	}
+	// 根外路径被拒：工作区与 worktree 根互不包含，两个目录各自带标签出现。
+	ws2, wt2 := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "x.md"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := readDossierLocalFile(workspace, wtRoot, filepath.Join(outside, "x.md"))
-	if err == nil || !strings.HasPrefix(err.Error(), "doc_local_path_outside_roots:") || !strings.Contains(err.Error(), workspace) || !strings.Contains(err.Error(), wtRoot) {
+	_, err := readDossierLocalFile(ws2, wt2, filepath.Join(outside, "x.md"))
+	if err == nil || !strings.HasPrefix(err.Error(), "doc_local_path_outside_roots:") || !strings.Contains(err.Error(), ws2+"（本会话工作区）") || !strings.Contains(err.Error(), wt2+"（worktree 根）") {
 		t.Fatalf("outside worktree root: %v", err)
 	}
 	if _, err = readDossierLocalFile(workspace, wtRoot, filepath.Join(wtRoot, ".hidden/a.md")); err == nil || !strings.HasPrefix(err.Error(), "doc_local_path_sensitive:") {
 		t.Fatalf("hidden under worktree root: %v", err)
+	}
+	// 配置根不合格就当没配：主目录、主目录的上级、隐藏目录下的同级文件都被拒，错误里不出现该根。
+	home := filepath.Join(t.TempDir(), "home")
+	hidden := filepath.Join(t.TempDir(), ".cfg")
+	for _, dir := range []string{filepath.Join(home, "w"), hidden} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "a.md"), []byte("a"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	for _, bad := range []string{home, filepath.Dir(home), hidden, string(filepath.Separator)} {
+		file := filepath.Join(hidden, "a.md")
+		if bad != hidden {
+			file = filepath.Join(home, "w", "a.md")
+		}
+		_, err = readDossierLocalFile(ws2, bad, file)
+		if err == nil || !strings.HasPrefix(err.Error(), "doc_local_path_outside_roots:") || (bad != string(filepath.Separator) && strings.Contains(err.Error(), bad)) {
+			t.Fatalf("unusable worktree root %q: %v", bad, err)
+		}
 	}
 }
