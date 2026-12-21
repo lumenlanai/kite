@@ -48,8 +48,9 @@ func TestWatchRunnerOutcomes(t *testing.T) {
 		if root[0] >= 'a' && root[0] <= 'z' {
 			other = strings.ToUpper(root[:1]) + root[1:]
 		}
-		if !watchWithinRoots(watchAllowedRoots(root), other) {
-			t.Fatalf("%s 与 %s 应是同一目录", root, other)
+		canon, err := canonicalWorkspacePath(other) // 与受理时一样先取真实路径（8.3 短名、盘符大小写都在这一步归一）
+		if err != nil || !watchWithinRoots(watchAllowedRoots(root), canon) {
+			t.Fatalf("%s 与 %s 应是同一目录：%q %v", root, other, canon, err)
 		}
 	}
 }

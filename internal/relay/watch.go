@@ -462,7 +462,7 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 		}
 	}
 	if sendErr != nil {
-		w.finish(context.Background(), id, watchOutcome{State: wire.WatchFailed, Reason: wire.WatchReasonMachineOffline, NotExecuted: true, NoWake: true})
+		_ = w.finish(context.Background(), id, watchOutcome{State: wire.WatchFailed, Reason: wire.WatchReasonMachineOffline, NotExecuted: true, NoWake: true}) // 对方已经不在线：结局写不进去也只是留给截止判定
 		return nil, errors.New("machine_offline")
 	}
 	return map[string]any{"watchId": id, "state": string(wire.WatchStarting), "label": label, "deadlineAt": msRFC3339(deadline)}, nil

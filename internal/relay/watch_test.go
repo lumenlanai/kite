@@ -348,7 +348,7 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	caller := localSessionAgent(watchRigOwner, r.sid)
 	for want, args := range map[string]map[string]any{
 		"secret_like_command":     {"command": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc\n-----END PGP PRIVATE KEY BLOCK-----"},
-		"workdir_outside_session": {"command": "make test", "workdir": "../../etc"},
+		"workdir_outside_session": {"command": "make test", "workdir": "/etc"},
 		"invalid_arguments":       {"command": "make", "steps": []map[string]any{{"label": "a", "command": "b"}}},
 	} {
 		r.dc.watchCap, r.dc.watchShells = true, []string{"bash", "sh"}
