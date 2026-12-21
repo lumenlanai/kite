@@ -627,6 +627,8 @@
   "acp.cancel_timeout": "The agent did not confirm it had stopped, so the process was ended",
   "acp.closed": "The agent session ended",
   "acp.closed_named": "The {agent} session ended",
+  "doc.local_outside_roots": "Allowed directories on this computer: {workspace} (this session's workspace). Put the file in one of them and upload again.",
+  "doc.local_outside_roots_worktree": "Allowed directories on this computer: {workspace} (this session's workspace), {worktree} (worktree root). Put the file in one of them and upload again.",
   "acp.disconnected": "The agent disconnected and the conversation ended.",
   "acp.exited": "The agent exited and the conversation ended.",
   "acp.issue_tool_identity": "Kite could not connect its tools to this conversation",

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
 )
 
 // Local archive uploads accept the session workspace, its repository worktrees and the
@@ -146,13 +148,12 @@ func openDossierLocalFile(root, path string, maxBytes int64, extraRoots ...strin
 // dossierOutsideRootsErr keeps the doc_local_path_outside_roots code and names the
 // directories on this computer where the file can be put.
 func dossierOutsideRootsErr(root, worktreeRoot string) error {
-	allowed := []string{fmt.Sprintf("%s（本会话工作区）", root)}
 	if worktreeRoot != "" {
 		if _, err := canonicalWorkspacePath(worktreeRoot); err == nil {
-			allowed = append(allowed, fmt.Sprintf("%s（worktree 根）", worktreeRoot))
+			return fmt.Errorf("doc_local_path_outside_roots: %s", agenttext.T(agenttext.ZH, "doc.local_outside_roots_worktree", agenttext.P{"workspace": root, "worktree": worktreeRoot}))
 		}
 	}
-	return fmt.Errorf("doc_local_path_outside_roots: 这台电脑上允许的目录：%s。把文件放进这些目录再传", strings.Join(allowed, "、"))
+	return fmt.Errorf("doc_local_path_outside_roots: %s", agenttext.T(agenttext.ZH, "doc.local_outside_roots", agenttext.P{"workspace": root}))
 }
 
 type dossierLocalRoot struct {
