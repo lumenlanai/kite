@@ -290,7 +290,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   color: var(--ink);
 }
 .tt-row-name {
-  flex: 1 1 auto;
+  flex: 1 1000 auto;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -346,8 +346,17 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
 .tt-row.sel {
   --zz-halo: var(--azure-wash);
 }
+/* 🔴 行尾这几块（状态胶囊 / 草稿 / 上下文 / 交接）原先都是 flex:none：名字缩到 0 之后它们的总宽还能超出行宽，
+   把侧栏滚动容器撑出横向滚动条——交接按钮悬停才出现、或主对话结束后常显时尤其明显。
+   现在都允许收缩（min-width:0 + 裁切），而名字的收缩系数拉到 1000：先由名字吃掉全部不足，
+   缩到 0 才轮到它们，所以宽度够用时这几块一像素都不会被裁。
+   （系数不能写成 0.01 这类小数：flex 规范规定未冻结项的系数之和小于 1 时只吸收对应比例的溢出，名字冻结后它们几乎不缩。） */
 .tt-chip {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 10px;
   line-height: 1;
   border-radius: 4px;
@@ -365,10 +374,13 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   background: color-mix(in srgb, var(--verm-ink) 10%, transparent);
 }
 /* 「草稿」小标：输入框里留着没发出的话；不截断、不变色。 */
-.tt-draft { flex: none; display: inline-flex; align-items: center; gap: 3px; margin-left: auto; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
+.tt-draft { flex: 0 1 auto; min-width: 0; overflow: hidden; display: inline-flex; align-items: center; gap: 3px; margin-left: auto; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
 .tt-draft .wb-ico { width: 10px; height: 10px; }
 .tt-ctx {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -422,7 +434,11 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
 }
 /* 交接按钮：平时悬停才出现；需要时（主对话结束 / 上下文过线）常显。 */
 .tt-handoff {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   display: none;
   font: inherit;
   font-size: 10.5px;
