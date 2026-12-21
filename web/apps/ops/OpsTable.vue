@@ -60,6 +60,7 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
             v-for="a in row.actionCalls ?? []" :key="a.action + a.tool" size="sm" :class="{ 'ops-danger': a.risk === 'delete' }" :data-act="a.action" :disabled="!!ops.busy"
             @click="ops.runAction(row, a)"
           >{{ a.label }}</KButton>
+          <KButton v-if="ops.canOpenDevice(row)" size="sm" data-act="open_device" @click="ops.openDevice(row)">{{ t('ops.act.open_device') }}</KButton>
           <KButton v-if="ops.canRelease(row)" size="sm" class="ops-danger" data-act="release" @click="ops.release(row)">{{ t('ops.act.release') }}</KButton>
           <span v-if="ops.thirdParty(ops.cur, row)" class="ops-third" data-testid="ops-third-party">{{ t('ops.thirdParty') }}</span>
         </span>

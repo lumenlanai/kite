@@ -38,7 +38,15 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
       case 'plugin': {
         const installId = str(params.installId)
         if (!installId) return null
-        deps.push(pluginsLink({ plugin: installId }, deps.here()))
+        // focus=egress：直接打开这个插件的「从哪里访问」。
+        deps.push(pluginsLink({ plugin: installId, ...(params.focus === 'egress' ? { focus: 'egress' } : {}) }, deps.here()))
+        return unchanged
+      }
+      case 'device': {
+        // 资源行上的「设备卡片」：去设备页，定位到这台电脑。
+        const machineId = str(params.machineId)
+        if (!machineId) return null
+        deps.push({ path: '/devices', query: { machine: machineId } })
         return unchanged
       }
       case 'plugin.add':

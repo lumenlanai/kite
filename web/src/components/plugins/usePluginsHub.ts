@@ -20,6 +20,7 @@ import type { AddCategory } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
 import type { PluginAct } from './PluginDetail.vue'
 import { pluginSay } from './pluginToast'
+import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
 import { pluginStatus, pname, pt, unreadable } from './pluginText'
 
 export type HubView =
@@ -226,7 +227,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
 
   // ── 深链 ──
-  const DEEP = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open', 'tab', 'url'] as const
+  const DEEP = PLUGIN_DEEP_KEYS
   const q1 = (k: string) => { const v = route.query[k]; return Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '' }
   function land() {
     if (!DEEP.some((k) => k in route.query)) return

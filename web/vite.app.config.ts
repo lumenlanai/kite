@@ -14,22 +14,29 @@ function inlineSingleFile(): Plugin {
       const html = Object.values(bundle).find((item) => item.type === 'asset' && item.fileName.endsWith('.html'))
       if (!html || html.type !== 'asset') return
       let source = String(html.source)
+      const headBlocks: string[] = []
+      const bodyBlocks: string[] = []
       for (const [name, item] of Object.entries(bundle)) {
         if (item === html) continue
         const ref = new RegExp(`\\s*<(script|link)[^>]*(?:src|href)="[^"]*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>(?:</script>)?`)
         if (item.type === 'chunk' && ref.test(source)) {
           // 内联脚本里出现 </script 会提前结束标签：转义。
-          const code = item.code.replace(/<\/script/gi, '<\\/script')
+          bodyBlocks.push(`<script type="module">${item.code.replace(/<\/script/gi, '<\\/script')}</script>\n`)
           source = source.replace(ref, '')
-          // 用函数做替换：压缩后的脚本里常有 $& $' 之类，字符串替换会把它们当特殊写法展开。
-          source = source.replace('</body>', () => `<script type="module">${code}</script>\n</body>`)
           delete bundle[name]
         } else if (item.type === 'asset' && name.endsWith('.css') && ref.test(source)) {
+          // 内联样式里出现 </style 同理：转义。
+          headBlocks.push(`<style>${String(item.source).replace(/<\/style/gi, '<\\/style')}</style>\n`)
           source = source.replace(ref, '')
-          source = source.replace('</head>', () => `<style>${String(item.source)}</style>\n</head>`)
           delete bundle[name]
         }
       }
+      // 先在「只剩模板」的 HTML 上定位最后一个 </head> 与 </body>（找不到就让构建报错），再一次性拼接，
+      // 这样样式 / 脚本正文里即使出现这两个字样，也不会被当成插入位置。
+      const headEnd = source.lastIndexOf('</head>')
+      const bodyEnd = source.lastIndexOf('</body>')
+      if (headEnd < 0 || bodyEnd < 0 || headEnd > bodyEnd) throw new Error('应用视图 HTML 缺少 </head> 或 </body>，无法内联')
+      source = source.slice(0, headEnd) + headBlocks.join('') + source.slice(headEnd, bodyEnd) + bodyBlocks.join('') + source.slice(bodyEnd)
       html.source = source
     },
   }

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 应用发起需要确认的操作时，宿主在应用区上方画这张确认卡（浮层，盖在应用区之上，应用拿不到卡上的按钮）。
 // 卡本身就是「等你决定」里的那张运维卡（DecisionCard），外框加来源行与「稍后」；
-// 卡出现 500ms 后才能点（应用不能借「用户正要点那个位置」的时机发调用）。出现与消失不改变顶栏与应用区的位置、大小。
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+// 卡上的按钮真正画出来（决定到了）500ms 后才能点（应用不能借「用户正要点那个位置」的时机发调用）；决定还没到时的「正在打开」不算。出现与消失不改变顶栏与应用区的位置、大小。
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { t } from '../i18n'
 import DecisionCard from '../components/agentloop/DecisionCard.vue'
 import type { DecisionView } from '../wire/events'
@@ -12,7 +12,12 @@ const emit = defineEmits<{ later: [] }>()
 
 const armed = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined
-onMounted(() => { timer = setTimeout(() => { armed.value = true }, props.armMs) })
+// 决定出现才开始计时；没有决定、或换成另一张，就重新计。
+watch(() => props.decision?.id, (id) => {
+  clearTimeout(timer)
+  armed.value = false
+  if (id) timer = setTimeout(() => { armed.value = true }, props.armMs)
+}, { immediate: true })
 onBeforeUnmount(() => clearTimeout(timer))
 // 还没到时间：卡里的按钮点了无效（在捕获阶段拦掉）。
 function guard(e: Event) {

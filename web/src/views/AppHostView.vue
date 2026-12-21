@@ -6,6 +6,7 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import { useRoute, useRouter } from 'vue-router'
 import { locale, t, type MessageKey } from '../i18n'
 import { toast } from '../composables/useToast'
+import { isHostReservedQuery } from '../router/hostQuery'
 import { appsApi, appViewSrc, AppApiError } from '../api/apps'
 import { useAppsStore } from '../stores/apps'
 import { useDecisionsStore } from '../stores/decisions'
@@ -137,7 +138,8 @@ function terminalCounts() {
 
 function context() {
   const query: Record<string, string> = {}
-  for (const [k, v] of Object.entries(route.query)) if (typeof v === 'string') query[k] = v
+  // 宿主自己用来开界面的参数（设置、等你决定、插件深链等）不下发给应用。
+  for (const [k, v] of Object.entries(route.query)) if (typeof v === 'string' && !isHostReservedQuery(k)) query[k] = v
   const f = frameEl.value
   return {
     theme: theme.resolved,
@@ -317,7 +319,7 @@ const notice = computed(() => {
           sandbox="allow-scripts" referrerpolicy="no-referrer" :inert="card && !card.answered ? true : undefined" data-testid="app-frame"
         ></iframe>
         <div v-if="!ready" class="ah-loading" role="status">{{ t('apps.loading') }}</div>
-        <AppConfirmLayer v-if="card && !card.answered" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />
+        <AppConfirmLayer v-if="card && !card.answered" :key="card.decision.callId" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />
       </div>
     </template>
     <AppHostDialogs :dialog="hostOpen.dialog.value" />

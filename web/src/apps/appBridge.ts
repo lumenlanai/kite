@@ -7,6 +7,7 @@
 import { APP_ERROR_CODES, APP_RPC_CODES, APP_RPC_METHODS } from '../wire/apps'
 import type { AppCallReply, OpsNeedsConfirmation } from '../wire/apps'
 import { AppApiError, type appsApi } from '../api/apps'
+import { isHostReservedQuery } from '../router/hostQuery'
 
 export type BridgeStatus = 'ready' | 'left' | 'no_response'
 export type ConfirmOutcome = 'settled' | 'deferred'
@@ -51,6 +52,18 @@ export interface AppBridge {
   pushContext: () => void
   /** 收尾：关端口、摘监听、丢挂起结果。 */
   dispose: () => void
+}
+
+/** 应用内子路径：以 / 开头，不含 ? # \ 与控制字符，不含 //；逐段解码后不能是 .、..，也不能含 / 。 */
+function cleanSubpath(path: string): boolean {
+  if (!path.startsWith('/') || path.includes('//') || /[?#\\\u0000-\u001f\u007f]/.test(path)) return false
+  for (const seg of path.slice(1).split('/')) {
+    if (seg === '') continue
+    let d: string
+    try { d = decodeURIComponent(seg) } catch { return false }
+    if (d === '.' || d === '..' || /[/\\\u0000-\u001f\u007f]/.test(d)) return false
+  }
+  return true
 }
 
 interface Rpc { jsonrpc?: string; id?: number | string; method?: string; params?: Record<string, unknown> }
@@ -277,10 +290,14 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
 
   function navigate(params: Record<string, unknown>) {
     const path = typeof params.path === 'string' ? params.path : ''
-    // 干净的子路径：以 / 开头，不含 // 与 .. 。
-    if (!path.startsWith('/') || path.includes('//') || path.split('/').includes('..') || path.includes('\\')) throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
+    const invalid = () => new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
+    if (!cleanSubpath(path)) throw invalid()
     const query: Record<string, string> = {}
-    for (const [k, v] of Object.entries((params.query ?? {}) as Record<string, unknown>)) if (typeof v === 'string') query[k] = v
+    for (const [k, v] of Object.entries((params.query ?? {}) as Record<string, unknown>)) {
+      // 宿主用来打开自己界面的参数（设置、等你决定、插件深链等）应用不能带：带了整次导航拒绝。
+      if (isHostReservedQuery(k)) throw invalid()
+      if (typeof v === 'string') query[k] = v
+    }
     o.navigate(path, query, params.replace === true)
   }
 

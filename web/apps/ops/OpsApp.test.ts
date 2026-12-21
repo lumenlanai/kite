@@ -107,12 +107,15 @@ afterEach(() => {
 it('试连按原因显示说明和操作，换凭据时回到待选择状态', async () => {
   h.catalog = [entry('a', '甲云', ['health', 'activity'])]
   h.plugins = [plugin('a')]
-  const cases: [Partial<OpsConnection>, string, 'test' | 'replace' | 'plugin'][] = [
+  const cases: [Partial<OpsConnection>, string, 'test' | 'replace' | 'plugin' | 'egress'][] = [
     [{ health: 'unreachable', healthCode: 'mcp_upstream_timeout' }, '连不上 甲云：对方暂时没有响应。 重试', 'test'],
     [{ health: 'unreachable', healthCode: 'mcp_vault_unreachable' }, '连不上 甲云：暂时取不到凭据，密钥保管应用没有响应。 重试', 'test'],
     [{ health: 'auth_failed' }, '凭据被拒绝了，可能已被撤销或过期。 换凭据', 'replace'],
     [{ health: 'needs_you', healthCode: 'credential_unusable' }, '没能从密钥保管应用取出甲云的凭据 换一份', 'replace'],
-    [{ health: 'unreachable', healthCode: 'egress_offline', egress: { machineId: 'm_lab', machineName: '实验室主机', online: false } }, '连不上 甲云：执行这项服务的电脑（实验室主机）不在线。 换一台电脑', 'plugin'],
+    [{ health: 'unreachable', healthCode: 'egress_offline', egress: { machineId: 'm_lab', machineName: '实验室主机', online: false } }, '连不上 甲云：执行这项服务的电脑（实验室主机）不在线。 换一台电脑', 'egress'],
+    // 与旧运维页一致：这两种说明的入口是去插件设置，不是换凭据弹框
+    [{ health: 'partial' }, '读不到费用：这份凭据没有账单读取权限，其余信息正常。 换凭据', 'plugin'],
+    [{ health: 'credential_expiring', expiresAt: new Date(Date.now() + 2.5 * 86400000).toISOString() }, '3 天后到期，到期后智能体就用不了这项服务。 更新凭据', 'plugin'],
   ]
   for (const [health, line, kind] of cases) {
     Object.assign(h, { tools: [], opens: [], navs: [] })
@@ -131,7 +134,7 @@ it('试连按原因显示说明和操作，换凭据时回到待选择状态', a
       expect(h.opens).toEqual([])
     } else {
       expect(called('kite_test_ops_connection')).toEqual([])
-      expect(h.opens).toEqual([kind === 'replace' ? { target: 'ops.connect', replaceServiceId: 'svc_a' } : { target: 'plugin', installId: 'ad_a' }])
+      expect(h.opens).toEqual([{ replace: { target: 'ops.connect', replaceServiceId: 'svc_a' }, plugin: { target: 'plugin', installId: 'ad_a' }, egress: { target: 'plugin', installId: 'ad_a', focus: 'egress' } }[kind]])
     }
     w.unmount()
   }
@@ -167,7 +170,8 @@ it('主卡片在原说明行提供选择凭据和更换凭据的入口；需要�
     }
     await line.get('button').trigger('click')
     await flushPromises()
-    expect(h.opens).toEqual([{ target: 'ops.connect', replaceServiceId: 'svc_a' }])
+    // 旧页：「选择凭据」只带目录号（还没有凭据可换）；其余「重新确认 / 换凭据」换原连接的凭据
+    expect(h.opens).toEqual([health.health === 'needs_binding' ? { target: 'ops.connect', catalogId: 'a' } : { target: 'ops.connect', replaceServiceId: 'svc_a' }])
     expect(called('kite_test_ops_connection')).toEqual([])
     if (health.health === 'needs_you') expect(shape(w)).toBe([...shapes][0])
     w.unmount()
@@ -395,18 +399,20 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
     server({ id: 'i-1', name: 'web-1', terminal: { state: 'ready', serverId: 'srv_1', kind: 'ssh', address: '10.0.0.5', name: 'web-1', joinable: false } }),
     server({ id: 'i-2', name: 'web-2', actions: ['release'], actionCalls: undefined, deviceId: 'dev_2' }),
     server({ id: 'i-3', name: 'web-3', actionCalls: undefined, terminal: { state: 'not_joined', address: '10.0.0.8', joinable: true } }),
+    server({ id: 'i-4', name: 'web-4', actions: ['open_device'], actionCalls: undefined, deviceId: 'dev_4' }),
   ]
   const table: [string, Record<string, string>, string, unknown][] = [
     ['打开终端', {}, '[data-testid="k-table-row"]:nth-child(1) [data-testid="ops-terminal"]', { target: 'server.terminal', serverId: 'srv_1', name: 'web-1', kind: 'ssh' }],
     ['释放服务器', {}, '[data-act="release"]', { target: 'server.release', serverId: 'dev_2', name: 'web-2' }],
     ['接入云鸢', {}, '[data-testid="k-table-row"]:nth-child(3) [data-testid="ops-terminal"]', { target: 'server.join', name: 'web-3', address: '10.0.0.8' }],
+    ['设备卡片', {}, '[data-act="open_device"]', { target: 'device', machineId: 'dev_4' }],
     ['插件设置', {}, '[data-testid="ops-settings"]', { target: 'plugin', installId: 'ad_a' }],
     ['地址带终端链接', { terminal: 'open', server: 'srv_1' }, '', { target: 'server.terminal', serverId: 'srv_1', name: 'web-1', kind: 'ssh' }],
   ]
   for (const [, query, trigger, expected] of table) {
     Object.assign(h, { opens: [], navs: [], tools: [] })
     h.catalog = [entry('a', 'Cloud A', ['billing', 'resources', 'activity'])]
-    h.conns = [conn('a', 'Cloud A', { resources: { status: 'ok', total: 3, rows, fetchedAt: '2026-12-09T00:00:00Z' } })]
+    h.conns = [conn('a', 'Cloud A', { resources: { status: 'ok', total: 4, rows, fetchedAt: '2026-12-09T00:00:00Z' } })]
     h.plugins = [plugin('a')]
     const w = await mountPage(query)
     if (trigger) {

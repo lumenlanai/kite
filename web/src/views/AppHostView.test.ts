@@ -57,7 +57,7 @@ async function open(over: Record<string, unknown> = {}) {
   const frame = document.querySelector('iframe') as HTMLIFrameElement
   const win = { postMessage: vi.fn() }
   Object.defineProperty(frame, 'contentWindow', { value: win, configurable: true })
-  return { frame, win }
+  return { frame, win, router }
 }
 const fromWindow = (source: unknown, data: Rpc) => window.dispatchEvent(new MessageEvent('message', { data: { jsonrpc: '2.0', ...data }, source: source as MessageEventSource }))
 
@@ -168,6 +168,25 @@ describe('应用宿主', () => {
     q('dc-approve')!.click()
     await app.reply(20)
     expect([useDecisionsStore().items.length, q('app-confirm'), document.querySelector('iframe')!.hasAttribute('inert')]).toEqual([0, null, false])
+
+    // 决定还没到：卡先以「正在打开」挂载，过了 600 毫秒决定才到；500 毫秒从决定出现起算，不从卡挂载起算
+    api.call.mockResolvedValue(needsOf('mx_8'))
+    api.getCall.mockResolvedValue({ status: 'needs_confirmation', callId: 'c1' } as never)
+    app.call(21)
+    await settle(() => q('app-confirm'))
+    expect(q('dc-approve')).toBeNull()
+    vi.advanceTimersByTime(600)
+    seeCard('mx_8')
+    await settle(() => q('dc-approve'))
+    await elapse()
+    vi.advanceTimersByTime(499)
+    q('dc-approve')!.click()
+    expect(useDecisionsStore().items).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    q('dc-approve')!.click()
+    expect(useDecisionsStore().items).toHaveLength(0)
+    api.getCall.mockResolvedValue({ status: 'done', result: {} })
+    await app.reply(21)
   })
 
   it('第三方应用常驻一条细条；框架只给 allow-scripts，不带来源页地址', async () => {
@@ -218,7 +237,7 @@ describe('应用宿主', () => {
   })
 
   it('端口通道：窗口上只受理首次 load 前的第一条 ui/initialize，只转移一次端口，之后一切走端口', async () => {
-    const { frame, win } = await open()
+    const { frame, win, router } = await open()
     fromWindow({}, { id: 1, method: 'ui/initialize', params: {} }) // 不是本框架的窗口
     fromWindow(win, { id: 2, method: 'tools/call', params: { name: 'x' } }) // 不是握手
     expect(win.postMessage).not.toHaveBeenCalled()
@@ -238,6 +257,31 @@ describe('应用宿主', () => {
     api.call.mockResolvedValue({ status: 'done', result: { n: 1 } })
     app.call(5)
     expect((await app.reply(5)).result).toEqual({ n: 1 })
+    // kite/navigate：宿主用来开自己界面的参数（设置、等你决定、插件深链等）与不干净的路径一律拒绝（-32602），路由不动
+    const nav = async (id: number, params: Record<string, unknown>) => { app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/navigate', params }); return (await app.reply(id)).error?.code }
+    const refused: Record<string, unknown>[] = [
+      { path: '/', query: { settings: 'storage' } },
+      { path: '/', query: { dialog: 'waiting', dialogFocus: 'x' } },
+      { path: '/', query: { settings: 'plugins', add: 'url', confirm: 'third_party', url: 'https://x.test/m.json' } },
+      { path: '/a?settings=plugins' },
+      { path: '/a#x' },
+      { path: '/%2e%2e/x' },
+      { path: '/a%2fb' },
+      { path: '/a\\b' },
+    ]
+    for (const [i, params] of refused.entries()) expect(await nav(100 + i, params)).toBe(-32602)
+    expect(router.currentRoute.value.fullPath).toBe('/apps/ops')
+    expect(await nav(120, { path: '/nodes', query: { q: 'x' } })).toBeUndefined()
+    expect(router.currentRoute.value.fullPath).toBe('/apps/ops/nodes?q=x')
+    // 地址上有宿主保留参数时，下发给应用的路由里不带它们
+    await router.push('/apps/ops/nodes?settings=plugins&plugin=p1&q=y')
+    await settle(() => {
+      vi.advanceTimersByTime(60)
+      return app.inbox.some((m) => m.method === 'ui/notifications/host-context-changed' && (m.params?.['com.lumenlan.kite/route'] as { query: Record<string, string> }).query.q === 'y')
+    })
+    const pushed = app.inbox.filter((m) => m.method === 'ui/notifications/host-context-changed')
+    const changed = pushed[pushed.length - 1]
+    expect((changed.params!['com.lumenlan.kite/route'] as { query: unknown }).query).toEqual({ q: 'y' })
     // 走端口的第二次 load：端口关了，再发的消息没有任何回应
     frame.dispatchEvent(new Event('load'))
     await flushPromises()

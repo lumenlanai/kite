@@ -215,10 +215,11 @@ export function useOps(app: KiteApp) {
     await load(true, params.catalogId ?? conns.value.find((c) => c.serviceId === params.replaceServiceId)?.catalogId)
     if (params.card) toast(t('ops.add.toast.askerTold'))
   }
-  async function settings(c: OpsConnection) {
+  /** 去插件设置；focus=egress 时直接打开它的「从哪里访问」。 */
+  async function settings(c: OpsConnection, focus?: 'egress') {
     const plugin = pluginOf(c)
     if (!plugin) { toast(t('ops.err.noPlugin'), { tone: 'bad' }); return }
-    await hostOpen('plugin', { installId: plugin.installId })
+    await hostOpen('plugin', { installId: plugin.installId, ...(focus ? { focus } : {}) })
   }
   const changeCredential = (c: OpsConnection) => (c.scope === 'user' ? connect({ replaceServiceId: c.serviceId }) : settings(c))
 
@@ -266,15 +267,15 @@ export function useOps(app: KiteApp) {
     }
     const name = c.name
     const text: Record<string, [string, string, () => void]> = {
-      partial: [t('ops.line.partial'), t('ops.line.changeCredential'), () => void changeCredential(c)],
-      credential_expiring: [t('ops.line.expiring', { n: days(c.expiresAt) }), t('ops.line.updateCredential'), () => void changeCredential(c)],
+      partial: [t('ops.line.partial'), t('ops.line.changeCredential'), () => void settings(c)],
+      credential_expiring: [t('ops.line.expiring', { n: days(c.expiresAt) }), t('ops.line.updateCredential'), () => void settings(c)],
       balance_low: [t('ops.line.lowBalance', { amount: opsMoney(c.billing?.balance) }), '', () => {}],
       auth_failed: [t('ops.line.authFailed'), t('ops.line.changeCredential'), () => void changeCredential(c)],
-      needs_binding: [t('ops.line.needsBinding', { name }), t('ops.line.chooseCredential'), () => void connect({ replaceServiceId: c.serviceId })],
+      needs_binding: [t('ops.line.needsBinding', { name }), t('ops.line.chooseCredential'), () => void connect({ catalogId: c.catalogId })],
       credentialUnusable: [t('ops.line.credentialUnusable', { name, ...vaultParams() }), t('ops.add.changeCredential'), () => void changeCredential(c)],
       needsYou: [t(needsYouLine[opsNeedsYouReason(c.healthCode)], vaultParams()), t('ops.action.reconfirm'), () => void changeCredential(c)],
       disabled: [t('ops.line.disabled'), t('ops.line.enable'), () => void settings(c)],
-      egressOffline: [t('ops.line.egressOffline', { name, machine: c.egress?.machineName ?? '' }), t('ops.line.useAnother'), () => void settings(c)],
+      egressOffline: [t('ops.line.egressOffline', { name, machine: c.egress?.machineName ?? '' }), t('ops.line.useAnother'), () => void settings(c, 'egress')],
       vaultUnreachable: [t('ops.line.vaultUnreachable', { name, ...vaultParams() }), t('ops.line.retry'), () => void testConnection(c)],
       noResponse: [t('ops.line.noResponse', { name }), t('ops.line.retry'), () => void testConnection(c)],
     }
@@ -336,6 +337,8 @@ export function useOps(app: KiteApp) {
       if (await hostOpen('server.join', { serverId: row.terminal.serverId, name: row.name, address: row.terminal.address })) await load(true)
     }
   }
+  const canOpenDevice = (row: OpsResource) => row.actions.includes('open_device') && !!row.deviceId
+  const openDevice = (row: OpsResource) => hostOpen('device', { machineId: row.deviceId })
   const canRelease = (row: OpsResource) => row.actions.includes('release') && !!row.deviceId
   async function release(row: OpsResource) {
     if (await hostOpen('server.release', { serverId: row.deviceId, name: row.name })) await load(true)
@@ -429,7 +432,7 @@ export function useOps(app: KiteApp) {
     curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, resRows, resKinds, resStatus, kindsSeen, calls, loadingMore, tableFailed,
     isTeam, members, kindLabel, resourceTotal, resourceCounts, showResources, hasMore, rowCount,
     healthLine, accountLine, policyOpen, policyBusy,
-    start, load, choose, pickTab, pickKind, refreshTable, more, connect, settings, runAction, canTerminal, openTerminal, canRelease, release, savePolicy,
+    start, load, choose, pickTab, pickKind, refreshTable, more, connect, settings, runAction, canTerminal, openTerminal, canOpenDevice, openDevice, canRelease, release, savePolicy,
     terminalCount, terminalLabel, tip,
   })
 }
