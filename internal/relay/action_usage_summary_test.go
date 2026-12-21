@@ -724,7 +724,12 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 	if peak.Group["model"] != "deepseek-official/deepseek-flash" || peak.EstimateUSD != nil || !slices.Equal(peak.UnpricedModels, []string{"deepseek-official/deepseek-flash"}) {
 		t.Fatalf("cache-write bucket must stay unpriced: %+v", peak)
 	}
-	if len(dsh.Prices) != 1 || dsh.Prices[0].Model != "deepseek-flash@offpeak" || dsh.Prices[0].Input != 0.15 {
+	// 报表附的价目：低谷那一行（0.15 / 0.003 / 0.60）必须在里面；缓存写非零的那一桶也会带出它查到的高峰价行。
+	hitOffpeak := false
+	for _, price := range dsh.Prices {
+		hitOffpeak = hitOffpeak || price.Model == "deepseek-flash@offpeak" && price.Input == 0.15 && price.CacheRead == 0.003 && price.Output == 0.6
+	}
+	if !hitOffpeak {
 		t.Fatalf("prices must hit the offpeak row: %+v", dsh.Prices)
 	}
 

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -575,14 +576,12 @@ func (a *App) checkTierAvailable(ctx context.Context, owner, machineID string, e
 	}
 	machine := a.thisMachineRef(machineID)
 	unavailable := func(item, value string, available []string) error {
-		var tail string
-		if len(available) == 0 {
-			tail = "这台电脑上这个智能体没有可选的清单，只能用智能体默认。"
-		} else {
-			tail = "这台电脑上能选：" + strings.Join(available, "、") + "。"
+		tail := agenttext.T(agenttext.ZH, "dispatch.tier_unavailable.none", agenttext.P{"machine": machine})
+		if len(available) > 0 {
+			tail = agenttext.T(agenttext.ZH, "dispatch.tier_unavailable.list", agenttext.P{"machine": machine, "models": strings.Join(available, "、")})
 		}
-		return hintedError{code: errTierOptionUnavailable, hint: "分档「" + dispatchTierName(entry) + "」里的" + item + "「" + value + "」在" + machine + "上不可选。" + tail +
-			"不要自己换成别的：把情况告诉用户，由用户决定改用别的分档、显式指定 model / effort，或到设置的「派活分档」里调整这一档。"}
+		return hintedError{code: errTierOptionUnavailable, hint: agenttext.T(agenttext.ZH, "dispatch.tier_unavailable.hint",
+			agenttext.P{"tier": dispatchTierName(entry), "item": item, "value": value, "machine": machine, "tail": tail})}
 	}
 	if fromTier.Agent != "" {
 		if code := a.checkAgentLaunch("", machineID, eff.Agent, true, true); code != "" {

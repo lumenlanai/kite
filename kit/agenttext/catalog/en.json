@@ -1045,5 +1045,9 @@
   "approval.tool.wait_hint": "Passed to the user to decide: if they agree, Kite runs it once and tells you; if they decline or it expires, nothing runs. The result arrives in your conversation, and get_decision also shows it. Do not submit it again; there is no credential you can use to confirm it yourself.",
   "resume.host_opening": "You host the Kite session \"{codename}\" ({id}). {how}\n\nThe opening does not include the dossier; read what you need yourself (all with actionId={id}):\n- get_action_resume_pack: goal, criteria (including the version needed to update status), member list, open todos, recent run log, and the predecessor's handoff note;\n- list_action_log: page back through the full run log;\n- read_action_doc / list_action_files: read dossier files (goal, task briefs, reports), not local paths on the predecessor's machine.\n\nFirst step after taking over: read the resume pack, then check each member conversation's current state with list_sessions (member progress will arrive in your conversation), then handle todos waiting on the user and update the criteria's status and progress as things advance. Log each ruling, dispatch, review, and merge.",
   "model.not_listed": "A model not in the current list",
-  "machine.this_computer": "This computer"
+  "machine.this_computer": "This computer",
+  "dispatch.tier_unavailable.none": "{machine} has no model list for this agent; only the agent's default can be used.",
+  "dispatch.tier_unavailable.list": "{machine} can use: {models}.",
+  "dispatch.tier_unavailable.hint": "Tier \"{tier}\" sets {item} \"{value}\", which is not available on {machine}. {tail} Do not switch to something else yourself: tell the user, who can pick another tier, set model / effort explicitly, or adjust this tier in Settings under dispatch tiers.",
+  "runtime.harness.model_refill": "- Models in the target list are written as \"value to fill in (display name)\": put only the value before the parenthesis in model, and use the name in parentheses when talking to the user.\n"
 }
