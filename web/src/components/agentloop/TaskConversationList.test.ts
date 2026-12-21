@@ -54,14 +54,15 @@ async function relay(payload: object) {
 
 it('成员这一轮答完就显示已完成，不看它有没有自己报告', async () => {
   setAgentDisplays([{ name: 'claude', display: 'Claude Code' }])
-  const { all, row } = await show(([a]) => Object.assign(a!, { phase: 'ready', model: 'claude-opus-4-8' }))
+  const { all, row } = await show(([a]) => Object.assign(a!, { phase: 'ready', model: 'claude-opus-4-8', runtimeOptions: { source: 'startup', at: '', model: 'claude-opus-4-8', modelLabel: 'Opus 4.8' } }))
   const r = row(all[0]!.id)
   expect(r.attributes('data-status')).toBe('roundDone')
   expect(r.find('.zz').exists()).toBe(true)
   expect(r.find('.tt-chip').exists()).toBe(false)
   expect(r.find('.sr').text()).toBe('已完成这一轮')
-  // 悬停提示：名称 · 状态 · 智能体名 · 模型 · 电脑；没有模型就不写这一段；收起中写收起文案。
-  expect(r.attributes('title')).toContain(' · 已完成这一轮 · Claude Code · claude-opus-4-8 · ')
+  // 悬停提示：名称 · 状态 · 智能体名 · 模型显示名 · 电脑；没有模型就不写这一段；收起中写收起文案。
+  expect(r.attributes('title')).toContain(' · 已完成这一轮 · Claude Code · Opus 4.8 · ')
+  expect(r.attributes('title')).not.toContain('claude-opus-4-8')
   await show(([a]) => Object.assign(a!, { phase: 'ready' }))
   expect(row(all[0]!.id).attributes('title')).toMatch(/ · 已完成这一轮 · Claude Code · (?!claude-opus)/)
   await show(([a]) => Object.assign(a!, { phase: 'ready', task: { ...a!.task, tidy: 'tidying' } }))

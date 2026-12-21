@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
 )
 
-// Local archive uploads accept the session workspace and its repository worktrees.
+// Local archive uploads accept the session workspace, its repository worktrees and the
+// configured worktree root (KITE_DAEMON_WORKTREE_ROOT, default ~/worktree).
 // Relative paths always use the session workspace. Hidden paths, traversal,
 // symlink escapes, special files and oversized files fail before reading bytes.
 // Only ordinary files below a root-level .kite-uploads directory are exempt from hidden-path rejection.
@@ -20,9 +23,21 @@ const dossierUploadsDir = ".kite-uploads"
 
 var errDossierLocalFileTooLarge = errors.New("doc_too_large")
 
-func readDossierLocalFile(root, path string, extraRoots ...string) ([]byte, error) {
+// readDossierLocalFile reads an archive upload. The allowed roots are the session
+// workspace, the other worktrees of its git repository and worktreeRoot. A worktreeRoot
+// which is empty, cannot be resolved or is too broad or sensitive (see usableDossierWorktreeRoot) grants nothing. Every root goes through the same
+// hidden-path, traversal and symlink checks.
+func readDossierLocalFile(root, worktreeRoot, path string) ([]byte, error) {
+	worktreeRoot = usableDossierWorktreeRoot(worktreeRoot) // validated once; grant and error text share it
+	extraRoots := dossierRepositoryWorktrees(root)
+	if worktreeRoot != "" {
+		extraRoots = append(extraRoots, worktreeRoot)
+	}
 	f, err := openDossierLocalFile(root, path, dossierLocalFileMax, extraRoots...)
 	if err != nil {
+		if err.Error() == "doc_local_path_outside_roots" {
+			return nil, dossierOutsideRootsErr(root, worktreeRoot)
+		}
 		return nil, err
 	}
 	defer f.Close()
@@ -129,6 +144,49 @@ func openDossierLocalFile(root, path string, maxBytes int64, extraRoots ...strin
 		return nil, errors.New("doc_local_file_changed")
 	}
 	return f, nil
+}
+
+// dossierOutsideRootsErr keeps the doc_local_path_outside_roots code and names the
+// directories on this computer where the file can be put.
+func dossierOutsideRootsErr(root, usableWorktreeRoot string) error {
+	if usableWorktreeRoot != "" {
+		return fmt.Errorf("doc_local_path_outside_roots: %s", agenttext.T(agenttext.ZH, "doc.local_outside_roots_worktree", agenttext.P{"workspace": root, "worktree": usableWorktreeRoot}))
+	}
+	return fmt.Errorf("doc_local_path_outside_roots: %s", agenttext.T(agenttext.ZH, "doc.local_outside_roots", agenttext.P{"workspace": root}))
+}
+
+// usableDossierWorktreeRoot returns the configured worktree root when it may be granted, otherwise "".
+// It is refused (as if unconfigured) when, spelled or after resolving symlinks, it is a filesystem or
+// volume root, the home directory or one of its ancestors, or has a hidden / credential segment.
+func usableDossierWorktreeRoot(configured string) string {
+	if configured == "" || !filepath.IsAbs(configured) {
+		return ""
+	}
+	spelled := filepath.Clean(configured)
+	real, err := canonicalWorkspacePath(spelled)
+	if err != nil {
+		return ""
+	}
+	paths := []string{spelled, real}
+	for _, p := range paths {
+		if strings.Trim(p[len(filepath.VolumeName(p)):], `/\`) == "" || filepath.Dir(p) == p || dossierHiddenSegment(p, false) != "" {
+			return ""
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		homes := []string{filepath.Clean(home)}
+		if resolved, err := filepath.EvalSymlinks(home); err == nil {
+			homes = append(homes, filepath.Clean(resolved))
+		}
+		for _, h := range homes {
+			for _, p := range paths {
+				if canonicalPathContained(p, h) {
+					return ""
+				}
+			}
+		}
+	}
+	return spelled
 }
 
 type dossierLocalRoot struct {

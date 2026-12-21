@@ -1,8 +1,9 @@
 // 自动化的 REST 客户端（视图类型见 wire/events.ts 的 Bot*，路由与 MCP 方法一一对应）：
-//   GET  /v1/bots · POST /v1/bots · GET /v1/bots/:id · POST /v1/bots/:id（带 rev）
-//   POST /v1/bots/:id/{pause,resume,try,delete}   删除两段：不带 confirmationToken 取预览，带票才删
-//   GET  /v1/bots/:id/runs?before=&limit= · GET /v1/bots/:id/runs/:rid[/result] · POST /v1/bots/:id/runs/:rid/follow-up
-//   GET  /v1/bots/options · POST /v1/account/timezone
+// 路径相对 config.apiBase（apiBase 本身就是 relay 的 v1 基址，生产 /api 经 nginx 落到 /v1），所以这里不写 /v1：
+//   GET  /bots · POST /bots · GET /bots/:id · POST /bots/:id（带 rev）
+//   POST /bots/:id/{pause,resume,try,delete}   删除两段：不带 confirmationToken 取预览，带票才删
+//   GET  /bots/:id/runs?before=&limit= · GET /bots/:id/runs/:rid[/result] · POST /bots/:id/runs/:rid/follow-up
+//   GET  /bots/options · POST /account/timezone
 // 回包形状以 contracts/bot-wire-v1.json 与 relay 的 bot_http.go 为准：列表 {items}、暂停/继续 {changed,bot}、试跑 {run,limits}、
 // 运行记录 {items,nextBefore}、结果 {text}、接着问 {sessionId}、删除确认 {changed,botId}；选项在这里整理成界面用的形状（BotOptions）。
 // relay 只回码不回文案：这里只往外抛 BotApiError(code)，给人看的话由 botErrorText 按码查，认不得的码走兜底。
@@ -81,7 +82,7 @@ export interface BotRunsPage {
   /** 还有更早的记录时给出：下一页的 before 游标（不透明串，原样带回）。 */
   next?: string
 }
-/** /v1/bots/options 的原始回包（只列用到的字段）。 */
+/** /bots/options 的原始回包（只列用到的字段）。 */
 export interface BotOptionsWire {
   machines: { machineId: string; name: string; online: boolean; agents: { agent: string; vendor?: string; agentCap: AgentAutomationCap }[] }[]
   groups: { groups: { groupId: string; name: string }[]; next?: string }
@@ -151,59 +152,59 @@ const enc = encodeURIComponent
 
 export const botsApi = {
   async list(): Promise<BotView[]> {
-    return (await call<{ items?: BotView[] }>('GET', '/v1/bots'))?.items ?? []
+    return (await call<{ items?: BotView[] }>('GET', '/bots'))?.items ?? []
   },
   async get(id: string): Promise<BotView> {
-    return call<BotView>('GET', `/v1/bots/${enc(id)}`)
+    return call<BotView>('GET', `/bots/${enc(id)}`)
   },
   async create(input: BotInput, idemKey = newKey()): Promise<BotView> {
-    return call<BotView>('POST', '/v1/bots', { ...input, idemKey })
+    return call<BotView>('POST', '/bots', { ...input, idemKey })
   },
   async update(id: string, rev: number, input: BotInput): Promise<BotView> {
-    return call<BotView>('POST', `/v1/bots/${enc(id)}`, { ...input, rev })
+    return call<BotView>('POST', `/bots/${enc(id)}`, { ...input, rev })
   },
   async pause(id: string): Promise<BotView> {
-    return (await call<{ bot: BotView }>('POST', `/v1/bots/${enc(id)}/pause`, {})).bot
+    return (await call<{ bot: BotView }>('POST', `/bots/${enc(id)}/pause`, {})).bot
   },
   async resume(id: string): Promise<BotView> {
-    return (await call<{ bot: BotView }>('POST', `/v1/bots/${enc(id)}/resume`, {})).bot
+    return (await call<{ bot: BotView }>('POST', `/bots/${enc(id)}/resume`, {})).bot
   },
   /** 试跑：返回开出的那条运行。 */
   async tryRun(id: string, idemKey = newKey()): Promise<BotRunView> {
-    return (await call<{ run: BotRunView }>('POST', `/v1/bots/${enc(id)}/try`, { idemKey })).run
+    return (await call<{ run: BotRunView }>('POST', `/bots/${enc(id)}/try`, { idemKey })).run
   },
   /** 删除第一段：只取预览（会清掉几条运行记录、还有几件事在等你决定）与确认票。 */
   async previewDelete(id: string): Promise<BotDeletePreview> {
-    return call<BotDeletePreview>('POST', `/v1/bots/${enc(id)}/delete`, {})
+    return call<BotDeletePreview>('POST', `/bots/${enc(id)}/delete`, {})
   },
   /** 删除第二段：带票确认，只删一次。 */
   async confirmDelete(id: string, confirmationToken: string): Promise<void> {
-    await call('POST', `/v1/bots/${enc(id)}/delete`, { confirmationToken })
+    await call('POST', `/bots/${enc(id)}/delete`, { confirmationToken })
   },
   async runs(id: string, q: { before?: string; limit?: number } = {}): Promise<BotRunsPage> {
     const p = new URLSearchParams()
     if (q.before) p.set('before', q.before)
     if (q.limit) p.set('limit', String(q.limit))
     const s = p.toString()
-    const data = await call<{ items?: BotRunView[]; nextBefore?: string }>('GET', `/v1/bots/${enc(id)}/runs${s ? `?${s}` : ''}`)
+    const data = await call<{ items?: BotRunView[]; nextBefore?: string }>('GET', `/bots/${enc(id)}/runs${s ? `?${s}` : ''}`)
     return { runs: data?.items ?? [], next: data?.nextBefore || undefined }
   },
   async run(id: string, runId: string): Promise<BotRunView> {
-    return call<BotRunView>('GET', `/v1/bots/${enc(id)}/runs/${enc(runId)}`)
+    return call<BotRunView>('GET', `/bots/${enc(id)}/runs/${enc(runId)}`)
   },
   /** 长结果正文。 */
   async result(id: string, runId: string): Promise<string> {
-    return (await call<{ text?: string }>('GET', `/v1/bots/${enc(id)}/runs/${enc(runId)}/result`))?.text ?? ''
+    return (await call<{ text?: string }>('GET', `/bots/${enc(id)}/runs/${enc(runId)}/result`))?.text ?? ''
   },
   /** 接着问：会话家接回这次的会话，其余家新开会话带上要求与结果（是否接回由页面按会话号比对）。 */
   async followUp(id: string, runId: string): Promise<{ sessionId: string }> {
-    return call<{ sessionId: string }>('POST', `/v1/bots/${enc(id)}/runs/${enc(runId)}/follow-up`, {})
+    return call<{ sessionId: string }>('POST', `/bots/${enc(id)}/runs/${enc(runId)}/follow-up`, {})
   },
   async options(): Promise<BotOptions> {
-    return normalizeOptions(await call<BotOptionsWire>('GET', '/v1/bots/options'))
+    return normalizeOptions(await call<BotOptionsWire>('GET', '/bots/options'))
   },
   /** 账号还没有时区时静默上报浏览器时区（服务端只在未设置时生效）。 */
   async setTimezone(tz: string): Promise<void> {
-    await call('POST', '/v1/account/timezone', { tz, source: 'browser' })
+    await call('POST', '/account/timezone', { tz, source: 'browser' })
   },
 }

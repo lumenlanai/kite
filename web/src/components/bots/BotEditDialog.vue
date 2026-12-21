@@ -10,6 +10,8 @@ import { locale } from '../../i18n'
 import { botErrorText, type BotInput, type BotOptionAgent } from '../../api/bots'
 import { useBotsStore } from '../../stores/bots'
 import { useFleetStore } from '../../stores/fleet'
+import { useModelLabels } from '../../composables/useModelLabels'
+import { modelDisplayName } from '../../util/modelLabel'
 import { SESSION_PURPOSE_AUTOMATION, type BotEventName, type BotTrigger, type BotTriggerKind, type BotView } from '../../wire/events'
 import { botZone } from './botTime'
 import { b } from './botText'
@@ -68,6 +70,13 @@ watch(() => props.open, (open) => {
   saving.value = false
 }, { immediate: true })
 const creating = computed(() => !props.bot)
+// 选项读不到（且手上没有旧的）：电脑、智能体两个下拉换成一句说明和「重试」；重试读到之后，新建表单补上默认的电脑与智能体。
+const optionsBroken = computed(() => st.optionsFailed && !st.options)
+watch(() => st.options, () => {
+  if (!props.open || props.bot || form.value.machineId) return
+  const d = blank()
+  Object.assign(form.value, { machineId: d.machineId, agent: d.agent, model: d.model, groupId: form.value.groupId || d.groupId })
+})
 
 const machine = computed(() => machines.value.find((m) => m.machineId === form.value.machineId))
 const agentRow = computed<BotOptionAgent | undefined>(() => machine.value?.agents.find((a) => a.agent === form.value.agent) ?? machine.value?.agents[0])
@@ -76,7 +85,12 @@ const agentCost = computed(() => cap.value?.cost ?? false)
 const agentName = computed(() => agentRow.value?.label ?? form.value.agent)
 // 换电脑后这台上没有原来的智能体：改选这台上的第一家；换智能体后模型不在新清单里：改选新清单第一项。
 watch(() => form.value.machineId, () => { if (machine.value && !machine.value.agents.some((a) => a.agent === form.value.agent)) form.value.agent = machine.value.agents[0]?.agent ?? '' })
-const modelOptions = computed(() => (cap.value?.model ? agentRow.value?.models ?? [] : ['']).map((m) => ({ value: m, label: m || b('automations.form.modelDefault') })))
+const { labelsFor } = useModelLabels()
+// 下拉里写显示名（这台电脑上报的名字表优先），取值仍是各家的原值，提交的就是它。
+const modelOptions = computed(() => {
+  const labels = labelsFor(form.value.machineId, agentRow.value?.agent)
+  return (cap.value?.model ? agentRow.value?.models ?? [] : ['']).map((m) => ({ value: m, label: m ? modelDisplayName(m, labels) : b('automations.form.modelDefault') }))
+})
 watch(() => form.value.agent, () => { if (!modelOptions.value.some((o) => o.value === form.value.model)) form.value.model = modelOptions.value[0]?.value ?? '' })
 // 这家能做到什么：一行说完，做不到的如实写（不拦着不让选）
 const capLine = computed(() => {
@@ -196,8 +210,14 @@ async function save() {
       <section class="bf-sec">
         <p class="bf-label">{{ b('automations.form.where') }}</p>
         <div class="bf-grid">
-          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.machine') }}</span><KSelect v-model="form.machineId" :options="machineOptions" variant="field" :label="b('automations.form.machine')" /></label>
-          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.agent') }}</span><KSelect v-model="form.agent" :options="agentOptions" variant="field" :label="b('automations.form.agent')" /></label>
+          <div v-if="optionsBroken" class="bf-broken" role="alert" data-testid="bot-form-options-error">
+            <span>{{ b('automations.form.optionsFailed') }}</span>
+            <button type="button" class="bf-link" :disabled="st.optionsLoading" data-testid="bot-form-options-retry" @click="st.loadOptions()">{{ b('automations.form.retry') }}</button>
+          </div>
+          <template v-else>
+            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.machine') }}</span><KSelect v-model="form.machineId" :options="machineOptions" variant="field" :label="b('automations.form.machine')" /></label>
+            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.agent') }}</span><KSelect v-model="form.agent" :options="agentOptions" variant="field" :label="b('automations.form.agent')" /></label>
+          </template>
           <label class="bf-field"><span class="bf-sub">{{ b('automations.form.model') }}</span><KSelect v-model="form.model" :options="modelOptions" variant="field" :disabled="!cap?.model" :label="b('automations.form.model')" /></label>
           <label class="bf-field"><span class="bf-sub">{{ b('automations.form.folder') }}</span><input v-model="form.workdir" class="bf-input" data-testid="bot-form-workdir" /></label>
         </div>
@@ -287,6 +307,7 @@ async function save() {
 .bf-link { border: 0; background: none; padding: 2px 4px; color: var(--ink-2); font: inherit; font-size: 12.5px; cursor: pointer; border-radius: 6px; }
 .bf-link:hover { background: var(--paper-3); color: var(--ink); }
 .bf-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.bf-broken { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; border: 1px dashed var(--line); border-radius: 8px; font-size: 13px; color: var(--ink-2); }
 .bf-grid2 { grid-template-columns: repeat(2, minmax(0, 200px)); }
 .bf-radio { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 13px; }
 .bf-radio .bf-sub { flex-basis: 100%; }

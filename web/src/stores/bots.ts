@@ -30,6 +30,9 @@ export const useBotsStore = defineStore('bots', () => {
   const runsLoading = shallowReactive<Record<string, boolean>>({})
   const options = ref<BotOptions | null>(null)
   const loaded = ref(false)
+  /** 最近一次读选项是否失败，以及是否正在读：新建 / 编辑弹框据此把电脑、智能体下拉换成错误态和「重试」。 */
+  const optionsFailed = ref(false)
+  const optionsLoading = ref(false)
   /** 最近一次读列表是否失败（失败时页面按空态说话，不弹错误）。 */
   const failed = ref(false)
 
@@ -90,13 +93,19 @@ export const useBotsStore = defineStore('bots', () => {
   }
 
   async function loadOptions() {
+    if (optionsLoading.value) return
+    optionsLoading.value = true
     try {
       options.value = await botsApi.options()
+      optionsFailed.value = false
       botTimeZone.value = options.value.timezone
       // 账号还没有时区：静默上报浏览器时区（服务端只在未设置时生效）。
       if (!options.value.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
     } catch {
-      // 选项读不到：新建 / 编辑弹框里下拉为空，列表照常显示
+      // 选项读不到：列表照常显示，新建 / 编辑弹框里的电脑、智能体下拉按 optionsFailed 换成错误态。
+      optionsFailed.value = true
+    } finally {
+      optionsLoading.value = false
     }
   }
   async function load() {
@@ -179,5 +188,5 @@ export const useBotsStore = defineStore('bots', () => {
     return { sessionId: r.sessionId, resumed: !!cur?.sessionId && cur.sessionId === r.sessionId }
   }
 
-  return { byId, list, get, runs, runsDone, runsLoading, run, runBySession, options, loaded, failed, machineName, agentLabel, groupName, sessionName, applyEvent, resync, load, loadOptions, loadRuns, create, update, pause, resume, tryRun, previewDelete, confirmDelete, followUp }
+  return { byId, list, get, runs, runsDone, runsLoading, run, runBySession, options, optionsFailed, optionsLoading, loaded, failed, machineName, agentLabel, groupName, sessionName, applyEvent, resync, load, loadOptions, loadRuns, create, update, pause, resume, tryRun, previewDelete, confirmDelete, followUp }
 })
