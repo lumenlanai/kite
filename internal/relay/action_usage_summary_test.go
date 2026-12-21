@@ -660,6 +660,8 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		// DSH 成员上报的是 ["供应方","模型"] 数组写法：非高峰带 @offpeak；缓存写非零的一桶 deepseek-flash 没有缓存写价，整桶无价目。
 		{own + "uC1", "deepseek-harness", taskC, wire.UsageSourceDSHProjCache, wire.UsageModelTotal{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1}, nil},
 		{own + "uC2", "deepseek-harness", taskC, wire.UsageSourceDSHProjCache, wire.UsageModelTotal{Model: `["deepseek-official","deepseek-flash"]`, Tokens: wire.UsageTokens{Input: 1_000_000, CacheWrite: 1_000_000}, Calls: 1}, nil},
+		// 升级前后分别写入：这条会话已存的桶里，p/m 写法一桶（本行）加数组写法一桶（下面直接写进已存的 segments_json），读出换算后是同一个名字。
+		{own + "uC3", "deepseek-harness", taskC, wire.UsageSourceDSHProjCache, wire.UsageModelTotal{Model: "deepseek-official/deepseek-flash@offpeak", Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1}, nil},
 	} {
 		seedTUISession(t, f.app, "m1", sample.id, sample.vendor)
 		sessionMutationOK(f.app.sessions.SetTask(sample.id, sample.task, taskRoleMember))
@@ -669,6 +671,30 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		f.reliable(t, reliableFrame(t, wire.TypeSessionUsageSummary, report, "usage-report-"+sample.id, 1))
 	}
 	seedTUISession(t, f.app, "m1", own+"uSolo", "claude-code")
+	var segmentsJSON []byte
+	if err := f.pg.db.QueryRowContext(dbpolicytest.FixtureContext(t.Context()), "SELECT segments_json FROM action_usage_summaries WHERE session_id=?", own+"uC3").Scan(&segmentsJSON); err != nil {
+		t.Fatal(err)
+	}
+	var stored []actionUsageSegmentUS
+	if err := json.Unmarshal(segmentsJSON, &stored); err != nil || len(stored) != 1 || len(stored[0].Models) != 1 {
+		t.Fatalf("stored segments: %s, %v", segmentsJSON, err)
+	}
+	stored[0].Models = append(stored[0].Models, wire.UsageModelTotal{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1})
+	segmentsJSON, _ = json.Marshal(stored)
+	if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE action_usage_summaries SET segments_json=? WHERE session_id=?", segmentsJSON, own+"uC3"); err != nil {
+		t.Fatal(err)
+	}
+	// Redis 字段里同样并存两种写法：读出换算成同一个名字后逐字段相加，不是后读到的覆盖先读到的。
+	mixed := map[string]int64{}
+	putUsageModelFieldsUS(mixed, []wire.UsageModelTotal{
+		{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 7, Output: 5}, Calls: 2},
+		{Model: "deepseek-official/deepseek-flash@offpeak", Tokens: wire.UsageTokens{Input: 3, Output: 1}, Calls: 1},
+		{Model: `["deepseek-official","deepseek-flash"]`, Tokens: wire.UsageTokens{Input: 100}, Calls: 1},
+	})
+	if got := usageModelsFromFieldsUS(mixed); len(got) != 2 || got[0].Model != "deepseek-official/deepseek-flash" || got[0].Tokens.Input != 100 ||
+		got[1].Model != "deepseek-official/deepseek-flash@offpeak" || got[1].Tokens != (wire.UsageTokens{Input: 10, Output: 6}) || got[1].Calls != 3 {
+		t.Fatalf("mixed legacy and slash fields must add up per priced name: %+v", got)
+	}
 
 	call := func(caller agentCredential, args map[string]any) (usageReport, error) {
 		t.Helper()
@@ -709,6 +735,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 	}
 
 	// 旧数组写法的 DSH 用量：按低谷价算出 0.15 + 0.003 + 0.60 = 0.753；缓存写非零的一桶无价目。
+	// 低谷那一行还含 uC3 里新旧写法并存的两桶，逐字段相加后是另外两份：共 3 × 0.753。
 	dsh, err := call(user, map[string]any{"actionId": taskC, "groupBy": []string{"model"}})
 	if err != nil || len(dsh.Rows) != 2 {
 		t.Fatalf("dsh rows: %+v, %v", dsh.Rows, err)
@@ -718,7 +745,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		byModel[row.Group["model"]] = row
 	}
 	peak, offpeak := byModel["deepseek-official/deepseek-flash"], byModel["deepseek-official/deepseek-flash@offpeak"]
-	if offpeak.Group["model"] != "deepseek-official/deepseek-flash@offpeak" || !near(offpeak.EstimateUSD, 0.753) || len(offpeak.UnpricedModels) != 0 {
+	if offpeak.Group["model"] != "deepseek-official/deepseek-flash@offpeak" || !near(offpeak.EstimateUSD, 3*0.753) || len(offpeak.UnpricedModels) != 0 {
 		t.Fatalf("offpeak row %+v", offpeak)
 	}
 	if peak.Group["model"] != "deepseek-official/deepseek-flash" || peak.EstimateUSD != nil || !slices.Equal(peak.UnpricedModels, []string{"deepseek-official/deepseek-flash"}) {

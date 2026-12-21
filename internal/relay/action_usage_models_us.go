@@ -55,7 +55,8 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		if err != nil || len(raw) > 80 {
 			continue
 		}
-		// 已存的 DSH 历史桶仍是数组写法：读出准备计价时换成 `供应方/模型`，让价目匹配直接命中。
+		// 已存的 DSH 历史桶仍是数组写法：读出准备计价时换成 `供应方/模型`，让价目匹配直接命中；
+		// 新旧写法并存时换算成同一个名字，下面各桶逐字段相加（计价分档后缀不同的名字不同，不会并到一起）。
 		model := wire.LegacyPairToSlash(string(raw))
 		m := byModel[model]
 		if m == nil {
@@ -64,24 +65,27 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		}
 		switch rest[dot+1:] {
 		case "i":
-			m.Tokens.Input = value
+			m.Tokens.Input += value
 		case "o":
-			m.Tokens.Output = value
+			m.Tokens.Output += value
 		case "r":
-			m.Tokens.CacheRead = value
+			m.Tokens.CacheRead += value
 		case "w":
-			m.Tokens.CacheWrite = value
+			m.Tokens.CacheWrite += value
 		case "x":
-			m.Reasoning = value
+			m.Reasoning += value
 		case "c":
-			m.Calls = value
+			m.Calls += value
 		case "t":
-			m.Turns = value
+			m.Turns += value
 		case "u":
 			v := float64(value) / 1e6
+			if m.CLIUSD != nil {
+				v += *m.CLIUSD
+			}
 			m.CLIUSD = &v
 		case "ku":
-			known[model] = value == 1
+			known[model] = known[model] || value == 1
 		}
 	}
 	if len(byModel) == 0 {
@@ -110,4 +114,39 @@ func validUsageModelsUS(models []wire.UsageModelTotal) bool {
 		}
 	}
 	return true
+}
+
+// mergeLegacyUsageModelsUS 把一组用量桶的模型名换成「供应方/模型」，换算后同名的桶逐字段相加。
+// 计价分档后缀（@offpeak / @long）是名字的一部分，后缀不同的桶不会并到一起；不是数组写法的名字原样不动。
+func mergeLegacyUsageModelsUS(models []wire.UsageModelTotal) []wire.UsageModelTotal {
+	if len(models) == 0 {
+		return models
+	}
+	out := make([]wire.UsageModelTotal, 0, len(models))
+	at := make(map[string]int, len(models))
+	for _, m := range models {
+		m.Model = wire.LegacyPairToSlash(m.Model)
+		i, ok := at[m.Model]
+		if !ok {
+			at[m.Model] = len(out)
+			out = append(out, m)
+			continue
+		}
+		sum := &out[i]
+		sum.Tokens.Input += m.Tokens.Input
+		sum.Tokens.Output += m.Tokens.Output
+		sum.Tokens.CacheRead += m.Tokens.CacheRead
+		sum.Tokens.CacheWrite += m.Tokens.CacheWrite
+		sum.Reasoning += m.Reasoning
+		sum.Calls += m.Calls
+		sum.Turns += m.Turns
+		if m.CLIUSD != nil {
+			usd := *m.CLIUSD
+			if sum.CLIUSD != nil {
+				usd += *sum.CLIUSD
+			}
+			sum.CLIUSD = &usd
+		}
+	}
+	return out
 }

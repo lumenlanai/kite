@@ -30,15 +30,8 @@ func usageSummarySessionIDUS(frame wire.Frame) (string, error) {
 // 之后的校验、入账、计价都只见到换算后的名字。
 func decodeUsageReportUS(f wire.Frame, v *wire.SessionUsageReport) error {
 	err := f.Decode(v)
-	legacyUsageModelNamesUS(v.Models)
+	v.Models = mergeLegacyUsageModelsUS(v.Models)
 	return err
-}
-
-// legacyUsageModelNamesUS 就地换算一组用量桶的模型名；不是数组写法的名字原样不动。
-func legacyUsageModelNamesUS(models []wire.UsageModelTotal) {
-	for i := range models {
-		models[i].Model = wire.LegacyPairToSlash(models[i].Model)
-	}
 }
 
 func validUsageReportUS(v wire.SessionUsageReport, final bool) bool {
