@@ -376,6 +376,7 @@ func harnessTargetRequirementLines() string {
 		"- 上一版里被你打回过的那一步，或者这一步明显重于目标机的默认档位时，" +
 		"可以在 model / effort 里为它升配：**只能从该目标那一行列出的可换清单里原样挑一个**，" +
 		"清单里没列出来的写法一律不要写；换了要在 summary 里说明为什么换。\n" +
+		agenttext.T(agenttext.ZH, "runtime.harness.model_refill", nil) +
 		"- 这些活默认没有人在旁边看着：不要指望中途有人回答问题或点确认。" +
 		"确实需要真人守在终端边上的那一步（只有这种时候）才把 attended 设成 true。\n" +
 		// 工作区在目标机上不存在 = 派过去当场作废（2026-08-23 实际运行验证：
@@ -614,11 +615,12 @@ func harnessTargetLine(target ActionResourceTargetSnapshot) string {
 	// 只报事实、不替它决定：拆细、改派、还是在节点上覆盖，是领队的判断。
 	model := strings.TrimSpace(target.Model)
 	effort := strings.TrimSpace(target.Effort)
+	modelText := harnessModelText(target, model)
 	switch {
 	case model != "" && effort != "":
-		fmt.Fprintf(&line, "（默认按 %s 跑 · 思考深度 %s）", model, effort)
+		fmt.Fprintf(&line, "（默认按 %s 跑 · 思考深度 %s）", modelText, effort)
 	case model != "":
-		fmt.Fprintf(&line, "（默认按 %s 跑）", model)
+		fmt.Fprintf(&line, "（默认按 %s 跑）", modelText)
 	case effort != "":
 		fmt.Fprintf(&line, "（默认思考深度 %s）", effort)
 	}
@@ -636,9 +638,9 @@ func harnessTargetLine(target ActionResourceTargetSnapshot) string {
 	//
 	// 那一家现在有写法了（本机核实进表），但这条纪律是通用的：能力表说没有，就别列。
 	if wire.HeadlessModelSupported(target.Agent) {
-		writeHarnessOptionList(&line, "模型", model, target.AvailableModels)
+		writeHarnessOptionList(&line, "模型", model, target.AvailableModels, func(value string) string { return harnessModelText(target, value) })
 	}
-	writeHarnessOptionList(&line, "思考深度", effort, target.AvailableEfforts)
+	writeHarnessOptionList(&line, "思考深度", effort, target.AvailableEfforts, nil)
 	// 接不了只读的活，要在清单上就说。
 	//
 	// 同样是「发现 vs 核实」：领队不知道这条规则存在，就永远不会绕开它。2026-09-03 生产上
@@ -652,13 +654,27 @@ func harnessTargetLine(target ActionResourceTargetSnapshot) string {
 	return line.String()
 }
 
+// harnessModelText 把一个模型写成「原值（显示名）」：原值留给领队回填，显示名是转述给用户时用的名字。
+// 显示名与原值相同（没有更好的名字）时只写一份。
+func harnessModelText(target ActionResourceTargetSnapshot, model string) string {
+	name := modelShownName(target.Agent, model, target.ModelLabels)
+	if name == "" || name == model {
+		return model
+	}
+	return model + "（" + name + "）"
+}
+
 // writeHarnessOptionList 写「可换 X：…」那一段：默认那个已经在上一句说过，这里只列它之外的。
-func writeHarnessOptionList(line *strings.Builder, label, current string, available []string) {
+// text 把一项写成清单里的样子（模型写成「原值（显示名）」）；为空时原样写。
+func writeHarnessOptionList(line *strings.Builder, label, current string, available []string, text func(string) string) {
 	rest := make([]string, 0, len(available))
 	for _, value := range available {
 		trimmed := strings.TrimSpace(value)
 		if trimmed == "" || trimmed == current {
 			continue
+		}
+		if text != nil {
+			trimmed = text(trimmed)
 		}
 		rest = append(rest, trimmed)
 	}

@@ -1,5 +1,5 @@
 // 自动化接口的示例实现（只在开发环境 ?mock=1 下用，生产包里这个文件不会被引入）：
-// 把 components/bots/botsMock.ts 的示例数据换成与 /v1/bots* 同形的回包，并在内存里照接口的规则改状态。
+// 把 components/bots/botsMock.ts 的示例数据换成与 /bots* 同形的回包，并在内存里照接口的规则改状态。
 // i18n-allow-block: 示例数据里的中文名称，不会出现在生产界面
 import { mockAgents, mockBots as seedBots, mockGroups, mockMachines, mockRuns, mockServices, type BotRunView as MockRun, type BotTrigger as MockTrigger, type BotView as MockBot } from '../components/bots/botsMock'
 import { clientTimeZone } from '../util/timezone'
@@ -87,19 +87,19 @@ function applyInput(b: MockBot, x: BotInput) {
 
 export function mockBots(method: string, path: string, body: unknown): unknown {
   const [pathname, query = ''] = path.split('?')
-  const seg = pathname.split('/').filter(Boolean) // v1 bots :id ...
+  const seg = pathname.split('/').filter(Boolean) // bots :id ...
   const q = new URLSearchParams(query)
-  if (pathname === '/v1/account/timezone') return undefined
-  if (pathname === '/v1/bots/options') return options()
-  if (pathname === '/v1/bots' && method === 'GET') return { items: new URLSearchParams(location.search).get('automationsEmpty') === '1' ? [] : seed().map(view) }
-  if (pathname === '/v1/bots') {
+  if (pathname === '/account/timezone') return undefined
+  if (pathname === '/bots/options') return options()
+  if (pathname === '/bots' && method === 'GET') return { items: new URLSearchParams(location.search).get('automationsEmpty') === '1' ? [] : seed().map(view) }
+  if (pathname === '/bots') {
     const b: MockBot = { ...seedBots()[0], id: `bot_${Math.random().toString(36).slice(2, 8)}`, running: false, waitingConfirms: 0, monthUsd: 0, monthRuns: 0, state: 'enabled', lastRun: undefined, resumeAt: undefined }
     applyInput(b, body as BotInput)
     seed().unshift(b)
     return view(b)
   }
-  const b = find(seg[2])
-  const act = seg[3]
+  const b = find(seg[1])
+  const act = seg[2]
   if (!act) {
     if (method === 'GET') return view(b)
     applyInput(b, body as BotInput)
@@ -125,9 +125,9 @@ export function mockBots(method: string, path: string, body: unknown): unknown {
     bots = seed().filter((x) => x.id !== b.id)
     return { changed: true, botId: b.id }
   }
-  if (act === 'runs' && seg[4] && seg[5] === 'follow-up') return { sessionId: mockAgents.find((a) => a.value === b.agent)?.session ? `s_${b.id}_${seg[4]}` : `s_follow_${seg[4]}` }
-  if (act === 'runs' && seg[4] && seg[5] === 'result') return { text: runsOf(b).find((r) => r.runId === seg[4])?.summary ?? '' }
-  if (act === 'runs' && seg[4]) return runsOf(b).find((r) => r.runId === seg[4])
+  if (act === 'runs' && seg[3] && seg[4] === 'follow-up') return { sessionId: mockAgents.find((a) => a.value === b.agent)?.session ? `s_${b.id}_${seg[3]}` : `s_follow_${seg[3]}` }
+  if (act === 'runs' && seg[3] && seg[4] === 'result') return { text: runsOf(b).find((r) => r.runId === seg[3])?.summary ?? '' }
+  if (act === 'runs' && seg[3]) return runsOf(b).find((r) => r.runId === seg[3])
   const all = runsOf(b)
   const from = Number(q.get('before') ?? 0)
   const limit = Number(q.get('limit') ?? 12)

@@ -21,6 +21,9 @@ import AgentMark from './AgentMark.vue'
 import { fetchSupportedAgents } from '../../api/supportedAgents'
 import { agentDisplayOf, setAgentLooks } from '../../util/agentDisplay'
 import { useFleetStore } from '../../stores/fleet'
+import { useModelLabels } from '../../composables/useModelLabels'
+import { modelDisplayName } from '../../util/modelLabel'
+import { choiceLabels } from '../../util/sessionChoices'
 import { useHandoffStore } from '../../stores/handoff'
 import { sessionTreeLabel } from '../../util/format'
 import { locale, t } from '../../i18n'
@@ -108,6 +111,13 @@ function mainLabel(s: Session): string {
   return s.agent
 }
 // 悬停提示：名称 · 状态 · 智能体名 · 模型 · 电脑，有最近进展再接在后面。模型读不到就不写这一段。
+const { labelsFor } = useModelLabels()
+// 悬停里的模型写显示名：会话自己带的名字优先，其次这台电脑上报的名字表，都没有才是取值本身（去掉服务商前缀）。
+function rowModel(s: Session): string {
+  const raw = s.model?.trim() ?? ''
+  if (!raw) return ''
+  return s.runtimeOptions?.modelLabel?.trim() || modelDisplayName(raw, { ...labelsFor(s.machineId, s.agent), ...choiceLabels(s.runtimeOptions?.choices) })
+}
 function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   const st = role === 'former' ? 'ended' : agentWorkStatus(s)
   let state: string
@@ -116,7 +126,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   else if (st === 'stopped') state = statusChip(s)
   else state = agentWorkTip(st)
   const parts = [role === 'main' || role === 'former' ? sessionTreeLabel(s) : agentWorkLabel(s), state, agentDisplayOf(s.agent) ?? s.agent]
-  if (s.model?.trim()) parts.push(s.model.trim())
+  if (rowModel(s)) parts.push(rowModel(s))
   parts.push(fleet.machineLabel(s.machineId))
   if (s.lastNotice?.text?.trim()) parts.push(s.lastNotice.text.trim())
   return parts.filter(Boolean).join(' · ')

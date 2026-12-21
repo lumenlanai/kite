@@ -17,7 +17,7 @@ function reasonOf(code: string | undefined): ModelUnknownReason | '' {
 export interface SnapshotText {
   /** 「Opus 5.5 · 高」；模型读不到时是「模型未知 · 高」，不会是空串。 */
   label: string
-  /** 悬停文字：已知值附原样取值，未知值附原因。 */
+  /** 悬停文字：已知值写显示名（不露原样取值），未知值附原因。 */
   title: string
   modelUnknown: boolean
   effortUnknown: boolean
@@ -40,7 +40,7 @@ export function snapshotText(s: SnapshotSource, labels?: Readonly<Record<string,
   const modelPart = model ? ro?.modelLabel?.trim() || modelDisplayName(model, labels) : t('modelSnap.modelUnknown')
   const effortPart = effort ? effortLevelName(effort) : effortUnknown ? t('modelSnap.effortUnknown') : ''
   const lines: string[] = []
-  if (model) lines.push(model === modelPart ? modelPart : `${modelPart}（${model}）`)
+  if (model) lines.push(modelPart)
   else lines.push(`${t('modelSnap.modelUnknown')}：${t(`modelSnap.reason.${modelWhy || 'generic'}` as MessageKey)}`)
   if (effort) {
     const name = effortLevelName(effort)

@@ -10,17 +10,18 @@ import { describe, expect, it, vi } from 'vitest'
 const apiDir = join(__dirname)
 
 describe('REST 客户端路径不得再拼 /v1 前缀', () => {
-  it('src/api 下没有任何 apiBase}/v1 写法', () => {
+  it('src/api 下没有任何 apiBase}/v1 写法，也没有把 /v1 开头的路径作为参数传给请求函数', () => {
     const offenders: string[] = []
     for (const f of readdirSync(apiDir)) {
       if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue
       const src = readFileSync(join(apiDir, f), 'utf8')
-      if (/apiBase\}\/v1\b/.test(src) || /apiBase\s*\+\s*['"`]\/v1\b/.test(src)) offenders.push(f)
+      // 第二、三条抓「path 参数里带 /v1」：call('GET', '/v1/…')、pathname === '/v1/…'（apiBase 已含 /v1，拼出来是 /v1/v1/…）。
+      if (/apiBase\}\/v1\b/.test(src) || /apiBase\s*\+\s*['"`]\/v1\b/.test(src) || /,\s*['"`]\/v1\b/.test(src) || /===\s*['"`]\/v1\b/.test(src)) offenders.push(f)
     }
     expect(offenders).toEqual([])
   })
 
-  it('隧道四条接口在真模式下打到 apiBase 直下的路径', async () => {
+  it('隧道四条接口与自动的接口在真模式下打到 apiBase 直下的路径', async () => {
     vi.resetModules()
     vi.doMock('./config', () => ({ config: { apiBase: '/api', mock: false } }))
     vi.doMock('@lumenlanai/kite-web/auth', async (orig) => ({ ...(await orig<object>()), accessToken: async () => 'tok' }))
@@ -43,6 +44,16 @@ describe('REST 客户端路径不得再拼 /v1 前缀', () => {
       '/api/debug-tunnels/t1/ticket',
       '/api/debug-tunnels/t1',
     ])
+    // 自动的接口：列表 / 选项 / 新建 / 暂停 / 删除 / 时区，实际 URL 落在 /api/bots…、/api/account/timezone，不出现 /v1。
+    calls.length = 0
+    const bots = (await import('./bots')).botsApi
+    await bots.list()
+    await bots.options()
+    await bots.create({} as never, 'k1')
+    await bots.pause('bot_a')
+    await bots.confirmDelete('bot_a', 'tok_1')
+    await bots.setTimezone('Asia/Shanghai')
+    expect(calls).toEqual(['/api/bots', '/api/bots/options', '/api/bots', '/api/bots/bot_a/pause', '/api/bots/bot_a/delete', '/api/account/timezone'])
     vi.unstubAllGlobals()
     vi.doUnmock('./config')
     vi.doUnmock('@lumenlanai/kite-web/auth')
