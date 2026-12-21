@@ -2275,13 +2275,8 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 	// append/fsync 都持有 latch；因此 blocked 只能明确排在 fsync 前或后，不能穿进中间。
 	go func() {
 		defer latch.unpin(token)
-		// 成员用定时唤醒暂停：这一轮挂着唤醒，到点会自己续上，上行按「后台还在跑」报，relay 不把它当成停下了。
-		// 记录跟着轮次走；任何出口都要清掉本轮的记录（取走是幂等的）。
-		wakeupTake := func() bool { return false }
-		if ps, ok := sess.(*ptySession); ok && carrierFor(vendor) == carrierClaudeTx {
-			wakeupTake = func() bool { return ps.wakeup.take(record.PromptID) }
-			defer wakeupTake()
-		}
+		wakeupTake := wakeupTakerFor(sess, vendor, record.PromptID) // 定时唤醒的记录跟着轮次走，任何出口都清掉
+		defer wakeupTake()
 		// Codex 返回账号无法使用模型时，以可查文案的结束码报告原因，
 		// 并带出模型名与原生那一行（认不出的报错保持原样，仍走兜底文案）。
 		applyModelUnavailableCode(&record)
@@ -2330,10 +2325,7 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 			return
 		case <-timer.C:
 		}
-		// 钩子在这一刻之前早已到达（唤醒调用在收尾那次模型回复之前），读不到就照旧按 idle 报。
-		if wakeupTake() && kind == FactTurnSucceeded {
-			candidate.Completion.WakeupPending = true
-		}
+		candidate.Completion.WakeupPending = wakeupTake() && kind == FactTurnSucceeded // 钩子早已到达；读不到就照旧按 idle 报
 		for {
 			latch.mu.Lock()
 			p.mu.Lock()

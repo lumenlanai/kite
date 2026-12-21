@@ -104,6 +104,15 @@ func (w *wakeupLatch) take(prompt string) bool {
 	return pending
 }
 
+// wakeupTakerFor 返回取走这一轮唤醒记录的函数：不是 Claude 载体的会话恒为 false。取走是幂等的，
+// 成功、失败、被中断的轮次都要调用，取走后记录清空，之后的轮次不能再命中。
+func wakeupTakerFor(sess any, vendor, prompt string) func() bool {
+	if ps, ok := sess.(*ptySession); ok && carrierFor(vendor) == carrierClaudeTx {
+		return func() bool { return ps.wakeup.take(prompt) }
+	}
+	return func() bool { return false }
+}
+
 // withWakeupTask 返回补上「挂着的唤醒」的上行副本（不改入参）：清单不满就追加；已满时顶掉一项已结束的；
 // 全是没结束的就原样返回——此时 relay 本来就会记成后台。
 func withWakeupTask(tasks []wire.BackgroundTask) []wire.BackgroundTask {
