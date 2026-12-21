@@ -148,6 +148,31 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 	if err := cmd.Run(); err == nil {
 		t.Fatal("contract suite accepted an app view with an external script")
 	}
+	viewPath := filepath.Join(root, "com.lumenlan.kite", "ui", "main.html")
+	runWithView := func(html string) string {
+		t.Helper()
+		if err := os.WriteFile(viewPath, []byte(html), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(os.Args[0], "-test.run=^TestContractSuiteAgainstFixture$", "-test.v", "--", "invalid-contract-app", root).CombinedOutput()
+		if err != nil {
+			t.Fatalf("contract suite rejected a valid color view: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	colored := func(n int) string {
+		return "<!doctype html><html><head><style>:root{--k-bg:var(--color-background-primary,#fff);--k-fg:#000}" +
+			strings.Repeat("a{color:#123456}", n) + "</style></head><body>ok</body></html>"
+	}
+	if out := runWithView(colored(21)); !strings.Contains(out, "21 hard-coded color constants") {
+		t.Fatalf("21 color constants did not warn:\n%s", out)
+	}
+	if out := runWithView(colored(20)); strings.Contains(out, "hard-coded color constants") {
+		t.Fatalf("20 color constants warned:\n%s", out)
+	}
+	if err := os.WriteFile(viewPath, view, 0600); err != nil {
+		t.Fatal(err)
+	}
 	badPlugin := strings.Replace(plugin, `"uses":["self:*"]`, `"uses":["self:*","hidden"]`, 1)
 	if _, err := manifest.Parse([]byte(badPlugin), []byte(mcp)); err == nil {
 		t.Fatal("internal tool selector accepted")
