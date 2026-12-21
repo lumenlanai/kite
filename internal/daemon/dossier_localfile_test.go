@@ -70,4 +70,28 @@ func TestDossierLocalFileHiddenSegments(t *testing.T) {
 			}
 		})
 	}
+	// worktree 根：与工作区同级的 <x>-artifacts 能读，根以外被拒并写明允许的目录，根下的隐藏路径照样拒。
+	wtRoot := t.TempDir()
+	workspace := filepath.Join(wtRoot, "task")
+	for _, p := range []string{"task/.keep", "task-artifacts/a.md", ".hidden/a.md"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(wtRoot, p)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wtRoot, p), []byte("# a"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := readDossierLocalFile(workspace, wtRoot, filepath.Join(wtRoot, "task-artifacts/a.md")); err != nil || string(got) != "# a" {
+		t.Fatalf("sibling artifacts dir: %q %v", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "x.md"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := readDossierLocalFile(workspace, wtRoot, filepath.Join(outside, "x.md"))
+	if err == nil || !strings.HasPrefix(err.Error(), "doc_local_path_outside_roots:") || !strings.Contains(err.Error(), workspace) || !strings.Contains(err.Error(), wtRoot) {
+		t.Fatalf("outside worktree root: %v", err)
+	}
+	if _, err = readDossierLocalFile(workspace, wtRoot, filepath.Join(wtRoot, ".hidden/a.md")); err == nil || !strings.HasPrefix(err.Error(), "doc_local_path_sensitive:") {
+		t.Fatalf("hidden under worktree root: %v", err)
+	}
 }

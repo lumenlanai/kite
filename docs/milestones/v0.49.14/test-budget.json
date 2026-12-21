@@ -6,6 +6,12 @@
       "netTestLines": 7,
       "maxNetTestLines": 20,
       "reason": "成员 Skill 写明等外部任务的做法（后台命令等通知、不用定时器轮询）：在已有的 Skill 说明用例里断言成员小节含这段规则的关键字"
+    },
+    "DOCROOT": {
+      "newFunctions": 0,
+      "netTestLines": 24,
+      "maxNetTestLines": 40,
+      "reason": "档案按本机路径上传认 worktree 根：在已有的 dossier 本机文件用例里加断言（同级 -artifacts 目录能读、根以外被拒且错误带允许目录、根下隐藏路径照样拒）"
     }
   }
 }

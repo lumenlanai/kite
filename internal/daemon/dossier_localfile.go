@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-// Local archive uploads accept the session workspace and its repository worktrees.
+// Local archive uploads accept the session workspace, its repository worktrees and the
+// configured worktree root (KITE_DAEMON_WORKTREE_ROOT, default ~/worktree).
 // Relative paths always use the session workspace. Hidden paths, traversal,
 // symlink escapes, special files and oversized files fail before reading bytes.
 // Only ordinary files below a root-level .kite-uploads directory are exempt from hidden-path rejection.
@@ -20,9 +21,20 @@ const dossierUploadsDir = ".kite-uploads"
 
 var errDossierLocalFileTooLarge = errors.New("doc_too_large")
 
-func readDossierLocalFile(root, path string, extraRoots ...string) ([]byte, error) {
+// readDossierLocalFile reads an archive upload. The allowed roots are the session
+// workspace, the other worktrees of its git repository and worktreeRoot. A worktreeRoot
+// which is empty or cannot be resolved grants nothing. Every root goes through the same
+// hidden-path, traversal and symlink checks.
+func readDossierLocalFile(root, worktreeRoot, path string) ([]byte, error) {
+	extraRoots := dossierRepositoryWorktrees(root)
+	if worktreeRoot != "" {
+		extraRoots = append(extraRoots, worktreeRoot)
+	}
 	f, err := openDossierLocalFile(root, path, dossierLocalFileMax, extraRoots...)
 	if err != nil {
+		if err.Error() == "doc_local_path_outside_roots" {
+			return nil, dossierOutsideRootsErr(root, worktreeRoot)
+		}
 		return nil, err
 	}
 	defer f.Close()
@@ -129,6 +141,18 @@ func openDossierLocalFile(root, path string, maxBytes int64, extraRoots ...strin
 		return nil, errors.New("doc_local_file_changed")
 	}
 	return f, nil
+}
+
+// dossierOutsideRootsErr keeps the doc_local_path_outside_roots code and names the
+// directories on this computer where the file can be put.
+func dossierOutsideRootsErr(root, worktreeRoot string) error {
+	allowed := []string{fmt.Sprintf("%s（本会话工作区）", root)}
+	if worktreeRoot != "" {
+		if _, err := canonicalWorkspacePath(worktreeRoot); err == nil {
+			allowed = append(allowed, fmt.Sprintf("%s（worktree 根）", worktreeRoot))
+		}
+	}
+	return fmt.Errorf("doc_local_path_outside_roots: 这台电脑上允许的目录：%s。把文件放进这些目录再传", strings.Join(allowed, "、"))
 }
 
 type dossierLocalRoot struct {
