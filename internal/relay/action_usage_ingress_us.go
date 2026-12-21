@@ -29,9 +29,15 @@ func usageSummarySessionIDUS(frame wire.Frame) (string, error) {
 // decodeUsageReportUS 解出一帧用量报告，并把旧 DSH 成员的 `["供应方","模型"]` 数组写法换成 `供应方/模型`，
 // 之后的校验、入账、计价都只见到换算后的名字。
 func decodeUsageReportUS(f wire.Frame, v *wire.SessionUsageReport) error {
-	err := f.Decode(v)
-	v.Models = mergeLegacyUsageModelsUS(v.Models)
-	return err
+	if err := f.Decode(v); err != nil {
+		return err
+	}
+	models, ok := mergeLegacyUsageModelsUS(v.Models)
+	if !ok {
+		return errors.New("invalid_usage_models")
+	}
+	v.Models = models
+	return nil
 }
 
 func validUsageReportUS(v wire.SessionUsageReport, final bool) bool {

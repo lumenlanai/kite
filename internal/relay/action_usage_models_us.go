@@ -99,7 +99,14 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		out = append(out, *m)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
-	return out
+	return out, true
+}
+
+// validUsageModelBucketUS：一个模型桶的各项计数与 CLI 金额都不为负、金额是有限数。
+func validUsageModelBucketUS(m wire.UsageModelTotal) bool {
+	return m.Tokens.Input >= 0 && m.Tokens.Output >= 0 && m.Tokens.CacheRead >= 0 && m.Tokens.CacheWrite >= 0 &&
+		m.Reasoning >= 0 && m.Calls >= 0 && m.Turns >= 0 &&
+		(m.CLIUSD == nil || !math.IsNaN(*m.CLIUSD) && !math.IsInf(*m.CLIUSD, 0) && *m.CLIUSD >= 0 && *m.CLIUSD <= 1e9)
 }
 
 // validUsageModelsUS：模型数有上限、名字有界、各桶非负。
@@ -108,8 +115,7 @@ func validUsageModelsUS(models []wire.UsageModelTotal) bool {
 		return false
 	}
 	for _, m := range models {
-		if len(m.Model) > 80 || m.Tokens.Input < 0 || m.Tokens.Output < 0 || m.Tokens.CacheRead < 0 || m.Tokens.CacheWrite < 0 ||
-			m.Reasoning < 0 || m.Calls < 0 || m.Turns < 0 || m.CLIUSD != nil && (math.IsNaN(*m.CLIUSD) || math.IsInf(*m.CLIUSD, 0) || *m.CLIUSD < 0 || *m.CLIUSD > 1e9) {
+		if len(m.Model) > 80 || !validUsageModelBucketUS(m) {
 			return false
 		}
 	}
@@ -118,9 +124,15 @@ func validUsageModelsUS(models []wire.UsageModelTotal) bool {
 
 // mergeLegacyUsageModelsUS 把一组用量桶的模型名换成「供应方/模型」，换算后同名的桶逐字段相加。
 // 计价分档后缀（@offpeak / @long）是名字的一部分，后缀不同的桶不会并到一起；不是数组写法的名字原样不动。
-func mergeLegacyUsageModelsUS(models []wire.UsageModelTotal) []wire.UsageModelTotal {
+// 先逐个检查原始桶（负数不能被同名的正数抵消），查完才换算、合并；有一个桶不合法就整组不要，ok 为 false。
+func mergeLegacyUsageModelsUS(models []wire.UsageModelTotal) ([]wire.UsageModelTotal, bool) {
+	for _, m := range models {
+		if !validUsageModelBucketUS(m) {
+			return nil, false
+		}
+	}
 	if len(models) == 0 {
-		return models
+		return models, true
 	}
 	out := make([]wire.UsageModelTotal, 0, len(models))
 	at := make(map[string]int, len(models))
@@ -148,5 +160,5 @@ func mergeLegacyUsageModelsUS(models []wire.UsageModelTotal) []wire.UsageModelTo
 			sum.CLIUSD = &usd
 		}
 	}
-	return out
+	return out, true
 }

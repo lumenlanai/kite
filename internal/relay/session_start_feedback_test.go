@@ -683,7 +683,6 @@ func TestTierUnavailableHintNamesModelsForDSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	// 分档起会话：Pro 在 m1 上不可选。
 	_, err = a.resolveDispatch(ctx, "userA", "m1", dispatchRequest{Tier: "deep", Agent: "deepseek"})
 	var hinted hintedError
@@ -700,7 +699,6 @@ func TestTierUnavailableHintNamesModelsForDSH(t *testing.T) {
 			t.Fatalf("hint leaks %q: %s", leak, hinted.hint)
 		}
 	}
-
 	// 改档预览：改一档的模型、新增一档。
 	cred := agentCredential{ID: "dsh_tier_preview", Owner: "userA", Scopes: agentScopes}
 	raw, _ := json.Marshal(map[string]any{"expectedRevision": rec.Revision, "policy": dispatchPolicy{Tiers: []dispatchTier{

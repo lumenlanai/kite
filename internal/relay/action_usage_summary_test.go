@@ -671,6 +671,53 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		f.reliable(t, reliableFrame(t, wire.TypeSessionUsageSummary, report, "usage-report-"+sample.id, 1))
 	}
 	seedTUISession(t, f.app, "m1", own+"uSolo", "claude-code")
+	// 入口换算要能单独验出：经真实入口送数组写法，直接读 Redis 里的原始模型字段（不经过读出换算），只应有斜杠名且保留分档后缀。
+	const arrayOffpeak, slashOffpeak = `["deepseek-official","deepseek-flash"]@offpeak`, "deepseek-official/deepseek-flash@offpeak"
+	rawFields := func(id string) (map[string]int64, bool) {
+		v, found, err := f.app.usageRedis.Read(t.Context(), usageLedgerKeyUS(actionUsageSummaryKeyUS{Owner: "userA", TaskID: taskC, MachineID: "m1", NativeSessionID: id}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Fields, found
+	}
+	slashOnly := func(id string) {
+		fields, found := rawFields(id)
+		if _, array := fields[usageModelFieldUS(arrayOffpeak, "i")]; !found || array || fields[usageModelFieldUS(slashOffpeak, "i")] != 1_000_000 || fields[usageModelFieldUS(slashOffpeak, "r")] != 1_000_000 {
+			t.Fatalf("%s: only the slash name with the offpeak suffix may be written: %v", id, fields)
+		}
+	}
+	newMember := func(id, kind string) wire.SessionUsageReport {
+		seedTUISession(t, f.app, "m1", id, "deepseek-harness")
+		sessionMutationOK(f.app.sessions.SetTask(id, taskC, taskRoleMember))
+		r := f.report(t, kind, id, id, 1, 1)
+		r.Source, r.Tokens, r.Messages = wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, 1
+		r.Models = []wire.UsageModelTotal{{Model: arrayOffpeak, Tokens: r.Tokens, Calls: 1}}
+		return r
+	}
+	slashOnly(own + "uC1")
+	f.delta(t, newMember(own+"uD1", "absolute"))
+	slashOnly(own + "uD1")
+	// 先校验、后合并：低谷数组桶 +1M、同名斜杠桶 −1M 合并后是 0，不能把负数抵消成合法；增量不改账，汇总被拒。
+	mixed := []wire.UsageModelTotal{{Model: arrayOffpeak, Tokens: wire.UsageTokens{Input: 1_000_000}, Calls: 1}, {Model: slashOffpeak, Tokens: wire.UsageTokens{Input: -1_000_000}, Calls: 1}}
+	negDelta := newMember(own+"uD2", "absolute")
+	negDelta.Models = mixed
+	f.delta(t, negDelta)
+	if _, found := rawFields(own + "uD2"); found {
+		t.Fatal("a delta with a cancelling negative bucket must not touch the books")
+	}
+	negFinal := newMember(own+"uD3", "final")
+	negFinal.Models = mixed
+	negFrame := reliableFrame(t, wire.TypeSessionUsageSummary, negFinal, "usage-report-"+own+"uD3", 1)
+	_ = f.app.acceptReliableTerminalFrame("m1", f.conn, negFrame)
+	var negAck wire.DaemonEventAck
+	for _, reply := range collectDaemonFrames(f.conn) {
+		if reply.Type == wire.TypeDaemonEventAck && reply.Decode(&negAck) == nil && negAck.DeliveryID == negFrame.DeliveryID {
+			break
+		}
+	}
+	if negAck.DeliveryID != negFrame.DeliveryID || negAck.IsAccepted() {
+		t.Fatalf("a summary with a cancelling negative bucket must be rejected: %+v", negAck)
+	}
 	var segmentsJSON []byte
 	if err := f.pg.db.QueryRowContext(dbpolicytest.FixtureContext(t.Context()), "SELECT segments_json FROM action_usage_summaries WHERE session_id=?", own+"uC3").Scan(&segmentsJSON); err != nil {
 		t.Fatal(err)
@@ -681,20 +728,29 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 	if err := json.Unmarshal(segmentsJSON, &doc); err != nil || json.Unmarshal(doc["segments"], &stored) != nil || len(stored) != 1 || len(stored[0].Models) != 1 {
 		t.Fatalf("stored segments: %s, %v", segmentsJSON, err)
 	}
-	stored[0].Models = append(stored[0].Models, wire.UsageModelTotal{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1})
-	doc["segments"], _ = json.Marshal(stored)
-	segmentsJSON, _ = json.Marshal(doc)
-	if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE action_usage_summaries SET segments_json=? WHERE session_id=?", segmentsJSON, own+"uC3"); err != nil {
-		t.Fatal(err)
+	setSegments := func(models []wire.UsageModelTotal) {
+		stored[0].Models = models
+		doc["segments"], _ = json.Marshal(stored)
+		segmentsJSON, _ = json.Marshal(doc)
+		if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE action_usage_summaries SET segments_json=? WHERE session_id=?", segmentsJSON, own+"uC3"); err != nil {
+			t.Fatal(err)
+		}
 	}
+	both := append(stored[0].Models, wire.UsageModelTotal{Model: arrayOffpeak, Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1})
+	setSegments(mixed)
+	// 已存段里负数被同名正数抵消：读出时拒收，不当作正常用量。
+	if _, err := f.app.agentToolCall(t.Context(), agentCredential{ID: "usage-fixture", Owner: "userA", Scopes: agentScopes}, sessiontools.GetUsageReport, json.RawMessage(`{"actionId":"`+taskC+`"}`)); err == nil {
+		t.Fatal("a stored segment whose negative bucket cancels a positive one must not be read as normal usage")
+	}
+	setSegments(both)
 	// Redis 字段里同样并存两种写法：读出换算成同一个名字后逐字段相加，不是后读到的覆盖先读到的。
-	mixed := map[string]int64{}
-	putUsageModelFieldsUS(mixed, []wire.UsageModelTotal{
+	mixedFields := map[string]int64{}
+	putUsageModelFieldsUS(mixedFields, []wire.UsageModelTotal{
 		{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 7, Output: 5}, Calls: 2},
 		{Model: "deepseek-official/deepseek-flash@offpeak", Tokens: wire.UsageTokens{Input: 3, Output: 1}, Calls: 1},
 		{Model: `["deepseek-official","deepseek-flash"]`, Tokens: wire.UsageTokens{Input: 100}, Calls: 1},
 	})
-	if got := usageModelsFromFieldsUS(mixed); len(got) != 2 || got[0].Model != "deepseek-official/deepseek-flash" || got[0].Tokens.Input != 100 ||
+	if got := usageModelsFromFieldsUS(mixedFields); len(got) != 2 || got[0].Model != "deepseek-official/deepseek-flash" || got[0].Tokens.Input != 100 ||
 		got[1].Model != "deepseek-official/deepseek-flash@offpeak" || got[1].Tokens != (wire.UsageTokens{Input: 10, Output: 6}) || got[1].Calls != 3 {
 		t.Fatalf("mixed legacy and slash fields must add up per priced name: %+v", got)
 	}
@@ -755,11 +811,9 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		t.Fatalf("cache-write bucket must stay unpriced: %+v", peak)
 	}
 	// 报表附的价目：低谷那一行（0.15 / 0.003 / 0.60）必须在里面；缓存写非零的那一桶也会带出它查到的高峰价行。
-	hitOffpeak := false
-	for _, price := range dsh.Prices {
-		hitOffpeak = hitOffpeak || price.Model == "deepseek-flash@offpeak" && price.Input == 0.15 && price.CacheRead == 0.003 && price.Output == 0.6
-	}
-	if !hitOffpeak {
+	if !slices.ContainsFunc(dsh.Prices, func(p usageReportPrice) bool {
+		return p.Model == "deepseek-flash@offpeak" && p.Input == 0.15 && p.CacheRead == 0.003 && p.Output == 0.6
+	}) {
 		t.Fatalf("prices must hit the offpeak row: %+v", dsh.Prices)
 	}
 
