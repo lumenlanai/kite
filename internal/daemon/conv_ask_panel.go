@@ -498,22 +498,7 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bo
 		return false
 	}
 	if modern {
-		last := len(p.rows) - 1
-		if p.multi {
-			// 多选最后一行是 Next / Submit，自由填写行在它前面。
-			if last < 1 || p.rows[last].kind != askRowNext && p.rows[last].kind != askRowSubmit {
-				return false
-			}
-			last--
-		}
-		if separators != 0 || len(p.rows) < 2 || p.rows[last].kind != askRowOption {
-			return false
-		}
-		if p.rows[last].label == "" {
-			return false
-		}
-		p.rows[last].kind = askRowFree
-		return true
+		return finishModernRows(p, separators)
 	}
 	if separators != 1 {
 		return false
@@ -546,6 +531,22 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bo
 		return false
 	}
 	p.rows[free].kind = askRowFree
+	return true
+}
+
+// finishModernRows 收尾新版面板的行：最后一个选项是自由填写行；多选的最后一行是 Next / Submit，自由填写行在它前面。
+func finishModernRows(p *askPanel, separators int) bool {
+	last := len(p.rows) - 1
+	if p.multi {
+		if last < 1 || p.rows[last].kind != askRowNext && p.rows[last].kind != askRowSubmit {
+			return false
+		}
+		last--
+	}
+	if separators != 0 || len(p.rows) < 2 || p.rows[last].kind != askRowOption || p.rows[last].label == "" {
+		return false
+	}
+	p.rows[last].kind = askRowFree
 	return true
 }
 

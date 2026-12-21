@@ -127,16 +127,16 @@ func (d *askDriver) run() error {
 			if _, ok := d.t.waitFor(d.wait(), func(s string) bool { return d.onPage(s, i+1) }); !ok {
 				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("没有翻到第 %d 题", i+2))
 			}
-		case len(d.qs) == 1 && !d.qs[0].Multi:
-			// 最后一题的回车直接交出整组：面板消失。
-			if _, ok := d.t.waitFor(d.wait(), d.gone); !ok {
-				return d.stop(wire.MenuReasonSubmitNotReached, "提交后面板没有消失")
-			}
 		case len(d.qs) == 1:
-			// 单题多选：Submit 行回车后，面板直接消失，或者先到核对页再交。哪个先出现就走哪条。
-			last, ok := d.t.waitFor(menuReviewWait, func(s string) bool {
+			// 最后一题的回车直接交出整组：面板消失。单题多选先到核对页时，核对后再交一次。
+			multi := d.qs[0].Multi
+			limit := d.wait()
+			if multi {
+				limit = menuReviewWait
+			}
+			last, ok := d.t.waitFor(limit, func(s string) bool {
 				p, parsed := d.parse(s)
-				return d.gone(s) || parsed && p.review != nil
+				return d.gone(s) || multi && parsed && p.review != nil
 			})
 			if !ok {
 				return d.stop(wire.MenuReasonSubmitNotReached, "提交后面板没有消失")
