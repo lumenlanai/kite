@@ -275,9 +275,10 @@ for (const theme of ['light', 'dark']) {
     await page.getByTestId('group-minutes-open').click({ timeout: 20_000 })
     await page.getByTestId('file-preview-modal').waitFor({ timeout: 10_000 })
     check((await page.locator('.gm-mask').count()) === 0, `${theme}: 全文打开的是群聊弹框`)
+    // 预览框先挂载，纪要正文加载完成后才显示全屏按钮。
+    await page.getByTestId('file-preview-modal').getByText('结论：换队列', { exact: true }).waitFor({ timeout: 10_000 })
     const heads = await page.locator('[data-testid="file-preview-modal"] .fp-head .fp-btn').allTextContents()
     for (const want of ['下载', '存成项目预案', '转成会话草稿', '全屏']) check(heads.map((s) => s.trim()).includes(want), `${theme}: 预览器表头缺「${want}」${JSON.stringify(heads)}`)
-    await page.getByText('结论：换队列').first().waitFor({ timeout: 10_000 })
     const ps = await page.evaluate(contrasts, ['[data-testid="file-preview-modal"] .fp-head .fp-btn', '[data-testid="file-preview-modal"] .fp-name'])
     for (const r of ps) check(r.ratio >= 4.5, `${theme}: 预览器 ${r.sel}「${r.text}」对比度 ${r.ratio} < 4.5`)
     await page.screenshot({ path: path.join(out, `${theme}-doc.png`) })
