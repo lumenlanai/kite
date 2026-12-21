@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,7 +39,12 @@ var (
 	watchResendEvery   = 30 * time.Second
 	watchReapWait      = 10 * time.Second
 	watchExecutable    = os.Executable
+	watchReap          = watchReapStale
 )
+
+// watchFrameMaxBytes 与 relay 的 watchFrameMaxLen（internal/relay/watch_frames.go）同值：
+// 终态帧编码后的载荷超过它会被 relay 整帧丢弃，所以 daemon 自己先按编码后体积裁剪尾部。
+const watchFrameMaxBytes = 192 << 10
 
 // watchSpawn 是起一个观察子进程所需的全部输入（平台实现各自翻译）。
 type watchSpawn struct {
@@ -306,7 +312,7 @@ type watchManager struct {
 	loopOnce sync.Once
 }
 
-// watches 返回本链接的观察管理器（首次取用时建起，并收割上次 daemon 留下的残余进程）。
+// watches 返回本链接的观察管理器（建链接时就由独立协程取一次：加载本机日志并收割上次 daemon 留下的残余进程，不等连上 relay）。
 func (l *RelayLink) watches() *watchManager {
 	if m := l.watchMgr.Load(); m != nil {
 		return m
@@ -315,7 +321,9 @@ func (l *RelayLink) watches() *watchManager {
 	if !l.watchMgr.CompareAndSwap(nil, m) {
 		return l.watchMgr.Load()
 	}
-	watchReapStale(m.journal.takeProcs(), l.log)
+	if procs := m.journal.takeProcs(); len(procs) > 0 {
+		go watchReap(procs, l.log) // 收割要碰系统进程表：放独立协程，分发协程不等它
+	}
 	return m
 }
 
@@ -565,9 +573,14 @@ func (m *watchManager) handleResume(c wire.WatchResume) {
 
 func (m *watchManager) handleAck(a wire.WatchAck) { m.journal.ack(a.WatchID, a.Seq) }
 
-// publish 先把结局记进本机日志（没确认前一直重发），再发出去。
+// publish 先把结局记进本机日志（没确认前一直重发）并同步落盘，再发出去。
+// 落盘的那份先过 redact：本机日志里不留明文密钥；relay 收到后仍会自己再打码一遍。
 func (m *watchManager) publish(f wire.WatchStateFrame) {
-	m.journal.addResult(f)
+	saved := f
+	saved.Tail = redact.String(f.Tail)
+	saved.TailBytes = len(saved.Tail)
+	m.journal.addResult(saved)
+	m.journal.flush()
 	m.send(wire.TypeWatchState, f)
 	m.loopOnce.Do(func() { go m.resendLoop() })
 }
@@ -599,7 +612,32 @@ func (m *watchManager) resendPending() {
 func (m *watchManager) onConnected() {
 	m.send(wire.TypeWatchSnapshot, m.snapshot())
 	m.resendPending()
+	for _, f := range m.pausedSteps() { // 停在检查点的观察：把最新一条暂停帧再报一次（每条观察至多一帧）
+		m.send(wire.TypeWatchStep, f)
+	}
 	m.loopOnce.Do(func() { go m.resendLoop() })
+}
+
+func (m *watchManager) liveRuns() []*watchRun {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	runs := make([]*watchRun, 0, len(m.runs))
+	for _, r := range m.runs {
+		runs = append(runs, r)
+	}
+	return runs
+}
+
+func (m *watchManager) pausedSteps() []wire.WatchStepFrame {
+	var out []wire.WatchStepFrame
+	for _, r := range m.liveRuns() {
+		r.mu.Lock()
+		if r.pauseStep != nil {
+			out = append(out, *r.pauseStep)
+		}
+		r.mu.Unlock()
+	}
+	return out
 }
 
 func (m *watchManager) snapshot() wire.WatchSnapshot {
@@ -638,6 +676,7 @@ type watchRun struct {
 	seq          int64
 	cancelReason string
 	resumedK     int
+	pauseStep    *wire.WatchStepFrame // 当前停在检查点时的暂停帧；离开暂停态即清空
 	drainAt      time.Time
 	cancelOnce   sync.Once
 }
@@ -651,6 +690,16 @@ func (r *watchRun) snapshotState() (wire.WatchState, int64) {
 func (r *watchRun) setState(s wire.WatchState) {
 	r.mu.Lock()
 	r.state = s
+	if s != wire.WatchPaused {
+		r.pauseStep = nil
+	}
+	r.mu.Unlock()
+}
+
+// pauseAt 进入暂停并记下这一条暂停帧，重连时据此补报。
+func (r *watchRun) pauseAt(f *wire.WatchStepFrame) {
+	r.mu.Lock()
+	r.state, r.pauseStep = wire.WatchPaused, f
 	r.mu.Unlock()
 }
 
@@ -726,6 +775,7 @@ func (r *watchRun) run() {
 type stepOutcome struct {
 	code     *int
 	startErr error
+	notRun   bool   // 放行之前就被停下 / 登记失败：用户命令一个字节都没执行
 	stop     string // "" 正常退出；cancel / interrupt / drain / timeout（整体截止）/ steptimeout
 }
 
@@ -734,7 +784,7 @@ func (r *watchRun) execute() wire.WatchStateFrame {
 	frame := wire.WatchStateFrame{WatchID: st.WatchID, RunID: st.RunID, StartedAt: time.Now().UnixMilli()}
 	tail := &watchTail{crlf: runtime.GOOS == "windows"}
 	if r.plan.logPath != "" {
-		f, err := os.OpenFile(r.plan.logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		f, err := watchOpenLog(r.plan.logPath)
 		if err != nil {
 			frame.State, frame.Reason, frame.NotExecuted = wire.WatchFailed, wire.WatchReasonSpawnFailed, true
 			return frame
@@ -769,6 +819,7 @@ func (r *watchRun) execute() wire.WatchStateFrame {
 		text, truncated := tail.last(wire.WatchTailMaxBytes)
 		frame.Tail, frame.TailBytes, frame.TailTruncated = text, len(text), truncated
 		frame.LogTruncated = tail.closeLog()
+		watchFitFrame(&frame)
 		return frame
 	}
 	var results []wire.WatchStepResult
@@ -779,6 +830,9 @@ func (r *watchRun) execute() wire.WatchStateFrame {
 		k := i + 1
 		began := time.Now()
 		out := r.runStep(sp, tail)
+		if out.notRun && k == 1 {
+			frame.NotExecuted = true
+		}
 		result := wire.WatchStepResult{K: k, DurationMs: time.Since(began).Milliseconds(), ExitCode: out.code}
 		switch out.stop {
 		case "cancel", "interrupt", "drain", "timeout":
@@ -817,9 +871,12 @@ func (r *watchRun) execute() wire.WatchStateFrame {
 		}
 		if k < n && (sp.onSuccess == wire.WatchOnSuccessNotify || sp.onSuccess == wire.WatchOnSuccessPause) {
 			stepTail, _ := tail.last(wire.WatchStepTailMaxBytes)
-			r.m.send(wire.TypeWatchStep, wire.WatchStepFrame{WatchID: st.WatchID, RunID: st.RunID, K: k, State: "succeeded", ExitCode: out.code, Action: sp.onSuccess, Tail: stepTail})
+			stepFrame := wire.WatchStepFrame{WatchID: st.WatchID, RunID: st.RunID, K: k, State: "succeeded", ExitCode: out.code, Action: sp.onSuccess, Tail: stepTail}
 			if sp.onSuccess == wire.WatchOnSuccessPause {
-				r.setState(wire.WatchPaused)
+				r.pauseAt(&stepFrame)
+			}
+			r.m.send(wire.TypeWatchStep, stepFrame)
+			if sp.onSuccess == wire.WatchOnSuccessPause {
 				stop := r.waitResume(k)
 				r.setState(wire.WatchRunning)
 				switch stop {
@@ -845,12 +902,24 @@ func (r *watchRun) execute() wire.WatchStateFrame {
 
 // runStep 起一步并等它结束；到截止 / 被停止 / 重启时收割整棵进程再返回。
 func (r *watchRun) runStep(sp watchStepPlan, out io.Writer) stepOutcome {
+	if stop := r.stopNow(); stop != "" { // 起进程之前先复核取消与整体截止
+		return stepOutcome{stop: stop, notRun: true}
+	}
 	proc, err := startWatchProcess(watchSpawn{argv: sp.argv, cmdLine: sp.cmdLine, dir: r.plan.dir, env: r.plan.env, out: out})
 	if err != nil {
 		return stepOutcome{startErr: err}
 	}
 	// 先登记、后放行：登记之前用户命令不会执行。
-	r.m.journal.recordProc(r.start.WatchID, proc.pid())
+	if err := r.m.journal.recordProc(r.start.WatchID, proc.pid()); err != nil { // 登记不成就不放行：垫片收不到放行字节，用户命令不会执行
+		proc.kill()
+		_ = proc.wait()
+		return stepOutcome{startErr: err, notRun: true}
+	}
+	if stop := r.stopNow(); stop != "" { // 放行之前再复核一次：登记期间到的取消 / 截止 / 重启立即生效
+		proc.kill()
+		_ = proc.wait()
+		return stepOutcome{stop: stop, notRun: true}
+	}
 	if err := proc.release(); err != nil {
 		proc.kill()
 		_ = proc.wait()
@@ -895,6 +964,21 @@ func (r *watchRun) runStep(sp watchStepPlan, out io.Writer) stepOutcome {
 		}
 		return stepOutcome{stop: stop}
 	}
+}
+
+// stopNow 复核此刻是否已经被取消 / 打断 / 到截止；返回停止的来由（与 runStep 的 stop 同一套），没有则为空。
+func (r *watchRun) stopNow() string {
+	select {
+	case <-r.cancelCh:
+		return "cancel"
+	case <-r.ctx.Done():
+		return "interrupt"
+	default:
+	}
+	if limit, kind := r.limit(); !time.Now().Before(limit) {
+		return kind
+	}
+	return ""
 }
 
 // waitResume 停在检查点等成员决定：最长 min(30 分钟, 剩余时长)。
@@ -982,15 +1066,48 @@ func watchLastLine(path string) string {
 		if line == "" {
 			continue
 		}
+		line = redact.String(line) // 先打码再截断：跨过 200 字节边界的密钥不会被截成认不出的半截而漏出
 		if len(line) > wire.WatchProgressMaxBytes {
 			line = line[:wire.WatchProgressMaxBytes]
 			for !utf8.ValidString(line) && len(line) > 0 {
 				line = line[:len(line)-1]
 			}
 		}
-		return redact.String(line)
+		return line
 	}
 	return ""
+}
+
+// watchFitFrame 保证终态帧编码后不超过 watchFrameMaxBytes：超出就从尾部的前端裁掉，保留末尾，并标 TailTruncated。
+// 按编码后的体积算：JSON 里一个控制字节占 6 字节，64 KiB 的全零尾部编码后远超一帧。
+func watchFitFrame(f *wire.WatchStateFrame) {
+	for f.Tail != "" {
+		b, err := json.Marshal(f)
+		if err != nil || len(b) <= watchFrameMaxBytes {
+			return
+		}
+		cut := min((len(b)-watchFrameMaxBytes)/6+1, len(f.Tail)) // 每个尾部字节最多占 6 字节，至少再裁这么多
+		rest := f.Tail[cut:]
+		for rest != "" && !utf8.RuneStart(rest[0]) {
+			rest = rest[1:]
+		}
+		f.Tail, f.TailBytes, f.TailTruncated = rest, len(rest), true
+	}
+}
+
+// watchPrepareLog 在打开之后复核：必须是普通文件才清空（打开本身不带 O_TRUNC，符号链接 / 管道换位时不会清掉别人的文件）。
+func watchPrepareLog(f *os.File) error {
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("log path is not a regular file")
+	}
+	if err == nil {
+		err = f.Truncate(0)
+	}
+	if err != nil {
+		_ = f.Close()
+	}
+	return err
 }
 
 // watchExitCode：正常退出给退出码；被信号杀或拿不到时缺省。

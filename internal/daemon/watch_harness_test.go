@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,8 @@ type watchHarness struct {
 	dir    string
 	mu     sync.Mutex
 	frames []wire.Frame
+	// offline 为真时帧发不出去（relay 没有声明观察能力）：和生产里 send 返回 false 同一条路。
+	offline atomic.Bool
 }
 
 func newWatchHarness(t *testing.T) *watchHarness {
@@ -32,6 +35,9 @@ func newWatchHarness(t *testing.T) *watchHarness {
 		"s2": {lifecycleRunID: "run2", workspace: h.dir, vendor: "claude-code", permissionMode: "auto"},
 	}}
 	h.link.watches().sendFn = func(f wire.Frame) bool {
+		if h.offline.Load() {
+			return false
+		}
 		h.mu.Lock()
 		h.frames = append(h.frames, f)
 		h.mu.Unlock()
@@ -92,6 +98,16 @@ func (h *watchHarness) result(id string) wire.WatchStateFrame {
 		return false
 	})
 	return out
+}
+
+// until 等条件成立（最多 10 秒）。
+func (h *watchHarness) until(cond func() bool, msg string) {
+	h.t.Helper()
+	for end := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			h.t.Fatal(msg)
+		}
+	}
 }
 
 func (h *watchHarness) count(typ wire.Type) int {

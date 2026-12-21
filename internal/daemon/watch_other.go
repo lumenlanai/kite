@@ -55,6 +55,18 @@ func startWatchProcess(spec watchSpawn) (*watchProcess, error) {
 	return &watchProcess{cmd: cmd, gate: wr}, nil
 }
 
+// watchOpenLog 打开完整日志：不跟随符号链接、不会卡在没有读端的管道上；打开时不清空，复核是普通文件后才清。
+func watchOpenLog(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := watchPrepareLog(f); err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
 func (p *watchProcess) pid() int { return p.cmd.Process.Pid }
 
 // release 放行：垫片收到这一个字节才去起用户命令。

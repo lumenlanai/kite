@@ -40,6 +40,9 @@ type watchJournal struct {
 
 	wmu     sync.Mutex // 串行写盘；护 written
 	written uint64
+
+	// recordHook 是单测接缝：非 nil 时 recordProc 先调它，返回错误就当登记失败。
+	recordHook func(watchID string, pid int) error
 }
 
 func watchJournalPath() string {
@@ -83,8 +86,15 @@ func (j *watchJournal) mutate(fn func(d *watchJournalDoc)) {
 
 // flush 把当前内容写盘；序号没有前进就跳过。写入协程与单测共用。
 func (j *watchJournal) flush() {
+	if err := j.write(); err != nil {
+		j.log.Warn("观察日志写盘失败", zap.Error(err))
+	}
+}
+
+// write 是 flush 的本体，把写盘错误交给调用方（登记进程要据此拒绝放行）。
+func (j *watchJournal) write() error {
 	if j.path == "" {
-		return
+		return nil
 	}
 	j.wmu.Lock()
 	defer j.wmu.Unlock()
@@ -92,25 +102,26 @@ func (j *watchJournal) flush() {
 	ver := j.ver
 	if ver <= j.written {
 		j.mu.Unlock()
-		return
+		return nil
 	}
 	data, err := json.Marshal(j.doc)
 	j.mu.Unlock()
 	if err != nil {
-		return
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(j.path), 0o700); err != nil {
-		return
+		return err
 	}
 	tmp := j.path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return
+		return err
 	}
 	if err := os.Rename(tmp, j.path); err != nil {
 		_ = os.Remove(tmp)
-		return
+		return err
 	}
 	j.written = ver
+	return nil
 }
 
 // addResult 记下一条没被确认的结局；超过 50 条丢最旧的一条并写本机审计。
@@ -157,9 +168,15 @@ func (j *watchJournal) result(watchID string) (wire.WatchStateFrame, bool) {
 }
 
 // recordProc 只在 macOS 上写：Linux 的 pdeathsig 与 Windows 的 Job Object 不需要这份记录。
-func (j *watchJournal) recordProc(watchID string, pid int) {
+// 登记没落盘就返回错误：调用方不放行，用户命令不会执行。
+func (j *watchJournal) recordProc(watchID string, pid int) error {
+	if j.recordHook != nil {
+		if err := j.recordHook(watchID, pid); err != nil {
+			return err
+		}
+	}
 	if !watchRecordsProcs {
-		return
+		return nil
 	}
 	rec := watchProcRecord{WatchID: watchID, PID: pid, ProcStart: watchProcStart(pid)}
 	j.mutate(func(d *watchJournalDoc) {
@@ -171,7 +188,7 @@ func (j *watchJournal) recordProc(watchID string, pid int) {
 		}
 		d.Procs = append(d.Procs, rec)
 	})
-	j.flush() // 先登记、后放行：放行之前这条记录必须已经落盘
+	return j.write() // 先登记、后放行：放行之前这条记录必须已经落盘
 }
 
 func (j *watchJournal) clearProc(watchID string) {

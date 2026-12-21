@@ -550,6 +550,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	// 提前到接入时（人在 mac 前）；状态随 hello / fs.auth.updated 上报。非 darwin no-op。
 	l.startFSPrecheck(ctx)
 	l.initReleaseJobs()
+	go l.watches() // 托管观察：启动就加载本机日志并收割残留，不等连上 relay、不占分发协程
 	return l
 }
 
@@ -662,7 +663,10 @@ const upgradeDrainTimeout = 30 * time.Second
 // drainBeforeUpgrade 在 daemon 自更新替换二进制后、os.Exit 重启前调（[hotfix 先归档再强升]）：
 // 把本机运行中会话**同步**归档，根治「自更新杀会话 → transcript 归档丢失 + 用户会话莫名关闭」。
 // 加超时上界（upgradeDrainTimeout），归档卡住继续升级，不让归档拖死用户明令的升级。
-func (l *RelayLink) drainBeforeUpgrade() { l.drainBeforeExit("upgrade") }
+func (l *RelayLink) drainBeforeUpgrade() {
+	l.drainWatchesForUpgrade() // 托管观察先收口：结局落盘后才往下走
+	l.drainBeforeExit("upgrade")
+}
 
 func (l *RelayLink) drainBeforeExit(reason string) {
 	if l.sup == nil {
