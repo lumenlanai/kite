@@ -1081,12 +1081,13 @@ func watchLastLine(path string) string {
 // watchFitFrame 保证终态帧编码后不超过 watchFrameMaxBytes：超出就从尾部的前端裁掉，保留末尾，并标 TailTruncated。
 // 按编码后的体积算：JSON 里一个控制字节占 6 字节，64 KiB 的全零尾部编码后远超一帧。
 func watchFitFrame(f *wire.WatchStateFrame) {
+	const limit = watchFrameMaxBytes - 1024 // 留出裁剪之后才补上的序号、时刻等字段
 	for f.Tail != "" {
 		b, err := json.Marshal(f)
-		if err != nil || len(b) <= watchFrameMaxBytes {
+		if err != nil || len(b) <= limit {
 			return
 		}
-		cut := min((len(b)-watchFrameMaxBytes)/6+1, len(f.Tail)) // 每个尾部字节最多占 6 字节，至少再裁这么多
+		cut := min((len(b)-limit)/6+1, len(f.Tail)) // 每个尾部字节最多占 6 字节，至少再裁这么多
 		rest := f.Tail[cut:]
 		for rest != "" && !utf8.RuneStart(rest[0]) {
 			rest = rest[1:]

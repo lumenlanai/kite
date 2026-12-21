@@ -43,6 +43,7 @@ var newWatchRig = func(t *testing.T, sid string) *watchRig {
 	seedTUISession(t, app, "M1", "s-host-"+sid, "codex")
 	app.sessions.NoteDispatch(sid, sessionDispatch{BySession: "s-host-" + sid}) // 成员是被派出来的：主持才有「停着」可言
 	seedTUISession(t, app, "M1", sid, "claude-code")
+	app.sessions.sessions[sid].Workspace = "/home/u/work" // 受理要求绝对路径的起点目录
 	repo := NewMysqlSessionRepo(pg)
 	sess, _ := app.sessions.Get(sid)
 	if err := repo.SaveSession(sess); err != nil {
@@ -436,8 +437,8 @@ func TestTimerWakesAreBounded(t *testing.T) {
 			exhausted++
 		}
 	}
-	if exhausted != 2 {
-		t.Fatalf("两只说明、次数相同的定时器用完，派发者应收到两条通知：%d", exhausted)
+	if exhausted != 3 { // 第一只、「第二个」、再加一只说明与次数都和第一只相同的
+		t.Fatalf("三只定时器用完，派发者应收到三条通知：%d", exhausted)
 	}
 	timerState := func(id string) (s string) {
 		_ = r.db.QueryRow(`SELECT state FROM session_timers WHERE id=?`, id).Scan(&s)
