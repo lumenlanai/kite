@@ -1166,16 +1166,10 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		}
 	}
 
-	// A session id participates in a cross-machine relay namespace and is also the identity bound
-	// to the durable started barrier. Keep the full UUID entropy: the old eight-hex suffix was only
-	// 32 bits and a collision could make a legitimate start wait forever on another session.
-	sessionID := "s_" + uuid.NewString()
-	if cmd.RequestedSessionID != "" {
-		if !validRequestedSessionID(cmd.RequestedSessionID) {
-			p.emitSessionErrorForRequest(cmd.RequestID, "", "session_id_invalid", "预分配 sessionId 格式无效", "")
-			return "", errors.New("daemon: invalid requested session id")
-		}
-		sessionID = cmd.RequestedSessionID
+	sessionID, ok := p.startSessionID(cmd)
+	if !ok {
+		p.emitSessionErrorForRequest(cmd.RequestID, "", "session_id_invalid", "预分配 sessionId 格式无效", "")
+		return "", errors.New("daemon: invalid requested session id")
 	}
 	var providerKey string
 	if genericACP {
@@ -1219,6 +1213,21 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		return "", err
 	}
 	return sessionID, nil
+}
+
+// startSessionID 给这次启动定 sessionId：relay 预分配了就校验后沿用，否则新生成；预分配的格式无效时 ok=false。
+// A session id participates in a cross-machine relay namespace and is also the identity bound
+// to the durable started barrier. Keep the full UUID entropy: the old eight-hex suffix was only
+// 32 bits and a collision could make a legitimate start wait forever on another session.
+func (p *ProcSupervisor) startSessionID(cmd wire.SessionStart) (string, bool) {
+	sessionID := "s_" + uuid.NewString()
+	if cmd.RequestedSessionID != "" {
+		if !validRequestedSessionID(cmd.RequestedSessionID) {
+			return "", false
+		}
+		sessionID = cmd.RequestedSessionID
+	}
+	return sessionID, true
 }
 
 type permissionReach uint8
