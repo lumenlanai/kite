@@ -98,7 +98,7 @@ func (s *toolSigScanner) scanTop(sig *convproj.ToolSignal, sessionID *string) er
 		case "duration_ms":
 			sig.DurationMs, err = s.intValue()
 		case "tool_input":
-			err = s.scanToolInput(&sig.Input)
+			err = s.scanToolInput(&sig.Input, &sig.StopLoop)
 		default:
 			err = s.skipValue(0)
 		}
@@ -112,7 +112,7 @@ func (s *toolSigScanner) scanTop(sig *convproj.ToolSignal, sessionID *string) er
 	return nil
 }
 
-func (s *toolSigScanner) scanToolInput(in *convproj.ToolInput) error {
+func (s *toolSigScanner) scanToolInput(in *convproj.ToolInput, stopLoop *bool) error {
 	c, err := s.peekNonWS()
 	if err != nil {
 		return err
@@ -148,6 +148,12 @@ func (s *toolSigScanner) scanToolInput(in *convproj.ToolInput) error {
 		}
 		if c, err = s.skipWS(); err != nil || c != ':' {
 			return errToolSig
+		}
+		if key == "stop" {
+			if *stopLoop, err = s.boolTrue(); err != nil {
+				return err
+			}
+			continue
 		}
 		var dst *string
 		switch key {
@@ -216,6 +222,21 @@ func (s *toolSigScanner) peekNonWS() (byte, error) {
 		}
 		_, _ = s.r.ReadByte()
 	}
+}
+
+// boolTrue 读一个值：是字面量 true 才返回 true，其余形态（false、字符串、数字…）都当没有并跳过。
+func (s *toolSigScanner) boolTrue() (bool, error) {
+	c, err := s.peekNonWS()
+	if err != nil {
+		return false, err
+	}
+	if c == 't' {
+		if b, perr := s.r.Peek(4); perr == nil && string(b) == "true" {
+			_, _ = s.r.Discard(4)
+			return true, nil
+		}
+	}
+	return false, s.skipValue(1)
 }
 
 // stringValue 读一个值：是字符串就取（超过 limit 的部分跳过），不是字符串当作没有并跳过。

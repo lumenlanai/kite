@@ -524,6 +524,9 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 	if c := fact.Completion; c != nil {
 		done.TotalCostUsd, done.ContextWindow, done.ContextUsed = c.TotalCostUsd, c.ContextWindow, c.ContextUsed
 		done.Background, done.ModelStop = c.Background, c.ModelStop
+		if c.WakeupPending {
+			done.Background = withWakeupTask(c.Background)
+		}
 		done.Model, done.Detail = c.Model, c.Detail
 	}
 	frame, err := wire.NewFrame(wire.TypeTurnDone, done)
