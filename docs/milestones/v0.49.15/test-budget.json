@@ -4,7 +4,7 @@
     "BE": {
       "newFunctions": 6,
       "maxNewFunctions": 6,
-      "netTestLines": 1349,
+      "netTestLines": 1346,
       "maxNetTestLines": 1350,
       "netWebTestLines": 15,
       "maxNetWebTestLines": 150,

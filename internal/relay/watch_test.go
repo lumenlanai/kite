@@ -282,7 +282,14 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 		r.app.sessions.endHook = r.app.watchOnSessionEnded
 		const stuck = "s-watch-stuck"
 		seedTUISession(t, r.app, "M1", stuck, "claude-code")
-		t.Cleanup(func() { _, _ = r.db.Exec(`DELETE FROM session_hold_wakes WHERE session_id=?`, stuck) })
+		stuckSess, _ := r.app.sessions.Get(stuck)
+		if err := r.app.sessions.repo.SaveSession(stuckSess); err != nil { // 结案要锁对话行
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = r.db.Exec(`DELETE FROM session_hold_wakes WHERE session_id=?`, stuck)
+			_, _ = r.db.Exec(`DELETE FROM sessions WHERE id=?`, stuck)
+		})
 		mark := func(sid string, resumable, unconfirmed bool) { // 模拟 relay 重启后回填的已结束对话
 			r.app.sessions.mu.Lock()
 			defer r.app.sessions.mu.Unlock()
@@ -332,7 +339,8 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 		if open() != 3 {
 			t.Fatalf("重连对账给的暂定结束不该收掉等待项：%d", open())
 		}
-		r.app.sessions.ReconcileResumable("M1", nil, true) // 下一次权威清单：它不在了
+		r.app.sessions.ReconcileResumable("M1", []string{r.sid}, true) // 对账：可恢复，等待项保留
+		r.app.sessions.ReconcileResumable("M1", nil, true)             // 下一次权威清单：它不在了
 		for i := 0; i < 100 && open() != 0; i++ {
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -566,14 +574,8 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	} {
 		r.w.onState(r.ctx, f.machine, f.fr)
 	}
-	acks := 0 // 库里确定没有这一行的终态回报要回确认（daemon 才会停止重发），其余被拒的回报不回
-	for _, f := range collectDaemonFrames(r.dc) {
-		if f.Type == wire.TypeWatchAck {
-			acks++
-		}
-	}
-	if acks != 1 {
-		t.Fatalf("只有对应行已不存在的终态回报才回确认：%d", acks)
+	if frames := collectDaemonFrames(r.dc); len(frames) != 1 || frames[0].Type != wire.TypeWatchAck { // 只有对应行已不存在的终态回报回确认，daemon 才会停止重发
+		t.Fatalf("应只回一条确认：%d 帧", len(frames))
 	}
 	if got := r.row(t, id); got.State != string(wire.WatchRunning) {
 		t.Fatalf("不属于这条观察的回报改了状态：%s", got.State)
@@ -727,14 +729,9 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	drain(r.dc)
 	for _, wantChanged := range []bool{true, false} { // 第二次是同一步的幂等重试：库里已是运行中，那一帧照样补发
 		out, err := r.w.resumeWatchTool(r.ctx, caller, rawResume)
-		sent := 0
-		for _, f := range collectDaemonFrames(r.dc) {
-			if f.Type == wire.TypeWatchResume {
-				sent++
-			}
-		}
-		if m, _ := out.(map[string]any); err != nil || m["changed"] != wantChanged || sent != 1 {
-			t.Fatalf("继续第 1 步应当每次都发出 watch.resume：%v %v sent=%d", out, err, sent)
+		sent := collectDaemonFrames(r.dc)
+		if m, _ := out.(map[string]any); err != nil || m["changed"] != wantChanged || len(sent) != 1 || sent[0].Type != wire.TypeWatchResume {
+			t.Fatalf("继续第 1 步应当每次都发出 watch.resume：%v %v sent=%d", out, err, len(sent))
 		}
 	}
 	r.w.onStep(r.ctx, "M1", pauseFrame)
