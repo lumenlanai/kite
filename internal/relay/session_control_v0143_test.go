@@ -25,12 +25,8 @@ func seedTUISession(t *testing.T, a *App, machineID, sessionID, vendor string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent := "claude"
-	if spec, ok := wire.VendorSpecByName(vendor); ok && vendor != "claude-code" {
-		agent = spec.Name // 会话的 agent 名与它跑的 vendor 一致，用量按 vendor 换算旧写法才对得上
-	}
 	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
-		SessionID: sessionID, MachineID: machineID, Agent: agent, Vendor: vendor, Workspace: "~/work", TUI: true, StartedBy: owner,
+		SessionID: sessionID, MachineID: machineID, Agent: "claude", Vendor: vendor, Workspace: "~/work", TUI: true, StartedBy: owner,
 	})
 }
 
