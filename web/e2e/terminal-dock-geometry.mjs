@@ -181,13 +181,13 @@ async function verify(width, height, theme, lang) {
     check(groups.overflow && groups.nested.length === 0, `sidebar scroll container or nested scroll is incorrect: ${groups.nested.join(', ')}`)
     await page.screenshot({ path: path.join(out, `actions-${tag}.png`) })
     if (width > 760) {
-      // 侧栏横向溢出门：选中的行动在侧栏里展开主对话行（交接按钮悬停才出现或常显，再加草稿 / 状态胶囊），各档侧栏宽度下都不许横向撑出，悬停前后各行位置与高度不变。
+      // 侧栏横向溢出门：选中的行动在侧栏里展开主对话行（交接按钮悬停才出现或常显，再加草稿标），各档侧栏宽度下都不许横向撑出，悬停前后各行位置与高度不变。
       await page.goto(`${base}/actions?mock=1&wfmock=1`)
       await page.locator('[data-testid="ac-task-task:t_login"] .ac-item').click()
       const main = page.locator(id('task-main')).first()
       await main.waitFor()
       await main.evaluate((row, word) => {
-        for (const cls of ['tt-draft', 'tt-chip']) {
+        for (const cls of ['tt-draft']) {
           const el = document.createElement('span')
           el.className = cls
           el.textContent = word
