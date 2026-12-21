@@ -227,9 +227,11 @@ function confirm(decision: OpsNeedsConfirmation): Promise<ConfirmOutcome> {
     stopCardPolls()
     cardPoll = setInterval(async () => {
       const a = app.value
-      if (!a || !card.value) return
+      const cur = card.value
+      if (!a || !cur) return
       const got = await appsApi.getCall(a.installId, decision.callId).catch(() => null)
-      if (got && got.status !== 'needs_confirmation') settleCard('settled')
+      // 读回来时这张卡已被收掉或换成了下一张，就不再动它
+      if (got && got.status !== 'needs_confirmation' && card.value === cur) settleCard('settled')
     }, 2000)
   })
 }

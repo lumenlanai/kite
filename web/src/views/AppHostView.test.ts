@@ -22,15 +22,19 @@ const plugin = (over: Record<string, unknown> = {}) => ({
   installId: 'ad_ops', name: 'ops', kind: 'package', state: 'active', source: 'builtin', version: '1.0.0', displayName: { zh: '运维', en: 'Ops' },
   app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' }, permissions: { tools: [], hosts: [], runOptions: [] }, ...over,
 }) as never
-const probe: string[] = []
-const DecisionCard = { setup: () => ({ approve: () => { const st = useDecisionsStore(); probe.push(st === (pinia && useDecisionsStore(pinia)) ? 'approve:same' : 'approve:other'); return st.items.splice(0) } }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' }
+const DecisionCard = { setup: () => ({ approve: () => useDecisionsStore().items.splice(0) }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' }
 const settle = async (cond: () => unknown) => {
   const t0 = performance.now()
   while (!cond() && performance.now() - t0 < 3000) await new Promise<void>((r) => setImmediate(r))
   expect(cond()).toBeTruthy()
 }
 // 等确认卡进入可点状态：计时用假时钟，每次推进一小步，直到卡上标出已生效（卡上的计时是挂载之后才起的）。
-const arm = () => settle(() => { vi.advanceTimersByTime(100); return document.querySelector('.ac-card')?.getAttribute('data-armed') === 'true' })
+// Vue 的事件处理函数会忽略「点击发生的毫秒不晚于它挂上的毫秒」的事件；卡刚挂上时紧接着点，同一毫秒内会被忽略，所以点之前让真实时间走过 2 毫秒。
+const elapse = async () => { const t0 = Date.now(); while (Date.now() - t0 < 2) await new Promise<void>((r) => setImmediate(r)) }
+const arm = async () => {
+  await settle(() => { vi.advanceTimersByTime(100); return document.querySelector('.ac-card')?.getAttribute('data-armed') === 'true' })
+  await elapse()
+}
 const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
 
 let pinia: Pinia
@@ -116,21 +120,8 @@ describe('应用宿主', () => {
     app.call(13)
     await settle(() => q('app-confirm'))
     await arm()
-    probe.length = 0
-    const cap = () => probe.push('doc-capture')
-    const bub = () => probe.push('doc-bubble')
-    document.addEventListener('click', cap, true)
-    document.addEventListener('click', bub, false)
-    const before = { items: useDecisionsStore().items.length, armed: document.querySelector('.ac-card')?.getAttribute('data-armed') }
     q('dc-approve')!.click()
-    const afterClick = useDecisionsStore().items.length
-    document.removeEventListener('click', cap, true)
-    document.removeEventListener('click', bub, false)
-    const gone = performance.now()
-    try { await settle(() => !q('app-confirm')) } catch (e) {
-      console.log('DIAG c13-stuck', JSON.stringify({ probe, before, afterClick, ms: Math.round(performance.now() - gone), items: useDecisionsStore().items.map((d) => d.id), layers: document.querySelectorAll('[data-testid="app-confirm"]').length, armed: [...document.querySelectorAll('.ac-card')].map((x) => x.getAttribute('data-armed')), approveBtns: document.querySelectorAll('[data-testid="dc-approve"]').length, getCall: api.getCall.mock.calls.length, toasts: useToasts().items.value.map((x) => x.message), stage: document.querySelector('.ah-stage')?.innerHTML.slice(0, 300) }))
-      throw e
-    }
+    await settle(() => !q('app-confirm'))
     seeCard()
     await settle(() => q('app-confirm'))
     expect(useToasts().items.value.map((x) => x.message)).toEqual(['没能提交，请再试一次'])
@@ -158,6 +149,7 @@ describe('应用宿主', () => {
     seeCard()
     app.call(20)
     await settle(() => q('app-confirm'))
+    await elapse()
     expect(document.querySelector('iframe')!.hasAttribute('inert')).toBe(true)
     vi.advanceTimersByTime(499)
     q('dc-approve')!.click()
