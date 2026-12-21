@@ -1009,7 +1009,7 @@ onBeforeUnmount(() => {
                 </template>
               </div>
               <p v-if="detached && loadingNewer" class="chv-older" role="status" data-testid="chat-newer-loading">{{ conv.loading }}</p>
-              <ChatTurnFailure v-if="failure && !runningTurn && !detached" :code="failure.code" :failure="failure.failure" @action="(a) => emit('failureAction', a)" />
+              <ChatTurnFailure v-if="failure && !runningTurn && !detached" :code="failure.code" :failure="failure.failure" :model-labels="props.modelLabels" @action="(a) => emit('failureAction', a)" />
               <Transition name="km-line">
                 <ChatWorkingLine
                   v-if="((phase === 'preparing' && !runningTurn) || runningTurn || phase === 'turn_running' || idleCompactingSince !== undefined) && !detached"

@@ -856,7 +856,10 @@ func (a *App) renderResumePack(t AgentTask, p actionResumePack, budgets ...int) 
 		fmt.Fprintf(&head, "简介：%s\n", oneLine(t.Brief))
 	}
 	if l := decodeLaunch(t.LaunchJSON); l != (actionLaunchSpec{}) && !p.paging {
-		fmt.Fprintf(&head, "建议的启动设定：电脑 %s · 目录 %s · %s %s %s\n", orDash(oneLine(a.machineNameOnly(l.MachineID))), orDash(oneLine(l.Workspace)), orDash(oneLine(l.Agent)), oneLine(l.Model), oneLine(l.Effort))
+		nameCtx, cancelName := context.WithTimeout(context.Background(), time.Second)
+		model := a.modelShown(nameCtx, t.Owner, l.MachineID, l.Agent, l.Model)
+		cancelName()
+		fmt.Fprintf(&head, "建议的启动设定：电脑 %s · 目录 %s · %s %s %s\n", orDash(oneLine(a.machineNameOnly(l.MachineID))), orDash(oneLine(l.Workspace)), orDash(oneLine(l.Agent)), oneLine(model), oneLine(l.Effort))
 	}
 	if p.textLevel >= 2 {
 		head.WriteString("（篇幅所限，下面只列编号、版本、状态和对话编号；完整标题与覆盖见 JSON 的 criteria / `lanes` 字段。）\n")

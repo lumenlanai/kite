@@ -55,7 +55,9 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		if err != nil || len(raw) > 80 {
 			continue
 		}
-		model := string(raw)
+		// 已存的 DSH 历史桶仍是数组写法：读出准备计价时换成 `供应方/模型`，让价目匹配直接命中；
+		// 新旧写法并存时换算成同一个名字，下面各桶逐字段相加（计价分档后缀不同的名字不同，不会并到一起）。
+		model := wire.LegacyPairToSlash(string(raw))
 		m := byModel[model]
 		if m == nil {
 			m = &wire.UsageModelTotal{Model: model}
@@ -63,24 +65,27 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		}
 		switch rest[dot+1:] {
 		case "i":
-			m.Tokens.Input = value
+			m.Tokens.Input += value
 		case "o":
-			m.Tokens.Output = value
+			m.Tokens.Output += value
 		case "r":
-			m.Tokens.CacheRead = value
+			m.Tokens.CacheRead += value
 		case "w":
-			m.Tokens.CacheWrite = value
+			m.Tokens.CacheWrite += value
 		case "x":
-			m.Reasoning = value
+			m.Reasoning += value
 		case "c":
-			m.Calls = value
+			m.Calls += value
 		case "t":
-			m.Turns = value
+			m.Turns += value
 		case "u":
 			v := float64(value) / 1e6
+			if m.CLIUSD != nil {
+				v += *m.CLIUSD
+			}
 			m.CLIUSD = &v
 		case "ku":
-			known[model] = value == 1
+			known[model] = known[model] || value == 1
 		}
 	}
 	if len(byModel) == 0 {
@@ -97,16 +102,63 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 	return out
 }
 
+// validUsageModelBucketUS：一个模型桶的各项计数与 CLI 金额都不为负、金额是有限数。
+func validUsageModelBucketUS(m wire.UsageModelTotal) bool {
+	return m.Tokens.Input >= 0 && m.Tokens.Output >= 0 && m.Tokens.CacheRead >= 0 && m.Tokens.CacheWrite >= 0 &&
+		m.Reasoning >= 0 && m.Calls >= 0 && m.Turns >= 0 &&
+		(m.CLIUSD == nil || !math.IsNaN(*m.CLIUSD) && !math.IsInf(*m.CLIUSD, 0) && *m.CLIUSD >= 0 && *m.CLIUSD <= 1e9)
+}
+
 // validUsageModelsUS：模型数有上限、名字有界、各桶非负。
 func validUsageModelsUS(models []wire.UsageModelTotal) bool {
 	if len(models) > wire.UsageModelsMax {
 		return false
 	}
 	for _, m := range models {
-		if len(m.Model) > 80 || m.Tokens.Input < 0 || m.Tokens.Output < 0 || m.Tokens.CacheRead < 0 || m.Tokens.CacheWrite < 0 ||
-			m.Reasoning < 0 || m.Calls < 0 || m.Turns < 0 || m.CLIUSD != nil && (math.IsNaN(*m.CLIUSD) || math.IsInf(*m.CLIUSD, 0) || *m.CLIUSD < 0 || *m.CLIUSD > 1e9) {
+		if len(m.Model) > 80 || !validUsageModelBucketUS(m) {
 			return false
 		}
 	}
 	return true
+}
+
+// mergeLegacyUsageModelsUS 把一组用量桶的模型名换成「供应方/模型」，换算后同名的桶逐字段相加。
+// 计价分档后缀（@offpeak / @long）是名字的一部分，后缀不同的桶不会并到一起；不是数组写法的名字原样不动。
+// 先逐个检查原始桶（负数不能被同名的正数抵消），查完才换算、合并；有一个桶不合法就整组不要，ok 为 false。
+func mergeLegacyUsageModelsUS(models []wire.UsageModelTotal) ([]wire.UsageModelTotal, bool) {
+	for _, m := range models {
+		if !validUsageModelBucketUS(m) {
+			return nil, false
+		}
+	}
+	if len(models) == 0 {
+		return models, true
+	}
+	out := make([]wire.UsageModelTotal, 0, len(models))
+	at := make(map[string]int, len(models))
+	for _, m := range models {
+		m.Model = wire.LegacyPairToSlash(m.Model)
+		i, ok := at[m.Model]
+		if !ok {
+			at[m.Model] = len(out)
+			out = append(out, m)
+			continue
+		}
+		sum := &out[i]
+		sum.Tokens.Input += m.Tokens.Input
+		sum.Tokens.Output += m.Tokens.Output
+		sum.Tokens.CacheRead += m.Tokens.CacheRead
+		sum.Tokens.CacheWrite += m.Tokens.CacheWrite
+		sum.Reasoning += m.Reasoning
+		sum.Calls += m.Calls
+		sum.Turns += m.Turns
+		if m.CLIUSD != nil {
+			usd := *m.CLIUSD
+			if sum.CLIUSD != nil {
+				usd += *sum.CLIUSD
+			}
+			sum.CLIUSD = &usd
+		}
+	}
+	return out, true
 }
