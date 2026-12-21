@@ -380,20 +380,20 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   expect(rows('package')).toEqual(['ad_a'])
   expect(groupIds()).not.toContain('plugins-group-need')
 
-  // ── 装好提示：写清新开的对话就能用 ──
+  // 英文文案：插件页里不留中文（专名除外）
+  locale.value = 'en'
+  await wait()
+  expect(pane().textContent!.replace(/甲云|我的服务|发版说明|值班说明|别人写的说明|平台组|发版前|值班时|任何时候/g, '')).not.toMatch(/[一-鿿]/)
+
+  // ── 装好提示：写清新开的对话就能用（上面已切到英文，这里看英文那句） ──
   for (const x of useToasts().items.value) dismissToast(x.id) // 上一步卸载的提示还在，先收掉
   await clickTab(0)
   await click(tid('plugins-find-add-beta'))
   await click(tid('plugin-install'))
-  await vi.waitFor(() => expect(toasts()).toEqual(['已安装「乙发信」，新开的对话就能用']))
+  await vi.waitFor(() => expect(toasts()).toEqual(['Installed 乙发信. New conversations can use it.']))
   for (const x of useToasts().items.value) dismissToast(x.id)
   await click(tid('plugins-crumb-root'))
   await clickTab(1)
-
-  // 英文文案：插件页里不留中文（专名除外）
-  locale.value = 'en'
-  await wait()
-  expect(pane().textContent!.replace(/甲云|乙发信|我的服务|发版说明|值班说明|别人写的说明|平台组|发版前|值班时|任何时候/g, '')).not.toMatch(/[一-鿿]/)
 
   // 应用行的「打开」：关掉设置、去 /apps/{名字}
   await click(tid('plugins-row-open-ad_ops'))
