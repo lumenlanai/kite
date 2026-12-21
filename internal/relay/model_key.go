@@ -32,15 +32,16 @@ var builtinProviderLabels = map[string]string{
 // modelVendor 是 wire.LegacyModelRef 要的厂商串（归一化后的 vendor）。
 func modelVendor(agent string) string { return wire.VendorOf(strings.TrimSpace(agent)) }
 
-// legacyRef 是 wire.LegacyModelRef 的薄包装：claude / codex 的旧写法是没有斜杠的原生值，已经带斜杠的是新写法的键
-// （按家规则再加一次厂商前缀会变成 anthropic/anthropic/…），原样当键用，不在这里拆它的厂商。
-func legacyRef(vendor, raw string, catalog []wire.ModelOption) (wire.ModelRef, bool) {
-	if v := wire.VendorOf(vendor); (v == "claude-code" || v == "codex") && strings.Contains(raw, "/") {
-		if _, ok := wire.ModelOptionByKey(catalog, raw); !ok {
-			ref := wire.ModelRef{Model: raw}
-			return ref, ref.Valid()
-		}
+// sessionModelVendor 取一个会话换算旧模型写法用的厂商：会话自报的 vendor 才是实际在跑的那一家，缺省才回落到 agent 名。
+func sessionModelVendor(sess Session) string {
+	if sess.Vendor != "" {
+		return modelVendor(sess.Vendor)
 	}
+	return modelVendor(sess.Agent)
+}
+
+// legacyRef 是 wire.LegacyModelRef 的薄包装（旧写法与已经是新写法的键都认，不在 relay 里按家分支）。
+func legacyRef(vendor, raw string, catalog []wire.ModelOption) (wire.ModelRef, bool) {
 	return wire.LegacyModelRef(vendor, raw, catalog)
 }
 

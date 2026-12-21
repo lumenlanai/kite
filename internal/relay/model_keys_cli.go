@@ -155,31 +155,14 @@ func (c modelKeyCatalog) legacyModelValue(machineID, agent, value string) (strin
 	case len(natives) > 1:
 		return value, modelKeyUnconvertible
 	}
-	switch wire.VendorOf(agent) {
-	case "claude-code":
-		return stripKeyProvider(value, "anthropic")
-	case "codex":
-		return stripKeyProvider(value, "openai")
-	case "deepseek-harness":
-		if _, legacy := wire.LegacyModelRef(wire.VendorOf(agent), value, nil); legacy {
-			return value, modelKeyUnchanged // 数组写法本来就是原值
-		}
+	native, status := wire.LegacyNativeOfKey(agent, value)
+	switch status {
+	case wire.LegacyNativeConverted:
+		return native, modelKeyConverted
+	case wire.LegacyNativeUnconvertible:
 		return value, modelKeyUnconvertible
-	case "":
-		// 行里没有智能体（计划节点）：认得出的家规则前缀照样去掉，别的原样。
-		if native, status := stripKeyProvider(value, "anthropic"); status == modelKeyConverted {
-			return native, status
-		}
-		return stripKeyProvider(value, "openai")
 	}
 	return value, modelKeyUnchanged
-}
-
-func stripKeyProvider(key, provider string) (string, modelKeyStatus) {
-	if native := wire.ModelPartOf(key, provider); native != key {
-		return native, modelKeyConverted
-	}
-	return key, modelKeyUnchanged
 }
 
 // modelKeyItem 是换不了的一条：哪张表、哪一行、哪家智能体、存的是什么。

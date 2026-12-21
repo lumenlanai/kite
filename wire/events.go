@@ -646,7 +646,7 @@ type AgentInfo struct {
 	// selected model (currently OpenCode 2.x). Non-empty means "efforts belong to a model"; callers
 	// must not fall back to the flat Efforts list for this vendor.
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
-	ModelOptions []ModelOption `json:"modelOptions,omitempty"` // 见 wire/model_key.go：非空 = 以上取值是规范键写法
+	ModelOptions []ModelOption       `json:"modelOptions,omitempty"` // 见 wire/model_key.go：非空 = 以上取值是规范键写法
 	// Only a concrete, locally resolved value is reported. Missing does not mean the first option.
 	DefaultModel  string `json:"defaultModel,omitempty"`
 	DefaultEffort string `json:"defaultEffort,omitempty"`
@@ -1142,7 +1142,7 @@ type AgentRunOptionsResponse struct {
 	ModelLabels map[string]string `json:"modelLabels,omitempty"`
 	// ModelEfforts carries per-model efforts for vendors whose depth depends on the model.
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
-	ModelOptions []ModelOption `json:"modelOptions,omitempty"`
+	ModelOptions []ModelOption       `json:"modelOptions,omitempty"`
 	// Code 是失败成因的语义码（内部判据，relay 只回码不回文案）。
 	// models_unavailable_policy：账号策略拒绝列出/选择模型，Status=unavailable。
 	Code string `json:"code,omitempty"`

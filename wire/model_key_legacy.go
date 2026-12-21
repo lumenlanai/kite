@@ -69,3 +69,40 @@ func legacyDSHPair(raw string) (ModelRef, bool) {
 	}
 	return ModelRef{Provider: pair[0], Model: pair[1]}, true
 }
+
+// LegacyNativeStatus 是 LegacyNativeOfKey 的结局。
+type LegacyNativeStatus int
+
+const (
+	LegacyNativeSame          LegacyNativeStatus = iota // 键本来就是原生值（或这一家没有换算规则），无需换
+	LegacyNativeConverted                               // 换回了旧写法
+	LegacyNativeUnconvertible                           // 这个值在这一家的旧写法里没有对应
+)
+
+// LegacyNativeOfKey 是 LegacyModelRef 的逆：按家规则把规范键换回 0.50 及以前的旧写法，供降级子命令使用。
+// vendor 为空（计划节点之类行里没有智能体）时，认得出的固定厂商前缀照样去掉，别的原样。
+func LegacyNativeOfKey(vendor, key string) (string, LegacyNativeStatus) {
+	strip := func(provider string) (string, LegacyNativeStatus) {
+		if native := ModelPartOf(key, provider); native != key {
+			return native, LegacyNativeConverted
+		}
+		return key, LegacyNativeSame
+	}
+	switch VendorOf(vendor) {
+	case "claude-code":
+		return strip("anthropic")
+	case "codex":
+		return strip("openai")
+	case "deepseek-harness":
+		if _, ok := legacyDSHPair(key); ok {
+			return key, LegacyNativeSame // 数组写法本来就是原值
+		}
+		return key, LegacyNativeUnconvertible
+	case "":
+		if native, status := strip("anthropic"); status == LegacyNativeConverted {
+			return native, status
+		}
+		return strip("openai")
+	}
+	return key, LegacyNativeSame
+}

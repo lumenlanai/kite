@@ -148,7 +148,7 @@ func (a *App) handleSessionTelemetry(machineID string, f wire.Frame) {
 		if sess, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeSessionUsage); ok {
 			// 旧 daemon 的模型是原生写法：在收帧处一次性换成键，之后只见到键。
 			if ev.Model != "" && !a.daemonModelKeyCap(machineID) {
-				ev.Model = usageBucketKeyUS(modelVendor(sess.Agent), ev.Model)
+				ev.Model = usageBucketKeyUS(sessionModelVendor(sess), ev.Model)
 			}
 			a.observeUsageWithoutTelemetry(sess, ev)
 		}

@@ -4298,6 +4298,7 @@ export interface ReadinessModel {
   provider?: string
   providerLabel?: string
   model?: string
+  native?: string
   group?: ModelGroup
   family?: string
   id: string

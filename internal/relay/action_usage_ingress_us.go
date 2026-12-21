@@ -32,11 +32,11 @@ func (a *App) decodeUsageReportUS(machine string, f wire.Frame, v *wire.SessionU
 	if err := f.Decode(v); err != nil {
 		return err
 	}
-	agent := ""
+	vendor := ""
 	if sess, ok := a.sessions.Get(v.SessionID); ok {
-		agent = sess.Agent
+		vendor = sessionModelVendor(sess)
 	}
-	models, ok := mergeLegacyUsageModelsUS(modelVendor(agent), !a.daemonModelKeyCap(machine), v.Models)
+	models, ok := mergeLegacyUsageModelsUS(vendor, !a.daemonModelKeyCap(machine), v.Models)
 	if !ok {
 		return errors.New("invalid_usage_models")
 	}

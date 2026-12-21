@@ -45,11 +45,14 @@ func teamModelRef(launch string) (wire.ModelRef, bool) {
 	if !ok || route == "" || id == "" {
 		return wire.ModelRef{}, false
 	}
-	if route == "deepseek" {
-		return wire.ModelRef{Provider: "deepseek-official", Model: id}, true
+	if provider, named := teamRouteProviders[route]; named {
+		return wire.ModelRef{Provider: provider, Model: id}, true
 	}
 	return wire.ModelRef{Provider: "kite-" + route, Model: id}, true
 }
+
+// teamRouteProviders 是团队目录里有专属供应方名的 route；其它 route 的供应方为 kite-<route>。
+var teamRouteProviders = map[string]string{"deepseek": "deepseek-official"}
 
 // teamKeyRef 读团队目录自己的规范键：团队目录的供应方只有 deepseek-official 与 kite-<route> 两种形状（见 teamModelRef），
 // 供应方不含斜杠，所以第一个斜杠就是分界。不在这两种形状里的不当团队键。
