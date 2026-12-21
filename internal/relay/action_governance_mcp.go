@@ -212,6 +212,7 @@ func (a *App) dispatchLane(ctx context.Context, c agentCredential, raw json.RawM
 		}
 		next.Source = "set_launch"
 	}
+	a.stampCarrier(ctx, t.Owner, &next) // 旧值换成键，并随键存下 provider / modelLabel 快照
 	if code := a.checkAgentLaunch(c.Owner, next.MachineID, next.Agent, true, true); code != "" {
 		return nil, errors.New(code)
 	}

@@ -45,7 +45,7 @@ func TestAgentModelsReadAcrossDaemonUpgrade(t *testing.T) {
 	})
 
 	now := time.Now().UTC()
-	old := agentModelsRecord{Version: "0.0.0-old", ReaderRev: modelsReaderRev, CLIVer: "codex-cli 0.166.0", ReadAt: now.Add(-49 * time.Hour), At: now.Add(-49 * time.Hour), Models: []string{"gpt-6.1-sol"}, Efforts: []string{"high"}, Status: wire.AgentRunOptionsOK}
+	old := agentModelsRecord{Version: "0.0.0-old", ReaderRev: modelsReaderRev, CatalogRev: modelsCatalogRev, CLIVer: "codex-cli 0.166.0", ReadAt: now.Add(-49 * time.Hour), At: now.Add(-49 * time.Hour), Models: []string{"gpt-6.1-sol"}, Efforts: []string{"high"}, Status: wire.AgentRunOptionsOK}
 	path := filepath.Join(t.TempDir(), "agent-models.json")
 	raw, err := json.Marshal(agentModelsFile{Agents: map[string]agentModelsRecord{"codex": old}})
 	if err != nil {
@@ -160,6 +160,14 @@ func TestAgentModelsReadAcrossDaemonUpgrade(t *testing.T) {
 			t.Fatalf("ACP soft expiry incorrect with reusable=%v", reusable)
 		}
 	}
+	// 没有当前写法版本的旧缓存启动盖回时作废、立刻到期重读；带版本的不受影响。
+	stale := old
+	stale.CatalogRev = ""
+	cache.data.Agents["codex"] = stale
+	link.seedModelsFromCache()
+	if len(cache.models()["codex"]) != 0 || !cache.due("codex", old.CLIVer, now) || cache.data.Agents["codex"].CatalogRev != modelsCatalogRev {
+		t.Fatalf("旧缓存应作废重读：%+v", cache.data.Agents["codex"])
+	}
 	// The connect queue is daemon-authored, and includes only agents it will actually read.
 	delete(cache.data.Agents, "codex")
 	link.ttyModels = nil
@@ -212,7 +220,7 @@ func TestACPModelsHandshakeRead(t *testing.T) {
 		agent, mode string
 		models      []string
 	}{
-		{"antigravity", "agy_shape", []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "claude-opus-5-5", "claude-sonnet-5-5"}},
+		{"antigravity", "agy_shape", []string{"gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "claude-opus-5-5", "claude-sonnet-5-5"}},
 		{"grok", "grok_shape", []string{"grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"}},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
@@ -282,6 +290,46 @@ func TestACPModelsHandshakeRead(t *testing.T) {
 				return call.PID
 			}
 			read(tc.mode, "", tc.models, "initialize", "session/new", "session/close")
+			// 见到 model.key.v1 后同一份清单输出规范目录：agy 的规则表只改 agy（厂商、协作模式分组），通用 ACP（grok）不分厂商。
+			link.modelKeyCap.Store(true)
+			link.emitModelsReading()
+			var keyed wire.AgentsUpdated
+			for len(link.send) > 0 {
+				if frame := <-link.send; frame.Type == wire.TypeAgentsUpdated {
+					_ = frame.Decode(&keyed)
+				}
+			}
+			link.modelKeyCap.Store(false)
+			wantKeys := tc.models
+			if tc.agent == "antigravity" {
+				wantKeys = []string{"google/gemini-4-neon", "google/gemini-4-carbon", "google/gemini-helium", "google/gemini-4-hydrogen", "google/gemini-pro-orchestrator-neon", "google/gemini-pro-orchestrator", "anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5"}
+			}
+			options := keyed.Agents[0].ModelOptions
+			if len(options) != len(wantKeys) || !slices.Equal(keyed.Agents[0].Models, wantKeys) {
+				t.Fatalf("规范目录应与原生清单同序同长：%+v", keyed.Agents[0])
+			}
+			for i, o := range options {
+				planner, collab := []string{"", "", "", "", "Neon", "Carbon", "", ""}[i%8], tc.agent == "antigravity" && (i == 4 || i == 5)
+				if o.Key != wantKeys[i] || o.Native != tc.models[i] || o.Label == "" || (o.Group != nil) != collab || (tc.agent == "grok" && o.Provider != "") ||
+					collab && (o.Group.Key != "collab" || o.Group.Label.ZH != "协作模式" || o.Group.Label.EN != "Collaboration" || o.Planner != planner) || !collab && o.Planner != "" {
+					t.Fatalf("规范目录第 %d 项错：%+v", i, o)
+				}
+			}
+			if tc.agent == "antigravity" {
+				if got := keyed.Agents[0].ModelEfforts["google/gemini-4-neon"]; !slices.Equal(got, []string{"low", "medium", "high", "xhigh"}) {
+					t.Fatalf("深度索引应换成键：%+v", keyed.Agents[0].ModelEfforts)
+				}
+				extra := slices.Concat(tc.models, []string{"mystery-x"})
+				names := map[string]string{"mystery-x": "Mystery", "gemini-pro-orchestrator-neon": "Orchestrator (Neon)"}
+				if o := buildModelOptions("antigravity", modelEntriesOf(extra, names, nil))[8]; o.Key != "mystery-x" || o.Provider != "" || o.Group != nil || o.Planner != "" || o.Label != "Mystery" {
+					t.Fatalf("新取值应原样进默认组：%+v", o)
+				}
+				for i, o := range buildModelOptions("grok", modelEntriesOf(extra, names, nil)) {
+					if o.Key != extra[i] || o.Provider != "" || o.Group != nil || o.Planner != "" {
+						t.Fatalf("agy 的规则不该对别家生效：%+v", o)
+					}
+				}
+			}
 			first := newAgentModelsCache().probeState(tc.agent)
 			read(tc.mode, "", tc.models, "initialize", "session/resume", "session/close")
 			if got := cache.probeState(tc.agent); got != first || !first.reusable || first.session == "" {

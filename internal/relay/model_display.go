@@ -2,80 +2,80 @@ package relay
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
-// 模型的「显示名」：给人看的文字（提示、预览、决策卡、摘要、续接包）一律用它，不露各家的原值写法；
-// 原值只用于回填给工具，由调用方另外保留。
+// 模型的「显示名」：给人看的文字（提示、预览、决策卡、摘要、续接包、领队提示词）一律用它，不露各家的原值写法；
+// 键只用于回填给工具，由调用方另外保留。显示名只在 relay 算（同一份目录、同一套规则）。
 
-// modelShownName 是一个模型取值给人看的名字：先用清单里报出的显示名，再用 wire 的命名规则；
-// 都没有时，普通取值本身就是名字；数组这类内部写法不外露，统一写「不在可选清单里的模型」。
-// 这里不拆模型串：换算数组写法的是 wire.LegacyPairToSlash。
-func modelShownName(agent, model string, labels map[string]string) string {
-	model = strings.TrimSpace(model)
-	if model == "" {
-		return ""
+// modelNotListedText 是目录与快照里都找不到这个模型时的说法。
+func modelNotListedText() string { return agenttext.T(agenttext.ZH, "model.not_listed", nil) }
+
+// unknownProviderLabel 是取不到名字的供应方的说法：只有一个写「其他来源」，两个以上按清单首次出现的顺序编号。
+func unknownProviderLabel(n, total int) string {
+	if total <= 1 {
+		return agenttext.T(agenttext.ZH, "model.provider.unknown", nil)
 	}
-	if name := wire.ModelLabelOf(agent, model, labels); name != "" {
-		return name
-	}
-	if wire.LegacyPairToSlash(model) != model {
-		return agenttext.T(agenttext.ZH, "model.not_listed", nil)
-	}
-	return model
+	return agenttext.T(agenttext.ZH, "model.provider.unknown_n", agenttext.P{"n": strconv.Itoa(n)})
 }
 
-// modelLabelsOn 是这台电脑上这一家智能体清单里的「取值 → 显示名」。取不到清单时为空。
-func (a *App) modelLabelsOn(ctx context.Context, machineID, agent string) map[string]string {
-	if a == nil || a.registry == nil || machineID == "" || strings.TrimSpace(agent) == "" {
-		return nil
+// catalogModelDisplay 在目录里按键（找不到再按原生值）查显示名；found=false 表示目录里没有。
+func (a *App) catalogModelDisplay(ctx context.Context, owner, machineID, agent, key string) (label, providerLabel string, found bool) {
+	find := func(options []wire.ModelOption) (wire.ModelOption, bool) {
+		if o, ok := wire.ModelOptionByKey(options, key); ok {
+			return o, true
+		}
+		return wire.ModelOptionByNative(options, key)
 	}
-	if isDSHVendor(agent) {
-		return a.modelCatalogOf(ctx, machineID, AgentInfo{Name: agent, Installed: true}).modelLabels
+	options := a.ownerModelCatalogOptions(ctx, owner, machineID, agent)
+	o, ok := find(options)
+	if !ok && machineID != "" && owner != "" {
+		// 指定的电脑上没有，再看该账号其它电脑的并集。
+		options = a.ownerModelCatalogOptions(ctx, owner, "", agent)
+		o, ok = find(options)
 	}
-	machine, ok := a.registry.Get(machineID)
 	if !ok {
-		return nil
+		return "", "", false
 	}
-	reported := machine.ReportedAgents
-	if len(reported) == 0 {
-		reported = machine.Agents
+	label = o.Label
+	if label == "" {
+		label = wire.ModelLabelOf(agent, o.Model, nil)
 	}
-	wanted := wire.VendorOf(agent)
-	for _, info := range reported {
-		vendor := info.Vendor
-		if vendor == "" {
-			vendor = info.Name
+	if label == "" {
+		label = o.Model
+	}
+	for _, shown := range publicModelOptions(options) {
+		if shown.Key == o.Key {
+			providerLabel = shown.ProviderLabel
+			break
 		}
-		if info.Installed && (info.Name == agent || wire.VendorOf(vendor) == wanted) {
-			return a.modelCatalogOf(ctx, machineID, info).modelLabels
-		}
 	}
-	return nil
+	return label, providerLabel, true
 }
 
-// modelShown 是一个模型在给人看的文字里的名字：先查指定那台电脑的清单，
-// 没有（或没指定）再查该账号所有电脑清单的并集，最后用通用命名规则。
-func (a *App) modelShown(ctx context.Context, owner, machineID, agent, model string) string {
-	if strings.TrimSpace(model) == "" {
-		return ""
+// modelDisplay 是一个模型键给人看的名字与厂商名：先在目录里按键精确查（有 machineID 查这台电脑，没有查该账号所有电脑的并集），
+// 查不到写「不在可选清单里的模型」。随键存下的显示名快照用 modelDisplayWithSnapshot。
+func (a *App) modelDisplay(ctx context.Context, owner, machineID, agent, key string) (label, providerLabel string) {
+	return a.modelDisplayWithSnapshot(ctx, owner, machineID, agent, key, "")
+}
+
+// modelDisplayWithSnapshot 比 modelDisplay 多一级：目录里没有时，用存储里随键写下的 modelLabel 快照。
+func (a *App) modelDisplayWithSnapshot(ctx context.Context, owner, machineID, agent, key, snapshotLabel string) (label, providerLabel string) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", ""
 	}
-	machines := []string{}
-	if machineID != "" {
-		machines = append(machines, machineID)
+	if label, providerLabel, found := a.catalogModelDisplay(ctx, owner, machineID, agent, key); found {
+		return label, providerLabel
 	}
-	if owner != "" {
-		machines = append(machines, a.ownedMachineIDs(owner, "")...)
+	if snapshotLabel = strings.TrimSpace(snapshotLabel); snapshotLabel != "" {
+		return snapshotLabel, ""
 	}
-	for _, id := range machines {
-		if name := wire.ModelLabelOf(agent, model, a.modelLabelsOn(ctx, id, agent)); name != "" {
-			return name
-		}
-	}
-	return modelShownName(agent, model, nil)
+	return modelNotListedText(), ""
 }
 
 // thisMachineRef 是给人看的机器称呼：有名字写「名字」，取不到就写「这台电脑」，不写机器编号。
@@ -84,13 +84,4 @@ func (a *App) thisMachineRef(machineID string) string {
 		return "「" + name + "」"
 	}
 	return agenttext.T(agenttext.ZH, "machine.this_computer", nil)
-}
-
-// fillTargetModelLabels 给候选目标贴上默认与可换模型的显示名，领队提示词在原值后面附上它。
-func (a *App) fillTargetModelLabels(ctx context.Context, targets []ActionResourceTargetSnapshot) {
-	for i := range targets {
-		t := &targets[i]
-		models := append(append([]string(nil), t.AvailableModels...), t.Model)
-		t.ModelLabels = labelsForModelCatalog(t.Agent, models, "", a.modelLabelsOn(ctx, t.MachineID, t.Agent))
-	}
 }

@@ -233,6 +233,8 @@ type ProcSupervisor struct {
 	convLink                *RelayLink
 	runtimeCheck            runtimeSelfCheckCounts
 	onACPModelsObserved     func(agent string, models []string)
+	modelKeys               func() bool                           // relay 声明了 model.key.v1（见 model_key.go）；nil 视为没见到
+	modelCatalog            func(agent string) []wire.ModelOption // 这台机器该智能体的目录（含 Native），入站帧还原原生值用；nil 视为空
 	permissionStartFailures permissionStartFailures
 	interjectFallback       func(wire.TermDeliver)
 
@@ -838,8 +840,12 @@ func (p *ProcSupervisor) sessionStartedFrame(sessionID string, meta sessionMeta,
 	var observed *wire.RuntimeOptions
 	if state != nil {
 		observed = wire.CopyRuntimeOptionsForAgent(&state.options, state.vendor)
+		if observed != nil {
+			*observed = p.runtimeOptionsOut(state.vendor, *observed)
+		}
 	}
 	p.runtimeOptionsMu.Unlock()
+	startedKey, _ := p.keyedModel(meta.vendor, startedModel(meta, tui))
 	var unapplied []string
 	for _, detail := range meta.unapplied {
 		if !slices.Contains(unapplied, detail.Code) {
@@ -861,7 +867,7 @@ func (p *ProcSupervisor) sessionStartedFrame(sessionID string, meta sessionMeta,
 		Workspace:         meta.workspace,
 		RuntimeOptions:    observed,
 		Effort:            effortAfterEnvOverride(meta.vendor, meta.effort),
-		Model:             startedModel(meta, tui),
+		Model:             startedKey,
 		EffortState:       meta.effortState,
 		ToolsAttached:     sessionToolsAttached(meta),
 		MCPState:          cloneMCPState(meta.mcpState),
@@ -1014,6 +1020,10 @@ func (p *ProcSupervisor) StartAgent(cmd wire.SessionStart) (string, error) {
 }
 
 func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Time) (string, error) {
+	cmd, keyErr := p.sessionStartNativeOrReject(cmd)
+	if keyErr != nil {
+		return "", keyErr
+	}
 	var modeErr error
 	cmd, modeErr = containerSessionStart(p.cfg, cmd)
 	if modeErr != nil {

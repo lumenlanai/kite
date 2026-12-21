@@ -1493,6 +1493,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.prepareActionRepositories(deps)
 	bundledPlugins := prepareBundledPlugins(app)
 	app.installAgentKeys(deps)
+	app.hub.convertModelFrame = app.convertModelFrame
 
 	// 受控工作流行动：DSN 空时走内存（重启即丢，与其它持久层同一口径）。
 	app.workflows = deps.Workflows
@@ -2387,6 +2388,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		if f.Decode(&ev) != nil {
 			return
 		}
+		a.canonSessionStartedModels(frameCtx, machineID, &ev)
 		botCtx, cancelBot := context.WithTimeout(frameCtx, 3*time.Second)
 		botAdmitted := a.botSessionStartAdmitted(botCtx, machineID, ev)
 		cancelBot()

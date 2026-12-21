@@ -298,6 +298,8 @@ type RelayLink struct {
 	eventWake                        chan struct{}
 	eventAckMode                     atomic.Int32
 	usageAck                         atomic.Bool
+	acpGroups                        map[string]map[string]wire.ModelGroup // 刚读到、等 storeReadModels 落盘的 ACP 选项分组；l.mu 保护
+	modelKeyCap                      atomic.Bool                           // relay 认规范键（hello.ack 声明 model.key.v1）：见到才输出键写法
 	runtimeOptionsAck                atomic.Bool
 	sessionReadyAck                  atomic.Bool
 	noAgentTurnCap                   atomic.Bool // relay 认得 no_agent_turn 结束码（CapTurnNoAgentV1，且走可靠事件通道）
@@ -493,6 +495,8 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	}
 	l.sup.permissionStartFailures = permissionStartFailures{cache: l.modelsCache, changed: l.emitModelsReading}
 	l.sup.onACPModelsObserved = l.observeACPSessionModels
+	l.sup.modelKeys = l.modelKeyOn
+	l.sup.modelCatalog = l.catalogOptions
 	l.sup.loadSessionApps = l.sessionApps
 	l.sup.interjectFallback = func(cmd wire.TermDeliver) { l.termDeliveries.fallbackInterjection(l, cmd) }
 	l.initDMUsage()
@@ -1203,6 +1207,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.mu.Lock()
 	l.agents = l.overlayModels(l.agents)
 	l.mu.Unlock()
+	l.modelKeyCap.Store(false) // 新连接的 hello 一律是原生写法：键写法要等 relay 的 hello.ack 声明 model.key.v1
 	reported := l.reportedCustomAgents(l.currentAgents())
 	hello, _ := wire.NewFrame(wire.TypeHello, l.dmHello(l.runtimeHello(wire.Hello{
 		AddonHost:          l.addonHostHello(),
@@ -1258,6 +1263,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.eventAckMode.Store(eventAckModeUnknown)
 	l.restartReceiptsAck.Store(false)
 	l.usageAck.Store(false)
+	l.modelKeyCap.Store(false)
 	l.runtimeOptionsAck.Store(false)
 	l.sessionReadyAck.Store(false)
 	l.waitToolCap.Store(false)
@@ -1839,6 +1845,10 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.onDMHelloAck(ack)
 		l.restartReceiptsAck.Store(wire.HasCap(ack.Caps, wire.CapDaemonRestartReceipts))
 		l.usageAck.Store(wire.HasCap(ack.Caps, wire.CapSessionUsageAck))
+		// 目录、快照、用量与换模型回执只在见到这一位之后才输出规范键；hello 里的清单是原生写法，这里补发一次键写法的能力集。
+		if !l.modelKeyCap.Swap(wire.HasCap(ack.Caps, wire.CapModelKeyV1)) && l.modelKeyOn() {
+			l.emitModelsReading()
+		}
 		l.runtimeOptionsAck.Store(wire.HasCap(ack.Caps, wire.CapRuntimeOptionsAck))
 		l.sessionReadyAck.Store(wire.HasCap(ack.Caps, wire.CapSessionReadyV1))
 		l.waitToolCap.Store(wire.HasCap(ack.Caps, wire.CapDeliverWaitToolV1))
@@ -3794,7 +3804,7 @@ func (l *RelayLink) caps() []string {
 		// 密钥交付：本版会话启动帧里的 SecretEligible 是 daemon 按核对记录逐会话判出来的，
 		// relay 可以信它代替厂商白名单 + TUI。旧 daemon 不声明，relay 沿用旧规则。
 		wire.CapSecretEligible,
-		wire.CapSessionResumeModeV1, wire.CapSessionRunCancelV1,
+		wire.CapSessionResumeModeV1, wire.CapSessionRunCancelV1, wire.CapModelKeyV1,
 	}
 	if l.cfg.Archive {
 		caps = append(caps, wire.CapConvStoreV1)
@@ -4210,7 +4220,7 @@ func (l *RelayLink) runAgentRunOptionsProbe(request wire.AgentRunOptionsRequest,
 	l.mu.Unlock()
 	// 用户手动点的（有 ReqID）不动退避；自动读（DeepSeek 的定时复查、密钥事件后的补读）失败才计入退避。
 	l.storeReadModels(agent, cliVer, models, status, code, request.ReqID != "", time.Now(), response.Efforts, response.ModelEfforts, response.ModelLabels)
-	l.emitAgentRunOptions(response)
+	l.emitAgentRunOptions(l.publishRunOptions(agent, response))
 }
 
 func (l *RelayLink) emitAgentRunOptions(response wire.AgentRunOptionsResponse) {

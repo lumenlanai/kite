@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -282,6 +281,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.sessionResumeCheckCap = wire.HasCap(hello.Caps, wire.CapSessionResumeCheckV1)
 	conn.ttyEffortCap = wire.HasCap(hello.Caps, wire.CapTTYEffortV1)
 	conn.ttyModelCap = wire.HasCap(hello.Caps, wire.CapTTYModelV1)
+	conn.modelKeyCap = wire.HasCap(hello.Caps, wire.CapModelKeyV1)
 	conn.agentACPCap = wire.HasCap(hello.Caps, wire.CapAgentACPV1)
 	conn.acpModelCap = wire.HasCap(hello.Caps, wire.CapACPModelV1)
 	conn.dshACPCap = wire.HasCap(hello.Caps, wire.CapAgentDSHACP)
@@ -471,6 +471,8 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonRestartReceipts)
 	}
 	ackPayload.Caps = append(ackPayload.Caps, wire.CapGroupsV1)
+	// relay 认规范键：对所有 daemon 都声明；daemon 见到才输出规范键，旧 daemon 照旧输出原生写法。
+	ackPayload.Caps = append(ackPayload.Caps, wire.CapModelKeyV1)
 	if botsEnabled() {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapBotsV1)
 	}
@@ -1250,6 +1252,9 @@ func agentInfosFromWire(agents []wire.AgentInfo, legacy bool) []AgentInfo {
 			copy.Features = append(slices.Clone(conversation.Features), wire.ConvFeaturePageV1)
 			conversation = &copy
 		}
+		// 收入口统一换算：目录帧自描述为规范键（ModelOptions 非空）直接采用；原生写法的在这里一次性换成键，
+		// 并为每项建 ModelOption{Native: 原值}。之后 relay 内部一律用键。
+		facts := canonAgentModelFacts(a.Name, a.Models, a.ModelLabels, a.ModelEfforts, a.DefaultModel, a.ModelOptions)
 		out = append(out, AgentInfo{
 			RunIDEcho:     a.RunIDEcho,
 			Terminal:      copyBoolPtr(a.Terminal),
@@ -1270,13 +1275,14 @@ func agentInfosFromWire(agents []wire.AgentInfo, legacy bool) []AgentInfo {
 			ReportChannel: a.ReportChannel,
 			LeadCapable:   a.LeadCapable,
 			// 这台机器上这个 CLI 自己说的可选模型与思考深度；空 = 给不出清单。
-			Models:           append([]string(nil), a.Models...),
+			Models:           facts.Models,
 			Efforts:          append([]string(nil), a.Efforts...),
-			ModelEfforts:     copyModelEfforts(a.ModelEfforts),
-			ModelLabels:      maps.Clone(a.ModelLabels),
+			ModelEfforts:     copyModelEfforts(facts.Efforts),
+			ModelLabels:      facts.Labels,
+			ModelOptions:     facts.Options,
 			Features:         copyFeatureMap(a.Features),
 			AccountStatus:    a.AccountStatus,
-			DefaultModel:     safeDefaultModel(a.DefaultModel),
+			DefaultModel:     safeDefaultModel(facts.Default),
 			DefaultEffort:    safeDefaultEffort(a.DefaultEffort),
 			ModelsRead:       copyModelsRead(a.ModelsRead),
 			SelfInstall:      a.SelfInstall,

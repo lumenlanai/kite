@@ -47,15 +47,32 @@ type usageReportAmount struct {
 	Turns          int64            `json:"turns"`
 	Conversations  int              `json:"conversations"`
 	EstimateUSD    *float64         `json:"estimateUsd"`
-	UnpricedModels []string         `json:"unpricedModels,omitempty"`
+	UnpricedModels []usageUnpriced  `json:"unpricedModels,omitempty"`
 	CLIUSD         *float64         `json:"cliUsd,omitempty"`
 	sessions       map[string]bool
-	unpriced       map[string]bool
+	unpriced       map[string]usageUnpriced
 }
 
+// usageUnpriced 是一个没有价目的模型：model 是键（可回填），modelLabel 是给人看的名字。
+// 内部先按用量桶（键@分档）去重，出口处换成键与显示名。
+type usageUnpriced struct {
+	Model      string `json:"model"`
+	ModelLabel string `json:"modelLabel"`
+	agent      string
+	machineID  string
+}
+
+// usageReportRow 按模型看时，每一行带 model（键，回填用）/ modelLabel / provider / providerLabel，
+// 以及说明这一桶按哪种时段或上下文计价的 priceTierLabel（标准档留空）。
+// 同一个模型的不同计价档各占一行：靠 priceTierLabel 区分。
 type usageReportRow struct {
 	Group map[string]string `json:"group"`
 	usageReportAmount
+	modelFields
+	PriceTierLabel string `json:"priceTierLabel,omitempty"`
+	bucket         string
+	agent          string
+	machineID      string
 }
 
 type usageReportPrice struct {
@@ -84,9 +101,11 @@ type usageReport struct {
 
 // usageLine 是一条原生对话在一个模型名下的用量，带上它的归属维度。
 type usageLine struct {
-	session string
-	dims    map[string]string
-	model   wire.UsageModelTotal
+	session   string
+	dims      map[string]string
+	model     wire.UsageModelTotal
+	agent     string
+	machineID string
 }
 
 func parseUsageReportTime(s string, end bool) (time.Time, bool, error) {
@@ -207,7 +226,7 @@ func (a *App) getUsageReport(ctx context.Context, c agentCredential, raw json.Ra
 
 	table := usageprice.Current()
 	out := usageReport{From: from, To: to, GroupBy: p.GroupBy, PriceVersion: table.Version, Rows: []usageReportRow{}, Prices: []usageReportPrice{}}
-	out.Total.sessions, out.Total.unpriced = map[string]bool{}, map[string]bool{}
+	out.Total.sessions, out.Total.unpriced = map[string]bool{}, map[string]usageUnpriced{}
 	groups := map[string]*usageReportRow{}
 	usedPrices := map[string]usageprice.Row{}
 	for _, t := range tasks {
@@ -228,8 +247,8 @@ func (a *App) getUsageReport(ctx context.Context, c agentCredential, raw json.Ra
 			key := strings.Join(parts, "\x00")
 			row := groups[key]
 			if row == nil {
-				row = &usageReportRow{Group: group}
-				row.sessions, row.unpriced = map[string]bool{}, map[string]bool{}
+				row = &usageReportRow{Group: group, bucket: l.model.Model, agent: l.agent, machineID: l.machineID}
+				row.sessions, row.unpriced = map[string]bool{}, map[string]usageUnpriced{}
 				groups[key] = row
 			}
 			row.add(table, l)
@@ -240,6 +259,7 @@ func (a *App) getUsageReport(ctx context.Context, c agentCredential, raw json.Ra
 		}
 	}
 	out.finish(groups, usedPrices, w.offset, p.Limit, truncated)
+	a.fillUsageModelFields(ctx, c.Owner, a.usageReportLocale(c), &out)
 	return out, nil
 }
 
@@ -326,15 +346,19 @@ func (r *usageReportAmount) add(table *usageprice.Table, l usageLine) {
 	if name == "" {
 		name = usageprice.UnknownModel
 	}
-	r.unpriced[name] = true
+	r.unpriced[name] = usageUnpriced{Model: name, agent: l.agent, machineID: l.machineID}
 }
 
 func (r *usageReportAmount) finish() {
 	r.Conversations = len(r.sessions)
+	names := make([]string, 0, len(r.unpriced))
 	for name := range r.unpriced {
-		r.UnpricedModels = append(r.UnpricedModels, name)
+		names = append(names, name)
 	}
-	sort.Strings(r.UnpricedModels)
+	sort.Strings(names)
+	for _, name := range names {
+		r.UnpricedModels = append(r.UnpricedModels, r.unpriced[name])
+	}
 }
 
 func addUSD(to *float64, v float64) *float64 {
@@ -438,13 +462,91 @@ func (a *App) actionUsageLines(ctx context.Context, t AgentTask, from, to time.T
 		if !f.LastAt.IsZero() {
 			day = f.LastAt.UTC().Format(time.DateOnly)
 		}
-		for _, model := range usageFactModels(f, carrier.Model) {
-			lines = append(lines, usageLine{session: f.SessionID, model: model, dims: map[string]string{
+		for _, model := range a.usageFactModelsKeyed(ctx, t.Owner, f, carrier) {
+			lines = append(lines, usageLine{session: f.SessionID, model: model, agent: agent, machineID: usageFactMachine(f, carrier), dims: map[string]string{
 				"action": t.Codename + " " + t.ID, "lane": lane, "tier": carrier.Tier, "role": role, "agent": agent, "model": model.Model, "day": day,
 			}})
 		}
 	}
 	return lines, nil
+}
+
+func usageFactMachine(f actionUsageFact, carrier actionCarrierFact) string {
+	if f.MachineID != "" {
+		return f.MachineID
+	}
+	return carrier.MachineID
+}
+
+// usageFactModelsKeyed 是 usageFactModels 的读出版：每个用量桶（键@分档）里 0.51 之前存下的旧写法
+// （原生值、数组）先切下分档、换成规范键、再拼回分档，价目匹配与分组都用换算后的桶名。换不了的原样留着。
+func (a *App) usageFactModelsKeyed(ctx context.Context, owner string, f actionUsageFact, carrier actionCarrierFact) []wire.UsageModelTotal {
+	agent := f.Agent
+	if agent == "" {
+		agent = carrier.Agent
+	}
+	machineID := usageFactMachine(f, carrier)
+	models := usageFactModels(f, carrier.Model)
+	for i := range models {
+		if models[i].Model == "" {
+			continue
+		}
+		if bucket, ok := a.storedBucketKey(ctx, owner, machineID, agent, models[i].Model); ok {
+			models[i].Model = bucket
+		}
+	}
+	return models
+}
+
+// usageReportLocale 是用量报表里给人看的文案用的语言：调用方对话的语言，没有就取账号的。
+func (a *App) usageReportLocale(c agentCredential) agenttext.Locale {
+	if sid := callerSessionOf(c); sid != "" {
+		return a.agentLocaleOf(sid)
+	}
+	return a.accountAgentLocale(c.Owner)
+}
+
+// fillUsageModelFields 在出口处把用量桶（键@分档）拆成 model / modelLabel / provider / providerLabel / priceTierLabel，
+// 并把 unpricedModels 换成 [{model, modelLabel}]：回执里不出现 @、原生值与数组写法。
+func (a *App) fillUsageModelFields(ctx context.Context, owner string, loc agenttext.Locale, r *usageReport) {
+	for i := range r.Rows {
+		row := &r.Rows[i]
+		if _, byModel := row.Group["model"]; byModel {
+			fields, tier := a.usageBucketFields(ctx, loc, owner, row.machineID, row.agent, row.bucket)
+			row.modelFields, row.PriceTierLabel = fields, tier
+			switch {
+			case fields.Model != "":
+				row.Group["model"] = fields.Model
+			case row.bucket != "":
+				row.Group["model"] = fields.ModelLabel
+			}
+		}
+		row.UnpricedModels = a.usageUnpricedFields(ctx, owner, loc, row.UnpricedModels)
+	}
+	r.Total.UnpricedModels = a.usageUnpricedFields(ctx, owner, loc, r.Total.UnpricedModels)
+}
+
+// usageUnpricedFields 把没价目的用量桶换成键与显示名，同一个模型的不同计价档只列一次。
+func (a *App) usageUnpricedFields(ctx context.Context, owner string, loc agenttext.Locale, in []usageUnpriced) []usageUnpriced {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]usageUnpriced, 0, len(in))
+	seen := map[string]bool{}
+	for _, item := range in {
+		var fields modelFields
+		if item.Model == usageprice.UnknownModel {
+			fields = modelFields{Model: item.Model, ModelLabel: agenttext.T(loc, "model.unknown", nil)}
+		} else {
+			fields, _ = a.usageBucketFields(ctx, loc, owner, item.machineID, item.agent, item.Model)
+		}
+		if seen[fields.Model+"\x00"+fields.ModelLabel] {
+			continue
+		}
+		seen[fields.Model+"\x00"+fields.ModelLabel] = true
+		out = append(out, usageUnpriced{Model: fields.Model, ModelLabel: fields.ModelLabel})
+	}
+	return out
 }
 
 // usageFactModels 把一条对话的用量按模型拆开。没有分模型的记录整条记在 fallback 名下；

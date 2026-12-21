@@ -284,7 +284,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			a := newTestApp()
 			dc := seedOwnedMachine(a, "userA", "m-model", "")
 			dc.ttyModelCap, dc.ttyEffortCap = true, true
-			a.registry.Connect("m-model", "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Models: []string{"claude-sonnet-5-5", "claude-opus-5-5"}, Efforts: []string{"medium", "high"}, Caps: &wire.AgentCaps{PermissionModes: []string{"auto", "acceptEdits"}, SecretModes: []string{"auto", "acceptEdits"}}}}, MachineScope{})
+			a.registry.Connect("m-model", "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Models: []string{"anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"}, ModelOptions: []wire.ModelOption{{Key: "anthropic/claude-sonnet-5-5", Provider: "anthropic", Model: "claude-sonnet-5-5", Native: "claude-sonnet-5-5"}, {Key: "anthropic/claude-opus-5-5", Provider: "anthropic", Model: "claude-opus-5-5", Native: "claude-opus-5-5"}}, Efforts: []string{"medium", "high"}, Caps: &wire.AgentCaps{PermissionModes: []string{"auto", "acceptEdits"}, SecretModes: []string{"auto", "acceptEdits"}}}}, MachineScope{})
 			policy, err := a.dispatchPolicies.put(context.Background(), "userA", 0, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "high"}}}, "fixture")
 			if err != nil {
 				t.Fatal(err)
@@ -321,7 +321,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			if origin == wire.RuntimeOriginTier {
 				args.Tier = "design"
 			} else if origin == wire.RuntimeOriginExplicit {
-				args.Model, args.Effort = "claude-sonnet-5-5", "high"
+				args.Model, args.Effort = "anthropic/claude-sonnet-5-5", "high"
 			}
 			raw, _ := json.Marshal(args)
 			var result any
@@ -397,7 +397,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				frame, _ := wire.NewFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: sid, Options: event})
 				a.handleDaemonFrame("m-model", frame)
 				session, _ := a.sessions.Get(sid)
-				if session.RuntimeOptions == nil || session.RuntimeOptions.Origin != origin || session.RuntimeOptions.Model != event.Model || session.RuntimeOptions.Effort != event.Effort {
+				if session.RuntimeOptions == nil || session.RuntimeOptions.Origin != origin || session.RuntimeOptions.Model != "anthropic/"+event.Model || session.RuntimeOptions.Effort != event.Effort {
 					t.Fatalf("native frame lost session-owned origin or values: %+v", session.RuntimeOptions)
 				}
 				if session.RuntimeOptions.Permission != "default" || session.RuntimeOptions.PermissionSource != wire.RuntimePermissionFallback {
@@ -406,8 +406,37 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			}
 			// Account defaults change after dispatch. Both get_session and the durable
 			// event must show this session's last observed values and original origin.
-			if _, err := a.dispatchPolicies.put(ctx, "userA", policy.Revision, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "medium"}}}, "changed-policy"); err != nil {
+			changed, err := a.dispatchPolicies.put(ctx, "userA", policy.Revision, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "medium"}}}, "changed-policy")
+			if err != nil {
 				t.Fatal(err)
+			}
+			// 0.50 及以前存下的原值：读出换成键，保存时落成键并带上厂商与显示名快照。
+			if read, err := a.readDispatchPolicy(ctx, "userA"); err != nil || len(read.Policy.Tiers) != 1 || read.Policy.Tiers[0].Model != "anthropic/claude-sonnet-5-5" {
+				t.Fatalf("old tier value was not read as a key: %+v %v", read.Policy.Tiers, err)
+			}
+			saved, err := a.applyDispatchPolicy(ctx, "userA", "userA", changed.Revision, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "medium"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawPolicy, err := a.dispatchPolicies.get(ctx, "userA")
+			storedJSON, _ := json.Marshal(rawPolicy.Policy.Tiers)
+			if err != nil || rawPolicy.Revision != saved.Revision || !strings.Contains(string(storedJSON), `"model":"anthropic/claude-sonnet-5-5"`) || !strings.Contains(string(storedJSON), `"provider":"anthropic"`) || !strings.Contains(string(storedJSON), `"modelLabel":"Sonnet 5.5"`) {
+				t.Fatalf("saved tier lost key, provider or label snapshot: %s %v", storedJSON, err)
+			}
+			// 键的字节上限（80）在入口拒收：DSH 的原生取值可到 256 字节，写进分档表前先挡住过长的。
+			if _, err := a.applyDispatchPolicy(ctx, "userA", "userA", saved.Revision, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "deepseek", Model: `["deepseek-official","` + strings.Repeat("a", 70) + `"]`, Effort: "medium"}}}); err == nil {
+				t.Fatal("over-long tier model must be rejected")
+			}
+			// 降级子命令（model-keys --to-legacy）读这份已存的键：agy 的键能换回原值；行里没有智能体、目录又没有唯一命中的键换不了，
+			// 列入清单，条目的所有字段（含快照）原样不动、不算改写。
+			downgrade := newModelKeyCatalog()
+			if native, status := downgrade.legacyModelValue("", "antigravity", "google/gemini-4-neon"); native != "gemini-4-neon" || status != modelKeyConverted {
+				t.Fatalf("agy 的键应能换回原值：%q %v", native, status)
+			}
+			planRaw, _ := json.Marshal(dispatchPolicy{Tiers: []dispatchTier{{Key: "plan", Model: "anthropic/claude-sonnet-5-5", Provider: "anthropic", ModelLabel: "Sonnet 5.5"}}})
+			report := &modelKeyTableReport{}
+			if out, changed, err := downgrade.downgradePolicyJSON(report, "policy", planRaw); err != nil || changed || string(out) != string(planRaw) || report.Unconvertible != 1 || len(report.Items) != 1 {
+				t.Fatalf("没有智能体的键应列入清单、条目字节不变：%s changed=%v %+v %v", out, changed, report, err)
 			}
 			get, _ := json.Marshal(map[string]any{"sessionId": sid})
 			cred := agentCredential{ID: "permission-snapshot-reader", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}}
@@ -425,7 +454,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 					RuntimeOptions *wire.RuntimeOptions `json:"runtimeOptions"`
 				} `json:"session"`
 			}
-			if json.Unmarshal(encoded, &decoded) != nil || decoded.Session.Model != "claude-opus-5-5" || decoded.Session.Effort != "medium" || decoded.Session.RuntimeOptions == nil || decoded.Session.RuntimeOptions.Origin != origin {
+			if json.Unmarshal(encoded, &decoded) != nil || decoded.Session.Model != "anthropic/claude-opus-5-5" || decoded.Session.Effort != "medium" || decoded.Session.RuntimeOptions == nil || decoded.Session.RuntimeOptions.Origin != origin {
 				t.Fatalf("get_session consulted new policy: %s", encoded)
 			}
 			if decoded.PermissionMode != "default" || decoded.PermissionSource != wire.RuntimePermissionFallback {
@@ -440,7 +469,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				if event.Type == wire.TypeSessionRuntimeOptions {
 					raw, _ := json.Marshal(event.Frame)
 					options := decodeRuntimeOptionsSnapshot(raw, sid, "claude-code")
-					durable = durable || options != nil && options.Model == "claude-opus-5-5" && options.Effort == "medium" && options.Origin == origin
+					durable = durable || options != nil && options.Model == "anthropic/claude-opus-5-5" && options.Effort == "medium" && options.Origin == origin
 				}
 			}
 			if !durable {
@@ -723,5 +752,15 @@ func TestTierUnavailableHintNamesModelsForDSH(t *testing.T) {
 	changes, _ := preview["changes"].([]string)
 	if len(changes) != 2 || changes[0] != "「深度」：deepseek / DeepSeek V4 Pro → deepseek / DeepSeek V4 Flash" || changes[1] != "新增「快速」：deepseek / DeepSeek V4 Pro；用途：小活" {
 		t.Fatalf("preview changes: %q", changes)
+	}
+	// 回执里每一档的 model 是回填用的键，另附 modelLabel / provider；不出现数组写法，也不出现 native。
+	proposed, _ := preview["proposed"].(map[string]any)
+	tiers, _ := proposed["tiers"].([]dispatchTierShown)
+	if len(tiers) != 2 || tiers[0].Model != "deepseek-official/deepseek-v4-flash" || tiers[0].ModelLabel != "DeepSeek V4 Flash" || tiers[0].Provider != "deepseek-official" ||
+		tiers[1].Model != "deepseek-official/deepseek-v4-pro" || tiers[1].ModelLabel != "DeepSeek V4 Pro" {
+		t.Fatalf("proposed tiers must carry key + label + provider: %+v", tiers)
+	}
+	if body, _ := json.Marshal(out); strings.Contains(string(body), `\"deepseek-official\"`) {
+		t.Fatalf("receipt leaks the array form: %s", body)
 	}
 }

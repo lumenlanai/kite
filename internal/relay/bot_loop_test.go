@@ -132,6 +132,12 @@ func TestBotDailyFiresAtAccountLocalTime(t *testing.T) {
 func TestBotRunStateFlow(t *testing.T) {
 	a, api, clock, daemon := botTestApp(t, "2026-12-14T16:00:00Z")
 	b := botTestCreate(t, api, "flow", wire.BotTrigger{Kind: "daily", Time: "08:30"}, "skip", wire.BotLimits{}, wire.BotDelivery{Notify: true})
+	// 模型取值超过键的字节上限：入口拒收，不截断。
+	tooLong := botArguments{BotView: wire.BotView{Name: "long-model", Brief: "Summarize recent work", Triggers: []wire.BotTrigger{{Kind: "daily", Time: "08:30"}}, MachineID: "m-bot",
+		Agent: "claude", Workdir: "/work", Model: strings.Repeat("m", wire.ModelKeyMaxLen+1), Offline: "skip", Deliver: wire.BotDelivery{Notify: true}}, IdemKey: "long-model"}
+	if reply := api.request(groupTestOwner, http.MethodPost, "/v1/bots", tooLong); reply.Code != http.StatusBadRequest || !strings.Contains(reply.Body.String(), `"field":"model"`) {
+		t.Fatalf("over-long model must be rejected at the door: %d %s", reply.Code, reply.Body.String())
+	}
 	var try struct{ Run wire.BotRunView }
 	tryPath := "/v1/bots/" + b.BotID + "/try"
 	api.json(http.MethodPost, tryPath, map[string]string{"idemKey": "success"}, &try)

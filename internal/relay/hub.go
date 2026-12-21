@@ -15,10 +15,13 @@ import (
 // relay 永不反向连入 daemon（[D5]：零入站口）；这里只在已有的出站连接上回写。
 type Hub struct {
 	prepareDaemonFrame func(string, wire.Frame) (wire.Frame, error)
-	mu                 sync.RWMutex
-	daemonGen          uint64
-	daemons            map[string]*wsConn // machineID -> daemon 连接
-	webs               map[*wsConn]struct{}
+	// convertModelFrame 是向机器发 SessionStart / SessionSwitchModel / RemoteAgentRequest 的共同转换点：
+	// 复制一份再把 model 换成那台机器认的写法（见 model_send.go）。所有经 SendToDaemon* 的下发都经过它。
+	convertModelFrame func(string, *wsConn, wire.Frame) (wire.Frame, error)
+	mu                sync.RWMutex
+	daemonGen         uint64
+	daemons           map[string]*wsConn // machineID -> daemon 连接
+	webs              map[*wsConn]struct{}
 
 	// daemonIngress 把同一机器的“替换/移除当前连接”与“处理一条上行帧”
 	// 线性化。只做“是否当前连接”的瞬时检查会有 TOCTOU：检查后新连接可能
@@ -213,6 +216,12 @@ func (h *Hub) sendToDaemonCheckedConn(machineID string, f wire.Frame, generation
 		return nil, errors.New("machine_offline")
 	}
 	var err error
+	if h.convertModelFrame != nil {
+		f, err = h.convertModelFrame(machineID, c, f)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if h.prepareDaemonFrame != nil {
 		f, err = h.prepareDaemonFrame(machineID, f)
 		if err != nil {
@@ -732,6 +741,15 @@ func (h *Hub) DaemonSupportsTTYModel(machineID string) bool {
 	defer h.mu.RUnlock()
 	c, ok := h.daemons[machineID]
 	return ok && c.ttyModelCap
+}
+
+// DaemonSupportsModelKey 报告这台机器的 daemon 是否声明了 model.key.v1（输出规范键）。
+// 没声明（或不在线）的当旧 daemon：收入口换算、发送边界按目录查回原生值。
+func (h *Hub) DaemonSupportsModelKey(machineID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	c, ok := h.daemons[machineID]
+	return ok && c.modelKeyCap
 }
 
 func (h *Hub) DaemonSupportsACPModel(machineID string) bool {

@@ -18,6 +18,7 @@ import (
 	kitdigest "github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/kit/textx"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // action_dossier_service.go —— 代号行动档案的业务层（牵线 J1）。
@@ -80,9 +81,10 @@ func scanDossierBytes(content []byte) error {
 type actionLaunchSpec ext.ActionLaunchSpec
 
 func (l actionLaunchSpec) valid() bool {
-	return utf8.RuneCountInString(l.Tier) <= dispatchTierKeyMaxLen && len(l.MachineID) <= 160 && len(l.Workspace) <= 1000 && len(l.Agent) <= 64 && len(l.Model) <= 80 && len(l.Effort) <= 40
+	return utf8.RuneCountInString(l.Tier) <= dispatchTierKeyMaxLen && len(l.MachineID) <= 160 && len(l.Workspace) <= 1000 && len(l.Agent) <= 64 && len(l.Model) <= wire.ModelKeyMaxLen && len(l.Effort) <= 40
 }
 
+// encodeLaunch 写入启动设定：模型落成规范键（旧写法按家规则先换成键），不截断。
 func encodeLaunch(l *actionLaunchSpec) (string, error) {
 	if l == nil {
 		return "", nil
@@ -90,14 +92,22 @@ func encodeLaunch(l *actionLaunchSpec) (string, error) {
 	if !l.valid() {
 		return "", errors.New("invalid_arguments")
 	}
-	raw, err := json.Marshal(l)
+	out := *l
+	if key, _, ok := legacyModelKey(out.Agent, out.Model); ok && len(key) <= wire.ModelKeyMaxLen {
+		out.Model = key
+	}
+	raw, err := json.Marshal(out)
 	return string(raw), err
 }
 
+// decodeLaunch 读出启动设定：0.51 之前存下的模型原值在这里按家规则换成键；其余各家由调用方带目录再换。
 func decodeLaunch(raw string) actionLaunchSpec {
 	var l actionLaunchSpec
 	if strings.TrimSpace(raw) != "" {
 		_ = json.Unmarshal([]byte(raw), &l)
+	}
+	if key, _, ok := legacyModelKey(l.Agent, l.Model); ok && len(key) <= wire.ModelKeyMaxLen {
+		l.Model = key
 	}
 	return l
 }
@@ -1063,10 +1073,12 @@ func (a *App) attachReadyLane(s Session) {
 		return
 	}
 	now := time.Now().UTC()
+	actual := &LaneCarrier{Agent: s.Agent, Model: s.Model, Effort: s.Effort, MachineID: s.MachineID, Workspace: s.Workspace, Source: "session"}
+	a.stampCarrier(ctx, t.Owner, actual)
 	_, err = a.commitDossierBatch(ctx, t.Owner, t.ID, dossierBatch{
 		Lanes: []ActionLane{{TaskID: t.ID, Owner: t.Owner, LaneKey: s.TaskLane, Status: laneStatusRunning, SessionID: s.ID, UpdatedAt: now}},
 		LaneFacts: []LaneFact{{Owner: t.Owner, TaskID: t.ID, LaneKey: s.TaskLane, SessionID: s.ID,
-			Actual: &LaneCarrier{Agent: s.Agent, Model: s.Model, Effort: s.Effort, MachineID: s.MachineID, Workspace: s.Workspace, Source: "session"}, At: now}},
+			Actual: actual, At: now}},
 		Writer: "relay", Now: now, Guard: TaskGuard{Writable: true},
 	})
 	if err != nil {

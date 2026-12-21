@@ -264,6 +264,16 @@ func TestRemoteAgentCodexArgv(t *testing.T) {
 			t.Fatalf("codex argv 缺 %q: %q", want, s)
 		}
 	}
+	l.agents = []wire.AgentInfo{{Name: "codex", Models: []string{"gpt-6.1-sol-c"}}}
+	l.modelKeyCap.Store(true)
+	keyed := l.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-cx-key", Agent: "codex", Prompt: "现在几点", Model: "openai/gpt-6.1-sol-c"})
+	if argv, err := os.ReadFile(argvFile); keyed.Status != wire.RemoteStatusOK || err != nil || !strings.Contains(string(argv), "gpt-6.1-sol-c") || strings.Contains(string(argv), "openai/") {
+		t.Fatalf("规范键应还原成原生值再进 argv：%+v %q %v", keyed, argv, err)
+	}
+	if bad := l.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-cx-bad", Agent: "codex", Prompt: "x", Model: "openai/missing"}); bad.Status != wire.RemoteStatusError || bad.ErrorCode != wire.SwitchReasonModelNotListed {
+		t.Fatalf("目录里没有的键应拒绝：%+v", bad)
+	}
+	l.modelKeyCap.Store(false)
 	if prompt, err := os.ReadFile(filepath.Join(ws, "prompt.txt")); err != nil || string(prompt) != "现在几点" || strings.Contains(s, "现在几点") {
 		t.Fatalf("codex prompt must only arrive on stdin: argv=%q stdin=%q err=%v", s, prompt, err)
 	}

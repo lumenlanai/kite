@@ -12,7 +12,9 @@ import (
 // RuntimeOptions is the session's concrete snapshot, never an alias or current machine setting.
 // Only whitelisted values, the trigger and its time cross this boundary.
 type RuntimeOptions struct {
+	// Model 在声明了 CapModelKeyV1 时是规范键；Provider 是随键下发的显式厂商（不从键里反拆）。
 	Model      string    `json:"model,omitempty"`
+	Provider   string    `json:"provider,omitempty"`
 	ModelLabel string    `json:"modelLabel,omitempty"`
 	Effort     string    `json:"effort,omitempty"`
 	Source     string    `json:"source"` // startup, startup_correction, user_switch, opencode_readback, image_capability, observed or unknown
@@ -56,10 +58,30 @@ type RuntimeChoices struct {
 	Efforts []RuntimeChoice `json:"efforts"`
 }
 
+// RuntimeChoice 是会话自报的一个可选项。模型项在声明了 CapModelKeyV1 时 Value 是规范键；
+// Native 是原生取值，只在 daemon 与 relay 之间流动，发往网页前必须去掉（见 RuntimeChoices.Public）。
+// 深度项只用 Value / Label。
 type RuntimeChoice struct {
-	Value string `json:"value"`
-	Label string `json:"label,omitempty"`
-	Group string `json:"group,omitempty"`
+	Value         string      `json:"value"`
+	Label         string      `json:"label,omitempty"`
+	Provider      string      `json:"provider,omitempty"`
+	ProviderLabel string      `json:"providerLabel,omitempty"`
+	Native        string      `json:"native,omitempty"`
+	Group         *ModelGroup `json:"group,omitempty"`
+	Planner       string      `json:"planner,omitempty"`
+}
+
+// Public 返回去掉 Native 的副本，供发往网页。
+func (c *RuntimeChoices) Public() *RuntimeChoices {
+	if c == nil {
+		return nil
+	}
+	out := &RuntimeChoices{Models: make([]RuntimeChoice, len(c.Models)), Efforts: c.Efforts}
+	for i, m := range c.Models {
+		m.Native = ""
+		out.Models[i] = m
+	}
+	return out
 }
 
 // 快照的来源（RuntimeOptions.Source）。
@@ -228,22 +250,33 @@ func CopyRuntimeChoicesForAgent(choices *RuntimeChoices, agent string) *RuntimeC
 	if choices == nil {
 		return nil
 	}
-	copyChoices := func(input []RuntimeChoice, limit int, valid func(string) bool, allowGroup bool) []RuntimeChoice {
+	copyChoices := func(input []RuntimeChoice, limit int, valid func(RuntimeChoice) bool, models bool) []RuntimeChoice {
 		result := make([]RuntimeChoice, 0, min(len(input), limit))
 		seen := make(map[string]struct{}, cap(result))
+		safeText := func(s string, max int) string {
+			if utf8.RuneCountInString(s) > max || redact.HasSecret([]byte(s)) {
+				return ""
+			}
+			return s
+		}
 		for _, choice := range input {
-			if !valid(choice.Value) || redact.HasSecret([]byte(choice.Value)) {
+			if !valid(choice) || redact.HasSecret([]byte(choice.Value)) {
 				continue
 			}
 			if _, ok := seen[choice.Value]; ok {
 				continue
 			}
 			seen[choice.Value] = struct{}{}
-			if utf8.RuneCountInString(choice.Label) > 80 || redact.HasSecret([]byte(choice.Label)) {
-				choice.Label = ""
-			}
-			if !allowGroup || utf8.RuneCountInString(choice.Group) > 40 || redact.HasSecret([]byte(choice.Group)) {
-				choice.Group = ""
+			choice.Label = safeText(choice.Label, 80)
+			if !models {
+				choice.Provider, choice.ProviderLabel, choice.Native, choice.Group, choice.Planner = "", "", "", nil, ""
+			} else {
+				choice.ProviderLabel = safeText(choice.ProviderLabel, 80)
+				choice.Planner = safeText(choice.Planner, 80)
+				if choice.Native != "" && (!RuntimeModelNativeValid(agent, choice.Native) || redact.HasSecret([]byte(choice.Native))) {
+					choice.Native = ""
+				}
+				choice.Group = copyModelGroup(choice.Group)
 			}
 			result = append(result, choice)
 			if len(result) == limit {
@@ -253,13 +286,56 @@ func CopyRuntimeChoicesForAgent(choices *RuntimeChoices, agent string) *RuntimeC
 		return result
 	}
 	result := &RuntimeChoices{
-		Models:  copyChoices(choices.Models, 64, func(value string) bool { return RuntimeModelValueValid(agent, value) }, true),
-		Efforts: copyChoices(choices.Efforts, 16, EffortValueValid, false),
+		Models:  copyChoices(choices.Models, 64, func(c RuntimeChoice) bool { return RuntimeModelChoiceValid(agent, c) }, true),
+		Efforts: copyChoices(choices.Efforts, 16, func(c RuntimeChoice) bool { return EffortValueValid(c.Value) }, false),
 	}
 	if len(result.Models) == 0 && len(result.Efforts) == 0 {
 		return nil
 	}
 	return result
+}
+
+// RuntimeModelChoiceValid 判一个会话自报的模型项能不能收：带 Provider 的项 Value 是规范键，
+// 具体型号的判定看显式 provider 之后的 model 部分（不从键里反拆）；键本身过长度与形态门。
+func RuntimeModelChoiceValid(agent string, c RuntimeChoice) bool {
+	if c.Provider == "" {
+		return RuntimeModelValueValid(agent, c.Value)
+	}
+	ref := ModelRef{Provider: c.Provider, Model: ModelPartOf(c.Value, c.Provider)}
+	if ref.Key() != c.Value || !ref.Valid() {
+		return false
+	}
+	return RuntimeModelValueValid(agent, ref.Model)
+}
+
+// RuntimeModelNativeValid 判原生取值的形态：DSH 的不透明选项串放宽到 ModelNativeMaxLenDSH，其它沿用 ModelValueValid。
+func RuntimeModelNativeValid(agent, native string) bool {
+	if VendorOf(agent) == "deepseek-harness" {
+		return DSRModelValueValid(agent, native)
+	}
+	return ModelValueValid(native)
+}
+
+// copyModelGroup 复制并限长分组；键或中文名缺失、超长、含密钥样式的分组整个丢掉（该项落进默认组）。
+func copyModelGroup(g *ModelGroup) *ModelGroup {
+	if g == nil || g.Key == "" || len(g.Key) > ModelGroupKeyMaxLen || !ModelValueValid(g.Key) {
+		return nil
+	}
+	ok := func(s string, required bool) bool {
+		if s == "" {
+			return !required
+		}
+		return utf8.RuneCountInString(s) <= 80 && !redact.HasSecret([]byte(s))
+	}
+	if !ok(g.Label.ZH, true) || !ok(g.Label.EN, false) {
+		return nil
+	}
+	out := &ModelGroup{Key: g.Key, Label: g.Label}
+	if g.Note != nil && ok(g.Note.ZH, false) && ok(g.Note.EN, false) {
+		n := *g.Note
+		out.Note = &n
+	}
+	return out
 }
 
 func RuntimeModelValueValid(agent, model string) bool {

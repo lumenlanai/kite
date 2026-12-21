@@ -219,6 +219,14 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		resp.Error = containerErr.Error()
 		return resp
 	}
+	// 见到 model.key.v1 时 req.Model 是规范键：先按目录还原成原生值再往下用；目录里没有就拒绝。
+	var keyOK bool
+	if req, keyOK = l.remoteAgentNative(req); !keyOK {
+		resp.Status = wire.RemoteStatusError
+		resp.ErrorCode = wire.SwitchReasonModelNotListed
+		resp.Error = wire.SwitchReasonModelNotListed
+		return resp
+	}
 	if isSelfRuntime(wire.VendorOf(req.Agent)) {
 		started := false
 		resp.DSHStarted = &started

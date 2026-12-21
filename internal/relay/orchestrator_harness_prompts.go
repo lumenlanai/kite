@@ -654,10 +654,10 @@ func harnessTargetLine(target ActionResourceTargetSnapshot) string {
 	return line.String()
 }
 
-// harnessModelText 把一个模型写成「原值（显示名）」：原值留给领队回填，显示名是转述给用户时用的名字。
-// 显示名与原值相同（没有更好的名字）时只写一份。
+// harnessModelText 把一个模型写成「键（显示名）」：键留给领队回填，显示名是转述给用户时用的名字。
+// 显示名与键相同（没有更好的名字）或还没取到显示名时只写键。
 func harnessModelText(target ActionResourceTargetSnapshot, model string) string {
-	name := modelShownName(target.Agent, model, target.ModelLabels)
+	name := target.ModelLabels[model]
 	if name == "" || name == model {
 		return model
 	}

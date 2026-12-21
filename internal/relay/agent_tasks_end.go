@@ -485,7 +485,7 @@ func (a *App) buildTaskRecord(ctx context.Context, owner, id string) (taskRecord
 		ID: t.ID, Kind: "companion", Title: t.Title, Status: status, CreatedAt: t.CreatedAt, EndedAt: endedAt, EndReason: reason,
 		EndNote: t.EndNote, EndedBy: t.EndedBy, MainSessionID: t.MainSessionID,
 		Summary: doc.Summary, SummarySource: doc.SummarySource, Outputs: outputs, Members: members, Handoffs: handoffs,
-		Effective: a.taskEffective(t), MemberGrant: a.activeGrantViewFor(ctx, t),
+		Effective: a.taskEffective(ctx, t), MemberGrant: a.activeGrantViewFor(ctx, t),
 		Codename: t.Codename, Brief: t.Brief, DossierRevision: t.DossierRev, UnhostedAt: t.UnhostedAt,
 	}
 	if t.EndedAt == nil {
@@ -1381,12 +1381,18 @@ func (a *App) reconcileActionEndApproval(ctx context.Context, d AgentDecision, a
 }
 
 // taskEffective 回显陪同主对话的生效配置：任务上记下的为准；老任务没记，就看此刻主对话。
-func (a *App) taskEffective(t AgentTask) *taskEffectiveView {
+func (a *App) taskEffective(ctx context.Context, t AgentTask) *taskEffectiveView {
 	if t.Agent != "" {
-		return &taskEffectiveView{Agent: t.Agent, Effort: t.Effort, Model: t.Model}
+		machineID := ""
+		if s, ok := a.sessions.Get(t.MainSessionID); ok {
+			machineID = s.MachineID
+		}
+		v := a.withModelFields(ctx, t.Owner, machineID, taskEffectiveView{Agent: t.Agent, Effort: t.Effort, Model: t.Model})
+		return &v
 	}
 	if s, ok := a.sessions.Get(t.MainSessionID); ok && s.Agent != "" {
-		return &taskEffectiveView{Agent: s.Agent, Effort: s.Effort, Model: s.Model}
+		v := a.withModelFields(ctx, t.Owner, s.MachineID, taskEffectiveView{Agent: s.Agent, Effort: s.Effort, Model: s.Model})
+		return &v
 	}
 	return nil
 }

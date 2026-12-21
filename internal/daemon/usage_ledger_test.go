@@ -111,6 +111,8 @@ func TestCodexRolloutUsageReachesLedgerByModel(t *testing.T) {
 	l.sup = sup
 	sup.SetCriticalEmitter(l.emitCritical)
 	l.dmUsage.summaryCap.Store(true)
+	l.modelKeyCap.Store(true) // relay 声明了 model.key.v1：新帧的桶键是「键@分档」
+	sup.modelKeys = l.modelKeyOn
 	tail := &codexPanelTailer{sup: sup, sessionID: sid, workspace: dir, nativeUsageID: native, root: path, spawnedAt: spawned, nativeTail: nativeTail{path: path}}
 	tail.drainUsageLedger()
 	tail.drainUsageLedger() // 读到文件尾后再读一次不重复记账
@@ -124,9 +126,9 @@ func TestCodexRolloutUsageReachesLedgerByModel(t *testing.T) {
 	got := record.Report
 	wantTokens := wire.UsageTokens{Input: 2822 + 9823 + 100000, Output: 56 + 73 + 500, CacheRead: 11648 + 14467 + 200000, CacheWrite: 1000}
 	wantModels := []wire.UsageModelTotal{
-		{Model: "gpt-6.2-sol", Tokens: wire.UsageTokens{Input: 2822, Output: 56, CacheRead: 11648}, Calls: 1},
-		{Model: "gpt-6.3-astra", Tokens: wire.UsageTokens{Input: 9823, Output: 73, CacheRead: 14467, CacheWrite: 1000}, Reasoning: 20, Calls: 1},
-		{Model: "gpt-6.3-astra@long", Tokens: wire.UsageTokens{Input: 100000, Output: 500, CacheRead: 200000}, Reasoning: 100, Calls: 1},
+		{Model: "openai/gpt-6.2-sol", Tokens: wire.UsageTokens{Input: 2822, Output: 56, CacheRead: 11648}, Calls: 1},
+		{Model: "openai/gpt-6.3-astra", Tokens: wire.UsageTokens{Input: 9823, Output: 73, CacheRead: 14467, CacheWrite: 1000}, Reasoning: 20, Calls: 1},
+		{Model: "openai/gpt-6.3-astra@long", Tokens: wire.UsageTokens{Input: 100000, Output: 500, CacheRead: 200000}, Reasoning: 100, Calls: 1},
 	}
 	if got.SessionID != sid || got.Source != "codex.rollout" || got.Coverage != "complete" || got.Messages != 3 || got.Tokens != wantTokens || !reflect.DeepEqual(got.Models, wantModels) {
 		t.Fatalf("codex 账本：%+v\nmodels=%+v", got, got.Models)

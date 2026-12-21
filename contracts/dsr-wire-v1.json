@@ -245,6 +245,22 @@
         "family": {
           "type": "string",
           "optional": true
+        },
+        "model": {
+          "type": "string",
+          "optional": true
+        },
+        "native": {
+          "type": "string",
+          "optional": true
+        },
+        "providerLabel": {
+          "type": "string",
+          "optional": true
+        },
+        "group": {
+          "type": "ModelGroup",
+          "optional": true
         }
       }
     },

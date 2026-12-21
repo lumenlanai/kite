@@ -30,6 +30,7 @@ import type {
   TerminalTarget,
   TurnFailure,
   RuntimeOptions,
+  ModelCatalogOption,
   ModelStopClass,
   ModelStopCode,
   UpdateWaitReason,
@@ -112,6 +113,7 @@ export interface SupportedAgent {
    */
   models?: string[]
   modelLabels?: Record<string, string>
+  modelOptions?: ModelCatalogOption[]
   modelEfforts?: Record<string, string[]>
   efforts?: string[]
   /** 清单为空时：ok 有清单 / failed 读过但没读成（reason 是成因码）/ never 没读过（缺省）。界面只在 failed 时说「读不到」。 */

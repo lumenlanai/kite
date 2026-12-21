@@ -227,7 +227,7 @@ it('带 choices 的对话，小卡清单来自对话自报的取值（DeepSeek �
   }
   const runtimeOptions = (choices: object) => ({ model: 'm1', effort: 'high', choices })
   // DeepSeek：对端给了厂商，清单按厂商两层；不去读机器清单。
-  await remount(acp({ agent: 'deepseek', vendor: 'deepseek-harness', runtimeOptions: runtimeOptions({ models: [{ value: 'm1', group: 'A' }, { value: 'm2', group: 'B' }], efforts: [{ value: 'high' }] }) }))
+  await remount(acp({ agent: 'deepseek', vendor: 'deepseek-harness', runtimeOptions: runtimeOptions({ models: [{ value: 'm1', provider: 'A' }, { value: 'm2', provider: 'B' }], efforts: [{ value: 'high' }] }) }))
   expect(pop().querySelectorAll('[data-testid="model-pick-group"]')).toHaveLength(2)
   expect(modelGets).toBe(0)
   // agy：平铺，显示对端给的名字，选另一个模型只提交模型；输入框按钮与小卡同名，不用就绪清单里的写法。

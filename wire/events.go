@@ -635,12 +635,10 @@ type AgentInfo struct {
 	// 任一清单为空表示 CLI 没有提供可列出的选项。
 	//
 	// 为什么由 daemon 报：各家的模型库互不通用，且随 CLI 升级变化——我们自己维护一张表，
-	// 第二天就会过时。唯一不过时的来源是那台机器上那个 CLI 此刻自己打印的取值说明
-	// （只跑 `--help`，不消耗任何订阅额度）。
+	// 第二天就会过时。唯一不过时的来源是那台机器上那个 CLI 此刻自己打印的取值说明（只跑 `--help`，不消耗任何订阅额度）。
 	//
 	// 🔴 空**不等于**「这家不支持指定模型」，只等于「它没有可列的清单」：
-	// 界面据此如实说「请填它认的标识」，**绝不编一个下拉出来**——编出来的清单一旦与真 CLI
-	// 不符，用户选了个看着合法的值，最后在派发时才失败，比没有清单更糟。
+	// 界面据此如实说「请填它认的标识」，**绝不编一个下拉出来**——编出来的清单一旦与真 CLI 不符，用户选了个看着合法的值，最后在派发时才失败，比没有清单更糟。
 	Models      []string          `json:"models,omitempty"`
 	Efforts     []string          `json:"efforts,omitempty"`
 	ModelLabels map[string]string `json:"modelLabels,omitempty"`
@@ -648,6 +646,7 @@ type AgentInfo struct {
 	// selected model (currently OpenCode 2.x). Non-empty means "efforts belong to a model"; callers
 	// must not fall back to the flat Efforts list for this vendor.
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
+	ModelOptions []ModelOption       `json:"modelOptions,omitempty"` // 见 wire/model_key.go：非空 = 以上取值是规范键写法
 	// Only a concrete, locally resolved value is reported. Missing does not mean the first option.
 	DefaultModel  string `json:"defaultModel,omitempty"`
 	DefaultEffort string `json:"defaultEffort,omitempty"`
@@ -1145,6 +1144,7 @@ type AgentRunOptionsResponse struct {
 	ModelLabels map[string]string `json:"modelLabels,omitempty"`
 	// ModelEfforts carries per-model efforts for vendors whose depth depends on the model.
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
+	ModelOptions []ModelOption       `json:"modelOptions,omitempty"`
 	// Code 是失败成因的语义码（内部判据，relay 只回码不回文案）。
 	// models_unavailable_policy：账号策略拒绝列出/选择模型，Status=unavailable。
 	Code string `json:"code,omitempty"`

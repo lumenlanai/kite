@@ -142,7 +142,8 @@ func normalizeAgentRunOptionsSnapshot(snapshot *agentRunOptionsSnapshot) bool {
 	if snapshot.MachineID == "" || snapshot.Agent == "" || snapshot.Status == "" {
 		return false
 	}
-	snapshot.Models = normalizeAgentRunOptionList(snapshot.Models)
+	// 模型清单里是规范键，上限是键的 80 字节（不是深度那种 64 字符的短取值）。
+	snapshot.Models = normalizeAgentRunOptionListMax(snapshot.Models, wire.ModelKeyMaxLen)
 	snapshot.Efforts = normalizeAgentRunOptionList(snapshot.Efforts)
 	snapshot.ModelEfforts = normalizeAgentModelEfforts(snapshot.ModelEfforts)
 	if snapshot.Status == wireAgentRunOptionsOK && len(snapshot.Models) == 0 && len(snapshot.Efforts) == 0 && len(snapshot.ModelEfforts) == 0 {
@@ -206,11 +207,15 @@ func normalizeAgentModelEfforts(in map[string][]string) map[string][]string {
 }
 
 func normalizeAgentRunOptionList(values []string) []string {
+	return normalizeAgentRunOptionListMax(values, maxAgentRunOptionRunes)
+}
+
+func normalizeAgentRunOptionListMax(values []string, maxRunes int) []string {
 	out := make([]string, 0, len(values))
 	seen := make(map[string]bool, len(values))
 	for _, value := range values {
 		trimmed := strings.TrimSpace(value)
-		if trimmed == "" || seen[trimmed] || len([]rune(trimmed)) > maxAgentRunOptionRunes {
+		if trimmed == "" || seen[trimmed] || len([]rune(trimmed)) > maxRunes {
 			continue
 		}
 		seen[trimmed] = true
@@ -311,10 +316,33 @@ func (r *mysqlSessionRepo) ListAgentRunOptions(
 		if modelEfforts.Valid {
 			_ = json.Unmarshal([]byte(modelEfforts.String), &snapshot.ModelEfforts)
 		}
+		canonSnapshotKeys(&snapshot)
 		out[agentRunOptionsKey(snapshot.MachineID, snapshot.Agent)] = snapshot
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// canonSnapshotKeys 读出缓存时把模型清单与按模型深度的索引换成规范键：0.51 之前写下的行是各家原生写法，
+// 之后写下的已经是键（经 wire.LegacyModelRef 读，键原样通过）。这是缓存，换不了的保持原样，下次上报会覆盖。
+func canonSnapshotKeys(s *agentRunOptionsSnapshot) {
+	vendor := modelVendor(s.Agent)
+	keyOf := func(model string) string {
+		if ref, ok := legacyRef(vendor, model, nil); ok && ref.Valid() {
+			return ref.Key()
+		}
+		return model
+	}
+	for i, model := range s.Models {
+		s.Models[i] = keyOf(model)
+	}
+	if len(s.ModelEfforts) > 0 {
+		converted := make(map[string][]string, len(s.ModelEfforts))
+		for model, variants := range s.ModelEfforts {
+			converted[keyOf(model)] = variants
+		}
+		s.ModelEfforts = converted
+	}
 }

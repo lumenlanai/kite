@@ -53,10 +53,10 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 	info.Models, info.ModelLabels = []string{sonnet}, nil
 	info.ModelEfforts = map[string][]string{sonnet: {"low", "high"}}
 	report()
-	checkCatalog(catalog{Models: info.Models, ModelLabels: map[string]string{sonnet: "Sonnet 4.5"}, ModelEfforts: info.ModelEfforts})
+	checkCatalog(catalog{Models: []string{"anthropic/claude-sonnet-4-5"}, ModelLabels: map[string]string{"anthropic/claude-sonnet-4-5": "Sonnet 4.5"}, ModelEfforts: map[string][]string{"anthropic/claude-sonnet-4-5": {"low", "high"}}})
 	info.Models, info.ModelLabels = []string{"claude-opus-5-5"}, map[string]string{"claude-opus-5-5": "CLI Opus", "claude-sonnet-4-5": "Old name"}
 	report()
-	want := catalog{Models: info.Models, ModelLabels: map[string]string{"claude-opus-5-5": "CLI Opus"}}
+	want := catalog{Models: []string{"anthropic/claude-opus-5-5"}, ModelLabels: map[string]string{"anthropic/claude-opus-5-5": "CLI Opus"}}
 	checkCatalog(want)
 
 	collectDaemonFrames(conn)

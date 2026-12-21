@@ -217,6 +217,7 @@ func (a *App) submitForReview(ctx context.Context, c agentCredential, raw json.R
 	if s, ok := a.sessions.Get(callerSessionOf(c)); ok {
 		sub.SourceSession, sub.MachineID = s.ID, s.MachineID
 		sub.Carrier = &LaneCarrier{Agent: s.Agent, Model: s.Model, Effort: s.Effort, MachineID: s.MachineID, Workspace: s.Workspace, Source: "session"}
+		a.stampCarrier(ctx, c.Owner, sub.Carrier)
 	} else {
 		sub.MachineID = p.MachineID
 	}

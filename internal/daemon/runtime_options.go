@@ -210,7 +210,7 @@ func (p *ProcSupervisor) changeSessionOptionsClear(sessionID, model, effort, sou
 	}
 	// clearEffort 是帧上的一次性指令，不进 daemon 自己存的快照（上面 state.options 已经存完）。
 	options.ClearEffort = clearEffort
-	p.emitRuntimeOptions(sessionID, options)
+	p.emitRuntimeOptions(sessionID, p.runtimeOptionsOut(state.vendor, options))
 }
 
 // persistSwitchedOptions 把换过的模型与深度写进恢复记录（恢复时按它起 TUI）。model / effort 为空保持原值，

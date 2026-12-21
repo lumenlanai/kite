@@ -11,7 +11,7 @@ type hostDispatchPolicy struct{ a *App }
 func (a *App) DispatchPolicy() ext.DispatchPolicyHost { return hostDispatchPolicy{a} }
 
 func (h hostDispatchPolicy) ReadPolicy(ctx context.Context, key string) (ext.DispatchPolicyRecord, error) {
-	return h.a.dispatchPolicies.get(ctx, key)
+	return h.a.readDispatchPolicy(ctx, key)
 }
 
 func (h hostDispatchPolicy) DispatchOps() func(context.Context, ext.OpsEvent) error {

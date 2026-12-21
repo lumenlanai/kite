@@ -35,6 +35,28 @@
         "opus[1m]": "Opus 1M",
         "sonnet": "Sonnet"
       },
+      "modelOptions": [
+        {
+          "key": "opus[1m]",
+          "label": "Opus 1M",
+          "model": "opus[1m]"
+        },
+        {
+          "key": "fable",
+          "label": "Fable",
+          "model": "fable"
+        },
+        {
+          "key": "sonnet",
+          "label": "Sonnet",
+          "model": "sonnet"
+        },
+        {
+          "key": "haiku",
+          "label": "Haiku",
+          "model": "haiku"
+        }
+      ],
       "models": [
         "opus[1m]",
         "fable",
@@ -50,6 +72,40 @@
       "agent": "codex",
       "cliVersion": "codex-cli 0.167.0",
       "machineId": "PC-model-options",
+      "modelOptions": [
+        {
+          "key": "gpt-6.1-sol",
+          "model": "gpt-6.1-sol"
+        },
+        {
+          "key": "gpt-6-astra",
+          "model": "gpt-6-astra"
+        },
+        {
+          "key": "gpt-6.1-terra",
+          "model": "gpt-6.1-terra"
+        },
+        {
+          "key": "gpt-6-sol",
+          "model": "gpt-6-sol"
+        },
+        {
+          "key": "gpt-6-luna",
+          "model": "gpt-6-luna"
+        },
+        {
+          "key": "gpt-5.6-sol",
+          "model": "gpt-5.6-sol"
+        },
+        {
+          "key": "gpt-5.6-terra",
+          "model": "gpt-5.6-terra"
+        },
+        {
+          "key": "gpt-5.6-luna",
+          "model": "gpt-5.6-luna"
+        }
+      ],
       "models": [
         "gpt-6.1-sol",
         "gpt-6-astra",

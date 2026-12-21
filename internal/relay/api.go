@@ -1254,6 +1254,9 @@ func (a *App) postAgentRunOptions(c *gin.Context) {
 	if len(response.ModelLabels) > 0 {
 		body["modelLabels"] = response.ModelLabels
 	}
+	if options := publicModelOptions(response.ModelOptions); len(options) > 0 {
+		body["modelOptions"] = options
+	}
 	c.JSON(http.StatusOK, body)
 }
 
