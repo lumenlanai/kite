@@ -1739,6 +1739,31 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 		}
 	})
 
+	// 新 relay + 新 daemon：daemon 不缓存 DSH 的就绪目录，真实 StartAgent 不能因目录为空把 DSH 起会话拒成 model_not_listed
+	// （relay 已按它手里的目录发原始选项串，daemon 对 DSH 直接放行）。能力位走真实的 RelayLink 开关。
+	t.Run("dsh_start_not_gated_by_catalog", func(t *testing.T) {
+		codes := make(chan string, 8)
+		sup := NewProcSupervisor(t.Context(), &Config{MachineID: "m1"}, func(f wire.Frame) {
+			var failed wire.SessionError
+			if f.Type == wire.TypeSessionError && f.Decode(&failed) == nil {
+				codes <- failed.Code
+			}
+		}, nil, zap.NewNop())
+		t.Cleanup(sup.CloseAll)
+		link := &RelayLink{cfg: &Config{}, log: zap.NewNop()}
+		link.modelKeyCap.Store(true)
+		sup.modelKeys = link.modelKeyOn
+		_, err := sup.StartAgent(wire.SessionStart{Agent: "deepseek", Model: `["deepseek-official","deepseek-flash"]`, Workspace: t.TempDir()})
+		if err != nil && err.Error() == wire.SwitchReasonModelNotListed {
+			t.Fatalf("DSH 起会话被目录为空拒成了 model_not_listed：%v", err)
+		}
+		for len(codes) > 0 {
+			if code := <-codes; code == wire.SwitchReasonModelNotListed {
+				t.Fatalf("DSH 起会话发出了 model_not_listed 会话错误")
+			}
+		}
+	})
+
 	t.Run("factory_forms", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, fixture string

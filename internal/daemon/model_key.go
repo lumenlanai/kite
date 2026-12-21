@@ -52,9 +52,6 @@ func (s *acpSession) modelKeyOn() bool { return s != nil && s.keyOn != nil && s.
 
 // ── 规则表（数据在各家自己的文件里）────────────────────────────────────────────
 
-// acpModelProviderPrefix：原生值以 prefix 开头 -> 该厂商。
-type acpModelProviderPrefix struct{ prefix, provider string }
-
 // acpModelGroupRule：显示名匹配 display（第一个捕获组 = 规划模型显示名）-> 该分组。
 type acpModelGroupRule struct {
 	display *regexp.Regexp
@@ -63,14 +60,14 @@ type acpModelGroupRule struct {
 
 // acpModelRules 是一家智能体的 ACP 接入层声明的规则数据表；只对这一家生效。
 type acpModelRules struct {
-	providers []acpModelProviderPrefix
+	providers []wire.ModelProviderPrefix
 	groups    []acpModelGroupRule
 }
 
 func (r *acpModelRules) providerOf(native string) string {
 	for _, rule := range r.providers {
-		if strings.HasPrefix(native, rule.prefix) {
-			return rule.provider
+		if strings.HasPrefix(native, rule.Prefix) {
+			return rule.Provider
 		}
 	}
 	return ""

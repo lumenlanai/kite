@@ -68,12 +68,16 @@ func (a *App) convertModelFrame(machine string, c *wsConn, f wire.Frame) (wire.F
 func (a *App) modelOnWire(machine string, c *wsConn, typ wire.Type, agent, key string) (string, error) {
 	ctx, cancel := context.WithTimeout(withReadinessCacheOnly(context.Background()), 3*time.Second)
 	defer cancel()
+	oldDaemon := c == nil || !c.modelKeyCap
 	if isDSHVendor(agent) && a.teamPolicy().TeamWorkspaceMachine(machine) {
 		ref, ok := a.teamRefOfKey(ctx, machine, agent, key)
 		if !ok {
 			return key, nil // 团队目录由团队策略校验；认不出来的原样交给它
 		}
 		if typ == wire.TypeSessionSwitchModel {
+			if !oldDaemon {
+				return key, nil // 新 daemon 收键，由 SwitchModel 按会话目录还原
+			}
 			if native := teamSwitchNative(ref); native != "" {
 				return native, nil
 			}
@@ -84,16 +88,22 @@ func (a *App) modelOnWire(machine string, c *wsConn, typ wire.Type, agent, key s
 		}
 		return "", errors.New(errSwitchModelNotListed)
 	}
-	if c != nil && c.modelKeyCap {
+	// DSH 的起会话与一次性请求不看能力位：daemon 不缓存它的就绪目录，只有 relay 手里带 Native 的目录能把键还原成原始选项串。
+	dshLaunch := isDSHVendor(agent) && typ != wire.TypeSessionSwitchModel
+	if !oldDaemon && !dshLaunch {
 		return key, nil
 	}
 	options := a.modelCatalogOptions(ctx, machine, agent)
-	native, ok := wire.NativeOfKey(options, key)
-	if ok {
-		return native, nil
+	option, listed := wire.ModelOptionByKey(options, key)
+	if listed && option.Native != "" {
+		return option.Native, nil
 	}
-	if len(options) == 0 {
-		return key, nil // 这台机器上没有这一家的目录：没有可查的东西，不改
+	if len(options) > 0 && !listed {
+		return "", errors.New(errSwitchModelNotListed)
+	}
+	// 目录为空，或目录项没有 Native（只命中缓存）：按家规则退回旧写法；换不了才拒。
+	if native, status := wire.LegacyNativeOfKey(agent, key); status != wire.LegacyNativeUnconvertible {
+		return native, nil
 	}
 	return "", errors.New(errSwitchModelNotListed)
 }

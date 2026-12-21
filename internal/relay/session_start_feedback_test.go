@@ -423,6 +423,21 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			if err != nil || rawPolicy.Revision != saved.Revision || !strings.Contains(string(storedJSON), `"model":"anthropic/claude-sonnet-5-5"`) || !strings.Contains(string(storedJSON), `"provider":"anthropic"`) || !strings.Contains(string(storedJSON), `"modelLabel":"Sonnet 5.5"`) {
 				t.Fatalf("saved tier lost key, provider or label snapshot: %s %v", storedJSON, err)
 			}
+			// 键的字节上限（80）在入口拒收：DSH 的原生取值可到 256 字节，写进分档表前先挡住过长的。
+			if _, err := a.applyDispatchPolicy(ctx, "userA", "userA", saved.Revision, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "deepseek", Model: `["deepseek-official","` + strings.Repeat("a", 70) + `"]`, Effort: "medium"}}}); err == nil {
+				t.Fatal("over-long tier model must be rejected")
+			}
+			// 降级子命令（model-keys --to-legacy）读这份已存的键：agy 的键能换回原值；行里没有智能体、目录又没有唯一命中的键换不了，
+			// 列入清单，条目的所有字段（含快照）原样不动、不算改写。
+			downgrade := newModelKeyCatalog()
+			if native, status := downgrade.legacyModelValue("", "antigravity", "google/gemini-4-neon"); native != "gemini-4-neon" || status != modelKeyConverted {
+				t.Fatalf("agy 的键应能换回原值：%q %v", native, status)
+			}
+			planRaw, _ := json.Marshal(dispatchPolicy{Tiers: []dispatchTier{{Key: "plan", Model: "anthropic/claude-sonnet-5-5", Provider: "anthropic", ModelLabel: "Sonnet 5.5"}}})
+			report := &modelKeyTableReport{}
+			if out, changed, err := downgrade.downgradePolicyJSON(report, "policy", planRaw); err != nil || changed || string(out) != string(planRaw) || report.Unconvertible != 1 || len(report.Items) != 1 {
+				t.Fatalf("没有智能体的键应列入清单、条目字节不变：%s changed=%v %+v %v", out, changed, report, err)
+			}
 			get, _ := json.Marshal(map[string]any{"sessionId": sid})
 			cred := agentCredential{ID: "permission-snapshot-reader", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}}
 			view, err := a.agentToolCall(ctx, cred, sessiontools.Get, get)

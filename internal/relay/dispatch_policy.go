@@ -228,7 +228,7 @@ func normalizeDispatchPolicy(in dispatchPolicy, previous ...dispatchPolicy) (dis
 		if t.Agent == "" && (!existed || t.Model != "" || t.Effort != "") || len(t.Agent) > dispatchTierAgentMaxLen || strings.ContainsAny(t.Agent, " \x00\x1b\r\n\t") {
 			return out, hintedError{code: errPolicyInvalid, hint: "每个档位都要写明智能体。"}
 		}
-		if t.Model != "" && !wire.DSRModelValueValid(t.Agent, t.Model) {
+		if t.Model != "" && (len(t.Model) > wire.ModelKeyMaxLen || !wire.DSRModelValueValid(t.Agent, t.Model)) {
 			return out, hintedError{code: errPolicyInvalid, hint: "模型写法不对，请用智能体自己的模型原名。"}
 		}
 		if t.Effort != "" && (len(t.Effort) > dispatchTierEffortMaxLen || !wire.EffortValueValid(t.Effort)) {

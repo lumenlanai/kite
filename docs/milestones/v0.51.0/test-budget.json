@@ -59,7 +59,7 @@
   },
   "MODELID": {
     "functions": 3,
-    "lines": 452,
-    "linesNote": "模型标识契约路（设计 v3 §7 G1–G4、G6–G8 + 补充 v2）：新增函数 3 个——TestDSHProjcacheUsageEmitsKeyBucket（G2 DSH）、TestUsageTierNoteNamesRelayAndRefillFields（G8）、TestOldDaemonModelKeysInAndNativeOut（G4 旧 daemon）；其余全部加在已有用例内：daemon 目录与规范键断言（DSH / OpenCode / Claude / codex / agy 真实夹具与补充 v2 的互不影响证明）、codex 账本键形态、会话启动按家建对端、relay 的 MCP 回执字段与存量读换算、领队提示词、用量复盘字段。测试净增按 git diff --numstat 的 *_test.go 与 web *.test.ts 口径计"
+    "lines": 620,
+    "linesNote": "模型标识契约路（设计 v3 §7 G1–G4、G6–G8 + 补充 v2）：新增函数 3 个——TestDSHProjcacheUsageEmitsKeyBucket（G2 DSH）、TestUsageTierNoteNamesRelayAndRefillFields（G8）、TestOldDaemonModelKeysInAndNativeOut（G4 旧 daemon）；其余全部加在已有用例内：daemon 目录与规范键断言（DSH / OpenCode / Claude / codex / agy 真实夹具与补充 v2 的互不影响证明）、codex 账本键形态、会话启动按家建对端、relay 的 MCP 回执字段与存量读换算、领队提示词、用量复盘字段。测试净增按 git diff --numstat 的 *_test.go 与 web *.test.ts 口径计；评审收尾轮（PR #220）新增函数 0，补的断言都在已有函数里（DSH 起会话与一次性请求、团队换模型、旧 daemon 目录为空 / 无 Native、agy 旧写法、降级子命令、长度上限与错误码、字符串分组解码），净行上限由 480 放宽到 620"
   }
 }

@@ -1,6 +1,9 @@
 package wire
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // 模型标识契约（C22 / C23）：每个模型拆成「厂商 + 模型」两个显式字段。
 //
@@ -67,6 +70,23 @@ type ModelGroup struct {
 	Key   string     `json:"key"`
 	Label LocalText  `json:"label"`
 	Note  *LocalText `json:"note,omitempty"`
+}
+
+// UnmarshalJSON 同时接受旧 daemon 的写法：分组是一个字符串时，值当作 Key，也作为 Label.ZH。
+// （改动前 DSH 的选项分组就是填字符串，relay 先上线时旧 daemon 仍会这样发。）
+func (g *ModelGroup) UnmarshalJSON(b []byte) error {
+	var legacy string
+	if json.Unmarshal(b, &legacy) == nil {
+		*g = ModelGroup{Key: legacy, Label: LocalText{ZH: legacy}}
+		return nil
+	}
+	type plain ModelGroup
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*g = ModelGroup(p)
+	return nil
 }
 
 // ModelOption 是目录项：daemon 发给 relay，relay 发给网页。

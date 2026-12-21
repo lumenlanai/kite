@@ -312,6 +312,9 @@ func (a *App) validateBotConfig(ctx context.Context, owner string, in *wire.BotV
 	if !groupRuneRange(in.Workdir, 1, 512) || !groupRuneRange(in.Model, 0, 120) || !groupRuneRange(in.Effort, 0, 16) {
 		return botInvalid("workdir")
 	}
+	if len(in.Model) > wire.ModelKeyMaxLen {
+		return botInvalid("model")
+	}
 	if in.Offline == "" {
 		in.Offline = "catch_up"
 	}

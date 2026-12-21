@@ -5,6 +5,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -491,6 +492,15 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 	app.registry.Connect(teamMachine, "host", "/work", []AgentInfo{{
 		Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Readiness: new(true),
 	}}, MachineScope{})
+	// 团队 DSH 换模型：旧 daemon 收 ACP 数组串；新 daemon 收键（由 SwitchModel 按会话目录还原）。
+	teamDaemon.modelKeyCap = true
+	if got, err := app.modelOnWire(teamMachine, teamDaemon, wire.TypeSessionSwitchModel, "deepseek", "deepseek-official/deepseek-v4-pro"); err != nil || got != "deepseek-official/deepseek-v4-pro" {
+		t.Fatalf("新 daemon 的团队换模型应收键：%q %v", got, err)
+	}
+	teamDaemon.modelKeyCap = false
+	if got, err := app.modelOnWire(teamMachine, teamDaemon, wire.TypeSessionSwitchModel, "deepseek", "deepseek-official/deepseek-v4-pro"); err != nil || got != `["deepseek-official","deepseek-v4-pro"]` {
+		t.Fatalf("旧 daemon 的团队换模型应收数组串：%q %v", got, err)
+	}
 	team := session
 	team.MachineID, team.Agent, team.Vendor = teamMachine, "deepseek", "deepseek-harness"
 	teamView := app.decorateSessionSwitch(nil, team)
@@ -529,15 +539,30 @@ func TestOldDaemonModelKeysInAndNativeOut(t *testing.T) {
 	cxc := seedOwnedMachine(app, owner, cx, "")
 	cxc.ttyModelCap = true
 	app.registry.ApplyReportedAgents(cx, agentInfosFromWire([]wire.AgentInfo{{Name: "codex", Vendor: "codex", Installed: true, Models: []string{"gpt-5.5"}}}, false), MachineScope{})
+	// agy 的旧写法是裸取值：按族表补厂商（claude- 归 anthropic、gemini- 归 google）；已经带厂商的键保持不变。
+	const ag = "PC-AGY-OLD"
+	seedOwnedMachine(app, owner, ag, "")
+	app.registry.ApplyReportedAgents(ag, agentInfosFromWire([]wire.AgentInfo{{Name: "antigravity", Vendor: "antigravity", Installed: true,
+		Models: []string{"gemini-4-neon", "claude-opus-5-5", "google/gemini-4-carbon"}}}, false), MachineScope{})
 	rows := map[string]modelOptionView{}
 	for _, row := range app.modelOptionsFor(ctx, owner) {
 		rows[row.MachineID+"/"+row.Agent] = row
+	}
+	if got := rows[ag+"/antigravity"].Models; !reflect.DeepEqual(got, []string{"google/gemini-4-neon", "anthropic/claude-opus-5-5", "google/gemini-4-carbon"}) {
+		t.Fatalf("agy 旧原生目录的视图应按族表补厂商、已是键的不叠前缀：%v", got)
 	}
 	if got := rows[ds+"/deepseek"].Models; !reflect.DeepEqual(got, []string{flashKey, gatewayKey}) {
 		t.Fatalf("DSH 旧数组目录的视图应是键：%v", got)
 	}
 	if row := rows[cx+"/codex"]; !reflect.DeepEqual(row.Models, []string{"openai/gpt-5.5"}) || len(row.ModelOptions) != 1 || row.ModelOptions[0].Native != "" || row.ModelOptions[0].Provider != "openai" {
 		t.Fatalf("Codex 旧原生目录的视图应是键、厂商显式、不带原生值：%+v", row)
+	}
+	// relay 先上线、旧 daemon 的运行选项里分组还是字符串：解码不能失败（失败会丢掉整条事件），字符串当分组键与中文名。
+	var oldChoices wire.RuntimeChoices
+	if err := json.Unmarshal([]byte(`{"models":[{"value":"a","group":"deepseek-official"},{"value":"b","group":{"key":"collab","label":{"zh":"协作模式","en":"Collaboration"}}}],"efforts":[]}`), &oldChoices); err != nil ||
+		len(oldChoices.Models) != 2 || oldChoices.Models[0].Group == nil || oldChoices.Models[0].Group.Key != "deepseek-official" || oldChoices.Models[0].Group.Label.ZH != "deepseek-official" ||
+		oldChoices.Models[1].Group == nil || oldChoices.Models[1].Group.Key != "collab" || oldChoices.Models[1].Group.Label.EN != "Collaboration" {
+		t.Fatalf("旧 daemon 的字符串分组应能解码，新写法不受影响：%+v %v", oldChoices, err)
 	}
 	// 网页起会话：库里与视图都是键，发给旧 daemon 的是原生数组串。
 	decodeSent := func(c *wsConn, typ wire.Type, out any) (n int) { // 解出连接上发出的某类帧（多帧取最后一个），返回帧数
@@ -554,6 +579,23 @@ func TestOldDaemonModelKeysInAndNativeOut(t *testing.T) {
 	if n := decodeSent(dsc, wire.TypeSessionStart, &start); n != 1 || start.Model != gatewayArr {
 		t.Fatalf("起会话下发应带原生数组串 %s：%d %+v", gatewayArr, n, start)
 	}
+	// 新 daemon 也一样：DSH 的起会话与一次性请求不看能力位，按 relay 手里的就绪目录发原始选项串（daemon 不缓存该目录）。
+	dsc.modelKeyCap = true
+	drain(dsc)
+	app.handleWebCommand(owner, mustFrame(t, wire.TypeSessionStart, wire.SessionStart{RequestID: "g4-start-new", MachineID: ds, Agent: "deepseek", Model: gatewayKey}))
+	start = wire.SessionStart{}
+	if n := decodeSent(dsc, wire.TypeSessionStart, &start); n != 1 || start.Model != gatewayArr {
+		t.Fatalf("新 daemon 的 DSH 起会话也应带原生数组串 %s：%d %+v", gatewayArr, n, start)
+	}
+	drain(dsc)
+	if err := app.hub.SendToDaemonChecked(ds, mustFrame(t, wire.TypeRemoteAgentRequest, wire.RemoteAgentRequest{ReqID: "g4-dsh-work", TargetMachineID: ds, Agent: "deepseek", Prompt: "核对", Model: gatewayKey})); err != nil {
+		t.Fatalf("DSH 一次性请求：%v", err)
+	}
+	var dshRequest wire.RemoteAgentRequest
+	if n := decodeSent(dsc, wire.TypeRemoteAgentRequest, &dshRequest); n != 1 || dshRequest.Model != gatewayArr {
+		t.Fatalf("新 daemon 的 DSH 一次性请求也应带原生数组串 %s：%d %+v", gatewayArr, n, dshRequest)
+	}
+	dsc.modelKeyCap = false
 	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{SessionID: sid, MachineID: ds, Agent: "deepseek", Vendor: "deepseek-harness", Workspace: "~/work", Transport: wire.SessionTransportACP,
 		RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: time.Now(), Model: flashKey, Choices: &wire.RuntimeChoices{Models: []wire.RuntimeChoice{{Value: flashKey, Provider: "deepseek-official"}, {Value: gatewayKey, Provider: "gateway"}}}}})
 	drain(dsc)
@@ -579,8 +621,33 @@ func TestOldDaemonModelKeysInAndNativeOut(t *testing.T) {
 	if request, err := send("openai/not-listed"); err == nil || err.Error() != errSwitchModelNotListed || request.Model != "" {
 		t.Fatalf("目录里没有的键不该发给旧 daemon：%+v %v", request, err)
 	}
+	if headlessAuditErrorCode(errors.New(errSwitchModelNotListed)) != errSwitchModelNotListed {
+		t.Fatal("无人值守工单的审计错误码应认得 model_not_listed")
+	}
 	cxc.modelKeyCap = true
 	if request, err := send("openai/gpt-5.5"); err != nil || request.Model != "openai/gpt-5.5" {
 		t.Fatalf("声明了 model.key.v1 的 daemon 应原样收到键：%+v %v", request, err)
+	}
+	// 旧 daemon 目录为空，或目录项没有 Native（只命中缓存）：退回按家规则换算，换得了就发原生值，换不了才拒。
+	for i, tc := range []struct {
+		agent, vendor, key, want string
+		models                   []string
+	}{
+		{"claude", "claude-code", "anthropic/claude-sonnet-5-5", "claude-sonnet-5-5", nil},
+		{"claude", "claude-code", "anthropic/claude-sonnet-5-5", "claude-sonnet-5-5", []string{"anthropic/claude-sonnet-5-5"}},
+		{"antigravity", "antigravity", "google/gemini-4-neon", "gemini-4-neon", nil},
+		{"deepseek", "deepseek-harness", gatewayKey, "", nil},
+	} {
+		lc := "PC-LEGACY-" + string(rune('a'+i))
+		legacy := seedOwnedMachine(app, owner, lc, "")
+		legacy.ttyModelCap = true
+		app.registry.ApplyReportedAgents(lc, []AgentInfo{{Name: tc.agent, Vendor: tc.vendor, Installed: true, Models: tc.models}}, MachineScope{})
+		drain(legacy)
+		err := app.hub.SendToDaemonChecked(lc, mustFrame(t, wire.TypeRemoteAgentRequest, wire.RemoteAgentRequest{ReqID: "g4-legacy-" + tc.agent, TargetMachineID: lc, Agent: tc.agent, Prompt: "核对", Model: tc.key}))
+		var request wire.RemoteAgentRequest
+		decodeSent(legacy, wire.TypeRemoteAgentRequest, &request)
+		if tc.want == "" && (err == nil || err.Error() != errSwitchModelNotListed || request.Model != "") || tc.want != "" && (err != nil || request.Model != tc.want) {
+			t.Fatalf("旧 daemon（目录 %v）%s 的键 %s：want %q got %+v %v", tc.models, tc.agent, tc.key, tc.want, request, err)
+		}
 	}
 }

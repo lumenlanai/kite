@@ -43,6 +43,8 @@ func LegacyModelRef(vendor, raw string, catalog []ModelOption) (ModelRef, bool) 
 			return ModelRef{}, false
 		}
 		ref = pair
+	case "antigravity":
+		ref = antigravityModelRef(raw)
 	default:
 		return ModelRef{}, false
 	}
@@ -59,6 +61,39 @@ func fixedProviderRef(provider, raw string) ModelRef {
 		return ModelRef{Model: raw}
 	}
 	return ModelRef{Provider: provider, Model: raw}
+}
+
+// ModelProviderPrefix 是接入层规则表里「取值前缀 -> 厂商」的一行（纯数据）。
+type ModelProviderPrefix struct{ Prefix, Provider string }
+
+// AntigravityProviderPrefixes 是 agy 混合清单的族表：只用来给 agy 这一份清单分厂商，查不到的厂商为空。
+// daemon 的接入层规则表与旧写法换算共用这一份数据。
+var AntigravityProviderPrefixes = []ModelProviderPrefix{
+	{Prefix: "claude-", Provider: "anthropic"},
+	{Prefix: "gemini-", Provider: "google"},
+}
+
+// antigravityModelRef 给 agy 的旧写法建引用：裸值按族表补厂商；查不到厂商的、已经带斜杠的（新写法的键）原样当键，不叠第二层。
+func antigravityModelRef(raw string) ModelRef {
+	if strings.Contains(raw, "/") {
+		return ModelRef{Model: raw}
+	}
+	for _, rule := range AntigravityProviderPrefixes {
+		if strings.HasPrefix(raw, rule.Prefix) {
+			return ModelRef{Provider: rule.Provider, Model: raw}
+		}
+	}
+	return ModelRef{Model: raw}
+}
+
+// antigravityNativeOfKey 是 antigravityModelRef 的逆：键是「族表厂商/带该族前缀的取值」时去掉厂商前缀。
+func antigravityNativeOfKey(key string) (string, bool) {
+	for _, rule := range AntigravityProviderPrefixes {
+		if rest, ok := strings.CutPrefix(key, rule.Provider+"/"); ok && strings.HasPrefix(rest, rule.Prefix) {
+			return rest, true
+		}
+	}
+	return key, false
 }
 
 // legacyDSHPair 读 DSH 旧写法 `["供应方","模型"]`。
@@ -84,7 +119,7 @@ const (
 )
 
 // LegacyNativeOfKey 是 LegacyModelRef 的逆：按家规则把规范键换回 0.50 及以前的旧写法，供降级子命令使用。
-// vendor 为空（计划节点之类行里没有智能体）时，认得出的固定厂商前缀照样去掉，别的原样。
+// vendor 为空（计划节点之类行里没有智能体）时，带斜杠的值换不了（不盲剥前缀），由调用方列入清单。
 func LegacyNativeOfKey(vendor, key string) (string, LegacyNativeStatus) {
 	strip := func(provider string) (string, LegacyNativeStatus) {
 		if native := ModelPartOf(key, provider); native != key {
@@ -102,11 +137,17 @@ func LegacyNativeOfKey(vendor, key string) (string, LegacyNativeStatus) {
 			return key, LegacyNativeSame // 数组写法本来就是原值
 		}
 		return key, LegacyNativeUnconvertible
-	case "":
-		if native, status := strip("anthropic"); status == LegacyNativeConverted {
-			return native, status
+	case "antigravity":
+		if native, ok := antigravityNativeOfKey(key); ok {
+			return native, LegacyNativeConverted
 		}
-		return strip("openai")
+		return key, LegacyNativeSame
+	case "":
+		// 行里没有智能体（计划节点之类）：不知道是哪一家的规则，带斜杠的值不盲剥前缀，交给目录；没有斜杠的本来就是原生值。
+		if strings.Contains(key, "/") {
+			return key, LegacyNativeUnconvertible
+		}
+		return key, LegacyNativeSame
 	}
 	return key, LegacyNativeSame
 }

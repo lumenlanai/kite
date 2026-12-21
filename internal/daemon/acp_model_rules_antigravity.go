@@ -15,11 +15,8 @@ import (
 // 深度、规划模型、显示名一律取自上报，不在这里写死；认不出的新取值照常进目录、原样显示。
 var acpModelRulesByVendor = map[string]*acpModelRules{
 	"antigravity": {
-		// 族表：只用来给 agy 这一份混合清单分厂商；查不到的厂商为空，不报错。
-		providers: []acpModelProviderPrefix{
-			{prefix: "claude-", provider: "anthropic"},
-			{prefix: "gemini-", provider: "google"},
-		},
+		// 族表数据在 wire（relay 的旧写法换算共用）：只用来给 agy 这一份混合清单分厂商；查不到的厂商为空，不报错。
+		providers: wire.AntigravityProviderPrefixes,
 		// 显示名形如 `Orchestrator (Neon)` -> 协作模式，规划模型显示名取括号里的 Neon。
 		groups: []acpModelGroupRule{{
 			display: regexp.MustCompile(`^Orchestrator \((.+)\)$`),

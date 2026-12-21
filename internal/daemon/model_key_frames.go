@@ -32,10 +32,10 @@ func (p *ProcSupervisor) catalogFor(agent string) []wire.ModelOption {
 }
 
 // sessionStartNative 把起会话帧里的规范键还原成原生值。ok=false 表示目录里没有这个键（调用方拒起）。
-// 自定义智能体、终端（shell）、团队通道（模型是团队目录的 route/id，不是目录键）不换。
+// 自定义智能体、终端（shell）、DSH（relay 已按它的就绪目录发原始选项串，daemon 不缓存该目录）、团队通道（模型是团队目录的 route/id，不是目录键）不换。
 func (p *ProcSupervisor) sessionStartNative(cmd wire.SessionStart) (wire.SessionStart, bool) {
 	if cmd.Model == "" || !p.modelKeysOn() || cmd.Kind == wire.SessionKindShell || strings.HasPrefix(cmd.Agent, "custom:") ||
-		p.cfg != nil && p.cfg.ContainerChannel == "team" {
+		planRunOptions(wire.VendorOf(cmd.Agent)) || p.cfg != nil && p.cfg.ContainerChannel == "team" && usesPlanKey(wire.VendorOf(cmd.Agent)) {
 		return cmd, true
 	}
 	agent := cmd.Agent
@@ -62,7 +62,7 @@ func (p *ProcSupervisor) sessionStartNativeOrReject(cmd wire.SessionStart) (wire
 
 // remoteAgentNative 同上，给无人值守（headless）请求。
 func (l *RelayLink) remoteAgentNative(req wire.RemoteAgentRequest) (wire.RemoteAgentRequest, bool) {
-	if req.Model == "" || !l.modelKeyOn() || l.cfg != nil && l.cfg.ContainerChannel == "team" && usesPlanKey(wire.VendorOf(req.Agent)) {
+	if req.Model == "" || !l.modelKeyOn() || planRunOptions(wire.VendorOf(req.Agent)) || l.cfg != nil && l.cfg.ContainerChannel == "team" && usesPlanKey(wire.VendorOf(req.Agent)) {
 		return req, true
 	}
 	agent := req.Agent

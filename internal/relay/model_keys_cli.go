@@ -199,6 +199,9 @@ func (c modelKeyCatalog) downgradeCarrier(rep *modelKeyTableReport, row string, 
 	}
 	native, status := c.legacyModelValue(carrier.MachineID, carrier.Agent, carrier.Model)
 	rep.note(status, row, carrier.Agent, carrier.Model)
+	if status == modelKeyUnconvertible {
+		return false // 换不了的条目所有字段原样不动，快照也不清
+	}
 	if status == modelKeyConverted {
 		carrier.Model, changed = native, true
 	}
@@ -222,6 +225,9 @@ func (c modelKeyCatalog) downgradePolicyJSON(rep *modelKeyTableReport, row strin
 		}
 		native, status := c.legacyModelValue("", tier.Agent, tier.Model)
 		rep.note(status, row+"/"+tier.Key, tier.Agent, tier.Model)
+		if status == modelKeyUnconvertible {
+			continue // 换不了的条目所有字段原样不动，快照也不清
+		}
 		if status == modelKeyConverted {
 			tier.Model, changed = native, true
 		}
