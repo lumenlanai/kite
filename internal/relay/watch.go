@@ -398,15 +398,6 @@ func idemWatchResult(row watchRow) map[string]any {
 	return map[string]any{"watchId": row.ID, "state": row.State, "label": row.Label, "deadlineAt": msRFC3339(row.DeadlineAt)}
 }
 
-func containsString(list []string, v string) bool {
-	for _, s := range list {
-		if s == v {
-			return true
-		}
-	}
-	return false
-}
-
 func nullIfEmpty(s string) any {
 	if s == "" {
 		return nil

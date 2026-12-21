@@ -24,7 +24,7 @@ func (a *App) reportIdleAfterHoldsCleared(ctx context.Context, owner, sid string
 		return
 	}
 	sess, ok := a.sessions.Get(sid)
-	if !ok || !sess.Running || sess.EndedAt != nil || sess.Phase != wire.PhaseReady || a.memberRecipient(sess) == "" {
+	if !ok || !sess.Running || sess.EndedAt != nil || sess.Phase != wire.PhaseReady || a.memberRecipient(nil, sess) == "" {
 		return
 	}
 	// 原轮次：最近一次一轮结束的事件必须是「后台仍在跑」那一种（等待项就是它没叫醒派发者的原因），
