@@ -794,7 +794,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 	}
 
 	// 旧数组写法的 DSH 用量：按低谷价算出 0.15 + 0.003 + 0.60 = 0.753；缓存写非零的一桶无价目。
-	// 低谷那一行还含 uC3 里新旧写法并存的两桶，逐字段相加后是另外两份：共 3 × 0.753。
+	// 低谷那一行还含 uC3 里新旧写法并存的两桶（逐字段相加后是两份）和 uD1 的增量入账（一份）：共 4 × 0.753。
 	dsh, err := call(user, map[string]any{"actionId": taskC, "groupBy": []string{"model"}})
 	if err != nil || len(dsh.Rows) != 2 {
 		t.Fatalf("dsh rows: %+v, %v", dsh.Rows, err)
@@ -804,7 +804,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		byModel[row.Group["model"]] = row
 	}
 	peak, offpeak := byModel["deepseek-official/deepseek-flash"], byModel["deepseek-official/deepseek-flash@offpeak"]
-	if offpeak.Group["model"] != "deepseek-official/deepseek-flash@offpeak" || !near(offpeak.EstimateUSD, 3*0.753) || len(offpeak.UnpricedModels) != 0 {
+	if offpeak.Group["model"] != "deepseek-official/deepseek-flash@offpeak" || !near(offpeak.EstimateUSD, 4*0.753) || len(offpeak.UnpricedModels) != 0 {
 		t.Fatalf("offpeak row %+v", offpeak)
 	}
 	if peak.Group["model"] != "deepseek-official/deepseek-flash" || peak.EstimateUSD != nil || !slices.Equal(peak.UnpricedModels, []string{"deepseek-official/deepseek-flash"}) {
