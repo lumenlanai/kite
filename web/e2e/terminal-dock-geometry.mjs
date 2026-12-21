@@ -206,7 +206,6 @@ async function verify(width, height, theme, lang) {
           await main.locator('.tt-handoff').evaluate((el, on) => el.classList.toggle('prominent', on), prominent)
           await main.hover()
           check(await overflow() <= 0, `sidebar ${w}px hover main row (prominent=${prominent}): horizontal overflow ${await overflow()}px`)
-          if (w === 222 && !prominent) await page.locator('.ac-list').screenshot({ path: path.join(out, `sidebar-${tag}.png`) })
           if (!prominent) check(same(still, await rects(page, rows)), `sidebar ${w}px hovering the main row shifts rows`)
         }
         await page.locator('.ac-list-scroll .ac-item').nth(1).hover()
