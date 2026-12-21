@@ -184,7 +184,15 @@ func testResumeRestartCompensation(t *testing.T) {
 		a, conn := newReliableResumeFixture(t)
 		conn.runCancelCap = true
 		_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
+		// 用户自己开的普通对话也带着任务编号，但没有派发关系：续接后不关原生定时工具。
+		conn.watchCap = true
+		a.sessions.mu.Lock()
+		a.sessions.sessions[resumeTestSID].DispatchedBySession, a.sessions.sessions[resumeTestSID].TaskID = "", "task-plain"
+		a.sessions.mu.Unlock()
 		resume := sendResumeFixture(t, a, conn)
+		if resume.NativeTimers != "" {
+			t.Fatalf("没有派发关系的对话续接不该关原生定时工具：%q", resume.NativeTimers)
+		}
 		admitResumeFixture(t, a, conn, 1, resume)
 		hello := wire.Hello{HasRunningSessions: true}
 		if resumable {

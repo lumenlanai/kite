@@ -50,7 +50,9 @@ type watchService struct {
 	prog  map[string]watchProgressMark     // watchId → 最近一次接受的进度
 	inbox map[string]*watchInbox           // 机器 → 有界入站队列
 	cand  map[string]map[string]bool       // 机器 → 握手时冻结的未结观察候选
-	due   *schedule.Handle
+	// wakeCur 是补投扫描的游标：投不出去的行排在前面，也不会挡住后面的。
+	wakeCur wakeCursor
+	due     *schedule.Handle
 }
 
 type watchProgressMark struct{ at int64 }
@@ -119,6 +121,12 @@ func (w *watchService) refreshProjection(sid string) {
 	defer cancel()
 	list, err := w.st.loadWatchlist(ctx, sid)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// 对话行已经没了：本实例里残留的投影一并清掉，别再被对账反复拉起。
+			w.mu.Lock()
+			delete(w.proj, sid)
+			w.mu.Unlock()
+		}
 		return
 	}
 	w.mu.Lock()
@@ -242,10 +250,6 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 		return nil, err
 	}
 	machine := sess.MachineID
-	conn, err := a.watchMachineReady(machine, &p)
-	if err != nil {
-		return nil, err
-	}
 	m, known := a.registry.Get(machine)
 	if !known {
 		return nil, errors.New("machine_offline")
@@ -283,6 +287,16 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 		stepsJSON = string(b)
 	}
 	argsHash := watchHash(p.Command, stepsJSON, p.Label, p.Shell, workdir, logPath, itoa(p.TimeoutSeconds))
+	// 同一幂等键、同一份参数的重放先于授权门：直接回原结果，不再要求（也不再消耗）单次批准。
+	if hit, herr := w.idemWatch(ctx, w.st.db, sess.ID, p.IdempotencyKey, argsHash); herr != nil {
+		return nil, watchToolError(herr)
+	} else if hit != nil {
+		return idemWatchResult(*hit), nil
+	}
+	conn, err := a.watchMachineReady(machine, &p)
+	if err != nil {
+		return nil, err
+	}
 	_, policy, allowed, scopeErr := a.remoteTargetWithinEffectiveScope(c.Owner, machine, wire.SessionKindShell, workdir, base, false, false)
 	if scopeErr != nil {
 		return nil, errors.New("request_unavailable")
@@ -306,26 +320,14 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 	var existing *watchRow
 	err = w.st.inSessionTx(ctx, sess.ID, func(tx *sql.Tx) (bool, error) {
 		cur, found := a.sessions.Get(sess.ID)
-		if !found || !cur.Running || cur.EndedAt != nil || cur.RunID != sess.RunID {
+		if !found || !cur.Running || cur.EndedAt != nil || cur.RunID != sess.RunID || sess.RunID == "" { // 没有运行号就没法核对回报归属
 			return false, errors.New("session_not_running")
 		}
-		if p.IdempotencyKey != "" {
-			var row watchRow
-			var rid string
-			if qerr := tx.QueryRowContext(ctx, `SELECT id FROM session_watches WHERE session_id=? AND idem_key=?`, sess.ID, p.IdempotencyKey).Scan(&rid); qerr == nil {
-				r, _, gerr := getWatch(ctx, tx, rid, false)
-				if gerr != nil {
-					return false, gerr
-				}
-				row = r
-				if row.ArgsHash != argsHash {
-					return false, errors.New("idempotency_conflict")
-				}
-				existing = &row
-				return false, nil
-			} else if !errors.Is(qerr, sql.ErrNoRows) {
-				return false, qerr
-			}
+		if hit, herr := w.idemWatch(ctx, tx, sess.ID, p.IdempotencyKey, argsHash); herr != nil {
+			return false, herr
+		} else if hit != nil {
+			existing = hit
+			return false, nil
 		}
 		var open, total int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_watches WHERE session_id=? AND state IN ('starting','running','paused')`, sess.ID).Scan(&open); err != nil {
@@ -355,7 +357,7 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 		return nil, watchToolError(err)
 	}
 	if existing != nil {
-		return map[string]any{"watchId": existing.ID, "state": existing.State, "label": existing.Label, "deadlineAt": msRFC3339(existing.DeadlineAt)}, nil
+		return idemWatchResult(*existing), nil
 	}
 	a.audit.Log(AuditEntry{Kind: AuditWatchStart, MachineID: machine, Actor: c.Owner, SessionID: sess.ID, Target: id, Result: "accepted", Detail: "kind=" + permissionKind + " steps=" + itoa(len(specs))})
 	w.refreshProjection(sess.ID)
@@ -368,6 +370,32 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 		return nil, err
 	}
 	return map[string]any{"watchId": id, "state": string(wire.WatchStarting), "label": label, "deadlineAt": msRFC3339(deadline)}, nil
+}
+
+// idemWatch 按 (对话, 幂等键) 找已有的观察：参数摘要一致就回原行，不一致回 idempotency_conflict；没有回 nil。
+func (w *watchService) idemWatch(ctx context.Context, q watchQuerier, sid, key, argsHash string) (*watchRow, error) {
+	if key == "" {
+		return nil, nil
+	}
+	var rid string
+	if err := q.QueryRowContext(ctx, `SELECT id FROM session_watches WHERE session_id=? AND idem_key=?`, sid, key).Scan(&rid); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	row, found, err := getWatch(ctx, q, rid, false)
+	if err != nil || !found {
+		return nil, err
+	}
+	if row.ArgsHash != argsHash {
+		return nil, errors.New("idempotency_conflict")
+	}
+	return &row, nil
+}
+
+func idemWatchResult(row watchRow) map[string]any {
+	return map[string]any{"watchId": row.ID, "state": row.State, "label": row.Label, "deadlineAt": msRFC3339(row.DeadlineAt)}
 }
 
 func containsString(list []string, v string) bool {
@@ -624,6 +652,12 @@ func (w *watchService) sendCancelFrame(machine, id, reason string) {
 	}
 }
 
+func (w *watchService) sendResumeFrame(machine, id string, step int) {
+	if f, err := wire.NewFrame(wire.TypeWatchResume, wire.WatchResume{WatchID: id, K: step}); err == nil {
+		w.a.hub.SendToDaemon(machine, f)
+	}
+}
+
 func (w *watchService) resumeWatchTool(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	var p watchArgsID
 	if jsonx.DecodeStrict(raw, &p) != nil || p.Step < 1 || p.Step > wire.WatchMaxSteps {
@@ -636,7 +670,7 @@ func (w *watchService) resumeWatchTool(ctx context.Context, c agentCredential, r
 	if !self {
 		return nil, errors.New("not_allowed")
 	}
-	changed := false
+	changed, resend := false, false
 	state := row.State
 	err = w.st.inSessionTx(ctx, row.SessionID, func(tx *sql.Tx) (bool, error) {
 		cur, found, gerr := getWatch(ctx, tx, row.ID, true)
@@ -651,15 +685,17 @@ func (w *watchService) resumeWatchTool(ctx context.Context, c agentCredential, r
 			state, changed = string(wire.WatchRunning), true
 			return true, nil
 		}
+		// 同一步重复继续：库里已是运行中而那一帧可能没送到，补发一次（daemon 对已放行的步骤忽略）。
+		resend = cur.State == string(wire.WatchRunning) && cur.StepK == p.Step
 		return false, nil
 	})
 	if err != nil {
 		return nil, watchToolError(err)
 	}
+	if changed || resend {
+		w.sendResumeFrame(row.MachineID, row.ID, p.Step)
+	}
 	if changed {
-		if f, ferr := wire.NewFrame(wire.TypeWatchResume, wire.WatchResume{WatchID: row.ID, K: p.Step}); ferr == nil {
-			w.a.hub.SendToDaemon(row.MachineID, f)
-		}
 		w.refreshProjection(row.SessionID)
 	}
 	return map[string]any{"state": state, "changed": changed}, nil
@@ -840,6 +876,8 @@ type watchOutcome struct {
 	EndedAt       int64
 	By            string // cancelled 时：member / host / user
 	NoWake        bool
+	// Only 在持有行锁时复核「这一行此刻还该不该被这样处理」：扫描先选出、再落库之间状态变了，就什么都不写。
+	Only func(watchRow) bool
 }
 
 // finish 把一条未结观察推到终态：状态、结局和「待叫醒」行在同一个事务里提交（W5）。
@@ -858,7 +896,7 @@ func (w *watchService) finish(ctx context.Context, id string, o watchOutcome) (w
 		if gerr != nil || !ok {
 			return false, gerr
 		}
-		if row.terminal() {
+		if row.terminal() || (o.Only != nil && !o.Only(row)) {
 			done = row
 			return false, nil
 		}
@@ -887,8 +925,8 @@ func (w *watchService) finish(ctx context.Context, id string, o watchOutcome) (w
 		if o.StepsResult != "" {
 			stepsRes = sql.NullString{String: o.StepsResult, Valid: true}
 		}
-		_, uerr := tx.ExecContext(ctx, `UPDATE session_watches SET state=?, reason=?, not_executed=?, exit_code=?, tail=?, tail_bytes=?, tail_truncated=?, redacted=?, log_truncated=?, steps_result=?, seq=?, started_at_ms=?, ended_at_ms=?, paused_until_ms=NULL WHERE id=?`,
-			string(o.State), o.Reason, o.NotExecuted, exit, tail, o.TailBytes, o.TailTruncated, o.Redacted, o.LogTruncated, stepsRes, seq, started, ended, id)
+		_, uerr := tx.ExecContext(ctx, `UPDATE session_watches SET state=?, reason=?, not_executed=?, exit_code=?, tail=?, tail_bytes=?, tail_truncated=?, redacted=?, log_truncated=?, steps_result=?, seq=?, started_at_ms=?, ended_at_ms=?, paused_until_ms=NULL, idem_key=IF(?, NULL, idem_key) WHERE id=?`,
+			string(o.State), o.Reason, o.NotExecuted, exit, tail, o.TailBytes, o.TailTruncated, o.Redacted, o.LogTruncated, stepsRes, seq, started, ended, o.NotExecuted, id)
 		if uerr != nil {
 			return false, uerr
 		}
@@ -909,6 +947,9 @@ func (w *watchService) finish(ctx context.Context, id string, o watchOutcome) (w
 		changed = true
 		return true, nil
 	})
+	if errors.Is(err, errWatchSessionGone) {
+		return w.finishOrphan(ctx, first, o)
+	}
 	if err != nil {
 		return watchRow{}, false, err
 	}
@@ -928,6 +969,32 @@ func (w *watchService) finish(ctx context.Context, id string, o watchOutcome) (w
 	return done, true, nil
 }
 
+// finishOrphan：对话行已经不在了（回退期间被删除之类），没有会话可锁也没有人可叫醒：只做条件更新把观察收成终态。
+func (w *watchService) finishOrphan(ctx context.Context, first watchRow, o watchOutcome) (watchRow, bool, error) {
+	if first.terminal() || (o.Only != nil && !o.Only(first)) {
+		return first, false, nil
+	}
+	ended := o.EndedAt
+	if ended == 0 {
+		ended = w.st.nowMs()
+	}
+	res, err := w.st.db.ExecContext(ctx, `UPDATE session_watches SET state=?, reason=?, not_executed=?, ended_at_ms=?, paused_until_ms=NULL, idem_key=NULL WHERE id=? AND state IN ('starting','running','paused')`,
+		string(o.State), o.Reason, o.NotExecuted, ended, first.ID)
+	if err != nil {
+		return watchRow{}, false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return first, false, nil
+	}
+	first.State, first.Reason, first.NotExecuted = string(o.State), o.Reason, o.NotExecuted
+	first.EndedAt = sql.NullInt64{Int64: ended, Valid: true}
+	w.mu.Lock()
+	delete(w.prog, first.ID)
+	w.mu.Unlock()
+	return first, true, nil
+}
+
 // onSessionEnded 是对话真正结束（resumable=false）时的收口：等待项一律结束；可恢复的结束全部保留。
 func (a *App) watchOnSessionEnded(sid string, resumable bool) {
 	w := a.watch
@@ -943,6 +1010,10 @@ func (w *watchService) endSessionHolds(sid string) {
 	type stopped struct{ machine, id string }
 	var stops []stopped
 	err := w.st.inSessionTx(ctx, sid, func(tx *sql.Tx) (bool, error) {
+		// 持行锁时复核：对话仍是已结束且不可恢复（也没被重新续接）才收口，否则什么都不做。
+		if cur, ok := w.a.sessions.Get(sid); !ok || cur.EndedAt == nil || cur.Resumable || cur.resumableUnconfirmed {
+			return false, nil
+		}
 		now := w.st.nowMs()
 		rows, qerr := tx.QueryContext(ctx, `SELECT id, machine_id FROM session_watches WHERE session_id=? AND state IN ('starting','running','paused') FOR UPDATE`, sid)
 		if qerr != nil {
@@ -984,6 +1055,11 @@ func (w *watchService) endSessionHolds(sid string) {
 		}
 		return
 	}
+	w.mu.Lock()
+	for _, s := range stops {
+		delete(w.prog, s.id)
+	}
+	w.mu.Unlock()
 	for _, s := range stops {
 		w.sendCancelFrame(s.machine, s.id, wire.WatchReasonSessionEnded)
 	}
@@ -1000,7 +1076,7 @@ func (a *App) watchFreezeCandidates(machineID string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	rows, err := w.st.db.QueryContext(ctx, `SELECT id FROM session_watches WHERE machine_id=? AND state IN ('running','paused')`, machineID)
+	rows, err := w.st.db.QueryContext(ctx, `SELECT id FROM session_watches WHERE machine_id=? AND state IN ('starting','running','paused')`, machineID)
 	if err != nil {
 		return
 	}
@@ -1149,6 +1225,12 @@ func (w *watchService) dispatchWatchStart(owner string, sess Session, base strin
 	if reCheck {
 		_, reScope, reAllowed, reErr := a.remoteTargetWithinEffectiveScope(owner, machine, wire.SessionKindShell, start.Workdir, base, false, false)
 		reCheck = reErr == nil && reAllowed && a.daemonCanEnforceWorkspacePolicy(machine, reScope)
+		// 发帧用复核后的策略；非全部放行的观察还要看机器此刻是否仍允许智能体使用终端。
+		start.WorkspacePolicy = reScope
+		if reCheck && start.PermissionKind != wire.WatchPermissionKindAllowAll {
+			scope, active, serr := a.effectiveScope(owner, machine)
+			reCheck = serr == nil && active && scope.AgentShellAllowed()
+		}
 		if cur, found := a.sessions.Get(sess.ID); !found || !cur.Running || cur.RunID != sess.RunID {
 			reCheck = false
 		}

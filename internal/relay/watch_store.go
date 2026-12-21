@@ -243,9 +243,15 @@ func insertWake(ctx context.Context, q watchQuerier, w wakeRow) error {
 	return err
 }
 
-// pendingWakes 列出 pending 的待叫醒行（补投用）。
-func (s *watchStore) pendingWakes(ctx context.Context, limit int) ([]wakeRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+wakeColumns+` FROM session_hold_wakes WHERE state='pending' ORDER BY created_at_ms LIMIT ?`, limit)
+// wakeCursor 是补投扫描的位置：按 (created_at_ms, delivery_id) 往后翻页，翻到头再回到开头。
+type wakeCursor struct {
+	At int64
+	ID string
+}
+
+// pendingWakes 列出游标之后的 pending 待叫醒行（补投用）；排在前面的行一直投不出去，也不会挡住后面的。
+func (s *watchStore) pendingWakes(ctx context.Context, limit int, after wakeCursor) ([]wakeRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+wakeColumns+` FROM session_hold_wakes WHERE state='pending' AND (created_at_ms>? OR (created_at_ms=? AND delivery_id>?)) ORDER BY created_at_ms, delivery_id LIMIT ?`, after.At, after.At, after.ID, limit)
 	if err != nil {
 		return nil, err
 	}

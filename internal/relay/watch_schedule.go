@@ -113,6 +113,7 @@ func (w *watchService) sweep(ctx context.Context) (schedule.Outcome, error) {
 		if !w.a.hub.DaemonOnline(row.MachineID) {
 			o = watchOutcome{State: wire.WatchLost, Reason: wire.WatchReasonMachineOffline}
 		}
+		o.Only = onlyExpired(now)
 		if _, changed, ferr := w.finish(ctx, id, o); ferr == nil && changed {
 			w.sendCancelFrame(row.MachineID, id, wire.WatchReasonTimeout)
 			worked++
@@ -128,7 +129,9 @@ func (w *watchService) sweep(ctx context.Context) (schedule.Outcome, error) {
 		if gerr != nil || !found {
 			continue
 		}
-		if _, changed, ferr := w.finish(ctx, id, watchOutcome{State: wire.WatchStartUnconfirmed, Reason: wire.WatchReasonStartExpired}); ferr == nil && changed {
+		o := watchOutcome{State: wire.WatchStartUnconfirmed, Reason: wire.WatchReasonStartExpired,
+			Only: onlyStarting(now)}
+		if _, changed, ferr := w.finish(ctx, id, o); ferr == nil && changed {
 			w.sendCancelFrame(row.MachineID, id, wire.WatchReasonStartExpired)
 			worked++
 		}
@@ -143,7 +146,8 @@ func (w *watchService) sweep(ctx context.Context) (schedule.Outcome, error) {
 		if gerr != nil || !found {
 			continue
 		}
-		if _, changed, ferr := w.finish(ctx, id, watchOutcome{State: wire.WatchCancelled, Reason: wire.WatchReasonPauseTimeout}); ferr == nil && changed {
+		o := watchOutcome{State: wire.WatchCancelled, Reason: wire.WatchReasonPauseTimeout, Only: onlyPaused(row.StepK, now)}
+		if _, changed, ferr := w.finish(ctx, id, o); ferr == nil && changed {
 			w.sendCancelFrame(row.MachineID, id, wire.WatchReasonPauseTimeout)
 			worked++
 		}
@@ -162,6 +166,21 @@ func (w *watchService) sweep(ctx context.Context) (schedule.Outcome, error) {
 		return schedule.Worked, ctx.Err()
 	}
 	return schedule.Idle, ctx.Err()
+}
+
+// 扫描先选出、再落库之间，那一行可能已经确认、恢复或进入下一步：落库时在行锁里按这三个条件复核，不符就不动。
+func onlyExpired(now int64) func(watchRow) bool {
+	return func(r watchRow) bool { return r.DeadlineAt < now-watchDeadlineGraceMs }
+}
+
+func onlyStarting(now int64) func(watchRow) bool {
+	return func(r watchRow) bool { return r.State == string(wire.WatchStarting) && r.NotAfter < now }
+}
+
+func onlyPaused(step int, now int64) func(watchRow) bool {
+	return func(r watchRow) bool {
+		return r.State == string(wire.WatchPaused) && r.StepK == step && r.PausedUntil.Valid && r.PausedUntil.Int64 < now
+	}
 }
 
 // fireTimer 触发一个到点的定时器：计数、下次时刻和这次的待叫醒行在同一个事务里；CAS 条件含当前次数和
@@ -187,8 +206,8 @@ func (w *watchService) fireTimerRow(ctx context.Context, t timerRow) bool {
 	}
 	var wake *wakeRow
 	err := w.st.inSessionTx(ctx, t.SessionID, func(tx *sql.Tx) (bool, error) {
-		res, uerr := tx.ExecContext(ctx, `UPDATE session_timers SET fired=?, next_at_ms=?, state=?, ended_at_ms=? WHERE id=? AND state='active' AND fired=? AND next_at_ms=?`,
-			k, next, state, ended, t.ID, t.Fired, t.NextAt)
+		res, uerr := tx.ExecContext(ctx, `UPDATE session_timers SET fired=?, next_at_ms=?, state=?, ended_at_ms=? WHERE id=? AND state='active' AND fired=? AND next_at_ms=? AND next_at_ms<=?`,
+			k, next, state, ended, t.ID, t.Fired, t.NextAt, now)
 		if uerr != nil {
 			return false, uerr
 		}
@@ -217,10 +236,22 @@ func (w *watchService) fireTimerRow(ctx context.Context, t timerRow) bool {
 
 // redeliver 补投还没送达的待叫醒行：relay 重启、对话暂时不可用、送达接口出错之后都靠它接上。
 func (w *watchService) redeliver(ctx context.Context) (schedule.Outcome, error) {
-	wakes, err := w.st.pendingWakes(ctx, watchRedeliverBatch)
+	w.mu.Lock()
+	after := w.wakeCur
+	w.mu.Unlock()
+	wakes, err := w.st.pendingWakes(ctx, watchRedeliverBatch, after)
 	if err != nil {
 		return schedule.Failed, err
 	}
+	// 这一页翻完就推进游标；翻到头（不满一页）回到开头，下一轮从最早的重新来。
+	next := wakeCursor{}
+	if len(wakes) >= watchRedeliverBatch {
+		last := wakes[len(wakes)-1]
+		next = wakeCursor{At: last.CreatedAt, ID: last.DeliveryID}
+	}
+	w.mu.Lock()
+	w.wakeCur = next
+	w.mu.Unlock()
 	cut := w.st.now().Add(-watchRedeliverAfter).UnixMilli()
 	n := 0
 	for _, wk := range wakes {

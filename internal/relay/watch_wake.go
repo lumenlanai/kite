@@ -204,8 +204,20 @@ func (w *watchService) deliverWake(ctx context.Context, wk wakeRow) {
 		return
 	}
 	sess, ok := a.sessions.Get(wk.SessionID)
-	if !ok || (sess.EndedAt != nil && !sess.Resumable) {
+	if !ok {
 		w.settleWakeAfter(ctx, wk, wakeSkipped)
+		return
+	}
+	if sess.EndedAt != nil && !sess.Resumable {
+		// relay 重启后回填的「不可恢复」只是暂时的：所属电脑重连对账之前保持待投，对账确认后才结案。
+		if a.sessions.ResumableUnconfirmed(wk.SessionID) {
+			return
+		}
+		w.settleWakeAfter(ctx, wk, wakeSkipped)
+		return
+	}
+	// 归属查询出错（不是「确实没有」）不能当成对话不存在而结案。
+	if _, verr := a.machineVisibleToChecked(wk.Owner, sess.MachineID); verr != nil {
 		return
 	}
 	_, err := a.queueSessionDelivery(ctx, wk.Owner, wk.SessionID, wk.DeliveryID, wk.Text, "system", nil, deliveryOpts{WhenBusy: "queue", OnQuestion: "wait"})
@@ -224,6 +236,14 @@ func (w *watchService) deliverWake(ctx context.Context, wk wakeRow) {
 
 // settleWakeAfter 结案后：定时器用完且最后一次已投递、或叫醒因对话结束而跳过时，检查是否清空了最后一个等待项。
 func (w *watchService) settleWakeAfter(ctx context.Context, wk wakeRow, state string) {
+	// 定时器最后一次叫醒送达之后，先把耗尽的兜底通知写下来，写成功了才结案；写不下就保持待投，下一轮补投再写。
+	if state == wakeHandled && wk.Kind == watchWakeKindTimer {
+		if t, found, gerr := getTimer(ctx, w.st.db, wk.RefID, false); gerr == nil && found && t.State == timerDone && wk.DeliveryID == "timer:"+t.ID+":"+itoa(t.MaxWakes) {
+			if eerr := w.a.emitTimerExhausted(ctx, t.Owner, t.SessionID, t.ID, t.Note, t.MaxWakes); eerr != nil {
+				return
+			}
+		}
+	}
 	changed, err := w.st.settleWake(ctx, wk, state)
 	if err != nil || !changed {
 		return
@@ -238,14 +258,11 @@ func (w *watchService) settleWakeAfter(ctx context.Context, wk wakeRow, state st
 	}
 }
 
-// timerWakeSettled：定时器最后一次触发的叫醒投递完，向派发者发兜底通知，并检查是否清空了最后一个等待项。
+// timerWakeSettled：定时器的叫醒结案之后，检查是否清空了最后一个等待项。
 func (w *watchService) timerWakeSettled(ctx context.Context, wk wakeRow, state string) {
 	t, found, err := getTimer(ctx, w.st.db, wk.RefID, false)
 	if err != nil || !found {
 		return
-	}
-	if t.State == timerDone && state == wakeHandled && wk.DeliveryID == "timer:"+t.ID+":"+itoa(t.MaxWakes) {
-		w.a.emitTimerExhausted(ctx, t.Owner, t.SessionID, t.Note, t.MaxWakes)
 	}
 	w.clearedCheck(t.Owner, t.SessionID)
 }

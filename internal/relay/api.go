@@ -970,7 +970,7 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 		resumeRunID = "" // a legacy lifecycle never carries a runId (R1)
 	}
 	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode, Purpose: purpose}
-	if sess.DispatchedBySession != "" || sess.DispatchedByCredential != "" || sess.TaskID != "" {
+	if sess.DispatchedBySession != "" || sess.DispatchedByCredential != "" {
 		resume.NativeTimers = a.nativeTimersFor(sess.MachineID)
 	}
 	if p, ok := installedOperation[ext.SessionAppProvider](a.plugins); ok {

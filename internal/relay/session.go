@@ -35,16 +35,18 @@ type Session struct {
 	BackgroundShells int                    `json:"backgroundShells,omitempty"`
 	SyncState        string                 `json:"syncState,omitempty"`
 	syncObservedAtMs int64
-	ID               string                 `json:"id"`
-	MachineID        string                 `json:"machineId"`
-	ServerID         string                 `json:"serverId,omitempty"`
-	Target           *wire.TerminalTarget   `json:"target,omitempty"`
-	LastCommand      *wire.LastCommand      `json:"lastCommand,omitempty"` // live terminal metadata; never persisted
-	Operator         string                 `json:"operator,omitempty"`
-	Phase            wire.SessionPhaseValue `json:"phase"`
-	RunID            string                 `json:"runId,omitempty"`
-	PhaseLegacy      bool                   `json:"-"`
-	PhaseGeneration  string                 `json:"generation,omitempty"`
+	// resumableUnconfirmed：relay 重启后回填的已结束会话，可恢复标注还没经所属电脑重连对账确认。
+	resumableUnconfirmed bool
+	ID                   string                 `json:"id"`
+	MachineID            string                 `json:"machineId"`
+	ServerID             string                 `json:"serverId,omitempty"`
+	Target               *wire.TerminalTarget   `json:"target,omitempty"`
+	LastCommand          *wire.LastCommand      `json:"lastCommand,omitempty"` // live terminal metadata; never persisted
+	Operator             string                 `json:"operator,omitempty"`
+	Phase                wire.SessionPhaseValue `json:"phase"`
+	RunID                string                 `json:"runId,omitempty"`
+	PhaseLegacy          bool                   `json:"-"`
+	PhaseGeneration      string                 `json:"generation,omitempty"`
 	// StartRequestID 是开这个对话的请求编号（relay 热状态：十分钟后不再带，重启后不复活）。
 	// 名字以网页 wire/view.ts 的 session.startRequestId 为准。
 	StartRequestID   string    `json:"startRequestId,omitempty"`
@@ -1060,6 +1062,7 @@ func (s *SessionStore) Hydrate() error {
 		// MySQL repo 无该列本就回 false；内存 repo 的结构体快照可能带着结束后写穿（改名/快照）时的陈旧 true——
 		// 重启空窗内一律回落「不可恢复」（零冒充，G1），等 ReconcileResumable 重建。
 		cp.Resumable = false
+		cp.resumableUnconfirmed = cp.EndedAt != nil
 		cp.PhaseAt = s.now().UnixMilli() // 阶段时刻不持久化：装入时刻即「此刻之前的任何帧都更旧」
 		s.sessions[cp.ID] = &cp
 		s.hydrated[cp.ID] = struct{}{} // 标记跨重启幸存，供可见性 fail-close 区分
@@ -1697,6 +1700,7 @@ func (s *SessionStore) doneDurableLocked(sessionID, code string, resumable bool)
 		current.Blocked, current.BlockedTool = snap.Blocked, snap.BlockedTool
 		current.Code = snap.Code
 		current.Resumable = snap.Resumable
+		current.resumableUnconfirmed = false
 		if transitioned {
 			current.UpdatedAt = snap.UpdatedAt
 		}
@@ -1706,7 +1710,8 @@ func (s *SessionStore) doneDurableLocked(sessionID, code string, resumable bool)
 		s.trackRunTransition(sessionID, code, sessionRunStateEnded)
 	}
 	saNotifySessionSA(s, sessionID)
-	if (transitioned || refined) && s.endHook != nil {
+	// 合成的结束（重连对账、电脑离线等）只是暂定：不在这里收口等待项，等最终确认不可恢复时再收口。
+	if (transitioned || refined) && s.endHook != nil && !syntheticSessionEndCode(snap.Code) {
 		s.endHook(sessionID, resumable)
 	}
 	return transitioned, refined, nil
@@ -1723,44 +1728,12 @@ func (s *SessionStore) SetResumable(sessionID string, resumable bool) {
 	if !ok || sess.EndedAt == nil {
 		return
 	}
-	was := sess.Resumable
+	was := sess.Resumable || sess.resumableUnconfirmed
 	sess.Resumable = resumable
+	sess.resumableUnconfirmed = false
 	if was && !resumable && s.endHook != nil {
 		s.endHook(sessionID, false)
 	}
-}
-
-// ReconcileResumable 按 daemon 重连 hello 的 ResumableSessions 集重置某机会话的可恢复标注：
-// 集内且已结束 → Resumable=true；该机其余已结束会话 → false（daemon 权威——不在集里即不可恢复，防旧标注残留）。
-// 旧 daemon 不报（ids=nil 且 report=false）→ 一律不动（零回归）。report=true 显式区分「报了空集」vs「没报」。
-// 返回是否改动了任一标注（调用方据此并入 broadcastFleet 判断）。
-//
-// ⚠ 调用时序：必须在 reconcileDaemonSessions 的终态化步骤（⓪ EndedSessions Done /
-// ① ghost 收口 / ② suspended 复活或收尸）**之后**调——「会话在 daemon 离线期间终结、session.done(Resumable)
-// 丢帧」场景下，hello.ResumableSessions 带着该 sid 时 relay 侧可能仍 Suspended（EndedAt==nil），先调会因
-// 「未结束」跳过标注；等 ①/② 落完终态再标，可恢复标注才不丢。
-func (s *SessionStore) ReconcileResumable(machineID string, ids []string, report bool) bool {
-	if !report {
-		return false
-	}
-	set := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		set[id] = true
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	changed := false
-	for id, sess := range s.sessions {
-		if sess.MachineID != machineID || sess.EndedAt == nil {
-			continue
-		}
-		want := set[id]
-		if sess.Resumable != want {
-			sess.Resumable = want
-			changed = true
-		}
-	}
-	return changed
 }
 
 // Reopen starts a new lifecycle for an ended session. legacy is decided by the caller
@@ -1899,6 +1872,7 @@ func (s *SessionStore) DoneIfSuspendedDurable(sessionID, code string) (bool, err
 		current.BackgroundShells = 0
 		current.Blocked, current.BlockedTool = snap.Blocked, snap.BlockedTool
 		current.Resumable = snap.Resumable
+		current.resumableUnconfirmed = false
 		current.Code = snap.Code
 	}
 	s.mu.Unlock()

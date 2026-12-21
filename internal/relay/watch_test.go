@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,39 @@ func (r *watchRig) insertRunning(t *testing.T, id, runID string, deadline time.D
 	}
 }
 
+// startViaTool 走真实的工具入口受理一条观察；watch.start 取自假 daemon 实际收到的那一帧，后续回报都按它给的编号和运行号发。
+func (r *watchRig) startViaTool(t *testing.T, key string) (wire.WatchStart, json.RawMessage) {
+	t.Helper()
+	r.dc.watchCap, r.dc.watchShells = true, []string{"bash", "sh"}
+	r.setMode("bypassPermissions")
+	drain(r.dc)
+	raw, _ := json.Marshal(map[string]any{"command": "make test", "label": "构建", "idempotencyKey": key})
+	out, err := r.app.agentToolCall(r.ctx, localSessionAgent(watchRigOwner, r.sid), sessiontools.StartWatch, raw)
+	m, _ := out.(map[string]any)
+	if err != nil || m["watchId"] == nil {
+		t.Fatalf("受理失败：%v %v", out, err)
+	}
+	for _, f := range collectDaemonFrames(r.dc) {
+		var start wire.WatchStart
+		if f.Type == wire.TypeWatchStart && f.Decode(&start) == nil && start.WatchID == m["watchId"] {
+			return start, raw
+		}
+	}
+	t.Fatal("假 daemon 没收到 watch.start")
+	return wire.WatchStart{}, nil
+}
+
+// setMode 改内存里对话的权限档；没有运行号的对话补一个（受理要求有运行号）。
+func (r *watchRig) setMode(mode string) {
+	r.app.sessions.mu.Lock()
+	defer r.app.sessions.mu.Unlock()
+	s := r.app.sessions.sessions[r.sid]
+	s.PermissionMode = mode
+	if s.RunID == "" {
+		s.RunID = "run-tool"
+	}
+}
+
 func (r *watchRig) row(t *testing.T, id string) watchRow {
 	t.Helper()
 	row, found, err := getWatch(r.ctx, r.db, id, false)
@@ -132,7 +166,9 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 		wantText  []string
 	}{
 		{"退出码 0 算成功", func(t *testing.T, r *watchRig, id string) {
-			r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: id, RunID: "run-1", Seq: 2, State: wire.WatchSucceeded, ExitCode: intp(0), Tail: "ok\nall green\n"})
+			rid := r.row(t, id).RunID
+			r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: id, RunID: rid, Seq: 1, State: wire.WatchRunning})
+			r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: id, RunID: rid, Seq: 2, State: wire.WatchSucceeded, ExitCode: intp(0), Tail: "ok\nall green\n"})
 		}, wire.WatchSucceeded, "", true, []string{"构建", "成功", "退出码 0", "all green"}},
 		{"非零退出码算失败并带尾部", func(t *testing.T, r *watchRig, id string) {
 			r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: id, RunID: "run-1", Seq: 2, State: wire.WatchFailed, Reason: wire.WatchReasonExitNonzero, ExitCode: intp(2), Tail: "FAIL TestX\n"})
@@ -175,7 +211,19 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWatchRig(t, "s-watch-out-"+string(rune('a'+i)))
 			id := newWatchID("w_")
-			r.insertRunning(t, id, "run-1", time.Minute)
+			if i == 0 { // 第一行：编号来自真实工具入口的受理，回报按假 daemon 收到的 watch.start 发
+				start, raw := r.startViaTool(t, "k-"+r.sid)
+				id = start.WatchID
+				// 同一幂等键重放：先于授权门，回原观察、不再下发 watch.start；档位降到需要批准也一样。
+				r.setMode("default")
+				drain(r.dc)
+				again, err := r.app.agentToolCall(r.ctx, localSessionAgent(watchRigOwner, r.sid), sessiontools.StartWatch, raw)
+				if m, _ := again.(map[string]any); err != nil || m["watchId"] != id || len(collectDaemonFrames(r.dc)) != 0 {
+					t.Fatalf("幂等重放应回原观察且不再下发：%v %v", again, err)
+				}
+			} else {
+				r.insertRunning(t, id, "run-1", time.Minute)
+			}
 			if !r.app.hasHolds(r.sid) {
 				t.Fatal("运行中的观察应当算等待项")
 			}
@@ -218,7 +266,7 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 			}
 			// 迟到的运行态回报：结局不变，只回一条停止指令和确认。
 			drain(r.dc)
-			r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: id, RunID: "run-1", Seq: 9, State: wire.WatchRunning})
+			r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: id, RunID: got.RunID, Seq: 9, State: wire.WatchRunning})
 			if after := r.row(t, id); after.State != got.State || after.Reason != got.Reason {
 				t.Fatalf("迟到的运行态回报改了结局：%s/%s", after.State, after.Reason)
 			}
@@ -231,6 +279,75 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 			}
 		})
 	}
+	t.Run("对话结束与补投", func(t *testing.T) {
+		r := newWatchRig(t, "s-watch-end")
+		r.app.sessions.endHook = r.app.watchOnSessionEnded
+		const stuck = "s-watch-stuck"
+		seedTUISession(t, r.app, "M1", stuck, "claude-code")
+		t.Cleanup(func() { _, _ = r.db.Exec(`DELETE FROM session_hold_wakes WHERE session_id=?`, stuck) })
+		mark := func(sid string, resumable, unconfirmed bool) { // 模拟 relay 重启后回填的已结束对话
+			r.app.sessions.mu.Lock()
+			defer r.app.sessions.mu.Unlock()
+			at := r.now
+			s := r.app.sessions.sessions[sid]
+			s.EndedAt, s.Resumable, s.resumableUnconfirmed = &at, resumable, unconfirmed
+		}
+		insertWakeRow := func(sid, id string, at int64) {
+			if _, err := r.db.Exec(`INSERT INTO session_hold_wakes(owner,session_id,delivery_id,kind,ref_id,text,state,created_at_ms) VALUES(?,?,?,'timer','x','补投正文','pending',?)`, watchRigOwner, sid, id, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		old := r.now.UnixMilli() - 7200000
+		for i := 0; i < watchRedeliverBatch; i++ { // 前一整页都属于尚未恢复的对话
+			insertWakeRow(stuck, "stuck:"+itoa(1000+i), old+int64(i))
+		}
+		insertWakeRow(r.sid, "timer:late:1", old+3600000) // 第 101 条：属于正常在跑的对话
+		mark(stuck, false, true)
+		stuckPending := func() (n int) {
+			_ = r.db.QueryRow(`SELECT COUNT(*) FROM session_hold_wakes WHERE session_id=? AND state='pending'`, stuck).Scan(&n)
+			return n
+		}
+		if _, err := r.w.redeliver(r.ctx); err != nil || stuckPending() != watchRedeliverBatch || r.delivered(t, "timer:late:1") {
+			t.Fatalf("重启后电脑还没重连对账，「不可恢复」只是暂时的，不能结案：pending=%d err=%v", stuckPending(), err)
+		}
+		if _, err := r.w.redeliver(r.ctx); err != nil || !r.delivered(t, "timer:late:1") {
+			t.Fatalf("前面卡住的行不能挡住后面的补投：%v", err)
+		}
+		r.app.sessions.ReconcileResumable("M1", nil, true) // 电脑重连对账：确认不是可恢复
+		if _, err := r.w.redeliver(r.ctx); err != nil || stuckPending() != 0 {
+			t.Fatalf("对账确认不可恢复之后才结案：pending=%d err=%v", stuckPending(), err)
+		}
+		// 对话的结束：重连对账的暂定结束不收口；之后权威清单确认不可恢复才收口。
+		wid, tid := newWatchID("w_"), newWatchID("tm_")
+		r.insertRunning(t, wid, "run-1", time.Hour)
+		if _, err := r.db.Exec(`INSERT INTO session_timers(id,owner,session_id,note,delay_s,every_s,max_wakes,fired,next_at_ms,state,end_reason,args_hash,created_at_ms) VALUES(?,?,?,'回来看看',60,300,3,0,?,'active','','h',?)`, tid, watchRigOwner, r.sid, r.now.UnixMilli()+3600000, r.now.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		insertWakeRow(r.sid, "watch:held", old)
+		open := func() (n int) {
+			_ = r.db.QueryRow(`SELECT (SELECT COUNT(*) FROM session_watches WHERE session_id=? AND state IN ('starting','running','paused')) + (SELECT COUNT(*) FROM session_timers WHERE session_id=? AND state='active') + (SELECT COUNT(*) FROM session_hold_wakes WHERE session_id=? AND state='pending')`, r.sid, r.sid, r.sid).Scan(&n)
+			return n
+		}
+		if _, _, err := r.app.sessions.DoneDurable(r.sid, reconcileAbsentCode, false); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond) // 收口在后台跑：给足时间，错收了才看得出来
+		if open() != 3 {
+			t.Fatalf("重连对账给的暂定结束不该收掉等待项：%d", open())
+		}
+		r.app.sessions.ReconcileResumable("M1", []string{r.sid}, true) // 对账：可恢复
+		time.Sleep(300 * time.Millisecond)
+		if open() != 3 {
+			t.Fatalf("可恢复的结束保留等待项：%d", open())
+		}
+		r.app.sessions.ReconcileResumable("M1", nil, true) // 下一次权威清单：它不在了
+		for i := 0; i < 100 && open() != 0; i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if open() != 0 {
+			t.Fatalf("确认不可恢复之后要收口：%d", open())
+		}
+	})
 }
 
 // 定时器：每个对话最多 2 个、次数封顶 6；到点只触发一次（重复扫描不重复叫醒）、最后一次用完即停，
@@ -303,6 +420,26 @@ func TestTimerWakesAreBounded(t *testing.T) {
 	if m, _ := out.(map[string]any); err != nil || m["changed"] != false || m["state"] != timerDone {
 		t.Fatalf("取消已结束的定时器应当 changed=false：%v %v", out, err)
 	}
+	// 同一对话里说明和次数都相同的两只定时器，用完的兜底通知各记各的。
+	if _, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 3, "everySeconds": 300, "note": "回来看看构建"}); err != nil {
+		t.Fatal(err)
+	}
+	for k := 1; k <= 3; k++ {
+		r.now = r.now.Add(10 * time.Minute)
+		if _, err := r.w.sweep(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exhausted := 0
+	evs, _ := r.app.agentEvents.ListAgentEvents(r.ctx, watchRigOwner, 0, 200)
+	for _, e := range evs {
+		if e.Kind == sessiontools.EventSessionTimerExhausted {
+			exhausted++
+		}
+	}
+	if exhausted != 2 {
+		t.Fatalf("两只说明、次数相同的定时器用完，派发者应收到两条通知：%d", exhausted)
+	}
 	timerState := func(id string) (s string) {
 		_ = r.db.QueryRow(`SELECT state FROM session_timers WHERE id=?`, id).Scan(&s)
 		return s
@@ -346,6 +483,22 @@ func TestTimerWakesAreBounded(t *testing.T) {
 	if timerState(secondID) != timerActive || firedOf(lid) != 2 {
 		t.Fatalf("可恢复的结束不该收掉定时器，也不该清掉已用次数：fired=%d", firedOf(lid))
 	}
+	endSession := func(ended bool) { // 对话是否已经结束（收口钩子在持行锁时会复核）
+		r.app.sessions.mu.Lock()
+		defer r.app.sessions.mu.Unlock()
+		sess := r.app.sessions.sessions[r.sid]
+		if at := r.now; ended {
+			sess.EndedAt = &at
+		} else {
+			sess.EndedAt = nil
+		}
+	}
+	r.app.watchOnSessionEnded(r.sid, false) // 对话其实还在跑：复核不通过，什么都不动
+	time.Sleep(300 * time.Millisecond)
+	if timerState(secondID) != timerActive {
+		t.Fatal("对话没有结束，收口钩子不该动任何等待项")
+	}
+	endSession(true)
 	r.app.watchOnSessionEnded(r.sid, false)
 	for i := 0; i < 100 && timerState(secondID) != "ended"; i++ {
 		time.Sleep(50 * time.Millisecond)
@@ -353,6 +506,7 @@ func TestTimerWakesAreBounded(t *testing.T) {
 	if timerState(secondID) != "ended" {
 		t.Fatal("真正结束要收掉定时器")
 	}
+	endSession(false)
 	// 读到之后被取消的定时器，按旧行去触发会落空，不会越过取消再响。
 	third, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "第三个"})
 	if err != nil {
@@ -362,6 +516,17 @@ func TestTimerWakesAreBounded(t *testing.T) {
 	raw, _ = json.Marshal(map[string]any{"timerId": stale.ID})
 	if _, err := r.app.agentToolCall(r.ctx, caller, sessiontools.CancelTimer, raw); err != nil || r.w.fireTimerRow(r.ctx, stale) {
 		t.Fatalf("取消之后不该再触发：%v", err)
+	}
+	// 两个调度者先后选中同一只：第一个提交之后，第二个重新读到的已是下一次的时刻，不能把下一次也提前消耗掉。
+	dbl, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 2, "everySeconds": 300, "note": "交接"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.now = r.now.Add(2 * time.Minute)
+	picked, _, _ := getTimer(r.ctx, r.db, dbl["timerId"].(string), false)
+	reread := func() timerRow { t2, _, _ := getTimer(r.ctx, r.db, picked.ID, false); return t2 }
+	if !r.w.fireTimerRow(r.ctx, picked) || r.w.fireTimerRow(r.ctx, reread()) || firedOf(picked.ID) != 1 {
+		t.Fatalf("只该触发一次：fired=%d", firedOf(picked.ID))
 	}
 	// 还没送达的待叫醒行，由补投任务按原编号送进去。
 	if _, err := r.db.Exec(`INSERT INTO session_hold_wakes(owner,session_id,delivery_id,kind,ref_id,text,state,created_at_ms) VALUES(?,?,'timer:x:1','timer','x','补投正文','pending',?)`, watchRigOwner, r.sid, r.now.UnixMilli()-3600000); err != nil {
@@ -409,6 +574,7 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	id := newWatchID("w_")
 	r.insertRunning(t, id, "run-1", time.Hour)
 	// 别的电脑、别的运行号、不存在的编号：都不改任何东西。
+	drain(r.dc)
 	for _, f := range []struct {
 		machine string
 		fr      wire.WatchStateFrame
@@ -419,6 +585,15 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 		{"M1", wire.WatchStateFrame{WatchID: id, RunID: "run-1", Seq: 2, State: wire.WatchStarting}},
 	} {
 		r.w.onState(r.ctx, f.machine, f.fr)
+	}
+	acks := 0 // 库里确定没有这一行的终态回报要回确认（daemon 才会停止重发），其余被拒的回报不回
+	for _, f := range collectDaemonFrames(r.dc) {
+		if f.Type == wire.TypeWatchAck {
+			acks++
+		}
+	}
+	if acks != 1 {
+		t.Fatalf("只有对应行已不存在的终态回报才回确认：%d", acks)
 	}
 	if got := r.row(t, id); got.State != string(wire.WatchRunning) {
 		t.Fatalf("不属于这条观察的回报改了状态：%s", got.State)
@@ -542,6 +717,10 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	if got := r.row(t, huge).State; got != string(wire.WatchFailed) {
 		t.Fatalf("超限的帧应整帧丢弃，后一帧才生效：%s", got)
 	}
+	rejected := r.app.audit.Query(AuditQuery{Kind: AuditWatchReportRejected, MachineID: "M1", Limit: 100})
+	if !slices.ContainsFunc(rejected, func(e AuditEntry) bool { return e.Detail == "frame_too_large" }) {
+		t.Fatal("超限的帧要留一条审计")
+	}
 	mid := newWatchID("w_")
 	r.insertRunning(t, mid, "run-1", time.Hour)
 	r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: mid, RunID: "run-1", Seq: 2, State: wire.WatchSucceeded, ExitCode: intp(0), Tail: strings.Repeat("y", 100<<10)})
@@ -555,6 +734,76 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	var wakes int
 	if err := r.db.QueryRow(`SELECT COUNT(*) FROM session_hold_wakes WHERE session_id=? AND ref_id=?`, r.sid, huge).Scan(&wakes); err != nil || wakes != 1 {
 		t.Fatalf("同一个结局重复到达，叫醒恰好一次：%d %v", wakes, err)
+	}
+	// 检查点暂停：继续的那一帧丢了也能补；重放的旧检查点帧不把已继续的观察改回暂停；扫描与落库之间状态变了不误停。
+	rs := newWatchID("w_")
+	r.insertRunning(t, rs, "run-1", time.Hour)
+	pauseSteps, _ := json.Marshal([]wire.WatchStepSpec{{Label: "编译", Command: "make", OnSuccess: wire.WatchOnSuccessPause, OnFailure: wire.WatchOnFailureStop}, {Label: "测试", Command: "make test", OnSuccess: "continue", OnFailure: "stop"}})
+	if _, err := r.db.Exec(`UPDATE session_watches SET steps=?, step_n=2 WHERE id=?`, string(pauseSteps), rs); err != nil {
+		t.Fatal(err)
+	}
+	pauseFrame := wire.WatchStepFrame{WatchID: rs, RunID: "run-1", K: 1, State: "succeeded", ExitCode: intp(0), Action: wire.WatchOnSuccessPause, Tail: "ok"}
+	r.w.onStep(r.ctx, "M1", pauseFrame)
+	stalePause := onlyPaused(1, r.now.UnixMilli()+2*3600000) // 暂停到期的那次扫描选出它之后
+	if r.row(t, rs).State != string(wire.WatchPaused) || !stalePause(r.row(t, rs)) {
+		t.Fatalf("到第 1 步的暂停点应当暂停：%s", r.row(t, rs).State)
+	}
+	rawResume, _ := json.Marshal(map[string]any{"watchId": rs, "step": 1})
+	drain(r.dc)
+	for _, wantChanged := range []bool{true, false} { // 第二次是同一步的幂等重试：库里已是运行中，那一帧照样补发
+		out, err := r.w.resumeWatchTool(r.ctx, caller, rawResume)
+		sent := 0
+		for _, f := range collectDaemonFrames(r.dc) {
+			if f.Type == wire.TypeWatchResume {
+				sent++
+			}
+		}
+		if m, _ := out.(map[string]any); err != nil || m["changed"] != wantChanged || sent != 1 {
+			t.Fatalf("继续第 1 步应当每次都发出 watch.resume：%v %v sent=%d", out, err, sent)
+		}
+	}
+	r.w.onStep(r.ctx, "M1", pauseFrame)
+	if _, changed, err := r.w.finish(r.ctx, rs, watchOutcome{State: wire.WatchCancelled, Reason: wire.WatchReasonPauseTimeout, Only: stalePause}); err != nil || changed || r.row(t, rs).State != string(wire.WatchRunning) {
+		t.Fatalf("重放的旧检查点帧和旧的暂停到期都不能把已继续的观察停掉：%v %v %s", changed, err, r.row(t, rs).State)
+	}
+	// 重连快照：库里运行中而 daemon 停在暂停点 → 补发继续；库里启动中而 daemon 已在跑 → 推进到运行中，快照里没有的才判中断。
+	snap := wire.WatchSnapshot{BootID: "b1", Items: []wire.WatchSnapshotItem{{WatchID: rs, RunID: "run-1", State: wire.WatchPaused}}}
+	r.w.onSnapshot(r.ctx, "M1", snap)
+	if frames := collectDaemonFrames(r.dc); len(frames) != 1 || frames[0].Type != wire.TypeWatchResume {
+		t.Fatalf("快照说停在暂停点而库里已继续：要补发 watch.resume：%d 帧", len(frames))
+	}
+	st1, st2 := newWatchID("w_"), newWatchID("w_")
+	for _, sid := range []string{st1, st2} {
+		r.insertRunning(t, sid, "run-1", time.Hour)
+		if _, err := r.db.Exec(`UPDATE session_watches SET state='starting', started_at_ms=NULL WHERE id=?`, sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.app.watchFreezeCandidates("M1")
+	r.w.onSnapshot(r.ctx, "M1", wire.WatchSnapshot{BootID: "b2", Items: []wire.WatchSnapshotItem{{WatchID: st1, RunID: "run-1", State: wire.WatchRunning}, {WatchID: rs, RunID: "run-1", State: wire.WatchRunning}}})
+	if a, b := r.row(t, st1).State, r.row(t, st2).State; a != string(wire.WatchRunning) || b != string(wire.WatchInterrupted) {
+		t.Fatalf("快照里在跑的「启动中」推进到运行中，没有的判中断：%s %s", a, b)
+	}
+	if _, changed, err := r.w.finish(r.ctx, rs, watchOutcome{State: wire.WatchStartUnconfirmed, Reason: wire.WatchReasonStartExpired, Only: onlyStarting(r.now.UnixMilli() + 3600000)}); err != nil || changed {
+		t.Fatalf("扫描选出之后已经在运行的观察不能再判成启动未确认：%v %v", changed, err)
+	}
+	// 没有执行的观察释放幂等键；对话行已经删除的观察也能收成终态。
+	idm := newWatchID("w_")
+	r.insertRunning(t, idm, "run-1", time.Hour)
+	if _, err := r.db.Exec(`UPDATE session_watches SET idem_key='k-nx' WHERE id=?`, idm); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.w.finish(r.ctx, idm, watchOutcome{State: wire.WatchFailed, Reason: wire.WatchReasonMachineOffline, NotExecuted: true, NoWake: true}); err != nil || r.row(t, idm).IdemKey.Valid {
+		t.Fatalf("确认没有执行的观察要放掉幂等键，重试才能重新发起：%v", err)
+	}
+	orphan := newWatchID("w_")
+	if _, err := r.db.Exec(`INSERT INTO session_watches(id,owner,session_id,run_id,machine_id,label,command,shell,workdir,state,created_at_ms,started_at_ms,deadline_at_ms,not_after_ms,permission_kind)
+		VALUES(?,?,'s-watch-gone','run-1','M1','孤行','make','auto','~/work','running',1,1,2,3,'allow_all')`, orphan, watchRigOwner); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = r.db.Exec(`DELETE FROM session_watches WHERE id=?`, orphan) })
+	if _, changed, err := r.w.finish(r.ctx, orphan, watchOutcome{State: wire.WatchTimedOut, Reason: wire.WatchReasonNoResult}); err != nil || !changed || r.row(t, orphan).State != string(wire.WatchTimedOut) {
+		t.Fatalf("对话行已删除的观察要能收成终态：%v %v", changed, err)
 	}
 }
 

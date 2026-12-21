@@ -32,7 +32,11 @@ type watchInbox struct {
 // onWatchFrame 是 handleDaemonFrame 的入口：只入队，处理在按需起的 drain 里串行跑，读循环不被库阻塞。
 func (a *App) onWatchFrame(machineID string, f wire.Frame) {
 	w := a.watch
-	if w == nil || len(f.Payload) > watchFrameMaxLen {
+	if w == nil {
+		return
+	}
+	if len(f.Payload) > watchFrameMaxLen {
+		w.reject(machineID, "", "frame_too_large")
 		return
 	}
 	w.mu.Lock()
@@ -75,6 +79,7 @@ func (w *watchService) drain(machine string) {
 		if ib == nil || len(ib.q) == 0 {
 			if ib != nil {
 				ib.running = false
+				delete(w.inbox, machine)
 			}
 			w.mu.Unlock()
 			return
@@ -145,6 +150,16 @@ func (w *watchService) ownedRow(ctx context.Context, machine, id, runID string) 
 	return row, true
 }
 
+// ackIfGone：终态回报对应的行确定已经不存在（不是库出错）时回确认，daemon 才会停止无望的重发。
+func (w *watchService) ackIfGone(ctx context.Context, machine string, fr wire.WatchStateFrame) {
+	if !fr.State.IsTerminal() || !wire.ValidWatchID(fr.WatchID) {
+		return
+	}
+	if _, found, err := getWatch(ctx, w.st.db, fr.WatchID, false); err == nil && !found {
+		w.sendAck(machine, fr.WatchID, fr.Seq)
+	}
+}
+
 func (w *watchService) sendAck(machine, id string, seq int64) {
 	if f, err := wire.NewFrame(wire.TypeWatchAck, wire.WatchAck{WatchID: id, Seq: seq}); err == nil {
 		w.a.hub.SendToDaemon(machine, f)
@@ -176,12 +191,13 @@ func cleanTail(s string) (tail []byte, redacted, truncated bool) {
 }
 
 func (w *watchService) onState(ctx context.Context, machine string, fr wire.WatchStateFrame) {
-	if !fr.State.ValidFromDaemon() || fr.Seq < 0 || len(fr.Steps) > wire.WatchMaxSteps || len(fr.Reason) > 64 {
+	if !fr.State.ValidFromDaemon() || fr.Seq < 0 || len(fr.Steps) > wire.WatchMaxSteps || len(fr.Reason) > 64 || fr.RunID == "" {
 		w.reject(machine, fr.WatchID, "bad_state")
 		return
 	}
 	row, ok := w.ownedRow(ctx, machine, fr.WatchID, fr.RunID)
 	if !ok {
+		w.ackIfGone(ctx, machine, fr)
 		return
 	}
 	if row.terminal() {
@@ -272,7 +288,7 @@ func (w *watchService) onState(ctx context.Context, machine string, fr wire.Watc
 }
 
 func (w *watchService) onStep(ctx context.Context, machine string, fr wire.WatchStepFrame) {
-	if fr.K < 1 || fr.K > wire.WatchMaxSteps || (fr.Action != wire.WatchOnSuccessNotify && fr.Action != wire.WatchOnSuccessPause) || len(fr.State) > 32 || len(fr.Tail) > 4*wire.WatchStepTailMaxBytes {
+	if fr.RunID == "" || fr.K < 1 || fr.K > wire.WatchMaxSteps || (fr.Action != wire.WatchOnSuccessNotify && fr.Action != wire.WatchOnSuccessPause) || len(fr.State) > 32 || len(fr.Tail) > 4*wire.WatchStepTailMaxBytes {
 		w.reject(machine, fr.WatchID, "bad_step")
 		return
 	}
@@ -291,7 +307,7 @@ func (w *watchService) onStep(ctx context.Context, machine string, fr wire.Watch
 	var wake *wakeRow
 	err := w.st.inSessionTx(ctx, row.SessionID, func(tx *sql.Tx) (bool, error) {
 		cur, found, gerr := getWatch(ctx, tx, row.ID, true)
-		if gerr != nil || !found || cur.terminal() || fr.K > cur.StepN {
+		if gerr != nil || !found || cur.terminal() || fr.K > cur.StepN || fr.K <= cur.StepK { // 已登记过的检查点重放：不再改状态
 			return false, gerr
 		}
 		now := w.st.nowMs()
@@ -372,6 +388,27 @@ func cleanProgress(s string) string {
 	return s
 }
 
+// reconcileLiveItem 把快照里仍在跑的条目和库里的状态对齐：库里还是「启动中」而电脑已在运行，推进到运行中；
+// 库里已是运行中而电脑停在暂停点，说明继续的那一帧没送到，补发一次。
+func (w *watchService) reconcileLiveItem(ctx context.Context, machine string, row watchRow, item wire.WatchSnapshotItem) {
+	switch {
+	case item.State == wire.WatchRunning && row.State == string(wire.WatchStarting):
+		err := w.st.inSessionTx(ctx, row.SessionID, func(tx *sql.Tx) (bool, error) {
+			res, uerr := tx.ExecContext(ctx, `UPDATE session_watches SET state='running', started_at_ms=COALESCE(started_at_ms,?) WHERE id=? AND state='starting'`, w.st.nowMs(), row.ID)
+			if uerr != nil {
+				return false, uerr
+			}
+			n, _ := res.RowsAffected()
+			return n > 0, nil
+		})
+		if err == nil {
+			w.refreshProjection(row.SessionID)
+		}
+	case item.State == wire.WatchPaused && row.State == string(wire.WatchRunning) && row.StepK > 0:
+		w.sendResumeFrame(machine, row.ID, row.StepK)
+	}
+}
+
 func (w *watchService) onSnapshot(ctx context.Context, machine string, snap wire.WatchSnapshot) {
 	items := snap.Items
 	if len(items) > 256 {
@@ -388,6 +425,9 @@ func (w *watchService) onSnapshot(ctx context.Context, machine string, snap wire
 		// 关系不上的、或结局已定而 daemon 还在跑的：让 daemon 停掉。
 		if (!found || (row.MachineID == machine && row.terminal())) && !item.State.IsTerminal() {
 			w.sendCancelFrame(machine, item.WatchID, wire.WatchReasonRunChanged)
+		}
+		if found && row.MachineID == machine && row.RunID == item.RunID {
+			w.reconcileLiveItem(ctx, machine, row, item)
 		}
 	}
 	w.reconcileSnapshot(machine, wire.WatchSnapshot{BootID: snap.BootID, Items: items})

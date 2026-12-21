@@ -2,8 +2,6 @@ package relay
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"strconv"
 
 	"github.com/lumenlanai/kite/kit/textx"
@@ -60,19 +58,19 @@ func (a *App) reportIdleAfterHoldsCleared(ctx context.Context, owner, sid string
 }
 
 // emitTimerExhausted：定时器用完最后一次叫醒并已停止，通知派发者（session.timer_exhausted，dispatcher 层）。
-// 去重键由会话、说明和次数决定：同一次用完重复调用只记一条。
-func (a *App) emitTimerExhausted(ctx context.Context, owner, sid, note string, fired int) {
+// 去重键由定时器编号决定：同一只定时器重复调用只记一条，同一对话里说明和次数相同的两只定时器各记各的。
+// 写入失败原样返回，调用方据此保留最后一条叫醒待投，等下一轮补投时再写。
+func (a *App) emitTimerExhausted(ctx context.Context, owner, sid, timerID, note string, fired int) error {
 	if owner == "" || sid == "" {
-		return
+		return nil
 	}
 	sess, ok := a.sessions.Get(sid)
 	if !ok {
-		return
+		return nil
 	}
-	sum := sha256.Sum256([]byte(note))
-	dedupe := "timer_exhausted:" + sid + ":" + hex.EncodeToString(sum[:6]) + ":" + strconv.Itoa(fired)
+	dedupe := "timer_exhausted:" + timerID
 	detail := map[string]any{"note": textx.SanitizeForNotify(note, 120), "fired": fired}
-	_ = a.storeLoopEventContext(ctx, owner, sessiontools.EventSessionTimerExhausted, &sess, "", "", detail, dedupe)
+	return a.storeLoopEventContext(ctx, owner, sessiontools.EventSessionTimerExhausted, &sess, "", "", detail, dedupe)
 }
 
 // nativeTimersFor：这台电脑的 daemon 声明了托管观察时，对有派发者的对话关掉 Claude 自带的定时工具
