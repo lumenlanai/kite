@@ -66,5 +66,10 @@
     "functions": 0,
     "lines": 150,
     "linesNote": "模型选择器界面路（C23 / 设计 v3 §7 G5 + 补充 v2）：新增测试函数 0——改写 ModelPickList.test.ts 的两条现有用例（逐层两级 / 三层 → 单列表：agy 八模型小标题与规划模型副行、单组无小标题、同名跨厂商、其他来源 1/2、新取值进默认组），同步改 ChatPane.modelOptions.test.ts 的旧组入口断言与金样本无多余小标题断言，agentReadiness.test.ts 只换被删函数的调用名；被删的逐层 / 三层 / DeepSeek 数组用例随自拆函数一起删，净增按 git diff --numstat 的 web *.test.ts 口径计，实际为负（删多于增），上限 150"
+  },
+  "WATCHSKILL": {
+    "functions": 0,
+    "lines": 3,
+    "linesNote": "C24 成员经灵澜入口也能用上托管观察：在已有的 TestKiteSkillExplainsToolConnection 成员小节断言里加「load_tools」「续接后重新展开」，并在退路条件段断言「展开后仍找不到」；净增 3 行（git diff --numstat 4 增 1 删），未新增测试函数"
   }
 }
