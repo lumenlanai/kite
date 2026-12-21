@@ -186,7 +186,7 @@ func (w *watchService) fireTimerRow(ctx context.Context, t timerRow) bool {
 		next = max(t.NextAt+step, now+step)
 	}
 	var wake *wakeRow
-	err = w.st.inSessionTx(ctx, t.SessionID, func(tx *sql.Tx) (bool, error) {
+	err := w.st.inSessionTx(ctx, t.SessionID, func(tx *sql.Tx) (bool, error) {
 		res, uerr := tx.ExecContext(ctx, `UPDATE session_timers SET fired=?, next_at_ms=?, state=?, ended_at_ms=? WHERE id=? AND state='active' AND fired=? AND next_at_ms=?`,
 			k, next, state, ended, t.ID, t.Fired, t.NextAt)
 		if uerr != nil {
