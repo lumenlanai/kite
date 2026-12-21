@@ -236,7 +236,8 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     }
     if (closed) return { status: 'failed' }
     if (outcome === 'deferred') throw failure(APP_ERROR_CODES.decisionDeferred, { decisionId: decision.decisionIds[0] ?? '' })
-    for (let attempt = 0; attempt < 20 && !closed; attempt++) {
+    // 一直等到结果出来：不设自己的时限，调用到期服务端会回 ops_call_expired，应用离开则 closed。
+    while (!closed) {
       let got: AppCallReply
       try {
         got = await o.api.getCall(o.installId, decision.callId)
@@ -247,7 +248,7 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
       if (!pending) return got
       await sleep(500)
     }
-    throw failure(APP_ERROR_CODES.callInProgress)
+    return { status: 'failed' }
   }
 
   async function openLink(params: Record<string, unknown>) {

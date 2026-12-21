@@ -6,6 +6,7 @@ import AppHostView from './AppHostView.vue'
 import { appsApi } from '../api/apps'
 import { useAppsStore } from '../stores/apps'
 import { useDecisionsStore } from '../stores/decisions'
+import { dismissToast, useToasts } from '../composables/useToast'
 
 // 应用宿主：沙箱框架、端口通道、需要确认的调用、没有响应 / 离开云鸢时的替换内容。
 // 框架里的应用用一个假窗口与一个真的 MessageChannel 端口扮演：宿主只认第一条 ui/initialize，
@@ -29,7 +30,6 @@ const settle = async (cond: () => unknown) => {
 }
 // 等确认卡进入可点状态：计时用假时钟，每次推进一小步，直到卡上标出已生效（卡上的计时是挂载之后才起的）。
 const arm = () => settle(() => { vi.advanceTimersByTime(100); return document.querySelector('.ac-card')?.getAttribute('data-armed') === 'true' })
-const snap = (tag: string) => console.log('DIAG', tag, JSON.stringify({ items: useDecisionsStore().items.map((d) => d.id), layers: document.querySelectorAll('[data-testid="app-confirm"]').length, armed: [...document.querySelectorAll('.ac-card')].map((e) => e.getAttribute('data-armed')), getCall: api.getCall.mock.calls.length, call: api.call.mock.calls.length }))
 const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
 
 let pinia: Pinia
@@ -100,25 +100,38 @@ describe('应用宿主', () => {
     expect((await app.reply(10)).result).toEqual({ structuredContent: { ok: true } })
     expect(api.call.mock.calls[0][1]).toMatchObject({ view: 'main', name: 'kite_get_ops_overview', idempotencyKey: expect.stringMatching(/^app:[0-9a-f]{56}$/) })
 
-    snap('c2-before-seed')
     seeCard()
     api.getCall.mockResolvedValue({ status: 'failed', code: 'ops_call_rejected' })
     app.call(11)
     await settle(() => q('app-confirm'))
     await arm()
-    snap('c2-before-click')
     q('dc-approve')!.click()
     expect((await app.reply(11)).error?.code).toBe(-32001)
-    snap('c2-after-reply')
+
+    // 同意的请求没成功（决定被放回「等你决定」）：卡重新出现并提示；应用那边的调用继续等这张卡的结果
+    for (const x of useToasts().items.value) dismissToast(x.id)
+    seeCard()
+    api.getCall.mockResolvedValue({ status: 'needs_confirmation', callId: 'c1' } as never)
+    app.call(13)
+    await settle(() => q('app-confirm'))
+    await arm()
+    q('dc-approve')!.click()
+    await settle(() => !q('app-confirm'))
+    seeCard()
+    await settle(() => q('app-confirm'))
+    expect(useToasts().items.value.map((x) => x.message)).toEqual(['没能提交，请再试一次'])
+    expect(app.inbox.some((m) => m.id === 13)).toBe(false)
+    await arm()
+    api.getCall.mockResolvedValue({ status: 'failed', code: 'ops_call_rejected' })
+    q('dc-approve')!.click()
+    expect((await app.reply(13)).error?.code).toBe(-32001)
 
     seeCard()
     app.call(12)
     await settle(() => q('app-confirm'))
-    snap('c3-before-later')
     q('app-confirm-later')!.click()
     const deferred = await app.reply(12)
     expect([deferred.error?.code, deferred.error?.data?.decisionId]).toEqual([-32002, 'mx_1'])
-    snap('c3-end')
     expect(useDecisionsStore().items.map((d) => d.id)).toEqual(['mx_1'])
     expect(q('app-confirm')).toBeNull()
   })

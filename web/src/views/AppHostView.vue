@@ -5,7 +5,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { locale, t, type MessageKey } from '../i18n'
-import { toast } from '../composables/useToast'
+import { toast, toastError } from '../composables/useToast'
 import { appsApi, appViewSrc, AppApiError } from '../api/apps'
 import { useAppsStore } from '../stores/apps'
 import { useDecisionsStore } from '../stores/decisions'
@@ -49,10 +49,13 @@ let retriedTicket = false
 let openSeq = 0
 
 // ── 确认卡（状态先声明：打开流程里会清掉它）──
-interface Card { decision: OpsNeedsConfirmation; resolve: (o: ConfirmOutcome) => void }
+// answered：用户已答（同意 / 不同意），卡先收起、等请求结果；请求没成功，决定会回到「等你决定」，卡随之重新出现。
+interface Card { decision: OpsNeedsConfirmation; resolve: (o: ConfirmOutcome) => void; answered: boolean }
 const card = shallowRef<Card | null>(null)
 let cardSeen = false
 let cardPoll: ReturnType<typeof setInterval> | undefined
+let answeredPoll: ReturnType<typeof setInterval> | undefined
+const stopCardPolls = () => { clearInterval(cardPoll); clearInterval(answeredPoll) }
 
 const machine = computed(() => app.value?.needsMachine ?? '')
 const third = computed(() => app.value?.source === 'third_party')
@@ -70,6 +73,7 @@ function teardown() {
   ready.value = false
   src.value = ''
   card.value = null
+  stopCardPolls()
 }
 
 async function open() {
@@ -148,6 +152,7 @@ function context() {
 function onStatus(status: BridgeStatus) {
   if (status === 'ready') { ready.value = true; return }
   card.value = null
+  stopCardPolls()
   // 取到的界面没握手（多半是票刚好失效）：自动重换一次票；再失败才说没有响应。
   if (status === 'no_response' && !retriedTicket) { retriedTicket = true; void open(); return }
   block.value = status === 'left' ? 'left' : 'noResponse'
@@ -210,16 +215,16 @@ function settleCard(outcome: ConfirmOutcome) {
   const c = card.value
   if (!c) return
   card.value = null
-  clearInterval(cardPoll)
+  stopCardPolls()
   c.resolve(outcome)
 }
 function confirm(decision: OpsNeedsConfirmation): Promise<ConfirmOutcome> {
   return new Promise((resolve) => {
     cardSeen = false
-    card.value = { decision, resolve }
+    card.value = { decision, resolve, answered: false }
     void decisions.load()
-    // 卡在别处（手机、「等你决定」）被处理，或在这里点了同意 / 不同意：调用落定后收起卡，由通道取结果。
-    clearInterval(cardPoll)
+    // 卡在别处（手机、「等你决定」）被处理：调用落定后收起卡，由通道取结果。
+    stopCardPolls()
     cardPoll = setInterval(async () => {
       const a = app.value
       if (!a || !card.value) return
@@ -228,13 +233,37 @@ function confirm(decision: OpsNeedsConfirmation): Promise<ConfirmOutcome> {
     }, 2000)
   })
 }
+// 在这里点了同意 / 不同意：卡先收起，等调用落定再由通道取结果；决定又回到「等你决定」就是没提交成，卡重新出现并提示。
+function cardAnswered() {
+  const c = card.value
+  if (!c || c.answered) return
+  card.value = { ...c, answered: true }
+  clearInterval(cardPoll)
+  clearInterval(answeredPoll)
+  answeredPoll = setInterval(async () => {
+    const a = app.value
+    const cur = card.value
+    if (!a || !cur) return
+    const got = await appsApi.getCall(a.installId, cur.decision.callId).catch(() => null)
+    if (got && got.status !== 'needs_confirmation' && card.value === cur) settleCard('settled')
+  }, 500)
+}
+function cardRestored() {
+  const c = card.value
+  if (!c?.answered) return
+  clearInterval(answeredPoll)
+  card.value = { ...c, answered: false }
+  toastError(t('apps.confirm.failed'))
+}
 watch(cardView, (v) => {
-  if (v) cardSeen = true
-  else if (cardSeen && card.value) settleCard('settled')
+  if (v) {
+    cardSeen = true
+    cardRestored()
+  } else if (cardSeen && card.value) cardAnswered()
 })
 const cardAction = computed(() => lt(cardView.value?.opsCall?.preview?.summary) || cardView.value?.opsCall?.toolLabel || '')
 const cardPlugin = computed(() => cardView.value?.opsCall?.serviceName ?? '')
-onBeforeUnmount(() => clearInterval(cardPoll))
+onBeforeUnmount(stopCardPolls)
 
 // ── 外链：宿主自己的浮层确认，点了「打开」才开新窗口 ──
 const link = ref<{ host: string; resolve: (ok: boolean) => void } | null>(null)
@@ -284,10 +313,10 @@ const notice = computed(() => {
         <!-- sandbox 只给 allow-scripts：不透明源，读不到云鸢的登录与页面数据；不许导航顶层、不许弹窗、不许表单 -->
         <iframe
           v-if="opened && src" :key="frameKey" ref="frameEl" class="ah-frame" :src="src" :title="app?.title ?? ''"
-          sandbox="allow-scripts" referrerpolicy="no-referrer" :inert="card ? true : undefined" data-testid="app-frame"
+          sandbox="allow-scripts" referrerpolicy="no-referrer" :inert="card && !card.answered ? true : undefined" data-testid="app-frame"
         ></iframe>
         <div v-if="!ready" class="ah-loading" role="status">{{ t('apps.loading') }}</div>
-        <AppConfirmLayer v-if="card" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />
+        <AppConfirmLayer v-if="card && !card.answered" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />
       </div>
     </template>
     <AppHostDialogs :dialog="hostOpen.dialog.value" />
