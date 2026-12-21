@@ -5209,6 +5209,11 @@
         "File": "retention_legacy_sb.go",
         "Kind": "purge",
         "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      },
+      {
+        "File": "watch_store.go",
+        "Kind": "merge",
+        "Note": "等待项事务里锁住对话行，并给 holds_rev 加 1"
       }
     ],
     "RuntimeColumns": null,

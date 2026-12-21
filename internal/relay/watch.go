@@ -238,93 +238,13 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 	if err != nil {
 		return nil, err
 	}
-	// 命令 / 步骤、标签、时长、shell 的形状。
-	hasCommand, hasSteps := strings.TrimSpace(p.Command) != "", len(p.Steps) > 0
-	if hasCommand == hasSteps || !validText(p.Command, wire.WatchMaxCommandBytes) || utf8.RuneCountInString(p.Label) > wire.WatchMaxLabelRunes || strings.ContainsAny(p.Label, "\x00\r\n") ||
-		len(p.IdempotencyKey) > 80 || strings.ContainsAny(p.IdempotencyKey, "\x00\r\n") || !validText(p.Workdir, 1024) || !validText(p.LogPath, 1024) {
-		return nil, errors.New("invalid_arguments")
-	}
-	if p.TimeoutSeconds == 0 {
-		p.TimeoutSeconds = wire.WatchDefaultTimeoutSecond
-	}
-	if p.TimeoutSeconds < wire.WatchMinTimeoutSeconds || p.TimeoutSeconds > wire.WatchMaxTimeoutSeconds {
-		return nil, errors.New("watch_timeout_invalid")
-	}
-	if p.Shell == "" {
-		p.Shell = "auto"
-	}
-	if !wire.ValidWatchShell(p.Shell) {
-		return nil, errors.New("invalid_arguments")
-	}
-	if len(p.Steps) > wire.WatchMaxSteps {
-		return nil, errors.New("steps_invalid")
-	}
-	checkpoints := 0
-	for i := range p.Steps {
-		s := &p.Steps[i]
-		if strings.TrimSpace(s.Label) == "" || utf8.RuneCountInString(s.Label) > wire.WatchMaxLabelRunes || strings.ContainsAny(s.Label, "\x00\r\n") ||
-			(strings.TrimSpace(s.Command) == "") == (strings.TrimSpace(s.File) == "") || !validText(s.Command, wire.WatchMaxCommandBytes) || !validText(s.File, 1024) {
-			return nil, errors.New("steps_invalid")
-		}
-		if s.Shell != "" && !wire.ValidWatchShell(s.Shell) {
-			return nil, errors.New("steps_invalid")
-		}
-		if s.TimeoutSeconds < 0 || s.TimeoutSeconds > wire.WatchMaxTimeoutSeconds {
-			return nil, errors.New("steps_invalid")
-		}
-		switch s.OnSuccess {
-		case "":
-			s.OnSuccess = wire.WatchOnSuccessContinue
-		case wire.WatchOnSuccessContinue:
-		case wire.WatchOnSuccessNotify, wire.WatchOnSuccessPause:
-			checkpoints++
-		default:
-			return nil, errors.New("steps_invalid")
-		}
-		switch s.OnFailure {
-		case "":
-			s.OnFailure = wire.WatchOnFailureStop
-		case wire.WatchOnFailureStop, wire.WatchOnFailureContinue:
-		default:
-			return nil, errors.New("steps_invalid")
-		}
-	}
-	if checkpoints > wire.WatchMaxCheckpoints {
-		return nil, errors.New("checkpoint_limit")
-	}
-	// 密钥形态的命令同步拒绝；输出和进度在落库前打码，不整条拒收。
-	if _, found := redact.FindSecretForm([]byte(p.Command)); found {
-		return nil, errors.New("secret_like_command")
-	}
-	for _, s := range p.Steps {
-		if _, found := redact.FindSecretForm([]byte(s.Command)); found {
-			return nil, errors.New("secret_like_command")
-		}
+	if err := validateWatchArgs(&p); err != nil {
+		return nil, err
 	}
 	machine := sess.MachineID
-	conn, online := a.hub.DaemonConn(machine)
-	if !online {
-		return nil, errors.New("machine_offline")
-	}
-	if !conn.watchCap {
-		return nil, errors.New("watch_unsupported")
-	}
-	if p.Shell != "auto" && !containsString(conn.watchShells, p.Shell) {
-		return nil, actionError("shell_unavailable", strings.Join(conn.watchShells, ","))
-	}
-	for _, s := range p.Steps {
-		if s.Shell != "" && s.Shell != "auto" && !containsString(conn.watchShells, s.Shell) {
-			return nil, actionError("shell_unavailable", strings.Join(conn.watchShells, ","))
-		}
-	}
-	// 命令里停止 / 重启云鸢接入程序的写法一律拒绝，与远程终端同一条规则。
-	if isDaemonControlCommand(p.Command, nil) {
-		return nil, errors.New("daemon_control_denied")
-	}
-	for _, s := range p.Steps {
-		if s.Command != "" && isDaemonControlCommand(s.Command, nil) {
-			return nil, errors.New("daemon_control_denied")
-		}
+	conn, err := a.watchMachineReady(machine, &p)
+	if err != nil {
+		return nil, err
 	}
 	m, known := a.registry.Get(machine)
 	if !known {
@@ -444,26 +364,8 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 	}
 	start := wire.WatchStart{WatchID: id, SessionID: sess.ID, RunID: sess.RunID, Shell: p.Shell, Command: p.Command, Steps: specs, Workdir: workdir, LogPath: logPath,
 		DeadlineAt: deadline, NotAfter: notAfter, PermissionKind: permissionKind, WorkspacePolicy: policy}
-	// 派发前在机器生命周期锁里再复核一次连接、授权和有效范围，然后放锁发帧。
-	unlock := a.lockMachineLifecycles([]string{machine})
-	reCheck := a.hub.DaemonOnline(machine)
-	if reCheck {
-		_, reScope, reAllowed, reErr := a.remoteTargetWithinEffectiveScope(c.Owner, machine, wire.SessionKindShell, workdir, base, false, false)
-		reCheck = reErr == nil && reAllowed && a.daemonCanEnforceWorkspacePolicy(machine, reScope)
-		if cur, found := a.sessions.Get(sess.ID); !found || !cur.Running || cur.RunID != sess.RunID {
-			reCheck = false
-		}
-	}
-	unlock()
-	sendErr := errors.New("machine_offline")
-	if reCheck {
-		if f, ferr := wire.NewFrame(wire.TypeWatchStart, start); ferr == nil {
-			sendErr = a.hub.SendToDaemonChecked(machine, f)
-		}
-	}
-	if sendErr != nil {
-		_ = w.finish(context.Background(), id, watchOutcome{State: wire.WatchFailed, Reason: wire.WatchReasonMachineOffline, NotExecuted: true, NoWake: true}) // 对方已经不在线：结局写不进去也只是留给截止判定
-		return nil, errors.New("machine_offline")
+	if err := w.dispatchWatchStart(c.Owner, sess, base, start); err != nil {
+		return nil, err
 	}
 	return map[string]any{"watchId": id, "state": string(wire.WatchStarting), "label": label, "deadlineAt": msRFC3339(deadline)}, nil
 }
@@ -1139,4 +1041,128 @@ func (w *watchService) reconcileSnapshot(machineID string, snap wire.WatchSnapsh
 		}
 		cancel()
 	}
+}
+
+// validateWatchArgs 检查入参的形状：命令 / 步骤二选一、标签、时长、shell、检查点个数、密钥形态。
+func validateWatchArgs(p *watchStartArgs) error {
+	// 命令 / 步骤、标签、时长、shell 的形状。
+	hasCommand, hasSteps := strings.TrimSpace(p.Command) != "", len(p.Steps) > 0
+	if hasCommand == hasSteps || !validText(p.Command, wire.WatchMaxCommandBytes) || utf8.RuneCountInString(p.Label) > wire.WatchMaxLabelRunes || strings.ContainsAny(p.Label, "\x00\r\n") ||
+		len(p.IdempotencyKey) > 80 || strings.ContainsAny(p.IdempotencyKey, "\x00\r\n") || !validText(p.Workdir, 1024) || !validText(p.LogPath, 1024) {
+		return errors.New("invalid_arguments")
+	}
+	if p.TimeoutSeconds == 0 {
+		p.TimeoutSeconds = wire.WatchDefaultTimeoutSecond
+	}
+	if p.TimeoutSeconds < wire.WatchMinTimeoutSeconds || p.TimeoutSeconds > wire.WatchMaxTimeoutSeconds {
+		return errors.New("watch_timeout_invalid")
+	}
+	if p.Shell == "" {
+		p.Shell = "auto"
+	}
+	if !wire.ValidWatchShell(p.Shell) {
+		return errors.New("invalid_arguments")
+	}
+	if len(p.Steps) > wire.WatchMaxSteps {
+		return errors.New("steps_invalid")
+	}
+	checkpoints := 0
+	for i := range p.Steps {
+		s := &p.Steps[i]
+		if strings.TrimSpace(s.Label) == "" || utf8.RuneCountInString(s.Label) > wire.WatchMaxLabelRunes || strings.ContainsAny(s.Label, "\x00\r\n") ||
+			(strings.TrimSpace(s.Command) == "") == (strings.TrimSpace(s.File) == "") || !validText(s.Command, wire.WatchMaxCommandBytes) || !validText(s.File, 1024) {
+			return errors.New("steps_invalid")
+		}
+		if s.Shell != "" && !wire.ValidWatchShell(s.Shell) {
+			return errors.New("steps_invalid")
+		}
+		if s.TimeoutSeconds < 0 || s.TimeoutSeconds > wire.WatchMaxTimeoutSeconds {
+			return errors.New("steps_invalid")
+		}
+		switch s.OnSuccess {
+		case "":
+			s.OnSuccess = wire.WatchOnSuccessContinue
+		case wire.WatchOnSuccessContinue:
+		case wire.WatchOnSuccessNotify, wire.WatchOnSuccessPause:
+			checkpoints++
+		default:
+			return errors.New("steps_invalid")
+		}
+		switch s.OnFailure {
+		case "":
+			s.OnFailure = wire.WatchOnFailureStop
+		case wire.WatchOnFailureStop, wire.WatchOnFailureContinue:
+		default:
+			return errors.New("steps_invalid")
+		}
+	}
+	if checkpoints > wire.WatchMaxCheckpoints {
+		return errors.New("checkpoint_limit")
+	}
+	// 密钥形态的命令同步拒绝；输出和进度在落库前打码，不整条拒收。
+	if _, found := redact.FindSecretForm([]byte(p.Command)); found {
+		return errors.New("secret_like_command")
+	}
+	for _, s := range p.Steps {
+		if _, found := redact.FindSecretForm([]byte(s.Command)); found {
+			return errors.New("secret_like_command")
+		}
+	}
+	return nil
+}
+
+// watchMachineReady 复核这台电脑在线、认得观察、有所选的 shell，且命令不是在停止或重启接入程序。
+func (a *App) watchMachineReady(machine string, p *watchStartArgs) (*wsConn, error) {
+	conn, online := a.hub.DaemonConn(machine)
+	if !online {
+		return nil, errors.New("machine_offline")
+	}
+	if !conn.watchCap {
+		return nil, errors.New("watch_unsupported")
+	}
+	if p.Shell != "auto" && !containsString(conn.watchShells, p.Shell) {
+		return nil, actionError("shell_unavailable", strings.Join(conn.watchShells, ","))
+	}
+	for _, s := range p.Steps {
+		if s.Shell != "" && s.Shell != "auto" && !containsString(conn.watchShells, s.Shell) {
+			return nil, actionError("shell_unavailable", strings.Join(conn.watchShells, ","))
+		}
+	}
+	// 命令里停止 / 重启云鸢接入程序的写法一律拒绝，与远程终端同一条规则。
+	if isDaemonControlCommand(p.Command, nil) {
+		return nil, errors.New("daemon_control_denied")
+	}
+	for _, s := range p.Steps {
+		if s.Command != "" && isDaemonControlCommand(s.Command, nil) {
+			return nil, errors.New("daemon_control_denied")
+		}
+	}
+	return conn, nil
+}
+
+// dispatchWatchStart 在派发前于机器生命周期锁里再复核一次连接、授权和有效范围，放锁之后发帧；发不出去就把观察收成「没有执行」。
+func (w *watchService) dispatchWatchStart(owner string, sess Session, base string, start wire.WatchStart) error {
+	a, machine, id := w.a, sess.MachineID, start.WatchID
+	// 派发前在机器生命周期锁里再复核一次连接、授权和有效范围，然后放锁发帧。
+	unlock := a.lockMachineLifecycles([]string{machine})
+	reCheck := a.hub.DaemonOnline(machine)
+	if reCheck {
+		_, reScope, reAllowed, reErr := a.remoteTargetWithinEffectiveScope(owner, machine, wire.SessionKindShell, start.Workdir, base, false, false)
+		reCheck = reErr == nil && reAllowed && a.daemonCanEnforceWorkspacePolicy(machine, reScope)
+		if cur, found := a.sessions.Get(sess.ID); !found || !cur.Running || cur.RunID != sess.RunID {
+			reCheck = false
+		}
+	}
+	unlock()
+	sendErr := errors.New("machine_offline")
+	if reCheck {
+		if f, ferr := wire.NewFrame(wire.TypeWatchStart, start); ferr == nil {
+			sendErr = a.hub.SendToDaemonChecked(machine, f)
+		}
+	}
+	if sendErr != nil {
+		_, _, _ = w.finish(context.Background(), id, watchOutcome{State: wire.WatchFailed, Reason: wire.WatchReasonMachineOffline, NotExecuted: true, NoWake: true}) // 对方已经不在线：结局写不进去也只是留给截止判定
+		return errors.New("machine_offline")
+	}
+	return nil
 }

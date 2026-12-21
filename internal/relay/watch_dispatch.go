@@ -11,7 +11,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// watch_dispatch.go —— 托管观察与定时器在「派发者」这一侧的两件事（设计 §7.2、§7.3）：
+// watch_dispatch.go —— 托管观察与定时器在「派发者」这一侧的两件事：
 //
 //   - 最后一个等待项被撤掉、成员又没有新一轮接手时，补一条 session.idle，派发者才知道它停着；
 //   - 定时器次数用完并已停止，通知派发者（兜底：它可能还在等什么）。

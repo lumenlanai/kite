@@ -89,13 +89,13 @@ const watchPwshUTF8 = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); "
 // watchShellPlan 是一个 shell 解析出的执行形态。flavor ∈ posix / pwsh / cmd。
 type watchShellPlan struct{ bin, flavor, flag string }
 
-// watchResolveShell 按设计 §11 解析 shell；找不到返回错误（回 shell_unavailable）。
+// watchResolveShell 解析 shell；找不到返回错误（回 shell_unavailable）。
 func watchResolveShell(goos, shell string, lookPath func(string) (string, error), login func() string) (watchShellPlan, error) {
 	shell = strings.TrimSpace(shell)
 	find := func(name, flavor, flag string) (watchShellPlan, error) {
 		bin, err := lookPath(name)
 		if err != nil {
-			return watchShellPlan{}, fmt.Errorf("shell %s 不可用", name)
+			return watchShellPlan{}, fmt.Errorf("shell %s is not available", name)
 		}
 		return watchShellPlan{bin: bin, flavor: flavor, flag: flag}, nil
 	}
@@ -122,11 +122,11 @@ func watchResolveShell(goos, shell string, lookPath func(string) (string, error)
 		return find(shell, "pwsh", "")
 	case "cmd":
 		if goos != "windows" {
-			return watchShellPlan{}, errors.New("cmd 只在 Windows 上可用")
+			return watchShellPlan{}, errors.New("cmd is only available on Windows")
 		}
 		return find("cmd", "cmd", "")
 	}
-	return watchShellPlan{}, fmt.Errorf("未知 shell %q", shell)
+	return watchShellPlan{}, fmt.Errorf("unknown shell %q", shell)
 }
 
 // watchShellArgv 拼出 argv 与（cmd 用的）整条命令行。command 与 file 二选一。
@@ -192,7 +192,7 @@ func (t *watchTail) Write(p []byte) (int, error) {
 			t.logBytes += int64(len(p))
 		} else {
 			_, _ = t.log.Write(p[:room])
-			_, _ = t.log.WriteString("\n[kite: 输出超过 64 MiB，已停止写入]\n")
+			_, _ = t.log.WriteString("\n[kite: output exceeded 64 MiB; logging stopped]\n")
 			t.logBytes += room
 			t.logTruncated = true
 		}
@@ -496,7 +496,7 @@ func watchResolveFile(file, dir string, roots []string) (string, error) {
 	}
 	real, err := filepath.EvalSymlinks(filepath.Clean(file))
 	if err != nil || !watchWithinRoots(roots, real) {
-		return "", errors.New("脚本文件不在会话目录内")
+		return "", errors.New("script file is outside the session directory")
 	}
 	return real, nil
 }
@@ -509,11 +509,11 @@ func watchResolveLogPath(path, dir string, roots []string) (string, error) {
 	path = filepath.Clean(path)
 	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil || !watchWithinRoots(roots, parent) {
-		return "", errors.New("日志路径不在会话目录内")
+		return "", errors.New("log path is outside the session directory")
 	}
 	final := filepath.Join(parent, filepath.Base(path))
 	if info, err := os.Lstat(final); err == nil && !info.Mode().IsRegular() {
-		return "", errors.New("日志路径不是普通文件")
+		return "", errors.New("log path is not a regular file")
 	}
 	return final, nil
 }

@@ -69,7 +69,7 @@ func (p *watchProcess) pid() int { return p.cmd.Process.Pid }
 // release 恢复主线程：登记完成之前用户命令不会执行。
 func (p *watchProcess) release() error {
 	if status, _, _ := procNtResumeProcess.Call(uintptr(p.proc)); status != 0 {
-		return fmt.Errorf("NtResumeProcess 失败：0x%x", status)
+		return fmt.Errorf("NtResumeProcess failed: 0x%x", status)
 	}
 	return nil
 }
