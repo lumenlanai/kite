@@ -37,8 +37,8 @@
   },
   "APPF": {
     "functions": 0,
-    "lines": 1199,
-    "linesNote": "D-APP1 网页（v2）实际新增 1199 行、删除 526 行（净增 673）。主持裁定：OpsApp 搬自 OpsView（删 465），几何门 271（设计稿 250，其中 app-host-geometry 的 16 行是截图步骤）。分项新增：AppHostView.test.ts 新 1 组 6 例 213；kite-app-ui 新 1 组 5 例 119；OpsApp.test.ts 搬迁并重写 425（OpsView.test.ts 删 465）；SettingsPlugins +27/-5；createKiteApp +12/-1；home.test +17；routeRegistry +7；AddConnectionDialog.vault.test +9；DecisionCard.choices / McpServicesPanel 地址断言 ±0；视觉门：app-host-geometry 新 271（含侧栏一致与主题切换），ops-policy +36/-23、ops-connect-credential +16/-8、terminal-dock +31/-17（改量新运维应用）、mcp-services +13/-4（示例带应用并在失败时给出位置差异）",
+    "lines": 1252,
+    "linesNote": "D-APP1 网页（v2）实际新增 1252 行、删除 527 行（净增 725）。主持裁定：OpsApp 搬自 OpsView（删 465），几何门 271（设计稿 250，其中 app-host-geometry 的 16 行是截图步骤）。分项新增：AppHostView.test.ts 新 1 组 6 例 250；kite-app-ui 新 1 组 5 例 119；OpsApp.test.ts 搬迁并重写 425（OpsView.test.ts 删 465）；SettingsPlugins +43/-6；createKiteApp +12/-1；home.test +17；routeRegistry +7；AddConnectionDialog.vault.test +9；DecisionCard.choices / McpServicesPanel 地址断言 ±0；视觉门：app-host-geometry 新 271（含侧栏一致与主题切换），ops-policy +36/-23、ops-connect-credential +16/-8、terminal-dock +31/-17（改量新运维应用）、mcp-services +13/-4（示例带应用并在失败时给出位置差异）",
     "frontend": {
       "groups": 2,
       "cases": 11
