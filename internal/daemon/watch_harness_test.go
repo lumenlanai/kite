@@ -100,7 +100,6 @@ func (h *watchHarness) result(id string) wire.WatchStateFrame {
 	return out
 }
 
-// until 等条件成立（最多 10 秒）。
 func (h *watchHarness) until(cond func() bool, msg string) {
 	h.t.Helper()
 	for end := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
