@@ -100,6 +100,8 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a, conn := newReliableResumeFixture(t)
 			conn.runCancelCap = strings.HasPrefix(name, "a_") || strings.HasPrefix(name, "b_")
+			conn.watchCap = strings.HasPrefix(name, "a_")
+			a.sessions.NoteDispatch(resumeTestSID, sessionDispatch{BySession: "sHost"})
 			now := time.Now()
 			var advance atomic.Int64
 			a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
@@ -112,7 +114,7 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 			}
 			applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, RunID: runID, Code: "killed", Resumable: true})
 			var resume wire.SessionResume
-			if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil || resume.PermissionMode != "auto" {
+			if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil || resume.PermissionMode != "auto" || (conn.watchCap && resume.NativeTimers != wire.NativeTimersOff) {
 				t.Fatalf("new mode resume = %+v, %v", resume, err)
 			}
 			admitResumeFixture(t, a, conn, 2, resume)

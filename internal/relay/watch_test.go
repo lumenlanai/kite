@@ -39,6 +39,8 @@ var newWatchRig = func(t *testing.T, sid string) *watchRig {
 	t.Cleanup(func() { pg.Close() })
 	app := newTestApp()
 	dc := seedOwnedMachine(app, watchRigOwner, "M1", "")
+	seedTUISession(t, app, "M1", "s-host-"+sid, "codex")
+	app.sessions.NoteDispatch(sid, sessionDispatch{BySession: "s-host-" + sid}) // 成员是被派出来的：主持才有「停着」可言
 	seedTUISession(t, app, "M1", sid, "claude-code")
 	repo := NewMysqlSessionRepo(pg)
 	sess, _ := app.sessions.Get(sid)
@@ -146,6 +148,10 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 				t.Fatalf("到点判定应当有活：%v %v", out, err)
 			}
 		}, wire.WatchTimedOut, wire.WatchReasonNoResult, true, []string{"没有收到结果", "自行核实"}},
+		{"daemon 换了 BootID，快照里没有它", func(t *testing.T, r *watchRig, id string) {
+			r.app.watchFreezeCandidates("M1")
+			r.w.onSnapshot(r.ctx, "M1", wire.WatchSnapshot{BootID: "boot-2"})
+		}, wire.WatchInterrupted, wire.WatchReasonDaemonRestarted, true, []string{"中断"}},
 		{"派发者取消要叫醒成员", func(t *testing.T, r *watchRig, id string) {
 			row := r.row(t, id)
 			if _, err := r.w.cancelWatch(r.ctx, row, "host", wire.WatchReasonByHost, watchRigOwner); err != nil {
@@ -166,6 +172,10 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 			r.insertRunning(t, id, "run-1", time.Minute)
 			if !r.app.hasHolds(r.sid) {
 				t.Fatal("运行中的观察应当算等待项")
+			}
+			mem, _ := r.app.sessions.Get(r.sid)
+			if err := r.app.storeLoopSessionIdle(mem, "", "做完了"); err != nil { // 一轮结束时有等待项：记成后台还在跑，不是停下了
+				t.Fatal(err)
 			}
 			drain(r.dc)
 			tc.act(t, r, id)
@@ -188,6 +198,11 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 			}
 			if r.app.hasHolds(r.sid) {
 				t.Fatal("结局之后不该还有等待项")
+			}
+			evs, _ := r.app.agentEvents.ListAgentEvents(r.ctx, watchRigOwner, 0, 100) // 只有没人接手的撤销才补一条 idle；有叫醒的结局由成员接着跑
+			wantKind := map[bool]string{true: sessiontools.EventSessionBackground, false: sessiontools.EventSessionIdle}[tc.wantWake]
+			if len(evs) == 0 || evs[len(evs)-1].Kind != wantKind {
+				t.Fatalf("派发者收到的最后一条应是 %s，共 %d 条", wantKind, len(evs))
 			}
 			// 迟到的运行态回报：结局不变，只回一条停止指令和确认。
 			drain(r.dc)
@@ -234,7 +249,8 @@ func TestTimerWakesAreBounded(t *testing.T) {
 	if again, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 3, "everySeconds": 300, "note": "回来看看构建", "idempotencyKey": "k1"}); err != nil || again["timerId"] != first["timerId"] {
 		t.Fatalf("同一幂等键应回同一个定时器：%v %v", again, err)
 	}
-	if _, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "第二个"}); err != nil {
+	second, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "第二个"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "第三个"}); err == nil || err.Error() != "timer_active_limit" {
@@ -275,6 +291,39 @@ func TestTimerWakesAreBounded(t *testing.T) {
 	out, err := r.app.agentToolCall(r.ctx, caller, sessiontools.CancelTimer, raw)
 	if m, _ := out.(map[string]any); err != nil || m["changed"] != false || m["state"] != timerDone {
 		t.Fatalf("取消已结束的定时器应当 changed=false：%v %v", out, err)
+	}
+	timerState := func(id string) (s string) {
+		_ = r.db.QueryRow(`SELECT state FROM session_timers WHERE id=?`, id).Scan(&s)
+		return s
+	}
+	// 可恢复的结束（电脑端重启）保留等待项，真正结束才收掉。
+	r.app.watchOnSessionEnded(r.sid, true)
+	if timerState(second["timerId"].(string)) != timerActive {
+		t.Fatal("可恢复的结束不该收掉定时器")
+	}
+	r.app.watchOnSessionEnded(r.sid, false)
+	if timerState(second["timerId"].(string)) != "ended" {
+		t.Fatal("真正结束要收掉定时器")
+	}
+	// 读到之后被取消的定时器，按旧行去触发会落空，不会越过取消再响。
+	third, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "第三个"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, _, _ := getTimer(r.ctx, r.db, third["timerId"].(string), false)
+	raw, _ = json.Marshal(map[string]any{"timerId": stale.ID})
+	if _, err := r.app.agentToolCall(r.ctx, caller, sessiontools.CancelTimer, raw); err != nil || r.w.fireTimerRow(r.ctx, stale) {
+		t.Fatalf("取消之后不该再触发：%v", err)
+	}
+	// 还没送达的待叫醒行，由补投任务按原编号送进去。
+	if _, err := r.db.Exec(`INSERT INTO session_hold_wakes(owner,session_id,delivery_id,kind,ref_id,text,state,created_at_ms) VALUES(?,?,'timer:x:1','timer','x','补投正文','pending',?)`, watchRigOwner, r.sid, r.now.UnixMilli()-3600000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.w.redeliver(r.ctx); err != nil || !r.delivered(t, "timer:x:1") {
+		t.Fatalf("补投没有送进去：%v", err)
+	}
+	if !memberPrefsAllow(memberEventPrefs{Version: 2, Events: []string{sessiontools.EventSessionIdle}}, sessiontools.EventSessionTimerExhausted) {
+		t.Fatal("历史偏好里没有它，定时用完的通知也要收到")
 	}
 }
 

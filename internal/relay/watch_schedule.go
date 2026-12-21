@@ -171,6 +171,11 @@ func (w *watchService) fireTimer(ctx context.Context, id string) bool {
 	if err != nil || !found || t.State != timerActive {
 		return false
 	}
+	return w.fireTimerRow(ctx, t)
+}
+
+// fireTimerRow 按读到的那一行去触发：CAS 条件认得当时的状态、次数和下次时刻，读到之后被取消或被别人触发过就落空。
+func (w *watchService) fireTimerRow(ctx context.Context, t timerRow) bool {
 	now := w.st.nowMs()
 	k := t.Fired + 1
 	state, next, ended := timerActive, t.NextAt, any(nil)
