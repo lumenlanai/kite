@@ -29,6 +29,8 @@ import { sessionTreeLabel } from '../../util/format'
 import { locale, t } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
 import { useSessionDraftsStore } from '../../stores/sessionDrafts'
+import { watchlistOf } from '../../stores/sessionWatchlist'
+import { holdChipText, holdTip } from '../../util/watchHolds'
 import type { Session } from '../../wire/view'
 
 const props = defineProps<{ group: WorkGroup; selectedId: string }>()
@@ -60,10 +62,17 @@ watch(
   { immediate: true },
 )
 
+// 成员答完了一轮、却在等观察结果或定时回来：「后台在跑」那一格改说它在等什么（等观察结果 / 等它决定 / 观察已结束，待它接手 / 定时 HH:mm）。
+function holdsOf(s: Session) {
+  const st = agentWorkStatus(s)
+  return st === 'background' || st === 'roundDone' ? watchlistOf(s) : undefined
+}
 function statusChip(s: Session): string {
   // 结束行动时选了要收起它：正在收起 / 机器离线待上线收起，比一般状态更要紧。
   if (s.task?.tidy === 'tidying') return t('tasks.chip.tidying')
   if (s.task?.tidy === 'offline') return t('tasks.chip.tidyOffline')
+  const holds = holdChipText(holdsOf(s))
+  if (holds) return holds
   switch (agentWorkStatus(s)) {
     case 'waiting':
       return t('agentWork.status.waiting')
@@ -124,6 +133,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   if (s.task?.tidy === 'tidying') state = t('tasks.chip.tidying')
   else if (s.task?.tidy === 'offline') state = t('tasks.end.waitingOnline')
   else if (st === 'stopped') state = statusChip(s)
+  else if (holdChipText(holdsOf(s))) state = holdTip(holdsOf(s)).split('\n').join(' · ')
   else state = agentWorkTip(st)
   const parts = [role === 'main' || role === 'former' ? sessionTreeLabel(s) : agentWorkLabel(s), state, agentDisplayOf(s.agent) ?? s.agent]
   if (rowModel(s)) parts.push(rowModel(s))

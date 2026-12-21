@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/kit/agenttext"
@@ -765,6 +767,41 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	_, _ = r.db.Exec(`UPDATE session_watches SET idem_key='k-nx' WHERE id=?`, idm)
 	if _, _, err := r.w.finish(r.ctx, idm, watchOutcome{State: wire.WatchFailed, Reason: wire.WatchReasonMachineOffline, NotExecuted: true, NoWake: true}); err != nil || r.row(t, idm).IdemKey.Valid {
 		t.Fatalf("确认没有执行的观察要放掉幂等键，重试才能重新发起：%v", err)
+	}
+	// 网页的停止 / 取消入口：本人能停；别人的按不存在回 404 且不动；已结束的回 200 与明确状态。
+	web := func(user, path string) (int, map[string]any) {
+		g := gin.New()
+		g.Use(func(c *gin.Context) {
+			c.Set("identity", Identity{Actor: user, Kind: credentialWeb})
+			c.Set("actor", user)
+		})
+		r.app.installWatchWebRoutes(g.Group("/v1"))
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, httptest.NewRequest("POST", path, nil))
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		return rec.Code, body
+	}
+	mine, tid := newWatchID("w_"), newWatchID("tm_")
+	r.insertRunning(t, mine, "run-1", time.Hour)
+	if _, err := r.db.Exec(`INSERT INTO session_timers(id,owner,session_id,note,delay_s,every_s,max_wakes,fired,next_at_ms,state,end_reason,args_hash,created_at_ms) VALUES(?,?,?,'回来看看',60,300,3,0,?,'active','','h',?)`, tid, watchRigOwner, r.sid, r.now.UnixMilli()+3600000, r.now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ path, code string }{{"/v1/watches/" + mine + "/cancel", "watch_not_found"}, {"/v1/timers/" + tid + "/cancel", "timer_not_found"}} {
+		if code, body := web("mallory", c.path); code != 404 || body["error"] != c.code {
+			t.Fatalf("别人的会话要被拒：%s %d %v", c.path, code, body)
+		}
+	}
+	if r.row(t, mine).State != string(wire.WatchRunning) {
+		t.Fatal("被拒的停止不能动观察")
+	}
+	for i, want := range []any{true, false} { // 第二次：已经停了，回明确结果而不是报错
+		if code, body := web(watchRigOwner, "/v1/watches/"+mine+"/cancel"); code != 200 || body["changed"] != want || body["state"] != string(wire.WatchCancelled) {
+			t.Fatalf("本人停止观察（第 %d 次）：%d %v", i+1, code, body)
+		}
+	}
+	if code, body := web(watchRigOwner, "/v1/timers/"+tid+"/cancel"); code != 200 || body["changed"] != true {
+		t.Fatalf("本人取消定时：%d %v", code, body)
 	}
 }
 

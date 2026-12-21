@@ -87,6 +87,7 @@ import { chatBlockedOf, failureShownOf } from '../../util/sessionPhase'
 import { DEEPSEEK_TOPUP_URL } from '../../util/dsrLinks'
 import { hostedFailureCode, type DsrAction } from '../../util/dsrFailure'
 import { useSessionPhaseStore } from '../../stores/sessionPhase'
+import { watchlistOf } from '../../stores/sessionWatchlist'
 import { resendable } from './chatReply'
 
 // source=record：已结束对话的只读记录——不订阅直播、不带输入框 / 暂存条 / 停止 / 在跑行 / 改动条，
@@ -1189,6 +1190,7 @@ onBeforeUnmount(() => {
       :phase="isRecord ? undefined : phase?.phase"
       :switching-mode="switchingMode"
       :background-shells="isRecord ? 0 : phaseStore.shellsOf(sid, props.session.backgroundShells)"
+      :watchlist="isRecord ? undefined : watchlistOf(props.session)"
       :failure="isRecord ? null : turnFailure"
       @dragenter="onDragEnter"
       @dragover.prevent

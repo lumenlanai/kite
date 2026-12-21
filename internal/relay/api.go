@@ -270,6 +270,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 		web.POST("/decisions/:id/probe", a.postDebugViewProbe)
 	}
 	a.installActionCodenameRoutes(web) // 行动代号、定稿与续接
+	a.installWatchWebRoutes(web)       // 观察与定时器：网页的停止 / 取消
 
 	web.GET("/model-options", a.getModelOptions)                // 各机器各智能体起会话可选的模型
 	web.POST("/tasks", a.postTask)                              // 新建行动 · 陪同：建任务并起主对话

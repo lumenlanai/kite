@@ -67,6 +67,27 @@ it('成员这一轮答完就显示已完成，不看它有没有自己报告', a
   expect(row(all[0]!.id).attributes('title')).toMatch(/ · 已完成这一轮 · Claude Code · (?!claude-opus)/)
   await show(([a]) => Object.assign(a!, { phase: 'ready', task: { ...a!.task, tidy: 'tidying' } }))
   expect(row(all[0]!.id).attributes('title')).toContain(' · 正在收起 · Claude Code · ')
+  // 答完一轮后在等观察 / 定时器：原来「后台在跑」那一格改说它在等什么；悬停写明步数、进度、截止与剩余次数；英文照样；清空帧到了就收起。
+  const wl = (rev: number, extra: object = {}) => ({ sessionId: all[0]!.id, rev, watches: [], timers: [], pendingWakes: 0, ...extra })
+  const at = new Date(2026, 11, 20, 9, 5).getTime()
+  const w1 = { id: 'w_1', label: '构建', state: 'running', deadlineAt: at, step: { k: 2, n: 3, label: '测试' }, progress: '已跑 40%' }
+  const timer = { id: 'tm_1', note: '回头看', nextAt: at, maxWakes: 3, fired: 1 }
+  for (const [extra, chip] of [[{ watches: [w1] }, '等观察结果'], [{ watches: [{ ...w1, paused: true }] }, '等它决定'], [{ pendingWakes: 1 }, '观察已结束，待它接手'], [{ timers: [timer] }, '定时 09:05']] as [object, string][]) {
+    await show(([a]) => Object.assign(a!, { phase: 'ready', watchlist: wl(1, extra) }))
+    expect(row(all[0]!.id).find('.tt-chip').text()).toBe(chip)
+  }
+  expect(row(all[0]!.id).attributes('title')).toContain(' · 定时：回头看 · 下次 09:05 · 还剩 2 次')
+  await show(([a]) => Object.assign(a!, { phase: 'ready', watchlist: wl(1, { watches: [w1] }) }))
+  expect(row(all[0]!.id).attributes('title')).toContain(' · 观察：构建 · 第 2/3 步 · 已跑 40% · 最晚 09:05 结束')
+  locale.value = 'en'
+  await flushPromises()
+  expect(row(all[0]!.id).find('.tt-chip').text()).toBe('Watching a command')
+  locale.value = 'zh'
+  for (const [rev, extra] of [[2, {}], [1, { watches: [w1] }]] as [number, object][]) { // 清空帧；之后迟到的旧帧不能把它找回来
+    ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.watchlist', payload: wl(rev, extra) }))
+    await flushPromises()
+    expect(row(all[0]!.id).find('.tt-chip').exists()).toBe(false)
+  }
 })
 
 it('较新的帧先到、较旧的快照后到，仍按较新的显示；重连后的新快照为准', async () => {

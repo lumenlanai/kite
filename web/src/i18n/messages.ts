@@ -35,6 +35,7 @@ import { adminRunZh, adminRunEn } from './adminRun'
 import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 import { opsZh, opsEn } from './ops'
 import { groupsZh, groupsEn } from './groups'
+import { holdsZh, holdsEn } from './holds'
 import { automationsZh, automationsEn } from './automations'
 
 export type Locale = 'zh' | 'en'
@@ -4641,7 +4642,7 @@ const zh = {
   ...sshServersZh,
   ...adminRunZh,
   ...mcpServicesZh,
-  ...groupsZh,
+  ...groupsZh, ...holdsZh,
   ...automationsZh,
   ...opsZh,
 } as const
@@ -9089,7 +9090,7 @@ const en: Record<keyof typeof zh, string> = {
   ...sshServersEn,
   ...adminRunEn,
   ...mcpServicesEn,
-  ...groupsEn,
+  ...groupsEn, ...holdsEn,
   ...automationsEn,
   ...opsEn,
 }
