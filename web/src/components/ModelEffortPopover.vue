@@ -2,15 +2,15 @@
 // 「模型 · 深度」浮卡：上面一行是当前模型与深度，点「›」进模型清单；下面是分段滑块选深度，
 // 几档就几个点，档名用智能体自己的叫法。新建页与对话页共用这一张卡，挂在锚点浮层里：
 // 点空白处、按 Esc 都收起，收起后焦点回到锚点。
-// 模型清单是 ModelPickList：OpenCode 有两个以上厂商时先选厂商再选模型，其余智能体平铺。
+// 模型清单是 ModelPickList：一张单列表，有多个组时以组名作小标题，点一下就选中。
 import { computed, ref, watch } from 'vue'
 import { t, locale } from '../i18n'
 import { chatSwitchMessages } from '../i18n/chatSwitch'
 import type { RunOptionsState } from '../util/runOptionsState'
-import { groupedModelLabel, isLayeredGroups, modelDisplayName } from '../util/modelLabel'
+import { shownModelName } from '../util/modelPick'
 import AnchoredPopover from './AnchoredPopover.vue'
 import ModelPickList from './ModelPickList.vue'
-import type { ModelGroup } from '../api/workflows'
+import type { ModelCatalogOption } from '../wire/modelKey'
 import EffortSlider from './EffortSlider.vue'
 import UnappliedRows from './UnappliedRows.vue'
 
@@ -21,11 +21,9 @@ const props = defineProps<{
   anchor: HTMLElement | null
   /** 当前模型原名，'' = 智能体默认。 */
   model: string
-  /** 这台电脑上这个智能体能选的模型（原名）。 */
-  models: readonly string[]
-  /** OpenCode 按厂商分好的清单（完整取值）；缺 = 平铺。 */
-  groups?: readonly ModelGroup[]
-  /** 模型的显示名（取值 → 名字）；有就用，没有的退回按取值推出的叫法。DeepSeek 只认就绪检查给的名字。 */
+  /** 这台电脑上这个智能体能选的模型（目录项：分组、厂商、显示名都在项上）。 */
+  options: readonly ModelCatalogOption[]
+  /** 当前模型不在清单里时的显示名（取值 → 名字）；缺 = 取值的通用写法。 */
   labels?: Readonly<Record<string, string>>
   /** 当前深度，'' = 默认。 */
   effort: string
@@ -44,8 +42,6 @@ const props = defineProps<{
   defaultText?: string
   /** 默认模型对这位成员不可用时，默认行的副行说明。 */
   defaultNote?: string
-  /** 头一行只写模型名，不带「供应商 · 」前缀（取值里的供应商是内部编号，团队版另有显示名）。 */
-  plainNames?: boolean
   /** 没生效的设置（已整理成句）：常驻在浮卡末尾，没有就不出现。 */
   unapplied?: readonly string[]
 }>()
@@ -56,8 +52,7 @@ watch(() => props.open, (open) => {
   if (!open) listOpen.value = false
 })
 // 头一行只写模型：思考深度的档名由下面的滑块自己写一次，浮卡里同一个档名不出现两遍。
-const nameOf = (m: string) => (props.plainNames ? modelDisplayName(m, props.labels) : isLayeredGroups(props.groups) ? groupedModelLabel(m, props.labels) : modelDisplayName(m, props.labels))
-const headText = computed(() => nameOf(props.model) || props.defaultText || t('nwc.modelDefault'))
+const headText = computed(() => shownModelName(props.options, props.model, props.labels) || props.defaultText || t('nwc.modelDefault'))
 function pick(model: string) {
   emit('update:model', model)
   listOpen.value = false
@@ -73,7 +68,7 @@ function pick(model: string) {
         <span class="mep-chev" :class="{ open: listOpen }" aria-hidden="true">›</span>
       </button>
       <div v-if="listOpen" class="mep-list" data-testid="model-effort-list">
-        <ModelPickList :model="model" :models="models" :groups="groups" :labels="labels" :default-text="defaultText" :default-note="defaultNote" with-default mark="check" @pick="pick" />
+        <ModelPickList :model="model" :options="options" :default-text="defaultText" :default-note="defaultNote" with-default mark="check" @pick="pick" />
       </div>
       <p v-if="optionsState === 'loading' || optionsState === 'updating'" class="mep-note" role="status">{{ optionsState === 'loading' ? chatSwitchMessages[locale].optionsLoading : chatSwitchMessages[locale].optionsUpdating }}</p>
       <div v-if="optionsState === 'failed'" role="status">

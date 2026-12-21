@@ -14,7 +14,7 @@ import AgentKeyStopNote from '../agentKey/AgentKeyStopNote.vue'
 import { popKeyShown, type KeyView } from '../agentKey/agentKeyRows'
 import type { RunOptionsState } from '../../util/runOptionsState'
 import type { DshBlock } from '../../api/modelOptions'
-import type { ModelGroup } from '../../api/workflows'
+import type { ModelCatalogOption } from '../../wire/modelKey'
 import type { MachineKeyActionName } from '../../wire/events'
 import { locale, t } from '../../i18n'
 import { chatSwitchMessages } from '../../i18n/chatSwitch'
@@ -25,10 +25,8 @@ const props = defineProps<{
   open: boolean
   anchor: HTMLElement | null
   model: string
-  models: readonly string[]
-  /** OpenCode 按厂商分好的清单（完整取值）；缺 = 平铺。 */
-  groups?: readonly ModelGroup[]
-  labels?: Readonly<Record<string, string>>
+  /** 清单（目录项）：分组、厂商、显示名、规划模型都在项上，直接取 relay 给的字段。 */
+  options: readonly ModelCatalogOption[]
   effort: string
   efforts: readonly string[]
   /** 当前模型不能调深度（核实过的模型，如 Haiku 4.5）：不画轨道，只留一行字。 */
@@ -82,7 +80,7 @@ function onCommit(value: string) {
         <button type="button" class="smp-go" data-testid="switch-options-reread" @click="emit('reread')">{{ words.optionsRetry }}</button>
       </div>
       <div class="smp-list">
-        <ModelPickList :model="model" :models="models" :groups="groups" :labels="labels" mark="tag" :disabled="switching" row-testid="switch-pop-model" @pick="(m) => (model === m ? emit('close') : emit('model', m))" />
+        <ModelPickList :model="model" :options="options" mark="tag" :disabled="switching" row-testid="switch-pop-model" @pick="(m) => (model === m ? emit('close') : emit('model', m))" />
       </div>
       <div v-if="keyShown" class="smp-key" data-testid="switch-pop-key">
         <AgentKeyStopNote v-if="keyStopped" :agent="keyAgent ?? ''" :failed="keyStopped === 'failed'" />

@@ -14,11 +14,10 @@ import { runOptionsState, runOptionsFailText } from '../util/runOptionsState'
 import { useFleetStore } from '../stores/fleet'
 import { useAgentReadinessStore } from '../stores/agentReadiness'
 import { useAgentFactsStore } from '../stores/agentFacts'
-import { catalogToModelOption } from '../util/agentReadiness'
-import { choiceLabels, choicesToModelOption } from '../util/sessionChoices'
+import { choiceLabels } from '../util/sessionChoices'
+import { catalogOf, rowOfChoices, rowOfReadiness } from '../util/modelPick'
 import { noTerminalSession } from '../util/conversationMount'
 import { agentModelLabel, fitEffort, modelDisplayName } from '../util/modelLabel'
-import type { ModelGroup } from '../api/workflows'
 import type { Session, SwitchRequest, SwitchValues } from '../wire/view'
 
 /** 结果条只在最近一段时间里出现：切换槽里留着的是「最近一次」，隔很久再打开页面不该冒出一条旧结果。 */
@@ -118,7 +117,7 @@ export function useSessionSwitch(
   const readinessCatalog = computed(() => readinessStore.of(session.value.machineId, session.value.agent)?.catalog ?? null)
   const modelLabels = computed<Record<string, string>>(() => ({ ...Object.fromEntries((readinessCatalog.value?.models ?? []).map((m) => [m.id, m.label])), ...choiceLabels(choices.value) }))
   const nameOf = (m: string | undefined) => modelDisplayName(m, modelLabels.value)
-  const row = computed(() => (choices.value ? choicesToModelOption(session.value.machineId, session.value.agent, choices.value, current.value.model ?? '') : readinessCatalog.value ? catalogToModelOption(session.value.machineId, session.value.agent, readinessCatalog.value, modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)?.modelGroups) : modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)))
+  const row = computed(() => (choices.value ? rowOfChoices(session.value.machineId, session.value.agent, choices.value, current.value.model ?? '') : readinessCatalog.value ? rowOfReadiness(session.value.machineId, session.value.agent, readinessCatalog.value) : modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)))
   const shownModel = computed(() => pending.value?.target.model ?? current.value.model ?? '')
   const shownEffort = computed(() => pending.value?.target.effort ?? current.value.effort ?? '')
   const baseEfforts = computed(() => (choices.value ? (choices.value.efforts ?? []).map((e) => e.value) : effortChoicesFor(runOptions.value.efforts, session.value.machineId, session.value.agent, agentCapsOf(fleet.machines, session.value.machineId, session.value.agent))))
@@ -139,8 +138,8 @@ export function useSessionSwitch(
   const failText = computed(() => runOptionsFailText(optionsStore.readErrors.get(optionsKey.value) ?? row.value?.reason, opts.agentName.value))
   const reread = () => optionsStore.reread(session.value.machineId, session.value.agent)
 
-  // OpenCode 按厂商分好的清单（完整取值）；缺 = 平铺。当前模型不在里面时由清单组件归到它自己的厂商，这里不动。
-  const groups = computed<ModelGroup[] | undefined>(() => row.value?.modelGroups)
+  // 选择器要的清单（目录项）：分组、厂商、显示名、规划模型都取 relay 给的字段；当前模型不在清单里时已由 models 补在最前。
+  const catalog = computed(() => catalogOf(models.value, row.value?.modelOptions, modelLabels.value))
 
   // ── 小卡与提醒框 ──
   const popOpen = ref(false)
@@ -298,7 +297,7 @@ export function useSessionSwitch(
   return {
     words, entry, entryTitle, applying,
     popOpen, anchor, confirm, confirmTitle, confirmLines,
-    shownModel, shownEffort, models, groups, modelLabels, efforts, effortFixed, effortPendingModel, blocked, optionsState, failText, reread,
+    shownModel, shownEffort, models, catalog, modelLabels, efforts, effortFixed, effortPendingModel, blocked, optionsState, failText, reread,
     strip, result,
     open, chooseModel, chooseEffort, onConfirm, cancelConfirm, undo, retry, dismiss,
   }

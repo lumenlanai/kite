@@ -1,7 +1,8 @@
 // 可选模型的 mock（只在 dev 的 mock 分支被调用）。单独成文件、不依赖 workflows，避免 mock 路径上多出异步的动态加载。
 import { config } from './config'
 import type { Machine } from '../wire/view'
-import type { EffortOption, ModelGroup, ModelOption } from './workflows'
+import type { ModelCatalogOption } from '../wire/modelKey'
+import type { EffortOption, ModelOption } from './workflows'
 
 /** 真服务端开放选模型的智能体（与 relay 的 wire.InteractiveModelSupported 同口径）。 */
 const MOCK_MODEL_AGENTS = ['claude', 'codex']
@@ -34,22 +35,26 @@ export function mockDeepseekCatalog(): { id: string; label: string }[] {
   return rows.map(([p, m, label]) => ({ id: JSON.stringify([p, m]), label }))
 }
 
-/** 与真服务端的 opencodeModelGroups 同口径：按第一个斜杠分出厂商，组与组内都保持原顺序；模型名本身带斜杠的（openrouter/anthropic/…）其余斜杠留在模型里。 */
-function mockGroups(models: readonly string[]): ModelGroup[] {
-  const groups: ModelGroup[] = []
+/** mock 的目录视图（与真服务端 modelOptions 同形）：逐项带显式 provider 与模型，组与组内都保持原顺序；模型名本身带斜杠的（openrouter/anthropic/…）其余斜杠留在模型里。 */
+function mockCatalog(models: readonly string[]): ModelCatalogOption[] {
+  const out: ModelCatalogOption[] = []
   for (const m of models) {
     let provider = ''
-    if (m.startsWith('[')) provider = (JSON.parse(m) as string[])[0] ?? '' // DeepSeek：["服务商","模型"] 按第一项分组，组内是完整原值
-    else {
+    let model = m
+    if (m.startsWith('[')) {
+      const pair = JSON.parse(m) as string[] // DeepSeek：["服务商","模型"]
+      provider = pair[0] ?? ''
+      model = pair[1] ?? m
+    } else {
       const i = m.indexOf('/')
-      provider = i > 0 ? m.slice(0, i) : ''
+      if (i > 0) {
+        provider = m.slice(0, i)
+        model = m.slice(i + 1)
+      }
     }
-    if (!provider) continue
-    const g = groups.find((x) => x.provider === provider)
-    if (g) g.models.push(m)
-    else groups.push({ provider, models: [m] })
+    if (provider) out.push({ key: m, provider, providerLabel: provider, model })
   }
-  return groups
+  return out
 }
 
 /**
@@ -71,8 +76,8 @@ export function buildMockModelOptions(machines: readonly Machine[]): ModelOption
           const key = a.status === 'dsh_key_missing'
           const upd = a.status === 'dsh_update_required'
           const listed = key || upd ? [] : [...(a.models ?? [])]
-          const groups = mockGroups(listed)
-          return { machineId: m.id, agent: a.name, online: m.online, models: listed, upgradeRequired: upd, supported: true, readState: key ? 'failed' : upd ? 'never' : 'ok', reason: key ? 'dsh_key_missing' : '', ...(groups.length ? { modelGroups: groups } : {}) } as ModelOption
+          const catalog = mockCatalog(listed)
+          return { machineId: m.id, agent: a.name, online: m.online, models: listed, upgradeRequired: upd, supported: true, readState: key ? 'failed' : upd ? 'never' : 'ok', reason: key ? 'dsh_key_missing' : '', ...(catalog.length ? { modelOptions: catalog } : {}) } as ModelOption
         }
         const oc = a.name === 'opencode' && mode.startsWith('opencode')
         const open = MOCK_MODEL_AGENTS.includes(a.name) || oc
@@ -82,11 +87,11 @@ export function buildMockModelOptions(machines: readonly Machine[]): ModelOption
           const upgrade = mode === 'opencodeOld'
           const v1 = mode.startsWith('opencodeV1')
           // 2.x：多一份按厂商分好的清单（?mockModel=opencodeOneGroup 只有一个厂商，界面回到平铺）；1.x：这家这台电脑不开放，原因码 version_unsupported。
-          const groups = !upgrade && !v1 ? mockGroups(reported) : []
+          const catalog = !upgrade && !v1 ? mockCatalog(reported) : []
           return {
             machineId: m.id, agent: a.name, online: m.online, models: upgrade || v1 ? [] : reported, upgradeRequired: upgrade, supported: !v1,
             readState: upgrade || v1 ? 'never' : 'ok', reason: v1 ? 'version_unsupported' : '',
-            ...(groups.length ? { modelGroups: groups } : {}),
+            ...(catalog.length ? { modelOptions: catalog } : {}),
           } as ModelOption
         }
         const old = mode === 'old' && reported.length > 0
