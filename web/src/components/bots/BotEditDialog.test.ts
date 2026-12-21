@@ -41,7 +41,7 @@ function mountWith(agent: string) {
 beforeEach(() => { setActivePinia(createPinia()); locale.value = 'zh'; vi.clearAllMocks() })
 afterEach(() => { document.body.innerHTML = '' })
 
-describe('自动化编辑弹框', () => {
+describe('自动编辑弹框', () => {
   it('不报花费、不能用服务、不能选模型的家：花费区换成时长与次数，服务与模型下拉禁用，载荷按接口形状提交', async () => {
     vi.mocked(botsApi.update).mockResolvedValue({ ...bot, rev: 4 })
     const w = mountWith('codex')

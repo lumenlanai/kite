@@ -24,6 +24,12 @@
       "netTestLines": 115,
       "maxNetTestLines": 120,
       "reason": "成员用定时唤醒暂停时 turn.done 带挂着的唤醒、relay 记成后台仍在跑而不是停下了：在已有的排空空闲用例里断言挂着 / 到点后没再挂 / 结束循环 / 读不到钩子 / 取消只收到 Pre / 收尾后重放与迟到信号 / 补项不挤掉真实后台任务（十项全在跑、九项在跑加一项已结束）；在 DSH 成员事件用例里断言带 wakeup 的一轮记后台"
+    },
+    "AUTO": {
+      "newFunctions": 1,
+      "netTestLines": 31,
+      "maxNetTestLines": 90,
+      "reason": "自动页选项读不到时新建弹框的电脑、智能体下拉换成错误态并带重试：已有用例都把选项直接塞进 store，没有一条走接口失败，故在自动页用例里新增 1 个，覆盖失败出现错误态、列表照常、点重试后恢复；另：自动的接口路径多写了 /v1（apiBase 已含），经 nginx 改写成 /v1/v1/bots 而 404——在已有的 apiPaths 真入口用例里断言 apiBase=/api 时列表 / 选项 / 新建 / 暂停 / 删除 / 时区落在 /api/bots…、/api/account/timezone，并让形态门能抓「path 参数带 /v1」，不新增函数"
     }
   }
 }
