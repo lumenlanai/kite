@@ -49,10 +49,14 @@ func LegacyModelRef(vendor, raw string, catalog []ModelOption) (ModelRef, bool) 
 	return ref, ref.Valid()
 }
 
-// fixedProviderRef 给固定厂商的家（claude、codex）建引用：已经带「厂商/」前缀的是新写法的键，原样认下，不叠第二层。
+// fixedProviderRef 给固定厂商的家（claude、codex）建引用：旧写法的原生值不含斜杠；带斜杠的已经是新写法的键，
+// 原样认下，不叠第二层（本家前缀拆成供应方与模型，别家前缀整串当键，由目录或随帧字段补供应方）。
 func fixedProviderRef(provider, raw string) ModelRef {
 	if rest, ok := strings.CutPrefix(raw, provider+"/"); ok && rest != "" {
 		return ModelRef{Provider: provider, Model: rest}
+	}
+	if strings.Contains(raw, "/") {
+		return ModelRef{Model: raw}
 	}
 	return ModelRef{Provider: provider, Model: raw}
 }
