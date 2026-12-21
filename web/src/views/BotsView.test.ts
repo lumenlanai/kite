@@ -6,7 +6,7 @@ import { locale } from '../i18n'
 import { dismissToast, useToasts } from '../composables/useToast'
 import type { BotRunView, BotView } from '../wire/events'
 
-// 自动化页（从页面入口驱动，接口替身返回线上同形的视图）：
+// 自动页（从页面入口驱动，接口替身返回线上同形的视图）：
 //   · 行内暂停：提示走浮层，表格里的行数与内容位置不变；
 //   · 运行记录滚到底，只请求下一页一次，到底后不再请求；
 //   · 删除先取预览（弹框写出运行条数与待决件数），确认时带确认票。
@@ -59,7 +59,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('自动化页', () => {
+describe('自动页', () => {
   it('行内暂停后行数与表格内容不变，提示走浮层', async () => {
     api.pause.mockResolvedValue({ ...bot, state: 'paused', rev: 2 })
     const w = mountView()
@@ -108,5 +108,25 @@ describe('自动化页', () => {
     ;(document.body.querySelector('.cd-confirm') as HTMLElement).click()
     await flushPromises()
     expect(api.confirmDelete).toHaveBeenCalledExactlyOnceWith('bot_a', 'tok_1')
+  })
+
+  it('读不到可选的电脑和智能体：新建弹框里两个下拉换成说明与「重试」，列表照常，点重试读到后恢复', async () => {
+    api.options.mockRejectedValueOnce(new Error('HTTP 404'))
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[data-testid="bots-table"]').text()).toContain('每日汇总')
+    await w.find('[data-testid="bots-new"]').trigger('click')
+    await flushPromises()
+    const err = document.body.querySelector('[data-testid="bot-form-options-error"]')!
+    expect(err.textContent).toContain('读不到可选的电脑和智能体')
+    expect(err.textContent).not.toMatch(/404|HTTP|\/api/)
+    expect(document.body.querySelector('button[aria-label^="电脑"]')).toBeNull()
+    api.options.mockResolvedValueOnce({ machines: [{ machineId: 'm1', name: 'PC-A', online: true, agents: [{ agent: 'codex', label: 'Codex', models: [], cap: { carrier: 'oneshot', files: 'readOnly', resume: false, effort: false, tools: false, cost: false, model: false } }] }], groups: [], services: [], events: [], timezone: 'Asia/Shanghai' })
+    ;(document.body.querySelector('[data-testid="bot-form-options-retry"]') as HTMLElement).click()
+    await flushPromises()
+    expect(api.options).toHaveBeenCalledTimes(2)
+    expect(document.body.querySelector('[data-testid="bot-form-options-error"]')).toBeNull()
+    expect(document.body.querySelector('button[aria-label^="电脑"]')!.textContent).toContain('PC-A')
+    expect(document.body.querySelector('button[aria-label^="智能体"]')!.textContent).toContain('Codex')
   })
 })
