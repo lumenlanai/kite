@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, type PropType } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppHostView from './AppHostView.vue'
@@ -26,7 +27,7 @@ const plugin = (over: Record<string, unknown> = {}) => ({
   app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' }, permissions: { tools: [], hosts: [], runOptions: [] }, ...over,
 }) as never
 // 假的决定卡：点「同意」走真的 decisions.answer（先拿掉卡，请求失败再放回并弹它自己的浮层），请求用 mock。
-const DecisionCard = { props: ['decision'], setup: (p: { decision: { id: string } }) => ({ approve: () => useDecisionsStore().answer(p.decision.id, '同意') }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' }
+const DecisionCard = defineComponent({ props: { decision: { type: Object as PropType<{ id: string }>, required: true } }, setup: (p) => ({ approve: () => useDecisionsStore().answer(p.decision.id, '同意') }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' })
 const settle = async (cond: () => unknown) => {
   const t0 = performance.now()
   while (!cond() && performance.now() - t0 < 3000) await new Promise<void>((r) => setImmediate(r))
