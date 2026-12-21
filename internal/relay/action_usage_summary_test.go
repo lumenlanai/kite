@@ -510,8 +510,8 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 				Owner: "userA", TaskID: f.taskID, MachineID: "m1", NativeSessionID: id,
 			})
 			want := sample.models
-			if id == "retro-dsh-array" { // 入账时旧数组写法已换算成「供应方/模型」
-				want = []wire.UsageModelTotal{{Model: "deepseek-official/deepseek-flash@offpeak", Tokens: sample.models[0].Tokens}}
+			if key, converted := map[string]string{"retro-codex": "openai/gpt-6.2-sol", "retro-dsh-array": "deepseek-official/deepseek-flash@offpeak"}[id]; converted { // 旧 daemon 的原生写法与旧数组写法入账时已换成键
+				want = []wire.UsageModelTotal{{Model: key, Tokens: sample.models[0].Tokens, Calls: sample.models[0].Calls}}
 			}
 			if err != nil || !found || len(row.Segments) != 1 || !reflect.DeepEqual(row.Segments[0].Models, want) {
 				t.Fatalf("%s: models not settled: %+v found=%v err=%v", id, row.Segments, found, err)
