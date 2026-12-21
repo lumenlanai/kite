@@ -122,6 +122,7 @@ func TestWatchRunnerOutcomes(t *testing.T) {
 		}
 		id = h.start("pause", func(st *wire.WatchStart) {
 			st.Shell, st.Steps = "sh", []wire.WatchStepSpec{step("true", "pause"), step("true", "continue")}
+			st.DeadlineAt = time.Now().Add(45 * time.Second).UnixMilli() // 截止拉远，只有暂停上限能让它在 1 秒后收口
 		})
 		if res := h.result(id); res.State != wire.WatchCancelled || res.Reason != wire.WatchReasonPauseTimeout {
 			t.Fatalf("%+v", res)

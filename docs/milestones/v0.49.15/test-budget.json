@@ -4,9 +4,9 @@
     "BE": {
       "newFunctions": 6,
       "maxNewFunctions": 6,
-      "netTestLines": 818,
+      "netTestLines": 879,
       "maxNetTestLines": 900,
-      "netWebTestLines": 17,
+      "netWebTestLines": 15,
       "maxNetWebTestLines": 150,
       "reason": "成员把命令交给云鸢代跑、结局叫醒成员，以及有限次定时器：新增 6 个函数（成员收到叫醒与定时器用完通知、回报只当数据、电脑端执行结局含 Windows 版、观察清单线协议契约），其余在已有的 Skill 说明、会话工具清单、Claude 配置注入、后台一轮结束补报用例里加断言"
     }
