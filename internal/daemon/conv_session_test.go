@@ -704,6 +704,59 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	if _, pending := stream.pending[snap.Turn.Seq]; pending {
 		t.Fatal("running turn entered the upload queue")
 	}
+	// 入库流重新回到 opening 时，带编号的 Tail 按原请求号收到 snapshot_busy；回到 streaming 后收到 tail=true 的尾页；
+	// 入库能力没协商下来时流会一直停在 opening，不拒绝，照常回快照。
+	var sent []wire.Frame
+	session.sup = NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) { sent = append(sent, f) }, nil, zap.NewNop())
+	t.Cleanup(session.sup.CloseAll)
+	setMode := func(mode string, negotiated bool) {
+		stream.mu.Lock()
+		stream.mode = mode
+		stream.mu.Unlock()
+		link.convStoreAck.Store(negotiated)
+	}
+	setMode(convStreamOpening, true)
+	session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-opening", Tail: true})
+	setMode(convStreamOpening, false)
+	session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-unnegotiated", Tail: true})
+	setMode(convStreamStreaming, true)
+	session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-streaming", Tail: true})
+	var denied wire.ConvSnapshotDenied
+	var plain, tailed wire.ConvSnapshot
+	if len(sent) != 3 || sent[0].Type != wire.TypeConvSnapshotDenied || sent[0].Decode(&denied) != nil ||
+		denied.RequestID != "tail-opening" || denied.Reason != wire.ConvSnapshotDeniedBusy ||
+		sent[1].Type != wire.TypeConvSnapshot || sent[1].Decode(&plain) != nil || plain.RequestID != "tail-unnegotiated" || plain.Tail ||
+		sent[2].Type != wire.TypeConvSnapshot || sent[2].Decode(&tailed) != nil || tailed.RequestID != "tail-streaming" || !tailed.Tail {
+		t.Fatalf("tail around the opening stream was answered with %d frames, denied %+v, unnegotiated tail=%t, streaming tail=%t", len(sent), denied, plain.Tail, tailed.Tail)
+	}
+	// 流在 opening 与 streaming 之间来回切（如确认被拒后重建）时，每个带编号的 Tail 只会得到 busy 或 tail=true 的尾页，不会得到网页要丢掉的整窗。
+	sent = nil
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for mode := convStreamOpening; ; mode = map[string]string{convStreamOpening: convStreamStreaming, convStreamStreaming: convStreamOpening}[mode] {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			stream.mu.Lock()
+			stream.mode = mode
+			stream.mu.Unlock()
+		}
+	}()
+	for range 300 {
+		session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-flip", Tail: true})
+	}
+	close(stop)
+	<-stopped
+	setMode(convStreamStreaming, true)
+	for _, f := range sent {
+		var snap wire.ConvSnapshot
+		if f.Type != wire.TypeConvSnapshotDenied && (f.Type != wire.TypeConvSnapshot || f.Decode(&snap) != nil || !snap.Tail) {
+			t.Fatalf("tail while the stream flipped was answered with %s, tail=%t", f.Type, snap.Tail)
+		}
+	}
 	stream.force = true
 	stream.flush(time.Now())
 	if batch := stream.inflight; batch != nil {

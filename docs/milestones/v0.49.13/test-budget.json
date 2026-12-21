@@ -1,6 +1,12 @@
 {
-  "baseline": "e64fe92c10134a9f0e250c6f4ae490c32f555186",
+  "baseline": "db00387432cf96ace9824eb55864aa8c7fdb89e9",
   "lanes": {
+    "TAIL": {
+      "newFunctions": 0,
+      "netTestLines": 118,
+      "maxNetTestLines": 150,
+      "reason": "断线重连期间入库流还在打开时，网页要尾巴按原请求号收到可重试的正忙回应，转入直播后收到尾页：终端与 ACP 各在已有用例里断言一次，网页在已有的被拒重试用例里加断言"
+    },
     "MULTI": {
       "newFunctions": 0,
       "netTestLines": 54,

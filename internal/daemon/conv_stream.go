@@ -228,6 +228,45 @@ func (s *convStream) active() (int64, bool) {
 	return s.ackThrough, s.mode == convStreamStreaming || s.mode == convStreamClosing
 }
 
+// tailAnswer 是 Tail 请求的三种去向。
+type tailAnswer int
+
+const (
+	tailOriginal tailAnswer = iota // 走原来的快照
+	tailBusy                       // 回可重试的 snapshot_busy
+	tailPage                       // 回 tail=true 的尾页
+)
+
+// tailRoute 在同一次加锁里定下一个 Tail 请求回什么，终端与 ACP 共用：
+//   - 流在 streaming / closing：回尾页，附已确认位置；
+//   - 流还在 opening（重连后打开请求收到 retry，或已提交条目还在分页）：库里的首屏仍可读、网页会来要尾巴，
+//     但此刻给不出可靠的尾页，回 tail=false 的整窗网页会直接丢掉，所以带编号的请求按原请求号回 snapshot_busy；
+//   - 入库能力没协商下来（中继没下发 conv.store.v1）时流会一直停在 opening，不拒绝，走原路；
+//   - 没有编号（内部自发的快照）或编号超长的请求对不回发起方，同样走原路。
+func (s *convStream) tailRoute(req wire.ConvSnapshotRequest) (tailAnswer, int64) {
+	if s == nil || !req.Tail {
+		return tailOriginal, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.mode == convStreamStreaming || s.mode == convStreamClosing:
+		return tailPage, s.ackThrough
+	case s.mode == convStreamOpening && req.RequestID != "" && len(req.RequestID) <= 128 &&
+		(s.link == nil || s.link.convStoreAck.Load()):
+		return tailBusy, 0
+	}
+	return tailOriginal, 0
+}
+
+// snapshotBusyFrame 是 tailRoute 回 tailBusy 时回给发起方的拒绝帧，请求号与原请求一致。
+func snapshotBusyFrame(req wire.ConvSnapshotRequest) (wire.Frame, bool) {
+	f, err := wire.NewFrame(wire.TypeConvSnapshotDenied, wire.ConvSnapshotDenied{
+		SessionID: req.SessionID, RequestID: req.RequestID, Reason: wire.ConvSnapshotDeniedBusy,
+	})
+	return f, err == nil
+}
+
 func (s *convStream) add(p convproj.IngestProgress) {
 	s.mu.Lock()
 	if s.mode == convStreamLegacy || s.mode == convStreamClosed || p.Resets < s.staleBelow {
