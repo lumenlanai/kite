@@ -34,6 +34,7 @@ func newReliableResumeFixture(t *testing.T) (*App, *wsConn) {
 	conn.sessionResumeModeCap, conn.eventAckCap = true, true
 	a.registry.ApplyReportedAgents(resumeTestMachine, []AgentInfo{{Name: "claude", Installed: true, RunIDEcho: true, Caps: &wire.AgentCaps{Resume: true, SecretModes: []string{"auto"}}}}, MachineScope{})
 	a.registry.SetDaemonVersion(resumeTestMachine, "0.45.3", "")
+	a.sessions.NoteDispatch(resumeTestSID, sessionDispatch{BySession: "sHost"}) // 被派出来的成员：续接时才会带上 nativeTimers
 	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
 		SessionID: resumeTestSID, MachineID: resumeTestMachine, StartedBy: resumeTestOwner,
 		Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "bypassPermissions",
@@ -101,7 +102,6 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 			a, conn := newReliableResumeFixture(t)
 			conn.runCancelCap = strings.HasPrefix(name, "a_") || strings.HasPrefix(name, "b_")
 			conn.watchCap = strings.HasPrefix(name, "a_")
-			a.sessions.NoteDispatch(resumeTestSID, sessionDispatch{BySession: "sHost"})
 			now := time.Now()
 			var advance atomic.Int64
 			a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }

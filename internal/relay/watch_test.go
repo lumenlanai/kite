@@ -249,8 +249,7 @@ func TestTimerWakesAreBounded(t *testing.T) {
 	if again, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 3, "everySeconds": 300, "note": "回来看看构建", "idempotencyKey": "k1"}); err != nil || again["timerId"] != first["timerId"] {
 		t.Fatalf("同一幂等键应回同一个定时器：%v %v", again, err)
 	}
-	second, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "第二个"})
-	if err != nil {
+	if _, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "第二个"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "第三个"}); err == nil || err.Error() != "timer_active_limit" {
@@ -297,7 +296,11 @@ func TestTimerWakesAreBounded(t *testing.T) {
 		return s
 	}
 	// 可恢复的结束（电脑端重启）保留等待项，真正结束才收掉。
-	secondID := second["timerId"].(string)
+	keep, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "保留"}) // 前面的都已用完，另设一个来看结束时的去留
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID := keep["timerId"].(string)
 	r.app.watchOnSessionEnded(r.sid, true)
 	time.Sleep(300 * time.Millisecond) // 收口在后台跑：给它足够的时间，错收了才看得出来
 	if timerState(secondID) != timerActive {
