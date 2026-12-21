@@ -108,7 +108,7 @@ func TestDSHTurnDoneReachesDispatcherWaitEvents(t *testing.T) {
 	}
 
 	// 成员用定时唤醒暂停：这一轮带一项挂着的唤醒，记成例行的「后台还在跑」，不当成停下、不叫醒派发者。
-	if err := a.storeLoopSessionIdle(memberSession, "g-wakeup", "等 CI 出结果再看", wire.BackgroundTask{Type: "wakeup", Status: "pending", Description: "定时唤醒"}); err != nil {
+	if err := a.storeLoopSessionIdle(memberSession, "g-wakeup", "等 CI 出结果再看", wire.BackgroundTask{Type: "wakeup", Status: "pending"}); err != nil {
 		t.Fatal(err)
 	}
 	all, listErr = a.agentEvents.ListAgentEvents(context.Background(), owner, 0, 100)

@@ -42,7 +42,7 @@ func (w *wakeupLatch) observe(sig convproj.ToolSignal) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if sig.Input.Stop {
+	if sig.StopLoop {
 		if w.prompt == prompt {
 			w.prompt = ""
 		}
@@ -69,7 +69,7 @@ func withWakeupTask(tasks []wire.BackgroundTask) []wire.BackgroundTask {
 			return tasks
 		}
 	}
-	out := append([]wire.BackgroundTask{{Type: wakeupTaskType, Status: wakeupTaskStatus, Description: "定时唤醒"}}, tasks...)
+	out := append([]wire.BackgroundTask{{Type: wakeupTaskType, Status: wakeupTaskStatus}}, tasks...)
 	if len(out) > 10 {
 		out = out[:10]
 	}

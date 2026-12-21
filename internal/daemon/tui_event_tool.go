@@ -98,7 +98,7 @@ func (s *toolSigScanner) scanTop(sig *convproj.ToolSignal, sessionID *string) er
 		case "duration_ms":
 			sig.DurationMs, err = s.intValue()
 		case "tool_input":
-			err = s.scanToolInput(&sig.Input)
+			err = s.scanToolInput(&sig.Input, &sig.StopLoop)
 		default:
 			err = s.skipValue(0)
 		}
@@ -112,7 +112,7 @@ func (s *toolSigScanner) scanTop(sig *convproj.ToolSignal, sessionID *string) er
 	return nil
 }
 
-func (s *toolSigScanner) scanToolInput(in *convproj.ToolInput) error {
+func (s *toolSigScanner) scanToolInput(in *convproj.ToolInput, stopLoop *bool) error {
 	c, err := s.peekNonWS()
 	if err != nil {
 		return err
@@ -150,7 +150,7 @@ func (s *toolSigScanner) scanToolInput(in *convproj.ToolInput) error {
 			return errToolSig
 		}
 		if key == "stop" {
-			if in.Stop, err = s.boolTrue(); err != nil {
+			if *stopLoop, err = s.boolTrue(); err != nil {
 				return err
 			}
 			continue
