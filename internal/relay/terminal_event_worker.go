@@ -639,6 +639,7 @@ func (a *App) applyTerminalInboxEvent(ctx context.Context, inbox TerminalInboxEv
 		if session.MachineID != inbox.MachineID {
 			return terminalInboxPermanent("runtime snapshot belongs to another machine")
 		}
+		a.canonRuntimeOptionsIn(ctx, inbox.MachineID, session.Agent, &event.Options)
 		changed, err := a.sessions.SetRuntimeOptions(event.SessionID, event.Options)
 		if err == nil && changed {
 			a.broadcastFleet()
@@ -783,6 +784,7 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 	if err := inbox.Frame.Decode(&event); err != nil {
 		return err
 	}
+	a.canonSessionStartedModels(ctx, inbox.MachineID, &event)
 	unlockMachine := a.lockMachineLifecycle(inbox.MachineID)
 	unlockLifecycle := a.lockSessionLifecycle(event.SessionID)
 	runID := phaseFrameRunID(inbox.Frame)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lumenlanai/kite/internal/usageagg"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -122,7 +123,7 @@ func (s *acpSession) dshUsageReadLocked() *dshUsageRead {
 	if run == "" {
 		run = s.runID
 	}
-	return &dshUsageRead{sessionID: s.id, native: s.agentID, key: s.agentID + "@" + run, model: s.modelRawLocked(), base: base, at: s.clock.Now().UTC()}
+	return &dshUsageRead{sessionID: s.id, native: s.agentID, key: s.agentID + "@" + run, model: s.modelNativeLocked(), base: base, at: s.clock.Now().UTC()}
 }
 
 func (r *dshUsageRead) emit(s *acpSession) {
@@ -141,10 +142,18 @@ func (r *dshUsageRead) emit(s *acpSession) {
 	if u.InputTokens < 0 || u.OutputTokens < 0 || u.CacheReadTokens < 0 || u.CacheCreationTokens < 0 {
 		return // 原生缓存回退：这一次不报，等下一轮
 	}
-	model := r.model
-	if strings.Contains(strings.ToLower(model), "deepseek") && !deepSeekPeak(r.at) {
-		model += "@offpeak"
+	// 分档按原生值判；见到 model.key.v1 时桶键是「键@分档」，否则仍是「原生值@分档」。
+	tier := ""
+	if strings.Contains(strings.ToLower(r.model), "deepseek") && !deepSeekPeak(r.at) {
+		tier = usageagg.TierOffPeak
 	}
+	model := r.model
+	if s.modelKeyOn() {
+		if ref, ok := modelRefOfNative(s.vendor, r.model); ok && ref.Valid() {
+			model = ref.Key()
+		}
+	}
+	model = usageagg.JoinBucket(model, tier)
 	f, err := wire.NewFrame(wire.TypeSessionUsage, wire.SessionUsage{
 		SessionID: r.sessionID, NativeSessionID: r.key, EventID: "projcache", Kind: "cumulative",
 		Source: wire.UsageSourceDSHProjCache, Model: model, Usage: &u, At: r.at,

@@ -441,7 +441,7 @@ func (a *App) requestStartApproval(ctx context.Context, c agentCredential, t Age
 	}
 	detail := fmt.Sprintf("目录：%s", run.Workspace)
 	if run.Model != "" {
-		detail += "\n模型：" + a.modelShown(ctx, t.Owner, run.MachineID, run.Agent, run.Model)
+		detail += "\n模型：" + a.shownModel(ctx, t.Owner, run.MachineID, run.Agent, run.Model)
 	}
 	if run.Effort != "" {
 		detail += "\n思考深度：" + run.Effort

@@ -857,7 +857,7 @@ func (a *App) renderResumePack(t AgentTask, p actionResumePack, budgets ...int) 
 	}
 	if l := decodeLaunch(t.LaunchJSON); l != (actionLaunchSpec{}) && !p.paging {
 		nameCtx, cancelName := context.WithTimeout(context.Background(), time.Second)
-		model := a.modelShown(nameCtx, t.Owner, l.MachineID, l.Agent, l.Model)
+		model := a.shownModel(nameCtx, t.Owner, l.MachineID, l.Agent, l.Model)
 		cancelName()
 		fmt.Fprintf(&head, "建议的启动设定：电脑 %s · 目录 %s · %s %s %s\n", orDash(oneLine(a.machineNameOnly(l.MachineID))), orDash(oneLine(l.Workspace)), orDash(oneLine(l.Agent)), oneLine(model), oneLine(l.Effort))
 	}
@@ -1219,6 +1219,8 @@ func (a *App) resolveActionStart(ctx context.Context, owner string, t AgentTask,
 		return p, nil
 	}
 	p = fillStartDefaults(t, p)
+	// 启动设定里存的可能是 0.51 之前的原值：按这台电脑的目录换成键，换不了的原样留着（会被当作「不在清单里」）。
+	p.Model, _ = a.readStoredModel(ctx, owner, p.MachineID, p.Agent, p.Model)
 	selector := p.Tier
 	if selector == "" {
 		selector = decodeLaunch(t.LaunchJSON).Tier
@@ -2078,7 +2080,9 @@ func (a *App) adoptActionMembers(ctx context.Context, owner string, actor dossie
 		if p.old != nil {
 			lane.History = []string{p.old.ID}
 		}
-		lane, err = applyLaneFact(lane, LaneFact{Owner: owner, TaskID: t.ID, LaneKey: lane.LaneKey, Actual: &LaneCarrier{Agent: p.sess.Agent, Model: p.sess.Model, Effort: p.sess.Effort, MachineID: p.sess.MachineID, Workspace: p.sess.Workspace, Source: "session"}, At: lane.UpdatedAt})
+		actual := &LaneCarrier{Agent: p.sess.Agent, Model: p.sess.Model, Effort: p.sess.Effort, MachineID: p.sess.MachineID, Workspace: p.sess.Workspace, Source: "session"}
+		a.stampCarrier(ctx, owner, actual)
+		lane, err = applyLaneFact(lane, LaneFact{Owner: owner, TaskID: t.ID, LaneKey: lane.LaneKey, Actual: actual, At: lane.UpdatedAt})
 		if err != nil {
 			return res, err
 		}

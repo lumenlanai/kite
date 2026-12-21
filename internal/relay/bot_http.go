@@ -466,6 +466,7 @@ func (a *App) botTry(ctx context.Context, b botRow, key string, now time.Time) (
 
 func (a *App) botView(ctx context.Context, b botRow) (wire.BotView, error) {
 	view := b.BotView
+	view.Model, _ = a.readStoredModel(ctx, b.Owner, b.MachineID, b.Agent, view.Model)
 	if machine, ok := a.registry.Get(b.MachineID); ok {
 		view.AgentCap = botMachineAgent(machine, b.Agent)
 		view.MachineOnline = a.botMachineOnline(b.Owner, b.MachineID)

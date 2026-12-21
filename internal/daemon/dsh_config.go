@@ -17,29 +17,32 @@ var errDSHNotReady = errors.New("dsh: session not ready")
 
 func (s *acpSession) choicesLocked() *wire.RuntimeChoices {
 	choices := &wire.RuntimeChoices{}
-	var collect func([]dshConfigChoice, *[]wire.RuntimeChoice, bool)
-	collect = func(options []dshConfigChoice, dst *[]wire.RuntimeChoice, grouped bool) {
+	var collect func([]dshConfigChoice, *[]wire.RuntimeChoice)
+	collect = func(options []dshConfigChoice, dst *[]wire.RuntimeChoice) {
 		for _, option := range options {
 			if len(option.Options) > 0 {
-				collect(option.Options, dst, grouped)
+				collect(option.Options, dst)
 				continue
 			}
 			if len(runtimeSafeCatalogValues([]string{option.Value})) == 0 {
 				continue
 			}
-			choice := wire.RuntimeChoice{Value: option.Value, Label: option.Name}
-			if grouped {
-				choice.Group, _, _ = dshModelPair(option.Value)
-			}
-			*dst = append(*dst, choice)
+			*dst = append(*dst, wire.RuntimeChoice{Value: option.Value, Label: option.Name})
 		}
 	}
 	for _, option := range s.configOptions {
 		switch option.ID {
 		case dshOptModel:
-			collect(option.Options, &choices.Models, s.isDSH())
+			if s.modelKeyOn() {
+				// 见到 model.key.v1：模型项用规范键，带厂商、原生值、分组与规划模型（目录发布处统一建，见 model_key.go）。
+				for _, o := range acpModelOptions(s.vendor, []dshConfigOption{option}) {
+					choices.Models = append(choices.Models, wire.RuntimeChoice{Value: o.Key, Label: o.Label, Provider: o.Provider, ProviderLabel: o.ProviderLabel, Native: o.Native, Group: o.Group, Planner: o.Planner})
+				}
+				continue
+			}
+			collect(option.Options, &choices.Models)
 		case dshOptEffort:
-			collect(option.Options, &choices.Efforts, false)
+			collect(option.Options, &choices.Efforts)
 		}
 	}
 	return wire.CopyRuntimeChoicesForAgent(choices, s.agent)
@@ -185,7 +188,7 @@ func (s *acpSession) finishConfig() {
 	s.configuring = false
 	s.releaseHeldLocked()
 	s.noteSelectionEchoLocked()
-	if s.isDSH() && s.modelRawLocked() != s.lastSavedModel {
+	if s.isDSH() && s.modelNativeLocked() != s.lastSavedModel {
 		s.saveStateLocked()
 	}
 	model := s.config[dshOptModel]

@@ -233,6 +233,8 @@ func customAgentInfos(state customAgentsState) []wire.AgentInfo {
 }
 
 func (l *RelayLink) reportedCustomAgents(registered []wire.AgentInfo) wire.AgentsUpdated {
+	// 模型取值的写法（键或原生值）在这一处统一定；见 model_key.go。
+	registered = l.publishAgents(registered)
 	update := wire.AgentsUpdated{Agents: registered}
 	if l.customAgents.path == "" || !l.cfg.AllowShell {
 		return update

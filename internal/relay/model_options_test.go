@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/convproj"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -25,11 +26,17 @@ func TestOpenCodeModelOptionsAndSwitch(t *testing.T) {
 	app := newTestApp()
 	const owner, oc, oc1, ds, sid = "alice", "PC-OC", "PC-OC1", "PC-DS", "s_oc_1"
 	ctx, yes := context.Background(), true
+	// G6：目录项里 provider 是显式字段（键只用于比较，不拆）；opencode 带注入的固定名字，huggingface 不带，当作「没有名字的来源」的对照。
 	models := []string{"opencode/deepseek-v4.1-flash-free", "huggingface/deepseek-ai/DeepSeek-R1", "opencode/big-pickle"}
+	ocOptions := []wire.ModelOption{
+		{Key: models[0], Provider: "opencode", Model: "deepseek-v4.1-flash-free", Native: models[0], ProviderLabel: "OpenCode Zen"},
+		{Key: models[1], Provider: "huggingface", Model: "deepseek-ai/DeepSeek-R1", Native: models[1]},
+		{Key: models[2], Provider: "opencode", Model: "big-pickle", Native: models[2], ProviderLabel: "OpenCode Zen"},
+	}
 	standalone := map[string]string{wire.AgentFeatureOpencodeStandalone: "yes"}
 	_ = app.agentKeys.Recheck(ctx, owner, true) // 先于挂机器：首次核出会作废这个账号名下已有的核实结果
 	dc := seedOwnedMachine(app, owner, oc, "")
-	app.registry.Connect(oc, "host", "~/work", []AgentInfo{{Name: "opencode", Vendor: "opencode", Installed: true, State: AgentIdle, Version: "2.2.6", Models: models, Features: standalone},
+	app.registry.Connect(oc, "host", "~/work", []AgentInfo{{Name: "opencode", Vendor: "opencode", Installed: true, State: AgentIdle, Version: "2.2.6", Models: models, ModelOptions: ocOptions, Features: standalone},
 		{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Models: []string{"claude-opus-5-5"}}}, MachineScope{})
 	dc.opencodeEffortCap = true
 	dc1 := seedOwnedMachine(app, owner, oc1, "")
@@ -55,11 +62,29 @@ func TestOpenCodeModelOptionsAndSwitch(t *testing.T) {
 	}
 	want := []modelGroupView{{Provider: "opencode", Models: []string{models[0], models[2]}}, {Provider: "huggingface", Models: []string{models[1]}}}
 	if row := rows[oc+"/opencode"]; !row.Supported || !reflect.DeepEqual(row.ModelGroups, want) || !reflect.DeepEqual(row.Models, models) {
-		t.Fatalf("OpenCode 2.x 应按第一个斜杠分组、组内是完整取值：%+v", row)
+		t.Fatalf("OpenCode 2.x 应按目录里显式的 provider 分组、组内是完整键：%+v", row)
 	}
-	wantDS := []modelGroupView{{Provider: "deepseek-official", Models: []string{dsModels[0], dsModels[2]}}, {Provider: "gateway", Models: []string{dsModels[1]}}}
-	if row := rows[ds+"/deepseek"]; !reflect.DeepEqual(row.ModelGroups, wantDS) {
-		t.Fatalf("DeepSeek 应按数组第一项分组、组内是完整原值：%+v", row)
+	// MCP / 网页拿到的是序列化后的字段：注入的名字原样出现，没名字的来源写「其他来源」，Native 不外露，model 字段可原样回填。
+	raw, _ := json.Marshal(rows[oc+"/opencode"])
+	var shown struct {
+		ModelOptions []map[string]any `json:"modelOptions"`
+	}
+	if err := json.Unmarshal(raw, &shown); err != nil || len(shown.ModelOptions) != 3 {
+		t.Fatalf("modelOptions 应与 models 同序同数：%v %s", err, raw)
+	}
+	for i, wantRow := range []struct{ key, provider, model, providerLabel string }{
+		{"opencode/deepseek-v4.1-flash-free", "opencode", "deepseek-v4.1-flash-free", "OpenCode Zen"},
+		{"huggingface/deepseek-ai/DeepSeek-R1", "huggingface", "deepseek-ai/DeepSeek-R1", "其他来源"},
+		{"opencode/big-pickle", "opencode", "big-pickle", "OpenCode Zen"},
+	} {
+		got := shown.ModelOptions[i]
+		if _, leaked := got["native"]; leaked || got["key"] != wantRow.key || got["provider"] != wantRow.provider || got["model"] != wantRow.model || got["providerLabel"] != wantRow.providerLabel {
+			t.Fatalf("第 %d 项视图不对（原生值不该外露）：%v", i, got)
+		}
+	}
+	wantDS := []modelGroupView{{Provider: "deepseek-official", Models: []string{"deepseek-official/deepseek-v4-flash", "deepseek-official/deepseek-v4-pro"}}, {Provider: "gateway", Models: []string{"gateway/deepseek-v4"}}}
+	if row := rows[ds+"/deepseek"]; !reflect.DeepEqual(row.ModelGroups, wantDS) || !reflect.DeepEqual(row.Models, []string{"deepseek-official/deepseek-v4-flash", "gateway/deepseek-v4", "deepseek-official/deepseek-v4-pro"}) {
+		t.Fatalf("DeepSeek 旧数组目录应在收入口换成键，并按显式 provider 分组：%+v", row)
 	}
 	if row := rows[oc+"/claude"]; row.ModelGroups != nil {
 		t.Fatalf("不按厂商聚合的智能体不该有分组：%+v", row.ModelGroups)
@@ -476,5 +501,86 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 	session.RuntimeOptions = &options
 	if app.decorateSessionSwitch(nil, session).SwitchModel.Available {
 		t.Fatal("ACP without choices must not advertise switching")
+	}
+}
+
+// G4：没声明 model.key.v1 的旧 daemon——目录在收入口换成键，向它下发的三类帧（起会话、会话内换模型、一次性工单）带回原生写法。
+func TestOldDaemonModelKeysInAndNativeOut(t *testing.T) {
+	app := newTestApp()
+	const owner, ds, cx, sid = "alice", "PC-DS-OLD", "PC-CX-OLD", "s_ds_old"
+	ctx, yes := context.Background(), true
+	flashArr, gatewayArr := `["deepseek-official","deepseek-v4-flash"]`, `["gateway","deepseek-v4"]`
+	flashKey, gatewayKey := "deepseek-official/deepseek-v4-flash", "gateway/deepseek-v4"
+	app.agentKeys.cacheAnswer(owner, ext.AgentKeyAnswer{Check: "not_found", CheckedAt: app.agentKeys.now()})
+	if err := app.agentKeys.Recheck(ctx, owner, false); err != nil {
+		t.Fatal(err)
+	}
+	dsc := seedOwnedMachine(app, owner, ds, "")
+	dsc.dshACPCap, dsc.switchModelCap, dsc.acpSwitchCap, dsc.initialDeliveryCap, dsc.agentKeyV2 = true, true, true, true, true
+	app.registry.ApplyReportedAgents(ds, agentInfosFromWire([]wire.AgentInfo{{Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Readiness: &yes}}, false), MachineScope{})
+	now := time.Now().UnixMilli()
+	if err := app.agentReadiness.store.Put(ctx, wire.AgentReadiness{Version: 1, CheckID: "rd_old", MachineID: ds, Agent: "deepseek", Ready: true,
+		CheckedAt: now, ExpiresAt: now + wire.AgentReadinessTTLMillis, Items: []wire.ReadinessItem{}, Catalog: &wire.ReadinessCatalog{
+			Default: wire.ReadinessSelection{Model: flashArr},
+			Models:  []wire.ReadinessModel{{ID: flashArr, Efforts: []string{}}, {ID: gatewayArr, Efforts: []string{}}},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	cxc := seedOwnedMachine(app, owner, cx, "")
+	cxc.ttyModelCap = true
+	app.registry.ApplyReportedAgents(cx, agentInfosFromWire([]wire.AgentInfo{{Name: "codex", Vendor: "codex", Installed: true, Models: []string{"gpt-5.5"}}}, false), MachineScope{})
+	rows := map[string]modelOptionView{}
+	for _, row := range app.modelOptionsFor(ctx, owner) {
+		rows[row.MachineID+"/"+row.Agent] = row
+	}
+	if got := rows[ds+"/deepseek"].Models; !reflect.DeepEqual(got, []string{flashKey, gatewayKey}) {
+		t.Fatalf("DSH 旧数组目录的视图应是键：%v", got)
+	}
+	if row := rows[cx+"/codex"]; !reflect.DeepEqual(row.Models, []string{"openai/gpt-5.5"}) || len(row.ModelOptions) != 1 || row.ModelOptions[0].Native != "" || row.ModelOptions[0].Provider != "openai" {
+		t.Fatalf("Codex 旧原生目录的视图应是键、厂商显式、不带原生值：%+v", row)
+	}
+	// 网页起会话：库里与视图都是键，发给旧 daemon 的是原生数组串。
+	decodeSent := func(c *wsConn, typ wire.Type, out any) (n int) { // 解出连接上发出的某类帧（多帧取最后一个），返回帧数
+		for _, frame := range collectDaemonFrames(c) {
+			if frame.Type == typ && frame.Decode(out) == nil {
+				n++
+			}
+		}
+		return n
+	}
+	drain(dsc)
+	app.handleWebCommand(owner, mustFrame(t, wire.TypeSessionStart, wire.SessionStart{RequestID: "g4-start", MachineID: ds, Agent: "deepseek", Model: gatewayKey}))
+	var start wire.SessionStart
+	if n := decodeSent(dsc, wire.TypeSessionStart, &start); n != 1 || start.Model != gatewayArr {
+		t.Fatalf("起会话下发应带原生数组串 %s：%d %+v", gatewayArr, n, start)
+	}
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{SessionID: sid, MachineID: ds, Agent: "deepseek", Vendor: "deepseek-harness", Workspace: "~/work", Transport: wire.SessionTransportACP,
+		RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: time.Now(), Model: flashKey, Choices: &wire.RuntimeChoices{Models: []wire.RuntimeChoice{{Value: flashKey, Provider: "deepseek-official"}, {Value: gatewayKey, Provider: "gateway"}}}}})
+	drain(dsc)
+	if _, _, err := app.requestSessionSwitch(ctx, owner, sid, switchInput{Model: gatewayKey, Acknowledged: true}); err != nil {
+		t.Fatalf("换模型请求：%v", err)
+	}
+	var switched wire.SessionSwitchModel
+	decodeSent(dsc, wire.TypeSessionSwitchModel, &switched)
+	if switched.SessionID != sid || switched.Model != gatewayArr {
+		t.Fatalf("换模型下发应带原生数组串 %s：%+v", gatewayArr, switched)
+	}
+	// Codex 无人值守工单（一次性请求）：键换回原生值；目录里没有的键拒发；新 daemon 原样发键。
+	send := func(model string) (wire.RemoteAgentRequest, error) {
+		drain(cxc)
+		err := app.hub.SendToDaemonChecked(cx, mustFrame(t, wire.TypeRemoteAgentRequest, wire.RemoteAgentRequest{ReqID: "g4-work-" + model, TargetMachineID: cx, Agent: "codex", Prompt: "核对", Model: model}))
+		var request wire.RemoteAgentRequest
+		decodeSent(cxc, wire.TypeRemoteAgentRequest, &request)
+		return request, err
+	}
+	if request, err := send("openai/gpt-5.5"); err != nil || request.Model != "gpt-5.5" {
+		t.Fatalf("旧 daemon 的工单应带原生值 gpt-5.5：%+v %v", request, err)
+	}
+	if request, err := send("openai/not-listed"); err == nil || err.Error() != errSwitchModelNotListed || request.Model != "" {
+		t.Fatalf("目录里没有的键不该发给旧 daemon：%+v %v", request, err)
+	}
+	cxc.modelKeyCap = true
+	if request, err := send("openai/gpt-5.5"); err != nil || request.Model != "openai/gpt-5.5" {
+		t.Fatalf("声明了 model.key.v1 的 daemon 应原样收到键：%+v %v", request, err)
 	}
 }

@@ -70,7 +70,7 @@ func sanitizeDSHReportedOptions(info *AgentInfo) {
 	if info == nil || !isDSHVendor(info.Name) && !isDSHVendor(info.Vendor) {
 		return
 	}
-	info.Models, info.Efforts, info.ModelEfforts, info.ModelLabels = nil, nil, nil, nil
+	info.Models, info.Efforts, info.ModelEfforts, info.ModelLabels, info.ModelOptions = nil, nil, nil, nil, nil
 	info.DefaultModel, info.DefaultEffort, info.ModelsRead = "", "", nil
 }
 
@@ -124,6 +124,7 @@ func (a *App) readinessModelCatalog(ctx context.Context, machine string, install
 }
 
 func modelCatalogFromReadiness(result wire.AgentReadiness) modelCatalog {
+	result.Catalog = canonReadinessCatalog(result.Catalog)
 	catalog := modelCatalog{readState: modelsReadFailed, reason: wire.DSRErrorCatalogUnavailable, models: []string{}}
 	for _, item := range result.Items {
 		if item.ID != wire.ReadinessCatalogItem {
@@ -143,6 +144,7 @@ func modelCatalogFromReadiness(result wire.AgentReadiness) modelCatalog {
 	catalog.defaultModel, catalog.defaultEffort = result.Catalog.Default.Model, result.Catalog.Default.Effort
 	catalog.modelEfforts = make(map[string][]string, len(result.Catalog.Models))
 	catalog.modelLabels = make(map[string]string, len(result.Catalog.Models))
+	catalog.options = readinessModelOptions(result.Catalog)
 	for _, model := range result.Catalog.Models {
 		catalog.models = append(catalog.models, model.ID)
 		catalog.modelEfforts[model.ID] = append([]string{}, model.Efforts...)
@@ -405,7 +407,14 @@ func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent
 	return wire.AgentReadiness{}, errors.New("check_superseded")
 }
 
+// latestAgentReadiness 读最近一次就绪结果；其中的目录一律换成规范键（存量里旧写法的行在这里换，幂等）。
 func (a *App) latestAgentReadiness(ctx context.Context, machine, agent string) (wire.AgentReadiness, error) {
+	result, err := a.latestAgentReadinessRaw(ctx, machine, agent)
+	result.Catalog = canonReadinessCatalog(result.Catalog)
+	return result, err
+}
+
+func (a *App) latestAgentReadinessRaw(ctx context.Context, machine, agent string) (wire.AgentReadiness, error) {
 	if a.agentReadiness == nil {
 		return wire.AgentReadiness{}, errors.New("check_unavailable")
 	}
@@ -567,6 +576,7 @@ func (a *App) refreshReadinessRunOptions(ctx context.Context, machine, agent, ac
 		response.Status, response.Code = wire.AgentRunOptionsOK, ""
 		response.Models, response.Efforts, response.ModelEfforts, response.ModelLabels =
 			catalog.models, catalog.efforts, catalog.modelEfforts, catalog.modelLabels
+		response.ModelOptions = catalog.options
 	}
 	return response, "", 0
 }
@@ -592,7 +602,7 @@ func (a *App) readinessEffortsForModel(ctx context.Context, machine, agent, mode
 		model = result.Catalog.Default.Model
 	}
 	for _, item := range result.Catalog.Models {
-		if item.ID == model {
+		if item.ID == model || item.Native != "" && item.Native == model {
 			return append([]string{}, item.Efforts...)
 		}
 	}
@@ -724,6 +734,7 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 	epoch := c.epochs[key]
 	c.stateMu.Unlock()
 	save := func() (wire.AgentReadiness, error) {
+		result.Catalog = canonReadinessCatalog(result.Catalog)
 		finishReadiness(&result)
 		if mode == readinessBalanceView {
 			c.stateMu.Lock()
@@ -904,7 +915,7 @@ func (a *App) getAgentReadiness(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"code": "check_unavailable"})
 		return
 	}
-	c.JSON(http.StatusOK, result)
+	c.JSON(http.StatusOK, publicReadiness(result))
 }
 
 func decodeReadinessArgs(raw json.RawMessage) (string, string, error) {
@@ -926,7 +937,11 @@ func (a *App) agentCheckReadiness(ctx context.Context, credential agentCredentia
 	if !a.agentMachineAllowed(credential, machine) {
 		return nil, errors.New("machine_denied")
 	}
-	return a.checkAgentReadiness(ctx, credential.Owner, machine, agent)
+	result, err := a.checkAgentReadiness(ctx, credential.Owner, machine, agent)
+	if err != nil {
+		return nil, err
+	}
+	return publicReadiness(result), nil
 }
 
 func (a *App) actionCheckReadiness(ctx context.Context, origin, session string, raw json.RawMessage) (any, error) {
@@ -949,7 +964,11 @@ func (a *App) actionCheckReadiness(ctx context.Context, origin, session string, 
 	}
 	for _, target := range effectiveActionScope(snapshot).Targets {
 		if target.MachineID == machine && target.Agent == agent {
-			return a.checkAgentReadiness(ctx, identity.owner, machine, agent)
+			result, err := a.checkAgentReadiness(ctx, identity.owner, machine, agent)
+			if err != nil {
+				return nil, err
+			}
+			return publicReadiness(result), nil
 		}
 	}
 	return nil, errors.New("machine_denied")
@@ -960,4 +979,90 @@ func (a *App) dshKeyPlan(ctx context.Context, owner, machine, purpose string) (e
 		return ext.DSHPlan{}, "key_unreachable"
 	}
 	return a.resolveAgentKeyPlan(ctx, owner, machine, purpose)
+}
+
+// canonReadinessCatalog 把就绪目录换成规范键（幂等）：daemon 已给 Model 的项视为规范写法，只校验；
+// 其余（旧 daemon 的数组选项串、团队目录）经 wire.LegacyModelRef 换成键，Native 记原值。
+// 两项换成同一个键时只收第一项；键 > 80 字节或形态不合规的项不收。默认模型一并换成键。
+func canonReadinessCatalog(c *wire.ReadinessCatalog) *wire.ReadinessCatalog {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.Models = make([]wire.ReadinessModel, 0, len(c.Models))
+	keyOf := make(map[string]string, len(c.Models))
+	seen := make(map[string]bool, len(c.Models))
+	vendor := modelVendor("deepseek")
+	for _, m := range c.Models {
+		original := m.ID
+		var ref wire.ModelRef
+		if m.Model != "" {
+			ref = wire.ModelRef{Provider: m.Provider, Model: m.Model}
+		} else {
+			m.Native = m.ID
+			var ok bool
+			if ref, ok = legacyRef(vendor, m.ID, nil); !ok {
+				ref = wire.ModelRef{Model: m.ID}
+			} else if ref.Provider == "" {
+				ref.Provider = m.Provider
+			}
+		}
+		if !ref.Valid() {
+			continue
+		}
+		key := ref.Key()
+		keyOf[original] = key
+		if m.Native != "" {
+			keyOf[m.Native] = key
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		m.ID, m.Provider, m.Model = key, ref.Provider, ref.Model
+		if m.ProviderLabel == "" {
+			m.ProviderLabel = builtinProviderLabels[m.Provider]
+		}
+		out.Models = append(out.Models, m)
+	}
+	if key, ok := keyOf[c.Default.Model]; ok {
+		out.Default.Model = key
+	}
+	return &out
+}
+
+// readinessModelOptions 把（已换成规范键的）就绪目录读成目录项，保留 Native。
+func readinessModelOptions(c *wire.ReadinessCatalog) []wire.ModelOption {
+	if c == nil {
+		return nil
+	}
+	out := make([]wire.ModelOption, 0, len(c.Models))
+	for _, m := range c.Models {
+		out = append(out, wire.ModelOption{Key: m.ID, Provider: m.Provider, Model: m.Model, Native: m.Native,
+			Label: m.Label, ProviderLabel: m.ProviderLabel, Group: m.Group})
+	}
+	return out
+}
+
+// readinessOptions 是这台机器 DSH 就绪目录的目录项（只读最近一次结果）。
+func (a *App) readinessOptions(ctx context.Context, machine, agent string) []wire.ModelOption {
+	result, err := a.latestAgentReadiness(ctx, machine, agent)
+	if err != nil {
+		return nil
+	}
+	return readinessModelOptions(result.Catalog)
+}
+
+// publicReadiness 去掉目录里只在 daemon 与 relay 之间流动的原生值，供发往网页与 MCP。
+func publicReadiness(r wire.AgentReadiness) wire.AgentReadiness {
+	if r.Catalog == nil {
+		return r
+	}
+	catalog := *r.Catalog
+	catalog.Models = append([]wire.ReadinessModel(nil), r.Catalog.Models...)
+	for i := range catalog.Models {
+		catalog.Models[i].Native = ""
+	}
+	r.Catalog = &catalog
+	return r
 }

@@ -6,10 +6,14 @@ import (
 )
 
 type DispatchTier struct {
-	Key         string `json:"key"`
-	Label       string `json:"label"`
-	Agent       string `json:"agent"`
-	Model       string `json:"model"`
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Agent string `json:"agent"`
+	// Model 是规范键（厂商/模型）。0.51 之前存下的原值读出时由 relay 换成键。
+	Model string `json:"model"`
+	// Provider / ModelLabel 是写入时随键存下的快照：目录里查不到这个键时，显示用它兜底。
+	Provider    string `json:"provider,omitempty"`
+	ModelLabel  string `json:"modelLabel,omitempty"`
 	Effort      string `json:"effort"`
 	Description string `json:"description"`
 }
@@ -66,8 +70,10 @@ type DispatchTierRecommendation struct {
 type DispatchTierStateView struct {
 	DispatchTier
 	// Name 是这一档此刻的显示名（用户改过用用户的，否则是任务类型默认名）。
-	Name     string                    `json:"name"`
-	Machines []DispatchTierMachineView `json:"machines"`
+	Name string `json:"name"`
+	// ProviderLabel 是这一档模型所属厂商此刻的显示名（读视图现算，不入库）。
+	ProviderLabel string                    `json:"providerLabel,omitempty"`
+	Machines      []DispatchTierMachineView `json:"machines"`
 }
 
 type DispatchPolicyView struct {

@@ -357,8 +357,9 @@ func (u *daemonUsageState) record(in localUsageInput, now time.Time) error {
 	v := in.SessionUsage
 	// 模型按名分桶（每条记录至多 wire.UsageModelsMax 个）；深度不记。
 	v.Effort = ""
+	// 超过 80 字节的模型不截断：置空记成「未知模型」，token 照常入账。
 	if len(v.Model) > 80 {
-		v.Model = v.Model[:80]
+		v.Model = ""
 	}
 	if v.SessionID == "" {
 		return errors.New("usage has no session")

@@ -124,8 +124,11 @@ func (a *App) agentListActionOptions(ctx context.Context, c agentCredential, raw
 		"capabilities": actionCapabilities(), "effortOptions": options, "modelOptions": models, "agents": agents,
 	}
 	// 派活分档：只带摘要（哪一类活用哪家哪个模型、默认档位），可用性要看各机器请读 get_dispatch_policy。
-	if rec, err := a.dispatchPolicies.get(ctx, c.Owner); err == nil {
-		out["dispatchPolicy"] = map[string]any{"revision": rec.Revision, "defaultTier": rec.Policy.DefaultTier, "tiers": rec.Policy.Tiers}
+	if rec, err := a.readDispatchPolicy(ctx, c.Owner); err == nil {
+		tiers := shownDispatchTiers(rec.Policy.Tiers, func(t dispatchTier) modelFields {
+			return a.modelFieldsOf(ctx, c.Owner, "", t.Agent, t.Model, t.ModelLabel, t.Provider)
+		})
+		out["dispatchPolicy"] = map[string]any{"revision": rec.Revision, "defaultTier": rec.Policy.DefaultTier, "tiers": tiers}
 	}
 	return out, nil
 }
@@ -237,7 +240,7 @@ func (a *App) agentStartCompanion(ctx context.Context, c agentCredential, raw js
 	}
 	out := map[string]any{
 		"machineId": spec.MachineID, "workspace": spec.Workspace, "goal": spec.Goal,
-		"effective":     taskEffectiveView{Agent: spec.Agent, Effort: spec.Effort, Model: spec.Model, Source: eff.Source, Tier: eff.Tier},
+		"effective":     a.withModelFields(ctx, c.Owner, spec.MachineID, taskEffectiveView{Agent: spec.Agent, Effort: spec.Effort, Model: spec.Model, Source: eff.Source, Tier: eff.Tier}),
 		"effortOptions": a.interactiveEffortOptions(ctx, spec.MachineID, spec.Agent),
 		"modelOptions":  a.interactiveModelOptions(ctx, spec.MachineID, spec.Agent),
 	}

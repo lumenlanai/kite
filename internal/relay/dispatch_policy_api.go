@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
@@ -44,7 +45,7 @@ func (a *App) applyDispatchPolicy(ctx context.Context, owner, by string, expecte
 func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expected uint64, in dispatchPolicy, prepared bool) (dispatchPolicyRecord, error) {
 	unlock := a.dispatchPolicies.lockOwner(owner)
 	defer unlock()
-	before, err := a.dispatchPolicies.get(ctx, owner)
+	before, err := a.readDispatchPolicy(ctx, owner)
 	if err != nil {
 		return dispatchPolicyRecord{}, errors.New("request_unavailable")
 	}
@@ -76,6 +77,7 @@ func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expecte
 			return dispatchPolicyRecord{}, err
 		}
 	}
+	a.stampDispatchPolicyModels(ctx, owner, &next, before.Policy)
 	for _, tier := range next.Tiers {
 		if code := a.checkAgentLaunch(owner, "", tier.Agent, true, true); code != "" {
 			return dispatchPolicyRecord{}, errors.New(code)
@@ -97,13 +99,13 @@ func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expecte
 	return rec, nil
 }
 
-// tierModelNamer 把一档里的模型取值换成给人看的名字（agent 为该档的智能体）。
-type tierModelNamer func(agent, model string) string
+// tierModelNamer 把一档里的模型取成回执字段（键、显示名、厂商）；nil 时只用这一档随键存下的快照。
+type tierModelNamer func(t dispatchTier) modelFields
 
-// dispatchTierShown 是回执里的一档：原样带着档位字段（model 是回填用的取值），另附给人看的 modelLabel。
+// dispatchTierShown 是回执里的一档：model 是回填用的键，另附给人看的 modelLabel / provider / providerLabel。
 type dispatchTierShown struct {
 	dispatchTier
-	ModelLabel string `json:"modelLabel,omitempty"`
+	ProviderLabel string `json:"providerLabel,omitempty"`
 }
 
 func shownDispatchTiers(tiers []dispatchTier, name tierModelNamer) []dispatchTierShown {
@@ -111,7 +113,8 @@ func shownDispatchTiers(tiers []dispatchTier, name tierModelNamer) []dispatchTie
 	for _, t := range tiers {
 		shown := dispatchTierShown{dispatchTier: t}
 		if t.Agent != "" && t.Model != "" && name != nil {
-			shown.ModelLabel = name(t.Agent, t.Model)
+			fields := name(t)
+			shown.ModelLabel, shown.Provider, shown.ProviderLabel = fields.ModelLabel, fields.Provider, fields.ProviderLabel
 		}
 		out = append(out, shown)
 	}
@@ -184,11 +187,15 @@ func describeDispatchTier(t dispatchTier, name tierModelNamer) string {
 	}
 	parts := []string{t.Agent}
 	if t.Model != "" {
+		// 展示给人的一律是显示名；没有取名函数时用随键存下的快照，再没有就写「不在可选清单里的模型」。
+		label := t.ModelLabel
 		if name != nil {
-			parts = append(parts, name(t.Agent, t.Model))
-		} else {
-			parts = append(parts, modelShownName(t.Agent, t.Model, nil))
+			label = name(t).ModelLabel
 		}
+		if label == "" {
+			label = agenttext.T(agenttext.ZH, "model.not_listed", nil)
+		}
+		parts = append(parts, label)
 	}
 	if t.Effort != "" {
 		parts = append(parts, t.Effort)
@@ -259,7 +266,7 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 		}
 		p.TeamID, target = team, "team:"+team
 	}
-	current, err := a.dispatchPolicies.get(ctx, target)
+	current, err := a.readDispatchPolicy(ctx, target)
 	if err != nil {
 		return nil, errors.New("request_unavailable")
 	}
@@ -280,6 +287,8 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 	if err != nil {
 		return nil, err
 	}
+	// 比较与确认用键：智能体回传的旧写法先换成键，再与现状逐档比较。
+	a.stampDispatchPolicyModels(ctx, target, &next, current.Policy)
 	if p.TeamID != "" {
 		next.DefaultTier = current.Policy.DefaultTier
 		if err := a.teamPolicy().ValidateTeamDispatchPolicy(ctx, p.TeamID, next); err != nil {
@@ -289,7 +298,9 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 	if err := a.checkDispatchTierDeletion(ctx, target, current.Policy, next); err != nil {
 		return nil, err
 	}
-	nameModelOf := func(agent, model string) string { return a.modelShown(ctx, c.Owner, "", agent, model) }
+	nameModelOf := func(t dispatchTier) modelFields {
+		return a.modelFieldsOf(ctx, c.Owner, "", t.Agent, t.Model, t.ModelLabel, t.Provider)
+	}
 	changes := describeDispatchPolicyChange(current.Policy, next, nameModelOf)
 	if len(changes) == 0 {
 		result := map[string]any{"status": "unchanged", "revision": current.Revision}
@@ -339,7 +350,7 @@ func (a *App) reconcileDispatchPolicyApproval(ctx context.Context, d AgentDecisi
 	if frozen.TeamID != "" {
 		target = "team:" + frozen.TeamID
 	}
-	current, err := a.dispatchPolicies.get(ctx, target)
+	current, err := a.readDispatchPolicy(ctx, target)
 	if err != nil {
 		return actionApprovalOutcome{}, false
 	}

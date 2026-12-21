@@ -313,6 +313,7 @@ func (a *App) agentGroupTool(ctx context.Context, c agentCredential, method stri
 func (a *App) groupResolveNew(ctx context.Context, owner string, members []groupMemberStart) ([]map[string]any, error) {
 	effective := make([]map[string]any, 0, len(members))
 	for _, member := range members {
+		member.Model, _ = a.readStoredModel(ctx, owner, member.MachineID, member.Agent, member.Model)
 		eff, err := a.resolveDispatch(ctx, owner, member.MachineID, dispatchRequest{Tier: member.Tier, Agent: member.Agent, Model: member.Model, Effort: member.Effort})
 		if err != nil {
 			return nil, err
@@ -320,9 +321,16 @@ func (a *App) groupResolveNew(ctx context.Context, owner string, members []group
 		if code := a.checkAgentLaunch(owner, member.MachineID, eff.Agent, false, true); code != "" {
 			return nil, errors.New(code)
 		}
-		effective = append(effective, map[string]any{
+		item := map[string]any{
 			"machineId": member.MachineID, "workspace": a.withDefaultWorkspace(member.MachineID, member.Workspace), "effective": eff,
-		})
+		}
+		if fields := a.modelFieldsOf(ctx, owner, member.MachineID, eff.Agent, eff.Model, "", ""); fields.Model != "" {
+			item["model"], item["modelLabel"] = fields.Model, fields.ModelLabel
+			if fields.Provider != "" {
+				item["provider"], item["providerLabel"] = fields.Provider, fields.ProviderLabel
+			}
+		}
+		effective = append(effective, item)
 	}
 	return effective, nil
 }

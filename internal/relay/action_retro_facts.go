@@ -16,19 +16,20 @@ import (
 
 type retroMemberFacts struct {
 	taskMemberView
-	Vendor              string                 `json:"vendor"`
-	CarrierStatus       string                 `json:"carrierStatus"`
-	Carriers            []actionCarrierFact    `json:"carriers"`
-	UsageStatus         string                 `json:"usageStatus"`
-	Usage               *wire.Usage            `json:"usage"`
-	UsageAsOf           *time.Time             `json:"usageAsOf,omitempty"`
-	EstimatedUSD        *float64               `json:"estimatedUsd"`
-	Models              []wire.UsageModelTotal `json:"models,omitempty"`
-	PriceEstimate       *usageprice.Estimate   `json:"priceEstimate,omitempty"`
-	ReportedStartEvents int                    `json:"reportedStartEvents"`
-	ReportedResumes     *int                   `json:"reportedResumes"`
-	ResumeStatus        string                 `json:"resumeStatus"`
-	ResumeUnreported    int                    `json:"resumeUnreported"`
+	Vendor              string              `json:"vendor"`
+	CarrierStatus       string              `json:"carrierStatus"`
+	Carriers            []actionCarrierFact `json:"carriers"`
+	UsageStatus         string              `json:"usageStatus"`
+	Usage               *wire.Usage         `json:"usage"`
+	UsageAsOf           *time.Time          `json:"usageAsOf,omitempty"`
+	EstimatedUSD        *float64            `json:"estimatedUsd"`
+	Models              []retroUsageModel   `json:"models,omitempty"`
+	PriceEstimate       *retroPriceEstimate `json:"priceEstimate,omitempty"`
+	models              []wire.UsageModelTotal
+	ReportedStartEvents int    `json:"reportedStartEvents"`
+	ReportedResumes     *int   `json:"reportedResumes"`
+	ResumeStatus        string `json:"resumeStatus"`
+	ResumeUnreported    int    `json:"resumeUnreported"`
 }
 type retroLaneFacts struct {
 	SessionIDs      []string          `json:"sessionIds"`
@@ -52,31 +53,32 @@ type retroDecisionFacts struct {
 	WaitMS     *int64     `json:"waitMs"`
 }
 type actionRetroFacts struct {
-	Rules                *retroRuleFacts        `json:"rules"`
-	ToolFailures         []retroToolFailure     `json:"toolFailures"`
-	ToolFailuresStatus   string                 `json:"toolFailuresStatus"`
-	ActionID             string                 `json:"actionId"`
-	Codename             string                 `json:"codename"`
-	CreatedAt            time.Time              `json:"createdAt"`
-	EndedAt              *time.Time             `json:"endedAt"`
-	SessionCount         int                    `json:"sessionCount"`
-	MemberCount          int                    `json:"memberCount"`
-	Members              []retroMemberFacts     `json:"members"`
-	Lanes                []retroLaneFacts       `json:"lanes"`
-	Files                []ActionDoc            `json:"files"`
-	Decisions            []retroDecisionFacts   `json:"decisions"`
-	DecisionsTruncated   bool                   `json:"decisionsTruncated"`
-	UsageStatus          string                 `json:"usageStatus"`
-	Usage                *wire.Usage            `json:"usage"`
-	EstimatedUSD         *float64               `json:"estimatedUsd"`
-	Models               []wire.UsageModelTotal `json:"models,omitempty"`
-	PriceEstimate        *usageprice.Estimate   `json:"priceEstimate,omitempty"`
-	NativeFacts          []actionUsageFact      `json:"nativeFacts"`
-	NativeFactsCount     int                    `json:"nativeFactsCount"`
-	NativeFactsTruncated bool                   `json:"nativeFactsTruncated"`
-	LaneCount            int                    `json:"laneCount"`
-	CI                   []retroCIFacts         `json:"ci"`
-	Notes                []string               `json:"notes"`
+	Rules                *retroRuleFacts      `json:"rules"`
+	ToolFailures         []retroToolFailure   `json:"toolFailures"`
+	ToolFailuresStatus   string               `json:"toolFailuresStatus"`
+	ActionID             string               `json:"actionId"`
+	Codename             string               `json:"codename"`
+	CreatedAt            time.Time            `json:"createdAt"`
+	EndedAt              *time.Time           `json:"endedAt"`
+	SessionCount         int                  `json:"sessionCount"`
+	MemberCount          int                  `json:"memberCount"`
+	Members              []retroMemberFacts   `json:"members"`
+	Lanes                []retroLaneFacts     `json:"lanes"`
+	Files                []ActionDoc          `json:"files"`
+	Decisions            []retroDecisionFacts `json:"decisions"`
+	DecisionsTruncated   bool                 `json:"decisionsTruncated"`
+	UsageStatus          string               `json:"usageStatus"`
+	Usage                *wire.Usage          `json:"usage"`
+	EstimatedUSD         *float64             `json:"estimatedUsd"`
+	Models               []retroUsageModel    `json:"models,omitempty"`
+	PriceEstimate        *retroPriceEstimate  `json:"priceEstimate,omitempty"`
+	models               []wire.UsageModelTotal
+	NativeFacts          []retroNativeFact `json:"nativeFacts"`
+	NativeFactsCount     int               `json:"nativeFactsCount"`
+	NativeFactsTruncated bool              `json:"nativeFactsTruncated"`
+	LaneCount            int               `json:"laneCount"`
+	CI                   []retroCIFacts    `json:"ci"`
+	Notes                []string          `json:"notes"`
 }
 
 func addNativeTokens(to *wire.Usage, from wire.Usage) {
@@ -157,7 +159,7 @@ func (a *App) getActionRetroFacts(ctx context.Context, c agentCredential, raw js
 // rewrites, or migration-on-read is permitted here. priceEstimate is computed on
 // read from the versioned price table and never stored.
 func (a *App) buildActionRetroFacts(ctx context.Context, t AgentTask) (actionRetroFacts, error) {
-	out := actionRetroFacts{ActionID: t.ID, Codename: t.Codename, CreatedAt: t.CreatedAt, EndedAt: t.EndedAt, UsageStatus: "未上报", Members: []retroMemberFacts{}, Lanes: []retroLaneFacts{}, NativeFacts: []actionUsageFact{}, Decisions: []retroDecisionFacts{}, CI: []retroCIFacts{}, Notes: []string{
+	out := actionRetroFacts{ActionID: t.ID, Codename: t.Codename, CreatedAt: t.CreatedAt, EndedAt: t.EndedAt, UsageStatus: "未上报", Members: []retroMemberFacts{}, Lanes: []retroLaneFacts{}, NativeFacts: []retroNativeFact{}, Decisions: []retroDecisionFacts{}, CI: []retroCIFacts{}, Notes: []string{
 		"token 合计仅含已上报的互斥桶；上下文读数不计入花费。缺失不当零，不估算补齐。",
 		"sessionCount 包含主持及所有成员的对话；memberCount 只计 role=member 的对话；laneCount 是成员名单成员数。原生明细最多展示200条，合计覆盖全部已存事实。",
 		"Codex 累计及原生费用按 native_session_lifetime 标注，可能包含接入会话前的原生历史；Claude 消息仅统计本次进程观察到的记录。",
@@ -297,6 +299,11 @@ func (a *App) collectActionRetroCarriers(ctx context.Context, t AgentTask, out *
 			return nil, err
 		}
 		f := aggregate.Latest
+		if f.Model != "" {
+			// 旧值先换成键；显示名取目录，目录里没有就用随键存下的快照。
+			fields := a.modelFieldsOf(ctx, t.Owner, f.MachineID, f.Agent, f.Model, f.ModelLabel, f.Provider)
+			f.Model, f.ModelLabel, f.Provider = fields.Model, fields.ModelLabel, fields.Provider
+		}
 		facts = append(facts, f)
 		if i, ok := index[f.SessionID]; ok {
 			m := &out.Members[i]
@@ -338,11 +345,23 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 	if err != nil {
 		return err
 	}
+	loc := a.accountAgentLocale(t.Owner)
+	sources := map[string]usageSrc{}
+	srcOf := func(bucket string) usageSrc { return sources[bucket] }
 	for _, f := range facts {
-		models := usageFactModels(f, carriers[f.SessionID].Model)
-		out.Models = addModelTotals(out.Models, models)
+		models := a.usageFactModelsKeyed(ctx, t.Owner, f, carriers[f.SessionID])
+		factSrc := usageSrc{agent: f.Agent, machineID: usageFactMachine(f, carriers[f.SessionID])}
+		if factSrc.agent == "" {
+			factSrc.agent = carriers[f.SessionID].Agent
+		}
+		for _, m := range models {
+			if _, known := sources[m.Model]; !known {
+				sources[m.Model] = factSrc
+			}
+		}
+		out.models = addModelTotals(out.models, models)
 		if i, ok := index[f.SessionID]; ok {
-			out.Members[i].Models = addModelTotals(out.Members[i].Models, models)
+			out.Members[i].models = addModelTotals(out.Members[i].models, models)
 		}
 		if f.Truncated {
 			out.Notes = append(out.Notes, "原生对话消息去重容量已满：合计不完整，仅含已接纳的消息；不会估算补齐。")
@@ -350,7 +369,7 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 
 		out.NativeFactsCount++
 		if len(out.NativeFacts) < 200 {
-			out.NativeFacts = append(out.NativeFacts, f)
+			out.NativeFacts = append(out.NativeFacts, retroNativeFact{actionUsageFact: f, Models: a.retroUsageModels(ctx, t.Owner, loc, models, func(string) usageSrc { return factSrc })})
 		} else {
 			out.NativeFactsTruncated = true
 		}
@@ -391,15 +410,73 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 		out.UsageStatus = "已上报部分原生事实"
 	}
 	table := usageprice.Current()
-	if len(out.Models) > 0 {
-		e := table.EstimateModels(out.Models)
+	if len(out.models) > 0 {
+		e := a.retroEstimate(ctx, t.Owner, loc, table.EstimateModels(out.models), srcOf)
 		out.PriceEstimate = &e
+		out.Models = a.retroUsageModels(ctx, t.Owner, loc, out.models, srcOf)
 	}
 	for i := range out.Members {
-		if len(out.Members[i].Models) > 0 {
-			e := table.EstimateModels(out.Members[i].Models)
+		if len(out.Members[i].models) > 0 {
+			e := a.retroEstimate(ctx, t.Owner, loc, table.EstimateModels(out.Members[i].models), srcOf)
 			out.Members[i].PriceEstimate = &e
+			out.Members[i].Models = a.retroUsageModels(ctx, t.Owner, loc, out.Members[i].models, srcOf)
 		}
 	}
 	return nil
+}
+
+// retroUsageModel 是复盘事实里一个模型的用量：model 是键（回填用），modelLabel 给人看，
+// priceTierLabel 说明这一桶按哪种时段或上下文计价（标准档留空）。内部的「键@分档」不外露。
+type retroUsageModel struct {
+	modelFields
+	PriceTierLabel string           `json:"priceTierLabel,omitempty"`
+	Tokens         wire.UsageTokens `json:"tokens"`
+	Reasoning      int64            `json:"reasoning,omitempty"`
+	Calls          int64            `json:"calls,omitempty"`
+	Turns          int64            `json:"turns,omitempty"`
+	CLIUSD         *float64         `json:"cliUsd,omitempty"`
+}
+
+// retroNativeFact 是复盘事实里的一条原生用量：除模型分桶换成上面的写法外，字段与 actionUsageFact 一致。
+type retroNativeFact struct {
+	actionUsageFact
+	Models []retroUsageModel `json:"models,omitempty"`
+}
+
+// retroPriceEstimate 是复盘事实里的价目估算：没价目的模型写成 {model, modelLabel}。
+type retroPriceEstimate struct {
+	USD      float64         `json:"usd"`
+	Priced   bool            `json:"priced"`
+	Unpriced []usageUnpriced `json:"unpriced,omitempty"`
+	Version  string          `json:"priceVersion"`
+}
+
+// usageSrc 记一个用量桶来自哪家智能体、哪台电脑：换显示名时按它查目录。
+type usageSrc struct{ agent, machineID string }
+
+func (a *App) retroUsageModels(ctx context.Context, owner string, loc agenttext.Locale, models []wire.UsageModelTotal, srcOf func(bucket string) usageSrc) []retroUsageModel {
+	if len(models) == 0 {
+		return nil
+	}
+	out := make([]retroUsageModel, 0, len(models))
+	for _, m := range models {
+		item := retroUsageModel{Tokens: m.Tokens, Reasoning: m.Reasoning, Calls: m.Calls, Turns: m.Turns, CLIUSD: m.CLIUSD}
+		if m.Model != "" {
+			src := srcOf(m.Model)
+			item.modelFields, item.PriceTierLabel = a.usageBucketFields(ctx, loc, owner, src.machineID, src.agent, m.Model)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func (a *App) retroEstimate(ctx context.Context, owner string, loc agenttext.Locale, e usageprice.Estimate, srcOf func(bucket string) usageSrc) retroPriceEstimate {
+	out := retroPriceEstimate{USD: e.USD, Priced: e.Priced, Version: e.Version}
+	unpriced := make([]usageUnpriced, 0, len(e.Unpriced))
+	for _, name := range e.Unpriced {
+		src := srcOf(name)
+		unpriced = append(unpriced, usageUnpriced{Model: name, agent: src.agent, machineID: src.machineID})
+	}
+	out.Unpriced = a.usageUnpricedFields(ctx, owner, loc, unpriced)
+	return out
 }

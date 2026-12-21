@@ -170,14 +170,16 @@ func (a *App) syncWorkOrderRunOptionsFromPlan(
 		}
 		// 节点没写的那一项保持工单原值：那是派发时按目标策略解析出来的实跑取值，
 		// 不是一个「等着被清掉」的旧值。只有领队显式写了、且与现值不同，才算改主意。
-		nextModel, nextEffort := order.Model, order.Effort
+		// 工单与计划节点里可能是 0.51 之前存下的原值：先各自换成键再比较，只有领队真的写了不同的值才跟上。
+		orderModel, _ := a.readStoredModel(ctx, owner, order.TargetMachine, order.TargetAgent, order.Model)
+		nextModel, nextEffort := orderModel, order.Effort
 		if planned := strings.TrimSpace(node.Model); planned != "" {
-			nextModel = planned
+			nextModel, _ = a.readStoredModel(ctx, owner, order.TargetMachine, order.TargetAgent, planned)
 		}
 		if planned := strings.TrimSpace(node.Effort); planned != "" {
 			nextEffort = planned
 		}
-		if nextModel == order.Model && nextEffort == order.Effort {
+		if nextModel == orderModel && nextEffort == order.Effort {
 			return order
 		}
 		next := order

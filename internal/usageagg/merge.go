@@ -280,3 +280,29 @@ func (a *nativeUsageAggregate) ModelTotals() []wire.UsageModelTotal {
 
 // Aggregate is the persisted native-message aggregation state shared with daemon.
 type Aggregate = nativeUsageAggregate
+
+// 账本桶键 = 规范模型键 + 可选计价分档后缀（「键@分档」）。分档只有下面两种，由适配层拼上。
+// 消息修订、累计、跨段合并、Redis 字段、复盘、未定价明细都原样传递整个桶键；
+// 拆分只在 BucketParts 这一处，且只认末尾的这两种后缀。
+const (
+	TierOffPeak = "offpeak" // DSH 低谷时段
+	TierLong    = "long"    // codex 输入超过 272K 的长上下文
+)
+
+// JoinBucket 把规范键与分档拼成桶键；分档为空时桶键就是键。
+func JoinBucket(key, tier string) string {
+	if tier == "" {
+		return key
+	}
+	return key + "@" + tier
+}
+
+// BucketParts 把账本桶键拆成规范键与计价分档。只认末尾的 @offpeak / @long，其它 `@` 都是模型名的一部分。
+func BucketParts(bucket string) (key, tier string) {
+	for _, t := range [...]string{TierOffPeak, TierLong} {
+		if suffix := "@" + t; len(bucket) > len(suffix) && bucket[len(bucket)-len(suffix):] == suffix {
+			return bucket[:len(bucket)-len(suffix)], t
+		}
+	}
+	return bucket, ""
+}

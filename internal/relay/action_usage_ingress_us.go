@@ -26,13 +26,17 @@ func usageSummarySessionIDUS(frame wire.Frame) (string, error) {
 	return report.SessionID, nil
 }
 
-// decodeUsageReportUS 解出一帧用量报告，并把旧 DSH 成员的 `["供应方","模型"]` 数组写法换成 `供应方/模型`，
-// 之后的校验、入账、计价都只见到换算后的名字。
-func decodeUsageReportUS(f wire.Frame, v *wire.SessionUsageReport) error {
+// decodeUsageReportUS 解出一帧用量报告。旧 daemon（hello.Caps 没有 model.key.v1）的桶是原生写法，在收帧处一次性换成
+// 「键@分档」（旧 DSH 的数组写法也在这里换）；新 daemon 的桶本来就是键，不再换。之后的校验、入账、计价都只见到键。
+func (a *App) decodeUsageReportUS(machine string, f wire.Frame, v *wire.SessionUsageReport) error {
 	if err := f.Decode(v); err != nil {
 		return err
 	}
-	models, ok := mergeLegacyUsageModelsUS(v.Models)
+	agent := ""
+	if sess, ok := a.sessions.Get(v.SessionID); ok {
+		agent = sess.Agent
+	}
+	models, ok := mergeLegacyUsageModelsUS(modelVendor(agent), !a.daemonModelKeyCap(machine), v.Models)
 	if !ok {
 		return errors.New("invalid_usage_models")
 	}
@@ -141,7 +145,7 @@ func (a *App) applyUsageDeltaUS(machine string, f wire.Frame) {
 		return
 	}
 	var v wire.SessionUsageReport
-	if decodeUsageReportUS(f, &v) != nil || !validUsageReportUS(v, false) {
+	if a.decodeUsageReportUS(machine, f, &v) != nil || !validUsageReportUS(v, false) {
 		return
 	}
 	a.groupObserveUsageReport(machine, v)
@@ -206,7 +210,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 	}
 	var v wire.SessionUsageReport
 	reason := ""
-	if decodeUsageReportUS(frame, &v) != nil || !validUsageReportUS(v, true) {
+	if a.decodeUsageReportUS(machine, frame, &v) != nil || !validUsageReportUS(v, true) {
 		reason = "invalid_usage_summary"
 	}
 	if !a.actionUsageSummaryEnabledUS() {

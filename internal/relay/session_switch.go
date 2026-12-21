@@ -336,23 +336,6 @@ func newSwitchRequestID() string {
 	return "sw_" + hex.EncodeToString(b[:])
 }
 
-func teamSwitchModel(value string) string {
-	var pair []string
-	if json.Unmarshal([]byte(value), &pair) != nil {
-		return value
-	}
-	if len(pair) != 2 || pair[1] == "" {
-		return ""
-	}
-	if pair[0] == "deepseek-official" {
-		return "deepseek/" + pair[1]
-	}
-	if route, ok := strings.CutPrefix(pair[0], "kite-"); ok && route != "" {
-		return route + "/" + pair[1]
-	}
-	return ""
-}
-
 func currentSwitchValues(s Session) switchValues {
 	if s.RuntimeOptions == nil {
 		return switchValues{}
@@ -374,7 +357,7 @@ func (a *App) requestSessionSwitch(ctx context.Context, actor, sessionID string,
 	if !ok {
 		return nil, false, switchRejection{"not_found"}
 	}
-	if in.Model != "" && !wire.DSRModelValueValid(s.Agent, in.Model) {
+	if in.Model != "" && (len(in.Model) > wire.ModelKeyMaxLen || !wire.DSRModelValueValid(s.Agent, in.Model)) {
 		return nil, false, switchRejection{"invalid_arguments"}
 	}
 	if isDSHVendor(s.Agent) && !a.machineDeclaresDSHACP(s.MachineID) {
@@ -402,21 +385,16 @@ func (a *App) requestSessionSwitch(ctx context.Context, actor, sessionID string,
 		if target == "" {
 			target = before.Model
 		}
-		choice := teamSwitchModel(target)
+		// 键换成团队目录的 route/id 再交给团队策略校验；会话内换模型下发时由 teamSwitchNative 换成 ACP 数组（发送边界）。
+		choice := ""
+		if ref, found := a.teamRefOfKey(ctx, s.MachineID, s.Agent, target); found {
+			choice = teamLaunchModel(ref)
+		}
 		if choice == "" || a.teamPolicy().CheckTeamWorkspaceModel(ctx, s.MachineID, s.Agent, choice, "", "interactive") != nil {
 			return nil, false, switchRejection{errSwitchModelNotListed}
 		}
 		if in.Effort != "" && a.teamPolicy().CheckTeamWorkspaceModel(ctx, s.MachineID, s.Agent, choice, in.Effort, "interactive") != nil {
 			return nil, false, switchRejection{errSwitchEffortNotListed}
-		}
-		if in.Model != "" {
-			route, id, _ := strings.Cut(choice, "/")
-			provider := "kite-" + route
-			if route == "deepseek" {
-				provider = "deepseek-official"
-			}
-			pair, _ := json.Marshal([]string{provider, id})
-			in.Model = string(pair)
 		}
 	} else if a.usesSessionSwitchChoices(s) {
 		if s.RuntimeOptions == nil || s.RuntimeOptions.Choices == nil {

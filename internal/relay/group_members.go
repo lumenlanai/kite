@@ -122,7 +122,9 @@ func (a *App) groupStartMember(ctx context.Context, g groupState, m groupMember)
 		workspace = a.withDefaultWorkspace(start.MachineID, start.Workspace)
 	}
 	key := fmt.Sprintf("group:%s:member:%s:%d", g.ID, m.ID, m.JoinAttempt)
-	args := sessionToolArgs{MachineID: start.MachineID, Agent: start.Agent, Workspace: workspace, Model: start.Model,
+	// 群成员承载里存的模型可能是 0.51 之前的原值：按这台电脑的目录换成键再起会话。
+	startModel, _ := a.readStoredModel(ctx, g.Owner, start.MachineID, start.Agent, start.Model)
+	args := sessionToolArgs{MachineID: start.MachineID, Agent: start.Agent, Workspace: workspace, Model: startModel,
 		Effort: start.Effort, Tier: start.Tier, Key: key, Standalone: true}
 	result, err := a.executeSessionToolWrite(ctx, g.Owner, sessiontools.Start, args)
 	var sid, failure string

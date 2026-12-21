@@ -7,7 +7,7 @@ export function choicesToModelOption(machineId: string, agent: string, choices: 
   const models = [...new Set((choices.models ?? []).map((m) => m.value))]
   // 对端给了厂商（DeepSeek）就按出现顺序分组，界面画两层；没给就平铺。
   const byGroup = new Map<string, string[]>()
-  for (const m of choices.models ?? []) if (m.group && !byGroup.get(m.group)?.includes(m.value)) byGroup.set(m.group, [...(byGroup.get(m.group) ?? []), m.value])
+  for (const m of choices.models ?? []) if (m.provider && !byGroup.get(m.provider)?.includes(m.value)) byGroup.set(m.provider, [...(byGroup.get(m.provider) ?? []), m.value])
   return {
     ...(byGroup.size ? { modelGroups: [...byGroup].map(([provider, ids]) => ({ provider, models: ids })) } : {}),
     machineId,

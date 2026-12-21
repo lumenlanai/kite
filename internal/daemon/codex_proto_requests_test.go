@@ -428,6 +428,19 @@ func TestCodexSwitchModelReadsBackSettings(t *testing.T) {
 			if again := r.sup.SwitchModel(wire.SessionSwitchModel{SessionID: r.ps.sessionID, RequestID: "sw-1", Model: "gpt-6.1-sol-c", Effort: "low"}); again.Outcome != res.Outcome || len(r.srv.callsOf("thread/settings/update")) != 1 {
 				t.Fatalf("同一请求重发应原样回报、不再发：%+v", again)
 			}
+			r.sup.modelKeys, r.sup.modelCatalog = func() bool { return true }, func(string) []wire.ModelOption {
+				return []wire.ModelOption{{Key: "openai/gpt-6.1-sol-c", Provider: "openai", Model: "gpt-6.1-sol-c", Native: "gpt-6.1-sol-c"}}
+			}
+			if keyed := r.sup.SwitchModel(wire.SessionSwitchModel{SessionID: r.ps.sessionID, RequestID: "sw-key", Model: "openai/gpt-6.1-sol-c", Effort: "low"}); keyed.Outcome != wire.SwitchOutcomeApplied || keyed.Model != "openai/gpt-6.1-sol-c" {
+				t.Fatalf("规范键换模型的回执应是键：%+v", keyed)
+			}
+			if calls := r.srv.callsOf("thread/settings/update"); len(calls) != 2 || calls[1].Params["model"] != "gpt-6.1-sol-c" {
+				t.Fatalf("协议请求应收到原生值：%+v", calls)
+			}
+			if bad := r.sup.SwitchModel(wire.SessionSwitchModel{SessionID: r.ps.sessionID, RequestID: "sw-bad", Model: "openai/missing"}); bad.Outcome != wire.SwitchOutcomeNotApplied || bad.Reason != wire.SwitchReasonModelNotListed || len(r.srv.callsOf("thread/settings/update")) != 2 {
+				t.Fatalf("目录里没有的键应拒绝且不发协议请求：%+v", bad)
+			}
+			r.sup.modelKeys, r.sup.modelCatalog = nil, nil
 			r.srv.dropConn()
 			resumes := r.srv.waitCalls("thread/resume", 1)
 			cfg, _ := resumes[0].Params["config"].(map[string]any)

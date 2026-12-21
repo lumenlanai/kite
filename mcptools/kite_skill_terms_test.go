@@ -258,3 +258,45 @@ func TestKiteSkillExplainsToolConnection(t *testing.T) {
 	}
 	t.Fatal("Skill does not explain toolsAttached and unappliedDetails")
 }
+
+// 用量回执的分档说明：Skill 与两种语言的回执注记都要写明「转述用 modelLabel 和 priceTierLabel，回填用 model」，
+// 并且用到的字段名与回执里真实输出的一致（回执一侧的字段名由 internal/relay 的用量用例对着真实回执核）。
+func TestUsageTierNoteNamesRelayAndRefillFields(t *testing.T) {
+	load := func(path string, v any) {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			err = json.Unmarshal(raw, v)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var skill struct{ Sections []struct{ ID, Body string } }
+	load("kite_skill.json", &skill)
+	var usage string
+	for _, section := range skill.Sections {
+		if section.ID == "usage" {
+			usage = section.Body
+		}
+	}
+	cases := map[string][2]string{"Skill usage": {usage, "回填用 model"}}
+	for name, want := range map[string]string{"zh": "回填用 model", "en": "use model to fill a value back in"} {
+		var catalog map[string]string
+		load("../kit/agenttext/catalog/"+name+".json", &catalog)
+		cases["catalog "+name] = [2]string{catalog["usage_report.note.tiers"], want}
+	}
+	for where, c := range cases {
+		for _, field := range []string{"modelLabel", "priceTierLabel", "model"} {
+			if !strings.Contains(c[0], field) {
+				t.Errorf("%s 没写 %s", where, field)
+			}
+		}
+		if !strings.Contains(c[0], c[1]) {
+			t.Errorf("%s 没写「%s」", where, c[1])
+		}
+		if strings.Contains(c[0], "@long") || strings.Contains(c[0], "@offpeak") {
+			t.Errorf("%s 还在讲带 @ 的内部分档写法", where)
+		}
+	}
+}

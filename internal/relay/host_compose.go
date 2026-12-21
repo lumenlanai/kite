@@ -189,7 +189,7 @@ func commandsFor(plugins []ext.RelayPlugin) []ext.RelaySubcommand {
 }
 
 func startupCommands() []ext.RelaySubcommand {
-	commands := []ext.RelaySubcommand{releaseCommand}
+	commands := []ext.RelaySubcommand{releaseCommand, modelKeysCommand}
 	if strings.TrimSpace(os.Getenv("KITE_RELAY_EDITION")) == "" && len(offlineCompositions) > 0 {
 		// The shared binary is also the offline tool in existing installation and packaging scripts.
 		for _, compose := range offlineCompositions {

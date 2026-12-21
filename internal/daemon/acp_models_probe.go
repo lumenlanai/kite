@@ -34,6 +34,7 @@ type acpModelsRead struct {
 	models       []string
 	modelEfforts map[string][]string
 	modelLabels  map[string]string
+	groups       map[string]wire.ModelGroup // ACP 选项自带的分组（原生值 -> 分组），没有分组节点为 nil
 	status, code string
 }
 
@@ -372,7 +373,7 @@ func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpPr
 		if !restored {
 			st.session = ""
 		}
-		return acpModelsRead{models: models, modelEfforts: efforts, modelLabels: acpModelLabels(options, models), status: wire.AgentRunOptionsOK}
+		return acpModelsRead{models: models, modelEfforts: efforts, modelLabels: acpModelLabels(options, models), groups: acpModelGroups(vendor, options, models), status: wire.AgentRunOptionsOK}
 	}
 	if models := acpModelValues(result.ConfigOptions); len(models) > 0 {
 		return read(models, result.ConfigOptions)
