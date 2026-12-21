@@ -627,6 +627,8 @@
   "acp.cancel_timeout": "停止没有得到确认，已结束进程",
   "acp.closed": "智能体会话已结束",
   "acp.closed_named": "{agent} 会话已结束",
+  "doc.local_outside_roots": "这台电脑上允许的目录：{workspace}（本会话工作区）。把文件放进这些目录再传",
+  "doc.local_outside_roots_worktree": "这台电脑上允许的目录：{workspace}（本会话工作区）、{worktree}（worktree 根）。把文件放进这些目录再传",
   "acp.disconnected": "智能体连接已断开，对话已结束。",
   "acp.exited": "智能体已退出，对话已结束。",
   "acp.issue_tool_identity": "没能为这个对话接上云鸢的工具",
