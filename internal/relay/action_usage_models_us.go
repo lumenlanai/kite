@@ -99,7 +99,7 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		out = append(out, *m)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
-	return out, true
+	return out
 }
 
 // validUsageModelBucketUS：一个模型桶的各项计数与 CLI 金额都不为负、金额是有限数。
