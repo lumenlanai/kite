@@ -43,6 +43,8 @@ import type { ModelStopLogin } from '../../i18n/modelStop'
 import ChatTurnFailure from './ChatTurnFailure.vue'
 import { dsrFailureView, isDsrCode, type DsrAction } from '../../util/dsrFailure'
 import type { ConvBodyRef, ConvSubtaskProcess, SessionPhaseValue, TurnFailure } from '../../wire/events'
+import type { SessionWatchlist } from '../../wire/watchlist'
+import { holdEndText } from '../../util/watchHolds'
 import FilePreviewModal from '../FilePreviewModal.vue'
 import { chatBodyKey } from './chatBody'
 import type { ModelStopView } from '../../wire/view'
@@ -118,6 +120,8 @@ const props = defineProps<{
   switchingMode?: string
   /** 这一轮答完后终端里还在跑的后台任务数（Claude Code 对话）；只在 phase=ready 且大于 0 时让最近一轮的结尾行说出来，不改任何发送 / 排队判断。 */
   backgroundShells?: number
+  /** 成员在等的观察与定时器（relay 的 session.watchlist）；有值且这一轮是最近一轮时，结尾行原位改说它在等什么。 */
+  watchlist?: SessionWatchlist
   /** 历史记录视图：对话已结束，不画输入框上方的子任务条。 */
   record?: boolean
   /** 最近一轮失败的事实（码 + 厂商给的补充）；有就在对话末尾画原因与下一步。会话仍可继续发送。 */
@@ -284,6 +288,8 @@ function endTime(e: Extract<ChatEntry, { kind: 'turn' }>) {
 const lastTurnId = computed(() => lastEntryId((e) => e.kind === 'turn'))
 // 答完了、后台还有任务在跑：只对最近一轮，且对话在 ready（等你与失败不走这里）；数变成 0 立刻回到原来的结尾。
 function backgroundEndText(e: Extract<ChatEntry, { kind: 'turn' }>): string {
+  const holds = props.phase === 'ready' && e.id === lastTurnId.value ? holdEndText(props.watchlist) : ''
+  if (holds) return holds
   const n = props.backgroundShells ?? 0
   if (props.phase !== 'ready' || n <= 0 || e.id !== lastTurnId.value) return ''
   return interpolate(n === 1 ? words.value.turnBackgroundOne : words.value.turnBackground, { n })

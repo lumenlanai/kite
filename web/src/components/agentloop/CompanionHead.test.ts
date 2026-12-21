@@ -14,6 +14,8 @@ import shellFrames from '../chat/testdata/claude-background-shells-frames.json'
 import memberSessions from './testdata/member-sessions.json'
 import TaskConversationList from './TaskConversationList.vue'
 import CompanionHead from './CompanionHead.vue'
+import WatchHoldsChip from './WatchHoldsChip.vue'
+import { useToasts } from '../../composables/useToast'
 import MemberAlertsRow from './MemberAlertsRow.vue'
 import * as memberEvents from '../../api/memberEvents'
 import { getActionGrant } from '../../api/actionGrant'
@@ -134,6 +136,15 @@ it('两种模式下关闭入口只有页头一个，各状态的显示与可用�
   await w.setProps({ sessionId: 'host' })
   expect(closeBtns(w)).toHaveLength(0)
 
+  // 成员在等观察：页头元信息行多一枚「等待中 n」胶囊（行内小标，浮层另测）；清空帧到了就没有。
+  const shown = w.props('sessionId') as string
+  const hold = (rev: number, watches: object[]) => relay({ type: 'session.watchlist', payload: { sessionId: shown, rev, watches, timers: [], pendingWakes: 0 } })
+  expect(w.find('[data-testid="watch-holds-chip"]').exists()).toBe(false)
+  await hold(1, [{ id: 'w_1', label: 'a', state: 'running', deadlineAt: 1 }])
+  expect(w.get('[data-testid="watch-holds-chip"]').text()).toBe('等待中 1')
+  await hold(2, [])
+  expect(w.find('[data-testid="watch-holds-chip"]').exists()).toBe(false)
+
   // 答完了、终端里后台还有任务在跑（C17）：relay 推来的阶段帧（录制）2 → 1 → 0。状态签写「后台在跑」，等你优先，数变 0 回「已完成这一轮」；
   // 会话快照里没有这个数，读到的是帧里的；中英各一遍。
   const sid = shellFrames.frames[0]!.payload.sessionId
@@ -217,4 +228,38 @@ it('派活授权隐藏时不读，回到前台补读一次，成员数变化仍�
     hide(false)
     vi.useRealTimers()
   }
+})
+
+// 页头「等待中 n」胶囊：浮层一行一项、超过 5 行在浮层里翻页；停止 / 取消走网页入口，成败都只弹顶部提示；文字一律当纯文本。
+it('等待中胶囊：浮层逐行列出并翻页，停止观察与取消定时成败各一种提示', async () => {
+  setActivePinia(createPinia())
+  locale.value = 'zh'
+  const urls: string[] = []
+  let ok = true
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => (urls.push(url), { ok, status: ok ? 200 : 503, json: async () => (ok ? {} : { error: 'request_unavailable' }) })))
+  const at = new Date(2026, 11, 20, 9, 5).getTime()
+  const watches = [1, 2, 3, 4].map((i) => ({ id: `w_${i}`, label: i === 1 ? '<img src=x onerror=alert(1)>' : `构建 ${i}`, state: 'running', deadlineAt: at, step: { k: 1, n: 2, label: 'a' }, progress: '40%' }))
+  const timers = [1, 2, 3].map((i) => ({ id: `tm_${i}`, note: `看 ${i}`, nextAt: at, maxWakes: 3, fired: 1 }))
+  const w = mount(WatchHoldsChip, { props: { sessionId: 's1', watchlist: { sessionId: 's1', rev: 1, watches, timers, pendingWakes: 0 } }, attachTo: document.body })
+  expect(w.text()).toBe('等待中 7')
+  await w.get('[data-testid="watch-holds-chip"]').trigger('click')
+  await flushPromises()
+  const rows = () => Array.from(document.querySelectorAll('[data-testid="watch-holds-row"]'))
+  const click = async (sel: string) => { (document.querySelector(sel) as HTMLElement).click(); await flushPromises() }
+  expect(rows()).toHaveLength(5)
+  expect(rows()[0]!.textContent).toContain('<img src=x onerror=alert(1)>')
+  expect(rows()[0]!.textContent).toContain('第 1/2 步 · 40% · 最晚 09:05')
+  expect(document.querySelector('img')).toBeNull()
+  expect(document.querySelector('[data-testid="watch-holds-pager"]')!.textContent).toContain('1 / 2')
+  await click('[data-testid="watch-holds-stop"]')
+  expect(urls[0]).toMatch(/\/watches\/w_1\/cancel$/)
+  expect(useToasts().items.value.map((i) => i.message)).toContain('已停止观察')
+  await click('[data-testid="watch-holds-next"]')
+  expect(rows()).toHaveLength(2)
+  ok = false
+  await click('[data-testid="watch-holds-stop"]')
+  expect(urls[1]).toMatch(/\/timers\/tm_2\/cancel$/)
+  expect(useToasts().items.value.map((i) => i.message)).toContain('没能停止，请稍后再试')
+  w.unmount()
+  vi.unstubAllGlobals()
 })
