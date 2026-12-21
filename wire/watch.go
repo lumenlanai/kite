@@ -287,12 +287,3 @@ type WatchlistTimer struct {
 	MaxWakes int    `json:"maxWakes"`
 	Fired    int    `json:"fired"`
 }
-
-// WatchFrames 供契约测试枚举新增的帧；不参与路由。
-func WatchFrames() map[Type]any {
-	return map[Type]any{
-		TypeWatchStart: WatchStart{}, TypeWatchState: WatchStateFrame{}, TypeWatchStep: WatchStepFrame{},
-		TypeWatchProgress: WatchProgressFrame{}, TypeWatchCancel: WatchCancel{}, TypeWatchResume: WatchResume{},
-		TypeWatchSnapshot: WatchSnapshot{}, TypeWatchAck: WatchAck{}, TypeSessionWatchlist: SessionWatchlist{},
-	}
-}

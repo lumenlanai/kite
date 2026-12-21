@@ -321,7 +321,7 @@ func TestLocalSessionCapsGateTools(t *testing.T) {
 	t.Run("watch tools follow the relay capability", func(t *testing.T) {
 		server := newMCPServer(&mockDelegate{}, nil)
 		tools := listedLocalTools(t, server, withMCPSessionID(t.Context(), "s-watch"))
-		for _, name := range sessiontools.WatchToolNames() {
+		for _, name := range []string{sessiontools.StartWatch, sessiontools.GetWatch, sessiontools.CancelWatch, sessiontools.ResumeWatch, sessiontools.SetTimer, sessiontools.CancelTimer} {
 			if tools[name] != nil {
 				t.Fatalf("旧 relay 不该列出 %s", name)
 			}

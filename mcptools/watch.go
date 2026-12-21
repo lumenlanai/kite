@@ -20,11 +20,6 @@ const (
 	EventSessionTimerExhausted = "session.timer_exhausted"
 )
 
-// WatchToolNames 是本组全部工具名（能力过滤、Skill 点名核对都用它）。
-func WatchToolNames() []string {
-	return []string{StartWatch, GetWatch, CancelWatch, ResumeWatch, SetTimer, CancelTimer}
-}
-
 // IsWatch 判断是不是本组工具。
 func IsWatch(name string) bool {
 	switch name {
