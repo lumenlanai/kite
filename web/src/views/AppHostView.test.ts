@@ -115,10 +115,12 @@ describe('应用宿主', () => {
     app.call(13)
     await settle(() => q('app-confirm'))
     await arm()
+    const before = { items: useDecisionsStore().items.length, armed: document.querySelector('.ac-card')?.getAttribute('data-armed') }
     q('dc-approve')!.click()
+    const afterClick = useDecisionsStore().items.length
     const gone = performance.now()
     try { await settle(() => !q('app-confirm')) } catch (e) {
-      console.log('DIAG c13-stuck', JSON.stringify({ ms: Math.round(performance.now() - gone), items: useDecisionsStore().items.map((d) => d.id), layers: document.querySelectorAll('[data-testid="app-confirm"]').length, armed: [...document.querySelectorAll('.ac-card')].map((x) => x.getAttribute('data-armed')), approveBtns: document.querySelectorAll('[data-testid="dc-approve"]').length, getCall: api.getCall.mock.calls.length, toasts: useToasts().items.value.map((x) => x.message), stage: document.querySelector('.ah-stage')?.innerHTML.slice(0, 300) }))
+      console.log('DIAG c13-stuck', JSON.stringify({ before, afterClick, ms: Math.round(performance.now() - gone), items: useDecisionsStore().items.map((d) => d.id), layers: document.querySelectorAll('[data-testid="app-confirm"]').length, armed: [...document.querySelectorAll('.ac-card')].map((x) => x.getAttribute('data-armed')), approveBtns: document.querySelectorAll('[data-testid="dc-approve"]').length, getCall: api.getCall.mock.calls.length, toasts: useToasts().items.value.map((x) => x.message), stage: document.querySelector('.ah-stage')?.innerHTML.slice(0, 300) }))
       throw e
     }
     seeCard()
