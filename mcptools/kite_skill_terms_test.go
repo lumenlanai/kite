@@ -261,7 +261,7 @@ func TestKiteSkillExplainsToolConnection(t *testing.T) {
 	}
 	for _, section := range KiteSkill().Sections {
 		if section.ID == "member" { // 成员等外部任务：交给云鸢托管观察；观察不可用才退回后台命令 / 前台阻塞
-			for _, want := range []string{"用云鸢托管观察", "kite_start_watch", "kite_resume_watch", "kite_set_timer", "`gh run watch <id> --exit-status`", "不会叫醒你", "启动后确认没有执行"} {
+			for _, want := range []string{"用云鸢托管观察", "kite_start_watch", "kite_resume_watch", "kite_set_timer", "`gh run watch <id> --exit-status`", "不会叫醒你", "启动后确认没有执行", "load_tools", "续接后重新展开"} {
 				if !strings.Contains(section.Body, want) {
 					t.Errorf("成员小节缺少等待外部任务的规则：%q", want)
 				}
@@ -269,6 +269,9 @@ func TestKiteSkillExplainsToolConnection(t *testing.T) {
 			head, tail, ok := strings.Cut(section.Body, "托管观察不可用时")
 			if !ok || strings.Contains(head, "每次不超过 10 分钟") || !strings.Contains(tail, "每次不超过 10 分钟") || strings.Contains(section.Body, "不用定时器轮询") {
 				t.Errorf("退路（前台阻塞、每次不超过 10 分钟）只能出现在「托管观察不可用时」之后，且不再保留旧的首推句")
+			}
+			if !strings.Contains(tail, "展开后仍找不到") {
+				t.Errorf("退路条件缺少「load_tools 展开后仍找不到 kite_start_watch」")
 			}
 			// Skill 点名的工具必须真在成员对话的工具清单里。
 			listed := map[string]bool{}
