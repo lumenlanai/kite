@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -358,6 +359,23 @@ func (p *process) close(t *testing.T, name string) {
 	}
 }
 
+const maxHardCodedColors = 20
+
+var (
+	// Token definitions (--k-bg: var(--color-background-primary, #fff)) and var() fallbacks are the
+	// sanctioned way to carry a default, so they are not counted as hard-coded colors.
+	colorTokenDeclaration = regexp.MustCompile(`--[\w-]+\s*:[^;}]*`)
+	colorVarFallback      = regexp.MustCompile(`(?i)var\(\s*--[\w-]+\s*,[^)]*\)`)
+	colorConstant         = regexp.MustCompile(`(?i)(?:^|[^\w&#])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{4}|[0-9a-f]{3})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(`)
+)
+
+// hardCodedColors counts color literals in a view that bypass the theme tokens.
+func hardCodedColors(body []byte) int {
+	text := colorTokenDeclaration.ReplaceAllString(string(body), "")
+	text = colorVarFallback.ReplaceAllString(text, "")
+	return len(colorConstant.FindAllStringIndex(text, -1))
+}
+
 func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
 	t.Helper()
 	if m.App == nil {
@@ -374,6 +392,10 @@ func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
 		}
 		if err := manifest.CheckView(body); err != nil {
 			t.Fatalf("app view %s: %v", view.Name, err)
+		}
+		if n := hardCodedColors(body); n > maxHardCodedColors {
+			t.Logf("warning: app view %s has %d hard-coded color constants (more than %d); take colors from --k-* tokens or the standard host variables so both themes stay readable",
+				view.Name, n, maxHardCodedColors)
 		}
 	}
 	expanded := make(map[string]bool)
