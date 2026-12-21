@@ -4,7 +4,7 @@
     "BE": {
       "newFunctions": 6,
       "maxNewFunctions": 6,
-      "netTestLines": 1381,
+      "netTestLines": 1384,
       "maxNetTestLines": 1420,
       "netWebTestLines": 15,
       "maxNetWebTestLines": 150,
@@ -13,9 +13,9 @@
     "UI": {
       "newFunctions": 0,
       "maxNewFunctions": 0,
-      "netWebTestLines": 123,
+      "netWebTestLines": 124,
       "maxNetWebTestLines": 135,
-      "reason": "托管观察与定时器的网页界面：成员行状态胶囊、对话结尾行、页头「等待中 n」胶囊与浮层列表（超过 5 行翻页）、停止与取消的结果提示。网页用例净增 76 行（成员行胶囊、页头胶囊与浮层、对话结尾行，都加在已有用例里；浮层与停止、取消的一条用例为新增），视觉门在已有的 history-record-geometry 里净增 47 行，断言胶囊、浮层、提示出现和消失前后行高、页头高度、各区块位置不变；与后端共用的网页总上限 150，后端已用 15，本路 123，合计 138"
+      "reason": "托管观察与定时器的网页界面：成员行状态胶囊、对话结尾行、页头「等待中 n」胶囊与浮层列表（超过 5 行翻页）、停止与取消的结果提示。网页用例净增 77 行（成员行胶囊、页头胶囊与浮层、对话结尾行，都加在已有用例里；浮层与停止、取消的一条用例为新增），视觉门在已有的 history-record-geometry 里净增 47 行，断言胶囊、浮层、提示出现和消失前后行高、页头高度、各区块位置不变；与后端共用的网页总上限 150，后端已用 15，本路 124，合计 139"
     }
   }
 }

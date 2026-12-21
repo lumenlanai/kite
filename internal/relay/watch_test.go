@@ -771,7 +771,10 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	// 网页的停止 / 取消入口：本人能停；别人的按不存在回 404 且不动；已结束的回 200 与明确状态。
 	web := func(user, path string) (int, map[string]any) {
 		g := gin.New()
-		g.Use(func(c *gin.Context) { c.Set("identity", Identity{Actor: user, Kind: credentialWeb}); c.Set("actor", user) })
+		g.Use(func(c *gin.Context) {
+			c.Set("identity", Identity{Actor: user, Kind: credentialWeb})
+			c.Set("actor", user)
+		})
 		r.app.installWatchWebRoutes(g.Group("/v1"))
 		rec := httptest.NewRecorder()
 		g.ServeHTTP(rec, httptest.NewRequest("POST", path, nil))

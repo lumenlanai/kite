@@ -21,6 +21,7 @@ import * as memberEvents from '../../api/memberEvents'
 import { getActionGrant } from '../../api/actionGrant'
 import { useAgentWorkStore } from '../../stores/agentWork'
 
+vi.mock('@lumenlanai/kite-web/auth', async (orig) => ({ ...(await orig<object>()), accessToken: async () => 'tok' }))
 // 派活授权只在这条用例里用真实组件，读取走计数桩；别的用例里它仍被整体替换。
 vi.mock('../../api/actionGrant', async (orig) => ({ ...(await orig<object>()), getActionGrant: vi.fn(async () => null) }))
 
