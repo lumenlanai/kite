@@ -45,6 +45,7 @@ const codexAsyncTurnEnded = `? Which color?
 // delayOn 指定的那一次按键先让旧屏多停留 delayReads 次读取，模拟终端延迟重绘。
 type scriptedAskTerm struct {
 	screen, delayOn, pending string
+	blankWhileDelayed        bool // 延迟期间先画空屏（清屏后才重绘）
 	next                     map[string]string
 	pressed                  []string
 	delayReads, delayLeft    int
@@ -70,6 +71,9 @@ func (s *scriptedAskTerm) press(keys []byte, _ bool, guard func(string) bool) er
 	if n, ok := s.next[key]; ok {
 		if key == s.delayOn && s.delayReads > 0 {
 			s.pending, s.delayLeft = n, s.delayReads
+			if s.blankWhileDelayed {
+				s.screen = "\n"
+			}
 		} else {
 			s.screen = n
 		}

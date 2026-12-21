@@ -1027,11 +1027,19 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 	t.Setenv("KITE_ACP_FAKE_TRACE", filepath.Join(dir, "trace.jsonl"))
 	cfg := &Config{Archive: true, Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}
 	snapshots := make(chan wire.ConvSnapshot, 16)
+	denials := make(chan wire.ConvSnapshotDenied, 4)
 	p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
 		var snap wire.ConvSnapshot
 		if f.Type == wire.TypeConvSnapshot && f.Decode(&snap) == nil {
 			select {
 			case snapshots <- snap:
+			default:
+			}
+		}
+		var denied wire.ConvSnapshotDenied
+		if f.Type == wire.TypeConvSnapshotDenied && f.Decode(&denied) == nil {
+			select {
+			case denials <- denied:
 			default:
 			}
 		}
@@ -1165,6 +1173,16 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 	}
 	link.onConvHelloAck([]string{"conv.store.v1"})
 	next("conv.stream.open", &open)
+	// 重连后入库流还在 opening：带编号的 Tail 按原请求号收到可重试的 snapshot_busy，不是会被网页丢掉的整窗。
+	reply(wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: sid, RequestID: "tail-opening", Tail: true})
+	select {
+	case d := <-denials:
+		if d.RequestID != "tail-opening" || d.SessionID != sid || d.Reason != wire.ConvSnapshotDeniedBusy {
+			t.Fatalf("ACP tail while opening was answered with %+v", d)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("ACP tail while opening got no answer")
+	}
 	reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "detached"})
 	backfill := func(committed []wire.ConvSeqID) {
 		link.onConvHelloAck([]string{"conv.store.v1"})
@@ -1178,6 +1196,22 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 		t.Fatalf("ACP same-object replay uploaded %d items, caughtUp=%t", len(batch.Items), batch.CaughtUp)
 	}
 	ack(batch)
+	// 转入 streaming 以后再要尾巴：回 tail=true 的尾页。
+	eventuallyWithin(t, 5*time.Second, "ACP stream streaming again", func() bool { _, active := s.convStream.active(); return active })
+	reply(wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: sid, RequestID: "tail-streaming", Tail: true})
+	for got := false; !got; {
+		select {
+		case snap := <-snapshots:
+			if snap.RequestID == "tail-streaming" {
+				got = true
+				if !snap.Tail {
+					t.Fatalf("ACP tail after streaming resumed answered with a full window: items=%d", len(snap.Items))
+				}
+			}
+		case <-time.After(6 * time.Second):
+			t.Fatal("no ACP tail snapshot after streaming resumed")
+		}
+	}
 	s.convStream.mu.Lock()
 	incomplete := s.convStream.req.Incomplete
 	s.convStream.mu.Unlock()
