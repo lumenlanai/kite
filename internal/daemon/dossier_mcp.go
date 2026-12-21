@@ -20,7 +20,7 @@ import (
 // dossier_mcp.go —— 行动档案工具在会话内本地 MCP 的转发（牵线 J3）。
 //
 // 十一件工具原样转给 relay（守门、预览票、审计都在那边）。唯一的本地加工是 put_action_doc 的 localPath：
-// 文件字节从对话工作区或本仓库的 git 工作树读出；拒绝隐藏路径、穿越及 symlink 逃逸。
+// 文件字节从对话工作区、本仓库的 git 工作树或配置的 worktree 根读出；拒绝隐藏路径、穿越及 symlink 逃逸。
 // 小文本直接换成 content，大文件 / 二进制分块上传到 relay 暂存，再用 uploadId 引用——字节不经过模型上下文。
 
 const (
@@ -36,8 +36,8 @@ type dossierLocalFileReader interface {
 	ReadLocalFileForDossier(sessionID, path string) ([]byte, error)
 }
 
-// ReadLocalFileForDossier reads a regular file from the session workspace or
-// another worktree of the same git repository (<= 8 MiB); relative paths use the session workspace.
+// ReadLocalFileForDossier reads a regular file from the session workspace, another worktree
+// of the same git repository or the configured worktree root (<= 8 MiB); relative paths use the session workspace.
 func (l *RelayLink) ReadLocalFileForDossier(sessionID, path string) ([]byte, error) {
 	root, ok := "", false
 	if l.sup != nil {
@@ -46,7 +46,11 @@ func (l *RelayLink) ReadLocalFileForDossier(sessionID, path string) ([]byte, err
 	if !ok || root == "" {
 		return nil, errors.New("找不到这个对话的工作目录，无法按路径读文件")
 	}
-	return readDossierLocalFile(root, path, dossierRepositoryWorktrees(root)...)
+	worktreeRoot := ""
+	if l.cfg != nil {
+		worktreeRoot = l.cfg.WorktreeRoot
+	}
+	return readDossierLocalFile(root, worktreeRoot, path)
 }
 
 func (s *mcpServer) callDossierTool(ctx context.Context, name string, arguments json.RawMessage) toolResult {

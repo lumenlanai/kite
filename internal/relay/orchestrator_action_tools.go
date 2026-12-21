@@ -981,6 +981,15 @@ func (l actionLeadOwnHand) matches(machineID, agent string) bool {
 		strings.EqualFold(strings.TrimSpace(agent), strings.TrimSpace(l.Agent))
 }
 
+// fillTargetModelLabels 给候选目标贴上默认与可换模型的显示名，领队提示词在原值后面附上它。
+func (a *App) fillTargetModelLabels(ctx context.Context, targets []ActionResourceTargetSnapshot) {
+	for i := range targets {
+		t := &targets[i]
+		models := append(append([]string(nil), t.AvailableModels...), t.Model)
+		t.ModelLabels = labelsForModelCatalog(t.Agent, models, "", a.modelLabelsOn(ctx, t.MachineID, t.Agent))
+	}
+}
+
 func (a *App) buildActionResourceSnapshotIn(
 	ctx context.Context,
 	owner string,
@@ -1004,6 +1013,7 @@ func (a *App) buildActionResourceSnapshotIn(
 // 给领队一份空清单只会让它以为无从选起。缓存不可用、读失败一样静默跳过：
 // 这一段没有不影响派发，编一段出来才会出事。
 func (a *App) fillAgentRunOptions(ctx context.Context, targets []ActionResourceTargetSnapshot) {
+	defer a.fillTargetModelLabels(ctx, targets) // 先登记、后执行：等清单都贴完再按最终的模型取显示名
 	defer a.applyReadinessResourceTargets(targets)
 	if a.agentOptions == nil || len(targets) == 0 {
 		return

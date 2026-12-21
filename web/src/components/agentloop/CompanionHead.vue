@@ -71,20 +71,13 @@ const modelRaw = computed(() => props.session.runtimeOptions?.model?.trim() || '
 const effortRaw = computed(() => props.session.runtimeOptions?.effort?.trim() || '')
 const modelText = computed(() => props.session.runtimeOptions?.modelLabel?.trim() || modelDisplayName(modelRaw.value, modelLabels.value))
 const effortText = computed(() => effortLevelName(effortRaw.value))
-// 页头写成「Opus 5.5 · 超高」：模型用产品名，深度用统一的档位名；原样取值只放进悬停提示。
+// 页头写成「Opus 5.5 · 超高」：模型用产品名，深度用统一的档位名；悬停与详情里同样只写显示名。
 const optionsText = computed(() => (isShell.value ? '' : snap.value.label))
-// 悬停看全称：只附上已知的原样取值。
-function withRaw(label: string, raw: string): string {
-  return label === raw ? label : sh.value.withRaw.replace('{label}', label).replace('{raw}', raw)
-}
+// 悬停只写显示名，不附各家的原样取值。
 const modelTitle = computed(() => {
   if (snap.value.modelUnknown || snap.value.effortUnknown) return snap.value.title
-  const m = modelRaw.value
-    ? sh.value.model + sh.value.colon + withRaw(modelText.value, modelRaw.value)
-    : ''
-  const e = effortRaw.value
-    ? sh.value.effort + sh.value.colon + withRaw(effortText.value, effortRaw.value)
-    : ''
+  const m = modelRaw.value ? sh.value.model + sh.value.colon + modelText.value : ''
+  const e = effortRaw.value ? sh.value.effort + sh.value.colon + effortText.value : ''
   return [m, e].filter(Boolean).join('\n')
 })
 
@@ -303,7 +296,7 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
           <template v-if="agent && !isShell"><dt>{{ sh.agent }}</dt><dd>{{ agent }}</dd></template>
           <template v-if="agent && !isShell">
             <dt>{{ sh.model }}</dt>
-            <dd v-if="modelRaw" data-testid="companion-head-pop-model">{{ modelText }}<span v-if="modelRaw !== modelText" class="ch-faint mono-s"> · {{ modelRaw }}</span></dd>
+            <dd v-if="modelRaw" data-testid="companion-head-pop-model">{{ modelText }}</dd>
             <dd v-else data-testid="companion-head-pop-model" :title="snap.title">{{ t('modelSnap.modelUnknown') }}</dd>
           </template>
           <template v-if="agent && !isShell && (effortRaw || snap.effortUnknown)">

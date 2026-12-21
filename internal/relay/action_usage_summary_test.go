@@ -479,6 +479,8 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 	priced := map[string]float64{
 		"retro-codex":         (80*2 + 20*0.10 + 50*10) / 1e6,
 		"retro-dsh-projcache": (20000*0.30 + 1500*0.006 + 2090*1.20) / 1e6,
+		// 旧写法的数组模型名：换算后按 deepseek-flash 的非高峰价 0.15 / 0.003 / 0.60 计。
+		"retro-dsh-array": (20000*0.15 + 1500*0.003 + 2090*0.60) / 1e6,
 	}
 	for _, sample := range []struct {
 		id, vendor, source string
@@ -490,6 +492,8 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 		{"retro-deepseek-harness", "deepseek-harness", "daemon.turn", wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}, nil},
 		{"retro-dsh-projcache", "deepseek-harness", wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500},
 			[]wire.UsageModelTotal{{Model: "deepseek-official/deepseek-flash", Tokens: wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500}}}},
+		{"retro-dsh-array", "deepseek-harness", wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500},
+			[]wire.UsageModelTotal{{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500}}}},
 	} {
 		id := sample.id
 		seedTUISession(t, f.app, "m1", id, sample.vendor)
@@ -505,7 +509,11 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 			row, found, err := f.app.usageSettler.store.load(dbpolicytest.FixtureContext(t.Context()), actionUsageSummaryKeyUS{
 				Owner: "userA", TaskID: f.taskID, MachineID: "m1", NativeSessionID: id,
 			})
-			if err != nil || !found || len(row.Segments) != 1 || !reflect.DeepEqual(row.Segments[0].Models, sample.models) {
+			want := sample.models
+			if id == "retro-dsh-array" { // 入账时旧数组写法已换算成「供应方/模型」
+				want = []wire.UsageModelTotal{{Model: "deepseek-official/deepseek-flash@offpeak", Tokens: sample.models[0].Tokens}}
+			}
+			if err != nil || !found || len(row.Segments) != 1 || !reflect.DeepEqual(row.Segments[0].Models, want) {
 				t.Fatalf("%s: models not settled: %+v found=%v err=%v", id, row.Segments, found, err)
 			}
 		}
@@ -634,6 +642,11 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.app.invalidateTaskCA2(taskB)
+	taskC := seedCodenameTask(t, f.app, fmt.Sprintf("UTC%09d", time.Now().UnixNano()%1_000_000_000))
+	if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE agent_tasks SET created_at=? WHERE id=?", f.firstAt.Add(-time.Second), taskC); err != nil {
+		t.Fatal(err)
+	}
+	f.app.invalidateTaskCA2(taskC)
 	own := taskA + "-" // 会话名带本用例的会话编号，送达序号不和别的用例撞
 	half := 0.5
 	for _, sample := range []struct {
@@ -644,6 +657,11 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		{own + "uA1", "codex", taskA, "codex.rollout", wire.UsageModelTotal{Model: "gpt-6.2-sol", Tokens: wire.UsageTokens{Input: 1_000_000, Output: 100_000}, Calls: 2}, nil},
 		{own + "uA2", "opencode", taskA, wire.UsageSourceOpenCodePlugin, wire.UsageModelTotal{Model: "opencode/mystery-model", Tokens: wire.UsageTokens{Input: 500, Output: 10}, Calls: 1, CLIUSD: &half}, &half},
 		{own + "uB1", "claude-code", taskB, "claude.transcript", wire.UsageModelTotal{Model: "claude-sonnet-5-5", Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, CacheWrite: 1_000_000}, Calls: 3}, nil},
+		// DSH 成员上报的是 ["供应方","模型"] 数组写法：非高峰带 @offpeak；缓存写非零的一桶 deepseek-flash 没有缓存写价，整桶无价目。
+		{own + "uC1", "deepseek-harness", taskC, wire.UsageSourceDSHProjCache, wire.UsageModelTotal{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1}, nil},
+		{own + "uC2", "deepseek-harness", taskC, wire.UsageSourceDSHProjCache, wire.UsageModelTotal{Model: `["deepseek-official","deepseek-flash"]`, Tokens: wire.UsageTokens{Input: 1_000_000, CacheWrite: 1_000_000}, Calls: 1}, nil},
+		// 升级前后分别写入：这条会话已存的桶里，p/m 写法一桶（本行）加数组写法一桶（下面直接写进已存的 segments_json），读出换算后是同一个名字。
+		{own + "uC3", "deepseek-harness", taskC, wire.UsageSourceDSHProjCache, wire.UsageModelTotal{Model: "deepseek-official/deepseek-flash@offpeak", Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1}, nil},
 	} {
 		seedTUISession(t, f.app, "m1", sample.id, sample.vendor)
 		sessionMutationOK(f.app.sessions.SetTask(sample.id, sample.task, taskRoleMember))
@@ -653,6 +671,89 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		f.reliable(t, reliableFrame(t, wire.TypeSessionUsageSummary, report, "usage-report-"+sample.id, 1))
 	}
 	seedTUISession(t, f.app, "m1", own+"uSolo", "claude-code")
+	// 入口换算要能单独验出：经真实入口送数组写法，直接读 Redis 里的原始模型字段（不经过读出换算），只应有斜杠名且保留分档后缀。
+	const arrayOffpeak, slashOffpeak = `["deepseek-official","deepseek-flash"]@offpeak`, "deepseek-official/deepseek-flash@offpeak"
+	rawFields := func(id string) (map[string]int64, bool) {
+		v, found, err := f.app.usageRedis.Read(t.Context(), usageLedgerKeyUS(actionUsageSummaryKeyUS{Owner: "userA", TaskID: taskC, MachineID: "m1", NativeSessionID: id}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Fields, found
+	}
+	slashOnly := func(id string) {
+		fields, found := rawFields(id)
+		if _, array := fields[usageModelFieldUS(arrayOffpeak, "i")]; !found || array || fields[usageModelFieldUS(slashOffpeak, "i")] != 1_000_000 || fields[usageModelFieldUS(slashOffpeak, "r")] != 1_000_000 {
+			t.Fatalf("%s: only the slash name with the offpeak suffix may be written: %v", id, fields)
+		}
+	}
+	newMember := func(id, kind string) wire.SessionUsageReport {
+		seedTUISession(t, f.app, "m1", id, "deepseek-harness")
+		sessionMutationOK(f.app.sessions.SetTask(id, taskC, taskRoleMember))
+		r := f.report(t, kind, id, id, 1, 1)
+		r.Source, r.Tokens, r.Messages = wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, 1
+		r.Models = []wire.UsageModelTotal{{Model: arrayOffpeak, Tokens: r.Tokens, Calls: 1}}
+		return r
+	}
+	slashOnly(own + "uC1")
+	f.delta(t, newMember(own+"uD1", "absolute"))
+	slashOnly(own + "uD1")
+	// 先校验、后合并：低谷数组桶 +1M、同名斜杠桶 −1M 合并后是 0，不能把负数抵消成合法；增量不改账，汇总被拒。
+	mixed := []wire.UsageModelTotal{{Model: arrayOffpeak, Tokens: wire.UsageTokens{Input: 1_000_000}, Calls: 1}, {Model: slashOffpeak, Tokens: wire.UsageTokens{Input: -1_000_000}, Calls: 1}}
+	negDelta := newMember(own+"uD2", "absolute")
+	negDelta.Models = mixed
+	f.delta(t, negDelta)
+	if _, found := rawFields(own + "uD2"); found {
+		t.Fatal("a delta with a cancelling negative bucket must not touch the books")
+	}
+	negFinal := newMember(own+"uD3", "final")
+	negFinal.Models = mixed
+	negFrame := reliableFrame(t, wire.TypeSessionUsageSummary, negFinal, "usage-report-"+own+"uD3", 1)
+	_ = f.app.acceptReliableTerminalFrame("m1", f.conn, negFrame)
+	var negAck wire.DaemonEventAck
+	for _, reply := range collectDaemonFrames(f.conn) {
+		if reply.Type == wire.TypeDaemonEventAck && reply.Decode(&negAck) == nil && negAck.DeliveryID == negFrame.DeliveryID {
+			break
+		}
+	}
+	if negAck.DeliveryID != negFrame.DeliveryID || negAck.IsAccepted() {
+		t.Fatalf("a summary with a cancelling negative bucket must be rejected: %+v", negAck)
+	}
+	var segmentsJSON []byte
+	if err := f.pg.db.QueryRowContext(dbpolicytest.FixtureContext(t.Context()), "SELECT segments_json FROM action_usage_summaries WHERE session_id=?", own+"uC3").Scan(&segmentsJSON); err != nil {
+		t.Fatal(err)
+	}
+	// segments_json 是带 segments 数组和累计付费字段的对象：只改 segments 里的模型桶，其余原样放回。
+	var doc map[string]json.RawMessage
+	var stored []actionUsageSegmentUS
+	if err := json.Unmarshal(segmentsJSON, &doc); err != nil || json.Unmarshal(doc["segments"], &stored) != nil || len(stored) != 1 || len(stored[0].Models) != 1 {
+		t.Fatalf("stored segments: %s, %v", segmentsJSON, err)
+	}
+	setSegments := func(models []wire.UsageModelTotal) {
+		stored[0].Models = models
+		doc["segments"], _ = json.Marshal(stored)
+		segmentsJSON, _ = json.Marshal(doc)
+		if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE action_usage_summaries SET segments_json=? WHERE session_id=?", segmentsJSON, own+"uC3"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	both := append(stored[0].Models, wire.UsageModelTotal{Model: arrayOffpeak, Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1})
+	setSegments(mixed)
+	// 已存段里负数被同名正数抵消：读出时拒收，不当作正常用量。
+	if _, err := f.app.agentToolCall(t.Context(), agentCredential{ID: "usage-fixture", Owner: "userA", Scopes: agentScopes}, sessiontools.GetUsageReport, json.RawMessage(`{"actionId":"`+taskC+`"}`)); err == nil {
+		t.Fatal("a stored segment whose negative bucket cancels a positive one must not be read as normal usage")
+	}
+	setSegments(both)
+	// Redis 字段里同样并存两种写法：读出换算成同一个名字后逐字段相加，不是后读到的覆盖先读到的。
+	mixedFields := map[string]int64{}
+	putUsageModelFieldsUS(mixedFields, []wire.UsageModelTotal{
+		{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 7, Output: 5}, Calls: 2},
+		{Model: "deepseek-official/deepseek-flash@offpeak", Tokens: wire.UsageTokens{Input: 3, Output: 1}, Calls: 1},
+		{Model: `["deepseek-official","deepseek-flash"]`, Tokens: wire.UsageTokens{Input: 100}, Calls: 1},
+	})
+	if got := usageModelsFromFieldsUS(mixedFields); len(got) != 2 || got[0].Model != "deepseek-official/deepseek-flash" || got[0].Tokens.Input != 100 ||
+		got[1].Model != "deepseek-official/deepseek-flash@offpeak" || got[1].Tokens != (wire.UsageTokens{Input: 10, Output: 6}) || got[1].Calls != 3 {
+		t.Fatalf("mixed legacy and slash fields must add up per priced name: %+v", got)
+	}
 
 	call := func(caller agentCredential, args map[string]any) (usageReport, error) {
 		t.Helper()
@@ -690,6 +791,30 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		if !near(b.EstimateUSD, 2+0.10+2.5) || len(b.UnpricedModels) != 0 || b.CLIUSD != nil || b.Conversations != 1 {
 			t.Fatalf("%s: session B row %+v", caller.ID, b)
 		}
+	}
+
+	// 旧数组写法的 DSH 用量：按低谷价算出 0.15 + 0.003 + 0.60 = 0.753；缓存写非零的一桶无价目。
+	// 低谷那一行还含 uC3 里新旧写法并存的两桶（逐字段相加后是两份）和 uD1 的增量入账（一份）：共 4 × 0.753。
+	dsh, err := call(user, map[string]any{"actionId": taskC, "groupBy": []string{"model"}})
+	if err != nil || len(dsh.Rows) != 2 {
+		t.Fatalf("dsh rows: %+v, %v", dsh.Rows, err)
+	}
+	byModel := map[string]usageReportRow{}
+	for _, row := range dsh.Rows {
+		byModel[row.Group["model"]] = row
+	}
+	peak, offpeak := byModel["deepseek-official/deepseek-flash"], byModel["deepseek-official/deepseek-flash@offpeak"]
+	if offpeak.Group["model"] != "deepseek-official/deepseek-flash@offpeak" || !near(offpeak.EstimateUSD, 4*0.753) || len(offpeak.UnpricedModels) != 0 {
+		t.Fatalf("offpeak row %+v", offpeak)
+	}
+	if peak.Group["model"] != "deepseek-official/deepseek-flash" || peak.EstimateUSD != nil || !slices.Equal(peak.UnpricedModels, []string{"deepseek-official/deepseek-flash"}) {
+		t.Fatalf("cache-write bucket must stay unpriced: %+v", peak)
+	}
+	// 报表附的价目：低谷那一行（0.15 / 0.003 / 0.60）必须在里面；缓存写非零的那一桶也会带出它查到的高峰价行。
+	if !slices.ContainsFunc(dsh.Prices, func(p usageReportPrice) bool {
+		return p.Model == "deepseek-flash@offpeak" && p.Input == 0.15 && p.CacheRead == 0.003 && p.Output == 0.6
+	}) {
+		t.Fatalf("prices must hit the offpeak row: %+v", dsh.Prices)
 	}
 
 	member := localSessionAgent("userA", own+"uA1")

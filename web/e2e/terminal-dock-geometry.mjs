@@ -180,6 +180,38 @@ async function verify(width, height, theme, lang) {
     }
     check(groups.overflow && groups.nested.length === 0, `sidebar scroll container or nested scroll is incorrect: ${groups.nested.join(', ')}`)
     await page.screenshot({ path: path.join(out, `actions-${tag}.png`) })
+    if (width > 760) {
+      // 侧栏横向溢出门：选中的行动在侧栏里展开主对话行（交接按钮悬停才出现或常显，再加草稿标），各档侧栏宽度下都不许横向撑出，悬停前后各行位置与高度不变。
+      await page.goto(`${base}/actions?mock=1&wfmock=1`)
+      await page.locator('[data-testid="ac-task-task:t_login"] .ac-item').click()
+      const main = page.locator(id('task-main')).first()
+      await main.waitFor()
+      await main.evaluate((row, word) => {
+        for (const cls of ['tt-draft']) {
+          const el = document.createElement('span')
+          el.className = cls
+          el.textContent = word
+          for (const attr of row.attributes) if (attr.name.startsWith('data-v-')) el.setAttribute(attr.name, '')
+          row.querySelector('.tt-handoff').before(el)
+        }
+      }, lang === 'en' ? 'Draft' : '草稿')
+      const overflow = () => page.locator('.ac-list-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)
+      for (const w of [190, 200, 222, 260, 320]) {
+        await page.addStyleTag({ content: `.ac-grid{grid-template-columns:${w}px minmax(0,1fr)!important}` })
+        const rows = '.ac-list-scroll .ac-item-row, .ac-list-scroll .tt-row'
+        await main.locator('.tt-handoff').evaluate((el) => el.classList.remove('prominent'))
+        await page.mouse.move(2, 2)
+        const still = await rects(page, rows)
+        for (const prominent of [false, true]) {
+          await main.locator('.tt-handoff').evaluate((el, on) => el.classList.toggle('prominent', on), prominent)
+          await main.hover()
+          check(await overflow() <= 0, `sidebar ${w}px hover main row (prominent=${prominent}): horizontal overflow ${await overflow()}px`)
+          if (!prominent) check(same(still, await rects(page, rows)), `sidebar ${w}px hovering the main row shifts rows`)
+        }
+        await page.locator('.ac-list-scroll .ac-item').nth(1).hover()
+        check(await overflow() <= 0, `sidebar ${w}px hover card: horizontal overflow ${await overflow()}px`)
+      }
+    }
   } catch (err) {
     failures.push(`${tag}: ${err.message.split('\n')[0]}`)
     await page.screenshot({ path: path.join(out, `error-${tag}.png`) }).catch(() => {})

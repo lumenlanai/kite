@@ -308,6 +308,7 @@ func (s *ptySession) flushConvLines(force bool) {
 
 // observeTool 收一条 Claude 执行钩子（经本机 socket）。新开的工具延迟一小会儿才露面，到点补一次时钟。
 func (s *ptySession) observeTool(sig convproj.ToolSignal) {
+	s.wakeup.observe(sig)
 	if sig.Event == convproj.ToolPre && carrierExact(s.convVendor) == carrierClaudeTx && s.sup != nil {
 		go s.sup.openNativeTurn(s.sessionID, sig.PromptID, sig.ObservedAt, "tool")
 	}
