@@ -436,16 +436,19 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 		for _, fixture := range []struct {
 			name       string
 			cols, rows uint16
+			multi      bool
 		}{
-			{"claude-2.1.353-single-80x24", 80, 24},
-			{"claude-2.1.353-single-160x40", 160, 40},
+			{"claude-2.1.353-single-80x24", 80, 24, false},
+			{"claude-2.1.353-single-160x40", 160, 40, false},
+			{"claude-2.1.353-multi-80x24", 80, 24, true},
+			{"claude-2.1.353-multi-160x40", 160, 40, true},
 		} {
 			t.Run(fixture.name, func(t *testing.T) {
 				qs := tallPanelQuestions(t, fixture.name+".json")
 				raw := tallPanelBytes(t, fixture.name+".ansi")
-				if fixture.name == "claude-2.1.353-single-80x24" {
+				if fixture.name == "claude-2.1.353-single-80x24" || fixture.multi {
 					cuts := readCuts(fixture.name)
-					if len(cuts) != 2 {
+					if len(cuts) != map[bool]int{false: 2, true: 7}[fixture.multi] {
 						t.Fatalf("cuts=%+v", cuts)
 					}
 					raw = raw[:cuts[0].End]
@@ -460,8 +463,21 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 				free := panel.rowOf(askRowFree)
 				if !questionCardInfo(item).Answerable || !ok || !panel.pageMatches(convproj.VendorClaude, item.Questions, 0) ||
 					len(panel.tabs) != 0 || panel.cursor != 0 || free < 0 || !isFreeTextPlaceholder(panel.rows[free].label) ||
-					item.Dismissible || questionCardInfo(item).Dismissible {
+					item.Dismissible || questionCardInfo(item).Dismissible || panel.multi != fixture.multi {
 					t.Fatalf("%s panel: item=%+v ok=%v panel=%+v\n%s", fixture.name, item, ok, panel, ps.askScreen())
+				}
+				if fixture.multi {
+					// 多选：三个选项都没勾，自由填写行也带勾选框，最后一行是 Submit。
+					last := len(panel.rows) - 1
+					if free != last-1 || panel.rows[last].kind != askRowSubmit || panel.optionRow(2) != 2 {
+						t.Fatalf("%s multi rows: %+v", fixture.name, panel.rows)
+					}
+					for _, row := range panel.rows {
+						if row.checked {
+							t.Fatalf("%s multi row checked: %+v", fixture.name, panel.rows)
+						}
+					}
+					return
 				}
 				if native := claudePanel([]byte(ps.askScreen())); !native.present || !native.ok || native.kind != "question" {
 					t.Fatalf("%s native panel: %+v", fixture.name, native)
@@ -515,6 +531,25 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 				}
 			})
 		}
+		// 新版单选的标签自带 [ ] 前缀、屏上也这样画：不是勾选框，标签保持原文，仍能作答。
+		t.Run("single-label-with-box", func(t *testing.T) {
+			name := "claude-2.1.353-single-80x24"
+			qs := tallPanelQuestions(t, name+".json")
+			for _, o := range qs[0]["options"].([]any) {
+				o.(map[string]any)["label"] = "[ ] " + o.(map[string]any)["label"].(string)
+			}
+			raw := tallPanelBytes(t, name+".ansi")[:readCuts(name)[0].End]
+			for _, row := range []string{"1. Red", "2. Green", "3. Blue"} {
+				raw = bytes.Replace(raw, []byte(row), []byte(row[:3]+"[ ] "+row[3:]), 1)
+			}
+			_, ps, _ := newTallPanelRig(t, name+"-box", qs)
+			feedTallPanel(t, ps, raw)
+			item := syncTallPanel(t, ps)
+			panel, ok := parseClaudeAsk(ps.askScreen())
+			if !questionCardInfo(item).Answerable || !ok || panel.multi || panel.rows[0].label != "[ ] Red" {
+				t.Fatalf("boxed single labels: item=%+v ok=%v panel=%+v\n%s", item, ok, panel, ps.askScreen())
+			}
+		})
 		t.Run("type-something-else", func(t *testing.T) {
 			name := "claude-2.1.353-free-input-80x24"
 			qs := tallPanelQuestions(t, name+".json")
@@ -554,6 +589,7 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 			{"claude-2.1.353-single-80x24", "353-single", []wire.ConvAnswerPick{{Picks: []int{0}}}},
 			{"claude-2.1.353-submit-80x24", "353-submit", []wire.ConvAnswerPick{{Picks: []int{0}}, {Picks: []int{1}}, {Picks: []int{0}}}},
 			{"claude-2.1.353-free-input-80x24", "353-free", []wire.ConvAnswerPick{{Text: "自定义答案"}, {Picks: []int{1}}, {Picks: []int{0}}}},
+			{"claude-2.1.353-multi-80x24", "353-multi", []wire.ConvAnswerPick{{Picks: []int{1}}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				qs := tallPanelQuestions(t, tc.name+".json")
@@ -624,6 +660,20 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 		badTerm := &scriptedAskTerm{screen: strings.Replace(reviewOK, "  测试:  同意", "  测试:  不同意", 1)}
 		if err := newAskDriver(badTerm, convproj.VendorClaude, twoQ, []wire.ConvAnswerPick{{Picks: []int{1}}, {Picks: []int{1}}}).submitReview(); err == nil || len(badTerm.pressed) != 0 {
 			t.Fatalf("partial option matched: err=%v keys=%v", err, badTerm.pressed)
+		}
+		// 旧版带页签的单题多选：Submit 回车后先清屏再画核对页。空屏那一帧不算面板消失，仍要核对后再交。
+		var old310 map[string]string
+		if err := json.Unmarshal(tallPanelBytes(t, "claude-2.1.310.json"), &old310); err != nil {
+			t.Fatal(err)
+		}
+		checked := strings.Replace(old310["multi1.checked"], "☒ 范围", "☒ "+askActiveOpen+"范围"+askActiveClose, 1)
+		scopeQ := []wire.ConvQuestion{{Header: "范围", Text: "哪些要进本版？", Multi: true, Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "流量显示"}, {Index: 1, Label: "改名"}, {Index: 2, Label: "文档"}}}}
+		blankTerm := &scriptedAskTerm{screen: checked, delayOn: checked + "\x00\r", delayReads: 2, blankWhileDelayed: true, next: map[string]string{
+			checked + "\x00\r":                 old310["multi1.review"],
+			old310["multi1.review"] + "\x00\r": "Answered Claude's questions:\n",
+		}}
+		if err := newAskDriver(blankTerm, convproj.VendorClaude, scopeQ, []wire.ConvAnswerPick{{Picks: []int{0}}}).run(); err != nil || strings.Join(blankTerm.pressed, "|") != "\r|\r" {
+			t.Fatalf("blank frame before review: err=%v keys=%q", err, blankTerm.pressed)
 		}
 		oldQ := []wire.ConvQuestion{{Header: "甲方案", Text: "甲方案完整题干", Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "是"}, {Index: 1, Label: "否"}}}}
 		oldReview := "←  ☐ 甲方案  ✔ Submit  →\nReview your answers\n\n │ ● 甲方案\n   → 是\n\nReady to submit your answers?\n\n❯ 1. Submit answers\n  2. Cancel\n"
