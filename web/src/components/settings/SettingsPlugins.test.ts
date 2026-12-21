@@ -82,10 +82,10 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
     if (body.previewHash !== `h-${nextVersion}`) return reply(409, { code: 'plugin_preview_stale' })
     return reply(200, { status: 'upgraded', plugin: { ...store.find((x) => x.installId === up[1]), version: nextVersion, availableVersion: undefined } })
   }
-  if (method === 'POST' && p === '/plugins/install') {
+  if (method === 'POST' && p === '/plugins') {
     const added = base({ installId: 'ad_beta', name: 'beta', displayName: lt('乙发信') })
     store.push(added)
-    return reply(200, added)
+    return reply(200, { status: 'installed', plugin: added })
   }
   const del = /^\/plugins\/([^/:]+)$/.exec(p)
   if (method === 'DELETE' && del) { store = store.filter((x) => x.installId !== del[1]); return reply(200, {}) }
