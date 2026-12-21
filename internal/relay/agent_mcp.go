@@ -39,6 +39,13 @@ func (catalog relayToolCatalog) scope(name string) string {
 		return "sessions.write"
 	}
 	name = sessiontools.Canonical(name)
+	if sessiontools.IsWatch(name) {
+		// 托管观察与定时器：只读一件归 machines.read，其余归 sessions.write（与建会话同级）。
+		if sessiontools.IsWatchRead(name) {
+			return "machines.read"
+		}
+		return "sessions.write"
+	}
 	if sessiontools.IsMCPManagementSurface(name) {
 		if sessiontools.IsMCPServicePreview(name) {
 			return "sessions.write"

@@ -137,11 +137,13 @@ func TestBackgroundTurnEndReportsOnlyWhenStuck(t *testing.T) {
 		finish     bool
 		stuckAfter time.Duration
 		want       string
+		watching   bool // 成员把等待交给了云鸢托管观察：它在等，不是卡住
 	}{
-		{"background finishes", 2, true, time.Hour, followupReasonBackgroundDone},
-		{"still running within the hour", 2, false, time.Hour, ""},
-		{"still running past the hour", 2, false, 0, followupReasonBackground},
-		{"count never reported past the hour", 0, false, 0, followupReasonBackground},
+		{"background finishes", 2, true, time.Hour, followupReasonBackgroundDone, false},
+		{"still running within the hour", 2, false, time.Hour, "", false},
+		{"still running past the hour", 2, false, 0, followupReasonBackground, false},
+		{"count never reported past the hour", 0, false, 0, followupReasonBackground, false},
+		{"watching a command past the hour", 2, false, 0, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			memberBackgroundQuietAfter = tc.stuckAfter
@@ -151,6 +153,9 @@ func TestBackgroundTurnEndReportsOnlyWhenStuck(t *testing.T) {
 			a.sessions.NoteDispatch("s-mem", sessionDispatch{BySession: "s-host"})
 			seedTUISession(t, a, "M1", "s-mem", "codex")
 			a.sessions.SetBackgroundShells("s-mem", tc.shells)
+			if tc.watching {
+				seedRunningWatch(t, a, "alice", "s-mem")
+			}
 			a.memberFollowups.resumed = true
 			ctx := context.Background()
 			mem, _ := a.sessions.Get("s-mem")

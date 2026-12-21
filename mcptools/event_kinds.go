@@ -85,7 +85,7 @@ func ClassifyEvent(kind string, detail map[string]any) (class, severity string) 
 		return v
 	}
 	switch kind {
-	case EventSessionWaiting, EventSubmissionRequested, EventMemberWaitingHost:
+	case EventSessionWaiting, EventSubmissionRequested, EventMemberWaitingHost, EventSessionTimerExhausted:
 		return ClassDispatcher, SeverityWarn
 	case EventLanePushed:
 		// 有新推送：协理要接手看（不处理就停着），但这不是出错，用 info。

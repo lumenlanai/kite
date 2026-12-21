@@ -18,6 +18,11 @@
     "wt": {
       "files": [
         "session_waits_repo.go",
+        "watch.go",
+        "watch_store.go",
+        "watch_schedule.go",
+        "watch_frames.go",
+        "watch_wake.go",
         "session_waits_migration.go"
       ],
       "patterns": []

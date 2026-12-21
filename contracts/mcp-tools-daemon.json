@@ -80,6 +80,12 @@
       "name": "kite_cancel_session_switch"
     },
     {
+      "name": "kite_cancel_timer"
+    },
+    {
+      "name": "kite_cancel_watch"
+    },
+    {
       "name": "kite_check_agent_readiness"
     },
     {
@@ -237,6 +243,9 @@
     },
     {
       "name": "kite_get_usage_report"
+    },
+    {
+      "name": "kite_get_watch"
     },
     {
       "name": "kite_get_work_report"
@@ -614,6 +623,9 @@
       "name": "kite_resume_staged"
     },
     {
+      "name": "kite_resume_watch"
+    },
+    {
       "name": "kite_retire_rule"
     },
     {
@@ -689,6 +701,9 @@
       "name": "kite_set_ssh_server_state"
     },
     {
+      "name": "kite_set_timer"
+    },
+    {
       "name": "kite_set_timezone"
     },
     {
@@ -705,6 +720,9 @@
     },
     {
       "name": "kite_start_session"
+    },
+    {
+      "name": "kite_start_watch"
     },
     {
       "name": "kite_stop_agent_key"

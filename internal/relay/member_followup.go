@@ -74,7 +74,12 @@ type memberFollowupWatch struct {
 	lastChange time.Time
 	nextPoll   time.Time
 	polling    bool
+	// holdsUntil：此刻有云鸢托管的等待项（观察 / 待叫醒 / 定时器）时，这一刻之前不再重复查库、也不补报。
+	holdsUntil time.Time
 }
+
+// memberHoldsRecheck：有等待项时多久重查一次库（补报是低频事件，不必每个节拍都查）。
+const memberHoldsRecheck = 30 * time.Second
 
 type memberFollowups struct {
 	mu      sync.Mutex
@@ -227,7 +232,15 @@ func (a *App) stepMemberFollowups(ctx context.Context) {
 		idleNow := sess.Phase != wire.PhaseTurnRunning
 		// 后台仍在跑；从没见过计数的旧 daemon 按一直在跑算（只走 60 分钟这一条）。
 		stillRunning := sess.BackgroundShells > 0 || !w.sawShells
+		held := now.Before(w.holdsUntil)
 		switch {
+		case held:
+			// 刚查过库、有等待项：不补报，继续盯。
+			if !w.polling && !now.Before(w.nextPoll) && a.hub != nil && a.hub.DaemonOnline(sess.MachineID) {
+				w.polling = true
+				w.nextPoll = now.Add(memberFollowupPoll)
+				work = append(work, due{id: id, w: *w, poll: true})
+			}
 		case w.screen && w.haveSeq && w.lastSeq != w.baseSeq && quiet:
 			work = append(work, due{id: id, w: *w, report: followupReasonInferred})
 		case w.background != nil && idleNow && !w.shellsZero.IsZero() && now.Sub(w.shellsZero) >= memberFollowupQuiet && quiet:
@@ -248,6 +261,15 @@ func (a *App) stepMemberFollowups(ctx context.Context) {
 		}
 		if d.poll {
 			go a.pollMemberFollowup(ctx, sess, d.w.cursor)
+			continue
+		}
+		// 云鸢托管的等待项（观察、待叫醒、定时器）还在：成员是在等它们，不是停下了，不补报，继续盯。
+		if a.hasHolds(d.id) {
+			f.mu.Lock()
+			if cur, ok := f.watches[d.id]; ok && cur.cursor == d.w.cursor {
+				cur.holdsUntil = time.Now().Add(memberHoldsRecheck)
+			}
+			f.mu.Unlock()
 			continue
 		}
 		a.reportMemberFollowup(sess, d.w, d.report)

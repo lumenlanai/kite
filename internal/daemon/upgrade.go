@@ -162,7 +162,9 @@ type upgradeExecutor struct {
 	// deferCheck 是替换二进制**前**的确认门：下载窗口内可能开了新 turn，孤儿诞生于
 	// 替换后的 os.Exit，故替换前最后一道复检才真正防孤儿。返回 busy=true 则本次 run 避让（不替换、不碰会话，
 	// 返回 outcomeDeferred）。nil = 不避让（强制路径 Force / MaxDeferSeconds=0 / cap 逃生，或单测）。
-	deferCheck      func() (busy bool, active []string)
+	deferCheck func() (busy bool, active []string)
+	// commit 在确认门放行之后、替换二进制之前调（nil 跳过）：升级已决定落地，关掉新工作的门。
+	commit          func()
 	deadline        time.Time
 	downloadRetryAt time.Time
 	downloadRebuilt bool
@@ -391,6 +393,10 @@ func (e *upgradeExecutor) run(cmd wire.DaemonUpgrade) upgradeOutcome {
 			}
 			return outcomeDeferred
 		}
+	}
+
+	if e.commit != nil {
+		e.commit()
 	}
 
 	// 6. 把当前留为 .old（回滚源，WS-5 launcher 用）、把新版落到当前位置。平台差异封装在
