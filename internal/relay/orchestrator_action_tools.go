@@ -981,15 +981,6 @@ func (l actionLeadOwnHand) matches(machineID, agent string) bool {
 		strings.EqualFold(strings.TrimSpace(agent), strings.TrimSpace(l.Agent))
 }
 
-// fillTargetModelLabels 给候选目标贴上默认与可换模型的显示名，领队提示词在原值后面附上它。
-func (a *App) fillTargetModelLabels(ctx context.Context, targets []ActionResourceTargetSnapshot) {
-	for i := range targets {
-		t := &targets[i]
-		models := append(append([]string(nil), t.AvailableModels...), t.Model)
-		t.ModelLabels = labelsForModelCatalog(t.Agent, models, "", a.modelLabelsOn(ctx, t.MachineID, t.Agent))
-	}
-}
-
 func (a *App) buildActionResourceSnapshotIn(
 	ctx context.Context,
 	owner string,

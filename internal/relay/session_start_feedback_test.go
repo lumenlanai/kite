@@ -718,7 +718,9 @@ func TestTierUnavailableHintNamesModelsForDSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changes, _ := out.(map[string]any)["changes"].([]string)
+	// 智能体改档先出同意卡，预览在返回值的 preview 里。
+	preview, _ := out.(map[string]any)["preview"].(map[string]any)
+	changes, _ := preview["changes"].([]string)
 	if len(changes) != 2 || changes[0] != "「深度」：deepseek / DeepSeek V4 Pro → deepseek / DeepSeek V4 Flash" || changes[1] != "新增「快速」：deepseek / DeepSeek V4 Pro；用途：小活" {
 		t.Fatalf("preview changes: %q", changes)
 	}
