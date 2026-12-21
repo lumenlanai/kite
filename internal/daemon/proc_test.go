@@ -129,6 +129,7 @@ esac
 if [ "$CLAUDE_CODE_OAUTH_TOKEN" = "fixture" ]; then
   printf 'inherited-login-token\n'
 fi
+case " $* " in *" --model claude-sonnet-5-5 "*) printf 'native-model-arg\n';; esac
 `
 	if err := os.WriteFile(bin, []byte(cli), 0o700); err != nil {
 		t.Fatal(err)
@@ -136,10 +137,12 @@ fi
 	for _, tc := range []struct {
 		name   string
 		token  string
+		model  string // relay 声明了 model.key.v1：起会话帧里是规范键，启动参数里必须是目录的原生值
 		resume bool
 	}{
 		{name: "no_credentials"},
 		{name: "start_with_token", token: "fixture"},
+		{name: "start_with_model_key", token: "fixture", model: "anthropic/claude-sonnet-5-5"},
 		{name: "resume_with_token", token: "fixture", resume: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,7 +183,12 @@ fi
 				}
 				err = sup.ResumeSession(wire.SessionResume{SessionID: sid})
 			} else {
-				sid, err = sup.StartAgent(wire.SessionStart{Agent: "claude", Workspace: workspace})
+				if tc.model != "" {
+					sup.modelKeys, sup.modelCatalog = func() bool { return true }, func(string) []wire.ModelOption {
+						return []wire.ModelOption{{Key: "anthropic/claude-sonnet-5-5", Provider: "anthropic", Model: "claude-sonnet-5-5", Native: "claude-sonnet-5-5"}}
+					}
+				}
+				sid, err = sup.StartAgent(wire.SessionStart{Agent: "claude", Workspace: workspace, Model: tc.model})
 			}
 			if !waitGroupTimeout(&sup.sessWG, 5*time.Second) {
 				t.Fatal("fixture PTY did not exit")
@@ -225,6 +233,9 @@ fi
 				}
 				if !strings.Contains(output.String(), "inherited-login-token") {
 					t.Error("PTY child did not receive the inherited OAuth token")
+				}
+				if tc.model != "" && (!strings.Contains(output.String(), "native-model-arg") || started.Model != tc.model || started.RuntimeOptions == nil || started.RuntimeOptions.Model != tc.model || started.RuntimeOptions.Provider != "anthropic") {
+					t.Errorf("model key must reach the PTY as its native value and come back as a key: output=%q started=%+v", output.String(), started)
 				}
 				if started.ToolsAttached == nil || *started.ToolsAttached ||
 					slices.ContainsFunc(started.UnappliedDetails, func(d wire.UnappliedDetail) bool { return d.Code == "kite_tools" }) {

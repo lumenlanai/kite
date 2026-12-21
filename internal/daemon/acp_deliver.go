@@ -570,7 +570,7 @@ func (s *acpSession) closeTurnLocked(state, endReason string) {
 		SessionID: s.id, RunID: s.turn.runID, Generation: s.turn.item.cmd.Generation,
 		Kind: kind, Source: "vendor", Code: code, Text: message, Failure: failure,
 		Usage: s.turn.usage, At: s.clock.Now().UTC(), transport: wire.SessionTransportACP,
-		usageModel: s.modelRawLocked(),
+		usageModel: s.usageModelLocked(),
 	})
 	s.turn = nil
 }

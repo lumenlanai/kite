@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	kitdigest "github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/kit/textx"
@@ -102,7 +103,7 @@ func (a *App) projectActionDigestWithBinding(ctx context.Context, t AgentTask, l
 		for _, c := range []*LaneCarrier{l.Carrier.Actual, l.Carrier.Planned} {
 			if c != nil && c.Model != "" {
 				if key := digestModelKey(c); p.ModelNames[key] == "" {
-					p.ModelNames[key] = a.modelShown(ctx, t.Owner, c.MachineID, c.Agent, c.Model)
+					p.ModelNames[key] = a.shownModelWithSnapshot(ctx, t.Owner, c.MachineID, c.Agent, c.Model, c.ModelLabel)
 				}
 			}
 		}
@@ -280,7 +281,10 @@ func renderActionDigest(t AgentTask, p actionDigestState, cursor string, maxByte
 				if c != nil {
 					model := p.ModelNames[digestModelKey(c)]
 					if model == "" {
-						model = modelShownName(c.Agent, c.Model, nil)
+						model = c.ModelLabel
+					}
+					if model == "" && c.Model != "" {
+						model = agenttext.T(agenttext.ZH, "model.not_listed", nil)
 					}
 					fmt.Fprintf(&b, " · %s %s %s", c.Agent, model, c.Effort)
 				}

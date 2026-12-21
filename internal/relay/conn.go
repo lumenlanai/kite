@@ -172,6 +172,7 @@ type wsConn struct {
 	termSubmitCap             bool // daemon 自己计停顿并读屏确认提交（hello.Caps = term.submit.v1，追加-3）
 	ttyEffortCap              bool // daemon 把交互会话的思考深度真实拼进启动参数（hello.Caps）
 	ttyModelCap               bool // daemon 把交互会话所选模型真实拼进启动参数（hello.Caps）
+	modelKeyCap               bool // daemon 声明 model.key.v1：目录、快照、用量帧与换模型回执输出规范键；没声明的是旧 daemon，收入口统一换算、发送边界查回原生值
 	acpModelCap               bool
 	agentACPCap               bool // daemon 宣告通用 ACP 承载（agent.acp.v1）。
 	dshACPCap                 bool // daemon 能以 ACP 承载 DSH（hello.Caps = agent.dsh.acp.v1）；没声明的机器上 DSH 走旧路径

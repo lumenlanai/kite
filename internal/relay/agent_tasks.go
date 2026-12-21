@@ -509,7 +509,7 @@ func (a *App) performHandoff(ctx context.Context, owner string, spec handoffSpec
 		}
 		// 模型与深度同理：沿用任务记下的取值；那台机器上已不能选它（CLI 升级换了清单、机器版本回退）
 		// 就如实拒绝，不悄悄降成默认。OpenCode 的深度按模型给，所以两件事要一起判。
-		model := handoffModel(t, *prev)
+		model, _ := a.readStoredModel(ctx, owner, prev.MachineID, prev.Agent, handoffModel(t, *prev)) // 任务记下的可能是旧写法
 		if model != "" && a.checkSessionModel(ctx, prev.MachineID, prev.Agent, model) != "" {
 			return nil, errors.New(errModelInvalid)
 		}
@@ -585,7 +585,7 @@ func (a *App) performHandoff(ctx context.Context, owner string, spec handoffSpec
 		if spec.Successor == "" {
 			// 新开的继任者：回显的是这次请求的深度与模型（session.started 回来之前会话上还没有）。
 			eff.Effort = handoffEffort(t, s)
-			eff.Model = handoffModel(t, s)
+			eff.Model, _ = a.readStoredModel(ctx, t.Owner, s.MachineID, s.Agent, handoffModel(t, s))
 			if prev != nil {
 				eff.Agent = prev.Agent
 			}

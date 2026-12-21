@@ -78,11 +78,19 @@ func (a *App) handleAgentRunOptionsResponse(machineID string, frame wire.Frame) 
 	if frame.Decode(&response) != nil || response.ReqID == "" {
 		return
 	}
-	a.agentRunOptionReqs.deliver(machineID, response)
+	a.agentRunOptionReqs.deliver(machineID, canonRunOptionsResponse(response))
+}
+
+// canonRunOptionsResponse 把一次读取的结果换成规范键：带 ModelOptions 的是新 daemon 的规范写法，直接采用；
+// 其余是原生写法，一次性换算并为每项建 ModelOption{Native: 原值}。之后缓存、网页与 MCP 都只见到键。
+func canonRunOptionsResponse(r wire.AgentRunOptionsResponse) wire.AgentRunOptionsResponse {
+	facts := canonAgentModelFacts(r.Agent, r.Models, r.ModelLabels, r.ModelEfforts, "", r.ModelOptions)
+	r.Models, r.ModelLabels, r.ModelEfforts, r.ModelOptions = facts.Models, facts.Labels, facts.Efforts, facts.Options
+	return r
 }
 
 // labelAgentRunOptions uses the same catalog label rules as the read projections.
 func labelAgentRunOptions(agent string, response wire.AgentRunOptionsResponse) wire.AgentRunOptionsResponse {
-	response.ModelLabels = labelsForModelCatalog(agent, response.Models, "", response.ModelLabels)
+	response.ModelLabels = labelsForModelCatalog(agent, response.Models, "", response.ModelLabels, response.ModelOptions)
 	return response
 }

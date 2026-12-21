@@ -148,8 +148,9 @@ func (p *ProcSupervisor) readbackOpenCodeOptions(sessionID, model, effort string
 	options.Source, options.At = wire.RuntimeSourceReadback, at
 	options.ModelUnknown, options.EffortUnknown = "", "" // 读回就是事实：不再是「第一轮还没出现」（C8）
 	state.options, state.initialChecked = options, true
+	vendor := state.vendor
 	p.runtimeOptionsMu.Unlock()
 	p.persistSwitchedOptions(sessionID, model, effort, effort == "")
 	options.ClearEffort = effort == ""
-	p.emitRuntimeOptions(sessionID, options)
+	p.emitRuntimeOptions(sessionID, p.runtimeOptionsOut(vendor, options))
 }

@@ -89,7 +89,11 @@ func (l *RelayLink) probeReadinessCatalog(parent context.Context, launch managed
 	if err := peer.Call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &session); err != nil || session.SessionID == "" {
 		return nil, errors.New("ACP session failed")
 	}
-	return readinessCatalogFromSession(ctx, peer, session)
+	catalog, err := readinessCatalogFromSession(ctx, peer, session)
+	if err != nil || l.modelKeyOn() {
+		return catalog, err
+	}
+	return legacyReadinessCatalog(catalog), nil
 }
 
 func checkReadinessNode(ctx context.Context, launch managedLaunch, nodeVersion string) error {
@@ -353,36 +357,51 @@ func readinessCatalogFromSession(ctx context.Context, peer dshConfigCaller, sess
 	if modelOption == nil || modelOption.CurrentValue == "" {
 		return nil, errors.New("model options unavailable")
 	}
-	var choices []dshConfigChoice
-	var walk func([]dshConfigChoice)
-	walk = func(in []dshConfigChoice) {
+	// 厂商显示名取自选项分组节点的名字；厂商本身来自值里数组的第一项。
+	type catalogChoice struct {
+		dshConfigChoice
+		providerLabel string
+	}
+	var choices []catalogChoice
+	var walk func([]dshConfigChoice, string)
+	walk = func(in []dshConfigChoice, providerLabel string) {
 		for _, c := range in {
 			if len(c.Options) > 0 {
-				walk(c.Options)
+				walk(c.Options, c.Name)
 			} else if c.Value != "" {
-				choices = append(choices, c)
+				choices = append(choices, catalogChoice{dshConfigChoice: c, providerLabel: providerLabel})
 			}
 		}
 	}
-	walk(modelOption.Options)
+	walk(modelOption.Options, "")
 	if len(choices) == 0 || len(choices) > wire.EffortMatrixModels {
 		return nil, errors.New("invalid model catalog")
 	}
-	catalog := &wire.ReadinessCatalog{Default: wire.ReadinessSelection{Model: modelOption.CurrentValue}, Models: []wire.ReadinessModel{}}
+	// 目录一律先建成规范键写法（ID = 厂商/模型，Native = DSH 的原始选项串，含空格等原样）；
+	// 没见到 model.key.v1 时由 probeReadinessCatalog 退回原始选项串写法。
+	catalog := &wire.ReadinessCatalog{Default: wire.ReadinessSelection{Model: keyOfNative("deepseek-harness", modelOption.CurrentValue, nil)}, Models: []wire.ReadinessModel{}}
 	seen := make(map[string]bool, len(choices))
+	seenKeys := make(map[string]bool, len(choices))
 	for _, choice := range choices {
 		if seen[choice.Value] || !wire.DSRModelValueValid("deepseek", choice.Value) || len(choice.Name) > 256 || len(runtimeSafeCatalogValues([]string{choice.Value, choice.Name})) != 2 {
 			return nil, errors.New("invalid model value")
 		}
 		seen[choice.Value] = true
+		// 不在目录里的：拆不出「厂商 + 模型」、厂商 / 键超长，或规范化后与前面某项同键（歧义，只收第一个）。
+		ref, paired := modelRefOfNative("deepseek-harness", choice.Value)
+		if !paired || !ref.Valid() || seenKeys[ref.Key()] {
+			continue
+		}
+		seenKeys[ref.Key()] = true
 		raw, err := setDSHConfigOption(ctx, peer, session.SessionID, modelOption.WireID, choice.Value, true)
 		if err != nil {
 			return nil, err
 		}
 		echoed := normalizeDSHOptions(raw)
-		model := wire.ReadinessModel{ID: choice.Value, Label: choice.Name, Efforts: []string{}, Image: wire.ImageUnknown}
+		model := wire.ReadinessModel{ID: ref.Key(), Label: choice.Name, Efforts: []string{}, Image: wire.ImageUnknown,
+			Provider: ref.Provider, Model: ref.Model, Native: choice.Value, ProviderLabel: sanitizeACPText(choice.providerLabel, wire.ModelLabelMaxLen)}
 		if model.Label == "" {
-			model.Label = model.ID
+			model.Label = choice.Value
 		}
 		foundEfforts := false
 		for _, option := range echoed {
@@ -400,16 +419,46 @@ func readinessCatalogFromSession(ctx context.Context, peer dshConfigCaller, sess
 		}
 		catalog.Models = append(catalog.Models, model)
 	}
-	if !seen[catalog.Default.Model] {
+	if !slices.ContainsFunc(catalog.Models, func(m wire.ReadinessModel) bool { return m.ID == catalog.Default.Model }) {
 		return nil, errors.New("default model missing")
 	}
+	if err := sealReadinessCatalog(catalog); err != nil {
+		return nil, err
+	}
+	return catalog, nil
+}
+
+// sealReadinessCatalog 按目录现在的内容算摘要（目录写法变了摘要跟着变）。
+func sealReadinessCatalog(catalog *wire.ReadinessCatalog) error {
+	catalog.Digest = ""
 	raw, err := json.Marshal(catalog)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	digest := sha256.Sum256(raw)
 	catalog.Digest = "sha256:" + hex.EncodeToString(digest[:])
-	return catalog, nil
+	return nil
+}
+
+// legacyReadinessCatalog 把规范键写法的就绪目录退回 DSH 的原始选项串写法（没见到 model.key.v1 时用）：
+// ID 与默认模型回到 Native，键写法才有的字段清掉，摘要重算。
+func legacyReadinessCatalog(catalog *wire.ReadinessCatalog) *wire.ReadinessCatalog {
+	if catalog == nil {
+		return nil
+	}
+	legacy := *catalog
+	legacy.Models = make([]wire.ReadinessModel, len(catalog.Models))
+	for i, m := range catalog.Models {
+		if m.ID == catalog.Default.Model {
+			legacy.Default.Model = m.Native
+		}
+		m.ID, m.Provider, m.Model, m.Native, m.ProviderLabel, m.Group = m.Native, "", "", "", "", nil
+		legacy.Models[i] = m
+	}
+	if sealReadinessCatalog(&legacy) != nil {
+		return catalog
+	}
+	return &legacy
 }
 
 // The key is injected only into the subprocess environment by runtimeKeys.

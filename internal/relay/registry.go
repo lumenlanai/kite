@@ -62,6 +62,8 @@ type AgentInfo struct {
 	// ModelEfforts 是按模型给的思考深度（opencode 2.x，C49）；空 = 这一家不按模型给。
 	ModelEfforts map[string][]string `json:"-"`
 	ModelLabels  map[string]string   `json:"-"`
+	// ModelOptions 是收入口之后的规范目录（含 Native，只在 relay 内部用）：Models / ModelLabels / ModelEfforts / DefaultModel 都以它的键为索引。
+	ModelOptions []wire.ModelOption `json:"-"`
 	// Features 是按二进制的事实（目前只有 opencode.standalone / opencode.featureProbe）。
 	Features      map[string]string `json:"-"`
 	DefaultModel  string            `json:"defaultModel,omitempty"`
@@ -114,6 +116,8 @@ type SupportedAgentView struct {
 	Efforts      []string            `json:"efforts,omitempty"`
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
 	ModelLabels  map[string]string   `json:"modelLabels,omitempty"`
+	// ModelOptions 是与 Models 同序同键的目录视图（去掉 Native；厂商显示名已补全）。
+	ModelOptions []wire.ModelOption `json:"modelOptions,omitempty"`
 	// ModelsReadState / ModelsReadReason：清单为空时「是没读过，还是读了没读成」（见 modelsReadState）。
 	// Runtime DeepSeek also requires a probe from the currently expected source.
 	modelCatalogProjected bool
@@ -177,6 +181,7 @@ func (v *SupportedAgentView) applyModelCatalog(catalog modelCatalog) {
 	v.modelCatalogProjected = true
 	v.Models, v.Efforts = catalog.models, catalog.efforts
 	v.ModelEfforts, v.ModelLabels = catalog.modelEfforts, catalog.modelLabels
+	v.ModelOptions = publicModelOptions(catalog.options)
 	v.DefaultModel, v.DefaultEffort = catalog.defaultModel, catalog.defaultEffort
 	v.ModelsReadState, v.ModelsReadReason = catalog.readState, catalog.reason
 }
@@ -201,6 +206,7 @@ func buildSupportedAgents(reported []AgentInfo, runtimeV1 ...bool) []SupportedAg
 			v.Caps = a.Caps
 			v.Sandbox = a.Sandbox
 			v.Models = append([]string(nil), a.Models...)
+			v.ModelOptions = publicModelOptions(optionsForModels(a.Models, a.ModelOptions, a.ModelLabels))
 			v.Efforts = append([]string(nil), a.Efforts...)
 			v.DefaultModel, v.DefaultEffort = safeDefaultModel(a.DefaultModel), safeDefaultEffort(a.DefaultEffort)
 			v.ModelsReadState, v.ModelsReadReason = modelsReadState(a, len(v.Models) > 0)

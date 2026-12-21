@@ -1073,6 +1073,8 @@ func headlessAuditErrorCode(err error) string {
 	case errors.Is(err, errHeadlessLeadStopped),
 		strings.Contains(err.Error(), headlessStoppedMessage):
 		return "stopped"
+	case err.Error() == errSwitchModelNotListed:
+		return errSwitchModelNotListed
 	case errors.Is(err, errHeadlessLeadTimeout):
 		return "timeout"
 	case errors.Is(err, errHeadlessLeadUnavailable):

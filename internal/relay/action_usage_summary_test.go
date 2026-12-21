@@ -510,8 +510,8 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 				Owner: "userA", TaskID: f.taskID, MachineID: "m1", NativeSessionID: id,
 			})
 			want := sample.models
-			if id == "retro-dsh-array" { // 入账时旧数组写法已换算成「供应方/模型」
-				want = []wire.UsageModelTotal{{Model: "deepseek-official/deepseek-flash@offpeak", Tokens: sample.models[0].Tokens}}
+			if key, converted := map[string]string{"retro-codex": "openai/gpt-6.2-sol", "retro-dsh-array": "deepseek-official/deepseek-flash@offpeak"}[id]; converted { // 旧 daemon 的原生写法与旧数组写法入账时已换成键
+				want = []wire.UsageModelTotal{{Model: key, Tokens: sample.models[0].Tokens, Calls: sample.models[0].Calls}}
 			}
 			if err != nil || !found || len(row.Segments) != 1 || !reflect.DeepEqual(row.Segments[0].Models, want) {
 				t.Fatalf("%s: models not settled: %+v found=%v err=%v", id, row.Segments, found, err)
@@ -535,6 +535,16 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 			} else if member.PriceEstimate.Priced || len(member.PriceEstimate.Unpriced) != 1 {
 				// 没有模型名的用量：花费未知，列为无价目，不当零。
 				t.Fatalf("%s without a model must be unpriced: %+v", member.SessionID, member.PriceEstimate)
+			}
+			switch member.SessionID {
+			case "retro-codex":
+				if len(member.Models) != 1 || member.Models[0].Model != "openai/gpt-6.2-sol" || member.Models[0].PriceTierLabel != "" {
+					t.Fatalf("retro codex model fields: %+v", member.Models)
+				}
+			case "retro-dsh-array":
+				if len(member.Models) != 1 || member.Models[0].Model != "deepseek-official/deepseek-flash" || member.Models[0].PriceTierLabel != "低谷时段" {
+					t.Fatalf("retro offpeak model fields: %+v", member.Models)
+				}
 			}
 			delete(expected, member.SessionID)
 		}
@@ -784,7 +794,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		}
 		rows := ours(r)
 		a, b := rows[taskA], rows[taskB]
-		if !near(a.EstimateUSD, 2+1) || !slices.Equal(a.UnpricedModels, []string{"opencode/mystery-model"}) || !near(a.CLIUSD, 0.5) ||
+		if !near(a.EstimateUSD, 2+1) || !slices.Equal(a.UnpricedModels, []usageUnpriced{{Model: "opencode/mystery-model", ModelLabel: "不在可选清单里的模型"}}) || !near(a.CLIUSD, 0.5) ||
 			a.Conversations != 2 || a.Tokens != (wire.UsageTokens{Input: 1_000_500, Output: 100_010}) {
 			t.Fatalf("%s: session A row %+v", caller.ID, a)
 		}
@@ -799,16 +809,25 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 	if err != nil || len(dsh.Rows) != 2 {
 		t.Fatalf("dsh rows: %+v, %v", dsh.Rows, err)
 	}
-	byModel := map[string]usageReportRow{}
+	// 两行是同一个模型：model 都是键（不带分档后缀），靠 priceTierLabel 区分按哪种时段计价。
+	byTier := map[string]usageReportRow{}
 	for _, row := range dsh.Rows {
-		byModel[row.Group["model"]] = row
+		byTier[row.PriceTierLabel] = row
 	}
-	peak, offpeak := byModel["deepseek-official/deepseek-flash"], byModel["deepseek-official/deepseek-flash@offpeak"]
-	if offpeak.Group["model"] != "deepseek-official/deepseek-flash@offpeak" || !near(offpeak.EstimateUSD, 4*0.753) || len(offpeak.UnpricedModels) != 0 {
+	peak, offpeak := byTier[""], byTier["低谷时段"]
+	if offpeak.Group["model"] != "deepseek-official/deepseek-flash" || offpeak.Model != "deepseek-official/deepseek-flash" || offpeak.ModelLabel != "不在可选清单里的模型" || !near(offpeak.EstimateUSD, 4*0.753) || len(offpeak.UnpricedModels) != 0 {
 		t.Fatalf("offpeak row %+v", offpeak)
 	}
-	if peak.Group["model"] != "deepseek-official/deepseek-flash" || peak.EstimateUSD != nil || !slices.Equal(peak.UnpricedModels, []string{"deepseek-official/deepseek-flash"}) {
+	if peak.Group["model"] != "deepseek-official/deepseek-flash" || peak.Model != "deepseek-official/deepseek-flash" || peak.EstimateUSD != nil || !slices.Equal(peak.UnpricedModels, []usageUnpriced{{Model: "deepseek-official/deepseek-flash", ModelLabel: "不在可选清单里的模型"}}) {
 		t.Fatalf("cache-write bucket must stay unpriced: %+v", peak)
+	}
+	var offpeakFields map[string]any
+	offpeakBody, _ := json.Marshal(offpeak)
+	if err := json.Unmarshal(offpeakBody, &offpeakFields); err != nil || offpeakFields["model"] != "deepseek-official/deepseek-flash" || offpeakFields["modelLabel"] != "不在可选清单里的模型" || offpeakFields["priceTierLabel"] != "低谷时段" {
+		t.Fatalf("receipt row lacks the documented model fields: %s %v", offpeakBody, err)
+	}
+	if body, _ := json.Marshal(dsh.Rows); strings.Contains(string(body), "@") || strings.Contains(string(body), `["`) {
+		t.Fatalf("receipt must not carry bucket suffixes or array forms: %s", body)
 	}
 	// 报表附的价目：低谷那一行（0.15 / 0.003 / 0.60）必须在里面；缓存写非零的那一桶也会带出它查到的高峰价行。
 	if !slices.ContainsFunc(dsh.Prices, func(p usageReportPrice) bool {
@@ -822,7 +841,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Rows) != 2 || r.Rows[0].Group["model"] != "gpt-6.2-sol" || !near(r.Rows[0].EstimateUSD, 3) ||
+	if len(r.Rows) != 2 || r.Rows[0].Group["model"] != "openai/gpt-6.2-sol" || r.Rows[0].Model != "openai/gpt-6.2-sol" || !near(r.Rows[0].EstimateUSD, 3) ||
 		r.Rows[1].Group["model"] != "opencode/mystery-model" || r.Rows[1].EstimateUSD != nil || !near(r.Total.EstimateUSD, 3) {
 		t.Fatalf("member sees only its own session, by model: %+v", r.Rows)
 	}

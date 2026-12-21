@@ -94,12 +94,18 @@ type ReadinessSelection struct {
 	Reason string `json:"reason,omitempty"`
 }
 type ReadinessModel struct {
+	// ID 在声明了 CapModelKeyV1 时是规范键（Provider + "/" + Model），否则是 DSH 的原始选项串。
 	ID       string       `json:"id"`
 	Label    string       `json:"label"`
 	Efforts  []string     `json:"efforts"`
 	Image    ImageSupport `json:"image"`
 	Provider string       `json:"provider,omitempty"`
 	Family   string       `json:"family,omitempty"`
+	// 以下仅在声明了 CapModelKeyV1 时由 daemon 填写。
+	Model         string      `json:"model,omitempty"`  // provider 之下的模型编号
+	Native        string      `json:"native,omitempty"` // DSH 原始选项串（含空格等原样），只在 daemon 与 relay 之间流动
+	ProviderLabel string      `json:"providerLabel,omitempty"`
+	Group         *ModelGroup `json:"group,omitempty"`
 }
 
 const (

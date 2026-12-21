@@ -179,7 +179,7 @@ func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
 			s.dropEffortIfAbsentLocked(u.ConfigOptions)
 		}
 		s.noteSelectionEchoLocked()
-		if s.isDSH() && s.modelRawLocked() != s.lastSavedModel {
+		if s.isDSH() && s.modelNativeLocked() != s.lastSavedModel {
 			s.saveStateLocked()
 		}
 		model = s.config[dshOptModel]
@@ -1293,7 +1293,7 @@ func (s *acpSession) saveStateLocked() {
 	doc.SelectedEffort = s.selectedEffort
 	doc.IgnoredUpdates = s.ignored
 	if s.isDSH() {
-		doc.Model = s.modelRawLocked()
+		doc.Model = s.modelNativeLocked()
 	}
 	if s.state == dshClosed {
 		doc.ClosedAt = s.clock.Now()

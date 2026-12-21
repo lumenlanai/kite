@@ -73,6 +73,8 @@ func (a *App) startBotRun(ctx context.Context, run botRunRow, now time.Time) err
 	if err != nil {
 		return err
 	}
+	// 自动化里存的模型可能是 0.51 之前的原值：按这台电脑的目录换成键再用（发送边界再换回原生写法）。
+	bot.Model, _ = a.readStoredModel(ctx, bot.Owner, bot.MachineID, bot.Agent, bot.Model)
 	if !a.botMachineOnline(bot.Owner, bot.MachineID) {
 		return a.finishBotRun(ctx, run, "failed", "machine_offline", "", nil, nil, now)
 	}

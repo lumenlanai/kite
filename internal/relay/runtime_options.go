@@ -87,6 +87,25 @@ func sessionModelViewOf(s Session) sessionModelView {
 	return v
 }
 
+// snapshotModelLabel 是快照里这个模型给人看的名字：会话自报的显示名（按键查）→ 命名规则（按随快照下发的 provider
+// 去掉前缀后的 model 部分查，不从键里反拆）→ 快照里已写下的名字。没有模型就没有名字。
+func snapshotModelLabel(agent string, o *wire.RuntimeOptions) string {
+	if o == nil || o.Model == "" {
+		return ""
+	}
+	if o.Choices != nil {
+		for _, choice := range o.Choices.Models {
+			if choice.Value == o.Model && choice.Label != "" {
+				return choice.Label
+			}
+		}
+	}
+	if label := wire.ModelLabelOf(agent, wire.ModelPartOf(o.Model, o.Provider), nil); label != "" {
+		return label
+	}
+	return o.ModelLabel
+}
+
 // applySessionModelView 把视图写回对外结构：Model / Effort 与 origin / state / reason 全部来自同一份快照。
 func applySessionModelView(s Session) Session {
 	v := sessionModelViewOf(s)
@@ -95,16 +114,7 @@ func applySessionModelView(s Session) Session {
 		o := *s.RuntimeOptions
 		o.ModelState, o.EffortState = v.ModelState, v.EffortState
 		o.ModelReason, o.EffortReason = v.ModelReason, v.EffortReason
-		var labels map[string]string
-		if o.Choices != nil {
-			for _, choice := range o.Choices.Models {
-				if choice.Value == o.Model && choice.Label != "" {
-					labels = map[string]string{choice.Value: choice.Label}
-					break
-				}
-			}
-		}
-		o.ModelLabel = wire.ModelLabelOf(s.Agent, o.Model, labels)
+		o.ModelLabel = snapshotModelLabel(s.Agent, &o)
 		s.RuntimeOptions = &o
 	}
 	return s
@@ -117,8 +127,25 @@ func putSessionModelReceipt(out map[string]any, s Session, requestedModel, reque
 	if requestedModel = strings.TrimSpace(requestedModel); requestedModel != "" {
 		if v.ModelState == "known" {
 			out["model"] = v.Model
-			out["modelApplied"] = v.Model == requestedModel
+			// 两边都按键比较：请求值若是原生 model 部分（没带厂商），按快照里随键下发的 provider 去掉前缀后再比。
+			provider := ""
+			if s.RuntimeOptions != nil {
+				provider = s.RuntimeOptions.Provider
+			}
+			out["modelApplied"] = v.Model == requestedModel || wire.ModelPartOf(v.Model, provider) == requestedModel
 			out["modelState"] = "known"
+			// 回填用 model（键）；转述给用户用 modelLabel / providerLabel。
+			if s.RuntimeOptions != nil {
+				if label := snapshotModelLabel(s.Agent, s.RuntimeOptions); label != "" {
+					out["modelLabel"] = label
+				}
+				if provider != "" {
+					out["provider"] = provider
+					if name := builtinProviderLabels[provider]; name != "" {
+						out["providerLabel"] = name
+					}
+				}
+			}
 		} else {
 			out["modelState"] = "pending"
 		}
@@ -356,6 +383,8 @@ func (a *App) handleRuntimeOptions(machineID string, f wire.Frame) {
 	if !ok {
 		return
 	}
+	// 收入口统一换算：旧 daemon 的模型与可选项是原生写法，在这里一次性换成键（并建 Native）；超限的留空显示未知。
+	a.canonRuntimeOptionsIn(context.Background(), machineID, before.Agent, &event.Options)
 	changed, err := a.sessions.SetRuntimeOptions(event.SessionID, event.Options)
 	if err != nil {
 		a.reportSessionPersistenceFailure(machineID, event.SessionID, err)

@@ -9,6 +9,7 @@ export type { DSRErrorCode } from './dsrRegistry'
 import type { Cleanup } from '../api/storageTypes'
 import type { ApprovalFact, ApprovalKind, DecisionBrief } from './decisionCard'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
+import type { ModelCatalogOption, ModelGroup } from './modelKey'
 import type {
   AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields,
 } from './plugins'
@@ -480,10 +481,12 @@ export interface SessionStarted {
   workspaceRemote?: string
 }
 
+export type { ModelCatalogOption, ModelGroup } from './modelKey'
 /** 快照里模型 / 深度为什么读不到。 */
 export type ModelUnknownReason = 'evidence_pending' | 'evidence_unavailable' | 'managed_settings' | 'alias_unresolved' | 'alias_pending' | 'env_override'
 export interface RuntimeOptions {
  model?: string
+ provider?: string
  modelLabel?: string
  effort?: string
   source: 'startup' | 'startup_correction' | 'user_switch' | 'opencode_readback' | 'image_capability' | 'observed' | 'unknown'
@@ -523,12 +526,15 @@ export interface RuntimeOptions {
   choices?: RuntimeChoices
 }
 export interface RuntimeChoice {
-  /** 对端原值，原样回传。 */
+  /** 模型项是规范键（厂商/模型），原样回传。 */
   value: string
   /** 对端给的名字；缺省时界面退回原值的通用写法。 */
   label?: string
-  /** 只模型用：所属厂商（DeepSeek 的两层清单）；缺省 = 平铺。 */
-  group?: string
+  /** 只模型用：显式厂商与显示名、分组（缺省 = 默认组）、规划模型显示名；界面不自己拆 value。 */
+  provider?: string
+  providerLabel?: string
+  group?: ModelGroup
+  planner?: string
 }
 export interface RuntimeChoices {
   models: RuntimeChoice[]
@@ -3925,6 +3931,7 @@ export interface AgentInfo {
   efforts?: string[]
   modelEfforts?: Record<string, string[]>
   modelLabels?: Record<string, string>
+  modelOptions?: ModelCatalogOption[]
   defaultModel?: string
   defaultEffort?: string
   leadCapable?: string
@@ -4289,6 +4296,10 @@ export interface ReadinessSelection {
 
 export interface ReadinessModel {
   provider?: string
+  providerLabel?: string
+  model?: string
+  native?: string
+  group?: ModelGroup
   family?: string
   id: string
   label: string

@@ -341,9 +341,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		cmd.Args = append(cmd.Args, selection.model...)
 	} else if managed != nil {
 		if !resume && modelOption != "" {
-			launchProvider, launchModel, hasLaunch = "deepseek-official", modelOption, true
-			if _, id, ok := dshModelPair(modelOption); ok {
-				launchModel = id
+			// 值里自带厂商（数组对）才拼启动补丁；拆不开的不再硬填厂商，交给起好之后的 ACP 选项切换按目录核对。
+			if provider, id, ok := dshModelPair(modelOption); ok {
+				launchProvider, launchModel, hasLaunch = provider, id, true
 			}
 		}
 		if hasLaunch {
@@ -377,7 +377,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		SessionID:        sessionID, Workspace: meta.workspace, Agent: meta.agent, Cmd: cmd, Emit: p.emit, Log: p.log,
 		LedgerDir: p.deliveryDir(sessionID), RecordsDir: p.acpRecordsDir(profile), RequestID: meta.requestID, MCPServers: mcpServers,
 		MCPDeclared: mcpDeclared, AppMCPUnavailable: meta.appMCPUnavailable,
-		Vendor: meta.vendor, Profile: profile, AuthKeyPresent: hasAuthKey,
+		Vendor: meta.vendor, Profile: profile, AuthKeyPresent: hasAuthKey, ModelKeyOn: p.modelKeysOn,
 		EmitTerminal:  p.emitTerminal,
 		EmitTimed:     p.snapshotExit(),
 		RecordUpload:  p.recordUpload,
@@ -511,7 +511,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if managed != nil {
 		if resume && hasLaunch {
 			s.mu.Lock()
-			current := s.modelRawLocked()
+			current := s.modelNativeLocked()
 			s.mu.Unlock()
 			if current != meta.launchModel {
 				err = s.configureContext(configCtx, meta.launchModel, "")
@@ -528,10 +528,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			err = s.configureTeamContext(configCtx, team, teamModel, effortOption)
 		} else {
 			s.mu.Lock()
-			current := s.modelRawLocked()
+			current := s.modelNativeLocked()
 			s.mu.Unlock()
-			provider, model, paired := dshModelPair(current)
-			if modelOption == current || paired && provider == "deepseek-official" && modelOption == model {
+			if modelOption == current {
 				modelOption = ""
 			}
 			err = s.configureContext(configCtx, modelOption, effortOption)
@@ -553,7 +552,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			requested = s.selectedModel
 			effort = ""
 		}
-		current := s.modelRawLocked()
+		current := s.modelNativeLocked()
 		s.mu.Unlock()
 		if requested == current {
 			requested = ""

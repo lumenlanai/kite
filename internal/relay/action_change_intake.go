@@ -312,6 +312,7 @@ func (a *App) validateIntakeTriage(ctx context.Context, t AgentTask, p triageInt
 				return nil, err
 			}
 			lane.Contract.Planned = &LaneCarrier{Agent: launch.Agent, Model: launch.Model, Effort: launch.Effort, MachineID: launch.MachineID, Workspace: launch.Workspace, Tier: launch.Tier}
+			a.stampCarrier(ctx, t.Owner, lane.Contract.Planned)
 		}
 		if err = a.validateLaneCoverage(ctx, t, g.Binding, *lane); err != nil {
 			return nil, err

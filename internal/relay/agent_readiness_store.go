@@ -12,7 +12,7 @@ import (
 )
 
 func init() {
-	dbpolicy.Register(dbpolicy.Table{Name: "agent_readiness", Class: dbpolicy.Direct, Home: "cl", Note: "每台电脑每个入口保留最近一次检查", Retention: "随电脑和账号删除", Reason: dbpolicy.Rare, CrossCut: []dbpolicy.CrossRef{{File: "owner_purge_sql.go", Kind: dbpolicy.CrossPurge, Note: "账号注销时删除电脑的检查结果"}}})
+	dbpolicy.Register(dbpolicy.Table{Name: "agent_readiness", Class: dbpolicy.Direct, Home: "cl", Note: "每台电脑每个入口保留最近一次检查", Retention: "随电脑和账号删除", Reason: dbpolicy.Rare, CrossCut: []dbpolicy.CrossRef{{File: "owner_purge_sql.go", Kind: dbpolicy.CrossPurge, Note: "账号注销时删除电脑的检查结果"}, {File: "model_keys_cli.go", Kind: dbpolicy.CrossMigration, Note: "Read the readiness catalog to map canonical model keys back to native values during the downgrade subcommand."}}})
 }
 
 func (s *memoryReadinessStore) Delete(_ context.Context, machine, agent string) error {

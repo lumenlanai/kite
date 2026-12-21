@@ -312,6 +312,9 @@ func (a *App) validateBotConfig(ctx context.Context, owner string, in *wire.BotV
 	if !groupRuneRange(in.Workdir, 1, 512) || !groupRuneRange(in.Model, 0, 120) || !groupRuneRange(in.Effort, 0, 16) {
 		return botInvalid("workdir")
 	}
+	if len(in.Model) > wire.ModelKeyMaxLen {
+		return botInvalid("model")
+	}
 	if in.Offline == "" {
 		in.Offline = "catch_up"
 	}
@@ -466,6 +469,7 @@ func (a *App) botTry(ctx context.Context, b botRow, key string, now time.Time) (
 
 func (a *App) botView(ctx context.Context, b botRow) (wire.BotView, error) {
 	view := b.BotView
+	view.Model, _ = a.readStoredModel(ctx, b.Owner, b.MachineID, b.Agent, view.Model)
 	if machine, ok := a.registry.Get(b.MachineID); ok {
 		view.AgentCap = botMachineAgent(machine, b.Agent)
 		view.MachineOnline = a.botMachineOnline(b.Owner, b.MachineID)

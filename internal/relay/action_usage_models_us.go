@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lumenlanai/kite/internal/usageagg"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -55,9 +56,9 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		if err != nil || len(raw) > 80 {
 			continue
 		}
-		// 已存的 DSH 历史桶仍是数组写法：读出准备计价时换成 `供应方/模型`，让价目匹配直接命中；
-		// 新旧写法并存时换算成同一个名字，下面各桶逐字段相加（计价分档后缀不同的名字不同，不会并到一起）。
-		model := wire.LegacyPairToSlash(string(raw))
+		// 已存的旧桶（DSH 数组、没有厂商的原生值）读出时经 wire.LegacyModelRef 换成键（先用 BucketParts 切下分档）：
+		// 新旧写法并存时换算成同一个名字，下面各桶逐字段相加（分档不同的桶名字不同，不会并到一起）。
+		model := usageBucketKeyUS("", string(raw))
 		m := byModel[model]
 		if m == nil {
 			m = &wire.UsageModelTotal{Model: model}
@@ -122,10 +123,25 @@ func validUsageModelsUS(models []wire.UsageModelTotal) bool {
 	return true
 }
 
-// mergeLegacyUsageModelsUS 把一组用量桶的模型名换成「供应方/模型」，换算后同名的桶逐字段相加。
-// 计价分档后缀（@offpeak / @long）是名字的一部分，后缀不同的桶不会并到一起；不是数组写法的名字原样不动。
+// usageBucketKeyUS 把一个用量桶名换成「键@分档」：BucketParts 先切下已知分档，键部分经 wire.LegacyModelRef 换算
+// （vendor 已知时按它，不知道时再按 DSH 试一次数组写法）；换不了的原样返回。已经是键的桶原样通过。
+func usageBucketKeyUS(vendor, bucket string) string {
+	key, tier := usageagg.BucketParts(bucket)
+	if key == "" {
+		return bucket
+	}
+	for _, v := range []string{vendor, wire.VendorOf("deepseek")} {
+		if ref, ok := legacyRef(v, key, nil); ok {
+			return usageagg.JoinBucket(ref.Key(), tier)
+		}
+	}
+	return bucket
+}
+
+// mergeLegacyUsageModelsUS 校验一组用量桶；legacy 为真（旧 daemon 的帧、已存的旧段）时先把桶名换成键，换算后同名的桶逐字段相加。
+// 分档是桶名的一部分，分档不同的桶不会并到一起；已经是键的名字原样不动。
 // 先逐个检查原始桶（负数不能被同名的正数抵消），查完才换算、合并；有一个桶不合法就整组不要，ok 为 false。
-func mergeLegacyUsageModelsUS(models []wire.UsageModelTotal) ([]wire.UsageModelTotal, bool) {
+func mergeLegacyUsageModelsUS(vendor string, legacy bool, models []wire.UsageModelTotal) ([]wire.UsageModelTotal, bool) {
 	for _, m := range models {
 		if !validUsageModelBucketUS(m) {
 			return nil, false
@@ -137,7 +153,9 @@ func mergeLegacyUsageModelsUS(models []wire.UsageModelTotal) ([]wire.UsageModelT
 	out := make([]wire.UsageModelTotal, 0, len(models))
 	at := make(map[string]int, len(models))
 	for _, m := range models {
-		m.Model = wire.LegacyPairToSlash(m.Model)
+		if legacy {
+			m.Model = usageBucketKeyUS(vendor, m.Model)
+		}
 		i, ok := at[m.Model]
 		if !ok {
 			at[m.Model] = len(out)
