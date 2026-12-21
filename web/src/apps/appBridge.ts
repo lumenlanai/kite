@@ -1,0 +1,326 @@
+// 应用界面 ⇄ 宿主的消息通道（D15 / P11）：不透明源的文档 origin 都是 "null"，宿主无法凭来源区分「原文档」和「它导航去的页面」，
+// 所以把通道绑到一个文档上：
+//   1. 首次 load 之前、来自本 iframe 窗口的第一条 ui/initialize 才受理，其余窗口消息一律丢弃；
+//   2. 宿主对 iframe 窗口只发一条不含数据的 kite/port，转移一个专属 MessagePort；此后（含 hostContext）一切消息只走这个端口；
+//   3. iframe 任何第二次 load（应用把自己导航走了）立即关端口、丢弃挂起的结果，状态转 left；
+//   4. 首次 load 时还没收到 ui/initialize，或 10 秒内没有 initialized：没有响应。
+import { APP_ERROR_CODES, APP_RPC_CODES, APP_RPC_METHODS } from '../wire/apps'
+import type { AppCallReply, OpsNeedsConfirmation } from '../wire/apps'
+import { AppApiError, type appsApi } from '../api/apps'
+import { isHostReservedQuery } from '../router/hostQuery'
+
+export type BridgeStatus = 'ready' | 'left' | 'no_response'
+export type ConfirmOutcome = 'settled' | 'deferred'
+
+interface HostContextInput {
+  theme: 'light' | 'dark'
+  locale: 'zh-CN' | 'en-US'
+  variables: Record<string, string>
+  route: { path: string; query: Record<string, string> }
+  size: { width: number; height: number }
+  /** 只给自带应用：每台服务器现在开着几个终端会话（键是服务器编号）。 */
+  terminals?: Record<string, number>
+}
+
+interface BridgeOptions {
+  frame: HTMLIFrameElement
+  installId: string
+  view: string
+  /** 自带应用才能用 kite/host.open。 */
+  builtin: boolean
+  api: Pick<typeof appsApi, 'call' | 'getCall' | 'getState' | 'putState'>
+  hostVersion: string
+  context: () => HostContextInput
+  /** 应用声明过的工具（给 tools/list）。 */
+  tools: () => { name: string; description: string }[]
+  /** 宿主画浮层确认卡，用户处理（或「稍后」）后返回。 */
+  confirm: (decision: OpsNeedsConfirmation) => Promise<ConfirmOutcome>
+  navigate: (path: string, query: Record<string, string>, replace: boolean) => void
+  /** 打开宿主自己的界面；不认识的目标返回 null，否则弹框关上后给出「有没有改动」。 */
+  hostOpen: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null
+  /** 浮层确认「将打开 {host}」；用户点打开才返回 true。 */
+  openLink: (url: URL) => Promise<boolean>
+  /** 错误里「给用户的一句话」。 */
+  errorText: (code: string) => string
+  onStatus: (status: BridgeStatus) => void
+  handshakeTimeoutMs?: number
+  stateIntervalMs?: number
+}
+
+export interface AppBridge {
+  /** 主题、语言、窗口尺寸、路由变化时再发一次 hostContext。 */
+  pushContext: () => void
+  /** 收尾：关端口、摘监听、丢挂起结果。 */
+  dispose: () => void
+}
+
+/** 应用内子路径：以 / 开头，不含 ? # \ 与控制字符，不含 //；逐段解码后不能是 .、..，也不能含 / 。 */
+function cleanSubpath(path: string): boolean {
+  if (!path.startsWith('/') || path.includes('//') || /[?#\\\u0000-\u001f\u007f]/.test(path)) return false
+  for (const seg of path.slice(1).split('/')) {
+    if (seg === '') continue
+    let d: string
+    try { d = decodeURIComponent(seg) } catch { return false }
+    if (d === '.' || d === '..' || /[/\\\u0000-\u001f\u007f]/.test(d)) return false
+  }
+  return true
+}
+
+interface Rpc { jsonrpc?: string; id?: number | string; method?: string; params?: Record<string, unknown> }
+
+const FAILED_RPC: Record<string, number> = {
+  [APP_ERROR_CODES.callRejected]: APP_RPC_CODES.callRejected,
+  [APP_ERROR_CODES.decisionDeferred]: APP_RPC_CODES.deferred,
+  [APP_ERROR_CODES.toolUndeclared]: APP_RPC_CODES.toolUndeclared,
+  [APP_ERROR_CODES.notAllowed]: APP_RPC_CODES.notAllowed,
+  [APP_ERROR_CODES.opsNotAllowed]: APP_RPC_CODES.notAllowed,
+  [APP_ERROR_CODES.unavailable]: APP_RPC_CODES.unavailable,
+  [APP_ERROR_CODES.notFound]: APP_RPC_CODES.unavailable,
+  [APP_ERROR_CODES.disabled]: APP_RPC_CODES.unavailable,
+  [APP_ERROR_CODES.busy]: APP_RPC_CODES.busy,
+  [APP_ERROR_CODES.callExpired]: APP_RPC_CODES.callExpired,
+  [APP_ERROR_CODES.callInProgress]: APP_RPC_CODES.callInProgress,
+  [APP_ERROR_CODES.rateLimited]: APP_RPC_CODES.rateLimited,
+}
+
+class RpcFailure extends Error {
+  constructor(public rpcCode: number, public code: string, message: string, public extra: Record<string, unknown> = {}) {
+    super(message)
+  }
+}
+
+async function idempotencyKey(openSeq: string, rpcId: number | string): Promise<string> {
+  const bytes = new TextEncoder().encode(`${openSeq}:${JSON.stringify(rpcId)}`)
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  return `app:${hex.slice(0, 56)}`
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+export function createAppBridge(o: BridgeOptions): AppBridge {
+  const { frame } = o
+  // 这次打开在网页内存里的随机序号：同一次打开里的每个调用键不同，重新打开后互不相干。
+  const openSeq = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
+  let loads = 0
+  let initReceived = false
+  let initialized = false
+  let closed = false
+  let port: MessagePort | null = null
+  let cardOpen = false
+  let lastStateAt = 0
+  let canSaveState = false
+  const timers: ReturnType<typeof setTimeout>[] = []
+
+  function shut(next: BridgeStatus) {
+    if (closed) return
+    closed = true
+    port?.close()
+    port = null
+    for (const timer of timers) clearTimeout(timer)
+    o.onStatus(next)
+  }
+
+  const post = (message: unknown) => { if (!closed) port?.postMessage(message) }
+  const reply = (id: number | string, result: unknown) => post({ jsonrpc: '2.0', id, result })
+  const fail = (id: number | string, rpcCode: number, code: string, message: string, extra: Record<string, unknown> = {}) =>
+    post({ jsonrpc: '2.0', id, error: { code: rpcCode, message, data: { code, ...extra } } })
+
+  function contextPayload(viewState?: unknown) {
+    const c = o.context()
+    return {
+      theme: c.theme,
+      locale: c.locale,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      displayMode: 'fullscreen',
+      availableDisplayModes: ['fullscreen'],
+      platform: 'web',
+      containerDimensions: c.size,
+      styles: { variables: c.variables },
+      ...(canSaveState && viewState !== undefined ? { viewState } : {}),
+      'com.lumenlan.kite/route': c.route,
+      ...(c.terminals ? { 'com.lumenlan.kite/terminals': c.terminals } : {}),
+    }
+  }
+
+  async function initialize(id: number | string) {
+    let viewState: unknown = null
+    try {
+      viewState = (await o.api.getState(o.installId, o.view)).state ?? null
+      canSaveState = true
+    } catch {
+      // 读私有存储失败：不宣告 viewState 能力，免得应用覆盖它没看见的状态。
+    }
+    if (closed) return
+    const capabilities: Record<string, unknown> = { serverTools: {}, openLinks: {}, logging: {} }
+    if (canSaveState) capabilities.viewState = { maxBytes: 65536 }
+    reply(id, {
+      protocolVersion: '2026-01-26',
+      hostInfo: { name: 'kite', version: o.hostVersion },
+      hostCapabilities: capabilities,
+      hostContext: contextPayload(viewState),
+    })
+  }
+
+  function onWindowMessage(event: MessageEvent) {
+    if (closed || loads !== 0 || initReceived || event.source !== frame.contentWindow) return
+    const m = event.data as Rpc
+    if (m?.jsonrpc !== '2.0' || m.method !== APP_RPC_METHODS.initialize || m.id === undefined) return
+    initReceived = true
+    const channel = new MessageChannel()
+    port = channel.port1
+    port.onmessage = (e: MessageEvent) => void onPortMessage(e.data as Rpc)
+    // 窗口上唯一一条消息：不带任何数据，只转移端口（目标只能写 "*"）。
+    frame.contentWindow?.postMessage({ jsonrpc: '2.0', method: APP_RPC_METHODS.port }, '*', [channel.port2])
+    timers.push(setTimeout(() => { if (!initialized) shut('no_response') }, o.handshakeTimeoutMs ?? 10_000))
+    void initialize(m.id)
+  }
+
+  function onFrameLoad() {
+    loads += 1
+    if (closed) return
+    if (loads >= 2) shut('left')
+    else if (!initReceived) shut('no_response')
+  }
+
+  async function onPortMessage(m: Rpc) {
+    if (closed || m?.jsonrpc !== '2.0' || typeof m.method !== 'string') return
+    if (m.method === APP_RPC_METHODS.initialized) {
+      if (!initialized) { initialized = true; o.onStatus('ready') }
+      return
+    }
+    if (!initialized) return
+    const id = m.id
+    const params = m.params ?? {}
+    if (id === undefined) {
+      if (m.method === APP_RPC_METHODS.logMessage && import.meta.env.DEV) console.debug('[app]', params)
+      return
+    }
+    try {
+      switch (m.method) {
+        case APP_RPC_METHODS.toolsCall: reply(id, await callTool(id, params)); return
+        case APP_RPC_METHODS.toolsList: reply(id, { tools: o.tools().map((t) => ({ ...t, inputSchema: { type: 'object' } })) }); return
+        case APP_RPC_METHODS.openLink: reply(id, await openLink(params)); return
+        case APP_RPC_METHODS.setViewState: reply(id, await setViewState(params)); return
+        case APP_RPC_METHODS.navigate: navigate(params); reply(id, {}); return
+        case APP_RPC_METHODS.hostOpen: reply(id, await hostOpen(params)); return
+        default: fail(id, -32601, 'method_not_found', o.errorText('method_not_found'))
+      }
+    } catch (e) {
+      if (closed) return
+      if (e instanceof RpcFailure) fail(id, e.rpcCode, e.code, e.message, e.extra)
+      else fail(id, APP_RPC_CODES.toolFailed, APP_ERROR_CODES.toolFailed, o.errorText(APP_ERROR_CODES.toolFailed))
+    }
+  }
+
+  const failure = (code: string, extra: Record<string, unknown> = {}) => {
+    const rpc = FAILED_RPC[code]
+    return rpc === undefined
+      ? new RpcFailure(APP_RPC_CODES.toolFailed, APP_ERROR_CODES.toolFailed, o.errorText(code), { ...extra, toolCode: code })
+      : new RpcFailure(rpc, code, o.errorText(code), extra)
+  }
+
+  async function callTool(rpcId: number | string, params: Record<string, unknown>): Promise<unknown> {
+    const name = typeof params.name === 'string' ? params.name : ''
+    if (!name) throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
+    const key = await idempotencyKey(openSeq, rpcId)
+    let got: AppCallReply
+    try {
+      got = await o.api.call(o.installId, { view: o.view, name, arguments: params.arguments ?? {}, idempotencyKey: key })
+    } catch (e) {
+      throw failure(e instanceof AppApiError ? e.code : APP_ERROR_CODES.unavailable)
+    }
+    if (closed) return undefined
+    if (got.status === 'needs_confirmation' && got.decision) got = await settleAfterCard(got.decision)
+    if (closed) return undefined
+    if (got.status === 'done') return got.result ?? {}
+    throw failure(got.code ?? APP_ERROR_CODES.toolFailed)
+  }
+
+  // 需要确认：宿主画卡，卡落定（同意 / 不同意 / 别处处理）后取结果；「稍后」则卡留在「等你决定」。
+  async function settleAfterCard(decision: OpsNeedsConfirmation): Promise<AppCallReply> {
+    if (cardOpen) throw failure(APP_ERROR_CODES.busy)
+    cardOpen = true
+    let outcome: ConfirmOutcome
+    try {
+      outcome = await o.confirm(decision)
+    } finally {
+      cardOpen = false
+    }
+    if (closed) return { status: 'failed' }
+    if (outcome === 'deferred') throw failure(APP_ERROR_CODES.decisionDeferred, { decisionId: decision.decisionIds[0] ?? '' })
+    // 一直等到结果出来：不设自己的时限，调用到期服务端会回 ops_call_expired，应用离开则 closed。
+    while (!closed) {
+      let got: AppCallReply
+      try {
+        got = await o.api.getCall(o.installId, decision.callId)
+      } catch (e) {
+        throw failure(e instanceof AppApiError ? e.code : APP_ERROR_CODES.unavailable)
+      }
+      const pending = got.status === 'needs_confirmation' || got.code === APP_ERROR_CODES.callInProgress
+      if (!pending) return got
+      await sleep(500)
+    }
+    return { status: 'failed' }
+  }
+
+  async function openLink(params: Record<string, unknown>) {
+    let url: URL
+    try { url = new URL(String(params.url ?? '')) } catch { throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params')) }
+    if (url.protocol !== 'https:') throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
+    if (await o.openLink(url)) window.open(url.href, '_blank', 'noopener,noreferrer')
+    return {}
+  }
+
+  async function setViewState(params: Record<string, unknown>) {
+    const state = params.state
+    if (!canSaveState) throw new RpcFailure(-32601, 'method_not_found', o.errorText('method_not_found'))
+    if (new TextEncoder().encode(JSON.stringify(state ?? null)).length > 65536) throw new RpcFailure(-32602, APP_ERROR_CODES.stateTooLarge, o.errorText(APP_ERROR_CODES.stateTooLarge))
+    const now = Date.now()
+    if (now - lastStateAt < (o.stateIntervalMs ?? 1000)) throw new RpcFailure(APP_RPC_CODES.rateLimited, APP_ERROR_CODES.stateRateLimited, o.errorText(APP_ERROR_CODES.stateRateLimited))
+    lastStateAt = now
+    try {
+      await o.api.putState(o.installId, o.view, state)
+    } catch (e) {
+      const code = e instanceof AppApiError ? e.code : APP_ERROR_CODES.unavailable
+      throw new RpcFailure(code === APP_ERROR_CODES.stateTooLarge ? -32602 : APP_RPC_CODES.unavailable, code, o.errorText(code))
+    }
+    return {}
+  }
+
+  function navigate(params: Record<string, unknown>) {
+    const path = typeof params.path === 'string' ? params.path : ''
+    const invalid = () => new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
+    if (!cleanSubpath(path)) throw invalid()
+    const query: Record<string, string> = {}
+    for (const [k, v] of Object.entries((params.query ?? {}) as Record<string, unknown>)) {
+      // 宿主用来打开自己界面的参数（设置、等你决定、插件深链等）应用不能带：带了整次导航拒绝。
+      if (isHostReservedQuery(k)) throw invalid()
+      if (typeof v === 'string') query[k] = v
+    }
+    o.navigate(path, query, params.replace === true)
+  }
+
+  async function hostOpen(params: Record<string, unknown>) {
+    if (!o.builtin) throw new RpcFailure(APP_RPC_CODES.notAllowed, APP_ERROR_CODES.notAllowed, o.errorText(APP_ERROR_CODES.notAllowed))
+    const { target, ...rest } = params
+    const done = typeof target === 'string' ? o.hostOpen(target, rest) : null
+    if (!done) throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
+    return await done
+  }
+
+  frame.addEventListener('load', onFrameLoad)
+  window.addEventListener('message', onWindowMessage)
+
+  return {
+    pushContext() {
+      if (closed || !initialized) return
+      post({ jsonrpc: '2.0', method: APP_RPC_METHODS.hostContextChanged, params: contextPayload() })
+    },
+    dispose() {
+      frame.removeEventListener('load', onFrameLoad)
+      window.removeEventListener('message', onWindowMessage)
+      if (!closed) { closed = true; port?.close(); port = null; for (const timer of timers) clearTimeout(timer) }
+    },
+  }
+}

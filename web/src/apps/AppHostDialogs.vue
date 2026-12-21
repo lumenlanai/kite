@@ -1,0 +1,44 @@
+<script setup lang="ts">
+// 应用请宿主打开的几个弹框（kite/host.open）：添加 / 换凭据 / 重新确认一家服务、加入设备、释放服务器。
+// 弹框是核心自己的（凭据只在这里经保管页选，应用看不到）；关上之后由 hostOpen.ts 回包，告诉应用有没有改动。
+import { ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { pluginsLink } from '../components/plugins/pluginsLink'
+import AddConnectionDialog from '../components/ops/AddConnectionDialog.vue'
+import ServerReleaseDialog from '../components/ops/ServerReleaseDialog.vue'
+import ServerEditDialog from '../components/devices/ServerEditDialog.vue'
+import ServerCredentialDialog from '../components/devices/ServerCredentialDialog.vue'
+import type { SSHServerView } from '../wire/sshServers'
+import type { HostDialog } from './hostOpen'
+
+const props = defineProps<{ dialog: HostDialog | null }>()
+const router = useRouter()
+const changed = ref(false)
+const joinEditing = ref<SSHServerView>()
+const joinCredentials = ref<SSHServerView>()
+const joinOpen = ref(false)
+watch(() => props.dialog, (d) => { changed.value = false; joinOpen.value = d?.kind === 'join'; joinEditing.value = undefined; joinCredentials.value = undefined })
+
+function finish() { props.dialog?.done(changed.value) }
+function joined(server: SSHServerView) {
+  changed.value = true
+  joinEditing.value = undefined
+  if (!server.credential) joinCredentials.value = server
+  else finish()
+}
+function settings(serviceId: string, focus?: 'egress') {
+  void router.push(pluginsLink({ plugin: serviceId, ...(focus ? { focus } : {}) }, { path: router.currentRoute.value.path, query: { ...router.currentRoute.value.query } }))
+}
+</script>
+
+<template>
+  <AddConnectionDialog
+    v-if="dialog?.kind === 'connect'" :preset="dialog.catalogId" :preset-credential="dialog.credential" :replacement="dialog.replacement" :catalog="dialog.catalog"
+    @close="finish" @connected="changed = true" @refresh="changed = true" @settings="settings"
+  />
+  <ServerReleaseDialog v-else-if="dialog?.kind === 'release'" :server-id="dialog.serverId" :name="dialog.name" @close="finish" @released="changed = true" />
+  <template v-else-if="dialog?.kind === 'join' && joinOpen">
+    <ServerEditDialog v-if="!joinCredentials" :server="joinEditing" :prefill="{ name: dialog.name, host: dialog.address }" @saved="joined" @close="finish" />
+    <ServerCredentialDialog v-else :server="joinCredentials" @close="finish" @saved="finish" @edit="joinEditing = joinCredentials; joinCredentials = undefined" />
+  </template>
+</template>

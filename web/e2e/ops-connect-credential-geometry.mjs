@@ -3,16 +3,19 @@
 //   嵌入框打不开时，退路替换的是框所在区域，高度不变；选择那一步弹框内只有一个滚动容器；底部按钮完整可见、能用键盘聚焦；
 //   试连前后弹框各区块矩形不变，三类说明在原有结果区内出现。
 //   凭据一行的说明中英文末行不只剩一个字。1280×720、390×844、844×390 三种视口，浅色中文与深色英文各一。
-// 页面是 dev server 的 mock 环境（/ops?mock=1；运维接口——目录、概览、记录、建待绑定连接与删除——和密钥保管应用的嵌入页由本脚本拦截供数）。
+// 页面是 dev server 的 mock 环境（/apps/ops?mock=1&apps=1；运维应用的界面取 apps/ops/dist/index.html（先 pnpm build:apps），应用的工具调用、宿主弹框用的运维接口——目录、建待绑定连接与删除——和密钥保管应用的嵌入页由本脚本拦截供数）。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/ops-connect-credential-geometry.mjs
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE_MODULE || 'playwright-core')
 const base = (process.env.BASE_URL || 'http://127.0.0.1:5763').replace(/\/+$/, '')
 const out = path.resolve(process.env.GATE_OUT || 'ops-connect-credential-gate')
 await mkdir(out, { recursive: true })
+const opsHtml = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '../apps/ops/dist/index.html'), 'utf8').catch(() => '')
+if (!opsHtml) { console.log('缺少 apps/ops/dist/index.html：先在 web/ 下运行 pnpm build:apps'); process.exit(1) }
 
 const failures = []
 let checks = 0
@@ -63,8 +66,12 @@ async function session(size, theme, lang, query, frameMode, body) {
   page.on('pageerror', (e) => errors.push(e.message))
   const json = (data) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
   await page.route('**/ops/catalog', (r) => r.fulfill(json({ entries: CATALOG })))
+  await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
+  await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: opsHtml }))
+  await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
+  const replies = { kite_get_ops_overview: { connections: [], catalog: CATALOG }, kite_list_ops_calls: { calls: [] }, kite_list_plugins: { plugins: [] } }
+  await page.route('**/apps/*/calls', (r) => r.fulfill(json({ status: 'done', result: { content: [{ type: 'text', text: JSON.stringify(replies[r.request().postDataJSON().name] ?? {}) }] } })))
   await page.route('**/ops/overview**', (r) => r.fulfill(json({ connections: [] })))
-  await page.route('**/ops/calls**', (r) => r.fulfill(json({ calls: [] })))
   // 点「选择 / 新建」时弹框先建一条待绑定的连接（POST /ops/connections），关框时删掉它（DELETE /ops/connections/:id）。
   await page.route((u) => /\/ops\/connections(\/[^/:]+(?::activate)?)?$/.test(u.pathname), (r) => {
     const m = r.request().method()
@@ -74,14 +81,15 @@ async function session(size, theme, lang, query, frameMode, body) {
   })
   await page.route(`${KEYTAIL}/**`, (r) => r.fulfill({ status: 200, contentType: 'text/html', body: stubHtml(FRAME_H[size], frameMode) }))
   try {
-    await page.goto(`${base}/ops?mock=1${query}`, { waitUntil: 'load' })
-    await page.locator(T('ops-page')).waitFor({ timeout: 60_000 })
+    await page.goto(`${base}/apps/ops?mock=1&apps=1${query}`, { waitUntil: 'load' })
+    const app = page.frameLocator(T('app-frame'))
+    await app.locator(T('ops-page')).waitFor({ timeout: 60_000 })
     await page.evaluate(() => {
       const store = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s.get('webCaps')
       if (store) store.mcpCredentialVault = true
     })
     // 页头「添加服务」改去插件页；添加服务的弹框从空态里的目录卡进（带着这一家直接到填凭据那一步）
-    await page.locator(T('ops-cat')).first().click()
+    await app.locator(T('ops-cat')).first().click()
     await page.locator(T('ops-add-cred')).waitFor({ timeout: 20_000 })
     await body(page, tag)
   } catch (e) {
@@ -140,7 +148,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
   at(`选择那一步 ${size}/${theme}/${lang}`)
   await session(size, theme, lang, '', 'ok', async (page, tag) => {
     await page.locator(T('ops-add-vault')).click()
-    const frame = page.frameLocator('iframe')
+    const frame = page.frameLocator('iframe:not([data-testid="app-frame"])')
     await frame.locator('#allow').waitFor({ timeout: 20_000 })
     await page.waitForTimeout(400)
     const dlg = T('ops-add-vault-dialog')
@@ -202,7 +210,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
         } })
       })
       await page.locator(T('ops-add-vault')).click()
-      await page.frameLocator('iframe').locator('#allow').click()
+      await page.frameLocator('iframe:not([data-testid="app-frame"])').locator('#allow').click()
       await page.locator(T('ops-add-connect')).click()
       const dialog = page.locator(T('ops-add-test'))
       await dialog.and(page.locator('[data-state="testing"]')).waitFor({ timeout: 10_000 })

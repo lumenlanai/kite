@@ -16,6 +16,8 @@ import PluginCards from './PluginCards.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
 import { audienceText, authText, pt, runOnText, sourceText, unreadable } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
+import { useAppsStore } from '../../stores/apps'
+import AppNavDialog from '../AppNavDialog.vue'
 
 const props = defineProps<{ plugin: PluginView }>()
 export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun'
@@ -41,6 +43,14 @@ const abilityLine = computed(() => {
   return ['read', 'write', 'cost', 'delete', 'unrated'].filter((r) => n[r]).map((r) => `${riskText(r)} ${n[r]}`).join(' · ')
 })
 const signedIn = computed(() => p.value.credentialState === 'ready')
+// 应用：概览里多一块「在顶栏」——显示与否、是否首页、调整顺序（弹框）；状态变化只改这一行自己的字，不挤动别的行。
+const apps = useAppsStore()
+const app = computed(() => apps.byInstall(p.value.installId))
+const shown = computed(() => !!app.value && apps.isShown(app.value))
+const isHome = computed(() => !!app.value && apps.prefs.home === app.value.name)
+const adjustOpen = ref(false)
+function setShown(v: boolean) { if (app.value) void apps.saveNav(apps.navWithShown(app.value.name, v)) }
+function setHome() { if (app.value) void apps.saveNav(apps.navWithHome(app.value.name)) }
 /** 最近使用一行：哪个能力、什么时候；没有就是「还没用过」。 */
 const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.tool)} · ${formatDate(u.at)}` : '' })
 </script>
@@ -75,6 +85,18 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
     <!-- 概览 -->
     <div v-if="tab === 'overview'" class="pd-pane" data-testid="plugin-overview">
       <PluginCards :plugin="p" position="plugin_detail" />
+      <div v-if="app" class="wb-card pd-rows" data-testid="plugin-app-nav">
+        <div class="wb-row pd-row">
+          <span class="k">{{ t('apps.detail.sec') }}</span>
+          <span class="v">{{ shown ? t('apps.detail.shown') : t('apps.detail.hidden') }}<small v-if="isHome">{{ t('apps.detail.isHome') }}</small></span>
+          <span class="pd-acts">
+            <button type="button" class="pd-link" data-testid="plugin-nav-toggle" @click="setShown(!shown)">{{ shown ? t('apps.detail.hide') : t('apps.detail.show') }}</button>
+            <button v-if="shown && !isHome" type="button" class="pd-link" data-testid="plugin-nav-home" @click="setHome">{{ t('apps.detail.setHome') }}</button>
+            <button type="button" class="pd-link" data-testid="plugin-nav-adjust" @click="adjustOpen = true">{{ t('apps.detail.adjust') }}</button>
+          </span>
+        </div>
+      </div>
+      <AppNavDialog v-if="adjustOpen" @close="adjustOpen = false" />
       <div class="wb-card pd-rows">
         <div class="wb-row pd-row">
           <span class="k">{{ pt('plugins.sec.abilities') }}</span>
@@ -89,8 +111,8 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         <!-- 运维类插件：日常的费用、资源、操作记录与卡片按钮在运维页；这里只管装、卸、授权与版本（分工见运维页） -->
         <div v-if="p.category === 'ops' && p.serviceId && p.state !== 'installing'" class="wb-row pd-row" data-testid="plugin-ops-row">
           <span class="k">{{ pt('plugins.sec.ops') }}</span>
-          <span class="v">{{ pt('plugins.ops.line') }}</span>
-          <button type="button" class="pd-link" data-testid="plugin-go-ops" @click="emit('act', 'ops')">{{ pt('plugins.act.ops') }}</button>
+          <span class="v">{{ t('apps.ops.line') }}</span>
+          <button type="button" class="pd-link" data-testid="plugin-go-ops" @click="emit('act', 'ops')">{{ t('apps.ops.go') }}</button>
         </div>
       </div>
     </div>
@@ -146,6 +168,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 .pd-row:hover { background: transparent; }
 .pd-row .k { color: var(--ink-2); font-size: 12.5px; }
 .pd-row .v { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; font-size: 13px; }
+.pd-acts { display: inline-flex; gap: 2px; }
 .pd-row .v small { color: var(--ink-faint); font-size: 12px; }
 .pd-tools { margin: 0; padding: 0; list-style: none; background: var(--paper); }
 .pd-tool { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 6px 14px; border-top: 1px solid var(--line-2); font-size: 13px; color: var(--ink); }

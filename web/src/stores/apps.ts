@@ -1,0 +1,102 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import { pluginsApi, type PluginView } from '../api/plugins'
+import { toast, toastError } from '../composables/useToast'
+import { t } from '../i18n'
+import type { AppNavPrefs } from '../wire/apps'
+import { lt } from '../util/opsFormat'
+import { useUiModeStore } from './uiMode'
+
+// 已安装的应用（带界面的插件）：顶栏、首页落点、设置 · 插件里的「应用」分节都从这一份派生。
+// 数据就是插件列表里带 app 的那些项；顶栏的显示 / 顺序 / 首页是账号偏好 appNav（与智能体同一份）。
+interface AppEntry {
+  installId: string
+  /** 插件名，也是地址里的 /apps/{name}。 */
+  name: string
+  title: string
+  path: string
+  source: PluginView['source']
+  state: PluginView['state']
+  navDefault: 'shown' | 'hidden'
+  needsMachine?: string
+  plugin: PluginView
+}
+
+function entryOf(p: PluginView): AppEntry | null {
+  if (!p.app || p.kind !== 'package') return null
+  return {
+    installId: p.installId,
+    name: p.name,
+    title: lt(p.displayName) || p.name,
+    path: p.app.opens || `/apps/${p.name}`,
+    source: p.source,
+    state: p.state,
+    navDefault: p.app.navDefault,
+    needsMachine: p.app.needsMachine,
+    plugin: p,
+  }
+}
+
+export const useAppsStore = defineStore('apps', () => {
+  const plugins = ref<PluginView[] | null>(null)
+  const loaded = ref(false)
+  let loading: Promise<void> | null = null
+
+  /** 读一次插件列表；读不到也算「已读过」（顶栏不出应用、首页走默认），回到页面后再读。 */
+  function load(force = false): Promise<void> {
+    if (loading) return loading
+    if (loaded.value && !force) return Promise.resolve()
+    loading = pluginsApi.list().then(
+      (list) => { plugins.value = list },
+      () => { plugins.value ??= [] },
+    ).finally(() => { loaded.value = true; loading = null })
+    return loading
+  }
+  /** 插件页读到新列表（安装、停用、卸载、升级）时同步过来。 */
+  function setPlugins(list: PluginView[]) {
+    plugins.value = list
+    loaded.value = true
+  }
+
+  const apps = computed(() => (plugins.value ?? []).map(entryOf).filter((a): a is AppEntry => !!a))
+  const byName = (name: string) => apps.value.find((a) => a.name === name)
+  const byInstall = (installId: string) => apps.value.find((a) => a.installId === installId)
+
+  const prefs = computed(() => useUiModeStore().appNav ?? { order: [], hidden: [], home: '' })
+  /** 顶栏上按偏好排好的应用：停用的不显示；默认隐藏的要用户在偏好里点过显示（列进 order）才出现。 */
+  const ordered = computed(() => {
+    const p = prefs.value
+    const rank = (a: AppEntry) => { const i = p.order.indexOf(a.name); return i < 0 ? p.order.length : i }
+    return apps.value.map((a, i) => ({ a, i })).sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i).map((x) => x.a)
+  })
+  const isShown = (a: AppEntry) =>
+    a.state !== 'disabled' && a.state !== 'revoked' && !prefs.value.hidden.includes(a.name) && (a.navDefault === 'shown' || prefs.value.order.includes(a.name))
+  const navApps = computed(() => ordered.value.filter(isShown))
+  /** 首页：偏好里指向的应用此刻装着、没停用、没被隐藏时才算；否则落默认（读时忽略，不改库）。 */
+  const homeApp = computed(() => {
+    const a = prefs.value.home ? byName(prefs.value.home) : undefined
+    return a && isShown(a) ? a : undefined
+  })
+
+  /** 把整份顶栏偏好写回账号（与智能体同一份）；成功 / 失败各一条浮层。 */
+  async function saveNav(next: AppNavPrefs): Promise<boolean> {
+    const ok = await useUiModeStore().saveAppNav(next)
+    if (ok) toast(t('apps.nav.saved'))
+    else toastError(t('apps.nav.failed'))
+    return ok
+  }
+  /** 单个应用显示 / 不显示后的整份偏好：显示 = 列进 order、移出 hidden；不显示 = 进 hidden（首页同时清掉）。 */
+  function navWithShown(name: string, shown: boolean): AppNavPrefs {
+    const p = prefs.value
+    const order = p.order.includes(name) ? p.order : [...p.order, name]
+    return shown
+      ? { order, hidden: p.hidden.filter((n) => n !== name), home: p.home }
+      : { order, hidden: p.hidden.includes(name) ? p.hidden : [...p.hidden, name], home: p.home === name ? '' : p.home }
+  }
+  function navWithHome(name: string): AppNavPrefs {
+    const p = navWithShown(name, true)
+    return { ...p, home: name }
+  }
+
+  return { plugins, loaded, load, saveNav, navWithShown, navWithHome, setPlugins, apps, ordered, navApps, homeApp, byName, byInstall, isShown, prefs }
+})

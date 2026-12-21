@@ -6,6 +6,7 @@
 // 通知中心整卡点击、行内跳转动作、原生壳深链（shell/bridgeAdapter.ts）共用 notifyTargetPath 这一张表。
 import type { RouteLocationNormalized, RouteLocationRaw } from 'vue-router'
 import { rewriteLegacyPath } from '../router/legacyRedirects'
+import { HOST_QUERY } from '../router/hostQuery'
 import { shellsHook } from '@lumenlanai/kite-web/hooks'
 import { isSettingsTab } from '../stores/settingsUi'
 
@@ -71,10 +72,10 @@ const isSettingsIntent = (tab: unknown): tab is string => typeof tab === 'string
  * App 里那次跳转被它中止，而 settings 的值没变、监听不会再触发，就停在了行动页。
  */
 export function settingsIntentLanding(to: RouteLocationNormalized): RouteLocationRaw | true {
-  const page = intentPage(to.query.settings)
+  const page = intentPage(to.query[HOST_QUERY.settings])
   if (!page) return true
   const query = { ...to.query }
-  delete query.settings
+  delete query[HOST_QUERY.settings]
   return { path: page, query, hash: to.hash, replace: true }
 }
 

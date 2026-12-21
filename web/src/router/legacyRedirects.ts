@@ -110,6 +110,9 @@ const RULES: LegacyRule[] = [
   // 原地址带的意图（?dialog= 等）原样带过去；/archives?archive=<编号> 照样定位到那一条。会话归档页撤了：/archives 落行动页，带编号的定位到对应会话。
   { path: '/memory', to: (_p, q) => ({ path: '/knowledge', query: { ...(q as LocationQueryRaw), tab: 'memory' } }) },
   { path: '/archives', to: (_p, q) => ({ path: '/actions', query: first(q.archive) ? { locate: first(q.archive) } : {} }) },
+  // 旧运维页改成自带的「运维」应用。来源：卡片「去连接」、插件页「去运维页」、旧书签、外发通知里的 /ops?service=…。
+  // 参数一个不丢地带到 /apps/ops（?service= / ?tab= / ?connect=&card= / ?terminal=&server=），由应用自己承接。
+  { path: '/ops', to: (_p, q) => ({ path: '/apps/ops', query: { ...(q as LocationQueryRaw) } }) },
   // 授权中心 / 审计并入「安全」页。来源：外发邮件授权链接 {web}/authz、审计书签、委派被拒补救指引。
   // 「等你授权」的单条请求在「等你决定」里（汇流 DC-5c）：安全页收到 section=pending 时落授权管理并打开它；
   // 窄屏仍渲染授权页，由页面自己打开「等你决定」。

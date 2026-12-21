@@ -1,17 +1,20 @@
-// 运维页「权限」几何门：真浏览器里量连接弹框的凭据一行与权限弹框。
-// 页面是 dev server 的 mock 环境（/ops?mock=1；运维接口由本脚本拦截供数）。
+// 运维应用「权限」几何门：真浏览器里量连接弹框的凭据一行与权限弹框。
+// 页面是 dev server 的 mock 环境（/apps/ops?mock=1&apps=1；应用界面取 apps/ops/dist/index.html（先 pnpm build:apps），应用的工具调用与连接弹框用的运维接口由本脚本拦截供数）。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/ops-policy-geometry.mjs
 // 断言：权限弹框打开前后页面主体位置不变（浮层不占位）；保存后的提示是浮层、前后页面主体不动；费用与删除两组没有「直接执行」；
 // 中英文不混语言、不漏文案键；连接弹框的凭据一行各态等高 62；权限一段 11 个选项都是可点的单选；无横向溢出。
 // 1440 与 390 两档，浅色中文与深色英文各一。有断言失败时退出码为 1，失败清单与截图在 GATE_OUT。
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE_MODULE || 'playwright-core')
 const base = (process.env.BASE_URL || 'http://127.0.0.1:5763').replace(/\/+$/, '')
 const out = path.resolve(process.env.GATE_OUT || 'ops-policy-gate')
 await mkdir(out, { recursive: true })
+const opsHtml = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '../apps/ops/dist/index.html'), 'utf8').catch(() => '')
+if (!opsHtml) { console.log('缺少 apps/ops/dist/index.html：先在 web/ 下运行 pnpm build:apps'); process.exit(1) }
 
 const failures = []
 let checks = 0
@@ -51,6 +54,14 @@ const CONN = {
   resources: { status: 'ok', total: ROWS.length, rows: ROWS, fetchedAt: now() },
 }
 
+const PLUGIN = { installId: 'ad_cloud_a', serviceId: 'svc_cloud_a', name: 'cloud_a', toolPrefix: 'cloud_a', kind: 'package', source: 'official', version: '1.0.0', cards: [{ id: 'o-servers', position: 'ops_connection', kind: 'metric', title: L('云服务器', 'Servers') }] }
+const text = (data) => ({ status: 'done', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } })
+const replyTo = (name, query) => ({
+  kite_get_ops_overview: { connections: [CONN], catalog: query.includes('cloudB=1') ? [...CATALOG, CLOUD_B] : CATALOG },
+  kite_list_ops_calls: { calls: [] }, kite_list_plugins: { plugins: [PLUGIN] }, kite_list_ops_resources: CONN.resources,
+  kite_list_plugin_cards: [{ id: 'o-servers', status: 'ok', data: { value: 12, unit: L('台', '') } }],
+  kite_set_ops_policy: { status: 'succeeded', policy: { ...POLICY, write: 'ask' } },
+}[name] ?? {})
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-3d-apis'] })
 const KEY_LEAK = /\b(?:ops|common|decision|mcp|srv)\.[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_]+)+\b/
 const rects = (page, sel) => page.locator(sel).evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [+(r.x + scrollX).toFixed(1), +(r.y + scrollY).toFixed(1), +r.width.toFixed(1), +r.height.toFixed(1)] }))
@@ -66,12 +77,13 @@ async function session(size, theme, lang, query, body) {
   page.on('pageerror', (e) => errors.push(e.message))
   const json = (data, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(data) })
   await page.route('**/ops/catalog', (r) => r.fulfill(json({ entries: query.includes('cloudB=1') ? [...CATALOG, CLOUD_B] : CATALOG })))
-  await page.route('**/ops/overview**', (r) => r.fulfill(json({ connections: [CONN] })))
-  await page.route('**/ops/calls**', (r) => r.fulfill(json({ calls: [] })))
-  await page.route('**/ops/connections/*/policy', (r) => r.fulfill(json({ ...CONN, policy: { ...POLICY, write: 'ask' } })))
+  await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
+  await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: opsHtml }))
+  await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
+  await page.route('**/apps/*/calls', (r) => r.fulfill(json(text(replyTo(r.request().postDataJSON().name, query)))))
   try {
-    await page.goto(`${base}/ops?mock=1${query}`, { waitUntil: 'load' })
-    await page.locator(T('ops-page')).waitFor({ timeout: 60_000 })
+    await page.goto(`${base}/apps/ops?mock=1&apps=1${query}`, { waitUntil: 'load' })
+    await page.frameLocator(T('app-frame')).locator(T('ops-page')).waitFor({ timeout: 60_000 })
     await body(page, tag)
   } catch (e) {
     failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}`)
@@ -85,19 +97,20 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
   // 1) 权限弹框
   at(`权限弹框 ${size}/${theme}/${lang}`)
   await session(size, theme, lang, '', async (page, tag) => {
+    const F = page.frameLocator(T('app-frame'))
     check((await overflowOf(page)) <= 0, `${tag} 运维页横向溢出 ${await overflowOf(page)}px`)
-    await page.locator(`${T('ops-rail-item')}[data-service="svc_cloud_a"]`).click()
-    await page.locator(T('ops-res-row')).first().waitFor()
+    await F.locator(`${T('k-rail-item')}[data-key="svc_cloud_a"]`).click()
+    await F.locator(T('k-table-row')).first().waitFor()
     // 这一家的插件带的连接卡片读回来才算页面定型（示例里这一家带了卡片）；先等它，再量打开弹框前的位置
-    await page.locator(T('plugin-cards')).waitFor({ timeout: 8000 })
-    const main = async () => ({ rows: await rects(page, T('ops-res-row')), bill: await rects(page, T('ops-billing')), rail: await rects(page, T('ops-rail-item')), page: await rects(page, T('ops-page')) })
+    await F.locator(T('plugin-cards')).waitFor({ timeout: 8000 })
+    const main = async () => ({ rows: await rects(F, T('k-table-row')), bill: await rects(F, T('ops-billing')), rail: await rects(F, T('k-rail-item')), page: await rects(F, T('ops-page')), host: await rects(page, T('app-frame')) })
     const before = await main()
-    await page.locator(T('ops-policy-open')).click()
-    await page.locator(T('ops-policy-dialog')).waitFor()
+    await F.locator(T('ops-policy-open')).click()
+    await F.locator(T('ops-policy-dialog')).waitFor()
     await page.waitForTimeout(400)
     check(same(before, await main()), `${tag} 权限弹框打开后页面主体位置变了（浮层占了位）`)
-    const dlg = (await page.locator(T('ops-policy-dialog')).innerText()).replace(/\s+/g, ' ')
-    const labels = (risk) => page.locator(`${T('ops-policy-dialog')} ${T(`ops-tier-${risk}`)} [role="radio"]`).allInnerTexts()
+    const dlg = (await F.locator(T('ops-policy-dialog')).innerText()).replace(/\s+/g, ' ')
+    const labels = (risk) => F.locator(`${T('ops-policy-dialog')} ${T(`ops-tier-${risk}`)} [role="radio"]`).allInnerTexts()
     const direct = lang === 'zh' ? '直接执行' : 'Run'
     const [cost, del, write] = [await labels('cost'), await labels('delete'), await labels('write')]
     check(!cost.includes(direct) && !del.includes(direct) && write.includes(direct), `${tag} 档位选项不对：费用 ${cost}｜删除 ${del}｜写入 ${write}`)
@@ -105,15 +118,15 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     const mixed = lang === 'en' ? /[一-鿿]/.test(dlg) : /\b(?:Ask me|Don.t allow|Quote, then|List, then)\b/.test(dlg)
     check(!mixed, `${tag} 权限弹框混语言：${dlg.slice(0, 160)}`)
     await page.screenshot({ path: path.join(out, `policy-${size}-${theme}-${lang}.png`) })
-    await page.locator(`${T('ops-policy-dialog')} ${T('ops-tier-write')} [data-m="ask"]`).click()
-    await page.locator(T('ops-policy-save')).click()
-    await page.locator(T('toast')).first().waitFor({ timeout: 8000 })
+    await F.locator(`${T('ops-policy-dialog')} ${T('ops-tier-write')} [data-m="ask"]`).click()
+    await F.locator(T('ops-policy-save')).click()
+    await F.locator(T('k-toast')).first().waitFor({ timeout: 8000 })
     await page.waitForTimeout(500)
-    const floating = await page.locator(T('toast')).first().evaluate((e) => { for (let n = e; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false })
+    const floating = await F.locator(T('k-toast')).first().evaluate((e) => { for (let n = e; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false })
     check(floating, `${tag} 保存后的提示不是浮层（没有 fixed 定位的祖先）`)
-    await page.locator(T('ops-policy-dialog')).waitFor({ state: 'hidden', timeout: 8000 })
+    await F.locator(T('ops-policy-dialog')).waitFor({ state: 'hidden', timeout: 8000 })
     check(same(before, await main()), `${tag} 保存提示出现后页面主体位置变了`)
-    check(!KEY_LEAK.test((await page.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')), `${tag} 运维页漏出文案键`)
+    check(!KEY_LEAK.test((await F.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')), `${tag} 运维页漏出文案键`)
   })
 
   // 2) 连接弹框：凭据一行各态等高 62，权限一段 11 个选项
@@ -127,7 +140,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
         if (store) store.mcpCredentialVault = true
       })
       // 页头「添加服务」改去插件页；连接弹框由「去连接」的地址（?connect=）打开（能力位打开之后再进）
-      await page.evaluate(() => document.querySelector('#app').__vue_app__.config.globalProperties.$router.push({ path: '/ops', query: { ...Object.fromEntries(new URLSearchParams(location.search)), connect: 'cloud_b' } }))
+      await page.evaluate(() => document.querySelector('#app').__vue_app__.config.globalProperties.$router.push({ path: '/apps/ops', query: { ...Object.fromEntries(new URLSearchParams(location.search)), connect: 'cloud_b' } }))
       const row = page.locator(T('ops-add-cred'))
       await row.waitFor({ timeout: 20_000 })
       if (mark) {

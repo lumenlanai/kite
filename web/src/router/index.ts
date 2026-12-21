@@ -71,8 +71,8 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     // 知识区分记忆和项目文档两个标签页。旧地址由 legacyRedirects.ts 重定向。
     { path: '/knowledge', name: 'knowledge', component: () => import('../views/KnowledgeView.vue') },
     { path: '/automations', name: 'automations', component: () => import('../views/BotsView.vue') },
-    // 运维：各家云与服务的费用 / 资源 / 操作记录。入口由 /v1/features 的 ops 决定（顶栏），名字与位置见 components/ops/opsEntry.ts。
-    { path: '/ops', name: 'ops', component: () => import('../views/OpsView.vue') },
+    // 应用：带界面的插件（含自带的「运维」）。界面在沙箱框架里，子路径与参数交给应用自己（/apps/ops?service=…）；旧 /ops 地址由 legacyRedirects.ts 接到 /apps/ops。
+    { path: '/apps/:name/:rest(.*)*', name: 'app', component: () => import('../views/AppHostView.vue') },
     { path: '/trust', name: 'trust', component: () => import('../views/SecurityHubView.vue') },
     // 调试：智能体请你看的调试页 + 你已经打开的 + 已结束的，错过提示或关掉之后都从这里找回。
     { path: '/debug', name: 'debug', component: () => import('../views/DebugHubView.vue') },

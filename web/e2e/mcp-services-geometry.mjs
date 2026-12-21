@@ -36,7 +36,7 @@ const WIDE = { width: 1366, height: 860 }
 const NARROW = { width: 360, height: 780 }
 const mock = (q = '') => `mock=1${q ? `&${q}` : ''}`
 /** 设置 · 插件的入口：当前页 + ?settings=plugins（宽窄屏一样）。 */
-const urlOf = (q = '') => `${base}/?settings=plugins&${mock(q)}`
+const urlOf = (q = '') => `${base}/?settings=plugins&${mock(q)}&apps=1`
 const READY = '[data-testid="plugins-ready"]'
 
 // 以下送进页面执行的函数必须自包含。
@@ -56,7 +56,15 @@ async function open(page, url, ready = READY) {
   await page.waitForSelector('[data-testid="plugins-overview"]', { timeout: 20_000 })
   await settle(page)
 }
-const rects = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => { const r = e.getBoundingClientRect(); return { l: r.left + scrollX, t: r.top + scrollY, w: r.width, h: r.height, r: r.right + scrollX, id: e.getAttribute('data-testid') || '' } }), sel)
+// 位置按「内容坐标」量：加上各层祖先的滚动偏移。点击会把目标滚进视口，滚动容器滚了不等于内容挪了位。
+const rects = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => {
+  const r = e.getBoundingClientRect()
+  let dx = 0, dy = 0
+  for (let n = e.parentElement; n; n = n.parentElement) { dx += n.scrollLeft; dy += n.scrollTop }
+  return { l: r.left + dx, t: r.top + dy, w: r.width, h: r.height, r: r.right + dx, id: e.getAttribute('data-testid') || '' }
+}), sel)
+// 失败时说出是哪几项变了（id、前后的位置与尺寸）。
+const rectDiff = (a, b) => a.length !== b.length ? `数量 ${a.length} → ${b.length}` : a.map((x, i) => ['l', 't', 'w', 'h'].some((k) => !close(x[k], b[i][k], 0.5)) ? `${x.id || '节头'} ${[x.l, x.t, x.w, x.h].map(Math.round)} → ${[b[i].l, b[i].t, b[i].w, b[i].h].map(Math.round)}` : '').filter(Boolean).join('；').slice(0, 500)
 const sameRects = (a, b) => a.length === b.length && a.every((x, i) => ['l', 't', 'w', 'h'].every((k) => close(x[k], b[i][k], 0.5)))
 
 // 中文断行扫描：末行 ≥ 2 个字；分词器给出的两字及以上词、不可拆词表里的词不跨行。
@@ -196,7 +204,7 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
     await page.click('[data-testid="plugin-disable"]')
     await page.waitForSelector('[data-testid="toast"]', { timeout: 5000 })
     const sec1 = await rects(page, SECS)
-    check(sameRects(sec0, sec1), `${tag} G3 「已下载」停用一项后，${sec0.length} 项 / 节头里有位置或尺寸变了`)
+    check(sameRects(sec0, sec1), `${tag} G3 「已下载」停用一项后，${sec0.length} 项 / 节头里有位置或尺寸变了：${rectDiff(sec0, sec1)}`)
     const fixedToast = await page.evaluate(() => {
       const hit = document.querySelector('[data-testid="toast"]')
       for (let e = hit; e; e = e.parentElement) if (getComputedStyle(e).position === 'fixed') return true
@@ -204,7 +212,8 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
     })
     check(fixedToast, `${tag} G3 提示不在浮层容器里（没有 position: fixed 的祖先）`)
     await page.waitForTimeout(600)
-    check(sameRects(sec0, await rects(page, SECS)), `${tag} G3 提示消失前后位置或尺寸变了`)
+    const sec2 = await rects(page, SECS)
+    check(sameRects(sec0, sec2), `${tag} G3 提示消失前后位置或尺寸变了：${rectDiff(sec0, sec2)}`)
     await page.screenshot({ path: path.join(out, `${vp === WIDE ? 'wide' : 'narrow'}-installed.png`) })
 
     // —— 详情：G7 滚动体、G3 改档位前后各节位置不变、G5 标题不截断、G11 详情图标 44 ——

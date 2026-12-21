@@ -3,6 +3,8 @@
 // 下面一句描述；有事要你做时一条提示条（这一项自己的状态内容，固定在描述下面，带那件事的按钮；没有事就没有这一条）。
 // 标题允许换行、不截断；标记定宽不被挤压。面包屑在设置 · 插件的固定区（settings/SettingsPlugins.vue），不在这里。
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { useSettingsUiStore } from '../../stores/settingsUi'
 import type { PluginView } from '../../api/plugins'
 import PopupMenu from '../PopupMenu.vue'
 import type { PluginAct } from './PluginDetail.vue'
@@ -13,6 +15,10 @@ import { pluginStatus, pname, pt } from './pluginText'
 const props = defineProps<{ plugin: PluginView; desc?: string; info?: string }>()
 const emit = defineEmits<{ act: [act: PluginAct] }>()
 const p = computed(() => props.plugin)
+const router = useRouter()
+const ui = useSettingsUiStore()
+// 应用：「打开」把人带到应用页（停用时不显示）。
+function openApp() { if (p.value.app) { ui.close(); void router.push(p.value.app.opens) } }
 
 const mark = computed(() => {
   const x = p.value
@@ -40,6 +46,8 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
     <PluginTile :name="pname(p)" :kind="p.kind" :size="44" :icon-sha256="p.iconSha256" />
     <h2 data-testid="plugin-pane-title">{{ pname(p) }}</h2>
     <span class="pdh-r">
+      <button v-if="p.app && p.state !== 'disabled'" type="button" class="wb-btn pdh-open" data-testid="plugin-open-app" @click="openApp">{{ pt('apps.open') }}</button>
+      <span v-if="p.app" class="pdh-mark" data-tone="az" data-testid="plugin-app-badge">{{ pt('apps.badge') }}</span>
       <span class="pdh-mark" :data-tone="mark.tone" data-testid="plugin-state"><span v-if="mark.check" class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ mark.text }}</span>
       <button
         v-if="moreItems.length" ref="moreBtn" type="button" class="pdh-kebab" aria-haspopup="menu" :aria-expanded="moreOpen" :aria-label="pt('plugins.act.more')" data-testid="plugin-more"

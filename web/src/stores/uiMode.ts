@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { getUiPrefs, setUiPrefs, UiPrefsApiError, type Focus, type UiLocale, type UiMode, type UiPrefsView } from '../api/uiPrefs'
+import type { AppNavPrefs } from '../wire/apps'
 import { toast } from '../composables/useToast'
 import { locale, setLocale } from '../i18n'
 import { uiModeMessages } from '../i18n/uiMode'
@@ -30,6 +31,9 @@ export const useUiModeStore = defineStore('uiMode', () => {
   // 默认模式（打开云鸢进入哪一边）：null = 还没选过；老账号也是 null，读作 developer、不写库。
   const focus = ref<Focus | null>(null)
   const focusSaving = ref(false)
+  // 顶栏应用偏好（显示 / 顺序 / 首页）：null = 没设过。与智能体同一份，改完整体替换。
+  const appNav = ref<AppNavPrefs | null>(null)
+  const appNavSaving = ref(false)
   const loaded = ref(false)
   const settled = ref(false)
   const saving = ref(false)
@@ -96,6 +100,7 @@ export const useUiModeStore = defineStore('uiMode', () => {
     revision.value = view.revision
     setBy.value = view.setBy
     focus.value = view.focus ?? null
+    appNav.value = view.appNav ?? null
     serverLocale.value = view.locale
     loaded.value = true
     if (notify) noticeAgentChange(view)
@@ -187,6 +192,27 @@ export const useUiModeStore = defineStore('uiMode', () => {
     }
   }
 
+  /** 改顶栏的应用偏好（整体替换）。落后一版时以服务端当前值为准重放一次；成功返回 true。 */
+  async function saveAppNav(next: AppNavPrefs): Promise<boolean> {
+    await localeQueue
+    if (appNavSaving.value) return false
+    appNavSaving.value = true
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          apply(await setUiPrefs({ appNav: next, expectedRevision: revision.value, idempotencyKey: newKey() }), false)
+          return true
+        } catch (e) {
+          if (!(e instanceof UiPrefsApiError) || e.code !== 'ui_prefs_conflict' || !e.current) return false
+          apply(e.current, false)
+        }
+      }
+      return false
+    } finally {
+      appNavSaving.value = false
+    }
+  }
+
   /** 读到账号偏好之后对一次语言：账号有值以账号为准；账号还没有就把本机当前的写上去。 */
   function reconcileLocale(view: UiPrefsView): void {
     if (view.locale === undefined) return
@@ -260,6 +286,8 @@ export const useUiModeStore = defineStore('uiMode', () => {
     setBy.value = ''
     focus.value = null
     focusSaving.value = false
+    appNav.value = null
+    appNavSaving.value = false
     loaded.value = false
     settled.value = false
     saving.value = false
@@ -275,5 +303,5 @@ export const useUiModeStore = defineStore('uiMode', () => {
     seenLoaded = false
   }
 
-  return { mode, focus, focusSaving, revision, setBy, loaded, settled, saving, saveError, serverLocale, localeError, needsChoice, load, refresh, choose, chooseFocus, reset }
+  return { mode, focus, focusSaving, appNav, appNavSaving, saveAppNav, revision, setBy, loaded, settled, saving, saveError, serverLocale, localeError, needsChoice, load, refresh, choose, chooseFocus, reset }
 })

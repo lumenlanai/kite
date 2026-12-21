@@ -1,0 +1,446 @@
+// 运维应用的状态与动作：数据只经 kiteApp 读（概况 / 资源 / 操作记录 / 插件），
+// 要打开宿主界面的动作一律 hostOpen；行上的动作发资源自带的 actionCalls，确认卡由宿主画，这里只等结果。
+import { computed, inject, reactive, ref, watch, type InjectionKey } from 'vue'
+import { KiteAppError, toast, type HostTarget, type KiteApp, type ToolResult } from '../../packages/kite-app-ui/src'
+import { HEALTH_KEY, lt, opsConnectionIssue, opsList, opsMoney, opsNeedsYouReason, vaultParams } from './format'
+import { locale, setLocale, t, type MessageKey } from './i18n'
+import type { OpsCallView, OpsCallsPage, OpsConnection, OpsKindCount, OpsPolicy, OpsPolicyAdjustment, OpsProvide, OpsResource, OpsResourceActionCall, OpsResources } from '../../src/wire/events'
+import type { OpsCatalogEntry, OpsOverview } from '../../src/wire/apps'
+import type { PluginView } from '../../src/wire/plugins'
+
+export type Tab = 'resources' | 'activity'
+type Query = Record<string, string>
+
+const ERROR_KEYS: Record<string, MessageKey> = {
+  ops_call_rejected: 'ops.err.rejected',
+  decision_deferred: 'ops.err.deferred',
+  ops_call_expired: 'ops.err.callExpired',
+  ops_not_allowed: 'ops.err.notAllowed',
+  app_busy: 'ops.err.busy',
+  app_call_in_progress: 'ops.err.inProgress',
+  app_rate_limited: 'ops.err.rateLimited',
+  app_unavailable: 'ops.err.unavailable',
+  ops_policy_stale: 'ops.err.policyStale',
+  ops_policy_invalid: 'ops.err.policyInvalid',
+  ops_policy_forbidden: 'ops.err.policyForbidden',
+  ops_pending_limit: 'ops.err.pendingLimit',
+  ops_permission_denied: 'ops.err.permissionDenied',
+  ops_upstream_rejected: 'ops.err.upstreamRejected',
+  ops_outcome_unknown: 'ops.err.outcomeUnknown',
+  ops_needs_presence: 'ops.err.needsPresence',
+  ops_needs_you: 'ops.err.needsPresence',
+  mcp_vault_unreachable: 'ops.err.vaultUnreachable',
+  mcp_credential_gone: 'ops.err.credentialGone',
+  server_quote_expired: 'ops.err.quoteExpired',
+  server_insufficient_balance: 'ops.err.insufficientBalance',
+  server_sold_out: 'ops.err.soldOut',
+  server_quota_exceeded: 'ops.err.quotaExceeded',
+}
+/** 给人看的错误：宿主与工具只回错误码，话由这里按码查，认不得的码说一句通用的。 */
+export function errorText(error: unknown): string {
+  const key = error instanceof KiteAppError ? ERROR_KEYS[error.code] : undefined
+  return t(key ?? 'ops.err.generic', vaultParams())
+}
+/** 工具自己报了错（isError）：按结果里的码抛成与宿主错误一样的形状。 */
+export function failure(result: ToolResult): KiteAppError {
+  const text = result.content?.find((part) => part.type === 'text')?.text
+  let code = 'mcp_tool_failed'
+  const data = result.structuredContent ?? (() => { try { return text ? JSON.parse(text) : undefined } catch { return undefined } })()
+  const found = (data as { code?: unknown } | undefined)?.code
+  if (typeof found === 'string') code = found
+  return new KiteAppError(text ?? 'tool failed', code, -32008, data)
+}
+
+/** 发给宿主的参数必须是纯数据：界面状态是响应式代理，直接 postMessage 会克隆失败。 */
+export const plain = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T))
+const clean = <T extends Record<string, unknown>>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== '')) as T
+
+export function useOps(app: KiteApp) {
+  const conns = ref<OpsConnection[]>([])
+  const catalog = ref<OpsCatalogEntry[]>([])
+  const phase = ref<'loading' | 'ready' | 'failed'>('loading')
+  const plugins = ref<PluginView[]>([])
+  const busy = ref('')
+
+  const call = <T>(name: string, args: Record<string, unknown> = {}) => app.callJSON<T>(name, clean(args))
+  const entryOf = (c: OpsConnection) => catalog.value.find((e) => e.id === c.catalogId)
+  const provides = (c: OpsConnection, k: OpsProvide) => !!entryOf(c)?.provides.includes(k)
+  // 左栏只列提供了标准信息（费用 / 资源 / 操作记录）的服务。
+  const shown = computed(() => conns.value.filter((c) => (['billing', 'resources', 'activity'] as OpsProvide[]).some((k) => provides(c, k))))
+  const notConnected = computed(() => catalog.value.filter((e) => !conns.value.some((c) => c.catalogId === e.id)))
+
+  const sel = ref('all')
+  const cur = computed(() => shown.value.find((c) => c.serviceId === sel.value))
+  const attention = computed(() => shown.value.filter((c) => c.health !== 'ok'))
+  const unbilled = computed(() => shown.value.filter((c) => provides(c, 'billing') && c.billing?.status !== 'ok').map((c) => c.name))
+  const totals = computed(() => {
+    const m = new Map<string, number>()
+    for (const c of shown.value) if (c.billing?.status === 'ok' && c.billing.monthToDate) m.set(c.billing.monthToDate.currency, (m.get(c.billing.monthToDate.currency) ?? 0) + c.billing.monthToDate.amountMinor)
+    return [...m].map(([currency, amountMinor]) => opsMoney({ currency, amountMinor }))
+  })
+  const healthName = (c: OpsConnection) => t(HEALTH_KEY[c.health])
+  const attentionText = computed(() => opsList(attention.value.map((c) => t('ops.sum.item', { name: c.name, health: locale.value === 'en' ? healthName(c).toLowerCase() : healthName(c) }))))
+
+  // ── 插件：这一家的来源与「连接卡片」 ──
+  const pluginOf = (c: OpsConnection) => plugins.value.find((p) => p.serviceId === c.serviceId)
+  const curPlugin = computed(() => {
+    const p = cur.value && pluginOf(cur.value)
+    return p && p.cards.some((k) => k.position === 'ops_connection') ? p : undefined
+  })
+  /** 第三方 / 本机 / 自建来源的插件：资源行没有操作按钮，只说明由谁提供。读不到来源时按「没有可发的操作」处理。 */
+  const thirdParty = (c: OpsConnection | undefined, row: OpsResource) => {
+    const source = c && pluginOf(c)?.source
+    return !row.actionCalls?.length && source !== 'official' && source !== 'builtin'
+  }
+  async function loadPlugins() {
+    try { plugins.value = (await call<{ plugins?: PluginView[] }>('kite_list_plugins')).plugins ?? [] } catch { plugins.value = [] }
+  }
+
+  // ── 下半：资源 / 操作记录 ──
+  const tab = ref<Tab>('resources')
+  const kindFilter = ref('')
+  const memberFilter = ref('')
+  const resRows = ref<OpsResource[]>([])
+  const resNext = ref('')
+  const resTotal = ref(0)
+  const resKinds = ref<OpsKindCount[]>([])
+  const resStatus = ref<OpsResources['status']>()
+  const kindsSeen = ref<string[]>([])
+  const calls = ref<OpsCallView[]>([])
+  const callsNext = ref('')
+  const loadingMore = ref(false)
+  const tableFailed = ref(false)
+  const isTeam = computed(() => shown.value.some((c) => c.scope !== 'user'))
+  const members = computed(() => [...new Set(calls.value.filter((a) => a.who.kind === 'member').map((a) => a.who.name))])
+  const kindLabel = (k: string) => (['server', 'disk', 'snapshot', 'ip', 'security_group', 'domain', 'dns_record', 'mail_domain', 'runner'].includes(k) ? t(`ops.kind.${k}` as MessageKey) : k)
+  const resourceTotal = (r: OpsResources | undefined) => (r?.kinds?.some((kind) => kind.status === 'unreachable') ? '—' : r?.total ?? 0)
+  const resourceCounts = computed(() => resKinds.value.map((item) => {
+    if (item.status === 'not_activated') return t('ops.res.snapshotNotActivated')
+    const kind = kindLabel(item.kind)
+    return item.status === 'unreachable' ? t('ops.res.kindUnavailable', { kind }) : t('ops.res.kindCount', { kind, n: item.count ?? 0 })
+  }).join(' · '))
+  const showResources = computed(() => tab.value === 'resources' && sel.value !== 'all' && !!cur.value)
+  const hasMore = computed(() => (showResources.value ? !!resNext.value : !!callsNext.value))
+  const rowCount = computed(() => (showResources.value ? resTotal.value || resRows.value.length : calls.value.length))
+
+  function seedResources(c: OpsConnection | undefined) {
+    resRows.value = c?.resources?.rows ?? []
+    resNext.value = c?.resources?.next ?? ''
+    resTotal.value = c?.resources?.total ?? 0
+    resKinds.value = c?.resources?.kinds ?? []
+    resStatus.value = c?.resources?.status
+    kindsSeen.value = [...new Set([...resRows.value.map((r) => r.kind), ...resKinds.value.filter((k) => (k.count ?? 0) > 0).map((k) => k.kind)])]
+  }
+  let tableSeq = 0
+  async function refreshTable(reset = true) {
+    const mine = ++tableSeq
+    tableFailed.value = false
+    try {
+      if (showResources.value && cur.value) {
+        const page = await call<OpsResources>('kite_list_ops_resources', { serviceId: cur.value.serviceId, kind: kindFilter.value, cursor: reset ? '' : resNext.value })
+        if (mine !== tableSeq) return
+        resRows.value = reset ? page.rows : [...resRows.value, ...page.rows]
+        resNext.value = page.next ?? ''
+        resTotal.value = page.total
+        if (reset) resKinds.value = page.kinds ?? []
+        resStatus.value = page.status
+      } else {
+        const page = await call<OpsCallsPage>('kite_list_ops_calls', { serviceId: sel.value === 'all' ? '' : sel.value, member: memberFilter.value, cursor: reset ? '' : callsNext.value })
+        if (mine !== tableSeq) return
+        calls.value = reset ? page.calls : [...calls.value, ...page.calls]
+        callsNext.value = page.next ?? ''
+      }
+    } catch {
+      if (mine === tableSeq) tableFailed.value = true
+    }
+  }
+  async function more() {
+    if (loadingMore.value || !hasMore.value) return
+    loadingMore.value = true
+    await refreshTable(false)
+    loadingMore.value = false
+  }
+  function choose(id: string, remember = true) {
+    sel.value = id
+    kindFilter.value = ''
+    memberFilter.value = ''
+    const c = shown.value.find((x) => x.serviceId === id)
+    tab.value = c && provides(c, 'resources') ? 'resources' : 'activity'
+    seedResources(c)
+    tableFailed.value = false
+    if (tab.value === 'activity') void refreshTable()
+    if (remember) void app.saveState({ service: id }).catch(() => {})
+  }
+  function pickTab(next: Tab) {
+    tab.value = next
+    if (next === 'activity') void refreshTable()
+  }
+  function pickKind(k: string) {
+    kindFilter.value = k
+    void refreshTable()
+  }
+  watch(memberFilter, () => void refreshTable())
+  watch(shown, (list) => {
+    if (sel.value !== 'all' && !list.some((c) => c.serviceId === sel.value)) sel.value = 'all'
+  })
+
+  // ── 概况 ──
+  async function load(refresh = false, connectedCatalog?: string) {
+    try {
+      const view = await call<OpsOverview>('kite_get_ops_overview', { includeCatalog: true, refresh: refresh || undefined })
+      conns.value = view.connections ?? []
+      catalog.value = view.catalog ?? catalog.value
+      phase.value = 'ready'
+      if (showResources.value) { if (!kindFilter.value) seedResources(cur.value) } else void refreshTable()
+      if (connectedCatalog && conns.value.some((c) => c.catalogId === connectedCatalog && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied'))) {
+        toast(t('ops.line.boundResourcesUnavailable'))
+      }
+    } catch {
+      if (phase.value !== 'ready') phase.value = 'failed'
+    }
+  }
+
+  // ── 宿主界面 ──
+  async function hostOpen(target: HostTarget, params?: Record<string, unknown>): Promise<boolean> {
+    try {
+      return (await app.hostOpen(target, params ? clean(params) : undefined)).changed
+    } catch (e) {
+      toast(errorText(e), { tone: 'bad' })
+      return false
+    }
+  }
+  /** 添加服务 / 连接 / 换凭据：宿主弹框走完后有改动就重读。 */
+  async function connect(params: { catalogId?: string; replaceServiceId?: string; card?: string } = {}) {
+    if (!(await hostOpen('ops.connect', params))) return
+    await load(true, params.catalogId ?? conns.value.find((c) => c.serviceId === params.replaceServiceId)?.catalogId)
+    if (params.card) toast(t('ops.add.toast.askerTold'))
+  }
+  /** 去插件设置；focus=egress 时直接打开它的「从哪里访问」。 */
+  async function settings(c: OpsConnection, focus?: 'egress') {
+    const plugin = pluginOf(c)
+    if (!plugin) { toast(t('ops.err.noPlugin'), { tone: 'bad' }); return }
+    await hostOpen('plugin', { installId: plugin.installId, ...(focus ? { focus } : {}) })
+  }
+  const changeCredential = (c: OpsConnection) => (c.scope === 'user' ? connect({ replaceServiceId: c.serviceId }) : settings(c))
+
+  async function testConnection(c: OpsConnection, quiet = false) {
+    try {
+      const view = await call<OpsConnection>('kite_test_ops_connection', { serviceId: c.serviceId })
+      conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? { ...x, ...view, healthCode: view.healthCode, expiresAt: view.expiresAt, egress: view.egress } : x))
+      if (!quiet) toast(view.health === 'ok' ? t('ops.test.ok', { name: c.name }) : t('ops.test.still', { name: c.name }))
+    } catch (e) {
+      if (!quiet) toast(errorText(e), { tone: 'bad' })
+    }
+  }
+  async function retryResources(c: OpsConnection) {
+    if (busy.value) return
+    busy.value = 'retry'
+    try {
+      const page = await call<OpsResources>('kite_list_ops_resources', { serviceId: c.serviceId })
+      if (cur.value?.serviceId !== c.serviceId) return
+      if (page.status !== 'ok') {
+        toast(t(page.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), { tone: 'bad' })
+        return
+      }
+      const billingDenied = c.billing?.status === 'permission_denied'
+      const next: OpsConnection = { ...c, resources: page, health: billingDenied ? 'partial' : 'ok', healthCode: billingDenied ? 'ops_permission_denied' : undefined }
+      conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? next : x))
+      if (!kindFilter.value) seedResources(next)
+    } catch (e) {
+      toast(errorText(e), { tone: 'bad' })
+    } finally {
+      busy.value = ''
+    }
+  }
+
+  // 健康说明占「账号信息」那一行原位：正常时是账号信息，有问题时换成问题与处理入口。
+  const days = (iso?: string) => (iso ? Math.max(0, Math.ceil((Date.parse(iso) - Date.now()) / 86400000)) : 0)
+  const needsYouLine: Record<string, MessageKey> = {
+    sync: 'ops.line.needsYou.sync', escrow: 'ops.line.needsYou.escrow', approval: 'ops.line.needsYou.approval',
+    aiAccess: 'ops.line.needsYou.aiAccess', connect: 'ops.line.needsYou.connect', '': 'ops.line.needsYou',
+  }
+  const healthLine = computed(() => {
+    const c = cur.value
+    if (!c || c.health === 'ok') return null
+    if (c.health === 'partial' && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied')) {
+      return { msg: t(c.resources.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), action: t('ops.line.retry'), run: () => void retryResources(c) }
+    }
+    const name = c.name
+    const text: Record<string, [string, string, () => void]> = {
+      partial: [t('ops.line.partial'), t('ops.line.changeCredential'), () => void settings(c)],
+      credential_expiring: [t('ops.line.expiring', { n: days(c.expiresAt) }), t('ops.line.updateCredential'), () => void settings(c)],
+      balance_low: [t('ops.line.lowBalance', { amount: opsMoney(c.billing?.balance) }), '', () => {}],
+      auth_failed: [t('ops.line.authFailed'), t('ops.line.changeCredential'), () => void changeCredential(c)],
+      needs_binding: [t('ops.line.needsBinding', { name }), t('ops.line.chooseCredential'), () => void connect({ catalogId: c.catalogId })],
+      credentialUnusable: [t('ops.line.credentialUnusable', { name, ...vaultParams() }), t('ops.add.changeCredential'), () => void changeCredential(c)],
+      needsYou: [t(needsYouLine[opsNeedsYouReason(c.healthCode)], vaultParams()), t('ops.action.reconfirm'), () => void changeCredential(c)],
+      disabled: [t('ops.line.disabled'), t('ops.line.enable'), () => void settings(c)],
+      egressOffline: [t('ops.line.egressOffline', { name, machine: c.egress?.machineName ?? '' }), t('ops.line.useAnother'), () => void settings(c, 'egress')],
+      vaultUnreachable: [t('ops.line.vaultUnreachable', { name, ...vaultParams() }), t('ops.line.retry'), () => void testConnection(c)],
+      noResponse: [t('ops.line.noResponse', { name }), t('ops.line.retry'), () => void testConnection(c)],
+    }
+    const [msg, action, run] = text[opsConnectionIssue(c.health, c.healthCode)] ?? ['', '', () => {}]
+    return { msg, action, run }
+  })
+  const accountLine = (c: OpsConnection) => [c.account, c.scope === 'user' ? t('ops.scope.user') : t('ops.scope.team'), c.egress ? t('ops.via', { name: c.egress.machineName }) : t('ops.viaKite')].filter(Boolean).join(' · ')
+
+  // ── 权限：连好之后改「允许智能体做什么」 ──
+  const policyOpen = ref(false)
+  const policyBusy = ref(false)
+  async function savePolicy(c: OpsConnection, policy: OpsPolicy) {
+    if (policyBusy.value) return
+    policyBusy.value = true
+    try {
+      const reply = await call<{ status: string; policyAdjustment?: OpsPolicyAdjustment }>('kite_set_ops_policy', { serviceId: c.serviceId, policy: plain(policy) })
+      if (reply.status === 'succeeded') {
+        toast(t('ops.policy.saved', { name: c.name }))
+        // 服务端把某一档夹回「需确认」时附了说明：再用一条浮层告诉用户。
+        if (reply.policyAdjustment) toast(lt(reply.policyAdjustment.message))
+      } else {
+        toast(t('ops.policy.pending'))
+      }
+      policyOpen.value = false
+      await load()
+    } catch (e) {
+      toast(errorText(e), { tone: 'bad' })
+    } finally {
+      policyBusy.value = false
+    }
+  }
+
+  // ── 行上的动作 ──
+  async function runAction(row: OpsResource, a: OpsResourceActionCall) {
+    if (busy.value) return
+    busy.value = `${row.id}/${a.action}`
+    try {
+      const result = await app.callTool(a.tool, plain(a.arguments))
+      if (result.isError) throw failure(result)
+      toast(t('ops.act.sent', { act: a.label, name: row.name }))
+      await load(true)
+      if (showResources.value) await refreshTable()
+    } catch (e) {
+      toast(errorText(e), { tone: 'bad' })
+    } finally {
+      busy.value = ''
+    }
+  }
+  const terminalTarget = (row: OpsResource) => {
+    const terminal = row.terminal
+    return terminal?.serverId ? { serverId: terminal.serverId, name: terminal.name || row.name, kind: terminal.kind ?? 'ssh' } : undefined
+  }
+  const canTerminal = (row: OpsResource) => (row.terminal?.state === 'ready' && !!row.terminal.serverId) || (row.terminal?.state === 'not_joined' && !!row.terminal.joinable)
+  async function openTerminal(row: OpsResource) {
+    const target = terminalTarget(row)
+    if (row.terminal?.state === 'ready' && target) {
+      await hostOpen('server.terminal', target)
+    } else if (row.terminal?.state === 'not_joined' && row.terminal.joinable) {
+      if (await hostOpen('server.join', { serverId: row.terminal.serverId, name: row.name, address: row.terminal.address })) await load(true)
+    }
+  }
+  const canOpenDevice = (row: OpsResource) => row.actions.includes('open_device') && !!row.deviceId
+  const openDevice = (row: OpsResource) => hostOpen('device', { machineId: row.deviceId })
+  const canRelease = (row: OpsResource) => row.actions.includes('release') && !!row.deviceId
+  async function release(row: OpsResource) {
+    if (await hostOpen('server.release', { serverId: row.deviceId, name: row.name })) await load(true)
+  }
+  // 终端会话数：宿主随上下文给每台服务器开着几个会话（只有自带应用拿得到）
+  const terminals = ref<Record<string, number>>({})
+  const readTerminals = (ctx: { [key: string]: unknown }) => { terminals.value = (ctx['com.lumenlan.kite/terminals'] as Record<string, number> | undefined) ?? {} }
+  const terminalCount = (row: OpsResource) => (row.terminal?.serverId ? terminals.value[row.terminal.serverId] ?? 0 : 0)
+  const terminalLabel = (row: OpsResource) => {
+    if (row.terminal?.state !== 'ready') return t('terminal.join')
+    const n = terminalCount(row)
+    return n ? t(n === 1 ? 'terminal.sessions.one' : 'terminal.sessions', { n }) : t('terminal.label')
+  }
+  // 打不开终端的原因：一条浮在页面上的提示（不占位），几秒后自己消失
+  const tip = ref('')
+  let tipTimer: ReturnType<typeof setTimeout> | undefined
+  function showTip(message: string) {
+    tip.value = message
+    clearTimeout(tipTimer)
+    tipTimer = setTimeout(() => { tip.value = '' }, 5000)
+  }
+  function linkUnavailable(row: OpsResource | undefined) {
+    const terminal = row?.terminal
+    const reasons: Record<string, MessageKey> = {
+      not_joined: terminal?.joinable ? 'terminal.notJoined.joinable' : 'terminal.notJoined',
+      joining: 'terminal.joining',
+      needs_fix: terminal?.kind === 'host' ? 'terminal.noHostAccess' : 'terminal.needsFix',
+      stopped: 'terminal.stopped',
+    }
+    showTip(t(reasons[terminal?.state ?? ''] ?? 'terminal.linkFailed'))
+  }
+
+  // ── 地址承接：读一次、先从地址里抹掉，再做事 ──
+  let pending: { path: string; query: Query } | null = null
+  const INTAKE = ['service', 'tab', 'connect', 'card', 'terminal', 'server']
+  async function take() {
+    const route = pending
+    if (!route || phase.value !== 'ready') return
+    pending = null
+    const q = route.query
+    if (!INTAKE.some((k) => q[k])) return
+    const rest = Object.fromEntries(Object.entries(q).filter(([k]) => !INTAKE.includes(k)))
+    void app.navigate({ path: route.path, query: rest, replace: true }).catch(() => {})
+    if (q.service && shown.value.some((c) => c.serviceId === q.service)) choose(q.service)
+    if (q.tab === 'calls') pickTab('activity')
+    else if (q.tab === 'resources' && cur.value && provides(cur.value, 'resources')) pickTab('resources')
+    if (q.connect) await routeConnect(q.connect, q.card ?? '')
+    if (q.terminal === 'open' && q.server) await terminalLink(q.server)
+  }
+  // 从「等你决定」里的「去连接」卡过来：这家还没有连接 → 开连接弹框；已有但没连好 → 换原连接的凭据；已连好 → 说一句并试连一次。
+  async function routeConnect(catalogId: string, card: string) {
+    const mine = conns.value.find((c) => c.catalogId === catalogId && c.scope === 'user')
+    if (!mine) await connect({ catalogId, card })
+    else if (mine.health !== 'ok') await connect({ catalogId, replaceServiceId: mine.serviceId, card })
+    else {
+      toast(t('ops.toast.alreadyConnected', { name: mine.name }))
+      void testConnection(mine, true)
+    }
+  }
+  async function terminalLink(serverId: string) {
+    const find = (rows: OpsResource[] | undefined) => rows?.find((r) => r.terminal?.serverId === serverId)
+    let row = find(resRows.value)
+    if (!row) {
+      const c = shown.value.find((x) => find(x.resources?.rows))
+      if (c) {
+        choose(c.serviceId)
+        row = find(c.resources?.rows)
+      }
+    }
+    if (row?.terminal?.state === 'ready' && terminalTarget(row)) await openTerminal(row)
+    else linkUnavailable(row)
+  }
+
+  async function start() {
+    const init = await app.ready.catch(() => undefined)
+    if (!init) { phase.value = 'failed'; return }
+    setLocale(app.locale)
+    readTerminals(app.hostContext)
+    app.onHostContext((ctx) => { setLocale(ctx.locale); readTerminals(ctx) })
+    app.onRoute((route) => { pending = route; void take() })
+    pending = app.route
+    void loadPlugins()
+    await load()
+    const remembered = (init.viewState as { service?: string } | null)?.service
+    if (remembered && shown.value.some((c) => c.serviceId === remembered)) choose(remembered, false)
+    await take()
+  }
+
+  return reactive({
+    conns, catalog, phase, busy, shown, notConnected, sel, cur, attention, unbilled, totals, healthName, attentionText,
+    curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, resRows, resKinds, resStatus, kindsSeen, calls, loadingMore, tableFailed,
+    isTeam, members, kindLabel, resourceTotal, resourceCounts, showResources, hasMore, rowCount,
+    healthLine, accountLine, policyOpen, policyBusy,
+    start, load, choose, pickTab, pickKind, refreshTable, more, connect, settings, runAction, canTerminal, openTerminal, canOpenDevice, openDevice, canRelease, release, savePolicy,
+    terminalCount, terminalLabel, tip,
+  })
+}
+
+export type Ops = ReturnType<typeof useOps>
+export const OPS_KEY: InjectionKey<Ops> = Symbol('ops')
+export function useOpsState(): Ops {
+  const ops = inject(OPS_KEY)
+  if (!ops) throw new Error('ops state missing')
+  return ops
+}

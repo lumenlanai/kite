@@ -7,6 +7,7 @@ import { createKiteApp, kiteRouterOf, type AuthProvider } from '@lumenlanai/kite
 import { SURFACE, settingsTabVisible, surfaceVisible } from '@lumenlanai/kite-web/surface'
 import { soloPlugin } from './plugin'
 import { targetStatusLabel } from '../../views/actionCenter/labels'
+import { useAppsStore } from '../../stores/apps'
 import { useAuthStore } from '../../stores/auth'
 import { useConsentStore } from '../../stores/consent'
 import { useNotifyStore, visibleTabs } from '../../stores/notify'
@@ -32,7 +33,7 @@ it('个人版：核心页面加一张设备页与初始化页，登录页是自�
   // 自带的管理员登录：初始化页公开、不带控制台外壳；登录页换成个人版那一页，演示时也不带外壳。
   const login = router.getRoutes().find((r) => r.name === 'login')
   expect([router.resolve('/setup').name, router.resolve('/setup').meta, login?.components?.default === soloPlugin.routeComponents?.login, login?.meta.gate]).toEqual(['solo-setup', { gate: true, public: true }, true, true])
-  expect(names.filter(Boolean).sort()).toEqual(['actions', 'agent-access', 'agent-auth', 'audit', 'authz', 'automations', 'callback', 'debug', 'debug-unavailable', 'devices', 'home', 'invite', 'knowledge', 'login', 'machine-files', 'mcp-oauth-callback', 'ops', 'solo-setup', 'trust'])
+  expect(names.filter(Boolean).sort()).toEqual(['actions', 'agent-access', 'agent-auth', 'app', 'audit', 'authz', 'automations', 'callback', 'debug', 'debug-unavailable', 'devices', 'home', 'invite', 'knowledge', 'login', 'machine-files', 'mcp-oauth-callback', 'solo-setup', 'trust'])
 
   expect([SURFACE.platformAnnouncements, SURFACE.notifyAuthority, SURFACE.notifyCategory, SURFACE.agentAccessEco].map(surfaceVisible)).toEqual([false, false, false, false])
   expect(visibleTabs()).toEqual(['session', 'system', 'share', 'security'])
@@ -43,6 +44,16 @@ it('个人版：核心页面加一张设备页与初始化页，登录页是自�
   const top = mount(Topbar, { global: { plugins: [router] } })
   expect(top.findAll('nav.nav-tabs > a').map((a) => a.attributes('data-testid'))).toEqual(['nav-actions', 'nav-automations', 'nav-debug', 'nav-knowledge', 'nav-devices', 'nav-authz'])
   top.unmount()
+  // 装了应用：排在核心各页之后，第一个应用格带分隔线；偏好里不显示的不出现、停用的不出现
+  const view = (name: string, state = 'active') => ({ installId: `ad_${name}`, name, kind: 'package', state, displayName: { zh: name, en: name }, source: 'builtin', app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: `/apps/${name}` } }) as never
+  useAppsStore().setPlugins([view('ops'), view('cal'), view('old', 'disabled')])
+  useUiModeStore().appNav = { order: ['cal', 'ops'], hidden: [], home: '' }
+  const withApps = mount(Topbar, { global: { plugins: [router] } })
+  expect(withApps.findAll('nav.nav-tabs > a').map((a) => a.attributes('data-testid'))).toEqual(['nav-actions', 'nav-automations', 'nav-debug', 'nav-knowledge', 'nav-devices', 'nav-authz', 'nav-app-cal', 'nav-app-ops'])
+  expect(withApps.findAll('nav.nav-tabs > a.nav-app-first').map((a) => a.attributes('data-testid'))).toEqual(['nav-app-cal'])
+  withApps.unmount()
+  useAppsStore().setPlugins([])
+  useUiModeStore().appNav = null
 
   useAuthStore().user = { id: 'me', nickname: 'Me' } as never
   const consent = useConsentStore()

@@ -5,6 +5,8 @@
 // 「已下载」：需要你处理的单列一节在最上，其余按形态分节（插件 / 自建 · 服务 / 自建 · 说明），节可折叠，每项带「更多」菜单。
 // 读取中、读不到、没有结果都替换那一节自己的内容；提示一律浮层，不往文档流里插条幅；节头不吸顶。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { useSettingsUiStore } from '../../stores/settingsUi'
 import { lt } from '../../util/opsFormat'
 import type { PluginListing, PluginView } from '../../api/plugins'
 import PopupMenu, { type PopupMenuItem } from '../PopupMenu.vue'
@@ -54,6 +56,9 @@ const rowItems = computed<PopupMenuItem[]>(() => {
   return pluginMenu(p, (a) => { rowMenu.value = null; emit('act', m.id, a) }, true)
 })
 const noop = () => {}
+const router = useRouter()
+const ui = useSettingsUiStore()
+function openApp(x: PluginView) { if (x.app) { ui.close(); void router.push(x.app.opens) } }
 function openRow(id: string, e: MouseEvent) { rowMenu.value = rowMenu.value?.id === id ? null : { id, el: e.currentTarget as HTMLElement } }
 
 // ── 「已下载」节的折叠：空的自建节默认收起，其余默认展开；记在本次页面里 ──
@@ -65,7 +70,7 @@ const searching = computed(() => !!query.value.trim())
 const installedSecs = computed(() => {
   const hit = new Map(props.groups.map((g) => [g.key, g.items]))
   return props.placed
-    .filter((g) => (searching.value ? hit.has(g.key) : g.key !== 'need' || g.items.length))
+    .filter((g) => (searching.value ? hit.has(g.key) : (g.key !== 'need' && g.key !== 'app') || g.items.length))
     .map((g) => ({ key: g.key, items: searching.value ? hit.get(g.key)! : [...g.items].sort((a, b) => (a.state === 'disabled' ? 1 : 0) - (b.state === 'disabled' ? 1 : 0)), total: g.items.length }))
 })
 const nothingInstalled = computed(() => props.placed.every((g) => !g.items.length))
@@ -153,7 +158,7 @@ function toFind() {
               <div class="pvo-grid" role="list">
                 <div v-for="x in c.results.items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
                   <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
-                  <span class="pvo-txt"><b>{{ lt(x.displayName) }}</b><span>{{ x.description }}</span></span>
+                  <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ x.description }}</span></span>
                   <span v-if="x.installId" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
                   <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
                 </div>
@@ -176,7 +181,7 @@ function toFind() {
                 <div class="pvo-grid" role="list">
                   <div v-for="x in c.sections[k].items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
                     <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
-                    <span class="pvo-txt"><b>{{ lt(x.displayName) }}</b><span>{{ x.description }}</span></span>
+                    <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ x.description }}</span></span>
                     <span v-if="x.installId" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
                     <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
                   </div>
@@ -217,7 +222,8 @@ function toFind() {
                   :data-testid="`plugins-row-${x.installId}`" :title="pname(x)" @click="emit('pick', x.installId)" @keydown.enter.self="emit('pick', x.installId)"
                 >
                   <PluginTile :name="pname(x)" :kind="x.kind" :icon-sha256="x.iconSha256" />
-                  <span class="pvo-txt"><b>{{ pname(x) }}</b><span class="pvo-sub">{{ subOf(x) }}</span></span>
+                  <span class="pvo-txt"><b>{{ pname(x) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span class="pvo-sub">{{ subOf(x) }}</span></span>
+                  <button v-if="x.app && x.state !== 'disabled'" type="button" class="wb-btn" :data-testid="`plugins-row-open-${x.installId}`" @click.stop="openApp(x)">{{ pt('apps.open') }}</button>
                   <button
                     v-if="pluginMenu(x, noop, true).length" type="button" class="pvo-kebab" aria-haspopup="menu" :aria-expanded="rowMenu?.id === x.installId" :aria-label="pt('plugins.act.more')"
                     :data-testid="`plugins-row-more-${x.installId}`" @click.stop="openRow(x.installId, $event)"
@@ -270,6 +276,7 @@ function toFind() {
 .pvo-txt b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pvo-txt > span { color: var(--ink-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pvo-item .wb-btn { flex: none; min-width: 64px; justify-content: center; }
+.pvo-app { margin-left: 6px; padding: 0 6px; border: 1px solid var(--azure-soft); border-radius: 5px; color: var(--azure-ink); font-size: 11px; font-style: normal; font-weight: 500; vertical-align: 1px; }
 .pvo-mark { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
 .pvo-mark .wb-ico { width: 12px; height: 12px; }
 .pvo-url { font-family: var(--mono, ui-monospace, monospace); }

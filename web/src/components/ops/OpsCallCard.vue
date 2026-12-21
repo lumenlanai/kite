@@ -39,6 +39,7 @@ const asker = computed(() => {
   if (w.kind === 'kite') return t('decision.ops.fromKite')
   if (w.kind === 'member') return t('decision.ops.fromMember', { name: w.name, service: c.value.serviceName })
   if (w.kind === 'me') return t('decision.ops.fromMe')
+  if (w.kind === 'app') return t('decision.ops.fromApp', { app: w.appName || w.name })
   if (w.kind === 'automation') return deleted.value ? ab('automations.decide.deleted') : ab('automations.decide.from', { name: w.name, time: w.runAt ? botAt(w.runAt, locale.value) : '' })
   return w.actionName ? `${w.name} · ${w.actionName}` : w.name
 })

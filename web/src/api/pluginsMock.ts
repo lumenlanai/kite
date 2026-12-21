@@ -25,7 +25,30 @@ const pkg = (o: Partial<PluginView> & Pick<PluginView, 'installId' | 'name' | 'd
   kind: 'package', scope: 'user', state: 'active', credentialState: 'ready', runOn: { kind: 'remote' }, editable: true,
   permissions: { tools: [], hosts: [], runOptions: ['remote', 'cloud', 'machine'] }, cards: [], ...o,
 })
+// 示例里的两个应用只在地址带 apps=1 时出现（如 /apps/ops?mock=1&apps=1），免得别的页面的示例列表变长。
+const withApps = () => typeof location !== 'undefined' && /[?&]apps=1(&|$)/.test(location.search)
+const appSeed = (): PluginView[] => [
+  // 运维是自带应用（界面调用核心的运维工具与各家运维插件的工具）；发版日历是第三方应用。
+  pkg({
+    installId: 'ad_ops', name: 'ops', displayName: L('运维', 'Ops'), description: L('各家云与服务的费用、资源与操作记录，在一页里看', 'Costs, resources and activity across your cloud services, on one page'),
+    category: 'ops', source: 'builtin', publisher: 'lumenlan', version: '1.0.0', runOn: { kind: 'remote' }, credentialState: 'none', policy: policy(),
+    app: { views: [{ name: 'main', title: L('主界面', 'Main') }], entry: 'main', navDefault: 'shown', uses: ['kite:*', 'category:ops'], opens: '/apps/ops' },
+    permissions: {
+      tools: [
+        tool('kite_get_ops_overview', '查看各家服务的概况与费用', 'View service overview and costs', 'read'), tool('kite_list_ops_resources', '查看资源', 'View resources', 'read'),
+        tool('kite_list_ops_calls', '查看操作记录', 'View activity', 'read'), tool('kite_set_ops_policy', '调整智能体能做什么', 'Change what agents may do', 'write'),
+      ], hosts: [], runOptions: ['remote'],
+    },
+  }),
+  pkg({
+    installId: 'ad_relcal', name: 'release-calendar', displayName: L('发版日历', 'Release calendar'), description: L('把各条发布线的发版安排排在一张日历上', 'Release plans across release lines, on one calendar'),
+    category: 'other', source: 'third_party', publisher: 'github.com/acme-tools', version: '0.2.0', runOn: { kind: 'machine', machineId: 'mc_ws', machineName: '工作站' }, credentialState: 'none', policy: policy(),
+    app: { views: [{ name: 'main', title: L('主界面', 'Main') }], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/release-calendar' },
+    permissions: { tools: [tool('list_entries', '查看发版安排', 'View release plans', 'read'), tool('add_entry', '添加发版安排', 'Add a release plan', 'write'), tool('delete_entry', '删除发版安排', 'Delete a release plan', 'delete')], hosts: [], runOptions: ['machine'] },
+  }),
+]
 const seed = (): PluginView[] => [
+  ...(withApps() ? appSeed() : []),
   pkg({
     installId: 'ad_postmark', serviceId: 'svc_cloud_b', name: 'postmark', displayName: L('Postmark'), description: L('发信域名与发信账号', 'Sending domains and account'),
     category: 'ops', source: 'official', publisher: 'lumenlan', version: '1.1.0', runOn: { kind: 'cloud' }, iconSha256: 'sample-a',
@@ -146,6 +169,7 @@ const seed = (): PluginView[] => [
 const listing = (name: string, zh: string, en: string, dzh: string, _den: string, category: 'ops' | 'product' | 'other', version: string, extra: Partial<PluginListing> = {}): PluginListing =>
   ({ name, displayName: L(zh, en), description: dzh, category, source: 'official', version, ...extra })
 const catalogSeed = (): PluginListing[] => [
+  ...(withApps() ? [listing('ops', '运维', 'Ops', '各家云与服务的费用、资源与操作记录，在一页里看', 'Costs, resources and activity across your cloud services', 'ops', '1.0.0', { source: 'builtin', app: true })] : []),
   listing('cloudflare', 'Cloudflare', 'Cloudflare', '网站、域名解析与用量费用', 'Sites, DNS and usage costs', 'ops', '1.0.0'),
   listing('github', 'GitHub', 'GitHub', '仓库、议题与自托管执行器', 'Repos, issues and self-hosted runners', 'other', '1.2.0'),
   listing('postmark', 'Postmark', 'Postmark', '发信域名与发信账号', 'Sending domains and account', 'ops', '1.1.0', { iconSha256: 'sample-a' }),

@@ -139,6 +139,31 @@ jobs:
           echo "directory=$output_dir" >> "$GITHUB_OUTPUT"
           echo "sums_sha256=$(sha256sum "$output_dir/SHA256SUMS" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
+      - name: Pack the app UI library
+        id: appui
+        shell: bash
+        run: |
+          # 样式库作为核心 Release 的附件发出，不发 npm。版本号跟核心版本；附件单独上传，不进 SHA256SUMS 与发布清单。
+          out=$(mktemp -d "$RUNNER_TEMP/kite-app-ui.XXXXXX")
+          src=$(mktemp -d "$RUNNER_TEMP/kite-app-ui-src.XXXXXX")
+          cp -R web/packages/kite-app-ui/. "$src"
+          version="${RELEASE_TAG#v}"
+          node -e 'const fs = require("fs"); const p = process.argv[1] + "/package.json"; const j = JSON.parse(fs.readFileSync(p, "utf8")); j.version = process.argv[2]; fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n")' "$src" "$version"
+          (cd "$src" && npm pack --pack-destination "$out" >/dev/null)
+          mv "$out"/lumenlanai-kite-app-ui-*.tgz "$out/kite-app-ui-$version.tgz"
+          echo "directory=$out" >> "$GITHUB_OUTPUT"
+
+      - name: Pack the Ops app plugin
+        id: opsapp
+        shell: bash
+        working-directory: web
+        run: |
+          # 运维应用随核心发出：包与未签名的 release.json 单独上传，不进 SHA256SUMS 与发布清单；签名与上架在发布环节另做。
+          out=$(mktemp -d "$RUNNER_TEMP/kite-ops-app.XXXXXX")
+          node scripts/build-ops-plugin.mjs --out "$out" --min-core "${RELEASE_TAG#v}"
+          mv "$out/release.json" "$out/ops-release.json"
+          echo "directory=$out" >> "$GITHUB_OUTPUT"
+
       - name: Upload assets to the draft release
         shell: bash
         env:
@@ -164,6 +189,20 @@ jobs:
             printf '::error::Could not look up the release: %s\n' "$draft"
             exit 1
           fi
+
+      - name: Upload the app UI library to the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPUI_DIR: ${{ steps.appui.outputs.directory }}
+        run: gh release upload --clobber -- "$RELEASE_TAG" "$APPUI_DIR"/kite-app-ui-*.tgz
+
+      - name: Upload the Ops app plugin to the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPSAPP_DIR: ${{ steps.opsapp.outputs.directory }}
+        run: gh release upload --clobber -- "$RELEASE_TAG" "$OPSAPP_DIR"/ops-*.zip "$OPSAPP_DIR/ops-release.json"
 
   sign:
     needs: [build, release-lines]

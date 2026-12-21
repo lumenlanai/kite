@@ -224,7 +224,7 @@ describe('运维调用卡', () => {
     const connect = mount(DecisionCard, { props: { decision: ops({ kind: 'connect', risk: 'write', catalogId: 'aliyun', preview: undefined, toolLabel: '连接 Aliyun' }) } })
     expect(connect.findAll('button').map((b) => b.text())).toEqual(['不用了', '去连接'])
     await connect.get('[data-testid="ops-call-connect"]').trigger('click')
-    expect(push).toHaveBeenCalledWith({ path: '/ops', query: { connect: 'aliyun', card: 'mx_1' } })
+    expect(push).toHaveBeenCalledWith({ path: '/apps/ops', query: { connect: 'aliyun', card: 'mx_1' } })
 
     locale.value = 'en'
     expect(mount(DecisionCard, { props: { decision: ops({}) } }).findAll('button').map((b) => b.text())).toEqual(['Decline', 'Approve and create'])

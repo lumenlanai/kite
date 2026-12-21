@@ -1,0 +1,256 @@
+// 应用客户端：握手、调用工具、地址、打开宿主界面、私有存储。
+// 默认经宿主交来的专属端口通信；测试或别的宿主可以传入自己的 HostLink。
+import { acceptHostPort, PortTransport } from './portTransport'
+import { KITE_APP_UI_VERSION, METHODS, PROTOCOL_VERSION, ROUTE_KEY, type JsonRpcMessage } from './protocol'
+
+export { KITE_APP_UI_VERSION }
+
+export interface HostLink {
+  request(method: string, params?: unknown): Promise<unknown>
+  notify(method: string, params?: unknown): void
+  onNotification(handler: (method: string, params: unknown) => void): void
+  close(): void
+}
+
+export interface KiteRoute {
+  path: string
+  query: Record<string, string>
+}
+
+export interface HostContext {
+  theme?: 'light' | 'dark'
+  locale?: string
+  timeZone?: string
+  styles?: { variables?: Record<string, string> }
+  viewState?: unknown
+  containerDimensions?: { width?: number; height?: number }
+  [key: string]: unknown
+}
+
+export interface HostInit {
+  hostInfo?: { name: string; version: string }
+  hostCapabilities?: Record<string, unknown>
+  hostContext: HostContext
+  viewState: unknown
+}
+
+export interface ToolResult {
+  content?: { type: string; text?: string }[]
+  structuredContent?: unknown
+  isError?: boolean
+}
+
+export interface ToolInfo {
+  name: string
+  description?: string
+  inputSchema?: unknown
+}
+
+export type HostTarget = 'plugin' | 'plugin.add' | 'ops.connect' | 'device' | 'server.terminal' | 'server.join' | 'server.release'
+
+/** 宿主回的错误：code 是错误码（如 ops_call_rejected），rpcCode 是 JSON-RPC 数字码。 */
+export class KiteAppError extends Error {
+  constructor(message: string, readonly code: string, readonly rpcCode: number, readonly data?: unknown) {
+    super(message)
+    this.name = 'KiteAppError'
+  }
+}
+
+function toError(error: NonNullable<JsonRpcMessage['error']>): KiteAppError {
+  const data = error.data as { code?: unknown } | undefined
+  return new KiteAppError(error.message, typeof data?.code === 'string' ? data.code : `rpc_${error.code}`, error.code, error.data)
+}
+
+/** 把宿主给的变量、主题、语言写到根元素；宿主换主题或语言时再调一次。 */
+export function applyHostContext(ctx: HostContext, root: HTMLElement = document.documentElement): void {
+  for (const [name, value] of Object.entries(ctx.styles?.variables ?? {})) {
+    if (name.startsWith('--') && typeof value === 'string') root.style.setProperty(name, value)
+  }
+  if (ctx.theme === 'light' || ctx.theme === 'dark') root.setAttribute('data-theme', ctx.theme)
+  if (typeof ctx.locale === 'string' && ctx.locale) root.setAttribute('lang', ctx.locale)
+}
+
+/** 握手后的端口通道：ui/initialize 经窗口发给父窗口，其余一切（含它的应答）只经宿主交来的端口。 */
+class PortLink implements HostLink {
+  private transport?: PortTransport
+  private nextId = 1
+  private readonly pending = new Map<number | string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
+  private readonly handlers: ((method: string, params: unknown) => void)[] = []
+  private readonly queue: JsonRpcMessage[] = []
+
+  constructor(private readonly parent: Window) {
+    void acceptHostPort(window, parent).then((port) => {
+      const transport = new PortTransport(port)
+      transport.onmessage = (message) => this.receive(message)
+      transport.onclose = () => this.failAll(new KiteAppError('closed', 'app_unavailable', -32005))
+      this.transport = transport
+      void transport.start()
+      for (const message of this.queue.splice(0)) void transport.send(message)
+    })
+  }
+
+  request(method: string, params?: unknown): Promise<unknown> {
+    const id = this.nextId++
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject })
+      this.post({ jsonrpc: '2.0', id, method, params }, method === METHODS.initialize)
+    })
+  }
+
+  notify(method: string, params?: unknown): void {
+    this.post({ jsonrpc: '2.0', method, params }, false)
+  }
+
+  onNotification(handler: (method: string, params: unknown) => void): void {
+    this.handlers.push(handler)
+  }
+
+  close(): void {
+    void this.transport?.close()
+  }
+
+  private post(message: JsonRpcMessage, viaWindow: boolean) {
+    if (this.transport) void this.transport.send(message)
+    else if (viaWindow) this.parent.postMessage(message, '*')
+    else this.queue.push(message)
+  }
+
+  private receive(message: JsonRpcMessage) {
+    if (message.id !== undefined && message.method === undefined) {
+      const waiter = this.pending.get(message.id)
+      if (!waiter) return
+      this.pending.delete(message.id)
+      if (message.error) waiter.reject(toError(message.error))
+      else waiter.resolve(message.result)
+      return
+    }
+    if (message.method === undefined) return
+    if (message.id !== undefined) {
+      this.post({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'method not found' } }, false)
+      return
+    }
+    for (const handler of this.handlers) handler(message.method, message.params)
+  }
+
+  private failAll(error: Error) {
+    for (const waiter of this.pending.values()) waiter.reject(error)
+    this.pending.clear()
+  }
+}
+
+/** 离开云鸢单独打开时的链接：只回主题，工具与宿主动作都不可用；界面照常显示。 */
+function standaloneLink(): HostLink {
+  const dark = typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches
+  return {
+    request: (method) => (method === METHODS.initialize
+      ? Promise.resolve({ hostContext: { theme: dark ? 'dark' : 'light', locale: navigator.language } })
+      : Promise.reject(new KiteAppError('standalone', 'app_unavailable', -32005))),
+    notify: () => {},
+    onNotification: () => {},
+    close: () => {},
+  }
+}
+
+export interface KiteApp {
+  /** 握手完成：宿主上下文与已存的界面状态。 */
+  readonly ready: Promise<HostInit>
+  readonly hostContext: HostContext
+  readonly route: KiteRoute
+  readonly locale: string
+  readonly theme: 'light' | 'dark'
+  callTool(name: string, args?: unknown): Promise<ToolResult>
+  /** 调工具并取出结构化结果（没有就解析第一段文本）；工具自己报错时抛 KiteAppError。 */
+  callJSON<T>(name: string, args?: unknown): Promise<T>
+  listTools(): Promise<ToolInfo[]>
+  navigate(to: { path: string; query?: Record<string, string>; replace?: boolean }): Promise<void>
+  onRoute(handler: (route: KiteRoute) => void): () => void
+  onHostContext(handler: (ctx: HostContext) => void): () => void
+  /** 打开宿主的界面；宿主弹框关上后返回，changed 为真表示里面改动了数据（应用据此重读）。 */
+  hostOpen(target: HostTarget, params?: Record<string, unknown>): Promise<{ changed: boolean }>
+  saveState(state: unknown): Promise<void>
+  openLink(url: string): Promise<void>
+  close(): void
+}
+
+const EMPTY_ROUTE: KiteRoute = { path: '/', query: {} }
+
+/** 创建客户端并立即握手。不传 link 时：在云鸢里走端口通道，单独打开时走离线预览。 */
+export function createKiteApp(link?: HostLink, appInfo: { name: string; version: string } = { name: 'app', version: '0' }): KiteApp {
+  document.documentElement.setAttribute('data-kite-ui', KITE_APP_UI_VERSION)
+  const host = link ?? (window.parent !== window ? new PortLink(window.parent) : standaloneLink())
+  let ctx: HostContext = {}
+  let route: KiteRoute = EMPTY_ROUTE
+  const routeHandlers = new Set<(route: KiteRoute) => void>()
+  const ctxHandlers = new Set<(ctx: HostContext) => void>()
+
+  function setRoute(next: KiteRoute | undefined) {
+    if (!next) return
+    route = { path: next.path || '/', query: { ...next.query } }
+    for (const handler of routeHandlers) handler(route)
+  }
+  host.onNotification((method, params) => {
+    if (method !== METHODS.hostContextChanged || !params) return
+    const patch = params as HostContext
+    ctx = { ...ctx, ...patch, styles: { variables: { ...ctx.styles?.variables, ...patch.styles?.variables } } }
+    applyHostContext(ctx)
+    for (const handler of ctxHandlers) handler(ctx)
+    if (patch[ROUTE_KEY]) setRoute(patch[ROUTE_KEY] as KiteRoute)
+  })
+
+  const ready = host
+    .request(METHODS.initialize, { protocolVersion: PROTOCOL_VERSION, appInfo, appCapabilities: {} })
+    .then((raw) => {
+      const init = raw as Partial<HostInit>
+      ctx = init.hostContext ?? {}
+      applyHostContext(ctx)
+      host.notify(METHODS.initialized)
+      setRoute(ctx[ROUTE_KEY] as KiteRoute | undefined)
+      return { ...init, hostContext: ctx, viewState: ctx.viewState ?? null } as HostInit
+    })
+
+  const callTool = (name: string, args?: unknown) => host.request(METHODS.toolsCall, { name, arguments: args ?? {} }) as Promise<ToolResult>
+  return {
+    ready,
+    get hostContext() { return ctx },
+    get route() { return route },
+    get locale() { return ctx.locale ?? document.documentElement.lang },
+    get theme() { return ctx.theme === 'dark' ? 'dark' : 'light' },
+    callTool,
+    async callJSON<T>(name: string, args?: unknown): Promise<T> {
+      const result = await callTool(name, args)
+      const text = result.content?.find((part) => part.type === 'text')?.text
+      const data = result.structuredContent ?? (text ? JSON.parse(text) : undefined)
+      if (result.isError) {
+        const code = (data as { code?: unknown } | undefined)?.code
+        throw new KiteAppError(text ?? 'tool failed', typeof code === 'string' ? code : 'mcp_tool_failed', -32008, data)
+      }
+      return data as T
+    },
+    async listTools() {
+      const reply = (await host.request(METHODS.toolsList)) as { tools?: ToolInfo[] }
+      return reply.tools ?? []
+    },
+    async navigate(to) {
+      await host.request(METHODS.navigate, { path: to.path, query: to.query ?? {}, replace: !!to.replace })
+    },
+    onRoute(handler) {
+      routeHandlers.add(handler)
+      return () => routeHandlers.delete(handler)
+    },
+    onHostContext(handler) {
+      ctxHandlers.add(handler)
+      return () => ctxHandlers.delete(handler)
+    },
+    async hostOpen(target, params) {
+      const reply = (await host.request(METHODS.hostOpen, { target, ...params })) as { changed?: unknown } | undefined
+      return { changed: reply?.changed === true }
+    },
+    async saveState(state) {
+      await host.request(METHODS.setViewState, { state })
+    },
+    async openLink(url) {
+      await host.request(METHODS.openLink, { url })
+    },
+    close: () => host.close(),
+  }
+}

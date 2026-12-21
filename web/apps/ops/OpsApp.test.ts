@@ -1,0 +1,431 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createKiteApp, KiteAppError, type HostLink } from '../../packages/kite-app-ui/src'
+import { toastItems } from '../../packages/kite-app-ui/src/toast'
+import { locale } from './i18n'
+import OpsApp from './OpsApp.vue'
+import type { OpsConnection, OpsProvide, OpsResource } from '../../src/wire/events'
+import type { OpsCatalogEntry } from '../../src/wire/apps'
+
+// 判据 C4（运维应用，只凭假宿主走完核心流程）：
+// ① 试连发 kite_test_ops_connection，换凭据发 host.open ops.connect{replaceServiceId}；② 说明行入口与「重新确认」同走 ops.connect；
+// ③ 换一家（换 id、名字，provides 相同）页面结构逐节点一致，区块只由目录的 provides 决定；
+// ④ 行上的动作只发一次 tools/call（名字与参数取自资源的 actionCalls），行数与操作位置不变；
+// ⑤「添加服务」发 ops.connect{}；⑥ ?connect=aliyun&card=mx_1 进来发 ops.connect{catalogId:'aliyun', card:'mx_1'}。
+const h = {
+  catalog: [] as OpsCatalogEntry[],
+  conns: [] as OpsConnection[],
+  plugins: [] as unknown[],
+  cards: [] as unknown[],
+  changed: false,
+  tools: [] as { name: string; args: Record<string, unknown> }[],
+  opens: [] as unknown[],
+  navs: [] as unknown[],
+  replies: {} as Record<string, (args: Record<string, unknown>) => unknown>,
+}
+const ok = (value: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] })
+const emptyPage = { status: 'ok', total: 0, rows: [], fetchedAt: '2026-12-09T00:00:00Z' }
+
+/** 假宿主：按工具名回夹具，记录 tools/call、host.open 与 navigate。 */
+function fakeHost(query: Record<string, string>): HostLink {
+  return {
+    async request(method, params) {
+      const body = (params ?? {}) as Record<string, unknown>
+      if (method === 'ui/initialize') return { hostContext: { theme: 'light', locale: 'zh-CN', 'com.lumenlan.kite/route': { path: '/apps/ops', query } } }
+      if (method === 'kite/host.open') { h.opens.push(body); return { changed: h.changed } }
+      if (method === 'kite/navigate') { h.navs.push(body); return {} }
+      if (method !== 'tools/call') return {}
+      const name = body.name as string
+      const args = (body.arguments ?? {}) as Record<string, unknown>
+      h.tools.push({ name, args })
+      const custom = h.replies[name]
+      if (custom) return ok(custom(args))
+      if (name === 'kite_get_ops_overview') return ok({ connections: h.conns, catalog: h.catalog })
+      if (name === 'kite_list_ops_resources') return ok(h.conns.find((c) => c.serviceId === args.serviceId)?.resources ?? emptyPage)
+      if (name === 'kite_list_ops_calls') return ok({ calls: [] })
+      if (name === 'kite_list_plugins') return ok({ plugins: h.plugins })
+      if (name === 'kite_list_plugin_cards') return ok(h.cards)
+      return ok({})
+    },
+    notify() {},
+    onNotification() {},
+    close() {},
+  }
+}
+
+const entry = (id: string, name: string, provides: OpsProvide[], tools: OpsCatalogEntry['tools'] = []): OpsCatalogEntry => ({
+  id, name: { zh: name, en: name }, blurb: { zh: '', en: '' }, source: 'kite', authKind: 'token', fields: [], provides, tools, help: { zh: '', en: '' },
+})
+const money = (amountMinor: number) => ({ amountMinor, currency: 'CNY' })
+const startCall = (id: string) => ({ action: 'start', tool: 'aliyun_start_server', risk: 'cost' as const, label: '开机', arguments: { id, kind: 'server' } })
+const server = (over: Partial<OpsResource> = {}): OpsResource => ({
+  id: 'i-1', kind: 'server', name: 'web-1', state: 'stopped', actions: ['start'], actionCalls: [startCall('i-1')], ...over,
+})
+const conn = (catalogId: string, name: string, over: Partial<OpsConnection> = {}): OpsConnection => ({
+  serviceId: `svc_${catalogId}`, catalogId, name, account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct',
+  policy: { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }, policyEditable: true,
+  billing: { status: 'ok', balance: money(10000), monthToDate: money(2500), forecast: money(8000), lastMonth: money(7000), items: [], fetchedAt: new Date().toISOString() },
+  resources: { status: 'ok', total: 1, rows: [server()], fetchedAt: '2026-12-09T00:00:00Z' },
+  ...over,
+})
+const plugin = (catalogId: string, source = 'official', cards: unknown[] = []) => ({
+  installId: `ad_${catalogId}`, kind: 'package', name: catalogId, toolPrefix: catalogId.slice(0, 1), version: '1.0.0', source, serviceId: `svc_${catalogId}`, cards,
+})
+
+/** 去掉文字、只留标签 / testid / class 的节点骨架：两家结构一致就等于「区块只由目录决定」；只取两栏骨架，浮层不算。 */
+function skeleton(el: Element): string {
+  const kids = [...el.children].map(skeleton).join('')
+  return `<${el.tagName}${el.getAttribute('data-testid') ? `#${el.getAttribute('data-testid')}` : ''}.${el.className}>${kids}</>`
+}
+const shape = (w: VueWrapper) => skeleton(w.get('[data-testid="k-shell"]').element)
+const mountPage = async (query: Record<string, string> = {}) => {
+  const w = mount(OpsApp, { props: { app: createKiteApp(fakeHost(query)) }, attachTo: document.body })
+  await flushPromises()
+  return w
+}
+const pick = async (w: VueWrapper, id: string) => {
+  await w.get(`.k-rail-item[data-key="svc_${id}"]`).trigger('click')
+  await flushPromises()
+}
+const click = async (w: VueWrapper, selector: string) => {
+  await w.get(selector).trigger('click')
+  await flushPromises()
+}
+const toasts = () => [...document.querySelectorAll('[data-testid="k-toast"]')].map((x) => x.textContent)
+const called = (name: string) => h.tools.filter((x) => x.name === name)
+
+beforeEach(() => {
+  Object.assign(h, { catalog: [], conns: [], plugins: [], cards: [], changed: false, tools: [], opens: [], navs: [], replies: {} })
+  toastItems.value = []
+})
+afterEach(() => {
+  locale.value = 'zh'
+  document.body.innerHTML = ''
+})
+
+it('试连按原因显示说明和操作，换凭据时回到待选择状态', async () => {
+  h.catalog = [entry('a', '甲云', ['health', 'activity'])]
+  h.plugins = [plugin('a')]
+  const cases: [Partial<OpsConnection>, string, 'test' | 'replace' | 'plugin' | 'egress'][] = [
+    [{ health: 'unreachable', healthCode: 'mcp_upstream_timeout' }, '连不上 甲云：对方暂时没有响应。 重试', 'test'],
+    [{ health: 'unreachable', healthCode: 'mcp_vault_unreachable' }, '连不上 甲云：暂时取不到凭据，密钥保管应用没有响应。 重试', 'test'],
+    [{ health: 'auth_failed' }, '凭据被拒绝了，可能已被撤销或过期。 换凭据', 'replace'],
+    [{ health: 'needs_you', healthCode: 'credential_unusable' }, '没能从密钥保管应用取出甲云的凭据 换一份', 'replace'],
+    [{ health: 'unreachable', healthCode: 'egress_offline', egress: { machineId: 'm_lab', machineName: '实验室主机', online: false } }, '连不上 甲云：执行这项服务的电脑（实验室主机）不在线。 换一台电脑', 'egress'],
+    // 与旧运维页一致：这两种说明的入口是去插件设置，不是换凭据弹框
+    [{ health: 'partial' }, '读不到费用：这份凭据没有账单读取权限，其余信息正常。 换凭据', 'plugin'],
+    [{ health: 'credential_expiring', expiresAt: new Date(Date.now() + 2.5 * 86400000).toISOString() }, '3 天后到期，到期后智能体就用不了这项服务。 更新凭据', 'plugin'],
+  ]
+  for (const [health, line, kind] of cases) {
+    Object.assign(h, { tools: [], opens: [], navs: [] })
+    toastItems.value = []
+    h.conns = [conn('a', '甲云', { billing: undefined, resources: undefined, ...health })]
+    h.replies.kite_test_ops_connection = () => conn('a', '甲云', { billing: undefined, resources: undefined })
+    const w = await mountPage()
+    await pick(w, 'a')
+    expect(w.get('[data-testid="ops-health-line"]').text()).toBe(line)
+    await w.get('[data-testid="ops-health-line"] button').trigger('click')
+    await flushPromises()
+    if (kind === 'test') {
+      expect(called('kite_test_ops_connection')).toEqual([{ name: 'kite_test_ops_connection', args: { serviceId: 'svc_a' } }])
+      expect(w.find('[data-testid="ops-health-line"]').exists()).toBe(false) // 试连通过：说明换回账号行原位
+      expect(toasts()).toEqual(['甲云连接正常'])
+      expect(h.opens).toEqual([])
+    } else {
+      expect(called('kite_test_ops_connection')).toEqual([])
+      expect(h.opens).toEqual([{ replace: { target: 'ops.connect', replaceServiceId: 'svc_a' }, plugin: { target: 'plugin', installId: 'ad_a' }, egress: { target: 'plugin', installId: 'ad_a', focus: 'egress' } }[kind]])
+    }
+    w.unmount()
+  }
+})
+
+it('主卡片在原说明行提供选择凭据和更换凭据的入口；需要你处理按原因说人话，「重新确认」换原连接的凭据', async () => {
+  h.catalog = [entry('a', '甲云', ['health', 'activity'])]
+  const shapes = new Set<string>()
+  const needs = (healthCode: string): Partial<OpsConnection> => ({ health: 'needs_you', healthCode })
+  for (const [health, msg, action, en] of [
+    [{ health: 'needs_binding', healthCode: 'mcp_binding_required' }, '还没选好甲云用哪份凭据', '去选择'],
+    [needs('sync'), '密钥保管应用里有新的改动还没确认。点「重新确认」，在密钥保管应用里解锁一次就好。', '重新确认', 'Your Key Vault app has changes that aren\'t confirmed yet. Tap "Confirm again" and unlock Key Vault app once.'],
+    [needs('escrow'), '这份凭据要在密钥保管应用里再允许一次，你不在线时云鸢才能用。', '重新确认', 'Allow this credential once more in Key Vault app so Kite can use it while you\'re away.'],
+    [needs('approval'), '这次使用要你在密钥保管应用里批准。', '重新确认', 'Key Vault app needs your approval for this use.'],
+    [needs('ai_access'), '这份凭据在密钥保管应用里没有允许智能体使用。', '重新确认', 'This credential isn\'t allowed for agents in Key Vault app.'],
+    [needs('connect'), '云鸢和密钥保管应用的连接要重新确认一次。', '重新确认', 'Kite\'s link to Key Vault app needs to be confirmed again.'],
+    [{ health: 'needs_you' }, '密钥保管应用要你确认一次，才能继续使用这份凭据。', '重新确认'],
+  ] as [Partial<OpsConnection>, string, string, string?][]) {
+    Object.assign(h, { tools: [], opens: [] })
+    h.conns = [conn('a', '甲云', health)]
+    const w = await mountPage()
+    await pick(w, 'a')
+    const line = w.get('[data-testid="ops-health-line"]')
+    expect(line.text()).toBe(`${msg} ${action}`)
+    expect(w.find('[data-testid="ops-account-line"]').exists()).toBe(false)
+    if (health.health === 'needs_you') shapes.add(shape(w)) // 各原因同占原说明行，卡片结构一致
+    if (en) {
+      locale.value = 'en'
+      await flushPromises()
+      expect(line.text()).toBe(`${en} Confirm again`)
+      locale.value = 'zh'
+      await flushPromises()
+    }
+    await line.get('button').trigger('click')
+    await flushPromises()
+    // 旧页：「选择凭据」只带目录号（还没有凭据可换）；其余「重新确认 / 换凭据」换原连接的凭据
+    expect(h.opens).toEqual([health.health === 'needs_binding' ? { target: 'ops.connect', catalogId: 'a' } : { target: 'ops.connect', replaceServiceId: 'svc_a' }])
+    expect(called('kite_test_ops_connection')).toEqual([])
+    if (health.health === 'needs_you') expect(shape(w)).toBe([...shapes][0])
+    w.unmount()
+  }
+  expect(shapes.size).toBe(1)
+
+  h.catalog = [entry('aliyun', '阿里云', ['health', 'resources'])]
+  h.conns = [conn('aliyun', '阿里云', { health: 'partial', healthCode: 'mcp_upstream_denied', resources: { status: 'unreachable', code: 'mcp_upstream_denied', total: 0, rows: [], fetchedAt: '' } })]
+  h.replies.kite_list_ops_resources = () => emptyPage // 重试读回来了
+  h.opens.splice(0)
+  const partial = await mountPage()
+  await pick(partial, 'aliyun')
+  expect(partial.get('[data-testid="ops-health-line"]').text()).toBe('账号可连接，暂时无法读取此地区的资源。 重试')
+  await partial.get('[data-testid="ops-health-line"] button').trigger('click')
+  await flushPromises()
+  expect(called('kite_list_ops_resources')).toEqual([{ name: 'kite_list_ops_resources', args: { serviceId: 'svc_aliyun' } }])
+  expect(partial.find('[data-testid="ops-health-line"]').exists()).toBe(false)
+  expect(h.opens).toEqual([])
+  partial.unmount()
+})
+
+it('换一家（换 id、名字，provides 相同）页面结构逐节点一致；没声明费用 / 资源的不出区块；费用读不到时原位说明、格子不增不减', async () => {
+  h.catalog = [entry('a', '甲云', ['billing', 'resources', 'activity']), entry('b', '乙云', ['billing', 'resources', 'activity']), entry('c', '丙发信', ['health', 'activity'])]
+  const sig = async (id: string, name: string) => {
+    h.conns = [conn(id, name)]
+    const w = await mountPage()
+    await pick(w, id)
+    const s = shape(w)
+    w.unmount()
+    return s
+  }
+  const a = await sig('a', '甲云')
+  expect(await sig('b', '乙云')).toBe(a)
+
+  // 只提供 health / activity 的服务：没有费用与资源区块，只有操作记录。
+  h.conns = [conn('c', '丙发信', { billing: undefined, resources: undefined })]
+  const none = await mountPage()
+  await pick(none, 'c')
+  expect([none.find('[data-testid="ops-billing"]').exists(), none.find('.k-tab[data-key="resources"]').exists(), none.find('.k-tab[data-key="activity"]').exists()]).toEqual([false, false, true])
+  none.unmount()
+
+  // 费用读不到：说明占明细那一行，四格仍是四格，健康说明替换账号行（不新增节点）。
+  h.conns = [conn('a', '甲云')]
+  const good = await mountPage()
+  await pick(good, 'a')
+  const cells = (w: VueWrapper) => [w.findAll('[data-testid="ops-billing"] .ops-kv').length, w.findAll('[data-testid="ops-billing"] > *').length]
+  const goodCells = cells(good)
+  expect(good.find('[data-testid="ops-account-line"]').exists()).toBe(true)
+  good.unmount()
+  h.conns = [conn('a', '甲云', { health: 'partial', billing: { status: 'permission_denied', fetchedAt: new Date().toISOString() } })]
+  const denied = await mountPage()
+  expect(denied.get('[data-testid="ops-summary"]').text()).toContain('甲云未计入')
+  await pick(denied, 'a')
+  expect(cells(denied)).toEqual(goodCells)
+  expect(denied.get('[data-testid="ops-billing"] > .ops-items').attributes('data-testid')).toBe('ops-billing-unavailable')
+  expect(denied.get('[data-testid="ops-billing-unavailable"]').text()).toContain('账单读取权限')
+  expect([denied.find('[data-testid="ops-account-line"]').exists(), denied.get('[data-testid="ops-health-line"]').text()]).toEqual([false, expect.stringContaining('读不到费用')])
+  expect(denied.get('[data-testid="ops-health-cap"]').text()).toBe('部分读不到')
+  locale.value = 'en'
+  await flushPromises()
+  // 服务名是目录 / 用户给的专名、行上的动作名由插件按账号语言给，都不随界面语言翻译；去掉它们后界面文字里不能再有中文。
+  expect(denied.get('[data-testid="ops-page"]').text().replace(/甲云|乙云|丙发信|开机/g, '')).not.toMatch(/[一-鿿]/)
+  locale.value = 'zh'
+  denied.unmount()
+
+  // C19：这一家的插件带了 ops_connection 卡片，换一家结构仍一致；同名的第二个按钮发的是它自己的工具与参数，结果走浮层，卡片结构不变。
+  const quick = { id: 'quick', position: 'ops_connection', kind: 'actions', title: { zh: '常用操作', en: 'Quick actions' } }
+  h.cards = [{ id: 'quick', status: 'ok', at: '2026-12-09T00:00:00Z', data: { buttons: [
+    { id: 'b1', label: { zh: '开机', en: 'Start' }, tool: 'start_server', args: { name: 'web-1' } },
+    { id: 'b2', label: { zh: '开机', en: 'Start' }, tool: 'start_server', args: { name: 'web-2' } },
+  ] } }]
+  const cardsOf = async (id: string, name: string) => {
+    h.plugins = [plugin(id, 'official', [quick])]
+    h.conns = [conn(id, name)]
+    const w = await mountPage()
+    await pick(w, id)
+    return w
+  }
+  const ca = await cardsOf('a', '甲云')
+  const withCards = shape(ca)
+  expect(ca.findAll('[data-testid="plugin-cards"] button').map((b) => b.text())).toEqual(['开机', '开机'])
+  expect(called('kite_list_plugin_cards')).toEqual([{ name: 'kite_list_plugin_cards', args: { installId: 'ad_a', position: 'ops_connection' } }])
+  await click(ca, '[data-testid="plugin-card-quick-b2"]')
+  expect(called('a_start_server')).toEqual([{ name: 'a_start_server', args: { name: 'web-2' } }])
+  expect(toasts()).toEqual(['「开机」已完成'])
+  expect(shape(ca)).toBe(withCards) // 提示前后版面不变
+  // 「插件设置」按这一家的插件打开宿主的插件页。
+  await click(ca, '[data-testid="ops-settings"]')
+  expect(h.opens).toEqual([{ target: 'plugin', installId: 'ad_a' }])
+  ca.unmount()
+  expect(shape(await cardsOf('b', '乙云'))).toBe(withCards)
+
+  // ?service= 选中那一家，读一次就从地址里抹掉。
+  h.plugins = []
+  h.conns = [conn('a', '甲云'), conn('b', '乙云')]
+  h.navs = []
+  const linked = await mountPage({ service: 'svc_b' })
+  expect(linked.get('.k-rail-item.is-on').attributes('data-key')).toBe('svc_b')
+  expect(h.navs).toEqual([{ path: '/apps/ops', query: {}, replace: true }])
+})
+
+it('行上开机只发一次 tools/call（名字与参数取自 actionCalls）：结果走浮层，表格行数与操作位置不变；被拒时只说一句', async () => {
+  h.catalog = [entry('a', 'Cloud A', ['billing', 'resources', 'activity'])]
+  h.conns = [conn('a', 'Cloud A')]
+  h.plugins = [plugin('a')]
+  const w = await mountPage()
+  await pick(w, 'a')
+  const layout = () => [w.findAll('[data-testid="k-table-row"]').length, w.findAll('[data-testid="k-table-row"] button').map((b) => b.text())]
+  const before = layout()
+  expect(before).toEqual([1, ['开机']])
+  await click(w, '[data-act="start"]')
+  expect(called('aliyun_start_server')).toEqual([{ name: 'aliyun_start_server', args: { id: 'i-1', kind: 'server' } }])
+  expect(toasts()).toEqual(['已提交：开机「web-1」，结果会出现在操作记录里'])
+  expect(layout()).toEqual(before) // 浮层前后：行与按钮不变
+  expect(w.get('[data-testid="k-shell"]').text()).not.toContain('已提交') // 提示不进两栏的版面
+
+  // 在「等你决定」里被拒：只弹一句，不另发请求。
+  toastItems.value = []
+  h.replies.aliyun_start_server = () => { throw new KiteAppError('rejected', 'ops_call_rejected', -32001) }
+  await click(w, '[data-act="start"]')
+  expect(called('aliyun_start_server')).toHaveLength(2)
+  expect(toasts()).toEqual(['你没有同意这一步'])
+  expect(layout()).toEqual(before)
+  w.unmount()
+
+  // 删除类动作：参数照 actionCalls 原样发（发信域名要数字编号）；行尾按钮是危险色。
+  const postmark = conn('postmark', 'Postmark')
+  postmark.resources = { status: 'ok', total: 1, fetchedAt: '2026-12-09T00:00:00Z', rows: [{
+    id: '42', kind: 'mail_domain', name: 'mail.example.test', state: 'verified', actions: ['delete'],
+    actionCalls: [{ action: 'delete', tool: 'postmark_delete_domain', risk: 'delete', label: '删除', arguments: { domainId: 42 } }],
+  }] }
+  h.catalog = [entry('postmark', 'Postmark', ['resources', 'activity'])]
+  h.conns = [postmark]
+  h.tools = []
+  const mail = await mountPage()
+  await pick(mail, 'postmark')
+  expect(mail.get('[data-act="delete"]').classes()).toContain('ops-danger')
+  await click(mail, '[data-act="delete"]')
+  expect(called('postmark_delete_domain')).toEqual([{ name: 'postmark_delete_domain', args: { domainId: 42 } }])
+  mail.unmount()
+
+  // 第三方 / 本机 / 自建来源的插件：照常出现，资源行不出操作按钮，行尾一句说明；官方插件的行没有动作时不写这句。
+  for (const [source, line] of [['third_party', '由第三方插件提供，可让智能体操作'], ['official', '']] as const) {
+    h.catalog = [entry('a', 'Cloud A', ['resources', 'activity'])]
+    h.conns = [conn('a', 'Cloud A', { resources: { status: 'ok', total: 1, rows: [server({ actions: [], actionCalls: undefined })], fetchedAt: '2026-12-09T00:00:00Z' } })]
+    h.plugins = [plugin('a', source)]
+    const third = await mountPage()
+    await pick(third, 'a')
+    expect(third.findAll('[data-testid="k-table-row"] button')).toHaveLength(0)
+    expect(third.find('[data-testid="ops-third-party"]').exists() ? third.get('[data-testid="ops-third-party"]').text() : '').toBe(line)
+    third.unmount()
+  }
+})
+
+it('从运维页「添加服务」打开连接界面；权限弹框里产生费用一档没有「直接执行」，改了写入档后保存', async () => {
+  const risk = (name: string, r: 'read' | 'write' | 'cost' | 'delete') => ({ name, label: { zh: name, en: name }, risk: r })
+  h.catalog = [entry('a', 'Cloud A', ['billing', 'resources', 'activity'], [risk('get', 'read'), risk('stop', 'write'), risk('create', 'cost'), risk('drop', 'delete')]), entry('b', 'Cloud B', ['billing'])]
+  h.conns = [conn('a', 'Cloud A')]
+  const w = await mountPage()
+  await click(w, '[data-testid="ops-add"]')
+  expect(h.opens).toEqual([{ target: 'ops.connect' }])
+  // 宿主弹框里连好（changed）→ 重读概况，且带上刷新。
+  h.changed = true
+  h.tools = []
+  await click(w, '.k-rail-item:not([data-key="all"]):not([data-key^="svc_"]) button')
+  expect(h.opens[1]).toEqual({ target: 'ops.connect', catalogId: 'b' })
+  expect(called('kite_get_ops_overview')).toEqual([{ name: 'kite_get_ops_overview', args: { includeCatalog: true, refresh: true } }])
+  h.changed = false
+
+  await pick(w, 'a')
+  await click(w, '[data-testid="ops-policy-open"]')
+  const labels = (tier: string) => [...document.querySelectorAll(`[data-testid="ops-tier-${tier}"] button`)].map((b) => b.textContent)
+  expect(labels('write')).toEqual(['直接执行', '先问我', '不允许'])
+  expect(labels('cost')).toEqual(['先报价再问我', '不允许'])
+  expect(labels('delete')).toEqual(['先列清单再问我', '不允许'])
+  h.replies.kite_set_ops_policy = () => ({ status: 'succeeded' })
+  ;(document.querySelector('[data-testid="ops-tier-write"] [data-m="ask"]') as HTMLElement).click()
+  await flushPromises()
+  ;(document.querySelector('[data-testid="ops-policy-save"]') as HTMLElement).click()
+  await flushPromises()
+  expect(called('kite_set_ops_policy')).toEqual([{ name: 'kite_set_ops_policy', args: { serviceId: 'svc_a', policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' } } }])
+  expect(toasts()).toEqual(['已保存：智能体用Cloud A时按新的权限执行'])
+  expect(document.querySelector('[data-testid="ops-policy-dialog"]')).toBeNull()
+  w.unmount()
+
+  // 一个都没连：空态里的目录卡直接带着目录项去连接。
+  h.conns = []
+  h.opens = []
+  const empty = await mountPage()
+  await click(empty, '[data-testid="ops-cat"]')
+  expect(h.opens).toEqual([{ target: 'ops.connect', catalogId: 'a' }])
+})
+
+it('从连接卡「去连接」进来：地址里只有目录号和卡号；没连接就开连接、没连好就换原连接的凭据，连好了只说一句并试连一次', async () => {
+  h.catalog = [entry('aliyun', '阿里云', ['billing']), entry('a', 'Cloud A', ['billing'])]
+  h.conns = []
+  const fresh = await mountPage({ connect: 'aliyun', card: 'mx_1' })
+  expect(h.opens).toEqual([{ target: 'ops.connect', catalogId: 'aliyun', card: 'mx_1' }])
+  expect(h.navs).toEqual([{ path: '/apps/ops', query: {}, replace: true }]) // 地址里的目录号与卡号读一次就抹掉
+  fresh.unmount()
+
+  // 这家已经有连接：没连好 → 换原连接的凭据（不新建第二条）；已连好 → 只弹一句、试连一次，页面结构不变。
+  Object.assign(h, { opens: [], navs: [], tools: [] })
+  h.conns = [conn('a', 'Cloud A', { health: 'needs_you', healthCode: 'sync' })]
+  const fix = await mountPage({ connect: 'a', card: 'mx_2' })
+  expect(h.opens).toEqual([{ target: 'ops.connect', catalogId: 'a', replaceServiceId: 'svc_a', card: 'mx_2' }])
+  fix.unmount()
+
+  Object.assign(h, { opens: [], tools: [] })
+  h.conns = [conn('a', 'Cloud A')]
+  const plain = await mountPage()
+  const before = shape(plain)
+  plain.unmount()
+  h.tools = []
+  toastItems.value = []
+  const done = await mountPage({ connect: 'a', card: 'mx_1' })
+  expect(toasts()).toEqual(['Cloud A已经连好了'])
+  expect(h.opens).toEqual([])
+  expect(called('kite_test_ops_connection')).toEqual([{ name: 'kite_test_ops_connection', args: { serviceId: 'svc_a' } }])
+  expect(shape(done)).toBe(before)
+})
+
+it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
+  const rows = [
+    server({ id: 'i-1', name: 'web-1', terminal: { state: 'ready', serverId: 'srv_1', kind: 'ssh', address: '10.0.0.5', name: 'web-1', joinable: false } }),
+    server({ id: 'i-2', name: 'web-2', actions: ['release'], actionCalls: undefined, deviceId: 'dev_2' }),
+    server({ id: 'i-3', name: 'web-3', actionCalls: undefined, terminal: { state: 'not_joined', address: '10.0.0.8', joinable: true } }),
+    server({ id: 'i-4', name: 'web-4', actions: ['open_device'], actionCalls: undefined, deviceId: 'dev_4' }),
+  ]
+  const table: [string, Record<string, string>, string, unknown][] = [
+    ['打开终端', {}, '[data-testid="k-table-row"]:nth-child(1) [data-testid="ops-terminal"]', { target: 'server.terminal', serverId: 'srv_1', name: 'web-1', kind: 'ssh' }],
+    ['释放服务器', {}, '[data-act="release"]', { target: 'server.release', serverId: 'dev_2', name: 'web-2' }],
+    ['接入云鸢', {}, '[data-testid="k-table-row"]:nth-child(3) [data-testid="ops-terminal"]', { target: 'server.join', name: 'web-3', address: '10.0.0.8' }],
+    ['设备卡片', {}, '[data-act="open_device"]', { target: 'device', machineId: 'dev_4' }],
+    ['插件设置', {}, '[data-testid="ops-settings"]', { target: 'plugin', installId: 'ad_a' }],
+    ['地址带终端链接', { terminal: 'open', server: 'srv_1' }, '', { target: 'server.terminal', serverId: 'srv_1', name: 'web-1', kind: 'ssh' }],
+  ]
+  for (const [, query, trigger, expected] of table) {
+    Object.assign(h, { opens: [], navs: [], tools: [] })
+    h.catalog = [entry('a', 'Cloud A', ['billing', 'resources', 'activity'])]
+    h.conns = [conn('a', 'Cloud A', { resources: { status: 'ok', total: 4, rows, fetchedAt: '2026-12-09T00:00:00Z' } })]
+    h.plugins = [plugin('a')]
+    const w = await mountPage(query)
+    if (trigger) {
+      await pick(w, 'a')
+      await click(w, trigger)
+    }
+    expect(h.opens).toEqual([expected])
+    w.unmount()
+  }
+  // 读数据用的工具名：概况带目录，资源与操作记录按页取，插件按服务号对上。
+  h.tools = []
+  const w = await mountPage()
+  await pick(w, 'a')
+  expect(h.tools.map((x) => x.name)).toEqual(expect.arrayContaining(['kite_get_ops_overview', 'kite_list_plugins', 'kite_list_ops_calls']))
+  expect(called('kite_get_ops_overview')[0].args).toEqual({ includeCatalog: true })
+})

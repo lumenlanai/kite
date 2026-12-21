@@ -124,7 +124,7 @@ const base = defineConfig({
     maxWorkers: 1,
     environment: 'happy-dom',
     globals: true,
-    include: ['src/**/*.{test,spec}.ts'],
+    include: ['src/**/*.{test,spec}.ts', 'packages/**/*.{test,spec}.ts', 'apps/**/*.{test,spec}.ts'],
     // 把测试环境钉成中文浏览器——i18n 首访会按 navigator.languages 自动识别，
     // 而 happy-dom 默认 en-US 会让全套中文断言变英文。缘由详见 setup.ts。
     setupFiles: ['src/test/setup.ts'],

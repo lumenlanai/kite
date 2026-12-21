@@ -35,6 +35,18 @@
     "lines": 1073,
     "linesNote": "D-APP1 后端（v2）：新 TestAppViewSandbox 140（含跨账号 open/calls/state）；TestManifestContract +100（含 resourceAction 与 risk 对应）；TestAddonSignatureAndRevocation +40；TestOpsCallConfirmRunsOnce +90（两条路同键重放、含已结清）、TestOpsCallsRecordEveryOutcome +50（核心读不入表、未声明审计）、TestOpsPolicyGatesAgents +70（第三方 category:ops 不展开、agent 判定）；TestAddonLifecycleStates +100（私有存储与团队两账号 70、本机来源 30）；TestUIPrefsFocusSharedBetweenWebAndAgent +30；TestAgentWalkthroughViaMCP +80；TestMCPToolNamesContract +20；TestLocalAddonCredentialStaysInMemory +70（视图元数据、纯界面取视图、保留名单、旧 daemon 不发帧）；TestContractSuiteAgainstFixture +40；R1（CR1/CR2 返工及补单 21–28）：净增 243 行（相对 614078b），全部加在既有测试函数内，未新增测试函数。"
   },
+  "APPF": {
+    "functions": 0,
+    "lines": 1302,
+    "linesNote": "D-APP1 网页（v2）实际新增 1302 行、删除 527 行（净增 775）。主持裁定：OpsApp 搬自 OpsView（删 465），几何门 271（设计稿 250，其中 app-host-geometry 的 16 行是截图步骤）。分项新增：AppHostView.test.ts 新 1 组 6 例 294；kite-app-ui 新 1 组 5 例 119；OpsApp.test.ts 搬迁并重写 431（OpsView.test.ts 删 465）；SettingsPlugins +43/-6；createKiteApp +12/-1；home.test +17；routeRegistry +7；AddConnectionDialog.vault.test +9；DecisionCard.choices / McpServicesPanel 地址断言 ±0；视觉门：app-host-geometry 新 271（含侧栏一致与主题切换），ops-policy +36/-23、ops-connect-credential +16/-8、terminal-dock +31/-17（改量新运维应用）、mcp-services +13/-4（示例带应用并在失败时给出位置差异）",
+    "frontend": {
+      "groups": 2,
+      "cases": 11
+    },
+    "gateScripts": {
+      "web/e2e/app-host-geometry.mjs": 271
+    }
+  },
   "FLAKE": {
     "functions": 0,
     "lines": 5,

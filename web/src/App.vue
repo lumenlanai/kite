@@ -17,6 +17,7 @@ import { useUiModeStore } from './stores/uiMode'
 import { useUiModeGate } from './composables/useUiModeGate'
 import { useSettingsUiStore, isSettingsTab } from './stores/settingsUi'
 import { useRouteDialogsStore, isRouteDialog, parseDialogFocus } from './stores/routeDialogs'
+import { HOST_QUERY } from './router/hostQuery'
 import { useAgentKeyStore } from './stores/agentKey'
 import { useAgentQuotaStore } from './stores/agentQuota'
 import { useDecisionsStore } from './stores/decisions'
@@ -124,11 +125,11 @@ const showSkeleton = computed(() => !config.mock && !auth.ready)
 // 这里承接：开弹框 + 定位 tab，随后抹掉 query——它是一次性意图，留在 URL 上会让刷新/后退重复弹框。
 const settingsUi = useSettingsUiStore()
 watch(
-  () => route.query.settings,
+  () => route.query[HOST_QUERY.settings],
   (v) => {
     if (!isSettingsTab(v)) return
     const q = { ...route.query }
-    delete q.settings
+    delete q[HOST_QUERY.settings]
     // 窄屏的「智能体接入」走整页（钥匙列表与命令块在窄弹框里放不下）：带着其余参数跳过去。
     if (v === 'agents' && narrow.value) {
       router.replace({ path: '/settings/agents', query: q }).catch(() => {})
@@ -157,14 +158,14 @@ watch(
 // ?notification=<id> 打开通知中心并定位对应条目，随后清除该查询参数。
 // 窄屏没有通知面板（控制台交给手机应用），只抹掉。
 watch(
-  () => route.query.notification,
+  () => route.query[HOST_QUERY.notification],
   (v) => {
     if (typeof v !== 'string' || !v) return
     if (!narrow.value) {
       void useNotifyStore().openCenter(v)
     }
     const q = { ...route.query }
-    delete q.notification
+    delete q[HOST_QUERY.notification]
     router.replace({ path: route.path, query: q, hash: route.hash }).catch(() => {})
   },
   { immediate: true },
@@ -181,18 +182,18 @@ const agentKeyStore = useAgentKeyStore()
 // 新事到达：顶栏入口提示一次 + 标签页标题带上件数（不弹提示层）。
 installInboxArrival()
 watch(
-  () => route.query.dialog,
+  () => route.query[HOST_QUERY.dialog],
   (v) => {
     if (typeof v !== 'string' || !v) return
     if (!narrow.value) {
-      if (!usage.openDialog?.(v) && isRouteDialog(v)) routeDialogs.open(v, parseDialogFocus(route.query.dialogFocus))
+      if (!usage.openDialog?.(v) && isRouteDialog(v)) routeDialogs.open(v, parseDialogFocus(route.query[HOST_QUERY.dialogFocus]))
     } else if (v === 'waiting') {
       // 窄屏唯一例外：系统通知、授权页里点「等你决定」进来的，照样在这一页弹牌堆。
-      routeDialogs.open('waiting', parseDialogFocus(route.query.dialogFocus))
+      routeDialogs.open('waiting', parseDialogFocus(route.query[HOST_QUERY.dialogFocus]))
     }
     const q = { ...route.query }
-    delete q.dialog
-    delete q.dialogFocus
+    delete q[HOST_QUERY.dialog]
+    delete q[HOST_QUERY.dialogFocus]
     router.replace({ path: route.path, query: q, hash: route.hash }).catch(() => {})
   },
   { immediate: true },
@@ -201,12 +202,12 @@ watch(
 // 就在这里开同一个粘贴框（SecretRequestHost，窄屏下由上面的 RouteDialogHost 补挂），已经处理过的给一句提示。
 // 没登录时不读请求，与其它控制台页一样先看到手机应用页。
 watch(
-  () => [route.query.request, narrow.value, auth.isAuthed] as const,
+  () => [route.query[HOST_QUERY.request], narrow.value, auth.isAuthed] as const,
   async ([v, isNarrow, authed]) => {
     if (!isNarrow || typeof v !== 'string' || !v.startsWith('sr_')) return
     if (!authed && !config.mock) return
     const q = { ...route.query }
-    delete q.request
+    delete q[HOST_QUERY.request]
     router.replace({ path: route.path, query: q, hash: route.hash }).catch(() => {})
     try {
       if ((await secrets?.openRequestById(v)) === 'handled') toast(t('keys.handled'))
@@ -239,7 +240,7 @@ onMounted(() => {
   // 挂载后处理，使 useViewport 先同步尺寸，窄屏仍按既有规则交给手机应用。
   if (import.meta.env.DEV && config.mock) {
     const notify = useNotifyStore()
-    watch(() => route.query.notify, (value) => {
+    watch(() => route.query[HOST_QUERY.notify], (value) => {
       if (narrow.value && shell.value !== 'console') return
       const category = visibleTabs().find(tab => tab === value)
       if (!category) return
