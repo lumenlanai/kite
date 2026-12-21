@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -152,6 +153,11 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 			r.app.watchFreezeCandidates("M1")
 			r.w.onSnapshot(r.ctx, "M1", wire.WatchSnapshot{BootID: "boot-2"})
 		}, wire.WatchInterrupted, wire.WatchReasonDaemonRestarted, true, []string{"中断"}},
+		{"重发的结局先于快照，快照里没有它", func(t *testing.T, r *watchRig, id string) {
+			r.app.watchFreezeCandidates("M1")
+			r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: id, RunID: "run-1", Seq: 2, State: wire.WatchSucceeded, ExitCode: intp(0), Tail: "重发的结局\n"})
+			r.w.onSnapshot(r.ctx, "M1", wire.WatchSnapshot{BootID: "boot-3"})
+		}, wire.WatchSucceeded, "", true, []string{"成功", "重发的结局"}},
 		{"派发者取消要叫醒成员", func(t *testing.T, r *watchRig, id string) {
 			row := r.row(t, id)
 			if _, err := r.w.cancelWatch(r.ctx, row, "host", wire.WatchReasonByHost, watchRigOwner); err != nil {
@@ -203,6 +209,12 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 			wantKind := map[bool]string{true: sessiontools.EventSessionBackground, false: sessiontools.EventSessionIdle}[tc.wantWake]
 			if len(evs) == 0 || evs[len(evs)-1].Kind != wantKind {
 				t.Fatalf("派发者收到的最后一条应是 %s，共 %d 条", wantKind, len(evs))
+			}
+			if !tc.wantWake { // 同一轮再检查一次：已经补过 idle，不会补第二条
+				r.w.clearedCheck(watchRigOwner, r.sid)
+				if again, _ := r.app.agentEvents.ListAgentEvents(r.ctx, watchRigOwner, 0, 100); len(again) != len(evs) {
+					t.Fatalf("idle 不该补第二次：%d → %d", len(evs), len(again))
+				}
 			}
 			// 迟到的运行态回报：结局不变，只回一条停止指令和确认。
 			drain(r.dc)
@@ -295,16 +307,44 @@ func TestTimerWakesAreBounded(t *testing.T) {
 		_ = r.db.QueryRow(`SELECT state FROM session_timers WHERE id=?`, id).Scan(&s)
 		return s
 	}
-	// 可恢复的结束（电脑端重启）保留等待项，真正结束才收掉。
-	keep, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 1, "note": "保留"}) // 前面的都已用完，另设一个来看结束时的去留
+	// 停机很久之后只补触发一次；relay 重启之后已用次数接着数，下一次的编号以 :2 结尾。
+	late, err := set(map[string]any{"delaySeconds": 60, "maxWakes": 3, "everySeconds": 300, "note": "停机补触发"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondID := keep["timerId"].(string)
+	lid := late["timerId"].(string)
+	firedOf := func(id string) (n int) {
+		_ = r.db.QueryRow(`SELECT fired FROM session_timers WHERE id=?`, id).Scan(&n)
+		return n
+	}
+	r.now = r.now.Add(10 * time.Hour)
+	for i := 0; i < 2; i++ {
+		if _, err := r.w.sweep(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if firedOf(lid) != 1 {
+		t.Fatalf("停机期间错过了很多个到点，也只补触发一次：fired=%d", firedOf(lid))
+	}
+	r.w = newWatchService(r.app, r.db) // relay 重启：内存里的东西全丢，只剩库
+	r.app.watch = r.w
+	r.w.st.now = func() time.Time { return r.now }
+	r.now = r.now.Add(time.Hour)
+	if _, err := r.w.sweep(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := r.wake(t, "timer:"+lid+":2"); st != wakeHandled || firedOf(lid) != 2 {
+		t.Fatalf("重启之后应接着数，第 2 次的叫醒按 :2 编号送达：wake=%q fired=%d", st, firedOf(lid))
+	}
+	if st, _ := r.wake(t, "timer:"+lid+":1"); st != wakeHandled {
+		t.Fatalf("重启前的第 1 次叫醒仍是已送达：%q", st)
+	}
+	// 可恢复的结束（电脑端重启）保留等待项，也不清掉已用次数；真正结束才收掉。
+	secondID := lid
 	r.app.watchOnSessionEnded(r.sid, true)
 	time.Sleep(300 * time.Millisecond) // 收口在后台跑：给它足够的时间，错收了才看得出来
-	if timerState(secondID) != timerActive {
-		t.Fatal("可恢复的结束不该收掉定时器")
+	if timerState(secondID) != timerActive || firedOf(lid) != 2 {
+		t.Fatalf("可恢复的结束不该收掉定时器，也不该清掉已用次数：fired=%d", firedOf(lid))
 	}
 	r.app.watchOnSessionEnded(r.sid, false)
 	for i := 0; i < 100 && timerState(secondID) != "ended"; i++ {
@@ -332,6 +372,33 @@ func TestTimerWakesAreBounded(t *testing.T) {
 	}
 	if !memberPrefsAllow(memberEventPrefs{Version: 2, Events: []string{sessiontools.EventSessionIdle}}, sessiontools.EventSessionTimerExhausted) {
 		t.Fatal("历史偏好里没有它，定时用完的通知也要收到")
+	}
+	if !memberPrefsAllow(memberEventPrefs{}, sessiontools.EventSessionTimerExhausted) {
+		t.Fatal("默认偏好下也要收到定时用完的通知")
+	}
+	// 兜底通知不被随后的 idle 顶掉：同一成员的队列只留最新一行，「用完」作为附加行跟着走，中英文都读得到。
+	for _, row := range []memberNoticeRow{
+		{Owner: watchRigOwner, Recipient: "s-host-" + r.sid, Member: r.sid, Event: AgentEvent{Cursor: 9000, Kind: sessiontools.EventSessionTimerExhausted, SessionID: r.sid, Payload: json.RawMessage(`{"note":"回来看看构建","fired":3}`)}},
+		{Owner: watchRigOwner, Recipient: "s-host-" + r.sid, Member: r.sid, Event: AgentEvent{Cursor: 9001, Kind: sessiontools.EventSessionIdle, SessionID: r.sid, Payload: json.RawMessage(`{"reason":"holds_cleared"}`)}},
+	} {
+		if err := r.app.upsertMemberNotice(r.ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queued, _ := r.app.pendingMemberNotices(r.ctx)
+	var mine []memberNoticeRow
+	for _, q := range queued {
+		if q.Member == r.sid {
+			mine = append(mine, q)
+		}
+	}
+	if len(mine) != 1 {
+		t.Fatalf("同一成员的队列只留一行：%d", len(mine))
+	}
+	for loc, want := range map[agenttext.Locale]string{agenttext.ZH: "用完", agenttext.EN: "used all"} {
+		if body := memberNoticeText(loc, mine, noticeNames{}).Body; !strings.Contains(body, want) || !strings.Contains(body, "回来看看构建") {
+			t.Fatalf("随后的 idle 把用完的通知顶掉了（%s）：\n%s", loc, body)
+		}
 	}
 }
 
@@ -401,12 +468,17 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	if late := r.row(t, id); late.State != string(wire.WatchFailed) || strings.Contains(string(late.Tail), "late") {
 		t.Fatalf("迟到的结果改了结局：%s", late.State)
 	}
-	// 受理：密钥形态的命令、起点之外的目录都在落库前被拒。
+	// 受理：密钥形态的命令、起点之外的目录、第 6 个检查点都在落库前被拒。
 	caller := localSessionAgent(watchRigOwner, r.sid)
+	sixCheckpoints := make([]map[string]any, wire.WatchMaxCheckpoints+1)
+	for i := range sixCheckpoints {
+		sixCheckpoints[i] = map[string]any{"label": "第" + itoa(i+1) + "步", "command": "make", "onSuccess": "notify"}
+	}
 	for want, args := range map[string]map[string]any{
 		"secret_like_command":     {"command": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc\n-----END PGP PRIVATE KEY BLOCK-----"},
 		"workdir_outside_session": {"command": "make test", "workdir": "/etc"},
 		"invalid_arguments":       {"command": "make", "steps": []map[string]any{{"label": "a", "command": "b"}}},
+		"checkpoint_limit":        {"steps": sixCheckpoints},
 	} {
 		r.dc.watchCap, r.dc.watchShells = true, []string{"bash", "sh"}
 		raw, _ := json.Marshal(args)
@@ -417,6 +489,72 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	var n int
 	if err := r.db.QueryRow(`SELECT COUNT(*) FROM session_watches WHERE session_id=? AND id<>?`, r.sid, id).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("被拒的受理不该落库：%d %v", n, err)
+	}
+	// 旧电脑端（没声明托管观察）：受理同步拒绝、不下发任何 watch 帧，对话也不带 nativeTimers；声明之后才带。
+	r.dc.watchCap = false
+	drain(r.dc)
+	rawOld, _ := json.Marshal(map[string]any{"command": "make test"})
+	if _, err := r.app.agentToolCall(r.ctx, caller, sessiontools.StartWatch, rawOld); err == nil || err.Error() != "watch_unsupported" || r.app.nativeTimersFor("M1") != "" {
+		t.Fatalf("旧电脑端应回 watch_unsupported 且不带 nativeTimers：%v %q", err, r.app.nativeTimersFor("M1"))
+	}
+	for _, f := range collectDaemonFrames(r.dc) {
+		if f.Type == wire.TypeWatchStart || f.Type == wire.TypeWatchCancel {
+			t.Fatalf("旧电脑端不该收到 %s", f.Type)
+		}
+	}
+	r.dc.watchCap = true
+	if r.app.nativeTimersFor("M1") != wire.NativeTimersOff {
+		t.Fatal("声明了托管观察的电脑端应关掉原生定时工具")
+	}
+	// 只有对话本人能发起：用户凭据不行，参数里也不认目标会话；主持只读得到摘要，读不到命令和尾部。
+	user := agentCredential{ID: "key:u1", Owner: watchRigOwner, Name: "用户凭据", Source: "key", Scopes: caller.Scopes}
+	if _, err := r.w.startWatch(r.ctx, user, rawOld); err == nil || err.Error() != "session_required" {
+		t.Fatalf("用户凭据不能代为发起：%v", err)
+	}
+	rawTarget, _ := json.Marshal(map[string]any{"command": "make test", "sessionId": r.sid})
+	if _, err := r.w.startWatch(r.ctx, localSessionAgent(watchRigOwner, "s-host-"+r.sid), rawTarget); err == nil || err.Error() != "invalid_arguments" {
+		t.Fatalf("主持不能指定目标会话代发起：%v", err)
+	}
+	rawGet, _ := json.Marshal(map[string]any{"watchId": id})
+	view := func(c agentCredential) map[string]any {
+		out, err := r.w.getWatchTool(r.ctx, c, rawGet)
+		m, _ := out.(map[string]any)
+		if err != nil || m["state"] == nil {
+			t.Fatalf("读观察失败：%v %v", out, err)
+		}
+		return m
+	}
+	if me, host := view(caller), view(localSessionAgent(watchRigOwner, "s-host-"+r.sid)); me["command"] == nil || me["tail"] == nil || host["command"] != nil || host["tail"] != nil {
+		t.Fatalf("本人读得到命令和尾部，主持只读得到摘要：本人 %v 主持 %v", me, host)
+	}
+	// 超过帧上限的回报整帧丢弃（后一帧才生效）；没超的，输出尾部也只留 64 KiB。
+	huge := newWatchID("w_")
+	r.insertRunning(t, huge, "run-1", time.Hour)
+	for _, fr := range []wire.WatchStateFrame{
+		{WatchID: huge, RunID: "run-1", Seq: 2, State: wire.WatchSucceeded, ExitCode: intp(0), Tail: strings.Repeat("x", watchFrameMaxLen)},
+		{WatchID: huge, RunID: "run-1", Seq: 3, State: wire.WatchFailed, Reason: wire.WatchReasonExitNonzero, ExitCode: intp(1)},
+	} {
+		r.app.onWatchFrame("M1", mustFrame(t, wire.TypeWatchState, fr))
+	}
+	for i := 0; i < 100 && r.row(t, huge).State == string(wire.WatchRunning); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := r.row(t, huge).State; got != string(wire.WatchFailed) {
+		t.Fatalf("超限的帧应整帧丢弃，后一帧才生效：%s", got)
+	}
+	mid := newWatchID("w_")
+	r.insertRunning(t, mid, "run-1", time.Hour)
+	r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: mid, RunID: "run-1", Seq: 2, State: wire.WatchSucceeded, ExitCode: intp(0), Tail: strings.Repeat("y", 100<<10)})
+	if got := r.row(t, mid); len(got.Tail) > wire.WatchTailMaxBytes || !got.TailTruncated {
+		t.Fatalf("没超帧上限的输出也只留末尾 %d 字节：%d truncated=%v", wire.WatchTailMaxBytes, len(got.Tail), got.TailTruncated)
+	}
+	// 再升级之后 daemon 按原编号补发同一个结局：重复到达，叫醒恰好一次。
+	for i := 0; i < 2; i++ {
+		r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: huge, RunID: "run-1", Seq: 3, State: wire.WatchFailed, Reason: wire.WatchReasonExitNonzero, ExitCode: intp(1)})
+	}
+	var wakes int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM session_hold_wakes WHERE session_id=? AND ref_id=?`, r.sid, huge).Scan(&wakes); err != nil || wakes != 1 {
+		t.Fatalf("同一个结局重复到达，叫醒恰好一次：%d %v", wakes, err)
 	}
 }
 

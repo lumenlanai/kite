@@ -29,6 +29,7 @@ func TestWatchRunnerOutcomes(t *testing.T) {
 		{"setE", "set -e; true; false; echo no", "", "no", wire.WatchFailed, 1, 0},
 		{"stdin", "read x", "", "", wire.WatchFailed, 1, 0}, // stdin 是空设备：立刻读到 EOF，不会挂到超时
 		{"env", "env", "CI=1", "=fake", wire.WatchSucceeded, 0, 0},
+		{"streams", "echo out; sleep 0.3; echo err >&2; sleep 0.3; printf last", "out\nerr\nlast", "last\n", wire.WatchSucceeded, 0, 0}, // 标准输出与标准错误都进尾部，没有换行的末行保留
 		{"timeout", "sleep 30", "", "", wire.WatchTimedOut, 0, 400 * time.Millisecond},
 	} {
 		began := time.Now()
