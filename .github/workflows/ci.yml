@@ -519,6 +519,9 @@ jobs:
       - name: Test Windows PowerShell registration and rotating logs
         shell: cmd
         run: go test -v -run "TestPowerShellInstallReconcilesEnrollmentBeforeRestart|TestWindowsLogsKeepUTF8BOMAcrossRotation" ./internal/relay ./internal/winlog
+      - name: Test the watch runner on Windows (pwsh success, failure, timeout reaping)
+        shell: cmd
+        run: go test -v -count=1 -run "^TestWatchRunnerOutcomes$" ./internal/daemon
 
   soak:
     name: Daemon soak

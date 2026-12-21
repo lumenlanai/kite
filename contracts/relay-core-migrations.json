@@ -1248,5 +1248,10 @@
     "set": "core",
     "name": "0357_machine_upgrade_wait_reasons.sql",
     "sha256": "e935541d97233afdaad8d81d08eee3f16220a6cf53a4163e85489c5a640eac8c"
+  },
+  {
+    "set": "core",
+    "name": "0369_session_watches.sql",
+    "sha256": "4fd53930fc41050472b6cb22f892515573028c94a1687fc1ba10cf6724be0e60"
   }
 ]

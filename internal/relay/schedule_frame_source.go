@@ -140,6 +140,10 @@ func frameSource(kind wire.Type) string {
 		wire.TypeTurnDelta,
 		wire.TypeTurnDone,
 		wire.TypeUsageDelta,
+		wire.TypeWatchProgress,
+		wire.TypeWatchSnapshot,
+		wire.TypeWatchState,
+		wire.TypeWatchStep,
 		wire.TypeWorkspaceCloneResponse:
 		return "frame:" + string(kind)
 	default:

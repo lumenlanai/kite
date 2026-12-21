@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -734,11 +735,27 @@ func mergeTUIInjectArgs(groups ...[]string) ([]string, error) {
 	return out, nil
 }
 
-func deepMergeJSON(dst, src map[string]any) {
+func deepMergeJSON(dst, src map[string]any) { deepMergeJSONAt(dst, src, "") }
+
+// deepMergeJSONAt 多带一个路径：permissions.allow / permissions.deny 两个数组取并集（保留原有项），
+// 其余键照旧「后者覆盖」。
+func deepMergeJSONAt(dst, src map[string]any, path string) {
 	for key, value := range src {
 		if srcMap, ok := value.(map[string]any); ok {
 			if dstMap, ok := dst[key].(map[string]any); ok {
-				deepMergeJSON(dstMap, srcMap)
+				deepMergeJSONAt(dstMap, srcMap, path+"."+key)
+				continue
+			}
+		}
+		if srcList, ok := value.([]any); ok && path == ".permissions" && (key == "allow" || key == "deny") {
+			if dstList, ok := dst[key].([]any); ok {
+				merged := slices.Clone(dstList)
+				for _, item := range srcList {
+					if !slices.Contains(merged, item) {
+						merged = append(merged, item)
+					}
+				}
+				dst[key] = merged
 				continue
 			}
 		}

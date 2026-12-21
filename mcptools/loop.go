@@ -94,6 +94,9 @@ func LoopMethod(tool string) string {
 	if m := RuleMethod(tool); m != "" {
 		return m
 	}
+	if m := WatchMethod(tool); m != "" {
+		return m
+	}
 	return MemberEventMethod(tool)
 }
 
@@ -140,6 +143,9 @@ func LoopToolForMethod(method string) string {
 		return t
 	}
 	if t := RuleToolForMethod(method); t != "" {
+		return t
+	}
+	if t := WatchToolForMethod(method); t != "" {
 		return t
 	}
 	return MemberEventToolForMethod(method)
@@ -302,7 +308,7 @@ func LoopTools(remote bool, extraKinds ...string) []Tool {
 				"confirmationToken": str(200),
 			}),
 		},
-	}, append(append(append(append(MemberEventTools(remote), ActionCreateTools()...), ReleaseTools()...), DossierTools()...), RuleTools()...)...)
+	}, append(append(append(append(append(MemberEventTools(remote), ActionCreateTools()...), ReleaseTools()...), DossierTools()...), RuleTools()...), WatchTools()...)...)
 	// 项目页两件只读工具：远程凭据和用户自己的会话 MCP 已经通过 workbench 清单列出，只有会话内本地 MCP（remote=false）要在这里补上，
 	// 否则新会话里的智能体绑定行动时查不到项目与里程碑编号。
 	if !remote {

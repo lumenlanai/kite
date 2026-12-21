@@ -143,6 +143,7 @@ func (a *App) upsertMemberNotice(ctx context.Context, row memberNoticeRow) error
 			return err
 		}
 	}
+	row = a.carryTimerExhausted(ctx, row)
 	if db := a.memberPrefs.db; db != nil {
 		raw, err := json.Marshal(row.Event)
 		if err != nil {
@@ -276,34 +277,81 @@ func (a *App) pendingMemberNotices(ctx context.Context) ([]memberNoticeRow, erro
 
 // openNoticeOutranksRoutine：同一（派发者，派出会话）是否还有一条没送出的非例行提醒（比这条新事件旧）。
 func (a *App) openNoticeOutranksRoutine(ctx context.Context, row memberNoticeRow) (bool, error) {
-	var existing memberNoticeRow
-	if db := a.memberPrefs.db; db != nil {
-		var raw []byte
-		err := db.QueryRowContext(ctx, `SELECT status, event_json FROM agent_member_notice_queue WHERE owner=? AND recipient=? AND member=?`, row.Owner, row.Recipient, row.Member).Scan(&existing.Status, &raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if json.Unmarshal(raw, &existing.Event) != nil {
-			return false, nil
-		}
-	} else {
-		q := a.memberQueue
-		q.mu.Lock()
-		old, ok := q.rows[row.Owner+"/"+row.Recipient+"/"+row.Member]
-		q.mu.Unlock()
-		if !ok {
-			return false, nil
-		}
-		existing = old
+	existing, ok, err := a.existingMemberNotice(ctx, row)
+	if err != nil || !ok {
+		return false, err
 	}
 	if !memberNoticeOpen(existing.Status) || existing.Event.Cursor >= row.Event.Cursor {
 		return false, nil
 	}
 	class, _ := sessiontools.ClassifyEvent(existing.Event.Kind, eventDetail(existing.Event))
 	return class != sessiontools.ClassRoutine, nil
+}
+
+// existingMemberNotice 读同一收件人、同一成员此刻队列里的那一行。
+func (a *App) existingMemberNotice(ctx context.Context, row memberNoticeRow) (memberNoticeRow, bool, error) {
+	var existing memberNoticeRow
+	if db := a.memberPrefs.db; db != nil {
+		var raw []byte
+		err := db.QueryRowContext(ctx, `SELECT status, event_json FROM agent_member_notice_queue WHERE owner=? AND recipient=? AND member=?`, row.Owner, row.Recipient, row.Member).Scan(&existing.Status, &raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return existing, false, nil
+		}
+		if err != nil {
+			return existing, false, err
+		}
+		if json.Unmarshal(raw, &existing.Event) != nil {
+			return existing, false, nil
+		}
+		return existing, true, nil
+	}
+	q := a.memberQueue
+	q.mu.Lock()
+	old, ok := q.rows[row.Owner+"/"+row.Recipient+"/"+row.Member]
+	q.mu.Unlock()
+	return old, ok, nil
+}
+
+// memberTimerExhaustedExtra 是合并提醒时附带保留的「定时次数用完」：同一成员的队列只留最新一行，
+// 随后到的 idle 等事件不能把这条兜底通知顶掉，所以它作为附加行跟着新事件走。
+const memberTimerExhaustedExtra = "timerExhausted"
+
+// carryTimerExhausted：队列里还没送出的行是（或带着）定时次数用完，而新来的事件盖过它时，把这件事附到新行上。
+func (a *App) carryTimerExhausted(ctx context.Context, row memberNoticeRow) memberNoticeRow {
+	if row.Event.Kind == sessiontools.EventSessionTimerExhausted {
+		return row
+	}
+	existing, ok, err := a.existingMemberNotice(ctx, row)
+	if err != nil || !ok || !memberNoticeOpen(existing.Status) || existing.Event.Cursor >= row.Event.Cursor {
+		return row
+	}
+	old := eventDetail(existing.Event)
+	extra := old[memberTimerExhaustedExtra]
+	if existing.Event.Kind == sessiontools.EventSessionTimerExhausted {
+		extra = map[string]any{"note": old["note"], "fired": old["fired"]}
+	}
+	if extra == nil {
+		return row
+	}
+	detail := eventDetail(row.Event)
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	detail[memberTimerExhaustedExtra] = extra
+	if payload, err := json.Marshal(detail); err == nil {
+		row.Event.Payload = payload
+	}
+	return row
+}
+
+// timerExhaustedState 把「定时次数用完」写成一行里的状态说明。
+func timerExhaustedState(loc agenttext.Locale, d map[string]any) string {
+	note, _ := d["note"].(string)
+	fired := 0
+	if n, ok := d["fired"].(float64); ok {
+		fired = int(n)
+	}
+	return agenttext.T(loc, "notice.member.state.timer_exhausted", agenttext.P{"note": textx.SanitizeForNotify(note, 120), "count": fired})
 }
 
 func (a *App) markMemberNotice(ctx context.Context, row memberNoticeRow, status string) error {
@@ -493,6 +541,8 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 			}
 		case sessiontools.EventSessionEnded:
 			stateKey = "notice.member.state.ended"
+		case sessiontools.EventSessionTimerExhausted:
+			state = timerExhaustedState(loc, d)
 		case sessiontools.EventSessionResumed:
 			stateKey = "notice.member.state.resumed"
 		case sessiontools.EventSessionStatus:
@@ -532,6 +582,9 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 			state += agenttext.T(loc, "notice.member.merged_suffix", agenttext.P{"count": row.Merged})
 		}
 		lines = append(lines, agenttext.T(loc, "notice.member.line", agenttext.P{"name": title, "state": state}))
+		if extra, ok := d[memberTimerExhaustedExtra].(map[string]any); ok {
+			lines = append(lines, agenttext.T(loc, "notice.member.line", agenttext.P{"name": title, "state": timerExhaustedState(loc, extra)}))
+		}
 		if first == 0 || row.Event.Cursor < first {
 			first = row.Event.Cursor
 		}
@@ -683,7 +736,7 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			}
 			continue
 		}
-		if !memberPrefsAllow(prefs, row.Event.Kind) {
+		if !memberPrefsAllow(prefs, row.Event.Kind) && eventDetail(row.Event)[memberTimerExhaustedExtra] == nil {
 			if err := a.markMemberNotice(ctx, row, "disabled"); err != nil {
 				return err
 			}
@@ -1076,7 +1129,8 @@ func (q *memberNoticeQueue) noteAttemptLocked(recipient, status string) {
 // 新类型按默认开启——不能因为旧设置里没有它就悄悄不送。
 func memberPrefsAllow(p memberEventPrefs, kind string) bool {
 	// 成员等主持、协理路的推送与检查结论不在可勾选的类型里：它们是点名送给收件人的，偏好管不着。
-	if kind == sessiontools.EventMemberWaitingHost || isLaneEvent(kind) {
+	// 定时器次数用完的兜底通知同样点名送给派发者：默认开启，历史已保存的偏好里没有它也照收（派发通知总开关照常生效）。
+	if kind == sessiontools.EventMemberWaitingHost || kind == sessiontools.EventSessionTimerExhausted || isLaneEvent(kind) {
 		return true
 	}
 	for _, k := range p.Events {

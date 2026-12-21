@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "structures": {
+    "SessionWatchlist": {
+      "fields": {
+        "sessionId": {"type": "string", "optional": false},
+        "rev": {"type": "number", "optional": false},
+        "watches": {"type": "WatchlistWatch[]", "optional": false},
+        "timers": {"type": "WatchlistTimer[]", "optional": false},
+        "pendingWakes": {"type": "number", "optional": false}
+      }
+    },
+    "WatchlistWatch": {
+      "fields": {
+        "id": {"type": "string", "optional": false},
+        "label": {"type": "string", "optional": false},
+        "state": {"type": "string", "optional": false},
+        "deadlineAt": {"type": "number", "optional": false},
+        "startedAt": {"type": "number", "optional": true},
+        "step": {"type": "WatchlistStep", "optional": true},
+        "progress": {"type": "string", "optional": true},
+        "paused": {"type": "boolean", "optional": true}
+      }
+    },
+    "WatchlistStep": {
+      "fields": {
+        "k": {"type": "number", "optional": false},
+        "n": {"type": "number", "optional": false},
+        "label": {"type": "string", "optional": false}
+      }
+    },
+    "WatchlistTimer": {
+      "fields": {
+        "id": {"type": "string", "optional": false},
+        "note": {"type": "string", "optional": false},
+        "nextAt": {"type": "number", "optional": false},
+        "maxWakes": {"type": "number", "optional": false},
+        "fired": {"type": "number", "optional": false}
+      }
+    }
+  }
+}

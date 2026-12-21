@@ -150,6 +150,8 @@ type RelayLink struct {
 	conversationToolsCap       atomic.Bool
 	groupsCap                  atomic.Bool
 	botsCap                    atomic.Bool
+	watchListCap               atomic.Bool // relay 在 hello.ack 里声明了 session.watchlist.v1：托管观察与定时器的工具和帧才启用
+	watchMgr                   atomic.Pointer[watchManager]
 	headlessStallWindowForTest time.Duration
 	teamSurface                atomic.Bool
 	unavailableTools           atomic.Value // immutable map[string]bool from the latest accepted hello.ack
@@ -1200,6 +1202,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		StartedAt:                daemonStartedAt.Format(time.RFC3339Nano),
 		RestartResumableSessions: l.sup.restartResumableSessions(),
 		MachineID:                l.cfg.MachineID,
+		WatchShells:              l.watchShells(),
 		Hostname:                 l.cfg.Hostname,
 		OS:                       runtime.GOOS, // 上报本机 OS，供 web 按 OS 给命令文案 / 离线重拉引导
 		Agents:                   reported.Agents,
@@ -1246,6 +1249,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.runtimeOptionsAck.Store(false)
 	l.sessionReadyAck.Store(false)
 	l.waitToolCap.Store(false)
+	l.watchListCap.Store(false)
 	l.noAgentTurnCap.Store(false)
 	l.pluginStateAck.Store(false)
 	l.resetCatalogsForConnection()
@@ -1752,6 +1756,8 @@ var (
 // dispatch 把下行命令派给 supervisor。
 func (l *RelayLink) dispatch(f wire.Frame) {
 	switch f.Type {
+	case wire.TypeWatchStart, wire.TypeWatchCancel, wire.TypeWatchResume, wire.TypeWatchAck:
+		l.dispatchWatch(f)
 	case wire.TypeAdminRunPrepare:
 		var cmd wire.AdminRunPrepare
 		if l.admin != nil && f.Decode(&cmd) == nil {
@@ -1816,6 +1822,12 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.runtimeOptionsAck.Store(wire.HasCap(ack.Caps, wire.CapRuntimeOptionsAck))
 		l.sessionReadyAck.Store(wire.HasCap(ack.Caps, wire.CapSessionReadyV1))
 		l.waitToolCap.Store(wire.HasCap(ack.Caps, wire.CapDeliverWaitToolV1))
+		if wire.HasCap(ack.Caps, wire.CapSessionWatchlistV1) {
+			l.watchListCap.Store(true)
+			go l.watches().onConnected()
+		} else {
+			l.watchListCap.Store(false)
+		}
 		l.noAgentTurnCap.Store(wire.HasCap(ack.Caps, wire.CapTurnNoAgentV1) && wire.HasCap(ack.Caps, wire.CapDaemonEventAck))
 		l.pluginStateAck.Store(wire.HasCap(ack.Caps, wire.CapSessionPluginStateAck))
 		l.releaseTools.Store(wire.HasCap(ack.Caps, wire.CapReleaseToolsV1))
@@ -1945,6 +1957,9 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		receivedAt := time.Now()
 		var cmd wire.SessionStart
 		if f.Decode(&cmd) == nil {
+			if !l.watchListCap.Load() {
+				cmd.NativeTimers = "" // 没协商 session.watchlist.v1：不动 Claude 自带的定时工具
+			}
 			if l.rejectWorkspaceCommand(cmd.WorkspacePolicy, "") {
 				if l.sup != nil {
 					l.sup.emitSessionErrorForRequest(cmd.RequestID, "", "workspace_jail_required", workspaceJailRejectMessage, "")
@@ -1995,6 +2010,9 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		receivedAt := time.Now()
 		var cmd wire.SessionResume
 		if f.Decode(&cmd) == nil {
+			if !l.watchListCap.Load() {
+				cmd.NativeTimers = ""
+			}
 			run, duplicate := l.sup.registerResumeRun(cmd)
 			if duplicate {
 				return
@@ -3819,7 +3837,7 @@ func (l *RelayLink) caps() []string {
 		wire.CapFileReadExtract, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
 		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1, wire.CapClaudeForceEscV1,
 		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
-		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1, wire.CapBotRunV1,
+		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1, wire.CapBotRunV1, wire.CapWatchV1,
 		// 密钥交付：本版会话启动帧里的 SecretEligible 是 daemon 按核对记录逐会话判出来的，
 		// relay 可以信它代替厂商白名单 + TUI。旧 daemon 不声明，relay 沿用旧规则。
 		wire.CapSecretEligible,

@@ -27,11 +27,13 @@ type terminalSessionFacts struct {
 
 // Session 是一个 agent 会话的 relay 侧视图（[architecture SessionStore]）。
 type Session struct {
-	convDiagnostics  map[string]wire.ConvShape `json:"-"`
-	terminalFacts    terminalSessionFacts
-	ResumeFailure    string `json:"resumeFailure,omitempty"`
-	BackgroundShells int    `json:"backgroundShells,omitempty"`
-	SyncState        string `json:"syncState,omitempty"`
+	convDiagnostics map[string]wire.ConvShape `json:"-"`
+	terminalFacts   terminalSessionFacts
+	ResumeFailure   string `json:"resumeFailure,omitempty"`
+	// Watchlist 是云鸢托管的等待项（观察、待叫醒、定时器）；视图派生，没有等待项时不带。
+	Watchlist        *wire.SessionWatchlist `json:"watchlist,omitempty"`
+	BackgroundShells int                    `json:"backgroundShells,omitempty"`
+	SyncState        string                 `json:"syncState,omitempty"`
 	syncObservedAtMs int64
 	ID               string                 `json:"id"`
 	MachineID        string                 `json:"machineId"`
@@ -658,6 +660,8 @@ type lifecycleDispatch struct {
 
 type SessionStore struct {
 	mu sync.RWMutex
+	// endHook 在对话结束（含细化）落库之后调用；持有写锁，实现必须自己转异步。
+	endHook func(sessionID string, resumable bool)
 	// DB writes are serialized per session without holding mu.  A slow RDS operation
 	// for session A must never block Get/routing/input for unrelated session B.
 	writeMu      [64]sync.Mutex
@@ -1702,6 +1706,9 @@ func (s *SessionStore) doneDurableLocked(sessionID, code string, resumable bool)
 		s.trackRunTransition(sessionID, code, sessionRunStateEnded)
 	}
 	saNotifySessionSA(s, sessionID)
+	if (transitioned || refined) && s.endHook != nil {
+		s.endHook(sessionID, resumable)
+	}
 	return transitioned, refined, nil
 }
 
@@ -1716,7 +1723,11 @@ func (s *SessionStore) SetResumable(sessionID string, resumable bool) {
 	if !ok || sess.EndedAt == nil {
 		return
 	}
+	was := sess.Resumable
 	sess.Resumable = resumable
+	if was && !resumable && s.endHook != nil {
+		s.endHook(sessionID, false)
+	}
 }
 
 // ReconcileResumable 按 daemon 重连 hello 的 ResumableSessions 集重置某机会话的可恢复标注：
