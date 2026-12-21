@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mockReadiness } from '../api/mockReadiness'
-import { catalogDefaultEffort, catalogLabel, catalogToModelOption, imageSupportOf, readinessExpired, readinessView } from './agentReadiness'
+import { catalogDefaultEffort, catalogLabel, imageSupportOf, readinessExpired, readinessView } from './agentReadiness'
+import { rowOfReadiness } from './modelPick'
 import type { AgentReadiness } from '../wire/events'
 
 const M = 'm1'
@@ -81,7 +82,7 @@ describe('模型清单只认就绪检查', () => {
   const r = mockReadiness(M, 'deepseek', 'no_image')
   it('整理成下拉那一行：取值原样、没有重复', () => {
     r.catalog!.models.push({ ...r.catalog!.models[0]! })
-    const row = catalogToModelOption(M, 'deepseek', r.catalog!)
+    const row = rowOfReadiness(M, 'deepseek', r.catalog!)
     expect(row.models).toEqual(['deepseek-flash', 'deepseek-v4-pro'])
     expect(new Set(row.models).size).toBe(row.models.length)
     expect(row.modelEfforts).toEqual({ 'deepseek-flash': ['off', 'low', 'high', 'max'], 'deepseek-v4-pro': ['off', 'low', 'high', 'max'] })

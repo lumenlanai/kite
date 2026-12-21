@@ -23,7 +23,8 @@ import { startFailureHook, useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { machineDispatchable } from '../util/machinePurpose'
 import { machinePermissionModes, isAgentPermissionMode } from '../util/agentPermissions'
 import { sessionErrorText } from '../api/errors'
-import { agentModelLabel, effortLevelName, fitEffort, groupedModelLabel, isLayeredGroups, modelDisplayName } from '../util/modelLabel'
+import { effortLevelName, fitEffort, modelDisplayName } from '../util/modelLabel'
+import { catalogOf, rowOfReadiness, shownModelName } from '../util/modelPick'
 import { keepPhrases } from '../util/keepPhrases'
 import { rejectedRunOption, type RejectedRunOption } from '../util/runOptions'
 import { sharedStartText } from '../util/startFailureShared'
@@ -42,7 +43,7 @@ import { isOneShotAgent } from '../util/agentCapabilities'
 import AgentKeyNote from './agentKey/AgentKeyNote.vue'
 import ReadinessPanel from './agentReadiness/ReadinessPanel.vue'
 import { useAgentReadinessStore } from '../stores/agentReadiness'
-import { catalogDefaultEffort, catalogLabel, catalogToModelOption, readinessView } from '../util/agentReadiness'
+import { catalogDefaultEffort, catalogLabel, readinessView } from '../util/agentReadiness'
 import { DEEPSEEK_TOPUP_URL } from '../util/dsrLinks'
 import { requestAgentInstall } from '../api/machine'
 import type { DsrAction } from '../util/dsrFailure'
@@ -316,7 +317,7 @@ const panelSpeaks = computed(() => readinessGate.value.gaps.some((g) => g.state 
 const modelRows = computed<ModelOption[]>(() => {
   const c = catalog.value
   if (!readinessCapable.value || !c) return modelOptions.value
-  return [...modelOptions.value.filter((o) => !(o.machineId === machineId.value && o.agent === agent.value)), catalogToModelOption(machineId.value, agent.value, c, modelOptionFor(modelOptions.value, machineId.value, agent.value)?.modelGroups)]
+  return [...modelOptions.value.filter((o) => !(o.machineId === machineId.value && o.agent === agent.value)), rowOfReadiness(machineId.value, agent.value, c)]
 })
 const modelLabelsStore = useModelLabels()
 const modelLabels = computed<Record<string, string>>(() => ({
@@ -328,8 +329,8 @@ const modelRow = computed(() => {
   return row && row.supported ? row : null
 })
 const modelChoices = computed(() => modelRow.value?.models ?? [])
-// 按厂商分好的清单（OpenCode / DeepSeek）：两个以上厂商时浮卡分两层，芯片写「厂商 · 模型」；只有一个厂商或没有就平铺。
-const modelGroups = computed(() => modelRow.value?.modelGroups)
+// 选择器要的清单（目录项）：一张单列表，分组、厂商、显示名都取 relay 给的字段；芯片只写模型名，同名跨厂商时写「厂商 · 模型」。
+const modelCatalog = computed(() => catalogOf(modelChoices.value, modelRow.value?.modelOptions, modelLabels.value))
 // 深度选择为什么不能用（只有按模型取档位的家会有）：云鸢要更新 / 这台电脑上它本来就不开放。
 // 这台电脑上报的这个智能体的能力：深度是不是按模型取、默认审批是不是免逐条，都看它。
 const agentCaps = computed(() => (isShell.value ? undefined : currentMachine.value?.agents?.find((a) => a.name === agent.value)?.caps))
@@ -491,8 +492,7 @@ const teamDefaultName = computed(() => (teamDefault.value ? catalogLabel(catalog
 const defaultRowText = computed(() => (teamDefault.value ? t('team.pick.default', { model: teamDefaultName.value }) : ''))
 const defaultRowNote = computed(() => (teamDefault.value && teamDefault.value.reason !== 'default' ? t('team.pick.defaultFallback') : ''))
 const modelText = computed(() => {
-  if (model.value && teamWorkspace.value && catalog.value) return [catalogLabel(catalog.value, model.value), effortLevelName(effort.value)].filter(Boolean).join(' · ')
-  if (model.value) return isLayeredGroups(modelGroups.value) ? [groupedModelLabel(model.value, modelLabels.value), effortLevelName(effort.value)].filter(Boolean).join(' · ') : catalog.value ? [catalogLabel(catalog.value, model.value), effortLevelName(effort.value)].filter(Boolean).join(' · ') : agentModelLabel(model.value, effort.value)
+  if (model.value) return [shownModelName(modelCatalog.value, model.value, modelLabels.value), effortLevelName(effort.value)].filter(Boolean).join(' · ')
   if (teamDefault.value) return [t('team.pick.chipDefault'), teamDefaultName.value, effortLevelName(effort.value || teamDefault.value.effort)].filter(Boolean).join(' · ')
   if (teamWorkspace.value && !catalog.value?.models.length) return t('team.pick.none')
   return [t('nwc.modelDefault'), effortLevelName(effort.value)].filter(Boolean).join(' · ')
@@ -729,8 +729,9 @@ const starter = useSessionStarter({
   failureText: startFailureText,
   onTierFallback: (fb) => {
     if (!startFailure) return
-    const name = catalogLabel(catalog.value, JSON.stringify([fb.used.route, fb.used.model]))
-    const { text, action: go } = startFailure.tierFallback(name === JSON.stringify([fb.used.route, fb.used.model]) ? fb.used.model : name)
+    // 就绪清单里按显式的模型字段找显示名：只命中一项才用它的名字，否则写回报里的模型本身。
+    const hits = (catalog.value?.models ?? []).filter((m) => m.model === fb.used.model)
+    const { text, action: go } = startFailure.tierFallback(hits.length === 1 && hits[0]!.label ? hits[0]!.label : fb.used.model)
     toast(text, 6000, 'info', go ? { label: go.label, run: () => void router.push(go.to) } : undefined)
   },
 })
@@ -1256,12 +1257,10 @@ watch(() => props.prefill, (v) => {
             :open="modelOpen"
             :anchor="anchors.model ?? null"
             :model="model"
-            :models="modelChoices"
-            :groups="modelGroups"
+            :options="modelCatalog"
             :labels="modelLabels"
             :default-text="defaultRowText"
             :default-note="defaultRowNote"
-            :plain-names="teamWorkspace"
             :effort="effort"
             :efforts="effortChoices"
             :default-effort="catalog ? catalogDefaultEffort(catalog, model) : effortRow?.defaultEffort"

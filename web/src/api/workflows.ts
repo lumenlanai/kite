@@ -2,6 +2,7 @@ import { config } from './config'
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import type { MessageKey } from '../i18n/messages'
 import { mockWorkflowApi } from './workflowMock'
+import type { ModelCatalogOption } from '../wire/modelKey'
 
 // 受控工作流行动与行动模板。字段与 relay 的 workflow_types.go 逐字段对齐。
 //
@@ -263,23 +264,13 @@ export interface EffortOption {
  * 某台机器上某一家起会话能选的模型（服务端按那台机器上那个 CLI 自报的清单给，模型名保留原名）。
  * models 为空 = 只能用智能体默认；upgradeRequired = 这一家本可选模型，但这台机器上的云鸢需要更新后才能选。
  */
-/** 按厂商聚合的智能体（OpenCode / DeepSeek）的模型分组（与 relay 的 modelGroupView 同形）：models 是完整取值（OpenCode `厂商/模型`、DeepSeek `["厂商","模型"]`），组与组内都按智能体自己的顺序。 */
-export interface ModelGroup {
-  provider: string
-  models: string[]
-  /** 团队版：供应商下再按厂商分的第二层（只有一个厂商时可省略）；models 仍是该供应商全部模型的完整取值。 */
-  families?: ModelFamilyGroup[]
-}
-
-export interface ModelFamilyGroup {
-  family: string
-  models: string[]
-}
-
 export interface ModelOption {
   defaultModel?: string
-  /** 按厂商聚合的智能体（OpenCode / DeepSeek）才填：同一份 models 按厂商分好的样子，界面据此画两级清单；缺 = 平铺。 */
-  modelGroups?: ModelGroup[]
+  /**
+   * relay 给的目录视图（与 models 同序同键）：逐项带显式 provider / providerLabel / label / group / planner。
+   * 选择器只按这些字段分组与显示，不从取值里拆；缺 = 没有目录视图（只有 models 与 modelLabels），平铺原样显示。
+   */
+  modelOptions?: ModelCatalogOption[]
   machineId: string
   agent: string
   online: boolean
@@ -338,7 +329,7 @@ export function parseModelOptions(raw: unknown): ModelOption[] {
       readAt: typeof o.readAt === 'string' ? o.readAt : undefined,
       ...parseModelLabels(o.modelLabels),
       ...parseModelFacts(o),
-      ...parseModelGroups(o.modelGroups),
+      ...parseModelCatalog(o.modelOptions),
     }))
 }
 
@@ -348,32 +339,42 @@ function parseModelLabels(raw: unknown): Pick<ModelOption, 'modelLabels'> {
   return Object.keys(out).length ? { modelLabels: out } : {}
 }
 
-function parseModelFamilies(raw: unknown): ModelFamilyGroup[] {
-  if (!Array.isArray(raw)) return []
-  const out: ModelFamilyGroup[] = []
-  for (const f of raw) {
-    if (!f || typeof f !== 'object') continue
-    const family = (f as { family?: unknown }).family
-    const models = [...new Set(strings((f as { models?: unknown }).models))]
-    if (typeof family === 'string' && family !== '' && models.length) out.push({ family, models })
-  }
-  return out
+const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+
+function parseModelGroup(raw: unknown): ModelCatalogOption['group'] {
+  if (!raw || typeof raw !== 'object') return undefined
+  const g = raw as { key?: unknown; label?: unknown; note?: unknown }
+  const key = text(g.key)
+  if (!key) return undefined
+  const pair = (v: unknown) => (v && typeof v === 'object' ? { zh: text((v as { zh?: unknown }).zh), en: text((v as { en?: unknown }).en) } : undefined)
+  const label = pair(g.label) ?? { zh: '', en: '' }
+  const note = pair(g.note)
+  return { key, label, ...(note ? { note } : {}) }
 }
 
-/** 把服务端给的 modelGroups 收成确定的形状：丢掉没有厂商名或没有模型的组，组内去空去重；整张表为空就当没有（界面回到平铺）。 */
-function parseModelGroups(raw: unknown): Pick<ModelOption, 'modelGroups'> {
+/** 把服务端给的 modelOptions（目录视图）收成确定的形状：没有键的项丢掉，键去重；分组 / 厂商 / 显示名 / 规划模型原样带上，整张表为空就当没有。 */
+function parseModelCatalog(raw: unknown): Pick<ModelOption, 'modelOptions'> {
   if (!Array.isArray(raw)) return {}
-  const groups: ModelGroup[] = []
-  for (const g of raw) {
-    if (!g || typeof g !== 'object') continue
-    const provider = (g as { provider?: unknown }).provider
-    const models = [...new Set(strings((g as { models?: unknown }).models))]
-    if (typeof provider === 'string' && provider !== '' && models.length) {
-      const families = parseModelFamilies((g as { families?: unknown }).families)
-      groups.push(families.length ? { provider, models, families } : { provider, models })
-    }
+  const seen = new Set<string>()
+  const out: ModelCatalogOption[] = []
+  for (const o of raw) {
+    if (!o || typeof o !== 'object') continue
+    const r = o as Record<string, unknown>
+    const key = text(r.key)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    const group = parseModelGroup(r.group)
+    out.push({
+      key,
+      model: text(r.model) || key,
+      ...(text(r.provider) ? { provider: text(r.provider) } : {}),
+      ...(text(r.label) ? { label: text(r.label) } : {}),
+      ...(text(r.providerLabel) ? { providerLabel: text(r.providerLabel) } : {}),
+      ...(group ? { group } : {}),
+      ...(text(r.planner) ? { planner: text(r.planner) } : {}),
+    })
   }
-  return groups.length ? { modelGroups: groups } : {}
+  return out.length ? { modelOptions: out } : {}
 }
 
 /** 把服务端给的 modelEfforts 收成确定的形状：模型名 → 去空去重的档位；不是数组的项丢掉，整张表为空就当没有。 */

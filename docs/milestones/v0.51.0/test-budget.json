@@ -62,6 +62,11 @@
     "lines": 620,
     "linesNote": "模型标识契约路（设计 v3 §7 G1–G4、G6–G8 + 补充 v2）：新增函数 3 个——TestDSHProjcacheUsageEmitsKeyBucket（G2 DSH）、TestUsageTierNoteNamesRelayAndRefillFields（G8）、TestOldDaemonModelKeysInAndNativeOut（G4 旧 daemon）；其余全部加在已有用例内：daemon 目录与规范键断言（DSH / OpenCode / Claude / codex / agy 真实夹具与补充 v2 的互不影响证明）、codex 账本键形态、会话启动按家建对端、relay 的 MCP 回执字段与存量读换算、领队提示词、用量复盘字段。测试净增按 git diff --numstat 的 *_test.go 与 web *.test.ts 口径计；评审收尾轮（PR #220）新增函数 0，补的断言都在已有函数里（DSH 起会话与一次性请求、团队换模型、旧 daemon 目录为空 / 无 Native、agy 旧写法、降级子命令、长度上限与错误码、字符串分组解码），净行上限由 480 放宽到 620"
   },
+  "MODELUI": {
+    "functions": 0,
+    "lines": 150,
+    "linesNote": "模型选择器界面路（C23 / 设计 v3 §7 G5 + 补充 v2）：新增测试函数 0——改写 ModelPickList.test.ts 的两条现有用例（逐层两级 / 三层 → 单列表：agy 八模型小标题与规划模型副行、单组无小标题、同名跨厂商、其他来源 1/2、新取值进默认组），同步改 ChatPane.modelOptions.test.ts 的旧组入口断言与金样本无多余小标题断言，agentReadiness.test.ts 只换被删函数的调用名；被删的逐层 / 三层 / DeepSeek 数组用例随自拆函数一起删，净增按 git diff --numstat 的 web *.test.ts 口径计，实际为负（删多于增），上限 150"
+  },
   "WATCHSKILL": {
     "functions": 0,
     "lines": 3,
