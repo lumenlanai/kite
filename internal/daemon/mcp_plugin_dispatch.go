@@ -141,7 +141,8 @@ func (s *mcpServer) dispatchNamedSessionTool(ctx context.Context, id json.RawMes
 		sessiontools.ListCreatorComputers, sessiontools.GetUIPreferences, sessiontools.SetUIPreferences,
 		sessiontools.ListRules, sessiontools.WriteRule, sessiontools.UpdateRule, sessiontools.MergeRules, sessiontools.RetireRule, sessiontools.RestoreRule, sessiontools.RecordRuleRecurrence,
 		sessiontools.ReleaseList, sessiontools.ReleaseGates, sessiontools.ReleaseRehearse, sessiontools.ReleaseQuote,
-		sessiontools.ReleaseRequest, sessiontools.ReleaseStatus, sessiontools.ReleasePause, sessiontools.ReleaseRollbackRequest:
+		sessiontools.ReleaseRequest, sessiontools.ReleaseStatus, sessiontools.ReleasePause, sessiontools.ReleaseRollbackRequest,
+		sessiontools.StartWatch, sessiontools.GetWatch, sessiontools.CancelWatch, sessiontools.ResumeWatch, sessiontools.SetTimer, sessiontools.CancelTimer:
 		// 原样转给 relay（守门、限频、审计都在那边），方法名去掉 kite_ 前缀。
 		return s.encode(id, s.callActionTool(ctx, sessiontools.LoopMethod(p.Name), p.Arguments), nil)
 	case toolListActions:

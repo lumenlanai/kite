@@ -99,6 +99,8 @@ type wsConn struct {
 	groupsCap       bool
 	botsCap         bool
 	botRunCap       bool
+	watchCap        bool     // daemon 声明了托管观察（wire.CapWatchV1）
+	watchShells     []string // daemon 握手时报的可用 shell 清单
 	notifyRules     notify.Rules
 	admissionGen    uint64 // assigned by the hub before publication
 	convGen         int64

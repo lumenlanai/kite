@@ -75,6 +75,7 @@ func (a *App) decorateSessionView(r *snapshotReads, s Session) Session {
 	s.PermissionSwitch = a.permissionSwitchView(s.ID)
 	s.Title = a.sessionDisplayTitleWith(r, s)
 	s.LastStatus = a.lastStatusOf(s.ID)
+	s.Watchlist = a.watchlistView(s.ID)
 	switch {
 	case s.DispatchedBySession != "":
 		name := ""
@@ -716,6 +717,8 @@ func (a *App) storeLoopSessionIdle(sess Session, generation, message string, bac
 	}
 	kind := sessiontools.EventSessionIdle
 	running := []map[string]any{}
+	// 云鸢托管的等待项（观察、待叫醒、定时器）和成员自己的后台任务一样，算「这一轮结束但还有事在等」。
+	background = append(append([]wire.BackgroundTask(nil), background...), a.holdsSummary(sess.ID)...)
 	for _, task := range background {
 		if task.Status != "" && task.Status != "running" && task.Status != "pending" {
 			continue
@@ -860,6 +863,9 @@ func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string,
 	}
 	if sessiontools.IsRule(name) {
 		return a.agentRuleTool(ctx, c, name, raw)
+	}
+	if sessiontools.IsWatch(name) {
+		return a.agentWatchTool(ctx, c, name, raw)
 	}
 	switch name {
 	case sessiontools.ListActionOptions, sessiontools.StartCompanion, sessiontools.RefreshModelOptions,

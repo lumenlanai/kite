@@ -127,6 +127,10 @@ func (a *App) admitDaemon(ctx context.Context, conn *wsConn, hello wire.Hello, m
 	}
 	a.noteAgentInstallReport(machineID, reported)
 	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
+	conn.watchCap = wire.HasCap(hello.Caps, wire.CapWatchV1)
+	if conn.watchCap {
+		conn.watchShells = append([]string(nil), hello.WatchShells...)
+	}
 	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
 	a.registry.SetLegacyData(machineID, hello.LegacyData)
 	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
@@ -358,6 +362,10 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	if decision.cause == "version_incomparable" {
 		a.log.Warn("daemon version is incomparable", zap.String("machine", machineID), zap.String("version", hello.Version))
 	}
+	if conn.watchCap {
+		// 握手时冻结这台电脑上未结的观察；快照到了再判定谁被中断（读循环照常启动，不等对账）。
+		a.watchFreezeCandidates(machineID)
+	}
 	if a.afterDaemonAdmissionPublished != nil {
 		a.afterDaemonAdmissionPublished(machineID)
 	}
@@ -487,6 +495,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		if conn.secretValueFormatCap {
 			ackPayload.Caps = append(ackPayload.Caps, wire.CapSecretValueFormat)
 		}
+	}
+	if conn.watchCap && a.watch != nil {
+		ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionWatchlistV1)
 	}
 	if conn.workspaceJailCap {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapWorkspaceJailV1)

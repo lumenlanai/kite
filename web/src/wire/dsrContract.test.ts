@@ -30,9 +30,10 @@ beforeAll(() => {
   exportsByName = new Map(checker.getExportsOfModule(checker.getSymbolAtLocation(source)!).map(symbol => [symbol.name, symbol]))
 }, 30000)
 function exportedType(name: string): ts.Type {
-  const symbol = exportsByName.get(name)
-  expect(symbol, `missing exported type ${name}`).toBeDefined()
-  return checker.getDeclaredTypeOfSymbol(symbol!)
+  const exported = exportsByName.get(name)
+  expect(exported, `missing exported type ${name}`).toBeDefined()
+  const symbol = exported!.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported!) : exported! // 拆到别的文件里再导出的类型
+  return checker.getDeclaredTypeOfSymbol(symbol)
 }
 function shape(type: ts.Type): string {
   if (type.flags & ts.TypeFlags.Any) return 'any'
@@ -119,6 +120,20 @@ describe('bot wire', () => {
   it('every automation structure matches Go field by field, and bot.event is a registered frame', () => {
     expect(literals('WireType')).toContain('bot.event')
     for (const [name, expected] of Object.entries(bot.structures)) {
+      const fields: Record<string, Field> = {}
+      for (const symbol of exportedType(name).getProperties()) {
+        fields[symbol.name] = { type: shape(checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration ?? source)), optional: !!(symbol.flags & ts.SymbolFlags.Optional) }
+      }
+      expect(fields, `${name} field contract mismatch`).toEqual(expected.fields)
+    }
+  })
+})
+
+describe('watchlist wire', () => {
+  const watchlist = JSON.parse(readFileSync(resolve(process.cwd(), '../contracts/watchlist-wire-v1.json'), 'utf8')) as { structures: Record<string, { fields: Record<string, Field> }> }
+  it('every watchlist structure matches Go field by field, and session.watchlist is a registered frame', () => {
+    expect(literals('WireType')).toContain('session.watchlist')
+    for (const [name, expected] of Object.entries(watchlist.structures)) {
       const fields: Record<string, Field> = {}
       for (const symbol of exportedType(name).getProperties()) {
         fields[symbol.name] = { type: shape(checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration ?? source)), optional: !!(symbol.flags & ts.SymbolFlags.Optional) }

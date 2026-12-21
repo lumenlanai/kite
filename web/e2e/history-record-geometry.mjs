@@ -233,6 +233,53 @@ try {
       await tab.close()
     }
   }
+  // 托管观察：成员行状态胶囊、页头「等待中 n」胶囊、点开的浮层、停止 / 取消的结果提示出现和消失前后，
+  // 行高、页头高度、元信息行、对话流首条与输入框的位置都不变（提示一律不占位）。many 有 7 项，浮层每页 5 行。
+  const watchScenes = { watching: ['等观察结果', '等待中 1'], paused: ['等它决定', '等待中 1'], handoff: ['观察已结束，待它接手', null], timer: [/^定时 \d\d:\d\d$/, '等待中 1'], many: ['等观察结果', '等待中 7'] }
+  for (const width of [1440, 820]) {
+    for (const [scene, [rowChip, headChip]] of Object.entries(watchScenes)) {
+      at(`托管观察 ${scene} @${width}`)
+      const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN' })
+      const answers = [200, 503]
+      await tab.route((url) => /\/(watches|timers)\/[^/]+\/cancel$/.test(new URL(url).pathname), (route) => { const code = answers.shift() ?? 200; return route.fulfill({ status: code, json: code === 200 ? {} : { error: 'request_unavailable' } }) })
+      await tab.goto(`${base}/actions?mock=1&mockUiMode=easy&mockWatch=${scene}&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
+      await tab.waitForSelector('[data-testid="chat-rows"] [data-row-key]', { timeout: 60_000 })
+      await tab.waitForSelector('[data-testid="companion-head-meta"]', { timeout: 15_000 })
+      const frame = () => tab.evaluate(async () => {
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        const box = (sel) => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return { t: r.top, h: r.height } }
+        return ['[data-testid="companion-head"]', '[data-testid="companion-head-meta"]', '[data-session-row="s_tools"]', '[data-testid="chat-rows"] [data-row-key]', '[data-testid="chat-composer"]'].map(box)
+      })
+      const chipText = (sel) => tab.evaluate((q) => document.querySelector(q)?.textContent?.trim() ?? null, sel)
+      const rc = await chipText('[data-session-row="s_tools"] .tt-chip')
+      // 窄屏侧栏会收起：只在能看到成员行的宽度上量它的胶囊。
+      if (width >= 1000 || rc !== null) check(rowChip instanceof RegExp ? rowChip.test(rc ?? '') : rc === rowChip, `${scene}@${width}：成员行状态胶囊应是「${rowChip}」，实际「${rc}」`)
+      const hc = await chipText('[data-testid="watch-holds-chip"]')
+      check(hc === headChip, `${scene}@${width}：页头胶囊应是「${headChip}」，实际「${hc}」`)
+      const same2 = (x, y, what) => check(JSON.stringify(x) === JSON.stringify(y), `${scene}@${width}：${what}前后位置或高度变了 ${JSON.stringify(x)} → ${JSON.stringify(y)}`)
+      const [head0, meta0] = await frame()
+      check(!!head0 && meta0 && meta0.h <= 18.5, `${scene}@${width}：页头或元信息行没量到，或元信息行换成了多行`)
+      if (!headChip) { await tab.close(); continue }
+      const before = await frame()
+      await tab.click('[data-testid="watch-holds-chip"]')
+      await tab.waitForSelector('[data-testid="watch-holds-pop"]', { timeout: 10_000 })
+      const pop = await tab.evaluate(() => { const p = document.querySelector('[data-testid="watch-holds-pop"]'); return { fixed: getComputedStyle(p).position === 'fixed', inBody: p.closest('[data-testid="companion-head"]') === null, rows: p.querySelectorAll('[data-testid="watch-holds-row"]').length, pager: p.querySelector('[data-testid="watch-holds-pager"]')?.textContent?.replace(/\s+/g, '') ?? '' } })
+      check(pop.fixed && pop.inBody, `${scene}@${width}：浮层应是浮动定位、不在页头里`)
+      check(scene === 'many' ? pop.rows === 5 && pop.pager.includes('1/2') : pop.rows === 1 && !pop.pager, `${scene}@${width}：浮层行数或翻页不对 ${JSON.stringify(pop)}`)
+      same2(before, await frame(), '浮层打开')
+      const toast = tab.getByTestId('toast')
+      for (const text of ['已停止观察|已取消定时', '没能停止，请稍后再试']) {
+        await tab.click('[data-testid="watch-holds-stop"]')
+        await toast.filter({ hasText: new RegExp(text) }).first().waitFor({ state: 'visible', timeout: 10_000 })
+        check((await toast.first().evaluate((e) => getComputedStyle(e.closest('.toast-host')).position)) === 'fixed', `${scene}@${width}：结果提示应是浮层`)
+        same2(before, await frame(), `「${text}」提示出现`)
+        await toast.first().waitFor({ state: 'detached', timeout: 15_000 })
+        same2(before, await frame(), `「${text}」提示消失`)
+      }
+      await tab.screenshot({ path: path.join(out, `watch-${scene}-${width}.png`) })
+      await tab.close()
+    }
+  }
 } catch (e) {
   failures.push(`门没跑完（停在「${stage}」）：${e instanceof Error ? e.message : String(e)}`)
   await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => undefined)

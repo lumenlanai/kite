@@ -439,6 +439,9 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		if p.mcpSocket != "" && p.mcpDaemonBin != "" {
 			bridgeArgs := kiteMCPBridgeArgs(p.mcpSocket, sessionID, meta.purpose)
 			kiteServer := mcpServerCommand{name: mcpServerName, command: p.mcpDaemonBin, args: bridgeArgs}
+			if meta.nativeTimersOff {
+				kiteServer.denyTools = nativeTimerTools
+			}
 			// 会话身份密钥（牵线 SEC-MCPID）：签发一把一次性密钥，只交给这个会话的进程。
 			// server 定义交给注入器；密钥统一追加进进程环境，文件不含值，也不进 argv。
 			// 签发失败不降级成「不带密钥也放行」：本会话没有云鸢工具，如实暴露而不留冒充口子。
@@ -1602,7 +1605,8 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		return err
 	}
 	meta := sessionMeta{
-		run: run, lifecycleRunID: cmd.RunID,
+		nativeTimersOff: cmd.NativeTimers == wire.NativeTimersOff,
+		run:             run, lifecycleRunID: cmd.RunID,
 		requestID: cmd.RequestID,
 		appMCP:    cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable,
 		agent: rec.Agent, vendor: rec.Vendor, workspace: workspace,

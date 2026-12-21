@@ -1286,6 +1286,9 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 	// 推进与决策闭环（待决项 / 通知用户 / 等事件）：与远程智能体同一组定义，本地等待上限 9 分钟。
 	// 只给有人在看的会话：领队 / 执行体 / 记忆档在上面已提前返回，行动角色在下面按角色剔掉。
 	for _, tool := range localLoopTools() {
+		if sessiontools.IsWatch(tool.Name) && !s.watchOffered() {
+			continue // 托管观察与定时器：relay 没声明 session.watchlist.v1（旧 relay）就不列
+		}
 		tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: s.plugins.amendToolSchema(tool.Name, tool.InputSchema)})
 	}
 	// 发布推进：只在 relay 说这个账号接入了发布时列出（总开关开着、且有可用的发布档案）。
@@ -1479,6 +1482,12 @@ func (s *mcpServer) teamSurfaceTools(tools []mcpTool) []mcpTool {
 		out = append(out, tool)
 	}
 	return out
+}
+
+// watchOffered：本连接上 relay 声明了 session.watchlist.v1（托管观察与定时器的六个工具才可用）。
+func (s *mcpServer) watchOffered() bool {
+	link, ok := s.del.(*RelayLink)
+	return ok && link.watchListCap.Load()
 }
 
 // releaseToolsOffer 由 RelayLink 实现：relay 在 hello.ack 里下发了 wire.CapReleaseToolsV1。
@@ -2127,6 +2136,9 @@ func (s *mcpServer) callActionTool(
 	arguments json.RawMessage,
 	contributed ...bool,
 ) toolResult {
+	if sessiontools.IsWatch(method) && !s.watchOffered() {
+		return textResult("not_offered", true)
+	}
 	sessionID := mcpSessionIDFrom(ctx)
 	if sessionID == "" {
 		return textResult("会话工具需要对话上下文", true)

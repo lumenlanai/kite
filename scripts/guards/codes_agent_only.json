@@ -15,5 +15,16 @@
   "recently_declined": "密钥建单拒绝码，只经本机或远程 MCP 的密钥工具回给智能体；请求没有创建，网页不发起建单、不消费此码。",
   "rate_limited": "密钥建单拒绝码，只经本机或远程 MCP 的密钥工具回给智能体；请求没有创建，网页不发起建单、不消费此码。",
   "returned_to_staged": "ACP daemon 回 relay 的暂扣退回事由；relay 推给网页的是已撤回（withdrawn），原文显示在排队条。",
-  "acp_join_rejected": "ACP 回执的 Via 标记，只供 relay 区分明确拒收与写出前失败；网页按原有 not_sent 原因呈现。"
+  "acp_join_rejected": "ACP 回执的 Via 标记，只供 relay 区分明确拒收与写出前失败；网页按原有 not_sent 原因呈现。",
+  "by_member": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "daemon_restarting": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "exit_nonzero": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "machine_watch_limit": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "no_result": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "pause_timeout": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "permission_changed": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "run_changed": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "shell_unavailable": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "start_expired": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。",
+  "workdir_outside_session": "托管观察的结局原因：只写进叫醒成员的正文和 kite_get_watch 的返回；网页清单只显示状态，不单独显示原因码。"
 }

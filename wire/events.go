@@ -776,7 +776,9 @@ type Hello struct {
 	UpgradeInProgress bool   `json:"upgradeInProgress,omitempty"`
 	// BootID is the same process identity used by agent.key.release/delivered, never derived from StartedAt.
 	// Missing on legacy daemons. The key vault expires rows from earlier boots by TTL or its hard cap.
-	BootID                   string                 `json:"bootId,omitempty"`
+	BootID string `json:"bootId,omitempty"`
+	// WatchShells 是本机托管观察可用的 shell 名单（配合 CapWatchV1）。
+	WatchShells              []string               `json:"watchShells,omitempty"`
 	AdminRun                 *AdminRunAvailability  `json:"adminRun,omitempty"`
 	RestartOutboxKnown       bool                   `json:"restartOutboxKnown"`
 	RestartOutboxPending     []RestartOutboxPending `json:"restartOutboxPending"`
@@ -1769,6 +1771,8 @@ type SessionResume struct {
 	// relay 据此只认自己发出的那一次续接。老 relay 不填，老 daemon 不回显。
 	RequestID      string         `json:"requestId,omitempty"`
 	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
+	// NativeTimers=off：关掉 Claude 自带的定时工具（ScheduleWakeup、CronCreate）。缺省表示不动。
+	NativeTimers string `json:"nativeTimers,omitempty"`
 }
 
 // SessionForget 在 relay 删除会话后发送给该会话所在机器。
@@ -2553,9 +2557,11 @@ type Attachment struct {
 // SessionStart —— 在某机起一个新会话。会话尚未诞生，故按 MachineID 路由；
 // 会话登记延后到 daemon 起好进程后回 session.started（relay 侧 SessionStore.Start）。
 type SessionStart struct {
-	ContainerID string `json:"containerId,omitempty"`
-	ServerID    string `json:"serverId,omitempty"`
-	RunID       string `json:"runId,omitempty"` // Relay-generated lifecycle identity, renewed on explicit resume.
+	// NativeTimers=off：关掉 Claude 自带的定时工具（ScheduleWakeup、CronCreate）。缺省表示不动。
+	NativeTimers string `json:"nativeTimers,omitempty"`
+	ContainerID  string `json:"containerId,omitempty"`
+	ServerID     string `json:"serverId,omitempty"`
+	RunID        string `json:"runId,omitempty"` // Relay-generated lifecycle identity, renewed on explicit resume.
 
 	Attachments []string `json:"attachments,omitempty"` // Account-owned staged IDs; relay resolves before the first input.
 	// The relay supplies key selection for DSH. The relay and daemon validate it at their boundaries.

@@ -38,6 +38,7 @@ import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 import { opsZh, opsEn } from './ops'
 import { appsZh, appsEn } from './apps'
 import { groupsZh, groupsEn } from './groups'
+import { holdsZh, holdsEn } from './holds'
 import { automationsZh, automationsEn } from './automations'
 import { pluginsZh, pluginsEn } from './plugins'
 import { machineFilesZh, machineFilesEn } from './machineFiles'
@@ -4633,7 +4634,7 @@ const zh = {
   ...sshServersZh,
   ...adminRunZh,
   ...mcpServicesZh,
-  ...groupsZh,
+  ...groupsZh, ...holdsZh,
   ...automationsZh,
   ...pluginsZh,
   ...machineFilesZh,
@@ -9071,7 +9072,7 @@ const en: Record<keyof typeof zh, string> = {
   ...sshServersEn,
   ...adminRunEn,
   ...mcpServicesEn,
-  ...groupsEn,
+  ...groupsEn, ...holdsEn,
   ...automationsEn,
   ...pluginsEn,
   ...machineFilesEn,

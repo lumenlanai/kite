@@ -5016,6 +5016,27 @@
   },
   {
     "owner": "core",
+    "Name": "session_hold_wakes",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "待叫醒行：结局与叫醒同事务落库，按固定送达编号补投",
+    "Home": "wt",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "会话删除时同事务清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已结案保留7天；会话删除同事务清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "session_model_stops",
     "Class": "direct",
     "Freshness": "",
@@ -5192,6 +5213,27 @@
   },
   {
     "owner": "core",
+    "Name": "session_timers",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "有限次定时器",
+    "Home": "wt",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "会话删除时同事务清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已结案保留7天；会话删除同事务清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "session_tool_commands",
     "Class": "direct",
     "Freshness": "",
@@ -5280,6 +5322,27 @@
   },
   {
     "owner": "core",
+    "Name": "session_watches",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "托管观察",
+    "Home": "wt",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "会话删除时同事务清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已结案保留7天；会话删除同事务清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "sessions",
     "Class": "resident",
     "Freshness": "",
@@ -5312,6 +5375,11 @@
         "File": "retention_legacy_sb.go",
         "Kind": "purge",
         "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      },
+      {
+        "File": "watch_store.go",
+        "Kind": "merge",
+        "Note": "等待项事务里锁住对话行，并给 holds_rev 加 1"
       }
     ],
     "RuntimeColumns": null,

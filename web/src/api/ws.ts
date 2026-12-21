@@ -28,9 +28,10 @@ import { useContainersStore } from '../stores/containers'
 import { useAgentQuotaStore } from '../stores/agentQuota'
 import { useAgentReadinessStore } from '../stores/agentReadiness'
 import { useSessionPhaseStore } from '../stores/sessionPhase'
+import { useSessionWatchlistStore } from '../stores/sessionWatchlist'
 import { toast } from '../composables/useToast'
 import { menuAnswerFailureMessage } from '../util/menuAnswerFailure'
-import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, GroupEvent, BotEvent, FileTreeDelta, FileTreeUnwatch } from '../wire/events'
+import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, SessionWatchlist, GroupEvent, BotEvent, FileTreeDelta, FileTreeUnwatch } from '../wire/events'
 import { CapBotsV1, CapGroupsV1, SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
 import { decodeTermOutputBinary, encodeTermInputBinary } from '../wire/binary'
 import { TermAckThrottle } from '../util/termAckThrottle'
@@ -683,6 +684,10 @@ export class KiteSocket {
       case 'session.phase':
         // 对话阶段只由服务端的状态机决定，网页只读。
         useSessionPhaseStore().applyPhase(f.payload as SessionPhase)
+        break
+      case 'session.watchlist':
+        // 成员在等的观察与定时器：按 rev 取新，迟到的旧帧丢弃。
+        useSessionWatchlistStore().apply(f.payload as SessionWatchlist)
         break
       case 'session.kill.result':
         // Command acknowledgement only. session.done / fleet.snapshot remains authoritative close.

@@ -2482,7 +2482,7 @@ func deleteSessionTx(ctx context.Context, tx *sql.Tx, id string, keep bool) erro
 			}
 		}
 	}
-	for _, table := range []string{"session_deliveries", "session_drafts", "session_notice_refs"} {
+	for _, table := range []string{"session_deliveries", "session_drafts", "session_notice_refs", "session_watches", "session_timers", "session_hold_wakes"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE session_id=?", id); err != nil {
 			return err
 		}

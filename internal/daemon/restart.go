@@ -121,6 +121,9 @@ func (l *RelayLink) handleRestartAt(cmd wire.DaemonRestart, epoch uint64, async 
 	}
 	l.remoteRestartGate = true
 	l.remoteWorkMu.Unlock()
+	if m := l.watchMgr.Load(); m != nil {
+		m.gateClosed(time.Now()) // 托管观察：排空最多再等 10 分钟
+	}
 	results := []wire.DaemonRestartResult{restartResult(cmd.RequestID, "accepted", "")}
 	phase := "accepted"
 	if cmd.Mode == "drain" {
@@ -134,6 +137,9 @@ func (l *RelayLink) handleRestartAt(cmd wire.DaemonRestart, epoch uint64, async 
 		l.remoteWorkMu.Lock()
 		l.remoteRestartGate = false
 		l.remoteWorkMu.Unlock()
+		if m := l.watchMgr.Load(); m != nil {
+			m.gateOpened()
+		}
 		l.restartUnlock()
 		return
 	}
@@ -185,6 +191,9 @@ func (l *RelayLink) runRestart(attempt *daemonRestartAttempt) {
 			l.remoteWorkMu.Lock()
 			l.remoteRestartGate = false
 			l.remoteWorkMu.Unlock()
+			if m := l.watchMgr.Load(); m != nil {
+				m.gateOpened()
+			}
 			l.restartAttempt = nil
 			l.restartOutboxDirty.Store(true)
 			l.signalEventOutbox()

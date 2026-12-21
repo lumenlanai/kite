@@ -148,6 +148,16 @@ it('答完后后台还在跑：relay 推来的阶段帧（录制）把最近一�
   await relay(2)
   expect(ends().map((e) => e.text())).toEqual(before)
   expect(w.find('[data-testid="chat-turn-end"] .chv-pulse').exists()).toBe(false)
+  // 成员在等观察：最近一轮的结尾原位改说在等观察结果（行数不变）；清空后回原样。
+  const push = async (rev: number, watches: object[]) => {
+    ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.watchlist', payload: { sessionId: sid, rev, watches, timers: [], pendingWakes: 0 } }))
+    await flushPromises()
+  }
+  await push(1, [{ id: 'w_1', label: '构建', state: 'running', deadlineAt: new Date(2026, 11, 20, 9, 5).getTime() }])
+  expect(ends()).toHaveLength(2)
+  expect(ends()[1]!.text()).toBe(ended('这一轮答完了，在等观察结果（最晚 09:05）'))
+  await push(2, [])
+  expect(ends().map((e) => e.text())).toEqual(before)
 })
 
 it('登录失效停下：状态行不再写正在工作，停下那一轮写原因和登录入口', async () => {

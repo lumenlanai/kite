@@ -34,6 +34,7 @@ func newReliableResumeFixture(t *testing.T) (*App, *wsConn) {
 	conn.sessionResumeModeCap, conn.eventAckCap = true, true
 	a.registry.ApplyReportedAgents(resumeTestMachine, []AgentInfo{{Name: "claude", Installed: true, RunIDEcho: true, Caps: &wire.AgentCaps{Resume: true, SecretModes: []string{"auto"}}}}, MachineScope{})
 	a.registry.SetDaemonVersion(resumeTestMachine, "0.45.3", "")
+	a.sessions.NoteDispatch(resumeTestSID, sessionDispatch{BySession: "sHost"}) // 被派出来的成员：续接时才会带上 nativeTimers
 	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
 		SessionID: resumeTestSID, MachineID: resumeTestMachine, StartedBy: resumeTestOwner,
 		Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "bypassPermissions",
@@ -100,6 +101,7 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a, conn := newReliableResumeFixture(t)
 			conn.runCancelCap = strings.HasPrefix(name, "a_") || strings.HasPrefix(name, "b_")
+			conn.watchCap = strings.HasPrefix(name, "a_")
 			now := time.Now()
 			var advance atomic.Int64
 			a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
@@ -112,7 +114,7 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 			}
 			applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, RunID: runID, Code: "killed", Resumable: true})
 			var resume wire.SessionResume
-			if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil || resume.PermissionMode != "auto" {
+			if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil || resume.PermissionMode != "auto" || (conn.watchCap && resume.NativeTimers != wire.NativeTimersOff) {
 				t.Fatalf("new mode resume = %+v, %v", resume, err)
 			}
 			admitResumeFixture(t, a, conn, 2, resume)
@@ -182,7 +184,14 @@ func testResumeRestartCompensation(t *testing.T) {
 		a, conn := newReliableResumeFixture(t)
 		conn.runCancelCap = true
 		_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
+		conn.watchCap = true
+		a.sessions.mu.Lock()
+		a.sessions.sessions[resumeTestSID].DispatchedBySession, a.sessions.sessions[resumeTestSID].TaskID = "", "task-plain"
+		a.sessions.mu.Unlock()
 		resume := sendResumeFixture(t, a, conn)
+		if resume.NativeTimers != "" {
+			t.Fatalf("没有派发关系的对话续接不该关原生定时工具：%q", resume.NativeTimers)
+		}
 		admitResumeFixture(t, a, conn, 1, resume)
 		hello := wire.Hello{HasRunningSessions: true}
 		if resumable {

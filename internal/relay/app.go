@@ -131,6 +131,7 @@ type App struct {
 	// afterDaemonAdmissionPublished is a test hook before hello reconciliation.
 	afterDaemonAdmissionPublished func(machineID string)
 	deliveries                    *sessionDeliveryStore
+	watch                         *watchService   // 托管观察与有限次定时器；没有数据库时为 nil
 	noticeRefs                    *noticeRefStore // 通知背后的编号（NT）：先落库再发，对话页与 get_notice_refs 读它
 	modelStops                    *modelStopStore
 	modelStopRuntime              modelStopRuntime
@@ -1378,6 +1379,8 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	}
 	app.archiveStore = store
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
+		app.watch = newWatchService(app, pg.db)
+		app.sessions.endHook = app.watchOnSessionEnded
 		app.convStore = mysqlConvStore{db: pg.db}
 		app.storage = &trashStore{db: pg.db, store: store, bucket: orDefault(cfg.StorageBucketAlias, "private")}
 		app.storage.onArchivePurged = func(sid string) {
@@ -2247,6 +2250,8 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 	frameCtx := schedule.WithSource(context.Background(), frameSource(f.Type))
 	defer a.observeContainerSessions(machineID)
 	switch f.Type {
+	case wire.TypeWatchState, wire.TypeWatchStep, wire.TypeWatchProgress, wire.TypeWatchSnapshot:
+		a.onWatchFrame(machineID, f)
 	case wire.TypeAdminRunPrepared:
 		var event wire.AdminRunPrepared
 		if f.Decode(&event) == nil {
@@ -5968,7 +5973,14 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame, locale age
 				}
 				return sessionRoute{KindCode: code, KindMessage: message}
 			}
-			if start.Transport != transport || localeFilled {
+			// 有派发者的新对话：关掉 Claude 自带的定时工具，等待交给云鸢托管（续接时同样带，见 reopenSessionAsWithDispatch）。
+			timersFilled := false
+			if d, ok := a.sessions.pendingDispatchOf(start.RequestedSessionID); ok && (d.BySession != "" || d.ByCredential != "" || d.TaskID != "") {
+				if want := a.nativeTimersFor(machineID); want != start.NativeTimers {
+					start.NativeTimers, timersFilled = want, true
+				}
+			}
+			if start.Transport != transport || localeFilled || timersFilled {
 				start.Transport = transport
 				if nf, err := wire.NewFrame(f.Type, start); err == nil {
 					nf.MachineID = f.MachineID

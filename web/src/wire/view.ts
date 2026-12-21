@@ -34,6 +34,7 @@ import type {
   ModelStopCode,
   UpdateWaitReason,
 } from './events'
+import type { SessionWatchlist } from './watchlist'
 
 /* ── 模型报错停下（relay 读回形态，与 get_session.modelStop、成员动态 session.stalled_by_model 的 detail 同一份；只放码不放文案） ── */
 /** 自动续上走到哪一步：none 没有排 · scheduled 已排好 · continuing 已发出 · parked 不续、交给主持。 */
@@ -310,6 +311,8 @@ export interface SwitchModelAbility {
 }
 
 export interface Session {
+  /** 对话正在等的观察与定时器，与对话页胶囊同源；没有等待项时缺省。 */
+  watchlist?: SessionWatchlist
   unappliedOptions?: string[]
   unappliedDetails?: { code: string; reason: string }[]
   id: string
