@@ -1596,7 +1596,7 @@ type TurnDone struct {
 	ContextWindow int64   `json:"contextWindow,omitempty"`
 	ContextUsed   int64   `json:"contextUsed,omitempty"`
 	// Background 记录本轮结束后仍在运行的后台工作（Claude Code Stop 钩子的 background_tasks，
-	// 2.1.291 真机核实）。非空 = 「一轮结束但后台还在跑」，relay 记 session.background、不打扰派发者。
+	// 2.1.291 真机核实）。非空 = 「一轮结束但后台还在跑」，relay 记 session.background、不打扰派发者。成员用定时唤醒（ScheduleWakeup）暂停时，daemon 补一项 type=wakeup、status=pending：它到点会自己续上，同样不是停下了。
 	Background []BackgroundTask `json:"background,omitempty"`
 	// ModelStop 表示这一轮因模型侧错误而结束。nil 表示正常结束。
 	// 非空时，relay 记录 session.stalled_by_model。

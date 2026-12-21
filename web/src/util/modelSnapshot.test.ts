@@ -15,8 +15,10 @@ describe('模型 · 深度快照文案', () => {
     // 会话自己带的显示名（创建时后台写下的）优先于名字表。
     expect(snapshotText({ runtimeOptions: { model: 'claude-opus-5-5', modelLabel: 'Opus 5.5 (1M)', effort: 'high' } }, { 'claude-opus-5-5': 'Opus 5.5' }).label).toBe('Opus 5.5 (1M) · 高')
     expect(s.label).toContain(' · ')
-    expect(s.title).toContain('claude-opus-5-5')
-    // Codex 目录里的五个取值（terra 不再带空格、不再被截成 gpt-6.1）：显示名就是取值本身，五个两两可区分，悬停里是原样取值。
+    // 悬停只写显示名，不露原样取值。
+    expect(s.title.split('\n')[0]).toBe('Opus 5.5')
+    expect(s.title).not.toContain('claude-opus-5-5')
+    // Codex 目录里的五个取值（terra 不再带空格、不再被截成 gpt-6.1）：显示名就是取值本身，五个两两可区分，悬停里也是显示名。
     const codex = ['gpt-6.1-sol', 'gpt-6.1-sol-mini', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-astra']
     expect(codex.map((m) => modelDisplayName(m))).toEqual(codex)
     expect(new Set(codex.map((m) => snapshotText({ runtimeOptions: { model: m, effort: 'low' } }).label)).size).toBe(5)
@@ -42,11 +44,12 @@ describe('模型 · 深度快照文案', () => {
     expect(modelDisplayName(raw, named)).toBe('DeepSeek-V4.1-Flash')
     expect(modelDisplayName(raw, { other: 'x' })).toBe('deepseek-flash')
     expect(agentModelLabel(raw, 'max', named)).toBe('DeepSeek-V4.1-Flash · 最高')
-    // 对话页模型标签：界面上不出现方括号与引号，原样取值只在悬停里。
+    // 对话页模型标签与悬停：界面上不出现方括号与引号，原样取值哪里都不露。
     const snap = snapshotText({ runtimeOptions: { model: raw, effort: 'max' } }, named)
     expect(snap.label).toBe('DeepSeek-V4.1-Flash · 最高')
     expect(snap.label).not.toMatch(/[\[\]"]/)
-    expect(snap.title).toContain(raw)
+    expect(snap.title.split('\n')[0]).toBe('DeepSeek-V4.1-Flash')
+    expect(snap.title).not.toContain(raw)
     expect(snapshotText({ runtimeOptions: { model: raw, effort: 'max' } }).label).toBe('deepseek-flash · 最高')
   })
 

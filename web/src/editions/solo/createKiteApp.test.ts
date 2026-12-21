@@ -23,7 +23,7 @@ const auth: AuthProvider = {
   accessToken: async () => 'app-token',
 }
 
-it('个人版：核心页面加一张设备页与初始化页，登录页是自带的管理员登录；顶栏只有行动 / 自动化 / 调试 / 知识 / 设备 / 安全；头像菜单是修改登录密码、没有会员中心；收起的设置分页在个人部署后端确实没有接口', async () => {
+it('个人版：核心页面加一张设备页与初始化页，登录页是自带的管理员登录；顶栏只有行动 / 自动 / 调试 / 知识 / 设备 / 安全；头像菜单是修改登录密码、没有会员中心；收起的设置分页在个人部署后端确实没有接口', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
   const app = createKiteApp({ auth, plugins: [soloPlugin] })
   const router = kiteRouterOf(app)

@@ -613,6 +613,8 @@
   "acp.cancel_timeout": "The agent did not confirm it had stopped, so the process was ended",
   "acp.closed": "The agent session ended",
   "acp.closed_named": "The {agent} session ended",
+  "doc.local_outside_roots": "Allowed directories on this computer: {workspace} (this session's workspace). Put the file in one of them and upload again.",
+  "doc.local_outside_roots_worktree": "Allowed directories on this computer: {workspace} (this session's workspace), {worktree} (worktree root). Put the file in one of them and upload again.",
   "acp.disconnected": "The agent disconnected and the conversation ended.",
   "acp.exited": "The agent exited and the conversation ended.",
   "acp.issue_tool_identity": "Kite could not connect its tools to this conversation",
@@ -1125,5 +1127,11 @@
   "mcp.error.plugin_app_uses_forbidden": "A third-party app can use only its own tools, not core tools or another plugin category.",
   "mcp.error.plugin_local_unreadable": "The local plugin folder could not be read. Check the path, package size and view files.",
   "mcp.error.plugin_requires_unsupported": "This Kite version does not support the dependencies declared by this plugin.",
-  "mcp.error.view_invalid": "The app view file is invalid. It must be self-contained HTML without external pages or scripts."
+  "mcp.error.view_invalid": "The app view file is invalid. It must be self-contained HTML without external pages or scripts.",
+  "model.not_listed": "A model not in the current list",
+  "machine.this_computer": "This computer",
+  "dispatch.tier_unavailable.none": "{machine} has no model list for this agent; only the agent's default can be used.",
+  "dispatch.tier_unavailable.list": "{machine} can use: {models}.",
+  "dispatch.tier_unavailable.hint": "Tier \"{tier}\" sets {item} \"{value}\", which is not available on {machine}. {tail} Do not switch to something else yourself: tell the user, who can pick another tier, set model / effort explicitly, or adjust this tier in Settings under dispatch tiers.",
+  "runtime.harness.model_refill": "- Models in the target list are written as \"value to fill in (display name)\": put only the value before the parenthesis in model, and use the name in parentheses when talking to the user.\n"
 }

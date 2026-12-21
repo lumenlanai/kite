@@ -93,12 +93,34 @@ func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expecte
 		return dispatchPolicyRecord{}, errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditDispatchPolicy, Actor: owner, Result: "ok",
-		Detail: fmt.Sprintf("by=%s revision=%d changes=%d", by, rec.Revision, len(describeDispatchPolicyChange(before.Policy, next)))})
+		Detail: fmt.Sprintf("by=%s revision=%d changes=%d", by, rec.Revision, len(describeDispatchPolicyChange(before.Policy, next, nil)))})
 	return rec, nil
 }
 
+// tierModelNamer 把一档里的模型取值换成给人看的名字（agent 为该档的智能体）。
+type tierModelNamer func(agent, model string) string
+
+// dispatchTierShown 是回执里的一档：原样带着档位字段（model 是回填用的取值），另附给人看的 modelLabel。
+type dispatchTierShown struct {
+	dispatchTier
+	ModelLabel string `json:"modelLabel,omitempty"`
+}
+
+func shownDispatchTiers(tiers []dispatchTier, name tierModelNamer) []dispatchTierShown {
+	out := make([]dispatchTierShown, 0, len(tiers))
+	for _, t := range tiers {
+		shown := dispatchTierShown{dispatchTier: t}
+		if t.Agent != "" && t.Model != "" && name != nil {
+			shown.ModelLabel = name(t.Agent, t.Model)
+		}
+		out = append(out, shown)
+	}
+	return out
+}
+
 // describeDispatchPolicyChange 把改前改后的差别说成人话（预览给用户看、审计只记条数）。
-func describeDispatchPolicyChange(before, after dispatchPolicy) []string {
+// 模型一律说显示名，不露各家的原值写法；name 为空时只用通用命名规则。
+func describeDispatchPolicyChange(before, after dispatchPolicy, name tierModelNamer) []string {
 	out, keys, seen := []string{}, []string{}, map[string]bool{}
 	for _, p := range []dispatchPolicy{before, after} {
 		for _, t := range p.Tiers {
@@ -113,9 +135,9 @@ func describeDispatchPolicyChange(before, after dispatchPolicy) []string {
 		now, hasNow := findDispatchTier(after, k)
 		switch {
 		case !hadOld:
-			out = append(out, fmt.Sprintf("新增「%s」：%s；用途：%s", dispatchTierName(now), describeDispatchTier(now), now.Description))
+			out = append(out, fmt.Sprintf("新增「%s」：%s；用途：%s", dispatchTierName(now), describeDispatchTier(now, name), now.Description))
 		case !hasNow:
-			message := fmt.Sprintf("删除「%s」（原来是 %s）", dispatchTierName(old), describeDispatchTier(old))
+			message := fmt.Sprintf("删除「%s」（原来是 %s）", dispatchTierName(old), describeDispatchTier(old, name))
 			if before.DefaultTier == k {
 				message += "；默认会被清空"
 			}
@@ -128,7 +150,7 @@ func describeDispatchPolicyChange(before, after dispatchPolicy) []string {
 				out = append(out, fmt.Sprintf("「%s」用途：%s → %s", dispatchTierName(now), old.Description, now.Description))
 			}
 			if old.Agent != now.Agent || old.Model != now.Model || old.Effort != now.Effort {
-				out = append(out, fmt.Sprintf("「%s」：%s → %s", dispatchTierName(now), describeDispatchTier(old), describeDispatchTier(now)))
+				out = append(out, fmt.Sprintf("「%s」：%s → %s", dispatchTierName(now), describeDispatchTier(old, name), describeDispatchTier(now, name)))
 			}
 		}
 	}
@@ -156,13 +178,17 @@ func describeDispatchPolicyChange(before, after dispatchPolicy) []string {
 	return out
 }
 
-func describeDispatchTier(t dispatchTier) string {
+func describeDispatchTier(t dispatchTier, name tierModelNamer) string {
 	if t.Agent == "" {
 		return "尚未配置智能体"
 	}
 	parts := []string{t.Agent}
 	if t.Model != "" {
-		parts = append(parts, t.Model)
+		if name != nil {
+			parts = append(parts, name(t.Agent, t.Model))
+		} else {
+			parts = append(parts, modelShownName(t.Agent, t.Model, nil))
+		}
 	}
 	if t.Effort != "" {
 		parts = append(parts, t.Effort)
@@ -263,7 +289,8 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 	if err := a.checkDispatchTierDeletion(ctx, target, current.Policy, next); err != nil {
 		return nil, err
 	}
-	changes := describeDispatchPolicyChange(current.Policy, next)
+	nameModelOf := func(agent, model string) string { return a.modelShown(ctx, c.Owner, "", agent, model) }
+	changes := describeDispatchPolicyChange(current.Policy, next, nameModelOf)
 	if len(changes) == 0 {
 		result := map[string]any{"status": "unchanged", "revision": current.Revision}
 		if len(ignored) != 0 {
@@ -271,8 +298,8 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 		}
 		return result, nil
 	}
-	currentView := map[string]any{"tiers": current.Policy.Tiers}
-	proposed := map[string]any{"tiers": next.Tiers}
+	currentView := map[string]any{"tiers": shownDispatchTiers(current.Policy.Tiers, nameModelOf)}
+	proposed := map[string]any{"tiers": shownDispatchTiers(next.Tiers, nameModelOf)}
 	result := map[string]any{
 		"expectedRevision": *p.ExpectedRevision, "changes": changes, "current": currentView, "proposed": proposed,
 	}
@@ -316,7 +343,7 @@ func (a *App) reconcileDispatchPolicyApproval(ctx context.Context, d AgentDecisi
 	if err != nil {
 		return actionApprovalOutcome{}, false
 	}
-	if len(describeDispatchPolicyChange(current.Policy, frozen.Policy)) == 0 {
+	if len(describeDispatchPolicyChange(current.Policy, frozen.Policy, nil)) == 0 {
 		return actionApprovalOutcome{Status: "applied"}, true
 	}
 	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true

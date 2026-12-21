@@ -5,9 +5,9 @@ import { locale, t } from '../../i18n'
 import { dsrFailureView, type DsrAction } from '../../util/dsrFailure'
 import type { TurnFailure } from '../../wire/events'
 
-const props = defineProps<{ code: string; failure?: TurnFailure | null }>()
+const props = defineProps<{ code: string; failure?: TurnFailure | null; modelLabels?: Readonly<Record<string, string>> | null }>()
 const emit = defineEmits<{ action: [action: DsrAction] }>()
-const view = computed(() => dsrFailureView(props.code, locale.value, props.failure))
+const view = computed(() => dsrFailureView(props.code, locale.value, props.failure, props.modelLabels))
 const actLabel = computed(() => (view.value.action ? t(`dsrUI.act.${view.value.action}` as never) : ''))
 </script>
 

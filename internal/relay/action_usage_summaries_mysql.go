@@ -36,8 +36,14 @@ func scanUsageSummaryUS(row interface{ Scan(...any) error }) (actionUsageSummary
 	if len(s.Segments) > actionUsageEpochsUS {
 		return s, errors.New("invalid_usage_segments")
 	}
-	for _, segment := range s.Segments {
-		if !validUsageSegmentUS(segment) {
+	for i := range s.Segments {
+		// 已存的 DSH 历史桶仍是数组写法：读出准备计价时换成 `供应方/模型`，换算后同名的桶逐字段相加。
+		models, ok := mergeLegacyUsageModelsUS(s.Segments[i].Models)
+		if !ok {
+			return s, errors.New("invalid_usage_segments")
+		}
+		s.Segments[i].Models = models
+		if !validUsageSegmentUS(s.Segments[i]) {
 			return s, errors.New("invalid_usage_segments")
 		}
 	}

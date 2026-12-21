@@ -1004,6 +1004,7 @@ func (a *App) buildActionResourceSnapshotIn(
 // 给领队一份空清单只会让它以为无从选起。缓存不可用、读失败一样静默跳过：
 // 这一段没有不影响派发，编一段出来才会出事。
 func (a *App) fillAgentRunOptions(ctx context.Context, targets []ActionResourceTargetSnapshot) {
+	defer a.fillTargetModelLabels(ctx, targets) // 先登记、后执行：等清单都贴完再按最终的模型取显示名
 	defer a.applyReadinessResourceTargets(targets)
 	if a.agentOptions == nil || len(targets) == 0 {
 		return
