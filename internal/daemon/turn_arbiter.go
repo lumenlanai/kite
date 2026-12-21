@@ -524,6 +524,9 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 	if c := fact.Completion; c != nil {
 		done.TotalCostUsd, done.ContextWindow, done.ContextUsed = c.TotalCostUsd, c.ContextWindow, c.ContextUsed
 		done.Background, done.ModelStop = c.Background, c.ModelStop
+		if c.WakeupPending {
+			done.Background = withWakeupTask(c.Background)
+		}
 		done.Model, done.Detail = c.Model, c.Detail
 	}
 	frame, err := wire.NewFrame(wire.TypeTurnDone, done)
@@ -604,11 +607,10 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 
 // hasLiveBackground reports whether a turn ended with background work that has not
 // finished. An entry with an unknown status counts as running: closing a session that
-// is still working loses the work, waiting only delays the upgrade. A pending timed wakeup
-// is the member waiting for the clock, not running work: it never holds an upgrade drain.
+// is still working loses the work, waiting only delays the upgrade.
 func hasLiveBackground(tasks []wire.BackgroundTask) bool {
 	for _, task := range tasks {
-		if backgroundFinished(task.Status) || task.Type == wakeupTaskType {
+		if backgroundFinished(task.Status) {
 			continue
 		}
 		return true
