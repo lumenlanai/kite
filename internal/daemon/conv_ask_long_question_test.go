@@ -531,6 +531,25 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 				}
 			})
 		}
+		// 新版单选的标签自带 [ ] 前缀、屏上也这样画：不是勾选框，标签保持原文，仍能作答。
+		t.Run("single-label-with-box", func(t *testing.T) {
+			name := "claude-2.1.353-single-80x24"
+			qs := tallPanelQuestions(t, name+".json")
+			for _, o := range qs[0]["options"].([]any) {
+				o.(map[string]any)["label"] = "[ ] " + o.(map[string]any)["label"].(string)
+			}
+			raw := tallPanelBytes(t, name+".ansi")[:readCuts(name)[0].End]
+			for _, row := range []string{"1. Red", "2. Green", "3. Blue"} {
+				raw = bytes.Replace(raw, []byte(row), []byte(row[:3]+"[ ] "+row[3:]), 1)
+			}
+			_, ps, _ := newTallPanelRig(t, name+"-box", qs)
+			feedTallPanel(t, ps, raw)
+			item := syncTallPanel(t, ps)
+			panel, ok := parseClaudeAsk(ps.askScreen())
+			if !questionCardInfo(item).Answerable || !ok || panel.multi || panel.rows[0].label != "[ ] Red" {
+				t.Fatalf("boxed single labels: item=%+v ok=%v panel=%+v\n%s", item, ok, panel, ps.askScreen())
+			}
+		})
 		t.Run("type-something-else", func(t *testing.T) {
 			name := "claude-2.1.353-free-input-80x24"
 			qs := tallPanelQuestions(t, name+".json")
@@ -641,6 +660,20 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 		badTerm := &scriptedAskTerm{screen: strings.Replace(reviewOK, "  测试:  同意", "  测试:  不同意", 1)}
 		if err := newAskDriver(badTerm, convproj.VendorClaude, twoQ, []wire.ConvAnswerPick{{Picks: []int{1}}, {Picks: []int{1}}}).submitReview(); err == nil || len(badTerm.pressed) != 0 {
 			t.Fatalf("partial option matched: err=%v keys=%v", err, badTerm.pressed)
+		}
+		// 旧版带页签的单题多选：Submit 回车后先清屏再画核对页。空屏那一帧不算面板消失，仍要核对后再交。
+		var old310 map[string]string
+		if err := json.Unmarshal(tallPanelBytes(t, "claude-2.1.310.json"), &old310); err != nil {
+			t.Fatal(err)
+		}
+		checked := strings.Replace(old310["multi1.checked"], "☒ 范围", "☒ "+askActiveOpen+"范围"+askActiveClose, 1)
+		scopeQ := []wire.ConvQuestion{{Header: "范围", Text: "哪些要进本版？", Multi: true, Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "流量显示"}, {Index: 1, Label: "改名"}, {Index: 2, Label: "文档"}}}}
+		blankTerm := &scriptedAskTerm{screen: checked, delayOn: checked + "\x00\r", delayReads: 2, blankWhileDelayed: true, next: map[string]string{
+			checked + "\x00\r":                 old310["multi1.review"],
+			old310["multi1.review"] + "\x00\r": "Answered Claude's questions:\n",
+		}}
+		if err := newAskDriver(blankTerm, convproj.VendorClaude, scopeQ, []wire.ConvAnswerPick{{Picks: []int{0}}}).run(); err != nil || strings.Join(blankTerm.pressed, "|") != "\r|\r" {
+			t.Fatalf("blank frame before review: err=%v keys=%q", err, blankTerm.pressed)
 		}
 		oldQ := []wire.ConvQuestion{{Header: "甲方案", Text: "甲方案完整题干", Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "是"}, {Index: 1, Label: "否"}}}}
 		oldReview := "←  ☐ 甲方案  ✔ Submit  →\nReview your answers\n\n │ ● 甲方案\n   → 是\n\nReady to submit your answers?\n\n❯ 1. Submit answers\n  2. Cancel\n"
