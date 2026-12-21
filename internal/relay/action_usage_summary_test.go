@@ -675,12 +675,15 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 	if err := f.pg.db.QueryRowContext(dbpolicytest.FixtureContext(t.Context()), "SELECT segments_json FROM action_usage_summaries WHERE session_id=?", own+"uC3").Scan(&segmentsJSON); err != nil {
 		t.Fatal(err)
 	}
+	// segments_json 是带 segments 数组和累计付费字段的对象：只改 segments 里的模型桶，其余原样放回。
+	var doc map[string]json.RawMessage
 	var stored []actionUsageSegmentUS
-	if err := json.Unmarshal(segmentsJSON, &stored); err != nil || len(stored) != 1 || len(stored[0].Models) != 1 {
+	if err := json.Unmarshal(segmentsJSON, &doc); err != nil || json.Unmarshal(doc["segments"], &stored) != nil || len(stored) != 1 || len(stored[0].Models) != 1 {
 		t.Fatalf("stored segments: %s, %v", segmentsJSON, err)
 	}
 	stored[0].Models = append(stored[0].Models, wire.UsageModelTotal{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1})
-	segmentsJSON, _ = json.Marshal(stored)
+	doc["segments"], _ = json.Marshal(stored)
+	segmentsJSON, _ = json.Marshal(doc)
 	if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE action_usage_summaries SET segments_json=? WHERE session_id=?", segmentsJSON, own+"uC3"); err != nil {
 		t.Fatal(err)
 	}
