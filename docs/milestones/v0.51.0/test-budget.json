@@ -47,6 +47,11 @@
       "web/e2e/app-host-geometry.mjs": 271
     }
   },
+  "APPT": {
+    "functions": 0,
+    "lines": 25,
+    "linesNote": "插件开发包、模板仓、目录仓（核心部分）：TestContractSuiteAgainstFixture 应用夹具段加颜色常量警告断言，超 20 处出警告、20 处以内不出（含令牌定义与 var() 回退值不计）；未新增测试函数"
+  },
   "FLAKE": {
     "functions": 0,
     "lines": 5,
