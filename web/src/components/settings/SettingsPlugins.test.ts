@@ -414,4 +414,4 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   expect(changed).toBeInstanceOf(PluginUpdateChangedError)
   expect((changed as PluginUpdateChangedError).plugin.availableVersion).toBe('1.2.0')
   expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update'])
-})
+}, 20_000) // 一整条走完入口、安装、卸载、升级的长流程，默认 5 秒在负载下不够

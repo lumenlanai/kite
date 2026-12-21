@@ -118,6 +118,7 @@ describe('应用宿主', () => {
     q('app-confirm-later')!.click()
     const deferred = await app.reply(12)
     expect([deferred.error?.code, deferred.error?.data?.decisionId]).toEqual([-32002, 'mx_1'])
+    snap('c3-end')
     expect(useDecisionsStore().items.map((d) => d.id)).toEqual(['mx_1'])
     expect(q('app-confirm')).toBeNull()
   })
