@@ -22,7 +22,8 @@ const plugin = (over: Record<string, unknown> = {}) => ({
   installId: 'ad_ops', name: 'ops', kind: 'package', state: 'active', source: 'builtin', version: '1.0.0', displayName: { zh: '运维', en: 'Ops' },
   app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' }, permissions: { tools: [], hosts: [], runOptions: [] }, ...over,
 }) as never
-const DecisionCard = { setup: () => ({ approve: () => useDecisionsStore().items.splice(0) }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' }
+const probe: string[] = []
+const DecisionCard = { setup: () => ({ approve: () => { const st = useDecisionsStore(); probe.push(st === (pinia && useDecisionsStore(pinia)) ? 'approve:same' : 'approve:other'); return st.items.splice(0) } }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' }
 const settle = async (cond: () => unknown) => {
   const t0 = performance.now()
   while (!cond() && performance.now() - t0 < 3000) await new Promise<void>((r) => setImmediate(r))
@@ -115,12 +116,19 @@ describe('应用宿主', () => {
     app.call(13)
     await settle(() => q('app-confirm'))
     await arm()
+    probe.length = 0
+    const cap = () => probe.push('doc-capture')
+    const bub = () => probe.push('doc-bubble')
+    document.addEventListener('click', cap, true)
+    document.addEventListener('click', bub, false)
     const before = { items: useDecisionsStore().items.length, armed: document.querySelector('.ac-card')?.getAttribute('data-armed') }
     q('dc-approve')!.click()
     const afterClick = useDecisionsStore().items.length
+    document.removeEventListener('click', cap, true)
+    document.removeEventListener('click', bub, false)
     const gone = performance.now()
     try { await settle(() => !q('app-confirm')) } catch (e) {
-      console.log('DIAG c13-stuck', JSON.stringify({ before, afterClick, ms: Math.round(performance.now() - gone), items: useDecisionsStore().items.map((d) => d.id), layers: document.querySelectorAll('[data-testid="app-confirm"]').length, armed: [...document.querySelectorAll('.ac-card')].map((x) => x.getAttribute('data-armed')), approveBtns: document.querySelectorAll('[data-testid="dc-approve"]').length, getCall: api.getCall.mock.calls.length, toasts: useToasts().items.value.map((x) => x.message), stage: document.querySelector('.ah-stage')?.innerHTML.slice(0, 300) }))
+      console.log('DIAG c13-stuck', JSON.stringify({ probe, before, afterClick, ms: Math.round(performance.now() - gone), items: useDecisionsStore().items.map((d) => d.id), layers: document.querySelectorAll('[data-testid="app-confirm"]').length, armed: [...document.querySelectorAll('.ac-card')].map((x) => x.getAttribute('data-armed')), approveBtns: document.querySelectorAll('[data-testid="dc-approve"]').length, getCall: api.getCall.mock.calls.length, toasts: useToasts().items.value.map((x) => x.message), stage: document.querySelector('.ah-stage')?.innerHTML.slice(0, 300) }))
       throw e
     }
     seeCard()
