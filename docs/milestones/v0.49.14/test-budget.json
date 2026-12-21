@@ -21,9 +21,9 @@
     },
     "AUTO": {
       "newFunctions": 1,
-      "netTestLines": 20,
-      "maxNetTestLines": 60,
-      "reason": "自动页选项读不到时新建弹框的电脑、智能体下拉换成错误态并带重试：已有用例都把选项直接塞进 store，没有一条走接口失败，故在自动页用例里新增 1 个，覆盖失败出现错误态、列表照常、点重试后恢复"
+      "netTestLines": 31,
+      "maxNetTestLines": 90,
+      "reason": "自动页选项读不到时新建弹框的电脑、智能体下拉换成错误态并带重试：已有用例都把选项直接塞进 store，没有一条走接口失败，故在自动页用例里新增 1 个，覆盖失败出现错误态、列表照常、点重试后恢复；另：自动的接口路径多写了 /v1（apiBase 已含），经 nginx 改写成 /v1/v1/bots 而 404——在已有的 apiPaths 真入口用例里断言 apiBase=/api 时列表 / 选项 / 新建 / 暂停 / 删除 / 时区落在 /api/bots…、/api/account/timezone，并让形态门能抓「path 参数带 /v1」，不新增函数"
     }
   }
 }
