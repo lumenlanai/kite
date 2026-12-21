@@ -207,7 +207,15 @@ func (l *RelayLink) runUpgradeAttempt(cmd wire.DaemonUpgrade) {
 		}
 	}
 
+	committed := false
+	ex.commit = func() { // 确认门放行、即将替换：关门，新的观察回 daemon_restarting
+		committed = true
+		l.upgradeGateClose()
+	}
 	outcome := ex.run(cmd)
+	if committed && outcome != outcomeApplied {
+		l.upgradeGateOpen() // 没有落地（过期 / 替换失败）：开门
+	}
 	if ex.downloadRebuilt {
 		l.upgradeDownloadRebuilt.Store(true)
 	}
@@ -276,7 +284,7 @@ func (l *RelayLink) upgradeBlockers() []wire.UpgradeBlocker {
 	if l.sup != nil {
 		out = append(out, l.sup.ActiveBlockers(l.cfg.UpgradeIdleGrace)...)
 	}
-	return out
+	return l.withWatchBlockers(out)
 }
 
 type blockerSnap struct {

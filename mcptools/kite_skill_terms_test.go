@@ -243,11 +243,41 @@ func publicSkillHits(s *namingtest.Scanner, content string) []string {
 
 // F-MCP-J11：Skill 讲清 toolsAttached 与 unappliedDetails 各指什么，主持据此决定何时让成员交回结果。
 func TestKiteSkillExplainsToolConnection(t *testing.T) {
+	// 新工具的英文说明里必须有这两句，成员在英文环境里也能读到「用它等、不要轮询」。
+	english := map[string]string{
+		"kite_start_watch": "Use this to wait for CI, builds or remote jobs: Kite runs it on your computer and wakes you when it ends. Do not poll with timers.",
+		"kite_set_timer":   "Only for checking back at a specific time; to wait for a command, use kite_start_watch.",
+	}
+	for _, tool := range LoopTools(false) {
+		if sentence, ok := english[tool.Name]; ok {
+			if !strings.Contains(tool.Description, sentence) {
+				t.Errorf("%s 的说明缺少英文句子 %q", tool.Name, sentence)
+			}
+			delete(english, tool.Name)
+		}
+	}
+	if len(english) != 0 {
+		t.Errorf("工具清单缺少 %v", english)
+	}
 	for _, section := range KiteSkill().Sections {
-		if section.ID == "member" { // 成员等外部任务：用后台命令等通知，不用定时器轮询
-			for _, want := range []string{"run_in_background", "`gh run watch <id> --exit-status`", "不用定时器轮询", "不会去叫醒主持", "每次不超过 10 分钟"} {
+		if section.ID == "member" { // 成员等外部任务：交给云鸢托管观察；观察不可用才退回后台命令 / 前台阻塞
+			for _, want := range []string{"用云鸢托管观察", "kite_start_watch", "kite_resume_watch", "kite_set_timer", "`gh run watch <id> --exit-status`", "不会叫醒你", "启动后确认没有执行"} {
 				if !strings.Contains(section.Body, want) {
 					t.Errorf("成员小节缺少等待外部任务的规则：%q", want)
+				}
+			}
+			head, tail, ok := strings.Cut(section.Body, "托管观察不可用时")
+			if !ok || strings.Contains(head, "每次不超过 10 分钟") || !strings.Contains(tail, "每次不超过 10 分钟") || strings.Contains(section.Body, "不用定时器轮询") {
+				t.Errorf("退路（前台阻塞、每次不超过 10 分钟）只能出现在「托管观察不可用时」之后，且不再保留旧的首推句")
+			}
+			// Skill 点名的工具必须真在成员对话的工具清单里。
+			listed := map[string]bool{}
+			for _, tool := range LoopTools(false) {
+				listed[tool.Name] = true
+			}
+			for _, name := range []string{"kite_start_watch", "kite_resume_watch", "kite_set_timer"} {
+				if !listed[name] {
+					t.Errorf("Skill 点名的 %s 不在工具清单里", name)
 				}
 			}
 		}

@@ -15,7 +15,7 @@ import (
 func isMemberEvent(kind string) bool {
 	switch kind {
 	case sessiontools.EventSessionIdle, sessiontools.EventSessionWaiting, sessiontools.EventSessionEnded, sessiontools.EventSessionStalled, sessiontools.EventSessionStalledByModel, sessiontools.EventSessionResumed,
-		sessiontools.EventSessionStatus, sessiontools.EventSubmissionRequested, sessiontools.EventMemberWaitingHost, sessiontools.EventSessionBackground, sessiontools.EventSessionNotice,
+		sessiontools.EventSessionStatus, sessiontools.EventSubmissionRequested, sessiontools.EventMemberWaitingHost, sessiontools.EventSessionBackground, sessiontools.EventSessionNotice, sessiontools.EventSessionTimerExhausted,
 		sessiontools.EventLanePushed, sessiontools.EventLaneCI:
 		return true
 	}

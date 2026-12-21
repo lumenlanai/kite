@@ -98,5 +98,9 @@
   "relay_down term.snapshot.request",
   "relay_down term.submit",
   "relay_down turn.started",
+  "relay_down watch.ack",
+  "relay_down watch.cancel",
+  "relay_down watch.resume",
+  "relay_down watch.start",
   "relay_down workspace.clone.request"
 ]

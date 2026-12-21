@@ -10,6 +10,7 @@ import type { Cleanup } from '../api/storageTypes'
 import type { ApprovalFact, ApprovalKind, DecisionBrief } from './decisionCard'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
 import type { ModelCatalogOption, ModelGroup } from './modelKey'
+import type { BackgroundTask } from './events-watch'
 import type {
   AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields,
 } from './plugins'
@@ -228,6 +229,7 @@ export type WireType =
   | 'notification.new'
   // 群聊（relay → web）：一个群的变化，按群行 rev 丢弃旧帧
   | 'group.event'
+  | 'session.watchlist' // 观察与定时器清单（relay → web）：按 rev 丢弃旧帧
   // 自动化（relay → web）：一个自动化或一次运行的变化，按 rev 合并
   | 'bot.event'
   | 'notification.unread-count'
@@ -370,6 +372,7 @@ export interface SessionAppsResponse {
   unavailable?: boolean
 }
 export interface SessionResume {
+  nativeTimers?: string // off：关掉 Claude 自带的定时工具；缺省表示不动
   runId?: string
   appMcp?: AppMCPAccess
   appEnv?: AppEnv
@@ -905,12 +908,6 @@ export interface ModelStop {
   turnRef?: string
   excerpt?: string
   at: string
-}
-
-export interface BackgroundTask {
-  type?: string
-  status?: string
-  description?: string
 }
 
 /**
@@ -2193,6 +2190,7 @@ export interface Attachment {
  * 起一个新会话。会话尚未诞生，按 machineId 路由；登记延后到 daemon 回 session.started。
  */
 export interface SessionStart {
+  nativeTimers?: string // off：关掉 Claude 自带的定时工具；缺省表示不动
   /** 会话挂的云鸢工具档；只在自动化会话里由服务端写入。 */
   toolProfile?: string
   /** 发起账号的智能体语言；服务端起会话时写入。 */
@@ -4036,6 +4034,7 @@ export interface RunningRun {
 
 export interface Hello {
   legacyData?: string[]
+  watchShells?: string[] // 本机托管观察可用的 shell 名单（配合 watch.v1 能力位）
   customAgentsRev?: number
   lastUpdateDownload?: UpdateDownload
   eventOutboxEpoch?: string
@@ -4948,3 +4947,4 @@ export interface PlanDocView {
   markdown: string
 }
 export * from './apps'
+export type { BackgroundTask, SessionWatchlist, WatchlistStep, WatchlistTimer, WatchlistWatch } from './events-watch' // 观察与定时器清单

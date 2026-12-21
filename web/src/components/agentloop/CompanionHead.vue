@@ -12,11 +12,14 @@ import DispatcherNoticeToggle from './DispatcherNoticeToggle.vue'
 import { pageHeadNoticeKey } from './pageHeadNotice'
 import MeterRing from '../MeterRing.vue'
 import SessionLaneTag from './SessionLaneTag.vue'
+import WatchHoldsChip from './WatchHoldsChip.vue'
 import { agentWorkLabel, agentWorkStatus, contextRatio, contextLevel, formatTokens, isLightGroup, isPlainSession, type WorkGroup } from '../../stores/agentWork'
 import { useFleetStore } from '../../stores/fleet'
 import { useGroupsStore } from '../../stores/groups'
 import { useHandoffStore } from '../../stores/handoff'
 import { useSessionStore } from '../../stores/session'
+import { watchlistOf } from '../../stores/sessionWatchlist'
+import { holdCount } from '../../util/watchHolds'
 import { kite } from '../../api/ws'
 import { agoText } from '../../util/agoText'
 import { sessionTreeLabel } from '../../util/format'
@@ -49,6 +52,9 @@ const inGroups = computed(() => groupsStore.list.filter((x) => x.members.some((m
 const sessionStore = useSessionStore()
 
 const status = computed(() => agentWorkStatus(props.session))
+// 成员在等的观察与定时器：有就在元信息行放「等待中 n」胶囊（行高固定，出现与消失不动页头）。
+const watchlist = computed(() => watchlistOf(props.session))
+const showHolds = computed(() => !!watchlist.value && holdCount(watchlist.value) > 0)
 const ended = computed(() => status.value === 'ended')
 const ratio = computed(() => (props.role === 'main' && !ended.value ? contextRatio(props.session) : null))
 const level = computed(() => contextLevel(ratio.value))
@@ -220,6 +226,7 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
         <router-link v-for="x in inGroups" :key="x.groupId" class="ch-mi ch-group" :to="{ path: '/actions', query: { group: x.groupId } }" :title="t('groups.head.inGroup', { name: x.name })" data-testid="companion-head-group">
           <i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i><span class="ch-group-t">{{ t('groups.head.inGroup', { name: x.name }) }}</span>
         </router-link>
+        <WatchHoldsChip v-if="showHolds" :watchlist="watchlist!" :session-id="session.id" />
         <ActionGrantChip v-if="showGrant" :task-id="group.taskId!" :member-count="group.sessions.length" />
         <ActionConcurrencyChip v-if="showConcurrency" :task-id="group.taskId!" :running="group.runningMembers" :starting="group.startingMembers" :member-count="group.sessions.length" />
         <span v-if="notice && !noticeInPage" class="ch-notice" :title="notice" data-testid="companion-notice">

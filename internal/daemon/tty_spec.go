@@ -490,7 +490,12 @@ type mcpServerCommand struct {
 	// 其它凭据只通过 envVars 声明名字。
 	env     map[string]string
 	envVars []string
+	// denyTools 写进同一个 --settings 的 permissions.deny（只对 Claude 的配置文件注入生效）。
+	denyTools []string
 }
+
+// nativeTimerTools 是 Claude 自带的两个定时工具：开了托管观察与定时器的对话里关掉它们，等待都走云鸢。
+var nativeTimerTools = []string{"ScheduleWakeup", "CronCreate"}
 
 // Read-only tools are allowed individually by their canonical display names.
 // Mutation and the generic call_tool entry always use the client's permission flow.
@@ -556,6 +561,7 @@ func (s ttySpec) mcpInjectServers(servers []mcpServerCommand) (mcpArgsResult, er
 		// 落 os.CreateTemp（系统临时目录、0600、**不在 workspace / 不写用户全局**）；会话结束由调用方删。
 		mcpServers := make(map[string]any, len(servers))
 		allowedTools := make([]string, 0, len(servers))
+		var deniedTools []string
 		for _, server := range servers {
 			entry := map[string]any{"command": server.command, "args": server.args}
 			if s.mcpJSONFlag.serverType != "" {
@@ -579,6 +585,7 @@ func (s ttySpec) mcpInjectServers(servers []mcpServerCommand) (mcpArgsResult, er
 			mcpServers[server.name] = entry
 			if server.name == mcpServerName && s.mcpInject == mcpInjectClaudeConfigFile {
 				allowedTools = append(allowedTools, kiteAutoAllowedTools...)
+				deniedTools = append(deniedTools, server.denyTools...)
 			}
 		}
 		cfg := map[string]any{"mcpServers": mcpServers}
@@ -613,7 +620,11 @@ func (s ttySpec) mcpInjectServers(servers []mcpServerCommand) (mcpArgsResult, er
 			}
 		}
 		if len(allowedTools) > 0 {
-			settings, marshalErr := json.Marshal(map[string]any{"permissions": map[string]any{"allow": allowedTools}})
+			permissions := map[string]any{"allow": allowedTools}
+			if len(deniedTools) > 0 {
+				permissions["deny"] = deniedTools
+			}
+			settings, marshalErr := json.Marshal(map[string]any{"permissions": permissions})
 			if marshalErr != nil {
 				_ = os.Remove(f.Name())
 				return mcpArgsResult{}, marshalErr

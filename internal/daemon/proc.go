@@ -405,6 +405,9 @@ type ProcSupervisor struct {
 
 // sessionMeta 是重起一个会话子进程所需的参数快照（9C 切 effort 用）。
 type sessionMeta struct {
+	// nativeTimersOff：relay 要求关掉 Claude 自带的定时工具（ScheduleWakeup、CronCreate），改用云鸢的托管观察与定时器。
+	// 只在新建与续接时由 relay 带下，不落盘；spawnPTYSession 把它翻成同一个 --settings 里的 permissions.deny。
+	nativeTimersOff  bool
 	run              *resumeRun
 	finished         chan struct{}
 	resumeSnapshot   *dshStateDoc
@@ -1163,16 +1166,10 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		}
 	}
 
-	// A session id participates in a cross-machine relay namespace and is also the identity bound
-	// to the durable started barrier. Keep the full UUID entropy: the old eight-hex suffix was only
-	// 32 bits and a collision could make a legitimate start wait forever on another session.
-	sessionID := "s_" + uuid.NewString()
-	if cmd.RequestedSessionID != "" {
-		if !validRequestedSessionID(cmd.RequestedSessionID) {
-			p.emitSessionErrorForRequest(cmd.RequestID, "", "session_id_invalid", "预分配 sessionId 格式无效", "")
-			return "", errors.New("daemon: invalid requested session id")
-		}
-		sessionID = cmd.RequestedSessionID
+	sessionID, ok := p.startSessionID(cmd)
+	if !ok {
+		p.emitSessionErrorForRequest(cmd.RequestID, "", "session_id_invalid", "预分配 sessionId 格式无效", "")
+		return "", errors.New("daemon: invalid requested session id")
 	}
 	var providerKey string
 	if genericACP {
@@ -1186,6 +1183,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 	// lifecycleRunID：relay 为这次启动分配的 runId，session.started 必须原样回带；漏了 relay 会把
 	// 这次启动当成别的生命周期丢掉，会话无法启动。
 	meta := sessionMeta{lifecycleRunID: cmd.RunID, requestID: cmd.RequestID, agent: agent, vendor: vendor, workspace: workspace, model: model, effort: effort, startedBy: cmd.StartedBy,
+		nativeTimersOff:    cmd.NativeTimers == wire.NativeTimersOff,
 		permissionMode:     permission.mode,
 		permissionSource:   permission.source,
 		permissionFallback: permission.detail,
@@ -1215,6 +1213,21 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		return "", err
 	}
 	return sessionID, nil
+}
+
+// startSessionID 给这次启动定 sessionId：relay 预分配了就校验后沿用，否则新生成；预分配的格式无效时 ok=false。
+// A session id participates in a cross-machine relay namespace and is also the identity bound
+// to the durable started barrier. Keep the full UUID entropy: the old eight-hex suffix was only
+// 32 bits and a collision could make a legitimate start wait forever on another session.
+func (p *ProcSupervisor) startSessionID(cmd wire.SessionStart) (string, bool) {
+	sessionID := "s_" + uuid.NewString()
+	if cmd.RequestedSessionID != "" {
+		if !validRequestedSessionID(cmd.RequestedSessionID) {
+			return "", false
+		}
+		sessionID = cmd.RequestedSessionID
+	}
+	return sessionID, true
 }
 
 type permissionReach uint8

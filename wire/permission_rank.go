@@ -60,3 +60,18 @@ func PermissionModeNoWider(vendor, mode, ref string) bool {
 func PermissionModeReviewed(vendor, mode string) bool {
 	return permissionRanks[VendorOf(vendor)][mode].reviewed
 }
+
+// permissionAllowAll 只列「本来就不逐条问」的档：托管观察靠它判断过哪道门。
+// 其余一切（只读、计划、逐次询问、auto、未知档、切档中）都走远程终端那道门。
+var permissionAllowAll = map[string]map[string]bool{
+	"claude-code":      {"bypassPermissions": true},
+	"codex":            {"fullAccess": true, "yolo": true},
+	"deepseek-harness": {"fullAccess": true},
+	"antigravity":      {"bypassPermissions": true},
+	"grok":             {"yolo": true},
+}
+
+// PermissionModeAllowAll 报告这一档是否是「全部放行」。OpenCode 等不在档位表里的一律返回 false。
+func PermissionModeAllowAll(vendor, mode string) bool {
+	return permissionAllowAll[VendorOf(vendor)][mode]
+}
