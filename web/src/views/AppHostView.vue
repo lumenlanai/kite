@@ -5,7 +5,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { locale, t, type MessageKey } from '../i18n'
-import { toast, toastError } from '../composables/useToast'
+import { toast } from '../composables/useToast'
 import { appsApi, appViewSrc, AppApiError } from '../api/apps'
 import { useAppsStore } from '../stores/apps'
 import { useDecisionsStore } from '../stores/decisions'
@@ -235,7 +235,7 @@ function confirm(decision: OpsNeedsConfirmation): Promise<ConfirmOutcome> {
     }, 2000)
   })
 }
-// 在这里点了同意 / 不同意：卡先收起，等调用落定再由通道取结果；决定又回到「等你决定」就是没提交成，卡重新出现并提示。
+// 在这里点了同意 / 不同意：卡先收起，等调用落定再由通道取结果；决定又回到「等你决定」就是没提交成，卡重新出现（提示由决定列表自己弹，这里不再弹第二条）。
 function cardAnswered() {
   const c = card.value
   if (!c || c.answered) return
@@ -255,7 +255,6 @@ function cardRestored() {
   if (!c?.answered) return
   clearInterval(answeredPoll)
   card.value = { ...c, answered: false }
-  toastError(t('apps.confirm.failed'))
 }
 watch(cardView, (v) => {
   if (v) {

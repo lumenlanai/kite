@@ -4,6 +4,7 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppHostView from './AppHostView.vue'
 import { appsApi } from '../api/apps'
+import { answerDecision } from '../api/decisions'
 import { useAppsStore } from '../stores/apps'
 import { useDecisionsStore } from '../stores/decisions'
 import { dismissToast, useToasts } from '../composables/useToast'
@@ -17,12 +18,15 @@ vi.mock('../api/apps', async (orig) => ({
 }))
 
 interface Rpc { jsonrpc?: string; id?: number; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: { code: number; data?: Record<string, unknown> } }
+vi.mock('../api/decisions', async (orig) => ({ ...(await orig<typeof import('../api/decisions')>()), answerDecision: vi.fn() }))
 const api = vi.mocked(appsApi)
+const answered = vi.mocked(answerDecision)
 const plugin = (over: Record<string, unknown> = {}) => ({
   installId: 'ad_ops', name: 'ops', kind: 'package', state: 'active', source: 'builtin', version: '1.0.0', displayName: { zh: '运维', en: 'Ops' },
   app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' }, permissions: { tools: [], hosts: [], runOptions: [] }, ...over,
 }) as never
-const DecisionCard = { setup: () => ({ approve: () => useDecisionsStore().items.splice(0) }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' }
+// 假的决定卡：点「同意」走真的 decisions.answer（先拿掉卡，请求失败再放回并弹它自己的浮层），请求用 mock。
+const DecisionCard = { props: ['decision'], setup: (p: { decision: { id: string } }) => ({ approve: () => useDecisionsStore().answer(p.decision.id, '同意') }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' }
 const settle = async (cond: () => unknown) => {
   const t0 = performance.now()
   while (!cond() && performance.now() - t0 < 3000) await new Promise<void>((r) => setImmediate(r))
@@ -70,8 +74,9 @@ async function handshake(win: { postMessage: ReturnType<typeof vi.fn> }) {
   const reply = async (id: number) => { await settle(() => inbox.find((m) => m.id === id)); return inbox.find((m) => m.id === id)! }
   return { port, inbox, call, reply }
 }
-const seeCard = (id = 'mx_1') => useDecisionsStore().items.push({ id, opsCall: { toolLabel: '开机', serviceName: '阿里云', risk: 'cost' } } as never)
-const needs = { status: 'needs_confirmation', callId: 'c1', decision: { status: 'needs_confirmation', callId: 'c1', decisionIds: ['mx_1'], preview: null } } as never
+const seeCard = (id = 'mx_1') => useDecisionsStore().items.push({ id, status: 'pending', opsCall: { toolLabel: '开机', serviceName: '阿里云', risk: 'cost' } } as never)
+const needsOf = (id: string) => ({ status: 'needs_confirmation', callId: 'c1', decision: { status: 'needs_confirmation', callId: 'c1', decisionIds: [id], preview: null } }) as never
+const needs = needsOf('mx_1')
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -79,6 +84,8 @@ beforeEach(() => {
   setActivePinia(pinia)
   vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined)
   for (const m of [api.openView, api.call, api.getCall, api.getState, api.putState]) m.mockReset()
+  answered.mockReset()
+  answered.mockResolvedValue(null)
   api.getState.mockResolvedValue({ state: null, maxBytes: 65536 })
 })
 afterEach(() => {
@@ -113,20 +120,22 @@ describe('应用宿主', () => {
     q('dc-approve')!.click()
     expect((await app.reply(11)).error?.code).toBe(-32001)
 
-    // 同意的请求没成功（决定被放回「等你决定」）：卡重新出现并提示；应用那边的调用继续等这张卡的结果
+    // 同意的请求没成功：决定回到「等你决定」，卡重新出现，只弹决定列表自己那一条浮层；应用那边的调用继续等这张卡的结果
     for (const x of useToasts().items.value) dismissToast(x.id)
-    seeCard()
+    seeCard('mx_9')
+    api.call.mockResolvedValueOnce(needsOf('mx_9'))
     api.getCall.mockResolvedValue({ status: 'needs_confirmation', callId: 'c1' } as never)
     app.call(13)
     await settle(() => q('app-confirm'))
     await arm()
+    let fail!: (e: Error) => void
+    answered.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
     q('dc-approve')!.click()
     await settle(() => !q('app-confirm'))
-    seeCard()
-    await settle(() => q('app-confirm'))
-    expect(useToasts().items.value.map((x) => x.message)).toEqual(['没能提交，请再试一次'])
-    expect(app.inbox.some((m) => m.id === 13)).toBe(false)
+    fail(new Error('network'))
     await arm()
+    expect(useToasts().items.value.map((x) => x.message)).toEqual(['答复没送出去，请再试一次。'])
+    expect(app.inbox.some((m) => m.id === 13)).toBe(false)
     api.getCall.mockResolvedValue({ status: 'failed', code: 'ops_call_rejected' })
     q('dc-approve')!.click()
     expect((await app.reply(13)).error?.code).toBe(-32001)
