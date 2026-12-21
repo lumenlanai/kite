@@ -125,6 +125,8 @@ type TurnCompletionFact struct {
 	ContextWindow int64
 	ContextUsed   int64
 	Background    []wire.BackgroundTask
+	// WakeupPending：这一轮收尾时挂着定时唤醒。只补进上行的 turn.done 副本，排空与 shell 计数仍按 Background 原生清单。
+	WakeupPending bool
 	ModelStop     *wire.ModelStop
 	// Model / Detail —— 结束原因需要指名模型时带出（codex 账号不支持该模型）。
 	Model  string

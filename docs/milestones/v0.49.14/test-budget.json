@@ -12,6 +12,12 @@
       "netTestLines": 24,
       "maxNetTestLines": 40,
       "reason": "档案按本机路径上传认 worktree 根：在已有的 dossier 本机文件用例里加断言（同级 -artifacts 目录能读、根以外被拒且错误带允许目录、根下隐藏路径照样拒）"
+    },
+    "EFF": {
+      "newFunctions": 0,
+      "netTestLines": 115,
+      "maxNetTestLines": 120,
+      "reason": "成员用定时唤醒暂停时 turn.done 带挂着的唤醒、relay 记成后台仍在跑而不是停下了：在已有的排空空闲用例里断言挂着 / 到点后没再挂 / 结束循环 / 读不到钩子 / 取消只收到 Pre / 收尾后重放与迟到信号 / 补项不挤掉真实后台任务（十项全在跑、九项在跑加一项已结束）；在 DSH 成员事件用例里断言带 wakeup 的一轮记后台"
     }
   }
 }

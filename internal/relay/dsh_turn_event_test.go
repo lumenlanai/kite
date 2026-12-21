@@ -106,4 +106,22 @@ func TestDSHTurnDoneReachesDispatcherWaitEvents(t *testing.T) {
 	if detail == nil {
 		t.Fatalf("事件应带 detail（标题 / 机器 / 任务），得 %v", events[0])
 	}
+
+	// 成员用定时唤醒暂停：这一轮带一项挂着的唤醒，记成例行的「后台还在跑」，不当成停下、不叫醒派发者。
+	if err := a.storeLoopSessionIdle(memberSession, "g-wakeup", "等 CI 出结果再看", wire.BackgroundTask{Type: "wakeup", Status: "pending"}); err != nil {
+		t.Fatal(err)
+	}
+	all, listErr = a.agentEvents.ListAgentEvents(context.Background(), owner, 0, 100)
+	if listErr != nil {
+		t.Fatalf("读事件流水失败：%v", listErr)
+	}
+	var kinds []string
+	for _, ev := range all {
+		if ev.SessionID == member && (ev.Kind == sessiontools.EventSessionIdle || ev.Kind == sessiontools.EventSessionBackground) {
+			kinds = append(kinds, ev.Kind)
+		}
+	}
+	if len(kinds) != 2 || kinds[0] != sessiontools.EventSessionIdle || kinds[1] != sessiontools.EventSessionBackground {
+		t.Fatalf("挂着唤醒的一轮应记 %s、不再是 %s，成员事件序列 %v", sessiontools.EventSessionBackground, sessiontools.EventSessionIdle, kinds)
+	}
 }
