@@ -10,6 +10,7 @@ import type { Cleanup } from '../api/storageTypes'
 import type { ApprovalFact, ApprovalKind, DecisionBrief } from './decisionCard'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
 import type { ModelCatalogOption, ModelGroup } from './modelKey'
+import type { BackgroundTask } from './events-watch'
 import type {
   AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields,
 } from './plugins'
@@ -907,12 +908,6 @@ export interface ModelStop {
   turnRef?: string
   excerpt?: string
   at: string
-}
-
-export interface BackgroundTask {
-  type?: string
-  status?: string
-  description?: string
 }
 
 /**
@@ -4952,4 +4947,4 @@ export interface PlanDocView {
   markdown: string
 }
 export * from './apps'
-export type { SessionWatchlist, WatchlistStep, WatchlistTimer, WatchlistWatch } from './watchlist' // 观察与定时器清单
+export type { BackgroundTask, SessionWatchlist, WatchlistStep, WatchlistTimer, WatchlistWatch } from './events-watch' // 观察与定时器清单

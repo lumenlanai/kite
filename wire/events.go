@@ -1663,13 +1663,6 @@ const (
 	ModelStopCodeUnknown  = "unknown"
 )
 
-// BackgroundTask 是一项后台工作的类型 / 状态 / 简述（不含命令原文）。
-type BackgroundTask struct {
-	Type        string `json:"type,omitempty"`
-	Status      string `json:"status,omitempty"`
-	Description string `json:"description,omitempty"`
-}
-
 // UsageDelta 是当前轮进行中的实时用量。
 //
 // 与 TurnDone.Usage（收尾总量）区分：这是**过程实时值**，供 web 在「运行中」status bar 显 ↓N
