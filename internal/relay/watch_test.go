@@ -297,12 +297,17 @@ func TestTimerWakesAreBounded(t *testing.T) {
 		return s
 	}
 	// 可恢复的结束（电脑端重启）保留等待项，真正结束才收掉。
+	secondID := second["timerId"].(string)
 	r.app.watchOnSessionEnded(r.sid, true)
-	if timerState(second["timerId"].(string)) != timerActive {
+	time.Sleep(300 * time.Millisecond) // 收口在后台跑：给它足够的时间，错收了才看得出来
+	if timerState(secondID) != timerActive {
 		t.Fatal("可恢复的结束不该收掉定时器")
 	}
 	r.app.watchOnSessionEnded(r.sid, false)
-	if timerState(second["timerId"].(string)) != "ended" {
+	for i := 0; i < 100 && timerState(secondID) != "ended"; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if timerState(secondID) != "ended" {
 		t.Fatal("真正结束要收掉定时器")
 	}
 	// 读到之后被取消的定时器，按旧行去触发会落空，不会越过取消再响。
