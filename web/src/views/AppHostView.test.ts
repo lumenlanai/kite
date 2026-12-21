@@ -116,7 +116,11 @@ describe('应用宿主', () => {
     await settle(() => q('app-confirm'))
     await arm()
     q('dc-approve')!.click()
-    await settle(() => !q('app-confirm'))
+    const gone = performance.now()
+    try { await settle(() => !q('app-confirm')) } catch (e) {
+      console.log('DIAG c13-stuck', JSON.stringify({ ms: Math.round(performance.now() - gone), items: useDecisionsStore().items.map((d) => d.id), layers: document.querySelectorAll('[data-testid="app-confirm"]').length, armed: [...document.querySelectorAll('.ac-card')].map((x) => x.getAttribute('data-armed')), approveBtns: document.querySelectorAll('[data-testid="dc-approve"]').length, getCall: api.getCall.mock.calls.length, toasts: useToasts().items.value.map((x) => x.message), stage: document.querySelector('.ah-stage')?.innerHTML.slice(0, 300) }))
+      throw e
+    }
     seeCard()
     await settle(() => q('app-confirm'))
     expect(useToasts().items.value.map((x) => x.message)).toEqual(['没能提交，请再试一次'])
