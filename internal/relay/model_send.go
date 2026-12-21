@@ -101,9 +101,13 @@ func (a *App) modelOnWire(machine string, c *wsConn, typ wire.Type, agent, key s
 	if len(options) > 0 && !listed {
 		return "", errors.New(errSwitchModelNotListed)
 	}
-	// 目录为空，或目录项没有 Native（只命中缓存）：按家规则退回旧写法；换不了才拒。
+	// 目录为空，或目录项没有 Native（只命中缓存）：按家规则退回旧写法，换得了就用；
+	// 换不了时，没有目录可查就沿用基线原样交给 daemon（如团队目录的 route/id），有目录项却换不了才拒。
 	if native, status := wire.LegacyNativeOfKey(agent, key); status != wire.LegacyNativeUnconvertible {
 		return native, nil
+	}
+	if len(options) == 0 {
+		return key, nil
 	}
 	return "", errors.New(errSwitchModelNotListed)
 }

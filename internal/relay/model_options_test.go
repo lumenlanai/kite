@@ -548,7 +548,7 @@ func TestOldDaemonModelKeysInAndNativeOut(t *testing.T) {
 	for _, row := range app.modelOptionsFor(ctx, owner) {
 		rows[row.MachineID+"/"+row.Agent] = row
 	}
-	if got := rows[ag+"/antigravity"].Models; !reflect.DeepEqual(got, []string{"google/gemini-4-neon", "anthropic/claude-opus-5-5", "google/gemini-4-carbon"}) {
+	if got := wire.ModelOptionKeys(app.modelCatalogOptions(ctx, ag, "antigravity")); !reflect.DeepEqual(got, []string{"google/gemini-4-neon", "anthropic/claude-opus-5-5", "google/gemini-4-carbon"}) {
 		t.Fatalf("agy 旧原生目录的视图应按族表补厂商、已是键的不叠前缀：%v", got)
 	}
 	if got := rows[ds+"/deepseek"].Models; !reflect.DeepEqual(got, []string{flashKey, gatewayKey}) {
@@ -636,7 +636,7 @@ func TestOldDaemonModelKeysInAndNativeOut(t *testing.T) {
 		{"claude", "claude-code", "anthropic/claude-sonnet-5-5", "claude-sonnet-5-5", nil},
 		{"claude", "claude-code", "anthropic/claude-sonnet-5-5", "claude-sonnet-5-5", []string{"anthropic/claude-sonnet-5-5"}},
 		{"antigravity", "antigravity", "google/gemini-4-neon", "gemini-4-neon", nil},
-		{"deepseek", "deepseek-harness", gatewayKey, "", nil},
+		{"deepseek", "deepseek-harness", "deepseek/default", "deepseek/default", nil}, // 没有目录可查的团队目录取值：沿用基线，原样交给 daemon
 	} {
 		lc := "PC-LEGACY-" + string(rune('a'+i))
 		legacy := seedOwnedMachine(app, owner, lc, "")
@@ -646,7 +646,7 @@ func TestOldDaemonModelKeysInAndNativeOut(t *testing.T) {
 		err := app.hub.SendToDaemonChecked(lc, mustFrame(t, wire.TypeRemoteAgentRequest, wire.RemoteAgentRequest{ReqID: "g4-legacy-" + tc.agent, TargetMachineID: lc, Agent: tc.agent, Prompt: "核对", Model: tc.key}))
 		var request wire.RemoteAgentRequest
 		decodeSent(legacy, wire.TypeRemoteAgentRequest, &request)
-		if tc.want == "" && (err == nil || err.Error() != errSwitchModelNotListed || request.Model != "") || tc.want != "" && (err != nil || request.Model != tc.want) {
+		if err != nil || request.Model != tc.want {
 			t.Fatalf("旧 daemon（目录 %v）%s 的键 %s：want %q got %+v %v", tc.models, tc.agent, tc.key, tc.want, request, err)
 		}
 	}
