@@ -1,0 +1,11 @@
+{
+  "baseline": "e0c24fe08d545e196e9ad7e553aa66fd8c7288af",
+  "lanes": {
+    "MODEL": {
+      "newFunctions": 3,
+      "netTestLines": 170,
+      "maxNetTestLines": 220,
+      "reason": "DeepSeek 旧数组写法的用量能按价计费（用量入口与已存用量桶读出处各换算一次）；分档不可用提示、改档预览、领队提示词里的模型写显示名并保留回填原值；网页页头、对话列表悬停、自动化下拉、失败卡里的模型写显示名：F1、F3 改在已有用例里，F2、F2b、dsrFailure 各新增一个"
+    }
+  }
+}

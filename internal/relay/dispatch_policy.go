@@ -549,7 +549,7 @@ func (a *App) resolveDispatch(ctx context.Context, owner, machineID string, req 
 		return eff, nil
 	}
 	eff.Source, eff.Tier = source, entry.Key
-	if err := a.checkTierAvailable(ctx, machineID, entry, eff, fromTier); err != nil {
+	if err := a.checkTierAvailable(ctx, owner, machineID, entry, eff, fromTier); err != nil {
 		return eff, err
 	}
 	return eff, nil
@@ -563,15 +563,25 @@ func dispatchTierLabel(key string) string {
 }
 
 // checkTierAvailable 判定分档补进来的取值在这台机器上能不能用。只判分档贡献的部分。
-func (a *App) checkTierAvailable(ctx context.Context, machineID string, entry dispatchTier, eff, fromTier dispatchEffective) error {
+func (a *App) checkTierAvailable(ctx context.Context, owner, machineID string, entry dispatchTier, eff, fromTier dispatchEffective) error {
+	// 显示名只在要拒绝时才去取清单，通过的派发不多走一趟。
+	labels := sync.OnceValue(func() map[string]string { return a.modelLabelsOn(ctx, machineID, eff.Agent) })
+	shown := func(models []string) []string {
+		out := make([]string, 0, len(models))
+		for _, m := range models {
+			out = append(out, modelShownName(eff.Agent, m, labels()))
+		}
+		return out
+	}
+	machine := a.thisMachineRef(machineID)
 	unavailable := func(item, value string, available []string) error {
 		var tail string
 		if len(available) == 0 {
-			tail = "这台机器上这个智能体没有可选的清单，只能用智能体默认。"
+			tail = "这台电脑上这个智能体没有可选的清单，只能用智能体默认。"
 		} else {
-			tail = "这台机器上能选：" + strings.Join(available, "、") + "。"
+			tail = "这台电脑上能选：" + strings.Join(available, "、") + "。"
 		}
-		return hintedError{code: errTierOptionUnavailable, hint: "分档「" + dispatchTierName(entry) + "」里的" + item + "「" + value + "」在这台机器（" + machineID + "）上不可选。" + tail +
+		return hintedError{code: errTierOptionUnavailable, hint: "分档「" + dispatchTierName(entry) + "」里的" + item + "「" + value + "」在" + machine + "上不可选。" + tail +
 			"不要自己换成别的：把情况告诉用户，由用户决定改用别的分档、显式指定 model / effort，或到设置的「派活分档」里调整这一档。"}
 	}
 	if fromTier.Agent != "" {
@@ -584,7 +594,7 @@ func (a *App) checkTierAvailable(ctx context.Context, machineID string, entry di
 	}
 	models, efforts := a.interactiveModelOptions(ctx, machineID, eff.Agent), a.interactiveEffortOptions(ctx, machineID, eff.Agent)
 	if fromTier.Model != "" && !modelAllowed(models, fromTier.Model) {
-		return unavailable("模型", fromTier.Model, models)
+		return unavailable("模型", a.modelShown(ctx, owner, machineID, eff.Agent, fromTier.Model), shown(models))
 	}
 	if fromTier.Effort != "" {
 		if dispatchPhaseFacts(eff.Agent, a.reportedDispatchCaps(machineID, eff.Agent)).PerModelEfforts {

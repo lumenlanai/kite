@@ -37,6 +37,8 @@ func scanUsageSummaryUS(row interface{ Scan(...any) error }) (actionUsageSummary
 		return s, errors.New("invalid_usage_segments")
 	}
 	for _, segment := range s.Segments {
+		// 已存的 DSH 历史桶仍是数组写法：读出准备计价时换成 `供应方/模型`。
+		legacyUsageModelNamesUS(segment.Models)
 		if !validUsageSegmentUS(segment) {
 			return s, errors.New("invalid_usage_segments")
 		}

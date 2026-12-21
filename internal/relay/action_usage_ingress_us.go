@@ -25,6 +25,22 @@ func usageSummarySessionIDUS(frame wire.Frame) (string, error) {
 	}
 	return report.SessionID, nil
 }
+
+// decodeUsageReportUS 解出一帧用量报告，并把旧 DSH 成员的 `["供应方","模型"]` 数组写法换成 `供应方/模型`，
+// 之后的校验、入账、计价都只见到换算后的名字。
+func decodeUsageReportUS(f wire.Frame, v *wire.SessionUsageReport) error {
+	err := f.Decode(v)
+	legacyUsageModelNamesUS(v.Models)
+	return err
+}
+
+// legacyUsageModelNamesUS 就地换算一组用量桶的模型名；不是数组写法的名字原样不动。
+func legacyUsageModelNamesUS(models []wire.UsageModelTotal) {
+	for i := range models {
+		models[i].Model = wire.LegacyPairToSlash(models[i].Model)
+	}
+}
+
 func validUsageReportUS(v wire.SessionUsageReport, final bool) bool {
 	if v.SessionID == "" || strings.TrimSpace(v.SessionID) != v.SessionID || len(v.SessionID) > 191 || v.NativeSessionID == "" || strings.TrimSpace(v.NativeSessionID) != v.NativeSessionID || len(v.NativeSessionID) > 191 || v.LedgerEpoch == "" || len(v.LedgerEpoch) > 191 || v.Revision == 0 || v.Revision > math.MaxInt64 || v.Final != final || v.At.IsZero() || v.At.After(time.Now().Add(5*time.Minute)) || v.FirstAt.IsZero() || v.LastAt.Before(v.FirstAt) || v.LastAt.After(v.At.Add(5*time.Minute)) {
 		return false
@@ -126,7 +142,7 @@ func (a *App) applyUsageDeltaUS(machine string, f wire.Frame) {
 		return
 	}
 	var v wire.SessionUsageReport
-	if f.Decode(&v) != nil || !validUsageReportUS(v, false) {
+	if decodeUsageReportUS(f, &v) != nil || !validUsageReportUS(v, false) {
 		return
 	}
 	a.groupObserveUsageReport(machine, v)
@@ -191,7 +207,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 	}
 	var v wire.SessionUsageReport
 	reason := ""
-	if frame.Decode(&v) != nil || !validUsageReportUS(v, true) {
+	if decodeUsageReportUS(frame, &v) != nil || !validUsageReportUS(v, true) {
 		reason = "invalid_usage_summary"
 	}
 	if !a.actionUsageSummaryEnabledUS() {

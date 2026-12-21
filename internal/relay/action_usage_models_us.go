@@ -55,7 +55,8 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		if err != nil || len(raw) > 80 {
 			continue
 		}
-		model := string(raw)
+		// 已存的 DSH 历史桶仍是数组写法：读出准备计价时换成 `供应方/模型`，让价目匹配直接命中。
+		model := wire.LegacyPairToSlash(string(raw))
 		m := byModel[model]
 		if m == nil {
 			m = &wire.UsageModelTotal{Model: model}

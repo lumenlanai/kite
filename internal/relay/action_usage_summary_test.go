@@ -479,6 +479,8 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 	priced := map[string]float64{
 		"retro-codex":         (80*2 + 20*0.10 + 50*10) / 1e6,
 		"retro-dsh-projcache": (20000*0.30 + 1500*0.006 + 2090*1.20) / 1e6,
+		// 旧写法的数组模型名：换算后按 deepseek-flash 的非高峰价 0.15 / 0.003 / 0.60 计。
+		"retro-dsh-array": (20000*0.15 + 1500*0.003 + 2090*0.60) / 1e6,
 	}
 	for _, sample := range []struct {
 		id, vendor, source string
@@ -490,6 +492,8 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 		{"retro-deepseek-harness", "deepseek-harness", "daemon.turn", wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}, nil},
 		{"retro-dsh-projcache", "deepseek-harness", wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500},
 			[]wire.UsageModelTotal{{Model: "deepseek-official/deepseek-flash", Tokens: wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500}}}},
+		{"retro-dsh-array", "deepseek-harness", wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500},
+			[]wire.UsageModelTotal{{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500}}}},
 	} {
 		id := sample.id
 		seedTUISession(t, f.app, "m1", id, sample.vendor)
@@ -505,7 +509,11 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 			row, found, err := f.app.usageSettler.store.load(dbpolicytest.FixtureContext(t.Context()), actionUsageSummaryKeyUS{
 				Owner: "userA", TaskID: f.taskID, MachineID: "m1", NativeSessionID: id,
 			})
-			if err != nil || !found || len(row.Segments) != 1 || !reflect.DeepEqual(row.Segments[0].Models, sample.models) {
+			want := sample.models
+			if id == "retro-dsh-array" { // 入账时旧数组写法已换算成「供应方/模型」
+				want = []wire.UsageModelTotal{{Model: "deepseek-official/deepseek-flash@offpeak", Tokens: sample.models[0].Tokens}}
+			}
+			if err != nil || !found || len(row.Segments) != 1 || !reflect.DeepEqual(row.Segments[0].Models, want) {
 				t.Fatalf("%s: models not settled: %+v found=%v err=%v", id, row.Segments, found, err)
 			}
 		}
@@ -634,6 +642,11 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.app.invalidateTaskCA2(taskB)
+	taskC := seedCodenameTask(t, f.app, fmt.Sprintf("UTC%09d", time.Now().UnixNano()%1_000_000_000))
+	if _, err := f.pg.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE agent_tasks SET created_at=? WHERE id=?", f.firstAt.Add(-time.Second), taskC); err != nil {
+		t.Fatal(err)
+	}
+	f.app.invalidateTaskCA2(taskC)
 	own := taskA + "-" // 会话名带本用例的会话编号，送达序号不和别的用例撞
 	half := 0.5
 	for _, sample := range []struct {
@@ -644,6 +657,9 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		{own + "uA1", "codex", taskA, "codex.rollout", wire.UsageModelTotal{Model: "gpt-6.2-sol", Tokens: wire.UsageTokens{Input: 1_000_000, Output: 100_000}, Calls: 2}, nil},
 		{own + "uA2", "opencode", taskA, wire.UsageSourceOpenCodePlugin, wire.UsageModelTotal{Model: "opencode/mystery-model", Tokens: wire.UsageTokens{Input: 500, Output: 10}, Calls: 1, CLIUSD: &half}, &half},
 		{own + "uB1", "claude-code", taskB, "claude.transcript", wire.UsageModelTotal{Model: "claude-sonnet-5-5", Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, CacheWrite: 1_000_000}, Calls: 3}, nil},
+		// DSH 成员上报的是 ["供应方","模型"] 数组写法：非高峰带 @offpeak；缓存写非零的一桶 deepseek-flash 没有缓存写价，整桶无价目。
+		{own + "uC1", "deepseek-harness", taskC, wire.UsageSourceDSHProjCache, wire.UsageModelTotal{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}, Calls: 1}, nil},
+		{own + "uC2", "deepseek-harness", taskC, wire.UsageSourceDSHProjCache, wire.UsageModelTotal{Model: `["deepseek-official","deepseek-flash"]`, Tokens: wire.UsageTokens{Input: 1_000_000, CacheWrite: 1_000_000}, Calls: 1}, nil},
 	} {
 		seedTUISession(t, f.app, "m1", sample.id, sample.vendor)
 		sessionMutationOK(f.app.sessions.SetTask(sample.id, sample.task, taskRoleMember))
@@ -690,6 +706,26 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		if !near(b.EstimateUSD, 2+0.10+2.5) || len(b.UnpricedModels) != 0 || b.CLIUSD != nil || b.Conversations != 1 {
 			t.Fatalf("%s: session B row %+v", caller.ID, b)
 		}
+	}
+
+	// 旧数组写法的 DSH 用量：按低谷价算出 0.15 + 0.003 + 0.60 = 0.753；缓存写非零的一桶无价目。
+	dsh, err := call(user, map[string]any{"actionId": taskC, "groupBy": []string{"model"}})
+	if err != nil || len(dsh.Rows) != 2 {
+		t.Fatalf("dsh rows: %+v, %v", dsh.Rows, err)
+	}
+	byModel := map[string]usageReportRow{}
+	for _, row := range dsh.Rows {
+		byModel[row.Group["model"]] = row
+	}
+	peak, offpeak := byModel["deepseek-official/deepseek-flash"], byModel["deepseek-official/deepseek-flash@offpeak"]
+	if offpeak.Group["model"] != "deepseek-official/deepseek-flash@offpeak" || !near(offpeak.EstimateUSD, 0.753) || len(offpeak.UnpricedModels) != 0 {
+		t.Fatalf("offpeak row %+v", offpeak)
+	}
+	if peak.Group["model"] != "deepseek-official/deepseek-flash" || peak.EstimateUSD != nil || !slices.Equal(peak.UnpricedModels, []string{"deepseek-official/deepseek-flash"}) {
+		t.Fatalf("cache-write bucket must stay unpriced: %+v", peak)
+	}
+	if len(dsh.Prices) != 1 || dsh.Prices[0].Model != "deepseek-flash@offpeak" || dsh.Prices[0].Input != 0.15 {
+		t.Fatalf("prices must hit the offpeak row: %+v", dsh.Prices)
 	}
 
 	member := localSessionAgent("userA", own+"uA1")

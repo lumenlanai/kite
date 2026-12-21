@@ -28,6 +28,8 @@ type actionDigestState struct {
 	Criteria           []ActionCriterion   `json:"criteria"`
 	Lanes              []resumeLaneView    `json:"lanes"`
 	Intakes            []ActionWorkRecord  `json:"intakes"`
+	// ModelNames 是成员承载里的模型取值 → 给人看的名字（键为「智能体 + 取值」），摘要文字用它，不露原值。
+	ModelNames map[string]string `json:"-"`
 }
 type pendingSubmission struct {
 	SubmissionID string    `json:"submissionId"`
@@ -53,6 +55,8 @@ type actionDigest struct {
 	Truncated          bool                 `json:"truncated,omitempty"`
 	CriteriaStatus     string               `json:"criteriaStatus"`
 }
+
+func digestModelKey(c *LaneCarrier) string { return c.Agent + "\x00" + c.Model }
 
 func (a *App) projectActionDigest(ctx context.Context, t AgentTask, lane string) (actionDigestState, error) {
 	binding, err := a.projectActionBinding(ctx, t)
@@ -88,6 +92,19 @@ func (a *App) projectActionDigestWithBinding(ctx context.Context, t AgentTask, l
 	for _, v := range a.projectActionLanes(t, rows, time.Now()) {
 		if lane == "" || v.LaneKey == lane {
 			p.Lanes = append(p.Lanes, v)
+		}
+	}
+	p.ModelNames = map[string]string{}
+	for _, l := range p.Lanes {
+		if l.Carrier == nil {
+			continue
+		}
+		for _, c := range []*LaneCarrier{l.Carrier.Actual, l.Carrier.Planned} {
+			if c != nil && c.Model != "" {
+				if key := digestModelKey(c); p.ModelNames[key] == "" {
+					p.ModelNames[key] = a.modelShown(ctx, t.Owner, c.MachineID, c.Agent, c.Model)
+				}
+			}
 		}
 	}
 	records, err := a.dossier.ListActionRecords(ctx, t.Owner, t.ID, "intake")
@@ -261,7 +278,11 @@ func renderActionDigest(t AgentTask, p actionDigestState, cursor string, maxByte
 					c = l.Carrier.Planned
 				}
 				if c != nil {
-					fmt.Fprintf(&b, " · %s %s %s", c.Agent, c.Model, c.Effort)
+					model := p.ModelNames[digestModelKey(c)]
+					if model == "" {
+						model = modelShownName(c.Agent, c.Model, nil)
+					}
+					fmt.Fprintf(&b, " · %s %s %s", c.Agent, model, c.Effort)
 				}
 			}
 			for _, c := range l.Covers {

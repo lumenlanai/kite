@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -651,5 +652,67 @@ func TestStartPreviewWarnsAtDeepSeekPeakHours(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// DeepSeek 的模型取值是 ["供应方","模型"] 数组写法：分档不可用的提示与改档预览都只说显示名，
+// 不露这种写法，也不露机器编号；取不到机器名时写「这台电脑」。
+func TestTierUnavailableHintNamesModelsForDSH(t *testing.T) {
+	const flash, pro = `["deepseek-official","deepseek-v4-flash"]`, `["deepseek-official","deepseek-v4-pro"]`
+	a := newTestApp()
+	_ = a.agentKeys.Recheck(context.Background(), "userA", true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	yes := true
+	// m1 是起会话的这台电脑（没有名字），清单里只有 Flash；m2 是同一账号的另一台，清单里有 Pro。
+	for _, m := range []struct{ id, label, model string }{{"m1", "DeepSeek V4 Flash", flash}, {"m2", "DeepSeek V4 Pro", pro}} {
+		dc := seedOwnedMachine(a, "userA", m.id, "")
+		hostname := ""
+		if m.id == "m2" {
+			hostname = "办公室电脑"
+		}
+		a.registry.Connect(m.id, hostname, "~/work", []AgentInfo{{Name: "deepseek", Vendor: "deepseek-harness", Installed: true, State: AgentIdle, Readiness: &yes}}, MachineScope{})
+		dc.dshACPCap = true
+		at := time.Now().UnixMilli()
+		if err := a.agentReadiness.store.Put(ctx, wire.AgentReadiness{Version: 1, CheckID: "rd_" + m.id, MachineID: m.id, Agent: "deepseek", Ready: true, CheckedAt: at, ExpiresAt: at + wire.AgentReadinessTTLMillis, Items: []wire.ReadinessItem{},
+			Catalog: &wire.ReadinessCatalog{Default: wire.ReadinessSelection{Model: m.model}, Models: []wire.ReadinessModel{{ID: m.model, Label: m.label, Efforts: []string{}}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec, err := a.dispatchPolicies.put(ctx, "userA", 0, dispatchPolicy{Tiers: []dispatchTier{{Key: "deep", Label: "深度", Agent: "deepseek", Model: pro, Description: "难题"}}}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 分档起会话：Pro 在 m1 上不可选。
+	_, err = a.resolveDispatch(ctx, "userA", "m1", dispatchRequest{Tier: "deep", Agent: "deepseek"})
+	var hinted hintedError
+	if !errors.As(err, &hinted) || hinted.code != "tier_option_unavailable" {
+		t.Fatalf("want tier_option_unavailable, got %v", err)
+	}
+	for _, want := range []string{"DeepSeek V4 Pro", "DeepSeek V4 Flash", "这台电脑"} {
+		if !strings.Contains(hinted.hint, want) {
+			t.Fatalf("hint lacks %q: %s", want, hinted.hint)
+		}
+	}
+	for _, leak := range []string{"[", `"`, "m1", "deepseek-v4"} {
+		if strings.Contains(hinted.hint, leak) {
+			t.Fatalf("hint leaks %q: %s", leak, hinted.hint)
+		}
+	}
+
+	// 改档预览：改一档的模型、新增一档。
+	cred := agentCredential{ID: "dsh_tier_preview", Owner: "userA", Scopes: agentScopes}
+	raw, _ := json.Marshal(map[string]any{"expectedRevision": rec.Revision, "policy": dispatchPolicy{Tiers: []dispatchTier{
+		{Key: "deep", Label: "深度", Agent: "deepseek", Model: flash, Description: "难题"},
+		{Label: "快速", Agent: "deepseek", Model: pro, Description: "小活"},
+	}}})
+	out, err := a.agentUpdateDispatchPolicy(ctx, cred, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, _ := out.(map[string]any)["changes"].([]string)
+	if len(changes) != 2 || changes[0] != "「深度」：deepseek / DeepSeek V4 Pro → deepseek / DeepSeek V4 Flash" || changes[1] != "新增「快速」：deepseek / DeepSeek V4 Pro；用途：小活" {
+		t.Fatalf("preview changes: %q", changes)
 	}
 }
