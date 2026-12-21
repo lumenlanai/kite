@@ -1,6 +1,12 @@
 {
   "baseline": "e0c24fe08d545e196e9ad7e553aa66fd8c7288af",
   "lanes": {
+    "WAIT": {
+      "newFunctions": 0,
+      "netTestLines": 7,
+      "maxNetTestLines": 20,
+      "reason": "成员 Skill 写明等外部任务的做法（后台命令等通知、不用定时器轮询）：在已有的 Skill 说明用例里断言成员小节含这段规则的关键字"
+    },
     "EFF": {
       "newFunctions": 0,
       "netTestLines": 115,

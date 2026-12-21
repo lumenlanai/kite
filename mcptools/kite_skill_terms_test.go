@@ -186,6 +186,13 @@ func publicSkillHits(s *namingtest.Scanner, content string) []string {
 // F-MCP-J11：Skill 讲清 toolsAttached 与 unappliedDetails 各指什么，主持据此决定何时让成员交回结果。
 func TestKiteSkillExplainsToolConnection(t *testing.T) {
 	for _, section := range KiteSkill().Sections {
+		if section.ID == "member" { // 成员等外部任务：用后台命令等通知，不用定时器轮询
+			for _, want := range []string{"run_in_background", "`gh run watch <id> --exit-status`", "不用定时器轮询", "不会去叫醒主持", "每次不超过 10 分钟"} {
+				if !strings.Contains(section.Body, want) {
+					t.Errorf("成员小节缺少等待外部任务的规则：%q", want)
+				}
+			}
+		}
 		if section.ID == "effort" && strings.Contains(section.Body, "`toolsAttached` 为 false 表示这个会话现在用不了云鸢工具") &&
 			strings.Contains(section.Body, "`unappliedDetails` 只列用户选了但没生效的设置") {
 			return
