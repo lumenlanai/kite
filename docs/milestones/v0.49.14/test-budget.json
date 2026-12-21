@@ -1,0 +1,11 @@
+{
+  "baseline": "e0c24fe08d545e196e9ad7e553aa66fd8c7288af",
+  "lanes": {
+    "EFF": {
+      "newFunctions": 0,
+      "netTestLines": 69,
+      "maxNetTestLines": 120,
+      "reason": "成员用定时唤醒暂停时 turn.done 带挂着的唤醒、relay 记成后台仍在跑而不是停下了（挂着 / 到点后没再挂 / 结束循环 / 读不到钩子四种）：在已有的排空空闲用例与 DSH 成员事件用例里断言；DeepSeek 成员上报的数组写法模型名按价计费：在已有的复盘用量计价用例里加两条样本"
+    }
+  }
+}

@@ -48,6 +48,8 @@ type ToolInput struct {
 	Path         string `json:"path,omitempty"`
 	URL          string `json:"url,omitempty"`
 	Query        string `json:"query,omitempty"`
+	// Stop 是 ScheduleWakeup 的「结束循环」入参（stop:true）：这次调用不会再挂新的唤醒。
+	Stop bool `json:"stop,omitempty"`
 }
 
 // ToolSignal 是一次 Claude 执行钩子。ObservedAt 是钩子进程启动的时刻（毫秒）。

@@ -81,6 +81,9 @@ type ptySession struct {
 	programStatusPrompt atomic.Pointer[string]
 	startupFailure      atomic.Value
 
+	// wakeup 记 Claude Code 定时唤醒（ScheduleWakeup）挂在哪一轮，见 pty_wakeup.go。
+	wakeup wakeupLatch
+
 	hookInterject  bool
 	interjectInbox []wire.TermDeliver // guarded by deliveryMu
 

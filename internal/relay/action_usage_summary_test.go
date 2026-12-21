@@ -479,6 +479,9 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 	priced := map[string]float64{
 		"retro-codex":         (80*2 + 20*0.10 + 50*10) / 1e6,
 		"retro-dsh-projcache": (20000*0.30 + 1500*0.006 + 2090*1.20) / 1e6,
+		// 成员上报的 DSH 原样模型名是 ["供应方","模型"] 数组，非高峰带 @offpeak 后缀；按 deepseek-flash 的非高峰价 0.15 / 0.003 / 0.60 计。
+		"retro-dsh-array":      (20000*0.15 + 1500*0.003 + 2090*0.60) / 1e6,
+		"retro-dsh-array-peak": (20000*0.30 + 1500*0.006 + 2090*1.20) / 1e6,
 	}
 	for _, sample := range []struct {
 		id, vendor, source string
@@ -490,6 +493,10 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 		{"retro-deepseek-harness", "deepseek-harness", "daemon.turn", wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}, nil},
 		{"retro-dsh-projcache", "deepseek-harness", wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500},
 			[]wire.UsageModelTotal{{Model: "deepseek-official/deepseek-flash", Tokens: wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500}}}},
+		{"retro-dsh-array", "deepseek-harness", wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500},
+			[]wire.UsageModelTotal{{Model: `["deepseek-official","deepseek-flash"]@offpeak`, Tokens: wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500}}}},
+		{"retro-dsh-array-peak", "deepseek-harness", wire.UsageSourceDSHProjCache, wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500},
+			[]wire.UsageModelTotal{{Model: `["deepseek-official","deepseek-flash"]`, Tokens: wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500}}}},
 	} {
 		id := sample.id
 		seedTUISession(t, f.app, "m1", id, sample.vendor)

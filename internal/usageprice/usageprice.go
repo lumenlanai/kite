@@ -68,12 +68,15 @@ func Current() *Table { return current }
 var dateSuffix = regexp.MustCompile(`-\d{8}$`)
 
 // Normalize 把各家上报的模型名规整成价目表的键：去掉「供应方/」前缀与「[…]」后缀、转小写；
-// 「@long」「@offpeak」这类计价分档后缀保留。
+// 「@long」「@offpeak」这类计价分档后缀保留。DeepSeek 成员上报的是 `["供应方","模型"]` 数组写法，取最后一个元素当模型名。
 func Normalize(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
 	tier := ""
 	if at := strings.IndexByte(m, '@'); at >= 0 {
 		m, tier = m[:at], m[at:]
+	}
+	if last, ok := lastArrayElement(m); ok {
+		m = last
 	}
 	if i := strings.IndexByte(m, '['); i >= 0 {
 		m = m[:i]
@@ -82,6 +85,20 @@ func Normalize(model string) string {
 		m = m[i+1:]
 	}
 	return strings.TrimSpace(m) + tier
+}
+
+// lastArrayElement 识别 `["a","b"]` 这种数组写法并取最后一个非空元素；不是数组写法（如 `claude-opus[1m]`）返回 false。
+func lastArrayElement(m string) (string, bool) {
+	if !strings.HasPrefix(m, "[") || !strings.HasSuffix(m, "]") {
+		return "", false
+	}
+	parts := strings.Split(m[1:len(m)-1], ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if name := strings.Trim(strings.TrimSpace(parts[i]), `"' `); name != "" {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 // Lookup 找一个模型的单价；带日期后缀的模型名（如 -20261101）退回不带日期的那一行。

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -130,6 +131,49 @@ func TestUpgradeDrainWaitsForClaudeBackgroundWork(t *testing.T) {
 		t.Fatalf("后台工作都结束了，对话空闲，排空应能拿到：idle=%v err=%v", idle, err)
 	}
 	release()
+
+	// 成员用定时唤醒暂停（没有后台 shell，background_tasks 为空）：这一轮挂着唤醒，turn.done 带一项 wakeup，
+	// relay 记成「后台还在跑」而不是「停下了」；它不是在跑的活，不挡排空。
+	wakeStop := func(prompt, generation string) wire.TurnDone {
+		t.Helper()
+		relayTurn.Store(generation)
+		stop(`{"hook_event_name":"Stop","session_id":"cc-1","prompt_id":"` + prompt + `","last_assistant_message":"等 CI 出结果再看。","background_tasks":[]}`)
+		return waitTurnDone(generation)
+	}
+	// 钩子载荷走真实的流式解析：stop 排在 tool_input 中间、tool_response 在最后，字段顺序不能假设。
+	wakeCall := func(prompt, id, input string) {
+		t.Helper()
+		payload := `{"hook_event_name":"PostToolUse","session_id":"cc-1","prompt_id":"` + prompt + `","tool_name":"ScheduleWakeup","tool_input":` + input +
+			`,"tool_use_id":"` + id + `","tool_response":{"scheduledFor":1796957340000,"clampedDelaySeconds":1200,"wasClamped":false}}`
+		sig, _, ok := parseToolSignal(strings.NewReader(payload))
+		if !ok || sig.ToolName != "ScheduleWakeup" || sig.PromptID != prompt {
+			t.Fatalf("ScheduleWakeup 钩子没解析出来：%+v ok=%v", sig, ok)
+		}
+		sess.observeTool(sig)
+	}
+	wakeCall("p-w1", "w1", `{"delaySeconds":1200,"reason":"等 CI","prompt":"继续","stop":false}`)
+	if d := wakeStop("p-w1", "g-w1"); len(d.Background) != 1 || d.Background[0].Type != "wakeup" || d.Background[0].Status != "pending" {
+		t.Fatalf("挂着定时唤醒的一轮要带一项 wakeup：%+v", d)
+	}
+	if release, idle, err := drainer.HoldIdle(context.Background(), sid, ""); err != nil || !idle {
+		t.Fatalf("定时唤醒不是在跑的活，不能挡排空：idle=%v err=%v", idle, err)
+	} else {
+		release()
+	}
+	// 唤醒到点后成员续上的一轮没有再挂唤醒（prompt 不同）：照旧报停下。
+	if d := wakeStop("p-w2", "g-w2"); len(d.Background) != 0 {
+		t.Fatalf("没有挂着的唤醒就不能带 wakeup：%+v", d)
+	}
+	// 同一轮里先挂后用 stop:true 结束循环：没有挂着的唤醒，照旧报停下。
+	wakeCall("p-w3", "w3a", `{"delaySeconds":1200,"reason":"等 CI"}`)
+	wakeCall("p-w3", "w3b", `{"reason":"不用再等了","stop":true}`)
+	if d := wakeStop("p-w3", "g-w3"); len(d.Background) != 0 {
+		t.Fatalf("结束循环后不能再带 wakeup：%+v", d)
+	}
+	// 没读到唤醒的钩子（prompt 对不上）：宁可多报，照旧报停下。
+	if d := wakeStop("p-w4-unseen", "g-w4"); len(d.Background) != 0 {
+		t.Fatalf("读不到钩子要按 idle 报：%+v", d)
+	}
 	relayTurn.Store("g-3")
 	stop(`{"hook_event_name":"Stop","session_id":"cc-1","last_assistant_message":"One background task remains.","background_tasks":[{"type":"local_bash","status":"running"}]}`)
 	waitTurnDone("g-3")

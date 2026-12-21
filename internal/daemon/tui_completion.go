@@ -2323,6 +2323,11 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 			return
 		case <-timer.C:
 		}
+		// 成员用定时唤醒暂停：这一轮挂着唤醒，到点会自己续上，按「后台还在跑」报，relay 不把它当成停下了。
+		// 钩子在这一刻之前早已到达（唤醒调用在收尾那次模型回复之前），读不到就照旧按 idle 报。
+		if ps, ok := sess.(*ptySession); ok && kind == FactTurnSucceeded && carrierFor(vendor) == carrierClaudeTx && ps.wakeup.pendingFor(record.PromptID) {
+			candidate.Completion.Background = withWakeupTask(candidate.Completion.Background)
+		}
 		for {
 			latch.mu.Lock()
 			p.mu.Lock()
