@@ -58,6 +58,7 @@ type askPanel struct {
 	title     string   // 没有页签行时的单题标题
 	prompt    string   // 去掉全部空白后的题干，用来和 questions[] 做规范化比较
 	multi     bool
+	modern    bool // 新版面板（2.1.353 起的题头行 / 页签行写法）
 	preview   bool
 	rows      []askRow // 屏幕自上而下的顺序 = 方向键导航的顺序
 	cursor    int      // rows 里光标所在的行，-1 = 没有
@@ -79,7 +80,7 @@ var (
 	claudeAskTitleNewRE   = regexp.MustCompile(`^  Ask · (\S.*)$`)
 	claudeAskOptionRE     = regexp.MustCompile(`^(?:  )?(❯| ) (\d{1,2})\.(?: (.*))?$`) // 预览左栏放不下时标签整段折到下一行，编号行只剩「  2.」
 	claudeAskMultiRowRE   = regexp.MustCompile(`^\[([ ✔])\] (.*)$`)
-	claudeAskAdvanceRE    = regexp.MustCompile(`^(❯| ) +(Next|Submit)$`)
+	claudeAskAdvanceRE    = regexp.MustCompile(`^(?:  )?(❯| ) +(Next|Submit)$`)
 	claudeAskReviewQRE    = regexp.MustCompile(`^● (\S.*)$`)
 	claudeAskReviewARE    = regexp.MustCompile(`^→ ?(.*)$`)
 	claudeAskTabItemRE    = regexp.MustCompile(`([☐☒☑]) `)
@@ -125,7 +126,8 @@ func claudeAskFooter(hint string) bool {
 		return true
 	}
 	return strings.HasPrefix(hint, "↑/↓ to navigate · ") && strings.HasSuffix(hint, "esc to cancel") &&
-		(strings.Contains(hint, "enter to select") || strings.Contains(hint, "enter to submit"))
+		(strings.Contains(hint, "enter to select") || strings.Contains(hint, "enter to submit") ||
+			strings.Contains(hint, "enter to confirm") || strings.Contains(hint, "space to toggle"))
 }
 
 // claudeAskFooterAt joins the trailing, contiguous footer lines. Its start is
@@ -306,6 +308,7 @@ func parseClaudeAsk(screen string) (askPanel, bool) {
 	if !parseClaudeAskRows(&p, lines, i, footer, modern) {
 		return askPanel{}, false
 	}
+	p.modern = modern
 	return p, true
 }
 
@@ -439,8 +442,8 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bo
 			p.rows = append(p.rows, askRow{kind: askRowChat, label: "Chat about this"})
 			continue
 		}
-		if m := claudeAskAdvanceRE.FindStringSubmatch(line); m != nil {
-			if modern || separators > 0 {
+		if m := claudeAskAdvanceRE.FindStringSubmatch(line); m != nil && (!modern || lastContentLine(lines, i, footer)) {
+			if separators > 0 {
 				return false
 			}
 			if m[1] == "❯" && !chatCursor {
@@ -497,15 +500,7 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bo
 		return false
 	}
 	if modern {
-		if separators != 0 || len(p.rows) < 2 || p.rows[len(p.rows)-1].kind != askRowOption {
-			return false
-		}
-		last := len(p.rows) - 1
-		if p.rows[last].label == "" {
-			return false
-		}
-		p.rows[last].kind = askRowFree
-		return true
+		return finishModernRows(p, separators)
 	}
 	if separators != 1 {
 		return false
@@ -538,6 +533,42 @@ func parseClaudeAskRows(p *askPanel, lines []string, from, footer int, modern bo
 		return false
 	}
 	p.rows[free].kind = askRowFree
+	return true
+}
+
+// finishModernRows 收尾新版面板的行。编号行的标签先保留原文；只有末行是独立的 Next / Submit、
+// 且所有编号行（含自由填写行）都带勾选框，才算多选：统一剥掉框、取勾选态。
+// 末行是 Next / Submit 而框不齐，是结构不完整，不认；没有 Next / Submit 的是单选，标签保持原文。
+func finishModernRows(p *askPanel, separators int) bool {
+	last := len(p.rows) - 1
+	if last >= 1 && (p.rows[last].kind == askRowNext || p.rows[last].kind == askRowSubmit) {
+		last--
+		for k := 0; k <= last; k++ {
+			if claudeAskMultiRowRE.FindStringSubmatch(p.rows[k].label) == nil {
+				return false
+			}
+		}
+		for k := 0; k <= last; k++ {
+			mm := claudeAskMultiRowRE.FindStringSubmatch(p.rows[k].label)
+			p.rows[k].checked, p.rows[k].label = mm[1] == "✔", strings.TrimRight(mm[2], " \t")
+		}
+		p.multi = true
+	}
+	if separators != 0 || len(p.rows) < 2 || p.rows[last].kind != askRowOption || p.rows[last].label == "" {
+		return false
+	}
+	p.rows[last].kind = askRowFree
+	return true
+}
+
+// lastContentLine：第 i 行到页脚之间再没有别的非空行。新版多选的 Next / Submit 行是面板的最后一行，
+// 不在最后时同样的字是选项说明里碰巧写的。
+func lastContentLine(lines []string, i, footer int) bool {
+	for k := i + 1; k < footer; k++ {
+		if strings.TrimSpace(lines[k]) != "" {
+			return false
+		}
+	}
 	return true
 }
 
@@ -732,7 +763,7 @@ func (p askPanel) pageMatches(vendor string, qs []wire.ConvQuestion, i int) bool
 	if form != nil && form.singleQuestion {
 		return len(qs) == 1 && i == 0 && !q.Multi
 	}
-	if len(qs) == 1 && !q.Multi {
+	if len(qs) == 1 && (!q.Multi || len(p.tabs) == 0) {
 		return len(p.tabs) == 0 && askHeaderSame(p.title, q.Header)
 	}
 	if len(p.tabs) != len(qs) {

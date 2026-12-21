@@ -521,6 +521,12 @@ func convAnchorMatches(path, vendor string, cursor wire.ConvCursor) (bool, error
 var errConvAnchorUnreadable = errors.New("native record temporarily unreadable")
 
 func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
+	route, through := s.convStream.tailRoute(req)
+	return s.conversationSnapshotAt(req, route, through)
+}
+
+// conversationSnapshotAt 按已经定好的去向取快照：走尾页时不再白算一次整窗。
+func (s *ptySession) conversationSnapshotAt(req wire.ConvSnapshotRequest, route tailAnswer, through int64) wire.ConvSnapshot {
 	if s.convProj == nil {
 		return wire.ConvSnapshot{
 			SessionID: s.sessionID, RequestID: req.RequestID, Items: []wire.ConvItem{},
@@ -536,9 +542,11 @@ func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.Con
 			s.acceptOpenCodeConv(native, nil, true)
 		}
 	}
-	snap := s.convProj.Snapshot(req)
-	if through, active := s.convStream.active(); active && req.Tail {
+	var snap wire.ConvSnapshot
+	if route == tailPage {
 		snap = s.convProj.TailSnapshot(req, through)
+	} else {
+		snap = s.convProj.Snapshot(req)
 	}
 	// A terminal-side resume need not create a rollout bearing this process's
 	// origin. Until an exact native identity supplies readable history, expose
@@ -551,8 +559,15 @@ func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.Con
 }
 
 func (s *ptySession) emitConvSnapshot(req wire.ConvSnapshotRequest) {
+	route, through := s.convStream.tailRoute(req)
+	if route == tailBusy {
+		if f, ok := snapshotBusyFrame(req); ok && s.sup != nil && s.sup.emit != nil {
+			s.sup.emit(f)
+			return
+		}
+	}
 	t0 := time.Now()
-	snap := s.conversationSnapshot(req)
+	snap := s.conversationSnapshotAt(req, route, through)
 	t1 := time.Now()
 	timing := s.emitConvFrameWithStatus(wire.TypeConvSnapshot, snap)
 	if s.sup != nil {

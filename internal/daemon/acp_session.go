@@ -431,8 +431,15 @@ func (s *acpSession) closeOutWith(last *wire.Frame) {
 func (s *acpSession) emitConvSnapshot(req wire.ConvSnapshotRequest) {
 	s.restoreCommonWaits(req.RestoredWaits)
 	req.SessionID = s.id
+	route, through := s.convStream.tailRoute(req)
+	if route == tailBusy {
+		if f, ok := snapshotBusyFrame(req); ok {
+			s.out(f)
+			return
+		}
+	}
 	start := time.Now()
-	snap := s.snapshotDSH(req)
+	snap := s.snapshotDSHAt(req, route, through)
 	built := time.Now()
 	timing := s.outConv(wire.TypeConvSnapshot, snap)
 	logConvSnapshot(s.log, s.id, req, snap, built.Sub(start), time.Since(built), timing)
@@ -1038,9 +1045,15 @@ func (s *acpSession) serveACP(ctx context.Context) {
 }
 
 func (s *acpSession) snapshotDSH(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
+	route, through := s.convStream.tailRoute(req)
+	return s.snapshotDSHAt(req, route, through)
+}
+
+// snapshotDSHAt 按已经定好的去向取快照。
+func (s *acpSession) snapshotDSHAt(req wire.ConvSnapshotRequest, route tailAnswer, through int64) wire.ConvSnapshot {
 	var snapshot wire.ConvSnapshot
 	// 对话已入库时网页先读库里的首屏，再向电脑要尾巴：只回入库位置之后的条目与进行中层。
-	if through, active := s.convStream.active(); active && req.Tail {
+	if route == tailPage {
 		snapshot = s.proj.TailSnapshot(req, through)
 	} else {
 		snapshot = s.proj.Snapshot(req)

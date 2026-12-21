@@ -52,6 +52,8 @@ type askDriver struct {
 	answers  []wire.ConvAnswerPick
 	step     int
 	deadline time.Time
+	// directSubmit：多选最后一页回车前已核实是「新版题头行 + 末行独立的 Submit」，这样的面板回车后直接交出。
+	directSubmit bool
 	// progress 在每按一键后回报（卡上的 drive.step）。
 	progress func(step int)
 }
@@ -127,10 +129,26 @@ func (d *askDriver) run() error {
 			if _, ok := d.t.waitFor(d.wait(), func(s string) bool { return d.onPage(s, i+1) }); !ok {
 				return d.stop(wire.MenuReasonChanged, fmt.Sprintf("没有翻到第 %d 题", i+2))
 			}
-		case len(d.qs) == 1 && !d.qs[0].Multi:
-			// 最后一题的回车直接交出整组：面板消失。
-			if _, ok := d.t.waitFor(d.wait(), d.gone); !ok {
+		case len(d.qs) == 1 && (!d.qs[0].Multi || d.directSubmit):
+			// 最后一题的回车直接交出整组：面板消失。多选只在回车前核实过是新版直交结构时才这样收尾：
+			// 空屏不算消失，中途出现核对页仍先核对；其余多选走核对页，区分不了就不报成功。
+			multi := d.qs[0].Multi
+			limit := d.wait()
+			if multi {
+				limit = menuReviewWait
+			}
+			last, ok := d.t.waitFor(limit, func(s string) bool {
+				p, parsed := d.parse(s)
+				if multi && parsed && p.review != nil {
+					return true
+				}
+				return d.gone(s) && (!multi || strings.TrimSpace(s) != "")
+			})
+			if !ok {
 				return d.stop(wire.MenuReasonSubmitNotReached, "提交后面板没有消失")
+			}
+			if !d.gone(last) {
+				return d.submitReview()
 			}
 		default:
 			return d.submitReview()
@@ -403,6 +421,7 @@ func (d *askDriver) answerOne(i int) error {
 		}
 		return p.rowOf(askRowSubmit)
 	}
+	d.directSubmit = p.modern && len(p.tabs) == 0 && len(p.rows) > 0 && p.rows[len(p.rows)-1].kind == askRowSubmit
 	if err := d.moveTo(i, advance); err != nil {
 		return err
 	}
