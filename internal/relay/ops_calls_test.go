@@ -730,6 +730,18 @@ func TestOpsApprovalWaitsForCredential(t *testing.T) {
 	mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: "s-mcp-member", MachineID: "m-mcp-fixture", Agent: "codex", StartedBy: "user-alice", TUI: true}))
 	_, err = app.sessions.SetTask("s-mcp-member", action.ID, taskRoleMember)
 	mcpCheck.NoError(t, err)
+	// 生产里每个对话在 sessions 表都有一行，送达排队要锁它；这套夹具的对话只在内存里，照样补上。
+	db := app.opsCalls().db
+	for _, sid := range []string{"s-mcp-fixture", "s-mcp-member"} {
+		_, err = db.ExecContext(t.Context(), "INSERT INTO sessions (id,machine_id,workspace,running,phase,started_at,updated_at) VALUES (?,'m-mcp-fixture','',1,'idle',?,?)", sid, time.Now(), time.Now())
+		mcpCheck.NoError(t, err)
+		t.Cleanup(func() {
+			for _, query := range []string{"DELETE FROM session_deliveries WHERE session_id=?", "DELETE FROM sessions WHERE id=?"} {
+				_, err := db.ExecContext(context.Background(), query, sid)
+				mcpCheck.NoError(t, err)
+			}
+		})
+	}
 
 	open := func(sid, ref string) wire.OpsNeedsConfirmation {
 		t.Helper()
@@ -817,7 +829,7 @@ func TestOpsApprovalWaitsForCredential(t *testing.T) {
 	mcpCheck.Contains(t, text, said("s-mcp-member", "who.asker"))
 	mcpCheck.NotContains(t, text, said("s-mcp-member", "who.prev_host"))
 	// 补送清扫同样送回成员，不改投主持。
-	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE agent_decisions SET delivered_via='' WHERE id=?", held.DecisionIDs[0])
+	_, err = db.ExecContext(t.Context(), "UPDATE agent_decisions SET delivered_via='' WHERE id=?", held.DecisionIDs[0])
 	mcpCheck.NoError(t, err)
 	app.redeliverTaskDecisions(t.Context(), task)
 	mcpCheck.Equal(t, wire.ReviewDeliveredInject, card(held).DeliveredVia)
