@@ -26,6 +26,7 @@ func (a *App) actionRetroCI(ctx context.Context, t AgentTask, lanes []ActionLane
 		return nil, err
 	}
 	linked := map[string]bool{}
+	declared := map[string]bool{}
 	add := func(ref string) {
 		if match := retroGitHubRepo.FindStringSubmatch(ref); match != nil {
 			linked[strings.TrimSuffix(match[1], ".git")] = true
@@ -36,13 +37,14 @@ func (a *App) actionRetroCI(ctx context.Context, t AgentTask, lanes []ActionLane
 	}
 	for _, l := range lanes {
 		if l.Contract != nil {
+			if g := l.Contract.Git; g != nil && g.Repo != "" {
+				declared[strings.ToLower(g.Repo)], linked[g.Repo] = true, true
+			}
 			for _, d := range l.Contract.Deliverables {
 				add(d.Value)
 			}
 		}
 	}
-	// Only the owner's configured release repositories may use the service's
-	// read-only GitHub credential. An arbitrary tool-supplied URL cannot widen it.
 	allowed, err := a.githubReadableRepos(ctx, t.Owner)
 	if err != nil {
 		return nil, err
@@ -61,9 +63,16 @@ func (a *App) actionRetroCI(ctx context.Context, t AgentTask, lanes []ActionLane
 	defer cancel()
 	for _, repo := range repos {
 		f := retroCIFacts{Repo: repo, Scope: "repository_action_time_window", Status: agenttext.T(agenttext.ZH, "retro.ci.not_connected", nil)}
-		if allowed[repo] && a.readRepositoryRuns != nil {
+		access, err := a.laneRepoAccess(readCtx, repo, allowed[repo], declared[strings.ToLower(repo)])
+		read := a.readRepositoryRuns
+		if access == laneRepositoryPublic {
+			read = a.actionGitHubPublic.readRepositoryRuns
+		}
+		if err != nil || access != laneRepositoryDenied && read != nil {
 			f.Status = agenttext.T(agenttext.ZH, "retro.ci.unreadable", nil)
-			f.Runs, f.Failures = a.readRepositoryRuns(readCtx, repo, t.CreatedAt, end)
+		}
+		if access != laneRepositoryDenied && read != nil {
+			f.Runs, f.Failures = read(readCtx, repo, t.CreatedAt, end)
 			if f.Runs != nil {
 				f.Status = agenttext.T(agenttext.ZH, "retro.ci.reported", nil)
 			}

@@ -14,6 +14,13 @@
       "netTestLines": 165,
       "maxNetTestLines": 200,
       "reason": "托管观察只按档位类别拦只读与计划档：relay 侧新增 1 个函数，作为 TestWatchReportsAreDataOnly 的子用例走真实工具入口（放行档直接受理并叫醒成员、只读与计划档与切档途中被拒、终端开关与容器模式仍拦、服务端重启后按快照档位判断与换档后快照更新）；daemon 侧在已有的 TestWatchRunnerOutcomes 里加逐次询问档执行、只读档拒绝"
+    },
+    "LANEGIT": {
+      "newFunctions": 0,
+      "maxNewFunctions": 2,
+      "netTestLines": 217,
+      "maxNetTestLines": 220,
+      "reason": "C2 在既有登记 MCP 用例中覆盖公开仓观察、续接与复盘、私有仓隔离及 GitHub 暂时不可用；C4 在既有评审用例中覆盖换主持后读摘要、成员换人及跨账号拒绝。"
     }
   }
 }

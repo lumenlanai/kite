@@ -238,10 +238,11 @@ func declareAppCaches(app *App) {
 func (a *App) prepareActionRepositories(deps AppDeps) {
 	settings := a.cfg.release
 	a.laneGitHTTP = settings.laneGitClient()
+	a.actionGitHubRead = newGitHubReadClient(settings.githubAPI, settings.githubToken)
+	a.actionGitHubPublic = newGitHubReadClient(settings.githubAPI, "")
 	if settings.githubToken != "" {
-		reader := newGitHubReadClient(settings.githubAPI, settings.githubToken)
-		a.resumePRReader = reader.githubPRFact
-		a.readRepositoryRuns = reader.readRepositoryRuns
+		a.resumePRReader = a.actionGitHubRead.githubPRFact
+		a.readRepositoryRuns = a.actionGitHubRead.readRepositoryRuns
 	}
 	if !settings.enabled {
 		return
