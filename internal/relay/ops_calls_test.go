@@ -786,7 +786,7 @@ func TestOpsApprovalWaitsForCredential(t *testing.T) {
 		vault.err = blocked.err
 		for _, answer := range entries(held) {
 			code, body := answer()
-			mcpCheck.NotEqual(t, http.StatusOK, code, body)
+			mcpCheck.NotEqual(t, http.StatusOK, code)
 			mcpCheck.Contains(t, body, blocked.code)
 			mcpCheck.Contains(t, body, blocked.reason)
 		}
@@ -809,7 +809,8 @@ func TestOpsApprovalWaitsForCredential(t *testing.T) {
 		race.Go(func() { codes[i], _ = answer() })
 	}
 	race.Wait()
-	mcpCheck.ElementsMatch(t, []int{http.StatusOK, http.StatusConflict}, codes[:])
+	slices.Sort(codes[:])
+	mcpCheck.Equal(t, [2]int{http.StatusOK, http.StatusConflict}, codes)
 	mcpCheck.Equal(t, before+1, attempts())
 	text := notice("s-mcp-member", held)
 	mcpCheck.Contains(t, text, said("s-mcp-member", "succeeded"))
