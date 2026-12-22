@@ -10,9 +10,9 @@ const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 vi.mock('../../api/ops', async (original) => {
   const real = await original<typeof import('../../api/ops')>()
-  return { ...real, opsApi: { ...real.opsApi, confirm: vi.fn() } }
+  return { ...real, opsApi: { ...real.opsApi, confirm: vi.fn(), reject: vi.fn() } }
 })
-import { OpsApiError, opsApi } from '../../api/ops'
+import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
 import { dismissToast, useToasts } from '../../composables/useToast'
 import { useDecisionsStore } from '../../stores/decisions'
 import OpsCallCard from './OpsCallCard.vue'
@@ -87,6 +87,27 @@ describe('运维确认卡同意只点一次', () => {
     expect(forget).toHaveBeenCalledWith('mx_1')
     w.unmount()
     open.mockRestore()
+    // 改点拒绝就收回同意（没送成也不再提交）；自动继续遇到别的问题同样收回并说明原因。
+    clear()
+    confirm.mockReset().mockRejectedValue(new OpsApiError('ops_needs_you', 409, '', null, '', 'sync'))
+    vi.mocked(opsApi.reject).mockRejectedValueOnce(new Error('offline'))
+    const again = mount(OpsCallCard, { props: { decision: card(who) } })
+    Object.defineProperty(again.element, 'offsetHeight', { value: 212 })
+    const tap = async (id: string) => { await again.get(`[data-testid="ops-call-${id}"]`).trigger('click'); await flushPromises() }
+    await tap('approve')
+    await tap('reject')
+    confirm.mockClear()
+    await back()
+    expect(confirm).not.toHaveBeenCalled()
+    expect(toasts()).toEqual([opsErrorText(new Error('offline'))])
+    clear()
+    await tap('approve')
+    confirm.mockRejectedValueOnce(new OpsApiError('ops_permission_denied', 403))
+    await back()
+    expect(toasts()).toEqual([opsErrorText(new OpsApiError('ops_permission_denied'))])
+    expect(again.find('[data-testid="ops-call-approve"]').exists()).toBe(true)
+    expect((again.element as HTMLElement).style.height).toBe('')
+    again.unmount()
   })
 
   it('已有结局的请求按真实结局说，不一律说已处理', async () => {

@@ -64,13 +64,13 @@ func (a *App) tryForwardDecisionToMain(t AgentTask, main Session, d AgentDecisio
 	}
 	loc := a.agentLocaleOf(main.ID)
 	var text noticeText
-	if call, ops := a.opsCardCall(d); ops {
-		text = opsOutcomeNotice(loc, d, call, true)
+	if call, ops, retry := a.opsOutcomeDue(d); ops {
+		if call == nil {
+			return retry
+		}
+		text = opsOutcomeNotice(loc, d, *call, true)
 	} else {
 		text = decisionForwardText(loc, d, a.decisionFamilies...).join(a.approvalNote(loc, d))
-	}
-	if text.Body == "" {
-		return nil // 运维操作还没有结局：结算时再送
 	}
 	if _, waiting := a.currentSessionQuestions(main.ID); waiting {
 		return errDecisionMainAsking // 主对话正停在一个提问上：先不往里塞字，退避后再补送

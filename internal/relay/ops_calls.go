@@ -832,14 +832,15 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	store := a.opsCalls()
 	call, err := store.get(ctx, callID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return call, mcpFailure("mcp_tool_unknown", "")
+		return opsCall{}, mcpFailure("mcp_tool_unknown", "")
 	}
 	if err != nil {
-		return call, err
+		return opsCall{}, err
 	}
+	// 鉴权没做完就出错时，回包里不带这次调用的任何内容。
 	cardOwner, err := store.approver(ctx, callID, actor)
 	if err != nil {
-		return call, err
+		return opsCall{}, err
 	}
 	if !cardOwner && (call.ApproverKind != "self" || call.Owner != actor) {
 		return opsCall{}, mcpFailure("ops_not_approver", "")
@@ -858,11 +859,11 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 		svc, tool, err = a.authorizeOpsTool(ctx, call.Member, call.ServiceID, call.Tool, true)
 	}
 	if err != nil {
-		return call, err
+		return opsCall{}, err
 	}
 	approvers, err := a.opsApprovers(ctx, svc, call.Member)
 	if err != nil {
-		return call, err
+		return opsCall{}, err
 	}
 	if !slices.Contains(approvers, actor) {
 		return opsCall{}, mcpFailure("ops_not_approver", "")

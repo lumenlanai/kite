@@ -1,11 +1,13 @@
 package relay
 
 // ops_outcome_notice.go —— 运维确认卡送回对话的内容：说这次操作的结局，不说用户按了哪个按钮。
-// 只在调用有了结局时送，送回发起操作的那个对话；同一次调用的几张卡共用一个送达编号、正文一致，只进一次。
+// 只在调用有了结局时送，送回发起操作的那个对话；同一次调用只经一张卡送一次。
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -16,22 +18,53 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// opsCardCall 读回「调用」类运维卡背后的那次调用。ops=false 表示不是这类卡，按普通待决项送。
-// 读不到调用时返回零值：没有结局可说，这次什么都不送。
-func (a *App) opsCardCall(d AgentDecision) (call opsCall, ops bool) {
+// opsOutcomeDue 是送结局前的关口，送回原对话和转给新主持两条路都先过它。ops=false 表示不是「调用」类运维卡，
+// 按普通待决项送。call 为空表示这次不用送：还没有结局的什么都不记，等结算；不该再送的当场记为不送；
+// retry 非空是这次没查成，按补送失败记账退避。
+func (a *App) opsOutcomeDue(d AgentDecision) (call *opsCall, ops bool, retry error) {
 	var view wire.OpsCallView
 	if !isOpsDecision(d.ID) || json.Unmarshal([]byte(d.Context), &view) != nil || view.Kind != "call" ||
 		a.mcp == nil || a.mcp.store.db == nil {
-		return call, false
+		return nil, false, nil
+	}
+	if d.DeliveredVia != "" {
+		return nil, true, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	call, err := a.opsCalls().get(ctx, view.CallID)
-	if err != nil {
-		a.log.Warn("relay: 运维卡背后的调用读不到", zap.String("decision", d.ID), zap.Error(err))
-		return opsCall{}, true
+	found, err := a.opsCalls().get(ctx, view.CallID)
+	if errors.Is(err, sql.ErrNoRows) {
+		a.skipOpsOutcome(ctx, d)
+		return nil, true, nil
 	}
-	return call, true
+	if err != nil {
+		return nil, true, err
+	}
+	if opsOutcomeKey(found) == "" {
+		return nil, true, nil
+	}
+	// 自动化的运行没有对话可送；结束超过一天的旧结局不再翻出来（升级前这类卡有的从没送达过）。
+	_, bot := opsBotRunID(found.SessionID)
+	if bot || a.decisionNow().UnixMilli()-found.FinishedAt > decisionRetryWindow.Milliseconds() {
+		a.skipOpsOutcome(ctx, d)
+		return nil, true, nil
+	}
+	// 同一次调用的结局只经一张卡送一处，其余的卡记为不送。
+	chosen, err := a.opsCalls().outcomeCard(ctx, found.ID, found.Member)
+	if err != nil {
+		return nil, true, err
+	}
+	if chosen != d.ID {
+		a.skipOpsOutcome(ctx, d)
+		return nil, true, nil
+	}
+	return &found, true, nil
+}
+
+func (a *App) skipOpsOutcome(ctx context.Context, d AgentDecision) {
+	if err := a.decisions.MarkDecisionDelivered(ctx, d.Owner, d.ID, wire.ReviewDeliveredNone, time.Now()); err != nil {
+		a.log.Warn("relay: 不再送的操作结局没能记下", zap.String("decision", d.ID), zap.Error(err))
+	}
 }
 
 // opsOutcomeKey 是调用结局的文案键；还没有结局返回空串。
@@ -89,28 +122,22 @@ func opsOutcomeNotice(loc agenttext.Locale, d AgentDecision, call opsCall, forwa
 	}
 }
 
-// deliverOpsOutcome 把结局送回发起操作的对话。调用还没有结局时什么都不做，结算时会再来。
+// deliverOpsOutcome 把结局送回发起操作的对话。对话暂时不在按补送失败记账退避。
 func (a *App) deliverOpsOutcome(d AgentDecision, call opsCall) {
-	if opsOutcomeKey(call) == "" || d.DeliveredVia != "" {
-		return
-	}
 	s, ok := a.sessions.Get(call.SessionID)
 	if !ok {
+		a.noteDecisionDeliveryAttempt(d, "", errors.New("session_unavailable"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	via := wire.ReviewDeliveredInject
-	// 结束超过一天的旧结局不再翻出来送（升级前这类卡有的从没送达过）。
-	if a.decisionNow().UnixMilli()-call.FinishedAt > decisionRetryWindow.Milliseconds() {
-		via = wire.ReviewDeliveredNone
-	} else if _, err := a.queueNoticeDelivery(ctx, call.Member, s.ID, "ops:"+call.ID, opsOutcomeNotice(a.agentLocaleOf(s.ID), d, call, false),
+	if _, err := a.queueNoticeDelivery(ctx, call.Member, s.ID, "ops:"+call.ID, opsOutcomeNotice(a.agentLocaleOf(s.ID), d, call, false),
 		"decision", noticeSourceDecision, deliveryOpts{WhenBusy: "interject"}); err != nil {
 		a.log.Warn("decision delivery rejected", zap.String("decision", d.ID), zap.Error(err))
 		a.noteDecisionDeliveryAttempt(d, s.MachineID, err)
 		return
 	}
-	if err := a.decisions.MarkDecisionDelivered(ctx, d.Owner, d.ID, via, time.Now()); err != nil {
+	if err := a.decisions.MarkDecisionDelivered(ctx, d.Owner, d.ID, wire.ReviewDeliveredInject, time.Now()); err != nil {
 		a.log.Warn("relay: 操作结局已送出，但没能记下已送达", zap.String("decision", d.ID), zap.Error(err))
 	}
 }

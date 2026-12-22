@@ -85,6 +85,11 @@ function wait(e: OpsApiError) {
   if (!waiting.value) heldHeight.value = root.value?.offsetHeight ?? 0
   waiting.value = { kind: e.code === 'mcp_vault_unreachable' ? 'unreachable' : 'needs', reason: e.reason }
 }
+// 收回「已同意、还差一步」：改点拒绝，或继续时遇到别的问题，卡回到最初的样子，不再自己提交。
+function withdraw() {
+  waiting.value = null
+  heldHeight.value = 0
+}
 function openVault() {
   window.open(ecoProductUrl('keytail'), '_blank', 'noopener')
 }
@@ -95,7 +100,7 @@ function back() {
   if (document.visibilityState === 'hidden') return leave()
   if (!away || !waiting.value || busy.value || settled.value) return
   away = false
-  void answer(true, true)
+  void answer(true)
 }
 onMounted(() => {
   window.addEventListener('blur', leave)
@@ -125,10 +130,11 @@ function outcomeText(call: OpsCallView): { text: string; ok: boolean } {
     default: return { text: t('ops.err.settled'), ok: false }
   }
 }
-// auto = 回到页面后的自动继续：仍未就绪就原样保持，不弹任何提示。
-async function answer(yes: boolean, auto = false) {
+// 仍未就绪（含回到页面后的自动继续）就停在原位，不弹提示；别的问题一律收回同意并说明原因。
+async function answer(yes: boolean) {
   if (busy.value) return
   busy.value = true
+  if (!yes) withdraw()
   try {
     if (yes) {
       await opsApi.confirm(c.value.callId, preview.value?.previewHash ?? '')
@@ -148,7 +154,10 @@ async function answer(yes: boolean, auto = false) {
       settle(outcome.text, outcome.ok ? 'info' : 'error')
     } else if (err?.code === 'ops_call_settled') settle(opsErrorText(err), 'error')
     else if (yes && err && ['ops_needs_you', 'ops_needs_presence', 'mcp_vault_unreachable'].includes(err.code)) wait(err)
-    else if (!auto) toastError(opsErrorText(e))
+    else {
+      withdraw()
+      toastError(opsErrorText(e))
+    }
   }
 }
 // 「去连接」：把人带到运维页、打开已选好这家的添加服务弹框；卡本身不放表单。地址里只带卡号（建议的凭据由运维页从卡的内容里取）。连接成功后服务端把这张卡结清。
@@ -231,7 +240,7 @@ function released() {
 </template>
 
 <style scoped>
-.dc { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; height: 100%; padding: 16px 18px; border: 1px solid var(--ask-frame); border-radius: 14px; background: var(--paper-2); min-width: 0; }
+.dc { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; height: 100%; max-height: 100%; padding: 16px 18px; border: 1px solid var(--ask-frame); border-radius: 14px; background: var(--paper-2); min-width: 0; }
 .dc-meta { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11px; color: var(--ink-faint); }
 .dc-asker { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ask-accent); font-weight: 600; }
 .dc-asker::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ask-dot); vertical-align: 1px; }
@@ -248,7 +257,7 @@ function released() {
 .oc-why { margin: 0; font-size: 12px; color: var(--ink-faint); }
 .oc-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .oc-faint { color: var(--ink-faint); font-size: 12px; }
-.oc-btns { display: flex; gap: 8px; margin-left: auto; }
+.oc-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .oc-link { border: 0; background: none; padding: 0; color: var(--azure-strong); font: inherit; font-size: 12px; cursor: pointer; }
 .oc-link:hover { text-decoration: underline; }
 .dc-opt { font: inherit; font-size: 12.5px; line-height: 1.4; color: var(--azure-strong); background: var(--azure-wash); border: 1px solid color-mix(in srgb, var(--azure) 30%, transparent); border-radius: 6px; padding: 7px 14px; cursor: pointer; white-space: nowrap; }

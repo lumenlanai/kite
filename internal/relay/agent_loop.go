@@ -453,8 +453,11 @@ func (a *App) deliverDecisionDirect(d AgentDecision) {
 	if d.AskerCredential != "" || d.SessionID == "" {
 		return
 	}
-	if call, ops := a.opsCardCall(d); ops {
-		a.deliverOpsOutcome(d, call)
+	if call, ops, retry := a.opsOutcomeDue(d); ops {
+		if call != nil {
+			a.deliverOpsOutcome(d, *call)
+		}
+		a.noteDecisionDeliveryAttempt(d, "", retry)
 		return
 	}
 	if d.MachineID == "" {
