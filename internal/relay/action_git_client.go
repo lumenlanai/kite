@@ -19,10 +19,91 @@ var (
 	errGitHubNotFound           = ext.ErrGitHubNotFound
 )
 
-type gitHubReadClient struct{ *ext.GitHubReadClient }
+type gitHubReadClient struct {
+	*ext.GitHubReadClient
+	visibilityMu sync.Mutex
+	visibility   map[string]repositoryVisibility
+}
 
 func newGitHubReadClient(base, token string) *gitHubReadClient {
 	return &gitHubReadClient{GitHubReadClient: ext.NewGitHubReadClient(base, token)}
+}
+
+const (
+	repositoryVisibilityTTL = 15 * time.Second
+	repositoryVisibilityMax = 512
+)
+
+type repositoryVisibility struct {
+	public  bool
+	expires time.Time
+}
+
+// Only visibility metadata may use the shared token for repositories outside
+// the account's release profiles. Public data requests use an anonymous client.
+func (gh *gitHubReadClient) repositoryIsPublic(ctx context.Context, repo string) (bool, error) {
+	if !ext.ValidGitRepository(repo) {
+		return false, nil
+	}
+	repo = strings.ToLower(repo)
+	gh.visibilityMu.Lock()
+	cached := gh.visibility[repo]
+	gh.visibilityMu.Unlock()
+	if time.Now().Before(cached.expires) {
+		return cached.public, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var raw struct {
+		Visibility string `json:"visibility"`
+	}
+	err := gh.Get(ctx, "/repos/"+repo, &raw)
+	if err != nil && !errors.Is(err, errGitHubNotFound) {
+		return false, err
+	}
+	public := err == nil && raw.Visibility == "public"
+	now := time.Now()
+	gh.visibilityMu.Lock()
+	defer gh.visibilityMu.Unlock()
+	if gh.visibility == nil {
+		gh.visibility = make(map[string]repositoryVisibility)
+	}
+	if len(gh.visibility) >= repositoryVisibilityMax {
+		oldest, expiry := "", time.Time{}
+		for key, entry := range gh.visibility {
+			if oldest == "" || entry.expires.Before(expiry) {
+				oldest, expiry = key, entry.expires
+			}
+		}
+		delete(gh.visibility, oldest)
+	}
+	gh.visibility[repo] = repositoryVisibility{public: public, expires: now.Add(repositoryVisibilityTTL)}
+	return public, nil
+}
+
+type laneRepositoryAccess uint8
+
+const (
+	laneRepositoryDenied laneRepositoryAccess = iota
+	laneRepositoryConfigured
+	laneRepositoryPublic
+)
+
+func (a *App) laneRepoAccess(ctx context.Context, repo string, configured, declared bool) (laneRepositoryAccess, error) {
+	if configured {
+		return laneRepositoryConfigured, nil
+	}
+	if !declared {
+		return laneRepositoryDenied, nil
+	}
+	if a.actionGitHubRead == nil {
+		return laneRepositoryDenied, ErrReleaseSourceUnavailable
+	}
+	public, err := a.actionGitHubRead.repositoryIsPublic(ctx, repo)
+	if err != nil || !public {
+		return laneRepositoryDenied, err
+	}
+	return laneRepositoryPublic, nil
 }
 
 const (
@@ -44,12 +125,14 @@ var (
 // githubPRFact 是生产的 PR 读取：只读 REST，结果缓存 30 秒（网页与 MCP 都会反复取续接包）。
 func (gh *gitHubReadClient) githubPRFact(ctx context.Context, owner, repo string, number int) (resumePRFact, error) {
 	key := gh.BaseURL() + "|" + owner + "|" + repo + "|" + strconv.Itoa(number)
-	resumePRCacheMu.Lock()
-	if e, ok := resumePRCache[key]; ok && time.Since(e.at) < resumePRCacheTTL {
+	if owner != "" {
+		resumePRCacheMu.Lock()
+		e, ok := resumePRCache[key]
 		resumePRCacheMu.Unlock()
-		return e.fact, nil
+		if ok && time.Since(e.at) < resumePRCacheTTL {
+			return e.fact, nil
+		}
 	}
-	resumePRCacheMu.Unlock()
 	var raw struct {
 		State  string `json:"state"`
 		Merged bool   `json:"merged"`
@@ -66,9 +149,11 @@ func (gh *gitHubReadClient) githubPRFact(ctx context.Context, owner, repo string
 		return resumePRFact{}, errPRUnavailable
 	}
 	f := resumePRFact{State: raw.State, Merged: raw.Merged, Draft: raw.Draft, Base: raw.Base.Ref, Title: raw.Title}
-	resumePRCacheMu.Lock()
-	storeResumePRFact(resumePRCache, key, f, time.Now())
-	resumePRCacheMu.Unlock()
+	if owner != "" {
+		resumePRCacheMu.Lock()
+		storeResumePRFact(resumePRCache, key, f, time.Now())
+		resumePRCacheMu.Unlock()
+	}
 	return f, nil
 }
 

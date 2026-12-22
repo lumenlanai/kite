@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -96,7 +95,7 @@ func normalizeLaneWriteCarrier(l ActionLane) (ActionLane, error) {
 	return l, nil
 }
 
-func (a *App) normalizeDossierLane(t AgentTask, actor dossierActor, l *dossierLaneIn, now time.Time) (ActionLane, error) {
+func (a *App) normalizeDossierLane(ctx context.Context, t AgentTask, actor dossierActor, l *dossierLaneIn, now time.Time) (ActionLane, error) {
 	if l != nil {
 		if l.DeclaredStatus != "" {
 			if l.Status != "" && l.Status != l.DeclaredStatus {
@@ -227,7 +226,7 @@ func (a *App) normalizeDossierLane(t AgentTask, actor dossierActor, l *dossierLa
 					return ActionLane{}, errActionNotWritable
 				}
 			}
-			if err := a.validateLaneGit(t.Owner, *c.Git); err != nil {
+			if err := a.validateLaneGit(ctx, t.Owner, *c.Git); err != nil {
 				return ActionLane{}, err
 			}
 		}
@@ -261,24 +260,29 @@ func validLaneBranch(branch string) bool {
 	return true
 }
 
-// validateLaneGit 只认 owner 发布档案里登记过的仓库，分支必须是合法 ref 名。
-// 读不到发布档案时按「没登记」拒绝（不猜测），与 githubReadableRepos 同一口径。
-func (a *App) validateLaneGit(owner string, git LaneGit) error {
+func (a *App) validateLaneGit(ctx context.Context, owner string, git LaneGit) error {
 	if git.Repo == "" && git.Branch == "" {
 		return nil
 	} // explicit git:{} withdrawal
 	if git.Repo == "" || !ext.ValidGitRepository(git.Repo) {
-		return errors.New("lane_repo_unreadable")
+		return hintedError{code: "lane_repo_unreadable", hint: "仓库名称格式无效，请填 GitHub 的 owner/repo。"}
 	}
 	if !validLaneBranch(git.Branch) {
 		return laneInputProblem(argcheck.Problem{Path: "git.branch", Issue: "pattern",
 			Expected: agenttext.T(agenttext.ZH, "lane.input.git_branch", nil)})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	allowed, err := a.githubReadableRepos(ctx, owner)
-	if err != nil || !allowed[git.Repo] {
-		return errors.New("lane_repo_unreadable")
+	if err == nil {
+		var access laneRepositoryAccess
+		access, err = a.laneRepoAccess(ctx, git.Repo, allowed[git.Repo], true)
+		if access != laneRepositoryDenied {
+			return nil
+		}
 	}
-	return nil
+	if err != nil {
+		return hintedError{code: "lane_repo_unreadable", hint: fmt.Sprintf("暂时无法核实仓库 %s 是否可读，请稍后重试。", git.Repo)}
+	}
+	return hintedError{code: "lane_repo_unreadable", hint: fmt.Sprintf("仓库 %s 未在本账号的发布档案中登记，也无法确认为公开仓库。请核对仓名，或请账号管理员在发布档案中登记有权访问的仓库。", git.Repo)}
 }

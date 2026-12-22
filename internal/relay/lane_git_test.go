@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,6 +74,9 @@ func newLaneGitFakeServer(t *testing.T, f *laneGitFake) *httptest.Server {
 
 func seedLaneGitCoordinator(t *testing.T, a *App, taskID, repo, branch string) ActionLane {
 	t.Helper()
+	a.accountReadableRepos = func(_ context.Context, owner string) (map[string]bool, error) {
+		return map[string]bool{repo: owner == "userA"}, nil
+	}
 	ctx := context.Background()
 	lane := ActionLane{
 		Owner: "userA", TaskID: taskID, LaneKey: "J", Title: "J 设计", RoleUpdate: ptrStr("coordinator"),
@@ -646,6 +650,66 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 			repo := newMemoryReleaseProfiles()
 			cfg := &Config{}
 			cfg.release.enabled = true
+			var becamePrivate atomic.Bool
+			var visibilityCalls, refCalls atomic.Int32
+			const publicRepo = "acme/public"
+			const mockToken = "test-github-reader"
+			headSHA := strings.Repeat("a", 40)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/public":
+					visibilityCalls.Add(1)
+					visibility := "public"
+					if becamePrivate.Load() {
+						visibility = "private"
+					}
+					_, _ = fmt.Fprintf(w, `{"full_name":"acme/public","visibility":%q}`, visibility)
+					return
+				case "/repos/acme/repo", "/repos/acme/private":
+					_, _ = fmt.Fprint(w, `{"full_name":"acme/private","private":true,"visibility":"private"}`)
+					return
+				case "/repos/acme/unknown":
+					_, _ = fmt.Fprint(w, `{"full_name":"acme/unknown","private":false}`)
+					return
+				case "/repos/acme/slow":
+					<-r.Context().Done()
+					return
+				case "/repos/acme/busy":
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if !strings.HasPrefix(r.URL.Path, "/repos/acme/public/") {
+					http.NotFound(w, r)
+					return
+				}
+				if r.Header.Get("Authorization") != "" {
+					t.Errorf("shared token used to read %s", r.URL.Path)
+				}
+				if r.URL.Path == "/repos/acme/public/git/ref/heads/main" {
+					refCalls.Add(1)
+				}
+				if becamePrivate.Load() && r.Header.Get("Authorization") == "" {
+					http.NotFound(w, r)
+					return
+				}
+				switch r.URL.Path {
+				case "/repos/acme/public/git/ref/heads/main":
+					_, _ = fmt.Fprintf(w, `{"object":{"sha":%q}}`, headSHA)
+				case "/repos/acme/public/commits/" + headSHA:
+					_, _ = fmt.Fprintf(w, `{"commit":{"committer":{"date":%q}}}`, time.Now().UTC().Format(time.RFC3339))
+				case "/repos/acme/public/pulls":
+					_, _ = fmt.Fprint(w, `[{"number":7,"state":"open","html_url":"https://github.com/acme/public/pull/7"}]`)
+				case "/repos/acme/public/pulls/7":
+					_, _ = fmt.Fprint(w, `{"state":"open","title":"Public PR","base":{"ref":"main"}}`)
+				case "/repos/acme/public/actions/runs":
+					_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
+				default:
+					t.Errorf("unexpected GitHub request: %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			cfg.release.githubAPI, cfg.release.githubToken = srv.URL, mockToken
 			deps := AppDeps{}
 			deps.ReleaseProfiles = repo
 			a := NewAppWithDeps(cfg, zap.NewNop(), deps)
@@ -693,37 +757,82 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 				len(detail.Problems) == 0 || !strings.HasSuffix(detail.Problems[0].Path, ".git.branch") || detail.Problems[0].Issue != "pattern" {
 				t.Fatalf("invalid branch detail: %v %s", err, toolArgumentDetail(err))
 			}
-			for _, repository := range []string{"acme/private", "acme/missing"} {
-				err := submit(map[string]any{"laneKey": "J", "git": map[string]any{"repo": repository, "branch": "feat/private"}})
-				if err == nil || !strings.Contains(err.Error(), "lane_repo_unreadable") {
-					t.Fatalf("register %q: got %v, want lane_repo_unreadable", repository, err)
-				}
-				if _, found, err := a.laneGit.Get(ctx, id, "J"); err != nil || found {
-					t.Fatalf("denied registration persisted: %v %v", found, err)
-				}
-			}
 			call := func(lane map[string]any) {
 				t.Helper()
 				if err := submit(lane); err != nil {
-					t.Fatal(err)
+					t.Fatal(mcpErrorText(err))
 				}
 			}
-			call(map[string]any{"laneKey": "J", "git": map[string]any{"repo": "acme/repo", "branch": "feat/public"}})
+			call(map[string]any{"laneKey": "J", "git": map[string]any{"repo": "acme/repo", "branch": "feat/private"}})
+			if row, ok, err := a.laneGit.Get(ctx, id, "J"); err != nil || !ok || row.Repo != "acme/repo" {
+				t.Fatalf("configured private repository was not registered: %+v %v %v", row, ok, err)
+			}
+			call(map[string]any{"laneKey": "J", "git": map[string]any{"repo": publicRepo, "branch": "main"}})
 			got, _, err := a.dossier.GetLane(ctx, "userA", id, "J")
-			if err != nil || got.Contract == nil || got.Contract.Git == nil || got.Contract.Git.Branch != "feat/public" || got.Contract.Kind != "implementation" || len(got.Contract.Covers) != 1 {
+			if err != nil || got.Contract == nil || got.Contract.Git == nil || got.Contract.Git.Branch != "main" || got.Contract.Kind != "implementation" || len(got.Contract.Covers) != 1 {
 				t.Fatalf("public declaration lost: %+v err=%v", got.Contract, err)
 			}
-			if row, ok, err := a.laneGit.Get(ctx, id, "J"); err != nil || !ok || row.Branch != "feat/public" {
-				t.Fatalf("observer missing: %+v %v %v", row, ok, err)
+			if err := a.pollLaneGitRound(ctx); err != nil {
+				t.Fatal(err)
 			}
+			if row, ok, err := a.laneGit.Get(ctx, id, "J"); err != nil || !ok || row.HeadSHA != headSHA || row.PRNumber != 7 || refCalls.Load() != 1 || visibilityCalls.Load() != 1 {
+				t.Fatalf("public branch was not observed using cached visibility: %+v %v %v", row, ok, err)
+			}
+			got.Contract.Deliverables = []LaneDeliverable{{Type: "pr", Value: "https://github.com/acme/public/pull/7"}}
+			if _, err := a.dossier.UpsertLane(ctx, got); err != nil {
+				t.Fatal(err)
+			}
+			args, _ := json.Marshal(map[string]string{"actionId": id})
+			checkReads := func(public bool) {
+				t.Helper()
+				value, err := a.agentToolCall(ctx, caller, sessiontools.GetActionResumePack, args)
+				pack, ok := value.(actionResumePack)
+				if err != nil || !ok || len(pack.PullRequests) != 1 || (pack.PullRequests[0].Title == "Public PR") != public {
+					t.Fatalf("resume pack public=%v: PRs=%+v err=%v", public, pack.PullRequests, err)
+				}
+				value, err = a.agentToolCall(ctx, caller, sessiontools.GetActionRetroFacts, args)
+				retro, ok := value.(actionRetroFacts)
+				if err != nil || !ok || len(retro.CI) != 1 || (retro.CI[0].Runs != nil) != public {
+					t.Fatalf("retro public=%v: CI=%+v err=%v", public, retro.CI, err)
+				}
+			}
+			checkReads(true)
+			becamePrivate.Store(true)
+			if err := a.pollLaneGitRound(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if row, _, err := a.laneGit.Get(ctx, id, "J"); err != nil || row.LastError == "" || row.HeadSHA != headSHA {
+				t.Fatalf("poll read repository after it became private: %+v %v", row, err)
+			}
+			checkReads(false)
 			call(map[string]any{"laneKey": "J", "title": "renamed"})
 			got, _, _ = a.dossier.GetLane(ctx, "userA", id, "J")
-			if got.Contract.Git == nil || got.Contract.Git.Branch != "feat/public" {
+			if got.Contract.Git == nil || got.Contract.Git.Branch != "main" {
 				t.Fatal("omitted git erased declaration")
 			}
 			call(map[string]any{"laneKey": "J", "git": map[string]any{}})
 			if _, ok, err := a.laneGit.Get(ctx, id, "J"); err != nil || ok {
 				t.Fatalf("explicit clear kept observer: %v %v", ok, err)
+			}
+			var deniedText string
+			for _, repository := range []string{"acme/private", "acme/missing", "acme/unknown", "acme/slow", "acme/busy"} {
+				err := submit(map[string]any{"laneKey": "J", "git": map[string]any{"repo": repository, "branch": "feat/private"}})
+				message := mcpErrorText(err)
+				if err == nil || err.Error() != "lane_repo_unreadable" || !strings.Contains(message, repository) {
+					t.Fatalf("register %q: %s", repository, message)
+				}
+				if repository == "acme/slow" || repository == "acme/busy" {
+					if !strings.Contains(message, "稍后重试") {
+						t.Fatalf("temporary failure did not ask for retry: %s", message)
+					}
+				} else if normalized := strings.ReplaceAll(message, repository, "owner/repo"); deniedText == "" {
+					deniedText = normalized
+				} else if deniedText != normalized {
+					t.Fatalf("denials expose repository visibility or existence: %q vs %q", deniedText, normalized)
+				}
+				if _, found, err := a.laneGit.Get(ctx, id, "J"); err != nil || found {
+					t.Fatalf("denied registration persisted: %v %v", found, err)
+				}
 			}
 		})
 	}

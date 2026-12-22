@@ -605,7 +605,7 @@ func (a *App) updateActionDossier(ctx context.Context, owner string, actor dossi
 					return res, err
 				}
 			}
-			lane, err := a.normalizeDossierLane(t, actor, op.Lane, now)
+			lane, err := a.normalizeDossierLane(ctx, t, actor, op.Lane, now)
 			if err != nil {
 				var input laneInputError
 				if errors.As(err, &input) {

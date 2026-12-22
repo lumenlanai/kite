@@ -188,7 +188,12 @@ func (a *App) resumePullRequests(ctx context.Context, t AgentTask, lanes []resum
 		skipped = len(srcs) - resumePRMax
 		srcs = srcs[len(srcs)-resumePRMax:] // 越靠后的越新
 	}
-	read := a.resumePRReader
+	declared := map[string]bool{}
+	for _, lane := range lanes {
+		if lane.Contract != nil && lane.Contract.Git != nil {
+			declared[strings.ToLower(lane.Contract.Git.Repo)] = true
+		}
+	}
 	allowed, allowErr := a.githubReadableRepos(ctx, t.Owner)
 	ctx, cancel := context.WithTimeout(ctx, resumePRReadBudget)
 	defer cancel()
@@ -205,20 +210,30 @@ func (a *App) resumePullRequests(ctx context.Context, t AgentTask, lanes []resum
 			results[i].err = errPRUnavailable
 			continue
 		}
-		if !allowed[s.repo] {
-			results[i].err = errPRNotConfigured
-			continue
-		}
-		if read == nil {
-			results[i].err = errPRUnavailable
-			continue
-		}
 		wg.Add(1)
 		go func(i int, s resumePRSource) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[i].fact, results[i].err = read(ctx, t.Owner, s.repo, s.number)
+			access, err := a.laneRepoAccess(ctx, s.repo, allowed[s.repo], declared[strings.ToLower(s.repo)])
+			if err != nil {
+				results[i].err = errPRUnavailable
+				return
+			}
+			read, owner := a.resumePRReader, t.Owner
+			switch access {
+			case laneRepositoryDenied:
+				results[i].err = errPRNotConfigured
+				return
+			case laneRepositoryPublic:
+				// Read public PRs live so a visibility change also stops cached PR results.
+				read, owner = a.actionGitHubPublic.githubPRFact, ""
+			}
+			if read == nil {
+				results[i].err = errPRUnavailable
+				return
+			}
+			results[i].fact, results[i].err = read(ctx, owner, s.repo, s.number)
 		}(i, s)
 	}
 	wg.Wait()
@@ -264,7 +279,7 @@ func resumePRStateLabel(state, reason string) string {
 	}
 	switch reason {
 	case "not_configured":
-		return "读不到（这个仓库还没在发布设置里登记，登记后就能读到）"
+		return "读不到（请在发布设置中登记有权访问的仓库，或核对该公开仓库的成员路登记）"
 	case "not_found":
 		return "读不到（PR 不存在或无权查看）"
 	}
