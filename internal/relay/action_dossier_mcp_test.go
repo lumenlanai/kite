@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/mcptools/argcheck"
+	"go.uber.org/zap"
 )
 
 func TestListActionTodosCountsWhatTheFilterHides(t *testing.T) {
@@ -51,7 +53,24 @@ func TestListActionTodosCountsWhatTheFilterHides(t *testing.T) {
 }
 
 func TestActionDocToolPathAttributionAndReadRecovery(t *testing.T) {
-	a := newTestApp()
+	for _, durable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mysql=%v", durable), func(t *testing.T) {
+			a := newTestApp()
+			if durable {
+				pg, err := OpenMySQL(t.Context(), requireMySQLDSN(t), zap.NewNop())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pg.Close()
+				a.tasks, a.dossier = NewMysqlAgentTaskStore(pg), NewMysqlActionDossierStore(pg)
+			}
+			checkActionDocPathsAndReadRecovery(t, a)
+		})
+	}
+}
+
+func checkActionDocPathsAndReadRecovery(t *testing.T, a *App) {
+	t.Helper()
 	seedOwnedMachine(a, "userA", "m1", "")
 	seedOwnedMachine(a, "userA", "m2", "")
 	seedOwnedMachine(a, "userB", "foreign", "")
@@ -106,25 +125,27 @@ func TestActionDocToolPathAttributionAndReadRecovery(t *testing.T) {
 		}
 	}
 	_ = checkErr(host, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": path, "content": "/home/test/work Secret: -----BEGIN PRIVATE KEY-----"}, "secret_like_content")
-	_ = checkErr(host, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": path, "content": body, "machineId": "m2"}, "doc_path_machine_override_unavailable")
-	secondWrite := map[string]any{"actionId": id, "path": path, "content": body + "\n继续", "machineId": "m1"}
+	secondWrite := map[string]any{"actionId": id, "path": path, "content": body, "machineId": "m2"}
 	must(host, sessiontools.PutActionDoc, secondWrite)
 	must(host, sessiontools.PutActionDoc, secondWrite)
-	for version, expectedBody := range map[int]string{1: body, 2: body + "\n继续", 0: body + "\n继续"} {
+	for version, machine := range map[int]string{1: "m1", 2: "m2", 0: "m2"} {
 		raw, _ := json.Marshal(must(host, sessiontools.ReadActionDoc, map[string]any{"actionId": id, "path": path, "version": version}))
 		var receipt struct {
 			Text        string
 			Version     int
 			PathMachine docPathMachine
 		}
-		if json.Unmarshal(raw, &receipt) != nil || receipt.PathMachine.ID != "m1" || receipt.PathMachine.Name != "host-m1" || receipt.Text != expectedBody || version == 0 && receipt.Version != 2 {
+		if json.Unmarshal(raw, &receipt) != nil || receipt.PathMachine.ID != machine || receipt.PathMachine.Name != "host-"+machine || receipt.Text != body || version == 0 && receipt.Version != 2 {
 			t.Fatalf("read v%d: %s", version, raw)
 		}
 	}
 	err := checkErr(user, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": "任务单/T.md", "content": "cd /home/test/work"}, "local_path_reference")
 	example := err.(*argcheck.ArgError).Example.(map[string]any)
 	if example["machineId"] == "m1" {
-		must(host, sessiontools.PutActionDoc, example)
+		written := must(user, sessiontools.PutActionDoc, example).(map[string]any)
+		if machine, _ := written["pathMachine"].(*docPathMachine); machine == nil || machine.ID != "m1" {
+			t.Fatalf("copied example lost its computer: %+v", written)
+		}
 	} else {
 		t.Fatalf("receipt must offer the first owned computer: %+v", example)
 	}

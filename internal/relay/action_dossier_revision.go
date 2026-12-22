@@ -52,6 +52,10 @@ func changedSince(rev uint64, expected *uint64) bool { return expected != nil &&
 type dossierBatch struct {
 	docLimit          int64
 	materializedBrief bool
+	// docPathMachine is set when the document contains local paths. An empty
+	// value means the writer's own computer, which isn't stored.
+	docPathMachine         *string
+	previousDocPathMachine string
 	// observeLock is an optional diagnostic hook for the isolated MySQL gate.
 	observeLock         func(time.Duration)
 	LaneFacts           []LaneFact
@@ -71,10 +75,11 @@ type dossierBatch struct {
 	Now                 time.Time
 }
 type dossierBatchResult struct {
-	Task      AgentTask
-	Docs      []ActionDoc
-	Finalized []string
-	Objects   []dossierObjectRevision
+	DocPathMachineRecord *ActionWorkRecord
+	Task                 AgentTask
+	Docs                 []ActionDoc
+	Finalized            []string
+	Objects              []dossierObjectRevision
 }
 type dossierObjectRevision struct {
 	Object string `json:"object"`
@@ -184,7 +189,7 @@ func prepareDossierBatchWithLog(ctx context.Context, t AgentTask, s *memActionDo
 		versions := s.docs[docKey(t.ID, p.Path)]
 		if len(versions) > 0 {
 			old := versions[len(versions)-1]
-			if old.SHA256 == digest.Bytes(p.Content) && (p.Kind == "" || p.Kind == old.Kind) {
+			if old.SHA256 == digest.Bytes(p.Content) && (p.Kind == "" || p.Kind == old.Kind) && !b.docPathMachineChanged() {
 				if b.ExpectedVersion != nil && old.Version != *b.ExpectedVersion {
 					v := old.Version
 					check("doc", p.Path, old.Rev, old.CreatedAt, old.WriterKind+":"+old.WriterID, &v)
@@ -198,6 +203,7 @@ func prepareDossierBatchWithLog(ctx context.Context, t AgentTask, s *memActionDo
 			v := 0
 			check("doc", p.Path, 0, time.Time{}, "", &v)
 		}
+		s.write.NewVersion = b.docPathMachineChanged()
 		d, err := s.PutDoc(ctx, p)
 		if err != nil {
 			return out, err
@@ -206,6 +212,9 @@ func prepareDossierBatchWithLog(ctx context.Context, t AgentTask, s *memActionDo
 		vs[len(vs)-1].Rev = next
 		d.Rev = next
 		out.Docs = append(out.Docs, d)
+		if b.docPathMachine != nil && *b.docPathMachine != "" {
+			out.DocPathMachineRecord = newDocPathMachineRecord(d, *b.docPathMachine, b.Now)
+		}
 	}
 	s.write = dossierWritePolicy{}
 	if b.Patch.GoalDocPath != nil {
@@ -626,6 +635,11 @@ func commitMySQLDossierBatch(ctx context.Context, tasks *mysqlAgentTaskStore, d 
 			before.nextID = current.ID
 		}
 	}
+	if key := b.latestDocPathMachineKey(before, id); key != "" {
+		if b.previousDocPathMachine, err = docPathMachineTx(ctx, tx, owner, id, key); err != nil {
+			return out, err
+		}
+	}
 	after := cloneDossierSnapshot(before)
 	out, err = prepareDossierBatch(ctx, t, after, b)
 	if err != nil {
@@ -660,6 +674,9 @@ func commitMySQLDossierBatch(ctx context.Context, tasks *mysqlAgentTaskStore, d 
 		return out, err
 	}
 	if err = flushDossierSnapshot(ctx, tx, b, before, after, n, &out, d.robinSyncLabel); err != nil {
+		return out, err
+	}
+	if err = saveDocPathMachineTx(ctx, tx, out.DocPathMachineRecord); err != nil {
 		return out, err
 	}
 	if err = tx.Commit(); err != nil {

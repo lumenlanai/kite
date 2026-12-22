@@ -786,7 +786,11 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 		var warnings []string
 		warnings = append(warnings, doc.Warnings...)
 		if len(doc.Warnings) > 0 {
-			if machine := a.docMachine(ctx, c, doc); machine != nil {
+			machine, err := a.docMachine(ctx, c, doc)
+			if err != nil {
+				return nil, err
+			}
+			if machine != nil {
 				out["pathMachine"] = machine
 				out["pathWarning"] = agenttext.T(a.agentLocaleOf(callerSessionOf(c)), "dossier.local_path.warning", agenttext.P{"id": machine.ID, "name": machine.Name})
 			}
