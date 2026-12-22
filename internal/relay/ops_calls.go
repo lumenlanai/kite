@@ -101,25 +101,25 @@ func opsPolicyFor(svc mcpService, tool mcpCatalogTool) string {
 	}
 }
 
-// Apply current catalog rules to existing tool rows without rewriting them.
+// Catalog confirmation rules apply even when a stored tool row predates them.
 func (a *App) opsCurrentToolRisk(svc mcpService, tool mcpCatalogTool) mcpCatalogTool {
 	if entry, found := a.mcp.catalog.Find(svc.CatalogID); found {
 		if definition, listed := entry.Tool(tool.Name); listed {
-			tool.SessionDirectWrite = definition.SessionDirectWrite
 			switch {
 			case definition.Risk == "delete":
 				tool.Risk, tool.ReadOnly = "delete", false
 			case definition.Risk == "write" && definition.ConfirmWrite:
 				tool.Risk, tool.ReadOnly, tool.WriteMode = "write", false, "ask"
-			case definition.SessionDirectWrite && tool.Risk == "":
-				tool.Risk, tool.ReadOnly = definition.Risk, false
+			case len(definition.InputSchema) == 0 && tool.Risk == "":
+				// Metadata-only entries classify upstream tools whose stored row has no risk.
+				tool.Risk, tool.ReadOnly = definition.Risk, definition.Risk == "read"
 			}
 		}
 	}
 	return tool
 }
 
-func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended, agent, verifiedSession bool) opsVerdict {
+func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended, agent bool) opsVerdict {
 	mode := opsPolicyFor(svc, tool)
 	if agent && mode == "off" {
 		return opsDeny
@@ -128,10 +128,6 @@ func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended, agent, v
 	case "read":
 		return opsRun
 	case "write":
-		if via == "external" && tool.SessionDirectWrite && verifiedSession && svc.Scope == "user" &&
-			(svc.Policy.Write == "direct" || svc.Policy == (wire.OpsPolicy{})) && mode == "direct" {
-			return opsRun
-		}
 		if via != "web" && (via == "external" || via == "team_member" || !attended || mode == "ask") {
 			return opsAsk
 		}
@@ -1059,7 +1055,7 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 		_ = json.Unmarshal(args, &reference)
 		call.savePreview(opsStoredPreview{ServerQuote: in.ServerQuote, QuoteRef: reference.QuoteID}, args)
 	}
-	switch opsGate(svc, tool, in.Via, false, in.Agent, false) {
+	switch opsGate(svc, tool, in.Via, false, in.Agent) {
 	case opsRun:
 		if in.PolicyOnly {
 			return ext.OpsCallOutcome{Status: "succeeded"}, nil

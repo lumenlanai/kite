@@ -452,33 +452,19 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	})
 }
 
-type opsPRDelegatedPolicy struct {
-	managementDelegatedPolicy
-	callerID string
-}
-
-func (p *opsPRDelegatedPolicy) MCPCaller(id Identity) *ext.AgentCaller {
-	caller := p.managementDelegatedPolicy.MCPCaller(id)
-	if caller != nil {
-		caller.ID = p.callerID
-	}
-	return caller
-}
-
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	t.Run("PRDIRECT", func(t *testing.T) {
 		requireMySQLDSN(t)
-		app, router, _ := setupMCP(t)
-		const owner, sid, otherID = "user-alice", "s-mcp-fixture", "s-pr-bob"
-		mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: otherID, MachineID: "m-mcp-fixture", Agent: "codex", StartedBy: "user-bob", TUI: true}))
+		app, router, daemon := setupMCP(t)
+		const owner, sid = "user-alice", "s-mcp-fixture"
 		action, err := app.createActionDraft(t.Context(), owner, userActor, createDraftInput{Codename: "PR 操作", Brief: "记录 PR 操作", Goal: "# 目标\n记录 PR 操作"})
 		mcpCheck.NoError(t, err)
 		_, err = app.sessions.SetTask(sid, action.ID, taskRoleMain)
 		mcpCheck.NoError(t, err)
 		useTestWebAuthn(app, managementWebIdentity{})
-		policy := &opsPRDelegatedPolicy{managementDelegatedPolicy: managementDelegatedPolicy{scopes: []string{"kite:mcp.operate"}}, callerID: "session:" + sid}
-		app.delegatedPolicy = policy
-		client, web, attempts := relaytestHTTP(router, "delegated-alice"), relaytestHTTP(router, "alice"), new(atomic.Int32)
+		app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.operate"}}
+		web := relaytestHTTP(router, "alice")
+		var attempts atomic.Int32
 		var tools atomic.Value
 		tools.Store([]string{"create_pull_request", "merge_pull_request"})
 		app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
@@ -509,25 +495,16 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			mcpTestJSON(reply, gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
 			return reply.Result(), nil
 		})
+		added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "github", Scope: "user",
+			Fields: map[string]string{"token": "ops-pr-fixture"}, IdempotencyKey: "pr-github"})
+		mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 		var github wire.OpsConnection
-		for _, vendor := range []string{"github", "cloudflare"} {
-			added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: vendor, Scope: "user",
-				Fields: map[string]string{"token": "ops-pr-fixture"}, IdempotencyKey: "pr-" + vendor})
-			mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
-			if vendor == "github" {
-				mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &github))
-			}
-		}
-		call := func(name string, extra gin.H) string {
+		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &github))
+		call := func(name string) wire.ActionToolResponse {
 			t.Helper()
-			args := gin.H{"name": name, "arguments": gin.H{}}
-			maps.Copy(args, extra)
-			resp := client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-				"params": gin.H{"name": sessiontools.CallMCPTool, "arguments": args}})
-			mcpCheck.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-			return resp.Body.String()
+			return mcpTestCall(t, app, daemon, sid, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "github__" + name, Arguments: json.RawMessage(`{}`)})
 		}
-		mcpCheck.Contains(t, call("github__update_pull_request", nil), "mcp_tool_not_found")
+		mcpCheck.Equal(t, "mcp_tool_not_found", call("update_pull_request").ErrorCode)
 		tools.Store([]string{"create_pull_request", "update_pull_request", "merge_pull_request"})
 		svc, err := app.mcp.store.getService(t.Context(), github.ServiceID)
 		mcpCheck.NoError(t, err)
@@ -538,9 +515,10 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			row := slices.IndexFunc(stored, func(row mcpCatalogTool) bool { return row.Name == name })
 			mcpCheck.True(t, row >= 0, name)
 			mcpCheck.Equal(t, "", stored[row].Risk, name)
-			body := call("github__"+name, nil)
-			mcpCheck.NotContains(t, body, "needs_confirmation")
-			mcpCheck.Contains(t, body, "PR changed")
+			reply := call(name)
+			mcpCheck.NotContains(t, string(reply.Data), "needs_confirmation", name)
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+			mcpCheck.Contains(t, string(reply.Data), "PR changed", name)
 			mcpCheck.Equal(t, int32(i+1), attempts.Load(), name)
 		}
 		history := web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+svc.ID+"&sessionId="+sid, nil)
@@ -555,22 +533,37 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 				return entry.Kind == "ops_call" && strings.Contains(entry.Body, row.CallID)
 			}), row.CallID)
 		}
-		for _, tc := range []struct{ caller, mode, tool, want string }{
-			{"session:" + sid, "direct", "github__merge_pull_request", "needs_confirmation"},
-			{"session:" + sid, "direct", "cloudflare__update_dns_record", "needs_confirmation"},
-			{"fixture-delegation", "direct", "github__create_pull_request", "needs_confirmation"},
-			{"session:" + sid, "ask", "github__create_pull_request", "needs_confirmation"},
-			{"session:" + sid, "off", "github__update_pull_request", "ops_not_allowed"},
-		} {
-			policy.callerID = tc.caller
-			_, err := app.mcp.store.db.ExecContext(t.Context(), "UPDATE mcp_services SET write_mode=? WHERE id=?", tc.mode, svc.ID)
-			mcpCheck.NoError(t, err)
-			mcpCheck.Contains(t, call(tc.tool, nil), tc.want)
+		mcpCheck.Contains(t, string(call("merge_pull_request").Data), "needs_confirmation")
+		external := relaytestHTTP(router, "delegated-alice").Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": gin.H{"name": sessiontools.CallMCPTool, "arguments": gin.H{"name": "github__create_pull_request", "arguments": gin.H{}}}})
+		mcpCheck.Equal(t, http.StatusOK, external.Code, external.Body.String())
+		mcpCheck.Contains(t, external.Body.String(), "needs_confirmation")
+		const otherMachine = "m-pr-other"
+		other := seedOwnedMachine(app, owner, otherMachine, "")
+		app.handleActionToolRequest(otherMachine, mustFrame(t, wire.TypeActionToolRequest, wire.ActionToolRequest{ReqID: "pr-other", SessionID: sid,
+			Method: wire.MethodMCPServicesCall, Arguments: json.RawMessage(`{"name":"github__create_pull_request","arguments":{}}`)}))
+		var refused wire.ActionToolResponse
+		for _, frame := range collectDaemonFrames(other) {
+			if frame.Type == wire.TypeActionToolResponse {
+				mcpCheck.NoError(t, frame.Decode(&refused))
+			}
 		}
-		_, err = app.mcp.store.db.ExecContext(t.Context(), "UPDATE mcp_services SET write_mode='direct' WHERE id=?", svc.ID)
-		mcpCheck.NoError(t, err)
-		policy.callerID = "fixture-delegation"
-		mcpCheck.Contains(t, call("github__update_pull_request", gin.H{"sessionId": otherID}), `"isError":true`)
+		mcpCheck.Equal(t, "session_identity_denied", refused.ErrorCode)
+		for _, mode := range []string{"ask", "off"} {
+			policy := defaultOpsPolicy()
+			policy.Write = mode
+			saved := web.Request(http.MethodPatch, "/v1/ops/connections/"+svc.ID+"/policy", gin.H{"policy": policy, "idempotencyKey": "pr-" + mode})
+			mcpCheck.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+			for _, name := range []string{"create_pull_request", "update_pull_request"} {
+				if reply := call(name); mode == "ask" {
+					mcpCheck.Contains(t, string(reply.Data), "needs_confirmation", name)
+				} else {
+					mcpCheck.Equal(t, "ops_not_allowed", reply.ErrorCode, name)
+				}
+			}
+		}
+		app.sessions.Done(sid, "fixture")
+		mcpCheck.Equal(t, "session_identity_denied", call("create_pull_request").ErrorCode)
 		mcpCheck.Equal(t, int32(2), attempts.Load())
 	})
 	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-vault-fixture"}}

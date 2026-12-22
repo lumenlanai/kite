@@ -15,7 +15,6 @@ import (
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
-	"github.com/lumenlanai/kite/wire"
 )
 
 func teamDispatchTool(name string) bool {
@@ -290,7 +289,6 @@ func (a *App) mcpCallerOfCredential(c agentCredential) mcpCaller {
 	}
 	if s, ok := a.sessions.Get(who.session); ok {
 		who.attended = attendedSession(s)
-		who.verifiedSession = s.Running && s.Kind != wire.SessionKindShell && s.Owner() == c.Owner
 		who.en = a.agentLocaleOf(who.session) == agenttext.EN
 	}
 	return who

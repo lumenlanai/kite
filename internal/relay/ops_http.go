@@ -677,7 +677,7 @@ func (a *App) postOpsCall(c *gin.Context) {
 		writeOpsReply(c, nil, err)
 		return
 	}
-	if opsGate(svc, tool, "web", true, false, false) == opsAsk {
+	if opsGate(svc, tool, "web", true, false) == opsAsk {
 		call, _, err = a.openOpsCall(ctx, call, svc, tool, args, "", input.IdempotencyKey)
 		if err != nil {
 			a.recordDeniedOpsCall(ctx, call, opsFailureCode(err))

@@ -23,13 +23,12 @@ import (
 )
 
 type mcpSessionIdentity struct {
-	member          string
-	attended, en    bool
-	via             string
-	asker           string
-	botRunID        string
-	botServices     []string
-	verifiedSession bool
+	member       string
+	attended, en bool
+	via          string
+	asker        string
+	botRunID     string
+	botServices  []string
 }
 
 func (a *App) mcpSessionFor(ctx context.Context, origin, sessionID string) (mcpSessionIdentity, error) {
@@ -403,7 +402,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		}
 		input.Arguments = normalized
 		call.setTool(service, tool, normalized)
-		verdict := opsGate(service, tool, call.Via, identity.attended, true, identity.verifiedSession && service.ScopeID == identity.member)
+		verdict := opsGate(service, tool, call.Via, identity.attended, true)
 		if verdict == opsDeny {
 			return reject("ops_not_allowed")
 		}

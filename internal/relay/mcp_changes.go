@@ -49,14 +49,13 @@ type mcpFrozenChange struct {
 }
 
 type mcpCaller struct {
-	member          string
-	attended        bool
-	en              bool
-	session         string
-	asker           string
-	askerName       string
-	via             string
-	verifiedSession bool
+	member    string
+	attended  bool
+	en        bool
+	session   string
+	asker     string
+	askerName string
+	via       string
 }
 
 func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolRequest) {
@@ -105,7 +104,7 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 		if session, found := a.sessions.Get(who.session); found {
 			machine = session.MachineID
 		}
-		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via, asker: who.asker, verifiedSession: who.verifiedSession}, machine, who.session, raw)
+		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via, asker: who.asker}, machine, who.session, raw)
 		if denied != nil {
 			return gin.H{"content": []gin.H{{"type": "text", "text": denied.Next}}, "isError": true, "structuredContent": denied}, nil
 		}
