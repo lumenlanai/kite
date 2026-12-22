@@ -279,7 +279,7 @@ func resumePRStateLabel(state, reason string) string {
 	}
 	switch reason {
 	case "not_configured":
-		return "读不到（请在发布设置中登记有权访问的仓库，或核对该公开仓库的成员路登记）"
+		return agenttext.T(agenttext.ZH, "resume.pr.not_configured", nil)
 	case "not_found":
 		return "读不到（PR 不存在或无权查看）"
 	}

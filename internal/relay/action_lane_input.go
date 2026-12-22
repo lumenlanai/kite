@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -265,7 +266,7 @@ func (a *App) validateLaneGit(ctx context.Context, owner string, git LaneGit) er
 		return nil
 	} // explicit git:{} withdrawal
 	if git.Repo == "" || !ext.ValidGitRepository(git.Repo) {
-		return hintedError{code: "lane_repo_unreadable", hint: "仓库名称格式无效，请填 GitHub 的 owner/repo。"}
+		return hintedError{code: "lane_repo_unreadable", hint: agenttext.T(agenttext.ZH, "lane.input.git_repo_format", nil)}
 	}
 	if !validLaneBranch(git.Branch) {
 		return laneInputProblem(argcheck.Problem{Path: "git.branch", Issue: "pattern",
@@ -282,7 +283,7 @@ func (a *App) validateLaneGit(ctx context.Context, owner string, git LaneGit) er
 		}
 	}
 	if err != nil {
-		return hintedError{code: "lane_repo_unreadable", hint: fmt.Sprintf("暂时无法核实仓库 %s 是否可读，请稍后重试。", git.Repo)}
+		return hintedError{code: "lane_repo_unreadable", hint: agenttext.T(agenttext.ZH, "lane.input.git_repo_unavailable", agenttext.P{"repo": git.Repo})}
 	}
-	return hintedError{code: "lane_repo_unreadable", hint: fmt.Sprintf("仓库 %s 未在本账号的发布档案中登记，也无法确认为公开仓库。请核对仓名，或请账号管理员在发布档案中登记有权访问的仓库。", git.Repo)}
+	return hintedError{code: "lane_repo_unreadable", hint: agenttext.T(agenttext.ZH, "lane.input.git_repo_denied", agenttext.P{"repo": git.Repo})}
 }
