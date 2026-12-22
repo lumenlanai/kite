@@ -935,7 +935,7 @@ func TestUsageReportChoosesOneCostSourcePerConversation(t *testing.T) {
 		{"mystery-model", new(0.0), 5, 0, []string{"mystery-model"}},
 		{"", nil, 0, 0, nil},
 	} {
-		task := seedCodenameTask(t, f.app, fmt.Sprintf("UCR%d%d", time.Now().UnixNano()%1_000_000_000, i))
+		task := seedCodenameTask(t, f.app, fmt.Sprintf("UC%d%09d", i, time.Now().UnixNano()%1_000_000_000))
 		id := task + "-cost"
 		if sample.model == "" {
 			if _, err := f.app.dossier.UpdateActionTelemetry(t.Context(), ActionTelemetryWrite{
