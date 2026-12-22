@@ -23,6 +23,8 @@ export class OpsApiError extends Error {
     /** 409 / 410 时服务端附带的现状（已处理过的调用），界面原位翻面用。 */
     public call: OpsCallView | null = null,
     public field = '',
+    /** 要你去保管应用处理时，差的是哪一步（sync / escrow / approval / ai_access / connect）。 */
+    public reason = '',
   ) {
     super(code)
     this.name = 'OpsApiError'
@@ -94,7 +96,7 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string
     code?: unknown
     vendorCode?: unknown
     field?: unknown
-    detail?: { vendorCode?: unknown; field?: unknown }
+    detail?: { vendorCode?: unknown; field?: unknown; reason?: unknown }
     call?: OpsCallView
     result?: { call?: OpsCallView }
   } | null
@@ -102,7 +104,8 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string
   const vendor = typeof data?.vendorCode === 'string' ? data.vendorCode : typeof data?.detail?.vendorCode === 'string' ? data.detail.vendorCode : ''
   const field = typeof data?.field === 'string' ? data.field : typeof data?.detail?.field === 'string' ? data.detail.field : ''
   const outcome = data?.call ?? data?.result?.call
-  throw new OpsApiError(code || `http_${resp.status}`, resp.status, vendor, outcome?.callId ? outcome : null, field)
+  const reason = typeof data?.detail?.reason === 'string' ? data.detail.reason : ''
+  throw new OpsApiError(code || `http_${resp.status}`, resp.status, vendor, outcome?.callId ? outcome : null, field, reason)
 }
 
 const enc = encodeURIComponent

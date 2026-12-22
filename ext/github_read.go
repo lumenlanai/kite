@@ -53,6 +53,10 @@ func (c *GitHubReadClient) Get(ctx context.Context, path string, out any) error 
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return ErrGitHubNotFound
+	case gitHubReadLimited(resp):
+		return &GitHubRateLimitError{Reset: gitHubLimitReset(resp.Header, time.Now())}
+	case gitHubReadRefused(resp):
+		return ErrGitHubReadRefused
 	case resp.StatusCode != http.StatusOK:
 		return ErrGitHubReadUnavailable
 	}
@@ -60,6 +64,38 @@ func (c *GitHubReadClient) Get(ctx context.Context, path string, out any) error 
 		return ErrGitHubReadUnavailable
 	}
 	return nil
+}
+
+// GitHubRateLimitError is a temporary read failure that carries GitHub's recovery time.
+type GitHubRateLimitError struct{ Reset time.Time }
+
+func (e *GitHubRateLimitError) Error() string { return "github: rate limited" }
+func (e *GitHubRateLimitError) Unwrap() error { return ErrGitHubReadUnavailable }
+
+func gitHubReadLimited(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden &&
+		(resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "")
+}
+
+// gitHubLimitReset falls back to one minute when GitHub gives no usable recovery time.
+func gitHubLimitReset(h http.Header, now time.Time) time.Time {
+	if retry, err := strconv.Atoi(h.Get("Retry-After")); err == nil && retry > 0 {
+		return now.Add(time.Duration(retry) * time.Second)
+	}
+	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && time.Unix(reset, 0).After(now) {
+		return time.Unix(reset, 0)
+	}
+	return now.Add(time.Minute)
+}
+
+// gitHubReadRefused reports a definite answer about the repository itself: moved,
+// forbidden or blocked. Rate limits also use 403 and are handled before this.
+func gitHubReadRefused(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusUnavailableForLegalReasons, http.StatusForbidden:
+		return true
+	}
+	return false
 }
 
 func (c *GitHubReadClient) BaseURL() string { return c.base }

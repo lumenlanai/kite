@@ -1473,7 +1473,7 @@ func (p managementDelegatedPolicy) MCPCaller(id Identity) *ext.AgentCaller {
 		return nil
 	}
 	if len(p.scopes) > 0 {
-		return &ext.AgentCaller{ID: "fixture-delegation", Owner: id.Actor, Source: "lumenlanmcp", Scopes: p.scopes}
+		return &ext.AgentCaller{ID: "hub", Owner: id.Actor, Source: "lumenlanmcp", Scopes: p.scopes}
 	}
 	return &ext.AgentCaller{ID: "fixture-delegation", Owner: id.Actor, Scopes: []string{"machines.read", "sessions.write", "review.request"}}
 }

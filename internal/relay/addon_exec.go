@@ -295,6 +295,9 @@ func (a *App) addonToolRisk(ctx context.Context, service mcpService, tool mcpCat
 		tool.Risk, tool.ReadOnly = "delete", false
 	case definition.ConfirmWrite && definition.Risk == "write":
 		tool.Risk, tool.ReadOnly, tool.WriteMode = "write", false, "ask"
+	case definition.Risk == "write" && (tool.Risk == "" || tool.Risk == "unrated"):
+		// A classified manifest write also applies to previously unclassified catalog rows.
+		tool.Risk, tool.ReadOnly = "write", false
 	case service.CreatedAt >= install.CreatedAtMS || service.CatalogID == "":
 		tool.Risk, tool.ReadOnly = definition.Risk, definition.Risk == "read"
 	}

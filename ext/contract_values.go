@@ -168,6 +168,7 @@ var (
 	ErrDraftLimit               error = errors.New("draft_limit_reached")
 	ErrEnrollServerState        error = errors.New("invalid server arguments")
 	ErrGitHubNotFound           error = errors.New("github: not found")
+	ErrGitHubReadRefused        error = errors.New("github: read refused")
 	ErrGitHubReadUnavailable    error = errors.New("github: read unavailable")
 	ErrInvalidArguments         error = errors.New("invalid_arguments")
 	ErrMemoryConflict           error = errors.New("memory settings revision conflict")

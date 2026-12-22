@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/mcptools/argcheck"
 )
 
@@ -132,6 +133,12 @@ func ArgumentSchema(name string, input map[string]any) map[string]any {
 		prop("kind")["x-valueAliases"] = map[string]any{"progress": "note"}
 		props["idempotencyKey"] = map[string]any{"type": "string", "maxLength": 160, "x-aliases": []string{"idemKey"}, "description": "Explicit log keys are retained for 24 hours. Within that window the same key returns the original entry; after it expires the same key may append a new entry."}
 		s["required"] = []string{"body"}
+	case SubmitForReview:
+		example := argcheck.SubmissionExample("report", "TOOLS")
+		example["idempotencyKey"] = "review-example"
+		s["x-example"] = example
+	case ReadActionDoc:
+		s["x-example"] = map[string]any{"actionId": "tk_example", "path": agenttext.T(agenttext.ZH, "dossier.goal_path", nil)}
 	case PutActionDoc:
 		s["x-transportProperties"] = map[string]any{"uploadId": map[string]any{"type": "string", "minLength": 1, "maxLength": 160}}
 		prop("content")["x-aliases"] = []string{"text"}

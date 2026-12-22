@@ -68,6 +68,16 @@ func toolArgumentDetail(err error) json.RawMessage {
 		raw, _ := json.Marshal(detail)
 		return raw
 	}
+	var missingDoc actionDocMissing
+	if errors.As(err, &missingDoc) {
+		raw, _ := json.Marshal(missingDoc)
+		return raw
+	}
+	var ahead dossierRevisionAhead
+	if errors.As(err, &ahead) {
+		raw, _ := json.Marshal(ahead)
+		return raw
+	}
 	var objects *dossierConflictError
 	if errors.As(err, &objects) {
 		raw, _ := json.Marshal(map[string]any{"error": "conflict", "dossierRevision": objects.Revision, "conflicts": objects.Conflicts})
@@ -210,6 +220,35 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 	}
 	if err != nil && err.Error() == "confirmation_moved" {
 		a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, SessionID: sessionID, Target: name, Result: "confirmation_moved"})
+	}
+	var argumentError *argcheck.ArgError
+	if name == sessiontools.DispatchLane && errors.As(err, &argumentError) && argumentError.ExampleTool == sessiontools.UpdateActionDossier && sessionID != "" {
+		var target dossierTarget
+		if json.Unmarshal(normalized, &target) == nil {
+			if task, targetErr := a.resolveDossierTask(ctx, owner, target); targetErr == nil && task.MainSessionID == sessionID {
+				if example, ok := argumentError.Example.(map[string]any); ok {
+					example["expectedRevision"] = task.DossierRev
+				}
+			}
+		}
+	}
+	if name == sessiontools.SubmitForReview && errors.As(err, &argumentError) && sessionID != "" {
+		for _, problem := range argumentError.Problems {
+			if problem.Path != "laneKey" || problem.Issue != "missing" {
+				continue
+			}
+			session, found := a.sessions.Get(sessionID)
+			example, usable := argumentError.Example.(map[string]any)
+			if found && usable && validLaneKey(session.TaskLane) {
+				example["laneKey"] = session.TaskLane
+				if payload, ok := example["payload"].(map[string]any); ok && payload["lanes"] != nil {
+					payload["lanes"] = []string{session.TaskLane}
+				}
+				if example["actionId"] == "tk_example" && session.TaskID != "" {
+					example["actionId"] = session.TaskID
+				}
+			}
+		}
 	}
 	meta := normalizedMeta(notes)
 	if idem.Key != "" {

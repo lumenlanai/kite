@@ -116,7 +116,6 @@ const (
 	WatchReasonWorkdirOutside      = "workdir_outside_session"
 	WatchReasonMachineWatchLimit   = "machine_watch_limit"
 	WatchReasonShellUnavailable    = "shell_unavailable"
-	WatchPermissionKindAllowAll    = "allow_all"
 	WatchPermissionKindRemoteShell = "remote_shell"
 )
 
@@ -165,16 +164,19 @@ type WatchStepSpec struct {
 
 // WatchStart：relay → daemon。DeadlineAt / NotAfter 是毫秒时间戳（受理时刻定死的绝对值）。
 type WatchStart struct {
-	WatchID         string           `json:"watchId"`
-	SessionID       string           `json:"sessionId"`
-	RunID           string           `json:"runId"`
-	Shell           string           `json:"shell"`
-	Command         string           `json:"command,omitempty"`
-	Steps           []WatchStepSpec  `json:"steps,omitempty"`
-	Workdir         string           `json:"workdir,omitempty"`
-	LogPath         string           `json:"logPath,omitempty"`
-	DeadlineAt      int64            `json:"deadlineAt"`
-	NotAfter        int64            `json:"notAfter"`
+	WatchID    string          `json:"watchId"`
+	SessionID  string          `json:"sessionId"`
+	RunID      string          `json:"runId"`
+	Shell      string          `json:"shell"`
+	Command    string          `json:"command,omitempty"`
+	Steps      []WatchStepSpec `json:"steps,omitempty"`
+	Workdir    string          `json:"workdir,omitempty"`
+	LogPath    string          `json:"logPath,omitempty"`
+	DeadlineAt int64           `json:"deadlineAt"`
+	NotAfter   int64           `json:"notAfter"`
+	// compat: PermissionKind 恒为 WatchPermissionKindRemoteShell，只为尚未按档位类别判断的旧 daemon：
+	// 它们只在值为 allow_all 时再按自己的名单核档位，发别的值即可不更新照常执行。只读与计划档由 relay
+	// 先拦下，现行 daemon 不读它。删除版本与前提见过渡台账。
 	PermissionKind  string           `json:"permissionKind"`
 	WorkspacePolicy *WorkspacePolicy `json:"workspacePolicy,omitempty"`
 }
@@ -286,4 +288,10 @@ type WatchlistTimer struct {
 	NextAt   int64  `json:"nextAt"`
 	MaxWakes int    `json:"maxWakes"`
 	Fired    int    `json:"fired"`
+}
+
+// WatchBlockedByPermissionKind 是托管观察唯一的档位条件：档位声明的类别是只读或计划时拒绝，
+// 其余（含取不到类别）放行，能不能调用由智能体自己的档位规则管。relay 与 daemon 共用。
+func WatchBlockedByPermissionKind(kind string) bool {
+	return kind == PermissionKindReadOnly || kind == PermissionKindPlan
 }

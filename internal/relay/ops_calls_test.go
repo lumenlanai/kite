@@ -23,8 +23,10 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/secretguard"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/dbpolicy/dbpolicytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -648,6 +650,129 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 }
 
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
+	t.Run("PRDIRECT", func(t *testing.T) {
+		requireMySQLDSN(t)
+		app, router, daemon := setupMCP(t)
+		const owner, sid = "user-alice", "s-mcp-fixture"
+		action, err := app.createActionDraft(t.Context(), owner, userActor, createDraftInput{Codename: "PR 操作", Brief: "记录 PR 操作", Goal: "# 目标\n记录 PR 操作"})
+		mcpCheck.NoError(t, err)
+		_, err = app.sessions.SetTask(sid, action.ID, taskRoleMain)
+		mcpCheck.NoError(t, err)
+		useTestWebAuthn(app, managementWebIdentity{})
+		app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.operate"}}
+		web := relaytestHTTP(router, "alice")
+		serveSignedAddonFixture(t, app, "official", "1.0.0", `,"hosts":["mosaic.example"],"credentials":{"type":"token",
+			"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`,
+			addonFixtureOptions{name: "github", prefix: "github", category: "ops", tools: `{"create_pull_request":{"risk":"write","label":{"en":"Create"}},"update_pull_request":{"risk":"write","label":{"en":"Update"}},"merge_pull_request":{"label":{"en":"Merge"}}}`})
+		var attempts atomic.Int32
+		var tools atomic.Value
+		tools.Store([]string{"create_pull_request", "merge_pull_request"})
+		app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			var input struct{ Method string }
+			if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+				return nil, err
+			}
+			reply := httptest.NewRecorder()
+			var result any
+			switch input.Method {
+			case "initialize":
+				result = gin.H{"capabilities": gin.H{"tools": gin.H{}}, "protocolVersion": mcpProtocolVersion}
+			case "notifications/initialized":
+				reply.WriteHeader(http.StatusAccepted)
+				return reply.Result(), nil
+			case "tools/list":
+				var listed []gin.H
+				for _, name := range tools.Load().([]string) {
+					listed = append(listed, gin.H{"name": name, "inputSchema": gin.H{"type": "object"}})
+				}
+				result = gin.H{"tools": listed}
+			case "tools/call":
+				attempts.Add(1)
+				result = gin.H{"content": []gin.H{{"type": "text", "text": "PR changed"}}}
+			default:
+				return nil, fmt.Errorf("unexpected MCP method %q", input.Method)
+			}
+			mcpTestJSON(reply, gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
+			return reply.Result(), nil
+		})
+		added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "github", Scope: "user",
+			Fields: map[string]string{"token": "ops-pr-fixture"}, IdempotencyKey: "pr-github"})
+		mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+		var github wire.OpsConnection
+		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &github))
+		svc, err := app.mcp.store.getService(t.Context(), github.ServiceID)
+		mcpCheck.NoError(t, err)
+		awaitAddonActive(t, app, svc.AddonInstallID)
+		call := func(name string) wire.ActionToolResponse {
+			t.Helper()
+			return mcpTestCall(t, app, daemon, sid, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "github_" + name, Arguments: json.RawMessage(`{}`)})
+		}
+		mcpCheck.Equal(t, "mcp_tool_not_found", call("update_pull_request").ErrorCode)
+		tools.Store([]string{"create_pull_request", "update_pull_request", "merge_pull_request"})
+		install, err := app.addons.getInstall(t.Context(), svc.AddonInstallID)
+		mcpCheck.NoError(t, err)
+		manifest, err := install.manifest()
+		mcpCheck.NoError(t, err)
+		app.finishAddonPrepare(t.Context(), install, svc, manifest, nil)
+		_, err = app.mcp.store.db.ExecContext(t.Context(), "UPDATE mcp_service_tools SET risk=NULL WHERE service_id=?", svc.ID)
+		mcpCheck.NoError(t, err)
+		stored, err := app.mcp.store.listTools(t.Context(), svc.ID)
+		mcpCheck.NoError(t, err)
+		for i, name := range []string{"create_pull_request", "update_pull_request"} {
+			row := slices.IndexFunc(stored, func(row mcpCatalogTool) bool { return row.Name == name })
+			mcpCheck.True(t, row >= 0, name)
+			mcpCheck.Equal(t, "", stored[row].Risk, name)
+			reply := call(name)
+			mcpCheck.NotContains(t, string(reply.Data), "needs_confirmation")
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+			mcpCheck.Contains(t, string(reply.Data), "PR changed")
+			mcpCheck.Equal(t, int32(i+1), attempts.Load(), name)
+		}
+		history := web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+svc.ID+"&sessionId="+sid, nil)
+		var page wire.OpsCallsPage
+		mcpCheck.NoError(t, json.Unmarshal(history.Body.Bytes(), &page))
+		mcpCheck.Len(t, page.Calls, 2)
+		logs, err := app.dossier.ListLogTail(t.Context(), owner, action.ID, 50)
+		mcpCheck.NoError(t, err)
+		for _, row := range page.Calls {
+			mcpCheck.Equal(t, "write", row.Risk)
+			mcpCheck.True(t, slices.ContainsFunc(logs, func(entry ActionLogEntry) bool {
+				return entry.Kind == "ops_call" && strings.Contains(entry.Body, row.CallID)
+			}), row.CallID)
+		}
+		mcpCheck.Contains(t, string(call("merge_pull_request").Data), "needs_confirmation")
+		external := relaytestHTTP(router, "delegated-alice").Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": gin.H{"name": sessiontools.CallMCPTool, "arguments": gin.H{"name": "github_create_pull_request", "arguments": gin.H{}}}})
+		mcpCheck.Equal(t, http.StatusOK, external.Code, external.Body.String())
+		mcpCheck.Contains(t, external.Body.String(), "needs_confirmation")
+		const otherMachine = "m-pr-other"
+		other := seedOwnedMachine(app, owner, otherMachine, "")
+		app.handleActionToolRequest(otherMachine, mustFrame(t, wire.TypeActionToolRequest, wire.ActionToolRequest{ReqID: "pr-other", SessionID: sid,
+			Method: wire.MethodMCPServicesCall, Arguments: json.RawMessage(`{"name":"github_create_pull_request","arguments":{}}`)}))
+		var refused wire.ActionToolResponse
+		for _, frame := range collectDaemonFrames(other) {
+			if frame.Type == wire.TypeActionToolResponse {
+				mcpCheck.NoError(t, frame.Decode(&refused))
+			}
+		}
+		mcpCheck.Equal(t, "session_identity_denied", refused.ErrorCode)
+		for _, mode := range []string{"ask", "off"} {
+			policy := defaultOpsPolicy()
+			policy.Write = mode
+			saved := web.Request(http.MethodPatch, "/v1/ops/connections/"+svc.ID+"/policy", gin.H{"policy": policy, "idempotencyKey": "pr-" + mode})
+			mcpCheck.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+			for _, name := range []string{"create_pull_request", "update_pull_request"} {
+				if reply := call(name); mode == "ask" {
+					mcpCheck.Contains(t, string(reply.Data), "needs_confirmation")
+				} else {
+					mcpCheck.Equal(t, "ops_not_allowed", reply.ErrorCode, name)
+				}
+			}
+		}
+		app.sessions.Done(sid, "fixture")
+		mcpCheck.Equal(t, "session_identity_denied", call("create_pull_request").ErrorCode)
+		mcpCheck.Equal(t, int32(2), attempts.Load())
+	})
 	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-vault-fixture"}}
 	app, router, daemon := setupMCP(t, vault)
 	const fixtureToken = "ops-record-fixture"
@@ -989,4 +1114,213 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		mcpCheck.True(t, found)
 	})
 
+}
+
+// 同意只点一次：凭据这会儿取不到时同意不作废；结局送回发起它的对话，成员的归成员。
+func TestOpsApprovalWaitsForCredential(t *testing.T) {
+	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-hold-fixture"}}
+	policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "ops-hold-approvers"}, scopes: map[string]ext.MCPScope{"user-alice": {Active: true, TeamID: "A"}}}
+	app, router, daemon := setupMCP(t, vault, opsTestApprovers{mcpTestPolicy: policy, approvers: []string{"user-alice", "user-bob"}})
+	upstream := &mcpTestCatalog{publicCatalog: true}
+	server := httptest.NewServer(http.HandlerFunc(upstream.serve))
+	t.Cleanup(server.Close)
+	svc := mcpTestService(t, router, "alice", MCPServiceInput{Scope: "user", Name: "opshold", DisplayName: "Records", Endpoint: server.URL,
+		Auth: MCPAuthInput{Kind: "token", TokenHeader: "X-Fixture-Token"}})
+	web := relaytestHTTP(router, "alice")
+	bound := web.Request(http.MethodPost, "/v1/mcp/services/"+svc.ID+"/binding/token", MCPBindingTokenInput{Token: "ops-hold-fixture"})
+	mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
+	_, err := app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_bindings SET credential_ref='fixture-ref' WHERE service_id=? AND member='user-alice'", svc.ID)
+	mcpCheck.NoError(t, err)
+
+	// 一场行动：s-mcp-fixture 主持，s-mcp-member 是成员。
+	action, err := app.createActionDraft(t.Context(), "user-alice", userActor, createDraftInput{Codename: "运维同意", Brief: "运维同意", Goal: "# 目标\n同意只点一次"})
+	mcpCheck.NoError(t, err)
+	noMain := ""
+	task, changed, err := app.tasks.TransitionTask(t.Context(), "user-alice", action.ID, TaskTransition{From: []string{actionStateDraft}, To: actionStateActive,
+		ExpectedMain: &noMain, NextMain: ptrStr("s-mcp-fixture"), At: time.Now().Add(-time.Hour)})
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, changed)
+	app.cacheTask(task)
+	_, err = app.sessions.SetTask("s-mcp-fixture", action.ID, taskRoleMain)
+	mcpCheck.NoError(t, err)
+	mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: "s-mcp-member", MachineID: "m-mcp-fixture", Agent: "codex", StartedBy: "user-alice", TUI: true}))
+	_, err = app.sessions.SetTask("s-mcp-member", action.ID, taskRoleMember)
+	mcpCheck.NoError(t, err)
+	// 生产里每个对话在 sessions 表都有一行，送达排队要锁它；这套夹具的对话只在内存里，照样补上。
+	db := app.opsCalls().db
+	for _, sid := range []string{"s-mcp-fixture", "s-mcp-member", "s-mcp-next"} {
+		_, err = db.ExecContext(t.Context(), "INSERT INTO sessions (id,machine_id,workspace,running,phase,started_at,updated_at) VALUES (?,'m-mcp-fixture','',1,'idle',?,?)", sid, time.Now(), time.Now())
+		mcpCheck.NoError(t, err)
+		t.Cleanup(func() {
+			for _, query := range []string{"DELETE FROM session_deliveries WHERE session_id=?", "DELETE FROM sessions WHERE id=?"} {
+				_, err := db.ExecContext(context.Background(), query, sid)
+				mcpCheck.NoError(t, err)
+			}
+		})
+	}
+
+	open := func(sid, ref string) wire.OpsNeedsConfirmation {
+		t.Helper()
+		reply := mcpTestCall(t, app, daemon, sid, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opshold__report_write", Arguments: json.RawMessage(`{"ref":"` + ref + `"}`)})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+		var result struct {
+			Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
+		}
+		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &result))
+		mcpCheck.Len(t, result.Structured.DecisionIDs, 1)
+		return result.Structured
+	}
+	attempts := func() int {
+		upstream.mu.Lock()
+		defer upstream.mu.Unlock()
+		return upstream.callAttempts
+	}
+	// 两个答复入口：网页卡片的确认接口、统一的待决项答复接口。
+	entries := func(call wire.OpsNeedsConfirmation) []func() (int, string) {
+		return []func() (int, string){
+			func() (int, string) {
+				r := web.Request(http.MethodPost, "/v1/ops/calls/"+call.CallID+"/confirm", gin.H{"previewHash": call.Preview.PreviewHash})
+				return r.Code, r.Body.String()
+			},
+			func() (int, string) {
+				r := web.Request(http.MethodPost, "/v1/decisions/"+call.DecisionIDs[0]+"/answer", gin.H{"answer": "confirm"})
+				return r.Code, r.Body.String()
+			},
+		}
+	}
+	card := func(call wire.OpsNeedsConfirmation) AgentDecision {
+		t.Helper()
+		d, found, err := app.decisions.GetDecision(t.Context(), "user-alice", call.DecisionIDs[0])
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, found)
+		return d
+	}
+	notice := func(sid string, call wire.OpsNeedsConfirmation) string {
+		d, _ := app.deliveries.lookup(t.Context(), "user-alice", sid, "ops:"+call.CallID)
+		return d.Text
+	}
+	said := func(sid, key string) string { return agenttext.T(app.agentLocaleOf(sid), "ops.outcome."+key, nil) }
+
+	held := open("s-mcp-member", "held")
+	before := attempts()
+	for _, blocked := range []struct {
+		err          error
+		code, reason string
+	}{
+		{ext.OpsNeedsYou{Reason: "sync"}, "ops_needs_you", `"reason":"sync"`},
+		{ext.ErrOpsNeedsPresence, "ops_needs_presence", ""},
+		{context.DeadlineExceeded, "mcp_vault_unreachable", ""},
+	} {
+		vault.err = blocked.err
+		for _, answer := range entries(held) {
+			code, body := answer()
+			mcpCheck.NotEqual(t, http.StatusOK, code)
+			mcpCheck.Contains(t, body, blocked.code)
+			mcpCheck.Contains(t, body, blocked.reason)
+		}
+		stored, err := app.opsCalls().get(t.Context(), held.CallID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "awaiting_confirmation", stored.Status)
+		mcpCheck.Equal(t, "", stored.Code)
+		mcpCheck.Equal(t, decisionPending, card(held).Status)
+	}
+	seen := mcpTestCall(t, app, daemon, "s-mcp-member", sessiontools.GetOpsCall, gin.H{"callId": held.CallID})
+	mcpCheck.Contains(t, string(seen.Data), "awaiting_confirmation")
+	mcpCheck.Equal(t, before, attempts())
+	mcpCheck.Equal(t, "", notice("s-mcp-member", held), "no notice before the call has an outcome")
+
+	// 凭据恢复后同一份同意并发从两个入口再提交：上游恰好一次，结局送回成员自己。
+	vault.err = nil
+	var race sync.WaitGroup
+	var codes [2]int
+	for i, answer := range entries(held) {
+		race.Go(func() { codes[i], _ = answer() })
+	}
+	race.Wait()
+	slices.Sort(codes[:])
+	mcpCheck.Equal(t, [2]int{http.StatusOK, http.StatusConflict}, codes)
+	mcpCheck.Equal(t, before+1, attempts())
+	text := notice("s-mcp-member", held)
+	mcpCheck.Contains(t, text, said("s-mcp-member", "succeeded"))
+	mcpCheck.Contains(t, text, said("s-mcp-member", "who.asker"))
+	mcpCheck.NotContains(t, text, said("s-mcp-member", "who.prev_host"))
+	// 补送清扫同样送回成员，不改投主持。
+	_, err = db.ExecContext(t.Context(), "UPDATE agent_decisions SET delivered_via='' WHERE id=?", held.DecisionIDs[0])
+	mcpCheck.NoError(t, err)
+	app.redeliverTaskDecisions(t.Context(), task)
+	mcpCheck.Equal(t, wire.ReviewDeliveredInject, card(held).DeliveredVia)
+
+	// 主持自己发起的、用户不同意：送回主持。
+	declined := open("s-mcp-fixture", "declined")
+	rejected := web.Request(http.MethodPost, "/v1/ops/calls/"+declined.CallID+"/reject", nil)
+	mcpCheck.Equal(t, http.StatusOK, rejected.Code, rejected.Body.String())
+	mcpCheck.Contains(t, notice("s-mcp-fixture", declined), said("s-mcp-fixture", "rejected"))
+
+	// 凭据已删除不是可恢复的：记失败，回执与通知都照实说。
+	gone := open("s-mcp-member", "gone")
+	vault.err = ext.ErrMCPCredentialGone
+	code, body := entries(gone)[0]()
+	mcpCheck.NotEqual(t, http.StatusOK, code)
+	mcpCheck.Contains(t, body, `"status":"failed"`)
+	mcpCheck.Equal(t, before+1, attempts())
+	mcpCheck.Contains(t, notice("s-mcp-member", gone), said("s-mcp-member", "reason.credential"))
+
+	// 两位管理员各一张卡、主持已交接、原对话还在：结局只送新主持一次。
+	vault.err = nil
+	teamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { upstream.rpc(w, r, "") }))
+	t.Cleanup(teamServer.Close)
+	org := mcpTestService(t, router, "admin", MCPServiceInput{Scope: "org", Name: "opsteam", DisplayName: "Team records", Endpoint: teamServer.URL, Auth: MCPAuthInput{Kind: "none"}})
+	policy.scopes["user-alice"] = ext.MCPScope{Active: true, TeamID: "A", Services: []string{org.ID}, Grants: map[string][]string{org.ID: {"report.write"}}}
+	reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opsteam__report_write", Arguments: json.RawMessage(`{"ref":"team"}`)})
+	var team struct{ StructuredContent wire.OpsNeedsConfirmation }
+	mcpCheck.NoError(t, json.Unmarshal(reply.Data, &team))
+	shared := team.StructuredContent
+	mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: "s-mcp-next", MachineID: "m-mcp-fixture", Agent: "codex", StartedBy: "user-alice", TUI: true}))
+	_, err = app.sessions.SetTask("s-mcp-next", action.ID, taskRoleMain)
+	mcpCheck.NoError(t, err)
+	task, _, err = app.tasks.TransitionTask(t.Context(), "user-alice", action.ID, TaskTransition{From: []string{actionStateActive}, To: actionStateActive,
+		ExpectedMain: ptrStr("s-mcp-fixture"), NextMain: ptrStr("s-mcp-next"), At: time.Now()})
+	mcpCheck.NoError(t, err)
+	app.cacheTask(task)
+	confirmed := web.Request(http.MethodPost, "/v1/ops/calls/"+shared.CallID+"/confirm", gin.H{"previewHash": shared.Preview.PreviewHash})
+	mcpCheck.Equal(t, http.StatusOK, confirmed.Code, confirmed.Body.String())
+	// 两张卡按审批人排序：第一张是发起人自己的。转交要等回执超时才记账。
+	for deadline := time.Now().Add(15 * time.Second); card(shared).DeliveredVia == "" && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	}
+	mcpCheck.Equal(t, "forwarded", card(shared).DeliveredVia)
+	other, _, err := app.decisions.GetDecision(t.Context(), "user-bob", shared.DecisionIDs[1])
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, wire.ReviewDeliveredNone, other.DeliveredVia)
+	mcpCheck.Equal(t, "", notice("s-mcp-fixture", shared), "the former host gets no copy")
+	forwards := func() (n int) {
+		mcpCheck.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM session_deliveries WHERE session_id='s-mcp-next'").Scan(&n))
+		return n
+	}
+	mcpCheck.Equal(t, 1, forwards())
+
+	// 超过一天的结局、调用记录已经不在：送回原对话（held）与转给新主持（declined）两条路都不送，记下后不再捡起。
+	unsend := func(query string, args ...any) {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(), query, args...)
+		mcpCheck.NoError(t, err)
+		_, err = db.ExecContext(t.Context(), "UPDATE agent_decisions SET delivered_via='' WHERE id IN (?,?)", held.DecisionIDs[0], declined.DecisionIDs[0])
+		mcpCheck.NoError(t, err)
+		app.redeliverTaskDecisions(t.Context(), task)
+		mcpCheck.Equal(t, wire.ReviewDeliveredNone, card(held).DeliveredVia)
+		mcpCheck.Equal(t, wire.ReviewDeliveredNone, card(declined).DeliveredVia)
+		mcpCheck.Equal(t, 1, forwards())
+	}
+	unsend("UPDATE ops_calls SET finished_at_ms=? WHERE id IN (?,?)", time.Now().Add(-25*time.Hour).UnixMilli(), held.CallID, declined.CallID)
+	unsend("UPDATE agent_decisions SET context_text=REPLACE(context_text,'oc_','gone_') WHERE id IN (?,?)", held.DecisionIDs[0], declined.DecisionIDs[0])
+
+	// 鉴权查询本身出错：回包里不带调用内容。
+	rename := func(from, to string) {
+		_, err := db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "RENAME TABLE "+from+" TO "+to)
+		mcpCheck.NoError(t, err)
+	}
+	rename("ops_call_decisions", "xkg_ops_call_decisions_hold")
+	refused := web.Request(http.MethodPost, "/v1/ops/calls/"+held.CallID+"/confirm", gin.H{"previewHash": held.Preview.PreviewHash})
+	rename("xkg_ops_call_decisions_hold", "ops_call_decisions")
+	mcpCheck.NotEqual(t, http.StatusOK, refused.Code)
+	mcpCheck.NotContains(t, refused.Body.String(), held.CallID)
 }

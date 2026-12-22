@@ -453,21 +453,7 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 	case sessiontools.ListActionLog:
 		return a.listActionLogTool(ctx, c, raw)
 	case sessiontools.ReadActionDoc:
-		var p struct {
-			dossierTarget
-			Path    string `json:"path"`
-			Version int    `json:"version"`
-			Offset  int    `json:"offset"`
-			Limit   int    `json:"limit"`
-		}
-		if jsonx.DecodeStrict(raw, &p) != nil || p.Version < 0 || p.Offset < 0 || p.Limit < 0 {
-			return nil, errInvalidArguments
-		}
-		t, err := a.resolveDossierTask(ctx, owner, p.dossierTarget)
-		if err != nil {
-			return nil, err
-		}
-		return a.readActionDoc(ctx, owner, t.ID, p.Path, p.Version, p.Offset, p.Limit)
+		return a.agentReadActionDoc(ctx, c, raw)
 	case sessiontools.CreateActionDraft:
 		var p struct {
 			Codename string            `json:"codename"`
@@ -652,6 +638,31 @@ func updateResultView(taskID string, res dossierUpdateResult) map[string]any {
 	return map[string]any{"status": "updated", "actionId": taskID, "revision": res.Revision, "dossierRevision": res.Revision, "objects": res.Objects, "applied": res.Applied, "codename": res.Codename, "finalized": res.Finalized}
 }
 
+func (a *App) updateResultWithLaneWarnings(ctx context.Context, t AgentTask, args updateDossierArgs, res dossierUpdateResult) map[string]any {
+	out := updateResultView(t.ID, res)
+	t.DossierRev = res.Revision
+	var warnings []*laneCoverageError
+	for _, op := range args.Ops {
+		if op.Op != dossierOpUpsertLane || op.Lane == nil {
+			continue
+		}
+		lane, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, strings.TrimSpace(op.Lane.LaneKey))
+		if err != nil || !found || lane.Contract != nil && len(lane.Contract.Covers) > 0 {
+			continue
+		}
+		governance, err := governanceOf(t)
+		if err != nil {
+			continue
+		}
+		warnings = append(warnings, a.laneCoverageReceipt(ctx, t, lane.LaneKey, "lane_coverage_required", governance.Binding,
+			[]laneCoverageProblem{{Field: "covers", Issue: "coverage_missing"}}))
+	}
+	if len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
+	return out
+}
+
 func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	var p updateDossierArgs
 	if jsonx.DecodeStrictMax(raw, &p, dossierArgMaxBytes) != nil {
@@ -668,9 +679,13 @@ func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw jso
 			}
 			res, err := a.updateActionDossier(ctx, c.Owner, actor, spec.TaskID, *q.ExpectedRevision, q.Ops)
 			if err != nil {
-				return nil, err
+				return nil, dossierUpdateExample(err, q)
 			}
-			return updateResultView(spec.TaskID, res), nil
+			t, err := a.loadCodenameTask(ctx, c.Owner, spec.TaskID)
+			if err != nil {
+				return updateResultView(spec.TaskID, res), nil
+			}
+			return a.updateResultWithLaneWarnings(ctx, t, q, res), nil
 		})
 	}
 	if p.ExpectedRevision == nil || len(p.Ops) == 0 {
@@ -682,11 +697,11 @@ func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw jso
 	}
 	res, err := a.updateActionDossier(ctx, c.Owner, a.dossierActorOf(c), t.ID, *p.ExpectedRevision, p.Ops)
 	if err == nil {
-		return updateResultView(t.ID, res), nil
+		return a.updateResultWithLaneWarnings(ctx, t, p, res), nil
 	}
 	reasons := reasonsOf(err)
 	if !errors.Is(err, errNeedsConfirm) || len(reasons) == 0 {
-		return nil, err
+		return nil, dossierUpdateExample(err, p)
 	}
 	// 重放用的参数里把行动固定成编号（预览之后代号可能被改）。
 	willLock, lockErr := a.finalizeTargets(ctx, c.Owner, t.ID, p.Ops)
@@ -706,6 +721,7 @@ func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw jso
 type putDocArgs struct {
 	dossierTarget
 	Path             string  `json:"path"`
+	MachineID        string  `json:"machineId"`
 	Kind             string  `json:"kind"`
 	Content          *string `json:"content"`
 	LocalPath        string  `json:"localPath"`
@@ -793,7 +809,14 @@ func (a *App) writeMCPActionDoc(ctx context.Context, c agentCredential, taskID s
 	if !validDocKind(kind) {
 		return nil, errInvalidArguments
 	}
-	doc, rev, err := a.putActionDoc(ctx, c.Owner, actor, taskID, args.Path, kind, content, args.ExpectedRevision, args.ExpectedVersion)
+	attribution, err := a.putDocAttribution(c, taskID, args)
+	if err != nil {
+		if args.UploadID != "" && !actor.Confirmed {
+			a.dropDocUpload(c.Owner, args.UploadID)
+		}
+		return nil, err
+	}
+	doc, rev, err := a.putActionDoc(ctx, c.Owner, actor, taskID, args.Path, kind, content, args.ExpectedRevision, &attribution, args.ExpectedVersion)
 	if err != nil {
 		if args.UploadID != "" && !actor.Confirmed && !errors.Is(err, errNeedsConfirm) {
 			a.dropDocUpload(c.Owner, args.UploadID)
@@ -813,7 +836,17 @@ func (a *App) writeMCPActionDoc(ctx context.Context, c agentCredential, taskID s
 		return nil, err
 	}
 	out := map[string]any{"status": "written", "actionId": taskID, "doc": viewActionFile(doc), "dossierRevision": rev, "dossier": usage}
-	var warnings []string
+	warnings := append([]string(nil), doc.Warnings...)
+	if len(doc.Warnings) > 0 {
+		machine, err := a.docMachine(ctx, c, doc)
+		if err != nil {
+			return nil, err
+		}
+		if machine != nil {
+			out["pathMachine"] = machine
+			out["pathWarning"] = agenttext.T(a.agentLocaleOf(callerSessionOf(c)), "dossier.local_path.warning", agenttext.P{"id": machine.ID, "name": machine.Name})
+		}
+	}
 	if usage.State == "near" || usage.State == "full" {
 		warnings = append(warnings, "dossier_near_full")
 	}
@@ -887,7 +920,11 @@ func (a *App) executeDossierChangeApproval(ctx context.Context, d AgentDecision,
 		if kind == "" {
 			kind = docKindOf(frozen.Doc.Path)
 		}
-		_, _, err = a.putActionDoc(ctx, d.Owner, actor, task.ID, frozen.Doc.Path, kind, content, frozen.Doc.ExpectedRevision, frozen.Doc.ExpectedVersion)
+		attribution, attributionErr := a.putDocAttribution(caller, task.ID, *frozen.Doc)
+		if attributionErr != nil {
+			return approvalFailure(attributionErr)
+		}
+		_, _, err = a.putActionDoc(ctx, d.Owner, actor, task.ID, frozen.Doc.Path, kind, content, frozen.Doc.ExpectedRevision, &attribution, frozen.Doc.ExpectedVersion)
 	case frozen.Binding != nil:
 		_, _, err = a.changeActionBindingWithCriteria(ctx, d.Owner, actor, task.ID, frozen.Revision, *frozen.Binding, false, &frozen.Refs)
 	case frozen.Removal != nil:
