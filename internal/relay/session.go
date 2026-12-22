@@ -1489,6 +1489,10 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 			sess.RuntimeOptions.Tier = prev.RuntimeOptions.Tier
 		}
 	}
+	// 服务端重启后权限档只能从快照读回：本次启动带了档就以它为准（换档在这里生效），不沿用上一次的。
+	if ev.PermissionMode != "" {
+		sess.RuntimeOptions.Permission = ev.PermissionMode
+	}
 	// 创建时的来由由 relay 在发 session.start 前登记；daemon 回显的取值不改变来由。
 	if sel, ok := s.takeStartSelection(ev.SessionID); ok {
 		if sess.RuntimeOptions.Origin == "" {

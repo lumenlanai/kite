@@ -7,6 +7,13 @@
       "netTestLines": 120,
       "maxNetTestLines": 120,
       "reason": "在 TestOpsCallsRecordEveryOutcome 加子用例，经灵澜委托 MCP 入口验证创建、修改合并请求与留痕，保留合并和 Cloudflare 写入确认，并覆盖服务策略、对话身份及已连接服务的工具目录。"
+    },
+    "WATCH": {
+      "newFunctions": 1,
+      "maxNewFunctions": 2,
+      "netTestLines": 165,
+      "maxNetTestLines": 200,
+      "reason": "托管观察只按档位类别拦只读与计划档：relay 侧新增 1 个函数，作为 TestWatchReportsAreDataOnly 的子用例走真实工具入口（放行档直接受理并叫醒成员、只读与计划档与切档途中被拒、终端开关与容器模式仍拦、服务端重启后按快照档位判断与换档后快照更新）；daemon 侧在已有的 TestWatchRunnerOutcomes 里加逐次询问档执行、只读档拒绝"
     }
   }
 }
