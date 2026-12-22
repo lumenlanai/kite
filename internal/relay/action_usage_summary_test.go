@@ -948,7 +948,8 @@ func TestUsageReportChoosesOneCostSourcePerConversation(t *testing.T) {
 			seedTUISession(t, f.app, "m1", id, "opencode")
 			sessionMutationOK(f.app.sessions.SetTask(id, task, taskRoleMember))
 			r := f.report(t, "final", id, id, 1, 1)
-			r.Source, r.EstimatedUSD, r.Tokens, r.Messages = wire.UsageSourceOpenCodePlugin, new(5.0), wire.UsageTokens{Input: 2_000_000}, 3
+			r.At, r.Source, r.EstimatedUSD, r.Tokens, r.Messages = time.Now().UTC(), wire.UsageSourceOpenCodePlugin, new(5.0), wire.UsageTokens{Input: 2_000_000}, 3
+			r.FirstAt, r.LastAt = r.At, r.At
 			r.Models = []wire.UsageModelTotal{
 				{Model: "claude-opus-5-6", Tokens: oneMillion, CLIUSD: new(5.0), Calls: 1},
 				{Model: sample.model, Tokens: oneMillion, CLIUSD: sample.amount, Calls: 1},
@@ -983,7 +984,6 @@ func TestUsageReportChoosesOneCostSourcePerConversation(t *testing.T) {
 		}
 	}
 
-	// Check a table with unequal sibling prices so the selected version is observable.
 	table, err := usageprice.Load([]byte(`{"rows":[
 		{"vendor":"a","model":"example-5-9","input":9},
 		{"vendor":"a","model":"example-5-10","input":10},
