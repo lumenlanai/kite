@@ -415,6 +415,7 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 				t.Fatalf("copy example: %v", err)
 			}
 			_, err = call(sessiontools.SubmitForReview, map[string]any{"actionId": taskID, "laneKey": "J", "kind": "report", "title": "Review", "summary": "Summary"})
+			detail.Example = nil
 			if err == nil || json.Unmarshal(toolArgumentDetail(err), &detail) != nil || !strings.Contains(mcpErrorText(err), "payload.title") || !strings.Contains(mcpErrorText(err), "payload.note") {
 				t.Fatalf("top-level fields: %v", err)
 			}
