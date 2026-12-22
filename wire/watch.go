@@ -174,10 +174,9 @@ type WatchStart struct {
 	LogPath    string          `json:"logPath,omitempty"`
 	DeadlineAt int64           `json:"deadlineAt"`
 	NotAfter   int64           `json:"notAfter"`
-	// PermissionKind 恒为 WatchPermissionKindRemoteShell，只为兼容尚未带「按档位类别判断」的 daemon
-	// （v0.49.15、v0.51.0）：它们只在值为 allow_all 时再按自己的名单核档位，发别的值即可不更新照常执行。
-	// 只读与计划档由 relay 先拦下。现行 daemon 不读它。删除版本 v0.52.0，前提是最低支持的 daemon
-	// 已带本改动；届时连同 session_watches.permission_kind 列一起清理。
+	// compat: PermissionKind 恒为 WatchPermissionKindRemoteShell，只为尚未按档位类别判断的旧 daemon：
+	// 它们只在值为 allow_all 时再按自己的名单核档位，发别的值即可不更新照常执行。只读与计划档由 relay
+	// 先拦下，现行 daemon 不读它。删除版本与前提见过渡台账。
 	PermissionKind  string           `json:"permissionKind"`
 	WorkspacePolicy *WorkspacePolicy `json:"workspacePolicy,omitempty"`
 }
