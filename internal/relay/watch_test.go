@@ -819,10 +819,11 @@ func testWatchPermissionGate(t *testing.T) {
 		}
 		return info
 	}
-	r.app.registry.ApplyReportedAgents("M1", []AgentInfo{
+	agents := []AgentInfo{
 		caps("claude", "claude-code", map[string]string{"auto": wire.PermissionKindAuto, "manual": wire.PermissionKindAsk, "plan": wire.PermissionKindPlan}),
 		caps("codex", "codex", map[string]string{"auto": wire.PermissionKindAuto, "readOnly": wire.PermissionKindReadOnly}),
-	}, MachineScope{})
+	}
+	r.app.registry.ApplyReportedAgents("M1", agents, MachineScope{})
 	use := func(agent, vendor, mode string) {
 		r.app.sessions.mu.Lock()
 		defer r.app.sessions.mu.Unlock()
@@ -894,6 +895,73 @@ func testWatchPermissionGate(t *testing.T) {
 	r.app.registry.SetShellEnabled("M1", &enabled, true)
 	r.dc.containerMode = true
 	refused("容器模式", "shell_disabled")
+
+	// 服务端重启后内存里没有权限档：按随会话落库的实际档位判断。换档后的启动不带快照档位，快照也要跟着换。
+	repo := r.app.sessions.repo
+	for i, c := range []struct {
+		modes []string
+		want  string
+	}{{[]string{"plan"}, "watch_permission_blocked"}, {[]string{"auto"}, ""}, {[]string{"auto", "plan"}, "watch_permission_blocked"}, {[]string{"plan", "auto"}, ""}} {
+		sid := r.sid + "-restart-" + itoa(i)
+		t.Cleanup(func() {
+			_, _ = r.db.Exec("DELETE FROM session_watches WHERE session_id=?", sid)
+			_ = repo.DeleteSession(sid)
+		})
+		for n, mode := range c.modes {
+			ev := wire.SessionStarted{SessionID: sid, MachineID: "M1", Agent: "claude", Vendor: "claude-code", Workspace: "/home/u/work", TUI: true, StartedBy: watchRigOwner, PermissionMode: mode}
+			if n == 0 { // 电脑端只在首次启动时随快照上报档位，续接不报
+				ev.RuntimeOptions = &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: r.now, Permission: mode, PermissionSource: wire.RuntimePermissionMachine}
+			}
+			r.app.handleDaemonFrame("M1", mustFrame(t, wire.TypeSessionStarted, ev))
+			if got, ok := r.app.sessions.Get(sid); !ok || got.RuntimeOptions == nil || got.RuntimeOptions.Permission != mode {
+				t.Fatalf("%v 启动后快照里的档位应是 %s：%+v", c.modes, mode, got.RuntimeOptions)
+			}
+		}
+		restarted := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Repo: repo})
+		if err := restarted.sessions.Hydrate(); err != nil {
+			t.Fatal(err)
+		}
+		dc := seedOwnedMachine(restarted, watchRigOwner, "M1", "")
+		dc.watchCap, dc.watchShells = true, []string{"bash", "sh"}
+		restarted.registry.ApplyReportedAgents("M1", agents, MachineScope{})
+		restarted.watch, restarted.deliveries = newWatchService(restarted, r.db), newSessionDeliveryStore(r.db)
+		hello := wire.Hello{MachineID: "M1", HasRunningSessions: true, RunningSessions: []string{sid}}
+		if !restarted.reconcileDaemonSessions("M1", hello, restarted.helloStartingFor("M1", hello), false, 0) {
+			t.Fatal("电脑端重连对账失败")
+		}
+		restarted.sessions.mu.Lock()
+		got := restarted.sessions.sessions[sid]
+		mode := got.PermissionMode
+		if got.RunID == "" {
+			got.RunID = "run-restart" // 旧式启动事件没有运行号，受理要求有
+		}
+		restarted.sessions.mu.Unlock()
+		if mode != "" {
+			t.Fatalf("重启回填后内存里不该有权限档：%q", mode)
+		}
+		drain(dc)
+		_, err := restarted.agentToolCall(r.ctx, localSessionAgent(watchRigOwner, sid), sessiontools.StartWatch, json.RawMessage(`{"command":"make test"}`))
+		sent := 0
+		for _, f := range collectDaemonFrames(dc) {
+			if f.Type == wire.TypeWatchStart {
+				sent++
+			}
+		}
+		var stored int
+		if qerr := r.db.QueryRow(`SELECT COUNT(*) FROM session_watches WHERE session_id=?`, sid).Scan(&stored); qerr != nil {
+			t.Fatal(qerr)
+		}
+		got2, wantN := "", 1
+		if err != nil {
+			got2 = err.Error()
+		}
+		if c.want != "" {
+			wantN = 0
+		}
+		if got2 != c.want || sent != wantN || stored != wantN {
+			t.Fatalf("%v 重启后应得 %q：%v sent=%d stored=%d", c.modes, c.want, err, sent, stored)
+		}
+	}
 }
 
 // insertStepsFor 把观察补成两步（检查点帧要求步骤编号在步数之内），再重放检查点帧。

@@ -470,7 +470,12 @@ func (w *watchService) watchGate(sess Session, conn *wsConn, m Machine) error {
 // 取不到类别按放行处理，由 daemon 用自己的档位定义复核。
 func (a *App) watchPermissionError(sess Session) error {
 	agent := firstNonEmptyStr(sess.Agent, sess.Vendor)
-	modes := []string{sess.PermissionMode}
+	current := sess.PermissionMode
+	// PermissionMode 只在内存里，服务端重启后为空；快照里是随会话落库的实际档位。
+	if current == "" && sess.RuntimeOptions != nil {
+		current = sess.RuntimeOptions.Permission
+	}
+	modes := []string{current}
 	if switching := a.permissionSwitchView(sess.ID); switching != nil {
 		modes = append(modes, string(switching.From), string(switching.Mode))
 	}
