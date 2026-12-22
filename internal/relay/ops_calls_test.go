@@ -454,6 +454,119 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 }
 
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
+	t.Run("PRDIRECT", func(t *testing.T) {
+		requireMySQLDSN(t)
+		app, router, daemon := setupMCP(t)
+		const owner, sid = "user-alice", "s-mcp-fixture"
+		action, err := app.createActionDraft(t.Context(), owner, userActor, createDraftInput{Codename: "PR 操作", Brief: "记录 PR 操作", Goal: "# 目标\n记录 PR 操作"})
+		mcpCheck.NoError(t, err)
+		_, err = app.sessions.SetTask(sid, action.ID, taskRoleMain)
+		mcpCheck.NoError(t, err)
+		useTestWebAuthn(app, managementWebIdentity{})
+		app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.operate"}}
+		web := relaytestHTTP(router, "alice")
+		var attempts atomic.Int32
+		var tools atomic.Value
+		tools.Store([]string{"create_pull_request", "merge_pull_request"})
+		app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			var input struct{ Method string }
+			if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+				return nil, err
+			}
+			reply := httptest.NewRecorder()
+			var result any
+			switch input.Method {
+			case "initialize":
+				result = gin.H{"capabilities": gin.H{"tools": gin.H{}}, "protocolVersion": mcpProtocolVersion}
+			case "notifications/initialized":
+				reply.WriteHeader(http.StatusAccepted)
+				return reply.Result(), nil
+			case "tools/list":
+				var listed []gin.H
+				for _, name := range tools.Load().([]string) {
+					listed = append(listed, gin.H{"name": name, "inputSchema": gin.H{"type": "object"}})
+				}
+				result = gin.H{"tools": listed}
+			case "tools/call":
+				attempts.Add(1)
+				result = gin.H{"content": []gin.H{{"type": "text", "text": "PR changed"}}}
+			default:
+				return nil, fmt.Errorf("unexpected MCP method %q", input.Method)
+			}
+			mcpTestJSON(reply, gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
+			return reply.Result(), nil
+		})
+		added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "github", Scope: "user",
+			Fields: map[string]string{"token": "ops-pr-fixture"}, IdempotencyKey: "pr-github"})
+		mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+		var github wire.OpsConnection
+		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &github))
+		call := func(name string) wire.ActionToolResponse {
+			t.Helper()
+			return mcpTestCall(t, app, daemon, sid, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "github__" + name, Arguments: json.RawMessage(`{}`)})
+		}
+		mcpCheck.Equal(t, "mcp_tool_not_found", call("update_pull_request").ErrorCode)
+		tools.Store([]string{"create_pull_request", "update_pull_request", "merge_pull_request"})
+		svc, err := app.mcp.store.getService(t.Context(), github.ServiceID)
+		mcpCheck.NoError(t, err)
+		app.refreshOpsOfficialCatalog(t.Context(), svc, owner)
+		stored, err := app.mcp.store.listTools(t.Context(), svc.ID)
+		mcpCheck.NoError(t, err)
+		for i, name := range []string{"create_pull_request", "update_pull_request"} {
+			row := slices.IndexFunc(stored, func(row mcpCatalogTool) bool { return row.Name == name })
+			mcpCheck.True(t, row >= 0, name)
+			mcpCheck.Equal(t, "", stored[row].Risk, name)
+			reply := call(name)
+			mcpCheck.NotContains(t, string(reply.Data), "needs_confirmation")
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+			mcpCheck.Contains(t, string(reply.Data), "PR changed")
+			mcpCheck.Equal(t, int32(i+1), attempts.Load(), name)
+		}
+		history := web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+svc.ID+"&sessionId="+sid, nil)
+		var page wire.OpsCallsPage
+		mcpCheck.NoError(t, json.Unmarshal(history.Body.Bytes(), &page))
+		mcpCheck.Len(t, page.Calls, 2)
+		logs, err := app.dossier.ListLogTail(t.Context(), owner, action.ID, 50)
+		mcpCheck.NoError(t, err)
+		for _, row := range page.Calls {
+			mcpCheck.Equal(t, "write", row.Risk)
+			mcpCheck.True(t, slices.ContainsFunc(logs, func(entry ActionLogEntry) bool {
+				return entry.Kind == "ops_call" && strings.Contains(entry.Body, row.CallID)
+			}), row.CallID)
+		}
+		mcpCheck.Contains(t, string(call("merge_pull_request").Data), "needs_confirmation")
+		external := relaytestHTTP(router, "delegated-alice").Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": gin.H{"name": sessiontools.CallMCPTool, "arguments": gin.H{"name": "github__create_pull_request", "arguments": gin.H{}}}})
+		mcpCheck.Equal(t, http.StatusOK, external.Code, external.Body.String())
+		mcpCheck.Contains(t, external.Body.String(), "needs_confirmation")
+		const otherMachine = "m-pr-other"
+		other := seedOwnedMachine(app, owner, otherMachine, "")
+		app.handleActionToolRequest(otherMachine, mustFrame(t, wire.TypeActionToolRequest, wire.ActionToolRequest{ReqID: "pr-other", SessionID: sid,
+			Method: wire.MethodMCPServicesCall, Arguments: json.RawMessage(`{"name":"github__create_pull_request","arguments":{}}`)}))
+		var refused wire.ActionToolResponse
+		for _, frame := range collectDaemonFrames(other) {
+			if frame.Type == wire.TypeActionToolResponse {
+				mcpCheck.NoError(t, frame.Decode(&refused))
+			}
+		}
+		mcpCheck.Equal(t, "session_identity_denied", refused.ErrorCode)
+		for _, mode := range []string{"ask", "off"} {
+			policy := defaultOpsPolicy()
+			policy.Write = mode
+			saved := web.Request(http.MethodPatch, "/v1/ops/connections/"+svc.ID+"/policy", gin.H{"policy": policy, "idempotencyKey": "pr-" + mode})
+			mcpCheck.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+			for _, name := range []string{"create_pull_request", "update_pull_request"} {
+				if reply := call(name); mode == "ask" {
+					mcpCheck.Contains(t, string(reply.Data), "needs_confirmation")
+				} else {
+					mcpCheck.Equal(t, "ops_not_allowed", reply.ErrorCode, name)
+				}
+			}
+		}
+		app.sessions.Done(sid, "fixture")
+		mcpCheck.Equal(t, "session_identity_denied", call("create_pull_request").ErrorCode)
+		mcpCheck.Equal(t, int32(2), attempts.Load())
+	})
 	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-vault-fixture"}}
 	app, router, daemon := setupMCP(t, vault)
 	const fixtureToken = "ops-record-fixture"

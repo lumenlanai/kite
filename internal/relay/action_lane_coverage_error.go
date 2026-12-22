@@ -29,7 +29,22 @@ type laneCoverageError struct {
 	Remaining       int                   `json:"remaining"`
 	Examples        map[string]LaneCover  `json:"examples,omitempty"`
 	Candidates      *laneCoverCandidates  `json:"candidates,omitempty"`
+	BoundProjects   []laneBoundProject    `json:"boundProjects"`
+	UpsertExample   map[string]any        `json:"upsertExample,omitempty"`
 	BindExample     map[string]any        `json:"bindExample,omitempty"`
+}
+
+type laneBoundProject struct {
+	ProjectID    string   `json:"projectId"`
+	MilestoneIDs []string `json:"milestoneIds"`
+}
+
+func laneBoundProjects(binding ActionBinding) []laneBoundProject {
+	out := make([]laneBoundProject, 0, len(binding.Projects))
+	for _, project := range binding.Projects {
+		out = append(out, laneBoundProject{project.RobinProjectID, project.MilestoneIDs})
+	}
+	return out
 }
 
 type laneCoverCandidates struct {
@@ -42,8 +57,12 @@ func (e *laneCoverageError) Error() string { return e.Code }
 func (e *laneCoverageError) hint() string {
 	var hint strings.Builder
 	for _, p := range e.Problems {
+		got := p.Got
+		if got == nil {
+			got = agenttext.T(agenttext.ZH, "lane.coverage.unspecified", nil)
+		}
 		reason := agenttext.T(agenttext.ZH, "lane.coverage."+p.Issue, agenttext.P{
-			"got": p.Got, "projectId": p.ProjectID, "milestoneId": p.MilestoneID,
+			"got": got, "projectId": p.ProjectID, "milestoneId": p.MilestoneID,
 		})
 		if p.Index != nil {
 			fmt.Fprintln(&hint, agenttext.T(agenttext.ZH, "lane.coverage.line", agenttext.P{"index": *p.Index + 1, "kind": p.Kind, "reason": reason}))
@@ -55,6 +74,10 @@ func (e *laneCoverageError) hint() string {
 		examples, _ := json.Marshal(e.Examples)
 		fmt.Fprintln(&hint, agenttext.T(agenttext.ZH, "lane.coverage.examples", agenttext.P{"examples": string(examples)}))
 	}
+	if e.Code == "lane_coverage_out_of_scope" {
+		bound, _ := json.Marshal(e.BoundProjects)
+		fmt.Fprintln(&hint, agenttext.T(agenttext.ZH, "lane.coverage.bound", agenttext.P{"bindings": string(bound)}))
+	}
 	if e.BindExample != nil {
 		fmt.Fprintln(&hint, agenttext.T(agenttext.ZH, "lane.coverage.bind", agenttext.P{"rev": e.DossierRevision}))
 	}
@@ -62,7 +85,7 @@ func (e *laneCoverageError) hint() string {
 }
 
 func (a *App) laneCoverageReceipt(ctx context.Context, t AgentTask, lane, code string, b ActionBinding, problems []laneCoverageProblem) *laneCoverageError {
-	e := &laneCoverageError{Code: code, LaneKey: lane, DossierRevision: t.DossierRev, Problems: problems}
+	e := &laneCoverageError{Code: code, LaneKey: lane, DossierRevision: t.DossierRev, Problems: problems, BoundProjects: laneBoundProjects(b)}
 	var missing []ActionCriterionRef
 	for _, p := range problems {
 		if p.Issue == "robin_project_not_bound" || p.Issue == "robin_milestone_not_bound" {
@@ -123,6 +146,14 @@ func (a *App) laneCoverageReceipt(ctx context.Context, t AgentTask, lane, code s
 			robin(p)
 			local()
 			support()
+		}
+	}
+	for _, kind := range []string{"robin_criterion", "local_criterion", "support"} {
+		if cover, ok := e.Examples[kind]; ok {
+			e.UpsertExample = map[string]any{"actionId": t.ID, "expectedRevision": t.DossierRev, "ops": []any{map[string]any{
+				"op": "upsert_lane", "lane": map[string]any{"laneKey": lane, "covers": []LaneCover{cover}},
+			}}}
+			break
 		}
 	}
 	return e
@@ -188,7 +219,7 @@ func scopeCoverageReceipt(t AgentTask, b ActionBinding, r ActionCriterionRef, ki
 		}
 	}
 	return &laneCoverageError{
-		Code: "lane_coverage_out_of_scope", DossierRevision: t.DossierRev,
+		Code: "lane_coverage_out_of_scope", DossierRevision: t.DossierRev, BoundProjects: laneBoundProjects(b),
 		Problems:    []laneCoverageProblem{{Kind: kind, Field: field, Issue: issue, Got: got, ProjectID: r.ProjectID, MilestoneID: r.MilestoneID}},
 		BindExample: laneCoverageBindExample(t, b, []ActionCriterionRef{r}),
 	}
