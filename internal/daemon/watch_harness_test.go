@@ -32,7 +32,8 @@ func newWatchHarness(t *testing.T) *watchHarness {
 	h.link = &RelayLink{cfg: &Config{AllowShell: true, MachineID: "m1"}, log: zap.NewNop(), ctx: context.Background(), remote: newRemoteInitiator()}
 	h.link.sup = &ProcSupervisor{sessMeta: map[string]sessionMeta{
 		"s1": {lifecycleRunID: "run1", workspace: h.dir, vendor: "claude-code", permissionMode: "bypassPermissions"},
-		"s2": {lifecycleRunID: "run2", workspace: h.dir, vendor: "claude-code", permissionMode: "auto"},
+		"s2": {lifecycleRunID: "run2", workspace: h.dir, vendor: "codex", permissionMode: "readOnly"},
+		"s3": {lifecycleRunID: "run3", workspace: h.dir, vendor: "claude-code", permissionMode: "manual"},
 	}}
 	h.link.watches().sendFn = func(f wire.Frame) bool {
 		if h.offline.Load() {
@@ -57,11 +58,11 @@ func (h *watchHarness) send(typ wire.Type, payload any) {
 	h.link.dispatch(f)
 }
 
-// start 下发一条观察；mut 可改掉默认参数（默认：s1、5 秒截止、全放行档）。
+// start 下发一条观察；mut 可改掉默认参数（默认：s1、5 秒截止）。
 func (h *watchHarness) start(name string, mut func(*wire.WatchStart)) string {
 	now := time.Now()
 	st := wire.WatchStart{WatchID: watchTestID(name), SessionID: "s1", RunID: "run1", Shell: "auto", DeadlineAt: now.Add(5 * time.Second).UnixMilli(),
-		NotAfter: now.Add(time.Minute).UnixMilli(), PermissionKind: wire.WatchPermissionKindAllowAll, WorkspacePolicy: &wire.WorkspacePolicy{}}
+		NotAfter: now.Add(time.Minute).UnixMilli(), PermissionKind: wire.WatchPermissionKindRemoteShell, WorkspacePolicy: &wire.WorkspacePolicy{}}
 	if mut != nil {
 		mut(&st)
 	}

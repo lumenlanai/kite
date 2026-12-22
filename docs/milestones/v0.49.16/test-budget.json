@@ -7,6 +7,13 @@
       "netTestLines": 287,
       "maxNetTestLines": 350,
       "reason": "复用交审和派出用例，新加档案 MCP 用例覆盖内存与 MySQL 两种存储下的逐版本路径归属、跨账号与密钥拒绝，以及照抄参数回执。"
+    },
+    "WATCH": {
+      "newFunctions": 1,
+      "maxNewFunctions": 2,
+      "netTestLines": 165,
+      "maxNetTestLines": 200,
+      "reason": "托管观察只按档位类别拦只读与计划档：relay 侧新增 1 个函数，作为 TestWatchReportsAreDataOnly 的子用例走真实工具入口（放行档直接受理并叫醒成员、只读与计划档与切档途中被拒、终端开关与容器模式仍拦、服务端重启后按快照档位判断与换档后快照更新）；daemon 侧在已有的 TestWatchRunnerOutcomes 里加逐次询问档执行、只读档拒绝"
     }
   }
 }
