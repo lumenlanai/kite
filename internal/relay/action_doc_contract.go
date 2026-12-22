@@ -62,3 +62,12 @@ func actionDocContract(path, kind string, content []byte) ([]string, error) {
 	}
 	return nil, nil
 }
+
+func hasUnqualifiedDocPaths(content []byte) bool {
+	for _, loc := range localActionPath.FindAllSubmatchIndex(content, -1) {
+		if !qualifiedActionPath.Match(content[:loc[2]]) {
+			return true
+		}
+	}
+	return false
+}

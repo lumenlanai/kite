@@ -43,19 +43,30 @@ type Problem struct {
 }
 
 type ArgError struct {
-	Code      string    `json:"error"`
-	Tool      string    `json:"tool"`
-	Problems  []Problem `json:"problems"`
-	Example   any       `json:"example"`
-	Remaining int       `json:"remaining,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	Guidance  string    `json:"guidance,omitempty"`
+	ExampleTool string    `json:"exampleTool,omitempty"`
+	Code        string    `json:"error"`
+	Tool        string    `json:"tool"`
+	Problems    []Problem `json:"problems"`
+	Example     any       `json:"example"`
+	Remaining   int       `json:"remaining,omitempty"`
+	Reason      string    `json:"reason,omitempty"`
+	Guidance    string    `json:"guidance,omitempty"`
 }
 
 func (e *ArgError) Error() string { return e.Code }
 func (e *ArgError) Message() string {
 	if e.Code != "invalid_arguments" {
-		return e.Code + "：" + e.Reason
+		var parts []string
+		for _, part := range []string{e.Reason, e.Guidance} {
+			if part != "" {
+				parts = append(parts, part)
+			}
+		}
+		if e.Example != nil {
+			example, _ := json.Marshal(e.Example)
+			parts = append(parts, string(example))
+		}
+		return e.Code + "：" + strings.Join(parts, " ")
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "invalid_arguments：%s 的参数有 %d 处不对：", e.Tool, len(e.Problems)+e.Remaining)
@@ -98,6 +109,7 @@ func NewError(tool Tool, problems ...Problem) *ArgError {
 func newError(tool Tool, args map[string]any, problems ...Problem) *ArgError {
 	e := &ArgError{Code: "invalid_arguments", Tool: tool.Name, Problems: problems, Example: Example(tool)}
 	e.Guidance, _ = tool.InputSchema["x-guidance"].(string)
+	applyToolExample(e, args)
 	if token, ok := args["confirmationToken"].(string); ok && token != "" {
 		for _, problem := range problems {
 			if problem.Issue == "one_of" {

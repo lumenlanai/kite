@@ -17,6 +17,25 @@ func (s *mysqlActionDossierStore) GetActionRecord(ctx context.Context, owner, ta
 	return r, err == nil, err
 }
 
+// docPathMachineTx reads which computer a document version's local paths were
+// explicitly attributed to; empty means the writer's own computer.
+func docPathMachineTx(ctx context.Context, tx *sql.Tx, owner, taskID, id string) (string, error) {
+	row, err := scanWorkRecord(tx.QueryRowContext(ctx, `SELECT `+actionWorkRecordColumns+` FROM agent_task_work_records WHERE owner=? AND task_id=? AND kind=? AND id=?`, owner, taskID, docPathMachineKind, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return readDocPathMachineRecord(row), err
+}
+
+// saveDocPathMachineTx commits with the document version it describes.
+func saveDocPathMachineTx(ctx context.Context, tx *sql.Tx, r *ActionWorkRecord) error {
+	if r == nil {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO agent_task_work_records (`+actionWorkRecordColumns+`) VALUES (?,?,?,?,?,?,?,?)`, r.Owner, r.TaskID, r.Kind, r.ID, r.Version, string(r.Data), r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	return err
+}
+
 func scanWorkRecord(row rowScanner) (ActionWorkRecord, error) {
 	var r ActionWorkRecord
 	err := row.Scan(&r.Owner, &r.TaskID, &r.Kind, &r.ID, &r.Version, &r.Data, &r.CreatedAt, &r.UpdatedAt)

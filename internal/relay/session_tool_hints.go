@@ -41,6 +41,17 @@ func mcpErrorText(err error) string {
 	if errors.As(err, &stored) {
 		return stored.text
 	}
+	var missingDoc actionDocMissing
+	if errors.As(err, &missingDoc) {
+		if len(missingDoc.Suggestions) != 0 {
+			return err.Error() + "：" + agenttext.T(agenttext.ZH, "dossier.doc.suggestions", agenttext.P{"paths": strings.Join(missingDoc.Suggestions, ", ")})
+		}
+		return err.Error() + "：" + agenttext.T(agenttext.ZH, "dossier.doc.list_files", nil)
+	}
+	var ahead dossierRevisionAhead
+	if errors.As(err, &ahead) {
+		return err.Error() + "：" + agenttext.T(agenttext.ZH, "dossier.revision.ahead", agenttext.P{"revision": ahead.Revision})
+	}
 	var objects *dossierConflictError
 	if errors.As(err, &objects) {
 		return "conflict：" + objects.hint()

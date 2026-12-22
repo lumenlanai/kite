@@ -2,6 +2,7 @@ package argcheck
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -60,7 +61,7 @@ func TestKeyDerivesAfterNormalizationAndValidation(t *testing.T) {
 	tool.InputSchema["x-idempotency"] = "explicit"
 	tool.InputSchema["x-idempotencyReason"] = "charge requires an explicit retry key"
 	_, _, err := Check(tool, facts, json.RawMessage(`{"n":1}`))
-	if err == nil || err.Code != "idempotency_key_required" || err.Reason == "" || len(hashes) != 2 {
+	if err == nil || err.Code != "idempotency_key_required" || err.Reason == "" || !strings.Contains(err.Message(), err.Reason) || len(hashes) != 2 {
 		t.Fatal(err)
 	}
 }
