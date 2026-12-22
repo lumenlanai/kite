@@ -307,32 +307,41 @@ func renderActionDigest(t AgentTask, p actionDigestState, cursor string, maxByte
 }
 
 func (a *App) actionDigestFor(ctx context.Context, c agentCredential, t AgentTask, cursor string, maxBytes int) (actionDigest, error) {
+	// Like the resume pack, the caller has already resolved an account-owned
+	// action. Current lane membership only scopes the digest and its review.
+	sid := callerSessionOf(c)
 	lane := ""
-	if sid := callerSessionOf(c); sid != "" && sid != t.MainSessionID {
-		s, ok := a.sessions.Get(sid)
-		if !ok || s.TaskID != t.ID || s.TaskLane == "" {
-			return actionDigest{}, errActionNotWritable
+	if sid != "" && sid != t.MainSessionID {
+		if s, ok := a.sessions.Get(sid); ok && s.TaskID == t.ID && s.TaskLane != "" && taskRoleOf(t, s) == taskRoleMember {
+			lane = s.TaskLane
 		}
-		lane = s.TaskLane
 	}
 	p, err := a.projectActionDigest(ctx, t, lane)
 	if err != nil {
 		return actionDigest{}, err
 	}
-	d := renderActionDigest(t, p, cursor, maxBytes)
-	d.PendingSubmissions = &p.PendingSubmissions
 	if lane != "" {
+		// Recheck the current roster after reading the projection, as a
+		// replacement may have taken over while the digest was being built.
 		current, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, lane)
 		if err != nil {
 			return actionDigest{}, err
 		}
-		if !found || current.SessionID != callerSessionOf(c) {
-			return actionDigest{}, errActionNotWritable
+		if !found || current.SessionID != sid {
+			lane = ""
+			p, err = a.projectActionDigestWithBinding(ctx, t, lane, p.Binding)
+			if err != nil {
+				return actionDigest{}, err
+			}
 		}
+	}
+	d := renderActionDigest(t, p, cursor, maxBytes)
+	d.PendingSubmissions = &p.PendingSubmissions
+	if lane != "" {
 		var latest time.Time
 		for _, row := range p.Submissions {
 			var sub actionSubmission
-			if json.Unmarshal(row.Data, &sub) != nil || sub.TargetSession != callerSessionOf(c) || sub.HostSession == "" || row.UpdatedAt.Before(latest) {
+			if json.Unmarshal(row.Data, &sub) != nil || sub.TargetSession != sid || sub.HostSession == "" || row.UpdatedAt.Before(latest) {
 				continue
 			}
 			verdict := "pass"

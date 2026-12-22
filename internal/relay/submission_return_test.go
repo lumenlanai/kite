@@ -433,6 +433,54 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 			if sends != want {
 				t.Fatalf("通过附言发送 %d 次，预期 %d", sends, want)
 			}
+			if want == 0 {
+				return
+			}
+			args, _ := json.Marshal(map[string]string{"actionId": taskID})
+			read := func(owner, sid string) actionDigest {
+				t.Helper()
+				out, err := a.agentToolCall(ctx, localSessionAgent(owner, sid), sessiontools.GetActionDigest, args)
+				if err != nil {
+					t.Fatalf("%s cannot read digest: %v", sid, err)
+				}
+				return out.(actionDigest)
+			}
+			if digest := read("userA", "sMember"); digest.LatestReview == nil || digest.LatestReview.Note != note {
+				t.Fatalf("current member lost the review: %+v", digest)
+			}
+			if _, err := a.dossier.UpsertLane(ctx, ActionLane{Owner: "userA", TaskID: taskID, LaneKey: "K", Title: "会话整体摘要标记", Status: laneStatusPlanned, UpdatedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			seedTUISession(t, a, "m1", "sNewHost", "claude-code")
+			task, changed, err := a.tasks.TransitionTask(ctx, "userA", taskID, TaskTransition{From: []string{actionStateActive}, To: actionStateActive, ExpectedMain: ptrStr("sLead"), NextMain: ptrStr("sNewHost"), At: time.Now()})
+			if err != nil || !changed {
+				t.Fatal(changed, err)
+			}
+			a.cacheTask(task)
+			sessionMutationOK(a.sessions.SetTask("sNewHost", taskID, taskRoleMain))
+			lane, found, err := a.dossier.GetLane(ctx, "userA", taskID, "J")
+			if err != nil || !found {
+				t.Fatal(found, err)
+			}
+			lane.SessionID = "sNewMember"
+			if _, err := a.dossier.UpsertLane(ctx, lane); err != nil {
+				t.Fatal(err)
+			}
+			seedTUISession(t, a, "m1", "sUnrelated", "claude-code")
+			for _, sid := range []string{"sLead", "sMember", "sUnrelated", "sNewHost"} {
+				if _, err := a.agentToolCall(ctx, localSessionAgent("userA", sid), sessiontools.GetActionResumePack, args); err != nil {
+					t.Fatalf("%s cannot read resume pack: %v", sid, err)
+				}
+				digest := read("userA", sid)
+				if digest.LatestReview != nil || strings.Contains(digest.Text, note) || !strings.Contains(digest.Text, "会话整体摘要标记") {
+					t.Fatalf("%s received the wrong digest: %+v", sid, digest)
+				}
+			}
+			for _, name := range []string{sessiontools.GetActionResumePack, sessiontools.GetActionDigest} {
+				if _, err := a.agentToolCall(ctx, localSessionAgent("other", "sOther"), name, args); err == nil || err.Error() != "action_not_found" {
+					t.Fatalf("%s exposed an action from another account: %v", name, err)
+				}
+			}
 		})
 	}
 }
