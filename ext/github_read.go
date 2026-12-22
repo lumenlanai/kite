@@ -53,6 +53,8 @@ func (c *GitHubReadClient) Get(ctx context.Context, path string, out any) error 
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return ErrGitHubNotFound
+	case gitHubReadRefused(resp):
+		return ErrGitHubReadRefused
 	case resp.StatusCode != http.StatusOK:
 		return ErrGitHubReadUnavailable
 	}
@@ -60,6 +62,18 @@ func (c *GitHubReadClient) Get(ctx context.Context, path string, out any) error 
 		return ErrGitHubReadUnavailable
 	}
 	return nil
+}
+
+// gitHubReadRefused reports a definite answer about the repository itself: moved,
+// forbidden or blocked. Rate limits also use 403 and stay a temporary failure.
+func gitHubReadRefused(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusUnavailableForLegalReasons:
+		return true
+	case http.StatusForbidden:
+		return resp.Header.Get("X-RateLimit-Remaining") != "0" && resp.Header.Get("Retry-After") == ""
+	}
+	return false
 }
 
 func (c *GitHubReadClient) BaseURL() string { return c.base }

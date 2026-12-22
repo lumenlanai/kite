@@ -671,6 +671,17 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 				case "/repos/acme/unknown":
 					_, _ = fmt.Fprint(w, `{"full_name":"acme/unknown","private":false}`)
 					return
+				case "/repos/acme/moved":
+					w.Header().Set("Location", "/repositories/42")
+					w.WriteHeader(http.StatusMovedPermanently)
+					return
+				case "/repos/acme/forbidden":
+					w.WriteHeader(http.StatusForbidden)
+					return
+				case "/repos/acme/limited":
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.WriteHeader(http.StatusForbidden)
+					return
 				case "/repos/acme/slow":
 					<-r.Context().Done()
 					return
@@ -815,13 +826,13 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 				t.Fatalf("explicit clear kept observer: %v %v", ok, err)
 			}
 			var deniedText string
-			for _, repository := range []string{"acme/private", "acme/missing", "acme/unknown", "acme/slow", "acme/busy"} {
+			for _, repository := range []string{"acme/private", "acme/missing", "acme/unknown", "acme/moved", "acme/forbidden", "acme/slow", "acme/busy", "acme/limited"} {
 				err := submit(map[string]any{"laneKey": "J", "git": map[string]any{"repo": repository, "branch": "feat/private"}})
 				message := mcpErrorText(err)
 				if err == nil || err.Error() != "lane_repo_unreadable" || !strings.Contains(message, repository) {
 					t.Fatalf("register %q: %s", repository, message)
 				}
-				if repository == "acme/slow" || repository == "acme/busy" {
+				if repository == "acme/slow" || repository == "acme/busy" || repository == "acme/limited" {
 					if !strings.Contains(message, "稍后重试") {
 						t.Fatalf("temporary failure did not ask for retry: %s", message)
 					}

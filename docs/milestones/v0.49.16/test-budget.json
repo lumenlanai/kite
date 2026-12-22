@@ -4,7 +4,7 @@
     "LANEGIT": {
       "newFunctions": 0,
       "maxNewFunctions": 2,
-      "netTestLines": 157,
+      "netTestLines": 168,
       "maxNetTestLines": 220,
       "reason": "C2 在既有登记 MCP 用例中覆盖公开仓观察、续接与复盘、私有仓隔离及 GitHub 暂时不可用；C4 在既有评审用例中覆盖换主持后读摘要、成员换人及跨账号拒绝。"
     }

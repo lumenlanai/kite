@@ -58,7 +58,9 @@ func (gh *gitHubReadClient) repositoryIsPublic(ctx context.Context, repo string)
 		Visibility string `json:"visibility"`
 	}
 	err := gh.Get(ctx, "/repos/"+repo, &raw)
-	if err != nil && !errors.Is(err, errGitHubNotFound) {
+	// A moved or forbidden answer would reveal that a private repository exists,
+	// so it is denied exactly like a missing one.
+	if err != nil && !errors.Is(err, errGitHubNotFound) && !errors.Is(err, ext.ErrGitHubReadRefused) {
 		return false, err
 	}
 	public := err == nil && raw.Visibility == "public"
