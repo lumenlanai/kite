@@ -110,6 +110,9 @@ func (a *App) opsCurrentToolRisk(svc mcpService, tool mcpCatalogTool) mcpCatalog
 				tool.Risk, tool.ReadOnly = "delete", false
 			case definition.Risk == "write" && definition.ConfirmWrite:
 				tool.Risk, tool.ReadOnly, tool.WriteMode = "write", false, "ask"
+			case len(definition.InputSchema) == 0 && tool.Risk == "":
+				// Metadata-only entries classify upstream tools whose stored row has no risk.
+				tool.Risk, tool.ReadOnly = definition.Risk, definition.Risk == "read"
 			}
 		}
 	}

@@ -527,10 +527,10 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 			if want == 0 {
 				return
 			}
-			args, _ := json.Marshal(map[string]string{"actionId": taskID})
+			readArgs, _ := json.Marshal(map[string]string{"actionId": taskID})
 			read := func(owner, sid string) actionDigest {
 				t.Helper()
-				out, err := a.agentToolCall(ctx, localSessionAgent(owner, sid), sessiontools.GetActionDigest, args)
+				out, err := a.agentToolCall(ctx, localSessionAgent(owner, sid), sessiontools.GetActionDigest, readArgs)
 				if err != nil {
 					t.Fatalf("%s cannot read digest: %v", sid, err)
 				}
@@ -559,7 +559,7 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 			}
 			seedTUISession(t, a, "m1", "sUnrelated", "claude-code")
 			for _, sid := range []string{"sLead", "sMember", "sUnrelated", "sNewHost"} {
-				if _, err := a.agentToolCall(ctx, localSessionAgent("userA", sid), sessiontools.GetActionResumePack, args); err != nil {
+				if _, err := a.agentToolCall(ctx, localSessionAgent("userA", sid), sessiontools.GetActionResumePack, readArgs); err != nil {
 					t.Fatalf("%s cannot read resume pack: %v", sid, err)
 				}
 				digest := read("userA", sid)
@@ -568,7 +568,7 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 				}
 			}
 			for _, name := range []string{sessiontools.GetActionResumePack, sessiontools.GetActionDigest} {
-				if _, err := a.agentToolCall(ctx, localSessionAgent("other", "sOther"), name, args); err == nil || err.Error() != "action_not_found" {
+				if _, err := a.agentToolCall(ctx, localSessionAgent("other", "sOther"), name, readArgs); err == nil || err.Error() != "action_not_found" {
 					t.Fatalf("%s exposed an action from another account: %v", name, err)
 				}
 			}

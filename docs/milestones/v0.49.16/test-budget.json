@@ -1,6 +1,13 @@
 {
   "baseline": "aac606255288360351344fbccd00a3b1a8e36f01",
   "lanes": {
+    "PRDIRECT": {
+      "newFunctions": 0,
+      "maxNewFunctions": 1,
+      "netTestLines": 113,
+      "maxNetTestLines": 120,
+      "reason": "在 TestOpsCallsRecordEveryOutcome 加子用例，由运行中的对话经电脑端请求创建、修改合并请求：直接执行并留痕，已连接服务的旧工具记录即时生效；合并、先问我与外部接入仍确认，关闭、换电脑与对话已结束时拒绝。"
+    },
     "TOOLS": {
       "newFunctions": 1,
       "maxNewFunctions": 3,

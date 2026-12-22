@@ -78,7 +78,7 @@
   "sshsrv.exec.exit": "[exit {code}]",
   "server.access.trust_host_key": "Trust",
   "mcp.conversation.tools_unavailable": "The tool list is temporarily unavailable. Please try again shortly.",
-  "mcp.service.tool.call": "Call a third-party MCP tool. When the tool is not in your list (newly permitted, or when connected from another app), look up its name and arguments with kite_list_ops_tools first.",
+  "mcp.service.tool.call": "Call a third-party MCP tool. When the tool is not in your list (newly permitted, or when connected from another app), look up its name and arguments with kite_list_ops_tools first. Creating or updating pull requests on the user's own GitHub connection from a Kite conversation follows the service's write setting; calls from other apps still need the user's confirmation.",
   "mcp.service.tool.list": "List your MCP services and tools. Pass scope and scopeId to see entries you can manage.",
   "mcp.skill.tool.list": "List your skills. Pass scope and scopeId to see entries you can manage.",
   "mcp.skill.tool.read": "Read the full skill and the current status of its tool references.",
