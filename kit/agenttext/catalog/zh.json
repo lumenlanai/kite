@@ -357,7 +357,7 @@
   "rules.source.action": "出处为本账号的行动，id 填行动编号。",
   "rules.tool.recurrence": "记录本次行动中已带上的守则再次发生，并附档案、PR、提交或决定的证据。",
   "rules.tool.list": "读账号的守则（协作习惯，每条一句话、带场景与出处，在用最多 {limit} 条）。写之前先读：同场景已有什么、有没有说法相近的。不带参数即读全账号；actionId/codename 只与 laneKey 一起用，查看某一路会带上的守则。scene 只看某个场景的；state 选 in_use（正在带给智能体的，默认）、gated（已由检查保证、不再带给智能体的）、retired（已退役或已并入）、all；includeDetail=true 才带补充说明；ruleId 点名取一条（不看场景与状态过滤，带补充说明与出处，写入回执里省掉的都在这里），没有这条回 rule_not_found。返回 rules（seq 编号、id、oneLine、scenes、sources、status、version、gate 等）、inUse 在用条数、limit 上限、revision（守则集版本，任何一条变化都会加一）。成员也能读。只读。",
-  "submission.tool.submit": "会话（工具里叫 action）：交审成员的调试页、截图、设计、PR或报告。成员只能交自己的报告与交付。新会话默认host_first：audience转host、状态routed_to_host，不通知用户。主持 pass 后评审结束，不会按受众自动转给用户；requestedAudience只作参考。direct由用户选择。kind=ruling 是协理递交待裁定：payload 另带 question / lanes（≥1）/ object / rulingOptions（2–4 项 {id?,label,detail?}；id 可省，省略时按顺序为 1、2、3…；options 留给普通交审的文字选项）/ recommend，一律直送主持。网页与续接包可查交审记录；重试复用幂等键，禁止把改道当成用户答复。 kind=report/design/screenshots 用 payload.path（本会话已有档案路径）、artifacts 或 question；kind=pr 的 path 必须是 GitHub PR 链接。debug_page 用 port 和安全的网页路径。最小报告示例 {\"actionId\":\"tk_example\",\"laneKey\":\"TOOLS\",\"kind\":\"report\",\"payload\":{\"path\":\"报告/TOOLS.md\"}}。",
+  "submission.tool.submit": "会话（工具里叫 action）：交审成员的调试页、截图、设计、PR或报告。成员只能交自己的报告与交付。新会话默认host_first：audience转host、状态routed_to_host，不通知用户。主持 pass 后评审结束，不会按受众自动转给用户；requestedAudience只作参考。direct由用户选择。kind=ruling 是协理递交待裁定：payload 另带 question / lanes（≥1）/ object / rulingOptions（2–4 项 {id?,label,detail?}；id 可省，省略时按顺序为 1、2、3…；options 留给普通交审的文字选项）/ recommend，一律直送主持。网页与续接包可查交审记录；重试复用幂等键，禁止把改道当成用户答复。 kind=report/design/screenshots 用 payload.path（本会话已有档案路径）、artifacts 或 question；kind=pr 的 path 必须是 GitHub PR 链接。debug_page 用 port 和安全的网页路径。最小报告示例 {\"actionId\":\"tk_example\",\"laneKey\":\"TOOLS\",\"kind\":\"report\",\"payload\":{\"path\":\"{reports}/TOOLS.md\"}}。",
   "submission.tool.decide": "submissionId 与 expectedVersion 从成员提醒或 kite_get_action_digest 的 pendingSubmissions 取。会话（工具里叫 action）：当前主持放行(pass)或打回(must_fix)交审。打回必须写理由，意见会自动发给成员；评审事实和状态同事务保存，成员推导为rework；pass只完成主持评审，状态为host_passed，不自动创建用户待看记录或决策卡。带expectedVersion和幂等键；写失败原样重试，不重复通知。host_passed重试不会转给用户；用户是否看过/答复必须另查用户记录。kind=ruling 放行时必须带 choice，填选项 id（字符串选项按顺序为 1、2、3…）或与选项文字完全相同的文字；不带或填错时回执列出全部可选项；裁定也可以 must_fix 退回。裁定原文自动回送提交者对话，同一 choice 重放幂等，换 choice 回 submission_already_decided。 通过时有非空附言，也按相同的送达方式和幂等编号回送成员；空附言不送。",
   "choice.intake_reopen.reopen": "重新分拣",
   "choice.intake_reopen.keep": "保持原判",
@@ -491,6 +491,8 @@
   "intake.merge_self": "不能并进自己，请改用 lane:<路>",
   "dossier.member_path": "成员只能写本路报告；你的路是 {lane}，请用 {prefix}/{lane}.md 或 {prefix}/{lane}/…。",
   "dossier.report_prefix": "报告",
+  "dossier.brief_prefix": "任务单",
+  "dossier.goal_path": "目标.md",
   "lane.dispatch_started": "路 {lane} 派出会话 {session}（{agent}）",
   "lane.kind_invalid": "可用类型：research / design / review / impl / ui / merge / release",
   "lane.kind.alias_impl": "实现",
@@ -1091,10 +1093,10 @@
   "lane.coverage.unspecified": "（未填写）",
   "lane.coverage.bound": "本会话已绑定的项目和里程碑：{bindings}",
   "lane.dispatch.misplaced": "先用 kite_update_action_dossier 执行示例中的 upsert_lane，再用 kite_dispatch_lane 派出。",
-  "tool.read_action_doc.desc": "读取会话档案。用 actionId（以 tk_ 开头）或 codename，加上 path。例如 {\"actionId\":\"tk_example\",\"path\":\"目标.md\"}。不填 version 读最新版；分段读时带回返回的 version 与 nextOffset。文本按字符计，二进制按字节计，最多返回 24 KiB 原始数据的 Base64。pathMachine 给出正文路径所属电脑的编号和名称。找不到路径时会给相近路径，或提示用 kite_list_action_files。",
+  "tool.read_action_doc.desc": "读取会话档案。用 actionId（以 tk_ 开头）或 codename，加上 path。例如 {\"actionId\":\"tk_example\",\"path\":\"{goal}\"}。不填 version 读最新版；分段读时带回返回的 version 与 nextOffset。文本按字符计，二进制按字节计，最多返回 24 KiB 原始数据的 Base64。pathMachine 给出正文路径所属电脑的编号和名称。找不到路径时会给相近路径，或提示用 kite_list_action_files。",
   "tool.dispatch_lane.order": "先用 kite_bind_action_project 绑定项目与里程碑，再用 kite_put_action_doc 写任务单。用 kite_update_action_dossier 的 upsert_lane 登记 title、brief、covers 和 carrier，然后用 kite_dispatch_lane 派出。登记后缺 covers 会提示补齐。",
   "tool.put_action_doc.kind": "通常省略，按档案路径推断。",
   "tool.put_action_doc.machine": "正文里的本机路径属于哪台电脑。不填就是写入者对话所在的电脑。",
   "tool.dispatch_lane.details": "会话（工具里叫 action）：按成员名单派出一个成员。派出可直接带承载；分拣新成员可直接在成员声明中带 agent/model/effort/machineId/workspace 或 tier。缺计划承载时自动使用 set_launch 的启动设定，返回 carrierDefaults；也没有默认则 lane_carrier_required 附最小正确示例。服务端校验后复用会话派活授权；缺授权转用户决策卡，同一 idempotencyKey 重试只派一次。",
-  "tool.dispatch_lane.example": "kite_bind_action_project {\"actionId\":\"tk_example\",\"expectedRevision\":2,\"binding\":{\"projects\":[{\"robinProjectId\":\"p_example\",\"milestoneIds\":[\"m_example\"]}]}}\nkite_put_action_doc {\"actionId\":\"tk_example\",\"path\":\"任务单/TOOLS.md\",\"content\":\"Task brief\"}\nkite_update_action_dossier {\"actionId\":\"tk_example\",\"expectedRevision\":4,\"ops\":[{\"op\":\"upsert_lane\",\"lane\":{\"laneKey\":\"TOOLS\",\"title\":\"Tool calls\",\"brief\":{\"path\":\"任务单/TOOLS.md\"},\"covers\":[{\"kind\":\"robin_criterion\",\"projectId\":\"p_example\",\"milestoneId\":\"m_example\",\"code\":\"C1\",\"evidenceStage\":\"merge\"}],\"carrier\":{\"planned\":{\"agent\":\"codex\",\"machineId\":\"m_example\",\"workspace\":\"~/worktree/kite\"}}}}]}\nkite_dispatch_lane {\"actionId\":\"tk_example\",\"laneKey\":\"TOOLS\",\"idempotencyKey\":\"dispatch-tools\"}"
+  "tool.dispatch_lane.example": "kite_bind_action_project {\"actionId\":\"tk_example\",\"expectedRevision\":2,\"binding\":{\"projects\":[{\"robinProjectId\":\"p_example\",\"milestoneIds\":[\"m_example\"]}]}}\nkite_put_action_doc {\"actionId\":\"tk_example\",\"path\":\"{briefs}/TOOLS.md\",\"content\":\"Task brief\"}\nkite_update_action_dossier {\"actionId\":\"tk_example\",\"expectedRevision\":4,\"ops\":[{\"op\":\"upsert_lane\",\"lane\":{\"laneKey\":\"TOOLS\",\"title\":\"Tool calls\",\"brief\":{\"path\":\"{briefs}/TOOLS.md\"},\"covers\":[{\"kind\":\"robin_criterion\",\"projectId\":\"p_example\",\"milestoneId\":\"m_example\",\"code\":\"C1\",\"evidenceStage\":\"merge\"}],\"carrier\":{\"planned\":{\"agent\":\"codex\",\"machineId\":\"m_example\",\"workspace\":\"~/worktree/kite\"}}}}]}\nkite_dispatch_lane {\"actionId\":\"tk_example\",\"laneKey\":\"TOOLS\",\"idempotencyKey\":\"dispatch-tools\"}"
 }

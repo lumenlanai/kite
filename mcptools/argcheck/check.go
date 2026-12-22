@@ -56,11 +56,17 @@ type ArgError struct {
 func (e *ArgError) Error() string { return e.Code }
 func (e *ArgError) Message() string {
 	if e.Code != "invalid_arguments" {
-		if e.Example == nil {
-			return e.Code + "：" + e.Reason
+		var parts []string
+		for _, part := range []string{e.Reason, e.Guidance} {
+			if part != "" {
+				parts = append(parts, part)
+			}
 		}
-		example, _ := json.Marshal(e.Example)
-		return fmt.Sprintf("%s：%s %s", e.Code, e.Guidance, example)
+		if e.Example != nil {
+			example, _ := json.Marshal(e.Example)
+			parts = append(parts, string(example))
+		}
+		return e.Code + "：" + strings.Join(parts, " ")
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "invalid_arguments：%s 的参数有 %d 处不对：", e.Tool, len(e.Problems)+e.Remaining)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -324,7 +325,12 @@ func (a *App) validateSubmissionPayload(kind string, p submissionPayload) error 
 	return scanDossierBytes(raw)
 }
 
-var githubSubmissionPR = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*/?$`)
+var githubSubmissionPR = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/[1-9][0-9]*/?$`)
+
+func isGitHubPRLink(link string) bool {
+	parts := githubSubmissionPR.FindStringSubmatch(link)
+	return parts != nil && !slices.Contains(parts[1:], ".") && !slices.Contains(parts[1:], "..")
+}
 
 func submissionArguments(p submitReviewArgs, code, field string) *argcheck.ArgError {
 	example := argcheck.SubmissionExample(p.Kind, p.LaneKey)
@@ -337,6 +343,9 @@ func submissionArguments(p submitReviewArgs, code, field string) *argcheck.ArgEr
 	if ids.ValidIdemKey(p.IdempotencyKey) {
 		example["idempotencyKey"] = p.IdempotencyKey
 	}
+	if p.MachineID != "" && scanDossierText(p.MachineID) == nil {
+		example["machineId"] = p.MachineID
+	}
 	return &argcheck.ArgError{Code: code, Tool: sessiontools.SubmitForReview,
 		Problems: []argcheck.Problem{{Path: field, Issue: "invalid"}}, Example: example,
 		Guidance: agenttext.T(agenttext.ZH, "submission.payload.fix", nil)}
@@ -348,7 +357,7 @@ func (a *App) submissionPathArtifact(ctx context.Context, t AgentTask, p submitR
 		return submissionArtifact{}, submissionArguments(p, "invalid_arguments", "payload.artifacts")
 	}
 	if p.Kind == "pr" {
-		if !githubSubmissionPR.MatchString(path) {
+		if !isGitHubPRLink(path) {
 			return submissionArtifact{}, submissionArguments(p, "invalid_arguments", "payload.path")
 		}
 		return submissionArtifact{Kind: "pr", Ref: path}, nil

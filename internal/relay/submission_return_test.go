@@ -431,15 +431,45 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 			if err := json.Unmarshal(report.(submitReceipt).Submission.Data, &reportSubmission); err != nil || len(reportSubmission.Payload.Artifacts) != 1 || reportSubmission.Payload.Artifacts[0] != (submissionArtifact{"doc", link}) {
 				t.Fatalf("path report: %+v, %v", reportSubmission, err)
 			}
+			_, english, _ := strings.Cut(agenttext.T(agenttext.EN, "submission.tool.submit", sessiontools.DossierPathParams()), "Minimal report: ")
+			english = strings.NewReplacer("tk_example", taskID, "TOOLS", "J").Replace(strings.TrimSuffix(english, "."))
+			var minimal map[string]any
+			if err := json.Unmarshal([]byte(english), &minimal); err != nil {
+				t.Fatalf("English example %q: %v", english, err)
+			}
+			if _, err = call(sessiontools.SubmitForReview, minimal); err != nil {
+				t.Fatalf("copy English example: %v", err)
+			}
+			_, err = call(sessiontools.SubmitForReview, map[string]any{"actionId": taskID, "kind": "ruling", "payload": map[string]any{}})
+			detail.Example = nil
+			if err == nil || json.Unmarshal(toolArgumentDetail(err), &detail) != nil || detail.Example["laneKey"] != "J" {
+				t.Fatalf("ruling without lane: %v", err)
+			}
+			if _, err = call(sessiontools.SubmitForReview, detail.Example); err != nil {
+				t.Fatalf("copy ruling example: %v", err)
+			}
+			remote := agentCredential{ID: "remote-debug", Owner: "userA", Scopes: agentScopes}
+			debugArgs, _ := json.Marshal(map[string]any{"actionId": taskID, "laneKey": "J", "kind": "debug_page", "machineId": "m1", "payload": map[string]any{"port": 3000, "path": "../bad"}, "idempotencyKey": "remote-debug"})
+			_, err = a.agentToolCall(ctx, remote, sessiontools.SubmitForReview, debugArgs)
+			detail.Example = nil
+			if err == nil || json.Unmarshal(toolArgumentDetail(err), &detail) != nil || detail.Example["machineId"] != "m1" {
+				t.Fatalf("remote debug page: %v", err)
+			}
+			debugArgs, _ = json.Marshal(detail.Example)
+			if _, err = a.agentToolCall(ctx, remote, sessiontools.SubmitForReview, debugArgs); err != nil {
+				t.Fatalf("copy debug page example: %v", err)
+			}
 			args["payload"] = map[string]any{"path": "报告/J-不存在.md"}
 			args["idempotencyKey"] = "missing-path"
 			if _, err = call(sessiontools.SubmitForReview, args); err == nil || err.Error() != "doc_not_found" {
 				t.Fatalf("missing path: %v", err)
 			}
 			args["kind"], args["idempotencyKey"] = "pr", "pass-note-submit"
-			args["payload"] = map[string]any{"path": "fix/example"}
-			if _, err = call(sessiontools.SubmitForReview, args); err == nil || err.Error() != "invalid_arguments" {
-				t.Fatalf("branch as PR: %v", err)
+			for _, bad := range []string{"fix/example", "https://github.com/lumenlanai/../pull/1", "https://github.com/./kite/pull/1"} {
+				args["payload"] = map[string]any{"path": bad}
+				if _, err = call(sessiontools.SubmitForReview, args); err == nil || err.Error() != "invalid_arguments" {
+					t.Fatalf("%s as PR: %v", bad, err)
+				}
 			}
 			const prLink = "https://github.com/lumenlanai/kite/pull/2194"
 			args["payload"] = map[string]any{"path": prLink}

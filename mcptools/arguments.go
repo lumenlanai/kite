@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/mcptools/argcheck"
 )
 
@@ -81,7 +82,7 @@ func ArgumentSchema(name string, input map[string]any) map[string]any {
 	case SubmitForReview:
 		s["x-example"] = argcheck.SubmissionExample("report", "TOOLS")
 	case ReadActionDoc:
-		s["x-example"] = map[string]any{"actionId": "tk_example", "path": "\u76ee\u6807.md"}
+		s["x-example"] = map[string]any{"actionId": "tk_example", "path": agenttext.T(agenttext.ZH, "dossier.goal_path", nil)}
 	case PutActionDoc:
 		s["x-transportProperties"] = map[string]any{"uploadId": map[string]any{"type": "string", "minLength": 1, "maxLength": 160}}
 		prop("content")["x-aliases"] = []string{"text"}

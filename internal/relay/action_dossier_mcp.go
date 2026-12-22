@@ -759,6 +759,9 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 		}
 		attribution, err := a.putDocAttribution(c, taskID, q)
 		if err != nil {
+			if q.UploadID != "" {
+				a.dropDocUpload(c.Owner, q.UploadID)
+			}
 			return nil, err
 		}
 		doc, rev, err := a.putActionDoc(ctx, c.Owner, actor, taskID, q.Path, kind, content, q.ExpectedRevision, &attribution, q.ExpectedVersion)

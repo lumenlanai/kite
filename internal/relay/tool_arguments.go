@@ -240,6 +240,9 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 			example, usable := argumentError.Example.(map[string]any)
 			if found && usable && validLaneKey(session.TaskLane) {
 				example["laneKey"] = session.TaskLane
+				if payload, ok := example["payload"].(map[string]any); ok && payload["lanes"] != nil {
+					payload["lanes"] = []string{session.TaskLane}
+				}
 				if example["actionId"] == "tk_example" && session.TaskID != "" {
 					example["actionId"] = session.TaskID
 				}

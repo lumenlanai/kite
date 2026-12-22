@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/mcptools/argcheck"
 )
@@ -124,6 +126,14 @@ func checkActionDocPathsAndReadRecovery(t *testing.T, a *App) {
 				t.Fatalf("machine %s accepted: %v", machine, err)
 			}
 		}
+	}
+	chunk, _ := json.Marshal(map[string]any{"uploadId": "u1", "index": 0, "total": 1, "size": len(body), "sha256": digest.SHA256Hex(body), "data": base64.StdEncoding.EncodeToString([]byte(body))})
+	if _, err := a.dossierUploadChunk("userA", "sLead", chunk); err != nil {
+		t.Fatal(err)
+	}
+	upload, _ := json.Marshal(map[string]any{"actionId": id, "path": path, "uploadId": "u1", "machineId": "foreign"})
+	if _, err := a.agentToolCall(ctx, host, sessiontools.PutActionDoc, upload); err == nil || err.Error() != errMachineDenied.Error() || len(a.docUploads) != 0 {
+		t.Fatalf("rejected upload kept its slot: %v, %d held", err, len(a.docUploads))
 	}
 	_ = checkErr(host, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": path, "content": "/home/test/work Secret: -----BEGIN PRIVATE KEY-----"}, "secret_like_content")
 	secondWrite := map[string]any{"actionId": id, "path": path, "content": body, "machineId": "m2"}

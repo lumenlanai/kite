@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/tokcount"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -91,6 +92,29 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 	laneExample, found, err := a.dossier.GetLane(ctx, "userA", id, "EXAMPLE")
 	if err != nil || !found || laneExample.Title != "声明示例" || laneExample.BriefDoc != "任务单/K.md" || len(laneExample.Contract.Covers) != 1 {
 		t.Fatalf("dispatch example didn't preserve values: %+v %v", laneExample, err)
+	}
+	delete(misplaced, "laneKey")
+	raw, _ = json.Marshal(misplaced)
+	_, _, _, err = a.prepareToolArguments(ctx, sessiontools.DossierTools(), sessiontools.DispatchLane, "userA", "session:sLead", "sLead", raw, false)
+	repair.Example = nil
+	if err == nil || json.Unmarshal(toolArgumentDetail(err), &repair) != nil {
+		t.Fatalf("dispatch without lane: %v", err)
+	}
+	if _, err := call(repair.ExampleTool, repair.Example); err != nil {
+		t.Fatalf("copy dispatch example without lane: %v", err)
+	}
+	if _, found, err := a.dossier.GetLane(ctx, "userA", id, "LANE_KEY"); err != nil || !found {
+		t.Fatalf("placeholder lane: %v %v", found, err)
+	}
+	_, english, _ := strings.Cut(agenttext.T(agenttext.EN, "tool.dispatch_lane.example", sessiontools.DossierPathParams()), sessiontools.PutActionDoc+" ")
+	english, _, _ = strings.Cut(english, "\n")
+	var briefWrite map[string]any
+	if err := json.Unmarshal([]byte(english), &briefWrite); err != nil {
+		t.Fatalf("English example %q: %v", english, err)
+	}
+	brief, err := call(sessiontools.PutActionDoc, briefWrite)
+	if err != nil || brief.(map[string]any)["doc"].(actionFileView).Kind != docKindBrief {
+		t.Fatalf("copy English brief example: %+v %v", brief, err)
 	}
 	written, err := call(sessiontools.UpdateActionDossier, map[string]any{"expectedRevision": head().DossierRev,
 		"ops": []any{map[string]any{"op": "upsert_lane", "lane": map[string]any{"laneKey": "WARN", "title": "缺覆盖示例", "briefDoc": "任务单/K.md"}}}})

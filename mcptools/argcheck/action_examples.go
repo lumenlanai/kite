@@ -36,7 +36,7 @@ func applyToolExample(e *ArgError, args map[string]any) {
 			if problem.Issue == "unknown" && Fold(problem.Path) == "sessionid" {
 				id, _ := args[problem.Path].(string)
 				if strings.HasPrefix(id, "tk_") && len(id) <= 64 && safeExampleValue(id) {
-					example := map[string]any{"actionId": id, "path": "\u76ee\u6807.md"}
+					example := map[string]any{"actionId": id, "path": agenttext.T(agenttext.ZH, "dossier.goal_path", nil)}
 					if path, ok := args["path"].(string); ok && path != "" && len(path) <= 255 && safeExampleValue(path) {
 						example["path"] = path
 					}
@@ -119,8 +119,10 @@ func applyDispatchExample(e *ArgError, args map[string]any) {
 	if !misplaced {
 		return
 	}
-	if key, ok := args["laneKey"].(string); ok && safeExampleValue(key) {
+	if key, ok := args["laneKey"].(string); ok && key != "" && safeExampleValue(key) {
 		lane["laneKey"] = key
+	} else if key, _ := lane["laneKey"].(string); key == "" {
+		lane["laneKey"] = "LANE_KEY"
 	}
 	if brief, ok := lane["brief"].(string); ok {
 		lane["brief"] = map[string]any{"path": brief}
