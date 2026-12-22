@@ -122,6 +122,8 @@
     "standard": {"resources": "list_runners"},
     "tools": [
       {"name": "get_me", "risk": "read", "label": {"zh": "查看账号", "en": "Get account"}, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}},
+      {"name": "create_pull_request", "risk": "write", "sessionDirectWrite": true, "label": {"zh": "创建合并请求", "en": "Create pull request"}},
+      {"name": "update_pull_request", "risk": "write", "sessionDirectWrite": true, "label": {"zh": "修改合并请求", "en": "Update pull request"}},
       {"name": "list_runners", "risk": "read", "label": {"zh": "查看自托管执行器", "en": "List self-hosted runners"}, "inputSchema": {"type": "object", "properties": {"org": {"type": "string"}, "owner": {"type": "string"}, "repo": {"type": "string"}, "cursor": {"type": "string"}}, "additionalProperties": false}}
     ]
   }

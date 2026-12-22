@@ -78,7 +78,7 @@
   "sshsrv.exec.exit": "[退出 {code}]",
   "server.access.trust_host_key": "信任",
   "mcp.conversation.tools_unavailable": "工具清单暂时取不到，请稍后重试",
-  "mcp.service.tool.call": "调用第三方 MCP 工具。工具列表里没有的第三方工具（例如刚获准的，或从别的应用接入时），先用 kite_list_ops_tools 查名称与参数，再用它调用。",
+  "mcp.service.tool.call": "调用第三方 MCP 工具。工具列表里没有的第三方工具（例如刚获准的，或从别的应用接入时），先用 kite_list_ops_tools 查名称与参数，再用它调用。通过本人正在运行的云鸢对话创建或修改本人的 GitHub 合并请求时，按服务的写入设置执行。",
   "mcp.service.tool.list": "查看对你生效的 MCP 服务与工具。传 scope 和 scopeId 查看你可管理的条目。",
   "mcp.skill.tool.list": "查看对你生效的 Skill。传 scope 和 scopeId 查看你可管理的条目。",
   "mcp.skill.tool.read": "读取 Skill 全文与引用工具对你的当前状态。Skill 不授予权限。",

@@ -69,6 +69,7 @@ type mcpCatalogTool struct {
 	Risk, WriteMode                               string
 	InputSchema                                   json.RawMessage
 	ReadOnly                                      bool
+	SessionDirectWrite                            bool // Derived from the shipped operations catalog.
 }
 
 type mcpBinding struct {

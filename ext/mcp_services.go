@@ -428,13 +428,14 @@ type OpsTokenHeader struct {
 }
 
 type OpsCatalogTool struct {
-	Name         string          `json:"name"`
-	Description  wire.LocalText  `json:"description,omitempty"`
-	Label        wire.LocalText  `json:"label"`
-	Risk         string          `json:"risk"`
-	PreviewTool  string          `json:"previewTool"`
-	ConfirmWrite bool            `json:"confirmWrite,omitempty"`
-	Internal     bool            `json:"internal"`
-	Reconcilable bool            `json:"reconcilable"`
-	InputSchema  json.RawMessage `json:"inputSchema"`
+	Name               string          `json:"name"`
+	Description        wire.LocalText  `json:"description,omitempty"`
+	Label              wire.LocalText  `json:"label"`
+	Risk               string          `json:"risk"`
+	PreviewTool        string          `json:"previewTool"`
+	ConfirmWrite       bool            `json:"confirmWrite,omitempty"`
+	SessionDirectWrite bool            `json:"sessionDirectWrite,omitempty"`
+	Internal           bool            `json:"internal"`
+	Reconcilable       bool            `json:"reconcilable"`
+	InputSchema        json.RawMessage `json:"inputSchema"`
 }
