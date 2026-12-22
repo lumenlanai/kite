@@ -165,7 +165,7 @@ func (a *App) buildActionRetroFacts(ctx context.Context, t AgentTask) (actionRet
 		"token 合计仅含已上报的互斥桶；上下文读数不计入花费。缺失不当零，不估算补齐。",
 		"sessionCount 包含主持及所有成员的对话；memberCount 只计 role=member 的对话；laneCount 是成员名单成员数。原生明细最多展示200条，合计覆盖全部已存事实。",
 		"Codex 累计及原生费用按 native_session_lifetime 标注，可能包含接入会话前的原生历史；Claude 消息仅统计本次进程观察到的记录。",
-		"工具报的金额按工具本身的口径计算。续接计数只认 daemon 源头明确的 resumed 标记；旧启动未上报不推断。",
+		agenttext.T(agenttext.ZH, "retro.notes.resumes", nil),
 		agenttext.T(agenttext.ZH, "retro.notes.price_estimate", nil),
 		"CI 是关联仓在会话时间窗内的运行数及 failure 数，不声称全部由本会话触发。",
 		"遥测尽力而为：每类每会话最多512行；原生消息累计无条数上限，仅最近256条快照可修订，窗口外旧消息忽略。触顶、窗口外迟到修订或写入失败可能漏报，不声明完整花费。",

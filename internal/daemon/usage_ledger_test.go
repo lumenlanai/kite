@@ -66,6 +66,47 @@ func TestUsageDeltaCarriesStatuslineCumulativeUSD(t *testing.T) {
 			t.Fatal("usage frame was not queued")
 		}
 	}
+
+	lastAt := previous.LastAt
+	for i, sample := range []struct {
+		name  string
+		after time.Duration
+		raw   float64
+		want  *float64
+	}{
+		{"resume keeps accumulating", time.Second, 0.75, new(0.75)},
+		{"resume resets", 2 * time.Second, 0, new(0.75)},
+		{"old lower snapshot arrives late", time.Second, 0.25, nil},
+		{"reset is redelivered", 2 * time.Second, 0, nil},
+		{"new run accumulates", 3 * time.Second, 0.125, new(0.875)},
+		{"old reset arrives late", 2 * time.Second, 0, nil},
+		{"current snapshot is redelivered", 3 * time.Second, 0.125, nil},
+		{"new run accumulates again", 4 * time.Second, 0.25, new(1.0)},
+	} {
+		at := lastAt.Add(sample.after)
+		frame, err := wire.NewFrame(wire.TypeSessionUsage, wire.SessionUsage{
+			SessionID: previous.SessionID, NativeSessionID: previous.NativeSessionID,
+			EventID: "cost", Kind: "cost", Source: "claude.statusline", EstimatedUSD: &sample.raw, At: at,
+		})
+		if err != nil || !link.emitCritical(frame) {
+			t.Fatalf("%s: emit cost: %v", sample.name, err)
+		}
+		link.flushDMUsage(lastAt.Add(time.Duration(i+1) * 20 * time.Second))
+		select {
+		case got := <-link.send:
+			var report wire.SessionUsageReport
+			if sample.want == nil || got.Decode(&report) != nil || report.EstimatedUSD == nil ||
+				*report.EstimatedUSD != *sample.want || report.PrevRevision != previous.Revision || report.Revision <= previous.Revision {
+				t.Fatalf("%s: unexpected usage frame: %+v, expected amount %v", sample.name, report, sample.want)
+			}
+			previous = report
+		default:
+			if sample.want != nil {
+				t.Fatalf("%s: usage frame was not queued", sample.name)
+			}
+		}
+	}
+
 }
 
 // codex 按调用记账：每条 token_count 的 last_token_usage 是一次调用，记在最近一条 turn_context 的模型名下；
