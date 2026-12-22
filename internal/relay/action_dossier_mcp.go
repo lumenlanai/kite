@@ -761,7 +761,7 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 		if err != nil {
 			return nil, err
 		}
-		doc, rev, err := a.putActionDocWithMachine(ctx, c.Owner, actor, taskID, q.Path, kind, content, q.ExpectedRevision, &attribution, q.ExpectedVersion)
+		doc, rev, err := a.putActionDoc(ctx, c.Owner, actor, taskID, q.Path, kind, content, q.ExpectedRevision, &attribution, q.ExpectedVersion)
 		if err != nil {
 			// 要预览的先留着（确认时还要用）；其余失败（拒收、冲突、越权…）这份暂存没有用了，马上放掉名额。
 			// daemon 每次调用都会重新上传，不会复用旧的 uploadId。

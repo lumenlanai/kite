@@ -1083,7 +1083,7 @@
   "dispatch.tier_unavailable.hint": "Tier \"{tier}\" sets {item} \"{value}\", which is not available on {machine}. {tail} Do not switch to something else yourself: tell the user, who can pick another tier, set model / effort explicitly, or adjust this tier in Settings under dispatch tiers.",
   "runtime.harness.model_refill": "- Models in the target list are written as \"value to fill in (display name)\": put only the value before the parenthesis in model, and use the name in parentheses when talking to the user.\n",
   "submission.payload.fix": "Add the fields this review kind needs inside payload. Use these arguments as a starting point.",
-  "dossier.local_path.machine_required": "The body contains local paths. Set machineId to a computer you can access. Use kite_list_machines to find its ID.",
+  "dossier.local_path.machine_required": "The body contains local paths. Write from a conversation on their computer. The example shows how to include the ID of that same computer.",
   "dossier.local_path.warning": "Local paths in the body refer to {name} ({id}).",
   "dossier.doc.suggestions": "Similar dossier paths: {paths}. Check the path and version before retrying.",
   "dossier.doc.list_files": "Use kite_list_action_files to see the paths in this action's dossier.",

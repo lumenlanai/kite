@@ -1083,7 +1083,7 @@
   "dispatch.tier_unavailable.hint": "分档「{tier}」里的{item}「{value}」在{machine}上不可选。{tail}不要自己换成别的：把情况告诉用户，由用户决定改用别的分档、显式指定 model / effort，或到设置的「派活分档」里调整这一档。",
   "runtime.harness.model_refill": "- 目标清单里的模型写作「回填用的取值（显示名）」：model 只填括号前面的取值，向用户转述时说括号里的名字。\n",
   "submission.payload.fix": "在 payload 里补上这种交付需要的内容。下面的参数可作为起点。",
-  "dossier.local_path.machine_required": "正文含本机路径。请把 machineId 设为有权使用的电脑编号，可以从 kite_list_machines 取。",
+  "dossier.local_path.machine_required": "正文含本机路径。请在这些路径所在电脑的对话中写入。示例中可用 machineId 写明这台电脑的编号。",
   "dossier.local_path.warning": "正文里的本机路径属于 {name}（{id}）。",
   "dossier.doc.suggestions": "档案里有相近的路径：{paths}。核对路径和版本后再读。",
   "dossier.doc.list_files": "用 kite_list_action_files 查看这个会话的档案路径。",

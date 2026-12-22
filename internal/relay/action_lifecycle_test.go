@@ -24,7 +24,7 @@ func TestResumePackStaysWithinLimit(t *testing.T) {
 	}
 	for i := 0; i < 80; i++ {
 		_, _ = a.appendActionLog(ctx, "userA", userActor, taskID, logKindNote, strings.Repeat("记录", 300), nil)
-		_, _, _ = a.putActionDoc(ctx, "userA", userActor, taskID, "报告/"+strings.Repeat("长", 20)+string(rune('A'+i%26))+string(rune('a'+i/26))+".md", "", []byte("x"), nil)
+		_, _, _ = a.putActionDoc(ctx, "userA", userActor, taskID, "报告/"+strings.Repeat("长", 20)+string(rune('A'+i%26))+string(rune('a'+i/26))+".md", "", []byte("x"), nil, nil)
 	}
 	pack, err := a.buildResumePack(ctx, "userA", taskID)
 	if err != nil {

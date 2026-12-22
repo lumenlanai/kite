@@ -768,11 +768,7 @@ func (a *App) updateActionDossier(ctx context.Context, owner string, actor dossi
 // ── 文件 ────────────────────────────────────────────────────────────────────
 
 // putActionDoc 写一个文件的新版本。内容相同视为同一版本（重试幂等）；最新版本已定稿的，没确认就拒绝。
-func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor, taskID, path, kind string, content []byte, expectedRev *uint64, expectedVersions ...*int) (ActionDoc, uint64, error) {
-	return a.putActionDocWithMachine(ctx, owner, actor, taskID, path, kind, content, expectedRev, nil, expectedVersions...)
-}
-
-func (a *App) putActionDocWithMachine(ctx context.Context, owner string, actor dossierActor, taskID, path, kind string, content []byte, expectedRev *uint64, attribution *docPathAttribution, expectedVersions ...*int) (ActionDoc, uint64, error) {
+func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor, taskID, path, kind string, content []byte, expectedRev *uint64, attribution *docPathAttribution, expectedVersions ...*int) (ActionDoc, uint64, error) {
 	t, err := a.loadCodenameTask(ctx, owner, taskID)
 	if err != nil {
 		return ActionDoc{}, 0, err
