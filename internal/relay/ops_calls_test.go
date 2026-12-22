@@ -516,9 +516,9 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			mcpCheck.True(t, row >= 0, name)
 			mcpCheck.Equal(t, "", stored[row].Risk, name)
 			reply := call(name)
-			mcpCheck.NotContains(t, string(reply.Data), "needs_confirmation", name)
+			mcpCheck.NotContains(t, string(reply.Data), "needs_confirmation")
 			mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
-			mcpCheck.Contains(t, string(reply.Data), "PR changed", name)
+			mcpCheck.Contains(t, string(reply.Data), "PR changed")
 			mcpCheck.Equal(t, int32(i+1), attempts.Load(), name)
 		}
 		history := web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+svc.ID+"&sessionId="+sid, nil)
@@ -556,7 +556,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			mcpCheck.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
 			for _, name := range []string{"create_pull_request", "update_pull_request"} {
 				if reply := call(name); mode == "ask" {
-					mcpCheck.Contains(t, string(reply.Data), "needs_confirmation", name)
+					mcpCheck.Contains(t, string(reply.Data), "needs_confirmation")
 				} else {
 					mcpCheck.Equal(t, "ops_not_allowed", reply.ErrorCode, name)
 				}
