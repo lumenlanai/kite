@@ -384,7 +384,8 @@ func (m *watchManager) admit(st wire.WatchStart) (*watchRun, string) {
 	if !ok || runID == "" || runID != st.RunID {
 		return nil, wire.WatchReasonRunChanged
 	}
-	if st.PermissionKind == wire.WatchPermissionKindAllowAll && !wire.PermissionModeAllowAll(vendor, string(mode)) {
+	row, _ := rowFor(wire.VendorOf(vendor))
+	if wire.WatchBlockedByPermissionKind(agentPermissionModeInfo(wire.VendorOf(vendor), row, []string{string(mode)})[0].Kind) {
 		return nil, wire.WatchReasonPermissionChanged
 	}
 	plan, reason := watchBuildPlan(st, workspace)

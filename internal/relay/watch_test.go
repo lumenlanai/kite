@@ -69,7 +69,7 @@ func (r *watchRig) insertRunning(t *testing.T, id, runID string, deadline time.D
 	t.Helper()
 	now := r.now.UnixMilli()
 	if _, err := r.db.Exec(`INSERT INTO session_watches(id,owner,session_id,run_id,machine_id,label,command,shell,workdir,state,created_at_ms,started_at_ms,deadline_at_ms,not_after_ms,permission_kind)
-		VALUES(?,?,?,?,'M1','构建','make test','auto','~/work','running',?,?,?,?,'allow_all')`, id, watchRigOwner, r.sid, runID, now-5000, now-4000, now+deadline.Milliseconds(), now+60000); err != nil {
+		VALUES(?,?,?,?,'M1','构建','make test','auto','~/work','running',?,?,?,?,'remote_shell')`, id, watchRigOwner, r.sid, runID, now-5000, now-4000, now+deadline.Milliseconds(), now+60000); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -151,7 +151,7 @@ func seedRunningWatch(t *testing.T, a *App, owner, sid string) {
 		pg.Close()
 	})
 	if _, err := pg.db.Exec(`INSERT INTO session_watches(id,owner,session_id,run_id,machine_id,label,command,shell,state,created_at_ms,started_at_ms,deadline_at_ms,not_after_ms,permission_kind)
-		VALUES(?,?,?,'r1','M1','构建','make test','auto','running',?,?,?,?,'allow_all')`, id, owner, sid, now, now, now+3600000, now+60000); err != nil {
+		VALUES(?,?,?,'r1','M1','构建','make test','auto','running',?,?,?,?,'remote_shell')`, id, owner, sid, now, now, now+3600000, now+60000); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -802,6 +802,165 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	}
 	if code, body := web(watchRigOwner, "/v1/timers/"+tid+"/cancel"); code != 200 || body["changed"] != true {
 		t.Fatalf("本人取消定时：%d %v", code, body)
+	}
+	t.Run("only read-only and plan modes are refused", testWatchPermissionGate)
+}
+
+// testWatchPermissionGate：机器没有开「允许智能体使用终端」，能不能提交只看档位类别；终端开关与容器模式仍拦。
+func testWatchPermissionGate(t *testing.T) {
+	t.Helper()
+	r := newWatchRig(t, "s-watch-gate")
+	r.dc.watchCap, r.dc.watchShells = true, []string{"bash", "sh"}
+	r.setMode("auto")
+	caps := func(name, vendor string, kinds map[string]string) AgentInfo {
+		info := AgentInfo{Name: name, Vendor: vendor, Installed: true, Caps: &wire.AgentCaps{}}
+		for mode, kind := range kinds {
+			info.Caps.PermissionModeInfo = append(info.Caps.PermissionModeInfo, wire.PermissionModeInfo{Mode: mode, Kind: kind})
+		}
+		return info
+	}
+	agents := []AgentInfo{
+		caps("claude", "claude-code", map[string]string{"auto": wire.PermissionKindAuto, "manual": wire.PermissionKindAsk, "plan": wire.PermissionKindPlan}),
+		caps("codex", "codex", map[string]string{"auto": wire.PermissionKindAuto, "readOnly": wire.PermissionKindReadOnly}),
+	}
+	r.app.registry.ApplyReportedAgents("M1", agents, MachineScope{})
+	use := func(agent, vendor, mode string) {
+		r.app.sessions.mu.Lock()
+		defer r.app.sessions.mu.Unlock()
+		s := r.app.sessions.sessions[r.sid]
+		s.Agent, s.Vendor, s.PermissionMode = agent, vendor, mode
+	}
+	start := func() (string, []wire.WatchStart, error) {
+		drain(r.dc)
+		out, err := r.app.agentToolCall(r.ctx, localSessionAgent(watchRigOwner, r.sid), sessiontools.StartWatch, json.RawMessage(`{"command":"make test"}`))
+		var sent []wire.WatchStart
+		for _, f := range collectDaemonFrames(r.dc) {
+			var s wire.WatchStart
+			if f.Type == wire.TypeWatchStart && f.Decode(&s) == nil {
+				sent = append(sent, s)
+			}
+		}
+		m, _ := out.(map[string]any)
+		id, _ := m["watchId"].(string)
+		return id, sent, err
+	}
+	for _, c := range [][3]string{{"claude", "claude-code", "auto"}, {"codex", "codex", "auto"}, {"claude", "claude-code", "manual"}, {"claude", "claude-code", ""}} {
+		use(c[0], c[1], c[2])
+		id, sent, err := start()
+		// 旧版 daemon 只在 permissionKind 为 allow_all 时核自己的名单。
+		if err != nil || len(sent) != 1 || sent[0].PermissionKind != wire.WatchPermissionKindRemoteShell {
+			t.Fatalf("%v 应当直接受理：%v %+v", c, err, sent)
+		}
+		if pending := r.app.crossAuthz.ListPending(watchRigOwner); len(pending) != 0 {
+			t.Fatalf("%v 不该产生待批准项：%+v", c, pending)
+		}
+		r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: id, RunID: sent[0].RunID, Seq: 1, State: wire.WatchSucceeded, ExitCode: intp(0), Tail: "all green\n"})
+		if _, text := r.wake(t, "watch:"+id); !strings.Contains(text, "退出码 0") || !strings.Contains(text, "all green") {
+			t.Fatalf("%v 结束后应叫醒成员并带退出码和输出：%q", c, text)
+		}
+	}
+	rows := func() (n int) {
+		if err := r.db.QueryRow(`SELECT COUNT(*) FROM session_watches WHERE session_id=?`, r.sid).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	refused := func(name, want string) {
+		t.Helper()
+		before := rows()
+		if _, sent, err := start(); err == nil || err.Error() != want || len(sent) != 0 || rows() != before {
+			t.Fatalf("%s 应拒绝为 %s 且不落库、不下发：%v sent=%d", name, want, err, len(sent))
+		}
+	}
+	use("claude", "claude-code", "plan")
+	refused("Claude plan", "watch_permission_blocked")
+	use("codex", "codex", "readOnly")
+	refused("codex readOnly", "watch_permission_blocked")
+	use("claude", "claude-code", "auto")
+	for _, sw := range []*permissionSwitch{{original: "auto", mode: "plan"}, {original: "plan", mode: "auto"}} {
+		r.app.permissionSwitchMu.Lock()
+		if r.app.permissionSwitching == nil {
+			r.app.permissionSwitching = map[string]*permissionSwitch{}
+		}
+		r.app.permissionSwitching[r.sid] = sw
+		r.app.permissionSwitchMu.Unlock()
+		refused("切档途中", "watch_permission_blocked")
+	}
+	r.app.permissionSwitchMu.Lock()
+	delete(r.app.permissionSwitching, r.sid)
+	r.app.permissionSwitchMu.Unlock()
+	r.app.registry.SetShellEnabled("M1", new(bool), true)
+	refused("终端开关关闭", "shell_disabled")
+	enabled := true
+	r.app.registry.SetShellEnabled("M1", &enabled, true)
+	r.dc.containerMode = true
+	refused("容器模式", "shell_disabled")
+
+	// 服务端重启后内存里没有权限档：按随会话落库的实际档位判断。换档后的启动不带快照档位，快照也要跟着换。
+	repo := r.app.sessions.repo
+	for i, c := range []struct {
+		modes []string
+		want  string
+	}{{[]string{"plan"}, "watch_permission_blocked"}, {[]string{"auto"}, ""}, {[]string{"auto", "plan"}, "watch_permission_blocked"}, {[]string{"plan", "auto"}, ""}} {
+		sid := r.sid + "-restart-" + itoa(i)
+		t.Cleanup(func() {
+			_, _ = r.db.Exec("DELETE FROM session_watches WHERE session_id=?", sid)
+			_ = repo.DeleteSession(sid)
+		})
+		for n, mode := range c.modes {
+			ev := wire.SessionStarted{SessionID: sid, MachineID: "M1", Agent: "claude", Vendor: "claude-code", Workspace: "/home/u/work", TUI: true, StartedBy: watchRigOwner, PermissionMode: mode}
+			if n == 0 { // 电脑端只在首次启动时随快照上报档位，续接不报
+				ev.RuntimeOptions = &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: r.now, Permission: mode, PermissionSource: wire.RuntimePermissionMachine}
+			}
+			r.app.handleDaemonFrame("M1", mustFrame(t, wire.TypeSessionStarted, ev))
+			if got, ok := r.app.sessions.Get(sid); !ok || got.RuntimeOptions == nil || got.RuntimeOptions.Permission != mode {
+				t.Fatalf("%v 启动后快照里的档位应是 %s：%+v", c.modes, mode, got.RuntimeOptions)
+			}
+		}
+		restarted := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Repo: repo})
+		if err := restarted.sessions.Hydrate(); err != nil {
+			t.Fatal(err)
+		}
+		dc := seedOwnedMachine(restarted, watchRigOwner, "M1", "")
+		dc.watchCap, dc.watchShells = true, []string{"bash", "sh"}
+		restarted.registry.ApplyReportedAgents("M1", agents, MachineScope{})
+		restarted.watch, restarted.deliveries = newWatchService(restarted, r.db), newSessionDeliveryStore(r.db)
+		hello := wire.Hello{MachineID: "M1", HasRunningSessions: true, RunningSessions: []string{sid}}
+		if !restarted.reconcileDaemonSessions("M1", hello, restarted.helloStartingFor("M1", hello), false, 0) {
+			t.Fatal("电脑端重连对账失败")
+		}
+		restarted.sessions.mu.Lock()
+		got := restarted.sessions.sessions[sid]
+		mode := got.PermissionMode
+		if got.RunID == "" {
+			got.RunID = "run-restart" // 旧式启动事件没有运行号，受理要求有
+		}
+		restarted.sessions.mu.Unlock()
+		if mode != "" {
+			t.Fatalf("重启回填后内存里不该有权限档：%q", mode)
+		}
+		drain(dc)
+		_, err := restarted.agentToolCall(r.ctx, localSessionAgent(watchRigOwner, sid), sessiontools.StartWatch, json.RawMessage(`{"command":"make test"}`))
+		sent := 0
+		for _, f := range collectDaemonFrames(dc) {
+			if f.Type == wire.TypeWatchStart {
+				sent++
+			}
+		}
+		var stored int
+		if qerr := r.db.QueryRow(`SELECT COUNT(*) FROM session_watches WHERE session_id=?`, sid).Scan(&stored); qerr != nil {
+			t.Fatal(qerr)
+		}
+		got2, wantN := "", 1
+		if err != nil {
+			got2 = err.Error()
+		}
+		if c.want != "" {
+			wantN = 0
+		}
+		if got2 != c.want || sent != wantN || stored != wantN {
+			t.Fatalf("%v 重启后应得 %q：%v sent=%d stored=%d", c.modes, c.want, err, sent, stored)
+		}
 	}
 }
 
