@@ -25,7 +25,7 @@ type LaneContract struct {
 	Deliverables             []LaneDeliverable `json:"deliverables,omitempty"`
 	Reviews                  []LaneReview      `json:"reviews,omitempty"`
 	// Git 是这一路登记的分支：只有协理路与非协理成员路可选填，
-	// relay 按它轮询 GitHub 生成 lane.pushed / lane.ci；仓库必须在 owner 的发布档案里。
+	// relay 按它轮询 GitHub 生成 lane.pushed / lane.ci；仓库须为公开仓，或已在该账号的发布档案里登记。
 	Git *LaneGit `json:"git,omitempty"`
 }
 

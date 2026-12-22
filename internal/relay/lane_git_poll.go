@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
@@ -43,9 +44,10 @@ type laneGitHTTPResponse struct {
 
 // laneGitHTTPClient 是给轮询器用的最小 GitHub 客户端：GET + If-None-Match。
 type laneGitHTTPClient struct {
-	base      string
-	authorize func(*http.Request)
-	http      *http.Client
+	base       string
+	authorize  func(*http.Request)
+	publicOnly bool
+	http       *http.Client
 }
 
 func newLaneGitHTTPClient(base string) *laneGitHTTPClient {
@@ -161,7 +163,7 @@ func (a *App) pollLaneGitRound(ctx context.Context) error {
 			blocked[laneGitMemKey(row.TaskID, row.LaneKey)] = true
 		}
 	}
-	if until := a.laneGitBackoff.Load(); until > time.Now().UnixNano() {
+	if now := time.Now().UnixNano(); a.laneGitBackoff.Load() > now && a.laneGitPublicBackoff.Load() > now {
 		return nil
 	}
 	var rows []laneGitRow
@@ -199,9 +201,19 @@ func (a *App) pollLaneGitRound(ctx context.Context) error {
 		}
 	}
 	gh, budget := a.laneGitGHClient(), laneGitPollMaxHTTP
+	publicGH := *gh
+	publicGH.authorize, publicGH.publicOnly = nil, true
+	publicHTTP := *gh.http
+	publicHTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	publicGH.http = &publicHTTP
+	type accountRepos struct {
+		allowed map[string]bool
+		err     error
+	}
+	accounts := map[string]accountRepos{}
 	for _, row := range rows {
-		// Leave enough room to read the ref and, on a new head, its commit and PR.
-		if budget < 3 || ctx.Err() != nil {
+		// Reserve visibility, ref, commit and PR requests for a new public head.
+		if budget < 4 || ctx.Err() != nil {
 			break
 		}
 		if blocked[laneGitMemKey(row.TaskID, row.LaneKey)] {
@@ -219,12 +231,39 @@ func (a *App) pollLaneGitRound(ctx context.Context) error {
 			}
 			continue
 		}
-		updated, used, pollErr := a.pollLaneGitRow(ctx, gh, t, lane, row, budget)
+		repos, loaded := accounts[t.Owner]
+		if !loaded {
+			repos.allowed, repos.err = a.githubReadableRepos(ctx, t.Owner)
+			accounts[t.Owner] = repos
+		}
+		configured := repos.allowed[row.Repo]
+		client := gh
+		if !configured {
+			client = &publicGH
+		}
+		if a.laneGitBackoffFor(client).Load() > time.Now().UnixNano() {
+			continue
+		}
+		if !configured && repos.err == nil {
+			budget-- // Reserve one request, even when the visibility cache can answer.
+		}
+		access, err := a.laneRepoAccess(ctx, row.Repo, configured, repos.err == nil)
+		var limit *ext.GitHubRateLimitError
+		if errors.As(err, &limit) {
+			continue // Keep the last observation until the shared token recovers.
+		}
+		if repos.err != nil || err != nil || access == laneRepositoryDenied {
+			row.LastPollAt = time.Now().UTC()
+			row.LastError = wire.LaneGitErrorRepoUnreadable
+			if repos.err != nil || err != nil {
+				row.LastError = wire.LaneGitErrorUnavailable
+			}
+			a.laneGitPersist(ctx, row)
+			continue
+		}
+		updated, used, _ := a.pollLaneGitRow(ctx, client, t, lane, row, budget)
 		budget -= used
 		a.flushLaneGitPending(ctx, updated)
-		if errorsRateLimited(pollErr) || a.laneGitBackoff.Load() > time.Now().UnixNano() {
-			break
-		}
 	}
 	return nil
 }
@@ -258,10 +297,6 @@ func (a *App) flushLaneGitPending(ctx context.Context, row laneGitRow) bool {
 }
 func newLaneGitPending(row laneGitRow, kind, previous string) *laneGitPending {
 	return &laneGitPending{Head: row.HeadSHA, PreviousHead: previous, SourceEventID: fmt.Sprintf("lanegit:%s:%s:%s:%s:%s", row.TaskID, row.LaneKey, previous, row.HeadSHA, kind), At: time.Now().UTC()}
-}
-
-func errorsRateLimited(err error) bool {
-	return err != nil && err.Error() == wire.LaneGitErrorRateLimited
 }
 
 // pollLaneGitRow 观测一路。返回更新后的行（已在 CAS 成功后写回）、本轮用掉的 HTTP 次数与错误。
@@ -458,7 +493,7 @@ func (a *App) readLaneGitPR(ctx context.Context, gh *laneGitHTTPClient, row lane
 func (a *App) readLaneGitChecks(ctx context.Context, gh *laneGitHTTPClient, row laneGitRow, budget int) (laneGitRow, int) {
 	used := 0
 	get := func(ctx context.Context, path, etag string, out any) (string, bool, error) {
-		if used >= budget || a.laneGitBackoff.Load() > time.Now().UnixNano() {
+		if used >= budget || a.laneGitBackoffFor(gh).Load() > time.Now().UnixNano() {
 			return "", false, errLaneGitPollDeferred
 		}
 		used++
@@ -642,7 +677,14 @@ func laneGitPRURL(row laneGitRow) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", row.Repo, row.PRNumber)
 }
 
-// Every GitHub endpoint shares the same quota handling. A successful last
+func (a *App) laneGitBackoffFor(gh *laneGitHTTPClient) *atomic.Int64 {
+	if gh.publicOnly {
+		return &a.laneGitPublicBackoff
+	}
+	return &a.laneGitBackoff
+}
+
+// Each GitHub endpoint shares quota handling for the credential it uses. A successful last
 // permitted response is consumed before the next observation is deferred.
 func (a *App) laneGitGET(ctx context.Context, gh *laneGitHTTPClient, path, etag string) (laneGitHTTPResponse, error) {
 	r, err := gh.get(ctx, path, etag)
@@ -655,8 +697,10 @@ func (a *App) laneGitGET(ctx context.Context, gh *laneGitHTTPClient, path, etag 
 		if !reset.After(time.Now()) {
 			reset = time.Now().Add(time.Minute)
 		}
-		a.laneGitResetNanos.Store(reset.UnixNano())
-		a.laneGitBackoff.Store(reset.UnixNano())
+		if !gh.publicOnly {
+			a.laneGitResetNanos.Store(reset.UnixNano())
+		}
+		a.laneGitBackoffFor(gh).Store(reset.UnixNano())
 	}
 	if limited {
 		return r, fmt.Errorf("%s", wire.LaneGitErrorRateLimited)
