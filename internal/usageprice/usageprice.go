@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,15 +21,16 @@ var pricesJSON []byte
 
 // Row 是一个模型的单价（美元 / 百万 token）。CacheWrite 为空表示这家没有缓存写价：这一桶有量时整个模型按无价目处理。
 type Row struct {
-	Vendor     string   `json:"vendor"`
-	Model      string   `json:"model"`
-	Input      float64  `json:"input"`
-	CacheRead  float64  `json:"cacheRead"`
-	CacheWrite *float64 `json:"cacheWrite,omitempty"`
-	Output     float64  `json:"output"`
-	Source     string   `json:"source"`
-	CheckedAt  string   `json:"checkedAt"`
-	Note       string   `json:"note,omitempty"`
+	Vendor        string   `json:"vendor"`
+	Model         string   `json:"model"`
+	Input         float64  `json:"input"`
+	CacheRead     float64  `json:"cacheRead"`
+	CacheWrite    *float64 `json:"cacheWrite,omitempty"`
+	Output        float64  `json:"output"`
+	Source        string   `json:"source"`
+	CheckedAt     string   `json:"checkedAt"`
+	Note          string   `json:"note,omitempty"`
+	InheritedFrom string   `json:"inheritedFrom,omitempty"`
 }
 
 // Table 是一版价目表。
@@ -37,6 +39,12 @@ type Table struct {
 	Currency string `json:"currency"`
 	Rows     []Row  `json:"rows"`
 	byModel  map[string]Row
+	bySeries map[string][]seriesPrice
+}
+
+type seriesPrice struct {
+	row     Row
+	version []string
 }
 
 var current = mustLoad(pricesJSON)
@@ -56,8 +64,12 @@ func Load(raw []byte) (*Table, error) {
 		return nil, err
 	}
 	t.byModel = make(map[string]Row, len(t.Rows))
+	t.bySeries = make(map[string][]seriesPrice)
 	for _, r := range t.Rows {
 		t.byModel[r.Model] = r
+		if series, version := modelSeries(r.Model); version != nil {
+			t.bySeries[series] = append(t.bySeries[series], seriesPrice{row: r, version: version})
+		}
 	}
 	return &t, nil
 }
@@ -65,7 +77,36 @@ func Load(raw []byte) (*Table, error) {
 // Current 是随版本发布的价目表。
 func Current() *Table { return current }
 
-var dateSuffix = regexp.MustCompile(`-\d{8}$`)
+var (
+	dateSuffix   = regexp.MustCompile(`-\d{8}$`)
+	modelVersion = regexp.MustCompile(`(^|[-.])v?([0-9]+([-.][0-9]+)*)([-.]|$)`)
+)
+
+func modelSeries(model string) (string, []string) {
+	base, tier, _ := strings.Cut(model, "@")
+	at := modelVersion.FindStringSubmatchIndex(base)
+	if at == nil {
+		return "", nil
+	}
+	version := strings.Split(strings.ReplaceAll(base[at[4]:at[5]], "-", "."), ".")
+	for i, part := range version {
+		version[i] = strings.TrimLeft(part, "0")
+	}
+	series := base[:at[0]] + base[at[5]:]
+	if tier != "" {
+		series += "@" + tier
+	}
+	return series, version
+}
+
+func compareVersion(x, y []string) int {
+	return slices.CompareFunc(x, y, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(a) - len(b)
+		}
+		return strings.Compare(a, b)
+	})
+}
 
 // Normalize 把各家上报的模型名规整成价目表的键：去掉「供应方/」前缀与「[…]」后缀、转小写；
 // 「@long」「@offpeak」这类计价分档后缀保留。
@@ -84,7 +125,7 @@ func Normalize(model string) string {
 	return strings.TrimSpace(m) + tier
 }
 
-// Lookup 找一个模型的单价；带日期后缀的模型名（如 -20261101）退回不带日期的那一行。
+// Lookup 找一个模型的单价。没有直接价目时，查同一供应方、系列和分档的邻近版本。
 func (t *Table) Lookup(model string) (Row, bool) {
 	key := Normalize(model)
 	if key == "" {
@@ -98,10 +139,47 @@ func (t *Table) Lookup(model string) (Row, bool) {
 		base, tier = key[:at], key[at:]
 	}
 	if trimmed := dateSuffix.ReplaceAllString(base, ""); trimmed != base {
-		r, ok := t.byModel[trimmed+tier]
-		return r, ok
+		base = trimmed
+		if r, ok := t.byModel[base+tier]; ok {
+			return r, true
+		}
 	}
-	return Row{}, false
+	series, version := modelSeries(base + tier)
+	if version == nil {
+		return Row{}, false
+	}
+	vendor := ""
+	raw := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndexByte(raw, '/'); i >= 0 {
+		vendor = raw[:i]
+	}
+	chosenVendor := vendor
+	var lower, higher *seriesPrice
+	for _, candidate := range t.bySeries[series] {
+		if vendor != "" && candidate.row.Vendor != vendor {
+			continue
+		}
+		if chosenVendor != "" && candidate.row.Vendor != chosenVendor {
+			return Row{}, false // 无供应方前缀且系列名有歧义
+		}
+		chosenVendor = candidate.row.Vendor
+		if compareVersion(candidate.version, version) <= 0 {
+			if lower == nil || compareVersion(candidate.version, lower.version) > 0 {
+				lower = &candidate
+			}
+		} else if higher == nil || compareVersion(candidate.version, higher.version) < 0 {
+			higher = &candidate
+		}
+	}
+	if lower == nil {
+		lower = higher
+	}
+	if lower == nil {
+		return Row{}, false
+	}
+	row := lower.row
+	row.Model, row.InheritedFrom = model, row.Model
+	return row, true
 }
 
 // UnknownModel 是没有模型名的用量在无价目清单里的写法。
@@ -122,12 +200,17 @@ func (t *Table) Cost(m wire.UsageModelTotal) (float64, bool) {
 	if !ok {
 		return 0, false
 	}
-	if m.Tokens.CacheWrite > 0 && r.CacheWrite == nil {
+	return r.Cost(m.Tokens)
+}
+
+// Cost 按这一行的费率计算 token 金额。
+func (r Row) Cost(tokens wire.UsageTokens) (float64, bool) {
+	if tokens.CacheWrite > 0 && r.CacheWrite == nil {
 		return 0, false
 	}
-	usd := float64(m.Tokens.Input)*r.Input + float64(m.Tokens.CacheRead)*r.CacheRead + float64(m.Tokens.Output)*r.Output
+	usd := float64(tokens.Input)*r.Input + float64(tokens.CacheRead)*r.CacheRead + float64(tokens.Output)*r.Output
 	if r.CacheWrite != nil {
-		usd += float64(m.Tokens.CacheWrite) * *r.CacheWrite
+		usd += float64(tokens.CacheWrite) * *r.CacheWrite
 	}
 	return usd / 1e6, true
 }

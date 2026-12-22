@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/lumenlanai/kite/internal/usageagg"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -37,6 +38,7 @@ type usageWatermark struct {
 }
 
 type nativeUsageAggregate struct {
+	usageagg.CostSnapshot
 	EvictedThrough *usageWatermark                 `json:"evictedThrough,omitempty"`
 	Fact           actionUsageFact                 `json:"fact"`
 	Messages       map[string]usageMessageSnapshot `json:"messages,omitempty"`
@@ -82,8 +84,7 @@ func mergeNativeUsage(old json.RawMessage, fact actionUsageFact) ([]byte, error)
 		if !v.At.After(a.CostAt) {
 			return json.Marshal(a)
 		}
-		cost := *v.EstimatedUSD
-		a.Fact.Event.EstimatedUSD = &cost
+		a.Fact.Event.EstimatedUSD = a.CostSnapshot.Add(*v.EstimatedUSD, a.Fact.Event.EstimatedUSD)
 		a.CostAt = v.At
 	case "context":
 		if !v.At.After(a.ContextAt) {

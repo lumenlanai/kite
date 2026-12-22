@@ -166,6 +166,18 @@ func ExpandEcoTokens(s string, o TextOverlay) string {
 
 // coreText returns a Chinese catalog entry with its {{eco.<key>}} markers
 // expanded to the core text; static units in it stay rewritable by Text.
-func coreText(key string) string {
-	return ExpandEcoTokens(agenttext.T(agenttext.ZH, key, nil), TextOverlay{})
+func coreText(key string) string { return coreTextWith(key, nil) }
+
+func coreTextWith(key string, p agenttext.P) string {
+	return ExpandEcoTokens(agenttext.T(agenttext.ZH, key, p), TextOverlay{})
+}
+
+// DossierPathParams fills example paths with the names the server recognizes,
+// whatever language the surrounding text is in.
+func DossierPathParams() agenttext.P {
+	return agenttext.P{
+		"goal":    agenttext.T(agenttext.ZH, "dossier.goal_path", nil),
+		"briefs":  agenttext.T(agenttext.ZH, "dossier.brief_prefix", nil),
+		"reports": agenttext.T(agenttext.ZH, "dossier.report_prefix", nil),
+	}
 }

@@ -34,6 +34,7 @@ func dossierLimits() dossierLimitSet {
 type dossierWritePolicy struct {
 	Limit             int64
 	MaterializedBrief bool
+	NewVersion        bool
 }
 
 type dossierBytes struct {

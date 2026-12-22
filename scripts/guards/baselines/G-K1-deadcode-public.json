@@ -6,7 +6,6 @@
     "ext/capability.go::Lookup",
     "ext/capability.go::Require",
     "ext/git_remote.go::NormalizeGitRemote",
-    "ext/github_read.go::GitHubReadClient.Timeout",
     "ext/hooks.go::GateBearer",
     "ext/host.go::ReadOnce",
     "ext/tools.go::ServerAccessError.Error",

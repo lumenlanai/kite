@@ -870,14 +870,15 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	store := a.opsCalls()
 	call, err := store.get(ctx, callID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return call, mcpFailure("mcp_tool_unknown", "")
+		return opsCall{}, mcpFailure("mcp_tool_unknown", "")
 	}
 	if err != nil {
-		return call, err
+		return opsCall{}, err
 	}
+	// 鉴权没做完就出错时，回包里不带这次调用的任何内容。
 	cardOwner, err := store.approver(ctx, callID, actor)
 	if err != nil {
-		return call, err
+		return opsCall{}, err
 	}
 	if !cardOwner && (call.ApproverKind != "self" || call.Owner != actor) {
 		return opsCall{}, mcpFailure("ops_not_approver", "")
@@ -900,7 +901,7 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 		svc, tool, err = a.authorizeOpsTool(ctx, call.Member, call.ServiceID, call.Tool, true)
 	}
 	if err != nil {
-		return call, err
+		return opsCall{}, err
 	}
 	var approvers []string
 	if call.Tool == addonInstallOp {
@@ -909,7 +910,7 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 		approvers, err = a.opsApprovers(ctx, svc, call.Member)
 	}
 	if err != nil {
-		return call, err
+		return opsCall{}, err
 	}
 	if !slices.Contains(approvers, actor) {
 		return opsCall{}, mcpFailure("ops_not_approver", "")
@@ -917,24 +918,29 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	if call.Tool == opsPolicyTool && !reject {
 		return a.applyPolicyCall(ctx, call, svc, actor, previewHash)
 	}
+	// 同意要动用凭据时，先取到凭据再认领。只差用户在保管应用里处理一下、或稍后再取就好的，这次同意
+	// 不作废：不认领、不答复卡、什么都不记，处理好后用同一份同意再提交。
+	var held opsCredentialExecution
+	var heldErr error
+	opCtx := ctx
+	if !reject && !isAddonOperation(call.Tool) {
+		var cancel context.CancelFunc
+		opCtx, cancel = context.WithTimeout(a.opsCredentialContext(ctx, svc, call.ID), 60*time.Second)
+		defer cancel()
+		held.credential, held.binding, heldErr = a.credentialFor(opCtx, svc, call.Member, 0)
+		if opsCredentialRecoverable(heldErr) {
+			return call, heldErr
+		}
+		if heldErr == nil {
+			defer held.credential.Ops.Close()
+		}
+	}
 	status, answer := "confirmed", "confirm"
 	if reject {
 		status, answer = "rejected", "reject"
 	}
 	now := mcpNow()
-	var claimed bool
-	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-		var err error
-		claimed, err = store.claim(ctx, tx, call, actor, now, status)
-		if err != nil || !claimed {
-			return err
-		}
-		ids, err := opsDecisionIDs(ctx, tx, call.ID)
-		if err != nil {
-			return err
-		}
-		return answerOpsDecisionCardsTx(ctx, tx, ids, actor, answer, time.UnixMilli(now).UTC())
-	})
+	claimed, err := a.claimOpsCall(ctx, call, actor, answer, status, now)
 	if err != nil {
 		return call, err
 	}
@@ -967,21 +973,17 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 		defer cancel()
 		return a.confirmAddonCall(opCtx, call, svc, actor, previewHash, args)
 	}
-	return a.executeConfirmedOpsCall(ctx, store, call, svc, tool, args, previewHash)
+	if heldErr != nil {
+		err := a.recordOpsOutcome(ctx, &call, nil, heldErr, "confirmed")
+		return call, err
+	}
+	return a.executeConfirmedOpsCall(opCtx, store, call, svc, tool, args, previewHash, held)
 }
 
-func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, previewHash string) (opsCall, error) {
+func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, previewHash string, held opsCredentialExecution) (opsCall, error) {
 	var oldPreview opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &oldPreview)
-	opCtx, cancel := context.WithTimeout(a.opsCredentialContext(ctx, svc, call.ID), 60*time.Second)
-	defer cancel()
-	credential, binding, err := a.credentialFor(opCtx, svc, call.Member, 0)
-	if err != nil {
-		persistErr := a.recordOpsOutcome(ctx, &call, nil, err, "confirmed")
-		return call, persistErr
-	}
-	defer credential.Ops.Close()
-	preview, err := a.buildOpsPreview(opCtx, call, svc, tool, args, oldPreview.Reason, &opsCredentialExecution{credential, binding})
+	preview, err := a.buildOpsPreview(ctx, call, svc, tool, args, oldPreview.Reason, &held)
 	if err != nil && opsFailureCode(err) != "ops_preview_stale" {
 		call.Status, call.Code, call.FinishedAt = "failed", opsFailureCode(err), mcpNow()
 		return call, store.receipt(ctx, call, "confirmed")
@@ -1004,12 +1006,40 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 		return call, err
 	}
 	call.Status = "running"
-	result, executionErr := a.executeClaimedOps(opCtx, call, svc, tool, args, credential, binding)
+	result, executionErr := a.executeClaimedOps(ctx, call, svc, tool, args, held.credential, held.binding)
 	if executionErr == nil {
 		result = boundOpsResult(result, a.accountAgentLocale(call.Member) == agenttext.EN)
 	}
 	err = a.recordOpsOutcome(ctx, &call, result, executionErr, "running")
 	return call, err
+}
+
+// opsCredentialRecoverable：凭据这会儿取不到，但用户在保管应用里处理一下、或稍后再取就能好。
+// 凭据已删除、已不可用不在其中。
+func opsCredentialRecoverable(err error) bool {
+	switch opsFailureCode(err) {
+	case "ops_needs_you", "ops_needs_presence", "mcp_vault_unreachable":
+		return true
+	}
+	return false
+}
+
+// claimOpsCall 认领一次仍在等待确认的调用并答复它的卡，两件事同一个事务：同一次调用最多认领一次。
+func (a *App) claimOpsCall(ctx context.Context, call opsCall, actor, answer, status string, now int64) (bool, error) {
+	var claimed bool
+	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
+		claimed, err = a.opsCalls().claim(ctx, tx, call, actor, now, status)
+		if err != nil || !claimed {
+			return err
+		}
+		ids, err := opsDecisionIDs(ctx, tx, call.ID)
+		if err != nil {
+			return err
+		}
+		return answerOpsDecisionCardsTx(ctx, tx, ids, actor, answer, time.UnixMilli(now).UTC())
+	})
+	return claimed, err
 }
 
 func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, credential mcpCredential, binding mcpBinding) (json.RawMessage, error) {
@@ -1075,6 +1105,9 @@ func (a *App) emitOpsSettlement(ctx context.Context, callID string, changed ...s
 				event = "expired"
 			}
 			a.emitDecisionEvent(card.owner, d, event)
+			if d.Status != decisionPending {
+				a.deliverDecisionToAsker(d) // 调用还没有结局时什么都不送
+			}
 		}
 	}
 }
@@ -1228,8 +1261,8 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 					if ids, err := opsDecisionIDs(ctx, store.db, call.ID); err == nil {
 						expireOpsDecisionCards(ctx, store.db, ids, now)
 					}
-					a.emitOpsSettlement(ctx, call.ID)
 				}
+				a.emitOpsSettlement(ctx, call.ID) // 结果无法确认也是结局，一样告诉发起的对话
 			}
 		}
 	}

@@ -301,15 +301,16 @@ type App struct {
 	agentNotices                 *agentNoticeLimiter // notify_user 的限频与去重（ F14）
 	// 陪同行动：任务存储、读缓存（机群快照每次广播都要问）、建任务的互斥、网页留给原主对话的交接请求、
 	// 智能体确认交接的幂等结果。
-	tasks             AgentTaskStore
-	robinSyncWake     chan struct{}
-	dossier           ActionDossierStore
-	laneGit           laneGitStore
-	laneGitHTTP       *laneGitHTTPClient // 装配的 Git 读客户端；nil 时匿名读取
-	laneGitPolling    atomic.Bool
-	laneGitBackoff    atomic.Int64 // UnixNano；限流时退避到 GitHub 给的 reset
-	laneGitResetNanos atomic.Int64
-	laneGitPRSeen     sync.Map // taskID+laneKey → 上次复查 PR 的时刻
+	tasks                AgentTaskStore
+	robinSyncWake        chan struct{}
+	dossier              ActionDossierStore
+	laneGit              laneGitStore
+	laneGitHTTP          *laneGitHTTPClient // 装配的 Git 读客户端；nil 时匿名读取
+	laneGitPolling       atomic.Bool
+	laneGitPublicBackoff atomic.Int64
+	laneGitBackoff       atomic.Int64 // UnixNano；限流时退避到 GitHub 给的 reset
+	laneGitResetNanos    atomic.Int64
+	laneGitPRSeen        sync.Map // taskID+laneKey → 上次复查 PR 的时刻
 
 	laneNames            laneNameCache // 分路名缓存，见 session_display_name.go
 	taskCreateMu         sync.Mutex
@@ -656,6 +657,8 @@ type App struct {
 	inputDenyThr *inputDenyThrottle
 
 	profileRegistry          *releaseProfileRegistry
+	actionGitHubRead         *gitHubReadClient
+	actionGitHubPublic       *gitHubReadClient
 	accountReadableRepos     func(context.Context, string) (map[string]bool, error)
 	resumePRReader           resumePRReader
 	readRepositoryRuns       func(context.Context, string, time.Time, time.Time) (*int64, *int64)

@@ -287,7 +287,7 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 		stepsJSON = string(b)
 	}
 	argsHash := watchHash(p.Command, stepsJSON, p.Label, p.Shell, workdir, logPath, itoa(p.TimeoutSeconds))
-	// 同一幂等键、同一份参数的重放先于授权门：直接回原结果，不再要求（也不再消耗）单次批准。
+	// 同一幂等键、同一份参数的重放先于受理门：直接回原结果。
 	if hit, herr := w.idemWatch(ctx, w.st.db, sess.ID, p.IdempotencyKey, argsHash); herr != nil {
 		return nil, watchToolError(herr)
 	} else if hit != nil {
@@ -307,8 +307,7 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 	if !a.daemonCanEnforceWorkspacePolicy(machine, policy) {
 		return nil, errors.New("watch_unsupported")
 	}
-	permissionKind, gateErr := w.watchGate(c, sess, conn, m, workdir, p.Shell, p.Command+"\x00"+stepsJSON)
-	if gateErr != nil {
+	if gateErr := w.watchGate(sess, conn, m); gateErr != nil {
 		return nil, gateErr
 	}
 
@@ -346,7 +345,7 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 		_, err := tx.ExecContext(ctx, `INSERT INTO session_watches(id,owner,session_id,run_id,action_id,machine_id,label,command,steps,shell,workdir,log_path,state,reason,step_n,idem_key,args_hash,created_at_ms,deadline_at_ms,not_after_ms,permission_kind)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'starting','',?,?,?,?,?,?,?)`,
 			id, c.Owner, sess.ID, sess.RunID, nullIfEmpty(sess.TaskID), machine, useLabel, nullIfEmpty(p.Command), nullIfEmpty(stepsJSON), p.Shell, workdir, nullIfEmpty(logPath),
-			len(specs), nullIfEmpty(p.IdempotencyKey), argsHash, now, deadline, notAfter, permissionKind)
+			len(specs), nullIfEmpty(p.IdempotencyKey), argsHash, now, deadline, notAfter, wire.WatchPermissionKindRemoteShell)
 		if err != nil {
 			return false, err
 		}
@@ -359,13 +358,13 @@ func (w *watchService) startWatch(ctx context.Context, c agentCredential, raw js
 	if existing != nil {
 		return idemWatchResult(*existing), nil
 	}
-	a.audit.Log(AuditEntry{Kind: AuditWatchStart, MachineID: machine, Actor: c.Owner, SessionID: sess.ID, Target: id, Result: "accepted", Detail: "kind=" + permissionKind + " steps=" + itoa(len(specs))})
+	a.audit.Log(AuditEntry{Kind: AuditWatchStart, MachineID: machine, Actor: c.Owner, SessionID: sess.ID, Target: id, Result: "accepted", Detail: "steps=" + itoa(len(specs))})
 	w.refreshProjection(sess.ID)
 	if w.due != nil {
 		w.due.WakeAt(time.UnixMilli(notAfter))
 	}
 	start := wire.WatchStart{WatchID: id, SessionID: sess.ID, RunID: sess.RunID, Shell: p.Shell, Command: p.Command, Steps: specs, Workdir: workdir, LogPath: logPath,
-		DeadlineAt: deadline, NotAfter: notAfter, PermissionKind: permissionKind, WorkspacePolicy: policy}
+		DeadlineAt: deadline, NotAfter: notAfter, PermissionKind: wire.WatchPermissionKindRemoteShell, WorkspacePolicy: policy}
 	if err := w.dispatchWatchStart(c.Owner, sess, base, start); err != nil {
 		return nil, err
 	}
@@ -450,50 +449,42 @@ func watchPathWithin(p string, roots []string, fold bool) bool {
 	return false
 }
 
-// watchGate 按对话当前的实际权限档决定过哪道门（两次复核的第一次；daemon 收到后还要再核）。
-func (w *watchService) watchGate(c agentCredential, sess Session, conn *wsConn, m Machine, workdir, shell, content string) (string, error) {
-	a := w.a
-	vendor := firstNonEmptyStr(sess.Vendor, sess.Agent)
-	allowAll := wire.PermissionModeAllowAll(vendor, sess.PermissionMode) && a.permissionSwitchView(sess.ID) == nil
-	if m.ShellEnabled != nil && !*m.ShellEnabled {
-		return "", errors.New("shell_disabled")
+// watchGate 是受理时的门：本机终端开关打开、非容器模式、对话不在只读或计划档（daemon 收到后还要再核）。
+func (w *watchService) watchGate(sess Session, conn *wsConn, m Machine) error {
+	if (m.ShellEnabled != nil && !*m.ShellEnabled) || conn.containerMode || m.ContainerID != "" {
+		return errors.New("shell_disabled")
 	}
-	if allowAll {
-		// 全部放行档：本机终端开关打开、非容器模式即可。
-		if conn.containerMode || m.ContainerID != "" {
-			return "", errors.New("shell_disabled")
+	return w.a.watchPermissionError(sess)
+}
+
+// watchPermissionError 按这台电脑为这个智能体上报的档位类别判断；切换档位途中，现档与目标档任一被拦就拒绝。
+// 取不到类别按放行处理，由 daemon 用自己的档位定义复核。
+func (a *App) watchPermissionError(sess Session) error {
+	agent := firstNonEmptyStr(sess.Agent, sess.Vendor)
+	current := sess.PermissionMode
+	// PermissionMode 只在内存里，服务端重启后为空；快照里是随会话落库的实际档位。
+	if current == "" && sess.RuntimeOptions != nil {
+		current = sess.RuntimeOptions.Permission
+	}
+	modes := []string{current}
+	if switching := a.permissionSwitchView(sess.ID); switching != nil {
+		modes = append(modes, string(switching.From), string(switching.Mode))
+	}
+	caps := a.reportedDispatchCaps(sess.MachineID, agent)
+	if caps == nil {
+		return nil
+	}
+	for _, mode := range modes {
+		if mode == "" || mode == "default" {
+			mode = wire.PermissionModeDefaultReference(firstNonEmptyStr(sess.Vendor, sess.Agent))
 		}
-		return wire.WatchPermissionKindAllowAll, nil
+		for _, info := range caps.PermissionModeInfo {
+			if info.Mode == mode && wire.WatchBlockedByPermissionKind(info.Kind) {
+				return hintedError{code: "watch_permission_blocked", hint: agenttext.T(a.agentLocaleOf(sess.ID), "watch.permission_blocked", nil)}
+			}
+		}
 	}
-	// 其余一律走远程终端那道门：机器设置里允许智能体使用终端，并经授权中心批准。
-	owned, err := a.ownsMachineStrictChecked(c.Owner, sess.MachineID)
-	if err != nil {
-		return "", errors.New("request_unavailable")
-	}
-	if !owned || isDevEscapeActor(c.Owner) {
-		return "", errors.New("shell_owner_only")
-	}
-	scope, active, err := a.effectiveScope(c.Owner, sess.MachineID)
-	if err != nil || !active {
-		return "", errors.New("request_unavailable")
-	}
-	if !scope.AgentShellAllowed() {
-		return "", errors.New("agent_shell_not_allowed")
-	}
-	// 单次批准绑定「会话 + 运行号 + 工作目录/shell/命令」的摘要，不与 kite_run_remote_shell 的批准互通。
-	key := "watch:" + sess.ID + ":" + sess.RunID + ":" + watchHash(workdir, shell, content)
-	req := CrossMachineReq{Owner: c.Owner, OriginMachine: sess.MachineID, TargetMachine: sess.MachineID, Action: wire.RemoteActionExec, Command: key}
-	decided := a.crossAuthz.DecidePark(req, PendingSnapshot{Source: pendingSourceMCP, Asker: c.Name})
-	if decided.Decision == CrossAllow {
-		return wire.WatchPermissionKindRemoteShell, nil
-	}
-	// 遇到挂起时不挂起：直接回 op_password_required，等用户批准后原样重试同一条。
-	if decided.Fresh && decided.Pending != nil {
-		a.pushAuthzPending(c.Owner, decided.Pending)
-		a.onAccessPendingCreated(c.Owner, accessCommandRef(decided.Pending.ID))
-		a.outbound.DispatchAuthzPending(c.Owner, decided.Pending)
-	}
-	return "", errors.New("op_password_required")
+	return nil
 }
 
 // ── 读取、取消、继续 ──────────────────────────────────────────────────────
@@ -1207,22 +1198,17 @@ func (a *App) watchMachineReady(machine string, p *watchStartArgs) (*wsConn, err
 	return conn, nil
 }
 
-// dispatchWatchStart 在派发前于机器生命周期锁里再复核一次连接、授权和有效范围，放锁之后发帧；发不出去就把观察收成「没有执行」。
+// dispatchWatchStart 在派发前于机器生命周期锁里再复核一次连接、有效范围、运行号和权限档，放锁之后发帧；发不出去就把观察收成「没有执行」。
 func (w *watchService) dispatchWatchStart(owner string, sess Session, base string, start wire.WatchStart) error {
 	a, machine, id := w.a, sess.MachineID, start.WatchID
-	// 派发前在机器生命周期锁里再复核一次连接、授权和有效范围，然后放锁发帧。
 	unlock := a.lockMachineLifecycles([]string{machine})
 	reCheck := a.hub.DaemonOnline(machine)
 	if reCheck {
 		_, reScope, reAllowed, reErr := a.remoteTargetWithinEffectiveScope(owner, machine, wire.SessionKindShell, start.Workdir, base, false, false)
 		reCheck = reErr == nil && reAllowed && a.daemonCanEnforceWorkspacePolicy(machine, reScope)
-		// 发帧用复核后的策略；非全部放行的观察还要看机器此刻是否仍允许智能体使用终端。
+		// 发帧用复核后的策略；对话此刻的运行号与权限档也要再看一次。
 		start.WorkspacePolicy = reScope
-		if reCheck && start.PermissionKind != wire.WatchPermissionKindAllowAll {
-			scope, active, serr := a.effectiveScope(owner, machine)
-			reCheck = serr == nil && active && scope.AgentShellAllowed()
-		}
-		if cur, found := a.sessions.Get(sess.ID); !found || !cur.Running || cur.RunID != sess.RunID {
+		if cur, found := a.sessions.Get(sess.ID); !found || !cur.Running || cur.RunID != sess.RunID || a.watchPermissionError(cur) != nil {
 			reCheck = false
 		}
 	}

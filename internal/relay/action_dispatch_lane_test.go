@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/tokcount"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -60,6 +61,75 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 			"ops": []any{map[string]any{"op": "upsert_lane", "lane": lane}}})
 		return err
 	}
+	revision := head().DossierRev
+	update := map[string]any{"expectedRevision": revision + 1, "ops": []any{map[string]any{"op": "set_brief", "text": "覆盖回执修订号"}}}
+	_, err := call(sessiontools.UpdateActionDossier, update)
+	var ahead struct {
+		Revision uint64 `json:"dossierRevision"`
+		Example  map[string]any
+	}
+	if err == nil || json.Unmarshal(toolArgumentDetail(err), &ahead) != nil || ahead.Revision != revision || ahead.Example == nil {
+		t.Fatalf("revision repair: %s (%v)", toolArgumentDetail(err), err)
+	}
+	if _, err := call(sessiontools.UpdateActionDossier, ahead.Example); err != nil {
+		t.Fatalf("copy revision example: %v", err)
+	}
+
+	misplaced := map[string]any{"actionId": id, "laneKey": "EXAMPLE", "title": "声明示例",
+		"brief": map[string]any{"path": "任务单/K.md"}, "covers": []LaneCover{{Kind: "local_criterion", Code: criteria[0].ID}}, "idempotencyKey": "dispatch-misplaced"}
+	raw, _ := json.Marshal(misplaced)
+	_, _, _, err = a.prepareToolArguments(ctx, sessiontools.DossierTools(), sessiontools.DispatchLane, "userA", "session:sLead", "sLead", raw, false)
+	var repair struct {
+		ExampleTool string
+		Example     map[string]any
+	}
+	if err == nil || json.Unmarshal(toolArgumentDetail(err), &repair) != nil || repair.ExampleTool != sessiontools.UpdateActionDossier ||
+		repair.Example["expectedRevision"] != float64(head().DossierRev) {
+		t.Fatalf("dispatch repair: %s (%v)", toolArgumentDetail(err), err)
+	}
+	if _, err := call(repair.ExampleTool, repair.Example); err != nil {
+		t.Fatalf("copy dispatch example: %v", err)
+	}
+	laneExample, found, err := a.dossier.GetLane(ctx, "userA", id, "EXAMPLE")
+	if err != nil || !found || laneExample.Title != "声明示例" || laneExample.BriefDoc != "任务单/K.md" || len(laneExample.Contract.Covers) != 1 {
+		t.Fatalf("dispatch example didn't preserve values: %+v %v", laneExample, err)
+	}
+	delete(misplaced, "laneKey")
+	raw, _ = json.Marshal(misplaced)
+	_, _, _, err = a.prepareToolArguments(ctx, sessiontools.DossierTools(), sessiontools.DispatchLane, "userA", "session:sLead", "sLead", raw, false)
+	repair.Example = nil
+	if err == nil || json.Unmarshal(toolArgumentDetail(err), &repair) != nil {
+		t.Fatalf("dispatch without lane: %v", err)
+	}
+	if _, err := call(repair.ExampleTool, repair.Example); err != nil {
+		t.Fatalf("copy dispatch example without lane: %v", err)
+	}
+	if _, found, err := a.dossier.GetLane(ctx, "userA", id, "LANE_KEY"); err != nil || !found {
+		t.Fatalf("placeholder lane: %v %v", found, err)
+	}
+	_, english, _ := strings.Cut(agenttext.T(agenttext.EN, "tool.dispatch_lane.example", sessiontools.DossierPathParams()), sessiontools.PutActionDoc+" ")
+	english, _, _ = strings.Cut(english, "\n")
+	var briefWrite map[string]any
+	if err := json.Unmarshal([]byte(english), &briefWrite); err != nil {
+		t.Fatalf("English example %q: %v", english, err)
+	}
+	brief, err := call(sessiontools.PutActionDoc, briefWrite)
+	if err != nil || brief.(map[string]any)["doc"].(actionFileView).Kind != docKindBrief {
+		t.Fatalf("copy English brief example: %+v %v", brief, err)
+	}
+	written, err := call(sessiontools.UpdateActionDossier, map[string]any{"expectedRevision": head().DossierRev,
+		"ops": []any{map[string]any{"op": "upsert_lane", "lane": map[string]any{"laneKey": "WARN", "title": "缺覆盖示例", "briefDoc": "任务单/K.md"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings, _ := written.(map[string]any)["warnings"].([]*laneCoverageError)
+	if len(warnings) != 1 || warnings[0].Code != "lane_coverage_required" || warnings[0].UpsertExample == nil {
+		t.Fatalf("missing covers warning: %+v", written)
+	}
+	if _, err := call(sessiontools.UpdateActionDossier, warnings[0].UpsertExample); err != nil {
+		t.Fatalf("copy covers example: %v", err)
+	}
+
 	for _, bad := range []struct {
 		lane          map[string]any
 		suffix, issue string
@@ -100,11 +170,12 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := map[string]any{"laneKey": "K", "machineId": "m1", "workspace": "~/work", "agent": "claude", "idempotencyKey": "coverage-bad"}
-	_, err := call(sessiontools.DispatchLane, args)
+	_, err = call(sessiontools.DispatchLane, args)
 	var detail struct {
-		Problems    []laneCoverageProblem
-		Candidates  laneCoverCandidates
-		BindExample struct {
+		Problems      []laneCoverageProblem
+		Candidates    laneCoverCandidates
+		BoundProjects []laneBoundProject
+		BindExample   struct {
 			Arguments struct {
 				ExpectedRevision uint64
 				Binding          ActionBinding
@@ -112,6 +183,7 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 		}
 	}
 	if err == nil || err.Error() != "lane_coverage_out_of_scope" || json.Unmarshal(toolArgumentDetail(err), &detail) != nil ||
+		len(detail.BoundProjects) != 1 || detail.BoundProjects[0].ProjectID != "p_scale" || !slices.Equal(detail.BoundProjects[0].MilestoneIDs, []string{"m_bound"}) || strings.Contains(mcpErrorText(err), "<nil>") ||
 		len(detail.Problems) != len(covers) || !strings.Contains(mcpErrorText(err), "第 3 条覆盖（local_criterion）") {
 		t.Fatalf("coverage failure: %v %s %s", err, toolArgumentDetail(err), mcpErrorText(err))
 	}
