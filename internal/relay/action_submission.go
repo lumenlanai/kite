@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/mcptools/argcheck"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -168,7 +170,7 @@ func (a *App) actionWorkRecord(ctx context.Context, t AgentTask, kind, id string
 func (a *App) submitForReview(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	var p submitReviewArgs
 	if jsonx.DecodeStrictMax(raw, &p, 64<<10) != nil || !ids.ValidIdemKey(p.IdempotencyKey) || !validLaneKey(p.LaneKey) {
-		return nil, errInvalidArguments
+		return nil, submissionArguments(p, "invalid_arguments", "laneKey")
 	}
 	if len(p.Payload.RulingOptions) > 0 {
 		if p.Kind != "ruling" || len(p.Payload.Options) > 0 {
@@ -195,7 +197,22 @@ func (a *App) submitForReview(ctx context.Context, c agentCredential, raw json.R
 		return nil, err
 	}
 	if err = a.validateSubmissionPayload(p.Kind, p.Payload); err != nil {
+		if err.Error() == "submission_payload_required" || errors.Is(err, errInvalidArguments) {
+			return nil, submissionArguments(p, err.Error(), "payload")
+		}
 		return nil, err
+	}
+	recordID := "sb_" + digest.JSON([]string{actor.writer(), p.IdempotencyKey})[:24]
+	payload := p.Payload
+	if payload.Path != "" {
+		switch p.Kind {
+		case "pr", "report", "design", "screenshots":
+			artifact, err := a.submissionPathArtifact(ctx, t, p, recordID)
+			if err != nil {
+				return nil, err
+			}
+			payload.Artifacts = append(append([]submissionArtifact(nil), payload.Artifacts...), artifact)
+		}
 	}
 	if p.Kind == "ruling" {
 		for _, laneKey := range p.Payload.Lanes {
@@ -213,7 +230,7 @@ func (a *App) submitForReview(ctx context.Context, c agentCredential, raw json.R
 	if p.Audience != "user" && p.Audience != "host" {
 		return nil, errInvalidArguments
 	}
-	sub := actionSubmission{TargetSession: lane.SessionID, LaneKey: p.LaneKey, Kind: p.Kind, Payload: p.Payload, RequestedAudience: p.Audience, Audience: "host", State: "submitted", ReviewMode: g.Policy.ReviewMode, SubmittedBy: actor.writer()}
+	sub := actionSubmission{TargetSession: lane.SessionID, LaneKey: p.LaneKey, Kind: p.Kind, Payload: payload, RequestedAudience: p.Audience, Audience: "host", State: "submitted", ReviewMode: g.Policy.ReviewMode, SubmittedBy: actor.writer()}
 	if s, ok := a.sessions.Get(callerSessionOf(c)); ok {
 		sub.SourceSession, sub.MachineID = s.ID, s.MachineID
 		sub.Carrier = &LaneCarrier{Agent: s.Agent, Model: s.Model, Effort: s.Effort, MachineID: s.MachineID, Workspace: s.Workspace, Source: "session"}
@@ -240,7 +257,7 @@ func (a *App) submitForReview(ctx context.Context, c agentCredential, raw json.R
 	if err != nil {
 		return nil, err
 	}
-	row := ActionWorkRecord{Owner: t.Owner, TaskID: t.ID, Kind: "submission", ID: "sb_" + digest.JSON([]string{actor.writer(), p.IdempotencyKey})[:24], Data: data}
+	row := ActionWorkRecord{Owner: t.Owner, TaskID: t.ID, Kind: "submission", ID: recordID, Data: data}
 	row, err = a.dossier.WriteActionRecord(ctx, ActionRecordWrite{Record: row, Idem: actionRecordKey(actor, "submit_for_review", p.IdempotencyKey, p), Guard: TaskGuard{Writable: true, GovernanceJSON: &t.GovernanceJSON}, Now: time.Now()})
 	if err != nil {
 		return nil, err
@@ -271,7 +288,7 @@ func (a *App) validateSubmissionPayload(kind string, p submissionPayload) error 
 	default:
 		return errInvalidArguments
 	}
-	if len(p.Artifacts) > 50 || len(p.Options) > 20 || len(p.Question) > 8000 || len(p.Context) > 16000 || len(p.Title) > 400 || len(p.Note) > 8000 || len(p.Lanes) > 50 || len(p.Object) > 500 || len(p.Recommend) > 20 {
+	if len(p.Path) > 2000 || len(p.Artifacts) > 50 || len(p.Options) > 20 || len(p.Question) > 8000 || len(p.Context) > 16000 || len(p.Title) > 400 || len(p.Note) > 8000 || len(p.Lanes) > 50 || len(p.Object) > 500 || len(p.Recommend) > 20 {
 		return errInvalidArguments
 	}
 	for _, artifact := range p.Artifacts {
@@ -298,7 +315,7 @@ func (a *App) validateSubmissionPayload(kind string, p submissionPayload) error 
 		if _, _, ok := wire.CleanReviewFocus(p.ReviewFocus); !ok {
 			return errInvalidArguments
 		}
-	} else if len(p.Artifacts) == 0 && strings.TrimSpace(p.Question) == "" {
+	} else if len(p.Artifacts) == 0 && strings.TrimSpace(p.Question) == "" && strings.TrimSpace(p.Path) == "" {
 		return errors.New("submission_payload_required")
 	}
 	raw, err := json.Marshal(p)
@@ -306,6 +323,71 @@ func (a *App) validateSubmissionPayload(kind string, p submissionPayload) error 
 		return err
 	}
 	return scanDossierBytes(raw)
+}
+
+var githubSubmissionPR = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/[1-9][0-9]*/?$`)
+
+func isGitHubPRLink(link string) bool {
+	parts := githubSubmissionPR.FindStringSubmatch(link)
+	return parts != nil && !slices.Contains(parts[1:], ".") && !slices.Contains(parts[1:], "..")
+}
+
+func submissionArguments(p submitReviewArgs, code, field string) *argcheck.ArgError {
+	example := argcheck.SubmissionExample(p.Kind, p.LaneKey)
+	if p.ActionID != "" {
+		example["actionId"] = p.ActionID
+	} else if p.Codename != "" {
+		delete(example, "actionId")
+		example["codename"] = p.Codename
+	}
+	if ids.ValidIdemKey(p.IdempotencyKey) {
+		example["idempotencyKey"] = p.IdempotencyKey
+	}
+	if p.MachineID != "" && scanDossierText(p.MachineID) == nil {
+		example["machineId"] = p.MachineID
+	}
+	return &argcheck.ArgError{Code: code, Tool: sessiontools.SubmitForReview,
+		Problems: []argcheck.Problem{{Path: field, Issue: "invalid"}}, Example: example,
+		Guidance: agenttext.T(agenttext.ZH, "submission.payload.fix", nil)}
+}
+
+func (a *App) submissionPathArtifact(ctx context.Context, t AgentTask, p submitReviewArgs, recordID string) (submissionArtifact, error) {
+	path := strings.TrimSpace(p.Payload.Path)
+	if len(p.Payload.Artifacts) >= 50 {
+		return submissionArtifact{}, submissionArguments(p, "invalid_arguments", "payload.artifacts")
+	}
+	if p.Kind == "pr" {
+		if !isGitHubPRLink(path) {
+			return submissionArtifact{}, submissionArguments(p, "invalid_arguments", "payload.path")
+		}
+		return submissionArtifact{Kind: "pr", Ref: path}, nil
+	}
+	if !validDocPath(path) {
+		return submissionArtifact{}, submissionArguments(p, "invalid_arguments", "payload.path")
+	}
+	// A replay keeps the immutable version stored by the first call. The
+	// idempotency claim still checks the original arguments before returning it.
+	row, found, err := a.dossier.GetActionRecord(ctx, t.Owner, t.ID, "submission", recordID)
+	if err != nil {
+		return submissionArtifact{}, err
+	}
+	if found {
+		var prior actionSubmission
+		if err := json.Unmarshal(row.Data, &prior); err != nil {
+			return submissionArtifact{}, err
+		}
+		if prior.Kind == p.Kind && prior.Payload.Path == p.Payload.Path && len(prior.Payload.Artifacts) > len(p.Payload.Artifacts) {
+			return prior.Payload.Artifacts[len(prior.Payload.Artifacts)-1], nil
+		}
+	}
+	doc, found, err := a.actionDocAt(ctx, t.Owner, t.ID, path, 0)
+	if err != nil {
+		return submissionArtifact{}, err
+	}
+	if !found {
+		return submissionArtifact{}, submissionArguments(p, "doc_not_found", "payload.path")
+	}
+	return submissionArtifact{Kind: "doc", Ref: viewActionFile(doc).Link}, nil
 }
 
 func (a *App) notifySubmissionHost(t AgentTask, row ActionWorkRecord, sub actionSubmission) error {
