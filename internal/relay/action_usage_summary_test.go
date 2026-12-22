@@ -875,8 +875,11 @@ func TestUsageReportChoosesOneCostSourcePerConversation(t *testing.T) {
 	r := out.(usageReport)
 	check := func(label string, got *float64, want float64) {
 		t.Helper()
-		if got == nil || math.Abs(*got-want) > 1e-9 {
-			t.Fatalf("%s: got %v, want %.4f USD", label, got, want)
+		if got == nil {
+			t.Fatalf("%s: missing amount, want %.4f USD", label, want)
+		}
+		if math.Abs(*got-want) > 1e-9 {
+			t.Fatalf("%s: got %.4f USD, want %.4f USD", label, *got, want)
 		}
 	}
 	// Tool reports 9 + 7. The remaining priceable rows cost 2 + 4 + 4.
@@ -921,6 +924,63 @@ func TestUsageReportChoosesOneCostSourcePerConversation(t *testing.T) {
 	check("retro total", retro.CostUSD, 26)
 	if retro.ReportedCostUSD != 16 || retro.EstimatedCostUSD != 10 || !slices.Equal(retro.UnpricedModels, r.Total.UnpricedModels) {
 		t.Fatalf("retro cost sources: %+v", retro.usageCost)
+	}
+	for i, sample := range []struct {
+		model           string
+		amount          *float64
+		total, estimate float64
+		unpriced        []string
+	}{
+		{"gpt-6.2-sol", nil, 7, 2, nil},
+		{"mystery-model", new(0.0), 5, 0, []string{"mystery-model"}},
+		{"", nil, 0, 0, nil},
+	} {
+		task := seedCodenameTask(t, f.app, fmt.Sprintf("UCR%d%d", time.Now().UnixNano()%1_000_000_000, i))
+		id := task + "-cost"
+		if sample.model == "" {
+			if _, err := f.app.dossier.UpdateActionTelemetry(t.Context(), ActionTelemetryWrite{
+				Owner: "userA", TaskID: task, Kind: "usage", ID: id, Key: id, Now: f.firstAt,
+				Usage: &actionUsageFact{SessionID: id, Event: wire.SessionUsage{Kind: "context", Source: "native.context", At: f.firstAt, ContextUsed: 10, ContextWindow: 100}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			seedTUISession(t, f.app, "m1", id, "opencode")
+			sessionMutationOK(f.app.sessions.SetTask(id, task, taskRoleMember))
+			r := f.report(t, "final", id, id, 1, 1)
+			r.Source, r.EstimatedUSD, r.Tokens, r.Messages = wire.UsageSourceOpenCodePlugin, new(5.0), wire.UsageTokens{Input: 2_000_000}, 3
+			r.Models = []wire.UsageModelTotal{
+				{Model: "claude-opus-5-6", Tokens: oneMillion, CLIUSD: new(5.0), Calls: 1},
+				{Model: sample.model, Tokens: oneMillion, CLIUSD: sample.amount, Calls: 1},
+				{Model: "claude-sonnet-5-6", Calls: 1},
+			}
+			f.reliable(t, reliableFrame(t, wire.TypeSessionUsageSummary, r, "usage-cost-"+id, 1))
+		}
+		args := json.RawMessage(`{"actionId":"` + task + `"}`)
+		reportResult, err := f.app.agentToolCall(t.Context(), caller, sessiontools.GetUsageReport, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := reportResult.(usageReport)
+		if sample.model != "" {
+			check("model-only total for "+sample.model, report.Total.CostUSD, sample.total)
+			if report.Total.ReportedCostUSD != 5 || report.Total.EstimatedCostUSD != sample.estimate ||
+				!slices.Equal(report.Total.UnpricedModels, sample.unpriced) {
+				t.Fatalf("model-only amounts: reported=%g estimated=%g unpriced=%v", report.Total.ReportedCostUSD, report.Total.EstimatedCostUSD, report.Total.UnpricedModels)
+			}
+			continue
+		}
+		if report.Actions != 0 || report.Total.Conversations != 0 || len(report.Rows) != 0 || len(report.Total.UnpricedModels) != 0 {
+			t.Fatalf("context-only report counted usage: %+v", report)
+		}
+		retroResult, err := f.app.agentToolCall(t.Context(), caller, sessiontools.GetActionRetroFacts, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retro := retroResult.(actionRetroFacts)
+		if retro.NativeFactsCount != 1 || len(retro.Models) != 0 || retro.PriceEstimate != nil || len(retro.UnpricedModels) != 0 {
+			t.Fatalf("context-only retro counted usage: %+v", retro)
+		}
 	}
 
 	// Check a table with unequal sibling prices so the selected version is observable.

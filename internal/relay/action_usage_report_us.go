@@ -16,7 +16,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// kite_get_usage_report：跨行动看花费。与复盘事实共用每条原生对话的花费计算：工具有报金额就采用，否则按价目估算。
+// kite_get_usage_report：跨行动看花费。与复盘事实共用每条原生对话的花费计算。
 //
 // 可读范围：用户凭据与不在任何行动里的对话读本账号全部行动；在行动里的对话（主持或成员）只读自己所在的那个行动。
 // 时间段按对话计：一条原生对话的用量起止与时间段有重叠，就整条计入，不按消息切分。
@@ -474,7 +474,7 @@ type usageCostLine struct {
 	usageCost
 }
 
-// usageFactCosts chooses one cost source for the whole conversation before grouping by model.
+// usageFactCosts estimates uncovered model usage unless an unattributed tool amount covers the conversation.
 func usageFactCosts(table *usageprice.Table, f actionUsageFact, fallback string) []usageCostLine {
 	lines := make([]usageCostLine, 0, len(f.Models)+1)
 	var modelUSD float64
@@ -490,44 +490,45 @@ func usageFactCosts(table *usageprice.Table, f actionUsageFact, fallback string)
 	if u := f.Event.Usage; u != nil {
 		tokens := wire.UsageTokens{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadTokens, CacheWrite: u.CacheCreationTokens}
 		hasTokens = hasTokens || tokens != (wire.UsageTokens{}) || u.ReasoningTokens != 0
-		if len(lines) == 0 {
+		if len(lines) == 0 && (hasTokens || f.MessageCount != 0 || f.Event.EstimatedUSD != nil) {
 			lines = append(lines, usageCostLine{model: wire.UsageModelTotal{Model: fallback, Tokens: tokens, Reasoning: u.ReasoningTokens, Calls: int64(f.MessageCount)}})
 		}
 	}
 	// Preserve per-model tool amounts and put the unattributed remainder on its own line.
-	if f.Event.EstimatedUSD != nil && *f.Event.EstimatedUSD-modelUSD > 1e-9 {
+	hasRemainder := f.Event.EstimatedUSD != nil && *f.Event.EstimatedUSD-modelUSD > 1e-9
+	if hasRemainder {
 		rest := *f.Event.EstimatedUSD - modelUSD
 		if len(lines) == 1 && lines[0].model.CLIUSD == nil {
 			lines[0].model.CLIUSD = &rest
 		} else {
 			lines = append(lines, usageCostLine{model: wire.UsageModelTotal{CLIUSD: &rest}, unallocated: true})
 		}
-		modelUSD += rest
-		reported = true
 	}
-	if len(lines) == 0 {
+	if len(lines) == 0 && f.Event.EstimatedUSD != nil {
 		lines = append(lines, usageCostLine{model: wire.UsageModelTotal{Model: fallback}})
 	}
-	useReported := (reported || f.Event.EstimatedUSD != nil) && (modelUSD > 0 || !hasTokens)
 	for i := range lines {
 		line := &lines[i]
 		m := line.model
 		line.price, _ = table.Lookup(m.Model)
-		if m.Tokens != (wire.UsageTokens{}) && line.price.Model != "" {
+		hasBillableTokens := m.Tokens != (wire.UsageTokens{})
+		if hasBillableTokens && line.price.Model != "" {
 			if usd, ok := line.price.Cost(m.Tokens); ok {
 				line.estimate = &usd
 			}
 		}
-		if useReported {
-			if m.CLIUSD != nil {
-				line.CostUSD, line.ReportedCostUSD = m.CLIUSD, *m.CLIUSD
-			} else if !reported && i == 0 {
-				line.CostUSD = f.Event.EstimatedUSD
-				line.ReportedCostUSD = *f.Event.EstimatedUSD
-			}
-		} else if line.estimate != nil {
+		amount := m.CLIUSD
+		if amount == nil && i == 0 && !hasRemainder && !reported && !hasTokens {
+			amount = f.Event.EstimatedUSD
+		}
+		switch {
+		case amount != nil && (*amount > 0 || hasRemainder || !hasBillableTokens && m.Reasoning == 0):
+			line.CostUSD, line.ReportedCostUSD = amount, *amount
+		case hasRemainder || !hasBillableTokens:
+			continue
+		case line.estimate != nil:
 			line.CostUSD, line.EstimatedCostUSD = line.estimate, *line.estimate
-		} else {
+		default:
 			line.unpriced = m.Model
 			if line.unpriced == "" {
 				line.unpriced = usageprice.UnknownModel
