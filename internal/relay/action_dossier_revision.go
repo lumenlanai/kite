@@ -50,8 +50,10 @@ func (e *dossierConflictError) hint() string {
 func changedSince(rev uint64, expected *uint64) bool { return expected != nil && rev > *expected }
 
 type dossierBatch struct {
-	docLimit          int64
-	materializedBrief bool
+	docLimit               int64
+	materializedBrief      bool
+	docPathMachine         *string
+	previousDocPathMachine string
 	// observeLock is an optional diagnostic hook for the isolated MySQL gate.
 	observeLock         func(time.Duration)
 	LaneFacts           []LaneFact
@@ -71,10 +73,11 @@ type dossierBatch struct {
 	Now                 time.Time
 }
 type dossierBatchResult struct {
-	Task      AgentTask
-	Docs      []ActionDoc
-	Finalized []string
-	Objects   []dossierObjectRevision
+	DocPathMachineRecord *ActionWorkRecord
+	Task                 AgentTask
+	Docs                 []ActionDoc
+	Finalized            []string
+	Objects              []dossierObjectRevision
 }
 type dossierObjectRevision struct {
 	Object string `json:"object"`
@@ -94,7 +97,7 @@ func prepareDossierBatchWithLog(ctx context.Context, t AgentTask, s *memActionDo
 		return out, err
 	}
 	if b.Expected != nil && *b.Expected > t.DossierRev {
-		return out, invalidArgs("修订号比当前还新，请重新读取 find_action / get_action_resume_pack 的 dossierRevision。")
+		return out, dossierRevisionAhead{Revision: t.DossierRev}
 	}
 	if b.Expected != nil && *b.Expected < t.RefsPrunedRev && (len(b.RefAdds) > 0 || len(b.RefRemoves) > 0) {
 		return out, invalidArgs("引用删除历史已清理，请重新读取档案后再提交。")
@@ -184,7 +187,7 @@ func prepareDossierBatchWithLog(ctx context.Context, t AgentTask, s *memActionDo
 		versions := s.docs[docKey(t.ID, p.Path)]
 		if len(versions) > 0 {
 			old := versions[len(versions)-1]
-			if old.SHA256 == digest.Bytes(p.Content) && (p.Kind == "" || p.Kind == old.Kind) {
+			if old.SHA256 == digest.Bytes(p.Content) && (p.Kind == "" || p.Kind == old.Kind) && (b.docPathMachine == nil || b.previousDocPathMachine == *b.docPathMachine) {
 				if b.ExpectedVersion != nil && old.Version != *b.ExpectedVersion {
 					v := old.Version
 					check("doc", p.Path, old.Rev, old.CreatedAt, old.WriterKind+":"+old.WriterID, &v)
@@ -198,6 +201,9 @@ func prepareDossierBatchWithLog(ctx context.Context, t AgentTask, s *memActionDo
 			v := 0
 			check("doc", p.Path, 0, time.Time{}, "", &v)
 		}
+		if b.docPathMachine != nil && b.previousDocPathMachine != *b.docPathMachine {
+			p.NewVersion = true
+		}
 		d, err := s.PutDoc(ctx, p)
 		if err != nil {
 			return out, err
@@ -206,6 +212,12 @@ func prepareDossierBatchWithLog(ctx context.Context, t AgentTask, s *memActionDo
 		vs[len(vs)-1].Rev = next
 		d.Rev = next
 		out.Docs = append(out.Docs, d)
+		if b.docPathMachine != nil && *b.docPathMachine != "" {
+			data, _ := json.Marshal(docPathMachine{ID: *b.docPathMachine})
+			record := docPathMachineRecord(d)
+			record.Data, record.Version, record.CreatedAt, record.UpdatedAt = data, 1, b.Now, b.Now
+			out.DocPathMachineRecord = &record
+		}
 	}
 	s.write = dossierWritePolicy{}
 	if b.Patch.GoalDocPath != nil {
@@ -626,6 +638,17 @@ func commitMySQLDossierBatch(ctx context.Context, tasks *mysqlAgentTaskStore, d 
 			before.nextID = current.ID
 		}
 	}
+	if b.docPathMachine != nil {
+		versions := before.docs[docKey(id, b.Docs[0].Path)]
+		if len(versions) > 0 {
+			record := docPathMachineRecord(versions[len(versions)-1])
+			row, readErr := scanWorkRecord(tx.QueryRowContext(ctx, `SELECT `+actionWorkRecordColumns+` FROM agent_task_work_records WHERE owner=? AND task_id=? AND kind=? AND id=?`, owner, id, record.Kind, record.ID))
+			if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+				return out, readErr
+			}
+			b.previousDocPathMachine = readDocPathMachineRecord(row)
+		}
+	}
 	after := cloneDossierSnapshot(before)
 	out, err = prepareDossierBatch(ctx, t, after, b)
 	if err != nil {
@@ -661,6 +684,11 @@ func commitMySQLDossierBatch(ctx context.Context, tasks *mysqlAgentTaskStore, d 
 	}
 	if err = flushDossierSnapshot(ctx, tx, b, before, after, n, &out, d.robinSyncLabel); err != nil {
 		return out, err
+	}
+	if rec := out.DocPathMachineRecord; rec != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_task_work_records (`+actionWorkRecordColumns+`) VALUES(?,?,?,?,?,?,?,?)`, rec.Owner, rec.TaskID, rec.Kind, rec.ID, rec.Version, string(rec.Data), rec.CreatedAt, rec.UpdatedAt); err != nil {
+			return out, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return out, err

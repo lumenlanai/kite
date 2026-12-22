@@ -59,6 +59,16 @@ func toolArgumentDetail(err error) json.RawMessage {
 		raw, _ := json.Marshal(detail)
 		return raw
 	}
+	var missingDoc actionDocMissing
+	if errors.As(err, &missingDoc) {
+		raw, _ := json.Marshal(missingDoc)
+		return raw
+	}
+	var ahead dossierRevisionAhead
+	if errors.As(err, &ahead) {
+		raw, _ := json.Marshal(ahead)
+		return raw
+	}
 	var objects *dossierConflictError
 	if errors.As(err, &objects) {
 		raw, _ := json.Marshal(map[string]any{"error": "conflict", "dossierRevision": objects.Revision, "conflicts": objects.Conflicts})
@@ -210,6 +220,17 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 		return ctx, normalized, normalizedMeta(notes), err
 	}
 	normalized, notes, err := sessiontools.CheckToolArgumentsForCaller(tools, name, facts, raw)
+	var argumentError *argcheck.ArgError
+	if name == sessiontools.DispatchLane && errors.As(err, &argumentError) && argumentError.ExampleTool == sessiontools.UpdateActionDossier && sessionID != "" {
+		var target dossierTarget
+		if json.Unmarshal(normalized, &target) == nil {
+			if task, targetErr := a.resolveDossierTask(ctx, owner, target); targetErr == nil && task.MainSessionID == sessionID {
+				if example, ok := argumentError.Example.(map[string]any); ok {
+					example["expectedRevision"] = task.DossierRev
+				}
+			}
+		}
+	}
 	meta := normalizedMeta(notes)
 	if idem.Key != "" {
 		if meta == nil {

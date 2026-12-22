@@ -87,6 +87,16 @@ func (a *App) materializeLaneBrief(ctx context.Context, task AgentTask, lane *Ac
 	}
 	now := time.Now().UTC()
 	batch := dossierBatch{ExpectedVersion: &version, Writer: "relay", Now: now, Guard: TaskGuard{Writable: true}, Docs: []ActionDocPut{{Owner: task.Owner, TaskID: task.ID, Path: lane.BriefDoc, Kind: latest.Kind, Content: []byte(body), WriterKind: "relay", AllowFinalized: true, KeepFinalized: true, Now: now}}}
+	if localActionPath.Match(latest.Content) {
+		record := docPathMachineRecord(latest)
+		row, _, err := a.dossier.GetActionRecord(ctx, task.Owner, task.ID, record.Kind, record.ID)
+		if err != nil {
+			return info, err
+		}
+		machine := readDocPathMachineRecord(row)
+		batch.docPathMachine = &machine
+		batch.Docs[0].WriterKind, batch.Docs[0].WriterID = latest.WriterKind, latest.WriterID
+	}
 	batch.materializedBrief = true
 	result, err := a.commitDossierBatch(ctx, task.Owner, task.ID, batch)
 	if errors.Is(err, errDossierConflict) {

@@ -424,7 +424,7 @@ func (s *memActionDossierStore) rawPutDocCA2(ctx context.Context, p ActionDocPut
 		if last.Owner != p.Owner {
 			return ActionDoc{}, errDocNotFound
 		}
-		if last.State != "purged" && last.SHA256 == digest.Bytes(p.Content) && last.Kind == kind {
+		if !p.NewVersion && last.State != "purged" && last.SHA256 == digest.Bytes(p.Content) && last.Kind == kind {
 			last.Content = nil
 			return last, nil
 		}
@@ -828,6 +828,13 @@ func (d *memActionDossierStore) rawApplyDossierBatchCA2(ctx context.Context, sto
 	if err := d.checkTodoQuotaLocked(ctx, owner, id, newTodoCount(b.Todos), ""); err != nil {
 		return out, err
 	}
+	if b.docPathMachine != nil {
+		versions := d.docs[docKey(id, b.Docs[0].Path)]
+		if len(versions) > 0 {
+			record := docPathMachineRecord(versions[len(versions)-1])
+			b.previousDocPathMachine = readDocPathMachineRecord(d.records[id+"\x00"+record.Kind+"\x00"+record.ID])
+		}
+	}
 	stage := cloneDossierSnapshot(d)
 	out, err = prepare(ctx, t, stage, b)
 	if err != nil {
@@ -842,6 +849,9 @@ func (d *memActionDossierStore) rawApplyDossierBatchCA2(ctx context.Context, sto
 			old.alias, old.expiresAt = true, b.Now.Add(codenameAliasTTL)
 			tasks.codenames[codenameMapKey(owner, t.CodenameKey)] = old
 		}
+	}
+	if rec := out.DocPathMachineRecord; rec != nil {
+		d.records[id+"\x00"+rec.Kind+"\x00"+rec.ID] = *rec
 	}
 	tasks.tasks[id] = out.Task
 	d.docs, d.refs, d.refTombstones, d.lanes, d.todos, d.logs, d.nextID = stage.docs, stage.refs, stage.refTombstones, stage.lanes, stage.todos, stage.logs, stage.nextID

@@ -769,6 +769,10 @@ func (a *App) updateActionDossier(ctx context.Context, owner string, actor dossi
 
 // putActionDoc 写一个文件的新版本。内容相同视为同一版本（重试幂等）；最新版本已定稿的，没确认就拒绝。
 func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor, taskID, path, kind string, content []byte, expectedRev *uint64, expectedVersions ...*int) (ActionDoc, uint64, error) {
+	return a.putActionDocWithMachine(ctx, owner, actor, taskID, path, kind, content, expectedRev, nil, expectedVersions...)
+}
+
+func (a *App) putActionDocWithMachine(ctx context.Context, owner string, actor dossierActor, taskID, path, kind string, content []byte, expectedRev *uint64, attribution *docPathAttribution, expectedVersions ...*int) (ActionDoc, uint64, error) {
 	t, err := a.loadCodenameTask(ctx, owner, taskID)
 	if err != nil {
 		return ActionDoc{}, 0, err
@@ -779,9 +783,8 @@ func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor
 	if err := a.authorizeDossierWrite(t, actor, laneOfDocPath(path)); err != nil {
 		return ActionDoc{}, t.DossierRev, err
 	}
-	docWarnings, err := actionDocContract(path, kind, content)
-	if err != nil {
-		return ActionDoc{}, t.DossierRev, err
+	if path == generatedActionPlanPath || path == legacyActionPlanPath {
+		return ActionDoc{}, t.DossierRev, errors.New("generated_doc_readonly")
 	}
 	if len(content) > actionDocMaxBytes {
 		return ActionDoc{}, t.DossierRev, errDocTooLarge
@@ -793,14 +796,26 @@ func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor
 	if err != nil {
 		return ActionDoc{}, t.DossierRev, err
 	}
-	if expanded != nil {
-		warnings, err := actionDocContract(path, kind, expanded)
-		if err != nil {
-			return ActionDoc{}, t.DossierRev, err
+	var docWarnings []string
+	var override *string
+	for _, body := range [][]byte{content, expanded} {
+		if attribution == nil {
+			warnings, err := actionDocContract(path, kind, body)
+			if err != nil {
+				return ActionDoc{}, t.DossierRev, err
+			}
+			if len(warnings) > 0 {
+				docWarnings = warnings
+			}
+		} else if localActionPath.Match(body) {
+			if attribution.machineID == "" && hasUnqualifiedDocPaths(body) {
+				return ActionDoc{}, t.DossierRev, attribution.missing()
+			}
+			docWarnings = []string{"local_path_reference"}
 		}
-		if len(warnings) > 0 {
-			docWarnings = warnings
-		}
+	}
+	if attribution != nil {
+		override = &attribution.overrideID
 	}
 
 	var expectedVersion *int
@@ -811,7 +826,7 @@ func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor
 		return ActionDoc{}, t.DossierRev, errInvalidArguments
 	}
 	now := time.Now().UTC()
-	got, err := a.commitDossierBatch(ctx, owner, t.ID, dossierBatch{Expected: expectedRev, ExpectedVersion: expectedVersion, Writer: actor.writer(), Now: now, Guard: dossierWriteGuard(t, actor), Docs: []ActionDocPut{{Owner: owner, TaskID: t.ID, Path: path, Kind: kind, Content: content, WriterKind: actor.Kind, WriterID: actor.ID, AllowFinalized: actor.Confirmed, Now: now}}})
+	got, err := a.commitDossierBatch(ctx, owner, t.ID, dossierBatch{docPathMachine: override, Expected: expectedRev, ExpectedVersion: expectedVersion, Writer: actor.writer(), Now: now, Guard: dossierWriteGuard(t, actor), Docs: []ActionDocPut{{Owner: owner, TaskID: t.ID, Path: path, Kind: kind, Content: content, WriterKind: actor.Kind, WriterID: actor.ID, AllowFinalized: actor.Confirmed, Now: now}}})
 	if errors.Is(err, errDocFinalized) {
 		return ActionDoc{}, got.Task.DossierRev, needsConfirmError{Reasons: []string{"overwrite_finalized:" + path}}
 	}

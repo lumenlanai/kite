@@ -387,12 +387,72 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 			dc := seedOwnedMachine(a, "userA", "m1", "")
 			dc.termDeliverNativeQueueCap = true
 			ctx := context.Background()
-			raw, _ := json.Marshal(map[string]any{"actionId": taskID, "laneKey": "J", "kind": "pr", "payload": map[string]any{"title": "待审 PR", "artifacts": []submissionArtifact{{Kind: "pr", Ref: "https://github.com/lumenlanai/kite/pull/2194"}}}, "idempotencyKey": "pass-note-submit"})
-			out, err := a.agentToolCall(ctx, localSessionAgent("userA", "sMember"), sessiontools.SubmitForReview, raw)
+			member := localSessionAgent("userA", "sMember")
+			call := func(tool string, args map[string]any) (any, error) {
+				raw, _ := json.Marshal(args)
+				ctx, normalized, _, err := a.prepareToolArguments(ctx, sessiontools.DossierTools(), tool, "userA", "session:sMember", "sMember", raw, false)
+				if err != nil {
+					return nil, err
+				}
+				return a.agentToolCall(ctx, member, tool, normalized)
+			}
+			path := "报告/J.md"
+			doc, err := call(sessiontools.PutActionDoc, map[string]any{"actionId": taskID, "path": path, "content": "改动记录"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := doc.(map[string]any)["doc"].(actionFileView).Link
+			args := map[string]any{"actionId": taskID, "laneKey": "J", "kind": "report", "payload": map[string]any{}, "idempotencyKey": "report-recovery"}
+			_, err = call(sessiontools.SubmitForReview, args)
+			if err == nil || err.Error() != "submission_payload_required" {
+				t.Fatalf("missing payload: %v", err)
+			}
+			var detail struct{ Example map[string]any }
+			if json.Unmarshal(toolArgumentDetail(err), &detail) != nil {
+				t.Fatal(err)
+			}
+			if _, err = call(sessiontools.SubmitForReview, detail.Example); err != nil {
+				t.Fatalf("copy example: %v", err)
+			}
+			_, err = call(sessiontools.SubmitForReview, map[string]any{"actionId": taskID, "laneKey": "J", "kind": "report", "title": "Review", "summary": "Summary"})
+			if err == nil || json.Unmarshal(toolArgumentDetail(err), &detail) != nil || !strings.Contains(mcpErrorText(err), "payload.title") || !strings.Contains(mcpErrorText(err), "payload.note") {
+				t.Fatalf("top-level fields: %v", err)
+			}
+			if _, err = call(sessiontools.SubmitForReview, detail.Example); err != nil {
+				t.Fatalf("copy relocated fields example: %v", err)
+			}
+			args["idempotencyKey"] = "report-path"
+			args["payload"] = map[string]any{"path": path}
+			report, err := call(sessiontools.SubmitForReview, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reportSubmission actionSubmission
+			if err := json.Unmarshal(report.(submitReceipt).Submission.Data, &reportSubmission); err != nil || len(reportSubmission.Payload.Artifacts) != 1 || reportSubmission.Payload.Artifacts[0] != (submissionArtifact{"doc", link}) {
+				t.Fatalf("path report: %+v, %v", reportSubmission, err)
+			}
+			args["payload"] = map[string]any{"path": "报告/J-不存在.md"}
+			args["idempotencyKey"] = "missing-path"
+			if _, err = call(sessiontools.SubmitForReview, args); err == nil || err.Error() != "doc_not_found" {
+				t.Fatalf("missing path: %v", err)
+			}
+			args["kind"], args["idempotencyKey"] = "pr", "pass-note-submit"
+			args["payload"] = map[string]any{"path": "fix/example"}
+			if _, err = call(sessiontools.SubmitForReview, args); err == nil || err.Error() != "invalid_arguments" {
+				t.Fatalf("branch as PR: %v", err)
+			}
+			const prLink = "https://github.com/lumenlanai/kite/pull/2194"
+			args["payload"] = map[string]any{"path": prLink}
+			out, err := call(sessiontools.SubmitForReview, args)
 			if err != nil {
 				t.Fatal(err)
 			}
 			row := out.(submitReceipt).Submission
+			var submitted actionSubmission
+			if json.Unmarshal(row.Data, &submitted) != nil || len(submitted.Payload.Artifacts) != 1 || submitted.Payload.Artifacts[0] != (submissionArtifact{"pr", prLink}) {
+				t.Fatalf("path PR: %+v", submitted)
+			}
+			var raw json.RawMessage
 			collectDaemonFrames(dc)
 			deliveryID := fmt.Sprintf("submission-return:%s:%d", row.ID, row.Version+1)
 			// 原版本重试、已通过版本重试都不得生成另一条送达。

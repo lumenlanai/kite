@@ -131,6 +131,7 @@ type ActionDocPut struct {
 	WriterKind, WriterID      string
 	AllowFinalized            bool
 	KeepFinalized             bool
+	NewVersion                bool
 	Now                       time.Time
 }
 
