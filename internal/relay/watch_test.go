@@ -69,7 +69,7 @@ func (r *watchRig) insertRunning(t *testing.T, id, runID string, deadline time.D
 	t.Helper()
 	now := r.now.UnixMilli()
 	if _, err := r.db.Exec(`INSERT INTO session_watches(id,owner,session_id,run_id,machine_id,label,command,shell,workdir,state,created_at_ms,started_at_ms,deadline_at_ms,not_after_ms,permission_kind)
-		VALUES(?,?,?,?,'M1','构建','make test','auto','~/work','running',?,?,?,?,'allow_all')`, id, watchRigOwner, r.sid, runID, now-5000, now-4000, now+deadline.Milliseconds(), now+60000); err != nil {
+		VALUES(?,?,?,?,'M1','构建','make test','auto','~/work','running',?,?,?,?,'remote_shell')`, id, watchRigOwner, r.sid, runID, now-5000, now-4000, now+deadline.Milliseconds(), now+60000); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -151,7 +151,7 @@ func seedRunningWatch(t *testing.T, a *App, owner, sid string) {
 		pg.Close()
 	})
 	if _, err := pg.db.Exec(`INSERT INTO session_watches(id,owner,session_id,run_id,machine_id,label,command,shell,state,created_at_ms,started_at_ms,deadline_at_ms,not_after_ms,permission_kind)
-		VALUES(?,?,?,'r1','M1','构建','make test','auto','running',?,?,?,?,'allow_all')`, id, owner, sid, now, now, now+3600000, now+60000); err != nil {
+		VALUES(?,?,?,'r1','M1','构建','make test','auto','running',?,?,?,?,'remote_shell')`, id, owner, sid, now, now, now+3600000, now+60000); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -803,6 +803,97 @@ func TestWatchReportsAreDataOnly(t *testing.T) {
 	if code, body := web(watchRigOwner, "/v1/timers/"+tid+"/cancel"); code != 200 || body["changed"] != true {
 		t.Fatalf("本人取消定时：%d %v", code, body)
 	}
+	t.Run("only read-only and plan modes are refused", testWatchPermissionGate)
+}
+
+// testWatchPermissionGate：机器没有开「允许智能体使用终端」，能不能提交只看档位类别；终端开关与容器模式仍拦。
+func testWatchPermissionGate(t *testing.T) {
+	t.Helper()
+	r := newWatchRig(t, "s-watch-gate")
+	r.dc.watchCap, r.dc.watchShells = true, []string{"bash", "sh"}
+	r.setMode("auto")
+	caps := func(name, vendor string, kinds map[string]string) AgentInfo {
+		info := AgentInfo{Name: name, Vendor: vendor, Installed: true, Caps: &wire.AgentCaps{}}
+		for mode, kind := range kinds {
+			info.Caps.PermissionModeInfo = append(info.Caps.PermissionModeInfo, wire.PermissionModeInfo{Mode: mode, Kind: kind})
+		}
+		return info
+	}
+	r.app.registry.ApplyReportedAgents("M1", []AgentInfo{
+		caps("claude", "claude-code", map[string]string{"auto": wire.PermissionKindAuto, "manual": wire.PermissionKindAsk, "plan": wire.PermissionKindPlan}),
+		caps("codex", "codex", map[string]string{"auto": wire.PermissionKindAuto, "readOnly": wire.PermissionKindReadOnly}),
+	}, MachineScope{})
+	use := func(agent, vendor, mode string) {
+		r.app.sessions.mu.Lock()
+		defer r.app.sessions.mu.Unlock()
+		s := r.app.sessions.sessions[r.sid]
+		s.Agent, s.Vendor, s.PermissionMode = agent, vendor, mode
+	}
+	start := func() (string, []wire.WatchStart, error) {
+		drain(r.dc)
+		out, err := r.app.agentToolCall(r.ctx, localSessionAgent(watchRigOwner, r.sid), sessiontools.StartWatch, json.RawMessage(`{"command":"make test"}`))
+		var sent []wire.WatchStart
+		for _, f := range collectDaemonFrames(r.dc) {
+			var s wire.WatchStart
+			if f.Type == wire.TypeWatchStart && f.Decode(&s) == nil {
+				sent = append(sent, s)
+			}
+		}
+		m, _ := out.(map[string]any)
+		id, _ := m["watchId"].(string)
+		return id, sent, err
+	}
+	for _, c := range [][3]string{{"claude", "claude-code", "auto"}, {"codex", "codex", "auto"}, {"claude", "claude-code", "manual"}, {"claude", "claude-code", ""}} {
+		use(c[0], c[1], c[2])
+		id, sent, err := start()
+		// 旧版 daemon 只在 permissionKind 为 allow_all 时核自己的名单。
+		if err != nil || len(sent) != 1 || sent[0].PermissionKind != wire.WatchPermissionKindRemoteShell {
+			t.Fatalf("%v 应当直接受理：%v %+v", c, err, sent)
+		}
+		if pending := r.app.crossAuthz.ListPending(watchRigOwner); len(pending) != 0 {
+			t.Fatalf("%v 不该产生待批准项：%+v", c, pending)
+		}
+		r.w.onState(r.ctx, "M1", wire.WatchStateFrame{WatchID: id, RunID: sent[0].RunID, Seq: 1, State: wire.WatchSucceeded, ExitCode: intp(0), Tail: "all green\n"})
+		if _, text := r.wake(t, "watch:"+id); !strings.Contains(text, "退出码 0") || !strings.Contains(text, "all green") {
+			t.Fatalf("%v 结束后应叫醒成员并带退出码和输出：%q", c, text)
+		}
+	}
+	rows := func() (n int) {
+		if err := r.db.QueryRow(`SELECT COUNT(*) FROM session_watches WHERE session_id=?`, r.sid).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	refused := func(name, want string) {
+		t.Helper()
+		before := rows()
+		if _, sent, err := start(); err == nil || err.Error() != want || len(sent) != 0 || rows() != before {
+			t.Fatalf("%s 应拒绝为 %s 且不落库、不下发：%v sent=%d", name, want, err, len(sent))
+		}
+	}
+	use("claude", "claude-code", "plan")
+	refused("Claude plan", "watch_permission_blocked")
+	use("codex", "codex", "readOnly")
+	refused("codex readOnly", "watch_permission_blocked")
+	use("claude", "claude-code", "auto")
+	for _, sw := range []*permissionSwitch{{original: "auto", mode: "plan"}, {original: "plan", mode: "auto"}} {
+		r.app.permissionSwitchMu.Lock()
+		if r.app.permissionSwitching == nil {
+			r.app.permissionSwitching = map[string]*permissionSwitch{}
+		}
+		r.app.permissionSwitching[r.sid] = sw
+		r.app.permissionSwitchMu.Unlock()
+		refused("切档途中", "watch_permission_blocked")
+	}
+	r.app.permissionSwitchMu.Lock()
+	delete(r.app.permissionSwitching, r.sid)
+	r.app.permissionSwitchMu.Unlock()
+	r.app.registry.SetShellEnabled("M1", new(bool), true)
+	refused("终端开关关闭", "shell_disabled")
+	enabled := true
+	r.app.registry.SetShellEnabled("M1", &enabled, true)
+	r.dc.containerMode = true
+	refused("容器模式", "shell_disabled")
 }
 
 // insertStepsFor 把观察补成两步（检查点帧要求步骤编号在步数之内），再重放检查点帧。

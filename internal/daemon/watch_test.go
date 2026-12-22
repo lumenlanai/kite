@@ -72,6 +72,11 @@ func TestWatchRunnerOutcomes(t *testing.T) {
 		}
 	})
 
+	// 逐次询问档照常执行，relay 发来的字段不决定能不能跑。
+	if res := h.result(h.start("ask", func(st *wire.WatchStart) { st.SessionID, st.RunID, st.Command, st.Shell = "s3", "run3", "true", "sh" })); res.State != wire.WatchSucceeded {
+		t.Fatalf("逐次询问档应当执行：%+v", res)
+	}
+
 	t.Run("admission refuses without running", func(t *testing.T) {
 		for name, tc := range map[string]struct {
 			reason string
