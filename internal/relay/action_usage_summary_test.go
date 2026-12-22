@@ -17,6 +17,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/usageprice"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/cache"
 	"github.com/lumenlanai/kite/relay/cache/ledgerredis"
@@ -784,7 +786,7 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 		}
 		rows := ours(r)
 		a, b := rows[taskA], rows[taskB]
-		if !near(a.EstimateUSD, 2+1) || !slices.Equal(a.UnpricedModels, []string{"opencode/mystery-model"}) || !near(a.CLIUSD, 0.5) ||
+		if !near(a.EstimateUSD, 2+1) || len(a.UnpricedModels) != 0 || !near(a.CLIUSD, 0.5) ||
 			a.Conversations != 2 || a.Tokens != (wire.UsageTokens{Input: 1_000_500, Output: 100_010}) {
 			t.Fatalf("%s: session A row %+v", caller.ID, a)
 		}
@@ -836,5 +838,102 @@ func TestUsageReportAcrossSessionsByOwner(t *testing.T) {
 	r, err = call(user, map[string]any{"groupBy": []string{"action"}, "from": later.Format(time.RFC3339), "to": later.Add(time.Hour).Format(time.RFC3339)})
 	if err != nil || len(ours(r)) != 0 {
 		t.Fatalf("usage outside the window must not count: %+v, %v", r.Rows, err)
+	}
+}
+
+// Feed real usage summaries through the ledger before comparing the report and retro tool results.
+func TestUsageReportChoosesOneCostSourcePerConversation(t *testing.T) {
+	f := newUsageSummaryFixture(t, false)
+	oneMillion := wire.UsageTokens{Input: 1_000_000}
+	for i, sample := range []struct {
+		models []wire.UsageModelTotal
+		amount *float64
+	}{
+		{[]wire.UsageModelTotal{{Model: "claude-opus-5-6", Tokens: oneMillion}}, new(9.0)},
+		{[]wire.UsageModelTotal{{Model: "claude-sonnet-5-10", Tokens: oneMillion}}, nil},
+		{[]wire.UsageModelTotal{{Model: "gpt-6.11-sol@long", Tokens: oneMillion}}, new(0.0)},
+		{[]wire.UsageModelTotal{{Model: "gpt-6.2-sol", Tokens: oneMillion}, {Model: "gpt-6.3-astra", Tokens: oneMillion}}, new(7.0)},
+		{[]wire.UsageModelTotal{{Model: "gpt-6.11-sol@offpeak", Tokens: oneMillion}}, nil},
+		{[]wire.UsageModelTotal{{Model: "other-provider/gpt-6.11-sol", Tokens: oneMillion}}, nil},
+		{[]wire.UsageModelTotal{{Model: "claude-opus-5-4", Tokens: oneMillion}}, nil},
+	} {
+		id := fmt.Sprintf("%s-cost-%d", f.taskID, i)
+		seedTUISession(t, f.app, "m1", id, "claude-code")
+		sessionMutationOK(f.app.sessions.SetTask(id, f.taskID, taskRoleMember))
+		r := f.report(t, "final", id, id, 1, 1)
+		r.Source, r.EstimatedUSD, r.Models = "claude.transcript", sample.amount, sample.models
+		r.Tokens = wire.UsageTokens{Input: int64(len(sample.models)) * oneMillion.Input}
+		r.Messages = int64(len(sample.models))
+		f.reliable(t, reliableFrame(t, wire.TypeSessionUsageSummary, r, "usage-cost-"+id, 1))
+	}
+	caller := agentCredential{ID: "usage-cost", Owner: "userA", Scopes: agentScopes}
+	args, _ := json.Marshal(map[string]any{"actionId": f.taskID, "groupBy": []string{"model"}})
+	out, err := f.app.agentToolCall(t.Context(), caller, sessiontools.GetUsageReport, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := out.(usageReport)
+	check := func(label string, got *float64, want float64) {
+		t.Helper()
+		if got == nil || math.Abs(*got-want) > 1e-9 {
+			t.Fatalf("%s: got %v, want %.4f USD", label, got, want)
+		}
+	}
+	// Tool reports 9 + 7. The remaining priceable rows cost 2 + 4 + 4.
+	check("total", r.Total.CostUSD, 26)
+	if r.Total.ReportedCostUSD != 16 || r.Total.EstimatedCostUSD != 10 || r.Total.Conversations != 7 {
+		t.Fatalf("total cost sources: %+v", r.Total)
+	}
+	check("legacy estimate", r.Total.EstimateUSD, 24)
+	check("legacy tool amount", r.Total.CLIUSD, 16)
+	if want := []string{"gpt-6.11-sol@offpeak", "other-provider/gpt-6.11-sol"}; !slices.Equal(r.Total.UnpricedModels, want) {
+		t.Fatalf("unpriced models = %v, want %v", r.Total.UnpricedModels, want)
+	}
+	if len(r.Rows) != 9 || r.Rows[0].Group["model"] != "claude-opus-5-6" {
+		t.Fatalf("model rows should sort by costUsd: %+v", r.Rows)
+	}
+	byModel := map[string]usageReportRow{}
+	for _, row := range r.Rows {
+		byModel[row.Group["model"]] = row
+	}
+	check("reported over known price", byModel["claude-opus-5-6"].CostUSD, 9)
+	check("reported zero falls back to matching tier", byModel["gpt-6.11-sol@long"].CostUSD, 4)
+	if byModel["gpt-6.2-sol"].CostUSD != nil || byModel["gpt-6.3-astra"].CostUSD != nil {
+		t.Fatal("conversation total must not be split across models")
+	}
+	unallocated := agenttext.T(f.app.accountAgentLocale("userA"), "usage_report.model.unallocated", nil)
+	check("unallocated tool total", byModel[unallocated].CostUSD, 7)
+	for model, base := range map[string]string{
+		"claude-sonnet-5-10": "claude-sonnet-5-6",
+		"claude-opus-5-4":    "claude-opus-5-5",
+		"gpt-6.11-sol@long":  "gpt-6.2-sol@long",
+	} {
+		if !slices.ContainsFunc(r.Prices, func(p usageReportPrice) bool { return p.Model == model && p.InheritedFrom == base }) {
+			t.Fatalf("%s should inherit %s: %+v", model, base, r.Prices)
+		}
+	}
+	retroArgs, _ := json.Marshal(map[string]any{"actionId": f.taskID})
+	out, err = f.app.agentToolCall(t.Context(), caller, sessiontools.GetActionRetroFacts, retroArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retro := out.(actionRetroFacts)
+	check("retro total", retro.CostUSD, 26)
+	if retro.ReportedCostUSD != 16 || retro.EstimatedCostUSD != 10 || !slices.Equal(retro.UnpricedModels, r.Total.UnpricedModels) {
+		t.Fatalf("retro cost sources: %+v", retro.usageCost)
+	}
+
+	// Check a table with unequal sibling prices so the selected version is observable.
+	table, err := usageprice.Load([]byte(`{"rows":[
+		{"vendor":"a","model":"example-5-9","input":9},
+		{"vendor":"a","model":"example-5-10","input":10},
+		{"vendor":"b","model":"example-5-11","input":99}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := table.Lookup("a/example-5-12")
+	if !ok || p.InheritedFrom != "example-5-10" || p.Input != 10 {
+		t.Fatalf("nearest earlier version for provider a: %+v", p)
 	}
 }
