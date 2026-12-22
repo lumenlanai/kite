@@ -106,22 +106,28 @@ func TestActionDocToolPathAttributionAndReadRecovery(t *testing.T) {
 		}
 	}
 	checkErr(host, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": path, "content": "/home/test/work Secret: -----BEGIN PRIVATE KEY-----"}, "secret_like_content")
-	secondWrite := map[string]any{"actionId": id, "path": path, "content": body, "machineId": "m2"}
+	checkErr(host, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": path, "content": body, "machineId": "m2"}, "doc_path_machine_override_unavailable")
+	secondWrite := map[string]any{"actionId": id, "path": path, "content": body + "\n继续", "machineId": "m1"}
 	must(host, sessiontools.PutActionDoc, secondWrite)
 	must(host, sessiontools.PutActionDoc, secondWrite)
-	for version, machine := range map[int]string{1: "m1", 2: "m2", 0: "m2"} {
+	for version, expectedBody := range map[int]string{1: body, 2: body + "\n继续", 0: body + "\n继续"} {
 		raw, _ := json.Marshal(must(host, sessiontools.ReadActionDoc, map[string]any{"actionId": id, "path": path, "version": version}))
 		var receipt struct {
 			Text        string
 			Version     int
 			PathMachine docPathMachine
 		}
-		if json.Unmarshal(raw, &receipt) != nil || receipt.PathMachine.ID != machine || receipt.PathMachine.Name != "host-"+machine || receipt.Text != body || version == 0 && receipt.Version != 2 {
+		if json.Unmarshal(raw, &receipt) != nil || receipt.PathMachine.ID != "m1" || receipt.PathMachine.Name != "host-m1" || receipt.Text != expectedBody || version == 0 && receipt.Version != 2 {
 			t.Fatalf("read v%d: %s", version, raw)
 		}
 	}
 	err := checkErr(user, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": "任务单/T.md", "content": "cd /home/test/work"}, "local_path_reference")
-	must(user, sessiontools.PutActionDoc, err.(*argcheck.ArgError).Example.(map[string]any))
+	example := err.(*argcheck.ArgError).Example.(map[string]any)
+	if example["machineId"] == "m1" {
+		must(host, sessiontools.PutActionDoc, example)
+	} else {
+		t.Fatalf("receipt must offer the first owned computer: %+v", example)
+	}
 
 	for _, field := range []string{"sessionId", "session_id"} {
 		err := checkErr(host, sessiontools.ReadActionDoc, map[string]any{field: id, "path": path}, "invalid_arguments")

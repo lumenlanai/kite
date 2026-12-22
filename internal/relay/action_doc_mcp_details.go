@@ -6,11 +6,10 @@ import (
 	"errors"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/lumenlanai/kite/kit/agenttext"
-	"github.com/lumenlanai/kite/kit/digest"
+	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/mcptools/argcheck"
 )
@@ -21,48 +20,56 @@ type docPathMachine struct {
 }
 
 type docPathAttribution struct {
-	machineID  string
-	overrideID string
-	missing    func() error
+	machineID string
+	missing   func() error
 }
 
-func docPathMachineRecord(doc ActionDoc) ActionWorkRecord {
-	return ActionWorkRecord{Owner: doc.Owner, TaskID: doc.TaskID, Kind: "doc_path_machine",
-		ID: digest.JSON([]string{doc.Path, strconv.Itoa(doc.Version)})}
-}
-
-func readDocPathMachineRecord(row ActionWorkRecord) string {
-	var machine docPathMachine
-	if len(row.Data) != 0 {
-		_ = json.Unmarshal(row.Data, &machine)
-	}
-	return machine.ID
-}
-
-func (a *App) docMachine(ctx context.Context, c agentCredential, doc ActionDoc) (*docPathMachine, error) {
-	record := docPathMachineRecord(doc)
-	row, found, err := a.dossier.GetActionRecord(ctx, doc.Owner, doc.TaskID, record.Kind, record.ID)
-	if err != nil {
-		return nil, err
+func (a *App) docMachine(ctx context.Context, c agentCredential, doc ActionDoc) *docPathMachine {
+	if doc.WriterKind != dossierActorSession {
+		return nil
 	}
 	id := ""
-	if found {
-		id = readDocPathMachineRecord(row)
-	} else if doc.WriterKind == dossierActorSession {
-		if session, ok := a.sessions.Get(doc.WriterID); ok {
-			id = session.MachineID
-		} else if session, ok := a.visibleArchivedSession(ctx, c.Owner, doc.WriterID); ok {
-			id = session.MachineID
-		}
+	if session, ok := a.sessions.Get(doc.WriterID); ok {
+		id = session.MachineID
+	} else if session, ok := a.visibleArchivedSession(ctx, c.Owner, doc.WriterID); ok {
+		id = session.MachineID
 	}
 	if id == "" || c.MachineMode == machineModeExhausted || !a.agentMachineAllowed(c, id) {
-		return nil, nil
+		return nil
 	}
 	name := a.ownedMachineName(c.Owner, id)
 	if name == "" {
 		name = id
 	}
-	return &docPathMachine{ID: id, Name: name}, nil
+	return &docPathMachine{ID: id, Name: name}
+}
+
+func (a *App) agentReadActionDoc(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	var args struct {
+		dossierTarget
+		Path    string `json:"path"`
+		Version int    `json:"version"`
+		Offset  int    `json:"offset"`
+		Limit   int    `json:"limit"`
+	}
+	if jsonx.DecodeStrict(raw, &args) != nil || args.Version < 0 || args.Offset < 0 || args.Limit < 0 {
+		return nil, errInvalidArguments
+	}
+	task, err := a.resolveDossierTask(ctx, c.Owner, args.dossierTarget)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := a.readActionDoc(ctx, c.Owner, task.ID, args.Path, args.Version, args.Offset, args.Limit)
+	if errors.Is(err, errDocNotFound) {
+		return nil, a.actionDocSuggestions(ctx, task, args.Path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		docSlice
+		PathMachine *docPathMachine `json:"pathMachine,omitempty"`
+	}{doc, a.docMachine(ctx, c, doc.ActionDoc)}, nil
 }
 
 func (a *App) putDocAttribution(c agentCredential, actionID string, q putDocArgs) (docPathAttribution, error) {
@@ -74,22 +81,23 @@ func (a *App) putDocAttribution(c agentCredential, actionID string, q putDocArgs
 		if c.MachineMode == machineModeExhausted || !a.agentMachineAllowed(c, q.MachineID) {
 			return docPathAttribution{}, errMachineDenied
 		}
-		attribution := docPathAttribution{machineID: q.MachineID}
 		if q.MachineID != machine {
-			attribution.overrideID = q.MachineID
+			return docPathAttribution{}, hintedError{code: "doc_path_machine_override_unavailable",
+				hint: agenttext.T(a.agentLocaleOf(callerSessionOf(c)), "dossier.local_path.override_unavailable", nil)}
 		}
-		return attribution, nil
 	}
 	if machine != "" {
 		return docPathAttribution{machineID: machine}, nil
 	}
 	return docPathAttribution{missing: func() error {
-		exampleID := "<machineId>"
+		exampleID := ""
 		for _, item := range a.Web().ListMachines() {
-			if c.MachineMode != machineModeExhausted && a.agentMachineAllowed(c, item.ID) {
+			if c.MachineMode != machineModeExhausted && a.agentMachineAllowed(c, item.ID) && (exampleID == "" || item.ID < exampleID) {
 				exampleID = item.ID
-				break
 			}
+		}
+		if exampleID == "" {
+			exampleID = "<machineId>"
 		}
 		args := map[string]any{"actionId": actionID, "path": q.Path, "content": "See ~/worktree/project/README.md", "machineId": exampleID}
 		if q.Content != nil && len(*q.Content) <= 4096 && scanDossierText(*q.Content) == nil {

@@ -36,7 +36,7 @@ func applyToolExample(e *ArgError, args map[string]any) {
 			if problem.Issue == "unknown" && Fold(problem.Path) == "sessionid" {
 				id, _ := args[problem.Path].(string)
 				if strings.HasPrefix(id, "tk_") && len(id) <= 64 && safeExampleValue(id) {
-					example := map[string]any{"actionId": id, "path": "目标.md"}
+					example := map[string]any{"actionId": id, "path": "\u76ee\u6807.md"}
 					if path, ok := args["path"].(string); ok && path != "" && len(path) <= 255 && safeExampleValue(path) {
 						example["path"] = path
 					}

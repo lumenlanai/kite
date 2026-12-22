@@ -797,7 +797,6 @@ func (a *App) putActionDocWithMachine(ctx context.Context, owner string, actor d
 		return ActionDoc{}, t.DossierRev, err
 	}
 	var docWarnings []string
-	var override *string
 	for _, body := range [][]byte{content, expanded} {
 		if attribution == nil {
 			warnings, err := actionDocContract(path, kind, body)
@@ -814,9 +813,6 @@ func (a *App) putActionDocWithMachine(ctx context.Context, owner string, actor d
 			docWarnings = []string{"local_path_reference"}
 		}
 	}
-	if attribution != nil {
-		override = &attribution.overrideID
-	}
 
 	var expectedVersion *int
 	if len(expectedVersions) > 0 {
@@ -826,7 +822,7 @@ func (a *App) putActionDocWithMachine(ctx context.Context, owner string, actor d
 		return ActionDoc{}, t.DossierRev, errInvalidArguments
 	}
 	now := time.Now().UTC()
-	got, err := a.commitDossierBatch(ctx, owner, t.ID, dossierBatch{docPathMachine: override, Expected: expectedRev, ExpectedVersion: expectedVersion, Writer: actor.writer(), Now: now, Guard: dossierWriteGuard(t, actor), Docs: []ActionDocPut{{Owner: owner, TaskID: t.ID, Path: path, Kind: kind, Content: content, WriterKind: actor.Kind, WriterID: actor.ID, AllowFinalized: actor.Confirmed, Now: now}}})
+	got, err := a.commitDossierBatch(ctx, owner, t.ID, dossierBatch{Expected: expectedRev, ExpectedVersion: expectedVersion, Writer: actor.writer(), Now: now, Guard: dossierWriteGuard(t, actor), Docs: []ActionDocPut{{Owner: owner, TaskID: t.ID, Path: path, Kind: kind, Content: content, WriterKind: actor.Kind, WriterID: actor.ID, AllowFinalized: actor.Confirmed, Now: now}}})
 	if errors.Is(err, errDocFinalized) {
 		return ActionDoc{}, got.Task.DossierRev, needsConfirmError{Reasons: []string{"overwrite_finalized:" + path}}
 	}

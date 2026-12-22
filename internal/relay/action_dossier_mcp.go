@@ -453,35 +453,7 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 	case sessiontools.ListActionLog:
 		return a.listActionLogTool(ctx, c, raw)
 	case sessiontools.ReadActionDoc:
-		var p struct {
-			dossierTarget
-			Path    string `json:"path"`
-			Version int    `json:"version"`
-			Offset  int    `json:"offset"`
-			Limit   int    `json:"limit"`
-		}
-		if jsonx.DecodeStrict(raw, &p) != nil || p.Version < 0 || p.Offset < 0 || p.Limit < 0 {
-			return nil, errInvalidArguments
-		}
-		t, err := a.resolveDossierTask(ctx, owner, p.dossierTarget)
-		if err != nil {
-			return nil, err
-		}
-		doc, err := a.readActionDoc(ctx, owner, t.ID, p.Path, p.Version, p.Offset, p.Limit)
-		if errors.Is(err, errDocNotFound) {
-			return nil, a.actionDocSuggestions(ctx, t, p.Path)
-		}
-		if err != nil {
-			return nil, err
-		}
-		machine, err := a.docMachine(ctx, c, doc.ActionDoc)
-		if err != nil {
-			return nil, err
-		}
-		return struct {
-			docSlice
-			PathMachine *docPathMachine `json:"pathMachine,omitempty"`
-		}{doc, machine}, nil
+		return a.agentReadActionDoc(ctx, c, raw)
 	case sessiontools.CreateActionDraft:
 		var p struct {
 			Codename string            `json:"codename"`
@@ -814,11 +786,7 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 		var warnings []string
 		warnings = append(warnings, doc.Warnings...)
 		if len(doc.Warnings) > 0 {
-			machine, err := a.docMachine(ctx, c, doc)
-			if err != nil {
-				return nil, err
-			}
-			if machine != nil {
+			if machine := a.docMachine(ctx, c, doc); machine != nil {
 				out["pathMachine"] = machine
 				out["pathWarning"] = agenttext.T(a.agentLocaleOf(callerSessionOf(c)), "dossier.local_path.warning", agenttext.P{"id": machine.ID, "name": machine.Name})
 			}

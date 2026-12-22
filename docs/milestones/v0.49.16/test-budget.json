@@ -4,7 +4,7 @@
     "TOOLS": {
       "newFunctions": 1,
       "maxNewFunctions": 3,
-      "netTestLines": 194,
+      "netTestLines": 200,
       "maxNetTestLines": 350,
       "reason": "复用交审和派出用例，新加档案 MCP 用例覆盖逐版本路径归属、跨账号与密钥拒绝，以及照抄参数回执。"
     }
