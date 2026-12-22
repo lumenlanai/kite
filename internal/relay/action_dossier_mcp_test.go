@@ -105,8 +105,8 @@ func TestActionDocToolPathAttributionAndReadRecovery(t *testing.T) {
 			}
 		}
 	}
-	checkErr(host, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": path, "content": "/home/test/work Secret: -----BEGIN PRIVATE KEY-----"}, "secret_like_content")
-	checkErr(host, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": path, "content": body, "machineId": "m2"}, "doc_path_machine_override_unavailable")
+	_ = checkErr(host, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": path, "content": "/home/test/work Secret: -----BEGIN PRIVATE KEY-----"}, "secret_like_content")
+	_ = checkErr(host, sessiontools.PutActionDoc, map[string]any{"actionId": id, "path": path, "content": body, "machineId": "m2"}, "doc_path_machine_override_unavailable")
 	secondWrite := map[string]any{"actionId": id, "path": path, "content": body + "\n继续", "machineId": "m1"}
 	must(host, sessiontools.PutActionDoc, secondWrite)
 	must(host, sessiontools.PutActionDoc, secondWrite)
