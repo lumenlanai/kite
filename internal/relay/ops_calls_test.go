@@ -467,8 +467,10 @@ func (p *opsPRDelegatedPolicy) MCPCaller(id Identity) *ext.AgentCaller {
 
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	t.Run("PRDIRECT", func(t *testing.T) {
+		requireMySQLDSN(t)
 		app, router, _ := setupMCP(t)
-		const owner, sid = "user-alice", "s-mcp-fixture"
+		const owner, sid, otherID = "user-alice", "s-mcp-fixture", "s-pr-bob"
+		mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: otherID, MachineID: "m-mcp-fixture", Agent: "codex", StartedBy: "user-bob", TUI: true}))
 		action, err := app.createActionDraft(t.Context(), owner, userActor, createDraftInput{Codename: "PR 操作", Brief: "记录 PR 操作", Goal: "# 目标\n记录 PR 操作"})
 		mcpCheck.NoError(t, err)
 		_, err = app.sessions.SetTask(sid, action.ID, taskRoleMain)
@@ -476,10 +478,9 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		useTestWebAuthn(app, managementWebIdentity{})
 		policy := &opsPRDelegatedPolicy{managementDelegatedPolicy: managementDelegatedPolicy{scopes: []string{"kite:mcp.operate"}}, callerID: "session:" + sid}
 		app.delegatedPolicy = policy
-		client, web := relaytestHTTP(router, "delegated-alice"), relaytestHTTP(router, "alice")
+		client, web, attempts := relaytestHTTP(router, "delegated-alice"), relaytestHTTP(router, "alice"), new(atomic.Int32)
 		var tools atomic.Value
 		tools.Store([]string{"create_pull_request", "merge_pull_request"})
-		var attempts atomic.Int32
 		app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
 			var input struct{ Method string }
 			if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
@@ -569,7 +570,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		_, err = app.mcp.store.db.ExecContext(t.Context(), "UPDATE mcp_services SET write_mode='direct' WHERE id=?", svc.ID)
 		mcpCheck.NoError(t, err)
 		policy.callerID = "fixture-delegation"
-		mcpCheck.Contains(t, call("github__update_pull_request", gin.H{"sessionId": "s-pr-bob"}), `"isError":true`)
+		mcpCheck.Contains(t, call("github__update_pull_request", gin.H{"sessionId": otherID}), `"isError":true`)
 		mcpCheck.Equal(t, int32(2), attempts.Load())
 	})
 	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-vault-fixture"}}

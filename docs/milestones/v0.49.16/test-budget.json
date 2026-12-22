@@ -4,7 +4,7 @@
     "PRDIRECT": {
       "newFunctions": 0,
       "maxNewFunctions": 1,
-      "netTestLines": 119,
+      "netTestLines": 120,
       "maxNetTestLines": 120,
       "reason": "在 TestOpsCallsRecordEveryOutcome 加子用例，经灵澜委托 MCP 入口验证创建、修改合并请求与留痕，保留合并和 Cloudflare 写入确认，并覆盖服务策略、对话身份及已连接服务的工具目录。"
     }
