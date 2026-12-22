@@ -450,7 +450,14 @@ func (a *App) deliverDecisionDirect(d AgentDecision) {
 	if d.selfWithdrawn() { // 发问方自己撤下的：任何送达入口（含补送、对账）都不再提醒
 		return
 	}
-	if d.AskerCredential != "" || d.SessionID == "" || d.MachineID == "" {
+	if d.AskerCredential != "" || d.SessionID == "" {
+		return
+	}
+	if call, ops := a.opsCardCall(d); ops {
+		a.deliverOpsOutcome(d, call)
+		return
+	}
+	if d.MachineID == "" {
 		return
 	}
 	if !d.Persistent && d.Status != decisionAnswered {

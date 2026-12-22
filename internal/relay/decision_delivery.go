@@ -270,7 +270,7 @@ func (a *App) redeliverDecisionOnce(ctx context.Context, d AgentDecision) {
 }
 
 func (a *App) redeliverDecisionToMain(t AgentTask, main Session, d AgentDecision) {
-	if d.SessionID == main.ID { // 发问的就是此刻的主对话（原来的主持回来了）：答复走原路送回它自己
+	if d.SessionID == main.ID || a.askedByMember(t, d) { // 发问的是此刻的主对话或本行动的成员：走原路送回它自己
 		a.deliverDecisionDirect(d)
 		return
 	}
