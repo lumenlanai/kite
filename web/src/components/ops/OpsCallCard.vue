@@ -4,17 +4,19 @@
 //   connect = 智能体请你连接一家服务，卡上只有「去连接」，表单在弹框里；
 //   checkin_failed = 一键开出的服务器长时间没接入，选释放或再等。
 // 卡面结构照平台报价卡：来源行、问题、正文、底部有效期 + 按钮；结果用浮层说，不在卡下插提示。
-import { computed, ref } from 'vue'
+// 同意只点一次：凭据这会儿取不到时卡原位说差什么，回到页面用同一份同意自动继续。
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { locale, t, type TParams } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
 import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
-import { lt, opsMoney } from '../../util/opsFormat'
+import { lt, opsMoney, opsNeedsYouReason, vaultParams } from '../../util/opsFormat'
+import { ecoProductUrl } from '../../api/config'
 import { botAt } from '../bots/botTime'
 import type { MessageKey } from '../../i18n/messages'
-import type { DecisionView, OpsPreviewItem } from '../../wire/events'
+import type { DecisionView, OpsCallView, OpsPreviewItem } from '../../wire/events'
 import { OPS_PATH } from './opsEntry'
 import ServerReleaseDialog from './ServerReleaseDialog.vue'
 
@@ -68,9 +70,71 @@ function settle(msg: string, kind: 'info' | 'error' = 'info') {
   else toast(msg)
   decisions.forget(props.decision.id)
 }
+// 已经同意、还差一步：needs = 要你去保管应用处理（reason 说差哪一步），unreachable = 保管应用暂时没响应。
+const waiting = ref<{ kind: 'needs' | 'unreachable'; reason: string } | null>(null)
+const root = ref<HTMLElement>()
+// 换说明与按钮时卡高不动：按换之前的高度定住，多出来的字由正文区让出。
+const heldHeight = ref(0)
+const waitingText = computed(() => {
+  const w = waiting.value
+  if (!w) return ''
+  if (w.kind === 'unreachable') return t('decision.ops.waiting.unreachable', vaultParams())
+  return t(`decision.ops.waiting.${opsNeedsYouReason(w.reason) || 'confirm'}` as MessageKey, vaultParams())
+})
+function wait(e: OpsApiError) {
+  if (!waiting.value) heldHeight.value = root.value?.offsetHeight ?? 0
+  waiting.value = { kind: e.code === 'mcp_vault_unreachable' ? 'unreachable' : 'needs', reason: e.reason }
+}
+// 收回「已同意、还差一步」：改点拒绝，或继续时遇到别的问题，卡回到最初的样子，不再自己提交。
+function withdraw() {
+  waiting.value = null
+  heldHeight.value = 0
+}
+function openVault() {
+  window.open(ecoProductUrl('keytail'), '_blank', 'noopener')
+}
+// 离开过页面再回来才接着办，每回来一次最多试一次（focus 与 visibilitychange 会一起到）。
+let away = false
+function leave() { away = true }
+function back() {
+  if (document.visibilityState === 'hidden') return leave()
+  if (!away || !waiting.value || busy.value || settled.value) return
+  away = false
+  void answer(true)
+}
+onMounted(() => {
+  window.addEventListener('blur', leave)
+  window.addEventListener('focus', back)
+  document.addEventListener('visibilitychange', back)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('blur', leave)
+  window.removeEventListener('focus', back)
+  document.removeEventListener('visibilitychange', back)
+})
+// 这次调用的真实结局，一句话。
+function outcomeText(call: OpsCallView): { text: string; ok: boolean } {
+  switch (call.status) {
+    case 'succeeded': return { text: t('decision.ops.outcome.succeeded'), ok: true }
+    case 'confirmed':
+    case 'running': return { text: t('decision.ops.outcome.running'), ok: true }
+    case 'unknown': return { text: t('ops.err.outcomeUnknown'), ok: false }
+    case 'rejected': return { text: call.code === 'ops_call_withdrawn' ? t('ops.err.withdrawn') : t('decision.ops.outcome.rejected'), ok: false }
+    case 'expired': return { text: t('decision.ops.outcome.expired'), ok: false }
+    case 'stale': return { text: t('decision.ops.outcome.stale'), ok: false }
+    case 'failed': {
+      if (['mcp_credential_gone', 'ops_credential_unusable', 'mcp_binding_expired'].includes(call.code ?? '')) return { text: t('decision.ops.outcome.credential'), ok: false }
+      const why = opsErrorText(new OpsApiError(call.code ?? ''))
+      return { text: why === t('ops.err.generic') ? t('decision.ops.outcome.failed') : t('decision.ops.outcome.failedWhy', { why }), ok: false }
+    }
+    default: return { text: t('ops.err.settled'), ok: false }
+  }
+}
+// 仍未就绪（含回到页面后的自动继续）就停在原位，不弹提示；别的问题一律收回同意并说明原因。
 async function answer(yes: boolean) {
   if (busy.value) return
   busy.value = true
+  if (!yes) withdraw()
   try {
     if (yes) {
       await opsApi.confirm(c.value.callId, preview.value?.previewHash ?? '')
@@ -81,9 +145,19 @@ async function answer(yes: boolean) {
     }
   } catch (e) {
     busy.value = false
-    // 已有结局（别的管理员处理了、已过期、内容变了）：这张卡的使命结束，用一句浮层说明现状。
-    if (e instanceof OpsApiError && ['ops_preview_stale', 'ops_call_expired', 'ops_call_settled'].includes(e.code)) settle(opsErrorText(e), 'error')
-    else toastError(opsErrorText(e))
+    const err = e instanceof OpsApiError ? e : null
+    const ended = err?.call && err.call.status !== 'awaiting_confirmation' ? err.call : null
+    // 已有结局（执行过了、别的管理员处理了、已过期、内容变了）：这张卡的使命结束，用一句浮层照实说。
+    if (err && ['ops_preview_stale', 'ops_call_expired'].includes(err.code)) settle(opsErrorText(err), 'error')
+    else if (ended) {
+      const outcome = outcomeText(ended)
+      settle(outcome.text, outcome.ok ? 'info' : 'error')
+    } else if (err?.code === 'ops_call_settled') settle(opsErrorText(err), 'error')
+    else if (yes && err && ['ops_needs_you', 'ops_needs_presence', 'mcp_vault_unreachable'].includes(err.code)) wait(err)
+    else {
+      withdraw()
+      toastError(opsErrorText(e))
+    }
   }
 }
 // 「去连接」：把人带到运维页、打开已选好这家的添加服务弹框；卡本身不放表单。地址里只带卡号（建议的凭据由运维页从卡的内容里取）。连接成功后服务端把这张卡结清。
@@ -113,7 +187,7 @@ function released() {
 </script>
 
 <template>
-  <article class="dc" data-testid="decision-card" data-kind="ops_call" :data-variant="variant">
+  <article ref="root" class="dc" data-testid="decision-card" data-kind="ops_call" :data-variant="variant" :style="heldHeight ? { height: `${heldHeight}px` } : undefined">
     <div class="dc-meta"><span class="dc-asker">{{ asker }}</span><span class="risk-pill" :data-r="tag[0]">{{ tag[1] }}</span></div>
     <p class="dc-question">{{ title }}</p>
     <div class="oc-body">
@@ -144,7 +218,7 @@ function released() {
     </div>
     <div class="oc-foot">
       <button v-if="isAutomation && !deleted && c.who.runId" type="button" class="oc-link" data-testid="ops-call-open-run" @click="openRun">{{ ab('automations.decide.open') }}</button>
-      <span class="oc-faint">{{ settled ? t('decision.ops.settledBy', { name: c.settledBy ?? '' }) : foot }}</span>
+      <span class="oc-faint" data-testid="ops-call-foot">{{ settled ? t('decision.ops.settledBy', { name: c.settledBy ?? '' }) : waitingText || foot }}</span>
       <div v-if="!settled" class="oc-btns">
         <template v-if="variant === 'connect'">
           <button type="button" class="dc-opt" :disabled="busy" data-testid="ops-call-reject" @click="answer(false)">{{ noLabel }}</button>
@@ -156,7 +230,8 @@ function released() {
         </template>
         <template v-else>
           <button type="button" class="dc-opt" :disabled="busy" data-testid="ops-call-reject" @click="answer(false)">{{ noLabel }}</button>
-          <button type="button" class="dc-opt dc-yes" :class="{ danger: c.risk === 'delete' }" :disabled="busy" data-testid="ops-call-approve" @click="answer(true)">{{ yesLabel }}</button>
+          <button v-if="waiting?.kind === 'needs'" type="button" class="dc-opt dc-yes" data-testid="ops-call-vault" @click="openVault">{{ t('ops.add.goToVault', vaultParams()) }}</button>
+          <button v-else type="button" class="dc-opt dc-yes" :class="{ danger: c.risk === 'delete' }" :disabled="busy" data-testid="ops-call-approve" @click="answer(true)">{{ waiting ? t('ops.add.retry') : yesLabel }}</button>
         </template>
       </div>
     </div>
@@ -165,7 +240,7 @@ function released() {
 </template>
 
 <style scoped>
-.dc { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; height: 100%; padding: 16px 18px; border: 1px solid var(--ask-frame); border-radius: 14px; background: var(--paper-2); min-width: 0; }
+.dc { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; height: 100%; max-height: 100%; padding: 16px 18px; border: 1px solid var(--ask-frame); border-radius: 14px; background: var(--paper-2); min-width: 0; }
 .dc-meta { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11px; color: var(--ink-faint); }
 .dc-asker { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ask-accent); font-weight: 600; }
 .dc-asker::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ask-dot); vertical-align: 1px; }
@@ -182,7 +257,7 @@ function released() {
 .oc-why { margin: 0; font-size: 12px; color: var(--ink-faint); }
 .oc-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .oc-faint { color: var(--ink-faint); font-size: 12px; }
-.oc-btns { display: flex; gap: 8px; margin-left: auto; }
+.oc-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .oc-link { border: 0; background: none; padding: 0; color: var(--azure-strong); font: inherit; font-size: 12px; cursor: pointer; }
 .oc-link:hover { text-decoration: underline; }
 .dc-opt { font: inherit; font-size: 12.5px; line-height: 1.4; color: var(--azure-strong); background: var(--azure-wash); border: 1px solid color-mix(in srgb, var(--azure) 30%, transparent); border-radius: 6px; padding: 7px 14px; cursor: pointer; white-space: nowrap; }

@@ -28,6 +28,14 @@
       "netTestLines": 217,
       "maxNetTestLines": 220,
       "reason": "C2 在既有登记 MCP 用例中覆盖公开仓观察、续接与复盘、私有仓隔离及 GitHub 暂时不可用；C4 在既有评审用例中覆盖换主持后读摘要、成员换人及跨账号拒绝。"
+    },
+    "OPSCONFIRM": {
+      "newFunctions": 3,
+      "maxNewFunctions": 3,
+      "netTestLines": 211,
+      "netWebTestLines": 89,
+      "maxNetTestLines": 300,
+      "reason": "「等你决定」里的操作同意一次办完：后端 1 个函数（凭据暂时取不到时同意不作废、两个答复入口一致、并发只执行一次、凭据已删除记失败、结局通知送回成员与主持本人、同一次调用只送一处、超过一天或记录不在的不再送、鉴权出错不带调用内容），网页 2 条用例（只差解锁时原位说明且回到页面自动继续一次、改点拒绝或继续时遇到别的问题就收回同意、已有结局按真实结局提示），都在已有的 ops_calls_test.go 与 OpsCallCard.test.ts 里；返工补了评审发现的几类情形，上限 300 是两端合计"
     }
   }
 }

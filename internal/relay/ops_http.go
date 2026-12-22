@@ -720,10 +720,12 @@ func (a *App) postOpsAnswer(c *gin.Context, reject bool) {
 		err = mcpFailure(call.Code, "")
 	}
 	svc, _ := a.mcp.store.getService(ctx, call.ServiceID)
-	writeOpsReply(c, gin.H{"call": a.opsCallView(call, svc, actor), "result": call.Result}, err)
+	// 结局已定的调用连同现状一起回，界面照实说，而不是只凭错误码猜。
+	writeOpsReply(c, gin.H{"call": a.opsCallView(call, svc, actor), "result": call.Result}, err,
+		call.ID != "" && call.Status != "awaiting_confirmation")
 }
 
-func writeOpsReply(c *gin.Context, value any, err error) {
+func writeOpsReply(c *gin.Context, value any, err error, settled ...bool) {
 	if err == nil {
 		c.JSON(http.StatusOK, value)
 		return
@@ -746,7 +748,7 @@ func writeOpsReply(c *gin.Context, value any, err error) {
 	if field := opsInputField(err); field != "" {
 		out["field"] = field
 	}
-	if code == "ops_call_settled" {
+	if code == "ops_call_settled" || slices.Contains(settled, true) {
 		out["result"] = value
 	}
 	var needsYou ext.OpsNeedsYou

@@ -215,6 +215,13 @@ func (s opsCallStore) approver(ctx context.Context, callID, actor string) (bool,
 	return found, err
 }
 
+// outcomeCard 是这次调用的结局该经哪张卡送：发起人自己的那张，没有就取编号最小的一张。
+func (s opsCallStore) outcomeCard(ctx context.Context, callID, member string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT decision_id FROM ops_call_decisions WHERE call_id=? ORDER BY approver<>?, decision_id LIMIT 1`, callID, member).Scan(&id)
+	return id, err
+}
+
 type opsFilters struct {
 	ServiceID string `json:"serviceId"`
 	Member    string `json:"member"`
