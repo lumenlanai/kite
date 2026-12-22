@@ -650,8 +650,8 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 			repo := newMemoryReleaseProfiles()
 			cfg := &Config{}
 			cfg.release.enabled = true
-			var becamePrivate atomic.Bool
-			var visibilityCalls, refCalls atomic.Int32
+			var becamePrivate, limited atomic.Bool
+			var visibilityCalls, refCalls, dataCalls atomic.Int32
 			const publicRepo = "acme/public"
 			const mockToken = "test-github-reader"
 			headSHA := strings.Repeat("a", 40)
@@ -659,6 +659,12 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 				switch r.URL.Path {
 				case "/repos/acme/public":
 					visibilityCalls.Add(1)
+					if limited.Load() {
+						w.Header().Set("X-RateLimit-Remaining", "0")
+						w.Header().Set("X-RateLimit-Reset", fmt.Sprint(time.Now().Add(time.Hour).Unix()))
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
 					visibility := "public"
 					if becamePrivate.Load() {
 						visibility = "private"
@@ -693,6 +699,7 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
+				dataCalls.Add(1)
 				if r.Header.Get("Authorization") != "" {
 					t.Errorf("shared token used to read %s", r.URL.Path)
 				}
@@ -794,7 +801,7 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 				t.Fatal(err)
 			}
 			args, _ := json.Marshal(map[string]string{"actionId": id})
-			checkReads := func(public bool) {
+			checkReads := func(public bool) (resumePR, retroCIFacts) {
 				t.Helper()
 				value, err := a.agentToolCall(ctx, caller, sessiontools.GetActionResumePack, args)
 				pack, ok := value.(actionResumePack)
@@ -806,8 +813,42 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 				if err != nil || !ok || len(retro.CI) != 1 || (retro.CI[0].Runs != nil) != public {
 					t.Fatalf("retro public=%v: CI=%+v err=%v", public, retro.CI, err)
 				}
+				return pack.PullRequests[0], retro.CI[0]
 			}
 			checkReads(true)
+			expireVisibility := func() {
+				a.actionGitHubRead.visibilityMu.Lock()
+				clear(a.actionGitHubRead.visibility)
+				a.actionGitHubRead.visibilityMu.Unlock()
+			}
+			poll := func() laneGitRow {
+				t.Helper()
+				if err := a.pollLaneGitRound(ctx); err != nil {
+					t.Fatal(err)
+				}
+				row, found, err := a.laneGit.Get(ctx, id, "J")
+				if err != nil || !found {
+					t.Fatalf("lane registration lost: %v %v", found, err)
+				}
+				return row
+			}
+			before, calls := poll(), visibilityCalls.Load()
+			limited.Store(true)
+			expireVisibility()
+			poll()
+			poll()
+			row := poll()
+			if got, wait := visibilityCalls.Load()-calls, time.Until(time.Unix(0, a.laneGitBackoff.Load())); got != 1 || wait < 50*time.Minute {
+				t.Fatalf("visibility ignored the shared backoff: calls=%d wait=%s", got, wait)
+			}
+			if row.LastError != before.LastError || row.HeadSHA != headSHA || !row.LastPollAt.Equal(before.LastPollAt) {
+				t.Fatalf("rate limit replaced the last observation: %+v", row)
+			}
+			limited.Store(false)
+			a.laneGitBackoff.Store(0)
+			if row := poll(); visibilityCalls.Load()-calls != 2 || !row.LastPollAt.After(before.LastPollAt) {
+				t.Fatalf("polling did not resume after the backoff: calls=%d %+v", visibilityCalls.Load()-calls, row)
+			}
 			becamePrivate.Store(true)
 			if err := a.pollLaneGitRound(ctx); err != nil {
 				t.Fatal(err)
@@ -816,6 +857,14 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 				t.Fatalf("poll read repository after it became private: %+v %v", row, err)
 			}
 			checkReads(false)
+			expireVisibility()
+			reads := dataCalls.Load()
+			if row := poll(); row.LastError != wire.LaneGitErrorRepoUnreadable {
+				t.Fatalf("poll did not recheck visibility: %+v", row)
+			}
+			if pr, ci := checkReads(false); pr.Reason != "not_configured" || ci.Status != agenttext.T(agenttext.ZH, "retro.ci.not_connected", nil) || dataCalls.Load() != reads {
+				t.Fatalf("private repository still read: %+v %+v requests=%d", pr, ci, dataCalls.Load()-reads)
+			}
 			call(map[string]any{"laneKey": "J", "title": "renamed"})
 			got, _, _ = a.dossier.GetLane(ctx, "userA", id, "J")
 			if got.Contract.Git == nil || got.Contract.Git.Branch != "main" {

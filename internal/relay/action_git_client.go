@@ -39,19 +39,23 @@ type repositoryVisibility struct {
 	expires time.Time
 }
 
+func (gh *gitHubReadClient) cachedVisibility(repo string) (public, fresh bool) {
+	gh.visibilityMu.Lock()
+	defer gh.visibilityMu.Unlock()
+	cached := gh.visibility[strings.ToLower(repo)]
+	return cached.public, time.Now().Before(cached.expires)
+}
+
 // Only visibility metadata may use the shared token for repositories outside
 // the account's release profiles. Public data requests use an anonymous client.
 func (gh *gitHubReadClient) repositoryIsPublic(ctx context.Context, repo string) (bool, error) {
 	if !ext.ValidGitRepository(repo) {
 		return false, nil
 	}
-	repo = strings.ToLower(repo)
-	gh.visibilityMu.Lock()
-	cached := gh.visibility[repo]
-	gh.visibilityMu.Unlock()
-	if time.Now().Before(cached.expires) {
-		return cached.public, nil
+	if public, fresh := gh.cachedVisibility(repo); fresh {
+		return public, nil
 	}
+	repo = strings.ToLower(repo)
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var raw struct {
@@ -101,7 +105,18 @@ func (a *App) laneRepoAccess(ctx context.Context, repo string, configured, decla
 	if a.actionGitHubRead == nil {
 		return laneRepositoryDenied, ErrReleaseSourceUnavailable
 	}
+	// Visibility uses the shared token, so it obeys and feeds that token's backoff.
+	if _, fresh := a.actionGitHubRead.cachedVisibility(repo); !fresh {
+		if until := time.Unix(0, a.laneGitBackoff.Load()); until.After(time.Now()) {
+			return laneRepositoryDenied, &ext.GitHubRateLimitError{Reset: until}
+		}
+	}
 	public, err := a.actionGitHubRead.repositoryIsPublic(ctx, repo)
+	var limit *ext.GitHubRateLimitError
+	if errors.As(err, &limit) {
+		a.laneGitResetNanos.Store(limit.Reset.UnixNano())
+		a.laneGitBackoff.Store(limit.Reset.UnixNano())
+	}
 	if err != nil || !public {
 		return laneRepositoryDenied, err
 	}

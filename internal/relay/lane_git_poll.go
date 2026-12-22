@@ -248,6 +248,10 @@ func (a *App) pollLaneGitRound(ctx context.Context) error {
 			budget-- // Reserve one request, even when the visibility cache can answer.
 		}
 		access, err := a.laneRepoAccess(ctx, row.Repo, configured, repos.err == nil)
+		var limit *ext.GitHubRateLimitError
+		if errors.As(err, &limit) {
+			continue // Keep the last observation until the shared token recovers.
+		}
 		if repos.err != nil || err != nil || access == laneRepositoryDenied {
 			row.LastPollAt = time.Now().UTC()
 			row.LastError = wire.LaneGitErrorRepoUnreadable
