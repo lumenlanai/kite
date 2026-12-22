@@ -15,6 +15,8 @@ import (
 )
 
 type retroMemberFacts struct {
+	usageCost
+	UnpricedModels []string `json:"unpricedModels,omitempty"`
 	taskMemberView
 	Vendor              string                 `json:"vendor"`
 	CarrierStatus       string                 `json:"carrierStatus"`
@@ -52,6 +54,8 @@ type retroDecisionFacts struct {
 	WaitMS     *int64     `json:"waitMs"`
 }
 type actionRetroFacts struct {
+	usageCost
+	UnpricedModels       []string               `json:"unpricedModels,omitempty"`
 	Rules                *retroRuleFacts        `json:"rules"`
 	ToolFailures         []retroToolFailure     `json:"toolFailures"`
 	ToolFailuresStatus   string                 `json:"toolFailuresStatus"`
@@ -161,7 +165,7 @@ func (a *App) buildActionRetroFacts(ctx context.Context, t AgentTask) (actionRet
 		"token 合计仅含已上报的互斥桶；上下文读数不计入花费。缺失不当零，不估算补齐。",
 		"sessionCount 包含主持及所有成员的对话；memberCount 只计 role=member 的对话；laneCount 是成员名单成员数。原生明细最多展示200条，合计覆盖全部已存事实。",
 		"Codex 累计及原生费用按 native_session_lifetime 标注，可能包含接入会话前的原生历史；Claude 消息仅统计本次进程观察到的记录。",
-		"费用来自 CLI 原生估算，不是账单或订阅实付。续接计数只认 daemon 源头明确的 resumed 标记；旧启动未上报不推断。",
+		agenttext.T(agenttext.ZH, "retro.notes.resumes", nil),
 		agenttext.T(agenttext.ZH, "retro.notes.price_estimate", nil),
 		"CI 是关联仓在会话时间窗内的运行数及 failure 数，不声称全部由本会话触发。",
 		"遥测尽力而为：每类每会话最多512行；原生消息累计无条数上限，仅最近256条快照可修订，窗口外旧消息忽略。触顶、窗口外迟到修订或写入失败可能漏报，不声明完整花费。",
@@ -338,11 +342,23 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 	if err != nil {
 		return err
 	}
+	table := usageprice.Current()
 	for _, f := range facts {
-		models := usageFactModels(f, carriers[f.SessionID].Model)
-		out.Models = addModelTotals(out.Models, models)
-		if i, ok := index[f.SessionID]; ok {
-			out.Members[i].Models = addModelTotals(out.Members[i].Models, models)
+		memberIndex, hasMember := index[f.SessionID]
+		for _, line := range usageFactCosts(table, f, carriers[f.SessionID].Model) {
+			out.usageCost.add(line.usageCost)
+			if line.unpriced != "" && !slices.Contains(out.UnpricedModels, line.unpriced) {
+				out.UnpricedModels = append(out.UnpricedModels, line.unpriced)
+			}
+			out.Models = addModelTotals(out.Models, []wire.UsageModelTotal{line.model})
+			if hasMember {
+				m := &out.Members[memberIndex]
+				m.usageCost.add(line.usageCost)
+				if line.unpriced != "" && !slices.Contains(m.UnpricedModels, line.unpriced) {
+					m.UnpricedModels = append(m.UnpricedModels, line.unpriced)
+				}
+				m.Models = addModelTotals(m.Models, []wire.UsageModelTotal{line.model})
+			}
 		}
 		if f.Truncated {
 			out.Notes = append(out.Notes, "原生对话消息去重容量已满：合计不完整，仅含已接纳的消息；不会估算补齐。")
@@ -354,7 +370,6 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 		} else {
 			out.NativeFactsTruncated = true
 		}
-		memberIndex, hasMember := index[f.SessionID]
 		if hasMember && (f.Event.Usage != nil || f.Event.EstimatedUSD != nil) {
 			m := &out.Members[memberIndex]
 			m.UsageStatus = "已上报部分原生事实"
@@ -390,12 +405,13 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 	if out.Usage != nil || out.EstimatedUSD != nil {
 		out.UsageStatus = "已上报部分原生事实"
 	}
-	table := usageprice.Current()
+	sort.Strings(out.UnpricedModels)
 	if len(out.Models) > 0 {
 		e := table.EstimateModels(out.Models)
 		out.PriceEstimate = &e
 	}
 	for i := range out.Members {
+		sort.Strings(out.Members[i].UnpricedModels)
 		if len(out.Members[i].Models) > 0 {
 			e := table.EstimateModels(out.Members[i].Models)
 			out.Members[i].PriceEstimate = &e

@@ -55,6 +55,7 @@ type usageWatermark struct {
 }
 
 type nativeUsageAggregate struct {
+	CostSnapshot
 	EvictedThrough *usageWatermark                 `json:"evictedThrough,omitempty"`
 	Fact           Fact                            `json:"fact"`
 	Messages       map[string]usageMessageSnapshot `json:"messages,omitempty"`
@@ -65,6 +66,27 @@ type nativeUsageAggregate struct {
 	Models map[string]*wire.UsageModelTotal `json:"models,omitempty"`
 	// MessageUSD 是逐条消息自报金额的合计（OpenCode）。Claude 的金额走 cost 快照，不进这里。
 	MessageUSD *float64 `json:"messageUsd,omitempty"`
+}
+
+// CostSnapshot remembers the last raw tool amount and the total of completed runs.
+// Older aggregates have neither field, so their previous cost is the raw amount.
+type CostSnapshot struct {
+	LastCostUSD   *float64 `json:"lastCostUsd,omitempty"`
+	CostOffsetUSD float64  `json:"costOffsetUsd,omitempty"`
+}
+
+// Add accepts a snapshot that the caller has already checked is newer than its last cost event.
+func (s *CostSnapshot) Add(next float64, previousTotal *float64) *float64 {
+	previous := s.LastCostUSD
+	if previous == nil {
+		previous = previousTotal
+	}
+	if previous != nil && next < *previous {
+		s.CostOffsetUSD += *previous
+	}
+	s.LastCostUSD = &next
+	total := s.CostOffsetUSD + next
+	return &total
 }
 
 func Merge(old json.RawMessage, fact Fact) ([]byte, error) {
@@ -109,8 +131,11 @@ func Merge(old json.RawMessage, fact Fact) ([]byte, error) {
 		if !v.At.After(a.CostAt) {
 			return json.Marshal(a)
 		}
-		cost := *v.EstimatedUSD
-		a.Fact.Event.EstimatedUSD = &cost
+		var previous *float64
+		if !a.CostAt.IsZero() {
+			previous = a.Fact.Event.EstimatedUSD
+		}
+		a.Fact.Event.EstimatedUSD = a.CostSnapshot.Add(*v.EstimatedUSD, previous)
 		a.CostAt = v.At
 	case "context":
 		if !v.At.After(a.ContextAt) {
