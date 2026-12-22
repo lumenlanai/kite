@@ -58,7 +58,11 @@ func (a *App) docMachine(ctx context.Context, c agentCredential, doc ActionDoc) 
 	if id == "" || c.MachineMode == machineModeExhausted || !a.agentMachineAllowed(c, id) {
 		return nil, nil
 	}
-	return &docPathMachine{ID: id, Name: a.ownedMachineName(c.Owner, id)}, nil
+	name := a.ownedMachineName(c.Owner, id)
+	if name == "" {
+		name = id
+	}
+	return &docPathMachine{ID: id, Name: name}, nil
 }
 
 func (a *App) putDocAttribution(c agentCredential, actionID string, q putDocArgs) (docPathAttribution, error) {
@@ -82,7 +86,7 @@ func (a *App) putDocAttribution(c agentCredential, actionID string, q putDocArgs
 	return docPathAttribution{missing: func() error {
 		exampleID := "<machineId>"
 		for _, item := range a.Web().ListMachines() {
-			if a.agentMachineAllowed(c, item.ID) {
+			if c.MachineMode != machineModeExhausted && a.agentMachineAllowed(c, item.ID) {
 				exampleID = item.ID
 				break
 			}
@@ -161,7 +165,10 @@ func dossierUpdateExample(err error, args updateDossierArgs) error {
 	var ahead dossierRevisionAhead
 	if errors.As(err, &ahead) {
 		args.ExpectedRevision = &ahead.Revision
-		ahead.Example = &args
+		body, marshalErr := json.Marshal(args)
+		if marshalErr == nil && scanDossierBytes(body) == nil {
+			ahead.Example = &args
+		}
 		return ahead
 	}
 	return err

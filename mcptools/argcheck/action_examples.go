@@ -49,6 +49,9 @@ func applyToolExample(e *ArgError, args map[string]any) {
 		lane, _ := args["laneKey"].(string)
 		example := SubmissionExample(kind, lane)
 		preserveActionTarget(example, args)
+		if machine, ok := args["machineId"].(string); ok && len(machine) <= 160 && safeExampleValue(machine) {
+			example["machineId"] = machine
+		}
 		payload := example["payload"].(map[string]any)
 		for i := range e.Problems {
 			p := &e.Problems[i]

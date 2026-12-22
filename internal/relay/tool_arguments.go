@@ -231,6 +231,21 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 			}
 		}
 	}
+	if name == sessiontools.SubmitForReview && errors.As(err, &argumentError) && sessionID != "" {
+		for _, problem := range argumentError.Problems {
+			if problem.Path != "laneKey" || problem.Issue != "missing" {
+				continue
+			}
+			session, found := a.sessions.Get(sessionID)
+			example, usable := argumentError.Example.(map[string]any)
+			if found && usable && validLaneKey(session.TaskLane) {
+				example["laneKey"] = session.TaskLane
+				if example["actionId"] == "tk_example" && session.TaskID != "" {
+					example["actionId"] = session.TaskID
+				}
+			}
+		}
+	}
 	meta := normalizedMeta(notes)
 	if idem.Key != "" {
 		if meta == nil {
