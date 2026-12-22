@@ -8,9 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/mcptools/argcheck"
-	"go.uber.org/zap"
 )
 
 func TestListActionTodosCountsWhatTheFilterHides(t *testing.T) {
