@@ -23,6 +23,11 @@ export function opsConnectionIssue(health: OpsHealth, code?: string) {
   if (code === 'mcp_vault_unreachable' || code === 'vault_unreachable') return 'vaultUnreachable'
   return 'noResponse'
 }
+/** 「需要你处理」的具体原因（说明行按它分别说人话）；其它原因或没有原因回空串。 */
+export function opsNeedsYouReason(code?: string): '' | 'sync' | 'escrow' | 'approval' | 'aiAccess' | 'connect' {
+  const reasons = { sync: 'sync', escrow: 'escrow', approval: 'approval', ai_access: 'aiAccess', connect: 'connect' } as const
+  return (code && reasons[code as keyof typeof reasons]) || ''
+}
 export const RISK_KEY: Record<OpsRisk, MessageKey> = {
   read: 'ops.risk.read',
   write: 'ops.risk.write',

@@ -866,22 +866,23 @@ func TestUsageReportChoosesOneCostSourcePerConversation(t *testing.T) {
 	f := newUsageSummaryFixture(t, false)
 	oneMillion := wire.UsageTokens{Input: 1_000_000}
 	for i, sample := range []struct {
-		models []wire.UsageModelTotal
-		amount *float64
+		agent, source string
+		models        []wire.UsageModelTotal
+		amount        *float64
 	}{
-		{[]wire.UsageModelTotal{{Model: "claude-opus-5-6", Tokens: oneMillion}}, new(9.0)},
-		{[]wire.UsageModelTotal{{Model: "claude-sonnet-5-10", Tokens: oneMillion}}, nil},
-		{[]wire.UsageModelTotal{{Model: "gpt-6.11-sol@long", Tokens: oneMillion}}, new(0.0)},
-		{[]wire.UsageModelTotal{{Model: "gpt-6.2-sol", Tokens: oneMillion}, {Model: "gpt-6.3-astra", Tokens: oneMillion}}, new(7.0)},
-		{[]wire.UsageModelTotal{{Model: "gpt-6.11-sol@offpeak", Tokens: oneMillion}}, nil},
-		{[]wire.UsageModelTotal{{Model: "other-provider/gpt-6.11-sol", Tokens: oneMillion}}, nil},
-		{[]wire.UsageModelTotal{{Model: "claude-opus-5-4", Tokens: oneMillion}}, nil},
+		{"claude-code", "claude.transcript", []wire.UsageModelTotal{{Model: "claude-opus-5-6", Tokens: oneMillion}}, new(9.0)},
+		{"claude-code", "claude.transcript", []wire.UsageModelTotal{{Model: "claude-sonnet-5-10", Tokens: oneMillion}}, nil},
+		{"codex", "codex.rollout", []wire.UsageModelTotal{{Model: "gpt-6.11-sol@long", Tokens: oneMillion}}, new(0.0)},
+		{"codex", "codex.rollout", []wire.UsageModelTotal{{Model: "gpt-6.2-sol", Tokens: oneMillion}, {Model: "gpt-6.3-astra", Tokens: oneMillion}}, new(7.0)},
+		{"codex", "codex.rollout", []wire.UsageModelTotal{{Model: "gpt-6.11-sol@offpeak", Tokens: oneMillion}}, nil},
+		{"codex", "codex.rollout", []wire.UsageModelTotal{{Model: "other-provider/gpt-6.11-sol", Tokens: oneMillion}}, nil},
+		{"claude-code", "claude.transcript", []wire.UsageModelTotal{{Model: "claude-opus-5-4", Tokens: oneMillion}}, nil},
 	} {
 		id := fmt.Sprintf("%s-cost-%d", f.taskID, i)
-		seedTUISession(t, f.app, "m1", id, "claude-code")
+		seedTUISession(t, f.app, "m1", id, sample.agent)
 		sessionMutationOK(f.app.sessions.SetTask(id, f.taskID, taskRoleMember))
 		r := f.report(t, "final", id, id, 1, 1)
-		r.Source, r.EstimatedUSD, r.Models = "claude.transcript", sample.amount, sample.models
+		r.Source, r.EstimatedUSD, r.Models = sample.source, sample.amount, sample.models
 		r.Tokens = wire.UsageTokens{Input: int64(len(sample.models)) * oneMillion.Input}
 		r.Messages = int64(len(sample.models))
 		f.reliable(t, reliableFrame(t, wire.TypeSessionUsageSummary, r, "usage-cost-"+id, 1))
@@ -909,27 +910,30 @@ func TestUsageReportChoosesOneCostSourcePerConversation(t *testing.T) {
 	}
 	check("legacy estimate", r.Total.EstimateUSD, 24)
 	check("legacy tool amount", r.Total.CLIUSD, 16)
-	if want := []string{"gpt-6.11-sol", "other-provider/gpt-6.11-sol"}; !slices.EqualFunc(r.Total.UnpricedModels, want, func(item usageUnpriced, key string) bool { return item.Model == key }) {
+	if want := []string{"openai/gpt-6.11-sol", "other-provider/gpt-6.11-sol"}; !slices.EqualFunc(r.Total.UnpricedModels, want, func(item usageUnpriced, key string) bool { return item.Model == key }) {
 		t.Fatalf("unpriced models = %v, want %v", r.Total.UnpricedModels, want)
 	}
-	if len(r.Rows) != 9 || r.Rows[0].Group["model"] != "claude-opus-5-6" {
+	if len(r.Rows) != 9 || r.Rows[0].Group["model"] != "anthropic/claude-opus-5-6" {
 		t.Fatalf("model rows should sort by costUsd: %+v", r.Rows)
 	}
 	byModel := map[string]usageReportRow{}
 	for _, row := range r.Rows {
 		byModel[cmp.Or(row.bucket, row.Group["model"])] = row
 	}
-	check("reported over known price", byModel["claude-opus-5-6"].CostUSD, 9)
-	check("reported zero falls back to matching tier", byModel["gpt-6.11-sol@long"].CostUSD, 4)
-	if byModel["gpt-6.2-sol"].CostUSD != nil || byModel["gpt-6.3-astra"].CostUSD != nil {
+	check("reported over known price", byModel["anthropic/claude-opus-5-6"].CostUSD, 9)
+	check("reported zero falls back to matching tier", byModel["openai/gpt-6.11-sol@long"].CostUSD, 4)
+	if offpeak := byModel["openai/gpt-6.11-sol@offpeak"]; offpeak.Model != "openai/gpt-6.11-sol" || offpeak.PriceTierLabel == "" || offpeak.CostUSD != nil {
+		t.Fatalf("the unsupported off-peak tier must stay unpriced: %+v", offpeak)
+	}
+	if byModel["openai/gpt-6.2-sol"].CostUSD != nil || byModel["openai/gpt-6.3-astra"].CostUSD != nil {
 		t.Fatal("conversation total must not be split across models")
 	}
 	unallocated := agenttext.T(f.app.accountAgentLocale("userA"), "usage_report.model.unallocated", nil)
 	check("unallocated tool total", byModel[unallocated].CostUSD, 7)
 	for model, base := range map[string]string{
-		"claude-sonnet-5-10": "claude-sonnet-5-6",
-		"claude-opus-5-4":    "claude-opus-5-5",
-		"gpt-6.11-sol@long":  "gpt-6.2-sol@long",
+		"anthropic/claude-sonnet-5-10": "claude-sonnet-5-6",
+		"anthropic/claude-opus-5-4":    "claude-opus-5-5",
+		"openai/gpt-6.11-sol@long":     "gpt-6.2-sol@long",
 	} {
 		if !slices.ContainsFunc(r.Prices, func(p usageReportPrice) bool { return p.Model == model && p.InheritedFrom == base }) {
 			t.Fatalf("%s should inherit %s: %+v", model, base, r.Prices)
