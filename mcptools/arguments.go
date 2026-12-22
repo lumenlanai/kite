@@ -80,7 +80,9 @@ func ArgumentSchema(name string, input map[string]any) map[string]any {
 		props["idempotencyKey"] = map[string]any{"type": "string", "maxLength": 160, "x-aliases": []string{"idemKey"}, "description": "Explicit log keys are retained for 24 hours. Within that window the same key returns the original entry; after it expires the same key may append a new entry."}
 		s["required"] = []string{"body"}
 	case SubmitForReview:
-		s["x-example"] = argcheck.SubmissionExample("report", "TOOLS")
+		example := argcheck.SubmissionExample("report", "TOOLS")
+		example["idempotencyKey"] = "review-example"
+		s["x-example"] = example
 	case ReadActionDoc:
 		s["x-example"] = map[string]any{"actionId": "tk_example", "path": agenttext.T(agenttext.ZH, "dossier.goal_path", nil)}
 	case PutActionDoc:

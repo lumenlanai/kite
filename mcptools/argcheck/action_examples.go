@@ -10,6 +10,8 @@ import (
 )
 
 // SubmissionExample supplies the fields required by the selected review kind.
+// It carries no idempotency key: a fixed one would make two different examples
+// copied by the same caller conflict, while an omitted key is derived.
 func SubmissionExample(kind, lane string) map[string]any {
 	if lane == "" || len(lane) > 64 || strings.ContainsFunc(lane, unicode.IsControl) || !safeExampleValue(lane) {
 		lane = "TOOLS"
@@ -26,7 +28,7 @@ func SubmissionExample(kind, lane string) map[string]any {
 	default:
 		kind = "report"
 	}
-	return map[string]any{"actionId": "tk_example", "laneKey": lane, "kind": kind, "payload": payload, "idempotencyKey": "review-example"}
+	return map[string]any{"actionId": "tk_example", "laneKey": lane, "kind": kind, "payload": payload}
 }
 
 func applyToolExample(e *ArgError, args map[string]any) {
@@ -51,6 +53,9 @@ func applyToolExample(e *ArgError, args map[string]any) {
 		preserveActionTarget(example, args)
 		if machine, ok := args["machineId"].(string); ok && len(machine) <= 160 && safeExampleValue(machine) {
 			example["machineId"] = machine
+		}
+		if key, ok := args["idempotencyKey"].(string); ok && strings.TrimSpace(key) != "" && len(key) <= 80 && safeExampleValue(key) {
+			example["idempotencyKey"] = key
 		}
 		payload := example["payload"].(map[string]any)
 		for i := range e.Problems {
