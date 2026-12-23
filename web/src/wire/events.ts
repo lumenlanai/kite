@@ -1706,6 +1706,8 @@ export interface CreateConfirmView {
   reference?: { kind: 'upload' | 'work'; title?: string; thumbUrl?: string }
   /** 只在 tool=music 的报价里有：这首歌的名字、风格与人声（词表 id）、歌词与来历、一次出几版。 */
   music?: { title: string; styles: string[]; vocal: string; lyrics: string; lyricsSource: 'user' | 'written' | 'polished' | (string & {}); versions: number }
+  /** 这次按什么尺寸画（纸张与自定义才有）；自定义的 mm 可能没有。 */
+  canvas?: { id: string; kind: 'paper' | 'ratio' | 'custom'; label: { zh: string; en: string }; unit?: string; mm?: { width: number; height: number }; width: number; height: number }
 }
 
 export interface DecisionServerAccess {
