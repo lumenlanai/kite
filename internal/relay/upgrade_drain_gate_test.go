@@ -1082,6 +1082,10 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 			e, hello, advance := newUpdateWindowEnv(t, after...)
 			a := e.app
 			ctx := context.Background()
+			// An update round reads the clock when it starts and arms its timers when
+			// it ends. Advancing in between leaves a superseded callback queued ahead
+			// of the live one, and fire would run that instead.
+			waitUpgradeExecutorIdle(t, a, windowMachine)
 			advance(30 * time.Minute)
 			if reason == "expired" {
 				fire()
@@ -1119,6 +1123,7 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 			} else {
 				advance(14 * time.Minute)
 				a.noteDraftActivity("sShells", sessionDraft{Text: "draft", UpdatedAt: a.sessions.now()})
+				waitUpgradeExecutorIdle(t, a, windowMachine)
 				advance(time.Minute)
 				fire()
 				for until := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
@@ -1128,23 +1133,41 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 					mcpCheck.True(t, time.Now().Before(until), "window deadline did not release staged message")
 				}
 				mcpCheck.True(t, !a.hasOpenUpgradeShutdown(windowMachine), "composing conversation was interrupted at deadline")
+				waitUpgradeExecutorIdle(t, a, windowMachine)
 				advance(10 * time.Minute)
 				fire()
 				// C5: the message released at the deadline reaches the daemon exactly once,
-				// including across the shutdown that follows.
-				released, drained := 0, false
+				// including across the shutdown that follows. A resend keeps its delivery
+				// ID and the daemon writes each ID once, so distinct IDs are counted; the
+				// text in any other frame is a second route to the daemon.
+				released, others, drained := map[string]bool{}, 0, false
+				count := func(f wire.Frame) {
+					if !bytes.Contains(f.Payload, []byte("Please process release")) {
+						return
+					}
+					if f.Type != wire.TypeTermDeliver {
+						others++
+						return
+					}
+					var cmd wire.TermDeliver
+					if err := f.Decode(&cmd); err != nil {
+						t.Fatal(err)
+					}
+					released[cmd.DeliveryID] = true
+				}
 				for until := time.Now().Add(4 * time.Second); !drained && time.Now().Before(until); time.Sleep(time.Millisecond) {
 					for _, f := range collectDaemonFrames(e.dc) {
-						released += bytes.Count(f.Payload, []byte("Please process release"))
+						count(f)
 						var cmd wire.SessionUpgradeDrain
 						drained = drained || f.Type == wire.TypeSessionUpgradeDrain && f.Decode(&cmd) == nil && cmd.SessionID == "sShells"
 					}
 				}
 				mcpCheck.True(t, drained, "sShells did not receive the shutdown frame")
 				for _, f := range collectDaemonFrames(e.dc) {
-					released += bytes.Count(f.Payload, []byte("Please process release"))
+					count(f)
 				}
-				mcpCheck.Equal(t, 1, released, "released message deliveries")
+				mcpCheck.Equal(t, 1, len(released), "released message delivery IDs", released)
+				mcpCheck.Equal(t, 0, others, "released message outside term.deliver")
 				s, _ := a.sessions.Get("sShells")
 				mcpCheck.True(t, s.AutoUpgradeResume != nil && s.AutoUpgradeResume.Shells == 1, "shutdown shells snapshot", s.AutoUpgradeResume)
 				mcpCheck.Contains(t, upgradeResumeNoticeText(agenttext.ZH, *s.AutoUpgradeResume, upgradeOutcomeUpdated), "它们已随更新停止")
