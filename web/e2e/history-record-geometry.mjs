@@ -213,11 +213,11 @@ try {
       await tab.close()
     }
   }
-  // 托管观察：成员行状态胶囊、页头「等待中 n」胶囊、点开的浮层、停止 / 取消的结果提示出现和消失前后，
+  // 托管观察：成员行行尾不写在等什么；页头「等待中 n」胶囊、点开的浮层、停止 / 取消的结果提示出现和消失前后，
   // 行高、页头高度、元信息行、对话流首条与输入框的位置都不变（提示一律不占位）。many 有 7 项，浮层每页 5 行。
-  const watchScenes = { watching: ['等观察结果', '等待中 1'], paused: ['等它决定', '等待中 1'], handoff: ['观察已结束，待它接手', null], timer: [/^定时 (\d+\/\d+ )?\d\d:\d\d$/, '等待中 1'], many: ['等观察结果', '等待中 7'] }
+  const watchScenes = { watching: '等待中 1', paused: '等待中 1', handoff: null, timer: '等待中 1', many: '等待中 7' }
   for (const width of [1440, 820]) {
-    for (const [scene, [rowChip, headChip]] of Object.entries(watchScenes)) {
+    for (const [scene, headChip] of Object.entries(watchScenes)) {
       at(`托管观察 ${scene} @${width}`)
       const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN' })
       const answers = [200, 503]
@@ -232,8 +232,7 @@ try {
       })
       const chipText = (sel) => tab.evaluate((q) => document.querySelector(q)?.textContent?.trim() ?? null, sel)
       const rc = await chipText('[data-session-row="s_tools"] .tt-chip')
-      // 窄屏侧栏会收起：只在能看到成员行的宽度上量它的胶囊。
-      if (width >= 1000 || rc !== null) check(rowChip instanceof RegExp ? rowChip.test(rc ?? '') : rc === rowChip, `${scene}@${width}：成员行状态胶囊应是「${rowChip}」，实际「${rc}」`)
+      check(rc === null, `${scene}@${width}：成员行行尾应是空的，实际「${rc}」`)
       const hc = await chipText('[data-testid="watch-holds-chip"]')
       check(hc === headChip, `${scene}@${width}：页头胶囊应是「${headChip}」，实际「${hc}」`)
       const same2 = (x, y, what) => check(JSON.stringify(x) === JSON.stringify(y), `${scene}@${width}：${what}前后位置或高度变了 ${JSON.stringify(x)} → ${JSON.stringify(y)}`)
@@ -261,7 +260,7 @@ try {
     }
   }
   // 等待图标：同一页里由网页连接的帧入口依次收到「没在等 → 等观察 → 停住 → 结果已到 → 明天的定时」，
-  // 侧栏成员行与页头的高度、名字起点都不变；角标不越过名字起点、不出行底，圆底与行底同色；减少动态效果时行里没有动画。
+  // 侧栏成员行与页头的高度、名字起点与宽度都不变；角标不越过名字起点、不出行底，圆底与行底同色；减少动态效果时行里没有动画。
   const day = 86_400_000
   const held = { id: 'w_gate', label: '构建', state: 'running', deadlineAt: Date.now() + 1_800_000 }
   const holdStates = {
@@ -302,7 +301,7 @@ try {
           const headName = document.querySelector('[data-testid="companion-head-title"]')
           const next = el.querySelector('[data-testid="agent-mark"]').nextElementSibling
           return {
-            still: { row: +r.height.toFixed(2), next: rel(next).l, name: { l: rel(el.querySelector('.tt-row-name')).l, t: rel(el.querySelector('.tt-row-name')).t, h: rel(el.querySelector('.tt-row-name')).h }, head: head.getBoundingClientRect().height, headName: headName.getBoundingClientRect().left },
+            still: { row: +r.height.toFixed(2), next: rel(next).l, name: { l: rel(el.querySelector('.tt-row-name')).l, t: rel(el.querySelector('.tt-row-name')).t, h: rel(el.querySelector('.tt-row-name')).h, w: +el.querySelector('.tt-row-name').getBoundingClientRect().width.toFixed(2) }, head: head.getBoundingClientRect().height, headName: headName.getBoundingClientRect().left },
             mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? 'none', selected: el.classList.contains('sel'), hovered: el.matches(':hover'),
             badge: badge && { right: badge.getBoundingClientRect().right - r.left, bottom: badge.getBoundingClientRect().bottom - r.top, bg: getComputedStyle(badge).backgroundColor, under: getComputedStyle(under).backgroundColor },
           }

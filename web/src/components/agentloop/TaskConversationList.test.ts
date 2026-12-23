@@ -67,26 +67,28 @@ it('成员这一轮答完就显示已完成，不看它有没有自己报告', a
   expect(row(all[0]!.id).attributes('title')).toMatch(/ · 已完成这一轮 · Claude Code · (?!claude-opus)/)
   await show(([a]) => Object.assign(a!, { phase: 'ready', task: { ...a!.task, tidy: 'tidying' } }))
   expect(row(all[0]!.id).attributes('title')).toContain(' · 正在收起 · Claude Code · ')
-  // 答完一轮后在等观察 / 定时器：原来「后台在跑」那一格改说它在等什么；悬停写明步数、进度、截止与剩余次数；英文照样；清空帧到了就收起。
+  // 答完一轮后在等观察 / 定时器：行尾不写字，宽度留给名字；悬停与读屏写明在等什么、步数、进度、截止与剩余次数；英文照样；清空帧到了就没有。
   const wl = (rev: number, extra: object = {}) => ({ sessionId: all[0]!.id, rev, watches: [], timers: [], pendingWakes: 0, ...extra })
   const at = new Date().setHours(9, 5, 0, 0)
   const w1 = { id: 'w_1', label: '构建', state: 'running', deadlineAt: at, step: { k: 2, n: 3, label: '测试' }, progress: '已跑 40%' }
   const timer = { id: 'tm_1', note: '回头看', nextAt: at, maxWakes: 3, fired: 1 }
-  for (const [extra, chip] of [[{ watches: [w1] }, '等观察结果'], [{ watches: [{ ...w1, paused: true }] }, '等它决定'], [{ pendingWakes: 1 }, '观察已结束，待它接手'], [{ timers: [timer] }, '定时 09:05']] as [object, string][]) {
+  for (const [extra, text] of [[{ watches: [w1] }, '等观察结果'], [{ watches: [{ ...w1, paused: true }] }, '等它决定'], [{ pendingWakes: 1 }, '观察已结束，待它接手'], [{ timers: [timer] }, '定时：回头看 · 下次 09:05 · 还剩 2 次']] as [object, string][]) {
     await show(([a]) => Object.assign(a!, { phase: 'ready', watchlist: wl(1, extra) }))
-    expect(row(all[0]!.id).find('.tt-chip').text()).toBe(chip)
+    expect(row(all[0]!.id).find('.tt-chip').exists()).toBe(false)
+    expect(row(all[0]!.id).attributes('title')).toContain(` · ${text} · `)
+    expect(row(all[0]!.id).find('.sr').text()).toContain(` · ${text}`)
   }
   expect(row(all[0]!.id).attributes('title')).toContain(' · 定时：回头看 · 下次 09:05 · 还剩 2 次')
   await show(([a]) => Object.assign(a!, { phase: 'ready', watchlist: wl(1, { watches: [w1] }) }))
   expect(row(all[0]!.id).attributes('title')).toContain(' · 观察：构建 · 第 2/3 步 · 已跑 40% · 最晚 09:05 结束')
   locale.value = 'en'
   await flushPromises()
-  expect(row(all[0]!.id).find('.tt-chip').text()).toBe('Watching a command')
+  expect(row(all[0]!.id).attributes('title')).toContain(' · Watching a command · Watching: 构建 · ')
   locale.value = 'zh'
   for (const [rev, extra] of [[2, {}], [1, { watches: [w1] }]] as [number, object][]) { // 清空帧；之后迟到的旧帧不能把它找回来
     ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.watchlist', payload: wl(rev, extra) }))
     await flushPromises()
-    expect(row(all[0]!.id).find('.tt-chip').exists()).toBe(false)
+    expect(row(all[0]!.id).attributes('title')).not.toContain('观察')
   }
 })
 
@@ -120,16 +122,17 @@ it('行首的等待图标：按优先级只显示一种，忙着或出错时不�
     }
     const clock = `${day.getMonth() + 1}/${day.getDate()} 14:30`
     for (const [extra, want, text, popped] of [
-      [{ watches: [paused, watching], pendingWakes: 1, timers }, 'watching', '等观察结果', 0],
+      [{ watches: [paused, watching], pendingWakes: 1, timers }, 'watching', `等观察结果 · 观察：构建 · 最晚 ${clock} 结束`, 0],
       [{ watches: [paused], pendingWakes: 1, timers }, 'paused', '等它决定', 0],
       [{ pendingWakes: 1, timers }, 'handoff', '观察已结束，待它接手', 1],
       [{ pendingWakes: 2, timers }, 'handoff', '观察已结束，待它接手', 1],
-      [{ timers }, 'timer', `定时 ${clock}`, 1],
+      [{ timers }, 'timer', `定时：回头看 · 下次 ${clock} · 还剩 2 次`, 1],
       [{ pendingWakes: 1 }, 'handoff', '观察已结束，待它接手', 1],
       [{ watches: [watching] }, 'watching', '等观察结果', 1],
     ] as [object, string, string, number][]) {
       await push(extra)
-      expect([kind(), spoken(), pops.length]).toEqual([want, `已完成这一轮 · ${text}`, popped])
+      expect([kind(), pops.length]).toEqual([want, popped])
+      expect(spoken()).toContain(`已完成这一轮 · ${text}`)
       expect(row(ids[0]!).find('.zz').exists()).toBe(false)
     }
     reduce = true
@@ -138,19 +141,24 @@ it('行首的等待图标：按优先级只显示一种，忙着或出错时不�
     await push({ timers })
     locale.value = 'en'
     await flushPromises()
-    expect(row(ids[0]!).find('.tt-chip').text()).toBe(`Timer ${day.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} 14:30`)
+    expect(spoken()).toContain(` · next ${day.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} 14:30 · `)
     locale.value = 'zh'
     await flushPromises()
-    // 又忙起来、等你回答、出错、后台还在跑：图标让位给原来的样子；回到答完再出现。
+    // 又忙起来、等你回答、出错：图标让位给原来的样子，「等你」小标照旧。
     const phase = { sessionId: ids[0]!, runId: 'r1', waiting: false }
-    for (const [i, extra] of [{ phase: 'turn_running' }, { phase: 'turn_running', waiting: true }, { phase: 'turn_failed' }, { phase: 'ready', backgroundShells: 2 }].entries()) {
+    for (const [i, extra] of [{ phase: 'turn_running' }, { phase: 'turn_failed' }, { phase: 'turn_running', waiting: true }].entries()) {
       await relay({ ...phase, ...extra, at: 100 + i })
       expect(kind()).toBeUndefined()
       expect(spoken()).not.toContain('定时')
     }
-    await relay({ ...phase, phase: 'ready', backgroundShells: 0, at: 200 })
-    expect(kind()).toBe('timer')
+    const chip = () => row(ids[0]!).element.querySelector('.tt-chip')?.textContent
+    expect(chip()).toBe('等你')
+    // 后台还有任务在跑、同时在等定时：行尾不写字，行首有图标；等待没了才写「后台在跑」。
+    await relay({ ...phase, phase: 'ready', backgroundShells: 2, at: 200 })
+    expect([kind(), chip()]).toEqual(['timer', undefined])
     await push({})
+    expect([kind(), chip()]).toEqual([undefined, '后台在跑'])
+    await relay({ ...phase, phase: 'ready', backgroundShells: 0, at: 300 })
     expect([kind(), row(ids[0]!).find('.zz').exists(), spoken()]).toEqual([undefined, true, '已完成这一轮'])
   } finally {
     delete (Element.prototype as { animate?: unknown }).animate

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 会话行首的智能体标识：一个 14×14 的 logo，状态靠它自己的动作、出错时的红圈与灰度表达（行首不另加状态点）。
 // logo 文件、单色与否、深色版、动作都来自 /agents/supported 的登记表（agentLookOf），这里不出现任何厂商名。
-// 出错的红圈画在图标盒外，zzZ 绝对定位在右上角与图标和名字之间的空隙里；答完了还在等东西时，zzZ 换成右下角的等待角标。都不占行宽、不改行高。
+// 出错的红圈画在图标盒外，zzZ 绝对定位在右上角与图标和名字之间的空隙里；还在等东西时（hold 由调用方只在答完或后台在跑时给）右下角是等待角标，不再画 zzZ。都不占行宽、不改行高。
 import { computed, ref, watch } from 'vue'
 import { agentLookOf } from '../../util/agentDisplay'
 import { agentWorkTip, type AgentWorkStatus } from '../../stores/agentWork'
@@ -82,9 +82,9 @@ watch(
     <i v-if="look.mono" ref="lg" class="lg" :style="{ '--src': `url(${look.src})` }" aria-hidden="true"></i>
     <img v-else ref="lg" class="lg" :src="look.src" alt="" draggable="false" />
     <i v-if="look.motion === 'bloom'" class="bl" aria-hidden="true"></i>
-    <span v-if="status === 'roundDone' && hold" class="al" :title="holdText"><HoldMark :key="session.id" class="al-i" :kind="hold" /></span>
+    <span v-if="hold" class="al" :title="holdText"><HoldMark :key="session.id" class="al-i" :kind="hold" /></span>
     <span v-else-if="status === 'roundDone'" class="zz" aria-hidden="true"><i>z</i><i>z</i><i>Z</i></span>
-    <span class="sr">{{ agentWorkTip(status) }}<template v-if="status === 'roundDone' && holdText"> · {{ holdText }}</template></span>
+    <span class="sr">{{ agentWorkTip(status) }}<template v-if="hold && holdText"> · {{ holdText }}</template></span>
   </span>
 </template>
 
@@ -215,7 +215,7 @@ watch(
 @keyframes km-zz2 { 0%, 17% { opacity: 0; transform: translateY(1px); } 25%, 75% { opacity: 1; transform: translateY(0); } 88%, 100% { opacity: 0; transform: translateY(0); } }
 @keyframes km-zz3 { 0%, 33% { opacity: 0; transform: translateY(1px); } 42%, 75% { opacity: 1; transform: translateY(0); } 88%, 100% { opacity: 0; transform: translateY(0); } }
 
-/* 答完了、还在等东西：右下角一枚角标。11px 图标垫 13px 圆底，圆底与行底同色（--zz-halo 随悬停、选中换），把标志切开一圈。
+/* 还在等东西：右下角一枚角标。11px 图标垫 13px 圆底，圆底与行底同色（--zz-halo 随悬停、选中换），把标志切开一圈。
    绝对定位：右缘 20.5px（名字与「主」标签从 21px 起），下缘 19.5px（落在行的下内边距里），不占行宽、不改行高。 */
 .al { position: absolute; left: 7.5px; top: 6.5px; width: 13px; height: 13px; border-radius: 50%; background: var(--zz-halo, var(--paper-2)); }
 .al-i { position: absolute; left: 1px; top: 1px; width: 11px; height: 11px; }

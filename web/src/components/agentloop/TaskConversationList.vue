@@ -30,7 +30,7 @@ import { locale, t } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
 import { useSessionDraftsStore } from '../../stores/sessionDrafts'
 import { watchlistOf } from '../../stores/sessionWatchlist'
-import { holdChipText, holdKind, holdTip } from '../../util/watchHolds'
+import { holdFullText, holdKind } from '../../util/watchHolds'
 import type { Session } from '../../wire/view'
 
 const props = defineProps<{ group: WorkGroup; selectedId: string }>()
@@ -62,7 +62,7 @@ watch(
   { immediate: true },
 )
 
-// 成员答完了一轮、却在等观察结果或定时回来：「后台在跑」那一格改说它在等什么（等观察结果 / 等它决定 / 观察已结束，待它接手 / 定时 HH:mm）。
+// 答完了一轮（或只剩后台任务在跑）、还在等观察结果或定时回来：由行首图标表达，行尾不写字，宽度留给名字；完整说法在悬停提示与读屏里。
 function holdsOf(s: Session) {
   const st = agentWorkStatus(s)
   return st === 'background' || st === 'roundDone' ? watchlistOf(s) : undefined
@@ -71,8 +71,7 @@ function statusChip(s: Session): string {
   // 结束行动时选了要收起它：正在收起 / 机器离线待上线收起，比一般状态更要紧。
   if (s.task?.tidy === 'tidying') return t('tasks.chip.tidying')
   if (s.task?.tidy === 'offline') return t('tasks.chip.tidyOffline')
-  const holds = holdChipText(holdsOf(s))
-  if (holds) return holds
+  if (holdKind(holdsOf(s))) return ''
   switch (agentWorkStatus(s)) {
     case 'waiting':
       return t('agentWork.status.waiting')
@@ -133,7 +132,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   if (s.task?.tidy === 'tidying') state = t('tasks.chip.tidying')
   else if (s.task?.tidy === 'offline') state = t('tasks.end.waitingOnline')
   else if (st === 'stopped') state = statusChip(s)
-  else if (holdChipText(holdsOf(s))) state = holdTip(holdsOf(s)).split('\n').join(' · ') || holdChipText(holdsOf(s))
+  else if (holdKind(holdsOf(s))) state = holdFullText(holdsOf(s))
   else state = agentWorkTip(st)
   const parts = [role === 'main' || role === 'former' ? sessionTreeLabel(s) : agentWorkLabel(s), state, agentDisplayOf(s.agent) ?? s.agent]
   if (rowModel(s)) parts.push(rowModel(s))
@@ -158,7 +157,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
       @click="emit('select', group.main)"
       @keydown.enter="emit('select', group.main)"
     >
-      <AgentMark :session="group.main" :status="agentWorkStatus(group.main)" :hold="holdKind(holdsOf(group.main))" :hold-text="holdChipText(holdsOf(group.main))" />
+      <AgentMark :session="group.main" :status="agentWorkStatus(group.main)" :hold="holdKind(holdsOf(group.main))" :hold-text="holdFullText(holdsOf(group.main))" />
       <span class="tt-main-tag" :title="t('tasks.main.hint')">{{ t('tasks.main.tag') }}</span>
       <span class="tt-row-name">{{ mainLabel(group.main) }}</span>
       <span
@@ -200,7 +199,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
       @click="emit('select', s)"
       @keydown.enter="emit('select', s)"
     >
-      <AgentMark :session="s" :status="agentWorkStatus(s)" :hold="holdKind(holdsOf(s))" :hold-text="holdChipText(holdsOf(s))" />
+      <AgentMark :session="s" :status="agentWorkStatus(s)" :hold="holdKind(holdsOf(s))" :hold-text="holdFullText(holdsOf(s))" />
       <span
         v-if="s.task?.coordinator"
         class="tt-coord-tag"
