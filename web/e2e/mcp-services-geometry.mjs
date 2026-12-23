@@ -25,7 +25,7 @@ const watchdog = setTimeout(async () => {
 }, 10 * 60_000)
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-3d-apis'] })
 // 界面语言取浏览器首选语言：固定中文，断言里的文案才对得上。
-const newPage = (viewport) => browser.newPage({ viewport, locale: 'zh-CN' })
+const newPage = (viewport, more = {}) => browser.newPage({ viewport, locale: 'zh-CN', ...more })
 const cardScroll = []
 const failures = []
 let checks = 0
@@ -391,7 +391,8 @@ const names = (page) => page.$$eval(`${ROW} b`, (es) => es.map((e) => e.textCont
 const noSideScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sv, .sv *, dialog[open], dialog[open] *')].every((e) => !['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.scrollWidth <= e.clientWidth + 1))
 const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', '阿里云运维子账号', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'Postmark 账号令牌', 'DeepSeek']
 for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) {
-  const page = await newPage(vp)
+  // 一东一西两个时区：到期日显示的都得是选的那天。
+  const page = await newPage(vp, { timezoneId: vp === WIDE ? 'Asia/Shanghai' : 'America/Los_Angeles' })
   const tag = `[保险箱 ${name} ${vp.width}×${vp.height}]`
   const toastText = async () => { const x = page.locator('.toast, [data-testid="toast"]').last(); await x.waitFor({ timeout: 8000 }); return x.innerText() }
   try {
@@ -428,8 +429,14 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
     await page.click(`${rowOf('GitHub 旧令牌')} [data-testid="vault-replace"]`)
     check((await page.inputValue('[data-testid="vault-field-token"]')) === '', `${tag} 关掉弹框后填过的内容还在`)
     await page.fill('[data-testid="vault-field-token"]', 'fresh-value')
+    await page.click('[data-testid="vault-expires"]')
+    const dayCell = page.locator('[data-testid="vault-expires-pop"] [data-day]:not(:disabled)').first()
+    const chosen = await dayCell.getAttribute('data-day')
+    await dayCell.click()
     await page.click('[data-testid="vault-save"]')
     await page.waitForSelector(`${rowOf('GitHub 旧令牌')}[data-status="ok"]`, { timeout: 10_000 })
+    const shownDay = await page.innerText(`${rowOf('GitHub 旧令牌')} .sv-e`)
+    check(shownDay === chosen.replaceAll('-', '/'), `${tag} 到期日选的是 ${chosen}，显示成了 ${shownDay}`)
     check(JSON.stringify(await names(page)) === JSON.stringify(VAULT_ROWS) && sameRects(before, await rects(page, ROW)), `${tag} 更换后有行挪了位：${rectDiff(before, await rects(page, ROW))}`)
     // 删除：列出受影响的插件；弹框开着时各行不动，删掉后上面的行不动、下面的只补上一行。
     await page.click(`${rowOf('GitHub 个人令牌')} [data-testid="vault-delete"]`)

@@ -14,10 +14,16 @@ export function usedText(x: VaultItem): string {
   const head = names.slice(0, 2).join(en() ? ', ' : '')
   return names.length > 2 ? t('vault.used.more', { names: head, n: names.length }) : head
 }
+/** 密钥的到期日是你选的那一天，存成那天 UTC 的最后一刻：按 UTC 取年月日，在哪个时区看都是选的那天。 */
+function chosenDay(iso: string): Date {
+  const d = new Date(iso)
+  return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+}
 export function expiryText(x: VaultItem): string {
   if (x.status === 'rejected') return t('vault.exp.rejected')
   if (!x.expiresAt) return t(x.kind === 'login' ? 'vault.exp.auto' : x.kind === 'agent_key' ? 'vault.exp.agent' : 'vault.exp.none')
-  const day = formatDate(x.expiresAt)
+  // 账号授权的到期是对方给的时刻，照常按本机时区。
+  const day = formatDate(x.kind === 'login' ? x.expiresAt : chosenDay(x.expiresAt))
   return t(x.status === 'expired' ? 'vault.exp.past' : x.status === 'expiring' ? 'vault.exp.soon' : 'vault.exp.on', { day })
 }
 /** 密钥由谁保管：装了密钥保管应用就是它，没装就是云鸢自带的保险箱。 */

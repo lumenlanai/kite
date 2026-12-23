@@ -52,7 +52,7 @@ function probe(fields: Record<string, string>) {
   if (/offline/i.test(all)) throw new VaultError('mcp_endpoint_unreachable', 502)
 }
 const rank = { rejected: 0, expired: 0, expiring: 1, ok: 2 }
-const until = (day?: string) => (day ? `${day}T23:59:59Z` : undefined)
+const until = (day?: string) => (day ? `${day}T23:59:59.999Z` : undefined)
 
 export const mockVault = {
   async list(cursor: string): Promise<VaultPage> {
