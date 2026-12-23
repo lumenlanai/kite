@@ -1,7 +1,8 @@
 // 时区提示、关于页与成员页头的几何门（真浏览器，dev mock 页）：
 //   · 时区不一致的气泡出现与收起前后，自动弹框里各段、各行的位置与高度不变；「更改时区」选新时区前后弹框不变高；
 //   · 成员页头放上额度与上下文前后，页头高度与名字左边界不变，两者不压到名字；
-//   · 390 宽没有横向溢出。设备时区固定为洛杉矶；时区几页开 preview.html 的 timezone 场景（账号时区是 UTC）。
+//   · 对话输入框旁的权限：各状态、浮层、确认与结果出现前后，输入框、发送按钮、对话流不动；
+//   · 390 宽没有横向溢出。设备时区固定为洛杉矶；时区几页开 preview.html 的 timezone 场景（账号时区是 UTC），权限几页开 permission 场景。
 // 环境变量：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -130,6 +131,61 @@ for (const view of VIEWS) {
     // 改前 = 没有额度与上下文、名字不让位。
     await page.addStyleTag({ content: '.ch-metrics{display:none!important}.ch .ch-title{padding-right:0!important}' })
     same(await parts(), now, `${label}: 放上额度与上下文前后，页头高度、名字左边界或按钮行变了`)
+  })
+}
+// 对话中的权限：盾牌、浮层、确认、结果出现前后，输入框、发送按钮与对话流都不动；申请卡不横向溢出。
+for (const view of [...VIEWS, { width: 1440, theme: 'dark' }, { width: 390, theme: 'dark' }]) {
+  const url = (name) => `/preview.html?scene=permission&case=${name}&chatDemo=claude-run-row-hold&lang=${(view.lang ?? 'zh').slice(0, 2)}&theme=${view.theme ?? 'light'}`
+  await run('permission', view, url('chat'), async (page, label) => {
+    const composer = page.getByTestId('chat-composer')
+    const chip = page.getByTestId('chat-permission')
+    await ready(page, composer)
+    await page.waitForFunction(() => typeof window.__KITE_MOCK_PERMISSION__ === 'function')
+    await page.waitForTimeout(1000)
+    const scene = async (name) => { await page.evaluate((n) => window.__KITE_MOCK_PERMISSION__(n), name); await page.waitForTimeout(150) }
+    const layout = async () => Object.fromEntries(await Promise.all(['chat-composer', 'chat-composer-input', 'chat-composer-attach', 'chat-stop', 'chat-scroll'].map(async (id) => [id, await rects(page, `[data-testid="${id}"]`)])))
+    await scene('none')
+    check(await chip.count() === 0, `${label}: 读不到档时仍显示权限`)
+    const before = await layout()
+    check(Object.values(before).every((r) => r.length === 1), `${label}: 没量到输入框与对话流 ${JSON.stringify(before)}`)
+    const steady = async (what) => same(await layout(), before, `${label}: ${what}前后布局变了`)
+    for (const name of ['default', 'start', 'custom', 'queued', 'applying', 'offline', 'shared', 'old', 'busy']) {
+      await scene(name)
+      await chip.waitFor()
+      await steady(name)
+      const [box, bar] = [(await rects(page, '.ccp-perm'))[0], (await rects(page, '.ccp-bar'))[0]]
+      check(box.h === 28 && box.t >= bar.t && box.t + box.h <= bar.t + bar.h && !(await overflow(page, '.ccp-bar')), `${label}: ${name} 的盾牌超出输入框 ${JSON.stringify([box, bar])}`)
+      if (['start', 'queued', 'offline', 'busy'].includes(name)) {
+        await chip.click()
+        await page.getByTestId('permission-pop').waitFor()
+        await page.waitForTimeout(250)
+        await steady(`${name} 的浮层`)
+        const pop = (await rects(page, '[data-testid="permission-pop"]'))[0]
+        check(pop.l >= 0 && pop.t >= 0 && pop.l + pop.w <= view.width && !(await overflow(page, '[data-testid="permission-pop"]')), `${label}: ${name} 的浮层超出屏幕 ${JSON.stringify(pop)}`)
+        await shot(page, `${label}-pop-${name}`)
+        if (name !== 'busy') await page.keyboard.press('Escape')
+      } else await shot(page, `${label}-${name}`)
+    }
+    await page.getByTestId('permission-when-now').click()
+    await page.locator('[data-testid="permission-option"][data-mode="bypassPermissions"]').click()
+    await page.locator('.cd-lines li').nth(2).waitFor()
+    await steady('确认框')
+    await shot(page, `${label}-confirm`)
+    await page.locator('.cd-cancel').click()
+    for (const name of ['failed', 'applied']) {
+      await scene('applying')
+      await scene(name)
+      await page.waitForTimeout(300)
+      check(await page.locator('[data-testid^="toast"]').count() > 0, `${label}: ${name} 没有提示`)
+      await steady(name)
+      await shot(page, `${label}-${name}`)
+    }
+  })
+  await run('permission-card', view, url('card'), async (page, label) => {
+    const card = page.locator('[data-testid="permission-card"] [data-kind="permission_switch"]')
+    await ready(page, card)
+    check(!(await overflow(page, '.psc, .psc-lines')), `${label}: 申请卡横向溢出`)
+    await shot(page, label)
   })
 }
 // 说明区放得下最多的内容：两位数让英文标题在 390 宽折成两行，下面 3 个自动（含一个已过期）都要完整可见。

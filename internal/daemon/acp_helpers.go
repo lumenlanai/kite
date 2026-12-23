@@ -144,3 +144,14 @@ func dshTitleFromPrompt(prompt string) string {
 	}
 	return ""
 }
+
+// fallBackToDefaultPermission 在智能体不接受所选权限档时退回默认档，并记下原因。
+func (s *acpSession) fallBackToDefaultPermission(meta *sessionMeta) {
+	meta.permissionMode = "default"
+	meta.permissionSource = wire.RuntimePermissionFallback
+	meta.permissionFallback = &wire.UnappliedDetail{Code: "permission", Reason: "not_supported"}
+	s.mu.Lock()
+	s.identity.PermissionMode = "default"
+	s.saveStateLocked()
+	s.mu.Unlock()
+}

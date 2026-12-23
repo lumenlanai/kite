@@ -1180,7 +1180,11 @@ func (p *Projection) settleOpenLocked(state string, at int64) {
 						p.endedApprovals[cur.ActionID] = cur.MenuID
 					}
 				}
-				p.st.put(w)
+				if strings.HasSuffix(w.MenuID, ManualWaitSuffix) {
+					p.st.retract(wid) // 提示卡没有可记的结论
+				} else {
+					p.st.put(w)
+				}
 			}
 		}
 		delete(p.openWaits, wid)
@@ -1397,6 +1401,9 @@ func (p *Projection) setPatches(actionID string, ecs []editChange, changes []wir
 	}
 }
 
+// ManualWaitSuffix 结尾的等待卡只是「请到终端处理」的提示：没有可记的结论，收起时整张撤掉。
+const ManualWaitSuffix = ":manual"
+
 // WaitingSpec 是一次「等你回答」：内容来自记录里还没有结果的动作，触发来自已有的 hook 与
 // 已核实的菜单识别（由 daemon 在会话一侧判定后调用 OpenWaiting）。
 type WaitingSpec struct {
@@ -1408,6 +1415,7 @@ type WaitingSpec struct {
 	Questions []wire.ConvQuestion // 非阻塞提问沿用提问卡的自由作答契约
 	Multi     bool                // 单问题多选：提交时带要勾上的选项
 	ActionID  string              // 缺省：确认命令的卡按命令原文认记录里在跑的那条，其余取最近一条还在跑的动作
+	Tool      string              // 工具确认卡的工具名
 	// Queued 是非阻塞提问卡（DSH 的 ask_user）：不占输入框，不让会话进入「等你」状态，跨轮保留；
 	// 没有开着的一轮时也能放出来（它不依附于某一轮）。
 	Queued bool
@@ -1437,7 +1445,7 @@ func (p *Projection) openWaitingLocked(w WaitingSpec) bool {
 	}
 	id := p.waitingID(w.MenuID)
 	it := wire.ConvItem{ID: id, Kind: wire.ConvKindWaiting, State: wire.ConvWaitOpen, WaitKind: w.Kind, ActionID: action, MenuID: w.MenuID,
-		Prompt: p.cut(w.Prompt, maxPromptText), Detail: p.cut(w.Detail, maxCommand), Options: w.Options, Questions: w.Questions, Multi: w.Multi, WaitQueued: w.Queued}
+		Prompt: p.cut(w.Prompt, maxPromptText), Detail: p.cut(w.Detail, maxCommand), Options: w.Options, Questions: w.Questions, Multi: w.Multi, WaitQueued: w.Queued, Tool: w.Tool}
 	if cur := p.st.get(id); cur != nil {
 		it.At = cur.At
 	} else {
@@ -1457,20 +1465,28 @@ func (p *Projection) openWaitingLocked(w WaitingSpec) bool {
 // ResolveWaiting 把一张等待卡收起：answered = 用户答了；withdrawn = 问题自己没了。
 func (p *Projection) ResolveWaiting(menuID, state, answer string) {
 	p.mu.Lock()
+	p.resolveWaitingLocked(menuID, state, answer)
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
+func (p *Projection) resolveWaitingLocked(menuID, state, answer string) {
 	id := p.waitingID(menuID)
 	if cur := p.st.get(id); cur != nil && cur.State == wire.ConvWaitOpen {
 		it := *cur
 		it.State, it.Answer = state, answer
-		p.st.put(it)
+		if strings.HasSuffix(menuID, ManualWaitSuffix) {
+			p.st.retract(id)
+		} else {
+			p.st.put(it)
+		}
 		if it.ActionID != "" {
 			p.clearAwaitingLocked(it.ActionID)
 		}
 		p.live.dropCard(menuID)
 	}
 	delete(p.openWaits, id)
-	out := p.takeOutLocked()
-	p.mu.Unlock()
-	p.deliver(out)
 }
 
 // resolveWaitsFor 动作有了结果，针对它的等待就是答过了（答完以记录为准关卡，I16）。
@@ -1508,6 +1524,29 @@ func waitAnswerOf(action *wire.ConvItem) string {
 // runningActionFor 找这张卡在等的动作。确认命令的卡按命令原文对（已核实的完整命令与记录里的命令同一个截断口径），
 // 不拿「最近一个在跑的动作」顶替——智能体的这条记录常常晚于确认框出现，那时对不上就先空着，记录到了再认领（adoptWaitsBy）。
 func (p *Projection) runningActionFor(w WaitingSpec) string {
+	if strings.HasSuffix(w.MenuID, ManualWaitSuffix) {
+		return "" // 「到终端处理」的提示卡不认任何动作
+	}
+	if w.Kind == wire.ConvWaitApproval && w.Tool != "" {
+		// 同名的调用只有一条在跑才认领；并排几条分不出是哪条，不拿别人的结果收这张卡。
+		running := map[string]bool{}
+		for _, it := range p.st.order {
+			if it.Kind == wire.ConvKindAction && it.State == wire.ConvActionRunning && it.Tool == w.Tool {
+				running[it.ID] = true
+			}
+		}
+		for id, e := range p.live.entries {
+			if e.item.State == wire.ConvActionRunning && e.item.Tool == w.Tool {
+				running[id] = true
+			}
+		}
+		for id := range running {
+			if len(running) == 1 {
+				return id
+			}
+		}
+		return ""
+	}
 	if w.Kind != wire.ConvWaitApproval || w.Detail == "" {
 		return p.lastRunningAction()
 	}
@@ -1541,12 +1580,17 @@ func (p *Projection) adoptWaitsBy(actionID string) {
 		return
 	}
 	action := p.st.get(actionID)
-	if action == nil || action.Summary == nil || action.Summary.Command == "" {
+	if action == nil || action.Summary == nil {
 		return
 	}
 	for wid := range p.openWaits {
 		cur := p.st.get(wid)
-		if cur == nil || cur.State != wire.ConvWaitOpen || cur.ActionID != "" || cur.WaitKind != wire.ConvWaitApproval || cur.Detail != action.Summary.Command {
+		if cur == nil || cur.State != wire.ConvWaitOpen || cur.ActionID != "" || cur.WaitKind != wire.ConvWaitApproval {
+			continue
+		}
+		// 同名的调用只有一条在跑才认领，与开卡时同一个判断。
+		byTool := cur.Tool != "" && cur.Tool == action.Tool && p.runningActionFor(WaitingSpec{Kind: cur.WaitKind, MenuID: cur.MenuID, Tool: cur.Tool}) == actionID
+		if byCommand := cur.Tool == "" && action.Summary.Command != "" && cur.Detail == action.Summary.Command; !byTool && !byCommand {
 			continue
 		}
 		it := *cur

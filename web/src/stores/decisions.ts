@@ -17,6 +17,9 @@ import { accountOptions, decisionsHook } from '@lumenlanai/kite-web/hooks'
 import { isOpPwCancelled } from '../api/opPassword'
 import { answerMachineIdentityDecision, machineIdentityErrorText, MachineIdentityError } from '../api/machineIdentity'
 import { AgentKeyError, fetchKeySupport, stopAgentKey } from '../api/agentKey'
+import { permissionAskOf, permissionReasonText } from '../util/chatPermission'
+import { chatPermissionMessages } from '../i18n/chatPermission'
+import { useAgentFactsStore } from './agentFacts'
 import { useFleetStore } from './fleet'
 import { secretModeAgentName, secretModeCaps, secretModeFailText, secretModeLabel } from '../util/limitDecision'
 
@@ -590,7 +593,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
     // 申请卡不先拿掉：答完在原位翻成结局（已生效 / 没同意 / 条件已变）；其余提问照旧乐观拿掉。
     if (!keepInPlace) remove(id)
     try {
-      const res = await answerDecision(id, text)
+      const res = await answerDecision(id, text, permissionAskOf(d)?.snapshot)
       undelivered.value = undelivered.value.filter((x) => x !== id)
       closed.add(id)
       noteActionAskSettled(d)
@@ -628,6 +631,16 @@ export const useDecisionsStore = defineStore('decisions', () => {
         closed.add(id)
         toastError(decisionErrorText(e, 'decision.err.answerFailed'))
         void load()
+        return false
+      }
+      if (permissionAskOf(d) && e instanceof DecisionApiError) {
+        // 卡留着。请求在路上时更新后的卡可能已经由帧送到：不拿旧的盖它。
+        if (!closed.has(id) && !items.value.some((x) => x.id === id)) put(e.decision?.status === 'pending' ? e.decision : d)
+        const stale = e.code === 'acknowledgement_required'
+        const s = useFleetStore().sessions.find((x) => x.id === d.sessionId)
+        const why = permissionReasonText(e.code, s ? useAgentFactsStore().bySession(s).display : t('sm.agent.fallback'))
+        toastError(stale ? chatPermissionMessages[locale.value].card.stale : why || decisionErrorText(e, 'decision.err.answerFailed'))
+        if (stale && !e.decision) void load()
         return false
       }
       if (e instanceof DecisionApiError && e.code === 'lead_unreachable' && !undelivered.value.includes(id)) {

@@ -372,6 +372,8 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	app.startLoops(ctx, loopPhase("main.runStagedExpiry"))
 	app.startLoops(ctx, loopPhase("main.runGroupWorker"))
 	app.startSwitchSlots() // 会话已回填：applying 的槽落 unconfirmed，排队的留着
+	app.restorePermissionSwitches()
+	app.restorePermissionAsks(ctx)
 	app.startLoops(ctx, loopPhase("main.runMemberNotices"))
 	app.startLoops(ctx, loopPhase("main.runHandoverFallbacks"))
 	app.startLoops(ctx, loopPhase("main.fpConnect.RunDaily"))

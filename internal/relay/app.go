@@ -633,11 +633,9 @@ type App struct {
 	// resumeInflight —— session.resume 在途标记（见 resume_inflight.go）：reopenSession
 	// 下发时 begin（重复请求幂等去重）；session.started/session.error 回流即 clear；重连对账分支③凭 active
 	// 把「Ended 但 daemon 报活」的刚复活会话走 Reopen 补投而非误杀 kill。总非 nil（NewAppWithDeps 装配）。
-	resumeInflight          *resumeInflightTracker
-	resumeRuns              resumeRunTracker
-	permissionSwitchMu      sync.Mutex
-	permissionSwitching     map[string]*permissionSwitch
-	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	resumeInflight  *resumeInflightTracker
+	resumeRuns      resumeRunTracker
+	permissionState // 换权限的占位与记录锁，见 session_permission_switch.go
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。
@@ -1489,6 +1487,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.noticeRefs = newNoticeRefStore(nil)
 	app.staged = newStagedStore(nil)
 	app.stagedTimers.at = map[string]*time.Timer{}
+	app.permissionLaunch = app.launchPermissionSwitch
 	app.switches = newSwitchManager() // poll-ok: daemon 回的切换结果帧是主信号；里面的定时器只是「迟迟不回」时收口的上限
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
 		app.modelStops = newModelStopStore(pg.db)
@@ -3063,7 +3062,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			if err := a.convergeEndedSession(ended, ev.Message); err != nil {
 				a.log.Warn("会话换档时保存旧进程结束记录失败", zap.Error(err))
 			}
-			a.broadcastFleet()
+			a.permissionProcessEnded(ev.SessionID)
 			return
 		}
 		a.stagedSessionEnded(ev.SessionID) // 暂存里留着的标「没送到」，不再接受改动
@@ -3210,6 +3209,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		if a.sessions.SetBackgroundShells(ev.SessionID, ev.Shells) {
 			_ = a.publishCurrentPhase(ev.SessionID)
 			if ev.Shells == 0 {
+				a.kickPermissionSwitch(ev.SessionID)
 				a.wakeUpgrade(machineID)
 			}
 		}
@@ -4221,7 +4221,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	}
 	skipped := 0
 	// 结束行动时因机器离线延后收起的会话：机器回来、对账做完之后再推进（只起协程，推进里查库不占着机器锁）。
-	defer func() { go a.advanceDeferredTidiesOnMachine(machineID) }()
+	defer func() { a.permissionReconciled(machineID); go a.advanceDeferredTidiesOnMachine(machineID) }()
 	live := make(map[string]struct{}, len(hello.RunningSessions))
 	for _, id := range hello.RunningSessions {
 		if id != "" {
@@ -6330,6 +6330,7 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillFailed, Code: "denied", Message: "没有关闭该会话的权限"})
 		return "not_found"
 	}
+	a.closePermissionSwitch(cmd.SessionID) // 换到一半时先让那边不再续接；旧进程已停的下面按「早已结束」受理
 	// 结束是幂等的：会话早已结束时再结束一次，当作已受理（不再发给机器、不报错）。
 	if cur, found := a.sessions.Get(cmd.SessionID); found && cur.EndedAt != nil {
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillAccepted, Code: wire.SessionKillCodeAlreadyEnded})
@@ -6356,7 +6357,7 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 // menuId 重探防过期。网页 term.menu.select 与 MCP answer_session_menu 同一处判定。
 // 补齐与 term.input 相同的两道门：到期锁输入、跨机观察镜像只读期——点选本质就是注入按键，
 // 此前少这两道，等于从菜单这一侧绕过了按键那一侧的闸。
-func (a *App) selectTermMenuAs(actor string, cmd wire.TermMenuSelect) string {
+func (a *App) selectTermMenuAs(actor string, origin *wsConn, cmd wire.TermMenuSelect) string {
 	if code := checkTermMenuPayload(cmd); code != "" {
 		return code
 	}
@@ -6364,23 +6365,23 @@ func (a *App) selectTermMenuAs(actor string, cmd wire.TermMenuSelect) string {
 	if !ok {
 		return "not_found"
 	}
-	if !a.ownsMachine(actor, machineID) {
-		a.denyCrossTenant(actor, machineID, cmd.SessionID, "term.menu.select")
-		return "not_found"
-	}
 	// 会话级 scope：term.menu.select 是会话级写（注入按键），grantee 不得对 grant 外会话点选。
-	if !a.sessionAccessibleTo(actor, cmd.SessionID) {
+	if !a.ownsMachine(actor, machineID) || !a.sessionAccessibleTo(actor, cmd.SessionID) {
 		a.denyCrossTenant(actor, machineID, cmd.SessionID, "term.menu.select")
 		return "not_found"
 	}
-	if !a.activeSessionExecutionAllowed(actor, cmd.SessionID, "term.menu.select") {
-		return "execution_denied"
-	}
-	if !a.allowSessionInput(actor, machineID, cmd.SessionID) {
+	if !a.activeSessionExecutionAllowed(actor, cmd.SessionID, "term.menu.select") || !a.allowSessionInput(actor, machineID, cmd.SessionID) {
 		return "execution_denied"
 	}
 	if owner, isMirror := a.attaches.mirrorInputOwner(cmd.SessionID); isMirror && owner != attachInputUser {
 		return "observe_only"
+	}
+	// 菜单帧里没带可点的项（整框或其中一项）：只收用户本人网页连接上的点选（委托票、没有连接来源的调用都不算）。
+	// 对话卡编号（conv:）和终端菜单是同一框、同一套项号，一并按这份菜单帧判。
+	if m, ok := a.currentSessionMenu(cmd.SessionID); ok && m.MenuID != "" && (origin == nil || origin.delegated) && (len(m.Options) == 0 ||
+		(cmd.MenuID == m.MenuID || strings.HasPrefix(cmd.MenuID, "conv:")) && !slices.ContainsFunc(m.Options, func(o wire.TermMenuOption) bool { return o.Index == cmd.OptionIndex })) {
+		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: actor, MachineID: machineID, SessionID: cmd.SessionID, Result: "denied", Detail: "channel=menu reason=user_confirmation_required"})
+		return "user_confirmation_required"
 	}
 	a.noteUserTouchedSession(cmd.SessionID) // 鉴权都过了：用户在答菜单
 	f, err := wire.NewFrame(wire.TypeTermMenuSelect, cmd)

@@ -207,6 +207,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.POST("/sessions/:id/messages/:deliveryId/discard", a.denyDemo("session.message.discard"), a.discardSessionMessage)
 	a.registerStagedRoutes(web) // 忙时暂存的列表与改动（session_staged_api.go）
 	a.registerSwitchRoutes(web) // 对话中途换模型 / 思考深度（session_switch_tools.go）
+	a.registerPermissionSwitchRoutes(web)
 	// 会话临时文件预览地址：面板双击一条要能看见它本身，字节仍不过 relay。
 	web.GET("/sessions/:id/files/preview", a.getSessionFilePreview)
 	web.PATCH("/sessions/:id", a.denyDemo("session.rename"), a.patchSession)                             // 改会话标题（owner 守门）
@@ -780,7 +781,7 @@ func (a *App) prepareEndedSessionRemoval(ctx context.Context, actor, sid string,
 	// session.started decision has not returned yet. Deleting now would erase the row,
 	// clear the marker and send session.forget while a native resume may still be about
 	// to cross the admission barrier. Keep the lifecycle/tombstone intact for retry.
-	if a.resumeInflight != nil && a.resumeInflight.active(sid) {
+	if a.resumeInflight != nil && a.resumeInflight.active(sid) || a.permissionHeld(sid) {
 		return Session{}, true, "session_resuming"
 	}
 	if sess.EndedAt != nil {
@@ -887,6 +888,9 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 	if !ok {
 		return "not_found"
 	}
+	if code := a.permissionReopenBlock(sid, auditExtra); code != "" {
+		return code
+	}
 	if sess.Purpose == wire.SessionPurposeAutomation && auditExtra != "bot_follow_up" {
 		return "not_resumable"
 	}
@@ -973,6 +977,7 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 		resumeRunID = "" // a legacy lifecycle never carries a runId (R1)
 	}
 	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode, Purpose: purpose}
+	resume.PermissionResolve = a.permissionResumeResolves(sess.MachineID, auditExtra)
 	if sess.DispatchedBySession != "" || sess.DispatchedByCredential != "" {
 		resume.NativeTimers = a.nativeTimersFor(sess.MachineID)
 	}

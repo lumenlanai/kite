@@ -127,7 +127,7 @@ func (s *mcpServer) dispatchNamedSessionTool(ctx context.Context, id json.RawMes
 		sessiontools.EditStaged, sessiontools.DeleteStaged, sessiontools.SendStagedNow, sessiontools.MergeStaged, sessiontools.UndoStagedMerge, sessiontools.ResumeStaged, sessiontools.OpenDeviceShell,
 		sessiontools.Send, sessiontools.SendQueuedNow, sessiontools.Reply, sessiontools.Start, sessiontools.Input, sessiontools.Interrupt, sessiontools.Withdraw,
 		sessiontools.Menu, sessiontools.Close, sessiontools.Remove, sessiontools.Resume, sessiontools.Rename,
-		sessiontools.SwitchModel, sessiontools.CancelSwitch,
+		sessiontools.SwitchModel, sessiontools.CancelSwitch, sessiontools.RequestPermissionSwitch,
 		sessiontools.ListHistory, sessiontools.SearchHistory, sessiontools.ReadConversation, sessiontools.ReadConversationFile, sessiontools.ListConversationUtterances:
 		return s.encode(id, s.callActionTool(ctx, p.Name, p.Arguments), nil)
 	case sessiontools.ReadReviewImage, sessiontools.GetDecision, sessiontools.ListDecisions, sessiontools.WithdrawDecision, sessiontools.RetryDecision,

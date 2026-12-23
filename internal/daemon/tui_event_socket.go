@@ -35,6 +35,7 @@ type tuiEventBody struct {
 	ModelStopExcerpt string                `json:"modelStopExcerpt,omitempty"`
 	Background       []wire.BackgroundTask `json:"background,omitempty"`
 	Ask              *convAsk              `json:"ask,omitempty"`
+	ToolCall         *convToolCall         `json:"toolCall,omitempty"`
 }
 
 type tuiEventAsk struct {
@@ -332,6 +333,9 @@ func (t *tuiEventBodies) fill(sessionID string, record *tuiCompletionRecord) {
 	if record.Ask == nil {
 		record.Ask = body.Ask
 	}
+	if record.ToolCall == nil {
+		record.ToolCall = body.ToolCall
+	}
 	if len(body.Background) > 0 {
 		// 文件里只留了类型与状态；简述从内存补回（按位置对应，条数不一致就整份换成内存里的）。
 		if len(record.Background) == len(body.Background) {
@@ -365,11 +369,11 @@ func sendTUIEventBody(socket, sessionID, sessionKey, token string, record tuiCom
 	if socket == "" || sessionID == "" || sessionKey == "" || record.EventID == "" {
 		return false
 	}
-	body := tuiEventBody{ConvPart: record.ConvPart, Message: record.Message, Background: record.Background, Ask: record.Ask}
+	body := tuiEventBody{ConvPart: record.ConvPart, Message: record.Message, Background: record.Background, Ask: record.Ask, ToolCall: record.ToolCall}
 	if record.ModelStop != nil {
 		body.ModelStopExcerpt = record.ModelStop.Excerpt
 	}
-	if body.Message == "" && body.ModelStopExcerpt == "" && len(body.Background) == 0 && body.Ask == nil && len(body.ConvPart) == 0 {
+	if body.Message == "" && body.ModelStopExcerpt == "" && len(body.Background) == 0 && body.Ask == nil && body.ToolCall == nil && len(body.ConvPart) == 0 {
 		return true
 	}
 	line, err := json.Marshal(map[string]any{"kiteTUIEvent": map[string]any{
@@ -403,7 +407,7 @@ func stripTUIEventBody(record tuiCompletionRecord) tuiCompletionRecord {
 		copy.Excerpt = ""
 		record.ModelStop = &copy
 	}
-	record.Ask = nil
+	record.Ask, record.ToolCall = nil, nil
 	if len(record.Background) > 0 {
 		bg := make([]wire.BackgroundTask, len(record.Background))
 		for i, task := range record.Background {

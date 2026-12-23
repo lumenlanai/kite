@@ -31,6 +31,57 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 	if view.Waiting == nil || view.Waiting.Reason != "question" {
 		t.Fatalf("queued question lost after menu cleared: %+v", view.Waiting)
 	}
+	// 没有可点项的菜单是只收用户本人点选的确认框：智能体看得到、答被拒，用户在卡上点照常下发。
+	a, dc, _ := queuedAnswerRig(t, true)
+	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "confirm", Prompt: "mcp__demo__delete\nslug: \"" + strings.Repeat("字", 600) + "\"", Options: []wire.TermMenuOption{}})
+	_, _, err := a.executeSessionControl(context.Background(), "userA", sessiontools.Menu, sessionToolArgs{SessionID: "s-q", MenuID: "confirm", OptionIndex: new(int)})
+	if err == nil || err.Error() != "user_confirmation_required" || mcpErrorText(err) == err.Error() {
+		t.Fatalf("agent answer: %v", err)
+	}
+	click, _ := wire.NewFrame(wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-q", MenuID: "conv:1:card", OptionIndex: 1})
+	cmd := wire.TermMenuSelect{SessionID: "s-q", MenuID: "conv:1:card", OptionIndex: 1}
+	for _, origin := range []*wsConn{nil, {delegated: true}, {}} { // 只有本人的网页连接放行
+		a.handleWebCommandCtx("userA", "", "", origin, click)
+	}
+	if code := (hostRuntime{a: a}).SelectTermMenuAs("userA", cmd); code != "user_confirmation_required" {
+		t.Fatalf("extension entry: %q", code)
+	}
+	asked, _ := a.sessions.Get("s-q")
+	a.noteLoopSessionWaiting(asked, "operator")
+	events, _ := a.agentEvents.ListAgentEvents(context.Background(), "userA", 0, 200)
+	prompts := 0
+	for _, e := range events {
+		var d struct{ Prompt string }
+		if _ = json.Unmarshal(e.Payload, &d); e.Kind == sessiontools.EventSessionWaiting && d.Prompt != "" {
+			if prompts++; len([]rune(d.Prompt)) > 501 {
+				t.Fatalf("event carries the whole prompt: %d", len([]rune(d.Prompt)))
+			}
+		}
+	}
+	if prompts < 2 {
+		t.Fatalf("waiting events: %d", prompts)
+	}
+	// 菜单帧少了第 3 项（切到自动档）：带着的项委托票照旧，缺的那一项拿对话卡编号也点不到。
+	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "numbered", Options: []wire.TermMenuOption{{Label: "Yes"}, {Index: 1, Label: "Yes, and"}, {Index: 3, Label: "No"}}})
+	a.handleWebCommandCtx("userA", "", "", &wsConn{delegated: true}, click)
+	cmd.OptionIndex = 2
+	hidden, _ := wire.NewFrame(wire.TypeTermMenuSelect, cmd)
+	for _, origin := range []*wsConn{nil, {delegated: true}, {}} {
+		a.handleWebCommandCtx("userA", "", "", origin, hidden)
+	}
+	if code := (hostRuntime{a: a}).SelectTermMenuAs("userA", cmd); code != "user_confirmation_required" {
+		t.Fatalf("extension entry, hidden option: %q", code)
+	}
+	var selected []wire.TermMenuSelect
+	for _, f := range collectDaemonFrames(dc) {
+		var got wire.TermMenuSelect
+		if f.Type == wire.TypeTermMenuSelect && f.Decode(&got) == nil {
+			selected = append(selected, got)
+		}
+	}
+	if len(selected) != 3 || selected[2].OptionIndex != 2 || selected[0].MenuID != "conv:1:card" {
+		t.Fatalf("only the user's click may reach the computer: %+v", selected)
+	}
 }
 
 // Codex 异步提问的转消息正文与原生面板作答同形（单行、带 questionItemId）。

@@ -69,6 +69,19 @@ describe('Codex 工具授权卡', () => {
     expect(w.get('[data-testid="chat-waiting-command"]').text()).toBe('ls -la')
     expect(w.findAll('.dc-opt').map((b) => b.text())).toEqual(['Allow', 'Cancel（取消）'])
   })
+  it('工具确认框：写明工具与参数、按钮是终端原文；答不了时没有按钮，请用户到终端处理', () => {
+    const tool = 'mcp__claude-artifacts__delete_artifact'
+    const w = mountCard(entry({ prompt: '', tool, detail: 'slug: "158d85c7"', options: [{ index: 0, label: 'No' }, { index: 1, label: 'Yes' }] }))
+    expect(w.text()).toContain('要使用工具「claude-artifacts · delete_artifact」吗？')
+    expect(w.get('[data-testid="chat-waiting-command"]').text()).toBe('slug: "158d85c7"')
+    expect(w.findAll('.dc-opt').map((b) => b.text())).toEqual(['No（拒绝）', 'Yes（同意）'])
+    for (const [lang, asked] of [['zh', '在等你确认'], ['en', 'is waiting for your confirmation']] as const) {
+      locale.value = lang
+      const manual = mountCard(entry({ prompt: '', tool, options: [] }))
+      expect(manual.get('[data-testid="chat-waiting-geek"]').text() + manual.text()).toContain(asked)
+    }
+  })
+
   // C3：录制经 daemon 的生产转换产出的卡面，全部选项在中文界面有释义。
   it('命令、文件、网站授权和取消均补中文；英文保留原文，选择编号不变', async () => {
     const exact: Record<string, string> = {
