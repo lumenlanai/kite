@@ -192,8 +192,41 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 				if sent.HighlightIndex != -1 || len(sent.Options) != 3 {
 					t.Fatalf("highlight on the hidden option: %+v", sent)
 				}
+				// 只认「同意并切到自动档」本身：命令正文里的同样字样、智能体自己写的提问选项都照旧能代答。
+				question, _ := os.ReadFile("testdata/conv_ask/claude-2.1.316-production.txt")
+				for _, c := range []struct{ screen, offered string }{
+					{strings.Join(screen("bash-four-options", "for: env", `for: rg "switch to auto mode"`), "\n"), "0|1|3"},
+					{strings.Join(screen("bash-four-options", "to auto mode ·", "to auto-mode ·"), "\n"), "0|1|3"},
+					{strings.Replace(string(question), "知更不再向云鸢派活（推荐）", "Yes, enable auto mode", 1), "0|1|2|3|4|5"},
+				} {
+					r.ps.emitMenu(r.ps.detectEmitMenu([]byte(c.screen)))
+					var got wire.TermMenu
+					for len(r.frames) > 0 {
+						f := <-r.frames
+						_ = f.Decode(&got)
+					}
+					var offered []string
+					for _, o := range got.Options {
+						offered = append(offered, fmt.Sprint(o.Index))
+					}
+					if strings.Join(offered, "|") != c.offered {
+						t.Fatalf("offered %v, want %s: %+v", offered, c.offered, got)
+					}
+				}
 			} else if len(sent.Options) != len(labels) {
 				t.Fatalf("term menu: %+v", sent)
+			}
+			if tc.name == "command" { // 同步输出的一帧被切成两批：中间读不到屏，不是框没了
+				r.ps.modes = newTermModeTracker()
+				filter := newSecretOutputFilter("fixture", 0)
+				for i, half := range []string{"\x1b[?2026h", "\x1b[?2026l"} {
+					r.ps.feedEmu(filter.Filter([]byte(half), "fixture"), int64(i+1))
+					r.ps.syncConvWaiting()
+				}
+				time.Sleep(convWaitGrace + 500*time.Millisecond)
+				if now := r.card(); now == nil || now.State != wire.ConvWaitOpen || !slices.Contains(inputBlockers(r.ps), "wait") {
+					t.Fatalf("a half frame closed the card: %+v", now)
+				}
 			}
 			r.draw(tc.stale)
 			if err := r.ps.SelectMenu(card.MenuID, tc.pick); err == nil || r.keys.Len() != 0 {

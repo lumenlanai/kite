@@ -49,15 +49,22 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 	if signal == nil && s.convWaitID == "" {
 		return // 没有证明、也没有开着的卡：不用读屏
 	}
+	screen, syncing := s.readConvScreen()
+	if syncing {
+		// 半帧：不撤信号、不记消失、不收卡。已在宽限里的话这次到点不能白过，再排一次。
+		if s.convWaitID != "" && !s.convWaitGone.IsZero() {
+			s.recheckConvWaitLocked()
+		}
+		return
+	}
 	var (
 		m      detectedMenu
 		kind   string
 		ok     bool
 		manual bool // 在等确认，但这一框认不出或和记录对不上：卡上不给按钮，请用户到终端处理
-		screen []byte
 	)
 	if signal != nil {
-		if screen = s.conversationScreen(); len(screen) > 0 {
+		if len(screen) > 0 {
 			m, kind, ok = detectTrustedConvMenu(s.convVendor, screen, signal)
 			// 确认框顶掉输入框；输入框还在就说明没有框停在屏上。
 			if !ok && signal.Hook && signal.Kind == "approval" && carrierExact(s.convVendor) == carrierClaudeTx {
@@ -125,12 +132,13 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 // recheckConvWaitLocked 排一次宽限到点的重算（持 convMu）：框收掉后画面可能从此静止，没有下一次输出、钩子或记录。
 // 回调只按当时的状态重算一遍，卡换了、框回来了都不会被它误收；还没满宽限就再排。
 func (s *ptySession) recheckConvWaitLocked() {
-	if s.convWaitTimer {
+	if s.convWaitTimer || s.closed.Load() || s.doneReported.Load() {
 		return
 	}
 	s.convWaitTimer = true
+	// 下限 500 毫秒：满了宽限却正好读不到屏时，不空转。
 	// poll-ok: 主信号是屏幕变化、钩子与记录，这里只补一次到期重算。
-	time.AfterFunc(time.Until(s.convWaitGone.Add(convWaitGrace))+100*time.Millisecond, func() {
+	time.AfterFunc(max(time.Until(s.convWaitGone.Add(convWaitGrace))+100*time.Millisecond, 500*time.Millisecond), func() {
 		s.convMu.Lock()
 		s.convWaitTimer = false
 		s.convMu.Unlock()
