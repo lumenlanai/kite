@@ -24,6 +24,10 @@ type RuntimeOptions struct {
 	Tier             string `json:"tier,omitempty"`
 	Permission       string `json:"permission,omitempty"`
 	PermissionSource string `json:"permissionSource,omitempty"`
+	// PermissionLive 是对话中读回的审批档键（含 custom：读到的组合对不上任何一档）。它不改写 Permission。
+	PermissionLive string `json:"permissionLive,omitempty"`
+	// PermissionTracked：这份对话的读回值此刻可不可信。缺省 = 这一帧没提到，沿用旧值；进程重新启动时清空。
+	PermissionTracked *bool `json:"permissionTracked,omitempty"`
 	// ModelUnknown / EffortUnknown 是「未知」的原因码（source=unknown 时带）：
 	// evidence_pending（第一轮还没出现）/ evidence_unavailable（这家没有可读证据）/ managed_settings（受管配置读不到）
 	// / alias_unresolved（只拿到别名）。
@@ -79,6 +83,8 @@ const (
 	RuntimePermissionFactory      = "factory"
 	RuntimePermissionAgentDefault = "agent_default"
 	RuntimePermissionFallback     = "fallback"
+	// RuntimePermissionCustom 只出现在 PermissionLive。
+	RuntimePermissionCustom = "custom"
 )
 
 // 快照「未知」的原因码（RuntimeOptions.ModelUnknown / EffortUnknown）。
@@ -157,8 +163,16 @@ func CopyRuntimeOptionsForAgent(options *RuntimeOptions, agent string) *RuntimeO
 	if !ValidSendNowMode(result.SendNowMode) {
 		result.SendNowMode = ""
 	}
-	if result.Permission != "default" && !slices.Contains(PermissionModeNarrowing, result.Permission) && !slices.Contains(PermissionModeRelaxing, result.Permission) {
+	if !runtimePermissionKey(result.Permission) {
 		result.Permission = ""
+	}
+	// custom 只是读回的结论，不能当成启动时的档。
+	if result.PermissionLive != RuntimePermissionCustom && !runtimePermissionKey(result.PermissionLive) {
+		result.PermissionLive = ""
+	}
+	if options.PermissionTracked != nil {
+		v := *options.PermissionTracked
+		result.PermissionTracked = &v
 	}
 	switch result.PermissionSource {
 	case RuntimePermissionMachine, RuntimePermissionFactory, RuntimePermissionAgentDefault, RuntimePermissionFallback:
@@ -221,6 +235,10 @@ func CopyRuntimeOptionsForAgent(options *RuntimeOptions, agent string) *RuntimeO
 		}
 	}
 	return &result
+}
+
+func runtimePermissionKey(mode string) bool {
+	return mode == "default" || slices.Contains(PermissionModeNarrowing, mode) || slices.Contains(PermissionModeRelaxing, mode)
 }
 
 // CopyRuntimeChoicesForAgent applies the wire limits and preserves the order of the agent's values.

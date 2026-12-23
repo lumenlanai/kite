@@ -1262,7 +1262,7 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 		frame.Seq = seq
 		a.broadcastSessionEvent(ended.ID, frame)
 		_ = a.publishCurrentPhase(ended.ID)
-		a.broadcastFleet()
+		a.permissionProcessEnded(ended.ID)
 		return nil
 	}
 	// Hand off the user-visible notification/push and once-only ops/traffic effects as

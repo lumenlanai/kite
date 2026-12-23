@@ -52,11 +52,12 @@ func (a *App) deliverySession(actor, sid string, write bool) (Session, string) {
 		return s, "not_found"
 	}
 	if write {
+		held := a.startHeld(s)
 		// ACP handles delivery in the daemon without a terminal.
-		if (!acceptsDelivery(s) && s.Phase != wire.PhasePreparing) || wire.IsTerminalKind(s.Kind) {
+		if (!acceptsDelivery(s) && !held) || wire.IsTerminalKind(s.Kind) {
 			return s, "unsupported_session"
 		}
-		if !s.Running {
+		if !s.Running && !a.permissionHeld(sid) {
 			return s, "session_unavailable"
 		}
 		if _, code := a.guardTermInput(actor, sid); code != "" {
@@ -434,7 +435,7 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 		return
 	}
 	session, hasSession := a.sessions.Get(d.SessionID)
-	if hasSession && session.Phase == wire.PhasePreparing {
+	if hasSession && a.startHeld(session) {
 		for i := range rows {
 			a.holdDeliveryForTurn(ctx, &rows[i], session, wire.WaitStart)
 		}
@@ -1651,7 +1652,7 @@ func (a *App) expireInitialDSHReady(ctx context.Context, d *sessionDelivery) {
 
 // closeEndedDelivery 让还没写进终端的送达随会话一起收尾：不再重发；正文留着，让用户在会话恢复后能重发。调用方持会话的送达锁。
 func (a *App) closeEndedDelivery(ctx context.Context, d *sessionDelivery) (bool, error) {
-	if !deliveryPending(*d) || !a.sessionEndedFor(*d) {
+	if !deliveryPending(*d) || !a.sessionEndedFor(*d) || a.permissionHeld(d.SessionID) {
 		return false, nil
 	}
 	d.State, d.Outcome, d.Reason = "failed", "failed", "session_ended"

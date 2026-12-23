@@ -294,6 +294,8 @@
   "POST /v1/sessions/:id/codename",
   "POST /v1/sessions/:id/messages",
   "POST /v1/sessions/:id/messages/:deliveryId/discard",
+  "POST /v1/sessions/:id/permission-switch",
+  "POST /v1/sessions/:id/permission-switch/:rid/cancel",
   "POST /v1/sessions/:id/queue/force",
   "POST /v1/sessions/:id/reopen",
   "POST /v1/sessions/:id/staged",

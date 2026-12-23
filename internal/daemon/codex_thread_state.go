@@ -296,9 +296,61 @@ type codexThreadInfo struct {
 	Status codexThreadStatus `json:"status"`
 }
 
+// codexPermissionFields 是启动 / 续接响应与 thread/settings/updated 里的审批与沙箱设置。
+type codexPermissionFields struct {
+	ApprovalPolicy    json.RawMessage `json:"approvalPolicy"`
+	ApprovalsReviewer string          `json:"approvalsReviewer"`
+	Sandbox           codexSandbox    `json:"sandbox"`       // thread/start、thread/resume 响应
+	SandboxPolicy     codexSandbox    `json:"sandboxPolicy"` // thread/settings/updated
+}
+
+type codexSandbox struct {
+	Type string `json:"type"`
+}
+
+// reading 按录制过的取值归档。没提到就是 ok=false（沿用旧值）；含没录过的值是 tracked=false；
+// 值都录过但对不上任何一档是 custom。
+func (f codexPermissionFields) reading() (live string, tracked, ok bool) {
+	sandbox := f.Sandbox.Type
+	if sandbox == "" {
+		sandbox = f.SandboxPolicy.Type
+	}
+	if len(f.ApprovalPolicy) == 0 || f.ApprovalsReviewer == "" || sandbox == "" {
+		return "", false, false
+	}
+	var approval string
+	_ = json.Unmarshal(f.ApprovalPolicy, &approval)
+	switch approval {
+	case "on-request", "untrusted", "never":
+	default:
+		return "", false, true
+	}
+	if f.ApprovalsReviewer != "user" {
+		return "", false, true
+	}
+	switch {
+	case sandbox == "readOnly":
+		return "readOnly", true, true
+	case sandbox != "workspaceWrite":
+		return "", false, true
+	case approval == "on-request":
+		return "manual", true, true
+	default:
+		return wire.RuntimePermissionCustom, true, true
+	}
+}
+
+// notePermission 把读回的权限档交给顺序执行协程上报。调用方不持 s.mu。
+func (s *codexProtoSession) notePermission(fields codexPermissionFields) {
+	if live, tracked, ok := fields.reading(); ok && s.sup != nil {
+		s.effect(func() { s.sup.observePermission(s.sessionID, live, tracked) })
+	}
+}
+
 func (s *codexProtoSession) openThread(ctx context.Context, resumeID, name string) (string, codexThreadStatus, error) {
 	var resp struct {
 		Thread codexThreadInfo `json:"thread"`
+		codexPermissionFields
 	}
 	s.mu.Lock()
 	params := s.params.fields() // 换模型后会改写（codex_proto_requests.go），读时持锁
@@ -313,6 +365,7 @@ func (s *codexProtoSession) openThread(ctx context.Context, resumeID, name strin
 		if resp.Thread.ID == "" {
 			resp.Thread.ID = resumeID
 		}
+		s.notePermission(resp.codexPermissionFields)
 		return resp.Thread.ID, resp.Thread.Status, nil
 	}
 	if err := s.call(ctx, "thread/start", params, &resp); err != nil {
@@ -325,6 +378,7 @@ func (s *codexProtoSession) openThread(ctx context.Context, resumeID, name strin
 	if err := s.call(ctx, "thread/name/set", map[string]any{"threadId": resp.Thread.ID, "name": name}, nil); err != nil {
 		return "", codexThreadStatus{}, fmt.Errorf("codex thread/name/set: %w", err)
 	}
+	s.notePermission(resp.codexPermissionFields)
 	return resp.Thread.ID, resp.Thread.Status, nil
 }
 
@@ -690,6 +744,14 @@ func (s *codexProtoSession) onNotify(method string, params json.RawMessage) {
 			s.settings = st.Settings
 			s.settingsCount++
 			s.broadcastLocked()
+		}
+		var permission struct {
+			Settings codexPermissionFields `json:"threadSettings"`
+		}
+		if json.Unmarshal(params, &permission) == nil {
+			s.mu.Unlock()
+			s.notePermission(permission.Settings)
+			return
 		}
 	}
 	s.mu.Unlock()

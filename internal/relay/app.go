@@ -626,11 +626,9 @@ type App struct {
 	// resumeInflight —— session.resume 在途标记（见 resume_inflight.go）：reopenSession
 	// 下发时 begin（重复请求幂等去重）；session.started/session.error 回流即 clear；重连对账分支③凭 active
 	// 把「Ended 但 daemon 报活」的刚复活会话走 Reopen 补投而非误杀 kill。总非 nil（NewAppWithDeps 装配）。
-	resumeInflight          *resumeInflightTracker
-	resumeRuns              resumeRunTracker
-	permissionSwitchMu      sync.Mutex
-	permissionSwitching     map[string]*permissionSwitch
-	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	resumeInflight  *resumeInflightTracker
+	resumeRuns      resumeRunTracker
+	permissionState // 换权限的占位与记录锁，见 session_permission_switch.go
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。
@@ -1476,6 +1474,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.noticeRefs = newNoticeRefStore(nil)
 	app.staged = newStagedStore(nil)
 	app.stagedTimers.at = map[string]*time.Timer{}
+	app.permissionLaunch = app.launchPermissionSwitch
 	app.switches = newSwitchManager() // poll-ok: daemon 回的切换结果帧是主信号；里面的定时器只是「迟迟不回」时收口的上限
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
 		app.modelStops = newModelStopStore(pg.db)
@@ -3054,7 +3053,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			if err := a.convergeEndedSession(ended, ev.Message); err != nil {
 				a.log.Warn("会话换档时保存旧进程结束记录失败", zap.Error(err))
 			}
-			a.broadcastFleet()
+			a.permissionProcessEnded(ev.SessionID)
 			return
 		}
 		a.stagedSessionEnded(ev.SessionID) // 暂存里留着的标「没送到」，不再接受改动
@@ -3201,6 +3200,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		if a.sessions.SetBackgroundShells(ev.SessionID, ev.Shells) {
 			_ = a.publishCurrentPhase(ev.SessionID)
 			if ev.Shells == 0 {
+				a.kickPermissionSwitch(ev.SessionID)
 				a.wakeUpgrade(machineID)
 			}
 		}
@@ -4215,7 +4215,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	}
 	skipped := 0
 	// 结束行动时因机器离线延后收起的会话：机器回来、对账做完之后再推进（只起协程，推进里查库不占着机器锁）。
-	defer func() { go a.advanceDeferredTidiesOnMachine(machineID) }()
+	defer func() { a.permissionReconciled(machineID); go a.advanceDeferredTidiesOnMachine(machineID) }()
 	live := make(map[string]struct{}, len(hello.RunningSessions))
 	for _, id := range hello.RunningSessions {
 		if id != "" {
@@ -6342,6 +6342,7 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillFailed, Code: "denied", Message: "没有关闭该会话的权限"})
 		return "not_found"
 	}
+	a.closePermissionSwitch(cmd.SessionID) // 换到一半时先让那边不再续接；旧进程已停的下面按「早已结束」受理
 	// 结束是幂等的：会话早已结束时再结束一次，当作已受理（不再发给机器、不报错）。
 	if cur, found := a.sessions.Get(cmd.SessionID); found && cur.EndedAt != nil {
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillAccepted, Code: wire.SessionKillCodeAlreadyEnded})

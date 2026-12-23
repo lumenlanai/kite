@@ -829,9 +829,8 @@ func testResumeTrackingScope(t *testing.T, a *App, conn *wsConn, advance func(ti
 	_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
 	_, _ = a.sessions.ClearPendingResume(resumeTestSID, "")
 	a.resumeInflight.clear(resumeTestSID)
-	switching := &permissionSwitch{machineID: resumeTestMachine}
-	a.beginPermissionSwitch(resumeTestSID, switching)
-	t.Cleanup(func() { a.endPermissionSwitch(resumeTestSID, switching) })
+	switching := &permissionSwitch{machineID: resumeTestMachine, step: permissionStepStopping}
+	a.permissionSwitching = map[string]*permissionSwitch{resumeTestSID: switching}
 	var dispatch resumeDispatch
 	if code := a.reopenSessionAsWithDispatch(t.Context(), resumeTestOwner, resumeTestSID, "permission_switch", "auto", &dispatch); code != "" {
 		t.Fatal(code)

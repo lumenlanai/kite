@@ -257,6 +257,20 @@ type initialStartOptions struct {
 	// 随 session.started 首登记写进快照，之后不再随账号默认或档位改变。
 	ModelOrigin string
 	ModelTier   string
+	// OwnerApproved：PermissionMode 是机主本人批准过的档，按机主权限校验（交接沿用）。
+	OwnerApproved bool
+}
+
+// startPermissionMode：机主批准过的原生默认是服务端推出的、只会收紧的字面量，可选档里没列也照带。
+func (o initialStartOptions) startPermissionMode(scope MachineScope, caps *wire.AgentCaps, agent string) (wire.PermissionMode, string) {
+	authority := authorityAgent
+	if o.OwnerApproved {
+		if o.PermissionMode == permissionModeDefault {
+			return permissionModeDefault, ""
+		}
+		authority = authorityOwnerWeb
+	}
+	return requestedPermissionMode(scope, caps, agent, o.PermissionMode, authority)
 }
 
 func (a *App) startUserToolSession(owner, machineID, agent, workspace, effort, model, prompt, key, auditExtra, promptClass string, initialOptions ...initialStartOptions) (string, string, error) {
@@ -349,7 +363,7 @@ func (a *App) startUserSessionClassed(owner, machineID, agent, workspace, effort
 	if len(initialOptions) > 0 {
 		options = initialOptions[0]
 	}
-	mode, modeCode := requestedPermissionMode(scope, a.reportedDispatchCaps(machineID, agent), agent, options.PermissionMode, authorityAgent)
+	mode, modeCode := options.startPermissionMode(scope, a.reportedDispatchCaps(machineID, agent), agent)
 	if modeCode != "" {
 		return "", modeCode, nil
 	}

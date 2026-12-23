@@ -2004,7 +2004,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 	case wire.TypeSessionKill:
 		var cmd wire.SessionKill
 		if f.Decode(&cmd) == nil {
-			if cmd.PreflightMode != "" {
+			if cmd.PreflightMode != "" || cmd.PermissionResolve {
 				go l.handleSessionKill(cmd)
 			} else {
 				l.handleSessionKill(cmd)
@@ -3845,7 +3845,7 @@ func (l *RelayLink) caps() []string {
 		// 密钥交付：本版会话启动帧里的 SecretEligible 是 daemon 按核对记录逐会话判出来的，
 		// relay 可以信它代替厂商白名单 + TUI。旧 daemon 不声明，relay 沿用旧规则。
 		wire.CapSecretEligible,
-		wire.CapSessionResumeModeV1, wire.CapSessionRunCancelV1,
+		wire.CapSessionResumeModeV1, wire.CapSessionResumeModeV2, wire.CapSessionRunCancelV1,
 	}
 	if l.cfg.Archive {
 		caps = append(caps, wire.CapConvStoreV1)
@@ -3920,7 +3920,7 @@ func (l *RelayLink) caps() []string {
 
 func (l *RelayLink) handleSessionKill(cmd wire.SessionKill) {
 	var err error
-	if cmd.PreflightMode != "" {
+	if cmd.PreflightMode != "" || cmd.PermissionResolve { // 按新建规则预检时空串是「默认」，一样要验
 		ctx, cancel := context.WithTimeout(l.ctx, permissionSwitchPreflightBudget)
 		err = l.sup.PreflightPermissionSwitch(ctx, cmd)
 		cancel()

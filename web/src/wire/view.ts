@@ -34,6 +34,7 @@ import type {
   ModelStopCode,
   UpdateWaitReason,
 } from './events'
+import type { SessionPermissionControl } from './permission'
 import type { SessionWatchlist } from './watchlist'
 
 /* ── 模型报错停下（relay 读回形态，与 get_session.modelStop、成员动态 session.stalled_by_model 的 detail 同一份；只放码不放文案） ── */
@@ -337,6 +338,8 @@ export interface Session {
   lastSwitch?: SwitchRequest // 最近一次已有结果的
   /** 正在换模式时才有（relay 热状态）；有了结论就不再带。 */
   permissionSwitch?: SessionPermissionSwitch
+  /** 对话中换权限的现状；缺省 = 服务端不支持。 */
+  permissionControl?: SessionPermissionControl
   /** 启动深度的确认进度（OpenCode）：requested 等确认 / confirmed 已读回实际档位 / rejected 这个模型没有这一档。OpenCode 的实际值取 runtimeOptions.effort（`effort` 只是启动时的请求值）。缺失 = 不显示，不猜。 */
   effortState?: 'requested' | 'confirmed' | 'rejected'
   /** 云鸢工具有没有接上这个会话：false = 没接上；缺失 = 还没读回，不显示。 */

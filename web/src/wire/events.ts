@@ -375,6 +375,7 @@ export interface SessionResume {
   workspacePolicy?: WorkspacePolicy
   requestId?: string
   permissionMode?: string
+  permissionResolve?: boolean // 按新建规则解析 permissionMode；只发给声明了 session.resume-mode.v2 的电脑端
   /** 接回时的会话用途；空 = 按普通会话接回。 */
   purpose?: string
 }
@@ -513,6 +514,8 @@ export interface RuntimeOptions {
   permission?: string
   /** 审批档的来由：machine 电脑设置里选的 / factory 默认的自动档 / agent_default 这个智能体没有自动档 / fallback 电脑设置的档在这台电脑上用不了。 */
   permissionSource?: 'machine' | 'factory' | 'agent_default' | 'fallback'
+  permissionLive?: string // 对话中读回的档键（含 custom）；不改写 permission
+  permissionTracked?: boolean // 读回值可不可信；缺省 = 这一帧没提到
   /** 只出现在 user_switch 帧上的一次性指令：新模型不能调深度，不要沿用旧深度；不进存档快照。 */
   clearEffort?: boolean
   /** ACP 会话自己最近一次回显的可选值：中途换模型 / 深度的取值只认它；PTY 会话没有。 */
@@ -2271,6 +2274,8 @@ export interface SessionKill {
   sessionId: string
   reason?: string
   preflightMode?: string
+  permissionResolve?: boolean // 停之前两档都按新建规则预检
+  fallbackMode?: string // 批准过的档
 }
 
 /** 一次换模式的进度或结论：先一帧 switching，再有且只有一帧 switched 或 failed（failed 带 code）。switchId 是这次切换的编号。 */
