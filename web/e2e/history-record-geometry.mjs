@@ -1,5 +1,6 @@
 // 已结束行动「对话」页的几何门：成员浮层打开 / 收起前后，胶囊行与对话区的位置、尺寸一个像素都不变（提示一律不占位）。
 // 另含 F-MCP-J10：成员页头的工具胶囊与「没生效」浮层出现前后，页头、元信息行、对话流与输入框不动（?mockTools=…）。
+// 另含等待图标：同一页里依次收到五种等待清单，成员行与页头的高度、名字起点不变，角标不越过名字、圆底与行底同色（普通 / 悬停 / 选中，深浅色，1440 与 390 宽）。
 // 页面是 dev server 的 mock 数据：演示行动 t_hw 有 17 个对话（主持 1 + 成员 16，含已收起的），多于 8 个，走成员浮层。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/history-record-geometry.mjs
@@ -212,11 +213,11 @@ try {
       await tab.close()
     }
   }
-  // 托管观察：成员行状态胶囊、页头「等待中 n」胶囊、点开的浮层、停止 / 取消的结果提示出现和消失前后，
+  // 托管观察：成员行行尾不写在等什么；页头「等待中 n」胶囊、点开的浮层、停止 / 取消的结果提示出现和消失前后，
   // 行高、页头高度、元信息行、对话流首条与输入框的位置都不变（提示一律不占位）。many 有 7 项，浮层每页 5 行。
-  const watchScenes = { watching: ['等观察结果', '等待中 1'], paused: ['等它决定', '等待中 1'], handoff: ['观察已结束，待它接手', null], timer: [/^定时 \d\d:\d\d$/, '等待中 1'], many: ['等观察结果', '等待中 7'] }
+  const watchScenes = { watching: '等待中 1', paused: '等待中 1', handoff: null, timer: '等待中 1', many: '等待中 7' }
   for (const width of [1440, 820]) {
-    for (const [scene, [rowChip, headChip]] of Object.entries(watchScenes)) {
+    for (const [scene, headChip] of Object.entries(watchScenes)) {
       at(`托管观察 ${scene} @${width}`)
       const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN' })
       const answers = [200, 503]
@@ -231,8 +232,7 @@ try {
       })
       const chipText = (sel) => tab.evaluate((q) => document.querySelector(q)?.textContent?.trim() ?? null, sel)
       const rc = await chipText('[data-session-row="s_tools"] .tt-chip')
-      // 窄屏侧栏会收起：只在能看到成员行的宽度上量它的胶囊。
-      if (width >= 1000 || rc !== null) check(rowChip instanceof RegExp ? rowChip.test(rc ?? '') : rc === rowChip, `${scene}@${width}：成员行状态胶囊应是「${rowChip}」，实际「${rc}」`)
+      check(rc === null, `${scene}@${width}：成员行行尾应是空的，实际「${rc}」`)
       const hc = await chipText('[data-testid="watch-holds-chip"]')
       check(hc === headChip, `${scene}@${width}：页头胶囊应是「${headChip}」，实际「${hc}」`)
       const same2 = (x, y, what) => check(JSON.stringify(x) === JSON.stringify(y), `${scene}@${width}：${what}前后位置或高度变了 ${JSON.stringify(x)} → ${JSON.stringify(y)}`)
@@ -258,6 +258,126 @@ try {
       await tab.screenshot({ path: path.join(out, `watch-${scene}-${width}.png`) })
       await tab.close()
     }
+  }
+  // 等待图标：同一页里由网页连接的帧入口依次收到「休息 → 等观察 → 停住 → 结果已到 → 明天的定时」，
+  // 侧栏成员行与页头的高度、名字起点与宽度都不变；角标不越过名字起点、不出行底，圆底与行底同色；减少动态效果时行里没有动画。
+  const day = 86_400_000
+  const held = { id: 'w_gate', label: '构建', state: 'running', deadlineAt: Date.now() + 1_800_000 }
+  const holdStates = {
+    rest: {}, watching: { watches: [held] }, paused: { watches: [{ ...held, state: 'paused', paused: true }] },
+    handoff: { pendingWakes: 1 }, timer: { timers: [{ id: 'tm_gate', note: '回来看看', nextAt: Date.now() + day, maxWakes: 3, fired: 1 }] },
+  }
+  for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']]) {
+    const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN', colorScheme: theme, deviceScaleFactor: 2 })
+    tab.setDefaultTimeout(30_000)
+    at(`等待图标 @${width} ${theme}`)
+    await tab.goto(`${base}/actions?mock=1&mockUiMode=easy&mockWatch=watching&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
+    const toggle = tab.getByTestId('ac-conversation-list-toggle')
+    const row = tab.locator('[data-session-row="s_tools"]')
+    const openList = async () => {
+      if (width < 760 && (await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
+      await row.scrollIntoViewIfNeeded()
+      await tab.waitForTimeout(250)
+    }
+    await tab.waitForSelector('[data-testid="companion-head-meta"]')
+    await openList()
+    // 对话结尾行按阶段帧判断这一轮答完没有，演示数据只给了会话快照：补一帧。
+    await tab.evaluate(async () => {
+      const { kite } = await import('/src/api/ws.ts')
+      kite.dispatch(JSON.stringify({ type: 'session.phase', payload: { sessionId: 's_tools', runId: 'run_gate', phase: 'ready', waiting: false, at: Date.now() } }))
+    })
+    let rev = 1
+    for (const kind of ['selected', 'plain', 'hover']) {
+      if (kind === 'plain') { await tab.locator('[data-session-row="s_lead"]').click(); await openList(); await tab.mouse.move(width - 5, 855) }
+      if (kind === 'hover') await row.hover()
+      let first = null
+      for (const [state, extra] of Object.entries(holdStates)) {
+        const got = await tab.evaluate(async (payload) => {
+          const { kite } = await import('/src/api/ws.ts')
+          kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload }))
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+          const el = document.querySelector('[data-session-row="s_tools"]')
+          const r = el.getBoundingClientRect()
+          const rel = (e) => { const b = e.getBoundingClientRect(); return { l: +(b.left - r.left).toFixed(2), t: +(b.top - r.top).toFixed(2), h: +b.height.toFixed(2) } }
+          const badge = el.querySelector('.al')
+          let under = el
+          while (under && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(getComputedStyle(under).backgroundColor)) under = under.parentElement
+          const head = document.querySelector('[data-testid="companion-head"]')
+          const headName = document.querySelector('[data-testid="companion-head-title"]')
+          const next = el.querySelector('[data-testid="agent-mark"]').nextElementSibling
+          const tail = [...document.querySelectorAll('[data-testid="chat-turn-end"]')].at(-1)
+          return {
+            still: { row: +r.height.toFixed(2), next: rel(next).l, name: { l: rel(el.querySelector('.tt-row-name')).l, t: rel(el.querySelector('.tt-row-name')).t, h: rel(el.querySelector('.tt-row-name')).h, w: +el.querySelector('.tt-row-name').getBoundingClientRect().width.toFixed(2) }, head: head.getBoundingClientRect().height, headName: headName.getBoundingClientRect().left },
+            tail: tail && { mark: tail.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? 'rest', h: tail.getBoundingClientRect().height, text: tail.textContent.trim() },
+            headMark: head.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? 'rest',
+            mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? '', selected: el.classList.contains('sel'), hovered: el.matches(':hover'),
+            badge: badge && { right: badge.getBoundingClientRect().right - r.left, bottom: badge.getBoundingClientRect().bottom - r.top, bg: getComputedStyle(badge).backgroundColor, under: getComputedStyle(under).backgroundColor },
+          }
+        }, { sessionId: 's_tools', rev: ++rev, watches: [], timers: [], pendingWakes: 0, ...extra })
+        const where = `等待图标 ${state} ${kind} @${width} ${theme}`
+        check(got.mark === state, `${where}：图标是「${got.mark}」`)
+        check(got.selected === (kind === 'selected') && (kind !== 'hover' || got.hovered), `${where}：没测到要测的那种行 ${JSON.stringify(got)}`)
+        if (kind === 'selected') {
+          check(got.headMark === state && got.tail?.mark === state, `${where}：页头或对话结尾行的图标不对 ${JSON.stringify(got)}`)
+          // 窄屏上结尾那句话本来就会折行，只在桌面宽度上量它的高度。
+          if (width >= 1000) got.still.tail = got.tail?.h
+        }
+        first ??= got.still
+        check(JSON.stringify(got.still) === JSON.stringify(first), `${where}：行高、名字或页头变了 ${JSON.stringify(first)} → ${JSON.stringify(got.still)}`)
+        if (got.badge) check(got.badge.right <= got.still.next && got.badge.bottom <= got.still.row + 0.05 && got.badge.bg === got.badge.under, `${where}：角标越过名字或行底，或圆底与行底不同色 ${JSON.stringify(got)}`)
+        if (state === 'handoff') await tab.waitForTimeout(500) // 弹完再截
+        await tab.screenshot({ path: path.join(out, `hold-${state}-${kind}-${width}-${theme}.png`) })
+      }
+    }
+    await tab.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme })
+    for (const state of ['rest', 'watching', 'timer']) {
+      const moving = await tab.evaluate(async (payload) => {
+        const { kite } = await import('/src/api/ws.ts')
+        kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload }))
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        const el = document.querySelector('[data-session-row="s_tools"]')
+        return { mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold, n: el.getAnimations({ subtree: true }).length }
+      }, { sessionId: 's_tools', rev: ++rev, watches: [], timers: [], pendingWakes: 0, ...holdStates[state] })
+      check(moving.mark === state && moving.n === 0, `等待图标 @${width} ${theme}：减少动态效果时 ${state} 行里还有动画 ${JSON.stringify(moving)}`)
+    }
+    await tab.close()
+  }
+  // 先有定时再打开页面，两个时区各开一页（此刻固定为 12 月 23 日 12:00 UTC）：第一次画出来就是小闹钟，不先闪过月亮；
+  // 随后收到同一个绝对时刻（12 月 24 日 06:30 UTC）的定时：洛杉矶是今天 22:30，上海是明天 14:30，各写各的当地时间，不在今天的带日期。
+  for (const [timezoneId, opened, when] of [['America/Los_Angeles', '04:21', '22:30'], ['Asia/Shanghai', '20:21', '12/24 14:30']]) {
+    at(`定时 ${timezoneId}`)
+    const tab = await browser.newPage({ viewport: { width: 1440, height: 860 }, locale: 'zh-CN', timezoneId })
+    tab.setDefaultTimeout(30_000)
+    await tab.clock.setFixedTime(new Date('2026-12-23T12:00:00Z'))
+    await tab.addInitScript(() => {
+      window.rowFrames = new Set()
+      const step = () => {
+        const el = document.querySelector('[data-session-row="s_tools"]')
+        if (el) window.rowFrames.add(JSON.stringify([el.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? '', el.offsetHeight, el.querySelector('.tt-row-name').offsetLeft]))
+        requestAnimationFrame(step)
+      }
+      requestAnimationFrame(step)
+    })
+    await tab.goto(`${base}/actions?mock=1&mockUiMode=easy&mockWatch=timer&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
+    await tab.waitForSelector('[data-testid="chat-turn-end"]')
+    await tab.waitForTimeout(500)
+    const read = () => tab.evaluate(() => {
+      const mark = (e) => e?.querySelector('[data-testid="hold-mark"]')?.dataset.hold
+      const row = document.querySelector('[data-session-row="s_tools"]'), head = document.querySelector('[data-testid="companion-head-status"]'), tail = [...document.querySelectorAll('[data-testid="chat-turn-end"]')].at(-1)
+      return { frames: [...window.rowFrames], row: [mark(row), row.title], head: [mark(head), head.title], tail: [mark(tail), tail.textContent] }
+    })
+    const first = await read()
+    check(first.frames.length === 1 && first.frames[0].startsWith('["timer",'), `${timezoneId}：打开页面时成员行先后画成了几种样子 ${JSON.stringify(first.frames)}`)
+    const shows = (got, parts) => { for (const [k, text] of Object.entries(parts)) check(got[k][0] === 'timer' && got[k][1].includes(text), `${timezoneId}：${k} 应是小闹钟并写「${text}」，实际 ${JSON.stringify(got[k])}`) }
+    shows(first, { row: ` · 下次 ${opened} · `, head: ` · 定时 ${opened}` })
+    await tab.evaluate(async () => {
+      const { kite } = await import('/src/api/ws.ts')
+      kite.dispatch(JSON.stringify({ type: 'session.phase', payload: { sessionId: 's_tools', runId: 'run_gate', phase: 'ready', waiting: false, at: Date.now() } }))
+      kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload: { sessionId: 's_tools', rev: 2, watches: [], timers: [{ id: 'tm_gate', note: '回来看看', nextAt: Date.UTC(2026, 11, 24, 6, 30), maxWakes: 3, fired: 1 }], pendingWakes: 0 } }))
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    })
+    shows(await read(), { row: ` · 下次 ${when} · `, head: ` · 定时 ${when}`, tail: `，${when} 定时回来` })
+    await tab.close()
   }
 } catch (e) {
   failures.push(`门没跑完（停在「${stage}」）：${e instanceof Error ? e.message : String(e)}`)

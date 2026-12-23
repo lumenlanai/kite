@@ -1013,6 +1013,14 @@ export const useConvStore = defineStore('conv', () => {
       // 缓存不在尾部：尾部的一窗并不进来，只记下尾部有变化。
       tailStale.add(key)
       return
+    } else if (!snap.tail && e.stored) {
+      // 走库的对话：电脑主动推的整窗只含它续读之后的条目，落地会冲掉已显示的历史。只当作状态变了，重取尾巴；
+      // 此前尾巴重试用完停在失败的，从头计次再要一次。
+      const def = deferredPages.get(key)
+      if (def?.kind === 'tail' && def.tries >= REQUEST_RETRIES) deferredPages.delete(key)
+      requestTail(key)
+      refreshSync(key)
+      return
     }
     const kind: ReqKind = snap.requestId && f ? f.kind : 'latest'
     try {
