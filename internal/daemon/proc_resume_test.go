@@ -478,6 +478,23 @@ func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
 
 // 换权限的续接与停前预检走新建对话的同一套权限解析：默认档按出厂顺序选，只在 ACP 表里的档能过预检，
 // 退回默认算没换成。
+func resumeTestRunning(l *RelayLink) bool {
+	l.sup.mu.Lock()
+	defer l.sup.mu.Unlock()
+	return l.sup.sessions[resumeDaemonSID] != nil
+}
+
+// killForSwitch 从停止帧进：换档目标 target，回滚档是默认。
+func killForSwitch(t *testing.T, l *RelayLink, runID string, target wire.PermissionMode) (result wire.SessionKillResult) {
+	t.Helper()
+	dispatchResumeTestFrame(t, l, wire.TypeSessionKill, wire.SessionKill{SessionID: resumeDaemonSID, RunID: runID, RequestID: "kill-" + runID,
+		Reason: "permission_switch", PreflightMode: target, PermissionResolve: true})
+	if err := receiveResumeDaemonFrame(t, l, wire.TypeSessionKillResult).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
 func TestResumeResolvesPermissionLikeStart(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX shell")
@@ -497,6 +514,9 @@ func TestResumeResolvesPermissionLikeStart(t *testing.T) {
 			seedTerminalResumeFixture(t, l, resumeDaemonSID)
 			rec, _ := l.sup.state.get(resumeDaemonSID)
 			rec.PermissionMode = "manual"
+			if tc.name == "rollback_to_fallback_default" {
+				rec.PermissionMode = "default"
+			}
 			if err := l.sup.state.upsertChecked(rec); err != nil {
 				t.Fatal(err)
 			}
@@ -513,16 +533,18 @@ func TestResumeResolvesPermissionLikeStart(t *testing.T) {
 			want, source := "auto", wire.RuntimePermissionFactory
 			if tc.name == "rollback_to_fallback_default" {
 				want, source = "default", wire.RuntimePermissionFallback
-				preflight := func(target wire.PermissionMode, original string) error {
-					return l.sup.preflightSwitchModes(t.Context(), wire.SessionKill{SessionID: resumeDaemonSID, PermissionResolve: true, PreflightMode: target}, nil,
-						sessionMeta{vendor: "claude-code", workspace: l.cfg.Workspace, permissionSource: original})
+				if l.sup.preflightSwitchModes(t.Context(), wire.SessionKill{SessionID: resumeDaemonSID, PermissionResolve: true, PreflightMode: "default"}, nil,
+					sessionMeta{vendor: "claude-code", workspace: l.cfg.Workspace, permissionMode: "manual"}) == nil {
+					t.Fatal("原对话不在默认下跑着，回滚档退回默认仍放行了")
 				}
-				if preflight("", source) == nil || preflight("default", wire.RuntimePermissionFactory) == nil {
-					t.Fatal("目标档退回默认、或原对话不是退回默认跑着，仍放行了")
+				// 普通续接一次（不带来由），再停下换档。
+				dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{SessionID: resumeDaemonSID, RunID: "O"})
+				admitResumeForDaemon(t, l, "O", true)
+				<-spawned
+				if got := killForSwitch(t, l, "O", "default"); got.Status != wire.SessionKillAccepted {
+					t.Fatalf("回滚到原样被拒：%+v", got)
 				}
-				if err := preflight("default", source); err != nil {
-					t.Fatalf("回滚到原样被拒：%v", err)
-				}
+				eventuallyWithin(t, 5*time.Second, "原进程退出", func() bool { return !resumeTestRunning(l) })
 			}
 			dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{SessionID: resumeDaemonSID, RunID: "N", PermissionResolve: true})
 			if !tc.applied {
@@ -546,6 +568,12 @@ func TestResumeResolvesPermissionLikeStart(t *testing.T) {
 				}
 			case <-time.After(2 * time.Second):
 				t.Fatal("没有起续接进程")
+			}
+			// 空串目标退回默认：停前就拒，上次留下的放行记录不算数，原进程不停。
+			if tc.name == "rollback_to_fallback_default" {
+				if got := killForSwitch(t, l, "N", ""); got.Code != "permission_mode_unavailable" || !resumeTestRunning(l) {
+					t.Fatalf("空串目标 = %+v", got)
+				}
 			}
 		})
 	}

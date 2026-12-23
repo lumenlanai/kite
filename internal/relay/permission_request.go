@@ -44,6 +44,8 @@ type permissionRequest struct {
 	Actor     string `json:"actor,omitempty"`
 	BaseRunID string `json:"baseRunId,omitempty"`
 	Stage     string `json:"stage,omitempty"` // target / original
+	// FromNative：批准过的档是明确选的原生默认（见 approvedNativeDefault）。回滚时下发字面量 default。
+	FromNative bool `json:"fromNative,omitempty"`
 }
 
 // SetPermissionRecord 写换权限记录；同一把会话写锁内带上换模型的槽。
@@ -87,9 +89,20 @@ func approvedPermission(s Session) wire.PermissionMode {
 	return mode
 }
 
+// approvedNativeDefault：批准过的 default 是明确选的原生默认（实际逐条确认），不是「没指定」。
+// 两者对外都写 default；回滚到前者要下发字面量 default，不能换成电脑设置或空串。
+func approvedNativeDefault(s Session) bool {
+	if s.PermissionRecord != nil && s.PermissionRecord.Approved != "" {
+		return false
+	}
+	o := s.RuntimeOptions
+	return o != nil && o.Permission == string(permissionModeDefault) && o.PermissionSource == wire.RuntimePermissionMachine
+}
+
 // permissionUnchanged：目标就是批准过的档，并且读回值证实进程还在启动时那一档。
 func permissionUnchanged(s Session, target wire.PermissionMode) bool {
-	if target != approvedPermission(s) {
+	// 目标 default 表示「没指定」，与明确选的原生默认不是同一档。
+	if target != approvedPermission(s) || target == permissionModeDefault && approvedNativeDefault(s) {
 		return false
 	}
 	if r := s.PermissionRecord; r != nil && r.Last != nil && r.Last.State == wire.PermissionRequestUnconfirmed {
@@ -287,13 +300,13 @@ func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, si
 	}
 	// 「答完再换」遇到还在回答、还有后台任务时先排着。
 	start := in.When == wire.PermissionWhenNow || len(needs) == 0
-	next := &permissionRequest{Actor: identity.Actor, SessionPermissionRequest: wire.SessionPermissionRequest{
+	next := &permissionRequest{Actor: identity.Actor, FromNative: approvedNativeDefault(s), SessionPermissionRequest: wire.SessionPermissionRequest{
 		RequestID: "pr_" + strings.TrimPrefix(newSwitchRequestID(), "sw_"), Mode: in.Mode, From: approvedPermission(s),
 		When: in.When, State: wire.PermissionRequestQueued, At: a.sessions.now().UTC(),
 	}}
 	merged := pending != nil
 	if merged {
-		next.RequestID, next.From = pending.RequestID, pending.From
+		next.RequestID, next.From, next.FromNative = pending.RequestID, pending.From, pending.FromNative
 	}
 	step := permissionStepQueued
 	if start {

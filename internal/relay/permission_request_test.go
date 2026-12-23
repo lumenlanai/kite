@@ -238,6 +238,18 @@ func TestPermissionSwitchGuards(t *testing.T) {
 		}
 	}
 
+	// 明确选的原生默认和「没指定」不是一档：提请默认照样受理，请求里记下原来是哪一种。
+	a, _, _ = newPermissionRequestFixture(t)
+	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: "s-native", MachineID: permTestMachine, StartedBy: permTestOwner, Agent: "claude", Vendor: "claude-code",
+		Workspace: "~/work", TUI: true, PermissionMode: "default", RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: a.sessions.now(), PermissionSource: wire.RuntimePermissionMachine}})
+	if _, err := a.sessions.SetRuntimeOptions("s-native", wire.RuntimeOptions{Source: "user_switch", At: a.sessions.now(), PermissionLive: "default", PermissionTracked: &tracked}); err != nil {
+		t.Fatal(err)
+	}
+	code, native := request("s-native", "default", "after_turn")
+	if session, _ := a.sessions.Get("s-native"); code != http.StatusOK || native.Request.From != "default" || !session.PermissionRecord.Pending.FromNative {
+		t.Fatalf("native default → %d %+v", code, native)
+	}
+
 	// 密钥卡正在换时，换权限进不来。
 	a, _, _ = newPermissionRequestFixture(t)
 	fakeSwitchDeadlines(a)
