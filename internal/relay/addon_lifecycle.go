@@ -122,7 +122,9 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 		return wire.PluginInstallPreview{}, err
 	}
 	a.cacheAddonIcon(ctx, candidate)
-	return candidate.preview(input), nil
+	out := candidate.preview(input)
+	a.describePreviewConnect(ctx, actor, input, candidate, &out.Permissions)
+	return out, nil
 }
 
 func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPreview {

@@ -131,7 +131,7 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 			return addonAttempt{err: a.addonRemoteFailure(ctx, sent, d.definition.Risk, err)}
 		}
 	} else {
-		content, out.refused, out.err = a.invokeLocalAddon(ctx, d, credential)
+		content, out.refused, out.err = a.invokeLocalAddon(ctx, d, credential, binding)
 		if out.err != nil {
 			return out
 		}
@@ -144,7 +144,7 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 
 // invokeLocalAddon sends a call to the plugin's computer or the cloud runner.
 // rejected reports that a request the host sent for it was answered 401.
-func (a *App) invokeLocalAddon(ctx context.Context, d addonDispatch, credential mcpCredential) (json.RawMessage, bool, error) {
+func (a *App) invokeLocalAddon(ctx context.Context, d addonDispatch, credential mcpCredential, binding mcpBinding) (json.RawMessage, bool, error) {
 	install := d.install
 	if install.RunKind != "machine" && install.RunKind != "cloud" {
 		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
@@ -194,16 +194,21 @@ func (a *App) invokeLocalAddon(ctx context.Context, d addonDispatch, credential 
 	}
 	if install.RunKind == "machine" {
 		invoke.Fetch = grant
-		return a.addonInvokeDaemon(localCtx, install, d.definition.Risk, invoke, secrets, token)
+		return a.addonInvokeDaemon(localCtx, install, binding, d.definition.Risk, invoke, secrets, token)
 	}
 	var fetch *addonRunnerFetch
+	start := time.Now()
 	if grant != nil {
 		value, err := json.Marshal(string(token))
 		if err != nil {
+			a.observeCredential(credentialPhaseSeal, binding, start, err)
 			return nil, false, err
 		}
 		defer clear(value)
 		fetch = &addonRunnerFetch{Hosts: grant.Hosts, Header: grant.Header, Prefix: grant.Prefix, Value: value}
+	}
+	if len(secrets) > 0 || fetch != nil {
+		a.observeCredential(credentialPhaseSeal, binding, start, nil)
 	}
 	key := addonPendingKey{id: invoke.ReqID}
 	a.addonInvokes.add(key, install.ID, install.Version, invoke.PackageSha256)

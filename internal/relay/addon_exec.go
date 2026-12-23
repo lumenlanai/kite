@@ -186,7 +186,7 @@ func addonCallInterrupted(risk string) error {
 
 // addonInvokeDaemon sends a call to the plugin's computer. With invoke.Fetch
 // set, token is sealed into it for the computer to use.
-func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, risk string, invoke wire.AddonInvoke,
+func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, binding mcpBinding, risk string, invoke wire.AddonInvoke,
 	credentials, token []byte) (json.RawMessage, bool, error) {
 	conn, online := a.hub.DaemonConn(install.RunMachineID.String)
 	if !online || conn.addonHost == nil {
@@ -211,19 +211,21 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, risk 
 			Suite: secrethpke.SuiteID, Enc: base64.StdEncoding.EncodeToString(enc), Ct: base64.StdEncoding.EncodeToString(ct),
 		}, nil
 	}
-	if len(credentials) > 0 {
-		sealed, err := seal(addonCredentialInfo, credentials)
-		if err != nil {
-			return nil, false, err
+	if len(credentials) > 0 || invoke.Fetch != nil {
+		start := time.Now()
+		var sealErr error
+		if len(credentials) > 0 {
+			var sealed wire.AddonSealedCredentials
+			sealed, sealErr = seal(addonCredentialInfo, credentials)
+			invoke.SealedCredentials = &sealed
 		}
-		invoke.SealedCredentials = &sealed
-	}
-	if invoke.Fetch != nil {
-		sealed, err := seal(wire.AddonFetchSealInfo, token)
-		if err != nil {
-			return nil, false, err
+		if invoke.Fetch != nil && sealErr == nil {
+			invoke.Fetch.Sealed, sealErr = seal(wire.AddonFetchSealInfo, token)
 		}
-		invoke.Fetch.Sealed = sealed
+		a.observeCredential(credentialPhaseSeal, binding, start, sealErr)
+		if sealErr != nil {
+			return nil, false, sealErr
+		}
 	}
 	key := addonPendingKey{conn: conn, id: invoke.ReqID}
 	reply := a.addonInvokes.add(key, install.ID, install.Version, invoke.PackageSha256)

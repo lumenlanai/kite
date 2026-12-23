@@ -179,8 +179,18 @@ func newHostFetchRig(t *testing.T, app *App, router *gin.Engine, daemon *wsConn,
 		input.Name = name
 	}
 	input.URL = origin
+	// Registering an app has no route yet.
+	register := func(audience string) {
+		_, err := app.addons.db.Exec(`INSERT INTO oauth_client_apps (id,audience,issuer,client_id,token_endpoint,revocation_endpoint,
+			generation,updated_by,created_at_ms,updated_at_ms) VALUES (?,?,'https://auth.example','app-client','https://auth.example/token',
+			'https://auth.example/revoke',1,'user-alice',1,1)`, "ca_"+audience, audience)
+		mcpCheck.NoError(t, err)
+	}
+	register(officialAudience)
 	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
 	mcpCheck.NoError(t, err)
+	// Only an official plugin finds the shared app, however alike the manifests.
+	mcpCheck.True(t, preview.Permissions.ConnectSite != nil && preview.Permissions.Connect[0].App.Ready == (place == "cloud"), preview)
 	installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
 		PreviewHash: preview.PreviewHash, IdempotencyKey: name, RunOn: input.RunOn})
 	mcpCheck.NoError(t, err)
@@ -194,15 +204,9 @@ func newHostFetchRig(t *testing.T, app *App, router *gin.Engine, daemon *wsConn,
 	if place != "remote" {
 		awaitAddonActive(t, app, r.plugin.InstallID)
 	}
-	// Registering an app has no route yet. An official plugin shares one.
-	audience := r.plugin.InstallID
-	if place == "cloud" {
-		audience = officialAudience
+	if place != "cloud" {
+		register(r.plugin.InstallID)
 	}
-	_, err = app.addons.db.Exec(`INSERT INTO oauth_client_apps (id,audience,issuer,client_id,token_endpoint,revocation_endpoint,
-		generation,updated_by,created_at_ms,updated_at_ms) VALUES (?,?,'https://auth.example','app-client','https://auth.example/token',
-		'https://auth.example/revoke',1,'user-alice',1,1)`, "ca_"+name, audience)
-	mcpCheck.NoError(t, err)
 	provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600, tools: []string{"look", "send", "wipe", "plan"},
 		serve: func(tool, token string) (*http.Response, error) {
 			result := r.answer(tool, token)
@@ -334,6 +338,12 @@ func (r *hostFetchRig) refusedTokens() {
 		mcpCheck.Len(t, r.tokens(), 1)
 		mcpCheck.Equal(t, "succeeded", record.Status, "the write itself was answered")
 	}
+	// A mistyped app secret is not the member's to fix: the connection stays.
+	r.signIn.provider.with(func() { r.signIn.provider.refuseCode = "invalid_client" })
+	r.reset(1, false)
+	reply, record := r.run("look")
+	mcpCheck.NotContains(t, reply+record.Code, "mcp_binding_expired")
+	mcpCheck.Equal(t, "connected", r.signIn.connection(0).Status)
 }
 
 // outdated is J6: a place that cannot send requests is given nothing, and no
@@ -403,12 +413,7 @@ func testUpgradeRecipients(t *testing.T) {
 		mcpCheck.NoError(t, err)
 	})
 	upstream := &vaultUpstream{}
-	request := func(who, method, path string, body any) string {
-		t.Helper()
-		reply := relaytestHTTP(router, who).Request(method, path, body)
-		mcpCheck.Equal(t, http.StatusOK, reply.Code, path, reply.Body.String())
-		return reply.Body.String()
-	}
+	web := &signInCase{t: t, router: router}
 	// serve publishes a version of a team plugin whose key is sent to host.
 	serve := func(name, version, host, help string) string {
 		extra := strings.Replace(vaultPluginExtra(host), `"delivery"`, `"help":{"en":"`+help+`"},"delivery"`, 1)
@@ -422,13 +427,13 @@ func testUpgradeRecipients(t *testing.T) {
 	connect := func(who string, plugin wire.PluginView, key string) {
 		t.Helper()
 		saved++ // a name may not contain the key
-		request(who, http.MethodPost, "/v1/plugins/"+plugin.InstallID+"/connection/secret",
-			gin.H{"methodId": "token", "name": plugin.Name + strconv.Itoa(saved), "fields": gin.H{"token": key}})
+		web.do(who, http.MethodPost, "/v1/plugins/"+plugin.InstallID+"/connection/secret",
+			gin.H{"methodId": "token", "name": plugin.Name + strconv.Itoa(saved), "fields": gin.H{"token": key}}, http.StatusOK)
 	}
 	connection := func(who string, plugin wire.PluginView) string {
 		t.Helper()
 		var view wire.PluginView
-		mcpCheck.NoError(t, json.Unmarshal([]byte(request(who, http.MethodGet, "/v1/plugins/"+plugin.InstallID, nil)), &view))
+		mcpCheck.NoError(t, json.Unmarshal([]byte(web.do(who, http.MethodGet, "/v1/plugins/"+plugin.InstallID, nil, http.StatusOK)), &view))
 		return view.Connection.Status
 	}
 	call := func(who string, plugin wire.PluginView) string {
