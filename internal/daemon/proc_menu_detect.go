@@ -174,6 +174,24 @@ func detectClaudeMenuFull(tail []byte) (detectedMenu, bool) {
 // claudeAutoModeOptionRE 认「同意并切到自动档」那一项（命令框与方案确认框的两种写法）。
 var claudeAutoModeOptionRE = regexp.MustCompile(`(?i)^yes\b.*\b(switch to|use|enable) auto mode\b`)
 
+// offeredMenuOptions 是终端菜单帧里可点的项与高亮位：只收本人点选的框或项不带，高亮正好停在那一项上记 -1。
+func offeredMenuOptions(m detectedMenu) ([]wire.TermMenuOption, int) {
+	offered, highlight := []wire.TermMenuOption{}, m.highlightIndex
+	for _, o := range m.options {
+		if m.userOnly || o.userOnly {
+			if o.index == highlight {
+				highlight = -1
+			}
+			continue
+		}
+		offered = append(offered, wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked})
+	}
+	if m.userOnly {
+		highlight = -1
+	}
+	return offered, highlight
+}
+
 // markUserOnlyOptions：智能体换权限只能申请、本人同意才换，这一项不能由它代选。
 func markUserOnlyOptions(m detectedMenu) {
 	for i := range m.options {

@@ -1690,7 +1690,6 @@ func (s *ptySession) emitMenu(m detectedMenu, ok bool) {
 		ev.MenuID = menuSig(m)
 		ev.Style = m.style
 		ev.Prompt = m.prompt
-		ev.HighlightIndex = m.highlightIndex
 		ev.Multi = m.multi
 		// 工具确认框：和对话卡同一份核对结果，让读菜单的智能体也看得到是哪个工具、什么参数。
 		if signal := s.convSignal.Load(); signal != nil && signal.tool != nil {
@@ -1698,15 +1697,7 @@ func (s *ptySession) emitMenu(m detectedMenu, ok bool) {
 				ev.Prompt = truncateACPRunes(signal.tool.Name+"\n"+verified.prompt, 499) // 参数已遮盖
 			}
 		}
-		for _, o := range m.options {
-			if m.userOnly || o.userOnly { // 看得到在等什么，这一项不能从这里点
-				if o.index == m.highlightIndex {
-					ev.HighlightIndex = -1
-				}
-				continue
-			}
-			ev.Options = append(ev.Options, wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked})
-		}
+		ev.Options, ev.HighlightIndex = offeredMenuOptions(m)
 	}
 	if f, err := wire.NewFrame(wire.TypeTermMenu, ev); err == nil {
 		s.sup.emit(f)
@@ -1752,16 +1743,13 @@ func (s *ptySession) selectPlain(menuID string, optIndex int) error {
 		s.emitMenu(detectedMenu{}, false)
 		return &menuSelectError{code: wire.MenuReasonChanged, msg: "菜单已变更，点选作废"}
 	}
-	if !conversation && m.userOnly {
+	if !conversation && (m.userOnly || optIndex >= 0 && optIndex < len(m.options) && m.options[optIndex].userOnly) {
 		return &menuSelectError{code: wire.MenuReasonUnsupported, msg: "user confirmation required"}
 	}
 	if optIndex < 0 || optIndex >= len(m.options) {
 		return &menuSelectError{code: wire.MenuReasonOutOfRange, msg: "点选越界"}
 	}
 	opt := m.options[optIndex]
-	if !conversation && opt.userOnly {
-		return &menuSelectError{code: wire.MenuReasonUnsupported, msg: "user confirmation required"}
-	}
 	var seq []byte
 	if opt.key != "" { // 编号菜单：数字 + 回车（最稳，design-spec c）
 		seq = append([]byte(opt.key), '\r')

@@ -64,6 +64,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		emu := drainedEmu(t, 162, 37)
 		r.ps = &ptySession{sessionID: sid, sup: sup, emu: emu, be: approvalKeys{written: r.keys}}
 		r.ps.configureConv(vendor)
+		r.ps.tty = ttySpecFor(vendor) // 终端菜单的代答路径要有这家的菜单识别，缺了每次都按「不支持」拒
 		sup.sessions[sid], sup.sessMeta[sid] = r.ps, sessionMeta{vendor: vendor}
 		if err := sup.bindArbiterRun(sid, vendor, "run-tool-approval", ""); err != nil {
 			t.Fatal(err)
