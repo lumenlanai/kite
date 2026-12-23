@@ -310,6 +310,7 @@ func (a *App) convergeEndedSession(sess Session, message string) error {
 			go a.permissionSessionEnded(sess.ID)
 		}
 		a.reconcileTaskOfSession(sess)
+		go a.withdrawPermissionAsks(sess.ID, "")
 	}
 	hasDone, err := a.sessions.HasSessionDoneInCurrentLifecycle(sess.ID)
 	if err != nil {

@@ -221,6 +221,7 @@ type permissionInput struct {
 	Mode        wire.PermissionMode `json:"mode"`
 	When        string              `json:"when"`
 	Acknowledge []string            `json:"acknowledge"`
+	requestID   string              // 申请卡指定的请求编号；空 = 现发
 }
 
 // permissionRejection 是什么都没记下的拒绝。
@@ -270,6 +271,34 @@ func (a *App) requestPermissionSwitch(ctx context.Context, identity Identity, si
 	return request, merged, nil
 }
 
+// checkPermissionTarget 判目标档此刻能不能提。
+func (a *App) checkPermissionTarget(s Session, mode wire.PermissionMode, when string) error {
+	if when != wire.PermissionWhenAfterTurn && when != wire.PermissionWhenNow || mode == "" {
+		return rejectPermission("permission_mode_invalid")
+	}
+	if mode != permissionModeDefault {
+		caps := a.reportedDispatchCaps(s.MachineID, s.Agent)
+		if _, code := requestedPermissionMode(MachineScope{}, caps, s.Agent, mode, authorityOwnerWeb); code != "" {
+			return rejectPermission(code)
+		}
+	}
+	if s.EndedAt != nil {
+		return rejectPermission(errSwitchSessionEnded)
+	}
+	conn, online := a.hub.DaemonConn(s.MachineID)
+	switch {
+	case !s.Running || !online:
+		return rejectPermission("machine_offline")
+	case !a.permissionSwitchable(s):
+		return rejectPermission("resume_unsupported")
+	case !conn.sessionResumeModeV2Cap:
+		return rejectPermission("machine_outdated")
+	case permissionUnchanged(s, mode):
+		return rejectPermission("permission_unchanged")
+	}
+	return nil
+}
+
 // recordPermissionRequest 校验并记下请求；start 表示这一次要立刻开始换。调用方持 permissionRequestMu。
 func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, sid string, in permissionInput) (*wire.SessionPermissionRequest, bool, bool, error) {
 	fail := func(err error) (*wire.SessionPermissionRequest, bool, bool, error) { return nil, false, false, err }
@@ -277,26 +306,13 @@ func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, si
 	if err != nil {
 		return fail(err)
 	}
-	if in.When != wire.PermissionWhenAfterTurn && in.When != wire.PermissionWhenNow || in.Mode == "" {
-		return fail(rejectPermission("permission_mode_invalid"))
-	}
-	if in.Mode != permissionModeDefault {
-		caps := a.reportedDispatchCaps(s.MachineID, s.Agent)
-		if _, code := requestedPermissionMode(MachineScope{}, caps, s.Agent, in.Mode, authorityOwnerWeb); code != "" {
-			return fail(rejectPermission(code))
+	if err := a.checkPermissionTarget(s, in.Mode, in.When); err != nil {
+		var rejected *permissionRejection
+		// 「已经是这一档」要等确认过没有别的请求在换才回。
+		if !errors.As(err, &rejected) || rejected.code != "permission_unchanged" || s.PermissionRecord == nil ||
+			s.PermissionRecord.Pending == nil || s.PermissionRecord.Pending.State == wire.PermissionRequestQueued {
+			return fail(err)
 		}
-	}
-	if s.EndedAt != nil {
-		return fail(rejectPermission(errSwitchSessionEnded))
-	}
-	conn, online := a.hub.DaemonConn(s.MachineID)
-	switch {
-	case !s.Running || !online:
-		return fail(rejectPermission("machine_offline"))
-	case !a.permissionSwitchable(s):
-		return fail(rejectPermission("resume_unsupported"))
-	case !conn.sessionResumeModeV2Cap:
-		return fail(rejectPermission("machine_outdated"))
 	}
 	record := permissionRecord{}
 	if s.PermissionRecord != nil {
@@ -309,9 +325,6 @@ func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, si
 			return &request, true, false, nil
 		}
 		return fail(rejectPermission(errSwitchInProgress))
-	}
-	if permissionUnchanged(s, in.Mode) {
-		return fail(rejectPermission("permission_unchanged"))
 	}
 	needs, err := a.permissionNeeds(ctx, s)
 	if err != nil {
@@ -327,7 +340,7 @@ func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, si
 	// 「答完再换」遇到还在回答、还有后台任务时先排着。
 	start := in.When == wire.PermissionWhenNow || len(needs) == 0
 	next := &permissionRequest{Actor: identity.Actor, FromNative: approvedNativeDefault(s), SessionPermissionRequest: wire.SessionPermissionRequest{
-		RequestID: newPermissionRequestID(), Mode: in.Mode, From: approvedPermission(s),
+		RequestID: orDefault(in.requestID, newPermissionRequestID()), Mode: in.Mode, From: approvedPermission(s),
 		When: in.When, State: wire.PermissionRequestQueued, At: a.sessions.now().UTC(),
 	}}
 	merged := pending != nil
@@ -423,6 +436,10 @@ func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
 		}
 		a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: s.MachineID, SessionID: sid, Actor: done.Actor,
 			Result: orDefault(reason, state), Detail: "permission_request mode=" + string(done.Mode) + " request=" + requestID})
+		if state == wire.PermissionRequestApplied {
+			// 另起协程：撤卡要等正在答卡的那次调用放开。
+			go a.withdrawPermissionAsks(sid, done.Mode)
+		}
 		return nil
 	}
 	var err error

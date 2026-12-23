@@ -99,6 +99,147 @@ func TestPermissionSwitchWho(t *testing.T) {
 	if code, got := permissionPost(t, a, owner, permTestSID+"/permission-switch/"+queued.Request.RequestID+"/cancel", nil); code != http.StatusOK || got.Request.State != wire.PermissionRequestCancelled {
 		t.Fatalf("owner cancel = %d %+v", code, got)
 	}
+
+	// 答申请卡：只有对话主人本人的网页登录算数。
+	demoConn, _ := a.hub.DaemonConn("m-demo")
+	demoConn.sessionResumeModeV2Cap = true
+	a.registry.ApplyReportedAgents("m-demo", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true,
+		Caps: &wire.AgentCaps{Resume: true, PermissionModes: []string{"manual", "auto"}}}}, MachineScope{})
+	card := askPermission(t, a, permTestOwner, permTestSID, "auto", "after_turn")
+	for _, row := range []struct {
+		name, card string
+		id         Identity
+	}{
+		{"受享者在自己开的对话里", askPermission(t, a, "guest", "s-guest", "auto", "after_turn"), guest},
+		{"演示账号", askPermission(t, a, "demo", "s-demo", "auto", "after_turn"), Identity{Actor: "demo", Kind: credentialWeb}},
+		{"委托短票", card, Identity{Actor: permTestOwner, Kind: credentialDelegated}},
+		{"智能体手里的票", card, Identity{Actor: permTestOwner}},
+	} {
+		if code, _ := answerPermissionCard(t, a, row.id, row.card, "permission_switch.approve", permissionCard(t, a, row.id.Actor, row.card).Snapshot); code != http.StatusForbidden && code != http.StatusUnauthorized {
+			t.Fatalf("%s answered the card: %d", row.name, code)
+		}
+	}
+	answer := mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: card, Answer: "同意"})
+	for _, row := range []struct {
+		name string
+		send func()
+	}{
+		{"WS", func() { a.handleWebCommandCtx(permTestOwner, "", "", nil, answer) }},
+		{"语音", func() { hostSessions{a}.ResolveSessionReview(permTestOwner, answer, "voice") }},
+		{"智能体", func() { a.resolveSessionReview(permTestOwner, answer, decisionViaAgent) }},
+	} {
+		row.send()
+		if d, _, _ := a.decisions.GetDecision(t.Context(), permTestOwner, card); !d.pending() {
+			t.Fatalf("%s answered the card: %+v", row.name, d)
+		}
+	}
+	if code, got := answerPermissionCard(t, a, owner, card, "permission_switch.approve", permissionCard(t, a, permTestOwner, card).Snapshot); code != http.StatusOK || got.Decision.Status != decisionAnswered {
+		t.Fatalf("owner answer = %d %+v", code, got)
+	}
+	if session, _ := a.sessions.Get(permTestSID); session.PermissionRecord.Pending == nil || session.PermissionRecord.Pending.RequestID != card {
+		t.Fatalf("approved card did not become the request: %+v", session.PermissionRecord)
+	}
+}
+
+// askPermission 经对话里的智能体调 MCP 工具申请，回卡编号。
+func askPermission(t *testing.T, a *App, owner, sid, mode, when string) string {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"sessionId": sid, "mode": mode, "when": when, "reason": "要跑部署脚本"})
+	out, err := a.agentToolCall(t.Context(), localSessionAgent(owner, sid), "kite_request_permission_switch", raw)
+	receipt, ok := out.(map[string]any)
+	if err != nil || !ok || receipt["state"] != "pending" {
+		t.Fatalf("ask %s %s = %+v %v", sid, mode, out, err)
+	}
+	return receipt["decisionId"].(string)
+}
+
+// permissionCard 按网页读法取卡上那份内容。
+func permissionCard(t *testing.T, a *App, owner, id string) permissionAsk {
+	t.Helper()
+	d, _, err := a.decisions.GetDecision(t.Context(), owner, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner != d.Owner { // 别人的卡：按卡主读
+		t.Fatalf("card %s not found for %s", id, owner)
+	}
+	var ask permissionAsk
+	if err := json.Unmarshal([]byte(d.Context), &ask); err != nil {
+		t.Fatal(err)
+	}
+	return ask
+}
+
+type permissionCardReply struct {
+	Error    string       `json:"error"`
+	Decision decisionView `json:"decision"`
+}
+
+func answerPermissionCard(t *testing.T, a *App, id Identity, card, answer, snapshot string) (int, permissionCardReply) {
+	t.Helper()
+	w := lifecycleRequest(coreLifecycleRouter(a, id), http.MethodPost, "/v1/decisions/"+card+"/answer", map[string]any{"answer": answer, "snapshot": snapshot})
+	var out permissionCardReply
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	return w.Code, out
+}
+
+func TestPermissionSwitchCardSnapshot(t *testing.T) {
+	owner := Identity{Actor: permTestOwner, Kind: credentialWeb}
+	a, _, launched := newPermissionRequestFixture(t)
+	a.sessions.SetBackgroundShells(permTestSID, 1)
+	card := askPermission(t, a, permTestOwner, permTestSID, "auto", "now")
+	if again := askPermission(t, a, permTestOwner, permTestSID, "auto", "now"); again != card {
+		t.Fatalf("same target opened a second card: %s %s", card, again)
+	}
+	w := lifecycleRequest(coreLifecycleRouter(a, owner), http.MethodGet, "/v1/decisions?kind=permission_switch", nil)
+	var inbox struct{ Decisions []decisionView }
+	if err := json.Unmarshal(w.Body.Bytes(), &inbox); err != nil || len(inbox.Decisions) != 1 ||
+		inbox.Decisions[0].Kind != "permission_switch" || inbox.Decisions[0].SessionID != permTestSID {
+		t.Fatalf("inbox = %d %s", w.Code, w.Body.String())
+	}
+	var old permissionAsk
+	if err := json.Unmarshal([]byte(inbox.Decisions[0].Context), &old); err != nil || old.From != "manual" || old.Mode != "auto" ||
+		old.When != "now" || len(old.Needs) != 1 || old.Needs[0] != (permissionNeed{Kind: "background", Count: 1}) || old.Snapshot == "" {
+		t.Fatalf("card = %+v %v", old, err)
+	}
+
+	// 后台任务数变了：旧的那一份被拒，卡还在、内容已更新，什么都没换。
+	a.sessions.SetBackgroundShells(permTestSID, 2)
+	code, got := answerPermissionCard(t, a, owner, card, "同意", old.Snapshot)
+	fresh := permissionCard(t, a, permTestOwner, card)
+	if code != http.StatusConflict || got.Error != "acknowledgement_required" || got.Decision.Status != decisionPending ||
+		fresh.Snapshot == old.Snapshot || len(fresh.Needs) != 1 || fresh.Needs[0].Count != 2 || len(*launched) != 0 {
+		t.Fatalf("stale answer = %d %+v / %+v / %v", code, got, fresh, *launched)
+	}
+
+	// 按新的一份同意才换，卡编号就是请求编号；再点不重复。
+	if code, got := answerPermissionCard(t, a, owner, card, "同意", fresh.Snapshot); code != http.StatusOK || got.Decision.Status != decisionAnswered {
+		t.Fatalf("fresh answer = %d %+v", code, got)
+	}
+	if code, got := answerPermissionCard(t, a, owner, card, "同意", fresh.Snapshot); code != http.StatusConflict || got.Error != "decision_not_pending" {
+		t.Fatalf("second answer = %d %+v", code, got)
+	}
+	if len(*launched) != 1 || (*launched)[0] != card {
+		t.Fatalf("launched = %v, want %s once", *launched, card)
+	}
+
+	// 已经换成了目标档、对话结束了：没答的卡自己撤下。
+	withdrawn := func(id string) func() bool {
+		return func() bool {
+			d, _, _ := a.decisions.GetDecision(t.Context(), permTestOwner, id)
+			return d.Status == decisionWithdrawn
+		}
+	}
+	reached := askPermission(t, a, permTestOwner, permTestSID, "auto", "after_turn")
+	ended := askPermission(t, a, permTestOwner, permTestSID, "acceptEdits", "after_turn")
+	a.settlePermissionSwitch(permTestSID, card, wire.PermissionRequestApplied, "")
+	waitFor(t, withdrawn(reached), "card for the mode now in effect stayed open")
+	if withdrawn(ended)() {
+		t.Fatal("card for another mode was withdrawn")
+	}
+	a.permissionSwitching = nil
+	a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: permTestSID, Code: "exit_0"}))
+	waitFor(t, withdrawn(ended), "card outlived its conversation")
 }
 
 // persistedSwitchSnapshot 读回最后一条落库快照里的两半。

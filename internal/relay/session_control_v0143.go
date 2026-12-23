@@ -758,7 +758,7 @@ func (a *App) answerSessionToolMenu(ctx context.Context, owner string, s Session
 func (a *App) executeSessionControl(ctx context.Context, owner, method string, p sessionToolArgs) (any, bool, error) {
 	switch method {
 	case sessiontools.Interrupt, sessiontools.Close, sessiontools.Remove, sessiontools.Resume, sessiontools.Input, sessiontools.Menu,
-		sessiontools.SwitchModel, sessiontools.CancelSwitch, sessiontools.Rename:
+		sessiontools.SwitchModel, sessiontools.CancelSwitch, sessiontools.Rename, sessiontools.RequestPermissionSwitch:
 	default:
 		return nil, false, nil
 	}
@@ -789,10 +789,14 @@ func (a *App) executeSessionControl(ctx context.Context, owner, method string, p
 	if !ok || !a.ownsMachine(owner, s.MachineID) || !a.sessionAccessibleTo(owner, s.ID) {
 		return nil, true, beforeToolEffect(fmt.Errorf("not_found"))
 	}
-	if method == sessiontools.SwitchModel || method == sessiontools.CancelSwitch {
+	if method == sessiontools.SwitchModel || method == sessiontools.CancelSwitch || method == sessiontools.RequestPermissionSwitch {
 		// 与网页同一道：改会话态属于操控，要过执行态与到期锁输入；成员会话只有主持或本人能调。
 		if !a.memberControlAllowed(ctx, s) {
 			return nil, true, beforeToolEffect(fmt.Errorf("not_dispatcher"))
+		}
+		if method == sessiontools.RequestPermissionSwitch {
+			out, err := a.requestPermissionAsk(ctx, owner, s, p)
+			return out, true, err
 		}
 		out, err := a.executeSessionSwitchTool(ctx, owner, s, method, p)
 		return out, true, err

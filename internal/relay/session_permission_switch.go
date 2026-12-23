@@ -41,6 +41,7 @@ type permissionState struct {
 	permissionSwitching     map[string]*permissionSwitch
 	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	permissionRequestMu     sync.Mutex // 串行化换权限记录的读改写
+	permissionAskMu         sync.Mutex // 串行化申请卡的建、答、撤；排在上面几把锁之前
 	// permissionLaunch 开始停止与续接，在所有锁外调用。
 	permissionLaunch func(sessionID, requestID string) error
 }
