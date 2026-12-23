@@ -434,7 +434,7 @@ it('安装并连接账号：点下去当场开窗，装好才换成授权页；�
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const p = url.replace(/^\/api/, '')
     const put = (x: Json) => { store = [...store.filter((y) => y.installId !== 'ad_beta'), x]; return x }
-    if (p === '/plugins/inspect') { 
+    if (p === '/plugins/inspect') {
       const pv = preview('beta')
       const m = handed ? { ...oauth, recipients: [{ kind: 'plugin_per_call', hosts: ['api.example.test'] }] } : oauth
       return reply(200, { ...pv, listing: { ...(pv.listing as Json), source: 'third_party' }, permissions: { ...perms(m), runOptions: handed ? ['machine'] : [] } })
