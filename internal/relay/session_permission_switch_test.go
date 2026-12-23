@@ -806,6 +806,7 @@ func TestPermissionSwitchClosedByUser(t *testing.T) {
 			f := newPermissionFlow(t)
 			f.request("auto", "now")
 			receiveResumeFixtureFrame(t, f.conn, wire.TypeSessionKill)
+			card := askPermission(t, f.a, f.owner, f.sid, "acceptEdits", "after_turn")
 			closeIt := func() {
 				t.Helper()
 				if code := f.a.killSessionAs(f.owner, nil, "", "web", wire.SessionKill{RequestID: "close", SessionID: f.sid}, ""); code != "" {
@@ -820,7 +821,11 @@ func TestPermissionSwitchClosedByUser(t *testing.T) {
 				// 续接前要写阶段：拿住记录锁，让旧进程停了、新进程还没派出去。
 				f.a.permissionRequestMu.Lock()
 				f.stopped(true)
-				closeIt()
+				// 经智能体工具关：旧进程停了也不能只回「早已关闭」。
+				out, _, err := f.a.executeSessionControl(t.Context(), f.owner, sessiontools.Close, sessionToolArgs{SessionID: f.sid})
+				if got, ok := out.(map[string]any); err != nil || !ok || got["status"] != "closed" || got["alreadyClosed"] != nil {
+					t.Errorf("agent close = %+v %v", out, err)
+				}
 				f.a.permissionRequestMu.Unlock()
 			case "resuming":
 				f.stopped(true)
@@ -829,6 +834,10 @@ func TestPermissionSwitchClosedByUser(t *testing.T) {
 				f.refused(resume)
 			}
 			f.outcome(wire.PermissionRequestFailed, errSwitchSessionEnded)
+			waitFor(t, func() bool {
+				d, _, _ := f.a.decisions.GetDecision(t.Context(), f.owner, card)
+				return d.Status == decisionWithdrawn
+			}, "card outlived a conversation closed mid-switch")
 			if n := countFrames(collectDaemonFrames(f.conn), wire.TypeSessionResume); n != 0 {
 				t.Fatalf("resumed after close: %d", n)
 			}

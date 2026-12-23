@@ -33,7 +33,7 @@ func webIdentityOf(c *gin.Context) (Identity, bool) {
 // decisionKinds 是 GET /v1/decisions 响应里的 kinds：网页据它判断对端是不是认得待看记录的新 relay
 // （旧 relay 没有这个字段，网页退回只算提问与可作答的会话停顿）。
 // decisionKinds 由本包常量拼出，与 sessiontools.DecisionKinds 逐项对账（decision_kinds_test.go）；校验一律用 validDecisionKind。
-var decisionKinds = []string{decisionKindMachineRemoval, decisionKindMachineMerge, "agent_key.fill", "agent_key.stop", decisionKindStorage, decisionKindAsk, decisionKindView, decisionKindCriteria, decisionKindRelease, decisionKindSecret, decisionKindActionAsk, decisionKindWorkflow, decisionKindAccess, decisionKindAcceptancePlan, decisionKindCreateConfirm, decisionKindMediaQuote, decisionKindServerAccess, decisionKindCustomAgent, decisionKindMCPChange, decisionKindSkillChange, decisionKindDossierExpand, "machine_quota", "secret_mode", "server_setup", "bot_result", decisionKindOpsSwitch}
+var decisionKinds = []string{decisionKindMachineRemoval, decisionKindMachineMerge, "agent_key.fill", "agent_key.stop", decisionKindStorage, decisionKindAsk, decisionKindView, decisionKindCriteria, decisionKindRelease, decisionKindSecret, decisionKindActionAsk, decisionKindWorkflow, decisionKindAccess, decisionKindAcceptancePlan, decisionKindCreateConfirm, decisionKindMediaQuote, decisionKindServerAccess, decisionKindCustomAgent, decisionKindMCPChange, decisionKindSkillChange, decisionKindDossierExpand, "machine_quota", "secret_mode", "server_setup", "bot_result", decisionKindPermissionSwitch, decisionKindOpsSwitch}
 
 // validDecisionKind：网页接口与 list_decisions 共用的 kind 校验（另认 all）。
 func validDecisionKind(kind string) bool {
@@ -128,7 +128,7 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 			out = append(out, items...)
 		}
 	}
-	if kind == decisionKindAsk || kind == decisionKindMachineRemoval || kind == decisionKindMachineMerge || kind == decisionKindServerAccess || kind == "machine_quota" || a.contributedDecisionKind(kind) || kind == decisionKindOpsSwitch || kind == decisionKindCustomAgent || kind == decisionKindMCPChange || kind == decisionKindSkillChange || kind == decisionKindDossierExpand || kind == "all" {
+	if kind == decisionKindAsk || kind == decisionKindMachineRemoval || kind == decisionKindMachineMerge || kind == decisionKindServerAccess || kind == "machine_quota" || a.contributedDecisionKind(kind) || kind == decisionKindOpsSwitch || kind == decisionKindCustomAgent || kind == decisionKindMCPChange || kind == decisionKindSkillChange || kind == decisionKindDossierExpand || kind == decisionKindPermissionSwitch || kind == "all" {
 		list, err := a.decisions.ListDecisions(ctx, actor, status == "pending", limit)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
