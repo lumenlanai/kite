@@ -394,11 +394,15 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
   const page = await newPage(vp)
   const tag = `[保险箱 ${name} ${vp.width}×${vp.height}]`
   const toastText = async () => { const x = page.locator('.toast, [data-testid="toast"]').last(); await x.waitFor({ timeout: 8000 }); return x.innerText() }
+  // 顶栏一出来就问过能力位了；保险箱页签要等有了答案才定。
+  const capsAsked = async () => { await page.waitForSelector('[data-testid="nav-devices"]', { state: 'attached', timeout: 60_000 }); await settle(page) }
   try {
     at(tag)
     await page.goto(`${base}/?settings=vault&${mock('mcpCaps=off')}`, { waitUntil: 'load' })
     await page.waitForSelector(ROW, { timeout: 60_000 })
     await settle(page)
+    await capsAsked()
+    check(await page.locator('[data-tab="vault"]').count(), `${tag} 自带保险箱时没有保险箱页`)
     check(JSON.stringify(await names(page)) === JSON.stringify(VAULT_ROWS), `${tag} 行的先后不对：${await names(page)}`)
     if (vp === WIDE) check((await page.$$eval('.sv-head [role="columnheader"]', (es) => es.map((e) => e.textContent).join())) === '名称,用在,到期', `${tag} 表头不是三列`)
     check(await noSideScroll(page), `${tag} 有横向滚动`)
@@ -453,7 +457,8 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
     check((await page.innerText('[data-testid="vault-app-row"]')).includes('点「允许」后，原来那份会马上停用。'), `${tag} 保管应用换一份之前没有说明`)
     await page.goto(urlOf(), { waitUntil: 'load' })
     await page.waitForSelector(READY, { state: 'attached', timeout: 60_000 })
-    check(!(await page.locator('[data-tab="vault"]').count()), `${tag} 装了保管应用还有保险箱页`)
+    await capsAsked()
+    check((await page.locator('[data-tab="plugins"]').count()) && !(await page.locator('[data-tab="vault"]').count()), `${tag} 装了保管应用还有保险箱页`)
     await page.close()
   } catch (e) {
     failures.push(`${tag} 脚本异常：${String(e.message).split('\n').slice(0, 3).join(' ⏎ ')}`)
