@@ -223,7 +223,7 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 		return a.installAddon(ctx, who, input)
 	}
 	service := mcpService{ID: addonServiceID(who.member, input.IdempotencyKey), Name: candidate.Manifest.ToolPrefix,
-		DisplayName: addOnLabel(candidate.Manifest.DisplayName), Scope: scope, ScopeID: scopeID}
+		DisplayName: addOnLabel(candidate.Manifest.DisplayName), label: candidate.Manifest.DisplayName, Scope: scope, ScopeID: scopeID}
 	call, ids, err := a.openAddonDecision(ctx, who, service, addonInstallOp, input.Reason, input.IdempotencyKey,
 		addonFrozenChange{Install: &input, Preview: &preview, CandidateHash: input.PreviewHash})
 	if err != nil {
@@ -355,7 +355,7 @@ func (a *App) openAddonDecision(ctx context.Context, who mcpCaller, service mcpS
 		action = session.TaskID
 	}
 	call := newOpsCall(who.member, who.session, action, via, args)
-	call.AskerCredential = who.asker
+	call.AskerCredential, call.AskerName = who.asker, who.askerName
 	tool := mcpCatalogTool{Name: op, Title: service.DisplayName, Risk: "write"}
 	call.setTool(service, tool, args)
 	return a.openOpsCall(ctx, call, service, tool, args, reason, key)
@@ -369,8 +369,10 @@ func addonOpsPreview(call opsCall, service mcpService, args json.RawMessage, rea
 		addonUninstallOp:  "plugin.approval.uninstall",
 		addonDisconnectOp: "plugin.approval.disconnect",
 	}
-	params := agenttext.P{"plugin": service.DisplayName}
-	summary := wire.LocalText{ZH: agenttext.T(agenttext.ZH, keys[call.Tool], params), EN: agenttext.T(agenttext.EN, keys[call.Tool], params)}
+	text := func(locale agenttext.Locale) string {
+		return agenttext.T(locale, keys[call.Tool], agenttext.P{"plugin": service.nameFor(locale)})
+	}
+	summary := wire.LocalText{ZH: text(agenttext.ZH), EN: text(agenttext.EN)}
 	return opsStoredPreview{OpsPreview: wire.OpsPreview{Summary: summary, Lines: []wire.LocalText{},
 		Reason: reason, PreviewHash: ext.OpsPreviewHash(call.Tool, args, nil)}, VendorFields: args}
 }
@@ -418,9 +420,9 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		input.serviceID = call.ServiceID
 		// The call row does not record which agent asked; its approval card does,
 		// and that agent is told how connecting the account went.
-		var asker string
-		if asker, err = a.opsCallAsker(ctx, actor, call.ID); err == nil {
-			result, err = a.installAddon(ctx, mcpCaller{member: actor, session: call.SessionID, asker: asker, via: call.Via}, input)
+		var asker, askerName string
+		if asker, askerName, err = a.opsCallAsker(ctx, actor, call.ID); err == nil {
+			result, err = a.installAddon(ctx, mcpCaller{member: actor, session: call.SessionID, asker: asker, askerName: askerName, via: call.Via}, input)
 		}
 	} else {
 		result, err = a.applyAddonChange(ctx, actor, call.Tool, frozen)
@@ -428,18 +430,18 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 	return a.finishAddonDecision(ctx, call, result, err)
 }
 
-func (a *App) opsCallAsker(ctx context.Context, approver, callID string) (string, error) {
+func (a *App) opsCallAsker(ctx context.Context, approver, callID string) (credential, name string, err error) {
 	ids, err := a.opsCalls().listDecisions(ctx, callID)
 	for _, id := range ids {
 		card, found, readErr := a.decisions.GetDecision(ctx, approver, id)
 		if readErr != nil {
-			return "", readErr
+			return "", "", readErr
 		}
 		if found {
-			return card.AskerCredential, nil
+			return card.AskerCredential, card.AskerName, nil
 		}
 	}
-	return "", err
+	return "", "", err
 }
 
 func (a *App) finishAddonDecision(ctx context.Context, call opsCall, result any, runErr error) (opsCall, error) {

@@ -134,6 +134,14 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 			if result.Plugin == nil {
 				t.Fatalf("plugin install: %s", reply.Body)
 			}
+			// The page goes on to connecting by itself: no card asks for it, and
+			// the plugin says it still has to be connected.
+			cards, err := app.decisions.ListDecisions(t.Context(), "user-"+who, true, 200)
+			mcpCheck.NoError(t, err)
+			for _, card := range cards {
+				mcpCheck.NotContains(t, card.Context, result.Plugin.InstallID)
+			}
+			mcpCheck.Equal(t, " needs_binding not_connected", result.ConnectCard+" "+result.Plugin.CredentialState+" "+result.Plugin.Connection.Status)
 			return *result.Plugin
 		}
 		plugins = append(plugins, install("alice"))

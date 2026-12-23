@@ -27,8 +27,8 @@ func insertOpsDecisionCardTx(ctx context.Context, tx *sql.Tx, d AgentDecision) e
 	options, _ := json.Marshal(d.Options)
 	_, err := tx.ExecContext(ctx, `INSERT INTO agent_decisions
 		(id,owner,machine_id,session_id,asker_credential,asker_name,question,context_text,options_json,persistent,status,created_at,expires_at,task_id,intake_id)
-		VALUES (?,?,'',?,?,'',?,?,?,?,?,?,?,?, '')`,
-		d.ID, d.Owner, d.SessionID, d.AskerCredential, d.Question, d.Context, options, d.Persistent, d.Status, d.CreatedAt, d.ExpiresAt, d.TaskID)
+		VALUES (?,?,'',?,?,?,?,?,?,?,?,?,?,?, '')`,
+		d.ID, d.Owner, d.SessionID, d.AskerCredential, d.AskerName, d.Question, d.Context, options, d.Persistent, d.Status, d.CreatedAt, d.ExpiresAt, d.TaskID)
 	return err
 }
 

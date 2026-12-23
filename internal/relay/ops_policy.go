@@ -89,7 +89,10 @@ func opsPolicyPreview(svc mcpService, args json.RawMessage, reason string) (opsS
 		return opsStoredPreview{}, err
 	}
 	preview := opsStoredPreview{OpsPreview: wire.OpsPreview{
-		Summary: opsPolicyText("ops.policy.loosen", agenttext.P{"name": svc.DisplayName}),
+		Summary: wire.LocalText{
+			ZH: agenttext.T(agenttext.ZH, "ops.policy.loosen", agenttext.P{"name": svc.nameFor(agenttext.ZH)}),
+			EN: agenttext.T(agenttext.EN, "ops.policy.loosen", agenttext.P{"name": svc.nameFor(agenttext.EN)}),
+		},
 		Lines:   []wire.LocalText{}, Reason: reason, PreviewHash: change.previewHash(),
 	}}
 	for _, tier := range change.tiers() {
@@ -178,7 +181,7 @@ func (a *App) opsAgentCall(who mcpCaller, svc mcpService, tool mcpCatalogTool, r
 		action = s.TaskID
 	}
 	call := newOpsCall(who.member, who.session, action, via, raw)
-	call.AskerCredential = who.asker
+	call.AskerCredential, call.AskerName = who.asker, who.askerName
 	if who.app != nil {
 		call.AppInstallID = who.app.installID
 	}

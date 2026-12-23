@@ -479,7 +479,7 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 			case "authorized":
 				view.CredentialState = "ready"
 				if view.Connection != nil {
-					view.CredentialState = connectedCredentialState(view.Connection.Status, connectionDeadline(service, binding), mcpNow())
+					view.CredentialState = connectedCredentialState(connectionStatus(install, manifest, service, binding, mcpNow()), connectionDeadline(service, binding), mcpNow())
 				}
 			case "expired", "revoked":
 				view.CredentialState = binding.State
@@ -1650,6 +1650,9 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	now := time.Now().UTC()
 	install.UpdatedAtMS = max(now.UnixMilli(), previous+1)
 	install.PendingVersion = mcpNullableString(candidate.Manifest.Version)
+	if install.State == "active" {
+		install.Code = sql.NullString{} // how the last update ended says nothing about this one
+	}
 	install.PendingSinceMS = sql.NullInt64{Int64: now.UnixMilli(), Valid: true}
 	install.PrepareID = mcpNullableString(newOpsID(now)[3:])
 	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {

@@ -146,7 +146,10 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           return
         case 'moveRun': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'uninstall': show({ v: 'confirm', kind: 'uninstall', id: p.installId }); return
-        case 'upgrade': show({ v: 'confirm', kind: 'upgrade', id: p.installId }); return
+        case 'upgrade':
+          if (upgrading.value?.id === p.installId) { say(pt('plugins.toast.upgrading', { name }), 'info'); return }
+          show({ v: 'confirm', kind: 'upgrade', id: p.installId })
+          return
         case 'changeRunOn': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'signin': show({ v: 'signin', id: p.installId }); return
         case 'replaceKey': await key.open(p); return
@@ -233,7 +236,10 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     }
     if (p) replace(p)
     back()
-    if (kind === 'upgrade' && p) say(pt('plugins.toast.upgraded', { name, v: p.version ?? '' }))
+    if (kind === 'upgrade' && p && before && p.version === before.version) {
+      upgrading.value = { id: p.installId, from: p.version ?? '', code: p.code }
+      say(pt('plugins.toast.upgrading', { name }), 'info')
+    } else if (kind === 'upgrade' && p) say(pt('plugins.toast.upgraded', { name, v: p.version ?? '' }))
     else if (kind === 'runOn' && p) say(pt('plugins.toast.runOn', { name }))
   }
   /** 第三方新版本在确认时已经换了：换成最新内容；还有更新就留在确认视图让用户再看一遍，没有了就回去。 */
@@ -284,8 +290,10 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     for (const k of DEEP) delete rest[k]
     router.replace({ path: route.path, query: rest, hash: route.hash }).catch(() => {})
   }
-  // 正在安装的那一项装好时没有推送：详情开着就每隔几秒看一次，装好或装失败就地换过来。
-  const installing = computed(() => (sel.value?.state === 'installing' && pluginStatus(sel.value).dot === 'running' ? sel.value.installId : ''))
+  /** 提交了更新、等了一阵还没换过来的那一项：version 还是 from、code 没变，就是还在准备。 */
+  const upgrading = ref<{ id: string; from: string; code?: string } | null>(null)
+  // 正在安装或更新的那一项好了没有推送：详情开着就每隔几秒看一次，好了或没办成就地换过来。
+  const installing = computed(() => (sel.value && (upgrading.value?.id === sel.value.installId || sel.value.state === 'installing' && pluginStatus(sel.value).dot === 'running') ? sel.value.installId : ''))
   let timer: ReturnType<typeof setInterval> | undefined
   watch(installing, (id) => {
     clearInterval(timer)
@@ -293,7 +301,12 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     timer = setInterval(async () => {
       try {
         const p = await pluginsApi.get(id)
-        if (installing.value === id) replace(p)
+        if (installing.value !== id) return
+        replace(p)
+        const up = upgrading.value
+        if (up?.id !== id || (p.version === up.from && p.code === up.code)) return
+        upgrading.value = null
+        if (p.version === up.from && p.code) say(pt('plugins.toast.failed'), 'error')
       } catch { /* 这次没读到，下次再看 */ }
     }, 2000)
   })

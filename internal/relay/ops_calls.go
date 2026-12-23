@@ -239,6 +239,7 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 }
 
 func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason, key string, rawKey bool) (opsCall, []string, error) {
+	svc = a.withServiceLabel(ctx, svc)
 	if svc.AddonInstallID != "" && call.AddonVersion == "" {
 		install, err := a.addons.getInstall(ctx, svc.AddonInstallID)
 		if err != nil {
@@ -385,14 +386,14 @@ func (a *App) commitOpenOpsCall(ctx context.Context, call opsCall, svc mcpServic
 				return err
 			}
 			question := preview.Summary.ZH
-			if call.Tool == opsPolicyTool && a.accountAgentLocale(approver) == agenttext.EN {
+			if preview.Summary.EN != "" && a.accountAgentLocale(approver) == agenttext.EN {
 				question = preview.Summary.EN
 			}
 			options := []string{"confirm", "reject"}
 			card := AgentDecision{ID: opsDecisionPrefix + uuid.NewString(), Owner: approver,
 				Question: question, SessionID: call.SessionID, TaskID: call.ActionID,
-				AskerCredential: call.AskerCredential,
-				Options:         options, Context: string(body), Persistent: true, Status: decisionPending,
+				AskerCredential: call.AskerCredential, AskerName: call.AskerName,
+				Options: options, Context: string(body), Persistent: true, Status: decisionPending,
 				CreatedAt: time.UnixMilli(call.CreatedAt).UTC(), ExpiresAt: &expires}
 			if err := insertOpsDecision(ctx, tx, card, call.ID); err != nil {
 				return err
@@ -550,20 +551,14 @@ func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsC
 	}
 	locale := a.accountAgentLocale(viewer)
 	view := wire.OpsCallView{
-		CallID: call.ID, ServiceID: call.ServiceID, ServiceName: svc.DisplayName, Tool: call.Tool,
+		CallID: call.ID, ServiceID: call.ServiceID, ServiceName: a.withServiceLabel(a.backgroundParent(), svc).nameFor(locale), Tool: call.Tool,
 		ToolLabel: a.opsToolLabel(svc, call.Tool, locale), CatalogID: svc.CatalogID,
 		Risk: call.Risk, Status: call.Status, Code: call.Code, Kind: "call", SettledBy: call.DecidedBy,
 		Who:       wire.OpsActor{Kind: "me", SessionID: call.SessionID, ActionID: call.ActionID},
 		CreatedAt: stamp(call.CreatedAt), DecidedAt: stamp(call.DecidedAt), FinishedAt: stamp(call.FinishedAt), ExpiresAt: stamp(call.ExpiresAt),
 	}
-	if call.SessionID != "" {
-		view.Who.Kind = "agent"
-		view.Who.Name = agenttext.T(locale, "ops.who.agent", nil)
-		if session, ok := a.sessions.Get(call.SessionID); ok {
-			if title := strings.TrimSpace(a.sessionDisplayTitle(session)); title != "" {
-				view.Who.Name = title
-			}
-		}
+	if call.SessionID != "" || call.AskerCredential != "" || call.Via == "external" {
+		view.Who.Kind, view.Who.Name = "agent", a.opsAgentName(locale, call.SessionID, call.AskerName)
 	}
 	if task, ok := a.taskOf(call.ActionID); ok && task.Owner == call.Owner && task.DeletedAt == nil && task.hasCodename() {
 		view.Who.ActionName = task.Codename

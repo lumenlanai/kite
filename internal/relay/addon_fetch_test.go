@@ -563,14 +563,17 @@ func testUpgradeRecipients(t *testing.T) {
 	upstream.leaks = true
 	upstream.mu.Unlock()
 	serve(kept.Name, "1.2.0", "kept.example", "Add all scopes")
-	_, err := app.upgradeAddon(t.Context(), "user-alice", kept.InstallID, "1.2.0", "", true)
-	mcpCheck.NoError(t, err)
-	current, err := app.addons.getInstall(t.Context(), kept.InstallID)
-	for deadline := time.Now().Add(10 * time.Second); err == nil && current.PendingVersion.Valid && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) { // poll-ok: the upgrade's end
-		current, err = app.addons.getInstall(t.Context(), kept.InstallID)
+	for range 2 { // trying again does not start out as the failure of the last time
+		started, err := app.upgradeAddon(t.Context(), "user-alice", kept.InstallID, "1.2.0", "", true)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "", started.Plugin.Code)
+		current, err := app.addons.getInstall(t.Context(), kept.InstallID)
+		for deadline := time.Now().Add(10 * time.Second); err == nil && current.PendingVersion.Valid && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) { // poll-ok: the upgrade's end
+			current, err = app.addons.getInstall(t.Context(), kept.InstallID)
+		}
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "1.1.0 active mcp_catalog_sensitive", current.Version+" "+current.State+" "+current.Code.String)
 	}
-	mcpCheck.NoError(t, err)
-	mcpCheck.Equal(t, "1.1.0 active mcp_catalog_sensitive", current.Version+" "+current.State+" "+current.Code.String)
 	tools, err := app.mcp.store.listTools(t.Context(), kept.ServiceID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Len(t, tools, 2)

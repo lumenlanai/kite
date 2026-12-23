@@ -430,10 +430,15 @@ it('安装并连接账号：点下去当场开窗，装好才换成授权页；�
   const view = (m: Json, connection: Json) => base({ installId: 'ad_beta', name: 'beta', displayName: lt('乙看板'), credentialState: 'needs_binding', permissions: perms(m), connection })
   const URL_AUTH = 'https://auth.example.test/authorize?state=s1'
   let installOk = false
+  let handed = true
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const p = url.replace(/^\/api/, '')
     const put = (x: Json) => { store = [...store.filter((y) => y.installId !== 'ad_beta'), x]; return x }
-    if (p === '/plugins/inspect') { const pv = preview('beta'); return reply(200, { ...pv, permissions: perms(oauth) }) }
+    if (p === '/plugins/inspect') { 
+      const pv = preview('beta')
+      const m = handed ? { ...oauth, recipients: [{ kind: 'plugin_per_call', hosts: ['api.example.test'] }] } : oauth
+      return reply(200, { ...pv, listing: { ...(pv.listing as Json), source: 'third_party' }, permissions: { ...perms(m), runOptions: handed ? ['machine'] : [] } })
+    }
     const real = await fake(url, init)
     if (p === '/plugins' && init?.method === 'POST') { if (!installOk) return reply(500, { code: 'x' }); return reply(200, { status: 'installed', plugin: put(view(oauth, { status: 'not_connected' })) }) }
     if (p.endsWith('/connection/start')) return reply(200, { authorizeUrl: URL_AUTH, plugin: put(view(oauth, { status: 'authorizing', methodId: 'login', flowId: 'fl_7' })) })
@@ -454,7 +459,13 @@ it('安装并连接账号：点下去当场开窗，装好才换成授权页；�
   useSettingsUiStore().openAt('plugins')
   w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
   await vi.waitFor(() => expect($(tid('plugins-find-add-beta'))).not.toBeNull())
+  // 第三方插件拿不拿得到你填的内容、在哪里运行，照它自己的声明说。
   await click(tid('plugins-find-add-beta'))
+  expect($(tid('plugin-add-confirm'))!.textContent).toContain('它会在你选的电脑上运行，能读到你给它的凭据。')
+  await click(tid('plugin-back'))
+  handed = false
+  await click(tid('plugins-find-add-beta'))
+  expect($(tid('plugin-add-confirm'))!.textContent).toContain('它会在云端运行，接触不到你的密钥。')
   await click(tid('plugin-install'))
   expect(windows).toEqual([{ closed: true, at: '', postsBefore: 0 }])
   installOk = true
@@ -484,8 +495,9 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   const field = { key: 'token', label: lt('访问令牌', 'Access token'), secret: true }
   const m = { id: 'token', kind: 'secret', label: lt('填访问令牌'), recipients: [{ kind: 'kite_signs', hosts: ['api.example.test'] }], checked: true, vaultType: 'sailboard/token', fields: [field] }
   store = [base({ installId: 'ad_key', serviceId: 'svc_key', name: 'key', displayName: lt('看板助手'), credentialState: 'expired', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [m] }, connection: { status: 'expired', methodId: 'token', account: 'lin' } }),
-    base({ installId: 'ad_moved', name: 'moved', displayName: lt('搬家插件'), state: 'installing', credentialState: 'needs_binding', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [m] }, connection: { status: 'expired', methodId: 'token' } }),
-    base({ installId: 'ad_slow', name: 'slow', displayName: lt('慢插件'), state: 'installing' }),
+    base({ installId: 'ad_moved', name: 'moved', displayName: lt('搬家插件'), state: 'installing', source: 'third_party', runOn: { kind: 'machine', machineId: 'm1', machineName: '台式机' }, credentialState: 'needs_binding', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [{ ...m, recipients: [{ kind: 'service', hosts: ['new.example.test'] }] }] }, connection: { status: 'expired', methodId: 'token', account: 'lin' } }),
+    base({ installId: 'ad_slow', name: 'slow', displayName: lt('慢插件'), state: 'installing', source: 'third_party', credentialState: 'ready', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [{ ...m, recipients: [{ kind: 'service', hosts: ['slow.example.test'] }] }] }, connection: { status: 'connected', methodId: 'token', account: 'lin' } }),
+    base({ installId: 'ad_up', name: 'up', displayName: lt('慢更新'), availableVersion: '1.1.0' }),
     base({ installId: 'svc_new', kind: 'custom_tools', name: 'new', displayName: lt('新服务'), source: 'custom', serviceId: 'svc_new', code: 'catalog_unread', credentialState: 'needs_binding', custom: { endpointHost: 'api.example.test', authKind: 'oauth', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] } })]
   const item = (id: string, usedBy: Json[]) => ({ id, name: `令牌 ${id}`, kind: 'plugin_secret', site: lt('云帆'), type: lt('访问令牌'), fields: [field], status: 'ok', usedBy, actions: ['replace', 'delete'], generation: 1 })
   let used = 'ad_key'
@@ -494,6 +506,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
     const p = url.replace(/^\/api/, '')
     if (p === '/vault/items') return reply(200, { items: [item('v_1', [])], total: 2, needCount: 0, types: [], next: 'n2' })
     if (p === '/vault/items?cursor=n2') return reply(200, { items: [item('v_2', [{ installId: used, name: '看板助手' }])], total: 2, needCount: 0, types: [] })
+    if (p === '/plugins/ad_up:upgrade') return reply(200, { status: 'upgraded', plugin: store.find((x) => x.installId === 'ad_up') })
     if (p === '/plugins/ad_key/connection/credential') { return reply(200, { credentialId: 'c_9', name: '团队令牌', needsAllow: allow }) }
     return fake(url, init)
   }))
@@ -541,10 +554,35 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   // 更新后密钥要交给新的地方：密钥没坏，要的是重新连接，不是更换。
   await router.push('/?settings=plugins&plugin=ad_moved')
   await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('重新连接'))
+  expect($(tid('plugin-state'))!.textContent).toBe('需要你处理')
+  expect($(tid('plugin-detail'))!.textContent).toContain('它只在你的电脑上运行')
+  // 还没同意交给新的地方，就不说已经交给了它。
+  expect($(tid('plugin-connection'))!.textContent).toContain('lin')
+  expect($(tid('plugin-connection'))!.textContent).not.toContain('new.example.test')
 
   // 装好时没有推送：详情开着，状态自己从「正在安装」换过来。
   await router.push('/?settings=plugins&plugin=ad_slow')
   await vi.waitFor(() => expect($(tid('plugin-state'))!.textContent).toContain('正在安装'))
+  expect($(tid('plugin-connection'))!.textContent).toContain('授权已交给 slow.example.test')
+  expect($(tid('plugin-detail'))!.textContent).toContain('它在云端运行')
   store.find((x) => x.installId === 'ad_slow')!.state = 'active'
   await vi.waitFor(() => expect($(tid('plugin-state'))!.textContent).toContain('已下载'), 4000)
+
+  // 更新等了很久还没结果：不说成了也不说没办成，留在旧版本上接着看，好了就地换过来。
+  await router.push('/?settings=plugins&plugin=ad_up')
+  await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toContain('1.1.0'))
+  await click(tid('plugin-primary'))
+  for (const x of useToasts().items.value) dismissToast(x.id)
+  vi.useFakeTimers()
+  try {
+    $(tid('plugin-confirm-go'))!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(86_000)
+    expect(toasts()).toEqual(['「慢更新」还在更新，好了这里会换成新版本'])
+    expect($(tid('plugin-primary'))!.textContent).toContain('1.1.0')
+    Object.assign(store.find((x) => x.installId === 'ad_up')!, { version: '1.1.0', availableVersion: undefined })
+    await vi.advanceTimersByTimeAsync(2100)
+    expect($(tid('plugin-primary'))).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
 }, 15_000) // 末尾要等一次每隔几秒的刷新

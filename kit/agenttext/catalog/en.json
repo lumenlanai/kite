@@ -117,6 +117,7 @@
   "mcp.change.reject": "Reject",
   "mcp.binding.suffix": " (Connect account first)",
   "mcp.binding.next": "Connect your account in Kite settings under MCP / Skills.",
+  "mcp.binding.plugin.next": "Connect your account in Kite under Settings > Plugins.",
   "mcp.grant.next": "Contact your administrator.",
   "mcp.attended.next": "Use an attended conversation for this step.",
   "mcp.scope.org": "Organization",

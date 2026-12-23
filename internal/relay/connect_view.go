@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
@@ -52,6 +54,42 @@ func connectedCredentialState(status string, deadline, now int64) string {
 	default:
 		return "ready"
 	}
+}
+
+// withServiceLabel adds the plugin's name in every language it has; the stored
+// row keeps only one.
+func (a *App) withServiceLabel(ctx context.Context, svc mcpService) mcpService {
+	if svc.AddonInstallID == "" || svc.label != (addon.LocalText{}) {
+		return svc
+	}
+	if install, err := a.addons.getInstall(ctx, svc.AddonInstallID); err == nil {
+		if manifest, err := install.manifest(); err == nil {
+			svc.label = manifest.DisplayName
+		}
+	}
+	return svc
+}
+
+// nameFor is the service's name in the reader's language.
+func (svc mcpService) nameFor(locale agenttext.Locale) string {
+	if svc.label == (addon.LocalText{}) {
+		return svc.DisplayName
+	}
+	return addOnLabelFor(svc.label, locale)
+}
+
+// opsAgentName names the agent behind a request: the title of its conversation,
+// or what the member called its connection.
+func (a *App) opsAgentName(locale agenttext.Locale, sessionID, askerName string) string {
+	if session, ok := a.sessions.Get(sessionID); ok && sessionID != "" {
+		if title := strings.TrimSpace(a.sessionDisplayTitle(session)); title != "" {
+			return title
+		}
+	}
+	if askerName != "" {
+		return askerName
+	}
+	return agenttext.T(locale, "ops.who.agent", nil)
 }
 
 func rfc3339Milli(ms int64) string {

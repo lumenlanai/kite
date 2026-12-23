@@ -45,7 +45,7 @@ const tabs = computed(() => [
 const riskText = (r: string) => t((RISK_KEY as Record<string, MessageKey>)[r] ?? RISK_KEY.unrated)
 const policy = computed({ get: () => p.value.policy!, set: (v: OpsPolicy) => emit('policy', v) })
 const desc = computed(() => lt(p.value.description) || (custom.value ? sourceText(p.value) : ''))
-const info = computed(() => (p.value.kind === 'package' && p.value.source === 'third_party' ? pt('plugins.note.thirdParty') : ''))
+const info = computed(() => (p.value.kind === 'package' && p.value.source === 'third_party' ? pt(`plugins.note.thirdParty.${p.value.runOn.kind === 'machine' ? 'machine' : 'cloud'}`) : ''))
 /** 概览里「能做什么」的一行：按风险档位数一数。 */
 const abilityLine = computed(() => {
   const n: Record<string, number> = {}
@@ -88,7 +88,8 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         <span class="wb-ico pd-ok" :class="{ no: p.connection.status !== 'connected' }" :style="{ '--src': `url(/icons/wb/${live ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
         <span class="v">
           <b>{{ account || siteText('plugins.conn.none', p) }}</b>
-          <template v-if="method && account"><small v-for="(x, i) in holderLines(p, method)" :key="i">{{ x }}</small></template>
+          <!-- 只写你同意过的去处：更新后还没重新连接时，新版本要交给谁不算数 -->
+          <template v-if="method && account && linked(p)"><small v-for="(x, i) in holderLines(p, method)" :key="i">{{ x }}</small></template>
           <small v-if="keyed" class="pd-key" :title="keyLine" data-testid="plugin-conn-key">{{ keyLine }}</small>
           <small v-if="installPage" class="pd-page" data-testid="plugin-conn-page">{{ lt(installPage.label) }}<a class="pd-link" :href="installPage.url" target="_blank" rel="noopener noreferrer">{{ pt('plugins.conn.choose') }}</a></small>
         </span>

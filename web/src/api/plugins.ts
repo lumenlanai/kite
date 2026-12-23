@@ -218,7 +218,7 @@ export const pluginsApi = {
    */
   async upgrade(p: PluginView): Promise<PluginView> {
     if (mocked()) return (await mock()).upgrade(p.installId)
-    const { availableVersion: to, code: had } = p
+    const to = p.availableVersion
     let previewHash = ''
     if (p.source !== 'third_party') previewHash = (await call<PluginInstallPreview>('POST', '/plugins/inspect', { name: p.name, version: p.availableVersion })).previewHash
     else {
@@ -227,10 +227,12 @@ export const pluginsApi = {
       previewHash = fresh.availablePreviewHash
     }
     const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: p.availableVersion ?? '', previewHash })
-    // 提交后服务端还要准备新版本：等它换过来（或准备失败）再交回，页面不会停在旧版本上。
+    // 提交后服务端还要准备新版本：等它换过来再交回，准备失败就抛出原因。等久了还没结果的，交回眼前的样子（还是旧版本），由页面接着看。
+    const had = r.plugin?.code
     let now: PluginView | undefined = r.plugin
     for (let i = 0; !now || now.version !== to; i++) {
-      if ((now?.code && now.code !== had) || i === UPGRADE_LOOKS) throw new PluginApiError(now?.code || 'plugin_unavailable')
+      if (now?.code && now.code !== had) throw new PluginApiError(now.code)
+      if (now && i >= UPGRADE_LOOKS) return now
       await new Promise((go) => setTimeout(go, i < 3 ? 400 : 2000))
       now = await call<PluginView>('GET', `/plugins/${enc(p.installId)}`)
     }

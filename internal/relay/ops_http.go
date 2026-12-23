@@ -167,6 +167,7 @@ func (a *App) listOpsCalls(ctx context.Context, actor string, filters opsFilters
 		svc, ok := services[call.ServiceID]
 		if !ok && call.ServiceID != "" {
 			svc, _ = a.mcp.store.getService(ctx, call.ServiceID)
+			svc = a.withServiceLabel(ctx, svc)
 			services[call.ServiceID] = svc
 		}
 		page.Calls = append(page.Calls, a.opsCallView(call, svc, actor))
