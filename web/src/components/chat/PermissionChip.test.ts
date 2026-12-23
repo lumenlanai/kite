@@ -132,7 +132,7 @@ it('输入框旁的权限：各状态与可点性、确认后重提、撤销、�
   ])
 
   // 正在回答：默认答完再换，排着时可以不换了。
-  conv.entries[convKey(SID, 'live')]!.items = [{ id: 't1', seq: 1, kind: 'turn', at: Date.now(), startedAt: Date.now(), state: 'running' }] as ConvItem[]
+  conv.entries[convKey(SID, 'live')] = { ...conv.entries[convKey(SID, 'live')]!, items: [{ id: 't1', seq: 1, kind: 'turn', at: Date.now(), startedAt: Date.now(), state: 'running' }] }
   await flushPromises()
   await click(chip().element)
   replies = [json({ request, merged: false }), json({ request: { ...request, state: 'cancelled' } })]
