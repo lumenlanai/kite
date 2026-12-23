@@ -1217,6 +1217,19 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 		}
 	}
 
+	// 电脑端续读后主动推整窗（tail=false，只有续读之后的几条）：旧应用换成含库里历史的整窗，网页收原帧。
+	daemonRev.Add(1)
+	fromDaemon(wire.TypeConvSnapshot, window(wire.ConvSnapshotRequest{}))
+	if snap, _ := next(&app); snap.RequestID != "" || len(snap.Items) != 200 {
+		t.Errorf("pushed whole window: id=%q items=%d", snap.RequestID, len(snap.Items))
+	}
+	complete(&app, "pushed whole window")
+	for _, p := range []*page{&web, &staleWeb} {
+		if snap, _ := next(p); snap.Tail || len(snap.Items) != 3 {
+			t.Fatalf("web whole push: tail=%t items=%d", snap.Tail, len(snap.Items))
+		}
+	}
+
 	live("reply")
 	stored, err := wire.NewFrame(wire.TypeConvEvent, wire.ConvDelta{SessionID: "s-waits", Op: wire.ConvOpStored})
 	mcpCheck.NoError(t, err)
@@ -1235,8 +1248,8 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 			}
 		}
 	}
-	if got := daemonReads.Load(); got != 2 { // 旧应用的首屏与推送各一次，网页一次都没有
-		t.Errorf("daemon reads = %d, want 2", got)
+	if got := daemonReads.Load(); got != 3 { // 旧应用的首屏与两次推送各一次，网页一次都没有
+		t.Errorf("daemon reads = %d, want 3", got)
 	}
 
 	// 输出还在走时往上翻：拿到库里更早的内容，不重取，也不惊动电脑端。
@@ -1249,7 +1262,7 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 	app.pending, app.paging = "older", true
 	mcpCheck.NoError(t, app.ws.WriteJSON(mustFrame(t, wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "older", BeforeSeq: app.older, Limit: 200})))
 	next(&app)
-	if !app.items["item-000001"] || app.older != 0 || app.reloads != 0 || daemonReads.Load() != 2 {
+	if !app.items["item-000001"] || app.older != 0 || app.reloads != 0 || daemonReads.Load() != 3 {
 		t.Errorf("paging back: first item=%t older=%d reloads=%d daemon reads=%d", app.items["item-000001"], app.older, app.reloads, daemonReads.Load())
 	}
 

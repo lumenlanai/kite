@@ -42,6 +42,13 @@
       "netTestLines": 237,
       "maxNetTestLines": 237,
       "reason": "读就绪结果不等电脑检查完，新增一个服务端函数；新建对话时旧结果先放行、没有结果最多等 5 秒，新增一个网页函数；三种检查状态之间位置不变，加在已有几何门里。"
+    },
+    "STOREDPUSH": {
+      "newFunctions": 0,
+      "maxNewFunctions": 0,
+      "netTestLines": 65,
+      "maxNetTestLines": 65,
+      "reason": "电脑端主动推来的整窗不冲掉历史：网页与旧读法转发各在已有用例里补断言，没有新增函数。"
     }
   }
 }
