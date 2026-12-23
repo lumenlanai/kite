@@ -401,9 +401,9 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	// 问这台机器上的某一家 CLI 要一份可选模型清单（owner 守门 + 在线检查 + 审计）。
 	// 与整机重探分开：那一趟只跑 --help（九家、几十毫秒），这一趟要起一个真的 CLI 进程（十几秒）。
 	web.POST("/machines/:id/agents/:agent/run-options", a.denyDemo("machine.rescan"), a.postAgentRunOptions)
-	web.GET("/machines/:id/agents/:agent/readiness", a.getAgentReadiness)
-	// 网页「重新检查」发的是 POST（apps/kite-web/src/api/agentReadiness.ts）；只注册 GET 时每次都 404，界面显示读取失败。
-	web.POST("/machines/:id/agents/:agent/readiness", a.getAgentReadiness)
+	web.GET("/machines/:id/agents/:agent/readiness", a.getLatestAgentReadiness)
+	// GET 只读最近一次结果；网页「重新检查」和没有结果时的首次检查发 POST，现场全查。
+	web.POST("/machines/:id/agents/:agent/readiness", a.postAgentReadiness)
 	web.GET("/machines/:id/update/preview", a.getMachineUpdatePreview)
 	web.POST("/machines/:id/update", a.denyDemo("machine.upgrade"), a.postMachineUpdate)
 	web.GET("/machines/:id/update/status", a.getMachineUpdateStatus)

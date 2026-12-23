@@ -1643,26 +1643,6 @@ type ModelStopBreaker struct {
 	Until *time.Time `json:"until,omitempty"`
 }
 
-// ModelStop.Class 取值。表里没有的错误一律归 unknown，永远不归 transient。
-const (
-	ModelStopClassGeneral     = "general"      // 容量、过载、限流、额度、账号受限：一律不自动续
-	ModelStopClassTransient   = "transient"    // 单次流中断、连接断开：只有 codex 可按配置续
-	ModelStopClassNeedsAction = "needs_action" // 上下文满、请求或模型不被接受：不续，要换做法
-	ModelStopClassUnknown     = "unknown"
-)
-
-// ModelStop.Code 取值。
-const (
-	ModelStopCodeCapacity = "capacity"
-	ModelStopCodeQuota    = "quota"
-	ModelStopCodeAccount  = "account"
-	ModelStopCodeLogin    = "login"
-	ModelStopCodeStream   = "stream"
-	ModelStopCodeContext  = "context"
-	ModelStopCodeRequest  = "request"
-	ModelStopCodeUnknown  = "unknown"
-)
-
 // UsageDelta 是当前轮进行中的实时用量。
 //
 // 与 TurnDone.Usage（收尾总量）区分：这是**过程实时值**，供 web 在「运行中」status bar 显 ↓N
@@ -2446,6 +2426,9 @@ const (
 	RemoteAgentErrorTimeout           = "timeout"
 	RemoteAgentErrorProcessFailed     = "process_failed"
 	RemoteAgentErrorResultMissing     = "result_missing"
+	RemoteAgentErrorLoginRequired     = "agent_login_required"
+	RemoteAgentErrorQuotaExhausted    = "agent_quota_exhausted"
+	RemoteAgentErrorUnreachable       = "agent_unreachable"
 )
 
 // RemoteAgentProgress 是一次性委派过程中的一条进度更新。
@@ -2524,6 +2507,7 @@ type RemoteListResponse struct {
 	ReqID    string              `json:"reqId"`
 	Machines []RemoteMachineInfo `json:"machines,omitempty"`
 	Error    string              `json:"error,omitempty"`
+	Kite     *KiteVersion        `json:"kite,omitempty"` // 云鸢与开源核心版本；旧 relay 不下发。
 }
 
 // ============================ 下行命令 ============================
@@ -3262,6 +3246,7 @@ const (
 	KeySupportMachineReasonOffline              KeySupportMachineReason = "offline"
 	KeySupportMachineReasonGuardUnavailable     KeySupportMachineReason = "guard_unavailable"
 	KeySupportMachineReasonClockUnavailable     KeySupportMachineReason = "clock_unavailable"
+	KeySupportMachineReasonPlatformUnsupported  KeySupportMachineReason = "key_platform_unsupported"
 )
 
 type AgentKeyRelease struct {

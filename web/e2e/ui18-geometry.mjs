@@ -1,0 +1,157 @@
+// 时区提示、关于页与成员页头的几何门（真浏览器，dev mock 页）：
+//   · 时区不一致的气泡出现与收起前后，自动弹框里各段、各行的位置与高度不变；「更改时区」选新时区前后弹框不变高；
+//   · 成员页头放上额度与上下文前后，页头高度与名字左边界不变，两者不压到名字；
+//   · 390 宽没有横向溢出。设备时区固定为洛杉矶；时区几页开 preview.html 的 timezone 场景（账号时区是 UTC）。
+// 环境变量：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+const origin = process.env.BASE_URL || 'http://127.0.0.1:5762'
+const out = path.resolve(process.env.GATE_OUT || 'ui18-gate')
+await mkdir(out, { recursive: true })
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE_MODULE || 'playwright-core')
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true })
+const failures = []
+const check = (ok, msg) => { if (!ok) failures.push(msg) }
+const same = (a, b, msg) => check(JSON.stringify(a) === JSON.stringify(b), `${msg} ${JSON.stringify([a, b])}`)
+
+const rects = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => {
+  const b = e.getBoundingClientRect()
+  return { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1) }
+}), sel)
+const overflow = (page, sel) => page.evaluate((s) => [document.documentElement, ...document.querySelectorAll(s)].some((e) => e.scrollWidth > e.clientWidth + 1), sel)
+
+async function run(name, { width, lang = 'zh-CN', theme = 'light' }, url, body) {
+  const label = `${name}-${width}-${lang.slice(0, 2)}-${theme}`
+  const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, locale: lang, timezoneId: 'America/Los_Angeles', colorScheme: theme })
+  page.setDefaultTimeout(30000)
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  try {
+    // 下游构建写入的两个版本号：dev 下是页面全局变量，抢先定住。
+    await page.addInitScript(() => {
+      for (const [k, v] of [['__APP_VERSION__', 'v0.54.9'], ['__KITE_CORE_VERSION__', 'v0.49.18']]) Object.defineProperty(window, k, { get: () => v, set() {}, configurable: true })
+    })
+    await page.goto(new URL(url, origin).href)
+    await body(page, label)
+    check(!errors.length, `${label}: 页面报错 ${errors.join('；')}`)
+  } catch (error) {
+    failures.push(`${label}: ${error.message}`)
+    await page.screenshot({ path: path.join(out, `${label}-failed.png`) }).catch(() => {})
+  } finally {
+    await page.close()
+  }
+}
+const shot = (page, label) => page.screenshot({ path: path.join(out, `${label}.png`) })
+const scene = (name, { lang = 'zh-CN', theme = 'light' }) => `/preview.html?scene=timezone&case=${name}&lang=${lang.slice(0, 2)}&theme=${theme}`
+async function ready(page, target) {
+  await target.waitFor()
+  await page.evaluate(() => document.fonts.ready)
+}
+async function pickMode(page, target) {
+  const easy = page.getByTestId('uimode-pick-easy')
+  await target.or(easy).first().waitFor()
+  if (await easy.isVisible()) await easy.click()
+  await target.waitFor()
+  await page.evaluate(() => document.fonts.ready)
+}
+
+const VIEWS = [{ width: 1440 }, { width: 390 }, { width: 1440, lang: 'en-US', theme: 'dark' }, { width: 390, lang: 'en-US', theme: 'dark' }]
+for (const view of VIEWS) {
+  await run('timezone-form', view, scene('form', view), async (page, label) => {
+    await ready(page, page.getByTestId('bot-form-tz-change'))
+    const tip = page.getByTestId('timezone-mismatch')
+    await tip.waitFor()
+    await page.waitForTimeout(300)
+    const PARTS = '.gm-box, .bf-sec, .bf-row, .bf-trig, .bf-tz, .bf-tzb'
+    const withTip = await rects(page, PARTS)
+    check(withTip.length > 6, `${label}: 没量到弹框里的各段`)
+    await shot(page, label)
+    await page.getByTestId('timezone-mismatch-keep').click()
+    await tip.waitFor({ state: 'hidden' })
+    same(await rects(page, PARTS), withTip, `${label}: 气泡收起前后位置或高度变了`)
+    check(!(await overflow(page, '.bf')), `${label}: 自动弹框横向溢出`)
+
+    await page.getByTestId('bot-form-tz-change').click()
+    await page.getByTestId('timezone-dialog').waitFor()
+    const BOX = '.gm-box:has([data-testid="timezone-dialog"])'
+    const before = await rects(page, BOX)
+    await page.getByTestId('timezone-here').click()
+    await page.getByTestId('timezone-effect').locator('li').first().waitFor()
+    await page.waitForTimeout(200)
+    same(await rects(page, BOX), before, `${label}: 选了新时区后弹框大小或位置变了`)
+    check(!(await overflow(page, '[data-testid="timezone-dialog"]')), `${label}: 更改时区弹框横向溢出`)
+    await shot(page, `${label}-dialog`)
+    // Esc 只收最上面这一层。
+    await page.keyboard.press('Escape')
+    await page.getByTestId('timezone-dialog').waitFor({ state: 'hidden' })
+    check(await page.getByTestId('bot-form-tz-change').isVisible(), `${label}: Esc 把自动弹框也关了`)
+  })
+
+  await run('settings-timezone', view, scene('settings', view), async (page, label) => {
+    const change = page.getByTestId('settings-timezone-change')
+    await ready(page, change)
+    await change.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(400)
+    check(!(await overflow(page, '[data-testid="settings-timezone"]')), `${label}: 时区一组横向溢出`)
+    await shot(page, label)
+    await change.click()
+    await page.getByTestId('timezone-dialog').waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByTestId('timezone-dialog').waitFor({ state: 'hidden' })
+    check(await change.isVisible(), `${label}: Esc 把设置弹框也关了`)
+  })
+
+  await run('about', view, '/automations?mock=1&settings=about', async (page, label) => {
+    const core = page.getByTestId('core-version')
+    await pickMode(page, core)
+    await page.waitForTimeout(400)
+    const zh = label.includes('-zh-')
+    same([(await page.getByTestId('console-version').innerText()).trim(), (await core.innerText()).trim()], zh ? ['云鸢 v0.54.9', '基于开源核心 v0.49.18'] : ['Kite v0.54.9', 'Built on open-source core v0.49.18'], `${label}: 版本文字不对`)
+    check(!(await overflow(page, '[data-testid="settings-about"]')), `${label}: 关于页横向溢出`)
+    await shot(page, label)
+  })
+
+  await run('member-head', view, `/actions?${new URLSearchParams({ mock: '1', task: 'task:t_login', session: 's_w2', quotaDemo: 'normal' })}`, async (page, label) => {
+    const context = page.getByTestId('companion-context')
+    await pickMode(page, context)
+    await page.waitForTimeout(1500)
+    const HEAD = '[data-testid="companion-head"]'
+    const parts = async () => ({ head: await rects(page, HEAD), name: (await rects(page, '[data-testid="companion-head-title"]')).map((r) => ({ l: r.l, t: r.t, h: r.h })), buttons: (await rects(page, '.ch-btn')).map((r) => ({ t: r.t, h: r.h })) })
+    const now = await parts()
+    const [name] = await rects(page, '[data-testid="companion-head-title"]')
+    const [metrics] = await rects(page, '[data-testid="companion-metrics"]')
+    const [head] = await rects(page, HEAD)
+    check(await page.getByTestId('companion-quota').isVisible(), `${label}: 成员页头没有额度`)
+    check(metrics.l >= name.l + name.w, `${label}: 额度与上下文压到名字 ${JSON.stringify([name, metrics])}`)
+    check(metrics.l + metrics.w <= head.l + head.w, `${label}: 额度与上下文超出页头 ${JSON.stringify([head, metrics])}`)
+    check(!(await overflow(page, HEAD)), `${label}: 页头横向溢出`)
+    await shot(page, label)
+    // 改前 = 没有额度与上下文、名字不让位。
+    await page.addStyleTag({ content: '.ch-metrics{display:none!important}.ch .ch-title{padding-right:0!important}' })
+    same(await parts(), now, `${label}: 放上额度与上下文前后，页头高度、名字左边界或按钮行变了`)
+  })
+}
+// 说明区放得下最多的内容：两位数让英文标题在 390 宽折成两行，下面 3 个自动（含一个已过期）都要完整可见。
+await run('timezone-effect-full', { width: 390, lang: 'en-US' }, scene('form-many', { lang: 'en-US' }), async (page, label) => {
+  await ready(page, page.getByTestId('bot-form-tz-change'))
+  await page.getByTestId('timezone-mismatch-change').click()
+  const effect = page.getByTestId('timezone-effect')
+  await effect.locator('li').nth(2).waitFor()
+  await page.waitForTimeout(200)
+  const got = await effect.evaluate((el) => {
+    const range = document.createRange()
+    range.selectNodeContents(el.querySelector('p'))
+    const li = [...el.querySelectorAll('li')]
+    return { title: el.querySelector('p').textContent, titleLines: new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size, rows: li.length, first: li[0].textContent, bottom: el.getBoundingClientRect().bottom, lastBottom: li.at(-1).getBoundingClientRect().bottom }
+  })
+  check(got.title.includes('12 active automations') && got.titleLines === 2, `${label}: 标题没有折成两行，没测到最满的情形 ${JSON.stringify(got)}`)
+  check(got.rows === 3 && got.first.includes('will not run'), `${label}: 不是 3 行含一条过期 ${JSON.stringify(got)}`)
+  check(got.lastBottom <= got.bottom, `${label}: 第 3 个自动被裁掉 ${JSON.stringify(got)}`)
+  console.log(`${label}: ${JSON.stringify(got)}`)
+  await shot(page, label)
+})
+await browser.close()
+await writeFile(path.join(out, 'assertions.json'), `${JSON.stringify({ passed: failures.length === 0, failures }, null, 2)}\n`)
+console.log(JSON.stringify({ passed: failures.length === 0, failures }, null, 2))
+if (failures.length) process.exitCode = 1
