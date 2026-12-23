@@ -110,6 +110,10 @@ func (a *App) openPluginConnectCard(ctx context.Context, who mcpCaller, install 
 		return "", err
 	}
 	if added {
+		// Someone installing on the page is already looking at the connect step.
+		if who.session != "" || who.asker != "" {
+			a.broadcastDecision(card.Owner, card)
+		}
 		a.emitDecisionEvent(card.Owner, card, "created")
 	}
 	return card.ID, nil

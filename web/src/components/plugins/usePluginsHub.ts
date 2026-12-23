@@ -10,7 +10,7 @@
 //   ?add=find（&category=ops|product|other）回到「全部」页签并滚到那一类；?tab=installed 打开「已下载」页签；?add=url 打开从地址安装（可带 &url=<地址>）；
 //   &confirm=third_party 带着 &url 直接读取并到安装确认；?add=own 回到列表页；?own=service|guide 直接到接入表单；
 //   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { lt } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
@@ -284,6 +284,20 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     for (const k of DEEP) delete rest[k]
     router.replace({ path: route.path, query: rest, hash: route.hash }).catch(() => {})
   }
+  // 正在安装的那一项装好时没有推送：详情开着就每隔几秒看一次，装好或装失败就地换过来。
+  const installing = computed(() => (sel.value?.state === 'installing' && pluginStatus(sel.value).dot === 'running' ? sel.value.installId : ''))
+  let timer: ReturnType<typeof setInterval> | undefined
+  watch(installing, (id) => {
+    clearInterval(timer)
+    if (!id) return
+    timer = setInterval(async () => {
+      try {
+        const p = await pluginsApi.get(id)
+        if (installing.value === id) replace(p)
+      } catch { /* 这次没读到，下次再看 */ }
+    }, 2000)
+  })
+  onBeforeUnmount(() => clearInterval(timer))
   function mount(afterLoad?: () => void) {
     onMounted(async () => {
       await load()

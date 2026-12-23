@@ -80,7 +80,11 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
   const up = /^\/plugins\/([^/:]+):upgrade$/.exec(p)
   if (method === 'POST' && up) {
     if (body.previewHash !== `h-${nextVersion}`) return reply(409, { code: 'plugin_preview_stale' })
-    return reply(200, { status: 'upgraded', plugin: { ...store.find((x) => x.installId === up[1]), version: nextVersion, availableVersion: undefined } })
+    // 提交后先交回原来的版本，新版本准备好才换过去。
+    const hit = store.find((x) => x.installId === up[1])!
+    const before = { ...hit }
+    Object.assign(hit, { version: nextVersion, availableVersion: undefined })
+    return reply(200, { status: 'upgraded', plugin: before })
   }
   if (method === 'POST' && p === '/plugins') {
     const added = base({ installId: 'ad_beta', name: 'beta', displayName: lt('乙发信') })
@@ -405,8 +409,8 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   store.push(third)
   nextVersion = '1.1.0'
   reqs = []
-  const upgraded = await pluginsApi.upgrade(third as unknown as PluginView)
-  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update', 'POST /plugins/ad_t:upgrade'])
+  const upgraded = await pluginsApi.upgrade({ ...third } as unknown as PluginView)
+  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update', 'POST /plugins/ad_t:upgrade', 'GET /plugins/ad_t'])
   expect(reqs[1]!.body).toEqual({ version: '1.1.0', previewHash: 'h-1.1.0' })
   expect(upgraded.version).toBe('1.1.0')
   nextVersion = '1.2.0'
@@ -480,6 +484,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   const field = { key: 'token', label: lt('访问令牌', 'Access token'), secret: true }
   const m = { id: 'token', kind: 'secret', label: lt('填访问令牌'), recipients: [{ kind: 'kite_signs', hosts: ['api.example.test'] }], checked: true, vaultType: 'sailboard/token', fields: [field] }
   store = [base({ installId: 'ad_key', serviceId: 'svc_key', name: 'key', displayName: lt('看板助手'), credentialState: 'expired', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [m] }, connection: { status: 'expired', methodId: 'token', account: 'lin' } }),
+    base({ installId: 'ad_slow', name: 'slow', displayName: lt('慢插件'), state: 'installing' }),
     base({ installId: 'svc_new', kind: 'custom_tools', name: 'new', displayName: lt('新服务'), source: 'custom', serviceId: 'svc_new', code: 'catalog_unread', credentialState: 'needs_binding', custom: { endpointHost: 'api.example.test', authKind: 'oauth', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] } })]
   const item = (id: string, usedBy: Json[]) => ({ id, name: `令牌 ${id}`, kind: 'plugin_secret', site: lt('云帆'), type: lt('访问令牌'), fields: [field], status: 'ok', usedBy, actions: ['replace', 'delete'], generation: 1 })
   let used = 'ad_key'
@@ -531,4 +536,10 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   expect($(tid('plugin-primary'))!.textContent).toBe('登录')
   await click(tid('plugin-primary'))
   expect($(tid('plugin-signin'))!.getAttribute('data-auth')).toBe('oauth')
+
+  // 装好时没有推送：详情开着，状态自己从「正在安装」换过来。
+  await router.push('/?settings=plugins&plugin=ad_slow')
+  await vi.waitFor(() => expect($(tid('plugin-state'))!.textContent).toContain('正在安装'))
+  store.find((x) => x.installId === 'ad_slow')!.state = 'active'
+  await vi.waitFor(() => expect($(tid('plugin-state'))!.textContent).toContain('已下载'), 4000)
 })

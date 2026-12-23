@@ -318,6 +318,7 @@ func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, 
 	ids := make([]string, 0, len(cards))
 	for _, card := range cards {
 		ids = append(ids, card.ID)
+		a.broadcastDecision(card.Owner, card)
 		a.emitDecisionEvent(card.Owner, card, "created")
 	}
 	return call, ids, nil

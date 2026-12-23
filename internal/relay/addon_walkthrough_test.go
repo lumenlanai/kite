@@ -191,18 +191,23 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			mcpCheck.Contains(t, skill, name)
 		}
 		client := relaytestHTTP(crouter, "alice")
+		page := fakeWebConn("user-alice", false)
+		capp.hub.addWeb(page)
 		var pending wire.PluginInstallResult
 		asked := call("s-mcp-fixture", sessiontools.InstallPlugin, gin.H{"url": origin, "reason": "Read the account", "runOn": gin.H{"kind": "remote"}, "idempotencyKey": "j11"})
 		mcpCheck.NoError(t, json.Unmarshal(asked.Data, &pending))
 		if pending.Preview == nil {
 			t.Fatal("install opened no approval card", asked.Message)
 		}
+		// Both cards reach a page that is already open.
+		mcpCheck.True(t, drainHasText(page, pending.DecisionIDs[0]))
 		approved := client.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
 		var receipt struct{ Result wire.PluginInstallResult }
 		mcpCheck.NoError(t, json.Unmarshal(approved.Body.Bytes(), &receipt))
 		if receipt.Result.Plugin == nil || receipt.Result.ConnectCard == "" {
 			t.Fatal("install produced no connection card", approved.Body.String())
 		}
+		mcpCheck.True(t, drainHasText(page, receipt.Result.ConnectCard))
 		id := receipt.Result.Plugin.InstallID
 		provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600}
 		capp.mcp.upstream.outbound.client.Transport = provider
