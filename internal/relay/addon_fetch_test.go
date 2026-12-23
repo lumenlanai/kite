@@ -289,8 +289,8 @@ func (r *hostFetchRig) refusedTokens() {
 	r.reset(1, false)
 	_, record = r.run("look")
 	sent := r.tokens()
-	mcpCheck.Len(t, sent, 2, r.place)
-	mcpCheck.NotEqual(t, sent[0], sent[len(sent)-1], r.place)
+	mcpCheck.Len(t, sent, 2)
+	mcpCheck.NotEqual(t, sent[0], sent[len(sent)-1])
 	mcpCheck.Equal(t, "succeeded", record.Status, r.place)
 
 	// The service's own 401 says the call was not carried out; a plugin that
@@ -301,7 +301,7 @@ func (r *hostFetchRig) refusedTokens() {
 	}
 	r.reset(1, false)
 	_, record = r.run("send")
-	mcpCheck.Len(t, r.tokens(), 1, r.place)
+	mcpCheck.Len(t, r.tokens(), 1)
 	mcpCheck.Equal(t, want, record.Status+" "+record.Code, r.place)
 	mcpCheck.Equal(t, "connected", r.signIn.connection(0).Status)
 
@@ -317,13 +317,13 @@ func (r *hostFetchRig) refusedTokens() {
 	_, card = r.run("wipe")
 	r.reset(1, false)
 	record = r.confirm(card)
-	mcpCheck.Len(t, r.tokens(), 1, r.place)
+	mcpCheck.Len(t, r.tokens(), 1)
 	mcpCheck.Equal(t, want, record.Status+" "+record.Code, r.place)
 
 	if r.place != "remote" {
 		r.reset(0, true)
 		_, record = r.run("send")
-		mcpCheck.Len(t, r.tokens(), 1, r.place)
+		mcpCheck.Len(t, r.tokens(), 1)
 		mcpCheck.Equal(t, "succeeded", record.Status, "the write itself was answered")
 	}
 }
@@ -337,8 +337,8 @@ func (r *hostFetchRig) outdated(set func(old bool)) {
 	r.reset(0, false)
 	for _, tool := range []string{"look", "send", "wipe"} {
 		reply, record := r.run(tool)
-		mcpCheck.Contains(t, reply, "connect_host_update_required", tool)
-		mcpCheck.NotEqual(t, "awaiting_confirmation", record.Status, tool)
+		mcpCheck.Contains(t, reply, "connect_host_update_required")
+		mcpCheck.NotEqual(t, "awaiting_confirmation", record.Status)
 	}
 	mcpCheck.Equal(t, 0, r.frames, r.place)
 	mcpCheck.Contains(t, r.web(http.MethodGet, "/v1/plugins/"+r.plugin.InstallID, nil).Body.String(), "connect_host_update_required")
