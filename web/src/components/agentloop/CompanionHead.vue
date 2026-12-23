@@ -55,8 +55,8 @@ const sessionStore = useSessionStore()
 const status = computed(() => agentWorkStatus(props.session))
 // 成员在等的观察与定时器：有就在元信息行放「等待中 n」胶囊（行高固定，出现与消失不动页头）。
 const watchlist = computed(() => watchlistOf(props.session))
-// 答完了还在等东西：状态点原位换成等待图标，悬停与读屏一并说出在等什么。
-const hold = computed(() => (status.value === 'roundDone' ? holdKind(watchlist.value) : null))
+// 答完了（或只剩后台任务在跑）还在等东西：状态点原位换成等待图标，悬停与读屏一并说出在等什么。
+const hold = computed(() => (status.value === 'roundDone' || status.value === 'background' ? holdKind(watchlist.value) : null))
 const dotText = computed(() => (hold.value ? `${statusText.value} · ${holdChipText(watchlist.value)}` : statusText.value))
 const showHolds = computed(() => !!watchlist.value && holdCount(watchlist.value) > 0)
 const ended = computed(() => status.value === 'ended')
@@ -382,7 +382,7 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
 .ch-dot[data-status='starting'],
 .ch-dot[data-status='background'] { animation: wb-breathe 1.6s ease-in-out infinite; }
 /* 等待图标比点大：居中叠在原来 7px 的位置上，名字不动。 */
-.ch-dot.holding { background: none; }
+.ch-dot.holding { background: none; animation: none; }
 .ch-hold { position: absolute; left: -3px; top: -3px; width: 13px; height: 13px; }
 .ch-dot[data-status='waiting'] { background: var(--gold); }
 .ch-dot[data-status='stopped'],

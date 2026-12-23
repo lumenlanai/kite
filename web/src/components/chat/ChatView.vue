@@ -295,9 +295,9 @@ function backgroundEndText(e: Extract<ChatEntry, { kind: 'turn' }>): string {
   if (props.phase !== 'ready' || n <= 0 || e.id !== lastTurnId.value) return ''
   return interpolate(n === 1 ? words.value.turnBackgroundOne : words.value.turnBackground, { n })
 }
-/** 结尾行的等待图标：只在这一行写的就是在等什么、且后台没有任务在跑时出现；后台在跑仍是原来的点。 */
+/** 结尾行的等待图标：只在这一行写的就是在等什么时出现；没有在等、只有后台任务在跑仍是原来的点。 */
 function holdMark(e: Extract<ChatEntry, { kind: 'turn' }>) {
-  if ((props.backgroundShells ?? 0) > 0 || !backgroundEndText(e) || endBase(e) !== holdEndText(props.watchlist)) return null
+  if (!backgroundEndText(e) || endBase(e) !== holdEndText(props.watchlist)) return null
   return holdKind(props.watchlist)
 }
 function endBase(e: Extract<ChatEntry, { kind: 'turn' }>): string {

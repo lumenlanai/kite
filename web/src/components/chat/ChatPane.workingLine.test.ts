@@ -158,14 +158,14 @@ it('答完后后台还在跑：relay 推来的阶段帧（录制）把最近一�
   expect(ends()[1]!.text()).toBe(ended('这一轮答完了，在等观察结果（最晚 09:05）'))
   const mark = () => ends()[1]!.element.querySelector('[data-testid="hold-mark"]')?.getAttribute('data-hold')
   expect(mark()).toBe('watching')
-  // 后台又有任务在跑：图标让回原来的点；停下后再出现。
+  // 后台又有任务在跑、同时还在等：照样是等待图标，不是原来的点。
   const last = shellFrames.frames[2]!.payload
   const shells = async (n: number, after: number) => {
     ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.phase', payload: { ...last, backgroundShells: n, at: last.at + after } }))
     await flushPromises()
   }
   await shells(1, 1)
-  expect([mark(), ends()[1]!.find('.chv-pulse').exists()]).toEqual([undefined, true])
+  expect([mark(), ends()[1]!.find('.chv-pulse').exists()]).toEqual(['watching', false])
   await shells(0, 2)
   await push(2, [{ id: 'w_1', label: '构建', state: 'paused', paused: true, deadlineAt: 1 }])
   expect([mark(), ends()[1]!.text()]).toEqual(['paused', ended('这一轮答完了，观察停住了，等它决定')])

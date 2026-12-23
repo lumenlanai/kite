@@ -177,6 +177,9 @@ it('两种模式下关闭入口只有页头一个，各状态的显示与可用�
   await wait('m1', 9, [], 1)
   await wait(sid, 1, [{ id: 'w_1', label: 'a', state: 'running', deadlineAt: 1 }], 0)
   expect([mark(), tag()]).toEqual(['watching', '已完成这一轮 · 等观察结果'])
+  await relay(shellFrames.frames[0]) // 后台还在跑、同时在等：图标照旧
+  expect([mark(), tag()]).toEqual(['watching', '后台在跑 · 等观察结果'])
+  await relay(shellFrames.frames[2])
   await w.setProps({ sessionId: 'm1' })
   expect([mark(), pops.length]).toEqual(['handoff', 0])
   await w.setProps({ sessionId: sid })
