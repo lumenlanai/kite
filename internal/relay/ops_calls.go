@@ -997,6 +997,10 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 	preview, err := a.buildOpsPreview(ctx, call, svc, tool, args, oldPreview.Reason, &held)
 	if err != nil && opsFailureCode(err) != "ops_preview_stale" {
 		call.Status, call.Code, call.FinishedAt = "failed", opsFailureCode(err), mcpNow()
+		var problem addonProblem
+		if errors.As(err, &problem) && problem.Next != "" {
+			call.Result = permissionNotice(problem)
+		}
 		return call, store.receipt(ctx, call, "confirmed")
 	}
 	if err != nil || previewHash != call.PreviewHash || preview.PreviewHash != call.PreviewHash || call.Risk != opsRisk(tool) {

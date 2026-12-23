@@ -78,12 +78,14 @@ func (a *App) explainMissingPermission(ctx context.Context, service mcpService, 
 	if first && method.Type != "oauth" && guide != "" {
 		problem.Next += "\n\n" + guide
 	}
-	notice, marshalErr := json.Marshal(map[string]any{"isError": true,
+	return permissionNotice(problem), problem
+}
+
+// permissionNotice is the explanation as the record of the call keeps it.
+func permissionNotice(problem addonProblem) json.RawMessage {
+	notice, _ := json.Marshal(map[string]any{"isError": true,
 		"content": []map[string]string{{"type": "text", "text": problem.Next}}})
-	if marshalErr != nil {
-		return result, err
-	}
-	return notice, problem
+	return notice
 }
 
 func oauthScopes(method addon.ConnectMethod) []string {

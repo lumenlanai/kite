@@ -1,9 +1,11 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 
 	"go.uber.org/zap"
 )
@@ -49,11 +51,12 @@ func (a *App) holdGrant(ctx context.Context, s mcpService, b mcpBinding) *grantH
 	} else {
 		text, ok, legacy := a.openMCP(b.SecretCT, bindingMCPAAD(b.ServiceID, b.Member))
 		c, decoded, err := decodeStoredMCPCredential([]byte(text))
-		if !ok || legacy || !decoded || err != nil || c.RefreshToken == "" {
+		if !ok || legacy || !decoded || err != nil || c.AccessToken == "" && c.RefreshToken == "" {
 			c.Ops.Close()
 			return nil
 		}
 		h.access, h.refresh = []byte(c.AccessToken), []byte(c.RefreshToken)
+		h.issuer = cmp.Or(h.issuer, s.Auth.Issuer)
 	}
 	client, err := a.boundClient(ctx, s, b)
 	if err != nil {
@@ -154,16 +157,15 @@ func (a *App) disconnect(ctx context.Context, service, member string) (string, e
 		if b.State == "revoked" {
 			return mcpFailure("mcp_access_revoked", "")
 		}
-		if _, err := cancelFlows(ctx, tx, service, member, "", flowEndedByDisconnect); err != nil {
+		if b.Stored != "" {
+			if err := a.mcp.store.deleteBinding(ctx, tx, b, []string{"pending", "authorized", "expired"}); err != nil {
+				return err
+			}
+		}
+		if _, err := cancelFlows(ctx, tx, service, member, "", flowEndedByDisconnect); err != nil || b.Stored == "" {
 			return err
 		}
-		if b.Stored == "" {
-			return nil
-		}
-		if err := deleteGrantItem(ctx, tx, service, member); err != nil {
-			return err
-		}
-		return a.mcp.store.deleteBinding(ctx, tx, b, []string{"pending", "authorized", "expired"})
+		return deleteGrantItem(ctx, tx, service, member)
 	})
 }
 
@@ -188,19 +190,49 @@ func (a *App) revokeAccess(ctx context.Context, id, member, by string) error {
 	return err
 }
 
-// holdServiceGrants reads every member's token before a service is removed.
-func (a *App) holdServiceGrants(ctx context.Context, s mcpService) ([]*grantHandle, error) {
-	bindings, err := a.mcp.store.serviceBindings(ctx, s.ID)
-	if err != nil {
-		return nil, err
-	}
-	var out []*grantHandle
-	for _, b := range bindings {
-		if h := a.holdGrant(ctx, s, b); h != nil {
-			out = append(out, h)
+// errConnectionMoved means a token was read from a connection that has changed
+// since: it is read again before anything is deleted.
+var errConnectionMoved = errors.New("connection changed since its token was read")
+
+func sameConnection(x, y mcpBinding) bool {
+	return x.Member == y.Member && x.Stored == y.Stored && x.UpdatedAt == y.UpdatedAt && x.AuthEpoch == y.AuthEpoch &&
+		x.ItemID == y.ItemID && x.ItemGen == y.ItemGen
+}
+
+// removeWithGrants reads every member's token and then runs remove, which has
+// to call unmoved once it has locked the service. A connection made or renewed
+// in between is read again, so its token is released too.
+func (a *App) removeWithGrants(ctx context.Context, s mcpService, remove func(unmoved func(*sql.Tx) error) error) error {
+	for range 3 {
+		bindings, err := a.mcp.store.serviceBindings(ctx, s.ID)
+		if err != nil {
+			return err
+		}
+		var held []*grantHandle
+		for _, b := range bindings {
+			if h := a.holdGrant(ctx, s, b); h != nil {
+				held = append(held, h)
+			}
+		}
+		err = remove(func(tx *sql.Tx) error {
+			current, err := a.mcp.store.lockServiceBindings(ctx, tx, s.ID)
+			if err == nil && !slices.EqualFunc(bindings, current, sameConnection) {
+				err = errConnectionMoved
+			}
+			return err
+		})
+		if err == nil {
+			a.releaseServiceGrants(context.WithoutCancel(ctx), held)
+			return nil
+		}
+		for _, h := range held {
+			h.clear()
+		}
+		if !errors.Is(err, errConnectionMoved) {
+			return err
 		}
 	}
-	return out, nil
+	return mcpFailure("conflict", "")
 }
 
 // releaseServiceGrants runs after the removal committed, within one time limit

@@ -87,6 +87,8 @@ type PluginDiff struct {
 	CredentialsChanged bool
 	HostsChanged       []string
 	ServersChanged     bool
+	// ConnectChanged: a connection made before does not cover this version.
+	ConnectChanged bool
 }
 
 func Diff(old, next *Manifest) PluginDiff {
@@ -147,7 +149,7 @@ func serverHost(raw string) string {
 }
 
 func (d PluginDiff) Widens() bool {
-	if len(d.Changed) > 0 || d.CredentialsChanged || len(d.HostsChanged) > 0 || d.ServersChanged {
+	if len(d.Changed) > 0 || d.CredentialsChanged || len(d.HostsChanged) > 0 || d.ServersChanged || d.ConnectChanged {
 		return true
 	}
 	return slices.ContainsFunc(d.Added, func(t wire.PluginTool) bool { return t.Risk != "read" })
@@ -157,7 +159,7 @@ func (d PluginDiff) Wire() wire.PluginDiff {
 	return wire.PluginDiff{
 		Added: d.Added, Removed: d.Removed, Changed: d.Changed,
 		CredentialsChanged: d.CredentialsChanged, HostsChanged: d.HostsChanged,
-		ServersChanged: d.ServersChanged, Widens: d.Widens(),
+		ServersChanged: d.ServersChanged, ConnectChanged: d.ConnectChanged, Widens: d.Widens(),
 	}
 }
 

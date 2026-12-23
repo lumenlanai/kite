@@ -384,8 +384,8 @@ func updateMCPServicePolicy(ctx context.Context, tx *sql.Tx, id string, policy w
 	return mcpRequireWrite(result, err)
 }
 
-func (s mcpStore) deleteService(ctx context.Context, id string, expected int64) error {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=? AND (?=0 OR updated_at_ms=?)", id, expected, expected)
+func deleteService(ctx context.Context, tx *sql.Tx, id string, expected int64) error {
+	result, err := tx.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=? AND (?=0 OR updated_at_ms=?)", id, expected, expected)
 	return mcpRequireWrite(result, err)
 }
 
@@ -521,8 +521,10 @@ func (s mcpStore) listBindings(ctx context.Context, serviceID string, members []
 	return mcpRows(rows, err, s.scanBinding)
 }
 
+// bindingForUpdate locks the connection alone. Locking the item it refers to as
+// well would let two plugins that exchange their keys wait for each other.
 func (s mcpStore) bindingForUpdate(ctx context.Context, tx *sql.Tx, id, member string) (mcpBinding, error) {
-	return s.scanBinding(tx.QueryRowContext(ctx, mcpBindingSelect+" WHERE b.service_id=? AND b.member=? FOR UPDATE", id, member))
+	return s.scanBinding(tx.QueryRowContext(ctx, mcpBindingSelect+" WHERE b.service_id=? AND b.member=? FOR UPDATE OF b", id, member))
 }
 
 func (s mcpStore) deleteMemberOAuthFlow(ctx context.Context, tx *sql.Tx, id, member string) error {
@@ -666,6 +668,38 @@ func (s mcpStore) deleteSkill(ctx context.Context, id string, expected int) erro
 	return mcpRequireWrite(result, err)
 }
 
+// lockOwnerRows takes everything purgeOwner deletes in the order every other
+// transaction takes it, so none of them waits for the other.
+func lockOwnerRows(ctx context.Context, tx *sql.Tx, owner string, installs []addonInstall) error {
+	audiences, args := "''", make([]any, len(installs))
+	for i, install := range installs {
+		args[i] = install.ID
+	}
+	if len(args) > 0 {
+		audiences = mcpSQLSlots(len(args))
+	}
+	for _, step := range []struct {
+		query string
+		args  []any
+	}{
+		{"SELECT id FROM mcp_services WHERE scope='user' AND scope_id=? ORDER BY id FOR UPDATE", []any{owner}},
+		{"SELECT service_id FROM mcp_bindings WHERE member=? ORDER BY service_id FOR UPDATE", []any{owner}},
+		{"SELECT state FROM mcp_oauth_flows WHERE member=? ORDER BY state FOR UPDATE", []any{owner}},
+		{"SELECT id FROM oauth_client_apps WHERE audience IN (" + audiences + ") ORDER BY id FOR UPDATE", args},
+		{"SELECT id FROM vault_items WHERE scope='member' AND scope_id=? OR scope='install' AND scope_id IN (" + audiences + ") ORDER BY id FOR UPDATE",
+			append([]any{owner}, args...)},
+	} {
+		rows, err := tx.QueryContext(ctx, step.query, step.args...)
+		if _, err = mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
+			var id string
+			return id, row.Scan(&id)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
 	var addons []addonInstall
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
@@ -675,6 +709,9 @@ func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
 			if err != nil {
 				return err
 			}
+		}
+		if err := lockOwnerRows(ctx, tx, owner, addons); err != nil {
+			return err
 		}
 		for _, install := range addons {
 			for _, query := range []string{

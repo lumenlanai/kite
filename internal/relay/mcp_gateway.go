@@ -698,7 +698,11 @@ func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCa
 		result, cut, err = a.mcp.upstream.callTool(ctx, service, identity.member, b.UpdatedAt, credential, tool.Name, args)
 	}
 	if mcpUpstreamStatus(err, http.StatusUnauthorized) && b.State == "authorized" {
-		return nil, a.mcpServiceDenial(state, mcpFailureCode(a.markExpired(ctx, b)))
+		expire := a.markExpired
+		if service.AddonInstallID != "" {
+			expire = a.expireAddonKey
+		}
+		return nil, a.mcpServiceDenial(state, mcpFailureCode(expire(ctx, b)))
 	}
 	if err != nil {
 		return nil, a.mcpServiceError(state, err)

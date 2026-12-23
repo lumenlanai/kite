@@ -141,6 +141,7 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 	if err != nil {
 		return nil, err
 	}
+	ctx = a.withRunnerAskedOnce(ctx)
 	for _, install := range installed {
 		service, err := a.addonService(ctx, install.ID)
 		if err != nil {

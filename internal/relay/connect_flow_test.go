@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -177,6 +178,26 @@ func (b *readBarrier) Use(ctx context.Context, binding mcpBinding) (heldSecret, 
 	return held, err
 }
 
+// useHook runs then once, right after a stored authorization was read.
+type useHook struct {
+	connectVault
+	ran  atomic.Bool
+	then func()
+}
+
+func (h *useHook) Use(ctx context.Context, binding mcpBinding) (heldSecret, error) {
+	held, err := h.connectVault.Use(ctx, binding)
+	if h.ran.CompareAndSwap(false, true) {
+		h.then()
+	}
+	return held, err
+}
+
+// signInOrKeyPlugin also takes a key.
+var signInOrKeyPlugin = strings.TrimSuffix(signInPlugin, "]}") + `,{"id":"token","type":"secret","label":{"en":"Access token"},"credentialType":"api_token",
+	"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+	"delivery":{"mode":"proxy","hosts":["signin.example"],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`
+
 const signInPlugin = `,"connect":{"site":{"id":"signin-site","name":{"en":"Sign-in"}},"methods":[{"id":"signin","type":"oauth","label":{"en":"Sign in"},
 	"oauth":{"issuer":"https://auth.example","authorizationEndpoint":"https://auth.example/authorize","tokenEndpoint":"https://auth.example/token",
 		"issParameter":true,"scopes":[{"name":"read","label":{"en":"Read"}},{"name":"write","label":{"en":"Write"}}],
@@ -203,7 +224,7 @@ func testAccountSignIn(t *testing.T, app *App, router *gin.Engine) {
 		mcpCheck.NoError(t, err)
 	})
 	for i, name := range []string{"signin", "signintwo"} {
-		origin := serveAddonFixture(t, app, "1.0.0", signInPlugin, nil, addonFixtureOptions{name: name, prefix: name, protocol: "1.2",
+		origin := serveAddonFixture(t, app, "1.0.0", signInOrKeyPlugin, nil, addonFixtureOptions{name: name, prefix: name, protocol: "1.2",
 			tools:   `{"read":{"risk":"read","label":{"en":"Read"}}}`,
 			servers: `{"mosaic":{"type":"streamable-http","url":"https://signin.example/mcp"}}`})
 		input := previewAddonFixture(t, router, origin, name)
@@ -224,7 +245,9 @@ func testAccountSignIn(t *testing.T, app *App, router *gin.Engine) {
 	s.outcomes()
 	s.refusedCallbacks()
 	s.renewal()
+	s.switching()
 	s.ending()
+	s.removing()
 }
 
 func (s *signInCase) do(who, method, path string, body any, status int) string {
@@ -565,6 +588,73 @@ func (s *signInCase) renewalInterrupted() {
 	release()
 	<-done
 	mcpCheck.Equal(t, "not_connected", s.connection(0).Status)
+	mcpCheck.Equal(t, 0, s.grants())
+}
+
+// switching fills in a key while signing in is under way or done.
+func (s *signInCase) switching() {
+	t := s.t
+	t.Helper()
+	useKey := func(name, key string) {
+		t.Helper()
+		s.do("alice", http.MethodPost, s.path(0, "/connection/secret"),
+			gin.H{"methodId": "token", "name": name, "fields": gin.H{"token": key}}, http.StatusOK)
+	}
+	_, _, before := s.counts()
+	reply := s.finishHeld(s.start(0), func() { useKey("First", "own-key-one") })
+	mcpCheck.NotContains(t, reply, `"outcome":"done"`)
+	mcpCheck.Equal(t, "own-key-one", s.called())
+	_, _, after := s.counts()
+	mcpCheck.Equal(t, before+1, after, "the authorization that lost is given up")
+	mcpCheck.Equal(t, 0, s.grants())
+	mcpCheck.Equal(t, "", s.connection(0).LastOutcome)
+
+	s.disconnect(0)
+	s.start(0)
+	s.do("alice", http.MethodPost, s.path(0, "/connection/cancel"), gin.H{"flowId": s.connection(0).FlowID}, http.StatusOK)
+	mcpCheck.Equal(t, "canceled", s.connection(0).LastOutcome)
+	useKey("Second", "own-key-two")
+	mcpCheck.Equal(t, "", s.connection(0).LastOutcome, "an attempt from before the key is over")
+
+	s.connect(0)
+	_, _, before = s.counts()
+	useKey("Third", "own-key-three")
+	_, _, after = s.counts()
+	mcpCheck.Equal(t, before+1, after, "the account the key replaces is given up")
+	mcpCheck.Equal(t, 0, s.grants())
+	s.disconnect(0)
+}
+
+// removing uninstalls a plugin while its member signs in again, and clears an
+// authorization nothing refers to.
+func (s *signInCase) removing() {
+	t := s.t
+	t.Helper()
+	s.provider.with(func() { s.provider.revokeDown = false })
+	s.connect(1)
+	var last string
+	vault := s.app.mcp.vault
+	s.app.mcp.vault = &useHook{connectVault: vault, then: func() {
+		s.connect(1)
+		s.provider.with(func() { last = "signin-refresh-" + strconv.Itoa(s.provider.issued) })
+	}}
+	s.do("alice", http.MethodDelete, s.path(1, ""), nil, http.StatusOK)
+	s.app.mcp.vault = vault
+	mcpCheck.Equal(t, 0, s.grants())
+	s.provider.with(func() {
+		mcpCheck.True(t, last != "" && slices.Contains(s.provider.revoked, last), last, s.provider.revoked)
+	})
+
+	// The previous release removes the connection alone.
+	s.connect(0)
+	_, err := s.app.addons.db.Exec("DELETE FROM mcp_bindings WHERE service_id=?", s.plugins[0].ServiceID)
+	mcpCheck.NoError(t, err)
+	s.start(0)
+	s.app.sweepConnectOrphans(t.Context())
+	mcpCheck.Equal(t, 1, s.grants(), "signing in may still use it")
+	_, err = s.app.addons.db.Exec("UPDATE mcp_oauth_flows SET expires_at_ms=? WHERE service_id=?", mcpNow()-1, s.plugins[0].ServiceID)
+	mcpCheck.NoError(t, err)
+	s.app.sweepConnectOrphans(t.Context())
 	mcpCheck.Equal(t, 0, s.grants())
 }
 

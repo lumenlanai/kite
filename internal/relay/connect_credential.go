@@ -41,7 +41,7 @@ func (a *App) getConnectionCredential(c *gin.Context) {
 		writeMCPError(c, err)
 		return
 	}
-	_, secret := secretMethod(manifest, binding.MethodID)
+	_, secret := manifest.SecretMethod(binding.MethodID)
 	if !secret || a.mcpCredentialVault() == nil || binding.Stored == "" || binding.Stored == "revoked" || binding.Stored == "pending" ||
 		binding.AuthKind == "oauth" || binding.ItemID != "" || len(binding.SecretCT) != 0 {
 		writeMCPError(c, mcpFailure("vault_item_not_found", ""))

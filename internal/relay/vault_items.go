@@ -248,7 +248,7 @@ func (a *App) selectableItems(ctx context.Context, actor, installID, methodID st
 	if err != nil {
 		return nil, err
 	}
-	method, ok := secretMethod(manifest, methodID)
+	method, ok := manifest.SecretMethod(methodID)
 	if !ok {
 		return nil, mcpFailure("mcp_input_invalid", "method")
 	}

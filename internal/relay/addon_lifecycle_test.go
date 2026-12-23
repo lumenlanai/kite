@@ -326,11 +326,13 @@ func TestAddonLifecycleStates(t *testing.T) {
 		host := &wire.AddonHostHello{Platform: "linux-amd64", RecipientPK: base64.StdEncoding.EncodeToString(recipient.PublicKey().Bytes())}
 		daemon.addonHost = host
 		daemon.mcpServicesCap = true
-		origin := serveAddonFixture(t, keyApp, "1.0.0", `,"connect":{"site":{"id":"mosaic-site","name":{"en":"Mosaic"}},"methods":[{"id":"token","type":"secret",
+		const keyed = `,"connect":{"site":{"id":"mosaic-site","name":{"en":"Mosaic"}},"methods":[{"id":"token","type":"secret",
 			"label":{"en":"Access token"},"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
-			"delivery":{"mode":"handoff"}}]}`, nil, addonFixtureOptions{name: "keycheck", prefix: "keycheck", protocol: "1.2",
+			"delivery":{"mode":"handoff"}}]}`
+		options := addonFixtureOptions{name: "keycheck", prefix: "keycheck", protocol: "1.2",
 			platform: "linux-amd64", servers: `{"mosaic":{"type":"stdio","command":"./bin/server"}}`,
-			tools: `{"whoami":{"risk":"read","role":"health","label":{"en":"Check"}}}`})
+			tools: `{"whoami":{"risk":"read","role":"health","label":{"en":"Check"}}}`}
+		origin := serveAddonFixture(t, keyApp, "1.0.0", keyed, nil, options)
 		preview, err := keyApp.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
 		mcpCheck.NoError(t, err)
 		installed, err := keyApp.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
@@ -391,6 +393,44 @@ func TestAddonLifecycleStates(t *testing.T) {
 			mcpCheck.Equal(t, check.saved, saved, check.name)
 		}
 		mcpCheck.NoError(t, keyApp.uninstallAddon(t.Context(), "user-alice", installed.Plugin.InstallID, "web"))
+
+		// A saved key named at installation is used at once while the computer
+		// prepares; one that never gets ready says so on its card.
+		var item string
+		mcpCheck.NoError(t, keyApp.addons.db.QueryRowContext(t.Context(), "SELECT id FROM vault_items WHERE scope_id='user-alice' AND name='accepted'").Scan(&item))
+		for _, named := range []bool{true, false} {
+			options.name, options.prefix = "keynamed", "keynamed"
+			version := "1.0.0" // the fixture signs each version with its own key
+			if !named {
+				options.name, options.prefix, options.tools = "keylater", "keylater", `{"look":{"risk":"read","label":{"en":"Look"}}}`
+				version = "1.0.1"
+			}
+			serveSignedAddonFixture(t, keyApp, "official", version, keyed, options)
+			preview, err := keyApp.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: options.name})
+			mcpCheck.NoError(t, err)
+			input := addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, IdempotencyKey: options.name,
+				RunOn: wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"}}
+			if named {
+				input.CredentialID = item
+			}
+			drain(daemon)
+			result, err := keyApp.installAddon(t.Context(), mcpCaller{member: "user-alice"}, input)
+			mcpCheck.NoError(t, err)
+			mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+			mcpCheck.Equal(t, result.Plugin.InstallID, prepare.InstallID)
+			if named {
+				mcpCheck.Equal(t, "", result.ConnectCard)
+				mcpCheck.Equal(t, item, result.Plugin.Connection.VaultItem.ID)
+			} else {
+				reply := relaytestHTTP(keyRouter, "alice").Request(http.MethodPost, "/v1/plugins/"+prepare.InstallID+"/connection/secret", gin.H{"methodId": "token", "itemId": item})
+				mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+				keyApp.sweepAddonPreparations(t.Context(), time.Now().Add(61*time.Minute))
+				card, _, err := keyApp.decisions.GetDecision(t.Context(), "user-alice", result.ConnectCard)
+				mcpCheck.NoError(t, err)
+				mcpCheck.Equal(t, "prepare_failed", card.Answer)
+			}
+			mcpCheck.NoError(t, keyApp.uninstallAddon(t.Context(), "user-alice", prepare.InstallID, "web"))
+		}
 	})
 	t.Run("the host sends a token the plugin never sees", testHostFetch)
 	t.Run("an upgrade and a missing permission", testUpgradeRecipients)

@@ -128,6 +128,8 @@ describe('运维确认卡同意只点一次', () => {
     for (const [call, said] of [
       [ended('succeeded'), '这项操作已执行成功'],
       [ended('failed', 'mcp_credential_gone'), '没有执行成功：凭据已删除或不能用了，请换一份凭据'],
+      [ended('failed', 'mcp_upstream_timeout'), '没有执行成功：对方没有及时回应，请稍后再试'],
+      [ended('unknown', 'connect_outcome_unknown'), '操作可能已经执行，请先核对，再决定要不要重做。'],
       [ended('expired', 'ops_call_expired'), '请求已过期，没有执行'],
       [ended('rejected', 'ops_call_withdrawn'), '请求已撤回。'],
       [ended('rejected'), '请求已被拒绝，没有执行'],
