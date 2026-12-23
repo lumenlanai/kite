@@ -527,6 +527,7 @@ func (a *App) restorePendingDecisions(ctx context.Context) {
 	}
 	for _, d := range list {
 		if isPermissionAskRef(d.ID) {
+			a.permissionAskOpen.Store(d.SessionID, struct{}{})
 			continue // 不是对话里的提问卡：只在「等你决定」里答
 		}
 		agent := ""

@@ -97,19 +97,31 @@ func (a *App) requestPermissionAsk(ctx context.Context, owner string, s Session,
 		id = permissionAskPrefix + hex.EncodeToString(sum[:16])
 	}
 
-	a.permissionAskMu.Lock()
-	defer a.permissionAskMu.Unlock()
+	unlock := a.permissionAskGate(s.ID)
+	defer unlock()
+	// 先登记再读对话：此后结束的对话一定会来撤卡。
+	a.permissionAskOpen.Store(s.ID, struct{}{})
+	s, ok := a.sessions.Get(s.ID)
+	if !ok {
+		return nil, beforeToolEffect(errors.New("not_found"))
+	}
 	if existing, found, err := a.decisions.GetDecision(ctx, owner, id); err != nil {
 		return nil, errors.New("request_unavailable")
 	} else if found {
 		if ask, ok := permissionAskFrom(existing); !ok || ask.Mode != p.Mode {
-			return nil, beforeToolEffect(errors.New("idempotency_conflict"))
+			return nil, a.permissionAskRejection(ctx, owner, "idempotency_conflict")
 		}
 		return permissionAskReceipt(existing), nil
 	}
 	// 与网页提请同一套校验。
 	if err := a.checkPermissionTarget(s, p.Mode, when); err != nil {
-		return nil, beforeToolEffect(err)
+		return nil, a.permissionAskRejection(ctx, owner, err.Error())
+	}
+	// 建出来得有人能答：与答卡同一口径。
+	if may, err := a.mayOwnPermissionSwitch(owner, s); err != nil {
+		return nil, errors.New("request_unavailable")
+	} else if !may {
+		return nil, a.permissionAskRejection(ctx, owner, "not_owner")
 	}
 	pending, err := a.pendingPermissionAsks(ctx, owner, s.ID)
 	if err != nil {
@@ -133,8 +145,9 @@ func (a *App) requestPermissionAsk(ctx context.Context, owner string, s Session,
 		Question: agenttext.T(a.accountAgentLocaleCtx(ctx, owner), "permission_switch.question", nil),
 		Options:  relayChoiceLabels(decisionKindPermissionSwitch),
 	}
-	// 对话里的智能体给自己申请：答复照常送回它。替别的对话申请：不往那个对话里塞话，申请方自己查。
-	asker, name := caller.ID, caller.Name
+	// 对话里的智能体给自己申请：答复照常送回它。别处发起的（别的对话、远程凭据、用户身份的调用）：
+	// 不往那个对话里塞话，申请方自己查。
+	asker, name := orDefault(caller.ID, "user:"+owner), caller.Name
 	if callerSessionOf(caller) == s.ID {
 		asker, name = "", attentionSessionLabel(a.withDisplayTitle(s))
 	}
@@ -144,6 +157,34 @@ func (a *App) requestPermissionAsk(ctx context.Context, owner string, s Session,
 	}
 	a.broadcastFleet()
 	return permissionAskReceipt(d), nil
+}
+
+// permissionAskRejection 是给智能体看的拒绝：码后面跟一句下一步。
+func (a *App) permissionAskRejection(ctx context.Context, owner, code string) error {
+	err := errors.New(code)
+	switch code {
+	case "not_owner", "machine_offline", "machine_outdated", "resume_unsupported", "permission_unchanged", "idempotency_conflict":
+		err = hintedError{code: code, hint: agenttext.T(a.accountAgentLocaleCtx(ctx, owner), "tool.request_permission_switch.refused."+code, nil)}
+	}
+	return beforeToolEffect(err)
+}
+
+// permissionAskGate 取这个对话申请卡的锁。
+func (a *App) permissionAskGate(sid string) func() {
+	l := &a.permissionAskGates[stableLockStripe(sid)]
+	l.Lock()
+	return l.Unlock
+}
+
+// restorePermissionAsks 在服务端启动时撤下已结束对话的卡。有卡的对话在 restorePendingDecisions 读未答项时已登记，
+// 这里不再逐个对话查库。
+func (a *App) restorePermissionAsks() {
+	a.permissionAskOpen.Range(func(key, _ any) bool {
+		if s, ok := a.sessions.Get(key.(string)); ok && s.EndedAt != nil && !reconcileAbsentRecoverable(s, a.sessions.now()) {
+			go a.withdrawPermissionAsks(s.ID, "")
+		}
+		return true
+	})
 }
 
 // pendingPermissionAsks 列这个对话还没答的申请卡。
@@ -157,12 +198,15 @@ func (a *App) pendingPermissionAsks(ctx context.Context, owner, sid string) ([]A
 
 // withdrawPermissionAsks 在对话结束、或已经换成了目标档时撤下没答的卡。mode 空 = 这个对话的全部。
 func (a *App) withdrawPermissionAsks(sid string, mode wire.PermissionMode) {
+	if _, open := a.permissionAskOpen.Load(sid); !open {
+		return
+	}
+	unlock := a.permissionAskGate(sid)
+	defer unlock()
 	s, ok := a.sessions.Get(sid)
 	if !ok || a.decisions == nil {
 		return
 	}
-	a.permissionAskMu.Lock()
-	defer a.permissionAskMu.Unlock()
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), 5*time.Second)
 	defer cancel()
 	// 卡挂在提请人账上，对话结束后电脑归属可能已经读不到，按开对话的人找。
@@ -171,13 +215,19 @@ func (a *App) withdrawPermissionAsks(sid string, mode wire.PermissionMode) {
 		a.log.Warn("撤换权限申请卡时读取失败", zap.String("session", sid), zap.Error(err))
 		return
 	}
+	left := 0
 	for _, d := range pending {
 		if ask, ok := permissionAskFrom(d); !ok || mode != "" && ask.Mode != mode {
+			left++
 			continue
 		}
 		if _, _, err := a.finishDecision(ctx, d.Owner, d.ID, decisionWithdrawn, "", decisionByRelay, "permission_switch"); err != nil {
+			left++
 			a.log.Warn("撤换权限申请卡失败", zap.String("decision", d.ID), zap.Error(err))
 		}
+	}
+	if left == 0 {
+		a.permissionAskOpen.Delete(sid)
 	}
 }
 
@@ -197,11 +247,15 @@ func (a *App) answerPermissionAsk(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "answer_required"})
 		return
 	}
-	a.permissionAskMu.Lock()
-	defer a.permissionAskMu.Unlock()
 	ctx := c.Request.Context()
 	id := c.Param("id")
 	d, found, err := a.decisions.GetDecision(ctx, actor, id)
+	if err == nil && found {
+		// 按对话上锁，锁内重读卡。
+		unlock := a.permissionAskGate(d.SessionID)
+		defer unlock()
+		d, found, err = a.decisions.GetDecision(ctx, actor, id)
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
 		return
@@ -242,10 +296,21 @@ func (a *App) answerPermissionAsk(c *gin.Context) {
 		}
 		return done, true
 	}
-	// 卡编号就是请求编号：提请过而卡没结上（中途重启）时只补结卡，不再换一次。
+	// 提请过而卡没结上（中途重启）时只补结卡，不再换一次。只有还在进行的、或已经换上的算提请过；
+	// 上次没换成、退回或没能确认的，再同意就重新提请。
 	requested := false
 	if r := s.PermissionRecord; r != nil {
-		requested = r.Pending != nil && r.Pending.RequestID == id || r.Last != nil && r.Last.RequestID == id
+		switch {
+		case r.Pending != nil && r.Pending.Card == id:
+			// 记录还在但没有占位：结局还没写进库，此刻说不清换没换，卡留着。
+			if a.permissionSwitchOf(s.ID) == nil {
+				reply(http.StatusConflict, errSwitchInProgress, d)
+				return
+			}
+			requested = true
+		case r.Last != nil && r.Last.Card == id:
+			requested = r.Last.State == wire.PermissionRequestApplied
+		}
 	}
 	if code, _ := choiceCodeOf(set, stored); code == "permission_switch.approve" && !requested {
 		if !a.applyPermissionAsk(c, identity, s, d, ask, req.Snapshot, reply, finish) {
@@ -301,7 +366,7 @@ func (a *App) applyPermissionAsk(c *gin.Context, identity Identity, s Session, d
 	if current.Snapshot != snapshot {
 		return stale()
 	}
-	in := permissionInput{Mode: ask.Mode, When: ask.When, requestID: d.ID}
+	in := permissionInput{Mode: ask.Mode, When: ask.When, card: d.ID}
 	for _, need := range current.Needs {
 		in.Acknowledge = append(in.Acknowledge, need.Kind)
 	}
@@ -325,11 +390,16 @@ func (a *App) applyPermissionAsk(c *gin.Context, identity Identity, s Session, d
 	return false
 }
 
-// permissionToolView 是 kite_get_session 的 permission。
-func (a *App) permissionToolView(s Session) map[string]any {
+// permissionToolView 是 kite_get_session 的 permission。调用账号换不了的，不引着它去申请。
+func (a *App) permissionToolView(owner string, s Session) map[string]any {
 	control := a.permissionControlView(s)
 	if control == nil {
 		return nil
+	}
+	if may, err := a.mayOwnPermissionSwitch(owner, s); err != nil {
+		control.Available, control.Blocked = false, "request_unavailable"
+	} else if !may {
+		control.Available, control.Blocked = false, "not_owner"
 	}
 	current, tracked := control.Approved, false
 	o := s.RuntimeOptions

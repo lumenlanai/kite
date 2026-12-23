@@ -44,6 +44,8 @@ type permissionRequest struct {
 	Stage     string `json:"stage,omitempty"` // target / original
 	// FromNative：批准过的档是明确选的原生默认（见 approvedNativeDefault）。回滚时下发字面量 default。
 	FromNative bool `json:"fromNative,omitempty"`
+	// Card：这次请求是哪张申请卡提的。请求编号每次现发（同一张卡重提时结局不会混），两者靠这一项对应。
+	Card string `json:"card,omitempty"`
 }
 
 // SetPermissionRecord 写换权限记录；同一把会话写锁内带上换模型的槽。
@@ -111,14 +113,21 @@ func permissionUnchanged(s Session, target wire.PermissionMode) bool {
 	return o != nil && o.PermissionTracked != nil && *o.PermissionTracked && o.PermissionLive == o.Permission
 }
 
-// canSwitchPermission 是「谁能换」的唯一判定：本人网页登录、非演示账号、严格机主、对话是自己开的。
-// 查归属出错按不能换。
+// canSwitchPermission 是「谁能换」的唯一判定：本人网页登录，且这个账号换得了这个对话。查归属出错按不能换。
 func (a *App) canSwitchPermission(identity Identity, session Session) bool {
-	if !a.isUserWebIdentity(identity) || a.isDemoActor(identity.Actor) || session.StartedBy != identity.Actor {
+	if !a.isUserWebIdentity(identity) {
 		return false
 	}
-	owner, err := a.ownsMachineStrictChecked(identity.Actor, session.MachineID)
+	owner, err := a.mayOwnPermissionSwitch(identity.Actor, session)
 	return err == nil && owner
+}
+
+// mayOwnPermissionSwitch：非演示账号、对话是自己开的、严格机主。提请、答卡、智能体申请共用这一口径。
+func (a *App) mayOwnPermissionSwitch(actor string, session Session) (bool, error) {
+	if a.isDemoActor(actor) || session.StartedBy != actor {
+		return false, nil
+	}
+	return a.ownsMachineStrictChecked(actor, session.MachineID)
 }
 
 // permissionSwitchable：这个对话本身能不能换权限（能续接、有人值守）。
@@ -221,7 +230,7 @@ type permissionInput struct {
 	Mode        wire.PermissionMode `json:"mode"`
 	When        string              `json:"when"`
 	Acknowledge []string            `json:"acknowledge"`
-	requestID   string              // 申请卡指定的请求编号；空 = 现发
+	card        string              // 提这次请求的申请卡
 }
 
 // permissionRejection 是什么都没记下的拒绝。
@@ -339,8 +348,8 @@ func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, si
 	}
 	// 「答完再换」遇到还在回答、还有后台任务时先排着。
 	start := in.When == wire.PermissionWhenNow || len(needs) == 0
-	next := &permissionRequest{Actor: identity.Actor, FromNative: approvedNativeDefault(s), SessionPermissionRequest: wire.SessionPermissionRequest{
-		RequestID: orDefault(in.requestID, newPermissionRequestID()), Mode: in.Mode, From: approvedPermission(s),
+	next := &permissionRequest{Actor: identity.Actor, Card: in.card, FromNative: approvedNativeDefault(s), SessionPermissionRequest: wire.SessionPermissionRequest{
+		RequestID: newPermissionRequestID(), Mode: in.Mode, From: approvedPermission(s),
 		When: in.When, State: wire.PermissionRequestQueued, At: a.sessions.now().UTC(),
 	}}
 	merged := pending != nil

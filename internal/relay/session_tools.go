@@ -324,7 +324,7 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 			}
 			out["conversationDiagnostics"] = diagnostics
 		}
-		if permission := a.permissionToolView(s); permission != nil {
+		if permission := a.permissionToolView(owner, s); permission != nil {
 			out["permission"] = permission
 		}
 		// 顶层再给一次（与网页会话快照同源）：MCP 读「深度到底是不是所选那一档」「云鸢工具接上没有」
