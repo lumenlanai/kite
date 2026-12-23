@@ -192,7 +192,7 @@ func (a *App) cancelConnectionRequest(ctx context.Context, who mcpCaller, instal
 	others := false
 	for _, card := range cards {
 		var view connectCardContext
-		if !isOpsDecision(card.ID) || !card.Pending() || json.Unmarshal([]byte(card.Context), &view) != nil ||
+		if !isOpsDecision(card.ID) || !card.pending() || json.Unmarshal([]byte(card.Context), &view) != nil ||
 			view.Kind != "connect" || view.ServiceID != service.ID {
 			continue
 		}
