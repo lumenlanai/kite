@@ -50,7 +50,7 @@ const err = ref('')
 const guiding = ref(false)
 const vault = ref<InstanceType<typeof VaultConnect> | null>(null)
 const appKeys = ref<InstanceType<typeof VaultFields> | null>(null)
-watch(() => [picked.value, props.plugin.installId, changing.value], () => { err.value = ''; inUse.value = 0 })
+watch([picked, () => props.plugin.installId, changing], () => { err.value = ''; inUse.value = 0 })
 
 // 教程标题里的叫法：只有一格就用那一格的，有几格的统称「密钥」；英文放在句子中间，首字母小写。
 const keyWord = computed(() => {
