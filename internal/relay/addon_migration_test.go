@@ -137,8 +137,12 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			mcpCheck.NoError(t, zipper.Close())
 			artifact := addon.Artifact{Platform: "any", SHA256: digest(archive.Bytes()),
 				URL: addon.PackageOrigin + "/v1/packages/" + name + "/" + pin.Version + "/fixture.zip"}
+			var native bytes.Buffer
+			files["bin/server"] = &fstest.MapFile{Data: []byte("linux-amd64"), Mode: 0o755}
+			zipper = zip.NewWriter(&native)
+			mcpCheck.NoError(t, errors.Join(zipper.AddFS(files), zipper.Close()))
 			release, err := json.Marshal(addon.Release{Name: name, Version: pin.Version, Protocol: "1.0", Source: "official",
-				ManifestSHA256: digest(manifest), Artifacts: []addon.Artifact{artifact, {Platform: "linux-amd64", SHA256: artifact.SHA256,
+				ManifestSHA256: digest(manifest), Artifacts: []addon.Artifact{artifact, {Platform: "linux-amd64", SHA256: digest(native.Bytes()),
 					URL: addon.PackageOrigin + "/v1/packages/" + name + "/" + pin.Version + "/fixture-linux-amd64.zip"}}})
 			mcpCheck.NoError(t, err)
 			sign := func(data []byte) []byte {
@@ -160,6 +164,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			mcpCheck.NoError(t, os.WriteFile(releasePath, release, 0600))
 			mcpCheck.NoError(t, os.WriteFile(filepath.Join(dir, "release.json.sig"), signature, 0600))
 			mcpCheck.NoError(t, os.WriteFile(filepath.Join(preload, artifact.SHA256+".zip"), archive.Bytes(), 0600))
+			mcpCheck.NoError(t, os.WriteFile(filepath.Join(preload, digest(native.Bytes())+".zip"), native.Bytes(), 0600))
 			app.addonPinsForTest = append(app.addonPinsForTest, pin)
 			service := mcpService{ID: "mcp_seed_" + name, Scope: "user", ScopeID: member, Name: name,
 				DisplayName: "Migration fixture", Endpoint: "builtin:" + name, AuthKind: "token",

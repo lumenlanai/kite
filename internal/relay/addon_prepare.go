@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -80,13 +81,15 @@ func (a *App) addonPrepareFromMachine(ctx context.Context, machine string, conn 
 		!install.PendingVersion.Valid && install.State == "installing" && install.Version == version
 }
 
-func addonCandidateSHA(candidate addonCandidate) string {
-	for _, artifact := range candidate.Release.Artifacts {
-		if addonDigest(artifact.SHA256) {
-			return strings.ToLower(artifact.SHA256)
-		}
+// addonReportMatches checks a computer's preparation report against the
+// package it was sent.
+func (a *App) addonReportMatches(install addonInstall, version, expected, received string) bool {
+	if expected != "" && strings.EqualFold(expected, received) {
+		return true
 	}
-	return ""
+	a.log.Warn("plugin package report does not match", zap.String("install", install.ID), zap.String("version", version),
+		zap.String("expected", fmt.Sprintf("%.12s", expected)), zap.String("received", fmt.Sprintf("%.12s", received)))
+	return false
 }
 
 func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.AddonReady) {
@@ -102,13 +105,13 @@ func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.A
 	}
 	if install.PendingVersion.Valid {
 		value, ok := a.addons.pendingUpgrades.Load(ready.PrepareID)
-		if !ok || !strings.EqualFold(addonCandidateSHA(value), ready.PackageSha256) {
+		if !ok || !a.addonReportMatches(install, ready.Version, addonPackageSHA(value.Release.Artifacts, conn.addonHost.Platform), ready.PackageSha256) {
 			return
 		}
 		a.finishAddonUpgrade(ctx, install, service, value, ready.Tools)
 		return
 	}
-	if !strings.EqualFold(localArtifactSHA(install), ready.PackageSha256) {
+	if !a.addonReportMatches(install, ready.Version, installPackageSHA(install, conn.addonHost.Platform), ready.PackageSha256) {
 		return
 	}
 	manifest, err := install.manifest()
@@ -126,13 +129,15 @@ func (a *App) recordAddonPrepareFailure(machine string, conn *wsConn, failed wir
 	if !ok {
 		return
 	}
-	expected := localArtifactSHA(install)
+	expected := installPackageSHA(install, conn.addonHost.Platform)
 	if install.PendingVersion.Valid {
 		value, ok := a.addons.pendingUpgrades.Load(failed.PrepareID)
-		if !ok || !strings.EqualFold(addonCandidateSHA(value), failed.PackageSha256) {
+		if !ok {
 			return
 		}
-	} else if !strings.EqualFold(expected, failed.PackageSha256) {
+		expected = addonPackageSHA(value.Release.Artifacts, conn.addonHost.Platform)
+	}
+	if !a.addonReportMatches(install, failed.Version, expected, failed.PackageSha256) {
 		return
 	}
 	a.failAddonPrepareAfter(ctx, install, failed.Version, addonHostPrepareCode(failed.Code), failed.RetryAfterSec)
@@ -200,7 +205,8 @@ const addonInventoryLimit = 1024
 // addonHolder is a place that runs local plugins: one computer or the cloud
 // runner. Reconciling only ever stops what the holder itself reported.
 type addonHolder struct {
-	machine string // empty for the cloud runner
+	machine  string // empty for the cloud runner
+	platform string
 	// realtime retries recoverable failures now: the holder just came back.
 	realtime bool
 	current  func() bool
@@ -210,13 +216,13 @@ type addonHolder struct {
 // reconcileMachineAddons compares what a reconnected computer holds with the
 // installs that run on it.
 func (a *App) reconcileMachineAddons(machine string, conn *wsConn, inv wire.AddonInventory) {
-	if a.addons.db == nil || !a.opsEnabled() {
+	if a.addons.db == nil || !a.opsEnabled() || conn.addonHost == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), 20*time.Second)
 	defer cancel()
 	a.reconcileAddonHolder(ctx, addonHolder{
-		machine: machine, realtime: true,
+		machine: machine, platform: conn.addonHost.Platform, realtime: true,
 		current: func() bool { return a.hub.isCurrentDaemon(machine, conn) },
 		stop: func(stop wire.AddonStop) {
 			if frame, err := wire.NewFrame(wire.TypeAddonStop, stop); err == nil {
@@ -270,11 +276,11 @@ func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv 
 		}
 		delete(reported, install.ID)
 		versions := held[install.ID]
-		currentPackage := strings.ToLower(localArtifactSHA(install))
+		currentPackage := installPackageSHA(install, holder.platform)
 		pendingPackage := ""
 		if install.PendingVersion.Valid {
 			if value, ok := a.addons.pendingUpgrades.Load(install.PrepareID.String); ok {
-				pendingPackage = addonCandidateSHA(value)
+				pendingPackage = addonPackageSHA(value.Release.Artifacts, holder.platform)
 			}
 		}
 		for version, packages := range versions {

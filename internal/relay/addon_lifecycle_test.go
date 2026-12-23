@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/addonsig"
@@ -42,6 +44,9 @@ type addonFixtureOptions struct {
 	views                         map[string][]byte
 	assets                        map[string][]byte
 	listStatus                    int
+	// platform packages differ from the "any" one: they alone carry bin/server.
+	also   string // a second platform
+	native []byte
 }
 
 func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
@@ -70,14 +75,24 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 	for name, body := range fixture.views {
 		files[name] = &fstest.MapFile{Data: body}
 	}
-	var archive bytes.Buffer
-	zipper := zip.NewWriter(&archive)
-	mcpCheck.NoError(t, errors.Join(zipper.AddFS(files), zipper.Close()))
 	manifestSHA := sha256.Sum256(files["plugin.json"].Data)
-	artifactSHA := sha256.Sum256(archive.Bytes())
-	artifacts := []addon.Artifact{{Platform: "any", URL: "https://fixture.example/mosaic.zip", SHA256: hex.EncodeToString(artifactSHA[:])}}
-	if fixture.platform != "" {
-		artifacts = append(artifacts, addon.Artifact{Platform: fixture.platform, URL: "https://fixture.example/mosaic-" + fixture.platform + ".zip", SHA256: artifacts[0].SHA256})
+	packages := map[string][]byte{}
+	var artifacts []addon.Artifact
+	for _, platform := range []string{"any", fixture.platform, fixture.also} {
+		if platform == "" {
+			continue
+		}
+		file := "/mosaic.zip"
+		if platform != "any" {
+			file = "/mosaic-" + platform + ".zip"
+			files["bin/server"] = &fstest.MapFile{Data: cmp.Or(fixture.native, []byte(platform)), Mode: 0o755}
+		}
+		var archive bytes.Buffer
+		zipper := zip.NewWriter(&archive)
+		mcpCheck.NoError(t, errors.Join(zipper.AddFS(files), zipper.Close()))
+		packages[file] = archive.Bytes()
+		sum := sha256.Sum256(archive.Bytes())
+		artifacts = append(artifacts, addon.Artifact{Platform: platform, URL: "https://fixture.example" + file, SHA256: hex.EncodeToString(sum[:])})
 	}
 	release, err := json.Marshal(addon.Release{
 		Name: fixture.name, Version: version, Protocol: protocol, Source: "third_party",
@@ -86,11 +101,12 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 	})
 	mcpCheck.NoError(t, err)
 	a.addons.download = &http.Client{Transport: opsTestTransport(func(request *http.Request) (*http.Response, error) {
+		if body, ok := packages[request.URL.Path]; ok {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}
 		switch request.URL.Path {
 		case "/release.json":
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(release))}, nil
-		case "/mosaic.zip", "/mosaic-" + fixture.platform + ".zip":
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(archive.Bytes()))}, nil
 		default:
 			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
 		}
@@ -161,7 +177,9 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	var release addon.Release
 	mcpCheck.NoError(t, json.Unmarshal(record, &release))
 	release.Source = source
-	release.Artifacts[0].URL = "https://plugins.lumenlan.com/v1/packages/" + release.Name + "/" + version + "/mosaic.zip"
+	for i, item := range release.Artifacts {
+		release.Artifacts[i].URL = "https://plugins.lumenlan.com/v1/packages/" + release.Name + "/" + version + "/" + path.Base(item.URL)
+	}
 	record, err = json.Marshal(release)
 	mcpCheck.NoError(t, err)
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -341,6 +359,9 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		var prepare wire.AddonPrepare
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		early := relaytestHTTP(keyRouter, "alice").Request(http.MethodPost, "/v1/plugins/"+prepare.InstallID+"/connection/secret",
+			gin.H{"methodId": "token", "name": "early", "fields": gin.H{"token": "keycheck-early"}})
+		mcpCheck.Contains(t, early.Body.String(), "plugin_unavailable")
 		keyApp.recordAddonPrepareReady("m-mcp-fixture", daemon, wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version,
 			PrepareID: prepare.PrepareID, PackageSha256: prepare.Artifact.SHA256,
 			Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"whoami","inputSchema":{"type":"object"}}]}`)}})
@@ -476,9 +497,9 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64", RecipientPK: base64.StdEncoding.EncodeToString(recipient.PublicKey().Bytes())}
 		fixture := addonFixtureOptions{
-			platform: daemon.addonHost.Platform,
-			servers:  `{"mosaic":{"type":"stdio","command":"./bin/server"}}`,
-			tools:    `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"gone":{"risk":"read","label":{"en":"Gone"}}}`,
+			platform: daemon.addonHost.Platform, also: "linux-arm64",
+			servers: `{"mosaic":{"type":"stdio","command":"./bin/server"}}`,
+			tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"gone":{"risk":"read","label":{"en":"Gone"}}}`,
 		}
 		origin := serveAddonFixture(t, app, "1.0.0", credentials, nil, fixture)
 		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
@@ -506,6 +527,25 @@ func TestAddonLifecycleStates(t *testing.T) {
 		app.recordAddonPrepareReady(machine, daemon, ready)
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
 		mcpCheck.Equal(t, "installing", stored.State)
+		// A report for another package is refused and logged; a reconnect recovers the install.
+		anyPackage := installPackageSHA(stored, "any")
+		mcpCheck.NotEqual(t, anyPackage, oldPackage)
+		logCore, logs := observer.New(zap.WarnLevel)
+		priorLog := app.log
+		app.log = zap.New(logCore)
+		ready.PrepareID, ready.PackageSha256 = prepare.PrepareID, anyPackage
+		app.recordAddonPrepareReady(machine, daemon, ready)
+		app.recordAddonPrepareFailure(machine, daemon, wire.AddonFailed{InstallID: prepare.InstallID, PrepareID: prepare.PrepareID,
+			Version: prepare.Version, PackageSha256: anyPackage, Code: "host_busy"})
+		app.log = priorLog
+		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
+		mcpCheck.Equal(t, "installing", stored.State)
+		refused := logs.FilterMessage("plugin package report does not match").All()
+		mcpCheck.Len(t, refused, 2)
+		mcpCheck.Equal(t, oldPackage[:12], refused[0].ContextMap()["expected"])
+		mcpCheck.Equal(t, anyPackage[:12], refused[0].ContextMap()["received"])
+		app.reconcileMachineAddons(machine, daemon, wire.AddonInventory{})
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
 		ready.PrepareID, ready.PackageSha256 = prepare.PrepareID, prepare.Artifact.SHA256
 		app.recordAddonPrepareReady(machine, daemon, ready)
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
@@ -527,6 +567,31 @@ func TestAddonLifecycleStates(t *testing.T) {
 		ready.PrepareID = prepare.PrepareID
 		app.recordAddonPrepareReady(machine, daemon, ready)
 		awaitAddonActive(t, app, prepare.InstallID)
+		// A reconnect keeps the platform package and stops any other one.
+		drain(daemon)
+		app.reconcileMachineAddons(machine, daemon, wire.AddonInventory{Held: []wire.AddonHeld{
+			{InstallID: prepare.InstallID, Version: "1.0.0", PackageSha256: oldPackage},
+			{InstallID: prepare.InstallID, Version: "1.0.0", PackageSha256: anyPackage}}})
+		var stale []wire.AddonStop
+		for _, f := range collectDaemonFrames(daemon) {
+			var stop wire.AddonStop
+			if f.Type == wire.TypeAddonStop && f.Decode(&stop) == nil {
+				stale = append(stale, stop)
+			}
+		}
+		mcpCheck.Equal(t, []wire.AddonStop{{InstallID: prepare.InstallID, Version: "1.0.0", PackageSha256: anyPackage}}, stale)
+		// A computer back on another platform is sent that platform's package.
+		host := daemon.addonHost
+		for _, platform := range []string{"linux-arm64", host.Platform} {
+			daemon.addonHost = &wire.AddonHostHello{Platform: platform, RecipientPK: host.RecipientPK}
+			app.reconcileMachineAddons(machine, daemon, wire.AddonInventory{})
+			mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+			mcpCheck.Equal(t, "https://fixture.example/mosaic-"+platform+".zip", prepare.Artifact.URL)
+			ready.PrepareID, ready.PackageSha256 = prepare.PrepareID, prepare.Artifact.SHA256
+			app.recordAddonPrepareReady(machine, daemon, ready)
+			awaitAddonActive(t, app, prepare.InstallID)
+		}
+		daemon.addonHost = host
 		// S4 keeps the previous version alive until a real invocation of it drains.
 		daemon.mcpServicesCap = true
 		service, err := app.addonService(t.Context(), prepare.InstallID)
@@ -545,6 +610,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		}()
 		var invoke wire.AddonInvoke
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonInvoke).Decode(&invoke))
+		mcpCheck.Equal(t, oldPackage, invoke.PackageSha256)
 		if invoke.SealedCredentials == nil {
 			t.Fatal("pasted token was not sealed")
 		}
@@ -572,6 +638,16 @@ func TestAddonLifecycleStates(t *testing.T) {
 		var oldStop wire.AddonStop
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonStop).Decode(&oldStop))
 		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID, Version: "1.0.0", PackageSha256: oldPackage}, oldStop)
+		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "disabled", nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonStop).Decode(&oldStop))
+		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID}, oldStop)
+		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "active", nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		ready.PrepareID, ready.PackageSha256 = prepare.PrepareID, prepare.Artifact.SHA256
+		app.recordAddonPrepareReady(machine, daemon, ready)
+		awaitAddonActive(t, app, prepare.InstallID)
 		next := seedOwnedMachine(app, "user-alice", "m-addon-move", "")
 		next.addonHost = daemon.addonHost
 		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "active", &wire.PluginRunOn{Kind: "machine", MachineID: "m-addon-move"})
@@ -627,6 +703,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.Equal(t, []wire.AddonStop{{InstallID: prepare.InstallID, Version: "1.0.0"}, {InstallID: prepare.InstallID},
 			{InstallID: "ad_gone", Remove: true}}, stops)
 	})
+	t.Run("a cloud plugin runs its platform package", testCloudPlatformPackage)
 	t.Run("built-in default, automatic update and prefix change", func(t *testing.T) {
 		app.addonDefaults = []string{"mosaic"}
 		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "")
@@ -826,6 +903,49 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.Contains(t, offline.Body.String(), "app_machine_offline")
 		mcpCheck.Len(t, collectDaemonFrames(localDaemon), 0)
 	})
+}
+
+const cloudPackageServer = `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in '{"jsonrpc":"2.0","id":'*) ;; *) continue ;; esac
+  id=${line#*'"id":'}; id=${id%%,*}
+  case "$line" in
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"read","inputSchema":{"type":"object"}}]}' ;;
+    *'"method":"tools/call"'*) result='{"content":[{"type":"text","text":"from the platform package"}]}' ;;
+    *) result='{"protocolVersion":"2025-06-18"}' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`
+
+// testCloudPlatformPackage prepares and calls through the real cloud runner,
+// which checks a call's digest against the package it prepares.
+func testCloudPlatformPackage(t *testing.T) {
+	app, _, daemon := setupMCP(t)
+	runner := newPluginRunner("fixture-runner-token", t.TempDir())
+	t.Cleanup(func() { _ = runner.host.Close() })
+	app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token",
+		http: &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
+			reply := httptest.NewRecorder()
+			runner.routes().ServeHTTP(reply, r)
+			return reply.Result(), nil
+		})}})
+	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "cloudpkg", prefix: "cloudpkg",
+		platform: addonRunnerPlatform, servers: `{"mosaic":{"type":"stdio","command":"./bin/server"}}`, native: []byte(cloudPackageServer)})
+	runner.app.addons.download = app.addons.download
+	input := addonInstallInput{Name: "cloudpkg", RunOn: wire.PluginRunOn{Kind: "cloud"}, IdempotencyKey: "cloudpkg"}
+	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
+	mcpCheck.NoError(t, err)
+	input.PreviewHash = preview.PreviewHash
+	installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, input)
+	mcpCheck.NoError(t, err)
+	id := installed.Plugin.InstallID
+	defer func() { mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", id, "web")) }()
+	awaitAddonActive(t, app, id)
+	daemon.mcpServicesCap = true
+	called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "cloudpkg_read"})
+	mcpCheck.Equal(t, "", called.ErrorCode)
+	mcpCheck.Contains(t, string(called.Data), "from the platform package")
 }
 
 func previewAddonFixture(t *testing.T, router *gin.Engine, origin, key string) addonInstallInput {

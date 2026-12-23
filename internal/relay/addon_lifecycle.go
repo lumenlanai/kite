@@ -1455,12 +1455,11 @@ func (a *App) addonReleaseRevoked(ctx context.Context, name, version string) (bo
 }
 
 func (a *App) stopAddon(install addonInstall, version string, remove bool) {
-	packageSha := ""
-	if version != "" {
-		packageSha = localArtifactSHA(install)
-	}
-	stop := wire.AddonStop{InstallID: install.ID, Version: version, PackageSha256: packageSha, Remove: remove}
+	stop := wire.AddonStop{InstallID: install.ID, Version: version, Remove: remove}
 	if install.RunKind == "cloud" {
+		if version != "" {
+			stop.PackageSha256 = installPackageSHA(install, addonRunnerPlatform)
+		}
 		if client := a.addonRunner.Load(); client != nil {
 			ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
 			defer cancel()
@@ -1474,6 +1473,9 @@ func (a *App) stopAddon(install addonInstall, version string, remove bool) {
 	conn, online := a.hub.DaemonConn(install.RunMachineID.String)
 	if !online || conn.addonHost == nil {
 		return
+	}
+	if version != "" {
+		stop.PackageSha256 = installPackageSHA(install, conn.addonHost.Platform)
 	}
 	frame, err := wire.NewFrame(wire.TypeAddonStop, stop)
 	if err == nil {
@@ -1635,7 +1637,7 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 		return wire.PluginInstallResult{}, err
 	}
 	local := addonLocalMachine(install.Origin) != ""
-	if local && candidate.Release.Artifacts[0].SHA256 == localArtifactSHA(install) {
+	if local && addonPackageSHA(candidate.Release.Artifacts, "any") == installPackageSHA(install, "any") {
 		view := a.addonView(ctx, actor, install, service, manifest)
 		return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
 	}
@@ -1810,7 +1812,7 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	a.mcp.upstream.dropService(service.ID)
 	a.notifyMCPChanged(ctx, []string{next.InstalledBy})
 	parent := a.backgroundParent()
-	a.addonInvokes.waitForPackage(parent, previous.ID, previous.Version, localArtifactSHA(previous))
+	a.addonInvokes.waitForPackage(parent, previous.ID, previous.Version, installPackageSHA(previous, a.addonPlatform(previous)))
 	a.stopAddon(previous, previous.Version, false)
 	if machine := addonLocalMachine(next.Origin); machine != "" {
 		a.syncAddonLocalKeepForMachine(parent, machine)
@@ -1959,6 +1961,7 @@ func (a *App) checkAddonRunner(ctx context.Context, now time.Time) bool {
 			return healthy
 		}
 		a.reconcileAddonHolder(ctx, addonHolder{
+			platform: addonRunnerPlatform,
 			realtime: recovered,
 			current:  func() bool { return a.addonRunner.Load() == runner },
 			stop: func(stop wire.AddonStop) {
