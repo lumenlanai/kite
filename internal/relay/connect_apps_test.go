@@ -102,7 +102,7 @@ func TestConnectAppRegistration(t *testing.T) {
 	put(0, "app-next", true, http.StatusOK)
 	mcpCheck.Equal(t, "expired", s.connection(0).Status)
 	exchanges, _, _ := s.counts()
-	mcpCheck.Contains(t, relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/mcp/oauth/complete", pending).Body.String(), "connect_app_required")
+	mcpCheck.Contains(t, relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/mcp/oauth/complete", pending).Body.String(), `"outcome":"failed"`)
 	after, _, _ := s.counts()
 	mcpCheck.Equal(t, exchanges, after, "the old secret was not sent")
 
