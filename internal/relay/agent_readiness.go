@@ -305,13 +305,21 @@ func (a *App) checkAgentReadiness(ctx context.Context, owner, machine, agent str
 	return a.checkAgentReadinessMode(ctx, owner, machine, agent, readinessFull)
 }
 
-func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent string, mode readinessMode) (wire.AgentReadiness, error) {
+// checkReadinessTarget：这个入口有就绪检查，且电脑确实归 owner。
+func (a *App) checkReadinessTarget(owner, machine, agent string) error {
 	if agent != "deepseek" || owner == "" || machine == "" {
-		return wire.AgentReadiness{}, errors.New("invalid_arguments")
+		return errors.New("invalid_arguments")
 	}
 	actual, found, err := lookupMachineOwner(a.authn, machine)
 	if err != nil || !found || actual != owner {
-		return wire.AgentReadiness{}, errors.New("machine_denied")
+		return errors.New("machine_denied")
+	}
+	return nil
+}
+
+func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent string, mode readinessMode) (wire.AgentReadiness, error) {
+	if err := a.checkReadinessTarget(owner, machine, agent); err != nil {
+		return wire.AgentReadiness{}, err
 	}
 	coordinator := a.agentReadiness
 	key := owner + "\x00" + machine + "\x00" + agent
@@ -399,7 +407,7 @@ func (a *App) latestAgentReadiness(ctx context.Context, machine, agent string) (
 		if found {
 			return result, nil
 		}
-		return wire.AgentReadiness{}, errors.New("check_pending")
+		return wire.AgentReadiness{}, errReadinessPending
 	}
 	owner, ok, err := lookupMachineOwner(a.authn, machine)
 	if err != nil || !ok {
@@ -407,6 +415,9 @@ func (a *App) latestAgentReadiness(ctx context.Context, machine, agent string) (
 	}
 	return a.checkAgentReadiness(ctx, owner, machine, agent)
 }
+
+// errReadinessPending：只读读取时还没有任何可用的结果。
+var errReadinessPending = errors.New("check_pending")
 
 type readinessCacheOnlyKey struct{}
 
@@ -806,7 +817,30 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 	}
 }
 
-func (a *App) getAgentReadiness(c *gin.Context) {
+// getLatestAgentReadiness 只读最近一次结果（过期的也给，expiresAt 原样），不等电脑回话；没有结果回 204。
+func (a *App) getLatestAgentReadiness(c *gin.Context) {
+	machine, agent, actor := c.Param("id"), c.Param("agent"), webActor(c)
+	if !a.guardMachineOwner(c, machine, actor) {
+		return
+	}
+	if a.checkReadinessTarget(actor, machine, agent) != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"code": "check_unavailable"})
+		return
+	}
+	result, err := a.latestAgentReadiness(withReadinessCacheOnly(c.Request.Context()), machine, agent)
+	if errors.Is(err, errReadinessPending) {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"code": "check_unavailable"})
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// postAgentReadiness 现场全查一次，等到这台电脑回话或到时限才返回。
+func (a *App) postAgentReadiness(c *gin.Context) {
 	machine, agent, actor := c.Param("id"), c.Param("agent"), webActor(c)
 	if !a.guardMachineOwner(c, machine, actor) {
 		return
