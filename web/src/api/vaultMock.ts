@@ -1,5 +1,5 @@
 // 保险箱的示例数据（仅 dev 的 mock 模式）：字段与 wire/vault.ts 一致，同样不带任何值。
-// 填的内容里带 bad 演示「对方不认」，带 offline 演示「暂时连不上」。
+// 填的内容里带 bad 演示「对方不认」，带 offline 演示「暂时连不上」；更换时带 moved 演示「插件更新后密钥要送去新的地方」。
 // i18n-allow-block: 示例数据，只在开发服务器里存在，生产构建不含
 import { fetchKeySupport } from './agentKey'
 import { VaultError, type VaultCreateInput, type VaultReplaceInput } from './vault'
@@ -79,6 +79,7 @@ export const mockVault = {
     await wait(500)
     const r = find(id)
     if (r.generation !== input.generation) throw new VaultError('conflict', 409)
+    if (Object.values(input.fields).some((x) => /moved/i.test(x))) throw new VaultError('mcp_binding_expired', 409)
     if (r.checked) probe(input.fields)
     // 以前连好的插件密钥换过一次后，就成了别的插件也能选用的一份。
     Object.assign(r, { kind: 'secret', status: 'ok', expiresAt: until(input.expiresOn), generation: r.generation + 1 } satisfies Partial<Row>)
