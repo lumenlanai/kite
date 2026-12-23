@@ -56,7 +56,7 @@ const localeError = computed(() => (uiMode.localeError === 'invalid' ? t('settin
 const bots = useBotsStore()
 const zoneOpen = ref(false)
 // 时区这一项没读到时，手上的值只是占位：按读取失败说。
-const zoneRead = computed(() => !!bots.options && !bots.options.unavailable?.includes('timezone'))
+const zoneOptions = computed(() => (bots.options?.unavailable?.includes('timezone') ? null : bots.options))
 onMounted(() => {
   void bots.loadOptions()
   // 打开设置时跟服务端对一次：在别处（比如让智能体替你切换）改过的会跟过来。
@@ -176,9 +176,9 @@ async function onBgFile(e: Event) {
     <div class="sa-grp" data-testid="settings-timezone">
       <div class="sa-row sa-tz">
         <span class="sa-lbl">{{ t('timezone.label') }}</span>
-        <span v-if="zoneRead" class="sa-tz-v">
+        <span v-if="zoneOptions" class="sa-tz-v">
           <span data-testid="settings-timezone-value">{{ zoneText() }}</span>
-          <button v-if="bots.options.timezoneSet !== undefined" type="button" class="wb-btn" :aria-label="t('timezone.title')" data-testid="settings-timezone-change" @click="zoneOpen = true">{{ t('timezone.change') }}</button>
+          <button v-if="zoneOptions.timezoneSet !== undefined" type="button" class="wb-btn" :aria-label="t('timezone.title')" data-testid="settings-timezone-change" @click="zoneOpen = true">{{ t('timezone.change') }}</button>
         </span>
         <span v-else-if="bots.optionsFailed || bots.options" class="sa-tz-v">
           <span>{{ t('timezone.loadFailed') }}</span>
