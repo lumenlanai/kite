@@ -160,7 +160,7 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	var release addon.Release
 	mcpCheck.NoError(t, json.Unmarshal(record, &release))
 	release.Source = source
-	release.Artifacts[0].URL = "https://plugins.lumenlan.com/" + version + "/mosaic.zip"
+	release.Artifacts[0].URL = "https://plugins.lumenlan.com/v1/packages/" + release.Name + "/" + version + "/mosaic.zip"
 	record, err = json.Marshal(release)
 	mcpCheck.NoError(t, err)
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -179,7 +179,7 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	}
 	app.addons.catalog = addonCatalog{index: &index, keys: append(slices.Clone(prior.keys), addonsig.Key{ID: version, Public: pub})}
 	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		if path.Dir(req.URL.Path) != "/"+version && priorClient != nil {
+		if path.Base(path.Dir(req.URL.Path)) != version && priorClient != nil {
 			return priorClient.Transport.RoundTrip(req)
 		}
 		var data []byte

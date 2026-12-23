@@ -105,7 +105,7 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 				return
 			}
 		}
-		response := plugin.Handle(r.Context(), body)
+		response := plugin.Handle(devHostFetch(r.Context()), body)
 		if response == nil {
 			w.WriteHeader(http.StatusAccepted)
 			return

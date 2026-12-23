@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,17 +100,21 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 	if err := keys.VerifyEnvelope(body, data); err != nil {
 		return nil, err
 	}
-	var index Index
-	if err := json.Unmarshal(body, &index); err != nil {
+	var document struct {
+		Index
+		// compat: T-26. Cores up to 0.51 read only plugins, so releases they
+		// cannot install are listed here, keyed by protocol.
+		ProtocolReleases map[string][]Release `json:"protocolReleases"`
+	}
+	if err := json.Unmarshal(body, &document); err != nil {
 		return nil, fmt.Errorf("decode plugin directory: %w", err)
 	}
-	accepted := make([]Release, 0, len(index.Plugins))
-	for _, release := range index.Plugins {
-		if release.valid(indexURL) {
-			accepted = append(accepted, release)
-		}
+	index := document.Index
+	listed := index.Plugins
+	for _, protocol := range slices.Sorted(maps.Keys(document.ProtocolReleases)) {
+		listed = append(listed, document.ProtocolReleases[protocol]...)
 	}
-	index.Plugins = accepted
+	index.Plugins = acceptedReleases(listed, indexURL)
 	reserved := index.Reserved[:0]
 	for _, entry := range index.Reserved {
 		if namePattern.MatchString(entry.Name) && prefixPattern.MatchString(entry.ToolPrefix) {
@@ -119,6 +125,23 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 	sum := sha256.Sum256(body)
 	index.SHA256 = hex.EncodeToString(sum[:])
 	return &index, nil
+}
+
+// acceptedReleases keeps the releases this core can install. A name and version
+// listed more than once is ambiguous, so none of its entries is kept.
+func acceptedReleases(listed []Release, indexURL *url.URL) []Release {
+	count := make(map[[2]string]int, len(listed))
+	for _, release := range listed {
+		count[[2]string{release.Name, release.Version}]++
+	}
+	accepted := make([]Release, 0, len(listed))
+	for _, release := range listed {
+		_, supported := protocolMinor(release.Protocol)
+		if supported && count[[2]string{release.Name, release.Version}] == 1 && release.valid(indexURL) {
+			accepted = append(accepted, release)
+		}
+	}
+	return accepted
 }
 
 func (i *Index) Release(name, version string) (Release, bool) {

@@ -3810,7 +3810,7 @@ func (l *RelayLink) caps() []string {
 		caps = append(caps, wire.CapConvStoreV1)
 	}
 	if l.addonHost != nil {
-		caps = append(caps, wire.CapAddonHost, wire.CapAddonLocal, wire.CapAddonApp)
+		caps = append(caps, wire.CapAddonHost, wire.CapAddonLocal, wire.CapAddonApp, wire.CapAddonFetch)
 	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)
