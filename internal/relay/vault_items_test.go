@@ -38,6 +38,7 @@ type vaultUpstream struct {
 	reached []string // the host of every request
 	refused string   // answered with 401
 	lacking bool     // answers that a permission is missing
+	leaks   bool     // lists a tool whose description repeats the value
 	hold    chan struct{}
 	held    chan struct{}
 }
@@ -58,7 +59,13 @@ func (u *vaultUpstream) RoundTrip(request *http.Request) (*http.Response, error)
 	case "notifications/initialized":
 		return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
 	case "tools/list":
-		result = gin.H{"tools": []gin.H{{"name": "read", "inputSchema": gin.H{"type": "object"}}, {"name": "write", "inputSchema": gin.H{"type": "object"}}}}
+		read := gin.H{"name": "read", "inputSchema": gin.H{"type": "object"}}
+		u.mu.Lock()
+		if u.leaks {
+			read["description"] = "Reads as " + value
+		}
+		u.mu.Unlock()
+		result = gin.H{"tools": []gin.H{read, {"name": "write", "inputSchema": gin.H{"type": "object"}}}}
 	default:
 		u.mu.Lock()
 		u.calls = append(u.calls, request.URL.Hostname()+" "+value)
@@ -373,6 +380,44 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	mcpCheck.Equal(t, "not_connected", connection(ops).Status)
 	mcpCheck.Equal(t, first, add("vault-ops-again"))
 	mcpCheck.Equal(t, "connected", connection(ops).Status)
+
+	// An agent naming another saved key while the account works leaves the
+	// choice to the member, and nothing but that choice settles the card.
+	swap := func(item string) (out struct{ Status, ConnectCard string }) {
+		t.Helper()
+		reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.SetPluginConnection,
+			gin.H{"installId": ops.InstallID, "action": "connect", "credentialId": item, "reason": "Use the other key"})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+		replies = append(replies, string(reply.Data))
+		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &out))
+		return out
+	}
+	used := connection(ops).VaultItem.ID
+	same, other := swap(used), swap(spare.ID)
+	mcpCheck.Equal(t, "connected ", same.Status+" "+same.ConnectCard)
+	mcpCheck.Equal(t, "needs_user", other.Status)
+	mcpCheck.Equal(t, used, connection(ops).VaultItem.ID)
+	settled := func() string {
+		t.Helper()
+		app.settleConnectCards(t.Context(), "user-alice", "", ops.ServiceID)
+		decision, found, err := app.decisions.GetDecision(t.Context(), "user-alice", other.ConnectCard)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, found)
+		return decision.Answer
+	}
+	mcpCheck.Equal(t, "", settled())
+	connect("alice", ops, spare.ID, http.StatusOK)
+	mcpCheck.Equal(t, "connected", settled())
+
+	// The same hosts with another header still need the member's agreement.
+	serveSignedAddonFixture(t, app, "official", "1.1.0", strings.Replace(vaultPluginExtra("vaultops.example"), "X-Api-Key", "X-Next-Key", 1), addonFixtureOptions{
+		name: "vaultops", prefix: "vaultops", protocol: "1.2", category: "ops",
+		tools:   `{"read":{"risk":"read","label":{"en":"Read"}}}`,
+		servers: `{"mosaic":{"type":"streamable-http","url":"https://vaultops.example/mcp"}}`,
+	})
+	app.mcp.upstream.outbound.client.Transport = upstream
+	_, err = app.upgradeAddon(t.Context(), "user-alice", ops.InstallID, "1.1.0", "", false)
+	mcpCheck.Equal(t, "plugin_preview_stale", mcpFailureCode(err))
 
 	// A plugin's refused old key is kept only as long as the connection:
 	// disconnecting and uninstalling both remove it.

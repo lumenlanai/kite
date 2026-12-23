@@ -13,7 +13,9 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opsredact"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/secretguard"
 )
 
 const (
@@ -457,6 +460,9 @@ func (u *mcpUpstream) listToolsInSession(ctx context.Context, s mcpService, sess
 		if err != nil {
 			return nil, err
 		}
+		if carriesCredential(raw, credential) {
+			return nil, mcpFailure("mcp_catalog_sensitive", "")
+		}
 		var next string
 		tools, next, _, err = mcpToolsFromListPage(raw, s, initial, seen, tools)
 		if err != nil {
@@ -471,6 +477,45 @@ func (u *mcpUpstream) listToolsInSession(ctx context.Context, s mcpService, sess
 		cursor = next
 	}
 	return nil, errMCPBadResponse
+}
+
+// carriesCredential reports whether a tool listing repeats the token it was
+// asked for with: as it is, escaped for JSON or encoded for an address.
+func carriesCredential(raw json.RawMessage, credential mcpCredential) bool {
+	var forms []string
+	for _, value := range []string{credential.AccessToken, credential.RefreshToken} {
+		if len(value) < secretguard.MinVariantLen {
+			continue
+		}
+		escaped, _ := json.Marshal(value)
+		forms = append(forms, value, strings.Trim(string(escaped), `"`),
+			strings.ToLower(url.QueryEscape(value)), strings.ToLower(url.PathEscape(value)))
+	}
+	var listing any
+	if len(forms) == 0 || json.Unmarshal(raw, &listing) != nil {
+		return false
+	}
+	found := func(text string) bool {
+		lower := strings.ToLower(text)
+		return slices.ContainsFunc(forms, func(form string) bool { return strings.Contains(text, form) || strings.Contains(lower, form) })
+	}
+	var walk func(any) bool
+	walk = func(v any) bool {
+		switch v := v.(type) {
+		case string:
+			return found(v)
+		case []any:
+			return slices.ContainsFunc(v, walk)
+		case map[string]any:
+			for key, value := range v {
+				if found(key) || walk(value) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(listing)
 }
 
 func mcpToolsFromListPage(raw json.RawMessage, service mcpService, initial bool, seen map[string]bool, tools []mcpCatalogTool) ([]mcpCatalogTool, string, int, error) {

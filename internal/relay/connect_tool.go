@@ -100,7 +100,7 @@ func (a *App) requestConnection(ctx context.Context, who mcpCaller, install addo
 	if status == "revoked" {
 		return nil, mcpFailure("mcp_access_revoked", "")
 	}
-	if status == "connected" && in.CredentialID == "" {
+	if status == "connected" && (in.CredentialID == "" || in.CredentialID == binding.ItemID) {
 		return a.connectionReply(ctx, who, install, service, manifest, "connected", "connect.next.connected"), nil
 	}
 	if err := connectMethodsUsable(a.addonView(ctx, who.member, install, service, manifest), in.MethodID); err != nil {
@@ -108,13 +108,13 @@ func (a *App) requestConnection(ctx context.Context, who mcpCaller, install addo
 	}
 	var suggestion *wire.OpsCredentialRef
 	if in.CredentialID != "" {
-		method, ok := secretMethod(manifest, in.MethodID)
+		method, ok := manifest.SecretMethod(in.MethodID)
 		if !ok {
 			return nil, mcpFailure("connect_method_unavailable", "methodId")
 		}
 		builtIn := a.mcpCredentialVault() == nil
-		// 官方插件直接用上本人存的那一把；第三方插件要本人在预选好的卡上点一下。
-		if builtIn && install.Source == connectSourceOfficial {
+		// 官方插件直接用上本人存的那一把；第三方插件、以及要换掉还能用的那一份时，由本人在预选好的卡上点一下。
+		if builtIn && install.Source == connectSourceOfficial && status != "connected" && status != "expiring" {
 			if err := a.connectSecret(ctx, who.member, service, connectInput{MethodID: method.ID, ItemID: in.CredentialID}); err != nil {
 				return nil, err
 			}

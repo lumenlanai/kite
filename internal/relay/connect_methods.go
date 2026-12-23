@@ -12,23 +12,6 @@ import (
 	"github.com/lumenlanai/kite/kit/agenttext"
 )
 
-// secretMethod picks a connection's method. A row without one refers to the
-// only secret method; with several it has to be connected again.
-func secretMethod(manifest *addon.Manifest, id string) (addon.ConnectMethod, bool) {
-	methods := manifest.SecretMethods()
-	if id == "" {
-		if len(methods) != 1 {
-			return addon.ConnectMethod{}, false
-		}
-		return methods[0], true
-	}
-	i := slices.IndexFunc(methods, func(m addon.ConnectMethod) bool { return m.ID == id })
-	if i < 0 {
-		return addon.ConnectMethod{}, false
-	}
-	return methods[i], true
-}
-
 // needsBoundRemote reports whether a plugin cannot be prepared, wherever it
 // runs, until its account is connected.
 func needsBoundRemote(manifest *addon.Manifest) bool {
@@ -48,7 +31,7 @@ func bindingMethod(manifest *addon.Manifest, id string) (addon.ConnectMethod, bo
 	if method, ok := oauthMethod(manifest, id); ok {
 		return method, true
 	}
-	return secretMethod(manifest, id)
+	return manifest.SecretMethod(id)
 }
 
 // recipientSignIn is who a signed-in account's tokens are exchanged with.
@@ -60,6 +43,8 @@ type recipientSignIn struct {
 	RevocationType   string `json:"revocationType,omitempty"`
 	RevocationMethod string `json:"revocationMethod,omitempty"`
 	RevocationBody   string `json:"revocationBody,omitempty"`
+	// The server says it always names itself in its answer.
+	IssRequired bool `json:"issRequired,omitempty"`
 }
 
 func (r recipientSignIn) revocation() *addon.ConnectRevocation {
@@ -162,6 +147,16 @@ func consented(recorded string, next connectRecipient) bool {
 	}
 	var agreed connectRecipient
 	return json.Unmarshal([]byte(recorded), &agreed) == nil && agreed.covers(next)
+}
+
+// connectionOutgrown reports whether a connection made with the old version, by
+// any of its methods, would have to be made again for the next.
+func connectionOutgrown(install addonInstall, old, next *addon.Manifest) bool {
+	return slices.ContainsFunc(old.ConnectMethods(), func(method addon.ConnectMethod) bool {
+		agreed, err := json.Marshal(recipientOf(install, old, method))
+		kept, ok := bindingMethod(next, method.ID)
+		return err != nil || !ok || !consented(string(agreed), recipientOf(install, next, kept))
+	})
 }
 
 func fieldKeys(fields []addon.CredentialField) []string {

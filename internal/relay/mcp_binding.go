@@ -162,7 +162,8 @@ func (a *App) writeMCPCredential(ctx context.Context, service mcpService, b mcpB
 	}
 	expires := sql.NullInt64{Int64: expiry, Valid: expiry != 0}
 	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-		if err := a.mcp.store.lockServiceVersion(ctx, tx, service); err != nil {
+		// Changing the service's settings meanwhile does not matter here.
+		if err := lockServiceRow(ctx, tx, service.ID); err != nil {
 			return err
 		}
 		var err error
@@ -335,9 +336,9 @@ func (a *App) startOAuthBinding(ctx context.Context, s mcpService, member string
 	return MCPBindingStart{Kind: "oauth", AuthorizeURL: link}, nil
 }
 
-// exchangeServiceFlow finishes a self-hosted service's callback. before is the
-// connection as it stood when the flow was claimed.
-func (a *App) exchangeServiceFlow(ctx context.Context, s mcpService, flow connectFlow, before mcpBinding, params url.Values, answer oauthAnswer) (oauthAnswer, error) {
+// exchangeServiceFlow finishes a self-hosted service's callback. A token that is
+// not stored in the end is given up.
+func (a *App) exchangeServiceFlow(ctx context.Context, s mcpService, flow connectFlow, params url.Values, answer oauthAnswer) (oauthAnswer, error) {
 	fail := func(err error) (oauthAnswer, error) {
 		answer.Outcome = flowFailed
 		return answer, errors.Join(err, a.failFlow(ctx, flow, flowFailed, mcpFailureCode(err)))
@@ -356,15 +357,30 @@ func (a *App) exchangeServiceFlow(ctx context.Context, s mcpService, flow connec
 	if err != nil {
 		return fail(mcpInspectFailure(err))
 	}
+	handle := &grantHandle{service: s, member: flow.Member, issuer: flow.Issuer, client: client,
+		access: []byte(grant.Access), refresh: []byte(grant.Refresh)}
+	defer clear(handle.access)
+	defer clear(handle.refresh)
+	giveUp := func(err error) (oauthAnswer, error) {
+		answer, err := fail(err)
+		a.releaseGrant(ctx, handle)
+		return answer, err
+	}
 	if _, err := a.mcpVisibleService(ctx, flow.Member, s.ID); err != nil {
-		return fail(err)
+		return giveUp(err)
 	}
 	release, err := a.mcp.bindingLocks.LockCtx(ctx, s.ID+"|"+flow.Member)
 	if err != nil {
-		return answer, err
+		return giveUp(err)
+	}
+	// Read under the lock: the connection may have been renewed meanwhile.
+	current, err := a.mcpReadBinding(ctx, s.ID, flow.Member)
+	if err != nil {
+		release()
+		return giveUp(err)
 	}
 	credential := mcpCredential{AccessToken: grant.Access, RefreshToken: grant.Refresh}
-	err = a.writeMCPCredential(ctx, s, before, credential, grant.AccessExpires, "", []string{"pending", "authorized", "expired"}, func(tx *sql.Tx) error {
+	err = a.writeMCPCredential(ctx, s, current, credential, grant.AccessExpires, "", []string{"pending", "authorized", "expired"}, func(tx *sql.Tx) error {
 		current, err := flowForUpdate(ctx, tx, flow.State)
 		if err != nil {
 			return err
@@ -379,7 +395,7 @@ func (a *App) exchangeServiceFlow(ctx context.Context, s mcpService, flow connec
 	})
 	release()
 	if err != nil {
-		return fail(err)
+		return giveUp(err)
 	}
 	answer.Outcome = flowDone
 	a.auditConnect("mcp.binding.oauth", flow.Member, s.ID, map[string]any{"issuer": flow.Issuer})

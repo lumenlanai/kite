@@ -154,7 +154,6 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
       <section>
         <p class="wb-sec">{{ pt('plugins.confirm.needs') }}</p>
         <div class="wb-card paf-rows">
-          <div v-for="f in connect.length ? [] : preview.permissions.credentials?.fields ?? []" :key="f.key" class="wb-row paf-row"><span class="k">{{ pt('plugins.row.credential') }}</span><span class="v">{{ lt(f.label) }}<small>{{ pt('plugins.confirm.credentialLine') }}</small></span></div>
           <div class="wb-row paf-row"><span class="k">{{ pt('plugins.row.hosts') }}</span><span class="v paf-hosts"><code v-for="h in preview.permissions.hosts" :key="h">{{ h }}</code></span></div>
         </div>
       </section>

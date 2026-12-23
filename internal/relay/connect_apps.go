@@ -113,7 +113,7 @@ func (a *App) appEndpointsFor(ctx context.Context, t connectTarget) (appEndpoint
 		}
 		return out, nil
 	}
-	s, _, err := a.discoverService(withMCPEgressActor(ctx, t.actor, "oauth"), t)
+	s, err := a.discoverService(withMCPEgressActor(ctx, t.actor, "oauth"), t)
 	return appEndpoints{issuer: s.Auth.Issuer, token: s.Auth.TokenURL, revocation: s.Auth.RevocationURL}, err
 }
 
@@ -147,7 +147,8 @@ type appChange struct {
 // replaces reports whether connections made with the previous app stop being
 // renewable. A corrected secret leaves them alone.
 func (c appChange) replaces() bool {
-	return c.exists && (c.remove || c.previous.ClientID != c.in.ClientID || c.previous.TokenEndpoint != c.endpoints.token)
+	return c.exists && (c.remove || c.previous.ClientID != c.in.ClientID || c.previous.TokenEndpoint != c.endpoints.token ||
+		c.previous.RevocationEndpoint != c.endpoints.revocation)
 }
 
 // setClientApp registers, changes or removes the app of one sign-in method.
@@ -286,12 +287,13 @@ func writeClientApp(ctx context.Context, tx *sql.Tx, c appChange, staged *staged
 		row.Generation = mcpNow()
 	}
 	if staged != nil {
-		if err := staged.Commit(tx); err != nil {
-			return nil, err
-		}
 		row.SecretRef = staged.Ref
 	}
-	return connections, saveClientApp(ctx, tx, "ca_"+newOpsID(time.Now())[3:], c.audience, c.endpoints.issuer, c.actor, row)
+	err = saveClientApp(ctx, tx, "ca_"+newOpsID(time.Now())[3:], c.audience, c.endpoints.issuer, c.actor, row)
+	if err == nil && staged != nil {
+		err = staged.Commit(tx)
+	}
+	return connections, err
 }
 
 // ---- HTTP ----

@@ -416,8 +416,15 @@ func testUpgradeRecipients(t *testing.T) {
 	web := &signInCase{t: t, router: router}
 	// serve publishes a version of a team plugin whose key is sent to host.
 	serve := func(name, version, host, help string) string {
-		extra := strings.Replace(vaultPluginExtra(host), `"delivery"`, `"help":{"en":"`+help+`"},"delivery"`, 1)
-		origin := serveAddonFixture(t, app, version, extra, nil, addonFixtureOptions{name: name, prefix: name, protocol: "1.2",
+		extra, protocol := strings.Replace(vaultPluginExtra(host), `"delivery"`, `"help":{"en":"`+help+`"},"delivery"`, 1), "1.2"
+		if name == "renamed" { // written for 1.1 first; 1.2 gives its one method an id
+			extra, protocol = `,"credentials":{"type":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+				"header":{"name":"X-Api-Key","prefix":"","field":"token"}}`, "1.1"
+			if version != "1.0.0" {
+				extra, protocol = strings.NewReplacer(`"id":"token"`, `"id":"access_key"`, `"mode":"proxy","hosts":["`+host+`"]`, `"mode":"service"`).Replace(vaultPluginExtra(host)), "1.2"
+			}
+		}
+		origin := serveAddonFixture(t, app, version, extra, nil, addonFixtureOptions{name: name, prefix: name, protocol: protocol,
 			tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}}}`,
 			servers: `{"mosaic":{"type":"streamable-http","url":"https://` + host + `/mcp"}}`})
 		app.mcp.upstream.outbound.client.Transport = upstream
@@ -427,8 +434,12 @@ func testUpgradeRecipients(t *testing.T) {
 	connect := func(who string, plugin wire.PluginView, key string) {
 		t.Helper()
 		saved++ // a name may not contain the key
+		method := "token"
+		if plugin.Name == "renamed" {
+			method = "default"
+		}
 		web.do(who, http.MethodPost, "/v1/plugins/"+plugin.InstallID+"/connection/secret",
-			gin.H{"methodId": "token", "name": plugin.Name + strconv.Itoa(saved), "fields": gin.H{"token": key}}, http.StatusOK)
+			gin.H{"methodId": method, "name": plugin.Name + strconv.Itoa(saved), "fields": gin.H{"token": key}}, http.StatusOK)
 	}
 	connection := func(who string, plugin wire.PluginView) string {
 		t.Helper()
@@ -464,6 +475,9 @@ func testUpgradeRecipients(t *testing.T) {
 		}
 		// Rows as the previous release left them.
 		for _, who := range []string{"user-alice", "user-bob"} {
+			if name == "renamed" && who == "user-alice" {
+				continue // this release's own row names the method "default"
+			}
 			sealed, err := app.sealMCP(bindingMCPAAD(out.Plugin.ServiceID, who), `{"v":2,"fields":{"token":"`+name+who+`"}}`)
 			mcpCheck.NoError(t, err)
 			_, err = app.addons.db.ExecContext(t.Context(), `UPDATE mcp_bindings SET secret_ct=?,vault_item_id=NULL,method_id=NULL,
@@ -473,9 +487,15 @@ func testUpgradeRecipients(t *testing.T) {
 		}
 		return *out.Plugin
 	}
-	upgrade := func(plugin wire.PluginView, version, host, help string) addonInstall {
+	upgrade := func(plugin wire.PluginView, version, host, help string, reconnect bool) addonInstall {
 		t.Helper()
 		serve(plugin.Name, version, host, help)
+		var checked wire.PluginView
+		mcpCheck.NoError(t, json.Unmarshal([]byte(web.do("alice", http.MethodPost, "/v1/plugins/"+plugin.InstallID+":check-update", nil, http.StatusOK)), &checked))
+		if checked.AvailableDiff == nil {
+			t.Fatal("no update was found")
+		}
+		mcpCheck.Equal(t, reconnect, checked.AvailableDiff.ConnectChanged, version)
 		_, err := app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, version, "", true)
 		mcpCheck.NoError(t, err)
 		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // poll-ok: the installed version
@@ -491,11 +511,20 @@ func testUpgradeRecipients(t *testing.T) {
 	}
 	kept, moved := install("kept", "kept.example"), install("moved", "stay.example")
 
-	mcpCheck.Equal(t, "active", upgrade(kept, "1.1.0", "kept.example", "Add all scopes").State)
+	mcpCheck.Equal(t, "active", upgrade(kept, "1.1.0", "kept.example", "Add all scopes", false).State)
 	call("bob", kept)
 	mcpCheck.True(t, slices.Contains(upstream.seen(), "kept.example keptuser-bob"), upstream.seen())
 
-	after := upgrade(moved, "1.1.0", "moved.example", "Add every scope")
+	// The method got an id of its own and the key goes nowhere new.
+	renamed := install("renamed", "renamed.example")
+	mcpCheck.Equal(t, "active", upgrade(renamed, "1.1.0", "renamed.example", "", false).State)
+	for _, who := range []string{"alice", "bob"} {
+		mcpCheck.Equal(t, "connected", connection(who, renamed), who)
+		call(who, renamed)
+		mcpCheck.True(t, slices.Contains(upstream.seen(), "renamed.example renameduser-"+who), upstream.seen())
+	}
+
+	after := upgrade(moved, "1.1.0", "moved.example", "Add every scope", true)
 	mcpCheck.Equal(t, "installing mcp_binding_required", after.State+" "+after.Code.String)
 	for _, who := range []string{"alice", "bob"} {
 		mcpCheck.Equal(t, "expired", connection(who, moved), who)
@@ -527,4 +556,21 @@ func testUpgradeRecipients(t *testing.T) {
 	mcpCheck.Equal(t, "connected", connection("alice", kept))
 	connect("alice", kept, "another-key")
 	mcpCheck.Contains(t, told(), "Add all scopes")
+
+	// A tool listing that repeats the key is refused whole; what is installed stays.
+	upstream.mu.Lock()
+	upstream.leaks = true
+	upstream.mu.Unlock()
+	serve(kept.Name, "1.2.0", "kept.example", "Add all scopes")
+	_, err := app.upgradeAddon(t.Context(), "user-alice", kept.InstallID, "1.2.0", "", true)
+	mcpCheck.NoError(t, err)
+	current, err := app.addons.getInstall(t.Context(), kept.InstallID)
+	for deadline := time.Now().Add(10 * time.Second); err == nil && current.PendingVersion.Valid && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) { // poll-ok: the upgrade's end
+		current, err = app.addons.getInstall(t.Context(), kept.InstallID)
+	}
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "1.1.0 active mcp_catalog_sensitive", current.Version+" "+current.State+" "+current.Code.String)
+	tools, err := app.mcp.store.listTools(t.Context(), kept.ServiceID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Len(t, tools, 2)
 }

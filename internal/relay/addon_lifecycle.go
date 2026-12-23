@@ -350,13 +350,15 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 		a.syncAddonLocalKeepForMachine(a.backgroundParent(), machine)
 	}
 	result := wire.PluginInstallResult{Status: "installed", Plugin: &view}
-	if install.Code.String == "mcp_binding_required" {
+	// What runs locally is prepared without waiting for the account.
+	if install.PrepareID.Valid {
+		go a.prepareAddon(a.backgroundParent(), install, service, candidate.Manifest)
+	}
+	if candidate.Manifest.TakesConnection() {
 		var connected bool
 		if result.ConnectCard, connected = a.connectAfterInstall(ctx, who, install, service, suggestion, input.ConnectMethod); connected {
 			view = a.addonView(ctx, who.member, install, service, candidate.Manifest)
 		}
-	} else {
-		go a.prepareAddon(a.backgroundParent(), install, service, candidate.Manifest)
 	}
 	return result, nil
 }
@@ -422,7 +424,7 @@ func (a *App) existingAddonResult(ctx context.Context, who mcpCaller, install ad
 	}
 	view := a.addonView(ctx, who.member, install, service, manifest)
 	result := wire.PluginInstallResult{Status: "already_installed", Plugin: &view}
-	if view.CredentialState == "needs_binding" && install.Code.String == "mcp_binding_required" {
+	if view.CredentialState == "needs_binding" && (install.State == "installing" || install.State == "active") {
 		var connected bool
 		if result.ConnectCard, connected = a.connectAfterInstall(ctx, who, install, service, suggestion, method); connected {
 			view = a.addonView(ctx, who.member, install, service, manifest)
@@ -1467,33 +1469,37 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 		return err
 	}
 	var calls []opsCall
-	held, err := a.holdServiceGrants(ctx, service)
-	if err != nil {
-		return err
-	}
-	err = a.addons.deleteInstall(ctx, install, func(tx *sql.Tx) error {
-		if err := lockAddonService(ctx, tx, service.ID, install.ID); err != nil {
-			return err
-		}
-		var err error
-		calls, err = withdrawOpsDecisionsInTx(ctx, tx, service.ID, actor, via)
+	err = a.removeWithGrants(ctx, service, func(unmoved func(*sql.Tx) error) error {
+		err := a.addons.deleteInstall(ctx, install, func(tx *sql.Tx) error {
+			if err := lockAddonService(ctx, tx, service.ID, install.ID); err != nil {
+				return err
+			}
+			if err := unmoved(tx); err != nil {
+				return err
+			}
+			var err error
+			calls, err = withdrawOpsDecisionsInTx(ctx, tx, service.ID, actor, via)
+			if err != nil {
+				return err
+			}
+			return deleteAddonService(ctx, tx, service.ID, id)
+		})
 		if err != nil {
 			return err
 		}
-		return deleteAddonService(ctx, tx, service.ID, id)
+		a.addons.clearRetry(install.ID)
+		a.addons.pendingUpgrades.Delete(install.PrepareID.String)
+		a.stopAddon(install, "", true)
+		if machine := addonLocalMachine(install.Origin); machine != "" {
+			a.syncAddonLocalKeepForMachine(a.backgroundParent(), machine)
+		}
+		a.mcp.upstream.dropService(service.ID)
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	a.addons.clearRetry(install.ID)
-	a.addons.pendingUpgrades.Delete(install.PrepareID.String)
-	a.stopAddon(install, "", true)
-	if machine := addonLocalMachine(install.Origin); machine != "" {
-		a.syncAddonLocalKeepForMachine(a.backgroundParent(), machine)
-	}
-	a.mcp.upstream.dropService(service.ID)
 	after := context.WithoutCancel(ctx)
-	a.releaseServiceGrants(after, held)
 	for _, call := range calls {
 		a.logOpsCallToAction(after, call)
 		a.emitOpsSettlement(after, call.ID)
@@ -1565,6 +1571,7 @@ func (a *App) addonUpdateCandidate(ctx context.Context, actor string, install ad
 		return addonCandidate{}, addon.PluginDiff{}, addonProblem{Code: "plugin_preview_stale"}
 	}
 	diff := addon.Diff(old, candidate.Manifest)
+	diff.ConnectChanged = connectionOutgrown(install, old, candidate.Manifest)
 	if old.ToolPrefix != candidate.Manifest.ToolPrefix {
 		diff.Changed = append(diff.Changed, wire.PluginRiskChange{Tool: old.ToolPrefix, Field: "toolPrefix", From: old.ToolPrefix, To: candidate.Manifest.ToolPrefix})
 	}
@@ -1836,6 +1843,9 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 		if err := a.addons.updateInstall(ctx, install, previous, nil); err == nil {
 			if install.State == "failed" {
 				a.addons.noteRetryFailure(install.ID, 0, now)
+				if service, err := a.addonService(ctx, install.ID); err == nil {
+					a.settleAddonConnectCards(ctx, install, service)
+				}
 			}
 			a.addons.pendingUpgrades.Delete(prepareID)
 			a.stopAddon(install, version, false)

@@ -1309,8 +1309,19 @@ func (a *App) withdrawMCPService(ctx context.Context, actor, id string, expected
 	if expected != 0 && s.UpdatedAt != expected {
 		return mcpFailure("decision_stale", "")
 	}
-	if err = a.mcp.store.deleteService(ctx, id, expected); err != nil {
-		if errors.Is(err, errBindingStateChanged) {
+	err = a.removeWithGrants(ctx, s, func(unmoved func(*sql.Tx) error) error {
+		return a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+			if err := lockServiceRow(ctx, tx, id); err != nil {
+				return err
+			}
+			if err := unmoved(tx); err != nil {
+				return err
+			}
+			return deleteService(ctx, tx, id, expected)
+		})
+	})
+	if err != nil {
+		if errors.Is(err, errBindingStateChanged) || errors.Is(err, sql.ErrNoRows) {
 			if expected != 0 {
 				return mcpFailure("decision_stale", "")
 			}

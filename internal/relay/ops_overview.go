@@ -165,8 +165,14 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		view.Egress.Online = state == "online"
 		egressOffline = state == "offline"
 	}
+	connects := false
 	if svc.AddonInstallID != "" {
-		if install, err := a.addons.getInstall(ctx, svc.AddonInstallID); err == nil && install.RunKind == "machine" {
+		install, err := a.addons.getInstall(ctx, svc.AddonInstallID)
+		if err == nil {
+			manifest, readErr := install.manifest()
+			connects = readErr == nil && manifest.Connect != nil
+		}
+		if err == nil && install.RunKind == "machine" {
 			machineID := install.RunMachineID.String
 			online := a.hub != nil && a.hub.DaemonOnline(machineID)
 			view.Egress = &wire.OpsEgress{MachineID: machineID, MachineName: a.machineDisplayName(machineID), Online: online}
@@ -183,7 +189,7 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	ctx = a.opsCredentialContext(ctx, svc, callID)
 	credential, current, err := a.credentialFor(ctx, svc, member, 0)
 	if err != nil {
-		view.Health, view.HealthCode = deriveHealth(svc, binding, view, err, now, egressOffline)
+		view.Health, view.HealthCode = deriveHealth(svc, binding, view, err, now, egressOffline, connects)
 		return view
 	}
 	defer credential.Ops.Close()
@@ -246,7 +252,7 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		})
 	}
 	group.Wait()
-	view.Health, view.HealthCode = deriveHealth(svc, binding, view, probeErr, now, egressOffline)
+	view.Health, view.HealthCode = deriveHealth(svc, binding, view, probeErr, now, egressOffline, connects)
 	cache.mu.Lock()
 	if cache.rows == nil {
 		cache.rows = make(map[opsOverviewKey]opsCachedConnection)
@@ -327,11 +333,17 @@ func opsAccountName(raw json.RawMessage) string {
 	return mcpTrimRunes(value.Account, 255)
 }
 
-func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, probeErr error, now time.Time, egressOffline bool) (string, string) {
+// deriveHealth sums a connection up. connects says the plugin declares how its
+// account is connected (1.2 on): only then does a missing permission mean that
+// the key itself was accepted.
+func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, probeErr error, now time.Time, egressOffline, connects bool) (string, string) {
 	if svc.State == "disabled" {
 		return "disabled", ""
 	}
 	code := opsFailureCode(probeErr)
+	if connects && binding.State != "expired" && code == "ops_permission_denied" {
+		return "partial", code
+	}
 	if binding.State == "expired" || code == "mcp_binding_expired" || code == "mcp_credential_gone" || code == "credential_rejected" || code == "ops_permission_denied" ||
 		mcpUpstreamStatus(probeErr, http.StatusUnauthorized) || mcpUpstreamStatus(probeErr, http.StatusForbidden) {
 		return "auth_failed", code
@@ -486,7 +498,7 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 			fresh := view
 			fresh.Rows = slices.Clone(view.Rows)
 			old.connection.Resources = &fresh
-			old.connection.Health, old.connection.HealthCode = deriveHealth(svc, binding, old.connection, nil, time.Now(), false)
+			old.connection.Health, old.connection.HealthCode = deriveHealth(svc, binding, old.connection, nil, time.Now(), false, false)
 			cache.rows[key] = old
 		}
 		cache.mu.Unlock()

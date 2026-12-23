@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
@@ -66,6 +67,7 @@ func (a *App) addConnectMethods(ctx context.Context, target connectTarget, permi
 	if !ok {
 		return false
 	}
+	ctx = a.withRunnerAskedOnce(ctx)
 	name := wire.LocalText(site.Name)
 	permissions.ConnectSite = &name
 	for _, method := range methods {
@@ -82,6 +84,9 @@ func (a *App) addConnectMethods(ctx context.Context, target connectTarget, permi
 		} else {
 			kind := vaultType(manifest, method)
 			out.Label, out.Fields, out.VaultType, out.Checked = kind.Type, kind.Fields, kind.Key, a.connectCheckable(ctx, target)
+			if a.custodyRefuses(ctx, manifest, method) {
+				out.Unavailable = "connect_method_unavailable"
+			}
 		}
 		if out.Unavailable == "" && a.needsOutdatedHost(ctx, install, manifest, method) {
 			out.Unavailable = "connect_host_update_required"
@@ -91,6 +96,25 @@ func (a *App) addConnectMethods(ctx context.Context, target connectTarget, permi
 	return true
 }
 
+// custodyRefuses reports that an edition's key custody cannot take a method's
+// key: its form knows two kinds of key and the services it says it knows.
+func (a *App) custodyRefuses(ctx context.Context, manifest *addon.Manifest, method addon.ConnectMethod) bool {
+	// Plugins from before connect declared other types and keep working as is.
+	if a.mcpCredentialVault() == nil || manifest.Connect == nil {
+		return false
+	}
+	if method.CredentialType != "api_token" && method.CredentialType != "access_key" {
+		return true
+	}
+	custody := installedProvider[ext.OpsCredentialSupport](a.plugins, nil)
+	if custody == nil {
+		return false
+	}
+	site, _ := manifest.ConnectSite()
+	taken, known := custody.TakesOpsCredential(ctx, site.ID, method.CredentialType)
+	return known && !taken
+}
+
 // describePreviewConnect is addConnectMethods for a plugin not yet installed.
 // There is no install to own an app registration, so only official and built-in
 // plugins can find one ready, and where it would run is judged only when the
@@ -98,7 +122,9 @@ func (a *App) addConnectMethods(ctx context.Context, target connectTarget, permi
 func (a *App) describePreviewConnect(ctx context.Context, actor string, input addonInstallInput, candidate addonCandidate,
 	permissions *wire.PluginPermissions) {
 	install := addonInstall{Source: wire.PluginSource(candidate.Release.Source), Scope: input.Scope, ScopeID: input.ScopeID}
-	if addonLocalMachine(candidate.Origin) != "" && input.MachineID != "" && slices.Contains(addonRunOptions(candidate), "machine") {
+	// Only the member's own computer is looked at.
+	if addonLocalMachine(candidate.Origin) != "" && input.MachineID != "" && slices.Contains(addonRunOptions(candidate), "machine") &&
+		a.authorizeAddonRunOn(actor, wire.PluginRunOn{Kind: "machine", MachineID: input.MachineID}) == nil {
 		install.RunKind, install.RunMachineID = "machine", mcpNullableString(input.MachineID)
 	}
 	// The app lookup reads the manifest from the install.
@@ -111,6 +137,9 @@ func (a *App) describePreviewConnect(ctx context.Context, actor string, input ad
 func (a *App) needsOutdatedHost(ctx context.Context, install addonInstall, manifest *addon.Manifest, method addon.ConnectMethod) bool {
 	for server := range manifest.Servers {
 		if _, ok := hostFetch(manifest, server, method.ID); ok {
+			if asked, ok := ctx.Value(runnerAskedOnceKey{}).(func() error); ok && install.RunKind == "cloud" {
+				return asked() != nil
+			}
 			return a.addonFetchReady(ctx, install) != nil
 		}
 	}
@@ -172,7 +201,9 @@ func (a *App) pluginConnection(ctx context.Context, actor string, install addonI
 	case flow.open() && flow.ExpiresAt > now:
 		out.Status, out.MethodID, out.FlowID = "authorizing", flow.MethodID, flow.ID
 		return out
-	case flow.Code != flowEndedByDisconnect && flow.result(now) != flowDone:
+	case flow.Code == flowEndedByDisconnect || flow.Code == flowEndedByConnect || flow.result(now) == flowDone:
+	case binding.Stored != "" && binding.ConnectedAt >= flow.ExpiresAt: // connected since that one ended
+	default:
 		out.LastOutcome = flow.result(now)
 	}
 	// The server ended it: the row keeps whether that was ever answered.
@@ -193,8 +224,11 @@ func (a *App) describeConnection(ctx context.Context, actor string, install addo
 			out.VaultItem = &wire.VaultRef{ID: row.ID, Name: row.Name}
 		}
 	}
-	method, ok := oauthMethod(manifest, b.MethodID)
-	if !ok || method.OAuth.App == nil || method.OAuth.App.InstallPage == nil {
+	method, ok := bindingMethod(manifest, b.MethodID)
+	if ok {
+		out.MethodID = method.ID // as this version names it
+	}
+	if !ok || method.OAuth == nil || method.OAuth.App == nil || method.OAuth.App.InstallPage == nil {
 		return
 	}
 	app, err := a.clientAppFor(ctx, b.Issuer, install)

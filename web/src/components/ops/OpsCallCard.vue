@@ -124,7 +124,7 @@ function outcomeText(call: OpsCallView): { text: string; ok: boolean } {
     case 'succeeded': return { text: t('decision.ops.outcome.succeeded'), ok: true }
     case 'confirmed':
     case 'running': return { text: t('decision.ops.outcome.running'), ok: true }
-    case 'unknown': return { text: t('ops.err.outcomeUnknown'), ok: false }
+    case 'unknown': return { text: t(call.code === 'connect_outcome_unknown' ? 'ops.err.mayHaveRun' : 'ops.err.outcomeUnknown'), ok: false }
     case 'rejected': return { text: call.code === 'ops_call_withdrawn' ? t('ops.err.withdrawn') : t('decision.ops.outcome.rejected'), ok: false }
     case 'expired': return { text: t('decision.ops.outcome.expired'), ok: false }
     case 'stale': return { text: t('decision.ops.outcome.stale'), ok: false }

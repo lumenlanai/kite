@@ -134,7 +134,7 @@ func (s mcpStore) memberBindings(ctx context.Context, member string) ([]mcpBindi
 // lockItemBindings locks the connections that refer to an item and counts them.
 func (s mcpStore) lockItemBindings(ctx context.Context, tx *sql.Tx, member, item string) (int, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT service_id FROM mcp_bindings WHERE member=? AND vault_item_id=?
-		AND secret_ct IS NULL AND credential_ref IS NULL FOR UPDATE`, member, item)
+		AND secret_ct IS NULL AND credential_ref IS NULL ORDER BY service_id FOR UPDATE`, member, item)
 	services, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
 		var id string
 		return id, row.Scan(&id)
@@ -205,12 +205,14 @@ func deleteConnectData(ctx context.Context, tx *sql.Tx, serviceID, installID str
 	return nil
 }
 
+// orphanGrants lists authorizations no connection refers to. A flow that ran
+// out of time no longer keeps one.
 func (s mcpStore) orphanGrants(ctx context.Context) ([]vaultRow, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+vaultItemColumns+` FROM vault_items g WHERE g.kind='grant' AND g.scope='member'
 		AND NOT EXISTS (SELECT 1 FROM mcp_bindings b WHERE b.service_id=g.subject AND b.member=g.scope_id
 			AND b.vault_item_id=g.id AND b.secret_ct IS NULL AND b.credential_ref IS NULL)
 		AND NOT EXISTS (SELECT 1 FROM mcp_oauth_flows f WHERE f.service_id=g.subject AND f.member=g.scope_id
-			AND (f.outcome IS NULL OR f.outcome='exchanging'))`)
+			AND (f.outcome IS NULL OR f.outcome='exchanging') AND f.expires_at_ms>?)`, mcpNow())
 	return mcpRows(rows, err, scanVaultRow)
 }
 
@@ -229,7 +231,7 @@ func (s mcpStore) dropOrphanGrant(ctx context.Context, g vaultRow) error {
 		}
 		var waiting int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_oauth_flows WHERE service_id=? AND member=?
-			AND (outcome IS NULL OR outcome='exchanging')`, g.Subject, g.ScopeID).Scan(&waiting); err != nil || waiting > 0 {
+			AND (outcome IS NULL OR outcome='exchanging') AND expires_at_ms>?`, g.Subject, g.ScopeID, mcpNow()).Scan(&waiting); err != nil || waiting > 0 {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM vault_items WHERE id=?", g.ID)
@@ -265,6 +267,7 @@ const (
 
 	// Recorded on flows that ended because the connection did; not shown.
 	flowEndedByDisconnect = "disconnected"
+	flowEndedByConnect    = "superseded" // connected another way meanwhile
 )
 
 type connectFlow struct {
@@ -369,6 +372,12 @@ func connectGrant(ctx context.Context, tx *sql.Tx, v grantBinding) error {
 		WHERE service_id=? AND member=?`, mcpNullableString(v.Issuer), mcpNullableString(v.ClientID), mcpNullableString(v.Scopes),
 		sql.NullInt64{Int64: v.GrantExpires, Valid: v.GrantExpires != 0}, v.ServiceID, v.Member)
 	return err
+}
+
+// lockServiceBindings is serviceBindings once the caller holds the service row.
+func (s mcpStore) lockServiceBindings(ctx context.Context, tx *sql.Tx, service string) ([]mcpBinding, error) {
+	rows, err := tx.QueryContext(ctx, mcpBindingSelect+" WHERE b.service_id=? ORDER BY b.member FOR UPDATE OF b", service)
+	return mcpRows(rows, err, s.scanBinding)
 }
 
 func deleteGrantItem(ctx context.Context, tx *sql.Tx, service, member string) error {
@@ -551,11 +560,16 @@ func (s mcpStore) renewalsDue(ctx context.Context, now int64) ([]appConnection, 
 	})
 }
 
-// deadlinesToAnnounce lists working connections ending before horizon whose
-// current deadline has not been announced.
-func (s mcpStore) deadlinesToAnnounce(ctx context.Context, horizon int64) ([]mcpBinding, error) {
-	rows, err := s.db.QueryContext(ctx, mcpBindingSelect+` WHERE b.state='authorized' AND COALESCE(v.expires_at_ms,b.expires_at_ms)<=?
-		AND (b.expiry_notified_ms IS NULL OR b.expiry_notified_ms<>COALESCE(v.expires_at_ms,b.expires_at_ms))`, horizon)
+// deadlinesToAnnounce lists working connections inside their notice period (see
+// connectExpiring) whose current deadline has not been announced, soonest
+// first. A sign-in still in the old column has no deadline (compat: T-27).
+func (s mcpStore) deadlinesToAnnounce(ctx context.Context, now int64) ([]mcpBinding, error) {
+	const deadline = "COALESCE(v.expires_at_ms,b.expires_at_ms)"
+	rows, err := s.db.QueryContext(ctx, mcpBindingSelect+` WHERE b.state='authorized' AND `+deadline+`<=?
+		AND (COALESCE(b.connected_at_ms,0)=0 OR `+deadline+`-?<=GREATEST(`+deadline+`-b.connected_at_ms,0) DIV 4)
+		AND (b.expiry_notified_ms IS NULL OR b.expiry_notified_ms<>`+deadline+`)
+		AND NOT (b.secret_ct IS NOT NULL AND EXISTS (SELECT 1 FROM mcp_services s WHERE s.id=b.service_id AND s.auth_kind='oauth'))
+		ORDER BY `+deadline+`,b.service_id,b.member LIMIT ?`, now+connectExpiryNotice.Milliseconds(), now, expiryNoticeLimit)
 	return mcpRows(rows, err, s.scanBinding)
 }
 
