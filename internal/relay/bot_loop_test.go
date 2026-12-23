@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -186,9 +187,10 @@ func TestBotRunStateFlow(t *testing.T) {
 		t.Fatalf("signed-out run = %+v", failed)
 	}
 	// 电脑上报的能力原样出现在网页和工具两个入口。
-	a.registry.ApplyReportedAgents("m-bot", []AgentInfo{{Name: "grok", Vendor: "grok", Installed: true, Caps: &wire.AgentCaps{
+	machine, _ := a.registry.Get("m-bot")
+	a.registry.ApplyReportedAgents("m-bot", append(slices.Clone(machine.Agents), AgentInfo{Name: "grok", Vendor: "grok", Installed: true, Caps: &wire.AgentCaps{
 		Automation: &wire.AgentAutomationCap{Carrier: "oneshot", Files: "readOnly", Cost: true, Model: true, Effort: true},
-	}}}, MachineScope{})
+	}}), MachineScope{})
 	type options struct {
 		Machines []struct {
 			Agents []struct {
@@ -201,8 +203,8 @@ func TestBotRunStateFlow(t *testing.T) {
 	api.json(http.MethodGet, "/v1/bots/options", nil, &httpOptions)
 	api.toolOK(sessiontools.BotOptions, map[string]any{}, &mcpOptions)
 	for name, got := range map[string]options{"HTTP": httpOptions, "MCP": mcpOptions} {
-		if len(got.Machines) != 1 || len(got.Machines[0].Agents) != 1 || got.Machines[0].Agents[0].Agent != "grok" ||
-			got.Machines[0].Agents[0].AgentCap.Tools || !got.Machines[0].Agents[0].AgentCap.Cost {
+		if len(got.Machines) != 1 || len(got.Machines[0].Agents) != 2 || got.Machines[0].Agents[1].Agent != "grok" ||
+			got.Machines[0].Agents[1].AgentCap.Tools || !got.Machines[0].Agents[1].AgentCap.Cost {
 			t.Fatalf("%s options = %+v", name, got)
 		}
 	}

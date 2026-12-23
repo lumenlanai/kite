@@ -7,6 +7,29 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+// 一次性调用只给「自动」用：只登记 automation 一档，委派等其它入口照旧拒绝。
+// 只读靠两层：只给读和搜索工具，加上 dontAsk（没预先批准的一律不执行）。两层都不能少：
+// --tools 里的名字全认不得时 Grok 会变成不限制工具，而本机全局设置可能是一律放行。
+// 不给 web_fetch：它不在 dontAsk 的免批准清单里，一调用整轮作废。
+// 参数在 Grok 1.0.116 上真机核过；Grok 升级后跑 TestRealCLIGrokAutomationStaysReadOnly 重核。
+func grokHeadlessSpec() *headlessSpec {
+	return &headlessSpec{
+		oneShot:        &headlessOneShot{args: []string{"-p"}, outputArgs: []string{"--output-format", "json"}},
+		stream:         headlessStreamGrok,
+		reportsCostUSD: true,
+		permissions: map[string]headlessPermissionForm{
+			headlessPermissionAutomation: {
+				args: []string{"--permission-mode", "dontAsk", "--tools", "web_search,read_file,grep,list_dir",
+					"--disallowed-tools", "search_tool,use_tool", "--no-subagents", "--no-memory"},
+				// 断网默认重试 15 次；无人值守时不执行用户给别家配的钩子。
+				env: []string{"GROK_MAX_RETRIES=3", "GROK_CLAUDE_HOOKS_ENABLED=0", "GROK_CURSOR_HOOKS_ENABLED=0"},
+			},
+		},
+		modelForm:  headlessOptionForm{flag: "-m"},
+		effortForm: headlessOptionForm{flag: "--reasoning-effort", values: []string{"low", "medium", "high", "xhigh"}},
+	}
+}
+
 // grokStream 读 `--output-format streaming-messages-json` 的事件流。
 //
 // 结果行的 result 把过程中的开场白和正文拼在一起，所以正文取最后一条 assistant 消息里

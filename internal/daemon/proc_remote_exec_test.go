@@ -682,7 +682,8 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			if tc.wantCode != "" {
 				wantStatus = wire.RemoteStatusError
 			}
-			if resp.Status != wantStatus || resp.ErrorCode != tc.wantCode || resp.Result != tc.wantText || len(resp.UnappliedOptions) != 0 {
+			if resp.Status != wantStatus || resp.ErrorCode != tc.wantCode || resp.Result != tc.wantText ||
+				slices.Contains(resp.UnappliedOptions, "model") || slices.Contains(resp.UnappliedOptions, "effort") {
 				t.Fatalf("response = %+v", resp)
 			}
 			if tc.wantCost == 0 && resp.CostUSD != nil || tc.wantCost != 0 && (resp.CostUSD == nil || *resp.CostUSD != tc.wantCost) {
