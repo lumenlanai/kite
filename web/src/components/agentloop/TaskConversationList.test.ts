@@ -69,7 +69,7 @@ it('成员这一轮答完就显示已完成，不看它有没有自己报告', a
   expect(row(all[0]!.id).attributes('title')).toContain(' · 正在收起 · Claude Code · ')
   // 答完一轮后在等观察 / 定时器：原来「后台在跑」那一格改说它在等什么；悬停写明步数、进度、截止与剩余次数；英文照样；清空帧到了就收起。
   const wl = (rev: number, extra: object = {}) => ({ sessionId: all[0]!.id, rev, watches: [], timers: [], pendingWakes: 0, ...extra })
-  const at = new Date(2026, 11, 20, 9, 5).getTime()
+  const at = new Date().setHours(9, 5, 0, 0)
   const w1 = { id: 'w_1', label: '构建', state: 'running', deadlineAt: at, step: { k: 2, n: 3, label: '测试' }, progress: '已跑 40%' }
   const timer = { id: 'tm_1', note: '回头看', nextAt: at, maxWakes: 3, fired: 1 }
   for (const [extra, chip] of [[{ watches: [w1] }, '等观察结果'], [{ watches: [{ ...w1, paused: true }] }, '等它决定'], [{ pendingWakes: 1 }, '观察已结束，待它接手'], [{ timers: [timer] }, '定时 09:05']] as [object, string][]) {
@@ -87,6 +87,73 @@ it('成员这一轮答完就显示已完成，不看它有没有自己报告', a
     ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.watchlist', payload: wl(rev, extra) }))
     await flushPromises()
     expect(row(all[0]!.id).find('.tt-chip').exists()).toBe(false)
+  }
+})
+
+it('行首的等待图标：按优先级只显示一种，忙着或出错时不显示，取消后变回；结果到的那一刻才弹一下', async () => {
+  const pops: string[] = []
+  let reduce = false
+  vi.stubGlobal('matchMedia', () => ({ matches: reduce }))
+  Object.defineProperty(Element.prototype, 'animate', { configurable: true, value(this: HTMLElement) { if (this.dataset.hold) pops.push(this.dataset.hold); return new EventTarget() } })
+  try {
+    const day = new Date()
+    day.setDate(day.getDate() + 1)
+    const tomorrow = day.setHours(14, 30, 0, 0)
+    const watching = { id: 'w_1', label: '构建', state: 'running', deadlineAt: tomorrow }
+    const paused = { ...watching, id: 'w_2', state: 'paused', paused: true }
+    const timers = [{ id: 'tm_1', note: '回头看', nextAt: tomorrow, maxWakes: 3, fired: 1 }]
+    const wl = (sessionId: string, rev: number, extra: object) => ({ sessionId, rev, watches: [], timers: [], pendingWakes: 0, ...extra })
+    // 打开页面时结果就已经到了：直接是最终样子，不弹。主对话那一行用同一个图标。
+    const ids = fixture().map((s) => s.id)
+    const { row } = await show((all) => {
+      Object.assign(all[0]!, { phase: 'ready', phaseAt: 1, watchlist: wl(ids[0]!, 1, { pendingWakes: 1 }) })
+      Object.assign(all[3]!, { phase: 'ready', phaseAt: 1, running: true, endedAt: undefined, watchlist: wl(ids[3]!, 1, { timers }) })
+    })
+    const kind = (i = 0) => row(ids[i]!).element.querySelector('[data-testid="hold-mark"]')?.getAttribute('data-hold')
+    const spoken = () => row(ids[0]!).find('.sr').text()
+    expect([kind(), kind(3)]).toEqual(['handoff', 'timer'])
+    expect(row(ids[0]!).attributes('title')).toContain(' · 观察已结束，待它接手 · ')
+    let rev = 1
+    const push = async (extra: object) => {
+      ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.watchlist', payload: wl(ids[0]!, ++rev, extra) }))
+      await flushPromises()
+    }
+    const clock = `${day.getMonth() + 1}/${day.getDate()} 14:30`
+    for (const [extra, want, text, popped] of [
+      [{ watches: [paused, watching], pendingWakes: 1, timers }, 'watching', '等观察结果', 0],
+      [{ watches: [paused], pendingWakes: 1, timers }, 'paused', '等它决定', 0],
+      [{ pendingWakes: 1, timers }, 'handoff', '观察已结束，待它接手', 1],
+      [{ pendingWakes: 2, timers }, 'handoff', '观察已结束，待它接手', 1],
+      [{ timers }, 'timer', `定时 ${clock}`, 1],
+      [{ pendingWakes: 1 }, 'handoff', '观察已结束，待它接手', 1],
+      [{ watches: [watching] }, 'watching', '等观察结果', 1],
+    ] as [object, string, string, number][]) {
+      await push(extra)
+      expect([kind(), spoken(), pops.length]).toEqual([want, `已完成这一轮 · ${text}`, popped])
+      expect(row(ids[0]!).find('.zz').exists()).toBe(false)
+    }
+    reduce = true
+    await push({ pendingWakes: 1 })
+    expect([kind(), pops.length]).toEqual(['handoff', 1])
+    await push({ timers })
+    locale.value = 'en'
+    await flushPromises()
+    expect(row(ids[0]!).find('.tt-chip').text()).toBe(`Timer ${day.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} 14:30`)
+    locale.value = 'zh'
+    await flushPromises()
+    // 又忙起来、等你回答、出错、后台还在跑：图标让位给原来的样子；回到答完再出现。
+    const phase = { sessionId: ids[0]!, runId: 'r1', waiting: false }
+    for (const [i, extra] of [{ phase: 'turn_running' }, { phase: 'turn_running', waiting: true }, { phase: 'turn_failed' }, { phase: 'ready', backgroundShells: 2 }].entries()) {
+      await relay({ ...phase, ...extra, at: 100 + i })
+      expect(kind()).toBeUndefined()
+      expect(spoken()).not.toContain('定时')
+    }
+    await relay({ ...phase, phase: 'ready', backgroundShells: 0, at: 200 })
+    expect(kind()).toBe('timer')
+    await push({})
+    expect([kind(), row(ids[0]!).find('.zz').exists(), spoken()]).toEqual([undefined, true, '已完成这一轮'])
+  } finally {
+    delete (Element.prototype as { animate?: unknown }).animate
   }
 })
 

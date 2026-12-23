@@ -1,5 +1,6 @@
 // 已结束行动「对话」页的几何门：成员浮层打开 / 收起前后，胶囊行与对话区的位置、尺寸一个像素都不变（提示一律不占位）。
 // 另含 F-MCP-J10：成员页头的工具胶囊与「没生效」浮层出现前后，页头、元信息行、对话流与输入框不动（?mockTools=…）。
+// 另含等待图标：同一页里依次收到五种等待清单，成员行与页头的高度、名字起点不变，角标不越过名字、圆底与行底同色（普通 / 悬停 / 选中，深浅色，1440 与 390 宽）。
 // 页面是 dev server 的 mock 数据：演示行动 t_hw 有 17 个对话（主持 1 + 成员 16，含已收起的），多于 8 个，走成员浮层。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/history-record-geometry.mjs
@@ -214,7 +215,7 @@ try {
   }
   // 托管观察：成员行状态胶囊、页头「等待中 n」胶囊、点开的浮层、停止 / 取消的结果提示出现和消失前后，
   // 行高、页头高度、元信息行、对话流首条与输入框的位置都不变（提示一律不占位）。many 有 7 项，浮层每页 5 行。
-  const watchScenes = { watching: ['等观察结果', '等待中 1'], paused: ['等它决定', '等待中 1'], handoff: ['观察已结束，待它接手', null], timer: [/^定时 \d\d:\d\d$/, '等待中 1'], many: ['等观察结果', '等待中 7'] }
+  const watchScenes = { watching: ['等观察结果', '等待中 1'], paused: ['等它决定', '等待中 1'], handoff: ['观察已结束，待它接手', null], timer: [/^定时 (\d+\/\d+ )?\d\d:\d\d$/, '等待中 1'], many: ['等观察结果', '等待中 7'] }
   for (const width of [1440, 820]) {
     for (const [scene, [rowChip, headChip]] of Object.entries(watchScenes)) {
       at(`托管观察 ${scene} @${width}`)
@@ -258,6 +259,74 @@ try {
       await tab.screenshot({ path: path.join(out, `watch-${scene}-${width}.png`) })
       await tab.close()
     }
+  }
+  // 等待图标：同一页里由网页连接的帧入口依次收到「没在等 → 等观察 → 停住 → 结果已到 → 明天的定时」，
+  // 侧栏成员行与页头的高度、名字起点都不变；角标不越过名字起点、不出行底，圆底与行底同色；减少动态效果时行里没有动画。
+  const day = 86_400_000
+  const held = { id: 'w_gate', label: '构建', state: 'running', deadlineAt: Date.now() + 1_800_000 }
+  const holdStates = {
+    none: {}, watching: { watches: [held] }, paused: { watches: [{ ...held, state: 'paused', paused: true }] },
+    handoff: { pendingWakes: 1 }, timer: { timers: [{ id: 'tm_gate', note: '回来看看', nextAt: Date.now() + day, maxWakes: 3, fired: 1 }] },
+  }
+  for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']]) {
+    const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN', colorScheme: theme, deviceScaleFactor: 2 })
+    tab.setDefaultTimeout(30_000)
+    at(`等待图标 @${width} ${theme}`)
+    await tab.goto(`${base}/actions?mock=1&mockUiMode=easy&mockWatch=watching&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
+    const toggle = tab.getByTestId('ac-conversation-list-toggle')
+    const row = tab.locator('[data-session-row="s_tools"]')
+    const openList = async () => {
+      if (width < 760 && (await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
+      await row.scrollIntoViewIfNeeded()
+      await tab.waitForTimeout(250)
+    }
+    await tab.waitForSelector('[data-testid="companion-head-meta"]')
+    await openList()
+    let rev = 1
+    for (const kind of ['selected', 'plain', 'hover']) {
+      if (kind === 'plain') { await tab.locator('[data-session-row="s_lead"]').click(); await openList(); await tab.mouse.move(width - 5, 855) }
+      if (kind === 'hover') await row.hover()
+      let first = null
+      for (const [state, extra] of Object.entries(holdStates)) {
+        const got = await tab.evaluate(async (payload) => {
+          const { kite } = await import('/src/api/ws.ts')
+          kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload }))
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+          const el = document.querySelector('[data-session-row="s_tools"]')
+          const r = el.getBoundingClientRect()
+          const rel = (e) => { const b = e.getBoundingClientRect(); return { l: +(b.left - r.left).toFixed(2), t: +(b.top - r.top).toFixed(2), h: +b.height.toFixed(2) } }
+          const badge = el.querySelector('.al')
+          let under = el
+          while (under && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(getComputedStyle(under).backgroundColor)) under = under.parentElement
+          const head = document.querySelector('[data-testid="companion-head"]')
+          const headName = document.querySelector('[data-testid="companion-head-title"]')
+          const next = el.querySelector('[data-testid="agent-mark"]').nextElementSibling
+          return {
+            still: { row: +r.height.toFixed(2), next: rel(next).l, name: { l: rel(el.querySelector('.tt-row-name')).l, t: rel(el.querySelector('.tt-row-name')).t, h: rel(el.querySelector('.tt-row-name')).h }, head: head.getBoundingClientRect().height, headName: headName.getBoundingClientRect().left },
+            mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? 'none', selected: el.classList.contains('sel'), hovered: el.matches(':hover'),
+            badge: badge && { right: badge.getBoundingClientRect().right - r.left, bottom: badge.getBoundingClientRect().bottom - r.top, bg: getComputedStyle(badge).backgroundColor, under: getComputedStyle(under).backgroundColor },
+          }
+        }, { sessionId: 's_tools', rev: ++rev, watches: [], timers: [], pendingWakes: 0, ...extra })
+        const where = `等待图标 ${state} ${kind} @${width} ${theme}`
+        check(got.mark === state, `${where}：图标是「${got.mark}」`)
+        check(got.selected === (kind === 'selected') && (kind !== 'hover' || got.hovered), `${where}：没测到要测的那种行 ${JSON.stringify(got)}`)
+        first ??= got.still
+        check(JSON.stringify(got.still) === JSON.stringify(first), `${where}：行高、名字或页头变了 ${JSON.stringify(first)} → ${JSON.stringify(got.still)}`)
+        if (got.badge) check(got.badge.right <= got.still.next && got.badge.bottom <= got.still.row + 0.05 && got.badge.bg === got.badge.under, `${where}：角标越过名字或行底，或圆底与行底不同色 ${JSON.stringify(got)}`)
+        if (state === 'handoff') await tab.waitForTimeout(500) // 弹完再截
+        await tab.screenshot({ path: path.join(out, `hold-${state}-${kind}-${width}-${theme}.png`) })
+      }
+    }
+    await tab.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme })
+    const moving = await tab.evaluate(async (payload) => {
+      const { kite } = await import('/src/api/ws.ts')
+      kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload }))
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const el = document.querySelector('[data-session-row="s_tools"]')
+      return { mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold, n: el.getAnimations({ subtree: true }).length }
+    }, { sessionId: 's_tools', rev: ++rev, timers: [], pendingWakes: 0, ...holdStates.watching })
+    check(moving.mark === 'watching' && moving.n === 0, `等待图标 @${width} ${theme}：减少动态效果时行里还有动画 ${JSON.stringify(moving)}`)
+    await tab.close()
   }
 } catch (e) {
   failures.push(`门没跑完（停在「${stage}」）：${e instanceof Error ? e.message : String(e)}`)

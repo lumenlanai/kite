@@ -12,6 +12,7 @@ import DispatcherNoticeToggle from './DispatcherNoticeToggle.vue'
 import { pageHeadNoticeKey } from './pageHeadNotice'
 import MeterRing from '../MeterRing.vue'
 import SessionLaneTag from './SessionLaneTag.vue'
+import HoldMark from './HoldMark.vue'
 import WatchHoldsChip from './WatchHoldsChip.vue'
 import { agentWorkLabel, agentWorkStatus, contextRatio, contextLevel, formatTokens, isLightGroup, isPlainSession, type WorkGroup } from '../../stores/agentWork'
 import { useFleetStore } from '../../stores/fleet'
@@ -19,7 +20,7 @@ import { useGroupsStore } from '../../stores/groups'
 import { useHandoffStore } from '../../stores/handoff'
 import { useSessionStore } from '../../stores/session'
 import { watchlistOf } from '../../stores/sessionWatchlist'
-import { holdCount } from '../../util/watchHolds'
+import { holdChipText, holdCount, holdKind } from '../../util/watchHolds'
 import { kite } from '../../api/ws'
 import { agoText } from '../../util/agoText'
 import { sessionTreeLabel } from '../../util/format'
@@ -54,6 +55,9 @@ const sessionStore = useSessionStore()
 const status = computed(() => agentWorkStatus(props.session))
 // 成员在等的观察与定时器：有就在元信息行放「等待中 n」胶囊（行高固定，出现与消失不动页头）。
 const watchlist = computed(() => watchlistOf(props.session))
+// 答完了还在等东西：状态点原位换成等待图标，悬停与读屏一并说出在等什么。
+const hold = computed(() => (status.value === 'roundDone' ? holdKind(watchlist.value) : null))
+const dotText = computed(() => (hold.value ? `${statusText.value} · ${holdChipText(watchlist.value)}` : statusText.value))
 const showHolds = computed(() => !!watchlist.value && holdCount(watchlist.value) > 0)
 const ended = computed(() => status.value === 'ended')
 const ratio = computed(() => (props.role === 'main' && !ended.value ? contextRatio(props.session) : null))
@@ -189,7 +193,7 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
     <div class="ch-in">
       <div class="ch-title">
         <span v-if="!(alone && role === 'main')" class="ch-role" :class="`role-${role}`">{{ roleText }}</span>
-        <i class="ch-dot" :data-status="status" role="img" :aria-label="statusText" :title="statusText" data-testid="companion-head-status"></i>
+        <i class="ch-dot" :class="{ holding: hold }" :data-status="status" role="img" :aria-label="dotText" :title="dotText" data-testid="companion-head-status"><HoldMark v-if="hold" :key="session.id" class="ch-hold" :kind="hold" /></i>
         <button
           ref="trigger"
           type="button"
@@ -377,6 +381,9 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
 .ch-dot[data-status='working'],
 .ch-dot[data-status='starting'],
 .ch-dot[data-status='background'] { animation: wb-breathe 1.6s ease-in-out infinite; }
+/* 等待图标比点大：居中叠在原来 7px 的位置上，名字不动。 */
+.ch-dot.holding { background: none; }
+.ch-hold { position: absolute; left: -3px; top: -3px; width: 13px; height: 13px; }
 .ch-dot[data-status='waiting'] { background: var(--gold); }
 .ch-dot[data-status='stopped'],
 .ch-dot[data-status='failed'] { background: var(--verm-ink); }

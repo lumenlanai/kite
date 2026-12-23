@@ -1,15 +1,17 @@
 // 成员在等什么（观察 / 定时器）的读法：成员行状态胶囊、悬停提示、对话结尾行、页头「等待中」都从这里取，口径只有一份。
 // 文案全在 i18n（holds.*）；label、note、进度来自成员与命令输出，只当纯文本使用，不进任何 HTML。
-import { t } from '../i18n'
+import { locale, t } from '../i18n'
 import type { SessionWatchlist, WatchlistTimer, WatchlistWatch } from '../wire/watchlist'
 
-type HoldKind = 'watching' | 'paused' | 'handoff' | 'timer'
+export type HoldKind = 'watching' | 'paused' | 'handoff' | 'timer'
 
 const pad = (n: number) => String(n).padStart(2, '0')
-/** 本地时区的 HH:mm。 */
+/** 本地时区的 HH:mm；不在今天时前面带上日期。 */
 function clock(ms: number): string {
   const d = new Date(ms)
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  const at = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  if (d.toDateString() === new Date().toDateString()) return at
+  return locale.value === 'zh' ? `${d.getMonth() + 1}/${d.getDate()} ${at}` : `${new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(d)} ${at}`
 }
 
 /** 页头「等待中 {n}」的数：未结的观察 + 有效的定时器，和浮层里的行一一对应。 */
@@ -21,8 +23,8 @@ function earliestTimer(wl: SessionWatchlist): WatchlistTimer | undefined {
   return wl.timers.reduce<WatchlistTimer | undefined>((a, b) => (!a || b.nextAt < a.nextAt ? b : a), undefined)
 }
 
-/** 成员行状态胶囊：有观察在跑 > 观察暂停中 > 结局待成员接手 > 只有定时器；什么都没有返回 null。 */
-function holdKind(wl: SessionWatchlist | undefined): HoldKind | null {
+/** 三处等待图标与成员行状态胶囊共用的判断：有观察在跑 > 观察暂停中 > 结局待成员接手 > 只有定时器；什么都没有返回 null。 */
+export function holdKind(wl: SessionWatchlist | undefined): HoldKind | null {
   if (!wl) return null
   if (wl.watches.some((w) => !w.paused)) return 'watching'
   if (wl.watches.length) return 'paused'
@@ -61,10 +63,13 @@ export function holdTip(wl: SessionWatchlist | undefined): string {
   return lines.slice(0, 5).join('\n')
 }
 
-/** 对话最后一轮的结尾行：有观察说在等观察结果（最晚取最迟的截止），只有定时器说几点回来；其余返回空，沿用原来的结尾。 */
+/** 对话最后一轮的结尾行：在等观察结果（最晚取最迟的截止）、停住了、有结果了、只有定时器时几点回来；什么都没有返回空，沿用原来的结尾。 */
 export function holdEndText(wl: SessionWatchlist | undefined): string {
   if (!wl) return ''
-  if (wl.watches.length) return t('holds.end.watch', { time: clock(Math.max(...wl.watches.map((w) => w.deadlineAt))) })
+  const kind = holdKind(wl)
+  if (kind === 'paused') return t('holds.end.paused')
+  if (kind === 'handoff') return t('holds.end.handoff')
+  if (kind === 'watching') return t('holds.end.watch', { time: clock(Math.max(...wl.watches.map((w) => w.deadlineAt))) })
   const x = earliestTimer(wl)
   return x ? t('holds.end.timer', { time: clock(x.nextAt) }) : ''
 }
