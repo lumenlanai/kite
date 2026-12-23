@@ -116,15 +116,59 @@ func (p *ProcSupervisor) prepareRuntimeOptions(sessionID string, meta sessionMet
 				At:            time.Now().UTC(),
 			}
 		}
-		if meta.permissionSource != "" && (meta.resumed == nil || !*meta.resumed) {
-			state.options.Permission = string(meta.permissionMode)
-			if state.options.Permission == "" {
-				state.options.Permission = "default"
-			}
-			state.options.PermissionSource = meta.permissionSource
+	}
+	// 续接默认沿用服务端记着的档；按新建规则解析过的续接要带上这次的结果。
+	if meta.permissionSource != "" && (meta.permissionResolve || !state.initialChecked && (meta.resumed == nil || !*meta.resumed)) {
+		if state.options.At.IsZero() {
+			// 续接没有启动快照：按「只带变化项」发，服务端保留模型与深度，不冲成未知。
+			state.options = wire.RuntimeOptions{Source: wire.RuntimeSourceUserSwitch, At: time.Now().UTC()}
 		}
+		state.options.Permission = string(meta.permissionMode)
+		if state.options.Permission == "" {
+			state.options.Permission = "default"
+		}
+		state.options.PermissionSource = meta.permissionSource
 	}
 	p.runtimeOptions[sessionID] = state
+}
+
+// permissionSynonyms 是指同一种权限的档位名。
+var permissionSynonyms = [][]wire.PermissionMode{
+	{"manual", wire.PermissionModeAttended},
+	{"readOnly", "plan"},
+	{"fullAccess", "yolo"},
+}
+
+// observePermission 记下读回的权限档。启动时的档与读回值同义就用启动时的名字；
+// tracked=false 表示读到了认不出的取值。
+func (p *ProcSupervisor) observePermission(sessionID, live string, tracked bool) {
+	p.mu.Lock()
+	launched := p.sessMeta[sessionID].permissionMode
+	p.mu.Unlock()
+	for _, group := range permissionSynonyms {
+		if slices.Contains(group, wire.PermissionMode(live)) && slices.Contains(group, launched) {
+			live = string(launched)
+		}
+	}
+	p.runtimeOptionsMu.Lock()
+	defer p.runtimeOptionsMu.Unlock()
+	state := p.runtimeOptions[sessionID]
+	if state == nil {
+		return
+	}
+	previous := state.options.PermissionTracked
+	if previous != nil && *previous == tracked && state.options.PermissionLive == live {
+		return
+	}
+	// 续接的会话没有启动快照：按「只带变化项」发，服务端保留模型与深度。
+	if state.options.At.IsZero() {
+		state.options.Source = wire.RuntimeSourceUserSwitch
+	}
+	state.options.PermissionLive, state.options.PermissionTracked = live, &tracked
+	state.options.At = time.Now().UTC()
+	if options := wire.CopyRuntimeOptionsForAgent(&state.options, state.vendor); options != nil {
+		p.emitRuntimeOptions(sessionID, *options)
+	}
 }
 
 func (p *ProcSupervisor) emitRuntimeOptions(sessionID string, options wire.RuntimeOptions) {

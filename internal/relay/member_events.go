@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/kit/jsonx"
+	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -288,5 +289,5 @@ func (a *App) noteMemberMenu(ev wire.TermMenu, previous wire.TermMenu) {
 	if ev.MenuID == previous.MenuID {
 		return
 	}
-	a.emitLoopEvent(owner, sessiontools.EventSessionWaiting, &s, "", "", map[string]any{"reason": "menu", "kind": "menu", "source": "screen", "prompt": ev.Prompt, "menuId": ev.MenuID, "options": ev.Options}, "")
+	a.emitLoopEvent(owner, sessiontools.EventSessionWaiting, &s, "", "", map[string]any{"reason": "menu", "kind": "menu", "source": "screen", "prompt": textx.SanitizeForNotify(ev.Prompt, 500), "menuId": ev.MenuID, "options": ev.Options}, "")
 }

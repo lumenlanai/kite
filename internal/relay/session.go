@@ -91,6 +91,8 @@ type Session struct {
 	// SwitchSlot 是对话中途换模型 / 思考深度的切换槽（C33，session_switch.go）：同样复用 session_events.payload
 	// 持久化，不加列；对外只下发下面三个视图派生字段。值按不可变处理：改它一律换一份新的。
 	SwitchSlot *switchSlot `json:"-"`
+	// PermissionRecord 是换权限记录（permission_request.go），与 SwitchSlot 同一条快照持久化。
+	PermissionRecord *permissionRecord `json:"-"`
 	// SwitchModel / PendingSwitch / LastSwitch —— **视图派生态**（decorateSessionView 现算，不入库）：
 	// 能不能换、正在排队或生效中的请求、最近一次结束的请求。
 	SwitchModel   *switchModelView `json:"switchModel,omitempty"`
@@ -98,6 +100,8 @@ type Session struct {
 	LastSwitch    *switchView      `json:"lastSwitch,omitempty"`
 	// PermissionSwitch —— 视图派生态（decorateSessionView 现算，不入库）：换模式还没有结论时才有。
 	PermissionSwitch *wire.SessionPermissionSwitch `json:"permissionSwitch,omitempty"`
+	// PermissionControl —— 视图派生态：对话中换权限的现状，不入库。
+	PermissionControl *wire.SessionPermissionControl `json:"permissionControl,omitempty"`
 	// TUI 标记本会话跑在「真·交互 TUI 进 PTY」模式：随 session.started 由 daemon 权威
 	// 落入，进 fleet 快照让 web 刷新/重连也据此渲染 xterm 终端镜像而非 headless 聊天流。
 	// **已持久化**（sessions.tui 列）：relay 重启 Hydrate
@@ -1428,6 +1432,7 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 		sess.LastNotice = prev.LastNotice
 		// 语言只在新建时记：同一个会话 ID 再次 Start（续接）保留首登记的值，包括旧会话的空串（按 zh 读）。
 		sess.AgentLocale = prev.AgentLocale
+		sess.PermissionRecord = prev.PermissionRecord
 		// 任务归属同理：重挂 / 恢复不丢；上下文用量等 daemon 下一次上报。
 		sess.TaskID, sess.TaskRole, sess.TaskLane = prev.TaskID, prev.TaskRole, prev.TaskLane
 		sess.AutoUpgradeResume = prev.AutoUpgradeResume
@@ -1468,6 +1473,10 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 		}
 		next := *sess.RuntimeOptions
 		next.Permission, next.PermissionSource = prev.RuntimeOptions.Permission, prev.RuntimeOptions.PermissionSource
+		// relay 自己发起的续接先把记录转回启动中，所以两种都算进程重新启动。
+		if startReason == "resumed" || prev.Phase == wire.PhasePreparing {
+			resetPermissionReadback(&next, ev.RuntimeOptions)
+		}
 		next.ImageConn = copyBoolPtr(imageConn)
 		next.SendNowMode = prev.RuntimeOptions.SendNowMode
 		if ev.RuntimeOptions != nil && wire.ValidSendNowMode(ev.RuntimeOptions.SendNowMode) {

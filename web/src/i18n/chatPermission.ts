@@ -1,0 +1,33 @@
+// 对话中显示并切换权限的文案。只说用户看得见的事实。
+export const chatPermissionMessages = {
+  zh: {
+    pop: '{agent} 遇到要批准的操作时', current: '当前', atStart: '开始时：', title: '权限：{mode}',
+    startNote: '这是对话开始时的设置。如果你在终端里改过，这里不会跟着变。',
+    whenAfter: '这一轮答完再换', whenNow: '现在就换', whenLabel: '什么时候换',
+    queued: '这一轮答完后换成「{mode}」', undo: '不换了', applying: '正在换成「{mode}」…',
+    readonly: '只有对话的主人能换权限。', custom: '自定义',
+    ownTimers: '它自己设的定时，换了以后可能不再触发；云鸢里的定时不受影响。',
+    confirmTitle: '换成「{mode}」？', confirmNow: '{agent} 正在做的这一步会被停掉，换好后接着原来的对话继续。',
+    confirmShells: '后台还有 {n} 个任务在跑，换的时候会停掉。', confirmQueued: '已经发给它、还没开始处理的 {n} 条消息会丢掉，需要重新发。',
+    confirmGo: '停掉并换', cancel: '先不换',
+    switched: '已换成「{mode}」', unchanged: '没换成，仍是「{mode}」。{reason}', reverted: '没换成，已回到「{mode}」。{reason}', unconfirmed: '没能确认换没换成，先按开始时的「{mode}」显示。', failedEnded: '没换成，对话停下了。恢复后可以接着用。',
+    desc: { default: '沿用这台电脑上的默认设置', ask: '要批准的操作都先问你', plan: '只看代码、出计划，不动手改', read_only: '只能看，不能改文件', accept_edits: '改文件不问你，其他操作仍会问', workspace_write: '可以改工作目录里的文件，超出范围先问你', auto: '由它判断，有风险的操作才问你', no_prompt: '不问你，没提前允许的操作直接跳过', allow_all: '所有操作都直接做，不再问你' },
+    reasons: { machine_offline: '这台电脑离线了，连上后才能换。', resume_unsupported: '{agent} 换权限后接不上原来的对话，所以不能在这里换。', machine_outdated: '这台电脑上的云鸢更新后才能换。', permission_mode_unavailable: '这台电脑上的 {agent} 不支持这种权限。', switch_in_progress: '上一次切换还没结束，稍后再换。', permission_mode_invalid: '这台电脑上的 {agent} 没有这一档，请重新选。', permission_unchanged: '现在就是这一档。', session_ended: '对话已结束，恢复后才能换。', session_not_found: '找不到这个对话。', acknowledgement_required: '情况有变，请再确认一次。', switch_reverted: '新的设置没能启动。', switch_timeout: '{agent} 没能停下来，等它空闲时再换。', resume_unavailable: '现在接不上原来的对话，没有停掉它。', not_owner: '只有对话的主人能换权限。' },
+    card: { title: '{asker}想把「{session}」的权限换成「{mode}」', now: '现在是「{mode}」。', wider: '换了之后，{desc}。', reason: '理由：{reason}', when: '这一轮答完后换，对话内容都在。', whenNow: '同意后马上换，对话内容都在。', stale: '情况有变，卡片已更新，请再看一眼。', yes: '同意', no: '不同意' },
+  },
+  en: {
+    pop: 'When {agent} needs approval', current: 'Current', atStart: 'At start: ', title: 'Permission: {mode}',
+    startNote: "This is the setting the conversation started with. If you changed it in the terminal, it won't show here.",
+    whenAfter: 'After this turn', whenNow: 'Now', whenLabel: 'When to switch',
+    queued: 'Switching to {mode} after this turn', undo: "Don't switch", applying: 'Switching to {mode}…',
+    readonly: 'Only the owner of this conversation can change it.', custom: 'Custom',
+    ownTimers: 'Timers it set itself may not fire after the switch. Timers in Kite are not affected.',
+    confirmTitle: 'Switch to {mode}?', confirmNow: "{agent}'s current step will be stopped. The conversation continues after the switch.",
+    confirmShells: 'Background tasks still running: {n}. They will be stopped.', confirmQueued: "Sent messages it hasn't started on: {n}. They will be lost and need to be sent again.",
+    confirmGo: 'Stop and switch', cancel: 'Not now',
+    switched: 'Switched to {mode}', unchanged: "Couldn't switch. Still on {mode}. {reason}", reverted: "Couldn't switch. Back on {mode}. {reason}", unconfirmed: "Couldn't confirm the switch. Showing the starting setting, {mode}.", failedEnded: "Couldn't switch, and the conversation stopped. Resume it to continue.",
+    desc: { default: "Uses this computer's default setting", ask: 'Asks you before anything that needs approval', plan: 'Reads and plans only, makes no changes', read_only: "Can read, can't change files", accept_edits: 'Edits files without asking, asks for the rest', workspace_write: 'Can change files in the working folder, asks beyond it', auto: 'Decides for itself, asks about risky operations', no_prompt: "Never asks; skips anything you haven't allowed", allow_all: 'Does everything without asking' },
+    reasons: { machine_offline: 'This computer is offline. You can switch once it reconnects.', resume_unsupported: "{agent} can't pick up this conversation after a switch, so it can't be changed here.", machine_outdated: 'Update Kite on this computer to switch.', permission_mode_unavailable: "{agent} on this computer doesn't support this permission.", switch_in_progress: "The last switch hasn't finished. Try again shortly.", permission_mode_invalid: "{agent} on this computer doesn't have this option. Pick another.", permission_unchanged: 'It is already on this one.', session_ended: 'This conversation has ended. Resume it to switch.', session_not_found: "Can't find this conversation.", acknowledgement_required: 'Things have changed. Please confirm again.', switch_reverted: "The new setting couldn't start.", switch_timeout: "{agent} couldn't be stopped. Try again when it's idle.", resume_unavailable: "This conversation can't be picked up right now, so it wasn't stopped.", not_owner: 'Only the owner of this conversation can change it.' },
+    card: { title: '{asker} wants to switch "{session}" to {mode}', now: 'It is on {mode} now.', wider: 'New setting: {desc}.', reason: 'Reason: {reason}', when: 'Switches after this turn. The conversation is kept.', whenNow: 'Switches as soon as you allow it. The conversation is kept.', stale: 'Things have changed and this card was updated. Please check it again.', yes: 'Allow', no: "Don't allow" },
+  },
+} as const

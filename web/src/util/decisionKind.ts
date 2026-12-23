@@ -1,5 +1,6 @@
 import { decisionsHook } from '@lumenlanai/kite-web/hooks'
 import type { DecisionView } from '../wire/events'
+import { permissionAskOf } from './chatPermission'
 import { isAdminOpDecision } from './adminOpDecision'
 
 /**
@@ -20,6 +21,7 @@ import { isAdminOpDecision } from './adminOpDecision'
  * dossier_expand = 主持请你决定是否加大会话档案（卡上列出用量与占用最多的文件，「先清理 / 加大到 X」，只有本人能答）；
  * machine_quota = 一台电脑因名额已满（或会员到期）没能接入（卡上「管理电脑 / 升级套餐 / 忽略」；提示不是授权，点哪个都不会让它接入）；
  * secret_mode = 一个对话当前的权限模式不能接收存好的密钥（卡上列出可换的模式，换模式会停掉它正在做的这一步，只有本人能答）；
+ * permission_switch = 智能体申请给一个对话换权限（卡上写明现在的档、要换成的档与后果，只有本人在网页上能答，答复带回卡上那份的编号）；
  * ops_call = 运维服务上的一件事（卡号 mx_）：等你（团队：管理员）确认会花钱 / 删除 / 没标级别的调用、请你去连接一家服务、或开机后没接入的服务器等你选释放或再等；
  * bot_result = 自动化这次运行的结果（卡号 bk_，只读：摘要 + 「知道了」，答复没有任何副作用）；
  * custom_agent =智能体提议在某台电脑上添加或删除一个自定义智能体（卡上逐字列出名称与启动命令，只有本人在网页上能答）；
@@ -50,6 +52,7 @@ export function decisionKindOf(d: Partial<DecisionView>): string {
   if (d.kind === 'dossier_expand' && d.dossierExpand?.actionId) return 'dossier_expand'
   if (d.kind === 'machine_quota' && d.machineQuota) return 'machine_quota'
   if (d.kind === 'secret_mode' && d.secretMode?.sessionId) return 'secret_mode'
+  if (permissionAskOf(d)) return 'permission_switch'
   if (isAdminOpDecision(d)) return 'admin_op'
   if (decisionsHook().extraCards?.[d.kind]?.matches(d)) return d.kind
   return 'unknown'

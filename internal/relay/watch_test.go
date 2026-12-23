@@ -878,6 +878,7 @@ func testWatchPermissionGate(t *testing.T) {
 	refused("codex readOnly", "watch_permission_blocked")
 	use("claude", "claude-code", "auto")
 	for _, sw := range []*permissionSwitch{{original: "auto", mode: "plan"}, {original: "plan", mode: "auto"}} {
+		sw.step = permissionStepStopping
 		r.app.permissionSwitchMu.Lock()
 		if r.app.permissionSwitching == nil {
 			r.app.permissionSwitching = map[string]*permissionSwitch{}

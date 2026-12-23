@@ -213,6 +213,37 @@ func (s *ApprovalStore) Peek(reqID string) (PendingApproval, bool) {
 	return *p, true
 }
 
+// DropSession 清掉一个对话的全部待决（换权限停掉了发问的进程）；dropped 表示清掉过。
+func (s *ApprovalStore) DropSession(sessionID string) (dropped bool, err error) {
+	if s.common != nil {
+		for _, p := range s.commonPending() {
+			if p.Req.SessionID != sessionID {
+				continue
+			}
+			if _, ok, err := s.common.resolveCommonPermission(p, wire.ConvAnswerCancelled, ""); err != nil {
+				return dropped, err
+			} else if ok {
+				dropped = true
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, p := range s.pending {
+		if p.Req.SessionID != sessionID {
+			continue
+		}
+		if s.repo != nil {
+			if err := s.repo.DeletePending(id); err != nil {
+				return dropped, err
+			}
+		}
+		delete(s.pending, id)
+		dropped = true
+	}
+	return dropped, nil
+}
+
 // DropMachine 清掉某机的全部待决（机器离线时，悬空审批不该继续亮在 Inbox）。
 // repo 非 nil 时把删掉的待决一并从库里删（失败保留待决）。
 func (s *ApprovalStore) DropMachine(machineID string) error {

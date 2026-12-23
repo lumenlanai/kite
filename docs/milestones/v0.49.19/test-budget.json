@@ -1,0 +1,68 @@
+{
+  "baseline": "569bfe5ce2f08cd334e8c593deec44c8707de436",
+  "lanes": {
+    "PERMD": {
+      "newFunctions": 1,
+      "maxNewFunctions": 1,
+      "netTestLines": 172,
+      "maxNetTestLines": 220,
+      "reason": "续接已有对话时要和新建对话按同一套规则定权限，此前没有用例从停止与续接走到，新增一个函数；读回电脑上实际生效的审批设置，扩已有的换模型读回用例。"
+    },
+    "PERMR": {
+      "newFunctions": 2,
+      "maxNewFunctions": 2,
+      "netTestLines": 337,
+      "maxNetTestLines": 400,
+      "reason": "谁能换权限、什么情况下不能换和重复提请是全新的判定，从接口走起没有用例覆盖，新增两个函数；默认档的续接与回滚在已有用例里加断言。"
+    },
+    "PERMS": {
+      "newFunctions": 5,
+      "maxNewFunctions": 5,
+      "netTestLines": 651,
+      "maxNetTestLines": 651,
+      "reason": "换权限要停掉对话再接回来，一轮结束后生效、中途关对话、期间来的消息不丢、服务端重启后收尾和换电脑交接各是一条此前没有的路径，各一个函数；超出原定 620 行的部分是评审返工要求补的断言。"
+    },
+    "PERMC": {
+      "newFunctions": 1,
+      "maxNewFunctions": 2,
+      "netTestLines": 219,
+      "maxNetTestLines": 220,
+      "reason": "智能体只能申请、本人同意才换，卡上内容过期要重新确认，新增一个函数；谁能答卡、换不了的人建不出卡和中途关对话在已有用例里加断言。"
+    },
+    "PERMW": {
+      "newFunctions": 1,
+      "maxNewFunctions": 1,
+      "netTestLines": 248,
+      "maxNetTestLines": 260,
+      "reason": "输入框旁查看和切换权限是新入口，新增一个网页函数走各状态、确认、撤销和结果提示；提示出现前后布局不变加在已有的真浏览器几何脚本里。"
+    },
+    "TOOLCARD": {
+      "newFunctions": 2,
+      "maxNewFunctions": 3,
+      "netTestLines": 303,
+      "maxNetTestLines": 360,
+      "reason": "工具确认框在网页上批准此前没有用例走到，按实拍画面从授权通知走到点击落键，电脑端与网页各一个函数；核对不上只提示、智能体不能代答等边界在其中和已有用例里断言。另有四个画面夹具。"
+    },
+    "CANVAS": {
+      "newFunctions": 1,
+      "maxNewFunctions": 1,
+      "netTestLines": 51,
+      "maxNetTestLines": 60,
+      "reason": "代画的确认卡要带出画布尺寸，没有现成的确认单收件箱用例，新增一个函数走收件箱与智能体待决列表。"
+    },
+    "WAITFIX19": {
+      "newFunctions": 0,
+      "maxNewFunctions": 1,
+      "netTestLines": 115,
+      "maxNetTestLines": 150,
+      "reason": "框收掉后画面静止、下一框顶上和四选项命令框此前没有用例走到，都扩在已有的确认框用例里；智能体不能代选切到自动档那一项，扩在同一用例和中继已有的本人点选用例里，同步输出读不到屏、自动档选项文案的误认也扩在同一用例里（主持返工时把上限放到 150 行），没有新增函数。另有一个画面夹具。"
+    },
+    "TAIL19": {
+      "newFunctions": 0,
+      "maxNewFunctions": 0,
+      "netTestLines": 7,
+      "maxNetTestLines": 7,
+      "reason": "对话工具用例会被电脑端握手后补发的观众态帧偶发打断，改为跳过这一种帧再断言回复，没有新增用例。"
+    }
+  }
+}

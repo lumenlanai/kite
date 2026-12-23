@@ -36,10 +36,19 @@ func (s *ptySession) menuScreen() []byte {
 
 // 等待卡的识别与落地前的校验读同一块完整的纯文本视口；带样式的终端菜单尾部启发式不适用于 conv 编号。
 func (s *ptySession) conversationScreen() []byte {
+	screen, _ := s.readConvScreen()
+	return screen
+}
+
+// readConvScreen 一次取出对话视口和「是不是正在同步输出」：?2026 期间画面是半帧，读不到不等于屏上没有框。
+func (s *ptySession) readConvScreen() (screen []byte, syncing bool) {
 	s.emuMu.Lock()
 	defer s.emuMu.Unlock()
-	if s.emu == nil || s.modes != nil && s.modes.seen[2026] {
-		return nil
+	if s.emu == nil {
+		return nil, false
 	}
-	return []byte(convViewport(s.emu))
+	if s.modes != nil && s.modes.seen[2026] {
+		return nil, true
+	}
+	return []byte(convViewport(s.emu)), false
 }
