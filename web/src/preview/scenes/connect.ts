@@ -6,7 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import SettingsDialog from '../../components/settings/SettingsDialog.vue'
 import OpsCallCard from '../../components/ops/OpsCallCard.vue'
 import ToastHost from '../../components/ToastHost.vue'
-import { mockConnect, setMockRevoke } from '../../api/connectMock'
+import { mockConnect, setMockKey, setMockRevoke } from '../../api/connectMock'
 import { setMockPlugins } from '../../api/pluginsMock'
 import { setMockVault } from '../../api/vaultMock'
 import { useSettingsUiStore } from '../../stores/settingsUi'
@@ -50,6 +50,7 @@ const SITE = L('云帆', 'Sailboard')
 const board = (c: PluginConnection, methods = [login, token], more: Partial<PluginView> = {}) => plugin('ad_board', NAME, SITE, methods, c, more)
 const none: PluginConnection = { status: 'not_connected' }
 const on: PluginConnection = { status: 'connected', methodId: 'login', account: 'lin-demo' }
+const keyOn: PluginConnection = { status: 'connected', methodId: 'token', account: 'lin-demo' }
 const app = (o: Partial<PluginConnectApp>) => ({ ...login, app: { ready: false, canManage: true, ...o } })
 const own = app({ redirectUri: 'https://kite.example.com/mcp/oauth/callback/3f9a1c205b7d8e64', consoleUrl: 'https://console.sailboard.example/apps/new', steps: [L('勾选「允许离线使用」。', 'Turn on offline access.')], installPage: L('选好它能访问的看板', 'Pick the boards it can reach') })
 const offered: PluginInstallPreview = {
@@ -82,12 +83,13 @@ const Frame = defineComponent({
 })
 const SIGN = '/?plugin=ad_board&open=signin'
 type Revoke = Parameters<typeof setMockRevoke>[0]
-const show = (list: PluginView[], o: { at?: string; offer?: boolean; vault?: Parameters<typeof setMockVault>[0]; app?: boolean; revoke?: Revoke } = {}) => ({
+const show = (list: PluginView[], o: { at?: string; offer?: boolean; vault?: Parameters<typeof setMockVault>[0]; app?: boolean; revoke?: Revoke; key?: Parameters<typeof setMockKey> } = {}) => ({
   props: { at: o.at ?? SIGN },
   seed: () => {
     setMockPlugins(list, o.offer ? [offered] : [])
     setMockVault(o.vault ?? 'empty')
     setMockRevoke(o.revoke ?? 'done')
+    setMockKey(...(o.key ?? []))
     Object.assign(useWebCapsStore(), { answered: true, mcpCredentialVault: !!o.app })
     useSettingsUiStore().openAt('plugins')
   },
@@ -110,6 +112,11 @@ const scene: Scene = {
     account: show([board({ ...on, installPage: { label: L('还要选好它能访问的看板，没选时它看不到任何看板。', 'Pick the boards it can reach. Until you do, it can’t see any.'), url: 'https://sailboard.example/install' } })], { at: DETAIL }),
     'account-kept': show([board(on)], { at: DETAIL, revoke: 'kept' }),
     'account-left': show([board(on)], { at: DETAIL, revoke: 'failed' }),
+    'key-vault': show([board({ ...keyOn, vaultItem: { id: 'v_m40', name: 'GitHub 项目令牌 41' } })], { at: DETAIL, vault: 'many' }),
+    'key-gone': show([board({ ...keyOn, vaultItem: { id: 'v_gone', name: 'GitHub 项目令牌 99' } })], { at: DETAIL, vault: 'many' }),
+    'key-app': show([board(keyOn)], { at: DETAIL, app: true, key: [{ credentialId: 'c_board', name: '云帆团队共用的长名字访问令牌', needsAllow: false }, 3000] }),
+    'key-app-down': show([board(keyOn)], { at: DETAIL, app: true }),
+    'key-rejected': show([board({ ...keyOn, status: 'expired', lastOutcome: 'rejected', vaultItem: { id: 'v_gh_old', name: 'GitHub 旧令牌' } })], { at: DETAIL, vault: 'normal' }),
     upgrade: show([board(on, [login], { availableVersion: '1.1.0', availableDiff: { added: [], removed: [], changed: [], credentialsChanged: true, hostsChanged: [], serversChanged: false, widens: true, connectChanged: true } })], { at: '/?plugin=ad_board&open=upgrade' }),
     list: show([
       board(none), plugin('ad_expired', L('文件助手', 'File helper'), L('云帆', 'Sailboard'), [login], { ...on, status: 'expired' }),

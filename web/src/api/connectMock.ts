@@ -1,6 +1,6 @@
 // 连接账号的示例数据（仅 dev 的 mock 模式）：改的是 pluginsMock 里的那一项，状态怎么变与真接口一致。
 // 填的内容里带 bad 演示「对方不认」，带 offline 演示「暂时连不上」（规则在 vaultMock）；客户端 ID 填 busy 演示「有人正用着原来的应用」。
-import { PluginApiError, type ConnectAppInput, type ConnectSecretUse, type PluginDisconnected } from './plugins'
+import { PluginApiError, type ConnectAppInput, type ConnectSecretUse, type PluginDisconnected, type PluginKeyRef } from './plugins'
 import { mockPluginById } from './pluginsMock'
 import { mockVault } from './vaultMock'
 import type { PluginConnection, PluginView } from '../wire/plugins'
@@ -13,6 +13,10 @@ let seq = 0
 let revoked: PluginDisconnected['remoteRevoked'] = 'done'
 /** 预览场景定下「断开时对方网站那边有没有一并取消」。 */
 export function setMockRevoke(next: typeof revoked): void { revoked = next }
+let key: PluginKeyRef | undefined
+let keyMs = 0
+/** 预览场景定下保管应用里的那一把，以及多久才答；不给就是连不上。 */
+export function setMockKey(next?: PluginKeyRef, ms = 0): void { key = next; keyMs = ms }
 function find(id: string): PluginView {
   const p = mockPluginById(id)
   if (!p) throw new PluginApiError('not_found', 404)
@@ -47,6 +51,12 @@ export const mockConnect = {
     const own = mockPluginById(p.installId) ?? { ...p }
     connected(own, { methodId, ...('name' in use ? { vaultItem: { id: 'v_new', name: use.name } } : {}) })
     return { ...own }
+  },
+  async key(id: string): Promise<PluginKeyRef> {
+    find(id)
+    await wait(keyMs)
+    if (!key) throw new PluginApiError('mcp_endpoint_unreachable', 503)
+    return { ...key }
   },
   async disconnect(id: string): Promise<PluginDisconnected> {
     // 保险箱页的示例里有几个插件不在插件列表里，断开时只回结果。

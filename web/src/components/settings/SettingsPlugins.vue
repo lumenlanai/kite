@@ -8,6 +8,7 @@ import { computed } from 'vue'
 import { lt } from '../../util/opsFormat'
 import type { PluginListing } from '../../api/plugins'
 import { useSettingsUiStore } from '../../stores/settingsUi'
+import KeyEditDialog from '../keytail/KeyEditDialog.vue'
 import PluginAddFlow from '../plugins/PluginAddFlow.vue'
 import PluginConnect from '../plugins/PluginConnect.vue'
 import PluginConfirmPane from '../plugins/PluginConfirmPane.vue'
@@ -24,7 +25,8 @@ import { usePluginsHub } from '../plugins/usePluginsHub'
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error'] }>()
 const ui = useSettingsUiStore()
 const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close() })
-const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, replace, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
+const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
+const { keys, editing } = key
 hub.mount()
 const catalog = usePluginCatalog(query, findCat)
 
@@ -90,18 +92,20 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
             @back="backFromAdd" @saved="(id, name) => onSaved(id, name, view.v === 'guide' && view.id ? 'plugins.toast.saved' : 'plugins.toast.added')"
           />
           <PluginConnect
-            v-else-if="view.v === 'signin' && byId(view.id)?.permissions.connect?.length" :key="`n${viewKey}`" :plugin="byId(view.id)!" :auto="view.auto"
+            v-else-if="view.v === 'signin' && byId(view.id)?.permissions.connect?.length" :key="`n${viewKey}`" :plugin="byId(view.id)!" :auto="view.auto" :again="view.again"
             @back="back" @done="onSignedIn" @changed="replace" @update-host="act('updateHost', view.id)"
           />
           <PluginSignIn v-else-if="view.v === 'signin' && byId(view.id)" :key="`i${viewKey}`" :plugin="byId(view.id)!" @back="back" @done="onSignedIn" />
           <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" @changed="onUpdateChanged" />
           <template v-else-if="sel">
             <PluginGuideDetail v-if="sel.kind === 'custom_guide'" :key="`dg${sel.installId}`" :plugin="sel" :plugins="list ?? []" @act="act" />
-            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" @act="act" @policy="setPolicy" />
+            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" :key-name="keys[sel.installId]?.name" @act="act" @policy="setPolicy" @peek-key="key.peek" />
           </template>
         </div>
       </div>
     </template>
+    <!-- 更换保管应用里的那一把：值只填在它自己的框里 -->
+    <KeyEditDialog v-if="editing" mode="rotate" :credential-id="editing.credentialId" :name="editing.name" @close="editing = null" @done="key.done" />
   </div>
 </template>
 

@@ -49,8 +49,16 @@ export const linked = (p: PluginView) => p.connection?.status === 'connected' ||
 const expiring = (p: PluginView) => p.connection?.status === 'expiring'
 /** 要本人来连一次：没连、已失效。管理员收回的不算，本人连不回来。 */
 const needsConnect = (p: PluginView) => !!p.connection && p.connection.status !== 'revoked' && p.credentialState !== 'ready' && p.credentialState !== 'none'
+/** 本人用填密钥的方式连着（含已失效）：能直达那一把去更换。以前连好的没有列方式，用的都是密钥。 */
+export function usesKey(p: PluginView): boolean {
+  if (!linked(p) && p.connection?.status !== 'expired') return false
+  const m = connectMethodOf(p)
+  return m ? m.kind === 'secret' : !!p.connection?.vaultItem || (!p.permissions.connect?.length && !!p.credentialLabel)
+}
+/** 换一把新的就能好：快到期、已过期、对方不再接受。别的原因失效（如插件更新后要重新连接）换密钥没有用。 */
+const wantsNewKey = (p: PluginView) => usesKey(p) && (expiring(p) || p.connection?.lastOutcome === 'rejected' || (!!p.connection?.expiresAt && Date.parse(p.connection.expiresAt) <= Date.now()))
 /** 要先更新那台电脑上的云鸢：正在用的那种方式，或还没连时的每一种方式都要。 */
-export function needsHostUpdate(p: PluginView): boolean {
+function needsHostUpdate(p: PluginView): boolean {
   const old = (m?: PluginConnectMethod) => m?.unavailable === 'connect_host_update_required'
   const all = p.permissions.connect ?? []
   return !!all.length && (linked(p) ? old(connectMethodOf(p)) : all.every(old))
@@ -62,18 +70,19 @@ function expiryDay(c: NonNullable<PluginView['connection']>): string {
   return formatDate(c.vaultItem ? new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : d)
 }
 /** 连接这件事此刻要你做什么：提示条、列表副行、按钮都从这里取。 */
-export function connectTodo(p: PluginView): { need: string; short: string; act: 'signin' | 'updateHost'; label: string } | null {
+export function connectTodo(p: PluginView): { need: string; short: string; act: 'signin' | 'updateHost' | 'replaceKey'; label: string } | null {
   if (!p.connection || p.connection.status === 'revoked') return null
   if (needsHostUpdate(p)) { const s = siteText('plugins.need.hostUpdate', p); return { need: s, short: s, act: 'updateHost', label: pt('plugins.act.updateHost') } }
   const day = expiryDay(p.connection)
+  const fix = wantsNewKey(p) ? { act: 'replaceKey' as const, label: pt('plugins.act.replaceKey') } : null
   if (needsConnect(p)) {
     const gone = p.connection.status === 'expired'
     return {
       need: siteText(gone ? 'plugins.need.connExpired' : 'plugins.need.connect', p), short: siteText(gone ? 'plugins.short.connExpired' : 'plugins.short.connect', p),
-      act: 'signin', label: pt(gone ? 'plugins.act.reconnect' : 'plugins.act.connect'),
+      ...(fix ?? { act: 'signin', label: pt(gone ? 'plugins.act.reconnect' : 'plugins.act.connect') }),
     }
   }
-  if (expiring(p)) return { need: siteText('plugins.need.connExpiring', p, { day }), short: siteText('plugins.short.connExpiring', p, { day }), act: 'signin', label: pt('plugins.act.reconnect') }
+  if (expiring(p)) return { need: siteText('plugins.need.connExpiring', p, { day }), short: siteText('plugins.short.connExpiring', p, { day }), ...(fix ?? { act: 'signin', label: pt('plugins.act.reconnect') }) }
   return null
 }
 

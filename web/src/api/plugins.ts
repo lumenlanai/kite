@@ -75,6 +75,8 @@ export class PluginUpdateChangedError extends Error {
 /** 连接时用哪一份密钥，三选一。 */
 export type ConnectSecretUse = { itemId: string } | { credentialRef: string } | { name: string; fields: Record<string, string>; expiresOn?: string }
 export interface ConnectAppInput { methodId: string; clientId: string; clientSecret: string; installUrl?: string; confirm?: boolean }
+/** 由密钥保管应用保管的那一把：只有编号和名称。needsAllow：换过值，要本人再允许一次插件才能用。 */
+export interface PluginKeyRef { credentialId: string; name: string; needsAllow: boolean }
 export interface PluginDisconnected { plugin?: PluginView; remoteRevoked: 'done' | 'failed' | 'unsupported' | 'kept' }
 
 export class PluginApiError extends Error {
@@ -320,6 +322,11 @@ export const pluginsApi = {
     return call('POST', `/plugins/${enc(p.installId)}/connection/secret`, { methodId, ...use })
   },
   /** remoteRevoked：对方网站那边的授权有没有一并取消。 */
+  /** 本人这个连接用的是保管应用里的哪一把。 */
+  async connectionKey(installId: string): Promise<PluginKeyRef> {
+    if (mocked()) return (await import('./connectMock')).mockConnect.key(installId)
+    return call('GET', `/plugins/${enc(installId)}/connection/credential`)
+  },
   async disconnect(installId: string): Promise<PluginDisconnected> {
     if (mocked()) {
       await (await import('./vaultMock')).mockVault.disconnect(installId)

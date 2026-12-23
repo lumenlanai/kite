@@ -12,7 +12,10 @@ export const HOST_QUERY = {
 /** 插件页深链参数（?plugin=…&add=…&confirm=…&url=… 等）。 */
 export const PLUGIN_DEEP_KEYS = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open', 'tab', 'url'] as const
 
-const RESERVED = new Set<string>([...Object.values(HOST_QUERY), ...PLUGIN_DEEP_KEYS])
+/** 保险箱页深链参数：定位到某一份并打开更换框，按条目编号或用它的插件编号找。 */
+export const VAULT_DEEP_KEYS = ['vaultItem', 'vaultPlugin'] as const
+
+const RESERVED = new Set<string>([...Object.values(HOST_QUERY), ...PLUGIN_DEEP_KEYS, ...VAULT_DEEP_KEYS])
 
 /** 这个键是不是宿主保留的。 */
 export const isHostReservedQuery = (key: string): boolean => RESERVED.has(key)

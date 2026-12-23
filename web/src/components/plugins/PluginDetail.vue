@@ -4,7 +4,7 @@
 // →「概览 | 能做什么」两个页签 → 版本与运行信息。
 // 概览：插件自带的卡片、能做几件事、最近使用；能做什么：插件包按风险档位设定（与运维连接同一套），自建服务逐项列出。
 // 那件要你做的事只在提示条上有按钮，「更多」里不重复；提示一律浮层，提示前后任何一节的位置与高度不变。
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import PhraseText from '../PhraseText.vue'
 import { formatDate } from '../../util/datetime'
 import { lt, RISK_KEY } from '../../util/opsFormat'
@@ -14,28 +14,27 @@ import OpsTierPicker from '../ops/OpsTierPicker.vue'
 import WbTabs from '../WbTabs.vue'
 import PluginCards from './PluginCards.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
-import { audienceText, authText, connectMethodOf, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable } from './pluginText'
+import { audienceText, authText, connectMethodOf, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
-import { useSettingsUiStore } from '../../stores/settingsUi'
-import { useWebCapsStore } from '../../stores/webCaps'
 import { keeperName } from '../settings/vaultText'
 import AppNavDialog from '../AppNavDialog.vue'
 
-const props = defineProps<{ plugin: PluginView }>()
-export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun' | 'updateHost' | 'disconnect'
-const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy] }>()
+const props = defineProps<{ plugin: PluginView; /** 由保管应用保管时，那一把的名称（后台取到才有）。 */ keyName?: string }>()
+export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun' | 'updateHost' | 'disconnect' | 'replaceKey'
+const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy]; peekKey: [plugin: PluginView] }>()
 
 const p = computed(() => props.plugin)
 const tools = computed(() => p.value.permissions.tools)
 const custom = computed(() => p.value.kind === 'custom_tools')
 // 连着哪个账号。对方没给账号名时写网站名；已失效的也留着，好断开或重新连接。
-const settingsUi = useSettingsUiStore()
-const caps = useWebCapsStore()
 const method = computed(() => connectMethodOf(p.value))
 const live = computed(() => linked(p.value))
 const account = computed(() => p.value.connection?.account || (live.value || p.value.connection?.status === 'expired' ? siteText('plugins.connect.newName', p.value, { type: '' }).trim() : ''))
-const keptIn = computed(() => (p.value.connection?.vaultItem ? pt('vault.pick.account', { app: keeperName(), name: p.value.connection.vaultItem.name }) : ''))
+const keyed = computed(() => usesKey(p.value))
+/** 用的是哪一把：名称没取到时先写保管处，行高固定，取到后只换字。 */
+const keyLine = computed(() => { const name = p.value.connection?.vaultItem?.name || props.keyName; return pt(name ? 'plugins.conn.key' : 'plugins.conn.keyWait', { name: name ?? '', keeper: keeperName() }) })
+onMounted(() => emit('peekKey', p.value))
 const installPage = computed(() => { const x = p.value.connection?.installPage; return live.value && x && /^https:\/\//i.test(x.url) ? x : undefined })
 const tab = ref<'overview' | 'abilities'>('overview')
 const tabs = computed(() => [
@@ -85,17 +84,17 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         </div>
       </template>
       <!-- 连接了哪个账号、谁会拿到；换账号与断开也在这里。没连接时只写「还没连接」，那件事的按钮在上面的提示条 -->
-      <div v-else-if="p.connection" class="pd-acc" data-testid="plugin-connection" :data-status="p.connection.status">
+      <div v-else-if="p.connection" class="pd-acc pd-conn" data-testid="plugin-connection" :data-status="p.connection.status">
         <span class="wb-ico pd-ok" :class="{ no: p.connection.status !== 'connected' }" :style="{ '--src': `url(/icons/wb/${live ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
         <span class="v">
           <b>{{ account || siteText('plugins.conn.none', p) }}</b>
           <template v-if="method && account"><small v-for="(x, i) in holderLines(p, method)" :key="i">{{ x }}</small></template>
-          <small v-if="keptIn && caps.mcpCredentialVault">{{ keptIn }}</small>
-          <small v-else-if="keptIn"><button type="button" class="pd-link pd-vault" data-testid="plugin-conn-vault" @click="settingsUi.openAt('vault')">{{ keptIn }}</button></small>
+          <small v-if="keyed" class="pd-key" :title="keyLine" data-testid="plugin-conn-key">{{ keyLine }}</small>
           <small v-if="installPage" class="pd-page" data-testid="plugin-conn-page">{{ lt(installPage.label) }}<a class="pd-link" :href="installPage.url" target="_blank" rel="noopener noreferrer">{{ pt('plugins.conn.choose') }}</a></small>
         </span>
         <span v-if="p.editable && account" class="pd-acts">
-          <button v-if="p.connection.status === 'connected'" type="button" class="pd-link" data-testid="plugin-conn-switch" @click="emit('act', 'signin')">{{ pt('plugins.conn.switch') }}</button>
+          <button v-if="keyed" type="button" class="pd-link" data-testid="plugin-conn-replace" @click="emit('act', 'replaceKey')">{{ pt('plugins.act.replaceKey') }}</button>
+          <button v-if="keyed || p.connection.status === 'connected'" type="button" class="pd-link" data-testid="plugin-conn-switch" @click="emit('act', 'signin')">{{ pt(p.connection.status === 'expired' ? 'plugins.act.reconnect' : 'plugins.conn.switch') }}</button>
           <button type="button" class="pd-link" data-testid="plugin-conn-off" @click="emit('act', 'disconnect')">{{ pt('plugins.conn.off') }}</button>
         </span><span v-else></span>
       </div>
@@ -184,7 +183,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 .pd-acc .k { color: var(--ink-2); font-size: 12.5px; min-width: 5em; }
 .pd-acc .v { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-width: 0; font-size: 13px; color: var(--ink); }
 .pd-acc .v small { color: var(--ink-faint); font-size: 12px; }
-.pd-vault { margin-left: -4px; }
+.pd-key { flex-basis: 100%; overflow: hidden; line-height: 1.6; text-overflow: ellipsis; white-space: nowrap; }
 .pd-page { flex-basis: 100%; line-height: 1.6; }
 .pd-page a { text-decoration: none; }
 .pd-ok { color: var(--teal-ink, var(--azure-ink)); }
@@ -217,5 +216,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 @media (max-width: 680px) {
   .pd-row, .pd-about > div { grid-template-columns: 1fr auto; }
   .pd-row .k, .pd-about dt { grid-column: 1 / -1; }
+  .pd-conn { grid-template-columns: auto minmax(0, 1fr); }
+  .pd-conn .pd-acts { grid-column: 2; margin-left: -4px; }
 }
 </style>

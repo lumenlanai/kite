@@ -585,6 +585,24 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
       await page.waitForSelector('[data-testid="toast"]', { timeout: 8000 })
       check((await page.innerText('[data-testid="toast"]')).includes(text), `${tag} ${c} 断开后的说明不对`)
     }
+    // 直达那一把密钥：名称取到前后各块不动；保险箱那一行（不在第一页）标出来、看得见，更换框开着，关掉后仍停在那一行。
+    const CARD = '[data-testid="plugin-connection"], [data-testid="plugin-connection"] :is(b, small, button)'
+    const [wait, named] = lang === 'zh' ? ['密钥 · 密钥保管应用', '密钥：云帆团队共用的长名字访问令牌 · 密钥保管应用'] : ['Key · Key Vault app', 'Key: 云帆团队共用的长名字访问令牌 · Key Vault app']
+    await scene('key-app', '[data-testid="plugin-conn-key"]')
+    const first = [await page.textContent('[data-testid="plugin-conn-key"]'), await rects(page, CARD)]
+    await page.waitForFunction((t) => document.querySelector('[data-testid="plugin-conn-key"]')?.textContent === t, named, { timeout: 8000 }).catch(() => undefined)
+    check(first[0] === wait && (await page.textContent('[data-testid="plugin-conn-key"]')) === named, `${tag} 没写明用的是哪一把：${first[0]} → ${await page.textContent('[data-testid="plugin-conn-key"]')}`)
+    check(sameRects(first[1], await rects(page, CARD)), `${tag} 密钥名称取到后有块挪了位：${rectDiff(first[1], await rects(page, CARD))}`)
+    check(await page.$$eval('[data-testid="plugin-connection"] button', (es) => es.every((e) => e.getBoundingClientRect().height < 30)), `${tag} 账号卡的按钮折行了`)
+    await flat('密钥账号卡')
+    await scene('key-vault', '[data-testid="plugin-conn-replace"]')
+    await page.click('[data-testid="plugin-conn-replace"]')
+    await page.waitForSelector('[data-testid="vault-key-dialog"]', { timeout: 10_000 })
+    check((await page.innerText('[data-testid="vault-key-dialog"]')).includes(lang === 'zh' ? 'GitHub 项目令牌 41' : 'GitHub project token 41'), `${tag} 打开的不是那一把的更换框`)
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached' })
+    check(await page.evaluate(() => { const r = document.querySelector('[data-testid="vault-row"][data-marked]')?.getBoundingClientRect(); const b = document.querySelector('[data-testid="vault-body"]').getBoundingClientRect(); return !!r && r.top >= b.top - 1 && r.bottom <= b.bottom + 1 }), `${tag} 关掉更换框后没停在标出的那一行`)
+    await page.screenshot({ path: path.join(out, `connect-key-vault-${vp.width}-${lang}.png`) })
     for (const [c, sel] of [['service', '[data-testid="plugin-connect-who"][data-kind="service"]'], ['per-call', '[data-testid="plugin-connect-who"][data-kind="plugin_per_call"]'], ['keeper-app', '[data-keeper="app"]'], ['host-update', '[data-testid="plugin-note"]'], ['upgrade', '[data-testid="plugin-reconnect-after"]'], ['list', '[data-testid="plugins-group-need"]'], ['card', '[data-testid="ops-call-connect-body"]']]) {
       await scene(c, sel)
       await flat(c)

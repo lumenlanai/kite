@@ -469,3 +469,54 @@ it('安装并连接账号：点下去当场开窗，装好才换成授权页；�
   ])
   expect($(tid('plugin-connect-app'))).toBeNull()
 })
+
+it('更换密钥：旧密钥按插件在后面几页里找到并打开更换框，找不到就说明；保管应用里的先换值，要重新允许时打开它的框并预选那一把', async () => {
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  const { default: KeyEditDialog } = await import('../keytail/KeyEditDialog.vue')
+  const { default: KeytailFrame } = await import('../keytail/KeytailFrame.vue')
+  const { useSettingsUiStore } = await import('../../stores/settingsUi')
+  const { useWebCapsStore } = await import('../../stores/webCaps')
+  const field = { key: 'token', label: lt('访问令牌', 'Access token'), secret: true }
+  const m = { id: 'token', kind: 'secret', label: lt('填访问令牌'), recipients: [{ kind: 'kite_signs', hosts: ['api.example.test'] }], checked: true, vaultType: 'sailboard/token', fields: [field] }
+  store = [base({ installId: 'ad_key', serviceId: 'svc_key', name: 'key', displayName: lt('看板助手'), credentialState: 'expired', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [m] }, connection: { status: 'expired', lastOutcome: 'rejected', methodId: 'token', account: 'lin' } })]
+  const item = (id: string, usedBy: Json[]) => ({ id, name: `令牌 ${id}`, kind: 'plugin_secret', site: lt('云帆'), type: lt('访问令牌'), fields: [field], status: 'ok', usedBy, actions: ['replace', 'delete'], generation: 1 })
+  let used = 'ad_key'
+  let allow = false
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const p = url.replace(/^\/api/, '')
+    if (p === '/vault/items') return reply(200, { items: [item('v_1', [])], total: 2, needCount: 0, types: [], next: 'n2' })
+    if (p === '/vault/items?cursor=n2') return reply(200, { items: [item('v_2', [{ installId: used, name: '看板助手' }])], total: 2, needCount: 0, types: [] })
+    if (p === '/plugins/ad_key/connection/credential') { reqs.push({ method: 'GET', path: p, body: {} }); return reply(200, { credentialId: 'c_9', name: '团队令牌', needsAllow: allow }) }
+    return fake(url, init)
+  }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+  await router.push('/?plugin=ad_key')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const caps = useWebCapsStore()
+  Object.assign(caps, { answered: true, mcpCredentialVault: false })
+  const ui = useSettingsUiStore()
+  ui.openAt('plugins')
+  w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
+  await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('更换密钥'))
+  await click(tid('plugin-primary'))
+  await vi.waitFor(() => expect($(tid('vault-key-dialog'))?.textContent).toContain('令牌 v_2'))
+  expect($('[data-marked]')!.textContent).toContain('令牌 v_2')
+  expect(router.currentRoute.value.fullPath).toBe('/')
+  used = 'ad_other'
+  await router.push('/?vaultPlugin=ad_key')
+  await vi.waitFor(() => expect(toasts()).toContain('没找到这份密钥，可能已经删除'))
+
+  Object.assign(caps, { mcpCredentialVault: true })
+  await vi.waitFor(() => expect(ui.activeTab).toBe('plugins'))
+  await click(tid('plugin-conn-replace'))
+  await vi.waitFor(() => expect(w.findComponent(KeyEditDialog).exists()).toBe(true))
+  expect(w.findComponent(KeyEditDialog).props()).toMatchObject({ mode: 'rotate', credentialId: 'c_9', name: '团队令牌' })
+  expect($(tid('plugin-conn-key'))!.textContent).toBe('密钥：团队令牌 · 密钥保管应用')
+  allow = true
+  w.findComponent(KeyEditDialog).vm.$emit('done', 'updated')
+  await vi.waitFor(() => expect($(tid('plugin-connect'))).not.toBeNull())
+  expect(w.findComponent(KeyEditDialog).exists()).toBe(false)
+  expect(w.findComponent(KeytailFrame).props('path')).toMatch(/^\/embed\/mcp\/bind\?[^#]*#cap=[^&]+&cred=c_9$/)
+  expect(toasts()).toContain('密钥已更换，再点一次「允许」，插件就能用新的')
+})

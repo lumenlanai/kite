@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 设置 → 保险箱：你存下的密钥，加上插件和智能体拿到的授权。只列名称、用在哪、什么时候到期，没有任何地方能看到内容。
 // 表头以上固定，只有表格体滚动；滚到底再取下一页。新增与更换走弹框，删除 / 断开先确认；结果走浮层，行高不随状态变。
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import PhraseText from '../PhraseText.vue'
 import VaultKeyDialog from './VaultKeyDialog.vue'
@@ -13,6 +13,8 @@ import type { VaultItem, VaultPage } from '../../wire/vault'
 import { useAgentKeyStore } from '../../stores/agentKey'
 import { useFleetStore } from '../../stores/fleet'
 import { useSettingsUiStore } from '../../stores/settingsUi'
+import { VAULT_DEEP_KEYS } from '../../router/hostQuery'
+import { toastError } from '../../composables/useToast'
 import { t } from '../../i18n'
 import { lt, opsList } from '../../util/opsFormat'
 
@@ -74,7 +76,39 @@ function onScroll(e: Event) {
   const el = e.target as HTMLElement
   if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) void more()
 }
-onMounted(load)
+
+// ── 从插件过来更换某一份：找到那一行（可能在后面几页），滚到它、标出来，并打开更换框；关掉框后仍停在那一行 ──
+const marked = ref('')
+const body = ref<HTMLElement | null>(null)
+let unmark: ReturnType<typeof setTimeout> | undefined
+onBeforeUnmount(() => clearTimeout(unmark))
+async function locate() {
+  const [id, plugin] = VAULT_DEEP_KEYS.map((k) => (typeof route.query[k] === 'string' ? (route.query[k] as string) : ''))
+  if (!id && !plugin) return
+  const query = { ...route.query }
+  for (const k of VAULT_DEEP_KEYS) delete query[k]
+  void router.replace({ path: route.path, query, hash: route.hash })
+  const has = (x: VaultItem) => (id ? x.id === id : (x.kind === 'secret' || x.kind === 'plugin_secret') && x.usedBy.some((u) => u.installId === plugin))
+  let p = page.value
+  if (!p) return // 列表没读到：页面自己会说
+  const mine = seq
+  try {
+    while (!p.items.some(has) && p.next) { const n: VaultPage = await vaultApi.list(p.next); const have = new Set(p.items.map((x) => x.id)); p = { ...n, items: [...p.items, ...n.items.filter((x) => !have.has(x.id))] } }
+  } catch { if (!gone) toastError(t('vault.failed')); return }
+  if (gone || mine !== seq) return
+  page.value = p
+  const hit = p.items.find(has)
+  if (!hit) { toastError(t('vault.err.gone')); return }
+  clearTimeout(unmark)
+  marked.value = hit.id
+  await nextTick()
+  body.value?.querySelector('[data-marked]')?.scrollIntoView({ block: 'nearest' })
+  if (hit.actions.includes('replace')) act(hit, 'replace')
+}
+/** 标记留到更换框关掉之后再过一会儿，让人看得到是哪一行。 */
+watch(keyDialog, (now) => { clearTimeout(unmark); if (!now && marked.value) unmark = setTimeout(() => { marked.value = '' }, 2400) })
+onMounted(async () => { await load(); await locate() })
+watch(() => VAULT_DEEP_KEYS.map((k) => route.query[k]).join(), async () => { if (page.value && VAULT_DEEP_KEYS.some((k) => k in route.query)) { await refresh(); await locate() } })
 
 const openPlugin = (id: string, open = '') => { ui.switchTab('plugins'); void router.replace({ path: route.path, query: { ...route.query, plugin: id, ...(open ? { open } : {}) } }) }
 async function replaceAgentKey(x: VaultItem) {
@@ -91,6 +125,7 @@ function act(x: VaultItem, a: VaultItem['actions'][number]) {
   else removing.value = x
 }
 function after(renamed?: { from: string; to: string }) {
+  if (renamed && marked.value === renamed.from) marked.value = renamed.to
   keyDialog.value = null
   removing.value = null
   void refresh(renamed)
@@ -112,8 +147,8 @@ function after(renamed?: { from: string; to: string }) {
     </div>
     <div v-else class="wb-card sv-table" role="table" :aria-label="t('vault.nav')">
       <div class="sv-row sv-head" role="row"><span role="columnheader">{{ t('vault.col.name') }}</span><span role="columnheader">{{ t('vault.col.used') }}</span><span role="columnheader">{{ t('vault.col.expires') }}</span><span></span></div>
-      <div class="sv-body" role="rowgroup" data-testid="vault-body" @scroll.passive="onScroll">
-        <div v-for="x in page.items" :key="x.id" class="sv-row" role="row" data-testid="vault-row" :data-kind="x.kind" :data-status="x.status">
+      <div ref="body" class="sv-body" role="rowgroup" data-testid="vault-body" @scroll.passive="onScroll">
+        <div v-for="x in page.items" :key="x.id" class="sv-row" role="row" data-testid="vault-row" :data-kind="x.kind" :data-status="x.status" :data-marked="x.id === marked || undefined">
           <span class="sv-n" role="cell"><b :title="x.name">{{ x.name }}</b><small>{{ kindText(x) }}</small></span>
           <span class="sv-u" role="cell" :title="opsList(x.usedBy.map((u) => u.name))">
             <button v-if="x.usedBy.length === 1 && x.usedBy[0]!.installId" type="button" @click="openPlugin(x.usedBy[0]!.installId!)">{{ x.kind === 'secret' ? usedText(x) : t('vault.used.only', { name: usedText(x) }) }}</button>
@@ -138,6 +173,7 @@ function after(renamed?: { from: string; to: string }) {
 .sv-table { display: flex; flex-direction: column; min-height: 0; background: var(--paper); }
 .sv-body { min-height: 0; overflow-y: auto; }
 .sv-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, .85fr) 124px; align-items: center; gap: 14px; height: 60px; padding: 0 16px; border-top: 1px solid var(--line-2); font-size: 13px; color: var(--ink); }
+.sv-row[data-marked] { background: var(--azure-wash); box-shadow: inset 3px 0 0 var(--azure); }
 .sv-head { flex: none; height: 36px; border-top: 0; background: var(--paper-3); font-size: 12px; color: var(--ink-2); }
 .sv-n { min-width: 0; }
 .sv-n b, .sv-n small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

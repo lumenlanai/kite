@@ -20,7 +20,7 @@ import PluginPaneHead from './PluginPaneHead.vue'
 import { linked, pt, recipientLines, siteText } from './pluginText'
 
 /** auto：刚装好过来的，等待窗口已经开着，直接去授权。 */
-const props = defineProps<{ plugin: PluginView; auto?: boolean }>()
+const props = defineProps<{ plugin: PluginView; auto?: boolean; /** 换过值、要再允许一次的那一把。 */ again?: string }>()
 const emit = defineEmits<{ back: []; done: [plugin: PluginView]; changed: [plugin: PluginView]; updateHost: [] }>()
 
 const methods = computed<PluginConnectMethod[]>(() => props.plugin.permissions.connect ?? [])
@@ -198,7 +198,7 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <p v-if="m.help || m.guide" class="pcn-help" data-testid="connect-help"><PhraseText v-if="m.help" :text="lt(m.help)" /><button v-if="m.guide" type="button" data-testid="connect-guide-open" @click="guiding = true">{{ pt('vault.guide.open') }}</button></p>
-      <VaultConnect v-if="m.kind === 'secret'" ref="vault" class="pcn-vault" :plugin="plugin" :method="m" :busy="busy" @submit="submit" />
+      <VaultConnect v-if="m.kind === 'secret'" ref="vault" class="pcn-vault" :plugin="plugin" :method="m" :busy="busy" :preselect="again" @submit="submit" />
       <section v-else-if="m.scopes?.length" class="pcn-sec">
         <p class="wb-sec">{{ siteText('plugins.connect.scopes', plugin) }}</p>
         <ul class="wb-card pcn-list"><li v-for="(s, i) in m.scopes" :key="i"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span><span>{{ lt(s.label) }}</span></li></ul>

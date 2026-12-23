@@ -22,6 +22,7 @@ import type { PluginAct } from './PluginDetail.vue'
 import { pluginSay } from './pluginToast'
 import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
 import { dropConnectWindow } from './connectWindow'
+import { usePluginKey } from './usePluginKey'
 import { pluginStatus, pname, pt, siteText, unreadable } from './pluginText'
 
 export type HubView =
@@ -29,7 +30,7 @@ export type HubView =
   | { v: 'add'; confirm?: 'official' | 'third_party'; listing?: PluginListing; url?: string }
   | { v: 'service'; id?: string; focus?: 'egress' }
   | { v: 'guide'; id?: string }
-  | { v: 'signin'; id: string; auto?: boolean }
+  | { v: 'signin'; id: string; auto?: boolean; /** 换过值的那一把：打开保管应用的框并预选它。 */ again?: string }
   | { v: 'confirm'; kind: ConfirmKind; id: string }
 
 /** 「已下载」页签的分节：需要你处理的单列一节在最上，其余按形态分节。一项只进一节；停用的留在自己那一节、排在节末。 */
@@ -123,6 +124,8 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     report()
   }
 
+  const key = usePluginKey({ replace, allowAgain: (id, again) => show({ v: 'signin', id, again }) })
+
   // ── 详情与「已下载」各项「更多」菜单里的操作：给了 id 就对那一项做（列表里的菜单），否则对选中项 ──
   async function act(a: PluginAct, id?: string) {
     const p = id ? byId(id) : sel.value
@@ -146,6 +149,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
         case 'upgrade': show({ v: 'confirm', kind: 'upgrade', id: p.installId }); return
         case 'changeRunOn': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'signin': show({ v: 'signin', id: p.installId }); return
+        case 'replaceKey': await key.open(p); return
         case 'updateHost':
           opts.beforeLeave?.()
           void router.push('/devices')
@@ -153,6 +157,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
         case 'disconnect': {
           // 断开后留在详情，状态就地变成「还没连接」；对方网站那边有没有一并取消，照实说。
           const r = await pluginsApi.disconnect(p.installId)
+          key.forget(p.installId)
           replace(r.plugin ?? await pluginsApi.get(p.installId))
           const left = r.remoteRevoked === 'kept' ? 'Kept' : r.remoteRevoked === 'failed' ? 'Left' : ''
           say(siteText(`plugins.toast.disconnected${left}`, p), left ? 'info' : 'success')
@@ -238,6 +243,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     say(pt(p.availableVersion ? 'plugins.toast.updateChanged' : 'plugins.toast.upToDate', { name: pname(p), v: p.availableVersion ?? '' }), 'info')
   }
   function onSignedIn(p: PluginView) {
+    key.forget(p.installId)
     replace(p)
     back()
     say(p.connection ? siteText('plugins.toast.connected', p) : pt('plugins.toast.signedIn', { name: pname(p) }))
@@ -285,6 +291,6 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
 
   return {
     list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab,
-    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, replace, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
+    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
   }
 }
