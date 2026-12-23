@@ -74,6 +74,7 @@ func registerMCPRoutes(web *gin.RouterGroup, h mcpRouteHandlers) {
 
 type mcpError struct {
 	usedBy                            []wire.VaultUse // vault_item_in_use: what still uses the item
+	affected                          int             // connect_app_in_use: how many connections end
 	cert                              *MCPCertProblem
 	suggestedAuthKind, chosenAuthKind string
 	allowedScopes                     []string
@@ -279,7 +280,11 @@ func (e mcpError) egressGuidance(en bool) string {
 func (e mcpError) response(message string, en bool) MCPErrorResponse {
 	return MCPErrorResponse{Code: e.code, Field: e.field, ConflictScope: e.conflict, Limit: e.limit,
 		MachineState: e.machineState, Message: message, Cert: e.cert, SuggestedAuthKind: e.suggestedAuthKind,
-		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes, Target: e.target, Guidance: e.egressGuidance(en), UsedBy: e.usedBy, RetryAfterSec: e.retryAfterSec}
+		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes, Target: e.target, Guidance: e.egressGuidance(en), UsedBy: e.usedBy, RetryAfterSec: e.retryAfterSec, Affected: e.affected}
+}
+
+func acceptsEnglish(c *gin.Context) bool {
+	return strings.HasPrefix(strings.ToLower(c.GetHeader("Accept-Language")), "en")
 }
 
 func writeMCPError(c *gin.Context, err error) {
@@ -297,7 +302,7 @@ func writeMCPError(c *gin.Context, err error) {
 			e.code = "internal_error"
 		}
 	}
-	en := strings.HasPrefix(strings.ToLower(c.GetHeader("Accept-Language")), "en")
+	en := acceptsEnglish(c)
 	c.JSON(mcpWebStatus(e.code), e.response(mcpErrorMessage(e.code, en, e), en))
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -26,6 +27,9 @@ type mcpRuntime struct {
 	upstream                                   *mcpUpstream
 	bindingLocks, registrationLocks, decisions keylock.Keyed
 	renewLocks                                 keylock.Keyed
+	sweepMu                                    sync.Mutex // the two indexes below
+	renewFailures                              map[string]int
+	lastUsed                                   map[string]time.Time
 	quota                                      mcpQuota
 	resources                                  func() hostResources
 	overview                                   opsOverviewCache
@@ -404,6 +408,16 @@ func (a *App) markExpired(ctx context.Context, b mcpBinding) error {
 }
 
 func (a *App) credentialFor(ctx context.Context, s mcpService, member string, rejectVersion int64) (mcpCredential, mcpBinding, error) {
+	start := time.Now()
+	c, b, err := a.resolveCredential(ctx, s, member, rejectVersion)
+	// A shared credential and a service that needs none have no connection.
+	if b.ServiceID != "" {
+		a.observeCredentialUse(b, start, err)
+	}
+	return c, b, err
+}
+
+func (a *App) resolveCredential(ctx context.Context, s mcpService, member string, rejectVersion int64) (mcpCredential, mcpBinding, error) {
 	if s.AuthKind == "none" {
 		return mcpCredential{}, mcpBinding{}, nil
 	}
@@ -442,7 +456,9 @@ func (a *App) openAuthorizedMCP(ctx context.Context, b mcpBinding) (mcpCredentia
 		return c, mcpFailure("mcp_binding_required", "")
 	}
 	if b.CredentialRef != "" {
+		start := time.Now()
 		cred, err := a.useMCPCredential(ctx, b.Member, b.CredentialRef, b.ServiceID)
+		a.observeCredential(credentialPhaseRelease, b, start, err)
 		if errors.Is(err, ext.ErrMCPCredentialGone) {
 			err = a.markExpired(ctx, b)
 			if use, ok := ext.OpsCredentialUseOf(ctx); ok && use.Spec.Type != "" && mcpFailureCode(err) == "mcp_binding_expired" {
@@ -454,7 +470,10 @@ func (a *App) openAuthorizedMCP(ctx context.Context, b mcpBinding) (mcpCredentia
 	}
 	// compat: T-27 (scripts/guards/transitions.md) — the old column wins.
 	if len(b.SecretCT) == 0 && b.ItemID != "" {
-		return a.openHeldCredential(ctx, b)
+		start := time.Now()
+		c, err := a.openHeldCredential(ctx, b)
+		a.observeCredential(credentialPhaseRelease, b, start, err)
+		return c, err
 	}
 	text, ok, legacy := a.openMCP(b.SecretCT, bindingMCPAAD(b.ServiceID, b.Member))
 	if ok && !legacy {

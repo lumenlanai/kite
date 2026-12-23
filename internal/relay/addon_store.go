@@ -530,6 +530,15 @@ func (s *addonStore) listUpdatable(ctx context.Context) ([]addonInstall, error) 
 	return mcpRows(rows, err, scanAddonInstall)
 }
 
+// listFirstPartyIDs lists every official and built-in install.
+func (s *addonStore) listFirstPartyIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id FROM addon_installs WHERE source IN ('official','builtin') ORDER BY id")
+	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
+		var id string
+		return id, row.Scan(&id)
+	})
+}
+
 // listRecoverable returns failed or broken installs whose code can recover,
 // oldest change first. Backfill codes keep their own retry.
 func (s *addonStore) listRecoverable(ctx context.Context, limit int) ([]addonInstall, error) {
