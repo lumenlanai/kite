@@ -1698,13 +1698,14 @@ func (s *ptySession) emitMenu(m detectedMenu, ok bool) {
 				ev.Prompt = truncateACPRunes(signal.tool.Name+"\n"+verified.prompt, 499) // 参数已遮盖
 			}
 		}
-		options := m.options
-		if m.userOnly {
-			options, ev.HighlightIndex = nil, -1 // 看得到在等什么，没有可点的项
-		}
-		ev.Options = make([]wire.TermMenuOption, len(options))
-		for i, o := range options {
-			ev.Options[i] = wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked}
+		for _, o := range m.options {
+			if m.userOnly || o.userOnly { // 看得到在等什么，这一项不能从这里点
+				if o.index == m.highlightIndex {
+					ev.HighlightIndex = -1
+				}
+				continue
+			}
+			ev.Options = append(ev.Options, wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked})
 		}
 	}
 	if f, err := wire.NewFrame(wire.TypeTermMenu, ev); err == nil {
@@ -1758,6 +1759,9 @@ func (s *ptySession) selectPlain(menuID string, optIndex int) error {
 		return &menuSelectError{code: wire.MenuReasonOutOfRange, msg: "点选越界"}
 	}
 	opt := m.options[optIndex]
+	if !conversation && opt.userOnly {
+		return &menuSelectError{code: wire.MenuReasonUnsupported, msg: "user confirmation required"}
+	}
 	var seq []byte
 	if opt.key != "" { // 编号菜单：数字 + 回车（最稳，design-spec c）
 		seq = append([]byte(opt.key), '\r')

@@ -173,6 +173,32 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 				if err := r.ps.SelectMenu(sent.MenuID, 1); len(sent.Options) != 0 || sent.Prompt != tc.tool+"\n"+tc.detail || err == nil || r.keys.Len() != 0 {
 					t.Fatalf("user-only menu: %+v keys=%q err=%v", sent, r.keys.String(), err)
 				}
+			} else if tc.name == "four options" { // 切到自动档那一项只收本人点选
+				var offered []string
+				for _, o := range sent.Options {
+					offered = append(offered, o.Key+" "+o.Label)
+				}
+				err := r.ps.SelectMenu(sent.MenuID, 2)
+				if strings.Join(offered, "|") != "1 Yes|2 Yes, and don’t ask again for: env|4 No" || menuSelectCode(err) != wire.MenuReasonUnsupported || r.keys.Len() != 0 {
+					t.Fatalf("agent menu: %v keys=%q err=%v", offered, r.keys.String(), err)
+				}
+				if err := r.ps.SelectMenu(sent.MenuID, 3); err != nil || r.keys.String() != "4\r" {
+					t.Fatalf("other options: keys=%q err=%v", r.keys.String(), err)
+				}
+				r.keys.Reset()
+				if err := r.ps.SelectMenu(card.MenuID, 2); err != nil || r.keys.String() != "3\r" {
+					t.Fatalf("user's own pick: keys=%q err=%v", r.keys.String(), err)
+				}
+				r.keys.Reset()
+				r.draw(screen("bash-four-options", "❯ 1.", "  1.", "  3.", "❯ 3."))
+				r.ps.emitMenu(detectClaudeMenuFull([]byte(convViewport(r.ps.emu))))
+				for len(r.frames) > 0 {
+					f := <-r.frames
+					_ = f.Decode(&sent)
+				}
+				if sent.HighlightIndex != -1 || len(sent.Options) != 3 {
+					t.Fatalf("highlight on the hidden option: %+v", sent)
+				}
 			} else if len(sent.Options) != len(labels) {
 				t.Fatalf("term menu: %+v", sent)
 			}
