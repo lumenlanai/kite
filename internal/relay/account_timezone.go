@@ -225,6 +225,13 @@ func (a *App) setAccountTimezone(ctx context.Context, owner, name, source string
 			result.accountTimezoneRow = current
 			return nil
 		}
+		plan := planTimezone(bots, current, name, loc, now)
+		// A browser suggestion is applied silently, so it must not move automations
+		// the user has not previewed.
+		if source == "browser" && len(plan.rows) > 0 {
+			result.accountTimezoneRow = current
+			return nil
+		}
 		if tx == nil {
 			a.bots.timezones[owner] = result.accountTimezoneRow
 		} else {
@@ -233,7 +240,6 @@ func (a *App) setAccountTimezone(ctx context.Context, owner, name, source string
 				return err
 			}
 		}
-		plan := planTimezone(bots, current, name, loc, now)
 		result.Rescheduled, result.Expired = len(plan.rescheduled), len(plan.expired)
 		for _, b := range plan.rows {
 			b.UpdatedAt = now

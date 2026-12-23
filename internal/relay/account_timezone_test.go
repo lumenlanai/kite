@@ -97,6 +97,32 @@ func TestTimezonePreviewMatchesSave(t *testing.T) {
 			}
 			a.localZone = nil
 
+			// A browser suggestion is silent: it may be recorded only when no automation moves.
+			var quiet view
+			response := api.request("userB", http.MethodPost, "/v1/account/timezone", map[string]string{"tz": "Asia/Kathmandu", "source": "browser"})
+			mcpCheck.Equal(t, http.StatusOK, response.Code)
+			mcpCheck.NoError(t, json.Unmarshal(api.request("userB", http.MethodGet, "/v1/account/timezone", nil).Body.Bytes(), &quiet))
+			mcpCheck.True(t, quiet.Set)
+			mcpCheck.Equal(t, "Asia/Kathmandu", quiet.Tz)
+
+			daily := botTestCreate(t, api, "before any zone", wire.BotTrigger{Kind: "daily", Time: "09:00"}, "skip", wire.BotLimits{}, wire.BotDelivery{Notify: true})
+			daily = bot(daily.BotID)
+			changedBots()
+			var held view
+			api.json(http.MethodPost, "/v1/account/timezone", map[string]string{"tz": "Asia/Kathmandu", "source": "browser"}, &held)
+			mcpCheck.Equal(t, "", held.Tz)
+			mcpCheck.Equal(t, 0, held.Rescheduled)
+			mcpCheck.Equal(t, 0, held.Expired)
+			mcpCheck.False(t, get("/v1/account/timezone").Set)
+			mcpCheck.Equal(t, daily.Rev, bot(daily.BotID).Rev)
+			mcpCheck.True(t, daily.NextAt.Equal(*bot(daily.BotID).NextAt))
+			mcpCheck.Equal(t, 0, len(changedBots()))
+			var chosen view
+			api.json(http.MethodPost, "/v1/account/timezone", map[string]string{"tz": "Asia/Kathmandu", "source": "user"}, &chosen)
+			mcpCheck.Equal(t, 1, chosen.Rescheduled)
+			mcpCheck.True(t, slices.Equal([]string{daily.BotID}, changedBots()))
+			api.json(http.MethodPost, "/v1/bots/"+daily.BotID+"/pause", nil, nil)
+
 			api.json(http.MethodPost, "/v1/account/timezone", map[string]string{"tz": "America/Los_Angeles"}, nil)
 			mcpCheck.True(t, options().TimezoneSet)
 			create := func(name string, trigger wire.BotTrigger) wire.BotView {
@@ -114,7 +140,7 @@ func TestTimezonePreviewMatchesSave(t *testing.T) {
 			other.botRunCap = true
 			machine, _ := a.registry.Get("m-bot")
 			a.registry.ApplyReportedAgents("m-other", machine.Agents, MachineScope{})
-			response := api.request("userB", http.MethodPost, "/v1/bots", botArguments{BotView: wire.BotView{
+			response = api.request("userB", http.MethodPost, "/v1/bots", botArguments{BotView: wire.BotView{
 				Name: "not mine", Brief: "Summarize recent work", MachineID: "m-other", Agent: "claude", Workdir: "/work",
 				Triggers: []wire.BotTrigger{{Kind: "daily", Time: "09:00"}}, Deliver: wire.BotDelivery{Notify: true},
 			}})

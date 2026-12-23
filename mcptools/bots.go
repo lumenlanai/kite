@@ -82,7 +82,7 @@ func BotTools() []Tool {
 		botToolDefinition(BotGetRun, "Read a run, its result, and its user confirmations. The blocked list can report ops_pending_limit or mcp_attended_required.", run(), "botId", "runId"),
 		botToolDefinition(BotReadResult, "Read the full result of an automation run.", run(), "botId", "runId"),
 		botToolDefinition(BotFollowUp, "Continue a finished run in an attended conversation. "+CodeBotRunNotFinished+".", run(), "botId", "runId"),
-		botToolDefinition(SetTimezone, "Set the IANA account timezone and reschedule enabled automations. A browser suggestion only applies if the account has no timezone. "+
+		botToolDefinition(SetTimezone, "Set the IANA account timezone and reschedule enabled automations. A browser suggestion only applies if the account has no timezone and no enabled automation would get a different next run; otherwise nothing changes and the stored value is returned. "+
 			"Pass preview=true first: it changes nothing and returns affected (at most 3, those that will not run again first, nextAt null) and affectedTotal.",
 			map[string]any{"tz": str(64), "source": enum("user", "browser"), "preview": boolean}, "tz"),
 	}
