@@ -30,6 +30,11 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+// convReplayPassLimit only guards against a replay that hangs. A pass over the
+// large fixture takes about 1 s, but about 9 s under -race on an idle runner and
+// more beside other packages, so the guard sits at ten times the idle figure.
+const convReplayPassLimit = 90 * time.Second
+
 func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	fixture := loadReopenLarge(t)
 	var positions []convproj.Line
@@ -300,7 +305,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	finish := func(link *RelayLink, complete bool, state wire.ConvStreamState, refuse bool) {
 		t.Helper()
 		opens, refused, reanchored := 0, 0, 0
-		for deadline := time.After(20 * time.Second); ; {
+		for deadline := time.After(convReplayPassLimit); ; {
 			select {
 			case f := <-link.send:
 				value, _ := link.convStreams.Load("stream-test")
@@ -313,7 +318,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 						t.Fatalf("unexpected orphan open: %+v", req)
 					}
 					opens++
-					deadline = time.After(20 * time.Second) // each replay pass has the same time
+					deadline = time.After(convReplayPassLimit) // each replay pass has the same time
 					uploader.onState(state)
 				case f.Type == "conv.ingest" && f.Decode(&batch) == nil:
 					if refuse && refused == 0 && len(batch.Reanchor) > 0 {
