@@ -203,6 +203,8 @@
         "^(web/src/components/agentloop/LightActionPage\\.vue)",
         "^(web/src/i18n/history\\.ts)",
         "^(web/e2e/history-record)",
+        "^(web/src/components/agentloop/(AgentMark|HoldMark|TaskConversationList))",
+        "^(web/src/util/watchHolds)",
         "^(web/e2e/agent-quota)",
         "^(web/src/components/agentloop/CompanionHead)",
         "^(web/src/components/bots/BotEditDialog)",
