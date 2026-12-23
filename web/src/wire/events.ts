@@ -4639,6 +4639,9 @@ export interface OpsPreview {
 }
 /** 「等你决定」运维卡（kind=ops_call）与操作记录共用的一行。 */
 export interface OpsCallView {
+  /** 连接卡说的是哪个插件、哪家的账号。 */
+  installId?: string
+  connectSite?: LocalText
   callId: string
   serviceId: string
   serviceName: string

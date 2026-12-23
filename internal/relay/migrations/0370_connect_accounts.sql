@@ -1,0 +1,31 @@
+-- Account connections (v0.52). Additive only: new nullable or defaulted columns and two indexes.
+-- Older relays ignore them. Startup runs and checks each statement via closureDDLPlan.
+ALTER TABLE mcp_bindings ADD COLUMN auth_kind ENUM('token','oauth') NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN method_id VARCHAR(32) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN issuer VARCHAR(255) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN client_id VARCHAR(255) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN recipient_json TEXT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN auth_epoch BIGINT NOT NULL DEFAULT 0, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN vault_item_id CHAR(29) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN rejected_generation BIGINT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN account_label VARCHAR(255) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN granted_scopes TEXT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN grant_expires_at_ms BIGINT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN connected_at_ms BIGINT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN expiry_notified_ms BIGINT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN refresh_attempts TINYINT NOT NULL DEFAULT 0, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN renew_after_ms BIGINT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD COLUMN permission_told CHAR(64) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_bindings ADD KEY ix_mcp_binding_app (issuer, client_id), ALGORITHM=INPLACE, LOCK=NONE;
+ALTER TABLE mcp_bindings ADD KEY ix_mcp_binding_vault (member, vault_item_id), ALGORITHM=INPLACE, LOCK=NONE;
+ALTER TABLE mcp_oauth_flows ADD COLUMN flow_id CHAR(29) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN method_id VARCHAR(32) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN issuer VARCHAR(255) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN client_id VARCHAR(255) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN app_generation BIGINT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN redirect_uri TEXT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN recipient_json TEXT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN scopes TEXT NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN outcome VARCHAR(16) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN outcome_code VARCHAR(64) NULL, ALGORITHM=INSTANT;
+ALTER TABLE mcp_oauth_flows ADD COLUMN finished_at_ms BIGINT NULL, ALGORITHM=INSTANT;

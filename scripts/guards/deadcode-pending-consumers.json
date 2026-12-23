@@ -1,3 +1,29 @@
 {
-  "entries": []
+  "entries": [
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::Manifest.ConnectMethods",
+      "consumerLane": "K-BE",
+      "reason": "frozen account-connection contract; the connection flow reads it"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::Manifest.ConnectSite",
+      "consumerLane": "K-BE",
+      "reason": "frozen account-connection contract; the connection views read it"
+    },
+    {
+      "symbol": "internal/relay/connect_vault.go::unsupportedConnectVault.Use",
+      "consumerLane": "K-BE",
+      "reason": "placeholder until the vault implementation replaces it"
+    },
+    {
+      "symbol": "internal/relay/connect_vault.go::unsupportedConnectVault.Stage",
+      "consumerLane": "K-BE",
+      "reason": "placeholder until the vault implementation replaces it"
+    },
+    {
+      "symbol": "internal/relay/connect_vault.go::unsupportedConnectVault.Drop",
+      "consumerLane": "K-BE",
+      "reason": "placeholder until the vault implementation replaces it"
+    }
+  ]
 }

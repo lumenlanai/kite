@@ -26,6 +26,9 @@ type PluginPermissions struct {
 	Credentials *PluginCredentials `json:"credentials,omitempty"`
 	Hosts       []string           `json:"hosts"`
 	RunOptions  []string           `json:"runOptions"`
+	// ConnectSite and Connect appear only when the plugin connects an account.
+	ConnectSite *LocalText            `json:"connectSite,omitempty"`
+	Connect     []PluginConnectMethod `json:"connect,omitempty"`
 }
 
 type PluginCredentials struct {
@@ -48,6 +51,8 @@ type PluginDiff struct {
 	HostsChanged       []string           `json:"hostsChanged"`
 	ServersChanged     bool               `json:"serversChanged"`
 	Widens             bool               `json:"widens"`
+	// ConnectChanged: the account has to be connected again after the upgrade.
+	ConnectChanged bool `json:"connectChanged,omitempty"`
 }
 
 type PluginCard struct {
@@ -92,6 +97,7 @@ type PluginView struct {
 	Retryable            bool              `json:"retryable,omitempty"`   // failed / broken with a recoverable code
 	AutoRetryAt          string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
 	App                  *PluginApp        `json:"app,omitempty"`
+	Connection           *PluginConnection `json:"connection,omitempty"`
 }
 
 type PluginApp struct {
@@ -187,6 +193,15 @@ const (
 	CapAddonHost  = "addon.host.v1"
 	CapAddonLocal = "addon.local.v1"
 	CapAddonApp   = "addon.app.v1"
+	// CapAddonFetch: the host sends a plugin's requests with the account token
+	// itself, so the plugin never sees it.
+	CapAddonFetch = "addon.fetch.v1"
+)
+
+// The cloud runner declares the same ability on its /healthz reply.
+const (
+	AddonRunnerCapsHeader = "X-Kite-Runner-Caps"
+	AddonRunnerCapFetch   = "fetch.v1"
 )
 
 const (
@@ -258,7 +273,10 @@ type AddonInvoke struct {
 	Arguments         json.RawMessage         `json:"arguments"`
 	Meta              json.RawMessage         `json:"meta"`
 	SealedCredentials *AddonSealedCredentials `json:"sealedCredentials,omitempty"`
-	TimeoutMs         int                     `json:"timeoutMs"`
+	// Fetch carries a token for the host to use. SealedCredentials is empty
+	// whenever it is set.
+	Fetch     *AddonFetch `json:"fetch,omitempty"`
+	TimeoutMs int         `json:"timeoutMs"`
 	// BudgetMs is how long after receipt the host may still start the call
 	// and answer before the relay settles it (1..60000, relative).
 	BudgetMs int `json:"budgetMs"`
@@ -269,6 +287,8 @@ type AddonResult struct {
 	Result        json.RawMessage `json:"result,omitempty"`
 	Code          string          `json:"code,omitempty"`
 	RetryAfterSec int             `json:"retryAfterSec,omitempty"` // with plugin_unavailable: seconds until a retry can succeed
+	// CredentialRejected: the service answered 401 to a request the host sent.
+	CredentialRejected bool `json:"credentialRejected,omitempty"`
 }
 
 type AddonStop struct {
@@ -326,4 +346,89 @@ type AddonView struct {
 
 type AddonLocalKeep struct {
 	Packages []string `json:"packages"`
+}
+
+// AddonFetch names where a host may send the token and how. Sealed uses its own
+// HPKE purpose, so it cannot be opened as delivered credentials.
+type AddonFetch struct {
+	Hosts  []string               `json:"hosts"`
+	Header string                 `json:"header"`
+	Prefix string                 `json:"prefix"`
+	Sealed AddonSealedCredentials `json:"sealed"`
+}
+
+// PluginConnectMethod is one way to connect an account. Recipients say who
+// receives the token or key: kind is kite_signs, kite_signs_third_party,
+// plugin_per_call or service.
+type PluginConnectMethod struct {
+	ID          string            `json:"id"`
+	Kind        string            `json:"kind"` // oauth | secret
+	Label       LocalText         `json:"label"`
+	Help        *LocalText        `json:"help,omitempty"`
+	Guide       *ConnectGuide     `json:"guide,omitempty"`
+	Scopes      []PluginScope     `json:"scopes,omitempty"`
+	Recipients  []PluginRecipient `json:"recipients"`
+	Fields      []OpsCredField    `json:"fields,omitempty"`
+	VaultType   string            `json:"vaultType,omitempty"` // site id + "/" + credential type; secret only
+	Checked     bool              `json:"checked,omitempty"`   // secret: tried before it is saved
+	App         *PluginConnectApp `json:"app,omitempty"`
+	Unavailable string            `json:"unavailable,omitempty"` // connect_method_unavailable | connect_host_update_required
+}
+
+type PluginScope struct {
+	Label LocalText `json:"label"`
+}
+
+type PluginRecipient struct {
+	Kind  string   `json:"kind"`
+	Hosts []string `json:"hosts"`
+}
+
+type ConnectGuide struct {
+	Ways []GuideWay `json:"ways"`
+}
+
+type GuideWay struct {
+	Title LocalText   `json:"title"`
+	Steps []GuideStep `json:"steps"`
+}
+
+type GuideStep struct {
+	Text LocalText  `json:"text"`
+	Link *GuideLink `json:"link,omitempty"`
+	Code *LocalText `json:"code,omitempty"`
+}
+
+type GuideLink struct {
+	Label LocalText `json:"label"`
+	URL   string    `json:"url"`
+}
+
+// PluginConnectApp is the app registration an authorization method needs.
+// Everything below CanManage is sent only to those who can manage it.
+type PluginConnectApp struct {
+	Ready       bool        `json:"ready"`
+	CanManage   bool        `json:"canManage"`
+	RedirectURI string      `json:"redirectUri,omitempty"`
+	ConsoleURL  string      `json:"consoleUrl,omitempty"`
+	Steps       []LocalText `json:"steps,omitempty"`
+	ClientID    string      `json:"clientId,omitempty"`
+	InstallPage *LocalText  `json:"installPage,omitempty"`
+}
+
+type PluginConnection struct {
+	Status      string      `json:"status"` // not_connected | authorizing | connected | expiring | expired | revoked
+	MethodID    string      `json:"methodId,omitempty"`
+	FlowID      string      `json:"flowId,omitempty"` // only while authorizing; sent back to cancel
+	Account     string      `json:"account,omitempty"`
+	VaultItem   *VaultRef   `json:"vaultItem,omitempty"`
+	ConnectedAt string      `json:"connectedAt,omitempty"`
+	ExpiresAt   string      `json:"expiresAt,omitempty"`
+	LastOutcome string      `json:"lastOutcome,omitempty"` // canceled | failed | timeout | scope_short | rejected | renew_unknown
+	InstallPage *PluginLink `json:"installPage,omitempty"`
+}
+
+type PluginLink struct {
+	Label LocalText `json:"label"`
+	URL   string    `json:"url"`
 }

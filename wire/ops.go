@@ -177,6 +177,9 @@ type OpsCallView struct {
 	DecidedAt    string      `json:"decidedAt,omitempty"`
 	FinishedAt   string      `json:"finishedAt,omitempty"`
 	ExpiresAt    string      `json:"expiresAt,omitempty"`
+	// InstallID and ConnectSite name the plugin and the account a connect card is about.
+	InstallID   string     `json:"installId,omitempty"`
+	ConnectSite *LocalText `json:"connectSite,omitempty"`
 	// Credential 只在「请用户连接服务」的卡上有：智能体建议用的那份凭据（编号、名称、适用程度，没有值）。
 	Credential *OpsCredentialRef `json:"credential,omitempty"`
 }

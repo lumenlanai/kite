@@ -1,4 +1,5 @@
 import type { LocalText, MCPSource, OpsCredField, OpsEgress, OpsPolicy, OpsPreview } from './events'
+import type { VaultRef } from './vault'
 
 // ── 插件（/v1/plugins）：与 Go 一侧 wire/plugins.go 逐字段对齐 ─────────────────────────────
 
@@ -23,6 +24,9 @@ export interface PluginPermissions {
   credentials?: PluginCredentials
   hosts: string[]
   runOptions: string[]
+  /** 只有声明了连接账号的插件才有这两项。 */
+  connectSite?: LocalText
+  connect?: PluginConnectMethod[]
 }
 
 export interface PluginCredentials {
@@ -45,6 +49,7 @@ export interface PluginDiff {
   hostsChanged: string[]
   serversChanged: boolean
   widens: boolean
+  connectChanged?: boolean
 }
 
 export interface PluginCard {
@@ -102,6 +107,7 @@ export interface PluginView {
   retryable?: boolean
   autoRetryAt?: string
   app?: PluginApp
+  connection?: PluginConnection
 }
 
 export interface PluginLastUse {
@@ -226,11 +232,12 @@ export interface AddonInvoke {
   arguments: Record<string, unknown>
   meta: Record<string, unknown>
   sealedCredentials?: AddonSealedCredentials
+  fetch?: AddonFetch
   timeoutMs: number
   budgetMs: number
 }
 
-export type AddonResult = { reqId: string } & (
+export type AddonResult = { reqId: string; credentialRejected?: boolean } & (
   | { result: unknown; code?: never }
   | { result?: never; code: string; retryAfterSec?: number }
 )
@@ -268,4 +275,90 @@ export interface PluginMCPErrorFields {
 
 export interface PluginOpsCatalogFields {
   pluginSource?: string
+}
+
+// ── 连接账号 ────────────────────────────────────────────────────────────────
+
+/** 电脑端能力位：它能代插件带上令牌发请求。 */
+export const CapAddonFetch = 'addon.fetch.v1'
+/** 云端代跑服务在 /healthz 响应头里声明同一能力。 */
+export const AddonRunnerCapsHeader = 'X-Kite-Runner-Caps'
+export const AddonRunnerCapFetch = 'fetch.v1'
+
+export interface AddonFetch {
+  hosts: string[]
+  header: string
+  prefix: string
+  sealed: AddonSealedCredentials
+}
+
+export interface PluginConnectMethod {
+  id: string
+  kind: 'oauth' | 'secret'
+  label: LocalText
+  help?: LocalText
+  guide?: ConnectGuide
+  scopes?: PluginScope[]
+  recipients: PluginRecipient[]
+  fields?: OpsCredField[]
+  vaultType?: string
+  checked?: boolean
+  app?: PluginConnectApp
+  unavailable?: 'connect_method_unavailable' | 'connect_host_update_required'
+}
+
+export interface PluginScope {
+  label: LocalText
+}
+
+export interface PluginRecipient {
+  kind: 'kite_signs' | 'kite_signs_third_party' | 'plugin_per_call' | 'service'
+  hosts: string[]
+}
+
+export interface ConnectGuide {
+  ways: GuideWay[]
+}
+
+export interface GuideWay {
+  title: LocalText
+  steps: GuideStep[]
+}
+
+export interface GuideStep {
+  text: LocalText
+  link?: GuideLink
+  code?: LocalText
+}
+
+export interface GuideLink {
+  label: LocalText
+  url: string
+}
+
+export interface PluginConnectApp {
+  ready: boolean
+  canManage: boolean
+  redirectUri?: string
+  consoleUrl?: string
+  steps?: LocalText[]
+  clientId?: string
+  installPage?: LocalText
+}
+
+export interface PluginConnection {
+  status: 'not_connected' | 'authorizing' | 'connected' | 'expiring' | 'expired' | 'revoked'
+  methodId?: string
+  flowId?: string
+  account?: string
+  vaultItem?: VaultRef
+  connectedAt?: string
+  expiresAt?: string
+  lastOutcome?: 'canceled' | 'failed' | 'timeout' | 'scope_short' | 'rejected' | 'renew_unknown'
+  installPage?: PluginLink
+}
+
+export interface PluginLink {
+  label: LocalText
+  url: string
 }

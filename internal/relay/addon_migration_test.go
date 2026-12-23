@@ -74,6 +74,20 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			mcpCheck.NoError(t, rows.Close())
 		}
 	})
+	t.Run("0370 continues partway", func(t *testing.T) {
+		pg, ctx := historyTestMySQL(t)
+		for _, query := range []string{
+			"ALTER TABLE mcp_bindings DROP INDEX ix_mcp_binding_vault",
+			"ALTER TABLE mcp_oauth_flows DROP COLUMN outcome_code, DROP COLUMN finished_at_ms",
+			"DELETE FROM schema_migrations WHERE version='0370_connect_accounts.sql'",
+		} {
+			_, err := pg.db.ExecContext(ctx, query)
+			mcpCheck.NoError(t, err)
+		}
+		// The second run finds the ledger row and only checks the shape.
+		mcpCheck.NoError(t, pg.migrateSequence(ctx))
+		mcpCheck.NoError(t, pg.migrateSequence(ctx))
+	})
 	t.Run("signed preload, failure isolation and a rollback cycle", func(t *testing.T) {
 		// 按生产的严格库策略跑：回填写到别家的表（如插件图标）必须已登记横切。
 		t.Setenv("KITE_RELAY_DB_POLICY", "strict")
