@@ -14,9 +14,10 @@ let sent: unknown[]
 let atRequest: string[]
 let mockWas: boolean
 const toasts = () => useToasts().items.value.map((x) => x.message)
-beforeEach(() => { mockWas = config.mock; config.mock = false; locale.value = 'zh'; installTestAuth('tok'); sent = []; atRequest = []; for (const x of [...useToasts().items.value]) dismissToast(x.id) })
+beforeEach(() => { mockWas = config.mock; config.mock = false; locale.value = 'zh'; installTestAuth('tok'); sent = []; atRequest = []; })
 afterEach(() => { config.mock = mockWas; vi.unstubAllGlobals() })
 async function land(url: string, status: number, data: unknown): Promise<string> {
+  for (const x of [...useToasts().items.value]) dismissToast(x.id) // 每次回来都是新开的一页
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { render: () => null } }, { path: '/mcp/oauth/callback/:issuerKey?', component: McpOAuthCallback }] })
   vi.stubGlobal('fetch', vi.fn(async (_: string, init: RequestInit) => {
     sent.push(JSON.parse(init.body as string))
@@ -40,7 +41,7 @@ it('成功、拒绝、已结束、对不上号各有去处；参数先从地址�
 
   expect(await land(`${PATH}?error=access_denied&state=s2`, 200, { serviceId: 'svc_1', installId: 'ad_1', outcome: 'canceled' })).toBe('/?settings=plugins&plugin=ad_1&open=signin')
   expect(sent[1]).toEqual({ state: 's2', error: 'access_denied', issuerKey: '3f9a1c205b7d8e64' })
-  expect(toasts().at(-1)).toBe('这次没有授权。想好了随时可以再去。')
+  expect(toasts()).toEqual(['这次没有授权。想好了随时可以再去。'])
 
   // 自建服务仍走原来的地址，没有插件编号。
   expect(await land('/mcp/oauth/callback?code=c3&state=s3', 200, { serviceId: 'svc_own', outcome: 'done' })).toBe('/?settings=plugins&plugin=svc_own')
@@ -49,17 +50,17 @@ it('成功、拒绝、已结束、对不上号各有去处；参数先从地址�
   // 请求成功不等于连上了：只认 outcome，没写也不算成功。
   for (const [outcome, say] of [['failed', '没能完成授权，请重新绑定。'], ['scope_short', '这次给的权限不够用，请重新授权，并保留列出的全部权限。'], ['exchanging', '授权正在处理，稍等片刻就好。'], [undefined, '没能完成授权，请重新绑定。']]) {
     expect(await land(`${PATH}?code=c&state=s`, 200, { serviceId: 'svc_1', installId: 'ad_1', outcome })).toBe('/?settings=plugins&plugin=ad_1&open=signin')
-    expect(toasts().at(-1)).toBe(say)
+    expect(toasts()).toEqual([say])
   }
   await land(`${PATH}?code=c&state=s`, 403, { code: 'mcp_access_revoked' })
-  expect(toasts().at(-1)).toBe('管理员已撤销你对这个服务的访问。')
+  expect(toasts()).toEqual(['管理员已撤销你对这个服务的访问。'])
 
   sent = []
   await land(`${PATH}?code=c4&state=s4`, 410, { code: 'mcp_oauth_flow_expired' })
-  expect(toasts().at(-1)).toBe('这次授权已经结束，请重新连接一次。')
+  expect(toasts()).toEqual(['这次授权已经结束，请重新连接一次。'])
   await land(`${PATH}?code=c5&state=s5`, 403, { code: 'connect_issuer_mismatch' })
-  expect(toasts().at(-1)).toBe('这次授权不是由你发起的，已忽略。')
+  expect(toasts()).toEqual(['这次授权不是由你发起的，已忽略。'])
   await land(`${PATH}?code=c6&code=c7&state=s6`, 200, {})
   expect(sent).toHaveLength(2)
-  expect(toasts().at(-1)).toBe('没能完成授权，请重新绑定。')
+  expect(toasts()).toEqual(['没能完成授权，请重新绑定。'])
 })
