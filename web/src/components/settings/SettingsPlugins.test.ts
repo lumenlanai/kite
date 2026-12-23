@@ -415,3 +415,57 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   expect((changed as PluginUpdateChangedError).plugin.availableVersion).toBe('1.2.0')
   expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update'])
 }, 20_000) // 一整条走完入口、安装、卸载、升级的长流程，默认 5 秒在负载下不够
+
+it('安装并连接账号：点下去当场开窗，装好才换成授权页；装失败关窗；取消带这一次的编号；登记应用换掉在用的要再点一次', async () => {
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  const { useSettingsUiStore } = await import('../../stores/settingsUi')
+  const site = { connectSite: lt('云帆', 'Sailboard') }
+  const oauth = { id: 'login', kind: 'oauth', label: lt('授权'), recipients: [{ kind: 'kite_signs', hosts: ['api.example.test'] }], scopes: [] }
+  const perms = (m: Json) => ({ tools: [], hosts: [], runOptions: [], ...site, connect: [m] })
+  const view = (m: Json, connection: Json) => base({ installId: 'ad_beta', name: 'beta', displayName: lt('乙看板'), credentialState: 'needs_binding', permissions: perms(m), connection })
+  const URL_AUTH = 'https://auth.example.test/authorize?state=s1'
+  let installOk = false
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const p = url.replace(/^\/api/, '')
+    const put = (x: Json) => { store = [...store.filter((y) => y.installId !== 'ad_beta'), x]; return x }
+    if (p === '/plugins/inspect') { const pv = preview('beta'); return reply(200, { ...pv, permissions: perms(oauth) }) }
+    const real = await fake(url, init)
+    if (p === '/plugins' && init?.method === 'POST') { if (!installOk) return reply(500, { code: 'x' }); return reply(200, { status: 'installed', plugin: put(view(oauth, { status: 'not_connected' })) }) }
+    if (p.endsWith('/connection/start')) return reply(200, { authorizeUrl: URL_AUTH, plugin: put(view(oauth, { status: 'authorizing', methodId: 'login', flowId: 'fl_7' })) })
+    if (p.endsWith('/connection/cancel')) return reply(200, put(view({ ...oauth, app: { ready: false, canManage: true } }, { status: 'not_connected', lastOutcome: 'canceled' })))
+    if (p.endsWith('/connection/app')) return (JSON.parse(init!.body as string) as Json).confirm ? reply(200, put(view(oauth, { status: 'not_connected' }))) : reply(409, { code: 'connect_app_in_use', affected: 3 })
+    return real
+  }))
+  const windows: { closed: boolean; at: string; postsBefore: number }[] = []
+  vi.stubGlobal('open', vi.fn(() => {
+    const rec = { closed: false, at: '', postsBefore: reqs.filter((r) => r.method === 'POST' && r.path === '/plugins').length }
+    windows.push(rec)
+    return { document: { title: '', body: {} }, opener: window, close: () => { rec.closed = true }, location: { replace: (u: string) => { rec.at = u } } }
+  }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+  await router.push('/')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useSettingsUiStore().openAt('plugins')
+  w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
+  await vi.waitFor(() => expect($(tid('plugins-find-add-beta'))).not.toBeNull())
+  await click(tid('plugins-find-add-beta'))
+  await click(tid('plugin-install'))
+  expect(windows).toEqual([{ closed: true, at: '', postsBefore: 0 }])
+  installOk = true
+  await click(tid('plugin-install'))
+  await vi.waitFor(() => expect(windows[1]).toEqual({ closed: false, at: URL_AUTH, postsBefore: 1 }))
+  await vi.waitFor(() => expect($(tid('plugin-connect-cancel'))).not.toBeNull())
+  expect(document.body.innerHTML).not.toContain('state=s1')
+  await click(tid('plugin-connect-cancel'))
+  expect(reqs.find((r) => r.path === '/plugins/ad_beta/connection/cancel')!.body).toEqual({ flowId: 'fl_7' })
+  await type(tid('vault-field-id'), 'cid')
+  await type(tid('vault-field-secret'), 'shh')
+  await click(tid('plugin-connect-go'))
+  expect($(tid('plugin-connect-status'))!.textContent).toBe('有 3 个人正用原来的应用连着，换掉后他们要重新连接。')
+  await click(tid('plugin-connect-go'))
+  expect(reqs.filter((r) => r.path.endsWith('/connection/app')).map((r) => [r.method, r.body])).toEqual([
+    ['PUT', { methodId: 'login', clientId: 'cid', clientSecret: 'shh' }], ['PUT', { methodId: 'login', clientId: 'cid', clientSecret: 'shh', confirm: true }],
+  ])
+  expect($(tid('plugin-connect-app'))).toBeNull()
+})

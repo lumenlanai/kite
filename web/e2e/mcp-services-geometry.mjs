@@ -473,6 +473,126 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
   }
 }
 
+// —— 连接账号：每种状态的状态行与主按钮；结果出现前后各块不动；教程弹框照样显示没见过的一家；390 宽无横向滚动 ——
+const CONNECT = {
+  zh: {
+    login: ['会在新窗口打开云帆的授权页。连接一次就好，日常使用不再问你；花钱和删除仍会先请你确认。', '去授权'],
+    waiting: ['正在等你在云帆完成授权，完成后这里会自动更新。', '重新打开授权页'],
+    canceled: ['这次没有授权。想好了随时可以再去。', '去授权'],
+    scope_short: ['这次给的权限不够用，请重新授权，并保留列出的全部权限。', '去授权'],
+    blocked: '浏览器没让新窗口打开，请再点一次「重新打开授权页」。',
+    'renew-unknown': ['上次续期没有得到云帆的回应，请重新授权一次。', '去授权'],
+    'app-own': ['你的云鸢用的是自己的网址，云帆需要先认识它。只需登记一次，之后大家都能直接授权。', '保存，接着授权'],
+    'app-ask-admin': ['这里还没登记云帆的应用，请管理员先登记。', '去授权'],
+    unavailable: ['这种方式暂不可用。', '去授权'],
+  },
+  en: {
+    login: ['The Sailboard authorization page opens in a new window. You only do this once. Spending and deleting still need your approval.', 'Authorize'],
+    waiting: ['Waiting for you to finish on Sailboard. This page updates when you’re done.', 'Reopen authorization page'],
+    canceled: ['You didn’t authorize it this time. You can come back whenever you’re ready.', 'Authorize'],
+    scope_short: ['It didn’t get all the permissions it needs. Authorize again and keep everything listed.', 'Authorize'],
+    blocked: 'Your browser blocked the new window. Select “Reopen authorization page” to try again.',
+    'renew-unknown': ['Sailboard didn’t respond to the last renewal. Authorize again.', 'Authorize'],
+    'app-own': ['Your Kite runs on your own address, so Sailboard needs to know about it first. You do this once, and then everyone can authorize directly.', 'Save and continue'],
+    'app-ask-admin': ['No app is registered with Sailboard here yet. Ask an admin to register it.', 'Authorize'],
+    unavailable: ['This way of connecting isn’t available.', 'Authorize'],
+  },
+}
+const STATUS = '[data-testid="plugin-connect-status"]'
+const GO = '[data-testid="plugin-connect-go"]'
+const BLOCKS = '.pph, .pcn > *'
+for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 'en']) {
+  const page = await newPage(vp)
+  const tag = `[连接账号 ${vp.width} ${lang}]`
+  const words = CONNECT[lang]
+  await page.context().route('https://auth.example.test/**', (r) => r.fulfill({ contentType: 'text/html', body: 'ok' }))
+  const scene = async (c, sel = STATUS) => { at(`${tag} ${c}`); await page.goto(`${base}/preview.html?scene=connect&case=${c}&lang=${lang}`, { waitUntil: 'load' }); await page.waitForSelector(sel, { timeout: 60_000 }); await settle(page) }
+  const says = async (key) => {
+    await page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent === t, [STATUS, words[key][0]], { timeout: 8000 }).catch(() => undefined)
+    const got = [await page.textContent(STATUS), (await page.textContent(GO)).trim()]
+    check(got.join('|') === words[key].join('|'), `${tag} ${key} 的状态行或主按钮不对：${got.join('|')}`)
+    check(await page.$eval(STATUS, (e) => e.scrollHeight <= e.clientHeight + 1), `${tag} ${key} 的状态行被截断`)
+  }
+  const flat = async (what) => check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sd-pane, .sd-pane *, dialog[open], dialog[open] *')].every((e) => !['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.scrollWidth <= e.clientWidth + 1)), `${tag} ${what} 有横向滚动`)
+  const site = (outcome) => page.evaluate((o) => document.querySelector(`[data-testid="scene-${o}"]`).click(), outcome)
+  const authorize = async (sel = GO) => {
+    const [pop] = await Promise.all([page.waitForEvent('popup', { timeout: 8000 }), page.click(sel)])
+    await pop.waitForURL('https://auth.example.test/**', { timeout: 8000 })
+    await pop.close()
+  }
+  try {
+    await scene('login')
+    await says('login')
+    await flat('连接页')
+    const blocks = await rects(page, BLOCKS)
+    for (const outcome of ['scope_short', 'canceled']) {
+      await authorize()
+      await says('waiting')
+      check(sameRects(blocks, await rects(page, BLOCKS)), `${tag} 等授权时有块挪了位：${rectDiff(blocks, await rects(page, BLOCKS))}`)
+      if (outcome === 'canceled') await page.click('[data-testid="plugin-connect-cancel"]')
+      else await site(outcome)
+      await says(outcome)
+      check(sameRects(blocks, await rects(page, BLOCKS)), `${tag} ${outcome} 后有块挪了位：${rectDiff(blocks, await rects(page, BLOCKS))}`)
+    }
+    await page.evaluate(() => { window.open = () => null })
+    await page.click(GO)
+    await page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent === t, [STATUS, words.blocked], { timeout: 8000 })
+    check((await page.textContent(GO)).trim() === words.waiting[1], `${tag} 窗口被拦时主按钮不是「重新打开授权页」`)
+    await site('done')
+    await page.waitForSelector('[data-testid="plugin-connection"][data-status="connected"]', { timeout: 10_000 })
+    for (const c of ['renew-unknown', 'app-own', 'app-ask-admin', 'unavailable']) {
+      await scene(c)
+      await says(c)
+      await flat(c)
+      if (c !== 'renew-unknown') check(await page.isDisabled(GO), `${tag} ${c} 时主按钮还能点`)
+    }
+    // 装完直接去授权：点安装的那一下窗口就开了。
+    await scene('install', '[data-testid="plugins-find-add-board"]')
+    await page.click('[data-testid="plugins-find-add-board"]')
+    await page.waitForSelector('[data-testid="plugin-confirm-connect"]')
+    await flat('安装确认')
+    await authorize('[data-testid="plugin-install"]')
+    await says('waiting')
+    // 教程：一家没见过的第三方。
+    await scene('guide')
+    await page.fill('[data-testid="vault-field-token"]', 'half-typed')
+    const form = await rects(page, `${BLOCKS}, .pcn input`)
+    await page.click('[data-testid="connect-guide-open"]')
+    await page.waitForSelector('[data-testid="connect-guide"]')
+    await settle(page)
+    const guide = await page.innerText('[data-testid="connect-guide"]')
+    for (const x of lang === 'zh' ? ['怎么拿到枫桥访问令牌', '这份教程由插件开发者提供。', '运行前请先看一遍', '打开枫桥的控制台，进「终端」。', '它会显示一个 <b>令牌</b>。', 'maplectl step 12 --name kite', '把令牌复制下来。'] : ['How to get your Maple access token', 'This guide was written by the plugin’s developer.', 'Read it before you run it', 'It shows a <b>token</b>.', 'maplectl step 12 --name kite', 'Copy the token.']) check(guide.includes(x), `${tag} 教程里没有「${x}」`)
+    check((await page.$$eval('[data-testid="guide-steps"] a', (es) => es.map((e) => `${e.href} ${e.target} ${e.rel}`).join())) === 'https://console.maple.example/terminal _blank noopener noreferrer', `${tag} 教程里的链接不对`)
+    await flat('教程')
+    await page.check('[data-testid="guide-way-1"]', { force: true })
+    check((await page.innerText('[data-testid="guide-steps"]')).includes('operator'), `${tag} 教程换不了做法`)
+    await page.screenshot({ path: path.join(out, `connect-guide-${vp.width}-${lang}.png`) })
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('[data-testid="connect-guide"]', { state: 'detached' })
+    check(await page.isVisible('[data-testid="plugin-connect"]'), `${tag} Esc 连设置一起关了`)
+    check((await page.inputValue('[data-testid="vault-field-token"]')) === 'half-typed' && sameRects(form, await rects(page, `${BLOCKS}, .pcn input`)), `${tag} 关掉教程后已填的内容没了或有块挪了位`)
+    // 账号卡、断开、列表、升级确认、等你决定的卡。
+    await scene('account', '[data-testid="plugin-conn-page"]')
+    await flat('账号卡')
+    for (const [c, text] of [['account', lang === 'zh' ? '重新连接前「看板助手」用不了' : 'won’t work until you reconnect'], ['account-left', lang === 'zh' ? '没能一并取消' : 'couldn’t be removed'], ['account-kept', lang === 'zh' ? '你的其它连接可能还在用' : 'your other connections may still use it']]) {
+      await scene(c, '[data-testid="plugin-conn-off"]')
+      await page.click('[data-testid="plugin-conn-off"]')
+      await page.waitForSelector('[data-testid="toast"]', { timeout: 8000 })
+      check((await page.innerText('[data-testid="toast"]')).includes(text), `${tag} ${c} 断开后的说明不对`)
+    }
+    for (const [c, sel] of [['service', '[data-testid="plugin-connect-who"][data-kind="service"]'], ['per-call', '[data-testid="plugin-connect-who"][data-kind="plugin_per_call"]'], ['keeper-app', '[data-keeper="app"]'], ['host-update', '[data-testid="plugin-note"]'], ['upgrade', '[data-testid="plugin-reconnect-after"]'], ['list', '[data-testid="plugins-group-need"]'], ['card', '[data-testid="ops-call-connect-body"]']]) {
+      await scene(c, sel)
+      await flat(c)
+      await page.screenshot({ path: path.join(out, `connect-${c}-${vp.width}-${lang}.png`) })
+    }
+    await page.close()
+  } catch (e) {
+    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n').slice(0, 4).join(' ⏎ ')}`)
+    await page.screenshot({ path: path.join(out, `error-connect-${vp.width}-${lang}.png`) }).catch(() => undefined)
+    await page.close().catch(() => undefined)
+  }
+}
+
 at('V10')
 // —— V10 七张 MCP 卡等高、无内部滚动、注意块在卡内可见；归属写「我的 / 团队 / 组织」 ——
 for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {

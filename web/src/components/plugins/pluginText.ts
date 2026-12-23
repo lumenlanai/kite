@@ -5,6 +5,9 @@ import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { lt } from '../../util/opsFormat'
 import type { PluginView } from '../../api/plugins'
+import type { PluginConnectMethod } from '../../wire/plugins'
+import { useWebCapsStore } from '../../stores/webCaps'
+import { formatDate } from '../../util/datetime'
 import { SOURCE_KEY } from '../mcp/mcpLabels'
 
 export const pt = (key: string, p?: TParams) => t(key as MessageKey, p)
@@ -22,6 +25,57 @@ export function siteText(key: string, p: Pick<PluginView, 'displayName' | 'name'
 }
 /** 拼进名称后，两个汉字之间不留空格。 */
 export const tight = (s: string) => (locale.value === 'en' ? s : s.replace(/([\u4e00-\u9fff]) (?=[\u4e00-\u9fff])/g, '$1'))
+
+// ── 连接账号 ──
+type Recipient = PluginConnectMethod['recipients'][number]
+type Named = Pick<PluginView, 'displayName' | 'name'> & { permissions: Pick<PluginView['permissions'], 'hosts'> }
+const recipientVars = (p: Named, r: Recipient): TParams => ({
+  name: pname(p),
+  host: (r.hosts.length ? r.hosts : p.permissions.hosts).join(locale.value === 'en' ? ', ' : '、'),
+  // 装了密钥保管应用时，密钥和授权都由它保管。
+  keeper: t(useWebCapsStore().mcpCredentialVault ? 'ops.vault' : 'vault.keeper.kite'),
+})
+/** 「谁会拿到」：一个接收方一句，安装确认与连接账号说同一句话。 */
+export const recipientLines = (p: Named, m: PluginConnectMethod) => m.recipients.map((r) => ({ kind: r.kind, text: tight(pt(`plugins.connect.who.${r.kind}`, recipientVars(p, r))) }))
+/** 账号卡上的短句：由谁保管、谁会用到。 */
+export const holderLines = (p: Named, m: PluginConnectMethod) => m.recipients.map((r) => tight(pt(`plugins.conn.holder.${r.kind}`, recipientVars(p, r))))
+/** 正在用的那种连接方式；以前连的没有记是哪一种，只有一种方式时就是它。 */
+export function connectMethodOf(p: PluginView): PluginConnectMethod | undefined {
+  const all = p.permissions.connect ?? []
+  return all.find((m) => m.id === p.connection?.methodId) ?? (all.length === 1 ? all[0] : undefined)
+}
+/** 已经连着（含快到期）。 */
+export const linked = (p: PluginView) => p.connection?.status === 'connected' || p.connection?.status === 'expiring'
+const expiring = (p: PluginView) => p.connection?.status === 'expiring'
+/** 要本人来连一次：没连、已失效。管理员收回的不算，本人连不回来。 */
+const needsConnect = (p: PluginView) => !!p.connection && p.connection.status !== 'revoked' && p.credentialState !== 'ready' && p.credentialState !== 'none'
+/** 要先更新那台电脑上的云鸢：正在用的那种方式，或还没连时的每一种方式都要。 */
+export function needsHostUpdate(p: PluginView): boolean {
+  const old = (m?: PluginConnectMethod) => m?.unavailable === 'connect_host_update_required'
+  const all = p.permissions.connect ?? []
+  return !!all.length && (linked(p) ? old(connectMethodOf(p)) : all.every(old))
+}
+/** 密钥的到期日是本人选的那一天（存成那天 UTC 的最后一刻），按 UTC 取年月日；授权的到期是对方给的时刻，按本机时区。 */
+function expiryDay(c: NonNullable<PluginView['connection']>): string {
+  if (!c.expiresAt) return ''
+  const d = new Date(c.expiresAt)
+  return formatDate(c.vaultItem ? new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : d)
+}
+/** 连接这件事此刻要你做什么：提示条、列表副行、按钮都从这里取。 */
+export function connectTodo(p: PluginView): { need: string; short: string; act: 'signin' | 'updateHost'; label: string } | null {
+  if (!p.connection || p.connection.status === 'revoked') return null
+  if (needsHostUpdate(p)) { const s = siteText('plugins.need.hostUpdate', p); return { need: s, short: s, act: 'updateHost', label: pt('plugins.act.updateHost') } }
+  const day = expiryDay(p.connection)
+  if (needsConnect(p)) {
+    const gone = p.connection.status === 'expired'
+    return {
+      need: siteText(gone ? 'plugins.need.connExpired' : 'plugins.need.connect', p), short: siteText(gone ? 'plugins.short.connExpired' : 'plugins.short.connect', p),
+      act: 'signin', label: pt(gone ? 'plugins.act.reconnect' : 'plugins.act.connect'),
+    }
+  }
+  if (expiring(p)) return { need: siteText('plugins.need.connExpiring', p, { day }), short: siteText('plugins.short.connExpiring', p, { day }), act: 'signin', label: pt('plugins.act.reconnect') }
+  return null
+}
 
 export interface PluginStatus {
   /** 状态胶囊文字 */
@@ -44,12 +98,15 @@ function brokenWord(p: PluginView): string {
 export function pluginStatus(p: PluginView): PluginStatus {
   if (p.state === 'revoked') return { text: pt('plugins.state.revoked'), cls: 'bad', dot: 'failed', need: pt('plugins.need.revoked') }
   if (p.state === 'broken' || p.state === 'failed') return { text: pt('plugins.state.broken'), cls: 'bad', dot: 'failed', need: brokenWord(p) }
-  if (p.state === 'installing') return { text: pt('plugins.state.installing'), cls: 'az', dot: 'running' }
+  // 有的插件要先连上账号才装得完：这时说的是「要你连接」，不是「正在安装」。
+  const conn = connectTodo(p)
+  if (p.state === 'installing' && !conn) return { text: pt('plugins.state.installing'), cls: 'az', dot: 'running' }
   if (p.state === 'disabled') return { text: pt('plugins.state.disabled'), cls: '', dot: 'off' }
   if (p.kind === 'custom_guide' && (p.code === 'shadowed' || p.code === 'team_off')) {
     return { text: pt('plugins.state.broken'), cls: 'bad', dot: 'failed', need: pt(p.code === 'shadowed' ? 'plugins.short.shadowed' : 'plugins.short.teamOff') }
   }
   if (unreadable(p)) return { text: pt('plugins.state.unreachable'), cls: 'bad', dot: 'failed', need: pt('plugins.need.unreachable') }
+  if (conn) return { text: pt('plugins.state.needsYou'), cls: 'warn', dot: 'waiting', need: conn.need }
   if (p.credentialState === 'needs_binding' || p.credentialState === 'expired') {
     return { text: pt('plugins.state.needsYou'), cls: 'warn', dot: 'waiting', need: pt(p.credentialState === 'expired' ? 'plugins.need.expired' : 'plugins.need.signin') }
   }
@@ -84,6 +141,8 @@ export function railMeta(p: PluginView): string {
   if (p.state !== 'disabled') {
     if (p.kind === 'custom_guide' && (p.code === 'shadowed' || p.code === 'team_off')) return pt(p.code === 'shadowed' ? 'plugins.short.shadowed' : 'plugins.short.teamOff')
     if (unreadable(p)) return pt('plugins.short.unreachable')
+    const conn = connectTodo(p)
+    if (conn) return conn.short
     if (p.credentialState === 'needs_binding') return pt('plugins.short.signin')
     if (p.credentialState === 'expired') return pt('plugins.short.expired')
     if (p.credentialState === 'revoked') return pt('plugins.short.credRevoked')

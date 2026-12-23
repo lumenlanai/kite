@@ -41,7 +41,7 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
     { path: '/callback', name: 'callback', component: () => import('../views/OAuthCallback.vue') },
     // MCP 服务「网页登录授权」的回调（需登录；整页、不套控制台外壳）：完成绑定后跳回设置里对应服务的绑定弹框。
-    { path: '/mcp/oauth/callback', name: 'mcp-oauth-callback', component: () => import('../views/McpOAuthCallback.vue'), meta: { gate: true } },
+    { path: '/mcp/oauth/callback/:issuerKey?', name: 'mcp-oauth-callback', component: () => import('../views/McpOAuthCallback.vue'), meta: { gate: true } },
     // 首页：有机器 → 行动页，没有机器 → 设备页（空态教你安装与连入）；query（弹框意图等）原样带过去。
     // 机器列表已到就在守卫里直接分流；还没到先落「正在打开」占位页，到了再 replace（不设超时、不先跳错页）。
     { path: '/', name: 'home', component: () => import('../views/HomeGate.vue'), beforeEnter: (to) => homeLocation(to.query) ?? true },

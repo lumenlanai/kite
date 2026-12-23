@@ -9,6 +9,7 @@ import { lt } from '../../util/opsFormat'
 import type { PluginListing } from '../../api/plugins'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import PluginAddFlow from '../plugins/PluginAddFlow.vue'
+import PluginConnect from '../plugins/PluginConnect.vue'
 import PluginConfirmPane from '../plugins/PluginConfirmPane.vue'
 import PluginDetail from '../plugins/PluginDetail.vue'
 import PluginGuideDetail from '../plugins/PluginGuideDetail.vue'
@@ -23,7 +24,7 @@ import { usePluginsHub } from '../plugins/usePluginsHub'
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error'] }>()
 const ui = useSettingsUiStore()
 const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close() })
-const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
+const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, replace, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
 hub.mount()
 const catalog = usePluginCatalog(query, findCat)
 
@@ -39,7 +40,7 @@ const crumb = computed(() => {
   const p = sel.value ?? ('id' in v ? byId(v.id) : undefined)
   return p ? pname(p) : ''
 })
-/** 「全部」里的一项 → 安装确认；搜索框里的地址 → 读取后安装确认；菜单「从地址安装」→ 填地址。三者「‹ 返回」都回到列表页。 */
+/** 「全部」里的一项 → 安装确认；搜索框里的地址 → 读取后安装确认；菜单「从地址安装」→ 填地址。三者返回按钮都回到列表页。 */
 const installListing = (x: PluginListing) => show({ v: 'add', confirm: 'official', listing: x })
 const installUrl = () => show({ v: 'add', confirm: 'third_party', url: query.value.trim() })
 const addUrl = () => show({ v: 'add' })
@@ -87,6 +88,10 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
           <PluginGuideForm
             v-else-if="view.v === 'guide'" :key="`g${viewKey}`" :plugin="byId(view.id)"
             @back="backFromAdd" @saved="(id, name) => onSaved(id, name, view.v === 'guide' && view.id ? 'plugins.toast.saved' : 'plugins.toast.added')"
+          />
+          <PluginConnect
+            v-else-if="view.v === 'signin' && byId(view.id)?.permissions.connect?.length" :key="`n${viewKey}`" :plugin="byId(view.id)!" :auto="view.auto"
+            @back="back" @done="onSignedIn" @changed="replace" @update-host="act('updateHost', view.id)"
           />
           <PluginSignIn v-else-if="view.v === 'signin' && byId(view.id)" :key="`i${viewKey}`" :plugin="byId(view.id)!" @back="back" @done="onSignedIn" />
           <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" @changed="onUpdateChanged" />

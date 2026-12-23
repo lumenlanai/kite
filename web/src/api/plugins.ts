@@ -74,6 +74,7 @@ export class PluginUpdateChangedError extends Error {
 
 /** 连接时用哪一份密钥，三选一。 */
 export type ConnectSecretUse = { itemId: string } | { credentialRef: string } | { name: string; fields: Record<string, string>; expiresOn?: string }
+export interface ConnectAppInput { methodId: string; clientId: string; clientSecret: string; installUrl?: string; confirm?: boolean }
 export interface PluginDisconnected { plugin?: PluginView; remoteRevoked: 'done' | 'failed' | 'unsupported' | 'kept' }
 
 export class PluginApiError extends Error {
@@ -85,6 +86,8 @@ export class PluginApiError extends Error {
     public reason = '',
     public retryable?: boolean,
     public retryAfterSec = 0,
+    /** connect_app_in_use：换掉登记的应用会影响几个人。 */
+    public affected = 0,
   ) {
     super(code)
     this.name = 'PluginApiError'
@@ -101,7 +104,7 @@ async function authHeaders(): Promise<Record<string, string>> {
   return { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', 'Accept-Language': locale.value }
 }
 
-async function call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
   let resp: Response
   try {
     resp = await fetch(`${config.apiBase}${path}`, { method, headers: await authHeaders(), body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' })
@@ -109,11 +112,12 @@ async function call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: u
     throw new PluginApiError('network')
   }
   if (!resp.ok) {
-    const data = (await resp.json().catch(() => ({}))) as { code?: unknown; error?: unknown; field?: unknown; reason?: unknown; retryable?: unknown; retryAfterSec?: unknown }
+    const data = (await resp.json().catch(() => ({}))) as { code?: unknown; error?: unknown; field?: unknown; reason?: unknown; retryable?: unknown; retryAfterSec?: unknown; affected?: unknown }
     const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
     throw new PluginApiError(
       code || `http_${resp.status}`, resp.status, typeof data.field === 'string' ? data.field : '', typeof data.reason === 'string' ? data.reason : '',
       typeof data.retryable === 'boolean' ? data.retryable : undefined, typeof data.retryAfterSec === 'number' ? data.retryAfterSec : 0,
+      typeof data.affected === 'number' ? data.affected : 0,
     )
   }
   if (resp.status === 204) return undefined as T
@@ -292,11 +296,26 @@ export const pluginsApi = {
     return { plugin: await call<PluginView>('GET', `/plugins/${enc(p.installId)}`) }
   },
   // ── 连接账号（插件包）──
+  /** 去授权：拿到授权页地址；还在等的时候再次调用回同一个地址。 */
+  async connectStart(p: PluginView, methodId: string): Promise<{ authorizeUrl: string; plugin: PluginView }> {
+    if (mocked()) return (await import('./connectMock')).mockConnect.start(p.installId, methodId)
+    return call('POST', `/plugins/${enc(p.installId)}/connection/start`, { methodId })
+  },
+  /** 先不授权：带上这一次的编号，已经换成另一次时不会误取消。 */
+  async connectCancel(p: PluginView): Promise<PluginView> {
+    if (mocked()) return (await import('./connectMock')).mockConnect.finish(p.installId, 'canceled')
+    return call('POST', `/plugins/${enc(p.installId)}/connection/cancel`, { flowId: p.connection?.flowId ?? '' })
+  },
+  /** 登记自己的应用；换掉正有人用着的那个时，先报影响几个人（connect_app_in_use），确认后带 confirm 再来。 */
+  async saveConnectApp(p: PluginView, input: ConnectAppInput): Promise<PluginView> {
+    if (mocked()) return (await import('./connectMock')).mockConnect.saveApp(p.installId, input)
+    return call('PUT', `/plugins/${enc(p.installId)}/connection/app`, input)
+  },
   /** 选保险箱里的一份（itemId）、密钥保管应用给的引用（credentialRef），或新填一份（会存进保险箱）。 */
   async connectSecret(p: PluginView, methodId: string, use: ConnectSecretUse): Promise<PluginView> {
     if (mocked()) {
       await (await import('./vaultMock')).mockVault.use(use).catch((e: { code: string; status: number }) => { throw new PluginApiError(e.code, e.status) })
-      return { ...p, credentialState: 'ready' }
+      return (await import('./connectMock')).mockConnect.secret(p, methodId, use)
     }
     return call('POST', `/plugins/${enc(p.installId)}/connection/secret`, { methodId, ...use })
   },
@@ -304,7 +323,7 @@ export const pluginsApi = {
   async disconnect(installId: string): Promise<PluginDisconnected> {
     if (mocked()) {
       await (await import('./vaultMock')).mockVault.disconnect(installId)
-      return { remoteRevoked: 'done' }
+      return (await import('./connectMock')).mockConnect.disconnect(installId)
     }
     return call('DELETE', `/plugins/${enc(installId)}/connection`)
   },

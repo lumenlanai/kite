@@ -172,8 +172,10 @@ const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: 
 </template>
 
 <style scoped>
-.psf { display: flex; flex-direction: column; gap: 4px; max-width: 620px; padding: 14px 18px 20px; }
+.psf { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 4px 20px; padding: 14px 18px 20px; }
 .psf-f { display: grid; gap: 6px; padding: 6px 0 0; }
+/* 宽的地方两格并排，窄了一格一行；能力列表始终占整行。 */
+@container (min-width: 620px) { .psf { grid-template-columns: repeat(2, minmax(0, 1fr)); } .psf-found { grid-column: 1 / -1; } }
 .psf-f.focus { scroll-margin: 40px; }
 .psf-l { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .psf-in { display: block; width: 100%; box-sizing: border-box; padding: 8px 12px; font: inherit; font-size: 13.5px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; outline: none; }

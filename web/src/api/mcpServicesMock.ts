@@ -298,6 +298,7 @@ export const mockMcp = {
   oauthComplete: async (input: MCPOAuthInput) => {
     if (input.state === 'expired') throw new McpApiError('mcp_oauth_flow_expired', 410)
     if (input.state === 'mismatch') throw new McpApiError('mcp_oauth_flow_mismatch', 403)
+    if (input.error) return { serviceId: 'svc_pending', outcome: input.error === 'access_denied' ? 'canceled' : 'failed' }
     const s = find('svc_pending')
     s.access = 'authorized'
     return { serviceId: s.id }

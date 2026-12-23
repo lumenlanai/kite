@@ -233,6 +233,11 @@ function all(): PluginView[] {
   if (!items) items = seed()
   return items
 }
+/** 预览场景换上自己的一批插件；目录里也出现还没装的那几个。 */
+let extra: PluginInstallPreview[] = []
+export function setMockPlugins(list: PluginView[], offered: PluginInstallPreview[] = []): void { items = list; extra = offered }
+/** 连接账号的示例（connectMock.ts）改的就是列表里的那一项。 */
+export const mockPluginById = (id: string): PluginView | undefined => all().find((x) => x.installId === id)
 function find(id: string): PluginView {
   const p = all().find((x) => x.installId === id)
   if (!p) throw new PluginApiError('not_found', 404)
@@ -255,7 +260,7 @@ export const mockPlugins = {
     await wait(q.cursor ? 700 : 260)
     const text = (q.q ?? '').trim().toLowerCase()
     const installed = new Map(all().map((x) => [x.name, x.installId]))
-    const hit = catalogSeed()
+    const hit = [...extra.map((x) => x.listing), ...catalogSeed()]
       .map((x) => ({ ...x, installId: installed.get(x.name) }))
       .filter((x) => (!q.category || q.category === 'all' || x.category === q.category) && (!text || `${x.name} ${x.displayName.zh} ${x.displayName.en} ${x.description}`.toLowerCase().includes(text)))
     const at = Number(q.cursor ?? 0) || 0
@@ -267,6 +272,8 @@ export const mockPlugins = {
     // 示例：地址里带 private / plain 的，按「内网没放行」「公网用了 http」被挡（方便在调试页看这两句提示）
     if (/private/.test(url)) throw new PluginApiError('mcp_upstream_denied', 422, 'url', 'private')
     if (/plain/.test(url)) throw new PluginApiError('mcp_upstream_denied', 422, 'url', 'plaintext')
+    const own = extra.find((x) => 'name' in input && x.listing.name === input.name)
+    if (own) { previews.set(own.inspectId, own); return own }
     const third = !!url
     const found = third ? undefined : catalogSeed().find((x) => x.name === ('name' in input ? input.name : ''))
     const pv: PluginInstallPreview = {
@@ -294,6 +301,7 @@ export const mockPlugins = {
       installId: `ad_${pv.listing.name.replace(/\W+/g, '_')}`, name: pv.listing.name, displayName: pv.listing.displayName, description: L(pv.listing.description),
       category: pv.listing.category, source: pv.listing.source, publisher: third ? 'github.com/someone' : 'lumenlan', version: pv.listing.version,
       runOn: input.runOn, credentialLabel: pv.permissions.credentials?.fields[0]?.label, policy: input.policy, permissions: pv.permissions,
+      ...(pv.permissions.connect ? { credentialState: 'needs_binding' as const, connection: { status: 'not_connected' as const } } : {}),
     })
     items = [p, ...all().filter((x) => x.installId !== p.installId)]
     return { ...p }

@@ -131,10 +131,16 @@ export interface MCPBindingStart {
   authorizeUrl: string
 }
 
+/** 授权方带回来的内容：同意有 code，拒绝或出错有 error。issuerKey 是回调地址最后那一段，自建服务没有。 */
 export interface MCPOAuthInput {
   state: string
-  code: string
+  code?: string
+  error?: string
+  iss?: string
+  issuerKey?: string
 }
+/** outcome 不给就是成功（旧版只回 serviceId）。 */
+export interface MCPOAuthResult { serviceId: string; installId?: string; outcome?: string }
 
 export interface SkillToolRefView {
   ref: string
