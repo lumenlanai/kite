@@ -170,6 +170,7 @@ it('设置 · 插件：入口、两个页签、目录请求、图标、从地址
   setActivePinia(pinia)
   const ui = useSettingsUiStore()
   ui.openAt('plugins')
+  store.push(base({ installId: 'ad_soon', name: 'soon', displayName: lt('日程助手', 'Calendar helper'), credentialState: 'ready', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆', 'Sailboard'), connect: [{ id: 'login', kind: 'oauth', label: lt('授权', 'Sign in'), recipients: [], scopes: [] }] }, connection: { status: 'expiring', methodId: 'login', account: 'lin' } }))
   w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
   await wait(50)
   await vi.waitFor(() => expect($(tid('plugins-ready'))).not.toBeNull())
@@ -181,7 +182,7 @@ it('设置 · 插件：入口、两个页签、目录请求、图标、从地址
   expect(baseline).toBeGreaterThan(0)
 
   // ── 两个页签：默认「全部」；「全部」不搜索时每一类各发一次目录请求（带 category、不带 q 与 cursor） ──
-  expect(tabs().map((x) => x.textContent!.replace(/\s/g, ''))).toEqual(['全部', '已下载1'])
+  expect(tabs().map((x) => x.textContent!.replace(/\s/g, ''))).toEqual(['全部', '已下载2'])
   expect(selectedTab()).toBe('全部')
   expect(catalogReqs().sort()).toEqual(['?category=ops', '?category=other', '?category=product'])
   expect(['ops', 'product', 'other'].map((k) => !!$(tid(`plugins-sec-${k}`)))).toEqual([true, true, true])
@@ -270,9 +271,12 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   // ── 「已下载」：需要你处理的单列最上一节且不再出现在形态节里；三种形态按节列出；页签旁的数字等于「需要你处理」的项数 ──
   await clickTab(1)
   expect(groupIds()).toEqual(['plugins-group-need', 'plugins-group-app', 'plugins-group-package', 'plugins-group-custom_tools', 'plugins-group-custom_guide'])
-  expect([rows('need'), rows('app'), rows('package'), rows('custom_tools'), rows('custom_guide')]).toEqual([['ad_nb'], ['ad_ops'], ['ad_a'], ['svc_mine'], ['sk_g', 'sk_h', 'sk_ro']])
-  expect(tabs()[1]!.textContent!.replace(/\s/g, '')).toBe('已下载1')
+  expect([rows('need'), rows('app'), rows('package'), rows('custom_tools'), rows('custom_guide')]).toEqual([['ad_nb', 'ad_soon'], ['ad_ops'], ['ad_a'], ['svc_mine'], ['sk_g', 'sk_h', 'sk_ro']])
+  expect(tabs()[1]!.textContent!.replace(/\s/g, '')).toBe('已下载2')
   expect(pane().textContent).not.toMatch(INTERNAL)
+  await click(tid('plugins-row-ad_soon'))
+  expect($(tid('plugin-primary'))!.textContent).toBe('重新连接')
+  await click(tid('plugins-crumb-root'))
 
   // ── 应用：单独一组、行上有「应用」标；详情的「在顶栏」三个动作只经账号偏好保存，保存结果是浮层、不挤动页面 ──
   expect($(`${tid('plugins-row-ad_ops')} .pvo-app`)!.textContent).toBe('应用')
@@ -383,9 +387,8 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   await click(tid('plugin-confirm-go'))
   expect(reqs.filter((r) => r.method === 'DELETE').map((r) => r.path)).toEqual(['/plugins/ad_nb'])
   expect(selectedTab().replace(/\s|\d/g, '')).toBe('已下载')
-  expect(rows('need')).toEqual([])
+  expect(rows('need')).toEqual(['ad_soon'])
   expect(rows('package')).toEqual(['ad_a'])
-  expect(groupIds()).not.toContain('plugins-group-need')
 
   // 英文文案：插件页里不留中文（专名除外）
   locale.value = 'en'
@@ -505,6 +508,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   const { default: SettingsDialog } = await import('./SettingsDialog.vue')
   const { default: KeyEditDialog } = await import('../keytail/KeyEditDialog.vue')
   const { default: KeytailFrame } = await import('../keytail/KeytailFrame.vue')
+  const { default: VaultKeyDialog } = await import('./VaultKeyDialog.vue')
   const { useSettingsUiStore } = await import('../../stores/settingsUi')
   const { useWebCapsStore } = await import('../../stores/webCaps')
   const field = { key: 'token', label: lt('访问令牌', 'Access token'), secret: true }
@@ -512,6 +516,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   store = [base({ installId: 'ad_key', serviceId: 'svc_key', name: 'key', displayName: lt('看板助手'), credentialState: 'expired', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [m] }, connection: { status: 'expired', methodId: 'token', account: 'lin' } }),
     base({ installId: 'ad_moved', name: 'moved', displayName: lt('搬家插件'), state: 'installing', source: 'third_party', runOn: { kind: 'machine', machineId: 'm1', machineName: '台式机' }, credentialState: 'needs_binding', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [{ ...m, recipients: [{ kind: 'service', hosts: ['new.example.test'] }] }] }, connection: { status: 'expired', methodId: 'token', account: 'lin' } }),
     base({ installId: 'ad_slow', name: 'slow', displayName: lt('慢插件'), state: 'installing', source: 'third_party', credentialState: 'ready', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [{ ...m, recipients: [{ kind: 'service', hosts: ['slow.example.test'] }] }] }, connection: { status: 'connected', methodId: 'token', account: 'lin' } }),
+    base({ installId: 'ad_old', name: 'old', displayName: lt('旧电脑插件'), credentialState: 'needs_binding', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [{ ...m, unavailable: 'connect_host_update_required' }] }, connection: { status: 'not_connected' } }),
     base({ installId: 'ad_up', name: 'up', displayName: lt('慢更新'), availableVersion: '1.1.0' }),
     base({ installId: 'svc_new', kind: 'custom_tools', name: 'new', displayName: lt('新服务'), source: 'custom', serviceId: 'svc_new', code: 'catalog_unread', credentialState: 'needs_binding', custom: { endpointHost: 'api.example.test', authKind: 'oauth', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] } })]
   const item = (id: string, usedBy: Json[]) => ({ id, name: `令牌 ${id}`, kind: 'plugin_secret', site: lt('云帆'), type: lt('访问令牌'), fields: [field], status: 'ok', usedBy, actions: ['replace', 'delete'], generation: 1 })
@@ -559,6 +564,20 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   expect(w.findComponent(KeyEditDialog).exists()).toBe(false)
   expect(w.findComponent(KeytailFrame).props('path')).toMatch(/^\/embed\/mcp\/bind\?[^#]*#cap=[^&]+&cred=c_9$/)
   expect(toasts()).toContain('密钥已更换，再点一次「允许」，插件就能用新的')
+
+  Object.assign(caps, { mcpCredentialVault: false }); used = 'ad_key' // 自带保险箱：换好后账号行当场写明是哪一把
+  await router.push('/?settings=plugins&plugin=ad_key')
+  await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('更换密钥'))
+  await click(tid('plugin-primary'))
+  await vi.waitFor(() => expect(w.findComponent(VaultKeyDialog).exists()).toBe(true))
+  Object.assign(store.find((x) => x.installId === 'ad_key')!, { credentialState: 'ready', connection: { status: 'connected', methodId: 'token', account: 'lin', vaultItem: { id: 'v_2', name: '令牌 v_2' } } })
+  w.findComponent(VaultKeyDialog).vm.$emit('saved')
+  await vi.waitFor(() => expect([$(tid('plugin-conn-key'))?.textContent, $(tid('plugin-note'))]).toEqual(['密钥：令牌 v_2 · 云鸢', null]))
+  await router.push('/?settings=plugins&plugin=ad_old') // 那台电脑上的云鸢太旧：详情和连接页都说要先更新
+  await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('去更新'))
+  expect($(tid('plugin-note'))!.textContent).toContain('这台电脑上的云鸢更新后才能用「旧电脑插件」。')
+  await router.push('/?settings=plugins&plugin=ad_old&open=signin')
+  await vi.waitFor(() => expect([$(tid('plugin-connect-status'))?.textContent, $(tid('plugin-connect-go'))?.textContent?.trim()]).toEqual(['这台电脑上的云鸢更新后才能用「旧电脑插件」。', '去更新']))
 
   // 自建服务还没登录时读不到能力：要做的是登录，不是重新读取。
   await router.push('/?settings=plugins&plugin=svc_new')

@@ -538,6 +538,16 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
     await scene('login')
     await says('login')
     await flat('连接页')
+    // 深色：同一页切主题，底色和正文跟着变、看得清，主按钮在且不截断。
+    const tones = () => page.$eval('[data-testid="plugin-connect-for"]', (el) => { const rgb = (c) => { const x = document.createElement('canvas').getContext('2d'); x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data] }; let e = el; while (e && rgb(getComputedStyle(e).backgroundColor)[3] < 255) e = e.parentElement; return [rgb(getComputedStyle(e ?? document.body).backgroundColor), rgb(getComputedStyle(el).color)] })
+    const light = await tones()
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' }); await settle(page)
+    const dark = await tones()
+    const [hi, lo] = dark.map(([r, g, b]) => [r, g, b].map((v) => v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)).sort((x, y) => y - x)
+    check(String(light[0]) !== String(dark[0]) && String(light[1]) !== String(dark[1]) && (hi + 0.05) / (lo + 0.05) >= 4.5, `${tag} 深色下底色或正文没跟着变、或看不清：${light.join(' / ')} → ${dark.join(' / ')}`)
+    check(await page.$eval(GO, (e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth), `${tag} 深色下主按钮看不见或被截断`)
+    await page.screenshot({ path: path.join(out, `connect-dark-${vp.width}-${lang}.png`) })
+    await page.evaluate(() => { delete document.documentElement.dataset.theme })
     const blocks = await rects(page, BLOCKS)
     for (const outcome of ['scope_short', 'canceled']) {
       await authorize(outcome === 'scope_short' ? 'short' : '')
