@@ -1082,6 +1082,10 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 			e, hello, advance := newUpdateWindowEnv(t, after...)
 			a := e.app
 			ctx := context.Background()
+			// An update round reads the clock when it starts and arms its timers when
+			// it ends. Advancing in between leaves a superseded callback queued ahead
+			// of the live one, and fire would run that instead.
+			waitUpgradeExecutorIdle(t, a, windowMachine)
 			advance(30 * time.Minute)
 			if reason == "expired" {
 				fire()
@@ -1119,6 +1123,7 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 			} else {
 				advance(14 * time.Minute)
 				a.noteDraftActivity("sShells", sessionDraft{Text: "draft", UpdatedAt: a.sessions.now()})
+				waitUpgradeExecutorIdle(t, a, windowMachine)
 				advance(time.Minute)
 				fire()
 				for until := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
@@ -1128,6 +1133,7 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 					mcpCheck.True(t, time.Now().Before(until), "window deadline did not release staged message")
 				}
 				mcpCheck.True(t, !a.hasOpenUpgradeShutdown(windowMachine), "composing conversation was interrupted at deadline")
+				waitUpgradeExecutorIdle(t, a, windowMachine)
 				advance(10 * time.Minute)
 				fire()
 				// C5: the message released at the deadline reaches the daemon exactly once,
