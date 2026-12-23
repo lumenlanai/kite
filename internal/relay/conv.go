@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/kit/ratelimit"
 	"github.com/lumenlanai/kite/wire"
@@ -55,29 +56,49 @@ func (a *App) broadcastConversation(session string, f wire.Frame) {
 	}
 	_ = f.Decode(&head)
 	storeOnly := head.Op == wire.ConvOpHide || head.Op == wire.ConvOpStored
+	send := func(c *wsConn) {
+		if c.legacyConv {
+			c.noteLegacyConv(session, head.Epoch, head.Rev)
+		}
+		out, ok := byActor[c.actor]
+		if !ok {
+			if !loaded { // 没人在看就不查库
+				ids, _ = a.convDeliveryIDs(a.backgroundParent(), session, f)
+				loaded = true
+			}
+			out = restoreDeliveryIDs(f, c.actor, ids)
+			byActor[c.actor] = out
+		}
+		c.enqueue(out)
+	}
 	var replaced []*wsConn // 旧读法连接收不了尾页，稍后合起来换成整窗
+	var whole []*wsConn    // 电脑端主动推的整窗：库里可读时旧读法连接同样要换
 	for _, c := range a.hub.snapshotWebs() {
-		if a.convSubscriberAllowed(c, session) {
-			if c.legacyConv {
-				if head.Tail {
-					replaced = append(replaced, c)
-					continue
-				}
-				if storeOnly {
-					continue
-				}
-				c.noteLegacyConv(session, head.Epoch, head.Rev)
+		if !a.convSubscriberAllowed(c, session) {
+			continue
+		}
+		switch {
+		case !c.legacyConv:
+			send(c)
+		case head.Tail:
+			replaced = append(replaced, c)
+		case f.Type == wire.TypeConvSnapshot:
+			whole = append(whole, c)
+		case !storeOnly:
+			send(c)
+		}
+	}
+	// 其他连接都转发完才查库；仍在本会话的处理顺序里，不改变旧读法连接收帧的先后。
+	if len(whole) != 0 {
+		switch readable, err := a.convReadableInStore(session); {
+		case err != nil: // 判断不了就不发：原样发下去可能冲掉已显示的历史
+			a.log.Warn("对话库流读取失败，整窗未发给旧读法连接", zap.String("session", session), zap.Error(err))
+		case readable:
+			replaced = append(replaced, whole...)
+		default:
+			for _, c := range whole {
+				send(c)
 			}
-			out, ok := byActor[c.actor]
-			if !ok {
-				if !loaded { // 没人在看就不查库
-					ids, _ = a.convDeliveryIDs(a.backgroundParent(), session, f)
-					loaded = true
-				}
-				out = restoreDeliveryIDs(f, c.actor, ids)
-				byActor[c.actor] = out
-			}
-			c.enqueue(out)
 		}
 	}
 	if len(replaced) != 0 {
