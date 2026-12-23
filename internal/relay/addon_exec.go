@@ -411,10 +411,25 @@ func addonToolDefinition(install addonInstall, manifest *addon.Manifest, name st
 	return definition, nil
 }
 
+// expireAddonKey records that the service no longer accepts a plugin
+// connection's key. A key still in the old column (compat: T-27) is kept, so the
+// vault page can list it and replace it.
+func (a *App) expireAddonKey(ctx context.Context, b mcpBinding) error {
+	if len(b.SecretCT) == 0 {
+		return a.markExpired(ctx, b)
+	}
+	if err := a.mcp.store.transitionBinding(ctx, a.mcp.store.db, b, []string{"authorized"}, "expired", b.SecretCT, b.ExpiresAt); err != nil {
+		return a.translateBindingConflict(ctx, b, err)
+	}
+	a.mcp.upstream.dropSession(b.ServiceID, b.Member)
+	a.notifyMCPChanged(ctx, []string{b.Member})
+	return mcpFailure("mcp_binding_expired", "")
+}
+
 // addonRemoteFailure names what a failed call to a plugin's remote server means.
 func (a *App) addonRemoteFailure(ctx context.Context, binding mcpBinding, sent bool, risk string, err error) error {
-	if binding.ItemID != "" && mcpUpstreamStatus(err, http.StatusUnauthorized) {
-		return a.markExpired(ctx, binding)
+	if binding.State == "authorized" && mcpUpstreamStatus(err, http.StatusUnauthorized) {
+		return a.expireAddonKey(ctx, binding)
 	}
 	if mcpUpstreamStatus(err, http.StatusForbidden) || mcpUpstreamStatus(err, http.StatusUnauthorized) {
 		return addonProblem{Code: "ops_permission_denied"}
@@ -562,11 +577,12 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 	}
 	safe, err := formatAddonResult(content, service.DisplayName, definition.Risk, en, cut, credential)
 	var problem addonProblem
-	if binding.ItemID != "" && errors.As(err, &problem) && problem.Code == "credential_rejected" {
-		if markErr := a.mcp.store.rejectHeld(ctx, binding); markErr != nil {
+	if binding.State == "authorized" && errors.As(err, &problem) && problem.Code == "credential_rejected" {
+		// The plugin's own answer is what the caller gets once it is recorded.
+		var recorded mcpError
+		if markErr := a.expireAddonKey(ctx, binding); !errors.As(markErr, &recorded) {
 			return nil, markErr
 		}
-		a.notifyMCPChanged(ctx, []string{binding.Member})
 	}
 	return safe, err
 }
