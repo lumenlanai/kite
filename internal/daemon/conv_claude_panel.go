@@ -50,6 +50,9 @@ func claudeMultiTitle(line string) bool {
 
 var claudeApprovalOptionRE = regexp.MustCompile(`^\s*(❯)?\s*(\d)\.\s+(\S.*)$`)
 
+// 「Tool use」确认框的选项可以没有编号（2.1.357 实拍：No 在前且默认选中）。第二组恒空，占编号的位置。
+var claudeToolOptionRE = regexp.MustCompile(`^ {0,1}(❯| ) ()(\S.*)$`)
+
 func claudePanel(screen []byte) claudePanelResult {
 	text := convCanonicalScreen(screen)
 	lines := strings.Split(text, "\n")
@@ -68,7 +71,12 @@ func claudePanel(screen []byte) claudePanelResult {
 	case strings.HasPrefix(hint, "Esc to cancel"):
 		p.kind = "approval"
 	default:
-		return p
+		// 工具确认框的页脚没有实拍到：停在选项行上、框的其余部分齐全时也认。
+		if convUniqueTitle(lines, convToolTitle) < 1 || convUniqueTitle(lines, "Do you want to proceed?") < 1 || !claudeToolOptionRE.MatchString(lines[footer]) && !claudeApprovalOptionRE.MatchString(lines[footer]) {
+			return p
+		}
+		p.kind = "approval"
+		footer++
 	}
 	if _, input := tuiInputBox("claude-code", []byte(text)); input {
 		return claudePanelResult{}
@@ -78,7 +86,7 @@ func claudePanel(screen []byte) claudePanelResult {
 	optionStart := -1
 	re := claudeQuestionOptionRE
 	style := wire.TermMenuStyleArrow
-	modern := false
+	modern, unnumbered := false, false
 	if p.kind == "question" {
 		titles := 0
 		multi := false
@@ -139,7 +147,7 @@ func claudePanel(screen []byte) claudePanelResult {
 			return p
 		}
 	} else {
-		start = convUniqueTitle(lines, "Bash command")
+		start = max(convUniqueTitle(lines, convCommandTitle), convUniqueTitle(lines, convToolTitle))
 		if start > 0 && isHorizontalRule(lines[start-1]) {
 			p.regionTop = start - 1
 		}
@@ -164,6 +172,15 @@ func claudePanel(screen []byte) claudePanelResult {
 		optionStart = question + 1
 		re = claudeApprovalOptionRE
 		style = wire.TermMenuStyleNumbered
+		if strings.TrimSpace(lines[start]) == convToolTitle {
+			first := optionStart
+			for first < footer && strings.TrimSpace(lines[first]) == "" {
+				first++
+			}
+			if first < footer && !re.MatchString(lines[first]) {
+				re, style, unnumbered = claudeToolOptionRE, wire.TermMenuStyleArrow, true
+			}
+		}
 	}
 	m := p.menu
 	m.style = style
@@ -206,7 +223,7 @@ func claudePanel(screen []byte) claudePanelResult {
 		}
 		match := rowRE.FindStringSubmatch(line)
 		if match != nil && submitAt < 0 || match != nil && separators == 1 {
-			if positiveQuestionCount(match[2]) != numbered+1 || len(m.options) >= 10 {
+			if !unnumbered && positiveQuestionCount(match[2]) != numbered+1 || len(m.options) >= 10 {
 				return p
 			}
 			numbered++

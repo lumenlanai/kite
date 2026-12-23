@@ -114,6 +114,8 @@ export type ChatEntry =
       kind: 'waiting'
       waitKind: 'approval' | 'choice' | 'question'
       prompt: string
+      /** 工具确认卡的工具名；detail 是它的参数。 */
+      tool?: string
       detail?: string
       options: { index: number; label: string; hint?: string }[]
       /** 多选题：勾选后一起提交。 */

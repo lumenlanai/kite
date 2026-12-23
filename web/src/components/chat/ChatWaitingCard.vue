@@ -35,7 +35,15 @@ const closedWord = computed(() => {
 // 确认命令的卡由 daemon 开出，问题文字不带（命令本身在卡里另起一块）；这里补一句用户话。
 // 工具授权面板（要从某个网址取文件）：题面换成一句用户话，网址与来源原样放在卡里，四个选项说人话。
 const field = computed(() => (props.entry.waitKind === 'approval' ? parseToolField(props.entry.prompt) : null))
-const question = computed(() => (field.value ? words.value.toolFieldDownload : props.entry.prompt || (props.entry.waitKind === 'approval' ? words.value.waitRun : '')))
+// 在等确认、但这一框没法在这里答（没有题面、命令、参数和选项）：只说在等你、是哪个工具，请到终端处理。
+const unanswerable = computed(() => props.entry.waitKind === 'approval' && !props.entry.prompt && !props.entry.detail && !props.entry.options.length)
+const toolName = computed(() => props.entry.tool?.replace(/^mcp__/, '').split('__').join(' · '))
+const question = computed(() => {
+  if (field.value) return words.value.toolFieldDownload
+  if (unanswerable.value) return toolName.value ? interpolate(words.value.waitConfirmTool, { tool: toolName.value }) : words.value.waitConfirm
+  if (toolName.value) return interpolate(words.value.waitTool, { tool: toolName.value })
+  return props.entry.prompt || (props.entry.waitKind === 'approval' ? words.value.waitRun : '')
+})
 const plainOptions = computed(() => props.entry.options)
 const optionText = (label: string) => {
   const key = field.value ? toolFieldOptionKey(label) : undefined
@@ -91,7 +99,7 @@ const local = computed<LocalDecisionHooks>(() => ({
             <button type="button" class="cwc-geek-btn" data-testid="chat-waiting-to-update" @click="emit('update')">{{ words.toUpdate }}</button>
           </template>
           <template v-else>
-            <p><ChatModeText :tpl="words.waitInGeek" /></p>
+            <p><ChatModeText :tpl="unanswerable ? words.waitConfirmInGeek : words.waitInGeek" /></p>
             <button type="button" class="cwc-geek-btn" data-testid="chat-waiting-to-geek" @click="emit('geek')"><ChatModeText :tpl="words.toGeek" /></button>
           </template>
         </div>

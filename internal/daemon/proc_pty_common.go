@@ -1691,6 +1691,12 @@ func (s *ptySession) emitMenu(m detectedMenu, ok bool) {
 		ev.Prompt = m.prompt
 		ev.HighlightIndex = m.highlightIndex
 		ev.Multi = m.multi
+		// 工具确认框：和对话卡同一份核对结果，让读菜单的智能体也看得到是哪个工具、什么参数。
+		if signal := s.convSignal.Load(); signal != nil && signal.tool != nil {
+			if verified, _, matched := detectTrustedConvMenu(s.convVendor, s.conversationScreen(), signal); matched {
+				ev.Prompt = signal.tool.Name + "\n" + verified.prompt
+			}
+		}
 		ev.Options = make([]wire.TermMenuOption, len(m.options))
 		for i, o := range m.options {
 			ev.Options[i] = wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked}

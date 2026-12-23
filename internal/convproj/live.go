@@ -222,7 +222,11 @@ func (p *Projection) ExpireWaitGrace(menuID string) string {
 	wid := p.id("wait:" + menuID)
 	if cur := p.st.get(wid); cur != nil && cur.State == wire.ConvWaitOpen {
 		it := *cur
-		if it.WaitKind == wire.ConvWaitApproval {
+		// 认不到动作的工具卡等不到结果：框消失就按已回答收。
+		if it.WaitKind == wire.ConvWaitApproval && it.Tool != "" && it.ActionID == "" {
+			state, it.State = wire.ConvWaitAnswered, wire.ConvWaitAnswered
+			p.st.put(it)
+		} else if it.WaitKind == wire.ConvWaitApproval {
 			state = wire.ConvWaitOpen
 		} else {
 			if it.ActionID != "" && p.actionRunningLocked(it.ActionID) {

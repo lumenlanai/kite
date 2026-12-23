@@ -1,15 +1,89 @@
 package daemon
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 	"unicode/utf8"
+)
+
+// convToolCall 是 PermissionRequest 钩子带来的工具名与入参（Bash、提问之外的工具）。入参只经本机 socket
+// 进内存，不落事件文件（stripTUIEventBody）。Params 每行一个 `键: JSON 值`，与确认框里参数那一块同一种写法。
+type convToolCall struct {
+	Name   string `json:"name"`
+	Params string `json:"params,omitempty"`
+}
+
+func newConvToolCall(name string, input json.RawMessage) *convToolCall {
+	if name == "" {
+		return nil
+	}
+	call := &convToolCall{Name: name}
+	d := json.NewDecoder(bytes.NewReader(input))
+	if t, err := d.Token(); len(input) > 64<<10 || err != nil || t != json.Delim('{') {
+		return call // 超长或不是对象：只知道工具名，不给按钮
+	}
+	var rows []string
+	for d.More() {
+		key, err := d.Token()
+		var value json.RawMessage
+		var compact bytes.Buffer
+		if err != nil || d.Decode(&value) != nil || json.Compact(&compact, value) != nil {
+			return call
+		}
+		rows = append(rows, fmt.Sprintf("%s: %s", key, compact.String()))
+	}
+	call.Params = strings.Join(rows, "\n")
+	return call
+}
+
+// titled：屏上「Tool use」框的工具标题说的是不是这个工具。标题里的词（去掉虚词与 Tool / MCP 字样）必须和
+// 工具名（服务名 + 工具名）里的词一一对得上，多一个少一个都算认不出——参数相同的两个工具靠它分开。
+func (c *convToolCall) titled(screen string) bool {
+	lines := strings.Split(screen, "\n")
+	at := convUniqueTitle(lines, convToolTitle)
+	if at < 1 || at+1 >= len(lines) || !isHorizontalRule(lines[at-1]) {
+		return false
+	}
+	words := func(s string) []string {
+		all := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+		all = slices.DeleteFunc(all, func(w string) bool {
+			return slices.Contains([]string{"mcp", "tool", "this", "a", "an", "the", "of", "for", "to"}, w)
+		})
+		slices.Sort(all)
+		return slices.Compact(all)
+	}
+	want := words(c.Name)
+	return len(want) > 0 && slices.Equal(words(lines[at+1]), want)
+}
+
+// shownIn：参数框里的各行是否逐字就是这次调用的全部参数。折行处允许吃掉空白，行内一字不差；
+// 被终端截断、少一项、多一项都不算。
+func (c *convToolCall) shownIn(rows []string) bool {
+	rest := c.Params
+	for _, row := range rows {
+		row = strings.TrimSpace(row)
+		rest = strings.TrimLeft(rest, " \n")
+		if !strings.HasPrefix(rest, row) {
+			return false
+		}
+		rest = rest[len(row):]
+	}
+	return c.Params != "" && strings.TrimSpace(rest) == ""
+}
+
+// convToolTitle / convCommandTitle 是两种已核实确认框的标题行。
+const (
+	convCommandTitle = "Bash command"
+	convToolTitle    = "Tool use"
 )
 
 // A permission hook commits to the complete native command before discarding
@@ -26,7 +100,8 @@ type convSignal struct {
 	AskTool    bool `json:"askTool,omitempty"`
 	generation uint64
 	eventID    string
-	ask        *convAsk // 钩子带来的题面，只在内存里
+	ask        *convAsk      // 钩子带来的题面，只在内存里
+	tool       *convToolCall // 钩子带来的工具与参数，只在内存里
 }
 
 func convCommandSignal(command string) *convSignal {
@@ -145,13 +220,23 @@ func detectTrustedConvMenu(vendor string, screen []byte, signal *convSignal) (de
 	}
 	if kind == "approval" {
 		rows, valid := convApprovalRows(vendor, convCanonicalScreen(screen))
-		command, matched := convVerifiedCommand(rows, signal)
-		if !valid || !matched {
+		if !valid {
 			return detectedMenu{}, "", false
 		}
-		// Display only the complete native-verified command, never a model-supplied
-		// Reason or a possibly cropped section of the screen.
-		m.prompt = command
+		if call := signal.tool; call != nil {
+			if !call.titled(convCanonicalScreen(screen)) || !call.shownIn(rows) {
+				return detectedMenu{}, "", false
+			}
+			m.prompt = convMaskBeforeClip(call.Params)
+		} else {
+			command, matched := convVerifiedCommand(rows, signal)
+			if !matched {
+				return detectedMenu{}, "", false
+			}
+			// Display only the complete native-verified command, never a model-supplied
+			// Reason or a possibly cropped section of the screen.
+			m.prompt = command
+		}
 	}
 	return m, kind, true
 }
@@ -178,7 +263,7 @@ func convUniqueTitle(lines []string, title string) int {
 func convApprovalRows(vendor, text string) ([]string, bool) {
 	lines := strings.Split(text, "\n")
 	if agentRows[vendor].carrier == carrierClaudeTx {
-		title := convUniqueTitle(lines, "Bash command")
+		title := max(convUniqueTitle(lines, convCommandTitle), convUniqueTitle(lines, convToolTitle))
 		if title < 1 || !isHorizontalRule(lines[title-1]) {
 			return nil, false
 		}
