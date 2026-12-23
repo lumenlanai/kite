@@ -550,6 +550,7 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
       await says(c)
       await flat(c)
       if (c !== 'renew-unknown') check(await page.isDisabled(GO), `${tag} ${c} 时主按钮还能点`)
+      if (c === 'app-own') check((await page.innerText('.pcn-steps > li:last-child')).trim() === (lang === 'zh' ? '把它给你的两项填回来：' : 'Enter the two values it gives you:') && (await page.locator('.pcn-steps > li').count()) === 4, `${tag} 登记步骤的最后一步不是「填回来」`)
     }
     // 装完直接去授权：点安装的那一下窗口就开了。
     await scene('install', '[data-testid="plugins-find-add-board"]')
@@ -598,19 +599,22 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
     await scene('key-vault', '[data-testid="plugin-conn-replace"]')
     await page.click('[data-testid="plugin-conn-replace"]')
     await page.waitForSelector('[data-testid="vault-key-dialog"]', { timeout: 10_000 })
-    check((await page.innerText('[data-testid="vault-key-dialog"]')).includes(lang === 'zh' ? 'GitHub 项目令牌 41' : 'GitHub project token 41'), `${tag} 打开的不是那一把的更换框`)
+    const box = await page.innerText('[data-testid="vault-key-dialog"]')
+    for (const x of lang === 'zh' ? ['更换「云帆访问令牌」', '用到它的 1 个插件'] : ['Replace “Sailboard access token”', 'The plugin that uses it']) check(box.includes(x), `${tag} 打开的不是那一把的更换框，没有「${x}」`)
+    check((await page.innerText('[data-testid="vault-row"][data-marked]')).includes(lang === 'zh' ? '看板助手' : 'Board helper'), `${tag} 从插件跳过来，「用在」里没有这个插件`)
     await page.keyboard.press('Escape')
     await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached' })
     check(await page.evaluate(() => { const r = document.querySelector('[data-testid="vault-row"][data-marked]')?.getBoundingClientRect(); const b = document.querySelector('[data-testid="vault-body"]').getBoundingClientRect(); return !!r && r.top >= b.top - 1 && r.bottom <= b.bottom + 1 }), `${tag} 关掉更换框后没停在标出的那一行`)
     // 被拒的旧密钥：主操作直接去更换，换完编号变了，标出的仍是同一行。
     await scene('key-rejected', '[data-testid="plugin-primary"]')
     check((await page.textContent('[data-testid="plugin-primary"]')) === (lang === 'zh' ? '更换密钥' : 'Replace key'), `${tag} 密钥被拒时主操作不是「更换密钥」`)
+    check((await page.innerText('[data-testid="plugin-note"]')).includes(lang === 'zh' ? '云帆不再接受这份密钥，更换后智能体才能继续用「看板助手」。' : 'Sailboard no longer accepts this key. Replace it so your agents can keep using “Board helper”.'), `${tag} 密钥被拒时提示条没说要更换`)
     await page.click('[data-testid="plugin-primary"]')
     await page.waitForSelector('[data-testid="vault-key-dialog"]', { timeout: 10_000 })
     await page.fill('[data-testid="vault-field-token"]', 'fresh-value')
     await page.click('[data-testid="vault-save"]')
     await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached', timeout: 8000 })
-    await page.waitForSelector('[data-testid="vault-row"][data-marked][data-kind="secret"]:has(b[title="Postmark"])', { timeout: 2000 })
+    await page.waitForSelector('[data-testid="vault-row"][data-marked][data-kind="secret"]:has-text("' + (lang === 'zh' ? '看板助手' : 'Board helper') + '")', { timeout: 2000 })
     await page.screenshot({ path: path.join(out, `connect-key-vault-${vp.width}-${lang}.png`) })
     for (const [c, sel] of [['service', '[data-testid="plugin-connect-who"][data-kind="service"]'], ['per-call', '[data-testid="plugin-connect-who"][data-kind="plugin_per_call"]'], ['keeper-app', '[data-keeper="app"]'], ['host-update', '[data-testid="plugin-note"]'], ['upgrade', '[data-testid="plugin-reconnect-after"]'], ['list', '[data-testid="plugins-group-need"]'], ['card', '[data-testid="ops-call-connect-body"]']]) {
       await scene(c, sel)

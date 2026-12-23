@@ -14,7 +14,7 @@ import { useWebCapsStore } from '../../stores/webCaps'
 import type { DecisionView, LocalText } from '../../wire/events'
 import type { PluginConnectApp, PluginConnectMethod, PluginConnection, PluginInstallPreview, PluginView } from '../../wire/plugins'
 import type { Scene } from '../main'
-import { syncHtmlLang } from '../../i18n'
+import { locale, syncHtmlLang } from '../../i18n'
 
 const L = (zh: string, en = zh): LocalText => ({ zh, en })
 const inDays = (n: number) => new Date(Date.now() + n * 86400_000).toISOString()
@@ -51,6 +51,10 @@ const board = (c: PluginConnection, methods = [login, token], more: Partial<Plug
 const none: PluginConnection = { status: 'not_connected' }
 const on: PluginConnection = { status: 'connected', methodId: 'login', account: 'lin-demo' }
 const keyOn: PluginConnection = { status: 'connected', methodId: 'token', account: 'lin-demo' }
+/** 看板助手正在用的那一份密钥：保险箱里的条目与插件上写的是同一份。 */
+const KEY = L('云帆访问令牌', 'Sailboard access token')
+const keyNamed = (id: string) => ({ id, get name() { return (locale.value === 'en' ? KEY.en : KEY.zh)! } })
+const boardUses = [{ installId: 'ad_board', name: NAME }]
 const app = (o: Partial<PluginConnectApp>) => ({ ...login, app: { ready: false, canManage: true, ...o } })
 const own = app({ redirectUri: 'https://kite.example.com/mcp/oauth/callback/3f9a1c205b7d8e64', consoleUrl: 'https://console.sailboard.example/apps/new', steps: [L('勾选「允许离线使用」。', 'Turn on offline access.')], installPage: L('选好它能访问的看板', 'Pick the boards it can reach') })
 const offered: PluginInstallPreview = {
@@ -83,11 +87,11 @@ const Frame = defineComponent({
 })
 const SIGN = '/?plugin=ad_board&open=signin'
 type Revoke = Parameters<typeof setMockRevoke>[0]
-const show = (list: PluginView[], o: { at?: string; offer?: boolean; vault?: Parameters<typeof setMockVault>[0]; app?: boolean; revoke?: Revoke; key?: Parameters<typeof setMockKey> } = {}) => ({
+const show = (list: PluginView[], o: { at?: string; offer?: boolean; vault?: Parameters<typeof setMockVault>[0]; mine?: Parameters<typeof setMockVault>[1]; app?: boolean; revoke?: Revoke; key?: Parameters<typeof setMockKey> } = {}) => ({
   props: { at: o.at ?? SIGN },
   seed: () => {
     setMockPlugins(list, o.offer ? [offered] : [])
-    setMockVault(o.vault ?? 'empty')
+    setMockVault(o.vault ?? 'empty', o.mine)
     setMockRevoke(o.revoke ?? 'done')
     setMockKey(...(o.key ?? []))
     Object.assign(useWebCapsStore(), { answered: true, mcpCredentialVault: !!o.app })
@@ -112,12 +116,12 @@ const scene: Scene = {
     account: show([board({ ...on, installPage: { label: L('还要选好它能访问的看板，没选时它看不到任何看板。', 'Pick the boards it can reach. Until you do, it can’t see any.'), url: 'https://sailboard.example/install' } })], { at: DETAIL }),
     'account-kept': show([board(on)], { at: DETAIL, revoke: 'kept' }),
     'account-left': show([board(on)], { at: DETAIL, revoke: 'failed' }),
-    'key-vault': show([board({ ...keyOn, vaultItem: { id: 'v_m40', name: 'GitHub 项目令牌 41' } })], { at: DETAIL, vault: 'many' }),
-    'key-gone': show([board({ ...keyOn, vaultItem: { id: 'v_gone', name: 'GitHub 项目令牌 99' } })], { at: DETAIL, vault: 'many' }),
+    'key-vault': show([board({ ...keyOn, vaultItem: keyNamed('v_board') })], { at: DETAIL, vault: 'many', mine: { id: 'v_board', name: KEY, kind: 'secret', site: SITE, status: 'ok', uses: boardUses } }),
+    'key-gone': show([board({ ...keyOn, vaultItem: keyNamed('v_gone') })], { at: DETAIL, vault: 'many' }),
     'key-app': show([board(keyOn)], { at: DETAIL, app: true, key: [{ credentialId: 'c_board', name: '云帆团队共用的长名字访问令牌', needsAllow: false }, 3000] }),
     'key-app-down': show([board(keyOn)], { at: DETAIL, app: true }),
     // 以前连好的旧密钥被对方拒绝：连接里没有条目编号，也没有失效原因，按插件去找。
-    'key-rejected': show([plugin('ad_postmark', L('发信助手', 'Mail helper'), SITE, [token], { ...keyOn, status: 'expired' })], { at: '/?plugin=ad_postmark', vault: 'normal' }),
+    'key-rejected': show([board({ ...keyOn, status: 'expired' })], { at: DETAIL, vault: 'normal', mine: { id: 'ps_board', name: NAME, kind: 'plugin_secret', site: SITE, status: 'rejected', uses: boardUses } }),
     upgrade: show([board(on, [login], { availableVersion: '1.1.0', availableDiff: { added: [], removed: [], changed: [], credentialsChanged: true, hostsChanged: [], serversChanged: false, widens: true, connectChanged: true } })], { at: '/?plugin=ad_board&open=upgrade' }),
     list: show([
       board(none), plugin('ad_expired', L('文件助手', 'File helper'), L('云帆', 'Sailboard'), [login], { ...on, status: 'expired' }),

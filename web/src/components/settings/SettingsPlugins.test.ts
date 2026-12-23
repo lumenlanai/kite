@@ -500,6 +500,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到并打开更换框�
   ui.openAt('plugins')
   w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
   await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('更换密钥'))
+  expect($(tid('plugin-note'))!.textContent).toContain('云帆不再接受这份密钥，更换后智能体才能继续用「看板助手」。')
   await click(tid('plugin-primary'))
   await vi.waitFor(() => expect($(tid('vault-key-dialog'))?.textContent).toContain('令牌 v_2'))
   expect($('[data-marked]')!.textContent).toContain('令牌 v_2')

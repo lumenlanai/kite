@@ -78,7 +78,7 @@ export function connectTodo(p: PluginView): { need: string; short: string; act: 
   if (needsConnect(p)) {
     const gone = p.connection.status === 'expired'
     return {
-      need: siteText(gone ? 'plugins.need.connExpired' : 'plugins.need.connect', p), short: siteText(gone ? 'plugins.short.connExpired' : 'plugins.short.connect', p),
+      need: siteText(fix ? 'plugins.need.keyExpired' : gone ? 'plugins.need.connExpired' : 'plugins.need.connect', p), short: siteText(gone ? 'plugins.short.connExpired' : 'plugins.short.connect', p),
       ...(fix ?? { act: 'signin', label: pt(gone ? 'plugins.act.reconnect' : 'plugins.act.connect') }),
     }
   }

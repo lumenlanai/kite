@@ -38,11 +38,14 @@ const seed = (): Row[] => [
 
 let rows = seed()
 let mode: 'normal' | 'empty' | 'many' | 'error' = 'normal'
+/** 预览场景里那个插件正在用的一份：排在同类的最后，份数多时不在第一页。 */
+type Mine = Pick<Row, 'id' | 'name' | 'kind' | 'site' | 'status' | 'uses'>
 /** 预览场景切换：空、很多份、读不到。 */
-export function setMockVault(next: typeof mode): void {
+export function setMockVault(next: typeof mode, mine?: Mine): void {
   mode = next
   rows = next === 'empty' ? [] : seed()
   if (next === 'many') rows.push(...Array.from({ length: 48 }, (_, i) => secret(`v_m${i}`, L(`GitHub 项目令牌 ${i + 1}`, `GitHub project token ${i + 1}`), types[0]!, [], { expiresAt: i % 3 ? inDays(40 + i) : undefined })))
+  if (mine) rows.push({ ...mine, type: types[0]!.type, fields: token, actions: both, checked: true, generation: 1 })
 }
 const view = ({ uses, typeKey: _, ...r }: Row): VaultItem => ({ ...r, name: now(r.name), usedBy: uses.map((u): VaultUse => ({ ...u, name: now(u.name) })) })
 const find = (id: string) => { const r = rows.find((x) => x.id === id); if (!r) throw new VaultError('vault_item_not_found', 404); return r }
