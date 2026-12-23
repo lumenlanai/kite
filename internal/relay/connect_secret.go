@@ -309,7 +309,9 @@ func (a *App) writeConnection(ctx context.Context, target connectTarget, write v
 				return nil
 			}
 			replaceable := current.Stored == "authorized" || current.Stored == "expired"
-			if *in.replace && !replaceable || !*in.replace && found && current.Stored != "pending" {
+			// A row whose item was deleted has no state: nothing is connected.
+			connected := found && current.Stored != "pending" && current.State != ""
+			if *in.replace && !replaceable || !*in.replace && connected {
 				return mcpFailure("mcp_binding_required", "")
 			}
 		}

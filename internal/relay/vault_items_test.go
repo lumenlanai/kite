@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -34,6 +35,7 @@ func vaultPluginExtra(host string) string {
 type vaultUpstream struct {
 	mu      sync.Mutex
 	calls   []string // "host value"
+	reached []string // the host of every request
 	refused string   // answered with 401
 	hold    chan struct{}
 	held    chan struct{}
@@ -45,6 +47,9 @@ func (u *vaultUpstream) RoundTrip(request *http.Request) (*http.Response, error)
 		return nil, err
 	}
 	value := request.Header.Get("X-Api-Key")
+	u.mu.Lock()
+	u.reached = append(u.reached, request.URL.Hostname())
+	u.mu.Unlock()
 	var result any
 	switch in.Method {
 	case "initialize":
@@ -78,6 +83,17 @@ func (u *vaultUpstream) seen() []string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return append([]string(nil), u.calls...)
+}
+
+func (u *vaultUpstream) requestsTo(host string) (count int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, reached := range u.reached {
+		if reached == host {
+			count++
+		}
+	}
+	return count
 }
 
 // J14: one stored secret serves several plugins, and only its owner.
@@ -278,6 +294,70 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 		call(plugin, "read")
 	}
 	mcpCheck.Len(t, upstream.seen(), before)
+
+	// An upgrade that sends the key somewhere new: the vault page cannot replace
+	// an old-column key there, and leaves everything as it was.
+	_, err = app.addons.db.ExecContext(t.Context(), "UPDATE mcp_bindings SET secret_ct=?,method_id=NULL,recipient_json=NULL,updated_at_ms=updated_at_ms+1 WHERE service_id=? AND member='user-alice'",
+		legacy, plugins[1].ServiceID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "vaulttwo.example "+vaultMarkLegacy, sent(plugins[1])) // records who was agreed to
+	serveAddonFixture(t, app, "1.1.0", vaultPluginExtra("moved.example"), nil, addonFixtureOptions{
+		name: "vaulttwo", prefix: "vaulttwo", protocol: "1.2",
+		tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","confirmWrite":true,"label":{"en":"Write"}}}`,
+		servers: `{"mosaic":{"type":"streamable-http","url":"https://moved.example/mcp"}}`,
+	})
+	app.mcp.upstream.outbound.client.Transport = upstream
+	_, err = app.upgradeAddon(t.Context(), "user-alice", plugins[1].InstallID, "1.1.0", "", true)
+	mcpCheck.NoError(t, err)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // poll-ok: the installed version
+		install, err := app.addons.getInstall(t.Context(), plugins[1].InstallID)
+		mcpCheck.NoError(t, err)
+		if install.Version == "1.1.0" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("upgrade did not finish: %s %s", install.State, install.Code.String)
+		}
+	}
+	stored := func() (secret []byte, recipient string) {
+		t.Helper()
+		mcpCheck.NoError(t, app.addons.db.QueryRowContext(t.Context(), "SELECT secret_ct,recipient_json FROM mcp_bindings WHERE service_id=? AND member='user-alice'",
+			plugins[1].ServiceID).Scan(&secret, &recipient))
+		return secret, recipient
+	}
+	secretBefore, recipientBefore := stored()
+	moved := upstream.requestsTo("moved.example")
+	old = item("ps_" + plugins[1].ServiceID)
+	mcpCheck.Contains(t, request("alice", http.MethodPut, "/v1/vault/items/"+old.ID+"/value",
+		gin.H{"fields": gin.H{"token": vaultMarkTwo}, "generation": old.Generation}, http.StatusConflict), "mcp_binding_expired")
+	mcpCheck.Equal(t, moved, upstream.requestsTo("moved.example"))
+	secretAfter, recipientAfter := stored()
+	mcpCheck.Equal(t, secretBefore, secretAfter)
+	mcpCheck.Equal(t, recipientBefore, recipientAfter)
+
+	// Deleting a secret leaves the plugin unconnected, so adding the connection
+	// again from the operations page works.
+	serveSignedAddonFixture(t, app, "official", "1.0.0", vaultPluginExtra("vaultops.example"), addonFixtureOptions{
+		name: "vaultops", prefix: "vaultops", protocol: "1.2", category: "ops",
+		tools:   `{"read":{"risk":"read","label":{"en":"Read"}}}`,
+		servers: `{"mosaic":{"type":"streamable-http","url":"https://vaultops.example/mcp"}}`,
+	})
+	app.mcp.upstream.outbound.client.Transport = upstream
+	add := func(key string) (added struct{ ServiceID string }) {
+		t.Helper()
+		body := opsConnectionInput{CatalogID: "vaultops", Scope: "user", IdempotencyKey: key, Fields: map[string]string{"token": vaultMarkOne}}
+		mcpCheck.NoError(t, json.Unmarshal([]byte(request("alice", http.MethodPost, "/v1/ops/connections", body, http.StatusOK)), &added))
+		return added
+	}
+	first := add("vault-ops-first")
+	service, err := app.mcp.store.getService(t.Context(), first.ServiceID)
+	mcpCheck.NoError(t, err)
+	awaitAddonActive(t, app, service.AddonInstallID)
+	ops := wire.PluginView{InstallID: service.AddonInstallID, ServiceID: service.ID}
+	request("alice", http.MethodDelete, "/v1/vault/items/"+connection(ops).VaultItem.ID+"?uses=1", nil, http.StatusNoContent)
+	mcpCheck.Equal(t, "not_connected", connection(ops).Status)
+	mcpCheck.Equal(t, first, add("vault-ops-again"))
+	mcpCheck.Equal(t, "connected", connection(ops).Status)
 
 	tool := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.ListOpsCredentials, gin.H{"plugin": "vaultone"})
 	replies = append(replies, string(tool.Data), tool.Message)

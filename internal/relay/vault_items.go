@@ -435,6 +435,11 @@ func (a *App) replacePluginSecret(ctx context.Context, actor, id string, in vaul
 	if h.binding.UpdatedAt != in.Generation {
 		return item, mcpFailure("conflict", "generation")
 	}
+	// A new value only goes where the member already agreed to send one. This
+	// page shows no recipients, so agreeing again happens on the plugin's page.
+	if !h.consentedHere() {
+		return item, mcpFailure("mcp_binding_expired", "")
+	}
 	err = a.connectSecret(ctx, actor, h.target.service, connectInput{MethodID: h.target.method.ID, Fields: in.Fields, ExpiresOn: in.ExpiresOn, autoName: true})
 	if err != nil {
 		return item, err
