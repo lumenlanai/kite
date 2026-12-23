@@ -31,6 +31,8 @@ const shown = ref(5)
 .vp label.no { cursor: not-allowed; }
 .vp label.no b { color: var(--ink-2); }
 .vp input { flex: none; margin: 0; accent-color: var(--azure); }
+/* 单选圆点由浏览器画：深色主题下跟着变暗，否则没选中的也是一块白。 */
+:root[data-theme='dark'] .vp input { color-scheme: dark; }
 .vp .n { flex: 1 1 auto; min-width: 0; }
 .vp b { display: block; font-size: 13px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vp small { display: block; font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

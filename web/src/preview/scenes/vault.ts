@@ -3,10 +3,14 @@
 import { defineComponent, h, ref, type PropType } from 'vue'
 import SettingsVault from '../../components/settings/SettingsVault.vue'
 import VaultConnect from '../../components/vault/VaultConnect.vue'
+import PluginSignIn from '../../components/plugins/PluginSignIn.vue'
+import AddConnectionDialog from '../../components/ops/AddConnectionDialog.vue'
 import ToastHost from '../../components/ToastHost.vue'
 import { setMockVault } from '../../api/vaultMock'
+import { syncHtmlLang } from '../../i18n'
 import { useWebCapsStore } from '../../stores/webCaps'
 import type { Scene } from '../main'
+import type { OpsCatalogEntry } from '../../wire/events'
 import type { PluginConnectMethod, PluginConnection, PluginView } from '../../wire/plugins'
 
 const token: PluginConnectMethod = {
@@ -18,6 +22,18 @@ const plugin = (connection: PluginConnection): PluginView => ({
   scope: 'user', state: 'active', runOn: { kind: 'cloud' }, credentialState: 'needs_binding', permissions: { tools: [], hosts: [], runOptions: [], connectSite: { zh: 'GitHub', en: 'GitHub' }, connect: [token] }, cards: [], editable: false, connection,
 }) as PluginView
 
+const pair = {
+  id: 'cloud_a', name: { zh: '阿里云', en: 'Alibaba Cloud' }, blurb: { zh: '', en: '' }, help: { zh: '在对方控制台新建一个只给这里用的子账号。', en: 'Create a sub-account in the console just for this.' }, source: 'kite', tools: [], capabilities: [],
+  fields: [{ key: 'access_key_id', label: { zh: 'AccessKey ID', en: 'AccessKey ID' }, secret: false }, { key: 'access_key_secret', label: { zh: 'AccessKey Secret', en: 'AccessKey Secret' }, secret: true }],
+} as unknown as OpsCatalogEntry
+/** 录入区块在产品里的另外两处：插件的登录页、运维的「添加连接」。 */
+const Used = defineComponent({
+  props: { at: { type: String as PropType<'signin' | 'ops'>, required: true } },
+  setup: (props) => () => props.at === 'ops'
+    ? h('div', [h(AddConnectionDialog, { catalog: [pair], preset: pair.id }), h(ToastHost)])
+    : h('div', { style: 'width:min(760px,calc(100vw - 48px));container-type:inline-size;background:var(--paper)' }, [h(PluginSignIn, { plugin: plugin({ status: 'not_connected' }) }), h(ToastHost)]),
+})
+const Pick = defineComponent({ props: { at: { type: String as PropType<'signin' | 'ops'>, default: undefined } }, setup: (props, { attrs }) => { syncHtmlLang(); return () => (props.at ? h(Used, { at: props.at }) : h(Frame, attrs)) } })
 const Frame = defineComponent({
   props: { page: Boolean, method: { type: Object as PropType<PluginConnectMethod>, default: undefined }, connection: { type: Object as PropType<PluginConnection>, default: () => ({ status: 'not_connected' }) } },
   setup(props) {
@@ -32,12 +48,15 @@ const Frame = defineComponent({
 })
 const seed = (mode: Parameters<typeof setMockVault>[0], app = false) => () => { setMockVault(mode); useWebCapsStore().mcpCredentialVault = app }
 const scene: Scene = {
-  component: Frame,
+  component: Pick,
   cases: {
     list: { props: { page: true }, seed: seed('normal') },
     many: { props: { page: true }, seed: seed('many') },
     empty: { props: { page: true }, seed: seed('empty') },
     error: { props: { page: true }, seed: seed('error') },
+    signin: { props: { at: 'signin' }, seed: seed('many') },
+    'signin-new': { props: { at: 'signin' }, seed: seed('empty') },
+    ops: { props: { at: 'ops' }, seed: seed('normal') },
     connect: { props: {}, seed: seed('many') },
     'connect-new': { props: {}, seed: seed('empty') },
     'connect-unchecked': { props: { method: { ...token, checked: false } }, seed: seed('empty') },
