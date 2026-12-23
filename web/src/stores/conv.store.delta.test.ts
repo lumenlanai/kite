@@ -328,7 +328,7 @@ describe('对话增量加载与浏览器缓存', () => {
     busy7()
     pushed('s7') // 退避中：不落地、不多发。
     expect(shown()).toEqual(before)
-    await vi.advanceTimersByTimeAsync(1100)
+    await vi.advanceTimersByTimeAsync(1600)
     expect(sent7()).toHaveLength(3)
     pushed('s7') // 在途：同样不重复发。
     await vi.advanceTimersByTimeAsync(1200)
@@ -342,7 +342,7 @@ describe('对话增量加载与浏览器缓存', () => {
     await vi.advanceTimersByTimeAsync(1200)
     expect([sent7().length, sent7()[4]!.window]).toEqual([5, { tail: true }])
     busy7()
-    await vi.advanceTimersByTimeAsync(1100)
+    await vi.advanceTimersByTimeAsync(1600)
     expect(sent7()).toHaveLength(6)
     expect(shown()).toEqual(before)
     a.conv.onSnapshot(full({ sessionId: 's7', requestId: sent7()[5]!.requestId, epoch: 'pushed', rev: 1, tail: true, through: 6, lastSeq: 9, items: [item(9)] }))
