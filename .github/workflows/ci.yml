@@ -438,6 +438,14 @@ jobs:
             wait_port 5762 "$RUNNER_TEMP/vite-downstream.log"
             export DOWNSTREAM_BASE_URL=http://127.0.0.1:5762
           fi
+          if [[ " $GATES " == *" timezone-next-run "* ]]; then
+            # 连真实服务端的用例跑生产构建：开发服务默认用示例数据，也走不通真实登录。
+            pnpm exec vite build --outDir "$RUNNER_TEMP/web-dist" > "$RUNNER_TEMP/web-build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/web-build.log"; exit 1; }
+            pnpm exec vite preview --outDir "$RUNNER_TEMP/web-dist" --host 127.0.0.1 --port 5763 --strictPort > "$RUNNER_TEMP/vite-preview.log" 2>&1 &
+            pids="$pids $!"
+            wait_port 5763 "$RUNNER_TEMP/vite-preview.log"
+            export LIVE_BASE_URL=http://127.0.0.1:5763
+          fi
           export BASE_URL=http://127.0.0.1:5761
           rc=0
           for gate in $GATES; do

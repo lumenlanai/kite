@@ -1,5 +1,5 @@
 // 改账号时区后，定时自动按新时区的当地时刻运行（真浏览器 + 真服务端，不用示例数据）。
-// 服务端时区固定为 UTC、浏览器在洛杉矶。环境变量：RELAY_BIN、BASE_URL（/api 代理到 8789）、PLAYWRIGHT_CORE_MODULE、GATE_OUT。
+// 服务端时区固定为 UTC、浏览器在洛杉矶。环境变量：RELAY_BIN、LIVE_BASE_URL（生产构建的预览，接口代理到 8789）、PLAYWRIGHT_CORE_MODULE、GATE_OUT。
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
@@ -40,7 +40,7 @@ try {
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', timezoneId: LA })
   await page.addInitScript((wsBase) => { window.__KITE_RUNTIME__ = { wsBase } }, `ws://${RELAY}/v1/web/connect`)
   for (const first of [page.getByTestId('uimode-pick-easy'), page.locator('.tut-skip')]) await page.addLocatorHandler(first, () => first.click())
-  await page.goto(new URL('/automations?mock=0', process.env.BASE_URL).href)
+  await page.goto(new URL('/automations', process.env.LIVE_BASE_URL).href)
   await page.getByTestId('solo-login-password').fill(password)
   await page.getByTestId('solo-login-submit').click()
   await page.getByTestId('bots-new').click()
