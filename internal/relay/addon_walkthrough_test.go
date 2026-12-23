@@ -261,6 +261,21 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		mcpCheck.Equal(t, 1, notices("s-connect-done"))
 		ready, _ := connect("s-connect-done")
 		mcpCheck.Equal(t, "", ready)
+
+		// Connected: the plugin's own tool answers, and a missing permission says what to do.
+		use := func() string {
+			response := mcpTestCall(t, capp, cdaemon, "s-connect-done", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "signin_read"})
+			seen.WriteString(string(response.Data) + response.Message)
+			return string(response.Data) + response.Message
+		}
+		mcpCheck.Contains(t, use(), "fixture result")
+		provider.with(func() {
+			provider.serve = func(string, string) (*http.Response, error) {
+				return signInReply(http.StatusOK, gin.H{"jsonrpc": "2.0", "id": 1,
+					"result": gin.H{"isError": true, "content": []gin.H{}, "structuredContent": gin.H{"code": "ops_permission_denied"}}})
+			}
+		})
+		mcpCheck.Contains(t, use(), agenttext.T(capp.agentLocaleOf("s-connect-done"), "connect.permission.account", agenttext.P{"site": "Sign-in"}))
 		for _, secret := range []string{"app-client-secret", "auth.example/authorize", "authorizeUrl", "flowId", "fixture-code", "signin-access-", "signin-refresh-"} {
 			mcpCheck.NotContains(t, seen.String(), secret)
 		}

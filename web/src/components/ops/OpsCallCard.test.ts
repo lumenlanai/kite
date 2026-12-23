@@ -56,8 +56,9 @@ it('请你连接插件账号的卡：说清是哪家的账号，「去连接」�
   expect(push).toHaveBeenCalledExactlyOnceWith({ path: '/', query: { settings: 'plugins', plugin: 'ad_board', open: 'connect' } })
   // 智能体点名了一把已存的密钥：带过去预选。
   decision.opsCall!.credential = { id: 'vi_1', name: '看板密钥', fit: 'matched' }
+  decision.opsCall!.connectMethod = 'token'
   await mount(OpsCallCard, { props: { decision } }).find('[data-testid="ops-call-connect"]').trigger('click')
-  expect(push).toHaveBeenLastCalledWith({ path: '/', query: { settings: 'plugins', plugin: 'ad_board', open: 'connect', cred: 'vi_1' } })
+  expect(push).toHaveBeenLastCalledWith({ path: '/', query: { settings: 'plugins', plugin: 'ad_board', open: 'connect', cred: 'vi_1', method: 'token' } })
 })
 
 describe('运维确认卡同意只点一次', () => {

@@ -111,11 +111,38 @@ func TestOpsCredentialListToolPagesWithoutValues(t *testing.T) {
 }
 
 func TestOpsCredentialToolsReportWhyTheyAreUnavailable(t *testing.T) {
-	// 没装对端：个人版等一律「不支持」，连接工具带 credentialId 也一样。
-	app, _, daemon := setupMCP(t)
+	// 没装对端：列本人保险箱，安装时点名存着的一把，确认后官方插件直接连上。
+	app, router, daemon := setupMCP(t)
 	serveOfficialCredentialFixture(t, app)
-	mcpCheck.Equal(t, "ops_credentials_unsupported", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"plugin": "mosaic"}).ErrorCode)
-	mcpCheck.Equal(t, "ops_credentials_unsupported", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_install_plugin", gin.H{"name": "mosaic", "reason": "Deploy the site", "credentialId": "c_prod"}).ErrorCode)
+	t.Cleanup(func() {
+		_, err := app.addons.db.Exec("DELETE FROM vault_items WHERE scope_id='user-alice'")
+		mcpCheck.NoError(t, err)
+	})
+	client := relaytestHTTP(router, "alice")
+	var saved wire.VaultItem
+	stored := client.Request(http.MethodPost, "/v1/vault/items", gin.H{"typeKey": "mosaic/token", "name": "Deploy key", "fields": gin.H{"token": "vault-fixture-value"}})
+	mcpCheck.NoError(t, json.Unmarshal(stored.Body.Bytes(), &saved))
+	listed := mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"plugin": "mosaic"})
+	mcpCheck.Contains(t, string(listed.Data), `"credentialId":"`+saved.ID+`"`)
+	mcpCheck.Contains(t, string(listed.Data), `"selectable":true`)
+	mcpCheck.NotContains(t, string(listed.Data), "vault-fixture-value")
+	install := gin.H{"name": "mosaic", "reason": "Deploy the site", "credentialId": "c_prod"}
+	mcpCheck.Equal(t, "vault_item_not_found", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_install_plugin", install).ErrorCode)
+	install["credentialId"], install["connectMethod"] = saved.ID, "default"
+	var pending wire.PluginInstallResult
+	mcpCheck.NoError(t, json.Unmarshal(mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_install_plugin", install).Data, &pending))
+	if pending.Preview == nil {
+		t.Fatal("install opened no approval card")
+	}
+	var receipt struct{ Result wire.PluginInstallResult }
+	approved := client.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
+	mcpCheck.NoError(t, json.Unmarshal(approved.Body.Bytes(), &receipt))
+	if receipt.Result.Plugin == nil || receipt.Result.Plugin.Connection == nil {
+		t.Fatal("confirmation did not install the plugin", approved.Body.String())
+	}
+	mcpCheck.Equal(t, "", receipt.Result.ConnectCard)
+	mcpCheck.Equal(t, "connected", receipt.Result.Plugin.Connection.Status)
+	awaitAddonActive(t, app, receipt.Result.Plugin.InstallID)
 
 	// 对端的错误换成对外的码：没连上、不支持各一个，其余一律「保管应用暂时不可用」。
 	for _, tc := range []struct {
