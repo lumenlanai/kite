@@ -61,6 +61,11 @@ async function refresh(renamed?: { from: string; to: string }) {
     if (keyDialog.value?.item) { const now = p.items.find((x) => x.id === keyDialog.value?.item?.id); if (now) keyDialog.value = { item: now } }
   } catch { /* 现在显示的先留着 */ }
 }
+/** 接上下一页；翻页期间挪了位置的不重复列。 */
+function joined(p: VaultPage, n: VaultPage): VaultPage {
+  const have = new Set(p.items.map((x) => x.id))
+  return { ...n, items: [...p.items, ...n.items.filter((x) => !have.has(x.id))] }
+}
 async function more() {
   const p = page.value
   if (!p?.next || loadingMore.value) return
@@ -68,8 +73,7 @@ async function more() {
   const mine = seq
   try {
     const n = await vaultApi.list(p.next)
-    const have = new Set(p.items.map((x) => x.id))
-    if (mine === seq) page.value = { ...n, items: [...p.items, ...n.items.filter((x) => !have.has(x.id))] }
+    if (mine === seq) page.value = joined(p, n)
   } catch { /* 再滚一次会重取 */ } finally { loadingMore.value = false }
 }
 function onScroll(e: Event) {
@@ -89,11 +93,11 @@ async function locate() {
   for (const k of VAULT_DEEP_KEYS) delete query[k]
   void router.replace({ path: route.path, query, hash: route.hash })
   const has = (x: VaultItem) => (id ? x.id === id : (x.kind === 'secret' || x.kind === 'plugin_secret') && x.usedBy.some((u) => u.installId === plugin))
-  let p = page.value
-  if (!p) return // 列表没读到：页面自己会说
+  if (!page.value) return // 列表没读到：页面自己会说
+  let p: VaultPage = page.value
   const mine = seq
   try {
-    while (!p.items.some(has) && p.next) { const n: VaultPage = await vaultApi.list(p.next); const have = new Set(p.items.map((x) => x.id)); p = { ...n, items: [...p.items, ...n.items.filter((x) => !have.has(x.id))] } }
+    while (!p.items.some(has) && p.next) p = joined(p, await vaultApi.list(p.next))
   } catch { if (!gone) toastError(t('vault.failed')); return }
   if (gone || mine !== seq) return
   page.value = p

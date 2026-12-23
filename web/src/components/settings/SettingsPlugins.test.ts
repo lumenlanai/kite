@@ -486,7 +486,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到并打开更换框�
     const p = url.replace(/^\/api/, '')
     if (p === '/vault/items') return reply(200, { items: [item('v_1', [])], total: 2, needCount: 0, types: [], next: 'n2' })
     if (p === '/vault/items?cursor=n2') return reply(200, { items: [item('v_2', [{ installId: used, name: '看板助手' }])], total: 2, needCount: 0, types: [] })
-    if (p === '/plugins/ad_key/connection/credential') { reqs.push({ method: 'GET', path: p, body: {} }); return reply(200, { credentialId: 'c_9', name: '团队令牌', needsAllow: allow }) }
+    if (p === '/plugins/ad_key/connection/credential') { return reply(200, { credentialId: 'c_9', name: '团队令牌', needsAllow: allow }) }
     return fake(url, init)
   }))
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
