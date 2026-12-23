@@ -32,7 +32,7 @@ const held: Record<string, (() => void)[]> = {}
 let holdPath = ''
 
 const reply = (status: number, data: unknown = {}, type = 'application/json') => ({
-  ok: status < 400, status, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? type : null) }, json: async () => data, blob: async () => new Blob(['<svg/>']),
+  ok: status < 400, status, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? type : null) }, json: async () => data, text: async () => JSON.stringify(data), blob: async () => new Blob(['<svg/>']),
 }) as unknown as Response
 
 const catalogPage = (cat: string, cursor: string, q: string): Json => {
@@ -146,6 +146,7 @@ beforeEach(() => {
   URL.revokeObjectURL = vi.fn()
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia
   Element.prototype.scrollIntoView = () => {}
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.setAttribute('open', '') } // jsdom 没有
 })
 afterEach(() => {
   config.mock = mockWas
