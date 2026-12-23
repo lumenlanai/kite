@@ -3619,7 +3619,7 @@ export type KeySupportAccountReason = 'keytail_not_configured' | 'keytail_unreac
 
 export type KeySupportInjectState = 'ready' | 'unavailable'
 
-export type KeySupportMachineReason = 'daemon_update_required' | 'offline' | 'guard_unavailable' | 'clock_unavailable'
+export type KeySupportMachineReason = 'daemon_update_required' | 'offline' | 'guard_unavailable' | 'clock_unavailable' | 'key_platform_unsupported'
 
 export interface AgentKeyRelease {
   keyVersion?: AgentKeyVersion
@@ -3720,7 +3720,7 @@ export type MachineKeyCode =
   | 'machine_offline' | 'daemon_update_required' | 'injection_update_required' | 'private_tier' | 'machine_unavailable'
   | 'key_retrying' | 'machine_login_required' | 'key_unusable' | 'models_loading' | 'saved_key_provided'
   | 'local_config' | 'key_missing' | 'models_unavailable' | 'key_sync_pending'
-  | 'local_unverified' | 'local_key_missing' | 'saved_key_unavailable' | 'none_needed'
+  | 'local_unverified' | 'local_key_missing' | 'saved_key_unavailable' | 'none_needed' | 'key_platform_unsupported'
 export type MachineKeyActionName = 'update' | 'manage_keytail' | 'retry' | 'setup' | 'replace' | 'stop' | 'refresh_models' | 'login'
 export interface MachineKeyResult {
   uiRow: 1 | 2 | 3 | 4 | 5 | 6 | 13 | 7 | 8 | 9 | 10 | 11 | 12

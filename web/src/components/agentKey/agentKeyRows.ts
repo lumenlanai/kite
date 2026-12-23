@@ -81,6 +81,9 @@ export function projectKey(agentKey: AgentKeySupport | null | undefined, machine
   // 电脑离线：什么都不能做。
   if (machine === 'M0') return { cell: cell(''), account: accountState, machine, text: 'offline', tone: 'info', actions: [], canStart: false }
 
+  // 这类电脑用不了保存的密钥：更新没有用，不给「更新」。没存密钥（A0）的照旧走本机设置。
+  if (m?.code === 'key_platform_unsupported' && accountState !== 'A0') return { cell: cell(m.code), account: accountState, machine, text: 'platformUnsupported', tone: 'warn', actions: pick(['stop'], caps), canStart: false }
+
   switch (accountState) {
     case 'A0': {
       // 确知没有保存的密钥；电脑要不要更新不影响（旧版本的电脑照旧用本机设置）。本机证实没有密钥才不能开。
