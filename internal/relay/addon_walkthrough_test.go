@@ -224,7 +224,8 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 
 		// An unanswered card expires and says so once.
 		expired := receipt.Result.ConnectCard
-		capp.sweepDueDecisions(t.Context(), time.Now().Add(opsApprovalTTL+time.Hour))
+		_, _, err := capp.finishDecision(t.Context(), "user-alice", expired, decisionExpired, "", decisionByRelay, "deadline")
+		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, said("s-mcp-fixture", "timeout", "relay", ""), notice("s-mcp-fixture", expired))
 		mcpCheck.Equal(t, "timeout", answer("s-mcp-fixture", expired))
 
