@@ -1,0 +1,12 @@
+{
+  "baseline": "420cba2281e75862cd94efa424b38daefe61d605",
+  "lanes": {
+    "UIABE": {
+      "newFunctions": 3,
+      "maxNewFunctions": 3,
+      "netTestLines": 380,
+      "maxNetTestLines": 380,
+      "reason": "时区提示、更改与旧服务端兼容放在自动编辑弹框用例；没设过时区的静默记下走自动页入口；关于页新增一条覆盖两行、一行与链接；成员页头与额度合并请求在已有用例里加断言；另有一个真浏览器几何脚本，和一条对真实服务端跑的改时区用例。"
+    }
+  }
+}

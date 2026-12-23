@@ -3,7 +3,7 @@
 //   GET  /bots · POST /bots · GET /bots/:id · POST /bots/:id（带 rev）
 //   POST /bots/:id/{pause,resume,try,delete}   删除两段：不带 confirmationToken 取预览，带票才删
 //   GET  /bots/:id/runs?before=&limit= · GET /bots/:id/runs/:rid[/result] · POST /bots/:id/runs/:rid/follow-up
-//   GET  /bots/options · POST /account/timezone
+//   GET  /bots/options · GET / POST /account/timezone
 // 回包形状以 contracts/bot-wire-v1.json 与 relay 的 bot_http.go 为准：列表 {items}、暂停/继续 {changed,bot}、试跑 {run,limits}、
 // 运行记录 {items,nextBefore}、结果 {text}、接着问 {sessionId}、删除确认 {changed,botId}；选项在这里整理成界面用的形状（BotOptions）。
 // relay 只回码不回文案：这里只往外抛 BotApiError(code)，给人看的话由 botErrorText 按码查，认不得的码走兜底。
@@ -74,8 +74,10 @@ export interface BotOptions {
   /** 能勾的外部服务（云鸢自己恒可用、不在清单里）。 */
   services: { id: string; name: string }[]
   events: BotEventName[]
-  /** 账号时区（IANA 名）；空 = 还没设过。 */
+  /** 正在使用的时区（IANA 名）。 */
   timezone: string
+  /** 账号自己设过时区没有；服务端没给这一项时为空，此时不提供更改。 */
+  timezoneSet?: boolean
 }
 export interface BotRunsPage {
   runs: BotRunView[]
@@ -88,8 +90,21 @@ export interface BotOptionsWire {
   groups: { groups: { groupId: string; name: string }[]; next?: string }
   events: BotEventName[]
   timezone: string
+  timezoneSet?: boolean
   services: { id: string; name: string; displayName?: string }[]
   modelOptions: { machineId: string; agent: string; models: string[]; supported: boolean }[]
+}
+/** 换成某个时区会影响哪些已开启的自动：最多列 3 个，nextAt 为空 = 时间已过、不会再运行。 */
+export interface TimezonePreview {
+  affected: { id: string; name: string; nextAt: string | null }[]
+  affectedTotal: number
+}
+/** tz = 保存后账号的时区；source=browser 时为空表示会挪动已开启的自动，服务端什么都没写、账号仍没设过。
+ *  rescheduled = 重新安排了几个；expired = 时间已过、不会再运行的几个（不算在前一个里）。 */
+export interface TimezoneSaved {
+  tz?: string
+  rescheduled?: number
+  expired?: number
 }
 export interface BotDeletePreview {
   name: string
@@ -118,6 +133,7 @@ function normalizeOptions(w: BotOptionsWire): BotOptions {
     services: (w.services ?? []).map((x) => ({ id: x.id, name: x.displayName || x.name })),
     events: w.events ?? [],
     timezone: w.timezone ?? '',
+    timezoneSet: w.timezoneSet,
   }
 }
 
@@ -203,8 +219,13 @@ export const botsApi = {
   async options(): Promise<BotOptions> {
     return normalizeOptions(await call<BotOptionsWire>('GET', '/bots/options'))
   },
-  /** 账号还没有时区时静默上报浏览器时区（服务端只在未设置时生效）。 */
-  async setTimezone(tz: string): Promise<void> {
-    await call('POST', '/account/timezone', { tz, source: 'browser' })
+  /** 换成这个时区会影响哪些自动；只看不改。 */
+  async previewTimezone(tz: string): Promise<TimezonePreview> {
+    const r = await call<Partial<TimezonePreview>>('GET', `/account/timezone?preview=${enc(tz)}`)
+    return { affected: r?.affected ?? [], affectedTotal: r?.affectedTotal ?? 0 }
+  },
+  /** browser = 账号还没有时区时静默记下浏览器时区（服务端只在未设置、且不会挪动已开启的自动时才写）；user = 用户自己改。 */
+  async setTimezone(tz: string, source: 'browser' | 'user' = 'browser'): Promise<TimezoneSaved> {
+    return (await call<TimezoneSaved | undefined>('POST', '/account/timezone', { tz, source })) ?? {}
   },
 }

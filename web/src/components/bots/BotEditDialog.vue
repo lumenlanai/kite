@@ -6,14 +6,17 @@ import { computed, ref, watch } from 'vue'
 import GroupModal from '../groups/GroupModal.vue'
 import KSelect from '../ui/KSelect.vue'
 import { toastError } from '../../composables/useToast'
-import { locale } from '../../i18n'
+import { locale, t } from '../../i18n'
 import { botErrorText, type BotInput, type BotOptionAgent } from '../../api/bots'
 import { useBotsStore } from '../../stores/bots'
 import { useFleetStore } from '../../stores/fleet'
 import { useModelLabels } from '../../composables/useModelLabels'
 import { modelDisplayName } from '../../util/modelLabel'
 import { SESSION_PURPOSE_AUTOMATION, type BotEventName, type BotTrigger, type BotTriggerKind, type BotView } from '../../wire/events'
-import { botZone } from './botTime'
+import { botTimeZone, botZone, zoneText } from './botTime'
+import AnchoredPopover from '../AnchoredPopover.vue'
+import TimeZoneDialog from '../TimeZoneDialog.vue'
+import { clientTimeZone } from '../../util/timezone'
 import { b } from './botText'
 
 const props = defineProps<{ open: boolean; bot: BotView | null }>()
@@ -70,6 +73,44 @@ watch(() => props.open, (open) => {
   saving.value = false
 }, { immediate: true })
 const creating = computed(() => !props.bot)
+
+// 时区：服务端说得出「设过没有」才给「更改」。这台设备的时区和账号的不一样时弹一次气泡；
+// 选了「保持不变」，同一设备上同一组时区不再弹，只留「更改」旁的小点。
+const KEPT_KEY = 'kite.timezoneKept'
+const here = clientTimeZone()
+const canChangeZone = computed(() => st.options?.timezoneSet !== undefined)
+const zoneDiffers = computed(() => canChangeZone.value && !!botTimeZone.value && here !== clientTimeZone(botTimeZone.value))
+const zonePair = computed(() => `${here}|${botTimeZone.value}`)
+function keptPairs(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(KEPT_KEY) ?? '[]')
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+const zoneBtn = ref<HTMLElement | null>(null)
+const zoneTip = ref(false)
+const zoneOpen = ref(false)
+const zonePick = ref('')
+const zoneDiffText = computed(() => t('timezone.differs', { zone: zoneText(here) }))
+function keepZone() {
+  zoneTip.value = false
+  try {
+    localStorage.setItem(KEPT_KEY, JSON.stringify([...keptPairs().filter((x) => x !== zonePair.value), zonePair.value].slice(-20)))
+  } catch {
+    // 存不下就下次再提示
+  }
+}
+function changeZone(pick = '') {
+  zoneTip.value = false
+  zonePick.value = pick
+  zoneOpen.value = true
+}
+watch([() => props.open, zoneDiffers, zonePair], ([open, differs, pair]) => {
+  if (!open) zoneOpen.value = false
+  zoneTip.value = open && differs && !zoneOpen.value && !keptPairs().includes(pair)
+}, { immediate: true, flush: 'post' })
 // 选项读不到（且手上没有旧的）：电脑、智能体两个下拉换成一句说明和「重试」；重试读到之后，新建表单补上默认的电脑与智能体。
 const optionsBroken = computed(() => st.optionsFailed && !st.options)
 watch(() => st.options, () => {
@@ -203,7 +244,12 @@ async function save() {
         </div>
         <div class="bf-row">
           <button type="button" class="bf-link" data-testid="bot-form-add-trigger" @click="form.triggers.push(blankTrigger())">+ {{ b('automations.form.addTrigger') }}</button>
-          <span class="bf-hint">{{ b('automations.form.tz', botZone(locale)) }}</span>
+          <span class="bf-hint bf-tz">
+            <span>{{ b('automations.form.tz', botZone(locale)) }}</span>
+            <button v-if="canChangeZone" ref="zoneBtn" type="button" class="bf-link bf-tzb" :title="zoneDiffers ? zoneDiffText : undefined" :aria-label="zoneDiffers ? `${t('timezone.title')} · ${zoneDiffText}` : t('timezone.title')" data-testid="bot-form-tz-change" @click="changeZone()">
+              <i class="bf-tzdot" :class="{ on: zoneDiffers }" aria-hidden="true"></i>{{ t('timezone.change') }}
+            </button>
+          </span>
         </div>
       </section>
 
@@ -275,6 +321,16 @@ async function save() {
         <span class="bf-hint">{{ b('automations.form.limitHint') }}</span>
       </section>
     </div>
+    <TimeZoneDialog :open="zoneOpen" :initial="zonePick" @close="zoneOpen = false" />
+    <AnchoredPopover :open="zoneTip && !!zoneBtn" :anchor="zoneBtn" placement="top-end" :width="300" initial-focus="none" :label="t('timezone.differsLabel')" testid="timezone-mismatch" @close="zoneTip = false">
+      <div class="bf-tip">
+        <p>{{ zoneDiffText }}</p>
+        <div>
+          <button type="button" class="wb-btn" data-testid="timezone-mismatch-keep" @click="keepZone">{{ t('timezone.keep') }}</button>
+          <button type="button" class="wb-btn primary" data-testid="timezone-mismatch-change" @click="changeZone(here)">{{ t('timezone.goChange') }}</button>
+        </div>
+      </div>
+    </AnchoredPopover>
     <template #actions>
       <label v-if="creating" class="bf-try"><input v-model="tryAfter" type="checkbox" /> {{ b('automations.form.tryAfter') }}</label>
       <button type="button" class="wb-btn" @click="emit('close')">{{ b('automations.form.cancel') }}</button>
@@ -306,6 +362,14 @@ async function save() {
 .bf-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .bf-link { border: 0; background: none; padding: 2px 4px; color: var(--ink-2); font: inherit; font-size: 12.5px; cursor: pointer; border-radius: 6px; }
 .bf-link:hover { background: var(--paper-3); color: var(--ink); }
+.bf-tz { display: inline-flex; align-items: center; gap: 4px; }
+.bf-tzb { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--azure-ink); font-size: 12px; }
+/* 小点一直占位，亮与不亮「更改」都不移位。 */
+.bf-tzdot { width: 6px; height: 6px; border-radius: 50%; }
+.bf-tzdot.on { background: var(--gold); }
+.bf-tip { padding: 6px 8px; font-size: 12.5px; line-height: 1.55; color: var(--ink); }
+.bf-tip p { margin: 0 0 8px; text-wrap: pretty; line-break: strict; }
+.bf-tip div { display: flex; justify-content: flex-end; gap: 8px; }
 .bf-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .bf-broken { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; border: 1px dashed var(--line); border-radius: 8px; font-size: 13px; color: var(--ink-2); }
 .bf-grid2 { grid-template-columns: repeat(2, minmax(0, 200px)); }

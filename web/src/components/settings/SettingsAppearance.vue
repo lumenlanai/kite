@@ -22,6 +22,9 @@ import { useModeSwitch } from '../../composables/useModeSwitch'
 import type { UiMode } from '../../api/uiPrefs'
 import UiModeThumb from '../uimode/UiModeThumb.vue'
 import KSelect from '../ui/KSelect.vue'
+import TimeZoneDialog from '../TimeZoneDialog.vue'
+import { zoneText } from '../bots/botTime'
+import { useBotsStore } from '../../stores/bots'
 import { useFocusStore, type Focus } from '../../stores/focus'
 import type { MessageKey } from '../../i18n/messages'
 import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
@@ -49,7 +52,11 @@ const modeSwitch = useModeSwitch()
 const uiError = computed(() => (modeSwitch.state.value === 'failed' || modeSwitch.state.value === 'conflict' ? modeSwitch.note.value : ''))
 // 语言：账号级，写回账号由 uiMode store 监听 locale 完成（顶栏的语言切换同样会写回）；这里只管显示与切换。
 const localeError = computed(() => (uiMode.localeError === 'invalid' ? t('settings.language.err.invalid') : ''))
+// 时区：账号级，自动里填的时间都按它算；与自动弹框里的「更改」开同一个弹框。
+const bots = useBotsStore()
+const zoneOpen = ref(false)
 onMounted(() => {
+  void bots.loadOptions()
   // 打开设置时跟服务端对一次：在别处（比如让智能体替你切换）改过的会跟过来。
   void uiMode.refresh()
 })
@@ -162,6 +169,22 @@ async function onBgFile(e: Event) {
       </div>
       <p v-if="localeError" class="sa-uim-err" role="alert" data-testid="settings-language-error">{{ localeError }}</p>
       <p class="sa-desc" data-testid="settings-language-note">{{ t('settings.language.note') }}</p>
+    </div>
+
+    <div class="sa-grp" data-testid="settings-timezone">
+      <div class="sa-row sa-tz">
+        <span class="sa-lbl">{{ t('timezone.label') }}</span>
+        <span v-if="bots.options" class="sa-tz-v">
+          <span data-testid="settings-timezone-value">{{ zoneText() }}</span>
+          <button v-if="bots.options.timezoneSet !== undefined" type="button" class="wb-btn" :aria-label="t('timezone.title')" data-testid="settings-timezone-change" @click="zoneOpen = true">{{ t('timezone.change') }}</button>
+        </span>
+        <span v-else-if="bots.optionsFailed" class="sa-tz-v">
+          <span>{{ t('timezone.loadFailed') }}</span>
+          <button type="button" class="wb-btn" :disabled="bots.optionsLoading" data-testid="settings-timezone-retry" @click="bots.loadOptions()">{{ t('timezone.retry') }}</button>
+        </span>
+      </div>
+      <p class="sa-desc">{{ t('timezone.note') }}</p>
+      <TimeZoneDialog :open="zoneOpen" @close="zoneOpen = false" />
     </div>
 
     <!-- 主题： 备好的宿主位，此处点亮。三态分段控件，改即生效。 -->
@@ -308,6 +331,9 @@ async function onBgFile(e: Event) {
   margin-bottom: 12px;
   font-size: 13px;
 }
+/* 值读到之前先留出按钮的高度，读到后下面不移位。 */
+.sa-tz { min-height: 34px; }
+.sa-tz-v { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); }
 .sa-row.disabled {
   opacity: 0.55;
 }

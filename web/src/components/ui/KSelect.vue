@@ -13,6 +13,8 @@ export interface KOption {
   label: string
   /** 选项右侧的灰字（数量、说明）。 */
   sub?: string
+  /** 只用来搜索、不显示的别名。 */
+  keywords?: string
   disabled?: boolean
   /** 置灰项的原因：悬停显示，点按弹一条角落浮层说明；点了不选中、不收起列表。 */
   hint?: string
@@ -83,7 +85,7 @@ const shownText = computed(() => {
 const empty = computed(() => (props.multiple ? !picked.value.length : !props.options.some((o) => o.value === props.modelValue)))
 
 const q = computed(() => query.value.trim().toLowerCase())
-const filtered = computed(() => props.options.filter((o) => !q.value || o.label.toLowerCase().includes(q.value) || (o.sub ?? '').toLowerCase().includes(q.value)))
+const filtered = computed(() => props.options.filter((o) => !q.value || o.label.toLowerCase().includes(q.value) || (o.sub ?? '').toLowerCase().includes(q.value) || (o.keywords ?? '').toLowerCase().includes(q.value)))
 const groups = computed(() => {
   const out: { head: string; items: { o: KOption; i: number }[] }[] = []
   filtered.value.forEach((o, i) => {
