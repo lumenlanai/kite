@@ -1841,8 +1841,10 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 		install.UpdatedAtMS = now.UnixMilli()
 		version := install.Version
 		prepareID := install.PrepareID.String
+		stopping, stop := install, true
 		if install.PendingSinceMS.Valid && install.PendingSinceMS.Int64 <= cutoff {
 			version = install.PendingVersion.String
+			stopping, stop = a.failedAddonCandidate(install, prepareID)
 			install.PendingVersion = sql.NullString{}
 			install.PendingSinceMS = sql.NullInt64{}
 			install.Code = mcpNullableString("upgrade_timeout")
@@ -1859,7 +1861,9 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 				}
 			}
 			a.addons.pendingUpgrades.Delete(prepareID)
-			a.stopAddon(install, version, false)
+			if stop {
+				a.stopAddon(stopping, version, false)
+			}
 			a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 		}
 	}

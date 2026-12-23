@@ -1058,6 +1058,14 @@ func testPackedFolderProgram(t *testing.T) {
 	stopped(plugin.InstallID, prepare.Artifact.SHA256)
 	content = current
 	call()
+	content = "fourth"
+	_, err = app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
+	mcpCheck.NoError(t, err)
+	prepare = prepared()
+	app.sweepAddonPreparations(t.Context(), time.Now().Add(61*time.Minute)) // the computer never answers
+	stopped(plugin.InstallID, prepare.Artifact.SHA256)
+	content = current
+	call()
 	// An "any" package from an address holds no program.
 	origin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "anyonly", prefix: "anyonly", servers: servers})
 	refused := install(gin.H{"url": origin}, "anyonly")
