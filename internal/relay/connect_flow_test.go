@@ -387,6 +387,16 @@ func (s *signInCase) outcomes() {
 	mcpCheck.Equal(t, "scope_short", s.connection(0).LastOutcome)
 	s.provider.with(func() { s.provider.scope = "read write" })
 
+	// An attempt left past its time spends no code, says so, and can be started over.
+	late := s.start(0)
+	_, err = s.app.addons.db.Exec("UPDATE mcp_oauth_flows SET expires_at_ms=? WHERE state=?", mcpNow()-1, late.State)
+	mcpCheck.NoError(t, err)
+	spent, _, _ := s.counts()
+	mcpCheck.Contains(t, s.finish(late, http.StatusGone), "mcp_oauth_flow_expired")
+	unspent, _, _ := s.counts()
+	mcpCheck.Equal(t, spent, unspent, "an expired callback exchanges nothing")
+	mcpCheck.Equal(t, "timeout", s.connection(0).LastOutcome)
+
 	done := s.start(0)
 	exchanges, _, _ := s.counts()
 	mcpCheck.Contains(t, s.finish(done, http.StatusOK), `"outcome":"done"`)

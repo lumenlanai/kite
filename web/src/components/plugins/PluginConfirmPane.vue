@@ -16,6 +16,7 @@ const emit = defineEmits<{ back: []; done: [kind: ConfirmKind, plugin: PluginVie
 const p = computed(() => props.plugin)
 const name = computed(() => pname(p.value))
 const diff = computed(() => upgradeDiffLines(p.value))
+const hasDiff = computed(() => diff.value.length > 0 || !!p.value.availableDiff?.connectChanged)
 /** 这个插件能选的运行位置（云端 / 电脑）；接口没给时两种都列。 */
 const options = computed<('cloud' | 'machine')[]>(() => { const o = p.value.permissions.runOptions.filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'); return o.length ? o : ['cloud', 'machine'] })
 const machines = ref<PluginMachine[]>([])
@@ -68,8 +69,8 @@ async function confirm() {
       <p class="pcp-p">{{ pt(`plugins.confirm.uninstallBody.${p.kind}`) }}</p>
     </template>
     <template v-else-if="kind === 'upgrade'">
-      <p class="pcp-p">{{ pt('plugins.confirm.upgradeBody') }}</p>
-      <ul class="wb-card pcp-diff" data-testid="plugin-diff">
+      <p class="pcp-p">{{ pt(hasDiff ? 'plugins.confirm.upgradeBody' : 'plugins.confirm.upgradeBodyPlain') }}</p>
+      <ul v-if="hasDiff" class="wb-card pcp-diff" data-testid="plugin-diff">
         <li v-for="(d, i) in diff" :key="i" class="pcp-d">
           <span class="wb-tag" :class="d.change === 'added' ? 'ok' : d.change === 'stricter' ? 'warn' : ''">{{ pt(`plugins.diff.${d.change}`) }}</span>
           <span class="pcp-dl"><b>{{ lt(d.label) }}</b><small v-if="d.note">{{ lt(d.note) }}</small></span>
