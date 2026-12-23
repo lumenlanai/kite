@@ -93,16 +93,6 @@ func opsCallForDecisionTx(ctx context.Context, tx *sql.Tx, decisionID string) (s
 	return callID, err
 }
 
-func (s opsCallStore) askerCredential(ctx context.Context, callID string) (string, error) {
-	var asker string
-	err := s.db.QueryRowContext(ctx, `SELECT d.asker_credential FROM ops_call_decisions l
-		JOIN agent_decisions d ON d.id=l.decision_id WHERE l.call_id=? LIMIT 1`, callID).Scan(&asker)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return asker, err
-}
-
 const opsLinkedDecisionIDsSQL = "SELECT decision_id FROM ops_call_decisions WHERE call_id=ops_calls.id"
 
 func (s mcpStore) deleteOpsCalls(ctx context.Context, selectIDs string, args ...any) error {

@@ -478,13 +478,12 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 			switch mcpBindingAccess(service, binding, mcpNow()) {
 			case "authorized":
 				view.CredentialState = "ready"
+				if view.Connection != nil {
+					view.CredentialState = connectedCredentialState(view.Connection.Status, connectionDeadline(service, binding), mcpNow())
+				}
 			case "expired", "revoked":
 				view.CredentialState = binding.State
 			}
-		}
-		// The stored key still works, but not where this version sends it.
-		if view.CredentialState == "ready" && view.Connection != nil && view.Connection.Status == "expired" {
-			view.CredentialState = "expired"
 		}
 	}
 	_ = json.Unmarshal(install.MissingTools, &view.MissingTools)
@@ -764,6 +763,19 @@ func addOnLabel(label addon.LocalText) string {
 		return label.EN
 	}
 	return label.ZH
+}
+
+// connectedCredentialState tells a credential that ran out from one that still
+// works but was not agreed to for where this version sends it.
+func connectedCredentialState(status string, deadline, now int64) string {
+	switch {
+	case status == "expired" && deadline != 0 && deadline <= now:
+		return "expired"
+	case status == "expired" || status == "not_connected":
+		return "needs_binding"
+	default:
+		return "ready"
+	}
 }
 
 // addOnLabelFor is the label in the reader's language, or the one there is.

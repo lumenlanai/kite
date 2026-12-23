@@ -59,8 +59,8 @@ export function usesKey(p: PluginView): boolean {
   const m = connectMethodOf(p)
   return m ? m.kind === 'secret' : !!p.connection?.vaultItem
 }
-/** 换一把新的：快到期、已过期、对方不再接受。服务端没说失效原因时也先去换；真是插件更新后去处变了，更换框会说明，账号卡上还有「重新连接」。 */
-const wantsNewKey = (p: PluginView) => usesKey(p) && (expiring(p) || p.connection?.status === 'expired')
+/** 换一把新的：快到期、已过期、对方不再接受。插件更新后去处变了的不算：密钥还能用，要的是重新连接。 */
+const wantsNewKey = (p: PluginView) => usesKey(p) && (expiring(p) || (p.connection?.status === 'expired' && p.credentialState !== 'needs_binding'))
 /** 要先更新那台电脑上的云鸢：正在用的那种方式，或还没连时的每一种方式都要。 */
 function needsHostUpdate(p: PluginView): boolean {
   const old = (m?: PluginConnectMethod) => m?.unavailable === 'connect_host_update_required'

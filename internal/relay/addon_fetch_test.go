@@ -445,7 +445,7 @@ func testUpgradeRecipients(t *testing.T) {
 		t.Helper()
 		var view wire.PluginView
 		mcpCheck.NoError(t, json.Unmarshal([]byte(web.do(who, http.MethodGet, "/v1/plugins/"+plugin.InstallID, nil, http.StatusOK)), &view))
-		mcpCheck.Equal(t, map[string]string{"connected": "ready", "expired": "expired"}[view.Connection.Status], view.CredentialState)
+		mcpCheck.Equal(t, map[string]string{"connected": "ready", "expired": "needs_binding"}[view.Connection.Status], view.CredentialState)
 		return view.Connection.Status
 	}
 	call := func(who string, plugin wire.PluginView) string {

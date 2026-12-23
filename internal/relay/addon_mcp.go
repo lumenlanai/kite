@@ -419,13 +419,27 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		// The call row does not record which agent asked; its approval card does,
 		// and that agent is told how connecting the account went.
 		var asker string
-		if asker, err = a.opsCalls().askerCredential(ctx, call.ID); err == nil {
+		if asker, err = a.opsCallAsker(ctx, actor, call.ID); err == nil {
 			result, err = a.installAddon(ctx, mcpCaller{member: actor, session: call.SessionID, asker: asker, via: call.Via}, input)
 		}
 	} else {
 		result, err = a.applyAddonChange(ctx, actor, call.Tool, frozen)
 	}
 	return a.finishAddonDecision(ctx, call, result, err)
+}
+
+func (a *App) opsCallAsker(ctx context.Context, approver, callID string) (string, error) {
+	ids, err := a.opsCalls().listDecisions(ctx, callID)
+	for _, id := range ids {
+		card, found, readErr := a.decisions.GetDecision(ctx, approver, id)
+		if readErr != nil {
+			return "", readErr
+		}
+		if found {
+			return card.AskerCredential, nil
+		}
+	}
+	return "", err
 }
 
 func (a *App) finishAddonDecision(ctx context.Context, call opsCall, result any, runErr error) (opsCall, error) {
