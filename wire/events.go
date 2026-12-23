@@ -3262,6 +3262,7 @@ const (
 	KeySupportMachineReasonOffline              KeySupportMachineReason = "offline"
 	KeySupportMachineReasonGuardUnavailable     KeySupportMachineReason = "guard_unavailable"
 	KeySupportMachineReasonClockUnavailable     KeySupportMachineReason = "clock_unavailable"
+	KeySupportMachineReasonPlatformUnsupported  KeySupportMachineReason = "key_platform_unsupported"
 )
 
 type AgentKeyRelease struct {
