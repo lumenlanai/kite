@@ -65,19 +65,40 @@ func (c *convToolCall) titled(screen string) bool {
 	return len(want) > 0 && slices.Equal(words(lines[at+1]), want)
 }
 
-// shownIn：参数框里的各行是否逐字就是这次调用的全部参数。折行处允许吃掉空白，行内一字不差；
-// 被终端截断、少一项、多一项都不算。
+// shownIn：参数框里是否逐字就是这次调用的全部参数。2.1.357 实拍两种写法：短参数一行 `键: JSON`；长字符串
+// 先一行 `键:`，下面每行 `  │ ` 开头、不带引号、按词折行（只有折行处允许吃掉空格）。值里有引号、反斜杠、
+// 换行时怎么显示没有实拍，按对不上处理；被截断、多一项、少一项也都不算。
 func (c *convToolCall) shownIn(rows []string) bool {
-	rest := c.Params
-	for _, row := range rows {
-		row = strings.TrimSpace(row)
-		rest = strings.TrimLeft(rest, " \n")
-		if !strings.HasPrefix(rest, row) {
+	at := 0
+	for _, param := range strings.Split(c.Params, "\n") {
+		if at >= len(rows) {
 			return false
 		}
-		rest = rest[len(row):]
+		if rows[at] == param {
+			at++
+			continue
+		}
+		key, raw, _ := strings.Cut(param, ": ")
+		var value string
+		if rows[at] != key+":" || json.Unmarshal([]byte(raw), &value) != nil || value == "" || strings.ContainsAny(value, `"\`) || strings.ContainsFunc(value, unicode.IsControl) {
+			return false
+		}
+		rest := value
+		for at++; at < len(rows) && strings.HasPrefix(rows[at], "  │ "); at++ {
+			part := strings.TrimPrefix(rows[at], "  │ ")
+			if rest != value {
+				rest = strings.TrimLeft(rest, " ")
+			}
+			if !strings.HasPrefix(rest, part) {
+				return false
+			}
+			rest = rest[len(part):]
+		}
+		if rest != "" {
+			return false
+		}
 	}
-	return c.Params != "" && strings.TrimSpace(rest) == ""
+	return c.Params != "" && at == len(rows)
 }
 
 // convToolTitle / convCommandTitle 是两种已核实确认框的标题行。
@@ -269,6 +290,11 @@ func convApprovalRows(vendor, text string) ([]string, bool) {
 		}
 		start := title + 1
 		for start < len(lines) && !strings.HasPrefix(lines[start], "╌") {
+			// 2.1.357 实拍：标题、一行说明、一个空行、虚线。只放行这个位置的空行。
+			if start == title+2 && lines[start] == "" && start+1 < len(lines) && convCommandBorder(lines[start+1]) {
+				start++
+				break
+			}
 			// The verified layout has at most a Tip and two indented description
 			// rows directly before the frame. Never scan arbitrary intervening text.
 			if start-title > 3 || !strings.HasPrefix(lines[start], " ") || strings.TrimSpace(lines[start]) == "" || isHorizontalRule(lines[start]) || convMenuOptionRE.MatchString(lines[start]) {

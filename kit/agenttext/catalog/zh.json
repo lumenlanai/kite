@@ -854,6 +854,7 @@
   "runtime.memory_digest.search": "· kite_search_memory：先用 indexOnly=true、depth=1 读图书馆导览和用途线索，再按 readWith 的 ids 或 folder/scene 选择读取，includeGlobal=true 才加载 general 场景；\n",
   "runtime.memory_digest.update": "· kite_update_memory 改一条（记错了、过时了就改对，别删了重开）；\n",
   "runtime.release.run_id": "发布号取自 kite_request_release、kite_list_releases 或 kite_get_release_status 返回的 runId。",
+  "runtime.session_tool.confirm_in_person": "这个确认框要用户本人处理：请用户在网页的对话里点选，或到终端里选。不要改用逐键输入代答。",
   "runtime.session_tool.native_shell": "这是原生 shell 终端，不接受智能体输入。要在那台机器上执行命令请用 kite_run_remote_shell。",
   "runtime.session_tool.reply_with_menu": "这是原生终端（PTY）会话，审批停在它自己的界面上。先用 kite_read_session_screen 读屏，再用 kite_answer_session_menu 应答（审批类选项要先问用户）。",
   "runtime.skill.attachments": "用 kite_stage_attachment 暂存本机文件；用 kite_upload_session_attachment 给已有对话添加附件。成员只能给自己的对话添加附件。用户贴进对话的图在对话工作区 .kite-uploads/ 下，可以直接作为 sourcePath。",

@@ -854,6 +854,7 @@
   "runtime.memory_digest.search": "· With kite_search_memory, use indexOnly=true and depth=1 for the library overview and purpose hints. Then use the readWith ids or folder/scene to choose entries to read. Set includeGlobal=true to include the general scene.\n",
   "runtime.memory_digest.update": "· Use kite_update_memory to correct an inaccurate or stale entry in place.\n",
   "runtime.release.run_id": "Use the runId returned by kite_request_release, kite_list_releases, or kite_get_release_status.",
+  "runtime.session_tool.confirm_in_person": "This confirmation has to be handled by the user in person: ask them to choose in the conversation on the web, or in the terminal. Do not answer it with keystrokes.",
   "runtime.session_tool.native_shell": "This native shell terminal does not accept agent input. Use kite_run_remote_shell to run a command on that machine.",
   "runtime.session_tool.reply_with_menu": "This is a native terminal (PTY) session with an approval prompt on its screen. Use kite_read_session_screen to read it, then kite_answer_session_menu to respond. Ask the user first for approval options.",
   "runtime.skill.attachments": "Use kite_stage_attachment to stage a local file and kite_upload_session_attachment to add a file to an existing conversation. Members can add attachments to their own conversations. Images the user pastes into a conversation are under .kite-uploads/ in its workspace and can be used directly as sourcePath.",

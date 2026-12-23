@@ -53,7 +53,7 @@ var claudeApprovalOptionRE = regexp.MustCompile(`^\s*(❯)?\s*(\d)\.\s+(\S.*)$`)
 // 「Tool use」确认框的选项可以没有编号（2.1.357 实拍：No 在前且默认选中）。第二组恒空，占编号的位置。
 var claudeToolOptionRE = regexp.MustCompile(`^ {0,1}(❯| ) ()(\S.*)$`)
 
-func claudePanel(screen []byte) claudePanelResult {
+func claudePanel(screen []byte) (result claudePanelResult) {
 	text := convCanonicalScreen(screen)
 	lines := strings.Split(text, "\n")
 	footer := len(lines) - 1
@@ -70,13 +70,21 @@ func claudePanel(screen []byte) claudePanelResult {
 		p.kind = "question"
 	case strings.HasPrefix(hint, "Esc to cancel"):
 		p.kind = "approval"
-	default:
-		// 工具确认框的页脚没有实拍到：停在选项行上、框的其余部分齐全时也认。
-		if convUniqueTitle(lines, convToolTitle) < 1 || convUniqueTitle(lines, "Do you want to proceed?") < 1 || !claudeToolOptionRE.MatchString(lines[footer]) && !claudeApprovalOptionRE.MatchString(lines[footer]) {
-			return p
-		}
+	case strings.HasPrefix(hint, "tab to amend · ") && strings.HasSuffix(hint, "esc to cancel"): // 2.1.357 实拍
 		p.kind = "approval"
-		footer++
+		// 这种页脚下认不全的框仍交给通用菜单识别（和以前一样能在终端菜单里答）；无编号的工具框除外，
+		// 它只收用户本人的点选，认不全也不能从别的识别口漏出去。
+		defer func() {
+			last := footer - 1
+			for last > 0 && strings.TrimSpace(lines[last]) == "" {
+				last--
+			}
+			if !result.ok && (convUniqueTitle(lines, convToolTitle) < 1 || claudeApprovalOptionRE.MatchString(lines[last])) {
+				result = claudePanelResult{}
+			}
+		}()
+	default:
+		return p
 	}
 	if _, input := tuiInputBox("claude-code", []byte(text)); input {
 		return claudePanelResult{}
@@ -179,6 +187,7 @@ func claudePanel(screen []byte) claudePanelResult {
 			}
 			if first < footer && !re.MatchString(lines[first]) {
 				re, style, unnumbered = claudeToolOptionRE, wire.TermMenuStyleArrow, true
+				p.menu.userOnly = true
 			}
 		}
 	}

@@ -47,6 +47,8 @@ type detectedMenu struct {
 	regionTop      int  // native panel start in the visible screen
 	highlightIndex int  // arrow 风格当前高亮项；numbered/未知 = -1
 	multi          bool // 单问题多选：选项带勾选框，末尾有 Submit 行
+	// userOnly：无编号的工具确认框，只收用户本人在对话卡上的点选。终端菜单帧不带可点项。
+	userOnly bool
 }
 
 // 编号菜单行：可选高亮标记（❯ / >）+ 1~2 位数字 + . 或 ) + 空格 + 非空文案。

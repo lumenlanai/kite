@@ -126,7 +126,11 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			t.Fatalf("parameters reached the event file: %s (%v)", raw, err)
 		}
 		bodies := &tuiEventBodies{}
-		bodies.put(sid, "token", record.EventID, <-sent)
+		select { // 命令框没有正文可交，钩子不连
+		case body := <-sent:
+			bodies.put(sid, "token", record.EventID, body)
+		default:
+		}
 		bodies.fill(sid, &onDisk)
 		if !sup.reportTUIOutcome(sid, vendor, onDisk) {
 			t.Fatal("permission hook not applied")
