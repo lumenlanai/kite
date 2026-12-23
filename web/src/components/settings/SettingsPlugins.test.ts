@@ -509,6 +509,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
     base({ installId: 'ad_up', name: 'up', displayName: lt('慢更新'), availableVersion: '1.1.0' }),
     base({ installId: 'svc_new', kind: 'custom_tools', name: 'new', displayName: lt('新服务'), source: 'custom', serviceId: 'svc_new', code: 'catalog_unread', credentialState: 'needs_binding', custom: { endpointHost: 'api.example.test', authKind: 'oauth', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] } })]
   const item = (id: string, usedBy: Json[]) => ({ id, name: `令牌 ${id}`, kind: 'plugin_secret', site: lt('云帆'), type: lt('访问令牌'), fields: [field], status: 'ok', usedBy, actions: ['replace', 'delete'], generation: 1 })
+  nextVersion = '1.1.0'
   let used = 'ad_key'
   let allow = false
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
