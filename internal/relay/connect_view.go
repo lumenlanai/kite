@@ -41,6 +41,19 @@ func connectionStatus(install addonInstall, manifest *addon.Manifest, service mc
 	return "connected"
 }
 
+// connectedCredentialState tells a credential that ran out from one that still
+// works but was not agreed to for where this version sends it.
+func connectedCredentialState(status string, deadline, now int64) string {
+	switch {
+	case status == "expired" && deadline != 0 && deadline <= now:
+		return "expired"
+	case status == "expired" || status == "not_connected":
+		return "needs_binding"
+	default:
+		return "ready"
+	}
+}
+
 func rfc3339Milli(ms int64) string {
 	if ms == 0 {
 		return ""

@@ -765,19 +765,6 @@ func addOnLabel(label addon.LocalText) string {
 	return label.ZH
 }
 
-// connectedCredentialState tells a credential that ran out from one that still
-// works but was not agreed to for where this version sends it.
-func connectedCredentialState(status string, deadline, now int64) string {
-	switch {
-	case status == "expired" && deadline != 0 && deadline <= now:
-		return "expired"
-	case status == "expired" || status == "not_connected":
-		return "needs_binding"
-	default:
-		return "ready"
-	}
-}
-
 // addOnLabelFor is the label in the reader's language, or the one there is.
 func addOnLabelFor(label addon.LocalText, locale agenttext.Locale) string {
 	if locale == agenttext.ZH && label.ZH != "" {
