@@ -234,6 +234,7 @@ type ProcSupervisor struct {
 	runtimeCheck            runtimeSelfCheckCounts
 	onACPModelsObserved     func(agent string, models []string)
 	permissionStartFailures permissionStartFailures
+	permissionRollback      sync.Map // 停前预检放行了「退回默认」回滚的对话 → 续接时同样放行
 	interjectFallback       func(wire.TermDeliver)
 
 	shellsEnabled           atomic.Bool

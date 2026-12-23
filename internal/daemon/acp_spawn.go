@@ -970,7 +970,7 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 	var permission permissionResolution
 	var fingerprint string
 	if cmd.PermissionResolve {
-		spec, permission, fingerprint, err = p.resolveSwitchPermission(run.ctx, vendor, wire.SessionTransportACP, cmd.PermissionMode, workspace)
+		spec, permission, fingerprint, err = p.resolveSwitchPermission(run.ctx, cmd.SessionID, vendor, wire.SessionTransportACP, cmd.PermissionMode, workspace)
 		if err != nil {
 			p.finishResumeRun(run, permission.errorCode, true, "", nil)
 			return fmt.Errorf("daemon: resume permission mode: %w", err)

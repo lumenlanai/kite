@@ -1570,7 +1570,7 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 	var permission permissionResolution
 	var fingerprint string
 	if cmd.PermissionResolve {
-		spec, permission, fingerprint, err = p.resolveSwitchPermission(run.ctx, rec.Vendor, wire.SessionTransportPTY, cmd.PermissionMode, workspace)
+		spec, permission, fingerprint, err = p.resolveSwitchPermission(run.ctx, sid, rec.Vendor, wire.SessionTransportPTY, cmd.PermissionMode, workspace)
 		if err != nil {
 			fail(permission.errorCode, "")
 			return fmt.Errorf("daemon: resume permission mode: %w", err)
