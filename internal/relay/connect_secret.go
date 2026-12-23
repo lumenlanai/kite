@@ -44,6 +44,7 @@ type connectInput struct {
 
 	autoName   bool          // the name came from the manifest, not from the member
 	verified   bool          // the custody application already verified the reference
+	installing bool          // named at installation: the plugin cannot be asked to try it yet
 	refExpires sql.NullInt64 // as the custody application reported it
 	replace    *bool         // the older ops entry points say which they expect
 	after      func(*sql.Tx) error
@@ -56,6 +57,7 @@ type connectTarget struct {
 	service  mcpService
 	manifest *addon.Manifest
 	method   addon.ConnectMethod
+	unasked  bool // still being prepared: a wrong key shows when it is first used
 }
 
 func (a *App) connectTargetFor(ctx context.Context, actor string, service mcpService, methodID string) (connectTarget, error) {
@@ -107,6 +109,8 @@ func (a *App) connectSecret(ctx context.Context, actor string, service mcpServic
 		return mcpFailure("connect_use_vault", "")
 	case !external && in.Ref != "":
 		return mcpFailure("mcp_input_invalid", "credentialRef")
+	case external && a.custodyRefuses(ctx, target.manifest, target.method):
+		return mcpFailure("connect_method_unavailable", "methodId")
 	}
 	current, err := a.mcpReadBinding(ctx, service.ID, actor)
 	if err != nil {
@@ -129,15 +133,30 @@ func (a *App) connectSecret(ctx context.Context, actor string, service mcpServic
 	if staged != nil {
 		write.ItemID = staged.Ref
 	}
+	target.unasked = in.installing && target.install.State == "installing"
 	if !in.verified || a.connectCheckable(ctx, target) {
 		if write.Account, err = a.checkConnectSecret(ctx, target, credential); err != nil {
 			return err
 		}
 	}
-	// A signed-in account this replaces is given up like a disconnected one.
-	replaced := a.holdGrant(ctx, service, current)
-	defer replaced.clear()
-	if err := a.writeConnection(ctx, target, write, staged, in); err != nil {
+	// A signed-in account this replaces is given up like a disconnected one. It
+	// is read only now: checking takes a while and the member may have signed in
+	// or the sign-in been renewed meanwhile.
+	var replaced *grantHandle
+	defer func() { replaced.clear() }()
+	err = errConnectionMoved
+	for try := 0; try < 3 && errors.Is(err, errConnectionMoved); try++ {
+		if current, err = a.mcpReadBinding(ctx, service.ID, actor); err != nil {
+			return err
+		}
+		replaced.clear()
+		replaced = a.holdGrant(ctx, service, current)
+		err = a.writeConnection(ctx, target, current, write, staged, in)
+	}
+	if errors.Is(err, errConnectionMoved) {
+		return mcpFailure("conflict", "")
+	}
+	if err != nil {
 		return err
 	}
 	a.mcp.upstream.dropSession(service.ID, actor)
@@ -289,8 +308,10 @@ func containsValue(text string, fields map[string][]byte) bool {
 	return false
 }
 
-// writeConnection commits the item, the connection and the checks on both.
-func (a *App) writeConnection(ctx context.Context, target connectTarget, write vaultBinding, staged *stagedSecret, in connectInput) error {
+// writeConnection commits the item, the connection and the checks on both, and
+// ends an authorization under way, which would otherwise replace it. read is the
+// connection the caller holds the token of.
+func (a *App) writeConnection(ctx context.Context, target connectTarget, read mcpBinding, write vaultBinding, staged *stagedSecret, in connectInput) error {
 	release, err := a.mcp.bindingLocks.LockCtx(ctx, target.service.ID+"|"+target.actor)
 	if err != nil {
 		return err
@@ -311,6 +332,9 @@ func (a *App) writeConnection(ctx context.Context, target connectTarget, write v
 		if current.Stored == "revoked" {
 			return mcpFailure("mcp_access_revoked", "")
 		}
+		if current.Stored != read.Stored || current.UpdatedAt != read.UpdatedAt {
+			return errConnectionMoved
+		}
 		if in.replace != nil {
 			// Choosing the reference already in place changes nothing.
 			if write.Ref != "" && current.Stored == "authorized" && current.CredentialRef == write.Ref {
@@ -323,13 +347,16 @@ func (a *App) writeConnection(ctx context.Context, target connectTarget, write v
 				return mcpFailure("mcp_binding_required", "")
 			}
 		}
+		if err := connectBinding(ctx, tx, write); err != nil {
+			return err
+		}
+		if _, err := cancelFlows(ctx, tx, target.service.ID, target.actor, "", flowEndedByConnect); err != nil {
+			return err
+		}
 		if staged != nil {
 			if err := staged.Commit(tx); err != nil {
 				return err
 			}
-		}
-		if err := connectBinding(ctx, tx, write); err != nil {
-			return err
 		}
 		if err := deleteGrantItem(ctx, tx, target.service.ID, target.actor); err != nil {
 			return err
@@ -423,6 +450,8 @@ func (a *App) checkConnectSecret(ctx context.Context, target connectTarget, cred
 			return "", err
 		}
 		return "", mcpFailure("mcp_endpoint_unreachable", "")
+	case target.unasked:
+		return "", nil
 	default:
 		return "", a.probeConnectHealth(ctx, target, credential)
 	}

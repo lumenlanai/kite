@@ -100,7 +100,7 @@ func (a *App) openPluginConnectCard(ctx context.Context, who mcpCaller, install 
 	if err != nil {
 		return "", err
 	}
-	if connectionStatus(install, manifest, service, binding, mcpNow()) == "expiring" {
+	if status := connectionStatus(install, manifest, service, binding, mcpNow()); status == "connected" || status == "expiring" {
 		view.Since = binding.version()
 	}
 	card, added, err := a.openOpsConnectCard(ctx, who, view, install.Scope, expires)
@@ -125,7 +125,7 @@ func (a *App) openAddonConnectCard(ctx context.Context, who mcpCaller, install a
 // connectAfterInstall 是装好后接账号的那一步：官方插件点名了本人存的一把就直接用上，其余出卡。
 func (a *App) connectAfterInstall(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, suggestion *wire.OpsCredentialRef, method string) (card string, connected bool) {
 	if suggestion != nil && install.Source == connectSourceOfficial && a.opsCredentialChooser() == nil && a.mcpCredentialVault() == nil {
-		err := a.connectSecret(ctx, who.member, service, connectInput{MethodID: method, ItemID: suggestion.ID})
+		err := a.connectSecret(ctx, who.member, service, connectInput{MethodID: method, ItemID: suggestion.ID, installing: true})
 		if err == nil {
 			return "", true
 		}

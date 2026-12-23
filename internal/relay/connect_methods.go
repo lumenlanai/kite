@@ -60,6 +60,8 @@ type recipientSignIn struct {
 	RevocationType   string `json:"revocationType,omitempty"`
 	RevocationMethod string `json:"revocationMethod,omitempty"`
 	RevocationBody   string `json:"revocationBody,omitempty"`
+	// The server says it always names itself in its answer.
+	IssRequired bool `json:"issRequired,omitempty"`
 }
 
 func (r recipientSignIn) revocation() *addon.ConnectRevocation {
@@ -162,6 +164,16 @@ func consented(recorded string, next connectRecipient) bool {
 	}
 	var agreed connectRecipient
 	return json.Unmarshal([]byte(recorded), &agreed) == nil && agreed.covers(next)
+}
+
+// connectionOutgrown reports whether a connection made with the old version, by
+// any of its methods, would have to be made again for the next.
+func connectionOutgrown(install addonInstall, old, next *addon.Manifest) bool {
+	return slices.ContainsFunc(old.ConnectMethods(), func(method addon.ConnectMethod) bool {
+		agreed, err := json.Marshal(recipientOf(install, old, method))
+		kept, ok := bindingMethod(next, method.ID)
+		return err != nil || !ok || !consented(string(agreed), recipientOf(install, next, kept))
+	})
 }
 
 func fieldKeys(fields []addon.CredentialField) []string {

@@ -32,6 +32,8 @@ type authorization struct {
 	required  []string // the manifest's scopes, all of which must be granted
 	params    map[string]string
 	recipient connectRecipient
+	// The answer has to name the issuer.
+	issRequired bool
 }
 
 func oauthMethod(manifest *addon.Manifest, id string) (addon.ConnectMethod, bool) {
@@ -55,13 +57,11 @@ func (a *App) declaredAuthorization(ctx context.Context, t connectTarget) (autho
 	if err != nil {
 		return authorization{}, err
 	}
-	plan := authorization{issuer: o.Issuer, authorize: o.AuthorizationEndpoint, params: o.AuthorizeParams,
+	plan := authorization{issuer: o.Issuer, authorize: o.AuthorizationEndpoint, params: o.AuthorizeParams, issRequired: o.IssParameter,
 		recipient: recipientOf(t.install, t.manifest, t.method),
 		client: oauthClient{ClientID: app.ClientID, TokenURL: app.TokenEndpoint, Secret: app.ClientSecret,
 			AuthMethod: clientAuthMethod(o.ClientAuth, app.ClientSecret), Revocation: o.Revocation, Generation: app.Generation}}
-	for _, scope := range o.Scopes {
-		plan.required = append(plan.required, scope.Name)
-	}
+	plan.required = oauthScopes(t.method)
 	plan.scope = strings.Join(plan.required, " ")
 	return plan, nil
 }
@@ -70,7 +70,7 @@ func (a *App) declaredAuthorization(ctx context.Context, t connectTarget) (autho
 // an app registered by hand or registers one.
 func (a *App) discoveredAuthorization(ctx context.Context, t connectTarget) (authorization, error) {
 	var plan authorization
-	s, stored, err := a.discoverService(ctx, t)
+	s, err := a.discoverService(ctx, t)
 	if err != nil {
 		return plan, err
 	}
@@ -82,16 +82,23 @@ func (a *App) discoveredAuthorization(ctx context.Context, t connectTarget) (aut
 	defer release()
 	app, err := a.clientAppFor(ctx, issuer, t.install)
 	switch {
-	case err == nil && app.TokenEndpoint != s.Auth.TokenURL:
+	case err == nil && (app.TokenEndpoint != s.Auth.TokenURL || s.Auth.RevocationURL != "" && app.RevocationEndpoint != s.Auth.RevocationURL):
+		// The secret goes only to the endpoints it was registered with.
 		clear(app.ClientSecret)
 		return plan, mcpFailure("connect_app_required", "")
 	case err == nil:
 		plan.client = oauthClient{ClientID: app.ClientID, Secret: app.ClientSecret, Generation: app.Generation,
 			AuthMethod: clientAuthMethod("", app.ClientSecret)}
+		s.Auth.RevocationURL = app.RevocationEndpoint
 	case mcpFailureCode(err) != "connect_app_required":
 		return plan, err
 	default:
-		if plan.client, err = a.dynamicClient(ctx, &s, t.service, stored, redirect); err != nil {
+		// Read under the lock: another member may just have registered one.
+		current, err := a.mcp.store.getService(ctx, s.ID)
+		if err != nil {
+			return plan, err
+		}
+		if plan.client, err = a.dynamicClient(ctx, &s, current, redirect); err != nil {
 			return plan, err
 		}
 	}
@@ -100,33 +107,40 @@ func (a *App) discoveredAuthorization(ctx context.Context, t connectTarget) (aut
 		plan.client.Revocation = &addon.ConnectRevocation{Type: "rfc7009", URL: s.Auth.RevocationURL}
 	}
 	plan.issuer, plan.authorize, plan.scope = issuer, s.Auth.AuthorizationURL, s.Auth.OAuthScope
+	if plan.required = oauthScopes(t.method); len(plan.required) != 0 {
+		plan.scope = strings.Join(plan.required, " ")
+	}
+	plan.issRequired = s.Auth.IssParameter || t.method.OAuth.IssParameter
 	plan.recipient = recipientOf(t.install, t.manifest, t.method)
 	return plan, nil
 }
 
-// discoverService reads who authorizes the plugin's remote service. stored is
-// what was learned and registered before.
-func (a *App) discoverService(ctx context.Context, t connectTarget) (s mcpService, stored mcpAuthConfig, err error) {
-	s = t.service
+// discoverService reads who authorizes the plugin's remote service.
+func (a *App) discoverService(ctx context.Context, t connectTarget) (mcpService, error) {
+	s := t.service
 	for _, name := range slices.Sorted(maps.Keys(t.manifest.Servers)) {
 		if server := t.manifest.Servers[name]; server.URL != "" {
 			s.Endpoint, s.addonHeaders, s.addonHosts = server.URL, server.Headers, t.manifest.Hosts
 			break
 		}
 	}
-	stored = t.service.Auth
 	s.ClientSecretCT = nil
-	_, err = a.mcp.upstream.initialize(ctx, s, mcpCredential{})
-	return s, stored, a.discoverOAuth(ctx, &s, resourceMetadataURL(err))
+	_, err := a.mcp.upstream.initialize(ctx, s, mcpCredential{})
+	err = a.discoverOAuth(ctx, &s, resourceMetadataURL(err))
+	return s, err
 }
 
 // dynamicClient reuses the service's registration for the same callback, or
-// makes one, and records what discovery found.
-func (a *App) dynamicClient(ctx context.Context, s *mcpService, current mcpService, stored mcpAuthConfig, redirect string) (oauthClient, error) {
-	hash := opsDigest([]byte(s.Auth.Issuer), []byte(redirect))
+// makes one, and records what discovery found. current is the service as stored.
+func (a *App) dynamicClient(ctx context.Context, s *mcpService, current mcpService, redirect string) (oauthClient, error) {
+	hash, stored := opsDigest([]byte(s.Auth.Issuer), []byte(redirect)), current.Auth
 	if stored.RegistrationHash == hash && stored.ClientID != "" {
 		s.Auth.ClientID, s.Auth.ClientAuthMethod, s.ClientSecretCT = stored.ClientID, stored.ClientAuthMethod, current.ClientSecretCT
 	} else {
+		// An edition that keeps keys elsewhere has nowhere to put the secret.
+		if s.Auth.RegistrationURL != "" && s.Auth.ClientAuthMethod != "none" && a.mcpCredentialVault() != nil {
+			return oauthClient{}, mcpFailure("connect_method_unavailable", "")
+		}
 		s.Auth.ClientID = ""
 		if err := a.registerDynamicClient(ctx, s, redirect); err != nil {
 			// Without registration on either side, someone has to register one.
@@ -135,6 +149,9 @@ func (a *App) dynamicClient(ctx context.Context, s *mcpService, current mcpServi
 			}
 			return oauthClient{}, err
 		}
+	}
+	if len(s.ClientSecretCT) != 0 && a.mcpCredentialVault() != nil {
+		return oauthClient{}, mcpFailure("connect_method_unavailable", "")
 	}
 	s.Auth.RegistrationHash = hash
 	auth, err := json.Marshal(s.Auth)
@@ -196,7 +213,9 @@ func (a *App) startConnection(ctx context.Context, t connectTarget) (string, err
 		return "", err
 	}
 	defer clear(plan.client.Secret)
-	recipient, err := json.Marshal(plan.recipient.signedInAt(plan.issuer, plan.client))
+	agreed := plan.recipient.signedInAt(plan.issuer, plan.client)
+	agreed.OAuth.IssRequired = plan.issRequired
+	recipient, err := json.Marshal(agreed)
 	if err != nil {
 		return "", err
 	}
@@ -277,29 +296,17 @@ type oauthAnswer struct {
 	Outcome   string `json:"outcome"`
 }
 
-// callbackIssuer checks that the answer comes from the server the flow was
+// issuerAnswered reports whether the answer comes from the server the flow was
 // sent to, before anything is done with it.
-func (a *App) callbackIssuer(ctx context.Context, s mcpService, flow connectFlow, in MCPOAuthInput) error {
-	mismatch := mcpFailure("connect_issuer_mismatch", "")
+func issuerAnswered(s mcpService, flow connectFlow, in MCPOAuthInput) bool {
 	expected, required := "", s.Auth.IssParameter
 	if s.AddonInstallID != "" {
 		expected = issuerKey(flow.Issuer)
-		install, err := a.addons.getInstall(ctx, s.AddonInstallID)
-		if err != nil {
-			return err
-		}
-		manifest, err := install.manifest()
-		if err != nil {
-			return err
-		}
-		if method, ok := oauthMethod(manifest, flow.MethodID); ok && !method.OAuth.Discover {
-			required = method.OAuth.IssParameter
-		}
+		// What the server declared when the member was sent there.
+		agreed := agreedRecipient(flow.Recipient).OAuth
+		required = agreed != nil && agreed.IssRequired
 	}
-	if in.IssuerKey != expected || in.Iss != "" && flow.Issuer != "" && in.Iss != flow.Issuer || in.Iss == "" && required {
-		return mismatch
-	}
-	return nil
+	return in.IssuerKey == expected && (in.Iss == "" || flow.Issuer == "" || in.Iss == flow.Issuer) && (in.Iss != "" || !required)
 }
 
 // completeOAuth handles a callback: claim the flow, exchange the code without
@@ -329,8 +336,8 @@ func (a *App) completeOAuth(ctx context.Context, actor string, in MCPOAuthInput)
 	if b.State == "revoked" {
 		return answer, mcpFailure("mcp_access_revoked", "")
 	}
-	if err := a.callbackIssuer(ctx, s, flow, in); err != nil {
-		return answer, err
+	if !issuerAnswered(s, flow, in) {
+		return answer, mcpFailure("connect_issuer_mismatch", "")
 	}
 	if !flow.open() {
 		answer.Outcome = flow.Outcome
@@ -398,7 +405,7 @@ func (a *App) exchangeFlow(ctx context.Context, s mcpService, flow connectFlow, 
 	}
 	params := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {verifier}}
 	if s.AddonInstallID == "" {
-		return a.exchangeServiceFlow(ctx, s, flow, before, params, answer)
+		return a.exchangeServiceFlow(ctx, s, flow, params, answer)
 	}
 	t, err := a.connectTargetFor(ctx, flow.Member, s, "")
 	if t.manifest == nil {
@@ -470,10 +477,20 @@ func (a *App) storeGrant(ctx context.Context, t connectTarget, flow connectFlow,
 	material := grantMaterial(t, grant, handle.account)
 	// Outside the lock: an edition's custody is written over the network.
 	staged, err := a.mcp.vault.Stage(ctx, key, material, expect)
-	if err != nil {
+	// Whatever is not stored in the end is given up.
+	giveUp := func(code string, err error) (oauthAnswer, error) {
 		answer.Outcome = flowFailed
-		code := mcpFailureCode(err)
-		return answer, errors.Join(err, a.failFlow(ctx, flow, flowFailed, code))
+		err = errors.Join(err, a.failFlow(ctx, flow, flowFailed, code))
+		// An edition's custody was written already; a connection may still use
+		// the same reference.
+		if b, readErr := a.mcpReadBinding(ctx, t.service.ID, flow.Member); staged.Ref != "" && readErr == nil && b.ItemID != staged.Ref {
+			err = errors.Join(err, a.mcp.vault.Drop(ctx, key, staged.Ref))
+		}
+		a.releaseGrant(ctx, handle)
+		return answer, err
+	}
+	if err != nil {
+		return giveUp(mcpFailureCode(err), err)
 	}
 	recipient := flow.Recipient
 	write := grantBinding{Issuer: flow.Issuer, ClientID: flow.ClientID, Scopes: scopes, GrantExpires: grant.GrantExpires,
@@ -482,7 +499,7 @@ func (a *App) storeGrant(ctx context.Context, t connectTarget, flow connectFlow,
 			ExpiresAt: sql.NullInt64{Int64: grant.deadline(), Valid: grant.deadline() != 0}}}
 	release, err := a.mcp.bindingLocks.LockCtx(ctx, t.service.ID+"|"+flow.Member)
 	if err != nil {
-		return answer, err
+		return giveUp("internal_error", err)
 	}
 	var current connectFlow
 	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
@@ -499,13 +516,13 @@ func (a *App) storeGrant(ctx context.Context, t connectTarget, flow connectFlow,
 		if current.ID != flow.ID || current.Outcome != flowExchanging || row.Stored == "revoked" {
 			return errBindingStateChanged
 		}
-		if err := staged.Commit(tx); err != nil {
-			return err
-		}
 		if err := connectGrant(ctx, tx, write); err != nil {
 			return err
 		}
-		return finishFlow(ctx, tx, flow.State, flowDone, "")
+		if err := finishFlow(ctx, tx, flow.State, flowDone, ""); err != nil {
+			return err
+		}
+		return staged.Commit(tx)
 	})
 	release()
 	if errors.Is(err, errBindingStateChanged) || errors.Is(err, sql.ErrNoRows) {
@@ -519,7 +536,7 @@ func (a *App) storeGrant(ctx context.Context, t connectTarget, flow connectFlow,
 		return answer, nil
 	}
 	if err != nil {
-		return answer, errors.Join(err, a.failFlow(ctx, flow, flowFailed, "internal_error"))
+		return giveUp("internal_error", err)
 	}
 	answer.Outcome = flowDone
 	a.mcp.upstream.dropSession(t.service.ID, flow.Member)

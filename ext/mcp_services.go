@@ -144,6 +144,14 @@ type OpsCredentialChooser interface {
 	ListOpsCredentials(ctx context.Context, member string, q OpsCredentialQuery) (OpsCredentialPage, error)
 }
 
+// OpsCredentialSupport is an optional part of an edition's key custody: whether
+// its own form can take a key of credentialType for a service (the manifest's
+// site id). known is false when it cannot tell, for example because it is an
+// older version. Without it, or with known false, the form is offered as before.
+type OpsCredentialSupport interface {
+	TakesOpsCredential(ctx context.Context, service, credentialType string) (taken, known bool)
+}
+
 // OpsCredentialQuery 三种请求模式：计数（Limit=0，无 ID、无 Cursor）、计数加单条（Limit=0，带 ID）、分页（Limit 1–50，Cursor 可选）。
 type OpsCredentialQuery struct {
 	Service string // 运维目录标识（catalog id）

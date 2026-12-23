@@ -14,6 +14,7 @@ import (
 
 const (
 	connectExpiryNotice = 7 * 24 * time.Hour
+	expiryNoticeLimit   = 200 // announced in one round; the rest follow in the next
 
 	connectSweepJob = "connect.renew.sweep"
 	// One round: its time limit, how many connections it renews, how many at
@@ -126,13 +127,6 @@ func (a *App) renewDue(ctx context.Context, due appConnection, now int64) {
 		return
 	}
 	next := now + a.mcp.renewBackoff(key).Milliseconds()
-	// Calls renew once the access token ends; do not hold them off before that.
-	if grant, err := a.readGrant(write, after); err == nil {
-		if grant.accessExpires > now {
-			next = min(next, grant.accessExpires)
-		}
-		grant.clear()
-	}
 	if err := a.mcp.store.deferRenewal(write, after, after.RefreshAttempts, next); err != nil {
 		a.log.Warn("unable to postpone an account renewal", zap.String("serviceId", service.ID), zap.Error(err))
 	}
@@ -163,7 +157,7 @@ func (m *mcpRuntime) clearRenewFailures(key string) {
 // announceExpiring refreshes the member's views once for each deadline that
 // entered its notice period.
 func (a *App) announceExpiring(ctx context.Context, now int64) {
-	bindings, err := a.mcp.store.deadlinesToAnnounce(ctx, now+connectExpiryNotice.Milliseconds())
+	bindings, err := a.mcp.store.deadlinesToAnnounce(ctx, now)
 	if err != nil {
 		a.log.Warn("unable to list expiring connections", zap.Error(err))
 		return

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,6 +43,19 @@ func (a *App) addonFetchReady(ctx context.Context, install addonInstall) error {
 		}
 	}
 	return nil
+}
+
+type runnerAskedOnceKey struct{}
+
+// withRunnerAskedOnce lets everything shown for one request share one answer
+// about what the cloud runner can do. Sending a call always asks again.
+func (a *App) withRunnerAskedOnce(ctx context.Context) context.Context {
+	if ctx.Value(runnerAskedOnceKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, runnerAskedOnceKey{}, sync.OnceValue(func() error {
+		return a.addonFetchReady(ctx, addonInstall{RunKind: "cloud"})
+	}))
 }
 
 func runnerFetches(header http.Header) bool {

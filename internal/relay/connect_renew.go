@@ -170,7 +170,8 @@ func (a *App) renewGrant(ctx context.Context, s mcpService, member string, seen 
 		return nil
 	case b.RefreshAttempts > 0 && !ended && !refused:
 		return nil // unanswered once: the old token serves until it ends
-	case b.RenewAfter > now:
+	case b.RenewAfter > now && b.RenewAfter-now <= renewRetryAfter.Milliseconds():
+		// A longer wait is the sweep's own pace and does not hold a call off.
 		return mcpError{code: "connect_refresh_unavailable", retryAfterSec: int((b.RenewAfter-now)/1000) + 1}
 	case len(g.refresh) == 0:
 		if ended || refused {
@@ -240,7 +241,8 @@ func (a *App) boundClient(ctx context.Context, s mcpService, b mcpBinding) (oaut
 	}
 	app, err := a.clientAppFor(ctx, b.Issuer, install)
 	switch {
-	case err == nil && app.ClientID == b.ClientID && app.TokenEndpoint == agreed.TokenEndpoint:
+	case err == nil && app.ClientID == b.ClientID && app.TokenEndpoint == agreed.TokenEndpoint &&
+		(!method.OAuth.Discover || app.RevocationEndpoint == agreed.RevocationURL):
 		c := oauthClient{ClientID: app.ClientID, TokenURL: agreed.TokenEndpoint, Resource: agreed.Resource, Secret: app.ClientSecret,
 			AuthMethod: clientAuthMethod(method.OAuth.ClientAuth, app.ClientSecret), Revocation: method.OAuth.Revocation, Generation: app.Generation}
 		if method.OAuth.Discover {
@@ -305,13 +307,21 @@ func (a *App) renewFailed(ctx context.Context, s mcpService, b mcpBinding, ended
 
 // storeRenewal writes the new token if the connection is still the one that was
 // renewed; otherwise the token is given up.
-func (a *App) storeRenewal(ctx context.Context, s mcpService, b mcpBinding, g liveGrant, client oauthClient, next oauthGrant) error {
-	ctx, cancel := context.WithTimeout(ctx, renewWriteTimeout)
+func (a *App) storeRenewal(parent context.Context, s mcpService, b mcpBinding, g liveGrant, client oauthClient, next oauthGrant) error {
+	ctx, cancel := context.WithTimeout(parent, renewWriteTimeout)
 	defer cancel()
 	handle := &grantHandle{service: s, member: b.Member, issuer: b.Issuer, account: b.Account, client: client,
 		access: []byte(next.Access), refresh: []byte(next.Refresh)}
 	defer clear(handle.access)
 	defer clear(handle.refresh)
+	// Not written for another reason: the connection may still stand, which only
+	// a recorded issuer can tell.
+	failed := func(err error) error {
+		if handle.issuer != "" {
+			a.releaseGrant(parent, handle)
+		}
+		return err
+	}
 	expires := next.deadline()
 	var staged stagedSecret
 	var sealed []byte
@@ -326,11 +336,11 @@ func (a *App) storeRenewal(ctx context.Context, s mcpService, b mcpBinding, g li
 		sealed, err = a.sealCredential(b, mcpCredential{AccessToken: next.Access, RefreshToken: next.Refresh})
 	}
 	if err != nil {
-		return err
+		return failed(err)
 	}
 	release, err := a.mcp.bindingLocks.LockCtx(ctx, s.ID+"|"+b.Member)
 	if err != nil {
-		return err
+		return failed(err)
 	}
 	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		if err := lockServiceRow(ctx, tx, s.ID); err != nil {
@@ -344,18 +354,21 @@ func (a *App) storeRenewal(ctx context.Context, s mcpService, b mcpBinding, g li
 			g.stamp.item == "" && row.UpdatedAt != b.UpdatedAt {
 			return errBindingStateChanged
 		}
-		if staged.Commit != nil {
-			if err := staged.Commit(tx); err != nil {
-				return err
-			}
+		if err := writeRenewed(ctx, tx, s.ID, b.Member, sealed, expires, next.GrantExpires); err != nil {
+			return err
 		}
-		err = writeRenewed(ctx, tx, s.ID, b.Member, sealed, expires, next.GrantExpires)
-		return err
+		if staged.Commit != nil {
+			return staged.Commit(tx)
+		}
+		return nil
 	})
 	release()
-	if errors.Is(err, errBindingStateChanged) || errors.Is(err, sql.ErrNoRows) || mcpFailureCode(err) == "conflict" {
-		a.releaseGrant(ctx, handle)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errBindingStateChanged), errors.Is(err, sql.ErrNoRows), mcpFailureCode(err) == "conflict":
+		a.releaseGrant(parent, handle)
 		return nil
 	}
-	return err
+	return failed(err)
 }
