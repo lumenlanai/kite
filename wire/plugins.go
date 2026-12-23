@@ -348,6 +348,10 @@ type AddonLocalKeep struct {
 	Packages []string `json:"packages"`
 }
 
+// AddonFetchSealInfo is the HPKE purpose of AddonFetch.Sealed, whose plaintext
+// is the token itself. The additional data matches delivered credentials.
+const AddonFetchSealInfo = "kite-addon-fetch/v1"
+
 // AddonFetch names where a host may send the token and how. Sealed uses its own
 // HPKE purpose, so it cannot be opened as delivered credentials.
 type AddonFetch struct {

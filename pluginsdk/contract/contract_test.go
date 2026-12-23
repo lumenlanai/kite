@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -35,7 +36,10 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 		p, err := server.New("vellumcloud", "1.0.0", []server.Tool{
 			{
 				Name: "read",
-				Call: func(_ context.Context, call server.Call) (server.Result, error) {
+				Call: func(ctx context.Context, call server.Call) (server.Result, error) {
+					if call.Meta[server.MetaFetch] != nil {
+						return throughHost(ctx)
+					}
 					return server.Result{StructuredContent: map[string]json.RawMessage{
 						"args": call.Arguments, "fixture": call.Meta["fixture"],
 					}}, nil
@@ -117,6 +121,7 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 			}
 		},
 	}}})
+	checkProxyDelivery(t, root, plugin)
 	if err := manifest.CheckView(view); err != nil {
 		t.Fatalf("valid view rejected: %v", err)
 	}
@@ -264,3 +269,54 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 		t.Fatalf("devhost read call: %s", result)
 	}
 }
+
+// throughHost is the fixture's tool under proxy delivery: it reads one answer
+// through the host and reports what it was told.
+func throughHost(ctx context.Context) (server.Result, error) {
+	client := &http.Client{Transport: server.Transport(ctx)}
+	response, err := client.Get("https://api.example.com/user")
+	if err != nil {
+		return server.Result{}, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	_, denied := client.Get("https://other.example.com/user")
+	var refused *server.FetchError
+	if err != nil || !errors.As(denied, &refused) {
+		return server.Result{}, errors.Join(err, errors.New("undeclared host was not refused"))
+	}
+	return server.Result{StructuredContent: map[string]any{"body": string(body), "refused": refused.Code()}}, nil
+}
+
+// checkProxyDelivery runs the contract with the fixture republished as 1.2.
+func checkProxyDelivery(t *testing.T, root, plugin string) {
+	t.Helper()
+	proxied := strings.Replace(plugin, `"protocol":"1.1",`, `"protocol":"1.2","hosts":["api.example.com"],
+		"connect":{"site":{"id":"vellum","name":{"en":"Vellum"}},"methods":[{"id":"token","type":"secret","label":{"en":"Token"},
+		"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"secret"}],
+		"delivery":{"mode":"proxy","hosts":["api.example.com"],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]},`, 1)
+	file := filepath.Join(root, "plugin.json")
+	if err := os.WriteFile(file, []byte(proxied), 0600); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.WriteFile(file, []byte(plugin), 0600) }()
+	sent := 0
+	contract.Run(t, contract.Options{Root: root, Upstream: roundTrip(func(r *http.Request) (*http.Response, error) {
+		sent++
+		echo := "for " + r.Header.Get("Authorization")
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(echo))}, nil
+	}), Calls: []contract.Call{{Server: "vellumcloud", Tool: "read", Check: func(t *testing.T, result json.RawMessage, err error) {
+		t.Helper()
+		if err != nil || !strings.Contains(string(result), `"body":"for Bearer **********************"`) ||
+			!strings.Contains(string(result), `"refused":"fetch_host_denied"`) {
+			t.Fatalf("proxied call: %s %v", result, err)
+		}
+	}}}})
+	if sent != 1 {
+		t.Fatalf("upstream requests = %d", sent)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
