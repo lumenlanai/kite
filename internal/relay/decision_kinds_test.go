@@ -762,7 +762,7 @@ func TestCreationConfirmationCanvas(t *testing.T) {
 		}
 		for entry, list := range map[string][]map[string]any{"inbox": inbox.Decisions, "agent": res.(map[string]any)["decisions"].([]map[string]any)} {
 			if len(list) != 1 {
-				t.Fatalf("%s %s: %v", name, entry, list)
+				t.Fatalf("%s %s: %v; HTTP %d %s", name, entry, list, w.Code, w.Body.String())
 			}
 			card := list[0]["createConfirm"].(map[string]any)
 			if got, ok := card["canvas"]; ok != (canvas != "") || !reflect.DeepEqual(got, want) {

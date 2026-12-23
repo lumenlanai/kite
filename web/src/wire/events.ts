@@ -1705,13 +1705,8 @@ export interface CreateConfirmView {
   music?: { title: string; styles: string[]; vocal: string; lyrics: string; lyricsSource: 'user' | 'written' | 'polished' | (string & {}); versions: number }
   /** 这次按什么尺寸画（纸张与自定义才有）；自定义的 mm 可能没有。 */
   canvas?: {
-    id: string
-    kind: 'paper' | 'ratio' | 'custom'
-    label: { zh: string; en: string }
-    unit?: string
-    mm?: { width: number; height: number }
-    width: number
-    height: number
+    id: string; kind: 'paper' | 'ratio' | 'custom'; label: { zh: string; en: string }
+    unit?: string; mm?: { width: number; height: number }; width: number; height: number
   }
 }
 
