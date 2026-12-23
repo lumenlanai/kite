@@ -261,8 +261,11 @@ type wsConn struct {
 	watchMu        sync.RWMutex
 	convWatch      map[string]struct{} // opt-in only; legacy connections never subscribe implicitly
 	convSnapshotAt map[string]time.Time
-	watchSet       map[string]struct{}
-	watchDeclared  bool
+	// legacyConv：这条网页连接没声明认得「库里首屏 + 尾页」，对话按整窗读法应答；握手时定，之后只读。
+	legacyConv    bool
+	legacyConvAt  map[string]legacyConvPos // 旧读法连接手上的版本，watchMu 守护
+	watchSet      map[string]struct{}
+	watchDeclared bool
 
 	// ── 端到端流控（仅 web 连接使用）──
 	// 弱链路根因：终端镜像无背压推流，链路任何一跳持续吞吐低于流速时，陈旧帧在内核 TCP 缓冲堆成
