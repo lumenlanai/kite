@@ -10,7 +10,7 @@ import type { MCPToolAccess } from '../../api/mcpServices'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
-import { authText, pname, pt } from './pluginText'
+import { authText, countText, pname, pt } from './pluginText'
 
 const props = defineProps<{ plugin?: PluginView; focus?: 'egress' }>()
 const emit = defineEmits<{ back: []; saved: [id: string, name: string] }>()
@@ -150,7 +150,7 @@ const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: 
     </div>
 
     <section v-if="tools.length && (edit || checked)" class="psf-found" data-testid="plugin-service-found">
-      <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="psf-cnt">{{ pt('plugins.abilities.count', { n: tools.length }) }}</small></p>
+      <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="psf-cnt">{{ countText('plugins.abilities.count', tools.length) }}</small></p>
       <ul class="wb-card psf-tools" data-testid="plugin-tool-access">
         <li v-for="x in tools" :key="x.name" class="psf-tool">
           <span class="psf-tn">{{ x.label }}</span>
@@ -165,7 +165,7 @@ const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: 
 
   <PluginFoot>
     <span v-if="err.check" class="pf-msg bad" role="alert" data-testid="plugin-check-error">{{ err.check }}</span>
-    <span v-else-if="checked && !edit" class="pf-msg" data-testid="plugin-check-ok">{{ pt('plugins.form.checkedOk', { n: tools.length }) }}</span>
+    <span v-else-if="checked && !edit" class="pf-msg" data-testid="plugin-check-ok">{{ countText('plugins.form.checkedOk', tools.length) }}</span>
     <button v-if="edit || checked" type="button" class="primary" :disabled="busy" data-testid="plugin-save" @click="save">{{ pt('plugins.form.save') }}</button>
     <button v-else type="button" class="primary" :disabled="busy" data-testid="plugin-check" @click="check">{{ busy ? pt('plugins.form.checking') : pt('plugins.form.check') }}</button>
   </PluginFoot>

@@ -4,6 +4,8 @@ import type { PluginConnectMethod } from '../../wire/plugins'
 import { pt } from './pluginText'
 
 let held: Window | null = null
+/** 只在那个窗口自己的会话存储里记一笔「是云鸢打开的」，不含授权地址等任何内容。 */
+const MARK = 'kite.connectWindow'
 
 /** 默认选中的方式：第一种现在能用的；都用不了就是第一种。 */
 export const firstMethod = (all: PluginConnectMethod[]) => all.find((m) => !m.unavailable) ?? all[0]
@@ -14,7 +16,12 @@ export const canAuthorize = (m?: PluginConnectMethod) => m?.kind === 'oauth' && 
 export function openWaiting(): Window | null {
   const w = window.open('', '_blank')
   if (w) { w.document.title = pt('plugins.connect.opening'); w.document.body.textContent = pt('plugins.connect.opening') }
+  try { w?.sessionStorage.setItem(MARK, '1') } catch { /* 记不下就不自动关，照常跳回设置 */ }
   return w
+}
+/** 当前窗口是不是云鸢为授权打开的；只认一次，留下来接着用的窗口之后就是普通窗口。 */
+export function takeOwnMark(): boolean {
+  try { const own = sessionStorage.getItem(MARK) === '1'; sessionStorage.removeItem(MARK); return own } catch { return false }
 }
 export function holdConnectWindow(): void { dropConnectWindow(); held = openWaiting() }
 export function takeConnectWindow(): Window | null { const w = held; held = null; return w }

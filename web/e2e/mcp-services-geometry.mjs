@@ -389,7 +389,7 @@ const ROW = '[data-testid="vault-row"]'
 const rowOf = (name) => `${ROW}:has(b[title="${name}"])`
 const names = (page) => page.$$eval(`${ROW} b`, (es) => es.map((e) => e.textContent))
 const noSideScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sv, .sv *, dialog[open], dialog[open] *')].every((e) => !['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.scrollWidth <= e.clientWidth + 1))
-const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', 'Sentry', '阿里云运维子账号', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'Postmark 账号令牌', '火山引擎访问密钥', 'AWS 只读密钥', 'lin-demo', 'DeepSeek']
+const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', 'Sentry', '阿里云访问密钥', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'Postmark 账号令牌', '火山引擎访问密钥', 'AWS 只读密钥', 'lin-demo', 'DeepSeek']
 for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) {
   // 一东一西两个时区：到期日显示的都得是选的那天。
   const page = await newPage(vp, { timezoneId: vp === WIDE ? 'Asia/Shanghai' : 'America/Los_Angeles' })
@@ -524,7 +524,13 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
     await pop.waitForURL('**/sample-authorize.html?*', { timeout: 8000 })
     if (!pick) return pop.close()
     await says('waiting')
+    const closed = pick === 'approve' && pop.waitForEvent('close', { timeout: 60_000 })
     await pop.click(`[data-testid="sample-${pick}"]`)
+    // 连上了，那个窗口自己关掉，原来这一页出浮层；没连上的留着，跳回设置。
+    if (closed) {
+      await closed.catch(() => check(false, `${tag} 授权成功后新窗口没有关掉`))
+      return check(await page.waitForFunction((x) => [...document.querySelectorAll('.toast-msg')].some((e) => e.textContent.includes(x)), lang === 'zh' ? '已连接你的' : 'account is connected', { timeout: 8000 }).then(() => true, () => false), `${tag} 授权成功后原窗口没有「已连接」的浮层`)
+    }
     await pop.waitForSelector('[data-testid="plugins-ready"]', { state: 'attached', timeout: 60_000 })
     await pop.close()
   }

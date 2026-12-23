@@ -169,14 +169,14 @@ const allNavItems = computed<{ key: SettingsTab; label: string; summary: string 
     key: 'plugins',
     label: t('plugins.nav'),
     summary: summarize<{ total: number; need: number }>('plugins', t('settings.tab.pluginsSum'), pluginSum.value, (v) =>
-      v.need ? t('settings.tab.pluginsSumNeed', { n: v.total, m: v.need }) : t('settings.tab.pluginsSumOn', { n: v.total }),
+      v.need ? t(v.total === 1 ? 'settings.tab.pluginsSumNeed.only' : v.need === 1 ? 'settings.tab.pluginsSumNeed.one' : 'settings.tab.pluginsSumNeed', { n: v.total, m: v.need }) : t(v.total === 1 ? 'settings.tab.pluginsSumOn.one' : 'settings.tab.pluginsSumOn', { n: v.total }),
     ),
   },
   {
     key: 'vault',
     label: t('vault.nav'),
     summary: summarize<{ total: number; need: number }>('vault', t('vault.sum'), vaultSum.value, (v) =>
-      v.need ? t('vault.sumNeed', { n: v.total, m: v.need }) : t('vault.sumOn', { n: v.total }),
+      v.need ? t(v.need === 1 ? 'vault.sumNeed.one' : 'vault.sumNeed', { n: v.total, m: v.need }) : t('vault.sumOn', { n: v.total }),
     ),
   },
   { key: 'agents', label: t('agentAuth.nav'), summary: t('agentAccess.navSummary') },

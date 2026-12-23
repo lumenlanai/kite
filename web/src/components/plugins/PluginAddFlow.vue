@@ -13,7 +13,7 @@ import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
 import { looksLikeInstallUrl } from './usePluginCatalog'
 import { canAuthorize, dropConnectWindow, firstMethod, holdConnectWindow } from './connectWindow'
-import { pt, recipientLines, siteText } from './pluginText'
+import { countText, pt, recipientLines, siteText } from './pluginText'
 
 export type AddCategory = 'all' | CatalogCategory
 export type CatalogCategory = 'ops' | 'product' | 'other'
@@ -129,7 +129,7 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
     <!-- 安装确认 -->
     <div v-else-if="preview && policy" class="paf-confirm" data-testid="plugin-add-confirm" :data-source="third ? 'third_party' : 'official'">
       <div class="paf-src" :data-source="third ? 'third_party' : 'official'">
-        <span class="paf-src-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></span>
+        <span class="wb-ico paf-src-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></span>
         <span><b>{{ pt(third ? 'plugins.confirm.third' : 'plugins.confirm.official', { v: preview.listing.version, who }) }}</b>
           <span><PhraseText :text="pt(third ? 'plugins.confirm.thirdLine' : 'plugins.confirm.officialLine')" /></span></span>
       </div>
@@ -140,7 +140,7 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
       </section>
 
       <section>
-        <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="paf-cnt">{{ pt('plugins.abilities.count', { n: preview.permissions.tools.length }) }}</small></p>
+        <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="paf-cnt">{{ countText('plugins.abilities.count', preview.permissions.tools.length) }}</small></p>
         <OpsTierPicker v-model="policy" :tools="preview.permissions.tools" />
       </section>
 

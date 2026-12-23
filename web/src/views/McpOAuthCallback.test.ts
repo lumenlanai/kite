@@ -43,6 +43,17 @@ it('成功、拒绝、已结束、对不上号各有去处；参数先从地址�
   expect(sent[1]).toEqual({ state: 's2', error: 'access_denied', issuerKey: '3f9a1c205b7d8e64' })
   expect(toasts()).toEqual(['这次没有授权。想好了随时可以再去。'])
 
+  // 云鸢自己打开的窗口：只有连上了才关；浏览器不让关（这里的 close 什么也不做）就照常跳回设置。
+  const close = vi.spyOn(window, 'close').mockImplementation(() => {})
+  for (const [outcome, times] of [['canceled', 0], ['done', 1]] as const) {
+    sessionStorage.setItem('kite.connectWindow', '1')
+    expect(await land(`${PATH}?code=c&state=s`, 200, { serviceId: 'svc_1', installId: 'ad_1', outcome })).toContain('/?settings=plugins&plugin=ad_1')
+    expect(close).toHaveBeenCalledTimes(times)
+  }
+  await land(`${PATH}?code=c&state=s`, 200, { serviceId: 'svc_1', installId: 'ad_1', outcome: 'done' })
+  expect(close).toHaveBeenCalledTimes(1) // 不是云鸢打开的，不关
+  sent.splice(2)
+
   // 自建服务仍走原来的地址，没有插件编号。
   expect(await land('/mcp/oauth/callback?code=c3&state=s3', 200, { serviceId: 'svc_own', outcome: 'done' })).toBe('/?settings=plugins&plugin=svc_own')
   expect(sent[2]).toEqual({ state: 's3', code: 'c3' })

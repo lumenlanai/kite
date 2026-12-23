@@ -76,7 +76,7 @@ const seed = (): PluginView[] => [
   pkg({
     installId: 'ad_aliyun', serviceId: 'svc_cloud_a', name: 'aliyun', displayName: L('阿里云', 'Alibaba Cloud'), description: L('云服务器、网络与账单', 'Servers, network and billing'),
     category: 'ops', source: 'official', publisher: 'lumenlan', version: '1.1.0', runOn: { kind: 'machine', machineId: 'mc_ws', machineName: '工作站' }, iconSha256: 'sample-b',
-    connection: { status: 'expiring', methodId: 'access_key', connectedAt: inDays(-84), expiresAt: inDays(6), vaultItem: key('v_ali', '阿里云运维子账号', 'Alibaba Cloud ops user') }, policy: policy(),
+    connection: { status: 'expiring', methodId: 'access_key', connectedAt: inDays(-84), expiresAt: inDays(6), vaultItem: key('v_ali', '阿里云访问密钥', 'Alibaba Cloud access key') }, policy: policy(),
     permissions: samplePermissions('aliyun'),
     cards: [{ id: 'o-servers', position: 'ops_connection', kind: 'metric', title: L('云服务器', 'Servers') }],
     lastUse: { at: new Date().toISOString(), tool: L('查看账单', 'View billing'), countToday: 3 },

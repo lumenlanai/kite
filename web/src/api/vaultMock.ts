@@ -30,7 +30,7 @@ const login = (id: string, name: string, site: LocalText, use: Row['uses'][numbe
 const seed = (): Row[] => [
   secret('v_gh_old', L('GitHub 旧令牌', 'Old GitHub token'), types[0]!, [{ installId: 'ad_triage', name: L('议题分拣助手', 'Issue triage helper') }], { status: 'rejected' }),
   login('l_forms', 'lin-dev', L('GitHub'), { installId: 'ad_forms', name: L('代码仓库助手', 'Repo helper') }, { status: 'rejected' }),
-  secret('v_ali', L('阿里云运维子账号', 'Alibaba Cloud ops user'), types[1]!, [{ installId: 'ad_aliyun', name: L('阿里云', 'Alibaba Cloud') }], { status: 'expiring', expiresAt: inDays(6) }),
+  secret('v_ali', L('阿里云访问密钥', 'Alibaba Cloud access key'), types[1]!, [{ installId: 'ad_aliyun', name: L('阿里云', 'Alibaba Cloud') }], { status: 'expiring', expiresAt: inDays(6) }),
   login('l_calendar', 'lin@example.com', L('Google'), { installId: 'ad_calendar', name: L('日程助手', 'Calendar helper') }, { status: 'expiring', expiresAt: inDays(5) }),
   secret('v_gh', L('GitHub 个人令牌', 'GitHub personal token'), types[0]!, [
     { installId: 'ad_release', name: L('发布说明助手', 'Release notes helper') }, { installId: 'ad_weekly', name: L('议题周报', 'Issue digest') }, { installId: 'ad_review', name: L('评审助手', 'Review helper') },

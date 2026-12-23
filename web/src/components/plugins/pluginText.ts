@@ -12,6 +12,10 @@ import { SOURCE_KEY } from '../mcp/mcpLabels'
 
 export const pt = (key: string, p?: TParams) => t(key as MessageKey, p)
 
+/** 带数量的文案：英文只有一个时用单数那一句。 */
+const ONE = { 'plugins.abilities.count': 'plugins.abilities.count.one', 'plugins.form.checkedOk': 'plugins.form.checkedOk.one', 'plugins.row.members': 'plugins.row.members.one' } as const
+export const countText = (key: keyof typeof ONE, n: number) => t(n === 1 ? ONE[key] : key, { n })
+
 /** 显示名：wire 的 displayName（LocalText），缺了就用目录名。 */
 export const pname = (p: Pick<PluginView, 'displayName' | 'name'>) => lt(p.displayName) || p.name
 /** 自建服务还没读到它的能力（wire：kind=custom_tools 且 code=catalog_unread）。 */
@@ -82,7 +86,7 @@ export function connectTodo(p: PluginView): { need: string; short: string; act: 
       ...(fix ?? { act: 'signin', label: pt(gone ? 'plugins.act.reconnect' : 'plugins.act.connect') }),
     }
   }
-  if (expiring(p)) return { need: siteText('plugins.need.connExpiring', p, { day }), short: siteText('plugins.short.connExpiring', p, { day }), ...(fix ?? { act: 'signin', label: pt('plugins.act.reconnect') }) }
+  if (expiring(p)) return { need: siteText(fix ? 'plugins.need.keyExpiring' : 'plugins.need.connExpiring', p, { day }), short: siteText('plugins.short.connExpiring', p, { day }), ...(fix ?? { act: 'signin', label: pt('plugins.act.reconnect') }) }
   return null
 }
 

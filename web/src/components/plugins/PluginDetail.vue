@@ -14,7 +14,7 @@ import OpsTierPicker from '../ops/OpsTierPicker.vue'
 import WbTabs from '../WbTabs.vue'
 import PluginCards from './PluginCards.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
-import { audienceText, authText, connectMethodOf, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
+import { audienceText, authText, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
 import { keeperName } from '../settings/vaultText'
@@ -120,7 +120,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
       <div class="wb-card pd-rows">
         <div class="wb-row pd-row">
           <span class="k">{{ pt('plugins.sec.abilities') }}</span>
-          <span class="v">{{ tools.length ? pt('plugins.abilities.count', { n: tools.length }) : pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine"><PhraseText :text="abilityLine" /></small></span>
+          <span class="v">{{ tools.length ? countText('plugins.abilities.count', tools.length) : pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine"><PhraseText :text="abilityLine" /></small></span>
           <button v-if="tools.length" type="button" class="pd-link" @click="tab = 'abilities'">{{ pt('plugins.detail.seeAbilities') }}</button><span v-else></span>
         </div>
         <div class="wb-row pd-row">
@@ -154,7 +154,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
       <template v-if="custom">
         <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
         <div><dt>{{ pt('plugins.row.egress') }}</dt><dd>{{ runOnText(p) }}<small>{{ pt('plugins.row.egressHint') }}</small></dd><button v-if="p.editable" type="button" class="pd-link" @click="emit('act', 'edit')">{{ pt('plugins.row.change') }}</button></div>
-        <div><dt>{{ pt('plugins.row.audience') }}</dt><dd>{{ audienceText(p) }}<small v-if="p.custom?.audience.members">{{ pt('plugins.row.members', { n: p.custom.audience.members }) }}</small></dd></div>
+        <div><dt>{{ pt('plugins.row.audience') }}</dt><dd>{{ audienceText(p) }}<small v-if="p.custom?.audience.members">{{ countText('plugins.row.members', p.custom.audience.members) }}</small></dd></div>
       </template>
       <template v-else>
         <div><dt>{{ pt('plugins.row.version') }}</dt><dd>{{ p.version }}<small v-if="p.source === 'third_party' && p.publisher">{{ pt('plugins.from', { who: p.publisher }) }}</small></dd></div>

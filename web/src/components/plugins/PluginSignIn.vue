@@ -3,6 +3,7 @@
 // 每人用自己账号的服务：点「去登录」在新窗口打开对方的登录页，等着的时候每隔几秒、以及人回到这一页时看一次，登录好了就回到详情；填令牌的服务：在这里填好保存。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { pluginsApi, type PluginView } from '../../api/plugins'
+import { openWaiting } from './connectWindow'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
 import { pname, pt } from './pluginText'
@@ -19,10 +20,12 @@ async function go() {
   if (busy.value) return
   busy.value = true
   err.value = ''
+  // 窗口要在点击的当下打开，拿到地址再换过去。
+  let w = oauth.value ? openWaiting() : null
   try {
     const r = await pluginsApi.signIn(props.plugin, oauth.value ? undefined : token.value)
     if (r.authorizeUrl && /^https?:\/\//i.test(r.authorizeUrl)) {
-      window.open(r.authorizeUrl, '_blank', 'noopener')
+      if (w) { w.opener = null; w.location.replace(r.authorizeUrl); w = null } else window.open(r.authorizeUrl, '_blank', 'noopener')
       waiting.value = true
     }
     token.value = ''
@@ -30,6 +33,7 @@ async function go() {
   } catch {
     err.value = pt(oauth.value ? 'plugins.toast.failed' : 'plugins.signin.badToken')
   } finally {
+    w?.close()
     busy.value = false
   }
 }
