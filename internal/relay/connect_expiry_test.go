@@ -74,6 +74,22 @@ func TestConnectionExpiryAttention(t *testing.T) {
 	mcpCheck.Equal(t, before+2, after)
 	mcpCheck.True(t, notified() > start)
 
+	// Rounds that fail put the next round off, not a call that needs the account.
+	connect(1, 0, 30*day, false)
+	provider.with(func() { provider.refuseCode, provider.ttl = "invalid_client", 3600 })
+	_, before, _ = s.counts()
+	for _, days := range []float64{24, 24.1, 24.2} {
+		announced(days)
+	}
+	_, after, _ = s.counts()
+	mcpCheck.Equal(t, before+3, after)
+	provider.with(func() { provider.refuseCode = "" })
+	service, err := app.mcp.store.getService(t.Context(), s.plugins[1].ServiceID)
+	mcpCheck.NoError(t, err)
+	token, err := s.token(t.Context(), service)
+	mcpCheck.NoError(t, err)
+	mcpCheck.NotEmpty(t, token)
+
 	// Overview, list and release agree while it is ending. Those read the real
 	// clock, so the deadline is seconds away.
 	connect(0, 12, 0, true)

@@ -473,9 +473,15 @@ func testUpgradeRecipients(t *testing.T) {
 		}
 		return *out.Plugin
 	}
-	upgrade := func(plugin wire.PluginView, version, host, help string) addonInstall {
+	upgrade := func(plugin wire.PluginView, version, host, help string, reconnect bool) addonInstall {
 		t.Helper()
 		serve(plugin.Name, version, host, help)
+		var checked wire.PluginView
+		mcpCheck.NoError(t, json.Unmarshal([]byte(web.do("alice", http.MethodPost, "/v1/plugins/"+plugin.InstallID+":check-update", nil, http.StatusOK)), &checked))
+		if checked.AvailableDiff == nil {
+			t.Fatal("no update was found")
+		}
+		mcpCheck.Equal(t, reconnect, checked.AvailableDiff.ConnectChanged, version)
 		_, err := app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, version, "", true)
 		mcpCheck.NoError(t, err)
 		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // poll-ok: the installed version
@@ -491,11 +497,11 @@ func testUpgradeRecipients(t *testing.T) {
 	}
 	kept, moved := install("kept", "kept.example"), install("moved", "stay.example")
 
-	mcpCheck.Equal(t, "active", upgrade(kept, "1.1.0", "kept.example", "Add all scopes").State)
+	mcpCheck.Equal(t, "active", upgrade(kept, "1.1.0", "kept.example", "Add all scopes", false).State)
 	call("bob", kept)
 	mcpCheck.True(t, slices.Contains(upstream.seen(), "kept.example keptuser-bob"), upstream.seen())
 
-	after := upgrade(moved, "1.1.0", "moved.example", "Add every scope")
+	after := upgrade(moved, "1.1.0", "moved.example", "Add every scope", true)
 	mcpCheck.Equal(t, "installing mcp_binding_required", after.State+" "+after.Code.String)
 	for _, who := range []string{"alice", "bob"} {
 		mcpCheck.Equal(t, "expired", connection(who, moved), who)
@@ -527,4 +533,21 @@ func testUpgradeRecipients(t *testing.T) {
 	mcpCheck.Equal(t, "connected", connection("alice", kept))
 	connect("alice", kept, "another-key")
 	mcpCheck.Contains(t, told(), "Add all scopes")
+
+	// A tool listing that repeats the key is refused whole; what is installed stays.
+	upstream.mu.Lock()
+	upstream.leaks = true
+	upstream.mu.Unlock()
+	serve(kept.Name, "1.2.0", "kept.example", "Add all scopes")
+	_, err := app.upgradeAddon(t.Context(), "user-alice", kept.InstallID, "1.2.0", "", true)
+	mcpCheck.NoError(t, err)
+	current, err := app.addons.getInstall(t.Context(), kept.InstallID)
+	for deadline := time.Now().Add(10 * time.Second); err == nil && current.PendingVersion.Valid && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) { // poll-ok: the upgrade's end
+		current, err = app.addons.getInstall(t.Context(), kept.InstallID)
+	}
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "1.1.0 active mcp_catalog_sensitive", current.Version+" "+current.State+" "+current.Code.String)
+	tools, err := app.mcp.store.listTools(t.Context(), kept.ServiceID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Len(t, tools, 2)
 }
