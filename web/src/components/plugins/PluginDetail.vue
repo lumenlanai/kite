@@ -89,7 +89,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         <span class="wb-ico pd-ok" :class="{ no: p.connection.status !== 'connected' }" :style="{ '--src': `url(/icons/wb/${live ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
         <span class="v">
           <b>{{ account || siteText('plugins.conn.none', p) }}</b>
-          <template v-if="method"><small v-for="(x, i) in holderLines(p, method)" :key="i">{{ x }}</small></template>
+          <template v-if="method && account"><small v-for="(x, i) in holderLines(p, method)" :key="i">{{ x }}</small></template>
           <small v-if="keptIn && caps.mcpCredentialVault">{{ keptIn }}</small>
           <small v-else-if="keptIn"><button type="button" class="pd-link pd-vault" data-testid="plugin-conn-vault" @click="settingsUi.openAt('vault')">{{ keptIn }}</button></small>
           <small v-if="installPage" class="pd-page" data-testid="plugin-conn-page">{{ lt(installPage.label) }}<a class="pd-link" :href="installPage.url" target="_blank" rel="noopener noreferrer">{{ pt('plugins.conn.choose') }}</a></small>

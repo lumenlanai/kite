@@ -228,6 +228,8 @@ onBeforeUnmount(() => {
 .pcn-opt { display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); cursor: pointer; }
 .pcn-opt.on { border-color: var(--azure); background: var(--azure-wash); }
 .pcn-opt input { margin: 3px 0 0; accent-color: var(--azure); }
+/* 单选圆点由浏览器画：深色主题下跟着变暗，否则没选中的也是一块白。 */
+:root[data-theme='dark'] .pcn-opt input { color-scheme: dark; }
 .pcn-opt b { display: block; font-size: 13px; font-weight: 600; color: var(--ink); }
 .pcn-opt small { font-size: 12px; color: var(--ink-2); }
 .pcn-list { margin: 0; padding: 4px 14px; list-style: none; background: var(--paper); }
