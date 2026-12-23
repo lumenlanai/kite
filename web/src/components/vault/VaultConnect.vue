@@ -40,9 +40,9 @@ const entry = ref<InstanceType<typeof VaultFields> | null>(null)
 // 只有一格就用那一格的叫法（GitHub 访问令牌）；有几格的统称「密钥」。
 const keyWord = computed(() => { const f = props.method.fields ?? []; return f.length === 1 ? lt(f[0]!.label) : t('vault.new.keyWord') })
 const suggested = computed(() => siteText('plugins.connect.newName', props.plugin, { type: keyWord.value }))
-// 守狸里一点「允许」，原来那份就作废了；之后就算没连上，也不能再写「正在用」原来那份。
+// 保管应用里一点「允许」，原来那份就作废了；之后就算没连上，也不能再写「正在用」原来那份。
 const replaced = ref(false)
-// 正在用的那一份：自带保险箱有名称；守狸里的没有，用账号名认。用别的方式连着的不算。
+// 正在用的那一份：自带保险箱有名称；保管应用里的没有，用账号名认。用别的方式连着的不算。
 const current = computed(() => {
   const c = props.plugin.connection
   if (replaced.value || !c || (c.methodId && c.methodId !== props.method.id)) return undefined
@@ -119,7 +119,7 @@ const note = computed(() => {
         <span v-if="picked"><b>{{ t('vault.app.picked', { name: picked.name }) }}</b><small>{{ t('vault.app.pickedNote') }}</small></span>
         <span v-else-if="current"><b>{{ t('vault.app.current', { name: current.name }) }}</b><small>{{ t('vault.app.currentNote', { app: keeperName() }) }}</small></span>
         <span v-else><b>{{ t('vault.app.none') }}</b><small>{{ t('vault.app.noneNote', { app: keeperName() }) }}</small></span>
-        <button type="button" class="wb-btn" :disabled="busy" data-testid="vault-app-open" @click="openFrame">{{ t(picked || current ? 'vault.app.again' : 'vault.app.open') }}</button>
+        <button type="button" class="wb-btn" :disabled="busy" data-testid="vault-app-open" @click="openFrame">{{ t(picked || current ? 'vault.app.again' : 'vault.app.open', { app: keeperName() }) }}</button>
       </div>
       <KeytailFrame v-else :path="path" :accept="['bound']" :fallback-text="t('ops.add.frame.fallback', { vault: keeperName() })" :fallback-link-text="t('ops.add.frame.create', { vault: keeperName() })" :retry-label="t('ops.add.frame.retry')" @result="onBound" @close="frame = 'closed'" />
     </template>

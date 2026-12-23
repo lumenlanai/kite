@@ -8,18 +8,20 @@ import VaultKeyDialog from './VaultKeyDialog.vue'
 import VaultRemoveDialog from './VaultRemoveDialog.vue'
 import { expiryText, kindText, usedText } from './vaultText'
 import { vaultApi } from '../../api/vault'
-import { fetchKeySupport, KEY_AGENT } from '../../api/agentKey'
+import { fetchKeySupport } from '../../api/agentKey'
 import type { VaultItem, VaultPage } from '../../wire/vault'
 import { useAgentKeyStore } from '../../stores/agentKey'
+import { useFleetStore } from '../../stores/fleet'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import { t } from '../../i18n'
-import { opsList } from '../../util/opsFormat'
+import { lt, opsList } from '../../util/opsFormat'
 
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error']; changed: [] }>()
 const router = useRouter()
 const route = useRoute()
 const ui = useSettingsUiStore()
 const agentKey = useAgentKeyStore()
+const fleet = useFleetStore()
 const page = ref<VaultPage | null>(null)
 const failed = ref(false)
 const loadingMore = ref(false)
@@ -75,14 +77,16 @@ function onScroll(e: Event) {
 onMounted(load)
 
 const openPlugin = (id: string, open = '') => { ui.switchTab('plugins'); void router.replace({ path: route.path, query: { ...route.query, plugin: id, ...(open ? { open } : {}) } }) }
-async function replaceAgentKey() {
+async function replaceAgentKey(x: VaultItem) {
+  // 是哪一家由后台上报的那一行说了算；一台电脑都没有时，框里的名字用条目自己的。
+  const agent = fleet.machines.flatMap((m) => m.supportedAgents ?? []).find((a) => a.keySupport)?.name ?? lt(x.site)
   const now = await fetchKeySupport().catch(() => null)
-  if (!gone) agentKey.openDialog(KEY_AGENT, 'replace', '', null, now?.agentKey?.account.keyVersion ?? null)
+  if (!gone) agentKey.openDialog(agent, 'replace', '', null, now?.agentKey?.account.keyVersion ?? null)
 }
 function act(x: VaultItem, a: VaultItem['actions'][number]) {
   if (a === 'reconnect') return openPlugin(x.usedBy[0]!.installId!, 'signin')
   // 智能体的密钥走它原来的填写框。
-  if (a === 'replace' && x.kind === 'agent_key') return void replaceAgentKey()
+  if (a === 'replace' && x.kind === 'agent_key') return void replaceAgentKey(x)
   if (a === 'replace') keyDialog.value = { item: x }
   else removing.value = x
 }

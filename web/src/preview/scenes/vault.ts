@@ -1,4 +1,4 @@
-// 保险箱：设置页的几种状态，加上连接账号时的那一块。用 ?case= 单看一种（示例数据与「装了守狸」是整页共用的，不能同时铺开）。
+// 保险箱：设置页的几种状态，加上连接账号时的那一块。用 ?case= 单看一种（示例数据与「装了密钥保管应用」是整页共用的，不能同时铺开）。
 // i18n-allow-block: 调试页场景的示例数据，只在开发服务器里存在，生产构建不含
 import { defineComponent, h, ref, type PropType } from 'vue'
 import SettingsVault from '../../components/settings/SettingsVault.vue'

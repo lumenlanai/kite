@@ -436,7 +436,7 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
     await page.waitForSelector(rowOf('GitHub 个人令牌'), { state: 'detached', timeout: 10_000 })
     check(sameRects(before.slice(0, -1), await rects(page, ROW)), `${tag} 删除后其它行的位置或高度变了：${rectDiff(before.slice(0, -1), await rects(page, ROW))}`)
     await page.screenshot({ path: path.join(out, `vault-${vp.width}.png`) })
-    // 很多份：只有表体滚，滚到底接着取；空、读不到各有说明；不先验的换一句；守狸换一份前先说明。
+    // 很多份：只有表体滚，滚到底接着取；空、读不到各有说明；不先验的换一句；保管应用换一份前先说明。
     const scene = async (c, sel) => { await page.goto(`${base}/preview.html?scene=vault&case=${c}&lang=zh`, { waitUntil: 'load' }); await page.waitForSelector(sel, { timeout: 60_000 }); await settle(page) }
     await scene('many', ROW)
     check((await page.locator(ROW).count()) === 20, `${tag} 第一页不是 20 行`)
@@ -450,10 +450,10 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
     check((await page.innerText('[data-testid="vault-block-note"]')).includes('这里不检查它能不能用'), `${tag} 不先验时没有换说法`)
     check(await noSideScroll(page), `${tag} 录入区块有横向滚动`)
     await scene('keytail-current', '[data-testid="vault-app-row"]')
-    check((await page.innerText('[data-testid="vault-app-row"]')).includes('点「允许」后，原来那份会马上停用。'), `${tag} 守狸换一份之前没有说明`)
+    check((await page.innerText('[data-testid="vault-app-row"]')).includes('点「允许」后，原来那份会马上停用。'), `${tag} 保管应用换一份之前没有说明`)
     await page.goto(urlOf(), { waitUntil: 'load' })
     await page.waitForSelector(READY, { state: 'attached', timeout: 60_000 })
-    check(!(await page.locator('[data-tab="vault"]').count()), `${tag} 装了守狸还有保险箱页`)
+    check(!(await page.locator('[data-tab="vault"]').count()), `${tag} 装了保管应用还有保险箱页`)
     await page.close()
   } catch (e) {
     failures.push(`${tag} 脚本异常：${String(e.message).split('\n').slice(0, 3).join(' ⏎ ')}`)

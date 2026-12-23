@@ -292,7 +292,7 @@ export const pluginsApi = {
     return { plugin: await call<PluginView>('GET', `/plugins/${enc(p.installId)}`) }
   },
   // ── 连接账号（插件包）──
-  /** 选保险箱里的一份（itemId）、守狸给的引用（credentialRef），或新填一份（会存进保险箱）。 */
+  /** 选保险箱里的一份（itemId）、密钥保管应用给的引用（credentialRef），或新填一份（会存进保险箱）。 */
   async connectSecret(p: PluginView, methodId: string, use: ConnectSecretUse): Promise<PluginView> {
     if (mocked()) {
       await (await import('./vaultMock')).mockVault.use(use).catch((e: { code: string; status: number }) => { throw new PluginApiError(e.code, e.status) })

@@ -243,7 +243,7 @@ const allNavItems = computed<{ key: SettingsTab; label: string; summary: string 
   { key: 'about', label: t('settings.tab.about'), summary: appVersion },
 ])
 // 内网团队版没有打招呼、连接、隐私三页。
-// 装了守狸时密钥都在守狸里，这里不再出「保险箱」。
+// 装了密钥保管应用时密钥都在那边，这里不再出「保险箱」。
 const caps = useWebCapsStore()
 watch(() => caps.mcpCredentialVault && activeTab.value === 'vault', (gone) => { if (gone) ui.switchTab('plugins') }, { immediate: true })
 const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisible(i.key) && !(i.key === 'vault' && caps.mcpCredentialVault)))
