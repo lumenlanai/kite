@@ -27,8 +27,9 @@ async function land(url: string, status: number, data: unknown): Promise<string>
   const w = mount(McpOAuthCallback, { global: { plugins: [router] } })
   await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/'))
   await flushPromises()
+  const at = router.currentRoute.value.fullPath // 卸载会把路由重置回起点，先记下
   w.unmount()
-  return router.currentRoute.value.fullPath
+  return at
 }
 
 it('成功、拒绝、已结束、对不上号各有去处；参数先从地址栏抹掉；重复参数不提交', async () => {
