@@ -459,7 +459,14 @@ select option{background:var(--paper-2);color:var(--ink)}
   .shell{grid-template-columns:1fr}.shell.shell-2col{grid-template-columns:1fr}.nav{display:none}.main{padding:18px 16px}
   .topbar{gap:12px;padding:0 14px}
   .status .sep,.status>span:nth-child(3){display:none}
-  .top-right{display:none}.nav-tabs{margin-left:auto}
+  .nav-tabs{margin-left:auto}
+  /* 顶栏右侧只留「等你决定」、通知、设置，每个至少 40×40。「等你决定」的位置一直留着：它出现或消失时，导航、通知、设置都不动。
+     团队版（.team-console）窄屏把整排都留在顶栏，规则在 team.css，这里不碰。 */
+  html:not(.team-console) .topbar .top-right{position:relative;margin-left:0;padding-left:52px;gap:0}
+  html:not(.team-console) .topbar .top-right>:not(.waiting-pill,.bell-pill,.settings-pill){display:none}
+  html:not(.team-console) .topbar .top-right>.icon-pill{width:40px;height:40px;padding:0}
+  html:not(.team-console) .topbar .top-right>.bell-pill .bell-badge{top:4px;right:3px}
+  html:not(.team-console) .topbar .top-right>.waiting-pill{position:absolute;left:0;top:0;width:52px;height:40px;padding:0;justify-content:center;gap:4px}
   /* iOS 聚焦自动放大止血（[真机反馈⑪]）：iOS Safari 聚焦 computed font-size<16px 的可编辑元素时会整页
      zoom 且失焦不回缩（真机「终端字体巨大且无法恢复」即此）。xterm 隐藏 helper textarea 字号跟随终端
      （<16px），#326 已让它移动端不拿焦点，此处钉 16px 兜底 xterm 内部路径万一聚焦也不触发 zoom。

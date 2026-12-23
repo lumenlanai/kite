@@ -24,6 +24,8 @@ export const teamIconUrls: Readonly<Record<string, string>> = Object.freeze(
 export const startSolo = () => editionEntry('solo')?.()
 
 export async function loadTeamStyles() {
+  // 窄屏顶栏按它区分：团队版保留右侧整排（见 kite.css 680 档与 team.css 720 档）。
+  document.documentElement.classList.add('team-console')
   await import('../styles/team-devices.css')
   await import('../styles/team.css')
 }
