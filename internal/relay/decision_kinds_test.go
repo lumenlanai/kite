@@ -744,7 +744,7 @@ func TestCreationConfirmationCanvas(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		app := NewAppWithDeps(&Config{DevAllowNoWebAuth: true}, zap.NewNop(), AppDeps{})
+		app := NewAppWithDeps(&Config{DevAllowNoWebAuth: true}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{}})
 		app.projectDocuments = &decisionFixtureProjects{confirmations: "[" + item + "}]"}
 		router := gin.New()
 		app.RegisterRoutes(router)
