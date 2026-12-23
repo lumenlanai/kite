@@ -328,6 +328,12 @@ func (a *App) getVaultItems(c *gin.Context) {
 		return
 	}
 	page, err := a.vaultPage(c.Request.Context(), actor, c.Query("cursor"), c.Query("plugin"), c.Query("method"))
+	// 内置的智能体密钥没有本人起的名字，按界面语言叫它。
+	for i := range page.Items {
+		if page.Items[i].ID == agentKeyItemID && acceptsEnglish(c) && page.Items[i].Type.EN != "" {
+			page.Items[i].Name = page.Items[i].Type.EN
+		}
+	}
 	writeVaultReply(c, 200, page, err)
 }
 
@@ -535,6 +541,7 @@ func (a *App) replaceVaultItem(ctx context.Context, actor, id string, in vaultIt
 func (a *App) dropHolderSessions(ctx context.Context, actor string, holders []vaultHolder) {
 	for _, h := range holders {
 		a.mcp.upstream.dropSession(h.target.service.ID, actor)
+		a.settleConnectCards(ctx, actor, "", h.target.service.ID)
 	}
 	a.notifyMCPChanged(ctx, []string{actor})
 }

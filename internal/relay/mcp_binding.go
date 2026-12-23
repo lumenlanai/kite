@@ -598,6 +598,7 @@ func (a *App) mcpBindingChanged(ctx context.Context, s mcpService, member string
 				a.log.Warn("unable to prepare the bound plugin", zap.String("install", install.ID), zap.Error(err))
 			}
 		}
+		a.settleConnectCards(ctx, member, "", s.ID)
 	} else if s.CatalogNeedsBinding {
 		_ = a.refreshServiceCatalog(ctx, s, member)
 	}

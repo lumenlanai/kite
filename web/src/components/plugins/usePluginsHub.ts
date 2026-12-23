@@ -23,7 +23,7 @@ import { pluginSay } from './pluginToast'
 import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
 import { dropConnectWindow } from './connectWindow'
 import { usePluginKey } from './usePluginKey'
-import { pluginStatus, pname, pt, siteText, unreadable } from './pluginText'
+import { connectTodo, pluginStatus, pname, pt, siteText, unreadable } from './pluginText'
 
 export type HubView =
   | { v: 'detail' }
@@ -275,6 +275,10 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
         show({ v: 'detail' })
         if (add === 'find') { tab.value = 'all'; findFocus.value++ }
       }
+    } else if (sel.value && open === 'connect') {
+      // 连接卡带过来的：点名了一把就在「连接账号」里预选它；要换一把新的就原地开更换框。
+      if (q1('cred')) show({ v: 'signin', id: sel.value.installId, again: q1('cred') })
+      else void act(connectTodo(sel.value)?.act === 'replaceKey' ? 'replaceKey' : 'signin')
     } else if (sel.value && ['edit', 'signin', 'upgrade', 'uninstall', 'runOn'].includes(open)) void act(open === 'runOn' ? 'changeRunOn' : (open as PluginAct))
     const rest = { ...route.query }
     for (const k of DEEP) delete rest[k]

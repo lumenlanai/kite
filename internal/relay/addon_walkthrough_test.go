@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -147,6 +148,123 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 				app.mcpManagementAllowed(Identity{Actor: "user-alice"}, nil, name), name)
 		}
 	}
+	t.Run("J11 agent connects an account", func(t *testing.T) {
+		capp, crouter, cdaemon := setupMCP(t)
+		t.Cleanup(func() {
+			for _, query := range []string{"DELETE FROM vault_items WHERE scope_id='user-alice'", "DELETE FROM oauth_client_apps WHERE client_id='app-client'"} {
+				_, err := capp.addons.db.Exec(query)
+				mcpCheck.NoError(t, err)
+			}
+		})
+		guided := strings.Replace(signInPlugin, `"type":"oauth",`, `"type":"oauth","guide":{"ways":[{"title":{"zh":"手动","en":"By hand"},"steps":[{"text":{"zh":"在账号页登记应用","en":"Register the app"}}]}]},`, 1)
+		origin := serveAddonFixture(t, capp, "1.0.0", guided, nil, addonFixtureOptions{name: "signin", prefix: "signin", protocol: "1.2",
+			tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`, servers: `{"mosaic":{"type":"streamable-http","url":"https://signin.example/mcp"}}`})
+		for _, sid := range []string{"s-connect-deny", "s-connect-done"} {
+			mcpCheck.NoError(t, capp.sessions.Start(wire.SessionStarted{SessionID: sid, MachineID: "m-mcp-fixture", Agent: "codex", StartedBy: "user-alice", TUI: true}))
+		}
+		skill := ""
+		for _, section := range sessiontools.KiteSkill().Sections {
+			if section.ID == "plugins" {
+				skill = section.Body
+			}
+		}
+		var seen strings.Builder
+		call := func(sid, method string, input any) wire.ActionToolResponse {
+			t.Helper()
+			mcpCheck.True(t, capp.mcpManagementAllowed(Identity{Actor: "user-alice"}, nil, method), method)
+			response := mcpTestCall(t, capp, cdaemon, sid, method, input)
+			seen.WriteString(string(response.Data) + response.Message)
+			return response
+		}
+		for _, name := range []string{sessiontools.GetPlugin, sessiontools.ListOpsCredentials, sessiontools.SetPluginConnection, sessiontools.GetOpsCall} {
+			mcpCheck.Contains(t, skill, name)
+		}
+		client := relaytestHTTP(crouter, "alice")
+		var pending wire.PluginInstallResult
+		asked := call("s-mcp-fixture", sessiontools.InstallPlugin, gin.H{"url": origin, "reason": "Read the account", "runOn": gin.H{"kind": "remote"}, "idempotencyKey": "j11"})
+		mcpCheck.NoError(t, json.Unmarshal(asked.Data, &pending))
+		if pending.Preview == nil {
+			t.Fatal("install opened no approval card", asked.Message)
+		}
+		approved := client.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
+		var receipt struct{ Result wire.PluginInstallResult }
+		mcpCheck.NoError(t, json.Unmarshal(approved.Body.Bytes(), &receipt))
+		if receipt.Result.Plugin == nil || receipt.Result.ConnectCard == "" {
+			t.Fatal("install produced no connection card", approved.Body.String())
+		}
+		id := receipt.Result.Plugin.InstallID
+		provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600}
+		capp.mcp.upstream.outbound.client.Transport = provider
+		registered := client.Request(http.MethodPut, "/v1/plugins/"+id+"/connection/app", gin.H{"methodId": "signin", "clientId": "app-client", "clientSecret": "app-client-secret"})
+		mcpCheck.Equal(t, http.StatusOK, registered.Code, registered.Body.String())
+
+		notice := func(sid, card string) string {
+			d, _ := capp.deliveries.lookup(t.Context(), "user-alice", sid, "ops:"+card)
+			return d.Text
+		}
+		notices := func(sid string) (n int) {
+			mcpCheck.NoError(t, capp.mcp.store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM session_deliveries WHERE session_id=?", sid).Scan(&n))
+			return n
+		}
+		said := func(sid, key, prefix, account string) string {
+			loc := capp.agentLocaleOf(sid)
+			return agenttext.T(loc, "connect.outcome."+key, agenttext.P{"prefix": agenttext.T(loc, "answer.prefix."+prefix, nil), "site": "Sign-in", "account": account, "name": "Mosaic"})
+		}
+		answer := func(sid, card string) string {
+			var out struct{ Card struct{ Answer string } }
+			mcpCheck.NoError(t, json.Unmarshal(call(sid, sessiontools.GetOpsCall, gin.H{"callId": card}).Data, &out))
+			return out.Card.Answer
+		}
+		connect := func(sid string) (string, wire.ActionToolResponse) {
+			response := call(sid, sessiontools.SetPluginConnection, gin.H{"installId": id, "action": "connect", "reason": "Read the account"})
+			var out struct{ Status, ConnectCard string }
+			_ = json.Unmarshal(response.Data, &out)
+			return out.ConnectCard, response
+		}
+
+		// An unanswered card expires and says so once.
+		expired := receipt.Result.ConnectCard
+		capp.sweepDueDecisions(t.Context(), time.Now().Add(opsApprovalTTL+time.Hour))
+		mcpCheck.Equal(t, said("s-mcp-fixture", "timeout", "relay", ""), notice("s-mcp-fixture", expired))
+		mcpCheck.Equal(t, "timeout", answer("s-mcp-fixture", expired))
+
+		// A refusal is reported once and the conversation cannot ask again.
+		denied, _ := connect("s-connect-deny")
+		refused := client.Request(http.MethodPost, "/v1/ops/calls/"+denied+"/reject", gin.H{})
+		mcpCheck.Equal(t, http.StatusOK, refused.Code, refused.Body.String())
+		mcpCheck.Equal(t, said("s-connect-deny", "reject", "user", ""), notice("s-connect-deny", denied))
+		again, response := connect("s-connect-deny")
+		mcpCheck.Equal(t, "", again)
+		mcpCheck.Equal(t, "ops_call_rejected", response.ErrorCode)
+		mcpCheck.Equal(t, 1, notices("s-connect-deny"))
+
+		card, _ := connect("s-connect-done")
+		repeat, _ := connect("s-connect-done")
+		mcpCheck.True(t, card != "")
+		mcpCheck.Equal(t, card, repeat)
+		other := call("s-mcp-fixture", sessiontools.SetPluginConnection, gin.H{"installId": id, "action": "cancel", "reason": "Not mine"})
+		mcpCheck.Equal(t, "ops_not_requester", other.ErrorCode)
+		described := call("s-connect-done", sessiontools.GetPlugin, gin.H{"installId": id})
+		mcpCheck.Contains(t, string(described.Data), "Register the app")
+
+		// The computer is away while the owner signs in: the result waits for it.
+		capp.hub.removeDaemon("m-mcp-fixture", cdaemon)
+		signIn := &signInCase{t: t, app: capp, router: crouter, provider: provider, plugins: []wire.PluginView{*receipt.Result.Plugin}}
+		signIn.connect(0)
+		awaitAddonActive(t, capp, id)
+		for deadline := time.Now().Add(10 * time.Second); notices("s-connect-done") == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		}
+		cdaemon = seedOwnedMachine(capp, "user-alice", "m-mcp-fixture", "")
+		mcpCheck.Equal(t, said("s-connect-done", "connected", "relay", agenttext.T(capp.agentLocaleOf("s-connect-done"), "connect.outcome.account", agenttext.P{"account": "ann"})), notice("s-connect-done", card))
+		mcpCheck.Equal(t, "connected", answer("s-connect-done", card))
+		capp.settleConnectCards(t.Context(), "user-alice", "", receipt.Result.Plugin.ServiceID)
+		mcpCheck.Equal(t, 1, notices("s-connect-done"))
+		ready, _ := connect("s-connect-done")
+		mcpCheck.Equal(t, "", ready)
+		for _, secret := range []string{"app-client-secret", "auth.example/authorize", "authorizeUrl", "flowId", "fixture-code", "signin-access-", "signin-refresh-"} {
+			mcpCheck.NotContains(t, seen.String(), secret)
+		}
+	})
 	t.Run("C10 agent app walkthrough", func(t *testing.T) {
 		wapp, wrouter, wdaemon := setupMCP(t)
 		view := []byte(`<!doctype html><html><body>ops</body></html>`)

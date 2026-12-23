@@ -59,7 +59,7 @@ watch(() => [props.method.id, props.plugin.installId, app.value], async () => {
   // 能用的排前面；不能用的也列出来并写明原因，免得以为丢了。
   const order = { ok: 0, expiring: 0, rejected: 1, expired: 2 }
   items.value = [...list].sort((a, b) => order[a.status] - order[b.status])
-  const first = items.value.find((i) => i.id === current.value?.id) ?? items.value[0]
+  const first = items.value.find((i) => i.id === props.preselect) ?? items.value.find((i) => i.id === current.value?.id) ?? items.value[0]
   // 列表回来得晚、人已经在填新的：不替他换走，免得填的内容丢了。
   if (first && order[first.status] === 0 && !entry.value?.touched) { from.value = 'saved'; itemId.value = first.id }
 }, { immediate: true })

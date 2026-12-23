@@ -53,7 +53,7 @@ func OpsTools() []Tool {
 		def(ListOpsTools, agenttext.T(agenttext.ZH, "ops.tool.list_tools", nil), true, nil, nil),
 		def(ListOpsCalls, agenttext.T(agenttext.ZH, "tool.list_ops_calls.desc", nil), true,
 			[]string{"serviceId", "installId", "member", "sessionId", "actionId", "since", "cursor"}, nil),
-		def(ListOpsCredentials, agenttext.T(agenttext.ZH, "tool.list_ops_credentials.desc", nil), true, []string{"plugin", "cursor"}, []string{"plugin"}),
+		def(ListOpsCredentials, agenttext.T(agenttext.ZH, "tool.list_ops_credentials.desc", nil), true, []string{"plugin", "cursor"}, nil),
 		def(GetOpsCall, agenttext.T(agenttext.ZH, "tool.get_ops_call.desc", nil), true, []string{"callId"}, []string{"callId"}),
 		def(TestOpsConnection, agenttext.T(agenttext.ZH, "tool.test_ops_connection.desc", nil), true, []string{"serviceId"}, []string{"serviceId"}),
 		cards,

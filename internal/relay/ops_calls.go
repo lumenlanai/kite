@@ -293,6 +293,8 @@ func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, 
 	var approvers []string
 	if call.Tool == addonInstallOp {
 		approvers, err = a.addonInstallApprovers(ctx, svc.Scope, svc.ScopeID, call.Member)
+	} else if call.Tool == addonDisconnectOp {
+		approvers = []string{call.Member}
 	} else {
 		approvers, err = a.opsApprovers(ctx, svc, call.Member)
 	}
@@ -893,6 +895,8 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	var tool mcpCatalogTool
 	if call.Tool == addonInstallOp {
 		svc = mcpService{ID: call.ServiceID, Scope: call.Scope, ScopeID: call.ScopeID}
+	} else if call.Tool == addonDisconnectOp {
+		svc, err = a.mcpVisibleService(ctx, actor, call.ServiceID)
 	} else if isAddonOperation(call.Tool) {
 		svc, err = a.mcpAdminService(ctx, actor, call.ServiceID)
 	} else if call.Tool == opsPolicyTool {
@@ -906,6 +910,8 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	var approvers []string
 	if call.Tool == addonInstallOp {
 		approvers, err = a.addonInstallApprovers(ctx, svc.Scope, svc.ScopeID, call.Member)
+	} else if call.Tool == addonDisconnectOp {
+		approvers = []string{call.Member}
 	} else {
 		approvers, err = a.opsApprovers(ctx, svc, call.Member)
 	}

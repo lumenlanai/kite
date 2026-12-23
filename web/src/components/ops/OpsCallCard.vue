@@ -169,8 +169,11 @@ async function answer(yes: boolean) {
 // 「去连接」：把人带到运维页、打开已选好这家的添加服务弹框；卡本身不放表单。地址里只带卡号（建议的凭据由运维页从卡的内容里取）。连接成功后服务端把这张卡结清。
 function goConnect() {
   routeDialogs.close()
-  // 插件的账号：到设置 · 插件的「连接账号」，在那里授权或填密钥。
-  if (pluginConnect.value) return void router.push(pluginsLink({ plugin: c.value.installId, open: 'signin' }))
+  // 插件的账号：到设置 · 插件。没连的进「连接账号」；密钥快到期或对方不认的，进详情原地换。
+  if (pluginConnect.value) {
+    const cred = c.value.credential?.id
+    return void router.push(pluginsLink({ plugin: c.value.installId, open: 'connect', ...(cred ? { cred } : {}) }))
+  }
   void router.push({ path: OPS_PATH, query: { connect: c.value.catalogId ?? '', card: props.decision.id } })
 }
 async function keepWaiting() {
