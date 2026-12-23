@@ -279,6 +279,7 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	mcpCheck.NoError(t, json.Unmarshal([]byte(request("alice", http.MethodPut, "/v1/vault/items/"+old.ID+"/value",
 		gin.H{"fields": gin.H{"token": vaultMarkLegacy}, "generation": old.Generation}, http.StatusOK)), &converted))
 	mcpCheck.Equal(t, "secret", converted.Kind)
+	mcpCheck.Equal(t, "Mosaic", converted.Name) // named after the site, which only has an English name
 	var oldColumn int
 	mcpCheck.NoError(t, app.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM mcp_bindings WHERE service_id=? AND secret_ct IS NOT NULL",
 		plugins[1].ServiceID).Scan(&oldColumn))

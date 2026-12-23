@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -223,7 +224,7 @@ func (a *App) stageSecret(ctx context.Context, actor string, kind wire.VaultType
 	}
 	name := strings.TrimSpace(in.Name)
 	if in.autoName {
-		name = mcpTrimRunes(kind.Site.ZH, vaultNameRunes)
+		name = mcpTrimRunes(cmp.Or(kind.Site.ZH, kind.Site.EN), vaultNameRunes)
 	} else if name == "" || len([]rune(name)) > vaultNameRunes || strings.ContainsFunc(name, unicode.IsControl) ||
 		containsValue(name, fields) {
 		clearFields(fields)
