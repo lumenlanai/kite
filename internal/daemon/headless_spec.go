@@ -103,6 +103,9 @@ type headlessSpec struct {
 	resultShape       headlessResultShape
 	// reportsCostUSD 表示一次性调用的最终结果里带本次花费（total_cost_usd）。
 	reportsCostUSD bool
+	// sealedAutomation 表示自动运行时只用登记的参数：不带用户配置的启动参数，也不带 GitHub 与
+	// 云鸢的凭据。给只靠命令行参数限制权限、又能读本机并联网的家。
+	sealedAutomation bool
 
 	// permissions 是三档放行策略各自的 argv / env。缺某一档 = 该家在矩阵里没有已核实的写法，
 	// 宁可拒绝也不瞎给一个可能把权限放开的参数。

@@ -69,6 +69,11 @@ func (a *App) agentKeyMachine(m Machine) wire.AgentKeyMachine {
 	a.hub.mu.RUnlock()
 	out.State = "M1"
 	out.Code = "injection_update_required"
+	// Windows 上密钥送达有意关着，更新也不会有这项能力：如实说用不了。状态仍用 M2，旧网页按「这台电脑不能用」显示。
+	// 以后 Windows 报了这项能力，下面照常改写。
+	if m.OS == "windows" && !v2 {
+		out.State, out.Code = "M2", wire.DSRErrorKeyPlatformUnsupported
+	}
 	for _, info := range m.ReportedAgents {
 		if !isDSHVendor(info.Vendor) && !isDSHVendor(info.Name) {
 			continue
@@ -116,8 +121,11 @@ func (a *App) agentKeySupport(ctx context.Context, owner string) (wire.KeySuppor
 			old.Reason = wire.KeySupportMachineReasonDaemonUpdateRequired
 		case "M2":
 			old.Reason = wire.KeySupportMachineReasonGuardUnavailable
-			if entry.Code == "clock_unavailable" {
+			switch entry.Code {
+			case "clock_unavailable":
 				old.Reason = wire.KeySupportMachineReasonClockUnavailable
+			case wire.DSRErrorKeyPlatformUnsupported:
+				old.Reason = wire.KeySupportMachineReasonPlatformUnsupported
 			}
 		}
 		if entry.State == "M3" {

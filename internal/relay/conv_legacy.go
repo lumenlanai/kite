@@ -26,6 +26,8 @@ const (
 	// 电脑端重连后还在恢复入库时回 snapshot_busy，隔一会儿再取。
 	legacyConvBusyTries = 6
 	legacyConvBusyGap   = 500 * time.Millisecond
+	// convStoreCheckBy 限住转发路径上那一次库流查询。
+	convStoreCheckBy = 3 * time.Second
 )
 
 // legacyConvPos 是一条旧读法连接手上的纪元与版本。旧客户端往上翻时两者对不上就整份重取。
@@ -147,6 +149,20 @@ func (a *App) legacyConvStream(ctx context.Context, actor, session string) (s co
 		return s, false, wire.ConvSnapshotDeniedBusy
 	}
 	return s, s.readable(), ""
+}
+
+// convReadableInStore 报告库里有没有这段对话可读的库流。
+func (a *App) convReadableInStore(session string) (bool, error) {
+	if a.convStore == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(a.backgroundParent(), convStoreCheckBy)
+	defer cancel()
+	s, err := a.convStore.stream(ctx, session)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && s.readable(), err
 }
 
 // legacyConvSnapshot 是首屏、往上翻与替代推送共用的组装：库里 BeforeSeq 之前最新的一窗并上尾页，

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -22,6 +23,9 @@ import (
 // hnBusyNoticeMaxAge：主持一直忙着时，提醒最长攒这么久；超过它仍按普通过期处理。
 const hnBusyNoticeMaxAge = 6 * time.Hour
 
+// hnItemsMax：每一类最多列几条明细。
+const hnItemsMax = 5
+
 // 提醒类别。
 const (
 	hnCatAsk     = "ask"     // 在等回答（审批 / 选项 / 提问）
@@ -30,6 +34,9 @@ const (
 	hnCatStalled = "stalled" // 长时间没有输出
 	hnCatFailed  = "failed"  // 自己报告失败
 	hnCatBlocked = "blocked" // 自己报告受阻
+
+	hnCatNudgeReview = "nudge_review" // 催办：交上来的成果等了很久还没处理
+	hnCatNudgeAsk    = "nudge_ask"    // 催办：等回复等了很久
 )
 
 // hnCategory 把一条事件归到提醒类别；返回 "" 表示它不是「要主持处理」的那一类（做完了、已结束这类仍逐条写）。
@@ -41,11 +48,11 @@ func hnCategory(kind string, detail map[string]any) string {
 	case sessiontools.EventSubmissionRequested:
 		return hnCatReview
 	case sessiontools.EventMemberWaitingHost:
-		// 交审或等输入超过 10 分钟没人接：按它等的是什么归类（以前没归类，正文成了空的「：。」）。
+		// 交审或等输入超过 10 分钟没人接：单独算催办，不能读起来像又交了一次。
 		if str("subject") == "submission" {
-			return hnCatReview
+			return hnCatNudgeReview
 		}
-		return hnCatAsk
+		return hnCatNudgeAsk
 	case sessiontools.EventSessionStalledByModel:
 		return hnCatModel
 	case sessiontools.EventSessionStalled:
@@ -68,10 +75,13 @@ func hnCategory(kind string, detail map[string]any) string {
 }
 
 // hnDigestLines 写合并提醒：只有数量与分类，不带任何一路的正文；末尾一句告诉主持去哪里看。
-func hnDigestLines(loc agenttext.Locale, counts map[string]int, reviewItems []string) []string {
+// items 是按类别列出的明细（哪一路、编号、等了多久），每类最多 hnItemsMax 条。
+func hnDigestLines(loc agenttext.Locale, counts map[string]int, items map[string][]string) []string {
 	phrases := []struct{ cat, key string }{
 		{hnCatAsk, "notice.member.hn.ask"},
 		{hnCatReview, "notice.member.hn.review"},
+		{hnCatNudgeReview, "notice.member.hn.nudge_review"},
+		{hnCatNudgeAsk, "notice.member.hn.nudge_ask"},
 		{hnCatModel, "notice.member.hn.model"},
 		{hnCatStalled, "notice.member.hn.stalled"},
 		{hnCatFailed, "notice.member.hn.failed"},
@@ -81,10 +91,14 @@ func hnDigestLines(loc agenttext.Locale, counts map[string]int, reviewItems []st
 	for _, p := range phrases {
 		if n := counts[p.cat]; n > 0 {
 			part := agenttext.T(loc, p.key, agenttext.P{"count": n})
-			if p.cat == hnCatReview && len(reviewItems) > 0 {
-				part += strings.Join(reviewItems, "")
-				if n > 5 {
-					part += agenttext.T(loc, "notice.member.hn.review_more", agenttext.P{"n": n})
+			if list := items[p.cat]; len(list) > 0 {
+				part += strings.Join(list, "")
+				if n > hnItemsMax {
+					more := "notice.member.hn.nudge_more"
+					if p.cat == hnCatReview {
+						more = "notice.member.hn.review_more"
+					}
+					part += agenttext.T(loc, more, agenttext.P{"n": n})
 				}
 			}
 			parts = append(parts, part)
@@ -97,7 +111,7 @@ func hnDigestLines(loc agenttext.Locale, counts map[string]int, reviewItems []st
 		agenttext.T(loc, "notice.member.hn.head", agenttext.P{"parts": strings.Join(parts, agenttext.T(loc, "notice.member.hn.separator", nil))}),
 		agenttext.T(loc, "notice.member.hn.tail", nil),
 	}
-	if counts[hnCatReview] > 0 {
+	if counts[hnCatReview] > 0 || counts[hnCatNudgeReview] > 0 {
 		lines = append(lines, agenttext.T(loc, "notice.member.hn.tail_review", nil))
 	}
 	return lines
@@ -111,9 +125,45 @@ func hnSubmissionItem(loc agenttext.Locale, lane, id string, version any) string
 	return item
 }
 
-// hnSubmissionRef：交审提醒带上交审编号，主持经 get_notice_refs 取。
+// hnItem 写一条明细；返回 "" 表示这一类不列明细。
+func hnItem(loc agenttext.Locale, cat, lane, submissionID string, detail map[string]any) string {
+	minutes, _ := detail["waitedMinutes"].(float64)
+	switch cat {
+	case hnCatReview:
+		if submissionID != "" {
+			return hnSubmissionItem(loc, lane, submissionID, detail["submissionVersion"])
+		}
+	case hnCatNudgeReview:
+		if submissionID != "" {
+			return agenttext.T(loc, "notice.member.hn.nudge_review_item", agenttext.P{"laneKey": lane, "submissionId": submissionID, "minutes": int(minutes)})
+		}
+	case hnCatNudgeAsk:
+		return agenttext.T(loc, "notice.member.hn.nudge_ask_item", agenttext.P{"laneKey": lane, "minutes": int(minutes)})
+	}
+	return ""
+}
+
+// noticeSaysNudgeAlready：队列每个成员只留一行。原来那条交审 / 提问还没送出时，催办不盖掉它——
+// 否则主持只收到「不是新的」，却从没见过原来那条。
+func (a *App) noticeSaysNudgeAlready(ctx context.Context, row memberNoticeRow) (bool, error) {
+	if row.Event.Kind != sessiontools.EventMemberWaitingHost {
+		return false, nil
+	}
+	existing, ok, err := a.existingMemberNotice(ctx, row)
+	if err != nil || !ok || !memberNoticeOpen(existing.Status) {
+		return false, err
+	}
+	nudge, old := eventDetail(row.Event), eventDetail(existing.Event)
+	if nudge["subject"] == "submission" {
+		return existing.Event.Kind == sessiontools.EventSubmissionRequested && old["submissionId"] == nudge["submissionId"], nil
+	}
+	return existing.Event.Kind == sessiontools.EventSessionStatus && old["state"] == sessiontools.StatusNeedsInput, nil
+}
+
+// hnSubmissionRef：交审提醒与它的催办带上交审编号，主持经 get_notice_refs 取。
 func hnSubmissionRef(row memberNoticeRow, text func(string) string, names noticeNames) (wire.NoticeRef, bool) {
-	if row.Event.Kind != sessiontools.EventSubmissionRequested {
+	if row.Event.Kind != sessiontools.EventSubmissionRequested &&
+		(row.Event.Kind != sessiontools.EventMemberWaitingHost || text("subject") != "submission") {
 		return wire.NoticeRef{}, false
 	}
 	id := text("submissionId")

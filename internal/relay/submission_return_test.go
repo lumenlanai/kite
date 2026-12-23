@@ -990,66 +990,141 @@ func TestRulingSubmissionRoundTrip(t *testing.T) {
 	}
 }
 
+// 防：催办与新交审送到主持那里是同一句话，看起来像又交了一次。走真实的提醒任务，读送出的正文与 refs。
 func TestMemberWaitingHostRemindsOnce(t *testing.T) {
-	a := newTestApp()
-	seedOwnedMachine(a, "userA", "m1", "")
-	id := seedCodenameTask(t, a, "等待提醒")
-	ctx := context.Background()
-	raw, _ := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "成果", "question": "请主持评审成果"}, "idempotencyKey": "waiting-report"})
-	if _, err := a.submitForReview(ctx, localSessionAgent("userA", "sMember"), raw); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var since time.Time
-	for _, ev := range rows {
-		if ev.Kind == sessiontools.EventSubmissionRequested {
-			since = ev.CreatedAt
-		}
-	}
-	if since.IsZero() {
-		t.Fatal("submission event missing")
-	}
-	counts := func() (int, int) {
-		t.Helper()
-		events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		n := 0
-		for _, ev := range events {
-			if ev.Kind == sessiontools.EventMemberWaitingHost {
-				n++
-				member, _ := a.sessions.Get(ev.SessionID)
-				if ev.SessionID != "sMember" || a.memberRecipient(nil, member) != "sLead" {
-					t.Fatalf("wrong recipient: %+v", ev)
+	// queued：原来那条还没送出就到了催办时间，只说原来那一次。
+	for _, name := range []string{"submission/delivered", "submission/queued", "needs_input/delivered", "needs_input/queued"} {
+		t.Run(name, func(t *testing.T) {
+			subject, timing, _ := strings.Cut(name, "/")
+			a := newTestApp()
+			dc := seedOwnedMachine(a, "userA", "m1", "")
+			dc.memberEventsCap, dc.termDeliverJoinCap = true, true
+			id := seedCodenameTask(t, a, "等待提醒")
+			ctx := context.Background()
+			var job schedule.Job
+			for _, candidate := range a.saJobs() {
+				if candidate.Spec.Name == "member.notices" {
+					job = candidate
 				}
 			}
-		}
-		notices, err := a.notify.Store().(notify.LocalCenterStore).List(ctx, "userA", notify.CategorySession, "", 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nn := 0
-		for _, notice := range notices {
-			var payload map[string]any
-			_ = json.Unmarshal(notice.Payload, &payload)
-			if payload["noticeKind"] == "member_waiting_host" {
-				nn++
+			// deliver 跑一次提醒任务；送到主持的那一条随即回执并结束主持这一轮。
+			deliver := func() (string, []wire.NoticeRef) {
+				t.Helper()
+				if _, err := job.Run(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var out []wire.MemberNotice
+				for _, frame := range collectDaemonFrames(dc) {
+					var notice wire.MemberNotice
+					if frame.Type == wire.TypeMemberNotice && frame.Decode(&notice) == nil {
+						out = append(out, notice)
+					}
+				}
+				if len(out) != 1 || len(out[0].Entries) != 1 {
+					t.Fatalf("want one reminder, got %+v", out)
+				}
+				refs, found, err := a.noticeRefs.get(ctx, "userA", "sLead", out[0].NoticeID)
+				if err != nil || !found {
+					t.Fatalf("notice refs: %t %v", found, err)
+				}
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeMemberNoticeReceipt, wire.MemberNoticeReceipt{SessionID: "sLead", NoticeID: out[0].NoticeID, Generation: out[0].Generation, Status: "injected"}))
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "sLead", Generation: out[0].Generation, Code: "completed", Message: "好的"}))
+				return out[0].Entries[0].Text, refs.Refs
 			}
-		}
-		return n, nn
-	}
-	a.sweepMembersWaitingHost(ctx, since.Add(9*time.Minute))
-	if n, nn := counts(); n != 0 || nn != 0 {
-		t.Fatalf("early notice: %d/%d", n, nn)
-	}
-	for _, minutes := range []int{11, 12, 40} {
-		a.sweepMembersWaitingHost(ctx, since.Add(time.Duration(minutes)*time.Minute))
-		if n, nn := counts(); n != 1 || nn != 1 {
-			t.Fatalf("minute %d: %d events / %d notices", minutes, n, nn)
-		}
+			method, args := sessiontools.ReportStatus, map[string]any{"state": "needs_input", "summary": "请确认方案"}
+			if subject == "submission" {
+				method, args = sessiontools.SubmitForReview, map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "成果", "question": "请主持评审成果"}, "idempotencyKey": "waiting-report"}
+			}
+			raw, _ := json.Marshal(args)
+			if _, err := a.agentToolCall(ctx, localSessionAgent("userA", "sMember"), method, raw); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var since time.Time
+			submissionID := ""
+			for _, ev := range rows {
+				if ev.Kind == sessiontools.EventSubmissionRequested || ev.Kind == sessiontools.EventSessionStatus {
+					since = ev.CreatedAt
+					submissionID, _ = eventDetail(ev)["submissionId"].(string)
+				}
+			}
+			if since.IsZero() {
+				t.Fatal("member event missing")
+			}
+			first := "1 路在等你回答"
+			nudge := "催办（不是新的提问）：1 路还在等你回复（J：已等 11 分钟）"
+			if subject == "submission" {
+				first = "1 路交来了成果，等你评审（J：" + submissionID + "） v1"
+				nudge = "催办（不是新的交审）：1 路交来的成果还在等你评审（J：" + submissionID + "，已等 11 分钟）"
+			}
+			check := func(text string, refs []wire.NoticeRef, want, absent string) {
+				t.Helper()
+				if !strings.Contains(text, "- "+want+"。") || strings.Contains(text, absent) {
+					t.Fatalf("reminder body: %q, want %q", text, want)
+				}
+				matches := 0
+				for _, ref := range refs {
+					if ref.Kind == wire.NoticeRefSubmission && ref.ID == submissionID {
+						matches++
+					}
+				}
+				if subject == "submission" && matches != 1 {
+					t.Fatalf("submission ref: %+v", refs)
+				}
+			}
+			if timing == "delivered" {
+				text, refs := deliver()
+				check(text, refs, first, "催办")
+			}
+			counts := func() (int, int) {
+				t.Helper()
+				events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				n := 0
+				for _, ev := range events {
+					if ev.Kind == sessiontools.EventMemberWaitingHost {
+						n++
+						member, _ := a.sessions.Get(ev.SessionID)
+						if ev.SessionID != "sMember" || a.memberRecipient(nil, member) != "sLead" {
+							t.Fatalf("wrong recipient: %+v", ev)
+						}
+					}
+				}
+				notices, err := a.notify.Store().(notify.LocalCenterStore).List(ctx, "userA", notify.CategorySession, "", 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nn := 0
+				for _, notice := range notices {
+					var payload map[string]any
+					_ = json.Unmarshal(notice.Payload, &payload)
+					if payload["noticeKind"] == "member_waiting_host" {
+						nn++
+					}
+				}
+				return n, nn
+			}
+			a.sweepMembersWaitingHost(ctx, since.Add(9*time.Minute))
+			if n, nn := counts(); n != 0 || nn != 0 {
+				t.Fatalf("early notice: %d/%d", n, nn)
+			}
+			for _, minutes := range []int{11, 12, 40} {
+				a.sweepMembersWaitingHost(ctx, since.Add(time.Duration(minutes)*time.Minute))
+				if n, nn := counts(); n != 1 || nn != 1 {
+					t.Fatalf("minute %d: %d events / %d notices", minutes, n, nn)
+				}
+			}
+			text, refs := deliver()
+			if timing == "delivered" {
+				check(text, refs, nudge, first)
+			} else {
+				check(text, refs, first, "催办")
+			}
+		})
 	}
 }

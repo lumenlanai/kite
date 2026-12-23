@@ -21,6 +21,10 @@ const FRIENDLY_ZONES: Record<string, Record<Locale, string>> = {
 // Store the equivalent civil time zone instead; the protocol identifier remains internal.
 const CLIENT_ZONE_ALIASES: Record<string, string> = {
   'Etc/GMT-8': 'Asia/Shanghai',
+  // 同一个时区的旧名：部分浏览器仍报旧名，按新名比较，不当成两个时区。
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Etc/UTC': 'UTC',
+  'Etc/GMT': 'UTC',
 }
 
 export function clientTimeZone(reported?: string): string {
@@ -34,6 +38,15 @@ export function clientTimeZone(reported?: string): string {
   }
   const normalized = (zone ?? '').trim() || 'UTC'
   return CLIENT_ZONE_ALIASES[normalized] ?? normalized
+}
+
+/** 可选的时区：常用的排前面，其余按名称排；同一时区的旧名不重复列。 */
+export function timeZoneChoices(): string[] {
+  const common = Object.keys(FRIENDLY_ZONES)
+  // 老浏览器没有这份清单：只给常用的。
+  const list = (Intl as { supportedValuesOf?: (key: 'timeZone') => string[] }).supportedValuesOf?.('timeZone') ?? []
+  const all = list.filter((z) => clientTimeZone(z) === z && !common.includes(z))
+  return [...common, ...all.sort()]
 }
 
 export function friendlyTimeZoneLabel(zone: string, language: Locale): string {
