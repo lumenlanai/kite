@@ -261,7 +261,9 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	}
 	service = addonServiceOf(service, install, candidate.Manifest)
 	service.Auth.ServerKey = input.serverKey
-	waitingForBinding := install.RunKind == "remote" && service.AuthKind == "token"
+	// A plugin with a remote service waits for the account; one that also runs
+	// locally prepares and then stops at the remote for the same reason.
+	waitingForBinding := install.RunKind == "remote" && needsBoundRemote(candidate.Manifest)
 	if waitingForBinding {
 		install.PrepareID = sql.NullString{}
 		install.Code = mcpNullableString("mcp_binding_required")
@@ -630,19 +632,18 @@ func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, serv
 		return
 	}
 	a.addons.clearRetry(install.ID)
-	if service.AuthKind == "token" && install.RunKind == "remote" {
+	if needsBoundRemote(manifest) {
 		a.settleConnectCards(ctx, install.InstalledBy, "", service.ID)
 	}
 	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 }
 
 func (a *App) queueBoundRemoteAddon(ctx context.Context, install addonInstall, service mcpService) error {
-	if install.RunKind != "remote" || install.State != "installing" ||
-		install.PrepareID.Valid || install.Code.String != "mcp_binding_required" {
+	if install.State != "installing" || install.PrepareID.Valid || install.Code.String != "mcp_binding_required" {
 		return nil
 	}
 	manifest, err := install.manifest()
-	if err != nil {
+	if err != nil || !needsBoundRemote(manifest) {
 		return err
 	}
 	previous := install.UpdatedAtMS
@@ -1429,6 +1430,10 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 		return err
 	}
 	var calls []opsCall
+	held, err := a.holdServiceGrants(ctx, service)
+	if err != nil {
+		return err
+	}
 	err = a.addons.deleteInstall(ctx, install, func(tx *sql.Tx) error {
 		if err := lockAddonService(ctx, tx, service.ID, install.ID); err != nil {
 			return err
@@ -1451,6 +1456,7 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 	}
 	a.mcp.upstream.dropService(service.ID)
 	after := context.WithoutCancel(ctx)
+	a.releaseServiceGrants(after, held)
 	for _, call := range calls {
 		a.logOpsCallToAction(after, call)
 		a.emitOpsSettlement(after, call.ID)

@@ -134,10 +134,17 @@ func (a *App) connectSecret(ctx context.Context, actor string, service mcpServic
 			return err
 		}
 	}
+	// A signed-in account this replaces is given up like a disconnected one.
+	replaced := a.holdGrant(ctx, service, current)
+	defer replaced.clear()
 	if err := a.writeConnection(ctx, target, write, staged, in); err != nil {
 		return err
 	}
 	a.mcp.upstream.dropSession(service.ID, actor)
+	if replaced != nil {
+		a.releaseGrant(context.WithoutCancel(ctx), replaced)
+		a.dropCustody(context.WithoutCancel(ctx), service.ID, actor, replaced.ref)
+	}
 	if staged != nil {
 		a.auditConnect(AuditMCPVaultItemSet, actor, write.ItemID, map[string]any{"op": "create", "connections": 1})
 	}
@@ -322,6 +329,9 @@ func (a *App) writeConnection(ctx context.Context, target connectTarget, write v
 			}
 		}
 		if err := connectBinding(ctx, tx, write); err != nil {
+			return err
+		}
+		if err := deleteGrantItem(ctx, tx, target.service.ID, target.actor); err != nil {
 			return err
 		}
 		if write.ItemID != "" {

@@ -29,11 +29,7 @@ func (h hostMCP) RevokeMemberAccess(ctx context.Context, id, member, by string) 
 	if !h.a.mcpScopePolicy().MCPMemberAdmin(ctx, by, id, member) {
 		return mcpFailure("mcp_scope_forbidden", "")
 	}
-	if err := h.a.revokeAccess(ctx, id, member, by); err != nil {
-		return err
-	}
-	h.a.mcpAuditMutation("mcp.binding.revoke", by, id)
-	return nil
+	return h.a.revokeAccess(ctx, id, member, by)
 }
 
 func (h hostMCP) RestoreMemberAccess(ctx context.Context, id, member string) error {
