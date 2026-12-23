@@ -137,6 +137,16 @@ func TestConnectAppRegistration(t *testing.T) {
 			t.Fatalf("the app secret was shown: %s", shown)
 		}
 	}
+	// The interface from before accounts stores a vault item, not the old column.
+	options := signInFixture("apptoken")
+	options.category, options.servers = "", `{"mosaic":{"type":"streamable-http","url":"https://apptoken.example/mcp"}}`
+	origin := serveAddonFixture(t, app, "1.0.0", vaultPluginExtra("apptoken.example"), nil, options)
+	plugin := installUnconnected(t, router, previewAddonFixture(t, router, origin, "apptoken"))
+	s.do("alice", http.MethodPost, "/v1/mcp/services/"+plugin.ServiceID+"/binding/token", MCPBindingTokenInput{Token: "fixture-token"}, http.StatusOK)
+	var items int
+	mcpCheck.NoError(t, app.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM mcp_bindings WHERE service_id=? AND secret_ct IS NULL AND vault_item_id IS NOT NULL",
+		plugin.ServiceID).Scan(&items))
+	mcpCheck.Equal(t, 1, items)
 	testConnectionCredential(t)
 }
 
