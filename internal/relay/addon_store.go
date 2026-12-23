@@ -714,17 +714,9 @@ func (s *addonStore) localAddonPackages(ctx context.Context, machine string) ([]
 	}
 	out := make([]string, 0, len(records))
 	for _, raw := range records {
-		var artifacts []struct {
-			SHA256 string `json:"sha256"`
-		}
-		if json.Unmarshal([]byte(raw), &artifacts) != nil {
-			continue
-		}
-		for _, artifact := range artifacts {
-			if addonDigest(artifact.SHA256) {
-				out = append(out, artifact.SHA256)
-				break
-			}
+		// Only packed folders are listed here, each with its one package.
+		if sha := installPackageSHA(addonInstall{ArtifactsJSON: json.RawMessage(raw)}, ""); sha != "" {
+			out = append(out, sha)
 		}
 	}
 	return out, nil

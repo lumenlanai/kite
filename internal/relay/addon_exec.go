@@ -233,7 +233,7 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, bindi
 	defer a.addonInvokes.remove(key)
 	current, err := a.addons.getInstall(ctx, install.ID)
 	if err != nil || current.Version != install.Version || current.RunKind != install.RunKind ||
-		current.RunMachineID != install.RunMachineID || !strings.EqualFold(localArtifactSHA(current), invoke.PackageSha256) {
+		current.RunMachineID != install.RunMachineID || !strings.EqualFold(installPackageSHA(current, conn.addonHost.Platform), invoke.PackageSha256) {
 		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 	}
 	if err := a.addonInvocationState(ctx, current); err != nil {

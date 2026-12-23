@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -695,7 +694,7 @@ func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invo
 	if client == nil || install.Source != "official" {
 		return reply, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	prep, err := buildAddonPrepare(install, runtime.GOOS+"-"+runtime.GOARCH)
+	prep, err := buildAddonPrepare(install, addonRunnerPlatform)
 	if err != nil {
 		return reply, err
 	}
@@ -737,7 +736,7 @@ func (a *App) prepareRunnerAddon(ctx context.Context, install addonInstall) (map
 	if client == nil || install.Source != "official" {
 		return nil, addonProblem{Code: "runner_unavailable"}
 	}
-	prep, err := buildAddonPrepare(install, runtime.GOOS+"-"+runtime.GOARCH)
+	prep, err := buildAddonPrepare(install, addonRunnerPlatform)
 	if err != nil {
 		return nil, err
 	}

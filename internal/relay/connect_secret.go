@@ -473,6 +473,8 @@ func (a *App) probeConnectHealth(ctx context.Context, target connectTarget, cred
 		return nil // the key works; it just may not do this
 	case errors.As(err, &problem) && problem.Code == "credential_rejected":
 		return mcpFailure("connect_credential_rejected", "")
+	case errors.As(err, &problem) && problem.Code == "plugin_unavailable" && target.install.State != "active":
+		return err // the plugin is not ready; the vendor was never asked
 	}
 	return mcpFailure("mcp_endpoint_unreachable", "")
 }

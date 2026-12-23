@@ -203,7 +203,7 @@ func (a *App) invokeLocalAddon(ctx context.Context, d addonDispatch, credential 
 		defer clear(secrets)
 	}
 	invoke := wire.AddonInvoke{
-		ReqID: uuid.NewString(), InstallID: install.ID, Version: install.Version, PackageSha256: localArtifactSHA(install),
+		ReqID: uuid.NewString(), InstallID: install.ID, Version: install.Version, PackageSha256: installPackageSHA(install, a.addonPlatform(install)),
 		Server: d.definition.Server, Tool: d.tool, Arguments: d.args, Meta: metaJSON, TimeoutMs: d.timeout * 1000,
 	}
 	if install.RunKind == "machine" {
@@ -229,7 +229,7 @@ func (a *App) invokeLocalAddon(ctx context.Context, d addonDispatch, credential 
 	defer a.addonInvokes.remove(key)
 	current, loadErr := a.addons.getInstall(localCtx, install.ID)
 	if loadErr != nil || current.Version != install.Version || current.RunKind != "cloud" ||
-		!strings.EqualFold(localArtifactSHA(current), invoke.PackageSha256) {
+		!strings.EqualFold(installPackageSHA(current, addonRunnerPlatform), invoke.PackageSha256) {
 		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 	}
 	if err := a.addonInvocationState(localCtx, current); err != nil {

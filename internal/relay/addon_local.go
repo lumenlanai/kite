@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -119,18 +120,63 @@ func addonLocalMachineFromInstall(install addonInstall) string {
 	return ""
 }
 
-func localArtifactSHA(install addonInstall) string {
-	var artifacts []struct {
-		SHA256 string `json:"sha256"`
+// addonRunnerPlatform is the platform of the cloud runner.
+const addonRunnerPlatform = runtime.GOOS + "-" + runtime.GOARCH
+
+// addonArtifactFor picks the package run on platform. A folder packed on a
+// computer is that computer's one package, whatever its platform.
+func addonArtifactFor(artifacts []addon.Artifact, platform string) (addon.Artifact, bool) {
+	if len(artifacts) == 1 && strings.HasPrefix(artifacts[0].URL, "kite-local:") {
+		return artifacts[0], true
 	}
-	if json.Unmarshal(install.ArtifactsJSON, &artifacts) == nil {
-		for _, artifact := range artifacts {
-			if addonDigest(artifact.SHA256) {
-				return artifact.SHA256
-			}
+	for _, artifact := range artifacts {
+		if artifact.Platform == platform {
+			return artifact, true
 		}
 	}
-	return ""
+	return addon.Artifact{}, false
+}
+
+// addonFolderUnchanged reports that a packed folder is still the package
+// install has.
+func addonFolderUnchanged(install addonInstall, candidate addonCandidate) bool {
+	return addonLocalMachine(install.Origin) != "" &&
+		installPackageSHA(install, "") == addonPackageSHA(candidate.Release.Artifacts, "")
+}
+
+// addonPackageSHA is the digest of the package used on platform, chosen as
+// buildAddonPrepare chooses it. The order of the packages means nothing.
+func addonPackageSHA(artifacts []addon.Artifact, platform string) string {
+	item, ok := addonArtifactFor(artifacts, platform)
+	if !ok || !addonDigest(item.SHA256) {
+		return ""
+	}
+	return strings.ToLower(item.SHA256)
+}
+
+func installPackageSHA(install addonInstall, platform string) string {
+	var artifacts []addon.Artifact
+	if json.Unmarshal(install.ArtifactsJSON, &artifacts) != nil {
+		return ""
+	}
+	return addonPackageSHA(artifacts, platform)
+}
+
+// addonPlatform is the platform install runs on, empty while its computer is
+// not connected. A remote service has only the "any" package.
+func (a *App) addonPlatform(install addonInstall) string {
+	switch install.RunKind {
+	case "cloud":
+		return addonRunnerPlatform
+	case "machine":
+		if a.hub != nil {
+			if conn, online := a.hub.DaemonConn(install.RunMachineID.String); online && conn.addonHost != nil {
+				return conn.addonHost.Platform
+			}
+		}
+		return ""
+	}
+	return "any"
 }
 
 func (a *App) packLocalAddon(ctx context.Context, actor, machineID, folder string) (wire.AddonPacked, error) {
@@ -194,8 +240,8 @@ func (a *App) localAddonView(ctx context.Context, install addonInstall, file, di
 	if conn.addonHost == nil || !conn.addonAppCap {
 		return nil, addonProblem{Code: wire.AppErrMachineUpdateRequired}
 	}
-	packageSHA := localArtifactSHA(install)
-	if !addonDigest(packageSHA) {
+	packageSHA := installPackageSHA(install, a.addonPlatform(install))
+	if packageSHA == "" {
 		return nil, addonProblem{Code: wire.AppErrPackageMissing}
 	}
 	reqID := "view_" + strings.TrimPrefix(newOpsID(time.Now()), "oc_")
