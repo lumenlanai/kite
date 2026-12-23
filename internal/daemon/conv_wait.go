@@ -79,9 +79,8 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 			}
 			return
 		}
-		if s.convWaitID != "" {
-			s.convProj.ResolveWaiting(s.convWaitID, wire.ConvWaitWithdrawn, "")
-		}
+		// 同一次授权钩子下的两个编号是同一框重画；认不全的那一框分不出是不是新框。
+		redrawn := !manual && signal != nil && strings.HasPrefix(s.convWaitID, fmt.Sprintf("conv:%d:", signal.generation))
 		spec := convproj.WaitingSpec{Kind: kind, MenuID: id, Detail: m.prompt} // 已核实的完整命令
 		if call := signal.tool; call != nil && (ok || call.titled(convCanonicalScreen(screen))) {
 			spec.Tool = call.Name
@@ -90,7 +89,11 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 			spec.Options = append(spec.Options, wire.ConvOption{Index: o.index, Label: o.label, Hint: o.hint, Hotkey: o.key, Current: o.index == m.highlightIndex})
 		}
 		// 记录里的这一轮还没读到时卡放不出来：不记成已开，下一次重绘或记录到达时再来（flushConvLines 投影完会补开）。
-		if s.convProj.OpenWaiting(spec) {
+		opened := s.convProj.OpenWaiting(spec)
+		if s.convWaitID != "" {
+			s.convProj.SupersedeWaiting(s.convWaitID, id, redrawn) // 新卡放出来之后再收旧卡，才比得出是不是同一个动作
+		}
+		if opened {
 			s.convWaitID = id
 		}
 		return
@@ -109,11 +112,28 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 		s.convWaitGone = now
 		// 菜单没了：这张卡认领的动作不再算「等批准」，按真实状态显示（批准后在跑的命令此刻才显示为执行中）。
 		s.convProj.MenuGone(s.convWaitID)
-		return
 	}
 	if now.Sub(s.convWaitGone) >= convWaitGrace {
 		// 宽限到点：认领的动作还在执行（批准后正在跑）记「已处理」，否则才是撤回。
 		s.convProj.ExpireWaitGrace(s.convWaitID)
 		s.convWaitID, s.convWaitGone = "", time.Time{}
+		return
 	}
+	s.recheckConvWaitLocked()
+}
+
+// recheckConvWaitLocked 排一次宽限到点的重算（持 convMu）：框收掉后画面可能从此静止，没有下一次输出、钩子或记录。
+// 回调只按当时的状态重算一遍，卡换了、框回来了都不会被它误收；还没满宽限就再排。
+func (s *ptySession) recheckConvWaitLocked() {
+	if s.convWaitTimer {
+		return
+	}
+	s.convWaitTimer = true
+	// poll-ok: 主信号是屏幕变化、钩子与记录，这里只补一次到期重算。
+	time.AfterFunc(time.Until(s.convWaitGone.Add(convWaitGrace))+100*time.Millisecond, func() {
+		s.convMu.Lock()
+		s.convWaitTimer = false
+		s.convMu.Unlock()
+		s.syncConvWaiting()
+	})
 }

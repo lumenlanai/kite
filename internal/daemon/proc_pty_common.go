@@ -138,6 +138,7 @@ type ptySession struct {
 	convWatched           atomic.Bool                           // 有观看者或订阅者：变化帧才发
 	convWaitID            string                                // 当前开着的审批卡（菜单编号）
 	convWaitGone          time.Time                             // 菜单从屏幕上消失的起点，等记录给结果的宽限从这里算
+	convWaitTimer         bool                                  // 宽限到点的重算已排（持 convMu）
 	ask                   *askCard                              // 当前开着的提问卡（持 convMu）；终态只来自记录（conv_ask_card.go）
 	askEnded              map[string]*askCard                   // 已到终态的提问卡，留 requestId 回执供重放（持 convMu）
 	askOpen               atomic.Bool                           // 有一张开着的提问卡（deliveryBlocked 免锁读）

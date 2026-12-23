@@ -46,6 +46,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		ps          *ptySession
 		keys        *bytes.Buffer
 		frames      chan wire.Frame
+		hook        func(tool, input, mode string) bool // 授权钩子：经本机 socket 交参数，再落事件
 		draw, paint func([]string)
 		card        func() *wire.ConvItem
 		feed        func(string)
@@ -82,43 +83,46 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		r.feed(`{"type":"user","uuid":"u1","timestamp":%q,"message":{"role":"user","content":"开始"}}`)
 		r.feed(`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":%q,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"` + hookTool + `","input":` + toolInput + `}],"stop_reason":"tool_use"}}`)
 		r.paint(screen)
-		payload := []byte(fmt.Sprintf(`{"hook_event_name":"PermissionRequest","session_id":"native-tool","tool_name":%q,"tool_input":%s}`, hookTool, toolInput))
-		record, ok := normalizeVendorWaitOutcome(vendor, "blocked", payload)
-		if !ok {
-			t.Fatal("permission hook rejected")
-		}
-		record.ObservedAtMs, record.Token = time.Now().UnixMilli(), "token"
-		socket := fmt.Sprintf("/tmp/kite-ap-%d", time.Now().UnixNano()) // macOS 限制 socket 路径长度；关闭监听即删除
-		listener, err := net.Listen("unix", socket)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer listener.Close()
-		sent := make(chan tuiEventBody, 1)
-		go func() {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
+		r.hook = func(hookTool, toolInput, mode string) bool {
+			payload := []byte(fmt.Sprintf(`{"hook_event_name":"PermissionRequest","session_id":"native-tool","permission_mode":%q,"tool_name":%q,"tool_input":%s}`, mode, hookTool, toolInput))
+			record, ok := normalizeVendorWaitOutcome(vendor, "blocked", payload)
+			if !ok {
+				t.Fatal("permission hook rejected")
 			}
-			defer conn.Close()
-			line, _ := bufio.NewReader(conn).ReadBytes('\n')
-			ask, _ := parseTUIEventAsk(line)
-			sent <- ask.body
-			_, _ = conn.Write([]byte(`{"ok":true}` + "\n"))
-		}()
-		if !sendTUIEventBody(socket, sid, "key", "token", record) {
-			t.Fatal("hook body not handed over")
+			record.ObservedAtMs, record.Token = time.Now().UnixMilli(), "token"
+			socket := fmt.Sprintf("/tmp/kite-ap-%d", time.Now().UnixNano()) // macOS 限制 socket 路径长度；关闭监听即删除
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			sent := make(chan tuiEventBody, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				line, _ := bufio.NewReader(conn).ReadBytes('\n')
+				ask, _ := parseTUIEventAsk(line)
+				sent <- ask.body
+				_, _ = conn.Write([]byte(`{"ok":true}` + "\n"))
+			}()
+			if !sendTUIEventBody(socket, sid, "key", "token", record) {
+				t.Fatal("hook body not handed over")
+			}
+			onDisk := stripTUIEventBody(record)
+			if raw, err := json.Marshal(onDisk); err != nil || bytes.Contains(raw, []byte("toolCall")) {
+				t.Fatalf("parameters reached the event file: %s (%v)", raw, err)
+			}
+			bodies := &tuiEventBodies{}
+			for len(sent) > 0 { // 命令框没有正文可交，钩子不连
+				bodies.put(sid, "token", record.EventID, <-sent)
+			}
+			bodies.fill(sid, &onDisk)
+			return sup.reportTUIOutcome(sid, vendor, onDisk)
 		}
-		onDisk := stripTUIEventBody(record)
-		if raw, err := json.Marshal(onDisk); err != nil || bytes.Contains(raw, []byte("toolCall")) {
-			t.Fatalf("parameters reached the event file: %s (%v)", raw, err)
-		}
-		bodies := &tuiEventBodies{}
-		for len(sent) > 0 { // 命令框没有正文可交，钩子不连
-			bodies.put(sid, "token", record.EventID, <-sent)
-		}
-		bodies.fill(sid, &onDisk)
-		if !sup.reportTUIOutcome(sid, vendor, onDisk) {
+		if !r.hook(hookTool, toolInput, "default") {
 			t.Fatal("permission hook not applied")
 		}
 		return r
@@ -141,6 +145,8 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		{"command", "Bash", `{"command":"echo probe one"}`, "echo probe one", screen("bash"), screen("bash", " echo probe one\n╌", " echo probe two\n╌"), "Yes|No", 0, "1\r"},
 		{"several parameters", read, `{"actionId":"tk_000000000000000000000000","path":"任务单/EXAMPLE00.md","offset":0,"limit":10}`,
 			"actionId: \"tk_000000000000000000000000\"\npath: \"任务单/EXAMPLE00.md\"\noffset: 0\nlimit: 10", screen("numbers"), screen("numbers", "limit: 10", "limit: 11"), "Yes|Yes, and|No", 0, "1\r"},
+		{"four options", "Bash", `{"command":"env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' "}`, "env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' ", // 实拍：智能体的命令末尾带一个屏上看不出的空格
+			screen("bash-four-options"), screen("bash-four-options", "|ACTION", "|MACHINE"), "Yes|Yes, and don’t ask again for: env|Yes, and switch to auto mode · auto mode handles these prompts for you|No", 0, "1\r"},
 		{"older footer", "Bash", `{"command":"echo probe one"}`, "echo probe one", screen("bash", newFooter, " Esc to cancel · Tab to amend"), input, "Yes|No", 1, "2\r"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,8 +189,50 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			if closed := r.card(); closed == nil || closed.State != wire.ConvWaitAnswered {
 				t.Fatalf("closed: %+v", closed)
 			}
+			if tc.name != "command" {
+				return
+			}
+			// 画面从此静止：不靠任何人再来同步，宽限过后也要放行投递。
+			for deadline := time.Now().Add(2 * convWaitGrace); slices.Contains(inputBlockers(r.ps), "wait"); time.Sleep(50 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("delivery still waits on a panel that is gone")
+				}
+			}
 		})
 	}
+	t.Run("next panel takes over", func(t *testing.T) {
+		const two = `{"command":"echo probe two"}`
+		next := screen("bash", " echo probe one\n╌", " echo probe two\n╌")
+		r := open(t, screen("bash"), "Bash", `{"command":"echo probe one"}`)
+		states := func(want ...string) (last wire.ConvItem) {
+			t.Helper()
+			var got []string
+			for _, it := range r.ps.conversationSnapshot(wire.ConvSnapshotRequest{SessionID: sid}).Items {
+				if it.Kind == wire.ConvKindWaiting {
+					got, last = append(got, it.State), it
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("cards: %v, want %v", got, want)
+			}
+			return last
+		}
+		r.feed(`{"type":"assistant","uuid":"a2","parentUuid":"a1","timestamp":%q,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":` + two + `}],"stop_reason":"tool_use"}}`)
+		r.paint(next) // 第一框答完，第二框先于它的钩子画出来
+		r.hook("Bash", two, "default")
+		states(wire.ConvWaitOpen, wire.ConvWaitOpen)
+		r.feed(`{"type":"user","uuid":"r1","parentUuid":"a2","timestamp":%q,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}`)
+		states(wire.ConvWaitAnswered, wire.ConvWaitOpen)
+		r.paint(input) // 第二框一时认不出，宽限内换了编号回来
+		r.draw(next)
+		r.hook("Bash", two, "acceptEdits")
+		back := states(wire.ConvWaitAnswered, wire.ConvWaitWithdrawn, wire.ConvWaitOpen)
+		time.Sleep(convWaitGrace + 500*time.Millisecond) // 上一次消失排下的重算到点，不能收掉回来的卡
+		states(wire.ConvWaitAnswered, wire.ConvWaitWithdrawn, wire.ConvWaitOpen)
+		if err := r.ps.SelectMenu(back.MenuID, 0); err != nil || r.keys.String() != "1\r" {
+			t.Fatalf("keys=%q err=%v", r.keys.String(), err)
+		}
+	})
 	for _, tc := range []struct {
 		name        string
 		screen      []string

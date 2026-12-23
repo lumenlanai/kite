@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"sort"
+	"strings"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -211,6 +212,24 @@ func (p *Projection) MenuBack(menuID string) {
 	out := p.takeOutLocked()
 	p.mu.Unlock()
 	p.deliver(out)
+}
+
+// SupersedeWaiting 新框顶掉了旧框。两张卡认的是同一个动作、或只是同一框换了编号（redrawn），旧卡撤掉，
+// 不留两张开着的；旧的是「到终端处理」的提示也撤掉。否则旧框是答完了才让出位置：认领了动作的卡等记录给结果，
+// 没有动作的工具卡按已回答收。
+func (p *Projection) SupersedeWaiting(oldID, newID string, redrawn bool) {
+	p.mu.Lock()
+	old, next := p.st.get(p.id("wait:"+oldID)), p.st.get(p.id("wait:"+newID))
+	same := redrawn || strings.HasSuffix(oldID, ManualWaitSuffix) ||
+		old != nil && next != nil && old.ActionID != "" && old.ActionID == next.ActionID
+	p.mu.Unlock()
+	if same {
+		p.ResolveWaiting(oldID, wire.ConvWaitWithdrawn, "")
+		p.MenuBack(newID) // 收旧卡会顺手清掉同一个动作的「等批准」
+		return
+	}
+	p.MenuGone(oldID)
+	p.ExpireWaitGrace(oldID)
 }
 
 // ExpireWaitGrace 菜单消失满宽限。审批卡只由原生结果落定；菜单消失不能区分批准与拒绝。
