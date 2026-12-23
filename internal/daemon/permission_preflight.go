@@ -263,7 +263,8 @@ func (p *ProcSupervisor) preflightSwitchModes(ctx context.Context, cmd wire.Sess
 		for i, mode := range []wire.PermissionMode{cmd.PreflightMode, cmd.FallbackMode} {
 			_, permission, _, err := p.resolveSwitchPermission(ctx, "", meta.vendor, transport, mode, meta.workspace)
 			// 回滚档是默认、原对话本来就退回默认跑着：续得回原样即可。目标档退回默认仍算没换成。
-			unchanged := i == 1 && mode == "" && meta.permissionSource == wire.RuntimePermissionFallback &&
+			// 看进程实际跑的档：普通续接不带来由。
+			unchanged := i == 1 && mode == "" && (meta.permissionMode == "" || meta.permissionMode == "default") &&
 				permission.source == wire.RuntimePermissionFallback
 			if err != nil && !unchanged || ctx.Err() != nil {
 				return errKillPermissionMode

@@ -10,15 +10,13 @@ import (
 
 const permTestOwner, permTestMachine, permTestSID = "owner", "m-perm-req", "s-perm-req"
 
-// newPermissionRequestFixture 装一台在线的新版电脑和一个以「manual」开的对话，入口打开。
+// newPermissionRequestFixture 装一台在线的新版电脑和一个以「manual」开的对话。
 func newPermissionRequestFixture(t *testing.T) (*App, *wsConn, *[]string) {
 	t.Helper()
-	permissionSwitchOpen.Store(true)
-	t.Cleanup(func() { permissionSwitchOpen.Store(false) })
 	a := newTestApp()
 	a.cfg.DemoActors = []string{"demo"}
 	launched := &[]string{}
-	a.permissionLaunch = func(_, requestID string) { *launched = append(*launched, requestID) }
+	a.permissionLaunch = func(_, requestID string) error { *launched = append(*launched, requestID); return nil }
 	conn := seedOwnedMachine(a, permTestOwner, permTestMachine, "")
 	conn.sessionResumeModeCap, conn.sessionResumeModeV2Cap, conn.switchModelCap, conn.sessionShellsCap = true, true, true, true
 	a.registry.ApplyReportedAgents(permTestMachine, []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, Models: []string{"claude-opus-5-5", "claude-sonnet-5-5"},
@@ -148,12 +146,9 @@ func TestPermissionSwitchGuards(t *testing.T) {
 	conn.sessionResumeModeV2Cap = false
 	refuse(permTestSID, "auto", 409, "machine_outdated")
 	conn.sessionResumeModeV2Cap = true
-	permissionSwitchOpen.Store(false)
-	refuse(permTestSID, "auto", 409, "machine_outdated")
-	if v := view(); v.Available || v.Approved != "manual" {
-		t.Fatalf("closed view = %+v", v)
+	if v := view(); !v.Available || v.Approved != "manual" {
+		t.Fatalf("view = %+v", v)
 	}
-	permissionSwitchOpen.Store(true)
 
 	// 换模型还排着时不能换权限。
 	startPermissionTurn(t, a)
@@ -162,6 +157,9 @@ func TestPermissionSwitchGuards(t *testing.T) {
 		t.Fatalf("model switch = %d %+v", code, model)
 	}
 	refuse(permTestSID, "auto", 409, "switch_in_progress")
+	if err := a.switchSessionPermission(t.Context(), permTestOwner, permTestSID, "auto"); err == nil || err.Error() != "switch_in_progress" {
+		t.Fatalf("secret card over a queued model switch = %v", err)
+	}
 	if _, err := a.cancelSessionSwitch(permTestOwner, permTestSID, model.Request.RequestID); err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +234,18 @@ func TestPermissionSwitchGuards(t *testing.T) {
 				t.Fatalf("request path sent %s", f.Type)
 			}
 		}
+	}
+
+	// 明确选的原生默认和「没指定」不是一档：提请默认照样受理，请求里记下原来是哪一种。
+	a, _, _ = newPermissionRequestFixture(t)
+	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: "s-native", MachineID: permTestMachine, StartedBy: permTestOwner, Agent: "claude", Vendor: "claude-code",
+		Workspace: "~/work", TUI: true, PermissionMode: "default", RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: a.sessions.now(), PermissionSource: wire.RuntimePermissionMachine}})
+	if _, err := a.sessions.SetRuntimeOptions("s-native", wire.RuntimeOptions{Source: "user_switch", At: a.sessions.now(), PermissionLive: "default", PermissionTracked: &tracked}); err != nil {
+		t.Fatal(err)
+	}
+	code, native := request("s-native", "default", "after_turn")
+	if session, _ := a.sessions.Get("s-native"); code != http.StatusOK || native.Request.From != "default" || !session.PermissionRecord.Pending.FromNative {
+		t.Fatalf("native default → %d %+v", code, native)
 	}
 
 	// 密钥卡正在换时，换权限进不来。

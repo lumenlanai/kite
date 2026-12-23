@@ -2004,7 +2004,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 	case wire.TypeSessionKill:
 		var cmd wire.SessionKill
 		if f.Decode(&cmd) == nil {
-			if cmd.PreflightMode != "" {
+			if cmd.PreflightMode != "" || cmd.PermissionResolve {
 				go l.handleSessionKill(cmd)
 			} else {
 				l.handleSessionKill(cmd)
@@ -3920,7 +3920,7 @@ func (l *RelayLink) caps() []string {
 
 func (l *RelayLink) handleSessionKill(cmd wire.SessionKill) {
 	var err error
-	if cmd.PreflightMode != "" {
+	if cmd.PreflightMode != "" || cmd.PermissionResolve { // 按新建规则预检时空串是「默认」，一样要验
 		ctx, cancel := context.WithTimeout(l.ctx, permissionSwitchPreflightBudget)
 		err = l.sup.PreflightPermissionSwitch(ctx, cmd)
 		cancel()

@@ -6,11 +6,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -18,9 +19,6 @@ import (
 //
 // 记录和换模型的槽并列存在同一条 session.switch_slot 快照里，但互不相干。内存里另有一处占位
 // （session_permission_switch.go），与密钥卡换档共用。
-
-// permissionSwitchOpen 是入口开关：停止与续接的流程接上之前一直关着，用例里打开。
-var permissionSwitchOpen atomic.Bool
 
 // permissionModeDefault 是「默认」档在请求与记录里的写法。
 const permissionModeDefault wire.PermissionMode = "default"
@@ -44,6 +42,8 @@ type permissionRequest struct {
 	Actor     string `json:"actor,omitempty"`
 	BaseRunID string `json:"baseRunId,omitempty"`
 	Stage     string `json:"stage,omitempty"` // target / original
+	// FromNative：批准过的档是明确选的原生默认（见 approvedNativeDefault）。回滚时下发字面量 default。
+	FromNative bool `json:"fromNative,omitempty"`
 }
 
 // SetPermissionRecord 写换权限记录；同一把会话写锁内带上换模型的槽。
@@ -87,9 +87,21 @@ func approvedPermission(s Session) wire.PermissionMode {
 	return mode
 }
 
+// approvedNativeDefault：批准过的 default 是明确选的原生默认（实际逐条确认），不是「没指定」。
+// 两者对外都写 default；回滚到前者要下发字面量 default，不能换成电脑设置或空串。
+func approvedNativeDefault(s Session) bool {
+	if r := s.PermissionRecord; r != nil && r.Approved != "" {
+		// 没换成时写回的批准档仍是原来那个原生默认，凭最后一次请求认出来。
+		return r.Approved == permissionModeDefault && r.Last != nil && r.Last.FromNative && r.Last.State != wire.PermissionRequestApplied
+	}
+	o := s.RuntimeOptions
+	return o != nil && o.Permission == string(permissionModeDefault) && o.PermissionSource == wire.RuntimePermissionMachine
+}
+
 // permissionUnchanged：目标就是批准过的档，并且读回值证实进程还在启动时那一档。
 func permissionUnchanged(s Session, target wire.PermissionMode) bool {
-	if target != approvedPermission(s) {
+	// 目标 default 表示「没指定」，与明确选的原生默认不是同一档。
+	if target != approvedPermission(s) || target == permissionModeDefault && approvedNativeDefault(s) {
 		return false
 	}
 	if r := s.PermissionRecord; r != nil && r.Last != nil && r.Last.State == wire.PermissionRequestUnconfirmed {
@@ -134,7 +146,10 @@ func (a *App) permissionControlView(s Session) *wire.SessionPermissionControl {
 			view.Last = &last
 		}
 	}
-	view.Available = permissionSwitchOpen.Load() && a.permissionSwitchable(s)
+	view.Available = a.permissionSwitchable(s)
+	// 智能体自带的定时没关掉时，换档重启进程后它们不一定还在。
+	view.OwnTimers = view.Available && wire.HasNativeTimers(s.Agent) &&
+		(s.DispatchedBySession == "" && s.DispatchedByCredential == "" || a.nativeTimersFor(s.MachineID) == "")
 	if !view.Available || view.Pending != nil {
 		return view
 	}
@@ -167,13 +182,27 @@ func (a *App) permissionNeeds(ctx context.Context, s Session) ([]permissionNeed,
 	if conn, online := a.hub.DaemonConn(s.MachineID); online && conn.sessionShellsCap && s.BackgroundShells > 0 {
 		needs = append(needs, permissionNeed{Kind: permissionAckBackground, Count: s.BackgroundShells})
 	}
-	// 智能体自己排着的消息：本轮里写给它、它还没开始处理的。一轮结束它就自己取走了。
-	if !busy || s.PhaseGeneration == "" {
+	if !busy {
 		return needs, nil
+	}
+	queued, err := a.permissionQueuedInTurn(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	if queued > 0 {
+		needs = append(needs, permissionNeed{Kind: permissionAckQueued, Count: queued})
+	}
+	return needs, nil
+}
+
+// permissionQueuedInTurn 数智能体自己排着的消息：本轮里写给它、它还没开始处理的。一轮结束它就自己取走了。
+func (a *App) permissionQueuedInTurn(ctx context.Context, s Session) (int, error) {
+	if s.PhaseGeneration == "" {
+		return 0, nil
 	}
 	rows, err := a.deliveries.list(ctx, "", s.ID, false)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	queued := 0
 	for _, d := range rows {
@@ -181,10 +210,11 @@ func (a *App) permissionNeeds(ctx context.Context, s Session) ([]permissionNeed,
 			queued++
 		}
 	}
-	if queued > 0 {
-		needs = append(needs, permissionNeed{Kind: permissionAckQueued, Count: queued})
-	}
-	return needs, nil
+	return queued, nil
+}
+
+func newPermissionRequestID() string {
+	return "pr_" + strings.TrimPrefix(newSwitchRequestID(), "sw_")
 }
 
 type permissionInput struct {
@@ -225,8 +255,17 @@ func (a *App) requestPermissionSwitch(ctx context.Context, identity Identity, si
 	}
 	a.broadcastFleet()
 	// 启动放在所有锁外面。
-	if start && a.permissionLaunch != nil {
-		a.permissionLaunch(sid, request.RequestID)
+	if !start {
+		a.kickPermissionSwitch(sid) // 记下之前这一轮可能刚好结束
+		return request, merged, nil
+	}
+	if a.permissionLaunch != nil {
+		if err := a.permissionLaunch(sid, request.RequestID); err != nil {
+			if in.When == wire.PermissionWhenNow {
+				return nil, false, err
+			}
+			request.State = wire.PermissionRequestQueued
+		}
 	}
 	return request, merged, nil
 }
@@ -256,7 +295,7 @@ func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, si
 		return fail(rejectPermission("machine_offline"))
 	case !a.permissionSwitchable(s):
 		return fail(rejectPermission("resume_unsupported"))
-	case !permissionSwitchOpen.Load() || !conn.sessionResumeModeV2Cap:
+	case !conn.sessionResumeModeV2Cap:
 		return fail(rejectPermission("machine_outdated"))
 	}
 	record := permissionRecord{}
@@ -287,19 +326,21 @@ func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, si
 	}
 	// 「答完再换」遇到还在回答、还有后台任务时先排着。
 	start := in.When == wire.PermissionWhenNow || len(needs) == 0
-	next := &permissionRequest{Actor: identity.Actor, SessionPermissionRequest: wire.SessionPermissionRequest{
-		RequestID: "pr_" + strings.TrimPrefix(newSwitchRequestID(), "sw_"), Mode: in.Mode, From: approvedPermission(s),
+	next := &permissionRequest{Actor: identity.Actor, FromNative: approvedNativeDefault(s), SessionPermissionRequest: wire.SessionPermissionRequest{
+		RequestID: newPermissionRequestID(), Mode: in.Mode, From: approvedPermission(s),
 		When: in.When, State: wire.PermissionRequestQueued, At: a.sessions.now().UTC(),
 	}}
 	merged := pending != nil
 	if merged {
-		next.RequestID, next.From = pending.RequestID, pending.From
+		next.RequestID, next.From, next.FromNative = pending.RequestID, pending.From, pending.FromNative
 	}
 	step := permissionStepQueued
 	if start {
 		next.State, next.BaseRunID, step = wire.PermissionRequestApplying, s.RunID, permissionStepHolding
 	}
-	previous, ok := a.holdPermissionSwitch(sid, next, step)
+	hold := newPermissionHold(sid, next, step)
+	hold.ack = slices.Clone(in.Acknowledge)
+	previous, ok := a.holdPermissionSwitch(sid, hold)
 	if !ok {
 		return fail(rejectPermission(errSwitchInProgress))
 	}
@@ -317,36 +358,188 @@ func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, si
 // cancelPermissionSwitch 只取消还排着的请求。
 func (a *App) cancelPermissionSwitch(identity Identity, sid, requestID string) (*wire.SessionPermissionRequest, error) {
 	a.permissionRequestMu.Lock()
-	defer a.permissionRequestMu.Unlock()
-	s, err := a.permissionTarget(identity, sid)
+	done, held, err := a.recordPermissionCancel(identity, sid, requestID)
+	a.permissionRequestMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
+	if held != nil {
+		a.releasePermissionSwitch(held, nil)
+	}
+	a.broadcastFleet()
+	return done, nil
+}
+
+// recordPermissionCancel 记下取消。调用方持 permissionRequestMu；held 是要在锁外放行的占位。
+func (a *App) recordPermissionCancel(identity Identity, sid, requestID string) (*wire.SessionPermissionRequest, *permissionSwitch, error) {
+	s, err := a.permissionTarget(identity, sid)
+	if err != nil {
+		return nil, nil, err
+	}
 	record := s.PermissionRecord
 	if record == nil || record.Pending == nil || record.Pending.RequestID != requestID || record.Pending.State != wire.PermissionRequestQueued {
-		return nil, rejectPermission(errSwitchInProgress)
+		return nil, nil, rejectPermission(errSwitchInProgress)
+	}
+	ph := a.permissionSwitchOf(sid)
+	if ph != nil {
+		if step, _, _ := a.ownsPermissionHold(ph); step >= permissionStepStopping {
+			return nil, nil, rejectPermission(errSwitchInProgress)
+		}
 	}
 	done := *record.Pending
 	done.State, done.At = wire.PermissionRequestCancelled, a.sessions.now().UTC()
 	next := *record
 	next.Pending, next.Last = nil, &done
 	if err := a.sessions.SetPermissionRecord(sid, &next); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	a.dropPermissionHold(sid, requestID)
 	a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: s.MachineID, SessionID: sid, Actor: identity.Actor,
 		Result: done.State, Detail: "permission_request request=" + requestID})
-	defer a.broadcastFleet()
-	return &done.SessionPermissionRequest, nil
+	return &done.SessionPermissionRequest, ph, nil
 }
 
-// restorePermissionSwitches 在服务端启动、会话回填之后按 pending 重建占位。
+// settlePermissionSwitch 是写结局的唯一入口：编号对不上或已有结局就不写。写库失败先让调用方放行，后台继续写。
+// 在所有锁外调用。
+func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
+	at := a.sessions.now().UTC()
+	write := func() error {
+		if a.permissionShuttingDown() {
+			return nil
+		}
+		a.permissionRequestMu.Lock()
+		defer a.permissionRequestMu.Unlock()
+		s, ok := a.sessions.Get(sid)
+		if !ok || s.PermissionRecord == nil || s.PermissionRecord.Pending == nil || s.PermissionRecord.Pending.RequestID != requestID {
+			return nil
+		}
+		record := *s.PermissionRecord
+		done := *record.Pending
+		done.State, done.Reason, done.At = state, reason, at
+		record.Pending, record.Last = nil, &done
+		// 没换成也写回原档：续接可能已改写启动记录，批准档不能再从那里推。
+		record.Approved = done.From
+		if state == wire.PermissionRequestApplied {
+			record.Approved = done.Mode
+		}
+		if err := a.sessions.SetPermissionRecord(sid, &record); err != nil {
+			return err
+		}
+		a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: s.MachineID, SessionID: sid, Actor: done.Actor,
+			Result: orDefault(reason, state), Detail: "permission_request mode=" + string(done.Mode) + " request=" + requestID})
+		return nil
+	}
+	a.persistPermission(sid, write)
+}
+
+// persistPermission 写换权限记录：先试 3 次，仍不成就让调用方接着走，后台退避重试。write 自己核对请求编号。
+func (a *App) persistPermission(sid string, write func() error) {
+	var err error
+	for range 3 {
+		if err = write(); err == nil {
+			return
+		}
+	}
+	a.log.Warn("换权限记录落库失败，后台继续写", zap.String("session", sid), zap.Error(err))
+	go func() {
+		// 写库失败没有可订阅的恢复事件，退避重试。
+		policy := schedule.RetryPolicy{Budget: 24 * time.Hour, InitialInterval: time.Second, Multiplier: 2, MaxInterval: time.Minute}
+		if retryConditionPolicySB(a.backgroundParent(), "sb.permission.settle", policy, func(context.Context) bool { return write() == nil }) == nil {
+			a.broadcastFleet()
+		}
+	}()
+}
+
+// kickPermissionSwitch：排着的请求在对话空闲、没有后台任务时开始换。
+func (a *App) kickPermissionSwitch(sid string) {
+	ph := a.permissionSwitchOf(sid)
+	s, ok := a.sessions.Get(sid)
+	if ph == nil || !ok || !s.Running || s.EndedAt != nil || !phaseCanStartTurn(s) || s.BackgroundShells > 0 || a.permissionLaunch == nil {
+		return
+	}
+	if step, _, owned := a.ownsPermissionHold(ph); !owned || step != permissionStepQueued {
+		return
+	}
+	go func() { _ = a.permissionLaunch(sid, ph.requestID) }()
+}
+
+// permissionTurnEnding 在一轮结束的状态迁移之前把排着的占位转成「消息先存着」，迁移后的唤醒与新消息就进不了旧进程。
+func (a *App) permissionTurnEnding(sid string) *permissionSwitch {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	ph := a.permissionSwitching[sid]
+	if ph == nil || ph.step != permissionStepQueued || ph.closing {
+		return nil
+	}
+	ph.step, ph.busy, ph.busyKnown = permissionStepHolding, true, true
+	return ph
+}
+
+// permissionTurnEnded：迁移失败退回；成功就开始换。
+func (a *App) permissionTurnEnded(ph *permissionSwitch, err error) {
+	if ph == nil {
+		return
+	}
+	if err != nil {
+		a.permissionSwitchMu.Lock()
+		if !ph.launching {
+			ph.step, ph.busy, ph.busyKnown = permissionStepQueued, false, false
+		}
+		a.permissionSwitchMu.Unlock()
+		return
+	}
+	if a.permissionLaunch != nil {
+		go func() { _ = a.permissionLaunch(ph.sid, ph.requestID) }()
+	}
+}
+
+// permissionSessionEnded / permissionMachineOffline 只收还排着的请求，换到一半的由流程自己收。
+func (a *App) permissionSessionEnded(sid string) {
+	a.failQueuedPermission(func(ph *permissionSwitch) bool { return ph.sid == sid }, errSwitchSessionEnded)
+}
+
+func (a *App) permissionMachineOffline(machineID string) {
+	a.failQueuedPermission(func(ph *permissionSwitch) bool { return ph.machineID == machineID }, "machine_offline")
+}
+
+func (a *App) failQueuedPermission(match func(*permissionSwitch) bool, reason string) {
+	for _, ph := range a.permissionHolds(match) {
+		if step, _, owned := a.ownsPermissionHold(ph); owned && step == permissionStepQueued {
+			a.concludePermissionSwitch(ph, wire.PermissionRequestFailed, reason)
+		}
+	}
+}
+
+func (a *App) permissionHolds(match func(*permissionSwitch) bool) []*permissionSwitch {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	var out []*permissionSwitch
+	for _, ph := range a.permissionSwitching {
+		if match(ph) {
+			out = append(out, ph)
+		}
+	}
+	return out
+}
+
+// permissionReconciled 在一台电脑对完账后叫醒等它的流程，并重核排着的请求。只做内存操作，可在机器锁内调用。
+func (a *App) permissionReconciled(machineID string) {
+	for _, ph := range a.permissionHolds(func(ph *permissionSwitch) bool { return ph.machineID == machineID }) {
+		select {
+		case ph.reconciled <- struct{}{}:
+		default:
+		}
+		go a.kickPermissionSwitch(ph.sid)
+	}
+}
+
+// restorePermissionSwitches 在服务端启动、会话回填之后按 pending 重建占位。换到一半的不再发停止或续接指令，
+// 等电脑对完账按结果判。
 func (a *App) restorePermissionSwitches() {
 	for _, s := range a.sessions.List() {
 		if s.PermissionRecord == nil || s.PermissionRecord.Pending == nil {
 			continue
 		}
-		pending, step := s.PermissionRecord.Pending, permissionStepQueued
+		pending, step := *s.PermissionRecord.Pending, permissionStepQueued
 		switch {
 		case pending.State != wire.PermissionRequestApplying:
 		case pending.Stage == "":
@@ -354,9 +547,89 @@ func (a *App) restorePermissionSwitches() {
 		default:
 			step = permissionStepResuming
 		}
-		if _, ok := a.holdPermissionSwitch(s.ID, pending, step); !ok {
-			a.log.Warn("换权限占位重建失败", zap.String("session", s.ID))
+		// 不重建占位的几种记录当场收口，不能留着没人管。
+		switch {
+		case step == permissionStepQueued && s.EndedAt != nil:
+			a.settlePermissionSwitch(s.ID, pending.RequestID, wire.PermissionRequestFailed, errSwitchSessionEnded)
+			continue
+		case step != permissionStepQueued && a.sessions.now().Sub(pending.At) > permissionSwitchStaleAfter:
+			a.settlePermissionSwitch(s.ID, pending.RequestID, wire.PermissionRequestUnconfirmed, "")
+			continue
 		}
+		ph := newPermissionHold(s.ID, &pending, step)
+		if step != permissionStepQueued {
+			ph.busy, ph.busyKnown = a.hasAutoStaged(context.Background(), s.ID), true
+			ph.ctx, ph.cancel = context.WithCancelCause(a.backgroundParent())
+		}
+		if _, ok := a.holdPermissionSwitch(s.ID, ph); !ok {
+			a.log.Warn("换权限占位重建失败", zap.String("session", s.ID))
+			a.settlePermissionSwitch(s.ID, pending.RequestID, wire.PermissionRequestUnconfirmed, "")
+			continue
+		}
+		if step != permissionStepQueued {
+			ctx, cancel := a.withPermissionSwitchTimeout(ph.ctx, permissionSwitchOnlineBudget)
+			go func() {
+				defer cancel()
+				a.judgeRestoredPermission(ctx, ph, pending)
+			}()
+		}
+	}
+}
+
+// judgeRestoredPermission 按对账后的会话判重启前换到一半的请求。
+func (a *App) judgeRestoredPermission(ctx context.Context, ph *permissionSwitch, pending permissionRequest) {
+	defer ph.cancel(nil)
+	unconfirmed := func() { a.concludePermissionSwitch(ph, wire.PermissionRequestUnconfirmed, "") }
+	failed := func(reason string) { a.concludePermissionSwitch(ph, wire.PermissionRequestFailed, reason) }
+	var grace <-chan struct{} // 旧进程还在跑：再等停止指令落地
+	graceOver := false
+	for {
+		select {
+		case <-ph.reconciled:
+		case <-grace:
+			graceOver, grace = true, nil
+		case <-ctx.Done():
+			if a.permissionShuttingDown() {
+				return
+			}
+			if errors.Is(context.Cause(ph.ctx), errPermissionClosed) {
+				failed(errSwitchSessionEnded)
+				return
+			}
+			if grace == nil {
+				if s, ok := a.sessions.Get(ph.sid); !ok || s.EndedAt != nil {
+					failed("switch_failed_ended")
+					return
+				}
+				unconfirmed()
+				return
+			}
+			ctx = ph.ctx // 已经连上，接着等那 45 秒
+			continue
+		}
+		s, ok := a.sessions.Get(ph.sid)
+		switch {
+		case !ok || s.EndedAt != nil:
+			failed("switch_failed_ended")
+		case s.PhaseLegacy || s.RunID == "" || pending.BaseRunID == "":
+			unconfirmed()
+		case s.Phase == wire.PhasePreparing || !s.Running:
+			continue
+		case s.RunID != pending.BaseRunID && pending.Stage == "original":
+			failed("switch_reverted")
+		case s.RunID != pending.BaseRunID:
+			a.concludePermissionSwitch(ph, wire.PermissionRequestApplied, "")
+		case graceOver:
+			failed("switch_timeout")
+		case grace == nil:
+			wait, cancel := a.withPermissionSwitchTimeout(ph.ctx, permissionSwitchStopBudget)
+			defer cancel()
+			grace = wait.Done()
+			continue
+		default:
+			continue
+		}
+		return
 	}
 }
 

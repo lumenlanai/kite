@@ -231,11 +231,11 @@ func decodeRuntimeOptionsSnapshot(raw []byte, sessionID string, agent ...string)
 func sameBoolPtr(a, b *bool) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
 // resetPermissionReadback 用于续接：进程重新启动，读回值清空；按新建规则解析过权限的续接
-// （只有它带着来由发 user_switch 快照）把新的来由取回来。
+// （只有它带着来由发 user_switch 快照）把新的档与来由取回来。
 func resetPermissionReadback(next, started *wire.RuntimeOptions) {
 	next.PermissionLive, next.PermissionTracked = "", nil
 	if started != nil && started.Source == wire.RuntimeSourceUserSwitch && started.PermissionSource != "" {
-		next.PermissionSource = started.PermissionSource
+		next.Permission, next.PermissionSource = started.Permission, started.PermissionSource
 	}
 }
 
