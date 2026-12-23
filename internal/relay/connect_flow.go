@@ -369,11 +369,16 @@ func (a *App) completeOAuth(ctx context.Context, actor string, in MCPOAuthInput)
 	return answer, err
 }
 
-// failFlow records why an exchange did not produce a connection.
+// failFlow records why an exchange did not produce a connection. A flow that was
+// replaced meanwhile answers as expired.
 func (a *App) failFlow(ctx context.Context, flow connectFlow, outcome, code string) error {
 	err := finishFlow(ctx, a.mcp.store.db, flow.State, outcome, code)
-	if errors.Is(err, errBindingStateChanged) {
-		return nil
+	if errors.Is(err, errBindingStateChanged) { // canceled or replaced meanwhile
+		_, err = a.mcp.store.flowByState(ctx, flow.State)
+		if errors.Is(err, sql.ErrNoRows) {
+			return mcpFailure("mcp_oauth_flow_expired", "")
+		}
+		return err
 	}
 	a.notifyMCPChanged(ctx, []string{flow.Member})
 	return err

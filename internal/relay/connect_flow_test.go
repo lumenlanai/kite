@@ -98,6 +98,8 @@ func (p *signInProvider) token(request *http.Request) (*http.Response, error) {
 	p.mu.Lock()
 	hold, held := p.hold, p.held
 	p.hold, p.held = nil, nil
+	// What this code was issued for, whatever starts meanwhile.
+	challenge, redirect := p.challenge, p.redirect
 	refresh := request.Form.Get("grant_type") == "refresh_token"
 	if refresh {
 		p.refreshes++
@@ -113,7 +115,7 @@ func (p *signInProvider) token(request *http.Request) (*http.Response, error) {
 	defer p.mu.Unlock()
 	switch {
 	case request.Form.Get("client_id") != "app-client" || request.Form.Has("resource"),
-		!refresh && (request.Form.Get("redirect_uri") != p.redirect || pkceChallenge(request.Form.Get("code_verifier")) != p.challenge),
+		!refresh && (request.Form.Get("redirect_uri") != redirect || pkceChallenge(request.Form.Get("code_verifier")) != challenge),
 		refresh && p.refuse:
 		return signInReply(http.StatusBadRequest, gin.H{"error": "invalid_grant"})
 	case refresh && p.lost > 0:

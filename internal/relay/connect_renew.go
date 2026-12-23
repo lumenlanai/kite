@@ -116,9 +116,9 @@ func (a *App) grantCredential(ctx context.Context, s mcpService, b mcpBinding, r
 			return mcpCredential{}, b, err
 		}
 	case ends && g.accessExpires-now <= renewAhead.Milliseconds():
-		member, stamp := b.Member, g.stamp
+		member := b.Member
 		go func() {
-			if err := a.renewGrant(a.backgroundParent(), s, member, stamp, false); err != nil {
+			if err := a.renewBinding(a.backgroundParent(), s, member); err != nil {
 				a.log.Info("unable to renew an account ahead of time", zap.String("serviceId", s.ID), zap.String("code", mcpFailureCode(err)))
 			}
 		}()
