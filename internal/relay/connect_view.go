@@ -10,21 +10,6 @@ import (
 	"github.com/lumenlanai/kite/internal/relay/addon"
 )
 
-const connectExpiryNotice = 7 * 24 * time.Hour
-
-// connectExpiring reports whether a connection is inside its notice period: a
-// week, or a quarter of its lifetime when that is shorter.
-func connectExpiring(deadline, connectedAt, now int64) bool {
-	if deadline == 0 {
-		return false
-	}
-	notice := connectExpiryNotice.Milliseconds()
-	if connectedAt > 0 {
-		notice = min(notice, max(0, deadline-connectedAt)/4)
-	}
-	return deadline-now <= notice
-}
-
 // connectionStatus is the one derivation of a connection's status. install and
 // manifest are the plugin the binding belongs to.
 func connectionStatus(install addonInstall, manifest *addon.Manifest, service mcpService, b mcpBinding, now int64) string {
@@ -44,7 +29,7 @@ func connectionStatus(install addonInstall, manifest *addon.Manifest, service mc
 	if !consented(b.Recipient, recipientOf(install, manifest, method)) {
 		return "expired"
 	}
-	deadline := bindingDeadline(b)
+	deadline := connectionDeadline(service, b)
 	switch {
 	case deadline != 0 && deadline <= now:
 		return "expired"
@@ -52,13 +37,6 @@ func connectionStatus(install addonInstall, manifest *addon.Manifest, service mc
 		return "expiring"
 	}
 	return "connected"
-}
-
-func bindingDeadline(b mcpBinding) int64 {
-	if b.ItemExpiresAt.Valid {
-		return b.ItemExpiresAt.Int64
-	}
-	return b.ExpiresAt.Int64
 }
 
 func rfc3339Milli(ms int64) string {
@@ -89,7 +67,7 @@ func (a *App) addConnectView(ctx context.Context, actor string, install addonIns
 		}
 		out.Guide = connectGuide(method)
 		if method.Type == "oauth" && method.OAuth != nil {
-			a.describeSignIn(ctx, install, method, &out)
+			a.describeSignIn(ctx, actor, install, method, &out)
 		} else {
 			kind := vaultType(manifest, method)
 			out.Label, out.Fields, out.VaultType, out.Checked = kind.Type, kind.Fields, kind.Key, a.connectCheckable(ctx, target)
@@ -113,7 +91,7 @@ func connectGuide(method addon.ConnectMethod) *wire.ConnectGuide {
 }
 
 // describeSignIn fills in what signing in would grant and whether it can start.
-func (a *App) describeSignIn(ctx context.Context, install addonInstall, method addon.ConnectMethod, out *wire.PluginConnectMethod) {
+func (a *App) describeSignIn(ctx context.Context, actor string, install addonInstall, method addon.ConnectMethod, out *wire.PluginConnectMethod) {
 	o := method.OAuth
 	out.Label = methodLabel(method)
 	for _, scope := range o.Scopes {
@@ -127,12 +105,9 @@ func (a *App) describeSignIn(ctx context.Context, install addonInstall, method a
 	if !a.oauthAvailable() {
 		out.Unavailable = "connect_method_unavailable"
 	}
-	if o.Discover {
-		return
+	if !o.Discover {
+		out.App = a.describeApp(ctx, actor, install, method)
 	}
-	app, err := a.clientAppFor(ctx, o.Issuer, install)
-	clear(app.ClientSecret)
-	out.App = &wire.PluginConnectApp{Ready: err == nil}
 }
 
 // pluginConnection reports the member's connection, an authorization under way,
@@ -149,7 +124,7 @@ func (a *App) pluginConnection(ctx context.Context, actor string, install addonI
 		return out
 	}
 	if out.Status != "not_connected" {
-		a.describeConnection(ctx, actor, install, manifest, binding, out)
+		a.describeConnection(ctx, actor, install, service, manifest, binding, out)
 	}
 	flow, err := a.mcp.store.memberFlow(ctx, service.ID, actor)
 	switch {
@@ -170,9 +145,9 @@ func (a *App) pluginConnection(ctx context.Context, actor string, install addonI
 	return out
 }
 
-func (a *App) describeConnection(ctx context.Context, actor string, install addonInstall, manifest *addon.Manifest, b mcpBinding, out *wire.PluginConnection) {
+func (a *App) describeConnection(ctx context.Context, actor string, install addonInstall, service mcpService, manifest *addon.Manifest, b mcpBinding, out *wire.PluginConnection) {
 	out.MethodID, out.Account = b.MethodID, b.Account
-	out.ConnectedAt, out.ExpiresAt = rfc3339Milli(b.ConnectedAt), rfc3339Milli(bindingDeadline(b))
+	out.ConnectedAt, out.ExpiresAt = rfc3339Milli(b.ConnectedAt), rfc3339Milli(connectionDeadline(service, b))
 	if b.ItemID != "" {
 		if row, err := a.mcp.store.getVaultItem(ctx, "member", actor, b.ItemID); err == nil && row.Kind == "secret" {
 			out.VaultItem = &wire.VaultRef{ID: row.ID, Name: row.Name}

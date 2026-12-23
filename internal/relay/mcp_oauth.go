@@ -238,7 +238,7 @@ func (a *App) mcpReadOAuth(req *http.Request, s mcpService, out any) error {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		upstream := &mcpUpstreamError{status: resp.StatusCode}
-		if resp.StatusCode == http.StatusBadRequest {
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 			var result struct {
 				Error string `json:"error"`
 			}

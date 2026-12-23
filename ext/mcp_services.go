@@ -117,6 +117,26 @@ type MCPCredentialVault interface {
 
 var ErrMCPCredentialGone = errors.New("mcp_credential_gone")
 
+// MCPCredentialLookup is an optional part of an edition's key custody: which of
+// a member's keys is bound to a service, so they can be taken to it. Without it
+// the answer is that this cannot be looked up.
+type MCPCredentialLookup interface {
+	// BoundMCPCredential reports the key member bound to serviceID, found false
+	// when there is none. It asks by member and service, so it still answers
+	// after the key was refused, and it returns no value. A custody version that
+	// cannot answer returns ErrMCPCredentialLookupUnsupported.
+	BoundMCPCredential(ctx context.Context, member, serviceID string) (key MCPBoundCredential, found bool, err error)
+}
+
+// MCPBoundCredential names a key. NeedsAllow is true when the binding does not
+// cover the key's current value until the member allows it again.
+type MCPBoundCredential struct {
+	ID, Name   string
+	NeedsAllow bool
+}
+
+var ErrMCPCredentialLookupUnsupported = errors.New("mcp_credential_lookup_unsupported")
+
 // OpsCredentialChooser 是运维接入「先选已有凭据」的读取面：按服务列出密钥保管应用里已有凭据的编号、名称和适用程度，
 // 不带任何值。它与 MCPCredentialVault 各管各的：通用 MCP 入口不动，运维另开这一条。
 // 没有安装它（个人版等）时，调用方一律按「不支持」处理。

@@ -1,0 +1,153 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/wire"
+)
+
+const appSecretMark = "app-secret-marker"
+
+var signInPostPlugin = strings.Replace(signInPlugin, `"issParameter":true`, `"issParameter":true,"clientAuth":"post"`, 1)
+
+func signInFixture(name string) addonFixtureOptions {
+	return addonFixtureOptions{name: name, prefix: name, protocol: "1.2", category: "ops",
+		tools:   `{"read":{"risk":"read","label":{"en":"Read"}}}`,
+		servers: `{"mosaic":{"type":"streamable-http","url":"https://signin.example/mcp"}}`}
+}
+
+func installThirdPartySignIn(t *testing.T, app *App, router *gin.Engine, name, manifest string) wire.PluginView {
+	t.Helper()
+	origin := serveAddonFixture(t, app, "1.0.0", manifest, nil, signInFixture(name))
+	return installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, name))
+}
+
+// keyLookupVault is a custody application that can say which key is bound.
+type keyLookupVault struct{ *mcpTestCredentialVault }
+
+func (v keyLookupVault) BoundMCPCredential(_ context.Context, member, _ string) (ext.MCPBoundCredential, bool, error) {
+	return ext.MCPBoundCredential{ID: "cred-fixture", Name: "Deploy key"}, member == "user-alice", nil
+}
+
+// J8: registering the app a plugin signs in with, and finding the key it uses.
+func TestConnectAppRegistration(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	app.cfg.PublicURL = "https://kite.example"
+	t.Cleanup(func() {
+		_, err := app.addons.db.Exec("DELETE FROM oauth_client_apps WHERE client_id IN ('app-client','app-next')")
+		mcpCheck.NoError(t, err)
+	})
+	serveSignedAddonFixture(t, app, "official", "1.0.0", signInPostPlugin, signInFixture("appofficial"))
+	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "appofficial"})
+	var preview wire.PluginInstallPreview
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
+	official := installAddonFixture(t, app, router, "alice", addonInstallInput{InspectID: preview.InspectID,
+		PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "appofficial"})
+	other := installThirdPartySignIn(t, app, router, "appother", signInPostPlugin)
+	provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600}
+	app.mcp.upstream.outbound.client.Transport = provider
+	s := &signInCase{t: t, app: app, router: router, provider: provider, plugins: []wire.PluginView{official, other}}
+
+	var replies []string
+	put := func(plugin int, client string, confirm bool, status int) string {
+		t.Helper()
+		body := s.do("alice", http.MethodPut, s.path(plugin, "/connection/app"),
+			gin.H{"methodId": "signin", "clientId": client, "clientSecret": appSecretMark, "confirm": confirm}, status)
+		replies = append(replies, body)
+		return body
+	}
+	required := func(plugin int) {
+		t.Helper()
+		before, _, _ := s.counts()
+		mcpCheck.Contains(t, s.do("alice", http.MethodPost, s.path(plugin, "/connection/start"),
+			gin.H{"methodId": "signin"}, http.StatusConflict), "connect_app_required")
+		after, _, _ := s.counts()
+		mcpCheck.Equal(t, before, after)
+	}
+	mcpCheck.Contains(t, put(0, "app-client", false, http.StatusForbidden), "connect_app_forbidden")
+	app.cfg.SystemAdmins = []string{"user-alice"}
+	mcpCheck.Contains(t, put(0, "app-client", false, http.StatusOK), `"ready":true`)
+	// Same authorization server and token address, someone else's plugin.
+	required(1)
+
+	s.connect(0)
+	pending := s.start(0)
+	mcpCheck.Contains(t, put(0, "app-next", false, http.StatusConflict), `"affected":1`)
+	mcpCheck.Equal(t, "connected", s.connection(0).Status)
+	put(0, "app-next", true, http.StatusOK)
+	mcpCheck.Equal(t, "expired", s.connection(0).Status)
+	exchanges, _, _ := s.counts()
+	mcpCheck.Contains(t, relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/mcp/oauth/complete", pending).Body.String(), "connect_app_required")
+	after, _, _ := s.counts()
+	mcpCheck.Equal(t, exchanges, after, "the old secret was not sent")
+
+	// A plugin's own registration does not follow it to a new token address.
+	put(1, "app-client", false, http.StatusOK)
+	moved := strings.Replace(signInPostPlugin, "https://auth.example/token", "https://auth.example/token2", 1)
+	serveAddonFixture(t, app, "1.1.0", moved, nil, signInFixture("appother"))
+	app.mcp.upstream.outbound.client.Transport = provider
+	_, err := app.upgradeAddon(t.Context(), "user-alice", other.InstallID, "1.1.0", "", true)
+	mcpCheck.NoError(t, err)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // poll-ok: the installed version
+		install, err := app.addons.getInstall(t.Context(), other.InstallID)
+		mcpCheck.NoError(t, err)
+		if install.Version == "1.1.0" {
+			break
+		}
+		mcpCheck.True(t, time.Now().Before(deadline), "upgrade did not finish")
+	}
+	required(1)
+	replies = append(replies, s.do("alice", http.MethodDelete, s.path(1, "/connection/app?methodId=signin"), nil, http.StatusOK))
+	mcpCheck.Contains(t, replies[len(replies)-1], `"ready":false`)
+
+	audit, err := json.Marshal(app.audit.Query(AuditQuery{Actor: "user-alice", MaxRows: 200}))
+	mcpCheck.NoError(t, err)
+	mcpCheck.Contains(t, string(audit), AuditMCPConnectAppSet)
+	mcpCheck.Contains(t, string(audit), AuditMCPConnectAppDelete)
+	for _, shown := range append(replies, string(audit)) {
+		if strings.Contains(shown, appSecretMark) {
+			t.Fatalf("the app secret was shown: %s", shown)
+		}
+	}
+	testConnectionCredential(t)
+}
+
+// Which custody key a connection uses, still answered after it was refused.
+func testConnectionCredential(t *testing.T) {
+	t.Helper()
+	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "key-lookup-fixture"}}
+	app, router, _ := setupMCP(t, keyLookupVault{vault})
+	options := signInFixture("vaultkey")
+	options.servers = `{"mosaic":{"type":"streamable-http","url":"https://vaultkey.example/mcp"}}`
+	origin := serveAddonFixture(t, app, "1.0.0", vaultPluginExtra("vaultkey.example"), nil, options)
+	plugin := installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, "vaultkey"))
+	path := "/v1/plugins/" + plugin.InstallID + "/connection/"
+	get := func(who string, status int) string {
+		t.Helper()
+		reply := relaytestHTTP(router, who).Request(http.MethodGet, path+"credential", nil)
+		mcpCheck.Equal(t, status, reply.Code, reply.Body.String())
+		return reply.Body.String()
+	}
+	get("alice", http.StatusNotFound) // nothing connected yet
+	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, path+"secret", gin.H{"methodId": "token", "credentialRef": "fixture-ref"})
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	mcpCheck.JSONEq(t, `{"credentialId":"cred-fixture","name":"Deploy key","needsAllow":false}`, get("alice", http.StatusOK))
+	get("bob", http.StatusNotFound)
+
+	vault.err = ext.ErrMCPCredentialGone
+	relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls", gin.H{"serviceId": plugin.ServiceID, "tool": "read", "arguments": gin.H{}})
+	mcpCheck.Contains(t, get("alice", http.StatusOK), `"needsAllow":true`)
+
+	_, plain, _ := setupMCP(t, &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "key-plain-fixture"}})
+	reply = relaytestHTTP(plain, "alice").Request(http.MethodGet, path+"credential", nil)
+	mcpCheck.Equal(t, http.StatusConflict, reply.Code, reply.Body.String())
+	mcpCheck.Contains(t, reply.Body.String(), "connect_method_unavailable")
+}

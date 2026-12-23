@@ -431,3 +431,123 @@ func writeRenewed(ctx context.Context, tx *sql.Tx, service, member string, secre
 		mcpNow(), service, member)
 	return err
 }
+
+// Changing an app registration.
+
+type appConnection struct{ ServiceID, Member string }
+
+// lockAudienceServices locks the services of the installs that use an app.
+func lockAudienceServices(ctx context.Context, tx *sql.Tx, installs []string) ([]string, error) {
+	if len(installs) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(installs))
+	for i, install := range installs {
+		args[i] = install
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM mcp_services WHERE addon_install_id IN ("+mcpSQLSlots(len(args))+") ORDER BY id FOR UPDATE", args...)
+	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
+		var id string
+		return id, row.Scan(&id)
+	})
+}
+
+func appArgs(issuer, client string, services []string) []any {
+	args := []any{issuer, client}
+	for _, service := range services {
+		args = append(args, service)
+	}
+	return args
+}
+
+// lockAppConnections locks the working connections made with one app.
+func lockAppConnections(ctx context.Context, tx *sql.Tx, services []string, issuer, client string) ([]appConnection, error) {
+	if len(services) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT service_id,member FROM mcp_bindings WHERE issuer=? AND client_id=? AND state='authorized' AND service_id IN ("+
+		mcpSQLSlots(len(services))+") ORDER BY service_id,member FOR UPDATE", appArgs(issuer, client, services)...)
+	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (appConnection, error) {
+		var c appConnection
+		return c, row.Scan(&c.ServiceID, &c.Member)
+	})
+}
+
+func expireAppConnections(ctx context.Context, tx *sql.Tx, connections []appConnection) error {
+	for _, c := range connections {
+		if _, err := tx.ExecContext(ctx, `UPDATE mcp_bindings SET state='expired',refresh_attempts=0,renew_after_ms=NULL,
+			updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE service_id=? AND member=?`, mcpNow(), c.ServiceID, c.Member); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// failAppFlows ends the sign-ins under way with one app, so a late callback
+// exchanges nothing and writes nothing.
+func failAppFlows(ctx context.Context, tx *sql.Tx, services []string, issuer, client string) error {
+	if len(services) == 0 {
+		return nil
+	}
+	now := mcpNow()
+	args := append([]any{flowFailed, "connect_app_required", now, now}, appArgs(issuer, client, services)...)
+	_, err := tx.ExecContext(ctx, "UPDATE mcp_oauth_flows SET outcome=?,outcome_code=?,verifier_ct='',expires_at_ms=?,finished_at_ms=? "+
+		"WHERE issuer=? AND client_id=? AND service_id IN ("+mcpSQLSlots(len(services))+") AND (outcome IS NULL OR outcome=?)",
+		append(args, flowExchanging)...)
+	return err
+}
+
+func saveClientApp(ctx context.Context, tx *sql.Tx, id, audience, issuer, by string, row clientAppRow) error {
+	now := mcpNow()
+	_, err := tx.ExecContext(ctx, `INSERT INTO oauth_client_apps (id,audience,issuer,client_id,secret_ref,token_endpoint,revocation_endpoint,
+		install_url,generation,updated_by,created_at_ms,updated_at_ms) VALUES (`+mcpSQLSlots(12)+`)
+		ON DUPLICATE KEY UPDATE client_id=VALUES(client_id),secret_ref=VALUES(secret_ref),token_endpoint=VALUES(token_endpoint),
+		revocation_endpoint=VALUES(revocation_endpoint),install_url=VALUES(install_url),generation=VALUES(generation),
+		updated_by=VALUES(updated_by),updated_at_ms=VALUES(updated_at_ms)`,
+		id, audience, issuer, row.ClientID, row.SecretRef, row.TokenEndpoint, mcpNullableString(row.RevocationEndpoint),
+		mcpNullableString(row.InstallURL), row.Generation, by, now, now)
+	return err
+}
+
+func deleteClientApp(ctx context.Context, tx *sql.Tx, audience, issuer string) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM oauth_client_apps WHERE audience=? AND issuer=?", audience, issuer)
+	return err
+}
+
+// The renewal and expiry sweep.
+
+// renewalsDue picks the sign-ins ending soon that are not being left alone,
+// longest waiting first, with a limit per authorization server.
+func (s mcpStore) renewalsDue(ctx context.Context, now int64) ([]appConnection, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT service_id,member FROM (
+			SELECT service_id,member,COALESCE(renew_after_ms,0) AS due,grant_expires_at_ms AS grant_end,
+				ROW_NUMBER() OVER (PARTITION BY issuer ORDER BY COALESCE(renew_after_ms,0),grant_expires_at_ms,service_id,member) AS place
+			FROM mcp_bindings WHERE state='authorized' AND grant_expires_at_ms>? AND grant_expires_at_ms<=?
+				AND (renew_after_ms IS NULL OR renew_after_ms<=?) AND updated_at_ms<=?
+		) AS candidates WHERE place<=? ORDER BY due,grant_end,service_id,member LIMIT ?`,
+		now, now+renewSweepWindow.Milliseconds(), now, now-renewSweepRest.Milliseconds(), renewSweepPerIssuer, renewSweepLimit)
+	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (appConnection, error) {
+		var c appConnection
+		return c, row.Scan(&c.ServiceID, &c.Member)
+	})
+}
+
+// deadlinesToAnnounce lists working connections ending before horizon whose
+// current deadline has not been announced.
+func (s mcpStore) deadlinesToAnnounce(ctx context.Context, horizon int64) ([]mcpBinding, error) {
+	rows, err := s.db.QueryContext(ctx, mcpBindingSelect+` WHERE b.state='authorized' AND COALESCE(v.expires_at_ms,b.expires_at_ms)<=?
+		AND (b.expiry_notified_ms IS NULL OR b.expiry_notified_ms<>COALESCE(v.expires_at_ms,b.expires_at_ms))`, horizon)
+	return mcpRows(rows, err, s.scanBinding)
+}
+
+// markExpiryNotified records the announced deadline; true for the one caller
+// that records it first. Bookkeeping: updated_at_ms is left alone.
+func (s mcpStore) markExpiryNotified(ctx context.Context, b mcpBinding, deadline int64) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE mcp_bindings SET expiry_notified_ms=? WHERE service_id=? AND member=? AND updated_at_ms=?
+		AND (expiry_notified_ms IS NULL OR expiry_notified_ms<>?)`, deadline, b.ServiceID, b.Member, b.UpdatedAt, deadline)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}

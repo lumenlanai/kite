@@ -70,17 +70,8 @@ func (a *App) declaredAuthorization(ctx context.Context, t connectTarget) (autho
 // an app registered by hand or registers one.
 func (a *App) discoveredAuthorization(ctx context.Context, t connectTarget) (authorization, error) {
 	var plan authorization
-	s := t.service
-	for _, name := range slices.Sorted(maps.Keys(t.manifest.Servers)) {
-		if server := t.manifest.Servers[name]; server.URL != "" {
-			s.Endpoint, s.addonHeaders, s.addonHosts = server.URL, server.Headers, t.manifest.Hosts
-			break
-		}
-	}
-	stored := t.service.Auth
-	s.ClientSecretCT = nil
-	_, err := a.mcp.upstream.initialize(ctx, s, mcpCredential{})
-	if err := a.discoverOAuth(ctx, &s, resourceMetadataURL(err)); err != nil {
+	s, stored, err := a.discoverService(ctx, t)
+	if err != nil {
 		return plan, err
 	}
 	issuer, redirect := s.Auth.Issuer, a.issuerCallbackURL(s.Auth.Issuer)
@@ -111,6 +102,22 @@ func (a *App) discoveredAuthorization(ctx context.Context, t connectTarget) (aut
 	plan.issuer, plan.authorize, plan.scope = issuer, s.Auth.AuthorizationURL, s.Auth.OAuthScope
 	plan.recipient = recipientOf(t.install, t.manifest, t.method)
 	return plan, nil
+}
+
+// discoverService reads who authorizes the plugin's remote service. stored is
+// what was learned and registered before.
+func (a *App) discoverService(ctx context.Context, t connectTarget) (s mcpService, stored mcpAuthConfig, err error) {
+	s = t.service
+	for _, name := range slices.Sorted(maps.Keys(t.manifest.Servers)) {
+		if server := t.manifest.Servers[name]; server.URL != "" {
+			s.Endpoint, s.addonHeaders, s.addonHosts = server.URL, server.Headers, t.manifest.Hosts
+			break
+		}
+	}
+	stored = t.service.Auth
+	s.ClientSecretCT = nil
+	_, err = a.mcp.upstream.initialize(ctx, s, mcpCredential{})
+	return s, stored, a.discoverOAuth(ctx, &s, resourceMetadataURL(err))
 }
 
 // dynamicClient reuses the service's registration for the same callback, or
