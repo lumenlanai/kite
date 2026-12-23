@@ -46,6 +46,9 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
+/** 这组接口管的是哪一家智能体的密钥。 */
+export const KEY_AGENT = 'deepseek'
+
 /** 账号级支持状态（填写 / 更换 / 停止各自能不能做、授权现状、每台电脑能不能注入）。 */
 export async function fetchKeySupport(): Promise<KeySupport> {
   if (import.meta.env.DEV && config.mock) return (await import('./agentKeyMock')).mockKeySupport()

@@ -384,6 +384,84 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
 }
 
 
+// —— 保险箱：三列表格、需要处理的在前；更换、删除与提示前后其它行不动；390 宽无横向滚动 ——
+const ROW = '[data-testid="vault-row"]'
+const rowOf = (name) => `${ROW}:has(b[title="${name}"])`
+const names = (page) => page.$$eval(`${ROW} b`, (es) => es.map((e) => e.textContent))
+const noSideScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sv, .sv *, dialog[open], dialog[open] *')].every((e) => !['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.scrollWidth <= e.clientWidth + 1))
+const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', '阿里云运维子账号', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'Postmark 账号令牌', 'DeepSeek']
+for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) {
+  const page = await newPage(vp)
+  const tag = `[保险箱 ${name} ${vp.width}×${vp.height}]`
+  const toastText = async () => { const x = page.locator('.toast, [data-testid="toast"]').last(); await x.waitFor({ timeout: 8000 }); return x.innerText() }
+  try {
+    at(tag)
+    await page.goto(`${base}/?settings=vault&${mock('mcpCaps=off')}`, { waitUntil: 'load' })
+    await page.waitForSelector(ROW, { timeout: 60_000 })
+    await settle(page)
+    check(JSON.stringify(await names(page)) === JSON.stringify(VAULT_ROWS), `${tag} 行的先后不对：${await names(page)}`)
+    if (vp === WIDE) check((await page.$$eval('.sv-head [role="columnheader"]', (es) => es.map((e) => e.textContent).join())) === '名称,用在,到期', `${tag} 表头不是三列`)
+    check(await noSideScroll(page), `${tag} 有横向滚动`)
+    const before = await rects(page, ROW)
+    // 更换：对方不认时弹框各块不动、填的内容还在；Esc 先收月历。
+    await page.click(`${rowOf('GitHub 旧令牌')} [data-testid="vault-replace"]`)
+    await page.waitForSelector('[data-testid="vault-key-dialog"]')
+    await settle(page)
+    const PARTS = '[data-testid="vault-key-dialog"], [data-testid="vault-key-dialog"] :is(header, section, input, footer, button)'
+    await page.fill('[data-testid="vault-field-token"]', 'bad-value')
+    const parts = await rects(page, PARTS)
+    await page.click('[data-testid="vault-save"]')
+    check((await toastText()).includes('对方不认这份密钥，原来的没有变'), `${tag} 对方不认时没有说清`)
+    check(sameRects(parts, await rects(page, PARTS)), `${tag} 提示出现后弹框里有东西挪了位`)
+    check((await page.inputValue('[data-testid="vault-field-token"]')) === 'bad-value', `${tag} 没通过时已填的内容没了`)
+    check(await noSideScroll(page), `${tag} 更换弹框有横向滚动`)
+    await page.click('[data-testid="vault-expires"]')
+    await page.waitForSelector('[data-testid="vault-expires-pop"]')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('[data-testid="vault-expires-pop"]', { state: 'detached' })
+    check(await page.isVisible('[data-testid="vault-key-dialog"]'), `${tag} Esc 连弹框一起关了`)
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached' })
+    await page.click(`${rowOf('GitHub 旧令牌')} [data-testid="vault-replace"]`)
+    check((await page.inputValue('[data-testid="vault-field-token"]')) === '', `${tag} 关掉弹框后填过的内容还在`)
+    await page.fill('[data-testid="vault-field-token"]', 'fresh-value')
+    await page.click('[data-testid="vault-save"]')
+    await page.waitForSelector(`${rowOf('GitHub 旧令牌')}[data-status="ok"]`, { timeout: 10_000 })
+    check(JSON.stringify(await names(page)) === JSON.stringify(VAULT_ROWS) && sameRects(before, await rects(page, ROW)), `${tag} 更换后有行挪了位：${rectDiff(before, await rects(page, ROW))}`)
+    // 删除：列出受影响的插件；弹框开着时各行不动，删掉后上面的行不动、下面的只补上一行。
+    await page.click(`${rowOf('GitHub 个人令牌')} [data-testid="vault-delete"]`)
+    check((await page.innerText('[data-testid="vault-remove-uses"]')).split('\n').filter(Boolean).join() === '发布说明助手,议题周报,GitHub', `${tag} 删除前没有列全受影响的插件`)
+    check(sameRects(before, await rects(page, ROW)), `${tag} 删除弹框打开后有行挪了位`)
+    await page.click('[data-testid="vault-remove-go"]')
+    await page.waitForSelector(rowOf('GitHub 个人令牌'), { state: 'detached', timeout: 10_000 })
+    check(sameRects(before.slice(0, -1), await rects(page, ROW)), `${tag} 删除后其它行的位置或高度变了：${rectDiff(before.slice(0, -1), await rects(page, ROW))}`)
+    await page.screenshot({ path: path.join(out, `vault-${vp.width}.png`) })
+    // 很多份：只有表体滚，滚到底接着取；空、读不到各有说明；不先验的换一句；守狸换一份前先说明。
+    const scene = async (c, sel) => { await page.goto(`${base}/preview.html?scene=vault&case=${c}&lang=zh`, { waitUntil: 'load' }); await page.waitForSelector(sel, { timeout: 60_000 }); await settle(page) }
+    await scene('many', ROW)
+    check((await page.locator(ROW).count()) === 20, `${tag} 第一页不是 20 行`)
+    await page.evaluate(() => { const b = document.querySelector('[data-testid="vault-body"]'); b.scrollTop = b.scrollHeight })
+    await page.waitForFunction((s) => document.querySelectorAll(s).length === 40, ROW, { timeout: 8000 })
+    check(await page.evaluate(() => [...document.querySelectorAll('.sv, .sv *')].filter((e) => ['auto', 'scroll'].includes(getComputedStyle(e).overflowY)).map((e) => e.dataset.testid).join()) === 'vault-body', `${tag} 除表体外还有别的地方能滚`)
+    await scene('empty', '[data-testid="vault-empty"]')
+    check(!(await page.locator('[data-testid="vault-add"]').count()), `${tag} 没有插件能用密钥时还给「存一份密钥」`)
+    await scene('error', '[data-testid="vault-failed"]')
+    await scene('connect-unchecked', '[data-testid="vault-block-note"]')
+    check((await page.innerText('[data-testid="vault-block-note"]')).includes('这里不检查它能不能用'), `${tag} 不先验时没有换说法`)
+    check(await noSideScroll(page), `${tag} 录入区块有横向滚动`)
+    await scene('keytail-current', '[data-testid="vault-app-row"]')
+    check((await page.innerText('[data-testid="vault-app-row"]')).includes('点「允许」后，原来那份会马上停用。'), `${tag} 守狸换一份之前没有说明`)
+    await page.goto(urlOf(), { waitUntil: 'load' })
+    await page.waitForSelector(READY, { state: 'attached', timeout: 60_000 })
+    check(!(await page.locator('[data-tab="vault"]').count()), `${tag} 装了守狸还有保险箱页`)
+    await page.close()
+  } catch (e) {
+    failures.push(`${tag} 脚本异常：${String(e.message).split('\n').slice(0, 3).join(' ⏎ ')}`)
+    await page.screenshot({ path: path.join(out, `error-vault-${vp.width}.png`) }).catch(() => undefined)
+    await page.close().catch(() => undefined)
+  }
+}
+
 at('V10')
 // —— V10 七张 MCP 卡等高、无内部滚动、注意块在卡内可见；归属写「我的 / 团队 / 组织」 ——
 for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {

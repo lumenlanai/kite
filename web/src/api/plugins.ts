@@ -72,6 +72,10 @@ export class PluginUpdateChangedError extends Error {
   }
 }
 
+/** 连接时用哪一份密钥，三选一。 */
+export type ConnectSecretUse = { itemId: string } | { credentialRef: string } | { name: string; fields: Record<string, string>; expiresOn?: string }
+export interface PluginDisconnected { plugin?: PluginView; remoteRevoked: 'done' | 'failed' | 'unsupported' | 'kept' }
+
 export class PluginApiError extends Error {
   constructor(
     public code: string,
@@ -286,6 +290,23 @@ export const pluginsApi = {
     if (p.custom?.authKind === 'oauth') return { authorizeUrl: (await mcpApi.bindStart(p.installId)).authorizeUrl }
     await mcpApi.bindToken(p.installId, token ?? '')
     return { plugin: await call<PluginView>('GET', `/plugins/${enc(p.installId)}`) }
+  },
+  // ── 连接账号（插件包）──
+  /** 选保险箱里的一份（itemId）、守狸给的引用（credentialRef），或新填一份（会存进保险箱）。 */
+  async connectSecret(p: PluginView, methodId: string, use: ConnectSecretUse): Promise<PluginView> {
+    if (mocked()) {
+      await (await import('./vaultMock')).mockVault.use(use).catch((e: { code: string; status: number }) => { throw new PluginApiError(e.code, e.status) })
+      return { ...p, credentialState: 'ready' }
+    }
+    return call('POST', `/plugins/${enc(p.installId)}/connection/secret`, { methodId, ...use })
+  },
+  /** remoteRevoked：对方网站那边的授权有没有一并取消。 */
+  async disconnect(installId: string): Promise<PluginDisconnected> {
+    if (mocked()) {
+      await (await import('./vaultMock')).mockVault.disconnect(installId)
+      return { remoteRevoked: 'done' }
+    }
+    return call('DELETE', `/plugins/${enc(installId)}/connection`)
   },
   async refreshService(id: string): Promise<PluginView> {
     if (mocked()) return (await mock()).get(id)
