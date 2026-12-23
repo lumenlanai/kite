@@ -88,6 +88,8 @@ func TestTimezonePreviewMatchesSave(t *testing.T) {
 			once := create("once", wire.BotTrigger{Kind: "once", At: "2026-12-14T12:00"})
 			paused := create("paused", wire.BotTrigger{Kind: "daily", Time: "09:00"})
 			api.json(http.MethodPost, "/v1/bots/"+paused.BotID+"/pause", nil, nil)
+			// Every full hour is the same instant in both zones, so it is not a change.
+			hourly := create("hourly", wire.BotTrigger{Kind: "interval", EveryMinutes: 60})
 			other := seedOwnedMachine(a, "userB", "m-other", "")
 			other.botRunCap = true
 			machine, _ := a.registry.Get("m-bot")
@@ -134,6 +136,7 @@ func TestTimezonePreviewMatchesSave(t *testing.T) {
 			slices.Sort(ids)
 			mcpCheck.True(t, slices.Equal(ids, changedBots()))
 			mcpCheck.True(t, bot(once.BotID).NextAt == nil)
+			mcpCheck.Equal(t, hourly.Rev, bot(hourly.BotID).Rev)
 			for i, id := range []string{early.BotID, middle.BotID, late.BotID} {
 				next := bot(id).NextAt
 				mcpCheck.True(t, next != nil && next.Equal(time.Date(2026, 12, 15, i, 0, 0, 0, time.UTC)))

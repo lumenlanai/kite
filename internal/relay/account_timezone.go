@@ -99,7 +99,8 @@ func planTimezone(bots []botRow, current accountTimezoneRow, name string, loc *t
 			continue
 		}
 		next := botTimePointer(nextDue(b.Triggers, loc, now))
-		if b.NextAt == nil && next == nil {
+		// An unchanged next run is not a change: nothing to save, announce or count.
+		if (next == nil && b.NextAt == nil) || (next != nil && b.NextAt != nil && next.Equal(*b.NextAt)) {
 			continue
 		}
 		had := b.NextAt != nil

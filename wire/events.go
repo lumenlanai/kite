@@ -2524,6 +2524,15 @@ type RemoteListResponse struct {
 	ReqID    string              `json:"reqId"`
 	Machines []RemoteMachineInfo `json:"machines,omitempty"`
 	Error    string              `json:"error,omitempty"`
+	// Kite 云鸢与开源核心版本；旧 relay 不下发。
+	Kite *KiteVersion `json:"kite,omitempty"`
+}
+
+// KiteVersion 云鸢版本与它所用的开源核心版本；查不到核心版本时留空并省略链接。
+type KiteVersion struct {
+	Version        string `json:"version"`
+	CoreVersion    string `json:"coreVersion"`
+	CoreReleaseURL string `json:"coreReleaseUrl,omitempty"`
 }
 
 // ============================ 下行命令 ============================

@@ -83,11 +83,19 @@ func TestAgentCapabilityProjectionAcrossFleetAndTools(t *testing.T) {
 			mcpCheck.Equal(t, web.Agents, json.RawMessage(data))
 		})
 	}
+	agents[0].Readiness = nil
+	agents = slices.DeleteFunc(agents, func(info wire.AgentInfo) bool { return info.Name == "deepseek" })
+	update := mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: agents})
+	mcpCheck.True(t, dispatchDaemonFixtureFrame(t, app, machine, conn, update))
+	next := decode(fleetFrameOf(t, app, owner))
+	mcpCheck.False(t, bytes.Contains(next.Agents, []byte(`"readiness"`)))
+	mcpCheck.False(t, bytes.Contains(next.SupportedAgents, []byte(`"keySupport"`)))
 	// The same tool says which core release this relay is built on, without guessing.
 	product := buildVersion
 	buildVersion = "v0.54.9"
 	t.Cleanup(func() { buildVersion = product })
 	const core = "github.com/lumenlanai/kite"
+	origin := seedOwnedMachine(app, owner, "m-list-origin", "")
 	cloud := func(version string) *debug.BuildInfo {
 		return &debug.BuildInfo{Main: debug.Module{Path: core + "cloud"}, Deps: []*debug.Module{{Path: core, Version: version}}}
 	}
@@ -107,12 +115,9 @@ func TestAgentCapabilityProjectionAcrossFleetAndTools(t *testing.T) {
 		body, err := json.Marshal(listed.(map[string]any)["kite"])
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, tc.want, string(body), name)
+		// Conversations on a computer ask over remote.list and must get the same answer.
+		app.handleDaemonFrame("m-list-origin", mustFrame(t, wire.TypeRemoteListRequest, wire.RemoteListRequest{ReqID: name}))
+		reply := groupAwaitFrame(t, origin, wire.TypeRemoteListResponse)
+		mcpCheck.Contains(t, string(reply.Payload), `"kite":`+tc.want)
 	}
-	agents[0].Readiness = nil
-	agents = slices.DeleteFunc(agents, func(info wire.AgentInfo) bool { return info.Name == "deepseek" })
-	update := mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: agents})
-	mcpCheck.True(t, dispatchDaemonFixtureFrame(t, app, machine, conn, update))
-	next := decode(fleetFrameOf(t, app, owner))
-	mcpCheck.False(t, bytes.Contains(next.Agents, []byte(`"readiness"`)))
-	mcpCheck.False(t, bytes.Contains(next.SupportedAgents, []byte(`"keySupport"`)))
 }
