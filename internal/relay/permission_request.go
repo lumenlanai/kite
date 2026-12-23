@@ -425,6 +425,9 @@ func (a *App) recordPermissionCancel(identity Identity, sid, requestID string) (
 func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
 	at := a.sessions.now().UTC()
 	write := func() error {
+		if a.permissionShuttingDown() {
+			return nil
+		}
 		a.permissionRequestMu.Lock()
 		defer a.permissionRequestMu.Unlock()
 		s, ok := a.sessions.Get(sid)
@@ -451,13 +454,18 @@ func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
 		}
 		return nil
 	}
+	a.persistPermission(sid, write)
+}
+
+// persistPermission 写换权限记录：先试 3 次，仍不成就让调用方接着走，后台退避重试。write 自己核对请求编号。
+func (a *App) persistPermission(sid string, write func() error) {
 	var err error
 	for range 3 {
 		if err = write(); err == nil {
 			return
 		}
 	}
-	a.log.Warn("换权限结局落库失败，后台继续写", zap.String("session", sid), zap.Error(err))
+	a.log.Warn("换权限记录落库失败，后台继续写", zap.String("session", sid), zap.Error(err))
 	go func() {
 		// 写库失败没有可订阅的恢复事件，退避重试。
 		policy := schedule.RetryPolicy{Budget: 24 * time.Hour, InitialInterval: time.Second, Multiplier: 2, MaxInterval: time.Minute}
@@ -485,10 +493,10 @@ func (a *App) permissionTurnEnding(sid string) *permissionSwitch {
 	a.permissionSwitchMu.Lock()
 	defer a.permissionSwitchMu.Unlock()
 	ph := a.permissionSwitching[sid]
-	if ph == nil || ph.step != permissionStepQueued {
+	if ph == nil || ph.step != permissionStepQueued || ph.closing {
 		return nil
 	}
-	ph.step, ph.busy = permissionStepHolding, true
+	ph.step, ph.busy, ph.busyKnown = permissionStepHolding, true, true
 	return ph
 }
 
@@ -500,7 +508,7 @@ func (a *App) permissionTurnEnded(ph *permissionSwitch, err error) {
 	if err != nil {
 		a.permissionSwitchMu.Lock()
 		if !ph.launching {
-			ph.step, ph.busy = permissionStepQueued, false
+			ph.step, ph.busy, ph.busyKnown = permissionStepQueued, false, false
 		}
 		a.permissionSwitchMu.Unlock()
 		return
@@ -576,9 +584,7 @@ func (a *App) restorePermissionSwitches() {
 		}
 		ph := newPermissionHold(s.ID, &pending, step)
 		if step != permissionStepQueued {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			ph.busy = a.hasAutoStaged(ctx, s.ID)
-			cancel()
+			ph.busy, ph.busyKnown = a.hasAutoStaged(context.Background(), s.ID), true
 			ph.ctx, ph.cancel = context.WithCancelCause(a.backgroundParent())
 		}
 		if _, ok := a.holdPermissionSwitch(s.ID, ph); !ok {
@@ -607,13 +613,20 @@ func (a *App) judgeRestoredPermission(ctx context.Context, ph *permissionSwitch,
 		select {
 		case <-ph.reconciled:
 		case <-grace:
-			graceOver = true
+			graceOver, grace = true, nil
 		case <-ctx.Done():
+			if a.permissionShuttingDown() {
+				return
+			}
 			if errors.Is(context.Cause(ph.ctx), errPermissionClosed) {
 				failed(errSwitchSessionEnded)
 				return
 			}
 			if grace == nil {
+				if s, ok := a.sessions.Get(ph.sid); !ok || s.EndedAt != nil {
+					failed("switch_failed_ended")
+					return
+				}
 				unconfirmed()
 				return
 			}

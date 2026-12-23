@@ -37,7 +37,15 @@ func newResumeTestLink(t *testing.T) *RelayLink {
 	l.sup.SetSessionStartedBarrier(l.reserveAndAwaitSessionStartedWithTimeout)
 	l.sup.SetSessionStartedResolvers(l.commitSessionStarted, l.cancelSessionStarted)
 	l.sup.finishResumeStartReservation = l.completeUnstartedSession
-	t.Cleanup(func() { releaseAndWaitTestSessions(t, l.sup, l.sup.CloseAll) })
+	t.Cleanup(func() {
+		// 续接协程在回了启动帧之后还要记收尾计数、写状态文件，等它跑完再收尾。
+		eventuallyWithin(t, 5*time.Second, "续接协程收尾", func() bool {
+			l.sup.mu.Lock()
+			defer l.sup.mu.Unlock()
+			return len(l.sup.resumeRuns) == 0
+		})
+		releaseAndWaitTestSessions(t, l.sup, l.sup.CloseAll)
+	})
 	return l
 }
 
@@ -487,6 +495,8 @@ func resumeTestRunning(l *RelayLink) bool {
 // killForSwitch 从停止帧进：换档目标 target，回滚档是默认。
 func killForSwitch(t *testing.T, l *RelayLink, runID string, target wire.PermissionMode) (result wire.SessionKillResult) {
 	t.Helper()
+	// 启动帧在进程起来之前就进了发件箱：等会话登记好再发停止。
+	eventuallyWithin(t, 5*time.Second, "进程登记", func() bool { return resumeTestRunning(l) })
 	dispatchResumeTestFrame(t, l, wire.TypeSessionKill, wire.SessionKill{SessionID: resumeDaemonSID, RunID: runID, RequestID: "kill-" + runID,
 		Reason: "permission_switch", PreflightMode: target, PermissionResolve: true})
 	if err := receiveResumeDaemonFrame(t, l, wire.TypeSessionKillResult).Decode(&result); err != nil {
@@ -589,6 +599,8 @@ func TestResumeResolvesPermissionLikeStart(t *testing.T) {
 			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
 			t.Setenv("KITE_ACP_FAKE_MODE", fixture)
 			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+			// 假智能体就是带竞态检测的测试程序，默认退出前停 1 秒；预检起两回就超过收帧的 2 秒。
+			t.Setenv("GORACE", "atexit_sleep_ms=0")
 			l.cfg.AgentBins[agent] = AgentSpec{Bin: self}
 			l.sup.permissionStartFailures.sandboxFS = &sandboxFS{}
 			starts := make(chan wire.SessionStarted, 2)

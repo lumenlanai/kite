@@ -332,7 +332,7 @@ type ProcSupervisor struct {
 	// 禁止两个 Kite 会话消费同一文件。零值可用（sync.Map），tail goroutine 退出时自释放。
 	panelClaims sync.Map
 
-	// sessWG 计数「真 TUI 会话收尾 goroutine」：spawnPTYSession 起收尾 goroutine 前
+	// sessWG 计数「真 TUI 会话收尾 goroutine」：spawnPTYSession 登记会话时
 	// Add、收尾（含 markEnded/remove 持久化动作）完毕 Done。CloseAll 据此**先等收尾落完再 clearRunning**——
 	// 否则 clearRunning 与 markEnded 竞态，被杀会话的持久记录「随机消失或随机保留」。
 	sessWG sync.WaitGroup

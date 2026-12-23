@@ -877,7 +877,7 @@ func (a *App) executeSessionControl(ctx context.Context, owner, method string, p
 			return nil, true, hintedError{code: "close_unconfirmed", hint: agenttext.T(agenttext.ZH, "session.close_unconfirmed", nil)}
 		}
 	}
-	if !s.Running || !a.hub.DaemonOnline(s.MachineID) {
+	if !a.toolTargetRunning(method, s, p) || !a.hub.DaemonOnline(s.MachineID) {
 		return nil, true, beforeToolEffect(fmt.Errorf("session_unavailable"))
 	}
 	switch method {

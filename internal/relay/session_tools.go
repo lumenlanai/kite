@@ -760,7 +760,7 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 	if sessiontools.IsStagedWrite(method) {
 		return a.executeStagedTool(ctx, owner, s, method, p)
 	}
-	if !s.Running || !a.hub.DaemonOnline(s.MachineID) {
+	if !a.toolTargetRunning(method, s, p) || !a.hub.DaemonOnline(s.MachineID) {
 		return nil, beforeToolEffect(fmt.Errorf("session_unavailable"))
 	}
 	if !a.activeSessionExecutionAllowed(owner, s.ID, "session.mcp") || !a.allowSessionInput(owner, s.MachineID, "") {
@@ -776,7 +776,7 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 		if wire.IsTerminalKind(s.Kind) {
 			return nil, beforeToolEffect(hintedError{code: "native_input_requires_user", hint: hintSendShell})
 		}
-		if acceptsDelivery(s) || s.Phase == wire.PhasePreparing {
+		if acceptsDelivery(s) || a.startHeld(s) {
 			if !a.memberControlAllowed(ctx, s) {
 				return nil, beforeToolEffect(fmt.Errorf("not_dispatcher"))
 			}

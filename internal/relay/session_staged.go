@@ -285,11 +285,12 @@ func (a *App) stagedBusy(sid string) (busy bool, windowID string) {
 		return false, ""
 	}
 	windowID = a.updateWindowHolds(s).id
-	// 换权限期间按开始换时定下的算，进程停没停不改变先后。
+	// 换权限期间按开始换时定下的算，进程停没停不改变先后。还没定下时照原来判。
+	// 一轮已经结束、出队记在占位上时，那条还排着，仍算忙。
 	a.permissionSwitchMu.Lock()
 	ph := a.permissionSwitching[sid]
-	held := ph != nil && ph.step >= permissionStepHolding
-	heldBusy := held && ph.busy
+	held := ph != nil && ph.step >= permissionStepHolding && (ph.busyKnown || ph.turnOp != nil)
+	heldBusy := held && (ph.busy || ph.turnOp != nil)
 	a.permissionSwitchMu.Unlock()
 	if held {
 		return heldBusy || windowID != "", windowID
