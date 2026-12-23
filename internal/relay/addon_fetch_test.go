@@ -155,6 +155,8 @@ func newHostFetchRig(t *testing.T, app *App, router *gin.Engine, daemon *wsConn,
 	options := addonFixtureOptions{name: name, prefix: name, protocol: "1.2", tools: fetchTools, servers: fetchStdio}
 	input := addonInstallInput{IdempotencyKey: name, RunOn: wire.PluginRunOn{Kind: place}}
 	var origin string
+	// A local server says which hosts it reaches; a remote one is its address.
+	local := signInPlugin + `,"hosts":["signin.example"]`
 	switch place {
 	case "remote":
 		options.servers = `{"mosaic":{"type":"streamable-http","url":"https://signin.example/mcp"}}`
@@ -166,12 +168,12 @@ func newHostFetchRig(t *testing.T, app *App, router *gin.Engine, daemon *wsConn,
 		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64", RecipientPK: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes())}
 		daemon.addonFetchCap, daemon.mcpServicesCap = true, true
 		options.platform, input.RunOn.MachineID = "linux-amd64", "m-mcp-fixture"
-		origin = serveAddonFixture(t, app, "1.0.0", signInPlugin, nil, options)
+		origin = serveAddonFixture(t, app, "1.0.0", local, nil, options)
 	case "cloud":
 		app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token",
 			http: &http.Client{Transport: opsTestTransport(r.runner)}})
 		options.platform = runtime.GOOS + "-" + runtime.GOARCH
-		serveSignedAddonFixture(t, app, "official", "1.0.0", signInPlugin, options)
+		serveSignedAddonFixture(t, app, "official", "1.0.0", local, options)
 		input.Name = name
 	}
 	input.URL = origin
@@ -421,7 +423,8 @@ func testUpgradeRecipients(t *testing.T) {
 		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin, Scope: "team", ScopeID: "team-T"})
 		mcpCheck.NoError(t, err)
 		out, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice", via: "web"}, addonInstallInput{InspectID: preview.InspectID,
-			PreviewHash: preview.PreviewHash, Scope: "team", ScopeID: "team-T", IdempotencyKey: name})
+			PreviewHash: preview.PreviewHash, Scope: "team", ScopeID: "team-T", IdempotencyKey: name,
+			RunOn: wire.PluginRunOn{Kind: "remote"}})
 		mcpCheck.NoError(t, err)
 		for _, who := range []string{"user-alice", "user-bob"} {
 			connect(strings.TrimPrefix(who, "user-"), *out.Plugin, name+who)
