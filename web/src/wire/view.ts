@@ -24,7 +24,6 @@ import type {
   SessionKind,
   SessionPurpose,
   SessionPhaseValue,
-  SessionPermissionControl,
   SessionPermissionSwitch,
   SessionTransport,
   LastCommand,
@@ -35,6 +34,7 @@ import type {
   ModelStopCode,
   UpdateWaitReason,
 } from './events'
+import type { SessionPermissionControl } from './permission'
 import type { SessionWatchlist } from './watchlist'
 
 /* ── 模型报错停下（relay 读回形态，与 get_session.modelStop、成员动态 session.stalled_by_model 的 detail 同一份；只放码不放文案） ── */

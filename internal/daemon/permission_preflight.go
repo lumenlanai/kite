@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/mod/semver"
 
+	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -227,4 +228,47 @@ func summarizePermissionProbe(value string) string {
 		return "no diagnostic output"
 	}
 	return value
+}
+
+// resolveSwitchPermission 是换权限的续接与预检共用的解析：与新建对话同一套（含沙箱副本），
+// 结果是退回默认的算没换成，不悄悄降档。返回的 spec 用来起进程。
+func (p *ProcSupervisor) resolveSwitchPermission(ctx context.Context, vendor string, transport wire.SessionTransport, requested wire.PermissionMode, workspace string) (AgentSpec, permissionResolution, string, error) {
+	spec := p.cfg.AgentSpecFor(vendor)
+	bin, sandbox := p.permissionStartFailures.sandboxFS.orSystem().sandboxLaunchBin(vendor, spec.Bin)
+	spec.Bin = bin
+	permission, err := p.resolveStartPermission(ctx, spec, vendor, transport, requested, workspace, sandbox.fingerprint)
+	if err == nil && permission.source == wire.RuntimePermissionFallback {
+		permission.errorCode = "permission_mode_unavailable"
+		err = fmt.Errorf("%s cannot apply permission mode %q", vendor, requested)
+	}
+	return spec, permission, sandbox.fingerprint, err
+}
+
+func (m *sessionMeta) applyResolvedPermission(permission permissionResolution, fingerprint string) {
+	m.permissionResolve = true
+	m.permissionMode, m.permissionSource = permission.mode, permission.source
+	m.permissionVersion, m.sandboxFingerprint = permission.version, fingerprint
+}
+
+// preflightSwitchModes 在停掉原进程之前确认新档与回滚档都起得来。
+func (p *ProcSupervisor) preflightSwitchModes(ctx context.Context, cmd wire.SessionKill, sess adapter.Session, meta sessionMeta) error {
+	if cmd.PermissionResolve {
+		transport := wire.SessionTransportPTY
+		if _, acp := sess.(*acpSession); acp {
+			transport = wire.SessionTransportACP
+		}
+		for _, mode := range []wire.PermissionMode{cmd.PreflightMode, cmd.FallbackMode} {
+			if _, _, _, err := p.resolveSwitchPermission(ctx, meta.vendor, transport, mode, meta.workspace); err != nil || ctx.Err() != nil {
+				return errKillPermissionMode
+			}
+		}
+	} else {
+		spec := p.cfg.AgentSpecFor(meta.vendor)
+		for _, mode := range []wire.PermissionMode{cmd.PreflightMode, meta.permissionMode} {
+			if ctx.Err() != nil || preflightPermissionModeFn(ctx, spec, meta.vendor, mode, meta.workspace) != nil {
+				return errKillPermissionMode
+			}
+		}
+	}
+	return nil
 }
