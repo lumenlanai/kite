@@ -124,7 +124,8 @@ func TestConnectAppRegistration(t *testing.T) {
 		mcpCheck.True(t, time.Now().Before(deadline), "upgrade did not finish")
 	}
 	required(1)
-	replies = append(replies, s.do("alice", http.MethodDelete, s.path(1, "/connection/app?methodId=signin"), nil, http.StatusOK))
+	mcpCheck.Contains(t, s.do("alice", http.MethodDelete, s.path(1, "/connection/app?methodId=signin"), nil, http.StatusConflict), "connect_app_in_use")
+	replies = append(replies, s.do("alice", http.MethodDelete, s.path(1, "/connection/app?methodId=signin&confirm=true"), nil, http.StatusOK))
 	mcpCheck.Contains(t, replies[len(replies)-1], `"ready":false`)
 
 	audit, err := json.Marshal(app.audit.Query(AuditQuery{Actor: "user-alice", MaxRows: 200}))
