@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 新对话选中 DeepSeek 时的就绪面板：缺的那一项一行——缺什么、去哪补，并给按钮。
 // 全部就绪什么都不画；查不到的只压成一行提示（仍可开始）；检查中一行。每行单行显示，不挤占主区域。
-import { computed } from 'vue'
+// 等过检查的，结果是就绪时那一行留空不收掉，下面的输入框不会跳。
+import { computed, ref, watch } from 'vue'
 import { locale, t, interpolate } from '../../i18n'
 import { dsrFailureView, type DsrAction } from '../../util/dsrFailure'
 import type { AgentReadiness } from '../../wire/events'
@@ -10,6 +11,8 @@ import { imageSupportOf, readinessView, type ReadinessGap } from '../../util/age
 const props = defineProps<{
   readiness: AgentReadiness | null
   checking: boolean
+  /** 检查迟迟没回来，已经可以先发送。 */
+  slow?: boolean
   /** 当前选中的模型（空 = 默认模型）；用于「看不了图」的提示。 */
   model?: string
   /** 输入里带了图片：此时「看不了图」是硬问题，否则只在可能看不了时淡淡提一句。 */
@@ -17,6 +20,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ action: [action: DsrAction, gap: ReadinessGap | null] }>()
 
+const waiting = computed(() => props.checking && !props.readiness)
+const waited = ref(false)
+watch(waiting, (now) => { if (now) waited.value = true }, { immediate: true })
 const view = computed(() => readinessView(props.readiness))
 const failed = computed(() => view.value.gaps.filter((g) => g.state === 'failed'))
 // 一份结果都没拿到（检查请求没成）按「查不到」处理：可以开始，只是提示。
@@ -49,8 +55,8 @@ const imageNote = computed(() => (image.value === 'no' && props.hasImages ? t('d
 </script>
 
 <template>
-  <div v-if="checking && !readiness" class="rdp" data-testid="nwc-readiness" data-state="checking">
-    <p class="rdp-row" role="status" data-testid="nwc-readiness-checking"><span class="rdp-text">{{ t('dsrUI.ready.checking') }}</span></p>
+  <div v-if="waiting" class="rdp" data-testid="nwc-readiness" :data-state="slow ? 'slow' : 'checking'">
+    <p class="rdp-row" role="status" data-testid="nwc-readiness-checking"><span class="rdp-text">{{ t(slow ? 'dsrUI.ready.slow' : 'dsrUI.ready.checking') }}</span></p>
   </div>
   <div v-else-if="failed.length || unknownOnly || imageNote" class="rdp" data-testid="nwc-readiness" :data-state="view.state">
     <p v-for="g in failed" :key="g.id" class="rdp-row" role="status" :data-item="g.id" data-testid="nwc-readiness-gap">
@@ -63,11 +69,13 @@ const imageNote = computed(() => (image.value === 'no' && props.hasImages ? t('d
     </p>
     <p v-if="imageNote" class="rdp-row rdp-soft" role="status" data-testid="nwc-readiness-image"><span class="rdp-text">{{ imageNote }}</span></p>
   </div>
+  <div v-else-if="waited" class="rdp" data-testid="nwc-readiness" :data-state="view.state" aria-hidden="true"><p class="rdp-row"></p></div>
 </template>
 
 <style scoped>
 .rdp { display: flex; flex-direction: column; gap: 4px; margin: 6px 2px 0; font-size: 13px; }
-.rdp-row { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 0; color: var(--ink-2); }
+/* 有没有按钮都一样高（按钮上下内边距加边框共 8px），换内容时下面的输入框不动。 */
+.rdp-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: calc(1lh + 8px); margin: 0; color: var(--ink-2); }
 .rdp-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 窄屏：原因写不下时换行，不再被省略号截掉；按钮留在行尾。 */
 @media (max-width: 480px) {

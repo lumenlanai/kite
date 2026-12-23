@@ -17,6 +17,9 @@ import { useUiModeStore } from '../stores/uiMode'
 import type { AgentCatalogItem } from '../api/agentCatalog'
 import type { EffortOption, ModelOption } from '../api/modelOptions'
 import type { Machine } from '../wire/view'
+import type { AgentReadiness } from '../wire/events'
+import { mockReadiness } from '../api/mockReadiness'
+import { kite } from '../api/ws'
 import { fixtureDaemonRow, fixtureMachine } from '../test/fleetFixture'
 import { resetAgentDisplays, setAgentDisplays } from '../util/agentDisplay'
 import { useContainersStore } from '../stores/containers'
@@ -28,8 +31,9 @@ const runOpts = vi.hoisted(() => ({ models: [] as ModelOption[], efforts: [] as 
 vi.mock('../api/agentCatalog', async (orig) => ({ ...(await orig<typeof import('../api/agentCatalog')>()), fetchAgentCatalog: async () => catalog.rows }))
 vi.mock('../api/modelOptions', async (orig) => ({ ...(await orig<typeof import('../api/modelOptions')>()), fetchRunOptions: async () => ({ models: runOpts.models, efforts: runOpts.efforts }) }))
 // 检查一直在进行中：面板停在「正在检查」。
-const readinessCheck = vi.hoisted(() => vi.fn((_machineId: string, _agent: string) => new Promise<null>(() => {})))
-vi.mock('../api/agentReadiness', async (orig) => ({ ...(await orig<typeof import('../api/agentReadiness')>()), checkAgentReadiness: readinessCheck }))
+const readinessCheck = vi.hoisted(() => vi.fn((_machineId: string, _agent: string) => new Promise<AgentReadiness | null>(() => {})))
+const readinessLatest = vi.hoisted(() => vi.fn(async (_machineId: string, _agent: string): Promise<AgentReadiness | null> => null))
+vi.mock('../api/agentReadiness', async (orig) => ({ ...(await orig<typeof import('../api/agentReadiness')>()), checkAgentReadiness: readinessCheck, fetchLatestAgentReadiness: readinessLatest }))
 vi.mock('../api/memory', async (orig) => ({ ...(await orig<typeof import('../api/memory')>()), fetchMemoryFacts: async () => [] }))
 
 import NewWorkComposer from './NewWorkComposer.vue'
@@ -224,6 +228,92 @@ describe('新建对话的就绪检查与密钥入口', () => {
     expect(readinessCheck).not.toHaveBeenCalled()
     expect(off.find('[data-testid="nwc-readiness"]').exists()).toBe(false)
     expect(off.find('[data-testid="nwc-agent-key"]').exists()).toBe(false)
+  })
+
+  it('有旧结果立即能发送，旧结果说用不了就挡住、重查变好后放开；没有结果最多等 5 秒，换电脑重新计时', async () => {
+    const api = await vi.importActual<typeof import('../api/agentReadiness')>('../api/agentReadiness')
+    readinessLatest.mockImplementation(api.fetchLatestAgentReadiness)
+    readinessCheck.mockImplementation(api.checkAgentReadiness)
+    config.mock = false
+    installAuthProvider({ ...sdkAuthProvider, accessToken: async () => 'test' })
+    const stored = new Map<string, AgentReadiness>()
+    const answer = new Map<string, (r: AgentReadiness) => void>()
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const id = /\/machines\/([^/]+)\/agents\/zz-agent\/readiness$/.exec(String(url))?.[1]
+      if (!id) return new Response('{}', { status: 503 })
+      calls.push(`${init?.method} ${id}`)
+      if (init?.method === 'POST') return new Promise<Response>((done) => answer.set(id, (r) => done(new Response(JSON.stringify(r)))))
+      return stored.has(id) ? new Response(JSON.stringify(stored.get(id))) : new Response(null, { status: 204 })
+    }))
+    const started = vi.spyOn(kite, 'startSession').mockImplementation(() => undefined)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const settle = async () => { for (let i = 0; i < 5; i++) await flushPromises() }
+    const open = async () => {
+      calls.length = 0
+      started.mockClear()
+      const pinia = createPinia()
+      const m = variant('zz-agent', true)
+      m.workspace = '/home/dev/work'
+      m.supportedAgents = m.supportedAgents!.map((row) => ({ ...row, keySupport: undefined }))
+      const w = await mountComposer(m, 'easy', pinia, 'zz-agent')
+      useFleetStore(pinia).machines = [m, { ...m, id: 'm2' }]
+      await w.get('[data-testid="nwc-input"]').setValue('看看这个仓库')
+      await settle()
+      return w
+    }
+    const send = (w: Awaited<ReturnType<typeof open>>) => w.get('[data-testid="nwc-send"]')
+    const panel = (w: Awaited<ReturnType<typeof open>>) => w.find('[data-testid="nwc-readiness"]')
+    try {
+      // 过期的就绪结果：不等重查就能发。
+      stored.set('m1', mockReadiness('m1', 'zz-agent', 'ready', Date.now() - 3_600_000))
+      const old = await open()
+      expect(calls).toEqual(['GET m1', 'POST m1'])
+      await send(old).trigger('click')
+      await settle()
+      expect(started).toHaveBeenCalledTimes(1)
+      old.unmount()
+
+      // 没过期但说缺密钥：挡住；后台重查回来是好的，自动放开。
+      stored.set('m1', mockReadiness('m1', 'zz-agent', 'no_key', Date.now() - 1000))
+      const blocked = await open()
+      expect(calls).toEqual(['GET m1', 'POST m1'])
+      expect(panel(blocked).attributes('data-state')).toBe('blocked')
+      expect(send(blocked).attributes('disabled')).toBeDefined()
+      answer.get('m1')!(mockReadiness('m1', 'zz-agent', 'ready'))
+      await settle()
+      expect(send(blocked).attributes('disabled')).toBeUndefined()
+      blocked.unmount()
+
+      // 两台都没有结果：m1 等了 4 秒后换到 m2，从头计时；期间点的发送满 5 秒自动接着提交，m1 迟到的坏结果不影响 m2。
+      stored.clear()
+      const none = await open()
+      expect(panel(none).attributes('data-state')).toBe('checking')
+      await vi.advanceTimersByTimeAsync(4000)
+      await none.setProps({ initialMachineId: 'm2', initialAgent: 'zz-agent' })
+      await settle()
+      expect(calls).toEqual(['GET m1', 'POST m1', 'GET m2', 'POST m2'])
+      answer.get('m1')!(mockReadiness('m1', 'zz-agent', 'no_key'))
+      await send(none).trigger('click')
+      await vi.advanceTimersByTimeAsync(4900)
+      expect(panel(none).attributes('data-state')).toBe('checking')
+      expect(started).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
+      await settle()
+      expect(panel(none).text()).toBe('这台电脑响应较慢，可以先发送')
+      expect(started).toHaveBeenCalledTimes(1)
+      expect(started.mock.calls[0]![0]).toBe('m2')
+      // 检查没有因此停下：真实结果回来照样显示。
+      answer.get('m2')!(mockReadiness('m2', 'zz-agent', 'no_key'))
+      await settle()
+      expect(panel(none).attributes('data-state')).toBe('blocked')
+      none.unmount()
+    } finally {
+      vi.useRealTimers()
+      started.mockRestore()
+      readinessLatest.mockImplementation(async () => null)
+      readinessCheck.mockImplementation(() => new Promise(() => {}))
+    }
   })
 })
 

@@ -399,7 +399,7 @@ func (a *App) latestAgentReadiness(ctx context.Context, machine, agent string) (
 		if found {
 			return result, nil
 		}
-		return wire.AgentReadiness{}, errors.New("check_pending")
+		return wire.AgentReadiness{}, errReadinessPending
 	}
 	owner, ok, err := lookupMachineOwner(a.authn, machine)
 	if err != nil || !ok {
@@ -407,6 +407,9 @@ func (a *App) latestAgentReadiness(ctx context.Context, machine, agent string) (
 	}
 	return a.checkAgentReadiness(ctx, owner, machine, agent)
 }
+
+// errReadinessPending：只读读取时还没有任何可用的结果。
+var errReadinessPending = errors.New("check_pending")
 
 type readinessCacheOnlyKey struct{}
 
@@ -804,7 +807,31 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 	}
 }
 
-func (a *App) getAgentReadiness(c *gin.Context) {
+// getLatestAgentReadiness 只读最近一次结果（过期的也给，expiresAt 原样），不等电脑回话；没有结果回 204。
+func (a *App) getLatestAgentReadiness(c *gin.Context) {
+	machine, agent, actor := c.Param("id"), c.Param("agent"), webActor(c)
+	if !a.guardMachineOwner(c, machine, actor) {
+		return
+	}
+	owner, found, err := lookupMachineOwner(a.authn, machine)
+	if agent != "deepseek" || err != nil || !found || owner != actor {
+		c.JSON(http.StatusBadGateway, gin.H{"code": "check_unavailable"})
+		return
+	}
+	result, err := a.latestAgentReadiness(withReadinessCacheOnly(c.Request.Context()), machine, agent)
+	if errors.Is(err, errReadinessPending) {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"code": "check_unavailable"})
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// postAgentReadiness 现场全查一次，等到这台电脑回话或到时限才返回。
+func (a *App) postAgentReadiness(c *gin.Context) {
 	machine, agent, actor := c.Param("id"), c.Param("agent"), webActor(c)
 	if !a.guardMachineOwner(c, machine, actor) {
 		return
