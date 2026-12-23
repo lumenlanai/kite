@@ -496,7 +496,7 @@ func testUpgradeRecipients(t *testing.T) {
 		mcpCheck.Equal(t, "expired", connection(who, moved), who)
 		call(who, moved)
 	}
-	mcpCheck.Len(t, upstream.requestsTo("moved.example"), 0)
+	mcpCheck.Equal(t, 0, upstream.requestsTo("moved.example"))
 	connect("alice", moved, "agreed-again")
 	awaitAddonActive(t, app, moved.InstallID)
 	call("alice", moved)
