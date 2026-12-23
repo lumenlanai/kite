@@ -294,12 +294,18 @@ export const mockMcp = {
     delete s.setup
     return { access: 'authorized' }
   },
-  bindStart: async (id: string) => { find(id).access = 'pending'; seen.delete(id); return { kind: 'oauth' as const, authorizeUrl: 'https://auth.example.test/authorize?demo=1' } },
+  bindStart: async (id: string) => { find(id).access = 'pending'; seen.delete(id); return { kind: 'oauth' as const, authorizeUrl: `${location.origin}/sample-authorize.html?${new URLSearchParams({ state: id, site: find(id).displayName, name: find(id).displayName })}` } },
   oauthComplete: async (input: MCPOAuthInput) => {
+    if (input.state.startsWith('flow_')) {
+      const r = await (await import('./connectMock')).mockConnect.complete(input)
+      if (!r) throw new McpApiError('mcp_oauth_flow_expired', 410)
+      return r
+    }
     if (input.state === 'expired') throw new McpApiError('mcp_oauth_flow_expired', 410)
     if (input.state === 'mismatch') throw new McpApiError('mcp_oauth_flow_mismatch', 403)
     if (input.error) return { serviceId: 'svc_pending', outcome: input.error === 'access_denied' ? 'canceled' : 'failed' }
-    const s = find('svc_pending')
+    const s = find(services.some((x) => x.id === input.state) ? input.state : 'svc_pending')
+    if (input.code === 'sample-short') return { serviceId: s.id, outcome: 'scope_short' }
     s.access = 'authorized'
     return { serviceId: s.id, outcome: 'done' }
   },

@@ -389,7 +389,7 @@ const ROW = '[data-testid="vault-row"]'
 const rowOf = (name) => `${ROW}:has(b[title="${name}"])`
 const names = (page) => page.$$eval(`${ROW} b`, (es) => es.map((e) => e.textContent))
 const noSideScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sv, .sv *, dialog[open], dialog[open] *')].every((e) => !['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.scrollWidth <= e.clientWidth + 1))
-const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', 'Postmark', '阿里云运维子账号', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'DeepSeek']
+const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', 'Sentry', '阿里云运维子账号', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'Postmark 账号令牌', '火山引擎访问密钥', 'AWS 只读密钥', 'lin-demo', 'DeepSeek']
 for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) {
   // 一东一西两个时区：到期日显示的都得是选的那天。
   const page = await newPage(vp, { timezoneId: vp === WIDE ? 'Asia/Shanghai' : 'America/Los_Angeles' })
@@ -445,7 +445,7 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
     check(JSON.stringify(await names(page)) === JSON.stringify(VAULT_ROWS) && sameRects(before, await rects(page, ROW)), `${tag} 更换后有行挪了位：${rectDiff(before, await rects(page, ROW))}`)
     // 删除：列出受影响的插件；弹框开着时各行不动，删掉后上面的行不动、下面的只补上一行。
     await page.click(`${rowOf('GitHub 个人令牌')} [data-testid="vault-delete"]`)
-    check((await page.innerText('[data-testid="vault-remove-uses"]')).split('\n').filter(Boolean).join() === '发布说明助手,议题周报,GitHub', `${tag} 删除前没有列全受影响的插件`)
+    check((await page.innerText('[data-testid="vault-remove-uses"]')).split('\n').filter(Boolean).join() === '发布说明助手,议题周报,评审助手', `${tag} 删除前没有列全受影响的插件`)
     check(sameRects(before, await rects(page, ROW)), `${tag} 删除弹框打开后有行挪了位`)
     await page.click('[data-testid="vault-remove-go"]')
     await page.waitForSelector(rowOf('GitHub 个人令牌'), { state: 'detached', timeout: 10_000 })
@@ -466,7 +466,7 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
     check(await noSideScroll(page), `${tag} 录入区块有横向滚动`)
     await scene('keytail-current', '[data-testid="vault-app-row"]')
     check((await page.innerText('[data-testid="vault-app-row"]')).includes('点「允许」后，原来那份会马上停用。'), `${tag} 保管应用换一份之前没有说明`)
-    await page.goto(urlOf(), { waitUntil: 'load' })
+    await page.goto(urlOf('mcpCaps=keeper'), { waitUntil: 'load' })
     await page.waitForSelector(READY, { state: 'attached', timeout: 60_000 })
     await settle(page)
     check((await page.locator('[data-tab="plugins"]').count()) && !(await page.locator('[data-tab="vault"]').count()), `${tag} 装了保管应用还有保险箱页`)
@@ -510,7 +510,6 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
   const page = await newPage(vp)
   const tag = `[连接账号 ${vp.width} ${lang}]`
   const words = CONNECT[lang]
-  await page.context().route('https://auth.example.test/**', (r) => r.fulfill({ contentType: 'text/html', body: 'ok' }))
   const scene = async (c, sel = STATUS) => { at(`${tag} ${c}`); await page.goto(`${base}/preview.html?scene=connect&case=${c}&lang=${lang}`, { waitUntil: 'load' }); await page.waitForSelector(sel, { timeout: 60_000 }); await settle(page) }
   const says = async (key) => {
     await page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent === t, [STATUS, words[key][0]], { timeout: 8000 }).catch(() => undefined)
@@ -519,10 +518,14 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
     check(await page.$eval(STATUS, (e) => e.scrollHeight <= e.clientHeight + 1), `${tag} ${key} 的状态行被截断`)
   }
   const flat = async (what) => check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sd-pane, .sd-pane *, dialog[open], dialog[open] *')].every((e) => !['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.scrollWidth <= e.clientWidth + 1)), `${tag} ${what} 有横向滚动`)
-  const site = (outcome) => page.evaluate((o) => document.querySelector(`[data-testid="scene-${o}"]`).click(), outcome)
-  const authorize = async (sel = GO) => {
+  // 打开示例授权页：给了 pick 就在那一页点它，由真实的回调页交回结果；没给就直接关掉窗口。
+  const authorize = async (pick, sel = GO) => {
     const [pop] = await Promise.all([page.waitForEvent('popup', { timeout: 8000 }), page.click(sel)])
-    await pop.waitForURL('https://auth.example.test/**', { timeout: 8000 })
+    await pop.waitForURL('**/sample-authorize.html?*', { timeout: 8000 })
+    if (!pick) return pop.close()
+    await says('waiting')
+    await pop.click(`[data-testid="sample-${pick}"]`)
+    await pop.waitForSelector('[data-testid="plugins-ready"]', { state: 'attached', timeout: 60_000 })
     await pop.close()
   }
   try {
@@ -531,19 +534,22 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
     await flat('连接页')
     const blocks = await rects(page, BLOCKS)
     for (const outcome of ['scope_short', 'canceled']) {
-      await authorize()
-      await says('waiting')
-      check(sameRects(blocks, await rects(page, BLOCKS)), `${tag} 等授权时有块挪了位：${rectDiff(blocks, await rects(page, BLOCKS))}`)
-      if (outcome === 'canceled') await page.click('[data-testid="plugin-connect-cancel"]')
-      else await site(outcome)
+      await authorize(outcome === 'scope_short' ? 'short' : '')
+      if (outcome === 'canceled') {
+        // 窗口直接关掉了：原来这一页照旧等着，也能先不授权。
+        await says('waiting')
+        check(sameRects(blocks, await rects(page, BLOCKS)), `${tag} 等授权时有块挪了位：${rectDiff(blocks, await rects(page, BLOCKS))}`)
+        await page.click('[data-testid="plugin-connect-cancel"]')
+      }
       await says(outcome)
       check(sameRects(blocks, await rects(page, BLOCKS)), `${tag} ${outcome} 后有块挪了位：${rectDiff(blocks, await rects(page, BLOCKS))}`)
     }
-    await page.evaluate(() => { window.open = () => null })
+    await page.evaluate(() => { window.realOpen = window.open; window.open = () => null })
     await page.click(GO)
     await page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent === t, [STATUS, words.blocked], { timeout: 8000 })
     check((await page.textContent(GO)).trim() === words.waiting[1], `${tag} 窗口被拦时主按钮不是「重新打开授权页」`)
-    await site('done')
+    await page.evaluate(() => { window.open = window.realOpen })
+    await authorize('approve')
     await page.waitForSelector('[data-testid="plugin-connection"][data-status="connected"]', { timeout: 10_000 })
     for (const c of ['renew-unknown', 'app-own', 'app-ask-admin', 'unavailable']) {
       await scene(c)
@@ -557,7 +563,7 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
     await page.click('[data-testid="plugins-find-add-board"]')
     await page.waitForSelector('[data-testid="plugin-confirm-connect"]')
     await flat('安装确认')
-    await authorize('[data-testid="plugin-install"]')
+    await authorize('', '[data-testid="plugin-install"]')
     await says('waiting')
     // 教程：一家没见过的第三方。
     await scene('guide')

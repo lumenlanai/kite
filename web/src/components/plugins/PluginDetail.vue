@@ -70,7 +70,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
     <PluginDetailHead :plugin="p" :desc="desc" :info="info" @act="(a) => emit('act', a)" />
 
     <!-- 账号卡：插件包的凭据；自建服务的地址与登录。插件包不需要凭据时没有这张卡 -->
-    <section v-if="custom || p.credentialLabel || p.connection" class="pd-card wb-card" data-testid="plugin-account">
+    <section v-if="custom || p.connection" class="pd-card wb-card" data-testid="plugin-account">
       <p class="pd-card-t">{{ pt(custom ? 'plugins.sec.connection' : 'plugins.sec.account') }}</p>
       <template v-if="custom">
         <div class="pd-acc"><span class="k">{{ pt('plugins.row.endpoint') }}</span><code class="pd-host">{{ p.custom?.endpointHost }}</code><span></span></div>
@@ -97,11 +97,6 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
           <button v-if="keyed || p.connection.status === 'connected'" type="button" class="pd-link" data-testid="plugin-conn-switch" @click="emit('act', 'signin')">{{ pt(p.connection.status === 'expired' ? 'plugins.act.reconnect' : 'plugins.conn.switch') }}</button>
           <button type="button" class="pd-link" data-testid="plugin-conn-off" @click="emit('act', 'disconnect')">{{ pt('plugins.conn.off') }}</button>
         </span><span v-else></span>
-      </div>
-      <div v-else class="pd-acc">
-        <span class="wb-ico pd-ok" :class="{ no: !signedIn && p.credentialState !== 'none' }" :style="{ '--src': `url(/icons/wb/${signedIn || p.credentialState === 'none' ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
-        <span class="v"><b>{{ lt(p.credentialLabel!) }}</b><small>{{ pt('plugins.row.credentialFrom') }}</small></span>
-        <span></span>
       </div>
     </section>
 

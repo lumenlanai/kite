@@ -232,7 +232,10 @@ export const pluginsApi = {
     return call('GET', `/plugins/${enc(p.installId)}`)
   },
   async uninstall(id: string): Promise<void> {
-    if (mocked()) return (await mock()).uninstall(id)
+    if (mocked()) {
+      await (await import('./vaultMock')).mockVault.disconnect(id)
+      return (await mock()).uninstall(id)
+    }
     await call('DELETE', `/plugins/${enc(id)}`)
   },
   /** 改「它能做什么」的档位：走运维连接原有的接口，按服务号。 */
@@ -315,10 +318,7 @@ export const pluginsApi = {
   },
   /** 选保险箱里的一份（itemId）、密钥保管应用给的引用（credentialRef），或新填一份（会存进保险箱）。 */
   async connectSecret(p: PluginView, methodId: string, use: ConnectSecretUse): Promise<PluginView> {
-    if (mocked()) {
-      await (await import('./vaultMock')).mockVault.use(use).catch((e: { code: string; status: number }) => { throw new PluginApiError(e.code, e.status) })
-      return (await import('./connectMock')).mockConnect.secret(p, methodId, use)
-    }
+    if (mocked()) return (await import('./connectMock')).mockConnect.secret(p, methodId, use)
     return call('POST', `/plugins/${enc(p.installId)}/connection/secret`, { methodId, ...use })
   },
   /** remoteRevoked：对方网站那边的授权有没有一并取消。 */

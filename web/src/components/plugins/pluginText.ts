@@ -49,11 +49,11 @@ export const linked = (p: PluginView) => p.connection?.status === 'connected' ||
 const expiring = (p: PluginView) => p.connection?.status === 'expiring'
 /** 要本人来连一次：没连、已失效。管理员收回的不算，本人连不回来。 */
 const needsConnect = (p: PluginView) => !!p.connection && p.connection.status !== 'revoked' && p.credentialState !== 'ready' && p.credentialState !== 'none'
-/** 本人用填密钥的方式连着（含已失效）：能直达那一把去更换。以前连好的没有列方式，用的都是密钥。 */
+/** 本人用填密钥的方式连着（含已失效）：能直达那一把去更换。 */
 export function usesKey(p: PluginView): boolean {
   if (!linked(p) && p.connection?.status !== 'expired') return false
   const m = connectMethodOf(p)
-  return m ? m.kind === 'secret' : !!p.connection?.vaultItem || (!p.permissions.connect?.length && !!p.credentialLabel)
+  return m ? m.kind === 'secret' : !!p.connection?.vaultItem
 }
 /** 换一把新的：快到期、已过期、对方不再接受。服务端没说失效原因时也先去换；真是插件更新后去处变了，更换框会说明，账号卡上还有「重新连接」。 */
 const wantsNewKey = (p: PluginView) => usesKey(p) && (expiring(p) || p.connection?.status === 'expired')

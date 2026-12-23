@@ -6,7 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import SettingsDialog from '../../components/settings/SettingsDialog.vue'
 import OpsCallCard from '../../components/ops/OpsCallCard.vue'
 import ToastHost from '../../components/ToastHost.vue'
-import { mockConnect, setMockKey, setMockRevoke } from '../../api/connectMock'
+import { setMockKey, setMockRevoke } from '../../api/connectMock'
 import { setMockPlugins } from '../../api/pluginsMock'
 import { setMockVault } from '../../api/vaultMock'
 import { useSettingsUiStore } from '../../stores/settingsUi'
@@ -66,7 +66,6 @@ const card = (en = false): DecisionView => ({
   opsCall: { callId: 'mx_board', installId: 'ad_board', connectSite: SITE, serviceId: 'svc_board', serviceName: en ? NAME.en! : NAME.zh!, tool: 'connect', toolLabel: '', risk: 'write', status: 'awaiting_confirmation', kind: 'connect', who: { kind: 'agent', name: 'Claude' }, preview: { summary: L('连接你的云帆账号', 'Connect your Sailboard account'), lines: [], previewHash: '' }, createdAt: inDays(0), expiresAt: inDays(1) },
 }) as unknown as DecisionView
 
-const OUTCOMES = ['done', 'canceled', 'failed', 'timeout', 'scope_short'] as const
 const Frame = defineComponent({
   props: { at: { type: String, default: '/' }, decision: { type: Object as PropType<DecisionView>, default: undefined } },
   setup(props) {
@@ -78,8 +77,6 @@ const Frame = defineComponent({
     const ui = useSettingsUiStore()
     return () => h('div', [
       props.decision ? h('div', { style: 'width:min(360px,calc(100vw - 48px));height:240px' }, [h(OpsCallCard, { decision: props.decision })]) : null,
-      // 替对方网站给出这次授权的结果。
-      ...OUTCOMES.map((o) => h('button', { type: 'button', class: 'wb-btn', 'data-testid': `scene-${o}`, onClick: () => void mockConnect.finish('ad_board', o) }, o)),
       ui.present ? h(SettingsDialog) : null,
       h(ToastHost),
     ])

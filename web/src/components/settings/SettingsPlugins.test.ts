@@ -130,7 +130,7 @@ beforeEach(() => {
   store = [
     base({ installId: 'ad_a', name: 'alpha', displayName: lt('甲云', 'Cloud A'), category: 'ops', serviceId: 'svc_a', iconSha256: 'sha-a', permissions: { tools: [], hosts: [], runOptions: [] } }),
     base({ installId: 'ad_ops', name: 'ops', displayName: lt('运维', 'Ops'), category: 'ops', source: 'builtin', app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' } }),
-    base({ installId: 'ad_nb', name: 'nb', displayName: lt('丁登录', 'Login D'), category: 'product', credentialState: 'expired', credentialLabel: lt('丁账号') }),
+    base({ installId: 'ad_nb', name: 'nb', displayName: lt('丁登录', 'Login D'), category: 'product', credentialState: 'expired' }),
     base({
       installId: 'svc_mine', kind: 'custom_tools', name: 'mine', displayName: lt('我的服务', 'My service'), source: 'custom', serviceId: 'svc_mine', category: 'other',
       custom: { endpointHost: 'api.example.test', authKind: 'token', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] }, credentialState: 'ready',

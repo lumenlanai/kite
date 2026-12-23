@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 登录自建服务：设置 · 插件页签右栏里的视图，不另开弹框。
-// 每人用自己账号的服务：点「去登录」在新窗口打开对方的登录页，回来后这里显示已登录；填令牌的服务：在这里填好保存。
-import { computed, ref } from 'vue'
+// 每人用自己账号的服务：点「去登录」在新窗口打开对方的登录页，等着的时候每隔几秒、以及人回到这一页时看一次，登录好了就回到详情；填令牌的服务：在这里填好保存。
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { pluginsApi, type PluginView } from '../../api/plugins'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
@@ -33,6 +33,30 @@ async function go() {
     busy.value = false
   }
 }
+
+const POLL_MS = 3000
+let looking = false
+let gone = false
+async function look() {
+  if (!waiting.value || looking || document.visibilityState === 'hidden') return
+  looking = true
+  try {
+    const p = await pluginsApi.get(props.plugin.installId)
+    if (!gone && waiting.value && p.credentialState === 'ready') { waiting.value = false; emit('done', p) }
+  } catch { /* 这次没读到，下次再看 */ } finally { looking = false }
+}
+let timer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  timer = setInterval(look, POLL_MS)
+  window.addEventListener('focus', look)
+  document.addEventListener('visibilitychange', look)
+})
+onBeforeUnmount(() => {
+  gone = true
+  clearInterval(timer)
+  window.removeEventListener('focus', look)
+  document.removeEventListener('visibilitychange', look)
+})
 </script>
 
 <template>
