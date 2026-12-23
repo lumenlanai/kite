@@ -572,7 +572,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   await vi.waitFor(() => expect(w.findComponent(VaultKeyDialog).exists()).toBe(true))
   Object.assign(store.find((x) => x.installId === 'ad_key')!, { credentialState: 'ready', connection: { status: 'connected', methodId: 'token', account: 'lin', vaultItem: { id: 'v_2', name: '令牌 v_2' } } })
   w.findComponent(VaultKeyDialog).vm.$emit('saved')
-  await vi.waitFor(() => expect([$(tid('plugin-conn-key'))?.textContent, $(tid('plugin-note'))]).toEqual(['密钥：令牌 v_2 · 云鸢', null]))
+  await vi.waitFor(() => expect([$(tid('plugin-conn-key'))?.textContent, $(tid('plugin-note'))]).toEqual(['密钥：令牌 v_2 · 保险箱', null]))
   await router.push('/?settings=plugins&plugin=ad_old') // 那台电脑上的云鸢太旧：详情和连接页都说要先更新
   await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('去更新'))
   expect($(tid('plugin-note'))!.textContent).toContain('这台电脑上的云鸢更新后才能用「旧电脑插件」。')
