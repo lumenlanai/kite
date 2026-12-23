@@ -146,6 +146,7 @@ func testConnectionCredential(t *testing.T) {
 	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "key-lookup-fixture"}}
 	app, router, _ := setupMCP(t, keyLookupVault{vault})
 	options := signInFixture("vaultkey")
+	options.category = "" // an ops plugin would expect another credential shape
 	options.servers = `{"mosaic":{"type":"streamable-http","url":"https://vaultkey.example/mcp"}}`
 	origin := serveAddonFixture(t, app, "1.0.0", vaultPluginExtra("vaultkey.example"), nil, options)
 	plugin := installUnconnected(t, router, previewAddonFixture(t, router, origin, "vaultkey"))
