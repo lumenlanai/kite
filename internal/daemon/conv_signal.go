@@ -39,30 +39,43 @@ func newConvToolCall(name string, input json.RawMessage) *convToolCall {
 		if err != nil || d.Decode(&value) != nil || json.Compact(&compact, value) != nil {
 			return call
 		}
+		// 这样的参数名在屏上和排版分不开：不给按钮。
+		if name, _ := key.(string); strings.ContainsFunc(name, unicode.IsControl) || strings.HasPrefix(name, "│") || strings.TrimLeftFunc(name, unicode.IsSpace) != name {
+			return call
+		}
 		rows = append(rows, fmt.Sprintf("%s: %s", key, compact.String()))
 	}
 	call.Params = strings.Join(rows, "\n")
 	return call
 }
 
-// titled：屏上「Tool use」框的工具标题说的是不是这个工具。标题里的词（去掉虚词与 Tool / MCP 字样）必须和
-// 工具名（服务名 + 工具名）里的词一一对得上，多一个少一个都算认不出——参数相同的两个工具靠它分开。
+// titled：屏上「Tool use」框的标题（「服务名 — 标题 Tool: (MCP)」）说的是不是这个工具。两段各自按顺序逐词比，
+// 标题里只容许多出冠词和 this；参数相同的两个工具靠它分开。
 func (c *convToolCall) titled(screen string) bool {
 	lines := strings.Split(screen, "\n")
-	at := convUniqueTitle(lines, convToolTitle)
-	if at < 1 || at+1 >= len(lines) || !isHorizontalRule(lines[at-1]) {
+	at := convApprovalTitle(lines)
+	if at < 0 || at+1 >= len(lines) || strings.TrimSpace(lines[at]) != convToolTitle {
 		return false
 	}
+	title, marked := strings.CutSuffix(strings.TrimSpace(lines[at+1]), " Tool: (MCP)")
+	server, label, split := strings.Cut(title, " — ")
+	full, mcp := strings.CutPrefix(c.Name, "mcp__")
+	wantServer, wantTool, named := strings.Cut(full, "__")
 	words := func(s string) []string {
-		all := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
-		all = slices.DeleteFunc(all, func(w string) bool {
-			return slices.Contains([]string{"mcp", "tool", "this", "a", "an", "the", "of", "for", "to"}, w)
-		})
-		slices.Sort(all)
-		return slices.Compact(all)
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
 	}
-	want := words(c.Name)
-	return len(want) > 0 && slices.Equal(words(lines[at+1]), want)
+	same := func(shown, name string, extra ...string) bool {
+		want, i := words(name), 0
+		for _, w := range words(shown) {
+			if i < len(want) && w == want[i] {
+				i++
+			} else if !slices.Contains(extra, w) {
+				return false
+			}
+		}
+		return len(want) > 0 && i == len(want)
+	}
+	return marked && split && mcp && named && same(server, wantServer) && same(label, wantTool, "this", "a", "an", "the")
 }
 
 // shownIn：参数框里是否逐字就是这次调用的全部参数。2.1.357 实拍两种写法：短参数一行 `键: JSON`；长字符串
@@ -118,7 +131,9 @@ type convSignal struct {
 	// ToolUseID 是提问那次工具调用的编号（只有 PreToolUse(AskUserQuestion) 带），提问卡的编号 q:<id> 用它。
 	ToolUseID string `json:"toolUseId,omitempty"`
 	// AskTool：这份证明来自 AskUserQuestion 的钩子（Notification 之类的提醒没有），只有它能让对话页放出提问卡。
-	AskTool    bool `json:"askTool,omitempty"`
+	AskTool bool `json:"askTool,omitempty"`
+	// Hook：这份批准证明来自 PermissionRequest 钩子；只有它能在认不出框时开「到终端处理」的卡。
+	Hook       bool `json:"hook,omitempty"`
 	generation uint64
 	eventID    string
 	ask        *convAsk      // 钩子带来的题面，只在内存里
@@ -127,10 +142,10 @@ type convSignal struct {
 
 func convCommandSignal(command string) *convSignal {
 	if command == "" || len(command) > 64<<10 || strings.ContainsAny(command, "\x00\x1b\r") {
-		return &convSignal{Kind: "approval"}
+		return &convSignal{Kind: "approval", Hook: true}
 	}
 	digest := sha256.Sum256([]byte(command))
-	return &convSignal{Kind: "approval", Digest: hex.EncodeToString(digest[:]), Bytes: len(command)}
+	return &convSignal{Kind: "approval", Hook: true, Digest: hex.EncodeToString(digest[:]), Bytes: len(command)}
 }
 
 func (s *convSignal) matches(command string) bool {
@@ -279,13 +294,27 @@ func convUniqueTitle(lines []string, title string) int {
 	return index
 }
 
+// convApprovalTitle 找批准框的标题行：只认紧跟在横线下面的那一行，两种标题合起来恰好一处才算。
+func convApprovalTitle(lines []string) int {
+	at := -1
+	for i := 1; i < len(lines); i++ {
+		if t := strings.TrimSpace(lines[i]); (t == convCommandTitle || t == convToolTitle) && isHorizontalRule(lines[i-1]) {
+			if at >= 0 {
+				return -1
+			}
+			at = i
+		}
+	}
+	return at
+}
+
 // convApprovalRows 取出确认框里命令那一块的各行（已去掉框线与缩进前缀）。命令在窄屏里会被折行，
 // 屏幕上的行数不等于命令的行数，所以这里只交出「行」，是否就是那条命令由 convVerifiedCommand 对着原生 hook 的摘要核。
 func convApprovalRows(vendor, text string) ([]string, bool) {
 	lines := strings.Split(text, "\n")
 	if agentRows[vendor].carrier == carrierClaudeTx {
-		title := max(convUniqueTitle(lines, convCommandTitle), convUniqueTitle(lines, convToolTitle))
-		if title < 1 || !isHorizontalRule(lines[title-1]) {
+		title := convApprovalTitle(lines)
+		if title < 0 {
 			return nil, false
 		}
 		start := title + 1
@@ -312,7 +341,18 @@ func convApprovalRows(vendor, text string) ([]string, bool) {
 		if end >= len(lines) || end == start+1 || !convCommandBorder(lines[end]) {
 			return nil, false
 		}
-		return convClaudeCommandRows(lines[start+1 : end])
+		if strings.TrimSpace(lines[title]) != convToolTitle {
+			return convClaudeCommandRows(lines[start+1 : end])
+		}
+		var rows []string // 参数框只去一格缩进，竖线是参数内容的一部分
+		for _, line := range lines[start+1 : end] {
+			row, ok := strings.CutPrefix(line, " ")
+			if !ok {
+				return nil, false
+			}
+			rows = append(rows, row)
+		}
+		return rows, true
 	}
 	return nil, false
 }

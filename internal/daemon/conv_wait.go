@@ -60,7 +60,7 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 		if screen = s.conversationScreen(); len(screen) > 0 {
 			m, kind, ok = detectTrustedConvMenu(s.convVendor, screen, signal)
 			// 确认框顶掉输入框；输入框还在就说明没有框停在屏上。
-			if !ok && signal.Kind == "approval" && carrierExact(s.convVendor) == carrierClaudeTx {
+			if !ok && signal.Hook && signal.Kind == "approval" && carrierExact(s.convVendor) == carrierClaudeTx {
 				_, input := tuiInputBox(s.convVendor, []byte(convCanonicalScreen(screen)))
 				manual = !input && strings.TrimSpace(stripANSI(screen)) != ""
 			}

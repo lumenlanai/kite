@@ -1180,7 +1180,11 @@ func (p *Projection) settleOpenLocked(state string, at int64) {
 						p.endedApprovals[cur.ActionID] = cur.MenuID
 					}
 				}
-				p.st.put(w)
+				if strings.HasSuffix(w.MenuID, ManualWaitSuffix) {
+					p.st.retract(wid) // 提示卡没有可记的结论
+				} else {
+					p.st.put(w)
+				}
 			}
 		}
 		delete(p.openWaits, wid)
@@ -1516,6 +1520,9 @@ func waitAnswerOf(action *wire.ConvItem) string {
 // runningActionFor 找这张卡在等的动作。确认命令的卡按命令原文对（已核实的完整命令与记录里的命令同一个截断口径），
 // 不拿「最近一个在跑的动作」顶替——智能体的这条记录常常晚于确认框出现，那时对不上就先空着，记录到了再认领（adoptWaitsBy）。
 func (p *Projection) runningActionFor(w WaitingSpec) string {
+	if strings.HasSuffix(w.MenuID, ManualWaitSuffix) {
+		return "" // 「到终端处理」的提示卡不认任何动作
+	}
 	if w.Kind == wire.ConvWaitApproval && w.Tool != "" {
 		// 同名的调用只有一条在跑才认领；并排几条分不出是哪条，不拿别人的结果收这张卡。
 		running := map[string]bool{}
@@ -1577,7 +1584,8 @@ func (p *Projection) adoptWaitsBy(actionID string) {
 		if cur == nil || cur.State != wire.ConvWaitOpen || cur.ActionID != "" || cur.WaitKind != wire.ConvWaitApproval {
 			continue
 		}
-		byTool := cur.Tool != "" && cur.Tool == action.Tool && !strings.HasSuffix(cur.MenuID, ManualWaitSuffix)
+		// 同名的调用只有一条在跑才认领，与开卡时同一个判断。
+		byTool := cur.Tool != "" && cur.Tool == action.Tool && p.runningActionFor(WaitingSpec{Kind: cur.WaitKind, MenuID: cur.MenuID, Tool: cur.Tool}) == actionID
 		if byCommand := cur.Tool == "" && action.Summary.Command != "" && cur.Detail == action.Summary.Command; !byTool && !byCommand {
 			continue
 		}

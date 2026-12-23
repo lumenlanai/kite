@@ -72,9 +72,11 @@ func claudePanel(screen []byte) (result claudePanelResult) {
 		p.kind = "approval"
 	case strings.HasPrefix(hint, "tab to amend · ") && strings.HasSuffix(hint, "esc to cancel"): // 2.1.357 实拍
 		p.kind = "approval"
-		// 认不全的框仍交给通用菜单识别；无编号的工具框除外（只收用户本人点选），认不全也不能从别的识别口漏出去。
-		defer func() { // 实拍版式：末个选项、空行、页脚
-			if !result.ok && (convUniqueTitle(lines, convToolTitle) < 1 || claudeApprovalOptionRE.MatchString(lines[max(footer-2, 0)])) {
+		// 认不全时只有光标停在带编号的选项上才交给通用菜单识别；无编号的框只收用户本人点选，不能从别的识别口漏出去。
+		defer func() {
+			above := strings.Join(lines[:footer], "\n")
+			row, _, _ := strings.Cut(above[max(strings.LastIndex(above, "❯"), 0):], "\n")
+			if !result.ok && strings.HasPrefix(row, "❯") && claudeApprovalOptionRE.MatchString(row) {
 				result = claudePanelResult{}
 			}
 		}()
@@ -147,8 +149,8 @@ func claudePanel(screen []byte) (result claudePanelResult) {
 			return p
 		}
 	} else {
-		start = max(convUniqueTitle(lines, convCommandTitle), convUniqueTitle(lines, convToolTitle))
-		if start > 0 && isHorizontalRule(lines[start-1]) {
+		start = convApprovalTitle(lines)
+		if start > 0 {
 			p.regionTop = start - 1
 		}
 		if _, valid := convApprovalRows("claude-code", text); !valid {
@@ -275,9 +277,7 @@ func claudePanel(screen []byte) (result claudePanelResult) {
 		if chatAt >= 0 {
 			freeAt = chatAt - 1
 		}
-		if submitAt >= 0 && chatAt < 0 {
-			freeAt = submitAt - 1
-		} else if submitAt >= 0 {
+		if submitAt >= 0 {
 			freeAt = submitAt - 1
 		}
 		if chatAt >= 0 {

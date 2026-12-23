@@ -1124,7 +1124,7 @@ func convClaudeBlockedProof(hookEventName, toolName, command string) *convSignal
 	case convQuestionHook(hookEventName, toolName):
 		return &convSignal{Kind: "question", AskTool: true}
 	case hookEventName == "PermissionRequest":
-		return &convSignal{Kind: "approval"}
+		return &convSignal{Kind: "approval", Hook: true}
 	}
 	return nil
 }

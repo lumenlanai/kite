@@ -718,7 +718,7 @@ func (a *App) noteLoopSessionWaiting(sess Session, reason string, blocked ...wir
 	if menu, ok := a.currentSessionMenu(sess.ID); ok {
 		detail["menuId"] = menu.MenuID
 		detail["options"] = menu.Options
-		detail["prompt"] = menu.Prompt
+		detail["prompt"] = textx.SanitizeForNotify(menu.Prompt, 500)
 		detail["kind"] = "menu"
 	}
 	a.emitLoopEvent(owner, sessiontools.EventSessionWaiting, &sess, "", "", detail, "")
