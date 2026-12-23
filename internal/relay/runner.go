@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/addonhost"
+	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -92,7 +94,11 @@ func newPluginRunner(token, directory string) *pluginRunner {
 	// Nothing is prepared yet: unpacked packages on disk are left from an
 	// earlier run.
 	_ = os.RemoveAll(filepath.Join(directory, "packages"))
-	return &pluginRunner{app: app, token: token, host: addonhost.New(addonhost.Options{}),
+	// Requests sent for cloud plugins must not reach this deployment's network.
+	host := addonhost.New(addonhost.Options{AllowAddress: func(ip netip.Addr) bool {
+		return dialpolicy.AllowedUpstream(ip, false, nil)
+	}})
+	return &pluginRunner{app: app, token: token, host: host,
 		packages: make(map[addonhost.Key]runnerPackage), preparing: make(map[addonhost.Key]*runnerPreparation)}
 }
 
@@ -100,6 +106,7 @@ func (r *pluginRunner) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, req *http.Request) {
 		if r.authorized(w, req) {
+			w.Header().Set(wire.AddonRunnerCapsHeader, wire.AddonRunnerCapFetch)
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
@@ -164,7 +171,7 @@ func (r *pluginRunner) run(w http.ResponseWriter, req *http.Request) {
 	case err != nil:
 		response.Result = runnerPrepareResult(input.Invoke.ReqID, err)
 	default:
-		response.Result = r.invoke(req.Context(), key, pkg, *input.Invoke, input.Credentials)
+		response.Result = r.invoke(req.Context(), key, pkg, *input.Invoke, input.Credentials, input.FetchCredentials)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
@@ -349,11 +356,17 @@ func (r *pluginRunner) load(ctx context.Context, key addonhost.Key, prep wire.Ad
 	return runnerPackage{root: root, digest: artifact.SHA256, manifestSHA: prep.ManifestSHA256, specs: specs, tools: tools}, nil
 }
 
-func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runnerPackage, call wire.AddonInvoke, credentials json.RawMessage) wire.AddonResult {
+// invoke runs one call. It clears the token in fetch before returning.
+func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runnerPackage, call wire.AddonInvoke,
+	credentials json.RawMessage, fetch *addonRunnerFetch) wire.AddonResult {
+	if fetch != nil {
+		defer clear(fetch.Value)
+	}
 	result := wire.AddonResult{ReqID: call.ReqID}
 	spec, ok := pkg.specs[call.Server]
 	if !ok || call.InstallID != key.InstallID || call.Version != key.Version ||
-		call.TimeoutMs <= 0 || call.TimeoutMs > 45000 || call.SealedCredentials != nil {
+		call.TimeoutMs <= 0 || call.TimeoutMs > 45000 || call.SealedCredentials != nil ||
+		call.Fetch != nil || fetch != nil && len(credentials) > 0 {
 		result.Code = "mcp_input_invalid"
 		return result
 	}
@@ -383,8 +396,19 @@ func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runner
 		return result
 	}
 	defer clear(metaJSON)
+	var grant *addonhost.Fetch
+	if fetch != nil {
+		token, ok := addonhost.JSONString(fetch.Value)
+		defer clear(token)
+		if !ok || len(token) == 0 {
+			result.Code = "mcp_input_invalid"
+			return result
+		}
+		grant = &addonhost.Fetch{Hosts: fetch.Hosts, Header: fetch.Header, Prefix: fetch.Prefix, Token: token}
+	}
 	result.Result, err = r.host.Call(ctx, key, spec, addonhost.Request{Tool: call.Tool, Arguments: call.Arguments,
-		Meta: metaJSON, Timeout: time.Duration(call.TimeoutMs) * time.Millisecond, Secrets: secrets})
+		Meta: metaJSON, Timeout: time.Duration(call.TimeoutMs) * time.Millisecond, Secrets: secrets, Fetch: grant})
+	result.CredentialRejected = grant != nil && grant.Rejected()
 	if err != nil {
 		var hostErr *addonhost.CallError
 		switch {

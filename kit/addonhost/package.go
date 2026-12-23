@@ -114,6 +114,11 @@ func extractRegular(file *zip.File, target string, remaining int64) (int64, erro
 func PackageServers(root, data, name, version, manifestSHA256 string) (map[string]Spec, error) {
 	var plugin struct {
 		Name, Version string
+		Extensions    struct {
+			Kite struct {
+				Protocol string `json:"protocol"`
+			} `json:"com.lumenlan.kite"`
+		} `json:"extensions"`
 	}
 	body, err := os.ReadFile(filepath.Join(root, "plugin.json"))
 	digest := sha256.Sum256(body)
@@ -142,7 +147,8 @@ func PackageServers(root, data, name, version, manifestSHA256 string) (map[strin
 		if name == "" || config.Command == "" || len(config.Env) != 0 {
 			return nil, &CallError{Code: "plugin_package_mismatch"}
 		}
-		specs[name] = Spec{Root: root, Data: data, Command: config.Command, Args: config.Args, Cwd: config.Cwd}
+		specs[name] = Spec{Root: root, Data: data, Command: config.Command, Args: config.Args, Cwd: config.Cwd,
+			Proxy: plugin.Extensions.Kite.Protocol == "1.2"}
 	}
 	return specs, nil
 }

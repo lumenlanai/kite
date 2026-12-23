@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,6 +63,10 @@ type Options struct {
 	CrashWindow       time.Duration
 	CircuitDuration   time.Duration
 	RestartDelays     [2]time.Duration
+	// Transport sends the requests plugins ask for. The default one applies
+	// AllowAddress, when set, to every resolved address.
+	Transport    http.RoundTripper
+	AllowAddress func(netip.Addr) bool
 }
 
 type Key struct {
@@ -76,11 +82,14 @@ type Spec struct {
 	Command string
 	Args    []string
 	Cwd     string
+	// Proxy marks a protocol 1.2 package: it may ask the host to send requests,
+	// and the frames carrying them are larger.
+	Proxy bool
 }
 
 func (s Spec) equal(other Spec) bool {
 	return s.Root == other.Root && s.Data == other.Data && s.Command == other.Command &&
-		s.Cwd == other.Cwd && slices.Equal(s.Args, other.Args)
+		s.Cwd == other.Cwd && s.Proxy == other.Proxy && slices.Equal(s.Args, other.Args)
 }
 
 type Request struct {
@@ -91,6 +100,8 @@ type Request struct {
 	// Secrets are the secret credential values carried in Meta. Only these are
 	// masked in stderr; the caller owns and clears them.
 	Secrets [][]byte
+	// Fetch is set when the host holds this call's account token.
+	Fetch *Fetch
 }
 
 type CallError struct {
@@ -153,6 +164,9 @@ func New(o Options) *Host {
 			*target = fallback
 		}
 	}
+	if o.Transport == nil {
+		o.Transport = newFetchTransport(o.AllowAddress)
+	}
 	return &Host{
 		options: o, slots: make(map[Key]*slot), retiring: make(map[Key]*process), newPool: secretmem.New,
 	}
@@ -211,7 +225,8 @@ func (h *Host) Prepare(ctx context.Context, key Key, spec Spec) (json.RawMessage
 }
 
 func (h *Host) Call(ctx context.Context, key Key, spec Spec, req Request) (json.RawMessage, error) {
-	if req.Timeout < 0 || req.Timeout > 45*time.Second || req.Tool == "" {
+	if req.Timeout < 0 || req.Timeout > 45*time.Second || req.Tool == "" ||
+		req.Fetch != nil && (!spec.Proxy || !req.Fetch.usable()) {
 		return nil, &CallError{Code: "mcp_input_invalid"}
 	}
 	if req.Timeout == 0 {
@@ -230,7 +245,21 @@ func (h *Host) Call(ctx context.Context, key Key, spec Spec, req Request) (json.
 		return nil, err
 	}
 	defer release()
-	p.stderr.protect(req.Secrets, h.newPool)
+	secrets := req.Secrets
+	if req.Fetch != nil {
+		secrets = append(slices.Clone(secrets), req.Fetch.Token)
+	}
+	p.stderr.protect(secrets, h.newPool)
+	if req.Fetch != nil {
+		ticket, closeTicket, err := p.openTicket(ctx, req.Fetch, h.options.Transport, req.Timeout)
+		if err != nil {
+			return nil, unavailable(time.Second, false, "")
+		}
+		defer closeTicket()
+		if params.Meta, err = withTicket(req.Meta, ticket); err != nil {
+			return nil, &CallError{Code: "mcp_input_invalid"}
+		}
+	}
 	result, dispatched, err := p.exchange(ctx, h.options.Clock, req.Timeout, "tools/call", params)
 	if err != nil {
 		var rejection *rpcError
@@ -339,6 +368,9 @@ func (h *Host) Close() error {
 		exits = append(exits, p.exited)
 	}
 	h.mu.Unlock()
+	if idle, ok := h.options.Transport.(interface{ CloseIdleConnections() }); ok {
+		defer idle.CloseIdleConnections()
+	}
 	timer := h.options.Clock.NewTimer(closeTimeout)
 	defer timer.Stop()
 	for _, exited := range exits {
@@ -421,7 +453,7 @@ func (h *Host) ready(ctx context.Context, key Key, spec Spec) (*process, error) 
 			continue
 		}
 		if s.current == nil {
-			s.current = newProcess()
+			s.current = newProcess(s.spec.Proxy)
 			go h.run(key, s.current, s.spec)
 		}
 		p := s.current
@@ -603,18 +635,23 @@ type process struct {
 	stderr      diagnostics
 	lastUse     time.Time
 	calls       int
+	proxy       bool
+	// handlers holds one slot per goroutine serving a fetch request.
+	handlers chan struct{}
 
 	mu      sync.Mutex
 	id      uint64
 	pending map[uint64]chan frame
+	tickets map[string]*fetchTicket
 }
 
-func newProcess() *process {
+func newProcess(proxy bool) *process {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &process{
 		ctx: ctx, cancel: cancel,
 		initialized: make(chan struct{}), done: make(chan struct{}), exited: make(chan struct{}),
 		activity: make(chan struct{}, 1), writes: make(chan writeFrame), pending: make(map[uint64]chan frame),
+		proxy: proxy, handlers: make(chan struct{}, maxFetchHandlers), tickets: make(map[string]*fetchTicket),
 	}
 }
 
@@ -680,10 +717,18 @@ func (p *process) start(ctx context.Context, spec Spec) error {
 		// stdout also releases the scanner if a descendant still has the fd.
 		stopClose := context.AfterFunc(ctx, func() { _ = stdout.Close() })
 		scan := bufio.NewScanner(stdout)
-		scan.Buffer(make([]byte, 4096), maxFrameSize)
+		limit := maxFrameSize
+		if p.proxy {
+			limit = proxyFrameSize
+		}
+		scan.Buffer(make([]byte, 4096), limit)
 		for scan.Scan() {
 			var f frame
-			if json.Unmarshal(scan.Bytes(), &f) == nil && f.JSONRPC == "2.0" && f.Method == "" && f.ID != 0 {
+			err := json.Unmarshal(scan.Bytes(), &f)
+			switch {
+			case p.proxy && f.Method == fetchMethod:
+				p.dispatchFetch(scan.Bytes())
+			case err == nil && len(scan.Bytes()) < maxFrameSize && f.JSONRPC == "2.0" && f.Method == "" && f.ID != 0:
 				p.mu.Lock()
 				if ch := p.pending[f.ID]; ch != nil {
 					delete(p.pending, f.ID)
@@ -691,8 +736,14 @@ func (p *process) start(ctx context.Context, spec Spec) error {
 				}
 				p.mu.Unlock()
 			}
+			// Only fetch requests may use the larger frame.
+			oversized := len(scan.Bytes()) >= maxFrameSize && f.Method != fetchMethod
 			clear(scan.Bytes())
+			if oversized {
+				break
+			}
 		}
+		p.cancelTickets()
 		// A plugin that closes stdout and keeps running is unusable. Kill
 		// before Wait so the process group id cannot have been reused.
 		_ = killProcess(cmd)
