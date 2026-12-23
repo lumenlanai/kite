@@ -58,6 +58,19 @@ const find = (id: string) => {
 const runsOf = (b: MockBot) => mockRuns(b).map((r, i) => wireRun(r, b, i))
 const view = (b: MockBot) => ({ ...wireBot(b), lastRun: runsOf(b)[0] ? { runId: runsOf(b)[0].runId, state: runsOf(b)[0].state, at: runsOf(b)[0].createdAt } : undefined })
 
+// 账号时区：默认和这台设备一样；?mockTz=UTC 给一个不一样的，看提示与更改。
+let accountZone = ''
+const zone = () => (accountZone ||= new URLSearchParams(location.search).get('mockTz') || clientTimeZone())
+const zoneAffected = () => seed().filter((x) => x.state === 'enabled' && x.triggers.some((tr) => tr.kind !== 'event'))
+function timezone(method: string, q: URLSearchParams, body: unknown) {
+  const hit = zoneAffected()
+  if (method === 'POST') {
+    accountZone = (body as { tz: string }).tz
+    return { tz: accountZone, source: 'user', rescheduled: hit.length, expired: 0 }
+  }
+  return { tz: zone(), source: 'user', set: true, ...(q.get('preview') ? { affected: hit.slice(0, 3).map((x) => ({ id: x.id, name: x.name, nextAt: x.triggers.every((tr) => tr.kind === 'once') ? null : (x.nextRunAt ?? null) })), affectedTotal: hit.length } : {}) }
+}
+
 function options(): BotOptionsWire {
   return {
     machines: mockMachines.map((m) => ({
@@ -69,7 +82,7 @@ function options(): BotOptionsWire {
     })),
     modelOptions: mockMachines.flatMap((m) => mockAgents.map((a) => ({ machineId: m.value, agent: a.value, models: a.models ?? [], supported: !!a.models }))),
     groups: { groups: groups() }, services: mockServices().filter((s) => !s.fixed).map((s) => ({ id: s.value, name: s.label })),
-    events: ['group_mention', 'session_waiting', 'session_ended', 'review_requested', 'ci_failed', 'session_stalled'], timezone: clientTimeZone(),
+    events: ['group_mention', 'session_waiting', 'session_ended', 'review_requested', 'ci_failed', 'session_stalled'], timezone: zone(), timezoneSet: true,
   }
 }
 function applyInput(b: MockBot, x: BotInput) {
@@ -89,7 +102,7 @@ export function mockBots(method: string, path: string, body: unknown): unknown {
   const [pathname, query = ''] = path.split('?')
   const seg = pathname.split('/').filter(Boolean) // bots :id ...
   const q = new URLSearchParams(query)
-  if (pathname === '/account/timezone') return undefined
+  if (pathname === '/account/timezone') return timezone(method, q, body)
   if (pathname === '/bots/options') return options()
   if (pathname === '/bots' && method === 'GET') return { items: new URLSearchParams(location.search).get('automationsEmpty') === '1' ? [] : seed().map(view) }
   if (pathname === '/bots') {

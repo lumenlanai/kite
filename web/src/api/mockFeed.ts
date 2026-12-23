@@ -925,6 +925,7 @@ function agentLoopSessions(): Session[] {
       dispatchedBy: lead,
       task: { id: 't_login', title: c.taskLogin, role: 'member' },
       goal: c.g2,
+      context: { used: 92_000, window: 200_000, at: agoIso(4) },
       ref: 'PR #1180',
       notifyDispatcher: { enabled: true, state: 'delivered', at: agoIso(4) },
       lastNotice: { kind: 'done', text: c.n2, at: agoIso(4) },

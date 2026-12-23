@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive } from 'vue'
-import { botsApi, type BotDeletePreview, type BotFollowUp, type BotInput, type BotOptions } from '../api/bots'
+import { botsApi, type BotDeletePreview, type BotFollowUp, type BotInput, type BotOptions, type TimezoneSaved } from '../api/bots'
 import { botTimeZone } from '../components/bots/botTime'
 import { useFleetStore } from './fleet'
 import { clientTimeZone } from '../util/timezone'
@@ -92,11 +92,32 @@ export const useBotsStore = defineStore('bots', () => {
     }
   }
 
+  /** 账号没设过时区：没有已开启的定时自动才静默记下这台设备的时区；有就不动（否则它们会悄悄挪时间），由弹框提示用户自己改。 */
+  async function recordDeviceZone(o: BotOptions) {
+    try {
+      const all = await botsApi.list()
+      if (all.some((x) => x.state === 'enabled' && x.triggers.some((tr) => tr.kind !== 'event'))) return
+      const zone = clientTimeZone()
+      o.timezone = (await botsApi.setTimezone(zone)).tz || zone
+      o.timezoneSet = true
+    } catch {
+      // 没记下就保持原样，下次打开再试
+    }
+  }
+  /** 用户自己改时区；重新安排后的自动由 bot.event 推来。 */
+  async function changeTimezone(tz: string): Promise<TimezoneSaved> {
+    const saved = await botsApi.setTimezone(tz, 'user')
+    botTimeZone.value = saved.tz || tz
+    if (options.value) options.value = { ...options.value, timezone: botTimeZone.value, timezoneSet: true }
+    return saved
+  }
   async function loadOptions() {
     if (optionsLoading.value) return
     optionsLoading.value = true
     try {
-      options.value = await botsApi.options()
+      const next = await botsApi.options()
+      if (next.timezoneSet === false) await recordDeviceZone(next)
+      options.value = next
       optionsFailed.value = false
       botTimeZone.value = options.value.timezone
       // 账号还没有时区：静默上报浏览器时区（服务端只在未设置时生效）。
@@ -188,5 +209,5 @@ export const useBotsStore = defineStore('bots', () => {
     return { sessionId: r.sessionId, resumed: !!cur?.sessionId && cur.sessionId === r.sessionId }
   }
 
-  return { byId, list, get, runs, runsDone, runsLoading, run, runBySession, options, optionsFailed, optionsLoading, loaded, failed, machineName, agentLabel, groupName, sessionName, applyEvent, resync, load, loadOptions, loadRuns, create, update, pause, resume, tryRun, previewDelete, confirmDelete, followUp }
+  return { byId, list, get, runs, runsDone, runsLoading, run, runBySession, options, optionsFailed, optionsLoading, loaded, failed, machineName, agentLabel, groupName, sessionName, applyEvent, resync, load, loadOptions, changeTimezone, loadRuns, create, update, pause, resume, tryRun, previewDelete, confirmDelete, followUp }
 })

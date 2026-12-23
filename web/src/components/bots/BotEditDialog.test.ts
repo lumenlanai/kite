@@ -8,12 +8,14 @@ import type { BotView } from '../../wire/events'
 // 新建 / 编辑弹框：能力行、模型下拉、「能用的服务」、花费区都按所选智能体上报的能力走；提交的载荷是接口要的形状。
 vi.mock('../../api/bots', async (orig) => {
   const real = await orig<typeof import('../../api/bots')>()
-  return { ...real, botsApi: { update: vi.fn(), create: vi.fn() } }
+  return { ...real, botsApi: { update: vi.fn(), create: vi.fn(), previewTimezone: vi.fn(), setTimezone: vi.fn() } }
 })
 import { botsApi } from '../../api/bots'
 import { useBotsStore } from '../../stores/bots'
 import { useFleetStore } from '../../stores/fleet'
 import { fixtureMachine } from '../../test/fleetFixture'
+import { useToasts } from '../../composables/useToast'
+import { botTimeZone } from './botTime'
 import BotEditDialog from './BotEditDialog.vue'
 
 const cap = { carrier: 'oneshot', files: 'readOnly', resume: false, effort: false } as const
@@ -39,7 +41,7 @@ function mountWith(agent: string) {
   return mount(BotEditDialog, { attachTo: document.body, props: { open: true, bot: { ...bot, agent, model: agent === 'claude-code' ? 'Sonnet' : undefined } } })
 }
 beforeEach(() => { setActivePinia(createPinia()); locale.value = 'zh'; vi.clearAllMocks() })
-afterEach(() => { document.body.innerHTML = '' })
+afterEach(() => { document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); localStorage.clear(); botTimeZone.value = '' })
 
 describe('自动编辑弹框', () => {
   it('不报花费、不能用服务、不能选模型的家：花费区换成时长与次数，服务与模型下拉禁用，载荷按接口形状提交', async () => {
@@ -77,5 +79,56 @@ describe('自动编辑弹框', () => {
     ;(document.body.querySelector('[data-testid="bot-form-save"]') as HTMLElement).click()
     await flushPromises()
     expect(vi.mocked(botsApi.update).mock.calls[0]![2].model).toBe('Sonnet')
+  })
+
+  it('这台设备的时区和账号的不一样：提示一次、不自动改；选了新时区列出影响，保存才提交；旧服务端没有入口', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-22T12:00:00Z'), toFake: ['Date'] })
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'America/Los_Angeles' } as Intl.ResolvedDateTimeFormatOptions)
+    const el = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+    const click = async (id: string) => { el(id)!.click(); await flushPromises() }
+    const open = async (zone: string, timezoneSet?: boolean) => {
+      document.body.innerHTML = ''
+      const w = mountWith('codex')
+      botTimeZone.value = zone
+      useBotsStore().options = { ...useBotsStore().options!, timezone: zone, timezoneSet }
+      await flushPromises()
+      return w
+    }
+    // 连着旧服务端：没有「更改」，也不提示。
+    let w = await open('UTC')
+    expect([el('bot-form-tz-change'), el('timezone-mismatch')]).toEqual([null, null])
+    w.unmount()
+    // 时区一样：有「更改」，不提示。
+    w = await open('America/Los_Angeles', true)
+    expect(el('bot-form-tz-change')!.textContent).toContain('更改')
+    expect(el('timezone-mismatch')).toBeNull()
+    w.unmount()
+
+    w = await open('UTC', true)
+    expect(el('timezone-mismatch')!.textContent).toContain('这台设备在洛杉矶（UTC−8），和这里的时区不一样。')
+    await click('timezone-mismatch-keep')
+    expect(el('timezone-mismatch')).toBeNull()
+    w.unmount()
+    w = await open('UTC', true)
+    expect(el('timezone-mismatch')).toBeNull()
+    expect(document.body.querySelector('.bf-tzdot.on')).not.toBeNull()
+    expect(botsApi.setTimezone).not.toHaveBeenCalled()
+
+    vi.mocked(botsApi.previewTimezone).mockResolvedValue({ affected: [{ id: 'b1', name: '上线提醒', nextAt: null }, { id: 'b2', name: '每日汇总', nextAt: '2026-12-23T17:00:00Z' }], affectedTotal: 5 })
+    vi.mocked(botsApi.setTimezone).mockResolvedValue({ tz: 'America/Los_Angeles', rescheduled: 1 })
+    await click('bot-form-tz-change')
+    expect(botsApi.previewTimezone).not.toHaveBeenCalled()
+    await click('timezone-here')
+    expect(vi.mocked(botsApi.previewTimezone).mock.calls).toEqual([['America/Los_Angeles']])
+    expect(el('timezone-effect')!.textContent).toContain('保存后，5 个已开启的自动会按新时区重新安排：')
+    expect([...el('timezone-effect')!.querySelectorAll('li')].map((x) => x.textContent!.trim())).toEqual(['上线提醒时间已过，不会再运行', '每日汇总下次 12/23 09:00'])
+    expect(botsApi.setTimezone).not.toHaveBeenCalled()
+    locale.value = 'en'
+    await click('timezone-save')
+    expect(vi.mocked(botsApi.setTimezone).mock.calls).toEqual([['America/Los_Angeles', 'user']])
+    expect(useToasts().items.value.at(-1)!.message).toBe('Time zone changed to Los Angeles (UTC−8). 1 automation was rescheduled.')
+    expect(el('timezone-dialog')).toBeNull()
+    expect(document.body.querySelector('.bf-tzdot.on')).toBeNull()
+    w.unmount()
   })
 })
