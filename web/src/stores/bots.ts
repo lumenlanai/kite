@@ -92,13 +92,20 @@ export const useBotsStore = defineStore('bots', () => {
     }
   }
 
+  // 服务端没收下这台设备的时区（会挪动已开启的自动）：这次打开期间不再报，由用户在弹框里自己改。
+  let zoneDeclined = false
   /** 账号没设过时区：没有已开启的定时自动才静默记下这台设备的时区；有就不动（否则它们会悄悄挪时间），由弹框提示用户自己改。 */
   async function recordDeviceZone(o: BotOptions) {
+    if (zoneDeclined) return
     try {
       const all = await botsApi.list()
       if (all.some((x) => x.state === 'enabled' && x.triggers.some((tr) => tr.kind !== 'event'))) return
-      const zone = clientTimeZone()
-      o.timezone = (await botsApi.setTimezone(zone)).tz || zone
+      const { tz } = await botsApi.setTimezone(clientTimeZone())
+      if (!tz) {
+        zoneDeclined = true
+        return
+      }
+      o.timezone = tz
       o.timezoneSet = true
     } catch {
       // 没记下就保持原样，下次打开再试

@@ -99,7 +99,8 @@ export interface TimezonePreview {
   affected: { id: string; name: string; nextAt: string | null }[]
   affectedTotal: number
 }
-/** rescheduled = 重新安排了几个；expired = 时间已过、不会再运行的几个（不算在前一个里）。 */
+/** tz = 保存后账号的时区；source=browser 时为空表示会挪动已开启的自动，服务端什么都没写、账号仍没设过。
+ *  rescheduled = 重新安排了几个；expired = 时间已过、不会再运行的几个（不算在前一个里）。 */
 export interface TimezoneSaved {
   tz?: string
   rescheduled?: number
@@ -223,7 +224,7 @@ export const botsApi = {
     const r = await call<Partial<TimezonePreview>>('GET', `/account/timezone?preview=${enc(tz)}`)
     return { affected: r?.affected ?? [], affectedTotal: r?.affectedTotal ?? 0 }
   },
-  /** browser = 账号还没有时区时静默记下浏览器时区（服务端只在未设置时生效）；user = 用户自己改。 */
+  /** browser = 账号还没有时区时静默记下浏览器时区（服务端只在未设置、且不会挪动已开启的自动时才写）；user = 用户自己改。 */
   async setTimezone(tz: string, source: 'browser' | 'user' = 'browser'): Promise<TimezoneSaved> {
     return (await call<TimezoneSaved | undefined>('POST', '/account/timezone', { tz, source })) ?? {}
   },

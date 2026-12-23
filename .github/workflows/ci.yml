@@ -351,7 +351,7 @@ jobs:
       PW_VERSION: '1.61.0'
       GATES: ${{ matrix.gates }}
     # 按实测单门耗时（秒，两轮取整）均衡分片，每片约 280 秒的门 + 约 85 秒的装环境：
-    #   1: admin-decision 207 + install-steps 40 + agent-caps 29
+    #   1: admin-decision 207 + install-steps 40 + agent-caps 29 + timezone-next-run（另需构建服务端）
     #   2: ops-connect-credential 171 + agent-quota 53 + ops-policy 36 + new-work-failure 22
     #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + history-record 5 + ui18 36
     #   4: chat-stream-perf 111 + sandbox-support 103 + groups 43 + terminal-dock 24
@@ -361,7 +361,7 @@ jobs:
       matrix:
         include:
           - shard: 1
-            gates: admin-decision-geometry install-steps-geometry agent-caps-geometry
+            gates: admin-decision-geometry install-steps-geometry agent-caps-geometry timezone-next-run
           - shard: 2
             gates: ops-connect-credential-geometry agent-quota-geometry ops-policy-geometry new-work-failure-geometry
           - shard: 3
@@ -400,6 +400,20 @@ jobs:
       - name: Install web dependencies
         working-directory: web
         run: pnpm install --frozen-lockfile
+      # timezone-next-run 对真实服务端跑，只有它所在的那一片构建服务端。
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: contains(matrix.gates, 'timezone-next-run')
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build relay
+        if: contains(matrix.gates, 'timezone-next-run')
+        run: |
+          # 缓存由本键下最先跑完的作业保存、之后不再更新：先下全 go.mod 的依赖，谁存都完整。
+          go mod download
+          mkdir -p "$RUNNER_TEMP/relay"
+          go build -o "$RUNNER_TEMP/relay/kite-relay" ./cmd/kite-relay
+          echo "RELAY_BIN=$RUNNER_TEMP/relay/kite-relay" >> "$GITHUB_ENV"
       - name: Measure geometry
         id: gates
         working-directory: web

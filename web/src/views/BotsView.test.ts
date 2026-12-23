@@ -27,6 +27,7 @@ vi.mock('../api/bots', async (orig) => {
 })
 import { botsApi } from '../api/bots'
 import BotsView from './BotsView.vue'
+import { useBotsStore } from '../stores/bots'
 
 const api = vi.mocked(botsApi)
 const bot: BotView = {
@@ -149,6 +150,20 @@ describe('自动页', () => {
     mountView().unmount()
     await flushPromises()
     expect(api.setTimezone.mock.calls.map((c) => c[0])).toEqual(['America/Los_Angeles'])
+    expect(useBotsStore().options).toMatchObject({ timezone: 'America/Los_Angeles', timezoneSet: true })
+
+    // 服务端没写入（会挪动已开启的自动）：仍算没设过、不再重报，弹框照常提示并让用户自己改。
+    api.setTimezone.mockClear().mockResolvedValue({ tz: '', rescheduled: 0, expired: 0 })
+    setActivePinia(createPinia())
+    const w = mountView()
+    await flushPromises()
+    await useBotsStore().loadOptions()
+    expect(api.setTimezone).toHaveBeenCalledTimes(1)
+    expect(useBotsStore().options).toMatchObject({ timezone: 'UTC', timezoneSet: false })
+    await w.find('[data-testid="bots-new"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="timezone-mismatch"]')!.textContent).toContain('洛杉矶')
+    w.unmount()
     vi.restoreAllMocks()
   })
 })
