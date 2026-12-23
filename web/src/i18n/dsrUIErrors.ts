@@ -36,6 +36,7 @@ export const dsrUIErrors: Partial<Record<DSRErrorCode, { zh: string; en: string 
   check_unavailable: { zh: '暂时查不到可用的模型，请稍后再试', en: 'Available models cannot be checked right now; try again shortly' },
   catalog_unavailable: { zh: '暂时查不到可用的模型，请稍后再试', en: 'Available models cannot be checked right now; try again shortly' },
   runtime_guard_unavailable: { zh: '这台电脑暂时用不了保存的密钥', en: "This computer can't use the saved key right now" },
+  key_platform_unsupported: { zh: '这台电脑用不了保存的密钥', en: "Saved keys can't be used on this computer" },
   key_sync_pending: { zh: '密钥保管应用里的改动还没同步完成', en: "Changes in the Key Vault app haven't finished syncing" },
   key_not_allowed: { zh: '密钥保管应用不允许云鸢使用保存的密钥', en: "The Key Vault app doesn't allow Kite to use the saved key" },
 }
@@ -75,6 +76,7 @@ export const dsrUINextSteps: Partial<Record<DSRErrorCode, { zh: string; en: stri
   check_unavailable: { zh: '重新检查', en: 'Check again' },
   catalog_unavailable: { zh: '重新检查', en: 'Check again' },
   runtime_guard_unavailable: { zh: '校准系统时间或重启云鸢后重新检查', en: 'Correct the system time or restart Kite, then check again' },
+  key_platform_unsupported: { zh: '换一台 Mac 或 Linux 电脑', en: 'Use a Mac or Linux computer' },
   key_sync_pending: { zh: '在密钥保管应用里打开一次保险箱，再重新检查', en: 'Open your vault in the Key Vault app once, then check again' },
   key_not_allowed: { zh: '去密钥保管应用里管理', en: 'Manage it in the Key Vault app' },
 }

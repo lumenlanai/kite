@@ -2527,6 +2527,7 @@ type RemoteListResponse struct {
 	ReqID    string              `json:"reqId"`
 	Machines []RemoteMachineInfo `json:"machines,omitempty"`
 	Error    string              `json:"error,omitempty"`
+	Kite     *KiteVersion        `json:"kite,omitempty"` // 云鸢与开源核心版本；旧 relay 不下发。
 }
 
 // ============================ 下行命令 ============================
@@ -3260,6 +3261,7 @@ const (
 	KeySupportMachineReasonOffline              KeySupportMachineReason = "offline"
 	KeySupportMachineReasonGuardUnavailable     KeySupportMachineReason = "guard_unavailable"
 	KeySupportMachineReasonClockUnavailable     KeySupportMachineReason = "clock_unavailable"
+	KeySupportMachineReasonPlatformUnsupported  KeySupportMachineReason = "key_platform_unsupported"
 )
 
 type AgentKeyRelease struct {
