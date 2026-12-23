@@ -305,7 +305,10 @@ func (a *App) convergeEndedSession(sess Session, message string) error {
 	// 起不来的主会话要 17 秒后才被承认；挂在收敛入口上，再换承载也不会丢。
 	switching := a.isPermissionSwitching(sess.ID)
 	if !switching {
-		go a.permissionSessionEnded(sess.ID) // 排着的换权限随对话结束收掉；写库在各把锁之外
+		// 排着的换权限随对话结束收掉；写库在各把锁之外。
+		if a.permissionSwitchOf(sess.ID) != nil {
+			go a.permissionSessionEnded(sess.ID)
+		}
 		a.reconcileTaskOfSession(sess)
 	}
 	hasDone, err := a.sessions.HasSessionDoneInCurrentLifecycle(sess.ID)

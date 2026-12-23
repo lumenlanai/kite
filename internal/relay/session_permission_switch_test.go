@@ -487,11 +487,8 @@ func TestPermissionSwitchRecovery(t *testing.T) {
 	}
 	t.Run("h_native_default_rollback", func(t *testing.T) {
 		f := newPermissionFlow(t)
-		if _, err := f.a.sessions.SetRuntimeOptions(f.sid, wire.RuntimeOptions{Source: "user_switch", At: f.a.sessions.now()}); err != nil {
-			t.Fatal(err)
-		}
 		mustStartLegacySessionFixture(f.a.sessions, wire.SessionStarted{SessionID: "s-native", MachineID: f.machine, StartedBy: f.owner, Agent: "claude", Vendor: "claude-code",
-			Workspace: "~/work", TUI: true, PermissionMode: "default", RuntimeOptions: &wire.RuntimeOptions{PermissionSource: wire.RuntimePermissionMachine}})
+			Workspace: "~/work", TUI: true, PermissionMode: "default", RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: f.a.sessions.now(), PermissionSource: wire.RuntimePermissionMachine}})
 		f.sid = "s-native"
 		f.request("auto", "now")
 		receiveResumeFixtureFrame(t, f.conn, wire.TypeSessionKill)
@@ -614,7 +611,12 @@ func (f permissionFlow) request(mode, when string) {
 
 func (f permissionFlow) stopped(resumable bool) {
 	f.t.Helper()
-	f.a.handleDaemonFrame(f.machine, mustFrame(f.t, wire.TypeSessionDone, wire.SessionDone{SessionID: f.sid, Code: "killed", Resumable: resumable}))
+	s, _ := f.a.sessions.Get(f.sid)
+	done := wire.SessionDone{SessionID: f.sid, Code: "killed", Resumable: resumable}
+	if !s.PhaseLegacy {
+		done.RunID = s.RunID
+	}
+	f.a.handleDaemonFrame(f.machine, mustFrame(f.t, wire.TypeSessionDone, done))
 }
 
 func (f permissionFlow) resume() wire.SessionResume {
@@ -639,7 +641,7 @@ func (f permissionFlow) ready(resume wire.SessionResume) {
 
 func (f permissionFlow) refused(resume wire.SessionResume) {
 	f.t.Helper()
-	f.a.handleDaemonFrame(f.machine, mustFrame(f.t, wire.TypeSessionError, wire.SessionError{SessionID: f.sid, RequestID: resume.RequestID, Code: "resume_failed"}))
+	f.a.handleDaemonFrame(f.machine, mustFrame(f.t, wire.TypeSessionError, wire.SessionError{SessionID: f.sid, RunID: resume.RunID, RequestID: resume.RequestID, Code: "resume_failed"}))
 }
 
 // outcome 等这次请求有结局。
@@ -843,6 +845,10 @@ func TestPermissionSwitchHoldsMessages(t *testing.T) {
 				f.refused(original)
 				f.outcome(wire.PermissionRequestFailed, "switch_failed_ended")
 				got := rows()
+				// 结局先写、消息随后收，等一下。
+				for wait := time.Now().Add(3 * time.Second); time.Now().Before(wait) && slices.ContainsFunc(got, func(d sessionDelivery) bool { return d.State != "failed" }); got = rows() {
+					time.Sleep(10 * time.Millisecond)
+				}
 				if len(got) != 2 || got[0].State != "failed" || got[1].State != "failed" {
 					t.Fatalf("messages = %+v", got)
 				}
@@ -896,12 +902,17 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				return a, conn
 			}
 			first, conn := server()
-			mustStartLegacySessionFixture(first.sessions, wire.SessionStarted{SessionID: sid, RunID: "run-base", MachineID: permTestMachine, StartedBy: permTestOwner,
+			// 按生产顺序先受理再回启动帧，对话才带着运行号。
+			prepared, _, err := first.sessions.prepareSession(wire.SessionStart{RequestedSessionID: sid, MachineID: permTestMachine, StartedBy: permTestOwner, Agent: "claude", Workspace: "~/work"}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustStartLegacySessionFixture(first.sessions, wire.SessionStarted{SessionID: sid, RunID: prepared.RunID, MachineID: permTestMachine, StartedBy: permTestOwner,
 				Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "manual"})
 			f := permissionFlow{t: t, a: first, conn: conn, owner: permTestOwner, machine: permTestMachine, sid: sid}
 			f.request("auto", "now")
 			receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill)
-			running := "run-base"
+			running := prepared.RunID
 			if tc.name == "target_run" || tc.name == "original_run" {
 				f.stopped(true)
 				resume := f.resume()
@@ -1065,7 +1076,7 @@ func TestHandoffKeepsApprovedPermission(t *testing.T) {
 			main := "s-handoff-" + tc.name
 			mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: main, MachineID: permTestMachine, StartedBy: tc.startedBy,
 				Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: tc.mode,
-				RuntimeOptions: &wire.RuntimeOptions{PermissionSource: tc.source}})
+				RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: a.sessions.now(), PermissionSource: tc.source}})
 			// 读回值比批准档宽，不能带出去。
 			tracked := true
 			if _, err := a.sessions.SetRuntimeOptions(main, wire.RuntimeOptions{Source: "user_switch", At: a.sessions.now(), PermissionLive: "acceptEdits", PermissionTracked: &tracked}); err != nil {
