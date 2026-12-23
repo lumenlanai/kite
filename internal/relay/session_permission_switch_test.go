@@ -900,6 +900,7 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				conn.sessionResumeModeCap, conn.sessionResumeModeV2Cap = true, true
 				a.registry.ApplyReportedAgents(permTestMachine, []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, RunIDEcho: true,
 					Caps: &wire.AgentCaps{Resume: true, PermissionModes: []string{"manual", "auto"}}}}, MachineScope{})
+				a.registry.SetDaemonVersion(permTestMachine, "0.45.3", "") // 版本够新续接才回显运行号
 				return a, conn
 			}
 			first, conn := server()
