@@ -1,15 +1,17 @@
 <script setup lang="ts">
-// 设置·关于：控制台版本号 + 帮助/联系入口。
+// 设置·关于：产品版本、所基于的开源核心版本 + 帮助/联系入口。
 // 版本号承自头像下拉菜单底部小字（Topbar 原 .user-version）——收编后头像菜单只留身份/外链/登出。
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import ContactDialog from '../ContactDialog.vue'
 import { t } from '../../i18n'
+import { coreRelease } from '../../util/coreRelease'
 
 const router = useRouter()
 const settingsUi = useSettingsUiStore()
 const appVersion = __APP_VERSION__
+const core = coreRelease()
 const contactOpen = ref(false)
 
 // 帮助中心是整页路由（/help）——跳转即离开当前页，故须先关设置弹框，否则回来时它还浮着。
@@ -23,8 +25,8 @@ function goHelp() {
 <template>
   <div class="sab" data-testid="settings-about">
     <div class="sab-row">
-      <span class="sab-k">{{ t('topbar.user.consoleVersion') }}</span>
-      <span class="sab-v mono tnum" data-testid="console-version">{{ appVersion }}</span>
+      <span class="sab-main" data-testid="console-version">{{ t('settings.about.product') }} <span class="mono tnum">{{ appVersion }}</span></span>
+      <span v-if="core" class="sab-core" data-testid="core-version">{{ t('settings.about.core') }} <a class="mono tnum" :href="core.url" target="_blank" rel="noopener noreferrer">{{ core.version }}</a></span>
     </div>
     <div class="sab-acts">
       <button type="button" class="sab-btn" data-testid="about-help" @click="goHelp">
@@ -42,21 +44,18 @@ function goHelp() {
 <style scoped>
 .sab-row {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  gap: 4px;
   padding: 12px 14px;
   background: var(--paper-2);
   border: 1px solid var(--line);
   border-radius: 10px;
 }
-.sab-k {
-  font-size: 13px;
-  color: var(--ink-2);
-}
-.sab-v {
-  font-size: 12.5px;
-  color: var(--ink);
-}
+.sab-main { font-size: 13.5px; color: var(--ink); }
+.sab-core { font-size: 12.5px; color: var(--ink-2); }
+.sab-core a { color: var(--azure-ink); text-decoration: none; }
+.sab-core a:hover { text-decoration: underline; }
+.sab-core a:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; border-radius: 3px; }
 .mono {
   font-family: var(--mono);
 }

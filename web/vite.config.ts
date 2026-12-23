@@ -52,12 +52,15 @@ function htmlLang(web: Record<string, unknown>) {
 }
 
 const webProfile = deployWebProfile()
+const productVersion = appVersion()
 
 // 云鸢 web 控制台构建配置。
 // 开发态把 /ws、/api 代理到本地 relay（默认 8789）；可用 VITE_RELAY_TARGET 覆盖。
 const base = defineConfig({
   define: {
-    __APP_VERSION__: JSON.stringify(appVersion()),
+    __APP_VERSION__: JSON.stringify(productVersion),
+    // 所基于的开源核心版本：核心自己就是核心，等于产品版本；下游构建覆盖成它依赖的核心版本。
+    __KITE_CORE_VERSION__: JSON.stringify(productVersion),
     // 部署没写版本时的缺省版本：核心是个人版；公网的构建片段（scripts/editions/cloud/vite.fragment.mjs）覆盖成公网版。
     __KITE_DEFAULT_EDITION__: JSON.stringify('solo'),
     __KITE_PROFILE__: JSON.stringify(webProfile),

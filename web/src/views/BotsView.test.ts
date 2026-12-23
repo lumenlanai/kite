@@ -27,6 +27,7 @@ vi.mock('../api/bots', async (orig) => {
 })
 import { botsApi } from '../api/bots'
 import BotsView from './BotsView.vue'
+import { useBotsStore } from '../stores/bots'
 
 const api = vi.mocked(botsApi)
 const bot: BotView = {
@@ -128,5 +129,41 @@ describe('自动页', () => {
     expect(document.body.querySelector('[data-testid="bot-form-options-error"]')).toBeNull()
     expect(document.body.querySelector('button[aria-label^="电脑"]')!.textContent).toContain('PC-A')
     expect(document.body.querySelector('button[aria-label^="智能体"]')!.textContent).toContain('Codex')
+  })
+
+  it('账号没设过时区：没有已开启的定时自动才记下这台设备的时区，有就不动', async () => {
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'America/Los_Angeles' } as Intl.ResolvedDateTimeFormatOptions)
+    const options = { machines: [], groups: [], services: [], events: [], timezone: 'UTC', timezoneSet: false }
+    api.setTimezone.mockResolvedValue({ tz: 'America/Los_Angeles' })
+    api.options.mockImplementation(async () => ({ ...options }))
+    mountView().unmount()
+    await flushPromises()
+    // 服务端说不出正在用哪个时区（给空）时也一样不动。
+    api.options.mockImplementationOnce(async () => ({ ...options, timezone: '' }))
+    setActivePinia(createPinia())
+    mountView().unmount()
+    await flushPromises()
+    expect(api.setTimezone).not.toHaveBeenCalled()
+
+    api.list.mockResolvedValue([{ ...bot, state: 'paused' }, { ...bot, botId: 'bot_e', triggers: [{ kind: 'event', event: 'session_ended' }] }])
+    const recorded = useBotsStore(createPinia())
+    mountView().unmount()
+    await flushPromises()
+    expect(api.setTimezone.mock.calls.map((c) => c[0])).toEqual(['America/Los_Angeles'])
+    expect(recorded.options).toMatchObject({ timezone: 'America/Los_Angeles', timezoneSet: true })
+
+    // 服务端没写入（会挪动已开启的自动）：仍算没设过、不再重报，弹框照常提示并让用户自己改。
+    api.setTimezone.mockClear().mockResolvedValue({ tz: '', rescheduled: 0, expired: 0 })
+    const declined = useBotsStore(createPinia())
+    const w = mountView()
+    await flushPromises()
+    await declined.loadOptions()
+    expect(api.setTimezone).toHaveBeenCalledTimes(1)
+    expect(declined.options).toMatchObject({ timezone: 'UTC', timezoneSet: false })
+    await w.find('[data-testid="bots-new"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="timezone-mismatch"]')!.textContent).toContain('洛杉矶')
+    w.unmount()
+    vi.restoreAllMocks()
   })
 })

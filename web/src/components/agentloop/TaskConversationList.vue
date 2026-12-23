@@ -30,7 +30,7 @@ import { locale, t } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
 import { useSessionDraftsStore } from '../../stores/sessionDrafts'
 import { watchlistOf } from '../../stores/sessionWatchlist'
-import { holdChipText, holdTip } from '../../util/watchHolds'
+import { holdFullText, holdKind } from '../../util/watchHolds'
 import type { Session } from '../../wire/view'
 
 const props = defineProps<{ group: WorkGroup; selectedId: string }>()
@@ -62,7 +62,7 @@ watch(
   { immediate: true },
 )
 
-// 成员答完了一轮、却在等观察结果或定时回来：「后台在跑」那一格改说它在等什么（等观察结果 / 等它决定 / 观察已结束，待它接手 / 定时 HH:mm）。
+// 答完了一轮（或只剩后台任务在跑）、还在等观察结果或定时回来：由行首图标表达，行尾不写字，宽度留给名字；完整说法在悬停提示与读屏里。
 function holdsOf(s: Session) {
   const st = agentWorkStatus(s)
   return st === 'background' || st === 'roundDone' ? watchlistOf(s) : undefined
@@ -71,8 +71,7 @@ function statusChip(s: Session): string {
   // 结束行动时选了要收起它：正在收起 / 机器离线待上线收起，比一般状态更要紧。
   if (s.task?.tidy === 'tidying') return t('tasks.chip.tidying')
   if (s.task?.tidy === 'offline') return t('tasks.chip.tidyOffline')
-  const holds = holdChipText(holdsOf(s))
-  if (holds) return holds
+  if (holdKind(holdsOf(s))) return ''
   switch (agentWorkStatus(s)) {
     case 'waiting':
       return t('agentWork.status.waiting')
@@ -85,7 +84,7 @@ function statusChip(s: Session): string {
     case 'background':
       return t('agentWork.status.background')
     case 'roundDone':
-      // 答完一轮是常态，行尾不加小标：行首 logo 右上的 zzZ 就是它；完整说法在悬停提示与读屏里。
+      // 答完一轮是常态，行尾不加小标：行首的月亮星星就是它；完整说法在悬停提示与读屏里。
       return ''
     case 'offline':
       return t('agentWork.status.offline')
@@ -133,7 +132,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   if (s.task?.tidy === 'tidying') state = t('tasks.chip.tidying')
   else if (s.task?.tidy === 'offline') state = t('tasks.end.waitingOnline')
   else if (st === 'stopped') state = statusChip(s)
-  else if (holdChipText(holdsOf(s))) state = holdTip(holdsOf(s)).split('\n').join(' · ')
+  else if (holdKind(holdsOf(s))) state = holdFullText(holdsOf(s))
   else state = agentWorkTip(st)
   const parts = [role === 'main' || role === 'former' ? sessionTreeLabel(s) : agentWorkLabel(s), state, agentDisplayOf(s.agent) ?? s.agent]
   if (rowModel(s)) parts.push(rowModel(s))
@@ -158,7 +157,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
       @click="emit('select', group.main)"
       @keydown.enter="emit('select', group.main)"
     >
-      <AgentMark :session="group.main" :status="agentWorkStatus(group.main)" />
+      <AgentMark :session="group.main" :status="agentWorkStatus(group.main)" :hold="holdKind(holdsOf(group.main))" :hold-text="holdFullText(holdsOf(group.main))" />
       <span class="tt-main-tag" :title="t('tasks.main.hint')">{{ t('tasks.main.tag') }}</span>
       <span class="tt-row-name">{{ mainLabel(group.main) }}</span>
       <span
@@ -200,7 +199,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
       @click="emit('select', s)"
       @keydown.enter="emit('select', s)"
     >
-      <AgentMark :session="s" :status="agentWorkStatus(s)" />
+      <AgentMark :session="s" :status="agentWorkStatus(s)" :hold="holdKind(holdsOf(s))" :hold-text="holdFullText(holdsOf(s))" />
       <span
         v-if="s.task?.coordinator"
         class="tt-coord-tag"
@@ -346,15 +345,15 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   color: var(--ink-2);
   background: color-mix(in srgb, var(--ink) 12%, transparent);
 }
-/* zzZ 的描边与行底同色：悬停、选中时跟着换。 */
+/* 行首角标的圆底与行底同色：悬停、选中时跟着换。 */
 .tt-row {
-  --zz-halo: var(--paper-2);
+  --mark-halo: var(--paper-2);
 }
 .tt-row:hover {
-  --zz-halo: var(--paper-3);
+  --mark-halo: var(--paper-3);
 }
 .tt-row.sel {
-  --zz-halo: var(--azure-wash);
+  --mark-halo: var(--azure-wash);
 }
 /* 🔴 行尾这几块（状态胶囊 / 草稿 / 上下文 / 交接）原先都是 flex:none：名字缩到 0 之后它们的总宽还能超出行宽，
    把侧栏滚动容器撑出横向滚动条——交接按钮悬停才出现、或主对话结束后常显时尤其明显。
