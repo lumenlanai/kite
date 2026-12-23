@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -417,10 +418,12 @@ func testUpgradeRecipients(t *testing.T) {
 		app.mcp.upstream.outbound.client.Transport = upstream
 		return origin
 	}
+	saved := 0
 	connect := func(who string, plugin wire.PluginView, key string) {
 		t.Helper()
+		saved++ // a name may not contain the key
 		request(who, http.MethodPost, "/v1/plugins/"+plugin.InstallID+"/connection/secret",
-			gin.H{"methodId": "token", "name": plugin.Name + who + key, "fields": gin.H{"token": key}})
+			gin.H{"methodId": "token", "name": plugin.Name + strconv.Itoa(saved), "fields": gin.H{"token": key}})
 	}
 	connection := func(who string, plugin wire.PluginView) string {
 		t.Helper()
