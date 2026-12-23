@@ -600,3 +600,122 @@ func TestExtractAgentResultCopilotDropsModelBanner(t *testing.T) {
 		t.Fatalf("正文中间的同样文字不能动，got %q", got)
 	}
 }
+
+// Grok 的自动走一次性调用：参数、只读两层、取正文、花费和失败归类。
+// 事件与错误文字的形态取自 Grok 1.0.116 的真实输出。
+func TestRemoteAgentGrokAutomation(t *testing.T) {
+	assistant := func(blocks string) string {
+		return `{"type":"assistant","message":{"role":"assistant","content":[` + blocks + `]}}`
+	}
+	const (
+		preamble = `{"type":"text","text":"正在检索最近两天的全球航天要闻。"}`
+		search   = `{"type":"server_tool_use","id":"ws_1","name":"web_search","input":{}},{"type":"web_search_tool_result","tool_use_id":"ws_1","content":[]}`
+		openPage = `{"type":"tool_use","id":"call_1","name":"list_dir","input":{}}`
+		toolDone = `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"","is_error":false}]}}`
+		thinking = `{"type":"thinking","thinking":"整理","signature":""}`
+		answer   = `{"type":"text","text":"1. 航天新闻 https://www.nasa.gov/news-release/example/"}`
+	)
+	success := func(cost string) []string {
+		return []string{
+			`{"type":"system","subtype":"init","permissionMode":"dontAsk","tools":["read_file","list_dir","grep","web_search"]}`,
+			assistant(preamble + "," + search + `,{"type":"text","text":"再核对一下链接。"},` + openPage),
+			toolDone,
+			assistant(thinking + "," + answer),
+			`{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":` + cost +
+				`,"result":"正在检索最近两天的全球航天要闻。再核对一下链接。1. 航天新闻 https://www.nasa.gov/news-release/example/"}`,
+		}
+	}
+	failed := func(message string) []string {
+		return []string{`{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":null,"total_cost_usd":0.0,"errors":[` + message + `]}`}
+	}
+	const news = "1. 航天新闻 https://www.nasa.gov/news-release/example/"
+	for _, tc := range []struct {
+		name     string
+		lines    []string
+		stderr   string
+		exit     int
+		wantCode string
+		wantText string
+		wantCost float64 // 0 = 不报花费
+	}{
+		{name: "answer without preamble", lines: success("0.079016"), wantText: news, wantCost: 0.079016},
+		{name: "unknown cost", lines: success("0.0"), wantText: news},
+		{name: "result field when there is no assistant text", lines: success("0.01")[4:], wantCost: 0.01,
+			wantText: "正在检索最近两天的全球航天要闻。再核对一下链接。" + news},
+		{name: "nothing after the tool call", lines: append([]string{assistant(preamble + "," + search)}, success("0.01")[4:]...),
+			wantCode: wire.RemoteAgentErrorResultMissing, wantCost: 0.01},
+		{name: "thinking after the answer", lines: append([]string{assistant(answer), assistant(thinking)}, success("0.01")[4:]...),
+			wantText: news, wantCost: 0.01},
+		{name: "cancelled with partial text", lines: []string{
+			assistant(`{"type":"text","text":"前半截"}`),
+			`{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":"cancelled","total_cost_usd":0.02554,"result":null,"errors":["cancelled"]}`,
+		}, wantCode: wire.RemoteAgentErrorResultMissing, wantCost: 0.02554},
+		{name: "no result line", lines: []string{assistant(answer)}, wantCode: wire.RemoteAgentErrorResultMissing},
+		{name: "signed out", lines: failed(`"Not signed in. To authenticate without a browser, run:\n  grok login --device-code"`),
+			stderr: "Error: Not signed in. To authenticate without a browser, run:", exit: 1, wantCode: wire.RemoteAgentErrorLoginRequired},
+		{name: "free allowance used up", stderr: "You've reached your free Grok Build usage limit for now", exit: 1,
+			wantCode: wire.RemoteAgentErrorQuotaExhausted},
+		{name: "plan rate limit", lines: failed(`"You've hit the rate limit for your plan"`), exit: 1,
+			wantCode: wire.RemoteAgentErrorQuotaExhausted},
+		{name: "offline", lines: failed(`"Internal error: \"reqwest error stream: error sending request for url (https://cli-chat-proxy.grok.com/v1/responses)\""`),
+			exit: 1, wantCode: wire.RemoteAgentErrorUnreachable},
+		{name: "unknown model", stderr: `Error: Couldn't set model 'x': "unknown model id"`, exit: 1, wantCode: wire.RemoteAgentErrorProcessFailed},
+		{name: "error words inside the answer", lines: []string{assistant(`{"type":"text","text":"error sending request"}`)}, exit: 1,
+			wantCode: wire.RemoteAgentErrorProcessFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range []string{"KITE_DAEMON_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
+				t.Setenv(key, "fake-"+key)
+			}
+			ws := t.TempDir()
+			// 末行不带换行：逐行回调收不到它，也得认得出。
+			if err := os.WriteFile(filepath.Join(ws, "stream.jsonl"), []byte(strings.Join(tc.lines, "\n")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(ws, "stderr.txt"), []byte(tc.stderr), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fake := filepath.Join(t.TempDir(), "grok")
+			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.116'; exit 0; fi\n"+
+				"printf '%%s\\n' \"$@\" > argv.txt\necho \"$GROK_MAX_RETRIES $GROK_CLAUDE_HOOKS_ENABLED $GROK_CURSOR_HOOKS_ENABLED\" > env.txt\n"+
+				"echo \"${KITE_DAEMON_TOKEN:+daemon}${GH_TOKEN:+gh}${GITHUB_TOKEN:+github}\" > tokens.txt\n"+
+				"cat stream.jsonl\ncat stderr.txt >&2\nexit %d\n", tc.exit)
+			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := newRemoteTestLink(&Config{Workspace: ws, MachineID: "m-target", AgentBins: map[string]AgentSpec{"grok": {Bin: fake,
+				ExtraArgs: []string{"--permission-mode", "bypassPermissions", "--tools", "write", "--output-format", "plain"}}}})
+			resp := link.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-grok", Agent: "grok", Prompt: "收集新闻",
+				PermissionMode: headlessPermissionAutomation, ToolProfile: wire.ToolProfileBot, Model: "grok-4.6", Effort: "low"})
+			wantStatus := wire.RemoteStatusOK
+			if tc.wantCode != "" {
+				wantStatus = wire.RemoteStatusError
+			}
+			if resp.Status != wantStatus || resp.ErrorCode != tc.wantCode || resp.Result != tc.wantText || len(resp.UnappliedOptions) != 0 {
+				t.Fatalf("response = %+v", resp)
+			}
+			if tc.wantCost == 0 && resp.CostUSD != nil || tc.wantCost != 0 && (resp.CostUSD == nil || *resp.CostUSD != tc.wantCost) {
+				t.Fatalf("cost = %v, want %v", resp.CostUSD, tc.wantCost)
+			}
+			argv, err := os.ReadFile(filepath.Join(ws, "argv.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"--reasoning-effort", "low", "-m", "grok-4.6", "--permission-mode", "dontAsk",
+				"--tools", "web_search,read_file,grep,list_dir", "--disallowed-tools", "search_tool,use_tool",
+				"--no-subagents", "--no-memory", "-p", "收集新闻", "--output-format", "streaming-messages-json"}
+			if got := strings.Split(strings.TrimSuffix(string(argv), "\n"), "\n"); !slices.Equal(got, want) {
+				t.Fatalf("argv = %#v", got)
+			}
+			env, err := os.ReadFile(filepath.Join(ws, "env.txt"))
+			if err != nil || string(env) != "3 0 0\n" {
+				t.Fatalf("env = %q, %v", env, err)
+			}
+			// 只记有没有，失败时也不把环境打出来。
+			tokens, err := os.ReadFile(filepath.Join(ws, "tokens.txt"))
+			if err != nil || string(tokens) != "\n" {
+				t.Fatalf("tokens reached the agent: %q, %v", tokens, err)
+			}
+		})
+	}
+}
