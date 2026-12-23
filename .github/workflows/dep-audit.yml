@@ -1,0 +1,122 @@
+name: dep-audit
+
+# 依赖告警定时扫描：每天一次（北京时间凌晨），在最新 release 分支头上跑 pnpm audit 与 govulncheck。
+# 手动触发时可用 ref 指定本仓的其它分支。
+# 结果只写进本次运行的摘要；没有 pull_request 触发，不挡任何 PR。
+# 定时触发只读默认分支上的本文件。
+on:
+  schedule:
+    # 18:00 UTC = 北京时间次日 02:00。
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 要扫描的分支（如 release/v1.2.3）；留空取最新 release 分支
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: dep-audit-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: 'off'
+
+jobs:
+  resolve:
+    name: pick branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ref: ${{ steps.pick.outputs.ref }}
+    steps:
+      # 没有指定分支时，版本号最大的 release/vX.Y.Z 就是最新 release 分支。
+      - name: pick branch to scan
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          branches="$(gh api --paginate "repos/$GITHUB_REPOSITORY/branches" --jq '.[].name')"
+          if [[ -n "$INPUT_REF" ]]; then
+            # 只接受本仓已有的分支，整行精确匹配。
+            if ! grep -Fxq -e "$INPUT_REF" <<< "$branches" || [[ "$INPUT_REF" == *$'\n'* ]]; then
+              echo "::error::ref 不是本仓已有的分支"
+              exit 1
+            fi
+            ref="$INPUT_REF"
+          else
+            ref="$(grep -E '^release/v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$branches" | sort -V | tail -n 1 || true)"
+          fi
+          if [[ -z "$ref" ]]; then
+            echo "找不到 release/vX.Y.Z 分支" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "扫描对象：$ref" >> "$GITHUB_STEP_SUMMARY"
+
+  govulncheck:
+    name: govulncheck
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: govulncheck
+        env:
+          REF: ${{ needs.resolve.outputs.ref }}
+        run: |
+          set -euo pipefail
+          go install golang.org/x/vuln/cmd/govulncheck@v1.5.0
+          if ! "$(go env GOPATH)/bin/govulncheck" ./... 2>&1 | tee "$RUNNER_TEMP/govulncheck.txt"; then
+            {
+              echo "### govulncheck 未通过（$REF）"
+              echo '```'
+              tail -n 60 "$RUNNER_TEMP/govulncheck.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  pnpm-audit:
+    name: pnpm audit
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      # 用支持现行 audit 接口的 pnpm 11；只读锁文件，不装依赖。
+      - name: 依赖漏洞扫描
+        env:
+          REF: ${{ needs.resolve.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if ! npx --yes pnpm@11.13.0 audit --audit-level high 2>&1 | tee "$RUNNER_TEMP/pnpm-audit.txt"; then
+            {
+              echo "### pnpm audit 未通过（$REF）"
+              echo '```'
+              tail -n 60 "$RUNNER_TEMP/pnpm-audit.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

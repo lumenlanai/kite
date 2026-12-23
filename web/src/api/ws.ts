@@ -429,7 +429,8 @@ export class KiteSocket {
       u.searchParams.set('termWatch', '1')
       // 声明认得页面类待决项（kind=view）：relay 只给声明了的连接发这类 decision.updated 帧，
       // 也只受理它们回报的 inbox.surfaced。旧标签页不声明，就收不到它们不认识的帧。
-      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1, CapBotsV1].join(','))
+      // conv.stored.v1：认得「库里首屏 + 要尾页」；不声明的连接由 relay 按电脑端整窗应答。
+      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1, CapBotsV1, 'conv.stored.v1'].join(','))
       url = u.toString()
     } catch {
       // 取不到 token（未登录 / 会话失效）→ 不连，交由登录门处理。
