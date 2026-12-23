@@ -1586,35 +1586,6 @@ func (a *App) addonUpdateCandidate(ctx context.Context, actor string, install ad
 	return candidate, diff, nil
 }
 
-func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.PluginView, error) {
-	install, service, manifest, err := a.getAddon(ctx, actor, id, true)
-	if err != nil {
-		return wire.PluginView{}, err
-	}
-	if install.Source != "third_party" {
-		return wire.PluginView{}, addonProblem{Code: "plugin_kind_unsupported"}
-	}
-	candidate, diff, err := a.addonUpdateCandidate(ctx, actor, install, manifest, "")
-	if err != nil {
-		return wire.PluginView{}, err
-	}
-	if newerAddonVersion(candidate.Manifest.Version, install.Version) {
-		install.AvailableVersion = mcpNullableString(candidate.Manifest.Version)
-		install.AvailableDiff, _ = json.Marshal(diff.Wire())
-	} else {
-		install.AvailableVersion, install.AvailableDiff = sql.NullString{}, nil
-	}
-	if err := a.addons.updateInstall(ctx, install, install.UpdatedAtMS, nil); err != nil {
-		return wire.PluginView{}, err
-	}
-	view := a.addonView(ctx, actor, install, service, manifest)
-	if install.AvailableVersion.Valid {
-		// The person confirms exactly the update shown; it is not stored.
-		view.AvailablePreviewHash = candidate.preview(addonInstallInput{}).PreviewHash
-	}
-	return view, nil
-}
-
 func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash string, confirmed bool) (wire.PluginInstallResult, error) {
 	install, service, manifest, err := a.getAddon(ctx, actor, id, true)
 	if err != nil {

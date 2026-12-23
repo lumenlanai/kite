@@ -64,7 +64,7 @@ export interface PluginMachine { id: string; name: string; online: boolean }
 /** 更新前后能做的事的差异（来自 availableDiff）。 */
 export interface PluginDiffLine { change: 'added' | 'removed' | 'stricter'; label: LocalText; note?: LocalText }
 
-/** 第三方的新版本在确认前又变了：带回最新内容，界面刷新后请用户再看一遍。 */
+/** 新版本在确认前又变了：带回最新内容，界面刷新后请用户再看一遍。 */
 export class PluginUpdateChangedError extends Error {
   constructor(public plugin: PluginView) {
     super('plugin_update_changed')
@@ -213,20 +213,15 @@ export const pluginsApi = {
     return call('POST', `/plugins/${enc(id)}:set-state`, { state, ...(runOn ? { runOn } : {}) })
   },
   /**
-   * 更新到新版本：先取得确认哈希再提交。官方按目录里的新版本读一次预览；第三方先检查一次更新，
-   * 新版本与用户眼前看到的不同（地址上又换了），就不提交，抛 PluginUpdateChangedError 带回最新内容。
+   * 更新到新版本：先检查一次更新取得确认哈希，再提交。新版本与用户眼前看到的不同（来源那边又换了），
+   * 就不提交，抛 PluginUpdateChangedError 带回最新内容。
    */
   async upgrade(p: PluginView): Promise<PluginView> {
     if (mocked()) return (await mock()).upgrade(p.installId)
     const to = p.availableVersion
-    let previewHash = ''
-    if (p.source !== 'third_party') previewHash = (await call<PluginInstallPreview>('POST', '/plugins/inspect', { name: p.name, version: p.availableVersion })).previewHash
-    else {
-      const fresh = await call<PluginView>('POST', `/plugins/${enc(p.installId)}:check-update`, {})
-      if (!fresh.availableVersion || fresh.availableVersion !== p.availableVersion || !fresh.availablePreviewHash) throw new PluginUpdateChangedError(fresh)
-      previewHash = fresh.availablePreviewHash
-    }
-    const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: p.availableVersion ?? '', previewHash })
+    const fresh = await pluginsApi.checkUpdate(p)
+    if (!fresh.availableVersion || fresh.availableVersion !== to || !fresh.availablePreviewHash) throw new PluginUpdateChangedError(fresh)
+    const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: to, previewHash: fresh.availablePreviewHash })
     // 提交后服务端还要准备新版本：等它换过来再交回，准备失败就抛出原因。等久了还没结果的，交回眼前的样子（还是旧版本），由页面接着看。
     const had = r.plugin?.code
     let now: PluginView | undefined = r.plugin
@@ -238,11 +233,10 @@ export const pluginsApi = {
     }
     return now
   },
-  /** 检查更新：第三方去它的地址上看一次；官方的版本由目录告知，重新读一次就是最新的。 */
+  /** 检查更新：服务端到来源去看一次，官方的看官方目录，第三方的看它的地址。 */
   async checkUpdate(p: PluginView): Promise<PluginView> {
     if (mocked()) return (await mock()).get(p.installId)
-    if (p.source === 'third_party') return call('POST', `/plugins/${enc(p.installId)}:check-update`, {})
-    return call('GET', `/plugins/${enc(p.installId)}`)
+    return call('POST', `/plugins/${enc(p.installId)}:check-update`, {})
   },
   async uninstall(id: string): Promise<void> {
     if (mocked()) {

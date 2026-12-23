@@ -96,7 +96,7 @@ export interface PluginView {
   policy?: OpsPolicy
   availableVersion?: string
   availableDiff?: PluginDiff
-  /** 只在第三方「检查更新」的结果里：确认这一次找到的新版本用。 */
+  /** 只在「检查更新」的结果里：确认这一次找到的新版本用。 */
   availablePreviewHash?: string
   missingTools?: string[]
   permissions: PluginPermissions

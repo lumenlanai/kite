@@ -85,7 +85,7 @@ type PluginView struct {
 	Policy           *OpsPolicy   `json:"policy,omitempty"`
 	AvailableVersion string       `json:"availableVersion,omitempty"`
 	AvailableDiff    *PluginDiff  `json:"availableDiff,omitempty"`
-	// AvailablePreviewHash confirms the update a third-party check just found;
+	// AvailablePreviewHash confirms the update a check just found;
 	// only the check's own reply carries it.
 	AvailablePreviewHash string            `json:"availablePreviewHash,omitempty"`
 	MissingTools         []string          `json:"missingTools,omitempty"`

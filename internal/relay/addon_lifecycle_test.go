@@ -20,6 +20,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -706,6 +707,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 	})
 	t.Run("a cloud plugin runs its platform package", testCloudPlatformPackage)
 	t.Run("a packed folder runs on its computer", testPackedFolderProgram)
+	t.Run("an official update found in the directory", testOfficialUpdateFromDirectory)
 	t.Run("built-in default, automatic update and prefix change", func(t *testing.T) {
 		app.addonDefaults = []string{"mosaic"}
 		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "")
@@ -1078,6 +1080,94 @@ func testPackedFolderProgram(t *testing.T) {
 		}
 	}
 	mcpCheck.Len(t, prepares, 0)
+}
+
+// testOfficialUpdateFromDirectory follows the web page: check, then update with
+// the hash the check returned.
+func testOfficialUpdateFromDirectory(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	t.Cleanup(func() { _, _ = app.addons.db.Exec("DELETE FROM addon_index_state") })
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	mcpCheck.NoError(t, err)
+	web := &signInCase{t: t, router: router}
+	app.cfg.addonIndexURL = "https://plugins.lumenlan.com/index.json"
+	var reads atomic.Int32
+	var down atomic.Bool
+	// publish adds a version to the directory; this relay only learns of it by reading.
+	publish := func(version, prefix string) {
+		known := app.addons.catalog.index
+		serveSignedAddonFixture(t, app, "official", version, "", addonFixtureOptions{name: "atlas", prefix: prefix})
+		next := *app.addons.catalog.index
+		next.GeneratedAt = time.Now().UTC().Add(time.Duration(len(next.Plugins)) * time.Second)
+		body, err := json.Marshal(next)
+		mcpCheck.NoError(t, err)
+		signature, err := json.Marshal(gin.H{"keyId": "directory", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, body))})
+		mcpCheck.NoError(t, err)
+		app.addons.catalog.keys = append(app.addons.catalog.keys, addonsig.Key{ID: "directory", Public: public})
+		if known != nil {
+			app.addons.catalog.index = known
+		}
+		packages := app.addons.download.Transport
+		app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			reply := body
+			switch req.URL.Path {
+			case "/index.json":
+				reads.Add(1)
+				if down.Load() {
+					return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+				}
+			case "/index.json.sig":
+				reply = signature
+			default:
+				return packages.RoundTrip(req)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(reply))}, nil
+		})}
+	}
+	publish("1.0.0", "atlas")
+	var preview wire.PluginInstallPreview
+	mcpCheck.NoError(t, json.Unmarshal([]byte(web.do("alice", http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "atlas"}, http.StatusOK)), &preview))
+	plugin := installAddonFixture(t, app, router, "alice", addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+		RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "atlas"})
+	path := "/v1/plugins/" + plugin.InstallID
+	view := func(method, path string) (out wire.PluginView) {
+		t.Helper()
+		mcpCheck.NoError(t, json.Unmarshal([]byte(web.do("alice", method, path, nil, http.StatusOK)), &out))
+		return out
+	}
+	later := func() { // the shared read has aged
+		app.addons.directory.mu.Lock()
+		defer app.addons.directory.mu.Unlock()
+		app.addons.directory.at = time.Time{}
+	}
+	publish("1.1.0", "atlas")
+	for range 2 { // clicks in a row read the directory once
+		mcpCheck.Equal(t, "1.1.0", view(http.MethodPost, path+":check-update").AvailableVersion)
+	}
+	mcpCheck.Equal(t, int32(1), reads.Load())
+	// Without the directory a known update can still be installed, but "nothing newer" is not claimed.
+	down.Store(true)
+	later()
+	found := view(http.MethodPost, path+":check-update")
+	mcpCheck.Equal(t, int32(2), reads.Load())
+	web.do("alice", http.MethodPost, path+":upgrade", gin.H{"version": found.AvailableVersion, "previewHash": found.AvailablePreviewHash}, http.StatusOK)
+	for deadline := time.Now().Add(10 * time.Second); view(http.MethodGet, path).Version != "1.1.0"; time.Sleep(20 * time.Millisecond) { // poll-ok: the installed version
+		if time.Now().After(deadline) {
+			t.Fatal("the update did not finish")
+		}
+	}
+	mcpCheck.Contains(t, web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusServiceUnavailable), "plugin_unavailable")
+	down.Store(false)
+	later()
+	mcpCheck.Equal(t, "", view(http.MethodPost, path+":check-update").AvailableVersion)
+	// A new prefix that another plugin holds is still refused.
+	official := app.addons.download
+	origin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "charts", prefix: "charts"})
+	installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, "charts"))
+	app.addons.download = official
+	publish("1.2.0", "charts")
+	later()
+	mcpCheck.Contains(t, web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusConflict), "plugin_prefix_taken")
 }
 
 func previewAddonFixture(t *testing.T, router *gin.Engine, origin, key string) addonInstallInput {

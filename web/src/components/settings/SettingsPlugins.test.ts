@@ -8,6 +8,7 @@ import { dismissToast, useToasts } from '../../composables/useToast'
 import { installTestAuth } from '../../test/auth.fixture'
 import { config } from '../../api/config'
 import { pluginsLink } from '../plugins/pluginsLink'
+import { pluginMenu } from '../plugins/pluginMenu'
 import { useUiModeStore } from '../../stores/uiMode'
 import { pluginsApi, PluginUpdateChangedError, type PluginView } from '../../api/plugins'
 
@@ -404,21 +405,29 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   await click(tid('plugins-row-open-ad_ops'))
   expect(router.currentRoute.value.path).toBe('/apps/ops')
 
-  // 第三方更新：先检查一次更新拿确认哈希，再带着它提交；新版本在这之间又换了，就不提交，带回最新内容。
-  const third = base({ installId: 'ad_t', name: 'third', source: 'third_party', availableVersion: '1.1.0' })
-  store.push(third)
-  nextVersion = '1.1.0'
-  reqs = []
-  const upgraded = await pluginsApi.upgrade({ ...third } as unknown as PluginView)
-  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update', 'POST /plugins/ad_t:upgrade', 'GET /plugins/ad_t'])
-  expect(reqs[1]!.body).toEqual({ version: '1.1.0', previewHash: 'h-1.1.0' })
-  expect(upgraded.version).toBe('1.1.0')
-  nextVersion = '1.2.0'
-  reqs = []
-  const changed = await pluginsApi.upgrade(third as unknown as PluginView).catch((e: unknown) => e)
-  expect(changed).toBeInstanceOf(PluginUpdateChangedError)
-  expect((changed as PluginUpdateChangedError).plugin.availableVersion).toBe('1.2.0')
-  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update'])
+  // 更新：官方与第三方都先检查一次更新拿确认哈希，再带着它提交；新版本在这之间又换了，就不提交，带回最新内容。
+  for (const [id, source] of [['ad_t', 'third_party'], ['ad_o', 'official']] as const) {
+    const old = base({ installId: id, name: id, source, availableVersion: '1.1.0' })
+    store.push({ ...old })
+    nextVersion = '1.1.0'
+    reqs = []
+    const upgraded = await pluginsApi.upgrade({ ...old } as unknown as PluginView)
+    expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual([`POST /plugins/${id}:check-update`, `POST /plugins/${id}:upgrade`, `GET /plugins/${id}`])
+    expect(reqs[1]!.body).toEqual({ version: '1.1.0', previewHash: 'h-1.1.0' })
+    expect(upgraded.version).toBe('1.1.0')
+    nextVersion = '1.2.0'
+    reqs = []
+    const changed = await pluginsApi.upgrade(old as unknown as PluginView).catch((e: unknown) => e)
+    expect(changed).toBeInstanceOf(PluginUpdateChangedError)
+    expect((changed as PluginUpdateChangedError).plugin.availableVersion).toBe('1.2.0')
+    expect((await pluginsApi.checkUpdate(old as unknown as PluginView)).availableVersion).toBe('1.2.0')
+    expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual([`POST /plugins/${id}:check-update`, `POST /plugins/${id}:check-update`])
+  }
+
+  // 「更多」菜单：等着连接账号又有新版本，能更新、不能停用；连好在用的能停用，更新已在提示条上，不重复。
+  const menu = (over: Json) => pluginMenu(base({ availableVersion: '1.1.0', ...over }) as unknown as PluginView, () => {}).map((x) => x.testid)
+  expect(menu({ state: 'installing', credentialState: 'needs_binding', connection: { status: 'not_connected' } })).toEqual(['plugin-upgrade', 'plugin-records', 'plugin-uninstall'])
+  expect(menu({})).toEqual(['plugin-records', 'plugin-disable', 'plugin-uninstall'])
 }, 20_000) // 一整条走完入口、安装、卸载、升级的长流程，默认 5 秒在负载下不够
 
 it('安装并连接账号：点下去当场开窗，装好才换成授权页；装失败关窗；取消带这一次的编号；登记应用换掉在用的要再点一次', async () => {
