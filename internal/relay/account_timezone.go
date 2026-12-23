@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -55,17 +56,124 @@ func (a *App) accountTimezone(ctx context.Context, owner string) (*time.Location
 	return accountTimezoneLocation(row), err
 }
 
-func (a *App) setAccountTimezone(ctx context.Context, owner, name, source string) (accountTimezoneRow, error) {
+// timezoneAffectedLimit caps the automations listed by a preview; the rest only count.
+const timezoneAffectedLimit = 3
+
+type timezoneAffected struct {
+	ID     string     `json:"id"`
+	Name   string     `json:"name"`
+	NextAt *time.Time `json:"nextAt"`
+}
+
+// accountTimezoneView answers both the plain read and the preview of a change.
+type accountTimezoneView struct {
+	Name          string             `json:"tz"`
+	Source        string             `json:"source"`
+	Set           bool               `json:"set"`
+	Affected      []timezoneAffected `json:"affected,omitzero"`
+	AffectedTotal int                `json:"affectedTotal"`
+}
+
+type accountTimezoneChange struct {
+	accountTimezoneRow
+	Rescheduled int `json:"rescheduled"`
+	Expired     int `json:"expired"`
+}
+
+// timezonePlan is what switching time zones does to the account's automations.
+type timezonePlan struct {
+	// rows carry the new next run and must be saved.
+	rows []botRow
+	// rescheduled get a new next run; expired had one and will not run again.
+	rescheduled, expired []timezoneAffected
+}
+
+// planTimezone is the only calculation behind both the preview and the save.
+func planTimezone(bots []botRow, current accountTimezoneRow, name string, loc *time.Location, now time.Time) timezonePlan {
+	var plan timezonePlan
+	if current.Name == name {
+		return plan
+	}
+	for _, b := range bots {
+		if b.State != "enabled" {
+			continue
+		}
+		next := botTimePointer(nextDue(b.Triggers, loc, now))
+		if b.NextAt == nil && next == nil {
+			continue
+		}
+		had := b.NextAt != nil
+		b.NextAt = next
+		plan.rows = append(plan.rows, b)
+		item := timezoneAffected{ID: b.BotID, Name: b.Name, NextAt: next}
+		switch {
+		case next != nil:
+			plan.rescheduled = append(plan.rescheduled, item)
+		// An event trigger keeps the automation running, so it has not expired.
+		case had && !botHasEvent(b.Triggers):
+			plan.expired = append(plan.expired, item)
+		}
+	}
+	return plan
+}
+
+func parseAccountTimezone(name string) (*time.Location, error) {
 	loc, err := time.LoadLocation(name)
 	if err != nil || name == "" || name == "Local" || len(name) > 64 {
-		return accountTimezoneRow{}, botInvalid("tz")
+		return nil, botInvalid("tz")
+	}
+	return loc, nil
+}
+
+// readTimezoneView reports the zone in effect; Set is true only for a stored one.
+func (a *App) readTimezoneView(ctx context.Context, owner string) (accountTimezoneView, error) {
+	row, err := a.bots.timezone(ctx, owner)
+	return accountTimezoneView{
+		Name: accountTimezoneLocation(row).String(), Source: row.Source, Set: row.Name != "",
+	}, err
+}
+
+// previewAccountTimezone lists what saving name would change, without writing.
+func (a *App) previewAccountTimezone(ctx context.Context, owner, name string) (accountTimezoneView, error) {
+	loc, err := parseAccountTimezone(name)
+	if err != nil {
+		return accountTimezoneView{}, err
+	}
+	current, err := a.bots.timezone(ctx, owner)
+	if err != nil {
+		return accountTimezoneView{}, err
+	}
+	bots, err := a.bots.list(ctx, owner)
+	if err != nil {
+		return accountTimezoneView{}, err
+	}
+	view, err := a.readTimezoneView(ctx, owner)
+	if err != nil {
+		return view, err
+	}
+	plan := planTimezone(bots, current, name, loc, a.botNow())
+	slices.SortStableFunc(plan.rescheduled, func(x, y timezoneAffected) int { return x.NextAt.Compare(*y.NextAt) })
+	// Automations that will not run again come first.
+	view.Affected = append(append([]timezoneAffected{}, plan.expired...), plan.rescheduled...)
+	view.AffectedTotal = len(view.Affected)
+	view.Affected = view.Affected[:min(view.AffectedTotal, timezoneAffectedLimit)]
+	return view, nil
+}
+
+func (a *App) setAccountTimezone(ctx context.Context, owner, name, source string) (accountTimezoneChange, error) {
+	loc, err := parseAccountTimezone(name)
+	if err != nil {
+		return accountTimezoneChange{}, err
 	}
 	if source != "browser" && source != "user" {
-		return accountTimezoneRow{}, botInvalid("source")
+		return accountTimezoneChange{}, botInvalid("source")
 	}
 	now := a.botNow()
-	next := accountTimezoneRow{Name: name, Source: source}
+	var result accountTimezoneChange
+	var saved []botRow
 	err = a.bots.transaction(ctx, nil, func(tx *sql.Tx) error {
+		result = accountTimezoneChange{accountTimezoneRow: accountTimezoneRow{Name: name, Source: source}}
+		saved = nil
 		var bots []botRow
 		var current accountTimezoneRow
 		if tx != nil {
@@ -89,31 +197,38 @@ func (a *App) setAccountTimezone(ctx context.Context, owner, name, source string
 			}
 		}
 		if current.Name != "" && source == "browser" {
-			next = current
+			result.accountTimezoneRow = current
 			return nil
 		}
 		if tx == nil {
-			a.bots.timezones[owner] = next
+			a.bots.timezones[owner] = result.accountTimezoneRow
 		} else {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO kite_account_timezones (owner,tz,source,updated_at)
 				VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE tz=?,source=?,updated_at=?`, owner, name, source, now, name, source, now); err != nil {
 				return err
 			}
 		}
-		for _, b := range bots {
-			if b.State != "enabled" {
-				continue
-			}
-			b.NextAt = botTimePointer(nextDue(b.Triggers, loc, now))
+		plan := planTimezone(bots, current, name, loc, now)
+		result.Rescheduled, result.Expired = len(plan.rescheduled), len(plan.expired)
+		for _, b := range plan.rows {
 			b.UpdatedAt = now
 			b.Rev++
 			if err := a.bots.saveBot(ctx, tx, b); err != nil {
 				return err
 			}
+			b.Running = b.ActiveRunID != ""
+			saved = append(saved, b)
 		}
 		return nil
 	})
-	return next, err
+	if err != nil {
+		return accountTimezoneChange{}, err
+	}
+	// Open pages hear about the new due times only after they are committed.
+	for _, b := range saved {
+		a.botChanged(b, "bot.changed")
+	}
+	return result, nil
 }
 
 func botTimePointer(t time.Time) *time.Time {

@@ -127,6 +127,17 @@ func TestBotDailyFiresAtAccountLocalTime(t *testing.T) {
 			t.Fatalf("old timezone still fired: %+v", rows)
 		}
 	})
+	t.Run("move to Los Angeles", func(t *testing.T) {
+		a, api, _, _ := botTestApp(t, "2026-12-14T16:00:00Z")
+		api.json(http.MethodPost, "/v1/account/timezone", map[string]string{"tz": "Asia/Shanghai"}, nil)
+		b := botTestCreate(t, api, "nine", wire.BotTrigger{Kind: "daily", Time: "09:00"}, "skip", wire.BotLimits{}, wire.BotDelivery{Notify: true})
+		var saved struct{ Rescheduled, Expired int }
+		api.json(http.MethodPost, "/v1/account/timezone", map[string]string{"tz": "America/Los_Angeles"}, &saved)
+		row, err := a.bots.get(t.Context(), groupTestOwner, b.BotID)
+		if err != nil || row.NextAt == nil || row.NextAt.Format(time.RFC3339) != "2026-12-14T17:00:00Z" || saved.Rescheduled != 1 || saved.Expired != 0 {
+			t.Fatalf("next run = %v, saved = %+v, err = %v", row.NextAt, saved, err)
+		}
+	})
 }
 
 func TestBotRunStateFlow(t *testing.T) {

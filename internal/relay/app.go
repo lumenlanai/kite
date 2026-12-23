@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -58,6 +59,7 @@ func (a *App) projectsSource() projectDocuments {
 type App struct {
 	bots                      *botStore
 	botClock                  func() time.Time
+	readBuildInfo             func() (*debug.BuildInfo, bool) // nil reads the running binary
 	botWake                   atomic.Pointer[schedule.Handle]
 	botWaiters                sync.Map
 	botACPEvents              sync.Map

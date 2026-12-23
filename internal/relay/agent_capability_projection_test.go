@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"runtime/debug"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -81,6 +82,31 @@ func TestAgentCapabilityProjectionAcrossFleetAndTools(t *testing.T) {
 			mcpCheck.NoError(t, err)
 			mcpCheck.Equal(t, web.Agents, json.RawMessage(data))
 		})
+	}
+	// The same tool says which core release this relay is built on, without guessing.
+	product := buildVersion
+	buildVersion = "v0.54.9"
+	t.Cleanup(func() { buildVersion = product })
+	const core = "github.com/lumenlanai/kite"
+	cloud := func(version string) *debug.BuildInfo {
+		return &debug.BuildInfo{Main: debug.Module{Path: core + "cloud"}, Deps: []*debug.Module{{Path: core, Version: version}}}
+	}
+	for name, tc := range map[string]struct {
+		info *debug.BuildInfo
+		want string
+	}{
+		"dependency": {cloud("v0.49.18"),
+			`{"version":"v0.54.9","coreVersion":"v0.49.18","coreReleaseUrl":"https://github.com/lumenlanai/kite/releases/tag/v0.49.18"}`},
+		"open source": {&debug.BuildInfo{Main: debug.Module{Path: core}},
+			`{"version":"v0.54.9","coreVersion":"v0.54.9","coreReleaseUrl":"https://github.com/lumenlanai/kite/releases/tag/v0.54.9"}`},
+		"untagged core": {cloud("v0.49.18-0.20261222010203-abcdef012345"), `{"version":"v0.54.9","coreVersion":""}`},
+	} {
+		app.readBuildInfo = func() (*debug.BuildInfo, bool) { return tc.info, true }
+		listed, err := app.agentToolCall(t.Context(), agentCredential{Owner: owner, Scopes: []string{"machines.read"}}, "kite_list_machines", json.RawMessage("{}"))
+		mcpCheck.NoError(t, err)
+		body, err := json.Marshal(listed.(map[string]any)["kite"])
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, tc.want, string(body), name)
 	}
 	agents[0].Readiness = nil
 	agents = slices.DeleteFunc(agents, func(info wire.AgentInfo) bool { return info.Name == "deepseek" })

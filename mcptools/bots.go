@@ -65,7 +65,7 @@ func BotTools() []Tool {
 	return []Tool{
 		botToolDefinition(BotList, "List the account’s automations.", map[string]any{}),
 		botToolDefinition(BotGet, "Read an automation. "+CodeBotNotFound+".", bot(), "botId"),
-		botToolDefinition(BotOptions, "List available computers, agents, models, services, groups, events and the account timezone.", map[string]any{}),
+		botToolDefinition(BotOptions, "List available computers, agents, models, services, groups, events and the account timezone. timezoneSet is false until the account stores one.", map[string]any{}),
 		botToolDefinition(BotCreate, "Create an automation from an explicit schedule or event and a fixed computer. "+configCodes+", "+CodeBotTooMany+".",
 			create, "name", "brief", "triggers", "machineId", "agent", "workdir", "deliver"),
 		botToolDefinition(BotUpdate, "Replace an automation configuration using its current revision. "+configCodes+", "+CodeBotRevConflict+".",
@@ -82,8 +82,9 @@ func BotTools() []Tool {
 		botToolDefinition(BotGetRun, "Read a run, its result, and its user confirmations. The blocked list can report ops_pending_limit or mcp_attended_required.", run(), "botId", "runId"),
 		botToolDefinition(BotReadResult, "Read the full result of an automation run.", run(), "botId", "runId"),
 		botToolDefinition(BotFollowUp, "Continue a finished run in an attended conversation. "+CodeBotRunNotFinished+".", run(), "botId", "runId"),
-		botToolDefinition(SetTimezone, "Set the IANA account timezone. A browser suggestion only applies if the account has no timezone.",
-			map[string]any{"tz": str(64), "source": enum("user", "browser")}, "tz"),
+		botToolDefinition(SetTimezone, "Set the IANA account timezone and reschedule enabled automations. A browser suggestion only applies if the account has no timezone. "+
+			"Pass preview=true first: it changes nothing and returns affected (at most 3, those that will not run again first, nextAt null) and affectedTotal.",
+			map[string]any{"tz": str(64), "source": enum("user", "browser"), "preview": boolean}, "tz"),
 	}
 }
 
