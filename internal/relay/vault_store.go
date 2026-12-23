@@ -14,7 +14,8 @@ const vaultItemColumns = "id,scope,scope_id,kind,subject,name,type_key,labels_js
 // mcpBindingSelect reads bindings with the item they refer to. A row that still
 // holds an old-column credential refers to no item (compat: T-27).
 const mcpBindingSelect = `SELECT b.service_id,b.member,b.state,b.secret_ct,b.expires_at_ms,b.revoked_by,b.revoked_at_ms,b.created_at_ms,b.updated_at_ms,b.credential_ref,
-	b.method_id,b.auth_epoch,b.vault_item_id,b.rejected_generation,b.recipient_json,b.account_label,b.connected_at_ms,v.id,v.generation,v.expires_at_ms
+	b.method_id,b.auth_epoch,b.vault_item_id,b.rejected_generation,b.recipient_json,b.account_label,b.connected_at_ms,v.id,v.generation,v.expires_at_ms,
+	b.auth_kind,b.issuer,b.client_id,b.granted_scopes,b.refresh_attempts,b.renew_after_ms
 	FROM mcp_bindings b LEFT JOIN vault_items v ON v.id=b.vault_item_id AND v.scope='member' AND v.scope_id=b.member
 	AND b.secret_ct IS NULL AND b.credential_ref IS NULL`
 
@@ -113,8 +114,8 @@ type vaultBinding struct {
 // The caller has locked the row and checked that access is not revoked.
 func connectBinding(ctx context.Context, tx *sql.Tx, v vaultBinding) error {
 	now := mcpNow()
-	_, err := tx.ExecContext(ctx, `INSERT INTO mcp_bindings (service_id,member,state,credential_ref,expires_at_ms,vault_item_id,method_id,recipient_json,account_label,connected_at_ms,auth_epoch,created_at_ms,updated_at_ms)
-		VALUES (?,?,'authorized',?,?,?,?,?,?,?,1,?,?) ON DUPLICATE KEY UPDATE state='authorized',secret_ct=NULL,
+	_, err := tx.ExecContext(ctx, `INSERT INTO mcp_bindings (service_id,member,state,credential_ref,expires_at_ms,vault_item_id,method_id,recipient_json,account_label,connected_at_ms,auth_epoch,created_at_ms,updated_at_ms,auth_kind)
+		VALUES (?,?,'authorized',?,?,?,?,?,?,?,1,?,?,'token') ON DUPLICATE KEY UPDATE auth_kind='token',issuer=NULL,client_id=NULL,granted_scopes=NULL,grant_expires_at_ms=NULL, state='authorized',secret_ct=NULL,
 		credential_ref=VALUES(credential_ref),expires_at_ms=VALUES(expires_at_ms),vault_item_id=VALUES(vault_item_id),
 		method_id=VALUES(method_id),recipient_json=VALUES(recipient_json),account_label=VALUES(account_label),
 		connected_at_ms=VALUES(connected_at_ms),auth_epoch=auth_epoch+1,rejected_generation=NULL,refresh_attempts=0,

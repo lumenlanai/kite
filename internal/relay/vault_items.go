@@ -62,7 +62,7 @@ func (a *App) vaultHolders(ctx context.Context, member string) ([]vaultHolder, e
 		if err != nil {
 			return nil, err
 		}
-		method, _ := secretMethod(manifest, binding.MethodID)
+		method, _ := bindingMethod(manifest, binding.MethodID)
 		out = append(out, vaultHolder{binding: binding,
 			target: connectTarget{actor: member, install: install, service: service, manifest: manifest, method: method}})
 	}
@@ -115,6 +115,9 @@ func (a *App) secretView(ctx context.Context, row vaultRow, holders []vaultHolde
 	item.Status = vaultStatus(row.ExpiresAt.Int64, row.CreatedAt, rejected)
 	if row.Kind == "grant" {
 		item.Kind, item.Actions, item.Fields = "login", []string{"reconnect", "disconnect"}, nil
+		if slices.ContainsFunc(using, func(h vaultHolder) bool { return h.binding.Stored == "expired" }) {
+			item.Status = "expired"
+		}
 		return item
 	}
 	item.Checked = a.replacementChecker(ctx, using) != nil

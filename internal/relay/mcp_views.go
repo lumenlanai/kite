@@ -114,8 +114,11 @@ type MCPBindingStart struct {
 }
 
 type MCPOAuthInput struct {
-	State string `json:"state"`
-	Code  string `json:"code"`
+	State     string `json:"state"`
+	Code      string `json:"code"`
+	Error     string `json:"error,omitempty"`
+	Iss       string `json:"iss,omitempty"`
+	IssuerKey string `json:"issuerKey,omitempty"`
 }
 
 type SkillToolRefView struct {

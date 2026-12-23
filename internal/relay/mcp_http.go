@@ -81,6 +81,7 @@ type mcpError struct {
 	machineState, machineName         string
 	code, field                       string
 	target                            string
+	retryAfterSec                     int
 	guidance                          func(en bool) string
 	conflict                          wire.MCPSource
 	limit                             int
@@ -278,7 +279,7 @@ func (e mcpError) egressGuidance(en bool) string {
 func (e mcpError) response(message string, en bool) MCPErrorResponse {
 	return MCPErrorResponse{Code: e.code, Field: e.field, ConflictScope: e.conflict, Limit: e.limit,
 		MachineState: e.machineState, Message: message, Cert: e.cert, SuggestedAuthKind: e.suggestedAuthKind,
-		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes, Target: e.target, Guidance: e.egressGuidance(en), UsedBy: e.usedBy}
+		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes, Target: e.target, Guidance: e.egressGuidance(en), UsedBy: e.usedBy, RetryAfterSec: e.retryAfterSec}
 }
 
 func writeMCPError(c *gin.Context, err error) {
@@ -1415,18 +1416,17 @@ func (a *App) completeMCPBinding(c *gin.Context) {
 		return
 	}
 	var in MCPOAuthInput
-	if decodeStrictJSONBody(c, 32<<10, &in) != nil {
+	if decodeUniqueJSONBody(c, 32<<10, &in) != nil {
 		writeMCPError(c, mcpFailure("mcp_input_invalid", "state"))
 		return
 	}
 	ctx := c.Request.Context()
-	s, err := a.finishMCPOAuth(ctx, actor, in)
+	answer, err := a.completeOAuth(ctx, actor, in)
 	if err != nil {
 		writeMCPError(c, err)
 		return
 	}
-	a.mcpAuditMutation("mcp.binding.oauth", actor, s.ID)
-	c.JSON(http.StatusOK, gin.H{"serviceId": s.ID})
+	c.JSON(http.StatusOK, answer)
 }
 
 func (a *App) deleteMCPBinding(c *gin.Context) {
@@ -1436,14 +1436,15 @@ func (a *App) deleteMCPBinding(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	s, err := a.mcpVisibleService(ctx, actor, c.Param("id"))
+	revoked := ""
 	if err == nil {
-		err = a.disconnectMCP(ctx, s.ID, actor)
+		revoked, err = a.disconnect(ctx, s.ID, actor)
 	}
 	if err != nil {
 		writeMCPError(c, err)
 		return
 	}
-	a.mcpAuditMutation("mcp.binding.delete", actor, s.ID)
+	a.auditConnect("mcp.binding.delete", actor, s.ID, map[string]any{"remoteRevoked": revoked})
 	c.Status(http.StatusNoContent)
 }
 

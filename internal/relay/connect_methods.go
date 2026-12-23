@@ -29,6 +29,50 @@ func secretMethod(manifest *addon.Manifest, id string) (addon.ConnectMethod, boo
 	return methods[i], true
 }
 
+// bindingMethod is the method a connection was made with, of either kind.
+func bindingMethod(manifest *addon.Manifest, id string) (addon.ConnectMethod, bool) {
+	if method, ok := oauthMethod(manifest, id); ok {
+		return method, true
+	}
+	return secretMethod(manifest, id)
+}
+
+// recipientSignIn is who a signed-in account's tokens are exchanged with.
+type recipientSignIn struct {
+	Issuer           string `json:"issuer"`
+	TokenEndpoint    string `json:"tokenEndpoint"`
+	Resource         string `json:"resource,omitempty"`
+	RevocationURL    string `json:"revocationUrl,omitempty"`
+	RevocationType   string `json:"revocationType,omitempty"`
+	RevocationMethod string `json:"revocationMethod,omitempty"`
+	RevocationBody   string `json:"revocationBody,omitempty"`
+}
+
+func (r recipientSignIn) revocation() *addon.ConnectRevocation {
+	if r.RevocationURL == "" {
+		return nil
+	}
+	return &addon.ConnectRevocation{Type: r.RevocationType, URL: r.RevocationURL, Method: r.RevocationMethod, Body: r.RevocationBody}
+}
+
+// signedInAt records the server and endpoints a member was sent to.
+func (r connectRecipient) signedInAt(issuer string, client oauthClient) connectRecipient {
+	signIn := &recipientSignIn{Issuer: issuer, TokenEndpoint: client.TokenURL, Resource: client.Resource}
+	if v := client.Revocation; v != nil {
+		signIn.RevocationURL, signIn.RevocationType, signIn.RevocationMethod, signIn.RevocationBody = v.URL, v.Type, v.Method, v.Body
+	}
+	r.OAuth = signIn
+	return r
+}
+
+func agreedRecipient(recorded string) connectRecipient {
+	var agreed connectRecipient
+	if json.Unmarshal([]byte(recorded), &agreed) != nil {
+		return connectRecipient{}
+	}
+	return agreed
+}
+
 // connectRecipient is who a member saw would receive the credential.
 type connectRecipient struct {
 	Kind           string   `json:"kind"`
@@ -37,6 +81,9 @@ type connectRecipient struct {
 	Header         string   `json:"header,omitempty"`
 	CredentialType string   `json:"credentialType,omitempty"`
 	Fields         []string `json:"fields"`
+	// Only for a signed-in account. A manifest that declares no endpoints
+	// leaves it empty when compared.
+	OAuth *recipientSignIn `json:"oauth,omitempty"`
 }
 
 func recipientOf(install addonInstall, manifest *addon.Manifest, method addon.ConnectMethod) connectRecipient {
@@ -61,6 +108,12 @@ func recipientOf(install addonInstall, manifest *addon.Manifest, method addon.Co
 	default:
 		out.Kind, out.Hosts = "plugin_per_call", append(out.Hosts, manifest.Hosts...)
 	}
+	if o := method.OAuth; o != nil && !o.Discover {
+		out.OAuth = &recipientSignIn{Issuer: o.Issuer, TokenEndpoint: o.TokenEndpoint}
+		if o.Revocation != nil {
+			out.OAuth.RevocationURL = o.Revocation.URL
+		}
+	}
 	slices.Sort(out.Hosts)
 	out.Hosts = slices.Compact(out.Hosts)
 	return out
@@ -75,6 +128,10 @@ func (r connectRecipient) covers(next connectRecipient) bool {
 		}
 	}
 	if r.CredentialType != next.CredentialType || !slices.Equal(r.Fields, next.Fields) {
+		return false
+	}
+	if n := next.OAuth; n != nil && (r.OAuth == nil || r.OAuth.Issuer != n.Issuer ||
+		r.OAuth.TokenEndpoint != n.TokenEndpoint || n.RevocationURL != "" && r.OAuth.RevocationURL != n.RevocationURL) {
 		return false
 	}
 	if r.Mode == "handoff" && next.Mode == "proxy" {

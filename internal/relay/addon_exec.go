@@ -337,14 +337,22 @@ func (a *App) addonRemoteService(ctx context.Context, install addonInstall, serv
 	}
 	service.Endpoint = server.URL
 	service.addonHeaders, service.addonHosts = server.Headers, manifest.Hosts
+	method, connects := bindingMethod(manifest, credential.method)
+	// A credential sent on the plugin's behalf goes only to the declared hosts.
+	if connects && method.Delivery.Mode == "proxy" && !addonAllowsHost(method.Delivery.Hosts, endpoint.Hostname()) {
+		return service, mcpCredential{}, errMCPUpstreamDenied
+	}
+	if connects && method.Type == "oauth" {
+		service.AuthKind = "token"
+		service.Auth.TokenHeader, service.Auth.TokenPrefix = "Authorization", "Bearer "
+		if header := method.Delivery.Header; header != nil {
+			service.Auth.TokenHeader, service.Auth.TokenPrefix = header.Name, header.Prefix
+		}
+		return service, credential, nil
+	}
 	creds := manifest.CredentialSpec(credential.method)
 	if creds == nil {
 		return service, mcpCredential{}, nil
-	}
-	// A credential sent on the plugin's behalf goes only to the declared hosts.
-	if method, ok := secretMethod(manifest, credential.method); ok && method.Delivery.Mode == "proxy" &&
-		!addonAllowsHost(method.Delivery.Hosts, endpoint.Hostname()) {
-		return service, mcpCredential{}, errMCPUpstreamDenied
 	}
 	if creds.FirstParty != nil {
 		if install.Source != "builtin" || a.firstParty == nil ||
@@ -467,7 +475,7 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 		return nil, err
 	}
 	// A token to be sent by the host is never handed to the plugin process.
-	if method, ok := secretMethod(manifest, credential.method); ok && server.URL == "" && method.Delivery.Mode == "proxy" {
+	if method, ok := bindingMethod(manifest, credential.method); ok && server.URL == "" && method.Delivery.Mode == "proxy" {
 		return nil, mcpFailure("connect_host_update_required", "")
 	}
 	var content json.RawMessage

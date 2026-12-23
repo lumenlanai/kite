@@ -163,7 +163,7 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 		install.PendingVersion, install.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
 	} else if install.Version == version && install.State == "installing" {
 		install.State = "failed"
-		if install.RunKind == "remote" && code == "mcp_binding_required" {
+		if manifest, err := install.manifest(); err == nil && needsBoundRemote(manifest) && code == "mcp_binding_required" {
 			install.State = "installing"
 		}
 	} else {

@@ -72,6 +72,9 @@ type mcpAuthConfig struct {
 	RegistrationHash   string            `json:"registrationHash,omitempty"`
 	EgressPendingHosts []string          `json:"egressPendingHosts,omitempty"`
 	ConfiguredClientID string            `json:"configuredClientId,omitempty"`
+	Issuer             string            `json:"issuer,omitempty"`
+	IssParameter       bool              `json:"issParameter,omitempty"`
+	RevocationURL      string            `json:"revocationUrl,omitempty"`
 }
 
 type mcpService struct {
@@ -109,6 +112,10 @@ type mcpBinding struct {
 	Stored, MethodID, Recipient, Account, ItemID string
 	AuthEpoch, ItemGen, ConnectedAt              int64
 	Rejected, ItemExpiresAt                      sql.NullInt64
+	// Set for a signed-in account.
+	AuthKind, Issuer, ClientID, Scopes string
+	RefreshAttempts                    int
+	RenewAfter                         int64
 }
 
 // version changes whenever the credential behind a binding does: sessions,
@@ -118,14 +125,14 @@ func (b mcpBinding) version() int64 {
 		return b.UpdatedAt
 	}
 	hash := fnv.New64a()
-	_, _ = fmt.Fprintf(hash, "%d|%s|%d", b.AuthEpoch, b.ItemID, b.ItemGen)
+	generation := b.ItemGen
+	// Every renewal replaces the grant's value; only another authorization
+	// makes it another credential.
+	if b.AuthKind == "oauth" {
+		generation = 0
+	}
+	_, _ = fmt.Fprintf(hash, "%d|%s|%d", b.AuthEpoch, b.ItemID, generation)
 	return int64(hash.Sum64() >> 1)
-}
-
-type mcpOAuthFlow struct {
-	State, ServiceID, Member string
-	VerifierCT               []byte
-	ExpiresAt                int64
 }
 
 type mcpSkill struct {
@@ -469,9 +476,12 @@ func (s mcpStore) setTools(ctx context.Context, tx *sql.Tx, id string, tools []M
 func (s mcpStore) scanBinding(row interface{ Scan(...any) error }) (mcpBinding, error) {
 	var b mcpBinding
 	var ref, method, raw, recipient, account, item sql.NullString
-	var connected, generation sql.NullInt64
+	var connected, generation, renewAfter sql.NullInt64
+	var kind, issuer, client, scopes sql.NullString
 	err := row.Scan(&b.ServiceID, &b.Member, &b.State, &b.SecretCT, &b.ExpiresAt, &b.RevokedBy, &b.RevokedAt, &b.CreatedAt, &b.UpdatedAt, &ref,
-		&method, &b.AuthEpoch, &raw, &b.Rejected, &recipient, &account, &connected, &item, &generation, &b.ItemExpiresAt)
+		&method, &b.AuthEpoch, &raw, &b.Rejected, &recipient, &account, &connected, &item, &generation, &b.ItemExpiresAt,
+		&kind, &issuer, &client, &scopes, &b.RefreshAttempts, &renewAfter)
+	b.AuthKind, b.Issuer, b.ClientID, b.Scopes, b.RenewAfter = kind.String, issuer.String, client.String, scopes.String, renewAfter.Int64
 	b.CredentialRef, b.MethodID, b.Recipient, b.Account = ref.String, method.String, recipient.String, account.String
 	b.ConnectedAt, b.ItemID, b.ItemGen, b.Stored = connected.Int64, item.String, generation.Int64, b.State
 	// The edition's custody holds the item a reference names, not this database.
@@ -546,9 +556,9 @@ func (s mcpStore) transitionBindingCredential(ctx context.Context, q mcpSQLWrite
 	return mcpRequireWrite(result, err)
 }
 
-func (s mcpStore) upsertRevoked(ctx context.Context, id, member, by string) error {
+func (s mcpStore) upsertRevoked(ctx context.Context, q mcpSQLWriter, id, member, by string) error {
 	now := time.Now().UnixMilli()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO mcp_bindings (service_id,member,state,revoked_by,revoked_at_ms,created_at_ms,updated_at_ms)
+	_, err := q.ExecContext(ctx, `INSERT INTO mcp_bindings (service_id,member,state,revoked_by,revoked_at_ms,created_at_ms,updated_at_ms)
 			VALUES (?,?,'revoked',?,?,?,?) ON DUPLICATE KEY UPDATE state='revoked',secret_ct=NULL,credential_ref=NULL,expires_at_ms=NULL,vault_item_id=NULL,rejected_generation=NULL,auth_epoch=auth_epoch+1,
 			revoked_by=VALUES(revoked_by),revoked_at_ms=VALUES(revoked_at_ms),updated_at_ms=GREATEST(updated_at_ms+1,VALUES(updated_at_ms))`,
 		id, member, by, now, now, now)
@@ -609,42 +619,6 @@ func (s mcpStore) transaction(ctx context.Context, run func(*sql.Tx) error) erro
 		return err
 	}
 	return tx.Commit()
-}
-
-func scanMCPOAuthFlow(row interface{ Scan(...any) error }) (mcpOAuthFlow, error) {
-	var f mcpOAuthFlow
-	err := row.Scan(&f.State, &f.ServiceID, &f.Member, &f.VerifierCT, &f.ExpiresAt)
-	return f, err
-}
-
-func (s mcpStore) pendingOAuthFlow(ctx context.Context, id, member string) (mcpOAuthFlow, error) {
-	return scanMCPOAuthFlow(s.db.QueryRowContext(ctx, "SELECT state,service_id,member,verifier_ct,expires_at_ms FROM mcp_oauth_flows WHERE service_id=? AND member=?", id, member))
-}
-
-func (s mcpStore) putOAuthFlow(ctx context.Context, tx *sql.Tx, f mcpOAuthFlow, now int64) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_oauth_flows WHERE service_id=? AND member=? AND expires_at_ms<=?", f.ServiceID, f.Member, now); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO mcp_oauth_flows (state,service_id,member,verifier_ct,expires_at_ms) VALUES (?,?,?,?,?)",
-		f.State, f.ServiceID, f.Member, f.VerifierCT, f.ExpiresAt)
-	return err
-}
-
-func (s mcpStore) takeOAuthFlow(ctx context.Context, state, actor string) (mcpOAuthFlow, error) {
-	var flow mcpOAuthFlow
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		var err error
-		flow, err = scanMCPOAuthFlow(tx.QueryRowContext(ctx, "SELECT state,service_id,member,verifier_ct,expires_at_ms FROM mcp_oauth_flows WHERE state=? FOR UPDATE", state))
-		if err != nil {
-			return err
-		}
-		if flow.Member != actor {
-			return mcpFailure("mcp_oauth_flow_mismatch", "")
-		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM mcp_oauth_flows WHERE state=?", state)
-		return err
-	})
-	return flow, err
 }
 
 func (s mcpStore) getSkill(ctx context.Context, id string) (mcpSkill, error) {
