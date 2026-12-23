@@ -952,17 +952,17 @@ type ConnectMethod struct {
 }
 
 type ConnectOAuth struct {
-	Discover              bool              `json:"discover,omitempty"`
-	Issuer                string            `json:"issuer,omitempty"`
-	AuthorizationEndpoint string            `json:"authorizationEndpoint,omitempty"`
-	TokenEndpoint         string            `json:"tokenEndpoint,omitempty"`
-	IssParameter          bool              `json:"issParameter,omitempty"`
-	ClientAuth            string            `json:"clientAuth,omitempty"` // basic | post | none
-	AuthorizeParams       map[string]string `json:"authorizeParams,omitempty"`
-	Scopes                []Scope           `json:"scopes"`
-	Grants                []LocalText       `json:"grants,omitempty"`
-	Revocation            *Revocation       `json:"revocation,omitempty"`
-	App                   *AppGuide         `json:"app,omitempty"`
+	Discover              bool               `json:"discover,omitempty"`
+	Issuer                string             `json:"issuer,omitempty"`
+	AuthorizationEndpoint string             `json:"authorizationEndpoint,omitempty"`
+	TokenEndpoint         string             `json:"tokenEndpoint,omitempty"`
+	IssParameter          bool               `json:"issParameter,omitempty"`
+	ClientAuth            string             `json:"clientAuth,omitempty"` // basic | post | none
+	AuthorizeParams       map[string]string  `json:"authorizeParams,omitempty"`
+	Scopes                []Scope            `json:"scopes"`
+	Grants                []LocalText        `json:"grants,omitempty"`
+	Revocation            *ConnectRevocation `json:"revocation,omitempty"`
+	App                   *AppGuide          `json:"app,omitempty"`
 }
 
 type Scope struct {
@@ -970,7 +970,7 @@ type Scope struct {
 	Label LocalText `json:"label"`
 }
 
-type Revocation struct {
+type ConnectRevocation struct {
 	Type   string `json:"type"` // rfc7009 | http
 	URL    string `json:"url"`
 	Method string `json:"method,omitempty"` // http: DELETE | POST
@@ -1328,7 +1328,7 @@ func (m *Manifest) validateOAuthEndpoints(o *ConnectOAuth, field string) error {
 	return validateRevocation(o.Revocation, field+".revocation")
 }
 
-func validateRevocation(r *Revocation, field string) error {
+func validateRevocation(r *ConnectRevocation, field string) error {
 	if r == nil {
 		return nil
 	}

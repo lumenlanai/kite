@@ -280,10 +280,10 @@ export interface PluginOpsCatalogFields {
 // ── 连接账号 ────────────────────────────────────────────────────────────────
 
 /** 电脑端能力位：它能代插件带上令牌发请求。 */
-export const CapAddonFetch = 'addon.fetch.v1'
+export type CapAddonFetch = 'addon.fetch.v1'
 /** 云端代跑服务在 /healthz 响应头里声明同一能力。 */
-export const AddonRunnerCapsHeader = 'X-Kite-Runner-Caps'
-export const AddonRunnerCapFetch = 'fetch.v1'
+export type AddonRunnerCapsHeader = 'X-Kite-Runner-Caps'
+export type AddonRunnerCapFetch = 'fetch.v1'
 
 export interface AddonFetch {
   hosts: string[]
