@@ -200,7 +200,8 @@ func (a *App) botReasonText(owner, code string) string {
 
 func botRetryable(reason string) bool {
 	switch reason {
-	case wire.RemoteAgentErrorProcessFailed, wire.RemoteAgentErrorResultMissing, wire.RemoteAgentErrorStartFailed, "bot_daemon_lost":
+	case wire.RemoteAgentErrorProcessFailed, wire.RemoteAgentErrorResultMissing, wire.RemoteAgentErrorStartFailed,
+		wire.RemoteAgentErrorUnreachable, "bot_daemon_lost":
 		return true
 	}
 	return false

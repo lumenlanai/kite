@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -177,6 +178,36 @@ func TestBotRunStateFlow(t *testing.T) {
 		!strings.Contains(start.InitialPrompt, "Summarize recent work") || followed.FollowUpSessionID != follow.SessionID {
 		t.Fatalf("follow-up = %+v, start = %+v, run = %+v, %v", follow, start, followed, err)
 	}
+	// 没登录重试也没用：只派一次，原因如实记下。
+	api.json(http.MethodPost, tryPath, map[string]string{"idemKey": "signed-out"}, &try)
+	id = try.Run.RunID
+	a.botsTick(t.Context())
+	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorLoginRequired, "", nil)
+	if failed := botWaitForRun(t, a, id, "failed"); failed.Attempt != 1 || failed.Reason != "agent_login_required" {
+		t.Fatalf("signed-out run = %+v", failed)
+	}
+	// 电脑上报的能力原样出现在网页和工具两个入口。
+	machine, _ := a.registry.Get("m-bot")
+	a.registry.ApplyReportedAgents("m-bot", append(slices.Clone(machine.Agents), AgentInfo{Name: "grok", Vendor: "grok", Installed: true, Caps: &wire.AgentCaps{
+		Automation: &wire.AgentAutomationCap{Carrier: "oneshot", Files: "readOnly", Cost: true, Model: true, Effort: true},
+	}}), MachineScope{})
+	type options struct {
+		Machines []struct {
+			Agents []struct {
+				Agent    string
+				AgentCap wire.AgentAutomationCap
+			}
+		}
+	}
+	var httpOptions, mcpOptions options
+	api.json(http.MethodGet, "/v1/bots/options", nil, &httpOptions)
+	api.toolOK(sessiontools.BotOptions, map[string]any{}, &mcpOptions)
+	for name, got := range map[string]options{"HTTP": httpOptions, "MCP": mcpOptions} {
+		if len(got.Machines) != 1 || len(got.Machines[0].Agents) != 2 || got.Machines[0].Agents[1].Agent != "grok" ||
+			got.Machines[0].Agents[1].AgentCap.Tools || !got.Machines[0].Agents[1].AgentCap.Cost {
+			t.Fatalf("%s options = %+v", name, got)
+		}
+	}
 	api.json(http.MethodPost, tryPath, map[string]string{"idemKey": "retry"}, &try)
 	id = try.Run.RunID
 	if reply := api.request(groupTestOwner, http.MethodPost, "/v1/bots/"+b.BotID+"/runs/"+id+"/follow-up", nil); reply.Code != http.StatusConflict ||
@@ -184,7 +215,7 @@ func TestBotRunStateFlow(t *testing.T) {
 		t.Fatalf("follow-up before the run finished = %d %s", reply.Code, reply.Body)
 	}
 	a.botsTick(t.Context())
-	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorProcessFailed, "", nil)
+	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorUnreachable, "", nil)
 	if r := botWaitForRun(t, a, id, "retrying"); r.RetryAt == nil || r.RetryAt.Format(time.RFC3339) != "2026-12-14T16:01:00Z" {
 		t.Fatalf("first retry row = %+v", r)
 	}
