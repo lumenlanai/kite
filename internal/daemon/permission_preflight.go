@@ -257,8 +257,12 @@ func (p *ProcSupervisor) preflightSwitchModes(ctx context.Context, cmd wire.Sess
 		if _, acp := sess.(*acpSession); acp {
 			transport = wire.SessionTransportACP
 		}
-		for _, mode := range []wire.PermissionMode{cmd.PreflightMode, cmd.FallbackMode} {
-			if _, _, _, err := p.resolveSwitchPermission(ctx, meta.vendor, transport, mode, meta.workspace); err != nil || ctx.Err() != nil {
+		for i, mode := range []wire.PermissionMode{cmd.PreflightMode, cmd.FallbackMode} {
+			_, permission, _, err := p.resolveSwitchPermission(ctx, meta.vendor, transport, mode, meta.workspace)
+			// 回滚档是默认、原对话本来就退回默认跑着：续得回原样即可。目标档退回默认仍算没换成。
+			asBefore := i == 1 && mode == "" && meta.permissionSource == wire.RuntimePermissionFallback &&
+				permission.source == wire.RuntimePermissionFallback
+			if err != nil && !asBefore || ctx.Err() != nil {
 				return errKillPermissionMode
 			}
 		}

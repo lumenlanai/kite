@@ -230,6 +230,15 @@ func decodeRuntimeOptionsSnapshot(raw []byte, sessionID string, agent ...string)
 
 func sameBoolPtr(a, b *bool) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
+// resetPermissionReadback 用于续接：进程重新启动，读回值清空；按新建规则解析过权限的续接
+// （只有它带着来由发 user_switch 快照）把新的来由取回来。
+func resetPermissionReadback(next, started *wire.RuntimeOptions) {
+	next.PermissionLive, next.PermissionTracked = "", nil
+	if started != nil && started.Source == wire.RuntimeSourceUserSwitch && started.PermissionSource != "" {
+		next.PermissionSource = started.PermissionSource
+	}
+}
+
 func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeOptions) (bool, error) {
 	lock := s.sessionWriteLock(sessionID)
 	lock.Lock()
@@ -295,6 +304,10 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	if snap.RuntimeOptions != nil {
 		next.Origin, next.Tier = snap.RuntimeOptions.Origin, snap.RuntimeOptions.Tier
 		next.Permission, next.PermissionSource = snap.RuntimeOptions.Permission, snap.RuntimeOptions.PermissionSource
+		// 读回帧没提到就两个都沿用。
+		if next.PermissionTracked == nil {
+			next.PermissionLive, next.PermissionTracked = snap.RuntimeOptions.PermissionLive, snap.RuntimeOptions.PermissionTracked
+		}
 	}
 	// OpenCode 读回：帧里带了模型（换模型 / 起会话读回，KZ2 Q1、C8）就用帧里的，只读回深度的帧沿用旧模型。
 	if next.Source == "opencode_readback" && next.Model == "" && snap.RuntimeOptions != nil {
@@ -327,7 +340,7 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	}
 	next = wire.CopyRuntimeOptionsForAgent(next, snap.Agent)
 	next.ClearEffort = false // 一次性指令，用完不进快照、不进库
-	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && snap.RuntimeOptions.Permission == next.Permission && snap.RuntimeOptions.PermissionSource == next.PermissionSource && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && snap.RuntimeOptions.SendNowMode == next.SendNowMode && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
+	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && snap.RuntimeOptions.Permission == next.Permission && snap.RuntimeOptions.PermissionSource == next.PermissionSource && snap.RuntimeOptions.PermissionLive == next.PermissionLive && sameBoolPtr(snap.RuntimeOptions.PermissionTracked, next.PermissionTracked) && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && snap.RuntimeOptions.SendNowMode == next.SendNowMode && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
 		return false, nil // A replay or a confirmation without a value change is not a new snapshot.
 	}
 	snap.RuntimeOptions = next

@@ -627,6 +627,9 @@ type App struct {
 	permissionSwitchMu      sync.Mutex
 	permissionSwitching     map[string]*permissionSwitch
 	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	permissionRequestMu     sync.Mutex // 串行化用户换档的提请与取消；排在 switches.mu 之前
+	// permissionLaunch 开始真正的停止与续接，在所有锁外调用；接上之前为 nil，入口同时关着。
+	permissionLaunch func(sessionID, requestID string)
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。

@@ -535,6 +535,30 @@ func TestResumeResolvesPermissionLikeStart(t *testing.T) {
 		})
 	}
 
+	// 批准档是默认、这台电脑一档都起不来、原对话本来就退回默认：回滚档放行，目标档退回默认仍不放行。
+	t.Run("rollback_to_fallback_default", func(t *testing.T) {
+		l := newResumeTestLink(t)
+		bin := filepath.Join(t.TempDir(), "claude")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\ncase \"$*\" in\n  --version) echo '9.9.9 (Claude Code)';;\n  *--help*) exit 2;;\nesac\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		l.cfg.AgentBins["claude-code"] = AgentSpec{Bin: bin}
+		meta := sessionMeta{vendor: "claude-code", workspace: l.cfg.Workspace, permissionSource: wire.RuntimePermissionFallback}
+		check := func(target, rollback wire.PermissionMode) error {
+			return l.sup.preflightSwitchModes(t.Context(), wire.SessionKill{PermissionResolve: true, PreflightMode: target, FallbackMode: rollback}, nil, meta)
+		}
+		if err := check("", ""); err == nil {
+			t.Fatal("目标档退回默认仍算换成了")
+		}
+		if err := check("default", ""); err != nil {
+			t.Fatalf("回滚到原样被拒：%v", err)
+		}
+		meta.permissionSource = wire.RuntimePermissionFactory
+		if err := check("default", ""); err == nil {
+			t.Fatal("原对话不是退回默认跑着的，回滚档退回默认仍放行")
+		}
+	})
+
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

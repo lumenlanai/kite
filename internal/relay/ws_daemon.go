@@ -210,6 +210,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.secretDeliveryCap = a.secretDeliveryAvailable && wire.HasCap(hello.Caps, wire.CapSecretDelivery)
 	conn.secretEligibleCap = wire.HasCap(hello.Caps, wire.CapSecretEligible)
 	conn.sessionResumeModeCap = wire.HasCap(hello.Caps, wire.CapSessionResumeModeV1)
+	conn.sessionResumeModeV2Cap = wire.HasCap(hello.Caps, wire.CapSessionResumeModeV2)
 	conn.runCancelCap = wire.HasCap(hello.Caps, wire.CapSessionRunCancelV1)
 	conn.secretFieldsCap = conn.secretDeliveryCap && wire.HasCap(hello.Caps, wire.CapSecretFields)
 	conn.secretValueFormatCap = conn.secretDeliveryCap && wire.HasCap(hello.Caps, wire.CapSecretValueFormat)

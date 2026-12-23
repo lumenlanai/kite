@@ -205,6 +205,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.POST("/sessions/:id/messages/:deliveryId/discard", a.denyDemo("session.message.discard"), a.discardSessionMessage)
 	a.registerStagedRoutes(web) // 忙时暂存的列表与改动（session_staged_api.go）
 	a.registerSwitchRoutes(web) // 对话中途换模型 / 思考深度（session_switch_tools.go）
+	a.registerPermissionSwitchRoutes(web)
 	// 会话临时文件预览地址：面板双击一条要能看见它本身，字节仍不过 relay。
 	web.GET("/sessions/:id/files/preview", a.getSessionFilePreview)
 	web.PATCH("/sessions/:id", a.denyDemo("session.rename"), a.patchSession)                             // 改会话标题（owner 守门）

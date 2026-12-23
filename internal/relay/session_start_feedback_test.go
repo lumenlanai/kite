@@ -441,6 +441,19 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			if !durable {
 				t.Fatal("preparing registration lost durable runtime snapshot")
 			}
+			// 只有读回变化的帧也要落进快照，没提到读回的帧沿用。
+			tracked := true
+			for _, event := range []wire.RuntimeOptions{
+				{Model: "claude-opus-5-5", Effort: "medium", Source: "user_switch", At: time.Now().UTC(), PermissionLive: "manual", PermissionTracked: &tracked},
+				{Effort: "high", Source: "user_switch", At: time.Now().UTC()},
+			} {
+				frame, _ := wire.NewFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: sid, Options: event})
+				a.handleDaemonFrame("m-model", frame)
+				session, _ := a.sessions.Get(sid)
+				if o := session.RuntimeOptions; o.PermissionLive != "manual" || o.PermissionTracked == nil || !*o.PermissionTracked {
+					t.Fatalf("permission readback lost: %+v", o)
+				}
+			}
 			resumed := wire.SessionStarted{SessionID: sid, Agent: "claude", Vendor: "claude-code", MachineID: "m-model",
 				RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: time.Now().UTC(),
 					Permission: "auto", PermissionSource: wire.RuntimePermissionFactory}}
@@ -451,6 +464,26 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			if snapshot.RuntimeOptions == nil || snapshot.RuntimeOptions.Permission != "default" ||
 				snapshot.RuntimeOptions.PermissionSource != wire.RuntimePermissionFallback {
 				t.Fatalf("resume rewrote startup permission: %+v", snapshot.RuntimeOptions)
+			}
+			// 服务端发起的续接先回到启动中：普通续接清掉读回值、保留来由；换权限的续接（user_switch 快照）取新的来由。
+			for _, next := range []struct{ source, want string }{{wire.RuntimeSourceStartup, wire.RuntimePermissionFallback}, {wire.RuntimeSourceUserSwitch, wire.RuntimePermissionMachine}} {
+				if _, err := a.sessions.SetRuntimeOptions(sid, wire.RuntimeOptions{Source: "user_switch", At: time.Now().UTC(), PermissionLive: "manual", PermissionTracked: &tracked}); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := a.sessions.DoneDurable(sid, "closed", true); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := a.sessions.Reopen(sid, true, ""); !ok {
+					t.Fatal("reopen failed")
+				}
+				resumed.RuntimeOptions = &wire.RuntimeOptions{Source: next.source, At: time.Now().UTC(), Permission: "auto", PermissionSource: wire.RuntimePermissionMachine}
+				if err := a.sessions.Start(resumed); err != nil {
+					t.Fatal(err)
+				}
+				after, _ := a.sessions.Get(sid)
+				if o := after.RuntimeOptions; o.PermissionLive != "" || o.PermissionTracked != nil || o.PermissionSource != next.want {
+					t.Fatalf("%s resume: %+v", next.source, o)
+				}
 			}
 		})
 	}

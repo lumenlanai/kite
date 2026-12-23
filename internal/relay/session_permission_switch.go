@@ -13,7 +13,19 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+// 占位分步，密钥卡与用户换档共用，只在内存里。后两步才算「正在换」。
+type permissionSwitchStep uint8
+
+const (
+	permissionStepQueued  permissionSwitchStep = iota + 1
+	permissionStepHolding                      // 消息先存着，还没停
+	permissionStepStopping
+	permissionStepResuming
+)
+
 type permissionSwitch struct {
+	step      permissionSwitchStep
+	requestID string // 用户换档的请求编号；密钥卡为空
 	machineID string
 	killID    string
 	original  wire.PermissionMode
@@ -34,7 +46,48 @@ func (a *App) withPermissionSwitchTimeout(ctx context.Context, budget time.Durat
 }
 
 func (a *App) isPermissionSwitching(sid string) bool {
-	return a.permissionSwitchOf(sid) != nil
+	s := a.permissionSwitchOf(sid)
+	return s != nil && (s.requestID == "" || s.step >= permissionStepStopping)
+}
+
+// holdPermissionSwitch 登记或改写用户换档的占位。换模型还排着、或占位属于别的请求时回 false。
+// 在 switches.mu 内确认换模型的槽，与 requestSessionSwitch 看占位用同一把锁。
+func (a *App) holdPermissionSwitch(sid string, request *permissionRequest, step permissionSwitchStep) (previous *permissionSwitch, ok bool) {
+	a.switches.mu.Lock()
+	defer a.switches.mu.Unlock()
+	if s, found := a.sessions.Get(sid); !found || s.SwitchSlot != nil && s.SwitchSlot.Pending != nil {
+		return nil, false
+	}
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	previous = a.permissionSwitching[sid]
+	if previous != nil && previous.requestID != request.RequestID {
+		return nil, false
+	}
+	if a.permissionSwitching == nil {
+		a.permissionSwitching = make(map[string]*permissionSwitch)
+	}
+	a.permissionSwitching[sid] = &permissionSwitch{step: step, requestID: request.RequestID,
+		mode: request.Mode, original: request.From, at: request.At.UnixMilli()}
+	return previous, true
+}
+
+func (a *App) restorePermissionHold(sid string, previous *permissionSwitch) {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	if previous == nil {
+		delete(a.permissionSwitching, sid)
+		return
+	}
+	a.permissionSwitching[sid] = previous
+}
+
+func (a *App) dropPermissionHold(sid, requestID string) {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	if s := a.permissionSwitching[sid]; s != nil && s.requestID == requestID {
+		delete(a.permissionSwitching, sid)
+	}
 }
 
 func (a *App) permissionSwitchOf(sid string) *permissionSwitch {
@@ -66,7 +119,7 @@ func (a *App) endPermissionSwitch(sid string, switching *permissionSwitch) {
 
 func (a *App) notePermissionSwitchKillFailure(machine, sid, request, code string) bool {
 	switching := a.permissionSwitchOf(sid)
-	if switching == nil || machine != switching.machineID || request != switching.killID {
+	if switching == nil || switching.requestID != "" || machine != switching.machineID || request != switching.killID {
 		return false
 	}
 	switching.killError(errors.New(orDefault(code, "permission_mode_unavailable")))
@@ -108,7 +161,7 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 		cancelDeadline()
 	}
 	switching := &permissionSwitch{
-		machineID: session.MachineID, killID: uuid.NewString(), mode: mode, at: time.Now().UnixMilli(),
+		step: permissionStepStopping, machineID: session.MachineID, killID: uuid.NewString(), mode: mode, at: time.Now().UnixMilli(),
 		original: wire.PermissionMode(session.PermissionMode), killError: cancelKill,
 	}
 	if !a.beginPermissionSwitch(sid, switching) {
@@ -229,7 +282,7 @@ func (a *App) permissionSwitchView(sid string) *wire.SessionPermissionSwitch {
 	a.permissionSwitchMu.Lock()
 	defer a.permissionSwitchMu.Unlock()
 	switching := a.permissionSwitching[sid]
-	if switching == nil || switching.settled {
+	if switching == nil || switching.requestID != "" || switching.settled {
 		return nil
 	}
 	view := switching.view(sid)

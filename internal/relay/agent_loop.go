@@ -70,6 +70,7 @@ func (a *App) decorateSessionView(s Session) Session {
 	s.StartRequestID = liveStartRequestID(s) // 过期的开对话请求编号不再带给网页
 	s = a.decorateSessionSwitch(s)
 	s.PermissionSwitch = a.permissionSwitchView(s.ID)
+	s.PermissionControl = a.permissionControlView(s)
 	s.Title = a.sessionDisplayTitle(s)
 	s.LastStatus = a.lastStatusOf(s.ID)
 	s.Watchlist = a.watchlistView(s.ID)
