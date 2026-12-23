@@ -15,6 +15,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/secrethpke"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
@@ -625,6 +626,16 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 			return preview, err
 		}
 		defer credential.Ops.Close()
+		// A connection that ended, or no longer covers this version, would only
+		// produce a card nobody can carry out. A shared credential has none.
+		if binding.ServiceID != "" {
+			switch connectionStatus(install, manifest, service, binding, mcpNow()) {
+			case "expired":
+				return preview, mcpFailure("mcp_binding_expired", "")
+			case "not_connected":
+				return preview, mcpFailure("mcp_binding_required", "")
+			}
+		}
 		active = &opsCredentialExecution{credential: credential, binding: binding}
 	}
 	if called, err := addonToolDefinition(install, manifest, tool.Name); err == nil {
@@ -648,6 +659,7 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 	backing := mcpCatalogTool{Name: definition.PreviewTool, Risk: "read", ReadOnly: true}
 	body, err := a.executeAddonTool(ctx, call, service, backing, args, false, active.credential, active.binding, old.addonFrozenPreview())
 	if err != nil {
+		_, err = a.explainMissingPermission(ctx, service, active.binding, a.agentLocaleOf(call.SessionID) == agenttext.EN, nil, err)
 		return preview, err
 	}
 	var result struct {
