@@ -479,7 +479,8 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   const { useWebCapsStore } = await import('../../stores/webCaps')
   const field = { key: 'token', label: lt('访问令牌', 'Access token'), secret: true }
   const m = { id: 'token', kind: 'secret', label: lt('填访问令牌'), recipients: [{ kind: 'kite_signs', hosts: ['api.example.test'] }], checked: true, vaultType: 'sailboard/token', fields: [field] }
-  store = [base({ installId: 'ad_key', serviceId: 'svc_key', name: 'key', displayName: lt('看板助手'), credentialState: 'expired', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [m] }, connection: { status: 'expired', methodId: 'token', account: 'lin' } })]
+  store = [base({ installId: 'ad_key', serviceId: 'svc_key', name: 'key', displayName: lt('看板助手'), credentialState: 'expired', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [m] }, connection: { status: 'expired', methodId: 'token', account: 'lin' } }),
+    base({ installId: 'svc_new', kind: 'custom_tools', name: 'new', displayName: lt('新服务'), source: 'custom', serviceId: 'svc_new', code: 'catalog_unread', credentialState: 'needs_binding', custom: { endpointHost: 'api.example.test', authKind: 'oauth', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] } })]
   const item = (id: string, usedBy: Json[]) => ({ id, name: `令牌 ${id}`, kind: 'plugin_secret', site: lt('云帆'), type: lt('访问令牌'), fields: [field], status: 'ok', usedBy, actions: ['replace', 'delete'], generation: 1 })
   let used = 'ad_key'
   let allow = false
@@ -523,4 +524,11 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   expect(w.findComponent(KeyEditDialog).exists()).toBe(false)
   expect(w.findComponent(KeytailFrame).props('path')).toMatch(/^\/embed\/mcp\/bind\?[^#]*#cap=[^&]+&cred=c_9$/)
   expect(toasts()).toContain('密钥已更换，再点一次「允许」，插件就能用新的')
+
+  // 自建服务还没登录时读不到能力：要做的是登录，不是重新读取。
+  await router.push('/?settings=plugins&plugin=svc_new')
+  await vi.waitFor(() => expect($(tid('plugin-detail'))!.getAttribute('data-kind')).toBe('custom_tools'))
+  expect($(tid('plugin-primary'))!.textContent).toBe('登录')
+  await click(tid('plugin-primary'))
+  expect($(tid('plugin-signin'))!.getAttribute('data-auth')).toBe('oauth')
 })

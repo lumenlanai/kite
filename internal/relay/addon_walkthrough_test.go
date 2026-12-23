@@ -157,7 +157,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			}
 		})
 		guided := strings.Replace(signInPlugin, `"type":"oauth",`, `"type":"oauth","guide":{"ways":[{"title":{"zh":"手动","en":"By hand"},"steps":[{"text":{"zh":"在账号页登记应用","en":"Register the app"}}]}]},`, 1)
-		origin := serveAddonFixture(t, capp, "1.0.0", guided, nil, addonFixtureOptions{name: "signin", prefix: "signin", protocol: "1.2",
+		origin := serveAddonFixture(t, capp, "1.0.0", guided, nil, addonFixtureOptions{name: "signin", prefix: "signin", protocol: "1.2", zhName: "拼图",
 			tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`, servers: `{"mosaic":{"type":"streamable-http","url":"https://signin.example/mcp"}}`})
 		for _, sid := range []string{"s-connect-deny", "s-connect-done"} {
 			mcpCheck.NoError(t, capp.sessions.Start(wire.SessionStarted{SessionID: sid, MachineID: "m-mcp-fixture", Agent: "codex", StartedBy: "user-alice", TUI: true}))
@@ -219,7 +219,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		}
 		said := func(sid, key, prefix, account string) string {
 			loc := capp.agentLocaleOf(sid)
-			return agenttext.T(loc, "connect.outcome."+key, agenttext.P{"prefix": agenttext.T(loc, "answer.prefix."+prefix, nil), "site": "Sign-in", "account": account, "name": "Mosaic"})
+			return agenttext.T(loc, "connect.outcome."+key, agenttext.P{"prefix": agenttext.T(loc, "answer.prefix."+prefix, nil), "site": "Sign-in", "account": account, "name": "拼图"})
 		}
 		answer := func(sid, card string) string {
 			var out struct{ Card struct{ Answer string } }

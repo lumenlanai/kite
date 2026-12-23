@@ -119,7 +119,7 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	var bobPlugin wire.PluginView
 	for _, name := range []string{"vaultone", "vaulttwo"} {
 		origin := serveAddonFixture(t, app, "1.0.0", vaultPluginExtra(name+".example"), nil, addonFixtureOptions{
-			name: name, prefix: name, protocol: "1.2",
+			name: name, prefix: name, protocol: "1.2", zhName: "拼图",
 			tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","confirmWrite":true,"label":{"en":"Write"}}}`,
 			servers: `{"mosaic":{"type":"streamable-http","url":"https://` + name + `.example/mcp"}}`,
 		})
@@ -214,6 +214,7 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 		awaitAddonActive(t, app, plugin.InstallID)
 	}
 	mcpCheck.Len(t, item(shared.ID).UsedBy, 2)
+	mcpCheck.Equal(t, "拼图", item(shared.ID).UsedBy[0].Name)
 	mcpCheck.Equal(t, "vaultone.example "+vaultMarkOne, sent(plugins[0]))
 	mcpCheck.Equal(t, "vaulttwo.example "+vaultMarkOne, sent(plugins[1]))
 

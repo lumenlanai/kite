@@ -31,6 +31,7 @@ import (
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/addonhost"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/wire"
@@ -447,6 +448,9 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 	if manifest.Icon != nil {
 		view.IconSHA256 = manifest.Icon.SHA256
 	}
+	if install.RunMachineID.String != "" {
+		view.RunOn.MachineName = a.machineDisplayName(install.RunMachineID.String)
+	}
 	if manifest.App != nil {
 		app := &wire.PluginApp{
 			Entry: manifest.App.Entry, NavDefault: manifest.App.Nav.Default,
@@ -756,6 +760,14 @@ func addOnLabel(label addon.LocalText) string {
 		return label.EN
 	}
 	return label.ZH
+}
+
+// addOnLabelFor is the label in the reader's language, or the one there is.
+func addOnLabelFor(label addon.LocalText, locale agenttext.Locale) string {
+	if locale == agenttext.ZH && label.ZH != "" {
+		return label.ZH
+	}
+	return addOnLabel(label)
 }
 
 func (a *App) addonInvocationState(ctx context.Context, install addonInstall) error {

@@ -92,6 +92,8 @@ func (a *App) openPluginConnectCard(ctx context.Context, who mcpCaller, install 
 	if err != nil {
 		return "", err
 	}
+	view.ServiceName = addOnLabelFor(manifest.DisplayName, a.accountAgentLocaleCtx(ctx, who.member))
+	view.ToolLabel = view.ServiceName
 	if site, ok := manifest.ConnectSite(); ok {
 		name := wire.LocalText(site.Name)
 		view.ConnectSite = &name

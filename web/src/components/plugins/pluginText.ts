@@ -19,7 +19,7 @@ export const countText = (key: keyof typeof ONE, n: number) => t(n === 1 ? ONE[k
 /** 显示名：wire 的 displayName（LocalText），缺了就用目录名。 */
 export const pname = (p: Pick<PluginView, 'displayName' | 'name'>) => lt(p.displayName) || p.name
 /** 自建服务还没读到它的能力（wire：kind=custom_tools 且 code=catalog_unread）。 */
-export const unreadable = (p: PluginView) => p.kind === 'custom_tools' && p.code === 'catalog_unread'
+export const unreadable = (p: PluginView) => p.kind === 'custom_tools' && p.code === 'catalog_unread' && !['needs_binding', 'expired', 'revoked'].includes(p.credentialState)
 /** 运行它的电脑不在线或接入程序太旧：可以换一台电脑。 */
 export const machineGone = (p: PluginView) => p.runOn.kind === 'machine' && (p.code === 'machine_offline' || p.code === 'machine_outdated')
 
