@@ -400,10 +400,12 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.NoError(t, keyApp.addons.db.QueryRowContext(t.Context(), "SELECT id FROM vault_items WHERE scope_id='user-alice' AND name='accepted'").Scan(&item))
 		for _, named := range []bool{true, false} {
 			options.name, options.prefix = "keynamed", "keynamed"
+			version := "1.0.0" // the fixture signs each version with its own key
 			if !named {
 				options.name, options.prefix, options.tools = "keylater", "keylater", `{"look":{"risk":"read","label":{"en":"Look"}}}`
+				version = "1.0.1"
 			}
-			serveSignedAddonFixture(t, keyApp, "official", "1.0.0", keyed, options)
+			serveSignedAddonFixture(t, keyApp, "official", version, keyed, options)
 			preview, err := keyApp.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: options.name})
 			mcpCheck.NoError(t, err)
 			input := addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, IdempotencyKey: options.name,

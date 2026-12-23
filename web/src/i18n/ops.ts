@@ -436,7 +436,7 @@ export const opsEn: Record<keyof typeof opsZh, string> = {
   'ops.err.upstreamRejected': 'The provider declined the operation',
   'ops.err.upstreamRejectedWhy': 'The provider declined the operation: {why}',
   'ops.err.outcomeUnknown': 'Check the operation history to verify the result.',
-  'ops.err.mayHaveRun': 'The action may have run. Check before trying again.',
+  'ops.err.mayHaveRun': 'The operation may have run. Check before trying again.',
   'ops.err.timeout': 'The provider didn’t respond in time. Try again later.',
   'ops.err.unreachable': 'Can’t reach the provider right now. Try again later.',
   'ops.err.pluginUnavailable': 'The plugin isn’t available right now. Try again later.',
