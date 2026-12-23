@@ -14,6 +14,13 @@
       "netTestLines": 193,
       "maxNetTestLines": 240,
       "reason": "行首图标的优先级、忙时不显示、取消后变回与结果到时只弹一次，从网页连接收到的等待清单走起，此前没有用例走到，新增一个函数；页头、对话结尾行、行尾不写字与月亮星星在已有用例里改断言；几何门加一段，量五种状态切换前后的行高、名字与角标位置。"
+    },
+    "STOREDPUSH": {
+      "newFunctions": 0,
+      "maxNewFunctions": 0,
+      "netTestLines": 65,
+      "maxNetTestLines": 65,
+      "reason": "电脑端主动推来的整窗不冲掉历史：网页与旧读法转发各在已有用例里补断言，没有新增函数。"
     }
   }
 }
