@@ -140,7 +140,7 @@ func newMetrics() *metrics {
 			Help: "可靠 daemon 终态收件结果（accepted/duplicate/conflict）。",
 		}, []string{"result"}),
 		debugCompatCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "kite_relay_debug_compat_calls_total", Help: "Legacy debug GET and history merge calls; remove in v0.52.0 when the compatibility requirements in transitions T-01 are met.",
+			Name: "kite_relay_debug_compat_calls_total", Help: "Legacy debug GET and history merge calls; remove in v0.53.0 when the compatibility requirements in transitions T-01 are met.",
 		}, []string{"path", "client"}),
 		terminalInboxApplyFails: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "kite_relay_terminal_inbox_apply_failures_total",

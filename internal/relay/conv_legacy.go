@@ -3,6 +3,7 @@ package relay
 // 旧读法（caps 未声明 conv.stored.v1）的整窗。电脑端从入库位置续读后内存里只剩续读之后的条目，
 // 所以整窗由 relay 拼：库里的历史 + 电脑端尚未入库的尾页，纪元与版本用电脑端的。
 // 这些代码只为已装机的旧版 iOS / Android 应用而留，与 wsConn.legacyConv 一起删。
+// compat: T-29 (scripts/guards/transitions.md)
 
 import (
 	"cmp"
