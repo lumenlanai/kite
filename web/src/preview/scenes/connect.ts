@@ -14,6 +14,7 @@ import { useWebCapsStore } from '../../stores/webCaps'
 import type { DecisionView, LocalText } from '../../wire/events'
 import type { PluginConnectApp, PluginConnectMethod, PluginConnection, PluginInstallPreview, PluginView } from '../../wire/plugins'
 import type { Scene } from '../main'
+import { syncHtmlLang } from '../../i18n'
 
 const L = (zh: string, en = zh): LocalText => ({ zh, en })
 const inDays = (n: number) => new Date(Date.now() + n * 86400_000).toISOString()
@@ -64,6 +65,7 @@ const OUTCOMES = ['done', 'canceled', 'failed', 'timeout', 'scope_short'] as con
 const Frame = defineComponent({
   props: { at: { type: String, default: '/' }, decision: { type: Object as PropType<DecisionView>, default: undefined } },
   setup(props) {
+    syncHtmlLang()
     // 预览页没有路由：给设置页一份只在内存里的，深链照常读。
     const history = createMemoryHistory()
     history.replace(props.at)

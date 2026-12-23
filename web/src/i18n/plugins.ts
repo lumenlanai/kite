@@ -678,5 +678,5 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.conn.choose': 'Choose',
   'plugins.need.hostUpdate': 'Update Kite on this computer to use “{name}”.',
   'plugins.act.updateHost': 'Go to update',
-  'plugins.confirm.reconnect': 'You’ll need to reconnect your account after the upgrade',
+  'plugins.confirm.reconnect': 'You’ll need to reconnect your account after the update',
 }
