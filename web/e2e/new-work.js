@@ -86,6 +86,8 @@ export async function newWorkFixture(loadPlugins = async () => []) {
     'a3': {state: 'A3'},
     'a3-sync': {state: 'A3', code: 'version_conflict', actions: {canManage: true}},
   }
+  // 要在灌机群之前置上：之后任何一次现场重查都得先等着。
+  if (q.get('dsrWait')) (await import('/src/api/mockReadiness.ts')).mockReadinessCheck.held = true
   const dsCell = KEY_CELLS[q.get('deepseek') ?? (q.get('dsr') ? 'a1' : '')]
   if (dsCell) {
     base.supportedAgents = [...base.supportedAgents, sup('deepseek', 'deepseek-harness', true, {display: 'DeepSeek Harness', models: ['deepseek-v4', 'deepseek-v4-flash'], oneShot: !!q.get('oneShot'), keySupport: keySupportOf({machineId: 'PC-A', ...dsCell})})]

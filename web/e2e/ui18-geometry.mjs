@@ -1,7 +1,7 @@
 // 时区提示、关于页与成员页头的几何门（真浏览器，dev mock 页）：
 //   · 时区不一致的气泡出现与收起前后，自动弹框里各段、各行的位置与高度不变；「更改时区」选新时区前后弹框不变高；
 //   · 成员页头放上额度与上下文前后，页头高度与名字左边界不变，两者不压到名字；
-//   · 390 宽没有横向溢出。设备时区固定为洛杉矶，账号时区由 mockTz 给出。
+//   · 390 宽没有横向溢出。设备时区固定为洛杉矶；时区几页开 preview.html 的 timezone 场景（账号时区是 UTC）。
 // 环境变量：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -43,6 +43,11 @@ async function run(name, { width, lang = 'zh-CN', theme = 'light' }, url, body) 
   }
 }
 const shot = (page, label) => page.screenshot({ path: path.join(out, `${label}.png`) })
+const scene = (name, { lang = 'zh-CN', theme = 'light' }) => `/preview.html?scene=timezone&case=${name}&lang=${lang.slice(0, 2)}&theme=${theme}`
+async function ready(page, target) {
+  await target.waitFor()
+  await page.evaluate(() => document.fonts.ready)
+}
 async function pickMode(page, target) {
   const easy = page.getByTestId('uimode-pick-easy')
   await target.or(easy).first().waitFor()
@@ -53,10 +58,8 @@ async function pickMode(page, target) {
 
 const VIEWS = [{ width: 1440 }, { width: 390 }, { width: 1440, lang: 'en-US', theme: 'dark' }, { width: 390, lang: 'en-US', theme: 'dark' }]
 for (const view of VIEWS) {
-  await run('timezone-form', view, '/automations?mock=1&mockTz=UTC', async (page, label) => {
-    const add = page.getByTestId('bots-new')
-    await pickMode(page, add)
-    await add.click()
+  await run('timezone-form', view, scene('form', view), async (page, label) => {
+    await ready(page, page.getByTestId('bot-form-tz-change'))
     const tip = page.getByTestId('timezone-mismatch')
     await tip.waitFor()
     await page.waitForTimeout(300)
@@ -85,9 +88,9 @@ for (const view of VIEWS) {
     check(await page.getByTestId('bot-form-tz-change').isVisible(), `${label}: Esc 把自动弹框也关了`)
   })
 
-  await run('settings-timezone', view, '/automations?mock=1&mockTz=UTC&settings=appearance', async (page, label) => {
+  await run('settings-timezone', view, scene('settings', view), async (page, label) => {
     const change = page.getByTestId('settings-timezone-change')
-    await pickMode(page, change)
+    await ready(page, change)
     await change.scrollIntoViewIfNeeded()
     await page.waitForTimeout(400)
     check(!(await overflow(page, '[data-testid="settings-timezone"]')), `${label}: 时区一组横向溢出`)
@@ -130,10 +133,8 @@ for (const view of VIEWS) {
   })
 }
 // 说明区放得下最多的内容：两位数让英文标题在 390 宽折成两行，下面 3 个自动（含一个已过期）都要完整可见。
-await run('timezone-effect-full', { width: 390, lang: 'en-US' }, '/automations?mock=1&mockTz=UTC&mockTzMany=1', async (page, label) => {
-  const add = page.getByTestId('bots-new')
-  await pickMode(page, add)
-  await add.click()
+await run('timezone-effect-full', { width: 390, lang: 'en-US' }, scene('form-many', { lang: 'en-US' }), async (page, label) => {
+  await ready(page, page.getByTestId('bot-form-tz-change'))
   await page.getByTestId('timezone-mismatch-change').click()
   const effect = page.getByTestId('timezone-effect')
   await effect.locator('li').nth(2).waitFor()

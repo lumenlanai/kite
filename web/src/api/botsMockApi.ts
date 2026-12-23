@@ -58,13 +58,17 @@ const find = (id: string) => {
 const runsOf = (b: MockBot) => mockRuns(b).map((r, i) => wireRun(r, b, i))
 const view = (b: MockBot) => ({ ...wireBot(b), lastRun: runsOf(b)[0] ? { runId: runsOf(b)[0].runId, state: runsOf(b)[0].state, at: runsOf(b)[0].createdAt } : undefined })
 
-// 账号时区：默认和这台设备一样；?mockTz=UTC 给一个不一样的，看提示与更改；?mockTzMany=1 影响 12 个、其中 1 个已过期。
+// 账号时区：默认和这台设备一样；预览场景另给一个不一样的看提示与更改，many = 影响 12 个、其中 1 个已过期。
 let accountZone = ''
-const zone = () => (accountZone ||= new URLSearchParams(location.search).get('mockTz') || clientTimeZone())
+let many = false
+export function configureMockTimezone(preview: { zone: string; many?: boolean }): void {
+  accountZone = preview.zone
+  many = !!preview.many
+}
+const zone = () => (accountZone ||= clientTimeZone())
 const zoneAffected = () => seed().filter((x) => x.state === 'enabled' && x.triggers.some((tr) => tr.kind !== 'event'))
 function timezone(method: string, q: URLSearchParams, body: unknown) {
   const hit = zoneAffected()
-  const many = new URLSearchParams(location.search).get('mockTzMany') === '1'
   const rescheduled = many ? 11 : hit.length
   const expired = many ? 1 : 0
   if (method === 'POST') {
