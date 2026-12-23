@@ -1395,7 +1395,7 @@ export interface DecisionView {
    * agent_key.fill / agent_key.stop = 智能体请你填写 / 更换、或停止使用 DeepSeek 密钥（数据在 agentKey）；
    * ops_call = 运维服务上等你本人（团队：管理员）确认的一件事、或请你去连接一家服务、或开机后没接入的服务器（卡号 `mx_` 开头，数据在 opsCall）。后端以后加的新种类也会走这个字段，所以界面遇到认不得的种类要有兜底（见 decisionKindOf）。
    */
-  kind?: 'ask' | 'view' | 'criteria_change' | 'release' | 'secret' | 'action_ask' | 'workflow' | 'access' | 'storage_cleanup' | 'agent_key.fill' | 'agent_key.stop' | 'machine_removal' | 'machine_merge' | 'acceptance_plan' | 'server_access' | 'ops_switch' | 'custom_agent' | 'create_confirm' | 'media_quote' | 'dossier_expand' | 'machine_quota' | 'secret_mode' | (string & {})
+  kind?: 'ask' | 'view' | 'criteria_change' | 'release' | 'secret' | 'action_ask' | 'workflow' | 'access' | 'storage_cleanup' | 'agent_key.fill' | 'agent_key.stop' | 'machine_removal' | 'machine_merge' | 'acceptance_plan' | 'server_access' | 'ops_switch' | 'custom_agent' | 'create_confirm' | 'media_quote' | 'dossier_expand' | 'machine_quota' | 'secret_mode' | 'permission_switch' | (string & {})
   /** 只在 kind=view 时有：要看的那一页。 */
   view?: DecisionViewPage
   /** 只在 kind=view 时有：提醒首次真正出现在用户屏幕上的时刻（展示遥测，不是看过的证据）。 */

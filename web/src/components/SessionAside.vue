@@ -13,7 +13,8 @@ import { useAsideState, reloadAsideState } from '../composables/useAsideState'
 import { kite } from '../api/ws'
 import { deliverTextThenEnter } from '../util/termDraft'
 import { canUpgrade, lightActionId } from '../util/sessionCodename'
-import { sessionPermissionLabel } from '../util/agentPermissions'
+import { sessionPermission } from '../util/chatPermission'
+import { chatPermissionMessages } from '../i18n/chatPermission'
 import { midEllipsis, sessionLabel, sessionIdentityLabel, compactTokens, formatCost, contextPercent } from '../util/format'
 import type { GitExecOp } from '../wire/events'
 import type { Session } from '../wire/view'
@@ -46,12 +47,10 @@ const actions = useSessionActions()
 
 const current = computed(() => props.session)
 const sid = computed(() => props.session?.id ?? null)
-// 这次对话实际用的审批方式（起会话时定下的档）；旧对话 / 旧版本不报就不显示这一行。
+// 审批方式：与输入框旁的盾牌同一个取法；跟不上实际变化时写「开始时：」。旧对话 / 旧版本不报就不显示这一行。
 const approvalText = computed(() => {
-  const s = props.session
-  if (!s) return ''
-  const caps = fleet.machines.find((m) => m.id === s.machineId)?.agents?.find((a) => a.name === s.agent)?.caps
-  return sessionPermissionLabel(s.runtimeOptions?.permission, caps)
+  const now = props.session && sessionPermission(props.session, fleet.machines.find((m) => m.id === props.session!.machineId))
+  return now ? (now.atStart ? chatPermissionMessages[locale.value].atStart : '') + now.label : ''
 })
 const filesMachineId = computed(() => props.session?.machineId ?? props.machineId ?? '')
 const { running, isTUI } = useSessionLifecycle(current)

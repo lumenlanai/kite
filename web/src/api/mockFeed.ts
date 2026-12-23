@@ -493,6 +493,9 @@ const GB = 1024 ** 3
     x.switchModel = { available: true, ...(m && !m.online ? { blocked: 'machine_offline' as const } : {}) }
     if (x.model) x.runtimeOptions = { model: x.model, ...(x.effort ? { effort: x.effort } : {}), source: 'startup', at: x.startedAt }
   }
+  // ?permDemo=<场景>（仅 dev）：对话中换权限的各种状态。
+  const permDemo = new URLSearchParams(location.search).get('permDemo')
+  if (permDemo) void import('./mockPermission').then((m) => m.seedPermission(permDemo))
   // 接入程序随心跳报的「拦住自更新的事项」：示例里每台电脑上在跑的会话都算（和真实一样，数字与弹框列表读同一份）。
   for (const m of fleet.machines) {
     if (!m.online || m.id.startsWith('FZ-')) continue
