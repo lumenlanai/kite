@@ -1249,7 +1249,7 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 		}
 	}
 	if got := daemonReads.Load(); got != 3 { // 旧应用的首屏与两次推送各一次，网页一次都没有
-		t.Errorf("daemon reads = %d, want 2", got)
+		t.Errorf("daemon reads = %d, want 3", got)
 	}
 
 	// 输出还在走时往上翻：拿到库里更早的内容，不重取，也不惊动电脑端。
