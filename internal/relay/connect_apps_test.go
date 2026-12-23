@@ -35,6 +35,16 @@ func installUnconnected(t *testing.T, router *gin.Engine, input addonInstallInpu
 	return *result.Plugin
 }
 
+// forgetSignIns removes what signing in stored, which later cases count.
+func forgetSignIns(t *testing.T, app *App) {
+	t.Cleanup(func() {
+		_, err := app.addons.db.Exec("DELETE FROM vault_items WHERE scope_id='user-alice'")
+		mcpCheck.NoError(t, err)
+		_, err = app.addons.db.Exec("DELETE FROM oauth_client_apps WHERE client_id IN ('app-client','app-next')")
+		mcpCheck.NoError(t, err)
+	})
+}
+
 func installThirdPartySignIn(t *testing.T, app *App, router *gin.Engine, name, manifest string) wire.PluginView {
 	t.Helper()
 	origin := serveAddonFixture(t, app, "1.0.0", manifest, nil, signInFixture(name))
@@ -51,10 +61,7 @@ func (v keyLookupVault) BoundMCPCredential(_ context.Context, member, _ string) 
 // J8: registering the app a plugin signs in with, and finding the key it uses.
 func TestConnectAppRegistration(t *testing.T) {
 	app, router, _ := setupMCP(t)
-	t.Cleanup(func() {
-		_, err := app.addons.db.Exec("DELETE FROM oauth_client_apps WHERE client_id IN ('app-client','app-next')")
-		mcpCheck.NoError(t, err)
-	})
+	forgetSignIns(t, app)
 	serveSignedAddonFixture(t, app, "official", "1.0.0", signInPostPlugin, signInFixture("appofficial"))
 	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "appofficial"})
 	var preview wire.PluginInstallPreview
@@ -89,9 +96,9 @@ func TestConnectAppRegistration(t *testing.T) {
 	required(1)
 
 	s.connect(0)
-	pending := s.start(0)
 	mcpCheck.Contains(t, put(0, "app-next", false, http.StatusConflict), `"affected":1`)
 	mcpCheck.Equal(t, "connected", s.connection(0).Status)
+	pending := s.start(0)
 	put(0, "app-next", true, http.StatusOK)
 	mcpCheck.Equal(t, "expired", s.connection(0).Status)
 	exchanges, _, _ := s.counts()

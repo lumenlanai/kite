@@ -15,10 +15,7 @@ import (
 // and every place agrees on it.
 func TestConnectionExpiryAttention(t *testing.T) {
 	app, router, daemon := setupMCP(t)
-	t.Cleanup(func() {
-		_, err := app.addons.db.Exec("DELETE FROM oauth_client_apps WHERE client_id='app-client'")
-		mcpCheck.NoError(t, err)
-	})
+	forgetSignIns(t, app)
 	provider := &signInProvider{account: "ann", scope: "read write"}
 	s := &signInCase{t: t, app: app, router: router, provider: provider}
 	for _, name := range []string{"expiring", "renewing"} {
@@ -27,10 +24,12 @@ func TestConnectionExpiryAttention(t *testing.T) {
 			gin.H{"methodId": "signin", "clientId": "app-client"}, http.StatusOK)
 	}
 	app.mcp.upstream.outbound.client.Transport = provider
+	daemon.mcpServicesCap = true
 	connect := func(plugin, ttl, grantTTL int, noRefresh bool) {
 		provider.with(func() { provider.ttl, provider.grantTTL, provider.noRefresh = ttl, grantTTL, noRefresh })
 		s.connect(plugin)
 		awaitAddonActive(t, app, s.plugins[plugin].InstallID)
+		collectDaemonFrames(daemon) // its queue is short
 	}
 	const day = 24 * 60 * 60
 	start := mcpNow()
