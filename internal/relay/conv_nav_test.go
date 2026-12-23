@@ -1056,3 +1056,174 @@ func TestWebConnectReadsBeforeGreeting(t *testing.T) {
 		t.Fatalf("web audit order: %s then %s", first, second)
 	}
 }
+
+// 旧版手机应用（caps 一个都不带）打开在跑的对话：首屏、电脑端主动推送、实时增量、断线重连都不丢历史、
+// 不重取；同看的新网页与未刷新的旧网页仍走库里首屏。page 里的归并规则照旧版照野的 iOS / Android。
+func TestConvLegacyAppKeepsHistory(t *testing.T) {
+	a, dc := waitProjectionRig(t)
+	a.convStore = newMemConvStore()
+	seedConvStoreItems(t, a, "s-waits", 3)
+	a.cfg.DevAllowNoWebAuth = true
+	useTestWebAuthn(a, disabledWebAuthn{})
+	router := gin.New()
+	router.GET("/v1/web/connect", a.handleWebConnect)
+	server := httptest.NewServer(router)
+	defer server.Close()
+
+	whole := []string{"item-000001", "item-000002", "item-000003", "reply", "card"}
+	window := func(requestID string, tail bool) wire.ConvSnapshot {
+		snap := wire.ConvSnapshot{SessionID: "s-waits", RequestID: requestID, Epoch: "live", Rev: 20, Tail: tail, Support: wire.ConvSupport{Supported: true}}
+		for i, id := range whole {
+			if !tail || i >= 3 {
+				snap.Items = append(snap.Items, wire.ConvItem{ID: id, Seq: int64(i + 1), Kind: wire.ConvKindText})
+			}
+		}
+		return snap
+	}
+	fromDaemon := func(kind wire.Type, payload any) {
+		if f, err := wire.NewFrame(kind, payload); err == nil {
+			a.handleDaemonFrame("m-waits", f, a.hub.DaemonGen("m-waits"))
+		}
+	}
+	var daemonReads atomic.Int32
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case msg := <-dc.send:
+				var req wire.ConvSnapshotRequest
+				if msg.json.Type == wire.TypeConvSnapshotRequest && msg.json.Decode(&req) == nil {
+					daemonReads.Add(1)
+					fromDaemon(wire.TypeConvSnapshot, window(req.RequestID, req.Tail))
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	type page struct {
+		ws      *websocket.Conn
+		frames  *daemonFrameLog
+		epoch   string
+		rev     int64
+		items   map[string]bool
+		pending string
+		reloads int
+	}
+	open := func(p *page, query, requestID string) {
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/web/connect"+query, http.Header{"X-Kite-User": []string{"userA"}})
+		mcpCheck.NoError(t, err)
+		t.Cleanup(func() { _ = ws.Close() })
+		p.ws, p.frames, p.pending = ws, startDaemonFrameLog(ws), requestID
+		mcpCheck.NoError(t, ws.WriteJSON(mustFrame(t, wire.TypeConvWatch, wire.ConvWatch{SessionIDs: []string{"s-waits"}})))
+		mcpCheck.NoError(t, ws.WriteJSON(mustFrame(t, wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: requestID, Limit: 200})))
+	}
+	// next 取下一帧对话内容并按旧版应用的规则归并。
+	next := func(p *page) (snap wire.ConvSnapshot, delta wire.ConvDelta) {
+		f := p.frames.wait(t, func(f wire.Frame) bool {
+			return f.Type == wire.TypeConvSnapshot || f.Type == wire.TypeConvEvent || f.Type == wire.TypeConvSnapshotDenied
+		}, 3*time.Second)
+		switch f.Type {
+		case wire.TypeConvSnapshot:
+			mcpCheck.NoError(t, f.Decode(&snap))
+			asked := p.pending != "" && snap.RequestID == p.pending
+			pushed := p.pending == "" && snap.RequestID == "" && (p.epoch == "" || snap.Epoch != p.epoch || snap.Rev > p.rev)
+			if asked {
+				p.pending = ""
+			}
+			if (asked || pushed) && (snap.Epoch != p.epoch || snap.Rev >= p.rev) {
+				p.epoch, p.rev, p.items = snap.Epoch, snap.Rev, map[string]bool{}
+				for _, item := range snap.Items {
+					p.items[item.ID] = true
+				}
+			}
+		case wire.TypeConvEvent:
+			mcpCheck.NoError(t, f.Decode(&delta))
+			switch {
+			case p.epoch == "" || delta.Epoch != p.epoch || delta.Rev > p.rev+1:
+				p.reloads++
+			case delta.Rev == p.rev+1:
+				p.items[delta.Item.ID], p.rev = true, delta.Rev
+			}
+		default:
+			t.Fatalf("snapshot denied: %s", f.Payload)
+		}
+		return snap, delta
+	}
+	complete := func(p *page, when string) {
+		for _, id := range whole {
+			if !p.items[id] {
+				t.Errorf("%s: %q is gone, page holds %v", when, id, p.items)
+				return
+			}
+		}
+	}
+	live := func(rev int64) {
+		fromDaemon(wire.TypeConvEvent, wire.ConvDelta{SessionID: "s-waits", Epoch: "live", Rev: rev, Op: "upsert", Item: &wire.ConvItem{ID: "reply", Seq: 4, Kind: wire.ConvKindText}})
+	}
+
+	var app, web, staleWeb page
+	open(&app, "", "first")
+	next(&app)
+	complete(&app, "first open")
+	open(&web, "?caps=conv.stored.v1", "web")
+	open(&staleWeb, "?caps=decision-kinds,groups.v1,bots.v1", "stale")
+	for _, p := range []*page{&web, &staleWeb} {
+		if snap, _ := next(p); !snap.Stored || len(snap.Items) != 3 {
+			t.Fatalf("web first page: stored=%t items=%d", snap.Stored, len(snap.Items))
+		}
+	}
+
+	// 电脑端在有人开始看时推的是尾页。
+	fromDaemon(wire.TypeConvSnapshot, window("", true))
+	next(&app)
+	complete(&app, "pushed snapshot")
+	for _, p := range []*page{&web, &staleWeb} {
+		if snap, _ := next(p); !snap.Tail || len(snap.Items) != 2 {
+			t.Fatalf("web push: tail=%t items=%d", snap.Tail, len(snap.Items))
+		}
+	}
+
+	live(21)
+	stored, err := wire.NewFrame(wire.TypeConvEvent, wire.ConvDelta{SessionID: "s-waits", Op: wire.ConvOpStored})
+	mcpCheck.NoError(t, err)
+	a.broadcastConversation("s-waits", stored) // 入库通知由 relay 自己发
+	live(22)
+	for delta := (wire.ConvDelta{}); delta.Rev != 22; {
+		_, delta = next(&app)
+	}
+	if app.reloads != 0 {
+		t.Errorf("live updates made the app reload %d times", app.reloads)
+	}
+	for _, p := range []*page{&web, &staleWeb} {
+		for _, want := range []string{"upsert", wire.ConvOpStored, "upsert"} {
+			if _, delta := next(p); delta.Op != want {
+				t.Fatalf("web delta %q, want %q", delta.Op, want)
+			}
+		}
+	}
+	if got := daemonReads.Load(); got != 2 { // 旧应用的首屏与推送各一次，网页一次都没有
+		t.Errorf("daemon reads = %d, want 2", got)
+	}
+
+	_ = app.ws.Close()
+	app.reloads = 0
+	open(&app, "", "again")
+	next(&app)
+	complete(&app, "reconnect")
+	live(app.rev + 1)
+	next(&app)
+	if app.reloads != 0 {
+		t.Errorf("after reconnect the app reloaded %d times", app.reloads)
+	}
+
+	// 电脑离线拿不到整窗：仍用库里的历史回话。
+	a.hub.removeDaemon("m-waits", dc)
+	var offline page
+	open(&offline, "", "offline")
+	if snap, _ := next(&offline); !snap.Stored || snap.RequestID != "offline" || len(snap.Items) != 3 {
+		t.Fatalf("offline reply: stored=%t id=%q items=%d", snap.Stored, snap.RequestID, len(snap.Items))
+	}
+}
