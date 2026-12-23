@@ -521,7 +521,7 @@ func TestResumeResolvesPermissionLikeStart(t *testing.T) {
 			if err := admitResumeForDaemon(t, l, "N", true).Decode(&started); err != nil {
 				t.Fatal(err)
 			}
-			if o := started.RuntimeOptions; o == nil || o.Permission != "auto" || o.PermissionSource != wire.RuntimePermissionFactory || started.PermissionMode != "auto" {
+			if o := started.RuntimeOptions; o == nil || o.Permission != "auto" || o.PermissionSource != wire.RuntimePermissionFactory || o.Source != wire.RuntimeSourceUserSwitch || started.PermissionMode != "auto" {
 				t.Fatalf("续接后的权限 = %+v（%q）", o, started.PermissionMode)
 			}
 			select {

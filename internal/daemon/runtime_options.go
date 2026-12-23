@@ -120,7 +120,8 @@ func (p *ProcSupervisor) prepareRuntimeOptions(sessionID string, meta sessionMet
 	// 续接默认沿用服务端记着的档；按新建规则解析过的续接要带上这次的结果。
 	if meta.permissionSource != "" && (meta.permissionResolve || !state.initialChecked && (meta.resumed == nil || !*meta.resumed)) {
 		if state.options.At.IsZero() {
-			state.options = wire.RuntimeOptions{Source: wire.RuntimeSourceUnknown, ModelUnknown: wire.RuntimeUnknownEvidencePending, EffortUnknown: wire.RuntimeUnknownEvidencePending, At: time.Now().UTC()}
+			// 续接没有启动快照：按「只带变化项」发，服务端保留模型与深度，不冲成未知。
+			state.options = wire.RuntimeOptions{Source: wire.RuntimeSourceUserSwitch, At: time.Now().UTC()}
 		}
 		state.options.Permission = string(meta.permissionMode)
 		if state.options.Permission == "" {
