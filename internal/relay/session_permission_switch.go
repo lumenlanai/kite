@@ -721,6 +721,9 @@ func (a *App) legacyWaitResume(ctx context.Context, sid string, mode wire.Permis
 		return found && (current.EndedAt != nil || current.Running && current.Phase != wire.PhasePreparing)
 	})
 	if err != nil {
+		if a.permissionShuttingDown() {
+			return resumeRunUnconfirmed // 等待是被关停打断的，不能当续接失败把对话结束掉
+		}
 		unlock := a.lockSessionLifecycle(sid)
 		defer unlock()
 		sess, found := a.sessions.Get(sid)

@@ -1000,6 +1000,9 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				t.Helper()
 				for wait := time.Now().Add(300 * time.Millisecond); time.Now().Before(wait); time.Sleep(10 * time.Millisecond) {
 					s, _ := a.sessions.Get(sid)
+					if s.EndedAt != nil {
+						t.Fatalf("shutdown ended the session: %s", s.Code)
+					}
 					if r := s.PermissionRecord; r == nil || r.Pending == nil || r.Pending.State != wire.PermissionRequestApplying || r.Pending.Stage != stage {
 						t.Fatalf("shutdown rewrote the record: %+v", s.PermissionRecord)
 					}
