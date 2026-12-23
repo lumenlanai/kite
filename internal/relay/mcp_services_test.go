@@ -1289,6 +1289,10 @@ func TestMCPBindingStates(t *testing.T) {
 	fixture.mu.Unlock()
 	mcpCheck.Equal(t, "mcp_binding_expired", call().ErrorCode)
 	checkAccess(view.ID, "expired", "unbound")
+	// A self-hosted service's refused token is not kept.
+	refused, err := app.mcpReadBinding(ctx, view.ID, "user-alice")
+	mcpCheck.NoError(t, err)
+	mcpCheck.Len(t, refused.SecretCT, 0)
 	mcpCheck.NoError(t, app.revokeAccess(ctx, view.ID, "user-alice", "user-admin"))
 	checkAccess(view.ID, "revoked", "unbound")
 	access, err := app.MCP().MemberAccess(ctx, view.ID, []string{"user-bob"})

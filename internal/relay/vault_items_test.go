@@ -370,6 +370,36 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	mcpCheck.Equal(t, first, add("vault-ops-again"))
 	mcpCheck.Equal(t, "connected", connection(ops).Status)
 
+	// A plugin's refused old key is kept only as long as the connection:
+	// disconnecting and uninstalling both remove it.
+	oldColumns := func() (rows int) {
+		t.Helper()
+		mcpCheck.NoError(t, app.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM mcp_bindings WHERE service_id=? AND secret_ct IS NOT NULL",
+			plugins[0].ServiceID).Scan(&rows))
+		return rows
+	}
+	refuseOldKey := func() {
+		t.Helper()
+		connect("alice", plugins[0], spare.ID, http.StatusOK)
+		sealed, err := app.sealMCP(bindingMCPAAD(plugins[0].ServiceID, "user-alice"), `{"v":2,"fields":{"token":"`+vaultMarkLegacy+`"}}`)
+		mcpCheck.NoError(t, err)
+		_, err = app.addons.db.ExecContext(t.Context(), "UPDATE mcp_bindings SET secret_ct=?,method_id=NULL,recipient_json=NULL,updated_at_ms=updated_at_ms+1 WHERE service_id=? AND member='user-alice'",
+			sealed, plugins[0].ServiceID)
+		mcpCheck.NoError(t, err)
+		app.mcp.upstream.dropSession(plugins[0].ServiceID, "user-alice")
+		upstream.refused = vaultMarkLegacy
+		call(plugins[0], "read")
+		upstream.refused = ""
+		mcpCheck.Equal(t, "expired", connection(plugins[0]).Status)
+		mcpCheck.Equal(t, 1, oldColumns())
+	}
+	refuseOldKey()
+	request("alice", http.MethodDelete, "/v1/mcp/services/"+plugins[0].ServiceID+"/binding", nil, http.StatusNoContent)
+	mcpCheck.Equal(t, 0, oldColumns())
+	refuseOldKey()
+	request("alice", http.MethodDelete, "/v1/plugins/"+plugins[0].InstallID, nil, http.StatusOK)
+	mcpCheck.Equal(t, 0, oldColumns())
+
 	tool := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.ListOpsCredentials, gin.H{"plugin": "vaultone"})
 	replies = append(replies, string(tool.Data), tool.Message)
 	audit, err := json.Marshal(app.audit.Query(AuditQuery{Actor: "user-alice", MaxRows: 200}))
