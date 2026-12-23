@@ -21,7 +21,7 @@ import { useWebCapsStore } from '../stores/webCaps'
 import { orderMachineAgents, useFleetStore } from '../stores/fleet'
 import { startFailureHook, useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { machineDispatchable } from '../util/machinePurpose'
-import { machinePermissionModes, isAgentPermissionMode } from '../util/agentPermissions'
+import { machinePermissionModes, isAgentPermissionMode, withKeyNote } from '../util/agentPermissions'
 import { sessionErrorText } from '../api/errors'
 import { agentModelLabel, effortLevelName, fitEffort, groupedModelLabel, isLayeredGroups, modelDisplayName } from '../util/modelLabel'
 import { keepPhrases } from '../util/keepPhrases'
@@ -550,16 +550,9 @@ const approval = ref('default')
 const approvals = computed(() => (agent.value && !isShell.value ? machinePermissionModes(currentMachine.value?.agents, agent.value) ?? [] : []))
 // 菜单里的选项文字：这台电脑上报了「能接收存好的密钥的档」时，不在其中的选项后面加「· 不能接收存好的密钥」（只加后缀，不加行、不加提示条）。
 // 「默认」按它实际落到的档判断：这台电脑给该智能体设了默认档就看那一档，没设就看 default。
-const approvalItems = computed(() => {
-  const caps = currentMachine.value?.agents?.find((a) => a.name === agent.value)?.caps
-  const receivable = caps?.secretDelivery && Array.isArray(caps.secretModes) ? caps.secretModes : null
-  if (!receivable) return approvals.value
-  const configured = currentMachine.value?.agentPermissions?.[agent.value]
-  return approvals.value.map((m) => {
-    const effective = m.value === 'default' && configured ? configured : m.value
-    return receivable.includes(effective) ? m : { ...m, label: `${m.label} ${t('nwc.noKeys')}` }
-  })
-})
+const approvalItems = computed(() =>
+  withKeyNote(approvals.value, currentMachine.value?.agents?.find((a) => a.name === agent.value)?.caps, currentMachine.value?.agentPermissions?.[agent.value]),
+)
 const approvalText = computed(() => {
   const mode = approvals.value.find((x) => x.value === approval.value)
   return mode ? mode.label : t('nwc.approval')
