@@ -305,13 +305,21 @@ func (a *App) checkAgentReadiness(ctx context.Context, owner, machine, agent str
 	return a.checkAgentReadinessMode(ctx, owner, machine, agent, readinessFull)
 }
 
-func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent string, mode readinessMode) (wire.AgentReadiness, error) {
+// checkReadinessTarget：这个入口有就绪检查，且电脑确实归 owner。
+func (a *App) checkReadinessTarget(owner, machine, agent string) error {
 	if agent != "deepseek" || owner == "" || machine == "" {
-		return wire.AgentReadiness{}, errors.New("invalid_arguments")
+		return errors.New("invalid_arguments")
 	}
 	actual, found, err := lookupMachineOwner(a.authn, machine)
 	if err != nil || !found || actual != owner {
-		return wire.AgentReadiness{}, errors.New("machine_denied")
+		return errors.New("machine_denied")
+	}
+	return nil
+}
+
+func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent string, mode readinessMode) (wire.AgentReadiness, error) {
+	if err := a.checkReadinessTarget(owner, machine, agent); err != nil {
+		return wire.AgentReadiness{}, err
 	}
 	coordinator := a.agentReadiness
 	key := owner + "\x00" + machine + "\x00" + agent
@@ -813,8 +821,7 @@ func (a *App) getLatestAgentReadiness(c *gin.Context) {
 	if !a.guardMachineOwner(c, machine, actor) {
 		return
 	}
-	owner, found, err := lookupMachineOwner(a.authn, machine)
-	if agent != "deepseek" || err != nil || !found || owner != actor {
+	if a.checkReadinessTarget(actor, machine, agent) != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"code": "check_unavailable"})
 		return
 	}
