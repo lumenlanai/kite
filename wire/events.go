@@ -2527,6 +2527,8 @@ type RemoteListResponse struct {
 	ReqID    string              `json:"reqId"`
 	Machines []RemoteMachineInfo `json:"machines,omitempty"`
 	Error    string              `json:"error,omitempty"`
+	// Kite 云鸢与开源核心版本；旧 relay 不下发。
+	Kite *KiteVersion `json:"kite,omitempty"`
 }
 
 // ============================ 下行命令 ============================
