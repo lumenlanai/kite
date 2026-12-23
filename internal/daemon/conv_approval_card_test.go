@@ -147,7 +147,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		{"several parameters", read, `{"actionId":"tk_000000000000000000000000","path":"任务单/EXAMPLE00.md","offset":0,"limit":10}`,
 			"actionId: \"tk_000000000000000000000000\"\npath: \"任务单/EXAMPLE00.md\"\noffset: 0\nlimit: 10", screen("numbers"), screen("numbers", "limit: 10", "limit: 11"), "Yes|Yes, and|No", 0, "1\r"},
 		{"four options", "Bash", `{"command":"env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' "}`, "env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' ", // 实拍：智能体的命令末尾带一个屏上看不出的空格
-			screen("bash-four-options"), screen("bash-four-options", "|ACTION", "|MACHINE"), "Yes|Yes, and don’t ask again for: env|Yes, and switch to auto mode · auto mode handles these prompts for you|No", 0, "1\r"},
+			screen("bash-four-options"), screen("bash-four-options", "|ACTION", "|MACHINE"), "Yes|Yes, and don’t ask again for: env|Yes, and switch to auto mode · auto mode handles these prompts for you|No", 2, "3\r"}, // 本人在卡上点得动
 		{"older footer", "Bash", `{"command":"echo probe one"}`, "echo probe one", screen("bash", newFooter, " Esc to cancel · Tab to amend"), input, "Yes|No", 1, "2\r"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,14 +183,6 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 				if strings.Join(offered, "|") != "1 Yes|2 Yes, and don’t ask again for: env|4 No" || menuSelectCode(err) != wire.MenuReasonUnsupported || r.keys.Len() != 0 {
 					t.Fatalf("agent menu: %v keys=%q err=%v", offered, r.keys.String(), err)
 				}
-				if err := r.ps.SelectMenu(sent.MenuID, 3); err != nil || r.keys.String() != "4\r" {
-					t.Fatalf("other options: keys=%q err=%v", r.keys.String(), err)
-				}
-				r.keys.Reset()
-				if err := r.ps.SelectMenu(card.MenuID, 2); err != nil || r.keys.String() != "3\r" {
-					t.Fatalf("user's own pick: keys=%q err=%v", r.keys.String(), err)
-				}
-				r.keys.Reset()
 				r.draw(screen("bash-four-options", "❯ 1.", "  1.", "  3.", "❯ 3."))
 				r.ps.emitMenu(detectClaudeMenuFull([]byte(convViewport(r.ps.emu))))
 				for len(r.frames) > 0 {
@@ -210,6 +202,12 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			r.draw(tc.screen)
 			if err := r.ps.SelectMenu(card.MenuID, tc.pick); err != nil || r.keys.String() != tc.keys {
 				t.Fatalf("keys=%q err=%v", r.keys.String(), err)
+			}
+			if tc.name == "four options" { // 其余项智能体照旧能代答
+				r.keys.Reset()
+				if err := r.ps.SelectMenu(sent.MenuID, 3); err != nil || r.keys.String() != "4\r" {
+					t.Fatalf("other options: keys=%q err=%v", r.keys.String(), err)
+				}
 			}
 			r.paint(input)
 			r.feed(`{"type":"user","uuid":"r1","parentUuid":"a1","timestamp":%q,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}`)

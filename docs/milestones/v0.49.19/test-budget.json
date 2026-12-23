@@ -53,7 +53,7 @@
     "WAITFIX19": {
       "newFunctions": 0,
       "maxNewFunctions": 1,
-      "netTestLines": 84,
+      "netTestLines": 82,
       "maxNetTestLines": 120,
       "reason": "框收掉后画面静止、下一框顶上和四选项命令框此前没有用例走到，都扩在已有的确认框用例里；智能体不能代选切到自动档那一项，扩在同一用例和中继已有的本人点选用例里，没有新增函数。另有一个画面夹具。"
     },
