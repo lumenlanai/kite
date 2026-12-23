@@ -6,6 +6,7 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import type { PluginView } from '../../api/plugins'
+import PhraseText from '../PhraseText.vue'
 import PopupMenu from '../PopupMenu.vue'
 import type { PluginAct } from './PluginDetail.vue'
 import PluginTile from './PluginTile.vue'
@@ -60,7 +61,7 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
   <p v-if="info" class="pdh-info"><span class="wb-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></span>{{ info }}</p>
   <div v-if="bar" class="pdh-bar" :data-tone="bar.tone" data-testid="plugin-note">
     <span class="wb-ico" style="--src: url(/icons/wb/waiting.svg)" aria-hidden="true"></span>
-    <span class="pdh-bar-t">{{ bar.text }}</span>
+    <span class="pdh-bar-t"><PhraseText :text="bar.text" /></span>
     <button v-if="todo" type="button" class="wb-btn" :class="{ danger: todo.act === 'uninstall' }" data-testid="plugin-primary" @click="emit('act', todo.act)">{{ todo.label }}</button>
   </div>
 </template>
