@@ -559,6 +559,12 @@ func (l *RelayLink) invokeAddonPackage(ctx context.Context, h *daemonAddonHost, 
 		l.replyAddonResult(gen, result)
 		return
 	}
+	// A frame carries either delivered credentials or a token for the host.
+	if invoke.Fetch != nil && invoke.SealedCredentials != nil {
+		result.Code = "mcp_input_invalid"
+		l.replyAddonResult(gen, result)
+		return
+	}
 	meta, secrets, release, err := l.addonInvocationMeta(h, invoke)
 	if err != nil {
 		result.Code, result.RetryAfterSec = "plugin_unavailable", 1
@@ -566,10 +572,21 @@ func (l *RelayLink) invokeAddonPackage(ctx context.Context, h *daemonAddonHost, 
 		return
 	}
 	defer release()
+	var fetch *addonhost.Fetch
+	if invoke.Fetch != nil {
+		var drop func()
+		if fetch, drop, err = l.openAddonFetch(h, invoke); err != nil {
+			result.Code, result.RetryAfterSec = "plugin_unavailable", 1
+			l.replyAddonResult(gen, result)
+			return
+		}
+		defer drop()
+	}
 	key.Server = invoke.Server
 	result.Result, err = h.host.Call(ctx, key, spec, addonhost.Request{
-		Tool: invoke.Tool, Arguments: invoke.Arguments, Meta: meta, Timeout: timeout, Secrets: secrets,
+		Tool: invoke.Tool, Arguments: invoke.Arguments, Meta: meta, Timeout: timeout, Secrets: secrets, Fetch: fetch,
 	})
+	result.CredentialRejected = fetch != nil && fetch.Rejected()
 	if err != nil {
 		var callErr *addonhost.CallError
 		switch {
@@ -595,15 +612,6 @@ func (l *RelayLink) addonInvocationMeta(h *daemonAddonHost, invoke wire.AddonInv
 	if invoke.SealedCredentials == nil {
 		return invoke.Meta, nil, func() {}, nil
 	}
-	sealed := invoke.SealedCredentials
-	if sealed.Suite != secrethpke.SuiteID {
-		return nil, nil, nil, errors.New("plugin credential suite mismatch")
-	}
-	enc, encErr := base64.StdEncoding.DecodeString(sealed.Enc)
-	ct, ctErr := base64.StdEncoding.DecodeString(sealed.Ct)
-	if encErr != nil || ctErr != nil {
-		return nil, nil, nil, errors.New("invalid plugin credential envelope")
-	}
 	var meta map[string]json.RawMessage
 	if len(invoke.Meta) != 0 && json.Unmarshal(invoke.Meta, &meta) != nil {
 		return nil, nil, nil, errors.New("invalid plugin metadata")
@@ -618,13 +626,7 @@ func (l *RelayLink) addonInvocationMeta(h *daemonAddonHost, invoke wire.AddonInv
 			return nil, nil, nil, errors.New("invalid plugin metadata")
 		}
 	}
-	aad := []byte(invoke.ReqID + "|" + invoke.InstallID + "|" + l.bootID)
-	cleartext, err := secrethpke.Open(h.seed.Bytes(), enc, ct, []byte("kite-addon-cred/v1"), aad)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	locked, err := l.secretPool.Copy(cleartext)
-	clear(cleartext)
+	locked, err := l.openAddonSealed(h, invoke, *invoke.SealedCredentials, "kite-addon-cred/v1")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -682,4 +684,47 @@ func (l *RelayLink) addonInvocationMeta(h *daemonAddonHost, invoke wire.AddonInv
 		clear(body)
 		drop()
 	}, nil
+}
+
+// openAddonSealed opens an envelope the relay sealed for this call and purpose
+// into locked memory, which the caller frees.
+func (l *RelayLink) openAddonSealed(h *daemonAddonHost, invoke wire.AddonInvoke, sealed wire.AddonSealedCredentials, purpose string) (*secretmem.Buf, error) {
+	if sealed.Suite != secrethpke.SuiteID {
+		return nil, errors.New("plugin credential suite mismatch")
+	}
+	enc, encErr := base64.StdEncoding.DecodeString(sealed.Enc)
+	ct, ctErr := base64.StdEncoding.DecodeString(sealed.Ct)
+	if encErr != nil || ctErr != nil {
+		return nil, errors.New("invalid plugin credential envelope")
+	}
+	aad := []byte(invoke.ReqID + "|" + invoke.InstallID + "|" + l.bootID)
+	cleartext, err := secrethpke.Open(h.seed.Bytes(), enc, ct, []byte(purpose), aad)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(cleartext)
+	return l.secretPool.Copy(cleartext)
+}
+
+// openAddonFetch opens the token the host keeps for a call's own requests. It is
+// masked in everything leaving this process until release.
+func (l *RelayLink) openAddonFetch(h *daemonAddonHost, invoke wire.AddonInvoke) (*addonhost.Fetch, func(), error) {
+	grant := invoke.Fetch
+	token, err := l.openAddonSealed(h, invoke, grant.Sealed, wire.AddonFetchSealInfo)
+	if err != nil {
+		return nil, nil, err
+	}
+	release := token.Free
+	if len(token.Bytes()) >= secretguard.MinVariantLen {
+		id := invoke.ReqID + "|fetch"
+		if _, err := l.secretGuard.Add(invoke.InstallID, id, token.Bytes()); err != nil {
+			token.Free()
+			return nil, nil, err
+		}
+		release = func() {
+			l.secretGuard.DropValue(id)
+			token.Free()
+		}
+	}
+	return &addonhost.Fetch{Hosts: grant.Hosts, Header: grant.Header, Prefix: grant.Prefix, Token: token.Bytes()}, release, nil
 }

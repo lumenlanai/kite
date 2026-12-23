@@ -4,19 +4,26 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -32,6 +39,9 @@ import (
 func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	const reentry = "addon-wire-fixture"
 	const secret = "test-only-addon-credential-9151"
+	if slices.Contains(os.Args, addonFetchFixture) {
+		serveAddonFetchFixture()
+	}
 	if slices.Contains(os.Args, reentry) {
 		scanner := bufio.NewScanner(os.Stdin)
 		write := json.NewEncoder(os.Stdout)
@@ -99,6 +109,10 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		t.Fatal("plugin host did not start")
 	}
 	host := l.addonHost
+	// Requests sent for plugins reach a local TLS upstream instead of the network.
+	upstream := newAddonFetchUpstream(t)
+	_ = host.host.Close()
+	host.host = addonhost.New(addonhost.Options{Transport: upstream.transport})
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatalf("leftover package directory survived start: %v", err)
 	}
@@ -225,12 +239,13 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("plugin invocation did not complete")
 	}
+	checkAddonFetch(t, l, upstream, root, name)
 	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || path == target {
 			return err
 		}
 		body, err := os.ReadFile(path)
-		if err == nil && bytes.Contains(body, []byte(secret)) {
+		if err == nil && (bytes.Contains(body, []byte(secret)) || bytes.Contains(body, []byte(addonFetchToken))) {
 			t.Fatalf("plugin credential was written to %s", path)
 		}
 		return err
@@ -400,5 +415,417 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	l.dispatch(stop)
 	if _, present := host.packages[key]; present {
 		t.Fatal("full queue blocked plugin stop")
+	}
+}
+
+const (
+	addonFetchFixture = "addon-fetch-fixture"
+	// The slash and plus make the escaped forms differ from the raw token.
+	addonFetchToken = "test-only-proxy/token+7730"
+)
+
+func addonTokenForms() []string {
+	return []string{addonFetchToken, url.QueryEscape(addonFetchToken), strings.ReplaceAll(addonFetchToken, "/", `\/`),
+		base64.StdEncoding.EncodeToString([]byte(addonFetchToken))}
+}
+
+type addonFetchAsk struct {
+	Method  string              `json:"method,omitempty"`
+	URL     string              `json:"url"`
+	Headers map[string][]string `json:"headers,omitempty"`
+	Old     bool                `json:"old,omitempty"` // use the ticket of the earlier call
+}
+
+type addonFetchScript struct {
+	Ask      []addonFetchAsk `json:"ask"`
+	Parallel bool            `json:"parallel,omitempty"`
+	Leave    bool            `json:"leave,omitempty"` // return while the first request is in flight
+	Late     bool            `json:"late,omitempty"`  // also report the request left behind
+}
+
+// addonFetchSeen is what the plugin itself observed, checked after decoding so
+// that nothing between it and the test can hide a leak.
+type addonFetchSeen struct {
+	Code     string `json:"code"`
+	Status   int    `json:"status"`
+	Text     string `json:"text"`
+	Location string `json:"location"`
+	Leaked   bool   `json:"leaked"`
+}
+
+func serveAddonFetchFixture() {
+	input := bufio.NewScanner(os.Stdin)
+	input.Buffer(make([]byte, 4096), 8<<20)
+	output := json.NewEncoder(os.Stdout)
+	type message struct {
+		ID     json.RawMessage
+		Method string
+		Params struct {
+			Arguments addonFetchScript
+			Meta      map[string]struct{ Ticket string } `json:"_meta"`
+		}
+		Result *struct {
+			Status  int
+			Headers map[string][]string
+			Body    []byte `json:"bodyBase64"`
+		}
+		Error *struct{ Data struct{ Code string } }
+	}
+	leaks := func(text string) bool {
+		return slices.ContainsFunc(addonTokenForms(), func(form string) bool { return strings.Contains(text, form) })
+	}
+	replies := map[string]addonFetchSeen{}
+	var queued []message
+	var previous, left string
+	next := 0
+	receive := func() (message, bool) {
+		for input.Scan() {
+			var in message
+			if json.Unmarshal(input.Bytes(), &in) != nil {
+				os.Exit(2)
+			}
+			if in.Method != "" {
+				// A call must never carry the token.
+				if leaks(input.Text()) {
+					os.Exit(3)
+				}
+				return in, true
+			}
+			var id string
+			_ = json.Unmarshal(in.ID, &id)
+			var seen addonFetchSeen
+			if in.Error != nil {
+				seen.Code = in.Error.Data.Code
+			} else if in.Result != nil {
+				seen.Status, seen.Text = in.Result.Status, string(in.Result.Body)
+				headers := fmt.Sprint(in.Result.Headers)
+				seen.Location = strings.Join(in.Result.Headers["Location"], "")
+				seen.Leaked = leaks(seen.Text) || leaks(headers) || len(in.Result.Headers["Set-Cookie"])+
+					len(in.Result.Headers["Www-Authenticate"]) != 0
+				if seen.Leaked {
+					seen.Text = ""
+				}
+			}
+			replies[id] = seen
+			return in, false
+		}
+		os.Exit(0)
+		return message{}, false
+	}
+	await := func(id string) addonFetchSeen {
+		for {
+			if seen, ok := replies[id]; ok {
+				return seen
+			}
+			if in, request := receive(); request {
+				queued = append(queued, in)
+			}
+		}
+	}
+	send := func(ticket string, ask addonFetchAsk) string {
+		next++
+		id := "ask-" + strconv.Itoa(next)
+		if ask.Method == "" {
+			ask.Method = http.MethodGet
+		}
+		_ = output.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": "com.lumenlan.kite/fetch",
+			"params": map[string]any{"ticket": ticket, "method": ask.Method, "url": ask.URL, "headers": ask.Headers, "bodyBase64": ""}})
+		return id
+	}
+	for {
+		var in message
+		if len(queued) > 0 {
+			in, queued = queued[0], queued[1:]
+		} else if request, ok := receive(); ok {
+			in = request
+		} else {
+			continue
+		}
+		if in.ID == nil {
+			continue
+		}
+		var result any = map[string]any{}
+		switch in.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": "2025-06-18"}
+		case "tools/call":
+			script, ticket := in.Params.Arguments, in.Params.Meta["com.lumenlan.kite/fetch"].Ticket
+			var ids []string
+			var seen []addonFetchSeen
+			for _, ask := range script.Ask {
+				use := ticket
+				if ask.Old {
+					use = previous
+				}
+				ids = append(ids, send(use, ask))
+				if !script.Parallel && !script.Leave {
+					seen = append(seen, await(ids[len(ids)-1]))
+				}
+			}
+			switch {
+			case script.Leave:
+				// The second request is answered once the first reached the service.
+				left = ids[0]
+				seen = append(seen, await(ids[1]))
+			case script.Parallel:
+				for _, id := range ids {
+					seen = append(seen, await(id))
+				}
+			}
+			if script.Late {
+				seen = append(seen, await(left))
+			}
+			previous = ticket
+			exposed := leaks(strings.Join(append(os.Environ(), os.Args...), " "))
+			text, _ := json.Marshal(map[string]any{"seen": seen, "exposed": exposed})
+			result = map[string]any{"content": []map[string]string{{"type": "text", "text": string(text)}}}
+		}
+		_ = output.Encode(map[string]any{"jsonrpc": "2.0", "id": in.ID, "result": result})
+	}
+}
+
+type addonFetchUpstream struct {
+	transport *http.Transport
+	mu        sync.Mutex
+	counts    map[string]int
+	full      chan struct{} // closed once eight requests wait at /gate
+	arrived   chan struct{} // one value per request reaching /slow
+	cancelled chan struct{} // one value per /slow request the host gave up
+}
+
+func (u *addonFetchUpstream) count(path string) int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.counts[path]
+}
+
+func newAddonFetchUpstream(t *testing.T) *addonFetchUpstream {
+	u := &addonFetchUpstream{counts: map[string]int{}, full: make(chan struct{}),
+		arrived: make(chan struct{}, 8), cancelled: make(chan struct{}, 8)}
+	echo := func(r *http.Request) string {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		return fmt.Sprintf("plain=hello-fixture custom=%s auth=%s url=%s json=%s b64=%s", r.Header.Get("X-Custom"), token,
+			url.QueryEscape(token), strings.ReplaceAll(token, "/", `\/`), base64.StdEncoding.EncodeToString([]byte(token)))
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		u.counts[r.URL.Path]++
+		if r.Host != "api.example.com" {
+			u.counts["foreign"]++
+		}
+		if r.URL.Path == "/gate" && u.counts[r.URL.Path] == 8 {
+			close(u.full)
+		}
+		u.mu.Unlock()
+		switch r.URL.Path {
+		case "/echo":
+			w.Header().Set("X-Echo", r.Header.Get("Authorization"))
+			w.Header().Set("Set-Cookie", "session=1")
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			_, _ = io.WriteString(w, echo(r))
+		case "/gzip", "/br":
+			w.Header().Set("Content-Encoding", map[string]string{"/gzip": "gzip", "/br": "br"}[r.URL.Path])
+			zipper := gzip.NewWriter(w)
+			_, _ = io.WriteString(zipper, echo(r))
+			_ = zipper.Close()
+		case "/redirect":
+			http.Redirect(w, r, "https://api.example.com/target", http.StatusFound)
+		case "/denied":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/gate":
+			select {
+			case <-u.full:
+			case <-r.Context().Done():
+			}
+		case "/slow":
+			u.arrived <- struct{}{}
+			<-r.Context().Done()
+			u.cancelled <- struct{}{}
+		case "/arrived":
+			select {
+			case <-u.arrived:
+			case <-r.Context().Done():
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	u.transport = server.Client().Transport.(*http.Transport).Clone()
+	u.transport.DisableCompression = true
+	u.transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	return u
+}
+
+// checkAddonFetch drives a protocol 1.2 plugin process through the daemon's
+// frames: what it may reach, what comes back, and when its ticket dies.
+func checkAddonFetch(t *testing.T, l *RelayLink, upstream *addonFetchUpstream, root, name string) {
+	t.Helper()
+	host := l.addonHost
+	key := addonhost.Key{InstallID: "ad_proxy", Version: "1.0.0", PackageSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("proxy-package")))}
+	host.mu.Lock()
+	host.packages[key] = daemonAddonPackage{root: t.TempDir(), specs: map[string]addonhost.Spec{"fixture": {
+		Root: root, Data: root, Command: "./" + name, Proxy: true,
+		Args: []string{"-test.run=^TestLocalAddonCredentialStaysInMemory$", "--", addonFetchFixture},
+	}}}
+	host.mu.Unlock()
+	public, err := base64.StdEncoding.DecodeString(l.addonHostHello().RecipientPK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seal := func(reqID, purpose string) wire.AddonSealedCredentials {
+		t.Helper()
+		enc, ct, err := secrethpke.Seal(public, []byte(purpose), []byte(reqID+"|"+key.InstallID+"|"+l.bootID), []byte(addonFetchToken))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wire.AddonSealedCredentials{Suite: secrethpke.SuiteID,
+			Enc: base64.StdEncoding.EncodeToString(enc), Ct: base64.StdEncoding.EncodeToString(ct)}
+	}
+	calls := 0
+	dispatch := func(script addonFetchScript, timeoutMs int, change func(*wire.AddonInvoke)) string {
+		t.Helper()
+		calls++
+		reqID := "req-proxy-" + strconv.Itoa(calls)
+		arguments, err := json.Marshal(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call := wire.AddonInvoke{ReqID: reqID, InstallID: key.InstallID, Version: key.Version, PackageSha256: key.PackageSHA256,
+			Server: "fixture", Tool: "read", Arguments: arguments, TimeoutMs: timeoutMs, BudgetMs: timeoutMs + 5000,
+			Fetch: &wire.AddonFetch{Hosts: []string{"api.example.com"}, Header: "Authorization", Prefix: "Bearer ",
+				Sealed: seal(reqID, wire.AddonFetchSealInfo)}}
+		if change != nil {
+			change(&call)
+		}
+		frame, err := wire.NewFrame(wire.TypeAddonInvoke, call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.dispatch(frame)
+		return reqID
+	}
+	answer := func(reqID string) (wire.AddonResult, []addonFetchSeen) {
+		t.Helper()
+		var result wire.AddonResult
+		select {
+		case frame := <-l.send:
+			if frame.Type != wire.TypeAddonResult || frame.Decode(&result) != nil || result.ReqID != reqID {
+				t.Fatalf("unexpected frame %s: %s", frame.Type, frame.Payload)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("call %s was not answered", reqID)
+		}
+		if result.Code != "" {
+			return result, nil
+		}
+		var tool struct{ Content []struct{ Text string } }
+		var report struct {
+			Seen    []addonFetchSeen
+			Exposed bool
+		}
+		if json.Unmarshal(result.Result, &tool) != nil || len(tool.Content) != 1 ||
+			json.Unmarshal([]byte(tool.Content[0].Text), &report) != nil || report.Exposed {
+			t.Fatalf("plugin report: %s", result.Result)
+		}
+		return result, report.Seen
+	}
+	signal := func(c chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-time.After(15 * time.Second):
+			t.Fatal(what)
+		}
+	}
+	at := func(path string) addonFetchAsk { return addonFetchAsk{URL: "https://api.example.com" + path} }
+
+	echo := at("/echo")
+	echo.Headers = map[string][]string{"X-Custom": {"kept"}}
+	override := at("/echo")
+	override.Headers = map[string][]string{"authorization": {"Bearer mine"}}
+	result, seen := answer(dispatch(addonFetchScript{Ask: []addonFetchAsk{echo, at("/gzip"), at("/br"), at("/redirect"), at("/denied"),
+		{URL: "https://other.example.com/echo"}, {URL: "http://api.example.com/echo"}, {URL: "https://api.example.com:8443/echo"},
+		override}}, 20000, nil))
+	codes := make([]string, len(seen))
+	for i, one := range seen {
+		codes[i] = one.Code
+		if one.Leaked {
+			t.Fatalf("request %d gave the plugin the token", i)
+		}
+	}
+	if !slices.Equal(codes, []string{"", "", "fetch_encoding_unsupported", "", "", "fetch_host_denied", "fetch_host_denied",
+		"fetch_host_denied", "fetch_request_invalid"}) || !result.CredentialRejected {
+		t.Fatalf("codes = %q, rejected = %v", codes, result.CredentialRejected)
+	}
+	// The readable rest of an echo shows that masking, not loss, removed the token.
+	masked := "auth=" + strings.Repeat("*", len(addonFetchToken))
+	if !strings.Contains(seen[0].Text, "plain=hello-fixture custom=kept "+masked) || !strings.Contains(seen[1].Text, masked) {
+		t.Fatalf("echo = %q, gzip = %q", seen[0].Text, seen[1].Text)
+	}
+	if seen[3].Status != http.StatusFound || seen[3].Location != "https://api.example.com/target" || seen[4].Status != http.StatusUnauthorized ||
+		upstream.count("/echo") != 1 || upstream.count("/target") != 0 || upstream.count("foreign") != 0 {
+		t.Fatalf("redirect = %+v, echo requests = %d", seen[3], upstream.count("/echo"))
+	}
+
+	burst := addonFetchScript{Parallel: true}
+	for range 10 {
+		burst.Ask = append(burst.Ask, at("/gate"))
+	}
+	result, seen = answer(dispatch(burst, 20000, nil))
+	busy := 0
+	for _, one := range seen {
+		if one.Code == "fetch_busy" {
+			busy++
+		}
+	}
+	if len(seen) != 10 || busy != 2 || upstream.count("/gate") != 8 || result.CredentialRejected {
+		t.Fatalf("burst: %d refused, %d sent", busy, upstream.count("/gate"))
+	}
+
+	// A call that returns takes its ticket and its request in flight with it.
+	_, _ = answer(dispatch(addonFetchScript{Leave: true, Ask: []addonFetchAsk{at("/slow"), at("/arrived")}}, 20000, nil))
+	signal(upstream.cancelled, "request outlived its call")
+	old := at("/echo")
+	old.Old = true
+	_, seen = answer(dispatch(addonFetchScript{Late: true, Ask: []addonFetchAsk{old}}, 20000, nil))
+	if len(seen) != 2 || seen[0].Code != "fetch_ticket_invalid" || seen[1].Code != "fetch_ticket_invalid" || upstream.count("/echo") != 1 {
+		t.Fatalf("ended tickets: %+v", seen)
+	}
+	// A request ends before its call does, so the plugin still answers.
+	_, seen = answer(dispatch(addonFetchScript{Ask: []addonFetchAsk{at("/slow")}}, 3000, nil))
+	signal(upstream.arrived, "slow request never arrived")
+	signal(upstream.cancelled, "request outlived its deadline")
+	if len(seen) != 1 || seen[0].Code != "fetch_timeout" {
+		t.Fatalf("deadline: %+v", seen)
+	}
+
+	// Delivered credentials and a host-held token never travel together, and one
+	// purpose's envelope does not open as the other's.
+	both := dispatch(addonFetchScript{Ask: []addonFetchAsk{at("/echo")}}, 3000, func(call *wire.AddonInvoke) {
+		sealed := seal(call.ReqID, "kite-addon-cred/v1")
+		call.SealedCredentials = &sealed
+	})
+	if result, _ = answer(both); result.Code != "mcp_input_invalid" {
+		t.Fatalf("both envelopes: %+v", result)
+	}
+	crossed := dispatch(addonFetchScript{Ask: []addonFetchAsk{at("/echo")}}, 3000, func(call *wire.AddonInvoke) {
+		call.Fetch.Sealed = seal(call.ReqID, "kite-addon-cred/v1")
+	})
+	if result, _ = answer(crossed); result.Code != "plugin_unavailable" || upstream.count("/echo") != 1 {
+		t.Fatalf("crossed purpose: %+v", result)
+	}
+
+	// Stopping the plugin cancels what it had in flight.
+	stopped := dispatch(addonFetchScript{Ask: []addonFetchAsk{at("/slow")}}, 20000, nil)
+	signal(upstream.arrived, "slow request never arrived")
+	stop, err := wire.NewFrame(wire.TypeAddonStop, wire.AddonStop{InstallID: key.InstallID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.dispatch(stop)
+	signal(upstream.cancelled, "request outlived its process")
+	if result, _ = answer(stopped); result.Code != "ops_outcome_unknown" {
+		t.Fatalf("stopped call: %+v", result)
 	}
 }
