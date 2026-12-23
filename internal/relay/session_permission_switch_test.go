@@ -804,11 +804,6 @@ func TestPermissionSwitchHoldsMessages(t *testing.T) {
 			}
 			f.request("auto", "now")
 			receiveResumeFixtureFrame(t, r.dc, wire.TypeSessionKill)
-			f.stopped(true)
-			target := f.resume()
-			if pending := r.app.approvals.Pending(); len(pending) != 0 {
-				t.Fatalf("old approval card survived: %+v", pending)
-			}
 			send := func(id, source, text string) {
 				t.Helper()
 				if _, err := r.app.queueSessionDelivery(t.Context(), watchRigOwner, r.sid, id, text, source, nil, deliveryOpts{}); err != nil {
@@ -816,7 +811,16 @@ func TestPermissionSwitchHoldsMessages(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond) // 送达按受理毫秒排序
 			}
+			// 旧进程还在停：这时发的也不写给它。
 			send("web-1", "web", "网页消息")
+			if n := countFrames(collectDaemonFrames(r.dc), wire.TypeTermDeliver); n != 0 {
+				t.Fatalf("wrote to the old process: %d", n)
+			}
+			f.stopped(true)
+			target := f.resume()
+			if pending := r.app.approvals.Pending(); len(pending) != 0 {
+				t.Fatalf("old approval card survived: %+v", pending)
+			}
 			r.now = time.Now()
 			if !r.w.fireTimer(r.ctx, timer) {
 				t.Fatal("timer did not fire")
