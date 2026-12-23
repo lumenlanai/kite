@@ -428,18 +428,18 @@ func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
 			Result: orDefault(reason, state), Detail: "permission_request mode=" + string(done.Mode) + " request=" + requestID})
 		return nil
 	}
-	a.persistPermission(sid, "换权限结局落库失败，后台继续写", write)
+	a.persistPermission(sid, write)
 }
 
 // persistPermission 写换权限记录：先试 3 次，仍不成就让调用方接着走，后台退避重试。write 自己核对请求编号。
-func (a *App) persistPermission(sid, failure string, write func() error) {
+func (a *App) persistPermission(sid string, write func() error) {
 	var err error
 	for range 3 {
 		if err = write(); err == nil {
 			return
 		}
 	}
-	a.log.Warn(failure, zap.String("session", sid), zap.Error(err))
+	a.log.Warn("换权限记录落库失败，后台继续写", zap.String("session", sid), zap.Error(err))
 	go func() {
 		// 写库失败没有可订阅的恢复事件，退避重试。
 		policy := schedule.RetryPolicy{Budget: 24 * time.Hour, InitialInterval: time.Second, Multiplier: 2, MaxInterval: time.Minute}

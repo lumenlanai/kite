@@ -416,7 +416,7 @@ func (a *App) abortPermissionLaunch(ph *permissionSwitch, cause error) error {
 }
 
 func (a *App) dropPermissionRecord(ph *permissionSwitch) {
-	a.persistPermission(ph.sid, "撤销换权限请求落库失败，后台继续写", func() error {
+	a.persistPermission(ph.sid, func() error {
 		a.permissionRequestMu.Lock()
 		defer a.permissionRequestMu.Unlock()
 		s, ok := a.sessions.Get(ph.sid)

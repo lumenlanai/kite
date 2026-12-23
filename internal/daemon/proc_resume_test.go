@@ -495,6 +495,8 @@ func resumeTestRunning(l *RelayLink) bool {
 // killForSwitch 从停止帧进：换档目标 target，回滚档是默认。
 func killForSwitch(t *testing.T, l *RelayLink, runID string, target wire.PermissionMode) (result wire.SessionKillResult) {
 	t.Helper()
+	// 启动帧在进程起来之前就进了发件箱：等会话登记好再发停止。
+	eventuallyWithin(t, 5*time.Second, "进程登记", func() bool { return resumeTestRunning(l) })
 	dispatchResumeTestFrame(t, l, wire.TypeSessionKill, wire.SessionKill{SessionID: resumeDaemonSID, RunID: runID, RequestID: "kill-" + runID,
 		Reason: "permission_switch", PreflightMode: target, PermissionResolve: true})
 	if err := receiveResumeDaemonFrame(t, l, wire.TypeSessionKillResult).Decode(&result); err != nil {
