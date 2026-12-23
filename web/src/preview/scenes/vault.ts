@@ -1,6 +1,7 @@
 // 保险箱：设置页的几种状态，加上连接账号时的那一块。用 ?case= 单看一种（示例数据与「装了密钥保管应用」是整页共用的，不能同时铺开）。
 // i18n-allow-block: 调试页场景的示例数据，只在开发服务器里存在，生产构建不含
-import { defineComponent, h, ref, type PropType } from 'vue'
+import { defineComponent, getCurrentInstance, h, ref, type PropType } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import SettingsVault from '../../components/settings/SettingsVault.vue'
 import VaultConnect from '../../components/vault/VaultConnect.vue'
 import PluginConnect from '../../components/plugins/PluginConnect.vue'
@@ -33,7 +34,9 @@ const Used = defineComponent({
     ? h('div', [h(AddConnectionDialog, { catalog: [pair], preset: pair.id }), h(ToastHost)])
     : h('div', { style: 'width:min(760px,calc(100vw - 48px));container-type:inline-size;background:var(--paper)' }, [h(PluginConnect, { plugin: plugin({ status: 'not_connected' }) }), h(ToastHost)]),
 })
-const Pick = defineComponent({ props: { at: { type: String as PropType<'signin' | 'ops'>, default: undefined } }, setup: (props, { attrs }) => { syncHtmlLang(); return () => (props.at ? h(Used, { at: props.at }) : h(Frame, attrs)) } })
+/** 保险箱页会读地址里的参数；预览页不装路由，这里给一个只在内存里的。 */
+const useRoutes = () => { getCurrentInstance()!.appContext.app.use(createRouter({ history: createMemoryHistory(), routes: [{ path: '/:rest(.*)*', component: { render: () => null } }] })) }
+const Pick = defineComponent({ props: { at: { type: String as PropType<'signin' | 'ops'>, default: undefined } }, setup: (props, { attrs }) => { syncHtmlLang(); useRoutes(); return () => (props.at ? h(Used, { at: props.at }) : h(Frame, attrs)) } })
 const Frame = defineComponent({
   props: { page: Boolean, method: { type: Object as PropType<PluginConnectMethod>, default: undefined }, connection: { type: Object as PropType<PluginConnection>, default: () => ({ status: 'not_connected' }) } },
   setup(props) {
