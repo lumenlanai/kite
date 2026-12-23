@@ -507,7 +507,7 @@ func testUpgradeRecipients(t *testing.T) {
 		t.Helper()
 		call("alice", kept)
 		var result []byte
-		mcpCheck.NoError(t, app.addons.db.QueryRowContext(t.Context(), `SELECT result FROM ops_calls WHERE service_id=? AND member='user-alice'
+		mcpCheck.NoError(t, app.addons.db.QueryRowContext(t.Context(), `SELECT result_json FROM ops_calls WHERE service_id=? AND member='user-alice'
 			ORDER BY created_at_ms DESC, id DESC LIMIT 1`, kept.ServiceID).Scan(&result))
 		time.Sleep(2 * time.Millisecond) // poll-ok: records are told apart by their millisecond
 		return string(result)
