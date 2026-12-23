@@ -100,6 +100,10 @@ func TestPermissionSwitchWho(t *testing.T) {
 		t.Fatalf("owner cancel = %d %+v", code, got)
 	}
 
+	demoConn, _ := a.hub.DaemonConn("m-demo")
+	demoConn.sessionResumeModeV2Cap = true
+	a.registry.ApplyReportedAgents("m-demo", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true,
+		Caps: &wire.AgentCaps{Resume: true, PermissionModes: []string{"manual", "auto"}}}}, MachineScope{})
 	// 换不了的人申请也建不出卡：受享者自己开的对话，和机主对别人开的对话。
 	for _, row := range []struct{ owner, caller, sid string }{
 		{"guest", "s-guest", "s-guest"}, {permTestOwner, permTestSID, "s-guest"}, {"demo", "s-demo", "s-demo"},
@@ -122,10 +126,6 @@ func TestPermissionSwitchWho(t *testing.T) {
 	}
 
 	// 答申请卡：只有对话主人本人的网页登录算数。
-	demoConn, _ := a.hub.DaemonConn("m-demo")
-	demoConn.sessionResumeModeV2Cap = true
-	a.registry.ApplyReportedAgents("m-demo", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true,
-		Caps: &wire.AgentCaps{Resume: true, PermissionModes: []string{"manual", "auto"}}}}, MachineScope{})
 	card := askPermission(t, a, permTestOwner, permTestSID, "auto", "after_turn")
 	for _, row := range []struct {
 		name, card string

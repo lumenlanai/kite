@@ -99,8 +99,7 @@ func (a *App) requestPermissionAsk(ctx context.Context, owner string, s Session,
 
 	unlock := a.permissionAskGate(s.ID)
 	defer unlock()
-	// 先登记再读对话：此后结束的对话一定会来撤卡。
-	a.permissionAskOpen.Store(s.ID, struct{}{})
+	// 锁内重读对话：之后才结束的，撤卡会排在建卡后面。
 	s, ok := a.sessions.Get(s.ID)
 	if !ok {
 		return nil, beforeToolEffect(errors.New("not_found"))
@@ -113,15 +112,15 @@ func (a *App) requestPermissionAsk(ctx context.Context, owner string, s Session,
 		}
 		return permissionAskReceipt(existing), nil
 	}
-	// 与网页提请同一套校验。
-	if err := a.checkPermissionTarget(s, p.Mode, when); err != nil {
-		return nil, a.permissionAskRejection(ctx, owner, err.Error())
-	}
 	// 建出来得有人能答：与答卡同一口径。
 	if may, err := a.mayOwnPermissionSwitch(owner, s); err != nil {
 		return nil, errors.New("request_unavailable")
 	} else if !may {
 		return nil, a.permissionAskRejection(ctx, owner, "not_owner")
+	}
+	// 与网页提请同一套校验。
+	if err := a.checkPermissionTarget(s, p.Mode, when); err != nil {
+		return nil, a.permissionAskRejection(ctx, owner, err.Error())
 	}
 	pending, err := a.pendingPermissionAsks(ctx, owner, s.ID)
 	if err != nil {
@@ -176,15 +175,25 @@ func (a *App) permissionAskGate(sid string) func() {
 	return l.Unlock
 }
 
-// restorePermissionAsks 在服务端启动时撤下已结束对话的卡。有卡的对话在 restorePendingDecisions 读未答项时已登记，
-// 这里不再逐个对话查库。
-func (a *App) restorePermissionAsks() {
-	a.permissionAskOpen.Range(func(key, _ any) bool {
-		if s, ok := a.sessions.Get(key.(string)); ok && s.EndedAt != nil && !reconcileAbsentRecoverable(s, a.sessions.now()) {
-			go a.withdrawPermissionAsks(s.ID, "")
+// restorePermissionAsks 在服务端启动、会话回填之后撤下已结束对话的卡：一次读出全部未答项，不逐个对话查库。
+func (a *App) restorePermissionAsks(ctx context.Context) {
+	if a.decisions == nil {
+		return
+	}
+	list, err := a.decisions.ListPendingDecisions(ctx, 10000)
+	if err != nil {
+		a.log.Warn("启动时读换权限申请卡失败", zap.Error(err))
+		return
+	}
+	ended := map[string]bool{}
+	for _, d := range list {
+		if s, ok := a.sessions.Get(d.SessionID); ok && isPermissionAskRef(d.ID) && s.EndedAt != nil && !reconcileAbsentRecoverable(s, a.sessions.now()) {
+			ended[s.ID] = true
 		}
-		return true
-	})
+	}
+	for sid := range ended {
+		go a.withdrawPermissionAsks(sid, "")
+	}
 }
 
 // pendingPermissionAsks 列这个对话还没答的申请卡。
@@ -198,9 +207,6 @@ func (a *App) pendingPermissionAsks(ctx context.Context, owner, sid string) ([]A
 
 // withdrawPermissionAsks 在对话结束、或已经换成了目标档时撤下没答的卡。mode 空 = 这个对话的全部。
 func (a *App) withdrawPermissionAsks(sid string, mode wire.PermissionMode) {
-	if _, open := a.permissionAskOpen.Load(sid); !open {
-		return
-	}
 	unlock := a.permissionAskGate(sid)
 	defer unlock()
 	s, ok := a.sessions.Get(sid)
@@ -215,19 +221,13 @@ func (a *App) withdrawPermissionAsks(sid string, mode wire.PermissionMode) {
 		a.log.Warn("撤换权限申请卡时读取失败", zap.String("session", sid), zap.Error(err))
 		return
 	}
-	left := 0
 	for _, d := range pending {
 		if ask, ok := permissionAskFrom(d); !ok || mode != "" && ask.Mode != mode {
-			left++
 			continue
 		}
 		if _, _, err := a.finishDecision(ctx, d.Owner, d.ID, decisionWithdrawn, "", decisionByRelay, "permission_switch"); err != nil {
-			left++
 			a.log.Warn("撤换权限申请卡失败", zap.String("decision", d.ID), zap.Error(err))
 		}
-	}
-	if left == 0 {
-		a.permissionAskOpen.Delete(sid)
 	}
 }
 

@@ -44,7 +44,6 @@ type permissionState struct {
 	// permissionAskGates 按对话串行化申请卡的建、答、撤。锁序最靠前：拿着它可以进上面任何一把，
 	// 拿着别的锁时不得来拿它。
 	permissionAskGates [128]sync.Mutex
-	permissionAskOpen  sync.Map // 对话编号 → 可能还有没答的申请卡；没登记的对话结束时不必查库
 	// permissionLaunch 开始停止与续接，在所有锁外调用。
 	permissionLaunch func(sessionID, requestID string) error
 }

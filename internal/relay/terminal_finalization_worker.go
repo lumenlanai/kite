@@ -289,11 +289,19 @@ func terminalSessionDoneMessage(code string) string {
 	}
 }
 
-// convergeEndedSession closes the crash window after DoneDurable but before the
+// convergeEndedSession 是对话结束当场的收尾：撤掉没答的换权限申请卡，再收敛。
+func (a *App) convergeEndedSession(sess Session, message string) error {
+	if !a.isPermissionSwitching(sess.ID) {
+		go a.withdrawPermissionAsks(sess.ID, "")
+	}
+	return a.reconvergeEndedSession(sess, message)
+}
+
+// reconvergeEndedSession closes the crash window after DoneDurable but before the
 // terminal history/cleanup side effects.  A deterministic delivery ID derived from the
 // finalization key makes the synthetic history insert restart-safe.  Real reliable done
 // already has a row after the latest start, so it only runs the idempotent cleanup.
-func (a *App) convergeEndedSession(sess Session, message string) error {
+func (a *App) reconvergeEndedSession(sess Session, message string) error {
 	if reconcileAbsentRecoverable(sess, a.sessions.now()) {
 		return nil // Inferred absence must not destroy pending questions, session members or notices.
 	}
@@ -310,7 +318,6 @@ func (a *App) convergeEndedSession(sess Session, message string) error {
 			go a.permissionSessionEnded(sess.ID)
 		}
 		a.reconcileTaskOfSession(sess)
-		go a.withdrawPermissionAsks(sess.ID, "")
 	}
 	hasDone, err := a.sessions.HasSessionDoneInCurrentLifecycle(sess.ID)
 	if err != nil {
@@ -488,7 +495,8 @@ func (a *App) reconcileTerminalFinalizations(ctx context.Context) error {
 				zap.String("session", sess.ID), zap.Error(err))
 			continue
 		}
-		if err := a.convergeEndedSession(sess, ""); err != nil {
+		// 补做收尾：不逐个对话查卡，启动时已一次撤过。
+		if err := a.reconvergeEndedSession(sess, ""); err != nil {
 			failures = append(failures, err)
 			a.log.Warn("relay: reconcile ended session history/cleanup 失败",
 				zap.String("session", sess.ID), zap.Error(err))
