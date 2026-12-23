@@ -479,8 +479,8 @@ func testUpgradeRecipients(t *testing.T) {
 	kept, moved := install("kept", "kept.example"), install("moved", "stay.example")
 
 	mcpCheck.Equal(t, "active", upgrade(kept, "1.1.0", "kept.example", "Add all scopes").State)
-	call("bob", kept)
-	mcpCheck.True(t, slices.Contains(upstream.seen(), "kept.example keptuser-bob"), upstream.seen())
+	reply := call("bob", kept)
+	mcpCheck.True(t, slices.Contains(upstream.seen(), "kept.example keptuser-bob"), reply, connection("bob", kept))
 
 	after := upgrade(moved, "1.1.0", "moved.example", "Add every scope")
 	mcpCheck.Equal(t, "installing mcp_binding_required", after.State+" "+after.Code.String)
