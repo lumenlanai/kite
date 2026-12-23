@@ -106,12 +106,11 @@ func TestPermissionSwitchWho(t *testing.T) {
 // persistedSwitchSnapshot 读回最后一条落库快照里的两半。
 func persistedSwitchSnapshot(t *testing.T, a *App) (*switchSlot, *permissionRecord) {
 	t.Helper()
-	events, err := a.sessions.repo.LoadEvents(permTestSID, 0, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
+	repo := a.sessions.repo.(*memSessionRepo) // 回放读接口不带槽快照
+	repo.mu.RLock()
+	defer repo.mu.RUnlock()
 	var raw []byte
-	for _, event := range events {
+	for _, event := range repo.events[permTestSID] {
 		if event.Type == switchSlotEvent {
 			raw, _ = json.Marshal(event.Frame)
 		}

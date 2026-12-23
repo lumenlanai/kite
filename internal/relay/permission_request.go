@@ -14,7 +14,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// 对话中换权限：记录、谁能换、提请与取消、对外接口（设计稿 UI18 第 1–4、7 节）。
+// 对话中换权限：记录、谁能换、提请与取消、对外接口。
 //
 // 记录和换模型的槽并列存在同一条 session.switch_slot 快照里，但互不相干。内存里另有一处占位
 // （session_permission_switch.go），与密钥卡换档共用。
