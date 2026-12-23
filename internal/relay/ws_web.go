@@ -307,7 +307,7 @@ func webWantsCap(c *gin.Context, name string) bool {
 }
 
 // webReadsLegacyConv 报告这条连接是否只会旧的对话读法：首屏就是电脑端的整窗，纪元与实时增量同源。
-// 新读法由客户端在 caps 里声明 conv.stored.v1。兼容分支为已装机的旧版照野 iOS / Android（从不带 caps）
+// 新读法由客户端在 caps 里声明 conv.stored.v1。兼容分支为已装机的旧版 iOS / Android 应用（从不带 caps）
 // 而留，待这些版本退出支持后连同 conn.legacyConv 一起删除。
 func webReadsLegacyConv(c *gin.Context) bool {
 	if webWantsCap(c, wire.ConvFeatureStoredV1) {

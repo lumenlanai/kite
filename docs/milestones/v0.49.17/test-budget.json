@@ -4,7 +4,7 @@
     "CONV17": {
       "newFunctions": 1,
       "maxNewFunctions": 3,
-      "netTestLines": 171,
+      "netTestLines": 173,
       "maxNetTestLines": 300,
       "reason": "从真实网页连接入口按旧版手机应用的归并规则走首开、电脑端推送、实时增量、断线重连和电脑离线，并与新网页、未刷新的旧网页同看；此前没有用例走到未声明读法的连接。"
     }

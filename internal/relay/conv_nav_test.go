@@ -1058,7 +1058,7 @@ func TestWebConnectReadsBeforeGreeting(t *testing.T) {
 }
 
 // 旧版手机应用（caps 一个都不带）打开在跑的对话：首屏、电脑端主动推送、实时增量、断线重连都不丢历史、
-// 不重取；同看的新网页与未刷新的旧网页仍走库里首屏。page 里的归并规则照旧版照野的 iOS / Android。
+// 不重取；同看的新网页与未刷新的旧网页仍走库里首屏。page 里的归并规则照旧版应用的 iOS / Android 实现。
 func TestConvLegacyAppKeepsHistory(t *testing.T) {
 	a, dc := waitProjectionRig(t)
 	a.convStore = newMemConvStore()
@@ -1071,8 +1071,10 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 	defer server.Close()
 
 	whole := []string{"item-000001", "item-000002", "item-000003", "reply", "card"}
+	var daemonRev atomic.Int64 // 电脑端自己的版本号；发给网页的版本号由 relay 另编
+	daemonRev.Store(20)
 	window := func(requestID string, tail bool) wire.ConvSnapshot {
-		snap := wire.ConvSnapshot{SessionID: "s-waits", RequestID: requestID, Epoch: "live", Rev: 20, Tail: tail, Support: wire.ConvSupport{Supported: true}}
+		snap := wire.ConvSnapshot{SessionID: "s-waits", RequestID: requestID, Epoch: "live", Rev: daemonRev.Load(), Tail: tail, Support: wire.ConvSupport{Supported: true}}
 		for i, id := range whole {
 			if !tail || i >= 3 {
 				snap.Items = append(snap.Items, wire.ConvItem{ID: id, Seq: int64(i + 1), Kind: wire.ConvKindText})
@@ -1160,8 +1162,8 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 			}
 		}
 	}
-	live := func(rev int64) {
-		fromDaemon(wire.TypeConvEvent, wire.ConvDelta{SessionID: "s-waits", Epoch: "live", Rev: rev, Op: "upsert", Item: &wire.ConvItem{ID: "reply", Seq: 4, Kind: wire.ConvKindText}})
+	live := func(id string) {
+		fromDaemon(wire.TypeConvEvent, wire.ConvDelta{SessionID: "s-waits", Epoch: "live", Rev: daemonRev.Add(1), Op: "upsert", Item: &wire.ConvItem{ID: id, Seq: 4, Kind: wire.ConvKindText}})
 	}
 
 	var app, web, staleWeb page
@@ -1186,12 +1188,12 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 		}
 	}
 
-	live(21)
+	live("reply")
 	stored, err := wire.NewFrame(wire.TypeConvEvent, wire.ConvDelta{SessionID: "s-waits", Op: wire.ConvOpStored})
 	mcpCheck.NoError(t, err)
 	a.broadcastConversation("s-waits", stored) // 入库通知由 relay 自己发
-	live(22)
-	for delta := (wire.ConvDelta{}); delta.Rev != 22; {
+	live("card")
+	for delta := (wire.ConvDelta{}); delta.Item == nil || delta.Item.ID != "card"; {
 		_, delta = next(&app)
 	}
 	if app.reloads != 0 {
@@ -1213,7 +1215,7 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 	open(&app, "", "again")
 	next(&app)
 	complete(&app, "reconnect")
-	live(app.rev + 1)
+	live("reply")
 	next(&app)
 	if app.reloads != 0 {
 		t.Errorf("after reconnect the app reloaded %d times", app.reloads)
