@@ -374,6 +374,49 @@ func (a *App) addonRemoteService(ctx context.Context, install addonInstall, serv
 	return service, credential, nil
 }
 
+// addonToolDefinition is the declared tool, or for one only observed on a
+// server an unrated stand-in that names where to call it.
+func addonToolDefinition(install addonInstall, manifest *addon.Manifest, name string) (addon.Tool, error) {
+	definition, declared := manifest.Tools[name]
+	if declared {
+		return definition, nil
+	}
+	var catalog struct {
+		ObservedServers map[string]string `json:"observedToolServers"`
+	}
+	if json.Unmarshal(install.ManifestJSON, &catalog) == nil {
+		definition.Server = catalog.ObservedServers[name]
+	}
+	if definition.Server == "" && len(manifest.Servers) == 1 {
+		for server := range manifest.Servers {
+			definition.Server = server
+		}
+	}
+	if _, exists := manifest.Servers[definition.Server]; !exists {
+		return definition, addonProblem{Code: "ops_upstream_rejected"}
+	}
+	definition.Risk = "unrated"
+	return definition, nil
+}
+
+// addonRemoteFailure names what a failed call to a plugin's remote server means.
+func (a *App) addonRemoteFailure(ctx context.Context, binding mcpBinding, sent bool, risk string, err error) error {
+	if binding.ItemID != "" && mcpUpstreamStatus(err, http.StatusUnauthorized) {
+		return a.markExpired(ctx, binding)
+	}
+	if mcpUpstreamStatus(err, http.StatusForbidden) || mcpUpstreamStatus(err, http.StatusUnauthorized) {
+		return addonProblem{Code: "ops_permission_denied"}
+	}
+	if errors.Is(err, errMCPUpstreamDenied) {
+		return err
+	}
+	var upstream *mcpUpstreamError
+	if sent && (!errors.As(err, &upstream) || upstream.status >= http.StatusInternalServerError) {
+		return addonCallInterrupted(risk)
+	}
+	return addonProblem{Code: "ops_upstream_rejected"}
+}
+
 func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpService, tool mcpCatalogTool, args json.RawMessage,
 	en bool, credential mcpCredential, binding mcpBinding, frozen json.RawMessage) (json.RawMessage, error) {
 	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
@@ -390,23 +433,9 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 	if err != nil {
 		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	definition, declared := manifest.Tools[tool.Name]
-	if !declared {
-		var catalog struct {
-			ObservedServers map[string]string `json:"observedToolServers"`
-		}
-		if json.Unmarshal(install.ManifestJSON, &catalog) == nil {
-			definition.Server = catalog.ObservedServers[tool.Name]
-		}
-		if definition.Server == "" && len(manifest.Servers) == 1 {
-			for server := range manifest.Servers {
-				definition.Server = server
-			}
-		}
-		if _, exists := manifest.Servers[definition.Server]; !exists {
-			return nil, addonProblem{Code: "ops_upstream_rejected"}
-		}
-		definition.Risk = "unrated"
+	definition, err := addonToolDefinition(install, manifest, tool.Name)
+	if err != nil {
+		return nil, err
 	}
 	timeout := definition.TimeoutSec
 	if timeout == 0 {
@@ -453,20 +482,7 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 			return err
 		})
 		if err != nil {
-			if binding.ItemID != "" && mcpUpstreamStatus(err, http.StatusUnauthorized) {
-				return nil, a.markExpired(ctx, binding)
-			}
-			if mcpUpstreamStatus(err, http.StatusForbidden) || mcpUpstreamStatus(err, http.StatusUnauthorized) {
-				return nil, addonProblem{Code: "ops_permission_denied"}
-			}
-			if errors.Is(err, errMCPUpstreamDenied) {
-				return nil, err
-			}
-			var upstream *mcpUpstreamError
-			if sent && (!errors.As(err, &upstream) || upstream.status >= http.StatusInternalServerError) {
-				return nil, addonCallInterrupted(definition.Risk)
-			}
-			return nil, addonProblem{Code: "ops_upstream_rejected"}
+			return nil, a.addonRemoteFailure(ctx, binding, sent, definition.Risk, err)
 		}
 	} else {
 		if install.RunKind != "machine" && install.RunKind != "cloud" {

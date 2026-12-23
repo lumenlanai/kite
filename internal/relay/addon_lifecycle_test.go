@@ -370,7 +370,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 				daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
 				daemon.mcpServicesCap = true
 			}
-			mcpCheck.Contains(t, reply.Body.String(), check.code, check.name)
+			mcpCheck.Contains(t, reply.Body.String(), check.code)
 			mcpCheck.Equal(t, check.status, reply.Code, check.name, reply.Body.String())
 			var saved int
 			mcpCheck.NoError(t, keyApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM vault_items WHERE scope_id='user-alice'").Scan(&saved))

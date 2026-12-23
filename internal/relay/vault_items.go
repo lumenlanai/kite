@@ -500,8 +500,7 @@ func (a *App) replaceVaultItem(ctx context.Context, actor, id string, in vaultIt
 	}
 	if err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		// Bindings before the item, the order every writer takes them in.
-		if _, err := tx.ExecContext(ctx, `UPDATE mcp_bindings SET account_label=? WHERE member=? AND vault_item_id=?
-			AND secret_ct IS NULL AND credential_ref IS NULL`, mcpNullableString(account), actor, id); err != nil {
+		if err := setItemAccount(ctx, tx, actor, id, account); err != nil {
 			return err
 		}
 		return staged.Commit(tx)
@@ -573,8 +572,7 @@ func (a *App) removeVaultItem(ctx context.Context, actor, id string, uses int) e
 		if bound != uses {
 			return mcpError{code: "vault_item_in_use", usedBy: vaultUses(using)}
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM vault_items WHERE id=? AND scope='member' AND scope_id=?", id, actor)
-		return err
+		return deleteMemberItem(ctx, tx, actor, id)
 	}); err != nil {
 		return err
 	}

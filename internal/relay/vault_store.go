@@ -141,6 +141,18 @@ func (s mcpStore) lockItemBindings(ctx context.Context, tx *sql.Tx, member, item
 	return len(services), err
 }
 
+// setItemAccount updates the account name of every connection using an item.
+func setItemAccount(ctx context.Context, tx *sql.Tx, member, item, account string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE mcp_bindings SET account_label=? WHERE member=? AND vault_item_id=?
+		AND secret_ct IS NULL AND credential_ref IS NULL`, mcpNullableString(account), member, item)
+	return err
+}
+
+func deleteMemberItem(ctx context.Context, tx *sql.Tx, member, id string) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM vault_items WHERE id=? AND scope='member' AND scope_id=?", id, member)
+	return err
+}
+
 // rejectHeld records that the service refused the value this binding read. A
 // replaced or reselected value is not marked: its generation or epoch differs.
 // Bookkeeping: updated_at_ms is left alone.

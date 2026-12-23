@@ -163,7 +163,7 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 		before := len(upstream.seen())
 		reply := call(plugin, "read")
 		after := upstream.seen()
-		mcpCheck.Len(t, after, before+1, reply)
+		mcpCheck.Equal(t, before+1, len(after), reply)
 		return after[len(after)-1]
 	}
 
@@ -182,7 +182,7 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 		Call   wire.OpsCallView
 	}
 	cardReply := call(plugins[0], "write")
-	mcpCheck.NoError(t, json.Unmarshal([]byte(cardReply), &card), cardReply)
+	mcpCheck.NoError(t, json.Unmarshal([]byte(cardReply), &card))
 	mcpCheck.Equal(t, "needs_confirmation", card.Status, cardReply)
 	if card.Call.Preview == nil {
 		t.Fatalf("no preview: %s", cardReply)
