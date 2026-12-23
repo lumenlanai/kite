@@ -588,6 +588,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   await router.push('/?settings=plugins&plugin=ad_up')
   await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toContain('1.1.0'))
   await click(tid('plugin-primary'))
+  expect([$(tid('plugin-diff')), $(tid('plugin-confirm'))!.textContent!.includes('确认后更新到新版本。')]).toEqual([null, true])
   for (const x of useToasts().items.value) dismissToast(x.id)
   vi.useFakeTimers()
   try {
