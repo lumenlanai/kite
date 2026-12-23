@@ -15,7 +15,6 @@ import (
 // and every place agrees on it.
 func TestConnectionExpiryAttention(t *testing.T) {
 	app, router, daemon := setupMCP(t)
-	app.cfg.PublicURL = "https://kite.example"
 	t.Cleanup(func() {
 		_, err := app.addons.db.Exec("DELETE FROM oauth_client_apps WHERE client_id='app-client'")
 		mcpCheck.NoError(t, err)
@@ -92,5 +91,5 @@ func TestConnectionExpiryAttention(t *testing.T) {
 		}
 	}
 	mcpCheck.True(t, found)
-	mcpCheck.NotEmpty(t, s.called(), "still released")
+	mcpCheck.NotEmpty(t, s.called()) // still released
 }

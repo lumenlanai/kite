@@ -40,7 +40,6 @@ func (v keyLookupVault) BoundMCPCredential(_ context.Context, member, _ string) 
 // J8: registering the app a plugin signs in with, and finding the key it uses.
 func TestConnectAppRegistration(t *testing.T) {
 	app, router, _ := setupMCP(t)
-	app.cfg.PublicURL = "https://kite.example"
 	t.Cleanup(func() {
 		_, err := app.addons.db.Exec("DELETE FROM oauth_client_apps WHERE client_id IN ('app-client','app-next')")
 		mcpCheck.NoError(t, err)
@@ -110,8 +109,8 @@ func TestConnectAppRegistration(t *testing.T) {
 
 	audit, err := json.Marshal(app.audit.Query(AuditQuery{Actor: "user-alice", MaxRows: 200}))
 	mcpCheck.NoError(t, err)
-	mcpCheck.Contains(t, string(audit), AuditMCPConnectAppSet)
-	mcpCheck.Contains(t, string(audit), AuditMCPConnectAppDelete)
+	mcpCheck.Contains(t, string(audit), string(AuditMCPConnectAppSet))
+	mcpCheck.Contains(t, string(audit), string(AuditMCPConnectAppDelete))
 	for _, shown := range append(replies, string(audit)) {
 		if strings.Contains(shown, appSecretMark) {
 			t.Fatalf("the app secret was shown: %s", shown)
