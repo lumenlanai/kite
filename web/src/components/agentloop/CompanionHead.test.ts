@@ -100,6 +100,21 @@ it('两种模式下关闭入口只有页头一个，各状态的显示与可用�
     expect(closeBtns(w)[0]!.text()).toBe('关闭对话')
     expect(closeBtns(w)[0]!.attributes('disabled')).toBeUndefined()
   }
+  // 额度与上下文：成员和主持一样显示；没报上下文就不写；交接只属主持；已结束的、命令行会话不显示。
+  const group = useAgentWorkStore().groups.find((g) => g.taskId === 'tk_1')!
+  const headOf = (session: Session, role: 'main' | 'member' | 'former') => {
+    const head = mount(CompanionHead, { props: { group, session, role }, global: { stubs: STUBS } })
+    const got = [head.find('agent-quota-chip-stub').exists(), head.find('[data-testid="companion-context"]').exists() ? head.get('.ch-ctx-full').text() : '', head.find('[data-testid="companion-handoff"]').exists()]
+    head.unmount()
+    return got
+  }
+  const context = { used: 92_000, window: 200_000, at: '2026-11-09T00:00:00Z' }
+  expect(headOf(mk('host', 'main', { context }), 'main')).toEqual([true, '上下文 46%', true])
+  expect(headOf(mk('m1', 'member', { context }), 'member')).toEqual([true, '上下文 46%', false])
+  expect(headOf(mk('m1', 'member'), 'member')).toEqual([true, '', false])
+  expect(headOf(mk('m-end', 'member', { context, running: false, endedAt: '2026-11-09T01:00:00Z' }), 'member')).toEqual([false, '', false])
+  expect(headOf(mk('m-sh', 'member', { context, kind: 'shell' }), 'member')).toEqual([false, '', false])
+  expect(headOf(mk('old', 'main', { context }), 'former')[0]).toBe(false)
   // FX5：对话模式页头有「换成极客模式」（与极客模式同一个切换函数）；没有终端的 DeepSeek 结构化对话不给。
   const choose = vi.spyOn(useUiModeStore(), 'choose').mockResolvedValue(true)
   const machineWith = (terminal: boolean) => [{ id: 'm1', online: true, agents: [{ name: 'codex', conversation: { supported: true, features: ['conv.page.v1'] }, terminal }] }] as never

@@ -60,7 +60,9 @@ const hold = computed(() => (status.value === 'roundDone' || status.value === 'b
 const dotText = computed(() => (hold.value ? `${statusText.value} · ${holdChipText(watchlist.value)}` : statusText.value))
 const showHolds = computed(() => !!watchlist.value && holdCount(watchlist.value) > 0)
 const ended = computed(() => status.value === 'ended')
-const ratio = computed(() => (props.role === 'main' && !ended.value ? contextRatio(props.session) : null))
+// 额度与上下文：主持和成员都显示；交接前的主持、已结束的、命令行会话不显示。
+const showMetrics = computed(() => props.role !== 'former' && !ended.value && props.session.kind !== 'shell')
+const ratio = computed(() => (showMetrics.value ? contextRatio(props.session) : null))
 const level = computed(() => contextLevel(ratio.value))
 const pct = computed(() => Math.round((ratio.value ?? 0) * 100))
 
@@ -182,14 +184,13 @@ function doClose() {
   confirmClose.value = false
   kite.killSession(props.session.id)
 }
-const showMetrics = computed(() => props.role === 'main' && !ended.value)
 const showGrant = computed(() => props.role === 'main' && !ended.value && !!props.group.taskId && !plain.value)
 // 还没有代号、只有一个对话的轻量行动用不着「同时几路」：没有第二路可派时，这个数只是噪音。
 const showConcurrency = computed(() => showGrant.value && (!!props.group.codename || props.group.sessions.length > 1))
 </script>
 
 <template>
-  <header class="ch" :class="{ notitle: !title }" :data-status="status" data-testid="companion-head">
+  <header class="ch" :class="{ notitle: !title, side: role === 'member' && showMetrics }" :data-status="status" data-testid="companion-head">
     <div class="ch-in">
       <div class="ch-title">
         <span v-if="!(alone && role === 'main')" class="ch-role" :class="`role-${role}`">{{ roleText }}</span>
@@ -463,6 +464,10 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
   .ch-role { display: none; }
   .ch-in { grid-template-areas: 'title' 'act' 'meta'; grid-template-columns: minmax(0, 1fr); row-gap: 3px; }
   .ch-act { justify-content: flex-start; flex-wrap: wrap; row-gap: 4px; }
+  /* 成员：额度与上下文放到名字那一行的右端，按钮行照旧，页头不变高。 */
+  .side .ch-in { position: relative; }
+  .side .ch-title { padding-right: 88px; }
+  .side .ch-metrics { position: absolute; right: 12px; top: 6px; height: 26px; }
 }
 
 /* ── 标题浮层 ── */

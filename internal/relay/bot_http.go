@@ -62,7 +62,11 @@ type botArguments struct {
 	Timezone          string `json:"tz"`
 	TimezoneSource    string `json:"source"`
 	Text              string `json:"text"`
+	Preview           bool   `json:"preview"`
 }
+
+// botReadTimezone backs the web-only time zone read; agents use kite_bot_options and the preview.
+const botReadTimezone = "account_timezone"
 
 func (a *App) registerBotRoutes(web *gin.RouterGroup) {
 	for _, route := range []struct{ verb, path, method string }{
@@ -79,6 +83,7 @@ func (a *App) registerBotRoutes(web *gin.RouterGroup) {
 		{"GET", "/bots/:id/runs/:rid", sessiontools.BotGetRun},
 		{"GET", "/bots/:id/runs/:rid/result", sessiontools.BotReadResult},
 		{"POST", "/bots/:id/runs/:rid/follow-up", sessiontools.BotFollowUp},
+		{"GET", "/account/timezone", botReadTimezone},
 		{"POST", "/account/timezone", sessiontools.SetTimezone},
 	} {
 		web.Handle(route.verb, route.path, a.denyDemo(route.method), a.botHTTP(route.method))
@@ -106,6 +111,9 @@ func (a *App) botHTTP(method string) gin.HandlerFunc {
 				botHTTPError(c, botInvalid("limit"))
 				return
 			}
+		}
+		if method == botReadTimezone {
+			in.Timezone, in.Preview = c.GetQuery("preview")
 		}
 		actor := webActor(c)
 		if !a.isUserWebSession(c) || (c.Request.Method != http.MethodGet && !a.checkWebOrigin(c.Request)) {
@@ -173,7 +181,15 @@ func (a *App) botDispatch(ctx context.Context, caller botCaller, method string, 
 	switch method {
 	case sessiontools.BotOptions:
 		return a.botOptions(ctx, owner)
+	case botReadTimezone:
+		if in.Preview {
+			return a.previewAccountTimezone(ctx, owner, in.Timezone)
+		}
+		return a.readTimezoneView(ctx, owner)
 	case sessiontools.SetTimezone:
+		if in.Preview {
+			return a.previewAccountTimezone(ctx, owner, in.Timezone)
+		}
 		if in.TimezoneSource == "" {
 			in.TimezoneSource = "user"
 		}
@@ -622,7 +638,7 @@ func (a *App) botOptions(ctx context.Context, owner string) (any, error) {
 		events = append(events, event)
 	}
 	slices.Sort(events)
-	tz, err := a.accountTimezone(ctx, owner)
+	zone, err := a.readTimezoneView(ctx, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -642,7 +658,7 @@ func (a *App) botOptions(ctx context.Context, owner string) (any, error) {
 			}
 		}
 	}
-	return map[string]any{"machines": machines, "groups": groups, "events": events, "timezone": tz.String(), "services": services,
+	return map[string]any{"machines": machines, "groups": groups, "events": events, "timezone": zone.Name, "timezoneSet": zone.Set, "services": services,
 		"modelOptions": a.modelOptionsFor(ctx, owner), "effortOptions": a.effortOptionsFor(ctx, owner)}, nil
 }
 

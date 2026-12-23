@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -134,6 +135,65 @@ func TestReadinessAndDispatchNameAccountKeyProblem(t *testing.T) {
 			}
 			if got.Code != row.mcp || got.UIRow != 6 || len(got.Actions) != 3 || got.Actions[0] != "manage_keytail" {
 				t.Fatalf("MCP row: %+v", got)
+			}
+		})
+	}
+}
+
+// 防：Windows 上密钥送达有意关着，却被说成「需要更新」，用户更新到最新也没用。密钥状态、旧字段、MCP 行、启动前检查与分档要同一个说法。
+func TestSavedKeyOnComputersWithoutDelivery(t *testing.T) {
+	ctx := context.Background()
+	const owner, machine = "alice", "PC-PLATFORM"
+	saved, none := agentKeyState("rb_platform", 1, true), agentKeyState("", 0, true)
+	for _, row := range []struct {
+		name, os           string
+		v2                 bool
+		state              ext.AgentKeyVaultState
+		machineState, code string
+		oldReason          string
+		mcpCode            string
+		actions            []string
+		startErr           string // 启动前检查的失败码；空 = 放行
+		keyReason          string // 分档 keyReason，取自就绪检查的码
+	}{
+		{"windows", "windows", false, saved, "M2", "key_platform_unsupported", "key_platform_unsupported", "key_platform_unsupported", []string{"stop"}, "key_platform_unsupported", "key_platform_unsupported"},
+		{"old mac", "darwin", false, saved, "M1", "injection_update_required", "daemon_update_required", "injection_update_required", []string{"update", "stop"}, "injection_update_required", "daemon_update_required"},
+		{"windows with delivery", "windows", true, saved, "M3", "", "", "saved_key_provided", []string{"replace", "stop"}, "", ""},
+		{"windows without a saved key", "windows", false, none, "M2", "key_platform_unsupported", "key_platform_unsupported", "local_unverified", []string{"setup"}, "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			app := newTestApp()
+			app.agentKeys = newAgentKeyService(newMemAgentKeyRepo(), &agentKeyStub{state: row.state})
+			dc := seedOwnedMachine(app, owner, machine, "")
+			app.registry.Connect(machine, "host", "~/work", []AgentInfo{{Name: "deepseek", Vendor: "deepseek-harness", Installed: true, State: AgentIdle}}, MachineScope{})
+			app.registry.SetMachineOS(machine, row.os)
+			dc.agentKeyV2 = row.v2
+			if err := app.agentKeys.Recheck(ctx, owner, true); err != nil {
+				t.Fatal(err)
+			}
+			support, err := app.agentKeySupport(ctx, owner)
+			if err != nil || len(support.AgentKey.Machines) != 1 || len(support.Machines) != 1 {
+				t.Fatalf("support: %+v %v", support, err)
+			}
+			got, old := support.AgentKey.Machines[0], support.Machines[0]
+			if got.State != row.machineState || got.Code != row.code || string(old.Reason) != row.oldReason {
+				t.Fatalf("machine: %+v, old row: %+v", got, old)
+			}
+			status, err := app.agentKeyStatus(ctx, agentCredential{Owner: owner})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view := status.(map[string]any)["perMachine"].([]map[string]any)[0]["result"].(*agentKeyResult)
+			if view.Code != row.mcpCode || !slices.Equal(view.Actions, row.actions) {
+				t.Fatalf("status row: %+v", view)
+			}
+			_, err = app.prepareDSHFrame(ctx, owner, machine, mustFrame(t, wire.TypeSessionStart, wire.SessionStart{Agent: "deepseek", RequestID: "start-platform"}))
+			if row.startErr == "" && err != nil || row.startErr != "" && (err == nil || err.Error() != row.startErr) {
+				t.Fatalf("start check: %v, want %q", err, row.startErr)
+			}
+			tiers := app.dispatchTierAvailability(ctx, owner, ext.DispatchTier{Key: "deep", Agent: "deepseek"})
+			if len(tiers) != 1 || tiers[0].KeyReason != row.keyReason {
+				t.Fatalf("tier: %+v", tiers)
 			}
 		})
 	}
