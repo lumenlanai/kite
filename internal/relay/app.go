@@ -3053,7 +3053,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			if err := a.convergeEndedSession(ended, ev.Message); err != nil {
 				a.log.Warn("会话换档时保存旧进程结束记录失败", zap.Error(err))
 			}
-			a.broadcastFleet()
+			a.permissionProcessEnded(ev.SessionID)
 			return
 		}
 		a.stagedSessionEnded(ev.SessionID) // 暂存里留着的标「没送到」，不再接受改动

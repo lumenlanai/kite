@@ -950,6 +950,14 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	}
 	meta.readyDue = emitStarted                    // session.ready comes from this spawn: hold native turns until it is out
 	p.registerSessionLocked(sessionID, sess, meta) // now 种子活跃计时，交给 ptySession 热路径无锁更新
+	// 与登记同一把锁下计数：CloseAll 看得见这个会话，就一定等得到它收尾。
+	p.sessWG.Add(1)
+	countHandedOver := false
+	defer func() {
+		if !countHandedOver {
+			p.sessWG.Done()
+		}
+	}()
 	p.mu.Unlock()
 	if codexLaunch.cs != nil && codexPS != nil {
 		// 登记之后才开始上报忙闲：上报要按 sessionID 找到这把会话。
@@ -1130,7 +1138,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		}()
 	}
 
-	p.sessWG.Add(1) // CloseAll 据此等收尾 goroutine 落完持久化再 clearRunning（确定性收口）
+	countHandedOver = true // CloseAll 据此等收尾 goroutine 落完持久化再 clearRunning（确定性收口）
 	go func() {
 		defer p.sessWG.Done()
 		if sessionBuildCacheLease != nil {

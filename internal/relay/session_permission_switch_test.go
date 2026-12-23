@@ -18,6 +18,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/stagedq"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -781,10 +782,24 @@ func TestPermissionSwitchAfterTurn(t *testing.T) {
 func TestPermissionSwitchClosedByUser(t *testing.T) {
 	t.Run("queued", func(t *testing.T) {
 		f := newPermissionFlow(t)
-		startPermissionTurn(t, f.a)
+		turn, ok := f.a.prepareTurnStarted(f.sid)
+		if !ok {
+			t.Fatal("turn did not start")
+		}
 		f.request("auto", "after_turn")
-		f.stopped(true)
+		if code := f.a.killSessionAs(f.owner, nil, "", "web", wire.SessionKill{RequestID: "close", SessionID: f.sid}, ""); code != "" {
+			t.Fatal(code)
+		}
 		f.outcome(wire.PermissionRequestFailed, errSwitchSessionEnded)
+		// 关闭指令还没落地时这一轮先结束：不能再开始换。
+		f.a.handleDaemonFrame(f.machine, mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: f.sid, Generation: turn.Generation, Code: "completed"}))
+		time.Sleep(50 * time.Millisecond)
+		for _, frame := range collectDaemonFrames(f.conn) {
+			var kill wire.SessionKill
+			if frame.Type == wire.TypeSessionKill && frame.Decode(&kill) == nil && kill.Reason == "permission_switch" {
+				t.Fatalf("switch started after close: %+v", kill)
+			}
+		}
 	})
 	for _, moment := range []string{"stopping", "stopped", "resuming"} {
 		t.Run(moment, func(t *testing.T) {
@@ -853,7 +868,16 @@ func TestPermissionSwitchHoldsMessages(t *testing.T) {
 			if n := countFrames(collectDaemonFrames(r.dc), wire.TypeTermDeliver); n != 0 {
 				t.Fatalf("wrote to the old process: %d", n)
 			}
+			// 拿住记录锁：旧进程停了、续接还没登记的那一段。智能体发消息照常受理，按键一律不写。
+			r.app.permissionRequestMu.Lock()
 			f.stopped(true)
+			_, _, keyErr := r.app.executeSessionControl(t.Context(), watchRigOwner, sessiontools.Input, sessionToolArgs{SessionID: r.sid, Keys: []string{"enter"}})
+			_, sendErr := r.app.executeSessionToolWrite(t.Context(), watchRigOwner, sessiontools.Send, sessionToolArgs{SessionID: r.sid, Text: "智能体消息", DeliveryID: "mcp-1", Key: "mcp-1"})
+			r.app.permissionRequestMu.Unlock()
+			if keyErr == nil || !strings.Contains(keyErr.Error(), "session_unavailable") || sendErr != nil {
+				t.Fatalf("between stop and resume: keys=%v send=%v", keyErr, sendErr)
+			}
+			time.Sleep(5 * time.Millisecond)
 			target := f.resume()
 			if pending := r.app.approvals.Pending(); len(pending) != 0 {
 				t.Fatalf("old approval card survived: %+v", pending)
@@ -862,8 +886,6 @@ func TestPermissionSwitchHoldsMessages(t *testing.T) {
 			if !r.w.fireTimer(r.ctx, timer) {
 				t.Fatal("timer did not fire")
 			}
-			time.Sleep(5 * time.Millisecond)
-			send("mcp-1", "mcp", "智能体消息")
 			f.refused(target)
 			original := f.resume()
 			rows := func() []sessionDelivery {
@@ -908,7 +930,7 @@ func TestPermissionSwitchHoldsMessages(t *testing.T) {
 				t.Fatalf("first write = %+v %v", first, err)
 			}
 			got := rows()
-			if len(got) != 3 || got[0].Text != "网页消息" || !strings.Contains(got[1].Text, "回来看看") || got[2].Text != "智能体消息" {
+			if len(got) != 3 || got[0].Text != "网页消息" || got[1].Text != "智能体消息" || !strings.Contains(got[2].Text, "回来看看") {
 				t.Fatalf("order = %+v", got)
 			}
 		})
@@ -955,6 +977,8 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 		{"stopped", wire.PermissionRequestFailed, "switch_failed_ended"},
 		{"offline", wire.PermissionRequestUnconfirmed, ""},
 		{"stale", wire.PermissionRequestUnconfirmed, ""},
+		{"resume_dies", wire.PermissionRequestFailed, "switch_failed_ended"},
+		{"stage_unwritable", wire.PermissionRequestFailed, "switch_failed_ended"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sid := "s_" + uuid.NewString() // 受理只认生产格式的编号
@@ -963,7 +987,11 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 			t.Cleanup(func() { _ = repo.DeleteSession(sid) })
 			var shutdown context.CancelFunc
 			server := func() (*App, *wsConn) {
-				a := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Repo: repo})
+				var store SessionRepo = repo
+				if tc.name == "stage_unwritable" {
+					store = stageFailingRepo{repo}
+				}
+				a := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Repo: store})
 				a.backgroundCtx, shutdown = context.WithCancel(context.Background())
 				conn := seedOwnedMachine(a, permTestOwner, permTestMachine, "")
 				conn.sessionResumeModeCap, conn.sessionResumeModeV2Cap = true, true
@@ -984,7 +1012,16 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 			f.request("auto", "now")
 			receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill)
 			running := prepared.RunID
-			if tc.name == "target_run" || tc.name == "original_run" {
+			if tc.name == "stage_unwritable" {
+				f.stopped(true)
+				f.refused(f.resume())
+				f.outcome(tc.state, tc.reason)
+				if n := countFrames(collectDaemonFrames(conn), wire.TypeSessionResume); n != 0 {
+					t.Fatalf("resumed without the stage recorded: %d", n)
+				}
+				return
+			}
+			if tc.name == "target_run" || tc.name == "original_run" || tc.name == "resume_dies" {
 				f.stopped(true)
 				resume := f.resume()
 				if tc.name == "original_run" {
@@ -995,7 +1032,7 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 			}
 
 			// 正常关停：根 ctx 取消，流程里的等待全部返回，记录原样留给重启后。
-			stage := map[string]string{"target_run": "target", "original_run": "original"}[tc.name]
+			stage := map[string]string{"target_run": "target", "original_run": "original", "resume_dies": "target"}[tc.name]
 			requireApplying := func(a *App) {
 				t.Helper()
 				for wait := time.Now().Add(300 * time.Millisecond); time.Now().Before(wait); time.Sleep(10 * time.Millisecond) {
@@ -1042,13 +1079,16 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				hello := wire.Hello{MachineID: permTestMachine, HasRunningSessions: true}
 				if tc.name != "stopped" {
 					hello.RunningSessions = []string{sid}
-					hello.RunningRuns = []wire.RunningRun{{SessionID: sid, RunID: running, Ready: true}}
+					hello.RunningRuns = []wire.RunningRun{{SessionID: sid, RunID: running, Ready: tc.name != "resume_dies"}}
 				}
 				if !a.reconcileDaemonSessions(permTestMachine, hello, a.helloStartingFor(permTestMachine, hello), false, 0) {
 					t.Fatal("reconcile failed")
 				}
 				if tc.name == "target_run" || tc.name == "original_run" {
 					after.ready(wire.SessionResume{RunID: running})
+				}
+				if tc.name == "resume_dies" { // 对账后续接进程才没起来：当场判，不等期限
+					a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: sid, RunID: running, Code: "resume_failed"}))
 				}
 				if tc.name == "old_run" {
 					expireSwitchDeadline(t, deadlines, 45*time.Second)
@@ -1060,6 +1100,18 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stageFailingRepo 写不进「退回原权限」这一步。
+type stageFailingRepo struct{ *mysqlSessionRepo }
+
+func (r stageFailingRepo) SaveEvent(e StoredEvent) (bool, error) {
+	var slot switchSlotRecord
+	if e.Type == switchSlotEvent && e.Frame.Decode(&slot) == nil && slot.Permission != nil &&
+		slot.Permission.Pending != nil && slot.Permission.Pending.Stage == "original" {
+		return false, errors.New("write failed")
+	}
+	return r.mysqlSessionRepo.SaveEvent(e)
 }
 
 type switchFixtureDeadline struct {

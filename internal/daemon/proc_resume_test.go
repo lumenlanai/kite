@@ -37,7 +37,15 @@ func newResumeTestLink(t *testing.T) *RelayLink {
 	l.sup.SetSessionStartedBarrier(l.reserveAndAwaitSessionStartedWithTimeout)
 	l.sup.SetSessionStartedResolvers(l.commitSessionStarted, l.cancelSessionStarted)
 	l.sup.finishResumeStartReservation = l.completeUnstartedSession
-	t.Cleanup(func() { releaseAndWaitTestSessions(t, l.sup, l.sup.CloseAll) })
+	t.Cleanup(func() {
+		// 续接协程在回了启动帧之后还要记收尾计数、写状态文件，等它跑完再收尾。
+		eventuallyWithin(t, 5*time.Second, "续接协程收尾", func() bool {
+			l.sup.mu.Lock()
+			defer l.sup.mu.Unlock()
+			return len(l.sup.resumeRuns) == 0
+		})
+		releaseAndWaitTestSessions(t, l.sup, l.sup.CloseAll)
+	})
 	return l
 }
 

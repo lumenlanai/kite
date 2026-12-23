@@ -13,6 +13,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/stagedq"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -300,7 +301,7 @@ func (a *App) beginPermissionHold(ctx context.Context, sid, requestID string) *p
 	a.permissionSwitchMu.Lock()
 	defer a.permissionSwitchMu.Unlock()
 	ph := a.permissionSwitching[sid]
-	if ph == nil || ph.requestID != requestID || ph.launching || ph.step >= permissionStepStopping {
+	if ph == nil || ph.requestID != requestID || ph.launching || ph.closing || ph.step >= permissionStepStopping {
 		return nil
 	}
 	ph.launching, ph.step, ph.busy, ph.generation = true, permissionStepHolding, ph.busy || busy, s.PhaseGeneration
@@ -310,6 +311,8 @@ func (a *App) beginPermissionHold(ctx context.Context, sid, requestID string) *p
 
 // hasAutoStaged：排队条里有等着自动送出的。读不到按有算，新消息排在后面。
 func (a *App) hasAutoStaged(ctx context.Context, sid string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second) // 调用方持暂存锁，不能无限等
+	defer cancel()
 	list, err := a.staged.snapshot(ctx, sid)
 	return err != nil || len(list.Items) > 0 && list.Mode == wire.StagedModeAuto
 }
@@ -413,17 +416,17 @@ func (a *App) abortPermissionLaunch(ph *permissionSwitch, cause error) error {
 }
 
 func (a *App) dropPermissionRecord(ph *permissionSwitch) {
-	a.permissionRequestMu.Lock()
-	defer a.permissionRequestMu.Unlock()
-	s, ok := a.sessions.Get(ph.sid)
-	if !ok || s.PermissionRecord == nil || s.PermissionRecord.Pending == nil || s.PermissionRecord.Pending.RequestID != ph.requestID {
-		return
-	}
-	record := *s.PermissionRecord
-	record.Pending = nil
-	if err := a.sessions.SetPermissionRecord(ph.sid, &record); err != nil {
-		a.log.Warn("撤销换权限请求失败", zap.String("session", ph.sid), zap.Error(err))
-	}
+	a.persistPermission(ph.sid, "撤销换权限请求落库失败，后台继续写", func() error {
+		a.permissionRequestMu.Lock()
+		defer a.permissionRequestMu.Unlock()
+		s, ok := a.sessions.Get(ph.sid)
+		if !ok || s.PermissionRecord == nil || s.PermissionRecord.Pending == nil || s.PermissionRecord.Pending.RequestID != ph.requestID {
+			return nil
+		}
+		record := *s.PermissionRecord
+		record.Pending = nil
+		return a.sessions.SetPermissionRecord(ph.sid, &record)
+	})
 }
 
 func (a *App) requeuePermissionSwitch(ph *permissionSwitch) {
@@ -675,7 +678,9 @@ func (a *App) resumeForPermission(ph *permissionSwitch, mode wire.PermissionMode
 	if a.permissionShuttingDown() {
 		return resumeRunUnconfirmed, false // 不改阶段、不发续接
 	}
-	a.markPermissionStage(ph, stage)
+	if a.markPermissionStage(ph, stage) != nil {
+		return resumeRunTerminal, false // 按续接没起来走现有出口
+	}
 	ctx, cancel := a.withPermissionSwitchTimeout(ph.ctx, permissionSwitchResumeBudget)
 	defer cancel()
 	// 电脑断线：这段期限内连回来就继续。
@@ -700,20 +705,26 @@ func (a *App) resumeForPermission(ph *permissionSwitch, mode wire.PermissionMode
 	return a.legacyWaitResume(ctx, ph.sid, want, dispatch.runID), dispatch.runCancelCap
 }
 
-func (a *App) markPermissionStage(ph *permissionSwitch, stage string) {
+// markPermissionStage 在发续接之前记下这次起的是哪一档；重启后靠它判换成还是退回，记不下就不能发。
+func (a *App) markPermissionStage(ph *permissionSwitch, stage string) error {
 	a.permissionRequestMu.Lock()
 	defer a.permissionRequestMu.Unlock()
 	s, ok := a.sessions.Get(ph.sid)
 	if !ok || s.PermissionRecord == nil || s.PermissionRecord.Pending == nil || s.PermissionRecord.Pending.RequestID != ph.requestID {
-		return
+		return errors.New("request_unavailable")
 	}
 	record := *s.PermissionRecord
 	pending := *record.Pending
 	pending.Stage = stage
 	record.Pending = &pending
-	if err := a.sessions.SetPermissionRecord(ph.sid, &record); err != nil {
-		a.log.Warn("换权限阶段落库失败", zap.String("session", ph.sid), zap.Error(err))
+	var err error
+	for range 3 {
+		if err = a.sessions.SetPermissionRecord(ph.sid, &record); err == nil {
+			return nil
+		}
 	}
+	a.log.Warn("换权限阶段落库失败，这次不续接", zap.String("session", ph.sid), zap.Error(err))
+	return err
 }
 
 func (a *App) legacyWaitResume(ctx context.Context, sid string, mode wire.PermissionMode, runID string) resumeRunState {
@@ -858,21 +869,25 @@ func (a *App) dropPermissionCards(sid string) {
 	}
 }
 
-// closePermissionSwitch：用户关对话。已经开始换的标上 closing，流程收 session_ended，不再续接、不回滚。
+// closePermissionSwitch：用户关对话。排着的当场收 session_ended；已经开始换的标上 closing，由流程收，不再续接、不回滚。
 func (a *App) closePermissionSwitch(sid string) {
 	unlock := a.lockSessionLifecycle(sid)
-	defer unlock()
 	a.permissionSwitchMu.Lock()
 	ph := a.permissionSwitching[sid]
-	if ph == nil || ph.step < permissionStepHolding {
+	if ph == nil {
 		a.permissionSwitchMu.Unlock()
+		unlock()
 		return
 	}
-	ph.closing = true
-	cancel := ph.cancel
+	ph.closing = true // 一轮结束、后台任务清零都不再启动它
+	queued, cancel := ph.step == permissionStepQueued, ph.cancel
 	a.permissionSwitchMu.Unlock()
 	if cancel != nil {
 		cancel(errPermissionClosed)
+	}
+	unlock()
+	if queued {
+		a.concludePermissionSwitch(ph, wire.PermissionRequestFailed, errSwitchSessionEnded)
 	}
 }
 
@@ -896,4 +911,30 @@ func (a *App) permissionReopenBlock(sid, auditExtra string) string {
 func (a *App) permissionResumeResolves(machineID, auditExtra string) bool {
 	conn, online := a.hub.DaemonConn(machineID)
 	return auditExtra == "permission_switch" && online && conn.sessionResumeModeV2Cap
+}
+
+// toolTargetRunning：智能体工具能不能写这个对话。换权限占位期间旧进程可能停了、新进程还没起：
+// 发消息和「整段文字并提交」照常受理、排队送达；其余按键一律拒绝，不能写进旧进程。
+func (a *App) toolTargetRunning(method string, s Session, p sessionToolArgs) bool {
+	if !a.permissionHeld(s.ID) {
+		return s.Running
+	}
+	switch method {
+	case sessiontools.Send:
+		return true
+	case sessiontools.Input:
+		return p.Text != "" && p.Submit && len(p.Keys) == 0 && p.BatchID == ""
+	}
+	return s.Running
+}
+
+// permissionProcessEnded：换权限期间进程结束落库之后，推一次列表并叫醒等着按结果判的流程。
+func (a *App) permissionProcessEnded(sid string) {
+	a.broadcastFleet()
+	if ph := a.permissionSwitchOf(sid); ph != nil {
+		select {
+		case ph.reconciled <- struct{}{}:
+		default:
+		}
+	}
 }
