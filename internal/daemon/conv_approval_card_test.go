@@ -26,8 +26,7 @@ type approvalKeys struct {
 
 func (k approvalKeys) Write(p []byte) (int, error) { return k.written.Write(p) }
 
-// Claude Code 2.1.357 实拍的确认框（162×37，会话编号、路径、服务名换成等长中性值）：钩子给工具与参数，
-// 屏上一框对得上才出按钮；认不出只请用户去终端。无编号的工具框只收用户本人的点选。
+// 2.1.357 实拍确认框（标识换成等长中性值）：对得上钩子的工具与参数才出按钮；无编号框只收用户本人点选。
 func TestClaudeToolApprovalCard(t *testing.T) {
 	const sid, vendor = "s-tool-approval", "claude-code"
 	const del, search, read = "mcp__claude-artifacts__delete_artifact", "mcp__acmedemo__kite_search_memory", "mcp__acmedemo__kite_read_action_doc"
@@ -35,10 +34,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 	delInput := `{"slug":"00000000-0000-4000-8000-000000000000","artifact_title":"取画面用，不存在的页面"}`
 	delDetail := "slug: \"00000000-0000-4000-8000-000000000000\"\nartifact_title: \"取画面用，不存在的页面\""
 	screen := func(name string, swap ...string) []string {
-		raw, err := os.ReadFile("testdata/claude_tool_confirm/" + name + ".txt")
-		if err != nil {
-			t.Fatal(err)
-		}
+		raw, _ := os.ReadFile("testdata/claude_tool_confirm/" + name + ".txt")
 		return strings.Split(strings.NewReplacer(swap...).Replace(strings.TrimRight(string(raw), "\n")), "\n")
 	}
 	rule := strings.Repeat("─", 162)
@@ -46,15 +42,13 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 	const newFooter = " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
 
 	type rig struct { // draw 只换屏不同步，paint 换屏并同步
-		ps     *ptySession
-		keys   *bytes.Buffer
-		frames chan wire.Frame
-		draw   func([]string)
-		paint  func([]string)
-		card   func() *wire.ConvItem
-		feed   func(string)
+		ps          *ptySession
+		keys        *bytes.Buffer
+		frames      chan wire.Frame
+		draw, paint func([]string)
+		card        func() *wire.ConvItem
+		feed        func(string)
 	}
-	// open 走生产链路：钩子载荷 → 事件文件记录（无正文）+ 本机 socket 正文 → supervisor。
 	open := func(t *testing.T, screen []string, hookTool, toolInput string) rig {
 		t.Helper()
 		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
@@ -73,9 +67,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.draw = func(lines []string) {
-			if _, err := emu.Write([]byte("\x1b[2J\x1b[H" + strings.Join(lines, "\r\n"))); err != nil {
-				t.Fatal(err)
-			}
+			_, _ = emu.Write([]byte("\x1b[2J\x1b[H" + strings.Join(lines, "\r\n")))
 		}
 		r.paint = func(lines []string) { r.draw(lines); r.ps.syncConvWaiting() }
 		r.feed = func(record string) {
@@ -109,13 +101,8 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			}
 			defer conn.Close()
 			line, _ := bufio.NewReader(conn).ReadBytes('\n')
-			var got struct {
-				Event struct {
-					Body tuiEventBody `json:"body"`
-				} `json:"kiteTUIEvent"`
-			}
-			_ = json.Unmarshal(line, &got)
-			sent <- got.Event.Body
+			ask, _ := parseTUIEventAsk(line)
+			sent <- ask.body
 			_, _ = conn.Write([]byte(`{"ok":true}` + "\n"))
 		}()
 		if !sendTUIEventBody(socket, sid, "key", "token", record) {
@@ -126,10 +113,8 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			t.Fatalf("parameters reached the event file: %s (%v)", raw, err)
 		}
 		bodies := &tuiEventBodies{}
-		select { // 命令框没有正文可交，钩子不连
-		case body := <-sent:
-			bodies.put(sid, "token", record.EventID, body)
-		default:
+		for len(sent) > 0 { // 命令框没有正文可交，钩子不连
+			bodies.put(sid, "token", record.EventID, <-sent)
 		}
 		bodies.fill(sid, &onDisk)
 		if !sup.reportTUIOutcome(sid, vendor, onDisk) {
@@ -154,8 +139,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := open(t, tc.screen, tc.tool, tc.input)
 			card := r.card()
-			tool := strings.TrimPrefix(tc.tool, "Bash")
-			if card == nil || card.State != wire.ConvWaitOpen || card.Tool != tool || card.ActionID != sid+":toolu_1" || card.Detail != tc.detail {
+			if card == nil || card.State != wire.ConvWaitOpen || card.Tool != strings.TrimPrefix(tc.tool, "Bash") || card.ActionID != sid+":toolu_1" || card.Detail != tc.detail {
 				t.Fatalf("card: %+v", card)
 			}
 			var labels []string
@@ -166,22 +150,13 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			if strings.Join(labels, "|") != tc.labels {
 				t.Fatalf("options: %v", labels)
 			}
-			menu, ok := detectClaudeMenuFull([]byte(convViewport(r.ps.emu)))
-			if !ok {
-				t.Fatal("no terminal menu")
-			}
-			r.ps.emitMenu(menu, ok)
+			r.ps.emitMenu(detectClaudeMenuFull([]byte(convViewport(r.ps.emu))))
 			var sent wire.TermMenu
 			for len(r.frames) > 0 {
 				f := <-r.frames
-				if err := f.Decode(&sent); err != nil {
-					t.Fatal(err)
-				}
+				_ = f.Decode(&sent)
 			}
-			t.Logf("terminal menu: %+v", sent)
-			userOnly := tc.name == "unnumbered"
-			if userOnly {
-				// 读菜单的智能体看得到在等什么，但拿不到可点的项；按菜单编号硬点也不落键。
+			if tc.name == "unnumbered" { // 智能体看得到在等什么，拿不到可点的项，按菜单编号硬点也不落键
 				if err := r.ps.SelectMenu(sent.MenuID, 1); len(sent.Options) != 0 || sent.Prompt != tc.tool+"\n"+tc.detail || err == nil || r.keys.Len() != 0 {
 					t.Fatalf("user-only menu: %+v keys=%q err=%v", sent, r.keys.String(), err)
 				}

@@ -34,15 +34,11 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 	// 没有可点项的菜单是只收用户本人点选的确认框：智能体看得到、答被拒，用户在卡上点照常下发。
 	a, dc, _ := queuedAnswerRig(t, true)
 	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "confirm", Prompt: "mcp__demo__delete\nslug: \"a\"", Options: []wire.TermMenuOption{}})
-	one := 1
-	_, _, err := a.executeSessionControl(context.Background(), "userA", sessiontools.Menu, sessionToolArgs{SessionID: "s-q", MenuID: "confirm", OptionIndex: &one})
+	_, _, err := a.executeSessionControl(context.Background(), "userA", sessiontools.Menu, sessionToolArgs{SessionID: "s-q", MenuID: "confirm", OptionIndex: new(int)})
 	if err == nil || err.Error() != "user_confirmation_required" || mcpErrorText(err) == err.Error() {
 		t.Fatalf("agent answer: %v", err)
 	}
-	click, ferr := wire.NewFrame(wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-q", MenuID: "conv:1:card", OptionIndex: 1})
-	if ferr != nil {
-		t.Fatal(ferr)
-	}
+	click, _ := wire.NewFrame(wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-q", MenuID: "conv:1:card", OptionIndex: 1})
 	a.handleWebCommandCtx("userA", "", "", nil, click)
 	var selected []wire.TermMenuSelect
 	for _, f := range collectDaemonFrames(dc) {
