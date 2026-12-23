@@ -379,7 +379,7 @@ func testRunnerFetch(t *testing.T) {
 // teamPlugins lets a team install plugins that are not official.
 type teamPlugins struct{ *mcpTestPolicy }
 
-func (teamPlugins) SelfInstall(context.Context, wire.MCPSource, string, string) string { return "" }
+func (teamPlugins) SelfInstall(context.Context, wire.MCPSource, string, string) string { return "on" }
 func (teamPlugins) ThirdPartyAllowed(context.Context, wire.MCPSource, string, string) bool {
 	return true
 }
