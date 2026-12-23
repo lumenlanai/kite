@@ -166,9 +166,14 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 	defer cancel()
 	prepareID := install.PrepareID.String
 	stopping, stop := install, true
+	recorded := code
 	if install.PendingVersion.Valid && install.PendingVersion.String == version {
 		stopping, stop = a.failedAddonCandidate(install, prepareID)
 		install.PendingVersion, install.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
+		if install.awaitsAccount() {
+			recorded = install.Code.String // the installed version still waits
+			a.log.Info("plugin update failed", zap.String("install", install.ID), zap.String("version", version), zap.String("code", code))
+		}
 	} else if install.Version == version && install.State == "installing" {
 		install.State = "failed"
 		if manifest, err := install.manifest(); err == nil && needsBoundRemote(manifest) && code == "mcp_binding_required" {
@@ -178,7 +183,7 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 		return
 	}
 	previous := install.UpdatedAtMS
-	install.Code, install.PrepareID, install.UpdatedAtMS = mcpNullableString(code), sql.NullString{}, mcpNow()
+	install.Code, install.PrepareID, install.UpdatedAtMS = mcpNullableString(recorded), sql.NullString{}, mcpNow()
 	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
 		if !errors.Is(err, errAddonInstallChanged) {
 			a.log.Warn("unable to record plugin preparation failure", zap.String("install", install.ID), zap.String("code", code), zap.Error(err))
@@ -382,7 +387,9 @@ func (a *App) resumeAddonUpgrade(ctx context.Context, install addonInstall) {
 	previous := install.UpdatedAtMS
 	install.UpdatedAtMS = max(mcpNow(), previous+1)
 	install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
-	install.Code = sql.NullString{}
+	if !install.awaitsAccount() {
+		install.Code = sql.NullString{}
+	}
 	if a.addons.updateInstall(ctx, install, previous, nil) == nil {
 		a.addons.pendingUpgrades.Delete(oldPrepare)
 		go a.prepareAddonUpgrade(a.backgroundParent(), install, service, value)

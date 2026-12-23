@@ -83,6 +83,7 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
     if (body.previewHash !== `h-${nextVersion}`) return reply(409, { code: 'plugin_preview_stale' })
     // 提交后先交回原来的版本，新版本准备好才换过去。
     const hit = store.find((x) => x.installId === up[1])!
+    if (hit.installId === 'ad_w') return reply(200, { status: 'upgraded', plugin: { ...hit, code: undefined } })
     const before = { ...hit }
     Object.assign(hit, { version: nextVersion, availableVersion: undefined })
     return reply(200, { status: 'upgraded', plugin: before })
@@ -423,6 +424,11 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
     expect((await pluginsApi.checkUpdate(old as unknown as PluginView)).availableVersion).toBe('1.2.0')
     expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual([`POST /plugins/${id}:check-update`, `POST /plugins/${id}:check-update`])
   }
+
+  // 等着连接时更新没办成：更新期间没有码，码一回来就说没成，不一直等。
+  const waiting = base({ installId: 'ad_w', name: 'w', state: 'installing', code: 'mcp_binding_required', availableVersion: '1.2.0' })
+  store.push(waiting)
+  await expect(pluginsApi.upgrade({ ...waiting } as unknown as PluginView)).rejects.toMatchObject({ code: 'mcp_binding_required' })
 
   // 「更多」菜单：等着连接账号又有新版本，能更新、不能停用；连好在用的能停用，更新已在提示条上，不重复。
   const menu = (over: Json) => pluginMenu(base({ availableVersion: '1.1.0', ...over }) as unknown as PluginView, () => {}).map((x) => x.testid)

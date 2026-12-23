@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -149,24 +150,36 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 			return wire.PluginView{}, err
 		}
 	}
+	var offered sql.NullString
+	var changes []byte
 	if found && newerAddonVersion(candidate.Manifest.Version, install.Version) {
-		install.AvailableVersion = mcpNullableString(candidate.Manifest.Version)
-		install.AvailableDiff, _ = json.Marshal(diff.Wire())
-	} else {
-		install.AvailableVersion, install.AvailableDiff = sql.NullString{}, nil
+		offered = mcpNullableString(candidate.Manifest.Version)
+		changes, _ = json.Marshal(diff.Wire())
 	}
-	if err := a.addons.updateInstall(ctx, install, install.UpdatedAtMS, nil); err != nil {
-		return wire.PluginView{}, err
+	known := offered == install.AvailableVersion && bytes.Equal(changes, install.AvailableDiff)
+	install.AvailableVersion, install.AvailableDiff = offered, changes
+	// A preparation under way commits against the row it started from: writing
+	// here would make its result count as outdated.
+	if !known && !install.PrepareID.Valid && !install.PendingVersion.Valid {
+		err := a.addons.updateInstall(ctx, install, install.UpdatedAtMS, nil)
+		if errors.Is(err, errAddonInstallChanged) {
+			// The plugin changed meanwhile, and that stands: show it as it is now.
+			install, service, manifest, err = a.getAddon(ctx, actor, id, true)
+		}
+		if err != nil {
+			return wire.PluginView{}, err
+		}
 	}
 	view := a.addonView(ctx, actor, install, service, manifest)
-	if install.AvailableVersion.Valid {
+	if offered.Valid && install.AvailableVersion == offered {
 		// The person confirms exactly the update shown; it is not stored.
 		view.AvailablePreviewHash = candidate.preview(addonInstallInput{}).PreviewHash
 	}
 	return view, nil
 }
 
-// loadAddonIndex reads and accepts the directory and applies its revocations.
+// loadAddonIndex reads and accepts the directory and applies its revocations. It
+// returns no directory when none is configured or a newer one is already in use.
 func (a *App) loadAddonIndex(ctx context.Context, client *http.Client, keys addonsig.KeySet) (*addon.Index, error) {
 	if a.cfg.addonIndexURL == "" {
 		return nil, nil
@@ -201,8 +214,12 @@ func (a *App) loadAddonIndex(ctx context.Context, client *http.Client, keys addo
 		names[item.Name] = struct{}{}
 	}
 	a.addons.mu.Lock()
-	a.addons.catalog = addonCatalog{index: index, names: names, keys: keys}
-	a.addons.download = client
+	// Two reads may overlap: the one that got the older directory can be last.
+	outdated := a.addons.catalog.index != nil && a.addons.catalog.index.GeneratedAt.After(index.GeneratedAt)
+	if !outdated {
+		a.addons.catalog = addonCatalog{index: index, names: names, keys: keys}
+		a.addons.download = client
+	}
 	a.addons.mu.Unlock()
 	if a.addons.db == nil {
 		return index, nil
@@ -218,6 +235,9 @@ func (a *App) loadAddonIndex(ctx context.Context, client *http.Client, keys addo
 		}
 	}
 	a.sweepAddonRevocations(ctx)
+	if outdated {
+		return nil, nil // nothing to look for updates in
+	}
 	return index, nil
 }
 
