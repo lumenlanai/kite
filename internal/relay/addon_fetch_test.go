@@ -407,7 +407,7 @@ func testUpgradeRecipients(t *testing.T) {
 		"user-alice": {Active: true, TeamID: "team-T", TeamLayer: true},
 		"user-bob":   {Active: true, TeamID: "team-T", TeamLayer: true},
 	}}
-	app, router, _ := setupMCP(t, teamPlugins{policy})
+	app, router, daemon := setupMCP(t, teamPlugins{policy})
 	t.Cleanup(func() {
 		_, err := app.addons.db.Exec("DELETE FROM vault_items WHERE scope_id IN ('user-alice','user-bob')")
 		mcpCheck.NoError(t, err)
@@ -529,8 +529,10 @@ func testUpgradeRecipients(t *testing.T) {
 	mcpCheck.Equal(t, "installing mcp_binding_required", after.State+" "+after.Code.String)
 	for _, who := range []string{"alice", "bob"} {
 		mcpCheck.Equal(t, "expired", connection(who, moved), who)
-		mcpCheck.Contains(t, call(who, moved), "mcp_binding_required")
+		call(who, moved)
 	}
+	refused := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "moved_read"})
+	mcpCheck.Contains(t, string(refused.Data)+refused.Message, "请到云鸢的「设置 · 插件」连接账号")
 	mcpCheck.Equal(t, 0, upstream.requestsTo("moved.example"))
 	connect("alice", moved, "agreed-again")
 	awaitAddonActive(t, app, moved.InstallID)
