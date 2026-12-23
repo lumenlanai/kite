@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -192,10 +193,14 @@ func newHostFetchRig(t *testing.T, app *App, router *gin.Engine, daemon *wsConn,
 	if place != "remote" {
 		awaitAddonActive(t, app, r.plugin.InstallID)
 	}
-	// Registering an app has no route yet.
+	// Registering an app has no route yet. An official plugin shares one.
+	audience := r.plugin.InstallID
+	if place == "cloud" {
+		audience = officialAudience
+	}
 	_, err = app.addons.db.Exec(`INSERT INTO oauth_client_apps (id,audience,issuer,client_id,token_endpoint,revocation_endpoint,
 		generation,updated_by,created_at_ms,updated_at_ms) VALUES (?,?,'https://auth.example','app-client','https://auth.example/token',
-		'https://auth.example/revoke',1,'user-alice',1,1)`, "ca_"+name, r.plugin.InstallID)
+		'https://auth.example/revoke',1,'user-alice',1,1)`, "ca_"+name, audience)
 	mcpCheck.NoError(t, err)
 	provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600, tools: []string{"look", "send", "wipe", "plan"},
 		serve: func(tool, token string) (*http.Response, error) {
@@ -371,6 +376,17 @@ func testRunnerFetch(t *testing.T) {
 	r.refusedTokens()
 }
 
+// teamPlugins lets a team install plugins that are not official.
+type teamPlugins struct{ *mcpTestPolicy }
+
+func (teamPlugins) SelfInstall(context.Context, wire.MCPSource, string, string) string { return "" }
+func (teamPlugins) ThirdPartyAllowed(context.Context, wire.MCPSource, string, string) bool {
+	return true
+}
+func (teamPlugins) InstallApprovers(_ context.Context, _ wire.MCPSource, _, initiator string) ([]string, error) {
+	return []string{initiator}, nil
+}
+
 // testUpgradeRecipients: an upgrade that sends the account to another host
 // reaches it with nothing, for every member connected before recipients were
 // kept; other upgrades keep working. Then a missing permission is explained
@@ -380,7 +396,7 @@ func testUpgradeRecipients(t *testing.T) {
 		"user-alice": {Active: true, TeamID: "team-T", TeamLayer: true},
 		"user-bob":   {Active: true, TeamID: "team-T", TeamLayer: true},
 	}}
-	app, router, _ := setupMCP(t, policy)
+	app, router, _ := setupMCP(t, teamPlugins{policy})
 	t.Cleanup(func() {
 		_, err := app.addons.db.Exec("DELETE FROM vault_items WHERE scope_id IN ('user-alice','user-bob')")
 		mcpCheck.NoError(t, err)
