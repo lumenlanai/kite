@@ -46,7 +46,7 @@ func signedIn(s mcpService, b mcpBinding) bool {
 	if b.AuthKind == "oauth" && b.ItemID != "" {
 		return true
 	}
-	return b.ItemID == "" && b.CredentialRef == "" && len(b.SecretCT) != 0 && s.Auth.TokenURL != "" && b.ExpiresAt.Valid
+	return b.ItemID == "" && b.CredentialRef == "" && len(b.SecretCT) != 0 && s.Auth.TokenURL != ""
 }
 
 func (a *App) readGrant(ctx context.Context, b mcpBinding) (liveGrant, error) {

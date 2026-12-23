@@ -280,7 +280,7 @@ func (s *signInCase) called() string {
 		gin.H{"serviceId": s.plugins[0].ServiceID, "tool": "read", "arguments": gin.H{}}, http.StatusOK)
 	s.provider.mu.Lock()
 	defer s.provider.mu.Unlock()
-	mcpCheck.NotEmpty(s.t, s.provider.sent, reply)
+	mcpCheck.True(s.t, s.provider.sent != "", reply)
 	return strings.TrimPrefix(s.provider.sent, "Bearer ")
 }
 
@@ -370,7 +370,7 @@ func (s *signInCase) refusedCallbacks() {
 	wrongIss.Iss = "https://other.example"
 	noIss.Iss = ""
 	for _, bad := range []MCPOAuthInput{wrongPath, wrongIss, noIss} {
-		mcpCheck.Contains(t, s.finish(bad, http.StatusBadRequest), "connect_issuer_mismatch")
+		mcpCheck.Contains(t, s.finish(bad, http.StatusForbidden), "connect_issuer_mismatch")
 	}
 	s.do("bob", http.MethodPost, "/v1/mcp/oauth/complete", in, http.StatusGone)
 	s.finishRaw(`{"state":"`+in.State+`","code":"a","code":"b"}`, http.StatusBadRequest)
