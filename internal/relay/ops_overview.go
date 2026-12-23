@@ -158,9 +158,7 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	}
 	view := a.opsConnectionView(ctx, member, svc)
 	egressOffline := false
-	if binding.ExpiresAt.Valid {
-		view.ExpiresAt = time.UnixMilli(binding.ExpiresAt.Int64).UTC().Format(time.RFC3339)
-	}
+	view.ExpiresAt = rfc3339Milli(connectionDeadline(svc, binding))
 	if svc.EgressMachineID != "" {
 		view.Egress = &wire.OpsEgress{MachineID: svc.EgressMachineID, MachineName: a.machineDisplayName(svc.EgressMachineID)}
 		state, _, _ := a.machineEgressState(svc)
@@ -367,7 +365,7 @@ func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, p
 	if probeErr != nil || view.Egress != nil && !view.Egress.Online {
 		return "unreachable", code
 	}
-	if binding.ExpiresAt.Valid && time.UnixMilli(binding.ExpiresAt.Int64).Before(now.Add(7*24*time.Hour)) {
+	if connectExpiring(connectionDeadline(svc, binding), binding.ConnectedAt, now.UnixMilli()) {
 		return "credential_expiring", ""
 	}
 	if view.Billing != nil && view.Billing.Status == "ok" && view.Billing.Balance != nil && view.Billing.Forecast != nil &&

@@ -152,8 +152,8 @@ func (a *App) pluginSecretView(ctx context.Context, h vaultHolder) wire.VaultIte
 	item := wire.VaultItem{ID: pluginSecretPrefix + h.target.service.ID, Kind: "plugin_secret", Name: h.use().Name,
 		Site: wire.LocalText(site.Name), Type: methodLabel(h.target.method), UsedBy: []wire.VaultUse{h.use()},
 		Fields: wireFields(h.target.method.Fields), Actions: []string{"replace", "delete"},
-		ExpiresAt: rfc3339Milli(h.binding.ExpiresAt.Int64), Generation: h.binding.UpdatedAt,
-		Status:  vaultStatus(h.binding.ExpiresAt.Int64, h.binding.ConnectedAt, h.binding.Stored == "expired"),
+		ExpiresAt: rfc3339Milli(connectionDeadline(h.target.service, h.binding)), Generation: h.binding.UpdatedAt,
+		Status:  vaultStatus(connectionDeadline(h.target.service, h.binding), h.binding.ConnectedAt, h.binding.Stored == "expired"),
 		Checked: h.replaceable() && a.connectCheckable(ctx, h.target)}
 	return item
 }

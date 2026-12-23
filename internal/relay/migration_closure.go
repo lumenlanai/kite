@@ -234,7 +234,7 @@ func closureDDLPlan(name string) ([]closureDDLStep, bool) {
 			{table: "mcp_bindings", name: "client_id", columnType: "varchar(255)", nullable: true, clause: "ADD COLUMN client_id VARCHAR(255) NULL, ALGORITHM=INSTANT"},
 			{table: "mcp_bindings", name: "recipient_json", columnType: "text", nullable: true, clause: "ADD COLUMN recipient_json TEXT NULL, ALGORITHM=INSTANT"},
 			{table: "mcp_bindings", name: "auth_epoch", columnType: "bigint", nullable: false, defaultVal: sql.NullString{String: "0", Valid: true}, clause: "ADD COLUMN auth_epoch BIGINT NOT NULL DEFAULT 0, ALGORITHM=INSTANT"},
-			{table: "mcp_bindings", name: "vault_item_id", columnType: "char(29)", nullable: true, clause: "ADD COLUMN vault_item_id CHAR(29) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "vault_item_id", columnType: "varchar(191)", nullable: true, clause: "ADD COLUMN vault_item_id VARCHAR(191) NULL, ALGORITHM=INSTANT"},
 			{table: "mcp_bindings", name: "rejected_generation", columnType: "bigint", nullable: true, clause: "ADD COLUMN rejected_generation BIGINT NULL, ALGORITHM=INSTANT"},
 			{table: "mcp_bindings", name: "account_label", columnType: "varchar(255)", nullable: true, clause: "ADD COLUMN account_label VARCHAR(255) NULL, ALGORITHM=INSTANT"},
 			{table: "mcp_bindings", name: "granted_scopes", columnType: "text", nullable: true, clause: "ADD COLUMN granted_scopes TEXT NULL, ALGORITHM=INSTANT"},
