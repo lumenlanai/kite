@@ -32,7 +32,7 @@ try {
   bearer = (await api('POST', '/solo-auth/setup', { code: /setup code: (\w+)/.exec(log)[1], password })).accessToken
   // 自动要挂在一台电脑上：按正式握手接入，报一家能跑自动的智能体。
   const machine = new WebSocket(`ws://${RELAY}/v1/daemon/connect`, { headers: { Authorization: `Bearer ${machineToken}` } })
-  machine.onopen = () => machine.send(JSON.stringify({ type: 'hello', payload: { machineId: 'm1', hostname: 'PC-A', os: 'linux', version: '0.49.18', hasRunningSessions: true, agents: [{ name: 'claude', vendor: 'claude-code', caps: { automation: { carrier: 'oneshot', files: 'readOnly', cost: true } } }] } }))
+  machine.onopen = () => machine.send(JSON.stringify({ type: 'hello', payload: { machineId: 'm1', hostname: 'PC-A', os: 'linux', version: '0.49.18', hasRunningSessions: true, agents: [{ name: 'claude', vendor: 'claude-code', installed: true, caps: { automation: { carrier: 'oneshot', files: 'readOnly', cost: true } } }] } }))
   await until('电脑接入', async () => (await api('GET', '/v1/bots/options')).machines?.[0]?.agents.length)
   const bot = await api('POST', '/v1/bots', { name: '晨报', brief: '写一份晨报。', triggers: [{ kind: 'daily', time: '09:00' }], machineId: 'm1', agent: 'claude', workdir: '~', deliver: { notify: true } })
   assert.equal(clock(bot.nextAt, 'UTC'), '09:00')
