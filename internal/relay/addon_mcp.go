@@ -416,7 +416,12 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		// on the ops_calls row.
 		input := *frozen.Install
 		input.serviceID = call.ServiceID
-		result, err = a.installAddon(ctx, mcpCaller{member: actor, session: call.SessionID, asker: call.AskerCredential, via: call.Via}, input)
+		// The call row does not record which agent asked; its approval card does,
+		// and that agent is told how connecting the account went.
+		var asker string
+		if asker, err = a.opsCalls().askerCredential(ctx, call.ID); err == nil {
+			result, err = a.installAddon(ctx, mcpCaller{member: actor, session: call.SessionID, asker: asker, via: call.Via}, input)
+		}
 	} else {
 		result, err = a.applyAddonChange(ctx, actor, call.Tool, frozen)
 	}

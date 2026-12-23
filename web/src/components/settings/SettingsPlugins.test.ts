@@ -32,7 +32,7 @@ const held: Record<string, (() => void)[]> = {}
 let holdPath = ''
 
 const reply = (status: number, data: unknown = {}, type = 'application/json') => ({
-  ok: status < 400, status, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? type : null) }, json: async () => data, text: async () => JSON.stringify(data), blob: async () => new Blob(['<svg/>']),
+  ok: status < 400, status, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? type : null) }, json: async () => JSON.parse(JSON.stringify(data)) as unknown, text: async () => JSON.stringify(data), blob: async () => new Blob(['<svg/>']),
 }) as unknown as Response
 
 const catalogPage = (cat: string, cursor: string, q: string): Json => {

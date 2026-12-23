@@ -134,8 +134,19 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		t.Fatal("external install did not open an approval card")
 	}
 	mcpCheck.Equal(t, "needs_confirmation", pending.Status)
+	approval, _, err := app.decisions.GetDecision(t.Context(), "user-alice", pending.DecisionIDs[0])
+	mcpCheck.NoError(t, err)
+	page := fakeWebConn("user-alice", false)
+	app.hub.addWeb(page)
 	approved = web.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
 	mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+	mcpCheck.NoError(t, json.Unmarshal(approved.Body.Bytes(), &receipt))
+	mcpCheck.True(t, drainHasText(page, receipt.Result.ConnectCard))
+	// The agent that asked is the one told how connecting went.
+	card, _, err = app.decisions.GetDecision(t.Context(), "user-alice", receipt.Result.ConnectCard)
+	mcpCheck.NoError(t, err)
+	mcpCheck.NotEmpty(t, card.AskerCredential)
+	mcpCheck.Equal(t, approval.AskerCredential, card.AskerCredential)
 
 	names := regexp.MustCompile(`\bkite_[a-z][a-z0-9_]*\b`)
 	tools := app.userSessionTools()

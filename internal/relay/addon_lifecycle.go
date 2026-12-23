@@ -482,6 +482,10 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 				view.CredentialState = binding.State
 			}
 		}
+		// The stored key still works, but not where this version sends it.
+		if view.CredentialState == "ready" && view.Connection != nil && view.Connection.Status == "expired" {
+			view.CredentialState = "expired"
+		}
 	}
 	_ = json.Unmarshal(install.MissingTools, &view.MissingTools)
 	_ = json.Unmarshal(install.AvailableDiff, &view.AvailableDiff)
