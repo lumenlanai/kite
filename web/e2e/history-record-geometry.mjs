@@ -342,6 +342,43 @@ try {
     }
     await tab.close()
   }
+  // 先有定时再打开页面，两个时区各开一页（此刻固定为 12 月 23 日 12:00 UTC）：第一次画出来就是小闹钟，不先闪过月亮；
+  // 随后收到同一个绝对时刻（12 月 24 日 06:30 UTC）的定时：洛杉矶是今天 22:30，上海是明天 14:30，各写各的当地时间，不在今天的带日期。
+  for (const [timezoneId, opened, when] of [['America/Los_Angeles', '04:21', '22:30'], ['Asia/Shanghai', '20:21', '12/24 14:30']]) {
+    at(`定时 ${timezoneId}`)
+    const tab = await browser.newPage({ viewport: { width: 1440, height: 860 }, locale: 'zh-CN', timezoneId })
+    tab.setDefaultTimeout(30_000)
+    await tab.clock.setFixedTime(new Date('2026-12-23T12:00:00Z'))
+    await tab.addInitScript(() => {
+      window.rowFrames = new Set()
+      const step = () => {
+        const el = document.querySelector('[data-session-row="s_tools"]')
+        if (el) window.rowFrames.add(JSON.stringify([el.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? '', el.offsetHeight, el.querySelector('.tt-row-name').offsetLeft]))
+        requestAnimationFrame(step)
+      }
+      requestAnimationFrame(step)
+    })
+    await tab.goto(`${base}/actions?mock=1&mockUiMode=easy&mockWatch=timer&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
+    await tab.waitForSelector('[data-testid="chat-turn-end"]')
+    await tab.waitForTimeout(500)
+    const read = () => tab.evaluate(() => {
+      const mark = (e) => e?.querySelector('[data-testid="hold-mark"]')?.dataset.hold
+      const row = document.querySelector('[data-session-row="s_tools"]'), head = document.querySelector('[data-testid="companion-head-status"]'), tail = [...document.querySelectorAll('[data-testid="chat-turn-end"]')].at(-1)
+      return { frames: [...window.rowFrames], row: [mark(row), row.title], head: [mark(head), head.title], tail: [mark(tail), tail.textContent] }
+    })
+    const first = await read()
+    check(first.frames.length === 1 && first.frames[0].startsWith('["timer",'), `${timezoneId}：打开页面时成员行先后画成了几种样子 ${JSON.stringify(first.frames)}`)
+    const shows = (got, parts) => { for (const [k, text] of Object.entries(parts)) check(got[k][0] === 'timer' && got[k][1].includes(text), `${timezoneId}：${k} 应是小闹钟并写「${text}」，实际 ${JSON.stringify(got[k])}`) }
+    shows(first, { row: ` · 下次 ${opened} · `, head: ` · 定时 ${opened}` })
+    await tab.evaluate(async () => {
+      const { kite } = await import('/src/api/ws.ts')
+      kite.dispatch(JSON.stringify({ type: 'session.phase', payload: { sessionId: 's_tools', runId: 'run_gate', phase: 'ready', waiting: false, at: Date.now() } }))
+      kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload: { sessionId: 's_tools', rev: 2, watches: [], timers: [{ id: 'tm_gate', note: '回来看看', nextAt: Date.UTC(2026, 11, 24, 6, 30), maxWakes: 3, fired: 1 }], pendingWakes: 0 } }))
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    })
+    shows(await read(), { row: ` · 下次 ${when} · `, head: ` · 定时 ${when}`, tail: `，${when} 定时回来` })
+    await tab.close()
+  }
 } catch (e) {
   failures.push(`门没跑完（停在「${stage}」）：${e instanceof Error ? e.message : String(e)}`)
   await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => undefined)
