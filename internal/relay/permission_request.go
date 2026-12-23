@@ -436,9 +436,13 @@ func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
 		}
 		a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: s.MachineID, SessionID: sid, Actor: done.Actor,
 			Result: orDefault(reason, state), Detail: "permission_request mode=" + string(done.Mode) + " request=" + requestID})
-		if state == wire.PermissionRequestApplied {
-			// 另起协程：撤卡要等正在答卡的那次调用放开。
+		// 撤卡另起协程：它要等正在答卡的那次调用放开。
+		switch {
+		case state == wire.PermissionRequestApplied:
 			go a.withdrawPermissionAsks(sid, done.Mode)
+		case reason == errSwitchSessionEnded || reason == "switch_failed_ended":
+			// 换到一半时对话没了：结束收尾那时被换档压着，在这里补撤。
+			go a.withdrawPermissionAsks(sid, "")
 		}
 		return nil
 	}
