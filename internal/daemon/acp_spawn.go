@@ -451,6 +451,10 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			version = meta.permissionVersion
 		}
 		p.permissionStartFailures.withSandbox(meta.sandboxFingerprint).record(meta.vendor, version, string(meta.permissionMode), permissionRefused)
+		if meta.permissionResolve {
+			_ = s.ForceKill()
+			return resumeSpawnError{code: "permission_mode_unavailable", cause: errACPPermissionUnsupported}
+		}
 		meta.permissionMode = "default"
 		meta.permissionSource = wire.RuntimePermissionFallback
 		meta.permissionFallback = &wire.UnappliedDetail{Code: "permission", Reason: "not_supported"}
@@ -562,7 +566,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if meta.permissionFallback != nil {
 		meta.unapplied = append(meta.unapplied, *meta.permissionFallback)
 	}
-	if resume {
+	if resume && !meta.permissionResolve {
 		meta.permissionSource = ""
 	}
 	meta.mcpIdentity = identity
@@ -950,7 +954,7 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		st.Identity.PermissionMode = ""
 		st.Asks = nil
 	}
-	if cmd.PermissionMode != "" {
+	if cmd.PermissionMode != "" && !cmd.PermissionResolve {
 		if !validResumePermissionMode(vendor, cmd.PermissionMode) {
 			p.finishResumeRun(run, "permission_mode_invalid", true, "", nil)
 			return errors.New("permission_mode_invalid")
@@ -963,6 +967,16 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		p.finishResumeRun(run, "resume_no_context", true, agenttext.T(agenttext.ZH, "acp.resume_workspace_missing", nil), nil)
 		return fmt.Errorf("%s %s: %w", agenttext.T(agenttext.ZH, "acp.resume_workspace_invalid", nil), cmd.SessionID, err)
 	}
+	var permission permissionResolution
+	var fingerprint string
+	if cmd.PermissionResolve {
+		spec, permission, fingerprint, err = p.resolveSwitchPermission(run.ctx, vendor, wire.SessionTransportACP, cmd.PermissionMode, workspace)
+		if err != nil {
+			p.finishResumeRun(run, permission.errorCode, true, "", nil)
+			return fmt.Errorf("daemon: resume permission mode: %w", err)
+		}
+		st.Identity.PermissionMode = permission.mode
+	}
 	resumed := true
 	launchModel := st.SelectedModel
 	row, _ := rowFor(vendor)
@@ -971,6 +985,9 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		launchModel = st.Model
 	}
 	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, purpose: st.Identity.Purpose, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
+	if cmd.PermissionResolve {
+		meta.applyResolvedPermission(permission, fingerprint)
+	}
 	if err := p.bindArbiterResume(cmd.SessionID, vendor, cmd.RunID); err != nil {
 		p.finishResumeRun(run, "arbiter_unavailable", true, err.Error(), nil)
 		return err

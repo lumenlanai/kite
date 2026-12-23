@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -471,5 +473,109 @@ func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
 	check(json.Unmarshal(raw, &ledger))
 	if _, expired := ledger.Files["expired"]; expired || len(ledger.Files) != 2 || len(ledger.Files["mixed"].Attempts) != 1 {
 		t.Errorf("download attempts outside the window survived a write: %s", raw)
+	}
+}
+
+// 换权限的续接与停前预检走新建对话的同一套权限解析：默认档按出厂顺序选，只在 ACP 表里的档能过预检，
+// 退回默认算没换成。
+func TestResumeResolvesPermissionLikeStart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	for _, tc := range []struct {
+		name, help string
+		applied    bool
+	}{{"default", "exit 0", true}, {"fallback_is_a_failure", "exit 2", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newResumeTestLink(t)
+			bin := filepath.Join(t.TempDir(), "claude")
+			script := "#!/bin/sh\ncase \"$*\" in\n  --version) echo '9.9.9 (Claude Code)';;\n  *--help*) " + tc.help + ";;\nesac\n"
+			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			l.cfg.AgentBins["claude-code"] = AgentSpec{Bin: bin}
+			seedTerminalResumeFixture(t, l, resumeDaemonSID)
+			rec, _ := l.sup.state.get(resumeDaemonSID)
+			rec.PermissionMode = "manual"
+			if err := l.sup.state.upsertChecked(rec); err != nil {
+				t.Fatal(err)
+			}
+			spawned := make(chan []string, 1)
+			previous := newTermSession
+			newTermSession = func(_ *ProcSupervisor, sid string, _ ttySpec, _ string, args []string, _ string, _ []string, _, _ uint16) (termSession, error) {
+				spawned <- args
+				term := &resumableTermFixture{fakeKillTermSession: fakeKillTermSession{id: sid, park: make(chan struct{})}}
+				t.Cleanup(func() { _ = term.Close() })
+				return term, nil
+			}
+			t.Cleanup(func() { newTermSession = previous })
+			dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{SessionID: resumeDaemonSID, RunID: "N", PermissionResolve: true})
+			if !tc.applied {
+				requireDaemonResumeDone(t, l, "N", "permission_mode_unavailable", true)
+				if len(spawned) != 0 {
+					t.Fatal("退回默认仍起了进程")
+				}
+				return
+			}
+			var started wire.SessionStarted
+			if err := admitResumeForDaemon(t, l, "N", true).Decode(&started); err != nil {
+				t.Fatal(err)
+			}
+			if o := started.RuntimeOptions; o == nil || o.Permission != "auto" || o.PermissionSource != wire.RuntimePermissionFactory || started.PermissionMode != "auto" {
+				t.Fatalf("续接后的权限 = %+v（%q）", o, started.PermissionMode)
+			}
+			select {
+			case args := <-spawned:
+				if joined := strings.Join(args, " "); !strings.Contains(joined, "--permission-mode auto") || strings.Contains(joined, "manual") {
+					t.Fatalf("续接参数 = %v", args)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("没有起续接进程")
+			}
+		})
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for agent, fixture := range map[string]string{"grok": "grok_shape", "hermes": "agy_shape"} {
+		t.Run(agent, func(t *testing.T) {
+			l := newResumeTestLink(t)
+			trace := filepath.Join(t.TempDir(), "trace.jsonl")
+			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+			t.Setenv("KITE_ACP_FAKE_MODE", fixture)
+			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+			l.cfg.AgentBins[agent] = AgentSpec{Bin: self}
+			l.sup.permissionStartFailures.sandboxFS = &sandboxFS{}
+			starts := make(chan wire.SessionStarted, 2)
+			l.sup.SetSessionStartedBarrier(func(_ context.Context, frame wire.Frame, _ time.Duration) error {
+				var started wire.SessionStarted
+				err := frame.Decode(&started)
+				starts <- started
+				return err
+			})
+			sid, err := l.sup.StartAgent(wire.SessionStart{Agent: agent, Workspace: l.cfg.Workspace, Transport: wire.SessionTransportACP, RunID: "R0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-starts
+			dispatchResumeTestFrame(t, l, wire.TypeSessionKill, wire.SessionKill{SessionID: sid, RunID: "R0", RequestID: "preflight",
+				Reason: "permission_switch", PreflightMode: "yolo", PermissionResolve: true})
+			var receipt wire.SessionKillResult
+			if err := receiveResumeDaemonFrame(t, l, wire.TypeSessionKillResult).Decode(&receipt); err != nil || receipt.Status != wire.SessionKillAccepted {
+				t.Fatalf("停前预检 = %+v, %v", receipt, err)
+			}
+			eventuallyWithin(t, 5*time.Second, "原进程退出", func() bool { return l.sup.acpSessionFor(sid) == nil })
+			dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{SessionID: sid, RunID: "N", PermissionMode: "yolo", PermissionResolve: true})
+			select {
+			case started := <-starts:
+				if o := started.RuntimeOptions; o == nil || o.Permission != "yolo" || o.PermissionSource != wire.RuntimePermissionMachine {
+					t.Fatalf("续接后的权限 = %+v", o)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("没有续接起来")
+			}
+		})
 	}
 }

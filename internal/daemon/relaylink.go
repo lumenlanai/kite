@@ -3845,7 +3845,7 @@ func (l *RelayLink) caps() []string {
 		// 密钥交付：本版会话启动帧里的 SecretEligible 是 daemon 按核对记录逐会话判出来的，
 		// relay 可以信它代替厂商白名单 + TUI。旧 daemon 不声明，relay 沿用旧规则。
 		wire.CapSecretEligible,
-		wire.CapSessionResumeModeV1, wire.CapSessionRunCancelV1,
+		wire.CapSessionResumeModeV1, wire.CapSessionResumeModeV2, wire.CapSessionRunCancelV1,
 	}
 	if l.cfg.Archive {
 		caps = append(caps, wire.CapConvStoreV1)
