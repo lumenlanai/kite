@@ -22,6 +22,11 @@ func (c *wsConn) setConvWatch(ids []string) {
 	for _, id := range ids {
 		c.convWatch[id] = struct{}{}
 	}
+	for id := range c.legacyConvAt {
+		if _, ok := c.convWatch[id]; !ok {
+			delete(c.legacyConvAt, id)
+		}
+	}
 }
 func (c *wsConn) watchesConv(session string) bool {
 	c.watchMu.RLock()
@@ -43,19 +48,25 @@ func (a *App) broadcastConversation(session string, f wire.Frame) {
 	byActor := map[string]wire.Frame{}
 	// 库通知（hide / stored）不带纪元与版本，尾页只有最后一段：旧读法收到会反复重取或整窗被换掉。
 	var head struct {
-		Op   string `json:"op"`
-		Tail bool   `json:"tail"`
+		Op    string `json:"op"`
+		Tail  bool   `json:"tail"`
+		Epoch string `json:"epoch"`
+		Rev   int64  `json:"rev"`
 	}
 	_ = f.Decode(&head)
 	storeOnly := head.Op == wire.ConvOpHide || head.Op == wire.ConvOpStored
+	var replaced []*wsConn // 旧读法连接收不了尾页，稍后合起来换成整窗
 	for _, c := range a.hub.snapshotWebs() {
 		if a.convSubscriberAllowed(c, session) {
-			if c.legacyConv && head.Tail {
-				go a.pushLegacyConvWindow(c, session)
-				continue
-			}
-			if c.legacyConv && storeOnly {
-				continue
+			if c.legacyConv {
+				if head.Tail {
+					replaced = append(replaced, c)
+					continue
+				}
+				if storeOnly {
+					continue
+				}
+				c.noteLegacyConv(session, head.Epoch, head.Rev)
 			}
 			out, ok := byActor[c.actor]
 			if !ok {
@@ -69,26 +80,9 @@ func (a *App) broadcastConversation(session string, f wire.Frame) {
 			c.enqueue(out)
 		}
 	}
-}
-
-// pushLegacyConvWindow 把电脑端主动推的尾页换成整窗发给旧读法连接。不带请求号，客户端按主动推送处理；
-// 多条连接与它们自己的首屏请求合并成一次电脑端读取。
-func (a *App) pushLegacyConvWindow(c *wsConn, session string) {
-	ctx, cancel := context.WithTimeout(a.backgroundParent(), convAnswerBy)
-	defer cancel()
-	a.requestLiveConversationSnapshot(ctx, &webConvWaiter{wsConn: c},
-		wire.ConvSnapshotRequest{SessionID: session, Limit: legacyConvWindow})
-}
-
-// legacyConvWindow 与旧版手机应用首屏请求的条数一致，两者才能合并。
-const legacyConvWindow = 200
-
-// legacyConvReadsDaemon 报告此刻能否向电脑端取整窗。已结束、已挂起或电脑离线的对话仍从库里读，
-// 这时没有实时增量，库里首屏不会引起重取。
-func (a *App) legacyConvReadsDaemon(session string) bool {
-	s, ok := a.sessions.Get(session)
-	return ok && s.EndedAt == nil && s.Running && s.SuspendedAt == nil && s.Phase != wire.PhasePreparing &&
-		a.hub.DaemonGen(s.MachineID) != 0 && !a.daemonLacksConversation(s.MachineID, s.Agent)
+	if len(replaced) != 0 {
+		go a.pushLegacyConv(session, replaced)
+	}
 }
 
 func (a *App) convSubscriberAllowed(c *wsConn, session string) bool {
@@ -187,12 +181,14 @@ func (w *mcpConvWaiter) deliver(f wire.Frame) {
 }
 
 type convCaller struct {
-	actor string
-	mcp   bool
+	actor  string
+	mcp    bool
+	server bool
 }
 
 func callerOf(w convWaiter) convCaller {
-	return convCaller{actor: w.waiterActor(), mcp: w.isMCP()}
+	_, server := w.(*serverConvWaiter)
+	return convCaller{actor: w.waiterActor(), mcp: w.isMCP(), server: server}
 }
 
 // A local read may still be in progress when the deadline fires. Once an answer
@@ -325,8 +321,13 @@ func (a *App) serveConvRequest(ctx context.Context, c *wsConn, req wire.ConvSnap
 	case req.Record:
 		a.serveRecordSnapshot(ctx, waiter, req)
 	case c.legacyConv && a.legacyConvReadsDaemon(req.SessionID):
-		req.Tail = false
-		a.requestLiveConversationSnapshot(ctx, waiter, req)
+		live := req // 超时回调还在按值读 req，这里只改副本
+		live.Tail = false
+		if legacyConvShape(live) {
+			a.serveLegacyConv(ctx, c, waiter, live)
+		} else {
+			a.requestLiveConversationSnapshot(ctx, waiter, live)
+		}
 	default:
 		a.serveStoredSnapshot(ctx, waiter, req)
 	}
@@ -364,6 +365,12 @@ func (r *convRequestRouter) admitLocked(c convCaller, session string, join *conv
 		r.mcpAccount = ratelimit.NewKeyed(120, 16)
 		r.mcpAccount.Now = r.clock
 	}
+	if c.server { // relay 自己的读取只受全平台上限与单次读取的等待者上限
+		if join == nil && len(r.pending)+r.storedInFlight >= 512 {
+			return convDenialGlobalInflightLimit
+		}
+		return ""
+	}
 	if c.mcp {
 		if ok, _ := r.mcpAccount.Allow(c.actor); !ok {
 			return wire.ConvSnapshotDeniedAccountRateLimit
@@ -384,7 +391,7 @@ func (r *convRequestRouter) admitLocked(c convCaller, session string, join *conv
 		charged := f.mcpActors[c.actor] && c.mcp
 		if !c.mcp {
 			for waiter := range f.waiters {
-				if !waiter.isMCP() && waiter.waiterActor() == c.actor {
+				if other := callerOf(waiter); !other.mcp && !other.server && other.actor == c.actor {
 					charged = true
 					break
 				}
@@ -686,11 +693,16 @@ func (a *App) denyConversationSnapshot(machine string, c convWaiter, cmd wire.Co
 	case machine != "":
 		source = "daemon"
 	}
-	a.convStats.denied(source, convDenialPublicReason(reason))
+	_, internal := c.(*serverConvWaiter)
+	if !internal {
+		a.convStats.denied(source, convDenialPublicReason(reason))
+	}
 	if f, err := wire.NewFrame(wire.TypeConvSnapshotDenied, wire.ConvSnapshotDenied{SessionID: cmd.SessionID, RequestID: cmd.RequestID, Reason: convDenialPublicReason(reason)}); err == nil {
 		c.deliver(f)
 	}
-	a.convDenials.record(a.audit, machine, c.waiterActor(), cmd.SessionID, reason)
+	if !internal {
+		a.convDenials.record(a.audit, machine, c.waiterActor(), cmd.SessionID, reason)
+	}
 }
 
 const convDenialGlobalInflightLimit = "global_inflight_limit"
@@ -841,7 +853,11 @@ func (a *App) replyConversationSnapshot(machine string, gen uint64, session, req
 				continue
 			}
 			if response, err := wire.NewFrame(wire.TypeConvSnapshot, snapshot); err == nil {
-				frames[i] = restoreDeliveryIDs(response, reply.conn.waiterActor(), ids)
+				if _, internal := reply.conn.(*serverConvWaiter); internal {
+					frames[i] = response // 拼好后再按收件账号还原
+				} else {
+					frames[i] = restoreDeliveryIDs(response, reply.conn.waiterActor(), ids)
+				}
 			}
 		}
 		r.mu.Lock()

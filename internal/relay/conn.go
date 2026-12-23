@@ -257,6 +257,7 @@ type wsConn struct {
 	convSnapshotAt map[string]time.Time
 	// legacyConv：这条网页连接没声明认得「库里首屏 + 尾页」，对话按整窗读法应答；握手时定，之后只读。
 	legacyConv    bool
+	legacyConvAt  map[string]legacyConvPos // 旧读法连接手上的版本，watchMu 守护
 	watchSet      map[string]struct{}
 	watchDeclared bool
 

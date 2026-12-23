@@ -1057,12 +1057,12 @@ func TestWebConnectReadsBeforeGreeting(t *testing.T) {
 	}
 }
 
-// 旧版手机应用（caps 一个都不带）打开在跑的对话：首屏、电脑端主动推送、实时增量、断线重连都不丢历史、
-// 不重取；同看的新网页与未刷新的旧网页仍走库里首屏。page 里的归并规则照旧版应用的 iOS / Android 实现。
+// 旧版手机应用（caps 一个都不带）打开在跑的对话，电脑端从入库位置续读过、内存里只有入库之后的条目：
+// 首屏、电脑端主动推送、实时增量、往上翻、断线重连都不丢历史、不重取；同看的新网页与未刷新的旧网页仍走库里首屏。page 里的归并规则照旧版应用的 iOS / Android 实现。
 func TestConvLegacyAppKeepsHistory(t *testing.T) {
 	a, dc := waitProjectionRig(t)
 	a.convStore = newMemConvStore()
-	seedConvStoreItems(t, a, "s-waits", 3)
+	seedConvStoreItems(t, a, "s-waits", 300)
 	a.cfg.DevAllowNoWebAuth = true
 	useTestWebAuthn(a, disabledWebAuthn{})
 	router := gin.New()
@@ -1070,14 +1070,21 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 	server := httptest.NewServer(router)
 	defer server.Close()
 
-	whole := []string{"item-000001", "item-000002", "item-000003", "reply", "card"}
+	whole := []string{"item-000150", "item-000300", "reply", "card"}
 	var daemonRev atomic.Int64 // 电脑端自己的版本号；发给网页的版本号由 relay 另编
 	daemonRev.Store(20)
-	window := func(requestID string, tail bool) wire.ConvSnapshot {
-		snap := wire.ConvSnapshot{SessionID: "s-waits", RequestID: requestID, Epoch: "live", Rev: daemonRev.Load(), Tail: tail, Support: wire.ConvSupport{Supported: true}}
-		for i, id := range whole {
-			if !tail || i >= 3 {
-				snap.Items = append(snap.Items, wire.ConvItem{ID: id, Seq: int64(i + 1), Kind: wire.ConvKindText})
+	var mu sync.Mutex
+	unstored := []string{"reply", "card"} // 库里到 300，电脑端内存里从 301 起
+	window := func(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
+		mu.Lock()
+		defer mu.Unlock()
+		snap := wire.ConvSnapshot{SessionID: "s-waits", RequestID: req.RequestID, Epoch: "live", Rev: daemonRev.Load(), Tail: req.Tail, Support: wire.ConvSupport{Supported: true}}
+		if req.Tail {
+			snap.Through = 300
+		}
+		for i, id := range unstored {
+			if seq := int64(301 + i); seq > req.AfterSeq {
+				snap.Items = append(snap.Items, wire.ConvItem{ID: id, Seq: seq, Kind: wire.ConvKindText})
 			}
 		}
 		return snap
@@ -1097,7 +1104,7 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 				var req wire.ConvSnapshotRequest
 				if msg.json.Type == wire.TypeConvSnapshotRequest && msg.json.Decode(&req) == nil {
 					daemonReads.Add(1)
-					fromDaemon(wire.TypeConvSnapshot, window(req.RequestID, req.Tail))
+					fromDaemon(wire.TypeConvSnapshot, window(req))
 				}
 			case <-done:
 				return
@@ -1112,13 +1119,15 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 		rev     int64
 		items   map[string]bool
 		pending string
+		older   int64 // 更早一页的游标
+		paging  bool
 		reloads int
 	}
 	open := func(p *page, query, requestID string) {
 		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/web/connect"+query, http.Header{"X-Kite-User": []string{"userA"}})
 		mcpCheck.NoError(t, err)
 		t.Cleanup(func() { _ = ws.Close() })
-		p.ws, p.frames, p.pending = ws, startDaemonFrameLog(ws), requestID
+		p.ws, p.frames, p.pending, p.paging = ws, startDaemonFrameLog(ws), requestID, false
 		mcpCheck.NoError(t, ws.WriteJSON(mustFrame(t, wire.TypeConvWatch, wire.ConvWatch{SessionIDs: []string{"s-waits"}})))
 		mcpCheck.NoError(t, ws.WriteJSON(mustFrame(t, wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: requestID, Limit: 200})))
 	}
@@ -1135,8 +1144,18 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 			if asked {
 				p.pending = ""
 			}
-			if (asked || pushed) && (snap.Epoch != p.epoch || snap.Rev >= p.rev) {
-				p.epoch, p.rev, p.items = snap.Epoch, snap.Rev, map[string]bool{}
+			if asked && p.paging {
+				p.paging = false
+				if snap.Epoch != p.epoch || snap.Rev != p.rev {
+					p.reloads++
+					return snap, delta
+				}
+				for _, item := range snap.Items {
+					p.items[item.ID] = true
+				}
+				p.older = snap.OlderSeq
+			} else if (asked || pushed) && (snap.Epoch != p.epoch || snap.Rev >= p.rev) {
+				p.epoch, p.rev, p.items, p.older = snap.Epoch, snap.Rev, map[string]bool{}, snap.OlderSeq
 				for _, item := range snap.Items {
 					p.items[item.ID] = true
 				}
@@ -1157,7 +1176,7 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 	complete := func(p *page, when string) {
 		for _, id := range whole {
 			if !p.items[id] {
-				t.Errorf("%s: %q is gone, page holds %v", when, id, p.items)
+				t.Errorf("%s: %q is gone, page holds %d items", when, id, len(p.items))
 				return
 			}
 		}
@@ -1170,20 +1189,30 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 	open(&app, "", "first")
 	next(&app)
 	complete(&app, "first open")
+	if app.older == 0 {
+		t.Errorf("first open: no way back to earlier history")
+	}
 	open(&web, "?caps=conv.stored.v1", "web")
 	open(&staleWeb, "?caps=decision-kinds,groups.v1,bots.v1", "stale")
 	for _, p := range []*page{&web, &staleWeb} {
-		if snap, _ := next(p); !snap.Stored || len(snap.Items) != 3 {
+		if snap, _ := next(p); !snap.Stored || len(snap.Items) != 200 {
 			t.Fatalf("web first page: stored=%t items=%d", snap.Stored, len(snap.Items))
 		}
 	}
 
-	// 电脑端在有人开始看时推的是尾页。
-	fromDaemon(wire.TypeConvSnapshot, window("", true))
+	// 电脑端推的是尾页；版本往前走了、多了一条，应用要换上新窗口且历史还在。
+	mu.Lock()
+	unstored = append(unstored, "pushed")
+	mu.Unlock()
+	daemonRev.Add(1)
+	fromDaemon(wire.TypeConvSnapshot, window(wire.ConvSnapshotRequest{Tail: true}))
 	next(&app)
 	complete(&app, "pushed snapshot")
+	if !app.items["pushed"] {
+		t.Errorf("pushed snapshot: the app kept the old window")
+	}
 	for _, p := range []*page{&web, &staleWeb} {
-		if snap, _ := next(p); !snap.Tail || len(snap.Items) != 2 {
+		if snap, _ := next(p); !snap.Tail || len(snap.Items) != 3 {
 			t.Fatalf("web push: tail=%t items=%d", snap.Tail, len(snap.Items))
 		}
 	}
@@ -1210,6 +1239,20 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 		t.Errorf("daemon reads = %d, want 2", got)
 	}
 
+	// 输出还在走时往上翻：拿到库里更早的内容，不重取，也不惊动电脑端。
+	time.Sleep(1100 * time.Millisecond) // poll-ok: 等过每连接每对话一秒一次的受理间隔
+	if app.older == 0 {
+		t.Fatal("nothing to page back to")
+	}
+	live("reply")
+	next(&app)
+	app.pending, app.paging = "older", true
+	mcpCheck.NoError(t, app.ws.WriteJSON(mustFrame(t, wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "older", BeforeSeq: app.older, Limit: 200})))
+	next(&app)
+	if !app.items["item-000001"] || app.older != 0 || app.reloads != 0 || daemonReads.Load() != 2 {
+		t.Errorf("paging back: first item=%t older=%d reloads=%d daemon reads=%d", app.items["item-000001"], app.older, app.reloads, daemonReads.Load())
+	}
+
 	_ = app.ws.Close()
 	app.reloads = 0
 	open(&app, "", "again")
@@ -1225,7 +1268,63 @@ func TestConvLegacyAppKeepsHistory(t *testing.T) {
 	a.hub.removeDaemon("m-waits", dc)
 	var offline page
 	open(&offline, "", "offline")
-	if snap, _ := next(&offline); !snap.Stored || snap.RequestID != "offline" || len(snap.Items) != 3 {
+	if snap, _ := next(&offline); !snap.Stored || snap.RequestID != "offline" || len(snap.Items) != 200 {
 		t.Fatalf("offline reply: stored=%t id=%q items=%d", snap.Stored, snap.RequestID, len(snap.Items))
+	}
+}
+
+// 电脑端推尾页时，替旧读法连接的读取合成一次，不占用同账号网页的在途名额，只发给仍在看的连接。
+func TestConvLegacyPushSpendsNoUserQuota(t *testing.T) {
+	a, dc := waitProjectionRig(t)
+	a.convStore = newMemConvStore()
+	seedConvStoreItems(t, a, "s-waits", 3)
+	watch := func(c *wsConn, ids ...string) {
+		a.handleConvWatch(c, mustFrame(t, wire.TypeConvWatch, wire.ConvWatch{SessionIDs: ids}))
+	}
+	open := func(legacy bool) *wsConn {
+		c := fakeWebConn("userA", false)
+		c.legacyConv = legacy
+		a.hub.addWeb(c)
+		watch(c, "s-waits")
+		return c
+	}
+	first, second, gone := open(true), open(true), open(true)
+	webs := []*wsConn{open(false), open(false)}
+	tail := wire.ConvSnapshot{SessionID: "s-waits", Epoch: "live", Rev: 1, Tail: true, Through: 3, Support: wire.ConvSupport{Supported: true},
+		Items: []wire.ConvItem{{ID: "reply", Seq: 4, Kind: wire.ConvKindText}}}
+	replyFixtureSnapshot(t, a, "s-waits", mustFrame(t, wire.TypeConvSnapshot, tail))
+	read := decodeConvTestRequest(t, nextConvTestFrame(t, dc, wire.TypeConvSnapshotRequest))
+
+	// 那次读取还没回来，网页自己的两个请求照样受理。
+	for i, c := range webs {
+		a.handleWebCommandCtx("userA", "", "", c, mustFrame(t, wire.TypeConvSnapshotRequest,
+			wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "web", Tail: true, AfterSeq: int64(i + 1)}))
+		nextConvTestFrame(t, dc, wire.TypeConvSnapshotRequest)
+	}
+
+	watch(gone)
+	tail.RequestID = read.RequestID
+	replyFixtureSnapshot(t, a, "s-waits", mustFrame(t, wire.TypeConvSnapshot, tail))
+	for _, c := range []*wsConn{first, second} {
+		var got wire.ConvSnapshot
+		mcpCheck.NoError(t, nextConvTestFrame(t, c, wire.TypeConvSnapshot).Decode(&got))
+		if got.RequestID != "" || got.Tail || len(got.Items) != 4 {
+			t.Fatalf("pushed window: id=%q tail=%t items=%d", got.RequestID, got.Tail, len(got.Items))
+		}
+	}
+	quiet := time.After(200 * time.Millisecond)
+	for {
+		select {
+		case msg := <-gone.send:
+			if msg.json.Type == wire.TypeConvSnapshot {
+				t.Fatal("window sent to a page that stopped watching")
+			}
+		case msg := <-dc.send:
+			if msg.json.Type == wire.TypeConvSnapshotRequest {
+				t.Fatal("one push read the computer twice")
+			}
+		case <-quiet:
+			return
+		}
 	}
 }
