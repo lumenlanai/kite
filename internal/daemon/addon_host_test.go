@@ -479,7 +479,7 @@ func serveAddonFetchFixture() {
 	var previous, left string
 	next := 0
 	receive := func() (message, bool) {
-		for input.Scan() {
+		if input.Scan() {
 			var in message
 			if json.Unmarshal(input.Bytes(), &in) != nil {
 				os.Exit(2)
