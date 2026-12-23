@@ -49,3 +49,9 @@ export function formatDate(input: string | number | Date | null | undefined): st
     day: '2-digit',
   })
 }
+
+/** 这台设备上的日期，YYYY-MM-DD；offset 往后数几天。 */
+export function localDay(date: Date = new Date(), offset = 0): string {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}

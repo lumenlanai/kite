@@ -267,6 +267,14 @@ export const pluginsZh = {
   'plugins.row.version': '版本',
   'plugins.row.source': '来源',
   'plugins.guide.whenLine': '什么时候读：{when}',
+
+  // 连接账号
+  'plugins.toast.disconnected': '已断开你的 {site} 账号，重新连接前「{name}」用不了',
+  'plugins.toast.disconnectedLeft': '已断开你的 {site} 账号。{site} 那边的授权没能一并取消，可以去它的设置里移除。',
+  'plugins.toast.disconnectedKept': '已断开你的 {site} 账号。{site} 那边的授权没有取消，因为你的其它连接可能还在用；不需要时可以去它的设置里移除。',
+  'plugins.connect.newName': '{site} {type}',
+  'plugins.connect.expiresOn': '到期日（选填）',
+  'plugins.connect.expiresHint': '填了到期日，快到时会提前提醒你换新的。',
 }
 
 export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
@@ -534,4 +542,11 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.row.version': 'Version',
   'plugins.row.source': 'Source',
   'plugins.guide.whenLine': 'Read it when: {when}',
+
+  'plugins.toast.disconnected': 'Disconnected your {site} account. “{name}” won’t work until you reconnect',
+  'plugins.toast.disconnectedLeft': 'Disconnected your {site} account. The authorization on {site} couldn’t be removed. You can remove it in your settings there.',
+  'plugins.toast.disconnectedKept': 'Disconnected your {site} account. The authorization on {site} stays, because your other connections may still use it. You can remove it in your settings there.',
+  'plugins.connect.newName': '{site} {type}',
+  'plugins.connect.expiresOn': 'Expiry date (optional)',
+  'plugins.connect.expiresHint': 'Add it and Kite reminds you before the key runs out.',
 }

@@ -3,26 +3,24 @@
 // aria-modal="true"：SettingsDialog 据此让 Esc 只收这个弹框、不连设置一起关。
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '../../i18n'
+import { pushLayer } from '../../util/layerStack'
 
-defineProps<{ title: string; busy?: boolean; testid: string }>()
+defineProps<{ title: string; busy?: boolean; /** 内容里有代码或长步骤时放宽。 */ wide?: boolean; testid: string }>()
 const emit = defineEmits<{ close: [] }>()
 
 const dialog = ref<HTMLDialogElement>()
-function onKeydown(ev: KeyboardEvent) {
-  if (ev.key !== 'Escape') return
-  ev.stopPropagation()
-  emit('close')
-}
+// 经共用的层栈收 Esc：弹框里开着下拉或月历时，先收它们，再按一次才关弹框。
+let release: (() => void) | undefined
 onMounted(() => {
   dialog.value?.showModal()
-  window.addEventListener('keydown', onKeydown, true)
+  release = pushLayer({ inside: () => [dialog.value], close: () => emit('close'), modal: true })
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
+onBeforeUnmount(() => release?.())
 </script>
 
 <template>
   <Teleport to="body">
-    <dialog ref="dialog" class="rds" role="dialog" aria-modal="true" aria-labelledby="rds-title" :data-testid="testid" @cancel.prevent>
+    <dialog ref="dialog" class="rds" :class="{ wide }" role="dialog" aria-modal="true" aria-labelledby="rds-title" :data-testid="testid" @cancel.prevent>
       <div class="rds-form">
         <header class="rds-head">
           <h2 id="rds-title">{{ title }}</h2>
@@ -41,6 +39,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
   background: var(--paper); color: var(--ink); overflow: hidden; /* 填充只取 backwards：结束后不再有生效的 transform 动画，弹框里 position: fixed 的下拉才不会以弹框为基准错位。 */
   animation: rds-pop .26s cubic-bezier(.22, 1, .36, 1) backwards;
 }
+.rds.wide { width: min(700px, calc(100vw - 24px)); }
 .rds:not([open]) { display: none; }
 .rds:focus { outline: none; }
 .rds::backdrop { background: rgba(8, 12, 20, .5); animation: rds-fade .2s ease both; }
@@ -55,7 +54,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 @keyframes rds-fade { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .rds, .rds::backdrop { animation: none; } }
 @media (max-width: 640px) {
-  .rds { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 14px 14px 0 0; border-bottom: 0; }
+  .rds, .rds.wide { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 14px 14px 0 0; border-bottom: 0; }
   .rds-foot { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
 }
 </style>

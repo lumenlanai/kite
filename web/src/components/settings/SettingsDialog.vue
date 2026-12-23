@@ -28,6 +28,8 @@ import SettingsSayHi from './SettingsSayHi.vue'
 import SettingsNotify from './SettingsNotify.vue'
 import AgentAccessView from '../../views/AgentAccessView.vue'
 import SettingsPlugins from './SettingsPlugins.vue'
+import { useWebCapsStore } from '../../stores/webCaps'
+import SettingsVault from './SettingsVault.vue'
 import SettingsMemory from './SettingsMemory.vue'
 import SettingsSecurity from './SettingsSecurity.vue'
 import SettingsPrivacy from './SettingsPrivacy.vue'
@@ -102,6 +104,10 @@ const dispatchTierCount = ref<number | 'error' | null>(null)
 const ruleCount = ref<number | 'error' | null>(null)
 // 插件：总数与需要你处理的个数。
 const pluginSum = ref<{ total: number; need: number } | 'error' | null>(null)
+// 保险箱：同上。两页说的是同一批连接，一页改了另一页就重读。
+const vaultSum = ref<{ total: number; need: number } | 'error' | null>(null)
+const bump = (tab: SettingsTab) => (reloadKeys.value = { ...reloadKeys.value, [tab]: (reloadKeys.value[tab] ?? 0) + 1 })
+watch(() => ui.activeTab, (tab) => { if (tab === 'vault' && mountedTabs.value.has('vault')) bump('vault') })
 const approvalCustomCount = computed(() => countCustomApprovalModes(fleet.machines))
 const appVersion = __APP_VERSION__
 
@@ -121,6 +127,7 @@ const failedSummary = computed<Partial<Record<SettingsTab, boolean>>>(() => ({
   dispatchPolicy: dispatchTierCount.value === 'error',
   rules: ruleCount.value === 'error',
   plugins: pluginSum.value === 'error',
+  vault: vaultSum.value === 'error',
   notify: channelCount.value === 'error',
   connections: connectionCount.value === 'error',
   security: hasPin.value === 'error',
@@ -131,6 +138,7 @@ function clearSummary(tab: SettingsTab) {
   else if (tab === 'dispatchPolicy') dispatchTierCount.value = null
   else if (tab === 'rules') ruleCount.value = null
   else if (tab === 'plugins') pluginSum.value = null
+  else if (tab === 'vault') vaultSum.value = null
   else if (tab === 'notify') channelCount.value = null
   else if (tab === 'connections') connectionCount.value = null
   else if (tab === 'security') hasPin.value = null
@@ -162,6 +170,13 @@ const allNavItems = computed<{ key: SettingsTab; label: string; summary: string 
     label: t('plugins.nav'),
     summary: summarize<{ total: number; need: number }>('plugins', t('settings.tab.pluginsSum'), pluginSum.value, (v) =>
       v.need ? t('settings.tab.pluginsSumNeed', { n: v.total, m: v.need }) : t('settings.tab.pluginsSumOn', { n: v.total }),
+    ),
+  },
+  {
+    key: 'vault',
+    label: t('vault.nav'),
+    summary: summarize<{ total: number; need: number }>('vault', t('vault.sum'), vaultSum.value, (v) =>
+      v.need ? t('vault.sumNeed', { n: v.total, m: v.need }) : t('vault.sumOn', { n: v.total }),
     ),
   },
   { key: 'agents', label: t('agentAuth.nav'), summary: t('agentAccess.navSummary') },
@@ -228,7 +243,12 @@ const allNavItems = computed<{ key: SettingsTab; label: string; summary: string 
   { key: 'about', label: t('settings.tab.about'), summary: appVersion },
 ])
 // 内网团队版没有打招呼、连接、隐私三页。
-const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisible(i.key)))
+// 装了密钥保管应用时密钥都在那边，这里不再出「保险箱」。
+const caps = useWebCapsStore()
+// 弹框可能比顶栏先出来，由它自己问一次，不等别处。
+if (!caps.answered) void caps.load()
+watch(() => caps.mcpCredentialVault && activeTab.value === 'vault', (gone) => { if (gone) ui.switchTab('plugins') }, { immediate: true })
+const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisible(i.key) && (i.key !== 'vault' || (caps.answered && !caps.mcpCredentialVault))))
 </script>
 
 <template>
@@ -266,7 +286,7 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
         </nav>
         <!-- 右侧内容：首次点开才挂载（v-if），此后只切显隐（v-show）——编辑态跨 tab 保留，
              填半张 webhook 表单去看别的 tab 再回来不该白填；同时不为没打开过的面板打请求。 -->
-        <div class="sd-pane" :class="{ 'sd-swap': swapped, flush: activeTab === 'plugins' }">
+        <div class="sd-pane" :class="{ 'sd-swap': swapped, flush: activeTab === 'plugins' || activeTab === 'vault' }">
           <section v-if="mountedTabs.has('appearance')" v-show="activeTab === 'appearance'" class="sd-sec">
             <SettingsAppearance />
           </section>
@@ -289,6 +309,9 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
           <!-- 插件页签自带固定区与一个滚动体：占满内容区高度（sd-fill），内容区本身不滚、不留内边距（.flush）。 -->
           <section v-if="mountedTabs.has('plugins')" v-show="activeTab === 'plugins'" class="sd-sec sd-fill">
             <SettingsPlugins :key="reloadKeys.plugins ?? 0" @summary="pluginSum = $event" />
+          </section>
+          <section v-if="mountedTabs.has('vault')" v-show="activeTab === 'vault'" class="sd-sec sd-fill">
+            <SettingsVault :key="reloadKeys.vault ?? 0" @summary="vaultSum = $event" @changed="bump('plugins')" />
           </section>
           <section v-if="mountedTabs.has('connections')" v-show="activeTab === 'connections'" class="sd-sec">
             <component :is="SettingsConnections" v-if="SettingsConnections" :key="reloadKeys.connections ?? 0" @count="connectionCount = $event" />

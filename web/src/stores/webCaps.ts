@@ -64,6 +64,8 @@ export const useWebCapsStore = defineStore('webCaps', () => {
   // MCP 服务可否选出站电脑，以及运维接入可否选用保管应用里的凭据。
   const mcpMachineEgress = ref(false)
   const mcpCredentialVault = ref(false)
+  // 问过一次、有了结论（失败也算）。密钥由谁保管会决定出不出「保险箱」页，没结论前先不出，免得冒出来又消失。
+  const answered = ref(false)
   // 部署允许登记内网地址 MCP 服务的层级（org / team / user，按这个顺序）；空 = 内网地址一律不允许。
   const mcpPrivateScopes = ref<string[]>([])
   // 运维（费用 / 资源 / 操作记录与智能体运维）：relay 说有才出「运维」入口；没问到或请求失败按「没有」。
@@ -119,6 +121,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       groups.value = !groupsOff
       projectPlans.value = !groupsOff
       bots.value = new URLSearchParams(location.search).get('botsCaps') !== 'off'
+      answered.value = true
       ops.value = true // 开发示例环境里运维页与入口一直开着（接口由视觉门脚本拦截供数）
       if (settled) return
       const { mockContainerFeatureScenarios } = await import('../api/containersMock')
@@ -162,8 +165,10 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       groups.value = false
       projectPlans.value = false
       bots.value = false
+    } finally {
+      answered.value = true
     }
   }
 
-  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, mcpPrivateScopes, ops, voice, notificationCenter, teamBundle, groups, projectPlans, bots, apply, load }
+  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, answered, mcpPrivateScopes, ops, voice, notificationCenter, teamBundle, groups, projectPlans, bots, apply, load }
 })
