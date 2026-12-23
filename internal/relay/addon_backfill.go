@@ -127,7 +127,7 @@ func (a *App) runOpsAddonBackfill(parent context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := a.syncBackfilledInstall(ctx, service); err != nil {
+		if err := a.syncBackfilledInstall(ctx, service.ID, service.AddonInstallID); err != nil {
 			failed = true
 			a.log.Warn("Unable to reconcile a migrated operations connection", zap.String("serviceId", service.ID), zap.Error(err))
 		}
@@ -162,48 +162,39 @@ func (a *App) runOpsAddonBackfill(parent context.Context, now time.Time) {
 	}
 }
 
-// syncBackfilledInstall carries what an older relay changed on a migrated
-// connection over to its installation. The older relay only writes the
-// connection row, so that row is the newest word on whether the connection is
-// on and which computer runs it. The connection row itself is never written; a
-// consistent pair is left untouched.
-func (a *App) syncBackfilledInstall(parent context.Context, service mcpService) error {
+// syncBackfilledInstall carries over a connection that an older relay turned on
+// or off while it served the same data.
+//
+// compat: T-30 (scripts/guards/transitions.md) — relays before 0.50 know no
+// plugins and write only the connection row. This relay writes "active" and
+// "disabled" to both rows in one transaction, so a pair that disagrees on those
+// two can only come from an older relay. While a plugin is being prepared, waits
+// for an account, failed or broke, the rows may differ here too: such a plugin is
+// left alone. Where a plugin runs is never read from the connection row, which
+// this relay does not update when the member moves the plugin.
+func (a *App) syncBackfilledInstall(parent context.Context, id, installID string) error {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	ctx = dbpolicy.WithCrossCut(ctx, "addon_backfill.go", dbpolicy.CrossMigration)
-	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	// The installation is read first: a change of both rows after this read
+	// fails the version check below instead of passing for an older relay's.
+	install, err := a.addons.getInstall(ctx, installID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	if err != nil || install.State == "revoked" {
+	if err != nil || install.State != "active" && install.State != "disabled" {
 		return err
 	}
-	enabled := service.State != "disabled"
-	guide := "enabled"
+	service, err := a.mcp.store.getService(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && service.AddonInstallID != installID {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	enabled, guide := service.State != "disabled", "enabled"
 	if !enabled {
 		guide = "disabled"
-	}
-	runOn := backfillRunOn(service)
-	moved := install.RunKind != runOn.Kind || install.RunMachineID.String != runOn.MachineID
-	prior, next := install, install
-	if moved {
-		next.RunKind, next.RunMachineID = runOn.Kind, mcpNullableString(runOn.MachineID)
-	}
-	switch {
-	case !enabled && install.State != "disabled":
-		next.State, next.PrepareID = "disabled", sql.NullString{}
-	case enabled && (install.State == "disabled" || moved):
-		next.State, next.PrepareID = "active", sql.NullString{}
-		if next.RunKind == "machine" {
-			next.State = "installing"
-			next.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
-		}
-	}
-	changed := moved || next.State != install.State
-	if changed {
-		next.Code = sql.NullString{}
-		next.PendingVersion, next.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
-		next.UpdatedAtMS = max(mcpNow(), install.UpdatedAtMS+1)
 	}
 	syncGuides := func(tx interface {
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -216,26 +207,39 @@ func (a *App) syncBackfilledInstall(parent context.Context, service mcpService) 
 		n, err := result.RowsAffected()
 		return n > 0, err
 	}
-	if !changed {
+	if enabled == (install.State == "active") {
 		touched, err := syncGuides(a.addons.db)
 		if err == nil && touched {
 			a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 		}
 		return err
 	}
-	if err := a.addons.updateInstall(ctx, next, install.UpdatedAtMS, func(tx *sql.Tx) error {
+	prior, next := install, install
+	next.State, next.PrepareID, next.Code = "disabled", sql.NullString{}, sql.NullString{}
+	if enabled {
+		next.State = "active"
+		if next.RunKind == "machine" {
+			next.State = "installing"
+			next.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
+		}
+	}
+	next.PendingVersion, next.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
+	next.UpdatedAtMS = max(mcpNow(), install.UpdatedAtMS+1)
+	err = a.addons.updateInstall(ctx, next, install.UpdatedAtMS, func(tx *sql.Tx) error {
 		_, err := syncGuides(tx)
 		return err
-	}); err != nil {
+	})
+	if errors.Is(err, errAddonInstallChanged) {
+		return nil // this relay changed the plugin meanwhile
+	}
+	if err != nil {
 		return err
 	}
 	a.log.Info("Reconciled a migrated operations connection", zap.String("serviceId", service.ID), zap.String("installId", install.ID))
 	if next.State == "disabled" {
 		a.addons.clearRetry(install.ID)
-	}
-	if moved || next.State == "disabled" {
 		a.addons.pendingUpgrades.Delete(prior.PrepareID.String)
-		a.stopAddon(prior, "", moved)
+		a.stopAddon(prior, "", false)
 		a.mcp.upstream.dropService(service.ID)
 	}
 	if next.State == "installing" {
@@ -373,6 +377,8 @@ func (a *App) readBackfillPackage(pin addonpins.Pin) (addonCandidate, error) {
 	return candidate, nil
 }
 
+// backfillRunOn is where a connection that is not a plugin yet runs; once it is
+// one, only the installation says so.
 func backfillRunOn(service mcpService) wire.PluginRunOn {
 	if service.EgressMachineID != "" {
 		return wire.PluginRunOn{Kind: "machine", MachineID: service.EgressMachineID}

@@ -445,6 +445,9 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		Cards:       make([]wire.PluginCard, 0, len(manifest.Cards)),
 		Editable:    a.mcpScopePolicy().MCPAdmin(ctx, actor, ext.MCPScopeKind(install.Scope), install.ScopeID),
 	}
+	if install.PendingVersion.Valid && install.awaitsAccount() {
+		view.Code = "" // an update is under way; the code is back if it fails
+	}
 	if manifest.Icon != nil {
 		view.IconSHA256 = manifest.Icon.SHA256
 	}
@@ -680,7 +683,7 @@ func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, serv
 }
 
 func (a *App) queueBoundRemoteAddon(ctx context.Context, install addonInstall, service mcpService) error {
-	if install.State != "installing" || install.PrepareID.Valid || install.Code.String != "mcp_binding_required" {
+	if !install.awaitsAccount() || install.PrepareID.Valid {
 		return nil
 	}
 	manifest, err := install.manifest()
@@ -702,6 +705,12 @@ func (a *App) queueBoundRemoteAddon(ctx context.Context, install addonInstall, s
 	}
 	go a.prepareAddon(a.backgroundParent(), install, service, manifest)
 	return nil
+}
+
+// awaitsAccount: only connecting an account lets this plugin be prepared. An
+// update does not change that until it is done.
+func (install addonInstall) awaitsAccount() bool {
+	return install.State == "installing" && install.Code.String == "mcp_binding_required"
 }
 
 func (install addonInstall) manifest() (*addon.Manifest, error) {
@@ -789,7 +798,7 @@ func (a *App) addonInvocationState(ctx context.Context, install addonInstall) er
 	case "disabled":
 		return addonProblem{Code: "plugin_disabled"}
 	default:
-		if install.State == "installing" && install.Code.String == "mcp_binding_required" {
+		if install.awaitsAccount() {
 			return addonProblem{Code: install.Code.String}
 		}
 		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
@@ -1586,35 +1595,6 @@ func (a *App) addonUpdateCandidate(ctx context.Context, actor string, install ad
 	return candidate, diff, nil
 }
 
-func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.PluginView, error) {
-	install, service, manifest, err := a.getAddon(ctx, actor, id, true)
-	if err != nil {
-		return wire.PluginView{}, err
-	}
-	if install.Source != "third_party" {
-		return wire.PluginView{}, addonProblem{Code: "plugin_kind_unsupported"}
-	}
-	candidate, diff, err := a.addonUpdateCandidate(ctx, actor, install, manifest, "")
-	if err != nil {
-		return wire.PluginView{}, err
-	}
-	if newerAddonVersion(candidate.Manifest.Version, install.Version) {
-		install.AvailableVersion = mcpNullableString(candidate.Manifest.Version)
-		install.AvailableDiff, _ = json.Marshal(diff.Wire())
-	} else {
-		install.AvailableVersion, install.AvailableDiff = sql.NullString{}, nil
-	}
-	if err := a.addons.updateInstall(ctx, install, install.UpdatedAtMS, nil); err != nil {
-		return wire.PluginView{}, err
-	}
-	view := a.addonView(ctx, actor, install, service, manifest)
-	if install.AvailableVersion.Valid {
-		// The person confirms exactly the update shown; it is not stored.
-		view.AvailablePreviewHash = candidate.preview(addonInstallInput{}).PreviewHash
-	}
-	return view, nil
-}
-
 func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash string, confirmed bool) (wire.PluginInstallResult, error) {
 	install, service, manifest, err := a.getAddon(ctx, actor, id, true)
 	if err != nil {
@@ -1722,6 +1702,10 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	}
 	if err == nil && !waiting {
 		catalog, err = a.collectAddonTools(ctx, next, service, candidate.Manifest, local)
+	}
+	// Nor does a version that needs an account wait for one to take over.
+	if needsBoundRemote(candidate.Manifest) && opsFailureCode(err) == "mcp_binding_required" {
+		waiting, catalog, err = true, addonToolCatalog{}, nil
 	}
 	if err != nil {
 		a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
@@ -1847,7 +1831,9 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 			stopping, stop = a.failedAddonCandidate(install, prepareID)
 			install.PendingVersion = sql.NullString{}
 			install.PendingSinceMS = sql.NullInt64{}
-			install.Code = mcpNullableString("upgrade_timeout")
+			if !install.awaitsAccount() {
+				install.Code = mcpNullableString("upgrade_timeout")
+			}
 		} else {
 			install.State = "failed"
 			install.Code = mcpNullableString("prepare_timeout")

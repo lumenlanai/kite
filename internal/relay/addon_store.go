@@ -106,6 +106,7 @@ type addonStore struct {
 	prefixes        map[string]int
 	catalog         addonCatalog
 	download        *http.Client
+	directory       addonDirectoryCheck
 	cards           map[addonCardCacheKey]addonCardCacheEntry
 	pendingUpgrades cache.Pending[string, addonCandidate]
 	defaultLoads    cache.Pending[string, struct{}]

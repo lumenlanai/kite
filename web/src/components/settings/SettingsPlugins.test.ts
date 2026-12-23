@@ -8,6 +8,7 @@ import { dismissToast, useToasts } from '../../composables/useToast'
 import { installTestAuth } from '../../test/auth.fixture'
 import { config } from '../../api/config'
 import { pluginsLink } from '../plugins/pluginsLink'
+import { pluginMenu } from '../plugins/pluginMenu'
 import { useUiModeStore } from '../../stores/uiMode'
 import { pluginsApi, PluginUpdateChangedError, type PluginView } from '../../api/plugins'
 
@@ -82,6 +83,7 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
     if (body.previewHash !== `h-${nextVersion}`) return reply(409, { code: 'plugin_preview_stale' })
     // 提交后先交回原来的版本，新版本准备好才换过去。
     const hit = store.find((x) => x.installId === up[1])!
+    if (hit.installId === 'ad_w') return reply(200, { status: 'upgraded', plugin: { ...hit, code: undefined } })
     const before = { ...hit }
     Object.assign(hit, { version: nextVersion, availableVersion: undefined })
     return reply(200, { status: 'upgraded', plugin: before })
@@ -404,21 +406,34 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   await click(tid('plugins-row-open-ad_ops'))
   expect(router.currentRoute.value.path).toBe('/apps/ops')
 
-  // 第三方更新：先检查一次更新拿确认哈希，再带着它提交；新版本在这之间又换了，就不提交，带回最新内容。
-  const third = base({ installId: 'ad_t', name: 'third', source: 'third_party', availableVersion: '1.1.0' })
-  store.push(third)
-  nextVersion = '1.1.0'
-  reqs = []
-  const upgraded = await pluginsApi.upgrade({ ...third } as unknown as PluginView)
-  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update', 'POST /plugins/ad_t:upgrade', 'GET /plugins/ad_t'])
-  expect(reqs[1]!.body).toEqual({ version: '1.1.0', previewHash: 'h-1.1.0' })
-  expect(upgraded.version).toBe('1.1.0')
-  nextVersion = '1.2.0'
-  reqs = []
-  const changed = await pluginsApi.upgrade(third as unknown as PluginView).catch((e: unknown) => e)
-  expect(changed).toBeInstanceOf(PluginUpdateChangedError)
-  expect((changed as PluginUpdateChangedError).plugin.availableVersion).toBe('1.2.0')
-  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update'])
+  // 更新：官方与第三方都先检查一次更新拿确认哈希，再带着它提交；新版本在这之间又换了，就不提交，带回最新内容。
+  for (const [id, source] of [['ad_t', 'third_party'], ['ad_o', 'official']] as const) {
+    const old = base({ installId: id, name: id, source, availableVersion: '1.1.0' })
+    store.push({ ...old })
+    nextVersion = '1.1.0'
+    reqs = []
+    const upgraded = await pluginsApi.upgrade({ ...old } as unknown as PluginView)
+    expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual([`POST /plugins/${id}:check-update`, `POST /plugins/${id}:upgrade`, `GET /plugins/${id}`])
+    expect(reqs[1]!.body).toEqual({ version: '1.1.0', previewHash: 'h-1.1.0' })
+    expect(upgraded.version).toBe('1.1.0')
+    nextVersion = '1.2.0'
+    reqs = []
+    const changed = await pluginsApi.upgrade(old as unknown as PluginView).catch((e: unknown) => e)
+    expect(changed).toBeInstanceOf(PluginUpdateChangedError)
+    expect((changed as PluginUpdateChangedError).plugin.availableVersion).toBe('1.2.0')
+    expect((await pluginsApi.checkUpdate(old as unknown as PluginView)).availableVersion).toBe('1.2.0')
+    expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual([`POST /plugins/${id}:check-update`, `POST /plugins/${id}:check-update`])
+  }
+
+  // 等着连接时更新没办成：更新期间没有码，码一回来就说没成，不一直等。
+  const waiting = base({ installId: 'ad_w', name: 'w', state: 'installing', code: 'mcp_binding_required', availableVersion: '1.2.0' })
+  store.push(waiting)
+  await expect(pluginsApi.upgrade({ ...waiting } as unknown as PluginView)).rejects.toMatchObject({ code: 'mcp_binding_required' })
+
+  // 「更多」菜单：等着连接账号又有新版本，能更新、不能停用；连好在用的能停用，更新已在提示条上，不重复。
+  const menu = (over: Json) => pluginMenu(base({ availableVersion: '1.1.0', ...over }) as unknown as PluginView, () => {}).map((x) => x.testid)
+  expect(menu({ state: 'installing', credentialState: 'needs_binding', connection: { status: 'not_connected' } })).toEqual(['plugin-upgrade', 'plugin-records', 'plugin-uninstall'])
+  expect(menu({})).toEqual(['plugin-records', 'plugin-disable', 'plugin-uninstall'])
 }, 20_000) // 一整条走完入口、安装、卸载、升级的长流程，默认 5 秒在负载下不够
 
 it('安装并连接账号：点下去当场开窗，装好才换成授权页；装失败关窗；取消带这一次的编号；登记应用换掉在用的要再点一次', async () => {
@@ -500,6 +515,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
     base({ installId: 'ad_up', name: 'up', displayName: lt('慢更新'), availableVersion: '1.1.0' }),
     base({ installId: 'svc_new', kind: 'custom_tools', name: 'new', displayName: lt('新服务'), source: 'custom', serviceId: 'svc_new', code: 'catalog_unread', credentialState: 'needs_binding', custom: { endpointHost: 'api.example.test', authKind: 'oauth', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] } })]
   const item = (id: string, usedBy: Json[]) => ({ id, name: `令牌 ${id}`, kind: 'plugin_secret', site: lt('云帆'), type: lt('访问令牌'), fields: [field], status: 'ok', usedBy, actions: ['replace', 'delete'], generation: 1 })
+  nextVersion = '1.1.0'
   let used = 'ad_key'
   let allow = false
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
