@@ -29,6 +29,20 @@ func secretMethod(manifest *addon.Manifest, id string) (addon.ConnectMethod, boo
 	return methods[i], true
 }
 
+// needsBoundRemote reports whether a plugin cannot be prepared, wherever it
+// runs, until its account is connected.
+func needsBoundRemote(manifest *addon.Manifest) bool {
+	if !manifest.TakesConnection() {
+		return false
+	}
+	for _, server := range manifest.Servers {
+		if server.URL != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // bindingMethod is the method a connection was made with, of either kind.
 func bindingMethod(manifest *addon.Manifest, id string) (addon.ConnectMethod, bool) {
 	if method, ok := oauthMethod(manifest, id); ok {

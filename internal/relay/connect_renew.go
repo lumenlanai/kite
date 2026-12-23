@@ -331,8 +331,7 @@ func (a *App) storeRenewal(ctx context.Context, s mcpService, b mcpBinding, g li
 		return err
 	}
 	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-		var id string
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? FOR UPDATE", s.ID).Scan(&id); err != nil {
+		if err := lockServiceRow(ctx, tx, s.ID); err != nil {
 			return err
 		}
 		row, err := a.mcp.store.bindingForUpdate(ctx, tx, s.ID, b.Member)
@@ -348,10 +347,7 @@ func (a *App) storeRenewal(ctx context.Context, s mcpService, b mcpBinding, g li
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE mcp_bindings SET secret_ct=?,expires_at_ms=?,grant_expires_at_ms=?,refresh_attempts=0,renew_after_ms=NULL,
-			rejected_generation=NULL,updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE service_id=? AND member=?`, sealed,
-			sql.NullInt64{Int64: expires, Valid: expires != 0}, sql.NullInt64{Int64: next.GrantExpires, Valid: next.GrantExpires != 0},
-			mcpNow(), s.ID, b.Member)
+		err = writeRenewed(ctx, tx, s.ID, b.Member, sealed, expires, next.GrantExpires)
 		return err
 	})
 	release()

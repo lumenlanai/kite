@@ -368,8 +368,7 @@ func (a *App) exchangeServiceFlow(ctx context.Context, s mcpService, flow connec
 		if current.Outcome != flowExchanging {
 			return mcpFailure("mcp_oauth_flow_expired", "")
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE mcp_bindings SET issuer=?,client_id=?,refresh_attempts=0,renew_after_ms=NULL WHERE service_id=? AND member=?",
-			mcpNullableString(flow.Issuer), mcpNullableString(client.ClientID), s.ID, flow.Member); err != nil {
+		if err := setBindingIssuer(ctx, tx, s.ID, flow.Member, flow.Issuer, client.ClientID); err != nil {
 			return err
 		}
 		return finishFlow(ctx, tx, flow.State, flowDone, "")
