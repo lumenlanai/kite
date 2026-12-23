@@ -384,7 +384,7 @@ defineExpose({ focus: () => input.value?.focus(), insertText, restore })
 @keyframes ccp-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .ccp-perm.st-applying .wb-ico { animation: none; } }
 .ccp-bar { container-type: inline-size; }
-@container (max-width: 420px) { .ccp-perm { flex-shrink: .2; max-width: 42cqw; padding: 0 6px; } .ccp-perm ~ .ccp-model { max-width: 40cqw; } }
+@container (max-width: 420px) { .ccp-perm { flex-shrink: 0; max-width: 42cqw; padding: 0 6px; } .ccp-perm ~ .ccp-model { max-width: 40cqw; } }
 .ccp-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; font-size: 12.5px; color: var(--ink-2); }
 .ccp-model-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; border: 0; border-radius: 14px; background: transparent; font: inherit; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
 .ccp-model-btn:hover:not(:disabled), .ccp-model-btn[aria-expanded='true'] { background: var(--paper-3); color: var(--ink); }
