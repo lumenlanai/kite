@@ -70,6 +70,7 @@ func (a *App) decorateSessionView(s Session) Session {
 	s.StartRequestID = liveStartRequestID(s) // 过期的开对话请求编号不再带给网页
 	s = a.decorateSessionSwitch(s)
 	s.PermissionSwitch = a.permissionSwitchView(s.ID)
+	s.PermissionControl = a.permissionControlView(s)
 	s.Title = a.sessionDisplayTitle(s)
 	s.LastStatus = a.lastStatusOf(s.ID)
 	s.Watchlist = a.watchlistView(s.ID)
@@ -190,6 +191,8 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 				}
 				v.Kind, v.OpsCall, v.Context = "ops_call", &ops, ""
 			}
+		case isPermissionAskRef(d.ID):
+			v.Kind = decisionKindPermissionSwitch // Context 原样给网页写卡
 		case strings.HasPrefix(d.ID, "qf_"):
 			v.Kind = "machine_quota"
 			v.MachineQuota = json.RawMessage(d.Context)
@@ -523,6 +526,9 @@ func (a *App) restorePendingDecisions(ctx context.Context) {
 		return
 	}
 	for _, d := range list {
+		if isPermissionAskRef(d.ID) {
+			continue // 不是对话里的提问卡：只在「等你决定」里答
+		}
 		agent := ""
 		if s, ok := a.sessions.Get(d.SessionID); ok {
 			agent = s.Agent
@@ -994,7 +1000,7 @@ func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string,
 			}
 		}
 		// 提问、移除电脑、合并电脑同在一张表里，按 kind 分开（省略 kind 时与此前一样整张表都列）。
-		if p.Kind == "" || p.Kind == decisionKindAsk || p.Kind == decisionKindMachineRemoval || p.Kind == decisionKindMachineMerge || p.Kind == decisionKindMCPChange || p.Kind == decisionKindSkillChange || p.Kind == decisionKindDossierExpand || p.Kind == "all" {
+		if p.Kind == "" || p.Kind == decisionKindAsk || p.Kind == decisionKindMachineRemoval || p.Kind == decisionKindMachineMerge || p.Kind == decisionKindMCPChange || p.Kind == decisionKindSkillChange || p.Kind == decisionKindDossierExpand || p.Kind == decisionKindPermissionSwitch || p.Kind == "all" {
 			list, err := a.decisions.ListDecisions(ctx, c.Owner, p.Status != "all", limit)
 			if err != nil {
 				return nil, errors.New("request_unavailable")

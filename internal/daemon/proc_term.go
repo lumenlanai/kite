@@ -950,6 +950,14 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	}
 	meta.readyDue = emitStarted                    // session.ready comes from this spawn: hold native turns until it is out
 	p.registerSessionLocked(sessionID, sess, meta) // now 种子活跃计时，交给 ptySession 热路径无锁更新
+	// 与登记同一把锁下计数：CloseAll 看得见这个会话，就一定等得到它收尾。
+	p.sessWG.Add(1)
+	countHandedOver := false
+	defer func() {
+		if !countHandedOver {
+			p.sessWG.Done()
+		}
+	}()
 	p.mu.Unlock()
 	if codexLaunch.cs != nil && codexPS != nil {
 		// 登记之后才开始上报忙闲：上报要按 sessionID 找到这把会话。
@@ -1130,7 +1138,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		}()
 	}
 
-	p.sessWG.Add(1) // CloseAll 据此等收尾 goroutine 落完持久化再 clearRunning（确定性收口）
+	countHandedOver = true // CloseAll 据此等收尾 goroutine 落完持久化再 clearRunning（确定性收口）
 	go func() {
 		defer p.sessWG.Done()
 		if sessionBuildCacheLease != nil {
@@ -1527,7 +1535,7 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		p.abortSessionStart(run, "resume_cancelled")
 		return err
 	}
-	if cmd.PermissionMode != "" {
+	if cmd.PermissionMode != "" && !cmd.PermissionResolve {
 		if !validResumePermissionMode(rec.Vendor, cmd.PermissionMode) {
 			fail("permission_mode_invalid", "")
 			return errors.New("permission_mode_invalid")
@@ -1567,7 +1575,15 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		p.abortSessionStart(run, "resume_cancelled")
 		return err
 	}
-	if err := preflightPermissionModeFn(run.ctx, spec, rec.Vendor, rec.PermissionMode, workspace); err != nil {
+	var permission permissionResolution
+	var fingerprint string
+	if cmd.PermissionResolve {
+		spec, permission, fingerprint, err = p.resolveSwitchPermission(run.ctx, sid, rec.Vendor, wire.SessionTransportPTY, cmd.PermissionMode, workspace)
+		if err != nil {
+			fail(permission.errorCode, "")
+			return fmt.Errorf("daemon: resume permission mode: %w", err)
+		}
+	} else if err := preflightPermissionModeFn(run.ctx, spec, rec.Vendor, rec.PermissionMode, workspace); err != nil {
 		fail("permission_mode_cli_unsupported",
 			fmt.Sprintf("当前安装的 %s 无法安全恢复权限档 %q：%v", rec.Agent, rec.PermissionMode, err))
 		return fmt.Errorf("daemon: resume permission mode preflight: %w", err)
@@ -1585,6 +1601,9 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		cols: rec.Cols, rows: rec.Rows, permissionMode: rec.PermissionMode, effort: rec.Effort, model: rec.Model,
 		actionProjectID: rec.ActionProjectID, actionWorkOrderID: rec.ActionWorkOrderID,
 		actionRole: rec.ActionRole, actionAttempt: rec.ActionAttempt,
+	}
+	if cmd.PermissionResolve {
+		meta.applyResolvedPermission(permission, fingerprint)
 	}
 	if err := p.bindArbiterResume(sid, rec.Vendor, cmd.RunID); err != nil {
 		fail("arbiter_unavailable", err.Error())

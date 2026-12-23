@@ -62,7 +62,7 @@ describe('对话页右栏', () => {
     aside.toggleAsideCollapsed()
     w.unmount()
 
-    // 「审批方式」一行：起会话时定下的实际档。具体档显示该档的叫法；default 看这个智能体本来的默认；旧对话（没报档）不渲染。
+    // 「审批方式」一行：起会话时定下的实际档。具体档显示该档的叫法；default 与新建框同一个叫法；旧对话（没报档）不渲染。
     const agent = (name: string, caps: object) => ({ name, vendor: name, installed: true, state: 'idle', caps })
     useFleetStore().machines = [{ id: 'm1', online: true, owned: true, pending: 0, agents: [
       agent('agy', { autoApproval: 'allow_all', permissionModeInfo: [{ mode: 'bypassPermissions', kind: 'allow_all' }] }), agent('claude', { autoApproval: 'ask' }), agent('goose', { autoApproval: 'native', nativeNoPrompt: true }),
@@ -76,9 +76,9 @@ describe('对话页右栏', () => {
       mounted.unmount()
       return row
     }
-    expect(await approval('agy', 'bypassPermissions')).toBe('审批方式：全部放行')
-    expect(await approval('claude', 'default')).toBe('审批方式：逐条确认')
-    expect(await approval('goose', 'default')).toBe('审批方式：智能体自己的默认（不逐条询问）')
+    expect(await approval('agy', 'bypassPermissions')).toBe('审批方式：开始时：全部放行')
+    expect(await approval('claude', 'default')).toBe('审批方式：开始时：默认（逐条确认）')
+    expect(await approval('goose', 'default')).toBe('审批方式：开始时：默认（不逐条询问）')
     expect(await approval('agy')).toBe('')
 
     // 档位的叫法只来自后台给的说明（permissionModeInfo）：夹具里 claude 的 acceptEdits 是「自动接受改动」类；说明没了就显示档位原名。
@@ -88,11 +88,11 @@ describe('对话页右栏', () => {
       useFleetStore().machines = [machine]
     }
     claudeWith(() => {})
-    expect(await approval('claude', 'acceptEdits')).toBe('审批方式：自动接受改动')
+    expect(await approval('claude', 'acceptEdits')).toBe('审批方式：开始时：自动接受改动')
     claudeWith((caps) => { delete caps.permissionModeInfo })
-    expect(await approval('claude', 'acceptEdits')).toBe('审批方式：acceptEdits')
+    expect(await approval('claude', 'acceptEdits')).toBe('审批方式：开始时：acceptEdits')
     locale.value = 'en'
-    expect(await approval('claude', 'default')).toBe('Approval：Asks each step')
+    expect(await approval('claude', 'default')).toBe('Approval：At start: Default (automatic)')
     locale.value = 'zh'
   })
 })
