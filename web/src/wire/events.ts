@@ -15,6 +15,7 @@ import type {
   AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields,
 } from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
+import type { OpsCallView } from './opsCalls'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
@@ -4637,33 +4638,7 @@ export interface OpsPreview {
   reason?: string
   previewHash: string
 }
-/** 「等你决定」运维卡（kind=ops_call）与操作记录共用的一行。 */
-export interface OpsCallView {
-  /** 连接卡说的是哪个插件、哪家的账号。 */
-  installId?: string
-  connectSite?: LocalText
-  callId: string
-  serviceId: string
-  serviceName: string
-  tool: string
-  toolLabel: string
-  risk: OpsRisk
-  status: string
-  code?: string
-  kind: 'call' | 'connect' | 'checkin_failed'
-  who: OpsActor
-  preview?: OpsPreview
-  priorUnknown?: boolean
-  settledBy?: string
-  catalogId?: string
-  serverId?: string
-  createdAt: string
-  decidedAt?: string
-  finishedAt?: string
-  expiresAt?: string
-  /** 只在 kind=connect 的卡上有：智能体建议用的那份凭据（编号、名称、适用程度；没有值）。 */
-  credential?: { id: string; name: string; fit: 'matched' | 'untagged' }
-}
+export type { OpsCallView } from './opsCalls'
 export interface OpsCallsPage { calls: OpsCallView[]; next?: string }
 /** 释放前清单：三组资源 + 本月已花（POST /v1/servers/:id/release 前的 GET release-preview）。 */
 export interface OpsReleasePreview extends OpsPreview { monthToDate?: Money; serverName: string; provider: LocalText }

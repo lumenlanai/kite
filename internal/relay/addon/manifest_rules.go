@@ -1022,6 +1022,7 @@ func (m *Manifest) ConnectMethods() []ConnectMethod {
 		return slices.Clone(m.Connect.Methods)
 	}
 	// compat: T-24 (scripts/guards/transitions.md) — 1.0/1.1 credentials.
+	// The method has no Label: whoever shows it supplies the generic wording.
 	c := m.Credentials
 	if c == nil || c.FirstParty != nil {
 		return nil
@@ -1031,7 +1032,7 @@ func (m *Manifest) ConnectMethods() []ConnectMethod {
 		delivery = Delivery{Mode: "service", Header: c.Header}
 	}
 	return []ConnectMethod{{
-		ID: "default", Type: "secret", Label: LocalText{ZH: "填密钥", EN: "Enter a key"}, Help: c.Help,
+		ID: "default", Type: "secret", Help: c.Help,
 		CredentialType: c.Type, Fields: slices.Clone(c.Fields), Delivery: delivery,
 	}}
 }

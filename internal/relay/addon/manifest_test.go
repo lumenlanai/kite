@@ -155,7 +155,7 @@ func checkConnectContract(t *testing.T) {
 			{"id":"token","type":"secret","label":{"en":"Token"},"credentialType":"api_token",
 				"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"secret"}],
 				"guide":{"ways":[{"title":{"zh":"手动","en":"By hand"},"steps":[{"text":{"zh":"建令牌","en":"Create a token"},
-					"link":{"label":{"zh":"打开","en":"Open"},"url":"https://docs.example.com/token"},"code":{"zh":"echo 好","en":"echo ok"}}]}]}},
+					"link":{"label":{"zh":"打开","en":"Open"},"url":"https://docs.example.com/token"},"code":{"zh":"echo 好","en":"echo ok"}}]}]},
 				"delivery":{"mode":"proxy","hosts":["api.example.com"],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}
 		]}}}}`
 	const mcp = `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mosaic":{"type":"stdio","command":"./bin/server"}}}`
