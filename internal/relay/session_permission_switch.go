@@ -74,6 +74,8 @@ const (
 	permissionSwitchLateBudget   = 60 * time.Second
 	permissionSwitchResumeBudget = 240 * time.Second
 	permissionSwitchOnlineBudget = 2 * time.Minute
+	// 一次换权限最长走不到这么久；更早的 applying 记录是回滚到旧版本再升回来带回的，运行号已说明不了什么。
+	permissionSwitchStaleAfter = 15 * time.Minute
 )
 
 func (a *App) withPermissionSwitchTimeout(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
@@ -364,6 +366,7 @@ func (a *App) markPermissionApplying(ph *permissionSwitch) (Session, error) {
 	record := *s.PermissionRecord
 	pending := *record.Pending
 	pending.State, pending.BaseRunID, pending.Stage = wire.PermissionRequestApplying, s.RunID, ""
+	pending.At = a.sessions.now().UTC()
 	record.Pending = &pending
 	var err error
 	for range 3 {

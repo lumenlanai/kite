@@ -532,6 +532,15 @@ func (a *App) restorePermissionSwitches() {
 		default:
 			step = permissionStepResuming
 		}
+		// 不重建占位的几种记录当场收口，不能留着没人管。
+		switch {
+		case step == permissionStepQueued && s.EndedAt != nil:
+			a.settlePermissionSwitch(s.ID, pending.RequestID, wire.PermissionRequestFailed, errSwitchSessionEnded)
+			continue
+		case step != permissionStepQueued && a.sessions.now().Sub(pending.At) > permissionSwitchStaleAfter:
+			a.settlePermissionSwitch(s.ID, pending.RequestID, wire.PermissionRequestUnconfirmed, "")
+			continue
+		}
 		ph := newPermissionHold(s.ID, &pending, step)
 		if step != permissionStepQueued {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -541,6 +550,7 @@ func (a *App) restorePermissionSwitches() {
 		}
 		if _, ok := a.holdPermissionSwitch(s.ID, ph); !ok {
 			a.log.Warn("换权限占位重建失败", zap.String("session", s.ID))
+			a.settlePermissionSwitch(s.ID, pending.RequestID, wire.PermissionRequestUnconfirmed, "")
 			continue
 		}
 		if step != permissionStepQueued {

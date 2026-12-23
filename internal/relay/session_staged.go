@@ -392,7 +392,6 @@ func (a *App) deferTurnForPermission(sid string, op stagedq.Op) bool {
 // stagedSessionEnded / stagedSessionResumed / stagedSessionRemoved 接会话生命周期。
 func (a *App) stagedSessionEnded(sid string) {
 	a.switchSessionEnded(sid)
-	go a.permissionSessionEnded(sid)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_, _ = a.stagedDo(ctx, sid, stagedq.Op{Kind: stagedq.OpSessionEnded}, nil)

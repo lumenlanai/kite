@@ -157,6 +157,9 @@ func TestPermissionSwitchGuards(t *testing.T) {
 		t.Fatalf("model switch = %d %+v", code, model)
 	}
 	refuse(permTestSID, "auto", 409, "switch_in_progress")
+	if err := a.switchSessionPermission(t.Context(), permTestOwner, permTestSID, "auto"); err == nil || err.Error() != "switch_in_progress" {
+		t.Fatalf("secret card over a queued model switch = %v", err)
+	}
 	if _, err := a.cancelSessionSwitch(permTestOwner, permTestSID, model.Request.RequestID); err != nil {
 		t.Fatal(err)
 	}

@@ -716,6 +716,13 @@ func TestPermissionSwitchAfterTurn(t *testing.T) {
 }
 
 func TestPermissionSwitchClosedByUser(t *testing.T) {
+	t.Run("queued", func(t *testing.T) {
+		f := newPermissionFlow(t)
+		startPermissionTurn(t, f.a)
+		f.request("auto", "after_turn")
+		f.stopped(true)
+		f.outcome(wire.PermissionRequestFailed, errSwitchSessionEnded)
+	})
 	for _, moment := range []string{"stopping", "stopped", "resuming"} {
 		t.Run(moment, func(t *testing.T) {
 			f := newPermissionFlow(t)
@@ -850,6 +857,7 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 		{"old_run", wire.PermissionRequestFailed, "switch_timeout"},
 		{"stopped", wire.PermissionRequestFailed, "switch_failed_ended"},
 		{"offline", wire.PermissionRequestUnconfirmed, ""},
+		{"stale", wire.PermissionRequestUnconfirmed, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sid := "s-perm-restart-" + tc.name
@@ -886,11 +894,16 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			deadlines := fakeSwitchDeadlines(a)
+			if tc.name == "stale" {
+				a.sessions.now = func() time.Time { return time.Now().Add(time.Hour) }
+			}
 			a.restorePermissionSwitches()
 			after := permissionFlow{t: t, a: a, conn: dc, owner: permTestOwner, machine: permTestMachine, sid: sid}
-			if tc.name == "offline" {
+			switch tc.name {
+			case "stale": // 当场收口，不等电脑
+			case "offline":
 				expireSwitchDeadline(t, deadlines, 2*time.Minute)
-			} else {
+			default:
 				receiveSwitchDeadline(t, deadlines)
 				hello := wire.Hello{MachineID: permTestMachine, HasRunningSessions: true}
 				if tc.name != "stopped" {
