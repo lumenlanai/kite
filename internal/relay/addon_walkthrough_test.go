@@ -162,6 +162,17 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		for _, sid := range []string{"s-connect-deny", "s-connect-done"} {
 			mcpCheck.NoError(t, capp.sessions.Start(wire.SessionStarted{SessionID: sid, MachineID: "m-mcp-fixture", Agent: "codex", StartedBy: "user-alice", TUI: true}))
 		}
+		// Queuing a message locks the conversation's row; the fixture's live only in memory.
+		for _, sid := range []string{"s-mcp-fixture", "s-connect-deny", "s-connect-done"} {
+			_, err := capp.addons.db.Exec("INSERT INTO sessions (id,machine_id,workspace,running,phase,started_at,updated_at) VALUES (?,'m-mcp-fixture','',1,'idle',?,?)", sid, time.Now(), time.Now())
+			mcpCheck.NoError(t, err)
+			t.Cleanup(func() {
+				for _, query := range []string{"DELETE FROM session_deliveries WHERE session_id=?", "DELETE FROM sessions WHERE id=?"} {
+					_, err := capp.addons.db.Exec(query, sid)
+					mcpCheck.NoError(t, err)
+				}
+			})
+		}
 		skill := ""
 		for _, section := range sessiontools.KiteSkill().Sections {
 			if section.ID == "plugins" {
