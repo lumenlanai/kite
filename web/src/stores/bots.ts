@@ -120,8 +120,8 @@ export const useBotsStore = defineStore('bots', () => {
       options.value = next
       optionsFailed.value = false
       botTimeZone.value = options.value.timezone
-      // 账号还没有时区：静默上报浏览器时区（服务端只在未设置时生效）。
-      if (!options.value.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
+      // 旧服务端说不出设过没有：时区为空才静默上报浏览器时区（服务端只在未设置时生效）。
+      if (options.value.timezoneSet === undefined && !options.value.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
     } catch {
       // 选项读不到：列表照常显示，新建 / 编辑弹框里的电脑、智能体下拉按 optionsFailed 换成错误态。
       optionsFailed.value = true

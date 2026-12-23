@@ -137,6 +137,11 @@ describe('自动页', () => {
     api.options.mockImplementation(async () => ({ ...options }))
     mountView().unmount()
     await flushPromises()
+    // 服务端说不出正在用哪个时区（给空）时也一样不动。
+    api.options.mockImplementationOnce(async () => ({ ...options, timezone: '' }))
+    setActivePinia(createPinia())
+    mountView().unmount()
+    await flushPromises()
     expect(api.setTimezone).not.toHaveBeenCalled()
 
     api.list.mockResolvedValue([{ ...bot, state: 'paused' }, { ...bot, botId: 'bot_e', triggers: [{ kind: 'event', event: 'session_ended' }] }])

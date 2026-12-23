@@ -129,6 +129,27 @@ for (const view of VIEWS) {
     same(await parts(), now, `${label}: 放上额度与上下文前后，页头高度、名字左边界或按钮行变了`)
   })
 }
+// 说明区放得下最多的内容：两位数让英文标题在 390 宽折成两行，下面 3 个自动（含一个已过期）都要完整可见。
+await run('timezone-effect-full', { width: 390, lang: 'en-US' }, '/automations?mock=1&mockTz=UTC&mockTzMany=1', async (page, label) => {
+  const add = page.getByTestId('bots-new')
+  await pickMode(page, add)
+  await add.click()
+  await page.getByTestId('timezone-mismatch-change').click()
+  const effect = page.getByTestId('timezone-effect')
+  await effect.locator('li').nth(2).waitFor()
+  await page.waitForTimeout(200)
+  const got = await effect.evaluate((el) => {
+    const range = document.createRange()
+    range.selectNodeContents(el.querySelector('p'))
+    const li = [...el.querySelectorAll('li')]
+    return { title: el.querySelector('p').textContent, titleLines: new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size, rows: li.length, first: li[0].textContent, bottom: el.getBoundingClientRect().bottom, lastBottom: li.at(-1).getBoundingClientRect().bottom }
+  })
+  check(got.title.includes('12 active automations') && got.titleLines === 2, `${label}: 标题没有折成两行，没测到最满的情形 ${JSON.stringify(got)}`)
+  check(got.rows === 3 && got.first.includes('will not run'), `${label}: 不是 3 行含一条过期 ${JSON.stringify(got)}`)
+  check(got.lastBottom <= got.bottom, `${label}: 第 3 个自动被裁掉 ${JSON.stringify(got)}`)
+  console.log(`${label}: ${JSON.stringify(got)}`)
+  await shot(page, label)
+})
 await browser.close()
 await writeFile(path.join(out, 'assertions.json'), `${JSON.stringify({ passed: failures.length === 0, failures }, null, 2)}\n`)
 console.log(JSON.stringify({ passed: failures.length === 0, failures }, null, 2))

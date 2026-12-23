@@ -99,9 +99,11 @@ export interface TimezonePreview {
   affected: { id: string; name: string; nextAt: string | null }[]
   affectedTotal: number
 }
+/** rescheduled = 重新安排了几个；expired = 时间已过、不会再运行的几个（不算在前一个里）。 */
 export interface TimezoneSaved {
   tz?: string
   rescheduled?: number
+  expired?: number
 }
 export interface BotDeletePreview {
   name: string

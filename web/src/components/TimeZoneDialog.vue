@@ -60,13 +60,18 @@ watch(() => props.open, (open) => {
 watch([() => props.open, pick], () => void preview(), { immediate: true })
 onBeforeUnmount(leave)
 
+// 重新安排的和不会再运行的分开说，加起来等于弹框里列的总数。
+function savedText(rescheduled: number, expired: number): string {
+  const zone = zoneText()
+  if (!rescheduled) return expired ? tn('timezone.savedExpired', expired, { zone }) : t('timezone.savedNone', { zone })
+  return tn('timezone.saved', rescheduled, { zone }) + (expired ? tn('timezone.savedAlsoExpired', expired) : '')
+}
 async function save() {
   if (saving.value) return
   saving.value = true
   try {
-    const n = (await st.changeTimezone(pick.value)).rescheduled ?? 0
-    const zone = zoneText()
-    toast(n ? tn('timezone.saved', n, { zone }) : t('timezone.savedNone', { zone }), 4000, 'success')
+    const saved = await st.changeTimezone(pick.value)
+    toast(savedText(saved.rescheduled ?? 0, saved.expired ?? 0), 4000, 'success')
     emit('close')
   } catch (e) {
     toastError(botErrorText(e))
@@ -109,8 +114,8 @@ async function save() {
 .tz-here { align-self: flex-start; padding: 2px 4px; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 12.5px; color: var(--azure-ink); cursor: pointer; text-align: left; }
 .tz-here:disabled { color: var(--ink-2); cursor: default; }
 .tz-here:focus-visible { outline: 2px solid var(--azure); outline-offset: 1px; }
-/* 说明区定高：选了新时区、换回原时区，弹框都不变高。 */
-.tz-eff { height: 104px; overflow: hidden; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); }
+/* 说明区定高：选了新时区、换回原时区，弹框都不变高。放得下折成两行的标题加 3 个自动。 */
+.tz-eff { height: 116px; overflow: hidden; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); }
 .tz-eff p { margin: 0 0 4px; text-wrap: pretty; line-break: strict; }
 .tz-eff ul { margin: 0; padding: 0; list-style: none; }
 .tz-eff li { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; color: var(--ink); }

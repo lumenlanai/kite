@@ -129,6 +129,26 @@ describe('自动编辑弹框', () => {
     expect(useToasts().items.value.at(-1)!.message).toBe('Time zone changed to Los Angeles (UTC−8). 1 automation was rescheduled.')
     expect(el('timezone-dialog')).toBeNull()
     expect(document.body.querySelector('.bf-tzdot.on')).toBeNull()
+    // 重新安排的和不会再运行的分开说。
+    const changed = { zh: '时区已改为洛杉矶（UTC−8）', en: 'Time zone changed to Los Angeles (UTC−8).' }
+    for (const [lang, rescheduled, expired, want] of [
+      ['zh', 3, 0, '，3 个自动已重新安排'],
+      ['zh', 2, 1, '，2 个自动已重新安排，1 个时间已过、不会再运行'],
+      ['zh', 0, 1, '，1 个自动时间已过、不会再运行'],
+      ['en', 2, 1, ' 2 automations were rescheduled. 1 will not run because its time has passed.'],
+      ['en', 1, 2, ' 1 automation was rescheduled. 2 will not run because their times have passed.'],
+      ['en', 0, 1, ' 1 automation will not run because its time has passed.'],
+      ['en', 0, 2, ' 2 automations will not run because their times have passed.'],
+    ] as const) {
+      locale.value = lang
+      botTimeZone.value = 'UTC'
+      vi.mocked(botsApi.setTimezone).mockResolvedValue({ tz: 'America/Los_Angeles', rescheduled, expired })
+      await flushPromises()
+      await click('bot-form-tz-change')
+      await click('timezone-here')
+      await click('timezone-save')
+      expect(useToasts().items.value.at(-1)!.message).toBe(changed[lang] + want)
+    }
     w.unmount()
   })
 })
