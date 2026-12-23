@@ -51,6 +51,7 @@ type addonInstallInput struct {
 	Scope          wire.MCPSource   `json:"scope"`
 	ScopeID        string           `json:"scopeId,omitempty"`
 	CredentialID   string           `json:"credentialId,omitempty"`
+	ConnectMethod  string           `json:"connectMethod,omitempty"`
 	IdempotencyKey string           `json:"idempotencyKey,omitempty"`
 	Reason         string           `json:"reason,omitempty"`
 	defaultInstall bool
@@ -212,7 +213,7 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	if err := a.authorizeAddonRunOn(actor, runOn); err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	suggestion, err := a.addonCredentialSuggestion(ctx, actor, scope, candidate, input.CredentialID)
+	suggestion, err := a.addonCredentialSuggestion(ctx, actor, scope, candidate, input.ConnectMethod, input.CredentialID)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
@@ -222,7 +223,7 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	}
 	existing, err := a.addonInstallNamed(ctx, scope, scopeID, candidate.Manifest.Name)
 	if err == nil {
-		return a.existingAddonResult(ctx, who, existing, candidate, suggestion)
+		return a.existingAddonResult(ctx, who, existing, candidate, suggestion, input.ConnectMethod)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return wire.PluginInstallResult{}, err
@@ -274,7 +275,7 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	if err := a.addons.claim(key, addon.PrefixConflict{InstallID: id, ServiceID: serviceID}); err != nil {
 		return wire.PluginInstallResult{}, addonLoadProblem(err)
 	}
-	return a.commitAddonInstall(ctx, who, install, service, candidate, suggestion, input.defaultInstall)
+	return a.commitAddonInstall(ctx, who, install, service, candidate, suggestion, input)
 }
 
 func addonServiceOf(service mcpService, install addonInstall, manifest *addon.Manifest) mcpService {
@@ -302,7 +303,7 @@ func addonServiceOf(service mcpService, install addonInstall, manifest *addon.Ma
 }
 
 func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, candidate addonCandidate,
-	suggestion *wire.OpsCredentialRef, defaultInstall bool) (wire.PluginInstallResult, error) {
+	suggestion *wire.OpsCredentialRef, input addonInstallInput) (wire.PluginInstallResult, error) {
 	a.cacheAddonIcon(ctx, candidate)
 	err := a.addons.insertInstall(ctx, install, func(tx *sql.Tx) (string, error) {
 		if err := storeAddonViews(ctx, tx, install, candidate, install.CreatedAtMS); err != nil {
@@ -322,7 +323,7 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 				return "", err
 			}
 		}
-		if defaultInstall {
+		if input.defaultInstall {
 			call := newOpsCall(who.member, "", "", "internal", json.RawMessage(`{}`))
 			call.ServiceID, call.Tool, call.Scope, call.ScopeID = service.ID, addonDefaultInstallOp, install.Scope, install.ScopeID
 			call.Risk, call.Status, call.AddonVersion = "write", "succeeded", install.Version
@@ -337,7 +338,7 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 		a.addons.release(addonPrefixKey{scope: install.Scope, scopeID: install.ScopeID, prefix: install.ToolPrefix}, install.ID)
 		if mcpDuplicate(err) {
 			if existing, readErr := a.addonInstallNamed(ctx, install.Scope, install.ScopeID, install.Name); readErr == nil {
-				return a.existingAddonResult(ctx, who, existing, candidate, suggestion)
+				return a.existingAddonResult(ctx, who, existing, candidate, suggestion, input.ConnectMethod)
 			}
 			conflictingService := a.mcp.store.serviceScopeNameID(ctx, install.Scope, install.ScopeID, install.ToolPrefix)
 			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_prefix_taken", ServiceID: conflictingService}
@@ -350,14 +351,24 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 	}
 	result := wire.PluginInstallResult{Status: "installed", Plugin: &view}
 	if install.Code.String == "mcp_binding_required" {
-		result.ConnectCard = a.openAddonConnectCard(ctx, who, install, service, suggestion)
+		var connected bool
+		if result.ConnectCard, connected = a.connectAfterInstall(ctx, who, install, service, suggestion, input.ConnectMethod); connected {
+			view = a.addonView(ctx, who.member, install, service, candidate.Manifest)
+		}
 	} else {
 		go a.prepareAddon(a.backgroundParent(), install, service, candidate.Manifest)
 	}
 	return result, nil
 }
 
-func (a *App) addonCredentialSuggestion(ctx context.Context, actor string, scope wire.MCPSource, candidate addonCandidate, id string) (*wire.OpsCredentialRef, error) {
+func (a *App) addonCredentialSuggestion(ctx context.Context, actor string, scope wire.MCPSource, candidate addonCandidate, method, id string) (*wire.OpsCredentialRef, error) {
+	if method != "" && !slices.ContainsFunc(candidate.Manifest.ConnectMethods(), func(m addon.ConnectMethod) bool { return m.ID == method }) {
+		return nil, mcpFailure("connect_method_unavailable", "connectMethod")
+	}
+	// 没装密钥保管应用时，凭据编号认的是本人保险箱里的条目。
+	if id != "" && a.opsCredentialChooser() == nil && a.mcpCredentialVault() == nil && candidate.Manifest.TakesConnection() {
+		return a.savedKeySuggestion(ctx, actor, candidate.Manifest, method, id)
+	}
 	if id == "" {
 		return nil, nil
 	}
@@ -397,7 +408,7 @@ func (a *App) addonService(ctx context.Context, install string) (mcpService, err
 	return a.mcp.store.serviceForAddon(ctx, install)
 }
 
-func (a *App) existingAddonResult(ctx context.Context, who mcpCaller, install addonInstall, candidate addonCandidate, suggestion *wire.OpsCredentialRef) (wire.PluginInstallResult, error) {
+func (a *App) existingAddonResult(ctx context.Context, who mcpCaller, install addonInstall, candidate addonCandidate, suggestion *wire.OpsCredentialRef, method string) (wire.PluginInstallResult, error) {
 	service, err := a.addonService(ctx, install.ID)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
@@ -412,7 +423,10 @@ func (a *App) existingAddonResult(ctx context.Context, who mcpCaller, install ad
 	view := a.addonView(ctx, who.member, install, service, manifest)
 	result := wire.PluginInstallResult{Status: "already_installed", Plugin: &view}
 	if view.CredentialState == "needs_binding" && install.Code.String == "mcp_binding_required" {
-		result.ConnectCard = a.openAddonConnectCard(ctx, who, install, service, suggestion)
+		var connected bool
+		if result.ConnectCard, connected = a.connectAfterInstall(ctx, who, install, service, suggestion, method); connected {
+			view = a.addonView(ctx, who.member, install, service, manifest)
+		}
 	}
 	return result, nil
 }
@@ -650,8 +664,8 @@ func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, serv
 		return
 	}
 	a.addons.clearRetry(install.ID)
-	if needsBoundRemote(manifest) {
-		a.settleConnectCards(ctx, install.InstalledBy, "", service.ID)
+	if manifest.TakesConnection() {
+		a.settleAddonConnectCards(ctx, install, service)
 	}
 	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 }

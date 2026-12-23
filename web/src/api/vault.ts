@@ -1,6 +1,7 @@
 // 保险箱的网页接口客户端。值只在保存那一次请求里出现，任何返回都不带值；这里也不记日志。
 import { config } from './config'
 import { accessToken } from '@lumenlanai/kite-web/auth'
+import { locale } from '../i18n'
 import type { VaultItem, VaultPage, VaultUse } from '../wire/vault'
 
 export class VaultError extends Error {
@@ -18,7 +19,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   let res: Response
   try {
     const token = await accessToken()
-    res = await fetch(`${config.apiBase}/vault${path}`, { method, cache: 'no-store', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+    res = await fetch(`${config.apiBase}/vault${path}`, { method, cache: 'no-store', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Accept-Language': locale.value }, body: body === undefined ? undefined : JSON.stringify(body) })
   } catch { throw new VaultError('network') }
   const text = await res.text().catch(() => '')
   let data: unknown

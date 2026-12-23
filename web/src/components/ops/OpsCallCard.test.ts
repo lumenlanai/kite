@@ -53,7 +53,12 @@ it('请你连接插件账号的卡：说清是哪家的账号，「去连接」�
   const w = mount(OpsCallCard, { props: { decision } })
   expect(w.find('[data-testid="ops-call-connect-body"]').text()).toBe('它想用「看板助手」，要先连接你的云帆账号。这一步由你本人来做，连接一次就好。')
   await w.find('[data-testid="ops-call-connect"]').trigger('click')
-  expect(push).toHaveBeenCalledExactlyOnceWith({ path: '/', query: { settings: 'plugins', plugin: 'ad_board', open: 'signin' } })
+  expect(push).toHaveBeenCalledExactlyOnceWith({ path: '/', query: { settings: 'plugins', plugin: 'ad_board', open: 'connect' } })
+  // 智能体点名了一把已存的密钥：带过去预选。
+  decision.opsCall!.credential = { id: 'vi_1', name: '看板密钥', fit: 'matched' }
+  decision.opsCall!.connectMethod = 'token'
+  await mount(OpsCallCard, { props: { decision } }).find('[data-testid="ops-call-connect"]').trigger('click')
+  expect(push).toHaveBeenLastCalledWith({ path: '/', query: { settings: 'plugins', plugin: 'ad_board', open: 'connect', cred: 'vi_1', method: 'token' } })
 })
 
 describe('运维确认卡同意只点一次', () => {

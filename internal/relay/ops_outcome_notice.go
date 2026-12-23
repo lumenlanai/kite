@@ -23,7 +23,7 @@ import (
 // retry 非空是这次没查成，按补送失败记账退避。
 func (a *App) opsOutcomeDue(d AgentDecision) (call *opsCall, ops bool, retry error) {
 	var view wire.OpsCallView
-	if !isOpsDecision(d.ID) || json.Unmarshal([]byte(d.Context), &view) != nil || view.Kind != "call" ||
+	if !isOpsDecision(d.ID) || json.Unmarshal([]byte(d.Context), &view) != nil || view.Kind != "call" && view.Kind != "connect" ||
 		a.mcp == nil || a.mcp.store.db == nil {
 		return nil, false, nil
 	}
@@ -32,6 +32,9 @@ func (a *App) opsOutcomeDue(d AgentDecision) (call *opsCall, ops bool, retry err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if view.Kind == "connect" {
+		return a.connectOutcomeDue(ctx, d), true, nil
+	}
 	found, err := a.opsCalls().get(ctx, view.CallID)
 	if errors.Is(err, sql.ErrNoRows) {
 		a.skipOpsOutcome(ctx, d)
@@ -98,6 +101,9 @@ func opsOutcomeReason(code string) string {
 
 // opsOutcomeNotice 是送回对话的正文；forwarded 表示发起的那位主持已经交接，现在送给新主持。
 func opsOutcomeNotice(loc agenttext.Locale, d AgentDecision, call opsCall, forwarded bool) noticeText {
+	if call.Status == connectOutcomeStatus {
+		return connectOutcomeNotice(loc, d, forwarded)
+	}
 	key := opsOutcomeKey(call)
 	if key == "" {
 		return noticeText{}

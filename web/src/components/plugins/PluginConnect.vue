@@ -20,14 +20,14 @@ import PluginPaneHead from './PluginPaneHead.vue'
 import { linked, pt, recipientLines, siteText } from './pluginText'
 
 /** auto：刚装好过来的，等待窗口已经开着，直接去授权。 */
-const props = defineProps<{ plugin: PluginView; auto?: boolean; /** 换过值、要再允许一次的那一把。 */ again?: string }>()
+const props = defineProps<{ plugin: PluginView; auto?: boolean; /** 换过值、要再允许一次的那一把。 */ again?: string; /** 连接卡点名的方式。 */ method?: string }>()
 const emit = defineEmits<{ back: []; done: [plugin: PluginView]; changed: [plugin: PluginView]; updateHost: [] }>()
 
 const methods = computed<PluginConnectMethod[]>(() => props.plugin.permissions.connect ?? [])
 const c = computed(() => props.plugin.connection)
 /** 先选正连着的那种；还没连着、上一次授权又没成的，接着选授权登录，状态行才说得出原因。 */
 const usable = (ok: (x: PluginConnectMethod) => boolean) => methods.value.find((x) => !x.unavailable && ok(x))
-const picked = ref((usable((x) => x.id === c.value?.methodId) ?? (c.value?.lastOutcome ? usable((x) => x.kind === 'oauth') : undefined) ?? firstMethod(methods.value))?.id ?? '')
+const picked = ref((usable((x) => x.id === props.method) ?? usable((x) => x.id === c.value?.methodId) ?? (c.value?.lastOutcome ? usable((x) => x.kind === 'oauth') : undefined) ?? firstMethod(methods.value))?.id ?? '')
 const m = computed(() => methods.value.find((x) => x.id === picked.value) ?? firstMethod(methods.value))
 const waiting = computed(() => c.value?.status === 'authorizing')
 const revoked = computed(() => c.value?.status === 'revoked')

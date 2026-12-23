@@ -185,6 +185,12 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 	if install.RunKind != "remote" {
 		a.stopAddon(install, version, false)
 	}
+	// 账号连上了但插件没准备好：等着结果的卡在这里结清。
+	if install.State == "failed" {
+		if service, err := a.addonService(ctx, install.ID); err == nil {
+			a.settleAddonConnectCards(ctx, install, service)
+		}
+	}
 	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 }
 

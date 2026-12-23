@@ -23,14 +23,14 @@ import { pluginSay } from './pluginToast'
 import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
 import { dropConnectWindow } from './connectWindow'
 import { usePluginKey } from './usePluginKey'
-import { pluginStatus, pname, pt, siteText, unreadable } from './pluginText'
+import { connectTodo, pluginStatus, pname, pt, siteText, unreadable } from './pluginText'
 
 export type HubView =
   | { v: 'detail' }
   | { v: 'add'; confirm?: 'official' | 'third_party'; listing?: PluginListing; url?: string }
   | { v: 'service'; id?: string; focus?: 'egress' }
   | { v: 'guide'; id?: string }
-  | { v: 'signin'; id: string; auto?: boolean; /** 换过值的那一把：打开保管应用的框并预选它。 */ again?: string }
+  | { v: 'signin'; id: string; auto?: boolean; /** 换过值的那一把：打开保管应用的框并预选它。 */ again?: string; method?: string }
   | { v: 'confirm'; kind: ConfirmKind; id: string }
 
 /** 「已下载」页签的分节：需要你处理的单列一节在最上，其余按形态分节。一项只进一节；停用的留在自己那一节、排在节末。 */
@@ -275,6 +275,10 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
         show({ v: 'detail' })
         if (add === 'find') { tab.value = 'all'; findFocus.value++ }
       }
+    } else if (sel.value && open === 'connect') {
+      // 连接卡带过来的：点名了一把就在「连接账号」里预选它；要换一把新的就原地开更换框。
+      if (q1('cred') || q1('method')) show({ v: 'signin', id: sel.value.installId, again: q1('cred') || undefined, method: q1('method') || undefined })
+      else void act(connectTodo(sel.value)?.act === 'replaceKey' ? 'replaceKey' : 'signin')
     } else if (sel.value && ['edit', 'signin', 'upgrade', 'uninstall', 'runOn'].includes(open)) void act(open === 'runOn' ? 'changeRunOn' : (open as PluginAct))
     const rest = { ...route.query }
     for (const k of DEEP) delete rest[k]

@@ -93,7 +93,7 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
             @back="backFromAdd" @saved="(id, name) => onSaved(id, name, view.v === 'guide' && view.id ? 'plugins.toast.saved' : 'plugins.toast.added')"
           />
           <PluginConnect
-            v-else-if="view.v === 'signin' && byId(view.id)?.permissions.connect?.length" :key="`n${viewKey}`" :plugin="byId(view.id)!" :auto="view.auto" :again="view.again"
+            v-else-if="view.v === 'signin' && byId(view.id)?.permissions.connect?.length" :key="`n${viewKey}`" :plugin="byId(view.id)!" :auto="view.auto" :again="view.again" :method="view.method"
             @back="back" @done="onSignedIn" @changed="replace" @update-host="act('updateHost', view.id)"
           />
           <PluginSignIn v-else-if="view.v === 'signin' && byId(view.id)" :key="`i${viewKey}`" :plugin="byId(view.id)!" @back="back" @done="onSignedIn" />
