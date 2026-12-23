@@ -98,6 +98,8 @@ type switchSlot struct {
 type switchSlotRecord struct {
 	SessionID string      `json:"sessionId"`
 	Slot      *switchSlot `json:"slot"`
+	// Permission 是换权限记录，与 Slot 并列；旧服务端忽略这个键。
+	Permission *permissionRecord `json:"permission,omitempty"`
 }
 
 // switchView 是对外（网页 fleet 快照 / MCP 读回）的请求形状：不带 Actor 与内部时刻。
@@ -172,20 +174,20 @@ func (m *switchManager) stopTimerLocked(sid string) {
 
 // ── 存取 ──────────────────────────────────────────────────────────────
 
-func decodeSwitchSlot(raw []byte, sessionID string) *switchSlot {
+func decodeSwitchSlot(raw []byte, sessionID string) (*switchSlot, *permissionRecord) {
 	if len(raw) == 0 {
-		return nil
+		return nil, nil
 	}
 	var frame wire.Frame
 	var rec switchSlotRecord
-	if json.Unmarshal(raw, &frame) != nil || frame.Type != switchSlotEvent || frame.Decode(&rec) != nil || rec.SessionID != sessionID || rec.Slot == nil {
-		return nil
+	if json.Unmarshal(raw, &frame) != nil || frame.Type != switchSlotEvent || frame.Decode(&rec) != nil || rec.SessionID != sessionID {
+		return nil, nil
 	}
-	return rec.Slot
+	return rec.Slot, rec.Permission
 }
 
-func (s *SessionStore) persistSwitchSlot(sessionID string, slot *switchSlot) error {
-	frame, err := wire.NewFrame(switchSlotEvent, switchSlotRecord{SessionID: sessionID, Slot: slot})
+func (s *SessionStore) persistSwitchSlot(sessionID string, slot *switchSlot, permission *permissionRecord) error {
+	frame, err := wire.NewFrame(switchSlotEvent, switchSlotRecord{SessionID: sessionID, Slot: slot, Permission: permission})
 	if err != nil {
 		return err
 	}
@@ -230,10 +232,11 @@ func (s *SessionStore) SetSwitchSlot(sessionID string, slot *switchSlot) error {
 	lock := s.sessionWriteLock(sessionID)
 	lock.Lock()
 	defer lock.Unlock()
-	if _, ok := s.Get(sessionID); !ok {
+	held, ok := s.Get(sessionID)
+	if !ok {
 		return errors.New("not_found")
 	}
-	if err := s.persistSwitchSlot(sessionID, slot); err != nil {
+	if err := s.persistSwitchSlot(sessionID, slot, held.PermissionRecord); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -470,6 +473,9 @@ func (a *App) requestSessionSwitch(ctx context.Context, actor, sessionID string,
 	}
 	s = fresh
 	switch {
+	case a.permissionSwitchOf(sessionID) != nil: // 换权限（含密钥卡）占着位
+		m.mu.Unlock()
+		return nil, false, switchRejection{errSwitchInProgress}
 	case s.EndedAt != nil:
 		m.mu.Unlock()
 		return nil, false, switchRejection{errSwitchSessionEnded}

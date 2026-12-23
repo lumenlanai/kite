@@ -13,6 +13,7 @@ import { chatMessages } from '../../i18n/chat'
 import { chatMentionMessages } from '../../i18n/chatMention'
 import { convMessages } from '../../i18n/conv'
 import { useMentionInput } from '../../composables/useMentionInput'
+import type { PermissionChip } from '../../composables/useChatPermission'
 import { insertSpaced } from '../../util/fileRefText'
 import { shellCommandText, slashCommandHead, startsShellMode } from '../../util/shellCommand'
 import type { ConvCommand } from '../../wire/events'
@@ -59,8 +60,11 @@ const props = defineProps<{
   unknownCommand?: string
   /** 撤回放回来的已上传图片没有本机文件：缩略图按路径向会话所在电脑取（与对话气泡里的同一个来源）。 */
   preview?: AttachmentRemotePreview
+  /** 智能体现在按哪种权限做事；没有可选档或读不到就不给，不显示。 */
+  permission?: PermissionChip
+  permissionOpen?: boolean
 }>()
-const emit = defineEmits<{ 'update:modelValue': [string]; 'update:mentions': [MentionRef[]]; send: []; stop: []; 'open-switch': [anchor: HTMLElement]; 'fill-command': [name: string] }>()
+const emit = defineEmits<{ 'update:modelValue': [string]; 'update:mentions': [MentionRef[]]; send: []; stop: []; 'open-permission': [anchor: HTMLElement]; 'open-switch': [anchor: HTMLElement]; 'fill-command': [name: string] }>()
 const words = computed(() => chatMessages[locale.value])
 const mw = computed(() => chatMentionMessages[locale.value])
 const conv = computed(() => convMessages[locale.value])
@@ -244,6 +248,25 @@ defineExpose({ focus: () => input.value?.focus(), insertText, restore })
         <i class="wb-ico" style="--src: url(/icons/chat/plus.svg)" aria-hidden="true"></i>
       </button>
       <input ref="picker" type="file" multiple hidden data-testid="chat-composer-file" @change="att.onPick" />
+      <component
+        :is="permission.clickable ? 'button' : 'span'"
+        v-if="permission"
+        :type="permission.clickable ? 'button' : undefined"
+        class="ccp-perm"
+        :class="[`st-${permission.state}`, { pick: permission.clickable }]"
+        :title="permission.title"
+        :role="permission.clickable ? undefined : 'img'"
+        :aria-label="permission.title"
+        :aria-haspopup="permission.clickable ? 'dialog' : undefined"
+        :aria-expanded="permission.clickable ? !!permissionOpen : undefined"
+        data-testid="chat-permission"
+        :data-state="permission.state"
+        @click="permission.clickable && emit('open-permission', $event.currentTarget as HTMLElement)"
+      >
+        <i class="wb-ico" :style="{ '--src': permission.state === 'applying' ? 'url(/icons/wb/reload.svg)' : 'url(/icons/wb/shield.svg)' }" aria-hidden="true"></i>
+        <span class="ccp-perm-t"><span v-if="permission.prefix" class="ccp-perm-p">{{ permission.prefix }}</span>{{ permission.label }}</span>
+        <i v-if="permission.state === 'queued'" class="ccp-perm-dot" aria-hidden="true"></i>
+      </component>
       <span
         v-if="syncState === 'unsynced'"
         class="ccp-unsynced"
@@ -347,6 +370,21 @@ defineExpose({ focus: () => input.value?.focus(), insertText, restore })
 .ccp-icon .wb-ico { width: 18px; height: 18px; }
 .ccp-icon:hover:not(:disabled) { background: var(--paper-3); color: var(--ink); }
 .ccp-icon:disabled { opacity: .5; cursor: not-allowed; }
+/* 权限：类名不带 btn，全站按钮样式会把它撑高、输入框跟着变高。窄屏只截断档名，盾牌与发送按钮不动。 */
+.ccp-perm { display: inline-flex; align-items: center; gap: 5px; min-width: 28px; height: 28px; padding: 0 8px; border: 0; border-radius: 14px; background: transparent; font: inherit; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; flex: 0 1 auto; }
+.ccp-perm .wb-ico { flex: none; width: 14px; height: 14px; }
+.ccp-perm.pick { cursor: pointer; }
+.ccp-perm.pick:hover, .ccp-perm[aria-expanded='true'] { background: var(--paper-3); color: var(--ink); }
+.ccp-perm:focus-visible { outline: 2px solid var(--azure); outline-offset: -2px; }
+.ccp-perm-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ccp-perm-p { white-space: pre; color: var(--ink-faint); }
+.ccp-perm-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--gold); }
+.ccp-perm.st-applying .wb-ico { animation: ccp-spin 1.2s linear infinite; }
+.ccp-perm.st-blocked { opacity: .65; }
+@keyframes ccp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ccp-perm.st-applying .wb-ico { animation: none; } }
+.ccp-bar { container-type: inline-size; }
+@container (max-width: 420px) { .ccp-perm { flex-shrink: 0; max-width: 42cqw; padding: 0 6px; } .ccp-perm ~ .ccp-model { max-width: 40cqw; } }
 .ccp-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; font-size: 12.5px; color: var(--ink-2); }
 .ccp-model-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; border: 0; border-radius: 14px; background: transparent; font: inherit; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
 .ccp-model-btn:hover:not(:disabled), .ccp-model-btn[aria-expanded='true'] { background: var(--paper-3); color: var(--ink); }

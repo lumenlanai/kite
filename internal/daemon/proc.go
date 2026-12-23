@@ -234,6 +234,7 @@ type ProcSupervisor struct {
 	runtimeCheck            runtimeSelfCheckCounts
 	onACPModelsObserved     func(agent string, models []string)
 	permissionStartFailures permissionStartFailures
+	permissionRollback      sync.Map // 停前预检放行了「退回默认」回滚的对话 → 续接时同样放行
 	interjectFallback       func(wire.TermDeliver)
 
 	shellsEnabled           atomic.Bool
@@ -331,7 +332,7 @@ type ProcSupervisor struct {
 	// 禁止两个 Kite 会话消费同一文件。零值可用（sync.Map），tail goroutine 退出时自释放。
 	panelClaims sync.Map
 
-	// sessWG 计数「真 TUI 会话收尾 goroutine」：spawnPTYSession 起收尾 goroutine 前
+	// sessWG 计数「真 TUI 会话收尾 goroutine」：spawnPTYSession 登记会话时
 	// Add、收尾（含 markEnded/remove 持久化动作）完毕 Done。CloseAll 据此**先等收尾落完再 clearRunning**——
 	// 否则 clearRunning 与 markEnded 竞态，被杀会话的持久记录「随机消失或随机保留」。
 	sessWG sync.WaitGroup
@@ -430,8 +431,10 @@ type sessionMeta struct {
 	// permissionMode —— 机器级「各 agent 默认权限档」的档位串（vendor 专属，已经 StartAgent 按
 	// ttySpec.permissionModes 白名单校验）：spawnPTYSession 据此翻成该 vendor 的启动参数 / 注入环境。
 	// 空 = 原生默认；未知档在入口拒绝，attended 委派显式收窄且不继承用户自动档。
-	permissionMode     wire.PermissionMode
-	permissionSource   string
+	permissionMode   wire.PermissionMode
+	permissionSource string
+	// permissionResolve：这次续接按新建规则解析了权限档，session.started 要带上它的来由。
+	permissionResolve  bool
 	permissionFallback *wire.UnappliedDetail
 	permissionVersion  string
 	sandboxFingerprint string
@@ -1163,7 +1166,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 	// 深度现在真的会拼进启动参数，而 relay 给出的「智能体默认」必须真是智能体默认，回显才可信。
 	effort := sessionEffort(p.cfg, vendor, transport, cmd.Effort)
 
-	permission, err := p.resolveStartPermission(spec, vendor, transport, cmd.PermissionMode, workspace, sandbox.fingerprint)
+	permission, err := p.resolveStartPermission(p.ctx, spec, vendor, transport, cmd.PermissionMode, workspace, sandbox.fingerprint)
 	if err != nil {
 		p.emitSessionErrorForRequest(cmd.RequestID, "", permission.errorCode, err.Error(), "")
 		return "", err
@@ -1307,7 +1310,7 @@ type permissionResolution struct {
 	errorCode string
 }
 
-func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, transport wire.SessionTransport, requested wire.PermissionMode, workspace, fingerprint string) (permissionResolution, error) {
+func (p *ProcSupervisor) resolveStartPermission(ctx context.Context, spec AgentSpec, vendor string, transport wire.SessionTransport, requested wire.PermissionMode, workspace, fingerprint string) (permissionResolution, error) {
 	mode := wire.PermissionMode(strings.TrimSpace(string(requested)))
 	row, _ := rowFor(vendor)
 	genericACP := acpRoute(row, transport) && row.acp.startManaged == nil
@@ -1348,16 +1351,16 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 		}
 		return unavailable("permission_mode_unsupported", "not_supported")
 	}
-	_, version := launchBinVersion(p.ctx, spec.Bin, nil, workspace, "")
+	_, version := launchBinVersion(ctx, spec.Bin, nil, workspace, "")
 	failures := p.permissionStartFailures.withSandbox(fingerprint)
 	preflight := func(candidate wire.PermissionMode) error {
 		if genericACP {
-			return preflightACPPermission(p.ctx, spec, row.acp, candidate, workspace)
+			return preflightACPPermission(ctx, spec, row.acp, candidate, workspace)
 		}
-		return preflightPermissionMode(p.ctx, spec, vendor, candidate, workspace)
+		return preflightPermissionMode(ctx, spec, vendor, candidate, workspace)
 	}
 	if mode == "" {
-		selected := p.factoryPermissionMode(vendor, version, row.permissionChain(genericACP), mapped, preflight, failures)
+		selected := p.factoryPermissionMode(ctx, vendor, version, row.permissionChain(genericACP), mapped, preflight, failures)
 		if selected == "" {
 			return unavailable("permission_mode_cli_unsupported", "version_too_old")
 		}
@@ -1367,6 +1370,9 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 		return unavailable("permission_mode_unsupported", "not_supported")
 	}
 	if err := preflight(mode); err != nil {
+		if ctx.Err() != nil {
+			return permissionResolution{errorCode: "permission_mode_unavailable"}, ctx.Err()
+		}
 		failures.record(vendor, version, string(mode), permissionPreflightFailure)
 		return unavailable("permission_mode_cli_unsupported", "version_too_old")
 	}
@@ -1375,12 +1381,15 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 
 // The factory chain prefers guarded automation, then a permitted alternative for
 // that vendor. Editions supplied by machine policy never advance this chain.
-func (p *ProcSupervisor) factoryPermissionMode(vendor, version string, chain []wire.PermissionMode, mapped func(wire.PermissionMode) bool, preflight func(wire.PermissionMode) error, failures permissionStartFailures) wire.PermissionMode {
+func (p *ProcSupervisor) factoryPermissionMode(ctx context.Context, vendor, version string, chain []wire.PermissionMode, mapped func(wire.PermissionMode) bool, preflight func(wire.PermissionMode) error, failures permissionStartFailures) wire.PermissionMode {
 	for _, candidate := range chain {
 		if !mapped(candidate) || failures.skip(vendor, version, string(candidate)) {
 			continue
 		}
 		if err := preflight(candidate); err != nil {
+			if ctx.Err() != nil {
+				return "" // 预检被取消或超时，不能记成这一档不可用
+			}
 			failures.record(vendor, version, string(candidate), permissionPreflightFailure)
 			p.log.Info("出厂默认审批档在本机不可用，顺延下一档",
 				zap.String("vendor", vendor), zap.String("mode", string(candidate)), zap.Error(err))
@@ -1853,11 +1862,8 @@ func (p *ProcSupervisor) PreflightPermissionSwitch(ctx context.Context, cmd wire
 			return errKillResumeUnavailable
 		}
 	}
-	spec := p.cfg.AgentSpecFor(meta.vendor)
-	for _, mode := range []wire.PermissionMode{cmd.PreflightMode, meta.permissionMode} {
-		if ctx.Err() != nil || preflightPermissionModeFn(ctx, spec, meta.vendor, mode, meta.workspace) != nil {
-			return errKillPermissionMode
-		}
+	if err := p.preflightSwitchModes(ctx, cmd, sess, meta); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

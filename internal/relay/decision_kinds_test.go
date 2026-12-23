@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -713,10 +714,60 @@ func TestEditionRuntimeTextFollowsOverlay(t *testing.T) {
 
 type decisionFixtureProjects struct {
 	ext.DisconnectedProjects
-	calls int
+	calls         int
+	confirmations string // 创作服务回来的确认单原文
+}
+
+func (f *decisionFixtureProjects) CreationConfirmationsEnabled() bool { return f.confirmations != "" }
+
+func (f *decisionFixtureProjects) CreationConfirmations(context.Context, string, string) (items []ext.CreationConfirmation, err error) {
+	err = json.Unmarshal([]byte(f.confirmations), &items)
+	return items, err
 }
 
 func (f *decisionFixtureProjects) AnswerAcceptancePlan(context.Context, string, string, ext.AcceptancePlanAnswer) error {
 	f.calls++
 	return nil
+}
+
+// 确认卡带得出画多大：网页收件箱与智能体的待决列表读的是同一份，没给尺寸就不带这个字段。
+func TestCreationConfirmationCanvas(t *testing.T) {
+	for name, canvas := range map[string]string{
+		"paper":  `{"id":"a4","kind":"paper","label":{"zh":"A4 竖版","en":"A4 portrait"},"unit":"mm","mm":{"width":210,"height":297},"width":2480,"height":3508}`,
+		"custom": `{"id":"custom","kind":"custom","label":{"zh":"自定义","en":"Custom"},"unit":"mm","mm":{"width":100.5,"height":50.25},"width":1187,"height":594}`,
+		"none":   ``,
+	} {
+		item, want := `{"ref":"r","points":2,"funding":{"renewable":2,"permanent":0,"shortfall":0}`, any(nil)
+		if canvas != "" {
+			item += `,"canvas":` + canvas
+			if err := json.Unmarshal([]byte(canvas), &want); err != nil {
+				t.Fatal(err)
+			}
+		}
+		app := NewAppWithDeps(&Config{DevAllowNoWebAuth: true}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{}})
+		app.projectDocuments = &decisionFixtureProjects{confirmations: "[" + item + "}]"}
+		router := gin.New()
+		app.RegisterRoutes(router)
+		req := httptest.NewRequest(http.MethodGet, "/v1/decisions?kind=create_confirm", nil)
+		req.Header.Set("X-Kite-User", "reader")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var inbox struct{ Decisions []map[string]any }
+		if err := json.Unmarshal(w.Body.Bytes(), &inbox); err != nil {
+			t.Fatal(err)
+		}
+		res, err := app.agentLoopTool(context.Background(), agentCredential{ID: "cred", Owner: "reader"}, sessiontools.ListDecisions, json.RawMessage(`{"kind":"create_confirm"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for entry, list := range map[string][]map[string]any{"inbox": inbox.Decisions, "agent": res.(map[string]any)["decisions"].([]map[string]any)} {
+			if len(list) != 1 {
+				t.Fatalf("%s %s: %v; HTTP %d %s", name, entry, list, w.Code, w.Body.String())
+			}
+			card := list[0]["createConfirm"].(map[string]any)
+			if got, ok := card["canvas"]; ok != (canvas != "") || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s %s canvas = %v", name, entry, got)
+			}
+		}
+	}
 }

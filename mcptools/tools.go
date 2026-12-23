@@ -45,6 +45,8 @@ const (
 	// 对话中途换模型 / 思考深度：与网页输入框右下「模型 · 深度」小卡同一个切换槽、同一套权限。
 	SwitchModel  = "kite_switch_session_model"
 	CancelSwitch = "kite_cancel_session_switch"
+	// RequestPermissionSwitch 只申请换权限：用户本人在网页上同意才换。
+	RequestPermissionSwitch = "kite_request_permission_switch"
 
 	// 历史：找得到、读得动、接得上。名字是正名、无产品前缀（DK1 F 段口径）。
 	ListHistory                = "kite_list_history"
@@ -155,7 +157,7 @@ func IsStagedWrite(name string) bool {
 }
 func IsWrite(name string) bool {
 	switch name {
-	case Send, SendQueuedNow, Withdraw, Reply, Start, Input, Interrupt, Menu, Close, Remove, Resume, EditStaged, DeleteStaged, SendStagedNow, MergeStaged, UndoStagedMerge, ResumeStaged, SwitchModel, CancelSwitch, Rename, OpenDeviceShell:
+	case Send, SendQueuedNow, Withdraw, Reply, Start, Input, Interrupt, Menu, Close, Remove, Resume, EditStaged, DeleteStaged, SendStagedNow, MergeStaged, UndoStagedMerge, ResumeStaged, SwitchModel, CancelSwitch, Rename, RequestPermissionSwitch, OpenDeviceShell:
 		return true
 	}
 	for _, tool := range dsrTools(true) {
@@ -231,6 +233,7 @@ func Tools(writes bool) []Tool {
 				"写入前就被拒绝的（什么都没记）：switch_unsupported、model_not_listed、effort_not_listed、acknowledgement_required、session_ended、machine.offline（电脑不在线；排队中掉线则是 failed 且 reason=machine_offline）、switch_in_progress、invalid_arguments。同一个幂等键重试不会重复提请。" +
 				agenttext.T(agenttext.ZH, "tool.switch_session_model.failure", nil), map[string]any{"sessionId": str(), "model": map[string]any{"type": "string", "maxLength": 80, "description": agenttext.T(agenttext.ZH, "tool.switch_session_model.model", nil)}, "effort": map[string]any{"type": "string", "maxLength": 40, "description": agenttext.T(agenttext.ZH, "tool.switch_session_model.effort", nil)}, "acknowledgeQualityImpact": map[string]any{"type": "boolean", "description": "换模型时必须为 true：你已告诉用户中途换模型可能影响回答质量并得到同意。"}, "idempotencyKey": str()}, []string{"sessionId", "idempotencyKey"}},
 			{CancelSwitch, "对话（工具里叫 session）：撤销一个还在排队（queued）的换模型请求，requestId 取自 switch_session_model 的结果或 get_session 的 pendingSwitch。已经在换（applying）或已结束的返回 not_cancelable 与它当前的状态。", map[string]any{"sessionId": str(), "requestId": str(), "idempotencyKey": str()}, []string{"sessionId", "requestId", "idempotencyKey"}},
+			{RequestPermissionSwitch, agenttext.T(agenttext.ZH, "tool.request_permission_switch.desc", nil), map[string]any{"sessionId": str(), "mode": map[string]any{"type": "string", "maxLength": 40, "description": agenttext.T(agenttext.ZH, "tool.request_permission_switch.mode", nil)}, "when": map[string]any{"type": "string", "enum": []string{wire.PermissionWhenAfterTurn, wire.PermissionWhenNow}, "description": agenttext.T(agenttext.ZH, "tool.request_permission_switch.when", nil)}, "reason": map[string]any{"type": "string", "minLength": 1, "maxLength": 500, "description": agenttext.T(agenttext.ZH, "tool.request_permission_switch.reason", nil)}, "idempotencyKey": str()}, []string{"sessionId", "mode", "reason"}},
 		}...)
 		keys := map[string]any{"type": "array", "maxItems": 32, "items": map[string]any{"type": "string", "enum": []string{"enter", "esc", "tab", "shift_tab", "shift_left", "up", "down", "left", "right", "backspace", "ctrl_c"}}}
 		defs = append(defs, []struct {
