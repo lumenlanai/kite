@@ -119,6 +119,7 @@ func TestRunnerRefusesThirdParty(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusUnprocessableEntity, reply.Code, reply.Body.String())
 	mcpCheck.Contains(t, reply.Body.String(), "plugin_run_location_not_allowed")
 	mcpCheck.False(t, addonRunnerURL("http://runner.example:8790"))
+	t.Run("a cloud plugin's token stays with the runner", testRunnerFetch)
 }
 
 const runnerFetchFixture = "runner-fetch-fixture"

@@ -89,7 +89,7 @@ func (a *App) readAddonCard(ctx context.Context, actor string, install addonInst
 	}
 	call := newOpsCall(actor, "", "", "web", nil)
 	call.setTool(service, tool, nil)
-	raw, err := a.executeOpsTool(ctx, call, service, tool, nil, false)
+	raw, err := a.executeOpsTool(context.WithValue(ctx, addonQuietKey{}, true), call, service, tool, nil, false)
 	if err != nil {
 		var problem addonProblem
 		if errors.As(err, &problem) && (problem.Code == "ops_permission_denied" || problem.Code == "mcp_binding_required") {

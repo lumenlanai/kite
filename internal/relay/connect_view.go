@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/lumenlanai/kite/wire"
@@ -49,14 +50,24 @@ func rfc3339Milli(ms int64) string {
 // addConnectView fills in the account connection. Plugins that connect nothing
 // get none of these fields.
 func (a *App) addConnectView(ctx context.Context, actor string, install addonInstall, service mcpService, manifest *addon.Manifest, view *wire.PluginView) {
+	target := connectTarget{actor: actor, install: install, service: service, manifest: manifest}
+	if a.addConnectMethods(ctx, target, &view.Permissions) {
+		view.Connection = a.pluginConnection(ctx, actor, install, service, manifest)
+	}
+}
+
+// addConnectMethods says how a plugin can be connected, for its detail and,
+// before it is installed, for its preview. It reports whether it takes a
+// connection at all.
+func (a *App) addConnectMethods(ctx context.Context, target connectTarget, permissions *wire.PluginPermissions) bool {
+	actor, install, manifest := target.actor, target.install, target.manifest
 	site, ok := manifest.ConnectSite()
 	methods := manifest.ConnectMethods()
 	if !ok {
-		return
+		return false
 	}
 	name := wire.LocalText(site.Name)
-	view.Permissions.ConnectSite = &name
-	target := connectTarget{actor: actor, install: install, service: service, manifest: manifest}
+	permissions.ConnectSite = &name
 	for _, method := range methods {
 		target.method = method
 		recipient := recipientOf(install, manifest, method)
@@ -72,9 +83,38 @@ func (a *App) addConnectView(ctx context.Context, actor string, install addonIns
 			kind := vaultType(manifest, method)
 			out.Label, out.Fields, out.VaultType, out.Checked = kind.Type, kind.Fields, kind.Key, a.connectCheckable(ctx, target)
 		}
-		view.Permissions.Connect = append(view.Permissions.Connect, out)
+		if out.Unavailable == "" && a.needsOutdatedHost(ctx, install, manifest, method) {
+			out.Unavailable = "connect_host_update_required"
+		}
+		permissions.Connect = append(permissions.Connect, out)
 	}
-	view.Connection = a.pluginConnection(ctx, actor, install, service, manifest)
+	return true
+}
+
+// describePreviewConnect is addConnectMethods for a plugin not yet installed.
+// There is no install to own an app registration, so only official and built-in
+// plugins can find one ready, and where it would run is judged only when the
+// default is certain.
+func (a *App) describePreviewConnect(ctx context.Context, actor string, input addonInstallInput, candidate addonCandidate,
+	permissions *wire.PluginPermissions) {
+	install := addonInstall{Source: wire.PluginSource(candidate.Release.Source), Scope: input.Scope, ScopeID: input.ScopeID}
+	if addonLocalMachine(candidate.Origin) != "" && input.MachineID != "" && slices.Contains(addonRunOptions(candidate), "machine") {
+		install.RunKind, install.RunMachineID = "machine", mcpNullableString(input.MachineID)
+	}
+	// The app lookup reads the manifest from the install.
+	install.ManifestJSON, _ = json.Marshal(candidate.Manifest)
+	a.addConnectMethods(ctx, connectTarget{actor: actor, install: install, manifest: candidate.Manifest}, permissions)
+}
+
+// needsOutdatedHost reports a method whose requests the plugin's computer or
+// runner would have to send and cannot.
+func (a *App) needsOutdatedHost(ctx context.Context, install addonInstall, manifest *addon.Manifest, method addon.ConnectMethod) bool {
+	for server := range manifest.Servers {
+		if _, ok := hostFetch(manifest, server, method.ID); ok {
+			return a.addonFetchReady(ctx, install) != nil
+		}
+	}
+	return false
 }
 
 // connectGuide is the manifest's own text in the same shape.
@@ -186,6 +226,47 @@ func (a *App) admitRecipient(ctx context.Context, install addonInstall, manifest
 		return err
 	}
 	return a.mcp.store.recordRecipient(ctx, b, string(raw))
+}
+
+// recordAgreedRecipients writes, for every member connected before recipients
+// were kept, what the installed version sends their credential to, so that a
+// newer version is compared with it rather than taken as agreed
+// (compat: T-27).
+func (a *App) recordAgreedRecipients(ctx context.Context, install addonInstall, service mcpService) error {
+	manifest, err := install.manifest()
+	if err != nil {
+		return err
+	}
+	bindings, err := a.mcp.store.unrecordedBindings(ctx, service.ID)
+	if err != nil {
+		return err
+	}
+	for _, b := range bindings {
+		// With no method to read it from, nothing counts as agreed.
+		var recipient connectRecipient
+		if method, ok := bindingMethod(manifest, b.MethodID); ok {
+			recipient = recipientOf(install, manifest, method)
+		}
+		raw, err := json.Marshal(recipient)
+		if err != nil {
+			return err
+		}
+		if err := a.mcp.store.recordRecipient(ctx, b, string(raw)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// installerAgreed reports whether the installer's connection, if any, covers
+// where this version would send it.
+func (a *App) installerAgreed(ctx context.Context, install addonInstall, service mcpService, manifest *addon.Manifest) (bool, error) {
+	b, err := a.mcpReadBinding(ctx, service.ID, install.InstalledBy)
+	if err != nil || b.Stored == "" || !manifest.TakesConnection() {
+		return true, err
+	}
+	method, ok := bindingMethod(manifest, b.MethodID)
+	return ok && consented(b.Recipient, recipientOf(install, manifest, method)), nil
 }
 
 // sweepConnectOrphans removes grants and app secrets nothing can reach any more.
