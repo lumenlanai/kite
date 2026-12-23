@@ -1456,10 +1456,10 @@ func (a *App) addonReleaseRevoked(ctx context.Context, name, version string) (bo
 
 func (a *App) stopAddon(install addonInstall, version string, remove bool) {
 	stop := wire.AddonStop{InstallID: install.ID, Version: version, Remove: remove}
+	if version != "" {
+		stop.PackageSha256 = installPackageSHA(install, a.addonPlatform(install))
+	}
 	if install.RunKind == "cloud" {
-		if version != "" {
-			stop.PackageSha256 = installPackageSHA(install, addonRunnerPlatform)
-		}
 		if client := a.addonRunner.Load(); client != nil {
 			ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
 			defer cancel()
@@ -1473,9 +1473,6 @@ func (a *App) stopAddon(install addonInstall, version string, remove bool) {
 	conn, online := a.hub.DaemonConn(install.RunMachineID.String)
 	if !online || conn.addonHost == nil {
 		return
-	}
-	if version != "" {
-		stop.PackageSha256 = installPackageSHA(install, conn.addonHost.Platform)
 	}
 	frame, err := wire.NewFrame(wire.TypeAddonStop, stop)
 	if err == nil {

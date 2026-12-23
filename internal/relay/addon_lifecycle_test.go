@@ -46,7 +46,7 @@ type addonFixtureOptions struct {
 	listStatus                    int
 	// platform packages differ from the "any" one: they alone carry bin/server.
 	also   string // a second platform
-	native []byte
+	native string
 }
 
 func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
@@ -85,7 +85,7 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 		file := "/mosaic.zip"
 		if platform != "any" {
 			file = "/mosaic-" + platform + ".zip"
-			files["bin/server"] = &fstest.MapFile{Data: cmp.Or(fixture.native, []byte(platform)), Mode: 0o755}
+			files["bin/server"] = &fstest.MapFile{Data: []byte(cmp.Or(fixture.native, platform)), Mode: 0o755}
 		}
 		var archive bytes.Buffer
 		zipper := zip.NewWriter(&archive)
@@ -931,7 +931,7 @@ func testCloudPlatformPackage(t *testing.T) {
 			return reply.Result(), nil
 		})}})
 	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "cloudpkg", prefix: "cloudpkg",
-		platform: addonRunnerPlatform, servers: `{"mosaic":{"type":"stdio","command":"./bin/server"}}`, native: []byte(cloudPackageServer)})
+		platform: addonRunnerPlatform, servers: `{"mosaic":{"type":"stdio","command":"./bin/server"}}`, native: cloudPackageServer})
 	runner.app.addons.download = app.addons.download
 	input := addonInstallInput{Name: "cloudpkg", RunOn: wire.PluginRunOn{Kind: "cloud"}, IdempotencyKey: "cloudpkg"}
 	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
