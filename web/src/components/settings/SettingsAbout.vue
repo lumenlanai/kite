@@ -25,7 +25,7 @@ function goHelp() {
 <template>
   <div class="sab" data-testid="settings-about">
     <div class="sab-row">
-      <span class="sab-main" data-testid="console-version">{{ t('topbar.user.consoleVersion') }} <span class="mono tnum">{{ appVersion }}</span></span>
+      <span class="sab-main" data-testid="console-version">{{ t('settings.about.product') }} <span class="mono tnum">{{ appVersion }}</span></span>
       <span v-if="core" class="sab-core" data-testid="core-version">{{ t('settings.about.core') }} <a class="mono tnum" :href="core.url" target="_blank" rel="noopener noreferrer">{{ core.version }}</a></span>
     </div>
     <div class="sab-acts">

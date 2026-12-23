@@ -37,7 +37,7 @@ import { opsZh, opsEn } from './ops'
 import { groupsZh, groupsEn } from './groups'
 import { holdsZh, holdsEn } from './holds'
 import { automationsZh, automationsEn } from './automations'
-import { timezoneZh, timezoneEn } from './timezone'
+import { accountSettingsZh, accountSettingsEn } from './accountSettings'
 
 export type Locale = 'zh' | 'en'
 
@@ -2035,8 +2035,6 @@ const zh = {
   'topbar.user.signedInAs': '已登录',
   'topbar.user.logout': '登出',
   // 菜单底部附上构建期注入的版本号。
-  'topbar.user.consoleVersion': '云鸢',
-  'settings.about.core': '基于开源核心',
   // 联系我们 / 商务合作：顶栏用户菜单 + 帮助页共用弹窗。
   'contact.entry': '联系我们',
   'contact.title': '联系我们 · 商务合作',
@@ -4646,7 +4644,7 @@ const zh = {
   ...mcpServicesZh,
   ...groupsZh, ...holdsZh,
   ...automationsZh,
-  ...timezoneZh,
+  ...accountSettingsZh,
   ...opsZh,
 } as const
 
@@ -6528,8 +6526,6 @@ const en: Record<keyof typeof zh, string> = {
   'topbar.user.profile': 'Profile',
   'topbar.user.signedInAs': 'Signed in',
   'topbar.user.logout': 'Sign out',
-  'topbar.user.consoleVersion': 'Kite',
-  'settings.about.core': 'Built on open-source core',
   'contact.entry': 'Contact us',
   'contact.title': 'Contact us · Business',
   'contact.lead': 'Thanks for using Kite. Feedback and questions are always welcome — we read every email.',
@@ -9096,7 +9092,7 @@ const en: Record<keyof typeof zh, string> = {
   ...mcpServicesEn,
   ...groupsEn, ...holdsEn,
   ...automationsEn,
-  ...timezoneEn,
+  ...accountSettingsEn,
   ...opsEn,
 }
 

@@ -1,5 +1,7 @@
-// 账号时区：自动弹框、设置页与「更改时区」弹框共用的文案。.one 结尾的在数量为 1 时用。
-export const timezoneZh = {
+// 设置里的关于页与账号时区；时区文案由自动弹框、设置页与「更改时区」弹框共用。.one 结尾的在数量为 1 时用。
+export const accountSettingsZh = {
+  'settings.about.product': '云鸢',
+  'settings.about.core': '基于开源核心',
   'timezone.label': '时区',
   'timezone.zone': '{city}（{offset}）',
   'timezone.change': '更改',
@@ -26,7 +28,9 @@ export const timezoneZh = {
   'timezone.goChange': '去更改',
 } as const
 
-export const timezoneEn: Record<keyof typeof timezoneZh, string> = {
+export const accountSettingsEn: Record<keyof typeof accountSettingsZh, string> = {
+  'settings.about.product': 'Kite',
+  'settings.about.core': 'Built on open-source core',
   'timezone.label': 'Time zone',
   'timezone.zone': '{city} ({offset})',
   'timezone.change': 'Change',

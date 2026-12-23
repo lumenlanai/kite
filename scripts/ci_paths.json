@@ -207,7 +207,7 @@
         "^(web/src/components/agentloop/CompanionHead)",
         "^(web/src/components/bots/BotEditDialog)",
         "^(web/src/components/TimeZoneDialog)",
-        "^(web/src/i18n/timezone)",
+        "^(web/src/i18n/accountSettings)",
         "^(web/src/util/coreRelease)",
         "^(web/src/components/agentloop/AgentQuotaChip)",
         "^(web/e2e/new-work)",
