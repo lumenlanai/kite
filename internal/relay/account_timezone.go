@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -129,9 +131,31 @@ func parseAccountTimezone(name string) (*time.Location, error) {
 // readTimezoneView reports the zone in effect; Set is true only for a stored one.
 func (a *App) readTimezoneView(ctx context.Context, owner string) (accountTimezoneView, error) {
 	row, err := a.bots.timezone(ctx, owner)
-	return accountTimezoneView{
-		Name: accountTimezoneLocation(row).String(), Source: row.Source, Set: row.Name != "",
-	}, err
+	zone := accountTimezoneLocation(row)
+	if row.Name == "" && a.localZone != nil {
+		zone = a.localZone
+	}
+	return accountTimezoneView{Name: a.zoneName(zone), Source: row.Source, Set: row.Name != ""}, err
+}
+
+// zoneName is the IANA name a browser accepts for loc, or "" when there is none.
+// The server's own zone is only called "Local", so its name comes from the localtime link.
+func (a *App) zoneName(loc *time.Location) string {
+	name := loc.String()
+	if name == "Local" {
+		path := a.localtimePath
+		if path == "" {
+			path = "/etc/localtime"
+		}
+		name, _ = os.Readlink(path)
+	}
+	if _, zone, ok := strings.Cut(name, "zoneinfo/"); ok {
+		name = zone
+	}
+	if _, err := time.LoadLocation(name); err != nil || name == "" || name == "Local" {
+		return ""
+	}
+	return name
 }
 
 // previewAccountTimezone lists what saving name would change, without writing.

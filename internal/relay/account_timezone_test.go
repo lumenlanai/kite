@@ -3,6 +3,8 @@ package relay
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -59,7 +61,10 @@ func TestTimezonePreviewMatchesSave(t *testing.T) {
 				api.json(http.MethodGet, path, nil, &out)
 				return out
 			}
-			options := func() (out struct{ TimezoneSet bool }) {
+			options := func() (out struct {
+				Timezone    string
+				TimezoneSet bool
+			}) {
 				t.Helper()
 				api.json(http.MethodGet, "/v1/bots/options", nil, &out)
 				return out
@@ -76,6 +81,21 @@ func TestTimezonePreviewMatchesSave(t *testing.T) {
 			mcpCheck.Equal(t, "", unset.Source)
 			mcpCheck.True(t, unset.Affected == nil)
 			mcpCheck.False(t, options().TimezoneSet)
+
+			// A server zone called "Local" is named after the localtime link, or left empty.
+			link := filepath.Join(t.TempDir(), "localtime")
+			mcpCheck.NoError(t, os.Symlink("../usr/share/zoneinfo/Asia/Shanghai", link))
+			plain := filepath.Join(t.TempDir(), "localtime")
+			mcpCheck.NoError(t, os.WriteFile(plain, []byte("TZif"), 0o600))
+			a.localZone = time.FixedZone("Local", 0)
+			for path, name := range map[string]string{link: "Asia/Shanghai", plain: ""} {
+				a.localtimePath = path
+				fallback := get("/v1/account/timezone")
+				mcpCheck.Equal(t, name, fallback.Tz)
+				mcpCheck.False(t, fallback.Set)
+				mcpCheck.Equal(t, name, options().Timezone)
+			}
+			a.localZone = nil
 
 			api.json(http.MethodPost, "/v1/account/timezone", map[string]string{"tz": "America/Los_Angeles"}, nil)
 			mcpCheck.True(t, options().TimezoneSet)

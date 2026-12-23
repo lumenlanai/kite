@@ -60,6 +60,8 @@ type App struct {
 	bots                      *botStore
 	botClock                  func() time.Time
 	readBuildInfo             func() (*debug.BuildInfo, bool) // nil reads the running binary
+	localZone                 *time.Location                  // nil is the process zone
+	localtimePath             string                          // empty is /etc/localtime
 	botWake                   atomic.Pointer[schedule.Handle]
 	botWaiters                sync.Map
 	botACPEvents              sync.Map
