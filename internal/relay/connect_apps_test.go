@@ -24,10 +24,21 @@ func signInFixture(name string) addonFixtureOptions {
 		servers: `{"mosaic":{"type":"streamable-http","url":"https://signin.example/mcp"}}`}
 }
 
+// installUnconnected installs a plugin that stays installing until its account
+// is connected, so there is nothing to wait for yet.
+func installUnconnected(t *testing.T, router *gin.Engine, input addonInstallInput) wire.PluginView {
+	t.Helper()
+	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins", input)
+	var result wire.PluginInstallResult
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &result))
+	mcpCheck.True(t, result.Plugin != nil, reply.Body.String())
+	return *result.Plugin
+}
+
 func installThirdPartySignIn(t *testing.T, app *App, router *gin.Engine, name, manifest string) wire.PluginView {
 	t.Helper()
 	origin := serveAddonFixture(t, app, "1.0.0", manifest, nil, signInFixture(name))
-	return installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, name))
+	return installUnconnected(t, router, previewAddonFixture(t, router, origin, name))
 }
 
 // keyLookupVault is a custody application that can say which key is bound.
@@ -48,7 +59,7 @@ func TestConnectAppRegistration(t *testing.T) {
 	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "appofficial"})
 	var preview wire.PluginInstallPreview
 	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
-	official := installAddonFixture(t, app, router, "alice", addonInstallInput{InspectID: preview.InspectID,
+	official := installUnconnected(t, router, addonInstallInput{InspectID: preview.InspectID,
 		PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "appofficial"})
 	other := installThirdPartySignIn(t, app, router, "appother", signInPostPlugin)
 	provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600}
@@ -90,6 +101,8 @@ func TestConnectAppRegistration(t *testing.T) {
 
 	// A plugin's own registration does not follow it to a new token address.
 	put(1, "app-client", false, http.StatusOK)
+	s.connect(1)
+	awaitAddonActive(t, app, other.InstallID)
 	moved := strings.Replace(signInPostPlugin, "https://auth.example/token", "https://auth.example/token2", 1)
 	serveAddonFixture(t, app, "1.1.0", moved, nil, signInFixture("appother"))
 	app.mcp.upstream.outbound.client.Transport = provider
@@ -127,7 +140,7 @@ func testConnectionCredential(t *testing.T) {
 	options := signInFixture("vaultkey")
 	options.servers = `{"mosaic":{"type":"streamable-http","url":"https://vaultkey.example/mcp"}}`
 	origin := serveAddonFixture(t, app, "1.0.0", vaultPluginExtra("vaultkey.example"), nil, options)
-	plugin := installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, "vaultkey"))
+	plugin := installUnconnected(t, router, previewAddonFixture(t, router, origin, "vaultkey"))
 	path := "/v1/plugins/" + plugin.InstallID + "/connection/"
 	get := func(who string, status int) string {
 		t.Helper()
@@ -138,6 +151,7 @@ func testConnectionCredential(t *testing.T) {
 	get("alice", http.StatusNotFound) // nothing connected yet
 	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, path+"secret", gin.H{"methodId": "token", "credentialRef": "fixture-ref"})
 	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	awaitAddonActive(t, app, plugin.InstallID)
 	mcpCheck.JSONEq(t, `{"credentialId":"cred-fixture","name":"Deploy key","needsAllow":false}`, get("alice", http.StatusOK))
 	get("bob", http.StatusNotFound)
 

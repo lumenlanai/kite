@@ -30,6 +30,7 @@ func TestConnectionExpiryAttention(t *testing.T) {
 	connect := func(plugin, ttl, grantTTL int, noRefresh bool) {
 		provider.with(func() { provider.ttl, provider.grantTTL, provider.noRefresh = ttl, grantTTL, noRefresh })
 		s.connect(plugin)
+		awaitAddonActive(t, app, s.plugins[plugin].InstallID)
 	}
 	const day = 24 * 60 * 60
 	start := mcpNow()
