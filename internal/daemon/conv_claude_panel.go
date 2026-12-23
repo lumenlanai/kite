@@ -50,7 +50,10 @@ func claudeMultiTitle(line string) bool {
 
 var claudeApprovalOptionRE = regexp.MustCompile(`^\s*(❯)?\s*(\d)\.\s+(\S.*)$`)
 
-func claudePanel(screen []byte) claudePanelResult {
+// 「Tool use」确认框的选项可以没有编号（2.1.357 实拍：No 在前且默认选中）。第二组恒空，占编号的位置。
+var claudeToolOptionRE = regexp.MustCompile(`^ {0,1}(❯| ) ()(\S.*)$`)
+
+func claudePanel(screen []byte) (result claudePanelResult) {
 	text := convCanonicalScreen(screen)
 	lines := strings.Split(text, "\n")
 	footer := len(lines) - 1
@@ -67,6 +70,16 @@ func claudePanel(screen []byte) claudePanelResult {
 		p.kind = "question"
 	case strings.HasPrefix(hint, "Esc to cancel"):
 		p.kind = "approval"
+	case strings.HasPrefix(hint, "tab to amend · ") && strings.HasSuffix(hint, "esc to cancel"): // 2.1.357 实拍
+		p.kind = "approval"
+		// 认不全时只有光标停在带编号的选项上才交给通用菜单识别；无编号的框只收用户本人点选，不能从别的识别口漏出去。
+		defer func() {
+			above := strings.Join(lines[:footer], "\n")
+			row, _, _ := strings.Cut(above[max(strings.LastIndex(above, "❯"), 0):], "\n")
+			if !result.ok && strings.HasPrefix(row, "❯") && claudeApprovalOptionRE.MatchString(row) {
+				result = claudePanelResult{}
+			}
+		}()
 	default:
 		return p
 	}
@@ -74,14 +87,11 @@ func claudePanel(screen []byte) claudePanelResult {
 		return claudePanelResult{}
 	}
 	p.present = true
-	start := -1
-	optionStart := -1
-	re := claudeQuestionOptionRE
-	style := wire.TermMenuStyleArrow
-	modern := false
+	start, optionStart := -1, -1
+	re, style := claudeQuestionOptionRE, wire.TermMenuStyleArrow
+	modern, unnumbered := false, false
 	if p.kind == "question" {
-		titles := 0
-		multi := false
+		titles, multi := 0, false
 		for i, line := range lines[:footer] {
 			single := claudeQuestionTitleRE.MatchString(line)
 			singleNew := claudeAskTitleNewRE.MatchString(line)
@@ -139,8 +149,8 @@ func claudePanel(screen []byte) claudePanelResult {
 			return p
 		}
 	} else {
-		start = convUniqueTitle(lines, "Bash command")
-		if start > 0 && isHorizontalRule(lines[start-1]) {
+		start = convApprovalTitle(lines)
+		if start > 0 {
 			p.regionTop = start - 1
 		}
 		if _, valid := convApprovalRows("claude-code", text); !valid {
@@ -164,6 +174,16 @@ func claudePanel(screen []byte) claudePanelResult {
 		optionStart = question + 1
 		re = claudeApprovalOptionRE
 		style = wire.TermMenuStyleNumbered
+		if strings.TrimSpace(lines[start]) == convToolTitle {
+			first := optionStart
+			for first < footer && strings.TrimSpace(lines[first]) == "" {
+				first++
+			}
+			if first < footer && !re.MatchString(lines[first]) {
+				re, style, unnumbered = claudeToolOptionRE, wire.TermMenuStyleArrow, true
+				p.menu.userOnly = true
+			}
+		}
 	}
 	m := p.menu
 	m.style = style
@@ -206,7 +226,7 @@ func claudePanel(screen []byte) claudePanelResult {
 		}
 		match := rowRE.FindStringSubmatch(line)
 		if match != nil && submitAt < 0 || match != nil && separators == 1 {
-			if positiveQuestionCount(match[2]) != numbered+1 || len(m.options) >= 10 {
+			if !unnumbered && positiveQuestionCount(match[2]) != numbered+1 || len(m.options) >= 10 {
 				return p
 			}
 			numbered++
@@ -257,9 +277,7 @@ func claudePanel(screen []byte) claudePanelResult {
 		if chatAt >= 0 {
 			freeAt = chatAt - 1
 		}
-		if submitAt >= 0 && chatAt < 0 {
-			freeAt = submitAt - 1
-		} else if submitAt >= 0 {
+		if submitAt >= 0 {
 			freeAt = submitAt - 1
 		}
 		if chatAt >= 0 {

@@ -144,4 +144,27 @@ func TestApprovalWithoutResultEndsAndIgnoresLateResult(t *testing.T) {
 			}
 		})
 	}
+	// 「去终端处理」的提示卡不认别的动作、一轮结束即撤；同名两条并排时，后记下的那条不认领工具卡。
+	h := newApprovalResultView(t, "snapshot", false)
+	h.p.OpenWaiting(WaitingSpec{Kind: wire.ConvWaitApproval, MenuID: "x" + ManualWaitSuffix})
+	h.p.OpenWaiting(WaitingSpec{Kind: wire.ConvWaitApproval, MenuID: "named", Tool: "mcp__demo__x"})
+	h.p.ObserveTool(ToolSignal{Event: ToolPre, ToolUseID: "t2", ToolName: "mcp__demo__x", ObservedAt: liveT0 + 2})
+	h.p.FeedBatchNoDefer(batch(cToolUse("a2", "a1", liveT0+3, "t3", "mcp__demo__x", `{}`)), liveT0+3)
+	cards := func() map[string]wire.ConvItem {
+		found := map[string]wire.ConvItem{}
+		for _, item := range h.p.Snapshot(wire.ConvSnapshotRequest{}).Items {
+			if item.Kind == wire.ConvKindWaiting {
+				found[item.MenuID] = item
+			}
+		}
+		return found
+	}
+	if got := cards(); len(got) != 3 || got["x"+ManualWaitSuffix].ActionID != "" || got["named"].ActionID != "" {
+		t.Fatalf("a card claimed an action it cannot tell apart: %+v", got)
+	}
+	end := fmt.Sprintf(`{"type":"system","subtype":"turn_duration","uuid":"end2","parentUuid":"a2","timestamp":%q,"durationMs":5000}`, iso(liveT0+5000))
+	h.p.FeedBatchNoDefer(batch(end), liveT0+5001)
+	if _, left := cards()["x"+ManualWaitSuffix]; left {
+		t.Fatalf("terminal notice outlived its turn: %+v", cards())
+	}
 }

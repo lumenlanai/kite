@@ -6366,7 +6366,7 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 // menuId 重探防过期。网页 term.menu.select 与 MCP answer_session_menu 同一处判定。
 // 补齐与 term.input 相同的两道门：到期锁输入、跨机观察镜像只读期——点选本质就是注入按键，
 // 此前少这两道，等于从菜单这一侧绕过了按键那一侧的闸。
-func (a *App) selectTermMenuAs(actor string, cmd wire.TermMenuSelect) string {
+func (a *App) selectTermMenuAs(actor string, origin *wsConn, cmd wire.TermMenuSelect) string {
 	if code := checkTermMenuPayload(cmd); code != "" {
 		return code
 	}
@@ -6374,23 +6374,21 @@ func (a *App) selectTermMenuAs(actor string, cmd wire.TermMenuSelect) string {
 	if !ok {
 		return "not_found"
 	}
-	if !a.ownsMachine(actor, machineID) {
-		a.denyCrossTenant(actor, machineID, cmd.SessionID, "term.menu.select")
-		return "not_found"
-	}
 	// 会话级 scope：term.menu.select 是会话级写（注入按键），grantee 不得对 grant 外会话点选。
-	if !a.sessionAccessibleTo(actor, cmd.SessionID) {
+	if !a.ownsMachine(actor, machineID) || !a.sessionAccessibleTo(actor, cmd.SessionID) {
 		a.denyCrossTenant(actor, machineID, cmd.SessionID, "term.menu.select")
 		return "not_found"
 	}
-	if !a.activeSessionExecutionAllowed(actor, cmd.SessionID, "term.menu.select") {
-		return "execution_denied"
-	}
-	if !a.allowSessionInput(actor, machineID, cmd.SessionID) {
+	if !a.activeSessionExecutionAllowed(actor, cmd.SessionID, "term.menu.select") || !a.allowSessionInput(actor, machineID, cmd.SessionID) {
 		return "execution_denied"
 	}
 	if owner, isMirror := a.attaches.mirrorInputOwner(cmd.SessionID); isMirror && owner != attachInputUser {
 		return "observe_only"
+	}
+	// 菜单在却没有可点的项：只收用户本人网页连接上的点选（委托票、没有连接来源的调用都不算）。
+	if m, ok := a.currentSessionMenu(cmd.SessionID); ok && m.MenuID != "" && len(m.Options) == 0 && (origin == nil || origin.delegated) {
+		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: actor, MachineID: machineID, SessionID: cmd.SessionID, Result: "denied", Detail: "channel=menu reason=user_confirmation_required"})
+		return "user_confirmation_required"
 	}
 	a.noteUserTouchedSession(cmd.SessionID) // 鉴权都过了：用户在答菜单
 	f, err := wire.NewFrame(wire.TypeTermMenuSelect, cmd)

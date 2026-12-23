@@ -712,6 +712,11 @@ func (a *App) answerSessionToolMenu(ctx context.Context, owner string, s Session
 	if m.MenuID != p.MenuID {
 		return nil, fmt.Errorf("menu_changed")
 	}
+	// 菜单在、却没有可点的项：只收用户本人点选的确认框（无编号的工具确认框）。
+	if len(m.Options) == 0 {
+		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: owner, MachineID: s.MachineID, SessionID: s.ID, Result: "denied", Detail: sessionToolAuditExtra(ctx) + " channel=menu reason=user_confirmation_required"})
+		return nil, hintedError{code: "user_confirmation_required", hint: agenttext.T(agenttext.ZH, "runtime.session_tool.confirm_in_person", nil)}
+	}
 	p.SessionID = s.ID
 	cmd, err := menuAnswerFromArgs(m, p)
 	if err != nil {

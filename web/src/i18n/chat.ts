@@ -288,6 +288,10 @@ export const chatMessages = {
     // 等待
     waitAsked: '{agent} 在等你决定',
     waitRun: '要运行这条命令吗？',
+    waitTool: '要使用工具「{tool}」吗？',
+    waitConfirm: '在等你确认',
+    waitConfirmTool: '工具「{tool}」在等你确认',
+    waitConfirmInGeek: '请到{mode}里处理',
     // 智能体要从某个网址取文件时的授权卡：网址与来源原样给，话由这里说。
     toolFieldDownload: '它想从这个网址下载文件，要允许吗？',
     toolFieldUrl: '网址',
@@ -642,6 +646,10 @@ export const chatMessages = {
     imageOpen: 'View image: {name}',
     waitAsked: '{agent} is waiting for you',
     waitRun: 'Run this command?',
+    waitTool: 'Use the tool “{tool}”?',
+    waitConfirm: 'Waiting for your confirmation',
+    waitConfirmTool: 'The tool “{tool}” is waiting for your confirmation',
+    waitConfirmInGeek: 'Please handle it in {mode}',
     toolFieldDownload: 'It wants to download a file from this address. Allow it?',
     toolFieldUrl: 'Address',
     toolFieldOrigin: 'Source',

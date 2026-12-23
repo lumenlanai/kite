@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/lumenlanai/kite/internal/convproj"
@@ -11,7 +13,8 @@ import (
 //
 // 审批卡的内容来自记录里还没有结果的动作；是否真有一个菜单在等，来自原生 hook / OSC9 的证明加上屏幕上
 // 已核实的菜单形态（detectTrustedConvMenu）。Codex 的授权卡只来自协议请求（codex_proto_requests.go），不读屏；
-// Claude 的 shell 命令审批仍需 hook/OSC9 与完整命令匹配。认不出就不出卡。
+// Claude 的 shell 命令审批仍需 hook/OSC9 与完整命令匹配；工具审批需钩子带来的工具与参数和屏上一框对得上。
+// 认不出或对不上的确认框出一张没有按钮的卡，请用户到终端处理；那一框消失时这张卡整张撤掉。
 // 卡的收起以记录为准：动作有了结果就是答过了（convproj 的 resolveWaitsFor）；菜单从屏幕上消失后，
 // 记录在宽限内仍没给结果，才记为撤回。
 // 提问卡不在这里：它的题目和选项只来自钩子与记录，终态只来自记录或轮次结束（conv_ask_card.go）。
@@ -47,17 +50,27 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 		return // 没有证明、也没有开着的卡：不用读屏
 	}
 	var (
-		m    detectedMenu
-		kind string
-		ok   bool
+		m      detectedMenu
+		kind   string
+		ok     bool
+		manual bool // 在等确认，但这一框认不出或和记录对不上：卡上不给按钮，请用户到终端处理
+		screen []byte
 	)
 	if signal != nil {
-		if screen := s.conversationScreen(); len(screen) > 0 {
+		if screen = s.conversationScreen(); len(screen) > 0 {
 			m, kind, ok = detectTrustedConvMenu(s.convVendor, screen, signal)
+			// 确认框顶掉输入框；输入框还在就说明没有框停在屏上。
+			if !ok && signal.Hook && signal.Kind == "approval" && carrierExact(s.convVendor) == carrierClaudeTx {
+				_, input := tuiInputBox(s.convVendor, []byte(convCanonicalScreen(screen)))
+				manual = !input && strings.TrimSpace(stripANSI(screen)) != ""
+			}
 		}
 	}
-	if ok {
+	if ok || manual {
 		id := convInteractionID(m, signal)
+		if manual {
+			m, kind, id = detectedMenu{}, wire.ConvWaitApproval, fmt.Sprintf("conv:%d%s", signal.generation, convproj.ManualWaitSuffix)
+		}
 		wasGone := !s.convWaitGone.IsZero()
 		s.convWaitGone = time.Time{}
 		if id == s.convWaitID {
@@ -70,6 +83,9 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 			s.convProj.ResolveWaiting(s.convWaitID, wire.ConvWaitWithdrawn, "")
 		}
 		spec := convproj.WaitingSpec{Kind: kind, MenuID: id, Detail: m.prompt} // 已核实的完整命令
+		if call := signal.tool; call != nil && (ok || call.titled(convCanonicalScreen(screen))) {
+			spec.Tool = call.Name
+		}
 		for _, o := range m.options {
 			spec.Options = append(spec.Options, wire.ConvOption{Index: o.index, Label: o.label, Hint: o.hint, Hotkey: o.key, Current: o.index == m.highlightIndex})
 		}
@@ -83,6 +99,11 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 		return
 	}
 	s.revokeResolvedConvSignal(s.convWaitID, "")
+	if strings.HasSuffix(s.convWaitID, convproj.ManualWaitSuffix) {
+		s.convProj.ResolveWaiting(s.convWaitID, wire.ConvWaitWithdrawn, "") // 没有可记的结论：整张撤掉
+		s.convWaitID, s.convWaitGone = "", time.Time{}
+		return
+	}
 	now := time.Now()
 	if s.convWaitGone.IsZero() {
 		s.convWaitGone = now
