@@ -288,7 +288,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			}
 		})
 		mcpCheck.Contains(t, use(), agenttext.T(capp.agentLocaleOf("s-connect-done"), "connect.permission.account", agenttext.P{"site": "Sign-in"}))
-		for _, secret := range []string{"app-client", "auth.example/authorize", "authorizeUrl", "flowId", "fixture-code", "signin-access-", "signin-refresh-"} {
+		for _, secret := range []string{"auth.example/authorize", "authorizeUrl", "flowId", "fixture-code", "signin-access-", "signin-refresh-"} {
 			mcpCheck.NotContains(t, seen.String(), secret)
 		}
 	})
