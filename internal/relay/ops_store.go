@@ -44,7 +44,7 @@ type opsCall struct {
 	Scope                                             wire.MCPSource
 	SessionID, ActionID, Via, ArgsSHA, IdemKey        string
 	AppInstallID                                      string
-	AskerCredential                                   string
+	AskerCredential, AskerName                        string
 	AddonVersion                                      string
 	PreviewHash, ApproverKind, Status, Code           string
 	DecidedBy                                         string

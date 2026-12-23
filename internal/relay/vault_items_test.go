@@ -119,7 +119,7 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	var bobPlugin wire.PluginView
 	for _, name := range []string{"vaultone", "vaulttwo"} {
 		origin := serveAddonFixture(t, app, "1.0.0", vaultPluginExtra(name+".example"), nil, addonFixtureOptions{
-			name: name, prefix: name, protocol: "1.2",
+			name: name, prefix: name, protocol: "1.2", zhName: "拼图",
 			tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","confirmWrite":true,"label":{"en":"Write"}}}`,
 			servers: `{"mosaic":{"type":"streamable-http","url":"https://` + name + `.example/mcp"}}`,
 		})
@@ -134,6 +134,14 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 			if result.Plugin == nil {
 				t.Fatalf("plugin install: %s", reply.Body)
 			}
+			// The page goes on to connecting by itself: no card asks for it, and
+			// the plugin says it still has to be connected.
+			cards, err := app.decisions.ListDecisions(t.Context(), "user-"+who, true, 200)
+			mcpCheck.NoError(t, err)
+			for _, card := range cards {
+				mcpCheck.NotContains(t, card.Context, result.Plugin.InstallID)
+			}
+			mcpCheck.Equal(t, " needs_binding not_connected", result.ConnectCard+" "+result.Plugin.CredentialState+" "+result.Plugin.Connection.Status)
 			return *result.Plugin
 		}
 		plugins = append(plugins, install("alice"))
@@ -214,6 +222,7 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 		awaitAddonActive(t, app, plugin.InstallID)
 	}
 	mcpCheck.Len(t, item(shared.ID).UsedBy, 2)
+	mcpCheck.Equal(t, "拼图", item(shared.ID).UsedBy[0].Name)
 	mcpCheck.Equal(t, "vaultone.example "+vaultMarkOne, sent(plugins[0]))
 	mcpCheck.Equal(t, "vaulttwo.example "+vaultMarkOne, sent(plugins[1]))
 

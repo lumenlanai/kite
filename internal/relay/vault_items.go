@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -25,10 +26,11 @@ const (
 type vaultHolder struct {
 	target  connectTarget
 	binding mcpBinding
+	locale  agenttext.Locale // the member's, for the plugin's name
 }
 
 func (h vaultHolder) use() wire.VaultUse {
-	return wire.VaultUse{InstallID: h.target.install.ID, Name: addOnLabel(h.target.manifest.DisplayName)}
+	return wire.VaultUse{InstallID: h.target.install.ID, Name: addOnLabelFor(h.target.manifest.DisplayName, h.locale)}
 }
 
 // consentedHere reports whether a new value may be sent to this connection's
@@ -54,6 +56,7 @@ func (a *App) vaultHolders(ctx context.Context, member string) ([]vaultHolder, e
 		return nil, err
 	}
 	var out []vaultHolder
+	locale := a.accountAgentLocaleCtx(ctx, member)
 	for _, binding := range bindings {
 		service, err := a.mcp.store.getService(ctx, binding.ServiceID)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && service.AddonInstallID == "" {
@@ -71,7 +74,7 @@ func (a *App) vaultHolders(ctx context.Context, member string) ([]vaultHolder, e
 			return nil, err
 		}
 		method, _ := bindingMethod(manifest, binding.MethodID)
-		out = append(out, vaultHolder{binding: binding,
+		out = append(out, vaultHolder{binding: binding, locale: locale,
 			target: connectTarget{actor: member, install: install, service: service, manifest: manifest, method: method}})
 	}
 	return out, nil

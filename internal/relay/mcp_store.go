@@ -14,6 +14,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -85,6 +86,7 @@ type mcpService struct {
 	addonSessionKey                                                      string
 	Policy                                                               wire.OpsPolicy
 	EgressMachineID                                                      string
+	label                                                                addon.LocalText
 	EgressHosts                                                          []string
 	ID, ScopeID, Name, DisplayName, Endpoint, AuthKind, State, CreatedBy string
 	Scope                                                                wire.MCPSource

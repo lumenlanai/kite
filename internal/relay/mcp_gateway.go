@@ -707,7 +707,7 @@ func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCa
 	if err != nil {
 		return nil, a.mcpServiceError(state, err)
 	}
-	result, err = frameResult(result, service.DisplayName, identity.en, cut, credential)
+	result, err = frameResult(result, a.withServiceLabel(ctx, service).nameFor(groupLocale(identity.en)), identity.en, cut, credential)
 	if err != nil {
 		return nil, a.mcpServiceDenial(state, "mcp_upstream_error")
 	}
@@ -747,7 +747,11 @@ func (a *App) mcpDenial(code string, s mcpService, t mcpCatalogTool, en bool) *w
 	switch code {
 	case "mcp_binding_required", "mcp_binding_expired", "mcp_credential_gone":
 		d.BindURL = a.mcpBindingURL(s.ID)
-		d.Next = agenttext.T(locale, "mcp.binding.next", nil)
+		next := "mcp.binding.next"
+		if s.AddonInstallID != "" {
+			next = "mcp.binding.plugin.next"
+		}
+		d.Next = agenttext.T(locale, next, nil)
 	case "mcp_tool_grant_required", "mcp_access_revoked":
 		d.Next = agenttext.T(locale, "mcp.grant.next", nil)
 	case "mcp_attended_required":

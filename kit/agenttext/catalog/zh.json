@@ -117,6 +117,7 @@
   "mcp.change.reject": "不同意",
   "mcp.binding.suffix": "（需先绑定账号）",
   "mcp.binding.next": "请到云鸢设置的『MCP / Skills』绑定",
+  "mcp.binding.plugin.next": "请到云鸢的「设置 · 插件」连接账号。",
   "mcp.grant.next": "请联系管理员。",
   "mcp.attended.next": "请在有人在看的对话里做这一步。",
   "mcp.scope.org": "组织",

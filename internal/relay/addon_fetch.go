@@ -150,7 +150,7 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 			return out
 		}
 	}
-	out.safe, out.err = formatAddonResult(content, service.DisplayName, d.definition.Risk, d.en, cut, credential)
+	out.safe, out.err = formatAddonResult(content, addOnLabelFor(d.manifest.DisplayName, groupLocale(d.en)), d.definition.Risk, d.en, cut, credential)
 	var problem addonProblem
 	out.definite = errors.As(out.err, &problem) && problem.Code == "credential_rejected"
 	return out

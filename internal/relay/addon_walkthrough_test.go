@@ -134,8 +134,22 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		t.Fatal("external install did not open an approval card")
 	}
 	mcpCheck.Equal(t, "needs_confirmation", pending.Status)
+	approval, _, err := app.decisions.GetDecision(t.Context(), "user-alice", pending.DecisionIDs[0])
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "plugin lifecycle", approval.AskerName)
+	mcpCheck.Contains(t, approval.Context, `"who":{"kind":"agent","name":"plugin lifecycle"`)
+	browser := fakeWebConn("user-alice", false)
+	app.hub.addWeb(browser)
 	approved = web.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
 	mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+	mcpCheck.NoError(t, json.Unmarshal(approved.Body.Bytes(), &receipt))
+	// The agent that asked is the one told how connecting went, and the card names it.
+	card, _, err = app.decisions.GetDecision(t.Context(), "user-alice", receipt.Result.ConnectCard)
+	mcpCheck.NoError(t, err)
+	mcpCheck.NotEmpty(t, card.AskerCredential)
+	mcpCheck.Equal(t, approval.AskerCredential, card.AskerCredential)
+	mcpCheck.Contains(t, card.Context, `"who":{"kind":"agent","name":"plugin lifecycle"`)
+	mcpCheck.True(t, drainHasText(browser, receipt.Result.ConnectCard))
 
 	names := regexp.MustCompile(`\bkite_[a-z][a-z0-9_]*\b`)
 	tools := app.userSessionTools()
@@ -157,7 +171,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			}
 		})
 		guided := strings.Replace(signInPlugin, `"type":"oauth",`, `"type":"oauth","guide":{"ways":[{"title":{"zh":"手动","en":"By hand"},"steps":[{"text":{"zh":"在账号页登记应用","en":"Register the app"}}]}]},`, 1)
-		origin := serveAddonFixture(t, capp, "1.0.0", guided, nil, addonFixtureOptions{name: "signin", prefix: "signin", protocol: "1.2",
+		origin := serveAddonFixture(t, capp, "1.0.0", guided, nil, addonFixtureOptions{name: "signin", prefix: "signin", protocol: "1.2", zhName: "拼图",
 			tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`, servers: `{"mosaic":{"type":"streamable-http","url":"https://signin.example/mcp"}}`})
 		for _, sid := range []string{"s-connect-deny", "s-connect-done"} {
 			mcpCheck.NoError(t, capp.sessions.Start(wire.SessionStarted{SessionID: sid, MachineID: "m-mcp-fixture", Agent: "codex", StartedBy: "user-alice", TUI: true}))
@@ -191,18 +205,25 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			mcpCheck.Contains(t, skill, name)
 		}
 		client := relaytestHTTP(crouter, "alice")
+		page := fakeWebConn("user-alice", false)
+		capp.hub.addWeb(page)
 		var pending wire.PluginInstallResult
 		asked := call("s-mcp-fixture", sessiontools.InstallPlugin, gin.H{"url": origin, "reason": "Read the account", "runOn": gin.H{"kind": "remote"}, "idempotencyKey": "j11"})
 		mcpCheck.NoError(t, json.Unmarshal(asked.Data, &pending))
 		if pending.Preview == nil {
 			t.Fatal("install opened no approval card", asked.Message)
 		}
+		// Each reader sees the plugin by its name in their own language.
+		mcpCheck.Equal(t, "安装插件 拼图|Install plugin Mosaic", pending.Preview.Summary.ZH+"|"+pending.Preview.Summary.EN)
+		// Both cards reach a page that is already open.
+		mcpCheck.True(t, drainHasText(page, pending.DecisionIDs[0]))
 		approved := client.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
 		var receipt struct{ Result wire.PluginInstallResult }
 		mcpCheck.NoError(t, json.Unmarshal(approved.Body.Bytes(), &receipt))
 		if receipt.Result.Plugin == nil || receipt.Result.ConnectCard == "" {
 			t.Fatal("install produced no connection card", approved.Body.String())
 		}
+		mcpCheck.True(t, drainHasText(page, receipt.Result.ConnectCard))
 		id := receipt.Result.Plugin.InstallID
 		provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600}
 		capp.mcp.upstream.outbound.client.Transport = provider
@@ -219,7 +240,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		}
 		said := func(sid, key, prefix, account string) string {
 			loc := capp.agentLocaleOf(sid)
-			return agenttext.T(loc, "connect.outcome."+key, agenttext.P{"prefix": agenttext.T(loc, "answer.prefix."+prefix, nil), "site": "Sign-in", "account": account, "name": "Mosaic"})
+			return agenttext.T(loc, "connect.outcome."+key, agenttext.P{"prefix": agenttext.T(loc, "answer.prefix."+prefix, nil), "site": "Sign-in", "account": account, "name": "拼图"})
 		}
 		answer := func(sid, card string) string {
 			var out struct{ Card struct{ Answer string } }
@@ -280,7 +301,13 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			seen.WriteString(string(response.Data) + response.Message)
 			return string(response.Data) + response.Message
 		}
-		mcpCheck.Contains(t, use(), "fixture result")
+		answered := use()
+		mcpCheck.Contains(t, answered, "fixture result")
+		mcpCheck.Contains(t, answered, "拼图")
+		mcpCheck.NotContains(t, answered, "Mosaic")
+		records := client.Request(http.MethodGet, "/v1/ops/calls?serviceId="+receipt.Result.Plugin.ServiceID, nil).Body.String()
+		mcpCheck.Contains(t, records, `"serviceName":"拼图"`)
+		mcpCheck.NotContains(t, records, `"serviceName":"Mosaic"`)
 		provider.with(func() {
 			provider.serve = func(string, string) (*http.Response, error) {
 				return signInReply(http.StatusOK, gin.H{"jsonrpc": "2.0", "id": 1,
@@ -288,6 +315,9 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			}
 		})
 		mcpCheck.Contains(t, use(), agenttext.T(capp.agentLocaleOf("s-connect-done"), "connect.permission.account", agenttext.P{"site": "Sign-in"}))
+		off := client.Request(http.MethodDelete, "/v1/plugins/"+id+"/connection", nil)
+		mcpCheck.Equal(t, http.StatusOK, off.Code, off.Body.String())
+		mcpCheck.Contains(t, use(), "请到云鸢的「设置 · 插件」连接账号")
 		for _, secret := range []string{"auth.example/authorize", "authorizeUrl", "flowId", "fixture-code", "signin-access-", "signin-refresh-"} {
 			mcpCheck.NotContains(t, seen.String(), secret)
 		}

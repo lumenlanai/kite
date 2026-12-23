@@ -177,6 +177,9 @@ export function upgradeDiffLines(p: PluginView): PluginDiffLine[] {
   ]
 }
 
+/** 更新提交后最多看这么多次，约一分半钟。 */
+const UPGRADE_LOOKS = 45
+
 export const pluginsApi = {
   async list(): Promise<PluginView[]> {
     if (mocked()) return (await mock()).list()
@@ -215,6 +218,7 @@ export const pluginsApi = {
    */
   async upgrade(p: PluginView): Promise<PluginView> {
     if (mocked()) return (await mock()).upgrade(p.installId)
+    const to = p.availableVersion
     let previewHash = ''
     if (p.source !== 'third_party') previewHash = (await call<PluginInstallPreview>('POST', '/plugins/inspect', { name: p.name, version: p.availableVersion })).previewHash
     else {
@@ -223,7 +227,16 @@ export const pluginsApi = {
       previewHash = fresh.availablePreviewHash
     }
     const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: p.availableVersion ?? '', previewHash })
-    return r.plugin ?? (await call<PluginView>('GET', `/plugins/${enc(p.installId)}`))
+    // 提交后服务端还要准备新版本：等它换过来再交回，准备失败就抛出原因。等久了还没结果的，交回眼前的样子（还是旧版本），由页面接着看。
+    const had = r.plugin?.code
+    let now: PluginView | undefined = r.plugin
+    for (let i = 0; !now || now.version !== to; i++) {
+      if (now?.code && now.code !== had) throw new PluginApiError(now.code)
+      if (now && i >= UPGRADE_LOOKS) return now
+      await new Promise((go) => setTimeout(go, i < 3 ? 400 : 2000))
+      now = await call<PluginView>('GET', `/plugins/${enc(p.installId)}`)
+    }
+    return now
   },
   /** 检查更新：第三方去它的地址上看一次；官方的版本由目录告知，重新读一次就是最新的。 */
   async checkUpdate(p: PluginView): Promise<PluginView> {

@@ -37,6 +37,7 @@ import (
 type addonFixtureOptions struct {
 	name, prefix, tools, category string
 	servers, platform, protocol   string
+	zhName                        string
 	app                           string
 	views                         map[string][]byte
 	assets                        map[string][]byte
@@ -57,7 +58,7 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 	protocol := cmp.Or(fixture.protocol, "1.0")
 	files := fstest.MapFS{
 		"plugin.json": {Data: []byte(`{"name":"` + fixture.name + `","version":"` + version + `","extensions":{"com.lumenlan.kite":{
-			"protocol":"` + protocol + `","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic"},"category":"` + fixture.category + `",
+			"protocol":"` + protocol + `","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic","zh":"` + fixture.zhName + `"},"category":"` + fixture.category + `",
 			"tools":` + fixture.tools + extraManifest + fixture.app + `
 		}}}`)},
 		"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
@@ -498,6 +499,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		stored, err := app.addons.getInstall(t.Context(), result.Plugin.InstallID)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, stored.ManifestSHA256, prepare.ManifestSHA256)
+		mcpCheck.Equal(t, "host-m-mcp-fixture", result.Plugin.RunOn.MachineName)
 		oldPackage := prepare.Artifact.SHA256
 		ready := wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version, PrepareID: "stale", PackageSha256: oldPackage,
 			Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{}},{"name":"write","inputSchema":{}},{"name":"extra","inputSchema":{}},{"name":"Bad-Name","inputSchema":{}}]}`)}}

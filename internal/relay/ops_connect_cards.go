@@ -86,12 +86,16 @@ func (a *App) openPluginConnectCard(ctx context.Context, who mcpCaller, install 
 	expires := now.Add(opsApprovalTTL)
 	view := connectCardContext{OpsCallView: wire.OpsCallView{Kind: "connect", Tool: addonInstallOp, CatalogID: install.Name, ServiceID: service.ID,
 		ServiceName: service.DisplayName, ToolLabel: service.DisplayName, Risk: "write", Status: "awaiting_confirmation",
-		InstallID: install.ID, Who: wire.OpsActor{Kind: "agent", SessionID: who.session, Name: who.askerName},
+		InstallID: install.ID, Who: wire.OpsActor{Kind: "agent", SessionID: who.session},
 		CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: expires.Format(time.RFC3339Nano), Credential: suggestion, ConnectMethod: method}}
 	manifest, err := install.manifest()
 	if err != nil {
 		return "", err
 	}
+	locale := a.accountAgentLocaleCtx(ctx, who.member)
+	view.ServiceName = addOnLabelFor(manifest.DisplayName, locale)
+	view.Who.Name = a.opsAgentName(locale, who.session, who.askerName)
+	view.ToolLabel = view.ServiceName
 	if site, ok := manifest.ConnectSite(); ok {
 		name := wire.LocalText(site.Name)
 		view.ConnectSite = &name
@@ -108,6 +112,10 @@ func (a *App) openPluginConnectCard(ctx context.Context, who mcpCaller, install 
 		return "", err
 	}
 	if added {
+		// Nobody asked for a plugin installed by default.
+		if who.session != "" || who.asker != "" {
+			a.broadcastDecision(card.Owner, card)
+		}
 		a.emitDecisionEvent(card.Owner, card, "created")
 	}
 	return card.ID, nil
@@ -122,7 +130,8 @@ func (a *App) openAddonConnectCard(ctx context.Context, who mcpCaller, install a
 	return id
 }
 
-// connectAfterInstall 是装好后接账号的那一步：官方插件点名了本人存的一把就直接用上，其余出卡。
+// connectAfterInstall 是装好后接账号的那一步：官方插件点名了本人存的一把就直接用上，智能体请求的其余出卡；
+// 本人在网页上装的接着就到「连接账号」，不出卡，没连的插件页会一直说明。
 func (a *App) connectAfterInstall(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, suggestion *wire.OpsCredentialRef, method string) (card string, connected bool) {
 	if suggestion != nil && install.Source == connectSourceOfficial && a.opsCredentialChooser() == nil && a.mcpCredentialVault() == nil {
 		err := a.connectSecret(ctx, who.member, service, connectInput{MethodID: method, ItemID: suggestion.ID, installing: true})
@@ -131,6 +140,9 @@ func (a *App) connectAfterInstall(ctx context.Context, who mcpCaller, install ad
 		}
 		// 没连上（对方不认、去处变了）就照常请本人来连。
 		a.log.Warn("unable to connect the plugin with a saved key", zap.String("install", install.ID), zap.String("code", mcpFailureCode(err)))
+	}
+	if who.via == "web" {
+		return "", false
 	}
 	return a.openAddonConnectCard(ctx, who, install, service, suggestion, method), false
 }

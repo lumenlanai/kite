@@ -407,7 +407,7 @@ func testUpgradeRecipients(t *testing.T) {
 		"user-alice": {Active: true, TeamID: "team-T", TeamLayer: true},
 		"user-bob":   {Active: true, TeamID: "team-T", TeamLayer: true},
 	}}
-	app, router, _ := setupMCP(t, teamPlugins{policy})
+	app, router, daemon := setupMCP(t, teamPlugins{policy})
 	t.Cleanup(func() {
 		_, err := app.addons.db.Exec("DELETE FROM vault_items WHERE scope_id IN ('user-alice','user-bob')")
 		mcpCheck.NoError(t, err)
@@ -445,6 +445,7 @@ func testUpgradeRecipients(t *testing.T) {
 		t.Helper()
 		var view wire.PluginView
 		mcpCheck.NoError(t, json.Unmarshal([]byte(web.do(who, http.MethodGet, "/v1/plugins/"+plugin.InstallID, nil, http.StatusOK)), &view))
+		mcpCheck.Equal(t, map[string]string{"connected": "ready", "expired": "needs_binding"}[view.Connection.Status], view.CredentialState)
 		return view.Connection.Status
 	}
 	call := func(who string, plugin wire.PluginView) string {
@@ -530,6 +531,8 @@ func testUpgradeRecipients(t *testing.T) {
 		mcpCheck.Equal(t, "expired", connection(who, moved), who)
 		call(who, moved)
 	}
+	refused := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "moved_read"})
+	mcpCheck.Contains(t, string(refused.Data)+refused.Message, "请到云鸢的「设置 · 插件」连接账号")
 	mcpCheck.Equal(t, 0, upstream.requestsTo("moved.example"))
 	connect("alice", moved, "agreed-again")
 	awaitAddonActive(t, app, moved.InstallID)
@@ -562,14 +565,17 @@ func testUpgradeRecipients(t *testing.T) {
 	upstream.leaks = true
 	upstream.mu.Unlock()
 	serve(kept.Name, "1.2.0", "kept.example", "Add all scopes")
-	_, err := app.upgradeAddon(t.Context(), "user-alice", kept.InstallID, "1.2.0", "", true)
-	mcpCheck.NoError(t, err)
-	current, err := app.addons.getInstall(t.Context(), kept.InstallID)
-	for deadline := time.Now().Add(10 * time.Second); err == nil && current.PendingVersion.Valid && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) { // poll-ok: the upgrade's end
-		current, err = app.addons.getInstall(t.Context(), kept.InstallID)
+	for range 2 { // trying again does not start out as the failure of the last time
+		started, err := app.upgradeAddon(t.Context(), "user-alice", kept.InstallID, "1.2.0", "", true)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "", started.Plugin.Code)
+		current, err := app.addons.getInstall(t.Context(), kept.InstallID)
+		for deadline := time.Now().Add(10 * time.Second); err == nil && current.PendingVersion.Valid && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) { // poll-ok: the upgrade's end
+			current, err = app.addons.getInstall(t.Context(), kept.InstallID)
+		}
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "1.1.0 active mcp_catalog_sensitive", current.Version+" "+current.State+" "+current.Code.String)
 	}
-	mcpCheck.NoError(t, err)
-	mcpCheck.Equal(t, "1.1.0 active mcp_catalog_sensitive", current.Version+" "+current.State+" "+current.Code.String)
 	tools, err := app.mcp.store.listTools(t.Context(), kept.ServiceID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Len(t, tools, 2)

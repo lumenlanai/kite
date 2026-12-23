@@ -31,6 +31,7 @@ import (
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/addonhost"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/wire"
@@ -447,6 +448,9 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 	if manifest.Icon != nil {
 		view.IconSHA256 = manifest.Icon.SHA256
 	}
+	if install.RunMachineID.String != "" {
+		view.RunOn.MachineName = a.machineDisplayName(install.RunMachineID.String)
+	}
 	if manifest.App != nil {
 		app := &wire.PluginApp{
 			Entry: manifest.App.Entry, NavDefault: manifest.App.Nav.Default,
@@ -474,6 +478,9 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 			switch mcpBindingAccess(service, binding, mcpNow()) {
 			case "authorized":
 				view.CredentialState = "ready"
+				if view.Connection != nil {
+					view.CredentialState = connectedCredentialState(connectionStatus(install, manifest, service, binding, mcpNow()), connectionDeadline(service, binding), mcpNow())
+				}
 			case "expired", "revoked":
 				view.CredentialState = binding.State
 			}
@@ -758,6 +765,14 @@ func addOnLabel(label addon.LocalText) string {
 	return label.ZH
 }
 
+// addOnLabelFor is the label in the reader's language, or the one there is.
+func addOnLabelFor(label addon.LocalText, locale agenttext.Locale) string {
+	if locale == agenttext.ZH && label.ZH != "" {
+		return label.ZH
+	}
+	return addOnLabel(label)
+}
+
 func (a *App) addonInvocationState(ctx context.Context, install addonInstall) error {
 	revoked, err := a.addonReleaseRevoked(ctx, install.Name, install.Version)
 	if err != nil {
@@ -774,6 +789,9 @@ func (a *App) addonInvocationState(ctx context.Context, install addonInstall) er
 	case "disabled":
 		return addonProblem{Code: "plugin_disabled"}
 	default:
+		if install.State == "installing" && install.Code.String == "mcp_binding_required" {
+			return addonProblem{Code: install.Code.String}
+		}
 		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
 }
@@ -1635,6 +1653,9 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	now := time.Now().UTC()
 	install.UpdatedAtMS = max(now.UnixMilli(), previous+1)
 	install.PendingVersion = mcpNullableString(candidate.Manifest.Version)
+	if install.State == "active" {
+		install.Code = sql.NullString{} // how the last update ended says nothing about this one
+	}
 	install.PendingSinceMS = sql.NullInt64{Int64: now.UnixMilli(), Valid: true}
 	install.PrepareID = mcpNullableString(newOpsID(now)[3:])
 	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {

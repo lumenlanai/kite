@@ -43,6 +43,12 @@ onMounted(async () => {
 
 /** 这个插件让你选运行位置的方式：只有一种「远程」（或没得选）时不显示；有云端 / 电脑两种时可选。 */
 const runOptions = computed<('cloud' | 'machine')[]>(() => (preview.value?.permissions.runOptions ?? []).filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'))
+/** 第三方插件在哪里运行、拿不拿得到你填的内容，照它声明的接收方说；授权交给对方服务的，去处写在下面「连接账号」里。 */
+const thirdLine = computed(() => {
+  const kinds = connect.value.flatMap((m) => m.recipients.map((r) => r.kind))
+  const reach = kinds.includes('plugin_per_call') ? 'reads' : kinds.length && !kinds.includes('service') ? 'signed' : 'none'
+  return pt(`plugins.confirm.thirdLine.${runOn().kind === 'machine' ? 'machine' : 'cloud'}.${reach}`)
+})
 const third = computed(() => preview.value?.listing.source === 'third_party')
 const connect = computed(() => preview.value?.permissions.connect ?? [])
 /** 文案里要用的名字、对方网站与主机。 */
@@ -131,7 +137,7 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
       <div class="paf-src" :data-source="third ? 'third_party' : 'official'">
         <span class="wb-ico paf-src-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></span>
         <span><b>{{ pt(third ? 'plugins.confirm.third' : 'plugins.confirm.official', { v: preview.listing.version, who }) }}</b>
-          <span><PhraseText :text="pt(third ? 'plugins.confirm.thirdLine' : 'plugins.confirm.officialLine')" /></span></span>
+          <span><PhraseText :text="third ? thirdLine : pt('plugins.confirm.officialLine')" /></span></span>
       </div>
 
       <section v-if="runOptions.length">
