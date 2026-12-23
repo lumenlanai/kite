@@ -44,9 +44,10 @@ func recipientOf(install addonInstall, manifest *addon.Manifest, method addon.Co
 	if header := method.Delivery.Header; header != nil {
 		out.Header = header.Name + "\n" + header.Prefix + "\n" + header.Field
 	}
+	out.Hosts = []string{} // the view promises a list even when none is declared
 	switch out.Mode {
 	case "proxy":
-		out.Hosts, out.Kind = slices.Clone(method.Delivery.Hosts), "kite_signs"
+		out.Hosts, out.Kind = append(out.Hosts, method.Delivery.Hosts...), "kite_signs"
 		if install.Source != "official" && install.Source != "builtin" {
 			out.Kind = "kite_signs_third_party"
 		}
@@ -58,7 +59,7 @@ func recipientOf(install addonInstall, manifest *addon.Manifest, method addon.Co
 			}
 		}
 	default:
-		out.Kind, out.Hosts = "plugin_per_call", slices.Clone(manifest.Hosts)
+		out.Kind, out.Hosts = "plugin_per_call", append(out.Hosts, manifest.Hosts...)
 	}
 	slices.Sort(out.Hosts)
 	out.Hosts = slices.Compact(out.Hosts)
