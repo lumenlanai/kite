@@ -18,6 +18,11 @@ describe('密钥行：保存的密钥暂时用不了', () => {
     expect([off.text, off.canStart]).toEqual(['offline', false])
     const old = projectKey(support('M1'), 'm1')
     expect([old.text, old.actions]).toEqual(['updateForKey', ['update', 'stop']])
+    // 这类电脑用不了保存的密钥（Windows）：不说更新、不给更新按钮
+    const win = projectKey({ ...support('M2'), machines: [{ machineId: 'm1', state: 'M2', code: 'key_platform_unsupported' }] }, 'm1')
+    expect([win.text, win.actions, win.canStart]).toEqual(['platformUnsupported', ['stop'], false])
+    expect(words.zh.rows.platformUnsupported).toBe('这台电脑用不了保存的密钥，请换 Mac 或 Linux 电脑')
+    expect(words.en.rows.platformUnsupported).toBe("Saved keys can't be used on this computer. Use a Mac or Linux computer instead")
     for (const m of ['M2', 'M3'] as const) {
       const v = projectKey(support(m), 'm1')
       expect([v.text, v.hint, v.tone, v.canStart, v.actions], m).toEqual(['syncPending', 'openKeytailOnce', 'warn', false, ['manage_keytail', 'retry', 'stop']])

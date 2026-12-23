@@ -647,7 +647,7 @@ func (a *App) handleRemoteListRequest(originMachine string, f wire.Frame) {
 	a.auditRemote(AuditRemoteList, originMachine, req.OriginActor, "", wire.RemoteActionList, "",
 		wire.RemoteStatusOK, fmt.Sprintf("list devices: %d machines", len(machines)))
 	a.sendRemoteToOrigin(originMachine, wire.TypeRemoteListResponse, wire.RemoteListResponse{
-		ReqID: req.ReqID, Machines: machines,
+		ReqID: req.ReqID, Machines: machines, Kite: new(a.kiteVersion()),
 	})
 }
 

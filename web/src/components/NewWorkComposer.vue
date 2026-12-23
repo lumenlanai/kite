@@ -460,6 +460,18 @@ function onKeyAction(kind: MachineKeyActionName) {
 watch([machineId, agent, readinessCapable], ([mid, name, capable]) => {
   if (capable && mid && name && !curCloudOff.value) void readinessStore.ensure(mid, name)
 }, { immediate: true })
+// 一份结果都没有时先等检查；超过 5 秒就不再挡着发送，检查照常继续。换了电脑或智能体重新计时。
+const READINESS_WAIT_MS = 5000
+const readinessWaiting = computed(() => readinessChecking.value && !readiness.value)
+const readinessSlow = ref(false)
+let readinessTimer: ReturnType<typeof setTimeout> | undefined
+watch([machineId, agent, readinessWaiting], ([, , waiting]) => {
+  clearTimeout(readinessTimer)
+  readinessSlow.value = false
+  if (waiting) readinessTimer = setTimeout(() => { readinessSlow.value = true }, READINESS_WAIT_MS)
+}, { immediate: true })
+onBeforeUnmount(() => clearTimeout(readinessTimer))
+const readinessHolds = computed(() => readinessWaiting.value && !readinessSlow.value)
 const recheckReadiness = () => (machineId.value && agent.value ? readinessStore.check(machineId.value, agent.value) : Promise.resolve(null))
 async function onReadinessAction(a: DsrAction) {
   const mid = machineId.value
@@ -510,7 +522,7 @@ async function loadOptions() {
   if (model.value && modelRow.value && !modelChoices.value.includes(model.value)) dropOption('model')
   if (effort.value && !effortChoices.value.includes(effort.value)) dropOption('effort')
   optionsReady.value = true
-  queue.settle()
+  settleQueue()
 }
 
 // 账号的默认档（设置 · 派活分档）：打开时把默认档里的智能体、模型、思考深度悄悄填好，之后照样可以改。
@@ -619,7 +631,7 @@ watch([codename, launching], () => {
     } finally {
       if (mine === checkSeq) {
         codenamePending.value = false
-        queue.settle()
+        settleQueue()
       }
     }
   }, 300)
@@ -678,7 +690,7 @@ const formOk = computed(
     !attachments.uploading.value &&
     (!launching.value || !!codename.value.trim()),
 )
-const checking = computed(() => !optionsReady.value || (readinessChecking.value && !readiness.value) || (launching.value && codenamePending.value))
+const checking = computed(() => !optionsReady.value || readinessHolds.value || (launching.value && codenamePending.value))
 const canStart = computed(() => formOk.value && !codenameBlocked.value && !checking.value)
 
 // ── 起会话 / 起行动 ────────────────────────────────────────────────────────────
@@ -939,6 +951,14 @@ const queue = useQueuedSubmit({
     note.value = codenameBlocked.value ? codenameNote.value : t('newSession.notReady')
   },
 })
+// 清单、代号、就绪检查各自回来的先后不定：都回来了才兑现排着队的那一下，先回来的不能把它清掉。
+function settleQueue() {
+  if (!checking.value) queue.settle()
+}
+// 等就绪检查时点的那一下：检查回来或等够了就接着提交；换了电脑或智能体的不算（那一下已经作废）。
+watch([machineId, agent, readinessHolds], ([mid, name, holds], [oldMid, oldName]) => {
+  if (mid === oldMid && name === oldName && !holds) settleQueue()
+})
 const busy = computed(() => starter.busy.value || inlineTerminal.value?.phase === 'connecting' || actionBusy.value || delivering.value)
 const sendDisabled = computed(() => busy.value || queue.queued.value || !(formOk.value && !codenameBlocked.value))
 function onSend() {
@@ -1180,7 +1200,7 @@ watch(() => props.prefill, (v) => {
 <template>
   <section class="nwc" data-testid="new-work">
     <h1 class="nwc-title">{{ t('nwc.title') }}</h1>
-    <ReadinessPanel v-if="readinessCapable" :readiness="readiness" :checking="readinessChecking" :model="model" :has-images="hasImages" @action="onReadinessAction" />
+    <ReadinessPanel v-if="readinessCapable" :key="`${machineId}/${agent}`" :readiness="readiness" :checking="readinessChecking" :slow="readinessSlow" :model="model" :has-images="hasImages" @action="onReadinessAction" />
 
     <div ref="boxEl" class="nwc-box" :class="{ drag: attachments.dragging.value }" @dragenter="canAttach && attachments.onDragEnter($event)" @dragover.prevent @dragleave="attachments.onDragLeave" @drop="canAttach ? attachments.onDrop($event) : $event.preventDefault()">
       <div v-if="attachments.dragging.value" class="nwc-drop" aria-hidden="true">{{ t('att.dropHint') }}</div>

@@ -34,6 +34,7 @@
   "GET /readyz",
   "GET /solo-auth/session",
   "GET /solo-auth/status",
+  "GET /v1/account/timezone",
   "GET /v1/action-defaults",
   "GET /v1/action-templates",
   "GET /v1/action/attention",

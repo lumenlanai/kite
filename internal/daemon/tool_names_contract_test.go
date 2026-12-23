@@ -113,4 +113,25 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 		sessiontools.ListAgentInstalls, sessiontools.InstallAgent, sessiontools.GetMachineSettings} {
 		assertions.Want(t, dispatched[name], "%s missing from discovery", name)
 	}
+	// list_machines carries the relay's version facts; the payloads are the remote.list wire form.
+	const url = "https://github.com/lumenlanai/kite/releases/tag/v0.49.18"
+	for name, tc := range map[string]struct{ payload, args, want string }{
+		"released core": {`{"machines":[{"machineId":"m1","online":true}],"kite":{"version":"v0.54.9","coreVersion":"v0.49.18","coreReleaseUrl":"` + url + `"}}`,
+			`{}`, "云鸢版本：v0.54.9\n开源核心版本：v0.49.18\n发布页：" + url + "\n可委派的机器（1 台）"},
+		"unknown core, no machines": {`{"kite":{"version":"v0.54.9","coreVersion":""}}`,
+			`{}`, "云鸢版本：v0.54.9\n开源核心版本：查不到\n当前账号名下没有其他可委派的已接入机器。"},
+		"purpose matches none": {`{"machines":[{"machineId":"m1","online":true}],"kite":{"version":"v0.54.9","coreVersion":""}}`,
+			`{"purpose":"build"}`, "云鸢版本：v0.54.9\n开源核心版本：查不到\n当前账号名下没有其他可委派的已接入机器。"},
+		"older relay": {`{}`, `{}`, "当前账号名下没有其他可委派的已接入机器。"},
+	} {
+		var reply wire.RemoteListResponse
+		assertions.Want(t, json.Unmarshal([]byte(tc.payload), &reply) == nil, "%s: decode", name)
+		listing := newMCPServer(&mockDelegate{listResp: reply}, nil)
+		params, _ := json.Marshal(toolCallParams{Name: toolListMachines, Arguments: json.RawMessage(tc.args)})
+		raw, _ := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("3"), Method: "tools/call", Params: params})
+		answer, _ := listing.handleMessage(ctx, raw)
+		var out struct{ Result toolResult }
+		assertions.Want(t, json.Unmarshal(answer, &out) == nil && len(out.Result.Content) == 1, "%s: %s", name, answer)
+		assertions.Want(t, strings.HasPrefix(out.Result.Content[0].Text, tc.want), "%s: %q", name, out.Result.Content[0].Text)
+	}
 }

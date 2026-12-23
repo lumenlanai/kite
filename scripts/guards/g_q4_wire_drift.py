@@ -23,7 +23,11 @@ GO_PATH = "wire/events.go"
 TS_PATH = "web/src/wire/events.ts"
 
 # INB-D@3 / D17: these reliable delivery fields belong only to daemon frames.
-DAEMON_ONLY = {"Frame": frozenset({"deliveryId", "sessionSeq", "outboxEpoch"})}
+# remote.list is answered to the computer that asked; the web never receives its version facts.
+DAEMON_ONLY = {
+    "Frame": frozenset({"deliveryId", "sessionSeq", "outboxEpoch"}),
+    "RemoteListResponse": frozenset({"kite"}),
+}
 
 _GO_STRUCT = re.compile(r"^type\s+(\w+)\s+struct\s*\{(.*?)^\}", re.MULTILINE | re.DOTALL)
 _GO_TAG = re.compile(r'json:"([^"]*)"')
