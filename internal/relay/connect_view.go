@@ -224,8 +224,11 @@ func (a *App) describeConnection(ctx context.Context, actor string, install addo
 			out.VaultItem = &wire.VaultRef{ID: row.ID, Name: row.Name}
 		}
 	}
-	method, ok := oauthMethod(manifest, b.MethodID)
-	if !ok || method.OAuth.App == nil || method.OAuth.App.InstallPage == nil {
+	method, ok := bindingMethod(manifest, b.MethodID)
+	if ok {
+		out.MethodID = method.ID // as this version names it
+	}
+	if !ok || method.OAuth == nil || method.OAuth.App == nil || method.OAuth.App.InstallPage == nil {
 		return
 	}
 	app, err := a.clientAppFor(ctx, b.Issuer, install)

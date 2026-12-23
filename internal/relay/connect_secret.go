@@ -73,7 +73,7 @@ func (a *App) connectTargetFor(ctx context.Context, actor string, service mcpSer
 	if target.manifest, err = install.manifest(); err != nil {
 		return target, err
 	}
-	method, ok := secretMethod(target.manifest, methodID)
+	method, ok := target.manifest.SecretMethod(methodID)
 	if !ok {
 		return target, mcpFailure("mcp_input_invalid", "methodId")
 	}

@@ -12,23 +12,6 @@ import (
 	"github.com/lumenlanai/kite/kit/agenttext"
 )
 
-// secretMethod picks a connection's method. A row without one refers to the
-// only secret method; with several it has to be connected again.
-func secretMethod(manifest *addon.Manifest, id string) (addon.ConnectMethod, bool) {
-	methods := manifest.SecretMethods()
-	if id == "" {
-		if len(methods) != 1 {
-			return addon.ConnectMethod{}, false
-		}
-		return methods[0], true
-	}
-	i := slices.IndexFunc(methods, func(m addon.ConnectMethod) bool { return m.ID == id })
-	if i < 0 {
-		return addon.ConnectMethod{}, false
-	}
-	return methods[i], true
-}
-
 // needsBoundRemote reports whether a plugin cannot be prepared, wherever it
 // runs, until its account is connected.
 func needsBoundRemote(manifest *addon.Manifest) bool {
@@ -48,7 +31,7 @@ func bindingMethod(manifest *addon.Manifest, id string) (addon.ConnectMethod, bo
 	if method, ok := oauthMethod(manifest, id); ok {
 		return method, true
 	}
-	return secretMethod(manifest, id)
+	return manifest.SecretMethod(id)
 }
 
 // recipientSignIn is who a signed-in account's tokens are exchanged with.

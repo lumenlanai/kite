@@ -416,8 +416,15 @@ func testUpgradeRecipients(t *testing.T) {
 	web := &signInCase{t: t, router: router}
 	// serve publishes a version of a team plugin whose key is sent to host.
 	serve := func(name, version, host, help string) string {
-		extra := strings.Replace(vaultPluginExtra(host), `"delivery"`, `"help":{"en":"`+help+`"},"delivery"`, 1)
-		origin := serveAddonFixture(t, app, version, extra, nil, addonFixtureOptions{name: name, prefix: name, protocol: "1.2",
+		extra, protocol := strings.Replace(vaultPluginExtra(host), `"delivery"`, `"help":{"en":"`+help+`"},"delivery"`, 1), "1.2"
+		if name == "renamed" { // written for 1.1 first; 1.2 gives its one method an id
+			extra, protocol = `,"credentials":{"type":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+				"header":{"name":"X-Api-Key","prefix":"","field":"token"}}`, "1.1"
+			if version != "1.0.0" {
+				extra, protocol = strings.NewReplacer(`"id":"token"`, `"id":"access_key"`, `"mode":"proxy","hosts":["`+host+`"]`, `"mode":"service"`).Replace(vaultPluginExtra(host)), "1.2"
+			}
+		}
+		origin := serveAddonFixture(t, app, version, extra, nil, addonFixtureOptions{name: name, prefix: name, protocol: protocol,
 			tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}}}`,
 			servers: `{"mosaic":{"type":"streamable-http","url":"https://` + host + `/mcp"}}`})
 		app.mcp.upstream.outbound.client.Transport = upstream
@@ -427,8 +434,12 @@ func testUpgradeRecipients(t *testing.T) {
 	connect := func(who string, plugin wire.PluginView, key string) {
 		t.Helper()
 		saved++ // a name may not contain the key
+		method := "token"
+		if plugin.Name == "renamed" {
+			method = "default"
+		}
 		web.do(who, http.MethodPost, "/v1/plugins/"+plugin.InstallID+"/connection/secret",
-			gin.H{"methodId": "token", "name": plugin.Name + strconv.Itoa(saved), "fields": gin.H{"token": key}}, http.StatusOK)
+			gin.H{"methodId": method, "name": plugin.Name + strconv.Itoa(saved), "fields": gin.H{"token": key}}, http.StatusOK)
 	}
 	connection := func(who string, plugin wire.PluginView) string {
 		t.Helper()
@@ -464,6 +475,9 @@ func testUpgradeRecipients(t *testing.T) {
 		}
 		// Rows as the previous release left them.
 		for _, who := range []string{"user-alice", "user-bob"} {
+			if name == "renamed" && who == "user-alice" {
+				continue // this release's own row names the method "default"
+			}
 			sealed, err := app.sealMCP(bindingMCPAAD(out.Plugin.ServiceID, who), `{"v":2,"fields":{"token":"`+name+who+`"}}`)
 			mcpCheck.NoError(t, err)
 			_, err = app.addons.db.ExecContext(t.Context(), `UPDATE mcp_bindings SET secret_ct=?,vault_item_id=NULL,method_id=NULL,
@@ -500,6 +514,15 @@ func testUpgradeRecipients(t *testing.T) {
 	mcpCheck.Equal(t, "active", upgrade(kept, "1.1.0", "kept.example", "Add all scopes", false).State)
 	call("bob", kept)
 	mcpCheck.True(t, slices.Contains(upstream.seen(), "kept.example keptuser-bob"), upstream.seen())
+
+	// The method got an id of its own and the key goes nowhere new.
+	renamed := install("renamed", "renamed.example")
+	mcpCheck.Equal(t, "active", upgrade(renamed, "1.1.0", "renamed.example", "", false).State)
+	for _, who := range []string{"alice", "bob"} {
+		mcpCheck.Equal(t, "connected", connection(who, renamed), who)
+		call(who, renamed)
+		mcpCheck.True(t, slices.Contains(upstream.seen(), "renamed.example renameduser-"+who), upstream.seen())
+	}
 
 	after := upgrade(moved, "1.1.0", "moved.example", "Add every scope", true)
 	mcpCheck.Equal(t, "installing mcp_binding_required", after.State+" "+after.Code.String)

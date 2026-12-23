@@ -108,7 +108,7 @@ func (a *App) requestConnection(ctx context.Context, who mcpCaller, install addo
 	}
 	var suggestion *wire.OpsCredentialRef
 	if in.CredentialID != "" {
-		method, ok := secretMethod(manifest, in.MethodID)
+		method, ok := manifest.SecretMethod(in.MethodID)
 		if !ok {
 			return nil, mcpFailure("connect_method_unavailable", "methodId")
 		}
