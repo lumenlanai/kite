@@ -2448,6 +2448,9 @@ const (
 	RemoteAgentErrorTimeout           = "timeout"
 	RemoteAgentErrorProcessFailed     = "process_failed"
 	RemoteAgentErrorResultMissing     = "result_missing"
+	RemoteAgentErrorLoginRequired     = "agent_login_required"
+	RemoteAgentErrorQuotaExhausted    = "agent_quota_exhausted"
+	RemoteAgentErrorUnreachable       = "agent_unreachable"
 )
 
 // RemoteAgentProgress 是一次性委派过程中的一条进度更新。

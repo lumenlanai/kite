@@ -1759,6 +1759,7 @@ func init() {
 	})
 	grok.account.quotaUnsupported = ""
 	grok.account.quotaProcessEnv = []string{"GROK_HOME"}
+	grok.headless = grokHeadlessSpec()
 	agentRows["grok"] = grok
 
 	copilot := agentRows["copilot"]
