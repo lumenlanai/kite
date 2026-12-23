@@ -98,6 +98,7 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	// 记下这条连接的已验签身份，供多租定向广播 / 快照过滤。
 	conn.actor = actor
 	conn.groupsCap = webWantsCap(c, wire.CapGroupsV1)
+	conn.legacyConv = webReadsLegacyConv(c)
 	conn.botsCap = botsEnabled() && webWantsCap(c, wire.CapBotsV1)
 	conn.notifyRules = a.noticeRules
 	conn.notifySessionCategory = wantsSessionNotifications(c)
@@ -303,6 +304,18 @@ func webWantsCap(c *gin.Context, name string) bool {
 		}
 	}
 	return false
+}
+
+// webReadsLegacyConv 报告这条连接是否只会旧的对话读法：首屏就是电脑端的整窗，纪元与实时增量同源。
+// 新读法由客户端在 caps 里声明 conv.stored.v1。兼容分支为已装机的旧版 iOS / Android 应用（从不带 caps）
+// 而留，待这些版本退出支持后连同 conn.legacyConv 一起删除。
+func webReadsLegacyConv(c *gin.Context) bool {
+	if webWantsCap(c, wire.ConvFeatureStoredV1) {
+		return false
+	}
+	// 升级过渡：本次之前加载、还没刷新的网页已经会新读法，但只声明过下面三项。这一条可在
+	// 下一个版本线删除（届时旧页面早已按版本提示刷新过）。
+	return !(wantsDecisionKinds(c) && webWantsCap(c, wire.CapGroupsV1) && webWantsCap(c, wire.CapBotsV1))
 }
 
 // webWantsSessionPaging 报告 web 连接是否声明会话分页能力：query sessionPaging=1/true。
