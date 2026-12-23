@@ -16,8 +16,9 @@ const (
 	DSRErrorKeyNotAllowed           = "key_not_allowed"
 	DSRErrorKeyNotAssigned          = "key_not_assigned"
 	DSRErrorRuntimeGuardUnavailable = "runtime_guard_unavailable"
+	DSRErrorKeyPlatformUnsupported  = "key_platform_unsupported"
 )
 
 func dsrRDErrors() []string {
-	return []string{DSRErrorRuntimeMissing, DSRErrorRuntimeUnsupported, DSRErrorRuntimeInstalling, DSRErrorDaemonUpdateRequired, DSRErrorClientOutdated, DSRErrorKeyMissing, DSRErrorKeyPresenceRequired, DSRErrorKeyInvalid, DSRErrorQuotaExhausted, DSRErrorCheckUnavailable, DSRErrorCatalogUnavailable, DSRErrorKeySyncPending, DSRErrorKeyNotAllowed, DSRErrorKeyNotAssigned, DSRErrorRuntimeGuardUnavailable}
+	return []string{DSRErrorRuntimeMissing, DSRErrorRuntimeUnsupported, DSRErrorRuntimeInstalling, DSRErrorDaemonUpdateRequired, DSRErrorClientOutdated, DSRErrorKeyMissing, DSRErrorKeyPresenceRequired, DSRErrorKeyInvalid, DSRErrorQuotaExhausted, DSRErrorCheckUnavailable, DSRErrorCatalogUnavailable, DSRErrorKeySyncPending, DSRErrorKeyNotAllowed, DSRErrorKeyNotAssigned, DSRErrorRuntimeGuardUnavailable, DSRErrorKeyPlatformUnsupported}
 }

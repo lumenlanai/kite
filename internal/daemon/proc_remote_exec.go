@@ -309,6 +309,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 			req.ToolProfile = ""
 		}
 	}
+	sealed := req.PermissionMode == headlessPermissionAutomation && headless.sealedAutomation
 	if req.MaxBudgetUSD > 0 {
 		resp.UnappliedOptions = append(resp.UnappliedOptions, "maxBudget")
 	}
@@ -490,7 +491,8 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	// 为子进程补全 Git 所需的环境配置。user namespace 中的系统 SSH 配置
 	// 属主看起来是 nobody 而整份被拒，gh 的 keyring 因 DBus 不可达而回退到过期文件。
 	// 详见 vcs_credentials.go 的开头。补不上的如实往上报，不静默。
-	if creds := vcsCredentialEnvFor(childCtx, l.log, processEnv); true {
+	if !sealed {
+		creds := vcsCredentialEnvFor(childCtx, l.log, processEnv)
 		processEnv = append(processEnv, creds.env...)
 		resp.UnappliedOptions = append(resp.UnappliedOptions, creds.missing...)
 	}
@@ -511,6 +513,10 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		}
 		// Do not keep a second credential reference alive for the rest of the invocation.
 		req.EphemeralEnv = nil
+	}
+
+	if sealed {
+		processEnv = envWithout(processEnv, "KITE_DAEMON_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 	}
 
 	keyResult := l.runtimeKeys.EnvFor(childCtx, vendor, processEnv, headlessRun, runtimePlan(req.KeySource, req.KeyVersion))
@@ -646,7 +652,13 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		argvTail = standaloneTail
 	}
 
-	launchArgv := append(append([]string(nil), argvTail...), spec.ExtraArgs...)
+	extraArgs := spec.ExtraArgs
+	if sealed && len(extraArgs) > 0 {
+		extraArgs = nil
+		l.log.Info("自动运行没有带上这台电脑配置的启动参数",
+			zap.String("reqId", req.ReqID), zap.String("vendor", vendor))
+	}
+	launchArgv := append(append([]string(nil), argvTail...), extraArgs...)
 	var gates launchFlags
 	if slices.ContainsFunc(row.flagGates, func(g flagGate) bool { return findLaunchFlag(launchArgv, g.arg) >= 0 }) {
 		schemaFlag := ""
@@ -718,6 +730,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	var streamedFinal string
 	var streamedCost *float64
 	var streamedCostSeen bool
+	var grok grokStream
 	var onLine func(string)
 	if reporter != nil || streamed {
 		onLine = func(line string) {
@@ -731,6 +744,9 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 				}
 				if text, ok := headlessStreamResultLine(vendor, line); ok {
 					streamedFinal = text
+				}
+				if headlessStreamFor(vendor) == headlessStreamGrok {
+					grok.onLine(line)
 				}
 			}
 		}
@@ -910,6 +926,10 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		}
 		l.logRemoteAgentFailure(req, vendor, resp.Error, r)
 		return resp
+	}
+	// Grok 退出码 0 不等于成功（工具被拒时整轮取消，照样退 0），成败看结果行，要赶在按退出码判之前。
+	if headlessStreamFor(vendor) == headlessStreamGrok {
+		return l.finishGrokAgent(req, vendor, resp, r, &grok)
 	}
 	// agent 的 stdout 才是业务结果通道；stderr 是 CLI 诊断，绝不能在失败时冒充 Result。
 	// RC2 的真实 Codex 进程因代理不可达 exit 1、没有 assistant/stdout，但 stderr 非空；

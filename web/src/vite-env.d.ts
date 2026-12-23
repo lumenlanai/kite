@@ -2,6 +2,8 @@
 
 // 控制台版本号：vite.config.ts 的 define 构建期注入（promote 时 = 正式 tag）。
 declare const __APP_VERSION__: string
+// 所基于的开源核心版本：核心自己构建时等于上面的版本，下游构建写入它依赖的核心版本。
+declare const __KITE_CORE_VERSION__: string
 // 部署没写版本时的缺省版本，构建时写入（见 vite.config.ts 与各版构建片段）。
 declare const __KITE_DEFAULT_EDITION__: 'cloud' | 'team' | 'solo'
 // 部署参数里属于网页的那一段，构建期由 vite 的 define 注入（见 vite.config.ts 与 src/api/profile.ts）。

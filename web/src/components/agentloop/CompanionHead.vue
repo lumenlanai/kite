@@ -12,6 +12,7 @@ import DispatcherNoticeToggle from './DispatcherNoticeToggle.vue'
 import { pageHeadNoticeKey } from './pageHeadNotice'
 import MeterRing from '../MeterRing.vue'
 import SessionLaneTag from './SessionLaneTag.vue'
+import HoldMark from './HoldMark.vue'
 import WatchHoldsChip from './WatchHoldsChip.vue'
 import { agentWorkLabel, agentWorkStatus, contextRatio, contextLevel, formatTokens, isLightGroup, isPlainSession, type WorkGroup } from '../../stores/agentWork'
 import { useFleetStore } from '../../stores/fleet'
@@ -19,7 +20,7 @@ import { useGroupsStore } from '../../stores/groups'
 import { useHandoffStore } from '../../stores/handoff'
 import { useSessionStore } from '../../stores/session'
 import { watchlistOf } from '../../stores/sessionWatchlist'
-import { holdCount } from '../../util/watchHolds'
+import { holdChipText, holdCount, holdKind } from '../../util/watchHolds'
 import { kite } from '../../api/ws'
 import { agoText } from '../../util/agoText'
 import { sessionTreeLabel } from '../../util/format'
@@ -54,9 +55,14 @@ const sessionStore = useSessionStore()
 const status = computed(() => agentWorkStatus(props.session))
 // 成员在等的观察与定时器：有就在元信息行放「等待中 n」胶囊（行高固定，出现与消失不动页头）。
 const watchlist = computed(() => watchlistOf(props.session))
+// 答完了（或只剩后台任务在跑）还在等东西：状态点原位换成等待图标，悬停与读屏一并说出在等什么。
+const hold = computed(() => (status.value === 'roundDone' || status.value === 'background' ? holdKind(watchlist.value) : null))
+const dotText = computed(() => (hold.value ? `${statusText.value} · ${holdChipText(watchlist.value)}` : statusText.value))
 const showHolds = computed(() => !!watchlist.value && holdCount(watchlist.value) > 0)
 const ended = computed(() => status.value === 'ended')
-const ratio = computed(() => (props.role === 'main' && !ended.value ? contextRatio(props.session) : null))
+// 额度与上下文：主持和成员都显示；交接前的主持、已结束的、命令行会话不显示。
+const showMetrics = computed(() => props.role !== 'former' && !ended.value && props.session.kind !== 'shell')
+const ratio = computed(() => (showMetrics.value ? contextRatio(props.session) : null))
 const level = computed(() => contextLevel(ratio.value))
 const pct = computed(() => Math.round((ratio.value ?? 0) * 100))
 
@@ -178,18 +184,17 @@ function doClose() {
   confirmClose.value = false
   kite.killSession(props.session.id)
 }
-const showMetrics = computed(() => props.role === 'main' && !ended.value)
 const showGrant = computed(() => props.role === 'main' && !ended.value && !!props.group.taskId && !plain.value)
 // 还没有代号、只有一个对话的轻量行动用不着「同时几路」：没有第二路可派时，这个数只是噪音。
 const showConcurrency = computed(() => showGrant.value && (!!props.group.codename || props.group.sessions.length > 1))
 </script>
 
 <template>
-  <header class="ch" :class="{ notitle: !title }" :data-status="status" data-testid="companion-head">
+  <header class="ch" :class="{ notitle: !title, side: role === 'member' && showMetrics }" :data-status="status" data-testid="companion-head">
     <div class="ch-in">
       <div class="ch-title">
         <span v-if="!(alone && role === 'main')" class="ch-role" :class="`role-${role}`">{{ roleText }}</span>
-        <i class="ch-dot" :data-status="status" role="img" :aria-label="statusText" :title="statusText" data-testid="companion-head-status"></i>
+        <i class="ch-dot" :class="{ holding: hold }" :data-status="status" role="img" :aria-label="dotText" :title="dotText" data-testid="companion-head-status"><HoldMark v-if="hold" :key="session.id" class="ch-hold" :kind="hold" /></i>
         <button
           ref="trigger"
           type="button"
@@ -380,6 +385,9 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
 .ch-dot[data-status='working'],
 .ch-dot[data-status='starting'],
 .ch-dot[data-status='background'] { animation: wb-breathe 1.6s ease-in-out infinite; }
+/* 等待图标比点大：居中叠在原来 7px 的位置上，名字不动。 */
+.ch-dot.holding { background: none; animation: none; }
+.ch-hold { position: absolute; left: -3px; top: -3px; width: 13px; height: 13px; }
 .ch-dot[data-status='waiting'] { background: var(--gold); }
 .ch-dot[data-status='stopped'],
 .ch-dot[data-status='failed'] { background: var(--verm-ink); }
@@ -462,6 +470,10 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
   .ch-role { display: none; }
   .ch-in { grid-template-areas: 'title' 'act' 'meta'; grid-template-columns: minmax(0, 1fr); row-gap: 3px; }
   .ch-act { justify-content: flex-start; flex-wrap: wrap; row-gap: 4px; }
+  /* 成员：额度与上下文放到名字那一行的右端，按钮行照旧，页头不变高。 */
+  .side .ch-in { position: relative; }
+  .side .ch-title { padding-right: 88px; }
+  .side .ch-metrics { position: absolute; right: 12px; top: 6px; height: 26px; }
 }
 
 /* ── 标题浮层 ── */

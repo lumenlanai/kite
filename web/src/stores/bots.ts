@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive } from 'vue'
-import { botsApi, type BotDeletePreview, type BotFollowUp, type BotInput, type BotOptions } from '../api/bots'
+import { botsApi, type BotDeletePreview, type BotFollowUp, type BotInput, type BotOptions, type TimezoneSaved } from '../api/bots'
 import { botTimeZone } from '../components/bots/botTime'
 import { t } from '../i18n'
 import { toast } from '../composables/useToast'
@@ -32,6 +32,9 @@ export const useBotsStore = defineStore('bots', () => {
   const runsLoading = shallowReactive<Record<string, boolean>>({})
   const options = ref<BotOptions | null>(null)
   const loaded = ref(false)
+  /** 最近一次读选项是否失败，以及是否正在读：弹框与设置页据此给出说明和「重试」。 */
+  const optionsFailed = ref(false)
+  const optionsLoading = ref(false)
   /** 最近一次读列表是否失败（失败时页面按空态说话，不弹错误）。 */
   const failed = ref(false)
 
@@ -91,18 +94,54 @@ export const useBotsStore = defineStore('bots', () => {
     }
   }
 
+  // 服务端没收下这台设备的时区（会挪动已开启的自动）：这次打开期间不再报，由用户在弹框里自己改。
+  let zoneDeclined = false
+  /** 账号没设过时区：没有已开启的定时自动才静默记下这台设备的时区；有就不动（否则它们会悄悄挪时间），由弹框提示用户自己改。 */
+  async function recordDeviceZone(o: BotOptions) {
+    if (zoneDeclined) return
+    try {
+      const all = await botsApi.list()
+      if (all.some((x) => x.state === 'enabled' && x.triggers.some((tr) => tr.kind !== 'event'))) return
+      const { tz } = await botsApi.setTimezone(clientTimeZone())
+      if (!tz) {
+        zoneDeclined = true
+        return
+      }
+      o.timezone = tz
+      o.timezoneSet = true
+    } catch {
+      // 没记下就保持原样，下次打开再试
+    }
+  }
+  /** 用户自己改时区；重新安排后的自动由 bot.event 推来。 */
+  async function changeTimezone(tz: string): Promise<TimezoneSaved> {
+    const saved = await botsApi.setTimezone(tz, 'user')
+    botTimeZone.value = saved.tz || tz
+    if (options.value) options.value = { ...options.value, timezone: botTimeZone.value, timezoneSet: true }
+    return saved
+  }
   async function loadOptions() {
+    if (optionsLoading.value) return
+    optionsLoading.value = true
     try {
       const next = await botsApi.options()
+      // 时区没读到：给的只是占位值，不据此判断设过没有，也不上报这台设备的时区、不提示不一致。
+      const zoneUnread = !!next.unavailable?.includes('timezone')
+      if (zoneUnread) next.timezoneSet = undefined
+      else if (next.timezoneSet === false) await recordDeviceZone(next)
       options.value = next
+      optionsFailed.value = false
       botTimeZone.value = next.timezone
-      // 账号还没有时区：静默上报浏览器时区（服务端只在未设置时生效）。
-      if (!next.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
+      // 旧服务端说不出设过没有：时区为空才静默上报浏览器时区（服务端只在未设置时生效）。
+      if (!zoneUnread && next.timezoneSet === undefined && !next.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
       // 读到了、但服务端说有一部分没读全：同样提醒一句。
       if (next.unavailable?.length) toast(t('automations.optionsFailed'), 6000, 'warn')
     } catch {
-      // 选项读不到：保留上一次读到的结果；电脑与智能体取实时机群，弹框里的下拉不受影响。提醒用浮层，不占位。
+      // 选项读不到：保留上一次读到的结果；电脑与智能体取实时机群。提醒用浮层，不占位。
+      optionsFailed.value = true
       toast(t('automations.optionsFailed'), 6000, 'warn')
+    } finally {
+      optionsLoading.value = false
     }
   }
   async function load() {
@@ -185,5 +224,5 @@ export const useBotsStore = defineStore('bots', () => {
     return { sessionId: r.sessionId, resumed: !!cur?.sessionId && cur.sessionId === r.sessionId }
   }
 
-  return { byId, list, get, runs, runsDone, runsLoading, run, runBySession, options, loaded, failed, machineName, agentLabel, groupName, sessionName, applyEvent, resync, load, loadOptions, loadRuns, create, update, pause, resume, tryRun, previewDelete, confirmDelete, followUp }
+  return { byId, list, get, runs, runsDone, runsLoading, run, runBySession, options, optionsFailed, optionsLoading, loaded, failed, machineName, agentLabel, groupName, sessionName, applyEvent, resync, load, loadOptions, changeTimezone, loadRuns, create, update, pause, resume, tryRun, previewDelete, confirmDelete, followUp }
 })
