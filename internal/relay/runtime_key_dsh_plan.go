@@ -85,6 +85,10 @@ func (s *agentKeyService) dshKeyPlan(ctx context.Context, owner string, machine 
 	}
 	_ = s.Recheck(ctx, owner, false)
 	account := keyAccount(s.answer(owner))
+	// 先于 M1 / 账号态判断；没存密钥（A0）的电脑照旧用本机设置。
+	if machine.Code == wire.DSRErrorKeyPlatformUnsupported && account.State != "A0" {
+		return ext.DSHPlan{}, wire.DSRErrorKeyPlatformUnsupported
+	}
 	if machine.State == "M1" && account.State != "A0" {
 		return ext.DSHPlan{}, "injection_update_required"
 	}

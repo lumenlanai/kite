@@ -1,6 +1,7 @@
 // 新建对话「起会话失败用浮层、不占位」几何门：真浏览器里在新建输入框点发送，让这次起会话被拒，
 // 失败原因只出现在右上角的浮层里；弹出前、弹出时、浮层消失后，输入框、标签行里每个元素与发送按钮的位置与高度都不变，
 // 输入框下方也没有多出任何节点。在 dev 夹具页（e2e/new-work.html）上运行：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。
+// 另量就绪检查：「正在检查」→「响应慢」→ 结果，三种状态之间就绪面板与输入框、标签行、发送按钮都不动。
 // 有断言失败时退出码为 1，失败清单与截图都在 GATE_OUT。
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -25,6 +26,7 @@ const measure = () => {
     send: rect(document.querySelector('[data-testid="nwc-send"]')),
     siblings: row?.parentElement ? row.parentElement.children.length : 0,
     status: !!document.querySelector('[data-testid="nwc-status"]'),
+    panel: rect(document.querySelector('[data-testid="nwc-readiness"]')),
   }
 }
 
@@ -66,6 +68,31 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 760, height: 800 
       check(JSON.stringify(m.send) === JSON.stringify(before.send), `${label} ${tag}: 发送按钮位置或大小变了 ${JSON.stringify([before.send, m.send])}`)
       check(m.siblings === before.siblings, `${label} ${tag}: 输入区下方多出了节点 ${before.siblings} → ${m.siblings}`)
       check(m.status === before.status, `${label} ${tag}: 输入框下方的状态行出现或消失了`)
+    }
+  } catch (error) {
+    failures.push(`${label}: ${error.message}`)
+  } finally {
+    await page.close()
+  }
+}
+for (const [width, height, lang, scene, state] of [[1280, 800, 'zh', 'ready', 'ready'], [1280, 800, 'zh', 'low_balance', 'blocked'], [390, 844, 'zh', 'ready', 'ready'], [390, 844, 'en', 'ready', 'ready']]) {
+  const label = `readiness-${width}-${lang}-${scene}`
+  const page = await browser.newPage({ viewport: { width, height } })
+  try {
+    await page.goto(`${origin}/e2e/new-work.html?c=composer&initMachine=PC-A&initAgent=deepseek&lang=${lang}&dsr=${scene}&dsrWait=1`)
+    const panel = (s) => page.locator(`[data-testid="nwc-readiness"][data-state="${s}"]`)
+    await panel('checking').waitFor({ timeout: 30000 })
+    await page.evaluate(() => document.fonts.ready)
+    const seen = [await page.evaluate(measure)]
+    await panel('slow').waitFor({ timeout: 10000 })
+    seen.push(await page.evaluate(measure))
+    await page.screenshot({ path: path.join(out, `${label}-slow.png`) })
+    await page.evaluate(() => window.dispatchEvent(new Event('kite:mock-readiness')))
+    await panel(state).waitFor({ state: 'attached', timeout: 10000 })
+    seen.push(await page.evaluate(measure))
+    for (const part of ['panel', 'input', 'send']) {
+      const [a, b, c] = seen.map((m) => JSON.stringify(m[part]))
+      check(a !== 'null' && a === b && b === c, `${label}: ${part} 在三种状态之间变了 ${[a, b, c].join(' → ')}`)
     }
   } catch (error) {
     failures.push(`${label}: ${error.message}`)

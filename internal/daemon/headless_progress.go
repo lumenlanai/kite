@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,7 @@ const (
 	headlessStreamClaude headlessStreamShape = iota + 1
 	headlessStreamCodex
 	headlessStreamOpenCode
+	headlessStreamGrok
 )
 
 func headlessStreamFor(vendor string) headlessStreamShape {
@@ -104,6 +106,16 @@ func headlessStreamArgs(vendor string, argv []string) ([]string, bool) {
 			return nil, false
 		}
 		return out, true
+	case headlessStreamGrok:
+		// `--output-format json` → `streaming-messages-json`：末行是带成败与花费的 result。
+		out := slices.Clone(argv)
+		for index := 0; index+1 < len(out); index++ {
+			if out[index] == "--output-format" && out[index+1] == "json" {
+				out[index+1] = "streaming-messages-json"
+				return out, true
+			}
+		}
+		return nil, false
 	}
 	return nil, false
 }
@@ -138,6 +150,10 @@ func claudeResultCost(vendor, raw string, stream bool) (*float64, bool) {
 		return nil, false
 	}
 	if result.Cost != nil && *result.Cost < 0 {
+		return nil, true
+	}
+	// Grok 在花费未知时写 0，不能当成花了 $0。
+	if result.Cost != nil && *result.Cost == 0 && headlessStreamFor(vendor) == headlessStreamGrok {
 		return nil, true
 	}
 	return result.Cost, true
