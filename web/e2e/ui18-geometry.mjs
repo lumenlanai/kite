@@ -132,11 +132,17 @@ for (const view of VIEWS) {
 }
 // 对话中的权限：盾牌、浮层、确认、结果出现前后，输入框、发送按钮与对话流都不动；申请卡不横向溢出。
 for (const view of [...VIEWS, { width: 1440, theme: 'dark' }, { width: 390, theme: 'dark' }]) {
-  const url = (o) => `/actions?${new URLSearchParams({ mock: '1', opsEligible: '1', task: 'task:t_login', session: 's_lead', permDemo: 'none', ...o })}`
-  await run('permission', view, url({ chatDemo: 'claude-run-row-hold' }), async (page, label) => {
+  const url = (o) => `/actions?${new URLSearchParams({ mock: '1', task: 'task:t_login', session: 's_lead', permDemo: 'none', ...o })}`
+  await run('permission', view, url({ opsEligible: '1', chatDemo: 'claude-run-row-hold' }), async (page, label) => {
     const composer = page.getByTestId('chat-composer')
     const chip = page.getByTestId('chat-permission')
-    await pickMode(page, composer)
+    const [toChat, more] = [page.getByTestId('stage-to-chat'), page.getByTestId('stage-more')]
+    // 演示账号首次打开会弹新手引导：出现时点「跳过」。
+    await page.addLocatorHandler(page.locator('.tut-skip'), (skip) => skip.click())
+    await pickMode(page, composer.or(toChat).or(more).first())
+    if (!(await composer.isVisible()) && (await more.isVisible())) await more.click()
+    if (await toChat.isVisible()) await toChat.click()
+    await composer.waitFor()
     await page.waitForFunction(() => typeof window.__KITE_MOCK_PERMISSION__ === 'function')
     await page.waitForTimeout(1000)
     const scene = async (name) => { await page.evaluate((n) => window.__KITE_MOCK_PERMISSION__(n), name); await page.waitForTimeout(150) }

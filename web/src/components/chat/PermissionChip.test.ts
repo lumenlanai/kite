@@ -56,7 +56,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input)
     if (init?.method === 'POST' && /permission-switch|\/answer$/.test(path)) {
-      posts.push({ path: path.slice(path.indexOf('/v1/') + 3), body: JSON.parse(String(init.body)) })
+      posts.push({ path: path.slice(path.indexOf('/sessions/')), body: JSON.parse(String(init.body)) })
       return replies.shift() ?? json({ error: 'unexpected' }, 500)
     }
     return json({ items: [], decisions: [], rev: 0, text: '', support: { supported: true, vendor: 'claude-code', version: '1' } })
