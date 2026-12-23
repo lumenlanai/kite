@@ -2,7 +2,7 @@
 // 「添加服务」弹框：一个弹框走完 选服务 → 凭据与权限 → 试连。
 // 云版的凭据只在密钥保管应用里选或新建（叠在上面的嵌入框，页面读不到框里填的内容）：先不带凭据建一条「待绑定」的连接拿到服务号，
 // 再在框里选一份已有的（没有就新建）并由本人点「允许」建绑定（云服务器类紧接着准备一份登录密钥对），最后启用；弹框取消就把没启用的连接删掉。
-// 凭据一行先显示保管应用里有几份可直接用的（只有数量，不带值），也显示智能体建议的那一份；个人版 / 团队版直接填字段、由云鸢封存。
+// 凭据一行先显示保管应用里有几份可直接用的（只有数量，不带值），也显示智能体建议的那一份；个人版 / 团队版在共用的「保险箱」区块里填，由云鸢封存。
 // 试连结果在固定高度的结果位里替换，弹框尺寸不变；结果另走浮层。
 // 「允许智能体做什么」用 OpsTierPicker（与运维页的「权限」同一个选择组件）；凭据一行的各种状态等高（62px），其下各节位置不动。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -19,6 +19,8 @@ import type { OpsCatalogEntry, OpsConnection, OpsPolicy } from '../../wire/event
 import type { ScopeOption } from '../mcp/McpServiceDialog.vue'
 import KeytailFrame from '../keytail/KeytailFrame.vue'
 import { FRAME_CAP_OPS_CHOOSE } from '../keytail/frameProtocol'
+import VaultBlock from '../vault/VaultBlock.vue'
+import VaultFields from '../vault/VaultFields.vue'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
 import { OPS_DEFAULT_POLICY } from './opsEntry'
 import OpsTierPicker from './OpsTierPicker.vue'
@@ -36,7 +38,7 @@ const legacyWriteMode = () => (policy.value.write === 'direct' ? 'direct' : 'ask
 const beganPolicy = ref('')
 const egress = ref('')
 const machines = ref<MCPEgressMachine[]>([])
-const fields = ref<Record<string, string>>({})
+const entered = ref<InstanceType<typeof VaultFields> | null>(null)
 const bindingId = ref('')
 const serverKey = ref('')
 const pickedName = ref('')
@@ -66,7 +68,7 @@ const showEgress = computed(() => !replacement.value && caps.mcpMachineEgress)
 const ready = computed(() => {
   const e = entry.value
   if (!e) return false
-  return useVault.value ? !!bindingId.value && (!e.cloudServers || !!serverKey.value) : e.fields.every((f) => !!fields.value[f.key]?.trim())
+  return useVault.value ? !!bindingId.value && (!e.cloudServers || !!serverKey.value) : !!entered.value?.ready
 })
 // 凭据类型：单个令牌是 api_token，访问密钥对（两个字段）是 access_key（密钥保管应用的嵌入页按它出表单）。
 const credentialType = computed(() => ((entry.value?.fields.length ?? 0) > 1 ? 'access_key' : 'api_token'))
@@ -206,7 +208,7 @@ function closeDialog() {
 
 function choose(e: OpsCatalogEntry) {
   entry.value = e
-  fields.value = {}
+  entered.value?.clear()
   bindingId.value = ''
   serverKey.value = ''
   pickedName.value = ''
@@ -318,9 +320,9 @@ async function connect() {
       }
       policyUnsaved.value = false
     } else {
-      connection.value = await opsApi.connect({ catalogId: e.id, ...scopeInput(), fields: fields.value, writeMode: legacyWriteMode(), policy: policy.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
+      connection.value = await opsApi.connect({ catalogId: e.id, ...scopeInput(), fields: entered.value?.value().fields ?? {}, writeMode: legacyWriteMode(), policy: policy.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
     }
-    fields.value = {}
+    entered.value?.clear()
     await runTest()
   } catch (err) {
     toastError(opsErrorText(err, name.value))
@@ -449,13 +451,9 @@ function goToVault() {
                   </div>
                 </div>
               </template>
-              <template v-else>
-                <p class="acd-note">{{ t('ops.add.credDirect') }}</p>
-                <label v-for="f in entry.fields" :key="f.key" class="acd-field">
-                  <span>{{ lt(f.label) }}</span>
-                  <input v-model="fields[f.key]" class="acd-input" :type="f.secret ? 'password' : 'text'" autocomplete="new-password" spellcheck="false" :data-testid="`ops-add-field-${f.key}`" />
-                </label>
-              </template>
+              <VaultBlock v-else :title="t('vault.nav')" :sub="t('vault.block.sub')" :note="t('ops.add.vaultWhen')">
+                <VaultFields :key="entry.id" ref="entered" :fields="entry.fields" :dated="false" :disabled="busy" @submit="connect" />
+              </VaultBlock>
             </section>
             <section v-if="!replacement">
               <h3>{{ t('ops.add.allow') }}</h3>
@@ -560,8 +558,6 @@ function goToVault() {
 .acd-credbtns { display: flex; align-items: center; gap: 8px; flex: none; }
 /* 选择凭据那一步：弹框里只有框这一个滚动区域，外层不再出滚动条。 */
 .acd.kt.bind .acd-body { overflow: hidden; }
-.acd-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; font-size: 13px; }
-.acd-input { font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); }
 .acd-test { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center; }
 .acd-test p { margin: 0; }
 .acd-okmark, .acd-errmark { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-size: 22px; margin-bottom: 8px; background: var(--teal-wash); color: var(--teal-ink); }

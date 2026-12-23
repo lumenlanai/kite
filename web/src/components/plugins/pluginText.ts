@@ -1,7 +1,7 @@
 // 插件页的文案拼装：状态、来源、运行位置一律在这里按界面语言查表，组件不写死。
 // 一概念一叫法：插件、官方 / 云端自带 / 第三方 / 自建 · 服务 / 自建 · 说明、运行在、会访问、它能做什么。
 // wire 字段 → 界面状态的规则只写在这一处（pluginStatus / railMeta）与 pluginMenu.ts（pluginTodo）。
-import { t, type TParams } from '../../i18n'
+import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { lt } from '../../util/opsFormat'
 import type { PluginView } from '../../api/plugins'
@@ -15,6 +15,13 @@ export const pname = (p: Pick<PluginView, 'displayName' | 'name'>) => lt(p.displ
 export const unreadable = (p: PluginView) => p.kind === 'custom_tools' && p.code === 'catalog_unread'
 /** 运行它的电脑不在线或接入程序太旧：可以换一台电脑。 */
 export const machineGone = (p: PluginView) => p.runOn.kind === 'machine' && (p.code === 'machine_offline' || p.code === 'machine_outdated')
+
+/** 带对方名称的文案：连接的是你在对方网站的账号，不是插件。中文名两侧不留空格。 */
+export function siteText(key: string, p: Pick<PluginView, 'displayName' | 'name'> & { permissions: Pick<PluginView['permissions'], 'connectSite'> }, more?: TParams): string {
+  return tight(pt(key, { site: p.permissions.connectSite ? lt(p.permissions.connectSite) : pname(p), name: pname(p), ...more }))
+}
+/** 拼进名称后，两个汉字之间不留空格。 */
+export const tight = (s: string) => (locale.value === 'en' ? s : s.replace(/([\u4e00-\u9fff]) (?=[\u4e00-\u9fff])/g, '$1'))
 
 export interface PluginStatus {
   /** 状态胶囊文字 */

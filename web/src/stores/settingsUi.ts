@@ -22,6 +22,8 @@ export type SettingsTab =
   | 'agents'
   // 插件：智能体能用的能力与说明（插件包、自建服务、自建说明），原「智能体接入」里的 MCP 服务、Skills 两个页签并到这里。
   | 'plugins'
+  // 保险箱：存好的密钥与授权（云鸢自己保管时才有）。
+  | 'vault'
   | 'connections'
   | 'memory'
   | 'security'
@@ -36,6 +38,7 @@ const TABS: SettingsTab[] = [
   'sayHi',
   'notify',
   'plugins',
+  'vault',
   'agents',
   'connections',
   'memory',
