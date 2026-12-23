@@ -275,9 +275,19 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	mcpCheck.Len(t, item(shared.ID).UsedBy, 1)
 	old := item("ps_" + plugins[1].ServiceID)
 	mcpCheck.Equal(t, "plugin_secret", old.Kind)
+	// Refused by the service, it is still listed and can be replaced here.
+	upstream.refused = vaultMarkLegacy
+	call(plugins[1], "read")
+	upstream.refused = ""
+	mcpCheck.Equal(t, "expired", connection(plugins[1]).Status)
+	old = item("ps_" + plugins[1].ServiceID)
+	mcpCheck.Equal(t, "rejected", old.Status)
+	mcpCheck.True(t, old.Checked)
 	var converted wire.VaultItem
 	mcpCheck.NoError(t, json.Unmarshal([]byte(request("alice", http.MethodPut, "/v1/vault/items/"+old.ID+"/value",
-		gin.H{"fields": gin.H{"token": vaultMarkLegacy}, "generation": old.Generation}, http.StatusOK)), &converted))
+		gin.H{"fields": gin.H{"token": vaultMarkOther}, "generation": old.Generation}, http.StatusOK)), &converted))
+	mcpCheck.Equal(t, "connected", connection(plugins[1]).Status)
+	mcpCheck.Equal(t, "vaulttwo.example "+vaultMarkOther, sent(plugins[1]))
 	mcpCheck.Equal(t, "secret", converted.Kind)
 	mcpCheck.Equal(t, "Mosaic", converted.Name) // named after the site, which only has an English name
 	var oldColumn int

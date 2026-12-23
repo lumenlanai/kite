@@ -38,6 +38,14 @@ func (h vaultHolder) consentedHere() bool {
 		consented(h.binding.Recipient, recipientOf(h.target.install, h.target.manifest, h.target.method))
 }
 
+// replaceable reports whether an old-column key can take a new value here. A
+// refused key is exactly the one that needs replacing, so only the recipient and
+// the method decide.
+func (h vaultHolder) replaceable() bool {
+	return (h.binding.Stored == "authorized" || h.binding.Stored == "expired") && h.target.method.ID != "" &&
+		consented(h.binding.Recipient, recipientOf(h.target.install, h.target.manifest, h.target.method))
+}
+
 // vaultHolders lists the member's connections to plugins. Self-hosted services
 // keep their own credentials and are not part of the vault.
 func (a *App) vaultHolders(ctx context.Context, member string) ([]vaultHolder, error) {
@@ -142,8 +150,8 @@ func (a *App) pluginSecretView(ctx context.Context, h vaultHolder) wire.VaultIte
 		Site: wire.LocalText(site.Name), Type: methodLabel(h.target.method), UsedBy: []wire.VaultUse{h.use()},
 		Fields: wireFields(h.target.method.Fields), Actions: []string{"replace", "delete"},
 		ExpiresAt: rfc3339Milli(h.binding.ExpiresAt.Int64), Generation: h.binding.UpdatedAt,
-		Status:  vaultStatus(h.binding.ExpiresAt.Int64, h.binding.ConnectedAt, false),
-		Checked: h.consentedHere() && a.connectCheckable(ctx, h.target)}
+		Status:  vaultStatus(h.binding.ExpiresAt.Int64, h.binding.ConnectedAt, h.binding.Stored == "expired"),
+		Checked: h.replaceable() && a.connectCheckable(ctx, h.target)}
 	return item
 }
 
@@ -437,7 +445,7 @@ func (a *App) replacePluginSecret(ctx context.Context, actor, id string, in vaul
 	}
 	// A new value only goes where the member already agreed to send one. This
 	// page shows no recipients, so agreeing again happens on the plugin's page.
-	if !h.consentedHere() {
+	if !h.replaceable() {
 		return item, mcpFailure("mcp_binding_expired", "")
 	}
 	err = a.connectSecret(ctx, actor, h.target.service, connectInput{MethodID: h.target.method.ID, Fields: in.Fields, ExpiresOn: in.ExpiresOn, autoName: true})
