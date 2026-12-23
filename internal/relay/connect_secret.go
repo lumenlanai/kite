@@ -26,9 +26,9 @@ const (
 	connectCheckTimeout = 30 * time.Second
 	// Leaves room inside the check for reaching the plugin's computer.
 	connectHealthSeconds = 20
-	vaultSecretLimit    = 200
-	vaultNameRunes      = 60
-	accountLabelRunes   = 120
+	vaultSecretLimit     = 200
+	vaultNameRunes       = 60
+	accountLabelRunes    = 120
 )
 
 // connectInput is one way of filling in a secret: a stored item, new field
