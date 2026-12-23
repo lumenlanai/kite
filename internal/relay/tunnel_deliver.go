@@ -261,11 +261,16 @@ type initialStartOptions struct {
 	OwnerApproved bool
 }
 
-func (o initialStartOptions) modeAuthority() permissionAuthority {
+// startPermissionMode：机主批准过的原生默认是服务端推出的、只会收紧的字面量，可选档里没列也照带。
+func (o initialStartOptions) startPermissionMode(scope MachineScope, caps *wire.AgentCaps, agent string) (wire.PermissionMode, string) {
+	authority := authorityAgent
 	if o.OwnerApproved {
-		return authorityOwnerWeb
+		if o.PermissionMode == permissionModeDefault {
+			return permissionModeDefault, ""
+		}
+		authority = authorityOwnerWeb
 	}
-	return authorityAgent
+	return requestedPermissionMode(scope, caps, agent, o.PermissionMode, authority)
 }
 
 func (a *App) startUserToolSession(owner, machineID, agent, workspace, effort, model, prompt, key, auditExtra, promptClass string, initialOptions ...initialStartOptions) (string, string, error) {
@@ -358,7 +363,7 @@ func (a *App) startUserSessionClassed(owner, machineID, agent, workspace, effort
 	if len(initialOptions) > 0 {
 		options = initialOptions[0]
 	}
-	mode, modeCode := requestedPermissionMode(scope, a.reportedDispatchCaps(machineID, agent), agent, options.PermissionMode, options.modeAuthority())
+	mode, modeCode := options.startPermissionMode(scope, a.reportedDispatchCaps(machineID, agent), agent)
 	if modeCode != "" {
 		return "", modeCode, nil
 	}

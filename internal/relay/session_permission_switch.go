@@ -236,7 +236,7 @@ func (a *App) recordCardPermissionSwitch(owner, name, sid string, mode wire.Perm
 	if record.Pending != nil {
 		return nil, errors.New(errSwitchInProgress)
 	}
-	next := &permissionRequest{Actor: owner, BaseRunID: s.RunID, SessionPermissionRequest: wire.SessionPermissionRequest{
+	next := &permissionRequest{Actor: owner, BaseRunID: s.RunID, FromNative: approvedNativeDefault(s), SessionPermissionRequest: wire.SessionPermissionRequest{
 		RequestID: newPermissionRequestID(), Mode: mode, From: approvedPermission(s),
 		When: wire.PermissionWhenNow, State: wire.PermissionRequestApplying, At: a.sessions.now().UTC(),
 	}}
@@ -470,6 +470,10 @@ func (a *App) sendPermissionStop(ctx context.Context, ph *permissionSwitch, s Se
 	ph.resolve = conn.sessionResumeModeV2Cap
 	ph.target = a.permissionWireMode(s, ph.mode)
 	ph.rollback = a.permissionWireMode(s, approved)
+	// 明确选的原生默认回滚时传字面量，换成电脑设置会续成更宽的档。
+	if r := s.PermissionRecord; r != nil && r.Pending != nil && r.Pending.FromNative {
+		ph.rollback = permissionModeDefault
+	}
 	// 旧电脑端只认具体的档：批准档是默认时用启动时生效的档回滚。
 	if !ph.resolve && approved == permissionModeDefault {
 		ph.rollback = wire.PermissionMode(s.PermissionMode)

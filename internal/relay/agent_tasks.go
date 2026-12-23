@@ -598,7 +598,8 @@ func (a *App) performHandoff(ctx context.Context, owner string, spec handoffSpec
 func (a *App) handoffPermission(owner string, prev Session) initialStartOptions {
 	approved := approvedPermission(prev)
 	strict, err := a.ownsMachineStrictChecked(prev.StartedBy, prev.MachineID)
-	if approved == permissionModeDefault || prev.StartedBy != owner || err != nil || !strict {
+	// 「没指定」不带，明确选的原生默认带字面量。
+	if approved == permissionModeDefault && !approvedNativeDefault(prev) || prev.StartedBy != owner || err != nil || !strict {
 		return initialStartOptions{}
 	}
 	return initialStartOptions{PermissionMode: approved, OwnerApproved: true}

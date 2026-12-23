@@ -485,6 +485,29 @@ func TestPermissionSwitchRecovery(t *testing.T) {
 			}
 		})
 	}
+	t.Run("h_native_default_rollback", func(t *testing.T) {
+		f := newPermissionFlow(t)
+		if _, err := f.a.sessions.SetRuntimeOptions(f.sid, wire.RuntimeOptions{Source: "user_switch", At: f.a.sessions.now()}); err != nil {
+			t.Fatal(err)
+		}
+		mustStartLegacySessionFixture(f.a.sessions, wire.SessionStarted{SessionID: "s-native", MachineID: f.machine, StartedBy: f.owner, Agent: "claude", Vendor: "claude-code",
+			Workspace: "~/work", TUI: true, PermissionMode: "default", RuntimeOptions: &wire.RuntimeOptions{PermissionSource: wire.RuntimePermissionMachine}})
+		f.sid = "s-native"
+		f.request("auto", "now")
+		receiveResumeFixtureFrame(t, f.conn, wire.TypeSessionKill)
+		f.stopped(true)
+		f.refused(f.resume())
+		rollback := f.resume()
+		if rollback.PermissionMode != "default" {
+			t.Fatalf("rollback = %+v", rollback)
+		}
+		f.started(rollback)
+		f.ready(rollback)
+		f.outcome(wire.PermissionRequestFailed, "switch_reverted")
+		if s, _ := f.a.sessions.Get(f.sid); approvedPermission(s) != "default" || !approvedNativeDefault(s) {
+			t.Fatalf("native default lost: %+v", s.PermissionRecord)
+		}
+	})
 	t.Run("d_stale_start_request_late_ready", func(t *testing.T) {
 		// 录制样本（12-11 生产）：首次启动 seq 210528 带 requestId、awaitReady；续接 seq 210700 带 runId、
 		// permissionMode=auto；daemon 日志里 started（02:52:13.89）到 MCP 就绪发 ready（02:52:17.15）隔约 4 秒。
@@ -1029,18 +1052,19 @@ func receiveResumeFixtureRequest(t *testing.T, conn *wsConn) wire.SessionResume 
 func TestHandoffKeepsApprovedPermission(t *testing.T) {
 	for _, tc := range []struct {
 		name, startedBy string
-		source          string
+		mode, source    string
 		want            wire.PermissionMode
 	}{
-		{"approved", permTestOwner, "", "auto"},
-		{"default_is_not_pinned", permTestOwner, wire.RuntimePermissionFactory, ""},
-		{"grantee_host", "guest", "", ""},
+		{"approved", permTestOwner, "auto", "", "auto"},
+		{"default_is_not_pinned", permTestOwner, "auto", wire.RuntimePermissionFactory, ""},
+		{"native_default", permTestOwner, "default", wire.RuntimePermissionMachine, "default"},
+		{"grantee_host", "guest", "auto", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, conn, _ := newPermissionRequestFixture(t)
 			main := "s-handoff-" + tc.name
 			mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: main, MachineID: permTestMachine, StartedBy: tc.startedBy,
-				Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "auto",
+				Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: tc.mode,
 				RuntimeOptions: &wire.RuntimeOptions{PermissionSource: tc.source}})
 			// 读回值比批准档宽，不能带出去。
 			tracked := true

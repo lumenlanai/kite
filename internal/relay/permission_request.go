@@ -42,6 +42,8 @@ type permissionRequest struct {
 	Actor     string `json:"actor,omitempty"`
 	BaseRunID string `json:"baseRunId,omitempty"`
 	Stage     string `json:"stage,omitempty"` // target / original
+	// FromNative：批准过的档是明确选的原生默认（见 approvedNativeDefault）。回滚时下发字面量 default。
+	FromNative bool `json:"fromNative,omitempty"`
 }
 
 // SetPermissionRecord 写换权限记录；同一把会话写锁内带上换模型的槽。
@@ -85,9 +87,21 @@ func approvedPermission(s Session) wire.PermissionMode {
 	return mode
 }
 
+// approvedNativeDefault：批准过的 default 是明确选的原生默认（实际逐条确认），不是「没指定」。
+// 两者对外都写 default；回滚到前者要下发字面量 default，不能换成电脑设置或空串。
+func approvedNativeDefault(s Session) bool {
+	if r := s.PermissionRecord; r != nil && r.Approved != "" {
+		// 没换成时写回的批准档仍是原来那个原生默认，凭最后一次请求认出来。
+		return r.Approved == permissionModeDefault && r.Last != nil && r.Last.FromNative && r.Last.State != wire.PermissionRequestApplied
+	}
+	o := s.RuntimeOptions
+	return o != nil && o.Permission == string(permissionModeDefault) && o.PermissionSource == wire.RuntimePermissionMachine
+}
+
 // permissionUnchanged：目标就是批准过的档，并且读回值证实进程还在启动时那一档。
 func permissionUnchanged(s Session, target wire.PermissionMode) bool {
-	if target != approvedPermission(s) {
+	// 目标 default 表示「没指定」，与明确选的原生默认不是同一档。
+	if target != approvedPermission(s) || target == permissionModeDefault && approvedNativeDefault(s) {
 		return false
 	}
 	if r := s.PermissionRecord; r != nil && r.Last != nil && r.Last.State == wire.PermissionRequestUnconfirmed {
@@ -312,13 +326,13 @@ func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, si
 	}
 	// 「答完再换」遇到还在回答、还有后台任务时先排着。
 	start := in.When == wire.PermissionWhenNow || len(needs) == 0
-	next := &permissionRequest{Actor: identity.Actor, SessionPermissionRequest: wire.SessionPermissionRequest{
+	next := &permissionRequest{Actor: identity.Actor, FromNative: approvedNativeDefault(s), SessionPermissionRequest: wire.SessionPermissionRequest{
 		RequestID: newPermissionRequestID(), Mode: in.Mode, From: approvedPermission(s),
 		When: in.When, State: wire.PermissionRequestQueued, At: a.sessions.now().UTC(),
 	}}
 	merged := pending != nil
 	if merged {
-		next.RequestID, next.From = pending.RequestID, pending.From
+		next.RequestID, next.From, next.FromNative = pending.RequestID, pending.From, pending.FromNative
 	}
 	step := permissionStepQueued
 	if start {
@@ -399,11 +413,10 @@ func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
 		done := *record.Pending
 		done.State, done.Reason, done.At = state, reason, at
 		record.Pending, record.Last = nil, &done
-		switch {
-		case state == wire.PermissionRequestApplied:
+		// 没换成也写回原档：续接可能已改写启动记录，批准档不能再从那里推。
+		record.Approved = done.From
+		if state == wire.PermissionRequestApplied {
 			record.Approved = done.Mode
-		case reason == "switch_reverted":
-			record.Approved = done.From // 续接改写了启动记录，批准档不能再从那里推
 		}
 		if err := a.sessions.SetPermissionRecord(sid, &record); err != nil {
 			return err

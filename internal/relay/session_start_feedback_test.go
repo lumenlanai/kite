@@ -466,7 +466,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				t.Fatalf("resume rewrote startup permission: %+v", snapshot.RuntimeOptions)
 			}
 			// 服务端发起的续接先回到启动中：普通续接清掉读回值、保留来由；换权限的续接（user_switch 快照）取新的来由。
-			for _, next := range []struct{ source, want string }{{wire.RuntimeSourceStartup, wire.RuntimePermissionFallback}, {wire.RuntimeSourceUserSwitch, wire.RuntimePermissionMachine}} {
+			for _, next := range []struct{ source, want, mode string }{{wire.RuntimeSourceStartup, wire.RuntimePermissionFallback, "default"}, {wire.RuntimeSourceUserSwitch, wire.RuntimePermissionMachine, "auto"}} {
 				if _, err := a.sessions.SetRuntimeOptions(sid, wire.RuntimeOptions{Source: "user_switch", At: time.Now().UTC(), PermissionLive: "manual", PermissionTracked: &tracked}); err != nil {
 					t.Fatal(err)
 				}
@@ -476,12 +476,13 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				if _, ok := a.sessions.Reopen(sid, true, ""); !ok {
 					t.Fatal("reopen failed")
 				}
-				resumed.RuntimeOptions = &wire.RuntimeOptions{Source: next.source, At: time.Now().UTC(), Permission: "auto", PermissionSource: wire.RuntimePermissionMachine}
+				resumed.PermissionMode = next.mode // 电脑端的 session.started 总带实际起进程的档
+				resumed.RuntimeOptions = &wire.RuntimeOptions{Source: next.source, At: time.Now().UTC(), Permission: next.mode, PermissionSource: wire.RuntimePermissionMachine}
 				if err := a.sessions.Start(resumed); err != nil {
 					t.Fatal(err)
 				}
 				after, _ := a.sessions.Get(sid)
-				if o := after.RuntimeOptions; o.PermissionLive != "" || o.PermissionTracked != nil || o.PermissionSource != next.want {
+				if o := after.RuntimeOptions; o.PermissionLive != "" || o.PermissionTracked != nil || o.PermissionSource != next.want || o.Permission != next.mode {
 					t.Fatalf("%s resume: %+v", next.source, o)
 				}
 			}
