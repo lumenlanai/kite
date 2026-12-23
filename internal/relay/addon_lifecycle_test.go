@@ -640,6 +640,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID, Version: "1.0.0", PackageSha256: oldPackage}, oldStop)
 		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "disabled", nil)
 		mcpCheck.NoError(t, err)
+		oldStop = wire.AddonStop{} // a stop for everything omits the version and the digest
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonStop).Decode(&oldStop))
 		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID}, oldStop)
 		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "active", nil)
