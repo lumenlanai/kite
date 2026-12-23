@@ -17,6 +17,7 @@ const (
 	credentialPhaseTotal   = "total"
 	credentialPhaseRelease = "release"
 	credentialPhaseRefresh = "refresh"
+	credentialPhaseSeal    = "seal"
 
 	credentialGapBindings = 8192
 )

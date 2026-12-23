@@ -66,6 +66,9 @@ func (a *App) describeApp(ctx context.Context, actor string, install addonInstal
 	app, err := a.clientAppFor(ctx, o.Issuer, install)
 	clear(app.ClientSecret)
 	view := &wire.PluginConnectApp{Ready: err == nil}
+	if install.ID == "" {
+		return view // a preview: there is nothing to register an app for yet
+	}
 	if ok, err := a.appRegistrable(ctx, install, o.Issuer); err != nil || !ok || !a.canManageApp(ctx, actor, install) {
 		return view
 	}

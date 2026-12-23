@@ -717,7 +717,7 @@ func opsResultStatus(risk string, result json.RawMessage, err error) (string, st
 		}
 		var upstream *mcpUpstreamError
 		code := opsFailureCode(err)
-		if code == "ops_outcome_unknown" {
+		if code == "ops_outcome_unknown" || code == "connect_outcome_unknown" {
 			return "unknown", code
 		}
 		if risk != "read" && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
@@ -804,6 +804,10 @@ func (a *App) executeOpsTool(ctx context.Context, call opsCall, svc mcpService, 
 	defer credential.Ops.Close()
 	result, err := a.executeOpsWithCredential(ctx, call, svc, tool, args, en, credential, binding)
 	if err != nil {
+		var problem addonProblem
+		if errors.As(err, &problem) && problem.Next != "" {
+			return result, err // the explanation belongs in the record of the call
+		}
 		return nil, err
 	}
 	return boundOpsResult(result, en), nil
@@ -813,7 +817,8 @@ func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mc
 	if svc.AddonInstallID != "" {
 		var preview opsStoredPreview
 		_ = json.Unmarshal(call.Preview, &preview)
-		return a.executeAddonTool(ctx, call, svc, tool, args, en, credential, binding, preview.addonFrozenPreview())
+		result, err := a.executeAddonTool(ctx, call, svc, tool, args, en, credential, binding, preview.addonFrozenPreview())
+		return a.explainMissingPermission(ctx, svc, binding, en, result, err)
 	}
 	if call.Risk != "read" {
 		ctx = context.WithValue(ctx, mcpPreventToolReplay{}, true)

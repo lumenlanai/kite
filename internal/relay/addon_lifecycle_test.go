@@ -392,6 +392,8 @@ func TestAddonLifecycleStates(t *testing.T) {
 		}
 		mcpCheck.NoError(t, keyApp.uninstallAddon(t.Context(), "user-alice", installed.Plugin.InstallID, "web"))
 	})
+	t.Run("the host sends a token the plugin never sees", testHostFetch)
+	t.Run("an upgrade and a missing permission", testUpgradeRecipients)
 	t.Run("prefix load recovers", func(t *testing.T) {
 		db := app.addons.db
 		_, err := db.ExecContext(t.Context(), "RENAME TABLE addon_installs TO addon_installs_kbe2_fixture")
