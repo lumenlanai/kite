@@ -189,6 +189,13 @@ func (v builtinConnectVault) Stage(ctx context.Context, key vaultKey, m vaultMat
 		row.Kind, row.ID, row.Name, row.TypeKey, row.Labels = "secret", m.Item.ID, m.Item.Name, m.Item.TypeKey, labels
 	case key.Scope == "member":
 		row.Kind = "grant"
+		if m.Item != nil {
+			labels, err := json.Marshal(m.Item.Labels)
+			if err != nil {
+				return stagedSecret{}, err
+			}
+			row.Name, row.Labels = m.Item.Name, labels
+		}
 	default:
 		row.Kind = "app"
 	}
@@ -198,6 +205,8 @@ func (v builtinConnectVault) Stage(ctx context.Context, key vaultKey, m vaultMat
 			return stagedSecret{}, err
 		}
 		row.ID = current.ID
+		// A renewal keeps what the member sees.
+		row.Name, row.TypeKey, row.Labels = current.Name, current.TypeKey, current.Labels
 	}
 	replacing := row.ID != ""
 	if !replacing {

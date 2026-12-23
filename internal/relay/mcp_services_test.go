@@ -1351,26 +1351,14 @@ func TestMCPBindingStates(t *testing.T) {
 	start := client.Request("POST", oauthPath+"/start", nil)
 	mcpCheck.Equal(t, 200, start.Code, start.Body.String())
 	mcpCheck.Contains(t, start.Body.String(), "code_challenge_method=S256")
-	checkAccess(oauthView.ID, "pending", "unbound")
-	pending, err := app.mcp.store.getBinding(ctx, oauthView.ID, "user-alice")
-	mcpCheck.NoError(t, err)
-	_, err = app.mcp.store.db.ExecContext(ctx, "UPDATE mcp_bindings SET updated_at_ms=? WHERE service_id=? AND member=?",
-		pending.UpdatedAt-(11*time.Minute).Milliseconds(), oauthView.ID, "user-alice")
-	mcpCheck.NoError(t, err)
+	// Starting writes no connection.
 	checkAccess(oauthView.ID, "unbound", "unbound")
-	stillPending, err := app.mcp.store.getBinding(ctx, oauthView.ID, "user-alice")
-	mcpCheck.NoError(t, err)
-	mcpCheck.Equal(t, "pending", stillPending.State)
-	_, err = app.mcp.store.db.ExecContext(ctx, "UPDATE mcp_bindings SET updated_at_ms=? WHERE service_id=? AND member=?",
-		pending.UpdatedAt, oauthView.ID, "user-alice")
-	mcpCheck.NoError(t, err)
-	mcpCheck.Contains(t, client.Request("GET", oauthPath, nil).Body.String(), "pending")
-	flow, err := app.mcp.store.pendingOAuthFlow(ctx, oauthView.ID, "user-alice")
+	flow, err := app.mcp.store.memberFlow(ctx, oauthView.ID, "user-alice")
 	mcpCheck.NoError(t, err)
 	verify := MCPOAuthInput{State: flow.State, Code: "fixture-code"}
-	mcpCheck.Equal(t, 403, relaytestHTTP(r, "bob").Request("POST", "/v1/mcp/oauth/complete", verify).Code)
+	mcpCheck.Equal(t, 410, relaytestHTTP(r, "bob").Request("POST", "/v1/mcp/oauth/complete", verify).Code)
 	mcpCheck.Equal(t, 200, client.Request("POST", "/v1/mcp/oauth/complete", verify).Code)
-	mcpCheck.Equal(t, 410, client.Request("POST", "/v1/mcp/oauth/complete", verify).Code)
+	mcpCheck.Contains(t, client.Request("POST", "/v1/mcp/oauth/complete", verify).Body.String(), `"outcome":"done"`)
 	mcpCheck.Contains(t, client.Request("GET", oauthPath, nil).Body.String(), "authorized")
 	refreshFailed.Store(true)
 	service, err := app.mcp.store.getService(ctx, oauthView.ID)
@@ -1380,12 +1368,14 @@ func TestMCPBindingStates(t *testing.T) {
 	_, _, err = app.credentialFor(ctx, service, "user-alice", binding.UpdatedAt)
 	mcpCheck.Equal(t, "mcp_binding_expired", mcpFailureCode(err))
 	mcpCheck.Equal(t, 200, client.Request("POST", oauthPath+"/start", nil).Code)
-	flow, err = app.mcp.store.pendingOAuthFlow(ctx, service.ID, "user-alice")
+	flow, err = app.mcp.store.memberFlow(ctx, service.ID, "user-alice")
 	mcpCheck.NoError(t, err)
 	mcpCheck.NoError(t, app.revokeAccess(ctx, service.ID, "user-alice", "user-admin"))
 	late := client.Request("POST", "/v1/mcp/oauth/complete", MCPOAuthInput{State: flow.State, Code: "late-code"})
 	mcpCheck.Equal(t, 409, late.Code, late.Body.String())
 	mcpCheck.Contains(t, late.Body.String(), "mcp_access_revoked")
+
+	testAccountSignIn(t, app, r)
 }
 
 func TestSkillToolRefsFollowPermissions(t *testing.T) {
@@ -2079,7 +2069,7 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 		mcpCheck.Equal(t, 200, change.Code, change.Body.String())
 		startBinding := alice.Request("POST", bindPath, nil)
 		mcpCheck.Equal(t, 200, startBinding.Code, startBinding.Body.String())
-		flow, err := app.mcp.store.pendingOAuthFlow(t.Context(), pendingView.ID, "user-alice")
+		flow, err := app.mcp.store.memberFlow(t.Context(), pendingView.ID, "user-alice")
 		mcpCheck.NoError(t, err)
 		finish := alice.Request("POST", "/v1/mcp/oauth/complete", MCPOAuthInput{State: flow.State, Code: "fixture-oauth-code"})
 		mcpCheck.Equal(t, 200, finish.Code, finish.Body.String())
@@ -2106,13 +2096,17 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 		failRefreshTransport.Store(true)
 		refresh := call(probe.Name)
 		mcpCheck.True(t, refreshReached.Load())
-		mcpCheck.Equal(t, "mcp_machine_interrupted", refresh.ErrorCode, refresh.Message)
+		// The renewal went unanswered and the token still works.
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, refresh.Status, refresh.Message)
 		binding, err := app.mcp.store.getBinding(t.Context(), pendingView.ID, "user-alice")
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "authorized", binding.State)
 
 		failRefreshTransport.Store(false)
 		invalidRefresh.Store(true)
+		_, err = app.mcp.store.db.ExecContext(t.Context(), `UPDATE mcp_bindings SET expires_at_ms=? WHERE service_id=? AND member=?`,
+			mcpNow()-1, pendingView.ID, "user-alice")
+		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "mcp_binding_expired", call(probe.Name).ErrorCode)
 		binding, err = app.mcp.store.getBinding(t.Context(), pendingView.ID, "user-alice")
 		mcpCheck.NoError(t, err)

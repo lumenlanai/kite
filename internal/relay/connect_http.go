@@ -21,10 +21,10 @@ const (
 // the request body.
 func (a *App) registerConnectRoutes(web *gin.RouterGroup) {
 	write := a.connectUnsupported()
-	web.POST("/plugins/:id/connection/start", write)
-	web.POST("/plugins/:id/connection/cancel", write)
+	web.POST("/plugins/:id/connection/start", a.postConnectionStart)
+	web.POST("/plugins/:id/connection/cancel", a.postConnectionCancel)
 	web.POST("/plugins/:id/connection/secret", a.postConnectionSecret)
-	web.DELETE("/plugins/:id/connection", write)
+	web.DELETE("/plugins/:id/connection", a.deleteConnection)
 	web.PUT("/plugins/:id/connection/app", write)
 	web.DELETE("/plugins/:id/connection/app", write)
 	web.GET("/vault/items", a.getVaultItems)
