@@ -49,6 +49,13 @@
       "netTestLines": 65,
       "maxNetTestLines": 65,
       "reason": "电脑端主动推来的整窗不冲掉历史：网页与旧读法转发各在已有用例里补断言，没有新增函数。"
+    },
+    "OCRACE": {
+      "newFunctions": 0,
+      "maxNewFunctions": 0,
+      "netTestLines": 20,
+      "maxNetTestLines": 40,
+      "reason": "OpenCode 换代的上传次序：刚确认的一批可能原样再发一次，之后第一批必须是重建；只改已有用例的断言，没有新增函数。"
     }
   }
 }
