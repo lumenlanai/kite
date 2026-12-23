@@ -17,6 +17,8 @@ func grokHeadlessSpec() *headlessSpec {
 		oneShot:        &headlessOneShot{args: []string{"-p"}, outputArgs: []string{"--output-format", "json"}},
 		stream:         headlessStreamGrok,
 		reportsCostUSD: true,
+		// 用户给交互会话配的参数会盖掉只读参数；没有命令行工具，凭据只会被读走。
+		sealedAutomation: true,
 		permissions: map[string]headlessPermissionForm{
 			headlessPermissionAutomation: {
 				args: []string{"--permission-mode", "dontAsk", "--tools", "web_search,read_file,grep,list_dir",
@@ -33,10 +35,11 @@ func grokHeadlessSpec() *headlessSpec {
 // grokStream 读 `--output-format streaming-messages-json` 的事件流。
 //
 // 结果行的 result 把过程中的开场白和正文拼在一起，所以正文取最后一条 assistant 消息里
-// 最后一个工具块之后的文字，取不到才用 result。
+// 最后一个工具块之后的文字；一条 assistant 消息都没有时才用 result。
 type grokStream struct {
-	answer string
-	result *grokResultLine
+	sawAssistant bool
+	answer       string
+	result       *grokResultLine
 }
 
 type grokResultLine struct {
@@ -62,17 +65,24 @@ func (s *grokStream) onLine(line string) {
 	}
 	switch event.Type {
 	case "assistant":
+		s.sawAssistant = true
 		var text strings.Builder
+		onlyThinking := true
 		for _, block := range event.Message.Content {
 			switch block.Type {
+			case "thinking":
+				continue
 			case "text":
 				text.WriteString(block.Text)
-			case "thinking":
 			default:
 				text.Reset()
 			}
+			onlyThinking = false
 		}
-		s.answer = text.String()
+		// 只有思考的消息不改动已经拿到的正文。
+		if !onlyThinking {
+			s.answer = text.String()
+		}
 	case "result":
 		var result grokResultLine
 		if json.Unmarshal([]byte(line), &result) == nil {
@@ -104,8 +114,9 @@ func (s *grokStream) outcome(r cappedProcResult) (string, string) {
 		}
 		return "", wire.RemoteAgentErrorResultMissing
 	}
+	// result 里混着开场白：只在一条 assistant 消息都没见到时才用它。
 	answer := s.answer
-	if strings.TrimSpace(answer) == "" {
+	if !s.sawAssistant {
 		answer = s.result.Result
 	}
 	text, found := normalizeHeadlessStreamResult(strings.TrimSpace(answer))

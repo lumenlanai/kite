@@ -642,6 +642,10 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 		{name: "unknown cost", lines: success("0.0"), wantText: news},
 		{name: "result field when there is no assistant text", lines: success("0.01")[4:], wantCost: 0.01,
 			wantText: "正在检索最近两天的全球航天要闻。再核对一下链接。" + news},
+		{name: "nothing after the tool call", lines: append([]string{assistant(preamble + "," + search)}, success("0.01")[4:]...),
+			wantCode: wire.RemoteAgentErrorResultMissing, wantCost: 0.01},
+		{name: "thinking after the answer", lines: append([]string{assistant(answer), assistant(thinking)}, success("0.01")[4:]...),
+			wantText: news, wantCost: 0.01},
 		{name: "cancelled with partial text", lines: []string{
 			assistant(`{"type":"text","text":"前半截"}`),
 			`{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":"cancelled","total_cost_usd":0.02554,"result":null,"errors":["cancelled"]}`,
@@ -660,6 +664,9 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			wantCode: wire.RemoteAgentErrorProcessFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range []string{"KITE_DAEMON_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
+				t.Setenv(key, "fake-"+key)
+			}
 			ws := t.TempDir()
 			// 末行不带换行：逐行回调收不到它，也得认得出。
 			if err := os.WriteFile(filepath.Join(ws, "stream.jsonl"), []byte(strings.Join(tc.lines, "\n")), 0o600); err != nil {
@@ -671,19 +678,20 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			fake := filepath.Join(t.TempDir(), "grok")
 			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.116'; exit 0; fi\n"+
 				"printf '%%s\\n' \"$@\" > argv.txt\necho \"$GROK_MAX_RETRIES $GROK_CLAUDE_HOOKS_ENABLED $GROK_CURSOR_HOOKS_ENABLED\" > env.txt\n"+
+				"echo \"${KITE_DAEMON_TOKEN:+daemon}${GH_TOKEN:+gh}${GITHUB_TOKEN:+github}\" > tokens.txt\n"+
 				"cat stream.jsonl\ncat stderr.txt >&2\nexit %d\n", tc.exit)
 			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			link := newRemoteTestLink(&Config{Workspace: ws, MachineID: "m-target", AgentBins: map[string]AgentSpec{"grok": {Bin: fake}}})
+			link := newRemoteTestLink(&Config{Workspace: ws, MachineID: "m-target", AgentBins: map[string]AgentSpec{"grok": {Bin: fake,
+				ExtraArgs: []string{"--permission-mode", "bypassPermissions", "--tools", "write", "--output-format", "plain"}}}})
 			resp := link.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-grok", Agent: "grok", Prompt: "收集新闻",
 				PermissionMode: headlessPermissionAutomation, ToolProfile: wire.ToolProfileBot, Model: "grok-4.6", Effort: "low"})
 			wantStatus := wire.RemoteStatusOK
 			if tc.wantCode != "" {
 				wantStatus = wire.RemoteStatusError
 			}
-			if resp.Status != wantStatus || resp.ErrorCode != tc.wantCode || resp.Result != tc.wantText ||
-				slices.Contains(resp.UnappliedOptions, "model") || slices.Contains(resp.UnappliedOptions, "effort") {
+			if resp.Status != wantStatus || resp.ErrorCode != tc.wantCode || resp.Result != tc.wantText || len(resp.UnappliedOptions) != 0 {
 				t.Fatalf("response = %+v", resp)
 			}
 			if tc.wantCost == 0 && resp.CostUSD != nil || tc.wantCost != 0 && (resp.CostUSD == nil || *resp.CostUSD != tc.wantCost) {
@@ -702,6 +710,11 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			env, err := os.ReadFile(filepath.Join(ws, "env.txt"))
 			if err != nil || string(env) != "3 0 0\n" {
 				t.Fatalf("env = %q, %v", env, err)
+			}
+			// 只记有没有，失败时也不把环境打出来。
+			tokens, err := os.ReadFile(filepath.Join(ws, "tokens.txt"))
+			if err != nil || string(tokens) != "\n" {
+				t.Fatalf("tokens reached the agent: %q, %v", tokens, err)
 			}
 		})
 	}
