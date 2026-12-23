@@ -33,13 +33,36 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 	}
 	// 没有可点项的菜单是只收用户本人点选的确认框：智能体看得到、答被拒，用户在卡上点照常下发。
 	a, dc, _ := queuedAnswerRig(t, true)
-	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "confirm", Prompt: "mcp__demo__delete\nslug: \"a\"", Options: []wire.TermMenuOption{}})
+	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "confirm", Prompt: "mcp__demo__delete\nslug: \"" + strings.Repeat("字", 600) + "\"", Options: []wire.TermMenuOption{}})
 	_, _, err := a.executeSessionControl(context.Background(), "userA", sessiontools.Menu, sessionToolArgs{SessionID: "s-q", MenuID: "confirm", OptionIndex: new(int)})
 	if err == nil || err.Error() != "user_confirmation_required" || mcpErrorText(err) == err.Error() {
 		t.Fatalf("agent answer: %v", err)
 	}
 	click, _ := wire.NewFrame(wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-q", MenuID: "conv:1:card", OptionIndex: 1})
-	a.handleWebCommandCtx("userA", "", "", nil, click)
+	cmd := wire.TermMenuSelect{SessionID: "s-q", MenuID: "conv:1:card", OptionIndex: 1}
+	for _, origin := range []*wsConn{nil, {delegated: true}, {}} { // 只有本人的网页连接放行
+		a.handleWebCommandCtx("userA", "", "", origin, click)
+	}
+	if code := (hostRuntime{a: a}).SelectTermMenuAs("userA", cmd); code != "user_confirmation_required" {
+		t.Fatalf("extension entry: %q", code)
+	}
+	asked, _ := a.sessions.Get("s-q")
+	a.noteLoopSessionWaiting(asked, "operator")
+	events, _ := a.agentEvents.ListAgentEvents(context.Background(), "userA", 0, 200)
+	prompts := 0
+	for _, e := range events {
+		var d struct{ Prompt string }
+		if _ = json.Unmarshal(e.Payload, &d); e.Kind == sessiontools.EventSessionWaiting && d.Prompt != "" {
+			if prompts++; len([]rune(d.Prompt)) > 501 {
+				t.Fatalf("event carries the whole prompt: %d", len([]rune(d.Prompt)))
+			}
+		}
+	}
+	if prompts < 2 {
+		t.Fatalf("waiting events: %d", prompts)
+	}
+	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "numbered", Options: []wire.TermMenuOption{{Label: "Yes"}}})
+	a.handleWebCommandCtx("userA", "", "", &wsConn{delegated: true}, click) // 有可点项的菜单，委托票照旧
 	var selected []wire.TermMenuSelect
 	for _, f := range collectDaemonFrames(dc) {
 		var got wire.TermMenuSelect
@@ -47,7 +70,7 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 			selected = append(selected, got)
 		}
 	}
-	if len(selected) != 1 || selected[0].MenuID != "conv:1:card" {
+	if len(selected) != 2 || selected[0].MenuID != "conv:1:card" {
 		t.Fatalf("only the user's click may reach the computer: %+v", selected)
 	}
 }

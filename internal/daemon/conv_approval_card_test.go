@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,10 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		}
 		return r
 	}
+	stray := []string{"● Calling acmedemo, Claude Artifacts 2 times…", "  Tool use"}
+	inCommand := func(first string) []string { return screen("bash", " echo probe one\n╌", first+"\n Tool use\n╌") }
+	scrolled := screen("unnumbered")
+	scrolled = scrolled[slices.IndexFunc(scrolled, func(l string) bool { return strings.HasPrefix(l, "╌") }):]
 	for _, tc := range []struct {
 		name, tool, input, detail string
 		screen, stale             []string
@@ -130,6 +135,8 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		keys                      string
 	}{
 		{"unnumbered", del, delInput, delDetail, screen("unnumbered"), screen("unnumbered", "不存在的页面", "另一个页面"), "No|Yes", 1, "\x1b[B\r"},
+		{"unnumbered, Tool use elsewhere", del, delInput, delDetail, screen("unnumbered", stray...), screen("unnumbered", append(stray, "不存在的页面", "另一个页面")...), "No|Yes", 1, "\x1b[B\r"},
+		{"command containing the title", "Bash", `{"command":"echo probe one\nTool use"}`, "echo probe one\nTool use", inCommand(" echo probe one"), inCommand(" echo probe two"), "Yes|No", 0, "1\r"},
 		{"long parameter", search, `{"query":"` + query + `"}`, `query: "` + query + `"`, screen("long-param"), screen("long-param", "twelve", "thirteen"), "Yes|Yes, and|No", 2, "3\r"},
 		{"command", "Bash", `{"command":"echo probe one"}`, "echo probe one", screen("bash"), screen("bash", " echo probe one\n╌", " echo probe two\n╌"), "Yes|No", 0, "1\r"},
 		{"several parameters", read, `{"actionId":"tk_000000000000000000000000","path":"任务单/EXAMPLE00.md","offset":0,"limit":10}`,
@@ -156,7 +163,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 				f := <-r.frames
 				_ = f.Decode(&sent)
 			}
-			if tc.name == "unnumbered" { // 智能体看得到在等什么，拿不到可点的项，按菜单编号硬点也不落键
+			if strings.HasPrefix(tc.name, "unnumbered") { // 智能体看得到在等什么，拿不到可点的项，按菜单编号硬点也不落键
 				if err := r.ps.SelectMenu(sent.MenuID, 1); len(sent.Options) != 0 || sent.Prompt != tc.tool+"\n"+tc.detail || err == nil || r.keys.Len() != 0 {
 					t.Fatalf("user-only menu: %+v keys=%q err=%v", sent, r.keys.String(), err)
 				}
@@ -188,6 +195,8 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		{"parallel tool with the same parameters", screen("unnumbered"), "mcp__claude-artifacts__unpin_artifact", delInput, ""},
 		{"truncated parameter", screen("unnumbered", "不存在的页面\"", "不…"), del, delInput, del},
 		{"quoted long parameter", screen("long-param", "twelve", `"twelve"`), search, `{"query":"` + query[:len(query)-6] + `\"twelve\""}`, search},
+		{"title scrolled away", scrolled, del, delInput, ""},
+		{"same words in another order", screen("unnumbered", "Claude Artifacts — Delete this artifact", "demo — Copy a b"), "mcp__demo__copy_b_a", delInput, ""},
 		{"unknown panel", []string{rule, " Something new", " Continue?", "", " ❯ Sure", "   Never", "", newFooter}, del, delInput, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,12 +205,20 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			if card == nil || card.State != wire.ConvWaitOpen || card.WaitKind != wire.ConvWaitApproval || len(card.Options) != 0 || card.Detail != "" || card.Tool != tc.shows {
 				t.Fatalf("card: %+v", card)
 			}
+			if m, ok := detectClaudeMenuFull([]byte(convViewport(r.ps.emu))); ok && !m.userOnly && tc.name != "quoted long parameter" {
+				t.Fatalf("an agent could click this: %+v", m)
+			}
 			if err := r.ps.SelectMenu(card.MenuID, 0); err == nil || r.keys.Len() != 0 {
 				t.Fatalf("unverified panel was driven: keys=%q err=%v", r.keys.String(), err)
 			}
 			r.paint(input) // 框没了：提示整张撤掉
 			if left := r.card(); left != nil {
 				t.Fatalf("notice stayed: %+v", left)
+			}
+			r.ps.acceptConvSignal(vendor, true, "", "vendor-hook", nil) // 单独一条通知不开这张卡
+			r.paint(tc.screen)
+			if again := r.card(); again != nil {
+				t.Fatalf("a notification opened it: %+v", again)
 			}
 		})
 	}
