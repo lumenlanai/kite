@@ -31,6 +31,9 @@ type signInProvider struct {
 	revoked                    []string
 	sent                       string // the last Authorization the service saw
 	hold, held                 chan struct{}
+	// tools and serve replace what the service lists and how it answers a call.
+	tools []string
+	serve func(tool, token string) (*http.Response, error)
 }
 
 func (p *signInProvider) with(change func()) {
@@ -72,7 +75,10 @@ func (p *signInProvider) RoundTrip(request *http.Request) (*http.Response, error
 		defer p.mu.Unlock()
 		return signInReply(http.StatusOK, gin.H{"login": p.account})
 	}
-	var in struct{ Method string }
+	var in struct {
+		Method string
+		Params struct{ Name string }
+	}
 	if err := json.NewDecoder(request.Body).Decode(&in); err != nil {
 		return nil, err
 	}
@@ -83,9 +89,20 @@ func (p *signInProvider) RoundTrip(request *http.Request) (*http.Response, error
 	case "notifications/initialized":
 		return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
 	case "tools/list":
-		result = gin.H{"tools": []gin.H{{"name": "read", "inputSchema": gin.H{"type": "object"}}}}
+		names := p.tools
+		if names == nil {
+			names = []string{"read"}
+		}
+		list := make([]gin.H, len(names))
+		for i, name := range names {
+			list[i] = gin.H{"name": name, "inputSchema": gin.H{"type": "object"}}
+		}
+		result = gin.H{"tools": list}
 	default:
 		p.with(func() { p.sent = request.Header.Get("Authorization") })
+		if p.serve != nil {
+			return p.serve(in.Params.Name, strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer "))
+		}
 		result = gin.H{"content": []gin.H{{"type": "text", "text": "fixture result"}}}
 	}
 	return signInReply(http.StatusOK, gin.H{"jsonrpc": "2.0", "id": 1, "result": result})

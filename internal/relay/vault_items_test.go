@@ -37,6 +37,7 @@ type vaultUpstream struct {
 	calls   []string // "host value"
 	reached []string // the host of every request
 	refused string   // answered with 401
+	lacking bool     // answers that a permission is missing
 	hold    chan struct{}
 	held    chan struct{}
 }
@@ -73,6 +74,9 @@ func (u *vaultUpstream) RoundTrip(request *http.Request) (*http.Response, error)
 			return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
 		}
 		result = gin.H{"content": []gin.H{{"type": "text", "text": "fixture result"}}}
+		if u.lacking {
+			result = gin.H{"isError": true, "content": []gin.H{}, "structuredContent": gin.H{"code": "ops_permission_denied"}}
+		}
 	}
 	body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),

@@ -171,6 +171,25 @@ func (s mcpStore) recordRecipient(ctx context.Context, b mcpBinding, recipient s
 	return err
 }
 
+// unrecordedBindings lists every member's connection with no recorded
+// recipient (compat: T-27).
+func (s mcpStore) unrecordedBindings(ctx context.Context, serviceID string) ([]mcpBinding, error) {
+	rows, err := s.db.QueryContext(ctx, mcpBindingSelect+" WHERE b.service_id=? AND b.recipient_json IS NULL", serviceID)
+	return mcpRows(rows, err, s.scanBinding)
+}
+
+// tellPermission records what the member was told and reports whether this is
+// news. Bookkeeping: updated_at_ms is left alone.
+func (s mcpStore) tellPermission(ctx context.Context, b mcpBinding, digest string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE mcp_bindings SET permission_told=? WHERE service_id=? AND member=?
+		AND (permission_told IS NULL OR permission_told<>?)`, digest, b.ServiceID, b.Member, digest)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed == 1, err
+}
+
 // deleteConnectData removes what a withdrawn install held: grants of every
 // member, its app registrations and their secrets. Members' secrets stay.
 func deleteConnectData(ctx context.Context, tx *sql.Tx, serviceID, installID string) error {

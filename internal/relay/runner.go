@@ -573,19 +573,25 @@ func (c *addonRunnerClient) post(ctx context.Context, path string, value, reply 
 
 // healthy reports whether the runner answers its health check within a second.
 func (c *addonRunnerClient) healthy(ctx context.Context) bool {
+	_, ok := c.health(ctx)
+	return ok
+}
+
+// health also returns the reply's headers, which declare what the runner can do.
+func (c *addonRunnerClient) health(ctx context.Context) (http.Header, bool) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url+"/healthz", nil)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	res, err := c.http.Do(req)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	_ = res.Body.Close()
-	return res.StatusCode == http.StatusNoContent
+	return res.Header, res.StatusCode == http.StatusNoContent
 }
 
 // inventory reads what the runner holds, for reconciliation.
@@ -682,7 +688,8 @@ func addonRunnerURL(raw string) bool {
 	return ip != nil && ip.IsLoopback() || u.Hostname() == "localhost" || u.Hostname() == "lumenlan-kite-plugins"
 }
 
-func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invoke *wire.AddonInvoke, credentials json.RawMessage) (addonRunnerResponse, error) {
+func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invoke *wire.AddonInvoke, credentials json.RawMessage,
+	fetch *addonRunnerFetch) (addonRunnerResponse, error) {
 	var reply addonRunnerResponse
 	client := a.addonRunner.Load()
 	if client == nil || install.Source != "official" {
@@ -695,7 +702,18 @@ func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invo
 	if prep.PrepareID == "" {
 		prep.PrepareID = invoke.ReqID
 	}
-	req := addonRunnerRequest{Source: install.Source, Prepare: prep, Invoke: invoke, Credentials: credentials}
+	// Asked before every such call. A runner replaced after answering does not
+	// know the field and gets no token it could read.
+	if fetch != nil {
+		header, reached := client.health(ctx)
+		switch {
+		case !reached:
+			return reply, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		case !runnerFetches(header):
+			return reply, addonProblem{Code: "connect_host_update_required"}
+		}
+	}
+	req := addonRunnerRequest{Source: install.Source, Prepare: prep, Invoke: invoke, Credentials: credentials, FetchCredentials: fetch}
 	_, err = client.post(ctx, "/v1/run", req, &reply)
 	return reply, err
 }

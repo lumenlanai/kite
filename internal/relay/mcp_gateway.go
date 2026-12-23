@@ -344,6 +344,9 @@ func (a *App) mcpServiceError(state *mcpServiceCallState, err error) *wire.MCPSe
 		d.RetryAfterSec = addonErr.RetryAfterSec
 		d.Retryable, d.Use = addonRetryable(addonErr.Code), addonErr.Use
 		d.AvailableVersion = addonErr.AvailableVersion
+		if addonErr.Next != "" {
+			d.Next = addonErr.Next
+		}
 	}
 	if d.Code == "mcp_upstream_not_allowed" {
 		var refused *mcpEgressNotAllowedError
@@ -747,6 +750,8 @@ func (a *App) mcpDenial(code string, s mcpService, t mcpCatalogTool, en bool) *w
 		d.Next = agenttext.T(locale, "mcp.attended.next", nil)
 	case "ops_not_allowed":
 		d.Next = agenttext.T(locale, "ops.error.ops_not_allowed", nil)
+	case "connect_host_update_required", "connect_outcome_unknown", "connect_refresh_unavailable":
+		d.Next = agenttext.T(locale, "mcp.error."+code+".next", nil)
 	}
 	return d
 }

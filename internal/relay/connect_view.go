@@ -94,9 +94,23 @@ func (a *App) addConnectView(ctx context.Context, actor string, install addonIns
 			kind := vaultType(manifest, method)
 			out.Label, out.Fields, out.VaultType, out.Checked = kind.Type, kind.Fields, kind.Key, a.connectCheckable(ctx, target)
 		}
+		if out.Unavailable == "" && a.needsOutdatedHost(ctx, install, manifest, method) {
+			out.Unavailable = "connect_host_update_required"
+		}
 		view.Permissions.Connect = append(view.Permissions.Connect, out)
 	}
 	view.Connection = a.pluginConnection(ctx, actor, install, service, manifest)
+}
+
+// needsOutdatedHost reports a method whose requests the plugin's computer or
+// runner would have to send and cannot.
+func (a *App) needsOutdatedHost(ctx context.Context, install addonInstall, manifest *addon.Manifest, method addon.ConnectMethod) bool {
+	for server := range manifest.Servers {
+		if _, ok := hostFetch(manifest, server, method.ID); ok {
+			return a.addonFetchReady(ctx, install) != nil
+		}
+	}
+	return false
 }
 
 // connectGuide is the manifest's own text in the same shape.
@@ -211,6 +225,47 @@ func (a *App) admitRecipient(ctx context.Context, install addonInstall, manifest
 		return err
 	}
 	return a.mcp.store.recordRecipient(ctx, b, string(raw))
+}
+
+// recordAgreedRecipients writes, for every member connected before recipients
+// were kept, what the installed version sends their credential to, so that a
+// newer version is compared with it rather than taken as agreed
+// (compat: T-27).
+func (a *App) recordAgreedRecipients(ctx context.Context, install addonInstall, service mcpService) error {
+	manifest, err := install.manifest()
+	if err != nil {
+		return err
+	}
+	bindings, err := a.mcp.store.unrecordedBindings(ctx, service.ID)
+	if err != nil {
+		return err
+	}
+	for _, b := range bindings {
+		// With no method to read it from, nothing counts as agreed.
+		var recipient connectRecipient
+		if method, ok := bindingMethod(manifest, b.MethodID); ok {
+			recipient = recipientOf(install, manifest, method)
+		}
+		raw, err := json.Marshal(recipient)
+		if err != nil {
+			return err
+		}
+		if err := a.mcp.store.recordRecipient(ctx, b, string(raw)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// installerAgreed reports whether the installer's connection, if any, covers
+// where this version would send it.
+func (a *App) installerAgreed(ctx context.Context, install addonInstall, service mcpService, manifest *addon.Manifest) (bool, error) {
+	b, err := a.mcpReadBinding(ctx, service.ID, install.InstalledBy)
+	if err != nil || b.Stored == "" || !manifest.TakesConnection() {
+		return true, err
+	}
+	method, ok := bindingMethod(manifest, b.MethodID)
+	return ok && consented(b.Recipient, recipientOf(install, manifest, method)), nil
 }
 
 // sweepConnectOrphans removes grants and app secrets nothing can reach any more.

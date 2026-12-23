@@ -496,6 +496,15 @@ func (a *App) collectAddonTools(ctx context.Context, install addonInstall, servi
 		server := manifest.Servers[name]
 		var rows []mcpCatalogTool
 		if server.URL != "" {
+			// Checked before the credential is read: nothing is sent to a
+			// recipient the installer has not agreed to.
+			agreed, err := a.installerAgreed(ctx, install, service, manifest)
+			if err != nil {
+				return result, err
+			}
+			if !agreed {
+				return result, mcpFailure("mcp_binding_expired", "")
+			}
 			credential, binding, err := a.credentialFor(a.opsCredentialContext(ctx, service, newOpsID(time.Now())), service, install.InstalledBy, 0)
 			if err != nil {
 				return result, err
@@ -622,6 +631,13 @@ func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, serv
 	install.PrepareID = sql.NullString{}
 	install.State, install.Code = "active", sql.NullString{}
 	install.storeToolCatalog(manifest, catalog)
+	// A version that waited for a new connection keeps the member's settings.
+	prior, err := a.mcp.store.listTools(ctx, service.ID)
+	if err != nil {
+		a.failAddonPrepare(ctx, install, install.Version, opsFailureCode(err))
+		return
+	}
+	keepToolSettings(catalog.tools, prior, false)
 	err = a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
 		return replaceAddonCatalog(ctx, tx, service.ID, install.ID, "enabled", catalog.tools)
 	})
@@ -644,6 +660,9 @@ func (a *App) queueBoundRemoteAddon(ctx context.Context, install addonInstall, s
 	}
 	manifest, err := install.manifest()
 	if err != nil || !needsBoundRemote(manifest) {
+		return err
+	}
+	if agreed, err := a.installerAgreed(ctx, install, service, manifest); err != nil || !agreed {
 		return err
 	}
 	previous := install.UpdatedAtMS
@@ -742,9 +761,11 @@ func (a *App) addonInvocationState(ctx context.Context, install addonInstall) er
 }
 
 type addonProblem struct {
-	Code          string
-	Field         string
-	Reason        string
+	Code   string
+	Field  string
+	Reason string
+	// Next says what to do about it, when the code alone does not.
+	Next          string
 	RetryAfterSec int
 	InstallID     string
 	ServiceID     string
@@ -1649,8 +1670,25 @@ func addonUpgradeInstall(previous addonInstall, candidate addonCandidate) addonI
 
 func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, service mcpService, candidate addonCandidate, local map[string]json.RawMessage) {
 	next := addonUpgradeInstall(previous, candidate)
+	// Before anything is read with a credential.
+	if err := a.recordAgreedRecipients(ctx, previous, service); err != nil {
+		a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
+		return
+	}
 	service = addonServiceOf(service, next, candidate.Manifest)
-	catalog, err := a.collectAddonTools(ctx, next, service, candidate.Manifest, local)
+	// A version that sends the account somewhere new takes over, then waits to
+	// be connected again before it is prepared.
+	var waiting bool
+	var catalog addonToolCatalog
+	var err error
+	if needsBoundRemote(candidate.Manifest) {
+		var agreed bool
+		agreed, err = a.installerAgreed(ctx, next, service, candidate.Manifest)
+		waiting = err == nil && !agreed
+	}
+	if err == nil && !waiting {
+		catalog, err = a.collectAddonTools(ctx, next, service, candidate.Manifest, local)
+	}
 	if err != nil {
 		a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
 		return
@@ -1659,8 +1697,11 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	next.PendingVersion, next.PendingSinceMS, next.PrepareID = sql.NullString{}, sql.NullInt64{}, sql.NullString{}
 	next.AvailableVersion, next.AvailableDiff = sql.NullString{}, nil
 	next.State, next.Code = "active", sql.NullString{}
-	if previous.State == "disabled" {
+	switch {
+	case previous.State == "disabled":
 		next.State = "disabled"
+	case waiting:
+		next.State, next.Code = "installing", mcpNullableString("mcp_binding_required")
 	}
 	next.storeToolCatalog(candidate.Manifest, catalog)
 	prior, err := a.mcp.store.listTools(ctx, service.ID)
@@ -1670,15 +1711,13 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	}
 	prefixChanged := previous.ToolPrefix != next.ToolPrefix
 	tools := catalog.tools
-	for i := range tools {
-		for _, row := range prior {
-			if row.Name == tools[i].Name {
-				tools[i].Access, tools[i].WriteMode = row.Access, row.WriteMode
-				if !prefixChanged {
-					tools[i].ExposedName = row.ExposedName
-				}
-				break
-			}
+	if waiting {
+		tools = slices.Clone(prior)
+	}
+	keepToolSettings(tools, prior, prefixChanged)
+	if waiting && prefixChanged {
+		for i := range tools {
+			tools[i].ExposedName = next.ToolPrefix + "_" + tools[i].Name
 		}
 	}
 	newKey := addonPrefixKey{scope: next.Scope, scopeID: next.ScopeID, prefix: next.ToolPrefix}
@@ -1698,7 +1737,7 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 			return err
 		}
 		state := "enabled"
-		if next.State == "disabled" {
+		if next.State != "active" {
 			state = "disabled"
 		}
 		if err := updateAddonServiceManifest(ctx, tx, service); err != nil {
@@ -1731,6 +1770,21 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	a.stopAddon(previous, previous.Version, false)
 	if machine := addonLocalMachine(next.Origin); machine != "" {
 		a.syncAddonLocalKeepForMachine(parent, machine)
+	}
+}
+
+// keepToolSettings carries what the member set for a tool into its new listing.
+func keepToolSettings(tools, prior []mcpCatalogTool, prefixChanged bool) {
+	for i := range tools {
+		for _, row := range prior {
+			if row.Name == tools[i].Name {
+				tools[i].Access, tools[i].WriteMode = row.Access, row.WriteMode
+				if !prefixChanged {
+					tools[i].ExposedName = row.ExposedName
+				}
+				break
+			}
+		}
 	}
 }
 
