@@ -101,12 +101,14 @@ func (a *App) readDaemonConvTail(ctx context.Context, actor, session string) (fi
 		snap, denied := a.readDaemonConv(ctx, actor, req)
 		if denied == wire.ConvSnapshotDeniedBusy && busy < legacyConvBusyTries {
 			busy++
-			select {
-			case <-time.After(legacyConvBusyGap): // poll-ok: 电脑端没有「恢复完成」的回信，到点重取，总次数与入口期限封顶
-				continue
-			case <-ctx.Done():
+			// 电脑端没有「恢复完成」的回信，等一个间隔重取；总次数与入口期限封顶。
+			gap, stop := context.WithTimeout(ctx, legacyConvBusyGap)
+			<-gap.Done()
+			stop()
+			if ctx.Err() != nil {
 				return first, false, denied
 			}
+			continue
 		}
 		if denied != "" {
 			return first, false, denied
@@ -241,7 +243,10 @@ func (a *App) serveLegacyConv(ctx context.Context, c *wsConn, waiter convWaiter,
 		a.denyConversationSnapshot("", waiter, req, denial)
 		return
 	}
-	defer release()
+	ctx, cancel := context.WithCancel(ctx)
+	// 页面断开就立刻让出在途名额、不再等电脑端，与其它快照请求一致。
+	forget := a.convRequests.onDrop(c, func() { release(); cancel() })
+	defer forget()
 	snap, code := a.legacyConvSnapshot(ctx, c.actor, req, at)
 	if code == "" {
 		snap.SessionID, snap.RequestID = req.SessionID, req.RequestID
@@ -251,6 +256,32 @@ func (a *App) serveLegacyConv(ctx context.Context, c *wsConn, waiter convWaiter,
 		code = wire.ConvSnapshotDeniedBusy
 	}
 	a.denyConversationSnapshot("", waiter, req, code)
+}
+
+// onDrop 登记连接断开时要收尾的事；返回的函数撤销登记并执行收尾。fn 须可重复调用。
+func (r *convRequestRouter) onDrop(c *wsConn, fn func()) func() {
+	r.mu.Lock()
+	if r.drops == nil {
+		r.drops = map[*wsConn]map[*func()]struct{}{}
+	}
+	if r.drops[c] == nil {
+		r.drops[c] = map[*func()]struct{}{}
+	}
+	key := &fn
+	r.drops[c][key] = struct{}{}
+	r.mu.Unlock()
+	if c.closedNow() { // 断开可能发生在登记之前
+		fn()
+	}
+	return func() {
+		r.mu.Lock()
+		delete(r.drops[c], key)
+		if len(r.drops[c]) == 0 {
+			delete(r.drops, c)
+		}
+		r.mu.Unlock()
+		fn()
+	}
 }
 
 // pushLegacyConv 把电脑端主动推的尾页换成整窗：读一次，分给命中的旧读法连接。不带请求号，

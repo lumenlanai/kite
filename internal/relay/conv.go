@@ -222,6 +222,7 @@ type convRequestRouter struct {
 	webSession, webAccount, mcpAccount *ratelimit.Keyed
 	stored                             map[convCaller]map[string]int
 	storedInFlight                     int
+	drops                              map[*wsConn]map[*func()]struct{}
 	now                                func() time.Time
 	afterFunc                          func(time.Duration, func()) *time.Timer
 }
@@ -898,8 +899,20 @@ func (a *App) replyConversationSnapshot(machine string, gen uint64, session, req
 // Dropping a waiter leaves its MCP admission charged until the work settles.
 func (a *App) dropConvWaiter(w convWaiter) {
 	r := &a.convRequests
+	var drops []func()
+	defer func() { // 收尾要再拿路由锁，放在解锁之后
+		for _, drop := range drops {
+			drop()
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if conn, ok := w.(*wsConn); ok {
+		for drop := range r.drops[conn] {
+			drops = append(drops, *drop)
+		}
+		delete(r.drops, conn)
+	}
 	if mcp, ok := w.(*mcpConvWaiter); ok {
 		mcp.left = true
 	}
