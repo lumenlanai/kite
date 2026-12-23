@@ -635,7 +635,8 @@ func (s *mcpServer) tools() []mcpTool {
 				"（可多个，如开发机、环境机、生产机，或用户自己起的名字）和现在能不能派活。" +
 				"只要有一个用途开了「不派活」，这台电脑就不能开新对话、不接派活；没有用途的电脑照常可用。run_remote_shell 等远程命令对所有电脑都可用。" +
 				"可用 purpose 参数只看带某个用途的电脑（写用途名；none = 没有任何用途的电脑）。" +
-				"在调用 run_remote_shell / run_remote_agent 之前，先用它发现可用的 machineId 与在线状态。",
+				"在调用 run_remote_shell / run_remote_agent 之前，先用它发现可用的 machineId 与在线状态。" +
+				agenttext.T(agenttext.ZH, "daemon.machines.version_hint", nil),
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -2472,7 +2473,7 @@ func (s *mcpServer) callListMachines(ctx context.Context, args json.RawMessage) 
 		}
 		machines = filtered
 	}
-	return textResult(formatMachines(machines), false)
+	return textResult(formatKiteVersion(s.agentLocale(ctx), resp.Kite)+formatMachines(machines), false)
 }
 
 // callEffectiveActionMachines 让一次性领队的发现工具与计划提示、派发使用同一份 relay 投影。
@@ -2928,6 +2929,22 @@ func reviewAnswerResult(loc agenttext.Locale, ans wire.ReviewAnswer, waited time
 		return textResult(agenttext.T(loc, "answer.review.answered", agenttext.P{"answer": answer}), false)
 	}
 	return textResult(agenttext.T(loc, "answer.review.answered_with_id", agenttext.P{"answer": answer, "id": id}), false)
+}
+
+// formatKiteVersion 写明云鸢与开源核心版本；旧 relay 不给这个字段时整段不写。
+func formatKiteVersion(loc agenttext.Locale, v *wire.KiteVersion) string {
+	if v == nil {
+		return ""
+	}
+	core := v.CoreVersion
+	if core == "" {
+		core = agenttext.T(loc, "daemon.machines.core_unknown", nil)
+	}
+	text := agenttext.T(loc, "daemon.machines.version", agenttext.P{"version": v.Version, "core": core})
+	if v.CoreReleaseURL != "" {
+		text += agenttext.T(loc, "daemon.machines.release_page", agenttext.P{"url": v.CoreReleaseURL})
+	}
+	return text
 }
 
 // formatMachines 把机群列表格式化成人读文本（供 agent 直接展示 / 择机委派）。

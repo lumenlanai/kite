@@ -100,6 +100,21 @@ it('两种模式下关闭入口只有页头一个，各状态的显示与可用�
     expect(closeBtns(w)[0]!.text()).toBe('关闭对话')
     expect(closeBtns(w)[0]!.attributes('disabled')).toBeUndefined()
   }
+  // 额度与上下文：成员和主持一样显示；没报上下文就不写；交接只属主持；已结束的、命令行会话不显示。
+  const group = useAgentWorkStore().groups.find((g) => g.taskId === 'tk_1')!
+  const headOf = (session: Session, role: 'main' | 'member' | 'former') => {
+    const head = mount(CompanionHead, { props: { group, session, role }, global: { stubs: STUBS } })
+    const got = [head.find('agent-quota-chip-stub').exists(), head.find('[data-testid="companion-context"]').exists() ? head.get('.ch-ctx-full').text() : '', head.find('[data-testid="companion-handoff"]').exists()]
+    head.unmount()
+    return got
+  }
+  const context = { used: 92_000, window: 200_000, at: '2026-11-09T00:00:00Z' }
+  expect(headOf(mk('host', 'main', { context }), 'main')).toEqual([true, '上下文 46%', true])
+  expect(headOf(mk('m1', 'member', { context }), 'member')).toEqual([true, '上下文 46%', false])
+  expect(headOf(mk('m1', 'member'), 'member')).toEqual([true, '', false])
+  expect(headOf(mk('m-end', 'member', { context, running: false, endedAt: '2026-11-09T01:00:00Z' }), 'member')).toEqual([false, '', false])
+  expect(headOf(mk('m-sh', 'member', { context, kind: 'shell' }), 'member')).toEqual([false, '', false])
+  expect(headOf(mk('old', 'main', { context }), 'former')[0]).toBe(false)
   // FX5：对话模式页头有「换成极客模式」（与极客模式同一个切换函数）；没有终端的 DeepSeek 结构化对话不给。
   const choose = vi.spyOn(useUiModeStore(), 'choose').mockResolvedValue(true)
   const machineWith = (terminal: boolean) => [{ id: 'm1', online: true, agents: [{ name: 'codex', conversation: { supported: true, features: ['conv.page.v1'] }, terminal }] }] as never
@@ -168,6 +183,26 @@ it('两种模式下关闭入口只有页头一个，各状态的显示与可用�
   locale.value = 'zh'
   await relay(shellFrames.frames[2])
   expect(tag()).toBe('已完成这一轮')
+  // 页头的点原位换成等待图标，读屏说出在等什么；直接切到结果已到的对话不弹，回来还是原来那一种。
+  const pops: unknown[] = []
+  Object.defineProperty(Element.prototype, 'animate', { configurable: true, value(this: HTMLElement) { if (this.dataset.hold) pops.push(this); return new EventTarget() } })
+  const mark = () => w.get('[data-testid="companion-head-status"]').element.querySelector('[data-testid="hold-mark"]')?.getAttribute('data-hold')
+  const wait = (sessionId: string, rev: number, watches: object[], pendingWakes: number) => relay({ type: 'session.watchlist', payload: { sessionId, rev, watches, timers: [], pendingWakes } })
+  await relay({ type: 'session.phase', payload: { sessionId: 'm1', runId: 'r1', phase: 'ready', waiting: false, at: 1 } })
+  await wait('m1', 9, [], 1)
+  await wait(sid, 1, [{ id: 'w_1', label: 'a', state: 'running', deadlineAt: 1 }], 0)
+  expect([mark(), tag()]).toEqual(['watching', '已完成这一轮 · 等观察结果'])
+  await relay(shellFrames.frames[0]) // 后台还在跑、同时在等：图标照旧
+  expect([mark(), tag()]).toEqual(['watching', '后台在跑 · 等观察结果'])
+  await relay(shellFrames.frames[2])
+  await w.setProps({ sessionId: 'm1' })
+  expect([mark(), pops.length]).toEqual(['handoff', 0])
+  await w.setProps({ sessionId: sid })
+  await wait(sid, 2, [], 1)
+  expect([mark(), pops.length]).toEqual(['handoff', 1])
+  await wait(sid, 3, [], 0)
+  expect([mark(), tag()]).toEqual([undefined, '已完成这一轮'])
+  delete (Element.prototype as { animate?: unknown }).animate
   // 这一轮出错：阶段帧 turn_failed → 页头写「这一轮出错了」
   await relay({ type: 'session.phase', payload: { ...shellFrames.frames[2]!.payload, phase: 'turn_failed', at: shellFrames.frames[2]!.payload.at + 1 } })
   expect(tag()).toBe('这一轮出错了')
@@ -238,7 +273,7 @@ it('等待中胶囊：浮层逐行列出并翻页，停止观察与取消定时�
   const urls: string[] = []
   let ok = true
   vi.stubGlobal('fetch', vi.fn(async (url: string) => (urls.push(url), { ok, status: ok ? 200 : 503, json: async () => (ok ? {} : { error: 'request_unavailable' }) })))
-  const at = new Date(2026, 11, 20, 9, 5).getTime()
+  const at = new Date().setHours(9, 5, 0, 0)
   const watches = [1, 2, 3, 4].map((i) => ({ id: `w_${i}`, label: i === 1 ? '<img src=x onerror=alert(1)>' : `构建 ${i}`, state: 'running', deadlineAt: at, step: { k: 1, n: 2, label: 'a' }, progress: '40%' }))
   const timers = [1, 2, 3].map((i) => ({ id: `tm_${i}`, note: `看 ${i}`, nextAt: at, maxWakes: 3, fired: 1 }))
   const w = mount(WatchHoldsChip, { props: { sessionId: 's1', watchlist: { sessionId: 's1', rev: 1, watches, timers, pendingWakes: 0 } }, attachTo: document.body })

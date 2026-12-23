@@ -548,6 +548,7 @@
     "key_not_allowed",
     "key_not_assigned",
     "runtime_guard_unavailable",
+    "key_platform_unsupported",
     "agent_error"
   ],
   "providerCodes": [
