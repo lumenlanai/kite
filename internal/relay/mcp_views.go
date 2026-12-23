@@ -205,6 +205,7 @@ type MCPCertProblem struct {
 }
 
 type MCPErrorResponse struct {
+	UsedBy            []wire.VaultUse `json:"usedBy,omitempty"`
 	RetryAfterSec     int             `json:"retryAfterSec,omitempty"`
 	InstallID         string          `json:"installId,omitempty"`
 	ServiceID         string          `json:"serviceId,omitempty"`

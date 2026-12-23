@@ -21,6 +21,7 @@ const mcpOAuthFlowTTL = 10 * time.Minute
 
 type mcpRuntime struct {
 	store                                      mcpStore
+	vault                                      connectVault
 	upstream                                   *mcpUpstream
 	bindingLocks, registrationLocks, decisions keylock.Keyed
 	quota                                      mcpQuota
@@ -32,12 +33,14 @@ func (a *App) initMCP() {
 	dialer := installedProvider[ext.MCPUpstreamDialer](a.plugins, nil)
 	outbound := newMCPOutbound(a.cfg.mcpOutboundPolicy, a.cfg.mcpPrivateElsewhere, dialer)
 	outbound.app = a
+	external := installedProvider[ext.OAuthVault](a.plugins, nil) != nil
 	a.mcp = &mcpRuntime{
-		store:     mcpStore{db: a.sqlDB()},
+		store:     mcpStore{db: a.sqlDB(), externalItems: external},
 		quota:     mcpQuota{db: a.sqlDB()},
 		resources: readHostResources,
 		upstream:  &mcpUpstream{outbound: outbound},
 	}
+	a.mcp.vault = a.newConnectVault()
 }
 
 func (a *App) mcpEnabled() bool {
@@ -149,7 +152,7 @@ func (a *App) writeMCPCredential(ctx context.Context, service mcpService, b mcpB
 		if err := a.mcp.store.lockServiceVersion(ctx, tx, service); err != nil {
 			return err
 		}
-		if b.State == "" {
+		if b.Stored == "" {
 			now := mcpNow()
 			fresh := mcpBinding{ServiceID: b.ServiceID, Member: b.Member, SecretCT: ct, ExpiresAt: expires,
 				State: "authorized", CredentialRef: ref, CreatedAt: now, UpdatedAt: now}
@@ -168,6 +171,9 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 	if s.AuthKind != "token" || (token == "") == (ref == "") || token != "" && !validMCPToken(token) {
 		return mcpFailure("mcp_input_invalid", "token")
 	}
+	if s.AddonInstallID != "" {
+		return a.connectPastedToken(ctx, s, member, token, ref)
+	}
 	b, err := a.mcpReadBinding(ctx, s.ID, member)
 	if err != nil {
 		return err
@@ -178,30 +184,12 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 	if b.State == "pending" {
 		return mcpFailure("mcp_binding_required", "")
 	}
-	if token != "" && s.AddonInstallID != "" {
-		// A pasted token can only fill a plugin's single credential field.
-		install, err := a.addons.getInstall(ctx, s.AddonInstallID)
-		if err != nil {
-			return err
-		}
-		manifest, err := install.manifest()
-		if err != nil {
-			return err
-		}
-		if manifest.Credentials == nil || len(manifest.Credentials.Fields) != 1 {
-			return mcpFailure("mcp_input_invalid", "token")
-		}
-	}
 	credential := mcpCredential{AccessToken: token}
 	if ref != "" {
 		if len(ref) > 255 || strings.TrimSpace(ref) != ref {
 			return mcpFailure("mcp_input_invalid", "credentialRef")
 		}
-		use := ctx
-		if s.AddonInstallID != "" {
-			use = a.opsCredentialContext(ctx, s, newOpsID(time.Now()))
-		}
-		credential, err = a.useMCPCredential(use, member, ref, s.ID)
+		credential, err = a.useMCPCredential(ctx, member, ref, s.ID)
 		if errors.Is(err, ext.ErrMCPCredentialGone) {
 			return mcpFailure("mcp_credential_not_found", "credentialRef")
 		}
@@ -211,11 +199,7 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 	}
 	defer credential.Ops.Close()
 	probeCtx := withMCPEgressActor(ctx, member, "check")
-	if s.AddonInstallID != "" {
-		err = a.probeAddonBinding(probeCtx, s, member, credential)
-	} else {
-		_, err = a.mcp.upstream.initialize(probeCtx, s, credential)
-	}
+	_, err = a.mcp.upstream.initialize(probeCtx, s, credential)
 	if err != nil {
 		if mcpUpstreamStatus(err, http.StatusUnauthorized) || mcpUpstreamStatus(err, http.StatusForbidden) {
 			return mcpFailure("mcp_binding_invalid", "token")
@@ -227,12 +211,6 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 				return rejected
 			}
 			return mcpError{code: code, machineState: state}
-		}
-		if s.AddonInstallID != "" {
-			var problem addonProblem
-			if errors.As(err, &problem) {
-				return err
-			}
 		}
 		return mcpInspectFailure(err)
 	}
@@ -404,7 +382,17 @@ func (a *App) finishMCPOAuth(ctx context.Context, actor string, input MCPOAuthIn
 	return s, nil
 }
 
+// markExpired records that a credential no longer works. For a referenced item
+// only this connection's read of it is marked; the item and others stay usable.
 func (a *App) markExpired(ctx context.Context, b mcpBinding) error {
+	if b.ItemID != "" {
+		if err := a.mcp.store.rejectHeld(ctx, b); err != nil {
+			return err
+		}
+		a.mcp.upstream.dropSession(b.ServiceID, b.Member)
+		a.notifyMCPChanged(ctx, []string{b.Member})
+		return mcpFailure("mcp_binding_expired", "")
+	}
 	err := a.mcp.store.transitionBinding(ctx, a.mcp.store.db, b, []string{"authorized"}, "expired", nil, sql.NullInt64{})
 	if err != nil {
 		return a.translateBindingConflict(ctx, b, err)
@@ -495,17 +483,40 @@ func (a *App) openAuthorizedMCP(ctx context.Context, b mcpBinding) (mcpCredentia
 				err = mcpFailure("mcp_credential_gone", "")
 			}
 		}
+		cred.method = b.MethodID
 		return cred, err
+	}
+	// compat: T-27 (scripts/guards/transitions.md) — the old column wins.
+	if len(b.SecretCT) == 0 && b.ItemID != "" {
+		return a.openHeldCredential(ctx, b)
 	}
 	text, ok, legacy := a.openMCP(b.SecretCT, bindingMCPAAD(b.ServiceID, b.Member))
 	if ok && !legacy {
 		data := []byte(text)
 		defer clear(data)
 		if decoded, decodedOK, err := decodeStoredMCPCredential(data); decodedOK || err != nil {
+			decoded.method = b.MethodID
 			return decoded, err
 		}
 	}
 	return mcpCredential{}, a.markExpired(ctx, b)
+}
+
+// openHeldCredential reads the referenced item. The caller has checked State.
+func (a *App) openHeldCredential(ctx context.Context, b mcpBinding) (mcpCredential, error) {
+	held, err := a.mcp.vault.Use(ctx, b)
+	if err != nil {
+		return mcpCredential{}, err
+	}
+	defer held.clear()
+	if held.OAuth != nil {
+		return mcpCredential{AccessToken: string(held.OAuth.AccessToken), method: b.MethodID}, nil
+	}
+	credential, err := ext.NewOpsCredential(held.Fields)
+	if err != nil {
+		return mcpCredential{}, mcpFailure("vault_key_unavailable", "")
+	}
+	return mcpCredential{Ops: credential, method: b.MethodID}, nil
 }
 
 func decodeStoredMCPCredential(data []byte) (mcpCredential, bool, error) {
@@ -609,7 +620,7 @@ func (a *App) disconnectMCP(ctx context.Context, service, member string) error {
 	if err != nil {
 		return err
 	}
-	if b.State == "" {
+	if b.Stored == "" {
 		return nil
 	}
 	if b.State == "revoked" {

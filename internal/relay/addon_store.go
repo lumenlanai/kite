@@ -517,7 +517,9 @@ func (s *addonStore) listBoundRemoteAddons(ctx context.Context) ([]addonInstall,
 	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs i
 		WHERE run_kind='remote' AND state='installing' AND code='mcp_binding_required' AND prepare_id IS NULL
 		AND EXISTS (SELECT 1 FROM mcp_services m JOIN mcp_bindings b ON b.service_id=m.id
-			WHERE m.addon_install_id=i.id AND b.member=i.installed_by AND b.state='authorized')
+			WHERE m.addon_install_id=i.id AND b.member=i.installed_by AND b.state='authorized'
+			AND (b.secret_ct IS NOT NULL OR b.credential_ref IS NOT NULL OR EXISTS
+				(SELECT 1 FROM vault_items v WHERE v.id=b.vault_item_id AND v.scope='member' AND v.scope_id=b.member)))
 		ORDER BY updated_at_ms,id LIMIT 16`)
 	return mcpRows(rows, err, scanAddonInstall)
 }

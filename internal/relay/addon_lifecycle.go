@@ -288,9 +288,9 @@ func addonServiceOf(service mcpService, install addonInstall, manifest *addon.Ma
 	if manifest.Category == "ops" && install.Source == "official" {
 		service.CatalogID = install.Name
 	}
-	if creds := manifest.Credentials; creds != nil && creds.FirstParty == nil {
+	if manifest.TakesConnection() {
 		service.AuthKind = "token"
-		if creds.Header != nil {
+		if creds := manifest.CredentialSpec(""); creds != nil && creds.Header != nil {
 			service.Auth.TokenHeader, service.Auth.TokenPrefix = creds.Header.Name, creds.Header.Prefix
 		}
 	}
@@ -357,7 +357,7 @@ func (a *App) addonCredentialSuggestion(ctx context.Context, actor string, scope
 	if id == "" {
 		return nil, nil
 	}
-	creds := candidate.Manifest.Credentials
+	creds := candidate.Manifest.CredentialSpec("")
 	if !opsCredentialIDRe.MatchString(id) || creds == nil || creds.FirstParty != nil ||
 		candidate.Release.Source != "official" {
 		return nil, addonProblem{Code: "mcp_input_invalid", Field: "credentialId"}
@@ -447,6 +447,7 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		}
 		view.App = app
 	}
+	a.addConnectView(ctx, actor, install, service, manifest, &view)
 	if service.AuthKind != "none" {
 		view.CredentialState = "needs_binding"
 		if binding, err := a.mcpReadBinding(ctx, service.ID, actor); err == nil {
@@ -503,7 +504,7 @@ func (a *App) collectAddonTools(ctx context.Context, install addonInstall, servi
 				return result, err
 			}
 			prepared.addonSessionKey = install.Version + "|" + name
-			rows, err = a.mcp.upstream.listTools(ctx, prepared, install.InstalledBy, binding.UpdatedAt, credential, true)
+			rows, err = a.mcp.upstream.listTools(ctx, prepared, install.InstalledBy, binding.version(), credential, true)
 			if err != nil {
 				return result, err
 			}

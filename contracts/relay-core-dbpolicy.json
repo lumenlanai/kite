@@ -6355,7 +6355,13 @@
     "Reason": "secret",
     "Note": "Account keys and grants are stored as identity-bound ciphertext.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "read",
+        "Note": "Check that the installer's referenced key still exists before resuming preparation."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Removed by its owner, with the connection or install it serves, or on account deletion.",

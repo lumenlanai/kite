@@ -300,21 +300,11 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 }
 
 func (a *App) saveLocalOpsFields(ctx context.Context, service mcpService, actor string, fields map[string]string, replace bool) error {
-	plain, err := json.Marshal(map[string]any{"v": 2, "fields": fields})
-	if err != nil {
-		return err
+	err := a.connectSecret(ctx, actor, service, connectInput{Fields: fields, autoName: true, replace: &replace})
+	if err == nil {
+		a.mcp.upstream.dropService(service.ID)
 	}
-	defer clear(plain)
-	ct, err := a.sealMCP(bindingMCPAAD(service.ID, actor), string(plain))
-	if err != nil {
-		return err
-	}
-	if err := a.saveOpsBinding(ctx, service, actor, ct, sql.NullInt64{}, "", replace); err != nil {
-		return err
-	}
-	a.mcp.upstream.dropService(service.ID)
-	a.mcpBindingChanged(ctx, service, actor)
-	return nil
+	return err
 }
 
 func opsBegunResult(svc mcpService) gin.H {
@@ -374,56 +364,26 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 		writeOpsReply(c, nil, err)
 		return
 	}
-	err = a.saveOpsBinding(ctx, svc, actor, nil, opsTimestamp(expires), "keytail:"+input.KeytailBindingID, input.ReplaceCredential)
+	err = a.connectOpsReference(ctx, svc, actor, "keytail:"+input.KeytailBindingID, opsTimestamp(expires), input.ReplaceCredential)
 	if err == nil {
 		a.mcp.upstream.dropService(id)
-		a.mcpBindingChanged(ctx, svc, actor)
 		a.settleOpsConnectCards(ctx, actor, svc.CatalogID)
 	}
 	writeOpsReply(c, gin.H{"serviceId": id}, err)
 }
 
-func (a *App) saveOpsBinding(ctx context.Context, svc mcpService, actor string, ct []byte, expires sql.NullInt64, ref string, replace bool) error {
-	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-		if err := a.mcp.store.lockServiceVersion(ctx, tx, svc); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return mcpFailure("mcp_service_not_found", "")
-			}
-			return err
-		}
-		binding, err := a.mcp.store.bindingForUpdate(ctx, tx, svc.ID, actor)
-		if errors.Is(err, sql.ErrNoRows) {
-			if replace {
-				return mcpFailure("mcp_binding_required", "")
-			}
-			// Overview can expire the pending row while the user is choosing a credential.
-			now := mcpNow()
-			binding = mcpBinding{ServiceID: svc.ID, Member: actor, State: "authorized", CreatedAt: now, UpdatedAt: now,
-				SecretCT: ct, ExpiresAt: expires, CredentialRef: ref}
-			err = a.mcp.store.insertBinding(ctx, tx, binding)
-		} else if err == nil {
-			if ref != "" && binding.State == "authorized" && binding.CredentialRef == ref {
-				return nil
-			}
-			from := []string{"pending"}
-			if replace {
-				from = []string{"authorized", "expired"}
-			}
-			if !slices.Contains(from, binding.State) {
-				return mcpFailure("mcp_binding_required", "")
-			}
-			err = a.mcp.store.transitionBindingCredential(ctx, tx, binding, from, "authorized", ct, expires, ref)
-		}
-		if err != nil {
-			return err
-		}
-		auth, err := json.Marshal(svc.Auth)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "UPDATE mcp_services SET auth_json=?,updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=?", auth, mcpNow(), svc.ID)
+// connectOpsReference binds a credential the custody application just verified,
+// and keeps the service's server key with it.
+func (a *App) connectOpsReference(ctx context.Context, svc mcpService, actor, ref string, expires sql.NullInt64, replace bool) error {
+	auth, err := json.Marshal(svc.Auth)
+	if err != nil {
 		return err
-	})
+	}
+	err = a.connectSecret(ctx, actor, svc, connectInput{Ref: ref, verified: true, refExpires: expires, replace: &replace,
+		after: func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "UPDATE mcp_services SET auth_json=?,updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=?", auth, mcpNow(), svc.ID)
+			return err
+		}})
 	if errors.Is(err, errBindingStateChanged) {
 		return mcpFailure("decision_stale", "")
 	}

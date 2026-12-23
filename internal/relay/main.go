@@ -217,6 +217,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	// Migrating operations connections runs beside startup: it never holds the
 	// listener back, and rows it does not finish go to the background retry.
 	go app.backfillOpsAddons(ctx)
+	go app.sweepConnectOrphans(ctx)
 	if err := app.groupObjects.probe(ctx); err != nil {
 		return nil, fmt.Errorf("object storage probe: %w", err)
 	}

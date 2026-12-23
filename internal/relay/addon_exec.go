@@ -46,7 +46,7 @@ func addonBudget(ctx context.Context, timeoutMs int) (int, bool) {
 // values, split by the manifest's secret flag. A single pasted token maps to
 // the manifest's only field, whatever its name.
 func addonCredentialValues(manifest *addon.Manifest, credential mcpCredential) (secret, plain map[string][]byte) {
-	creds := manifest.Credentials
+	creds := manifest.CredentialSpec(credential.method)
 	if creds == nil || len(creds.Fields) == 0 {
 		return nil, nil
 	}
@@ -79,6 +79,10 @@ func addonCredentialStrings(values map[string][]byte) map[string]string {
 }
 
 type addonReconcileKey struct{}
+
+// addonTimeLimitKey caps a tool's own timeout, in seconds, for a caller that
+// has to answer sooner than the plugin declares.
+type addonTimeLimitKey struct{}
 
 type addonPendingKey struct {
 	conn *wsConn
@@ -333,9 +337,14 @@ func (a *App) addonRemoteService(ctx context.Context, install addonInstall, serv
 	}
 	service.Endpoint = server.URL
 	service.addonHeaders, service.addonHosts = server.Headers, manifest.Hosts
-	creds := manifest.Credentials
+	creds := manifest.CredentialSpec(credential.method)
 	if creds == nil {
 		return service, mcpCredential{}, nil
+	}
+	// A credential sent on the plugin's behalf goes only to the declared hosts.
+	if method, ok := secretMethod(manifest, credential.method); ok && method.Delivery.Mode == "proxy" &&
+		!addonAllowsHost(method.Delivery.Hosts, endpoint.Hostname()) {
+		return service, mcpCredential{}, errMCPUpstreamDenied
 	}
 	if creds.FirstParty != nil {
 		if install.Source != "builtin" || a.firstParty == nil ||
@@ -369,6 +378,64 @@ func (a *App) addonRemoteService(ctx context.Context, install addonInstall, serv
 	return service, credential, nil
 }
 
+// addonToolDefinition is the declared tool, or for one only observed on a
+// server an unrated stand-in that names where to call it.
+func addonToolDefinition(install addonInstall, manifest *addon.Manifest, name string) (addon.Tool, error) {
+	definition, declared := manifest.Tools[name]
+	if declared {
+		return definition, nil
+	}
+	var catalog struct {
+		ObservedServers map[string]string `json:"observedToolServers"`
+	}
+	if json.Unmarshal(install.ManifestJSON, &catalog) == nil {
+		definition.Server = catalog.ObservedServers[name]
+	}
+	if definition.Server == "" && len(manifest.Servers) == 1 {
+		for server := range manifest.Servers {
+			definition.Server = server
+		}
+	}
+	if _, exists := manifest.Servers[definition.Server]; !exists {
+		return definition, addonProblem{Code: "ops_upstream_rejected"}
+	}
+	definition.Risk = "unrated"
+	return definition, nil
+}
+
+// expireAddonKey records that the service no longer accepts a plugin
+// connection's key. A key still in the old column (compat: T-27) is kept, so the
+// vault page can list it and replace it.
+func (a *App) expireAddonKey(ctx context.Context, b mcpBinding) error {
+	if len(b.SecretCT) == 0 {
+		return a.markExpired(ctx, b)
+	}
+	if err := a.mcp.store.transitionBinding(ctx, a.mcp.store.db, b, []string{"authorized"}, "expired", b.SecretCT, b.ExpiresAt); err != nil {
+		return a.translateBindingConflict(ctx, b, err)
+	}
+	a.mcp.upstream.dropSession(b.ServiceID, b.Member)
+	a.notifyMCPChanged(ctx, []string{b.Member})
+	return mcpFailure("mcp_binding_expired", "")
+}
+
+// addonRemoteFailure names what a failed call to a plugin's remote server means.
+func (a *App) addonRemoteFailure(ctx context.Context, binding mcpBinding, sent bool, risk string, err error) error {
+	if binding.State == "authorized" && mcpUpstreamStatus(err, http.StatusUnauthorized) {
+		return a.expireAddonKey(ctx, binding)
+	}
+	if mcpUpstreamStatus(err, http.StatusForbidden) || mcpUpstreamStatus(err, http.StatusUnauthorized) {
+		return addonProblem{Code: "ops_permission_denied"}
+	}
+	if errors.Is(err, errMCPUpstreamDenied) {
+		return err
+	}
+	var upstream *mcpUpstreamError
+	if sent && (!errors.As(err, &upstream) || upstream.status >= http.StatusInternalServerError) {
+		return addonCallInterrupted(risk)
+	}
+	return addonProblem{Code: "ops_upstream_rejected"}
+}
+
 func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpService, tool mcpCatalogTool, args json.RawMessage,
 	en bool, credential mcpCredential, binding mcpBinding, frozen json.RawMessage) (json.RawMessage, error) {
 	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
@@ -385,27 +452,16 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 	if err != nil {
 		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	definition, declared := manifest.Tools[tool.Name]
-	if !declared {
-		var catalog struct {
-			ObservedServers map[string]string `json:"observedToolServers"`
-		}
-		if json.Unmarshal(install.ManifestJSON, &catalog) == nil {
-			definition.Server = catalog.ObservedServers[tool.Name]
-		}
-		if definition.Server == "" && len(manifest.Servers) == 1 {
-			for server := range manifest.Servers {
-				definition.Server = server
-			}
-		}
-		if _, exists := manifest.Servers[definition.Server]; !exists {
-			return nil, addonProblem{Code: "ops_upstream_rejected"}
-		}
-		definition.Risk = "unrated"
+	definition, err := addonToolDefinition(install, manifest, tool.Name)
+	if err != nil {
+		return nil, err
 	}
 	timeout := definition.TimeoutSec
 	if timeout == 0 {
 		timeout = addon.DefaultTimeoutSec
+	}
+	if limit, ok := ctx.Value(addonTimeLimitKey{}).(int); ok {
+		timeout = min(timeout, limit)
 	}
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
@@ -422,6 +478,13 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 		meta["com.lumenlan.kite/reconcile"] = reconcile
 	}
 	server := manifest.Servers[definition.Server]
+	if err := a.admitRecipient(ctx, install, manifest, binding); err != nil {
+		return nil, err
+	}
+	// A token to be sent by the host is never handed to the plugin process.
+	if method, ok := secretMethod(manifest, credential.method); ok && server.URL == "" && method.Delivery.Mode == "proxy" {
+		return nil, mcpFailure("connect_host_update_required", "")
+	}
 	var content json.RawMessage
 	var cut bool
 	if server.URL != "" {
@@ -434,24 +497,14 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 		// Session state is specific to this upstream and installed version.
 		service.addonSessionKey = install.Version + "|" + definition.Server
 		var sent bool
-		err = a.mcp.upstream.withSession(execCtx, service, call.Member, binding.UpdatedAt, credential, false, func(session mcpUpstreamSession) error {
+		err = a.mcp.upstream.withSession(execCtx, service, call.Member, binding.version(), credential, false, func(session mcpUpstreamSession) error {
 			sent = true
 			content, _, cut, err = a.mcp.upstream.rpc(execCtx, service, credential, session, "tools/call",
 				map[string]any{"name": tool.Name, "arguments": args, "_meta": meta}, true)
 			return err
 		})
 		if err != nil {
-			if mcpUpstreamStatus(err, http.StatusForbidden) || mcpUpstreamStatus(err, http.StatusUnauthorized) {
-				return nil, addonProblem{Code: "ops_permission_denied"}
-			}
-			if errors.Is(err, errMCPUpstreamDenied) {
-				return nil, err
-			}
-			var upstream *mcpUpstreamError
-			if sent && (!errors.As(err, &upstream) || upstream.status >= http.StatusInternalServerError) {
-				return nil, addonCallInterrupted(definition.Risk)
-			}
-			return nil, addonProblem{Code: "ops_upstream_rejected"}
+			return nil, a.addonRemoteFailure(ctx, binding, sent, definition.Risk, err)
 		}
 	} else {
 		if install.RunKind != "machine" && install.RunKind != "cloud" {
@@ -514,7 +567,16 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 			return nil, err
 		}
 	}
-	return formatAddonResult(content, service.DisplayName, definition.Risk, en, cut, credential)
+	safe, err := formatAddonResult(content, service.DisplayName, definition.Risk, en, cut, credential)
+	var problem addonProblem
+	if binding.State == "authorized" && errors.As(err, &problem) && problem.Code == "credential_rejected" {
+		// The plugin's own answer is what the caller gets once it is recorded.
+		var recorded mcpError
+		if markErr := a.expireAddonKey(ctx, binding); !errors.As(markErr, &recorded) {
+			return nil, markErr
+		}
+	}
+	return safe, err
 }
 
 func formatAddonResult(content json.RawMessage, displayName, risk string, en, cut bool, credential mcpCredential) (json.RawMessage, error) {
@@ -531,7 +593,7 @@ func formatAddonResult(content json.RawMessage, displayName, risk string, en, cu
 	if json.Unmarshal(safe, &result) == nil && result.IsError {
 		code := result.Detail.Code
 		switch code {
-		case "mcp_input_invalid", "not_found", "ops_permission_denied", "ops_upstream_rejected",
+		case "mcp_input_invalid", "not_found", "ops_permission_denied", "ops_upstream_rejected", "credential_rejected",
 			"server_sold_out", "server_insufficient_balance", "server_quota_exceeded", "server_release_blocked",
 			"server_billing_unknown", "ops_readback_mismatch", "ops_preview_stale", "server_quote_expired", "ops_outcome_unknown":
 		default:
@@ -618,7 +680,7 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 	var old opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &old)
 	preview.QuoteRef, preview.ServerQuote = old.QuoteRef, old.ServerQuote
-	bindingVersion := []byte(strconv.FormatInt(active.binding.UpdatedAt, 10))
+	bindingVersion := []byte(strconv.FormatInt(active.binding.version(), 10))
 	if definition.PreviewTool == "" {
 		preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, []byte(opsDigest([]byte(install.Version), bindingVersion, nil)))
 		return preview, nil
