@@ -375,6 +375,8 @@ export interface SessionResume {
   workspacePolicy?: WorkspacePolicy
   requestId?: string
   permissionMode?: string
+  /** 按新建对话的规则解析 permissionMode（空 = 默认）；只发给声明了 session.resume-mode.v2 的电脑端。 */
+  permissionResolve?: boolean
   /** 接回时的会话用途；空 = 按普通会话接回。 */
   purpose?: string
 }
@@ -513,6 +515,10 @@ export interface RuntimeOptions {
   permission?: string
   /** 审批档的来由：machine 电脑设置里选的 / factory 默认的自动档 / agent_default 这个智能体没有自动档 / fallback 电脑设置的档在这台电脑上用不了。 */
   permissionSource?: 'machine' | 'factory' | 'agent_default' | 'fallback'
+  /** 对话中读回的审批档键（含 custom：对不上任何一档）；不改写 permission。 */
+  permissionLive?: string
+  /** 读回值此刻可不可信。缺省 = 这一帧没提到，沿用旧值；进程重新启动时清空。 */
+  permissionTracked?: boolean
   /** 只出现在 user_switch 帧上的一次性指令：新模型不能调深度，不要沿用旧深度；不进存档快照。 */
   clearEffort?: boolean
   /** ACP 会话自己最近一次回显的可选值：中途换模型 / 深度的取值只认它；PTY 会话没有。 */
@@ -2271,6 +2277,10 @@ export interface SessionKill {
   sessionId: string
   reason?: string
   preflightMode?: string
+  /** 停之前按新建对话的规则预检 preflightMode 与 fallbackMode 两档。 */
+  permissionResolve?: boolean
+  /** 新档起不来时回到的档（批准过的档）。 */
+  fallbackMode?: string
 }
 
 /** 一次换模式的进度或结论：先一帧 switching，再有且只有一帧 switched 或 failed（failed 带 code）。switchId 是这次切换的编号。 */
@@ -2282,6 +2292,31 @@ export interface SessionPermissionSwitch {
   state: 'switching' | 'switched' | 'failed'
   code?: string
   at: number
+}
+
+/** 会话视图里的 permissionControl：对话中换权限的现状。 */
+export interface SessionPermissionControl {
+  /** 批准过的档；default = 默认。 */
+  approved: string
+  /** 这个对话能不能换权限。 */
+  available: boolean
+  /** available 但此刻换不了的原因码。 */
+  blocked?: string
+  /** 智能体自己设的定时换档后可能不再触发。 */
+  ownTimers?: boolean
+  pending?: SessionPermissionRequest
+  last?: SessionPermissionRequest
+}
+
+/** 一次换权限请求（pending 或最近一次结束的 last）。 */
+export interface SessionPermissionRequest {
+  requestId: string
+  mode: string
+  from: string
+  when: 'after_turn' | 'now'
+  state: 'queued' | 'applying' | 'applied' | 'failed' | 'cancelled' | 'unconfirmed'
+  reason?: string
+  at: string
 }
 
 export interface SessionKillResult {
