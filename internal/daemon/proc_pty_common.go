@@ -24,7 +24,6 @@ import (
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/kit/termmark"
-	"github.com/lumenlanai/kite/kit/textx"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -1695,7 +1694,7 @@ func (s *ptySession) emitMenu(m detectedMenu, ok bool) {
 		// 工具确认框：和对话卡同一份核对结果，让读菜单的智能体也看得到是哪个工具、什么参数。
 		if signal := s.convSignal.Load(); signal != nil && signal.tool != nil {
 			if verified, _, matched := detectTrustedConvMenu(s.convVendor, s.conversationScreen(), signal); matched {
-				ev.Prompt = textx.TruncRunes(signal.tool.Name+"\n"+verified.prompt, 499) // 参数已遮盖
+				ev.Prompt = truncateACPRunes(signal.tool.Name+"\n"+verified.prompt, 499) // 参数已遮盖
 			}
 		}
 		options := m.options
