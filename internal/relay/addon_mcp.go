@@ -207,7 +207,7 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	}
 	if who.attended && who.via == "" && scope == "user" && selfInstall == "on" && preview.Signed &&
 		(input.RunOn.Kind == "remote" || input.RunOn.Kind == "cloud") &&
-		candidate.Manifest.Credentials == nil && allRead {
+		candidate.Manifest.CredentialSpec("") == nil && !candidate.Manifest.TakesConnection() && allRead {
 		return a.installAddon(ctx, who, input)
 	}
 	service := mcpService{ID: addonServiceID(who.member, input.IdempotencyKey), Name: candidate.Manifest.ToolPrefix,

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
 	"time"
@@ -35,7 +37,8 @@ func init() {
 		},
 		{Name: "mcp_oauth_flows", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Single use, expires in ten minutes. Removed with the service or account.", Note: "Stores encrypted PKCE verifiers."},
 		{Name: "oauth_client_apps", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed with the registration or the install it belongs to.", Note: "App registrations; the secret is only a vault reference."},
-		{Name: "vault_items", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Removed by its owner, with the connection or install it serves, or on account deletion.", Note: "Account keys and grants are stored as identity-bound ciphertext."},
+		{Name: "vault_items", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Removed by its owner, with the connection or install it serves, or on account deletion.", Note: "Account keys and grants are stored as identity-bound ciphertext.",
+			CrossCut: []dbpolicy.CrossRef{{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Check that the installer's referenced key still exists before resuming preparation."}}},
 		{Name: "mcp_call_counters", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Swept after two days, on window disable, or when the member is deleted.", Note: "Only configured quota windows are incremented."},
 		{Name: "mcp_limit_settings", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Deployment configuration independent of owner deletion.", Note: "A single versioned row; no row means unlimited."},
 		{Name: "skills", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve effective skill state on each read.",
@@ -48,8 +51,10 @@ func init() {
 var errBindingStateChanged = errors.New("mcp binding state changed")
 
 type mcpStore struct {
-	db     *sql.DB
-	addons *addonStore
+	// externalItems: bindings refer to items the edition keeps.
+	externalItems bool
+	db            *sql.DB
+	addons        *addonStore
 }
 
 type mcpAuthConfig struct {
@@ -99,6 +104,22 @@ type mcpBinding struct {
 	SecretCT                            []byte
 	ExpiresAt                           sql.NullInt64
 	RevokedAt, CreatedAt, UpdatedAt     int64
+	// Stored is the state in the row; State is what it amounts to once the
+	// referenced item is taken into account. Writes compare Stored.
+	Stored, MethodID, Recipient, Account, ItemID string
+	AuthEpoch, ItemGen, ConnectedAt              int64
+	Rejected, ItemExpiresAt                      sql.NullInt64
+}
+
+// version changes whenever the credential behind a binding does: sessions,
+// caches and confirmation previews are tied to it.
+func (b mcpBinding) version() int64 {
+	if b.ItemID == "" {
+		return b.UpdatedAt
+	}
+	hash := fnv.New64a()
+	_, _ = fmt.Fprintf(hash, "%d|%s|%d", b.AuthEpoch, b.ItemID, b.ItemGen)
+	return int64(hash.Sum64() >> 1)
 }
 
 type mcpOAuthFlow struct {
@@ -445,16 +466,39 @@ func (s mcpStore) setTools(ctx context.Context, tx *sql.Tx, id string, tools []M
 	return nil
 }
 
-func scanMCPBinding(row interface{ Scan(...any) error }) (mcpBinding, error) {
+func (s mcpStore) scanBinding(row interface{ Scan(...any) error }) (mcpBinding, error) {
 	var b mcpBinding
-	var ref sql.NullString
-	err := row.Scan(&b.ServiceID, &b.Member, &b.State, &b.SecretCT, &b.ExpiresAt, &b.RevokedBy, &b.RevokedAt, &b.CreatedAt, &b.UpdatedAt, &ref)
-	b.CredentialRef = ref.String
+	var ref, method, raw, recipient, account, item sql.NullString
+	var connected, generation sql.NullInt64
+	err := row.Scan(&b.ServiceID, &b.Member, &b.State, &b.SecretCT, &b.ExpiresAt, &b.RevokedBy, &b.RevokedAt, &b.CreatedAt, &b.UpdatedAt, &ref,
+		&method, &b.AuthEpoch, &raw, &b.Rejected, &recipient, &account, &connected, &item, &generation, &b.ItemExpiresAt)
+	b.CredentialRef, b.MethodID, b.Recipient, b.Account = ref.String, method.String, recipient.String, account.String
+	b.ConnectedAt, b.ItemID, b.ItemGen, b.Stored = connected.Int64, item.String, generation.Int64, b.State
+	// The edition's custody holds the item a reference names, not this database.
+	if b.ItemID == "" && s.externalItems && len(b.SecretCT) == 0 && b.CredentialRef == "" {
+		b.ItemID = raw.String
+	}
+	b.settle(mcpNow())
 	return b, err
 }
 
+// settle derives the state: a reference to nothing is no connection, and a
+// refused or expired item needs connecting again.
+func (b *mcpBinding) settle(now int64) {
+	if b.Stored != "authorized" || len(b.SecretCT) != 0 || b.CredentialRef != "" {
+		return
+	}
+	switch {
+	case b.ItemID == "":
+		b.State = ""
+	case b.Rejected.Valid && b.Rejected.Int64 == b.ItemGen,
+		b.ItemExpiresAt.Valid && b.ItemExpiresAt.Int64 <= now:
+		b.State = "expired"
+	}
+}
+
 func (s mcpStore) getBinding(ctx context.Context, id, member string) (mcpBinding, error) {
-	return scanMCPBinding(s.db.QueryRowContext(ctx, "SELECT "+mcpBindingColumns+" FROM mcp_bindings WHERE service_id=? AND member=?", id, member))
+	return s.scanBinding(s.db.QueryRowContext(ctx, mcpBindingSelect+" WHERE b.service_id=? AND b.member=?", id, member))
 }
 
 func (s mcpStore) listBindings(ctx context.Context, serviceID string, members []string) ([]mcpBinding, error) {
@@ -463,16 +507,12 @@ func (s mcpStore) listBindings(ctx context.Context, serviceID string, members []
 	for _, member := range members {
 		args = append(args, member)
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT member,state,updated_at_ms FROM mcp_bindings WHERE service_id=? AND member IN ("+mcpSQLSlots(len(members))+")", args...)
-	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (mcpBinding, error) {
-		var b mcpBinding
-		err := row.Scan(&b.Member, &b.State, &b.UpdatedAt)
-		return b, err
-	})
+	rows, err := s.db.QueryContext(ctx, mcpBindingSelect+" WHERE b.service_id=? AND b.member IN ("+mcpSQLSlots(len(members))+")", args...)
+	return mcpRows(rows, err, s.scanBinding)
 }
 
 func (s mcpStore) bindingForUpdate(ctx context.Context, tx *sql.Tx, id, member string) (mcpBinding, error) {
-	return scanMCPBinding(tx.QueryRowContext(ctx, "SELECT "+mcpBindingColumns+" FROM mcp_bindings WHERE service_id=? AND member=? FOR UPDATE", id, member))
+	return s.scanBinding(tx.QueryRowContext(ctx, mcpBindingSelect+" WHERE b.service_id=? AND b.member=? FOR UPDATE", id, member))
 }
 
 func (s mcpStore) deleteMemberOAuthFlow(ctx context.Context, tx *sql.Tx, id, member string) error {
@@ -501,7 +541,7 @@ func (s mcpStore) transitionBindingCredential(ctx context.Context, q mcpSQLWrite
 	for _, state := range from {
 		args = append(args, state)
 	}
-	result, err := q.ExecContext(ctx, `UPDATE mcp_bindings SET state=?,secret_ct=?,expires_at_ms=?,credential_ref=?,updated_at_ms=GREATEST(updated_at_ms+1,?)
+	result, err := q.ExecContext(ctx, `UPDATE mcp_bindings SET state=?,secret_ct=?,expires_at_ms=?,credential_ref=?,vault_item_id=NULL,rejected_generation=NULL,updated_at_ms=GREATEST(updated_at_ms+1,?)
 		WHERE service_id=? AND member=? AND updated_at_ms=? AND state IN (`+mcpSQLSlots(len(from))+")", args...)
 	return mcpRequireWrite(result, err)
 }
@@ -509,7 +549,7 @@ func (s mcpStore) transitionBindingCredential(ctx context.Context, q mcpSQLWrite
 func (s mcpStore) upsertRevoked(ctx context.Context, id, member, by string) error {
 	now := time.Now().UnixMilli()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO mcp_bindings (service_id,member,state,revoked_by,revoked_at_ms,created_at_ms,updated_at_ms)
-			VALUES (?,?,'revoked',?,?,?,?) ON DUPLICATE KEY UPDATE state='revoked',secret_ct=NULL,credential_ref=NULL,expires_at_ms=NULL,
+			VALUES (?,?,'revoked',?,?,?,?) ON DUPLICATE KEY UPDATE state='revoked',secret_ct=NULL,credential_ref=NULL,expires_at_ms=NULL,vault_item_id=NULL,rejected_generation=NULL,auth_epoch=auth_epoch+1,
 			revoked_by=VALUES(revoked_by),revoked_at_ms=VALUES(revoked_at_ms),updated_at_ms=GREATEST(updated_at_ms+1,VALUES(updated_at_ms))`,
 		id, member, by, now, now, now)
 	return err
@@ -662,10 +702,21 @@ func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
 				return err
 			}
 		}
+		for _, install := range addons {
+			for _, query := range []string{
+				"DELETE FROM oauth_client_apps WHERE audience=?",
+				"DELETE FROM vault_items WHERE scope='install' AND scope_id=?",
+			} {
+				if _, err := tx.ExecContext(ctx, query, install.ID); err != nil {
+					return err
+				}
+			}
+		}
 		for _, query := range []string{
 			"DELETE FROM mcp_call_counters WHERE member=?",
 			"DELETE FROM mcp_oauth_flows WHERE member=?",
 			"DELETE FROM mcp_bindings WHERE member=?",
+			"DELETE FROM vault_items WHERE scope='member' AND scope_id=?",
 			"DELETE FROM mcp_services WHERE scope='user' AND scope_id=?",
 			"DELETE FROM skills WHERE scope='user' AND scope_id=?",
 		} {
@@ -756,6 +807,8 @@ func deleteAddonService(ctx context.Context, tx *sql.Tx, serviceID, installID st
 	if _, err := tx.ExecContext(ctx, "DELETE FROM skills WHERE addon_install_id=?", installID); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=? AND addon_install_id=?", serviceID, installID)
-	return err
+	if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=? AND addon_install_id=?", serviceID, installID); err != nil {
+		return err
+	}
+	return deleteConnectData(ctx, tx, serviceID, installID)
 }

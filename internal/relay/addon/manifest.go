@@ -59,7 +59,7 @@ func (m *Manifest) Permissions(runOptions []string) wire.PluginPermissions {
 			p.Tools = append(p.Tools, m.toolView(name, t))
 		}
 	}
-	if c := m.Credentials; c != nil {
+	if c := m.CredentialSpec(""); c != nil {
 		p.Credentials = &wire.PluginCredentials{
 			Fields: make([]wire.OpsCredField, 0, len(c.Fields)),
 			Help:   wire.LocalText(c.Help),
@@ -178,7 +178,7 @@ func (m *Manifest) OpsEntry(source wire.PluginSource, runKind string) ext.OpsCat
 			}
 		}
 	}
-	if c := m.Credentials; c != nil {
+	if c := m.CredentialSpec(""); c != nil {
 		entry.Auth = ext.OpsCatalogAuth{
 			Kind: c.Type, CredentialType: c.Type, Help: wire.LocalText(c.Help), PolicyHint: slices.Clone(c.PolicyHint),
 		}

@@ -315,6 +315,69 @@ func TestAddonLifecycleStates(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a secret is tried before it is saved", func(t *testing.T) {
+		keyApp, keyRouter, daemon := setupMCP(t)
+		t.Cleanup(func() {
+			_, err := keyApp.addons.db.Exec("DELETE FROM vault_items WHERE scope_id='user-alice'")
+			mcpCheck.NoError(t, err)
+		})
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		daemon.mcpServicesCap = true
+		origin := serveAddonFixture(t, keyApp, "1.0.0", `,"connect":{"site":{"id":"mosaic-site","name":{"en":"Mosaic"}},"methods":[{"id":"token","type":"secret",
+			"label":{"en":"Access token"},"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+			"delivery":{"mode":"handoff"}}]}`, nil, addonFixtureOptions{name: "keycheck", prefix: "keycheck", protocol: "1.2",
+			platform: "linux-amd64", servers: `{"mosaic":{"type":"stdio","command":"./bin/server"}}`,
+			tools: `{"whoami":{"risk":"read","role":"health","label":{"en":"Check"}}}`})
+		preview, err := keyApp.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
+		mcpCheck.NoError(t, err)
+		installed, err := keyApp.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, IdempotencyKey: "keycheck", RunOn: wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"}})
+		mcpCheck.NoError(t, err)
+		var prepare wire.AddonPrepare
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		keyApp.recordAddonPrepareReady("m-mcp-fixture", daemon, wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version,
+			PrepareID: prepare.PrepareID, PackageSha256: prepare.Artifact.SHA256,
+			Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"whoami","inputSchema":{"type":"object"}}]}`)}})
+		awaitAddonActive(t, keyApp, prepare.InstallID)
+		drain(daemon)
+		path := "/v1/plugins/" + installed.Plugin.InstallID + "/connection/secret"
+		for _, check := range []struct {
+			name, result, code string
+			status, saved      int
+		}{
+			{"rejected", `{"isError":true,"content":[],"structuredContent":{"code":"credential_rejected"}}`, "connect_credential_rejected", http.StatusUnprocessableEntity, 0},
+			{"offline", "", "mcp_endpoint_unreachable", http.StatusUnprocessableEntity, 0},
+			{"accepted", `{"content":[]}`, "", http.StatusOK, 1},
+			{"limited", `{"isError":true,"content":[],"structuredContent":{"code":"ops_permission_denied"}}`, "", http.StatusOK, 2},
+		} {
+			if check.result == "" {
+				keyApp.hub.removeDaemon("m-mcp-fixture", daemon)
+			}
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				done <- relaytestHTTP(keyRouter, "alice").Request(http.MethodPost, path, gin.H{"methodId": "token", "name": check.name,
+					"fields": gin.H{"token": "keycheck-" + check.name}})
+			}()
+			if check.result != "" {
+				var invoke wire.AddonInvoke
+				mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonInvoke).Decode(&invoke))
+				keyApp.handleDaemonConnectionFrame("m-mcp-fixture", daemon, mustFrame(t, wire.TypeAddonResult,
+					wire.AddonResult{ReqID: invoke.ReqID, Result: json.RawMessage(check.result)}))
+			}
+			reply := <-done
+			if check.result == "" {
+				daemon = seedOwnedMachine(keyApp, "user-alice", "m-mcp-fixture", "")
+				daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+				daemon.mcpServicesCap = true
+			}
+			mcpCheck.Contains(t, reply.Body.String(), check.code, check.name)
+			mcpCheck.Equal(t, check.status, reply.Code, check.name, reply.Body.String())
+			var saved int
+			mcpCheck.NoError(t, keyApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM vault_items WHERE scope_id='user-alice'").Scan(&saved))
+			mcpCheck.Equal(t, check.saved, saved, check.name)
+		}
+		mcpCheck.NoError(t, keyApp.uninstallAddon(t.Context(), "user-alice", installed.Plugin.InstallID, "web"))
+	})
 	t.Run("prefix load recovers", func(t *testing.T) {
 		db := app.addons.db
 		_, err := db.ExecContext(t.Context(), "RENAME TABLE addon_installs TO addon_installs_kbe2_fixture")

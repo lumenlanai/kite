@@ -268,6 +268,7 @@ export interface PluginMCPServiceToolFields {
 }
 
 export interface PluginMCPErrorFields {
+  usedBy?: { installId?: string; name: string }[]
   use?: string
   retryable?: boolean
   availableVersion?: string

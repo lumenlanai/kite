@@ -1,19 +1,14 @@
 {
   "entries": [
     {
-      "symbol": "internal/relay/connect_vault.go::unsupportedConnectVault.Use",
+      "symbol": "internal/relay/connect_vault.go::builtinConnectVault.Drop",
       "consumerLane": "K-BE",
-      "reason": "placeholder until the vault implementation replaces it"
+      "reason": "consumed by lane L1: ending an authorization releases its grant"
     },
     {
-      "symbol": "internal/relay/connect_vault.go::unsupportedConnectVault.Stage",
+      "symbol": "internal/relay/connect_vault.go::externalConnectVault.Drop",
       "consumerLane": "K-BE",
-      "reason": "placeholder until the vault implementation replaces it"
-    },
-    {
-      "symbol": "internal/relay/connect_vault.go::unsupportedConnectVault.Drop",
-      "consumerLane": "K-BE",
-      "reason": "placeholder until the vault implementation replaces it"
+      "reason": "consumed by lane L1: ending an authorization releases its grant"
     }
   ]
 }

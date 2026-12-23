@@ -16,25 +16,26 @@ const (
 	AuditMCPConnectAppDelete     ext.AuditKind = "mcp.connect_app.delete"
 )
 
-// registerConnectRoutes reserves the account connection and vault routes. Each
-// one answers that it is not supported, without reading the request body.
+// registerConnectRoutes registers the account connection and vault routes.
+// Those not implemented yet answer that they are not supported, without reading
+// the request body.
 func (a *App) registerConnectRoutes(web *gin.RouterGroup) {
-	read, write := a.connectUnsupported(false), a.connectUnsupported(true)
+	write := a.connectUnsupported()
 	web.POST("/plugins/:id/connection/start", write)
 	web.POST("/plugins/:id/connection/cancel", write)
-	web.POST("/plugins/:id/connection/secret", write)
+	web.POST("/plugins/:id/connection/secret", a.postConnectionSecret)
 	web.DELETE("/plugins/:id/connection", write)
 	web.PUT("/plugins/:id/connection/app", write)
 	web.DELETE("/plugins/:id/connection/app", write)
-	web.GET("/vault/items", read)
-	web.POST("/vault/items", write)
-	web.PUT("/vault/items/:id/value", write)
-	web.DELETE("/vault/items/:id", write)
+	web.GET("/vault/items", a.getVaultItems)
+	web.POST("/vault/items", a.postVaultItem)
+	web.PUT("/vault/items/:id/value", a.putVaultItemValue)
+	web.DELETE("/vault/items/:id", a.deleteVaultItemRoute)
 }
 
-func (a *App) connectUnsupported(write bool) gin.HandlerFunc {
+func (a *App) connectUnsupported() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if _, ok := a.mcpWebActor(c, write); ok {
+		if _, ok := a.mcpWebActor(c, true); ok {
 			writeMCPError(c, mcpFailure("connect_method_unavailable", ""))
 		}
 	}
