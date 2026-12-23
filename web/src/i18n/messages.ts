@@ -41,6 +41,7 @@ import { groupsZh, groupsEn } from './groups'
 import { holdsZh, holdsEn } from './holds'
 import { automationsZh, automationsEn } from './automations'
 import { pluginsZh, pluginsEn } from './plugins'
+import { vaultZh, vaultEn } from './vault'
 import { machineFilesZh, machineFilesEn } from './machineFiles'
 import { accountSettingsZh, accountSettingsEn } from './accountSettings'
 
@@ -4636,6 +4637,7 @@ const zh = {
   ...groupsZh, ...holdsZh,
   ...automationsZh,
   ...pluginsZh,
+  ...vaultZh,
   ...machineFilesZh,
   ...accountSettingsZh,
   ...opsZh,
@@ -9073,6 +9075,7 @@ const en: Record<keyof typeof zh, string> = {
   ...groupsEn, ...holdsEn,
   ...automationsEn,
   ...pluginsEn,
+  ...vaultEn,
   ...machineFilesEn,
   ...accountSettingsEn,
   ...opsEn,
