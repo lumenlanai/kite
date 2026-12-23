@@ -937,12 +937,12 @@ func testCloudPlatformPackage(t *testing.T) {
 	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
 	mcpCheck.NoError(t, err)
 	input.PreviewHash = preview.PreviewHash
+	daemon.mcpServicesCap = true
 	installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, input)
 	mcpCheck.NoError(t, err)
 	id := installed.Plugin.InstallID
 	defer func() { mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", id, "web")) }()
 	awaitAddonActive(t, app, id)
-	daemon.mcpServicesCap = true
 	called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "cloudpkg_read"})
 	mcpCheck.Equal(t, "", called.ErrorCode)
 	mcpCheck.Contains(t, string(called.Data), "from the platform package")
