@@ -206,7 +206,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		id := receipt.Result.Plugin.InstallID
 		provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600}
 		capp.mcp.upstream.outbound.client.Transport = provider
-		registered := client.Request(http.MethodPut, "/v1/plugins/"+id+"/connection/app", gin.H{"methodId": "signin", "clientId": "app-client", "clientSecret": "app-client-secret"})
+		registered := client.Request(http.MethodPut, "/v1/plugins/"+id+"/connection/app", gin.H{"methodId": "signin", "clientId": "app-client"})
 		mcpCheck.Equal(t, http.StatusOK, registered.Code, registered.Body.String())
 
 		notice := func(sid, card string) string {
@@ -288,7 +288,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			}
 		})
 		mcpCheck.Contains(t, use(), agenttext.T(capp.agentLocaleOf("s-connect-done"), "connect.permission.account", agenttext.P{"site": "Sign-in"}))
-		for _, secret := range []string{"app-client-secret", "auth.example/authorize", "authorizeUrl", "flowId", "fixture-code", "signin-access-", "signin-refresh-"} {
+		for _, secret := range []string{"app-client", "auth.example/authorize", "authorizeUrl", "flowId", "fixture-code", "signin-access-", "signin-refresh-"} {
 			mcpCheck.NotContains(t, seen.String(), secret)
 		}
 	})
