@@ -148,9 +148,10 @@ export async function openDecision(id: string, idempotencyKey?: string, path?: s
 }
 
 // answerDecision 答复一条待决项；非 pending → 409 decision_not_pending。
-export async function answerDecision(id: string, answer: string): Promise<DecisionView | null> {
+// snapshot：换权限的申请卡要带回卡上那份内容的编号，内容变过就回 acknowledgement_required。
+export async function answerDecision(id: string, answer: string, snapshot?: string): Promise<DecisionView | null> {
   if (import.meta.env.DEV && config.mock) return (await import('./mockFeed')).mockDecisionsApi.answer(id, answer)
-  const data = await call<{ decision?: DecisionView }>(`/${encodeURIComponent(id)}/answer`, 'POST', { answer })
+  const data = await call<{ decision?: DecisionView }>(`/${encodeURIComponent(id)}/answer`, 'POST', { answer, ...(snapshot ? { snapshot } : {}) })
   return data?.decision ?? null
 }
 

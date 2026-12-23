@@ -358,6 +358,8 @@ func taskStartCode(code string) string {
 		return "machine_offline"
 	case "scope.denied", "workspace.jail_required":
 		return "scope_denied"
+	case "permission_mode_invalid":
+		return code
 	case machinePurposeStartDenied, machinePurposeUnavailable:
 		// 电脑用途闸的码原样透传：用户要做的事（换一台开发机 / 改用途 / 稍后再试）和泛化的失败完全不同。
 		return code
@@ -524,7 +526,7 @@ func (a *App) performHandoff(ctx context.Context, owner string, spec handoffSpec
 		key := "handoff:" + t.ID + ":" + requestID
 		planned := sessionCommandSessionID(owner, key)
 		a.sessions.NoteDispatch(planned, sessionDispatch{TaskID: t.ID, TaskRole: taskRoleMain})
-		sid, code, startErr := a.startUserSessionClassed(owner, prev.MachineID, prev.Agent, prev.Workspace, effort, model, brief, key, source, " task="+t.ID+" handoff=1", wire.ConvClassHandoff)
+		sid, code, startErr := a.startUserSessionClassed(owner, prev.MachineID, prev.Agent, prev.Workspace, effort, model, brief, key, source, " task="+t.ID+" handoff=1", wire.ConvClassHandoff, a.handoffPermission(owner, *prev))
 		if startErr != nil || code != "" {
 			a.sessions.ForgetDispatch(planned)
 			if c := taskStartCode(code); c != "" {
@@ -593,6 +595,17 @@ func (a *App) performHandoff(ctx context.Context, owner string, spec handoffSpec
 		out["effective"] = eff
 	}
 	return out, nil
+}
+
+// handoffPermission 是继任主对话带上的权限档：只带机主本人批准过的那一档，读回值不带；默认档就不指定。
+func (a *App) handoffPermission(owner string, prev Session) initialStartOptions {
+	approved := approvedPermission(prev)
+	strict, err := a.ownsMachineStrictChecked(prev.StartedBy, prev.MachineID)
+	// 「没指定」不带，明确选的原生默认带字面量。
+	if approved == permissionModeDefault && !approvedNativeDefault(prev) || prev.StartedBy != owner || err != nil || !strict {
+		return initialStartOptions{}
+	}
+	return initialStartOptions{PermissionMode: approved, OwnerApproved: true}
 }
 
 // handoffEffort 是继任主对话要沿用的深度：只在任务记下的智能体与原主对话同一家时沿用（老任务没记 = 智能体默认）。

@@ -55,6 +55,7 @@ func (a *App) applySessionReadyFact(machineID string, ev wire.SessionReady) erro
 	a.finishPhaseStart(machineID, ev.RequestID, ev.SessionID)
 	a.initialSessionStarted(machineID, ev.SessionID)
 	a.wakeSessionDeliveries(ev.SessionID)
+	a.permissionReconciled(machineID) // 重启前换到一半的：对账时还在启动，就绪后再判一次
 	if preparing {
 		a.attachReadyLane(s)
 		saNotifySessionSA(a.sessions, s.ID)
@@ -63,6 +64,10 @@ func (a *App) applySessionReadyFact(machineID string, ev wire.SessionReady) erro
 }
 
 func (a *App) failStartingDeliveries(sid, reason string) {
+	// 换权限期间续接失败还会回滚，消息先留着；两档都没起来时由那条流程收口后再调一次。
+	if a.permissionHeld(sid) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	unlock, err := a.deliveryLanes.LockCtx(ctx, sid)

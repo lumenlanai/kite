@@ -1742,8 +1742,9 @@ type SessionResume struct {
 	WorkspacePolicy   *WorkspacePolicy `json:"workspacePolicy,omitempty"`
 	// RequestID 由 relay 发起续接时生成；daemon 在 SessionStarted.RequestID 里原样回显，
 	// relay 据此只认自己发出的那一次续接。老 relay 不填，老 daemon 不回显。
-	RequestID      string         `json:"requestId,omitempty"`
-	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
+	RequestID         string         `json:"requestId,omitempty"`
+	PermissionMode    PermissionMode `json:"permissionMode,omitempty"`
+	PermissionResolve bool           `json:"permissionResolve,omitempty"` // 按新建规则解析 PermissionMode（空 = 默认），退回默认算失败
 	// NativeTimers=off：关掉 Claude 自带的定时工具（ScheduleWakeup、CronCreate）。缺省表示不动。
 	NativeTimers string `json:"nativeTimers,omitempty"`
 }
@@ -2682,11 +2683,13 @@ type SessionStop struct {
 
 // SessionKill —— 终结一个会话进程（interrupt + 杀子进程；不可续）。
 type SessionKill struct {
-	RunID         string         `json:"runId,omitempty"`
-	RequestID     string         `json:"requestId,omitempty"`
-	SessionID     string         `json:"sessionId"`
-	Reason        string         `json:"reason,omitempty"`
-	PreflightMode PermissionMode `json:"preflightMode,omitempty"`
+	RunID             string         `json:"runId,omitempty"`
+	RequestID         string         `json:"requestId,omitempty"`
+	SessionID         string         `json:"sessionId"`
+	Reason            string         `json:"reason,omitempty"`
+	PreflightMode     PermissionMode `json:"preflightMode,omitempty"`
+	PermissionResolve bool           `json:"permissionResolve,omitempty"` // 停之前两档都按新建规则预检
+	FallbackMode      PermissionMode `json:"fallbackMode,omitempty"`      // 批准过的档，只在 PermissionResolve 时读
 }
 
 const (
@@ -2727,12 +2730,6 @@ type SessionPermissionSwitch struct {
 	Code      string         `json:"code,omitempty"`
 	At        int64          `json:"at"`
 }
-
-const (
-	PermissionSwitchSwitching = "switching"
-	PermissionSwitchSwitched  = "switched"
-	PermissionSwitchFailed    = "failed"
-)
 
 // SessionHistoryRequest 请求一页会话历史。
 // SinceSeq=0 取最早一段；relay 从持久层 LoadEvents(sessionId, sinceSeq, limit) 回灌。

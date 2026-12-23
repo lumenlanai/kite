@@ -268,6 +268,24 @@ func (s *watchStore) pendingWakes(ctx context.Context, limit int, after wakeCurs
 }
 
 // settleWake 把一行 pending 的待叫醒结案（handled / skipped）；返回是否真的改了行。
+// pendingWakesOf 读一个对话还没投的叫醒。
+func (s *watchStore) pendingWakesOf(ctx context.Context, sid string) ([]wakeRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+wakeColumns+` FROM session_hold_wakes WHERE session_id=? AND state='pending' ORDER BY created_at_ms, delivery_id LIMIT 100`, sid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []wakeRow
+	for rows.Next() {
+		w, err := scanWake(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
 func (s *watchStore) settleWake(ctx context.Context, w wakeRow, state string) (bool, error) {
 	changed := false
 	err := s.inSessionTx(ctx, w.SessionID, func(tx *sql.Tx) (bool, error) {

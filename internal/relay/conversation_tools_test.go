@@ -52,6 +52,25 @@ func (p *conversationFixturePlugin) TeamToolHidden(name string) bool {
 func (*conversationFixturePlugin) CallTeamMemoryProposal(_ context.Context, _, session string, _ json.RawMessage, via string) (any, error) {
 	return gin.H{"sessionId": session, "via": via}, nil
 }
+
+// expectToolResponse skips the viewer state the relay resends for sid after a
+// daemon hello; that resend runs on its own goroutine and can land at any point.
+func expectToolResponse(t *testing.T, peer *relaytest.Peer, sid string) wire.Frame {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		frame, err := peer.ReadUntil(deadline)
+		var viewers wire.SessionViewers
+		if err == nil && frame.Type == wire.TypeSessionViewers && frame.Decode(&viewers) == nil && viewers.SessionID == sid {
+			continue
+		}
+		if err != nil || frame.Type != wire.TypeActionToolResponse {
+			t.Fatalf("want frame %s, got %s: %v", wire.TypeActionToolResponse, frame.Type, err)
+		}
+		return frame
+	}
+}
+
 func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	const read, denied, unmarked = "kite_team_fixture_read", "kite_team_fixture_denied", "kite_team_fixture_unmarked"
 	var calls []ext.ToolCall
@@ -193,7 +212,7 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 				ReqID: fmt.Sprintf("%s-%d", sample.name, attempt), SessionID: "errors", Method: scopeName, Arguments: raw,
 			}))
 			var response wire.ActionToolResponse
-			mcpCheck.NoError(t, scopePeer.Expect(t, wire.TypeActionToolResponse).Decode(&response))
+			mcpCheck.NoError(t, expectToolResponse(t, scopePeer, "errors").Decode(&response))
 			mcpCheck.Equal(t, sample.code, response.ErrorCode)
 			mcpCheck.Contains(t, response.Message, sample.text)
 			mcpCheck.Contains(t, string(response.Meta), fmt.Sprintf("%q:%t", "replayed", attempt != 0))
@@ -280,19 +299,7 @@ func TestSkillSectionEnumFollowsEditionSkill(t *testing.T) {
 		var reply wire.ActionToolResponse
 		var section sessiontools.ProductSkill
 		// The relay also accepts each ID on the daemon's tool-call channel.
-		deadline := time.Now().Add(3 * time.Second)
-		for {
-			frame, err := peer.ReadUntil(deadline)
-			var viewers wire.SessionViewers
-			if err == nil && frame.Type == wire.TypeSessionViewers && frame.Decode(&viewers) == nil && viewers.SessionID == sid {
-				continue
-			}
-			if err != nil || frame.Type != wire.TypeActionToolResponse {
-				t.Fatalf("want frame %s, got %s: %v", wire.TypeActionToolResponse, frame.Type, err)
-			}
-			mcpCheck.NoError(t, frame.Decode(&reply))
-			break
-		}
+		mcpCheck.NoError(t, expectToolResponse(t, peer, sid).Decode(&reply))
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.ErrorCode, reply.Message)
 		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &section))
 		mcpCheck.Equal(t, []string{id}, ids(section))

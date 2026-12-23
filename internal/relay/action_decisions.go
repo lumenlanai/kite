@@ -24,7 +24,8 @@ func (a *App) routeTaskDecision(d AgentDecision) (handled bool) {
 	if !ok || !t.hasCodename() || t.Owner != d.Owner || t.codenameState() == actionStateEnded {
 		return false
 	}
-	if a.askedByMember(t, d) {
+	// 别处发起的换权限申请，主持换人也不改投：答复不送进没发问的对话。
+	if a.askedByMember(t, d) || isPermissionAskRef(d.ID) && d.AskerCredential != "" {
 		return false
 	}
 	main, live := a.mainLive(t)

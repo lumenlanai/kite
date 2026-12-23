@@ -35,6 +35,10 @@ func (a *App) postDecisionAnswer(c *gin.Context) {
 		a.answerOpsDecision(c)
 		return
 	}
+	if isPermissionAskRef(c.Param("id")) {
+		a.answerPermissionAsk(c)
+		return
+	}
 	if strings.HasPrefix(c.Param("id"), "mc_") {
 		a.answerMCPChangeDecision(c)
 		return

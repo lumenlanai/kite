@@ -497,13 +497,11 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			version = meta.permissionVersion
 		}
 		p.permissionStartFailures.withSandbox(meta.sandboxFingerprint).record(meta.vendor, version, string(meta.permissionMode), permissionRefused)
-		meta.permissionMode = "default"
-		meta.permissionSource = wire.RuntimePermissionFallback
-		meta.permissionFallback = &wire.UnappliedDetail{Code: "permission", Reason: "not_supported"}
-		s.mu.Lock()
-		s.identity.PermissionMode = "default"
-		s.saveStateLocked()
-		s.mu.Unlock()
+		if meta.permissionResolve {
+			_ = s.ForceKill()
+			return resumeSpawnError{code: "permission_mode_unavailable", cause: errACPPermissionUnsupported}
+		}
+		s.fallBackToDefaultPermission(&meta)
 		resetSecretDelivery(identity)
 		eligible := p.secretEligible != nil && p.secretEligible(meta.vendor, meta.kind, meta.purpose)
 		markSecretDelivery(identity, eligible, row, runtime.GOOS, meta.permissionMode, "")
@@ -605,7 +603,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if meta.permissionFallback != nil {
 		meta.unapplied = append(meta.unapplied, *meta.permissionFallback)
 	}
-	if resume {
+	if resume && !meta.permissionResolve {
 		meta.permissionSource = ""
 	}
 	meta.mcpIdentity = identity
@@ -1025,7 +1023,7 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		st.Identity.PermissionMode = ""
 		st.Asks = nil
 	}
-	if cmd.PermissionMode != "" {
+	if cmd.PermissionMode != "" && !cmd.PermissionResolve {
 		if !validResumePermissionMode(vendor, cmd.PermissionMode) {
 			p.finishResumeRun(run, "permission_mode_invalid", true, "", nil)
 			return errors.New("permission_mode_invalid")
@@ -1038,8 +1036,21 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		p.finishResumeRun(run, "resume_no_context", true, agenttext.T(agenttext.ZH, "acp.resume_workspace_missing", nil), nil)
 		return fmt.Errorf("%s %s: %w", agenttext.T(agenttext.ZH, "acp.resume_workspace_invalid", nil), cmd.SessionID, err)
 	}
+	var permission permissionResolution
+	var fingerprint string
+	if cmd.PermissionResolve {
+		spec, permission, fingerprint, err = p.resolveSwitchPermission(run.ctx, cmd.SessionID, vendor, wire.SessionTransportACP, cmd.PermissionMode, workspace)
+		if err != nil {
+			p.finishResumeRun(run, permission.errorCode, true, "", nil)
+			return fmt.Errorf("daemon: resume permission mode: %w", err)
+		}
+		st.Identity.PermissionMode = permission.mode
+	}
 	resumed := true
 	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, purpose: st.Identity.Purpose, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: st.SelectedModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
+	if cmd.PermissionResolve {
+		meta.applyResolvedPermission(permission, fingerprint)
+	}
 	if err := p.bindArbiterResume(cmd.SessionID, vendor, cmd.RunID); err != nil {
 		p.finishResumeRun(run, "arbiter_unavailable", true, err.Error(), nil)
 		return err

@@ -3056,7 +3056,7 @@ func (r *mysqlSessionRepo) LoadSessions() ([]Session, error) {
 		s.TermSnapshot = snap.String
 		s.LastNotice = decodeSessionNotice(notice.String)
 		s.RuntimeOptions = decodeRuntimeOptionsSnapshot(runtimeOptions, s.ID, s.Agent)
-		s.SwitchSlot = decodeSwitchSlot(switchSlot, s.ID)
+		s.SwitchSlot, s.PermissionRecord = decodeSwitchSlot(switchSlot, s.ID)
 		s = applySessionModelView(s)
 		out = append(out, s)
 	}

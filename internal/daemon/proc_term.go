@@ -978,6 +978,14 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	}
 	meta.readyDue = emitStarted                    // session.ready comes from this spawn: hold native turns until it is out
 	p.registerSessionLocked(sessionID, sess, meta) // now 种子活跃计时，交给 ptySession 热路径无锁更新
+	// 与登记同一把锁下计数：CloseAll 看得见这个会话，就一定等得到它收尾。
+	p.sessWG.Add(1)
+	countHandedOver := false
+	defer func() {
+		if !countHandedOver {
+			p.sessWG.Done()
+		}
+	}()
 	p.mu.Unlock()
 	if codexLaunch.cs != nil && codexPS != nil {
 		// 登记之后才开始上报忙闲：上报要按 sessionID 找到这把会话。
@@ -1158,7 +1166,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		}()
 	}
 
-	p.sessWG.Add(1) // CloseAll 据此等收尾 goroutine 落完持久化再 clearRunning（确定性收口）
+	countHandedOver = true // CloseAll 据此等收尾 goroutine 落完持久化再 clearRunning（确定性收口）
 	go func() {
 		defer p.sessWG.Done()
 		if sessionBuildCacheLease != nil {
@@ -1555,7 +1563,7 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		p.abortSessionStart(run, "resume_cancelled")
 		return err
 	}
-	if cmd.PermissionMode != "" {
+	if cmd.PermissionMode != "" && !cmd.PermissionResolve {
 		if !validResumePermissionMode(rec.Vendor, cmd.PermissionMode) {
 			fail("permission_mode_invalid", "")
 			return errors.New("permission_mode_invalid")
@@ -1595,7 +1603,15 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		p.abortSessionStart(run, "resume_cancelled")
 		return err
 	}
-	if err := preflightPermissionModeFn(run.ctx, spec, rec.Vendor, rec.PermissionMode, workspace); err != nil {
+	var permission permissionResolution
+	var fingerprint string
+	if cmd.PermissionResolve {
+		spec, permission, fingerprint, err = p.resolveSwitchPermission(run.ctx, sid, rec.Vendor, wire.SessionTransportPTY, cmd.PermissionMode, workspace)
+		if err != nil {
+			fail(permission.errorCode, "")
+			return fmt.Errorf("daemon: resume permission mode: %w", err)
+		}
+	} else if err := preflightPermissionModeFn(run.ctx, spec, rec.Vendor, rec.PermissionMode, workspace); err != nil {
 		fail("permission_mode_cli_unsupported",
 			fmt.Sprintf("当前安装的 %s 无法安全恢复权限档 %q：%v", rec.Agent, rec.PermissionMode, err))
 		return fmt.Errorf("daemon: resume permission mode preflight: %w", err)
@@ -1613,6 +1629,9 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		cols: rec.Cols, rows: rec.Rows, permissionMode: rec.PermissionMode, effort: rec.Effort, model: rec.Model,
 		actionProjectID: rec.ActionProjectID, actionWorkOrderID: rec.ActionWorkOrderID,
 		actionRole: rec.ActionRole, actionAttempt: rec.ActionAttempt,
+	}
+	if cmd.PermissionResolve {
+		meta.applyResolvedPermission(permission, fingerprint)
 	}
 	if err := p.bindArbiterResume(sid, rec.Vendor, cmd.RunID); err != nil {
 		fail("arbiter_unavailable", err.Error())
@@ -1782,37 +1801,6 @@ func (p *ProcSupervisor) writeTermPasteAndSubmit(cmd wire.TermInput, ps *ptySess
 		p.log.Warn("终端粘贴提交失败", zap.String("session", cmd.SessionID), zap.Error(err))
 	}
 	return result
-}
-
-// 无 requestId 的输入（单键、鼠标）没送到时的告知间隔：同一会话同一原因最多一条。
-const inputNoticeInterval = 5 * time.Second
-
-// emitLimitedInputResult 回一条无 requestId 的 term.input.result(failed)：不是会话错误，不落库，不广播，
-// relay 只把它送给最近敲键的那条网页连接。
-func (p *ProcSupervisor) emitLimitedInputResult(sessionID, reason string) {
-	now := time.Now()
-	key := sessionID + "\x00" + reason
-	p.inputNoticeMu.Lock()
-	if last, ok := p.inputNoticeAt[key]; ok && now.Sub(last) < inputNoticeInterval {
-		p.inputNoticeMu.Unlock()
-		return
-	}
-	if p.inputNoticeAt == nil {
-		p.inputNoticeAt = make(map[string]time.Time)
-	}
-	for k, at := range p.inputNoticeAt {
-		if now.Sub(at) >= inputNoticeInterval {
-			delete(p.inputNoticeAt, k)
-		}
-	}
-	p.inputNoticeAt[key] = now
-	p.inputNoticeMu.Unlock()
-	if p.log != nil {
-		p.log.Warn("term.input.notice", zap.String("session", sessionID), zap.String("reason", reason))
-	}
-	if f, err := wire.NewFrame(wire.TypeTermInputResult, wire.TermInputResult{SessionID: sessionID, Result: "failed", Reason: reason}); err == nil {
-		p.emit(f)
-	}
 }
 
 // menuAnswerer 是能走多步作答（自由输入 / Chat / 多选）的会话；没实现的只收点选。

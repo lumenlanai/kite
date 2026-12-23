@@ -111,16 +111,18 @@ type tuiCompletionRecord struct {
 	ConvSignal *convSignal     `json:"convSignal,omitempty"`
 	ModelStop  *wire.ModelStop `json:"modelStop,omitempty"`
 	// Ask 是提问的题面（只走 socket 进内存，不落事件文件，见 stripTUIEventBody）。
-	Ask          *convAsk `json:"ask,omitempty"`
-	Token        string   `json:"token"`
-	Outcome      string   `json:"outcome"`
-	EventID      string   `json:"eventId"`
-	StableID     bool     `json:"stableId,omitempty"`
-	Code         string   `json:"code,omitempty"`
-	Tool         string   `json:"tool,omitempty"`
-	Source       string   `json:"source,omitempty"`
-	ObservedAtMs int64    `json:"observedAtMs"`
-	PromptID     string   `json:"promptId,omitempty"`
+	Ask *convAsk `json:"ask,omitempty"`
+	// ToolCall 是等批准的工具与参数，同样只走 socket。
+	ToolCall     *convToolCall `json:"toolCall,omitempty"`
+	Token        string        `json:"token"`
+	Outcome      string        `json:"outcome"`
+	EventID      string        `json:"eventId"`
+	StableID     bool          `json:"stableId,omitempty"`
+	Code         string        `json:"code,omitempty"`
+	Tool         string        `json:"tool,omitempty"`
+	Source       string        `json:"source,omitempty"`
+	ObservedAtMs int64         `json:"observedAtMs"`
+	PromptID     string        `json:"promptId,omitempty"`
 	// ThreadID 是 codex notify 载荷里的 thread-id：多智能体版本里子线程（含 guardian 审批）的 turn
 	// 完成也会触发同一 notify 钩子，daemon 用它对照根线程 id（archiveID）丢弃非根线程事件。
 	ThreadID string `json:"threadId,omitempty"`
@@ -1122,7 +1124,7 @@ func convClaudeBlockedProof(hookEventName, toolName, command string) *convSignal
 	case convQuestionHook(hookEventName, toolName):
 		return &convSignal{Kind: "question", AskTool: true}
 	case hookEventName == "PermissionRequest":
-		return &convSignal{Kind: "approval"}
+		return &convSignal{Kind: "approval", Hook: true}
 	}
 	return nil
 }
@@ -1137,16 +1139,13 @@ func normalizeVendorWaitOutcome(vendor, signal string, payload []byte) (tuiCompl
 	switch tty.outcomeShape {
 	case shapeClaude:
 		var event struct {
-			HookEventName    string `json:"hook_event_name"`
-			SessionID        string `json:"session_id"`
-			NotificationType string `json:"notification_type"`
-			ToolName         string `json:"tool_name"`
-			ToolUseID        string `json:"tool_use_id"`
-			Message          string `json:"message"`
-			ToolInput        struct {
-				Command   string          `json:"command"`
-				Questions json.RawMessage `json:"questions"`
-			} `json:"tool_input"`
+			HookEventName    string          `json:"hook_event_name"`
+			SessionID        string          `json:"session_id"`
+			NotificationType string          `json:"notification_type"`
+			ToolName         string          `json:"tool_name"`
+			ToolUseID        string          `json:"tool_use_id"`
+			Message          string          `json:"message"`
+			RawInput         json.RawMessage `json:"tool_input"`
 		}
 		if json.Unmarshal(payload, &event) != nil || strings.TrimSpace(event.SessionID) == "" {
 			return tuiCompletionRecord{}, false
@@ -1165,10 +1164,18 @@ func normalizeVendorWaitOutcome(vendor, signal string, payload []byte) (tuiCompl
 			// 没有时留空，relay 有回落文案。
 			record.Message = tuiSummaryText(event.Message, tuiSummaryMaxRunes)
 			if tty.hooks.events.authOK != "" {
-				record.ConvSignal = convClaudeBlockedProof(event.HookEventName, event.ToolName, event.ToolInput.Command)
+				var input struct {
+					Command   string          `json:"command"`
+					Questions json.RawMessage `json:"questions"`
+				}
+				_ = json.Unmarshal(event.RawInput, &input) // 不是对象：当没有
+				record.ConvSignal = convClaudeBlockedProof(event.HookEventName, event.ToolName, input.Command)
+				if event.HookEventName == "PermissionRequest" && event.ToolName != "Bash" && !convQuestionHook(event.HookEventName, event.ToolName) {
+					record.ToolCall = newConvToolCall(event.ToolName, event.RawInput)
+				}
 				if record.ConvSignal != nil && record.ConvSignal.Kind == "question" && event.HookEventName == "PreToolUse" {
 					record.ConvSignal.ToolUseID = convBoundID(event.ToolUseID)
-					record.Ask = newConvAsk(event.ToolUseID, event.ToolInput.Questions)
+					record.Ask = newConvAsk(event.ToolUseID, input.Questions)
 				}
 			}
 		} else if event.HookEventName != "Notification" ||
@@ -1643,6 +1650,7 @@ func (p *ProcSupervisor) reportTUIOutcome(sessionID, vendor string, record tuiCo
 			proof := *record.ConvSignal
 			proof.eventID = record.EventID
 			proof.ask = record.Ask
+			proof.tool = record.ToolCall
 			record.ConvSignal = &proof
 		}
 		return p.setTUIBlocked(sessionID, vendor, true, record.Tool, record.Source, record.Message, record.ObservedAtMs, record.ConvSignal)
