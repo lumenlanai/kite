@@ -64,6 +64,7 @@ type permissionSwitch struct {
 
 	announced  bool
 	launching  bool
+	busyKnown  bool // busy 已经定下；定下之前按会话阶段判
 	busy       bool // 这段时间发来的消息是否进排队条
 	generation string
 	turnOp     *stagedq.Op // 占位期间压下的那次出队
@@ -303,6 +304,7 @@ func (a *App) beginPermissionHold(ctx context.Context, sid, requestID string) *p
 		return nil
 	}
 	ph.launching, ph.step, ph.busy, ph.generation = true, permissionStepHolding, ph.busy || busy, s.PhaseGeneration
+	ph.busyKnown = true
 	return ph
 }
 
@@ -442,22 +444,44 @@ func (a *App) requeuePermissionSwitch(ph *permissionSwitch) {
 		return
 	}
 	turnOp := ph.turnOp
-	ph.step, ph.launching, ph.busy, ph.turnOp = permissionStepQueued, false, false, nil
+	ph.step, ph.launching, ph.busy, ph.busyKnown, ph.turnOp = permissionStepQueued, false, false, false, nil
 	a.permissionSwitchMu.Unlock()
 	a.resumePermissionTraffic(ph, turnOp)
 	a.broadcastFleet()
 }
 
 // permissionWireMode 把记录里的档换成下发给电脑端的：默认档取这台电脑设的档，没设就不指定。
-func (a *App) permissionWireMode(s Session, mode wire.PermissionMode) wire.PermissionMode {
+// 读不到设置或身份已失效时返回 false，不能当成「没设档」。
+func (a *App) permissionWireMode(s Session, mode wire.PermissionMode) (wire.PermissionMode, bool) {
 	if mode != permissionModeDefault {
-		return mode
+		return mode, true
 	}
-	scope, _, err := a.effectiveScope(s.StartedBy, s.MachineID)
-	if err != nil {
-		return ""
+	scope, active, err := a.effectiveScope(s.StartedBy, s.MachineID)
+	if err != nil || !active {
+		return "", false
 	}
-	return permissionModeFromScope(scope, s.Agent, false)
+	return permissionModeFromScope(scope, s.Agent, false), true
+}
+
+// resolvePermissionModes 在发停止指令之前把目标档和回滚档都算好。
+func (a *App) resolvePermissionModes(s Session, ph *permissionSwitch) bool {
+	approved := approvedPermission(s)
+	target, ok := a.permissionWireMode(s, ph.mode)
+	if !ok {
+		return false
+	}
+	ph.target = target
+	switch r := s.PermissionRecord; {
+	// 明确选的原生默认回滚时传字面量，换成电脑设置会续成更宽的档。
+	case r != nil && r.Pending != nil && r.Pending.FromNative:
+		ph.rollback = permissionModeDefault
+	// 旧电脑端只认具体的档：批准档是默认时用启动时生效的档回滚。
+	case !ph.resolve && approved == permissionModeDefault:
+		ph.rollback = wire.PermissionMode(s.PermissionMode)
+	default:
+		ph.rollback, ok = a.permissionWireMode(s, approved)
+	}
+	return ok
 }
 
 func (a *App) sendPermissionStop(ctx context.Context, ph *permissionSwitch, s Session) error {
@@ -466,19 +490,14 @@ func (a *App) sendPermissionStop(ctx context.Context, ph *permissionSwitch, s Se
 		a.concludePermissionSwitch(ph, wire.PermissionRequestFailed, "machine_offline")
 		return rejectPermission("machine_offline")
 	}
-	approved := approvedPermission(s)
 	ph.resolve = conn.sessionResumeModeV2Cap
-	ph.target = a.permissionWireMode(s, ph.mode)
-	ph.rollback = a.permissionWireMode(s, approved)
-	// 明确选的原生默认回滚时传字面量，换成电脑设置会续成更宽的档。
-	if r := s.PermissionRecord; r != nil && r.Pending != nil && r.Pending.FromNative {
-		ph.rollback = permissionModeDefault
+	if !a.resolvePermissionModes(s, ph) {
+		return a.abortPermissionLaunch(ph, errors.New("request_unavailable"))
 	}
-	// 旧电脑端只认具体的档：批准档是默认时用启动时生效的档回滚。
-	if !ph.resolve && approved == permissionModeDefault {
-		ph.rollback = wire.PermissionMode(s.PermissionMode)
-	}
-	ph.ctx, ph.cancel = context.WithCancelCause(ctx)
+	flow, cancelFlow := context.WithCancelCause(ctx)
+	a.permissionSwitchMu.Lock()
+	ph.ctx, ph.cancel = flow, cancelFlow // 关对话在同一把锁内读它
+	a.permissionSwitchMu.Unlock()
 	killDeadline, cancelDeadline := a.withPermissionSwitchTimeout(ph.ctx, permissionSwitchStopBudget)
 	killCtx, cancelKill := context.WithCancelCause(killDeadline)
 	release := func() {
@@ -653,6 +672,9 @@ func (a *App) permissionSwitchView(sid string) *wire.SessionPermissionSwitch {
 
 // resumeForPermission 用给定的档续接一次。每次续接前先在锁外写好 stage，重启后靠它判结果。
 func (a *App) resumeForPermission(ph *permissionSwitch, mode wire.PermissionMode, stage string) (resumeRunState, bool) {
+	if a.permissionShuttingDown() {
+		return resumeRunUnconfirmed, false // 不改阶段、不发续接
+	}
 	a.markPermissionStage(ph, stage)
 	ctx, cancel := a.withPermissionSwitchTimeout(ph.ctx, permissionSwitchResumeBudget)
 	defer cancel()
@@ -722,6 +744,9 @@ func (a *App) legacyWaitResume(ctx context.Context, sid string, mode wire.Permis
 
 // concludePermissionSwitch 按固定顺序收口：写结局 → 去占位 → 唤醒等启动的消息 → 执行记下的出队操作。
 func (a *App) concludePermissionSwitch(ph *permissionSwitch, state, reason string) {
+	if a.permissionShuttingDown() {
+		return // 占位和记录原样留着，重启后按对账结果判
+	}
 	a.settlePermissionSwitch(ph.sid, ph.requestID, state, reason)
 	s, found := a.sessions.Get(ph.sid)
 	a.releasePermissionSwitch(ph, func() {
@@ -741,6 +766,9 @@ func (a *App) concludePermissionSwitch(ph *permissionSwitch, state, reason strin
 		}
 	})
 }
+
+// permissionShuttingDown：服务端正在关停。流程里的等待随根 ctx 返回、电脑连接也会断，这些都不是换权限的结局。
+func (a *App) permissionShuttingDown() bool { return a.backgroundParent().Err() != nil }
 
 // releasePermissionSwitch 去占位并放行。停过旧进程而对话停在结束状态时，补做被压下的结束收尾。
 func (a *App) releasePermissionSwitch(ph *permissionSwitch, publish func()) {

@@ -403,6 +403,9 @@ func (a *App) recordPermissionCancel(identity Identity, sid, requestID string) (
 func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
 	at := a.sessions.now().UTC()
 	write := func() error {
+		if a.permissionShuttingDown() {
+			return nil
+		}
 		a.permissionRequestMu.Lock()
 		defer a.permissionRequestMu.Unlock()
 		s, ok := a.sessions.Get(sid)
@@ -462,7 +465,7 @@ func (a *App) permissionTurnEnding(sid string) *permissionSwitch {
 	if ph == nil || ph.step != permissionStepQueued {
 		return nil
 	}
-	ph.step, ph.busy = permissionStepHolding, true
+	ph.step, ph.busy, ph.busyKnown = permissionStepHolding, true, true
 	return ph
 }
 
@@ -474,7 +477,7 @@ func (a *App) permissionTurnEnded(ph *permissionSwitch, err error) {
 	if err != nil {
 		a.permissionSwitchMu.Lock()
 		if !ph.launching {
-			ph.step, ph.busy = permissionStepQueued, false
+			ph.step, ph.busy, ph.busyKnown = permissionStepQueued, false, false
 		}
 		a.permissionSwitchMu.Unlock()
 		return
@@ -551,7 +554,7 @@ func (a *App) restorePermissionSwitches() {
 		ph := newPermissionHold(s.ID, &pending, step)
 		if step != permissionStepQueued {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			ph.busy = a.hasAutoStaged(ctx, s.ID)
+			ph.busy, ph.busyKnown = a.hasAutoStaged(ctx, s.ID), true
 			cancel()
 			ph.ctx, ph.cancel = context.WithCancelCause(a.backgroundParent())
 		}
@@ -581,8 +584,11 @@ func (a *App) judgeRestoredPermission(ctx context.Context, ph *permissionSwitch,
 		select {
 		case <-ph.reconciled:
 		case <-grace:
-			graceOver = true
+			graceOver, grace = true, nil
 		case <-ctx.Done():
+			if a.permissionShuttingDown() {
+				return
+			}
 			if errors.Is(context.Cause(ph.ctx), errPermissionClosed) {
 				failed(errSwitchSessionEnded)
 				return
