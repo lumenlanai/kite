@@ -89,7 +89,7 @@ export function permissionAskOf(d: Partial<DecisionView>): PermissionSwitchAsk |
     return null
   }
 }
-export function permissionAskLines(ask: PermissionSwitchAsk, s: Pick<Session, 'agent'>, m: PermissionMachine | undefined, agent: string): string[] {
+export function permissionAskLines(ask: PermissionSwitchAsk, s: Pick<Session, 'agent' | 'permissionControl'>, m: PermissionMachine | undefined, agent: string): string[] {
   const w = words().card
   const desc = permissionDesc(capsOf(s, m), ask.mode)
   return [
@@ -98,5 +98,6 @@ export function permissionAskLines(ask: PermissionSwitchAsk, s: Pick<Session, 'a
     ask.reason?.trim() && interpolate(w.reason, { reason: ask.reason.trim() }),
     ask.when === 'now' ? w.whenNow : w.when,
     ...(ask.needs ?? []).map((n) => permissionNeedText(n, agent)),
+    s.permissionControl?.ownTimers && words().ownTimers,
   ].filter((x): x is string => !!x)
 }

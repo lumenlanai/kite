@@ -163,6 +163,11 @@ it('输入框旁的权限：各状态与可点性、确认后重提、撤销、�
   const deck = mount({ render: () => decisions.items.map((d) => h(DecisionCard, { key: d.id, decision: d })) }, { global: { plugins: [pinia] } })
   expect(deck.get('[data-testid="psc-title"]').text()).toBe('主持想把「登录页文案」的权限换成「自动接受改动」')
   expect(deck.findAll('[data-testid="psc-line"]').map((x) => x.text())).toEqual(['现在是「自动判断」。', '换了之后，改文件不问你，其他操作仍会问。', '理由：文件多', '同意后马上换，对话内容都在。', '后台还有 1 个任务在跑，换的时候会停掉。'])
+  // 目标对话自己设过定时：多写一句；对话取不到时不写。
+  const timers = '它自己设的定时，换了以后可能不再触发'
+  expect(deck.text()).not.toContain(timers)
+  await snapshot({ ...ready, ownTimers: true })
+  expect(deck.findAll('[data-testid="psc-line"]').at(-1)!.text()).toContain(timers)
   replies = [json({ error: 'acknowledgement_required', decision: card('h2', 2) }, 409), json({ decision: { ...card('h2', 2), status: 'answered' } })]
   await deck.get('[data-testid="psc-yes"]').trigger('click')
   await flushPromises()
