@@ -409,7 +409,7 @@ function toggleMore() {
            现开统一设置弹框（外观 / 通知 / 安全 / 隐私 / 关于），齿轮名副其实。 -->
       <button
         type="button"
-        class="pill icon-pill"
+        class="pill icon-pill settings-pill"
         :title="t('settings.title')"
         :aria-label="t('settings.title')"
         data-testid="settings-topbar-entry"

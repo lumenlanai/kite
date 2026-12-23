@@ -6,6 +6,7 @@
 // 断言：确认卡出现与关闭、应用里浮层提示出现前后顶栏、应用区与应用内主体位置不变；确认卡出现 500 毫秒内点「同意」无效；
 // 运维左栏与「安全」页侧栏逐项一致；宿主切换主题后应用跟着变、底色与宿主一致；第三方应用常驻细条高 28、自带应用没有；
 // 框架只给 allow-scripts；应用区撑满视口余下的高度；顶栏有「运维」且在核心页之后；无横向溢出、无脚本错误、无漏文案键、不混语言。
+// 顶栏右侧：手机宽度只有「等你决定」、通知、设置，桌面宽度与团队版不变。
 // 1440 与 390 两档，浅色中文与深色英文各一。有断言失败时退出码为 1，失败清单与截图在 GATE_OUT。
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -261,6 +262,62 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
       for (const key of Object.keys(sec)) check(!!app && near(app[key], sec[key]), `${tag} 运维左栏与安全页侧栏不一致（${key}）：${JSON.stringify(app?.[key])} ≠ ${JSON.stringify(sec[key])}`)
     })
   }
+}
+
+// 手机宽度的顶栏右侧：只有「等你决定」（有事才出现）、通知、设置；桌面宽度与团队版的整排不变。
+const seen = (page, sel) => page.locator(sel).evaluateAll((els) => els.filter((e) => e.getClientRects().length).map((e) => {
+  const r = e.getBoundingClientRect()
+  return { id: e.dataset.testid || e.className, box: [r.x, r.y, r.width, r.height].map((n) => +n.toFixed(1)), cut: e.scrollWidth > e.clientWidth + 1 }
+}))
+const GEAR = 'settings-topbar-entry'
+for (const theme of ['light', 'dark']) for (const lang of ['zh', 'en']) {
+  at(`顶栏右侧 ${theme}/${lang}`)
+  await session('narrow', theme, lang, '/?mock=1', async (page, name) => {
+    await page.locator(T('nav-more')).or(page.locator(T('nav-actions'))).first().waitFor({ timeout: 60_000 })
+    await page.locator(T('topbar-waiting')).waitFor({ timeout: 20_000 })
+    // 事项只由本脚本给：示例数据晚到的卡与菜单不再进来。
+    const cards = await store(page, 'decisions', async (s) => { await s.load(); s.load = async () => {}; s.applyUpdate = () => {}; return JSON.parse(JSON.stringify(s.items)) })
+    await store(page, 'session', (s) => { s.menuOf = () => null })
+    const setWaiting = async (on) => {
+      await store(page, 'decisions', (s, items) => { s.reset(); s.items = items }, on ? cards : [])
+      await page.locator(T('topbar-waiting')).waitFor({ state: on ? 'visible' : 'detached', timeout: 8000 })
+      await page.waitForTimeout(150)
+    }
+    const bar = async () => ({ right: await seen(page, '.top-right > *'), left: await seen(page, '.topbar > .brand, .nav-tabs > a, .nav-more-btn') })
+    for (const width of [320, 360, 390, 430, 680]) {
+      const tag = `${name} ${width}`
+      await page.setViewportSize({ width, height: 844 })
+      await setWaiting(false)
+      const idle = await bar()
+      await setWaiting(true)
+      const busy = await bar()
+      check(same(idle.right.map((x) => x.id), ['notify-bell', GEAR]) && same(busy.right.map((x) => x.id), ['topbar-waiting', 'notify-bell', GEAR]), `${tag} 右侧的入口不对：${JSON.stringify([idle.right, busy.right])}`)
+      check(same(idle, { ...busy, right: busy.right.slice(1) }), `${tag} 「等你决定」出现前后别的按钮动了：${JSON.stringify([idle, busy])}`)
+      const all = [...busy.left, ...busy.right]
+      check(busy.right.every((x) => x.box[2] >= 40 && x.box[3] >= 40 && !x.cut) && all.every((x, i) => x.box[1] >= 0 && x.box[1] + x.box[3] <= 52 && x.box[0] + x.box[2] <= (all[i + 1]?.box[0] ?? width) + 0.5), `${tag} 按钮太小、折行、溢出或互相遮挡：${JSON.stringify(all)}`)
+      check((await overflowOf(page)) <= 0, `${tag} 横向溢出 ${await overflowOf(page)}px`)
+      await page.locator(T(GEAR)).click()
+      await page.locator('.sd-dialog').waitFor({ timeout: 8000 })
+      await page.locator(T('settings-close')).click()
+      await page.locator('.sd-dialog').waitFor({ state: 'detached', timeout: 8000 })
+      check(await page.evaluate(() => document.activeElement?.dataset.testid) === GEAR, `${tag} 关掉设置后焦点没有回到入口`)
+      if (width === 390) await page.screenshot({ path: path.join(out, `topbar-${theme}-${lang}.png`) })
+    }
+    // 桌面宽度：整排都在，设置按钮还是原来的大小。
+    for (const [width, gear] of [[681, [27, 31]], [1440, [33, 31]]]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.waitForTimeout(150)
+      const { right } = await bar()
+      check(same(right.find((x) => x.id === GEAR)?.box.slice(2), gear) && right.length >= 5, `${name} ${width} 桌面顶栏变了：${JSON.stringify(right)}`)
+    }
+    // 团队版窄屏：导航收起，右侧整排照旧留着，不套用上面那三个。
+    const wide = (await bar()).right.length
+    await page.evaluate(() => import('/src/kite-core/styles.ts').then((m) => m.loadTeamStyles()))
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(300)
+    const team = await bar()
+    check(team.right.length === wide && team.left.length === 1 && team.right.find((x) => x.id === GEAR).box[2] < 40, `${name} 团队版窄屏的顶栏变了：${JSON.stringify(team)}`)
+  })
 }
 
 clearTimeout(watchdog)
