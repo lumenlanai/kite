@@ -187,7 +187,7 @@ func TestSavedKeyOnComputersWithoutDelivery(t *testing.T) {
 			if view.Code != row.mcpCode || !slices.Equal(view.Actions, row.actions) {
 				t.Fatalf("status row: %+v", view)
 			}
-			_, err = app.prepareDSHFrame(ctx, owner, machine, mustFrame(t, wire.TypeSessionStart, wire.SessionStart{SessionID: "s-platform", Agent: "deepseek"}))
+			_, err = app.prepareDSHFrame(ctx, owner, machine, mustFrame(t, wire.TypeSessionStart, wire.SessionStart{Agent: "deepseek", RequestID: "start-platform"}))
 			if row.startErr == "" && err != nil || row.startErr != "" && (err == nil || err.Error() != row.startErr) {
 				t.Fatalf("start check: %v, want %q", err, row.startErr)
 			}
