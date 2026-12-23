@@ -522,7 +522,7 @@ async function loadOptions() {
   if (model.value && modelRow.value && !modelChoices.value.includes(model.value)) dropOption('model')
   if (effort.value && !effortChoices.value.includes(effort.value)) dropOption('effort')
   optionsReady.value = true
-  queue.settle()
+  settleQueue()
 }
 
 // 账号的默认档（设置 · 派活分档）：打开时把默认档里的智能体、模型、思考深度悄悄填好，之后照样可以改。
@@ -631,7 +631,7 @@ watch([codename, launching], () => {
     } finally {
       if (mine === checkSeq) {
         codenamePending.value = false
-        queue.settle()
+        settleQueue()
       }
     }
   }, 300)
@@ -951,9 +951,13 @@ const queue = useQueuedSubmit({
     note.value = codenameBlocked.value ? codenameNote.value : t('newSession.notReady')
   },
 })
+// 清单、代号、就绪检查各自回来的先后不定：都回来了才兑现排着队的那一下，先回来的不能把它清掉。
+function settleQueue() {
+  if (!checking.value) queue.settle()
+}
 // 等就绪检查时点的那一下：检查回来或等够了就接着提交；换了电脑或智能体的不算（那一下已经作废）。
 watch([machineId, agent, readinessHolds], ([mid, name, holds], [oldMid, oldName]) => {
-  if (mid === oldMid && name === oldName && !holds && !checking.value) queue.settle()
+  if (mid === oldMid && name === oldName && !holds) settleQueue()
 })
 const busy = computed(() => starter.busy.value || inlineTerminal.value?.phase === 'connecting' || actionBusy.value || delivering.value)
 const sendDisabled = computed(() => busy.value || queue.queued.value || !(formOk.value && !codenameBlocked.value))

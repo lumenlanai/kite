@@ -27,9 +27,9 @@ import { dismissToast, useToasts } from '../composables/useToast'
 
 const ALL = ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'win-x64']
 const catalog = vi.hoisted(() => ({ rows: [] as AgentCatalogItem[] }))
-const runOpts = vi.hoisted(() => ({ models: [] as ModelOption[], efforts: [] as EffortOption[] }))
+const runOpts = vi.hoisted(() => ({ models: [] as ModelOption[], efforts: [] as EffortOption[], ready: Promise.resolve() }))
 vi.mock('../api/agentCatalog', async (orig) => ({ ...(await orig<typeof import('../api/agentCatalog')>()), fetchAgentCatalog: async () => catalog.rows }))
-vi.mock('../api/modelOptions', async (orig) => ({ ...(await orig<typeof import('../api/modelOptions')>()), fetchRunOptions: async () => ({ models: runOpts.models, efforts: runOpts.efforts }) }))
+vi.mock('../api/modelOptions', async (orig) => ({ ...(await orig<typeof import('../api/modelOptions')>()), fetchRunOptions: async () => { await runOpts.ready; return { models: runOpts.models, efforts: runOpts.efforts } } }))
 // 检查一直在进行中：面板停在「正在检查」。
 const readinessCheck = vi.hoisted(() => vi.fn((_machineId: string, _agent: string) => new Promise<AgentReadiness | null>(() => {})))
 const readinessLatest = vi.hoisted(() => vi.fn(async (_machineId: string, _agent: string): Promise<AgentReadiness | null> => null))
@@ -285,8 +285,26 @@ describe('新建对话的就绪检查与密钥入口', () => {
       expect(send(blocked).attributes('disabled')).toBeUndefined()
       blocked.unmount()
 
-      // 两台都没有结果：m1 等了 4 秒后换到 m2，从头计时；期间点的发送满 5 秒自动接着提交，m1 迟到的坏结果不影响 m2。
+      // 清单还没回就点了发送：清单先回来时不提交、也不丢掉这一下，等检查满 5 秒才提交，且只提交一次。
       stored.clear()
+      let listReady!: () => void
+      runOpts.ready = new Promise((done) => { listReady = done })
+      const early = await open()
+      await send(early).trigger('click')
+      listReady()
+      await settle()
+      expect(started).not.toHaveBeenCalled()
+      expect(send(early).attributes('aria-busy')).toBe('true')
+      expect(send(early).attributes('disabled')).toBeDefined()
+      expect(early.text()).not.toContain('有一项没有通过核对')
+      await vi.advanceTimersByTimeAsync(5100)
+      await settle()
+      answer.get('m1')!(mockReadiness('m1', 'zz-agent', 'ready'))
+      await settle()
+      expect(started).toHaveBeenCalledTimes(1)
+      early.unmount()
+
+      // 两台都没有结果：m1 等了 4 秒后换到 m2，从头计时；期间点的发送满 5 秒自动接着提交，m1 迟到的坏结果不影响 m2。
       const none = await open()
       expect(panel(none).attributes('data-state')).toBe('checking')
       await vi.advanceTimersByTimeAsync(4000)
@@ -309,6 +327,7 @@ describe('新建对话的就绪检查与密钥入口', () => {
       expect(panel(none).attributes('data-state')).toBe('blocked')
       none.unmount()
     } finally {
+      runOpts.ready = Promise.resolve()
       vi.useRealTimers()
       started.mockRestore()
       readinessLatest.mockImplementation(async () => null)
