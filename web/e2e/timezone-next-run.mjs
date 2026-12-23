@@ -40,7 +40,7 @@ try {
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', timezoneId: LA })
   await page.addInitScript((wsBase) => { window.__KITE_RUNTIME__ = { wsBase } }, `ws://${RELAY}/v1/web/connect`)
   for (const first of [page.getByTestId('uimode-pick-easy'), page.locator('.tut-skip')]) await page.addLocatorHandler(first, () => first.click())
-  await page.goto(new URL('/automations', process.env.BASE_URL).href)
+  await page.goto(new URL('/automations?mock=0', process.env.BASE_URL).href)
   await page.getByTestId('solo-login-password').fill(password)
   await page.getByTestId('solo-login-submit').click()
   await page.getByTestId('bots-new').click()
