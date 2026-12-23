@@ -921,21 +921,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	}
 	// Grok 退出码 0 不等于成功（工具被拒时整轮取消，照样退 0），成败看结果行，要赶在按退出码判之前。
 	if headlessStreamFor(vendor) == headlessStreamGrok {
-		text, code := grok.outcome(r)
-		if code != "" {
-			resp.Status = wire.RemoteStatusError
-			resp.ErrorCode = code
-			resp.Error = fmt.Sprintf("agent exited %d without a successful result", r.exitCode)
-			if diagnostic := remoteAgentDiagnostic(r.stderr); diagnostic != "" {
-				resp.Error += "：" + diagnostic
-			}
-			l.logRemoteAgentFailure(req, vendor, resp.Error, r)
-			return resp
-		}
-		resp.Result, resp.Status = text, wire.RemoteStatusOK
-		l.log.Info("跨机 remote_agent 完成", zap.String("origin", req.OriginMachineID),
-			zap.String("reqId", req.ReqID), zap.String("vendor", vendor), zap.Int("exit", r.exitCode))
-		return resp
+		return l.finishGrokAgent(req, vendor, resp, r, &grok)
 	}
 	// agent 的 stdout 才是业务结果通道；stderr 是 CLI 诊断，绝不能在失败时冒充 Result。
 	// RC2 的真实 Codex 进程因代理不可达 exit 1、没有 assistant/stdout，但 stderr 非空；

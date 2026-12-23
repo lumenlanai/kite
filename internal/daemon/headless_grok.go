@@ -2,7 +2,10 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
+
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -124,6 +127,24 @@ func (s *grokStream) outcome(r cappedProcResult) (string, string) {
 		return "", wire.RemoteAgentErrorResultMissing
 	}
 	return text, ""
+}
+
+func (l *RelayLink) finishGrokAgent(req wire.RemoteAgentRequest, vendor string,
+	resp wire.RemoteAgentResponse, r cappedProcResult, stream *grokStream) wire.RemoteAgentResponse {
+	text, code := stream.outcome(r)
+	if code != "" {
+		resp.Status, resp.ErrorCode = wire.RemoteStatusError, code
+		resp.Error = fmt.Sprintf("agent exited %d without a successful result", r.exitCode)
+		if diagnostic := remoteAgentDiagnostic(r.stderr); diagnostic != "" {
+			resp.Error += "：" + diagnostic
+		}
+		l.logRemoteAgentFailure(req, vendor, resp.Error, r)
+		return resp
+	}
+	resp.Result, resp.Status = text, wire.RemoteStatusOK
+	l.log.Info("跨机 remote_agent 完成", zap.String("origin", req.OriginMachineID),
+		zap.String("reqId", req.ReqID), zap.String("vendor", vendor), zap.Int("exit", r.exitCode))
+	return resp
 }
 
 // grokFailureCode 按 Grok 自己的错误文字归类；认不出回空。
