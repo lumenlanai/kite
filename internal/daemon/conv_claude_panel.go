@@ -72,14 +72,9 @@ func claudePanel(screen []byte) (result claudePanelResult) {
 		p.kind = "approval"
 	case strings.HasPrefix(hint, "tab to amend · ") && strings.HasSuffix(hint, "esc to cancel"): // 2.1.357 实拍
 		p.kind = "approval"
-		// 这种页脚下认不全的框仍交给通用菜单识别（和以前一样能在终端菜单里答）；无编号的工具框除外，
-		// 它只收用户本人的点选，认不全也不能从别的识别口漏出去。
-		defer func() {
-			last := footer - 1
-			for last > 0 && strings.TrimSpace(lines[last]) == "" {
-				last--
-			}
-			if !result.ok && (convUniqueTitle(lines, convToolTitle) < 1 || claudeApprovalOptionRE.MatchString(lines[last])) {
+		// 认不全的框仍交给通用菜单识别；无编号的工具框除外（只收用户本人点选），认不全也不能从别的识别口漏出去。
+		defer func() { // 实拍版式：末个选项、空行、页脚
+			if !result.ok && (convUniqueTitle(lines, convToolTitle) < 1 || claudeApprovalOptionRE.MatchString(lines[max(footer-2, 0)])) {
 				result = claudePanelResult{}
 			}
 		}()
@@ -90,14 +85,11 @@ func claudePanel(screen []byte) (result claudePanelResult) {
 		return claudePanelResult{}
 	}
 	p.present = true
-	start := -1
-	optionStart := -1
-	re := claudeQuestionOptionRE
-	style := wire.TermMenuStyleArrow
+	start, optionStart := -1, -1
+	re, style := claudeQuestionOptionRE, wire.TermMenuStyleArrow
 	modern, unnumbered := false, false
 	if p.kind == "question" {
-		titles := 0
-		multi := false
+		titles, multi := 0, false
 		for i, line := range lines[:footer] {
 			single := claudeQuestionTitleRE.MatchString(line)
 			singleNew := claudeAskTitleNewRE.MatchString(line)

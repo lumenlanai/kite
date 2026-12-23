@@ -1751,7 +1751,7 @@ func (s *ptySession) selectPlain(menuID string, optIndex int) error {
 		return &menuSelectError{code: wire.MenuReasonChanged, msg: "菜单已变更，点选作废"}
 	}
 	if !conversation && m.userOnly {
-		return &menuSelectError{code: wire.MenuReasonUnsupported, msg: "这一框要用户本人在对话里处理"}
+		return &menuSelectError{code: wire.MenuReasonUnsupported, msg: "user confirmation required"}
 	}
 	if optIndex < 0 || optIndex >= len(m.options) {
 		return &menuSelectError{code: wire.MenuReasonOutOfRange, msg: "点选越界"}
