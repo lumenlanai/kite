@@ -533,7 +533,11 @@ func (a *App) phaseTurnDone(event wire.TurnDone) error {
 			code = ""
 		}
 	}
+	// 排着的换权限在状态迁移之前就把消息存住。
+	permission := a.permissionTurnEnding(event.SessionID)
 	err := a.transitionAndPublish(event.SessionID, kind, code, event.Generation, failure)
+	// 等下面的出队记到占位上之后才开始换。
+	defer a.permissionTurnEnded(permission, err)
 	if err == nil {
 		a.wakePhaseDrain(event.SessionID)
 		a.wakeSessionDeliveries(event.SessionID)

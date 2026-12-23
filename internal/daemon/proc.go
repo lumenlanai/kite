@@ -1849,7 +1849,9 @@ func (p *ProcSupervisor) PreflightPermissionSwitch(ctx context.Context, cmd wire
 	if sess == nil || cmd.RunID != "" && meta.lifecycleRunID != cmd.RunID {
 		return errKillSessionNotFound
 	}
-	if cmd.Reason != "permission_switch" || !validResumePermissionMode(meta.vendor, cmd.PreflightMode) {
+	// 按新建规则解析时空串就是默认档。
+	asDefault := cmd.PermissionResolve && cmd.PreflightMode == ""
+	if cmd.Reason != "permission_switch" || !asDefault && !validResumePermissionMode(meta.vendor, cmd.PreflightMode) {
 		return errKillPermissionMode
 	}
 	if _, acp := sess.(*acpSession); acp {

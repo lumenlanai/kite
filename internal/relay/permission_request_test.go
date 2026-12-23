@@ -10,15 +10,13 @@ import (
 
 const permTestOwner, permTestMachine, permTestSID = "owner", "m-perm-req", "s-perm-req"
 
-// newPermissionRequestFixture 装一台在线的新版电脑和一个以「manual」开的对话，入口打开。
+// newPermissionRequestFixture 装一台在线的新版电脑和一个以「manual」开的对话。
 func newPermissionRequestFixture(t *testing.T) (*App, *wsConn, *[]string) {
 	t.Helper()
-	permissionSwitchOpen.Store(true)
-	t.Cleanup(func() { permissionSwitchOpen.Store(false) })
 	a := newTestApp()
 	a.cfg.DemoActors = []string{"demo"}
 	launched := &[]string{}
-	a.permissionLaunch = func(_, requestID string) { *launched = append(*launched, requestID) }
+	a.permissionLaunch = func(_, requestID string) error { *launched = append(*launched, requestID); return nil }
 	conn := seedOwnedMachine(a, permTestOwner, permTestMachine, "")
 	conn.sessionResumeModeCap, conn.sessionResumeModeV2Cap, conn.switchModelCap, conn.sessionShellsCap = true, true, true, true
 	a.registry.ApplyReportedAgents(permTestMachine, []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, Models: []string{"claude-opus-5-5", "claude-sonnet-5-5"},
@@ -148,12 +146,9 @@ func TestPermissionSwitchGuards(t *testing.T) {
 	conn.sessionResumeModeV2Cap = false
 	refuse(permTestSID, "auto", 409, "machine_outdated")
 	conn.sessionResumeModeV2Cap = true
-	permissionSwitchOpen.Store(false)
-	refuse(permTestSID, "auto", 409, "machine_outdated")
-	if v := view(); v.Available || v.Approved != "manual" {
-		t.Fatalf("closed view = %+v", v)
+	if v := view(); !v.Available || v.Approved != "manual" {
+		t.Fatalf("view = %+v", v)
 	}
-	permissionSwitchOpen.Store(true)
 
 	// 换模型还排着时不能换权限。
 	startPermissionTurn(t, a)

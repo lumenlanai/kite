@@ -779,7 +779,7 @@ func (a *App) prepareEndedSessionRemoval(ctx context.Context, actor, sid string,
 	// session.started decision has not returned yet. Deleting now would erase the row,
 	// clear the marker and send session.forget while a native resume may still be about
 	// to cross the admission barrier. Keep the lifecycle/tombstone intact for retry.
-	if a.resumeInflight != nil && a.resumeInflight.active(sid) {
+	if a.resumeInflight != nil && a.resumeInflight.active(sid) || a.permissionHeld(sid) {
 		return Session{}, true, "session_resuming"
 	}
 	if sess.EndedAt != nil {
@@ -886,6 +886,14 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 	if !ok {
 		return "not_found"
 	}
+	// 换权限期间只有那条流程自己能续接；用户关了对话就谁也不续。
+	if ph := a.permissionSwitchOf(sid); ph != nil {
+		if step, closing, _ := a.ownsPermissionHold(ph); closing {
+			return errSwitchSessionEnded
+		} else if step >= permissionStepHolding && auditExtra != "permission_switch" {
+			return "resuming"
+		}
+	}
 	if sess.Purpose == wire.SessionPurposeAutomation && auditExtra != "bot_follow_up" {
 		return "not_resumable"
 	}
@@ -972,6 +980,9 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 		resumeRunID = "" // a legacy lifecycle never carries a runId (R1)
 	}
 	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode, Purpose: purpose}
+	if conn, online := a.hub.DaemonConn(sess.MachineID); auditExtra == "permission_switch" && online {
+		resume.PermissionResolve = conn.sessionResumeModeV2Cap
+	}
 	if sess.DispatchedBySession != "" || sess.DispatchedByCredential != "" {
 		resume.NativeTimers = a.nativeTimersFor(sess.MachineID)
 	}

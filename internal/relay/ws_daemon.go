@@ -598,6 +598,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		a.failInitialStarts(context.Background(), machineID, "", nil)
 		a.audit.Log(AuditEntry{Kind: AuditMachineDisconnect, MachineID: machineID, Actor: "daemon"})
 		a.switchMachineOffline(machineID) // 排队的换模型请求落 failed(machine_offline)，生效中的落 unconfirmed
+		go a.permissionMachineOffline(machineID)
 		// 只有机器真离线（无重连接管）才清额度 pending；旧连接被新连接替换时不能误删
 		// 已投给新连接的请求。迟到 quota response 据此 fail-close，不等 TTL。
 		a.agentQuotaReqs.dropMachine(machineID)

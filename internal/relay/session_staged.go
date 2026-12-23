@@ -285,6 +285,15 @@ func (a *App) stagedBusy(sid string) (busy bool, windowID string) {
 		return false, ""
 	}
 	windowID = a.updateWindowHolds(s).id
+	// 换权限期间按开始换时定下的算，进程停没停不改变先后。
+	a.permissionSwitchMu.Lock()
+	ph := a.permissionSwitching[sid]
+	held := ph != nil && ph.step >= permissionStepHolding
+	heldBusy := held && ph.busy
+	a.permissionSwitchMu.Unlock()
+	if held {
+		return heldBusy || windowID != "", windowID
+	}
 	return turnStartBlockedReason(s, false) == turnStartBlockedRunning || windowID != "", windowID
 }
 
@@ -352,6 +361,10 @@ func (a *App) stagedOnTurnDone(ev wire.TurnDone) {
 	if op.Kind == stagedq.OpTurnEnded && ev.ModelStop != nil && a.modelStopHoldTurn(ev) {
 		op.Kind = stagedq.OpTurnYielded
 	}
+	// 换权限占着位：这次出队记在占位上，收口时再执行；旧进程被停产生的「中断」丢掉，不让列表停住。
+	if a.deferTurnForPermission(ev.SessionID, op) {
+		return
+	}
 	// 一轮结束先让切换槽走（S5）：排队的换模型请求此刻下发，排队条队首等它到终态再放。
 	if a.switchOnTurnEnd(ev.SessionID, op) {
 		return
@@ -363,9 +376,23 @@ func (a *App) stagedOnTurnDone(ev wire.TurnDone) {
 	_, _ = a.stagedDo(ctx, ev.SessionID, op, nil)
 }
 
+func (a *App) deferTurnForPermission(sid string, op stagedq.Op) bool {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	ph := a.permissionSwitching[sid]
+	if ph == nil || ph.step < permissionStepHolding {
+		return false
+	}
+	if ph.step == permissionStepHolding && ph.turnOp == nil {
+		ph.turnOp = &op
+	}
+	return true
+}
+
 // stagedSessionEnded / stagedSessionResumed / stagedSessionRemoved 接会话生命周期。
 func (a *App) stagedSessionEnded(sid string) {
 	a.switchSessionEnded(sid)
+	go a.permissionSessionEnded(sid)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_, _ = a.stagedDo(ctx, sid, stagedq.Op{Kind: stagedq.OpSessionEnded}, nil)

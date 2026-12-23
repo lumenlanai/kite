@@ -191,6 +191,14 @@ func (w *watchService) renderTimerWake(t timerRow, k int) string {
 //   - 对话已经真正结束（或已被删除）记 skipped；
 //   - 对话暂时不可用（可恢复的结束、离线）保持 pending，恢复运行后由补投任务按同一个编号补投。
 func (w *watchService) deliverWake(ctx context.Context, wk wakeRow) {
+	// 换权限期间保持待投，收口前按原定时刻补建。
+	if w.a.permissionHeld(wk.SessionID) {
+		return
+	}
+	w.sendWake(ctx, wk, time.Time{})
+}
+
+func (w *watchService) sendWake(ctx context.Context, wk wakeRow, acceptedAt time.Time) {
 	a := w.a
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -220,7 +228,7 @@ func (w *watchService) deliverWake(ctx context.Context, wk wakeRow) {
 	if _, verr := a.machineVisibleToChecked(wk.Owner, sess.MachineID); verr != nil {
 		return
 	}
-	_, err := a.queueSessionDelivery(ctx, wk.Owner, wk.SessionID, wk.DeliveryID, wk.Text, "system", nil, deliveryOpts{WhenBusy: "queue", OnQuestion: "wait"})
+	_, err := a.queueSessionDelivery(ctx, wk.Owner, wk.SessionID, wk.DeliveryID, wk.Text, "system", nil, deliveryOpts{WhenBusy: "queue", OnQuestion: "wait", AcceptedAt: acceptedAt})
 	if err != nil {
 		switch err.Error() {
 		case "invalid_input", "not_found", "unsupported_session":
@@ -232,6 +240,23 @@ func (w *watchService) deliverWake(ctx context.Context, wk wakeRow) {
 		return
 	}
 	w.settleWakeAfter(ctx, wk, wakeHandled)
+}
+
+// flushPermissionWakes 把换权限期间到点的叫醒按原定时刻建成送达记录。
+func (a *App) flushPermissionWakes(sid string) {
+	if a.watch == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rows, err := a.watch.st.pendingWakesOf(ctx, sid)
+	if err != nil {
+		a.log.Warn("relay: 读换权限期间的叫醒失败", zap.String("session", sid), zap.Error(err))
+		return
+	}
+	for _, wk := range rows {
+		a.watch.sendWake(ctx, wk, time.UnixMilli(wk.CreatedAt))
+	}
 }
 
 // settleWakeAfter 结案后：定时器用完且最后一次已投递、或叫醒因对话结束而跳过时，检查是否清空了最后一个等待项。

@@ -631,9 +631,9 @@ type App struct {
 	permissionSwitchMu      sync.Mutex
 	permissionSwitching     map[string]*permissionSwitch
 	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
-	permissionRequestMu     sync.Mutex // 串行化用户换档的提请与取消；排在 switches.mu 之前
-	// permissionLaunch 开始真正的停止与续接，在所有锁外调用；接上之前为 nil，入口同时关着。
-	permissionLaunch func(sessionID, requestID string)
+	permissionRequestMu     sync.Mutex // 串行化换权限记录的读改写；在全局锁序里的位置见 session_permission_switch.go
+	// permissionLaunch 开始停止与续接，在所有锁外调用。
+	permissionLaunch func(sessionID, requestID string) error
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。
@@ -1479,6 +1479,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.noticeRefs = newNoticeRefStore(nil)
 	app.staged = newStagedStore(nil)
 	app.stagedTimers.at = map[string]*time.Timer{}
+	app.permissionLaunch = app.launchPermissionSwitch
 	app.switches = newSwitchManager() // poll-ok: daemon 回的切换结果帧是主信号；里面的定时器只是「迟迟不回」时收口的上限
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
 		app.modelStops = newModelStopStore(pg.db)
@@ -3204,6 +3205,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		if a.sessions.SetBackgroundShells(ev.SessionID, ev.Shells) {
 			_ = a.publishCurrentPhase(ev.SessionID)
 			if ev.Shells == 0 {
+				a.kickPermissionSwitch(ev.SessionID)
 				a.wakeUpgrade(machineID)
 			}
 		}
@@ -4219,6 +4221,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	skipped := 0
 	// 结束行动时因机器离线延后收起的会话：机器回来、对账做完之后再推进（只起协程，推进里查库不占着机器锁）。
 	defer func() { go a.advanceDeferredTidiesOnMachine(machineID) }()
+	defer a.permissionReconciled(machineID)
 	live := make(map[string]struct{}, len(hello.RunningSessions))
 	for _, id := range hello.RunningSessions {
 		if id != "" {
@@ -6345,6 +6348,8 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillFailed, Code: "denied", Message: "没有关闭该会话的权限"})
 		return "not_found"
 	}
+	// 换权限换到一半时关对话：先让那边不再续接。旧进程已停、新进程没起时下面按「早已结束」受理。
+	a.closePermissionSwitch(cmd.SessionID)
 	// 结束是幂等的：会话早已结束时再结束一次，当作已受理（不再发给机器、不报错）。
 	if cur, found := a.sessions.Get(cmd.SessionID); found && cur.EndedAt != nil {
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillAccepted, Code: wire.SessionKillCodeAlreadyEnded})
