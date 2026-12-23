@@ -158,8 +158,10 @@ const title = computed(() => (edit.value ? pt('plugins.form.editTitle', { name: 
 </template>
 
 <style scoped>
-.pgf { display: flex; flex-direction: column; gap: 4px; max-width: 680px; padding: 14px 18px 20px; }
+.pgf { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 4px 20px; padding: 14px 18px 20px; }
 .pgf-f { display: grid; gap: 6px; padding-top: 6px; }
+/* 标题与「什么时候用」在宽的地方并排；正文、插件和谁能用各占整行。 */
+@container (min-width: 620px) { .pgf { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pgf > div { grid-column: 1 / -1; } }
 .pgf-l { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .pgf-l small { font-weight: 400; color: var(--ink-faint); font-size: 12px; }
 .pgf-in { display: block; width: 100%; box-sizing: border-box; padding: 8px 12px; font: inherit; font-size: 13.5px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; outline: none; }

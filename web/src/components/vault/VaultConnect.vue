@@ -3,7 +3,8 @@
 //   · 自带保险箱：选已存的，或在这里新填一份（点页面的主按钮才保存，对方不认就不保存）；
 //   · 装了密钥保管应用：放它自己的框，选、新建、允许都在框里完成，云鸢的页面读不到框里的内容，只拿回一个编号。
 //
-// 属性：plugin 要连接的插件；method 填密钥的那种方式（kind 为 secret）；busy 正在保存或连接，期间不能改。
+// 属性：plugin 要连接的插件；method 填密钥的那种方式（kind 为 secret）；busy 正在保存或连接，期间不能改；
+//       preselect 保管应用里要预选的那一把（编号）：给了就直接打开它的框。
 // 事件：submit 在输入框里按了回车，等同点主按钮。
 // 对外（ref）：
 //   ready   可以点主按钮了；
@@ -28,7 +29,7 @@ import { lt } from '../../util/opsFormat'
 import { pname, siteText } from '../plugins/pluginText'
 import { keeperName } from '../settings/vaultText'
 
-const props = defineProps<{ plugin: PluginView; method: PluginConnectMethod; busy: boolean }>()
+const props = defineProps<{ plugin: PluginView; method: PluginConnectMethod; busy: boolean; preselect?: string }>()
 const emit = defineEmits<{ submit: [] }>()
 const caps = useWebCapsStore()
 const app = computed(() => caps.mcpCredentialVault)
@@ -65,7 +66,7 @@ watch(() => [props.method.id, props.plugin.installId, app.value], async () => {
 
 // ── 密钥保管应用 ──
 // 已经连着一份时先不开框：框里一点「允许」就换掉原来那份，要用户自己点开。
-const frame = ref<'open' | 'closed'>(current.value ? 'closed' : 'open')
+const frame = ref<'open' | 'closed'>(current.value && !props.preselect ? 'closed' : 'open')
 // 点开后把整块滚进视野，框底的「允许」不用再找。
 const box = ref<{ $el: HTMLElement } | null>(null)
 async function openFrame() { frame.value = 'open'; await nextTick(); box.value?.$el.scrollIntoView({ block: 'end' }) }
@@ -73,7 +74,7 @@ const picked = ref<{ bindingId: string; name: string } | null>(null)
 // 保管应用按服务名认是哪一家：取「服务/凭据类型」里前一段。
 const service = computed(() => (props.method.vaultType ?? '').split('/')[0] ?? '')
 const credType = computed(() => ((props.method.fields?.length ?? 0) > 1 ? 'access_key' : 'api_token'))
-const path = computed(() => `/embed/mcp/bind?${new URLSearchParams({ service: service.value, type: credType.value, targetId: props.plugin.serviceId ?? '', name: pname(props.plugin).slice(0, 64) })}#${new URLSearchParams({ cap: FRAME_CAP_OPS_CHOOSE })}`)
+const path = computed(() => `/embed/mcp/bind?${new URLSearchParams({ service: service.value, type: credType.value, targetId: props.plugin.serviceId ?? '', name: pname(props.plugin).slice(0, 64) })}#${new URLSearchParams({ cap: FRAME_CAP_OPS_CHOOSE, ...(props.preselect ? { cred: props.preselect } : {}) })}`)
 async function onBound(r: { outcome: string; bindingId?: string; credentialId?: string; name?: string }) {
   if (r.outcome !== 'bound' || !r.bindingId) return
   picked.value = { bindingId: r.bindingId, name: r.name ?? '' }

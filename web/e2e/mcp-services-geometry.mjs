@@ -389,7 +389,7 @@ const ROW = '[data-testid="vault-row"]'
 const rowOf = (name) => `${ROW}:has(b[title="${name}"])`
 const names = (page) => page.$$eval(`${ROW} b`, (es) => es.map((e) => e.textContent))
 const noSideScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sv, .sv *, dialog[open], dialog[open] *')].every((e) => !['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.scrollWidth <= e.clientWidth + 1))
-const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', '阿里云运维子账号', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'Postmark 账号令牌', 'DeepSeek']
+const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', 'Sentry', '阿里云访问密钥', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'Postmark 账号令牌', '火山引擎访问密钥', 'AWS 只读密钥', 'lin-demo', 'DeepSeek']
 for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) {
   // 一东一西两个时区：到期日显示的都得是选的那天。
   const page = await newPage(vp, { timezoneId: vp === WIDE ? 'Asia/Shanghai' : 'America/Los_Angeles' })
@@ -419,6 +419,11 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
     check(sameRects(parts, await rects(page, PARTS)), `${tag} 提示出现后弹框里有东西挪了位`)
     check((await page.inputValue('[data-testid="vault-field-token"]')) === 'bad-value', `${tag} 没通过时已填的内容没了`)
     check(await noSideScroll(page), `${tag} 更换弹框有横向滚动`)
+    // 插件更新后密钥要送去新的地方：说去重新连接，不叫人再试；弹框与已填内容不动。
+    await page.fill('[data-testid="vault-field-token"]', 'moved-value')
+    await page.click('[data-testid="vault-save"]')
+    await page.locator('[data-testid="toast"]', { hasText: '这个插件更新后，密钥会送到新的地方。请到插件页重新连接。' }).waitFor({ timeout: 8000 })
+    check(sameRects(parts, await rects(page, PARTS)) && (await page.inputValue('[data-testid="vault-field-token"]')) === 'moved-value', `${tag} 提示重新连接时弹框有东西挪了位或已填的内容没了`)
     await page.click('[data-testid="vault-expires"]')
     await page.waitForSelector('[data-testid="vault-expires-pop"]')
     await page.keyboard.press('Escape')
@@ -440,7 +445,7 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
     check(JSON.stringify(await names(page)) === JSON.stringify(VAULT_ROWS) && sameRects(before, await rects(page, ROW)), `${tag} 更换后有行挪了位：${rectDiff(before, await rects(page, ROW))}`)
     // 删除：列出受影响的插件；弹框开着时各行不动，删掉后上面的行不动、下面的只补上一行。
     await page.click(`${rowOf('GitHub 个人令牌')} [data-testid="vault-delete"]`)
-    check((await page.innerText('[data-testid="vault-remove-uses"]')).split('\n').filter(Boolean).join() === '发布说明助手,议题周报,GitHub', `${tag} 删除前没有列全受影响的插件`)
+    check((await page.innerText('[data-testid="vault-remove-uses"]')).split('\n').filter(Boolean).join() === '发布说明助手,议题周报,评审助手', `${tag} 删除前没有列全受影响的插件`)
     check(sameRects(before, await rects(page, ROW)), `${tag} 删除弹框打开后有行挪了位`)
     await page.click('[data-testid="vault-remove-go"]')
     await page.waitForSelector(rowOf('GitHub 个人令牌'), { state: 'detached', timeout: 10_000 })
@@ -461,7 +466,7 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
     check(await noSideScroll(page), `${tag} 录入区块有横向滚动`)
     await scene('keytail-current', '[data-testid="vault-app-row"]')
     check((await page.innerText('[data-testid="vault-app-row"]')).includes('点「允许」后，原来那份会马上停用。'), `${tag} 保管应用换一份之前没有说明`)
-    await page.goto(urlOf(), { waitUntil: 'load' })
+    await page.goto(urlOf('mcpCaps=keeper'), { waitUntil: 'load' })
     await page.waitForSelector(READY, { state: 'attached', timeout: 60_000 })
     await settle(page)
     check((await page.locator('[data-tab="plugins"]').count()) && !(await page.locator('[data-tab="vault"]').count()), `${tag} 装了保管应用还有保险箱页`)
@@ -469,6 +474,176 @@ for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) 
   } catch (e) {
     failures.push(`${tag} 脚本异常：${String(e.message).split('\n').slice(0, 3).join(' ⏎ ')}`)
     await page.screenshot({ path: path.join(out, `error-vault-${vp.width}.png`) }).catch(() => undefined)
+    await page.close().catch(() => undefined)
+  }
+}
+
+// —— 连接账号：每种状态的状态行与主按钮；结果出现前后各块不动；教程弹框照样显示没见过的一家；390 宽无横向滚动 ——
+const CONNECT = {
+  zh: {
+    login: ['会在新窗口打开云帆的授权页。连接一次就好，日常使用不再问你；花钱和删除仍会先请你确认。', '去授权'],
+    waiting: ['正在等你在云帆完成授权，完成后这里会自动更新。', '重新打开授权页'],
+    canceled: ['这次没有授权。想好了随时可以再去。', '去授权'],
+    scope_short: ['这次给的权限不够用，请重新授权，并保留列出的全部权限。', '去授权'],
+    blocked: '浏览器没让新窗口打开，请再点一次「重新打开授权页」。',
+    'renew-unknown': ['上次续期没有得到云帆的回应，请重新授权一次。', '去授权'],
+    'app-own': ['你的云鸢用的是自己的网址，云帆需要先认识它。只需登记一次，之后大家都能直接授权。', '保存，接着授权'],
+    'app-ask-admin': ['这里还没登记云帆的应用，请管理员先登记。', '去授权'],
+    unavailable: ['这种方式暂不可用。', '去授权'],
+  },
+  en: {
+    login: ['The Sailboard authorization page opens in a new window. You only do this once. Spending and deleting still need your approval.', 'Authorize'],
+    waiting: ['Waiting for you to finish on Sailboard. This page updates when you’re done.', 'Reopen authorization page'],
+    canceled: ['You didn’t authorize it this time. You can come back whenever you’re ready.', 'Authorize'],
+    scope_short: ['It didn’t get all the permissions it needs. Authorize again and keep everything listed.', 'Authorize'],
+    blocked: 'Your browser blocked the new window. Select “Reopen authorization page” to try again.',
+    'renew-unknown': ['Sailboard didn’t respond to the last renewal. Authorize again.', 'Authorize'],
+    'app-own': ['Your Kite runs on your own address, so Sailboard needs to know about it first. You do this once, and then everyone can authorize directly.', 'Save and continue'],
+    'app-ask-admin': ['No app is registered with Sailboard here yet. Ask an admin to register it.', 'Authorize'],
+    unavailable: ['This way of connecting isn’t available.', 'Authorize'],
+  },
+}
+const STATUS = '[data-testid="plugin-connect-status"]'
+const GO = '[data-testid="plugin-connect-go"]'
+const BLOCKS = '.pph, .pcn > *'
+for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 'en']) {
+  const page = await newPage(vp)
+  const tag = `[连接账号 ${vp.width} ${lang}]`
+  const words = CONNECT[lang]
+  const scene = async (c, sel = STATUS) => { at(`${tag} ${c}`); await page.goto(`${base}/preview.html?scene=connect&case=${c}&lang=${lang}`, { waitUntil: 'load' }); await page.waitForSelector(sel, { timeout: 60_000 }); await settle(page) }
+  const says = async (key) => {
+    await page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent === t, [STATUS, words[key][0]], { timeout: 8000 }).catch(() => undefined)
+    const got = [await page.textContent(STATUS), (await page.textContent(GO)).trim()]
+    check(got.join('|') === words[key].join('|'), `${tag} ${key} 的状态行或主按钮不对：${got.join('|')}`)
+    check(await page.$eval(STATUS, (e) => e.scrollHeight <= e.clientHeight + 1), `${tag} ${key} 的状态行被截断`)
+  }
+  const flat = async (what) => check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sd-pane, .sd-pane *, dialog[open], dialog[open] *')].every((e) => !['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.scrollWidth <= e.clientWidth + 1)), `${tag} ${what} 有横向滚动`)
+  // 打开示例授权页：给了 pick 就在那一页点它，由真实的回调页交回结果；没给就直接关掉窗口。
+  const authorize = async (pick, sel = GO) => {
+    const [pop] = await Promise.all([page.waitForEvent('popup', { timeout: 8000 }), page.click(sel)])
+    await pop.waitForURL('**/sample-authorize.html?*', { timeout: 8000 })
+    if (!pick) return pop.close()
+    await says('waiting')
+    const closed = pick === 'approve' && pop.waitForEvent('close', { timeout: 60_000 })
+    await pop.click(`[data-testid="sample-${pick}"]`)
+    // 连上了，那个窗口自己关掉，原来这一页出浮层；没连上的留着，跳回设置。
+    if (closed) {
+      await closed.catch(() => check(false, `${tag} 授权成功后新窗口没有关掉`))
+      return check(await page.waitForFunction((x) => [...document.querySelectorAll('.toast-msg')].some((e) => e.textContent.includes(x)), lang === 'zh' ? '已连接你的' : 'account is connected', { timeout: 8000 }).then(() => true, () => false), `${tag} 授权成功后原窗口没有「已连接」的浮层`)
+    }
+    await pop.waitForSelector('[data-testid="plugins-ready"]', { state: 'attached', timeout: 60_000 })
+    await pop.close()
+  }
+  try {
+    await scene('login')
+    await says('login')
+    await flat('连接页')
+    const blocks = await rects(page, BLOCKS)
+    for (const outcome of ['scope_short', 'canceled']) {
+      await authorize(outcome === 'scope_short' ? 'short' : '')
+      if (outcome === 'canceled') {
+        // 窗口直接关掉了：原来这一页照旧等着，也能先不授权。
+        await says('waiting')
+        check(sameRects(blocks, await rects(page, BLOCKS)), `${tag} 等授权时有块挪了位：${rectDiff(blocks, await rects(page, BLOCKS))}`)
+        await page.click('[data-testid="plugin-connect-cancel"]')
+      }
+      await says(outcome)
+      check(sameRects(blocks, await rects(page, BLOCKS)), `${tag} ${outcome} 后有块挪了位：${rectDiff(blocks, await rects(page, BLOCKS))}`)
+    }
+    await page.evaluate(() => { window.realOpen = window.open; window.open = () => null })
+    await page.click(GO)
+    await page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent === t, [STATUS, words.blocked], { timeout: 8000 })
+    check((await page.textContent(GO)).trim() === words.waiting[1], `${tag} 窗口被拦时主按钮不是「重新打开授权页」`)
+    await page.evaluate(() => { window.open = window.realOpen })
+    await authorize('approve')
+    await page.waitForSelector('[data-testid="plugin-connection"][data-status="connected"]', { timeout: 10_000 })
+    for (const c of ['renew-unknown', 'app-own', 'app-ask-admin', 'unavailable']) {
+      await scene(c)
+      await says(c)
+      await flat(c)
+      if (c !== 'renew-unknown') check(await page.isDisabled(GO), `${tag} ${c} 时主按钮还能点`)
+      if (c === 'app-own') check((await page.innerText('.pcn-steps > li:last-child')).trim() === (lang === 'zh' ? '把它给你的两项填回来：' : 'Enter the two values it gives you:') && (await page.locator('.pcn-steps > li').count()) === 4, `${tag} 登记步骤的最后一步不是「填回来」`)
+    }
+    // 装完直接去授权：点安装的那一下窗口就开了。
+    await scene('install', '[data-testid="plugins-find-add-board"]')
+    await page.click('[data-testid="plugins-find-add-board"]')
+    await page.waitForSelector('[data-testid="plugin-confirm-connect"]')
+    await flat('安装确认')
+    await authorize('', '[data-testid="plugin-install"]')
+    await says('waiting')
+    // 教程：一家没见过的第三方。
+    await scene('guide')
+    await page.fill('[data-testid="vault-field-token"]', 'half-typed')
+    const form = await rects(page, `${BLOCKS}, .pcn input`)
+    await page.click('[data-testid="connect-guide-open"]')
+    await page.waitForSelector('[data-testid="connect-guide"]')
+    await settle(page)
+    const guide = await page.innerText('[data-testid="connect-guide"]')
+    for (const x of lang === 'zh' ? ['怎么拿到枫桥访问令牌', '这份教程由插件开发者提供。', '运行前请先看一遍', '打开枫桥的控制台，进「终端」。', '它会显示一个 <b>令牌</b>。', 'maplectl step 12 --name kite', '把令牌复制下来。'] : ['How to get your Maple access token', 'This guide was written by the plugin’s developer.', 'Read it before you run it', 'It shows a <b>token</b>.', 'maplectl step 12 --name kite', 'Copy the token.']) check(guide.includes(x), `${tag} 教程里没有「${x}」`)
+    check((await page.$$eval('[data-testid="guide-steps"] a', (es) => es.map((e) => `${e.href} ${e.target} ${e.rel}`).join())) === 'https://console.maple.example/terminal _blank noopener noreferrer', `${tag} 教程里的链接不对`)
+    await flat('教程')
+    await page.check('[data-testid="guide-way-1"]', { force: true })
+    check((await page.innerText('[data-testid="guide-steps"]')).includes('operator'), `${tag} 教程换不了做法`)
+    await page.screenshot({ path: path.join(out, `connect-guide-${vp.width}-${lang}.png`) })
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('[data-testid="connect-guide"]', { state: 'detached' })
+    check(await page.isVisible('[data-testid="plugin-connect"]'), `${tag} Esc 连设置一起关了`)
+    check((await page.inputValue('[data-testid="vault-field-token"]')) === 'half-typed' && sameRects(form, await rects(page, `${BLOCKS}, .pcn input`)), `${tag} 关掉教程后已填的内容没了或有块挪了位`)
+    // 账号卡、断开、列表、升级确认、等你决定的卡。
+    await scene('account', '[data-testid="plugin-conn-page"]')
+    await flat('账号卡')
+    for (const [c, text] of [['account', lang === 'zh' ? '重新连接前「看板助手」用不了' : 'won’t work until you reconnect'], ['account-left', lang === 'zh' ? '没能一并取消' : 'couldn’t be removed'], ['account-kept', lang === 'zh' ? '你的其它连接可能还在用' : 'your other connections may still use it']]) {
+      await scene(c, '[data-testid="plugin-conn-off"]')
+      await page.click('[data-testid="plugin-conn-off"]')
+      await page.waitForSelector('[data-testid="toast"]', { timeout: 8000 })
+      check((await page.innerText('[data-testid="toast"]')).includes(text), `${tag} ${c} 断开后的说明不对`)
+    }
+    // 更换那一把密钥（不在保险箱第一页）：名称取到前后各块不动；框弹在插件页上，找的时候、开着和关掉后各块都不动，焦点回到按钮。
+    const CARD = '[data-testid="plugin-connection"], [data-testid="plugin-connection"] :is(b, small, button)'
+    const [wait, named] = lang === 'zh' ? ['密钥 · 密钥保管应用', '密钥：云帆团队共用的长名字访问令牌 · 密钥保管应用'] : ['Key · Key Vault app', 'Key: 云帆团队共用的长名字访问令牌 · Key Vault app']
+    await scene('key-app', '[data-testid="plugin-conn-key"]')
+    const first = [await page.textContent('[data-testid="plugin-conn-key"]'), await rects(page, CARD)]
+    await page.waitForFunction((t) => document.querySelector('[data-testid="plugin-conn-key"]')?.textContent === t, named, { timeout: 8000 }).catch(() => undefined)
+    check(first[0] === wait && (await page.textContent('[data-testid="plugin-conn-key"]')) === named, `${tag} 没写明用的是哪一把：${first[0]} → ${await page.textContent('[data-testid="plugin-conn-key"]')}`)
+    check(sameRects(first[1], await rects(page, CARD)), `${tag} 密钥名称取到后有块挪了位：${rectDiff(first[1], await rects(page, CARD))}`)
+    check(await page.$$eval('[data-testid="plugin-connection"] button', (es) => es.every((e) => e.getBoundingClientRect().height < 30)), `${tag} 账号卡的按钮折行了`)
+    await flat('密钥账号卡')
+    await scene('key-vault', '[data-testid="plugin-conn-replace"]')
+    const REPLACE = '[data-testid="plugin-conn-replace"]'
+    const still = async (what) => check((await page.isVisible('[data-testid="plugin-detail"]')) && sameRects(parts, await rects(page, DETAIL_PARTS)), `${tag} ${what}不在插件页或有块挪了位：${rectDiff(parts, await rects(page, DETAIL_PARTS))}`)
+    const DETAIL_PARTS = `${CARD}, [data-testid="plugin-detail"] > *`
+    const parts = await rects(page, DETAIL_PARTS)
+    await page.click(REPLACE)
+    await page.waitForSelector(`${REPLACE}[aria-busy="true"]`)
+    await still('找密钥时')
+    await page.waitForSelector('[data-testid="vault-key-dialog"]', { timeout: 10_000 })
+    const box = await page.innerText('[data-testid="vault-key-dialog"]')
+    for (const x of lang === 'zh' ? ['更换「云帆访问令牌」', '用到它的 1 个插件'] : ['Replace “Sailboard access token”', 'The plugin that uses it']) check(box.includes(x), `${tag} 打开的不是那一把的更换框，没有「${x}」`)
+    await still('更换框打开后')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached' })
+    await still('更换框关掉后')
+    check(await page.$eval(REPLACE, (e) => e === document.activeElement), `${tag} 关掉更换框后焦点没回到按钮`)
+    // 被拒的旧密钥：主操作弹出更换框，换完账号行当场变回已连接，提示条没了，焦点落在账号行的按钮上。
+    await scene('key-rejected', '[data-testid="plugin-primary"]')
+    check((await page.textContent('[data-testid="plugin-primary"]')) === (lang === 'zh' ? '更换密钥' : 'Replace key'), `${tag} 密钥被拒时主操作不是「更换密钥」`)
+    check((await page.innerText('[data-testid="plugin-note"]')).includes(lang === 'zh' ? '云帆不再接受这份密钥，更换后智能体才能继续用「看板助手」。' : 'Sailboard no longer accepts this key. Replace it so your agents can keep using “Board helper”.'), `${tag} 密钥被拒时提示条没说要更换`)
+    await page.click('[data-testid="plugin-primary"]')
+    await page.waitForSelector('[data-testid="vault-key-dialog"]', { timeout: 10_000 })
+    await page.fill('[data-testid="vault-field-token"]', 'fresh-value')
+    await page.click('[data-testid="vault-save"]')
+    await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached', timeout: 8000 })
+    await page.waitForFunction((s) => document.querySelector('[data-testid="plugin-connection"]')?.dataset.status === 'connected' && !document.querySelector('[data-testid="plugin-primary"]') && document.activeElement === document.querySelector(s), REPLACE, { timeout: 5000 }).catch(() => check(false, `${tag} 换好后账号行没变回已连接，或焦点没回到按钮`))
+    await page.screenshot({ path: path.join(out, `connect-key-vault-${vp.width}-${lang}.png`) })
+    for (const [c, sel] of [['service', '[data-testid="plugin-connect-who"][data-kind="service"]'], ['per-call', '[data-testid="plugin-connect-who"][data-kind="plugin_per_call"]'], ['keeper-app', '[data-keeper="app"]'], ['host-update', '[data-testid="plugin-note"]'], ['upgrade', '[data-testid="plugin-reconnect-after"]'], ['list', '[data-testid="plugins-group-need"]'], ['card', '[data-testid="ops-call-connect-body"]']]) {
+      await scene(c, sel)
+      await flat(c)
+      await page.screenshot({ path: path.join(out, `connect-${c}-${vp.width}-${lang}.png`) })
+    }
+    await page.close()
+  } catch (e) {
+    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n').slice(0, 4).join(' ⏎ ')}`)
+    await page.screenshot({ path: path.join(out, `error-connect-${vp.width}-${lang}.png`) }).catch(() => undefined)
     await page.close().catch(() => undefined)
   }
 }

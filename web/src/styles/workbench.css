@@ -35,6 +35,12 @@
 .wb-tag.bad { background: var(--verm-wash); color: var(--verm-ink); }
 .wb-sec { margin: 22px 0 10px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .wb-ico { display: inline-block; width: 14px; height: 14px; flex: none; background: currentColor; -webkit-mask: var(--src) center/contain no-repeat; mask: var(--src) center/contain no-repeat; }
+/* 按钮在等结果：字与图标隐去、原地转圈，宽高不变。 */
+.wb-wait[aria-busy='true'] { position: relative; color: transparent !important; cursor: progress; }
+.wb-wait[aria-busy='true'] > * { visibility: hidden; }
+.wb-wait[aria-busy='true']::after { content: ''; position: absolute; inset: 0; margin: auto; width: 10px; height: 10px; border: 1.5px solid var(--ink-2); border-right-color: transparent; border-radius: 50%; animation: wb-turn .8s linear infinite; }
+@keyframes wb-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .wb-wait[aria-busy='true']::after { animation: none; } }
 /* 列表依次入场：每行一个 --i 序号 */
 .wb-stagger > * { animation: wb-rise .36s cubic-bezier(.22,1,.36,1) both; animation-delay: calc(var(--i, 0) * 30ms); }
 @keyframes wb-rise { from { opacity: 0; transform: translateY(6px); } }

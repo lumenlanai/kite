@@ -4,7 +4,7 @@
 // →「概览 | 能做什么」两个页签 → 版本与运行信息。
 // 概览：插件自带的卡片、能做几件事、最近使用；能做什么：插件包按风险档位设定（与运维连接同一套），自建服务逐项列出。
 // 那件要你做的事只在提示条上有按钮，「更多」里不重复；提示一律浮层，提示前后任何一节的位置与高度不变。
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import PhraseText from '../PhraseText.vue'
 import { formatDate } from '../../util/datetime'
 import { lt, RISK_KEY } from '../../util/opsFormat'
@@ -14,18 +14,28 @@ import OpsTierPicker from '../ops/OpsTierPicker.vue'
 import WbTabs from '../WbTabs.vue'
 import PluginCards from './PluginCards.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
-import { audienceText, authText, pt, runOnText, sourceText, unreadable } from './pluginText'
+import { audienceText, authText, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
+import { keeperName } from '../settings/vaultText'
 import AppNavDialog from '../AppNavDialog.vue'
 
-const props = defineProps<{ plugin: PluginView }>()
-export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun'
-const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy] }>()
+const props = defineProps<{ plugin: PluginView; /** 由保管应用保管时，那一把的名称（后台取到才有）。 */ keyName?: string; /** 正在找它用的那一把，「更换密钥」先转圈。 */ keyBusy?: boolean }>()
+export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun' | 'updateHost' | 'disconnect' | 'replaceKey'
+const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy]; peekKey: [plugin: PluginView] }>()
 
 const p = computed(() => props.plugin)
 const tools = computed(() => p.value.permissions.tools)
 const custom = computed(() => p.value.kind === 'custom_tools')
+// 连着哪个账号。对方没给账号名时写网站名；已失效的也留着，好断开或重新连接。
+const method = computed(() => connectMethodOf(p.value))
+const live = computed(() => linked(p.value))
+const account = computed(() => p.value.connection?.account || (live.value || p.value.connection?.status === 'expired' ? siteText('plugins.connect.newName', p.value, { type: '' }).trim() : ''))
+const keyed = computed(() => usesKey(p.value))
+/** 用的是哪一把：名称没取到时先写保管处，行高固定，取到后只换字。 */
+const keyLine = computed(() => { const name = p.value.connection?.vaultItem?.name || props.keyName; return pt(name ? 'plugins.conn.key' : 'plugins.conn.keyWait', { name: name ?? '', keeper: keeperName() }) })
+onMounted(() => emit('peekKey', p.value))
+const installPage = computed(() => { const x = p.value.connection?.installPage; return live.value && x && /^https:\/\//i.test(x.url) ? x : undefined })
 const tab = ref<'overview' | 'abilities'>('overview')
 const tabs = computed(() => [
   { key: 'overview', label: pt('plugins.detail.overview') },
@@ -57,10 +67,10 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 
 <template>
   <div class="pd" data-testid="plugin-detail" :data-kind="p.kind">
-    <PluginDetailHead :plugin="p" :desc="desc" :info="info" @act="(a) => emit('act', a)" />
+    <PluginDetailHead :plugin="p" :key-busy="keyBusy" :desc="desc" :info="info" @act="(a) => emit('act', a)" />
 
     <!-- 账号卡：插件包的凭据；自建服务的地址与登录。插件包不需要凭据时没有这张卡 -->
-    <section v-if="custom || p.credentialLabel" class="pd-card wb-card" data-testid="plugin-account">
+    <section v-if="custom || p.connection" class="pd-card wb-card" data-testid="plugin-account">
       <p class="pd-card-t">{{ pt(custom ? 'plugins.sec.connection' : 'plugins.sec.account') }}</p>
       <template v-if="custom">
         <div class="pd-acc"><span class="k">{{ pt('plugins.row.endpoint') }}</span><code class="pd-host">{{ p.custom?.endpointHost }}</code><span></span></div>
@@ -73,10 +83,20 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
           <button v-if="p.custom?.authKind === 'token' && p.credentialState !== 'needs_binding' && p.editable" type="button" class="wb-btn" @click="emit('act', 'edit')">{{ pt('plugins.row.replace') }}</button><span v-else></span>
         </div>
       </template>
-      <div v-else class="pd-acc">
-        <span class="wb-ico pd-ok" :class="{ no: !signedIn && p.credentialState !== 'none' }" :style="{ '--src': `url(/icons/wb/${signedIn || p.credentialState === 'none' ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
-        <span class="v"><b>{{ lt(p.credentialLabel!) }}</b><small>{{ pt('plugins.row.credentialFrom') }}</small></span>
-        <span></span>
+      <!-- 连接了哪个账号、谁会拿到；换账号与断开也在这里。没连接时只写「还没连接」，那件事的按钮在上面的提示条 -->
+      <div v-else-if="p.connection" class="pd-acc pd-conn" data-testid="plugin-connection" :data-status="p.connection.status">
+        <span class="wb-ico pd-ok" :class="{ no: p.connection.status !== 'connected' }" :style="{ '--src': `url(/icons/wb/${live ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
+        <span class="v">
+          <b>{{ account || siteText('plugins.conn.none', p) }}</b>
+          <template v-if="method && account"><small v-for="(x, i) in holderLines(p, method)" :key="i">{{ x }}</small></template>
+          <small v-if="keyed" class="pd-key" :title="keyLine" data-testid="plugin-conn-key">{{ keyLine }}</small>
+          <small v-if="installPage" class="pd-page" data-testid="plugin-conn-page">{{ lt(installPage.label) }}<a class="pd-link" :href="installPage.url" target="_blank" rel="noopener noreferrer">{{ pt('plugins.conn.choose') }}</a></small>
+        </span>
+        <span v-if="p.editable && account" class="pd-acts">
+          <button v-if="keyed" type="button" class="pd-link wb-wait" :aria-busy="keyBusy || undefined" data-testid="plugin-conn-replace" @click="emit('act', 'replaceKey')">{{ pt('plugins.act.replaceKey') }}</button>
+          <button v-if="keyed || p.connection.status === 'connected'" type="button" class="pd-link" data-testid="plugin-conn-switch" @click="emit('act', 'signin')">{{ pt(p.connection.status === 'expired' ? 'plugins.act.reconnect' : 'plugins.conn.switch') }}</button>
+          <button type="button" class="pd-link" data-testid="plugin-conn-off" @click="emit('act', 'disconnect')">{{ pt('plugins.conn.off') }}</button>
+        </span><span v-else></span>
       </div>
     </section>
 
@@ -100,7 +120,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
       <div class="wb-card pd-rows">
         <div class="wb-row pd-row">
           <span class="k">{{ pt('plugins.sec.abilities') }}</span>
-          <span class="v">{{ tools.length ? pt('plugins.abilities.count', { n: tools.length }) : pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine"><PhraseText :text="abilityLine" /></small></span>
+          <span class="v">{{ tools.length ? countText('plugins.abilities.count', tools.length) : pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine"><PhraseText :text="abilityLine" /></small></span>
           <button v-if="tools.length" type="button" class="pd-link" @click="tab = 'abilities'">{{ pt('plugins.detail.seeAbilities') }}</button><span v-else></span>
         </div>
         <div class="wb-row pd-row">
@@ -134,7 +154,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
       <template v-if="custom">
         <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
         <div><dt>{{ pt('plugins.row.egress') }}</dt><dd>{{ runOnText(p) }}<small>{{ pt('plugins.row.egressHint') }}</small></dd><button v-if="p.editable" type="button" class="pd-link" @click="emit('act', 'edit')">{{ pt('plugins.row.change') }}</button></div>
-        <div><dt>{{ pt('plugins.row.audience') }}</dt><dd>{{ audienceText(p) }}<small v-if="p.custom?.audience.members">{{ pt('plugins.row.members', { n: p.custom.audience.members }) }}</small></dd></div>
+        <div><dt>{{ pt('plugins.row.audience') }}</dt><dd>{{ audienceText(p) }}<small v-if="p.custom?.audience.members">{{ countText('plugins.row.members', p.custom.audience.members) }}</small></dd></div>
       </template>
       <template v-else>
         <div><dt>{{ pt('plugins.row.version') }}</dt><dd>{{ p.version }}<small v-if="p.source === 'third_party' && p.publisher">{{ pt('plugins.from', { who: p.publisher }) }}</small></dd></div>
@@ -158,6 +178,9 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 .pd-acc .k { color: var(--ink-2); font-size: 12.5px; min-width: 5em; }
 .pd-acc .v { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-width: 0; font-size: 13px; color: var(--ink); }
 .pd-acc .v small { color: var(--ink-faint); font-size: 12px; }
+.pd-key { flex-basis: 100%; overflow: hidden; line-height: 1.6; text-overflow: ellipsis; white-space: nowrap; }
+.pd-page { flex-basis: 100%; line-height: 1.6; }
+.pd-page a { text-decoration: none; }
 .pd-ok { color: var(--teal-ink, var(--azure-ink)); }
 .pd-ok.no { color: var(--gold-ink); }
 
@@ -188,5 +211,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 @media (max-width: 680px) {
   .pd-row, .pd-about > div { grid-template-columns: 1fr auto; }
   .pd-row .k, .pd-about dt { grid-column: 1 / -1; }
+  .pd-conn { grid-template-columns: auto minmax(0, 1fr); }
+  .pd-conn .pd-acts { grid-column: 2; margin-left: -4px; }
 }
 </style>

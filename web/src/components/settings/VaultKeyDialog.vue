@@ -41,6 +41,8 @@ async function save() {
   } catch (e) {
     const code = e instanceof VaultError ? e.code : ''
     if (code === 'connect_credential_rejected') entry.value?.reject(t('vault.err.rejected'))
+    // 插件更新后密钥要送去的地方变了：在这里再试没有用，要去重新连接。
+    else if (code === 'mcp_binding_expired' && props.item) toastError(t('vault.err.moved'))
     else if (code === 'mcp_endpoint_unreachable' && props.item) toastError(tight(t('vault.err.offline', { site: lt(props.item.site) })))
     else {
       if (code === 'conflict') emit('stale')
