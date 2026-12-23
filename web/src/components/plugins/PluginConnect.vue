@@ -25,7 +25,9 @@ const emit = defineEmits<{ back: []; done: [plugin: PluginView]; changed: [plugi
 
 const methods = computed<PluginConnectMethod[]>(() => props.plugin.permissions.connect ?? [])
 const c = computed(() => props.plugin.connection)
-const picked = ref((methods.value.find((x) => x.id === c.value?.methodId && !x.unavailable) ?? firstMethod(methods.value))?.id ?? '')
+/** 先选正连着的那种；还没连着、上一次授权又没成的，接着选授权登录，状态行才说得出原因。 */
+const usable = (ok: (x: PluginConnectMethod) => boolean) => methods.value.find((x) => !x.unavailable && ok(x))
+const picked = ref((usable((x) => x.id === c.value?.methodId) ?? (c.value?.lastOutcome ? usable((x) => x.kind === 'oauth') : undefined) ?? firstMethod(methods.value))?.id ?? '')
 const m = computed(() => methods.value.find((x) => x.id === picked.value) ?? firstMethod(methods.value))
 const waiting = computed(() => c.value?.status === 'authorizing')
 const revoked = computed(() => c.value?.status === 'revoked')

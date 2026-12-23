@@ -139,8 +139,8 @@ export interface MCPOAuthInput {
   iss?: string
   issuerKey?: string
 }
-/** outcome 不给就是成功（旧版只回 serviceId）。 */
-export interface MCPOAuthResult { serviceId: string; installId?: string; outcome?: string }
+/** 只有 done 是连上了；其余：canceled、failed、scope_short、exchanging（同一次授权正在处理）。 */
+export interface MCPOAuthResult { serviceId: string; installId?: string; outcome: string }
 
 export interface SkillToolRefView {
   ref: string

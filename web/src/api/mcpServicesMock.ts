@@ -301,7 +301,7 @@ export const mockMcp = {
     if (input.error) return { serviceId: 'svc_pending', outcome: input.error === 'access_denied' ? 'canceled' : 'failed' }
     const s = find('svc_pending')
     s.access = 'authorized'
-    return { serviceId: s.id }
+    return { serviceId: s.id, outcome: 'done' }
   },
   unbind: async (id: string) => { const s = find(id); s.access = 'unbound' },
   skill: async (id: string): Promise<SkillDetail> => ({ ...structuredClone(findSkill(id)), body: BODY }),
