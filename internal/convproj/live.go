@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"sort"
+	"strings"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -188,25 +189,52 @@ func (p *Projection) LiveTick(now int64) {
 // MenuGone 确认菜单从屏幕上消失（进入宽限）：这张卡认领的动作不再算「等批准」，按真实状态显示。
 func (p *Projection) MenuGone(menuID string) {
 	p.mu.Lock()
+	p.menuGoneLocked(menuID)
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
+func (p *Projection) menuGoneLocked(menuID string) {
 	if card := p.st.get(p.id("wait:" + menuID)); card != nil && card.State == wire.ConvWaitOpen {
 		if card.ActionID != "" {
 			p.clearAwaitingLocked(card.ActionID)
 		}
 		p.live.dropCard(menuID)
 	}
-	out := p.takeOutLocked()
-	p.mu.Unlock()
-	p.deliver(out)
 }
 
 // MenuBack 菜单再次被认出（屏幕一时认不出造成的误判消失）：重新算「等批准」。
 func (p *Projection) MenuBack(menuID string) {
 	p.mu.Lock()
+	p.menuBackLocked(menuID)
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
+func (p *Projection) menuBackLocked(menuID string) {
 	if card := p.st.get(p.id("wait:" + menuID)); card != nil && card.State == wire.ConvWaitOpen && card.WaitKind == wire.ConvWaitApproval {
 		if card.ActionID != "" {
 			p.markAwaitingLocked(card.ActionID)
 		}
 		p.live.holdCard(p, card)
+	}
+}
+
+// SupersedeWaiting 新框顶掉了旧框。两张卡认的是同一个动作、或只是同一框换了编号（redrawn），旧卡撤掉，
+// 不留两张开着的；旧的是「到终端处理」的提示也撤掉。否则旧框是答完了才让出位置：认领了动作的卡等记录给结果，
+// 没有动作的工具卡按已回答收。判重和收卡在同一次加锁里做完：记录线程随时可能让旧卡认领到动作。
+func (p *Projection) SupersedeWaiting(oldID, newID string, redrawn bool) {
+	p.mu.Lock()
+	old, next := p.st.get(p.id("wait:"+oldID)), p.st.get(p.id("wait:"+newID))
+	if redrawn || strings.HasSuffix(oldID, ManualWaitSuffix) ||
+		old != nil && next != nil && old.ActionID != "" && old.ActionID == next.ActionID {
+		p.resolveWaitingLocked(oldID, wire.ConvWaitWithdrawn, "")
+		p.menuBackLocked(newID) // 收旧卡会顺手清掉同一个动作的「等批准」
+	} else {
+		p.menuGoneLocked(oldID)
+		p.expireWaitGraceLocked(oldID)
 	}
 	out := p.takeOutLocked()
 	p.mu.Unlock()
@@ -218,6 +246,14 @@ func (p *Projection) MenuBack(menuID string) {
 // 返回最终记成了什么。
 func (p *Projection) ExpireWaitGrace(menuID string) string {
 	p.mu.Lock()
+	state := p.expireWaitGraceLocked(menuID)
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+	return state
+}
+
+func (p *Projection) expireWaitGraceLocked(menuID string) string {
 	state := wire.ConvWaitWithdrawn
 	wid := p.id("wait:" + menuID)
 	if cur := p.st.get(wid); cur != nil && cur.State == wire.ConvWaitOpen {
@@ -244,9 +280,6 @@ func (p *Projection) ExpireWaitGrace(menuID string) string {
 		delete(p.openWaits, wid)
 	}
 	p.live.dropCard(menuID)
-	out := p.takeOutLocked()
-	p.mu.Unlock()
-	p.deliver(out)
 	return state
 }
 

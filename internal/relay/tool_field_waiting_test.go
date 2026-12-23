@@ -61,8 +61,17 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 	if prompts < 2 {
 		t.Fatalf("waiting events: %d", prompts)
 	}
-	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "numbered", Options: []wire.TermMenuOption{{Label: "Yes"}}})
-	a.handleWebCommandCtx("userA", "", "", &wsConn{delegated: true}, click) // 有可点项的菜单，委托票照旧
+	// 菜单帧少了第 3 项（切到自动档）：带着的项委托票照旧，缺的那一项拿对话卡编号也点不到。
+	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "numbered", Options: []wire.TermMenuOption{{Label: "Yes"}, {Index: 1, Label: "Yes, and"}, {Index: 3, Label: "No"}}})
+	a.handleWebCommandCtx("userA", "", "", &wsConn{delegated: true}, click)
+	cmd.OptionIndex = 2
+	hidden, _ := wire.NewFrame(wire.TypeTermMenuSelect, cmd)
+	for _, origin := range []*wsConn{nil, {delegated: true}, {}} {
+		a.handleWebCommandCtx("userA", "", "", origin, hidden)
+	}
+	if code := (hostRuntime{a: a}).SelectTermMenuAs("userA", cmd); code != "user_confirmation_required" {
+		t.Fatalf("extension entry, hidden option: %q", code)
+	}
 	var selected []wire.TermMenuSelect
 	for _, f := range collectDaemonFrames(dc) {
 		var got wire.TermMenuSelect
@@ -70,7 +79,7 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 			selected = append(selected, got)
 		}
 	}
-	if len(selected) != 2 || selected[0].MenuID != "conv:1:card" {
+	if len(selected) != 3 || selected[2].OptionIndex != 2 || selected[0].MenuID != "conv:1:card" {
 		t.Fatalf("only the user's click may reach the computer: %+v", selected)
 	}
 }

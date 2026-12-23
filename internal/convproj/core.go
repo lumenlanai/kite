@@ -1465,6 +1465,13 @@ func (p *Projection) openWaitingLocked(w WaitingSpec) bool {
 // ResolveWaiting 把一张等待卡收起：answered = 用户答了；withdrawn = 问题自己没了。
 func (p *Projection) ResolveWaiting(menuID, state, answer string) {
 	p.mu.Lock()
+	p.resolveWaitingLocked(menuID, state, answer)
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
+func (p *Projection) resolveWaitingLocked(menuID, state, answer string) {
 	id := p.waitingID(menuID)
 	if cur := p.st.get(id); cur != nil && cur.State == wire.ConvWaitOpen {
 		it := *cur
@@ -1480,9 +1487,6 @@ func (p *Projection) ResolveWaiting(menuID, state, answer string) {
 		p.live.dropCard(menuID)
 	}
 	delete(p.openWaits, id)
-	out := p.takeOutLocked()
-	p.mu.Unlock()
-	p.deliver(out)
 }
 
 // resolveWaitsFor 动作有了结果，针对它的等待就是答过了（答完以记录为准关卡，I16）。

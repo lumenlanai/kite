@@ -6385,8 +6385,10 @@ func (a *App) selectTermMenuAs(actor string, origin *wsConn, cmd wire.TermMenuSe
 	if owner, isMirror := a.attaches.mirrorInputOwner(cmd.SessionID); isMirror && owner != attachInputUser {
 		return "observe_only"
 	}
-	// 菜单在却没有可点的项：只收用户本人网页连接上的点选（委托票、没有连接来源的调用都不算）。
-	if m, ok := a.currentSessionMenu(cmd.SessionID); ok && m.MenuID != "" && len(m.Options) == 0 && (origin == nil || origin.delegated) {
+	// 菜单帧里没带可点的项（整框或其中一项）：只收用户本人网页连接上的点选（委托票、没有连接来源的调用都不算）。
+	// 对话卡编号（conv:）和终端菜单是同一框、同一套项号，一并按这份菜单帧判。
+	if m, ok := a.currentSessionMenu(cmd.SessionID); ok && m.MenuID != "" && (origin == nil || origin.delegated) && (len(m.Options) == 0 ||
+		(cmd.MenuID == m.MenuID || strings.HasPrefix(cmd.MenuID, "conv:")) && !slices.ContainsFunc(m.Options, func(o wire.TermMenuOption) bool { return o.Index == cmd.OptionIndex })) {
 		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: actor, MachineID: machineID, SessionID: cmd.SessionID, Result: "denied", Detail: "channel=menu reason=user_confirmation_required"})
 		return "user_confirmation_required"
 	}

@@ -387,6 +387,9 @@ func convClaudeCommandRows(lines []string) ([]string, bool) {
 // convMaxCommandRows 是还原折行时愿意尝试的最大行数；再长的命令一律回到终端。
 const convMaxCommandRows = 24
 
+// convMaxTrailingSpaces 是还原时最多补回的命令末尾空格：它们在屏上看不出来，补得对不对同样只认摘要。
+const convMaxTrailingSpaces = 4
+
 // 还原折行是猜测加核对：每个折行处有三种读法，核对一次要算一遍摘要。读法的组合数随折行处指数增长，
 // 而这件事跑在终端输出的主路径上（确认框倒计时每秒重绘一次），所以给它三道闸：
 // 一次最多核对 convMaxVerifyTries 种组合、一次最多算 convMaxVerifyBytes 字节的摘要、同一屏同一份承诺只算一次。
@@ -460,7 +463,7 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 	gaps := len(rows) - 1
 	// 每个折行处补 0 或 1 个字节；总长必须正好等于摘要里记的字节数，先按长度剪枝。
 	extra := signal.Bytes - total
-	if extra < 0 || extra > gaps {
+	if extra < 0 || extra > gaps+convMaxTrailingSpaces {
 		return "", false
 	}
 	tries, maxTries := 0, convMaxVerifyTries
@@ -468,6 +471,7 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 		maxTries = min(maxTries, max(1, convMaxVerifyBytes/signal.Bytes))
 	}
 	seps := make([]string, gaps)
+	tail := 0 // 末尾补回的空格数
 	build := func() string {
 		var b strings.Builder
 		b.Grow(signal.Bytes)
@@ -476,6 +480,7 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 			b.WriteString(sep)
 			b.WriteString(rows[k+1])
 		}
+		b.WriteString("    "[:tail])
 		return b.String()
 	}
 	try := func() (string, bool) {
@@ -485,17 +490,6 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 			return c, true
 		}
 		return "", false
-	}
-	// 先试两种最常见的读法：整段都是命令里本来的换行（heredoc、多行脚本），整段都是折行吃掉的空格。
-	if extra == gaps {
-		for _, sep := range []string{"\n", " "} {
-			for i := range seps {
-				seps[i] = sep
-			}
-			if c, ok := try(); ok {
-				return c, true
-			}
-		}
 	}
 	// 每处折行的试探顺序：行没写满（明显比最宽的一行短）更像命令里本来的换行，先试换行；写满了更像被折行切断。
 	// 这只是排序，不剪枝——摘要核对才是唯一的裁判。
@@ -530,7 +524,24 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 		}
 		return "", false
 	}
-	return walk(0, extra)
+	for ; tail <= min(extra, convMaxTrailingSpaces); tail++ {
+		left := extra - tail // 折行处要补的字节数
+		// 先试两种最常见的读法：整段都是命令里本来的换行（heredoc、多行脚本），整段都是折行吃掉的空格。
+		if left == gaps {
+			for _, sep := range []string{"\n", " "} {
+				for i := range seps {
+					seps[i] = sep
+				}
+				if c, ok := try(); ok {
+					return c, true
+				}
+			}
+		}
+		if c, ok := walk(0, left); ok {
+			return c, true
+		}
+	}
+	return "", false
 }
 
 // convMenuOptionRE 认 Claude 确认框里的编号选项行（命令块之前出现就说明不是命令框）。

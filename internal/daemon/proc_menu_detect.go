@@ -37,6 +37,8 @@ type menuOpt struct {
 	// kind：wire.ConvOptionFreeText / Chat / Submit，普通选项为空。freeText 是它的旧口径（含 codex 按文字认出的几种）。
 	kind    string
 	checked bool // 多选：当前是否已勾上
+	// userOnly：这一项只收用户本人点选（切到自动档的选项）。终端菜单帧不带它。
+	userOnly bool
 }
 
 // detectedMenu 是探测器的结构化结果（daemon 内部态；emit/校验时映射成 wire.TermMenu）。
@@ -139,8 +141,13 @@ func hasControlRunes(s string) bool {
 
 // detectClaudeMenu 从 ring 尾字节里保守识别 claude 的结构化选项菜单（纯函数、可单测）。
 // 先试编号风格（最稳）、再试箭头高亮风格；置信门任一不满足即返回 (_, false)（红线 ③ 识别不出不报）。
-func detectClaudeMenu(tail []byte) (detectedMenu, bool) {
+func detectClaudeMenu(tail []byte) (m detectedMenu, ok bool) {
 	p := claudePanel(tail)
+	defer func() {
+		if p.kind != "question" { // 提问的选项是智能体自己写的，不是换权限
+			markUserOnlyOptions(m)
+		}
+	}()
 	if p.present {
 		// 多选的勾选 / 提交不是「点一下就答」的选项，不进按钮式菜单（对话页的提问卡自己处理多选）。
 		if p.menu.multi {
@@ -162,9 +169,41 @@ func detectClaudeMenu(tail []byte) (detectedMenu, bool) {
 // 各行带 kind / 勾选态。旧式按钮（网页按钮条、手机键条）仍用 detectClaudeMenu，只认「点一下就答」的普通项。
 func detectClaudeMenuFull(tail []byte) (detectedMenu, bool) {
 	if p := claudePanel(tail); p.present {
+		if p.kind != "question" {
+			markUserOnlyOptions(p.menu)
+		}
 		return p.menu, p.ok
 	}
 	return detectClaudeMenu(tail)
+}
+
+// claudeAutoModeOptionRE 认「同意并切到自动档」那一项（命令框与方案确认框的两种写法）。
+// Yes 之后只许接连接词和固定短语再到切换动词，不跨过「don't ask again for: …」去匹配命令正文。
+var claudeAutoModeOptionRE = regexp.MustCompile(`(?i)^yes,?\s+(?:(?:and|clear context and)\s+)?(?:(?:switch to|use|enable|enter|turn on)\s+)?auto[- ]?mode\b`)
+
+// offeredMenuOptions 是终端菜单帧里可点的项与高亮位：只收本人点选的框或项不带，高亮正好停在那一项上记 -1。
+func offeredMenuOptions(m detectedMenu) ([]wire.TermMenuOption, int) {
+	offered, highlight := []wire.TermMenuOption{}, m.highlightIndex
+	for _, o := range m.options {
+		if m.userOnly || o.userOnly {
+			if o.index == highlight {
+				highlight = -1
+			}
+			continue
+		}
+		offered = append(offered, wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked})
+	}
+	if m.userOnly {
+		highlight = -1
+	}
+	return offered, highlight
+}
+
+// markUserOnlyOptions：智能体换权限只能申请、本人同意才换，这一项不能由它代选。
+func markUserOnlyOptions(m detectedMenu) {
+	for i := range m.options {
+		m.options[i].userOnly = claudeAutoModeOptionRE.MatchString(m.options[i].label)
+	}
 }
 
 // detectKimiMenu 保守识别 Kimi Code 官方 ApprovalPanelComponent / QuestionDialogComponent。
