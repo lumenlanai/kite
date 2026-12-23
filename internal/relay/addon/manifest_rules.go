@@ -445,6 +445,16 @@ func uniqueJSONKeys(decoder *json.Decoder) bool {
 	return err == nil
 }
 
+// protocolMinor returns the minor version of a plugin protocol this core reads.
+func protocolMinor(protocol string) (uint64, bool) {
+	v := protocolPattern.FindStringSubmatch(protocol)
+	if v == nil || v[1] != "1" {
+		return 0, false
+	}
+	minor, err := strconv.ParseUint(v[2], 10, 64)
+	return minor, err == nil && minor <= 2
+}
+
 // Validate checks the manifest and fills defaults, including remote hosts.
 func (m *Manifest) Validate() error {
 	switch {
@@ -459,12 +469,8 @@ func (m *Manifest) Validate() error {
 	case !hasLabel(m.DisplayName):
 		return &InputError{Field: "displayName"}
 	}
-	v := protocolPattern.FindStringSubmatch(m.Protocol)
-	if v == nil {
-		return ErrProtocolUnsupported
-	}
-	minor, err := strconv.ParseUint(v[2], 10, 64)
-	if v[1] != "1" || err != nil || minor > 2 {
+	minor, supported := protocolMinor(m.Protocol)
+	if !supported {
 		return ErrProtocolUnsupported
 	}
 	if err := m.validateServers(); err != nil {
