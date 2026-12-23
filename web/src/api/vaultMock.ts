@@ -32,7 +32,7 @@ const seed = (): Row[] => [
     { installId: 'ad_release', name: L('发布说明助手', 'Release notes helper') }, { installId: 'ad_weekly', name: L('议题周报', 'Issue digest') }, { installId: 'ad_github', name: L('GitHub') },
   ], { expiresAt: inDays(160) }),
   secret('v_spare', L('GitHub 备用令牌', 'Spare GitHub token'), types[0]!, []),
-  { id: 'p_postmark', name: L('Postmark 账号令牌', 'Postmark account token'), kind: 'plugin_secret', site: L('Postmark'), type: L('账号令牌', 'Account token'), fields: [{ key: 'token', label: L('账号令牌', 'Account token'), secret: true }], status: 'ok', uses: [{ installId: 'ad_postmark', name: L('Postmark') }], actions: both, generation: 1 },
+  { id: 'ps_svc_cloud_b', name: L('Postmark'), kind: 'plugin_secret', site: L('Postmark'), type: L('账号令牌', 'Account token'), fields: [{ key: 'token', label: L('账号令牌', 'Account token'), secret: true }], status: 'rejected', uses: [{ installId: 'ad_postmark', name: L('Postmark') }], actions: both, generation: 1 },
   { id: 'a_model', name: L('DeepSeek'), kind: 'agent_key', site: L('DeepSeek'), type: L('模型密钥', 'Model key'), status: 'ok', uses: [{ name: L('DeepSeek 智能体', 'DeepSeek agents') }], actions: ['replace', 'stop'], generation: 1 },
 ]
 
@@ -81,8 +81,8 @@ export const mockVault = {
     if (r.generation !== input.generation) throw new VaultError('conflict', 409)
     if (Object.values(input.fields).some((x) => /moved/i.test(x))) throw new VaultError('mcp_binding_expired', 409)
     if (r.checked) probe(input.fields)
-    // 以前连好的插件密钥换过一次后，就成了别的插件也能选用的一份。
-    Object.assign(r, { kind: 'secret', status: 'ok', expiresAt: until(input.expiresOn), generation: r.generation + 1 } satisfies Partial<Row>)
+    // 以前连好的插件密钥换过一次后，就成了别的插件也能选用的一份，编号也换成新的。
+    Object.assign(r, { id: r.kind === 'plugin_secret' ? `vi_${r.uses[0]?.installId}` : r.id, kind: 'secret', status: 'ok', expiresAt: until(input.expiresOn), generation: r.generation + 1 } satisfies Partial<Row>)
     return view(r)
   },
   async remove(id: string, uses: number): Promise<void> {

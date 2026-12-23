@@ -116,7 +116,8 @@ const scene: Scene = {
     'key-gone': show([board({ ...keyOn, vaultItem: { id: 'v_gone', name: 'GitHub 项目令牌 99' } })], { at: DETAIL, vault: 'many' }),
     'key-app': show([board(keyOn)], { at: DETAIL, app: true, key: [{ credentialId: 'c_board', name: '云帆团队共用的长名字访问令牌', needsAllow: false }, 3000] }),
     'key-app-down': show([board(keyOn)], { at: DETAIL, app: true }),
-    'key-rejected': show([board({ ...keyOn, status: 'expired', lastOutcome: 'rejected', vaultItem: { id: 'v_gh_old', name: 'GitHub 旧令牌' } })], { at: DETAIL, vault: 'normal' }),
+    // 以前连好的旧密钥被对方拒绝：连接里没有条目编号，也没有失效原因，按插件去找。
+    'key-rejected': show([plugin('ad_postmark', L('发信助手', 'Mail helper'), SITE, [token], { ...keyOn, status: 'expired' })], { at: '/?plugin=ad_postmark', vault: 'normal' }),
     upgrade: show([board(on, [login], { availableVersion: '1.1.0', availableDiff: { added: [], removed: [], changed: [], credentialsChanged: true, hostsChanged: [], serversChanged: false, widens: true, connectChanged: true } })], { at: '/?plugin=ad_board&open=upgrade' }),
     list: show([
       board(none), plugin('ad_expired', L('文件助手', 'File helper'), L('云帆', 'Sailboard'), [login], { ...on, status: 'expired' }),

@@ -389,7 +389,7 @@ const ROW = '[data-testid="vault-row"]'
 const rowOf = (name) => `${ROW}:has(b[title="${name}"])`
 const names = (page) => page.$$eval(`${ROW} b`, (es) => es.map((e) => e.textContent))
 const noSideScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sv, .sv *, dialog[open], dialog[open] *')].every((e) => !['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.scrollWidth <= e.clientWidth + 1))
-const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', '阿里云运维子账号', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'Postmark 账号令牌', 'DeepSeek']
+const VAULT_ROWS = ['GitHub 旧令牌', 'lin-dev', 'Postmark', '阿里云运维子账号', 'lin@example.com', 'GitHub 个人令牌', 'GitHub 备用令牌', 'DeepSeek']
 for (const [name, vp] of [['宽', WIDE], ['窄', { width: 390, height: 844 }]]) {
   // 一东一西两个时区：到期日显示的都得是选的那天。
   const page = await newPage(vp, { timezoneId: vp === WIDE ? 'Asia/Shanghai' : 'America/Los_Angeles' })
@@ -602,6 +602,15 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
     await page.keyboard.press('Escape')
     await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached' })
     check(await page.evaluate(() => { const r = document.querySelector('[data-testid="vault-row"][data-marked]')?.getBoundingClientRect(); const b = document.querySelector('[data-testid="vault-body"]').getBoundingClientRect(); return !!r && r.top >= b.top - 1 && r.bottom <= b.bottom + 1 }), `${tag} 关掉更换框后没停在标出的那一行`)
+    // 被拒的旧密钥：主操作直接去更换，换完编号变了，标出的仍是同一行。
+    await scene('key-rejected', '[data-testid="plugin-primary"]')
+    check((await page.textContent('[data-testid="plugin-primary"]')) === (lang === 'zh' ? '更换密钥' : 'Replace key'), `${tag} 密钥被拒时主操作不是「更换密钥」`)
+    await page.click('[data-testid="plugin-primary"]')
+    await page.waitForSelector('[data-testid="vault-key-dialog"]', { timeout: 10_000 })
+    await page.fill('[data-testid="vault-field-token"]', 'fresh-value')
+    await page.click('[data-testid="vault-save"]')
+    await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached', timeout: 8000 })
+    await page.waitForSelector('[data-testid="vault-row"][data-marked][data-kind="secret"]:has(b[title="Postmark"])', { timeout: 2000 })
     await page.screenshot({ path: path.join(out, `connect-key-vault-${vp.width}-${lang}.png`) })
     for (const [c, sel] of [['service', '[data-testid="plugin-connect-who"][data-kind="service"]'], ['per-call', '[data-testid="plugin-connect-who"][data-kind="plugin_per_call"]'], ['keeper-app', '[data-keeper="app"]'], ['host-update', '[data-testid="plugin-note"]'], ['upgrade', '[data-testid="plugin-reconnect-after"]'], ['list', '[data-testid="plugins-group-need"]'], ['card', '[data-testid="ops-call-connect-body"]']]) {
       await scene(c, sel)
