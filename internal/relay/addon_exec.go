@@ -80,6 +80,10 @@ func addonCredentialStrings(values map[string][]byte) map[string]string {
 
 type addonReconcileKey struct{}
 
+// addonTimeLimitKey caps a tool's own timeout, in seconds, for a caller that
+// has to answer sooner than the plugin declares.
+type addonTimeLimitKey struct{}
+
 type addonPendingKey struct {
 	conn *wsConn
 	id   string
@@ -440,6 +444,9 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 	timeout := definition.TimeoutSec
 	if timeout == 0 {
 		timeout = addon.DefaultTimeoutSec
+	}
+	if limit, ok := ctx.Value(addonTimeLimitKey{}).(int); ok {
+		timeout = min(timeout, limit)
 	}
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)

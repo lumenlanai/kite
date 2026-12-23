@@ -24,6 +24,8 @@ import (
 
 const (
 	connectCheckTimeout = 30 * time.Second
+	// Leaves room inside the check for reaching the plugin's computer.
+	connectHealthSeconds = 20
 	vaultSecretLimit    = 200
 	vaultNameRunes      = 60
 	accountLabelRunes   = 120
@@ -418,6 +420,7 @@ func (a *App) checkConnectSecret(ctx context.Context, target connectTarget, cred
 func (a *App) probeConnectHealth(ctx context.Context, target connectTarget, credential mcpCredential) error {
 	name := a.healthTool(ctx, target.service, target.manifest)
 	call := opsCall{ID: newOpsID(time.Now()), Member: target.actor, Risk: "read", Via: "internal"}
+	ctx = context.WithValue(ctx, addonTimeLimitKey{}, connectHealthSeconds)
 	_, err := a.executeAddonTool(a.opsCredentialContext(ctx, target.service, call.ID), call, target.service,
 		mcpCatalogTool{Name: name, Risk: "read", ReadOnly: true}, nil, false, credential, mcpBinding{}, nil)
 	var problem addonProblem

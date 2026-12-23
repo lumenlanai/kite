@@ -93,7 +93,7 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	for _, name := range []string{"vaultone", "vaulttwo"} {
 		origin := serveAddonFixture(t, app, "1.0.0", vaultPluginExtra(name+".example"), nil, addonFixtureOptions{
 			name: name, prefix: name, protocol: "1.2",
-			tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}}}`,
+			tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","confirmWrite":true,"label":{"en":"Write"}}}`,
 			servers: `{"mosaic":{"type":"streamable-http","url":"https://` + name + `.example/mcp"}}`,
 		})
 		input := previewAddonFixture(t, router, origin, name)
