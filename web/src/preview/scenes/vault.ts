@@ -3,7 +3,7 @@
 import { defineComponent, h, ref, type PropType } from 'vue'
 import SettingsVault from '../../components/settings/SettingsVault.vue'
 import VaultConnect from '../../components/vault/VaultConnect.vue'
-import PluginSignIn from '../../components/plugins/PluginSignIn.vue'
+import PluginConnect from '../../components/plugins/PluginConnect.vue'
 import AddConnectionDialog from '../../components/ops/AddConnectionDialog.vue'
 import ToastHost from '../../components/ToastHost.vue'
 import { setMockVault } from '../../api/vaultMock'
@@ -31,7 +31,7 @@ const Used = defineComponent({
   props: { at: { type: String as PropType<'signin' | 'ops'>, required: true } },
   setup: (props) => () => props.at === 'ops'
     ? h('div', [h(AddConnectionDialog, { catalog: [pair], preset: pair.id }), h(ToastHost)])
-    : h('div', { style: 'width:min(760px,calc(100vw - 48px));container-type:inline-size;background:var(--paper)' }, [h(PluginSignIn, { plugin: plugin({ status: 'not_connected' }) }), h(ToastHost)]),
+    : h('div', { style: 'width:min(760px,calc(100vw - 48px));container-type:inline-size;background:var(--paper)' }, [h(PluginConnect, { plugin: plugin({ status: 'not_connected' }) }), h(ToastHost)]),
 })
 const Pick = defineComponent({ props: { at: { type: String as PropType<'signin' | 'ops'>, default: undefined } }, setup: (props, { attrs }) => { syncHtmlLang(); return () => (props.at ? h(Used, { at: props.at }) : h(Frame, attrs)) } })
 const Frame = defineComponent({
