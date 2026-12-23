@@ -186,7 +186,7 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	if err := a.addonCanClaim(candidate.Manifest, wire.PluginSource(candidate.Release.Source), scope, scopeID, "", false); err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	if _, err := a.addonCredentialSuggestion(ctx, who.member, scope, candidate, input.CredentialID); err != nil {
+	if _, err := a.addonCredentialSuggestion(ctx, who.member, scope, candidate, input.ConnectMethod, input.CredentialID); err != nil {
 		return wire.PluginInstallResult{}, err
 	}
 	if input.IdempotencyKey == "" {

@@ -124,7 +124,7 @@ func (a *App) requestConnection(ctx context.Context, who mcpCaller, install addo
 			return nil, err
 		}
 	}
-	card, err := a.openPluginConnectCard(ctx, who, install, service, suggestion)
+	card, err := a.openPluginConnectCard(ctx, who, install, service, suggestion, in.MethodID)
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +169,17 @@ func (a *App) connectSuggestion(ctx context.Context, member string, install addo
 		return nil, mcpFailure("vault_item_not_found", "credentialId")
 	}
 	return &wire.OpsCredentialRef{ID: row.ID, Name: row.Name, Fit: "matched"}, nil
+}
+
+// savedKeySuggestion 在插件的填密钥方式里找用得上这一把的那种；一种都对不上就当查不到。
+func (a *App) savedKeySuggestion(ctx context.Context, member string, manifest *addon.Manifest, methodID, id string) (*wire.OpsCredentialRef, error) {
+	row, err := a.mcp.store.getVaultItem(ctx, "member", member, id)
+	if err == nil && slices.ContainsFunc(manifest.SecretMethods(), func(m addon.ConnectMethod) bool {
+		return (methodID == "" || m.ID == methodID) && secretFits(row, vaultType(manifest, m).Key, fieldKeys(m.Fields))
+	}) {
+		return &wire.OpsCredentialRef{ID: row.ID, Name: row.Name, Fit: "matched"}, nil
+	}
+	return nil, mcpFailure("vault_item_not_found", "credentialId")
 }
 
 // cancelConnectionRequest 只撤这位调用方自己发起的卡，以及本人照着卡开始的授权。

@@ -172,7 +172,8 @@ function goConnect() {
   // 插件的账号：到设置 · 插件。没连的进「连接账号」；密钥快到期或对方不认的，进详情原地换。
   if (pluginConnect.value) {
     const cred = c.value.credential?.id
-    return void router.push(pluginsLink({ plugin: c.value.installId, open: 'connect', ...(cred ? { cred } : {}) }))
+    const method = c.value.connectMethod
+    return void router.push(pluginsLink({ plugin: c.value.installId, open: 'connect', ...(cred ? { cred } : {}), ...(method ? { method } : {}) }))
   }
   void router.push({ path: OPS_PATH, query: { connect: c.value.catalogId ?? '', card: props.decision.id } })
 }

@@ -10,7 +10,7 @@ export const HOST_QUERY = {
 } as const
 
 /** 插件页深链参数（?plugin=…&add=…&confirm=…&url=… 等）。 */
-export const PLUGIN_DEEP_KEYS = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open', 'tab', 'url', 'cred'] as const
+export const PLUGIN_DEEP_KEYS = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open', 'tab', 'url', 'cred', 'method'] as const
 
 const RESERVED = new Set<string>([...Object.values(HOST_QUERY), ...PLUGIN_DEEP_KEYS])
 

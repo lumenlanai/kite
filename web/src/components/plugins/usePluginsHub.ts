@@ -30,7 +30,7 @@ export type HubView =
   | { v: 'add'; confirm?: 'official' | 'third_party'; listing?: PluginListing; url?: string }
   | { v: 'service'; id?: string; focus?: 'egress' }
   | { v: 'guide'; id?: string }
-  | { v: 'signin'; id: string; auto?: boolean; /** 换过值的那一把：打开保管应用的框并预选它。 */ again?: string }
+  | { v: 'signin'; id: string; auto?: boolean; /** 换过值的那一把：打开保管应用的框并预选它。 */ again?: string; method?: string }
   | { v: 'confirm'; kind: ConfirmKind; id: string }
 
 /** 「已下载」页签的分节：需要你处理的单列一节在最上，其余按形态分节。一项只进一节；停用的留在自己那一节、排在节末。 */
@@ -277,7 +277,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
       }
     } else if (sel.value && open === 'connect') {
       // 连接卡带过来的：点名了一把就在「连接账号」里预选它；要换一把新的就原地开更换框。
-      if (q1('cred')) show({ v: 'signin', id: sel.value.installId, again: q1('cred') })
+      if (q1('cred') || q1('method')) show({ v: 'signin', id: sel.value.installId, again: q1('cred') || undefined, method: q1('method') || undefined })
       else void act(connectTodo(sel.value)?.act === 'replaceKey' ? 'replaceKey' : 'signin')
     } else if (sel.value && ['edit', 'signin', 'upgrade', 'uninstall', 'runOn'].includes(open)) void act(open === 'runOn' ? 'changeRunOn' : (open as PluginAct))
     const rest = { ...route.query }

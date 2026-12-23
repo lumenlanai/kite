@@ -5,6 +5,8 @@ export interface OpsCallView {
   /** 连接卡说的是哪个插件、哪家的账号。 */
   installId?: string
   connectSite?: LocalText
+  /** 发起方点名的连接方式。 */
+  connectMethod?: string
   callId: string
   serviceId: string
   serviceName: string

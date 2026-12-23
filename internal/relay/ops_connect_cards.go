@@ -66,7 +66,7 @@ func (a *App) openOpsConnectCard(ctx context.Context, who mcpCaller, view connec
 		}
 		if card.Status == decisionPending && (card.ExpiresAt == nil || card.ExpiresAt.After(time.Now())) {
 			// 同一张卡：建议换了哪一把，卡上跟着换。
-			if view.Credential != nil {
+			if view.Credential != nil || view.ConnectMethod != "" {
 				body := encode(id)
 				if _, err := a.decisions.UpdatePending(ctx, who.member, id, body, card.Options); err != nil {
 					return card, false, err
@@ -81,13 +81,13 @@ func (a *App) openOpsConnectCard(ctx context.Context, who mcpCaller, view connec
 }
 
 // openPluginConnectCard 请本人连接这个插件的账号。
-func (a *App) openPluginConnectCard(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, suggestion *wire.OpsCredentialRef) (string, error) {
+func (a *App) openPluginConnectCard(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, suggestion *wire.OpsCredentialRef, method string) (string, error) {
 	now := time.Now().UTC()
 	expires := now.Add(opsApprovalTTL)
 	view := connectCardContext{OpsCallView: wire.OpsCallView{Kind: "connect", Tool: addonInstallOp, CatalogID: install.Name, ServiceID: service.ID,
 		ServiceName: service.DisplayName, ToolLabel: service.DisplayName, Risk: "write", Status: "awaiting_confirmation",
 		InstallID: install.ID, Who: wire.OpsActor{Kind: "agent", SessionID: who.session, Name: who.askerName},
-		CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: expires.Format(time.RFC3339Nano), Credential: suggestion}}
+		CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: expires.Format(time.RFC3339Nano), Credential: suggestion, ConnectMethod: method}}
 	manifest, err := install.manifest()
 	if err != nil {
 		return "", err
@@ -114,12 +114,42 @@ func (a *App) openPluginConnectCard(ctx context.Context, who mcpCaller, install 
 }
 
 // openAddonConnectCard 是安装结果里顺带的那张卡：开不出来只记日志，安装本身照常返回。
-func (a *App) openAddonConnectCard(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, suggestion *wire.OpsCredentialRef) string {
-	id, err := a.openPluginConnectCard(ctx, who, install, service, suggestion)
+func (a *App) openAddonConnectCard(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, suggestion *wire.OpsCredentialRef, method string) string {
+	id, err := a.openPluginConnectCard(ctx, who, install, service, suggestion, method)
 	if err != nil {
 		a.log.Warn("unable to create the plugin connection card", zap.String("install", install.ID), zap.Error(err))
 	}
 	return id
+}
+
+// connectAfterInstall 是装好后接账号的那一步：官方插件点名了本人存的一把就直接用上，其余出卡。
+func (a *App) connectAfterInstall(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, suggestion *wire.OpsCredentialRef, method string) (card string, connected bool) {
+	if suggestion != nil && install.Source == connectSourceOfficial && a.opsCredentialChooser() == nil && a.mcpCredentialVault() == nil {
+		err := a.connectSecret(ctx, who.member, service, connectInput{MethodID: method, ItemID: suggestion.ID})
+		if err == nil {
+			return "", true
+		}
+		// 没连上（对方不认、去处变了）就照常请本人来连。
+		a.log.Warn("unable to connect the plugin with a saved key", zap.String("install", install.ID), zap.String("code", mcpFailureCode(err)))
+	}
+	return a.openAddonConnectCard(ctx, who, install, service, suggestion, method), false
+}
+
+// settleAddonConnectCards 在准备有了结果时，给每个连着这个插件的成员结清各自的卡。
+func (a *App) settleAddonConnectCards(ctx context.Context, install addonInstall, service mcpService) {
+	members := []string{install.InstalledBy}
+	bindings, err := a.mcp.store.serviceBindings(ctx, service.ID)
+	if err != nil {
+		a.log.Warn("运维连接卡结清失败", zap.String("install", install.ID), zap.Error(err))
+	}
+	for _, b := range bindings {
+		if b.Member != install.InstalledBy {
+			members = append(members, b.Member)
+		}
+	}
+	for _, member := range members {
+		a.settleConnectCards(ctx, member, "", service.ID)
+	}
 }
 
 func (a *App) opsConnectCardView(ctx context.Context, owner, id string) (gin.H, error) {
