@@ -590,6 +590,9 @@
       "name": "kite_request_dossier_expansion"
     },
     {
+      "name": "kite_request_permission_switch"
+    },
+    {
       "name": "kite_request_release"
     },
     {

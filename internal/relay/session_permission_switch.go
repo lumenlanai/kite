@@ -20,8 +20,8 @@ import (
 // 换权限的停止与续接，密钥卡与用户换档共用。
 //
 // 全局锁序（左边先拿，只能往右）：
-//   机器生命周期锁 → 会话生命周期锁 → stagedGate → deliveryLanes → permissionRequestMu → switches.mu →
-//   sessionWriteLock → permissionSwitchMu
+//   permissionAskGate → 机器生命周期锁 → 会话生命周期锁 → stagedGate → deliveryLanes → permissionRequestMu →
+//   switches.mu → sessionWriteLock → permissionSwitchMu
 // permissionRequestMu 串行化记录的读改写，持有它会写库，所以持会话生命周期锁、stagedGate、deliveryLanes 时
 // 都不得去拿它；持 permissionSwitchMu 时不拿任何锁、不写库、不发送、不等待。停止与续接指令都在锁外发。
 
@@ -42,6 +42,9 @@ type permissionState struct {
 	permissionSwitching     map[string]*permissionSwitch
 	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	permissionRequestMu     sync.Mutex // 串行化换权限记录的读改写
+	// permissionAskGates 按对话串行化申请卡的建、答、撤。锁序最靠前：拿着它可以进上面任何一把，
+	// 拿着别的锁时不得来拿它。
+	permissionAskGates [128]sync.Mutex
 	// permissionLaunch 开始停止与续接，在所有锁外调用。
 	permissionLaunch func(sessionID, requestID string) error
 }

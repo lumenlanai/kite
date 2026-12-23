@@ -758,7 +758,7 @@ func (a *App) answerSessionToolMenu(ctx context.Context, owner string, s Session
 func (a *App) executeSessionControl(ctx context.Context, owner, method string, p sessionToolArgs) (any, bool, error) {
 	switch method {
 	case sessiontools.Interrupt, sessiontools.Close, sessiontools.Remove, sessiontools.Resume, sessiontools.Input, sessiontools.Menu,
-		sessiontools.SwitchModel, sessiontools.CancelSwitch, sessiontools.Rename:
+		sessiontools.SwitchModel, sessiontools.CancelSwitch, sessiontools.Rename, sessiontools.RequestPermissionSwitch:
 	default:
 		return nil, false, nil
 	}
@@ -789,10 +789,14 @@ func (a *App) executeSessionControl(ctx context.Context, owner, method string, p
 	if !ok || !a.ownsMachine(owner, s.MachineID) || !a.sessionAccessibleTo(owner, s.ID) {
 		return nil, true, beforeToolEffect(fmt.Errorf("not_found"))
 	}
-	if method == sessiontools.SwitchModel || method == sessiontools.CancelSwitch {
+	if method == sessiontools.SwitchModel || method == sessiontools.CancelSwitch || method == sessiontools.RequestPermissionSwitch {
 		// 与网页同一道：改会话态属于操控，要过执行态与到期锁输入；成员会话只有主持或本人能调。
 		if !a.memberControlAllowed(ctx, s) {
 			return nil, true, beforeToolEffect(fmt.Errorf("not_dispatcher"))
+		}
+		if method == sessiontools.RequestPermissionSwitch {
+			out, err := a.requestPermissionAsk(ctx, owner, s, p)
+			return out, true, err
 		}
 		out, err := a.executeSessionSwitchTool(ctx, owner, s, method, p)
 		return out, true, err
@@ -866,6 +870,15 @@ func (a *App) executeSessionControl(ctx context.Context, owner, method string, p
 	}
 	// 结束是幂等的：会话已经结束时再结束一次不是错误，原样告诉调用方「已经结束」。
 	if method == sessiontools.Close && s.EndedAt != nil {
+		// 换权限时旧进程停了不等于对话关了：不走关闭，它随后会被接回。
+		if a.isPermissionSwitching(s.ID) {
+			a.noteSessionCloseIntent(ctx, s.ID)
+			if code := a.killSessionAs(owner, nil, "", "session_mcp", wire.SessionKill{RequestID: "mcp_" + uuid.NewString(), SessionID: s.ID}, extra); code != "" {
+				a.closeIntents.forget(s.ID)
+				return nil, true, errors.New(code)
+			}
+			return map[string]any{"status": "closed", "sessionId": s.ID, "resumable": s.Resumable}, true, nil
+		}
 		return map[string]any{"status": "closed", "sessionId": s.ID, "alreadyClosed": true, "resumable": s.Resumable}, true, nil
 	}
 	if method == sessiontools.Close {
@@ -1035,11 +1048,13 @@ func (a *App) agentConfirmSessionControlInner(ctx context.Context, c agentCreden
 	if name == sessiontools.Remove && s.Running && s.SuspendedAt == nil {
 		return nil, errors.New("session_running")
 	}
-	if name == sessiontools.Close && s.EndedAt != nil {
+	// 换权限时停掉的旧进程不算结束：照在跑的对话走确认。
+	switching := a.isPermissionSwitching(s.ID)
+	if name == sessiontools.Close && s.EndedAt != nil && !switching {
 		// 已经结束：不用再确认，直接告诉调用方（重复结束不报错）。
 		return map[string]any{"status": "closed", "sessionId": s.ID, "alreadyClosed": true, "resumable": s.Resumable}, nil
 	}
-	if name == sessiontools.Close && (!s.Running || s.SuspendedAt != nil) {
+	if name == sessiontools.Close && !switching && (!s.Running || s.SuspendedAt != nil) {
 		return nil, errors.New("session_not_running")
 	}
 	if name == sessiontools.Close {

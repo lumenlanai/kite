@@ -95,6 +95,10 @@ type sessionToolArgs struct {
 	// Replaces / Withdraw：DeepSeek 提问卡的再发一次（上一次答复的送达编号）与撤回还没发出的答复（answer_session_menu）。
 	Replaces string `json:"replaces,omitempty"`
 	Withdraw bool   `json:"withdraw,omitempty"`
+	// 申请换权限（permission_ask.go）。
+	Mode   wire.PermissionMode `json:"mode,omitempty"`
+	When   string              `json:"when,omitempty"`
+	Reason string              `json:"reason,omitempty"`
 	// 起会话的目的与外部引用（F16）；输入的转达来源（F19）。
 	Goal  string             `json:"goal,omitempty"`
 	Ref   string             `json:"ref,omitempty"`
@@ -320,6 +324,9 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 			}
 			out["conversationDiagnostics"] = diagnostics
 		}
+		if permission := a.permissionToolView(owner, s); permission != nil {
+			out["permission"] = permission
+		}
 		// 顶层再给一次（与网页会话快照同源）：MCP 读「深度到底是不是所选那一档」「云鸢工具接上没有」
 		// 时不必钻进 session 对象，也不会把内部字段当成事实。
 		if view.EffortState != "" {
@@ -494,7 +501,7 @@ func (a *App) sessionToolWrite(ctx context.Context, owner, method string, raw js
 	if err != nil {
 		return nil, err
 	}
-	if method == sessiontools.Withdraw || method == sessiontools.Rename {
+	if method == sessiontools.Withdraw || method == sessiontools.Rename || method == sessiontools.RequestPermissionSwitch {
 		return a.executeSessionToolWrite(ctx, owner, method, p)
 	}
 	if method == sessiontools.SendQueuedNow {

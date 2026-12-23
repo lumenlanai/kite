@@ -45,6 +45,10 @@ var relayChoiceSets = []relayChoiceSet{
 		{Code: "approve", Stored: agenttext.T(agenttext.ZH, "container.ops.approve", nil)},
 		{Code: "reject", Stored: agenttext.T(agenttext.ZH, "container.ops.reject", nil)},
 	}},
+	{Family: decisionKindPermissionSwitch, Prefix: permissionAskPrefix, Choices: []relayChoice{
+		{Code: "permission_switch.approve", Stored: choiceStored("permission_switch.approve")},
+		{Code: "permission_switch.decline", Stored: choiceStored("permission_switch.decline")},
+	}},
 	{Family: "ops_switch", Prefix: "os_", Choices: []relayChoice{{Code: "approve", Stored: agenttext.T(agenttext.ZH, "container.ops.approve", nil), Aliases: []string{"Confirm"}}, {Code: "reject", Stored: agenttext.T(agenttext.ZH, "container.ops.reject", nil), Aliases: []string{"Cancel"}}}},
 	{Family: "approval", Prefix: "ap_", Choices: []relayChoice{
 		{Code: "approval.approve", Stored: choiceStored("approval.approve")},

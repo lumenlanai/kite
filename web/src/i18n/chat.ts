@@ -927,6 +927,7 @@ export const chatToolTitles: Record<'zh' | 'en', Record<string, string>> = {
     'kite:restore_rule': '恢复守则',
     'kite:switch_session_model': '对话中换模型或思考深度',
     'kite:cancel_session_switch': '撤销排队中的换模型',
+    'kite:request_permission_switch': '申请换权限',
   },
   en: {
     'kite:add_action_criteria_refs': 'Link criteria to the session',
@@ -1112,5 +1113,6 @@ export const chatToolTitles: Record<'zh' | 'en', Record<string, string>> = {
     'kite:restore_rule': 'Restore a rule',
     'kite:switch_session_model': 'Change model or thinking depth mid-conversation',
     'kite:cancel_session_switch': 'Cancel a queued model switch',
+    'kite:request_permission_switch': 'Ask to change permission',
   },
 }
