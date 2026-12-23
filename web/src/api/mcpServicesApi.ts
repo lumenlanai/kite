@@ -23,6 +23,7 @@ import type {
   MCPLimitsView,
   MCPLimitValues,
   MCPOAuthInput,
+  MCPOAuthResult,
   MCPServiceCheckResponse,
   MCPServiceInput,
   MCPServicePatch,
@@ -89,6 +90,7 @@ const BY_CODE: Record<string, MessageKey> = {
   mcp_binding_invalid: 'mcp.bind.tokenRejected',
   mcp_oauth_flow_expired: 'mcp.cb.expired',
   mcp_oauth_flow_mismatch: 'mcp.cb.mismatch',
+  connect_issuer_mismatch: 'mcp.cb.mismatch',
   mcp_machine_unavailable: 'mcp.err.machine_unavailable',
   mcp_machine_egress_denied: 'mcp.err.machine_egress_denied',
   mcp_machine_not_owned: 'mcp.err.machine_not_owned',
@@ -242,7 +244,7 @@ export const mcpApi = {
     if (mocked()) return (await mock()).bindStart(id)
     return call('POST', `/mcp/services/${sid(id)}/binding/start`, {})
   },
-  async oauthComplete(input: MCPOAuthInput): Promise<{ serviceId: string }> {
+  async oauthComplete(input: MCPOAuthInput): Promise<MCPOAuthResult> {
     if (mocked()) return (await mock()).oauthComplete(input)
     return call('POST', '/mcp/oauth/complete', input)
   },

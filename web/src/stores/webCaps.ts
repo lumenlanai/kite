@@ -110,10 +110,11 @@ export const useWebCapsStore = defineStore('webCaps', () => {
    */
   async function load(): Promise<void> {
     if (import.meta.env.DEV && config.mock) {
-      // 示例环境里 MCP 的两项默认都有；?mcpCaps=off 看都没有的样子。
-      const off = new URLSearchParams(location.search).get('mcpCaps') === 'off'
+      // 示例环境里密钥默认由自带的保险箱保管，也能选出站电脑；?mcpCaps=keeper 看装了密钥保管应用的样子，off 看不能选出站电脑的样子。
+      const mcpCaps = new URLSearchParams(location.search).get('mcpCaps')
+      const off = mcpCaps === 'off'
       mcpMachineEgress.value = !off
-      mcpCredentialVault.value = !off
+      mcpCredentialVault.value = mcpCaps === 'keeper'
       // ?mcpScopes=org,team,user 看放宽后的样子；默认只允许组织层（团队版的默认值）；?mcpCaps=off 一层都不允许。
       mcpPrivateScopes.value = off ? [] : scopeList((new URLSearchParams(location.search).get('mcpScopes') ?? 'org').split(','))
       // ?groupsCaps=off 看群聊与项目预案入口都没有的样子。

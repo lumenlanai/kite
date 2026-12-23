@@ -18,6 +18,8 @@ import { botAt } from '../bots/botTime'
 import type { MessageKey } from '../../i18n/messages'
 import type { DecisionView, OpsCallView, OpsPreviewItem } from '../../wire/events'
 import { OPS_PATH } from './opsEntry'
+import { pluginsLink } from '../plugins/pluginsLink'
+import { tight } from '../plugins/pluginText'
 import ServerReleaseDialog from './ServerReleaseDialog.vue'
 
 const props = defineProps<{ decision: DecisionView }>()
@@ -29,6 +31,8 @@ const busy = ref(false)
 const releaseOpen = ref(false)
 
 const variant = computed(() => c.value.kind)
+/** 请你连接插件账号的卡：与「连接一家运维服务」同一张卡面，去的地方不同。 */
+const pluginConnect = computed(() => variant.value === 'connect' && !!c.value.installId)
 const isTeam = computed(() => c.value.who.kind === 'member')
 // 自动化在你不在时想做的事：来源行写自动化与那一次运行，卡上多一句说明和「看这次运行」。
 const isAutomation = computed(() => c.value.who.kind === 'automation')
@@ -47,7 +51,7 @@ const asker = computed(() => {
 })
 const title = computed(() => lt(preview.value?.summary) || c.value.toolLabel)
 const tag = computed<[string, string]>(() => {
-  if (variant.value === 'connect') return ['write', t('decision.ops.tag.connect')]
+  if (variant.value === 'connect') return ['write', t(pluginConnect.value ? 'decision.plugin.connect.tag' : 'decision.ops.tag.connect')]
   if (variant.value === 'checkin_failed') return ['cost', t('decision.ops.tag.billing')]
   return [c.value.risk, t(`ops.risk.${c.value.risk}`)]
 })
@@ -61,6 +65,7 @@ const yesLabel = computed(() => {
 })
 const noLabel = computed(() => (isTeam.value ? t('decision.ops.declineTeam') : variant.value === 'connect' ? t('decision.ops.notNow') : t('decision.ops.decline')))
 const foot = computed(() => {
+  if (pluginConnect.value) return t('decision.plugin.connect.foot')
   if (isTeam.value) return t('decision.ops.foot.team')
   if (preview.value?.quote) return t('decision.ops.foot.quote')
   return t('decision.ops.foot.default')
@@ -164,6 +169,8 @@ async function answer(yes: boolean) {
 // 「去连接」：把人带到运维页、打开已选好这家的添加服务弹框；卡本身不放表单。地址里只带卡号（建议的凭据由运维页从卡的内容里取）。连接成功后服务端把这张卡结清。
 function goConnect() {
   routeDialogs.close()
+  // 插件的账号：到设置 · 插件的「连接账号」，在那里授权或填密钥。
+  if (pluginConnect.value) return void router.push(pluginsLink({ plugin: c.value.installId, open: 'signin' }))
   void router.push({ path: OPS_PATH, query: { connect: c.value.catalogId ?? '', card: props.decision.id } })
 }
 async function keepWaiting() {
@@ -193,7 +200,7 @@ function released() {
     <p class="dc-question">{{ title }}</p>
     <div class="oc-body">
       <template v-if="variant === 'connect'">
-        <p class="oc-txt">{{ t('decision.ops.connect.body', { name: c.serviceName }) }}</p>
+        <p class="oc-txt" data-testid="ops-call-connect-body">{{ pluginConnect ? tight(t('decision.plugin.connect.body', { name: c.serviceName, site: lt(c.connectSite) || c.serviceName })) : t('decision.ops.connect.body', { name: c.serviceName }) }}</p>
         <p v-if="c.credential" class="oc-why" data-testid="ops-call-suggest">{{ t(c.credential.fit === 'untagged' ? 'decision.ops.connect.suggestUntagged' : 'decision.ops.connect.suggest', { name: c.credential.name }) }}</p>
       </template>
       <template v-else-if="variant === 'checkin_failed'">

@@ -5,7 +5,7 @@
 import type { PopupMenuItem } from '../PopupMenu.vue'
 import type { PluginView } from '../../api/plugins'
 import type { PluginAct } from './PluginDetail.vue'
-import { machineGone, pt, unreadable } from './pluginText'
+import { connectTodo, machineGone, pt, unreadable } from './pluginText'
 
 export interface PluginTodo { act: PluginAct; label: string }
 
@@ -21,6 +21,10 @@ export function pluginTodo(p: PluginView): PluginTodo | null {
   }
   if (p.state === 'disabled') return { act: 'enable', label: pt('plugins.act.enable') }
   if (unreadable(p)) return { act: 'refresh', label: pt('plugins.act.refresh') }
+  const conn = connectTodo(p)
+  if (conn) return { act: conn.act, label: conn.label }
+  // 管理员收回的连接本人连不回来，不给按钮。
+  if (p.connection?.status === 'revoked') return null
   if (p.credentialState === 'needs_binding' || p.credentialState === 'expired' || p.credentialState === 'revoked') return { act: 'signin', label: pt('plugins.act.signin') }
   if (p.availableVersion) return { act: 'upgrade', label: pt('plugins.act.upgradeTo', { v: p.availableVersion }) }
   return null

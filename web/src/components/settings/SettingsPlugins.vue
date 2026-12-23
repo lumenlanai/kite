@@ -2,13 +2,16 @@
 // 设置 · 插件。
 // 设置内容区就是插件页的那一列：列表页（PluginsOverview.vue，「全部 | 已下载」两个页签）、某一项的详情、某个流程，三者在这里换视图。
 // 详情与流程顶上是面包屑「插件 / 名称」，点「插件」回到进来前的页签（搜索词、已取到的页与滚动位置不变）。
-// 设置本身就是一层弹框，这里不再叠第二层（选凭据的那一层除外）；流程的主操作挂进设置弹框底栏（PluginFoot → settingsFootSlot），
+// 设置本身就是一层弹框，这里不再叠第二层（选凭据、更换密钥的那一层除外）；流程的主操作挂进设置弹框底栏（PluginFoot → settingsFootSlot），
 // 「关闭」照旧在最右。每个视图只有一个滚动体，提示一律浮层。状态、操作与深链在 ../plugins/usePluginsHub.ts。
 import { computed } from 'vue'
 import { lt } from '../../util/opsFormat'
 import type { PluginListing } from '../../api/plugins'
 import { useSettingsUiStore } from '../../stores/settingsUi'
+import KeyEditDialog from '../keytail/KeyEditDialog.vue'
+import VaultKeyDialog from './VaultKeyDialog.vue'
 import PluginAddFlow from '../plugins/PluginAddFlow.vue'
+import PluginConnect from '../plugins/PluginConnect.vue'
 import PluginConfirmPane from '../plugins/PluginConfirmPane.vue'
 import PluginDetail from '../plugins/PluginDetail.vue'
 import PluginGuideDetail from '../plugins/PluginGuideDetail.vue'
@@ -20,10 +23,11 @@ import { pname, pt } from '../plugins/pluginText'
 import { usePluginCatalog } from '../plugins/usePluginCatalog'
 import { usePluginsHub } from '../plugins/usePluginsHub'
 
-const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error'] }>()
+const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error']; vaultChanged: [] }>()
 const ui = useSettingsUiStore()
-const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close() })
-const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
+const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close(), onVault: () => emit('vaultChanged') })
+const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
+const { keys, editing, replacing, opening } = key
 hub.mount()
 const catalog = usePluginCatalog(query, findCat)
 
@@ -39,7 +43,7 @@ const crumb = computed(() => {
   const p = sel.value ?? ('id' in v ? byId(v.id) : undefined)
   return p ? pname(p) : ''
 })
-/** 「全部」里的一项 → 安装确认；搜索框里的地址 → 读取后安装确认；菜单「从地址安装」→ 填地址。三者「‹ 返回」都回到列表页。 */
+/** 「全部」里的一项 → 安装确认；搜索框里的地址 → 读取后安装确认；菜单「从地址安装」→ 填地址。三者返回按钮都回到列表页。 */
 const installListing = (x: PluginListing) => show({ v: 'add', confirm: 'official', listing: x })
 const installUrl = () => show({ v: 'add', confirm: 'third_party', url: query.value.trim() })
 const addUrl = () => show({ v: 'add' })
@@ -61,7 +65,7 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
     <!-- 列表页：全部 | 已下载 -->
     <PluginsOverview
       v-else-if="overview" v-model:tab="tab" v-model:query="query" v-model:category="findCat"
-      :groups="groups" :placed="placedGroups" :need-count="needCount" :catalog="catalog" :focus-find="findFocus"
+      :groups="groups" :placed="placedGroups" :need-count="needCount" :catalog="catalog" :focus-find="findFocus" :waiting="opening"
       @pick="pick" @install="installListing" @install-url="installUrl" @add-url="addUrl" @own="(w) => show({ v: w })" @act="(id, a) => act(a, id)"
     />
 
@@ -88,15 +92,23 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
             v-else-if="view.v === 'guide'" :key="`g${viewKey}`" :plugin="byId(view.id)"
             @back="backFromAdd" @saved="(id, name) => onSaved(id, name, view.v === 'guide' && view.id ? 'plugins.toast.saved' : 'plugins.toast.added')"
           />
+          <PluginConnect
+            v-else-if="view.v === 'signin' && byId(view.id)?.permissions.connect?.length" :key="`n${viewKey}`" :plugin="byId(view.id)!" :auto="view.auto" :again="view.again"
+            @back="back" @done="onSignedIn" @changed="replace" @update-host="act('updateHost', view.id)"
+          />
           <PluginSignIn v-else-if="view.v === 'signin' && byId(view.id)" :key="`i${viewKey}`" :plugin="byId(view.id)!" @back="back" @done="onSignedIn" />
           <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" @changed="onUpdateChanged" />
           <template v-else-if="sel">
             <PluginGuideDetail v-if="sel.kind === 'custom_guide'" :key="`dg${sel.installId}`" :plugin="sel" :plugins="list ?? []" @act="act" />
-            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" @act="act" @policy="setPolicy" />
+            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" :key-name="keys[sel.installId]?.name" :key-busy="opening === sel.installId" @act="act" @policy="setPolicy" @peek-key="key.peek" />
           </template>
         </div>
       </div>
     </template>
+    <!-- 更换保险箱里的那一份：和保险箱页是同一个框，背后仍是这一页 -->
+    <VaultKeyDialog v-if="replacing" :item="replacing.item" :types="[]" @close="key.cancel" @stale="key.stale" @saved="key.replaced" />
+    <!-- 更换保管应用里的那一把：值只填在它自己的框里 -->
+    <KeyEditDialog v-if="editing" mode="rotate" :credential-id="editing.credentialId" :name="editing.name" @close="editing = null" @done="key.done" />
   </div>
 </template>
 

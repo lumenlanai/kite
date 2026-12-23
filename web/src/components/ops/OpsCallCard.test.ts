@@ -47,6 +47,15 @@ describe('运维确认卡的自动来源', () => {
   })
 })
 
+it('请你连接插件账号的卡：说清是哪家的账号，「去连接」到那个插件的连接账号', async () => {
+  const decision = card({ kind: 'agent', name: 'Codex' })
+  Object.assign(decision.opsCall!, { kind: 'connect', installId: 'ad_board', serviceName: '看板助手', connectSite: { zh: '云帆', en: 'Sailboard' } })
+  const w = mount(OpsCallCard, { props: { decision } })
+  expect(w.find('[data-testid="ops-call-connect-body"]').text()).toBe('它想用「看板助手」，要先连接你的云帆账号。这一步由你本人来做，连接一次就好。')
+  await w.find('[data-testid="ops-call-connect"]').trigger('click')
+  expect(push).toHaveBeenCalledExactlyOnceWith({ path: '/', query: { settings: 'plugins', plugin: 'ad_board', open: 'signin' } })
+})
+
 describe('运维确认卡同意只点一次', () => {
   const toasts = () => useToasts().items.value.map((x) => x.message)
   const clear = () => { for (const x of [...useToasts().items.value]) dismissToast(x.id) }
