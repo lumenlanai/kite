@@ -101,6 +101,8 @@ func (a *App) describePreviewConnect(ctx context.Context, actor string, input ad
 	if addonLocalMachine(candidate.Origin) != "" && input.MachineID != "" && slices.Contains(addonRunOptions(candidate), "machine") {
 		install.RunKind, install.RunMachineID = "machine", mcpNullableString(input.MachineID)
 	}
+	// The app lookup reads the manifest from the install.
+	install.ManifestJSON, _ = json.Marshal(candidate.Manifest)
 	a.addConnectMethods(ctx, connectTarget{actor: actor, install: install, manifest: candidate.Manifest}, permissions)
 }
 

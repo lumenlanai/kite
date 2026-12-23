@@ -180,13 +180,13 @@ func newHostFetchRig(t *testing.T, app *App, router *gin.Engine, daemon *wsConn,
 	}
 	input.URL = origin
 	// Registering an app has no route yet.
-	register := func(audience string) {
+	register := func(id, audience string) {
 		_, err := app.addons.db.Exec(`INSERT INTO oauth_client_apps (id,audience,issuer,client_id,token_endpoint,revocation_endpoint,
 			generation,updated_by,created_at_ms,updated_at_ms) VALUES (?,?,'https://auth.example','app-client','https://auth.example/token',
-			'https://auth.example/revoke',1,'user-alice',1,1)`, "ca_"+audience, audience)
+			'https://auth.example/revoke',1,'user-alice',1,1)`, id, audience)
 		mcpCheck.NoError(t, err)
 	}
-	register(officialAudience)
+	register("ca_shared", officialAudience)
 	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
 	mcpCheck.NoError(t, err)
 	// Only an official plugin finds the shared app, however alike the manifests.
@@ -205,7 +205,7 @@ func newHostFetchRig(t *testing.T, app *App, router *gin.Engine, daemon *wsConn,
 		awaitAddonActive(t, app, r.plugin.InstallID)
 	}
 	if place != "cloud" {
-		register(r.plugin.InstallID)
+		register("ca_"+name, r.plugin.InstallID)
 	}
 	provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600, tools: []string{"look", "send", "wipe", "plan"},
 		serve: func(tool, token string) (*http.Response, error) {
