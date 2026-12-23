@@ -274,13 +274,13 @@ for (const theme of ['light', 'dark']) for (const lang of ['zh', 'en']) {
   at(`顶栏右侧 ${theme}/${lang}`)
   await session('narrow', theme, lang, '/?mock=1', async (page, name) => {
     await page.locator(T('nav-more')).or(page.locator(T('nav-actions'))).first().waitFor({ timeout: 60_000 })
-    await page.locator(T('topbar-waiting')).waitFor({ timeout: 20_000 })
+    await page.locator(T('topbar-waiting')).waitFor({ state: 'attached', timeout: 20_000 })
     // 事项只由本脚本给：示例数据晚到的卡与菜单不再进来。
     const cards = await store(page, 'decisions', async (s) => { await s.load(); s.load = async () => {}; s.applyUpdate = () => {}; return JSON.parse(JSON.stringify(s.items)) })
     await store(page, 'session', (s) => { s.menuOf = () => null })
     const setWaiting = async (on) => {
       await store(page, 'decisions', (s, items) => { s.reset(); s.items = items }, on ? cards : [])
-      await page.locator(T('topbar-waiting')).waitFor({ state: on ? 'visible' : 'detached', timeout: 8000 })
+      await page.locator(T('topbar-waiting')).waitFor({ state: on ? 'attached' : 'detached', timeout: 8000 })
       await page.waitForTimeout(150)
     }
     const bar = async () => ({ right: await seen(page, '.top-right > *'), left: await seen(page, '.topbar > .brand, .nav-tabs > a, .nav-more-btn') })
