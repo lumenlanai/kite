@@ -599,6 +599,8 @@ func TestResumeResolvesPermissionLikeStart(t *testing.T) {
 			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
 			t.Setenv("KITE_ACP_FAKE_MODE", fixture)
 			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+			// 假智能体就是带竞态检测的测试程序，默认退出前停 1 秒；预检起两回就超过收帧的 2 秒。
+			t.Setenv("GORACE", "atexit_sleep_ms=0")
 			l.cfg.AgentBins[agent] = AgentSpec{Bin: self}
 			l.sup.permissionStartFailures.sandboxFS = &sandboxFS{}
 			starts := make(chan wire.SessionStarted, 2)
