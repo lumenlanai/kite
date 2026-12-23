@@ -598,7 +598,7 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
       await page.waitForSelector('[data-testid="toast"]', { timeout: 8000 })
       check((await page.innerText('[data-testid="toast"]')).includes(text), `${tag} ${c} 断开后的说明不对`)
     }
-    // 直达那一把密钥：名称取到前后各块不动；保险箱那一行（不在第一页）标出来、看得见，更换框开着，关掉后仍停在那一行。
+    // 更换那一把密钥（不在保险箱第一页）：名称取到前后各块不动；框弹在插件页上，找的时候、开着和关掉后各块都不动，焦点回到按钮。
     const CARD = '[data-testid="plugin-connection"], [data-testid="plugin-connection"] :is(b, small, button)'
     const [wait, named] = lang === 'zh' ? ['密钥 · 密钥保管应用', '密钥：云帆团队共用的长名字访问令牌 · 密钥保管应用'] : ['Key · Key Vault app', 'Key: 云帆团队共用的长名字访问令牌 · Key Vault app']
     await scene('key-app', '[data-testid="plugin-conn-key"]')
@@ -609,15 +609,22 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
     check(await page.$$eval('[data-testid="plugin-connection"] button', (es) => es.every((e) => e.getBoundingClientRect().height < 30)), `${tag} 账号卡的按钮折行了`)
     await flat('密钥账号卡')
     await scene('key-vault', '[data-testid="plugin-conn-replace"]')
-    await page.click('[data-testid="plugin-conn-replace"]')
+    const REPLACE = '[data-testid="plugin-conn-replace"]'
+    const still = async (what) => check((await page.isVisible('[data-testid="plugin-detail"]')) && sameRects(parts, await rects(page, DETAIL_PARTS)), `${tag} ${what}不在插件页或有块挪了位：${rectDiff(parts, await rects(page, DETAIL_PARTS))}`)
+    const DETAIL_PARTS = `${CARD}, [data-testid="plugin-detail"] > *`
+    const parts = await rects(page, DETAIL_PARTS)
+    await page.click(REPLACE)
+    await page.waitForSelector(`${REPLACE}[aria-busy="true"]`)
+    await still('找密钥时')
     await page.waitForSelector('[data-testid="vault-key-dialog"]', { timeout: 10_000 })
     const box = await page.innerText('[data-testid="vault-key-dialog"]')
     for (const x of lang === 'zh' ? ['更换「云帆访问令牌」', '用到它的 1 个插件'] : ['Replace “Sailboard access token”', 'The plugin that uses it']) check(box.includes(x), `${tag} 打开的不是那一把的更换框，没有「${x}」`)
-    check((await page.innerText('[data-testid="vault-row"][data-marked]')).includes(lang === 'zh' ? '看板助手' : 'Board helper'), `${tag} 从插件跳过来，「用在」里没有这个插件`)
+    await still('更换框打开后')
     await page.keyboard.press('Escape')
     await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached' })
-    check(await page.evaluate(() => { const r = document.querySelector('[data-testid="vault-row"][data-marked]')?.getBoundingClientRect(); const b = document.querySelector('[data-testid="vault-body"]').getBoundingClientRect(); return !!r && r.top >= b.top - 1 && r.bottom <= b.bottom + 1 }), `${tag} 关掉更换框后没停在标出的那一行`)
-    // 被拒的旧密钥：主操作直接去更换，换完编号变了，标出的仍是同一行。
+    await still('更换框关掉后')
+    check(await page.$eval(REPLACE, (e) => e === document.activeElement), `${tag} 关掉更换框后焦点没回到按钮`)
+    // 被拒的旧密钥：主操作弹出更换框，换完账号行当场变回已连接，提示条没了，焦点落在账号行的按钮上。
     await scene('key-rejected', '[data-testid="plugin-primary"]')
     check((await page.textContent('[data-testid="plugin-primary"]')) === (lang === 'zh' ? '更换密钥' : 'Replace key'), `${tag} 密钥被拒时主操作不是「更换密钥」`)
     check((await page.innerText('[data-testid="plugin-note"]')).includes(lang === 'zh' ? '云帆不再接受这份密钥，更换后智能体才能继续用「看板助手」。' : 'Sailboard no longer accepts this key. Replace it so your agents can keep using “Board helper”.'), `${tag} 密钥被拒时提示条没说要更换`)
@@ -626,7 +633,7 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
     await page.fill('[data-testid="vault-field-token"]', 'fresh-value')
     await page.click('[data-testid="vault-save"]')
     await page.waitForSelector('[data-testid="vault-key-dialog"]', { state: 'detached', timeout: 8000 })
-    await page.waitForSelector('[data-testid="vault-row"][data-marked][data-kind="secret"]:has-text("' + (lang === 'zh' ? '看板助手' : 'Board helper') + '")', { timeout: 2000 })
+    await page.waitForFunction((s) => document.querySelector('[data-testid="plugin-connection"]')?.dataset.status === 'connected' && !document.querySelector('[data-testid="plugin-primary"]') && document.activeElement === document.querySelector(s), REPLACE, { timeout: 5000 }).catch(() => check(false, `${tag} 换好后账号行没变回已连接，或焦点没回到按钮`))
     await page.screenshot({ path: path.join(out, `connect-key-vault-${vp.width}-${lang}.png`) })
     for (const [c, sel] of [['service', '[data-testid="plugin-connect-who"][data-kind="service"]'], ['per-call', '[data-testid="plugin-connect-who"][data-kind="plugin_per_call"]'], ['keeper-app', '[data-keeper="app"]'], ['host-update', '[data-testid="plugin-note"]'], ['upgrade', '[data-testid="plugin-reconnect-after"]'], ['list', '[data-testid="plugins-group-need"]'], ['card', '[data-testid="ops-call-connect-body"]']]) {
       await scene(c, sel)

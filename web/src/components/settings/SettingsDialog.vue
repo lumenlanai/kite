@@ -308,7 +308,7 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
           <section v-if="mountedTabs.has('agents')" v-show="activeTab === 'agents'" class="sd-sec"><component :is="pluginSettingsTab('agents') ?? AgentAccessView" /></section>
           <!-- 插件页签自带固定区与一个滚动体：占满内容区高度（sd-fill），内容区本身不滚、不留内边距（.flush）。 -->
           <section v-if="mountedTabs.has('plugins')" v-show="activeTab === 'plugins'" class="sd-sec sd-fill">
-            <SettingsPlugins :key="reloadKeys.plugins ?? 0" @summary="pluginSum = $event" />
+            <SettingsPlugins :key="reloadKeys.plugins ?? 0" @summary="pluginSum = $event" @vault-changed="mountedTabs.has('vault') && bump('vault')" />
           </section>
           <section v-if="mountedTabs.has('vault')" v-show="activeTab === 'vault'" class="sd-sec sd-fill">
             <SettingsVault :key="reloadKeys.vault ?? 0" @summary="vaultSum = $event" @changed="bump('plugins')" />

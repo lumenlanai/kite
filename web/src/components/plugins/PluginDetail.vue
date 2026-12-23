@@ -20,7 +20,7 @@ import { useAppsStore } from '../../stores/apps'
 import { keeperName } from '../settings/vaultText'
 import AppNavDialog from '../AppNavDialog.vue'
 
-const props = defineProps<{ plugin: PluginView; /** 由保管应用保管时，那一把的名称（后台取到才有）。 */ keyName?: string }>()
+const props = defineProps<{ plugin: PluginView; /** 由保管应用保管时，那一把的名称（后台取到才有）。 */ keyName?: string; /** 正在找它用的那一把，「更换密钥」先转圈。 */ keyBusy?: boolean }>()
 export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun' | 'updateHost' | 'disconnect' | 'replaceKey'
 const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy]; peekKey: [plugin: PluginView] }>()
 
@@ -67,7 +67,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 
 <template>
   <div class="pd" data-testid="plugin-detail" :data-kind="p.kind">
-    <PluginDetailHead :plugin="p" :desc="desc" :info="info" @act="(a) => emit('act', a)" />
+    <PluginDetailHead :plugin="p" :key-busy="keyBusy" :desc="desc" :info="info" @act="(a) => emit('act', a)" />
 
     <!-- 账号卡：插件包的凭据；自建服务的地址与登录。插件包不需要凭据时没有这张卡 -->
     <section v-if="custom || p.connection" class="pd-card wb-card" data-testid="plugin-account">
@@ -93,7 +93,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
           <small v-if="installPage" class="pd-page" data-testid="plugin-conn-page">{{ lt(installPage.label) }}<a class="pd-link" :href="installPage.url" target="_blank" rel="noopener noreferrer">{{ pt('plugins.conn.choose') }}</a></small>
         </span>
         <span v-if="p.editable && account" class="pd-acts">
-          <button v-if="keyed" type="button" class="pd-link" data-testid="plugin-conn-replace" @click="emit('act', 'replaceKey')">{{ pt('plugins.act.replaceKey') }}</button>
+          <button v-if="keyed" type="button" class="pd-link wb-wait" :aria-busy="keyBusy || undefined" data-testid="plugin-conn-replace" @click="emit('act', 'replaceKey')">{{ pt('plugins.act.replaceKey') }}</button>
           <button v-if="keyed || p.connection.status === 'connected'" type="button" class="pd-link" data-testid="plugin-conn-switch" @click="emit('act', 'signin')">{{ pt(p.connection.status === 'expired' ? 'plugins.act.reconnect' : 'plugins.conn.switch') }}</button>
           <button type="button" class="pd-link" data-testid="plugin-conn-off" @click="emit('act', 'disconnect')">{{ pt('plugins.conn.off') }}</button>
         </span><span v-else></span>

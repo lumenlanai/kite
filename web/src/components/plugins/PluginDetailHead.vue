@@ -13,7 +13,7 @@ import PluginTile from './PluginTile.vue'
 import { pluginMenu, pluginTodo } from './pluginMenu'
 import { pluginStatus, pname, pt } from './pluginText'
 
-const props = defineProps<{ plugin: PluginView; desc?: string; info?: string }>()
+const props = defineProps<{ plugin: PluginView; desc?: string; info?: string; /** 正在找它用的那一把密钥。 */ keyBusy?: boolean }>()
 const emit = defineEmits<{ act: [act: PluginAct] }>()
 const p = computed(() => props.plugin)
 const router = useRouter()
@@ -62,7 +62,7 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
   <div v-if="bar" class="pdh-bar" :data-tone="bar.tone" data-testid="plugin-note">
     <span class="wb-ico" style="--src: url(/icons/wb/waiting.svg)" aria-hidden="true"></span>
     <span class="pdh-bar-t"><PhraseText :text="bar.text" /></span>
-    <button v-if="todo" type="button" class="wb-btn" :class="{ danger: todo.act === 'uninstall' }" data-testid="plugin-primary" @click="emit('act', todo.act)">{{ todo.label }}</button>
+    <button v-if="todo" type="button" class="wb-btn wb-wait" :class="{ danger: todo.act === 'uninstall' }" :aria-busy="(keyBusy && todo.act === 'replaceKey') || undefined" data-testid="plugin-primary" @click="emit('act', todo.act)">{{ todo.label }}</button>
   </div>
 </template>
 

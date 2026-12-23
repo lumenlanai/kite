@@ -47,6 +47,13 @@ export const vaultApi = {
     }
     return out
   },
+  /** 这个插件正在用的那一份，一页一页找：连接里写了条目编号就按编号；以前连好的旧密钥没有编号，按谁在用找。 */
+  async inUse(installId: string, itemId?: string): Promise<VaultItem | undefined> {
+    const has = (x: VaultItem) => x.actions.includes('replace') && x.kind !== 'agent_key' && (itemId ? x.id === itemId : x.usedBy.some((u) => u.installId === installId))
+    let page = await vaultApi.list()
+    while (!page.items.some(has) && page.next) page = await vaultApi.list(page.next)
+    return page.items.find(has)
+  },
   async create(input: VaultCreateInput): Promise<VaultItem> {
     if (mocked()) return (await mock()).create(input)
     return call('POST', '/items', input)

@@ -28,6 +28,8 @@ const props = defineProps<{
   catalog: PluginCatalogState
   /** 每次加一就滚到选中的那一类（深链 ?add=find、运维页「添加服务」）。 */
   focusFind: number
+  /** 正在找哪一项用的密钥：它的「更多」原地转圈。 */
+  waiting: string
 }>()
 const tab = defineModel<ListTab>('tab', { required: true })
 const query = defineModel<string>('query', { required: true })
@@ -225,7 +227,7 @@ function toFind() {
                   <span class="pvo-txt"><b>{{ pname(x) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span class="pvo-sub">{{ subOf(x) }}</span></span>
                   <button v-if="x.app && x.state !== 'disabled'" type="button" class="wb-btn" :data-testid="`plugins-row-open-${x.installId}`" @click.stop="openApp(x)">{{ pt('apps.open') }}</button>
                   <button
-                    v-if="pluginMenu(x, noop, true).length" type="button" class="pvo-kebab" aria-haspopup="menu" :aria-expanded="rowMenu?.id === x.installId" :aria-label="pt('plugins.act.more')"
+                    v-if="pluginMenu(x, noop, true).length" type="button" class="pvo-kebab wb-wait" :aria-busy="waiting === x.installId || undefined" aria-haspopup="menu" :aria-expanded="rowMenu?.id === x.installId" :aria-label="pt('plugins.act.more')"
                     :data-testid="`plugins-row-more-${x.installId}`" @click.stop="openRow(x.installId, $event)"
                   ><span class="wb-ico" style="--src: url(/icons/wb/more.svg)" aria-hidden="true"></span></button>
                 </div>

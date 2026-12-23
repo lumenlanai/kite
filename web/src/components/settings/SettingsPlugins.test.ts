@@ -471,7 +471,7 @@ it('安装并连接账号：点下去当场开窗，装好才换成授权页；�
   expect($(tid('plugin-connect-app'))).toBeNull()
 })
 
-it('更换密钥：旧密钥按插件在后面几页里找到并打开更换框，找不到就说明；保管应用里的先换值，要重新允许时打开它的框并预选那一把', async () => {
+it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上弹出更换框，找不到就说明；保管应用里的先换值，要重新允许时打开它的框并预选那一把', async () => {
   const { default: SettingsDialog } = await import('./SettingsDialog.vue')
   const { default: KeyEditDialog } = await import('../keytail/KeyEditDialog.vue')
   const { default: KeytailFrame } = await import('../keytail/KeytailFrame.vue')
@@ -502,15 +502,17 @@ it('更换密钥：旧密钥按插件在后面几页里找到并打开更换框�
   await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('更换密钥'))
   expect($(tid('plugin-note'))!.textContent).toContain('云帆不再接受这份密钥，更换后智能体才能继续用「看板助手」。')
   await click(tid('plugin-primary'))
+  // 在后面一页里找到，原地弹框：没换页，地址没变。
   await vi.waitFor(() => expect($(tid('vault-key-dialog'))?.textContent).toContain('令牌 v_2'))
-  expect($('[data-marked]')!.textContent).toContain('令牌 v_2')
-  expect(router.currentRoute.value.fullPath).toBe('/')
+  expect([ui.activeTab, router.currentRoute.value.fullPath, $(tid('settings-vault'))]).toEqual(['plugins', '/', null])
+  await click(`${tid('vault-key-dialog')} footer button`)
+  await vi.waitFor(() => expect($(tid('vault-key-dialog'))).toBeNull())
   used = 'ad_other'
-  await router.push('/?vaultPlugin=ad_key')
+  await click(tid('plugin-primary'))
   await vi.waitFor(() => expect(toasts()).toContain('没找到这份密钥，可能已经删除'))
+  expect($(tid('vault-key-dialog'))).toBeNull()
 
   Object.assign(caps, { mcpCredentialVault: true })
-  await vi.waitFor(() => expect(ui.activeTab).toBe('plugins'))
   await click(tid('plugin-conn-replace'))
   await vi.waitFor(() => expect(w.findComponent(KeyEditDialog).exists()).toBe(true))
   expect(w.findComponent(KeyEditDialog).props()).toMatchObject({ mode: 'rotate', credentialId: 'c_9', name: '团队令牌' })

@@ -48,7 +48,7 @@ function groupOf(x: PluginView): HubGroup {
 /** 列表页的两个页签：全部（官方目录，已下载的也列在里面）/ 已下载（本人已有的插件包、自建服务、自建说明）。 */
 export type ListTab = 'all' | 'installed'
 
-export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void } = {}) {
+export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void; /** 保险箱里的一份在这里换过了。 */ onVault?: () => void } = {}) {
   const route = useRoute()
   const router = useRouter()
 
@@ -124,7 +124,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     report()
   }
 
-  const key = usePluginKey({ replace, allowAgain: (id, again) => show({ v: 'signin', id, again }) })
+  const key = usePluginKey({ where: () => `${selId.value} ${viewKey.value}`, replace, changed: () => opts.onVault?.(), allowAgain: (id, again) => show({ v: 'signin', id, again }) })
 
   // ── 详情与「已下载」各项「更多」菜单里的操作：给了 id 就对那一项做（列表里的菜单），否则对选中项 ──
   async function act(a: PluginAct, id?: string) {
