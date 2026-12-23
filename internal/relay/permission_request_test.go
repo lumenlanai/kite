@@ -237,7 +237,6 @@ func TestPermissionSwitchCardSnapshot(t *testing.T) {
 	if withdrawn(ended)() {
 		t.Fatal("card for another mode was withdrawn")
 	}
-	a.permissionSwitching = nil
 	a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: permTestSID, Code: "exit_0"}))
 	waitFor(t, withdrawn(ended), "card outlived its conversation")
 }
