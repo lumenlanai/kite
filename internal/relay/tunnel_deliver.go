@@ -261,6 +261,13 @@ type initialStartOptions struct {
 	OwnerApproved bool
 }
 
+func (o initialStartOptions) modeAuthority() permissionAuthority {
+	if o.OwnerApproved {
+		return authorityOwnerWeb
+	}
+	return authorityAgent
+}
+
 func (a *App) startUserToolSession(owner, machineID, agent, workspace, effort, model, prompt, key, auditExtra, promptClass string, initialOptions ...initialStartOptions) (string, string, error) {
 	return a.startUserSessionClassed(owner, machineID, agent, workspace, effort, model, prompt, key, "session_mcp", auditExtra, promptClass, initialOptions...)
 }
@@ -351,11 +358,7 @@ func (a *App) startUserSessionClassed(owner, machineID, agent, workspace, effort
 	if len(initialOptions) > 0 {
 		options = initialOptions[0]
 	}
-	authority := authorityAgent
-	if options.OwnerApproved {
-		authority = authorityOwnerWeb
-	}
-	mode, modeCode := requestedPermissionMode(scope, a.reportedDispatchCaps(machineID, agent), agent, options.PermissionMode, authority)
+	mode, modeCode := requestedPermissionMode(scope, a.reportedDispatchCaps(machineID, agent), agent, options.PermissionMode, options.modeAuthority())
 	if modeCode != "" {
 		return "", modeCode, nil
 	}

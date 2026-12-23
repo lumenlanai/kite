@@ -50,3 +50,6 @@ const (
 	PermissionRequestCancelled   = "cancelled"
 	PermissionRequestUnconfirmed = "unconfirmed"
 )
+
+// HasNativeTimers：这家智能体自带定时工具，重启进程后之前设的不一定还在。
+func HasNativeTimers(agent string) bool { return VendorOf(agent) == "claude-code" }

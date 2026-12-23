@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,6 +35,16 @@ const (
 )
 
 // permissionSwitch 是占位。登记之后会变的字段都由 permissionSwitchMu 保护。
+// permissionState 嵌在 App 里。
+type permissionState struct {
+	permissionSwitchMu      sync.Mutex
+	permissionSwitching     map[string]*permissionSwitch
+	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	permissionRequestMu     sync.Mutex // 串行化换权限记录的读改写
+	// permissionLaunch 开始停止与续接，在所有锁外调用。
+	permissionLaunch func(sessionID, requestID string) error
+}
+
 type permissionSwitch struct {
 	step      permissionSwitchStep
 	sid       string
@@ -310,7 +321,7 @@ func (a *App) permissionQueuedCount(ctx context.Context, sid string) (int, error
 	}
 	defer unlock()
 	s, _ := a.sessions.Get(sid)
-	return a.nativeQueuedCount(ctx, s)
+	return a.permissionQueuedInTurn(ctx, s)
 }
 
 // recheckPermissionSwitch 在会话生命周期锁内重核，通过就转 stopping。
@@ -828,4 +839,26 @@ func (a *App) closePermissionSwitch(sid string) {
 	if cancel != nil {
 		cancel(errPermissionClosed)
 	}
+}
+
+// permissionReopenBlock：换权限期间只有那条流程自己能续接；用户关了对话就谁也不续。
+func (a *App) permissionReopenBlock(sid, auditExtra string) string {
+	ph := a.permissionSwitchOf(sid)
+	if ph == nil {
+		return ""
+	}
+	step, closing, _ := a.ownsPermissionHold(ph)
+	switch {
+	case closing:
+		return errSwitchSessionEnded
+	case step >= permissionStepHolding && auditExtra != "permission_switch":
+		return "resuming"
+	}
+	return ""
+}
+
+// permissionResumeResolves：换权限的续接让电脑端按解析出的档位起，电脑端认得才带。
+func (a *App) permissionResumeResolves(machineID, auditExtra string) bool {
+	conn, online := a.hub.DaemonConn(machineID)
+	return auditExtra == "permission_switch" && online && conn.sessionResumeModeV2Cap
 }

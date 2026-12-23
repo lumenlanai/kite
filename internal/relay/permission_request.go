@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -133,7 +134,7 @@ func (a *App) permissionControlView(s Session) *wire.SessionPermissionControl {
 	}
 	view.Available = a.permissionSwitchable(s)
 	// 智能体自带的定时没关掉时，换档重启进程后它们不一定还在。
-	view.OwnTimers = view.Available && wire.VendorOf(s.Agent) == "claude-code" &&
+	view.OwnTimers = view.Available && wire.HasNativeTimers(s.Agent) &&
 		(s.DispatchedBySession == "" && s.DispatchedByCredential == "" || a.nativeTimersFor(s.MachineID) == "")
 	if !view.Available || view.Pending != nil {
 		return view
@@ -170,7 +171,7 @@ func (a *App) permissionNeeds(ctx context.Context, s Session) ([]permissionNeed,
 	if !busy {
 		return needs, nil
 	}
-	queued, err := a.nativeQueuedCount(ctx, s)
+	queued, err := a.permissionQueuedInTurn(ctx, s)
 	if err != nil {
 		return nil, err
 	}
@@ -180,8 +181,8 @@ func (a *App) permissionNeeds(ctx context.Context, s Session) ([]permissionNeed,
 	return needs, nil
 }
 
-// nativeQueuedCount 数智能体自己排着的消息：本轮里写给它、它还没开始处理的。一轮结束它就自己取走了。
-func (a *App) nativeQueuedCount(ctx context.Context, s Session) (int, error) {
+// permissionQueuedInTurn 数智能体自己排着的消息：本轮里写给它、它还没开始处理的。一轮结束它就自己取走了。
+func (a *App) permissionQueuedInTurn(ctx context.Context, s Session) (int, error) {
 	if s.PhaseGeneration == "" {
 		return 0, nil
 	}
@@ -419,17 +420,10 @@ func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
 	}
 	a.log.Warn("换权限结局落库失败，后台继续写", zap.String("session", sid), zap.Error(err))
 	go func() {
-		ctx := a.backgroundParent()
-		for delay := time.Second; ; delay = min(2*delay, time.Minute) {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(delay): // poll-ok: 写库失败没有可订阅的恢复事件，退避重试
-			}
-			if write() == nil {
-				a.broadcastFleet()
-				return
-			}
+		// 写库失败没有可订阅的恢复事件，退避重试。
+		policy := schedule.RetryPolicy{Budget: 24 * time.Hour, InitialInterval: time.Second, Multiplier: 2, MaxInterval: time.Minute}
+		if retryConditionPolicySB(a.backgroundParent(), "sb.permission.settle", policy, func(context.Context) bool { return write() == nil }) == nil {
+			a.broadcastFleet()
 		}
 	}()
 }
