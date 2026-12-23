@@ -1298,5 +1298,15 @@
     "set": "core",
     "name": "0369_session_watches.sql",
     "sha256": "4fd53930fc41050472b6cb22f892515573028c94a1687fc1ba10cf6724be0e60"
+  },
+  {
+    "set": "core",
+    "name": "0370_connect_accounts.sql",
+    "sha256": "51159091f0e17a6c638787dbda5bf58dff8e723a743e7829c28ba645b7d8b897"
+  },
+  {
+    "set": "core",
+    "name": "0371_connect_vault.sql",
+    "sha256": "d6a00514e8e0311464687fd92cacfec1b9cbb5b27902b11437cd7ec9e7783e60"
   }
 ]

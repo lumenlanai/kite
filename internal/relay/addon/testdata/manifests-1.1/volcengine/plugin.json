@@ -1,0 +1,193 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "volcengine",
+  "version": "1.1.0",
+  "description": "Servers, networks and billing",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/lumenlanai/kite-plugin-volcengine",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.1",
+      "toolPrefix": "volcengine",
+      "displayName": {
+        "zh": "火山引擎",
+        "en": "Volcano Engine"
+      },
+      "category": "ops",
+      "hosts": [
+        "open.volcengineapi.com",
+        "billing.volcengineapi.com",
+        "iam.volcengineapi.com",
+        "ecs.ap-southeast-3.volcengineapi.com"
+      ],
+      "tools": {
+        "get_account": {
+          "server": "volcengine",
+          "risk": "read",
+          "label": {
+            "zh": "查看账号",
+            "en": "Get account"
+          },
+          "role": "health"
+        },
+        "get_billing": {
+          "server": "volcengine",
+          "risk": "read",
+          "label": {
+            "zh": "查看费用",
+            "en": "Get billing"
+          },
+          "role": "billing"
+        },
+        "list_resources": {
+          "server": "volcengine",
+          "risk": "read",
+          "label": {
+            "zh": "查看资源",
+            "en": "List resources"
+          },
+          "role": "resources"
+        },
+        "list_network": {
+          "server": "volcengine",
+          "risk": "read",
+          "label": {
+            "zh": "查看网络",
+            "en": "List networks"
+          }
+        },
+        "ensure_network": {
+          "server": "volcengine",
+          "risk": "write",
+          "label": {
+            "zh": "准备网络",
+            "en": "Prepare network"
+          },
+          "reconcilable": true
+        },
+        "stop_server": {
+          "resourceAction": {
+            "action": "stop",
+            "kinds": [
+              "server"
+            ],
+            "arguments": {
+              "instanceId": "$id",
+              "region": "$region"
+            }
+          },
+          "server": "volcengine",
+          "risk": "write",
+          "label": {
+            "zh": "停止服务器",
+            "en": "Stop server"
+          },
+          "reconcilable": true
+        },
+        "preview_start_server": {
+          "server": "volcengine",
+          "risk": "read",
+          "label": {
+            "zh": "预览服务器开机费用",
+            "en": "Preview server start"
+          }
+        },
+        "start_server": {
+          "resourceAction": {
+            "action": "start",
+            "kinds": [
+              "server"
+            ],
+            "arguments": {
+              "instanceId": "$id",
+              "region": "$region"
+            }
+          },
+          "server": "volcengine",
+          "risk": "cost",
+          "label": {
+            "zh": "启动服务器",
+            "en": "Start server"
+          },
+          "previewTool": "preview_start_server",
+          "reconcilable": true
+        },
+        "preview_release_server": {
+          "server": "volcengine",
+          "risk": "read",
+          "label": {
+            "zh": "查看释放清单",
+            "en": "Preview server release"
+          },
+          "role": "release_preview"
+        },
+        "release_server": {
+          "resourceAction": {
+            "action": "release",
+            "kinds": [
+              "server"
+            ],
+            "arguments": {
+              "instanceId": "$id",
+              "region": "$region"
+            }
+          },
+          "server": "volcengine",
+          "timeoutSec": 45,
+          "risk": "delete",
+          "label": {
+            "zh": "释放服务器",
+            "en": "Release server"
+          },
+          "previewTool": "preview_release_server",
+          "reconcilable": true,
+          "role": "release_server"
+        },
+        "reconcile": {
+          "server": "volcengine",
+          "risk": "read",
+          "label": {
+            "zh": "核对操作结果",
+            "en": "Reconcile operation"
+          },
+          "internal": true
+        }
+      },
+      "reconcileTool": "reconcile",
+      "credentials": {
+        "type": "access_key",
+        "fields": [
+          {
+            "key": "access_key_id",
+            "label": {
+              "zh": "AccessKey ID",
+              "en": "AccessKey ID"
+            },
+            "secret": false,
+            "vaultField": "access_key_id"
+          },
+          {
+            "key": "access_key_secret",
+            "label": {
+              "zh": "AccessKey Secret",
+              "en": "AccessKey Secret"
+            },
+            "secret": true,
+            "vaultField": "secret"
+          }
+        ],
+        "help": {
+          "zh": "使用单独的运维子账号，按要用的功能授权。",
+          "en": "Use a dedicated sub-account with permissions for the operations you need."
+        },
+        "policyHint": [
+          "ECSFullAccess",
+          "BillingCenterReadOnlyAccess"
+        ]
+      }
+    }
+  }
+}

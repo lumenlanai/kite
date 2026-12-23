@@ -150,6 +150,18 @@ func mcpWebStatus(code string) int {
 		return http.StatusGone
 	case "mcp_vault_unavailable", "mcp_quota_unavailable", "mcp_vault_unreachable":
 		return http.StatusServiceUnavailable
+	// Connecting an account. vault_item_not_found also covers another member's item.
+	case "connect_app_required", "connect_app_in_use", "connect_use_vault", "connect_host_update_required",
+		"connect_outcome_unknown", "vault_item_in_use", "vault_managed_elsewhere":
+		return http.StatusConflict
+	case "connect_method_unavailable", "connect_scope_short", "connect_credential_rejected", "mcp_catalog_sensitive":
+		return http.StatusUnprocessableEntity
+	case "connect_app_forbidden", "connect_issuer_mismatch":
+		return http.StatusForbidden
+	case "vault_item_not_found":
+		return http.StatusNotFound
+	case "connect_refresh_unavailable", "vault_storage_unconfigured", "vault_key_unavailable":
+		return http.StatusServiceUnavailable
 	case "skill_body_too_large":
 		return http.StatusRequestEntityTooLarge
 	case "mcp_rate_limited":

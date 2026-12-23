@@ -1,9 +1,11 @@
 package addon_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -22,7 +24,9 @@ func TestManifestContract(t *testing.T) {
 	}{
 		{name: "valid", extra: `,"risk":"read"`, risk: "read"},
 		{name: "major", protocol: "2.0", err: addon.ErrProtocolUnsupported},
-		{name: "minor", protocol: "1.2", err: addon.ErrProtocolUnsupported},
+		{name: "minor", protocol: "1.3", err: addon.ErrProtocolUnsupported},
+		// A version from the future is unsupported, never a field error.
+		{name: "future minor", protocol: "1.9", ext: `,"connect":{}`, err: addon.ErrProtocolUnsupported},
 		{name: "default risk", risk: "unrated"},
 		{name: "reserved prefix", prefix: "get", field: "toolPrefix"},
 		{name: "registered name", prefix: "vellum", err: addon.ErrPrefixTaken},
@@ -133,5 +137,119 @@ func TestManifestContract(t *testing.T) {
 				t.Fatalf("want invalid field %q, got %v", tc.field, err)
 			}
 		})
+	}
+	t.Run("connect", checkConnectContract)
+}
+
+func checkConnectContract(t *testing.T) {
+	const base = `{"name":"mosaic","version":"1.0.0","extensions":{"com.lumenlan.kite":{
+		"protocol":"1.2","toolPrefix":"mosaic","displayName":{"en":"Mosaic"},"category":"other",
+		"hosts":["auth.example.com","api.example.com","*.cdn.example.com"],"tools":{"read":{"label":{"en":"Read"}}},
+		"connect":{"site":{"id":"mosaic","name":{"en":"Mosaic"}},"methods":[
+			{"id":"signin","type":"oauth","label":{"en":"Sign in"},"oauth":{"issuer":"https://auth.example.com",
+				"authorizationEndpoint":"https://auth.example.com/authorize","tokenEndpoint":"https://auth.example.com/token",
+				"issParameter":true,"clientAuth":"post","authorizeParams":{"prompt":"consent"},"scopes":[{"name":"read","label":{"en":"Read"}}],
+				"revocation":{"type":"http","url":"https://api.example.com/apps/{client_id}/token","method":"DELETE","body":"json_access_token"},
+				"app":{"consoleUrl":"https://auth.example.com/apps","installPage":{"en":"Install page"}}},
+				"delivery":{"mode":"proxy","hosts":["api.example.com"]},"account":{"url":"https://api.example.com/user","field":"login"}},
+			{"id":"token","type":"secret","label":{"en":"Token"},"credentialType":"api_token",
+				"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"secret"}],
+				"guide":{"ways":[{"title":{"zh":"手动","en":"By hand"},"steps":[{"text":{"zh":"建令牌","en":"Create a token"},
+					"link":{"label":{"zh":"打开","en":"Open"},"url":"https://docs.example.com/token"},"code":{"zh":"echo 好","en":"echo ok"}}]}]},
+				"delivery":{"mode":"proxy","hosts":["api.example.com"],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}
+		]}}}}`
+	const mcp = `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mosaic":{"type":"stdio","command":"./bin/server"}}}`
+	// Each case changes the one valid manifest in exactly one place.
+	change := func(old, new string) string {
+		t.Helper()
+		if !strings.Contains(base, old) {
+			t.Fatalf("fixture has no %q", old)
+		}
+		return strings.Replace(base, old, new, 1)
+	}
+	secretHosts := `"hosts":["api.example.com"],"header"`
+	manifest, err := addon.Parse([]byte(base), []byte(mcp))
+	if err != nil || len(manifest.ConnectMethods()) != 2 || manifest.ConnectMethods()[0].ID != "signin" {
+		t.Fatalf("valid 1.2 manifest: %v", err)
+	}
+	withApp := change(`"connect":{`, `"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"页","en":"Page"}}],"entry":"main","uses":["self:*"]},"connect":{`)
+	if _, err := addon.Parse([]byte(withApp), []byte(mcp)); err != nil {
+		t.Fatalf("1.2 manifest with an app page: %v", err)
+	}
+	const guide = "connect.methods.1.guide.ways.0."
+	for _, tc := range []struct{ field, old, new string }{
+		{"connect.methods.1.delivery.hosts", secretHosts, `"hosts":["*.cdn.example.com"],"header"`},
+		{"connect.methods.1.delivery.hosts", secretHosts, `"hosts":["other.example.com"],"header"`},
+		{"connect.methods.0.delivery.mode", `"mode":"proxy","hosts":["api.example.com"]},"account"`, `"mode":"handoff"},"account"`},
+		{"connect.methods.1.delivery.header", `,"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}`, ``},
+		{"connect.site.id", `"site":{"id":"mosaic",`, `"site":{`},
+		{"connect.methods.1.id", `"id":"token"`, `"id":"signin"`},
+		{"connect.methods.0.oauth.discover", `"issParameter":true`, `"discover":true`},
+		{"connect.methods.0.oauth.authorizationEndpoint", `/authorize"`, `/authorize?state=x"`},
+		{"connect.methods.0.oauth.tokenEndpoint", `https://auth.example.com/token`, `http://auth.example.com/token`},
+		{"connect.methods.0.oauth.grants", `[{"name":"read","label":{"en":"Read"}}]`, `[]`},
+		{"connect.methods.0.account.url", `https://api.example.com/user`, `https://auth.example.com/user`},
+		{"credentials", `"connect":{`, `"credentials":{"type":"api_token"},"connect":{`},
+		{"connect", `"protocol":"1.2"`, `"protocol":"1.1"`},
+		{"connect.methods.1.policyHint", `"credentialType"`, `"policyHint":["Read"],"credentialType"`},
+		{guide + "steps.0.link", `https://docs.example.com/token`, `http://docs.example.com/token`},
+		{guide + "steps.0.text", `Create a token`, strings.Repeat("a", 301)},
+		{guide + "title", `,"en":"By hand"`, ``},
+		{guide + "steps.0.code", `echo ok`, `echo \u202eko`},
+	} {
+		_, err := addon.Parse([]byte(change(tc.old, tc.new)), []byte(mcp))
+		var invalid *addon.InputError
+		if !errors.As(err, &invalid) || invalid.Field != tc.field {
+			t.Errorf("%s -> %.40s: want invalid field %q, got %v", tc.old, tc.new, tc.field, err)
+		}
+	}
+
+	// The released 1.1 manifests read as one secret method with their old delivery.
+	for name, want := range map[string]struct {
+		kind   string
+		fields int
+	}{"github": {"api_token", 1}, "aliyun": {"access_key", 2}, "volcengine": {"access_key", 2}, "cloudflare": {"api_token", 1}, "postmark": {"api_token", 1}} {
+		plugin, err := os.ReadFile("testdata/manifests-1.1/" + name + "/plugin.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers, err := os.ReadFile("testdata/manifests-1.1/" + name + "/mcp.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err := addon.Parse(plugin, servers)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		methods := old.ConnectMethods()
+		site, ok := old.ConnectSite()
+		if len(methods) != 1 || !ok || site.ID != name || methods[0].ID != "default" || methods[0].Type != "secret" ||
+			methods[0].CredentialType != want.kind || len(methods[0].Fields) != want.fields ||
+			methods[0].Delivery.Mode != "handoff" || methods[0].Delivery.Header != nil {
+			t.Errorf("%s reads as %+v", name, methods)
+		}
+	}
+	remote := `{"name":"mosaic","version":"1.0.0","extensions":{"com.lumenlan.kite":{"protocol":"1.1","toolPrefix":"mosaic",
+		"displayName":{"en":"Mosaic"},"category":"other","tools":{},"credentials":{"type":"api_token",
+		"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"secret"}],
+		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}}}`
+	old, err := addon.Parse([]byte(remote), []byte(strings.Replace(mcp, `"type":"stdio","command":"./bin/server"`, `"type":"streamable-http","url":"https://api.example.com/mcp"`, 1)))
+	if err != nil || old.ConnectMethods()[0].Delivery.Mode != "service" || old.ConnectMethods()[0].Delivery.Header == nil {
+		t.Fatalf("remote 1.1 delivery: %v", err)
+	}
+
+	// The plugin SDK validates with the same rules.
+	core, err := os.ReadFile("manifest_rules.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdk, err := os.ReadFile("../../../pluginsdk/manifest/rules.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, core, _ = bytes.Cut(core, []byte("\n"))
+	_, sdk, _ = bytes.Cut(sdk, []byte("\n"))
+	if !bytes.Equal(core, sdk) {
+		t.Fatal("core and SDK manifest rules differ")
 	}
 }

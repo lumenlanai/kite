@@ -226,6 +226,38 @@ func closureDDLPlan(name string) ([]closureDDLStep, bool) {
 			{table: "traffic_entries", name: "idx_traffic_entries_checkpoint", unique: true, indexColumns: []string{"checkpoint_key"}, clause: "ADD UNIQUE KEY idx_traffic_entries_checkpoint (checkpoint_key), ALGORITHM=INPLACE, LOCK=NONE"},
 			{table: "device_traffic", name: "ca2_checkpoint", columnType: "varchar(64)", nullable: true, defaultVal: sql.NullString{}, expression: "", clause: "ADD COLUMN ca2_checkpoint VARCHAR(64) NULL, ALGORITHM=INSTANT"},
 		}, true
+	case "0370_connect_accounts.sql":
+		return []closureDDLStep{
+			{table: "mcp_bindings", name: "auth_kind", columnType: "enum('token','oauth')", nullable: true, clause: "ADD COLUMN auth_kind ENUM('token','oauth') NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "method_id", columnType: "varchar(32)", nullable: true, clause: "ADD COLUMN method_id VARCHAR(32) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "issuer", columnType: "varchar(255)", nullable: true, clause: "ADD COLUMN issuer VARCHAR(255) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "client_id", columnType: "varchar(255)", nullable: true, clause: "ADD COLUMN client_id VARCHAR(255) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "recipient_json", columnType: "text", nullable: true, clause: "ADD COLUMN recipient_json TEXT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "auth_epoch", columnType: "bigint", nullable: false, defaultVal: sql.NullString{String: "0", Valid: true}, clause: "ADD COLUMN auth_epoch BIGINT NOT NULL DEFAULT 0, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "vault_item_id", columnType: "char(29)", nullable: true, clause: "ADD COLUMN vault_item_id CHAR(29) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "rejected_generation", columnType: "bigint", nullable: true, clause: "ADD COLUMN rejected_generation BIGINT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "account_label", columnType: "varchar(255)", nullable: true, clause: "ADD COLUMN account_label VARCHAR(255) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "granted_scopes", columnType: "text", nullable: true, clause: "ADD COLUMN granted_scopes TEXT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "grant_expires_at_ms", columnType: "bigint", nullable: true, clause: "ADD COLUMN grant_expires_at_ms BIGINT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "connected_at_ms", columnType: "bigint", nullable: true, clause: "ADD COLUMN connected_at_ms BIGINT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "expiry_notified_ms", columnType: "bigint", nullable: true, clause: "ADD COLUMN expiry_notified_ms BIGINT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "refresh_attempts", columnType: "tinyint", nullable: false, defaultVal: sql.NullString{String: "0", Valid: true}, clause: "ADD COLUMN refresh_attempts TINYINT NOT NULL DEFAULT 0, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "renew_after_ms", columnType: "bigint", nullable: true, clause: "ADD COLUMN renew_after_ms BIGINT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "permission_told", columnType: "char(64)", nullable: true, clause: "ADD COLUMN permission_told CHAR(64) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_bindings", name: "ix_mcp_binding_app", indexColumns: []string{"issuer", "client_id"}, clause: "ADD KEY ix_mcp_binding_app (issuer, client_id), ALGORITHM=INPLACE, LOCK=NONE"},
+			{table: "mcp_bindings", name: "ix_mcp_binding_vault", indexColumns: []string{"member", "vault_item_id"}, clause: "ADD KEY ix_mcp_binding_vault (member, vault_item_id), ALGORITHM=INPLACE, LOCK=NONE"},
+			{table: "mcp_oauth_flows", name: "flow_id", columnType: "char(29)", nullable: true, clause: "ADD COLUMN flow_id CHAR(29) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "method_id", columnType: "varchar(32)", nullable: true, clause: "ADD COLUMN method_id VARCHAR(32) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "issuer", columnType: "varchar(255)", nullable: true, clause: "ADD COLUMN issuer VARCHAR(255) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "client_id", columnType: "varchar(255)", nullable: true, clause: "ADD COLUMN client_id VARCHAR(255) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "app_generation", columnType: "bigint", nullable: true, clause: "ADD COLUMN app_generation BIGINT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "redirect_uri", columnType: "text", nullable: true, clause: "ADD COLUMN redirect_uri TEXT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "recipient_json", columnType: "text", nullable: true, clause: "ADD COLUMN recipient_json TEXT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "scopes", columnType: "text", nullable: true, clause: "ADD COLUMN scopes TEXT NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "outcome", columnType: "varchar(16)", nullable: true, clause: "ADD COLUMN outcome VARCHAR(16) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "outcome_code", columnType: "varchar(64)", nullable: true, clause: "ADD COLUMN outcome_code VARCHAR(64) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_oauth_flows", name: "finished_at_ms", columnType: "bigint", nullable: true, clause: "ADD COLUMN finished_at_ms BIGINT NULL, ALGORITHM=INSTANT"},
+		}, true
 	}
 	return nil, false
 }

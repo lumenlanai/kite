@@ -172,6 +172,15 @@
       ]
     },
     {
+      "why": "清单契约用例比对插件 SDK 的规则副本",
+      "jobs": [
+        "go-tests"
+      ],
+      "paths": [
+        "^pluginsdk/manifest/rules\\.go$"
+      ]
+    },
+    {
       "why": "Go 与网页共用：协议、契约、依赖锁与 CI 规划脚本，两边都跑",
       "jobs": [
         "go-tests",

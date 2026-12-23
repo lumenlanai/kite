@@ -33,6 +33,18 @@ type addonRunnerRequest struct {
 	Prepare     wire.AddonPrepare `json:"prepare"`
 	Invoke      *wire.AddonInvoke `json:"invoke"`
 	Credentials json.RawMessage   `json:"credentials,omitempty"`
+	// FetchCredentials is for requests the runner sends itself; a runner
+	// without that ability does not declare it and is never sent this.
+	FetchCredentials *addonRunnerFetch `json:"fetchCredentials,omitempty"`
+}
+
+// addonRunnerFetch means the same as wire.AddonFetch, with the token in place
+// of the sealed envelope.
+type addonRunnerFetch struct {
+	Hosts  []string        `json:"hosts"`
+	Header string          `json:"header"`
+	Prefix string          `json:"prefix"`
+	Value  json.RawMessage `json:"value"` // a JSON string, like each credentials value
 }
 
 type addonRunnerResponse struct {
@@ -121,6 +133,9 @@ func (r *pluginRunner) run(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer clear(input.Credentials)
+	if input.FetchCredentials != nil {
+		defer clear(input.FetchCredentials.Value)
+	}
 	prep := input.Prepare
 	if code := addonRunnerPrepareStatus(input.Source, prep); code != 0 {
 		w.WriteHeader(code)

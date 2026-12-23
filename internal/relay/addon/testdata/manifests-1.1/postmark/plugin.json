@@ -1,0 +1,122 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "postmark",
+  "version": "1.1.0",
+  "description": "Sending domains",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/lumenlanai/kite-plugin-postmark",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.1",
+      "toolPrefix": "postmark",
+      "displayName": {
+        "zh": "Postmark",
+        "en": "Postmark"
+      },
+      "category": "ops",
+      "hosts": [
+        "api.postmarkapp.com"
+      ],
+      "tools": {
+        "get_account": {
+          "server": "postmark",
+          "risk": "read",
+          "label": {
+            "zh": "查看账号",
+            "en": "Get account"
+          },
+          "role": "health"
+        },
+        "list_resources": {
+          "server": "postmark",
+          "risk": "read",
+          "label": {
+            "zh": "查看发信资源",
+            "en": "List mail resources"
+          },
+          "role": "resources"
+        },
+        "get_domain": {
+          "server": "postmark",
+          "risk": "read",
+          "label": {
+            "zh": "查看发信域名",
+            "en": "Get sending domain"
+          }
+        },
+        "create_domain": {
+          "server": "postmark",
+          "risk": "write",
+          "label": {
+            "zh": "创建发信域名",
+            "en": "Create sending domain"
+          }
+        },
+        "verify_dkim": {
+          "server": "postmark",
+          "risk": "write",
+          "label": {
+            "zh": "验证 DKIM",
+            "en": "Verify DKIM"
+          }
+        },
+        "verify_return_path": {
+          "server": "postmark",
+          "risk": "write",
+          "label": {
+            "zh": "验证退信地址",
+            "en": "Verify return path"
+          }
+        },
+        "preview_delete_domain": {
+          "server": "postmark",
+          "risk": "read",
+          "label": {
+            "zh": "查看待删除的发信域名",
+            "en": "Preview sending domain deletion"
+          },
+          "internal": true
+        },
+        "delete_domain": {
+          "resourceAction": {
+            "action": "delete",
+            "kinds": [
+              "mail_domain"
+            ],
+            "arguments": {
+              "domainId": "$id"
+            }
+          },
+          "server": "postmark",
+          "risk": "delete",
+          "label": {
+            "zh": "删除发信域名",
+            "en": "Delete sending domain"
+          },
+          "previewTool": "preview_delete_domain"
+        }
+      },
+      "credentials": {
+        "type": "api_token",
+        "fields": [
+          {
+            "key": "token",
+            "label": {
+              "zh": "令牌",
+              "en": "Token"
+            },
+            "secret": true,
+            "vaultField": "secret"
+          }
+        ],
+        "help": {
+          "zh": "使用账号令牌管理发信域名。",
+          "en": "Use an account token to manage sending domains."
+        }
+      }
+    }
+  }
+}
