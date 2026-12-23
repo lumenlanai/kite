@@ -304,6 +304,58 @@ describe('对话增量加载与浏览器缓存', () => {
     expect(sent9()).toHaveLength(5)
     a.conv.onSnapshot(full({ sessionId: 's9', requestId: sent9()[4]!.requestId, epoch: 'e1', tail: true, through: 3, lastSeq: 5, items: [item(5)] }))
     expect(a.conv.entries['s9']!.items.map((x) => x.id)).toContain('i5')
+    // 电脑主动推来的整窗（不带请求号、不是尾巴、新纪元、只含续读后的几条）。
+    const sent7 = () => a.requests.filter((r) => r.sessionId === 's7')
+    const busy7 = () => a.conv.onSnapshotDenied({ sessionId: 's7', requestId: sent7().at(-1)!.requestId, reason: 'snapshot_busy' })
+    const pushed = (sessionId: string) => a.conv.onSnapshot(full({ sessionId, epoch: 'pushed', rev: 1, lastSeq: 9, items: [item(9)] }))
+    const ids = (sessionId: string) => a.conv.entries[sessionId]!.items.map((x) => x.id)
+    a.conv.watch('s7'); a.conv.ensureLoaded('s7')
+    await vi.advanceTimersByTimeAsync(10)
+    // 首屏还没回来、尚未走库：照旧落地，随后库里的首屏整份替换。
+    pushed('s7')
+    expect(ids('s7')).toEqual(['i9'])
+    a.conv.onSnapshot(full({ sessionId: 's7', requestId: sent7()[0]!.requestId, epoch: 'st', stored: true, storedThrough: 6, lastSeq: 6, olderSeq: 5, items: [item(5), item(6)] }))
+    expect(ids('s7')).toEqual(['i5', 'i6'])
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(sent7().map((r) => r.window)).toEqual([{ limit: 60 }, { tail: true }])
+    const shown = () => {
+      const { items, stored, storedThrough, olderSeq, epoch, rev, nav, navState } = a.conv.entries['s7']!
+      return { items, stored, storedThrough, olderSeq, epoch, rev, nav, navState }
+    }
+    const before = shown()
+    busy7()
+    pushed('s7') // 退避中：不落地、不多发。
+    expect(shown()).toEqual(before)
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(sent7()).toHaveLength(3)
+    pushed('s7') // 在途：同样不重复发。
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(sent7()).toHaveLength(3)
+    busy7()
+    await vi.advanceTimersByTimeAsync(3100)
+    busy7()
+    expect([sent7().length, a.conv.entries['s7']!.sync]).toEqual([4, 'failed'])
+    // 次数用完后电脑又推整窗：重新要一次尾巴，次数从头计（再被拒仍会自动重发）。
+    pushed('s7')
+    await vi.advanceTimersByTimeAsync(1200)
+    expect([sent7().length, sent7()[4]!.window]).toEqual([5, { tail: true }])
+    busy7()
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(sent7()).toHaveLength(6)
+    expect(shown()).toEqual(before)
+    a.conv.onSnapshot(full({ sessionId: 's7', requestId: sent7()[5]!.requestId, epoch: 'pushed', rev: 1, tail: true, through: 6, lastSeq: 9, items: [item(9)] }))
+    expect(ids('s7')).toEqual(['i5', 'i6', 'i9'])
+    expect(a.conv.entries['s7']!.olderSeq).toBe(5)
+    await vi.advanceTimersByTimeAsync(1200)
+    a.conv.loadOlder('s7')
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(sent7().at(-1)!.window).toMatchObject({ beforeSeq: 5 })
+    // 不走库的对话：整窗照旧整份替换。
+    a.conv.watch('s6'); a.conv.ensureLoaded('s6')
+    await vi.advanceTimersByTimeAsync(10)
+    a.conv.onSnapshot(full({ sessionId: 's6', requestId: a.requests.at(-1)!.requestId, lastSeq: 2, items: [item(1), item(2)] }))
+    pushed('s6')
+    expect(ids('s6')).toEqual(['i9'])
   })
 
   // 判据 C5：有引用按大内容读取路由分页取全文，没有引用照旧走 conv.edit。

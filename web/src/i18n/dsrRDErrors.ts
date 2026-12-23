@@ -12,6 +12,7 @@ export const dsrRDErrors: Partial<Record<DSRErrorCode, { zh: string; en: string 
   check_unavailable: { zh: '暂时无法检查，请稍后重试。', en: 'Unable to check right now. Try again later.' },
   catalog_unavailable: { zh: '暂时无法读取可用模型。', en: 'Unable to read the available models right now.' },
   runtime_guard_unavailable: { zh: '这台电脑暂时用不了保存的密钥：请校准这台电脑的系统时间，或重启这台电脑上的云鸢后再检查。', en: "This computer can't use the saved key right now. Correct its system time, or restart Kite on this computer, then check again." },
+  key_platform_unsupported: { zh: '这台电脑用不了保存的密钥，请换 Mac 或 Linux 电脑。', en: "Saved keys can't be used on this computer. Use a Mac or Linux computer instead." },
   key_sync_pending: { zh: '密钥保管应用里最近的改动还没同步完成，保存的密钥暂时用不了。', en: "Recent changes in the Key Vault app haven't finished syncing, so the saved key can't be used yet." },
   key_not_allowed: { zh: '密钥保管应用里的设置不允许云鸢使用保存的密钥。', en: "The Key Vault app's settings don't allow Kite to use the saved key." },
 }

@@ -47,6 +47,11 @@ afterEach(() => {
 
 it('余额以币种符号显示，中英文都读得出，用完时换成「余额已用完」', async () => {
   await mountRow()
+  // 同一台电脑、同一智能体的另一个对话：共用这一份，不再多查一次。
+  const other = mount(AgentQuotaChip, { props: { session: { ...session, id: 's-other' } }, global: { plugins: [pinia] } })
+  await flushPromises()
+  expect(sent).toHaveLength(1)
+  other.unmount()
   await reply({ balances: [{ currency: 'CNY', amount: '12.34' }] })
   expect(chipText()).toBe('余额 ¥12.34')
   locale.value = 'en'; await flushPromises()
