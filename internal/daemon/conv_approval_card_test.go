@@ -89,7 +89,6 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		r.feed(`{"type":"user","uuid":"u1","timestamp":%q,"message":{"role":"user","content":"删掉它"}}`)
 		r.feed(`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":%q,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"` + tool + `","input":{}}],"stop_reason":"tool_use"}}`)
 		r.paint(screen)
-
 		toolInput := fmt.Sprintf(`{"slug":%q,"artifact_title":%q}`, args["slug"], args["artifact_title"])
 		payload := []byte(fmt.Sprintf(`{"hook_event_name":"PermissionRequest","session_id":"native-tool","tool_name":%q,"tool_input":%s}`, hookTool, toolInput))
 		record, ok := normalizeVendorWaitOutcome(vendor, "blocked", payload)
@@ -97,7 +96,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			t.Fatal("permission hook rejected")
 		}
 		record.ObservedAtMs, record.Token = time.Now().UnixMilli(), "token"
-		socket := filepath.Join(t.TempDir(), "s")
+		socket := fmt.Sprintf("/tmp/kite-ap-%d", time.Now().UnixNano()) // macOS 限制 socket 路径长度；关闭监听即删除
 		listener, err := net.Listen("unix", socket)
 		if err != nil {
 			t.Fatal(err)
@@ -197,7 +196,6 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			}
 		})
 	}
-
 	for _, tc := range []struct {
 		name     string
 		screen   []string
