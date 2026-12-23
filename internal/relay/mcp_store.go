@@ -384,8 +384,8 @@ func updateMCPServicePolicy(ctx context.Context, tx *sql.Tx, id string, policy w
 	return mcpRequireWrite(result, err)
 }
 
-func (s mcpStore) deleteService(ctx context.Context, id string, expected int64) error {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=? AND (?=0 OR updated_at_ms=?)", id, expected, expected)
+func deleteService(ctx context.Context, tx *sql.Tx, id string, expected int64) error {
+	result, err := tx.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=? AND (?=0 OR updated_at_ms=?)", id, expected, expected)
 	return mcpRequireWrite(result, err)
 }
 

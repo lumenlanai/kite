@@ -1313,6 +1313,7 @@ func TestMCPBindingStates(t *testing.T) {
 	mcpCheck.Equal(t, "mcp_service_not_found", mcpFailureCode(err))
 
 	var refreshFailed atomic.Bool
+	var givenUp atomic.Value // the last token the server was asked to revoke
 	oauthFixture := &mcpTestCatalog{}
 	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		issuer := "http://" + r.Host
@@ -1328,7 +1329,9 @@ func TestMCPBindingStates(t *testing.T) {
 			mcpTestJSON(w, gin.H{"resource": issuer + "/mcp", "authorization_servers": []string{issuer}})
 		case "/.well-known/oauth-authorization-server":
 			mcpTestJSON(w, gin.H{"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
-				"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}})
+				"revocation_endpoint": issuer + "/revoke", "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}})
+		case "/revoke":
+			givenUp.Store(r.FormValue("token"))
 		case "/token":
 			if r.ParseForm() != nil {
 				w.WriteHeader(400)
@@ -1374,6 +1377,15 @@ func TestMCPBindingStates(t *testing.T) {
 	late := client.Request("POST", "/v1/mcp/oauth/complete", MCPOAuthInput{State: flow.State, Code: "late-code"})
 	mcpCheck.Equal(t, 409, late.Code, late.Body.String())
 	mcpCheck.Contains(t, late.Body.String(), "mcp_access_revoked")
+	// Deleting the service gives up what its members signed in with.
+	mcpCheck.NoError(t, app.restoreAccess(ctx, service.ID, "user-alice"))
+	mcpCheck.Equal(t, 200, client.Request("POST", oauthPath+"/start", nil).Code)
+	flow, err = app.mcp.store.memberFlow(ctx, service.ID, "user-alice")
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, 200, client.Request("POST", "/v1/mcp/oauth/complete", MCPOAuthInput{State: flow.State, Code: "fixture-code"}).Code)
+	givenUp.Store("")
+	mcpCheck.Equal(t, 204, client.Request("DELETE", "/v1/mcp/services/"+service.ID, nil).Code)
+	mcpCheck.Equal(t, "oauth-refresh-fixture", givenUp.Load())
 
 	testAccountSignIn(t, app, r)
 }
