@@ -2448,6 +2448,9 @@ const (
 	RemoteAgentErrorTimeout           = "timeout"
 	RemoteAgentErrorProcessFailed     = "process_failed"
 	RemoteAgentErrorResultMissing     = "result_missing"
+	RemoteAgentErrorLoginRequired     = "agent_login_required"
+	RemoteAgentErrorQuotaExhausted    = "agent_quota_exhausted"
+	RemoteAgentErrorUnreachable       = "agent_unreachable"
 )
 
 // RemoteAgentProgress 是一次性委派过程中的一条进度更新。
@@ -3257,6 +3260,7 @@ const (
 	KeySupportMachineReasonOffline              KeySupportMachineReason = "offline"
 	KeySupportMachineReasonGuardUnavailable     KeySupportMachineReason = "guard_unavailable"
 	KeySupportMachineReasonClockUnavailable     KeySupportMachineReason = "clock_unavailable"
+	KeySupportMachineReasonPlatformUnsupported  KeySupportMachineReason = "key_platform_unsupported"
 )
 
 type AgentKeyRelease struct {

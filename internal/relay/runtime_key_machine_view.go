@@ -13,6 +13,9 @@ func projectAgentKey(account wire.AgentKeyAccount, machine wire.AgentKeyMachine,
 		out.UIRow = 1
 		out.Code = "machine_offline"
 		return out
+	case machine.Code == wire.DSRErrorKeyPlatformUnsupported && account.State != "A0":
+		out.UIRow = 5
+		out.Code = wire.DSRErrorKeyPlatformUnsupported
 	case machine.State == "M1" && account.State != "A0":
 		out.UIRow = 3
 		out.Code = "injection_update_required"

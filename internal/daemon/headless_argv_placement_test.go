@@ -45,6 +45,12 @@ type headlessArgvGolden struct {
 func headlessArgvGoldens() []headlessArgvGolden {
 	return []headlessArgvGolden{
 		{"claude-code", headlessPermissionAutomation, []string{"--tools", "Read,Glob,Grep", "-p", "PROMPT", "--output-format", "json"}},
+		// grok 只开放自动这一档：dontAsk 与 --tools 两层都在，没有 web_fetch。
+		{"grok", headlessPermissionAutomation, []string{"--permission-mode", "dontAsk", "--tools", "web_search,read_file,grep,list_dir",
+			"--disallowed-tools", "search_tool,use_tool", "--no-subagents", "--no-memory", "-p", "PROMPT", "--output-format", "json"}},
+		{"grok", headlessPermissionReadOnly, nil},
+		{"grok", headlessPermissionWorkspaceWrite, nil},
+		{"grok", headlessPermissionFullAccess, nil},
 		{"codex", headlessPermissionAutomation, []string{"-s", "read-only", "-c", "check_for_update_on_startup=false", "exec", "--skip-git-repo-check", "PROMPT"}},
 		{"codebuddy", headlessPermissionAutomation, []string{"--permission-mode", "plan", "-p", "PROMPT", "--output-format", "json"}},
 		{"copilot", headlessPermissionAutomation, []string{"--mode", "plan", "-p", "PROMPT"}},
@@ -354,6 +360,10 @@ func TestHeadlessArgvGoldenCoversEveryVendor(t *testing.T) {
 			covered[golden.vendor] = map[string]bool{}
 		}
 		covered[golden.vendor][golden.mode] = true
+	}
+	grokCap := wire.AgentAutomationCap{Carrier: "oneshot", Files: "readOnly", Cost: true, Model: true, Effort: true}
+	if cap := automationCapsFor("grok"); cap == nil || *cap != grokCap {
+		t.Errorf("grok automation capability = %+v, want %+v", cap, grokCap)
 	}
 	for vendor, row := range agentRows {
 		if row.headless == nil {

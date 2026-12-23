@@ -628,6 +628,8 @@ func readinessKeyGap(code string) (index int, item wire.ReadinessItem, blocking 
 		return failed(2, wire.ReadinessKeyExchange, wire.DSRErrorKeySyncPending)
 	case "key_not_allowed", "ai_access_none", "account_private", "not_connected", "not_permitted":
 		return failed(2, wire.ReadinessKeyExchange, wire.DSRErrorKeyNotAllowed)
+	case wire.DSRErrorKeyPlatformUnsupported:
+		return failed(2, wire.ReadinessKeyExchange, wire.DSRErrorKeyPlatformUnsupported)
 	case "injection_update_required":
 		return failed(2, wire.ReadinessKeyExchange, wire.DSRErrorDaemonUpdateRequired)
 	}
