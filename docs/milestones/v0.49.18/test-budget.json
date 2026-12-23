@@ -11,9 +11,37 @@
     "HOLDUI": {
       "newFunctions": 1,
       "maxNewFunctions": 3,
-      "netTestLines": 193,
+      "netTestLines": 230,
       "maxNetTestLines": 240,
-      "reason": "行首图标的优先级、忙时不显示、取消后变回与结果到时只弹一次，从网页连接收到的等待清单走起，此前没有用例走到，新增一个函数；页头、对话结尾行、行尾不写字与月亮星星在已有用例里改断言；几何门加一段，量五种状态切换前后的行高、名字与角标位置。"
+      "reason": "行首图标的优先级、忙时不显示、取消后变回与结果到时只弹一次，从网页连接收到的等待清单走起，此前没有用例走到，新增一个函数；页头、对话结尾行、行尾不写字与月亮星星在已有用例里改断言；几何门加一段，量五种状态切换前后的行高、名字与角标位置，并在洛杉矶与上海两个时区各开一页，量先有定时再打开页面与当地日期。"
+    },
+    "GROKIMPL": {
+      "newFunctions": 2,
+      "maxNewFunctions": 2,
+      "netTestLines": 238,
+      "maxNetTestLines": 238,
+      "reason": "Grok 的自动走一次性调用，此前没有用例走到：一个函数守启动参数、只读两层、取正文、花费与失败归类，另一个是真机门，守它写不了文件又查得到新闻；没登录只派一次、能力在网页与工具两个入口一致，在已有用例里加断言。"
+    },
+    "TZVER": {
+      "newFunctions": 1,
+      "maxNewFunctions": 1,
+      "netTestLines": 270,
+      "maxNetTestLines": 270,
+      "reason": "改时区的预览与保存必须说同一件事，新增一个函数在两种存储上核对；重复保存不重排、当地时间触发、工具返回版本，在已有用例里加断言。"
+    },
+    "FIX18": {
+      "newFunctions": 1,
+      "maxNewFunctions": 1,
+      "netTestLines": 140,
+      "maxNetTestLines": 140,
+      "reason": "Windows 电脑用不了保存的密钥时，密钥状态、工具与启动前检查要同一个说法，新增一个函数；催办与新交审分开说，改在已有的提醒用例里。"
+    },
+    "DSREADY": {
+      "newFunctions": 2,
+      "maxNewFunctions": 2,
+      "netTestLines": 237,
+      "maxNetTestLines": 237,
+      "reason": "读就绪结果不等电脑检查完，新增一个服务端函数；新建对话时旧结果先放行、没有结果最多等 5 秒，新增一个网页函数；三种检查状态之间位置不变，加在已有几何门里。"
     },
     "STOREDPUSH": {
       "newFunctions": 0,
