@@ -8,7 +8,7 @@ import { pluginsApi } from '../../api/plugins'
 import { VaultError, vaultApi } from '../../api/vault'
 import type { VaultItem } from '../../wire/vault'
 import { toast, toastError, toastSuccess } from '../../composables/useToast'
-import { t } from '../../i18n'
+import { t, tn } from '../../i18n'
 import { newKey } from '../../util/idempotencyKey'
 import { siteText } from '../plugins/pluginText'
 
@@ -25,7 +25,7 @@ const words = computed(() => {
   if (x.kind === 'login') {
     return { title: siteText('vault.off.title', plugin.value), text: siteText('vault.off.text', plugin.value), go: t('vault.act.disconnect'), done: '' }
   }
-  return { title: t('vault.del.title', { name: x.name }), text: uses.value.length ? t('vault.del.uses', { n: uses.value.length }) : t('vault.del.none'), go: t('vault.act.delete'), done: t('vault.toast.deleted', { name: x.name }) }
+  return { title: t('vault.del.title', { name: x.name }), text: uses.value.length ? tn('vault.del.uses', uses.value.length) : t('vault.del.none'), go: t('vault.act.delete'), done: t('vault.toast.deleted', { name: x.name }) }
 })
 const listed = computed(() => props.item.kind === 'secret' || props.item.kind === 'plugin_secret')
 async function go() {

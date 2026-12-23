@@ -10,7 +10,7 @@ import { VaultError, vaultApi } from '../../api/vault'
 import type { VaultItem, VaultType } from '../../wire/vault'
 import { tight } from '../plugins/pluginText'
 import { toastError, toastSuccess } from '../../composables/useToast'
-import { t } from '../../i18n'
+import { t, tn } from '../../i18n'
 import { lt } from '../../util/opsFormat'
 
 const props = defineProps<{ item?: VaultItem; types: VaultType[] }>()
@@ -25,7 +25,7 @@ const note = computed(() => {
   const x = props.item
   if (!x) return t('vault.new.note')
   if (x.kind === 'plugin_secret') return t('vault.replace.noteOnly', { name: x.usedBy[0]?.name ?? x.name })
-  return x.usedBy.length ? t('vault.replace.note', { n: x.usedBy.length }) : t('vault.replace.note0')
+  return x.usedBy.length ? tn('vault.replace.note', x.usedBy.length) : t('vault.replace.note0')
 })
 async function save() {
   if (!entry.value?.ready || busy.value) return

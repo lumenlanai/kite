@@ -8,7 +8,7 @@ defineProps<{ title: string; sub?: string; note?: string; keeper?: 'builtin' | '
 
 <template>
   <section class="vb" :aria-label="title" data-testid="vault-block" :data-keeper="keeper ?? 'builtin'">
-    <header class="vb-h"><i class="wb-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></i><div><b>{{ title }}</b><span v-if="sub">{{ sub }}</span></div></header>
+    <header class="vb-h"><i class="wb-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></i><div><b>{{ title }}</b><span v-if="sub"><PhraseText :text="sub" /></span></div></header>
     <div class="vb-b"><slot /></div>
     <p v-if="note" class="vb-n" data-testid="vault-block-note"><PhraseText :text="note" /></p>
   </section>
@@ -20,7 +20,7 @@ defineProps<{ title: string; sub?: string; note?: string; keeper?: 'builtin' | '
 .vb-h > div { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: 2px 8px; min-width: 0; padding-top: 2px; }
 .vb-h .wb-ico { flex: none; margin-top: 5px; width: 16px; height: 16px; color: var(--teal-ink); }
 .vb-h b { font-weight: 600; color: var(--ink); }
-.vb-h span { color: var(--ink-2); font-size: 12.5px; }
+.vb-h span { color: var(--ink-2); font-size: 12.5px; text-wrap: pretty; line-break: strict; }
 .vb-b { padding: 14px 16px; }
 .vb-n { margin: 0; padding: 10px 16px; border-top: 1px solid var(--line-2); font-size: 12.5px; line-height: 1.7; color: var(--ink-2); text-wrap: pretty; line-break: strict; }
 </style>
