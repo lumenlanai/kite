@@ -97,9 +97,21 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 			servers: `{"mosaic":{"type":"streamable-http","url":"https://` + name + `.example/mcp"}}`,
 		})
 		input := previewAddonFixture(t, router, origin, name)
-		plugins = append(plugins, installAddonFixture(t, app, router, "alice", input))
+		// A remote plugin that needs a key stays installing until one is given.
+		install := func(who string) wire.PluginView {
+			t.Helper()
+			reply := relaytestHTTP(router, who).Request(http.MethodPost, "/v1/plugins", input)
+			mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+			var result wire.PluginInstallResult
+			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &result))
+			if result.Plugin == nil {
+				t.Fatalf("plugin install: %s", reply.Body)
+			}
+			return *result.Plugin
+		}
+		plugins = append(plugins, install("alice"))
 		if name == "vaultone" {
-			bobPlugin = installAddonFixture(t, app, router, "bob", input)
+			bobPlugin = install("bob")
 		}
 	}
 	upstream := &vaultUpstream{}
@@ -171,6 +183,9 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	spare := create("Spare key", vaultMarkOther)
 	connect("alice", plugins[0], shared.ID, http.StatusOK)
 	connect("alice", plugins[1], shared.ID, http.StatusOK)
+	for _, plugin := range plugins {
+		awaitAddonActive(t, app, plugin.InstallID)
+	}
 	mcpCheck.Len(t, item(shared.ID).UsedBy, 2)
 	mcpCheck.Equal(t, "vaultone.example "+vaultMarkOne, sent(plugins[0]))
 	mcpCheck.Equal(t, "vaulttwo.example "+vaultMarkOne, sent(plugins[1]))

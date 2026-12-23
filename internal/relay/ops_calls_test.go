@@ -919,11 +919,20 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			addonFixtureOptions{category: "ops", name: "overview", prefix: "overview",
 				tools: `{"probe":{"risk":"read","role":"health","label":{"en":"Health"}},
 					"list_resources":{"risk":"read","role":"resources","label":{"en":"Resources"}}}`})
-		added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "overview", Scope: "user",
-			Fields: map[string]string{"token": "overview-fixture"}, IdempotencyKey: "ops-overview"})
-		mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
-		var service struct{ ServiceID string }
-		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &service))
+		// With a custody application the key is chosen there, never typed here.
+		vault.secret = `{"v":2,"fields":{"token":"overview-fixture"}}`
+		candidate, _, err := app.opsCatalogCandidate(t.Context(), "overview")
+		mcpCheck.NoError(t, err)
+		request := addonInstallInput{Name: "overview", Policy: defaultOpsPolicy(), IdempotencyKey: "ops-overview"}
+		request.PreviewHash = candidate.preview(request).PreviewHash
+		installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice", via: "web"}, request)
+		mcpCheck.NoError(t, err)
+		if installed.Plugin == nil {
+			t.Fatal("overview plugin was not installed")
+		}
+		service := struct{ ServiceID string }{installed.Plugin.ServiceID}
+		bound := web.Request(http.MethodPost, "/v1/mcp/services/"+service.ServiceID+"/binding/token", MCPBindingTokenInput{CredentialRef: "fixture-ref"})
+		mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
 		stored, err := app.mcp.store.getService(t.Context(), service.ServiceID)
 		mcpCheck.NoError(t, err)
 		awaitAddonActive(t, app, stored.AddonInstallID)

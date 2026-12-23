@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -2192,7 +2193,8 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 
 type mcpTestCredentialVault struct {
 	ext.RelayPlugin
-	err error
+	err    error
+	secret string // what a reference holds; a plain token when unset
 }
 
 func (v *mcpTestCredentialVault) UseMCPCredential(_ context.Context, member, ref, _ string) ([]byte, error) {
@@ -2202,7 +2204,7 @@ func (v *mcpTestCredentialVault) UseMCPCredential(_ context.Context, member, ref
 	if v.err != nil {
 		return nil, v.err
 	}
-	return []byte("vault-fixture-marker"), nil
+	return []byte(cmp.Or(v.secret, "vault-fixture-marker")), nil
 }
 
 func TestMCPTenantLimits(t *testing.T) {

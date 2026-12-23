@@ -321,7 +321,10 @@ func TestAddonLifecycleStates(t *testing.T) {
 			_, err := keyApp.addons.db.Exec("DELETE FROM vault_items WHERE scope_id='user-alice'")
 			mcpCheck.NoError(t, err)
 		})
-		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+		recipient, err := ecdh.X25519().GenerateKey(rand.Reader)
+		mcpCheck.NoError(t, err)
+		host := &wire.AddonHostHello{Platform: "linux-amd64", RecipientPK: base64.StdEncoding.EncodeToString(recipient.PublicKey().Bytes())}
+		daemon.addonHost = host
 		daemon.mcpServicesCap = true
 		origin := serveAddonFixture(t, keyApp, "1.0.0", `,"connect":{"site":{"id":"mosaic-site","name":{"en":"Mosaic"}},"methods":[{"id":"token","type":"secret",
 			"label":{"en":"Access token"},"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
@@ -367,7 +370,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 			reply := <-done
 			if check.result == "" {
 				daemon = seedOwnedMachine(keyApp, "user-alice", "m-mcp-fixture", "")
-				daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+				daemon.addonHost = host
 				daemon.mcpServicesCap = true
 			}
 			mcpCheck.Contains(t, reply.Body.String(), check.code)

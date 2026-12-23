@@ -1,14 +1,3 @@
 {
-  "entries": [
-    {
-      "symbol": "internal/relay/connect_vault.go::builtinConnectVault.Drop",
-      "consumerLane": "K-BE",
-      "reason": "consumed by lane L1: ending an authorization releases its grant"
-    },
-    {
-      "symbol": "internal/relay/connect_vault.go::externalConnectVault.Drop",
-      "consumerLane": "K-BE",
-      "reason": "consumed by lane L1: ending an authorization releases its grant"
-    }
-  ]
+  "entries": []
 }
