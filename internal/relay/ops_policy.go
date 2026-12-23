@@ -93,7 +93,7 @@ func opsPolicyPreview(svc mcpService, args json.RawMessage, reason string) (opsS
 			ZH: agenttext.T(agenttext.ZH, "ops.policy.loosen", agenttext.P{"name": svc.nameFor(agenttext.ZH)}),
 			EN: agenttext.T(agenttext.EN, "ops.policy.loosen", agenttext.P{"name": svc.nameFor(agenttext.EN)}),
 		},
-		Lines:   []wire.LocalText{}, Reason: reason, PreviewHash: change.previewHash(),
+		Lines: []wire.LocalText{}, Reason: reason, PreviewHash: change.previewHash(),
 	}}
 	for _, tier := range change.tiers() {
 		if tier.before == tier.after {

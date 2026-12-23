@@ -789,6 +789,9 @@ func (a *App) addonInvocationState(ctx context.Context, install addonInstall) er
 	case "disabled":
 		return addonProblem{Code: "plugin_disabled"}
 	default:
+		if install.State == "installing" && install.Code.String == "mcp_binding_required" {
+			return addonProblem{Code: install.Code.String}
+		}
 		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
 }

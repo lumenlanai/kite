@@ -529,7 +529,7 @@ func testUpgradeRecipients(t *testing.T) {
 	mcpCheck.Equal(t, "installing mcp_binding_required", after.State+" "+after.Code.String)
 	for _, who := range []string{"alice", "bob"} {
 		mcpCheck.Equal(t, "expired", connection(who, moved), who)
-		call(who, moved)
+		mcpCheck.Contains(t, call(who, moved), "mcp_binding_required")
 	}
 	mcpCheck.Equal(t, 0, upstream.requestsTo("moved.example"))
 	connect("alice", moved, "agreed-again")
