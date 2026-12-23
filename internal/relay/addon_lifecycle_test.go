@@ -363,7 +363,18 @@ func TestAddonLifecycleStates(t *testing.T) {
 			}()
 			if check.result != "" {
 				var invoke wire.AddonInvoke
-				mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonInvoke).Decode(&invoke))
+				for invoke.ReqID == "" {
+					select {
+					case message := <-daemon.send:
+						if message.json.Type == wire.TypeAddonInvoke {
+							mcpCheck.NoError(t, message.json.Decode(&invoke))
+						}
+					case early := <-done:
+						t.Fatalf("%s was answered without asking the computer: %d %s", check.name, early.Code, early.Body)
+					case <-time.After(10 * time.Second):
+						t.Fatalf("%s: the computer was never asked", check.name)
+					}
+				}
 				keyApp.handleDaemonConnectionFrame("m-mcp-fixture", daemon, mustFrame(t, wire.TypeAddonResult,
 					wire.AddonResult{ReqID: invoke.ReqID, Result: json.RawMessage(check.result)}))
 			}

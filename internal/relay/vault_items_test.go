@@ -192,20 +192,20 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 
 	// A confirmation card made with one secret is dead once another is chosen,
 	// even though both are at their first generation.
+	asked := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "vaultone_write", Arguments: json.RawMessage(`{}`)})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, asked.Status, asked.Message)
 	var card struct {
-		Status string
-		Call   wire.OpsCallView
+		Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
 	}
-	cardReply := call(plugins[0], "write")
-	mcpCheck.NoError(t, json.Unmarshal([]byte(cardReply), &card))
-	mcpCheck.Equal(t, "needs_confirmation", card.Status, cardReply)
-	if card.Call.Preview == nil {
-		t.Fatalf("no preview: %s", cardReply)
+	mcpCheck.NoError(t, json.Unmarshal(asked.Data, &card))
+	mcpCheck.Equal(t, "needs_confirmation", card.Structured.Status, string(asked.Data))
+	if card.Structured.Preview == nil {
+		t.Fatalf("no preview: %s", asked.Data)
 	}
 	request("alice", http.MethodDelete, "/v1/mcp/services/"+plugins[0].ServiceID+"/binding", nil, http.StatusNoContent)
 	connect("alice", plugins[0], spare.ID, http.StatusOK)
 	before := len(upstream.seen())
-	request("alice", http.MethodPost, "/v1/ops/calls/"+card.Call.CallID+"/confirm", gin.H{"previewHash": card.Call.Preview.PreviewHash}, http.StatusConflict)
+	request("alice", http.MethodPost, "/v1/ops/calls/"+card.Structured.CallID+"/confirm", gin.H{"previewHash": card.Structured.Preview.PreviewHash}, http.StatusConflict)
 	mcpCheck.Len(t, upstream.seen(), before)
 	connect("alice", plugins[0], shared.ID, http.StatusOK)
 
