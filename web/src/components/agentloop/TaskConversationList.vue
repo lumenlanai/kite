@@ -84,7 +84,7 @@ function statusChip(s: Session): string {
     case 'background':
       return t('agentWork.status.background')
     case 'roundDone':
-      // 答完一轮是常态，行尾不加小标：行首 logo 旁的 zzZ 就是它；完整说法在悬停提示与读屏里。
+      // 答完一轮是常态，行尾不加小标：行首的月亮星星就是它；完整说法在悬停提示与读屏里。
       return ''
     case 'offline':
       return t('agentWork.status.offline')
@@ -345,15 +345,15 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   color: var(--ink-2);
   background: color-mix(in srgb, var(--ink) 12%, transparent);
 }
-/* zzZ 的描边与行底同色：悬停、选中时跟着换。 */
+/* 行首角标的圆底与行底同色：悬停、选中时跟着换。 */
 .tt-row {
-  --zz-halo: var(--paper-2);
+  --mark-halo: var(--paper-2);
 }
 .tt-row:hover {
-  --zz-halo: var(--paper-3);
+  --mark-halo: var(--paper-3);
 }
 .tt-row.sel {
-  --zz-halo: var(--azure-wash);
+  --mark-halo: var(--azure-wash);
 }
 /* 🔴 行尾这几块（状态胶囊 / 草稿 / 上下文 / 交接）原先都是 flex:none：名字缩到 0 之后它们的总宽还能超出行宽，
    把侧栏滚动容器撑出横向滚动条——交接按钮悬停才出现、或主对话结束后常显时尤其明显。

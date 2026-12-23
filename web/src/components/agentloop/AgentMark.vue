@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 会话行首的智能体标识：一个 14×14 的 logo，状态靠它自己的动作、出错时的红圈与灰度表达（行首不另加状态点）。
 // logo 文件、单色与否、深色版、动作都来自 /agents/supported 的登记表（agentLookOf），这里不出现任何厂商名。
-// 出错的红圈画在图标盒外，zzZ 绝对定位在右上角与图标和名字之间的空隙里；还在等东西时（hold 由调用方只在答完或后台在跑时给）右下角是等待角标，不再画 zzZ。都不占行宽、不改行高。
+// 出错的红圈画在图标盒外；答完后的角标（休息、或在等什么）绝对定位在右下角。都不占行宽、不改行高。
 import { computed, ref, watch } from 'vue'
 import { agentLookOf } from '../../util/agentDisplay'
 import { agentWorkTip, type AgentWorkStatus } from '../../stores/agentWork'
@@ -11,6 +11,8 @@ import HoldMark from './HoldMark.vue'
 
 const props = defineProps<{ session: Session; status: AgentWorkStatus; hold?: HoldKind | null; holdText?: string }>()
 const look = computed(() => agentLookOf(props.session.vendor))
+// 右下角标：在等东西就画在等什么（hold 由调用方只在答完或后台在跑时给），答完了没在等就画休息。
+const corner = computed(() => props.hold ?? (props.status === 'roundDone' ? 'rest' : null))
 const lg = ref<HTMLElement>()
 const handing = ref(false)
 
@@ -82,8 +84,7 @@ watch(
     <i v-if="look.mono" ref="lg" class="lg" :style="{ '--src': `url(${look.src})` }" aria-hidden="true"></i>
     <img v-else ref="lg" class="lg" :src="look.src" alt="" draggable="false" />
     <i v-if="look.motion === 'bloom'" class="bl" aria-hidden="true"></i>
-    <span v-if="hold" class="al" :title="holdText"><HoldMark :key="session.id" class="al-i" :kind="hold" /></span>
-    <span v-else-if="status === 'roundDone'" class="zz" aria-hidden="true"><i>z</i><i>z</i><i>Z</i></span>
+    <span v-if="corner" class="al" :title="hold ? holdText : undefined"><HoldMark :key="session.id" class="al-i" :kind="corner" /></span>
     <span class="sr">{{ agentWorkTip(status) }}<template v-if="hold && holdText"> · {{ holdText }}</template></span>
   </span>
 </template>
@@ -195,29 +196,9 @@ watch(
 .amk[data-status='starting'] .lg { animation: km-warm 1.4s ease-in-out infinite; }
 @keyframes km-warm { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 
-/* 本轮已完成：logo 静止，右上依次亮起绿色「z z Z」。三个字母排在图标右上角与图标和名字之间的 7px 空隙里（最右到 20.7px，名字从 21px 起），
-   最高处高出图标顶 3.3px，落在行的上内边距与行间隙里。节奏 3.6s：0.0s、0.6s、1.2s 依次亮起，2.7s 起一起淡出。 */
-.zz { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
-.zz i {
-  position: absolute;
-  font-style: normal;
-  font-family: Arial, Helvetica, sans-serif;
-  font-weight: 800;
-  line-height: 1;
-  color: var(--teal-ink);
-  text-shadow: 0 0 1px var(--zz-halo, var(--paper-2)), 0 0 1px var(--zz-halo, var(--paper-2)), 0 0 2px var(--zz-halo, var(--paper-2));
-  opacity: 0;
-}
-.zz i:nth-child(1) { left: 12px; top: 5px; font-size: 7.5px; animation: km-zz1 3.6s ease-out infinite; }
-.zz i:nth-child(2) { left: 14.5px; top: 0; font-size: 8.5px; animation: km-zz2 3.6s ease-out infinite; }
-.zz i:nth-child(3) { left: 16px; top: -5px; font-size: 9.5px; animation: km-zz3 3.6s ease-out infinite; }
-@keyframes km-zz1 { 0% { opacity: 0; transform: translateY(1px); } 8%, 75% { opacity: 1; transform: translateY(0); } 88%, 100% { opacity: 0; transform: translateY(0); } }
-@keyframes km-zz2 { 0%, 17% { opacity: 0; transform: translateY(1px); } 25%, 75% { opacity: 1; transform: translateY(0); } 88%, 100% { opacity: 0; transform: translateY(0); } }
-@keyframes km-zz3 { 0%, 33% { opacity: 0; transform: translateY(1px); } 42%, 75% { opacity: 1; transform: translateY(0); } 88%, 100% { opacity: 0; transform: translateY(0); } }
-
-/* 还在等东西：右下角一枚角标。11px 图标垫 13px 圆底，圆底与行底同色（--zz-halo 随悬停、选中换），把标志切开一圈。
+/* 答完了：logo 静止，右下角一枚角标（休息或在等什么）。11px 图标垫 13px 圆底，圆底与行底同色（--mark-halo 随悬停、选中换），把标志切开一圈。
    绝对定位：右缘 20.5px（名字与「主」标签从 21px 起），下缘 19.5px（落在行的下内边距里），不占行宽、不改行高。 */
-.al { position: absolute; left: 7.5px; top: 6.5px; width: 13px; height: 13px; border-radius: 50%; background: var(--zz-halo, var(--paper-2)); }
+.al { position: absolute; left: 7.5px; top: 6.5px; width: 13px; height: 13px; border-radius: 50%; background: var(--mark-halo, var(--paper-2)); }
 .al-i { position: absolute; left: 1px; top: 1px; width: 11px; height: 11px; }
 
 /* 等你回答 / 待批准：只在图标上每 2.6 秒「敲门」一下，不加描边、底色或外环——
@@ -240,13 +221,12 @@ watch(
 .amk.mono:is([data-status='offline'], [data-status='ended']) .lg { filter: none; background: var(--ink-faint); }
 
 /* 减少动态效果：所有循环与一次性动画全停，换成单看就分得清的静态姿态。
-   工作中：定格在「前倾离地」（上抬 1.5px、前倾 −12°）；后台在跑：只前倾 −6°；启动中：端正、半透明；已完成：端正 + 三个字母静止全显；等你：图标端正、停止敲门；出错：红圈静止。 */
+   工作中：定格在「前倾离地」（上抬 1.5px、前倾 −12°）；后台在跑：只前倾 −6°；启动中：端正、半透明；已完成：端正 + 静止的角标；等你：图标端正、停止敲门；出错：红圈静止。 */
 @media (prefers-reduced-motion: reduce) {
-  .amk .lg, .zz i, .amk .bl { animation: none !important; }
+  .amk .lg, .amk .bl { animation: none !important; }
   .amk .bl { background-position: -56px 0; }
   .amk[data-status='working'] .lg { transform: translateY(-1.5px) rotate(-12deg) !important; }
   .amk[data-status='background'] .lg { transform: rotate(-6deg) !important; }
   .amk[data-status='starting'] .lg { opacity: 0.5; }
-  .zz i { opacity: 1; transform: none; }
 }
 </style>

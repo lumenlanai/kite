@@ -57,7 +57,7 @@ it('成员这一轮答完就显示已完成，不看它有没有自己报告', a
   const { all, row } = await show(([a]) => Object.assign(a!, { phase: 'ready', model: 'claude-opus-4-8', runtimeOptions: { source: 'startup', at: '', model: 'claude-opus-4-8', modelLabel: 'Opus 4.8' } }))
   const r = row(all[0]!.id)
   expect(r.attributes('data-status')).toBe('roundDone')
-  expect(r.find('.zz').exists()).toBe(true)
+  expect(r.get('[data-testid="hold-mark"]').attributes('data-hold')).toBe('rest')
   expect(r.find('.tt-chip').exists()).toBe(false)
   expect(r.find('.sr').text()).toBe('已完成这一轮')
   // 悬停提示：名称 · 状态 · 智能体名 · 模型显示名 · 电脑；没有模型就不写这一段；收起中写收起文案。
@@ -133,7 +133,6 @@ it('行首的等待图标：按优先级只显示一种，忙着或出错时不�
       await push(extra)
       expect([kind(), pops.length]).toEqual([want, popped])
       expect(spoken()).toContain(`已完成这一轮 · ${text}`)
-      expect(row(ids[0]!).find('.zz').exists()).toBe(false)
     }
     reduce = true
     await push({ pendingWakes: 1 })
@@ -159,7 +158,7 @@ it('行首的等待图标：按优先级只显示一种，忙着或出错时不�
     await push({})
     expect([kind(), chip()]).toEqual([undefined, '后台在跑'])
     await relay({ ...phase, phase: 'ready', backgroundShells: 0, at: 300 })
-    expect([kind(), row(ids[0]!).find('.zz').exists(), spoken()]).toEqual([undefined, true, '已完成这一轮'])
+    expect([kind(), spoken()]).toEqual(['rest', '已完成这一轮'])
   } finally {
     delete (Element.prototype as { animate?: unknown }).animate
   }

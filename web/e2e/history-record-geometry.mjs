@@ -259,12 +259,12 @@ try {
       await tab.close()
     }
   }
-  // 等待图标：同一页里由网页连接的帧入口依次收到「没在等 → 等观察 → 停住 → 结果已到 → 明天的定时」，
+  // 等待图标：同一页里由网页连接的帧入口依次收到「休息 → 等观察 → 停住 → 结果已到 → 明天的定时」，
   // 侧栏成员行与页头的高度、名字起点与宽度都不变；角标不越过名字起点、不出行底，圆底与行底同色；减少动态效果时行里没有动画。
   const day = 86_400_000
   const held = { id: 'w_gate', label: '构建', state: 'running', deadlineAt: Date.now() + 1_800_000 }
   const holdStates = {
-    none: {}, watching: { watches: [held] }, paused: { watches: [{ ...held, state: 'paused', paused: true }] },
+    rest: {}, watching: { watches: [held] }, paused: { watches: [{ ...held, state: 'paused', paused: true }] },
     handoff: { pendingWakes: 1 }, timer: { timers: [{ id: 'tm_gate', note: '回来看看', nextAt: Date.now() + day, maxWakes: 3, fired: 1 }] },
   }
   for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']]) {
@@ -302,7 +302,7 @@ try {
           const next = el.querySelector('[data-testid="agent-mark"]').nextElementSibling
           return {
             still: { row: +r.height.toFixed(2), next: rel(next).l, name: { l: rel(el.querySelector('.tt-row-name')).l, t: rel(el.querySelector('.tt-row-name')).t, h: rel(el.querySelector('.tt-row-name')).h, w: +el.querySelector('.tt-row-name').getBoundingClientRect().width.toFixed(2) }, head: head.getBoundingClientRect().height, headName: headName.getBoundingClientRect().left },
-            mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? 'none', selected: el.classList.contains('sel'), hovered: el.matches(':hover'),
+            mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? '', selected: el.classList.contains('sel'), hovered: el.matches(':hover'),
             badge: badge && { right: badge.getBoundingClientRect().right - r.left, bottom: badge.getBoundingClientRect().bottom - r.top, bg: getComputedStyle(badge).backgroundColor, under: getComputedStyle(under).backgroundColor },
           }
         }, { sessionId: 's_tools', rev: ++rev, watches: [], timers: [], pendingWakes: 0, ...extra })
@@ -317,14 +317,16 @@ try {
       }
     }
     await tab.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme })
-    const moving = await tab.evaluate(async (payload) => {
-      const { kite } = await import('/src/api/ws.ts')
-      kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload }))
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-      const el = document.querySelector('[data-session-row="s_tools"]')
-      return { mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold, n: el.getAnimations({ subtree: true }).length }
-    }, { sessionId: 's_tools', rev: ++rev, timers: [], pendingWakes: 0, ...holdStates.watching })
-    check(moving.mark === 'watching' && moving.n === 0, `等待图标 @${width} ${theme}：减少动态效果时行里还有动画 ${JSON.stringify(moving)}`)
+    for (const state of ['rest', 'watching', 'timer']) {
+      const moving = await tab.evaluate(async (payload) => {
+        const { kite } = await import('/src/api/ws.ts')
+        kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload }))
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        const el = document.querySelector('[data-session-row="s_tools"]')
+        return { mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold, n: el.getAnimations({ subtree: true }).length }
+      }, { sessionId: 's_tools', rev: ++rev, watches: [], timers: [], pendingWakes: 0, ...holdStates[state] })
+      check(moving.mark === state && moving.n === 0, `等待图标 @${width} ${theme}：减少动态效果时 ${state} 行里还有动画 ${JSON.stringify(moving)}`)
+    }
     await tab.close()
   }
 } catch (e) {
