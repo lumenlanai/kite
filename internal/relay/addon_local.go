@@ -123,6 +123,27 @@ func addonLocalMachineFromInstall(install addonInstall) string {
 // addonRunnerPlatform is the platform of the cloud runner.
 const addonRunnerPlatform = runtime.GOOS + "-" + runtime.GOARCH
 
+// addonArtifactFor picks the package run on platform. A folder packed on a
+// computer is that computer's one package, whatever its platform.
+func addonArtifactFor(artifacts []addon.Artifact, platform string) (addon.Artifact, bool) {
+	if len(artifacts) == 1 && strings.HasPrefix(artifacts[0].URL, "kite-local:") {
+		return artifacts[0], true
+	}
+	for _, artifact := range artifacts {
+		if artifact.Platform == platform {
+			return artifact, true
+		}
+	}
+	return addon.Artifact{}, false
+}
+
+// addonFolderUnchanged reports that a packed folder is still the package
+// install has.
+func addonFolderUnchanged(install addonInstall, candidate addonCandidate) bool {
+	return addonLocalMachine(install.Origin) != "" &&
+		installPackageSHA(install, "") == addonPackageSHA(candidate.Release.Artifacts, "")
+}
+
 // addonPackageSHA is the digest of the package used on platform, chosen as
 // buildAddonPrepare chooses it. The order of the packages means nothing.
 func addonPackageSHA(artifacts []addon.Artifact, platform string) string {
@@ -219,11 +240,7 @@ func (a *App) localAddonView(ctx context.Context, install addonInstall, file, di
 	if conn.addonHost == nil || !conn.addonAppCap {
 		return nil, addonProblem{Code: wire.AppErrMachineUpdateRequired}
 	}
-	platform := a.addonPlatform(install)
-	if addonLocalMachine(install.Origin) != "" {
-		platform = "any" // a packed folder is one package
-	}
-	packageSHA := installPackageSHA(install, platform)
+	packageSHA := installPackageSHA(install, a.addonPlatform(install))
 	if packageSHA == "" {
 		return nil, addonProblem{Code: wire.AppErrPackageMissing}
 	}

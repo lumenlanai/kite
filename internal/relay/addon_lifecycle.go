@@ -1196,15 +1196,6 @@ func (a *App) readLocalAddonArtifact(digest string) ([]byte, bool) {
 	return nil, false
 }
 
-func addonArtifactFor(artifacts []addon.Artifact, platform string) (addon.Artifact, bool) {
-	for _, artifact := range artifacts {
-		if artifact.Platform == platform {
-			return artifact, true
-		}
-	}
-	return addon.Artifact{}, false
-}
-
 func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, name, version string) (addon.Release, string, error) {
 	a.addons.mu.RLock()
 	catalog := a.addons.catalog
@@ -1634,7 +1625,7 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 		return wire.PluginInstallResult{}, err
 	}
 	local := addonLocalMachine(install.Origin) != ""
-	if local && addonPackageSHA(candidate.Release.Artifacts, "any") == installPackageSHA(install, "any") {
+	if addonFolderUnchanged(install, candidate) {
 		view := a.addonView(ctx, actor, install, service, manifest)
 		return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
 	}

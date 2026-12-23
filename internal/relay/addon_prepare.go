@@ -165,7 +165,9 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	prepareID := install.PrepareID.String
+	stopping, stop := install, true
 	if install.PendingVersion.Valid && install.PendingVersion.String == version {
+		stopping, stop = a.failedAddonCandidate(install, prepareID)
 		install.PendingVersion, install.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
 	} else if install.Version == version && install.State == "installing" {
 		install.State = "failed"
@@ -187,8 +189,8 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 	if install.State == "failed" && addonAutoRetry(code) {
 		a.addons.noteRetryFailure(install.ID, retryAfterSec, time.Now())
 	}
-	if install.RunKind != "remote" {
-		a.stopAddon(install, version, false)
+	if install.RunKind != "remote" && stop {
+		a.stopAddon(stopping, version, false)
 	}
 	// 账号连上了但插件没准备好：等着结果的卡在这里结清。
 	if install.State == "failed" {
@@ -197,6 +199,19 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 		}
 	}
 	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
+}
+
+// failedAddonCandidate is what a failed update leaves to stop: the install as
+// the candidate would have made it. Nothing is stopped when the candidate is
+// gone or is the package still in use; a later inventory clears leftovers.
+func (a *App) failedAddonCandidate(install addonInstall, prepareID string) (addonInstall, bool) {
+	candidate, ok := a.addons.pendingUpgrades.Load(prepareID)
+	if !ok {
+		return addonInstall{}, false
+	}
+	next, platform := addonUpgradeInstall(install, candidate), a.addonPlatform(install)
+	sha := installPackageSHA(next, platform)
+	return next, sha != "" && sha != installPackageSHA(install, platform)
 }
 
 // addonInventoryLimit caps each list read from an inventory.

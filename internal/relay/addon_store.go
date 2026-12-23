@@ -714,8 +714,8 @@ func (s *addonStore) localAddonPackages(ctx context.Context, machine string) ([]
 	}
 	out := make([]string, 0, len(records))
 	for _, raw := range records {
-		// Only packed folders are listed here, and each is one "any" package.
-		if sha := installPackageSHA(addonInstall{ArtifactsJSON: json.RawMessage(raw)}, "any"); sha != "" {
+		// Only packed folders are listed here, each with its one package.
+		if sha := installPackageSHA(addonInstall{ArtifactsJSON: json.RawMessage(raw)}, ""); sha != "" {
 			out = append(out, sha)
 		}
 	}

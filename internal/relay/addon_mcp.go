@@ -304,8 +304,7 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 		if err != nil {
 			return nil, err
 		}
-		if addonLocalMachine(install.Origin) != "" &&
-			addonPackageSHA(candidate.Release.Artifacts, "any") == installPackageSHA(install, "any") {
+		if addonFolderUnchanged(install, candidate) {
 			view := a.addonView(ctx, who.member, install, service, manifest)
 			return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
 		}

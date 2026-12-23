@@ -705,6 +705,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 			{InstallID: "ad_gone", Remove: true}}, stops)
 	})
 	t.Run("a cloud plugin runs its platform package", testCloudPlatformPackage)
+	t.Run("a packed folder runs on its computer", testPackedFolderProgram)
 	t.Run("built-in default, automatic update and prefix change", func(t *testing.T) {
 		app.addonDefaults = []string{"mosaic"}
 		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "")
@@ -947,6 +948,128 @@ func testCloudPlatformPackage(t *testing.T) {
 	called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "cloudpkg_read"})
 	mcpCheck.Equal(t, "", called.ErrorCode)
 	mcpCheck.Contains(t, string(called.Data), "from the platform package")
+}
+
+// testPackedFolderProgram: a folder's one package is what its computer runs,
+// while another source's "any" package is never taken for a program.
+func testPackedFolderProgram(t *testing.T) {
+	app, router, daemon := setupMCP(t)
+	const machine, servers = "m-mcp-fixture", `{"mosaic":{"type":"stdio","command":"./bin/server"}}`
+	daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+	daemon.addonLocalCap, daemon.mcpServicesCap = true, true
+	content := "first"
+	sha := func() string { sum := sha256.Sum256([]byte(content)); return hex.EncodeToString(sum[:]) }
+	prepares, stops := make(chan wire.AddonPrepare, 4), make(chan wire.AddonStop, 8)
+	invoked, done := make(chan string, 1), make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	reply := func(typ wire.Type, body any) {
+		app.handleDaemonConnectionFrame(machine, daemon, mustFrame(t, typ, body))
+	}
+	go func() { // the computer
+		for {
+			select {
+			case <-done:
+				return
+			case msg := <-daemon.send:
+				var pack wire.AddonPack
+				var prepare wire.AddonPrepare
+				var invoke wire.AddonInvoke
+				var stop wire.AddonStop
+				switch {
+				case msg.json.Type == wire.TypeAddonPack && msg.json.Decode(&pack) == nil:
+					reply(wire.TypeAddonPacked, wire.AddonPacked{ReqID: pack.ReqID, Sha256: sha(), Size: 1, MCPJSON: `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":` + servers + `}`,
+						PluginJSON: `{"name":"folderbin","version":"1.0.0","extensions":{"com.lumenlan.kite":{"protocol":"1.0","toolPrefix":"folderbin",
+							"displayName":{"en":"Folder"},"category":"other","tools":{"read":{"risk":"read","label":{"en":"Read"}}}}}}`})
+				case msg.json.Type == wire.TypeAddonPrepare && msg.json.Decode(&prepare) == nil:
+					prepares <- prepare
+				case msg.json.Type == wire.TypeAddonInvoke && msg.json.Decode(&invoke) == nil:
+					invoked <- invoke.PackageSha256
+					reply(wire.TypeAddonResult, wire.AddonResult{ReqID: invoke.ReqID, Result: json.RawMessage(`{"content":[]}`)})
+				case msg.json.Type == wire.TypeAddonStop && msg.json.Decode(&stop) == nil:
+					stops <- stop
+				}
+			}
+		}
+	}()
+	prepared := func() (prepare wire.AddonPrepare) {
+		select {
+		case prepare = <-prepares:
+			mcpCheck.Equal(t, sha(), prepare.Artifact.SHA256)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the computer was never asked to prepare")
+		}
+		return prepare
+	}
+	stopped := func(id, digest string) {
+		select {
+		case stop := <-stops:
+			mcpCheck.Equal(t, wire.AddonStop{InstallID: id, Version: "1.0.0", PackageSha256: digest}, stop)
+		case <-time.After(5 * time.Second):
+			t.Fatal("nothing was stopped")
+		}
+	}
+	web := relaytestHTTP(router, "alice")
+	install := func(source gin.H, key string) wire.PluginView {
+		var preview wire.PluginInstallPreview
+		mcpCheck.NoError(t, json.Unmarshal(web.Request(http.MethodPost, "/v1/plugins/inspect", source).Body.Bytes(), &preview))
+		response := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, IdempotencyKey: key, RunOn: wire.PluginRunOn{Kind: "machine", MachineID: machine}})
+		var result wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		if result.Plugin == nil {
+			t.Fatalf("install: %s", response.Body)
+		}
+		t.Cleanup(func() {
+			mcpCheck.NoError(t, app.uninstallAddon(context.Background(), "user-alice", result.Plugin.InstallID, "web"))
+		})
+		return *result.Plugin
+	}
+	plugin := install(gin.H{"path": "/tmp/folderbin", "machineId": machine}, "folderbin")
+	ready := func(prepare wire.AddonPrepare) {
+		reply(wire.TypeAddonReady, wire.AddonReady{InstallID: prepare.InstallID, PrepareID: prepare.PrepareID, Version: prepare.Version,
+			PackageSha256: prepare.Artifact.SHA256, Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{"type":"object"}}]}`)}})
+	}
+	call := func() {
+		response := web.Request(http.MethodPost, "/v1/ops/calls", gin.H{"serviceId": plugin.ServiceID, "tool": "read", "arguments": gin.H{}})
+		select {
+		case digest := <-invoked:
+			mcpCheck.Equal(t, sha(), digest)
+		default:
+			t.Fatalf("the computer was not called: %s", response.Body)
+		}
+	}
+	ready(prepared())
+	awaitAddonActive(t, app, plugin.InstallID)
+	call()
+	old := sha()
+	content = "second"
+	_, err := app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
+	mcpCheck.NoError(t, err)
+	ready(prepared())
+	stopped(plugin.InstallID, old)
+	call()
+	current := content
+	content = "third"
+	_, err = app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
+	mcpCheck.NoError(t, err)
+	prepare := prepared()
+	reply(wire.TypeAddonFailed, wire.AddonFailed{InstallID: prepare.InstallID, PrepareID: prepare.PrepareID, Version: prepare.Version,
+		PackageSha256: prepare.Artifact.SHA256, Code: "plugin_start_failed"})
+	stopped(plugin.InstallID, prepare.Artifact.SHA256)
+	content = current
+	call()
+	// An "any" package from an address holds no program.
+	origin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "anyonly", prefix: "anyonly", servers: servers})
+	refused := install(gin.H{"url": origin}, "anyonly")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		stored, err := app.addons.getInstall(t.Context(), refused.InstallID)
+		mcpCheck.NoError(t, err)
+		if stored.State != "installing" || time.Now().After(deadline) {
+			mcpCheck.Equal(t, "failed plugin_package_mismatch", stored.State+" "+stored.Code.String)
+			break
+		}
+	}
+	mcpCheck.Len(t, prepares, 0)
 }
 
 func previewAddonFixture(t *testing.T, router *gin.Engine, origin, key string) addonInstallInput {
