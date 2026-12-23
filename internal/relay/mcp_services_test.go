@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -1288,6 +1289,10 @@ func TestMCPBindingStates(t *testing.T) {
 	fixture.mu.Unlock()
 	mcpCheck.Equal(t, "mcp_binding_expired", call().ErrorCode)
 	checkAccess(view.ID, "expired", "unbound")
+	// A self-hosted service's refused token is not kept.
+	refused, err := app.mcpReadBinding(ctx, view.ID, "user-alice")
+	mcpCheck.NoError(t, err)
+	mcpCheck.Len(t, refused.SecretCT, 0)
 	mcpCheck.NoError(t, app.revokeAccess(ctx, view.ID, "user-alice", "user-admin"))
 	checkAccess(view.ID, "revoked", "unbound")
 	access, err := app.MCP().MemberAccess(ctx, view.ID, []string{"user-bob"})
@@ -2192,7 +2197,8 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 
 type mcpTestCredentialVault struct {
 	ext.RelayPlugin
-	err error
+	err    error
+	secret string // what a reference holds; a plain token when unset
 }
 
 func (v *mcpTestCredentialVault) UseMCPCredential(_ context.Context, member, ref, _ string) ([]byte, error) {
@@ -2202,7 +2208,7 @@ func (v *mcpTestCredentialVault) UseMCPCredential(_ context.Context, member, ref
 	if v.err != nil {
 		return nil, v.err
 	}
-	return []byte("vault-fixture-marker"), nil
+	return []byte(cmp.Or(v.secret, "vault-fixture-marker")), nil
 }
 
 func TestMCPTenantLimits(t *testing.T) {

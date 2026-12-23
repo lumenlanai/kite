@@ -73,6 +73,7 @@ func registerMCPRoutes(web *gin.RouterGroup, h mcpRouteHandlers) {
 }
 
 type mcpError struct {
+	usedBy                            []wire.VaultUse // vault_item_in_use: what still uses the item
 	cert                              *MCPCertProblem
 	suggestedAuthKind, chosenAuthKind string
 	allowedScopes                     []string
@@ -152,7 +153,7 @@ func mcpWebStatus(code string) int {
 		return http.StatusServiceUnavailable
 	// Connecting an account. vault_item_not_found also covers another member's item.
 	case "connect_app_required", "connect_app_in_use", "connect_use_vault", "connect_host_update_required",
-		"connect_outcome_unknown", "vault_item_in_use", "vault_managed_elsewhere":
+		"connect_outcome_unknown", "vault_item_in_use", "vault_managed_elsewhere", "conflict":
 		return http.StatusConflict
 	case "connect_method_unavailable", "connect_scope_short", "connect_credential_rejected", "mcp_catalog_sensitive":
 		return http.StatusUnprocessableEntity
@@ -277,7 +278,7 @@ func (e mcpError) egressGuidance(en bool) string {
 func (e mcpError) response(message string, en bool) MCPErrorResponse {
 	return MCPErrorResponse{Code: e.code, Field: e.field, ConflictScope: e.conflict, Limit: e.limit,
 		MachineState: e.machineState, Message: message, Cert: e.cert, SuggestedAuthKind: e.suggestedAuthKind,
-		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes, Target: e.target, Guidance: e.egressGuidance(en)}
+		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes, Target: e.target, Guidance: e.egressGuidance(en), UsedBy: e.usedBy}
 }
 
 func writeMCPError(c *gin.Context, err error) {
@@ -1378,7 +1379,9 @@ func (a *App) putMCPBindingToken(c *gin.Context) {
 		writeMCPError(c, err)
 		return
 	}
-	a.mcpAuditMutation("mcp.binding.token", actor, s.ID)
+	if s.AddonInstallID == "" { // plugins are audited by connectSecret
+		a.mcpAuditMutation("mcp.binding.token", actor, s.ID)
+	}
 	v, err := a.mcpBindingView(ctx, actor, s.ID)
 	if err != nil {
 		writeMCPError(c, err)

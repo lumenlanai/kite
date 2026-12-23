@@ -80,7 +80,7 @@ func (a *App) readAddonCard(ctx context.Context, actor string, install addonInst
 		return result
 	}
 	key := addonCardCacheKey{member: actor, install: install.ID, version: install.Version,
-		card: card.ID, bindingVersion: binding.UpdatedAt}
+		card: card.ID, bindingVersion: binding.version()}
 	a.addons.mu.RLock()
 	cached, found := a.addons.cards[key]
 	a.addons.mu.RUnlock()

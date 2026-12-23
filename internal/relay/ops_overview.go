@@ -145,7 +145,7 @@ func (a *App) opsCatalogCandidate(ctx context.Context, name string) (addonCandid
 }
 
 func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry ext.OpsCatalogEntry, refresh bool) wire.OpsConnection {
-	key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.UpdatedAt}
+	key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.version()}
 	cache := &a.mcp.overview
 	now := time.Now()
 	cache.mu.Lock()
@@ -334,7 +334,7 @@ func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, p
 		return "disabled", ""
 	}
 	code := opsFailureCode(probeErr)
-	if binding.State == "expired" || code == "mcp_binding_expired" || code == "mcp_credential_gone" || code == "ops_permission_denied" ||
+	if binding.State == "expired" || code == "mcp_binding_expired" || code == "mcp_credential_gone" || code == "credential_rejected" || code == "ops_permission_denied" ||
 		mcpUpstreamStatus(probeErr, http.StatusUnauthorized) || mcpUpstreamStatus(probeErr, http.StatusForbidden) {
 		return "auth_failed", code
 	}
@@ -480,7 +480,7 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 	}
 	a.opsResourceActionCalls(ctx, svc, view.Rows, member)
 	if kind == "" && cursor == "" && view.Status == "ok" {
-		key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.UpdatedAt}
+		key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.version()}
 		cache := &a.mcp.overview
 		cache.mu.Lock()
 		if old, found := cache.rows[key]; found && old.connection.Health == "partial" && old.connection.Resources != nil &&

@@ -54,6 +54,8 @@ type mcpUpstreamSession struct {
 }
 
 type mcpCredential struct {
+	// method is the connection method it was filled for; empty for the only one.
+	method       string
 	AccessToken  string             `json:"accessToken"`
 	RefreshToken string             `json:"refreshToken,omitempty"`
 	Ops          *ext.OpsCredential `json:"-"`

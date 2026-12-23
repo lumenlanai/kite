@@ -97,7 +97,7 @@ func (a *App) listOpsCredentialsTool(ctx context.Context, who mcpCaller, raw jso
 	if err != nil {
 		return nil, err
 	}
-	if candidate.Release.Source != "official" || candidate.Manifest.Credentials == nil {
+	if candidate.Release.Source != "official" || candidate.Manifest.CredentialSpec("") == nil {
 		return nil, mcpFailure("ops_credentials_unsupported", "plugin")
 	}
 	chooser := a.opsCredentialChooser()

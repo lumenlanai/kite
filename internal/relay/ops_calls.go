@@ -816,14 +816,14 @@ func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mc
 	if call.Risk != "read" {
 		ctx = context.WithValue(ctx, mcpPreventToolReplay{}, true)
 	}
-	result, cut, err := a.mcp.upstream.callTool(ctx, svc, call.Member, binding.UpdatedAt, credential, tool.Name, args)
+	result, cut, err := a.mcp.upstream.callTool(ctx, svc, call.Member, binding.version(), credential, tool.Name, args)
 	if call.Risk == "read" && mcpUpstreamStatus(err, http.StatusUnauthorized) && svc.AuthKind == "oauth" {
 		credential, binding, err = a.credentialFor(ctx, svc, call.Member, binding.UpdatedAt)
 		if err != nil {
 			return nil, err
 		}
 		defer credential.Ops.Close()
-		result, cut, err = a.mcp.upstream.callTool(ctx, svc, call.Member, binding.UpdatedAt, credential, tool.Name, args)
+		result, cut, err = a.mcp.upstream.callTool(ctx, svc, call.Member, binding.version(), credential, tool.Name, args)
 	}
 	if mcpUpstreamStatus(err, http.StatusUnauthorized) && binding.State == "authorized" && (svc.AuthKind != "oauth" || call.Risk == "read") {
 		// Same as a plain service call: the upstream no longer accepts the

@@ -17,7 +17,8 @@
         "mcp_quota.go",
         "ops_calls.go",
         "ops_http.go",
-        "ops_store.go"
+        "ops_store.go",
+        "vault_store.go"
       ],
       "patterns": []
     },
