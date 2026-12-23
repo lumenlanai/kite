@@ -281,6 +281,11 @@ try {
     }
     await tab.waitForSelector('[data-testid="companion-head-meta"]')
     await openList()
+    // 对话结尾行按阶段帧判断这一轮答完没有，演示数据只给了会话快照：补一帧。
+    await tab.evaluate(async () => {
+      const { kite } = await import('/src/api/ws.ts')
+      kite.dispatch(JSON.stringify({ type: 'session.phase', payload: { sessionId: 's_tools', runId: 'run_gate', phase: 'ready', waiting: false, at: Date.now() } }))
+    })
     let rev = 1
     for (const kind of ['selected', 'plain', 'hover']) {
       if (kind === 'plain') { await tab.locator('[data-session-row="s_lead"]').click(); await openList(); await tab.mouse.move(width - 5, 855) }
@@ -300,8 +305,11 @@ try {
           const head = document.querySelector('[data-testid="companion-head"]')
           const headName = document.querySelector('[data-testid="companion-head-title"]')
           const next = el.querySelector('[data-testid="agent-mark"]').nextElementSibling
+          const tail = [...document.querySelectorAll('[data-testid="chat-turn-end"]')].at(-1)
           return {
             still: { row: +r.height.toFixed(2), next: rel(next).l, name: { l: rel(el.querySelector('.tt-row-name')).l, t: rel(el.querySelector('.tt-row-name')).t, h: rel(el.querySelector('.tt-row-name')).h, w: +el.querySelector('.tt-row-name').getBoundingClientRect().width.toFixed(2) }, head: head.getBoundingClientRect().height, headName: headName.getBoundingClientRect().left },
+            tail: tail && { mark: tail.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? 'rest', h: tail.getBoundingClientRect().height, text: tail.textContent.trim() },
+            headMark: head.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? 'rest',
             mark: el.querySelector('[data-testid="hold-mark"]')?.dataset.hold ?? '', selected: el.classList.contains('sel'), hovered: el.matches(':hover'),
             badge: badge && { right: badge.getBoundingClientRect().right - r.left, bottom: badge.getBoundingClientRect().bottom - r.top, bg: getComputedStyle(badge).backgroundColor, under: getComputedStyle(under).backgroundColor },
           }
@@ -309,6 +317,11 @@ try {
         const where = `等待图标 ${state} ${kind} @${width} ${theme}`
         check(got.mark === state, `${where}：图标是「${got.mark}」`)
         check(got.selected === (kind === 'selected') && (kind !== 'hover' || got.hovered), `${where}：没测到要测的那种行 ${JSON.stringify(got)}`)
+        if (kind === 'selected') {
+          check(got.headMark === state && got.tail?.mark === state, `${where}：页头或对话结尾行的图标不对 ${JSON.stringify(got)}`)
+          // 窄屏上结尾那句话本来就会折行，只在桌面宽度上量它的高度。
+          if (width >= 1000) got.still.tail = got.tail?.h
+        }
         first ??= got.still
         check(JSON.stringify(got.still) === JSON.stringify(first), `${where}：行高、名字或页头变了 ${JSON.stringify(first)} → ${JSON.stringify(got.still)}`)
         if (got.badge) check(got.badge.right <= got.still.next && got.badge.bottom <= got.still.row + 0.05 && got.badge.bg === got.badge.under, `${where}：角标越过名字或行底，或圆底与行底不同色 ${JSON.stringify(got)}`)
