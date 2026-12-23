@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
@@ -889,7 +890,7 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 		{"stale", wire.PermissionRequestUnconfirmed, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sid := "s-perm-restart-" + tc.name
+			sid := "s_" + uuid.NewString() // 受理只认生产格式的编号
 			repo := NewMysqlSessionRepo(pg)
 			_ = repo.DeleteSession(sid)
 			t.Cleanup(func() { _ = repo.DeleteSession(sid) })
