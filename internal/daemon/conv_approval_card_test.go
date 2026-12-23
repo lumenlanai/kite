@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,25 +26,24 @@ type approvalKeys struct {
 
 func (k approvalKeys) Write(p []byte) (int, error) { return k.written.Write(p) }
 
-// 「Tool use」确认框（2.1.357 实拍版式）：钩子给工具与参数，屏上一框对得上才出按钮；认不出只请用户去终端。
+// Claude Code 2.1.357 实拍的确认框（162×37，会话编号、路径、服务名换成等长中性值）：钩子给工具与参数，
+// 屏上一框对得上才出按钮；认不出只请用户去终端。无编号的工具框只收用户本人的点选。
 func TestClaudeToolApprovalCard(t *testing.T) {
-	const sid, vendor, tool = "s-tool-approval", "claude-code", "mcp__claude-artifacts__delete_artifact"
-	const slug, title = "158d85c7-d761-4d98-8e1d-343f293e4a5d", "zzZ 图标三种改法"
-	rule, dashed := strings.Repeat("─", 100), strings.Repeat("╌", 100)
-	input, args := []string{rule, "❯ ", rule, "  ? for shortcuts"}, map[string]string{"slug": slug, "artifact_title": title}
-	box := func(params []string, tail ...string) []string {
-		lines := []string{rule, " Tool use", " Claude Artifacts — Delete this artifact Tool: (MCP)", dashed}
-		lines = append(append(lines, params...), dashed,
-			" About the Claude Artifacts — Delete this artifact Tool:",
-			" │ Permanently delete an artifact the user owns. This cannot be…",
-			" (ctrl+o to expand description)", "", " Do you want to proceed?")
-		return append(lines, tail...)
+	const sid, vendor = "s-tool-approval", "claude-code"
+	const del, search, read = "mcp__claude-artifacts__delete_artifact", "mcp__acmedemo__kite_search_memory", "mcp__acmedemo__kite_read_action_doc"
+	const query = "取画面用的一段比较长的查询文字，用来看终端在一行放不下时会怎样折行，内容本身没有意义 probe one two three four five six seven eight nine ten eleven twelve"
+	delInput := `{"slug":"00000000-0000-4000-8000-000000000000","artifact_title":"取画面用，不存在的页面"}`
+	delDetail := "slug: \"00000000-0000-4000-8000-000000000000\"\nartifact_title: \"取画面用，不存在的页面\""
+	screen := func(name string, swap ...string) []string {
+		raw, err := os.ReadFile("testdata/claude_tool_confirm/" + name + ".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(strings.NewReplacer(swap...).Replace(strings.TrimRight(string(raw), "\n")), "\n")
 	}
-	params, noFirst := []string{fmt.Sprintf(" slug: %q", slug), fmt.Sprintf(" artifact_title: %q", title)}, []string{" ❯ No", "   Yes"}
-	numbered := []string{" ❯ 1. Yes", "   2. No", "", " Esc to cancel · Tab to amend"}
-	long := strings.Repeat("长标题", 60)
-	folded := []rune(fmt.Sprintf("artifact_title: %q", long))
-	wrapped := []string{params[0], " " + string(folded[:40]), " " + string(folded[40:80]), " " + string(folded[80:120]), " " + string(folded[120:160]), " " + string(folded[160:])}
+	rule := strings.Repeat("─", 162)
+	input := []string{rule, "❯ ", rule, "  ? for shortcuts"}
+	const newFooter = " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
 
 	type rig struct { // draw 只换屏不同步，paint 换屏并同步
 		ps     *ptySession
@@ -55,7 +55,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		feed   func(string)
 	}
 	// open 走生产链路：钩子载荷 → 事件文件记录（无正文）+ 本机 socket 正文 → supervisor。
-	open := func(t *testing.T, screen []string, hookTool string, args map[string]string) rig {
+	open := func(t *testing.T, screen []string, hookTool, toolInput string) rig {
 		t.Helper()
 		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
 		r := rig{keys: &bytes.Buffer{}, frames: make(chan wire.Frame, 256)}
@@ -65,7 +65,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			}
 		}
 		sup := NewProcSupervisor(t.Context(), &Config{}, emit, nil, zap.NewNop())
-		emu := drainedEmu(t, 100, 40)
+		emu := drainedEmu(t, 162, 37)
 		r.ps = &ptySession{sessionID: sid, sup: sup, emu: emu, be: approvalKeys{written: r.keys}}
 		r.ps.configureConv(vendor)
 		sup.sessions[sid], sup.sessMeta[sid] = r.ps, sessionMeta{vendor: vendor}
@@ -86,10 +86,9 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		r.card = func() *wire.ConvItem {
 			return waitingOf(r.ps.conversationSnapshot(wire.ConvSnapshotRequest{SessionID: sid}).Items)
 		}
-		r.feed(`{"type":"user","uuid":"u1","timestamp":%q,"message":{"role":"user","content":"删掉它"}}`)
-		r.feed(`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":%q,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"` + tool + `","input":{}}],"stop_reason":"tool_use"}}`)
+		r.feed(`{"type":"user","uuid":"u1","timestamp":%q,"message":{"role":"user","content":"开始"}}`)
+		r.feed(`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":%q,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"` + hookTool + `","input":` + toolInput + `}],"stop_reason":"tool_use"}}`)
 		r.paint(screen)
-		toolInput := fmt.Sprintf(`{"slug":%q,"artifact_title":%q}`, args["slug"], args["artifact_title"])
 		payload := []byte(fmt.Sprintf(`{"hook_event_name":"PermissionRequest","session_id":"native-tool","tool_name":%q,"tool_input":%s}`, hookTool, toolInput))
 		record, ok := normalizeVendorWaitOutcome(vendor, "blocked", payload)
 		if !ok {
@@ -123,7 +122,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			t.Fatal("hook body not handed over")
 		}
 		onDisk := stripTUIEventBody(record)
-		if raw, err := json.Marshal(onDisk); err != nil || bytes.Contains(raw, []byte(slug)) {
+		if raw, err := json.Marshal(onDisk); err != nil || bytes.Contains(raw, []byte("toolCall")) {
 			t.Fatalf("parameters reached the event file: %s (%v)", raw, err)
 		}
 		bodies := &tuiEventBodies{}
@@ -135,35 +134,32 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		return r
 	}
 	for _, tc := range []struct {
-		name   string
-		screen []string
-		title  string
-		labels []string
-		pick   string
-		keys   string
+		name, tool, input, detail string
+		screen, stale             []string
+		labels                    string
+		pick                      int
+		keys                      string
 	}{
-		{"unnumbered yes", box(params, noFirst...), title, []string{"No", "Yes"}, "Yes", "\x1b[B\r"},
-		{"unnumbered no", box(params, noFirst...), title, []string{"No", "Yes"}, "No", "\r"},
-		{"numbered yes", box(params, numbered...), title, []string{"Yes", "No"}, "Yes", "1\r"},
-		{"numbered no", box(params, numbered...), title, []string{"Yes", "No"}, "No", "2\r"},
-		{"wrapped parameter", box(wrapped, noFirst...), long, []string{"No", "Yes"}, "No", "\r"},
+		{"unnumbered", del, delInput, delDetail, screen("unnumbered"), screen("unnumbered", "不存在的页面", "另一个页面"), "No|Yes", 1, "\x1b[B\r"},
+		{"long parameter", search, `{"query":"` + query + `"}`, `query: "` + query + `"`, screen("long-param"), screen("long-param", "twelve", "thirteen"), "Yes|Yes, and|No", 2, "3\r"},
+		{"command", "Bash", `{"command":"echo probe one"}`, "echo probe one", screen("bash"), screen("bash", " echo probe one\n╌", " echo probe two\n╌"), "Yes|No", 0, "1\r"},
+		{"several parameters", read, `{"actionId":"tk_000000000000000000000000","path":"任务单/EXAMPLE00.md","offset":0,"limit":10}`,
+			"actionId: \"tk_000000000000000000000000\"\npath: \"任务单/EXAMPLE00.md\"\noffset: 0\nlimit: 10", screen("numbers"), screen("numbers", "limit: 10", "limit: 11"), "Yes|Yes, and|No", 0, "1\r"},
+		{"older footer", "Bash", `{"command":"echo probe one"}`, "echo probe one", screen("bash", newFooter, " Esc to cancel · Tab to amend"), input, "Yes|No", 1, "2\r"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := open(t, tc.screen, tool, map[string]string{"slug": slug, "artifact_title": tc.title})
+			r := open(t, tc.screen, tc.tool, tc.input)
 			card := r.card()
-			if card == nil || card.State != wire.ConvWaitOpen || card.Tool != tool || card.ActionID != sid+":toolu_1" ||
-				card.Detail != fmt.Sprintf("slug: %q\nartifact_title: %q", slug, tc.title) {
+			tool := strings.TrimPrefix(tc.tool, "Bash")
+			if card == nil || card.State != wire.ConvWaitOpen || card.Tool != tool || card.ActionID != sid+":toolu_1" || card.Detail != tc.detail {
 				t.Fatalf("card: %+v", card)
 			}
 			var labels []string
-			index := -1
 			for _, o := range card.Options {
-				labels = append(labels, o.Label)
-				if o.Label == tc.pick {
-					index = o.Index
-				}
+				label, _, _ := strings.Cut(o.Label, " don't")
+				labels = append(labels, label)
 			}
-			if strings.Join(labels, "|") != strings.Join(tc.labels, "|") {
+			if strings.Join(labels, "|") != tc.labels {
 				t.Fatalf("options: %v", labels)
 			}
 			menu, ok := detectClaudeMenuFull([]byte(convViewport(r.ps.emu)))
@@ -178,15 +174,22 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if sent.Prompt != tool+"\n"+card.Detail || len(sent.Options) != 2 {
+			t.Logf("terminal menu: %+v", sent)
+			userOnly := tc.name == "unnumbered"
+			if userOnly {
+				// 读菜单的智能体看得到在等什么，但拿不到可点的项；按菜单编号硬点也不落键。
+				if err := r.ps.SelectMenu(sent.MenuID, 1); len(sent.Options) != 0 || sent.Prompt != tc.tool+"\n"+tc.detail || err == nil || r.keys.Len() != 0 {
+					t.Fatalf("user-only menu: %+v keys=%q err=%v", sent, r.keys.String(), err)
+				}
+			} else if len(sent.Options) != len(labels) {
 				t.Fatalf("term menu: %+v", sent)
 			}
-			r.draw(box([]string{` slug: "another"`, params[1]}, noFirst...))
-			if err := r.ps.SelectMenu(card.MenuID, index); err == nil || r.keys.Len() != 0 {
+			r.draw(tc.stale)
+			if err := r.ps.SelectMenu(card.MenuID, tc.pick); err == nil || r.keys.Len() != 0 {
 				t.Fatalf("stale panel was driven: keys=%q err=%v", r.keys.String(), err)
 			}
 			r.draw(tc.screen)
-			if err := r.ps.SelectMenu(card.MenuID, index); err != nil || r.keys.String() != tc.keys {
+			if err := r.ps.SelectMenu(card.MenuID, tc.pick); err != nil || r.keys.String() != tc.keys {
 				t.Fatalf("keys=%q err=%v", r.keys.String(), err)
 			}
 			r.paint(input)
@@ -197,21 +200,21 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		name     string
-		screen   []string
-		hookTool string
-		args     map[string]string
-		tool     string
+		name        string
+		screen      []string
+		tool, input string
+		shows       string
 	}{
-		{"parallel call with other parameters", box(params, noFirst...), tool, map[string]string{"slug": "other", "artifact_title": title}, tool},
-		{"parallel tool with the same parameters", box(params, noFirst...), "mcp__claude-artifacts__unpin_artifact", args, ""},
-		{"truncated parameter", box([]string{params[0], ` artifact_title: "zzZ 图标…`}, noFirst...), tool, args, tool},
-		{"unknown panel", []string{rule, " Something new", " Continue?", "", " ❯ Sure", "   Never"}, tool, args, ""},
+		{"parallel call with other parameters", screen("unnumbered"), del, `{"slug":"other"}`, del},
+		{"parallel tool with the same parameters", screen("unnumbered"), "mcp__claude-artifacts__unpin_artifact", delInput, ""},
+		{"truncated parameter", screen("unnumbered", "不存在的页面\"", "不…"), del, delInput, del},
+		{"quoted long parameter", screen("long-param", "twelve", `"twelve"`), search, `{"query":"` + query[:len(query)-6] + `\"twelve\""}`, search},
+		{"unknown panel", []string{rule, " Something new", " Continue?", "", " ❯ Sure", "   Never", "", newFooter}, del, delInput, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := open(t, tc.screen, tc.hookTool, tc.args)
+			r := open(t, tc.screen, tc.tool, tc.input)
 			card := r.card()
-			if card == nil || card.State != wire.ConvWaitOpen || card.WaitKind != wire.ConvWaitApproval || len(card.Options) != 0 || card.Detail != "" || card.Tool != tc.tool {
+			if card == nil || card.State != wire.ConvWaitOpen || card.WaitKind != wire.ConvWaitApproval || len(card.Options) != 0 || card.Detail != "" || card.Tool != tc.shows {
 				t.Fatalf("card: %+v", card)
 			}
 			if err := r.ps.SelectMenu(card.MenuID, 0); err == nil || r.keys.Len() != 0 {
@@ -223,5 +226,4 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			}
 		})
 	}
-
 }
