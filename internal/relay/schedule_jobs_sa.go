@@ -207,6 +207,10 @@ func (a *App) buildSAJobs() []schedule.Job {
 	}
 	jobs = append(jobs, a.saDecisionJobs()...)
 	jobs = append(jobs, saJobSpec(opsSweepJob, time.Minute, maintenanceBudget, a.opsSweepReady, saWorked(func(ctx context.Context) { a.sweepOpsCalls(ctx, time.Time{}) })))
+	connections := saJobSpec(connectSweepJob, time.Minute, maintenanceBudget, a.opsSweepReady,
+		saWorked(func(ctx context.Context) { a.sweepConnections(ctx, mcpNow()) }))
+	connections.Spec.Timeout = renewSweepTime
+	jobs = append(jobs, connections)
 	jobs = append(jobs, a.saAnnouncementJobs()...)
 	jobs = append(jobs, a.saDelayedJobs()...)
 	return jobs

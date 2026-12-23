@@ -17,26 +17,16 @@ const (
 )
 
 // registerConnectRoutes registers the account connection and vault routes.
-// Those not implemented yet answer that they are not supported, without reading
-// the request body.
 func (a *App) registerConnectRoutes(web *gin.RouterGroup) {
-	write := a.connectUnsupported()
 	web.POST("/plugins/:id/connection/start", a.postConnectionStart)
 	web.POST("/plugins/:id/connection/cancel", a.postConnectionCancel)
 	web.POST("/plugins/:id/connection/secret", a.postConnectionSecret)
 	web.DELETE("/plugins/:id/connection", a.deleteConnection)
-	web.PUT("/plugins/:id/connection/app", write)
-	web.DELETE("/plugins/:id/connection/app", write)
+	web.PUT("/plugins/:id/connection/app", a.putConnectionApp)
+	web.DELETE("/plugins/:id/connection/app", a.deleteConnectionApp)
+	web.GET("/plugins/:id/connection/credential", a.getConnectionCredential)
 	web.GET("/vault/items", a.getVaultItems)
 	web.POST("/vault/items", a.postVaultItem)
 	web.PUT("/vault/items/:id/value", a.putVaultItemValue)
 	web.DELETE("/vault/items/:id", a.deleteVaultItemRoute)
-}
-
-func (a *App) connectUnsupported() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if _, ok := a.mcpWebActor(c, true); ok {
-			writeMCPError(c, mcpFailure("connect_method_unavailable", ""))
-		}
-	}
 }

@@ -126,7 +126,7 @@ func (a *App) requestToken(ctx context.Context, s mcpService, c oauthClient, par
 	}
 	// Some servers answer a refusal with a success status.
 	if response.Error != "" && response.AccessToken == "" {
-		return none, &mcpUpstreamError{status: http.StatusBadRequest, oauthCode: "invalid_grant"}
+		return none, &mcpUpstreamError{status: http.StatusBadRequest, oauthCode: response.Error}
 	}
 	if !validMCPToken(response.AccessToken) || len(response.RefreshToken) > 16<<10 ||
 		!strings.EqualFold(response.TokenType, "bearer") {
@@ -144,7 +144,7 @@ func (a *App) requestToken(ctx context.Context, s mcpService, c oauthClient, par
 
 // How a renewal that returned an error left the grant.
 const (
-	renewRefused    = iota // the server said no
+	renewRefused    = iota // the server no longer accepts the grant
 	renewNotSent           // nothing was processed; try again later
 	renewUnanswered        // the server may or may not have rotated the token
 )
@@ -153,8 +153,11 @@ func renewOutcome(err error) int {
 	var upstream *mcpUpstreamError
 	if errors.As(err, &upstream) {
 		switch {
-		case upstream.status == http.StatusUnauthorized,
-			upstream.status == http.StatusBadRequest && upstream.oauthCode == "invalid_grant":
+		// Only the grant being refused ends the connection. A refused app
+		// (invalid_client, a mistyped secret) processed nothing: the member
+		// keeps their authorization while it is put right.
+		case upstream.oauthCode == "invalid_grant",
+			upstream.status == http.StatusUnauthorized && upstream.oauthCode == "":
 			return renewRefused
 		case upstream.status < 500 || upstream.status == http.StatusServiceUnavailable:
 			return renewNotSent

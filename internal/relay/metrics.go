@@ -32,6 +32,8 @@ type metrics struct {
 	reconcileRevived           prometheus.Counter
 	reconcileOrphanKilled      prometheus.Counter
 	daemonTelemetryFailures    *prometheus.GaugeVec
+	credentialUse              *prometheus.HistogramVec
+	credentialUseGap           prometheus.Histogram
 	actionTelemetryFailures    prometheus.Counter
 	actionUsageDropped         *prometheus.CounterVec
 	actionToolMentionHidden    prometheus.Counter
@@ -208,6 +210,12 @@ func newMetrics() *metrics {
 	m.reg.MustRegister(m.fleetFrames, m.fleetFrameBytes)
 	m.reg.MustRegister(m.belowMinRejections, m.restrictedFramesDropped)
 	m.reg.MustRegister(m.convV1Remaining)
+	m.credentialUse = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "kite_relay_credential_use_seconds",
+		Help: "Time to use an account credential, by phase, where it is kept and outcome; no tenant labels."}, []string{"phase", "custody", "outcome"})
+	m.credentialUseGap = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "kite_relay_credential_use_gap_seconds",
+		Help:    "Time between two uses of the same connection; no tenant labels.",
+		Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600, 14400, 86400}})
+	m.reg.MustRegister(m.credentialUse, m.credentialUseGap)
 	reg.MustRegister(m.reconcileAfterHelloSkipped, m.reconcileDeferred, m.reconcileRunConflict, m.reconcileRevived, m.reconcileOrphanKilled, m.restartReceiptRejected, m.restartExitUnconfirmed, m.restartAuditRecoveryFailures, m.eventPersistFailures, m.crossTenantDenied, m.daemonReconnects, m.daemonHeartbeatFailures,
 		m.terminalInboxEvents, m.terminalInboxApplyFails, m.turnDoneDuplicates, m.terminalInboxDead, m.terminalInboxPending,
 		m.terminalInboxStale, m.terminalInboxStored, m.terminalInboxBarrierBusyTimeouts, m.terminalInboxBarrierWaits, m.terminalInboxBarrierHandoffs,

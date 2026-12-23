@@ -22,6 +22,11 @@
     },
     {
       "lane": "sa",
+      "name": "runConnectionSweeper",
+      "phase": "main.sweepOpsCalls"
+    },
+    {
+      "lane": "sa",
       "name": "runDecisionSweeper",
       "phase": "main.runDecisionSweeper"
     },

@@ -26,7 +26,9 @@ type signInProvider struct {
 	account, scope             string
 	ttl, issued                int
 	exchanges, refreshes, lost int
-	refuse                     bool
+	refuse, noRefresh          bool
+	refuseCode                 string // a renewal is answered 401 with this error
+	grantTTL                   int    // the refresh token's lifetime, unstated when 0
 	revokeDown                 bool
 	revoked                    []string
 	sent                       string // the last Authorization the service saw
@@ -135,14 +137,23 @@ func (p *signInProvider) token(request *http.Request) (*http.Response, error) {
 		!refresh && (request.Form.Get("redirect_uri") != redirect || pkceChallenge(request.Form.Get("code_verifier")) != challenge),
 		refresh && p.refuse:
 		return signInReply(http.StatusBadRequest, gin.H{"error": "invalid_grant"})
+	case refresh && p.refuseCode != "":
+		return signInReply(http.StatusUnauthorized, gin.H{"error": p.refuseCode})
 	case refresh && p.lost > 0:
 		p.lost--
 		return nil, io.ErrUnexpectedEOF
 	}
 	p.issued++
 	n := strconv.Itoa(p.issued)
-	return signInReply(http.StatusOK, gin.H{"access_token": "signin-access-" + n, "refresh_token": "signin-refresh-" + n,
-		"token_type": "Bearer", "expires_in": p.ttl, "scope": p.scope})
+	grant := gin.H{"access_token": "signin-access-" + n, "refresh_token": "signin-refresh-" + n,
+		"token_type": "Bearer", "expires_in": p.ttl, "scope": p.scope}
+	if p.noRefresh {
+		delete(grant, "refresh_token")
+	}
+	if p.grantTTL > 0 {
+		grant["refresh_token_expires_in"] = p.grantTTL
+	}
+	return signInReply(http.StatusOK, grant)
 }
 
 // readBarrier holds the first reads of a grant until all of them have happened.
@@ -482,6 +493,19 @@ func (s *signInCase) renewal() {
 	_, after, _ = s.counts()
 	mcpCheck.Equal(t, before+2, after)
 	mcpCheck.Equal(t, "renew_unknown", s.connection(0).LastOutcome)
+	// The app's own credentials being refused leaves the member's grant alone.
+	service = s.signedInFor(0)
+	s.provider.with(func() { s.provider.refuseCode = "invalid_client" })
+	_, err = s.token(ctx, service)
+	mcpCheck.Equal(t, "connect_refresh_unavailable", mcpFailureCode(err))
+	mcpCheck.Equal(t, "connected", s.connection(0).Status)
+	service = s.signedInFor(40)
+	token, err = s.token(ctx, service)
+	mcpCheck.NoError(t, err)
+	mcpCheck.NotEmpty(t, token) // the old token keeps serving
+	s.settled(service)
+	mcpCheck.Equal(t, "connected", s.connection(0).Status)
+	s.provider.with(func() { s.provider.refuseCode = "" })
 
 	service = s.signedInFor(0)
 	s.provider.with(func() { s.provider.refuse = true })

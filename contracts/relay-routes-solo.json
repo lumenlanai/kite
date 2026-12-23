@@ -140,6 +140,7 @@
   "GET /v1/plugins",
   "GET /v1/plugins/:id",
   "GET /v1/plugins/:id/cards",
+  "GET /v1/plugins/:id/connection/credential",
   "GET /v1/plugins/catalog",
   "GET /v1/plugins/icons/:sha256",
   "GET /v1/plugins/packages/:sha256",

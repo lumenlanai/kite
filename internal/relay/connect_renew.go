@@ -186,7 +186,9 @@ func (a *App) renewGrant(ctx context.Context, s mcpService, member string, seen 
 		return err
 	}
 	defer clear(client.Secret)
+	start := time.Now()
 	next, err := a.requestToken(withMCPEgressActor(ctx, member, "oauth"), s, client, refreshParams(g.refresh))
+	a.observeCredential(credentialPhaseRefresh, b, start, err)
 	if err != nil {
 		return a.renewFailed(ctx, s, b, ended, err)
 	}
