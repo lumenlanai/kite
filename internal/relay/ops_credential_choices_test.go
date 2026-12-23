@@ -135,7 +135,8 @@ func TestOpsCredentialToolsReportWhyTheyAreUnavailable(t *testing.T) {
 		return receipt.Result
 	}
 	// 保险箱里能存哪几种，取决于装了哪些插件。
-	mcpCheck.NotEmpty(t, confirm().ConnectCard)
+	first := confirm()
+	mcpCheck.NotEmpty(t, first.ConnectCard)
 	var saved wire.VaultItem
 	stored := client.Request(http.MethodPost, "/v1/vault/items", gin.H{"typeKey": "mosaic/token", "name": "Deploy key", "fields": gin.H{"token": "vault-fixture-value"}})
 	mcpCheck.NoError(t, json.Unmarshal(stored.Body.Bytes(), &saved))
@@ -143,6 +144,8 @@ func TestOpsCredentialToolsReportWhyTheyAreUnavailable(t *testing.T) {
 	mcpCheck.Contains(t, string(listed.Data), `"credentialId":"`+saved.ID+`"`)
 	mcpCheck.Contains(t, string(listed.Data), `"selectable":true`)
 	mcpCheck.NotContains(t, string(listed.Data), "vault-fixture-value")
+	removed := mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_uninstall_plugin", gin.H{"installId": first.Plugin.InstallID, "reason": "Start over"})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, removed.Status, removed.Message)
 	install["credentialId"] = "c_prod"
 	mcpCheck.Equal(t, "vault_item_not_found", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_install_plugin", install).ErrorCode)
 	install["credentialId"], install["connectMethod"] = saved.ID, "default"
