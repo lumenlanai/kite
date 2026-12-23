@@ -449,6 +449,14 @@ func testUpgradeRecipients(t *testing.T) {
 			connect(strings.TrimPrefix(who, "user-"), *out.Plugin, name+who)
 		}
 		awaitAddonActive(t, app, out.Plugin.InstallID)
+		// A team member may use the tools an admin allowed.
+		for who, scope := range policy.scopes {
+			if scope.Grants == nil {
+				scope.Grants = map[string][]string{}
+			}
+			scope.Grants[out.Plugin.ServiceID] = []string{"read"}
+			policy.scopes[who] = scope
+		}
 		// Rows as the previous release left them.
 		for _, who := range []string{"user-alice", "user-bob"} {
 			sealed, err := app.sealMCP(bindingMCPAAD(out.Plugin.ServiceID, who), `{"v":2,"fields":{"token":"`+name+who+`"}}`)
@@ -479,8 +487,8 @@ func testUpgradeRecipients(t *testing.T) {
 	kept, moved := install("kept", "kept.example"), install("moved", "stay.example")
 
 	mcpCheck.Equal(t, "active", upgrade(kept, "1.1.0", "kept.example", "Add all scopes").State)
-	reply := call("bob", kept)
-	mcpCheck.True(t, slices.Contains(upstream.seen(), "kept.example keptuser-bob"), reply, connection("bob", kept))
+	call("bob", kept)
+	mcpCheck.True(t, slices.Contains(upstream.seen(), "kept.example keptuser-bob"), upstream.seen())
 
 	after := upgrade(moved, "1.1.0", "moved.example", "Add every scope")
 	mcpCheck.Equal(t, "installing mcp_binding_required", after.State+" "+after.Code.String)
