@@ -38,7 +38,7 @@ func automationCapsFor(vendor string) *wire.AgentAutomationCap {
 			Resume: row.acp.resume != acpResumeNone}
 	}
 	if oneShot {
-		return &wire.AgentAutomationCap{Carrier: "oneshot", Files: "readOnly",
+		return &wire.AgentAutomationCap{Carrier: "oneshot", Files: "readOnly", Cost: headlessReportsCost(vendor),
 			Model: wire.HeadlessModelSupported(vendor), Effort: wire.HeadlessModelSupported(vendor)}
 	}
 	return nil
