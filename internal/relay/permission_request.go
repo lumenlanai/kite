@@ -124,11 +124,12 @@ func (a *App) resumePermission(s Session, auditExtra string, mode wire.Permissio
 	return mode, a.permissionResumeResolves(s.MachineID, auditExtra)
 }
 
-// lastChosenPermission 是续接一个已结束的 Claude Code 对话时要改用的档：用户最后在终端里换成、与启动时不同的那一档。
+// lastChosenPermission 是续接一个已结束的对话时要改用的档（只限登记了 ResumeLastPermission 的智能体）：用户最后在终端里换成、与启动时不同的那一档。
 // 空 = 沿用启动时的档。比启动时更宽的，只在机主自己开的对话里、不超出这台电脑设的档时才用，与智能体申请换档同一把尺。
 func (a *App) lastChosenPermission(s Session) wire.PermissionMode {
 	o := s.RuntimeOptions
-	if wire.VendorOf(s.Vendor) != "claude-code" || o == nil || o.PermissionTracked == nil || !*o.PermissionTracked ||
+	spec, known := wire.VendorSpecByName(s.Agent)
+	if !known || !spec.ResumeLastPermission || o == nil || o.PermissionTracked == nil || !*o.PermissionTracked ||
 		o.PermissionLive == "" || o.PermissionLive == o.Permission {
 		return ""
 	}

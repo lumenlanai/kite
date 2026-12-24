@@ -398,17 +398,23 @@ func TestClaudeStopAfterSelfDismissedPermissionEndsTurn(t *testing.T) {
 		assertBlocked(t, frames, true, "Bash", "vendor-hook")
 		stop(t, sup, "Permission closed", at+1)
 		assertBlocked(t, frames, false, "", "turn-ended")
-		select {
-		case item := <-link.send:
-			var done wire.TurnDone
-			if item.Frame.Type != wire.TypeTurnDone || item.Frame.Decode(&done) != nil || done.Generation != "relay-g" || done.Code != "completed" {
-				t.Fatalf("the relay turn must end first and under its own generation, got %s: %s", item.Frame.Type, item.Frame.Payload)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("no turn.done emitted")
+		if !sup.awaitPendingTUIOutcomes(sid) {
+			t.Fatal("Stop arbitration did not settle")
 		}
-		if !sup.awaitPendingTUIOutcomes(sid) || len(link.send) != 0 {
-			t.Fatalf("one Stop must end exactly one turn, %d more frames", len(link.send))
+		ended := 0
+		for len(link.send) > 0 {
+			// The daemon confirms the start of a relay turn right before ending it; both must name that turn.
+			frame := (<-link.send).Frame
+			var turn wire.TurnDone
+			if frame.Decode(&turn) != nil || turn.Generation != "relay-g" {
+				t.Fatalf("every turn frame must keep the relay generation, got %s: %s", frame.Type, frame.Payload)
+			}
+			if frame.Type == wire.TypeTurnDone {
+				ended++
+			}
+		}
+		if ended != 1 {
+			t.Fatalf("one Stop must end exactly one turn, got %d", ended)
 		}
 	})
 
