@@ -2793,6 +2793,20 @@ func (s *SessionStore) hotBefore(sessionID string, beforeSeq int64, limit int) [
 	return out
 }
 
+// Select returns snapshots of the sessions match picks, unsorted. match runs
+// under the read lock, so it may only look at the session it is given.
+func (s *SessionStore) Select(match func(*Session) bool) []Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []Session
+	for _, sess := range s.sessions {
+		if match(sess) {
+			out = append(out, *sess)
+		}
+	}
+	return out
+}
+
 // List 返回全部会话快照，按更新时间倒序。
 func (s *SessionStore) List() []Session {
 	s.mu.RLock()
