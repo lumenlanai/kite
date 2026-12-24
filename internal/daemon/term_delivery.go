@@ -401,7 +401,7 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 	}
 	if !commandVia && (out.outcome == wire.DeliverWritten || out.outcome == wire.DeliverNotConfirmed || out.outcome == wire.DeliverDelivered) {
 		gen, via := e.Generation, res.Via
-		opts.startWatch(func() { p.watchDAB1DeliveryPair(ps, cmd, gen, out.outcome, out.reason, via) })
+		opts.startWatch(p.watchDAB1DeliveryPair(ps, cmd, gen, out.outcome, out.reason, via))
 	}
 	return res
 }
@@ -409,19 +409,20 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 // A native queued message is not delivered until the matching record arrives.
 // Unlike an ordinary written message it does not expire at the pairing window.
 // A shell command confirmed by the screen waits for the record without downgrading its receipt.
-func (p *ProcSupervisor) watchDAB1DeliveryPair(ps *ptySession, cmd wire.TermDeliver, gen, outcome, reason, via string) {
+// 调用时就取好配对通道（事务里仍持 deliveryMu），返回的函数才真正起观察：两者之间通道被别的送达撤掉，
+// 观察照样要起，否则账本停在「已写入」，队列一直等着它。
+func (p *ProcSupervisor) watchDAB1DeliveryPair(ps *ptySession, cmd wire.TermDeliver, gen, outcome, reason, via string) (start func()) {
 	if ps.pairer == nil && outcome == wire.DeliverNotConfirmed && via == "pty" {
 		// Without a native observer there can be no queued transition; the existing
 		// late-only watcher already handles this terminal unconfirmed case.
-		p.watchDeliveryPair(ps, cmd, gen, outcome, reason)
-		return
+		return func() { p.watchDeliveryPair(ps, cmd, gen, outcome, reason) }
 	}
 	ch := ps.pairs.get(cmd.DeliveryID)
 	if ch == nil {
-		return
+		return func() {}
 	}
 	pairWindow, lateWindow := deliverPairTimeout, deliverPairLate
-	go func() {
+	watch := func() {
 		defer ps.pairs.drop(cmd.DeliveryID)
 		settle := func(outcome, reason string) {
 			if !p.settleDelivery(ps, cmd.DeliveryID, outcome, reason) {
@@ -528,7 +529,8 @@ func (p *ProcSupervisor) watchDAB1DeliveryPair(ps *ptySession, cmd wire.TermDeli
 				return
 			}
 		}
-	}()
+	}
+	return func() { go watch() }
 }
 
 // deliveryTarget 取送达的目标会话：已登记的 TUI 会话返回 ps；没有 ps 时 starting 说明它还在起。

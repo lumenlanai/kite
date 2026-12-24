@@ -164,7 +164,7 @@ func (p *ProcSupervisor) settleStartupVerdict(ps *ptySession, cmd wire.TermDeliv
 	res := e.report(cmd.SessionID)
 	res.NotSubmitted = out.notSubmitted
 	gen, via := e.Generation, e.Via
-	opts.startWatch(func() { p.watchDAB1DeliveryPair(ps, cmd, gen, out.outcome, out.reason, via) })
+	opts.startWatch(p.watchDAB1DeliveryPair(ps, cmd, gen, out.outcome, out.reason, via))
 	return res
 }
 

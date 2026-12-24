@@ -1064,7 +1064,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	if initialCmd.DeliveryID != "" {
 		p.emitDeliveryResult(wire.TermDelivered{SessionID: sessionID, DeliveryID: initialCmd.DeliveryID, Outcome: wire.DeliverWritten, Via: "argv"})
 		if ps, ok := sess.(*ptySession); ok {
-			p.watchDAB1DeliveryPair(ps, initialCmd, "", wire.DeliverWritten, "", "argv")
+			p.watchDAB1DeliveryPair(ps, initialCmd, "", wire.DeliverWritten, "", "argv")()
 		}
 	}
 	if meta.completionWatch != nil {
