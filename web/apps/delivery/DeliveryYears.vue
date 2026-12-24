@@ -165,9 +165,7 @@ watch(() => props.one, async () => {
 .dy-more:hover { color: var(--k-text); }
 .dy-more .k-ico { transform: rotate(-90deg); transition: transform .15s; }
 .dy-more.is-open .k-ico { transform: none; }
-.dy-back { position: absolute; left: 50%; z-index: 3; height: 30px; padding: 0 14px; border: var(--k-bw) solid var(--k-line); border-radius: 15px; background: var(--k-surface); box-shadow: var(--k-shadow-sm); color: var(--k-accent); font-size: 12.5px; transform: translateX(-50%); cursor: pointer; }
-.dy-back[data-at='before'] { top: 12px; }
-.dy-back[data-at='after'] { bottom: 12px; }
+.dy-back { position: absolute; bottom: 12px; left: 50%; z-index: 3; height: 30px; padding: 0 14px; border: var(--k-bw) solid var(--k-line); border-radius: 15px; background: var(--k-surface); box-shadow: var(--k-shadow-sm); color: var(--k-accent); font-size: 12.5px; transform: translateX(-50%); cursor: pointer; }
 .is-first :is(.dy-row, .dy-more) .dy-dot::before, .is-first .dy-more::before { animation: dy-line .9s ease-out; transform-origin: bottom; }
 @keyframes dy-line { from { transform: scaleY(0); } }
 @media (max-width: 1240px) {

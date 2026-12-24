@@ -241,7 +241,7 @@ canvas { position: sticky; left: 0; top: 0; z-index: 1; display: block; width: v
 .ro-say time { color: var(--k-text-3); font-size: 12px; line-height: 19px; }
 [data-state='planned'] :is(b, small) { color: var(--k-text-3); font-weight: 500; }
 [data-state='abandoned'] :is(b, small) { color: var(--k-text-3); font-weight: 400; text-decoration: line-through; }
-.ro-back { position: absolute; bottom: 12px; z-index: 3; height: 30px; padding: 0 14px; border: var(--k-bw) solid var(--k-line); border-radius: 15px; background: var(--k-surface); box-shadow: var(--k-shadow-sm); color: var(--k-accent); font-size: 12.5px; cursor: pointer; }
+.ro-back { position: absolute; top: 14px; z-index: 3; height: 30px; padding: 0 14px; border: var(--k-bw) solid var(--k-line); border-radius: 15px; background: var(--k-surface); box-shadow: var(--k-shadow-sm); color: var(--k-accent); font-size: 12.5px; cursor: pointer; }
 .ro-back[data-at='after'] { right: 20px; }
 .ro-back[data-at='before'] { left: 20px; }
 .is-first .ro-stop { animation: ro-lit .42s ease-out var(--late) backwards; }
@@ -261,5 +261,5 @@ canvas { position: sticky; left: 0; top: 0; z-index: 1; display: block; width: v
 .is-up .ro-say { left: 34px; top: -22px; align-items: flex-start; width: calc(100vw - 168px); text-align: left; }
 .is-up .is-now .ro-say { left: 42px; top: -24px; }
 .is-up .ro-say small { text-wrap: wrap; }
-.is-up .ro-back { right: 14px; left: auto; }
+.is-up .ro-back { top: auto; right: 14px; bottom: 12px; left: auto; }
 </style>
