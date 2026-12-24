@@ -4,16 +4,17 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { locale } from '../../i18n'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
+import { installTestAuth } from '../../test/auth.fixture'
 import type { DecisionView } from '../../wire/events'
 import WaitingDialog from './WaitingDialog.vue'
 
 let wrapper: VueWrapper | undefined
 beforeEach(() => { setActivePinia(createPinia()); locale.value = 'zh' })
-afterEach(() => { wrapper?.unmount(); wrapper = undefined; installPluginHooks([]); locale.value = 'zh'; document.body.innerHTML = ''; vi.restoreAllMocks() })
+afterEach(() => { wrapper?.unmount(); wrapper = undefined; installPluginHooks([]); locale.value = 'zh'; document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 function view(id: string): DecisionView {
   return {
@@ -99,4 +100,41 @@ it('lets the edition fold several cards into one: only the deck shrinks, the wai
   folded.value = false
   await flushPromises()
   expect(top()).toEqual(['dc_4', '第 4 张，共 4 张'])
+})
+
+it('keeps a quote answered here in the deck until it is acknowledged, whichever of the reply and the closing frame lands first', async () => {
+  installTestAuth()
+  let reply!: (r: Response) => void
+  vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => init?.method === 'POST' ? new Promise<Response>((done) => (reply = done)) : Promise.resolve(new Response(JSON.stringify({ decisions: [], kinds: ['ask', 'view'] })))))
+  const at = { status: 'pending' as const, question: '', asker: { kind: 'agent' as const, name: 'a' } }
+  const quote = { id: 'q1', kind: 'media_quote', createdAt: '2026-11-12T02:01:00Z', ...at, mediaQuote: { quoteId: 'm1', requestDigest: 'd1' } } as DecisionView
+  const confirm = { id: 'q2', kind: 'create_confirm', createdAt: '2026-11-12T02:02:00Z', ...at, createConfirm: { ref: 'r2', cardVersion: 1, digest: 'd2', expiresAt: '' } } as DecisionView
+  const ask = { id: 'q3', kind: 'ask', createdAt: '2026-11-12T02:03:00Z', ...at } as DecisionView
+  for (const [card, answer] of [[quote, 'answerMediaQuote'], [confirm, 'answerCreateConfirm']] as const) {
+    for (const order of ['frame-reply', 'reply-frame', 'frame-lost']) {
+      setActivePinia(createPinia())
+      const w = await open([card, ask])
+      const store = useDecisionsStore()
+      const decks: string[] = []
+      watch(() => store.deckCards.map((d) => d.id).join(), (ids) => decks.push(ids), { flush: 'sync' })
+      const sent = store[answer](card.id, 'reject' as never)
+      await flushPromises()
+      for (const step of order.split('-')) {
+        if (step === 'frame') store.applyUpdate({ ...card, status: 'answered', answer: 'rejected' })
+        else reply(new Response(JSON.stringify(step === 'lost' ? { error: 'x' } : { result: 'rejected' }), { status: step === 'lost' ? 503 : 200 }))
+        await flushPromises()
+      }
+      await sent
+      expect([decks, store.items.find((d) => d.id === card.id)?.status, w.get('[data-testid="waiting-deck-position"]').text()]).toEqual([[], 'answered', '第 1 张，共 2 张'])
+      store.acknowledge(card.id)
+      expect(decks).toEqual(['q3'])
+      w.unmount()
+    }
+    setActivePinia(createPinia())
+    await open([card, ask])
+    useDecisionsStore().applyUpdate({ ...card, status: 'answered' })
+    expect(useDecisionsStore().deckCards.map((d) => d.id)).toEqual(['q3'])
+    wrapper!.unmount()
+  }
+  wrapper = undefined
 })
