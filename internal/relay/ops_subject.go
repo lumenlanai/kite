@@ -49,14 +49,15 @@ func (a *App) opsCardLines(ctx context.Context, call opsCall, service mcpService
 	_ = decoder.Decode(&arguments)
 	definition := manifest.Tools[tool.Name]
 	var lines []wire.LocalText
+	// The words read, whole: only to tell which argument repeats them.
 	var about string
 	if definition.Subject != nil {
 		text, err := a.readOpsSubject(ctx, call, service, manifest, definition, arguments, active)
 		if code := opsFailureCode(err); code == "mcp_binding_expired" || code == "credential_rejected" {
 			return nil, err
 		}
-		if text = opsCardText(text, active.credential, opsSubjectRunes); text != "" {
-			lines, about = append(lines, opsPolicyText("ops.card.subject", agenttext.P{"text": text})), text
+		if shown := opsCardText(text, active.credential, opsSubjectRunes); shown != "" {
+			lines, about = append(lines, opsPolicyText("ops.card.subject", agenttext.P{"text": shown})), text
 		}
 	}
 	schema := definition.InputSchema
@@ -161,7 +162,7 @@ func opsScalar(value any) (string, bool) {
 
 // opsArgumentLines lists the arguments people can read, under the names the
 // manifest gives them in each language, else the input definition's. One that
-// only repeats about, the words already on the card, is left out.
+// only repeats about, the whole text the card's subject was cut from, is left out.
 func opsArgumentLines(schema json.RawMessage, names map[string]addon.LocalText, arguments map[string]any,
 	about string, credential mcpCredential) []wire.LocalText {
 	var input opsInputSchema
@@ -183,7 +184,7 @@ func opsArgumentLines(schema json.RawMessage, names map[string]addon.LocalText, 
 		zh, en = opsCardText(zh, credential, opsCardValueRunes), opsCardText(en, credential, opsCardValueRunes)
 		raw, _ := opsScalar(arguments[name])
 		value := opsCardText(raw, credential, opsCardValueRunes)
-		if zh == "" || en == "" || value == "" || opsCardText(raw, credential, opsSubjectRunes) == about {
+		if zh == "" || en == "" || value == "" || slices.Equal(strings.Fields(raw), strings.Fields(about)) {
 			continue
 		}
 		lines = append(lines, wire.LocalText{

@@ -291,6 +291,11 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 		// Only so many cards may wait at once.
 		relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+opened.CallID+"/reject", gin.H{})
 	}
+	// Texts that only differ past what a card shows are not the same words.
+	rule = strings.Repeat("长", opsSubjectRunes) + "一"
+	longer := card("remove_rule", `{"boardId":"b1","code":"R1","same":"`+strings.Repeat("长", opsSubjectRunes)+`二"}`)
+	mcpCheck.Len(t, longer.Preview.Lines, 2)
+	relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+longer.CallID+"/reject", gin.H{})
 	rule = was
 
 	about := []wire.LocalText{{ZH: "要处理的是：「Ship only after review」", EN: `This is about: "Ship only after review"`}}
