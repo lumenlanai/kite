@@ -47,6 +47,10 @@ func TestFindSecretFormKeepsPlainDocs(t *testing.T) {
 		"api_key: 1.2.3",
 		"TOKEN_TTL=3600",
 		"primary_key: user_id",
+		// 登记成员时的字段名带 key，值是成员名。
+		`{"laneKey":"WAITFIX19","title":"x"}`,
+		"lane.laneKey: WAITFIX19",
+		"lane_key=WAITFIX19",
 	}
 	for _, s := range plain {
 		if kind, found := FindSecretForm([]byte(s)); found {
@@ -63,6 +67,11 @@ func TestFindSecretFormCatchesPGPAndTokenAssignments(t *testing.T) {
 		"auth_token: Zx9kQ2mP7wLr4Tn8",
 		`{"access_token":"ya29a0AfH6SMB1234abcd"}`,
 		"client_secret = Qw3rTy7uIo9pAs5d",
+		// 放行成员名字段不能带过别的字段名，也不能带过密钥形态的值。
+		"laneKeySecret: Qw3rTy7uIo9pAs5d",
+		"planeKey=Qw3rTy7uIo9pAs5d",
+		`{"laneKey":"WAITFIX19","apiKey":"Qw3rTy7uIo9pAs5d"}`,
+		`{"laneKey":"ghp_CANARY0123456789abcdefghijklmnopqrstuv"}`,
 	} {
 		if _, found := FindSecretForm([]byte(s)); !found {
 			t.Errorf("应被拒收: %s", s)

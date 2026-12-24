@@ -55,6 +55,10 @@ var formRules = []formRule{
 	}},
 }
 
+// memberKeyAssignment：laneKey 是成员的名字（字母加数字），字段名里带 key 但不是密钥。
+// 只认这一个完整字段名；值本身长得像密钥的仍由上面按形态的规则拦下。
+var memberKeyAssignment = regexp.MustCompile(`(?i)^(?:[a-z0-9_-]+\.)*lane_?key\s*["']?\s*[:=]`)
+
 var versionPattern = regexp.MustCompile(`^[vV]?\d+(\.\d+)+([-+_.][A-Za-z0-9.]+)*$`)
 
 // versionLike：1.2.3-rc1 这类版本号不是密钥。
@@ -130,6 +134,9 @@ func scanForms(data []byte) (kind string, found bool) {
 	for _, r := range formRules {
 		for _, m := range r.re.FindAllSubmatch(data, -1) {
 			val := m[r.group]
+			if r.kind == "assigned-secret" && memberKeyAssignment.Match(m[0]) {
+				continue
+			}
 			if r.check == nil || r.check(string(val)) {
 				return r.kind, true
 			}
