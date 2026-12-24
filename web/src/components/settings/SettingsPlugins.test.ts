@@ -9,6 +9,7 @@ import { installTestAuth } from '../../test/auth.fixture'
 import { config } from '../../api/config'
 import { pluginsLink } from '../plugins/pluginsLink'
 import { pluginMenu } from '../plugins/pluginMenu'
+import PluginRunPicker from '../plugins/PluginRunPicker.vue'
 import { useUiModeStore } from '../../stores/uiMode'
 import { pluginsApi, PluginUpdateChangedError, type PluginView } from '../../api/plugins'
 
@@ -681,7 +682,10 @@ it('别处正在更新时再点更新：说明正在更新并接着看，好了�
 it('读不到插件、要更新云鸢、版本号没变内容变了：各说清是什么事', async () => {
   const { default: SettingsDialog } = await import('./SettingsDialog.vue')
   const { useSettingsUiStore } = await import('../../stores/settingsUi')
-  store = [base({ installId: 'ad_f', name: 'folder', displayName: lt('本机插件'), source: 'third_party' })]
+  const gone = (id: string, machineId: string, over: Json = {}) => base({ installId: id, name: id, state: 'broken', code: 'machine_offline', retryable: true, runOn: { kind: 'machine', machineId }, ...over })
+  const folder = { source: 'third_party', fromMachineId: 'm1', permissions: { tools: [], hosts: [], runOptions: ['machine'] } }
+  store = [base({ installId: 'ad_f', name: 'folder', displayName: lt('本机插件'), source: 'third_party' }),
+    gone('ad_home', 'm1', folder), gone('ad_away', 'm2', folder), gone('ad_off', 'm1')]
   // 读取与检查更新按这里给的回；null 是照常。更新提交后版本号不变，要到下一次读详情才换过来。
   let refuse: Json | null = null
   let submitted = false
@@ -692,6 +696,7 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
   let posts = 0
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (refuse && /(inspect|check-update)$/.test(url)) return reply(422, refuse)
+    if (url.endsWith('/mcp/egress-machines')) return reply(200, { machines: [{ id: 'm1', name: '台式机', state: 'online' }, { id: 'm2', name: '笔记本', state: 'online' }] })
     if (url.endsWith(':check-update') && !hash) return reply(200, store[0])
     if (url.endsWith(':check-update')) return reply(200, { ...store[0], availableVersion: '1.0.0', availablePreviewHash: hash })
     if (url.endsWith(':upgrade')) {
@@ -716,6 +721,21 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
     await act()
     await vi.waitFor(() => expect(toasts()).toEqual(want))
   }
+  // 从文件夹装的只在原来那台电脑上运行：不给换位置；以前换走的只能换回去；官方插件照旧。
+  for (const [id, menu, detail] of [['ad_home', false, false], ['ad_away', true, true], ['ad_off', true, true]] as const) {
+    await click(tid(`plugins-row-more-${id}`))
+    expect([id, !!$(tid('plugin-moveRun')), !!$(tid('plugin-retry'))]).toEqual([id, menu, !menu])
+    await click(tid(`plugins-row-more-${id}`))
+    await click(tid(`plugins-row-${id}`))
+    expect([id, !!$(tid('plugin-change-run'))]).toEqual([id, detail])
+    await click(tid('plugins-crumb-root'))
+  }
+  await click(tid('plugins-row-more-ad_away'))
+  await click(tid('plugin-moveRun'))
+  await vi.waitFor(() => expect(w.findComponent(PluginRunPicker).props()).toMatchObject({ options: ['machine'], machines: [{ id: 'm1' }], machine: 'm1' }))
+  await click(tid('plugin-confirm-go'))
+  expect(reqs.find((r) => r.path === '/plugins/ad_away:set-state')!.body.runOn).toMatchObject({ kind: 'machine', machineId: 'm1' })
+
   const check = async () => { await click(tid('plugins-row-more-ad_f')); await click(tid('plugin-checkUpdate')) }
 
   refuse = { code: 'plugin_protocol_unsupported', needCore: 'v0.53.0' }

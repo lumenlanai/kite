@@ -14,7 +14,7 @@ import OpsTierPicker from '../ops/OpsTierPicker.vue'
 import WbTabs from '../WbTabs.vue'
 import PluginCards from './PluginCards.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
-import { audienceText, authText, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
+import { audienceText, authText, awayFromFolder, canMoveRun, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
 import { keeperName } from '../settings/vaultText'
@@ -162,7 +162,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
         <div>
           <dt>{{ pt('plugins.row.runOn') }}</dt><dd>{{ runOnText(p) }}<small v-if="p.runOn.kind === 'machine'">{{ pt('plugins.row.runOnMachineHint') }}</small></dd>
-          <button v-if="p.source !== 'third_party' && p.state !== 'revoked' && p.editable" type="button" class="pd-link" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
+          <button v-if="(p.source !== 'third_party' || awayFromFolder(p)) && canMoveRun(p) && p.state !== 'revoked' && p.editable" type="button" class="pd-link" data-testid="plugin-change-run" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
         </div>
         <div v-if="p.permissions.hosts.length"><dt>{{ pt('plugins.row.hosts') }}</dt><dd class="pd-hosts"><code v-for="h in p.permissions.hosts" :key="h" class="pd-host">{{ h }}</code></dd></div>
       </template>

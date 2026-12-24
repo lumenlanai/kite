@@ -97,7 +97,8 @@ type PluginView struct {
 	Scope            MCPSource    `json:"scope"`
 	State            string       `json:"state"`
 	Code             string       `json:"code,omitempty"`
-	RunOn            PluginRunOn  `json:"runOn"` // custom_tools: kind="remote"，有访问来源电脑时带 machineId
+	RunOn            PluginRunOn  `json:"runOn"`                   // custom_tools: kind="remote"，有访问来源电脑时带 machineId
+	FromMachineID    string       `json:"fromMachineId,omitempty"` // installed from a folder on this computer, the only one that has its files
 	ServiceID        string       `json:"serviceId,omitempty"`
 	SkillID          string       `json:"skillId,omitempty"` // custom_guide
 	CredentialState  string       `json:"credentialState"`
