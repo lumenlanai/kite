@@ -641,6 +641,11 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 	if executionErr != nil && !opsRelayed(executionErr) {
 		return nil, a.mcpServiceError(state, executionErr), nil
 	}
+	// An application gets what the record keeps: repeating its request must
+	// return the same result.
+	if identity.app != nil {
+		return call.Result, nil, nil
+	}
 	return boundOpsResult(result, identity.en, opsAgentResultMaxBytes), nil, nil
 }
 
