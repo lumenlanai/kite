@@ -153,6 +153,7 @@ func Diff(old, next *Manifest) PluginDiff {
 			{"risk", previous.Risk, t.Risk},
 			{"confirmWrite", strconv.FormatBool(previous.ConfirmWrite), strconv.FormatBool(t.ConfirmWrite)},
 			{"previewTool", previous.PreviewTool, t.PreviewTool},
+			{"subject", previous.Subject.String(), t.Subject.String()},
 			{"internal", strconv.FormatBool(previous.Internal), strconv.FormatBool(t.Internal)},
 			{"server", previous.Server, t.Server},
 		} {
@@ -212,6 +213,14 @@ func (d *PluginDiff) diffDependencies(old, next []Dependency) {
 	for _, plugin := range slices.Sorted(maps.Keys(left)) {
 		d.DependenciesRemoved = append(d.DependenciesRemoved, named(plugin))
 	}
+}
+
+// String is the subject as an upgrade shows it; none is empty.
+func (s *Subject) String() string {
+	if s == nil {
+		return ""
+	}
+	return s.Tool + ": " + s.Path
 }
 
 func serverHost(raw string) string {

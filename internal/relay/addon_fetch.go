@@ -157,9 +157,20 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 		}
 	}
 	out.safe, out.err = formatAddonResult(content, addOnLabelFor(d.manifest.DisplayName, groupLocale(d.en)), d.definition.Risk, d.en, cut, credential)
+	out.err = relayForwarded(d, out.err)
 	var problem addonProblem
 	out.definite = errors.As(out.err, &problem) && problem.Code == "credential_rejected"
 	return out
+}
+
+// relayForwarded keeps another product's words even when its code is one of ours.
+func relayForwarded(d addonDispatch, err error) error {
+	var problem addonProblem
+	if _, forwarded := forwardedTool(d.manifest, d.tool); forwarded && errors.As(err, &problem) && problem.listed {
+		problem.Relay = true
+		return problem
+	}
+	return err
 }
 
 // invokeLocalAddon sends a call to the plugin's computer or the cloud runner.

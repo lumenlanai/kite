@@ -888,6 +888,8 @@ type addonProblem struct {
 	AvailableVersion string
 	// CurrentVersion is the version a conditional write lost to.
 	CurrentVersion *int64
+	// Relay says the result that came with the error answers the caller.
+	Relay, listed bool
 }
 
 func (e addonProblem) Error() string { return e.Code }

@@ -129,6 +129,45 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, outcome, settled.Status)
 		settledBefore = again.CallID
 	}
+	// A long result: whole up to 64 KiB for the caller, its beginning in the
+	// record. The key is all over it, so no cut can miss it.
+	for _, size := range []int{40 << 10, 200 << 10} {
+		upstream.mu.Lock()
+		upstream.rawReply = func(token string) string {
+			return `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"` + strings.Repeat("中 "+token+" ", size/(len(token)+5)) + `"}]}}`
+		}
+		upstream.mu.Unlock()
+		long := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opswrites__report_read"})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, long.Status, string(long.Detail))
+		var id string
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT id FROM ops_calls WHERE service_id=? AND risk='read' ORDER BY created_at_ms DESC LIMIT 1", svc.ID).Scan(&id))
+		kept, err := app.opsCalls().get(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		// Not a map: the two can be the same text, and one row would swallow the other.
+		for _, got := range []struct {
+			text string
+			cut  bool
+		}{{string(long.Data), size > 64<<10}, {string(kept.Result), true}} {
+			text, cut := got.text, got.cut
+			mcpCheck.Equal(t, cut, strings.Contains(text, "只给了前面一部分"))
+			mcpCheck.Contains(t, text, "以下内容来自第三方服务")
+			mcpCheck.Contains(t, text, "中 [已隐藏]")
+			mcpCheck.NotContains(t, text, "ops-")
+		}
+		mcpCheck.True(t, len(long.Data) <= 64<<10 && len(kept.Result) < 20<<10, len(long.Data), len(kept.Result))
+		time.Sleep(2 * time.Millisecond) // the next record must sort after this one
+	}
+	// Neither another product's _meta nor a first block that grows when escaped
+	// takes a result past its limit.
+	wide, err := json.Marshal(gin.H{"content": []gin.H{{"type": "text", "text": strings.Repeat("<", 4000)}, {"type": "text", "text": "body"}},
+		"_meta": gin.H{"vendor/blob": strings.Repeat("m", 44<<10)}})
+	mcpCheck.NoError(t, err)
+	for _, limit := range []int{opsResultMaxBytes, opsAgentResultMaxBytes} {
+		bounded := boundOpsResult(wide, false, limit)
+		mcpCheck.True(t, len(bounded) <= limit, limit, len(bounded))
+		mcpCheck.Contains(t, string(bounded), "kite/truncated")
+		mcpCheck.NotContains(t, string(bounded), "vendor/blob")
+	}
 	after = callAttempts()
 	crashed := open(`{"ref":"interrupted"}`)
 	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='running',decided_at_ms=? WHERE id=?", time.Now().Add(-3*time.Minute).UnixMilli(), crashed.CallID)
@@ -1028,7 +1067,10 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		pluginCall := func(name string) string {
 			return mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: name}).ErrorCode
 		}
-		mcpCheck.Equal(t, "ops_upstream_rejected", pluginCall("mosaic_reject"))
+		// A code of the plugin's own comes back as the plugin's result, not as a refusal.
+		refused := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "mosaic_reject"})
+		mcpCheck.Equal(t, "", refused.ErrorCode)
+		mcpCheck.Contains(t, string(refused.Data), "fixture error")
 		mcpCheck.Equal(t, "not_found", pluginCall("mosaic_missing"))
 		_, err = app.setAddonState(t.Context(), "user-alice", installed.Plugin.InstallID, "disabled", nil)
 		mcpCheck.NoError(t, err)
