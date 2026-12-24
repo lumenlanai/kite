@@ -352,12 +352,13 @@ func (a *App) linkedAttentionOf(ctx context.Context, set *linkedSet, out *wire.L
 	items := []wire.LinkedAttention{}
 	asked := map[string]bool{}
 	a.linkedDecisions(ctx, set, &items, asked, out)
+	listed := len(items)
 	for _, fact := range set.sessions {
 		if fact.state == linkedWaiting && !asked[fact.id] {
 			items = append(items, wire.LinkedAttention{Kind: "waiting", Title: linkedText(fact.s.Title), At: linkedTime(linkedSince(fact)), SessionID: fact.id})
 		}
 	}
-	a.linkedTodos(ctx, set, &items, out)
+	a.linkedTodos(ctx, set, &items, items[:listed], out)
 	// The longest waiting comes first.
 	slices.SortStableFunc(items, func(x, y wire.LinkedAttention) int { return cmp.Compare(x.At, y.At) })
 	out.AttentionTotal = len(items)
@@ -394,7 +395,8 @@ func (a *App) linkedDecisions(ctx context.Context, set *linkedSet, items *[]wire
 	}
 }
 
-func (a *App) linkedTodos(ctx context.Context, set *linkedSet, items *[]wire.LinkedAttention, out *wire.LinkedWork) {
+// linkedTodos adds the to-dos waiting for the user whose card is not listed yet.
+func (a *App) linkedTodos(ctx context.Context, set *linkedSet, items *[]wire.LinkedAttention, decisions []wire.LinkedAttention, out *wire.LinkedWork) {
 	if a.dossier == nil || len(set.actions) == 0 {
 		return
 	}
@@ -412,6 +414,9 @@ func (a *App) linkedTodos(ctx context.Context, set *linkedSet, items *[]wire.Lin
 		out.AttentionMore = true
 	}
 	for _, todo := range todos {
+		if slices.ContainsFunc(decisions, func(d wire.LinkedAttention) bool { return d.DecisionID == todo.DecisionID }) {
+			continue
+		}
 		*items = append(*items, wire.LinkedAttention{Kind: "todo", Title: linkedText(todo.Body), At: linkedTime(todo.CreatedAt), ActionID: todo.TaskID})
 	}
 }

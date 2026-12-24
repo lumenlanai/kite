@@ -107,8 +107,11 @@ func TestLinkedWorkScope(t *testing.T) {
 		_, err = app.dossier.UpsertLane(ctx, lane)
 		mcpCheck.NoError(t, err)
 	}
+	// A to-do waiting for the user always points at a card.
+	_, _, err = app.decisions.CreateDecision(ctx, AgentDecision{ID: "dec-todo", Owner: "user-alice", Question: "Sign?", Status: "pending", CreatedAt: time.Now()})
+	mcpCheck.NoError(t, err)
 	_, err = app.updateActionDossier(ctx, "user-alice", userActor, head.ID, 0, []dossierOp{
-		{Op: dossierOpUpsertTodo, Todo: &dossierTodoIn{Body: "Sign the form", Who: "user"}},
+		{Op: dossierOpUpsertTodo, Todo: &dossierTodoIn{Body: "Sign the form", Who: "user", DecisionID: "dec-todo"}},
 		{Op: dossierOpUpsertTodo, Todo: &dossierTodoIn{Body: "Host follows up", Who: "host"}},
 	})
 	mcpCheck.NoError(t, err)
