@@ -572,7 +572,7 @@ for (const vp of [WIDE, { width: 390, height: 844 }]) for (const lang of ['zh', 
       await says(c)
       await flat(c)
       if (c !== 'renew-unknown') check(await page.isDisabled(GO), `${tag} ${c} 时主按钮还能点`)
-      if (c === 'app-own') check((await page.innerText('.pcn-steps > li:last-child')).trim() === (lang === 'zh' ? '把它给你的两项填回来：' : 'Enter the two values it gives you:') && (await page.locator('.pcn-steps > li').count()) === 4, `${tag} 登记步骤的最后一步不是「填回来」`)
+      if (c === 'app-own') check((await page.innerText('.pcn-steps > li:last-child')).trim() === (lang === 'zh' ? '把它给你的信息填到下面：' : 'Enter the details it gives you below:') && (await page.locator('.pcn-steps > li').count()) === 4, `${tag} 登记步骤的最后一步不是「填到下面」`)
     }
     // 装完直接去授权：点安装的那一下窗口就开了。
     await scene('install', '[data-testid="plugins-find-add-board"]')

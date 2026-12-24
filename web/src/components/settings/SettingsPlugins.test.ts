@@ -28,6 +28,8 @@ let reqs: Req[]
 let iconN: number
 /** 第三方地址上现在的新版本；确认哈希按版本给。 */
 let nextVersion = ''
+/** 别处正在更新的那一项：再提交一次会被退回，检查更新照样列出那个新版本。 */
+let underWay = ''
 /** 按路径挂起的响应：取详情时先回的旧请求不覆盖后选中的项。 */
 const held: Record<string, (() => void)[]> = {}
 let holdPath = ''
@@ -80,6 +82,7 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
   if (method === 'POST' && cu) return reply(200, { ...store.find((x) => x.installId === cu[1]), availableVersion: nextVersion, availablePreviewHash: `h-${nextVersion}` })
   const up = /^\/plugins\/([^/:]+):upgrade$/.exec(p)
   if (method === 'POST' && up) {
+    if (up[1] === underWay) return reply(409, { code: 'plugin_preview_stale', retryable: false })
     if (body.previewHash !== `h-${nextVersion}`) return reply(409, { code: 'plugin_preview_stale' })
     // 提交后先交回原来的版本，新版本准备好才换过去。
     const hit = store.find((x) => x.installId === up[1])!
@@ -131,6 +134,7 @@ beforeEach(() => {
   reqs = []
   iconN = 0
   holdPath = ''
+  underWay = ''
   for (const k of Object.keys(held)) delete held[k]
   for (const x of useToasts().items.value) dismissToast(x.id)
   store = [
@@ -437,6 +441,9 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   const menu = (over: Json) => pluginMenu(base({ availableVersion: '1.1.0', ...over }) as unknown as PluginView, () => {}).map((x) => x.testid)
   expect(menu({ state: 'installing', credentialState: 'needs_binding', connection: { status: 'not_connected' } })).toEqual(['plugin-upgrade', 'plugin-records', 'plugin-uninstall'])
   expect(menu({})).toEqual(['plugin-records', 'plugin-disable', 'plugin-uninstall'])
+  // 停用的也能更新：详情里启用在提示条上，菜单给更新；没有新版本时照旧是检查更新。
+  expect(menu({ state: 'disabled' })).toEqual(['plugin-upgrade', 'plugin-records', 'plugin-uninstall'])
+  expect(menu({ state: 'disabled', availableVersion: undefined })).toEqual(['plugin-checkUpdate', 'plugin-records', 'plugin-uninstall'])
 }, 20_000) // 一整条走完入口、安装、卸载、升级的长流程，默认 5 秒在负载下不够
 
 it('安装并连接账号：点下去当场开窗，装好才换成授权页；装失败关窗；取消带这一次的编号；登记应用换掉在用的要再点一次', async () => {
@@ -493,6 +500,8 @@ it('安装并连接账号：点下去当场开窗，装好才换成授权页；�
   expect(document.body.innerHTML).not.toContain('state=s1')
   await click(tid('plugin-connect-cancel'))
   expect(reqs.find((r) => r.path === '/plugins/ad_beta/connection/cancel')!.body).toEqual({ flowId: 'fl_7' })
+  // 要填几格因应用而异，步骤里不写数目。
+  expect($(`${tid('plugin-connect-app')} .pcn-steps > li:last-child`)!.textContent).toBe('把它给你的信息填到下面：')
   await type(tid('vault-field-id'), 'cid')
   await type(tid('vault-field-secret'), 'shh')
   await click(tid('plugin-connect-go'))
@@ -622,3 +631,45 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
     vi.useRealTimers()
   }
 }, 15_000) // 末尾要等一次每隔几秒的刷新
+
+it('别处正在更新时再点更新：说明正在更新并接着看，好了就地换成新版本；新版本又换了的照旧请人再看一遍', async () => {
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  const { useSettingsUiStore } = await import('../../stores/settingsUi')
+  store = [base({ installId: 'ad_busy', name: 'busy', displayName: lt('看板助手'), state: 'disabled', availableVersion: '1.1.0' })]
+  nextVersion = '1.1.0'
+  underWay = 'ad_busy'
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+  await router.push('/?tab=installed')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useSettingsUiStore().openAt('plugins')
+  w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
+  await vi.waitFor(() => expect($(tid('plugins-row-more-ad_busy'))).not.toBeNull())
+  const underWayToast = ['「看板助手」还在更新，好了这里会换成新版本']
+  await click(tid('plugins-row-more-ad_busy'))
+  await click(tid('plugin-upgrade'))
+  await click(tid('plugin-confirm-go'))
+  await vi.waitFor(() => expect(toasts()).toEqual(underWayToast))
+  // 回到列表；再点更新也只说正在更新，不再提交。
+  expect($(tid('plugin-confirm'))).toBeNull()
+  await click(tid('plugins-row-more-ad_busy'))
+  await click(tid('plugin-upgrade'))
+  expect([reqs.filter((r) => r.path.endsWith(':upgrade')).length, $(tid('plugin-confirm')), toasts()]).toEqual([1, null, underWayToast])
+  // 那边更新好了：列表里这一项自己换过来，仍是停用，不再给这次更新。
+  Object.assign(store[0]!, { version: '1.1.0', availableVersion: undefined })
+  reqs = []
+  await vi.waitFor(() => expect(reqs.map((r) => r.path)).toContain('/plugins/ad_busy'), { timeout: 5000 })
+  await wait()
+  await click(tid('plugins-row-more-ad_busy'))
+  expect([$(tid('plugin-enable')) !== null, $(tid('plugin-checkUpdate')) !== null, $(tid('plugin-upgrade'))]).toEqual([true, true, null])
+
+  // 被退回是因为新版本又换了：带回最新内容，不说成正在更新。
+  const old = base({ installId: 'ad_busy', name: 'busy', availableVersion: '1.1.0' })
+  store = [old]
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const r = await fake(url, init)
+    if (url.endsWith(':upgrade')) nextVersion = '1.2.0'
+    return r
+  }))
+  await expect(pluginsApi.upgrade({ ...old } as unknown as PluginView)).rejects.toBeInstanceOf(PluginUpdateChangedError)
+}, 15_000)

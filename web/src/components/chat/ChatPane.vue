@@ -61,6 +61,7 @@ import type { Session } from '../../wire/view'
 import { menuAnswerFailureMessage } from '../../util/menuAnswerFailure'
 import ChatComposer from './ChatComposer.vue'
 import SessionCommandDialog from './SessionCommandDialog.vue'
+import { pluginsLink } from '../plugins/pluginsLink'
 import { parseSlashCommand } from '../../util/shellCommand'
 import ChatModeText from './ChatModeText.vue'
 import { toast, toastError } from '../../composables/useToast'
@@ -517,7 +518,8 @@ async function runCommand(text: string) {
 }
 function onCommandGo() {
   commandOpen.value = false
-  void router?.push('/settings/agents')
+  // 留在这个对话上打开「设置 · 插件」。
+  if (router) void router.push(pluginsLink({}, router.currentRoute.value))
 }
 
 async function onSend() {
