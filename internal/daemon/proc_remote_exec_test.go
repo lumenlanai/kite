@@ -606,8 +606,12 @@ echo '{"type":"result","result":"ok"}'
 // 接入令牌由 daemon.env 给进来，走完启动之后，各条起进程的路径都看不到它。只记变量在不在。
 func TestStartupTokenStaysOutOfChildren(t *testing.T) {
 	ws := t.TempDir()
-	for _, key := range []string{"HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"} {
-		t.Setenv(key, ws)
+	t.Setenv("HOME", ws)
+	for key, dir := range map[string]string{"TMPDIR": "scratch", "XDG_CACHE_HOME": "cache", "XDG_CONFIG_HOME": "config"} {
+		t.Setenv(key, filepath.Join(ws, dir))
+		if err := os.MkdirAll(filepath.Join(ws, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	conf := filepath.Join(ws, "daemon.env")
 	t.Setenv("KITE_DAEMON_CONF_FILE", conf)
