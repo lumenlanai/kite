@@ -507,23 +507,24 @@ func ValidSendNowMode(mode string) bool {
 }
 
 type AgentCaps struct {
-	Automation      *AgentAutomationCap `json:"automation,omitempty"`
-	SendNowMode     string              `json:"sendNowMode,omitempty"`
-	PhaseShape      AgentPhaseShape     `json:"phaseShape,omitempty"`
-	ReadOnlyWork    bool                `json:"readOnlyWork"`
-	PerModelEfforts bool                `json:"perModelEfforts,omitempty"`
-	Dispatchable    bool                `json:"dispatchable"`
-	Resume          bool                `json:"resume"`
-	JoinRunningTurn bool                `json:"joinRunningTurn"`
-	Status          string              `json:"status"` // full, basic, or quiet
-	PermissionModes []string            `json:"permissionModes"`
-	AutoApproval    string              `json:"autoApproval,omitempty"`
-	NativeNoPrompt  bool                `json:"nativeNoPrompt,omitempty"`
-	UnattendedWrite bool                `json:"unattendedWrite"`
-	ImageGenerate   bool                `json:"imageGenerate"`
-	SecretDelivery  bool                `json:"secretDelivery"`
-	ACP             bool                `json:"acp"`
-	SecretModes     []string            `json:"secretModes,omitempty"`
+	Automation      *AgentAutomationCap      `json:"automation,omitempty"`
+	AutomationWrite *AgentAutomationWriteCap `json:"automationWrite,omitempty"`
+	SendNowMode     string                   `json:"sendNowMode,omitempty"`
+	PhaseShape      AgentPhaseShape          `json:"phaseShape,omitempty"`
+	ReadOnlyWork    bool                     `json:"readOnlyWork"`
+	PerModelEfforts bool                     `json:"perModelEfforts,omitempty"`
+	Dispatchable    bool                     `json:"dispatchable"`
+	Resume          bool                     `json:"resume"`
+	JoinRunningTurn bool                     `json:"joinRunningTurn"`
+	Status          string                   `json:"status"` // full, basic, or quiet
+	PermissionModes []string                 `json:"permissionModes"`
+	AutoApproval    string                   `json:"autoApproval,omitempty"`
+	NativeNoPrompt  bool                     `json:"nativeNoPrompt,omitempty"`
+	UnattendedWrite bool                     `json:"unattendedWrite"`
+	ImageGenerate   bool                     `json:"imageGenerate"`
+	SecretDelivery  bool                     `json:"secretDelivery"`
+	ACP             bool                     `json:"acp"`
+	SecretModes     []string                 `json:"secretModes,omitempty"`
 
 	ResumeKeepsContext  *bool                `json:"resumeKeepsContext,omitempty"`
 	OpaqueBackground    *bool                `json:"opaqueBackground,omitempty"`

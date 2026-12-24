@@ -2097,6 +2097,9 @@ export interface DecisionApproval {
   containerName?: string
   agent?: string
   goal?: string
+  /** 只有 bot_write 带：任务全文（保留换行）与什么时候跑。 */
+  brief?: string
+  triggers?: BotTrigger[]
   /** 请求那一刻这条行动在跑几路 / 上限几路。 */
   running: number
   max: number
@@ -3873,6 +3876,7 @@ export interface AgentSayHiCap {
 export interface AgentCaps {
   /** 这家能不能当自动化用、怎么跑；不能时缺省。 */
   automation?: AgentAutomationCap
+  automationWrite?: AgentAutomationWriteCap
   resumeKeepsContext?: boolean
   opaqueBackground?: boolean
   nativeSelectionCopy?: boolean
@@ -4785,6 +4789,10 @@ export type BotRunState = 'queued' | 'running' | 'delivering' | 'done' | 'failed
 export type BotRunSource = 'schedule' | 'event' | 'try' | 'catch_up'
 export type BotEventKind = 'bot.changed' | 'run.changed' | 'bot.deleted'
 
+/** 本机权限：只看不改 / 能改文件、运行命令。 */
+export type BotFiles = 'readOnly' | 'write'
+/** 通知：每次跑完 / 有异常才 / 不通知结果（没跑成、错过、暂停总会通知）。 */
+export type BotNotifyWhen = 'always' | 'issues' | 'never'
 export interface BotTrigger {
   kind: BotTriggerKind
   /** "08:30"，账号时区；daily / weekly。 */
@@ -4805,6 +4813,8 @@ export interface BotDelivery {
   groupId?: string
   decide: boolean
   notify: boolean
+  /** 通知三档；缺省 = 旧任务，按 notify 的原有行为。给了它时服务端按它决定 notify。 */
+  notifyWhen?: BotNotifyWhen
 }
 export interface BotLimits {
   runUsdMicros: number
@@ -4815,13 +4825,22 @@ export interface BotLimits {
 /** 那台电脑上报的这家智能体做自动化时能做到什么；界面能力行、模型下拉、「能用的服务」都据它写。 */
 export interface AgentAutomationCap {
   carrier: 'oneshot' | 'acp'
-  /** 首期恒为 readOnly：做不到只看不改的家不进清单。 */
-  files: 'readOnly'
+  /** automation 里是 readOnly，automationWrite.cap 里是 write。 */
+  files: BotFiles
   tools: boolean
   cost: boolean
   model: boolean
   effort: boolean
   resume: boolean
+}
+/** 这家能不能当「能改文件」的自动化用；旧电脑端整项不报（界面提示先更新）。 */
+export interface AgentAutomationWriteCap {
+  /** 能选「可以改」时给出。 */
+  cap?: AgentAutomationCap
+  /** cap 缺省时的原因码：no_unattended_write | one_shot_conflict。 */
+  reason?: string
+  /** 不能选「只看不改」时的原因码：no_read_only。 */
+  readOnlyReason?: string
 }
 export interface BotRunBrief {
   runId: string
@@ -4850,6 +4869,8 @@ export interface BotView {
   effort?: string
   workdir: string
   offline: 'skip' | 'catch_up'
+  /** 缺省 = 只看不改。 */
+  files?: BotFiles
   services: string[]
   deliver: BotDelivery
   limits: BotLimits
@@ -4893,6 +4914,8 @@ export interface BotRunView {
   resultRef?: string
   delivered?: BotDeliveryReceipt[]
   unapplied?: string[]
+  /** 这一次用的权限；缺省 = 没记。 */
+  files?: BotFiles
   carrier: 'oneshot' | 'acp'
   sessionId?: string
   blocked?: string[]
