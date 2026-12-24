@@ -313,7 +313,7 @@ func TestLinkedWorkScope(t *testing.T) {
 	}
 	mcpCheck.Equal(t, wire.AppErrRateLimited, call("kite_get_linked_work", gin.H{"key": key}).Code)
 	mcpCheck.True(t, app.appCallRate.allowAppCall("user-bob", ids[0], now))
-	for i := 0; app.appCallRate.allowAppCall("user-"+strconv.Itoa(i), ids[0], now); i++ {
+	for i := 0; i < appCallsPerInstall && app.appCallRate.allowAppCall("user-"+strconv.Itoa(i), ids[0], now); i++ {
 	}
 	mcpCheck.True(t, !app.appCallRate.allowAppCall("user-carol", ids[0], now))
 }
