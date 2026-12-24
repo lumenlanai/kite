@@ -187,7 +187,8 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 			tools: `{"ping":{"server":"main","risk":"read","role":"health","upstream":"v_ping","inputSchema":{"type":"object"},"label":{"en":"Ping"}},
 				"get_board":{"server":"main","risk":"read","upstream":"v_get","inputSchema":{"type":"object","properties":{` + board + `},"required":["boardId"]},"label":{"en":"Board"}},
 				"remove_rule":{"server":"main","risk":"write","confirmWrite":true,"upstream":"v_remove","subject":{"tool":"get_board","path":"rules[code={code}].text"},
-					"inputSchema":{"type":"object","properties":{` + board + `,"code":{"type":"string"}}},"label":{"en":"Remove a rule"}},
+					"inputSchema":{"type":"object","properties":{` + board + `,"code":{"type":"string"},"reason":{"type":"string","title":"Reason"},"same":{"type":"string","title":"Same"}}},
+					"argumentNames":{"boardId":{"zh":"看板","en":"Board"},"reason":{"zh":"理由","en":"Why"}},"label":{"en":"Remove a rule"}},
 				"retitle":{"server":"main","risk":"write","confirmWrite":true,"upstream":"v_retitle","label":{"en":"Retitle"},
 					"inputSchema":{"type":"object","properties":{` + board + `,"title":{"type":"string","title":"New title"},"note":{"type":"string","description":"Why. More."},"force":{"type":"boolean","title":"Force"},"password":{"type":"string","title":"Password"}}}}}`})
 	rule := "Ship only\nafter review"
@@ -290,11 +291,18 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 		// Only so many cards may wait at once.
 		relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+opened.CallID+"/reject", gin.H{})
 	}
+	// Texts that only differ past what a card shows are not the same words.
+	rule = strings.Repeat("长", opsSubjectRunes) + "一"
+	longer := card("remove_rule", `{"boardId":"b1","code":"R1","same":"`+strings.Repeat("长", opsSubjectRunes)+`二"}`)
+	mcpCheck.Len(t, longer.Preview.Lines, 2)
+	relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+longer.CallID+"/reject", gin.H{})
 	rule = was
 
 	about := []wire.LocalText{{ZH: "要处理的是：「Ship only after review」", EN: `This is about: "Ship only after review"`}}
-	pending := card("remove_rule", `{"boardId":"locked","code":"R1"}`)
-	mcpCheck.Equal(t, about, pending.Preview.Lines)
+	// What was read comes first, then what else there is to judge, each name in its
+	// card's language; a named identifier and a repeat of the subject stay off.
+	pending := card("remove_rule", `{"boardId":"locked","code":"R1","reason":"stale","same":"Ship only after review"}`)
+	mcpCheck.Equal(t, append(about, wire.LocalText{ZH: "理由：stale", EN: "Why: stale"}), pending.Preview.Lines)
 	// The card keeps its words when the product's change before the answer.
 	rule = "Reworded"
 	answered := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
