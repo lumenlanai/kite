@@ -216,7 +216,10 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 	awaitAddonActive(t, app, hub.InstallID)
 	agent := func(method string, args any) string {
 		reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", method, args)
-		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message, string(reply.Detail))
+		if call, ok := args.(wire.MCPServicesCall); ok {
+			args = call.Name + " " + string(call.Arguments)
+		}
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, method, args, string(reply.Detail))
 		return string(reply.Data)
 	}
 	call := func(tool, args string) string {

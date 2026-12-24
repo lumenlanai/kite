@@ -144,6 +144,29 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.True(t, found)
 	mcpCheck.True(t, app.decisionViewOf(card).OpsCall.PriorUnknown)
 
+	// A long result: whole up to 64 KiB for the caller, its beginning in the
+	// record. The key is all over it, so no cut can miss it.
+	for _, size := range []int{40 << 10, 200 << 10} {
+		upstream.mu.Lock()
+		upstream.rawReply = func(token string) string {
+			return `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"` + strings.Repeat("中 "+token+" ", size/(len(token)+5)) + `"}]}}`
+		}
+		upstream.mu.Unlock()
+		long := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opswrites__report_read"})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, long.Status, string(long.Detail))
+		var id string
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT id FROM ops_calls WHERE service_id=? AND risk='read' ORDER BY created_at_ms DESC LIMIT 1", svc.ID).Scan(&id))
+		kept, err := app.opsCalls().get(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		for text, cut := range map[string]bool{string(long.Data): size > 64<<10, string(kept.Result): true} {
+			mcpCheck.Equal(t, cut, strings.Contains(text, "只给了前面一部分"))
+			mcpCheck.Contains(t, text, "以下内容来自第三方服务")
+			mcpCheck.Contains(t, text, "中 [已隐藏]")
+			mcpCheck.NotContains(t, text, "ops-")
+		}
+		mcpCheck.True(t, len(long.Data) <= 64<<10 && len(kept.Result) < 20<<10, len(long.Data), len(kept.Result))
+		time.Sleep(2 * time.Millisecond) // the next record must sort after this one
+	}
 	// C3：团队服务由两名管理员审批，各自一张卡；两人各从网页与卡两个入口同轮确认，上游恰好执行一次，两张卡都结清。
 	teamUpstream := &mcpTestCatalog{}
 	teamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -647,29 +670,6 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, "failed", inProgress.Status)
 		mcpCheck.Equal(t, wire.AppErrCallInProgress, inProgress.Code)
 	})
-	// A long result: whole up to 64 KiB for the caller, its beginning in the
-	// record. The key is all over it, so no cut can miss it.
-	for _, size := range []int{40 << 10, 200 << 10} {
-		upstream.mu.Lock()
-		upstream.rawReply = func(token string) string {
-			return `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"` + strings.Repeat("中 "+token+" ", size/(len(token)+5)) + `"}]}}`
-		}
-		upstream.mu.Unlock()
-		long := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opswrites__report_read"})
-		mcpCheck.Equal(t, wire.ActionToolStatusOK, long.Status, string(long.Detail))
-		var id string
-		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT id FROM ops_calls WHERE service_id=? AND risk='read' ORDER BY created_at_ms DESC LIMIT 1", svc.ID).Scan(&id))
-		kept, err := app.opsCalls().get(t.Context(), id)
-		mcpCheck.NoError(t, err)
-		for text, cut := range map[string]bool{string(long.Data): size > 64<<10, string(kept.Result): true} {
-			mcpCheck.Equal(t, cut, strings.Contains(text, "只给了前面一部分"))
-			mcpCheck.Contains(t, text, "以下内容来自第三方服务")
-			mcpCheck.Contains(t, text, "中 [已隐藏]")
-			mcpCheck.NotContains(t, text, "ops-")
-		}
-		mcpCheck.True(t, len(long.Data) <= 64<<10 && len(kept.Result) < 20<<10, len(long.Data), len(kept.Result))
-		time.Sleep(2 * time.Millisecond) // the next record must sort after this one
-	}
 }
 
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
