@@ -1,31 +1,30 @@
 <script setup lang="ts">
-// 产品交付，一层只回答一层的问题：首页是总体情况和要我管的事；点入口看正在做、要求、交付物或验收；再点一条看它的来龙去脉。
-// 宽屏整页高度固定，里层只有表格体滚动；窄屏整页滚动。新建与编辑都在弹框里；结果用浮层提示。
+// 产品交付，一层只回答一层的问题：首页是总体情况和要我管的事；点入口看正在做、要求、交付物或验收；再点一条看细节。
+// 停在哪一层由外面写进地址。宽屏整页高度固定，里层只有清单滚动；窄屏整页滚动。新建与编辑都在弹框里；结果用浮层提示。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KMain, KMainHead, KRail, KRailGroup, KRailHead, KRailItem, KSelect, KShell, KToast } from '../../packages/kite-app-ui/src'
 import icon from './icons/delivery.svg'
-import back from './icons/back.svg'
 import moreIcon from './icons/more.svg'
 import plus from './icons/plus.svg'
 import refresh from './icons/refresh.svg'
 import { iconSrc } from './icon'
 import { lt, t } from './i18n'
 import { narrow } from './narrow'
-import { ENTRY, MOOD, homeOf, still, unfold, type Entry } from './home'
-import type { DeliveryAct, DeliveryChoices, DeliveryDependency, DeliveryOpen, DeliveryProduct, DeliveryRound, DeliverySave, ItemStatus } from './types'
+import { homeOf, moodIcon, still, unfold, type HomeTodo } from './home'
+import type { DeliveryAct, DeliveryChoices, DeliveryDependency, DeliveryOpen, DeliveryPlace, DeliveryProduct, Page, SaveDelivery } from './types'
 import DeliveryCandidateDialog from './DeliveryCandidateDialog.vue'
-import DeliveryCenter from './DeliveryCenter.vue'
 import DeliveryDependencies from './DeliveryDependencies.vue'
 import DeliveryDetail from './DeliveryDetail.vue'
 import DeliveryEnvironmentDialog from './DeliveryEnvironmentDialog.vue'
 import DeliveryFixesDialog from './DeliveryFixesDialog.vue'
 import DeliveryHome from './DeliveryHome.vue'
 import DeliveryProductDialog from './DeliveryProductDialog.vue'
-import DeliveryRoundDialog from './DeliveryRoundDialog.vue'
-import DeliverySessionsDialog from './DeliverySessionsDialog.vue'
-import DeliveryTable, { type Kind, type Tab } from './DeliveryTable.vue'
+import DeliveryRoundPage from './DeliveryRoundPage.vue'
+import DeliverySessionPage from './DeliverySessionPage.vue'
+import DeliverySessions from './DeliverySessions.vue'
+import DeliveryTable from './DeliveryTable.vue'
 import DeliveryWaitingDialog from './DeliveryWaitingDialog.vue'
-import { moveOf, type Waiting } from './work'
+import { forget } from './scroll'
 import './delivery.css'
 
 const props = defineProps<{
@@ -36,96 +35,60 @@ const props = defineProps<{
   /** 当前打开的地址能不能连接账号。 */
   canConnect?: boolean
   busy?: boolean
-  /** 首页的版式 */
-  layout: 'ring' | 'steps'
+  /** 现在停在哪里；由外面写进地址 */
+  place: DeliveryPlace
+  save: SaveDelivery
 }>()
-const emit = defineEmits<{ act: [act: DeliveryAct]; save: [value: DeliverySave]; open: [x: DeliveryOpen]; dependency: [id: string]; refresh: [] }>()
-const productId = defineModel<string>('product', { default: '' })
-const version = defineModel<string>('version', { default: '' })
+const emit = defineEmits<{
+  act: [act: DeliveryAct]; open: [x: DeliveryOpen]; dependency: [id: string]; refresh: []
+  /** 往里走一步（可以后退）；原地换页签、筛选；退回上一处，没有上一处时去给出的这一处 */
+  go: [p: DeliveryPlace]; swap: [p: DeliveryPlace]; back: [p: DeliveryPlace]
+}>()
 
-const cur = computed(() => props.products.find((p) => p.id === productId.value) ?? props.products[0])
-const ver = computed(() => cur.value?.versions.find((v) => v.version === version.value) ?? cur.value?.versions[0])
-const facts = computed(() => {
-  const v = ver.value
-  if (!v) return ''
-  if (v.superseded) return t('delivery.head.superseded')
-  if (v.releasedAt) return t('delivery.head.released', { at: lt(v.releasedAt) })
-  return v.candidate ? t('delivery.head.candidate', { c: v.candidate, at: lt(v.candidateAt) }) : t('delivery.head.noCandidate')
-})
+const cur = computed(() => props.products.find((p) => p.id === props.place.product) ?? props.products[0])
+const ver = computed(() => cur.value?.versions.find((v) => v.version === props.place.version) ?? cur.value?.versions[0])
 const homes = computed(() => new Map(props.products.map((p) => [p.id, homeOf(p.versions[0])])))
-const move = computed(() => ver.value && moveOf(ver.value))
 const todos = computed(() => (ver.value ? homeOf(ver.value).todos : []))
 
-// ── 在首页还是哪个入口里 ──
-const layer = ref<Entry>()
-const TABS: Record<Entry, Tab[]> = { sessions: [], reqs: ['reqs', 'fixes'], output: ['output'], accept: ['items', 'history'] }
-const tab = ref<Tab>('reqs')
-const kind = ref<Kind>('pulls')
-const status = ref('')
-const picked = ref('')
-const reqId = ref('')
-const requirement = computed(() => ver.value?.requirements.find((r) => r.id === reqId.value))
+// ── 停在哪一层 ──
+const at = computed<DeliveryPlace>(() => ({ ...props.place, product: cur.value?.id ?? '', version: ver.value?.version ?? '' }))
+const page = computed(() => props.place.page)
+const home = computed<DeliveryPlace>(() => ({ product: at.value.product, version: at.value.version }))
+const enter = (p: Page, id?: string) => emit('go', { ...home.value, page: p, id })
+const pick = (id: string) => emit('go', { ...at.value, id })
+const swap = (p: Partial<DeliveryPlace>) => emit('swap', { ...at.value, ...p })
+const requirement = computed(() => (page.value === 'reqs' ? ver.value?.requirements.find((r) => r.id === props.place.id) : undefined))
+const session = computed(() => (page.value === 'sessions' && !ver.value?.denied?.sessions && ver.value?.failed?.kite !== true ? ver.value?.sessions.find((s) => s.id === props.place.id) : undefined))
+const round = computed(() => (page.value === 'accept' && ver.value?.failed?.flicker !== true ? ver.value?.history.find((r) => r.id === props.place.id) : undefined))
+const leave = () => emit('back', home.value)
+const up = () => emit('back', { ...at.value, id: undefined })
+
 const root = ref<HTMLElement>()
 const body = ref<HTMLElement>()
-const tile = (e: Entry) => root.value?.querySelector<HTMLElement>(`[data-entry='${e}']`)
-function aim(e: Entry) {
-  tab.value = TABS[e][0] ?? 'reqs'
-  kind.value = ver.value?.candidate && ver.value.packages.length ? 'packages' : 'pulls'
-  status.value = ''
-  reqId.value = ''
-  layer.value = e
-}
-async function enter(e: Entry) {
-  const from = tile(e)?.getBoundingClientRect()
-  const under = still(root.value?.querySelector<HTMLElement>('.dh'))
-  aim(e)
+const tile = (e?: Page) => root.value?.querySelector<HTMLElement>(`[data-entry='${e}']`)
+// 进出里层：从入口那一块展开，回来时收回去；用后退键也一样
+watch(page, async (now, was) => {
+  const from = (was ? body.value : tile(now))?.getBoundingClientRect()
+  const under = was ? undefined : still(root.value?.querySelector<HTMLElement>('.dh'))
+  if (!now) forget()
   await nextTick()
-  if (narrow.value) scrollTo(0, 0)
-  if (from && root.value && body.value) unfold(root.value, from, body.value.getBoundingClientRect(), under)
-  root.value?.querySelector<HTMLElement>('[data-testid=layer-back]')?.focus({ preventScroll: true })
-}
-async function leave() {
-  const e = layer.value
-  const from = body.value?.getBoundingClientRect()
-  layer.value = undefined
-  reqId.value = ''
-  await nextTick()
-  if (narrow.value) scrollTo(0, 0)
-  const el = e && tile(e)
-  if (!el || !from || !root.value) return
-  unfold(root.value, from, el.getBoundingClientRect())
-  el.focus({ preventScroll: true })
-}
-const LAYER = { sessions: 'delivery.entry.sessions', reqs: 'delivery.tab.reqs', output: 'delivery.tab.output', accept: 'delivery.tab.items' } as const
-const line = computed(() => {
-  const v = ver.value
-  if (!v || !layer.value) return ''
-  const said = homeOf(v).entries[layer.value]
-  if (layer.value === 'sessions') return ''
-  if (layer.value === 'output') return facts.value
-  return said === '—' ? '' : said
+  if (!now && narrow.value) scrollTo(0, 0)
+  const el = now ? body.value : tile(was)
+  if (from && root.value && el && !!now !== !!was) unfold(root.value, from, el.getBoundingClientRect(), under)
+  if (!now) el?.focus({ preventScroll: true })
 })
-watch(() => `${cur.value?.id}/${ver.value?.version}/${ver.value?.step}`, () => { layer.value = undefined; reqId.value = '' })
-watch(() => cur.value?.id, () => { picked.value = '' })
+watch(() => [page.value, props.place.id], async ([p]) => {
+  await nextTick()
+  if (p) root.value?.querySelector<HTMLElement>('[data-testid=layer-back]')?.focus({ preventScroll: true })
+  if (narrow.value && (requirement.value || round.value)) scrollTo(0, 0)
+})
 const away = ref(false)
 const look = () => { away.value = document.hidden }
 onMounted(() => document.addEventListener('visibilitychange', look))
 onBeforeUnmount(() => document.removeEventListener('visibilitychange', look))
-let scrolled = 0
-async function show(id: string) {
-  if (id) scrolled = scrollY
-  reqId.value = id
-  await nextTick()
-  if (narrow.value) scrollTo(0, id ? 0 : scrolled)
-}
-function tally(s: ItemStatus) {
-  tab.value = 'items'
-  status.value = s
-}
 
-type Dialog = '' | 'add' | 'edit' | 'candidate' | 'environment' | 'fixes' | 'waiting' | 'sessions'
+type Dialog = '' | 'add' | 'edit' | 'candidate' | 'environment' | 'fixes' | 'waiting'
 const dialog = ref<Dialog>('')
-const round = ref<DeliveryRound>()
 const menu = ref(false)
 const DIALOG: Partial<Record<DeliveryAct, Dialog>> = { mapProjects: 'edit', enterCandidate: 'candidate', enterEnvironment: 'environment', recordFixes: 'fixes', createFix: 'fixes' }
 function run(act: DeliveryAct) {
@@ -133,37 +96,30 @@ function run(act: DeliveryAct) {
   if (d) dialog.value = d
   else emit('act', act)
 }
-function handle(x: Waiting) {
+function handle(x: HomeTodo) {
   dialog.value = ''
-  if (x.act) run(x.act)
+  if (x.go) enter(x.go.page, x.go.id)
+  else if (x.act) run(x.act)
   else emit('open', x.sessionId ? { kind: 'session', id: x.sessionId } : { kind: 'todo', id: x.id })
-}
-function save(value: DeliverySave) {
-  dialog.value = ''
-  emit('save', value)
-}
-function pick(id: string) {
-  picked.value = id
-  aim('sessions')
-  dialog.value = ''
 }
 function open(x: DeliveryOpen) {
   dialog.value = ''
   menu.value = false
   emit('open', x)
 }
-watch(() => [cur.value?.id, ver.value?.version, props.dependencies], () => { dialog.value = ''; round.value = undefined })
+watch(() => [cur.value?.id, ver.value?.version, props.dependencies], () => { dialog.value = '' })
 </script>
 
 <template>
   <div ref="root" class="delivery-root" :class="{ 'is-away': away }" data-testid="delivery-page">
     <KShell>
-      <KRail :model-value="dependencies ? '' : cur?.id" :label="t('delivery.rail.products')" @update:model-value="productId = $event">
+      <KRail :model-value="dependencies ? '' : cur?.id" :label="t('delivery.rail.products')" @update:model-value="emit('go', { product: $event, version: '' })">
         <KRailHead :title="t('delivery.name')" :icon="icon" />
         <KRailGroup :label="t('delivery.rail.products')" :count="products.length" />
         <KRailItem v-for="p in products" :key="p.id" :value="p.id" :selectable="!dependencies">
           {{ lt(p.name) }}
-          <template #trail><span class="delivery-mood" :data-mood="homes.get(p.id)!.mood"><b v-if="homes.get(p.id)!.todos.length && !dependencies">{{ homes.get(p.id)!.todos.length }}</b><i class="k-ico" :style="iconSrc(MOOD[homes.get(p.id)!.mood])" role="img" :aria-label="homes.get(p.id)!.title" :title="homes.get(p.id)!.title"></i></span></template>
+          <template v-if="p.versions[0].loading" #trail><span class="delivery-mood"><i class="delivery-bone" aria-hidden="true"></i></span></template>
+          <template v-else #trail><span class="delivery-mood" :data-mood="homes.get(p.id)!.mood"><b v-if="homes.get(p.id)!.todos.some((x) => x.title) && !dependencies">{{ homes.get(p.id)!.todos.length }}{{ p.versions[0].todosMore ? '+' : '' }}</b><i class="k-ico" :style="iconSrc(moodIcon(homes.get(p.id)!))" role="img" :aria-label="homes.get(p.id)!.title" :title="homes.get(p.id)!.title"></i></span></template>
         </KRailItem>
         <button type="button" class="delivery-add" :disabled="!!dependencies" data-testid="delivery-add" @click="dialog = 'add'">
           <span class="k-ico" :style="iconSrc(plus)" aria-hidden="true"></span>{{ t('delivery.add') }}
@@ -172,14 +128,14 @@ watch(() => [cur.value?.id, ver.value?.version, props.dependencies], () => { dia
 
       <KMain>
         <DeliveryDependencies v-if="dependencies" :items="dependencies" :can-connect="canConnect !== false" @act="emit('dependency', $event)" />
-        <DeliveryHome v-else-if="!cur || !ver || !move" :layout="layout" @add="dialog = 'add'" />
+        <DeliveryHome v-else-if="!cur || !ver" @add="dialog = 'add'" />
         <template v-else>
           <KMainHead :title="lt(cur.name)">
             <span class="delivery-pick">
-              <KSelect :model-value="cur.id" :options="products.map((p) => ({ value: p.id, label: lt(p.name) }))" :label="t('delivery.product')" @update:model-value="productId = $event" />
+              <KSelect :model-value="cur.id" :options="products.map((p) => ({ value: p.id, label: lt(p.name) }))" :label="t('delivery.product')" @update:model-value="emit('go', { product: $event, version: '' })" />
             </span>
-            <KSelect :model-value="ver.version" :options="cur.versions.map((v) => ({ value: v.version, label: v.version }))" :label="t('delivery.version')" data-testid="delivery-version" @update:model-value="version = $event" />
-            <span class="delivery-facts"></span>
+            <KSelect v-if="!ver.loading" :model-value="ver.version" :options="cur.versions.map((v) => ({ value: v.version, label: v.version }))" :label="t('delivery.version')" data-testid="delivery-version" @update:model-value="emit('go', { product: at.product, version: $event })" />
+            <i v-else class="delivery-bone delivery-pill" aria-hidden="true"></i>
             <template #actions>
               <button type="button" class="delivery-icon delivery-wideonly" :title="t('delivery.refresh')" :aria-label="t('delivery.refresh')" data-testid="delivery-refresh" @click="emit('refresh')">
                 <span class="k-ico" :style="iconSrc(refresh)" aria-hidden="true"></span>
@@ -196,34 +152,23 @@ watch(() => [cur.value?.id, ver.value?.version, props.dependencies], () => { dia
             </template>
           </KMainHead>
           <div ref="body" class="delivery-body">
-            <DeliveryHome v-if="!layer" :version="ver" :layout="layout" :busy="busy" @enter="enter" @act="run" @handle="handle" @all="dialog = 'waiting'" />
-            <template v-else>
-              <DeliveryDetail v-if="requirement" :version="ver" :requirement="requirement" @back="show('')" @open="open" />
-              <template v-else>
-                <header class="delivery-layer" data-testid="delivery-layer">
-                  <button type="button" class="delivery-icon" :title="t('delivery.back')" :aria-label="t('delivery.back')" data-testid="layer-back" @click="leave"><i class="k-ico" :style="iconSrc(back)" aria-hidden="true"></i></button>
-                  <i class="k-ico" :style="iconSrc(ENTRY[layer])" aria-hidden="true"></i><h3>{{ t(LAYER[layer]) }}</h3><p data-testid="layer-line">{{ line }}</p>
-                </header>
-                <DeliveryCenter
-                  v-if="layer === 'sessions' || (layer === 'accept' && ver.items.length)" v-model:picked="picked" :version="ver" :view="layer === 'accept' ? 2 : move.phase === 0 ? 0 : 1" :move="move" :moved="false" :busy="busy"
-                  @act="run" @open="open({ kind: 'session', id: $event })" @all="dialog = 'sessions'" @link="open({ kind: 'link' })" @status="tally"
-                />
-                <DeliveryTable v-if="layer !== 'sessions'" v-model:tab="tab" v-model:kind="kind" v-model:status="status" :version="ver" :only="TABS[layer]" @requirement="show" @round="round = $event" @open="open" @retry="run('retry')" />
-              </template>
-            </template>
+            <DeliveryHome v-if="!page" :version="ver" :busy="busy" @enter="enter" @act="run" @handle="handle" @all="dialog = 'waiting'" />
+            <DeliverySessionPage v-else-if="session" :key="session.id" :session="session" :version="ver" @back="up" @open="open({ kind: 'session', id: $event })" @requirement="emit('go', { ...home, page: 'reqs', id: $event })" />
+            <DeliveryDetail v-else-if="requirement" :key="requirement.id" :version="ver" :requirement="requirement" @back="up" @open="open" @session="enter('sessions', $event)" />
+            <DeliveryRoundPage v-else-if="round" :key="round.id" :round="round" @back="up" @open="open" />
+            <DeliverySessions v-else-if="page === 'sessions'" :version="ver" :busy="busy" @back="leave" @pick="pick" @act="run" @open="open" />
+            <DeliveryTable v-else :key="page" :version="ver" :place="place" :page="page" :busy="busy" @back="leave" @swap="swap" @pick="pick" @go="enter" @act="run" @open="open" />
           </div>
         </template>
       </KMain>
     </KShell>
 
-    <DeliveryProductDialog :open="dialog === 'add' || dialog === 'edit'" :product="dialog === 'edit' ? cur : undefined" :choices="choices" @close="dialog = ''" @save="save" />
+    <DeliveryProductDialog :open="dialog === 'add' || dialog === 'edit'" :product="dialog === 'edit' ? cur : undefined" :choices="choices" :save="save" @close="dialog = ''" />
     <template v-if="ver && cur">
-      <DeliveryCandidateDialog :open="dialog === 'candidate'" :version="ver.version" @close="dialog = ''" @save="save" />
-      <DeliveryEnvironmentDialog :open="dialog === 'environment'" :url="cur.environmentUrl" @close="dialog = ''" @save="save" />
-      <DeliveryFixesDialog :open="dialog === 'fixes'" :version="ver" @close="dialog = ''" @save="save" />
-      <DeliveryWaitingDialog :open="dialog === 'waiting'" :items="todos" @close="dialog = ''" @handle="handle" />
-      <DeliverySessionsDialog :open="dialog === 'sessions'" :version="ver" @close="dialog = ''" @pick="pick" @session="open({ kind: 'session', id: $event })" @link="open({ kind: 'link' })" />
-      <DeliveryRoundDialog :round="round" @close="round = undefined" />
+      <DeliveryCandidateDialog :open="dialog === 'candidate'" :version="ver.version" :save="save" @close="dialog = ''" />
+      <DeliveryEnvironmentDialog :open="dialog === 'environment'" :url="cur.environmentUrl" :save="save" @close="dialog = ''" />
+      <DeliveryFixesDialog :open="dialog === 'fixes'" :version="ver" :save="save" @close="dialog = ''" />
+      <DeliveryWaitingDialog :open="dialog === 'waiting'" :items="todos" :more="ver.todosMore" @close="dialog = ''" @handle="handle" />
     </template>
     <KToast />
   </div>

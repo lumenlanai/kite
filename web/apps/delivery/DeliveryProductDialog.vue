@@ -1,19 +1,23 @@
 <script setup lang="ts">
 // 添加产品 / 产品设置：同一个框。
 import { computed, reactive, ref, watch } from 'vue'
-import { KButton, KDialog } from '../../packages/kite-app-ui/src'
+import { KDialog } from '../../packages/kite-app-ui/src'
 import { lt, t } from './i18n'
-import type { DeliveryChoices, DeliveryProduct, DeliverySave } from './types'
+import DeliverySaveFoot from './DeliverySaveFoot.vue'
+import { useSaving } from './saving'
+import type { DeliveryChoices, DeliveryProduct, SaveDelivery } from './types'
 import DeliveryField from './DeliveryField.vue'
 
-const props = defineProps<{ open: boolean; product?: DeliveryProduct; choices: DeliveryChoices }>()
-const emit = defineEmits<{ close: []; save: [value: DeliverySave] }>()
+const props = defineProps<{ open: boolean; save: SaveDelivery; product?: DeliveryProduct; choices: DeliveryChoices }>()
+const emit = defineEmits<{ close: [] }>()
+const { busy, failed, reset, send, leave } = useSaving(() => props.save, () => emit('close'))
 const form = reactive({ name: '', milestoneProject: '', acceptanceProject: '', repo: '', branchPattern: '', candidatePattern: '', releasePattern: '', environmentUrl: '' })
 const tried = ref(false)
 watch(() => props.open, (open) => {
   if (!open) return
   const p = props.product
   tried.value = false
+  reset()
   Object.assign(form, {
     name: p ? lt(p.name) : '', milestoneProject: p?.milestoneProject ?? '', acceptanceProject: p?.acceptanceProject ?? '', repo: p?.repo ?? '', branchPattern: p?.branchPattern ?? '',
     candidatePattern: p?.candidatePattern ?? 'v*-rc*', releasePattern: p?.releasePattern ?? 'v*', environmentUrl: p?.environmentUrl ?? '',
@@ -32,13 +36,13 @@ const show = (k: keyof typeof errors.value) => (tried.value ? errors.value[k] : 
 function submit() {
   tried.value = true
   if (Object.values(errors.value).some(Boolean)) return
-  emit('save', { kind: 'product', id: props.product?.id, value: { ...form, name: form.name.trim(), environmentUrl: form.environmentUrl.trim() } })
+  void send({ kind: 'product', id: props.product?.id, value: { ...form, name: form.name.trim(), environmentUrl: form.environmentUrl.trim() } })
 }
 </script>
 
 <template>
-  <KDialog :open="open" :title="t(product ? 'delivery.product.edit' : 'delivery.product.add')" :close-label="t('common.close')" @close="emit('close')">
-    <form class="delivery-form" data-testid="delivery-product-dialog" @submit.prevent="submit">
+  <KDialog :open="open" :title="t(product ? 'delivery.product.edit' : 'delivery.product.add')" :close-label="t('common.close')" @close="leave">
+    <form class="delivery-form" :inert="busy" data-testid="delivery-product-dialog" @submit.prevent="submit">
       <DeliveryField :label="t('delivery.product.name')" :error="show('name')"><input v-model="form.name" class="delivery-input" maxlength="40" /></DeliveryField>
       <DeliveryField :label="t('delivery.product.milestone')" :error="show('milestoneProject')">
         <select v-model="form.milestoneProject" class="delivery-input"><option value="" disabled>{{ t('delivery.product.pick') }}</option><option v-for="o in choices.milestone" :key="o.value" :value="o.value">{{ o.label }}</option></select>
@@ -56,9 +60,6 @@ function submit() {
       </div>
       <DeliveryField :label="t('delivery.product.environment')" :error="show('environmentUrl')"><input v-model="form.environmentUrl" class="delivery-input" type="text" inputmode="url" spellcheck="false" /></DeliveryField>
     </form>
-    <template #footer>
-      <KButton @click="emit('close')">{{ t('common.cancel') }}</KButton>
-      <KButton variant="primary" data-testid="delivery-product-save" @click="submit">{{ t(product ? 'common.save' : 'common.add') }}</KButton>
-    </template>
+    <template #footer><DeliverySaveFoot :label="t(product ? 'common.save' : 'common.add')" :busy="busy" :failed="failed" @cancel="leave" @save="submit" /></template>
   </KDialog>
 </template>

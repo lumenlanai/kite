@@ -8,10 +8,19 @@ export type StepKey =
 /** 主按钮与次按钮能做的事。 */
 export type DeliveryAct =
   | 'mapProjects' | 'writeMilestone' | 'startDev' | 'openSession' | 'enterCandidate' | 'startAcceptance' | 'separate' | 'openPlan' | 'enterEnvironment'
-  | 'openReview' | 'release' | 'fixFirst' | 'reaccept' | 'recordFixes' | 'createFix' | 'supplement' | 'startFix' | 'viewRelease' | 'retry'
+  | 'openReview' | 'connectRepo' | 'release' | 'fixFirst' | 'reaccept' | 'recordFixes' | 'createFix' | 'supplement' | 'startFix' | 'viewRelease' | 'retry'
 
 /** 要求：里程碑里的一条。 */
-export interface DeliveryRequirement { id: string; text: LocalText; met: boolean; handoff?: LocalText }
+export interface DeliveryRequirement {
+  id: string
+  text: LocalText
+  met: boolean
+  handoff?: LocalText
+  /** 什么时候达成的；没有记录就不写 */
+  at?: LocalText
+  /** 达成时附的依据；是 https 链接才可点 */
+  evidence?: string
+}
 
 export type SessionState = 'waiting' | 'running' | 'stalled' | 'offline' | 'idle' | 'ended' | 'unavailable'
 export type WaitReason = 'answer' | 'approval' | 'choice' | 'result'
@@ -36,10 +45,11 @@ export interface DeliveryTodo { id: string; title: LocalText; from: LocalText; s
 
 export interface DeliveryPull { id: string; title: LocalText; state: 'draft' | 'open' | 'merged' | 'closed'; at: LocalText; covers: string[] }
 export interface DeliveryPackage { id: string; name: string; size: string }
-export interface DeliveryFile { id: string; folder: LocalText; name: string; kind: 'text' | 'image'; size: string; at: LocalText; covers: string[] }
+export interface DeliveryFile { id: string; folder: LocalText; name: string; kind: 'text' | 'image' | 'other'; size: string; at: LocalText; covers: string[] }
 
 export type ItemStatus = 'todo' | 'missing' | 'submitted' | 'passed' | 'failed' | 'unknown'
-export interface DeliveryItem { id: string; title: LocalText; redline: boolean; status: ItemStatus; materials: number; requirement?: string }
+/** earlier：旧方案里的条目，已经没有原文，只剩结果。 */
+export interface DeliveryItem { id: string; title: LocalText; earlier?: boolean; redline: boolean; status: ItemStatus; materials: number; requirement?: string }
 export interface DeliveryFix {
   id: string
   title: LocalText
@@ -62,12 +72,13 @@ export type Source = 'robin' | 'flicker' | 'github' | 'kite'
 export interface DeliveryVersion {
   version: string
   step: StepKey
-  goal?: LocalText
   requirements: DeliveryRequirement[]
   /** 最近七天每天新达成几条要求，最后一个是今天。 */
   daily?: number[]
   sessions: DeliverySession[]
   todos: DeliveryTodo[]
+  /** 要处理的没有取全 */
+  todosMore?: boolean
   pulls: DeliveryPull[]
   packages: DeliveryPackage[]
   files: DeliveryFile[]
@@ -89,6 +100,8 @@ export interface DeliveryVersion {
   /** 读不到的来源；给了时间表示仍显示那时的内容 */
   failed?: Partial<Record<Source, LocalText | true>>
   loading?: boolean
+  /** 用户没有允许这个应用看的内容 */
+  denied?: { sessions?: boolean; files?: boolean }
 }
 export interface DeliveryProduct {
   id: string
@@ -126,7 +139,26 @@ export type DeliverySave =
 export type DeliveryOpen =
   | { kind: 'session'; id: string }
   | { kind: 'todo'; id: string }
-  | { kind: 'newSession'; requirement: string }
+  | { kind: 'newSession'; requirement?: string }
   | { kind: 'link'; requirement?: string }
   | { kind: 'file'; file: DeliveryFile }
-  | { kind: 'pull' | 'package' | 'item'; id: string }
+  | { kind: 'pull' | 'package' | 'item' | 'round'; id: string }
+  | { kind: 'evidence'; url: string }
+  | { kind: 'permissions' }
+
+export type Page = 'sessions' | 'reqs' | 'output' | 'accept'
+export type OutputKind = 'pulls' | 'packages' | 'files'
+/** 现在停在哪里：能写成地址，刷新、后退都回到原处。没有 page 就是首页，有 id 就是第三层。 */
+export interface DeliveryPlace {
+  product: string
+  version: string
+  page?: Page
+  /** 要求页的「修复」、验收页的「历史」 */
+  tab?: 'fixes' | 'history'
+  kind?: OutputKind
+  folder?: string
+  status?: string
+  id?: string
+}
+/** 保存弹框的内容；没存上时返回原因，存好返回空串。 */
+export type SaveDelivery = (value: DeliverySave) => Promise<string>

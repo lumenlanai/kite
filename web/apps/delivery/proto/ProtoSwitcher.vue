@@ -3,10 +3,10 @@
 import { ref } from 'vue'
 import { locale } from '../i18n'
 import { GROUPS } from './scenes'
-defineProps<{ scene: string; theme: 'light' | 'dark'; layout: 'ring' | 'steps' }>()
+defineProps<{ scene: string; theme: 'light' | 'dark'; fail: boolean }>()
 // 窄屏先收成一个小按钮，免得盖住翻页
 const open = ref(!matchMedia('(max-width: 680px)').matches)
-const emit = defineEmits<{ scene: [key: string]; theme: []; locale: []; layout: [x: 'ring' | 'steps'] }>()
+const emit = defineEmits<{ scene: [key: string]; theme: []; locale: []; fail: [] }>()
 </script>
 
 <template>
@@ -16,7 +16,7 @@ const emit = defineEmits<{ scene: [key: string]; theme: []; locale: []; layout: 
     <select :value="scene" :aria-label="locale === 'en' ? 'State' : '状态'" @change="emit('scene', ($event.target as HTMLSelectElement).value)">
       <optgroup v-for="g in GROUPS" :key="g.zh" :label="g[locale]"><option v-for="s in g.scenes" :key="s.key" :value="s.key">{{ s[locale] }}</option></optgroup>
     </select>
-    <button v-for="(x, i) in (['ring', 'steps'] as const)" :key="x" type="button" :class="{ 'is-on': layout === x }" :aria-pressed="layout === x" :data-layout="x" @click="emit('layout', x)">{{ locale === 'en' ? `Option ${i + 1}` : `方案${'一二'[i]}` }}</button>
+    <button type="button" :class="{ 'is-on': fail }" :aria-pressed="fail" @click="emit('fail')">{{ locale === 'en' ? 'Saves fail' : '保存失败' }}</button>
     <button type="button" @click="emit('locale')">{{ locale === 'en' ? '中文' : 'EN' }}</button>
     <button type="button" @click="emit('theme')">{{ theme === 'dark' ? (locale === 'en' ? 'Light' : '浅色') : locale === 'en' ? 'Dark' : '深色' }}</button>
     </template>

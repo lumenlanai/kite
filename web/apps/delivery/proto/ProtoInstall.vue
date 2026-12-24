@@ -5,20 +5,23 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { KToast, toast } from '../../../packages/kite-app-ui/src'
 import icon from '../icons/delivery.svg'
 import { locale } from '../i18n'
+import ProtoGrants, { type Grants } from './ProtoGrants.vue'
 import type { InstallPhase } from './scenes'
 
 const props = defineProps<{ phase: InstallPhase; still?: boolean }>()
-const emit = defineEmits<{ close: []; installed: [] }>()
+const emit = defineEmits<{ close: []; installed: [grants: Grants] }>()
+const grants = ref<Grants>({})
+const left = computed(() => 2 - Object.keys(grants.value).length)
 type State = 'will' | 'running' | 'done' | 'failed' | 'waiting' | 'ready'
 const L = {
   zh: {
-    settings: '设置', plugins: '插件', name: '产品交付', title: '安装「产品交付」', desc: '从里程碑到发布，看清每一步走到哪里', official: '官方插件 1.0.0', uses: '会用到', optional: '可选', app: '应用',
+    settings: '设置', plugins: '插件', name: '产品交付', title: '安装「产品交付」', desc: '从里程碑到发布，看清每一步走到哪里', official: '官方插件 1.0.0', uses: '会用到', decide: '要你决定', left: (n: number) => `还有 ${n} 项没选`, optional: '可选', app: '应用',
     robin: '知更', robinFor: '读写里程碑', flicker: '巡枝', flickerFor: '验收方案与结论', githubFor: '查看候选版本', self: '产品交付', selfFor: '从里程碑到发布的进度',
     will: '将安装', running: '安装中', done: '已安装', failed: '没装上', waiting: '等待安装', ready: '已就绪', cost: '花费和删除仍会逐次问你', install: '安装 3 项', busy: '安装中', resume: '继续安装', close: '关闭', back: '返回',
     stopped: '已安装 1 项，巡枝没装上。继续安装会从这里开始', nav: ['外观', '派活', '规则', '审批', '通知', '插件', '保险箱', '记忆', '安全', '关于'],
   },
   en: {
-    settings: 'Settings', plugins: 'Plugins', name: 'Product Delivery', title: 'Install Product Delivery', desc: 'See where every step stands, from milestone to release', official: 'Official plugin 1.0.0', uses: 'Uses', optional: 'Optional', app: 'App',
+    settings: 'Settings', plugins: 'Plugins', name: 'Product Delivery', title: 'Install Product Delivery', desc: 'See where every step stands, from milestone to release', official: 'Official plugin 1.0.0', uses: 'Uses', decide: 'For you to decide', left: (n: number) => `${n} left to choose`, optional: 'Optional', app: 'App',
     robin: 'Robin', robinFor: 'Read and write milestones', flicker: 'Flicker', flickerFor: 'Acceptance plans and results', githubFor: 'See candidates', self: 'Product Delivery', selfFor: 'Progress from milestone to release',
     will: 'Will install', running: 'Installing', done: 'Installed', failed: 'Didn’t install', waiting: 'Waiting', ready: 'Ready', cost: 'You’ll still be asked before anything costs money or gets deleted', install: 'Install 3', busy: 'Installing', resume: 'Continue', close: 'Close', back: 'Back',
     stopped: '1 installed. Flicker didn’t install. Continue to pick up from here', nav: ['Appearance', 'Dispatch', 'Rules', 'Approvals', 'Notifications', 'Plugins', 'Vault', 'Memory', 'Security', 'About'],
@@ -46,7 +49,7 @@ function start() {
     states.value = ['done', 'running', 'ready', 'waiting']
     later(1200, () => { states.value = ['done', 'done', 'ready', 'running'] })
     later(2400, () => { states.value = ['done', 'done', 'ready', 'done'] })
-    later(3200, () => emit('installed'))
+    later(3200, () => emit('installed', grants.value))
     return
   }
   states.value = ['running', 'waiting', 'ready', 'waiting']
@@ -55,6 +58,7 @@ function start() {
 }
 watch(() => props.phase, (p) => {
   clear()
+  grants.value = p === 'preview' ? {} : { sessions: true, files: true }
   if (p === 'installing') states.value = ['done', 'running', 'ready', 'waiting']
   else if (p === 'stopped') stop()
   else states.value = ['will', 'will', 'ready', 'will']
@@ -85,11 +89,14 @@ onBeforeUnmount(clear)
               <span class="wb-tag pi-state" :class="CLS[r.state]" role="status">{{ s[r.state] }}</span>
             </li>
           </ul>
+          <p class="wb-sec">{{ s.decide }}</p>
+          <ProtoGrants class="wb-card" :value="grants" :disabled="running" @set="(k, on) => (grants = { ...grants, [k]: on })" />
           <p class="pi-cost">{{ s.cost }}</p>
         </div>
       </div>
       <div class="pi-foot">
-        <button type="button" class="wb-btn primary pi-go" :disabled="running" data-testid="install-go" @click="start">{{ running ? s.busy : stopped ? s.resume : s.install }}</button>
+        <span class="pi-left" role="status" data-testid="install-left">{{ left ? s.left(left) : '' }}</span>
+        <button type="button" class="wb-btn primary pi-go" :disabled="running || !!left" data-testid="install-go" @click="start">{{ running ? s.busy : stopped ? s.resume : s.install }}</button>
         <button type="button" class="wb-btn" @click="emit('close')">{{ s.close }}</button>
       </div>
     </div>
@@ -129,6 +136,7 @@ onBeforeUnmount(clear)
 .pi-cost { margin: 12px 0 0; color: var(--ink-2); font-size: 12.5px; }
 .pi-foot { flex: none; display: flex; justify-content: flex-end; gap: 10px; padding: 10px 22px 14px; border-top: 1px solid var(--line); }
 .pi-foot .wb-btn { justify-content: center; min-height: 34px; padding: 6px 16px; font-size: 13px; }
+.pi-left { align-self: center; margin-right: auto; color: var(--ink-2); font-size: 13px; }
 .pi-go { min-width: 132px; }
 @media (max-width: 680px) { .pi-nav { display: none; } .pi-pane { padding-inline: 16px; } .pi-list li { padding: 0 12px; } }
 </style>

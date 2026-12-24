@@ -8,7 +8,9 @@ export const lost = (v: DeliveryVersion, s: Source) => v.failed?.[s] === true
 /** 仍在显示的旧内容是什么时候的。 */
 export const staleAt = (v: DeliveryVersion, s: Source) => { const x = v.failed?.[s]; return x && x !== true ? lt(x) : '' }
 
-export const byRole = (v: DeliveryVersion, role: DeliverySession['role']) => (lost(v, 'kite') ? [] : v.sessions.filter((s) => s.role === role))
+/** 看不到对话：读不到，或用户没有允许。 */
+export const blind = (v: DeliveryVersion) => lost(v, 'kite') || !!v.denied?.sessions
+export const byRole = (v: DeliveryVersion, role: DeliverySession['role']) => (blind(v) ? [] : v.sessions.filter((s) => s.role === role))
 const ORDER: Record<DeliverySession['state'], number> = { waiting: 0, running: 1, stalled: 2, offline: 3, idle: 4, ended: 5, unavailable: 6 }
 export const ordered = (list: DeliverySession[]) => [...list].sort((a, b) => ORDER[a.state] - ORDER[b.state])
 export const count = (list: DeliverySession[], state: DeliverySession['state']) => list.filter((s) => s.state === state).length
@@ -18,13 +20,13 @@ export const doing = (v: DeliveryVersion, id: string) => ordered(byRole(v, 'dev'
 export function statusOf(v: DeliveryVersion, r: DeliveryRequirement): RequirementStatus {
   if (r.met) return 'met'
   if (r.handoff) return 'handed'
-  if (lost(v, 'kite')) return 'unknown'
+  if (blind(v)) return 'unknown'
   const s = doing(v, r.id)
   if (count(s, 'waiting')) return 'waiting'
   if (count(s, 'running')) return 'working'
   if (s.length) return 'paused'
-  // 有对话在这一版上，却没有一个写明在做这条：不知道就说不知道，不说成没人做
-  return byRole(v, 'dev').length ? 'unmatched' : 'none'
+  // 有对话没写明在做哪条：可能就是它，不知道就说不知道，不说成没人做
+  return byRole(v, 'dev').some((x) => !x.covers.length) ? 'unmatched' : 'none'
 }
 export const reqTone = { met: 'ok', handed: 'neutral', waiting: 'warn', working: 'info', paused: 'neutral', unmatched: 'neutral', none: 'neutral', unknown: 'neutral' } as const
 export const sessionTone = { waiting: 'warn', running: 'info', stalled: 'bad', offline: 'neutral', idle: 'neutral', ended: 'neutral', unavailable: 'neutral' } as const
@@ -38,24 +40,26 @@ export const ago = (m: number) => (m < 60 ? t('delivery.minutes', { n: m }) : t(
 /** 一条要求产出了什么，压成一句。 */
 export function madeText(v: DeliveryVersion, id: string): string {
   const pulls = lost(v, 'github') || v.noRepo ? 0 : v.pulls.filter((p) => p.covers.includes(id)).length
-  const files = v.files.filter((f) => f.covers.includes(id)).length
+  const files = v.denied?.files || lost(v, 'kite') ? 0 : v.files.filter((f) => f.covers.includes(id)).length
   return pulls ? t(pulls > 1 ? 'delivery.made.pulls' : 'delivery.made.pull', { n: pulls }) : files ? t(files > 1 ? 'delivery.made.files' : 'delivery.made.file', { n: files }) : ''
 }
 
 export const total = (v: DeliveryVersion) => v.requirements.filter((r) => !r.handoff).length
 export const met = (v: DeliveryVersion) => v.requirements.filter((r) => r.met && !r.handoff).length
-export const passed = (v: DeliveryVersion) => v.items.filter((i) => i.status === 'passed').length
-const handedIn = (v: DeliveryVersion) => v.items.filter((i) => i.status !== 'missing' && i.status !== 'todo').length
+/** 现在这份方案里的条目；旧方案留下的不计数。 */
+export const current = (v: DeliveryVersion) => v.items.filter((i) => !i.earlier)
+export const passed = (v: DeliveryVersion) => current(v).filter((i) => i.status === 'passed').length
+export const handedIn = (v: DeliveryVersion) => current(v).filter((i) => i.status !== 'missing' && i.status !== 'todo').length
 
 export interface Stage { key: (typeof PHASES)[number]; mark: 'todo' | 'now' | 'wait' | 'done' | 'stuck' | 'lost'; text: string; /** 0–1 */ fill: number }
 /** 四段各自一个状态、一句短话，取第一个命中的。 */
 export function stagesOf(v: DeliveryVersion): Stage[] {
-  const n = (s: DeliveryVersion['items'][number]['status']) => v.items.filter((i) => i.status === s).length
+  const n = (s: DeliveryVersion['items'][number]['status']) => current(v).filter((i) => i.status === s).length
   const todo = (text = t('delivery.stage.todo')) => ({ mark: 'todo' as const, text, fill: 0 })
   const gone = { mark: 'lost' as const, text: t('delivery.stage.lost'), fill: 0 }
   const plan = () => {
     if (lost(v, 'robin')) return gone
-    if (v.requirements.length) return { mark: 'done' as const, text: t('delivery.stage.reqs', { n: v.requirements.length }), fill: 1 }
+    if (total(v)) return { mark: 'done' as const, text: t('delivery.stage.reqs', { n: total(v) }), fill: 1 }
     if (count(byRole(v, 'plan'), 'running')) return { mark: 'now' as const, text: t('delivery.stage.writing'), fill: 0 }
     return { mark: 'wait' as const, text: t('delivery.stage.noReqs'), fill: 0 }
   }
@@ -70,8 +74,8 @@ export function stagesOf(v: DeliveryVersion): Stage[] {
   }
   const accept = () => {
     if (lost(v, 'flicker')) return gone
-    if (v.noRecord || !v.items.length) return todo()
-    const all = v.items.length
+    if (v.noRecord || !current(v).length) return todo()
+    const all = current(v).length
     if (v.step === 'confirm') return { mark: 'wait' as const, text: t('delivery.stage.confirm'), fill: 0 }
     if (v.step === 'review') return { mark: 'wait' as const, text: t('delivery.stage.review'), fill: 1 }
     if (n('unknown')) return { mark: 'stuck' as const, text: t('delivery.stage.undecided'), fill: passed(v) / all }
@@ -101,7 +105,7 @@ export function moveOf(v: DeliveryVersion): Move {
     const left = total(v) - met(v)
     const n = count(byRole(v, 'dev'), 'running')
     if (!left) return { ...base, text: t('delivery.step.met'), act: 'openSession' }
-    if (lost(v, 'kite')) return { ...base, text: t('delivery.step.left', { m: left }) }
+    if (blind(v)) return { ...base, text: t('delivery.step.left', { m: left }) }
     return { ...base, text: n ? t(n > 1 ? 'delivery.step.working' : 'delivery.step.workingOne', { n, m: left }) : t('delivery.step.idle', { m: left }) }
   }
   if (v.step === 'plan' && byRole(v, 'plan').some((x) => x.state === 'running')) return { ...base, text: t('delivery.step.plan'), act: 'openSession' }
@@ -114,7 +118,7 @@ export interface Waiting { id: string; title: string; from: string; minutes?: nu
 export function waitingOf(v: DeliveryVersion): Waiting[] {
   const m = moveOf(v)
   const step: Waiting[] = m.mine && !v.superseded ? [{ id: 'step', title: m.text, from: '', label: t(actLabel(m.act)), act: m.act }] : []
-  if (lost(v, 'kite')) return step
+  if (blind(v)) return step
   const asks = v.sessions.filter((s) => s.state === 'waiting').map((s) => ({ id: s.id, sessionId: s.id, title: t(`delivery.asks.${s.reason ?? 'answer'}`, { title: lt(s.title) }), from: `${s.agent} · ${lt(s.machine)}`, minutes: s.minutes, label: t('delivery.handle') }))
   const todos = v.todos.map((x) => ({ id: x.id, title: lt(x.title), from: lt(x.from), minutes: x.minutes, label: t('delivery.handle') }))
   return [...step, ...[...asks, ...todos].sort((a, b) => b.minutes - a.minutes)]

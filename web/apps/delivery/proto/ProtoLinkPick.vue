@@ -7,16 +7,28 @@ import back from '../icons/back.svg'
 import search from '../icons/search.svg'
 import { iconSrc } from '../icon'
 import { locale, lt, t } from '../i18n'
+import DeliverySaveFoot from '../DeliverySaveFoot.vue'
 import type { DeliveryRequirement } from '../types'
 import { sessionTone } from '../work'
 import type { Seed } from './sessions'
 
 export interface Row { id: string; title: Seed['title']; seed?: Seed; count?: number }
-const props = defineProps<{ open: boolean; rows: Row[]; requirements: DeliveryRequirement[]; links: Record<string, string[]>; requirement?: string }>()
-const emit = defineEmits<{ close: []; save: [links: Record<string, string[]>] }>()
+const props = defineProps<{ open: boolean; rows: Row[]; requirements: DeliveryRequirement[]; links: Record<string, string[]>; requirement?: string; save: (links: Record<string, string[]>) => Promise<string> }>()
+const emit = defineEmits<{ close: [] }>()
+const busy = ref(false)
+const failed = ref('')
+async function submit() {
+  if (busy.value) return
+  failed.value = ''
+  if (Object.keys(draft.value).length > 40) { failed.value = s.value.many; return }
+  busy.value = true
+  failed.value = await props.save(draft.value)
+  busy.value = false
+  if (!failed.value) emit('close')
+}
 const L = {
-  zh: { done: '保存', action: '行动', n: (n: number) => `${n} 个对话`, find: '查找', pickReq: '选它在做的要求', on: (n: number) => `在做 ${n} 条`, back: '选好了', which: (s: string) => `「${s}」在做哪几条` },
-  en: { done: 'Save', action: 'Action', n: (n: number) => `${n} sessions`, find: 'Find', pickReq: 'Choose requirements', on: (n: number) => `On ${n}`, back: 'Done', which: (s: string) => `What “${s}” is working on` },
+  zh: { done: '保存', action: '行动', n: (n: number) => `${n} 个对话`, find: '查找', none: '没有找到', many: '这一版关联的对话太多了，把它们放进一个行动再关联', pickReq: '在做哪几条（可不选）', on: (n: number) => `在做 ${n} 条`, back: '选好了', which: (s: string) => `「${s}」在做哪几条` },
+  en: { done: 'Save', action: 'Action', n: (n: number) => `${n} sessions`, find: 'Find', none: 'Nothing found', many: 'Too many sessions on this version. Group them into an action and link that', pickReq: 'Requirements (optional)', on: (n: number) => `On ${n}`, back: 'Done', which: (s: string) => `What “${s}” is working on` },
 }
 const s = computed(() => L[locale.value])
 const draft = ref<Record<string, string[]>>({})
@@ -27,6 +39,8 @@ watch(() => props.open, (o) => {
   draft.value = Object.fromEntries(Object.entries(props.links).map(([k, v]) => [k, [...v]]))
   deep.value = undefined
   find.value = ''
+  busy.value = false
+  failed.value = ''
 }, { immediate: true })
 watch(deep, () => { find.value = '' })
 const has = (text: string) => text.toLowerCase().includes(find.value.trim().toLowerCase())
@@ -49,7 +63,7 @@ function cover(req: string) {
 </script>
 
 <template>
-  <KDialog class="delivery-mid pl" :open="open" :title="deep ? s.which(lt(deep.title)) : t('delivery.link')" :close-label="t('common.close')" @close="emit('close')">
+  <KDialog class="delivery-mid pl" :open="open" :title="deep ? s.which(lt(deep.title)) : t('delivery.link')" :close-label="t('common.close')" @close="!busy && emit('close')">
     <div class="pl-find">
       <button v-if="deep" type="button" class="delivery-icon" :aria-label="t('delivery.back')" @click="deep = undefined"><i class="k-ico" :style="iconSrc(back)"></i></button>
       <label><i class="k-ico" :style="iconSrc(search)" aria-hidden="true"></i><input v-model="find" class="delivery-input" :aria-label="s.find" /></label>
@@ -65,9 +79,10 @@ function cover(req: string) {
     <ul v-else class="delivery-rows" data-testid="link-reqs">
       <li v-for="r in reqs" :key="r.id" class="pl-req"><label class="pl-row"><input type="checkbox" :checked="draft[deep.id].includes(r.id)" @change="cover(r.id)" /><span>{{ lt(r.text) }}</span></label></li>
     </ul>
+    <p v-if="!(deep ? reqs : shown).length" class="pl-none">{{ s.none }}</p>
     <template #footer>
       <KButton v-if="deep" variant="primary" @click="deep = undefined">{{ s.back }}</KButton>
-      <template v-else><KButton @click="emit('close')">{{ t('common.cancel') }}</KButton><KButton variant="primary" data-testid="link-save" @click="emit('save', draft)">{{ s.done }}</KButton></template>
+      <DeliverySaveFoot v-else :label="s.done" :busy="busy" :failed="failed" @cancel="emit('close')" @save="submit" />
     </template>
   </KDialog>
 </template>
@@ -78,10 +93,12 @@ function cover(req: string) {
 .pl-find label { position: relative; flex: 1; }
 .pl-find label .k-ico { position: absolute; left: 10px; top: 10px; color: var(--k-text-3); }
 .pl-find input { padding-left: 32px; }
+.pl-none { margin: 40px 0; color: var(--k-text-3); text-align: center; }
 .pl-row { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; cursor: pointer; }
 .pl-row input { flex: none; width: 16px; height: 16px; margin: 0 0 0 2px; accent-color: var(--k-accent-solid); }
 .pl-on { flex: none; font-size: 12.5px; white-space: nowrap; }
 .pl-on.is-off { visibility: hidden; }
 .pl-tag { flex: none; justify-content: center; min-width: 74px; }
 .pl-req { min-height: 40px !important; }
+@media (max-width: 680px) { .pl :deep(.delivery-rows li) { flex-wrap: wrap; gap: 0 10px; padding: 6px 0; } .pl-row { flex-basis: 60%; } .pl-on { order: 3; margin-left: 32px; } }
 </style>

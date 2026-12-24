@@ -19,9 +19,10 @@ const TEXT = {
 <template>
   <div class="pf-mask" data-testid="file-preview" @click.self="emit('close')">
     <div class="pf-card" role="dialog" aria-modal="true" :aria-label="file.name">
-      <header><b>{{ file.name }}</b><button type="button" class="wb-btn" @click="emit('download')">{{ locale === 'en' ? 'Download' : '下载' }}</button><button type="button" class="wb-btn" data-testid="file-preview-close" @click="emit('close')">{{ t('common.close') }}</button></header>
+      <header><b>{{ file.name }}</b><button v-if="file.kind !== 'other'" type="button" class="wb-btn" @click="emit('download')">{{ locale === 'en' ? 'Download' : '下载' }}</button><button type="button" class="wb-btn" data-testid="file-preview-close" @click="emit('close')">{{ t('common.close') }}</button></header>
       <div class="pf-body">
         <img v-if="file.kind === 'image'" :src="shot" :alt="file.name" />
+        <div v-else-if="file.kind === 'other'" class="pf-none"><p>{{ locale === 'en' ? 'This file can’t be previewed' : '这个文件不能预览' }}</p><button type="button" class="wb-btn primary" @click="emit('download')">{{ locale === 'en' ? 'Download' : '下载' }}</button></div>
         <article v-else>
           <h2>{{ file.name.replace(/\.\w+$/, '') }}</h2>
           <h3>{{ TEXT[locale].h }}</h3><p>{{ TEXT[locale].p }}</p>
@@ -45,4 +46,7 @@ const TEXT = {
 .pf-body h2 { margin: 0 0 14px; font-size: 20px; }
 .pf-body h3 { margin: 18px 0 4px; font-size: 15px; }
 .pf-body p, .pf-body ol, .pf-body ul { margin: 0; }
+.pf-none { display: grid; place-content: center; justify-items: center; gap: 14px; height: 100%; color: var(--ink-2); font-size: 14px; }
+.pf-none p { margin: 0; }
+@media (max-width: 680px) { .pf-mask { padding: 0; } .pf-card { width: 100%; height: 100dvh; border-radius: 0; } .pf-body article { padding: 16px 16px 28px; } }
 </style>

@@ -52,8 +52,9 @@ export const GROUPS: { zh: string; en: string; scenes: Scene[] }[] = [
       v('devEmpty', '还没关联对话', 'No sessions linked', { startDev: 'develop' }),
       v('devUnmatched', '对话没写明在做哪条', 'Sessions not matched'),
       v('devMet', '要求都达成', 'All requirements met', { openSession: 'draft' }),
+      v('many', '很多对话与长文字', 'Many sessions, long text'),
       v('devOffline', '电脑离线', 'Computer offline'),
-      v('candidate', '没连代码仓', 'No repository'),
+      v('candidate', '没连代码仓', 'No repository', { connectRepo: 'devMet' }),
       v('fix', '等修复', 'Waiting for fixes', { startFix: 'verify' }),
       v('loading', '载入中', 'Loading'),
     ],
@@ -61,11 +62,13 @@ export const GROUPS: { zh: string; en: string; scenes: Scene[] }[] = [
   {
     zh: '验收', en: 'Accept', scenes: [
       v('draft', '要起草', 'To draft', { startAcceptance: 'confirm' }),
+      v('noPacks', '候选没有安装包', 'Candidate without downloads', { startAcceptance: 'confirm' }),
       v('sameSession', '同一个对话', 'Same session', { separate: 'confirm' }),
       v('confirm', '等确认', 'To confirm', { openPlan: 'environment' }),
       v('rejected', '方案过期或被拒', 'Plan expired or declined', { openSession: 'confirm' }),
       v('environment', '缺环境', 'No environment'),
       v('verify', '验收中', 'In acceptance', { openSession: 'review' }),
+      v('amended', '方案改过', 'Plan amended', { openSession: 'review' }),
       v('review', '等复核', 'To review', { openReview: 'releasable' }),
       v('supplement', '无法判断', 'Undecided', { supplement: 'verify' }),
       v('mismatch', '提交不一致', 'Commit differs', { reaccept: 'verify' }),
@@ -81,6 +84,13 @@ export const GROUPS: { zh: string; en: string; scenes: Scene[] }[] = [
       v('next', '已切到修复版本', 'On the fix version', { startDev: 'develop' }),
       v('done', '已发布', 'Released'),
       v('doneNoRecord', '已发布，没有验收记录', 'Released, no record'),
+    ],
+  },
+  {
+    zh: '没有允许', en: 'Not allowed', scenes: [
+      v('denied', '两项都没允许', 'Neither allowed'),
+      v('deniedFiles', '没允许看文件清单', 'File list not allowed'),
+      v('deniedVerify', '验收中，没允许看对话', 'In acceptance, sessions not allowed'),
     ],
   },
   {
