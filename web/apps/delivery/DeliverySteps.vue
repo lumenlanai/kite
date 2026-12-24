@@ -41,7 +41,7 @@ const emit = defineEmits<{ enter: [s: Stage['key']] }>()
 [data-mark='wait'] small { color: var(--k-warn); }
 [data-mark='stuck'] small { color: var(--k-bad); }
 .ds-days { position: absolute; right: 16px; bottom: 14px; left: 16px; height: min(38%, 72px); }
-@media (max-width: 680px) {
+@media (max-width: 1000px) {
   .ds { gap: 4px; }
   .ds-name { top: 9px; left: 4px; right: 4px; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 1px; text-align: center; }
   .ds-name b { font-size: 13px; }

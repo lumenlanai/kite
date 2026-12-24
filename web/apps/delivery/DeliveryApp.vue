@@ -25,7 +25,7 @@ import DeliveryRoundDialog from './DeliveryRoundDialog.vue'
 import DeliverySessionsDialog from './DeliverySessionsDialog.vue'
 import DeliveryTable, { type Kind, type Tab } from './DeliveryTable.vue'
 import DeliveryWaitingDialog from './DeliveryWaitingDialog.vue'
-import { byRole, count, lost, moveOf, type Waiting } from './work'
+import { moveOf, type Waiting } from './work'
 import './delivery.css'
 
 const props = defineProps<{
@@ -100,13 +100,7 @@ const line = computed(() => {
   const v = ver.value
   if (!v || !layer.value) return ''
   const said = homeOf(v).entries[layer.value]
-  if (layer.value === 'sessions') {
-    if (lost(v, 'kite')) return ''
-    const dev = byRole(v, 'dev')
-    const wait = count(dev, 'waiting')
-    const run = count(dev, 'running')
-    return [run ? t('delivery.center.running', { n: run }) : t('delivery.center.idle'), wait ? t('delivery.center.waiting', { n: wait }) : ''].filter(Boolean).join(' · ')
-  }
+  if (layer.value === 'sessions') return ''
   if (layer.value === 'output') return facts.value
   return said === '—' ? '' : said
 })
@@ -168,7 +162,7 @@ watch(() => [cur.value?.id, ver.value?.version, props.dependencies], () => { dia
         <KRailGroup :label="t('delivery.rail.products')" :count="products.length" />
         <KRailItem v-for="p in products" :key="p.id" :value="p.id" :selectable="!dependencies">
           {{ lt(p.name) }}
-          <template #meta><span class="delivery-mood" :data-mood="homes.get(p.id)!.mood"><b v-if="homes.get(p.id)!.todos.length && !dependencies">{{ homes.get(p.id)!.todos.length }}</b><i class="k-ico" :style="iconSrc(MOOD[homes.get(p.id)!.mood])" role="img" :aria-label="homes.get(p.id)!.title" :title="homes.get(p.id)!.title"></i></span></template>
+          <template #trail><span class="delivery-mood" :data-mood="homes.get(p.id)!.mood"><b v-if="homes.get(p.id)!.todos.length && !dependencies">{{ homes.get(p.id)!.todos.length }}</b><i class="k-ico" :style="iconSrc(MOOD[homes.get(p.id)!.mood])" role="img" :aria-label="homes.get(p.id)!.title" :title="homes.get(p.id)!.title"></i></span></template>
         </KRailItem>
         <button type="button" class="delivery-add" :disabled="!!dependencies" data-testid="delivery-add" @click="dialog = 'add'">
           <span class="k-ico" :style="iconSrc(plus)" aria-hidden="true"></span>{{ t('delivery.add') }}

@@ -113,7 +113,7 @@ const passedAll = { ...rc2, seeds: withAccept(acceptDone), items: all('passed'),
 const fixReqs = (idx: number[]): DeliveryRequirement[] => idx.map((i) => ({ id: `f${i}`, text: DONE[i], met: false }))
 const review2 = { ...rc2, seeds: withAccept(acceptDone), items: all('submitted') }
 
-const calmSeeds = develop.seeds.map((s) => (s.state === 'waiting' ? { ...s, state: 'running' as const, reason: undefined } : s))
+const calmSeeds = develop.seeds.map((s) => (s.state === 'waiting' ? { ...s, state: 'running' as const, reason: undefined, script: s.script && s.script.slice(0, -1) } : s))
 
 /** 云鸢这一版在每个状态下的样子。 */
 export const VERSIONS = {
