@@ -362,12 +362,12 @@ func (a *App) httpUninstallAddon(c *gin.Context) {
 	ctx := c.Request.Context()
 	if addonCustomKind(id) != "" {
 		_, err := a.changeCustomAddonWeb(ctx, actor, id, "delete")
-		addonHTTPResult(c, gin.H{"installId": id, "removed": true}, err)
+		addonHTTPResult(c, wire.PluginRemoved{InstallID: id, Removed: true}, err)
 		return
 	}
 	kept := a.keptPlugins(ctx, actor, id)
 	err := a.uninstallAddon(ctx, actor, id, "web")
-	addonHTTPResult(c, gin.H{"installId": id, "removed": true, "keptPlugins": kept}, err)
+	addonHTTPResult(c, wire.PluginRemoved{InstallID: id, Removed: true, KeptPlugins: kept}, err)
 }
 
 func (a *App) httpAddonCatalog(c *gin.Context) {

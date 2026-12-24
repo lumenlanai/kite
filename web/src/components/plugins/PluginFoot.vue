@@ -26,4 +26,6 @@ const visible = computed(() => !target.value || ui.activeTab === 'plugins')
 .pf :deep(button.danger) { border-color: var(--vermilion); background: var(--vermilion); color: var(--on-accent); min-width: 132px; }
 .pf :deep(.pf-msg) { min-width: 0; color: var(--ink-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pf :deep(.pf-msg.bad) { color: var(--verm-ink); }
+/* 手机上一行放不下：折成两行，仍不高过按钮，底栏高度不变。 */
+@media (max-width: 680px) { .pf :deep(.pf-msg) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.35; white-space: normal; } }
 </style>

@@ -807,3 +807,83 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
     await type(tid('plugins-search'), '')
   }
 }, 15_000)
+
+it('安装应用：权限逐项选完才能装；停在半路从断点接着装；停用、更新、卸载前后说清影响到谁', async () => {
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  const { useSettingsUiStore } = await import('../../stores/settingsUi')
+  const dep = (name: string, zh: string, state: string, more: Json = {}) => ({ plugin: name, name: lt(zh), minVersion: '1.0.0', optional: false, purpose: lt(`${zh}的用途`), state, ...more })
+  const app = [{ id: 'conversations', name: lt('查看关联的对话'), detail: lt('只看你或你的智能体关联给它的对话'), state: 'pending' }, { id: 'action_files', name: lt('查看关联会话的文件清单'), detail: lt('只看文件的名称、大小和时间，看不到内容'), state: 'pending' }]
+  const permissions = { tools: [], hosts: [], runOptions: [], app, reach: [{ kind: 'host', host: 'api.example.test' }, { kind: 'program' }, { kind: 'plugin', name: lt('笔记') }] }
+  const usedBy = [{ installId: 'ad_plan', name: lt('周计划'), effect: 'blocked' }]
+  const diff = {
+    added: [], removed: [], changed: [{ tool: 'x_get', field: 'subject', from: '', to: 'a: b' }, { tool: 'x_get', field: 'argumentNames', from: '', to: 'c=d' }], credentialsChanged: false, hostsChanged: [], serversChanged: false, widens: true,
+    permissionsAdded: [lt('查看关联会话的文件清单')], permissionsRemoved: [lt('旧内容')], dependenciesAdded: [dep('cal', '日历', 'missing')], dependenciesRemoved: [lt('邮件')], affectedApps: [{ installId: 'ad_r', name: lt('复盘'), effect: 'limited', lostTools: [lt('移动卡片')] }],
+  }
+  let first = true
+  let failing = true
+  const installs: Json[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const p = url.replace(/^\/api/, '')
+    if (p === '/plugins/inspect') return reply(200, {
+      ...preview('plan'), listing: listing('plan', '周计划'), permissions, dependencies: [dep('board', '看板', 'outdated', { installId: 'ad_board' }), dep('notes', '笔记', 'missing')],
+      plan: [{ plugin: 'board', action: first ? 'update_first' : 'upgrade', optional: false }, { plugin: 'notes', action: 'install', optional: false }], affectedApps: [{ installId: 'ad_r', name: lt('复盘'), effect: 'limited' }],
+    })
+    if (p === '/plugins' && init?.method === 'POST') {
+      installs.push(JSON.parse(init.body as string) as Json)
+      if (failing) return reply(200, { status: 'incomplete', steps: [{ plugin: 'board', status: 'done' }, { plugin: 'notes', status: 'failed', code: 'plugin_unavailable' }, { plugin: 'plan', status: 'pending' }] })
+      const plugin = base({ installId: 'ad_plan', name: 'plan', displayName: lt('周计划'), permissions, availableVersion: '1.1.0', availableDiff: diff, dependencies: [dep('board', '看板', 'disabled', { installId: 'ad_board' })] })
+      store.push(plugin, base({ installId: 'ad_board', name: 'board', displayName: lt('看板'), usedBy }))
+      return reply(200, { status: 'installed', plugin })
+    }
+    if (init?.method === 'DELETE') { store = store.filter((x) => p !== `/plugins/${x.installId}`); return reply(200, { removed: true, keptPlugins: [lt('看板'), lt('笔记')] }) }
+    return fake(url, init)
+  }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+  await router.push('/?settings=plugins&add=install&plugin=plan')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useSettingsUiStore().openAt('plugins')
+  w = mount(SettingsDialog, { attachTo: document.body, global: { plugins: [pinia, router] } })
+  const go = () => $<HTMLButtonElement>(tid('plugin-install'))!
+  const hint = () => $(tid('plugin-install-hint'))?.textContent ?? ''
+  const runs = () => $$('.pdr-row').map((x) => x.dataset.run ?? '')
+  const choose = (id: string, v: string) => click(`${tid(`app-permission-${id}`)} [data-v="${v}"]`)
+  await vi.waitFor(() => expect($(tid('plugin-confirm-uses'))).not.toBeNull())
+  // 要先单独更新的插件：给出入口，装不了。
+  expect([go().disabled, hint(), $(tid('plugin-dep-go-board'))!.textContent]).toEqual([true, '先更新「看板」再安装', '去更新'])
+  first = false
+  await click(tid('plugins-crumb-root'))
+  await router.push('/?settings=plugins&add=install&plugin=plan')
+  await vi.waitFor(() => expect(hint()).toBe('还有 2 项没选'))
+  expect([go().disabled, go().textContent, $$('[data-v][aria-checked="true"]').length, $(tid('plugin-confirm-affected'))!.textContent]).toEqual([true, '安装 2 项', 0, '顺带更新后，这些应用会受影响：复盘'])
+  expect([$(tid('app-reach-sent'))!.textContent, $(tid('app-reach-written'))!.textContent]).toEqual(['看到的内容可能发到：api.example.test、它自己的程序', '看到的内容可能写进：笔记'])
+  await choose('conversations', 'allow')
+  expect([go().disabled, hint()]).toEqual([true, '还有 1 项没选'])
+  await choose('action_files', 'deny')
+  expect([go().disabled, hint()]).toEqual([false, ''])
+  await click(tid('plugin-install'))
+  expect([runs(), go().textContent, toasts()]).toEqual([['done', 'failed'], '继续安装', ['暂时连不上，请稍后再试。已安装 1 项，「笔记」没装上。继续安装会从这里开始']])
+  failing = false
+  await click(tid('plugin-install'))
+  await vi.waitFor(() => expect($(tid('plugin-detail-uses'))).not.toBeNull())
+  expect(installs.map((x) => x.choices)).toEqual([{ conversations: 'allow', action_files: 'deny' }, { conversations: 'allow', action_files: 'deny' }])
+  expect(installs[0]!.idempotencyKey).toBe(installs[1]!.idempotencyKey)
+  // 更新前：每一处要你确认的变化都写得出原因。
+  await router.push('/?settings=plugins&plugin=ad_plan&open=upgrade')
+  await vi.waitFor(() => expect($(tid('plugin-diff'))).not.toBeNull())
+  const said = $(tid('plugin-diff'))!.textContent!
+  for (const x of ['确认卡从哪里取说明有变化', '确认卡上各项内容的叫法有变化', '查看关联会话的文件清单', '旧内容', '日历', '邮件']) expect(said).toContain(x)
+  expect($(tid('plugin-affected'))!.textContent).toContain('复盘用不了：移动卡片')
+  // 停用被应用用着的插件：先列名单，确认了才停。
+  await router.push('/?settings=plugins&plugin=ad_board')
+  await vi.waitFor(() => expect($(tid('plugin-used-by'))?.textContent).toContain('周计划'))
+  await click(tid('plugin-more'))
+  await click(tid('plugin-disable'))
+  expect([$(tid('plugin-affected'))!.textContent!.includes('周计划'), store.find((x) => x.installId === 'ad_board')!.state]).toEqual([true, 'active'])
+  await click(tid('plugin-confirm-go'))
+  await vi.waitFor(() => expect(store.find((x) => x.installId === 'ad_board')!.state).toBe('disabled'))
+  await router.push('/?settings=plugins&plugin=ad_plan&open=uninstall')
+  await vi.waitFor(() => expect($(tid('plugin-confirm'))?.dataset.kind).toBe('uninstall'))
+  await click(tid('plugin-confirm-go'))
+  await vi.waitFor(() => expect(toasts()).toEqual(['已卸载「周计划」。仍保留：看板、笔记，可单独卸载']))
+})

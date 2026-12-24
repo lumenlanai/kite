@@ -27,12 +27,13 @@ export type HostDialog =
   | { kind: 'connect'; catalogId: string; catalog: OpsCatalogEntry[]; replacement?: OpsConnection; credential?: OpsCredentialRef; done: (changed: boolean) => void }
   | { kind: 'join'; serverId: string; name: string; address: string; done: (changed: boolean) => void }
   | { kind: 'release'; serverId: string; name: string; done: (changed: boolean) => void }
+  | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }
   | { kind: 'file'; file: ActionFilePreview; done: (changed: boolean) => void }
   | { kind: 'start'; app: string; prefill: string; started: (sessionId: string) => void; done: (changed: boolean) => void }
   | { kind: 'link'; installId: string; key: string; options: LinkOption[]; cover: string; done: (changed: boolean) => void }
 
-/** 每个目标能带的参数；builtin 只许自带应用。表里没有的目标、没列出的参数一律拒绝。 */
-const TARGETS = new Map<string, { params: string[]; builtin?: boolean }>(Object.entries({
+/** 每个目标能带的参数；builtin 只许自带应用。表里没有的目标、没列出的参数一律拒绝；ignore 的多带了也照开，带来的一概不看。 */
+const TARGETS = new Map<string, { params: string[]; builtin?: boolean; ignore?: boolean }>(Object.entries({
   plugin: { params: ['installId', 'focus'], builtin: true },
   device: { params: ['machineId'], builtin: true },
   'plugin.add': { params: [], builtin: true },
@@ -46,6 +47,7 @@ const TARGETS = new Map<string, { params: string[]; builtin?: boolean }>(Object.
   'action.file': { params: ['actionId', 'path', 'version'] },
   'session.new': { params: ['prefill', 'key', 'role', 'covers'] },
   'link.pick': { params: ['key', 'options', 'cover'] },
+  'app.permissions': { params: [], ignore: true },
 }))
 const MAX_PREFILL = 20_000
 
@@ -116,7 +118,7 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
     const spec = TARGETS.get(target)
     if (!app || !spec) return null
     if (spec.builtin && !app.builtin) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
-    if (Object.keys(params).some((k) => k !== 'installId' && !spec.params.includes(k))) return null
+    if (!spec.ignore && Object.keys(params).some((k) => k !== 'installId' && !spec.params.includes(k))) return null
     switch (target) {
       case 'session': {
         const sessionId = str(params.sessionId)
@@ -213,6 +215,8 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
         if (!serverId) return null
         return show((done) => ({ kind: 'release', serverId, name: str(params.name), done }))
       }
+      case 'app.permissions':
+        return show((done) => ({ kind: 'permissions', installId: app.installId, done }))
       default:
         return null
     }

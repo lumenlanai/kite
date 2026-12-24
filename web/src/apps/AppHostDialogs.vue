@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 应用请宿主打开的几个弹框（kite/host.open）：添加 / 换凭据 / 重新确认一家服务、加入设备、释放服务器、看会话文件、新建对话、关联对话。
+// 应用请宿主打开的几个弹框（kite/host.open）：添加 / 换凭据 / 重新确认一家服务、加入设备、释放服务器、看会话文件、新建对话、关联对话、这个应用可以看到什么。
 // 弹框是核心自己的（凭据只在这里经保管页选，应用看不到）；关上之后由 hostOpen.ts 回包，告诉应用有没有改动。
 import { defineAsyncComponent, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -8,6 +8,7 @@ import AddConnectionDialog from '../components/ops/AddConnectionDialog.vue'
 import ServerReleaseDialog from '../components/ops/ServerReleaseDialog.vue'
 import ServerEditDialog from '../components/devices/ServerEditDialog.vue'
 import ServerCredentialDialog from '../components/devices/ServerCredentialDialog.vue'
+import AppPermissionDialog from '../components/plugins/AppPermissionDialog.vue'
 import type { SSHServerView } from '../wire/sshServers'
 import { saveActionFile } from '../api/actionFilePreview'
 import { toastError } from '../composables/useToast'
@@ -48,6 +49,7 @@ function settings(serviceId: string, focus?: 'egress') {
     @close="finish" @connected="changed = true" @refresh="changed = true" @settings="settings"
   />
   <ServerReleaseDialog v-else-if="dialog?.kind === 'release'" :server-id="dialog.serverId" :name="dialog.name" @close="finish" @released="changed = true" />
+  <AppPermissionDialog v-else-if="dialog?.kind === 'permissions'" :install-id="dialog.installId" @close="finish" @changed="changed = true" />
   <template v-else-if="dialog?.kind === 'join' && joinOpen">
     <ServerEditDialog v-if="!joinCredentials" :server="joinEditing" :prefill="{ name: dialog.name, host: dialog.address }" @saved="joined" @close="finish" />
     <ServerCredentialDialog v-else :server="joinCredentials" @close="finish" @saved="finish" @edit="joinEditing = joinCredentials; joinCredentials = undefined" />

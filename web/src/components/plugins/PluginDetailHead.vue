@@ -44,7 +44,7 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
 </script>
 
 <template>
-  <header class="pdh">
+  <header class="pdh" :class="{ app: p.app }">
     <PluginTile :name="pname(p)" :kind="p.kind" :size="44" :icon-sha256="p.iconSha256" />
     <h2 data-testid="plugin-pane-title">{{ pname(p) }}</h2>
     <span class="pdh-r">
@@ -90,5 +90,7 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
 .pdh-bar[data-tone='warn'] { border-color: var(--gold-line); background: var(--gold-wash); color: var(--gold-ink); }
 .pdh-bar[data-tone='bad'] { border-color: color-mix(in srgb, var(--vermilion) 40%, transparent); background: var(--verm-wash); color: var(--verm-ink); }
 .pdh-bar[data-tone='az'] { border-color: var(--azure-soft); background: var(--azure-wash); color: var(--azure-ink); }
+/* 应用多一个「打开」和一枚标记，手机上放到名字下面，名字不被挤成一字一行。 */
+@media (max-width: 560px) { .pdh.app { flex-wrap: wrap; gap: 8px 14px; } .pdh.app h2 { flex-basis: calc(100% - 58px); } .pdh.app .pdh-r { padding-left: 58px; } }
 @media (max-width: 560px) { .pdh-bar { flex-wrap: wrap; } .pdh-bar-t { flex-basis: calc(100% - 28px); } }
 </style>

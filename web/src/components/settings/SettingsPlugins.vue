@@ -26,7 +26,7 @@ import { usePluginsHub } from '../plugins/usePluginsHub'
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error']; vaultChanged: [] }>()
 const ui = useSettingsUiStore()
 const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close(), onVault: () => emit('vaultChanged') })
-const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
+const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
 const { keys, editing, replacing, opening } = key
 hub.mount()
 const catalog = usePluginCatalog(query, findCat)
@@ -39,7 +39,7 @@ const crumb = computed(() => {
   const v = view.value
   if (v.v === 'service' && !v.id) return pt('plugins.own.service')
   if (v.v === 'guide' && !v.id) return pt('plugins.own.guide')
-  if (v.v === 'add') return v.listing ? lt(v.listing.displayName) : pt('plugins.add.tab.url')
+  if (v.v === 'add') return v.listing ? lt(v.listing.displayName) : pt(v.name ? 'plugins.add' : 'plugins.add.tab.url')
   const p = sel.value ?? ('id' in v ? byId(v.id) : undefined)
   return p ? pname(p) : ''
 })
@@ -81,8 +81,8 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
       <div class="sp-scroll" :class="{ flow: inFlow }">
         <div class="pv-col" data-testid="plugins-column">
           <PluginAddFlow
-            v-if="view.v === 'add'" :key="`a${viewKey}`" :confirm="view.confirm" :listing="view.listing" :url="view.url"
-            @back="backFromAdd" @installed="(id, name) => onSaved(id, name, 'plugins.toast.installed')"
+            v-if="view.v === 'add'" :key="`a${viewKey}`" :confirm="view.confirm" :listing="view.listing" :name="view.name" :url="view.url"
+            @dep="onDep" @back="backFromAdd" @installed="(id, name) => onSaved(id, name, 'plugins.toast.installed')"
           />
           <PluginServiceForm
             v-else-if="view.v === 'service'" :key="`s${viewKey}`" :plugin="byId(view.id)" :focus="view.focus"
@@ -100,7 +100,7 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
           <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" @changed="onUpdateChanged" />
           <template v-else-if="sel">
             <PluginGuideDetail v-if="sel.kind === 'custom_guide'" :key="`dg${sel.installId}`" :plugin="sel" :plugins="list ?? []" @act="act" />
-            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" :key-name="keys[sel.installId]?.name" :key-busy="opening === sel.installId" @act="act" @policy="setPolicy" @peek-key="key.peek" />
+            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" :key-name="keys[sel.installId]?.name" :key-busy="opening === sel.installId" @act="act" @policy="setPolicy" @peek-key="key.peek" @dep="onDep" @changed="replace" />
           </template>
         </div>
       </div>
