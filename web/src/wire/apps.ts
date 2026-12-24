@@ -30,7 +30,93 @@ export interface AppData {
   app: string
   values: Record<string, unknown>
   version: number
+  linkKeys?: string[]
+  links?: AppLinks
 }
+export interface AppLinks {
+  sessions?: AppLinkedSession[]
+  actions?: AppLinkedAction[]
+  pulls?: AppLinkedPull[]
+}
+export interface AppLinkedSession { id: string; roles?: string[]; covers?: string[] }
+export interface AppLinkedAction { id: string; lanes?: Record<string, string[]> }
+export interface AppLinkedPull { repo: string; number: number; covers?: string[] }
+export interface AppLinksChange { key: string; add: AppLinks; remove: AppLinks }
+export interface LinkedWork {
+  counts: LinkedCounts
+  unmatchedByRole: Record<string, number>
+  attention: LinkedAttention[]
+  attentionTotal: number
+  attentionMore: boolean
+  unavailableSources: string[]
+  observedAt: string
+  sessions?: LinkedSession[]
+  nextAfter?: string
+  covers?: LinkedCover[]
+  lanes?: LinkedLane[]
+  pulls?: LinkedPull[]
+}
+export interface LinkedCounts {
+  running: number
+  waiting: number
+  stalled: number
+  offline: number
+  inactive: number
+  blockedLanes: number
+}
+export interface LinkedAttention {
+  kind: 'decision' | 'waiting' | 'todo'
+  title: string
+  at: string
+  decisionId?: string
+  sessionId?: string
+  actionId?: string
+}
+export interface LinkedSession {
+  sessionId: string
+  title?: string
+  agent?: string
+  machineName?: string
+  roles?: string[]
+  covers?: string[]
+  lane?: LinkedLaneInfo
+  state: 'unavailable' | 'ended' | 'offline' | 'waiting' | 'running' | 'stalled' | 'idle'
+  waitingReason?: string
+  since?: string
+  summary?: string
+}
+export interface LinkedLaneInfo { title?: string; status?: string }
+export interface LinkedCover {
+  cover: string
+  waiting: number
+  running: number
+  stopped: number
+  lanesPlanned: number
+  lanesOther: number
+  pulls: number
+}
+export interface LinkedLane { actionId: string; title?: string; status: string; reportDoc?: string; sessionId?: string }
+export interface LinkedPull { repo: string; number: number; url?: string; covers?: string[] }
+export interface AppConversation {
+  sessionId: string
+  items: AppConversationItem[]
+  olderSeq?: number
+  lastSeq: number
+}
+export interface AppConversationItem {
+  id: string
+  seq: number
+  kind: string
+  text?: string
+  tool?: string
+  summary?: AppConversationSummary
+  state?: string
+  at?: number
+}
+export interface AppConversationSummary { desc?: string; server?: string; tool?: string }
+export interface AppFileLayer { folders: AppFolder[]; files: AppFile[]; nextAfter?: string }
+export interface AppFolder { name: string; path: string; count: number; bytes: number }
+export interface AppFile { name: string; path: string; bytes: number; updatedAt?: string; version: number }
 export interface AppStateView {
   state: unknown | null
   maxBytes: number

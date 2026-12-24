@@ -72,18 +72,25 @@ func TestAppPermissions(t *testing.T) {
 			addonFixtureOptions{name: name, prefix: name, protocol: "1.3", servers: `{}`, tools: `{}`, views: views,
 				app: decl(`["kite:kite_get_plugin"]`, permissions), assets: map[string][]byte{"skills/" + name + "/SKILL.md": []byte("# Peek")}})
 	}
+	// Nothing is linked: the session and action named are out of reach, and the
+	// linked work of an empty key is empty.
+	unlinked := map[string]gin.H{"kite_get_linked_work": {"key": "links:none"},
+		"kite_read_conversation": {"sessionId": "s-mcp-fixture"}, "kite_list_action_files": {"actionId": "tk_none"}}
 	call := func(web relaytest.Client, id, tool string) wire.AppCallReply {
-		reply := web.Request(http.MethodPost, "/v1/apps/"+id+"/calls", gin.H{"view": "main", "name": tool, "arguments": gin.H{}, "idempotencyKey": ""})
+		reply := web.Request(http.MethodPost, "/v1/apps/"+id+"/calls", gin.H{"view": "main", "name": tool, "arguments": unlinked[tool], "idempotencyKey": ""})
 		var out wire.AppCallReply
 		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &out))
 		return out
 	}
-	// An allowed call passes the check and, until linked work exists, finds nothing.
+	// An allowed call passes the check and finds only what is linked.
 	const allowed, refused, undeclared = "not_found", "app_permission_required", "app_tool_undeclared"
 	sees := func(web relaytest.Client, id, conversations, files string) {
 		t.Helper()
 		for tool, want := range map[string]string{"kite_get_linked_work": conversations,
 			"kite_read_conversation": conversations, "kite_list_action_files": files} {
+			if tool == "kite_get_linked_work" && want == allowed {
+				want = ""
+			}
 			mcpCheck.Equal(t, want, call(web, id, tool).Code, tool)
 		}
 	}

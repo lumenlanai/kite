@@ -100,6 +100,13 @@ func (a *App) turnInFlight(sessionID string) bool {
 	return a.sessions.HasUnconsumedTurnGeneration(sessionID, generation)
 }
 
+// summaryOf is what the session last said about itself, kept in memory only.
+func (d *declaredStatuses) summaryOf(sessionID string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.latest[sessionID].Summary
+}
+
 func (d *declaredStatuses) note(sessionID, state, cursorRef, summary string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
