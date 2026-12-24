@@ -32,6 +32,7 @@ func TestManifestContract(t *testing.T) {
 		{name: "registered name", prefix: "vellum", err: addon.ErrPrefixTaken},
 		{name: "missing cost preview", extra: `,"risk":"cost"`, field: "tools.read.previewTool"},
 		{name: "subject needs 1.3", extra: `,"risk":"read","subject":{"tool":"read","path":"a"}`, field: "tools.read.subject"},
+		{name: "argument names need 1.3", extra: `,"argumentNames":{}`, field: "tools.read.argumentNames"},
 		{name: "call deadline", extra: `,"timeoutSec":46`, field: "tools.read.timeoutSec"},
 		{name: "command placeholder", mcp: `{` + schema + `,"mcpServers":{"mosaic":{"type":"stdio","command":"${PLUGIN_ROOT}/bin/server"}}}`, field: "mcpServers.mosaic.command"},
 		{name: "bare command", mcp: `{` + schema + `,"mcpServers":{"mosaic":{"type":"stdio","command":"server"}}}`, field: "mcpServers.mosaic.command"},
@@ -198,6 +199,9 @@ func checkComposedContract(t *testing.T) {
 
 	long, huge := strings.Repeat("a", 201), `"title":"`+strings.Repeat("a", 16000)+`",`
 	const dep, round = "dependencies.0.", "tools.get_round."
+	const bare = `"inputSchema":{"type":"object"},`
+	const named = `"inputSchema":{"type":"object","properties":{"note":{}}},"argumentNames":{`
+	why := `"note":{"zh":"理由","en":"Why"}},`
 	for _, tc := range []struct{ field, old, new string }{
 		{"description", `"en":"See every step"`, `"en":""`},
 		{"description", `See every step`, long},
@@ -231,6 +235,11 @@ func checkComposedContract(t *testing.T) {
 		{"tools.add.creates", `["server"]`, `[]`},
 		{"tools.add.creates", `["server"]`, `["a\u202eb"]`},
 		{"tools.add.creates", `["server"]`, `["server","server"]`},
+		{round + "argumentNames.other", bare, named + strings.Replace(why, "note", "other", 1)},
+		{round + "argumentNames.note", bare, named + `"note":{"en":"Why"}},`},
+		{round + "argumentNames.note", bare, named + `"note":{"zh":"理由"}},`},
+		{round + "argumentNames.note", bare, named + strings.Replace(why, "理由", strings.Repeat("理", 41), 1)},
+		{"tools.add.argumentNames.note", `"creates"`, `"argumentNames":{` + why + `"creates"`},
 		{"tools.add.subject.tool", `"creates"`, `"subject":{"tool":"none","path":"a"},"creates"`},
 		{"tools.add.subject.tool", `"creates"`, `"subject":{"tool":"add","path":"a"},"creates"`},
 		{round + "subject.tool", `"upstream":"vendor_get_round",`, `"upstream":"vendor_get_round","internal":true,"subject":{"tool":"get_round","path":"a"},`},
@@ -281,6 +290,10 @@ func checkComposedContract(t *testing.T) {
 		}
 	}
 	// Changes that do not widen are still listed for the person upgrading.
+	renamed := addon.Diff(valid, parse(change(base, bare, named+strings.Replace(why, "理由", strings.Repeat("理", 40), 1)))).Wire()
+	if renamed.Widens || len(renamed.Changed) != 1 || renamed.Changed[0].Field != "argumentNames" {
+		t.Errorf("argument names = %+v", renamed)
+	}
 	raised := addon.Diff(valid, parse(change(base, `"1.2.0"`, `"1.3.0"`))).Wire()
 	if raised.Widens || len(raised.DependenciesChanged) != 1 || raised.DependenciesChanged[0].MinVersion != "1.3.0" {
 		t.Errorf("raised minimum version = %+v", raised)

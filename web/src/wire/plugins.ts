@@ -68,7 +68,7 @@ export interface PluginCredentials {
 
 export interface PluginRiskChange {
   tool: string
-  field: 'risk' | 'confirmWrite' | 'previewTool' | 'subject' | 'internal' | 'server'
+  field: 'risk' | 'confirmWrite' | 'previewTool' | 'subject' | 'argumentNames' | 'internal' | 'server'
   from: string
   to: string
 }

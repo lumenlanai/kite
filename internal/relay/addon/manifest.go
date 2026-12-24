@@ -204,6 +204,7 @@ func Diff(old, next *Manifest) PluginDiff {
 			{"confirmWrite", strconv.FormatBool(previous.ConfirmWrite), strconv.FormatBool(t.ConfirmWrite)},
 			{"previewTool", previous.PreviewTool, t.PreviewTool},
 			{"subject", previous.Subject.String(), t.Subject.String()},
+			{argumentNamesField, argumentNamesText(previous.ArgumentNames), argumentNamesText(t.ArgumentNames)},
 			{"internal", strconv.FormatBool(previous.Internal), strconv.FormatBool(t.Internal)},
 			{"server", previous.Server, t.Server},
 		} {
@@ -284,6 +285,19 @@ func permissionNames(ids []string) []wire.LocalText {
 	return out
 }
 
+// argumentNamesField is listed for the person upgrading but never widens: it
+// changes what a card calls an argument, not what the plugin may do.
+const argumentNamesField = "argumentNames"
+
+// argumentNamesText is a tool's argument names as an upgrade shows them.
+func argumentNamesText(names map[string]LocalText) string {
+	var out []string
+	for _, argument := range slices.Sorted(maps.Keys(names)) {
+		out = append(out, argument+"="+names[argument].ZH+" / "+names[argument].EN)
+	}
+	return strings.Join(out, "; ")
+}
+
 // String is the subject as an upgrade shows it; none is empty.
 func (s *Subject) String() string {
 	if s == nil {
@@ -301,7 +315,8 @@ func serverHost(raw string) string {
 }
 
 func (d PluginDiff) Widens() bool {
-	if len(d.Changed) > 0 || d.CredentialsChanged || len(d.HostsChanged) > 0 || d.ServersChanged || d.ConnectChanged ||
+	renamesOnly := !slices.ContainsFunc(d.Changed, func(c wire.PluginRiskChange) bool { return c.Field != argumentNamesField })
+	if !renamesOnly || d.CredentialsChanged || len(d.HostsChanged) > 0 || d.ServersChanged || d.ConnectChanged ||
 		d.forwardingChanged || len(d.ForwardsChanged) > 0 || len(d.CreatesChanged) > 0 || len(d.DependenciesAdded) > 0 {
 		return true
 	}
