@@ -383,11 +383,13 @@ func (l Lock) validateDSH() error {
 	if l.Source != mirrorSourcePrefix {
 		return fmt.Errorf("agents lock: DSH source must use the mirror root")
 	}
-	if len(l.Patches) > 1 {
-		return fmt.Errorf("agents lock: duplicate patch metadata")
+	// 补丁按固定顺序应用：要么没有记录，要么两条齐全。
+	files := [...]string{"patches/dsh-acp-failure-data.patch", "patches/dsh-acp-steer.patch"}
+	if len(l.Patches) != 0 && len(l.Patches) != len(files) {
+		return fmt.Errorf("agents lock: incomplete patch metadata")
 	}
-	for _, p := range l.Patches {
-		if p.File != "patches/dsh-acp-failure-data.patch" || !sha256Hex.MatchString(p.SHA256) || !sha256Hex.MatchString(p.EntrySHA256) || strings.TrimSpace(p.Purpose) == "" {
+	for i, p := range l.Patches {
+		if p.File != files[i] || !sha256Hex.MatchString(p.SHA256) || !sha256Hex.MatchString(p.EntrySHA256) || strings.TrimSpace(p.Purpose) == "" {
 			return fmt.Errorf("agents lock: invalid patch metadata")
 		}
 	}

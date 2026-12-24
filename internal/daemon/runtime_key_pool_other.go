@@ -10,6 +10,6 @@ import (
 
 // W-WIN supplies the Windows pool/clock implementation in its own change.
 // Until then, no runtime injection is possible on these targets.
-func newRuntimeKeyPool() (*secretmem.Pool, string, error) {
+func newRuntimeKeyPool(int) (*secretmem.Pool, string, error) {
 	return nil, "clock_unavailable", errors.ErrUnsupported
 }

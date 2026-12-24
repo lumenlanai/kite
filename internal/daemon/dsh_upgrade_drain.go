@@ -32,7 +32,7 @@ func (s *acpSession) lifecycleRun() string {
 func (s *acpSession) holdIdleForUpgrade(*ProcSupervisor, *termDeliveryQueue) (release func(), idle bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state != dshIdle || s.configuring || s.upgradeHold || s.inflight != nil || len(s.turnPrompts) != 0 || len(s.held) != 0 || s.turn != nil {
+	if s.state != dshIdle || s.configuring || s.upgradeHold || s.inflight != nil || len(s.turnPrompts) != 0 || len(s.held) != 0 || s.steering != nil || s.turn != nil {
 		return nil, false
 	}
 	if s.hasBlockingPermissionLocked() {

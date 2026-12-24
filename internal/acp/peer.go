@@ -234,6 +234,11 @@ func (pd *Pending) Abandon() {
 	pd.p.mu.Unlock()
 }
 
+// Cancel asks the peer to give up on this request. Its response still arrives and is still awaited.
+func (pd *Pending) Cancel() error {
+	return pd.p.Notify("$/cancel_request", map[string]any{"requestId": json.RawMessage(pd.key)})
+}
+
 // Wait 等响应并把 result 解进 out；JSON-RPC 错误原样作为 *Error 返回。等完（无论成败）就放弃登记。
 func (pd *Pending) Wait(ctx context.Context, out any) error {
 	defer pd.Abandon()

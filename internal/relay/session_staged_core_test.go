@@ -264,6 +264,65 @@ func TestStagedListCorePath(t *testing.T) {
 		}
 		t.Fatal("capability change did not repush the busy list")
 	})
+	t.Run("in_turn_pair", func(t *testing.T) {
+		app, dc, s, _ := newSendNowRelay(t, "turn_end")
+		out, err := app.stagedDo(context.Background(), s.ID, stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{
+			ID: "q", Text: "暂存消息", At: app.staged.nowMs(), Owner: "alice", Source: "web"}}, nil)
+		if err != nil || !out.OK {
+			t.Fatalf("stage: %+v %v", out, err)
+		}
+		web := fakeDaemonConn()
+		web.actor = "alice"
+		app.hub.addWeb(web)
+		pushed := func(inTurn bool, until string) {
+			t.Helper()
+			current, _ := app.sessions.Get(s.ID)
+			if view := app.stagedView(s.ID, stagedq.Empty()); view.SendNowMode != "turn_end" || view.SendNowInTurn != inTurn || app.nativeQueuedUntil(current) != until {
+				t.Fatalf("view=%+v until=%s", view, app.nativeQueuedUntil(current))
+			}
+		}
+		report := func(inTurn bool) {
+			t.Helper()
+			raw, err := json.Marshal(mustFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: s.ID, Options: wire.RuntimeOptions{
+				Source: wire.RuntimeSourceSendNow, At: time.Now(), SendNowMode: wire.SendNowTurnEnd, SendNowInTurn: inTurn}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			collectDaemonFrames(web)
+			app.dispatchCurrentDaemonMessage("M1", dc, websocket.TextMessage, raw)
+			for _, frame := range collectDaemonFrames(web) {
+				var list wire.StagedList
+				if frame.Type == wire.TypeSessionStaged && frame.Decode(&list) == nil && list.SendNowInTurn == inTurn {
+					return
+				}
+			}
+			t.Fatalf("sendNowInTurn=%v alone did not repush the busy list", inTurn)
+		}
+		report(true)
+		pushed(true, "tool")
+		// A later snapshot without a mode keeps the pair.
+		if _, err := app.sessions.SetRuntimeOptions(s.ID, wire.RuntimeOptions{Source: wire.RuntimeSourceObserved, At: time.Now(), Model: "deepseek-flash"}); err != nil {
+			t.Fatal(err)
+		}
+		pushed(true, "tool")
+		// An older runtime reports the mode alone: the flag goes with it.
+		report(false)
+		pushed(false, "turn_end")
+		// Reattach follows the same rule.
+		reattach := func(mode string) {
+			t.Helper()
+			if err := app.sessions.Start(wire.SessionStarted{SessionID: s.ID, MachineID: "M1", Agent: s.Agent, Vendor: s.Vendor, Workspace: "/w",
+				StartedBy: "alice", TUI: true, Transport: wire.SessionTransportACP,
+				RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: time.Now(), SendNowMode: mode}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		report(true)
+		reattach("")
+		pushed(true, "tool")
+		reattach(wire.SendNowTurnEnd)
+		pushed(false, "turn_end")
+	})
 	e := newStagedCoreEnv(t)
 
 	// 一轮在跑：两条都进列表，不送。
