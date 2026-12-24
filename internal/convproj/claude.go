@@ -40,6 +40,7 @@ type claudeRecord struct {
 	Timestamp           string `json:"timestamp"`
 	Version             string `json:"version"`
 	Effort              string `json:"effort"`
+	PermissionMode      string `json:"permissionMode"`
 	DurationMs          int64  `json:"durationMs"`
 	Operation           string `json:"operation"`
 	Content             string `json:"content"`
@@ -98,6 +99,8 @@ type claudeImpl struct {
 	lastUser string
 	// seen：读过的记录 uuid（含被回退撤掉的）。同一条记录再读一遍不产生任何变化，也不把撤掉的旁支复活。
 	seen map[string]struct{}
+	// current：已经读到这次启动之后写的记录。permission-mode 行不带时间，靠它与上一次启动留下的旧行分开。
+	current bool
 }
 
 func newClaudeImpl() *claudeImpl {
@@ -106,7 +109,7 @@ func newClaudeImpl() *claudeImpl {
 
 // 已知但不进对话的记录类型：静默忽略，不计入「未知」。
 var claudeIgnoredTypes = map[string]bool{
-	"last-prompt": true, "mode": true, "permission-mode": true, "atis-latch": true, "ai-title": true,
+	"last-prompt": true, "mode": true, "atis-latch": true, "ai-title": true,
 	"file-history-snapshot": true, "cost-state": true, "api-request-blob": true,
 	"api-request-shape": true,
 }
@@ -131,7 +134,7 @@ func (c *claudeImpl) feed(p *Projection, line []byte, off, end int64) {
 			}
 		}
 		if r.Operation == "enqueue" {
-			if id := p.opt.Pairing.queued(r.Content); id != "" {
+			if id := p.opt.Pairing.queued(p.srcPath, off, parseMS(r.Timestamp), r.Content); id != "" {
 				if !p.replaying {
 					p.pairs = append(p.pairs, PairEvent{DeliveryID: id, Kind: PairQueued})
 				}
@@ -145,6 +148,9 @@ func (c *claudeImpl) feed(p *Projection, line []byte, off, end int64) {
 				p.live.outputSince, p.live.outputSrc = at, wire.ConvOutputRequest
 			}
 		}
+		return
+	case "permission-mode":
+		c.permission(p, r.PermissionMode)
 		return
 	default:
 		if !claudeIgnoredTypes[r.Type] {
@@ -168,6 +174,12 @@ func (c *claudeImpl) feed(p *Projection, line []byte, off, end int64) {
 	}
 	c.link(p, &r)
 	at := parseMS(r.Timestamp)
+	if at > 0 && at >= p.opt.ReportFrom {
+		c.current = true
+	}
+	if r.Type == "user" {
+		c.permission(p, r.PermissionMode)
+	}
 	c.subtaskHandback(p, &r)
 	c.taskNotifications(p, &r, at)
 	switch r.Type {
@@ -216,6 +228,14 @@ func (c *claudeImpl) feed(p *Projection, line []byte, off, end int64) {
 		case "hook_additional_context":
 			c.interjected(p, &r, at)
 		}
+	}
+}
+
+// permission 记下这次启动里终端当前的权限档（Claude Code 自己的叫法）。它写在单独的 permission-mode 行里，
+// 也随每条用户输入带一份。补读历史时同样要记：那几行可能就是这次启动刚写的。
+func (c *claudeImpl) permission(p *Projection, mode string) {
+	if mode != "" && c.current && !p.replaying && !p.opt.Child && p.opt.PermissionSink != nil {
+		p.permission = mode
 	}
 }
 

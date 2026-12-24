@@ -672,7 +672,9 @@ var agentRows = map[string]agentRow{
 			// 做不到就如实说（readOnlyBestEffort → UnappliedOptions），不假装生效。
 			readOnlyBestEffort: true,
 			permissions: map[string]headlessPermissionForm{
-				headlessPermissionAutomation: {args: []string{"--tools", "Read,Glob,Grep"}}, // 待真机核实
+				// 读文件与联网搜索，不开读网页：无人值守时能读文件又能访问任意网址，内容可能被带出去。
+				// 搜索在一次性调用里要另行放行。
+				headlessPermissionAutomation: {args: []string{"--tools", "Read,Glob,Grep,WebSearch", "--allowedTools", "WebSearch"}},
 				// Linux 实测（2.1.357）：建、改、删全程不询问。
 				headlessPermissionAutomationWrite: {args: []string{"--dangerously-skip-permissions"}},
 				headlessPermissionReadOnly:        {args: []string{"--permission-mode", "auto"}},

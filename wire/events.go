@@ -3763,8 +3763,9 @@ type ContainerSnapshotResult struct {
 	ContainerID string `json:"containerId"`
 	Op          string `json:"op"`
 	Seq         int64  `json:"seq"`
-	Status      string `json:"status"`         // ok | error
-	Code        string `json:"code,omitempty"` // snapshot_pack_failed | snapshot_upload_failed | snapshot_restore_mismatch | snapshot_restore_unsafe
+	Status      string `json:"status"`           // ok | error
+	Code        string `json:"code,omitempty"`   // snapshot_pack_failed | snapshot_upload_failed | ContainerSnapshotUploadExists | snapshot_restore_mismatch | snapshot_restore_unsafe
+	Detail      string `json:"detail,omitempty"` // cause for the relay's log; never a signed address or a file name
 	Bytes       int64  `json:"bytes,omitempty"`
 	SHA256      string `json:"sha256,omitempty"`
 	Skipped     int    `json:"skipped,omitempty"` // pack：跳过的链接与特殊文件个数
@@ -3814,8 +3815,9 @@ type HostedRunOutput struct {
 // 托管 daemon → relay：本机转发口看到平台拒绝时上报
 type ContainerGatewayEvent struct {
 	ContainerID string `json:"containerId"`
-	Event       string `json:"event"` // ContainerGatewayUsageLimitReached | ContainerGatewayBudgetExhausted | ticket_rejected:<reason> | gateway_missing
-	At          int64  `json:"at"`    // 毫秒
+	Event       string `json:"event"`            // ContainerGatewayUsageLimitReached | ContainerGatewayBudgetExhausted | ticket_rejected:<reason> | gateway_missing
+	At          int64  `json:"at"`               // 毫秒
+	Detail      string `json:"detail,omitempty"` // cause of a rejected ticket, for the relay's log
 }
 
 const (

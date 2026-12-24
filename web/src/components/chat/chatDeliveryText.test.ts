@@ -40,6 +40,7 @@ describe('deliveryStateText 失败原因与新状态', () => {
     expect([deliveryStateText('zh', 'waiting_previous', {}), deliveryStateText('en', 'waiting_previous', {})]).toEqual(['等前一条读到后发送', 'Will be sent after the previous message is read'])
     expect([deliveryStateText('zh', 'written_locked', {}), deliveryStateText('en', 'written_locked', {})]).toEqual(['它已经读到，撤不回了', "It has already been read and can't be withdrawn"])
     expect(deliveryStateText('zh', 'delivered', { showDelivered: true, command: 'shell', reason: 'shell_running' })).toBe('命令正在运行')
+    expect([deliveryStateText('zh', 'not_confirmed', { reason: 'start_unconfirmed' }), deliveryStateText('en', 'not_confirmed', { reason: 'start_unconfirmed' })]).toEqual(['没能确认，请先看一眼终端', "Couldn't confirm. Check the terminal first"])
     expect([deliveryStateText('zh', 'delivered', { showDelivered: true, command: 'slash' }), deliveryStateText('en', 'delivered', { showDelivered: true, command: 'slash' })]).toEqual(['命令已执行', 'Command ran'])
   })
 })

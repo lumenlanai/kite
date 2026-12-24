@@ -175,6 +175,11 @@ export interface DecisionsHook {
   bodies?: Partial<Record<'create_confirm' | 'storage_cleanup', Component>>
   extraCards?: Record<string, { matches(d: Partial<DecisionView>): boolean; component: Component }>
   storageCleanup?: StorageCleanupApi
+  /**
+   * 整理「等你决定」的牌堆：弹框打开时调用一次，返回的函数收到筛选后的卡、给出要放进牌堆的卡（可以几张收成一张，也可以换次序）。
+   * 只影响牌堆和「第几张，共几张」，等你决定的件数不变。inScope 判断一张卡在不在当前筛选里。没人提供时原样显示。
+   */
+  useDeck?(): (cards: DecisionView[], inScope: (d: DecisionView) => boolean) => DecisionView[]
 }
 
 /** 行动文件页的删除流程（预览 → 确认 → 结果）：对话框与结果条读它的状态。 */

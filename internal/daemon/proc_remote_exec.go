@@ -491,7 +491,8 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		return resp
 	}
 	defer func() { l.unregisterRemoteAgentCancel(req.ReqID); cancel() }()
-	processEnv := envWithout(withoutDeerlightTaskEnv(os.Environ()), codexOriginEnv)
+	// 本机程序自己的接入令牌只归它自己用，起智能体时各家都不带。
+	processEnv := envWithout(withoutDeerlightTaskEnv(os.Environ()), codexOriginEnv, "KITE_DAEMON_TOKEN")
 	processEnv = append(processEnv, permissionEnv...)
 	// 为子进程补全 Git 所需的环境配置。user namespace 中的系统 SSH 配置
 	// 属主看起来是 nobody 而整份被拒，gh 的 keyring 因 DBus 不可达而回退到过期文件。
@@ -520,7 +521,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		req.EphemeralEnv = nil
 	}
 
-	processEnv = automationProcessEnv(processEnv, sealed, req.PermissionMode)
+	processEnv = automationProcessEnv(processEnv, sealed)
 
 	keyResult := l.runtimeKeys.EnvFor(childCtx, vendor, processEnv, headlessRun, runtimePlan(req.KeySource, req.KeyVersion))
 	keyHanded := false
@@ -855,7 +856,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		flagRetried = true
 		argv = removeLaunchFlag(argv, gate)
 		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir) // cmd.Env 起过进程后已清空，nil 会继承整个环境
+		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
 		launchAt = time.Now()
 		r = runOnce(retry, nil)
 	}

@@ -1,6 +1,11 @@
 {
   "base": "v0.52.0",
-  "inherited": [],
+  "inherited": [
+    {
+      "merge": "48d9ad4a7a64f7c716c8b9b107ca897b66ef32a0",
+      "note": "v0.49.20 合入带来的测试不算进本版：扣掉这次合并相对第一父提交的净增（7 个函数、1332 行）"
+    }
+  ],
   "limits": {
     "functions": 5,
     "lines": 2591

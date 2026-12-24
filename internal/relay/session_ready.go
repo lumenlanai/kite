@@ -11,10 +11,19 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+// sessionStartHandled 在一次 session.started 处理完、生命周期锁都放开之后收尾：同步续接沿用的档，放掉起会话的名额，
+// 再看有没有等着的升级。
+func (a *App) sessionStartHandled(machineID, sid string) {
+	a.confirmPermissionResume(sid)
+	a.upgradeScheduler.completeStart(machineID)
+	a.wakeUpgrade(machineID)
+}
+
 func (a *App) applySessionReady(machineID string, ev wire.SessionReady) error {
 	if err := a.applySessionReadyFact(machineID, ev); err != nil {
 		return err
 	}
+	a.confirmPermissionResume(ev.SessionID)
 	// daemon 此刻一定已登记该会话：把观众态再发一次，补上登记前被丢的那一帧（不看边沿记忆）。
 	a.viewers.refreshSession(ev.SessionID)
 	go a.onContainerConversationReady(a.backgroundParent(), machineID, ev)

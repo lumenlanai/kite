@@ -17,7 +17,7 @@ import ChatShellBlock from './ChatShellBlock.vue'
 import { fileProbeKey, type FileView } from './useFileProbe'
 import { fileFormatOf } from '../../util/fileFormat'
 import { FORCE_NOT_STOPPED_REASON } from '../../util/deliveryModel'
-import { DELIVER_REASON_WAITING_TOOL } from '../../wire/events'
+import { DELIVER_REASON_START_UNCONFIRMED, DELIVER_REASON_WAITING_TOOL } from '../../wire/events'
 import { slashCommandHead } from '../../util/shellCommand'
 import { chatImageViewerKey } from './chatImages'
 import { deliveryStateText, deliveryTone, isHostedUnavailable } from './chatDeliveryText'
@@ -189,7 +189,9 @@ const fromText = computed(() => {
   return role === 'session' ? words.value.fromOtherSession : ''
 })
 const showKept = computed(() => state.value === 'not_confirmed' && !!props.entry.keptForResend && !!props.entry.deliveryId)
-const showKeptText = computed(() => (commandKind.value === 'shell' ? words.value.delShellNotConfirmedHint : commandKind.value === 'slash' ? words.value.delSlashNotConfirmedHint : words.value.delNotConfirmedHint))
+// 对话刚启动时没能确认的：那段话可能就停在终端的输入框里，先去终端看，不给「再发一次」。
+const checkTerminal = computed(() => props.entry.deliveryReason === DELIVER_REASON_START_UNCONFIRMED)
+const showKeptText = computed(() => (checkTerminal.value ? words.value.delStartUnconfirmedHint : commandKind.value === 'shell' ? words.value.delShellNotConfirmedHint : commandKind.value === 'slash' ? words.value.delSlashNotConfirmedHint : words.value.delNotConfirmedHint))
 const putBackId = computed(() => `cub-putback-hint-${props.entry.id}`)
 const tone = computed(() => deliveryTone(state.value))
 // DeepSeek 这一轮没处理成：缺密钥 → 「填写密钥 / 更换」；其它错误 → 「再发一次」；其余没送到仍是「重试」。
@@ -279,7 +281,7 @@ const keyBlockedText = computed(() => (keyMissing.value && props.keyFill?.blocke
     <template v-if="showKept">
       <p class="cub-state" data-testid="chat-user-kept-hint">{{ showKeptText }}</p>
       <p class="cub-state cub-kept-actions">
-        <button v-if="!commandKind" type="button" class="cub-retry" data-testid="chat-user-resend" @click="emit('retry')">{{ words.delSendAgain }}</button>
+        <button v-if="!commandKind && !checkTerminal" type="button" class="cub-retry" data-testid="chat-user-resend" @click="emit('retry')">{{ words.delSendAgain }}</button>
         <button v-else-if="!geekless" type="button" class="cub-retry" data-testid="chat-user-open-terminal" @click="emit('geek')">{{ words.delOpenTerminal }}</button>
         <button type="button" class="cub-retry" :disabled="putBackBlocked" :aria-describedby="putBackBlocked ? putBackId : undefined" data-testid="chat-user-put-back" @click="emit('putBack')">{{ words.delPutBack }}</button>
       </p>

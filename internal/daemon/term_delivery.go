@@ -206,6 +206,11 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 			return res
 		}
 	}
+	if at >= 0 {
+		if out, done := p.startupVerdict(ps, cmd.DeliveryID); done {
+			return p.settleStartupVerdict(ps, cmd, &ledger.Entries[at], out, save)
+		}
+	}
 	if hookJoin {
 		if at < 0 && len(ledger.Entries) >= deliveryLedgerMaxEntries {
 			return fail("ledger_full")
@@ -297,6 +302,9 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 	}
 	if reason == "" && (strings.ContainsAny(cmd.Text, "\n\t") || len(cmd.Attachments) > 0) && !ps.bracketedPasteOn() {
 		reason = wire.WaitTerminal // 多行 / 带附件的内容只能括号粘贴；这个终端此刻没开，等它开，不拆成逐键输入
+	}
+	if reason == "" && ps.startupHold(cmd.DeliveryID, snap.box, p.deliveryTime()) {
+		reason = wire.WaitStart
 	}
 	if reason != "" {
 		res.Outcome, res.Reason = wire.DeliverWaiting, reason
@@ -484,7 +492,16 @@ func (p *ProcSupervisor) watchDAB1DeliveryPair(ps *ptySession, cmd wire.TermDeli
 				if current != ps && !starting {
 					if queued {
 						settle(wire.DeliverFailed, "session_ended")
-					} else if !late {
+						return
+					}
+					// 停得比记录读得快：先等最后一批记录读完，再下结论。
+					switch last := p.lastPairing(ps, ch); {
+					case last == pairPaired:
+						settle(wire.DeliverDelivered, "")
+					case last == pairWithdrawn, late, p.ctx.Err() != nil:
+					case last == pairQueued:
+						settle(wire.DeliverFailed, "session_ended")
+					default:
 						settle(wire.DeliverNotConfirmed, "session_ended")
 					}
 					return
@@ -641,6 +658,24 @@ func (q *termDeliveryQueue) wakeLocked(sid string) {
 		default:
 		}
 	}
+}
+
+// wakeDeliveries 叫醒这个会话等着的送达，让它当场再判断一次能不能写（不改判断条件）。
+// 只投一个信号、不等结果，持 p.mu / convMu 时也能调。
+func (p *ProcSupervisor) wakeDeliveries(sessionID string) {
+	if p != nil && p.sessionSettled != nil {
+		p.sessionSettled(sessionID)
+	}
+}
+
+// dropTUIBlockedLocked 去掉这个会话「在等你回答」的状态（持 p.mu）；原来真在等的才叫醒等着的送达，并回报原来在不在等。
+func (p *ProcSupervisor) dropTUIBlockedLocked(sessionID string) bool {
+	_, had := p.tuiBlocked[sessionID]
+	if had {
+		delete(p.tuiBlocked, sessionID)
+		p.wakeDeliveries(sessionID)
+	}
+	return had
 }
 
 // dropRequeuedLocked 清掉某会话残留的 requeued 标记（worker 退出时调，不依赖 q.order——它此时可能已空）。

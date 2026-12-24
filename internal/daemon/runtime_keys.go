@@ -58,6 +58,7 @@ type runtimeKeys struct {
 	reportGatewayEvent func(string)
 	gateway            atomic.Pointer[platformGateway]
 	pool               *secretmem.Pool
+	poolFailure        error // why pool is nil
 	guard              *secretguard.Guard
 	clock              secretClock
 	machineReason      string
