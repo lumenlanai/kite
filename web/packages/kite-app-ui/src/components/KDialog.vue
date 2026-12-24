@@ -48,7 +48,7 @@ function onKey(event: KeyboardEvent) {
       <header class="k-dialog-head">
         <h3>{{ title }}</h3>
         <button type="button" class="k-dialog-close" :aria-label="closeLabel ?? title" data-testid="k-dialog-close" @click="emit('close')">
-          <span class="k-ico" :style="{ '--src': `url(${close})` }" aria-hidden="true"></span>
+          <span class="k-ico" :style="{ '--src': `url(&quot;${close}&quot;)` }" aria-hidden="true"></span>
         </button>
       </header>
       <div class="k-dialog-body"><slot /></div>

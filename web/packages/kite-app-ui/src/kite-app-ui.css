@@ -91,6 +91,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .k-table .is-right { text-align: right; white-space: nowrap; }
 .k-table .is-nowrap { white-space: nowrap; }
 .k-table tbody tr.is-click { cursor: pointer; }
+.k-table tbody tr:focus-visible { outline: 2px solid var(--k-ring); outline-offset: -2px; }
 .k-table tbody tr:hover { background: var(--k-surface-2); }
 .k-table-foot { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: var(--k-bw) solid var(--k-line); font-size: 12px; color: var(--k-text-3); background: var(--k-surface); }
 .k-table-empty { display: grid; place-items: center; align-content: start; gap: 6px; padding: 28px 12px; color: var(--k-text-3); font-size: 13px; }
@@ -123,13 +124,29 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .k-tab { min-height: 36px; padding: 8px 12px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--k-text-2); font-size: 14px; cursor: pointer; }
 .k-tab.is-on { color: var(--k-text); font-weight: 600; border-bottom-color: var(--k-accent-solid); }
 .k-tab small { color: var(--k-text-3); font-weight: 400; font-size: 12px; }
-.k-tabs-extra { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.k-tabs-extra { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; height: 32px; }
 
 /* ── 下拉 ── */
 .k-select { position: relative; display: inline-flex; align-items: center; }
 .k-select select { appearance: none; min-height: 28px; padding: 2px 28px 2px 12px; border: var(--k-bw) solid var(--k-line); border-radius: 999px; background: var(--k-surface); color: var(--k-text); font: inherit; font-size: 13px; cursor: pointer; }
 .k-select select option { background: var(--k-surface); color: var(--k-text); }
 .k-select .k-ico { position: absolute; right: 10px; pointer-events: none; color: var(--k-text-3); width: 12px; height: 12px; }
+
+/* ── 选择器：弹框里用的整行下拉，清单浮在弹框之上，不挤动内容 ── */
+.k-picker { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 10px; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-bg); color: var(--k-text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.k-picker:hover:not(:disabled), .k-picker[aria-expanded='true'] { border-color: var(--k-accent-solid); }
+.k-picker:disabled { opacity: .5; cursor: not-allowed; }
+.k-picker[aria-invalid='true'] { border-color: var(--k-bad-solid); }
+.k-picker span, .k-picker-list span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-picker .k-ico { color: var(--k-text-3); transition: transform .15s; }
+.k-picker[aria-expanded='true'] .k-ico { transform: rotate(180deg); }
+.k-picker.is-none span { color: var(--k-text-3); }
+.k-picker-list { position: fixed; inset: auto; z-index: 5; margin: 0; padding: 5px; overflow-y: auto; border: var(--k-bw) solid var(--k-line); border-radius: 10px; background: var(--k-surface); box-shadow: var(--k-shadow-lg); color: var(--k-text); font-size: 13px; list-style: none; }
+.k-picker-list li { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; border-radius: 7px; cursor: pointer; }
+.k-picker-list li.is-at { background: var(--k-accent-bg); }
+.k-picker-list li[aria-selected='true'] { font-weight: 600; }
+.k-picker-list .k-ico { color: var(--k-accent); }
+@media (prefers-reduced-motion: reduce) { .k-picker .k-ico { transition: none; } }
 
 /* ── 弹框 ── */
 .k-scrim { position: fixed; inset: 0; z-index: var(--k-z-dialog); display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--k-scrim); }

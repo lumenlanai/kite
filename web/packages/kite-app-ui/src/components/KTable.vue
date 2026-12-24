@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 表格：整块高度由外面给定，只在表体内滚动；滚到底触发一次 more，由使用者取下一页（行追加或换新后才会再触发）。
+// clickable 时整行可点，也能用 Tab 走到、按回车触发同一个 rowClick。
 import { nextTick, ref, watch } from 'vue'
 import type { KTableColumn, KTableRow } from '../types'
 
@@ -21,6 +22,10 @@ function ask() {
   if (asked || props.loading || !props.hasMore) return
   asked = true
   emit('more')
+}
+// 只认焦点在行本身时的回车：行里另有按钮时由按钮自己处理；按住不放只算一次。
+function onEnter(event: KeyboardEvent, row: KTableRow) {
+  if (props.clickable && !event.repeat) emit('rowClick', row)
 }
 function onScroll(event: Event) {
   const el = event.target as HTMLElement
@@ -47,7 +52,7 @@ watch([() => props.rows, () => props.rows.length, () => props.hasMore, () => pro
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in rows" :key="keyOf(row)" :class="{ 'is-click': clickable }" data-testid="k-table-row" @click="clickable && emit('rowClick', row)">
+          <tr v-for="row in rows" :key="keyOf(row)" :class="{ 'is-click': clickable }" :tabindex="clickable ? 0 : undefined" data-testid="k-table-row" @click="clickable && emit('rowClick', row)" @keydown.enter.self="onEnter($event, row)">
             <td v-for="c in columns" :key="c.key" :class="{ 'is-right': c.align === 'right', 'is-nowrap': c.nowrap }">
               <slot :name="`cell-${c.key}`" :row="row" :value="row[c.key]">{{ row[c.key] }}</slot>
             </td>

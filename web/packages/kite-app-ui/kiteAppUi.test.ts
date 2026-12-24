@@ -81,7 +81,7 @@ describe('kite-app-ui', () => {
     wrapper.unmount()
   })
 
-  it('表格：滚到底只取一次下一页，新一页回来后才再取', async () => {
+  it('表格：滚到底只取一次下一页；能点的行也能用键盘打开', async () => {
     const columns = [{ key: 'name', label: 'Name' }]
     const rows = Array.from({ length: 30 }, (_, i) => ({ id: String(i), name: `row ${i}` }))
     const wrapper = mount(KTable, { props: { columns, rows, hasMore: true } })
@@ -96,6 +96,16 @@ describe('kite-app-ui', () => {
     await scroller.trigger('scroll')
     expect(wrapper.emitted('more')).toHaveLength(2)
     expect(wrapper.findAll('[data-testid="k-table-row"]')).toHaveLength(31)
+    // 行能点时用键盘也能走到、按回车触发一次；不能点的行不可聚焦，回车没有反应
+    const row = wrapper.find('[data-testid="k-table-row"]')
+    expect(row.attributes('tabindex')).toBeUndefined()
+    await row.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('rowClick')).toBeUndefined()
+    await wrapper.setProps({ clickable: true })
+    expect(row.attributes('tabindex')).toBe('0')
+    await row.trigger('keydown', { key: 'Enter' })
+    await row.trigger('keydown', { key: 'Enter', repeat: true })
+    expect(wrapper.emitted('rowClick')).toEqual([[rows[0]]])
   })
 
   it('端口传输：只经端口收发，窗口上不发数据；协议常量与宿主一致', async () => {
