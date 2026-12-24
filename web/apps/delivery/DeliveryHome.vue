@@ -72,7 +72,7 @@ const all = computed(() => t(props.version?.todosMore ? 'delivery.totalMore' : '
 </template>
 
 <style scoped>
-.dh { flex: 1 1 0; display: grid; grid-template-rows: auto 74px 84px 68px; justify-items: center; align-content: center; gap: 24px; min-height: 0; padding: 32px 24px 24px; --mood: var(--k-ok); }
+.dh { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 74px 84px 68px; justify-items: center; align-content: center; gap: 24px; min-height: 0; padding: 32px 24px 24px; --mood: var(--k-ok); }
 .dh[data-mood='mine'] { --mood: var(--k-warn); }
 .dh[data-mood='stuck'] { --mood: var(--k-bad); }
 .dh[data-mood='lost'] { --mood: var(--k-text-3); }
@@ -127,7 +127,9 @@ const all = computed(() => t(props.version?.todosMore ? 'delivery.totalMore' : '
   .dh-card { gap: 12px; padding: 0 12px 0 16px; }
   .dh-what b { font-size: 14.5px; line-height: 20px; -webkit-line-clamp: 4; }
   .dh-what b:not(:last-child) { -webkit-line-clamp: 3; }
-  .dh-what p { gap: 10px; }
+  .dh-what p { flex-direction: column; align-items: flex-start; gap: 0; height: auto; }
+  .dh-what small { max-width: 100%; line-height: 18px; }
+  .dh-more { min-height: 20px; padding: 0; }
   .dh-acts { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
   .dh-ways button { gap: 10px; padding: 0 10px 0 12px; }
 }
