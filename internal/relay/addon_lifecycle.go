@@ -438,7 +438,8 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		DisplayName: wire.LocalText(manifest.DisplayName), Description: wire.LocalText{ZH: manifest.Description, EN: manifest.Description},
 		Category: manifest.Category, Version: install.Version, Source: install.Source, Scope: install.Scope,
 		State: install.State, Code: install.Code.String, RunOn: wire.PluginRunOn{Kind: install.RunKind, MachineID: install.RunMachineID.String},
-		ServiceID: service.ID, CredentialState: "none", Policy: &service.Policy, AvailableVersion: install.AvailableVersion.String, Upgrading: install.PendingVersion.Valid,
+		FromMachineID: addonLocalMachine(install.Origin),
+		ServiceID:     service.ID, CredentialState: "none", Policy: &service.Policy, AvailableVersion: install.AvailableVersion.String, Upgrading: install.PendingVersion.Valid,
 		Permissions: manifest.Permissions(addonRunOptions(addonCandidate{Manifest: manifest, Release: addon.Release{Source: string(install.Source)}})),
 		Cards:       make([]wire.PluginCard, 0, len(manifest.Cards)),
 		Editable:    a.mcpScopePolicy().MCPAdmin(ctx, actor, ext.MCPScopeKind(install.Scope), install.ScopeID),
@@ -1238,6 +1239,10 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	if move {
 		options := addonRunOptions(addonCandidate{Manifest: manifest, Release: addon.Release{Source: string(install.Source)}})
 		if state != "active" || !slices.Contains(options, runOn.Kind) || (runOn.Kind == "machine") != (runOn.MachineID != "") {
+			return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+		}
+		// A folder's files are only on the computer it was installed from.
+		if machine := addonLocalMachine(install.Origin); machine != "" && runOn.MachineID != machine {
 			return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 		}
 		if err := a.authorizeAddonRunOn(actor, *runOn); err != nil {

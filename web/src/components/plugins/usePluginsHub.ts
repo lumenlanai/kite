@@ -23,7 +23,7 @@ import { pluginSay } from './pluginToast'
 import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
 import { dropConnectWindow } from './connectWindow'
 import { usePluginKey } from './usePluginKey'
-import { connectTodo, failureText, pluginStatus, pname, pt, siteText, unreadable, updateShort } from './pluginText'
+import { canMoveRun, connectTodo, failureText, pluginStatus, pname, pt, siteText, unreadable, updateShort } from './pluginText'
 
 export type HubView =
   | { v: 'detail' }
@@ -144,13 +144,13 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           say(pt('plugins.toast.retrying', { name }), 'info')
           replace(await pluginsApi.setState(p.installId, 'active'))
           return
-        case 'moveRun': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'uninstall': show({ v: 'confirm', kind: 'uninstall', id: p.installId }); return
         case 'upgrade':
           if (p.upgrading) { upgrading.value = p; say(pt('plugins.toast.upgrading', { name }), 'info'); return }
           show({ v: 'confirm', kind: 'upgrade', id: p.installId })
           return
-        case 'changeRunOn': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
+        case 'moveRun':
+        case 'changeRunOn': if (canMoveRun(p)) show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'signin': show({ v: 'signin', id: p.installId }); return
         case 'replaceKey': await key.open(p); return
         case 'updateHost':

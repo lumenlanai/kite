@@ -5,7 +5,7 @@
 import type { PopupMenuItem } from '../PopupMenu.vue'
 import { isContentUpdate, type PluginView } from '../../api/plugins'
 import type { PluginAct } from './PluginDetail.vue'
-import { connectTodo, machineGone, pt, unreadable } from './pluginText'
+import { canMoveRun, connectTodo, machineGone, pt, unreadable } from './pluginText'
 
 /** 版本号没变、只是内容变了的更新，按钮上不写版本号。 */
 const upgradeLabel = (p: PluginView) => (isContentUpdate(p) ? pt('plugins.act.upgrade') : pt('plugins.act.upgradeTo', { v: p.availableVersion ?? '' }))
@@ -18,7 +18,7 @@ export function pluginTodo(p: PluginView): PluginTodo | null {
   if (p.kind === 'custom_guide') return p.state === 'disabled' ? { act: 'enable', label: pt('plugins.act.enable') } : null
   if (p.state === 'revoked') return { act: 'uninstall', label: pt('plugins.act.uninstall') }
   if (p.state === 'broken' || p.state === 'failed') {
-    if (machineGone(p)) return { act: 'moveRun', label: pt('plugins.act.moveRun') }
+    if (machineGone(p) && canMoveRun(p)) return { act: 'moveRun', label: pt('plugins.act.moveRun') }
     if (p.retryable) return { act: 'retry', label: pt('plugins.act.retry') }
     return { act: 'uninstall', label: pt(p.kind === 'package' ? 'plugins.act.uninstall' : 'plugins.act.remove') }
   }
