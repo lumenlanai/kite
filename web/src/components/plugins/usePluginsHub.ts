@@ -14,7 +14,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { lt } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
-import { pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
+import { isContentUpdate, pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
 import { useAppsStore } from '../../stores/apps'
 import type { AddCategory } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
@@ -23,7 +23,7 @@ import { pluginSay } from './pluginToast'
 import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
 import { dropConnectWindow } from './connectWindow'
 import { usePluginKey } from './usePluginKey'
-import { connectTodo, pluginStatus, pname, pt, siteText, unreadable } from './pluginText'
+import { connectTodo, failureText, pluginStatus, pname, pt, siteText, unreadable, updateShort } from './pluginText'
 
 export type HubView =
   | { v: 'detail' }
@@ -170,7 +170,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
         case 'checkUpdate': {
           const next = await pluginsApi.checkUpdate(p)
           replace(next)
-          say(next.availableVersion ? `${name}：${pt('plugins.short.update', { v: next.availableVersion })}` : pt('plugins.toast.upToDate', { name }), 'info')
+          say(next.availableVersion ? `${name}：${updateShort(next)}` : pt('plugins.toast.upToDate', { name }), 'info')
           return
         }
         case 'refresh': {
@@ -190,8 +190,8 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           void router.push({ path: '/apps/ops', query: p.serviceId ? { service: p.serviceId } : {} })
           return
       }
-    } catch {
-      say(pt('plugins.toast.failed'), 'error')
+    } catch (e) {
+      say(failureText(e) || pt('plugins.toast.failed'), 'error')
     }
   }
   async function setPolicy(policy: OpsPolicy) {
@@ -236,17 +236,19 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     }
     if (p) replace(p)
     back()
-    if (kind === 'upgrade' && p && before && p.version === before.version) {
-      upgrading.value = { id: p.installId, from: p.version ?? '', code: p.code }
+    const content = !!before && isContentUpdate(before)
+    if (kind === 'upgrade' && p && before && p.version === before.version && (!content || p.availableVersion)) {
+      upgrading.value = { id: p.installId, from: p.version ?? '', code: p.code, content }
       say(pt('plugins.toast.upgrading', { name }), 'info')
-    } else if (kind === 'upgrade' && p) say(pt('plugins.toast.upgraded', { name, v: p.version ?? '' }))
+    } else if (kind === 'upgrade' && p) say(pt(content ? 'plugins.toast.upgradedContent' : 'plugins.toast.upgraded', { name, v: p.version ?? '' }))
     else if (kind === 'runOn' && p) say(pt('plugins.toast.runOn', { name }))
   }
   /** 第三方新版本在确认时已经换了：换成最新内容；还有更新就留在确认视图让用户再看一遍，没有了就回去。 */
   function onUpdateChanged(p: PluginView) {
     replace(p)
     if (!p.availableVersion) back()
-    say(pt(p.availableVersion ? 'plugins.toast.updateChanged' : 'plugins.toast.upToDate', { name: pname(p), v: p.availableVersion ?? '' }), 'info')
+    const changed = isContentUpdate(p) ? 'plugins.toast.contentChanged' : 'plugins.toast.updateChanged'
+    say(pt(p.availableVersion ? changed : 'plugins.toast.upToDate', { name: pname(p), v: p.availableVersion ?? '' }), 'info')
   }
   function onSignedIn(p: PluginView) {
     key.forget(p.installId)
@@ -291,7 +293,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     router.replace({ path: route.path, query: rest, hash: route.hash }).catch(() => {})
   }
   /** 提交了更新、等了一阵还没换过来的那一项：version 还是 from、code 没变，就是还在准备。 */
-  const upgrading = ref<{ id: string; from: string; code?: string } | null>(null)
+  const upgrading = ref<{ id: string; from: string; code?: string; content?: boolean } | null>(null)
   // 正在安装或更新的那一项好了没有推送：安装的详情开着时、更新的在列表页也一样，每隔几秒看一次，好了或没办成就地换过来。
   const installing = computed(() => (sel.value?.state === 'installing' && pluginStatus(sel.value).dot === 'running' ? sel.value.installId : byId(upgrading.value?.id)?.installId ?? ''))
   let timer: ReturnType<typeof setInterval> | undefined
@@ -304,7 +306,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
         if (installing.value !== id) return
         replace(p)
         const up = upgrading.value
-        if (up?.id !== id || (p.version === up.from && p.code === up.code)) return
+        if (up?.id !== id || (p.version === up.from && p.code === up.code && (!up.content || p.availableVersion))) return
         upgrading.value = null
         if (p.version === up.from && p.code) say(pt('plugins.toast.failed'), 'error')
       } catch { /* 这次没读到，下次再看 */ }

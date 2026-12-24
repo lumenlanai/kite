@@ -90,6 +90,8 @@ export class PluginApiError extends Error {
     public retryAfterSec = 0,
     /** connect_app_in_use：换掉登记的应用会影响几个人。 */
     public affected = 0,
+    /** plugin_protocol_unsupported：这个插件版本要求的云鸢版本；清单本身读不懂时没有。 */
+    public needCore = '',
   ) {
     super(code)
     this.name = 'PluginApiError'
@@ -114,12 +116,12 @@ async function call<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, 
     throw new PluginApiError('network')
   }
   if (!resp.ok) {
-    const data = (await resp.json().catch(() => ({}))) as { code?: unknown; error?: unknown; field?: unknown; reason?: unknown; retryable?: unknown; retryAfterSec?: unknown; affected?: unknown }
+    const data = (await resp.json().catch(() => ({}))) as { code?: unknown; error?: unknown; field?: unknown; reason?: unknown; retryable?: unknown; retryAfterSec?: unknown; affected?: unknown; needCore?: unknown }
     const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
     throw new PluginApiError(
       code || `http_${resp.status}`, resp.status, typeof data.field === 'string' ? data.field : '', typeof data.reason === 'string' ? data.reason : '',
       typeof data.retryable === 'boolean' ? data.retryable : undefined, typeof data.retryAfterSec === 'number' ? data.retryAfterSec : 0,
-      typeof data.affected === 'number' ? data.affected : 0,
+      typeof data.affected === 'number' ? data.affected : 0, typeof data.needCore === 'string' ? data.needCore : '',
     )
   }
   if (resp.status === 204) return undefined as T
@@ -183,12 +185,15 @@ export function upgradeDiffLines(p: PluginView): PluginDiffLine[] {
  */
 async function settleStale(p: PluginView, sent: PluginView, e: PluginApiError): Promise<PluginView> {
   const now = await pluginsApi.checkUpdate(p)
-  if (now.version === sent.availableVersion) return now
+  if (now.version === sent.availableVersion && !(isContentUpdate(sent) && now.availableVersion)) return now
   if (now.availableVersion !== sent.availableVersion || now.availablePreviewHash !== sent.availablePreviewHash) throw new PluginUpdateChangedError(now)
   // 这一会儿里那次更新已经没办成。
   if (now.code !== sent.code) throw e
   return now
 }
+
+/** 文件夹装的插件：版本号没变、内容变了，给出的新版本号就是现在这个。 */
+export const isContentUpdate = (p: PluginView) => !!p.availableVersion && p.availableVersion === p.version
 
 /** 更新提交后最多看这么多次，约一分半钟。 */
 const UPGRADE_LOOKS = 45
@@ -244,7 +249,9 @@ export const pluginsApi = {
     // 提交后服务端还要准备新版本：等它换过来再交回，准备失败就抛出原因。等久了还没结果的，交回眼前的样子（还是旧版本），由页面接着看。
     const had = r.plugin?.code
     let now: PluginView | undefined = r.plugin
-    for (let i = 0; !now || now.version !== to; i++) {
+    // 版本号不变的更新：换过来之后才不再给出这次更新。
+    const content = isContentUpdate(p)
+    for (let i = 0; !now || now.version !== to || (content && now.availableVersion); i++) {
       if (now?.code && now.code !== had) throw new PluginApiError(now.code)
       if (now && i >= UPGRADE_LOOKS) return now
       await new Promise((go) => setTimeout(go, i < 3 ? 400 : 2000))

@@ -144,6 +144,13 @@ func addonFolderUnchanged(install addonInstall, candidate addonCandidate) bool {
 		installPackageSHA(install, "") == addonPackageSHA(candidate.Release.Artifacts, "")
 }
 
+// addonFolderEdited reports that a folder holds other contents under the
+// version install already has. Such an update is offered with that version.
+func addonFolderEdited(install addonInstall, candidate addonCandidate) bool {
+	return addonLocalMachine(install.Origin) != "" && candidate.Manifest.Version == install.Version &&
+		!addonFolderUnchanged(install, candidate)
+}
+
 // addonPackageSHA is the digest of the package used on platform, chosen as
 // buildAddonPrepare chooses it. The order of the packages means nothing.
 func addonPackageSHA(artifacts []addon.Artifact, platform string) string {

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -893,22 +894,39 @@ func downloadAddon(ctx context.Context, client *http.Client, address string, lim
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, errMCPUpstreamDenied
+		return nil, addonStatusError(resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(data)) > limit {
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
 		return nil, errMCPUpstreamDenied
 	}
 	return data, nil
 }
 
+// addonStatusError is a download the address answered with another status than
+// 200. To callers that do not tell the status apart it is a denied download.
+type addonStatusError int
+
+func (e addonStatusError) Error() string { return errMCPUpstreamDenied.Error() }
+func (e addonStatusError) Unwrap() error { return errMCPUpstreamDenied }
+
+// addonDownloadProblem names why an address could not be read. It keeps nothing
+// of the address itself, which may carry a password or token.
 func addonDownloadProblem(err error) addonProblem {
 	problem := addonProblem{Code: "mcp_upstream_denied", Field: "url"}
+	var status addonStatusError
 	switch {
 	case errors.Is(err, errMCPPrivateNotAllowed):
 		problem.Reason = "private"
 	case errors.Is(err, errMCPPlaintextPublic):
 		problem.Reason = "plaintext"
+	case errors.As(err, &status):
+		problem.Code, problem.Reason = "mcp_upstream_bad_status", strconv.Itoa(int(status))
+	case mcpCertProblem(err) != nil:
+		problem.Code = "mcp_upstream_cert_untrusted"
 	case !errors.Is(err, errMCPUpstreamDenied):
 		problem.Code = "mcp_upstream_unreachable"
 		if mcpNetworkCode(err) == "mcp_upstream_timeout" {

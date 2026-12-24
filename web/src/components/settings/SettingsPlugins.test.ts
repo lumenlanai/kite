@@ -673,3 +673,60 @@ it('别处正在更新时再点更新：说明正在更新并接着看，好了�
   }))
   await expect(pluginsApi.upgrade({ ...old } as unknown as PluginView)).rejects.toBeInstanceOf(PluginUpdateChangedError)
 }, 15_000)
+
+it('读不到插件、要更新云鸢、版本号没变内容变了：各说清是什么事', async () => {
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  const { useSettingsUiStore } = await import('../../stores/settingsUi')
+  store = [base({ installId: 'ad_f', name: 'folder', displayName: lt('本机插件'), source: 'third_party' })]
+  // 读取与检查更新按这里给的回；null 是照常。更新提交后版本号不变，要到下一次读详情才换过来。
+  let refuse: Json | null = null
+  let submitted = false
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (refuse && /(inspect|check-update)$/.test(url)) return reply(422, refuse)
+    if (url.endsWith(':check-update')) return reply(200, { ...store[0], availableVersion: '1.0.0', availablePreviewHash: 'h-1' })
+    if (url.endsWith(':upgrade')) { submitted = true; return reply(200, { status: 'upgraded', plugin: { ...store[0], availableVersion: '1.0.0' } }) }
+    if (submitted && url.endsWith('/plugins/ad_f')) delete store[0]!.availableVersion
+    return fake(url, init)
+  }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+  await router.push('/?tab=installed')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useSettingsUiStore().openAt('plugins')
+  w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
+  await vi.waitFor(() => expect($(tid('plugins-row-more-ad_f'))).not.toBeNull())
+  const says = async (act: () => Promise<void>, ...want: string[]) => {
+    for (const x of useToasts().items.value) dismissToast(x.id)
+    await act()
+    await vi.waitFor(() => expect(toasts()).toEqual(want))
+  }
+  const check = async () => { await click(tid('plugins-row-more-ad_f')); await click(tid('plugin-checkUpdate')) }
+
+  refuse = { code: 'plugin_protocol_unsupported', needCore: 'v0.53.0' }
+  await says(check, '需要把云鸢更新到 0.53.0 或更高，才能使用这个插件版本。')
+  refuse = { code: 'plugin_protocol_unsupported' }
+  await says(check, '这个插件需要更新版本的云鸢，请把云鸢更新到最新版本后再试。')
+
+  // 版本号没变：不说「有新版本 1.0.0」，确认后要等内容换过来才说更新好了。
+  refuse = null
+  await says(check, '本机插件：版本号没变，内容有变化')
+  await click(tid('plugins-row-more-ad_f'))
+  expect($(tid('plugin-upgrade'))!.textContent!.trim()).toBe('更新')
+  await click(tid('plugin-upgrade'))
+  expect($(tid('plugin-confirm'))!.textContent).toContain('版本号没变，内容有变化')
+  await says(() => click(tid('plugin-confirm-go')), '已更新「本机插件」')
+
+  for (const [answer, want] of [
+    [{ code: 'mcp_upstream_cert_untrusted', field: 'url' }, '这个地址的证书不受信任。请核对地址是否正确，或请插件提供方换用受信任的证书。'],
+    [{ code: 'mcp_upstream_unreachable', field: 'url' }, '打不开这个地址。请核对地址是否正确、对方的服务是否在运行。'],
+    [{ code: 'mcp_upstream_bad_status', field: 'url', reason: '404' }, '对方返回了 404，没有给出插件内容。请核对地址是否完整，或向插件提供方确认。'],
+    [{ code: 'plugin_protocol_unsupported', needCore: '0.54.0' }, '需要把云鸢更新到 0.54.0 或更高，才能使用这个插件版本。'],
+  ] as const) {
+    refuse = answer
+    await clickTab(0)
+    await type(tid('plugins-search'), 'https://files.example.test/release.json')
+    await says(() => click(`${tid('plugins-find-url')} button`), want)
+    await click(tid('plugin-back'))
+    await type(tid('plugins-search'), '')
+  }
+}, 15_000)

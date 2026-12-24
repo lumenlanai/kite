@@ -4,7 +4,7 @@
 import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { lt } from '../../util/opsFormat'
-import type { PluginView } from '../../api/plugins'
+import { isContentUpdate, PluginApiError, type PluginView } from '../../api/plugins'
 import type { PluginConnectMethod } from '../../wire/plugins'
 import { useWebCapsStore } from '../../stores/webCaps'
 import { formatDate } from '../../util/datetime'
@@ -90,6 +90,17 @@ export function connectTodo(p: PluginView): { need: string; short: string; act: 
   return null
 }
 
+/** 读插件、查更新、更新没办成时能说清原因的那一句；说不清的给空串，由调用处说通用的话。 */
+export function failureText(e: unknown): string {
+  if (!(e instanceof PluginApiError)) return ''
+  if (e.code === 'plugin_protocol_unsupported') return e.needCore ? pt('plugins.fail.needCore', { v: e.needCore.replace(/^v/, '') }) : pt('plugins.fail.needLatest')
+  if (e.field !== 'url') return ''
+  if (e.code === 'mcp_upstream_cert_untrusted') return pt('plugins.fail.url.cert')
+  if (e.code === 'mcp_upstream_unreachable' || e.code === 'mcp_upstream_timeout') return pt('plugins.fail.url.unreachable')
+  if (e.code === 'mcp_upstream_bad_status') return pt('plugins.fail.url.status', { status: e.reason })
+  return ''
+}
+
 export interface PluginStatus {
   /** 状态胶囊文字 */
   text: string
@@ -124,7 +135,7 @@ export function pluginStatus(p: PluginView): PluginStatus {
     return { text: pt('plugins.state.needsYou'), cls: 'warn', dot: 'waiting', need: pt(p.credentialState === 'expired' ? 'plugins.need.expired' : 'plugins.need.signin') }
   }
   if (p.credentialState === 'revoked') return { text: pt('plugins.state.needsYou'), cls: 'warn', dot: 'waiting', need: pt('plugins.short.credRevoked') }
-  if (p.availableVersion) return { text: pt('plugins.state.update'), cls: 'az', dot: '', need: pt('plugins.need.update', { v: p.availableVersion }) }
+  if (p.availableVersion) return { text: pt('plugins.state.update'), cls: 'az', dot: '', need: isContentUpdate(p) ? pt('plugins.need.updateContent') : pt('plugins.need.update', { v: p.availableVersion }) }
   return { text: pt('plugins.state.active'), cls: 'ok', dot: '' }
 }
 
@@ -147,6 +158,9 @@ export function audienceText(p: PluginView): string {
   return pt('plugins.audience.team', { name: a.name || t(SOURCE_KEY.team) })
 }
 
+/** 「有什么可更新」的短句。 */
+export const updateShort = (p: PluginView) => (isContentUpdate(p) ? pt('plugins.short.updateContent') : pt('plugins.short.update', { v: p.availableVersion ?? '' }))
+
 /** 列表项副行：有事要处理时写那件事（短句，与状态胶囊不重复），否则写一句说明。 */
 export function railMeta(p: PluginView): string {
   if (p.state === 'revoked') return pt('plugins.short.revoked')
@@ -159,7 +173,7 @@ export function railMeta(p: PluginView): string {
     if (p.credentialState === 'needs_binding') return pt('plugins.short.signin')
     if (p.credentialState === 'expired') return pt('plugins.short.expired')
     if (p.credentialState === 'revoked') return pt('plugins.short.credRevoked')
-    if (p.availableVersion) return pt('plugins.short.update', { v: p.availableVersion })
+    if (p.availableVersion) return updateShort(p)
   }
   if (p.kind === 'custom_guide') return p.custom?.when ?? lt(p.description)
   if (p.kind === 'custom_tools') return p.custom?.endpointHost ?? ''

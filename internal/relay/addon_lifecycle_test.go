@@ -1080,15 +1080,25 @@ func testPackedFolderProgram(t *testing.T) {
 	awaitAddonActive(t, app, plugin.InstallID)
 	call()
 	old := sha()
+	check := func() (view wire.PluginView) {
+		response := web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":check-update", nil)
+		mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &view))
+		return view
+	}
+	// A folder is offered again when its contents changed under the same version.
+	mcpCheck.Equal(t, "", check().AvailableVersion)
 	content = "second"
-	_, err := app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
-	mcpCheck.NoError(t, err)
+	offered := check()
+	mcpCheck.Equal(t, "1.0.0", offered.AvailableVersion)
+	response := web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":upgrade", gin.H{"version": "1.0.0", "previewHash": offered.AvailablePreviewHash})
+	mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	ready(prepared())
 	stopped(plugin.InstallID, old)
 	call()
 	current := content
 	content = "third"
-	_, err = app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
+	_, err := app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
 	mcpCheck.NoError(t, err)
 	prepare := prepared()
 	reply(wire.TypeAddonFailed, wire.AddonFailed{InstallID: prepare.InstallID, PrepareID: prepare.PrepareID, Version: prepare.Version,
@@ -1121,7 +1131,7 @@ func testPackedFolderProgram(t *testing.T) {
 // testOfficialUpdateFromDirectory follows the web page: check, then update with
 // the hash the check returned.
 func testOfficialUpdateFromDirectory(t *testing.T) {
-	app, router, _ := setupMCP(t)
+	app, router, daemon := setupMCP(t)
 	t.Cleanup(func() { _, _ = app.addons.db.Exec("DELETE FROM addon_index_state") })
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	mcpCheck.NoError(t, err)
@@ -1263,6 +1273,8 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 			} {
 				mcpCheck.Contains(t, reply, `"needCore":"`+needs.minCore+`"`)
 			}
+			agent := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.GetPlugin, gin.H{"name": "atlas"})
+			mcpCheck.Contains(t, string(agent.Detail), "需要把云鸢更新到 0.53.0 或更高")
 		}
 		mcpCheck.Equal(t, "", view(http.MethodGet, path).AvailableVersion)
 	}
