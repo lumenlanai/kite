@@ -56,7 +56,7 @@ func (a *App) containerInstanceCreated(v containerRecord) {
 }
 
 func newContainerRuntime() *containerRuntime {
-	return &containerRuntime{memberReleases: map[string]*ext.ContainerMemberStart{}, pending: map[string]*containerPendingSession{}, stopAfter: map[string]bool{}, machines: map[string]string{}, active: map[string]bool{}, created: map[string]bool{}, finishing: map[string]bool{}, ready: map[string]bool{}}
+	return &containerRuntime{memberReleases: map[string]*ext.ContainerMemberStart{}, pending: map[string]*containerPendingSession{}, stopAfter: map[string]bool{}, machines: map[string]string{}, active: map[string]bool{}, created: map[string]bool{}, finishing: map[string]bool{}, ready: map[string]bool{}, releases: map[string]containerRelease{}}
 }
 
 // A fresh instance gets a new token when it enrolls. Revocation preserves the
