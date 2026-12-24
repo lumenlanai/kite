@@ -143,7 +143,8 @@ func mcpWebStatus(code string) int {
 		return http.StatusConflict
 	case "mcp_endpoint_denied", "mcp_endpoint_unreachable", "mcp_endpoint_not_mcp", "mcp_auth_url_invalid", "mcp_machine_egress_denied",
 		"mcp_machine_shared_plaintext", "mcp_endpoint_cert_untrusted", "mcp_auth_kind_unsupported", "mcp_auth_kind_required",
-		"mcp_endpoint_private_scope", "mcp_endpoint_not_allowed", "mcp_upstream_unreachable", "mcp_upstream_timeout", "mcp_machine_interrupted":
+		"mcp_endpoint_private_scope", "mcp_endpoint_not_allowed", "mcp_upstream_unreachable", "mcp_upstream_timeout", "mcp_machine_interrupted",
+		"mcp_upstream_cert_untrusted", "mcp_upstream_bad_status":
 		return http.StatusUnprocessableEntity
 	case "mcp_scope_forbidden", "mcp_oauth_flow_mismatch", "mcp_machine_not_owned":
 		return http.StatusForbidden

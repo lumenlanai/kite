@@ -2,6 +2,19 @@
 // 一概念一叫法：插件；官方 / 云端自带 / 第三方 / 自建 · 服务 / 自建 · 说明；运行在；会访问；它能做什么；说明。
 // 只写用户看得见的事实，不出现接口名、内部工具名、内部状态名或研发进度用语。
 export const pluginsZh = {
+  'plugins.need.updateContent': '版本号没变，内容有变化。更新前会先列出能做的事有哪些变化。',
+  'plugins.short.updateContent': '版本号没变，内容有变化',
+  'plugins.confirm.upgradeContentTitle': '更新「{name}」？',
+  'plugins.confirm.upgradeContentBody': '版本号没变，内容有变化。能做的事有这些变化，确认后才会更新：',
+  'plugins.confirm.upgradeContentBodyPlain': '版本号没变，内容有变化。确认后更新到现在的内容。',
+  'plugins.toast.checked': '{name}：{what}',
+  'plugins.toast.upgradedContent': '已更新「{name}」',
+  'plugins.toast.contentChanged': '「{name}」的内容刚刚又有了变化，请再看一遍再更新',
+  'plugins.fail.needCore': '需要把云鸢更新到 {v} 或更高，才能使用这个插件版本。',
+  'plugins.fail.needLatest': '这个插件需要更新版本的云鸢，请把云鸢更新到最新版本后再试。',
+  'plugins.fail.url.cert': '这个地址的证书不受信任。请核对地址是否正确，或请插件提供方换用受信任的证书。',
+  'plugins.fail.url.unreachable': '打不开这个地址。请核对地址是否正确、对方的服务是否在运行。',
+  'plugins.fail.url.status': '对方返回了 {status}，没有给出插件内容。请核对地址是否完整，或向插件提供方确认。',
   'plugins.nav': '插件',
   'plugins.add': '添加插件',
 
@@ -362,6 +375,19 @@ export const pluginsZh = {
 }
 
 export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
+  'plugins.need.updateContent': 'The version number is the same, but the contents changed. You’ll see what changes before it updates.',
+  'plugins.short.updateContent': 'Same version, new contents',
+  'plugins.confirm.upgradeContentTitle': 'Update “{name}”?',
+  'plugins.confirm.upgradeContentBody': 'The version number is the same, but the contents changed. These are the changes to what it can do; it updates only after you confirm:',
+  'plugins.confirm.upgradeContentBodyPlain': 'The version number is the same, but the contents changed. Confirm to update to the current contents.',
+  'plugins.toast.checked': '{name}: {what}',
+  'plugins.toast.upgradedContent': 'Updated “{name}”',
+  'plugins.toast.contentChanged': '“{name}” changed again just now. Take another look before updating.',
+  'plugins.fail.needCore': 'Update Kite to {v} or later to use this version of the plugin.',
+  'plugins.fail.needLatest': 'This plugin needs a newer Kite. Update Kite to the latest version and try again.',
+  'plugins.fail.url.cert': 'This address has a certificate that isn’t trusted. Check the address, or ask the plugin’s provider to use a trusted certificate.',
+  'plugins.fail.url.unreachable': 'This address can’t be opened. Check that it’s correct and that the server is running.',
+  'plugins.fail.url.status': 'The server answered {status} instead of the plugin. Check that the address is complete, or ask the plugin’s provider.',
   'plugins.nav': 'Plugins',
   'plugins.add': 'Add plugin',
 
