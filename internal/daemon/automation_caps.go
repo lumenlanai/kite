@@ -12,6 +12,18 @@ func isAutomationPermission(mode wire.PermissionMode) bool {
 	return mode == headlessPermissionAutomation || mode == wire.PermissionModeAutomationWrite
 }
 
+// automationProcessEnv 去掉自动运行不该拿到的凭据：封闭的只看档连 git 令牌一起去掉；
+// 能运行命令的档拿不到电脑端自己的连接令牌。
+func automationProcessEnv(env []string, sealed bool, mode wire.PermissionMode) []string {
+	switch {
+	case sealed:
+		return envWithout(env, "KITE_DAEMON_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+	case mode == wire.PermissionModeAutomationWrite:
+		return envWithout(env, "KITE_DAEMON_TOKEN")
+	}
+	return env
+}
+
 // automationCapForMode 按权限档取这一家的自动化能力；这一档做不了时为 nil。
 func automationCapForMode(vendor string, mode wire.PermissionMode) *wire.AgentAutomationCap {
 	if mode == wire.PermissionModeAutomationWrite {

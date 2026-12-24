@@ -520,9 +520,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		req.EphemeralEnv = nil
 	}
 
-	if sealed {
-		processEnv = envWithout(processEnv, "KITE_DAEMON_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
-	}
+	processEnv = automationProcessEnv(processEnv, sealed, req.PermissionMode)
 
 	keyResult := l.runtimeKeys.EnvFor(childCtx, vendor, processEnv, headlessRun, runtimePlan(req.KeySource, req.KeyVersion))
 	keyHanded := false
@@ -857,7 +855,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		flagRetried = true
 		argv = removeLaunchFlag(argv, gate)
 		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
-		retry.Dir, retry.Env = cmd.Dir, cmd.Env
+		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir) // cmd.Env 起过进程后已清空，nil 会继承整个环境
 		launchAt = time.Now()
 		r = runOnce(retry, nil)
 	}
