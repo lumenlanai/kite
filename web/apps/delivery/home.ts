@@ -15,7 +15,7 @@ import road from './icons/journey.svg'
 import { lt, t } from './i18n'
 import { STEPS, actLabel, type Phase } from './steps'
 import type { DeliveryAct, DeliveryVersion, Page, Place } from './types'
-import { blind, byRole, count, current, handedIn, lost, met, moveOf, passed, stagesOf, total, waitingOf, type Stage, type Waiting } from './work'
+import { blind, byRole, current, handedIn, lost, many, met, moveOf, passed, stagesOf, total, waitingOf, type Stage, type Waiting } from './work'
 
 /** plain：看不到对话，判断不了总体，只说步骤那句话 */
 export type Mood = 'good' | 'mine' | 'stuck' | 'lost' | 'done' | 'plain'
@@ -48,14 +48,14 @@ export interface Home {
 const ROLE = ['plan', 'dev', 'accept', 'accept'] as const
 /** 四个入口各说一个环上和那句话里没有的数。 */
 function entriesOf(v: DeliveryVersion): Record<Page, string> {
-  const running = v.sessions.filter((s) => s.state === 'running').length
+  const running = v.tally?.running ?? v.sessions.filter((s) => s.state === 'running').length
   const left = total(v) - met(v)
   const red = current(v).filter((i) => i.redline)
   const bad = red.filter((i) => i.status === 'failed').length
   return {
-    sessions: blind(v) || !v.sessions.length ? '—' : running ? t('delivery.center.running', { n: running }) : t('delivery.center.idle'),
+    sessions: blind(v) || !(v.linked ?? v.sessions.length) ? '—' : running ? t('delivery.center.running', { n: running }) : t('delivery.center.idle'),
     reqs: lost(v, 'robin') || !total(v) ? '—' : left ? t('delivery.entry.left', { n: left }) : t('delivery.entry.allMet'),
-    output: !v.candidate && !v.releasedAt ? '—' : v.noRepo || lost(v, 'github') ? v.candidate ?? '—' : v.packages.length ? t('delivery.entry.packs', { n: v.packages.length }) : t('delivery.entry.noPacks'),
+    output: !v.candidate && !v.releasedAt ? '—' : v.noRepo || lost(v, 'github') ? v.candidate ?? '—' : v.packages.length ? t('delivery.entry.packs', { n: v.packages.length }) : v.releasedAt ? v.version : v.candidate ?? '—',
     accept: lost(v, 'flicker') || v.noRecord || !v.items.length ? '—'
       : !red.length ? t('delivery.entry.items', { n: current(v).length })
       : bad ? t('delivery.entry.redBad', { n: bad })
@@ -64,20 +64,29 @@ function entriesOf(v: DeliveryVersion): Record<Page, string> {
 }
 export function homeOf(v: DeliveryVersion): Home {
   const m = moveOf(v)
+  // 不是正在看的产品：只说有几件事要处理
+  if (v.glance && !v.loading) {
+    const todos = waitingOf({ ...v, step: 'develop' })
+    return { mood: todos.length ? 'mine' : 'plain', phase: 1, title: todos.length ? t('delivery.home.mine') : '', sub: '', busy: false, todos, stages: [], entries: { sessions: '', reqs: '', output: '', accept: '' } }
+  }
   // 还没读到：只有骨架，不出现任何数字
   if (v.loading) return { mood: 'plain', phase: 0, title: '', sub: '', busy: false, todos: [], stages: stagesOf(v).map((s) => ({ ...s, mark: 'todo', text: '', fill: 0 })), entries: { sessions: '', reqs: '', output: '', accept: '' } }
-  const here = byRole(v, ROLE[m.phase])
-  const running = count(here, 'running')
+  const role = ROLE[m.phase], here = byRole(v, role)
+  const running = many(v, role, 'running')
   const busy = !v.releasedAt && running > 0
   const over = v.step === 'done' || !!v.superseded
   const gone = m.act === 'retry'
 
   // 总体取第一个命中的：读不到、等你、已发布、卡住、顺利。验收不通过、下不了结论、提交不一致算卡住，不因没人在跑改说成等你。
   const step: HomeTodo = { id: `step/${v.step}`, title: m.text, from: '', label: t(actLabel(m.act)), act: m.act, second: m.second }
-  const halted = over ? [] : here.filter((s) => s.state === 'stalled')
-  const away = over ? [] : here.filter((s) => s.state === 'offline')
-  const off = halted.length ? halted : away
-  const reason = halted.length ? t(halted.length > 1 ? 'delivery.home.stopped' : 'delivery.home.stoppedOne', { n: halted.length }) : away.length ? t(away.length > 1 ? 'delivery.home.offline' : 'delivery.home.offlineOne', { n: away.length }) : ''
+  const n = (state: 'stalled' | 'offline') => (over ? 0 : many(v, role, state))
+  const blocked = over || blind(v) ? 0 : v.tally?.blocked ?? 0
+  const [stopped, away] = [n('stalled'), n('offline')]
+  const off = here.filter((s) => s.state === (stopped ? 'stalled' : 'offline'))
+  const reason = stopped ? t(stopped > 1 ? 'delivery.home.stopped' : 'delivery.home.stoppedOne', { n: stopped })
+    : blocked ? t(blocked > 1 ? 'delivery.home.blocked' : 'delivery.home.blockedOne', { n: blocked })
+    : away ? t(away > 1 ? 'delivery.home.offline' : 'delivery.home.offlineOne', { n: away }) : ''
+  const one = reason && (stopped || !blocked) && off.length === 1 ? off[0] : undefined
   const held = !!STEPS[v.step].stuck
   const mine: HomeTodo[] = v.superseded || gone ? [] : waitingOf(v).map((x) => (x.id === 'step' ? step : x))
   const unsure = blind(v) && !m.mine && !over && !held
@@ -85,7 +94,7 @@ export function homeOf(v: DeliveryVersion): Home {
   const mood: Mood = gone ? 'lost' : mine.length || nobody ? 'mine' : over ? 'done' : held || reason ? 'stuck' : unsure ? 'plain' : 'good'
   const todos: HomeTodo[] = gone || (unsure && lost(v, 'kite')) ? [{ ...step, title: '', label: t('delivery.act.retry'), act: 'retry', second: undefined }]
     : nobody ? [step]
-    : mood === 'stuck' ? [held ? step : { id: 'stopped', title: reason, from: off.length === 1 ? lt(off[0].title) : '', label: t('delivery.home.progress'), go: { page: 'sessions', id: off.length === 1 ? off[0].id : undefined } }]
+    : mood === 'stuck' ? [held ? step : { id: 'stopped', title: reason, from: one ? lt(one.title) : '', label: t('delivery.home.progress'), go: { page: 'sessions', id: one?.id } }]
     : mine
 
   const today = v.daily?.[v.daily.length - 1] ?? 0
@@ -104,7 +113,7 @@ export function homeOf(v: DeliveryVersion): Home {
     : undefined
   return {
     mood, phase: m.phase, sub, busy, figure, stages: stagesOf(v), todos, entries: entriesOf(v),
-    title: gone ? t('delivery.cant', { source: t(`delivery.source.${lost(v, 'robin') ? 'robin' : 'flicker'}`) }) : mood === 'plain' ? m.text : t(`delivery.home.${mood as 'good'}`),
+    title: gone ? t('delivery.cant', { source: t(`delivery.source.${(['robin', 'flicker'] as const).find((x) => lost(v, x)) ?? 'github'}`) }) : mood === 'plain' ? m.text : t(`delivery.home.${mood as 'good'}`),
     look: mood === 'good' || (mood === 'plain' && !todos.length) ? { label: t('delivery.home.progress') } : mood === 'done' ? { label: t('delivery.act.viewRelease'), act: 'viewRelease' } : undefined,
   }
 }

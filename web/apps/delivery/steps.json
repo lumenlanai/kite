@@ -1,0 +1,21 @@
+[
+  { "step": "setup", "key": "setup", "phase": "plan", "who": "user", "act": "mapProjects" },
+  { "step": "commit_mismatch", "key": "mismatch", "phase": "accept", "who": "agent", "act": "reaccept", "stuck": true },
+  { "step": "reflow", "key": "reflow", "phase": "release", "who": "user", "act": "createFix" },
+  { "step": "reflow", "key": "blocked", "phase": "accept", "who": "user", "act": "recordFixes", "stuck": true },
+  { "step": "done", "key": "done", "phase": "release", "who": "none", "act": "viewRelease" },
+  { "step": "plan", "key": "plan", "phase": "plan", "who": "agent", "act": "writeMilestone" },
+  { "step": "develop", "key": "candidate", "phase": "develop", "who": "agent", "act": "enterCandidate" },
+  { "step": "develop", "key": "develop", "phase": "develop", "who": "agent", "act": "startDev" },
+  { "step": "draft", "key": "sameSession", "phase": "accept", "who": "agent", "act": "separate" },
+  { "step": "draft", "key": "rejected", "phase": "accept", "who": "agent", "act": "openSession" },
+  { "step": "draft", "key": "draft", "phase": "accept", "who": "agent", "act": "startAcceptance" },
+  { "step": "confirm", "key": "confirm", "phase": "accept", "who": "user", "act": "openPlan" },
+  { "step": "supplement", "key": "supplement", "phase": "accept", "who": "agent", "act": "supplement", "stuck": true },
+  { "step": "fix", "key": "fix", "phase": "develop", "who": "agent", "act": "startFix" },
+  { "step": "release", "key": "passed", "phase": "release", "who": "user", "act": "release" },
+  { "step": "release", "key": "releasable", "phase": "release", "who": "user", "act": "release", "second": "fixFirst" },
+  { "step": "review", "key": "review", "phase": "accept", "who": "user", "act": "openReview" },
+  { "step": "environment", "key": "environment", "phase": "accept", "who": "agent", "act": "enterEnvironment" },
+  { "step": "verify", "key": "verify", "phase": "accept", "who": "agent", "act": "openSession" }
+]

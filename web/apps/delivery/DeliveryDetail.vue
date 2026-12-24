@@ -6,7 +6,7 @@ import DeliveryHead from './DeliveryHead.vue'
 import { pageName } from './home'
 import { lt, t } from './i18n'
 import type { DeliveryOpen, DeliveryRequirement, DeliveryVersion } from './types'
-import { covers, current, doing, itemTone, lastLine, lost, pullTone, reqTone, sessionTone, staleAt, stateText, statusOf, unmatched } from './work'
+import { covers, current, doing, itemTone, lost, pullTone, reqTone, saidBy, sessionTone, staleAt, stateText, statusOf, unmatched } from './work'
 
 const props = defineProps<{ version: DeliveryVersion; requirement: DeliveryRequirement }>()
 const emit = defineEmits<{ back: []; open: [x: DeliveryOpen]; session: [id: string] }>()
@@ -18,7 +18,7 @@ const noWho = computed(() => (props.requirement.handoff ? '—' : denied.value.s
 const pulls = computed(() => (lost(props.version, 'github') || props.version.noRepo ? [] : props.version.pulls.filter((p) => covers(props.version, p.covers, id.value))))
 const files = computed(() => (denied.value.files || lost(props.version, 'kite') ? [] : props.version.files.filter((f) => covers(props.version, f.covers, id.value))))
 const link = computed(() => (/^https:\/\//.test(props.requirement.evidence ?? '') ? props.requirement.evidence : undefined))
-const noMade = computed(() => (props.version.noRepo ? t('delivery.detail.noRepo') : lost(props.version, 'github') ? t('delivery.detail.unread') : pulls.value.length || files.value.length || props.requirement.evidence ? '' : t('delivery.detail.noMade')))
+const noMade = computed(() => (props.version.arriving ? '' : props.version.noRepo ? t('delivery.detail.noRepo') : lost(props.version, 'github') ? t('delivery.detail.unread') : pulls.value.length || files.value.length || props.requirement.evidence ? '' : t('delivery.detail.noMade')))
 const items = computed(() => (lost(props.version, 'flicker') ? [] : current(props.version).filter((i) => i.requirement && covers(props.version, [i.requirement], id.value))))
 const noItems = computed(() => t(lost(props.version, 'flicker') ? 'delivery.detail.unread' : current(props.version).length ? 'delivery.detail.noAccept' : 'delivery.detail.noPlan'))
 </script>
@@ -37,7 +37,7 @@ const noItems = computed(() => t(lost(props.version, 'flicker') ? 'delivery.deta
         <li :data-on="!!who.length" data-testid="delivery-detail-step">
           <h4>{{ t('delivery.detail.who') }}</h4>
           <button v-for="s in who" :key="s.id" type="button" class="ld-row is-tall" data-testid="detail-session" @click="emit('session', s.id)">
-            <span class="ld-main"><b>{{ lt(s.title) }}</b><small>{{ s.agent }} · {{ lt(s.machine) }}</small><span class="ld-said">{{ lastLine(s) || t(s.lines ? 'delivery.out.none' : 'delivery.out.unreadable') }}</span></span>
+            <span class="ld-main"><b>{{ s.state === 'unavailable' ? t('delivery.session.unavailable') : lt(s.title) }}</b><small>{{ s.state === 'unavailable' ? '' : `${s.agent} · ${lt(s.machine)}` }}</small><span class="ld-said">{{ saidBy(s) }}</span></span>
             <KTag small :tone="sessionTone[s.state]">{{ stateText(s) }}</KTag>
           </button>
           <div v-if="!who.length || (!requirement.met && !requirement.handoff)" class="ld-foot">
