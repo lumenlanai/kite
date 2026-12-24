@@ -466,3 +466,81 @@ func TestPermissionSwitchGuards(t *testing.T) {
 	}
 	refuse(permTestSID, "acceptEdits", 409, "switch_in_progress")
 }
+
+// 用户在终端里换了权限档，对话结束后点继续：按最后那一档起，显示也是那一档；超出这台电脑设的档就按原来的起。
+func TestContinueUsesLastChosenPermission(t *testing.T) {
+	for _, tc := range []struct {
+		name, machine, startedBy, live string
+		tracked                        bool
+		want                           wire.PermissionMode
+	}{
+		{"电脑没设档", "", permTestOwner, "auto", true, "auto"},
+		{"电脑设的档更宽", "bypassPermissions", permTestOwner, "auto", true, "auto"},
+		{"超出电脑设的档", "manual", permTestOwner, "auto", true, ""},
+		{"超出没设档时的上限", "", permTestOwner, "bypassPermissions", true, ""},
+		{"换成更严的档", "manual", permTestOwner, "plan", true, "plan"},
+		{"别人开的对话不放宽", "", "guest", "auto", true, ""},
+		{"认不出现在的档", "", permTestOwner, "", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp()
+			scope := MachineScope{}
+			if tc.machine != "" {
+				scope.AgentPermissions = map[string]string{"claude": tc.machine}
+			}
+			conn := seedOwnedMachineScoped(a, permTestOwner, permTestMachine, scope)
+			conn.sessionResumeModeCap, conn.sessionResumeModeV2Cap = true, true
+			a.registry.ApplyReportedAgents(permTestMachine, []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true,
+				Caps: &wire.AgentCaps{Resume: true, PermissionModes: []string{"acceptEdits", "auto", "bypassPermissions", "manual", "plan"}}}}, scope)
+			mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: permTestSID, MachineID: permTestMachine, StartedBy: tc.startedBy,
+				Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "manual"})
+			// 之前在网页上换成过 manual，续接后不能还显示它。
+			if err := a.sessions.SetPermissionRecord(permTestSID, &permissionRecord{Approved: "manual"}); err != nil {
+				t.Fatal(err)
+			}
+			a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: permTestSID,
+				Options: wire.RuntimeOptions{Source: wire.RuntimeSourceUserSwitch, At: a.sessions.now(), PermissionLive: tc.live, PermissionTracked: &tc.tracked}}))
+			if _, _, err := a.sessions.DoneDurable(permTestSID, "closed", true); err != nil {
+				t.Fatal(err)
+			}
+			if code := a.reopenSessionAs(t.Context(), permTestOwner, permTestSID, "", ""); code != "" {
+				t.Fatalf("reopen: %s", code)
+			}
+			var resume wire.SessionResume
+			if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil {
+				t.Fatal(err)
+			}
+			if resume.PermissionMode != tc.want || resume.PermissionResolve != (tc.want != "") {
+				t.Fatalf("续接的档 = %q resolve=%v，应为 %q", resume.PermissionMode, resume.PermissionResolve, tc.want)
+			}
+			if tc.want == "" {
+				return
+			}
+			approved := func(step string, want wire.PermissionMode) {
+				t.Helper()
+				if r := mustGetContinueSession(t, a, permTestSID).PermissionRecord; r == nil || r.Approved != want {
+					t.Fatalf("%s后批准的档 = %+v，应为 %q", step, r, want)
+				}
+			}
+			approved("只发出续接", "manual")
+			// 这次没起来：批准的档不动；再点一次继续，仍按最后那一档起。
+			a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionError, wire.SessionError{SessionID: permTestSID, RunID: resume.RunID, Code: "resume_failed"}))
+			approved("续接失败", "manual")
+			if code := a.reopenSessionAs(t.Context(), permTestOwner, permTestSID, "", ""); code != "" {
+				t.Fatalf("reopen again: %s", code)
+			}
+			if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil || resume.PermissionMode != tc.want {
+				t.Fatalf("再次续接的档 = %q（%v），应为 %q", resume.PermissionMode, err, tc.want)
+			}
+			a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: permTestSID, RunID: resume.RunID, AwaitReady: true,
+				MachineID: permTestMachine, StartedBy: tc.startedBy, Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: string(tc.want),
+				RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceUserSwitch, At: a.sessions.now(), Permission: string(tc.want), PermissionSource: wire.RuntimePermissionMachine}}))
+			approved("只登记、还没起好", "manual")
+			a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionReady, wire.SessionReady{SessionID: permTestSID, RunID: resume.RunID}))
+			approved("续接成功", tc.want)
+			if v := a.decorateSessionView(nil, mustGetContinueSession(t, a, permTestSID)).PermissionControl; v == nil || v.Approved != string(tc.want) {
+				t.Fatalf("续接后显示的档 = %+v，应为 %q", v, tc.want)
+			}
+		})
+	}
+}

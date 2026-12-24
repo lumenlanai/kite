@@ -59,7 +59,7 @@ func (a *App) startBotACPRun(ctx context.Context, b botRow, r botRunRow, cap wir
 		a.botPrompt(ctx, b, r, cap), key, "automation", "", "",
 		initialStartOptions{PermissionMode: wire.PermissionModeAttended, Purpose: wire.SessionPurposeAutomation, ToolProfile: wire.ToolProfileBot})
 	if err != nil || code != "" {
-		_ = a.retryBotRun(ctx, r, wire.RemoteAgentErrorStartFailed, a.botNow(), false)
+		_ = a.retryBotRun(ctx, r, wire.RemoteAgentErrorStartFailed, nil, a.botNow(), false)
 		return
 	}
 	a.botRunChanged(r)
@@ -72,14 +72,14 @@ func (a *App) startBotACPRun(ctx context.Context, b botRow, r botRunRow, cap wir
 			case botACPMachineOffline:
 				_ = a.finishBotRun(ctx, r, "failed", "machine_offline", "", nil, nil, a.botNow())
 			case "start_failed":
-				_ = a.retryBotRun(ctx, r, wire.RemoteAgentErrorStartFailed, a.botNow(), false)
+				_ = a.retryBotRun(ctx, r, wire.RemoteAgentErrorStartFailed, nil, a.botNow(), false)
 			case sessiontools.EventSessionEnded:
-				_ = a.retryBotRun(ctx, r, wire.RemoteAgentErrorProcessFailed, a.botNow(), false)
+				_ = a.retryBotRun(ctx, r, wire.RemoteAgentErrorProcessFailed, nil, a.botNow(), false)
 			case sessiontools.EventSessionIdle, "session.background":
 				body := a.lastBotACPReply(ctx, r)
 				a.endBotACPSession(r)
 				if body == "" {
-					_ = a.retryBotRun(ctx, r, wire.RemoteAgentErrorResultMissing, a.botNow(), false)
+					_ = a.retryBotRun(ctx, r, wire.RemoteAgentErrorResultMissing, nil, a.botNow(), false)
 				} else {
 					_ = a.finishBotRun(ctx, r, "delivering", "", body, nil, nil, a.botNow())
 				}

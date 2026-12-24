@@ -87,6 +87,36 @@ func TestContainerWorkspaceArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A failed upload keeps the package, and its cause reaches the relay without the signed address.
+	refusal := ""
+	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body, err := io.ReadAll(r.Body); err != nil || !bytes.Equal(body, data) {
+			t.Error("a different package was uploaded", err)
+		}
+		if refusal != "" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "<Error><Code>"+refusal+"</Code><StringToSign>signed-secret</StringToSign></Error>")
+		}
+	}))
+	link.containerFiles.client = storage.Client()
+	for _, step := range []struct{ refusal, code, detail string }{
+		{"AccessDenied", "snapshot_upload_failed", "HTTP 403 AccessDenied"},
+		{"FileAlreadyExists", "snapshot_upload_exists", "HTTP 403: object already exists"},
+		{"offline", "snapshot_upload_failed", "refused"},
+		{"", "", ""},
+		{"", "snapshot_upload_failed", "no package for this sequence number"},
+	} {
+		refusal = step.refusal
+		target := storage.URL
+		if refusal == "offline" {
+			target = "https://127.0.0.1:1"
+		}
+		result := invoke(wire.ContainerSnapshotRequest{ReqID: "upload", ContainerID: cfg.ContainerID, Op: "upload", Seq: 1, URL: target + "/snapshot?Signature=signed-secret", ExpiresAt: time.Now().Add(time.Minute).UnixMilli()})
+		if result.Code != step.code || !strings.Contains(result.Detail, step.detail) || strings.Contains(result.Detail, "signed-secret") {
+			t.Fatalf("upload %q: %+v", step.refusal, result)
+		}
+	}
+	storage.Close()
 	reader, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)

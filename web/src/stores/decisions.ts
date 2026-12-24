@@ -299,6 +299,19 @@ export const useDecisionsStore = defineStore('decisions', () => {
     }
   }
 
+  // 提交还在路上就收到的结束帧：回包没带来结果（例如断网）时，按它在原位写结果。
+  const endedInFlight = new Map<string, DecisionView>()
+  function landEnded(id: string) {
+    const end = endedInFlight.get(id)
+    endedInFlight.delete(id)
+    const d = items.value.find((x) => x.id === id)
+    if (!end || d?.status !== 'pending') return
+    const notes = { ...planNotes.value }
+    delete notes[id]
+    planNotes.value = notes
+    put({ ...d, status: end.status, answer: end.answer })
+  }
+
   function applyUpdate(d: DecisionView | null | undefined) {
     if (!d || typeof d.id !== 'string' || !d.id) return
     if (d.kind === 'access') {
@@ -324,6 +337,14 @@ export const useDecisionsStore = defineStore('decisions', () => {
     if (d.approval && !ackedFailures.has(d.id) && items.value.some((x) => x.id === d.id)) {
       put(d)
       return
+    }
+    // 本页正在提交、或已经有了结果的报价卡：结束帧不拿走它，结果留到点「知道了」。
+    if (d.kind === 'create_confirm' || d.kind === 'media_quote') {
+      if (inflight.value[d.id]) {
+        endedInFlight.set(d.id, d)
+        return
+      }
+      if (items.value.some((x) => x.id === d.id && x.status !== 'pending')) return
     }
     // 已同意、但没能执行的审批：留在「等你决定」（答复时卡已被先拿掉也放回来），点「重试」或「知道了」才离开。
     if (approvalFailed(d) && !ackedFailures.has(d.id)) {
@@ -964,6 +985,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
     const d = items.value.find((x) => x.id === id)
     const cfm = d?.createConfirm
     if (!d || d.kind !== 'create_confirm' || !cfm || d.status !== 'pending' || inflight.value[id]) return false
+    const g = generation
     inflight.value = { ...inflight.value, [id]: 'answer' }
     planActing.value = { ...planActing.value, [id]: action }
     const notes = { ...planNotes.value }
@@ -994,6 +1016,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
       const acting = { ...planActing.value }
       delete acting[id]
       planActing.value = acting
+      if (g === generation) landEnded(id)
     }
   }
 
@@ -1005,6 +1028,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
     const d = items.value.find((x) => x.id === id)
     const q = d?.mediaQuote
     if (!d || d.kind !== 'media_quote' || !q || d.status !== 'pending' || inflight.value[id]) return false
+    const g = generation
     inflight.value = { ...inflight.value, [id]: 'answer' }
     planActing.value = { ...planActing.value, [id]: action === 'approve' ? 'confirm' : 'reject' }
     const notes = { ...planNotes.value }
@@ -1047,6 +1071,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
       const acting = { ...planActing.value }
       delete acting[id]
       planActing.value = acting
+      if (g === generation) landEnded(id)
     }
   }
 
@@ -1393,6 +1418,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
     planActing.value = {}
     planNotes.value = {}
     itemTouched.clear()
+    endedInFlight.clear()
     pendingSwitches.clear()
     undelivered.value = []
     for (const timer of settleTimers.values()) clearTimeout(timer)

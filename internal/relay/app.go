@@ -2407,8 +2407,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		defer func() {
 			unlockLifecycle()
 			unlockMachine()
-			a.upgradeScheduler.completeStart(machineID)
-			a.wakeUpgrade(machineID)
+			a.sessionStartHandled(machineID, ev.SessionID)
 		}()
 		runID := phaseFrameRunID(f)
 		if a.ignoreEndedStart(machineID, ev.SessionID, runID) {

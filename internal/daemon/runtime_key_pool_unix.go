@@ -14,7 +14,7 @@ import (
 
 var runtimeMemlockLog sync.Once
 
-func newRuntimeKeyPool() (*secretmem.Pool, string) {
+func newRuntimeKeyPool() (*secretmem.Pool, string, error) {
 	p, err := secretmem.New(runtimeKeyPoolSize)
 	if err != nil {
 		if errors.Is(err, secretmem.ErrMemlockLimit) {
@@ -27,7 +27,7 @@ func newRuntimeKeyPool() (*secretmem.Pool, string) {
 				zap.L().Warn("runtime key pool unavailable", fields...)
 			})
 		}
-		return nil, "guard_unavailable"
+		return nil, "guard_unavailable", err
 	}
-	return p, ""
+	return p, "", nil
 }

@@ -59,6 +59,8 @@ type claudeTodoTailer struct {
 	panelFrom int64
 	// catchingUp：正在补读挂上之前就已在文件里的历史，补完才推快照。
 	catchingUp bool
+	// replaying：对话投影刚整体重建，正在把记录从头重喂；读到文件尾才结束，此后读到的才算现场发生的。
+	replaying bool
 
 	state   *claudeTodoState
 	lastSig string
@@ -115,7 +117,7 @@ func (t *claudeTodoTailer) run() {
 		case <-t.sup.ctx.Done():
 			return
 		case <-t.finalize:
-			t.drainAndEmit()
+			t.drainFinal()
 			return
 		case <-hook:
 			if t.path == "" && t.locate() {
@@ -132,6 +134,23 @@ func (t *claudeTodoTailer) run() {
 				}
 			}
 			t.drainAndEmit()
+		}
+	}
+}
+
+// claudeFinalReadLimit 是进程退出后最后一次追读的总时限，比等结论的 finalRecordsLimit 短。
+const claudeFinalReadLimit = 10 * time.Second
+
+// drainFinal 在进程退出后把记录读到文件尾。新对话的记录文件到第一句话才出现，进程可能在下一次定位之前就停了：先补找一次。
+func (t *claudeTodoTailer) drainFinal() {
+	if t.path == "" {
+		t.locate()
+	}
+	for until := time.Now().Add(claudeFinalReadLimit); t.sup.ctx.Err() == nil && time.Now().Before(until); {
+		before := t.offset
+		t.drainAndEmit()
+		if t.path == "" || t.offset == before {
+			return
 		}
 	}
 }
@@ -172,7 +191,7 @@ func (t *claudeTodoTailer) drainAndEmit() {
 	if t.sess != nil && t.path != "" {
 		if t.sess.applyConvResync(&t.nativeTail) {
 			t.convPrefix = t.offset
-			t.catchingUp = true
+			t.catchingUp, t.replaying = true, true
 		}
 	}
 	t.drainUsageLedger()
@@ -198,8 +217,12 @@ func (t *claudeTodoTailer) drainAndEmit() {
 	if reachedEnd && t.catchingUp {
 		t.catchingUp = false
 		if t.sess != nil {
-			t.sess.convCatchUp(false)
+			t.sess.convCatchUp(false) // 先把暂缓着的历史行喂完，再结束重放
+			if t.replaying {
+				t.sess.convReplayDone()
+			}
 		}
+		t.replaying = false
 	}
 	if t.sess != nil && reachedEnd {
 		t.scanConvPrefix()
@@ -262,7 +285,7 @@ func resolveConvPrefixParent(sess *ptySession, path string, prefix int64) {
 }
 
 // readChunk 从 offset 读一段增量（有界 + fsCall 超时兜底）。文件被换掉（变短）则回卷重来，
-// 对话投影整体重建，面板状态清空。
+// 对话投影整体重建，面板状态清空，当场接着读新内容：只清空就返回会被当成已经读到文件尾，后面读到的历史就成了现场发生的。
 func (t *claudeTodoTailer) readChunk() ([]byte, bool) {
 	chunk, ok, rewound := t.nativeTail.readChunk(claudeTailLimits)
 	if rewound {
@@ -270,11 +293,12 @@ func (t *claudeTodoTailer) readChunk() ([]byte, bool) {
 		t.modelProbed, t.modelProbes = nil, nil
 		t.panelFrom = 0
 		t.state = newClaudeTodoState()
-		t.catchingUp = true
+		t.catchingUp, t.replaying = true, true
 		if t.sess != nil {
 			t.sess.convRebuild()
 		}
-		return nil, true
+		chunk, ok, _ = t.nativeTail.readChunk(claudeTailLimits)
+		return chunk, ok && len(chunk) > 0 // 新文件还是空的：多半正在写，下一次再读
 	}
 	return chunk, ok
 }
@@ -307,6 +331,9 @@ func (t *claudeTodoTailer) emit() {
 	// 助手正文的末条同步给会话：claude 的完成钩子不带摘要，「一轮已完成」的正文取自这里。
 	if t.sess != nil && t.state.lastAssistantText != "" {
 		t.sess.lastAssistantText.Store(t.state.lastAssistantText)
+	}
+	if t.sess != nil && t.sess.panelSealed.Load() {
+		return // 收尾已经不再等：迟到的清单不能越过 session.done
 	}
 	todos := t.state.snapshot()
 	// 空清单也要发——任务全部做完被清空后，web 只有收到空快照才会撤掉面板。但开场那次不发：
