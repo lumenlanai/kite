@@ -168,9 +168,10 @@ it('两种模式下关闭入口只有页头一个，各状态的显示与可用�
   useFleetStore().sessions = answered()
   await w.setProps({ sessionId: sid })
   const tag = () => w.find('[data-testid="companion-head-status"]').attributes('aria-label')
+  const mark = () => w.get('[data-testid="companion-head-status"]').element.querySelector('[data-testid="hold-mark"]')?.getAttribute('data-hold')
   expect(tag()).toBe('已完成这一轮')
   await relay(shellFrames.frames[0])
-  expect(tag()).toBe('后台在跑')
+  expect([mark(), tag()]).toEqual(['background', '后台在跑'])
   useFleetStore().sessions = answered({ blocked: true })
   await flushPromises()
   expect(tag()).toBe('等你')
@@ -182,11 +183,10 @@ it('两种模式下关闭入口只有页头一个，各状态的显示与可用�
   expect(tag()).toBe('Running in background')
   locale.value = 'zh'
   await relay(shellFrames.frames[2])
-  expect(tag()).toBe('已完成这一轮')
+  expect([mark(), tag()]).toEqual([undefined, '已完成这一轮'])
   // 页头的点原位换成等待图标，读屏说出在等什么；直接切到结果已到的对话不弹，回来还是原来那一种。
   const pops: unknown[] = []
   Object.defineProperty(Element.prototype, 'animate', { configurable: true, value(this: HTMLElement) { if (this.dataset.hold) pops.push(this); return new EventTarget() } })
-  const mark = () => w.get('[data-testid="companion-head-status"]').element.querySelector('[data-testid="hold-mark"]')?.getAttribute('data-hold')
   const wait = (sessionId: string, rev: number, watches: object[], pendingWakes: number) => relay({ type: 'session.watchlist', payload: { sessionId, rev, watches, timers: [], pendingWakes } })
   await relay({ type: 'session.phase', payload: { sessionId: 'm1', runId: 'r1', phase: 'ready', waiting: false, at: 1 } })
   await wait('m1', 9, [], 1)
