@@ -386,6 +386,32 @@ func TestClaudeStopAfterSelfDismissedPermissionEndsTurn(t *testing.T) {
 		t.Fatalf("a distinct Stop reused generation %q", next)
 	}
 
+	// The same prompt inside a turn the relay opened: its completion must name that turn, or the relay keeps the
+	// conversation busy and everything queued behind it waits forever.
+	t.Run("relay turn keeps its generation", func(t *testing.T) {
+		sup, _, frames := newRig(t)
+		link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan linkItem, 16)}
+		sup.SetTurnGenerationCapture(link.peekTUITurnGeneration)
+		sup.SetCriticalEmitter(link.emitCritical)
+		link.noteTurnStarted(wire.TurnStarted{SessionID: sid, RunID: "run-self-dismissed", Generation: "relay-g"})
+		sendBlocked(t, sup, permission, at)
+		assertBlocked(t, frames, true, "Bash", "vendor-hook")
+		stop(t, sup, "Permission closed", at+1)
+		assertBlocked(t, frames, false, "", "turn-ended")
+		select {
+		case item := <-link.send:
+			var done wire.TurnDone
+			if item.Frame.Type != wire.TypeTurnDone || item.Frame.Decode(&done) != nil || done.Generation != "relay-g" || done.Code != "completed" {
+				t.Fatalf("the relay turn must end first and under its own generation, got %s: %s", item.Frame.Type, item.Frame.Payload)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no turn.done emitted")
+		}
+		if !sup.awaitPendingTUIOutcomes(sid) || len(link.send) != 0 {
+			t.Fatalf("one Stop must end exactly one turn, %d more frames", len(link.send))
+		}
+	})
+
 	t.Run("wait registered after Stop wins arbitration", func(t *testing.T) {
 		sup, _, frames := newRig(t)
 		stop(t, sup, "Stop observed first", at)
