@@ -438,7 +438,7 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		DisplayName: wire.LocalText(manifest.DisplayName), Description: wire.LocalText{ZH: manifest.Description, EN: manifest.Description},
 		Category: manifest.Category, Version: install.Version, Source: install.Source, Scope: install.Scope,
 		State: install.State, Code: install.Code.String, RunOn: wire.PluginRunOn{Kind: install.RunKind, MachineID: install.RunMachineID.String},
-		ServiceID: service.ID, CredentialState: "none", Policy: &service.Policy, AvailableVersion: install.AvailableVersion.String,
+		ServiceID: service.ID, CredentialState: "none", Policy: &service.Policy, AvailableVersion: install.AvailableVersion.String, Upgrading: install.PendingVersion.Valid,
 		Permissions: manifest.Permissions(addonRunOptions(addonCandidate{Manifest: manifest, Release: addon.Release{Source: string(install.Source)}})),
 		Cards:       make([]wire.PluginCard, 0, len(manifest.Cards)),
 		Editable:    a.mcpScopePolicy().MCPAdmin(ctx, actor, ext.MCPScopeKind(install.Scope), install.ScopeID),
@@ -1522,14 +1522,21 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 		return wire.PluginInstallResult{}, err
 	}
 	local := addonLocalMachine(install.Origin) != ""
+	frozen := candidate.preview(addonInstallInput{}).PreviewHash
 	if addonFolderUnchanged(install, candidate) {
+		if err := a.dropAddonOffer(ctx, &install); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		// The person confirmed contents the folder no longer holds.
+		if previewHash != "" && previewHash != frozen {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
+		}
 		view := a.addonView(ctx, actor, install, service, manifest)
 		return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
 	}
 	if (!local && !newerAddonVersion(candidate.Manifest.Version, install.Version)) || install.PendingVersion.Valid {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
 	}
-	frozen := candidate.preview(addonInstallInput{}).PreviewHash
 	if !confirmed && (diff.Widens() || install.Source == "third_party") || previewHash != "" && previewHash != frozen {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
 	}

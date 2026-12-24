@@ -1093,12 +1093,33 @@ func testPackedFolderProgram(t *testing.T) {
 	mcpCheck.Equal(t, "1.0.0", offered.AvailableVersion)
 	response := web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":upgrade", gin.H{"version": "1.0.0", "previewHash": offered.AvailablePreviewHash})
 	mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	mcpCheck.Contains(t, response.Body.String(), `"upgrading":true`)
 	ready(prepared())
 	stopped(plugin.InstallID, old)
 	call()
 	current := content
+	// Put back to what is installed: nothing to offer, through either entrance.
+	content = "edited"
+	stale := check()
+	mcpCheck.False(t, stale.Upgrading)
+	content = current
+	response = web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":upgrade", gin.H{"version": "1.0.0", "previewHash": stale.AvailablePreviewHash})
+	mcpCheck.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	offer := func() string {
+		stored, err := app.addons.getInstall(t.Context(), plugin.InstallID)
+		mcpCheck.NoError(t, err)
+		return stored.AvailableVersion.String
+	}
+	mcpCheck.Equal(t, "", offer())
+	content = "edited"
+	check()
+	content = current
+	_, err := app.openAddonChange(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.UpgradePlugin,
+		addonChangeInput{InstallID: plugin.InstallID, Version: "1.0.0", Reason: "reread"})
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "", offer())
 	content = "third"
-	_, err := app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
+	_, err = app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
 	mcpCheck.NoError(t, err)
 	prepare := prepared()
 	reply(wire.TypeAddonFailed, wire.AddonFailed{InstallID: prepare.InstallID, PrepareID: prepare.PrepareID, Version: prepare.Version,
