@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -46,8 +47,9 @@ var (
 )
 
 type pairBook struct {
-	mu sync.Mutex
-	ch map[string]chan string
+	mu   sync.Mutex
+	ch   map[string]chan string
+	seen atomic.Bool // 这个进程的记录里出现过云鸢送的话：程序已经在读输入
 }
 
 func (b *pairBook) register(id string) chan string {
@@ -202,6 +204,9 @@ func convSenderOf(source string) wire.ConvSender {
 
 // pairNote 由原生记录读取器调用：非阻塞，通道满了就丢最旧之外的（queued 之后一定还有 paired）。
 func (s *ptySession) pairNote(id, kind string) {
+	if kind == pairPaired {
+		s.pairs.seen.Store(true)
+	}
 	if c := s.pairs.get(id); c != nil {
 		select {
 		case c <- kind:

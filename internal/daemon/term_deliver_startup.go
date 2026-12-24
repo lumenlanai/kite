@@ -122,6 +122,9 @@ func (p *ProcSupervisor) startupVerdict(ps *ptySession, id string) (out txOutcom
 		ps.startupStop()
 		l.enters = ps.viewerEnters.Load()
 	}
+	if l := ps.startupPaste; l != nil && len(l.ids) == 0 && ps.pairs.seen.Load() {
+		ps.startupSettled() // 那次回车已经把先前贴的字发出去了
+	}
 	pending, stopped := ps.startupPaste.has(id), ps.startupStopped[id]
 	if !pending && !stopped {
 		return txOutcome{}, false

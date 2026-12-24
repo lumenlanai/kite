@@ -316,6 +316,11 @@ func TestClaudeMessageSentWhileStarting(t *testing.T) {
 		if n := r.be.typed(body); n != 1 {
 			t.Fatalf("按过回车就不该再贴：贴了 %d 次", n)
 		}
+		r.deliver("second", "一\n二\n三\n四") // 之后的长消息照常发，不因为用户动过键盘就请人看终端
+		r.pass(3 * time.Second)
+		if box, sent := r.be.screen(); box != "" || !slices.Equal(sent, []string{body, "[Pasted text #1 +3 lines]"}) {
+			t.Fatalf("下一条长消息应照常发出：输入框 = %q，发出 = %q，结果 = %q", box, sent, r.outcomes("second"))
+		}
 	})
 	run("按过回车后别的消息先进来", false, func(t *testing.T, r *slowInputRig) {
 		r.deliver("first", body)
