@@ -1,4 +1,4 @@
-// 知更：里程碑、要求、要修的条目。
+// 里程碑、要求、要修的条目。
 import type { LocalText } from '../../../src/wire/events'
 import { versionIn, week } from '../texts'
 import type { DeliveryFix, DeliveryMilestone, DeliveryRequirement } from '../types'

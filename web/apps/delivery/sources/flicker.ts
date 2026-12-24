@@ -1,4 +1,4 @@
-// 巡枝：方案、验收轮次与结果。它只给得出项目里最新那一版的情况。
+// 方案、验收轮次与结果。它只给得出项目里最新那一版的情况。
 import type { Facts, Round } from '../facts'
 import { versionIn } from '../texts'
 import type { DeliveryItem, ItemStatus } from '../types'

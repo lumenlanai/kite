@@ -16,7 +16,7 @@ export function stamp(iso?: string | number): LocalText {
   const at = new Date(iso), day = dayOf(iso), now = dayOf(Date.now())
   const clock = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit' }).format(at)
   if (day === now) return { zh: `今天 ${clock}`, en: `Today ${clock}` }
-  const o = { timeZone: zone, month: 'short', day: 'numeric', ...(day.slice(0, 4) === now.slice(0, 4) ? {} : { year: 'numeric' }) } as const
+  const o: Intl.DateTimeFormatOptions = { timeZone: zone, month: 'short', day: 'numeric', ...(day.slice(0, 4) === now.slice(0, 4) ? {} : { year: 'numeric' }) }
   return { zh: new Intl.DateTimeFormat('zh-CN', o).format(at), en: new Intl.DateTimeFormat('en-US', o).format(at) }
 }
 /** 最近七天每天几件，最后一个是今天。 */

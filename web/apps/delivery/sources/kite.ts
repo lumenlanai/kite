@@ -3,7 +3,8 @@
 import type { KiteApp } from '../../../packages/kite-app-ui/src'
 import type { AppConversation, AppData, AppFileLayer, LinkedSession, LinkedWork } from '../../../src/wire/apps'
 import type { Candidate } from '../facts'
-import { both } from '../i18n'
+import type { LocalText } from '../../../src/wire/events'
+import { both, lt } from '../i18n'
 import { size, stamp } from '../texts'
 import type { DeliveryFile, DeliveryOpen, DeliverySession, DeliveryTodo, OutputLine, WaitReason } from '../types'
 
@@ -175,7 +176,7 @@ export async function files(app: Caller, actions: string[], folder = ''): Promis
 export type Opener = Pick<KiteApp, 'hostOpen' | 'openLink'>
 const cut = (s: string, n: number) => ([...s].length > n ? `${[...s].slice(0, n - 1).join('')}…` : s)
 /** 打开原处；返回里面有没有改动。不认识的、打不开的一律当没有改动。 */
-export async function open(app: Opener, x: DeliveryOpen, id: string, version: { requirements: { id: string; text: string }[]; todos: DeliveryTodo[] }, prefill: string): Promise<boolean> {
+export async function open(app: Opener, x: DeliveryOpen, id: string, version: { requirements: { id: string; text: LocalText }[]; todos: DeliveryTodo[] }, prefill: string): Promise<boolean> {
   const ask = async (target: string, params: Record<string, unknown> = {}) => (await app.hostOpen(target as Parameters<KiteApp['hostOpen']>[0], params)).changed
   // 还没有允许的，带去允许的地方
   const go = (target: string, params?: Record<string, unknown>) => ask(target, params).catch((e) => { if (['sessions', 'files'].includes(whyOf(e))) return ask('app.permissions'); throw e })
@@ -185,7 +186,7 @@ export async function open(app: Opener, x: DeliveryOpen, id: string, version: { 
     case 'file': return x.file.action ? go('action.file', { actionId: x.file.action, path: x.file.path }) : false
     case 'permissions': return go('app.permissions')
     case 'newSession': return go('session.new', { prefill, key: linksKey(id), role: 'dev', ...(x.requirement ? { covers: [x.requirement] } : {}) })
-    case 'link': return go('link.pick', { key: linksKey(id), options: version.requirements.slice(0, 32).map((r) => ({ code: r.id, text: cut(r.text, 120) })), ...(x.requirement ? { cover: x.requirement } : {}) })
+    case 'link': return go('link.pick', { key: linksKey(id), options: version.requirements.slice(0, 32).map((r) => ({ code: r.id, text: cut(lt(r.text), 120) })), ...(x.requirement ? { cover: x.requirement } : {}) })
     default: return false
   }
 }

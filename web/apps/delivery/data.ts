@@ -2,7 +2,7 @@
 import { computed, ref, type Ref } from 'vue'
 import { toast, type KiteApp } from '../../packages/kite-app-ui/src'
 import { currentRound, judge, lastRound, pending, pickVersion, type Candidate, type Facts, type Round } from './facts'
-import { t } from './i18n'
+import { lt, t } from './i18n'
 import { compare } from './journey'
 import { usePoll, type Want } from './poll'
 import * as flicker from './sources/flicker'
@@ -273,7 +273,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>) {
         }
       }
       const req = x.kind === 'newSession' ? v.requirements.find((r) => r.id === x.requirement) : undefined
-      const prefill = [t('delivery.start.version', { product: p.name, version: v.version }), req ? t('delivery.start.requirement', { text: req.text.zh }) : ''].filter(Boolean).join('\n')
+      const prefill = [t('delivery.start.version', { product: p.name, version: v.version }), req ? t('delivery.start.requirement', { text: lt(req.text) }) : ''].filter(Boolean).join('\n')
       if (await kite.open(app, x, `${p.id}:${v.version}`, v, prefill)) await poll.refresh(true)
     } catch { toast(t('delivery.err.open'), { tone: 'bad' }) }
   }
