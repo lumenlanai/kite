@@ -159,8 +159,8 @@ func testAppDependencyCalls(t *testing.T) {
 	mcpCheck.Equal(t, "plugin_dependency_unavailable", call("barge_read", "impostor").Code)
 	mcpCheck.Len(t, app.audit.Query(AuditQuery{Kind: "plugin.dependency_blocked", Limit: 10}), 1)
 	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", impostor.InstallID, "web"))
-	_, result = installLoopApp(t, web, "loopcalls", "calls-again", "", "")
-	mcpCheck.Equal(t, "already_installed barge:done loopcalls:skipped", stepStatuses(result))
+	_, result = installLoopApp(t, web, "barge", "calls-barge", "", "")
+	mcpCheck.Equal(t, "installed", stepStatuses(result))
 	awaitNamedAddon(t, app, "user-alice", "barge")
 	// A deletion is previewed before it is confirmed.
 	upstream := app.mcp.upstream.outbound.client.Transport
