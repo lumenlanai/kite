@@ -57,6 +57,7 @@ type PluginDiff struct {
 	ForwardsChanged     []LocalText        `json:"forwardsChanged,omitempty"`
 	CreatesChanged      []LocalText        `json:"createsChanged,omitempty"`
 	DependenciesAdded   []PluginDependency `json:"dependenciesAdded,omitempty"`
+	DependenciesChanged []PluginDependency `json:"dependenciesChanged,omitempty"`
 	DependenciesRemoved []LocalText        `json:"dependenciesRemoved,omitempty"`
 }
 

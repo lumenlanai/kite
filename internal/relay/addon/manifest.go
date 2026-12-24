@@ -103,8 +103,11 @@ type PluginDiff struct {
 	ForwardsChanged []wire.LocalText
 	CreatesChanged  []wire.LocalText
 	// DependenciesAdded holds what now asks for more: a new dependency, one with
-	// more tools, or an optional one that became required.
+	// more tools, or an optional one that became required. DependenciesChanged
+	// holds every other change to a kept one: its minimum version, fewer tools,
+	// or no longer required. Only the first widens.
 	DependenciesAdded   []wire.PluginDependency
+	DependenciesChanged []wire.PluginDependency
 	DependenciesRemoved []wire.LocalText
 	// forwardingChanged also covers a forwarding block no kept tool goes through.
 	forwardingChanged bool
@@ -167,8 +170,7 @@ func Diff(old, next *Manifest) PluginDiff {
 	return d
 }
 
-// diffDependencies records what a version newly asks of other plugins. Asking
-// for less is not recorded as widening.
+// diffDependencies records how a version changes what it asks of other plugins.
 func (d *PluginDiff) diffDependencies(old, next []Dependency) {
 	left := make(map[string]Dependency, len(old))
 	for _, dep := range old {
@@ -179,14 +181,18 @@ func (d *PluginDiff) diffDependencies(old, next []Dependency) {
 	for _, dep := range next {
 		was, kept := left[dep.Plugin]
 		delete(left, dep.Plugin)
-		if kept && (dep.Optional || !was.Optional) &&
-			!slices.ContainsFunc(dep.Tools, func(tool string) bool { return !slices.Contains(was.Tools, tool) }) {
-			continue
-		}
-		d.DependenciesAdded = append(d.DependenciesAdded, wire.PluginDependency{
+		entry := wire.PluginDependency{
 			Plugin: dep.Plugin, Name: named(dep.Plugin), MinVersion: dep.MinVersion,
 			Optional: dep.Optional, Purpose: wire.LocalText(dep.Purpose),
-		})
+		}
+		switch {
+		case !kept || was.Optional && !dep.Optional ||
+			slices.ContainsFunc(dep.Tools, func(tool string) bool { return !slices.Contains(was.Tools, tool) }):
+			d.DependenciesAdded = append(d.DependenciesAdded, entry)
+		case was.MinVersion != dep.MinVersion || was.Optional != dep.Optional ||
+			slices.ContainsFunc(was.Tools, func(tool string) bool { return !slices.Contains(dep.Tools, tool) }):
+			d.DependenciesChanged = append(d.DependenciesChanged, entry)
+		}
 	}
 	for _, plugin := range slices.Sorted(maps.Keys(left)) {
 		d.DependenciesRemoved = append(d.DependenciesRemoved, named(plugin))
@@ -215,7 +221,8 @@ func (d PluginDiff) Wire() wire.PluginDiff {
 		CredentialsChanged: d.CredentialsChanged, HostsChanged: d.HostsChanged,
 		ServersChanged: d.ServersChanged, ConnectChanged: d.ConnectChanged, Widens: d.Widens(),
 		ForwardsChanged: d.ForwardsChanged, CreatesChanged: d.CreatesChanged,
-		DependenciesAdded: d.DependenciesAdded, DependenciesRemoved: d.DependenciesRemoved,
+		DependenciesAdded: d.DependenciesAdded, DependenciesChanged: d.DependenciesChanged,
+		DependenciesRemoved: d.DependenciesRemoved,
 	}
 }
 

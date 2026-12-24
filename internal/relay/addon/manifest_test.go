@@ -259,6 +259,15 @@ func checkComposedContract(t *testing.T) {
 			t.Errorf("%s: widens = %v, diff %+v", tc.name, d.Widens(), d)
 		}
 	}
+	// Changes that do not widen are still listed for the person upgrading.
+	raised := addon.Diff(valid, parse(change(base, `"1.2.0"`, `"1.3.0"`))).Wire()
+	if len(raised.DependenciesChanged) != 1 || raised.DependenciesChanged[0].MinVersion != "1.3.0" {
+		t.Errorf("raised minimum version = %+v", raised)
+	}
+	dropped := addon.Diff(valid, parse(change(base, items, ``, `"uses":[]`, `"uses":["add"]`))).Wire()
+	if len(dropped.DependenciesRemoved) != 1 || dropped.DependenciesRemoved[0].ZH != "tracker" {
+		t.Errorf("dropped dependency = %+v", dropped)
+	}
 }
 
 func checkConnectContract(t *testing.T) {

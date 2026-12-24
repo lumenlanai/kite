@@ -53,6 +53,7 @@ export interface PluginDiff {
   forwardsChanged?: LocalText[]
   createsChanged?: LocalText[]
   dependenciesAdded?: PluginDependency[]
+  dependenciesChanged?: PluginDependency[]
   dependenciesRemoved?: LocalText[]
 }
 
