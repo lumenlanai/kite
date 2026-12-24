@@ -28,6 +28,30 @@ type containerStorageService struct {
 	snapshot func(context.Context, containerRecord, wire.ContainerSnapshotRequest) (wire.ContainerSnapshotResult, error)
 	warn     func()
 	log      *zap.Logger
+	now      func() time.Time
+	// pause waits between two attempts at a save; nil waits for real.
+	pause func(context.Context, time.Duration) error
+}
+
+func (s *containerStorageService) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *containerStorageService) wait(ctx context.Context, d time.Duration) error {
+	if s.pause != nil {
+		return s.pause(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (s *containerStorageService) selfCheck(ctx context.Context) error {
@@ -92,8 +116,15 @@ func (s *containerStorageService) restore(ctx context.Context, v containerRecord
 	return err
 }
 
+// containerSavePauses gives a computer that lost its connection, usually because
+// the relay restarted, time to come back before the next attempt.
+var containerSavePauses = [...]time.Duration{30 * time.Second, 90 * time.Second}
+
 const (
-	containerSaveAttempts = 3
+	containerSaveAttempts = len(containerSavePauses) + 1
+	// A save this old starts nothing new, so it ends with a result before the
+	// caller's 65 minutes run out.
+	containerSaveLimit = 40 * time.Minute
 	// containerSaveSkips bounds how many refused sequence numbers one save passes over.
 	containerSaveSkips = 8
 	// The platform rejects a window longer than 15 minutes by its own clock.
@@ -125,15 +156,16 @@ func (s *containerStorageService) save(ctx context.Context, v ext.ContainerRecor
 	if s == nil || s.producer == nil || s.signer == nil || s.snapshot == nil || !s.producer.Available() {
 		return ext.ContainerSnapshot{}, errors.New(ext.ContainerSaveFailed)
 	}
-	work := &containerSave{seq: v.SavedSeq + 1}
+	started, work := s.clock(), &containerSave{seq: v.SavedSeq + 1}
 	for attempt := 1; ; {
 		step, err := s.saveStep(ctx, v, work)
 		if err == nil {
-			return ext.ContainerSnapshot{Seq: work.seq, Bytes: work.packed.Bytes, SHA256: work.packed.SHA256, AtMS: time.Now().UnixMilli()}, nil
+			return ext.ContainerSnapshot{Seq: work.seq, Bytes: work.packed.Bytes, SHA256: work.packed.SHA256, AtMS: s.clock().UnixMilli()}, nil
 		}
 		if s.log != nil {
 			s.log.Warn("container save failed", zap.String("container", v.ID), zap.Int64("seq", work.seq), zap.String("step", step), zap.Int("attempt", attempt), zap.String("reason", containerLogReason(err.Error())))
 		}
+		var pause time.Duration
 		refused := errors.Is(err, errContainerSequenceRefused)
 		switch {
 		case errors.Is(err, errContainerQuota):
@@ -141,13 +173,18 @@ func (s *containerStorageService) save(ctx context.Context, v ext.ContainerRecor
 		case refused && work.seq <= v.SavedSeq+containerSaveSkips:
 			// The computer keeps its package under one number, so the next one is packed again.
 			work = &containerSave{seq: work.seq + 1}
-			continue
 		case refused || ctx.Err() != nil || attempt == containerSaveAttempts:
 			return ext.ContainerSnapshot{}, errors.New(ext.ContainerSaveFailed)
-		case step == "upload" && attempt == containerSaveAttempts-1:
-			work.packed = wire.ContainerSnapshotResult{} // the computer may have lost it
+		default:
+			if step == "upload" && attempt == containerSaveAttempts-1 {
+				work.packed = wire.ContainerSnapshotResult{} // the computer may have lost it
+			}
+			pause = containerSavePauses[attempt-1]
+			attempt++
 		}
-		attempt++
+		if s.clock().Add(pause).Sub(started) >= containerSaveLimit || pause > 0 && s.wait(ctx, pause) != nil {
+			return ext.ContainerSnapshot{}, errors.New(ext.ContainerSaveFailed)
+		}
 	}
 }
 

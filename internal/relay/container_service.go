@@ -842,7 +842,8 @@ func (s *containerService) archiveSweep(ctx context.Context, owner string) error
 	return nil
 }
 
-// retryRelease is the scheduled retry for a container that is no longer in use.
+// retryRelease frees a container that is no longer in use, unless whoever held the
+// lock before already did or has scheduled the next try.
 func (s *containerService) retryRelease(ctx context.Context, id string) error {
 	unlock, err := s.locks.LockCtx(ctx, id)
 	if err != nil {
@@ -850,7 +851,7 @@ func (s *containerService) retryRelease(ctx context.Context, id string) error {
 	}
 	defer unlock()
 	v, err := s.store.getByID(ctx, id)
-	if err != nil || v.ProviderRef == "" || !containerInactive(v) {
+	if err != nil || v.ProviderRef == "" || !containerInactive(v) || s.retries.releaseScheduled(id, s.millis()) {
 		return err
 	}
 	_, err = s.releaseInstance(ctx, v)
@@ -868,8 +869,8 @@ func (s *containerService) releaseSweep(ctx context.Context, owner string) error
 	for _, v := range records {
 		switch v.State {
 		case "stopped", "start_failed", "out_of_stock", ext.ContainerUsageLimited, "archived":
-			if v.ProviderRef != "" && !s.retries.releaseScheduled(v.ID, s.millis()) {
-				if _, err = s.releaseInstance(ctx, v); err != nil {
+			if v.ProviderRef != "" {
+				if err = s.retryRelease(ctx, v.ID); err != nil {
 					s.logger().Warn("container release will retry", append([]zap.Field{zap.String("container", v.ID), zap.String("state", v.State), zap.String("source", "release_sweep")}, s.errorFields(err)...)...)
 					failures = append(failures, err)
 				}

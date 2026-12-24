@@ -81,20 +81,15 @@ func containerReleaseDelay(failures int) int64 {
 	return containerReleaseRetries[min(failures, len(containerReleaseRetries)-1)].Milliseconds()
 }
 
-// containerReleasePosition works out from the stored times how many retries are
-// behind a release and when the next is due. A restarted relay continues there
-// instead of starting over with the short intervals.
-func containerReleasePosition(v containerRecord, now int64) (failures int, next int64) {
-	next = max(v.UpdatedAtMS, v.SavedAtMS) + containerReleaseDelay(0)
-	for next <= now {
+// containerReleaseFailures works out from the stored times how many retries are
+// behind a release, so a restarted relay does not start over with the short intervals.
+func containerReleaseFailures(v containerRecord, now int64) (failures int) {
+	at := max(v.UpdatedAtMS, v.SavedAtMS) + containerReleaseDelay(0)
+	for at <= now && failures < len(containerReleaseRetries) {
 		failures++
-		delay := containerReleaseDelay(failures)
-		if failures >= len(containerReleaseRetries) {
-			next += (now - next) / delay * delay
-		}
-		next += delay
+		at += containerReleaseDelay(failures)
 	}
-	return failures, next
+	return failures
 }
 
 func (r *containerRuntime) beginRelease(v containerRecord, now int64) {
@@ -104,8 +99,7 @@ func (r *containerRuntime) beginRelease(v containerRecord, now int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, known := r.releases[v.ID]; !known {
-		failures, _ := containerReleasePosition(v, now)
-		r.releases[v.ID] = containerRelease{failures: failures}
+		r.releases[v.ID] = containerRelease{failures: containerReleaseFailures(v, now)}
 	}
 }
 
@@ -139,12 +133,11 @@ func (r *containerRuntime) releaseFailed(id string, now int64) {
 	heap.Push(&r.deadlines, containerDeadline{at: r.releases[id].next, id: id, kind: "release"})
 }
 
+// resumeRelease tries once right after a restart, because the container is still
+// charged for. A failure continues at the interval the release had reached.
 func (r *containerRuntime) resumeRelease(v containerRecord, now int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	failures, next := containerReleasePosition(v, now)
-	r.releases[v.ID] = containerRelease{failures: failures + 1, next: next}
-	heap.Push(&r.deadlines, containerDeadline{at: next, id: v.ID, kind: "release"})
+	r.beginRelease(v, now)
+	r.push(containerDeadline{at: now, id: v.ID, kind: "release"})
 }
 
 func (r *containerRuntime) releaseScheduled(id string, now int64) bool {

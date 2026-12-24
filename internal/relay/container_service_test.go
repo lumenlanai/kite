@@ -251,23 +251,29 @@ func TestContainerSaveContinuesAfterFailure(t *testing.T) {
 		upload                          wire.ContainerSnapshotResult // answer to the first upload
 		refuse                          []byte                       // the platform's answer while refusing
 		refusals, recordFails, reserves int
-		lostAnswer                      bool
+		lostAnswer, offline             bool
+		packing                         time.Duration
 		seq                             int64
 		ops, deleted, step, reason      string
+		waits                           string
 	}{
-		{name: "failed upload", upload: wire.ContainerSnapshotResult{Code: "snapshot_upload_failed", Detail: "HTTP 403 AccessDenied " + signed}, ops: "pack4 upload4 upload4", reserves: 1, seq: 4, deleted: "3", step: "upload", reason: "HTTP 403 AccessDenied"},
-		{name: "lost reservation answer", lostAnswer: true, ops: "pack4 upload4", reserves: 2, seq: 4, deleted: "3", step: "reserve", reason: "connection reset"},
-		{name: "failed registration", recordFails: 1, ops: "pack4 upload4", reserves: 1, seq: 4, deleted: "3", step: "record", reason: "ledger busy"},
+		{name: "failed upload", upload: wire.ContainerSnapshotResult{Code: "snapshot_upload_failed", Detail: "HTTP 403 AccessDenied " + signed}, ops: "pack4 upload4 upload4", reserves: 1, seq: 4, deleted: "3", step: "upload", reason: "HTTP 403 AccessDenied", waits: "30s"},
+		{name: "lost reservation answer", lostAnswer: true, ops: "pack4 upload4", reserves: 2, seq: 4, deleted: "3", step: "reserve", reason: "connection reset", waits: "30s"},
+		{name: "failed registration", recordFails: 1, ops: "pack4 upload4", reserves: 1, seq: 4, deleted: "3", step: "record", reason: "ledger busy", waits: "30s"},
 		{name: "number refused by the edition", refusals: 1, ops: "pack4 pack5 upload5", reserves: 2, seq: 5, deleted: "3 4", step: "reserve", reason: "storage_usage_unavailable"},
 		{name: "number refused by the platform", refuse: conflict, refusals: 1, ops: "pack4 pack5 upload5", reserves: 2, seq: 5, deleted: "3 4", step: "reserve", reason: "storage_idempotency_conflict"},
 		{name: "object already stored", upload: wire.ContainerSnapshotResult{Code: "snapshot_upload_exists"}, ops: "pack4 upload4 pack5 upload5", reserves: 2, seq: 5, deleted: "3 4", step: "upload", reason: "snapshot_upload_exists"},
-		{name: "platform failing", refuse: failing, refusals: 9, ops: "pack4", reserves: 3, seq: 3, step: "reserve", reason: "storage_usage_unavailable"},
+		{name: "platform failing", refuse: failing, refusals: 9, ops: "pack4", reserves: 3, seq: 3, step: "reserve", reason: "storage_usage_unavailable", waits: "30s 1m30s"},
+		{name: "computer reconnects before the last attempt", offline: true, ops: "pack4 upload4", reserves: 1, seq: 4, deleted: "3", step: "pack", reason: "container_lost", waits: "30s 1m30s"},
+		{name: "still refused after forty minutes", refusals: 9, packing: 15 * time.Minute, ops: "pack4 pack5 pack6", reserves: 3, seq: 3, step: "reserve", reason: "storage_usage_unavailable"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			a := newTestApp()
 			core, logs := observer.New(zap.WarnLevel)
 			a.log = zap.New(core)
-			var reserves, deleted []string
+			var reserves, deleted, ops, waits []string
+			var late atomic.Int64
+			var connect func()
 			access := &ext.ContainerWorkspaceAccess{
 				SetReady: func(bool) {}, Available: func() bool { return true }, Bucket: func() string { return "fixture" },
 				Prefixes: func(context.Context) (int, []byte, error) { return 503, nil, nil },
@@ -297,39 +303,59 @@ func TestContainerSaveContinuesAfterFailure(t *testing.T) {
 					return nil
 				},
 			}
-			a.InstallContainerStartup(&relaytest.ContainerProvider{}, ext.ContainerStartup{DB: db.db, Workspace: access, Signer: containerRuntimeSignerFixture{}, SignerEndpoint: "https://objects.invalid", Ready: true})
+			a.InstallContainerStartup(&relaytest.ContainerProvider{}, ext.ContainerStartup{DB: db.db, Workspace: access, Signer: containerRuntimeSignerFixture{}, SignerEndpoint: "https://objects.invalid", Ready: true, SavePause: func(_ context.Context, d time.Duration) error {
+				if waits = append(waits, d.String()); row.offline && len(waits) == 2 {
+					connect()
+				}
+				return nil
+			}})
+			a.containerStorage.now = func() time.Time { return time.Now().Add(time.Duration(late.Load())) }
 			machine, stamp := "m-save-"+uuid.NewString(), time.Now().UnixMilli()
-			v := containerRecord{ID: "dc_" + uuid.NewString(), Owner: "save-" + uuid.NewString(), Name: "fixture", Agent: "deepseek-harness", Channel: "byok", Purpose: "interactive", Spec: "1c2g", State: "running", Provider: "aliyuneci", MachineID: sql.NullString{String: machine, Valid: true}, SavedSeq: 3, SavedAtMS: stamp - 1000, CreatedAtMS: stamp - 2000, UpdatedAtMS: stamp}
+			v := containerRecord{ID: "dc_" + uuid.NewString(), Owner: "save-" + uuid.NewString(), Name: "fixture", Agent: "deepseek-harness", Channel: "byok", Purpose: "interactive", Spec: "1c2g", State: "saving", Provider: "aliyuneci", MachineID: sql.NullString{String: machine, Valid: true}, SavedSeq: 3, SavedAtMS: stamp - 1000, CreatedAtMS: stamp - 2000, UpdatedAtMS: stamp}
 			if err := a.Operations().store.create(ctx, v); err != nil {
 				t.Fatal(err)
 			}
-			peer := seedOwnedMachine(a, v.Owner, machine, "")
-			peer.containerMode = true
-			var ops []string
-			go func() {
-				for {
-					var message outMsg
-					select {
-					case <-peer.closed:
-						return
-					case message = <-peer.send:
+			connect = func() {
+				peer := seedOwnedMachine(a, v.Owner, machine, "")
+				peer.containerMode = true
+				go func() {
+					for {
+						var message outMsg
+						select {
+						case <-peer.closed:
+							return
+						case message = <-peer.send:
+						}
+						var request wire.ContainerSnapshotRequest
+						if message.json.Type != wire.TypeContainerSnapshotRequest || message.json.Decode(&request) != nil {
+							continue
+						}
+						if ops = append(ops, request.Op+strconv.FormatInt(request.Seq, 10)); request.Op == "pack" {
+							late.Add(int64(row.packing))
+						}
+						result := wire.ContainerSnapshotResult{Status: "ok", Bytes: 8, SHA256: strings.Repeat("a", 64)}
+						if request.Op == "upload" && row.upload.Code != "" {
+							result, row.upload = row.upload, wire.ContainerSnapshotResult{}
+						}
+						result.ReqID, result.ContainerID, result.Op, result.Seq = request.ReqID, v.ID, request.Op, request.Seq
+						a.handleDaemonFrame(machine, relaytest.Frame(t, wire.TypeContainerSnapshotResult, result))
 					}
-					var request wire.ContainerSnapshotRequest
-					if message.json.Type != wire.TypeContainerSnapshotRequest || message.json.Decode(&request) != nil {
-						continue
-					}
-					ops = append(ops, request.Op+strconv.FormatInt(request.Seq, 10))
-					result := wire.ContainerSnapshotResult{Status: "ok", Bytes: 8, SHA256: strings.Repeat("a", 64)}
-					if request.Op == "upload" && row.upload.Code != "" {
-						result, row.upload = row.upload, wire.ContainerSnapshotResult{}
-					}
-					result.ReqID, result.ContainerID, result.Op, result.Seq = request.ReqID, v.ID, request.Op, request.Seq
-					a.handleDaemonFrame(machine, relaytest.Frame(t, wire.TypeContainerSnapshotResult, result))
-				}
-			}()
-			got, err := a.Operations().saveAndRelease(ctx, v.Owner, v.ID, "stop")
-			if err != nil || got.State != "stopped" || got.SavedSeq != row.seq || (got.LastCode == ext.ContainerSaveFailed) != (row.seq == 3) {
-				t.Fatalf("state=%s code=%s seq=%d err=%v ops=%v", got.State, got.LastCode, got.SavedSeq, err, ops)
+				}()
+			}
+			if !row.offline {
+				connect()
+			}
+			done := make(chan containerRecord, 1)
+			a.Operations().publish = func(v containerRecord) { done <- v }
+			if err := a.runContainerDeadline(ctx, a.loadContainerState(), containerDeadline{id: v.ID, kind: "saving"}); err != nil {
+				t.Fatal(err)
+			}
+			got := <-done
+			if got.State != "stopped" || got.SavedSeq != row.seq || (got.LastCode == ext.ContainerSaveFailed) != (row.seq == 3) {
+				t.Fatalf("state=%s code=%s seq=%d ops=%v", got.State, got.LastCode, got.SavedSeq, ops)
+			}
+			if strings.Join(waits, " ") != row.waits {
+				t.Fatalf("waited %v between attempts, want %q", waits, row.waits)
 			}
 			if strings.Join(ops, " ") != row.ops || strings.Join(deleted, " ") != row.deleted || len(reserves) != row.reserves {
 				t.Fatalf("ops=%v deleted=%v reservations=%d", ops, deleted, len(reserves))
@@ -392,7 +418,14 @@ func TestContainerReleaseRetrySchedule(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			first := clock.Load()
+			// The sweep arrives while the first retry is still deleting.
+			swept, once := make(chan error, 1), sync.Once{}
+			provider.OnDelete = func() {
+				once.Do(func() {
+					go func() { swept <- service.releaseSweep(ctx, v.Owner) }()
+					time.Sleep(200 * time.Millisecond)
+				})
+			}
 			for i, seconds := range []int64{15, 30, 60, 120, 300, 600, 600} {
 				due := next()
 				if got := due.at - clock.Load(); got != seconds*1000 || provider.Deletes() != i+1 {
@@ -403,9 +436,14 @@ func TestContainerReleaseRetrySchedule(t *testing.T) {
 					t.Fatal("released ahead of the schedule", provider.Deletes(), err)
 				}
 				round(due.at)
+				if i == 0 {
+					if err := <-swept; err != nil {
+						t.Fatal("released twice at once", err)
+					}
+				}
 			}
 			next()
-			// A restarted relay knows only the stored times.
+			// A restarted relay knows only the stored times. It tries at once, then keeps the long interval.
 			clock.Add((3 * time.Minute).Milliseconds())
 			state := a.loadContainerState()
 			state.control = newContainerRuntime()
@@ -415,8 +453,8 @@ func TestContainerReleaseRetrySchedule(t *testing.T) {
 				t.Fatal(err)
 			}
 			due := next()
-			if got := due.at - first; got != (38*time.Minute + 45*time.Second).Milliseconds() {
-				t.Fatalf("restarted relay retries %dms after the first failure", got)
+			if due.at != clock.Load() {
+				t.Fatalf("restarted relay waits %dms before it releases", due.at-clock.Load())
 			}
 			// Only this container's retry may run; the shared database holds other rows.
 			state.control.mu.Lock()

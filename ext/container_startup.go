@@ -85,5 +85,7 @@ type ContainerStartup struct {
 	Admit           func(context.Context, ContainerRecord) error
 	Charge          func(context.Context, ContainerRecord) error
 	ConfigureRuns   func()
-	Ready           bool
+	// SavePause replaces the wait between two attempts at a save; nil waits for real.
+	SavePause func(context.Context, time.Duration) error
+	Ready     bool
 }
