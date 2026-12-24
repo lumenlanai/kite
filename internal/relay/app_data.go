@@ -194,13 +194,20 @@ func (a *App) auditAppDataSet(member string, install addonInstall, key string, s
 }
 
 // appFailureResult carries to an application what a code alone cannot say: the
-// version its settings write lost to.
+// version its settings write lost to, or the permission it lacks.
 func appFailureResult(err error) json.RawMessage {
 	var problem addonProblem
-	if !errors.As(err, &problem) || problem.CurrentVersion == nil {
+	if !errors.As(err, &problem) || problem.CurrentVersion == nil && problem.Permission == "" {
 		return nil
 	}
+	detail := gin.H{"code": problem.Code}
+	if problem.CurrentVersion != nil {
+		detail["currentVersion"] = *problem.CurrentVersion
+	}
+	if problem.Permission != "" {
+		detail["permission"] = problem.Permission
+	}
 	raw, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": problem.Code}},
-		"structuredContent": gin.H{"code": problem.Code, "currentVersion": *problem.CurrentVersion}})
+		"structuredContent": detail})
 	return raw
 }

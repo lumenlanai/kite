@@ -232,6 +232,9 @@ type App struct {
 	Uses  []string  `json:"uses"`
 	Nav   AppNav    `json:"nav,omitempty"`
 	Opens []string  `json:"opens,omitempty"` // other apps this one can open
+	// Protocol 1.3: what the app asks the person to let it see. It states no
+	// reason of its own.
+	Permissions []string `json:"permissions,omitempty"`
 }
 
 type AppView struct {
@@ -540,7 +543,7 @@ func ignoreUnknownKeys(extension json.RawMessage) json.RawMessage {
 		for key, value := range raw {
 			switch {
 			case strings.EqualFold(key, "app"):
-				drop(value, "opens")
+				drop(value, "opens", "permissions")
 			case strings.EqualFold(key, "tools"):
 				tools, _ := value.(map[string]any)
 				for _, tool := range tools {
@@ -884,9 +887,13 @@ func (m *Manifest) validateApp(minor uint64) error {
 	if app.Nav.Default != "shown" && app.Nav.Default != "hidden" {
 		return &InputError{Field: "app.nav"}
 	}
-	// An app with dependencies uses their tools, so it may have none of its own.
-	if len(app.Uses) < 1 && (minor < 3 || len(m.Dependencies) == 0) || len(app.Uses) > 64 {
+	// An app with dependencies uses their tools, and one with permissions gets
+	// the tools they open, so either may have none of its own.
+	if len(app.Uses) < 1 && (minor < 3 || len(m.Dependencies)+len(app.Permissions) == 0) || len(app.Uses) > 64 {
 		return &InputError{Field: "app.uses"}
+	}
+	if minor < 3 && len(app.Permissions) > 0 || !distinct(app.Permissions, 2, appPermissionKnown) {
+		return &InputError{Field: "app.permissions"}
 	}
 	if !distinct(app.Opens, 4, namePattern.MatchString) || slices.Contains(app.Opens, m.Name) {
 		return &InputError{Field: "app.opens"}
@@ -912,6 +919,10 @@ func (m *Manifest) validateApp(minor uint64) error {
 	}
 	return nil
 }
+
+// appPermissionKnown lists what an app may ask for. Adding one takes a new
+// protocol minor version.
+func appPermissionKnown(id string) bool { return id == "conversations" || id == "action_files" }
 
 func validSemver(version string) bool {
 	match := semverPattern.FindStringSubmatch(version)

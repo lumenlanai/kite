@@ -59,6 +59,7 @@ type mcpCaller struct {
 	session     string
 	asker       string
 	askerName   string
+	requester   string // whose session it is, when another member confirms
 	via         string
 	compatEntry string
 	app         *appIdentity

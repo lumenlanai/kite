@@ -65,6 +65,7 @@ export const APP_ERROR_CODES = {
   callRejected: 'ops_call_rejected',
   decisionDeferred: 'decision_deferred',
   toolUndeclared: 'app_tool_undeclared',
+  permissionRequired: 'app_permission_required',
   notAllowed: 'app_not_allowed',
   opsNotAllowed: 'ops_not_allowed',
   unavailable: 'app_unavailable',

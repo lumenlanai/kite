@@ -29,6 +29,44 @@ type PluginPermissions struct {
 	// ConnectSite and Connect appear only when the plugin connects an account.
 	ConnectSite *LocalText            `json:"connectSite,omitempty"`
 	Connect     []PluginConnectMethod `json:"connect,omitempty"`
+	// App and Reach appear only when an app asks to see something of the user's.
+	App   []PluginAppPermission `json:"app,omitempty"`
+	Reach []PluginReach         `json:"reach,omitempty"`
+}
+
+// PluginAppPermission is one thing an app asks to see, and the member's choice.
+type PluginAppPermission struct {
+	ID     string    `json:"id"`
+	Name   LocalText `json:"name"`
+	Detail LocalText `json:"detail"`
+	State  string    `json:"state"` // pending|allowed|denied
+}
+
+const (
+	PluginPermissionPending = "pending"
+	PluginPermissionAllowed = "allowed"
+	PluginPermissionDenied  = "denied"
+)
+
+// PluginReach is one place what an app sees could end up.
+type PluginReach struct {
+	Kind string `json:"kind"` // host|program|plugin
+	// Host is set for kind host, Name for kind plugin.
+	Host string     `json:"host,omitempty"`
+	Name *LocalText `json:"name,omitempty"`
+}
+
+const (
+	PluginReachHost    = "host"    // an address on the network
+	PluginReachProgram = "program" // a program of the app's own
+	PluginReachPlugin  = "plugin"  // another plugin it uses
+)
+
+// PluginPermissionAsk says, after an agent's install, where the choices stand.
+type PluginPermissionAsk struct {
+	Status     string `json:"status"` // needs_user|denied
+	DecisionID string `json:"decisionId,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 type PluginCredentials struct {
@@ -59,6 +97,10 @@ type PluginDiff struct {
 	DependenciesAdded   []PluginDependency `json:"dependenciesAdded,omitempty"`
 	DependenciesChanged []PluginDependency `json:"dependenciesChanged,omitempty"`
 	DependenciesRemoved []LocalText        `json:"dependenciesRemoved,omitempty"`
+	// PermissionsAdded and PermissionsRemoved name what an app newly asks to see
+	// or no longer does. Neither widens: an upgrade allows nothing by itself.
+	PermissionsAdded   []LocalText `json:"permissionsAdded,omitempty"`
+	PermissionsRemoved []LocalText `json:"permissionsRemoved,omitempty"`
 	// AffectedApps are the asker's apps that would lose a tool to this update.
 	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
 }
@@ -243,6 +285,8 @@ type PluginInstallResult struct {
 	DecisionIDs []string    `json:"decisionIds,omitempty"`
 	Preview     *OpsPreview `json:"preview,omitempty"`
 	ConnectCard string      `json:"connectCard,omitempty"`
+	// Permissions is set when the app's permissions still need the user.
+	Permissions *PluginPermissionAsk `json:"permissions,omitempty"`
 
 	// IdempotencyKey comes back with needs_confirmation; retrying with it
 	// reuses the same pending install and service id.

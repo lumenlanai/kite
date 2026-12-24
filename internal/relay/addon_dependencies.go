@@ -507,6 +507,7 @@ func updateFirstProblem(plugin string) error {
 
 // describeDependencies adds what an app needs and what installing it would do.
 func (a *App) describeDependencies(ctx context.Context, member string, scope wire.MCPSource, manifest *addon.Manifest, out *wire.PluginInstallPreview) error {
+	a.nameAppReach(ctx, out.Permissions.Reach)
 	if len(manifest.Dependencies) == 0 {
 		return nil
 	}
@@ -701,6 +702,16 @@ func dependencyLines(frozen addonFrozenChange) []wire.LocalText {
 				}
 				line(key, dep.Name)
 			}
+		}
+	}
+	if preview := frozen.Preview; preview != nil {
+		for _, permission := range preview.Permissions.App {
+			line("plugin.approval.permission", permission.Name)
+		}
+	}
+	if diff := frozen.Diff; diff != nil {
+		for _, name := range diff.PermissionsAdded {
+			line("plugin.approval.permission_added", name)
 		}
 	}
 	if len(frozen.Affected) > 0 {

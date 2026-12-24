@@ -25,6 +25,8 @@ type appIdentity struct {
 	name      string
 	builtin   bool
 	source    wire.PluginSource
+	// view is the application view a call came from, for the audit.
+	view string
 }
 
 var appCoreTools = map[string]bool{
@@ -216,6 +218,12 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 			if _, found := manifest.Tools[selector]; found {
 				ownTool(selector)
 			}
+		}
+	}
+	// Every application reaches these, and callToolAs alone judges them.
+	for _, permission := range appPermissionTable {
+		for _, name := range permission.tools {
+			out[name] = appToolTarget{core: true}
 		}
 	}
 	return out, a.expandDependencyUses(ctx, actor, manifest, out)
@@ -441,6 +449,9 @@ func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, na
 	who := mcpCaller{member: actor, attended: true, via: "app", app: app, en: a.accountAgentLocale(actor) == agenttext.EN}
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
+	}
+	if permission, gated := appToolPermission(name); gated && app != nil {
+		return a.callAppPermissionTool(ctx, actor, app, name, permission)
 	}
 	switch {
 	case sessiontools.IsOps(name):

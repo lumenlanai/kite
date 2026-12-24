@@ -57,6 +57,7 @@ const (
 	AppErrCallRejected          = "ops_call_rejected"
 	AppErrDecisionDeferred      = "decision_deferred"
 	AppErrToolUndeclared        = "app_tool_undeclared"
+	AppErrPermissionRequired    = "app_permission_required"
 	AppErrNotAllowed            = "app_not_allowed"
 	AppErrOpsNotAllowed         = "ops_not_allowed"
 	AppErrUnavailable           = "app_unavailable"
