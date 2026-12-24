@@ -14,6 +14,7 @@ func (a *App) applySessionReady(machineID string, ev wire.SessionReady) error {
 	if err := a.applySessionReadyFact(machineID, ev); err != nil {
 		return err
 	}
+	a.confirmPermissionResume(ev.SessionID)
 	// daemon 此刻一定已登记该会话：把观众态再发一次，补上登记前被丢的那一帧（不看边沿记忆）。
 	a.viewers.refreshSession(ev.SessionID)
 	go a.onContainerConversationReady(a.backgroundParent(), machineID, ev)

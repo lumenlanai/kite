@@ -516,11 +516,28 @@ func TestContinueUsesLastChosenPermission(t *testing.T) {
 			if tc.want == "" {
 				return
 			}
-			if err := a.sessions.Start(wire.SessionStarted{SessionID: permTestSID, RunID: resume.RunID, MachineID: permTestMachine, Agent: "claude", Vendor: "claude-code",
-				Workspace: "~/work", TUI: true, PermissionMode: string(tc.want), RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceUserSwitch,
-					At: a.sessions.now(), Permission: string(tc.want), PermissionSource: wire.RuntimePermissionMachine}}); err != nil {
-				t.Fatal(err)
+			approved := func(step string, want wire.PermissionMode) {
+				t.Helper()
+				if r := mustGetContinueSession(t, a, permTestSID).PermissionRecord; r == nil || r.Approved != want {
+					t.Fatalf("%s后批准的档 = %+v，应为 %q", step, r, want)
+				}
 			}
+			approved("只发出续接", "manual")
+			// 这次没起来：批准的档不动；再点一次继续，仍按最后那一档起。
+			a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionError, wire.SessionError{SessionID: permTestSID, RunID: resume.RunID, Code: "resume_failed"}))
+			approved("续接失败", "manual")
+			if code := a.reopenSessionAs(t.Context(), permTestOwner, permTestSID, "", ""); code != "" {
+				t.Fatalf("reopen again: %s", code)
+			}
+			if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil || resume.PermissionMode != tc.want {
+				t.Fatalf("再次续接的档 = %q（%v），应为 %q", resume.PermissionMode, err, tc.want)
+			}
+			a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: permTestSID, RunID: resume.RunID, AwaitReady: true,
+				MachineID: permTestMachine, StartedBy: tc.startedBy, Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: string(tc.want),
+				RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceUserSwitch, At: a.sessions.now(), Permission: string(tc.want), PermissionSource: wire.RuntimePermissionMachine}}))
+			approved("只登记、还没起好", "manual")
+			a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionReady, wire.SessionReady{SessionID: permTestSID, RunID: resume.RunID}))
+			approved("续接成功", tc.want)
 			if v := a.decorateSessionView(mustGetContinueSession(t, a, permTestSID)).PermissionControl; v == nil || v.Approved != string(tc.want) {
 				t.Fatalf("续接后显示的档 = %+v，应为 %q", v, tc.want)
 			}

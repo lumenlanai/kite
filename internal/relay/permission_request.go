@@ -113,15 +113,15 @@ func permissionUnchanged(s Session, target wire.PermissionMode) bool {
 	return o != nil && o.PermissionTracked != nil && *o.PermissionTracked && o.PermissionLive == o.Permission
 }
 
-// resumePermission 定一次续接用的档，以及要不要让电脑端按它解析。调用方没指定档时，沿用用户最后换成的那一档。
-func (a *App) resumePermission(s Session, auditExtra string, mode wire.PermissionMode) (wire.PermissionMode, bool) {
+// resumePermission 定一次续接用的档，以及要不要让电脑端按它解析。调用方没指定档时，沿用用户最后换成的那一档，
+// 这时 chosen 为真：续接确认成功之后要把批准档同步成它。
+func (a *App) resumePermission(s Session, auditExtra string, mode wire.PermissionMode) (_ wire.PermissionMode, resolve, chosen bool) {
 	if mode == "" {
 		if last := a.lastChosenPermission(s); last != "" {
-			a.keepResumedPermission(s, last)
-			return last, true
+			return last, true, true
 		}
 	}
-	return mode, a.permissionResumeResolves(s.MachineID, auditExtra)
+	return mode, a.permissionResumeResolves(s.MachineID, auditExtra), false
 }
 
 // lastChosenPermission 是续接一个已结束的对话时要改用的档（只限登记了 ResumeLastPermission 的智能体）：用户最后在终端里换成、与启动时不同的那一档。
@@ -162,18 +162,52 @@ func (a *App) lastChosenPermission(s Session) wire.PermissionMode {
 	return last
 }
 
-// keepResumedPermission 让换过档的对话续接后显示这次用的档，而不是更早换成过的那一档。
-func (a *App) keepResumedPermission(s Session, mode wire.PermissionMode) {
-	a.permissionRequestMu.Lock()
-	defer a.permissionRequestMu.Unlock()
-	current, ok := a.sessions.Get(s.ID)
-	if !ok || current.PermissionRecord == nil || current.PermissionRecord.Approved == "" || current.PermissionRecord.Approved == mode {
+// notePermissionResume 记下这次续接沿用了用户最后换成的档；别的续接清掉上一次没用上的记号。调用方持会话生命周期锁。
+func (a *App) notePermissionResume(sid, runID string, chosen bool) {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	if !chosen {
+		delete(a.permissionResumes, sid)
 		return
 	}
-	record := *current.PermissionRecord
-	record.Approved = mode
-	if err := a.sessions.SetPermissionRecord(s.ID, &record); err != nil {
-		a.log.Warn("续接时更新权限记录失败", zap.String("session", s.ID), zap.Error(err))
+	if a.permissionResumes == nil {
+		a.permissionResumes = make(map[string]string)
+	}
+	a.permissionResumes[sid] = runID
+}
+
+// confirmPermissionResume 在一次续接起好之后，把批准档同步成电脑端回报的这次实际用的档；没起好、换了一次运行，
+// 或正在换档时都不写。要拿 permissionRequestMu，调用方不得持任何生命周期锁。
+func (a *App) confirmPermissionResume(sid string) {
+	a.permissionSwitchMu.Lock()
+	runID, noted := a.permissionResumes[sid]
+	a.permissionSwitchMu.Unlock()
+	if !noted {
+		return
+	}
+	a.permissionRequestMu.Lock()
+	defer a.permissionRequestMu.Unlock()
+	s, ok := a.sessions.Get(sid)
+	current := ok && s.RunID == runID && s.EndedAt == nil
+	if current && s.Phase == wire.PhasePreparing {
+		return // 只登记了、还没起好
+	}
+	a.permissionSwitchMu.Lock()
+	if a.permissionResumes[sid] == runID {
+		delete(a.permissionResumes, sid)
+	}
+	a.permissionSwitchMu.Unlock()
+	if !current || s.RuntimeOptions == nil || s.RuntimeOptions.Permission == "" {
+		return
+	}
+	actual, r := wire.PermissionMode(s.RuntimeOptions.Permission), s.PermissionRecord
+	if r == nil || r.Pending != nil || r.Approved == "" || r.Approved == actual {
+		return
+	}
+	record := *r
+	record.Approved = actual
+	if err := a.sessions.SetPermissionRecord(sid, &record); err != nil {
+		a.log.Warn("续接后更新权限记录失败", zap.String("session", sid), zap.Error(err))
 	}
 }
 

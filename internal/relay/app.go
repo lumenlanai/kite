@@ -2405,6 +2405,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		defer func() {
 			unlockLifecycle()
 			unlockMachine()
+			a.confirmPermissionResume(ev.SessionID)
 			a.upgradeScheduler.completeStart(machineID)
 			a.wakeUpgrade(machineID)
 		}()
