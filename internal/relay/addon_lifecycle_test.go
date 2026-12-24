@@ -359,7 +359,7 @@ func testAppDependencies(t *testing.T) {
 	}
 	lorry := awaitNamedAddon(t, app, "user-alice", "lorry")
 	kettle := awaitNamedAddon(t, app, "user-alice", "kettle")
-	id = results[0].Plugin.InstallID
+	id := results[0].Plugin.InstallID
 	ready := view(id)
 	mcpCheck.Equal(t, "ready", ready.AppState)
 	mcpCheck.Equal(t, "lorry:ready kettle:ready", dependencyStateList(ready.Dependencies))
