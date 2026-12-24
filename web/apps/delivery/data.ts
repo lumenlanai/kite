@@ -286,6 +286,8 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
 
   // ── 保存和主按钮 ──
   const busy = ref(false)
+  /** 写好就关弹框，不等全部重读完；重读完之前按钮先不能点 */
+  const reread = () => { busy.value = true; void poll.refresh(true).finally(() => { busy.value = false }) }
   const FIELDS = { name: 'name', milestoneProject: 'robinProjectId', acceptanceProject: 'flickerProject', repo: 'repo', branchPattern: 'branchPattern', candidatePattern: 'candidatePattern', releasePattern: 'releasePattern', environmentUrl: 'environmentUrl' } as const
   /** 只留改过的几项：别处同时改的别的项不受影响 */
   const changed = (now: ProductForm, was?: ProductForm) => Object.fromEntries((Object.keys(FIELDS) as (keyof typeof FIELDS)[]).filter((k) => !was || now[k] !== was[k]).map((k) => [FIELDS[k], now[k]]))
@@ -302,7 +304,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
       else await kite.saveRound(app, stored, `${p!.id}:${v}`, { candidate: x.candidate, commit: x.commit })
     } catch (e) { return t(kite.unsaved(e)) }
     toast(t('delivery.toast.saved'))
-    await poll.refresh(true)
+    reread()
     return ''
   }
   /** 把没通过的条目记到里程碑：发布过的建修复里程碑，没发布的记进当前里程碑。 */
@@ -317,7 +319,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     } catch (e) { kept = { name: v, why: kite.unsaved(e) } }
     const refused = Object.entries(kept.items ?? {}).map(([id, why]) => [id, t(why)])
     if (!kept.why && !refused.length) toast(t('delivery.toast.fixes', { n: fixes.length, name: kept.name }))
-    await poll.refresh(true)
+    reread()
     return kept.why || refused.length ? { failed: kept.why ? t(kept.why, { name: kept.name }) : t('delivery.err.some', { n: refused.length }), items: Object.fromEntries(refused) } : ''
   }
 
