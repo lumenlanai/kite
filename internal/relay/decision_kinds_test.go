@@ -746,7 +746,7 @@ func TestCreationConfirmationCanvas(t *testing.T) {
 			}
 		}
 		if name == "ratio" {
-			item = `{"ref":"r","ratio":{"id":"3:4","label":{"zh":"竖版 3:4","en":"Portrait 3:4"}},"subject":"quote","tool":"image","count":2,"points":120`
+			item = `{"ref":"r","funding":{"renewable":120,"permanent":0,"shortfall":0},"ratio":{"id":"3:4","label":{"zh":"竖版 3:4","en":"Portrait 3:4"}},"subject":"quote","tool":"image","count":2,"points":120`
 			wantRatio = map[string]any{"id": "3:4", "label": map[string]any{"zh": "竖版 3:4", "en": "Portrait 3:4"}}
 		}
 		app := NewAppWithDeps(&Config{DevAllowNoWebAuth: true}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{}})
