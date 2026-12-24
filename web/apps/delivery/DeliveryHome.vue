@@ -114,12 +114,13 @@ const all = computed(() => t(props.version?.todosMore ? 'delivery.totalMore' : '
 .dh.is-blank { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 24px; text-align: center; }
 .is-blank .k-ico { width: 88px; height: 88px; color: var(--k-accent-soft); }
 .dh.is-blank h1 { max-width: 560px; height: auto; font-size: 24px; line-height: 36px; white-space: normal; text-wrap: balance; }
+@media (max-height: 800px) { .dh { gap: 18px; padding: 18px 24px 12px; } }
 @media (max-width: 1000px) {
-  .dh { grid-template-rows: auto 74px 84px 116px; gap: 16px; padding: 24px 24px 16px; }
+  .dh { grid-template-rows: auto 74px 84px 116px; gap: 16px; padding: 20px 24px 12px; }
   .dh-ways { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 }
 @media (max-width: 680px) {
-  .dh { flex: none; grid-template-rows: auto 66px 104px 124px; gap: 18px; min-height: calc(100dvh - 54px); padding: 44px 12px 16px; }
+  .dh { flex: none; grid-template-rows: auto 66px 104px 124px; gap: 18px; min-height: calc(100dvh - 54px); padding: 40px 12px 16px; }
   .dh h1 { height: 36px; font-size: 27px; line-height: 36px; }
   .dh h1.is-long { font-size: 19px; }
   .dh-num b { font-size: 46px; }
@@ -133,4 +134,6 @@ const all = computed(() => t(props.version?.todosMore ? 'delivery.totalMore' : '
   .dh-acts { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
   .dh-ways button { gap: 10px; padding: 0 10px 0 12px; }
 }
+.dt + .dh { min-height: 0; }
+@media (max-width: 680px) { .dt + .dh { min-height: calc(100dvh - 120px); } }
 </style>

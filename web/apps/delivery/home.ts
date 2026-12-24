@@ -11,9 +11,10 @@ import release from './icons/release.svg'
 import reqs from './icons/reqs.svg'
 import sessions from './icons/sessions.svg'
 import stuck from './icons/alert.svg'
+import road from './icons/journey.svg'
 import { lt, t } from './i18n'
 import { STEPS, actLabel, type Phase } from './steps'
-import type { DeliveryAct, DeliveryVersion, Page } from './types'
+import type { DeliveryAct, DeliveryVersion, Page, Place } from './types'
 import { blind, byRole, count, current, handedIn, lost, met, moveOf, passed, stagesOf, total, waitingOf, type Stage, type Waiting } from './work'
 
 /** plain：看不到对话，判断不了总体，只说步骤那句话 */
@@ -22,7 +23,7 @@ export const STAGE: Record<Stage['key'], string> = { plan, develop, accept, rele
 const ORDER = [plan, develop, accept, release]
 const MOOD: Record<Exclude<Mood, 'plain'>, string> = { good, mine, stuck, lost: lostIcon, done }
 export const moodIcon = (h: { mood: Mood; phase: number }) => (h.mood === 'plain' ? ORDER[h.phase] : MOOD[h.mood])
-export const ENTRY: Record<Page, string> = { sessions, reqs, output, accept }
+export const ENTRY: Record<Place, string> = { sessions, reqs, output, accept, journey: road }
 export const ENTRIES: Page[] = ['sessions', 'reqs', 'output', 'accept']
 export const pageName = (e: Page) => t(e === 'sessions' ? 'delivery.entry.sessions' : `delivery.tab.${e === 'accept' ? 'items' : e}`)
 

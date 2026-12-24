@@ -4,8 +4,8 @@ import back from './icons/back.svg'
 import { ENTRY } from './home'
 import { iconSrc } from './icon'
 import { t } from './i18n'
-import type { Page } from './types'
-defineProps<{ page: Page; title: string; line?: string; /** 内容是什么时候的 */ stale?: string }>()
+import type { Place } from './types'
+defineProps<{ page: Place; title: string; line?: string; /** 内容是什么时候的 */ stale?: string }>()
 const emit = defineEmits<{ back: [] }>()
 </script>
 <template>

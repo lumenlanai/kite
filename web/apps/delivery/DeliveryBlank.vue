@@ -2,8 +2,8 @@
 // 一页没有内容时：一句话加一个动作。
 import { ENTRY } from './home'
 import { iconSrc } from './icon'
-import type { Page } from './types'
-defineProps<{ page: Page; text: string }>()
+import type { Place } from './types'
+defineProps<{ page: Place; text: string }>()
 </script>
 <template>
   <section class="db" data-testid="delivery-blank"><i class="k-ico" :style="iconSrc(ENTRY[page])" aria-hidden="true"></i><p>{{ text }}</p><div><slot /></div></section>

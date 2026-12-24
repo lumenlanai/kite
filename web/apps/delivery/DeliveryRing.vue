@@ -47,5 +47,6 @@ const emit = defineEmits<{ enter: [s: Stage['key']] }>()
 .dr-stage[data-at='0'], .dr-stage[data-at='3'] { top: calc(14.6% - 48px); }
 .dr-stage[data-at='1'], .dr-stage[data-at='2'] { bottom: calc(14.6% - 56px); }
 .dr-in { position: absolute; inset: calc(var(--w) * 2.2); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+@media (max-height: 800px) { .dr { --size: clamp(200px, 33vh, 328px); } }
 @media (max-width: 680px) { .dr { --size: clamp(180px, 27vh, 228px); --w: 15px; margin: 0 40px; } .dr-stage { width: 98px; } .dr-stage small { font-size: 11.5px; line-height: 15px; } }
 </style>

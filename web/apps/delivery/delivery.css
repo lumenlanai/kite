@@ -9,6 +9,11 @@
 .delivery-root .k-tag.is-sm { flex: none; }
 .delivery-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--k-text-2); cursor: pointer; }
 .delivery-icon:hover { background: var(--k-surface-2); color: var(--k-text); }
+.delivery-version { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 13px 0 10px; border: var(--k-bw) solid var(--k-line); border-radius: 15px; background: var(--k-surface); color: var(--k-text); font-size: 13px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.delivery-version:hover { border-color: var(--k-accent-solid); }
+.delivery-version .k-ico { width: 16px; height: 16px; color: var(--k-accent); }
+.delivery-version[aria-current] { border-color: var(--k-accent-soft); background: var(--k-accent-bg); color: var(--k-accent); }
+.delivery-latest { flex: none; font-size: 13px; white-space: nowrap; }
 .delivery-pick, .delivery-narrowonly { display: none; }
 .delivery-form { display: flex; flex-direction: column; gap: 4px; }
 .delivery-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

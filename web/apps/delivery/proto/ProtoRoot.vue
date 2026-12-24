@@ -1,14 +1,15 @@
 <script setup lang="ts">
 // 原型外壳：按切换器选中的状态喂假数据；点主按钮会走到下一个状态，方便顺着流程点一遍。在做的对话每隔几秒往下走一行。
-// 地址参数：state、lang（en）、theme（dark）、fail（模拟没存上）、bare（不显示切换器，截图用）、still（输出不往下走，截图用）。
+// 地址参数：state、look（years 为历程的另一种排法）、lang（en）、theme（dark）、fail（模拟没存上）、bare（不显示切换器，截图用）、still（输出不往下走，截图用）。
 import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import '../../../src/styles/kite.css'
 import '../../../src/styles/workbench.css'
 import { toast } from '../../../packages/kite-app-ui/src'
 import DeliveryApp from '../DeliveryApp.vue'
 import { locale, setLocale, t } from '../i18n'
-import type { DeliveryAct, DeliveryDependency, DeliveryFile, DeliveryOpen, DeliveryPlace, DeliveryProduct, SaveDelivery } from '../types'
+import type { DeliveryAct, DeliveryDependency, DeliveryFile, DeliveryOpen, DeliveryPlace, DeliveryProduct, JourneyLook, SaveDelivery } from '../types'
 import { CHOICES, VERSIONS, live, products as makeProducts, type Draft } from './data'
+import { journeyOf } from './history'
 import ProtoFilePreview from './ProtoFilePreview.vue'
 import type { Grants } from './ProtoGrants.vue'
 import ProtoInstall from './ProtoInstall.vue'
@@ -25,6 +26,8 @@ const bare = q.has('bare')
 const still = q.has('still')
 /** 模拟没存上 */
 const fail = ref(q.has('fail'))
+/** 历程的两个方案，默认长路 */
+const look = ref<JourneyLook>(q.get('look') === 'years' ? 'years' : 'road')
 const known = (s: string | null) => (SCENES.some((x) => x.key === s) ? s! : 'devCalm')
 const key = ref(known(q.get('state')))
 const scene = computed(() => SCENES.find((s) => s.key === key.value)!)
@@ -42,7 +45,7 @@ function read(): DeliveryPlace {
   const [product = '', version = '', page, id] = path.split('/').map(decodeURIComponent)
   const p = new URLSearchParams(query)
   const rest = Object.fromEntries(PARTS.flatMap((k) => (p.get(k) ? [[k, p.get(k)]] : [])))
-  return { product, version, page: (['sessions', 'reqs', 'output', 'accept'].includes(page) ? page : undefined) as DeliveryPlace['page'], id: id || undefined, ...rest }
+  return { product, version, page: (['sessions', 'reqs', 'output', 'accept', 'journey'].includes(page) ? page : undefined) as DeliveryPlace['page'], id: id || undefined, ...rest }
 }
 function hash(p: DeliveryPlace) {
   const rest = new URLSearchParams(PARTS.flatMap((k) => (p[k] ? [[k, p[k]!]] : [])))
@@ -55,6 +58,7 @@ function url(p: DeliveryPlace) {
   const s = new URLSearchParams({ state: key.value })
   if (locale.value === 'en') s.set('lang', 'en')
   if (theme.value === 'dark') s.set('theme', 'dark')
+  if (look.value === 'years') s.set('look', 'years')
   if (bare) s.set('bare', '')
   if (still) s.set('still', '')
   if (fail.value) s.set('fail', '')
@@ -99,10 +103,20 @@ const draft = computed<Draft>(() => {
   const ids = Object.keys(links.value).flatMap((id) => ACTIONS.find((a) => a.id === id)?.sessions ?? [id])
   return { ...v, seeds: [...[...new Set(ids)].map((id) => ({ ...(v.seeds.find((s) => s.id === id) ?? seed(id)), covers: links.value![id] ?? [] })), ...v.seeds.filter((s) => s.role !== 'dev')] }
 })
+/** 日期晚到：先只有骨架，过一会儿补上日期和更早的版本；截图时等按刷新 */
+const arrived = ref(false)
+let later: ReturnType<typeof setTimeout> | undefined
+watch(key, (k) => {
+  clearTimeout(later)
+  arrived.value = false
+  if (k === 'journeyLate' && !still) later = setTimeout(() => { arrived.value = true }, 2600)
+}, { immediate: true })
+onBeforeUnmount(() => clearTimeout(later))
+const journey = computed(() => journeyOf(scene.value.journey ?? 'real', arrived.value))
 const list = computed(() => {
   if (scene.value.empty) return []
   const withoutUrl = ['environment', 'setup', 'empty'].includes(key.value)
-  return [...makeProducts(draft.value, withoutUrl ? '' : environment.value, tick.value), ...added.value].map((p) => (names.value[p.id] ? { ...p, name: { zh: names.value[p.id], en: names.value[p.id] } } : p))
+  return [...makeProducts(draft.value, withoutUrl ? '' : environment.value, tick.value, journey.value, place.value.version), ...added.value].map((p) => (names.value[p.id] ? { ...p, name: { zh: names.value[p.id], en: names.value[p.id] } } : p))
 })
 let timer: ReturnType<typeof setTimeout> | undefined
 /** 换到另一个状态；stay：人还停在原来那一页 */
@@ -112,7 +126,7 @@ function show(next: string, stay = false) {
   key.value = next
   since.value = tick.value
   links.value = undefined
-  swap(stay ? place.value : { product: 'kite', version: '' })
+  swap(stay ? place.value : scene.value.journey ? { product: 'kite', version: '', page: 'journey' } : { product: 'kite', version: '' })
 }
 function soon(next: string, stay = false) {
   clearTimeout(timer)
@@ -126,7 +140,8 @@ watchEffect(() => {
   document.documentElement.lang = locale.value === 'en' ? 'en' : 'zh-CN'
   document.title = t('delivery.name')
 })
-watch([theme, locale, fail], () => swap(place.value))
+if (scene.value.journey && !location.hash) swap({ product: 'kite', version: '', page: 'journey' })
+watch([theme, locale, fail, look], () => swap(place.value))
 
 const say = (zh: string, en: string) => toast(locale.value === 'en' ? en : zh)
 const FLICKER: [string, string] = ['已在新页面打开巡枝', 'Opened Flicker in a new tab']
@@ -140,7 +155,7 @@ const SAID: Partial<Record<DeliveryAct, [string, string]>> = {
 }
 function act(a: DeliveryAct) {
   if (a !== 'retry') say(...(SAID[a] ?? NEW))
-  const next = ['', 'kite'].includes(place.value.product) && !place.value.version.startsWith('v0.52') ? scene.value.go?.[a] : undefined
+  const next = ['', 'kite'].includes(place.value.product) && ['', plain.value.version].includes(place.value.version) ? scene.value.go?.[a] : undefined
   if (next) soon(next, a === 'retry' || a === 'connectRepo')
 }
 const wait = () => new Promise((done) => setTimeout(done, 800))
@@ -161,7 +176,7 @@ const save: SaveDelivery = async (v) => {
     } else {
       if (scene.value.empty) show('plan')
       const id = `p${added.value.length + 1}`
-      added.value = [...added.value, { ...rest, id, name: { zh: name, en: name }, versions: [{ ...live(VERSIONS.plan, 0), version: 'v0.1.0', history: [] }] }]
+      added.value = [...added.value, { ...rest, id, name: { zh: name, en: name }, versions: [{ ...live(VERSIONS.plan, 0), version: 'v0.1.0', history: [] }], journey: { items: [] } }]
       go({ product: id, version: '' })
     }
   } else if (v.kind === 'candidate') show('draft')
@@ -212,11 +227,11 @@ function choose(next: string) {
   <ProtoInstall v-if="scene.install" :phase="scene.install" @close="show('empty')" @installed="(g) => { grants = g; show('deps') }" />
   <DeliveryApp
     v-else
-    :place="place" :products="list" :choices="CHOICES" :dependencies="deps" :can-connect="!scene.http" :busy="busy" :save="save"
-    @go="go" @swap="swap" @back="back" @act="act" @open="open" @dependency="dependency" @refresh="toast(t('delivery.refreshed'))"
+    :place="place" :products="list" :choices="CHOICES" :dependencies="deps" :can-connect="!scene.http" :busy="busy" :look="look" :save="save"
+    @go="go" @swap="swap" @back="back" @act="act" @open="open" @dependency="dependency" @refresh="arrived = true; toast(t('delivery.refreshed'))"
   />
   <ProtoLinkPick :open="!!picking" :rows="rows" :requirements="plain.requirements" :links="linked" :requirement="picking?.requirement" :save="saveLinks" @close="picking = undefined" />
   <ProtoPermissions :open="asking" :value="allowed" :linked="Object.keys(linked).length" @close="asking = false" @set="grant" />
   <ProtoFilePreview v-if="file" :file="file" @close="file = undefined" @download="say(...OPENED.package)" />
-  <ProtoSwitcher v-if="!bare" :scene="key" :theme="theme" :fail="fail" @fail="fail = !fail" @scene="choose" @theme="theme = theme === 'dark' ? 'light' : 'dark'" @locale="setLocale(locale === 'en' ? 'zh' : 'en')" />
+  <ProtoSwitcher v-if="!bare" :scene="key" :look="look" @look="look = look === 'road' ? 'years' : 'road'" :theme="theme" :fail="fail" @fail="fail = !fail" @scene="choose" @theme="theme = theme === 'dark' ? 'light' : 'dark'" @locale="setLocale(locale === 'en' ? 'zh' : 'en')" />
 </template>

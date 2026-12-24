@@ -103,6 +103,28 @@ export interface DeliveryVersion {
   /** 用户没有允许这个应用看的内容 */
   denied?: { sessions?: boolean; files?: boolean }
 }
+/** 历程上的一版。先有骨架（版本号、名称、状态），日期可以晚到；没有日期就是没有，界面不猜。 */
+export interface DeliveryMilestone {
+  id: string
+  /** 三段版本号，如 v0.52.0；末段不是 0 的算修复版 */
+  version: string
+  /** 只有发布记录的版本没有名称、目标和条数 */
+  name?: LocalText
+  goal?: LocalText
+  status: 'planned' | 'active' | 'released' | 'abandoned'
+  met?: number
+  /** 全部条数，含转走的 */
+  total?: number
+  /** 其中转到别的版本的条数 */
+  handedOff?: number
+  /** 发布的日子，YYYY-MM-DD，按用户所在时区 */
+  releasedAt?: string
+}
+export interface DeliveryJourney {
+  items: DeliveryMilestone[]
+  loading?: boolean
+  failed?: boolean
+}
 export interface DeliveryProduct {
   id: string
   name: LocalText
@@ -113,7 +135,9 @@ export interface DeliveryProduct {
   candidatePattern: string
   releasePattern: string
   environmentUrl: string
+  /** 第一个是当前版本；其余按需取，至少要有正在看的那一版 */
   versions: DeliveryVersion[]
+  journey: DeliveryJourney
 }
 export type DependencyState = 'missing' | 'not_in_catalog' | 'untrusted' | 'outdated' | 'disabled' | 'machine_offline' | 'not_connected' | 'tools_missing' | 'ready'
 export interface DeliveryDependency {
@@ -131,7 +155,7 @@ export interface DeliveryChoices {
 }
 /** 弹框保存出来的内容。 */
 export type DeliverySave =
-  | { kind: 'product'; id?: string; value: Omit<DeliveryProduct, 'id' | 'versions' | 'name'> & { name: string } }
+  | { kind: 'product'; id?: string; value: Omit<DeliveryProduct, 'id' | 'versions' | 'name' | 'journey'> & { name: string } }
   | { kind: 'candidate'; candidate: string; commit: string }
   | { kind: 'environment'; url: string }
   | { kind: 'fixes'; target: string; items: { id: string; text: string }[] }
@@ -147,12 +171,16 @@ export type DeliveryOpen =
   | { kind: 'permissions' }
 
 export type Page = 'sessions' | 'reqs' | 'output' | 'accept'
+/** 历程和四个里层页同一层，但不属于某一版 */
+export type Place = Page | 'journey'
+/** 历程的两种排法：长路、编年 */
+export type JourneyLook = 'road' | 'years'
 export type OutputKind = 'pulls' | 'packages' | 'files'
 /** 现在停在哪里：能写成地址，刷新、后退都回到原处。没有 page 就是首页，有 id 就是第三层。 */
 export interface DeliveryPlace {
   product: string
   version: string
-  page?: Page
+  page?: Place
   /** 要求页的「修复」、验收页的「历史」 */
   tab?: 'fixes' | 'history'
   kind?: OutputKind

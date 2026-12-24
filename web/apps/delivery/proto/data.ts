@@ -1,7 +1,8 @@
 // 原型的假数据：三个产品；云鸢 v0.53.0 有 30 条要求（另有 2 条已转交）、12 个对话、30 个合并请求、61 个文件。
 import type { LocalText } from '../../../src/wire/events'
-import type { DeliveryChoices, DeliveryFile, DeliveryFix, DeliveryItem, DeliveryProduct, DeliveryPull, DeliveryRequirement, DeliveryRound, DeliveryVersion, ItemStatus } from '../types'
+import type { DeliveryChoices, DeliveryFile, DeliveryFix, DeliveryItem, DeliveryJourney, DeliveryMilestone, DeliveryProduct, DeliveryPull, DeliveryRequirement, DeliveryRound, DeliveryVersion, ItemStatus } from '../types'
 import { DEV, seed, at, type Seed } from './sessions'
+import { versionOf } from './history'
 import { ROWS } from './texts'
 
 const l = (zh: string, en: string): LocalText => ({ zh, en })
@@ -179,7 +180,6 @@ export const VERSIONS = {
 export type VersionKey = keyof typeof VERSIONS
 export const live = ({ seeds, ...v }: Draft, tick: number): DeliveryVersion => ({ ...v, sessions: seeds.map((s) => at(s, tick)) })
 
-const old: Draft = { ...base({ step: 'done', ...passedAll }), version: 'v0.52.0', candidate: 'rc3', candidateAt: B(20), releasedAt: B(20), superseded: true, seeds: [], pulls: [], packages: [], files: [], requirements: reqs([]).slice(0, 30).map((r) => ({ ...r, met: true, handoff: undefined })), items: all('passed').slice(0, 30), fixes: [], history: past }
 const patterns = { branchPattern: 'release/v*', candidatePattern: 'v*-rc*', releasePattern: 'v*' }
 const LUMI: [string, string][] = [
   ['上传参考图后 3 秒内出现预览', 'A reference image previews within 3 seconds'], ['生成前显示要花多少积分', 'The credit cost is shown before generating'], ['生成失败自动退回积分', 'Credits are returned when generation fails'],
@@ -200,13 +200,16 @@ const deer: Draft = {
     seed('expire', { id: 'deer-b', title: l('导出格式', 'Export formatting'), covers: ['r4'], minutes: 11, from: 2, pace: 2, script: [['表格导出后列宽会变，正在比对两边的数值。', 'Column widths change on export. Comparing the values on both sides.'], ['› 编辑 表格导出', '› Edit table export'], ['› 运行 导出的检查', '› Run the export checks'], ['列宽现在一致，图片说明还少一行。', 'Widths match now. Image captions still lose one line.']] }),
   ],
 }
-export function products(kite: Draft, environmentUrl: string, tick: number): DeliveryProduct[] {
+const some = (minor: number[], major: number): DeliveryMilestone[] => minor.map((m, i) => ({ id: `${major}.${m}`, version: `v${major}.${m}.0`, name: i ? l('更快、更稳', 'Faster and steadier') : l('第一个公开的版本', 'The first public version'), status: 'released', met: 6 + i, total: 6 + i, releasedAt: `2026-${String(3 + i * 2).padStart(2, '0')}-${10 + i * 3}` }))
+/** seen：历程上正在看的那一版，不在手边时照里程碑拼出来 */
+export function products(kite: Draft, environmentUrl: string, tick: number, journey: DeliveryJourney, seen: string): DeliveryProduct[] {
   const bare = kite.step === 'setup'
-  const mine = kite.version === 'v0.53.1' ? [kite, { ...VERSIONS.reflow, step: 'done' as const, superseded: true }, old] : [kite, old]
+  const mine = kite.version === 'v0.53.1' ? [kite, { ...VERSIONS.reflow, step: 'done' as const, superseded: true }] : [kite]
+  const extra = (have: Draft[], items: DeliveryMilestone[]) => items.filter((m) => m.version === seen && m.status !== 'abandoned' && !have.some((v) => v.version === seen)).map(versionOf)
   return [
-    { id: 'kite', name: l('云鸢', 'Kite'), milestoneProject: bare ? '' : 'kite', acceptanceProject: bare ? '' : 'kite', repo: kite.noRepo ? '' : 'lumenlanai/kite', ...patterns, environmentUrl, versions: mine.map((v) => live(v, tick)) },
-    { id: 'lumi', name: l('萤火', 'Lumi'), milestoneProject: 'lumi', acceptanceProject: 'lumi', repo: 'lumenlanai/lumi', ...patterns, environmentUrl: 'https://lumi-test.example.com', versions: [live(lumi, tick)] },
-    { id: 'deerlight', name: l('鹿灯', 'Deerlight'), milestoneProject: 'deerlight', acceptanceProject: 'deerlight', repo: 'lumenlanai/deerlight', ...patterns, environmentUrl: '', versions: [live(deer, tick)] },
+    { id: 'kite', name: l('云鸢', 'Kite'), milestoneProject: bare ? '' : 'kite', acceptanceProject: bare ? '' : 'kite', repo: kite.noRepo ? '' : 'lumenlanai/kite', ...patterns, environmentUrl, versions: [...mine.map((v) => live(v, tick)), ...extra(mine, journey.items)], journey },
+    { id: 'lumi', name: l('萤火', 'Lumi'), milestoneProject: 'lumi', acceptanceProject: 'lumi', repo: 'lumenlanai/lumi', ...patterns, environmentUrl: 'https://lumi-test.example.com', versions: [live(lumi, tick), ...extra([lumi], some([4, 5, 6, 7], 2))], journey: { items: some([4, 5, 6, 7], 2) } },
+    { id: 'deerlight', name: l('鹿灯', 'Deerlight'), milestoneProject: 'deerlight', acceptanceProject: 'deerlight', repo: 'lumenlanai/deerlight', ...patterns, environmentUrl: '', versions: [live(deer, tick)], journey: { items: [] } },
   ]
 }
 const named = [['kite', '云鸢'], ['lumi', '萤火'], ['deerlight', '鹿灯'], ['beemail', '信蜂']].map(([value, label]) => ({ value, label }))

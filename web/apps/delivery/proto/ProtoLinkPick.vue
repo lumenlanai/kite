@@ -73,7 +73,7 @@ function cover(req: string) {
         <label class="pl-row"><input type="checkbox" :checked="on(r.id)" :disabled="!!requirement && !r.seed" @change="toggle(r.id)" />
           <span class="delivery-pickrow"><b>{{ lt(r.title) }}</b><small>{{ r.seed ? `${r.seed.agent} · ${lt(r.seed.machine)}` : s.n(r.count ?? 0) }}</small></span></label>
         <button v-if="r.seed && !requirement" type="button" class="k-link pl-on" :class="{ 'is-off': !on(r.id) }" :disabled="!on(r.id)" data-testid="link-covers" @click="deep = r">{{ draft[r.id]?.length ? s.on(draft[r.id].length) : s.pickReq }}</button>
-        <KTag small class="pl-tag" :tone="r.seed ? sessionTone[r.seed.state] : 'neutral'">{{ r.seed ? t(`delivery.session.${r.seed.state}`) : s.action }}</KTag>
+        <span class="pl-tag"><KTag small :tone="r.seed ? sessionTone[r.seed.state] : 'neutral'">{{ r.seed ? t(`delivery.session.${r.seed.state}`) : s.action }}</KTag></span>
       </li>
     </ul>
     <ul v-else class="delivery-rows" data-testid="link-reqs">
@@ -98,7 +98,7 @@ function cover(req: string) {
 .pl-row input { flex: none; width: 16px; height: 16px; margin: 0 0 0 2px; accent-color: var(--k-accent-solid); }
 .pl-on { flex: none; font-size: 12.5px; white-space: nowrap; }
 .pl-on.is-off { visibility: hidden; }
-.pl-tag { flex: none; justify-content: center; min-width: 74px; }
+.pl-tag { flex: none; width: 74px; text-align: right; }
 .pl-req { min-height: 40px !important; }
 @media (max-width: 680px) { .pl :deep(.delivery-rows li) { flex-wrap: wrap; gap: 0 10px; padding: 6px 0; } .pl-row { flex-basis: 60%; } .pl-on { order: 3; margin-left: 32px; } }
 @media (max-width: 680px) { .pl :deep(.delivery-fail) { min-height: 34px; } }

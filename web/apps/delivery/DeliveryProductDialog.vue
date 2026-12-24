@@ -7,6 +7,7 @@ import DeliverySaveFoot from './DeliverySaveFoot.vue'
 import { useSaving } from './saving'
 import type { DeliveryChoices, DeliveryProduct, SaveDelivery } from './types'
 import DeliveryField from './DeliveryField.vue'
+import DeliveryPicker from './DeliveryPicker.vue'
 
 const props = defineProps<{ open: boolean; save: SaveDelivery; product?: DeliveryProduct; choices: DeliveryChoices }>()
 const emit = defineEmits<{ close: [] }>()
@@ -45,13 +46,13 @@ function submit() {
     <form class="delivery-form" :inert="busy" data-testid="delivery-product-dialog" @submit.prevent="submit">
       <DeliveryField :label="t('delivery.product.name')" :error="show('name')"><input v-model="form.name" class="delivery-input" maxlength="40" /></DeliveryField>
       <DeliveryField :label="t('delivery.product.milestone')" :error="show('milestoneProject')">
-        <select v-model="form.milestoneProject" class="delivery-input"><option value="" disabled>{{ t('delivery.product.pick') }}</option><option v-for="o in choices.milestone" :key="o.value" :value="o.value">{{ o.label }}</option></select>
+        <DeliveryPicker v-model="form.milestoneProject" :options="choices.milestone" :hint="t('delivery.product.pick')" />
       </DeliveryField>
       <DeliveryField :label="t('delivery.product.acceptance')" :error="show('acceptanceProject')">
-        <select v-model="form.acceptanceProject" class="delivery-input"><option value="" disabled>{{ t('delivery.product.pick') }}</option><option v-for="o in choices.acceptance" :key="o.value" :value="o.value">{{ o.label }}</option></select>
+        <DeliveryPicker v-model="form.acceptanceProject" :options="choices.acceptance" :hint="t('delivery.product.pick')" />
       </DeliveryField>
       <DeliveryField :label="t('delivery.product.repo')">
-        <select v-model="form.repo" class="delivery-input"><option value="">{{ t('delivery.product.noRepo') }}</option><option v-for="o in choices.repo" :key="o.value" :value="o.value">{{ o.label }}</option></select>
+        <DeliveryPicker v-model="form.repo" :options="choices.repo" :hint="t('delivery.product.noRepo')" none />
       </DeliveryField>
       <DeliveryField :label="t('delivery.product.branch')"><input v-model="form.branchPattern" class="delivery-input is-mono" spellcheck="false" /></DeliveryField>
       <div class="delivery-pair">

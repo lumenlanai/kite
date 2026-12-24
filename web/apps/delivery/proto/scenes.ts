@@ -3,7 +3,10 @@ import type { DeliveryDependency, DeliveryAct } from '../types'
 import { NAMES, type VersionKey } from './data'
 
 export type InstallPhase = 'preview' | 'installing' | 'stopped' | 'installed'
+import type { JourneyKey } from './history'
 export interface Scene {
+  /** 历程用哪一组数据；给了就从历程页开始 */
+  journey?: JourneyKey
   key: string
   zh: string
   en: string
@@ -84,6 +87,17 @@ export const GROUPS: { zh: string; en: string; scenes: Scene[] }[] = [
       v('next', '已切到修复版本', 'On the fix version', { startDev: 'develop' }),
       v('done', '已发布', 'Released'),
       v('doneNoRecord', '已发布，没有验收记录', 'Released, no record'),
+    ],
+  },
+  {
+    zh: '历程', en: 'Journey', scenes: [
+      { key: 'journey', zh: '真实的来时路', en: 'The real journey', version: 'devCalm', journey: 'real' },
+      { key: 'journeyLong', zh: '跨三年，一百多个版本', en: 'Three years, 150+ versions', version: 'devCalm', journey: 'long' },
+      { key: 'journeyLate', zh: '日期晚到', en: 'Dates arrive later', version: 'devCalm', journey: 'late' },
+      { key: 'journeyLoading', zh: '载入中', en: 'Loading', version: 'devCalm', journey: 'loading' },
+      { key: 'journeyFailed', zh: '读不到知更', en: 'Robin unreachable', version: 'devCalm', journey: 'failed', go: { retry: 'journey' } },
+      { key: 'journeyOne', zh: '只有一个版本', en: 'Only one version', version: 'devCalm', journey: 'one' },
+      { key: 'journeyNone', zh: '一个版本都没有', en: 'No versions', version: 'plan', journey: 'none' },
     ],
   },
   {
