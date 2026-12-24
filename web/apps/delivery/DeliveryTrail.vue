@@ -48,5 +48,5 @@ const seen = (s: Stop) => s.version === props.version || s.fixes.some((f) => f.v
 .dt em { position: absolute; top: 62px; left: 50%; z-index: 12; padding: 4px 10px; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-surface); box-shadow: var(--k-shadow-sm); color: var(--k-text); font-size: 12.5px; font-style: normal; line-height: 18px; white-space: nowrap; opacity: 0; transform: translate(-50%, -3px); pointer-events: none; transition: opacity .12s, transform .12s; }
 .dt li button:is(:hover, :focus-visible) em { opacity: 1; transform: translate(-50%, 0); }
 @media (max-height: 800px) { .dt { margin-top: 6px; } }
-@media (max-width: 680px) { .dt { gap: 2px; width: calc(100% - 16px); } .dt :is(.is-far, em) { display: none; } .dt-all { padding-inline: 4px 0; font-size: 12.5px; } }
+@media (max-width: 680px) { .dt { gap: 2px; width: calc(100% - 16px); } .dt :is(.is-far, em) { display: none; } .dt .is-far + li:not(.is-far)::before { left: 0; width: 50%; } .dt-all { padding-inline: 4px 0; font-size: 12.5px; } }
 </style>

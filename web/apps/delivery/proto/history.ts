@@ -62,7 +62,8 @@ const LONG = long()
 export function journeyOf(key: JourneyKey, arrived: boolean): DeliveryJourney {
   if (key === 'loading') return { items: [], loading: true }
   if (key === 'failed') return { items: [], failed: true }
-  if (key === 'none' || key === 'one') return { items: [] }
+  if (key === 'none') return { items: [] }
+  if (key === 'one') return { items: open.filter((m) => m.id === 'k53') }
   if (key === 'long') return { items: LONG }
   return { items: key === 'late' && !arrived ? real.filter((m) => m.name).map((m) => ({ ...m, releasedAt: undefined })) : real }
 }

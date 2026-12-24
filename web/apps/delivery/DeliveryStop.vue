@@ -38,7 +38,7 @@ function step(e: KeyboardEvent) {
       <time v-if="one.date" :datetime="one.date">{{ when(one.date, 'full') }}</time>
     </header>
     <div class="ds-text">
-      <p class="ds-name" :class="{ 'is-bare': !one.name }" :title="one.name">{{ one.name || t('delivery.journey.bare') }}</p>
+      <p class="ds-name" :class="{ 'is-bare': !one.name }" :title="one.name">{{ one.name || (one.state === 'released' && one.total === undefined ? t('delivery.journey.bare') : '') }}</p>
       <p class="ds-goal" :title="one.goal">{{ one.goal }}</p>
     </div>
     <p class="ds-facts"><span v-for="f in facts" :key="f">{{ f }}</span></p>

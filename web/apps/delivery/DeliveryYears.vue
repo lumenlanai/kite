@@ -14,6 +14,7 @@ const emit = defineEmits<{ pick: [id: string]; open: [version: string] }>()
 interface Row { key: string; kind: 'main' | 'more' | 'fix'; s: Stop; i: number; y: number; h: number }
 const box = ref<HTMLElement>()
 const size = ref(0)
+const slim = ref(false)
 const top = ref(0)
 const open = ref(new Set(props.one !== props.main ? [props.main] : []))
 const rows = computed(() => {
@@ -78,7 +79,7 @@ onMounted(async () => {
   const r = rows.value.find((x) => x.kind !== 'more' && x.s.id === props.one)
   if (r && !r.s.now) seek(r.y - size.value * 0.4); else toNow()
   read()
-  ro = new ResizeObserver(() => { size.value = box.value!.clientHeight })
+  ro = new ResizeObserver(() => { size.value = box.value!.clientHeight; slim.value = box.value!.clientWidth < 700 })
   ro.observe(box.value!)
   setTimeout(() => { first.value = false }, 1300)
 })
@@ -112,7 +113,7 @@ watch(() => props.one, async () => {
           <div v-else :id="`row-${r.s.id}`" class="dy-row" role="treeitem" :data-kind="r.kind" :data-id="r.s.id" :data-state="r.s.state" :class="{ 'is-on': mine(r), 'is-now': r.s.now }" :style="{ top: `${r.y}px`, height: `${r.h}px` }" :aria-level="r.kind === 'fix' ? 2 : 1" :aria-selected="r.s.id === one" :aria-expanded="r.s.fixes.length ? open.has(r.s.id) : undefined" :aria-label="spoken(r.s)" :data-testid="r.kind === 'fix' ? 'journey-fix-row' : 'journey-main'" @click="emit('pick', r.s.id)">
             <span class="dy-dot"><DeliveryMark v-if="r.kind === 'main'" :stop="r.s" /><i v-else></i></span>
             <b>{{ r.s.version }}</b>
-            <span class="dy-name" :title="r.s.name">{{ narrow ? r.s.short : r.s.name }}</span>
+            <span class="dy-name" :title="r.s.name">{{ narrow || slim ? r.s.short : r.s.name }}</span>
             <time>{{ r.s.date ? when(r.s.date, 'day') : '' }}</time>
             <span class="dy-days">{{ r.s.days === undefined ? '' : r.s.days ? t('delivery.journey.days', { n: r.s.days }) : t('delivery.journey.sameDay') }}</span>
             <span class="dy-met">{{ r.s.total ? `${r.s.met}/${r.s.total}` : '' }}</span>
