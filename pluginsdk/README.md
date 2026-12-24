@@ -65,9 +65,45 @@ identifier:
   There is no other syntax.
 - The card shows at most 200 characters on one line. It is read once, when the
   card opens, within 10 seconds.
-- Without a subject, or when it cannot be read, the card lists the readable
-  arguments under the `title` (or first sentence of the `description`) their
-  input schema gives them.
+- The card lists the readable arguments after the subject, or on their own when
+  there is none or it cannot be read. An argument whose value is the subject's
+  text is not repeated.
 - Changing a subject counts as widening what an upgrade may do.
 
 A subject cannot be combined with `previewTool`.
+
+### Argument names
+
+An input schema `title` can only be written in one language. In protocol 1.3, a
+tool that brings its own `inputSchema` (one reached through `forwards`) can name
+its arguments in both:
+
+```json
+"reject_proposal": {
+  "server": "main",
+  "upstream": "vendor_reject_proposal",
+  "label": { "zh": "驳回提议", "en": "Reject a proposal" },
+  "risk": "write",
+  "confirmWrite": true,
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "proposalId": { "type": "string" },
+      "rationale": { "type": "string", "title": "Reason" }
+    },
+    "required": ["proposalId", "rationale"]
+  },
+  "subject": { "tool": "list_proposals", "path": "items[id={proposalId}].title" },
+  "argumentNames": {
+    "rationale": { "zh": "理由", "en": "Reason" }
+  }
+}
+```
+
+- Each key is a top-level property of that tool's own `inputSchema`. `zh` and
+  `en` are both required, at most 40 characters each.
+- A card takes a name from `argumentNames` in its language, else the property's
+  `title`, else the first sentence of its `description`.
+- Names change only what the card calls an argument. Identifiers, versions and
+  secrets stay off the card even when named.
+- Renaming shows in an upgrade's changes and does not count as widening.

@@ -261,6 +261,7 @@ type Tool struct {
 	PreviewTool    string          `json:"previewTool,omitempty"`
 	Subject        *Subject        `json:"subject,omitempty"`
 	ConfirmWrite   bool            `json:"confirmWrite,omitempty"`
+	ArgumentNames  ArgumentNames   `json:"argumentNames,omitempty"`
 	Internal       bool            `json:"internal,omitempty"`
 	Reconcilable   bool            `json:"reconcilable,omitempty"`
 	Role           string          `json:"role,omitempty"`
@@ -271,6 +272,10 @@ type Tool struct {
 	InputSchema    json.RawMessage `json:"inputSchema,omitempty"`
 	Creates        []string        `json:"creates,omitempty"` // resource kinds a call creates
 }
+
+// ArgumentNames names top-level properties of a tool's input definition on the
+// card that asks about a call (protocol 1.3).
+type ArgumentNames map[string]LocalText
 
 // Subject says where the card that asks about a call finds the words for what
 // the call is about (protocol 1.3).
@@ -322,6 +327,31 @@ func (m *Manifest) validateSubjects(minor uint64) error {
 			return step.Argument != "" && !declared
 		}) {
 			return &InputError{Field: field + ".path"}
+		}
+	}
+	return nil
+}
+
+// validateArgumentNames checks that a tool names only arguments its own input
+// definition declares, in both languages.
+func (m *Manifest) validateArgumentNames(minor uint64) error {
+	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
+		t := m.Tools[name]
+		if t.ArgumentNames == nil {
+			continue
+		}
+		field := "tools." + name + ".argumentNames"
+		if minor < 3 {
+			return &InputError{Field: field}
+		}
+		var input struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		_ = json.Unmarshal(t.InputSchema, &input)
+		for _, argument := range slices.Sorted(maps.Keys(t.ArgumentNames)) {
+			if _, declared := input.Properties[argument]; !declared || !guideText(t.ArgumentNames[argument], maxArgumentNameRunes) {
+				return &InputError{Field: field + "." + argument}
+			}
 		}
 	}
 	return nil
@@ -648,6 +678,9 @@ func (m *Manifest) Validate() error {
 	if err := m.validateSubjects(minor); err != nil {
 		return err
 	}
+	if err := m.validateArgumentNames(minor); err != nil {
+		return err
+	}
 	if m.ReconcileTool != "" {
 		t := m.Tools[m.ReconcileTool]
 		if !t.Internal || t.Risk != "read" {
@@ -690,10 +723,11 @@ func (m *Manifest) Validate() error {
 }
 
 const (
-	maxBlurbRunes      = 200
-	maxWireNameBytes   = 128
-	maxInputSchema     = 16 << 10
-	maxInputSchemasAll = 256 << 10
+	maxBlurbRunes        = 200
+	maxArgumentNameRunes = 40
+	maxWireNameBytes     = 128
+	maxInputSchema       = 16 << 10
+	maxInputSchemasAll   = 256 << 10
 )
 
 // distinct reports whether there are at most limit values, each valid and none
