@@ -812,12 +812,12 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   const { default: SettingsDialog } = await import('./SettingsDialog.vue')
   const { useSettingsUiStore } = await import('../../stores/settingsUi')
   const dep = (name: string, zh: string, state: string, more: Json = {}) => ({ plugin: name, name: lt(zh), minVersion: '1.0.0', optional: false, purpose: lt(`${zh}的用途`), state, ...more })
-  const app = [{ id: 'conversations', name: lt('会话内容'), detail: lt('说明一'), state: 'pending' }, { id: 'action_files', name: lt('会话的文档'), detail: lt('说明二'), state: 'pending' }]
+  const app = [{ id: 'conversations', name: lt('查看关联的对话'), detail: lt('只看你或你的智能体关联给它的对话'), state: 'pending' }, { id: 'action_files', name: lt('查看关联会话的文件清单'), detail: lt('只看文件的名称、大小和时间，看不到内容'), state: 'pending' }]
   const permissions = { tools: [], hosts: [], runOptions: [], app, reach: [{ kind: 'host', host: 'api.example.test' }, { kind: 'program' }, { kind: 'plugin', name: lt('笔记') }] }
   const usedBy = [{ installId: 'ad_plan', name: lt('周计划'), effect: 'blocked' }]
   const diff = {
     added: [], removed: [], changed: [{ tool: 'x_get', field: 'subject', from: '', to: 'a: b' }, { tool: 'x_get', field: 'argumentNames', from: '', to: 'c=d' }], credentialsChanged: false, hostsChanged: [], serversChanged: false, widens: true,
-    permissionsAdded: [lt('会话的文档')], permissionsRemoved: [lt('旧内容')], dependenciesAdded: [dep('cal', '日历', 'missing')], dependenciesRemoved: [lt('邮件')], affectedApps: [{ installId: 'ad_r', name: lt('复盘'), effect: 'limited', lostTools: [lt('移动卡片')] }],
+    permissionsAdded: [lt('查看关联会话的文件清单')], permissionsRemoved: [lt('旧内容')], dependenciesAdded: [dep('cal', '日历', 'missing')], dependenciesRemoved: [lt('邮件')], affectedApps: [{ installId: 'ad_r', name: lt('复盘'), effect: 'limited', lostTools: [lt('移动卡片')] }],
   }
   let first = true
   let failing = true
@@ -872,7 +872,7 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   await router.push('/?settings=plugins&plugin=ad_plan&open=upgrade')
   await vi.waitFor(() => expect($(tid('plugin-diff'))).not.toBeNull())
   const said = $(tid('plugin-diff'))!.textContent!
-  for (const x of ['确认卡从哪里取说明有变化', '确认卡上各项内容的叫法有变化', '会话的文档', '旧内容', '日历', '邮件']) expect(said).toContain(x)
+  for (const x of ['确认卡从哪里取说明有变化', '确认卡上各项内容的叫法有变化', '查看关联会话的文件清单', '旧内容', '日历', '邮件']) expect(said).toContain(x)
   expect($(tid('plugin-affected'))!.textContent).toContain('复盘用不了：移动卡片')
   // 停用被应用用着的插件：先列名单，确认了才停。
   await router.push('/?settings=plugins&plugin=ad_board')

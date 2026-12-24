@@ -26,8 +26,6 @@ interface BridgeOptions {
   frame: HTMLIFrameElement
   installId: string
   view: string
-  /** 自带应用才能用 kite/host.open；只有 app.permissions（看自己的权限）任何应用都能用。 */
-  builtin: boolean
   api: Pick<typeof appsApi, 'call' | 'getCall' | 'getState' | 'putState'>
   hostVersion: string
   context: () => HostContextInput
@@ -36,7 +34,7 @@ interface BridgeOptions {
   /** 宿主画浮层确认卡，用户处理（或「稍后」）后返回。 */
   confirm: (decision: OpsNeedsConfirmation) => Promise<ConfirmOutcome>
   navigate: (path: string, query: Record<string, string>, replace: boolean) => void
-  /** 打开宿主自己的界面；不认识的目标返回 null，否则弹框关上后给出「有没有改动」。 */
+  /** 打开宿主自己的界面；目标或参数不对返回 null，这个应用不能用时以 AppApiError 拒绝，否则给出「有没有改动」。 */
   hostOpen: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null
   /** 浮层确认「将打开 {host}」；用户点打开才返回 true。 */
   openLink: (url: URL) => Promise<boolean>
@@ -307,12 +305,14 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
 
   async function hostOpen(params: Record<string, unknown>) {
     const { target, ...rest } = params
-    // 看自己的权限：应用带来的参数一概不要，说的是哪个应用由宿主定。
-    const own = target === 'app.permissions'
-    if (!own && !o.builtin) throw new RpcFailure(APP_RPC_CODES.notAllowed, APP_ERROR_CODES.notAllowed, o.errorText(APP_ERROR_CODES.notAllowed))
-    const done = typeof target === 'string' ? o.hostOpen(target, own ? { installId: o.installId } : rest) : null
+    const done = typeof target === 'string' ? o.hostOpen(target, rest) : null
     if (!done) throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
-    return await done
+    try {
+      return await done
+    } catch (e) {
+      if (e instanceof AppApiError) throw new RpcFailure(APP_RPC_CODES.notAllowed, e.code, o.errorText(e.code))
+      throw e
+    }
   }
 
   frame.addEventListener('load', onFrameLoad)

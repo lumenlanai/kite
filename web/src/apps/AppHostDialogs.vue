@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 应用请宿主打开的几个弹框（kite/host.open）：添加 / 换凭据 / 重新确认一家服务、加入设备、释放服务器、这个应用可以看到什么。
+// 应用请宿主打开的几个弹框（kite/host.open）：添加 / 换凭据 / 重新确认一家服务、加入设备、释放服务器、看会话文件、新建对话、关联对话、这个应用可以看到什么。
 // 弹框是核心自己的（凭据只在这里经保管页选，应用看不到）；关上之后由 hostOpen.ts 回包，告诉应用有没有改动。
-import { ref, watch } from 'vue'
+import { defineAsyncComponent, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { pluginsLink } from '../components/plugins/pluginsLink'
 import AddConnectionDialog from '../components/ops/AddConnectionDialog.vue'
@@ -10,7 +10,15 @@ import ServerEditDialog from '../components/devices/ServerEditDialog.vue'
 import ServerCredentialDialog from '../components/devices/ServerCredentialDialog.vue'
 import AppPermissionDialog from '../components/plugins/AppPermissionDialog.vue'
 import type { SSHServerView } from '../wire/sshServers'
+import { saveActionFile } from '../api/actionFilePreview'
+import { toastError } from '../composables/useToast'
+import { t } from '../i18n'
 import type { HostDialog } from './hostOpen'
+
+// 用到才取：应用页本身不为它们多背代码。
+const FilePreviewModal = defineAsyncComponent(() => import('../components/FilePreviewModal.vue'))
+const AppStartDialog = defineAsyncComponent(() => import('./AppStartDialog.vue'))
+const AppLinkDialog = defineAsyncComponent(() => import('./AppLinkDialog.vue'))
 
 const props = defineProps<{ dialog: HostDialog | null }>()
 const router = useRouter()
@@ -26,6 +34,9 @@ function joined(server: SSHServerView) {
   joinEditing.value = undefined
   if (!server.credential) joinCredentials.value = server
   else finish()
+}
+async function download() {
+  if (props.dialog?.kind === 'file' && !(await saveActionFile(props.dialog.file))) toastError(t('apps.file.saveFailed'))
 }
 function settings(serviceId: string, focus?: 'egress') {
   void router.push(pluginsLink({ plugin: serviceId, ...(focus ? { focus } : {}) }, { path: router.currentRoute.value.path, query: { ...router.currentRoute.value.query } }))
@@ -43,4 +54,14 @@ function settings(serviceId: string, focus?: 'egress') {
     <ServerEditDialog v-if="!joinCredentials" :server="joinEditing" :prefill="{ name: dialog.name, host: dialog.address }" @saved="joined" @close="finish" />
     <ServerCredentialDialog v-else :server="joinCredentials" @close="finish" @saved="finish" @edit="joinEditing = joinCredentials; joinCredentials = undefined" />
   </template>
+  <Teleport v-else-if="dialog?.kind === 'file'" to="body">
+    <FilePreviewModal :name="dialog.file.path.split('/').pop() ?? ''" :action-file="dialog.file" :download="download" @close="finish">
+      <template #actions><button type="button" class="fp-btn" data-testid="app-file-download" @click="download">{{ t('storage.menu.download') }}</button></template>
+    </FilePreviewModal>
+  </Teleport>
+  <AppStartDialog v-else-if="dialog?.kind === 'start'" :app="dialog.app" :prefill="dialog.prefill" @started="dialog.started" @close="finish" />
+  <AppLinkDialog
+    v-else-if="dialog?.kind === 'link'" :install-id="dialog.installId" :link-key="dialog.key" :options="dialog.options" :cover="dialog.cover"
+    @saved="changed = true; finish()" @close="finish"
+  />
 </template>

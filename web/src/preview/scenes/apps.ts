@@ -30,8 +30,8 @@ const deps = [
   dep('calendar', L('把截止日期放进日历', 'Put due dates on your calendar'), { optional: true }),
 ]
 const asks = (state: PluginAppPermission['state'] = 'pending'): PluginAppPermission[] => [
-  { id: 'conversations', name: L('会话内容', 'Conversations'), detail: L('你关联到这个应用的会话里的消息', 'Messages in the conversations you link to this app'), state },
-  { id: 'action_files', name: L('会话的文档', 'Conversation files'), detail: L('你关联到这个应用的会话留下的文档', 'Files left by the conversations you link to this app'), state },
+  { id: 'conversations', name: L('查看关联的对话', 'View linked conversations'), detail: L('只看你或你的智能体关联给它的对话：标题、状态、最近内容和等你处理的事。不能发消息', 'Only conversations you or your agents link to it: titles, status, recent content and what’s waiting for you. It can’t send messages'), state },
+  { id: 'action_files', name: L('查看关联会话的文件清单', 'View the file list of linked sessions'), detail: L('只看文件的名称、大小和时间，看不到内容', 'File names, sizes and times only, not their contents'), state },
 ]
 const reach = [{ kind: 'host' as const, host: 'api.planner.example' }, { kind: 'program' as const }, { kind: 'plugin' as const, name: NAMES.notes }]
 const PLANNER = L('周计划', 'Weekly planner')

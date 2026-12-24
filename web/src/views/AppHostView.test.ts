@@ -5,10 +5,15 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppHostView from './AppHostView.vue'
 import { appsApi } from '../api/apps'
-import { pluginsApi } from '../api/plugins'
 import { answerDecision } from '../api/decisions'
+import { pluginsApi } from '../api/plugins'
+import { readDoc } from '../api/actionDossier'
+import { getTaskRecord } from '../api/tasks'
 import { useAppsStore } from '../stores/apps'
+import { useAgentWorkStore } from '../stores/agentWork'
 import { useDecisionsStore } from '../stores/decisions'
+import { useFleetStore } from '../stores/fleet'
+import { useRouteDialogsStore } from '../stores/routeDialogs'
 import { dismissToast, useToasts } from '../composables/useToast'
 
 // 应用宿主：沙箱框架、端口通道、需要确认的调用、没有响应 / 离开云鸢时的替换内容。
@@ -16,8 +21,11 @@ import { dismissToast, useToasts } from '../composables/useToast'
 // 之后一切消息只走宿主转移给它的那个端口。
 vi.mock('../api/apps', async (orig) => ({
   ...(await orig<typeof import('../api/apps')>()),
-  appsApi: { openView: vi.fn(), call: vi.fn(), getCall: vi.fn(), getState: vi.fn(), putState: vi.fn() },
+  appsApi: { openView: vi.fn(), call: vi.fn(), getCall: vi.fn(), getState: vi.fn(), putState: vi.fn(), putLinks: vi.fn() },
 }))
+vi.mock('../api/plugins', async (orig) => { const m = await orig<typeof import('../api/plugins')>(); return { ...m, pluginsApi: { ...m.pluginsApi, list: vi.fn() } } })
+vi.mock('../api/actionDossier', async (orig) => ({ ...(await orig<typeof import('../api/actionDossier')>()), readDoc: vi.fn() }))
+vi.mock('../api/tasks', async (orig) => ({ ...(await orig<typeof import('../api/tasks')>()), getTaskRecord: vi.fn() }))
 
 interface Rpc { jsonrpc?: string; id?: number; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: { code: number; data?: Record<string, unknown> } }
 vi.mock('../api/decisions', async (orig) => ({ ...(await orig<typeof import('../api/decisions')>()), answerDecision: vi.fn() }))
@@ -29,6 +37,9 @@ const plugin = (over: Record<string, unknown> = {}) => ({
 }) as never
 // 假的决定卡：点「同意」走真的 decisions.answer（先拿掉卡，请求失败再放回并弹它自己的浮层），请求用 mock。
 const DecisionCard = defineComponent({ props: { decision: { type: Object as PropType<{ id: string }>, required: true } }, setup: (p) => ({ approve: () => useDecisionsStore().answer(p.decision.id, '同意') }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' })
+// 新建对话框与文件预览各有自己的用例，这里只看宿主把什么交给它们、它们交回什么之后宿主做什么。
+const NewWorkComposer = defineComponent({ props: ['prefill'], emits: ['started'], template: '<button data-testid="start" @click="$emit(\'started\', \'s_new\')">{{ prefill }}</button>' })
+const FilePreviewModal = defineComponent({ props: ['name', 'actionFile'], emits: ['close'], template: '<button data-testid="file" @click="$emit(\'close\')">{{ name }} {{ actionFile.version }}</button>' })
 const settle = async (cond: () => unknown) => {
   const t0 = performance.now()
   while (!cond() && performance.now() - t0 < 3000) await new Promise<void>((r) => setImmediate(r))
@@ -53,7 +64,7 @@ async function open(over: Record<string, unknown> = {}) {
   api.openView.mockResolvedValue({ url: '/v1/apps/views/t1', expiresAt: '', sha256: '', version: '1.0.0' })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/apps/:name/:rest(.*)*', component: AppHostView }] })
   await router.push('/apps/ops')
-  wrapper = mount(AppHostView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DecisionCard } } })
+  wrapper = mount(AppHostView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DecisionCard, NewWorkComposer, FilePreviewModal } } })
   await flushPromises()
   const frame = document.querySelector('iframe') as HTMLIFrameElement
   const win = { postMessage: vi.fn() }
@@ -85,7 +96,7 @@ beforeEach(() => {
   pinia = createPinia()
   setActivePinia(pinia)
   vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined)
-  for (const m of [api.openView, api.call, api.getCall, api.getState, api.putState]) m.mockReset()
+  for (const m of [api.openView, api.call, api.getCall, api.getState, api.putState, api.putLinks]) m.mockReset()
   answered.mockReset()
   answered.mockResolvedValue(null)
   api.getState.mockResolvedValue({ state: null, maxBytes: 65536 })
@@ -299,7 +310,7 @@ describe('应用宿主', () => {
       dep('board', 'not_connected'), dep('mail', 'preparing'), dep('files', 'machine_offline', { machineName: '工作站' }), dep('forms', 'tools_missing', { missingTools: [{ zh: '读取表单', en: 'Read forms' }] }),
       dep('notes', 'missing', { installId: undefined }), dep('extra', 'disabled', { optional: true }),
     ]
-    const sees = { tools: [], hosts: [], runOptions: [], app: [{ id: 'conversations', name: { zh: '会话内容', en: 'Conversations' }, detail: { zh: '', en: '' }, state: 'pending' }] }
+    const sees = { tools: [], hosts: [], runOptions: [], app: [{ id: 'conversations', name: { zh: '查看关联的对话', en: 'View linked conversations' }, detail: { zh: '', en: '' }, state: 'pending' }] }
     const app = { source: 'third_party', dependencies, permissions: sees }
     useAppsStore().setPlugins([plugin({ ...app, appState: 'blocked' })])
     vi.spyOn(pluginsApi, 'list').mockRejectedValue(new Error('offline'))
@@ -344,5 +355,83 @@ describe('应用宿主', () => {
     expect(save).toHaveBeenCalledExactlyOnceWith('ad_ops', { conversations: 'allow' })
     q('app-permission-close')!.click()
     expect((await host.reply(22)).result).toEqual({ changed: true })
+    // 弹框开着时换到别的应用：跟着关。
+    ask(23, 'app.permissions')
+    await settle(() => q('app-permission-dialog'))
+    await router.push('/apps/other')
+    await settle(() => !q('app-permission-dialog'))
+  })
+
+  it('任何应用都能打开用户自己的内容；关联只写给当前应用，只在允许后写，只发动过的', async () => {
+    const third = (state: string) => ({ source: 'third_party', permissions: { tools: [], hosts: [], runOptions: [], app: [{ id: 'conversations', state }] } })
+    const allow = (state: string) => vi.mocked(pluginsApi.list).mockResolvedValue([plugin(third(state))])
+    const { win, router } = await open(third('denied'))
+    allow('denied')
+    const app = await handshake(win)
+    const push = vi.spyOn(router, 'push').mockResolvedValue(undefined)
+    const dialogs = vi.spyOn(useRouteDialogsStore(), 'open').mockReturnValue(undefined as never)
+    const fleet = useFleetStore()
+    fleet.synced = true
+    fleet.sessions = ['s_1', 's_2', 's_3'].map((id) => ({ id, machineId: 'm', agent: 'claude', title: id, running: true, startedAt: '2026-01-01T00:00:00Z' })) as never
+    vi.spyOn(fleet, 'resolveSession').mockImplementation(async (id) => fleet.sessions.find((s) => s.id === id) ?? null)
+    vi.spyOn(useAgentWorkStore(), 'refreshRecords').mockResolvedValue(undefined as never)
+    vi.spyOn(useAgentWorkStore(), 'loadMoreEnded').mockResolvedValue(undefined)
+    let id = 40
+    const send = (target: string, params = {}) => { app.port.postMessage({ jsonrpc: '2.0', id: ++id, method: 'kite/host.open', params: { target, ...params } }); return id }
+    const ask = (target: string, params = {}) => app.reply(send(target, params))
+    const click = async (testid: string) => { await settle(() => q(testid)); await elapse(); q(testid)!.click() }
+
+    // 运维界面仍只许自带应用；不认识的目标、多余的参数、不是关联的键一律拒绝
+    for (const target of ['plugin', 'plugin.add', 'ops.connect', 'device', 'server.terminal', 'server.join', 'server.release'])
+      expect((await ask(target, { installId: 'x', machineId: 'x', serverId: 'x' })).error?.data?.code).toBe('app_not_allowed')
+    const start = { prefill: '第一句话', key: 'links:plan-1', role: 'requirement', covers: ['R1'] }
+    for (const [target, params] of [['settings', {}], ['session', { sessionId: 's_1', force: true }], ['session.new', { ...start, sessionId: 's_1' }], ['session.new', { ...start, key: 'plan-1' }]] as const)
+      expect((await ask(target, params)).error?.code).toBe(-32602)
+
+    // 打得开与打不开，应用收到的一样；打不开时用户看到一句提示
+    vi.mocked(getTaskRecord).mockImplementation(async (task) => { if (task !== 't_1') throw new Error('not_found'); return {} as never })
+    vi.mocked(readDoc).mockImplementation(async (_t, path) => { if (path !== 'a/plan.md') throw new Error('not_found'); return { version: 3, size: 12 } as never })
+    seeCard('dq_1')
+    const cases = [['session', { sessionId: 's_1' }, { sessionId: 's_x' }], ['action', { actionId: 't_1' }, { actionId: 't_x' }], ['decision', { decisionId: 'dq_1' }, { decisionId: 'dq_x' }], ['action.file', { actionId: 't_1', path: 'a/plan.md' }, { actionId: 't_1', path: 'b.md' }]] as const
+    for (const [target, found, missing] of cases) {
+      expect((await ask(target, found)).result).toEqual({ changed: false })
+      if (target === 'action.file') { await settle(() => q('file')); expect(q('file')!.textContent).toBe('plan.md 3'); await click('file') }
+      for (const x of useToasts().items.value) dismissToast(x.id)
+      expect((await ask(target, missing)).result).toEqual({ changed: false })
+      await settle(() => useToasts().items.value.some((x) => x.message === '打不开这一项，它可能已经不在了'))
+    }
+    expect(push.mock.calls.map((c) => c[0])).toEqual([{ path: '/actions', query: { session: 's_1' } }, { path: '/actions', query: { task: 'task:t_1' } }])
+    expect(dialogs.mock.calls).toEqual([['waiting', { decision: 'dq_1' }]])
+
+    // 新建对话：没允许查看对话就不写关联；允许了只写新建的这一个，写给宿主认定的应用
+    send('session.new', start)
+    await settle(() => q('start'))
+    expect([q('start')!.textContent, q('app-start-by')!.textContent]).toEqual(['第一句话', '由「运维」填写。看过没问题再点开始。'])
+    await click('start')
+    expect((await app.reply(id)).result).toEqual({ changed: false })
+    expect(api.putLinks).not.toHaveBeenCalled()
+    expect((await ask('link.pick', { key: 'links:plan-1', options: [] })).error?.data?.code).toBe('app_permission_required')
+    allow('allowed')
+    api.putLinks.mockResolvedValue({})
+    send('session.new', { ...start, installId: 'ad_other' })
+    await click('start')
+    expect((await app.reply(id)).result).toEqual({ changed: true })
+    expect(api.putLinks.mock.calls).toEqual([['ad_ops', { key: 'links:plan-1', add: { sessions: [{ id: 's_new', roles: ['requirement'], covers: ['R1'] }] }, remove: {} }]])
+
+    // 选择框：给一个多选一条、取消一个，只发这两处；没动过的不发
+    api.putLinks.mockClear()
+    api.putLinks.mockResolvedValue({ sessions: [{ id: 's_1', covers: ['R1'] }, { id: 's_2' }, { id: 's_3', covers: ['R2'] }] })
+    send('link.pick', { installId: 'ad_other', key: 'links:plan-1', options: [{ code: 'R1', text: '导出' }, { code: 'R2', text: '筛选' }] })
+    await click('app-link-covers-s_1')
+    await settle(() => q('app-link-reqs'))
+    q('app-link-reqs')!.querySelectorAll('input')[1].click()
+    await click('app-link-back')
+    q('app-link-row-s_2')!.querySelector('input')!.click()
+    await click('app-link-save')
+    expect((await app.reply(id)).result).toEqual({ changed: true })
+    expect(api.putLinks.mock.calls).toEqual([
+      ['ad_ops', { key: 'links:plan-1', add: {}, remove: {} }],
+      ['ad_ops', { key: 'links:plan-1', add: { sessions: [{ id: 's_1', covers: ['R2'] }], actions: [] }, remove: { sessions: [{ id: 's_2' }], actions: [] } }],
+    ])
   })
 })

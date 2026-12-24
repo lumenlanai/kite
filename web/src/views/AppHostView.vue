@@ -67,7 +67,11 @@ function here() {
   for (const [k, v] of Object.entries(route.query)) if (typeof v === 'string') q[k] = v
   return { path: route.path, query: q }
 }
-const hostOpen = useHostOpen({ push: (to) => void router.push(to), here })
+const hostOpen = useHostOpen({
+  push: (to) => void router.push(to),
+  here,
+  app: () => app.value && { installId: app.value.installId, title: app.value.title, builtin: app.value.source === 'builtin' },
+})
 
 function teardown() {
   bridge?.dispose()
@@ -108,7 +112,7 @@ async function open() {
       : 'broken'
   }
 }
-watch(name, () => { retriedTicket = false; void open() }, { immediate: true })
+watch(name, () => { retriedTicket = false; hostOpen.close(); void open() }, { immediate: true })
 // 要用到的插件还没准备好：隔几秒看一次（页面在前台时），准备好了自己打开应用。
 const look = () => { if (!document.hidden) void apps.load(true) }
 let lookTimer: ReturnType<typeof setInterval> | undefined
@@ -185,7 +189,6 @@ function attach(el: HTMLIFrameElement | null) {
     frame: el,
     installId: a.installId,
     view: a.plugin.app?.entry ?? '',
-    builtin: a.source === 'builtin',
     api: appsApi,
     hostVersion: __APP_VERSION__,
     context,
