@@ -655,6 +655,24 @@ func (q *termDeliveryQueue) wakeLocked(sid string) {
 	}
 }
 
+// wakeDeliveries 叫醒这个会话等着的送达，让它当场再判断一次能不能写（不改判断条件）。
+// 只投一个信号、不等结果，持 p.mu / convMu 时也能调。
+func (p *ProcSupervisor) wakeDeliveries(sessionID string) {
+	if p != nil && p.sessionSettled != nil {
+		p.sessionSettled(sessionID)
+	}
+}
+
+// dropTUIBlockedLocked 去掉这个会话「在等你回答」的状态（持 p.mu）；原来真在等的才叫醒等着的送达，并回报原来在不在等。
+func (p *ProcSupervisor) dropTUIBlockedLocked(sessionID string) bool {
+	_, had := p.tuiBlocked[sessionID]
+	if had {
+		delete(p.tuiBlocked, sessionID)
+		p.wakeDeliveries(sessionID)
+	}
+	return had
+}
+
 // dropRequeuedLocked 清掉某会话残留的 requeued 标记（worker 退出时调，不依赖 q.order——它此时可能已空）。
 func (q *termDeliveryQueue) dropRequeuedLocked(sid string) {
 	prefix := sid + "\x00"

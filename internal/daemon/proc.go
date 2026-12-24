@@ -801,14 +801,6 @@ func (p *ProcSupervisor) SetSessionStartedBarrier(fn func(context.Context, wire.
 // SetSessionSettled 注册「会话在起状态结束」的回调（登记成功或起不来都会调，不持任何锁）。
 func (p *ProcSupervisor) SetSessionSettled(fn func(string)) { p.sessionSettled = fn }
 
-// wakeDeliveries 叫醒这个会话等着的送达，让它当场再判断一次能不能写（不改判断条件）。
-// 只投一个信号、不等结果，持 p.mu / convMu 时也能调。
-func (p *ProcSupervisor) wakeDeliveries(sessionID string) {
-	if p != nil && p.sessionSettled != nil {
-		p.sessionSettled(sessionID)
-	}
-}
-
 type startingSession struct {
 	count int
 	runID string
