@@ -17,7 +17,7 @@ const items = computed(() => props.round.items.filter((i) => !status.value || (i
 <template>
   <section class="delivery-page" data-testid="delivery-round">
     <DeliveryHead page="accept" :title="t('delivery.round.title', { v: round.version, c: round.candidate })" :line="lt(round.at)" @back="emit('back')">
-      <KTag class="dr-result" :tone="roundTone[round.result]">{{ t(`delivery.result.${round.result}`) }}</KTag><KButton @click="emit('open', { kind: 'round', id: round.id })">{{ t('delivery.viewIn', { name: t('delivery.source.flicker') }) }}</KButton>
+      <KTag v-if="round.result" class="dr-result" :tone="roundTone[round.result]">{{ t(`delivery.result.${round.result}`) }}</KTag><KButton @click="emit('open', { kind: 'round', id: round.id })">{{ t('delivery.viewIn', { name: t('delivery.source.flicker') }) }}</KButton>
     </DeliveryHead>
     <DeliveryTally v-model:status="status" :items="round.items" />
     <DeliveryItems :key="status" :items="items" :list="`round/${round.id}/${status}`" @open="emit('open', $event)" />

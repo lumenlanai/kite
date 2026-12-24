@@ -13,6 +13,11 @@ export const blind = (v: DeliveryVersion) => lost(v, 'kite') || !!v.denied?.sess
 export const byRole = (v: DeliveryVersion, role: DeliverySession['role']) => (blind(v) ? [] : v.sessions.filter((s) => s.role === role))
 const ORDER: Record<DeliverySession['state'], number> = { waiting: 0, running: 1, stalled: 2, offline: 3, idle: 4, ended: 5, unavailable: 6 }
 export const ordered = (list: DeliverySession[]) => [...list].sort((a, b) => ORDER[a.state] - ORDER[b.state])
+/** 某个状态的对话有几个：有总数时用总数，没有才数名单。 */
+export const many = (v: DeliveryVersion, role: DeliverySession['role'], state: 'running' | 'waiting' | 'stalled' | 'offline') => (blind(v) ? 0 : v.tally ? v.tally[state] : count(byRole(v, role), state))
+export const releasedText = (v: DeliveryVersion) => (lt(v.releasedAt) ? t('delivery.head.released', { at: lt(v.releasedAt) }) : t('delivery.journey.released'))
+/** 它最近说的一句；内容要打开才能看的照实说，还没去读就空着。 */
+export const saidBy = (s: DeliverySession) => (s.state === 'unavailable' ? '' : lt(s.said) || lt(s.lines?.[s.lines.length - 1]?.text) || (s.lines === undefined ? '' : t(s.lines ? 'delivery.out.none' : 'delivery.out.unreadable')))
 export const count = (list: DeliverySession[], state: DeliverySession['state']) => list.filter((s) => s.state === state).length
 
 /** 一个编号说的是哪条要求：先找相等的；没有就找「编号 + 点号」开头的，几条都对得上时取最长的。 */
@@ -33,7 +38,7 @@ export function statusOf(v: DeliveryVersion, r: DeliveryRequirement): Requiremen
   const s = doing(v, r.id)
   if (count(s, 'waiting')) return 'waiting'
   if (count(s, 'running')) return 'working'
-  if (s.length) return 'paused'
+  if (s.length || v.dispatched?.some((ref) => covers(v, [ref], r.id))) return 'paused'
   // 有对话没写明在做哪条：可能就是它，不知道就说不知道，不说成没人做
   return unmatched(v) ? 'unmatched' : 'none'
 }
@@ -43,7 +48,6 @@ export const itemTone = { todo: 'neutral', missing: 'neutral', submitted: 'info'
 export const roundTone = { passed: 'ok', failed: 'bad', unknown: 'warn', open: 'info', released: 'ok' } as const
 export const pullTone = { draft: 'neutral', open: 'info', merged: 'ok', closed: 'neutral' } as const
 export const stateText = (s: DeliverySession) => t(s.state === 'waiting' && s.reason ? `delivery.wait.${s.reason}` : `delivery.session.${s.state}`)
-export const lastLine = (s: DeliverySession) => lt(s.lines?.[s.lines.length - 1]?.text)
 export const ago = (m: number) => (m < 60 ? t('delivery.minutes', { n: m }) : t('delivery.hours', { n: Math.floor(m / 60) }))
 
 /** 一条要求产出了什么，压成一句。 */
@@ -69,7 +73,7 @@ export function stagesOf(v: DeliveryVersion): Stage[] {
   const plan = () => {
     if (lost(v, 'robin')) return gone
     if (total(v)) return { mark: 'done' as const, text: t('delivery.stage.reqs', { n: total(v) }), fill: 1 }
-    if (count(byRole(v, 'plan'), 'running')) return { mark: 'now' as const, text: t('delivery.stage.writing'), fill: 0 }
+    if (many(v, 'plan', 'running')) return { mark: 'now' as const, text: t('delivery.stage.writing'), fill: 0 }
     return { mark: 'wait' as const, text: t('delivery.stage.noReqs'), fill: 0 }
   }
   const develop = () => {
@@ -77,9 +81,9 @@ export function stagesOf(v: DeliveryVersion): Stage[] {
     const [a, b] = [met(v), total(v)]
     const text = `${a}/${b}`
     if (b && a === b) return { mark: 'done' as const, text, fill: 1 }
-    const stopped = count(byRole(v, 'dev'), 'stalled')
+    const stopped = many(v, 'dev', 'stalled')
     if (stopped) return { mark: 'stuck' as const, text: t('delivery.stage.stopped', { n: stopped }), fill: a / b }
-    return a || (b && v.releasedAt) || count(byRole(v, 'dev'), 'running') ? { mark: 'now' as const, text, fill: a / b } : todo()
+    return a || (b && v.releasedAt) || many(v, 'dev', 'running') ? { mark: 'now' as const, text, fill: a / b } : todo()
   }
   const accept = () => {
     if (lost(v, 'flicker')) return gone
@@ -96,7 +100,7 @@ export function stagesOf(v: DeliveryVersion): Stage[] {
   const release = () => {
     if (lost(v, 'github') && !v.candidate) return gone
     if (v.step === 'mismatch') return { mark: 'stuck' as const, text: t('delivery.stage.mismatch'), fill: 0 }
-    if (v.releasedAt) return { mark: 'done' as const, text: t('delivery.head.released', { at: lt(v.releasedAt) }), fill: 1 }
+    if (v.releasedAt) return { mark: 'done' as const, text: releasedText(v), fill: 1 }
     if (v.step === 'passed' || v.step === 'releasable') return { mark: 'wait' as const, text: t('delivery.stage.ready'), fill: 0 }
     return todo(v.candidate ? t('delivery.stage.candidate', { name: v.candidate }) : undefined)
   }
@@ -107,28 +111,30 @@ export function stagesOf(v: DeliveryVersion): Stage[] {
 export interface Move { text: string; act: DeliveryAct; second?: DeliveryAct; mine: boolean; phase: Phase }
 export function moveOf(v: DeliveryVersion): Move {
   const s = STEPS[v.step]
-  const gone = (['robin', 'flicker'] as const).find((x) => lost(v, x))
+  // 代码仓读不到、又不知道有没有候选，也判断不了
+  const gone = v.step === 'setup' ? undefined : (['robin', 'flicker'] as const).find((x) => lost(v, x)) ?? (lost(v, 'github') && !v.candidate && !v.releasedAt ? 'github' as const : undefined)
   if (gone) return { text: t('delivery.step.unreachable', { source: t(`delivery.source.${gone}`) }), act: 'retry', mine: false, phase: s.phase }
   const base = { act: s.act, second: s.second, mine: !!s.mine, phase: s.phase }
   if (v.step === 'develop') {
     const left = total(v) - met(v)
-    const n = count(byRole(v, 'dev'), 'running')
+    const n = many(v, 'dev', 'running')
     if (!left) return { ...base, text: t('delivery.step.met'), act: 'openSession' }
     if (blind(v)) return { ...base, text: t('delivery.step.left', { m: left }) }
     return { ...base, text: n ? t(n > 1 ? 'delivery.step.working' : 'delivery.step.workingOne', { n, m: left }) : t('delivery.step.idle', { m: left }) }
   }
-  if (v.step === 'plan') return { ...base, text: t(v.hasMilestone && !v.requirements.length ? 'delivery.step.unwritten' : 'delivery.step.plan'), act: count(byRole(v, 'plan'), 'running') ? 'openSession' : s.act }
+  if (v.step === 'plan') return { ...base, text: t(v.hasMilestone && !v.requirements.length ? 'delivery.step.unwritten' : 'delivery.step.plan'), act: many(v, 'plan', 'running') ? 'openSession' : s.act }
   const text = t(`delivery.step.${v.step}`, { n: v.n ?? 0, name: v.target ?? '' })
   return { ...base, text: v.noRecord ? `${text}${t('delivery.stop')}${t('delivery.noRecord')}` : text }
 }
 
 /** 要用户处理的：当前步骤在前，其余按等得久的在前。 */
-export interface Waiting { id: string; title: string; from: string; minutes?: number; label: string; act?: DeliveryAct; sessionId?: string }
+export interface Waiting { id: string; title: string; from: string; minutes?: number; /** 没有地方可去的不给 */ label?: string; act?: DeliveryAct; sessionId?: string }
 export function waitingOf(v: DeliveryVersion): Waiting[] {
   const m = moveOf(v)
   const step: Waiting[] = m.mine && !v.superseded ? [{ id: 'step', title: m.text, from: '', label: t(actLabel(m.act)), act: m.act }] : []
   if (blind(v)) return step
-  const asks = v.sessions.filter((s) => s.state === 'waiting').map((s) => ({ id: s.id, sessionId: s.id, title: t(`delivery.asks.${s.reason ?? 'answer'}`, { title: lt(s.title) }), from: `${s.agent} · ${lt(s.machine)}`, minutes: s.minutes, label: t('delivery.handle') }))
-  const todos = v.todos.map((x) => ({ id: x.id, title: lt(x.title), from: lt(x.from), minutes: x.minutes, label: t('delivery.handle') }))
+  // 有总数时，停下来等人的对话已经在待办里
+  const asks = v.tally ? [] : v.sessions.filter((s) => s.state === 'waiting').map((s) => ({ id: s.id, sessionId: s.id, title: t(`delivery.asks.${s.reason ?? 'answer'}`, { title: lt(s.title) }), from: `${s.agent} · ${lt(s.machine)}`, minutes: s.minutes, label: t('delivery.handle') }))
+  const todos = v.todos.map((x) => ({ id: x.id, title: lt(x.title), from: lt(x.from), minutes: x.minutes, label: x.at && t('delivery.handle') }))
   return [...step, ...[...asks, ...todos].sort((a, b) => b.minutes - a.minutes)]
 }

@@ -14,7 +14,7 @@ import { lt, t } from './i18n'
 import { useList } from './scroll'
 import { actLabel } from './steps'
 import type { DeliveryAct, DeliveryFile, DeliveryFix, DeliveryOpen, DeliveryPlace, DeliveryRound, DeliveryVersion, OutputKind, Page } from './types'
-import { blind, covers, current, doing, lost, madeText, met, moveOf, pullTone, reqTone, roundTone, staleAt, statusOf, total, type RequirementStatus } from './work'
+import { blind, covers, current, doing, lost, madeText, met, moveOf, pullTone, releasedText, reqTone, roundTone, staleAt, statusOf, total, type RequirementStatus } from './work'
 
 const props = defineProps<{ version: DeliveryVersion; place: DeliveryPlace; page: Exclude<Page, 'sessions'>; busy?: boolean }>()
 const emit = defineEmits<{ back: []; swap: [p: Partial<DeliveryPlace>]; pick: [id: string]; go: [p: Page]; act: [a: DeliveryAct]; open: [x: DeliveryOpen] }>()
@@ -29,15 +29,17 @@ const source = computed(() => (props.page === 'reqs' ? 'robin' : props.page === 
 const gone = computed(() => lost(v.value, source.value))
 const move = computed(() => moveOf(v.value))
 
-const n = (list: number) => (gone.value || v.value.loading ? '–' : list)
+/** 这一页的内容还在路上，而且还没有旧的可看 */
+const waiting = computed(() => !!v.value.loading || (!!v.value.arriving && !size.value && !gone.value))
+const n = (list: number, late = false) => (gone.value || v.value.loading || (late && !list) ? '–' : list)
 const tabs = computed(() => (props.page === 'reqs'
-  ? [{ key: '', label: t('delivery.tab.reqs'), count: n(total(v.value)) }, { key: 'fixes', label: t('delivery.tab.fixes'), count: n(v.value.fixes.length) }]
-  : [{ key: '', label: t('delivery.tab.items'), count: n(current(v.value).length) }, { key: 'history', label: t('delivery.tab.history'), count: n(v.value.history.length) }]))
+  ? [{ key: '', label: t('delivery.tab.reqs'), count: n(total(v.value)) }, { key: 'fixes', label: t('delivery.tab.fixes'), count: n(v.value.fixes.length, view.value !== 'fixes' || waiting.value) }]
+  : [{ key: '', label: t('delivery.tab.items'), count: n(current(v.value).length) }, { key: 'history', label: t('delivery.tab.history'), count: n(v.value.history.length, view.value !== 'history' || waiting.value) }]))
 const line = computed(() => {
   const x = v.value
   if (x.loading || gone.value) return ''
   if (props.page === 'reqs') return total(x) ? t('delivery.reqs.metOf', { a: met(x), b: total(x) }) : ''
-  return x.releasedAt ? t('delivery.head.released', { at: lt(x.releasedAt) }) : x.candidate ? t('delivery.head.candidate', { c: x.candidate, at: lt(x.candidateAt) }) : ''
+  return x.releasedAt ? releasedText(x) : x.candidate ? t('delivery.head.candidate', { c: x.candidate, at: lt(x.candidateAt) }).replace(/ · $/, '') : ''
 })
 const REQ: RequirementStatus[] = ['waiting', 'working', 'paused', 'unmatched', 'none', 'met', 'handed']
 const FIX: DeliveryFix['status'][] = ['unrecorded', 'recorded', 'fixed']
@@ -45,16 +47,17 @@ const options = computed(() => [{ value: '', label: t('delivery.filter.all') }, 
 
 // 行的形状随这一页看什么而变
 type Row = any
+type Result = NonNullable<DeliveryRound['result']>
 const folders = computed(() => {
   const m = new Map<string, DeliveryFile[]>()
   for (const f of v.value.files) m.set(lt(f.folder), [...(m.get(lt(f.folder)) ?? []), f])
   return m
 })
 /** 不加筛选时有没有内容 */
-const size = computed(() => ({ reqs: v.value.requirements, fixes: v.value.fixes, items: v.value.items, history: v.value.history, pulls: v.value.noRepo ? [] : v.value.pulls, packages: v.value.noRepo || !(v.value.candidate || v.value.releasedAt) ? [] : v.value.packages, files: v.value.files })[view.value].length)
+const size = computed(() => ({ reqs: v.value.requirements, fixes: v.value.fixes, items: v.value.items, history: v.value.history, pulls: v.value.noRepo ? [] : v.value.pulls, packages: v.value.noRepo || !(v.value.candidate || v.value.releasedAt) ? [] : v.value.packages, files: v.value.files.length ? v.value.files : v.value.folders ?? [] })[view.value].length)
 const all = computed<Row[]>(() => {
   const x = v.value
-  if (gone.value || x.loading || !size.value) return []
+  if (gone.value || waiting.value || !size.value) return []
   switch (view.value) {
     case 'reqs': return [...x.requirements.filter((r) => !r.handoff), ...x.requirements.filter((r) => r.handoff)].map((r) => {
       const who = doing(x, r.id)
@@ -67,6 +70,8 @@ const all = computed<Row[]>(() => {
     case 'pulls': return x.pulls.map((p) => ({ ...p, title: lt(p.title), covers: lt(x.requirements.find((r) => covers(x, p.covers.slice(0, 1), r.id))?.text) }))
     case 'packages': return x.packages.map((p) => ({ ...p, title: p.name }))
     case 'files':
+      // 一层一层取的：文件夹和文件都是这一层的
+      if (x.folders) return [...(folder.value ? [{ id: '..', up: true, title: t('delivery.files.up') }] : []), ...x.folders.map((f) => ({ id: f.path, dir: f.path, title: f.name, size: t('delivery.files.n', { n: f.count }) })), ...x.files.map((f) => ({ ...f, title: f.name, file: f }))]
       if (!folder.value) return [...folders.value].map(([name, f]) => ({ id: name, dir: name, title: name, size: t('delivery.files.n', { n: f.length }), at: f[0].at }))
       return [{ id: '..', up: true, title: t('delivery.files.up') }, ...(folders.value.get(folder.value) ?? []).map((f) => ({ ...f, title: f.name, file: f }))]
     default: return []
@@ -99,7 +104,7 @@ const blank = computed<{ text: string; label?: string; run?: () => void } | unde
     if (view.value === 'reqs') return { text: move.value.phase === 0 && move.value.act !== 'openSession' ? move.value.text : t(move.value.phase === 0 ? 'delivery.stage.writing' : 'delivery.stage.noReqs'), ...step }
     if (view.value === 'fixes') return { text: t('delivery.none.fixes'), label: t('delivery.tab.items'), run: () => emit('go', 'accept') }
     if (props.page === 'accept') return { text: x.noRecord ? t('delivery.noRecord') : view.value === 'history' ? t('delivery.none.history') : move.value.phase === 2 ? move.value.text : t('delivery.detail.noPlan'), ...(move.value.phase === 2 ? step : see) }
-    if (view.value !== 'files' && x.noRepo) return { text: t('delivery.none.github'), label: t('delivery.act.connectRepo'), run: () => emit('act', 'connectRepo') }
+    if (view.value !== 'files' && x.noRepo) return { text: t('delivery.none.github'), ...(x.noRepo === 'absent' ? {} : { label: t('delivery.act.connectRepo'), run: () => emit('act', 'connectRepo') }) }
     return { text: view.value === 'packages' && !x.candidate ? t('delivery.head.noCandidate') : t(`delivery.none.${view.value as OutputKind}`), ...see }
   }
   if (view.value === 'items' ? !items.value.length : !all.value.length) return { text: t('delivery.none.match'), label: t('delivery.filter.all'), run: () => emit('swap', { status: undefined }) }
@@ -116,12 +121,12 @@ function click(row: Row) {
     case 'reqs': case 'history': return emit('pick', row.id)
     case 'pulls': return emit('open', { kind: 'pull', id: row.id })
     case 'packages': return emit('open', { kind: 'package', id: row.id })
-    case 'files': if (row.up) emit('swap', { folder: undefined }); else if (row.dir) emit('swap', { folder: row.dir }); else emit('open', { kind: 'file', file: row.file })
+    case 'files': if (row.up) emit('swap', { folder: v.value.folders ? folder.value.match(/^(\d+\/.+)\/[^/]+$/)?.[1] : undefined }); else if (row.dir) emit('swap', { folder: row.dir }); else emit('open', { kind: 'file', file: row.file })
   }
 }
 /** 窄屏第二行：其余几列压成一句。 */
 function sub(row: Row): string {
-  const parts: Record<string, unknown[]> = { reqs: [row.who, row.made], pulls: [lt(row.at), row.covers], fixes: [lt(row.done)], packages: [row.size], files: [row.size, lt(row.at)], history: [lt(row.at), `${row.passed}/${row.total}`] }
+  const parts: Record<string, unknown[]> = { reqs: [row.who, row.made], pulls: [lt(row.at), row.covers], fixes: [lt(row.done)], packages: [row.size], files: [row.size, lt(row.at)], history: [lt(row.at), `${row.passed ?? '—'}/${row.total}`] }
   return (parts[view.value] ?? []).filter(Boolean).join(' · ')
 }
 </script>
@@ -139,9 +144,9 @@ function sub(row: Row): string {
     <KTabs v-else-if="!bare" class="lt-bar" :tabs="tabs" :model-value="place.tab ?? ''" @update:model-value="emit('swap', { tab: ($event || undefined) as 'fixes', status: undefined })">
       <template v-if="page === 'reqs'" #extra><KSelect :model-value="status" :options="options" :label="t('delivery.col.status')" :disabled="!size || v.loading" data-testid="delivery-filter" @update:model-value="emit('swap', { status: $event || undefined })" /></template>
     </KTabs>
-    <DeliveryTally v-if="view === 'items' && size && !gone && !v.loading" :items="v.items" :status="status" @update:status="emit('swap', { status: $event || undefined })" />
+    <DeliveryTally v-if="view === 'items' && size && !gone && !waiting" :items="v.items" :status="status" @update:status="emit('swap', { status: $event || undefined })" />
 
-    <div v-if="v.loading" class="delivery-bones" aria-busy="true"><i v-for="x in 8" :key="x" class="delivery-bone"></i></div>
+    <div v-if="waiting" class="delivery-bones" aria-busy="true"><i v-for="x in 8" :key="x" class="delivery-bone"></i></div>
     <DeliveryBlank v-else-if="blank" :page="page" :text="blank.text"><KButton v-if="blank.run" :disabled="busy" variant="primary" data-testid="blank-act" @click="blank.run()">{{ blank.label }}</KButton></DeliveryBlank>
     <DeliveryItems v-else-if="view === 'items'" :key="status" :items="items" :list="list" @open="emit('open', $event)" />
     <KTable v-else :key="list" class="delivery-table" :data-view="view" :columns="columns" :rows="rows" :clickable="view !== 'fixes'" :has-more="shown < all.length" @more="grow" @row-click="click">
@@ -160,8 +165,8 @@ function sub(row: Row): string {
       <template #cell-done="{ row }: { row: Row }"><span class="delivery-two k-dim" :title="lt(row.done)">{{ lt(row.done) }}</span></template>
       <template #cell-fix="{ row }: { row: Row }"><KTag small :tone="row.status === 'unrecorded' ? 'warn' : row.status === 'fixed' ? 'ok' : 'info'">{{ t(`delivery.fix.${row.status as DeliveryFix['status']}`) }}</KTag></template>
       <template #cell-at="{ row }: { row: Row }"><span class="delivery-cut k-dim">{{ lt(row.at) }}</span></template>
-      <template #cell-passed="{ row }: { row: Row }"><span>{{ row.passed }}/{{ row.total }}</span></template>
-      <template #cell-result="{ row }: { row: Row }"><KTag small :tone="roundTone[row.result as DeliveryRound['result']]">{{ t(`delivery.result.${row.result as DeliveryRound['result']}`) }}</KTag></template>
+      <template #cell-passed="{ row }: { row: Row }"><span>{{ row.passed ?? '—' }}/{{ row.total }}</span></template>
+      <template #cell-result="{ row }: { row: Row }"><span v-if="!row.result" class="k-dim">—</span><KTag v-else small :tone="roundTone[row.result as Result]">{{ t(`delivery.result.${row.result as Result}`) }}</KTag></template>
     </KTable>
   </section>
 </template>

@@ -23,7 +23,7 @@ export interface DeliveryRequirement {
 }
 
 export type SessionState = 'waiting' | 'running' | 'stalled' | 'offline' | 'idle' | 'ended' | 'unavailable'
-export type WaitReason = 'answer' | 'approval' | 'choice' | 'result'
+export type WaitReason = 'answer' | 'approval' | 'choice' | 'result' | 'reply'
 export interface OutputLine { seq: number; kind: 'say' | 'do' | 'ask'; text: LocalText }
 export interface DeliverySession {
   id: string
@@ -37,15 +37,17 @@ export interface DeliverySession {
   reason?: WaitReason
   /** 处在这个状态多少分钟了 */
   minutes: number
-  /** 最近的输出，旧的在前；读不出内容的智能体给 null */
-  lines: OutputLine[] | null
+  /** 它最近一次说自己在做什么 */
+  said?: LocalText
+  /** 最近的输出，旧的在前；读不出内容的给 null，还没去读就不给 */
+  lines?: OutputLine[] | null
 }
 /** 对话之外要用户处理的事；停下来等人的对话由界面自己并进来。 */
-export interface DeliveryTodo { id: string; title: LocalText; from: LocalText; sessionId?: string; minutes: number }
+export interface DeliveryTodo { id: string; title: LocalText; from: LocalText; /** 去哪里处理；没有就只显示标题 */ at?: { kind: 'session' | 'decision' | 'action'; id: string }; minutes: number }
 
-export interface DeliveryPull { id: string; title: LocalText; state: 'draft' | 'open' | 'merged' | 'closed'; at: LocalText; covers: string[] }
-export interface DeliveryPackage { id: string; name: string; size: string }
-export interface DeliveryFile { id: string; folder: LocalText; name: string; kind: 'text' | 'image' | 'other'; size: string; at: LocalText; covers: string[] }
+export interface DeliveryPull { id: string; title: LocalText; state: 'draft' | 'open' | 'merged' | 'closed'; at: LocalText; covers: string[]; url?: string }
+export interface DeliveryPackage { id: string; name: string; size: string; url?: string }
+export interface DeliveryFile { id: string; /** 在哪个会话的哪个位置，打开时用 */ action?: string; path?: string; folder: LocalText; name: string; kind: 'text' | 'image' | 'other'; size: string; at: LocalText; covers: string[] }
 
 export type ItemStatus = 'todo' | 'missing' | 'submitted' | 'passed' | 'failed' | 'unknown'
 /** earlier：旧方案里的条目，已经没有原文，只剩结果。 */
@@ -63,9 +65,10 @@ export interface DeliveryRound {
   at: LocalText
   version: string
   candidate: string
-  passed: number
+  /** 通过了几条、结论是什么：打开那一轮之前可能不知道 */
+  passed?: number
   total: number
-  result: 'passed' | 'failed' | 'unknown' | 'open' | 'released'
+  result?: 'passed' | 'failed' | 'unknown' | 'open' | 'released'
   items: DeliveryItem[]
 }
 export type Source = 'robin' | 'flicker' | 'github' | 'kite'
@@ -77,13 +80,22 @@ export interface DeliveryVersion {
   requirements: DeliveryRequirement[]
   /** 最近七天每天新达成几条要求，最后一个是今天。 */
   daily?: number[]
+  /** 对话的名单；首页不取，只有 tally */
   sessions: DeliverySession[]
+  /** 各种状态的对话各几个，还有几项任务卡住了 */
+  tally?: { running: number; waiting: number; stalled: number; offline: number; blocked: number }
+  /** 有没有关联过对话 */
+  linked?: boolean
+  /** 已经派出去、但没有对话可看的要求 */
+  dispatched?: string[]
   todos: DeliveryTodo[]
   /** 要处理的没有取全 */
   todosMore?: boolean
   pulls: DeliveryPull[]
   packages: DeliveryPackage[]
   files: DeliveryFile[]
+  /** 正在看的这一层里的文件夹；不给就从文件里归 */
+  folders?: { path: string; name: string; count: number }[]
   items: DeliveryItem[]
   fixes: DeliveryFix[]
   history: DeliveryRound[]
@@ -95,13 +107,17 @@ export interface DeliveryVersion {
   /** 要修的条目记到哪里 */
   target?: string
   noRecord?: boolean
-  /** 没有关联代码仓：看不到合并请求和安装包 */
-  noRepo?: boolean
+  /** 看不到合并请求和安装包：没有写代码仓，或（absent）云鸢里没有连接 GitHub */
+  noRepo?: boolean | 'absent'
   /** 已有更新的版本，只能查看 */
   superseded?: boolean
   /** 读不到的来源；给了时间表示仍显示那时的内容 */
   failed?: Partial<Record<Source, LocalText | true>>
   loading?: boolean
+  /** 首页要的都有了，正在看的这一页还没取到 */
+  arriving?: boolean
+  /** 不是正在看的产品：只知道有几件事要处理 */
+  glance?: boolean
   /** 用户没有允许这个应用看的内容 */
   denied?: { sessions?: boolean; files?: boolean }
 }
@@ -140,15 +156,6 @@ export interface DeliveryProduct {
   /** 第一个是当前版本；其余按需取，至少要有正在看的那一版 */
   versions: DeliveryVersion[]
   journey: DeliveryJourney
-}
-export type DependencyState = 'missing' | 'not_in_catalog' | 'untrusted' | 'outdated' | 'disabled' | 'machine_offline' | 'not_connected' | 'tools_missing' | 'ready'
-export interface DeliveryDependency {
-  id: string
-  name: LocalText
-  optional: boolean
-  state: DependencyState
-  machine?: string
-  missing?: LocalText[]
 }
 export interface DeliveryChoices {
   milestone: { value: string; label: string }[]

@@ -13,7 +13,7 @@ const emit = defineEmits<{ close: []; handle: [item: Waiting] }>()
     <ul class="delivery-rows" data-testid="delivery-waiting">
       <li v-for="x in items" :key="x.id">
         <div class="delivery-pickrow"><b :title="x.title">{{ x.title }}</b><small>{{ [x.from, x.minutes === undefined ? '' : t('delivery.waited', { time: ago(x.minutes) })].filter(Boolean).join(' · ') }}</small></div>
-        <KButton size="sm" variant="primary" class="lw-go" @click="emit('handle', x)">{{ x.label }}</KButton>
+        <KButton v-if="x.label" size="sm" variant="primary" class="lw-go" @click="emit('handle', x)">{{ x.label }}</KButton>
       </li>
     </ul>
     <p v-if="more" class="lw-more">{{ t('delivery.unlisted') }}</p>

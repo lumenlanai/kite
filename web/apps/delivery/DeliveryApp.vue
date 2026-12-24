@@ -2,7 +2,7 @@
 // 产品交付，一层只回答一层的问题：首页是总体情况和要我管的事；点入口看正在做、要求、交付物或验收；再点一条看细节。
 // 停在哪一层由外面写进地址。宽屏整页高度固定，里层只有清单滚动；窄屏整页滚动。新建与编辑都在弹框里；结果用浮层提示。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { KMain, KMainHead, KRail, KRailGroup, KRailHead, KRailItem, KSelect, KShell, KToast } from '../../packages/kite-app-ui/src'
+import { KButton, KMain, KMainHead, KRail, KRailGroup, KRailHead, KRailItem, KSelect, KShell, KToast } from '../../packages/kite-app-ui/src'
 import icon from './icons/delivery.svg'
 import road from './icons/journey.svg'
 import moreIcon from './icons/more.svg'
@@ -13,9 +13,9 @@ import { lt, t } from './i18n'
 import { stopsOf } from './journey'
 import { narrow } from './narrow'
 import { homeOf, moodIcon, still, unfold, type HomeTodo } from './home'
-import type { DeliveryAct, DeliveryChoices, DeliveryDependency, DeliveryOpen, DeliveryPlace, DeliveryProduct, Place, SaveDelivery } from './types'
+import type { DeliveryAct, DeliveryChoices, DeliveryOpen, DeliveryPlace, DeliveryProduct, Place, SaveDelivery } from './types'
+import DeliveryBlank from './DeliveryBlank.vue'
 import DeliveryCandidateDialog from './DeliveryCandidateDialog.vue'
-import DeliveryDependencies from './DeliveryDependencies.vue'
 import DeliveryDetail from './DeliveryDetail.vue'
 import DeliveryEnvironmentDialog from './DeliveryEnvironmentDialog.vue'
 import DeliveryFixesDialog from './DeliveryFixesDialog.vue'
@@ -34,17 +34,15 @@ import './delivery.css'
 const props = defineProps<{
   products: DeliveryProduct[]
   choices: DeliveryChoices
-  /** 有必需的依赖没就绪时给出：内容区换成依赖清单。 */
-  dependencies?: DeliveryDependency[]
-  /** 当前打开的地址能不能连接账号。 */
-  canConnect?: boolean
+  /** 还不知道有哪些产品：正在读，或没读到 */
+  state?: 'loading' | 'failed'
   busy?: boolean
   /** 现在停在哪里；由外面写进地址 */
   place: DeliveryPlace
   save: SaveDelivery
 }>()
 const emit = defineEmits<{
-  act: [act: DeliveryAct]; open: [x: DeliveryOpen]; dependency: [id: string]; refresh: []
+  act: [act: DeliveryAct]; open: [x: DeliveryOpen]; refresh: []; /** 打开了产品设置：要给出可选的项目 */ pick: []
   /** 往里走一步（可以后退）；原地换页签、筛选；退回上一处，没有上一处时去给出的这一处 */
   go: [p: DeliveryPlace]; swap: [p: DeliveryPlace]; back: [p: DeliveryPlace]
 }>()
@@ -101,7 +99,8 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', glance))
 type Dialog = '' | 'add' | 'edit' | 'candidate' | 'environment' | 'fixes' | 'waiting'
 const dialog = ref<Dialog>('')
 const menu = ref(false)
-const DIALOG: Partial<Record<DeliveryAct, Dialog>> = { mapProjects: 'edit', enterCandidate: 'candidate', enterEnvironment: 'environment', recordFixes: 'fixes', createFix: 'fixes' }
+const DIALOG: Partial<Record<DeliveryAct, Dialog>> = { mapProjects: 'edit', connectRepo: 'edit', enterCandidate: 'candidate', enterEnvironment: 'environment', recordFixes: 'fixes', createFix: 'fixes' }
+watch(dialog, (d) => { if (d === 'add' || d === 'edit') emit('pick') })
 function run(act: DeliveryAct) {
   const d = DIALOG[act]
   if (d) dialog.value = d
@@ -111,7 +110,7 @@ function handle(x: HomeTodo) {
   dialog.value = ''
   if (x.go) enter(x.go.page, x.go.id)
   else if (x.act) run(x.act)
-  else emit('open', x.sessionId ? { kind: 'session', id: x.sessionId } : { kind: 'todo', id: x.id })
+  else if (x.label) emit('open', x.sessionId ? { kind: 'session', id: x.sessionId } : { kind: 'todo', id: x.id })
 }
 function open(x: DeliveryOpen) {
   dialog.value = ''
@@ -119,27 +118,27 @@ function open(x: DeliveryOpen) {
   emit('open', x)
 }
 // 逐项比较：同一版只是内容更新时，不关掉打开着的弹框
-watch([() => cur.value?.id, () => ver.value?.version, () => props.dependencies], () => { dialog.value = '' })
+watch([() => cur.value?.id, () => ver.value?.version], () => { dialog.value = '' })
 </script>
 
 <template>
   <div ref="root" class="delivery-root" :class="{ 'is-away': away }" data-testid="delivery-page">
     <KShell>
-      <KRail :model-value="dependencies ? '' : cur?.id" :label="t('delivery.rail.products')" @update:model-value="emit('go', { product: $event, version: '' })">
+      <KRail :model-value="cur?.id" :label="t('delivery.rail.products')" @update:model-value="emit('go', { product: $event, version: '' })">
         <KRailHead :title="t('delivery.name')" :icon="icon" />
         <KRailGroup :label="t('delivery.rail.products')" :count="products.length" />
-        <KRailItem v-for="p in products" :key="p.id" :value="p.id" :selectable="!dependencies">
+        <KRailItem v-for="p in products" :key="p.id" :value="p.id">
           {{ lt(p.name) }}
           <template v-if="p.versions[0].loading" #trail><span class="delivery-mood"><i class="delivery-bone" aria-hidden="true"></i></span></template>
-          <template v-else #trail><span class="delivery-mood" :data-mood="homes.get(p.id)!.mood"><b v-if="homes.get(p.id)!.todos.some((x) => x.title) && !dependencies">{{ homes.get(p.id)!.todos.length }}{{ p.versions[0].todosMore ? '+' : '' }}</b><i class="k-ico" :style="iconSrc(moodIcon(homes.get(p.id)!))" role="img" :aria-label="homes.get(p.id)!.title" :title="homes.get(p.id)!.title"></i></span></template>
+          <template v-else #trail><span class="delivery-mood" :data-mood="homes.get(p.id)!.mood"><b v-if="homes.get(p.id)!.todos.some((x) => x.title)">{{ homes.get(p.id)!.todos.length }}{{ p.versions[0].todosMore ? '+' : '' }}</b><i class="k-ico" :style="iconSrc(moodIcon(homes.get(p.id)!))" role="img" :aria-label="homes.get(p.id)!.title" :title="homes.get(p.id)!.title"></i></span></template>
         </KRailItem>
-        <button type="button" class="delivery-add" :disabled="!!dependencies" data-testid="delivery-add" @click="dialog = 'add'">
+        <button type="button" class="delivery-add" :disabled="!!state" data-testid="delivery-add" @click="dialog = 'add'">
           <span class="k-ico" :style="iconSrc(plus)" aria-hidden="true"></span>{{ t('delivery.add') }}
         </button>
       </KRail>
 
       <KMain>
-        <DeliveryDependencies v-if="dependencies" :items="dependencies" :can-connect="canConnect !== false" @act="emit('dependency', $event)" />
+        <div v-if="state" class="delivery-body" data-testid="delivery-state"><div v-if="state === 'loading'" class="delivery-bones" aria-busy="true"><i v-for="x in 7" :key="x" class="delivery-bone"></i></div><DeliveryBlank v-else page="output" :text="t('delivery.cant', { source: t('delivery.source.settings') })"><KButton @click="emit('act', 'retry')">{{ t('delivery.act.retry') }}</KButton></DeliveryBlank></div>
         <DeliveryHome v-else-if="!cur || !ver" @add="dialog = 'add'" />
         <template v-else>
           <KMainHead :title="lt(cur.name)">

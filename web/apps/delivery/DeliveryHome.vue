@@ -54,7 +54,7 @@ const all = computed(() => t(props.version?.todosMore ? 'delivery.totalMore' : '
         </div>
         <div class="dh-acts">
           <KButton v-if="first.second" :disabled="busy" @click="emit('act', first.second)">{{ t(`delivery.act.${first.second}`) }}</KButton>
-          <KButton class="delivery-solid" :disabled="busy" data-testid="delivery-main" @click="first.go ? emit('enter', first.go.page, first.go.id) : emit('handle', first)">{{ first.label }}</KButton>
+          <KButton v-if="first.label" class="delivery-solid" :disabled="busy" data-testid="delivery-main" @click="first.go ? emit('enter', first.go.page, first.go.id) : emit('handle', first)">{{ first.label }}</KButton>
         </div>
       </article>
       <KButton v-else-if="first" :disabled="busy" data-testid="delivery-main" @click="emit('handle', first)">{{ first.label }}</KButton>

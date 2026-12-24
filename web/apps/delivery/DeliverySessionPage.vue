@@ -16,7 +16,7 @@ const emit = defineEmits<{ back: []; open: [id: string]; requirement: [id: strin
 const list = ref<HTMLElement>()
 const hidden = computed(() => props.session.state === 'unavailable')
 const on = computed(() => props.version.requirements.filter((r) => covers(props.version, props.session.covers, r.id)))
-const why = computed(() => (hidden.value ? t('delivery.session.unavailable') : !props.session.lines ? t('delivery.out.unreadable') : props.session.lines.length ? '' : t('delivery.out.none')))
+const why = computed(() => (hidden.value ? t('delivery.session.unavailable') : !props.session.lines ? props.session.lines === undefined ? '' : t('delivery.out.unreadable') : props.session.lines.length ? '' : t('delivery.out.none')))
 let low = true
 const track = () => { const e = list.value; if (e && !narrow.value) low = e.scrollTop + e.clientHeight > e.scrollHeight - 40 }
 const last = computed(() => props.session.lines?.[props.session.lines.length - 1]?.seq)
@@ -42,6 +42,7 @@ onMounted(async () => { await nextTick(); low = true; if (narrow.value) scrollTo
       <ul v-else><li v-for="r in on.slice(0, 3)" :key="r.id"><button type="button" class="k-link" @click="emit('requirement', r.id)">{{ lt(r.text) }}</button></li><li v-if="on.length > 3">{{ t('delivery.total.reqs', { n: on.length }) }}</li></ul>
     </div>
     <DeliveryBlank v-if="why" page="sessions" :text="why"><KButton v-if="!session.lines && !hidden" @click="emit('open', session.id)">{{ t('delivery.act.openSession') }}</KButton></DeliveryBlank>
+    <div v-else-if="!session.lines" class="delivery-bones" aria-busy="true"><i v-for="x in 6" :key="x" class="delivery-bone"></i></div>
     <ol v-else ref="list" class="so-lines" tabindex="0" :aria-label="t('delivery.entry.sessions')" data-testid="delivery-lines" @scroll.passive="track">
       <li v-for="x in session.lines" :key="x.seq" :data-kind="x.kind"><i v-if="x.kind === 'do'" class="k-ico" :style="iconSrc(step)" aria-hidden="true"></i><span>{{ lt(x.text) }}</span></li>
     </ol>
