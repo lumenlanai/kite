@@ -7,7 +7,7 @@ import (
 )
 
 // 旧写法换算：整个仓库只有这一个文件允许把旧模型串当 JSON 数组读；别处不准拆 `[`、`@`、`/`。
-// 0.53.0 删除（退役条件见兼容退役表）。
+// compat: T-32 (scripts/guards/transitions.md)，0.54.0 删除，未到条件则续期。
 
 // LegacyModelRef 把旧写法（0.50 及以前写入的存量，或没有声明 model.key.v1 的旧 daemon 上报）换成规范引用。
 //
