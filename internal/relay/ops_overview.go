@@ -553,7 +553,7 @@ func (a *App) opsResourceActionCalls(ctx context.Context, svc mcpService, rows [
 		var calls []wire.OpsResourceActionCall
 		if manifest.Protocol == "1.0" {
 			// compat: K1 (scripts/guards/transitions.md) — 1.0 ops plugins keep
-			// their legacy resource actions until 0.53.0.
+			// their legacy resource actions until 0.54.0.
 			calls = legacyOpsActionCalls(install, manifest, catalogID, row, locale)
 		} else {
 			calls = a.manifestOpsActionCalls(install, manifest, row, locale)
