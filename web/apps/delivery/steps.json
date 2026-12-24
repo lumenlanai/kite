@@ -1,8 +1,8 @@
 [
   { "step": "setup", "key": "setup", "phase": "plan", "who": "user", "act": "mapProjects", "when": "产品还没有选定里程碑项目和验收项目", "do": "请用户选定两个项目，写进产品设置" },
   { "step": "commit_mismatch", "key": "mismatch", "phase": "accept", "who": "agent", "act": "reaccept", "stuck": true, "when": "已发布，最近一轮验收的提交和正式版不同；或还没发布，当前轮的提交和当前候选不同（两边提交都知道才比较）", "do": "说明通过验收的不是这一份，用实际这一份的提交和新的构建标识重开一轮" },
-  { "step": "reflow", "key": "reflow", "phase": "release", "who": "user", "act": "createFix", "when": "已发布，最近一轮没通过，还有没过的条目没记到知更", "do": "预览修复里程碑，用户点头后建立" },
-  { "step": "reflow", "key": "blocked", "phase": "accept", "who": "user", "act": "recordFixes", "stuck": true, "when": "还没发布，当前轮挡发布，还有没过的条目没记到知更", "do": "预览要记的条目，用户点头后记进当前里程碑" },
+  { "step": "reflow", "key": "reflow", "phase": "release", "who": "user", "act": "createFix", "when": "已发布，最近一轮没通过，还有没过的条目没记到里程碑服务", "do": "预览修复里程碑，用户点头后建立" },
+  { "step": "reflow", "key": "blocked", "phase": "accept", "who": "user", "act": "recordFixes", "stuck": true, "when": "还没发布，当前轮挡发布，还有没过的条目没记到里程碑服务", "do": "预览要记的条目，用户点头后记进当前里程碑" },
   { "step": "done", "key": "done", "phase": "release", "who": "none", "act": "viewRelease", "when": "已发布", "do": "告诉用户这一版已发布；没有验收记录就照实说" },
   { "step": "plan", "key": "plan", "phase": "plan", "who": "agent", "act": "writeMilestone", "when": "这一版没有里程碑，或里程碑里没有要求", "do": "起草里程碑和要求" },
   { "step": "develop", "key": "candidate", "phase": "develop", "who": "agent", "act": "enterCandidate", "when": "没有候选版本，看不到代码仓，要求已全部达成或转交", "do": "写下候选版本、提交和构建标识" },
@@ -12,10 +12,10 @@
   { "step": "draft", "key": "draft", "phase": "accept", "who": "agent", "act": "startAcceptance", "when": "这一版没有有效方案", "do": "另开验收对话，起草方案并请用户确认" },
   { "step": "confirm", "key": "confirm", "phase": "accept", "who": "user", "act": "openPlan", "when": "方案在等用户确认", "do": "请用户确认方案，然后停下等" },
   { "step": "supplement", "key": "supplement", "phase": "accept", "who": "agent", "act": "supplement", "stuck": true, "when": "当前轮结论是「无法判断」", "do": "补齐材料，换一个构建标识重开一轮" },
-  { "step": "fix", "key": "fix", "phase": "develop", "who": "agent", "act": "startFix", "when": "当前轮挡发布，没过的条目都已记到知更", "do": "派开发对话修复，出下一个候选版本" },
+  { "step": "fix", "key": "fix", "phase": "develop", "who": "agent", "act": "startFix", "when": "当前轮挡发布，没过的条目都已记到里程碑服务", "do": "派开发对话修复，出下一个候选版本" },
   { "step": "release", "key": "passed", "phase": "release", "who": "user", "act": "release", "when": "当前轮通过", "do": "请用户发布" },
   { "step": "release", "key": "releasable", "phase": "release", "who": "user", "act": "release", "second": "fixFirst", "when": "当前轮没通过，但不挡发布", "do": "列出没过的条目，请用户决定发布还是先修好再发" },
-  { "step": "review", "key": "review", "phase": "accept", "who": "user", "act": "openReview", "when": "当前轮的材料已交齐，还没有结论", "do": "请用户到巡枝网页复核、定案，然后停下等" },
+  { "step": "review", "key": "review", "phase": "accept", "who": "user", "act": "openReview", "when": "当前轮的材料已交齐，还没有结论", "do": "请用户到验收网页复核、定案，然后停下等" },
   { "step": "environment", "key": "environment", "phase": "accept", "who": "agent", "act": "enterEnvironment", "when": "产品设置里没有验收环境地址", "do": "取得验收环境地址，写进产品设置" },
   { "step": "verify", "key": "verify", "phase": "accept", "who": "agent", "act": "openSession", "when": "以上都不是", "do": "开一轮验收（已经开过就接着做），逐条交材料" }
 ]
