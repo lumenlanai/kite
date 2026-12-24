@@ -105,7 +105,7 @@ const railMetrics = (scope, S) => scope.locator('body').evaluate((_, S) => {
 }, S)
 
 async function session(size, theme, lang, url, body) {
-  const tag = `${size}/${theme}/${lang}${url.split('?')[0]}`
+  const tag = `${size}/${theme}/${lang}${url.split('?')[0]}${/case=[\w-]+/.exec(url) ?? ''}`
   const ctx = await browser.newContext({ viewport: SIZES[size], locale: LANGS[lang], colorScheme: theme })
   await ctx.addInitScript(([th, lg]) => { try { localStorage.setItem('kite.theme', th); localStorage.setItem('kite.lang', lg) } catch { /* 无存储时按浏览器设置 */ } }, [theme, lang])
   const page = await ctx.newPage()
@@ -124,7 +124,7 @@ async function session(size, theme, lang, url, body) {
     await body(page, tag, { calls })
   } catch (e) {
     failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}`)
-    await page.screenshot({ path: path.join(out, `error-${size}-${theme}-${lang}.png`) }).catch(() => undefined)
+    await page.screenshot({ path: path.join(out, `error-${/case=([\w-]+)/.exec(url)?.[1] ?? ''}${size}-${theme}-${lang}.png`) }).catch(() => undefined)
   }
   check(errors.length === 0, `${tag} 页面有脚本错误：${errors.join(' | ')}`)
   await ctx.close()
@@ -265,11 +265,10 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
 }
 
 // 应用用到的插件与它的权限（预览场景 apps）：安装、停在半路、详情、没准备好、权限卡、停用与更新前的确认。
-const CLICK = { install: ['deny', 'allow'], 'install-stop': ['deny', 'allow'] }
 const FIXED = '.pdr-row, .apc-row, .wb-sec, .anr h1, .anr p, .dc-question, .pc-foot'
-for (const size of Object.keys(SIZES)) for (const [theme, lang] of [['light', 'zh'], ['light', 'en'], ['dark', 'zh'], ['dark', 'en']]) {
-  for (const [name, sel] of [['install', T('plugin-confirm-uses')], ['install-stop', T('plugin-confirm-uses')], ['install-first', T('plugin-confirm-uses')], ['detail', T('plugin-detail-uses')], ['disable', T('plugin-used-by')], ['upgrade', T('plugin-diff')], ['blocked', T('app-not-ready')], ['card', '.apc-row'], ['dialog', '.apd-box[data-armed="true"]']]) {
-    at(`应用场景 ${name} ${size}/${theme}/${lang}`)
+at('应用场景')
+await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme, lang]) => { // 四组同时量，一组内逐个场景
+  for (const [name, sel] of [['install', T('plugin-confirm-uses')], ['install-first', T('plugin-confirm-uses')], ['detail', T('plugin-detail-uses')], ['disable', T('plugin-used-by')], ['upgrade', T('plugin-diff')], ['blocked', T('app-not-ready')], ['card', '.apc-row'], ['dialog', '.apd-box[data-armed="true"]']]) {
     await session(size, theme, lang, `/preview.html?scene=apps&case=${name}&lang=${lang}&theme=${theme}`, async (page, where) => {
       const tag = `${where} ${name}`
       await page.locator(sel).first().waitFor({ timeout: 60_000 })
@@ -278,32 +277,32 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of [['light', 'z
       const fixed = () => rects(page, FIXED)
       const before = await fixed()
       await shot()
-      if (CLICK[name] || name === 'card' || name === 'dialog') {
+      if (['install', 'card', 'dialog'].includes(name)) {
         for (const v of ['allow', 'deny']) { await page.locator(`.apc-row:nth-child(${v === 'allow' ? 1 : 2}) [data-v="${v}"]`).click(); await page.waitForTimeout(500) }
         check(same(before, await fixed()), `${tag} 逐项选择后有块挪了位`)
       }
-      if (name.startsWith('install') && name !== 'install-first') {
+      if (name === 'install') {
         await page.locator(T('plugin-install')).click()
         await page.locator('.pdr-row[data-run="running"]').waitFor({ timeout: 5000 })
         check(same(before, await fixed()), `${tag} 安装中有块挪了位`)
         await shot('-running')
-        if (name === 'install-stop') {
-          await page.locator('.pdr-row[data-run="failed"]').waitFor({ timeout: 15_000 })
-          check(same(before, await fixed()), `${tag} 停下来后有块挪了位`)
-          await shot('-failed')
-        }
+        await page.locator('.pdr-row[data-run="failed"]').waitFor({ timeout: 15_000 })
+        check(same(before, await fixed()), `${tag} 停下来后有块挪了位`)
+        await shot('-failed')
       }
-      if (name === 'disable') { await page.locator(T('plugin-more')).click(); await page.locator(T('plugin-disable')).click(); await page.locator(T('plugin-affected')).waitFor(); await shot('-confirm') }
+      if (name === 'disable') { await page.locator(T('plugin-more')).click(); await page.locator(T('plugin-disable')).click(); await page.locator(T('plugin-affected')).waitFor(); await page.waitForTimeout(500); await shot('-confirm') }
       check((await overflowOf(page)) <= 0, `${tag} 横向溢出`)
       const bad = await page.evaluate(() => [...document.querySelectorAll('.pdr button, .apc-opt, .pc-foot button, .pf button, .pdr-r')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (e.scrollWidth > e.clientWidth + 1 || r.right > innerWidth + 0.5) }).map((e) => e.textContent))
       check(!bad.length, `${tag} 按钮被截断或伸出视口：${bad}`)
+      const squeezed = await page.evaluate(() => [...document.querySelectorAll('.pf-msg, .apc-un, .pdh h2')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 2 || r.height > 60 || r.right > e.parentElement.getBoundingClientRect().right + 0.5) }).map((e) => e.textContent))
+      check(!squeezed.length, `${tag} 文字被截断或挤成竖排：${squeezed}`)
       const scrolls = await page.evaluate(() => [...document.querySelectorAll('.anr, .apd-box, .pc-body, .sp-scroll, .sd-pane')].filter((e) => ['auto', 'scroll'].includes(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1).length)
       check(scrolls <= 1, `${tag} 同时有 ${scrolls} 条滚动条`)
       const words = (await page.locator('body').innerText()).replace(/Kite|Workstation|api\.planner\.example|Claude/g, '')
       check(!KEY_LEAK.test(words) && (lang === 'zh' || !/[一-鿿]/.test(words)), `${tag} 漏文案键或混语言`)
     })
   }
-}
+})))
 
 // 手机宽度的顶栏右侧：只有「等你决定」（有事才出现）、通知、设置；桌面宽度与团队版的整排不变。
 const seen = (page, sel) => page.locator(sel).evaluateAll((els) => els.filter((e) => e.getClientRects().length).map((e) => {

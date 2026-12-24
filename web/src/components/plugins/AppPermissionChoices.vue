@@ -56,10 +56,10 @@ function pick(id: PluginAppPermission['id'], v: 'allow' | 'deny') {
 .apc-opt.on { background: var(--paper); color: var(--ink); box-shadow: 0 0 0 1px var(--azure); }
 .apc-opt:disabled { cursor: default; }
 .apc-opt:disabled:not(.on) { opacity: .45; }
-.apc-un { height: 1.5em; color: var(--ink-faint); font-size: 11.5px; line-height: 1.5; }
+.apc-un { height: 1.5em; color: var(--ink-faint); font-size: 11.5px; line-height: 1.5; white-space: nowrap; }
 .apc-reach { margin: 0 2px; color: var(--ink-2); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 @container (max-width: 420px) {
-  .apc-row { grid-template-columns: 1fr; gap: 6px; }
-  .apc-r { flex-direction: row; align-items: center; gap: 10px; }
+  .apc-row { grid-template-columns: 1fr; gap: 6px; padding-inline: 12px; }
+  .apc-r { flex-direction: row; align-items: center; gap: 6px; }
 }
 </style>

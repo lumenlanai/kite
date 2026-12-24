@@ -862,7 +862,7 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   await choose('action_files', 'deny')
   expect([go().disabled, hint()]).toEqual([false, ''])
   await click(tid('plugin-install'))
-  expect([runs(), go().textContent, toasts()]).toEqual([['done', 'failed'], '继续安装', ['暂时连不上，请稍后再试。已安装 1 项，笔记 没装上。继续安装会从这里开始']])
+  expect([runs(), go().textContent, toasts()]).toEqual([['done', 'failed'], '继续安装', ['暂时连不上，请稍后再试。已安装 1 项，「笔记」没装上。继续安装会从这里开始']])
   failing = false
   await click(tid('plugin-install'))
   await vi.waitFor(() => expect($(tid('plugin-detail-uses'))).not.toBeNull())
@@ -885,5 +885,5 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   await router.push('/?settings=plugins&plugin=ad_plan&open=uninstall')
   await vi.waitFor(() => expect($(tid('plugin-confirm'))?.dataset.kind).toBe('uninstall'))
   await click(tid('plugin-confirm-go'))
-  await vi.waitFor(() => expect(toasts()).toEqual(['已卸载「周计划」。看板、笔记 仍保留，可单独卸载']))
+  await vi.waitFor(() => expect(toasts()).toEqual(['已卸载「周计划」。仍保留：看板、笔记，可单独卸载']))
 })

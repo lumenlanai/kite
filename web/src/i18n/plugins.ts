@@ -163,7 +163,7 @@ export const pluginsZh = {
   'plugins.toast.enabled': '已启用「{name}」',
   'plugins.toast.disabled': '已停用「{name}」',
   'plugins.toast.uninstalled': '已卸载「{name}」',
-  'plugins.toast.uninstalledKept': '已卸载「{name}」。{names} 仍保留，可单独卸载',
+  'plugins.toast.uninstalledKept': '已卸载「{name}」。仍保留：{names}，可单独卸载',
   'plugins.toast.removed': '已移除「{name}」',
   'plugins.toast.upgraded': '已把「{name}」更新到 {v}',
   'plugins.toast.upgrading': '「{name}」还在更新，好了这里会换成新版本',

@@ -80,8 +80,7 @@ const offer = (o: Partial<PluginInstallPreview>): PluginInstallPreview => ({ ...
 const scene: Scene = {
   component: Frame,
   cases: {
-    install: show('/?add=install&plugin=planner', [], { offer: offered }),
-    'install-stop': show('/?add=install&plugin=planner', [], { offer: offered, failOnce: 'notes' }),
+    install: show('/?add=install&plugin=planner', [], { offer: offered, failOnce: 'notes' }),
     'install-first': show('/?add=install&plugin=planner', [board()], {
       offer: offer({
         dependencies: [{ ...deps[0]!, state: 'outdated', installId: 'ad_board', version: '0.9.0' }, { ...deps[1]!, state: 'preparing', installId: 'ad_notes' }, deps[2]!],
