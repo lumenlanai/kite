@@ -165,7 +165,7 @@ watch(() => props.one, async () => {
 .dy-more:hover { color: var(--k-text); }
 .dy-more .k-ico { transform: rotate(-90deg); transition: transform .15s; }
 .dy-more.is-open .k-ico { transform: none; }
-.dy-back { position: absolute; bottom: 12px; left: 50%; z-index: 3; height: 30px; padding: 0 14px; border: var(--k-bw) solid var(--k-line); border-radius: 15px; background: var(--k-surface); box-shadow: var(--k-shadow-sm); color: var(--k-accent); font-size: 12.5px; transform: translateX(-50%); cursor: pointer; }
+.dy-back { position: absolute; bottom: 14px; left: 14px; z-index: 3; height: 30px; padding: 0 14px; border: var(--k-bw) solid var(--k-line); border-radius: 15px; background: var(--k-surface); box-shadow: var(--k-shadow-sm); color: var(--k-accent); font-size: 12.5px; cursor: pointer; }
 .is-first :is(.dy-row, .dy-more) .dy-dot::before, .is-first .dy-more::before { animation: dy-line .9s ease-out; transform-origin: bottom; }
 @keyframes dy-line { from { transform: scaleY(0); } }
 @media (max-width: 1240px) {
@@ -190,6 +190,7 @@ watch(() => props.one, async () => {
   .dy-name { grid-area: 2 / 2 / 3 / 5; align-self: start; color: var(--k-text-2); font-size: 12.5px; }
   .dy-row time { grid-area: 1 / 3; align-self: end; text-align: left; font-size: 12px; }
   .dy-met { grid-area: 1 / 4; align-self: end; font-size: 12px !important; }
+  .dy-back { right: 14px; left: auto; }
   .dy-days { display: none; }
   .dy-row[data-kind='fix'] { padding-block: 0; }
   .dy-row[data-kind='fix'] .dy-dot { height: 100%; }
