@@ -68,7 +68,8 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>) {
     if (a?.round) out.push({ key: K.round(p, a.round), gap: f.released || last?.verdict ? 5 * MIN : MIN, run: () => flicker.round(app, p.flickerProject!, a.round!) })
     if (m && last?.verdict === 'failed') out.push({ key: K.rec(p, m.id), gap: 5 * MIN, run: () => robin.recorded(app, p.robinProjectId!, m.id) })
     if (last?.verdict === 'failed' && f.released) out.push({ key: K.fixed(p, last.id), gap: 5 * MIN, run: () => robin.repaired(app, p.robinProjectId!, last.id) })
-    if (a?.ask && !currentRound(f) && !f.released) out.push({ key: K.plan(p), gap: 5 * MIN, mark: JSON.stringify(a.ask), run: () => flicker.planned(app, p.flickerProject!, a.ask!) })
+    // 有轮次时先等它读回来：这一轮算数就用它的条目，不必再读方案
+    if (a?.ask && (!a.round || slots[K.round(p, a.round)]) && !currentRound(f) && !f.released) out.push({ key: K.plan(p), gap: 5 * MIN, mark: JSON.stringify(a.ask), run: () => flicker.planned(app, p.flickerProject!, a.ask!) })
     if (f.candidate && !f.released && (f.plan === 'none' || f.plan === 'rejected')) out.push({ key: K.links(`${p.id}:${v}`), gap: 5 * MIN, run: () => kite.links(app, `${p.id}:${v}`) })
     return out
   }
