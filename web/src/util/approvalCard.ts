@@ -13,7 +13,7 @@ const SUBJECT: Partial<Record<ApprovalKind, string>> = {
   group_add_member: 'group',
   session_close: 'session', session_remove: 'session',
   session_start: 'machine', agent_install: 'machine', machine_update: 'machine', machine_restart: 'machine', machine_settings: 'machine',
-  bot_delete: 'bot', machine_purpose: 'purpose', ssh_server: 'server', authz_revoke: 'grant',
+  bot_delete: 'bot', bot_write: 'bot', machine_purpose: 'purpose', ssh_server: 'server', authz_revoke: 'grant',
 }
 
 const has = (key: string): key is MessageKey => key in messages[locale.value]
@@ -33,6 +33,15 @@ function subjectText(a: DecisionApproval): string {
 export function approvalAsk(a: DecisionApproval): string {
   const key = askKey(a)
   return has(key) ? t(key, { subject: subjectText(a) }) : ''
+}
+
+/** bot_write：同一句警告、在哪跑、什么时候跑（调用方按界面语言写好）、任务全文。 */
+export function botWriteLines(a: DecisionApproval, agent: string, when: string): { text: string; warn: boolean }[] {
+  return [
+    { text: t('automations.form.files.risk'), warn: true },
+    { text: t('approval.botWrite.runs', { machine: a.machine ?? '', agent, when }), warn: false },
+    { text: t('approval.botWrite.brief', { text: a.brief ?? '' }), warn: false },
+  ]
 }
 
 /** 事实逐条出话；认不出的码不画。审批方式这类取值本身也是码，先换成本语言再填空。 */

@@ -16,6 +16,8 @@ import type {
 } from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
 import type { OpsCallView } from './opsCalls'
+import type { AgentAutomationCap, AgentAutomationWriteCap, BotFiles, BotNotifyWhen } from './permission'
+export type { AgentAutomationCap, AgentAutomationWriteCap, BotFiles, BotNotifyWhen } from './permission'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
@@ -2097,6 +2099,9 @@ export interface DecisionApproval {
   containerName?: string
   agent?: string
   goal?: string
+  /** 只有 bot_write 带：任务全文（保留换行）与什么时候跑。 */
+  brief?: string
+  triggers?: BotTrigger[]
   /** 请求那一刻这条行动在跑几路 / 上限几路。 */
   running: number
   max: number
@@ -3870,6 +3875,7 @@ export interface AgentSayHiCap {
 export interface AgentCaps {
   /** 这家能不能当自动化用、怎么跑；不能时缺省。 */
   automation?: AgentAutomationCap
+  automationWrite?: AgentAutomationWriteCap
   resumeKeepsContext?: boolean
   opaqueBackground?: boolean
   nativeSelectionCopy?: boolean
@@ -4802,23 +4808,14 @@ export interface BotDelivery {
   groupId?: string
   decide: boolean
   notify: boolean
+  /** 通知三档；缺省 = 旧任务，按 notify 的原有行为。给了它时服务端按它决定 notify。 */
+  notifyWhen?: BotNotifyWhen
 }
 export interface BotLimits {
   runUsdMicros: number
   monthUsdMicros: number
   runMinutes: number
   monthRuns: number
-}
-/** 那台电脑上报的这家智能体做自动化时能做到什么；界面能力行、模型下拉、「能用的服务」都据它写。 */
-export interface AgentAutomationCap {
-  carrier: 'oneshot' | 'acp'
-  /** 首期恒为 readOnly：做不到只看不改的家不进清单。 */
-  files: 'readOnly'
-  tools: boolean
-  cost: boolean
-  model: boolean
-  effort: boolean
-  resume: boolean
 }
 export interface BotRunBrief {
   runId: string
@@ -4847,6 +4844,8 @@ export interface BotView {
   effort?: string
   workdir: string
   offline: 'skip' | 'catch_up'
+  /** 缺省 = 只看不改。 */
+  files?: BotFiles
   services: string[]
   deliver: BotDelivery
   limits: BotLimits
@@ -4890,6 +4889,8 @@ export interface BotRunView {
   resultRef?: string
   delivered?: BotDeliveryReceipt[]
   unapplied?: string[]
+  /** 这一次用的权限；缺省 = 没记。 */
+  files?: BotFiles
   carrier: 'oneshot' | 'acp'
   sessionId?: string
   blocked?: string[]

@@ -28,7 +28,10 @@ describe('REST 客户端路径不得再拼 /v1 前缀', () => {
     const calls: string[] = []
     const fetchMock = vi.fn(async (url: string) => {
       calls.push(url)
-      return { ok: true, json: async () => ({ tunnels: [], enabled: true, ports: [], status: 'ok', asks: [] }) } as Response
+      const cap = (files: string) => ({ carrier: 'oneshot', files, tools: true, cost: false, model: false, effort: false, resume: false })
+      const machines = [{ machineId: 'm1', name: 'PC-A', online: true, agents: [{ agent: 'codex', agentCap: cap('readOnly'), writeCap: cap('write') }, { agent: 'old', agentCap: cap('readOnly') }],
+        otherAgents: [{ agent: 'opencode', writeCap: cap('write'), readOnlyReason: 'no_read_only' }, { agent: 'goose', writeReason: 'no_unattended_write', readOnlyReason: 'no_read_only' }] }]
+      return { ok: true, json: async () => ({ tunnels: [], enabled: true, ports: [], status: 'ok', asks: [], ...(url.endsWith('/bots/options') ? { machines } : {}) }) } as Response
     })
     vi.stubGlobal('fetch', fetchMock)
     const api = await import('./debugTunnels')
@@ -48,7 +51,11 @@ describe('REST 客户端路径不得再拼 /v1 前缀', () => {
     calls.length = 0
     const bots = (await import('./bots')).botsApi
     await bots.list()
-    await bots.options()
+    // 每家能选哪一档：[能只看, 能改, 不能改的原因, 不能只看的原因]；没报这一项的（要先更新）整项为空。
+    expect((await bots.options()).machines[0]!.agents.map((a) => [a.agent, !!a.cap, a.write && [a.write.cap?.files, a.write.reason, a.write.readOnlyReason]])).toEqual([
+      ['codex', true, ['write', undefined, undefined]], ['old', true, undefined],
+      ['opencode', false, ['write', undefined, 'no_read_only']], ['goose', false, [undefined, 'no_unattended_write', 'no_read_only']],
+    ])
     await bots.create({} as never, 'k1')
     await bots.pause('bot_a')
     await bots.confirmDelete('bot_a', 'tok_1')

@@ -82,7 +82,7 @@ func (a *App) startBotRun(ctx context.Context, run botRunRow, now time.Time) err
 	if conn, ok := a.hub.DaemonConn(bot.MachineID); !ok || !conn.botRunCap {
 		return a.finishBotRun(ctx, run, "failed", "bot_machine_outdated", "", nil, nil, now)
 	}
-	cap := botMachineAgent(machine, bot.Agent)
+	cap, files := botCapFor(machine, bot.Agent, bot.Files)
 	if cap == nil {
 		return a.finishBotRun(ctx, run, "failed", "bot_agent_unsupported", "", nil, nil, now)
 	}
@@ -109,6 +109,11 @@ func (a *App) startBotRun(ctx context.Context, run botRunRow, now time.Time) err
 	}
 	run, changed, err = a.bots.casRun(ctx, run.Owner, run.RunID, "queued", "running", func(r *botRunRow) {
 		r.Carrier, r.StartedAt, r.UpdatedAt = cap.Carrier, &now, now
+		r.Files = files
+		if files == wire.BotFilesWrite {
+			// 改文件的运行做到一半的事不能重做：断线或重启直接判没跑成。
+			r.MaxAttempts = 1
+		}
 		if !cap.Model && bot.Model != "" {
 			r.Unapplied = append(r.Unapplied, "model")
 		}
@@ -144,10 +149,14 @@ func (a *App) runBotHeadless(ctx context.Context, b botRow, r botRunRow, cap wir
 	if cap.Effort {
 		effort = b.Effort
 	}
+	mode := "automation"
+	if r.Files == wire.BotFilesWrite {
+		mode = string(wire.PermissionModeAutomationWrite)
+	}
 	result, err := a.callHeadlessLead(ctx, headlessLeadCall{
 		Kind: HeadlessKindBot, BotRunID: r.RunID, Owner: b.Owner, MachineID: b.MachineID, Agent: b.Agent, Workspace: b.Workdir,
 		Model: model, Effort: effort, Prompt: a.botPrompt(ctx, b, r, cap),
-		Timeout: time.Duration(b.Limits.RunMinutes) * time.Minute, PermissionMode: "automation", MaxAttempts: 1,
+		Timeout: time.Duration(b.Limits.RunMinutes) * time.Minute, PermissionMode: mode, MaxAttempts: 1,
 		Title: b.Name, MaxBudgetUSD: float64(b.Limits.RunUSDMicros) / 1e6,
 	})
 	now := a.botNow()
@@ -165,6 +174,9 @@ func (a *App) runBotHeadless(ctx context.Context, b botRow, r botRunRow, cap wir
 		return
 	}
 	reason := result.ErrorCode
+	if errors.Is(err, errHeadlessLeadStopped) {
+		reason = botReasonStopped
+	}
 	if reason == "" {
 		switch {
 		case result.Status != "" && result.Status != wire.RemoteStatusError:
@@ -190,6 +202,74 @@ func (a *App) runBotHeadless(ctx context.Context, b botRow, r botRunRow, cap wir
 // botReasonRunTimeCap：跑满每次最长分钟被停下（一次性调用与 ACP 同码）。
 const botReasonRunTimeCap = "run_time_cap"
 
+// botReasonStopped：用户暂停、删除或改回只看而停下。
+const botReasonStopped = "stopped"
+
+// cancelBotCall 叫停目标电脑上这次运行的进程，并叫醒 relay 这一侧的等待者。
+func (a *App) cancelBotCall(r botRunRow, machineID string) {
+	if r.ReqID == "" {
+		return
+	}
+	a.headlessLeadReqs.stopWithOutcome(r.Owner, r.ReqID)
+	if frame, err := wire.NewFrame(wire.TypeRemoteAgentCancel, wire.RemoteAgentCancel{ReqID: r.ReqID}); err == nil {
+		a.hub.SendToDaemon(machineID, frame)
+	}
+}
+
+// stopBotWriteRun 停掉自动化手上那次能改文件的运行。old 是停之前的配置。
+func (a *App) stopBotWriteRun(ctx context.Context, old botRow) error {
+	if old.ActiveRunID == "" {
+		return nil
+	}
+	// 开跑与停下可能同时发生：状态换过了就按新状态再停一次。
+	for range 3 {
+		r, err := a.bots.getRun(ctx, old.Owner, old.ActiveRunID)
+		if errors.Is(err, errBotNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		writes := r.Files == wire.BotFilesWrite || (r.State == "queued" && old.Files == wire.BotFilesWrite)
+		if !writes || (r.State != "queued" && r.State != "running") {
+			return nil
+		}
+		recorded := false
+		err = a.finishBotRun(ctx, r, "failed", botReasonStopped, "", nil, nil, a.botNow(), func(stopped botRunRow) {
+			recorded = true
+			a.cancelBotCall(stopped, old.MachineID)
+		})
+		if err != nil || recorded {
+			return err
+		}
+	}
+	return nil
+}
+
+// botRunWanted：发请求前重读任务，已经停了就不发。读不到不算停下，错误原样带回。
+func (a *App) botRunWanted(ctx context.Context, owner, runID string) (bool, error) {
+	r, err := a.bots.getRun(ctx, owner, runID)
+	if err != nil || r.State != "running" {
+		return false, botGoneIsNil(err)
+	}
+	if r.Files != wire.BotFilesWrite {
+		return true, nil
+	}
+	b, err := a.bots.get(ctx, owner, r.BotID)
+	if err != nil {
+		return false, botGoneIsNil(err)
+	}
+	return b.State == "enabled" && b.Files == wire.BotFilesWrite, nil
+}
+
+// botGoneIsNil：确实查无此行是答案，不是读取出错。
+func botGoneIsNil(err error) error {
+	if errors.Is(err, errBotNotFound) {
+		return nil
+	}
+	return err
+}
+
 // botReasonText 把运行原因码写成账号语言的一句话，用于通知正文；认不得的码给通用说法。
 func (a *App) botReasonText(owner, code string) string {
 	loc := a.accountAgentLocale(owner)
@@ -212,11 +292,22 @@ func botRetryable(reason string) bool {
 func (a *App) botPrompt(ctx context.Context, b botRow, r botRunRow, cap wire.AgentAutomationCap) string {
 	var prompt strings.Builder
 	loc := a.accountAgentLocale(b.Owner)
-	prompt.WriteString(agenttext.T(loc, "bot.prompt.intro", nil))
+	intro := "bot.prompt.intro"
+	if r.Files == wire.BotFilesWrite {
+		intro = "bot.prompt.intro_write"
+	}
+	prompt.WriteString(agenttext.T(loc, intro, nil))
 	if cap.Tools {
 		prompt.WriteString(agenttext.T(loc, "bot.prompt.tools", nil))
 	}
-	prompt.WriteString(agenttext.T(loc, "bot.prompt.reply", nil) + "\n\n")
+	reply := "bot.prompt.reply"
+	switch b.Deliver.NotifyWhen {
+	case wire.BotNotifyAlways:
+		reply = "bot.prompt.reply_always"
+	case wire.BotNotifyIssues:
+		reply = "bot.prompt.reply_issues"
+	}
+	prompt.WriteString(agenttext.T(loc, reply, nil) + "\n\n")
 	prompt.WriteString(b.Name + "\n" + b.Brief)
 	prompt.WriteString("\n\n" + agenttext.T(loc, "bot.prompt.trigger", agenttext.P{"source": r.Source}))
 	if r.Event != "" {
@@ -241,9 +332,20 @@ func botAddCost(total, attempt *int64) *int64 {
 }
 
 // finishBotRun 的 cost 只是本次尝试的花费，累加只发生在状态真正迁移时。
-func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text string, cost *int64, unapplied []string, now time.Time) error {
+// recorded 在结果一落库时就调用：叫停进程不能等收尾做完，收尾可能出错或被请求中断打断。
+func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text string, cost *int64, unapplied []string, now time.Time, recorded ...func(botRunRow)) error {
 	var resultRef string
 	text = strings.TrimSpace(redact.String(text))
+	allOK := false
+	if state == "delivering" {
+		b, err := a.bots.get(ctx, r.Owner, r.BotID)
+		if err != nil && !errors.Is(err, errBotNotFound) {
+			return err
+		}
+		if b.Deliver.NotifyWhen == wire.BotNotifyIssues {
+			text, allOK = botCutAllOK(text)
+		}
+	}
 	if state == "delivering" && len([]rune(text)) > 600 {
 		var err error
 		resultRef, err = a.writeBotResult(ctx, r, text)
@@ -262,7 +364,8 @@ func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text
 		}
 		current.Summary = botClip(text, 600)
 		current.ResultRef = resultRef
-		current.Quiet = text == "NO_REPLY"
+		current.AllOK = allOK
+		current.Quiet = text == "NO_REPLY" || (allOK && text == "")
 		for _, option := range unapplied {
 			if !slices.Contains(current.Unapplied, option) {
 				current.Unapplied = append(current.Unapplied, option)
@@ -272,11 +375,23 @@ func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text
 	if err != nil || !changed {
 		return err
 	}
+	for _, then := range recorded {
+		then(updated)
+	}
 	a.botRunChanged(updated)
 	if state == "delivering" {
 		return a.deliverBotRun(ctx, updated)
 	}
 	return a.settleBotRun(ctx, updated)
+}
+
+// botCutAllOK 去掉末行的 ALL_OK，并报告有没有这一行。
+func botCutAllOK(text string) (string, bool) {
+	cut := strings.LastIndexByte(text, '\n')
+	if strings.TrimSpace(text[cut+1:]) != "ALL_OK" {
+		return text, false
+	}
+	return strings.TrimSpace(text[:max(cut, 0)]), true
 }
 
 func botClip(text string, limit int) string {
@@ -299,7 +414,7 @@ func (a *App) settleBotRun(ctx context.Context, r botRunRow) error {
 	if pause != "" {
 		a.botNotice(ctx, "bot.paused", r, agenttext.T(loc, "bot.notify.paused."+pause, nil))
 	}
-	if r.State == "failed" {
+	if r.State == "failed" && r.Reason != botReasonStopped {
 		body := a.botReasonText(r.Owner, r.Reason)
 		if r.Attempt >= r.MaxAttempts && r.MaxAttempts > 1 {
 			body = agenttext.T(loc, "bot.notify.failed.body", agenttext.P{"n": r.Attempt, "reason": body})
@@ -436,7 +551,15 @@ func (a *App) recoverBotRuns(ctx context.Context, now time.Time, takeover bool) 
 			if r.Carrier == "acp" {
 				a.endBotACPSession(r)
 			}
-			err = a.retryBotRun(ctx, r, "bot_daemon_lost", nil, now, true)
+			// 先记结果再叫停：取消会叫醒还在等回话的一方，它不能抢先把这次记成「已停下」。
+			if r.Files == wire.BotFilesWrite && getErr == nil {
+				// 能改文件的运行不重试，直接判没跑成。
+				err = a.finishBotRun(ctx, r, "failed", "bot_daemon_lost", "", nil, nil, now, func(lost botRunRow) {
+					a.cancelBotCall(lost, b.MachineID)
+				})
+			} else {
+				err = a.retryBotRun(ctx, r, "bot_daemon_lost", nil, now, true)
+			}
 		}
 		if err != nil {
 			return err

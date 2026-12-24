@@ -221,11 +221,14 @@ type DecisionApprovalView struct {
 	ContainerName string                 `json:"containerName,omitempty"`
 	Agent         string                 `json:"agent,omitempty"`
 	Goal          string                 `json:"goal,omitempty"`
-	Running       int                    `json:"running"`
-	Max           int                    `json:"max"`
-	To            int                    `json:"to,omitempty"`
-	Mode          string                 `json:"mode,omitempty"`
-	Outcome       *ActionApprovalOutcome `json:"outcome,omitempty"`
+	// Brief / Triggers 只有 bot_write 带：任务全文（保留换行）与什么时候跑。
+	Brief    string                 `json:"brief,omitempty"`
+	Triggers []wire.BotTrigger      `json:"triggers,omitempty"`
+	Running  int                    `json:"running"`
+	Max      int                    `json:"max"`
+	To       int                    `json:"to,omitempty"`
+	Mode     string                 `json:"mode,omitempty"`
+	Outcome  *ActionApprovalOutcome `json:"outcome,omitempty"`
 }
 
 type DecisionApprovalFact struct {
