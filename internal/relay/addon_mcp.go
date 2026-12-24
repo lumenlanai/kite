@@ -107,6 +107,8 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 		return a.openAppTool(ctx, who.member, in.Name, in.Path, in.Query)
 	case sessiontools.GetAppData, sessiontools.SetAppData:
 		return a.appDataTool(ctx, who, method, raw)
+	case sessiontools.GetLinkedWork:
+		return a.linkedWorkTool(ctx, who, raw)
 	case sessiontools.GetPlugin:
 		var in struct{ InstallID, Name, Version string }
 		if decodeActionArguments(raw, &in) != nil {

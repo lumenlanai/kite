@@ -58,9 +58,24 @@ type appRateWindow struct {
 	count int
 }
 
+// Application calls are counted twice: for each member of an install, and for
+// the whole install, which also protects an account the members share.
+const (
+	appCallsPerMember  = 120
+	appCallsPerInstall = 600
+)
+
 type appRateLimiter struct {
 	mu      sync.Mutex
 	windows map[string]appRateWindow
+	pruned  time.Time
+}
+
+// allowAppCall takes a call from the member's share first, so one member who
+// has used theirs up takes nothing from the others.
+func (r *appRateLimiter) allowAppCall(member, installID string, now time.Time) bool {
+	return r.allow(installID+"\x00"+member, appCallsPerMember, time.Minute, now) &&
+		r.allow(installID, appCallsPerInstall, time.Minute, now)
 }
 
 func (r *appRateLimiter) allow(key string, limit int, window time.Duration, now time.Time) bool {
@@ -69,7 +84,8 @@ func (r *appRateLimiter) allow(key string, limit int, window time.Duration, now 
 	if r.windows == nil {
 		r.windows = make(map[string]appRateWindow)
 	}
-	if len(r.windows) > 4096 {
+	if len(r.windows) > 4096 && now.Sub(r.pruned) >= time.Minute {
+		r.pruned = now
 		for old, value := range r.windows {
 			if now.Sub(value.start) >= window {
 				delete(r.windows, old)

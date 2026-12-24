@@ -264,30 +264,38 @@ func (a *App) sessionToolViewOf(s Session, idx sessionPendingIndex) sessionToolV
 			view.MachineName = host
 		}
 	}
+	view.Waiting = a.sessionWaitingOf(s, idx)
+	return view
+}
+
+// sessionWaitingOf says what a live session is stopped for, nil when it is not.
+func (a *App) sessionWaitingOf(s Session, idx sessionPendingIndex) *sessionWaiting {
 	if !s.Running || s.SuspendedAt != nil {
-		return view
+		return nil
 	}
 	switch {
 	case idx.approvals[s.ID]:
-		view.Waiting = &sessionWaiting{Reason: "approval"}
+		return &sessionWaiting{Reason: "approval"}
 	case idx.reviews[s.ID]:
-		view.Waiting = &sessionWaiting{Reason: "review"}
-	default:
-		q, hasQuestion := a.currentSessionQuestions(s.ID)
-		m, hasMenu := a.currentSessionMenu(s.ID)
-		if hasMenu && (!hasQuestion || q.Mode == "queued") {
-			view.Waiting = &sessionWaiting{Reason: "menu", Menu: &sessionWaitingMenu{MenuID: m.MenuID, Prompt: m.Prompt, Options: m.Options, Multi: m.Multi}}
-		} else if hasQuestion {
-			view.Waiting = &sessionWaiting{Reason: "question", BatchID: q.BatchID, Count: q.Count, Questions: q.Questions, QuestionsComplete: &q.Complete, OpenKeys: q.OpenKeys, QuestionMode: q.Mode}
-			if q.Card != nil {
-				answerable := q.Card.Answerable
-				view.Waiting.WaitID, view.Waiting.Answerable, view.Waiting.Phase = q.Card.WaitID, &answerable, q.Card.Phase
-			}
-		} else if s.Blocked {
-			view.Waiting = &sessionWaiting{Reason: "native_prompt"}
-		}
+		return &sessionWaiting{Reason: "review"}
 	}
-	return view
+	q, hasQuestion := a.currentSessionQuestions(s.ID)
+	m, hasMenu := a.currentSessionMenu(s.ID)
+	if hasMenu && (!hasQuestion || q.Mode == "queued") {
+		return &sessionWaiting{Reason: "menu", Menu: &sessionWaitingMenu{MenuID: m.MenuID, Prompt: m.Prompt, Options: m.Options, Multi: m.Multi}}
+	}
+	if hasQuestion {
+		waiting := &sessionWaiting{Reason: "question", BatchID: q.BatchID, Count: q.Count, Questions: q.Questions, QuestionsComplete: &q.Complete, OpenKeys: q.OpenKeys, QuestionMode: q.Mode}
+		if q.Card != nil {
+			answerable := q.Card.Answerable
+			waiting.WaitID, waiting.Answerable, waiting.Phase = q.Card.WaitID, &answerable, q.Card.Phase
+		}
+		return waiting
+	}
+	if s.Blocked {
+		return &sessionWaiting{Reason: "native_prompt"}
+	}
+	return nil
 }
 
 func (a *App) sessionToolViews(owner string, list []Session) []sessionToolView {

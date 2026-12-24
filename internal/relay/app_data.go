@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -44,27 +45,86 @@ func parseAppData(body []byte) (appDataDocument, error) {
 	return doc, nil
 }
 
+// appDataRequest is the arguments of kite_get_app_data and kite_set_app_data.
+type appDataRequest struct {
+	App             string               `json:"app"`
+	Key             string               `json:"key"`
+	Value           json.RawMessage      `json:"value"`
+	ExpectedVersion *int64               `json:"expectedVersion"`
+	Links           *wire.AppLinksChange `json:"links"`
+}
+
+// valid says whether the arguments fit: a read takes at most the key of the
+// association table to return, a write is either a setting or a change of links.
+func (in appDataRequest) valid(read bool) bool {
+	setting := in.Key != "" || in.Value != nil || in.ExpectedVersion != nil
+	switch {
+	case read:
+		return in.Value == nil && in.ExpectedVersion == nil && in.Links == nil &&
+			(in.Key == "" || strings.HasPrefix(in.Key, appLinksPrefix))
+	case in.Links != nil:
+		return !setting
+	}
+	return in.Value != nil && in.ExpectedVersion != nil
+}
+
 // appDataTool serves kite_get_app_data and kite_set_app_data.
 func (a *App) appDataTool(ctx context.Context, who mcpCaller, method string, raw json.RawMessage) (any, error) {
-	var in struct {
-		App             string          `json:"app"`
-		Key             string          `json:"key"`
-		Value           json.RawMessage `json:"value"`
-		ExpectedVersion *int64          `json:"expectedVersion"`
-	}
+	var in appDataRequest
 	read := method == sessiontools.GetAppData
-	if decodeActionArguments(raw, &in) != nil || read && (in.Key != "" || in.Value != nil || in.ExpectedVersion != nil) ||
-		!read && (in.Value == nil || in.ExpectedVersion == nil) {
+	if decodeActionArguments(raw, &in) != nil || !in.valid(read) {
 		return nil, addonProblem{Code: "mcp_input_invalid"}
+	}
+	// An application that could write the table would decide for itself what it sees.
+	if in.Links != nil && who.app != nil {
+		return nil, addonProblem{Code: wire.AppErrDataReserved, Field: "links"}
 	}
 	install, err := a.appDataInstall(ctx, who, in.App)
 	if err != nil {
 		return nil, err
 	}
-	if read {
-		return a.getAppData(ctx, who.member, install)
+	switch {
+	case read:
+		return a.readAppData(ctx, who, install, in.Key)
+	case in.Links != nil:
+		if _, err := a.setAppLinks(ctx, who.member, install.ID, *in.Links); err != nil {
+			return nil, err
+		}
+		return a.readAppData(ctx, who, install, in.Links.Key)
 	}
 	return a.setAppData(ctx, who.member, install, in.Key, in.Value, *in.ExpectedVersion)
+}
+
+// readAppData returns the settings and the keys of the association table, with
+// one key's content when asked. An application reads the table only while the
+// member lets it see sessions.
+func (a *App) readAppData(ctx context.Context, who mcpCaller, install addonInstall, key string) (wire.AppData, error) {
+	out, err := a.getAppData(ctx, who.member, install)
+	if err != nil {
+		return out, err
+	}
+	if who.app != nil {
+		allowed, err := a.appPermissionAllowed(ctx, who.member, install.ID, "conversations")
+		if err != nil {
+			return out, err
+		}
+		if !allowed {
+			if key != "" {
+				return wire.AppData{}, addonProblem{Code: wire.AppErrPermissionRequired, Field: "conversations"}
+			}
+			return out, nil
+		}
+	}
+	doc, err := a.loadAppLinks(ctx, who.member, install.ID)
+	if err != nil {
+		return out, err
+	}
+	out.LinkKeys = slices.Sorted(maps.Keys(doc.Values))
+	if key != "" {
+		links := doc.Values[key]
+		out.Links = &links
+	}
+	return out, nil
 }
 
 // appDataInstall picks whose settings are touched: an application only ever
@@ -144,12 +204,19 @@ func appDataValue(key string, value json.RawMessage) (json.RawMessage, error) {
 	if strings.HasPrefix(key, "links:") {
 		return nil, addonProblem{Code: wire.AppErrDataReserved, Field: "key"}
 	}
+	// What is kept is what was checked: a repeated field name must not carry
+	// something past the checks. Numbers keep the digits they were written with.
 	var decoded any
-	var compact bytes.Buffer
-	if json.Unmarshal(value, &decoded) != nil || json.Compact(&compact, value) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(value))
+	decoder.UseNumber()
+	if decoder.Decode(&decoded) != nil || requireActionJSONEOF(decoder) != nil {
 		return nil, addonProblem{Code: "mcp_input_invalid", Field: "value"}
 	}
-	if len(key)+compact.Len() > appDataKeyBytes {
+	stored, err := json.Marshal(decoded)
+	if err != nil {
+		return nil, addonProblem{Code: "mcp_input_invalid", Field: "value"}
+	}
+	if len(key)+len(stored) > appDataKeyBytes {
 		return nil, addonProblem{Code: wire.AppErrDataTooLarge}
 	}
 	// The pair catches "name": "value" forms that neither half shows alone.
@@ -163,7 +230,7 @@ func appDataValue(key string, value json.RawMessage) (json.RawMessage, error) {
 	if decoded == nil {
 		return nil, nil
 	}
-	return compact.Bytes(), nil
+	return stored, nil
 }
 
 // appDataSecret reports whether a field name or any text in v is shaped like a
