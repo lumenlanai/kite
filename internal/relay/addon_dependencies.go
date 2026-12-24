@@ -499,9 +499,8 @@ func (a *App) installDependency(ctx context.Context, who mcpCaller, app addonIns
 	return status, ""
 }
 
-// addDependencyAttempts bounds the wait for another install of the same plugin.
-const addDependencyAttempts = 50
-
+// addDependency installs one missing dependency. Two apps installing the same
+// one at once take turns, and the second finds it installed.
 func (a *App) addDependency(ctx context.Context, who mcpCaller, app addonInstallInput, runOn wire.PluginRunOn,
 	dep wire.PluginDependency) (string, error) {
 	input := addonInstallInput{Name: dep.Plugin, Scope: app.Scope, ScopeID: app.ScopeID,
@@ -526,21 +525,16 @@ func (a *App) addDependency(ctx context.Context, who mcpCaller, app addonInstall
 	default:
 		input.RunOn.Kind = "cloud"
 	}
-	for attempt := 0; ; attempt++ {
-		result, err := a.installAddon(ctx, who, input)
-		if err == nil && result.Status == "already_installed" {
-			return "skipped", nil
-		}
-		// Another install of this plugin holds the prefix until it commits.
-		if err == nil || mcpFailureCode(err) != "plugin_prefix_taken" || attempt == addDependencyAttempts {
-			return "done", err
-		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
+	release, err := a.mcp.dependencyLocks.LockCtx(ctx, string(app.Scope)+"|"+app.ScopeID+"|"+dep.Plugin)
+	if err != nil {
+		return "", err
 	}
+	defer release()
+	result, err := a.installAddon(ctx, who, input)
+	if err == nil && result.Status == "already_installed" {
+		return "skipped", nil
+	}
+	return "done", err
 }
 
 // incompleteInstall is the receipt of an install that stopped partway.
