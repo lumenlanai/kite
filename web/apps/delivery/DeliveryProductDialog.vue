@@ -13,6 +13,7 @@ const emit = defineEmits<{ close: [] }>()
 const { busy, failed, reset, send, leave } = useSaving(() => props.save, () => emit('close'))
 const form = reactive({ name: '', milestoneProject: '', acceptanceProject: '', repo: '', branchPattern: '', candidatePattern: '', releasePattern: '', environmentUrl: '' })
 const tried = ref(false)
+let was = { ...form }
 watch(() => props.open, (open) => {
   if (!open) return
   const p = props.product
@@ -22,6 +23,7 @@ watch(() => props.open, (open) => {
     name: p ? lt(p.name) : '', milestoneProject: p?.milestoneProject ?? '', acceptanceProject: p?.acceptanceProject ?? '', repo: p?.repo ?? '', branchPattern: p?.branchPattern ?? '',
     candidatePattern: p?.candidatePattern ?? 'v*-rc*', releasePattern: p?.releasePattern ?? 'v*', environmentUrl: p?.environmentUrl ?? '',
   })
+  was = { ...form }
 }, { immediate: true })
 const isUrl = (s: string) => { try { return new URL(s).protocol === 'https:' } catch { return false } }
 const errors = computed(() => ({
@@ -36,7 +38,7 @@ const show = (k: keyof typeof errors.value) => (tried.value ? errors.value[k] : 
 function submit() {
   tried.value = true
   if (Object.values(errors.value).some(Boolean)) return
-  void send({ kind: 'product', id: props.product?.id, value: { ...form, name: form.name.trim(), environmentUrl: form.environmentUrl.trim() } })
+  void send({ kind: 'product', id: props.product?.id, value: { ...form, name: form.name.trim(), environmentUrl: form.environmentUrl.trim() }, was: props.product && was })
 }
 </script>
 

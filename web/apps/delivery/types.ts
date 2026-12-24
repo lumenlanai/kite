@@ -37,6 +37,8 @@ export interface DeliverySession {
   reason?: WaitReason
   /** 处在这个状态多少分钟了 */
   minutes: number
+  /** 从什么时候起是这个状态 */
+  since?: string
   /** 它最近一次说自己在做什么 */
   said?: LocalText
   /** 最近的输出，旧的在前；读不出内容的给 null，还没去读就不给 */
@@ -107,6 +109,8 @@ export interface DeliveryVersion {
   /** 要修的条目记到哪里 */
   target?: string
   noRecord?: boolean
+  /** 这一步要去的网页没有地址：不放按钮 */
+  nowhere?: boolean
   /** 看不到合并请求和安装包：没有写代码仓，或（absent）云鸢里没有连接 GitHub */
   noRepo?: boolean | 'absent'
   /** 已有更新的版本，只能查看 */
@@ -162,12 +166,13 @@ export interface DeliveryChoices {
   acceptance: { value: string; label: string }[]
   repo: { value: string; label: string }[]
 }
+export type ProductForm = Omit<DeliveryProduct, 'id' | 'versions' | 'name' | 'journey'> & { name: string }
 /** 弹框保存出来的内容。 */
 export type DeliverySave =
-  | { kind: 'product'; id?: string; value: Omit<DeliveryProduct, 'id' | 'versions' | 'name' | 'journey'> & { name: string } }
+  | { kind: 'product'; id?: string; value: ProductForm; /** 打开弹框时的内容：只保存和它不一样的几项 */ was?: ProductForm }
   | { kind: 'candidate'; candidate: string; commit: string }
   | { kind: 'environment'; url: string }
-  | { kind: 'fixes'; target: string; items: { id: string; text: string }[] }
+  | { kind: 'fixes'; items: { id: string; text: string }[] }
 /** 请云鸢打开的地方。应用只请求打开，不替用户执行。 */
 export type DeliveryOpen =
   | { kind: 'session'; id: string }
@@ -195,5 +200,5 @@ export interface DeliveryPlace {
   status?: string
   id?: string
 }
-/** 保存弹框的内容；没存上时返回原因，存好返回空串。 */
-export type SaveDelivery = (value: DeliverySave) => Promise<string>
+/** 保存弹框的内容；没存上时返回原因，存好返回空串。知道是哪几条没收的，原因按条目给。 */
+export type SaveDelivery = (value: DeliverySave) => Promise<string | { failed: string; items: Record<string, string> }>

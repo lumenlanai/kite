@@ -4,6 +4,7 @@ import type { DeliveryPackage, DeliveryPull } from '../types'
 import { pages, read, type Caller } from './kite'
 
 const at = (repo: string) => { const [owner, name] = repo.split('/'); return { owner, repo: name } }
+export const releasePage = (repo: string, tag: string) => `https://github.com/${repo.split('/').map(encodeURIComponent).join('/')}/releases/tag/${encodeURIComponent(tag)}`
 const paged = <T>(app: Caller, tool: string, args: Record<string, unknown>, limit: number, max: number) =>
   pages((offset, n) => read<T[]>(app, tool, { ...args, perPage: n, page: Math.floor(offset / n) + 1 }), limit, max)
 
