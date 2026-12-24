@@ -98,6 +98,8 @@ export interface PluginView {
   availableDiff?: PluginDiff
   /** 只在「检查更新」的结果里：确认这一次找到的新版本用。 */
   availablePreviewHash?: string
+  /** 正在准备新版本。 */
+  upgrading?: boolean
   missingTools?: string[]
   permissions: PluginPermissions
   cards: PluginCard[]

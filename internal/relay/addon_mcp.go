@@ -305,6 +305,9 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 			return nil, err
 		}
 		if addonFolderUnchanged(install, candidate) {
+			if err := a.dropAddonOffer(ctx, &install); err != nil {
+				return nil, err
+			}
 			view := a.addonView(ctx, who.member, install, service, manifest)
 			return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
 		}

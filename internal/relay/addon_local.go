@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -142,6 +143,27 @@ func addonArtifactFor(artifacts []addon.Artifact, platform string) (addon.Artifa
 func addonFolderUnchanged(install addonInstall, candidate addonCandidate) bool {
 	return addonLocalMachine(install.Origin) != "" &&
 		installPackageSHA(install, "") == addonPackageSHA(candidate.Release.Artifacts, "")
+}
+
+// dropAddonOffer forgets an update the folder no longer holds. An update under
+// way keeps what it started from.
+func (a *App) dropAddonOffer(ctx context.Context, install *addonInstall) error {
+	if !install.AvailableVersion.Valid || install.PrepareID.Valid || install.PendingVersion.Valid {
+		return nil
+	}
+	install.AvailableVersion, install.AvailableDiff = sql.NullString{}, nil
+	err := a.addons.updateInstall(ctx, *install, install.UpdatedAtMS, nil)
+	if errors.Is(err, errAddonInstallChanged) {
+		return addonProblem{Code: "plugin_preview_stale"}
+	}
+	return err
+}
+
+// addonFolderEdited reports that a folder holds other contents under the
+// version install already has. Such an update is offered with that version.
+func addonFolderEdited(install addonInstall, candidate addonCandidate) bool {
+	return addonLocalMachine(install.Origin) != "" && candidate.Manifest.Version == install.Version &&
+		!addonFolderUnchanged(install, candidate)
 }
 
 // addonPackageSHA is the digest of the package used on platform, chosen as

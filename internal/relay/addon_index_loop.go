@@ -161,7 +161,7 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 	}
 	var offered sql.NullString
 	var changes []byte
-	if found && newerAddonVersion(candidate.Manifest.Version, install.Version) {
+	if found && (newerAddonVersion(candidate.Manifest.Version, install.Version) || addonFolderEdited(install, candidate)) {
 		offered = mcpNullableString(candidate.Manifest.Version)
 		changes, _ = json.Marshal(diff.Wire())
 	}
