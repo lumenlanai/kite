@@ -21,7 +21,7 @@ const base = (over: Json): Json => ({
   installId: 'x', kind: 'package', name: 'x', displayName: lt('x'), description: lt(''), category: 'other', version: '1.0.0', source: 'official', scope: 'user', state: 'active',
   runOn: { kind: 'remote' }, credentialState: 'none', permissions: { tools: [], hosts: [], runOptions: [] }, cards: [], editable: true, ...over,
 })
-const listing = (name: string, zh: string, over: Json = {}): Json => ({ name, displayName: lt(zh), description: `${zh}的说明`, category: 'ops', version: '1.0.0', source: 'official', ...over })
+const listing = (name: string, zh: string, over: Json = {}): Json => ({ name, displayName: lt(zh), description: lt(`${zh}的说明`), category: 'ops', version: '1.0.0', source: 'official', ...over })
 
 let store: Json[]
 let reqs: Req[]

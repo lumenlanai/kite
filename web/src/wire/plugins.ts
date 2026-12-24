@@ -50,6 +50,23 @@ export interface PluginDiff {
   serversChanged: boolean
   widens: boolean
   connectChanged?: boolean
+  forwardsChanged?: LocalText[]
+  createsChanged?: LocalText[]
+  dependenciesAdded?: PluginDependency[]
+  dependenciesRemoved?: LocalText[]
+}
+
+export interface PluginDependency {
+  plugin: string
+  name: LocalText
+  minVersion: string
+  optional: boolean
+  state: string
+  installId?: string
+  version?: string
+  machineName?: string
+  missingTools?: LocalText[]
+  purpose: LocalText
 }
 
 export interface PluginCard {
@@ -143,7 +160,7 @@ export interface PluginListing {
   name: string
   iconSha256?: string
   displayName: LocalText
-  description: string
+  description: LocalText
   category: string
   version: string
   source: PluginSource

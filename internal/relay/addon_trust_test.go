@@ -394,6 +394,7 @@ func testAddonProtocolReleases(t *testing.T) {
 				variant("mosaic", "1.2.2", func(r *addon.Release) { r.Artifacts[0].URL = "https://fixture.example/mosaic.zip" }),
 				variant("mosaic", "1.2.3", func(r *addon.Release) { r.ManifestSHA256 = "ab" }),
 				variant("mosaic", "1.2.4", same)},
+			"1.3": {variant("quill", "1.0.0", func(r *addon.Release) { r.Protocol = "1.3" })},
 			"1.9": {signed[2]},
 		},
 		"revoked": []addon.Revocation{{Name: "mosaic", Versions: []string{"1.2.4"}}},
@@ -422,7 +423,7 @@ func testAddonProtocolReleases(t *testing.T) {
 	for _, release := range current.Plugins {
 		listed = append(listed, release.Name+"@"+release.Version)
 	}
-	mcpCheck.Equal(t, []string{"mosaic@1.1.0", "mosaic@1.2.0", "mosaic@1.2.4"}, listed)
+	mcpCheck.Equal(t, []string{"mosaic@1.1.0", "mosaic@1.2.0", "mosaic@1.2.4", "quill@1.0.0"}, listed)
 
 	for _, core := range []struct {
 		key, want string
