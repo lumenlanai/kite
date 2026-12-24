@@ -726,7 +726,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 				mcpCheck.Equal(t, "done", got.Status, test.key)
 				mcpCheck.Equal(t, whole, strings.Contains(text, "the-end"), test.key)
 				mcpCheck.Equal(t, !whole, strings.Contains(text, `"kite/truncated":true`), test.key)
-				mcpCheck.NotContains(t, text, "app-read-fixture", test.key)
+				mcpCheck.NotContains(t, text, "app-read-fixture")
 				mcpCheck.True(t, len(text) <= 64<<10 && (test.size <= 64<<10 || len(text) > 60<<10), test.key, len(text))
 			}
 			mcpCheck.Equal(t, test.runs, sent, test.key)
