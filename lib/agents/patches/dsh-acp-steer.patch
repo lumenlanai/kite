@@ -1,0 +1,129 @@
+--- a/node_modules/@deepseek-ai/dsh-acp/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-acp/lib/index.js
+@@ -676,6 +676,8 @@
+ 	inflight;
+ 	closing;
+ 	pendingSelections = /* @__PURE__ */ new Map();
++	/** Steered messages whose admission into the conversation is not settled yet. */
++	steers = /* @__PURE__ */ new Map();
+ 	constructor(ctx, handle, modelControl, notify) {
+ 		this.ctx = ctx;
+ 		this.notify = notify;
+@@ -865,6 +867,63 @@
+ 			requestSignal?.removeEventListener("abort", onRequestAbort);
+ 		}
+ 	}
++	/** Merge one message into the active prompt; answers once it is read or known unread. */
++	async steer(params, imageEnabled, requestSignal) {
++		this.assertActive();
++		const open = () => {
++			const inflight = this.inflight;
++			return inflight !== void 0 && inflight.messageQueued && inflight.agentError === void 0 && !inflight.admissionController.signal.aborted && this.ctx.agents.get(this.agent.id) === this.agent ? inflight : void 0;
++		};
++		const inflight = open();
++		if (inflight === void 0) return { outcome: "not_read", reason: "not_running" };
++		let content;
++		try {
++			content = await admitAcpPrompt(this.ctx, this.modelControl.snapshot(), params.prompt, imageEnabled, requestSignal);
++		} catch (error) {
++			if (requestSignal?.aborted === true) return { outcome: "not_read", reason: "withdrawn" };
++			if (error instanceof AcpContentError) throw error.kind === "invalid" ? invalidParams$1(error.message) : internalError$1(error.message);
++			throw error;
++		}
++		if (open() !== inflight) return { outcome: "not_read", reason: "not_running" };
++		if (requestSignal?.aborted === true) return { outcome: "not_read", reason: "withdrawn" };
++		const message = createUserMessage({ content, source: { kind: "user" } });
++		const receipt = Promise.withResolvers();
++		this.steers.set(message.id, { message, resolve: receipt.resolve });
++		const withdraw = () => {
++			if (this.steers.has(message.id) && this.agent.inbox.remove(message.id)) this.settleSteer(message.id, { outcome: "not_read", reason: "withdrawn" });
++		};
++		requestSignal?.addEventListener("abort", withdraw, { once: true });
++		try {
++			this.agent.steer(message);
++			return await receipt.promise;
++		} finally {
++			this.steers.delete(message.id);
++			requestSignal?.removeEventListener("abort", withdraw);
++		}
++	}
++	settleSteer(id, outcome) {
++		const steer = this.steers.get(id);
++		if (steer === void 0) return;
++		this.steers.delete(id);
++		steer.resolve(outcome);
++	}
++	/**
++	* Answer steers that can no longer be read. A message is unread for good once it
++	* is taken out of the inbox, or once the driver is idle and the inbox lacks it:
++	* only a running driver can hold a claimed message or put it back. Any other
++	* steer stays unanswered until it is read or the driver goes idle.
++	* @param keepQueued - leave messages still in the inbox for the open prompt.
++	*/
++	returnSteers(keepQueued = false) {
++		const inflight = this.inflight;
++		const reason = inflight?.admissionController.signal.aborted === true ? "cancelled" : inflight?.agentError !== void 0 ? "failed" : "ended";
++		for (const id of [...this.steers.keys()]) {
++			const { inbox } = this.agent;
++			const queued = inbox.nextStep.some((message) => message.id === id) || inbox.nextTurn.some((message) => message.id === id);
++			if (queued && keepQueued) continue;
++			if (queued ? inbox.remove(id) : this.agent.status === "idle") this.settleSteer(id, { outcome: "not_read", reason });
++		}
++	}
+ 	/** Cancel the active prompt, or autonomous work when no ACP prompt exists. */
+ 	cancel() {
+ 		const inflight = this.inflight;
+@@ -877,6 +936,7 @@
+ 	* @param event - committed durable event.
+ 	*/
+ 	onSessionEvent(session, event) {
++		if (event.type === "user/message") this.settleSteer(event.data.id, { outcome: "read" });
+ 		if (event.type === "turn/start" && this.inflight?.turn !== void 0) {
+ 			this.inflight.turn = event.data.turn;
+ 			this.inflight.endReason = void 0;
+@@ -948,6 +1008,7 @@
+ 	*/
+ 	onAgentStatus(status) {
+ 		const inflight = this.inflight;
++		if (status === "idle") this.returnSteers(inflight !== void 0 && !inflight.admissionController.signal.aborted);
+ 		if (inflight === void 0 || !inflight.messageQueued || !inflight.admissionController.signal.aborted) return;
+ 		if (status === "idle" || inflight.cancelStartedIdle) inflight.cancellationDone.resolve(this.outputTail);
+ 	}
+@@ -1045,6 +1106,7 @@
+ 			}
+ 			/* v8 ignore next -- this prompt owns the slot until this exact settlement clears it. */
+ 			if (this.inflight !== inflight) return;
++			this.returnSteers();
+ 			this.inflight = void 0;
+ 			if (inflight.admissionController.signal.aborted) {
+ 				inflight.resolve("cancelled");
+@@ -1199,7 +1261,8 @@
+ 						close: {},
+ 						list: {},
+ 						resume: {}
+-					}
++					},
++					_meta: { "kite.steer": 1 }
+ 				},
+ 				authMethods: []
+ 			};
+@@ -1352,6 +1415,10 @@
+ 			assertOpen();
+ 			return requireSession(brandString(params.sessionId)).prompt(params, imagePromptEnabled, requestSignal);
+ 		},
++		async steer(params, requestSignal) {
++			assertOpen();
++			return requireSession(brandString(params.sessionId)).steer(params, imagePromptEnabled, requestSignal);
++		},
+ 		cancel(params) {
+ 			sessions.get(brandString(params.sessionId))?.cancel();
+ 			return Promise.resolve();
+@@ -1362,7 +1429,7 @@
+ 	const connection = agent({ name: "deepseek-harness-acp" }).onRequest(methods.agent.initialize, ({ params }) => implementation.initialize(params)).onRequest(methods.agent.authenticate, async ({ params }) => {
+ 		await implementation.authenticate(params);
+ 		return {};
+-	}).onRequest(methods.agent.session.new, ({ params, signal }) => implementation.newSession(params, signal)).onRequest(methods.agent.session.list, ({ params, signal }) => implementation.listSessions(params, signal)).onRequest(methods.agent.session.resume, ({ params, signal }) => implementation.resumeSession(params, signal)).onRequest(methods.agent.session.close, ({ params }) => implementation.closeSession(params)).onRequest(methods.agent.session.setConfigOption, ({ params, signal }) => implementation.setSessionConfigOption(params, signal)).onRequest(methods.agent.session.prompt, ({ params, signal }) => implementation.prompt(params, signal)).onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params)).connect(stream);
++	}).onRequest(methods.agent.session.new, ({ params, signal }) => implementation.newSession(params, signal)).onRequest(methods.agent.session.list, ({ params, signal }) => implementation.listSessions(params, signal)).onRequest(methods.agent.session.resume, ({ params, signal }) => implementation.resumeSession(params, signal)).onRequest(methods.agent.session.close, ({ params }) => implementation.closeSession(params)).onRequest(methods.agent.session.setConfigOption, ({ params, signal }) => implementation.setSessionConfigOption(params, signal)).onRequest(methods.agent.session.prompt, ({ params, signal }) => implementation.prompt(params, signal)).onRequest("_kite/steer", (value) => value, ({ params, signal }) => implementation.steer(params, signal)).onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params)).connect(stream);
+ 	const conn = connection.client;
+ 	let quiescing;
+ 	const quiesce = () => {

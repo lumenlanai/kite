@@ -88,16 +88,17 @@ func TestDependencyTreeRejectsDrift(t *testing.T) {
 
 func TestDSHPatchLockValidation(t *testing.T) {
 	base := runtimeFixture()
-	base.Patches = []Patch{{File: "patches/dsh-acp-failure-data.patch", SHA256: strings.Repeat("a", 64), EntrySHA256: strings.Repeat("b", 64), Purpose: "ACP failure"}}
+	first := Patch{File: "patches/dsh-acp-failure-data.patch", SHA256: strings.Repeat("a", 64), EntrySHA256: strings.Repeat("b", 64), Purpose: "ACP failure"}
+	second := Patch{File: "patches/dsh-acp-steer.patch", SHA256: strings.Repeat("c", 64), EntrySHA256: strings.Repeat("d", 64), Purpose: "ACP steer"}
+	base.Patches = []Patch{first, second}
 	if err := base.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	badPath, badSHA, noEntry, badEntry := second, second, second, second
+	badPath.File, badSHA.SHA256, noEntry.EntrySHA256, badEntry.EntrySHA256 = "../patch", "bad", "", "bad"
 	for _, bad := range [][]Patch{
-		{{File: "../patch", SHA256: strings.Repeat("a", 64), Purpose: "ACP failure"}},
-		{{File: "patches/dsh-acp-failure-data.patch", SHA256: "bad", Purpose: "ACP failure"}},
-		{{File: "patches/dsh-acp-failure-data.patch", SHA256: strings.Repeat("a", 64)}},
-		{base.Patches[0], base.Patches[0]},
-		{{File: "patches/dsh-acp-failure-data.patch", SHA256: strings.Repeat("a", 64), EntrySHA256: "bad", Purpose: "ACP failure"}},
+		{first}, {second}, {second, first}, {first, first}, {first, second, second},
+		{first, badPath}, {first, badSHA}, {first, noEntry}, {first, badEntry},
 	} {
 		candidate := base
 		candidate.Patches = bad
