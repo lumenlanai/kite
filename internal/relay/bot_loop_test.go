@@ -552,7 +552,13 @@ func TestBotFileAccessFromAgentTools(t *testing.T) {
 	if run := botWaitForRun(t, a, runID, "failed"); run.Reason != "stopped" {
 		t.Fatalf("paused run = %+v", run)
 	}
-	a.botsTick(t.Context()) // 补做刚才没做完的收尾
+	// 等这次的等待者退出，下一轮才会补做刚才没做完的收尾。
+	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if _, waiting := a.botWaiters.Load(runID); !waiting {
+			break
+		}
+	}
+	a.botsTick(t.Context())
 
 	// 电脑很快重连、旧连接还没被发现断开：发往旧连接的可改运行马上判没跑成。
 	api.json(http.MethodPost, path+"/resume", nil, nil)
