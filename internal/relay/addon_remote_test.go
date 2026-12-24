@@ -202,7 +202,8 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 		}
 		mcpCheck.NoError(t, json.Unmarshal(body, &in))
 		if in.Method != "tools/call" {
-			return (&signInProvider{}).RoundTrip(request)
+			// A forwarded tool is missing unless the product lists its entry tool.
+			return (&signInProvider{tools: []string{"call_tool"}}).RoundTrip(request)
 		}
 		name, id := in.Params.Arguments.Name, in.Params.Arguments.Arguments.BoardID
 		result := gin.H{"content": []gin.H{{"type": "text", "text": "done"}}, "structuredContent": gin.H{"rules": []gin.H{{"code": "R1", "text": rule}}}}
