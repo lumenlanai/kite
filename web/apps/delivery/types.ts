@@ -64,6 +64,8 @@ export interface DeliveryVersion {
   step: StepKey
   goal?: LocalText
   requirements: DeliveryRequirement[]
+  /** 最近七天每天新达成几条要求，最后一个是今天。 */
+  daily?: number[]
   sessions: DeliverySession[]
   todos: DeliveryTodo[]
   pulls: DeliveryPull[]

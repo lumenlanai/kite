@@ -13,7 +13,7 @@ const props = defineProps<{ version: DeliveryVersion; view: Phase; move: Move; /
 const emit = defineEmits<{ act: [act: DeliveryAct]; open: [id: string]; all: []; link: []; status: [s: ItemStatus]; packages: []; download: [p: DeliveryPackage] }>()
 const picked = defineModel<string>('picked', { required: true })
 
-const SHOWN = 4
+const SHOWN = 9
 const dev = computed(() => ordered(byRole(props.version, 'dev')))
 /** 默认看正在输出的那个；用户选过的不因刷新而跳走。 */
 const current = computed<DeliverySession | undefined>(() => {
@@ -47,7 +47,7 @@ const noPackages = computed(() => (props.version.noRepo ? t('delivery.none.githu
 </script>
 
 <template>
-  <section class="lc" :data-view="PHASES[view]" data-testid="delivery-center">
+  <section class="lc" :class="{ 'is-tall': view === 1 && !narrow }" :data-view="PHASES[view]" data-testid="delivery-center">
     <header class="lc-head">
       <h3>{{ title }}</h3>
       <span class="lc-facts" data-testid="delivery-center-facts">{{ facts }}</span>
@@ -108,6 +108,7 @@ const noPackages = computed(() => (props.version.noRepo ? t('delivery.none.githu
 .lc-stale { color: var(--k-warn); }
 .lc-main { flex: none; min-width: 112px; margin-left: auto; }
 .lc-main.is-off { visibility: hidden; }
+.lc.is-tall { flex: 1 1 0; height: auto; margin: 0 16px 16px; }
 .lc-body { flex: 1 1 0; display: grid; grid-template-columns: minmax(260px, 34%) minmax(0, 1fr); min-height: 0; }
 .lc-out, .lc-packs { border-left: var(--k-bw) solid var(--k-line-2); }
 .lc-blank { grid-template-columns: 1fr; place-content: center; justify-items: center; gap: 12px; color: var(--k-text-2); }

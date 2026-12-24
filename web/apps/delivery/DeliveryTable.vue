@@ -12,7 +12,7 @@ import { doing, itemTone, lost, madeText, pullTone, reqTone, roundTone, staleAt,
 
 export type Tab = 'reqs' | 'output' | 'items' | 'history' | 'fixes'
 export type Kind = 'pulls' | 'packages' | 'files'
-const props = defineProps<{ version: DeliveryVersion }>()
+const props = defineProps<{ version: DeliveryVersion; /** 这一处只看哪几页 */ only: Tab[] }>()
 const emit = defineEmits<{ requirement: [id: string]; round: [r: DeliveryRound]; open: [x: DeliveryOpen]; retry: [] }>()
 const tab = defineModel<Tab>('tab', { required: true })
 const kind = defineModel<Kind>('kind', { required: true })
@@ -29,7 +29,7 @@ const tabs = computed(() => [
   { key: 'items', label: t('delivery.tab.items'), count: n('flicker', v.value.items) },
   { key: 'history', label: t('delivery.tab.history'), count: n('flicker', v.value.history) },
   { key: 'fixes', label: t('delivery.tab.fixes'), count: n('robin', v.value.fixes) },
-])
+].filter((x) => props.only.includes(x.key as Tab)))
 const REQ: RequirementStatus[] = ['waiting', 'working', 'paused', 'unmatched', 'none', 'met', 'handed']
 const ITEM: ItemStatus[] = ['failed', 'unknown', 'missing', 'submitted', 'passed', 'todo']
 const options = computed(() => [

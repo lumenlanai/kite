@@ -44,8 +44,10 @@ export const GROUPS: { zh: string; en: string; scenes: Scene[] }[] = [
   },
   {
     zh: '开发', en: 'Build', scenes: [
-      v('develop', '有人在做', 'Sessions working'),
-      v('devMore', '要处理的有三件', 'Three things need you'),
+      v('devCalm', '一切正常', 'On track'),
+      v('develop', '有两件事等我', 'Two things need you'),
+      v('devStuck', '有对话停住了', 'A session stopped', { openSession: 'devCalm' }),
+      v('devMore', '有三件事等我', 'Three things need you'),
       v('devIdle', '没人在做', 'No one working', { startDev: 'develop' }),
       v('devEmpty', '还没关联对话', 'No sessions linked', { startDev: 'develop' }),
       v('devUnmatched', '对话没写明在做哪条', 'Sessions not matched'),

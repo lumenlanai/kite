@@ -98,7 +98,7 @@ const planDone = seed('plan')
 const allDev = () => DEV.map((id) => seed(id))
 const ended = () => DEV.map((id, i) => seed(id, { state: 'ended', reason: undefined, minutes: 90 + i * 35, covers: id === 'keyboard' ? ['r38'] : seed(id).covers, ...(id === 'keyboard' ? { script: [['从打开弹框到保存，全程没有碰鼠标，走通了。', 'Went from opening the form to saving without touching the mouse.']] as Seed['script'] } : {}) }))
 const GOAL = l('把一个版本从规划到发布的全过程放到一处：打开就知道做到哪一步、谁在干活、产出了什么、有什么要你处理。安装不超过三步，手机上也能看；验收由另一个对话完成，确认和发布始终由你来点。', 'Bring a release, from plan to launch, into one place: open it and know where things stand, who is working, what came out and what needs you. Installing takes three steps at most, it works on a phone, acceptance runs in a separate session, and confirming and releasing always stay with you.')
-const base = (v: Partial<Draft> & Pick<Draft, 'step'>): Draft => ({ version: 'v0.53.0', goal: GOAL, requirements: reqs(OPEN), seeds: [], todos: [], pulls: [], packages: [], files: [], items: [], fixes: [], history: past, ...v })
+const base = (v: Partial<Draft> & Pick<Draft, 'step'>): Draft => ({ version: 'v0.53.0', goal: GOAL, requirements: reqs(OPEN), daily: [0, 4, 6, 3, 2, 7, 5], seeds: [], todos: [], pulls: [], packages: [], files: [], items: [], fixes: [], history: past, ...v })
 const work = { pulls: pulls(), files: FILES }
 const built = { requirements: reqs([]), pulls: pulls(true), files: FILES, seeds: [...ended(), planDone] }
 const withAccept = (over: Partial<Seed> = {}) => [...built.seeds, seed('accept', over)]
@@ -113,15 +113,19 @@ const passedAll = { ...rc2, seeds: withAccept(acceptDone), items: all('passed'),
 const fixReqs = (idx: number[]): DeliveryRequirement[] => idx.map((i) => ({ id: `f${i}`, text: DONE[i], met: false }))
 const review2 = { ...rc2, seeds: withAccept(acceptDone), items: all('submitted') }
 
+const calmSeeds = develop.seeds.map((s) => (s.state === 'waiting' ? { ...s, state: 'running' as const, reason: undefined } : s))
+
 /** 云鸢这一版在每个状态下的样子。 */
 export const VERSIONS = {
-  setup: base({ step: 'setup', requirements: [], goal: undefined, history: [] }),
-  plan: base({ step: 'plan', requirements: [], goal: undefined }),
-  planning: base({ step: 'plan', requirements: [], seeds: [seed('plan', { state: 'running', minutes: 12 })] }),
+  setup: base({ step: 'setup', daily: undefined, requirements: [], goal: undefined, history: [] }),
+  plan: base({ step: 'plan', daily: undefined, requirements: [], goal: undefined }),
+  planning: base({ step: 'plan', daily: undefined, requirements: [], seeds: [seed('plan', { state: 'running', minutes: 12 })] }),
   develop,
+  devCalm: { ...develop, seeds: calmSeeds },
+  devStuck: { ...develop, seeds: calmSeeds.map((s) => (s.id === 'missing' ? { ...s, state: 'stalled' as const, minutes: 48 } : s)) },
   devMore: { ...develop, todos: todo },
   devIdle: base({ step: 'develop', ...work, seeds: [...DEV.map((id, i) => seed(id, { state: id === 'install' ? 'stalled' : 'ended', reason: undefined, minutes: 20 + i * 31 })), planDone] }),
-  devEmpty: base({ step: 'develop', requirements: reqs(ROWS.map((_, i) => i).filter((i) => !HANDED.includes(i))), seeds: [planDone] }),
+  devEmpty: base({ step: 'develop', daily: [0, 0, 0, 0, 0, 0, 0], requirements: reqs(ROWS.map((_, i) => i).filter((i) => !HANDED.includes(i))), seeds: [planDone] }),
   devUnmatched: { ...develop, seeds: develop.seeds.map((s) => ({ ...s, covers: [] })) },
   devMet: base({ step: 'develop', ...built }),
   devOffline: { ...develop, seeds: develop.seeds.map((s) => (s.machine.en === 'Study PC' && ['running', 'waiting'].includes(s.state) ? { ...s, state: 'offline' as const, reason: undefined, minutes: 4 } : s)) },
@@ -144,7 +148,7 @@ export const VERSIONS = {
   reflow: base({ step: 'reflow', ...rcFail, releasedAt: T3, packages: packages(''), history: [now('rc2', T3, NEXT, 'released'), now('rc2', T2, NEXT, 'failed'), rc1Failed, ...past] }),
   done: base({ step: 'done', ...passedAll, releasedAt: T3, packages: packages(''), history: [now('rc2', T3, [], 'released'), now('rc2', T2, [], 'passed'), rc1Failed, ...past] }),
   doneNoRecord: base({ step: 'done', ...rc2, releasedAt: T3, packages: packages(''), noRecord: true, history: past }),
-  next: base({ step: 'develop', version: 'v0.53.1', goal: l('修好 v0.53.0 验收时没通过的 3 条，不加新东西。', 'Fix the 3 items that didn’t pass in v0.53.0. Nothing new.'), requirements: fixReqs(NEXT), fixes: fixes(NEXT, 'recorded') }),
+  next: base({ step: 'develop', daily: [0, 0, 0, 0, 0, 0, 0], version: 'v0.53.1', goal: l('修好 v0.53.0 验收时没通过的 3 条，不加新东西。', 'Fix the 3 items that didn’t pass in v0.53.0. Nothing new.'), requirements: fixReqs(NEXT), fixes: fixes(NEXT, 'recorded') }),
   noRobin: { ...develop, failed: { robin: true } },
   noFlicker: base({ step: 'verify', ...rc2, seeds: withAccept(), n: 12, failed: { flicker: true } }),
   noGithub: { ...develop, failed: { github: true } },
@@ -164,12 +168,12 @@ const LUMI: [string, string][] = [
 const DEER: [string, string][] = [['笔记可以按日期回看', 'Notes can be browsed by date'], ['长笔记打开不超过 1 秒', 'Long notes open within 1 second'], ['离线写的内容联网后不丢', 'Offline writing survives going back online'], ['搜索能找到图片里的文字', 'Search finds text inside images'], ['导出后格式不变', 'Formatting survives an export'], ['分享链接可以随时收回', 'Shared links can be taken back any time'], ['深色下图片不刺眼', 'Images are easy on the eyes in dark mode']]
 const req = (rows: [string, string][], met: number): DeliveryRequirement[] => rows.map(([zh, en], i) => ({ id: `r${i}`, text: l(zh, en), met: i < met }))
 const lumi: Draft = {
-  ...base({ step: 'verify' }), version: 'v2.8.0', goal: l('让生成过程看得见、花费说得清，关掉页面也不丢结果。', 'Make generation visible and its cost clear, and never lose a result by closing the page.'), requirements: req(LUMI, 8), candidate: 'rc1', candidateAt: l('今天 11:08', 'Today 11:08'), n: 3,
+  ...base({ step: 'verify', daily: [1, 2, 0, 3, 1, 1, 0] }), version: 'v2.8.0', goal: l('让生成过程看得见、花费说得清，关掉页面也不丢结果。', 'Make generation visible and its cost clear, and never lose a result by closing the page.'), requirements: req(LUMI, 8), candidate: 'rc1', candidateAt: l('今天 11:08', 'Today 11:08'), n: 3,
   seeds: [seed('accept', { id: 'lumi-a', title: l('v2.8.0 验收', 'Acceptance of v2.8.0'), minutes: 33, from: 3, script: [['› 生成 一段 30 秒的音乐', '› Generate 30 seconds of music'], ['实际 30.4 秒，在允许范围内。', 'It came out at 30.4 seconds, within the limit.'], ['› 提交 1 份材料', '› Submit 1 file'], ['故意让一次生成失败，积分 6 秒后退回来了。', 'I made one generation fail on purpose. The credits came back after 6 seconds.'], ['› 截图 积分记录', '› Capture the credit history'], ['接着看关掉页面后任务会不会继续。', 'Next, whether a job keeps going after the page is closed.']] }), seed('accounts', { id: 'lumi-d', title: l('积分退回', 'Credit returns'), covers: ['r1', 'r2'] })],
   items: LUMI.map(([zh, en], i) => ({ id: `i${i}`, title: l(zh, en), redline: i === 1 || i === 2, status: i < 5 ? 'submitted' : 'missing', materials: i < 5 ? mats(i) : 0, requirement: `r${i}` })), history: [],
 }
 const deer: Draft = {
-  ...base({ step: 'develop' }), version: 'v1.14.0', goal: l('离线也能放心写，回来找得到。', 'Write offline without worry, and find it again later.'), requirements: req(DEER, 3), history: [],
+  ...base({ step: 'develop', daily: [0, 0, 1, 0, 1, 0, 1] }), version: 'v1.14.0', goal: l('离线也能放心写，回来找得到。', 'Write offline without worry, and find it again later.'), requirements: req(DEER, 3), history: [],
   seeds: [
     seed('phone', { id: 'deer-a', title: l('图片里的文字搜索', 'Search text inside images'), covers: ['r3'], minutes: 38, from: 3, pace: 2, script: [['先用 200 张图试：中文识别得准，手写的差一些。', 'Trying 200 images first: printed text is accurate, handwriting less so.'], ['› 编辑 识别后的索引', '› Edit the index after recognition'], ['› 运行 搜索的检查', '› Run the search checks'], ['搜「发票」能找到 12 张里的 11 张，漏的那张太模糊。', 'Searching “invoice” finds 11 of 12. The one it missed is too blurry.'], ['› 编辑 模糊图片的处理', '› Edit how blurry images are handled']] }),
     seed('expire', { id: 'deer-b', title: l('导出格式', 'Export formatting'), covers: ['r4'], minutes: 11, from: 2, pace: 2, script: [['表格导出后列宽会变，正在比对两边的数值。', 'Column widths change on export. Comparing the values on both sides.'], ['› 编辑 表格导出', '› Edit table export'], ['› 运行 导出的检查', '› Run the export checks'], ['列宽现在一致，图片说明还少一行。', 'Widths match now. Image captions still lose one line.']] }),

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 原型外壳：按切换器选中的状态喂假数据；点主按钮会走到下一个状态，方便顺着流程点一遍。在做的对话每隔几秒往下走一行。
-// 地址参数：state、lang（en）、theme（dark）、bare（不显示切换器，截图用）、still（输出不往下走，截图用）。
+// 地址参数：state、layout（steps）、lang（en）、theme（dark）、bare（不显示切换器，截图用）、still（输出不往下走，截图用）。
 import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import '../../../src/styles/kite.css'
 import '../../../src/styles/workbench.css'
@@ -19,6 +19,7 @@ import { ACTIONS, DEV, OTHER, seed } from './sessions'
 const q = new URLSearchParams(location.search)
 setLocale(q.get('lang') ?? 'zh')
 const theme = ref<'light' | 'dark'>(q.get('theme') === 'dark' ? 'dark' : 'light')
+const layout = ref<'ring' | 'steps'>(q.get('layout') === 'steps' ? 'steps' : 'ring')
 const bare = q.has('bare')
 const still = q.has('still')
 const key = ref(SCENES.some((s) => s.key === q.get('state')) ? q.get('state')! : 'develop')
@@ -33,6 +34,7 @@ const busy = ref(false)
 
 // ── 输出往下走 ──
 const tick = ref(0)
+const since = ref(0)
 const beat = still ? undefined : setInterval(() => { if (document.visibilityState === 'visible') tick.value++ }, 3600)
 onBeforeUnmount(() => clearInterval(beat))
 
@@ -40,8 +42,12 @@ onBeforeUnmount(() => clearInterval(beat))
 const links = ref<Record<string, string[]>>()
 const plain = computed<Draft>(() => VERSIONS[scene.value.version ?? 'develop'])
 const linked = computed(() => links.value ?? Object.fromEntries(plain.value.seeds.filter((s) => s.role === 'dev').map((s) => [s.id, s.covers])))
+/** 有人在干活时，每隔一会儿多达成一条，看得到数字和图形怎么走。 */
+const gained = computed(() => (/^dev(elop|Calm|More)$/.test(key.value) ? Math.min(5, Math.floor((tick.value - since.value + 1) / 2)) : 0))
 const draft = computed<Draft>(() => {
-  const v = plain.value
+  const base = plain.value
+  const next = new Set(base.requirements.filter((r) => !r.met && !r.handoff && base.seeds.some((s) => s.state === 'running' && s.covers.includes(r.id))).slice(0, gained.value).map((r) => r.id))
+  const v: Draft = next.size ? { ...base, requirements: base.requirements.map((r) => (next.has(r.id) ? { ...r, met: true } : r)), daily: base.daily?.map((n, i, a) => (i === a.length - 1 ? n + next.size : n)) } : base
   if (!links.value) return v
   const ids = Object.keys(links.value).flatMap((id) => ACTIONS.find((a) => a.id === id)?.sessions ?? [id])
   return { ...v, seeds: [...[...new Set(ids)].map((id) => ({ ...(v.seeds.find((s) => s.id === id) ?? seed(id)), covers: links.value![id] ?? [] })), ...v.seeds.filter((s) => s.role !== 'dev')] }
@@ -56,6 +62,7 @@ function show(next: string) {
   clearTimeout(timer)
   busy.value = false
   key.value = next
+  since.value = tick.value
   links.value = undefined
   product.value = 'kite'
   version.value = ''
@@ -73,6 +80,7 @@ watchEffect(() => {
   document.documentElement.lang = locale.value === 'en' ? 'en' : 'zh-CN'
   document.title = t('delivery.name')
   const p = new URLSearchParams({ state: key.value })
+  if (layout.value === 'steps') p.set('layout', 'steps')
   if (locale.value === 'en') p.set('lang', 'en')
   if (theme.value === 'dark') p.set('theme', 'dark')
   if (bare) p.set('bare', '')
@@ -148,10 +156,10 @@ function dependency(id: string) {
   <ProtoInstall v-if="scene.install" :phase="scene.install" @close="show('empty')" @installed="show('deps')" />
   <DeliveryApp
     v-else
-    v-model:product="product" v-model:version="version" :products="list" :choices="CHOICES" :dependencies="deps" :can-connect="!scene.http" :busy="busy"
+    v-model:product="product" v-model:version="version" :products="list" :choices="CHOICES" :dependencies="deps" :can-connect="!scene.http" :busy="busy" :layout="layout"
     @act="act" @save="save" @open="open" @dependency="dependency" @refresh="toast(t('delivery.refreshed'))"
   />
   <ProtoLinkPick :open="!!picking" :rows="rows" :requirements="plain.requirements" :links="linked" :requirement="picking?.requirement" @close="picking = undefined" @save="saveLinks" />
   <ProtoFilePreview v-if="file" :file="file" @close="file = undefined" @download="say(...OPENED.package)" />
-  <ProtoSwitcher v-if="!bare" :scene="key" :theme="theme" @scene="show" @theme="theme = theme === 'dark' ? 'light' : 'dark'" @locale="setLocale(locale === 'en' ? 'zh' : 'en')" />
+  <ProtoSwitcher v-if="!bare" :layout="layout" @layout="layout = $event" :scene="key" :theme="theme" @scene="show" @theme="theme = theme === 'dark' ? 'light' : 'dark'" @locale="setLocale(locale === 'en' ? 'zh' : 'en')" />
 </template>
