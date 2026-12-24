@@ -1,0 +1,682 @@
+package relay
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// A dependency is another plugin an app uses. Its state is worked out from the
+// installed plugins on every read and never stored, so an app recovers by itself
+// once the dependency is back. Nothing here takes a lock, and none of it may be
+// called while a binding lock is held.
+
+// pluginAt is an installed package a member can reach.
+type pluginAt struct {
+	install  addonInstall
+	service  mcpService
+	manifest *addon.Manifest
+}
+
+// pluginIndex is one member's installed packages, by plugin name.
+type pluginIndex struct {
+	mcp    mcpEffective
+	byName map[string][]pluginAt
+	all    []pluginAt
+}
+
+type pluginIndexKey struct{}
+
+// withPluginIndex lets one read of many plugins look the member's installs up once.
+func withPluginIndex(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pluginIndexKey{}, make(map[string]*pluginIndex))
+}
+
+func (a *App) pluginIndexFor(ctx context.Context, member string) (*pluginIndex, error) {
+	cache, _ := ctx.Value(pluginIndexKey{}).(map[string]*pluginIndex)
+	if found := cache[member]; found != nil {
+		return found, nil
+	}
+	e, err := a.resolveMCP(ctx, member)
+	if err != nil {
+		return nil, err
+	}
+	index := &pluginIndex{mcp: e, byName: make(map[string][]pluginAt)}
+	for _, service := range e.services {
+		if service.AddonInstallID == "" || e.serviceWinners[service.Name] != service.Scope {
+			continue
+		}
+		install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		manifest, err := install.manifest()
+		if err != nil {
+			return nil, err
+		}
+		at := pluginAt{install: install, service: service, manifest: manifest}
+		index.byName[install.Name] = append(index.byName[install.Name], at)
+		index.all = append(index.all, at)
+	}
+	if cache != nil {
+		cache[member] = index
+	}
+	return index, nil
+}
+
+// trustedPlugin: only the directory and the release itself vouch for a name.
+func trustedPlugin(source wire.PluginSource) bool {
+	return source == "official" || source == "builtin"
+}
+
+// choose picks the install that stands for a plugin name: a trusted one before
+// any other, then the widest scope. minRank leaves out scopes too narrow to
+// serve everyone an app is being installed for.
+func (i *pluginIndex) choose(name string, minRank int) (pluginAt, bool) {
+	var chosen pluginAt
+	found := false
+	rank := func(at pluginAt) int {
+		value := mcpScopeRank(at.service.Scope)
+		if trustedPlugin(at.install.Source) {
+			value += 10
+		}
+		return value
+	}
+	for _, at := range i.byName[name] {
+		if mcpScopeRank(at.service.Scope) >= minRank && (!found || rank(at) > rank(chosen)) {
+			chosen, found = at, true
+		}
+	}
+	return chosen, found
+}
+
+func (a *App) dependencyStates(ctx context.Context, member string, m *addon.Manifest) ([]wire.PluginDependency, error) {
+	states, _, err := a.dependencyStatesFrom(ctx, member, m, 0)
+	return states, err
+}
+
+// dependencyStatesFrom also returns the install behind each state, empty where
+// there is none.
+func (a *App) dependencyStatesFrom(ctx context.Context, member string, m *addon.Manifest, minRank int) ([]wire.PluginDependency, []pluginAt, error) {
+	if m == nil || len(m.Dependencies) == 0 {
+		return nil, nil, nil
+	}
+	index, err := a.pluginIndexFor(ctx, member)
+	if err != nil {
+		return nil, nil, err
+	}
+	states := make([]wire.PluginDependency, 0, len(m.Dependencies))
+	installs := make([]pluginAt, 0, len(m.Dependencies))
+	for _, dep := range m.Dependencies {
+		out := wire.PluginDependency{
+			Plugin: dep.Plugin, MinVersion: dep.MinVersion, Optional: dep.Optional, Purpose: wire.LocalText(dep.Purpose),
+		}
+		at, found := index.choose(dep.Plugin, minRank)
+		if !found {
+			out.State, out.Name = "not_in_catalog", a.pluginName(ctx, index, dep.Plugin)
+			if a.catalogOffers(ctx, dep.Plugin, dep.MinVersion) {
+				out.State = "missing"
+			}
+		} else if err := a.installedDependencyState(ctx, index, at, dep, &out); err != nil {
+			return nil, nil, err
+		}
+		states, installs = append(states, out), append(installs, at)
+	}
+	return states, installs, nil
+}
+
+// installedDependencyState takes the first state that applies, in a fixed order.
+func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, at pluginAt, dep addon.Dependency, out *wire.PluginDependency) error {
+	install := at.install
+	out.Name, out.InstallID, out.Version = wire.LocalText(at.manifest.DisplayName), install.ID, install.Version
+	if install.RunKind == "machine" {
+		out.MachineName = a.machineDisplayName(install.RunMachineID.String)
+		if out.MachineName == "" {
+			out.MachineName = install.RunMachineID.String
+		}
+	}
+	switch {
+	case !trustedPlugin(install.Source):
+		out.State = "untrusted"
+	case newerAddonVersion(dep.MinVersion, install.Version) || a.appInstallRevoked(ctx, install) != nil:
+		out.State = "outdated"
+	case install.State == "disabled" || install.State == "active" && at.service.State == "disabled":
+		out.State = "disabled"
+	case install.RunKind == "machine" && !a.addonMachineReady(install.RunMachineID.String):
+		out.State = "machine_offline"
+	default:
+		connected, err := a.dependencyConnected(ctx, index, at)
+		if err != nil {
+			return err
+		}
+		if !connected {
+			out.State = "not_connected"
+			return nil
+		}
+		callable, err := a.callableTools(ctx, index, at)
+		if err != nil {
+			return err
+		}
+		out.State = "ready"
+		for _, tool := range dep.Tools {
+			if _, ok := callable[tool]; !ok {
+				out.State = "tools_missing"
+				out.MissingTools = append(out.MissingTools, toolLabel(at.manifest, tool))
+			}
+		}
+	}
+	return nil
+}
+
+// dependencyConnected reports whether this member's account reaches the plugin.
+func (a *App) dependencyConnected(ctx context.Context, index *pluginIndex, at pluginAt) (bool, error) {
+	if at.service.AuthKind == "none" {
+		return !at.install.awaitsAccount(), nil
+	}
+	// The service row stays off until preparation ends; only the account is
+	// being asked about here.
+	service := at.service
+	service.State = "enabled"
+	access, binding, err := index.mcp.serviceAccess(ctx, service)
+	if err != nil {
+		return false, err
+	}
+	if access != "authorized" && access != "available" {
+		return false, nil
+	}
+	if _, ok := at.manifest.ConnectSite(); ok && mcpBindingAccess(service, binding, mcpNow()) == "authorized" {
+		status := connectionStatus(at.install, at.manifest, service, binding, mcpNow())
+		return status != "expired" && status != "not_connected", nil
+	}
+	return true, nil
+}
+
+// callableTools are the tools of an installed plugin that can be called now, by
+// their names in its manifest. A plugin with dependencies of its own offers
+// none: apps never nest.
+func (a *App) callableTools(ctx context.Context, index *pluginIndex, at pluginAt) (map[string]mcpCatalogTool, error) {
+	out := make(map[string]mcpCatalogTool)
+	if at.install.State != "active" || len(at.manifest.Dependencies) > 0 {
+		return out, nil
+	}
+	rows, err := index.mcp.tools(ctx, at.service.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.Access != "blocked" && !a.addonToolInternal(ctx, at.service, row.Name) {
+			out[row.Name] = row
+		}
+	}
+	return out, nil
+}
+
+func toolLabel(m *addon.Manifest, name string) wire.LocalText {
+	if tool, ok := m.Tools[name]; ok {
+		return wire.LocalText(tool.Label)
+	}
+	return wire.LocalText{ZH: name, EN: name}
+}
+
+// catalogOffers reports whether the directory has a version new enough.
+func (a *App) catalogOffers(ctx context.Context, name, minVersion string) bool {
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	if index == nil {
+		return false
+	}
+	revoked, failed := a.addonRevokedCheck(ctx)
+	release, found := latestAddonRelease(index, name, "", revoked)
+	return found && !*failed && trustedPlugin(wire.PluginSource(release.Source)) && !newerAddonVersion(minVersion, release.Version)
+}
+
+// pluginName is a plugin's display name, from the install or the directory.
+func (a *App) pluginName(ctx context.Context, installed *pluginIndex, name string) wire.LocalText {
+	if installed != nil {
+		if at, found := installed.choose(name, 0); found {
+			return wire.LocalText(at.manifest.DisplayName)
+		}
+	}
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	if index != nil {
+		if listing, err := a.addonCatalogListing(ctx, index, name); err == nil {
+			return listing.DisplayName
+		}
+	}
+	return wire.LocalText{ZH: name, EN: name}
+}
+
+// appDependencyState sums the dependencies up for the app.
+func appDependencyState(states []wire.PluginDependency) string {
+	state := "ready"
+	for _, dep := range states {
+		switch {
+		case dep.State == "ready":
+		case !dep.Optional:
+			return "blocked"
+		default:
+			state = "limited"
+		}
+	}
+	return state
+}
+
+// affectedApps are the member's apps that lose something when this install is
+// switched off or removed (next nil), or replaced by next.
+func (a *App) affectedApps(ctx context.Context, member string, install addonInstall, next *addon.Manifest) ([]wire.PluginAffectedApp, error) {
+	if !trustedPlugin(install.Source) {
+		return nil, nil
+	}
+	index, err := a.pluginIndexFor(ctx, member)
+	if err != nil {
+		return nil, err
+	}
+	// A copy that no app is using can change without anyone noticing.
+	if at, found := index.choose(install.Name, 0); !found || at.install.ID != install.ID {
+		return nil, nil
+	}
+	var out []wire.PluginAffectedApp
+	for _, at := range index.all {
+		if at.manifest.App == nil {
+			continue
+		}
+		for _, dep := range at.manifest.Dependencies {
+			if dep.Plugin != install.Name {
+				continue
+			}
+			item := wire.PluginAffectedApp{InstallID: at.install.ID, Name: wire.LocalText(at.manifest.DisplayName), Effect: "blocked"}
+			if dep.Optional {
+				item.Effect = "limited"
+			}
+			current, err := install.manifest()
+			if err != nil {
+				return nil, err
+			}
+			for _, tool := range dep.Tools {
+				if next != nil {
+					if definition, kept := next.Tools[tool]; kept && !definition.Internal && len(next.Dependencies) == 0 {
+						continue
+					}
+				}
+				item.LostTools = append(item.LostTools, toolLabel(current, tool))
+			}
+			if next == nil || len(item.LostTools) > 0 {
+				out = append(out, item)
+			}
+		}
+	}
+	slices.SortFunc(out, func(x, y wire.PluginAffectedApp) int { return cmp.Compare(x.InstallID, y.InstallID) })
+	return out, nil
+}
+
+// affectedGrew reports whether now holds an app, or a harsher effect, that the
+// person confirming was not shown.
+func affectedGrew(shown, now []wire.PluginAffectedApp) bool {
+	for _, app := range now {
+		if !slices.ContainsFunc(shown, func(old wire.PluginAffectedApp) bool {
+			return old.InstallID == app.InstallID && (old.Effect == app.Effect || old.Effect == "blocked")
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// addDependencyView fills in what an app needs and which apps need this plugin.
+// A failed read leaves them out rather than failing the whole plugin.
+func (a *App) addDependencyView(ctx context.Context, member string, install addonInstall, manifest *addon.Manifest, view *wire.PluginView) {
+	ctx = withPluginIndexIfAbsent(ctx)
+	if manifest.App != nil {
+		if states, err := a.dependencyStates(ctx, member, manifest); err == nil {
+			view.Dependencies, view.AppState = states, appDependencyState(states)
+		}
+	}
+	if used, err := a.affectedApps(ctx, member, install, nil); err == nil {
+		view.UsedBy = used
+	}
+	a.fillDiffDependencies(ctx, member, view.AvailableDiff, nil)
+}
+
+func withPluginIndexIfAbsent(ctx context.Context) context.Context {
+	if ctx.Value(pluginIndexKey{}) != nil {
+		return ctx
+	}
+	return withPluginIndex(ctx)
+}
+
+// fillDiffDependencies gives a diff's dependencies their names and states for
+// this member. It runs when the diff is read, so a stored diff carries nothing
+// about any one member. Without the next manifest, tools are not compared.
+func (a *App) fillDiffDependencies(ctx context.Context, member string, diff *wire.PluginDiff, next *addon.Manifest) {
+	if diff == nil || len(diff.DependenciesAdded)+len(diff.DependenciesChanged)+len(diff.DependenciesRemoved) == 0 {
+		return
+	}
+	index, err := a.pluginIndexFor(ctx, member)
+	if err != nil {
+		return
+	}
+	for _, list := range [][]wire.PluginDependency{diff.DependenciesAdded, diff.DependenciesChanged} {
+		for i := range list {
+			dep := addon.Dependency{Plugin: list[i].Plugin, MinVersion: list[i].MinVersion, Optional: list[i].Optional,
+				Purpose: addon.LocalText(list[i].Purpose)}
+			if next != nil {
+				for _, declared := range next.Dependencies {
+					if declared.Plugin == dep.Plugin {
+						dep = declared
+					}
+				}
+			}
+			probe := &addon.Manifest{Extension: addon.Extension{Dependencies: []addon.Dependency{dep}}}
+			if states, err := a.dependencyStates(ctx, member, probe); err == nil {
+				list[i] = states[0]
+			}
+		}
+	}
+	// The diff names a removed dependency by its plugin name.
+	for i, name := range diff.DependenciesRemoved {
+		diff.DependenciesRemoved[i] = a.pluginName(ctx, index, name.EN)
+	}
+}
+
+// dependencyPlan is what installing an app would do about its dependencies for
+// everyone in the target scope.
+func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPSource, m *addon.Manifest) ([]wire.PluginDependency, []wire.PluginPlanStep, error) {
+	states, _, err := a.dependencyStatesFrom(ctx, member, m, mcpScopeRank(scope))
+	if err != nil {
+		return nil, nil, err
+	}
+	var plan []wire.PluginPlanStep
+	add := func(dep wire.PluginDependency, action string) {
+		plan = append(plan, wire.PluginPlanStep{Plugin: dep.Plugin, Action: action, Optional: dep.Optional})
+	}
+	for _, dep := range states {
+		switch dep.State {
+		case "missing":
+			add(dep, "install")
+			candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: dep.Plugin, Scope: scope, actor: member})
+			if err != nil {
+				continue // installing reports why
+			}
+			if len(candidate.Manifest.Dependencies) > 0 {
+				return nil, nil, addonProblem{Code: "plugin_dependency_nested", Field: "dependencies." + dep.Plugin}
+			}
+			if candidate.Manifest.TakesConnection() {
+				add(dep, "connect")
+			}
+		case "outdated":
+			add(dep, "upgrade")
+		case "disabled":
+			add(dep, "enable")
+		case "not_connected":
+			add(dep, "connect")
+		}
+	}
+	return states, plan, nil
+}
+
+// planChangesPlugins reports whether a plan installs, updates or enables
+// anything, which the person has to see and confirm.
+func planChangesPlugins(plan []wire.PluginPlanStep) bool {
+	return slices.ContainsFunc(plan, func(step wire.PluginPlanStep) bool { return step.Action != "connect" })
+}
+
+// planGrew reports whether installing now would change a plugin the card did
+// not list.
+func planGrew(shown, now []wire.PluginPlanStep) bool {
+	return slices.ContainsFunc(now, func(step wire.PluginPlanStep) bool {
+		return step.Action != "connect" && !slices.Contains(shown, step)
+	})
+}
+
+func (input addonInstallInput) withDependencies() bool {
+	return input.WithDependencies == nil || *input.WithDependencies
+}
+
+// installDependencies brings an app's dependencies up one by one, each in its
+// own transaction. A required one that fails stops there: what is installed
+// stays, and stopped tells the caller to leave the app out.
+func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addonInstallInput, m *addon.Manifest,
+	runOn wire.PluginRunOn) (steps []wire.PluginStep, stopped bool, err error) {
+	if !input.withDependencies() || len(m.Dependencies) == 0 {
+		return nil, false, nil
+	}
+	states, installs, err := a.dependencyStatesFrom(ctx, who.member, m, mcpScopeRank(input.Scope))
+	if err != nil {
+		return nil, false, err
+	}
+	for i, dep := range states {
+		step := wire.PluginStep{Plugin: dep.Plugin, Status: "pending"}
+		if !stopped {
+			step.Status, step.Code = a.installDependency(ctx, who, input, runOn, dep, installs[i])
+			stopped = step.Status == "failed" && !dep.Optional
+		}
+		steps = append(steps, step)
+	}
+	return steps, stopped, nil
+}
+
+// installDependency returns how one dependency ended: done, skipped, or failed
+// with its code.
+func (a *App) installDependency(ctx context.Context, who mcpCaller, app addonInstallInput, runOn wire.PluginRunOn,
+	dep wire.PluginDependency, at pluginAt) (status, code string) {
+	var err error
+	switch dep.State {
+	case "missing":
+		status, err = a.addDependency(ctx, who, app, runOn, dep)
+	case "outdated":
+		if at.install.PendingVersion.Valid {
+			return "skipped", ""
+		}
+		// An update that asks for more is left to its own confirmation.
+		status = "done"
+		_, err = a.upgradeAddon(ctx, who.member, at.install.ID, "", "", false)
+	case "disabled":
+		status = "done"
+		_, err = a.setAddonState(ctx, who.member, at.install.ID, "active", nil)
+	case "not_in_catalog", "untrusted":
+		return "failed", "plugin_dependency_unavailable"
+	default:
+		return "skipped", ""
+	}
+	if err != nil {
+		return "failed", mcpFailureCode(err)
+	}
+	return status, ""
+}
+
+// addDependencyAttempts bounds the wait for another install of the same plugin.
+const addDependencyAttempts = 50
+
+func (a *App) addDependency(ctx context.Context, who mcpCaller, app addonInstallInput, runOn wire.PluginRunOn,
+	dep wire.PluginDependency) (string, error) {
+	input := addonInstallInput{Name: dep.Plugin, Scope: app.Scope, ScopeID: app.ScopeID,
+		IdempotencyKey: opsDigest([]byte(app.IdempotencyKey), []byte(dep.Plugin)), actor: who.member}
+	candidate, err := a.resolveAddonCandidate(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	if len(candidate.Manifest.Dependencies) > 0 {
+		return "", addonProblem{Code: "plugin_dependency_nested"}
+	}
+	if newerAddonVersion(dep.MinVersion, candidate.Manifest.Version) {
+		return "", addonProblem{Code: "plugin_dependency_unavailable"}
+	}
+	input.PreviewHash = candidate.preview(input).PreviewHash
+	options := addonRunOptions(candidate)
+	switch {
+	case slices.Contains(options, runOn.Kind):
+		input.RunOn = runOn
+	case slices.Contains(options, "remote"):
+		input.RunOn.Kind = "remote"
+	default:
+		input.RunOn.Kind = "cloud"
+	}
+	for attempt := 0; ; attempt++ {
+		result, err := a.installAddon(ctx, who, input)
+		if err == nil && result.Status == "already_installed" {
+			return "skipped", nil
+		}
+		// Another install of this plugin holds the prefix until it commits.
+		if err == nil || mcpFailureCode(err) != "plugin_prefix_taken" || attempt == addDependencyAttempts {
+			return "done", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// incompleteInstall is the receipt of an install that stopped partway.
+func incompleteInstall(steps []wire.PluginStep, app, status, code string) wire.PluginInstallResult {
+	return wire.PluginInstallResult{Status: "incomplete",
+		Steps: append(steps, wire.PluginStep{Plugin: app, Status: status, Code: code})}
+}
+
+// failedStepCode is why an install stopped.
+func failedStepCode(steps []wire.PluginStep) string {
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Status == "failed" {
+			return steps[i].Code
+		}
+	}
+	return "plugin_dependency_unavailable"
+}
+
+// keptPlugins names the dependencies that stay after their app is removed.
+func (a *App) keptPlugins(ctx context.Context, member, id string) []wire.LocalText {
+	install, err := a.addons.getInstall(ctx, id)
+	if err != nil {
+		return nil
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return nil
+	}
+	states, err := a.dependencyStates(ctx, member, manifest)
+	if err != nil {
+		return nil
+	}
+	var names []wire.LocalText
+	for _, dep := range states {
+		if dep.InstallID != "" {
+			names = append(names, dep.Name)
+		}
+	}
+	return names
+}
+
+// dependencyLines is what a confirmation card says about other plugins and apps.
+func dependencyLines(frozen addonFrozenChange) []wire.LocalText {
+	lines := []wire.LocalText{}
+	line := func(key string, name wire.LocalText) {
+		text := func(locale agenttext.Locale, value string) string {
+			return agenttext.T(locale, key, agenttext.P{"name": value})
+		}
+		lines = append(lines, wire.LocalText{ZH: text(agenttext.ZH, name.ZH), EN: text(agenttext.EN, cmp.Or(name.EN, name.ZH))})
+	}
+	if preview := frozen.Preview; preview != nil {
+		for _, step := range preview.Plan {
+			for _, dep := range preview.Dependencies {
+				if dep.Plugin != step.Plugin {
+					continue
+				}
+				key := "plugin.approval.dependency." + step.Action
+				if step.Optional {
+					key += ".optional"
+				}
+				line(key, dep.Name)
+			}
+		}
+	}
+	if len(frozen.Affected) > 0 {
+		var zh, en []string
+		for _, app := range frozen.Affected {
+			zh, en = append(zh, app.Name.ZH), append(en, cmp.Or(app.Name.EN, app.Name.ZH))
+		}
+		line("plugin.approval.affected", wire.LocalText{ZH: strings.Join(zh, "、"), EN: strings.Join(en, ", ")})
+	}
+	return lines
+}
+
+// frozenDependencies keeps only what a card shows of a dependency. Its state
+// changes on its own, and a repeated request has to find the same card.
+func frozenDependencies(states []wire.PluginDependency) []wire.PluginDependency {
+	out := make([]wire.PluginDependency, 0, len(states))
+	for _, dep := range states {
+		out = append(out, wire.PluginDependency{Plugin: dep.Plugin, Name: dep.Name, Optional: dep.Optional})
+	}
+	return out
+}
+
+// changeAffects lists the apps a confirmed change would touch.
+func (a *App) changeAffects(ctx context.Context, member, op string, change addonChangeInput, install addonInstall,
+	manifest, next *addon.Manifest) ([]wire.PluginAffectedApp, error) {
+	switch {
+	case op == addonUninstallOp, op == addonSetStateOp && change.State == "disabled":
+		return a.affectedApps(ctx, member, install, nil)
+	case op == addonUpgradeOp:
+		if next == nil {
+			candidate, _, err := a.addonUpdateCandidate(ctx, member, install, manifest, change.Version)
+			if err != nil {
+				return nil, err
+			}
+			next = candidate.Manifest
+		}
+		return a.affectedApps(ctx, member, install, next)
+	}
+	return nil, nil
+}
+
+// confirmationStale reports a card that no longer says what running it would do.
+func (a *App) confirmationStale(ctx context.Context, member, op string, frozen addonFrozenChange) (bool, error) {
+	if input := frozen.Install; input != nil && frozen.Preview != nil && input.withDependencies() {
+		request := *input
+		request.actor = member
+		candidate, err := a.resolveAddonCandidate(ctx, request)
+		if err != nil || len(candidate.Manifest.Dependencies) == 0 {
+			return false, nil // installing reports why
+		}
+		_, plan, err := a.dependencyPlan(ctx, member, input.Scope, candidate.Manifest)
+		return planGrew(frozen.Preview.Plan, plan), err
+	}
+	if frozen.Change == nil || op == addonDisconnectOp {
+		return false, nil
+	}
+	install, _, manifest, err := a.getAddon(ctx, member, frozen.Change.InstallID, false)
+	if err != nil {
+		return false, nil // applying the change reports why
+	}
+	affected, err := a.changeAffects(ctx, member, op, *frozen.Change, install, manifest, nil)
+	return affectedGrew(frozen.Affected, affected), err
+}
+
+// auditDependencyBlocked records an app's call refused because the plugin behind
+// it is not ready.
+func (a *App) auditDependencyBlocked(actor string, app *appIdentity, tool, view string, dep wire.PluginDependency) {
+	if a.audit == nil {
+		return
+	}
+	display := a.appDisplayName(a.backgroundParent(), app.installID, a.accountAgentLocale(actor))
+	detail, _ := json.Marshal(map[string]string{
+		"appInstallId": app.installID, "app": cmp.Or(display, app.name), "tool": tool, "view": view,
+		"plugin": dep.Plugin, "state": dep.State,
+	})
+	a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: "plugin.dependency_blocked", Actor: actor, Target: app.installID, Result: "denied", Detail: string(detail)})
+}

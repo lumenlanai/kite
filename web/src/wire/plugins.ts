@@ -55,6 +55,33 @@ export interface PluginDiff {
   dependenciesAdded?: PluginDependency[]
   dependenciesChanged?: PluginDependency[]
   dependenciesRemoved?: LocalText[]
+  /** 更新后会缺能力的应用（只算请求者自己能看到的）。 */
+  affectedApps?: PluginAffectedApp[]
+}
+
+export interface PluginDependencyRef {
+  plugin: string
+  name: LocalText
+  optional: boolean
+}
+
+export interface PluginAffectedApp {
+  installId: string
+  name: LocalText
+  effect: 'blocked' | 'limited'
+  lostTools?: LocalText[]
+}
+
+export interface PluginPlanStep {
+  plugin: string
+  action: 'install' | 'upgrade' | 'enable' | 'connect'
+  optional: boolean
+}
+
+export interface PluginStep {
+  plugin: string
+  status: 'done' | 'skipped' | 'failed' | 'pending'
+  code?: string
 }
 
 export interface PluginDependency {
@@ -130,6 +157,10 @@ export interface PluginView {
   autoRetryAt?: string
   app?: PluginApp
   connection?: PluginConnection
+  /** dependencies、appState 只在应用上有；usedBy 只在被应用用到的插件上有。 */
+  dependencies?: PluginDependency[]
+  appState?: 'ready' | 'limited' | 'blocked'
+  usedBy?: PluginAffectedApp[]
 }
 
 export interface PluginLastUse {
@@ -171,6 +202,7 @@ export interface PluginListing {
   source: PluginSource
   installId?: string
   app?: boolean
+  dependencies?: PluginDependencyRef[]
 }
 
 export interface PluginInstallPreview {
@@ -180,6 +212,8 @@ export interface PluginInstallPreview {
   signed: boolean
   sha256: string
   previewHash: string
+  dependencies?: PluginDependency[]
+  plan?: PluginPlanStep[]
 }
 
 export interface PluginCardData {
@@ -190,13 +224,17 @@ export interface PluginCardData {
 }
 
 export interface PluginInstallResult {
-  status: 'installed' | 'needs_confirmation' | 'already_installed' | 'upgraded'
+  status: 'installed' | 'needs_confirmation' | 'already_installed' | 'upgraded' | 'incomplete'
   plugin?: PluginView
   callId?: string
   decisionIds?: string[]
   preview?: OpsPreview
   connectCard?: string
   idempotencyKey?: string
+  steps?: PluginStep[]
+  dependencies?: PluginDependency[]
+  plan?: PluginPlanStep[]
+  affectedApps?: PluginAffectedApp[]
 }
 
 export interface PluginCatalogPage {

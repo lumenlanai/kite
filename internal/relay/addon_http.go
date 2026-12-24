@@ -103,7 +103,7 @@ func addonHTTPStatus(code string) int {
 		return http.StatusServiceUnavailable
 	case "plugin_protocol_unsupported", "plugin_signature_invalid", "plugin_package_mismatch",
 		"plugin_revoked", "plugin_run_location_not_allowed", "plugin_kind_unsupported", "mcp_service_managed_by_plugin", "mcp_op_moved", "mcp.tool_renamed",
-		"plugin_app_uses_forbidden", "plugin_requires_unsupported", "plugin_local_unreadable":
+		"plugin_app_uses_forbidden", "plugin_requires_unsupported", "plugin_local_unreadable", "plugin_dependency_nested":
 		return http.StatusUnprocessableEntity
 	case "plugin_prefix_taken", "plugin_already_installed", "plugin_preview_stale":
 		return http.StatusConflict
@@ -165,7 +165,7 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 	if err != nil {
 		return nil, err
 	}
-	ctx = a.withRunnerAskedOnce(ctx)
+	ctx = withPluginIndex(a.withRunnerAskedOnce(ctx))
 	for _, install := range installed {
 		service, err := a.addonService(ctx, install.ID)
 		if err != nil {
@@ -338,13 +338,14 @@ func (a *App) httpUninstallAddon(c *gin.Context) {
 	}
 	id := c.Param("id")
 	ctx := c.Request.Context()
-	var err error
 	if addonCustomKind(id) != "" {
-		_, err = a.changeCustomAddonWeb(ctx, actor, id, "delete")
-	} else {
-		err = a.uninstallAddon(ctx, actor, id, "web")
+		_, err := a.changeCustomAddonWeb(ctx, actor, id, "delete")
+		addonHTTPResult(c, gin.H{"installId": id, "removed": true}, err)
+		return
 	}
-	addonHTTPResult(c, gin.H{"installId": id, "removed": true}, err)
+	kept := a.keptPlugins(ctx, actor, id)
+	err := a.uninstallAddon(ctx, actor, id, "web")
+	addonHTTPResult(c, gin.H{"installId": id, "removed": true, "keptPlugins": kept}, err)
 }
 
 func (a *App) httpAddonCatalog(c *gin.Context) {
@@ -404,6 +405,11 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 		if category != "" && item.Category != category ||
 			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description.ZH+" "+item.Description.EN), query) {
 			continue
+		}
+		// The cached listing is shared, and naming a dependency reads another one.
+		item.Dependencies = slices.Clone(item.Dependencies)
+		for i, dep := range item.Dependencies {
+			item.Dependencies[i].Name = a.pluginName(ctx, nil, dep.Plugin)
 		}
 		if installed, err := a.addonInstallNamed(ctx, "user", actor, name); err == nil {
 			item.InstallID = installed.ID
