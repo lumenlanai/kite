@@ -155,6 +155,7 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 	var diff addon.PluginDiff
 	if found {
 		if candidate, diff, err = a.addonUpdateCandidate(ctx, actor, install, manifest, version); err != nil {
+			a.withdrawAddonUpdate(ctx, install, err)
 			return wire.PluginView{}, err
 		}
 	}
@@ -318,10 +319,7 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		}
 		candidate, diff, err := a.addonUpdateCandidate(ctx, install.InstalledBy, install, old, release.Version)
 		if err != nil {
-			var problem addonProblem
-			if errors.As(err, &problem) && problem.NeedCore != "" && install.AvailableVersion.String == release.Version {
-				a.withdrawAddonUpdate(ctx, install)
-			}
+			a.withdrawAddonUpdate(ctx, install, err)
 			continue
 		}
 		if install.AvailableVersion.String != release.Version {
@@ -340,8 +338,15 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 	}
 }
 
-// withdrawAddonUpdate stops offering an update this core cannot take.
-func (a *App) withdrawAddonUpdate(ctx context.Context, install addonInstall) {
+// withdrawAddonUpdate stops offering any update once the newest release turns
+// out to need a later core: an older one still listed could no longer be
+// installed. A preparation under way keeps the row it started from.
+func (a *App) withdrawAddonUpdate(ctx context.Context, install addonInstall, cause error) {
+	var problem addonProblem
+	if !errors.As(cause, &problem) || problem.NeedCore == "" || !install.AvailableVersion.Valid ||
+		install.PrepareID.Valid || install.PendingVersion.Valid {
+		return
+	}
 	previous := install.UpdatedAtMS
 	install.UpdatedAtMS = mcpNow()
 	install.AvailableVersion, install.AvailableDiff = sql.NullString{}, nil

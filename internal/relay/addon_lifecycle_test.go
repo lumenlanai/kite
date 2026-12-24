@@ -1240,26 +1240,36 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 	app.readBuildInfo = func() (*debug.BuildInfo, bool) {
 		return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
 	}
-	for _, needs := range []struct{ version, minCore string }{{"1.3.0", "0.53.0"}, {"1.4.0", "v0.53.0"}} {
-		buildVersion = "v0.53.0-rc1" // a candidate has what its release has
-		publish(needs.version, "atlas", needs.minCore)
+	// The older update already offered is withdrawn too, by a check and by the
+	// background read of the directory.
+	for _, needs := range []struct {
+		offered, version, minCore string
+		background                bool
+	}{{"1.3.0", "1.4.0", "0.53.0", false}, {"1.5.0", "1.6.0", "v0.53.0", true}} {
+		buildVersion = "v0.52.0"
+		publish(needs.offered, "atlas")
 		later()
 		offered := view(http.MethodPost, path+":check-update")
-		mcpCheck.Equal(t, needs.version, offered.AvailableVersion)
-		buildVersion = "v0.52.0"
+		mcpCheck.Equal(t, needs.offered, offered.AvailableVersion)
+		publish(needs.version, "atlas", needs.minCore)
 		later()
-		for _, reply := range []string{
-			web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusUnprocessableEntity),
-			web.do("alice", http.MethodPost, path+":upgrade", gin.H{"version": needs.version, "previewHash": offered.AvailablePreviewHash}, http.StatusUnprocessableEntity),
-			web.do("alice", http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "atlas"}, http.StatusUnprocessableEntity),
-		} {
-			mcpCheck.Contains(t, reply, `"needCore":"`+needs.minCore+`"`)
+		if needs.background {
+			mcpCheck.NoError(t, app.refreshAddonIndex(t.Context(), nil, app.addons.catalog.keys))
+		} else {
+			for _, reply := range []string{
+				web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusUnprocessableEntity),
+				web.do("alice", http.MethodPost, path+":upgrade", gin.H{"version": needs.version, "previewHash": offered.AvailablePreviewHash}, http.StatusUnprocessableEntity),
+				web.do("alice", http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "atlas"}, http.StatusUnprocessableEntity),
+			} {
+				mcpCheck.Contains(t, reply, `"needCore":"`+needs.minCore+`"`)
+			}
 		}
-		app.refreshOfficialAddonUpdates(t.Context(), app.addons.catalog.index)
 		mcpCheck.Equal(t, "", view(http.MethodGet, path).AvailableVersion)
 	}
+	buildVersion = "v0.53.0-rc1" // a candidate has what its release has
+	mcpCheck.Equal(t, "1.6.0", view(http.MethodPost, path+":check-update").AvailableVersion)
 	buildVersion = "dev" // a build without a release version is not held back
-	mcpCheck.Equal(t, "1.4.0", view(http.MethodPost, path+":check-update").AvailableVersion)
+	mcpCheck.Equal(t, "1.6.0", view(http.MethodPost, path+":check-update").AvailableVersion)
 }
 
 // testUpdateBeforeConnecting: a plugin that waits for its account takes a new

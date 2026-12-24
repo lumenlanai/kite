@@ -214,10 +214,11 @@ func (a *App) syncBackfilledInstall(parent context.Context, id, installID string
 		}
 		defer func() { _ = tx.Rollback() }()
 		// The row stays locked while the guide follows it: one turned on or off
-		// since it was read keeps the guide that change wrote.
-		var current int64
-		err = tx.QueryRowContext(ctx, "SELECT updated_at_ms FROM addon_installs WHERE id=? FOR UPDATE", install.ID).Scan(&current)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && current != install.UpdatedAtMS {
+		// since it was read keeps the guide that change wrote. Other writes to
+		// the row leave the guide to be carried over.
+		var current string
+		err = tx.QueryRowContext(ctx, "SELECT state FROM addon_installs WHERE id=? FOR UPDATE", install.ID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && current != install.State {
 			return nil
 		}
 		if err != nil {
