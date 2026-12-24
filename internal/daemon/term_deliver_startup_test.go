@@ -320,10 +320,10 @@ func TestClaudeMessageSentWhileStarting(t *testing.T) {
 	run("按过回车后别的消息先进来", false, func(t *testing.T, r *slowInputRig) {
 		r.deliver("first", body)
 		r.pass(2 * time.Second)
-		r.typeKeys("\r")
+		r.typeKeys("\r") // 程序还没读到，等着的那条也还没轮到
+		r.dispatch(wire.TypeTermDeliver, wire.TermDeliver{SessionID: slowInputSID, DeliveryID: "second", Text: "第二句", Generation: "g-second", Source: "web", WhenBusy: "interject", NativeQueue: true})
+		r.pass(time.Second)
 		r.be.read(true, false)
-		r.pass(200 * time.Millisecond)
-		r.dispatch(wire.TypeTermDeliver, wire.TermDeliver{SessionID: slowInputSID, DeliveryID: "second", Text: "第二句", Generation: "g-second", Source: "web", WhenBusy: "interject"})
 		r.pass(12 * time.Second)
 		expect(t, r, "", []string{body, "第二句"}, "not_confirmed start_unconfirmed")
 		if n := r.be.typed(body); n != 1 {
@@ -450,6 +450,7 @@ func TestClaudeRecordReadBeforeEndedSessionSettles(t *testing.T) {
 					r.sup.finishTermSession(slowInputSID, r.ps, meta)
 					close(ended)
 				}()
+				defer func() { _ = r.be.Close(); <-ended }()
 				if len(tc.history) == 0 || tc.replaced {
 					r.pass(time.Second)
 				} // 历史里有同一句的那条：趁读取器还没找到文件就送
