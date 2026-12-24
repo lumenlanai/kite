@@ -28,6 +28,8 @@ type VendorSpec struct {
 	// 通道，派过去的工单只会一直空等。派发侧据此显式拒绝（见 relay spawnActionWorker）。
 	OneShotTask bool
 	HostedRun   bool // supports a hosted workspace run
+	// ResumeLastPermission：续接已结束的对话时，沿用用户最后在终端里换成的权限档。
+	ResumeLastPermission bool
 	// ConvPageVerified is only for legacy relay ingress. Remove it when the minimum
 	// supported daemon always reports CapConvPageV1.
 	ConvPageVerified bool
@@ -45,7 +47,7 @@ var VendorMotions = []string{"hop", "spin", "sway", "waddle", "twinkle", "bloom"
 // SupportedVendors 是 kite 支持的 vendor 全集（S），**顺序即前端展示顺序**（稳定）。
 // 新增一等 vendor：在此加一行 + 补该 vendor 的 adapter / ttySpec / config bin 实现。
 var SupportedVendors = []VendorSpec{
-	{Name: "claude", Vendor: "claude-code", Aliases: []string{"claude", "claude-code"}, Bins: []string{"claude"}, Display: "Claude Code", TTYOnly: false, Icon: "claude-code", Motion: "bloom", ConvPageVerified: true, ModelLabel: claudeModelLabel},
+	{Name: "claude", Vendor: "claude-code", Aliases: []string{"claude", "claude-code"}, Bins: []string{"claude"}, Display: "Claude Code", TTYOnly: false, ResumeLastPermission: true, Icon: "claude-code", Motion: "bloom", ConvPageVerified: true, ModelLabel: claudeModelLabel},
 	{Name: "codex", Vendor: "codex", Aliases: []string{"codex"}, Bins: []string{"codex"}, Display: "Codex", TTYOnly: false, Icon: "codex", IconMono: true, Motion: "spin", ConvPageVerified: true},
 	{Name: "opencode", Vendor: "opencode", Aliases: []string{"opencode"}, Bins: []string{"opencode"}, Display: "OpenCode", TTYOnly: false, Icon: "opencode", IconMono: true, Motion: "hop", ConvPageVerified: true},
 	// GitHub Copilot CLI（bin `copilot` / npm @github/copilot）。

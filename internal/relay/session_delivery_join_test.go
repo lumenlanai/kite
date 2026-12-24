@@ -112,7 +112,7 @@ func TestInterjectWhileTurnRunningWritesIntoCurrentTurn(t *testing.T) {
 	}
 	// 钩子待取的行：退回的中间回执只清借来的代际，原因与版本不变；重投不再带旧代际；别的等待原因照常改写（I4、H1）。
 	app := newTestApp()
-	dc, _ := runningTurn(t, app, "s-hold", "claude-code")
+	dc, holdGen := runningTurn(t, app, "s-hold", "claude-code")
 	held := holdInHook(t, app, dc, "s-hold", "h1")
 	note := func(reason string) sessionDelivery {
 		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s-hold", DeliveryID: daemonDeliveryID(held), Outcome: wire.DeliverWaiting, Reason: reason})
@@ -129,6 +129,16 @@ func TestInterjectWhileTurnRunningWritesIntoCurrentTurn(t *testing.T) {
 	}
 	if got := note(wire.WaitAnswer); got.Reason != wire.WaitAnswer || got.Generation != "" {
 		t.Fatalf("别的等待原因应照常改写：%+v", got)
+	}
+	// 确认框自己关掉、这一轮随后结束：对话回到空闲，停在「等你先回答」的那条接着发。
+	app.handleDaemonFrame("M1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "s-hold", Blocked: true, Tool: "Bash", Source: "vendor-hook"}))
+	app.handleDaemonFrame("M1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "s-hold", Source: "turn-ended"}))
+	app.handleDaemonFrame("M1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "s-hold", Generation: holdGen, Code: "completed"}))
+	if s, _ := app.sessions.Get("s-hold"); s.Phase != wire.PhaseReady {
+		t.Fatalf("这一轮结束后对话应回到空闲，phase=%q", s.Phase)
+	}
+	if frames := termDelivers(dc); len(frames) != 1 || frames[0].DeliveryID != daemonDeliveryID(held) || frames[0].Generation != "" {
+		t.Fatalf("排着的那条应恰好再发一次：%+v", frames)
 	}
 }
 

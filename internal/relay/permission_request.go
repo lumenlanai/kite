@@ -113,6 +113,104 @@ func permissionUnchanged(s Session, target wire.PermissionMode) bool {
 	return o != nil && o.PermissionTracked != nil && *o.PermissionTracked && o.PermissionLive == o.Permission
 }
 
+// resumePermission 定一次续接用的档，以及要不要让电脑端按它解析。调用方没指定档时，沿用用户最后换成的那一档，
+// 这时 chosen 为真：续接确认成功之后要把批准档同步成它。
+func (a *App) resumePermission(s Session, auditExtra string, mode wire.PermissionMode) (_ wire.PermissionMode, resolve, chosen bool) {
+	if mode == "" {
+		if last := a.lastChosenPermission(s); last != "" {
+			return last, true, true
+		}
+	}
+	return mode, a.permissionResumeResolves(s.MachineID, auditExtra), false
+}
+
+// lastChosenPermission 是续接一个已结束的对话时要改用的档（只限登记了 ResumeLastPermission 的智能体）：用户最后在终端里换成、与启动时不同的那一档。
+// 空 = 沿用启动时的档。比启动时更宽的，只在机主自己开的对话里、不超出这台电脑设的档时才用，与智能体申请换档同一把尺。
+func (a *App) lastChosenPermission(s Session) wire.PermissionMode {
+	o := s.RuntimeOptions
+	spec, known := wire.VendorSpecByName(s.Agent)
+	if !known || !spec.ResumeLastPermission || o == nil || o.PermissionTracked == nil || !*o.PermissionTracked ||
+		o.PermissionLive == "" || o.PermissionLive == o.Permission {
+		return ""
+	}
+	if r := s.PermissionRecord; r != nil && (r.Pending != nil || r.Last != nil && r.Last.State == wire.PermissionRequestUnconfirmed) {
+		return ""
+	}
+	conn, online := a.hub.DaemonConn(s.MachineID)
+	caps := a.reportedDispatchCaps(s.MachineID, s.Agent)
+	if !online || !conn.sessionResumeModeV2Cap || caps == nil || !slices.Contains(caps.PermissionModes, o.PermissionLive) {
+		return ""
+	}
+	last := wire.PermissionMode(o.PermissionLive)
+	if wire.PermissionModeNoWider(s.Vendor, o.PermissionLive, o.Permission) {
+		return last
+	}
+	if owner, err := a.ownsMachineStrictChecked(s.StartedBy, s.MachineID); err != nil || !owner {
+		return ""
+	}
+	scope, active, err := a.effectiveScope(s.StartedBy, s.MachineID)
+	if err != nil || !active {
+		return ""
+	}
+	limit := permissionModeFromScope(scope, s.Agent, false)
+	if limit == "" || limit == permissionModeDefault {
+		limit = wire.PermissionMode(wire.PermissionModeDefaultReference(s.Vendor))
+	}
+	if !wire.PermissionModeNoWider(s.Vendor, o.PermissionLive, string(limit)) {
+		return ""
+	}
+	return last
+}
+
+// notePermissionResume 记下这次续接沿用了用户最后换成的档；别的续接清掉上一次没用上的记号。调用方持会话生命周期锁。
+func (a *App) notePermissionResume(sid, runID string, chosen bool) {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	if !chosen {
+		delete(a.permissionResumes, sid)
+		return
+	}
+	if a.permissionResumes == nil {
+		a.permissionResumes = make(map[string]string)
+	}
+	a.permissionResumes[sid] = runID
+}
+
+// confirmPermissionResume 在一次续接起好之后，把批准档同步成电脑端回报的这次实际用的档；没起好、换了一次运行，
+// 或正在换档时都不写。要拿 permissionRequestMu，调用方不得持任何生命周期锁。
+func (a *App) confirmPermissionResume(sid string) {
+	a.permissionSwitchMu.Lock()
+	runID, noted := a.permissionResumes[sid]
+	a.permissionSwitchMu.Unlock()
+	if !noted {
+		return
+	}
+	a.permissionRequestMu.Lock()
+	defer a.permissionRequestMu.Unlock()
+	s, ok := a.sessions.Get(sid)
+	current := ok && s.RunID == runID && s.EndedAt == nil
+	if current && s.Phase == wire.PhasePreparing {
+		return // 只登记了、还没起好
+	}
+	a.permissionSwitchMu.Lock()
+	if a.permissionResumes[sid] == runID {
+		delete(a.permissionResumes, sid)
+	}
+	a.permissionSwitchMu.Unlock()
+	if !current || s.RuntimeOptions == nil || s.RuntimeOptions.Permission == "" {
+		return
+	}
+	actual, r := wire.PermissionMode(s.RuntimeOptions.Permission), s.PermissionRecord
+	if r == nil || r.Pending != nil || r.Approved == "" || r.Approved == actual {
+		return
+	}
+	record := *r
+	record.Approved = actual
+	if err := a.sessions.SetPermissionRecord(sid, &record); err != nil {
+		a.log.Warn("续接后更新权限记录失败", zap.String("session", sid), zap.Error(err))
+	}
+}
+
 // canSwitchPermission 是「谁能换」的唯一判定：本人网页登录，且这个账号换得了这个对话。查归属出错按不能换。
 func (a *App) canSwitchPermission(identity Identity, session Session) bool {
 	if !a.isUserWebIdentity(identity) {
