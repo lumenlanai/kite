@@ -5,13 +5,18 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/lib/containerprovider"
@@ -233,6 +238,207 @@ func TestContainerLifecycle(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Only the platform, object storage and the container's computer are replaced here.
+func TestContainerSaveContinuesAfterFailure(t *testing.T) {
+	db, ctx := historyTestMySQL(t)
+	platformKey := regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`) // the platform's own rule
+	const signed = "https://objects.invalid/snapshot?Signature=signed-secret"
+	conflict, failing := []byte(`{"error":{"code":"storage_idempotency_conflict"}}`), []byte(`{"error":{"code":"storage_usage_unavailable"}}`)
+	for _, row := range []struct {
+		name                            string
+		upload                          wire.ContainerSnapshotResult // answer to the first upload
+		refuse                          []byte                       // the platform's answer while refusing
+		refusals, recordFails, reserves int
+		lostAnswer                      bool
+		seq                             int64
+		ops, deleted, step, reason      string
+	}{
+		{name: "failed upload", upload: wire.ContainerSnapshotResult{Code: "snapshot_upload_failed", Detail: "HTTP 403 AccessDenied " + signed}, ops: "pack4 upload4 upload4", reserves: 1, seq: 4, deleted: "3", step: "upload", reason: "HTTP 403 AccessDenied"},
+		{name: "lost reservation answer", lostAnswer: true, ops: "pack4 upload4", reserves: 2, seq: 4, deleted: "3", step: "reserve", reason: "connection reset"},
+		{name: "failed registration", recordFails: 1, ops: "pack4 upload4", reserves: 1, seq: 4, deleted: "3", step: "record", reason: "ledger busy"},
+		{name: "number refused by the edition", refusals: 1, ops: "pack4 pack5 upload5", reserves: 2, seq: 5, deleted: "3 4", step: "reserve", reason: "storage_usage_unavailable"},
+		{name: "number refused by the platform", refuse: conflict, refusals: 1, ops: "pack4 pack5 upload5", reserves: 2, seq: 5, deleted: "3 4", step: "reserve", reason: "storage_idempotency_conflict"},
+		{name: "object already stored", upload: wire.ContainerSnapshotResult{Code: "snapshot_upload_exists"}, ops: "pack4 upload4 pack5 upload5", reserves: 2, seq: 5, deleted: "3 4", step: "upload", reason: "snapshot_upload_exists"},
+		{name: "platform failing", refuse: failing, refusals: 9, ops: "pack4", reserves: 3, seq: 3, step: "reserve", reason: "storage_usage_unavailable"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			a := newTestApp()
+			core, logs := observer.New(zap.WarnLevel)
+			a.log = zap.New(core)
+			var reserves, deleted []string
+			access := &ext.ContainerWorkspaceAccess{
+				SetReady: func(bool) {}, Available: func() bool { return true }, Bucket: func() string { return "fixture" },
+				Prefixes: func(context.Context) (int, []byte, error) { return 503, nil, nil },
+				Reserve: func(_ context.Context, body []byte) (string, []byte, error) {
+					var request struct{ IdempotencyKey string }
+					if json.Unmarshal(body, &request) != nil || !platformKey.MatchString(request.IdempotencyKey) {
+						t.Errorf("the platform rejects key %q", request.IdempotencyKey)
+					}
+					reserves = append(reserves, string(body))
+					switch {
+					case row.lostAnswer && len(reserves) == 1:
+						return "", nil, errors.New("connection reset")
+					case len(reserves) <= row.refusals:
+						return "storage_usage_unavailable", row.refuse, nil
+					}
+					return "", []byte(`{"code":0,"data":{"id":"res_fixture"}}`), nil
+				},
+				Record: func(_ context.Context, event ext.StorageEvent) error {
+					if event.Present && row.recordFails > 0 {
+						row.recordFails--
+						return errors.New("ledger busy")
+					}
+					return nil
+				},
+				Delete: func(_ context.Context, key string) error {
+					deleted = append(deleted, key[strings.LastIndex(key, "/")+1:])
+					return nil
+				},
+			}
+			a.InstallContainerStartup(&relaytest.ContainerProvider{}, ext.ContainerStartup{DB: db.db, Workspace: access, Signer: containerRuntimeSignerFixture{}, SignerEndpoint: "https://objects.invalid", Ready: true})
+			machine, stamp := "m-save-"+uuid.NewString(), time.Now().UnixMilli()
+			v := containerRecord{ID: "dc_" + uuid.NewString(), Owner: "save-" + uuid.NewString(), Name: "fixture", Agent: "deepseek-harness", Channel: "byok", Purpose: "interactive", Spec: "1c2g", State: "running", Provider: "aliyuneci", MachineID: sql.NullString{String: machine, Valid: true}, SavedSeq: 3, SavedAtMS: stamp - 1000, CreatedAtMS: stamp - 2000, UpdatedAtMS: stamp}
+			if err := a.Operations().store.create(ctx, v); err != nil {
+				t.Fatal(err)
+			}
+			peer := seedOwnedMachine(a, v.Owner, machine, "")
+			peer.containerMode = true
+			var ops []string
+			go func() {
+				for {
+					var message outMsg
+					select {
+					case <-peer.closed:
+						return
+					case message = <-peer.send:
+					}
+					var request wire.ContainerSnapshotRequest
+					if message.json.Type != wire.TypeContainerSnapshotRequest || message.json.Decode(&request) != nil {
+						continue
+					}
+					ops = append(ops, request.Op+strconv.FormatInt(request.Seq, 10))
+					result := wire.ContainerSnapshotResult{Status: "ok", Bytes: 8, SHA256: strings.Repeat("a", 64)}
+					if request.Op == "upload" && row.upload.Code != "" {
+						result, row.upload = row.upload, wire.ContainerSnapshotResult{}
+					}
+					result.ReqID, result.ContainerID, result.Op, result.Seq = request.ReqID, v.ID, request.Op, request.Seq
+					a.handleDaemonFrame(machine, relaytest.Frame(t, wire.TypeContainerSnapshotResult, result))
+				}
+			}()
+			got, err := a.Operations().saveAndRelease(ctx, v.Owner, v.ID, "stop")
+			if err != nil || got.State != "stopped" || got.SavedSeq != row.seq || (got.LastCode == ext.ContainerSaveFailed) != (row.seq == 3) {
+				t.Fatalf("state=%s code=%s seq=%d err=%v ops=%v", got.State, got.LastCode, got.SavedSeq, err, ops)
+			}
+			if strings.Join(ops, " ") != row.ops || strings.Join(deleted, " ") != row.deleted || len(reserves) != row.reserves {
+				t.Fatalf("ops=%v deleted=%v reservations=%d", ops, deleted, len(reserves))
+			}
+			if row.lostAnswer && reserves[0] != reserves[1] {
+				t.Fatal("a lost answer was asked again with a different request", reserves)
+			}
+			failures := append(logs.FilterMessage("container save failed").All(), observer.LoggedEntry{})
+			if f := failures[0].ContextMap(); f["container"] != v.ID || f["seq"] != int64(4) || f["attempt"] != int64(1) || f["step"] != row.step || !strings.Contains(f["reason"].(string), row.reason) || strings.Contains(f["reason"].(string), "signed-secret") {
+				t.Fatalf("save failure log: %v", f)
+			}
+		})
+	}
+}
+
+func TestContainerReleaseRetrySchedule(t *testing.T) {
+	db, ctx := historyTestMySQL(t)
+	for _, from := range []string{"running", "starting"} {
+		t.Run(from, func(t *testing.T) {
+			a := newTestApp()
+			provider := &relaytest.ContainerProvider{Fail: errors.New("deletion pending")}
+			a.InstallContainerStartup(provider, ext.ContainerStartup{DB: db.db, Ready: true, Workspace: &ext.ContainerWorkspaceAccess{SetReady: func(bool) {}}})
+			service := a.Operations()
+			var clock atomic.Int64
+			clock.Store(time.Now().UnixMilli())
+			service.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+			service.afterSave = nil
+			service.save = func(_ context.Context, v containerRecord) (containerSnapshot, error) {
+				return containerSnapshot{Seq: v.SavedSeq + 1, Bytes: 1, AtMS: clock.Add((20 * time.Minute).Milliseconds())}, nil
+			}
+			v := containerRecord{ID: "dc_" + uuid.NewString(), Owner: "release-" + uuid.NewString(), Name: "fixture", Agent: "deepseek-harness", Channel: "byok", Purpose: "interactive", Spec: "1c2g", State: from, Provider: "aliyuneci", ProviderRef: `{"groupId":"eci-release"}`, MachineID: sql.NullString{String: "m-release-" + uuid.NewString(), Valid: true}, CreatedAtMS: 1, UpdatedAtMS: clock.Load() - 1000}
+			if err := service.store.create(ctx, v); err != nil {
+				t.Fatal(err)
+			}
+			seedOwnedMachine(a, v.Owner, v.MachineID.String, "")
+			// next waits for the retry that the last failure scheduled.
+			next := func() containerDeadline {
+				t.Helper()
+				for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+					control := a.Timers()
+					control.mu.Lock()
+					deadlines := slices.Clone(control.deadlines)
+					control.mu.Unlock()
+					if i := slices.IndexFunc(deadlines, func(d containerDeadline) bool { return d.id == v.ID && d.kind == "release" }); i >= 0 {
+						return deadlines[i]
+					}
+				}
+				t.Fatal("no release retry scheduled")
+				return containerDeadline{}
+			}
+			if from == "running" {
+				a.saveContainerBackground(a.loadContainerState(), v.Owner, v.ID, "stop")
+			} else {
+				a.failContainerStartup(ctx, a.loadContainerState(), v)
+			}
+			round := func(at int64) {
+				t.Helper()
+				clock.Store(at)
+				if _, err := a.containerDeadlineRound(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := clock.Load()
+			for i, seconds := range []int64{15, 30, 60, 120, 300, 600, 600} {
+				due := next()
+				if got := due.at - clock.Load(); got != seconds*1000 || provider.Deletes() != i+1 {
+					t.Fatalf("retry %d after %dms with %d attempts, want %ds", i+1, got, provider.Deletes(), seconds)
+				}
+				round(due.at - 1)
+				if err := service.releaseSweep(ctx, v.Owner); err != nil || provider.Deletes() != i+1 {
+					t.Fatal("released ahead of the schedule", provider.Deletes(), err)
+				}
+				round(due.at)
+			}
+			next()
+			// A restarted relay knows only the stored times.
+			clock.Add((3 * time.Minute).Milliseconds())
+			state := a.loadContainerState()
+			state.control = newContainerRuntime()
+			service.retries = state.control
+			a.containerState.Store(&state)
+			if err := a.restoreContainerRuntime(ctx, state); err != nil {
+				t.Fatal(err)
+			}
+			due := next()
+			if got := due.at - first; got != (38*time.Minute + 45*time.Second).Milliseconds() {
+				t.Fatalf("restarted relay retries %dms after the first failure", got)
+			}
+			// Only this container's retry may run; the shared database holds other rows.
+			state.control.mu.Lock()
+			state.control.deadlines = containerDeadlineHeap{due}
+			state.control.mu.Unlock()
+			round(due.at)
+			if due = next(); due.at-clock.Load() != (10 * time.Minute).Milliseconds() {
+				t.Fatalf("restarted relay fell back to %dms", due.at-clock.Load())
+			}
+			provider.Fail = nil
+			round(due.at)
+			for until := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				got, err := service.store.get(ctx, v.Owner, v.ID)
+				if err == nil && got.ProviderRef == "" && containerInactive(got) {
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatalf("not released: state=%s ref=%s err=%v", got.State, got.ProviderRef, err)
+				}
+			}
+		})
+	}
 }
 
 type containerRestartSnapshotFixture struct {

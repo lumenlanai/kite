@@ -104,13 +104,13 @@ func (s *containerTicketService) issueTicket(ctx context.Context, owner, id stri
 	return s.noteResult(owner, id, "flag_off")
 }
 
-func (s *containerTicketService) noteResult(owner, id, result string) error {
+func (s *containerTicketService) noteResult(owner, id, result string, more ...zap.Field) error {
 	containerTicketIssueTotal.WithLabelValues(result).Inc()
 	if result == "sent" {
 		return nil
 	}
 	if s.log != nil {
-		s.log.Warn("container model ticket unavailable", zap.String("container", id), zap.String("owner", agentKeyHash(owner)[:12]), zap.String("reason", result))
+		s.log.Warn("container model ticket unavailable", append([]zap.Field{zap.String("container", id), zap.String("owner", agentKeyHash(owner)[:12]), zap.String("reason", result)}, more...)...)
 	}
 	return containerTicketFailure(result)
 }

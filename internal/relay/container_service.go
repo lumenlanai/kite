@@ -58,7 +58,7 @@ type containerService struct {
 	save             func(context.Context, containerRecord) (containerSnapshot, error)
 	export           func(context.Context, containerRecord) (string, error)
 	releaseSnapshot  func(context.Context, containerRecord) error
-	afterSave        func(context.Context, containerRecord) error
+	afterSave        func(ctx context.Context, v containerRecord, first int64) error
 	publish          func(containerRecord)
 	notify           func(context.Context, containerRecord, string) error
 	retireMachine    func(context.Context, containerRecord) error
@@ -67,6 +67,7 @@ type containerService struct {
 	created          func(containerRecord)
 	// restore puts a team workspace backup into the volumes before the container is created.
 	restore func(context.Context, containerRecord) error
+	retries *containerRuntime // schedules the next try after a failed release
 	log     *zap.Logger
 }
 
@@ -104,7 +105,7 @@ func shortOwner(owner string) string {
 }
 
 func (s *containerService) millis() int64 {
-	if s.now != nil {
+	if s != nil && s.now != nil {
 		return s.now().UnixMilli()
 	}
 	return time.Now().UnixMilli()
@@ -498,7 +499,7 @@ func (s *containerService) startInstance(ctx context.Context, v containerRecord,
 		if err != nil {
 			return v, err
 		}
-		// Keep provider_ref on failed cleanup for releaseSweep's ten-minute retry.
+		// Keep provider_ref on failed cleanup; releaseInstance schedules the retry.
 		if v.ProviderRef != "" {
 			if cleaned, cleanupErr := s.releaseInstance(ctx, v); cleanupErr == nil {
 				v = cleaned
@@ -568,6 +569,17 @@ func (s *containerService) releaseInstance(ctx context.Context, v containerRecor
 	if v.ProviderRef == "" {
 		return v, nil
 	}
+	s.retries.beginRelease(v, s.millis())
+	released, err := s.releaseReference(ctx, v)
+	if err != nil {
+		s.retries.releaseFailed(v.ID, s.millis())
+	} else {
+		s.retries.releaseDone(v.ID)
+	}
+	return released, err
+}
+
+func (s *containerService) releaseReference(ctx context.Context, v containerRecord) (containerRecord, error) {
 	if s.provider == nil {
 		return v, errors.New("feature_unavailable")
 	}
@@ -630,6 +642,20 @@ func (s *containerService) releaseInstance(ctx context.Context, v containerRecor
 	})
 }
 
+// containerSaveResult returns the final event of a save that already ended, or ""
+// while the files still have to be saved.
+func containerSaveResult(v containerRecord) string {
+	switch {
+	case v.LastCode == ext.ContainerQuotaExceeded:
+		return "quota"
+	case v.LastCode == ext.ContainerSaveFailed:
+		return "save_failed"
+	case v.SavedSeq > 0 && v.SavedAtMS >= v.UpdatedAtMS:
+		return "saved"
+	}
+	return ""
+}
+
 func (s *containerService) saveAndRelease(ctx context.Context, owner, id, event string) (containerRecord, error) {
 	unlock, lockErr := s.locks.LockCtx(ctx, id)
 	if lockErr != nil {
@@ -653,36 +679,29 @@ func (s *containerService) saveAndRelease(ctx context.Context, owner, id, event 
 		return v, errors.New("feature_unavailable")
 	}
 
-	finalEvent := "save_failed"
-	switch {
-	case v.LastCode == ext.ContainerQuotaExceeded:
-		finalEvent = "quota"
-	case v.LastCode == ext.ContainerSaveFailed:
-		finalEvent = "save_failed"
-	case v.SavedSeq > 0 && v.SavedAtMS >= v.UpdatedAtMS:
-		finalEvent = "saved"
-	default:
+	// Without the number saved before this one, look back as far as a save can skip.
+	previous := v.SavedSeq - 1 - containerSaveSkips
+	finalEvent := containerSaveResult(v)
+	if finalEvent == "" {
+		previous = v.SavedSeq
 		var snapshot containerSnapshot
-		for attempt := 0; attempt < 3; attempt++ {
-			snapshot, err = s.save(ctx, v)
-			if err == nil {
-				finalEvent = "saved"
-				break
-			}
-			if err.Error() == ext.ContainerQuotaExceeded {
-				finalEvent = "quota"
-				break
-			}
-			if ctx.Err() != nil {
-				return v, ctx.Err()
-			}
+		snapshot, err = s.save(ctx, v)
+		switch {
+		case err == nil:
+			finalEvent = "saved"
+		case err.Error() == ext.ContainerQuotaExceeded:
+			finalEvent = "quota"
+		case ctx.Err() != nil:
+			return v, ctx.Err()
+		default:
+			finalEvent = "save_failed"
 		}
 		v, err = s.store.mutate(ctx, owner, id, func(current *containerRecord) error {
 			if current.State != "saving" {
 				return errors.New("invalid_state")
 			}
 			if finalEvent == "saved" {
-				if snapshot.Seq != current.SavedSeq+1 || snapshot.Bytes < 0 || snapshot.AtMS <= 0 {
+				if snapshot.Seq <= current.SavedSeq || snapshot.Bytes < 0 || snapshot.AtMS <= 0 {
 					return errors.New("invalid_state")
 				}
 				current.SavedSeq = snapshot.Seq
@@ -702,10 +721,11 @@ func (s *containerService) saveAndRelease(ctx context.Context, owner, id, event 
 		if err != nil {
 			return v, err
 		}
+		s.retries.startRelease(v.ID) // counted from here, however long the save took
 	}
 
 	if finalEvent == "saved" && s.afterSave != nil {
-		if err = s.afterSave(ctx, v); err != nil {
+		if err = s.afterSave(ctx, v, previous); err != nil {
 			return v, err
 		}
 	}
@@ -822,7 +842,23 @@ func (s *containerService) archiveSweep(ctx context.Context, owner string) error
 	return nil
 }
 
-// Called every ten minutes. Failed references are retained across restarts.
+// retryRelease is the scheduled retry for a container that is no longer in use.
+func (s *containerService) retryRelease(ctx context.Context, id string) error {
+	unlock, err := s.locks.LockCtx(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	v, err := s.store.getByID(ctx, id)
+	if err != nil || v.ProviderRef == "" || !containerInactive(v) {
+		return err
+	}
+	_, err = s.releaseInstance(ctx, v)
+	return err
+}
+
+// Called every ten minutes. Failed references are retained across restarts, and
+// references this process already has a retry for are left to that retry.
 func (s *containerService) releaseSweep(ctx context.Context, owner string) error {
 	records, err := s.store.list(ctx, owner)
 	if err != nil {
@@ -832,7 +868,7 @@ func (s *containerService) releaseSweep(ctx context.Context, owner string) error
 	for _, v := range records {
 		switch v.State {
 		case "stopped", "start_failed", "out_of_stock", ext.ContainerUsageLimited, "archived":
-			if v.ProviderRef != "" {
+			if v.ProviderRef != "" && !s.retries.releaseScheduled(v.ID, s.millis()) {
 				if _, err = s.releaseInstance(ctx, v); err != nil {
 					s.logger().Warn("container release will retry", append([]zap.Field{zap.String("container", v.ID), zap.String("state", v.State), zap.String("source", "release_sweep")}, s.errorFields(err)...)...)
 					failures = append(failures, err)

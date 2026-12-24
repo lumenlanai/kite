@@ -64,6 +64,96 @@ type containerRuntime struct {
 	finishing      map[string]bool
 	ready          map[string]bool
 	deadlines      containerDeadlineHeap
+	releases       map[string]containerRelease
+}
+
+// containerReleaseRetries spaces the attempts to free a container's cloud
+// resources. The last interval repeats until one succeeds.
+var containerReleaseRetries = [...]time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute}
+
+// containerRelease is how far the retries of one failed release have got.
+type containerRelease struct {
+	failures int
+	next     int64
+}
+
+func containerReleaseDelay(failures int) int64 {
+	return containerReleaseRetries[min(failures, len(containerReleaseRetries)-1)].Milliseconds()
+}
+
+// containerReleasePosition works out from the stored times how many retries are
+// behind a release and when the next is due. A restarted relay continues there
+// instead of starting over with the short intervals.
+func containerReleasePosition(v containerRecord, now int64) (failures int, next int64) {
+	next = max(v.UpdatedAtMS, v.SavedAtMS) + containerReleaseDelay(0)
+	for next <= now {
+		failures++
+		delay := containerReleaseDelay(failures)
+		if failures >= len(containerReleaseRetries) {
+			next += (now - next) / delay * delay
+		}
+		next += delay
+	}
+	return failures, next
+}
+
+func (r *containerRuntime) beginRelease(v containerRecord, now int64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, known := r.releases[v.ID]; !known {
+		failures, _ := containerReleasePosition(v, now)
+		r.releases[v.ID] = containerRelease{failures: failures}
+	}
+}
+
+func (r *containerRuntime) startRelease(id string) {
+	if r != nil {
+		r.mu.Lock()
+		r.releases[id] = containerRelease{}
+		r.mu.Unlock()
+	}
+}
+
+func (r *containerRuntime) releaseDone(id string) {
+	if r != nil {
+		r.mu.Lock()
+		delete(r.releases, id)
+		r.mu.Unlock()
+	}
+}
+
+func (r *containerRuntime) releaseFailed(id string, now int64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	release := r.releases[id]
+	if release.next > now {
+		return // already scheduled
+	}
+	r.releases[id] = containerRelease{failures: release.failures + 1, next: now + containerReleaseDelay(release.failures)}
+	heap.Push(&r.deadlines, containerDeadline{at: r.releases[id].next, id: id, kind: "release"})
+}
+
+func (r *containerRuntime) resumeRelease(v containerRecord, now int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	failures, next := containerReleasePosition(v, now)
+	r.releases[v.ID] = containerRelease{failures: failures + 1, next: next}
+	heap.Push(&r.deadlines, containerDeadline{at: next, id: v.ID, kind: "release"})
+}
+
+func (r *containerRuntime) releaseScheduled(id string, now int64) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.releases[id].next > now
 }
 
 func (r *containerRuntime) requestStop(id string) { r.mu.Lock(); r.stopAfter[id] = true; r.mu.Unlock() }
@@ -93,6 +183,7 @@ func (r *containerRuntime) record(v containerRecord) {
 	}
 	switch v.State {
 	case "starting":
+		delete(r.releases, v.ID)
 		heap.Push(&r.deadlines, containerDeadline{at: v.UpdatedAtMS + containerStartDeadline.Milliseconds(), id: v.ID, kind: "start", epoch: v.UpdatedAtMS})
 	case "idle":
 		heap.Push(&r.deadlines, containerDeadline{at: v.IdleDeadlineMS, id: v.ID, kind: "idle"})
@@ -127,8 +218,23 @@ func (a *App) saveContainerBackground(containerState containerRuntimeState, owne
 	ctx, cancel := context.WithTimeout(schedule.WithSource(a.backgroundParent(), "ca1.container.save"), 65*time.Minute)
 	defer cancel()
 	if _, err := containerState.service.saveAndRelease(ctx, owner, id, event); err != nil {
-		containerState.control.push(containerDeadline{at: time.Now().Add(10 * time.Minute).UnixMilli(), id: id, kind: "saving"})
+		containerState.retrySaving(id)
 		a.log.Warn("container save or release will retry", append([]zap.Field{zap.String("container", id), zap.String("event", event)}, containerState.service.errorFields(err)...)...)
+	}
+}
+
+// retrySaving covers failures outside the release, which schedules its own retry.
+func (s containerRuntimeState) retrySaving(id string) {
+	if now := s.service.millis(); !s.control.releaseScheduled(id, now) {
+		s.control.push(containerDeadline{at: now + (10 * time.Minute).Milliseconds(), id: id, kind: "saving"})
+	}
+}
+
+func (a *App) retryContainerRelease(containerState containerRuntimeState, id string) {
+	ctx, cancel := context.WithTimeout(schedule.WithSource(a.backgroundParent(), "ca1.container.release.retry"), 5*time.Minute)
+	defer cancel()
+	if err := containerState.service.retryRelease(ctx, id); err != nil {
+		a.log.Warn("container release will retry", append([]zap.Field{zap.String("container", id), zap.String("source", "release_retry")}, containerState.service.errorFields(err)...)...)
 	}
 }
 func (a *App) containerDeadlineRound(ctx context.Context) (schedule.Outcome, error) {
@@ -138,7 +244,7 @@ func (a *App) containerDeadlineRound(ctx context.Context) (schedule.Outcome, err
 	}
 	did := false
 	for batch := 0; batch < 32; batch++ {
-		deadline, ok := containerState.control.pop(time.Now().UnixMilli())
+		deadline, ok := containerState.control.pop(containerState.service.millis())
 		if !ok {
 			break
 		}
@@ -146,7 +252,7 @@ func (a *App) containerDeadlineRound(ctx context.Context) (schedule.Outcome, err
 		if err := a.runContainerDeadline(ctx, containerState, deadline); err != nil {
 			deadline.attempt++
 			a.log.Warn("container deadline will retry", append([]zap.Field{zap.String("container", deadline.id), zap.String("kind", deadline.kind), zap.Int("attempt", deadline.attempt)}, containerState.service.errorFields(err)...)...)
-			deadline.at = time.Now().Add(time.Minute).UnixMilli()
+			deadline.at = containerState.service.millis() + time.Minute.Milliseconds()
 			containerState.control.push(deadline)
 		}
 	}
@@ -181,7 +287,7 @@ func (a *App) runContainerDeadline(ctx context.Context, containerState container
 	if err != nil {
 		return err
 	}
-	now := time.Now().UnixMilli()
+	now := containerState.service.millis()
 	switch d.kind {
 	case "run_start":
 		if a.containerRuns == nil {
@@ -232,7 +338,7 @@ func (a *App) runContainerDeadline(ctx context.Context, containerState container
 				ctx, cancel := context.WithTimeout(schedule.WithSource(a.backgroundParent(), "ca1.container.idle"), 65*time.Minute)
 				defer cancel()
 				if err := containerState.service.idleTick(ctx, v.Owner, v.ID); err != nil {
-					containerState.control.push(containerDeadline{at: time.Now().Add(10 * time.Minute).UnixMilli(), id: v.ID, kind: "saving"})
+					containerState.retrySaving(v.ID)
 				}
 			}()
 		}
@@ -240,6 +346,15 @@ func (a *App) runContainerDeadline(ctx context.Context, containerState container
 		if v.State == "stopped" && v.Restarting && v.UpdatedAtMS == d.epoch {
 			_, err = containerState.service.startContainer(ctx, v.Owner, v.ID, true)
 			return err
+		}
+	case "release":
+		switch {
+		case v.State == "saving":
+			go a.saveContainerBackground(containerState, v.Owner, v.ID, "")
+		case v.ProviderRef != "" && containerInactive(v):
+			go a.retryContainerRelease(containerState, v.ID)
+		default:
+			containerState.control.releaseDone(v.ID)
 		}
 	case "saving":
 		if v.State == "saving" {
@@ -352,8 +467,11 @@ func (a *App) restoreContainerRuntime(ctx context.Context, containerState contai
 		if v.State == "running" || v.State == "idle" {
 			containerState.control.push(containerDeadline{at: time.Now().Add(2 * time.Minute).UnixMilli(), id: v.ID, kind: "lost"})
 		}
-		if v.State == "saving" {
-			containerState.control.push(containerDeadline{at: time.Now().UnixMilli(), id: v.ID, kind: "saving"})
+		switch now := containerState.service.millis(); {
+		case v.State == "saving" && (v.ProviderRef == "" || containerSaveResult(v) == ""):
+			containerState.control.push(containerDeadline{at: now, id: v.ID, kind: "saving"})
+		case v.State == "saving", v.ProviderRef != "" && containerInactive(v):
+			containerState.control.resumeRelease(v, now)
 		}
 	}
 	return nil

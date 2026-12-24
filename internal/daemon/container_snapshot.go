@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -16,12 +17,14 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/lib/containerspec"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -374,9 +377,32 @@ func containerSignedRequest(ctx context.Context, method, target string, body io.
 	}
 	return req, nil
 }
+
+var (
+	errContainerUploadExists = errors.New("object already exists")
+	containerStorageCode     = regexp.MustCompile(`<Code>([A-Za-z0-9]{1,64})</Code>`)
+)
+
+// containerFailureDetail describes a failed step for the relay's log. It leaves out
+// the signed address and the names of the user's files.
+func containerFailureDetail(err error) string {
+	var request *url.Error
+	var file *fs.PathError
+	switch {
+	case errors.As(err, &request):
+		err = request.Err
+	case errors.As(err, &file):
+		err = fmt.Errorf("%s: %w", file.Op, file.Err)
+	}
+	return redact.SafeRequestError(err)
+}
+
 func (a *containerArchive) uploadSnapshot(ctx context.Context, req wire.ContainerSnapshotRequest) error {
-	if a.file == "" || a.seq != req.Seq || req.ExpiresAt <= time.Now().UnixMilli() {
-		return errors.New("snapshot_upload_failed")
+	if a.file == "" || a.seq != req.Seq {
+		return errors.New("no package for this sequence number")
+	}
+	if req.ExpiresAt <= time.Now().UnixMilli() {
+		return errors.New("upload address expired")
 	}
 	file, err := os.Open(a.file)
 	if err != nil {
@@ -394,11 +420,19 @@ func (a *containerArchive) uploadSnapshot(ctx context.Context, req wire.Containe
 	request.ContentLength = info.Size()
 	response, err := a.httpClient().Do(request)
 	if err != nil {
-		return errors.New("snapshot_upload_failed")
+		return err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return errors.New("snapshot_upload_failed")
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		code := ""
+		if match := containerStorageCode.FindSubmatch(body); match != nil {
+			code = " " + string(match[1])
+		}
+		if code == " FileAlreadyExists" {
+			return fmt.Errorf("HTTP %d: %w", response.StatusCode, errContainerUploadExists)
+		}
+		return fmt.Errorf("HTTP %d%s", response.StatusCode, code)
 	}
 	return a.discard()
 }
@@ -618,6 +652,9 @@ func (l *RelayLink) handleContainerSnapshot(req wire.ContainerSnapshotRequest) {
 	case "upload":
 		err = a.uploadSnapshot(ctx, req)
 		result.Code = "snapshot_upload_failed"
+		if errors.Is(err, errContainerUploadExists) {
+			result.Code = wire.ContainerSnapshotUploadExists
+		}
 	case "restore":
 		err = a.restoreWorkspace(ctx, l.cfg, req, configDir)
 		result.Code = "snapshot_restore_mismatch"
@@ -632,6 +669,9 @@ func (l *RelayLink) handleContainerSnapshot(req wire.ContainerSnapshotRequest) {
 	if err == nil {
 		result.Status = "ok"
 		result.Code = ""
+	} else {
+		result.Detail = containerFailureDetail(err)
+		l.log.Warn("container snapshot step failed", zap.String("step", req.Op), zap.Int64("seq", req.Seq), zap.String("reason", result.Detail))
 	}
 	if frame, frameErr := wire.NewFrame(wire.TypeContainerSnapshotResult, result); frameErr == nil {
 		l.emit(frame)

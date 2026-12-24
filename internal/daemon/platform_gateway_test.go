@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -123,6 +124,12 @@ func checkGatewayTicketStaysInMemory(t *testing.T) {
 	if runtime.gateway.Load() != nil {
 		t.Fatal("accepted ticket for another container")
 	}
+	runtime.pool, runtime.poolFailure = nil, errors.New("lock limit 65536 bytes, 262144 needed")
+	apply(expected.Load().(string), "dc_gateway")
+	if len(link.send) != 1 || (<-link.send).Decode(&rejected) != nil || rejected.Event != "ticket_rejected:gateway_start_failed" || !strings.Contains(rejected.Detail, "lock limit 65536 bytes") {
+		t.Fatal("gateway start failure reported without its cause", rejected)
+	}
+	runtime.pool, runtime.poolFailure = pool, nil
 	apply(expected.Load().(string), "dc_gateway")
 	gateway := runtime.gateway.Load()
 	if gateway == nil {
