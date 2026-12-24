@@ -305,7 +305,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     await poll.refresh(true)
     return ''
   }
-  /** 把没通过的条目记到知更：发布过的建修复里程碑，没发布的记进当前里程碑。 */
+  /** 把没通过的条目记到里程碑：发布过的建修复里程碑，没发布的记进当前里程碑。 */
   async function reflow(p: Setting, v: string, texts: { id: string; text: string }[]): ReturnType<SaveDelivery> {
     const f = factsOf(p, v), last = lastRound(f), rest = pending(f, last)
     const fixes = texts.filter((x) => rest.includes(x.id)).map((x) => ({ ...x, title: lt(last?.items.find((i) => i.id === x.id)?.title) || x.id }))

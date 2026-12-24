@@ -232,7 +232,7 @@ it('主按钮：验收另开对话，确认和复核只去网页，提交不一�
   const said = (one.hostOpen.mock.calls as unknown as [string, { prefill: string }][])[0][1].prefill
   expect(said).toBe('验收「Kite」v1.0.0。\n验收的版本：v1.0.0-rc1\n提交：c1\n环境地址：https://test.example.com\n开始之前先读「产品交付」的说明。')
 
-  // 方案确认、复核：只打开网页；清单里能写巡枝的只有这三个
+  // 方案确认、复核：只打开网页；清单里能写验收项目的只有这三个
   const confirm = await visit(world({ plan: 'waiting' }))
   expect(at('delivery-main').text()).toBe('去确认')
   await press('delivery-main')

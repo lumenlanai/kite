@@ -68,7 +68,7 @@ export async function repaired(app: Caller, projectId: string, roundId: string):
 export const cites = (ref: string, roundId: string, itemId: string) => ref.includes(roundId) && ref.split(/[^\w.-]+/).includes(itemId)
 
 // ── 把没通过的条目记过来 ──
-// 知更不会替我们认出重复的，所以写之前先查，没收到回应也再查一次。
+// 那边不会替我们认出重复的，所以写之前先查，没收到回应也再查一次。
 export interface Fix { id: string; /** 没通过的那一条原文 */ title: string; /** 怎样算修好 */ text: string }
 export interface From { id: string; page: string; version: string }
 /** 记到了哪里；没记上的写明原因，知道是哪一条就记在那一条上。 */
