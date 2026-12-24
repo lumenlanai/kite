@@ -4,6 +4,7 @@ import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import type { BotRunState, BotRunView, BotTrigger, BotView } from '../../wire/events'
 import { useBotsStore } from '../../stores/bots'
+import { useGroupsStore } from '../../stores/groups'
 import { botAt } from './botTime'
 
 export const b = (key: string, p?: TParams) => t(key as MessageKey, p)
@@ -19,12 +20,12 @@ function trigText(x: BotTrigger, st: Store): string {
     case 'interval': return b('automations.trig.interval', { n: (x.everyMinutes ?? 60) / 60 })
     case 'once': return b('automations.trig.once', { date: (x.at ?? '').slice(0, 10), time: (x.at ?? '').slice(11, 16) })
     default: {
-      const scope = x.event === 'group_mention' ? st.groupName(x.groupId) : x.taskId && st.sessionName(x.taskId) ? b('automations.trig.scope.session', { name: st.sessionName(x.taskId) }) : b('automations.trig.scope.anySession')
+      const scope = x.event === 'group_mention' ? st.groupName(x.groupId) || useGroupsStore().byId[x.groupId ?? '']?.name || '…' : x.taskId && st.sessionName(x.taskId) ? b('automations.trig.scope.session', { name: st.sessionName(x.taskId) }) : b('automations.trig.scope.anySession')
       return b(`automations.trig.ev.${x.event}`, { scope })
     }
   }
 }
-export const trigsText = (bot: BotView, st: Store) => bot.triggers.map((x) => trigText(x, st)).join(locale.value === 'zh' ? '；' : '; ')
+export const trigsText = (bot: Pick<BotView, 'triggers'>, st: Store) => bot.triggers.map((x) => trigText(x, st)).join(locale.value === 'zh' ? '；' : '; ')
 
 /** 原因码 → 一句话；认不得的码不显示（界面上不出现码本身）。 */
 export function reasonText(code: string | undefined, bot: BotView | undefined, st: Store): string {
@@ -85,6 +86,11 @@ export function deliveredText(r: BotRunView, bot: BotView | undefined, st: Store
     return b(`automations.form.deliver.${d.target === 'decide' ? 'decide' : 'notify'}`)
   })
   return parts.join(sep())
+}
+/** 这次运行能不能动电脑上的文件；旧记录没有标记，不写。 */
+export function filesText(r: BotRunView): string {
+  if (!r.files) return ''
+  return b(r.files === 'write' ? 'automations.run.filesWrite' : 'automations.run.filesView')
 }
 /** 这次没按设置来的地方，和没投递成功的去向，逐条写成话。 */
 export function notAppliedLines(r: BotRunView, bot: BotView | undefined, st: Store): string[] {

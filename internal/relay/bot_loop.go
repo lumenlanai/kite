@@ -64,6 +64,26 @@ func botMachineAgent(m Machine, name string) *wire.AgentAutomationCap {
 	return nil
 }
 
+func botMachineAgentWrite(m Machine, name string) *wire.AgentAutomationWriteCap {
+	for _, agent := range m.ReportedAgents {
+		if (agent.Name == name || agent.Vendor == name) && agent.Caps != nil && agent.Caps.AutomationWrite != nil {
+			return agent.Caps.AutomationWrite
+		}
+	}
+	return nil
+}
+
+// botCapFor 给出这次运行用的能力与权限档：任务要改文件而这台电脑做不到（版本旧）时按只看跑。
+// compat: see T-35 in transitions.md
+func botCapFor(m Machine, agent, files string) (*wire.AgentAutomationCap, string) {
+	if files == wire.BotFilesWrite {
+		if write := botMachineAgentWrite(m, agent); write != nil && write.Cap != nil {
+			return write.Cap, wire.BotFilesWrite
+		}
+	}
+	return botMachineAgent(m, agent), wire.BotFilesReadOnly
+}
+
 func botNewRun(now time.Time, source, key string) botRunRow {
 	return botRunRow{
 		BotRunView: wire.BotRunView{RunID: groupIDWithPrefix("br_"), State: "queued", Source: source,

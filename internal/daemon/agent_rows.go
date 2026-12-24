@@ -675,7 +675,9 @@ var agentRows = map[string]agentRow{
 				// 读文件与联网搜索，不开读网页：无人值守时能读文件又能访问任意网址，内容可能被带出去。
 				// 搜索在一次性调用里要另行放行。
 				headlessPermissionAutomation: {args: []string{"--tools", "Read,Glob,Grep,WebSearch", "--allowedTools", "WebSearch"}},
-				headlessPermissionReadOnly:   {args: []string{"--permission-mode", "auto"}},
+				// Linux 实测（2.1.357）：建、改、删全程不询问。
+				headlessPermissionAutomationWrite: {args: []string{"--dangerously-skip-permissions"}},
+				headlessPermissionReadOnly:        {args: []string{"--permission-mode", "auto"}},
 				// acceptEdits 会自动放行 Edit 和 Write，但 Bash 命令仍需审批。
 				// 无人值守任务使用该档时无法完成需要 shell 的工作。
 				//
@@ -1012,6 +1014,8 @@ var agentRows = map[string]agentRow{
 				headlessPermissionReadOnly:       {args: []string{"--mode", "plan"}},
 				headlessPermissionWorkspaceWrite: {args: []string{"--allow-tool", "write"}},
 				headlessPermissionFullAccess:     {args: []string{"--allow-all"}},
+				// Linux 实测（1.0.120）：建、改、删全程不询问。
+				headlessPermissionAutomationWrite: {args: []string{"--allow-all"}},
 			},
 			// 2026-08-20 本机核实（copilot 1.0.80 `--help` + 真机门实跑）：
 			//   --model <model>                      也接受 'auto'
@@ -1211,6 +1215,8 @@ var agentRows = map[string]agentRow{
 				headlessPermissionReadOnly:       {},
 				headlessPermissionWorkspaceWrite: {args: []string{"--auto"}},
 				headlessPermissionFullAccess:     {args: []string{"--auto"}},
+				// Linux 实测（2.2.0）：建、改、删全程不询问。
+				headlessPermissionAutomationWrite: {args: []string{"--auto"}},
 			},
 			// OpenCode 的一次性执行参数必须放在 run 子命令之后。
 			//

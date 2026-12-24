@@ -81,6 +81,7 @@ func (l *RelayLink) handleRemoteExec(req wire.RemoteExecRequest) {
 // handleRemoteAgent 执行方处理一条 remote.agent.request（在 dispatch 里走 goroutine 调，不堵读循环）。
 func (l *RelayLink) handleRemoteAgent(req wire.RemoteAgentRequest, received ...time.Time) {
 	defer secretEgressGuard().DropScope(req.ReqID)
+	defer l.releaseRemoteAgent(req.ReqID)
 	resp := l.runRemoteAgent(req, received...)
 	if f, err := wire.NewFrame(wire.TypeRemoteAgentResponse, resp); err == nil {
 		l.emit(f)
@@ -261,6 +262,10 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 
 	childCtx, cancel := context.WithDeadline(workCtx, receivedAt.Add(timeout))
 	defer cancel()
+	if l.bindRemoteAgentStop(req.ReqID, cancel) {
+		resp.Status, resp.Error = wire.RemoteStatusError, "cancelled"
+		return resp
+	}
 
 	agent := req.Agent
 	if agent == "" {
@@ -298,9 +303,9 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		resp.Error = fmt.Sprintf("unsupported agent %q (vendor %q) for remote delegation", agent, vendor)
 		return resp
 	}
-	if req.ToolProfile == wire.ToolProfileBot || req.PermissionMode == headlessPermissionAutomation {
-		cap := automationCapsFor(vendor)
-		if req.PermissionMode != headlessPermissionAutomation || cap == nil || cap.Carrier != "oneshot" || req.ContextPolicy != "" {
+	if req.ToolProfile == wire.ToolProfileBot || isAutomationPermission(req.PermissionMode) {
+		cap := automationCapForMode(vendor, req.PermissionMode)
+		if !isAutomationPermission(req.PermissionMode) || cap == nil || cap.Carrier != "oneshot" || req.ContextPolicy != "" {
 			resp.Status, resp.ErrorCode = wire.RemoteStatusError, "bot_agent_unsupported"
 			return resp
 		}
@@ -516,9 +521,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		req.EphemeralEnv = nil
 	}
 
-	if sealed {
-		processEnv = envWithout(processEnv, "GH_TOKEN", "GITHUB_TOKEN")
-	}
+	processEnv = automationProcessEnv(processEnv, sealed)
 
 	keyResult := l.runtimeKeys.EnvFor(childCtx, vendor, processEnv, headlessRun, runtimePlan(req.KeySource, req.KeyVersion))
 	keyHanded := false
@@ -1048,9 +1051,89 @@ func (l *RelayLink) unregisterRemoteAgentCancel(reqID string) {
 	l.remoteAgentMu.Unlock()
 }
 
+// remoteAgentStop 是一次委派的停止开关。收帧时就登记，取消帧先于起进程、甚至先于请求帧到达都不丢。
+type remoteAgentStop struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	write  bool // 能改文件的自动化：连接一断就停
+	at     time.Time
+}
+
+// remoteAgentStopTTL 是「请求还没到、取消先到」那条记录的保留时长。
+const remoteAgentStopTTL = 10 * time.Minute
+
+// remoteAgentStopLocked 取或建一条停止记录；调用方持有 remoteAgentMu。
+func (l *RelayLink) remoteAgentStopLocked(reqID string) *remoteAgentStop {
+	if stop := l.remoteAgentStops[reqID]; stop != nil {
+		return stop
+	}
+	if l.remoteAgentStops == nil {
+		l.remoteAgentStops = make(map[string]*remoteAgentStop)
+	}
+	for id, old := range l.remoteAgentStops {
+		if old.ctx.Err() != nil && time.Since(old.at) > remoteAgentStopTTL {
+			delete(l.remoteAgentStops, id)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := &remoteAgentStop{ctx: ctx, cancel: cancel, at: time.Now()}
+	l.remoteAgentStops[reqID] = stop
+	return stop
+}
+
+func (l *RelayLink) admitRemoteAgent(req wire.RemoteAgentRequest) {
+	l.remoteAgentMu.Lock()
+	defer l.remoteAgentMu.Unlock()
+	if req.ReqID != "" {
+		l.remoteAgentStopLocked(req.ReqID).write = req.PermissionMode == wire.PermissionModeAutomationWrite
+	}
+}
+
+// bindRemoteAgentStop 把这次运行接到它的停止开关上；已经叫停的返回 true。
+// 开关由 releaseRemoteAgent 在运行结束时关掉并删除。
+func (l *RelayLink) bindRemoteAgentStop(reqID string, cancel context.CancelFunc) bool {
+	l.remoteAgentMu.Lock()
+	defer l.remoteAgentMu.Unlock()
+	stop := l.remoteAgentStops[reqID]
+	if stop == nil {
+		return false
+	}
+	if stop.ctx.Err() != nil {
+		return true
+	}
+	context.AfterFunc(stop.ctx, cancel)
+	return false
+}
+
+func (l *RelayLink) releaseRemoteAgent(reqID string) {
+	l.remoteAgentMu.Lock()
+	defer l.remoteAgentMu.Unlock()
+	if _, running := l.remoteAgentCancel[reqID]; running {
+		return // 同号的重复请求退出时，不动还在跑的那一次
+	}
+	if stop := l.remoteAgentStops[reqID]; stop != nil {
+		stop.cancel()
+		delete(l.remoteAgentStops, reqID)
+	}
+}
+
+// stopAutomationWrites 在连接断开时停掉所有能改文件的自动化：断线后没人能再叫停它。
+func (l *RelayLink) stopAutomationWrites() {
+	l.remoteAgentMu.Lock()
+	defer l.remoteAgentMu.Unlock()
+	for _, stop := range l.remoteAgentStops {
+		if stop.write {
+			stop.cancel()
+		}
+	}
+}
+
 func (l *RelayLink) cancelRemoteAgent(reqID string) {
 	l.remoteAgentMu.Lock()
 	cancel := l.remoteAgentCancel[reqID]
+	if reqID != "" {
+		l.remoteAgentStopLocked(reqID).cancel()
+	}
 	l.remoteAgentMu.Unlock()
 	if cancel != nil {
 		cancel()

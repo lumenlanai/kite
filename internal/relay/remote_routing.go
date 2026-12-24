@@ -114,6 +114,8 @@ func (a *App) handleRemoteAgentRequest(originMachine string, f wire.Frame) {
 	}
 	// 子进程凭据只能由 relay 自己填。来自 daemon 的 remote_agent 请求不得夹带任何环境变量。
 	req.EphemeralEnv = nil
+	// 权限档与工具档只由 relay 决定：这条入口带进来的一律清空，正常委派从不带这两项。
+	req.PermissionMode, req.ToolProfile = "", ""
 	rawWorkdir := req.Workdir
 	req.TargetMachineID, _ = a.resolveTargetAliasFor(originMachine, req.TargetMachineID)
 	req.Workdir = a.withDefaultWorkspace(req.TargetMachineID, req.Workdir)

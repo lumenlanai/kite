@@ -8,7 +8,7 @@ import type { DecisionApproval, DecisionView } from '../../wire/events'
 
 const Frame = defineComponent({
   props: { decision: { type: Object as PropType<DecisionView>, required: true } },
-  setup: (props) => () => h('div', { style: 'width:440px;height:400px;display:flex;flex-direction:column' }, [h(DecisionCard, { decision: props.decision })]),
+  setup: (props) => () => h('div', { style: 'width:min(440px,calc(100vw - 48px));height:400px;display:flex;flex-direction:column' }, [h(DecisionCard, { decision: props.decision })]),
 })
 
 const now = Date.now()
@@ -49,6 +49,11 @@ const update: DecisionApproval = {
 const remove: DecisionApproval = {
   kind: 'bot_delete', actionId: '', subject: '每日巡检', running: 0, max: 0,
   facts: [{ code: 'runs', params: { n: 37 } }, { code: 'irreversible', tone: 'warn' }],
+}
+const botWrite: DecisionApproval = {
+  kind: 'bot_write', variant: 'create', actionId: '', subject: '清理临时文件', running: 0, max: 0,
+  machine: 'ubuntu', agent: 'Grok', triggers: [{ kind: 'daily', time: '04:00' }],
+  brief: '清理 /tmp：删掉 7 天没动过的普通文件，再删掉因此变空的文件夹。不碰锁文件、通信文件、链接，不碰名字以 kite- 或 claude- 开头的。最后写腾出多少空间、哪些没删掉。',
 }
 const handover: DecisionApproval = {
   kind: 'action_resume', variant: 'handover', actionId: 'tk_demo', subject: '应用', running: 0, max: 0,
@@ -160,6 +165,7 @@ const scene: Scene = {
     '26-done-restart-cancel': { props: { decision: card('ap_26', restartCancel, answered(restartCancel, { status: 'applied', at: iso(0) })) } },
     '27-pending-grant-all': { props: { decision: card('ap_27', grantAll) } },
     '28-pending-grant-listed': { props: { decision: card('ap_28', grantListed, { asker: { kind: 'agent', name: '外部智能体 · 笔记本' } }) } },
+    '29-pending-bot-write': { props: { decision: card('ap_29', botWrite, { asker: { kind: 'agent', name: '整理电脑' } }) } },
     '14-withdrawn-by-you': { props: { decision: card('ap_14', policy, { status: 'withdrawn', withdrawnBy: 'user', approval: { ...policy, outcome: { status: 'withdrawn', at: iso(0) } } }) } },
   },
 }

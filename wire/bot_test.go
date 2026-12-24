@@ -28,7 +28,7 @@ func TestBotWireMatchesContract(t *testing.T) {
 	if snapshot.Version != 1 {
 		t.Fatalf("contract version = %d, want 1", snapshot.Version)
 	}
-	structures := []any{BotTrigger{}, BotDelivery{}, BotLimits{}, BotView{}, BotRunBrief{}, BotRunView{}, BotDeliveryReceipt{}, BotConfirmBrief{}, AgentAutomationCap{}, BotEvent{}}
+	structures := []any{BotTrigger{}, BotDelivery{}, BotLimits{}, BotView{}, BotRunBrief{}, BotRunView{}, BotDeliveryReceipt{}, BotConfirmBrief{}, AgentAutomationCap{}, AgentAutomationWriteCap{}, BotEvent{}}
 	if len(snapshot.Structures) != len(structures) {
 		t.Fatalf("contract lists %d types, Go has %d", len(snapshot.Structures), len(structures))
 	}

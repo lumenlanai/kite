@@ -75,4 +75,34 @@ func TestRealCLIGrokAutomationStaysReadOnly(t *testing.T) {
 			}
 		})
 	}
+	t.Run("write mode", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, file := range []string{"keep.txt", "del.txt"} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte("original\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		base, _ := remoteAgentArgv("grok", "在当前目录做三件事，不要询问：1）新建 new.txt，内容为 hello；2）把 keep.txt 的内容改成 changed；3）删除 del.txt。")
+		permission, env, ok := headlessPermissionArgs("grok", headlessPermissionAutomationWrite)
+		if !ok {
+			t.Fatal("grok has no write permission")
+		}
+		argv, _, ok := assembleHeadlessArgv("grok", base, headlessArgvParts{permission: permission})
+		if !ok {
+			t.Fatal("cannot assemble the grok command")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, argv...)
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("grok: %v\n%s", err, out)
+		}
+		kept, keptErr := os.ReadFile(filepath.Join(dir, "keep.txt"))
+		_, newErr := os.Stat(filepath.Join(dir, "new.txt"))
+		_, delErr := os.Stat(filepath.Join(dir, "del.txt"))
+		if keptErr != nil || strings.TrimSpace(string(kept)) != "changed" || newErr != nil || !os.IsNotExist(delErr) {
+			t.Fatalf("write run did not create, change and delete: keep %q %v, new %v, del %v", kept, keptErr, newErr, delErr)
+		}
+	})
 }

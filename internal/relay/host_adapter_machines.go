@@ -54,7 +54,8 @@ func (h hostMachines) MachineOwnerExempt(actor, machineID string) bool {
 }
 
 func (h hostMachines) SendHeadlessFrame(owner, machineID string, frame wire.Frame) error {
-	return h.a.sendHeadlessFrame(owner, machineID, frame)
+	_, err := h.a.sendHeadlessFrame(owner, machineID, frame)
+	return err
 }
 
 func (h hostMachines) IsRestartTool(name string) bool {
