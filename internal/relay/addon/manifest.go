@@ -75,7 +75,7 @@ func (m *Manifest) Permissions(runOptions []string) wire.PluginPermissions {
 
 // Blurb is the plugin's one-line description. Before protocol 1.3 a package
 // has a single text, shown in both languages.
-// compat: T-32 (scripts/guards/transitions.md) — that single text.
+// compat: T-34 (scripts/guards/transitions.md) — that single text.
 func (m *Manifest) Blurb() wire.LocalText {
 	if m.Extension.Description != (LocalText{}) {
 		return wire.LocalText(m.Extension.Description)

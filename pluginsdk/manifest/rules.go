@@ -593,7 +593,7 @@ func (m *Manifest) Validate() error {
 	if err := m.validateCards(); err != nil {
 		return err
 	}
-	// compat: T-32 (scripts/guards/transitions.md) — protocol 1.2 and earlier.
+	// compat: T-34 (scripts/guards/transitions.md) — protocol 1.2 and earlier.
 	if len(m.Requires) != 0 {
 		return ErrRequiresUnsupported
 	}
