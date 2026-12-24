@@ -28,7 +28,7 @@ func (s *acpSession) logLedgerErr(step string, err error) {
 func (s *acpSession) deliveryCoreLocked() *deliveryCore {
 	return &deliveryCore{
 		id: s.id, mu: &s.mu, clock: s.clock, led: &s.led, fifo: &s.fifo, inflight: &s.inflight,
-		held: &s.held, prompts: &s.turnPrompts, joinReady: s.joinReadyLocked, joinGate: s.joinAllowedLocked, join: s.deliverJoinLocked,
+		held: &s.held, steering: &s.steering, abortSteer: s.abortSteerLocked, steer: s.steerLocked, prompts: &s.turnPrompts, joinReady: s.joinReadyLocked, joinGate: s.joinAllowedLocked, join: s.deliverJoinLocked,
 		save:       func() error { err := s.saveLedgerLocked(); s.logLedgerErr("delivery", err); return err },
 		closed:     func() bool { return s.state == dshClosed },
 		frozen:     func() bool { return s.upgradeFrozen },
@@ -99,7 +99,9 @@ func (s *acpSession) deliverJoinLocked(it *deliveryItem) wire.TermDelivered {
 		}
 	}
 	_, entry := s.led.entry(it.id)
-	return core.reply(entry.report(s.id))
+	res := core.reply(entry.report(s.id))
+	s.steerLocked()
+	return res
 }
 
 func (s *acpSession) startJoinLocked(it *deliveryItem) wire.TermDelivered {
@@ -155,6 +157,7 @@ func (s *acpSession) closeDeliveryPromptsLocked() {
 		s.finishItemLocked(s.inflight, wire.DeliverNotConfirmed, wire.DeliverReasonUncertain, !s.inflight.answeredEarly)
 	}
 	s.inflight, s.turnPrompts, s.unconfirmedJoin = nil, nil, nil
+	s.closeSteerLocked()
 	s.returnHeldLocked()
 }
 
@@ -371,6 +374,10 @@ func (s *acpSession) settlePromptLocked(it *deliveryItem, stopReason string, usa
 }
 
 func (s *acpSession) closeTurnIfDoneLocked() {
+	if s.steering != nil {
+		s.awaitSteerBeforeCloseLocked()
+		return
+	}
 	turnState, endReason := wire.ConvTurnDone, ""
 	switch s.turn.stopReason {
 	case "cancelled":
@@ -587,25 +594,39 @@ func (s *acpSession) Cancel() error {
 	}
 	if s.state == dshRunning || s.state == dshCancelling {
 		s.stopRequested = true
+		if reply := s.takeForceLocked(); reply != nil {
+			// Stop wins over a force still waiting for the steer answer.
+			s.forcePending = false
+			reply(wire.DeliverReasonForceNotStopped)
+		}
 	}
-	if s.state == dshRunning {
+	// A turn that already answered and only waits for the steer has nothing left to cancel.
+	if s.state == dshRunning && (s.steering == nil || len(s.turnPrompts) != 0) {
 		s.cancelTurnLocked(false)
 	}
 	return nil
 }
 
-func (s *acpSession) ForceHeld() bool {
+// ForceHeld cancels the running turn so the waiting messages go now. reply gets the input result,
+// at once except while a steered message is unanswered; it runs under s.mu.
+func (s *acpSession) ForceHeld(reply func(result string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sendNowMode != wire.SendNowTurnEnd || s.state != dshRunning || s.turn == nil || len(s.held) == 0 {
-		return false
+	if s.sendNowMode != wire.SendNowTurnEnd || s.state != dshRunning || s.turn == nil || len(s.held) == 0 && s.steering == nil {
+		reply(wire.DeliverReasonForceNotStopped)
+		return
 	}
 	if received, _ := s.turn.item.acpPending.Received(); received != 0 {
-		return false
+		reply(wire.DeliverReasonForceNotStopped)
+		return
+	}
+	if s.steering != nil {
+		s.forceSteerLocked(reply)
+		return
 	}
 	s.forcePending = true
 	s.cancelTurnLocked(true)
-	return true
+	reply("written")
 }
 
 func (s *acpSession) cancelTurnLocked(force bool) {
@@ -630,7 +651,8 @@ func (s *acpSession) cancelTurnLocked(force bool) {
 
 func (s *acpSession) onCancelKill() {
 	s.mu.Lock()
-	if s.state != dshCancelling {
+	// A timer that had already fired when it was called off must not close the session.
+	if s.state != dshCancelling || s.cancelKill == nil {
 		s.mu.Unlock()
 		return
 	}

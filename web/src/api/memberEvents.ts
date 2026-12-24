@@ -6,7 +6,7 @@ import type { ModelStopClass, ModelStopCode } from '../wire/events'
 
 export const memberKinds = ['session.idle', 'session.waiting', 'session.stalled', 'session.ended', 'session.resumed', 'session.status', 'session.notice', 'session.stalled_by_model'] as const
 /** 只出现在动态里、不可订阅推送的类型（一轮结束但后台还在跑）。 */
-/** 另有「成员等主持超过 10 分钟」（action.member_waiting）：兜底提醒，同样不可订阅。 */
+/** 另有「成员在等主持」（action.member_waiting，主持看过的满 1 小时、其余满 10 分钟）：兜底提醒，同样不可订阅。 */
 export type MemberEventKind = MemberKind | 'session.background' | 'action.member_waiting' | 'session.timer_exhausted'
 export type MemberKind = typeof memberKinds[number]
 export interface MemberPrefs { taskId: string; events: MemberKind[]; intervalSeconds: number; stalledSeconds: number; version?: number }

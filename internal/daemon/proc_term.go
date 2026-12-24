@@ -1687,8 +1687,15 @@ func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeS
 	vendor := p.sessMeta[cmd.SessionID].vendor
 	p.mu.Unlock()
 	result = "session_unavailable"
+	// report is set when the caller asked for a receipt; a branch that answers later takes it over.
+	var report func(string)
+	defer func() {
+		if report != nil {
+			report(result)
+		}
+	}()
 	if cmd.RequestID != "" && len(cmd.RequestID) <= 96 {
-		defer func() {
+		report = func(result string) {
 			receiptResult := result
 			if result == "buffered" {
 				receiptResult = "written"
@@ -1702,16 +1709,19 @@ func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeS
 			if f, err := wire.NewFrame(wire.TypeTermInputResult, ev); err == nil {
 				p.emit(f)
 			}
-		}()
+		}
 	}
 	if ps, ok := sess.(*ptySession); ok && cmd.Via != wire.ConvViaAgent && len(data) > 0 {
 		ps.preemptQuestionDrive()
 	}
 	if acp, ok := sess.(*acpSession); ok && cmd.Intent == wire.TermInputIntentForceQueued {
-		result = wire.DeliverReasonForceNotStopped
-		if acp.ForceHeld() {
-			result = "written"
-		}
+		later := report
+		report = nil
+		acp.ForceHeld(func(answer string) {
+			if later != nil {
+				later(answer)
+			}
+		})
 		return
 	}
 	ts, ok := sess.(termSession)

@@ -285,11 +285,11 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 		}
 		next := wire.CopyRuntimeOptionsForAgent(snap.RuntimeOptions, snap.Agent)
 		if next == nil {
-			next = receivedRuntimeOptions(&wire.RuntimeOptions{Source: wire.RuntimeSourceUnknown, SendNowMode: options.SendNowMode, At: s.now()}, s.now(), snap.Agent)
-		} else if next.SendNowMode == options.SendNowMode {
+			next = receivedRuntimeOptions(&wire.RuntimeOptions{Source: wire.RuntimeSourceUnknown, SendNowMode: options.SendNowMode, SendNowInTurn: options.SendNowInTurn, At: s.now()}, s.now(), snap.Agent)
+		} else if wire.SameSendNow(next, &options) {
 			return false, nil
 		}
-		next.SendNowMode = options.SendNowMode
+		next.TakeSendNow(&options)
 		snap.RuntimeOptions = next
 		if err := s.persistRuntimeOptions(snap); err != nil {
 			return false, err
@@ -355,7 +355,7 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 		next.ImageConn = copyBoolPtr(snap.RuntimeOptions.ImageConn)
 	}
 	if next.SendNowMode == "" && snap.RuntimeOptions != nil {
-		next.SendNowMode = snap.RuntimeOptions.SendNowMode
+		next.TakeSendNow(snap.RuntimeOptions)
 	}
 	if next.Commands == nil && snap.RuntimeOptions != nil {
 		next.Commands = snap.RuntimeOptions.Commands
@@ -367,7 +367,7 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	}
 	next = wire.CopyRuntimeOptionsForAgent(next, snap.Agent)
 	next.ClearEffort = false // 一次性指令，用完不进快照、不进库
-	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && snap.RuntimeOptions.Permission == next.Permission && snap.RuntimeOptions.PermissionSource == next.PermissionSource && snap.RuntimeOptions.PermissionLive == next.PermissionLive && sameBoolPtr(snap.RuntimeOptions.PermissionTracked, next.PermissionTracked) && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && snap.RuntimeOptions.SendNowMode == next.SendNowMode && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
+	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && snap.RuntimeOptions.Permission == next.Permission && snap.RuntimeOptions.PermissionSource == next.PermissionSource && snap.RuntimeOptions.PermissionLive == next.PermissionLive && sameBoolPtr(snap.RuntimeOptions.PermissionTracked, next.PermissionTracked) && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && wire.SameSendNow(snap.RuntimeOptions, next) && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
 		return false, nil // A replay or a confirmation without a value change is not a new snapshot.
 	}
 	snap.RuntimeOptions = next
@@ -404,7 +404,7 @@ func (a *App) handleRuntimeOptions(machineID string, f wire.Frame) {
 		return
 	}
 	if sess, ok := a.sessions.Get(event.SessionID); ok {
-		if changed && a.sessionSendNowMode(before) != a.sessionSendNowMode(sess) {
+		if changed && a.sendNowChanged(before, sess) {
 			a.pushBusyStaged(sess)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

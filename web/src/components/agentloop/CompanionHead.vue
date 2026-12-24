@@ -55,8 +55,9 @@ const sessionStore = useSessionStore()
 const status = computed(() => agentWorkStatus(props.session))
 // 成员在等的观察与定时器：有就在元信息行放「等待中 n」胶囊（行高固定，出现与消失不动页头）。
 const watchlist = computed(() => watchlistOf(props.session))
-// 答完了（或只剩后台任务在跑）还在等东西：状态点原位换成等待图标，悬停与读屏一并说出在等什么。
+// 答完了（或只剩后台任务在跑）还在等东西：状态点原位换成等待图标，悬停与读屏一并说出在等什么；没在等、后台在跑时换成齿轮。
 const hold = computed(() => (status.value === 'roundDone' || status.value === 'background' ? holdKind(watchlist.value) : null))
+const mark = computed(() => hold.value ?? (status.value === 'background' ? 'background' : null))
 const dotText = computed(() => (hold.value ? `${statusText.value} · ${holdChipText(watchlist.value)}` : statusText.value))
 const showHolds = computed(() => !!watchlist.value && holdCount(watchlist.value) > 0)
 const ended = computed(() => status.value === 'ended')
@@ -194,7 +195,7 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
     <div class="ch-in">
       <div class="ch-title">
         <span v-if="!(alone && role === 'main')" class="ch-role" :class="`role-${role}`">{{ roleText }}</span>
-        <i class="ch-dot" :class="{ holding: hold }" :data-status="status" role="img" :aria-label="dotText" :title="dotText" data-testid="companion-head-status"><HoldMark v-if="hold" :key="session.id" class="ch-hold" :kind="hold" /></i>
+        <i class="ch-dot" :class="{ holding: mark }" :data-status="status" role="img" :aria-label="dotText" :title="dotText" data-testid="companion-head-status"><HoldMark v-if="mark" :key="session.id" class="ch-hold" :kind="mark" /></i>
         <button
           ref="trigger"
           type="button"
@@ -383,8 +384,7 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
 .ch-role.role-former { color: var(--ink-2); background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .ch-dot { flex: none; position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--azure); }
 .ch-dot[data-status='working'],
-.ch-dot[data-status='starting'],
-.ch-dot[data-status='background'] { animation: wb-breathe 1.6s ease-in-out infinite; }
+.ch-dot[data-status='starting'] { animation: wb-breathe 1.6s ease-in-out infinite; }
 /* 等待图标比点大：居中叠在原来 7px 的位置上，名字不动。 */
 .ch-dot.holding { background: none; animation: none; }
 .ch-hold { position: absolute; left: -3px; top: -3px; width: 13px; height: 13px; }
@@ -494,7 +494,6 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
 @media (prefers-reduced-motion: reduce) {
   .ch-caret { transition: none; }
   .ch-dot[data-status='working'],
-  .ch-dot[data-status='starting'],
-  .ch-dot[data-status='background'] { animation: none; }
+  .ch-dot[data-status='starting'] { animation: none; }
 }
 </style>

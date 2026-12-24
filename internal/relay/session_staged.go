@@ -224,6 +224,7 @@ func (a *App) stagedView(sid string, l stagedq.List) wire.StagedList {
 	if s, ok := a.sessions.Get(sid); ok {
 		v.Busy = turnStartBlockedReason(s, false) == turnStartBlockedRunning
 		v.SendNowMode = a.sessionSendNowMode(s)
+		v.SendNowInTurn = a.sessionSendNowInTurn(s)
 		v.SendNow = v.SendNowMode != wire.SendNowNone
 		if l.UpdateHold != "" {
 			window := a.upgradeScheduler.activeUpdateWindow(s.MachineID)

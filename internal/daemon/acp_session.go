@@ -204,6 +204,11 @@ type acpSession struct {
 	sendNowMode       string
 	turnPrompts       []*deliveryItem
 	held              []*deliveryItem
+	steerCap          bool          // the peer declared _meta["kite.steer"] at initialize
+	steering          *deliveryItem // taken from held and offered to the running turn
+	steerSettle       dshTimer
+	forceTimer        dshTimer
+	forceReply        func(result string)
 	unconfirmedJoin   *deliveryItem
 	permRespPending   int
 	stopRequested     bool
@@ -558,15 +563,17 @@ type acpHandshakeError struct {
 func (e acpHandshakeError) Error() string { return e.message }
 func (e acpHandshakeError) Unwrap() error { return e.cause }
 
+// handshakeContext bounds the handshake; a negative timeout leaves the deadline to parent.
+func (s *acpSession) handshakeContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if s.handshakeTimeout < 0 {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, s.handshakeTimeout)
+}
+
 // The peer must initialize and create or restore a session before accepting prompts.
 func (s *acpSession) handshake(parent context.Context, resumeID string) error {
-	var ctx context.Context
-	var cancel context.CancelFunc
-	if s.handshakeTimeout < 0 {
-		ctx, cancel = context.WithCancel(parent)
-	} else {
-		ctx, cancel = context.WithTimeout(parent, s.handshakeTimeout)
-	}
+	ctx, cancel := s.handshakeContext(parent)
 	defer cancel()
 	go s.watchPeer()
 	fail := func(code string, err error) error {
@@ -594,6 +601,9 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 			PromptCapabilities struct {
 				Image bool `json:"image"`
 			} `json:"promptCapabilities"`
+			Meta struct {
+				Steer int `json:"kite.steer"`
+			} `json:"_meta"`
 		} `json:"agentCapabilities"`
 	}
 	if err := s.peer.Call(ctx, "initialize", map[string]any{
@@ -695,6 +705,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 	}
 	s.agentID = created.SessionID
 	s.sendNowMode = s.profile.sendNowAt(initialized.AgentInfo.Version)
+	s.steerCap = initialized.AgentCapabilities.Meta.Steer == 1
 	s.rememberNativeIDLocked(s.agentID)
 	s.resumed = resumeID != ""
 	s.resumeMethod = resumeMethod

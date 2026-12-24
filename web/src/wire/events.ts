@@ -521,6 +521,7 @@ export interface RuntimeOptions {
   /** ACP 会话此刻能否把图片送给当前模型；缺省表示 PTY 或旧 daemon。DSH 需要仍在用握手时的模型。 */
   imageConn?: boolean
   sendNowMode?: SendNowMode
+  sendNowInTurn?: boolean
   /** 这条连接可执行的对话命令，与 ConvSupport.commands 同源。 */
   commands?: ConvCommand[]
   /** 交给智能体的审批档位键；default = 智能体自己的默认档。只在新起会话的首个快照写，之后沿用。 */
@@ -1715,6 +1716,7 @@ export interface CreateConfirmView {
   music?: { title: string; styles: string[]; vocal: string; lyrics: string; lyricsSource: 'user' | 'written' | 'polished' | (string & {}); versions: number }
   /** 这次按什么尺寸画（纸张与自定义才有）；自定义的 mm 可能没有。 */
   canvas?: { id: string; kind: 'paper' | 'ratio' | 'custom'; label: { zh: string; en: string }; unit?: string; mm?: { width: number; height: number }; width: number; height: number }
+  ratio?: { id: string; label: { zh: string; en: string } }
 }
 
 export interface DecisionServerAccess {
@@ -3283,6 +3285,8 @@ export interface StagedList {
   /** 这家能在一轮中途收下消息（Claude Code / Codex 终端为 true；DeepSeek 为 false）。 */
   sendNow: boolean
   sendNowMode?: SendNowMode
+  /** 与 sendNowMode 成对：turn_end 下做完手上这一步就能读到。 */
+  sendNowInTurn?: boolean
 }
 /** daemon → relay only（审计线索）；fatal=这个会话已降级成只能看终端。 */
 export interface ConvShape {

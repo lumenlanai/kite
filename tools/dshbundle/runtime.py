@@ -683,24 +683,29 @@ def check_revision(base, head):
 
 
 def apply_dsh_acp_patch(prefix, lock):
-    """Apply the reviewed patch strictly after npm verifies the locked tarballs."""
-    patch = ROOT / 'lib/agents/patches/dsh-acp-failure-data.patch'
+    """Apply the reviewed patches strictly, in order, after npm verifies the locked tarballs."""
+    files = ['patches/dsh-acp-failure-data.patch', 'patches/dsh-acp-steer.patch']
     records = lock.get('patches', [])
-    if len(records) != 1 or records[0].get('file') != 'patches/dsh-acp-failure-data.patch' or records[0].get('sha256') != sha(patch):
+    if [(x.get('file'), x.get('sha256')) for x in records] != [(f, sha(ROOT / 'lib/agents' / f)) for f in files]:
         raise ValueError('DSH ACP patch lock mismatch')
-    try:
-        subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
-                       cwd=prefix, check=True, capture_output=True)
-    except subprocess.CalledProcessError as exc:
-        reverse = subprocess.run(['patch', '--batch', '--reverse', '--dry-run', '--fuzz=0', '-p1', '-i', str(patch)],
-                                 cwd=prefix, capture_output=True)
-        hint = '；上游可能已经包含这项修复' if reverse.returncode == 0 else ''
-        raise ValueError('补丁打不上' + hint) from exc
+    digests = []
+    for name in files:
+        patch = ROOT / 'lib/agents' / name
+        try:
+            subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
+                           cwd=prefix, check=True, capture_output=True)
+        except subprocess.CalledProcessError as exc:
+            reverse = subprocess.run(['patch', '--batch', '--reverse', '--dry-run', '--fuzz=0', '-p1', '-i', str(patch)],
+                                     cwd=prefix, capture_output=True)
+            hint = '；上游可能已经包含这项修复' if reverse.returncode == 0 else ''
+            raise ValueError('补丁打不上' + hint) from exc
+        digests.append(sha(prefix / 'node_modules/@deepseek-ai/dsh-acp/lib/index.js'))
+    return digests
 
 
 def build(lock, tree, work, node_root, cache, write=False):
     metadata = {}
-    entry_digest = None
+    entry_digests = None
     for platform in PLATFORMS:
         check_engines(tree, platform, lock['node']['version'])
         prefix = Path(work) / platform
@@ -709,20 +714,20 @@ def build(lock, tree, work, node_root, cache, write=False):
         shutil.copyfile(ROOT / 'lib/agents/dsh.package-lock.json', prefix / 'package-lock.json')
         install_npm(tree, platform, prefix, node_root, cache)
         crosscheck(tree, platform, prefix)
-        apply_dsh_acp_patch(prefix, lock)
-        digest = sha(prefix / 'node_modules/@deepseek-ai/dsh-acp/lib/index.js')
-        if entry_digest is not None and digest != entry_digest:
+        digests = apply_dsh_acp_patch(prefix, lock)
+        if entry_digests is not None and digests != entry_digests:
             raise ValueError('patched DSH ACP entry differs between platforms')
-        entry_digest = digest
+        entry_digests = digests
         filename = f"dsh-{lock['version']}-r{lock['bundle']['revision']}-{platform}.tar.gz"
         print(f'packaging {platform}: fixed gzip level=1', flush=True)
         metadata[platform] = archive_bundle(prefix, Path(work) / 'assets' / filename)
         print(json.dumps({'platform': platform, 'archive': metadata[platform]}), flush=True)
         shutil.rmtree(prefix)  # Disk bounded to one platform; assets remain.
-    if write:
-        lock['patches'][0]['entrySha256'] = entry_digest
-    elif lock['patches'][0].get('entrySha256') != entry_digest:
-        raise ValueError('patched DSH ACP entry differs from embedded lock')
+    for record, digest in zip(lock['patches'], entry_digests):
+        if write:
+            record['entrySha256'] = digest
+        elif record.get('entrySha256') != digest:
+            raise ValueError('patched DSH ACP entry differs from embedded lock')
     return metadata
 
 

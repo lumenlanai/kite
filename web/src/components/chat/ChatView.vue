@@ -295,10 +295,11 @@ function backgroundEndText(e: Extract<ChatEntry, { kind: 'turn' }>): string {
   if (props.phase !== 'ready' || n <= 0 || e.id !== lastTurnId.value) return ''
   return interpolate(n === 1 ? words.value.turnBackgroundOne : words.value.turnBackground, { n })
 }
-/** 结尾行的等待图标：只在这一行写的就是在等什么时出现；没有在等、只有后台任务在跑仍是原来的点。 */
+/** 结尾行的图标：只在这一行写的就是在等什么、或还有后台任务在跑时出现，等待优先。 */
 function holdMark(e: Extract<ChatEntry, { kind: 'turn' }>) {
-  if (!backgroundEndText(e) || endBase(e) !== holdEndText(props.watchlist)) return null
-  return holdKind(props.watchlist)
+  const text = backgroundEndText(e)
+  if (!text || endBase(e) !== text) return null
+  return holdKind(props.watchlist) ?? 'background'
 }
 function endBase(e: Extract<ChatEntry, { kind: 'turn' }>): string {
   if (e.endReason === 'model_error') return words.value.turnModelStopped
@@ -1008,7 +1009,6 @@ onBeforeUnmount(() => {
                       <template v-else-if="b.row.entry.kind === 'turn' && endText(b.row.entry)">
                         <div class="chv-end" data-testid="chat-turn-end" :data-state="b.row.entry.state">
                           <HoldMark v-if="holdMark(b.row.entry)" :key="watchlist?.sessionId" class="chv-hold" :kind="holdMark(b.row.entry)!" />
-                          <i v-else-if="backgroundEndText(b.row.entry)" class="chv-pulse" aria-hidden="true"></i>
                           <span :title="endTime(b.row.entry)?.title">{{ endText(b.row.entry) }}</span>
                         </div>
                         <ModelStopLine v-if="b.row.entry.endReason === 'model_error'" class="chv-stop" :stop="b.row.entry.id === lastModelStopTurn ? modelStop : null" :login="login" :can-terminal="!geekless" @terminal="emit('geek')" />
@@ -1143,8 +1143,6 @@ onBeforeUnmount(() => {
 .km-line-enter-from { opacity: 0; transform: translateY(4px); }
 .km-line-leave-to { opacity: 0; }
 .chv-hold { flex: none; width: 13px; height: 13px; margin: 0 -5px 0 0; }
-.chv-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--azure); animation: chv-pulse 1.4s ease-in-out infinite; }
-@keyframes chv-pulse { 50% { opacity: .3; } }
 .chv-foot { position: relative; flex: none; padding: 4px 0 14px; }
 .chv-foot .chv-col { position: relative; background: linear-gradient(to bottom, transparent, var(--paper) 14px); }
 /* 回到最新：栏底居中的一枚胶囊，带字带阴影，浮在内容之上、和正文明显分开。 */
@@ -1181,5 +1179,5 @@ onBeforeUnmount(() => {
   color: var(--ink); cursor: pointer;
 }
 .chv-btn:hover { background: var(--paper-3); }
-@media (prefers-reduced-motion: reduce) { .chv-pulse { animation: none; } .km-line-enter-from { transform: none; } .chv-latest-enter-active, .chv-latest-leave-active { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .km-line-enter-from { transform: none; } .chv-latest-enter-active, .chv-latest-leave-active { transition: none; } }
 </style>
