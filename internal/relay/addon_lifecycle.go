@@ -234,10 +234,8 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	}
 	if len(candidate.Manifest.Dependencies) > 0 {
 		// Nothing is installed for an app that could not be installed itself.
-		if _, err := a.addonInstallNamed(ctx, scope, scopeID, candidate.Manifest.Name); errors.Is(err, sql.ErrNoRows) {
-			if err := a.addonCanClaim(candidate.Manifest, source, scope, scopeID, "", false); err != nil {
-				return wire.PluginInstallResult{}, err
-			}
+		if err := a.addonCanInstall(ctx, candidate.Manifest, source, scope, scopeID); err != nil {
+			return wire.PluginInstallResult{}, err
 		}
 	}
 	input.Scope, input.ScopeID = scope, scopeID
@@ -1275,6 +1273,16 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 		return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
 	}
 	return release, a.cfg.addonIndexURL + "#" + release.Name, nil
+}
+
+// addonCanInstall checks that the names are free, unless the plugin is installed
+// here already: the install then answers with it.
+func (a *App) addonCanInstall(ctx context.Context, m *addon.Manifest, source wire.PluginSource, scope wire.MCPSource, scopeID string) error {
+	_, err := a.addonInstallNamed(ctx, scope, scopeID, m.Name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a.addonCanClaim(m, source, scope, scopeID, "", false)
+	}
+	return err
 }
 
 func (a *App) addonCanClaim(m *addon.Manifest, source wire.PluginSource, scope wire.MCPSource, scopeID, except string, preserveName bool) error {
