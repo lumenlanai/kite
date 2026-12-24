@@ -360,6 +360,33 @@ describe('对话增量加载与浏览器缓存', () => {
     expect(ids('s6')).toEqual(['i9'])
   })
 
+  it.each([
+    ['中继随后直接向电脑取整窗', false],
+    ['中继仍从库里给首屏', true],
+  ])('要尾页却收到整窗：重取一次整窗，不停在旧内容也不来回重取（%s）', async (_, relayStillStored) => {
+    const a = setup()
+    a.conv.watch('s1'); a.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(10)
+    const answer = async (over: Partial<ConvSnapshot>) => {
+      a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, ...over }))
+      await vi.advanceTimersByTimeAsync(3000)
+    }
+    const page = { epoch: 'st', stored: true, storedThrough: 1, lastSeq: 1, items: [item(1)] }
+    await answer(page)
+    const whole = { epoch: 'e2', rev: 1, lastSeq: 2, items: [item(1), item(2)] }
+    await answer(whole)
+    expect(a.requests.map((r) => r.window)).toEqual([{ limit: 60 }, { tail: true }, { limit: 60 }])
+    if (relayStillStored) {
+      await answer(page)
+      await answer(whole)
+      expect(a.requests.map((r) => r.window).slice(3)).toEqual([{ tail: true }])
+    } else {
+      await answer(whole)
+      expect(a.conv.entries['s1']!.items.map((x) => x.id)).toEqual(['i1', 'i2'])
+      expect(a.requests).toHaveLength(3)
+    }
+  })
+
   // 判据 C5：有引用按大内容读取路由分页取全文，没有引用照旧走 conv.edit。
   it('完整输出与差异按引用读取', async () => {
     vi.useRealTimers()

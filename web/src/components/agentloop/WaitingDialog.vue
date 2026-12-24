@@ -20,7 +20,7 @@ import { useRoute } from 'vue-router'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useAgentWorkStore } from '../../stores/agentWork'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
-import { opsDeskHook } from '@lumenlanai/kite-web/hooks'
+import { decisionsHook, opsDeskHook } from '@lumenlanai/kite-web/hooks'
 import DecisionCard from './DecisionCard.vue'
 import WaitingSessionCard from './WaitingSessionCard.vue'
 import ViewAskCard from './ViewAskCard.vue'
@@ -28,6 +28,7 @@ import { useOpenSession } from '../../composables/useOpenSession'
 import { sessionTreeLabel } from '../../util/format'
 import { t } from '../../i18n'
 import { toast } from '../../composables/useToast'
+import type { DecisionView } from '../../wire/events'
 
 const route = useRoute()
 const decisions = useDecisionsStore()
@@ -69,9 +70,13 @@ const views = computed(() => {
   })
 })
 // 提问在前，等你确认的运营操作接在后面（同一种卡）。
-const cards = computed(() => (scopedIds.value
-  ? decisions.deckCards.filter((d) => d.taskId === scopeTask.value || inScope(d.sessionId))
-  : [...decisions.deckCards, ...(opsDeskHook()?.cards() ?? [])]))
+const cardInScope = (d: DecisionView) => d.taskId === scopeTask.value || inScope(d.sessionId)
+// 版本可以再整理一遍这一摞（例如几张收成一张）；件数仍按 store 里真正等着的算。
+const arrange = decisionsHook().useDeck?.()
+const cards = computed(() => {
+  const list = scopedIds.value ? decisions.deckCards.filter(cardInScope) : [...decisions.deckCards, ...(opsDeskHook()?.cards() ?? [])]
+  return arrange?.(list, cardInScope) ?? list
+})
 const nothingWaiting = computed(() => !cards.value.length && !stopped.value.length && !views.value.length)
 // 全部处理完就直接收起（等最后一张卡的离场动画走完），不再停在一页空白让用户再点关闭。
 // 只在「本来有、处理到没有」时收：刚打开、数据还在路上时的空，不算处理完。
@@ -303,7 +308,7 @@ async function focusTarget() {
   }
 }
 watch(
-  () => [dialogs.openSeq, dialogs.focus.decision, dialogs.focus.session, dialogs.focus.view, cards.value.length, agentWork.dispatched.length, views.value.length],
+  () => [dialogs.openSeq, dialogs.focus.decision, dialogs.focus.session, dialogs.focus.view, cards.value.map((d) => d.id).join(), agentWork.dispatched.length, views.value.length],
   () => void focusTarget(),
   { immediate: true },
 )
