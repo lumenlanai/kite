@@ -13,13 +13,21 @@ import (
 
 const (
 	opsResultMaxBytes      = 16 << 10 // what the record of a call keeps
-	opsAgentResultMaxBytes = 64 << 10 // what a call run at once hands back
+	opsAgentResultMaxBytes = 64 << 10 // what the caller gets from the run itself
 )
 
 // opsRelayed reports that the result that came with err answers the caller.
 func opsRelayed(err error) bool {
 	var problem addonProblem
 	return errors.As(err, &problem) && problem.Relay
+}
+
+// opsResultCut reports that a result is marked as holding only part of the text.
+func opsResultCut(result json.RawMessage) bool {
+	var marked struct {
+		Meta map[string]any `json:"_meta"`
+	}
+	return json.Unmarshal(result, &marked) == nil && marked.Meta["kite/truncated"] == true
 }
 
 // boundOpsResult keeps a result within limit bytes: the note on where it came
