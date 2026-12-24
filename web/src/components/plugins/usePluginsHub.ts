@@ -292,8 +292,8 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
   /** 提交了更新、等了一阵还没换过来的那一项：version 还是 from、code 没变，就是还在准备。 */
   const upgrading = ref<{ id: string; from: string; code?: string } | null>(null)
-  // 正在安装或更新的那一项好了没有推送：详情开着就每隔几秒看一次，好了或没办成就地换过来。
-  const installing = computed(() => (sel.value && (upgrading.value?.id === sel.value.installId || sel.value.state === 'installing' && pluginStatus(sel.value).dot === 'running') ? sel.value.installId : ''))
+  // 正在安装或更新的那一项好了没有推送：安装的详情开着时、更新的在列表页也一样，每隔几秒看一次，好了或没办成就地换过来。
+  const installing = computed(() => (sel.value?.state === 'installing' && pluginStatus(sel.value).dot === 'running' ? sel.value.installId : byId(upgrading.value?.id)?.installId ?? ''))
   let timer: ReturnType<typeof setInterval> | undefined
   watch(installing, (id) => {
     clearInterval(timer)

@@ -177,6 +177,19 @@ export function upgradeDiffLines(p: PluginView): PluginDiffLine[] {
   ]
 }
 
+/**
+ * 刚核对过的更新被退回，只有两种可能：新版本又换了，或别处（另一个标签页、智能体）已经在更新它，两种回的是同一个码。
+ * 再检查一次来分辨：换了就带回最新内容；已经更新好的、内容没变还在更新的，都交回现在的样子，由页面照「还在更新」接着看。
+ */
+async function settleStale(p: PluginView, sent: PluginView, e: PluginApiError): Promise<PluginView> {
+  const now = await pluginsApi.checkUpdate(p)
+  if (now.version === sent.availableVersion) return now
+  if (now.availableVersion !== sent.availableVersion || now.availablePreviewHash !== sent.availablePreviewHash) throw new PluginUpdateChangedError(now)
+  // 这一会儿里那次更新已经没办成。
+  if (now.code !== sent.code) throw e
+  return now
+}
+
 /** 更新提交后最多看这么多次，约一分半钟。 */
 const UPGRADE_LOOKS = 45
 
@@ -221,7 +234,13 @@ export const pluginsApi = {
     const to = p.availableVersion
     const fresh = await pluginsApi.checkUpdate(p)
     if (!fresh.availableVersion || fresh.availableVersion !== to || !fresh.availablePreviewHash) throw new PluginUpdateChangedError(fresh)
-    const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: to, previewHash: fresh.availablePreviewHash })
+    let r: { plugin?: PluginView }
+    try {
+      r = await call('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: to, previewHash: fresh.availablePreviewHash })
+    } catch (e) {
+      if (!(e instanceof PluginApiError) || e.code !== 'plugin_preview_stale') throw e
+      return settleStale(p, fresh, e)
+    }
     // 提交后服务端还要准备新版本：等它换过来再交回，准备失败就抛出原因。等久了还没结果的，交回眼前的样子（还是旧版本），由页面接着看。
     const had = r.plugin?.code
     let now: PluginView | undefined = r.plugin

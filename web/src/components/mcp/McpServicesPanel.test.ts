@@ -303,7 +303,7 @@ it('登记服务：先检查再过目工具后保存；地址不被允许时说�
   await flushPromises()
   expect(w.get('[data-testid="mcp-tools-review"]').text()).toContain('report.read')
   expect(w.get('[data-testid="mcp-steps"] li.on').text()).toBe('确认工具')
-  expect(w.get('[data-testid="mcp-outcome"]').text()).toBe('保存后，每位成员要先在「设置 → MCP 服务」绑定自己的账号，再以本人身份使用。')
+  expect(w.get('[data-testid="mcp-outcome"]').text()).toBe('保存后，每位成员要先在「设置 · 插件」绑定自己的账号，再以本人身份使用。')
   await w.get('[data-testid="mcp-service-dialog"]').trigger('submit')
   await flushPromises()
   expect(mcpApi.add).toHaveBeenCalledWith(expect.objectContaining({ scope: 'user', name: 'crm', endpoint: 'https://crm.example.test/mcp', auth: { kind: 'token' }, confirm: true, tools: [{ name: 'report.read', access: 'open', readOnly: false }] }))

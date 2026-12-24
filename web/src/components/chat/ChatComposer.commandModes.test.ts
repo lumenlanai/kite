@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { locale } from '../../i18n'
 import { convKey, useConvStore } from '../../stores/conv'
 import type { SessionDelivery } from '../../api/session'
@@ -41,6 +42,7 @@ vi.mock('../../api/attachments', async (orig) => ({
 const STUBS = { ChatStaged: true, ChatRecordBar: true, SwitchModelPop: true, SwitchStatusBar: true, DraftConflictDialog: true, ConfirmDialog: true, RouterLink: true }
 const claude = { id: 's1', machineId: 'm1', agent: 'claude', vendor: 'claude-code', kind: 'agent', tui: true, running: true, workspace: '/ws/proj' } as unknown as Session
 let w: VueWrapper
+let router: Router
 
 async function open(features: string[], slashCommands?: string[], commands?: ConvCommand[]) {
   w?.unmount()
@@ -51,7 +53,9 @@ async function open(features: string[], slashCommands?: string[], commands?: Con
     support: { vendor: 'claude-code', version: '1', supported: true, features, ...(slashCommands ? { slashCommands } : {}), ...(commands ? { commands } : {}) }, hydrated: true, loadFailed: false, unavailable: null, loadingOlder: false, watchers: 1, record: null, recordTries: 0,
     newerSeq: 0, detached: false, loadingNewer: false, tailNew: false, jump: null, nav: null, navState: 'none', viewport: null,
   } as never
-  w = mount(ChatPane, { props: { session: claude }, global: { stubs: STUBS }, attachTo: document.body })
+  router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:page(.*)*', component: { template: '<div />' } }] })
+  await router.push('/sessions/s1')
+  w = mount(ChatPane, { props: { session: claude }, global: { stubs: STUBS, plugins: [router] }, attachTo: document.body })
   await flushPromises()
   await vi.advanceTimersByTimeAsync(0)
 }
@@ -149,12 +153,16 @@ it('对话命令：/mcp 回车直接执行（不进排队与送达）；不在�
   await enter(); await enter()
   expect(run).toHaveBeenCalledTimes(1)
   expect(run).toHaveBeenCalledWith('s1', '/mcp')
-  release({ reqId: 'r1', sessionId: 's1', state: 'ok', command: 'mcp', args: '', mcp: { servers: [{ name: 'lumenlan', transport: 'http', source: 'kite', state: 'connected' }] } })
+  release({ reqId: 'r1', sessionId: 's1', state: 'ok', command: 'mcp', args: '', mcp: { servers: [{ name: 'lumenlan', transport: 'http', source: 'kite', state: 'connected' }, { name: 'board', transport: 'http', source: 'app', state: 'not_connected', reason: 'app_unavailable' }] } })
   await flushPromises()
   expect(input()).toBe('')
   expect(w.findComponent(SessionCommandDialog).props('open')).toBe(true)
   expect(document.body.textContent).toContain('这个对话经云鸢接入的 MCP 服务')
   expect(document.body.textContent).toContain('lumenlan')
+  // 没连上的应用指到「设置 · 插件」，按钮就在这个对话上打开它。
+  expect(document.body.textContent).toContain('可以到「设置 · 插件」重新连接后新开对话')
+  document.querySelector<HTMLElement>('[data-testid="session-command-go"]')!.click(); await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/sessions/s1?settings=plugins')
   expect(stage).not.toHaveBeenCalled()
   expect(postStaged).not.toHaveBeenCalled()
   expect(putDraftCalls).not.toHaveBeenCalled()
