@@ -460,7 +460,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		mcpCheck.Contains(t, string(needs.Data), `"status":"needs_confirmation"`)
 		_ = wrouter
 	})
-	t.Run("C6 agent delivers a version", testDeliveryWalkthrough)
+	t.Run("agent delivers a version", testDeliveryWalkthrough)
 }
 
 type deliveryItem struct {
