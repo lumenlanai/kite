@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func TestAppPermissions(t *testing.T) {
 		decl(`["kite:kite_read_conversation"]`, `["conversations"]`): "plugin_app_uses_forbidden",
 	} {
 		_, body := inspect("1.3", described, block)
-		mcpCheck.Contains(t, body, want, block)
+		mcpCheck.True(t, strings.Contains(body, want), block, body)
 	}
 	code, body := inspect("1.2", `,"requires":[]`, decl(`["self:*"]`, `["secrets"]`))
 	mcpCheck.Equal(t, http.StatusOK, code, body)
