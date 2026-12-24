@@ -108,7 +108,7 @@ export interface DeliveryVersion {
 /** 历程上的一版。先有骨架（版本号、名称、状态），日期可以晚到；没有日期就是没有，界面不猜。 */
 export interface DeliveryMilestone {
   id: string
-  /** 三段版本号，如 v0.52.0；末段不是 0 的算修复版 */
+  /** 三段版本号；末段不是 0 的算修复版 */
   version: string
   /** 只有发布记录的版本没有名称、目标和条数 */
   name?: LocalText

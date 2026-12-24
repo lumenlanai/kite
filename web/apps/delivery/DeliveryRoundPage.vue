@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 一轮验收的结果：结论、各种结果各几条、每条的结果。材料的内容去巡枝看。
+// 一轮验收的结果：结论、各种结果各几条、每条的结果。材料的内容去验收项目里看。
 import { computed, ref } from 'vue'
 import { KButton, KTag } from '../../packages/kite-app-ui/src'
 import DeliveryHead from './DeliveryHead.vue'
