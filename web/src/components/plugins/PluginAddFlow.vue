@@ -13,7 +13,8 @@ import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
 import { looksLikeInstallUrl } from './usePluginCatalog'
 import { canAuthorize, dropConnectWindow, firstMethod, holdConnectWindow } from './connectWindow'
-import { countText, pt, recipientLines, siteText } from './pluginText'
+import { countText, failureText, pt, recipientLines, siteText } from './pluginText'
+import { pluginSay } from './pluginToast'
 
 export type AddCategory = 'all' | CatalogCategory
 export type CatalogCategory = 'ops' | 'product' | 'other'
@@ -55,8 +56,13 @@ const connect = computed(() => preview.value?.permissions.connect ?? [])
 const named = computed(() => ({ ...preview.value!.listing, permissions: preview.value!.permissions }))
 const who = computed(() => { try { return new URL(url.value.trim()).hostname } catch { return '' } })
 
-/** 读取失败：被出站规则挡住时按原因说两句话（内网没放行 / 公网用了 http），其余照旧「没读到」。 */
+/**
+ * 读取失败：被出站规则挡住时按原因说两句话（内网没放行 / 公网用了 http）；说得清原因的（证书、打不开、对方回的状态、
+ * 要更新云鸢）走浮层，底栏一行放不下；其余照旧「没读到」。
+ */
 function readFailure(e: unknown): string {
+  const why = failureText(e)
+  if (why) { pluginSay(why, 'error'); return '' }
   if (e instanceof PluginApiError && e.code === 'mcp_upstream_denied') {
     if (e.reason === 'private') return pt('plugins.add.url.private')
     if (e.reason === 'plaintext') return pt('plugins.add.url.plain')
@@ -108,9 +114,11 @@ async function install() {
   try {
     const p = await pluginsApi.install({ inspectId: preview.value.inspectId, previewHash: preview.value.previewHash, runOn: runOn(), policy: policy.value, idempotencyKey: idempotencyKey.value })
     emit('installed', p.installId, lt(p.displayName))
-  } catch {
+  } catch (e) {
     dropConnectWindow()
-    failed.value = pt('plugins.toast.failed')
+    const why = failureText(e)
+    if (why) pluginSay(why, 'error')
+    else failed.value = pt('plugins.toast.failed')
   } finally {
     busy.value = false
   }

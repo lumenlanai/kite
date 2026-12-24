@@ -3,11 +3,12 @@
 // 主操作在设置弹框底栏（危险操作朱红），取消靠标题行返回按钮。
 import { computed, onMounted, ref } from 'vue'
 import { lt } from '../../util/opsFormat'
-import { pluginsApi, PluginUpdateChangedError, upgradeDiffLines, type PluginMachine, type PluginRunOn, type PluginView } from '../../api/plugins'
+import { isContentUpdate, pluginsApi, PluginUpdateChangedError, upgradeDiffLines, type PluginMachine, type PluginRunOn, type PluginView } from '../../api/plugins'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
-import { pname, pt } from './pluginText'
+import { failureText, pname, pt } from './pluginText'
+import { pluginSay } from './pluginToast'
 
 export type ConfirmKind = 'uninstall' | 'upgrade' | 'runOn'
 const props = defineProps<{ kind: ConfirmKind; plugin: PluginView }>()
@@ -35,6 +36,7 @@ onMounted(async () => {
 
 const verb = computed(() => (p.value.kind === 'package' ? 'uninstall' : p.value.kind === 'custom_guide' ? 'delete' : 'remove'))
 const title = computed(() => {
+  if (props.kind === 'upgrade' && isContentUpdate(p.value)) return pt('plugins.confirm.upgradeContentTitle', { name: name.value })
   if (props.kind === 'upgrade') return pt('plugins.confirm.upgradeTitle', { name: name.value, from: p.value.version ?? '', to: p.value.availableVersion ?? '' })
   if (props.kind === 'runOn') return pt('plugins.confirm.runOnTitle', { name: name.value })
   return pt(`plugins.confirm.${verb.value}Title`, { name: name.value })
@@ -55,7 +57,12 @@ async function confirm() {
   } catch (e) {
     // 新版本在确认前又变了：交回最新内容（差异随之刷新），由浮层说明，不提交。
     if (e instanceof PluginUpdateChangedError) emit('changed', e.plugin)
-    else failed.value = pt('plugins.toast.failed')
+    else {
+      // 说得清原因的走浮层（底栏一行放不下），其余照旧。
+      const why = failureText(e)
+      if (why) pluginSay(why, 'error')
+      else failed.value = pt('plugins.toast.failed')
+    }
   } finally {
     busy.value = false
   }
@@ -69,7 +76,7 @@ async function confirm() {
       <p class="pcp-p">{{ pt(`plugins.confirm.uninstallBody.${p.kind}`) }}</p>
     </template>
     <template v-else-if="kind === 'upgrade'">
-      <p class="pcp-p">{{ pt(hasDiff ? 'plugins.confirm.upgradeBody' : 'plugins.confirm.upgradeBodyPlain') }}</p>
+      <p class="pcp-p">{{ isContentUpdate(p) ? pt(hasDiff ? 'plugins.confirm.upgradeContentBody' : 'plugins.confirm.upgradeContentBodyPlain') : pt(hasDiff ? 'plugins.confirm.upgradeBody' : 'plugins.confirm.upgradeBodyPlain') }}</p>
       <ul v-if="hasDiff" class="wb-card pcp-diff" data-testid="plugin-diff">
         <li v-for="(d, i) in diff" :key="i" class="pcp-d">
           <span class="wb-tag" :class="d.change === 'added' ? 'ok' : d.change === 'stricter' ? 'warn' : ''">{{ pt(`plugins.diff.${d.change}`) }}</span>

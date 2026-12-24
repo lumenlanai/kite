@@ -108,6 +108,7 @@ type PluginView struct {
 	// AvailablePreviewHash confirms the update a check just found;
 	// only the check's own reply carries it.
 	AvailablePreviewHash string            `json:"availablePreviewHash,omitempty"`
+	Upgrading            bool              `json:"upgrading,omitempty"` // an update is being prepared
 	MissingTools         []string          `json:"missingTools,omitempty"`
 	Permissions          PluginPermissions `json:"permissions"` // custom_tools: 工具与生效档位来自工具行；custom_guide: 空
 	Cards                []PluginCard      `json:"cards"`
