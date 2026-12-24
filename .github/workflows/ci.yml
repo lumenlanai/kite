@@ -595,6 +595,9 @@ jobs:
       - run: python3 -m unittest scripts.guards.g_os3_oss_tidy_test
       - run: python3 -m unittest scripts.guards.g_ar1_agent_names_test
       - run: python3 -m unittest scripts.guards.g_r2_retired_paths_test scripts.guards.g_t1_transitions_test scripts.guards.g_q_go_rules_test
+      - run: python3 -m unittest scripts.guards.g_pl1_product_branches_test
+      - name: Check the step table in the delivery skill
+        run: python3 -I scripts/gen_delivery_skill.py --check
       - run: node --test web/scripts/check-core-imports.test.mjs
       - name: Check pixel scene assets
         run: python3 -I web/scripts/pixel/check.py
