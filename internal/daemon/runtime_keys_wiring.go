@@ -12,7 +12,7 @@ import (
 )
 
 func (l *RelayLink) initRuntimeKeys(ctx context.Context) {
-	pool, reason := newRuntimeKeyPool()
+	pool, reason, poolFailure := newRuntimeKeyPool()
 	guard := secretEgressGuard()
 	if guard == nil && reason == "" {
 		reason = "guard_unavailable"
@@ -23,6 +23,7 @@ func (l *RelayLink) initRuntimeKeys(ctx context.Context) {
 		BootID:  l.bootID,
 	}
 	l.runtimeKeys = newRuntimeKeys(deps, pool, guard, reason)
+	l.runtimeKeys.poolFailure = poolFailure
 	l.runtimeKeys.containerMode = l.cfg.ContainerMode
 	l.runtimeKeys.containerChannel = l.cfg.ContainerChannel
 	l.runtimeKeys.reportGatewayEvent = l.reportContainerGatewayEvent

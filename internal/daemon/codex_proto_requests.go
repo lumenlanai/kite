@@ -269,7 +269,7 @@ func (s *ptySession) syncCodexApprovalLocked() {
 		// 请求收起了（不论在哪边答的）：卡认领的动作不再算「等批准」，终态等原生结果。
 		s.convProj.MenuGone(s.convWaitID)
 		s.convProj.ExpireWaitGrace(s.convWaitID)
-		s.convWaitID, s.convWaitGone = "", time.Time{}
+		s.convWaitClosedLocked()
 	}
 	if !ok {
 		return

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -21,6 +22,7 @@ type pairExpectation struct {
 	Images      int    // 实际作为图片单独粘贴的张数
 	Attachments []wire.ConvAttachment
 	Sender      wire.ConvSender
+	Since       time.Time // 记录里不早于它的才可能是这一条；空值取登记的时刻
 }
 
 // deliveryPairer 是原生记录读取器的登记入口。登记发生在回车之前，实现据此记下记录文件当时的偏移。
@@ -45,8 +47,9 @@ var (
 )
 
 type pairBook struct {
-	mu sync.Mutex
-	ch map[string]chan string
+	mu   sync.Mutex
+	ch   map[string]chan string
+	seen atomic.Bool // 这个进程的记录里出现过云鸢送的话：程序已经在读输入
 }
 
 func (b *pairBook) register(id string) chan string {
@@ -70,6 +73,72 @@ func (b *pairBook) drop(id string) {
 	b.mu.Lock()
 	delete(b.ch, id)
 	b.mu.Unlock()
+}
+
+// recordsReadLatch 在进程退出后、记录读取器真正退出时关一次；零值可用。
+type recordsReadLatch struct {
+	init, done sync.Once
+	ch         chan struct{}
+}
+
+func (l *recordsReadLatch) wait() <-chan struct{} {
+	l.init.Do(func() { l.ch = make(chan struct{}) })
+	return l.ch
+}
+
+func (l *recordsReadLatch) finish() {
+	l.wait()
+	l.done.Do(func() { close(l.ch) })
+}
+
+// finishRecords 在进程退出、面板收尾之后调：读取器已经退出（或本来就没有）就当场算读完；收尾没等到它的，
+// 等它真正退出再算，调用方不等。迟到的内容只补进对话与送达配对，不再当成现场发生的上报：同一对话可能已经起了新进程。
+func (s *ptySession) finishRecords(reader <-chan struct{}) {
+	if reader != nil {
+		select {
+		case <-reader:
+		default:
+			if s.convProj != nil {
+				s.convProj.Replaying(true)
+			}
+			go func() {
+				<-reader
+				s.convProcessExited() // 迟到的内容里没收尾的轮，同样记为已结束
+				s.recordsRead.finish()
+			}()
+			return
+		}
+	}
+	s.recordsRead.finish()
+}
+
+// finalRecordsLimit：对话停下后，最多等这么久让它收尾并读完记录。只有结论在等，关对话与切换权限都不等它。
+const finalRecordsLimit = 12 * time.Second
+
+// lastPairing 等停下的对话把记录读完，返回其间最后一次配对进展（空串：记录里没有这一条，或等到了上限）。
+func (p *ProcSupervisor) lastPairing(ps *ptySession, ch <-chan string) (last string) {
+	timer := time.NewTimer(finalRecordsLimit)
+	defer timer.Stop()
+	for {
+		select {
+		case last = <-ch:
+			if last != pairQueued {
+				return last
+			}
+		case <-ps.recordsRead.wait():
+			for {
+				select {
+				case last = <-ch:
+				default:
+					return last
+				}
+			}
+		case <-timer.C:
+			return last
+		case <-p.ctx.Done():
+			return last
+		}
+	}
 }
 
 // pairExpect 在提交之前登记一条待配对的送达。pasted 是实际作为图片粘贴出去的张数，asFile 是想贴图、实际降成路径行的那几张。
@@ -135,6 +204,9 @@ func convSenderOf(source string) wire.ConvSender {
 
 // pairNote 由原生记录读取器调用：非阻塞，通道满了就丢最旧之外的（queued 之后一定还有 paired）。
 func (s *ptySession) pairNote(id, kind string) {
+	if kind == pairPaired {
+		s.pairs.seen.Store(true)
+	}
 	if c := s.pairs.get(id); c != nil {
 		select {
 		case c <- kind:

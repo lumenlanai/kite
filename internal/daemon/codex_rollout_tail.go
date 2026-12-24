@@ -144,7 +144,8 @@ const codexPanelFinalizeLimit = 2 * time.Second
 // 是同一组 panelStop/panelFinalize/panelDone，同样由这里收尾。Run 必须在 session.done 入队前调用；channel join 构成 emit 与后续 causal watermark 间的
 // happens-before。非 Codex 会话通道为空，直接返回。
 // 等待有上限：到点置 panelSealed、关 panelStop，此后迟到的面板帧被丢弃，收尾不再被它挡住。
-func (s *ptySession) finalizeCodexPanels() {
+// 返回读取器的退出信号（没有读取器时为 nil）：到点返回时它可能还没退出。
+func (s *ptySession) finalizeCodexPanels() (reader <-chan struct{}) {
 	s.panelMu.Lock()
 	finalize, done := s.panelFinalize, s.panelDone
 	if finalize != nil {
@@ -155,7 +156,7 @@ func (s *ptySession) finalizeCodexPanels() {
 	}
 	s.panelMu.Unlock()
 	if done == nil {
-		return
+		return nil
 	}
 	timer := time.NewTimer(codexPanelFinalizeLimit)
 	defer timer.Stop()
@@ -175,7 +176,7 @@ func (s *ptySession) finalizeCodexPanels() {
 			s.sup.log.Warn("等待面板 tailer 收尾超时，封板不再等",
 				zap.String("session", s.sessionID), zap.Duration("limit", codexPanelFinalizeLimit))
 		}
-		return
+		return done
 	}
 
 	s.panelMu.Lock()
@@ -185,6 +186,7 @@ func (s *ptySession) finalizeCodexPanels() {
 		s.panelDone = nil
 	}
 	s.panelMu.Unlock()
+	return done
 }
 
 // sessionArchiveID 读会话当前 archiveID（Codex 原生 thread ID，由 origin 精确绑定后补进 sessMeta）。

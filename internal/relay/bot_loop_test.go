@@ -232,23 +232,38 @@ func TestBotRunStateFlow(t *testing.T) {
 		t.Fatalf("follow-up before the run finished = %d %s", reply.Code, reply.Body)
 	}
 	a.botsTick(t.Context())
-	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorUnreachable, "", nil)
+	cost1, cost2, cost3 := 0.01, 0.02, 0.04
+	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorUnreachable, "", &cost1)
 	if r := botWaitForRun(t, a, id, "retrying"); r.RetryAt == nil || r.RetryAt.Format(time.RFC3339) != "2026-12-14T16:01:00Z" {
 		t.Fatalf("first retry row = %+v", r)
 	}
 	clock.set(t, "2026-12-14T16:01:00Z")
 	a.botsTick(t.Context())
 	a.botsTick(t.Context())
-	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorProcessFailed, "", nil)
+	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorProcessFailed, "", &cost2)
 	if r := botWaitForRun(t, a, id, "retrying"); r.RetryAt == nil || r.RetryAt.Format(time.RFC3339) != "2026-12-14T16:05:00Z" {
 		t.Fatalf("second retry row = %+v", r)
 	}
 	clock.set(t, "2026-12-14T16:05:00Z")
 	a.botsTick(t.Context())
 	a.botsTick(t.Context())
-	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorProcessFailed, "", nil)
-	if failed := botWaitForRun(t, a, id, "failed"); failed.Attempt != 3 || failed.Reason != "process_failed" {
+	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorProcessFailed, "", &cost3)
+	failed := botWaitForRun(t, a, id, "failed")
+	if failed.Attempt != 3 || failed.Reason != "process_failed" || failed.CostUSDMicros == nil || *failed.CostUSDMicros != 70000 {
 		t.Fatalf("terminal failure = %+v", failed)
+	}
+	// 断线后同一份结果再报一遍，花费不重复算；本月合计是先前那次加上这三次尝试。
+	a.handleDaemonFrame("m-bot", mustFrame(t, wire.TypeRemoteAgentResponse, wire.RemoteAgentResponse{
+		ReqID: failed.ReqID, TargetMachineID: "m-bot", Status: wire.RemoteStatusError,
+		ErrorCode: wire.RemoteAgentErrorProcessFailed, CostUSD: &cost3,
+	}))
+	if err := a.settleBotRun(t.Context(), failed); err != nil {
+		t.Fatal(err)
+	}
+	var spent wire.BotView
+	api.json(http.MethodGet, "/v1/bots/"+b.BotID, nil, &spent)
+	if again, err := a.bots.getRun(t.Context(), groupTestOwner, id); err != nil || *again.CostUSDMicros != 70000 || spent.MonthUSDMicros != 91300 {
+		t.Fatalf("after repeated report: run = %+v, month = %d, %v", again, spent.MonthUSDMicros, err)
 	}
 	path := "/v1/bots/" + b.BotID + "/runs"
 	var httpPage, mcpPage struct {
@@ -577,5 +592,30 @@ func TestBotSpendLimitsPauseAndNotify(t *testing.T) {
 	failed, failedErr := lister.ListByTypeSince(t.Context(), groupTestOwner, "bot.failed", time.Time{}, 20)
 	if pausedErr != nil || failedErr != nil || len(paused) != 3 || len(failed) != 1 {
 		t.Fatalf("pause notifications %d, failure notifications %d (%v %v)", len(paused), len(failed), pausedErr, failedErr)
+	}
+	// 单次上限同样按各次尝试之和判断：两次各 0.03，合计超过 0.05。
+	retried := botTestCreate(t, api, "retried", wire.BotTrigger{Kind: "daily", Time: "23:50"}, "skip",
+		wire.BotLimits{RunUSDMicros: 50000, RunMinutes: 30}, wire.BotDelivery{Notify: true})
+	api.json(http.MethodPost, "/v1/bots/"+retried.BotID+"/try", map[string]string{"idemKey": "retried"}, &try)
+	attempt := func(status, code, text string) {
+		t.Helper()
+		a.botsTick(t.Context())
+		var request wire.RemoteAgentRequest
+		if err := groupAwaitFrame(t, daemon, wire.TypeRemoteAgentRequest).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		botWaitForRun(t, a, try.Run.RunID, "running")
+		spent := 0.03
+		a.handleDaemonFrame("m-bot", mustFrame(t, wire.TypeRemoteAgentResponse, wire.RemoteAgentResponse{
+			ReqID: request.ReqID, TargetMachineID: "m-bot", Status: status, ErrorCode: code, Result: text, CostUSD: &spent,
+		}))
+	}
+	attempt(wire.RemoteStatusError, wire.RemoteAgentErrorUnreachable, "")
+	botWaitForRun(t, a, try.Run.RunID, "retrying")
+	clock.set(t, "2027-01-01T08:01:30Z")
+	a.botsTick(t.Context())
+	attempt(wire.RemoteStatusOK, "", "NO_REPLY")
+	if r := botWaitForRun(t, a, try.Run.RunID, "failed"); r.Reason != "bot_limit_reached" || r.CostUSDMicros == nil || *r.CostUSDMicros != 60000 {
+		t.Fatalf("retried run over its cap = %+v", r)
 	}
 }

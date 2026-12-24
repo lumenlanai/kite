@@ -656,15 +656,16 @@ onBeforeUnmount(() => {
   if (document.fullscreenElement === rootEl.value) void document.exitFullscreen().catch(() => {})
 })
 
+// 逐项比较：宿主重渲染时传来值相同的新对象，不重新读取。
 watch(
-  () => [
-    props.machineId, props.root, props.relPath,
+  [
+    () => props.machineId, () => props.root, () => props.relPath,
     // 临时文件那一路的身份是 sessionId + ref：漏了它，面板里换一个文件不会重新加载。
-    props.sessionFile?.sessionId, props.sessionFile?.fileRef,
+    () => props.sessionFile?.sessionId, () => props.sessionFile?.fileRef,
     // 群文件那一路的身份是群 + 路径 + 版本。
-    props.groupFile?.groupId, props.groupFile?.path, props.groupFile?.version,
-    props.convBody?.sessionId, props.convBody?.blobId,
-  ] as const,
+    () => props.groupFile?.groupId, () => props.groupFile?.path, () => props.groupFile?.version,
+    () => props.convBody?.sessionId, () => props.convBody?.blobId,
+  ],
   () => {
     resetImageView()
     void load()

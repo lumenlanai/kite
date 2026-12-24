@@ -4,7 +4,11 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -129,7 +133,22 @@ func (p *soloPlugin) checkPassword(c *gin.Context, a soloAdmin, password string)
 }
 
 func soloSetCookie(c *gin.Context, raw string, age int) {
-	http.SetCookie(c.Writer, &http.Cookie{Name: soloCookie, Value: raw, Path: "/solo-auth", MaxAge: age, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(c.Writer, &http.Cookie{Name: soloCookie, Value: raw, Path: "/solo-auth", MaxAge: age, HttpOnly: true, Secure: !soloLocalHTTP(c.Request), SameSite: http.SameSiteStrictMode})
+}
+
+// soloLocalHTTP reports a browser that opened this computer's own address over
+// plain http, where WebKit does not keep a Secure cookie. Every signal must
+// agree: a forwarded header can only keep the cookie Secure, never clear it,
+// and a proxy that rewrites Host still leaves the page's https Origin.
+func soloLocalHTTP(r *http.Request) bool {
+	origin, err := url.Parse(r.Header.Get("Origin"))
+	return err == nil && r.TLS == nil && !slices.Contains(r.Header.Values("X-Forwarded-Proto"), "https") &&
+		origin.Scheme == "http" && loopbackHost(origin.Hostname()) && loopbackHost((&url.URL{Host: r.Host}).Hostname())
+}
+
+func loopbackHost(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return strings.EqualFold(host, "localhost") || err == nil && ip.IsLoopback()
 }
 func soloCSRF(raw string) string { return digest.SHA256Hex("solo/csrf/" + raw) }
 func (p *soloPlugin) login(c *gin.Context) {
