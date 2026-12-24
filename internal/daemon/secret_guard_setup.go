@@ -30,7 +30,8 @@ const daemonBinEnv = "KITE_DAEMON_BIN"
 func (l *RelayLink) initSecretGuard(store keyringStore) {
 	l.bootID = newBootID()
 	l.secretOwner = newSecretOwnerSub(l, store)
-	l.secretPool, l.secretGuard, l.secretGuardUnavailable = buildSecretGuard(store, l.log)
+	l.lockedMemory = planLockedMemory(l.cfg.ContainerMode, memlockSoftLimit())
+	l.secretPool, l.secretGuard, l.secretGuardUnavailable, l.secretPoolFailure = buildSecretGuard(store, l.lockedMemory, l.log)
 	if l.secretGuard != nil {
 		// 出口守卫全机生效：即便本机这项能力关着（例如锁页池这次没建起来），上次交付留下的指纹照样遮挡。
 		installSecretEgress(l.secretGuard, nil)
@@ -58,33 +59,36 @@ func newBootID() string {
 }
 
 // buildSecretGuard 建守卫：锁页池优先；池建不起来时退到不锁页的池，只装上次落盘的指纹做遮挡（不收新值）。
-// unavail 非空表示这项能力在本机关闭。
-func buildSecretGuard(store keyringStore, log *zap.Logger) (*secretmem.Pool, *secretguard.Guard, wire.SecretErrorCode) {
+// unavail 非空表示这项能力在本机关闭；末项是守卫没锁成页的原因。
+func buildSecretGuard(store keyringStore, plan lockedMemoryPlan, log *zap.Logger) (*secretmem.Pool, *secretguard.Guard, wire.SecretErrorCode, error) {
 	var unavail wire.SecretErrorCode
 	if !mcpPeerCredSupported {
 		unavail = wire.SecretErrUnsupportedSession
 	}
-	pool, perr := secretmem.New(secretmem.DaemonPoolSize)
+	if !plan.SecretDelivery && unavail == "" {
+		unavail = wire.SecretErrUnavailable
+	}
+	pool, perr := secretmem.New(plan.GuardBytes)
 	if perr != nil {
 		if unavail == "" {
 			unavail = wire.SecretErrUnavailable
 		}
 		log.Info("锁页内存池不可用，密钥交付在本机关闭", zap.Error(perr))
-		pool = secretmem.NewUnlocked(secretmem.DaemonPoolSize)
+		pool = secretmem.NewUnlocked(plan.GuardBytes)
 	}
 	key, degraded, kerr := store.loadGuardKey()
 	if kerr != nil || len(key) != 32 {
 		log.Warn("取不到过滤密钥，密钥交付在本机关闭", zap.Error(kerr))
 		_ = pool.Close()
-		return nil, nil, wire.SecretErrUnavailable
+		return nil, nil, wire.SecretErrUnavailable, perr
 	}
-	guard, gerr := secretguard.New(secretguard.Options{Pool: pool, Key: key, PersistLowEntropy: !degraded})
+	guard, gerr := secretguard.New(secretguard.Options{Pool: pool, Key: key, PersistLowEntropy: !degraded, ExactMaxLen: plan.GuardExactMax})
 	clear(key)
 	if gerr != nil {
 		_ = pool.Close()
-		return nil, nil, wire.SecretErrUnavailable
+		return nil, nil, wire.SecretErrUnavailable, perr
 	}
-	return pool, guard, unavail
+	return pool, guard, unavail, perr
 }
 
 // emitSecretFrame 是管理器的上行：走普通发送队列（出口守卫照样经过；secret.* 帧里只有 id 与元数据）。

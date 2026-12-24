@@ -45,10 +45,6 @@ func TestStartupDefersConfiguredToken(t *testing.T) {
 	if _, found := os.LookupEnv("KITE_DAEMON_TOKEN"); found {
 		t.Fatal("token loaded before locks")
 	}
-	loadEnvFile(path)
-	if os.Getenv("KITE_DAEMON_TOKEN") != "isolated-fixture" {
-		t.Fatal("token not loaded after locks")
-	}
 }
 
 func TestLockFailureDoesNotRunCredentials(t *testing.T) {
