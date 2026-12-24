@@ -486,7 +486,7 @@ const en: Record<MessageKey, string> = {
   'delivery.made.file': '{n} file',
   'delivery.made.files': '{n} files',
   'delivery.tab.reqs': 'Requirements',
-  'delivery.tab.output': 'Output',
+  'delivery.tab.output': 'Deliverables',
   'delivery.tab.items': 'Acceptance',
   'delivery.tab.history': 'History',
   'delivery.tab.fixes': 'Fixes',

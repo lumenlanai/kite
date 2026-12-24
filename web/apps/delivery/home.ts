@@ -96,13 +96,28 @@ export function homeOf(v: DeliveryVersion): Home {
 
 export const calm = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
+/** 换层之前给首页留个影，展开时垫在下面，免得里层先闪出来。 */
+export function still(home: HTMLElement | null | undefined) {
+  if (!home || calm() || document.hidden) return
+  const r = home.getBoundingClientRect()
+  const el = home.cloneNode(true) as HTMLElement
+  el.setAttribute('aria-hidden', 'true')
+  el.inert = true
+  el.classList.add('delivery-still')
+  Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
+  return el
+}
 /** 从入口那一块展开到整个内容区；返回时收回去。 */
-export function unfold(root: HTMLElement, from: DOMRect, to: DOMRect) {
+export function unfold(root: HTMLElement, from: DOMRect, to: DOMRect, under?: HTMLElement) {
   if (calm() || document.hidden) return
   const el = document.createElement('div')
   el.className = 'delivery-ghost'
-  root.append(el)
+  root.append(...(under ? [under, el] : [el]))
   const box = (r: DOMRect) => ({ left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${Math.min(r.height, innerHeight - r.top)}px` })
-  const end = () => el.remove()
-  el.animate([{ ...box(from), opacity: 1 }, { ...box(to), opacity: 1, offset: 0.72 }, { ...box(to), opacity: 0 }], { duration: 420, easing: 'cubic-bezier(.3, .7, .2, 1)', fill: 'both' }).finished.then(end, end)
+  const end = () => { el.remove(); under?.remove() }
+  const easing = 'cubic-bezier(.3, .7, .2, 1)'
+  el.animate([box(from), box(to)], { duration: 260, easing, fill: 'both' }).finished.then(() => {
+    under?.remove()
+    return el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: 'ease-out', fill: 'both' }).finished
+  }).then(end, end)
 }

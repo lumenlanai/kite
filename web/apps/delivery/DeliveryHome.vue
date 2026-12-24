@@ -142,7 +142,7 @@ const from = (x: HomeTodo) => [x.from, x.minutes === undefined ? '' : t('deliver
 .is-steps .dh-ways { grid-area: 2 / 2; display: grid; align-content: end; gap: 4px; }
 .is-steps .dh-ways button { grid-template-columns: 22px auto minmax(0, 1fr) 16px; gap: 14px; height: 64px; padding: 0 14px 0 18px; }
 .is-steps .dh-ways small { text-align: right; }
-@media (max-width: 1000px) { .is-ring .dh-go { display: none; } .is-ring .dh-ways button { grid-template-columns: 22px minmax(0, 1fr); padding: 0 6px 0 10px; } .is-steps { gap: 16px 20px; padding: 20px; } .is-steps .dh-of { font-size: 12px; } .is-steps h1 { font-size: 32px; line-height: 40px; } .is-steps .dh-say { gap: 14px; } .is-steps .dh-say .dh-ico { width: 46px; height: 46px; } .is-steps .dh-num b { font-size: 34px; } }
+@media (max-width: 1000px) { .is-ring .dh-go { display: none; } .is-ring .dh-ways button { grid-template-columns: 20px minmax(0, 1fr); gap: 2px 8px; padding: 0 4px 0 8px; font-size: 13px; } .is-steps { gap: 16px 20px; padding: 20px; } .is-steps .dh-of { font-size: 12px; } .is-steps h1 { font-size: 32px; line-height: 40px; } .is-steps .dh-say { gap: 14px; } .is-steps .dh-say .dh-ico { width: 46px; height: 46px; } .is-steps .dh-num b { font-size: 34px; } }
 @media (max-width: 680px) {
   .dh { flex: none; min-height: calc(100dvh - 54px); }
   .is-ring { grid-template-rows: auto 64px 136px 148px; gap: 18px; padding: 44px 12px 16px; }

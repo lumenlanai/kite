@@ -47,6 +47,7 @@ button.delivery-pickrow:hover { background: var(--k-surface-2); }
 [data-mood='lost'] > .k-ico { color: var(--k-text-3); }
 /* 首页与里层共用的内容区；从入口展开时盖在上面的那一块 */
 .delivery-body { flex: 1 1 0; display: flex; flex-direction: column; min-height: 0; }
+.delivery-still { position: fixed; z-index: 29; margin: 0; overflow: hidden; background: var(--k-surface); pointer-events: none; }
 .delivery-ghost { position: fixed; z-index: 30; border: var(--k-bw) solid var(--k-accent-soft); border-radius: 14px; background: var(--k-surface); box-shadow: var(--k-shadow-lg); pointer-events: none; }
 .delivery-layer { flex: none; display: flex; align-items: center; gap: 10px; height: 60px; padding: 0 16px 0 10px; }
 .delivery-layer > .k-ico { width: 20px; height: 20px; color: var(--k-accent); }

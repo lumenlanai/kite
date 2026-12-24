@@ -11,7 +11,7 @@ import refresh from './icons/refresh.svg'
 import { iconSrc } from './icon'
 import { lt, t } from './i18n'
 import { narrow } from './narrow'
-import { ENTRY, MOOD, homeOf, unfold, type Entry } from './home'
+import { ENTRY, MOOD, homeOf, still, unfold, type Entry } from './home'
 import type { DeliveryAct, DeliveryChoices, DeliveryDependency, DeliveryOpen, DeliveryProduct, DeliveryRound, DeliverySave, ItemStatus } from './types'
 import DeliveryCandidateDialog from './DeliveryCandidateDialog.vue'
 import DeliveryCenter from './DeliveryCenter.vue'
@@ -77,10 +77,11 @@ function aim(e: Entry) {
 }
 async function enter(e: Entry) {
   const from = tile(e)?.getBoundingClientRect()
+  const under = still(root.value?.querySelector<HTMLElement>('.dh'))
   aim(e)
   await nextTick()
   if (narrow.value) scrollTo(0, 0)
-  if (from && root.value && body.value) unfold(root.value, from, body.value.getBoundingClientRect())
+  if (from && root.value && body.value) unfold(root.value, from, body.value.getBoundingClientRect(), under)
   root.value?.querySelector<HTMLElement>('[data-testid=layer-back]')?.focus({ preventScroll: true })
 }
 async function leave() {
