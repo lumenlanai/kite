@@ -735,13 +735,14 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
   const offered = '本机插件：版本号没变，内容有变化'
   const open = async () => { await says(check, offered); await click(tid('plugins-row-more-ad_f')); await click(tid('plugin-upgrade')) }
   const go = () => click(tid('plugin-confirm-go'))
-  // 确认页开着时内容又变了：不提交，请人再看一遍。
+  // 确认页开着时内容又变了：不提交，请人再看一遍。手里这一份带着上次没办成留下的错误码。
+  Object.assign(store[0]!, { code: 'plugin_start_failed' })
   await open()
   hash = 'h-2'
   await says(go, '「本机插件」的内容刚刚又有了变化，请再看一遍再更新')
   expect(posts).toBe(1)
   // 和上次一样的错误码又没办成：照样说没办成，不当作还在更新。
-  Object.assign(store[0]!, { availableVersion: '1.0.0', code: 'plugin_start_failed' })
+  Object.assign(store[0]!, { availableVersion: '1.0.0' })
   after = {}
   for (const x of useToasts().items.value) dismissToast(x.id)
   await go()
@@ -751,7 +752,8 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
   // 提交时已经改回原内容：不说已更新，这次更新也不再给出。
   submitted = false
   delete store[0]!.code
-  await open()
+  await click(tid('plugins-row-more-ad_f'))
+  await click(tid('plugin-upgrade'))
   rejected = true
   await says(go, '「本机插件」已经是最新版本')
   await click(tid('plugins-row-more-ad_f'))
