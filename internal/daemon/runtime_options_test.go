@@ -183,7 +183,7 @@ func TestClaudePermissionReadback(t *testing.T) {
 		if f.Type == wire.TypeConvTurn && f.Decode(&turn) == nil {
 			mu.Lock()
 			defer mu.Unlock()
-			turns = append(turns, turn.TurnID+" "+turn.State)
+			turns = append(turns, turn.TurnKey+" "+turn.State)
 			return
 		}
 		if f.Type != wire.TypeSessionRuntimeOptions || f.Decode(&ev) != nil || ev.Options.PermissionTracked == nil {
@@ -229,10 +229,15 @@ func TestClaudePermissionReadback(t *testing.T) {
 	line := func(mode string) string {
 		return fmt.Sprintf(`{"type":"permission-mode","permissionMode":%q,"sessionId":"native-permission"}`, mode)
 	}
+	ended := func(uuid, parent string, at time.Time) string {
+		return fmt.Sprintf(`{"parentUuid":%q,"isSidechain":false,"type":"system","subtype":"turn_duration","durationMs":1000,"uuid":%q,"timestamp":%q,"isMeta":false}`,
+			parent, uuid, at.UTC().Format(time.RFC3339Nano))
+	}
 	old := prompt("u0", "null", "bypassPermissions", time.Now().Add(-time.Hour))
-	asked := prompt("u1", `"u0"`, "default", time.Now().Add(time.Second))
+	oldEnd := ended("d0", "u0", time.Now().Add(-59*time.Minute))
+	asked := prompt("u1", `"d0"`, "default", time.Now().Add(time.Second))
 	for _, row := range []string{
-		old, line("bypassPermissions"),
+		old, oldEnd, line("bypassPermissions"),
 		asked, line("default"),
 		line("auto"), line("auto"),
 		line("default"),
@@ -240,22 +245,21 @@ func TestClaudePermissionReadback(t *testing.T) {
 	} {
 		write(os.O_APPEND, row)
 	}
-	want := []string{"manual true", "auto true", "manual true", " false"}
-	modes, before := seen()
-	if !slices.Equal(modes, want) || len(before) == 0 {
-		t.Fatalf("权限读回 = %q，应为 %q；上报的轮次 = %q", modes, want, before)
+	want, wantTurns := []string{"manual true", "auto true", "manual true", " false"}, []string{"u1 running"}
+	if modes, reported := seen(); !slices.Equal(modes, want) || !slices.Equal(reported, wantTurns) {
+		t.Fatalf("权限读回 = %q，应为 %q；上报的轮次 = %q，应为 %q", modes, want, reported, wantTurns)
 	}
-	write(os.O_TRUNC, old, asked, line("auto"))
-	if modes, reported := seen(); !slices.Equal(modes, want) || !slices.Equal(reported, before) {
+	write(os.O_TRUNC, old, oldEnd, asked, line("auto"))
+	if modes, reported := seen(); !slices.Equal(modes, want) || !slices.Equal(reported, wantTurns) {
 		t.Fatalf("重读旧记录不该再上报：权限 = %q，轮次 = %q", modes, reported)
 	}
 	write(os.O_APPEND, line("plan"))
 	if modes, _ := seen(); !slices.Equal(modes, append(want, "plan true")) {
 		t.Fatalf("记录换过之后的权限读回 = %q", modes)
 	}
-	write(os.O_APPEND, prompt("u2", `"u1"`, "plan", time.Now().Add(2*time.Second)))
-	if _, reported := seen(); len(reported) <= len(before) || !strings.HasSuffix(reported[len(reported)-1], " "+wire.ConvTurnRunning) {
-		t.Fatalf("记录换过之后新的一轮应照常上报：%q", reported)
+	write(os.O_APPEND, ended("d1", "u1", time.Now().Add(2*time.Second)), prompt("u2", `"d1"`, "plan", time.Now().Add(3*time.Second)))
+	if _, reported := seen(); !slices.Equal(reported, append(wantTurns, "d1 done", "u2 running")) {
+		t.Fatalf("记录换过之后新的轮次应照常各报一次：%q", reported)
 	}
 }
 
