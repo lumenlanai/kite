@@ -107,6 +107,7 @@ function dependency(id: string) {
 <template>
   <ProtoInstall v-if="scene.install" :phase="scene.install" @close="show('empty')" @installed="show('deps')" />
   <DeliveryApp
+    v-else
     v-model:product="product" v-model:version="version" :products="list" :choices="CHOICES" :dependencies="deps" :can-connect="!scene.http" :busy="busy"
     @act="act" @save="save" @dependency="dependency" @refresh="toast(t('delivery.refreshed'))"
   />

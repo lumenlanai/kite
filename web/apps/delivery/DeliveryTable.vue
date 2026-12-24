@@ -87,11 +87,11 @@ const none = computed(() => {
 .lt { flex: 1 1 auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 0 16px 16px; }
 .lt :deep(.k-tabs) { flex: none; height: 38px; }
 .lt :deep(.k-tab) { white-space: nowrap; }
-.lt :deep(.k-tab small) { display: inline-block; min-width: 2.4ch; text-align: left; font-variant-numeric: tabular-nums; }
+.lt :deep(.k-tab small) { display: inline-block; min-width: 2.4ch; margin-left: 5px; text-align: left; font-variant-numeric: tabular-nums; }
 .lt :deep(.k-select select:disabled) { opacity: .5; cursor: not-allowed; }
 .lt :deep(table) { table-layout: fixed; }
 .lt :deep(td) { height: 40px; }
-.lt :deep(.k-table-foot) { height: 38px; padding-block: 0; }
+.lt :deep(.k-table-foot) { flex: none; height: 38px; padding-block: 0; }
 .lt :deep(.k-table-empty) { flex: 1 1 auto; align-content: center; }
 .lt-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .lt-cut { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -107,6 +107,8 @@ const none = computed(() => {
   .lt :deep(.k-tab) { padding-inline: 6px; font-size: 13px; }
   .lt :deep(.k-select select) { width: 92px; }
   .lt :deep(td), .lt :deep(th) { padding-inline: 8px; }
+  .lt :deep(td) { height: 52px; }
+  .lt-title .lt-cut { display: -webkit-box; line-height: 19px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   /* 窄屏留下条目与状态；提交者、材料数让位 */
   .lt[data-tab='items'] :deep(:is(th, td):is(:nth-child(2), :nth-child(3))) { display: none; }
   .lt[data-tab='items'] :deep(th:nth-child(4)) { width: 104px !important; }

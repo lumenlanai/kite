@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import { KButton, KTag } from '../../packages/kite-app-ui/src'
 import alert from './icons/alert.svg'
 import check from './icons/check.svg'
+import { iconSrc } from './icon'
 import { lt, t } from './i18n'
 import { PHASES, actLabel, marksOf, stepOf, titleKey } from './steps'
 import type { DeliveryAct, DeliveryVersion } from './types'
@@ -53,8 +54,8 @@ const TONE = { you: 'warn', agent: 'info', done: 'ok', failed: 'bad' } as const
     <ol class="lp-steps" data-testid="delivery-steps">
       <li v-for="(p, i) in PHASES" :key="p" class="lp-step" :data-mark="marks[i]" :aria-current="marks[i] !== 'done' && marks[i] !== 'todo' ? 'step' : undefined">
         <span class="lp-dot" aria-hidden="true">
-          <i v-if="marks[i] === 'done'" class="k-ico" :style="{ '--src': `url(${check})` }"></i>
-          <i v-else-if="marks[i] === 'warn' || marks[i] === 'bad'" class="k-ico" :style="{ '--src': `url(${alert})` }"></i>
+          <i v-if="marks[i] === 'done'" class="k-ico" :style="iconSrc(check)"></i>
+          <i v-else-if="marks[i] === 'warn' || marks[i] === 'bad'" class="k-ico" :style="iconSrc(alert)"></i>
         </span>
         <span class="lp-name">{{ t(`delivery.phase.${p}`) }}<span class="delivery-sr">{{ t(`delivery.mark.${marks[i]}`) }}</span></span>
         <span class="lp-detail">{{ details[i] }}</span>
@@ -92,7 +93,7 @@ const TONE = { you: 'warn', agent: 'info', done: 'ok', failed: 'bad' } as const
 .lp-detail { width: 100%; height: 17px; overflow: hidden; color: var(--k-text-3); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lp-next { display: flex; align-items: center; gap: 14px; height: 76px; padding: 0 16px; border: var(--k-bw) solid var(--k-line); border-radius: 12px; background: var(--k-bg); }
 .lp-next[data-who='you'] { border-color: var(--k-accent-soft); background: color-mix(in srgb, var(--k-accent-bg) 55%, var(--k-surface)); }
-.lp-who { flex: none; justify-content: center; min-width: 88px; }
+.lp-who { flex: none; justify-content: center; width: 104px; }
 .lp-text { flex: 1 1 auto; min-width: 0; }
 .lp-text h3 { margin: 0; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 24px; text-overflow: ellipsis; white-space: nowrap; }
 .lp-text p { height: 20px; margin: 0; overflow: hidden; color: var(--k-text-2); font-size: 13px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -102,14 +103,16 @@ const TONE = { you: 'warn', agent: 'info', done: 'ok', failed: 'bad' } as const
 .lp-main.is-primary { border-color: var(--k-accent-solid); background: var(--k-accent-solid); color: var(--k-on-accent); }
 .lp-main.is-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--k-accent-solid) 88%, #000); color: var(--k-on-accent); }
 .lp-second { min-height: 36px; }
-@media (max-width: 860px) {
-  .lp { gap: 10px; padding: 14px 12px 10px; }
-  .lp-next { display: grid; grid-template-columns: minmax(0, 1fr); align-content: space-between; justify-items: start; gap: 0; height: 154px; padding: 12px; }
+@media (max-width: 1080px) {
+  .lp-next { display: grid; grid-template-columns: minmax(0, 1fr); align-content: space-between; justify-items: start; gap: 0; height: 150px; padding: 12px; }
   .lp-text { width: 100%; }
-  .lp-text h3 { display: -webkit-box; height: 44px; font-size: 15px; line-height: 22px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-  .lp-text p { display: none; }
-  .lp-acts { width: 100%; flex-direction: row-reverse; }
-  .lp-main { flex: 1 1 0; width: auto; }
-  .lp-second { flex: 1 1 0; }
+  .lp-acts { width: 100%; flex-direction: row-reverse; justify-content: flex-end; }
+}
+@media (max-width: 680px) {
+  .lp { gap: 10px; padding: 14px 12px 10px; }
+  .lp-next { height: 170px; }
+  .lp-text { height: 66px; }
+  .lp-text h3 { display: -webkit-box; font-size: 15px; line-height: 22px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .lp-main, .lp-second { flex: 1 1 0; width: auto; }
 }
 </style>

@@ -9,7 +9,7 @@
 .delivery-root .k-tag.is-sm { flex: none; }
 .delivery-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--k-text-2); cursor: pointer; }
 .delivery-icon:hover { background: var(--k-surface-2); color: var(--k-text); }
-.delivery-pick, .delivery-add-sm { display: none; }
+.delivery-pick, .delivery-sm { display: none; }
 .delivery-form { display: flex; flex-direction: column; gap: 4px; }
 .delivery-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .delivery-input { display: block; width: 100%; min-height: 34px; padding: 6px 10px; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-bg); color: var(--k-text); font: inherit; font-size: 13px; }
@@ -24,6 +24,7 @@ textarea.delivery-input:focus-visible { outline: 2px solid var(--k-ring); outlin
 @media (max-width: 680px) {
   .delivery-root .k-shell { grid-template-rows: minmax(0, 1fr); padding: 8px; }
   .delivery-root .k-rail, .delivery-root .k-main-head h2, .delivery-root .delivery-facts, .delivery-root .delivery-edit { display: none; }
+  .delivery-root .k-main-actions { gap: 2px; }
   .delivery-root .k-main-head { gap: 6px; padding-inline: 12px; }
-  .delivery-pick, .delivery-add-sm { display: inline-grid; }
+  .delivery-pick, .delivery-sm { display: inline-grid; }
 }

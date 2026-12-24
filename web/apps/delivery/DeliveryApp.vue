@@ -6,6 +6,8 @@ import { KButton, KEmpty, KMain, KMainHead, KRail, KRailGroup, KRailHead, KRailI
 import icon from './icons/delivery.svg'
 import plus from './icons/plus.svg'
 import refresh from './icons/refresh.svg'
+import settings from './icons/settings.svg'
+import { iconSrc } from './icon'
 import { lt, t } from './i18n'
 import { stepOf, PHASES, type Who } from './steps'
 import type { DeliveryAct, DeliveryChoices, DeliveryDependency, DeliveryProduct, DeliverySave } from './types'
@@ -70,7 +72,7 @@ watch(() => [cur.value?.id, ver.value?.version, props.dependencies], () => { dia
           v-for="p in products" :key="p.id" :value="p.id" :selectable="!dependencies" :tag="dependencies ? undefined : railTag(p)" :tone="railTone(p)" :meta="railMeta(p)"
         >{{ lt(p.name) }}</KRailItem>
         <button type="button" class="delivery-add" :disabled="!!dependencies" data-testid="delivery-add" @click="dialog = 'add'">
-          <span class="k-ico" :style="{ '--src': `url(${plus})` }" aria-hidden="true"></span>{{ t('delivery.add') }}
+          <span class="k-ico" :style="iconSrc(plus)" aria-hidden="true"></span>{{ t('delivery.add') }}
         </button>
       </KRail>
 
@@ -88,11 +90,14 @@ watch(() => [cur.value?.id, ver.value?.version, props.dependencies], () => { dia
             <span class="delivery-facts" data-testid="delivery-facts">{{ facts }}</span>
             <template #actions>
               <button type="button" class="delivery-icon" :title="t('delivery.refresh')" :aria-label="t('delivery.refresh')" data-testid="delivery-refresh" @click="emit('refresh')">
-                <span class="k-ico" :style="{ '--src': `url(${refresh})` }" aria-hidden="true"></span>
+                <span class="k-ico" :style="iconSrc(refresh)" aria-hidden="true"></span>
               </button>
               <KButton size="sm" class="delivery-edit" data-testid="delivery-settings" @click="dialog = 'edit'">{{ t('delivery.settings') }}</KButton>
-              <button type="button" class="delivery-icon delivery-add-sm" :title="t('delivery.add')" :aria-label="t('delivery.add')" @click="dialog = 'add'">
-                <span class="k-ico" :style="{ '--src': `url(${plus})` }" aria-hidden="true"></span>
+              <button type="button" class="delivery-icon delivery-sm" :title="t('delivery.settings')" :aria-label="t('delivery.settings')" @click="dialog = 'edit'">
+                <span class="k-ico" :style="iconSrc(settings)" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="delivery-icon delivery-sm" :title="t('delivery.add')" :aria-label="t('delivery.add')" @click="dialog = 'add'">
+                <span class="k-ico" :style="iconSrc(plus)" aria-hidden="true"></span>
               </button>
             </template>
           </KMainHead>
