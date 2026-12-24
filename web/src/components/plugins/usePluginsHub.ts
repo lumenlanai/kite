@@ -170,7 +170,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
         case 'checkUpdate': {
           const next = await pluginsApi.checkUpdate(p)
           replace(next)
-          say(next.availableVersion ? `${name}：${updateShort(next)}` : pt('plugins.toast.upToDate', { name }), 'info')
+          say(next.availableVersion ? pt('plugins.toast.checked', { name, what: updateShort(next) }) : pt('plugins.toast.upToDate', { name }), 'info')
           return
         }
         case 'refresh': {
