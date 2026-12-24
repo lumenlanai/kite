@@ -47,26 +47,47 @@ export const met = (v: DeliveryVersion) => v.requirements.filter((r) => r.met &&
 export const passed = (v: DeliveryVersion) => v.items.filter((i) => i.status === 'passed').length
 const handedIn = (v: DeliveryVersion) => v.items.filter((i) => i.status !== 'missing' && i.status !== 'todo').length
 
-export interface Stage { key: (typeof PHASES)[number]; mark: 'todo' | 'now' | 'done' | 'stuck' | 'lost'; text: string; /** 0–1 */ fill: number }
+export interface Stage { key: (typeof PHASES)[number]; mark: 'todo' | 'now' | 'wait' | 'done' | 'stuck' | 'lost'; text: string; /** 0–1 */ fill: number }
+/** 四段各自一个状态、一句短话，取第一个命中的。 */
 export function stagesOf(v: DeliveryVersion): Stage[] {
-  const s = STEPS[v.step]
-  const stuck = s.stuck || (v.step === 'develop' && byRole(v, 'dev').some((x) => x.state === 'stalled'))
-  const judged = v.items.some((i) => i.status === 'passed' || i.status === 'failed' || i.status === 'unknown')
-  const share = (a: number, b: number) => (b ? a / b : 0)
-  const accepted = judged ? passed(v) : handedIn(v)
-  return PHASES.map((key, i): Stage => {
-    let mark: Stage['mark'] = i < s.phase ? 'done' : i === s.phase ? (v.step === 'done' ? 'done' : stuck ? 'stuck' : 'now') : 'todo'
-    let text = ''
-    let fill = mark === 'done' ? 1 : 0
-    if (key === 'plan' && v.requirements.length) text = t('delivery.count', { n: v.requirements.length })
-    if (key === 'develop' && v.requirements.length && i <= s.phase) { text = `${met(v)}/${total(v)}`; fill = share(met(v), total(v)) }
-    if (key === 'accept' && accepted && i <= s.phase) { text = `${accepted}/${v.items.length}`; fill = share(accepted, v.items.length) }
-    if (key === 'accept' && v.noRecord) { mark = 'todo'; fill = 0 }
-    if (key === 'release' && v.releasedAt) { text = lt(v.releasedAt); fill = 1 }
-    if ((key === 'plan' || key === 'develop') && lost(v, 'robin')) return { key, mark: 'lost', text: '', fill: 0 }
-    if (key === 'accept' && lost(v, 'flicker')) return { key, mark: 'lost', text: '', fill: 0 }
-    return { key, mark, text, fill }
-  })
+  const n = (s: DeliveryVersion['items'][number]['status']) => v.items.filter((i) => i.status === s).length
+  const todo = (text = t('delivery.stage.todo')) => ({ mark: 'todo' as const, text, fill: 0 })
+  const gone = { mark: 'lost' as const, text: t('delivery.stage.lost'), fill: 0 }
+  const plan = () => {
+    if (lost(v, 'robin')) return gone
+    if (v.requirements.length) return { mark: 'done' as const, text: t('delivery.stage.reqs', { n: v.requirements.length }), fill: 1 }
+    if (count(byRole(v, 'plan'), 'running')) return { mark: 'now' as const, text: t('delivery.stage.writing'), fill: 0 }
+    return { mark: 'wait' as const, text: t('delivery.stage.noReqs'), fill: 0 }
+  }
+  const develop = () => {
+    if (lost(v, 'robin')) return gone
+    const [a, b] = [met(v), total(v)]
+    const text = `${a}/${b}`
+    if (b && a === b) return { mark: 'done' as const, text, fill: 1 }
+    const stopped = count(byRole(v, 'dev'), 'stalled')
+    if (stopped) return { mark: 'stuck' as const, text: t('delivery.stage.stopped', { n: stopped }), fill: a / b }
+    return a || count(byRole(v, 'dev'), 'running') ? { mark: 'now' as const, text, fill: a / b } : todo()
+  }
+  const accept = () => {
+    if (lost(v, 'flicker')) return gone
+    if (v.noRecord || !v.items.length) return todo()
+    const all = v.items.length
+    if (v.step === 'confirm') return { mark: 'wait' as const, text: t('delivery.stage.confirm'), fill: 0 }
+    if (v.step === 'review') return { mark: 'wait' as const, text: t('delivery.stage.review'), fill: 1 }
+    if (n('unknown')) return { mark: 'stuck' as const, text: t('delivery.stage.undecided'), fill: passed(v) / all }
+    if (n('failed')) return { mark: STEPS[v.step].phase === 3 ? ('done' as const) : ('stuck' as const), text: t(STEPS[v.step].phase === 3 ? 'delivery.stage.failedOk' : 'delivery.stage.failed', { n: n('failed') }), fill: STEPS[v.step].phase === 3 ? 1 : passed(v) / all }
+    if (n('passed') === all) return { mark: 'done' as const, text: t('delivery.stage.passed', { n: all }), fill: 1 }
+    const handed = handedIn(v)
+    return handed ? { mark: 'now' as const, text: `${handed}/${all}`, fill: handed / all } : todo()
+  }
+  const release = () => {
+    if (lost(v, 'github') && !v.candidate) return gone
+    if (v.step === 'mismatch') return { mark: 'stuck' as const, text: t('delivery.stage.mismatch'), fill: 0 }
+    if (v.releasedAt) return { mark: 'done' as const, text: t('delivery.head.released', { at: lt(v.releasedAt) }), fill: 1 }
+    if (v.step === 'passed' || v.step === 'releasable') return { mark: 'wait' as const, text: t('delivery.stage.ready'), fill: 0 }
+    return todo(v.candidate ? t('delivery.stage.candidate', { name: v.candidate }) : undefined)
+  }
+  return [{ key: 'plan', ...plan() }, { key: 'develop', ...develop() }, { key: 'accept', ...accept() }, { key: 'release', ...release() }]
 }
 
 /** 步骤那句话和它的按钮。必需的来源读不到时不猜下一步。 */

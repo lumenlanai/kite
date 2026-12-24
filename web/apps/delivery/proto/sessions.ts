@@ -10,7 +10,7 @@ interface Seed extends Omit<DeliverySession, 'lines'> { script: Script | null; f
 
 const SEEDS: Seed[] = [
   {
-    id: 'home', title: l('首屏与刷新', 'First screen and refresh'), agent: 'Claude', machine: HOME, role: 'dev', covers: r(9, 10), state: 'running', minutes: 42, from: 7, pace: 1, script: [
+    id: 'home', title: l('首屏与刷新', 'First screen and refresh'), agent: 'Claude', machine: HOME, role: 'dev', covers: r(7, 8), state: 'running', minutes: 42, from: 7, pace: 1, script: [
       ['先看刷新后为什么会跳回最新版本：选中的版本只记在页面里，没有存下来。', 'First, why a refresh jumps back to the newest version: the choice only lives in the page and is never saved.'],
       ['› 查看 版本下拉', '› Read the version picker'],
       ['› 编辑 应用数据的读写', '› Edit how app data is saved and loaded'],
@@ -42,7 +42,7 @@ const SEEDS: Seed[] = [
     ],
   },
   {
-    id: 'review', title: l('复核结果对照', 'Review results'), agent: 'Codex', machine: OFFICE, role: 'dev', covers: r(20), state: 'waiting', reason: 'result', minutes: 6, script: [
+    id: 'review', title: l('复核结果对照', 'Review results'), agent: 'Codex', machine: OFFICE, role: 'dev', covers: r(17), state: 'waiting', reason: 'result', minutes: 6, script: [
       ['抽了 10 条，和巡枝网页逐条对照。', 'I picked 10 items and compared each with Flicker.'],
       ['› 打开 巡枝里的上一轮验收', '› Open the previous round in Flicker'],
       ['9 条一致。剩下 1 条在巡枝里是「下不了结论」，这边原先写成了没通过，已经改正。', '9 match. The last one is Undecided in Flicker but we showed it as not passed. That’s corrected.'],
@@ -51,7 +51,7 @@ const SEEDS: Seed[] = [
     ],
   },
   {
-    id: 'phone', title: l('手机与深色', 'Phone and dark mode'), agent: 'Claude', machine: MINI, role: 'dev', covers: r(11, 36), state: 'running', minutes: 27, from: 5, pace: 2, script: [
+    id: 'phone', title: l('手机与深色', 'Phone and dark mode'), agent: 'Claude', machine: MINI, role: 'dev', covers: r(9, 29), state: 'running', minutes: 27, from: 5, pace: 2, script: [
       ['在 390 宽下逐页看：标题栏放得下，表格那一页要横向滑，先改它。', 'Going page by page at 390 wide: the header fits, but the table needs sideways scrolling. Fixing that first.'],
       ['› 编辑 表格的窄屏样式', '› Edit the table’s narrow layout'],
       ['每条改成两行：上面是要求，下面是谁在做、产出了什么。', 'Each row is now two lines: the requirement on top, who’s on it and the output below.'],
@@ -67,7 +67,7 @@ const SEEDS: Seed[] = [
     ],
   },
   {
-    id: 'expire', title: l('方案过期后重交', 'Resubmitting expired plans'), agent: 'Codex', machine: OFFICE, role: 'dev', covers: r(16), state: 'running', minutes: 15, from: 4, pace: 2, script: [
+    id: 'expire', title: l('方案过期后重交', 'Resubmitting expired plans'), agent: 'Codex', machine: OFFICE, role: 'dev', covers: r(13), state: 'running', minutes: 15, from: 4, pace: 2, script: [
       ['方案过期后，应用仍显示「等你确认」，这不对。', 'After a plan expires, the app still says it’s waiting for you. That’s wrong.'],
       ['› 查看 确认状态的读取', '› Read how confirmation status is loaded'],
       ['原来只读了「有没有提交」，没有读「是不是还有效」。', 'It only checked whether a plan was submitted, not whether it’s still valid.'],
@@ -81,7 +81,7 @@ const SEEDS: Seed[] = [
     ],
   },
   {
-    id: 'missing', title: l('缺插件时的提示', 'Missing plugin messages'), agent: 'Claude', machine: HOME, role: 'dev', covers: r(32), state: 'running', minutes: 9, from: 3, pace: 3, script: [
+    id: 'missing', title: l('缺插件时的提示', 'Missing plugin messages'), agent: 'Claude', machine: HOME, role: 'dev', covers: r(26), state: 'running', minutes: 9, from: 3, pace: 3, script: [
       ['停用知更再打开应用，页面是空白的，没有说缺什么。', 'With Robin turned off, the app opens to a blank page and doesn’t say what’s missing.'],
       ['› 编辑 缺少插件的页面', '› Edit the missing-plugin page'],
       ['现在会列出缺的每一项，后面跟着能点的按钮：启用、连接或更新。', 'It now lists each missing item with a button next to it: turn on, connect or update.'],
@@ -95,28 +95,28 @@ const SEEDS: Seed[] = [
   {
     id: 'keyboard', title: l('键盘操作', 'Keyboard use'), agent: 'OpenCode', machine: OFFICE, role: 'dev', covers: [], state: 'running', minutes: 1, script: [] },
   {
-    id: 'reflow', title: l('修复里程碑', 'Fix milestones'), agent: 'Claude', machine: HOME, role: 'dev', covers: r(24, 25, 26, 27, 28, 29), state: 'idle', minutes: 55, script: [
+    id: 'reflow', title: l('修复里程碑', 'Fix milestones'), agent: 'Claude', machine: HOME, role: 'dev', covers: r(19, 20, 21, 22, 23), state: 'idle', minutes: 55, script: [
       ['连点两次只会生成一个修复里程碑了：第二次点会直接打开已经建好的那个。', 'Clicking twice now creates only one fix milestone. The second click opens the one already there.'],
       ['› 运行 发布之后的检查', '› Run the after-release checks'],
       ['12 项通过。原条目的文字还没带过去，这一条留到下一轮再做。', '12 pass. The original wording isn’t carried over yet. I’ll leave that for the next round.'],
     ],
   },
   {
-    id: 'accounts', title: l('账号连接', 'Account connections'), agent: 'Claude', machine: HOME, role: 'dev', covers: r(0, 2, 3, 4, 5), state: 'ended', minutes: 190, script: [
+    id: 'accounts', title: l('账号连接', 'Account connections'), agent: 'Claude', machine: HOME, role: 'dev', covers: r(0, 2, 3, 4), state: 'ended', minutes: 190, script: [
       ['› 运行 先后连接两个账号的检查', '› Run the check for connecting two accounts in turn'],
       ['先连的那个不会再被顶掉，刷新后仍然能读到要求。', 'The first account is no longer pushed out. Requirements still load after a refresh.'],
       ['改动已经合并，这一段做完了。', 'The changes are merged. This part is done.'],
     ],
   },
   {
-    id: 'candidate', title: l('候选版本识别', 'Finding candidates'), agent: 'Codex', machine: OFFICE, role: 'dev', covers: r(6, 7, 8, 12, 13), state: 'ended', minutes: 240, script: [
+    id: 'candidate', title: l('候选版本识别', 'Finding candidates'), agent: 'Codex', machine: OFFICE, role: 'dev', covers: r(5, 6, 10), state: 'ended', minutes: 240, script: [
       ['› 编辑 候选标签的匹配', '› Edit candidate tag matching'],
       ['rc10 现在排在 rc9 后面，不会再把 rc9 当成最新的。', 'rc10 now sorts after rc9, so rc9 is no longer taken as the latest.'],
       ['合并请求已合并。', 'The pull request is merged.'],
     ],
   },
   {
-    id: 'plan-flow', title: l('验收衔接', 'Acceptance hand-off'), agent: 'Aider', machine: OFFICE, role: 'dev', covers: r(14, 15, 17, 18, 19, 21, 22, 23), state: 'ended', minutes: 320, script: null },
+    id: 'plan-flow', title: l('验收衔接', 'Acceptance hand-off'), agent: 'Aider', machine: OFFICE, role: 'dev', covers: r(11, 12, 14, 15, 16, 18), state: 'ended', minutes: 320, script: null },
 ]
 const PLAN: Seed = {
   id: 'plan', title: l('写 v0.53.0 的规划', 'Plan for v0.53.0'), agent: 'Claude', machine: HOME, role: 'plan', covers: [], state: 'ended', minutes: 1500, from: 5, pace: 1, script: [
@@ -125,7 +125,7 @@ const PLAN: Seed = {
     ['其中 6 条说的是同一件事：做到哪一步要去三个地方看。这一版就解决它。', '6 of them say the same thing: finding out where a release stands takes three places. This version solves that.'],
     ['› 新增 规划草稿', '› Add a draft plan'],
     ['把「能看到进度」拆成能逐条验证的要求，每条只写一件事。', 'Breaking “see progress” into requirements that can each be checked, one thing per line.'],
-    ['安装与账号 6 条，进度与对话 14 条，验收与发布 12 条，其余 8 条是手机、深色和升级。', '6 on install and accounts, 14 on progress and sessions, 12 on acceptance and release, and 8 on phone, dark mode and upgrades.'],
+    ['安装与账号 5 条，进度与对话 10 条，验收与发布 11 条，其余 6 条是手机、深色和升级。', '5 on install and accounts, 10 on progress and sessions, 11 on acceptance and release, and 6 on phone, dark mode and upgrades.'],
     ['› 编辑 验收与发布的要求', '› Edit the acceptance and release requirements'],
     ['有 6 条碰到了就不能发布，我标成了质量红线，理由写在后面。', '6 of them must stop a release if they fail. I marked them as red lines, with the reason next to each.'],
     ['再检查一遍有没有写成做法而不是结果的，改了 3 条。', 'Checking for lines that describe how instead of what. Reworded 3.'],
@@ -142,7 +142,7 @@ const ACCEPT: Seed = {
     ['› 提交 1 份材料', '› Submit 1 file'],
     ['接着看两台电脑的进度是否一致：两边同时打开，四段数字逐项对。', 'Next, whether two computers agree: opening both at once and comparing the four figures.'],
     ['› 截图 两台电脑的首屏', '› Capture the first screen on both computers'],
-    ['都是 38/38，验收数字也一致。', 'Both show 38/38, and the acceptance figures match.'],
+    ['都是 30/30，验收数字也一致。', 'Both show 30/30, and the acceptance figures match.'],
     ['› 提交 2 份材料', '› Submit 2 files'],
     ['下一条要在手机上做，正在换成 390 宽。', 'The next one is on a phone. Switching to 390 wide.'],
     ['› 打开 手机上的首屏', '› Open the first screen on the phone'],

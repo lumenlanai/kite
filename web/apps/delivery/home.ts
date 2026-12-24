@@ -3,7 +3,6 @@ import accept from './icons/accept.svg'
 import develop from './icons/develop.svg'
 import done from './icons/done.svg'
 import good from './icons/good.svg'
-import idle from './icons/idle.svg'
 import lostIcon from './icons/lost.svg'
 import mine from './icons/mine.svg'
 import output from './icons/output.svg'
@@ -17,17 +16,18 @@ import { STEPS, actLabel, type Phase } from './steps'
 import type { DeliveryAct, DeliveryVersion } from './types'
 import { byRole, count, lost, met, moveOf, passed, stagesOf, total, waitingOf, type Stage, type Waiting } from './work'
 
-export type Mood = 'good' | 'mine' | 'stuck' | 'idle' | 'lost' | 'done'
-export const MOOD: Record<Mood, string> = { good, mine, stuck, idle, lost: lostIcon, done }
+export type Mood = 'good' | 'mine' | 'stuck' | 'lost' | 'done'
+export const MOOD: Record<Mood, string> = { good, mine, stuck, lost: lostIcon, done }
 export const STAGE: Record<Stage['key'], string> = { plan, develop, accept, release }
 export type Entry = 'sessions' | 'reqs' | 'output' | 'accept'
 export const ENTRY: Record<Entry, string> = { sessions, reqs, output, accept }
 export const ENTRIES: Entry[] = ['sessions', 'reqs', 'output', 'accept']
 
-export interface HomeTodo extends Waiting { second?: DeliveryAct }
+export interface HomeTodo extends Waiting { second?: DeliveryAct; /** 去第二层看，而不是打开原处 */ go?: Entry }
 export interface Home {
   mood: Mood
   phase: Phase
+  /** 总体的一个词；判断不了时是那句话本身 */
   title: string
   sub: string
   /** 有人在干活：图形持续有动感 */
@@ -36,6 +36,8 @@ export interface Home {
   figure?: { a: number; b: number; label: string }
   stages: Stage[]
   todos: HomeTodo[]
+  /** 没有要管的事时，那个轻的按钮 */
+  look?: { label: string; act?: DeliveryAct }
   entries: Record<Entry, string>
 }
 
@@ -43,61 +45,51 @@ const ROLE = ['plan', 'dev', 'accept', 'accept'] as const
 export function homeOf(v: DeliveryVersion): Home {
   const m = moveOf(v)
   const here = byRole(v, ROLE[m.phase])
-  const busy = !v.releasedAt && count(here, 'running') > 0
-  const stalled = v.releasedAt || v.superseded ? [] : here.filter((s) => s.state === 'stalled')
-  const gone = m.act === 'retry' || (v.step === 'develop' && lost(v, 'kite'))
-  const ready = v.step === 'passed' || v.step === 'releasable'
-  const waitsForCandidate = v.step === 'develop' && !!total(v) && met(v) === total(v)
+  const running = count(here, 'running')
+  const busy = !v.releasedAt && running > 0
+  const over = v.step === 'done' || !!v.superseded
+  const blind = lost(v, 'kite')
+  const gone = m.act === 'retry'
 
-  // 要我管的：本来就等我的，加上停下来的；没有人在往下做时，下一步也得我来推
+  // 总体取第一个命中的：读不到、等你、已发布、卡住、顺利。验收不通过、下不了结论、提交不一致算卡住，不因没人在跑改说成等你。
   const step: HomeTodo = { id: `step/${v.step}`, title: m.text, from: '', label: t(actLabel(m.act)), act: m.act, second: m.second }
-  let todos: HomeTodo[] = waitingOf(v).map((x) => (x.id === 'step' ? step : x))
-  if (v.superseded) todos = []
-  else if (gone) todos = [{ ...step, title: '', label: t('delivery.act.retry'), act: 'retry' }]
-  else {
-    if (!m.mine && v.step !== 'done' && !waitsForCandidate && (STEPS[v.step].stuck || (!busy && !stalled.length && !todos.length))) todos = [step, ...todos]
-    todos = [...stalled.map((s) => ({ id: s.id, sessionId: s.id, title: t('delivery.home.stalled', { title: lt(s.title) }), from: `${s.agent} · ${lt(s.machine)}`, minutes: s.minutes, label: t('delivery.act.openSession') })), ...todos]
-  }
+  const stopped = over ? 0 : count(here, 'stalled')
+  const offline = over ? 0 : count(here, 'offline')
+  const reason = stopped ? t(stopped > 1 ? 'delivery.home.stopped' : 'delivery.home.stoppedOne', { n: stopped }) : offline ? t(offline > 1 ? 'delivery.home.offline' : 'delivery.home.offlineOne', { n: offline }) : ''
+  const held = !!STEPS[v.step].stuck
+  const mine: HomeTodo[] = v.superseded || gone ? [] : waitingOf(v).map((x) => (x.id === 'step' ? step : x))
+  const nobody = !blind && !gone && !over && !held && !m.mine && !running && !reason && !mine.length
+  const mood: Mood = gone || (blind && !m.mine && !over && !held) ? 'lost' : mine.length || nobody ? 'mine' : over ? 'done' : held || reason ? 'stuck' : 'good'
+  const todos: HomeTodo[] = mood === 'lost' ? [{ ...step, title: '', label: t('delivery.act.retry'), act: 'retry', second: undefined }]
+    : nobody ? [step]
+    : mood === 'stuck' ? [held ? step : { id: 'stopped', title: reason, from: '', label: t('delivery.home.progress'), go: 'sessions' }]
+    : mine
 
-  const nobody = (v.step === 'develop' || v.step === 'plan') && !busy && !waitsForCandidate
-  const mood: Mood = gone ? 'lost' : STEPS[v.step].stuck || stalled.length ? 'stuck' : v.step === 'done' ? 'done' : nobody && !count(here, 'waiting') ? 'idle' : todos.length ? 'mine' : 'good'
-  const source = m.act === 'retry' ? (lost(v, 'robin') ? 'robin' : 'flicker') : 'kite'
-  const title = mood === 'lost' ? t('delivery.cant', { source: t(`delivery.source.${source}`) })
-    : v.releasedAt ? t('delivery.home.done')
-    : ready ? t('delivery.home.ready')
-    : mood === 'mine' ? t(todos.length > 1 ? 'delivery.home.mine' : 'delivery.home.mineOne', { n: todos.length })
-    : mood === 'idle' ? t(v.step === 'plan' ? 'delivery.home.none' : 'delivery.home.idle')
-    : t(`delivery.home.${mood}`)
   const today = v.daily?.[v.daily.length - 1] ?? 0
-  const sub = v.superseded ? t('delivery.head.superseded')
+  const sub = mood === 'lost' ? ''
+    : mood === 'good' ? m.text
+    : v.superseded ? t('delivery.head.superseded')
+    : v.noRecord ? t('delivery.noRecord')
     : v.releasedAt ? t('delivery.head.released', { at: lt(v.releasedAt) })
     : m.phase > 1 && v.candidate ? t('delivery.head.candidate', { c: v.candidate, at: lt(v.candidateAt) })
-    : waitsForCandidate ? t('delivery.head.noCandidate')
-    : v.step === 'develop' && v.daily && !lost(v, 'robin') ? (today ? t('delivery.home.today', { n: today }) : t('delivery.home.todayNone'))
+    : v.step === 'develop' && v.daily ? (today ? t('delivery.home.today', { n: today }) : t('delivery.home.todayNone'))
     : ''
 
   const judged = v.items.some((i) => ['passed', 'failed', 'unknown'].includes(i.status))
   const handed = v.items.filter((i) => !['missing', 'todo'].includes(i.status)).length
-  const failed = v.items.filter((i) => i.status === 'failed').length
-  const unknown = v.items.filter((i) => i.status === 'unknown').length
-  const figure = mood === 'lost' || v.noRecord ? undefined
+  const figure = gone || v.noRecord ? undefined
     : m.phase === 1 && total(v) ? { a: met(v), b: total(v), label: t('delivery.home.of.develop') }
     : m.phase > 1 && judged ? { a: passed(v), b: v.items.length, label: t('delivery.home.of.passed') }
     : m.phase === 2 && handed ? { a: handed, b: v.items.length, label: t('delivery.home.of.submitted') }
     : undefined
-
-  const run = v.sessions.filter((s) => s.state === 'running').length
-  const left = total(v) - met(v)
-  const github = !lost(v, 'github') && !v.noRepo
-  const packs = v.candidate && github ? v.packages.length : 0
-  const no = t('delivery.entry.lost')
   return {
-    mood, phase: m.phase, title, sub, busy, figure, stages: stagesOf(v), todos,
+    mood, phase: m.phase, title: gone ? t('delivery.cant', { source: t(`delivery.source.${lost(v, 'robin') ? 'robin' : 'flicker'}`) }) : mood === 'lost' ? m.text : t(`delivery.home.${mood}`), sub, busy, figure, stages: stagesOf(v), todos,
+    look: mood === 'good' ? { label: t('delivery.home.progress') } : mood === 'done' ? { label: t('delivery.act.viewRelease'), act: 'viewRelease' } : undefined,
     entries: {
-      sessions: lost(v, 'kite') ? no : run ? t(run > 1 ? 'delivery.entry.running' : 'delivery.entry.runningOne', { n: run }) : t('delivery.entry.nobody'),
-      reqs: lost(v, 'robin') ? no : !v.requirements.length ? t('delivery.entry.noReqs') : left ? t('delivery.entry.left', { n: left }) : t('delivery.entry.allMet'),
-      output: lost(v, 'github') ? no : packs ? t('delivery.entry.packages', { n: packs }) : github && v.pulls.length ? t(v.pulls.length > 1 ? 'delivery.entry.pulls' : 'delivery.entry.pullsOne', { n: v.pulls.length }) : v.files.length ? t('delivery.made.files', { n: v.files.length }) : t('delivery.entry.noOutput'),
-      accept: lost(v, 'flicker') ? no : v.noRecord ? t('delivery.entry.noRecord') : failed ? t('delivery.entry.failed', { n: failed }) : unknown ? t('delivery.entry.unknown', { n: unknown }) : judged ? t('delivery.entry.passed') : handed ? t('delivery.entry.submitted', { a: handed, b: v.items.length }) : t('delivery.entry.notYet'),
+      sessions: blind || !v.sessions.length ? '—' : `${v.sessions.filter((s) => s.state === 'running').length}`,
+      reqs: lost(v, 'robin') || !total(v) ? '—' : `${met(v)}/${total(v)}`,
+      output: v.releasedAt ? v.version : v.candidate ?? '—',
+      accept: lost(v, 'flicker') || v.noRecord || !handed ? '—' : `${judged ? passed(v) : handed}/${v.items.length}`,
     },
   }
 }

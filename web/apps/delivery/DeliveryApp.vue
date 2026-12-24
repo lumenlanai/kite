@@ -100,11 +100,15 @@ const line = computed(() => {
   const v = ver.value
   if (!v || !layer.value) return ''
   const said = homeOf(v).entries[layer.value]
-  if (layer.value === 'sessions' && !lost(v, 'kite')) {
-    const wait = count(byRole(v, 'dev'), 'waiting')
-    return wait ? `${said} · ${t('delivery.center.waiting', { n: wait })}` : said
+  if (layer.value === 'sessions') {
+    if (lost(v, 'kite')) return ''
+    const dev = byRole(v, 'dev')
+    const wait = count(dev, 'waiting')
+    const run = count(dev, 'running')
+    return [run ? t('delivery.center.running', { n: run }) : t('delivery.center.idle'), wait ? t('delivery.center.waiting', { n: wait }) : ''].filter(Boolean).join(' · ')
   }
-  return layer.value === 'output' || layer.value === 'accept' ? `${said} · ${facts.value}` : said
+  if (layer.value === 'output') return facts.value
+  return said === '—' ? '' : said
 })
 watch(() => `${cur.value?.id}/${ver.value?.version}/${ver.value?.step}`, () => { layer.value = undefined; reqId.value = '' })
 watch(() => cur.value?.id, () => { picked.value = '' })

@@ -1,4 +1,4 @@
-// 原型的假数据：三个产品；云鸢 v0.53.0 有 40 条要求、12 个对话、30 个合并请求、60 个文件。
+// 原型的假数据：三个产品；云鸢 v0.53.0 有 32 条要求、12 个对话、30 个合并请求、60 个文件。
 import type { LocalText } from '../../../src/wire/events'
 import type { DeliveryChoices, DeliveryFile, DeliveryFix, DeliveryItem, DeliveryProduct, DeliveryPull, DeliveryRequirement, DeliveryRound, DeliveryVersion, ItemStatus } from '../types'
 import { DEV, seed, at, type Seed } from './sessions'
@@ -6,8 +6,8 @@ import { ROWS } from './texts'
 
 const l = (zh: string, en: string): LocalText => ({ zh, en })
 const clean = (s: string) => s.replace(/^!/, '')
-const OPEN = [1, 9, 10, 11, 16, 20, 27, 30, 32, 36, 38]
-const HANDED = [33, 39]
+const OPEN = [1, 7, 8, 9, 13, 17, 21, 24, 26, 29, 30]
+const HANDED = [27, 31]
 const reqs = (open: number[]): DeliveryRequirement[] => ROWS.map(([zh, en], i) => ({ id: `r${i}`, text: l(clean(zh), en), met: !open.includes(i) && !HANDED.includes(i), handoff: HANDED.includes(i) ? l('v0.54.0', 'v0.54.0') : undefined }))
 const mats = (i: number) => 1 + ((i * 7) % 4)
 const items = (make: (i: number) => ItemStatus): DeliveryItem[] => ROWS.map(([zh, , a, b], i) => { const status = make(i); return { id: `i${i}`, title: l(a, b), redline: zh.startsWith('!'), status, materials: status === 'todo' || status === 'missing' ? 0 : mats(i), requirement: `r${i}` } })
@@ -19,51 +19,51 @@ const Y = (h: string) => l(`昨天 ${h}`, `Yesterday ${h}`), D = (h: string) => 
 
 type P = [string, string, DeliveryPull['state'], LocalText, number[]]
 const PULLS: P[] = [
-  ['保存时先核对有没有别人改过', 'Check for other changes before saving', 'draft', D('13:52'), [10]],
-  ['刷新后停在选中的版本', 'Stay on the chosen version after a refresh', 'open', D('13:20'), [9]],
+  ['保存时先核对有没有别人改过', 'Check for other changes before saving', 'draft', D('13:52'), [8]],
+  ['刷新后停在选中的版本', 'Stay on the chosen version after a refresh', 'open', D('13:20'), [7]],
   ['装好之前不在左侧显示应用', 'Hide the app until every item is installed', 'open', D('12:48'), [1]],
-  ['手机上每条要求显示成两行', 'Show each requirement in two lines on phones', 'open', D('12:31'), [11]],
-  ['方案过期时不再写等你确认', 'Stop asking for confirmation once a plan expires', 'draft', D('12:05'), [16]],
-  ['对照巡枝修正一条复核结果', 'Correct one review result to match Flicker', 'open', D('11:46'), [20]],
-  ['缺插件时逐项说明', 'Explain each missing plugin', 'draft', D('11:30'), [32]],
+  ['手机上每条要求显示成两行', 'Show each requirement in two lines on phones', 'open', D('12:31'), [9]],
+  ['方案过期时不再写等你确认', 'Stop asking for confirmation once a plan expires', 'draft', D('12:05'), [13]],
+  ['对照巡枝修正一条复核结果', 'Correct one review result to match Flicker', 'open', D('11:46'), [17]],
+  ['缺插件时逐项说明', 'Explain each missing plugin', 'draft', D('11:30'), [26]],
   ['断网后从没装上的那项接着装', 'Resume the install from the item that failed', 'merged', D('10:58'), [1, 2]],
-  ['连点两次只生成一个修复里程碑', 'Create only one fix milestone on a double click', 'merged', D('10:12'), [25]],
-  ['生成前可以逐条改写', 'Let each fix be reworded first', 'merged', D('09:40'), [26]],
-  ['新候选出来后重新计数', 'Start counting again for a new candidate', 'merged', Y('22:16'), [29]],
-  ['提交不一致时给出提醒', 'Flag a release from a different commit', 'merged', Y('21:03'), [28]],
-  ['先修好再发之后收起发布按钮', 'Remove Release after choosing Fix first', 'merged', Y('19:47'), [24]],
-  ['没碰到红线时允许先发布', 'Allow a release when no red line failed', 'merged', Y('18:30'), [23]],
-  ['碰到红线时不能发布', 'Stop the release on a failed red line', 'merged', Y('17:55'), [22]],
-  ['材料不足单独计数', 'Count undecided items separately', 'merged', Y('16:41'), [21]],
-  ['从要求看到验收结果', 'Show the acceptance result of a requirement', 'merged', Y('15:22'), [19]],
-  ['显示还差几条材料', 'Show how many items still need material', 'merged', Y('14:08'), [18]],
-  ['环境地址填错时说明原因', 'Explain a wrong environment address', 'merged', Y('11:36'), [17]],
-  ['确认方案改为打开巡枝', 'Open Flicker to confirm a plan', 'merged', Y('10:20'), [15]],
-  ['开发对话不能开始验收', 'Keep development sessions out of acceptance', 'merged', B(21), [14]],
-  ['从应用发起的对话自动归入', 'Add sessions started here to the version', 'merged', B(21), [13]],
-  ['让智能体起草里程碑', 'Let an agent draft the milestone', 'merged', B(21), [12]],
-  ['多个产品互不影响', 'Keep products independent of each other', 'merged', B(20), [8]],
-  ['认出最新的候选版本', 'Find the latest candidate', 'merged', B(20), [7]],
-  ['手动填写候选版本', 'Enter a candidate by hand', 'merged', B(20), [6]],
-  ['两个账号可以同时连着', 'Keep two accounts connected', 'merged', B(19), [3, 4, 5]],
+  ['连点两次只生成一个修复里程碑', 'Create only one fix milestone on a double click', 'merged', D('10:12'), [20]],
+  ['生成前可以逐条改写', 'Let each fix be reworded first', 'merged', D('09:40'), []],
+  ['新候选出来后重新计数', 'Start counting again for a new candidate', 'merged', Y('22:16'), [23]],
+  ['提交不一致时给出提醒', 'Flag a release from a different commit', 'merged', Y('21:03'), [22]],
+  ['先修好再发之后收起发布按钮', 'Remove Release after choosing Fix first', 'merged', Y('19:47'), [19]],
+  ['没碰到红线时允许先发布', 'Allow a release when no red line failed', 'merged', Y('18:30'), []],
+  ['碰到红线时不能发布', 'Stop the release on a failed red line', 'merged', Y('17:55'), [18]],
+  ['材料不足单独计数', 'Count undecided items separately', 'merged', Y('16:41'), []],
+  ['从要求看到验收结果', 'Show the acceptance result of a requirement', 'merged', Y('15:22'), [16]],
+  ['显示还差几条材料', 'Show how many items still need material', 'merged', Y('14:08'), [15]],
+  ['环境地址填错时说明原因', 'Explain a wrong environment address', 'merged', Y('11:36'), [14]],
+  ['确认方案改为打开巡枝', 'Open Flicker to confirm a plan', 'merged', Y('10:20'), [12]],
+  ['开发对话不能开始验收', 'Keep development sessions out of acceptance', 'merged', B(21), [11]],
+  ['从应用发起的对话自动归入', 'Add sessions started here to the version', 'merged', B(21), []],
+  ['让智能体起草里程碑', 'Let an agent draft the milestone', 'merged', B(21), [10]],
+  ['多个产品互不影响', 'Keep products independent of each other', 'merged', B(20), []],
+  ['认出最新的候选版本', 'Find the latest candidate', 'merged', B(20), [6]],
+  ['手动填写候选版本', 'Enter a candidate by hand', 'merged', B(20), [5]],
+  ['两个账号可以同时连着', 'Keep two accounts connected', 'merged', B(19), [3, 4]],
   ['从插件目录安装', 'Install from the plugin catalog', 'merged', B(19), [0]],
   ['试过的另一种首屏排法', 'Another first-screen layout we tried', 'closed', B(19), []],
-  ['滚动时标题栏不动', 'Keep the header in place while scrolling', 'merged', B(19), [37]],
+  ['滚动时标题栏不动', 'Keep the header in place while scrolling', 'merged', B(19), []],
 ]
 const pulls = (done = false): DeliveryPull[] => PULLS.map(([zh, en, state, t, c], i) => ({ id: `p${i}`, title: l(zh, en), state: done && state !== 'closed' ? 'merged' : state, at: t, covers: c.map((x) => `r${x}`) }))
 
 const REPORTS = ['安装流程-断网复现.md', '复核结果对照表.md', '两台电脑进度对照.md', '手机逐页检查.md', '账号连接-改动说明.md', '候选版本识别-改动说明.md', '修复里程碑-改动说明.md', '验收衔接-改动说明.md', '首屏耗时对比.md', '深色对比度.md', '缺插件的九种情形.md', '升级前后对照.md', '规划说明.md', '本周小结.md']
-const REPORT_REQ = [1, 20, 10, 11, 5, 7, 25, 14, 9, 36, 32, 39, -1, -1]
+const REPORT_REQ = [1, 17, 8, 9, 4, 6, 20, 11, 7, 29, 26, 31, -1, -1]
 const SHOTS = ['首屏', '要求详情', '交付物', '安装进度', '缺插件', '添加产品', '历史']
 const LOOKS = ['浅色', '深色', '手机', '英文']
 const CHECKS = ['安装', '首屏', '窄屏', '下一步', '插件状态', '发布之后', '键盘', '账号', '候选', '升级']
 const REVIEWS = ['首屏', '安装流程', '保存冲突', '手机布局', '方案过期', '修复里程碑', '候选识别', '账号连接']
 const F = (folder: LocalText) => (name: string, kind: 'text' | 'image', size: string, t: LocalText, covers: number[], i: number): DeliveryFile => ({ id: `${folder.en}${i}`, folder, name, kind, size, at: t, covers: covers.filter((x) => x >= 0).map((x) => `r${x}`) })
 const report = F(l('报告', 'Reports')), shot = F(l('截图', 'Captures')), check = F(l('检查记录', 'Check records')), review = F(l('评审', 'Reviews'))
-const SHOT_REQ = [10, 19, -1, 1, 32, 38, -1]
+const SHOT_REQ = [8, 16, -1, 1, 26, 30, -1]
 const FILES: DeliveryFile[] = [
   ...REPORTS.map((n, i) => report(n, 'text', `${4 + ((i * 5) % 13)} KB`, D(`${13 - Math.floor(i / 3)}:${10 + i * 3}`), [REPORT_REQ[i]], i)),
-  ...SHOTS.flatMap((s, i) => LOOKS.map((k, j) => shot(`${s}-${k}.png`, 'image', `${120 + ((i * 37 + j * 53) % 190)} KB`, D(`${12 - i % 4}:${12 + j * 11}`), [SHOT_REQ[i], j === 2 ? 11 : -1, j === 1 ? 36 : -1], i * 4 + j))),
+  ...SHOTS.flatMap((s, i) => LOOKS.map((k, j) => shot(`${s}-${k}.png`, 'image', `${120 + ((i * 37 + j * 53) % 190)} KB`, D(`${12 - i % 4}:${12 + j * 11}`), [SHOT_REQ[i], j === 2 ? 9 : -1, j === 1 ? 29 : -1], i * 4 + j))),
   ...CHECKS.map((s, i) => check(`${s}-检查结果.txt`, 'text', `${2 + (i % 5)} KB`, D(`${13 - (i % 5)}:${15 + i * 4}`), [], i)),
   ...REVIEWS.map((s, i) => review(`${s}-评审意见.md`, 'text', `${3 + (i % 4)} KB`, Y(`${20 - i}:${12 + i * 5}`), [], i)),
 ]
@@ -71,13 +71,13 @@ const packages = (rc: string) => ['mac-arm64.dmg', 'mac-x64.dmg', 'windows-x64.e
 
 const DONE: Record<number, LocalText> = {
   1: l('安装到一半断网后，应用不再出现在左侧；重新联网能从断开处继续装完。补上能复现它的自动化检查并通过。', 'After losing the network mid-install, the app no longer appears in the sidebar and the install continues from where it stopped. An automated check that reproduces it passes.'),
-  11: l('390 宽时弹框底部的按钮完整可见、可以点到。补上能复现它的自动化检查并通过。', 'At 390 wide, dialog buttons are fully visible and can be pressed. An automated check that reproduces it passes.'),
-  17: l('地址不是 https 开头、缺少域名时，输入框下方分别说明原因。补上能复现它的自动化检查并通过。', 'An address without https or without a domain explains the reason under the field. An automated check that reproduces it passes.'),
-  36: l('深色模式下「没通过」与「下不了结论」的文字对比度都不低于 4.5。补上能复现它的自动化检查并通过。', 'In dark mode, “Didn’t pass” and “Undecided” both reach a contrast of at least 4.5. An automated check that reproduces it passes.'),
+  9: l('390 宽时弹框底部的按钮完整可见、可以点到。补上能复现它的自动化检查并通过。', 'At 390 wide, dialog buttons are fully visible and can be pressed. An automated check that reproduces it passes.'),
+  14: l('地址不是 https 开头、缺少域名时，输入框下方分别说明原因。补上能复现它的自动化检查并通过。', 'An address without https or without a domain explains the reason under the field. An automated check that reproduces it passes.'),
+  29: l('深色模式下「没通过」与「下不了结论」的文字对比度都不低于 4.5。补上能复现它的自动化检查并通过。', 'In dark mode, “Didn’t pass” and “Undecided” both reach a contrast of at least 4.5. An automated check that reproduces it passes.'),
 }
 const fixes = (idx: number[], status: DeliveryFix['status']): DeliveryFix[] => idx.map((i) => ({ id: `i${i}`, title: l(ROWS[i][2], ROWS[i][3]), redline: ROWS[i][0].startsWith('!'), done: DONE[i], status }))
-const NEXT = [11, 17, 36]
-const BLOCK = [1, 11]
+const NEXT = [9, 14, 29]
+const BLOCK = [1, 9]
 
 function round(id: string, t: LocalText, version: string, candidate: string, total: number, bad: number[], result: DeliveryRound['result'], open?: ItemStatus): DeliveryRound {
   const list = (open ? all(open) : mark(bad, result === 'unknown' ? 'unknown' : 'failed')).slice(0, total)
@@ -85,20 +85,20 @@ function round(id: string, t: LocalText, version: string, candidate: string, tot
 }
 const at2 = (d: number, h: string) => l(`12 月 ${d} 日 ${h}`, `Dec ${d}, ${h}`)
 const past: DeliveryRound[] = [
-  round('h1', at2(20, '18:12'), 'v0.52.0', 'rc3', 34, [], 'released'), round('h2', at2(20, '16:40'), 'v0.52.0', 'rc3', 34, [], 'passed'),
-  round('h3', at2(19, '21:05'), 'v0.52.0', 'rc2', 34, [6, 17], 'failed'), round('h4', at2(18, '11:30'), 'v0.52.0', 'rc1', 34, [3, 4, 9, 13, 18, 20, 29], 'unknown'),
-  round('h5', at2(11, '19:48'), 'v0.51.1', 'rc1', 9, [], 'released'), round('h6', at2(8, '17:22'), 'v0.51.0', 'rc2', 31, [8, 24], 'released'), round('h7', at2(7, '10:16'), 'v0.51.0', 'rc1', 31, [2, 8, 11, 15, 24, 26], 'failed'),
+  round('h1', at2(20, '18:12'), 'v0.52.0', 'rc3', 30, [], 'released'), round('h2', at2(20, '16:40'), 'v0.52.0', 'rc3', 30, [], 'passed'),
+  round('h3', at2(19, '21:05'), 'v0.52.0', 'rc2', 30, [6, 17], 'failed'), round('h4', at2(18, '11:30'), 'v0.52.0', 'rc1', 30, [3, 4, 9, 13, 18, 20, 29], 'unknown'),
+  round('h5', at2(11, '19:48'), 'v0.51.1', 'rc1', 9, [], 'released'), round('h6', at2(8, '17:22'), 'v0.51.0', 'rc2', 28, [8, 24], 'released'), round('h7', at2(7, '10:16'), 'v0.51.0', 'rc1', 28, [2, 8, 11, 15, 24, 26], 'failed'),
 ]
-const now = (rc: string, t: LocalText, bad: number[], result: DeliveryRound['result'], open?: ItemStatus) => round(`n-${rc}-${result}`, t, 'v0.53.0', rc, 40, bad, result, open)
+const now = (rc: string, t: LocalText, bad: number[], result: DeliveryRound['result'], open?: ItemStatus) => round(`n-${rc}-${result}`, t, 'v0.53.0', rc, 32, bad, result, open)
 const rc1Failed = now('rc1', T1, BLOCK, 'failed')
 
 /** 一个版本加上它的对话脚本；真正的对话内容按节拍现算。 */
 export interface Draft extends Omit<DeliveryVersion, 'sessions'> { seeds: Seed[] }
 const planDone = seed('plan')
 const allDev = () => DEV.map((id) => seed(id))
-const ended = () => DEV.map((id, i) => seed(id, { state: 'ended', reason: undefined, minutes: 90 + i * 35, covers: id === 'keyboard' ? ['r38'] : seed(id).covers, ...(id === 'keyboard' ? { script: [['从打开弹框到保存，全程没有碰鼠标，走通了。', 'Went from opening the form to saving without touching the mouse.']] as Seed['script'] } : {}) }))
+const ended = () => DEV.map((id, i) => seed(id, { state: 'ended', reason: undefined, minutes: 90 + i * 35, covers: id === 'keyboard' ? ['r30'] : seed(id).covers, ...(id === 'keyboard' ? { script: [['从打开弹框到保存，全程没有碰鼠标，走通了。', 'Went from opening the form to saving without touching the mouse.']] as Seed['script'] } : {}) }))
 const GOAL = l('把一个版本从规划到发布的全过程放到一处：打开就知道做到哪一步、谁在干活、产出了什么、有什么要你处理。安装不超过三步，手机上也能看；验收由另一个对话完成，确认和发布始终由你来点。', 'Bring a release, from plan to launch, into one place: open it and know where things stand, who is working, what came out and what needs you. Installing takes three steps at most, it works on a phone, acceptance runs in a separate session, and confirming and releasing always stay with you.')
-const base = (v: Partial<Draft> & Pick<Draft, 'step'>): Draft => ({ version: 'v0.53.0', goal: GOAL, requirements: reqs(OPEN), daily: [0, 4, 6, 3, 2, 7, 5], seeds: [], todos: [], pulls: [], packages: [], files: [], items: [], fixes: [], history: past, ...v })
+const base = (v: Partial<Draft> & Pick<Draft, 'step'>): Draft => ({ version: 'v0.53.0', goal: GOAL, requirements: reqs(OPEN), daily: [0, 3, 4, 2, 2, 4, 4], seeds: [], todos: [], pulls: [], packages: [], files: [], items: [], fixes: [], history: past, ...v })
 const work = { pulls: pulls(), files: FILES }
 const built = { requirements: reqs([]), pulls: pulls(true), files: FILES, seeds: [...ended(), planDone] }
 const withAccept = (over: Partial<Seed> = {}) => [...built.seeds, seed('accept', over)]
@@ -125,7 +125,7 @@ export const VERSIONS = {
   devStuck: { ...develop, seeds: calmSeeds.map((s) => (s.id === 'missing' ? { ...s, state: 'stalled' as const, minutes: 48 } : s)) },
   devMore: { ...develop, todos: todo },
   devIdle: base({ step: 'develop', ...work, seeds: [...DEV.map((id, i) => seed(id, { state: id === 'install' ? 'stalled' : 'ended', reason: undefined, minutes: 20 + i * 31 })), planDone] }),
-  devEmpty: base({ step: 'develop', daily: [0, 0, 0, 0, 0, 0, 0], requirements: reqs(ROWS.map((_, i) => i).filter((i) => !HANDED.includes(i))), seeds: [planDone] }),
+  devEmpty: base({ step: 'develop', daily: undefined, requirements: reqs(ROWS.map((_, i) => i).filter((i) => !HANDED.includes(i))), seeds: [planDone] }),
   devUnmatched: { ...develop, seeds: develop.seeds.map((s) => ({ ...s, covers: [] })) },
   devMet: base({ step: 'develop', ...built }),
   devOffline: { ...develop, seeds: develop.seeds.map((s) => (s.machine.en === 'Study PC' && ['running', 'waiting'].includes(s.state) ? { ...s, state: 'offline' as const, reason: undefined, minutes: 4 } : s)) },
@@ -133,24 +133,24 @@ export const VERSIONS = {
   candidate: base({ step: 'candidate', ...built, noRepo: true, pulls: [] }),
   draft: base({ step: 'draft', ...rc1 }),
   sameSession: base({ step: 'sameSession', ...rc1 }),
-  confirm: base({ step: 'confirm', ...rc1, items: all('todo'), seeds: withAccept({ state: 'idle', minutes: 8, script: [['方案写好了：40 条，其中 6 条碰到就不能发布。每条都写明怎么做、看到什么算通过。', 'The plan is ready: 40 items, 6 of which stop a release if they fail. Each says what to do and what counts as a pass.'], ['› 提交 验收方案', '› Submit the acceptance plan'], ['已经交给你确认。确认之后我就开始逐条验收。', 'It’s with you to confirm. I’ll start going through it as soon as you do.']] }) }),
+  confirm: base({ step: 'confirm', ...rc1, items: all('todo'), seeds: withAccept({ state: 'idle', minutes: 8, script: [['方案写好了：32 条，其中 6 条碰到就不能发布。每条都写明怎么做、看到什么算通过。', 'The plan is ready: 32 items, 6 of which stop a release if they fail. Each says what to do and what counts as a pass.'], ['› 提交 验收方案', '› Submit the acceptance plan'], ['已经交给你确认。确认之后我就开始逐条验收。', 'It’s with you to confirm. I’ll start going through it as soon as you do.']] }) }),
   rejected: base({ step: 'rejected', ...rc1, items: all('todo'), seeds: withAccept({ state: 'idle', minutes: 31, script: [['方案被退回：你希望手机上的条目用真手机做，不用缩小的窗口代替。', 'The plan came back: you want the phone items done on a real phone, not a resized window.'], ['› 编辑 手机相关的 3 条', '› Edit the 3 phone items'], ['改好了，等你看过再提交。', 'Updated. I’ll resubmit once you’ve had a look.']] }) }),
   environment: base({ step: 'environment', ...rc1, items: all('todo'), seeds: withAccept({ state: 'idle', minutes: 3, script: [['方案已确认。还缺一个能打开的验收环境，填好地址后我就开始。', 'The plan is confirmed. I still need a test environment I can open. Enter its address and I’ll begin.']] }) }),
-  verify: base({ step: 'verify', ...rc2, seeds: withAccept(), n: 12, items: items((i) => (i < 28 ? 'submitted' : 'missing')) }),
+  verify: base({ step: 'verify', ...rc2, seeds: withAccept(), n: 10, items: items((i) => (i < 22 ? 'submitted' : 'missing')) }),
   review: base({ step: 'review', ...review2 }),
-  supplement: base({ step: 'supplement', ...rc2, seeds: withAccept(acceptDone), n: 2, items: mark([10, 27], 'unknown'), history: [now('rc2', T2, [10, 27], 'unknown'), rc1Failed, ...past] }),
+  supplement: base({ step: 'supplement', ...rc2, seeds: withAccept(acceptDone), n: 2, items: mark([8, 21], 'unknown'), history: [now('rc2', T2, [8, 21], 'unknown'), rc1Failed, ...past] }),
   mismatch: base({ step: 'mismatch', ...passedAll }),
   blocked: base({ step: 'blocked', ...blocked }),
   blockedByChoice: base({ step: 'blocked', ...rcFail, target: 'v0.53.0' }),
-  fix: base({ step: 'fix', ...blocked, requirements: [...reqs([]), ...fixReqs(BLOCK)], fixes: fixes(BLOCK, 'recorded') }),
+  fix: base({ step: 'fix', ...blocked, requirements: [...reqs([]).slice(2), ...fixReqs(BLOCK)], fixes: fixes(BLOCK, 'recorded') }),
   passed: base({ step: 'passed', ...passedAll }),
   releasable: base({ step: 'releasable', ...rcFail }),
   reflow: base({ step: 'reflow', ...rcFail, releasedAt: T3, packages: packages(''), history: [now('rc2', T3, NEXT, 'released'), now('rc2', T2, NEXT, 'failed'), rc1Failed, ...past] }),
   done: base({ step: 'done', ...passedAll, releasedAt: T3, packages: packages(''), history: [now('rc2', T3, [], 'released'), now('rc2', T2, [], 'passed'), rc1Failed, ...past] }),
   doneNoRecord: base({ step: 'done', ...rc2, releasedAt: T3, packages: packages(''), noRecord: true, history: past }),
-  next: base({ step: 'develop', daily: [0, 0, 0, 0, 0, 0, 0], version: 'v0.53.1', goal: l('修好 v0.53.0 验收时没通过的 3 条，不加新东西。', 'Fix the 3 items that didn’t pass in v0.53.0. Nothing new.'), requirements: fixReqs(NEXT), fixes: fixes(NEXT, 'recorded') }),
+  next: base({ step: 'develop', daily: undefined, version: 'v0.53.1', goal: l('修好 v0.53.0 验收时没通过的 3 条，不加新东西。', 'Fix the 3 items that didn’t pass in v0.53.0. Nothing new.'), requirements: fixReqs(NEXT), fixes: fixes(NEXT, 'recorded') }),
   noRobin: { ...develop, failed: { robin: true } },
-  noFlicker: base({ step: 'verify', ...rc2, seeds: withAccept(), n: 12, failed: { flicker: true } }),
+  noFlicker: base({ step: 'verify', ...rc2, seeds: withAccept(), n: 10, failed: { flicker: true } }),
   noGithub: { ...develop, failed: { github: true } },
   noKite: { ...develop, failed: { kite: true } },
   stale: { ...develop, failed: { kite: l('14:02', '14:02'), robin: l('13:58', '13:58') } },
@@ -158,7 +158,7 @@ export const VERSIONS = {
 export type VersionKey = keyof typeof VERSIONS
 export const live = ({ seeds, ...v }: Draft, tick: number): DeliveryVersion => ({ ...v, sessions: seeds.map((s) => at(s, tick)) })
 
-const old: Draft = { ...base({ step: 'done', ...passedAll }), version: 'v0.52.0', goal: l('插件可以在云鸢里直接安装、连接和更新。', 'Install, connect and update plugins right inside Kite.'), candidate: 'rc3', candidateAt: B(20), releasedAt: B(20), superseded: true, seeds: [], pulls: [], packages: [], files: [], requirements: reqs([]).slice(0, 34).map((r) => ({ ...r, met: true, handoff: undefined })), items: all('passed').slice(0, 34), fixes: [], history: past }
+const old: Draft = { ...base({ step: 'done', ...passedAll }), version: 'v0.52.0', goal: l('插件可以在云鸢里直接安装、连接和更新。', 'Install, connect and update plugins right inside Kite.'), candidate: 'rc3', candidateAt: B(20), releasedAt: B(20), superseded: true, seeds: [], pulls: [], packages: [], files: [], requirements: reqs([]).slice(0, 30).map((r) => ({ ...r, met: true, handoff: undefined })), items: all('passed').slice(0, 30), fixes: [], history: past }
 const patterns = { branchPattern: 'release/v*', candidatePattern: 'v*-rc*', releasePattern: 'v*' }
 const LUMI: [string, string][] = [
   ['上传参考图后 3 秒内出现预览', 'A reference image previews within 3 seconds'], ['生成前显示要花多少积分', 'The credit cost is shown before generating'], ['生成失败自动退回积分', 'Credits are returned when generation fails'],
