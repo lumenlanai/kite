@@ -427,13 +427,13 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, "idempotency_conflict", conflict.Code)
 		large := call(appID, "gate:large", "opsfixture_large_result", gin.H{})
 		mcpCheck.Equal(t, "done", large.Status)
-		mcpCheck.True(t, len(large.Result) <= 16<<10)
+		mcpCheck.True(t, len(large.Result) > 20<<10 && len(large.Result) <= 64<<10)
 		largeReplay := call(appID, "gate:large", "opsfixture_large_result", gin.H{})
 		mcpCheck.Equal(t, large.Result, largeReplay.Result)
 		var storedLarge []byte
 		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(),
 			"SELECT result_json FROM ops_calls WHERE app_install_id=? AND idem_key='gate:large'", appID).Scan(&storedLarge))
-		mcpCheck.Equal(t, string(large.Result), string(storedLarge))
+		mcpCheck.True(t, len(storedLarge) <= 16<<10 && opsResultCut(storedLarge))
 		resources := call(appID, "gate:resources", "kite_list_ops_resources", gin.H{"serviceId": service.ServiceID})
 		mcpCheck.Equal(t, "done", resources.Status)
 		mcpCheck.NotContains(t, string(resources.Result), "forged_tool")
