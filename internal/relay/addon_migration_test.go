@@ -19,17 +19,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/addonpins"
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/dbpolicy"
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -483,6 +487,55 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Equal(t, installRows, written("addon_installs"))
 		mcpCheck.Equal(t, serviceRows, written("mcp_services"))
 		mcpCheck.Len(t, append(collectDaemonFrames(daemon), collectDaemonFrames(second)...), 0)
+		// Changes made between the two reads of the startup pass.
+		var during atomic.Pointer[func() error]
+		dsn, err := mysql.ParseDSN(mysqlDSN(t))
+		mcpCheck.NoError(t, err)
+		connector, err := mysql.NewConnector(dsn)
+		mcpCheck.NoError(t, err)
+		hooked := sql.OpenDB(schedule.Instrument(connector, dbpolicy.Enforcer(dbpolicy.ModeStrict, nil),
+			schedule.WithStatementHook(nil, func(_ context.Context, s schedule.Statement) error {
+				if strings.HasSuffix(s.Query, " FROM mcp_services WHERE id=?") {
+					if change := during.Swap(nil); change != nil {
+						return (*change)()
+					}
+				}
+				return nil
+			})))
+		t.Cleanup(func() { _ = hooked.Close() })
+		plain := app.mcp.store.db
+		app.mcp.store.db = hooked
+		defer func() { app.mcp.store.db = plain }()
+		on, err := app.addons.getInstall(ctx, cloudID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "active", on.State)
+		ran, err := app.addonService(ctx, cloudID)
+		mcpCheck.NoError(t, err)
+		reconcile := func(change func() error) {
+			t.Helper()
+			during.Store(&change)
+			mcpCheck.NoError(t, app.syncBackfilledInstall(ctx, ran.ID, cloudID))
+			mcpCheck.True(t, during.Load() == nil, "nothing happened between the reads")
+		}
+		// An older relay left the guide off; a write that turns nothing on or off
+		// does not stop it from being carried over.
+		_, err = app.addons.db.ExecContext(ctx, "UPDATE skills SET state='disabled' WHERE addon_install_id=?", cloudID)
+		mcpCheck.NoError(t, err)
+		reconcile(func() error {
+			next, err := app.addons.getInstall(ctx, cloudID)
+			if err != nil {
+				return err
+			}
+			next.AvailableVersion = mcpNullableString("9.9.9")
+			return app.addons.updateInstall(ctx, next, next.UpdatedAtMS, nil)
+		})
+		mcpCheck.Equal(t, "enabled", guide(cloudID))
+		// Turned off by the member: that guide stays off.
+		reconcile(func() error {
+			_, err := app.setAddonState(ctx, member, cloudID, "disabled", nil)
+			return err
+		})
+		mcpCheck.Equal(t, "disabled", guide(cloudID))
 		mcpCheck.Zero(t, downloads)
 	})
 	t.Run("plugins installed here stay as they are across restarts", testInstalledPluginsSurviveRestart)

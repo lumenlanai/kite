@@ -208,7 +208,26 @@ func (a *App) syncBackfilledInstall(parent context.Context, id, installID string
 		return n > 0, err
 	}
 	if enabled == (install.State == "active") {
-		touched, err := syncGuides(a.addons.db)
+		tx, err := a.addons.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		// The row stays locked while the guide follows it: one turned on or off
+		// since it was read keeps the guide that change wrote. Other writes to
+		// the row leave the guide to be carried over.
+		var current string
+		err = tx.QueryRowContext(ctx, "SELECT state FROM addon_installs WHERE id=? FOR UPDATE", install.ID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && current != install.State {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		touched, err := syncGuides(tx)
+		if err == nil {
+			err = tx.Commit()
+		}
 		if err == nil && touched {
 			a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 		}

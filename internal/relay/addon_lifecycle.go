@@ -1053,6 +1053,9 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 		candidate.Release.Source = "third_party"
 	}
 	release := candidate.Release
+	if a.addonNeedsNewerCore(release.MinCore) {
+		return addonCandidate{}, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: release.MinCore}
+	}
 	if !addonDigest(release.ManifestSHA256) {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
 	}
@@ -1628,7 +1631,11 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	}
 	install.PendingSinceMS = sql.NullInt64{Int64: now.UnixMilli(), Valid: true}
 	install.PrepareID = mcpNullableString(newOpsID(now)[3:])
+	// Known before the row says an update is pending, so a reconnect in between
+	// does not take it for one nobody is preparing.
+	a.addons.pendingUpgrades.Store(install.PrepareID.String, candidate)
 	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
+		a.addons.pendingUpgrades.Delete(install.PrepareID.String)
 		return wire.PluginInstallResult{}, err
 	}
 	go a.prepareAddonUpgrade(a.backgroundParent(), install, service, candidate)
@@ -1640,6 +1647,10 @@ func (a *App) prepareAddonUpgrade(parent context.Context, previous addonInstall,
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
 	next := addonUpgradeInstall(previous, candidate)
+	if previous.RunKind != "machine" {
+		// A computer answers later; everything else is settled on return.
+		defer a.addons.pendingUpgrades.Delete(previous.PrepareID.String)
+	}
 	if next.Source != "third_party" {
 		revoked, err := a.addonReleaseRevoked(ctx, next.Name, next.Version)
 		switch {

@@ -44,3 +44,15 @@ func (a *App) kiteVersion() wire.KiteVersion {
 	}
 	return out
 }
+
+// addonNeedsNewerCore reports whether a release asks for a later core than this
+// one. A build without a release version is not held back, and a release
+// candidate counts as the version it is a candidate for.
+func (a *App) addonNeedsNewerCore(minCore string) bool {
+	core := a.kiteVersion().CoreVersion
+	if minCore == "" || core == "" {
+		return false
+	}
+	cmp, err := release.Compare(release.Baseline(core), minCore)
+	return err == nil && cmp < 0
+}

@@ -336,8 +336,12 @@ func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv 
 		case cloud && !holder.realtime:
 			// Periodic runner checks only stop leftovers: preparations to the
 			// runner are synchronous and may be in flight right now.
+		case cloud && install.PendingVersion.Valid && pendingPackage != "":
+			// The request to the runner is under way and records its own result.
 		case install.PendingVersion.Valid:
 			a.resumeAddonUpgrade(ctx, install)
+		case install.awaitsAccount():
+			// Only connecting the account lets it be prepared; that sends it.
 		case install.State == "active" && (hasCurrent || cloud):
 			// The runner prepares an active install it lacks on its next call.
 		case install.State == "active", install.State == "installing":
