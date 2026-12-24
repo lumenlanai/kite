@@ -75,7 +75,6 @@ describe('压缩上下文的提示', () => {
     expect(kite.attributes('aria-hidden')).toBe('true')
     expect(kite.findAll('img').map((i) => i.attributes('src'))).toEqual([brandMarkSrc, brandMarkSrc])
     const first = kite.element
-    expect(working().find('.chv-pulse').exists()).toBe(false)
 
     // 原生结束：这一轮的压缩标记撤掉，随后对话流里多一条备注。
     conv.onEvent({ sessionId: 's1', epoch: 'e1', rev: 1, op: 'upsert', item: turnItem() })
@@ -85,7 +84,6 @@ describe('压缩上下文的提示', () => {
     expect(working().attributes('data-compacting')).toBeUndefined()
     expect(working().find('[data-testid="chat-status-kite"]').attributes('data-state')).toBe('working')
     expect(working().find('[data-testid="chat-status-kite"]').element).toBe(first) // 换姿态，不重挂
-    expect(working().find('.chv-pulse').exists()).toBe(false)
     expect(w.text()).toContain('上下文已压缩')
 
     // 空闲时手动压缩（没有一轮开着）也有这一行，压缩结束的增量帧把它撤掉。
@@ -110,7 +108,6 @@ it('一轮停在等你时状态行的风筝停稳，答完回到飞行（同一�
   const kite = () => working().find('[data-testid="chat-status-kite"]')
   expect(kite().attributes('data-state')).toBe('waiting')
   const first = kite().element
-  expect(working().find('.chv-pulse').exists()).toBe(false)
 
   // 等待项答完：回到「正在工作」，还是同一只风筝。
   conv.onEvent({ sessionId: 's1', epoch: 'e1', rev: 1, op: 'upsert', item: { ...ask, state: 'answered' } })
@@ -118,7 +115,6 @@ it('一轮停在等你时状态行的风筝停稳，答完回到飞行（同一�
   expect(working().text()).toMatch(/^正在工作 · /)
   expect(kite().attributes('data-state')).toBe('working')
   expect(kite().element).toBe(first)
-  expect(working().find('.chv-pulse').exists()).toBe(false)
 })
 
 it('答完后后台还在跑：relay 推来的阶段帧（录制）把最近一轮的结尾改成后台任务数，全部结束后回原样', async () => {
@@ -127,6 +123,7 @@ it('答完后后台还在跑：relay 推来的阶段帧（录制）把最近一�
   seed([turnItem({ id: 't0', seq: 0, state: 'done', endedAt: Date.now() - 90_000, durationMs: 6000 }), ...items(done)], undefined, sid)
   await mountPane(sid)
   const ends = () => w.findAll('[data-testid="chat-turn-end"]')
+  const mark = (i = 1) => ends()[i]!.element.querySelector('[data-testid="hold-mark"]')?.getAttribute('data-hold')
   const before = ends().map((e) => e.text())
   expect(before).toHaveLength(2)
   expect(before[1]).toMatch(/ · 用时 6 秒$/)
@@ -137,7 +134,7 @@ it('答完后后台还在跑：relay 推来的阶段帧（录制）把最近一�
   }
   await relay(0)
   expect(ends()[1]!.text()).toBe(ended('答完了，还有 2 个后台任务在跑'))
-  expect(ends()[1]!.find('.chv-pulse').exists()).toBe(true)
+  expect([mark(0), mark()]).toEqual([undefined, 'background'])
   expect(ends()[0]!.text()).toBe(before[0])
   await relay(1)
   expect(ends()[1]!.text()).toBe(ended('答完了，还有 1 个后台任务在跑'))
@@ -147,7 +144,7 @@ it('答完后后台还在跑：relay 推来的阶段帧（录制）把最近一�
   locale.value = 'zh'
   await relay(2)
   expect(ends().map((e) => e.text())).toEqual(before)
-  expect(w.find('[data-testid="chat-turn-end"] .chv-pulse').exists()).toBe(false)
+  expect(mark()).toBeUndefined()
   // 成员在等观察：最近一轮的结尾原位改说在等观察结果（行数不变）；清空后回原样。
   const push = async (rev: number, watches: object[], pendingWakes = 0) => {
     ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.watchlist', payload: { sessionId: sid, rev, watches, timers: [], pendingWakes } }))
@@ -156,16 +153,15 @@ it('答完后后台还在跑：relay 推来的阶段帧（录制）把最近一�
   await push(1, [{ id: 'w_1', label: '构建', state: 'running', deadlineAt: new Date().setHours(9, 5, 0, 0) }])
   expect(ends()).toHaveLength(2)
   expect(ends()[1]!.text()).toBe(ended('这一轮答完了，在等观察结果（最晚 09:05）'))
-  const mark = () => ends()[1]!.element.querySelector('[data-testid="hold-mark"]')?.getAttribute('data-hold')
   expect(mark()).toBe('watching')
-  // 后台又有任务在跑、同时还在等：照样是等待图标，不是原来的点。
+  // 后台又有任务在跑、同时还在等：照样是等待图标。
   const last = shellFrames.frames[2]!.payload
   const shells = async (n: number, after: number) => {
     ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.phase', payload: { ...last, backgroundShells: n, at: last.at + after } }))
     await flushPromises()
   }
   await shells(1, 1)
-  expect([mark(), ends()[1]!.find('.chv-pulse').exists()]).toEqual(['watching', false])
+  expect(mark()).toBe('watching')
   await shells(0, 2)
   await push(2, [{ id: 'w_1', label: '构建', state: 'paused', paused: true, deadlineAt: 1 }])
   expect([mark(), ends()[1]!.text()]).toEqual(['paused', ended('这一轮答完了，观察停住了，等它决定')])

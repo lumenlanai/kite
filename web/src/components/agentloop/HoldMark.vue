@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 答完之后的小图标：在等什么（等观察结果、观察停住、结果已到、定时回来），或没在等、休息。行首角标、对话结尾、页头共用这一份；休息只用在行首。
+// 答完之后的小图标：在等什么（等观察结果、观察停住、结果已到、定时回来），或没在等时的后台在跑与休息。行首角标、对话结尾、页头共用这一份；休息只用在行首。
 // 只画图形，不带文字；休息的月亮与星星动作不同，同一画布两层叠放。悬停与读屏文字由用它的地方给。动作只动 transform；--f（0–1）由行首给，用来错开各行。
 import { ref, watch } from 'vue'
 import type { HoldKind } from '../../util/watchHolds'
-const props = defineProps<{ kind: HoldKind | 'rest' }>()
-const SRC: Record<HoldKind, string> = { watching: '/icons/wb/radar.svg', paused: '/icons/wb/radar.svg', handoff: '/icons/wb/radar-done.svg', timer: '/icons/wb/alarm.svg' }
+const props = defineProps<{ kind: HoldKind | 'rest' | 'background' }>()
+const SRC: Record<HoldKind | 'background', string> = { watching: '/icons/wb/radar.svg', paused: '/icons/wb/radar.svg', handoff: '/icons/wb/radar-done.svg', timer: '/icons/wb/alarm.svg', background: '/icons/wb/bg-gear.svg' }
 const el = ref<HTMLElement>()
 // 结果到的那一刻弹一下，之后静止；挂载、刷新、换对话都不弹。
 watch(() => props.kind, (now, old) => {
@@ -27,6 +27,8 @@ watch(() => props.kind, (now, old) => {
 .hm-moon, .hm-star { position: absolute; inset: 0; width: 100%; height: 100%; }
 .hm-moon { transform-origin: 43.75% 56.25%; animation: hm-rock 3.6s calc(var(--f, 0) * -3.6s) infinite; }
 .hm-star { transform-origin: 77.5% 23.333%; animation: hm-twinkle 3.6s ease-in-out calc(var(--f, 0) * -3.6s) infinite; }
+/* 后台在跑：齿轮匀速转。 */
+.hm[data-hold='background'] { color: var(--teal-ink); animation: hm-sweep 3.6s linear calc(var(--f, 0) * -3.6s) infinite; }
 @keyframes hm-rock {
   0% { transform: rotate(0); animation-timing-function: cubic-bezier(.39, .575, .565, 1); }
   25% { transform: rotate(18deg); animation-timing-function: cubic-bezier(.445, .05, .55, .95); }
