@@ -154,7 +154,18 @@ func TestAppPermissions(t *testing.T) {
 
 	publish("builtin", "seer", "1.0.0", `["conversations","action_files"]`)
 	publish("official", "scout", "1.1.0", `["conversations","action_files"]`)
-	agent := relaytestHTTP(router, alice.AgentBearer(t, "peek agent", "sessions.write", "review.request"))
+	// A request carrying an agent's credential or made on the user's behalf is
+	// not the user's own web login, the only thing that may choose.
+	notTheUser := func(key string, value any) relaytest.Client {
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set("identity", ext.Principal{Actor: "user-alice"})
+			c.Set(key, value)
+		})
+		r.POST("/v1/plugins/:id", app.httpChangeAddon)
+		return relaytestHTTP(r, "")
+	}
+	others := []relaytest.Client{notTheUser("agentCredential", true), notTheUser("authMode", "delegated")}
 	for source, args := range map[string]gin.H{
 		"builtin":  {"name": "seer"},
 		"official": {"name": "scout"},
@@ -173,9 +184,11 @@ func TestAppPermissions(t *testing.T) {
 		sees(alice, id, refused, refused)
 		mcpCheck.Contains(t, string(call(alice, id, "kite_list_action_files").Result), `"permission":"action_files"`)
 
-		byAgent := agent.Request(http.MethodPost, "/v1/plugins/"+id+":set-permissions", gin.H{"choices": gin.H{"conversations": "allow"}})
-		mcpCheck.Equal(t, http.StatusForbidden, byAgent.Code, byAgent.Body.String())
-		mcpCheck.Contains(t, byAgent.Body.String(), "user_identity_required")
+		for _, other := range others {
+			denied := other.Request(http.MethodPost, "/v1/plugins/"+id+":set-permissions", gin.H{"choices": gin.H{"conversations": "allow"}})
+			mcpCheck.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+			mcpCheck.Contains(t, denied.Body.String(), "user_identity_required")
+		}
 		// Neither answering nor putting the card away allows anything.
 		alice.Request(http.MethodPost, "/v1/decisions/"+first+"/answer", gin.H{"answer": "confirm"})
 		dismissed := alice.Request(http.MethodPost, "/v1/decisions/"+first+"/dismiss", nil)
