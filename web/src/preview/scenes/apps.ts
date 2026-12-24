@@ -92,7 +92,7 @@ const scene: Scene = {
     upgrade: show('/?plugin=ad_planner&open=upgrade', [planner({
       availableVersion: '1.1.0',
       availableDiff: {
-        added: [], removed: [], changed: [{ tool: 'list_items', field: 'subject', from: '', to: 'get_item: title' }], credentialsChanged: false, hostsChanged: [], serversChanged: false, widens: true,
+        added: [], removed: [], changed: [{ tool: 'list_items', field: 'subject', from: '', to: 'get_item: title' }, { tool: 'list_items', field: 'argumentNames', from: '', to: 'id=编号 / ID' }], credentialsChanged: false, hostsChanged: [], serversChanged: false, widens: true,
         permissionsAdded: [asks()[1]!.name], permissionsRemoved: [L('旧的内容', 'Something older')], dependenciesAdded: [deps[2]!], dependenciesRemoved: [NAMES.notes], affectedApps: [usedBy[1]!],
       },
     })]),

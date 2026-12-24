@@ -816,7 +816,7 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   const permissions = { tools: [], hosts: [], runOptions: [], app, reach: [{ kind: 'host', host: 'api.example.test' }, { kind: 'program' }, { kind: 'plugin', name: lt('笔记') }] }
   const usedBy = [{ installId: 'ad_plan', name: lt('周计划'), effect: 'blocked' }]
   const diff = {
-    added: [], removed: [], changed: [{ tool: 'x_get', field: 'subject', from: '', to: 'a: b' }], credentialsChanged: false, hostsChanged: [], serversChanged: false, widens: true,
+    added: [], removed: [], changed: [{ tool: 'x_get', field: 'subject', from: '', to: 'a: b' }, { tool: 'x_get', field: 'argumentNames', from: '', to: 'c=d' }], credentialsChanged: false, hostsChanged: [], serversChanged: false, widens: true,
     permissionsAdded: [lt('会话的文档')], permissionsRemoved: [lt('旧内容')], dependenciesAdded: [dep('cal', '日历', 'missing')], dependenciesRemoved: [lt('邮件')], affectedApps: [{ installId: 'ad_r', name: lt('复盘'), effect: 'limited', lostTools: [lt('移动卡片')] }],
   }
   let first = true
@@ -872,7 +872,7 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   await router.push('/?settings=plugins&plugin=ad_plan&open=upgrade')
   await vi.waitFor(() => expect($(tid('plugin-diff'))).not.toBeNull())
   const said = $(tid('plugin-diff'))!.textContent!
-  for (const x of ['确认卡从哪里取说明有变化', '会话的文档', '旧内容', '日历', '邮件']) expect(said).toContain(x)
+  for (const x of ['确认卡从哪里取说明有变化', '确认卡上各项内容的叫法有变化', '会话的文档', '旧内容', '日历', '邮件']) expect(said).toContain(x)
   expect($(tid('plugin-affected'))!.textContent).toContain('复盘用不了：移动卡片')
   // 停用被应用用着的插件：先列名单，确认了才停。
   await router.push('/?settings=plugins&plugin=ad_board')
