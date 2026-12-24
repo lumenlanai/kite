@@ -73,6 +73,16 @@ func (m *Manifest) Permissions(runOptions []string) wire.PluginPermissions {
 	return p
 }
 
+// Blurb is the plugin's one-line description. Before protocol 1.3 a package
+// has a single text, shown in both languages.
+// compat: T-34 (scripts/guards/transitions.md) — that single text.
+func (m *Manifest) Blurb() wire.LocalText {
+	if m.Extension.Description != (LocalText{}) {
+		return wire.LocalText(m.Extension.Description)
+	}
+	return wire.LocalText{ZH: m.Description, EN: m.Description}
+}
+
 func (m *Manifest) toolView(name string, t Tool) wire.PluginTool {
 	return wire.PluginTool{
 		Name: m.ToolPrefix + "_" + name, Label: wire.LocalText(t.Label),
@@ -89,6 +99,18 @@ type PluginDiff struct {
 	ServersChanged     bool
 	// ConnectChanged: a connection made before does not cover this version.
 	ConnectChanged bool
+	// ForwardsChanged and CreatesChanged name the affected tools.
+	ForwardsChanged []wire.LocalText
+	CreatesChanged  []wire.LocalText
+	// DependenciesAdded holds what now asks for more: a new dependency, one with
+	// more tools, or an optional one that became required. DependenciesChanged
+	// holds every other change to a kept one: its minimum version, fewer tools,
+	// or no longer required. Only the first widens.
+	DependenciesAdded   []wire.PluginDependency
+	DependenciesChanged []wire.PluginDependency
+	DependenciesRemoved []wire.LocalText
+	// forwardingChanged also covers a forwarding block no kept tool goes through.
+	forwardingChanged bool
 }
 
 func Diff(old, next *Manifest) PluginDiff {
@@ -96,13 +118,29 @@ func Diff(old, next *Manifest) PluginDiff {
 		Added: []wire.PluginTool{}, Removed: []wire.PluginTool{},
 		Changed: []wire.PluginRiskChange{}, HostsChanged: []string{},
 		CredentialsChanged: !reflect.DeepEqual(old.Credentials, next.Credentials),
+		forwardingChanged:  !maps.Equal(old.Forwards, next.Forwards),
 	}
+	d.diffDependencies(old.Dependencies, next.Dependencies)
 	for _, name := range slices.Sorted(maps.Keys(next.Tools)) {
 		t := next.Tools[name]
 		previous, ok := old.Tools[name]
 		if !ok {
 			d.Added = append(d.Added, next.toolView(name, t))
+			// A new name can reach anything behind a forwarding tool, or create
+			// resources, whatever risk it declares.
+			if t.Upstream != "" {
+				d.ForwardsChanged = append(d.ForwardsChanged, wire.LocalText(t.Label))
+			}
+			if len(t.Creates) > 0 {
+				d.CreatesChanged = append(d.CreatesChanged, wire.LocalText(t.Label))
+			}
 			continue
+		}
+		if previous.Upstream != t.Upstream || old.Forwards[previous.Server] != next.Forwards[t.Server] {
+			d.ForwardsChanged = append(d.ForwardsChanged, wire.LocalText(t.Label))
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(previous.Creates)), slices.Sorted(slices.Values(t.Creates))) {
+			d.CreatesChanged = append(d.CreatesChanged, wire.LocalText(t.Label))
 		}
 		for _, change := range []struct{ field, from, to string }{
 			{"risk", previous.Risk, t.Risk},
@@ -140,6 +178,35 @@ func Diff(old, next *Manifest) PluginDiff {
 	return d
 }
 
+// diffDependencies records how a version changes what it asks of other plugins.
+func (d *PluginDiff) diffDependencies(old, next []Dependency) {
+	left := make(map[string]Dependency, len(old))
+	for _, dep := range old {
+		left[dep.Plugin] = dep
+	}
+	// Only the plugin's name is in the manifest, not its display name.
+	named := func(plugin string) wire.LocalText { return wire.LocalText{ZH: plugin, EN: plugin} }
+	for _, dep := range next {
+		was, kept := left[dep.Plugin]
+		delete(left, dep.Plugin)
+		entry := wire.PluginDependency{
+			Plugin: dep.Plugin, Name: named(dep.Plugin), MinVersion: dep.MinVersion,
+			Optional: dep.Optional, Purpose: wire.LocalText(dep.Purpose),
+		}
+		switch {
+		case !kept || was.Optional && !dep.Optional ||
+			slices.ContainsFunc(dep.Tools, func(tool string) bool { return !slices.Contains(was.Tools, tool) }):
+			d.DependenciesAdded = append(d.DependenciesAdded, entry)
+		case was.MinVersion != dep.MinVersion || was.Optional != dep.Optional ||
+			slices.ContainsFunc(was.Tools, func(tool string) bool { return !slices.Contains(dep.Tools, tool) }):
+			d.DependenciesChanged = append(d.DependenciesChanged, entry)
+		}
+	}
+	for _, plugin := range slices.Sorted(maps.Keys(left)) {
+		d.DependenciesRemoved = append(d.DependenciesRemoved, named(plugin))
+	}
+}
+
 func serverHost(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -149,7 +216,8 @@ func serverHost(raw string) string {
 }
 
 func (d PluginDiff) Widens() bool {
-	if len(d.Changed) > 0 || d.CredentialsChanged || len(d.HostsChanged) > 0 || d.ServersChanged || d.ConnectChanged {
+	if len(d.Changed) > 0 || d.CredentialsChanged || len(d.HostsChanged) > 0 || d.ServersChanged || d.ConnectChanged ||
+		d.forwardingChanged || len(d.ForwardsChanged) > 0 || len(d.CreatesChanged) > 0 || len(d.DependenciesAdded) > 0 {
 		return true
 	}
 	return slices.ContainsFunc(d.Added, func(t wire.PluginTool) bool { return t.Risk != "read" })
@@ -160,13 +228,16 @@ func (d PluginDiff) Wire() wire.PluginDiff {
 		Added: d.Added, Removed: d.Removed, Changed: d.Changed,
 		CredentialsChanged: d.CredentialsChanged, HostsChanged: d.HostsChanged,
 		ServersChanged: d.ServersChanged, ConnectChanged: d.ConnectChanged, Widens: d.Widens(),
+		ForwardsChanged: d.ForwardsChanged, CreatesChanged: d.CreatesChanged,
+		DependenciesAdded: d.DependenciesAdded, DependenciesChanged: d.DependenciesChanged,
+		DependenciesRemoved: d.DependenciesRemoved,
 	}
 }
 
 func (m *Manifest) OpsEntry(source wire.PluginSource, runKind string) ext.OpsCatalogEntry {
 	entry := ext.OpsCatalogEntry{
 		ID: m.Name, Name: wire.LocalText(m.DisplayName), Source: "kite",
-		Blurb: wire.LocalText{ZH: m.Description, EN: m.Description}, Hosts: slices.Clone(m.Hosts),
+		Blurb: m.Blurb(), Hosts: slices.Clone(m.Hosts),
 		Standard: make(map[string]string),
 		Auth:     ext.OpsCatalogAuth{Kind: "none"},
 		Provides: []string{},

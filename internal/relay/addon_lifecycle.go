@@ -130,7 +130,7 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPreview {
 	manifest := c.Manifest
 	listing := wire.PluginListing{
-		Name: manifest.Name, DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Description,
+		Name: manifest.Name, DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Blurb(),
 		Category: manifest.Category, Version: manifest.Version, Source: wire.PluginSource(c.Release.Source),
 		App: manifest.App != nil,
 	}
@@ -435,7 +435,7 @@ func (a *App) existingAddonResult(ctx context.Context, who mcpCaller, install ad
 func (a *App) addonView(ctx context.Context, actor string, install addonInstall, service mcpService, manifest *addon.Manifest) wire.PluginView {
 	view := wire.PluginView{
 		InstallID: install.ID, Kind: "package", Name: install.Name, ToolPrefix: install.ToolPrefix,
-		DisplayName: wire.LocalText(manifest.DisplayName), Description: wire.LocalText{ZH: manifest.Description, EN: manifest.Description},
+		DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Blurb(),
 		Category: manifest.Category, Version: install.Version, Source: install.Source, Scope: install.Scope,
 		State: install.State, Code: install.Code.String, RunOn: wire.PluginRunOn{Kind: install.RunKind, MachineID: install.RunMachineID.String},
 		FromMachineID: addonLocalMachine(install.Origin),

@@ -122,6 +122,17 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 		},
 	}}})
 	checkProxyDelivery(t, root, plugin)
+	// A 1.3 app may use only the tools of the plugins it depends on.
+	composed := strings.NewReplacer(`"protocol":"1.1",`, `"protocol":"1.3","description":{"zh":"演示","en":"Demo"},
+		"dependencies":[{"plugin":"tracker","minVersion":"1.0.0","tools":["read"],"purpose":{"zh":"读取","en":"Read"}}],`,
+		`"uses":["self:*"]`, `"uses":[]`).Replace(plugin)
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(composed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	contract.Run(t, contract.Options{Root: root})
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(plugin), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := manifest.CheckView(view); err != nil {
 		t.Fatalf("valid view rejected: %v", err)
 	}

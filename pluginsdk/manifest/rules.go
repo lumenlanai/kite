@@ -39,6 +39,7 @@ var (
 	viewNamePattern         = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	coreToolPattern         = regexp.MustCompile(`^[a-z][a-z0-9_]{1,60}$`)
 	protocolPattern         = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	releaseVersionPattern   = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	semverPattern           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
 	hostPattern             = regexp.MustCompile(`^[a-z0-9*]([a-z0-9*-]{0,61}[a-z0-9*])?$`)
 	headerPattern           = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -200,6 +201,29 @@ type Extension struct {
 	Cards         []Card          `json:"cards,omitempty"`
 	App           *App            `json:"app,omitempty"`
 	Requires      []string        `json:"requires,omitempty"`
+	// Protocol 1.3.
+	// plugin.json calls this "description". Stored manifests cannot: a 1.2 core
+	// would read that key into Manifest.Description, a string.
+	Description  LocalText          `json:"blurb,omitzero"`
+	Dependencies []Dependency       `json:"dependencies,omitempty"`
+	Forwards     map[string]Forward `json:"forwards,omitempty"` // by server name
+}
+
+// Dependency names another plugin whose tools this plugin's app uses.
+type Dependency struct {
+	Plugin     string    `json:"plugin"`
+	MinVersion string    `json:"minVersion"`
+	Tools      []string  `json:"tools"`
+	Optional   bool      `json:"optional,omitempty"`
+	Purpose    LocalText `json:"purpose"`
+}
+
+// Forward says that a server takes this plugin's tools through one of its own:
+// Tool is called with the real name and arguments in the two named fields.
+type Forward struct {
+	Tool           string `json:"tool"`
+	NameField      string `json:"nameField"`
+	ArgumentsField string `json:"argumentsField"`
 }
 
 type App struct {
@@ -207,6 +231,7 @@ type App struct {
 	Entry string    `json:"entry"`
 	Uses  []string  `json:"uses"`
 	Nav   AppNav    `json:"nav,omitempty"`
+	Opens []string  `json:"opens,omitempty"` // other apps this one can open
 }
 
 type AppView struct {
@@ -238,6 +263,9 @@ type Tool struct {
 	TopUpURL       string          `json:"topUpUrl,omitempty"`
 	TimeoutSec     int             `json:"timeoutSec,omitempty"`
 	ResourceAction *ResourceAction `json:"resourceAction,omitempty"`
+	Upstream       string          `json:"upstream,omitempty"` // the name a forwarding server knows it by
+	InputSchema    json.RawMessage `json:"inputSchema,omitempty"`
+	Creates        []string        `json:"creates,omitempty"` // resource kinds a call creates
 }
 
 // ViewFiles lists the UI view files declared by the manifest.
@@ -351,12 +379,26 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 	}
 	var m Manifest
 	m.Name, m.Version, m.Description = p.Name, p.Version, p.Description
-	if err := json.Unmarshal(p.Extensions[extensionName], &m.Extension); err != nil {
+	extension := ignoreUnknownKeys(p.Extensions[extensionName])
+	var declared struct {
+		Description LocalText       `json:"description"`
+		Requires    json.RawMessage `json:"requires"`
+	}
+	err := json.Unmarshal(extension, &m.Extension)
+	if err == nil {
+		err = json.Unmarshal(extension, &declared)
+	}
+	if err != nil {
 		var field *json.UnmarshalTypeError
 		if errors.As(err, &field) && field.Field != "" {
 			return nil, &InputError{Field: field.Field}
 		}
 		return nil, &InputError{Field: "extensions." + extensionName}
+	}
+	m.Extension.Description = declared.Description
+	// 1.3 has no requires key at all, not even a null one.
+	if minor, supported := protocolMinor(m.Protocol); supported && minor >= 3 && declared.Requires != nil {
+		return nil, &InputError{Field: "requires"}
 	}
 	if err := retiredConnectKey(p.Extensions[extensionName]); err != nil {
 		return nil, err
@@ -409,6 +451,58 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 	return &m, nil
 }
 
+// ignoreUnknownKeys drops the keys a plugin.json of this protocol does not
+// have, so they stay unread: "blurb", which only stored manifests use, and,
+// before 1.3, the keys that protocol added.
+func ignoreUnknownKeys(extension json.RawMessage) json.RawMessage {
+	var head struct {
+		Protocol string `json:"protocol"`
+	}
+	if json.Unmarshal(extension, &head) != nil {
+		return extension
+	}
+	minor, supported := protocolMinor(head.Protocol)
+	var raw map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(extension))
+	decoder.UseNumber()
+	if decoder.Decode(&raw) != nil {
+		return extension
+	}
+	dropped := false
+	drop := func(object any, names ...string) {
+		fields, _ := object.(map[string]any)
+		for key := range fields {
+			if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(key, name) }) {
+				delete(fields, key)
+				dropped = true
+			}
+		}
+	}
+	drop(raw, "blurb")
+	if supported && minor < 3 {
+		drop(raw, "description", "dependencies", "forwards")
+		for key, value := range raw {
+			switch {
+			case strings.EqualFold(key, "app"):
+				drop(value, "opens")
+			case strings.EqualFold(key, "tools"):
+				tools, _ := value.(map[string]any)
+				for _, tool := range tools {
+					drop(tool, "upstream", "inputSchema", "creates")
+				}
+			}
+		}
+	}
+	if !dropped {
+		return extension
+	}
+	out, err := json.Marshal(raw)
+	if err != nil {
+		return extension
+	}
+	return out
+}
+
 // Check duplicate keys before decoding maps so a second tool with the same
 // name cannot replace the first declaration.
 func uniqueJSONKeys(decoder *json.Decoder) bool {
@@ -452,7 +546,7 @@ func protocolMinor(protocol string) (uint64, bool) {
 		return 0, false
 	}
 	minor, err := strconv.ParseUint(v[2], 10, 64)
-	return minor, err == nil && minor <= 2
+	return minor, err == nil && minor <= 3
 }
 
 // Validate checks the manifest and fills defaults, including remote hosts.
@@ -472,6 +566,15 @@ func (m *Manifest) Validate() error {
 	minor, supported := protocolMinor(m.Protocol)
 	if !supported {
 		return ErrProtocolUnsupported
+	}
+	if minor >= 3 {
+		if !guideText(m.Extension.Description, maxBlurbRunes) {
+			return &InputError{Field: "description"}
+		}
+		// 1.3 declares dependencies instead.
+		if m.Requires != nil {
+			return &InputError{Field: "requires"}
+		}
 	}
 	if err := m.validateServers(); err != nil {
 		return err
@@ -508,10 +611,114 @@ func (m *Manifest) Validate() error {
 	if err := m.validateCards(); err != nil {
 		return err
 	}
+	// compat: T-34 (scripts/guards/transitions.md) — protocol 1.2 and earlier.
 	if len(m.Requires) != 0 {
 		return ErrRequiresUnsupported
 	}
-	return m.validateApp(minor >= 1)
+	if err := m.validateApp(minor); err != nil {
+		return err
+	}
+	if minor < 3 {
+		return nil
+	}
+	if err := m.validateDependencies(); err != nil {
+		return err
+	}
+	return m.validateForwards()
+}
+
+const (
+	maxBlurbRunes      = 200
+	maxWireNameBytes   = 128
+	maxInputSchema     = 16 << 10
+	maxInputSchemasAll = 256 << 10
+)
+
+// distinct reports whether there are at most limit values, each valid and none
+// listed twice.
+func distinct(values []string, limit int, valid func(string) bool) bool {
+	seen := make(map[string]bool)
+	for _, value := range values {
+		if !valid(value) || seen[value] {
+			return false
+		}
+		seen[value] = true
+	}
+	return len(values) <= limit
+}
+
+// wireName accepts a name another product chose for a tool or a field.
+func wireName(s string) bool {
+	return s != "" && len(s) <= maxWireNameBytes && strings.TrimSpace(s) == s && plainText(s, false)
+}
+
+func (m *Manifest) validateDependencies() error {
+	if len(m.Dependencies) > 12 || len(m.Dependencies) > 0 && m.App == nil {
+		return &InputError{Field: "dependencies"}
+	}
+	plugins := make(map[string]bool)
+	for i, d := range m.Dependencies {
+		field := fmt.Sprintf("dependencies.%d.", i)
+		switch {
+		case !namePattern.MatchString(d.Plugin) || d.Plugin == m.Name || plugins[d.Plugin]:
+			return &InputError{Field: field + "plugin"}
+		case len(d.MinVersion) > 64 || !releaseVersionPattern.MatchString(d.MinVersion):
+			return &InputError{Field: field + "minVersion"}
+		case len(d.Tools) == 0 || !distinct(d.Tools, 64, toolPattern.MatchString):
+			return &InputError{Field: field + "tools"}
+		case !guideText(d.Purpose, maxBlurbRunes):
+			return &InputError{Field: field + "purpose"}
+		}
+		plugins[d.Plugin] = true
+	}
+	return nil
+}
+
+// validateForwards checks the forwarding servers and the tools that go through
+// them. Such a tool is only known from the manifest, so it brings its own schema.
+func (m *Manifest) validateForwards() error {
+	for _, name := range slices.Sorted(maps.Keys(m.Forwards)) {
+		f := m.Forwards[name]
+		field := "forwards." + name
+		switch {
+		case m.Servers[name].Type != "streamable-http":
+			return &InputError{Field: field}
+		case !wireName(f.Tool):
+			return &InputError{Field: field + ".tool"}
+		case !wireName(f.NameField):
+			return &InputError{Field: field + ".nameField"}
+		case !wireName(f.ArgumentsField) || f.ArgumentsField == f.NameField:
+			return &InputError{Field: field + ".argumentsField"}
+		}
+	}
+	total := 0
+	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
+		t := m.Tools[name]
+		field := "tools." + name
+		forward, forwarded := m.Forwards[t.Server]
+		if !forwarded {
+			if t.Upstream != "" {
+				return &InputError{Field: field + ".upstream"}
+			}
+			if t.InputSchema != nil {
+				return &InputError{Field: field + ".inputSchema"}
+			}
+			continue
+		}
+		// Forwarding to the forwarding tool itself would reach every tool.
+		if !wireName(t.Upstream) || t.Upstream == forward.Tool {
+			return &InputError{Field: field + ".upstream"}
+		}
+		total += len(t.InputSchema)
+		var schema struct {
+			Type string `json:"type"`
+		}
+		if len(t.InputSchema) > maxInputSchema || total > maxInputSchemasAll ||
+			json.Unmarshal(t.InputSchema, &schema) != nil || schema.Type != "object" {
+			return &InputError{Field: field + ".inputSchema"}
+		}
+	}
+	return nil
 }
 
 func (m *Manifest) validateResourceActions() error {
@@ -583,12 +790,12 @@ func validActionArgument(raw json.RawMessage) bool {
 	}
 }
 
-func (m *Manifest) validateApp(protocol11 bool) error {
+func (m *Manifest) validateApp(minor uint64) error {
 	app := m.App
 	if app == nil {
 		return nil
 	}
-	if !protocol11 {
+	if minor < 1 {
 		return &InputError{Field: "app"}
 	}
 	if len(app.Views) < 1 || len(app.Views) > 8 {
@@ -618,8 +825,12 @@ func (m *Manifest) validateApp(protocol11 bool) error {
 	if app.Nav.Default != "shown" && app.Nav.Default != "hidden" {
 		return &InputError{Field: "app.nav"}
 	}
-	if len(app.Uses) < 1 || len(app.Uses) > 64 {
+	// An app with dependencies uses their tools, so it may have none of its own.
+	if len(app.Uses) < 1 && (minor < 3 || len(m.Dependencies) == 0) || len(app.Uses) > 64 {
 		return &InputError{Field: "app.uses"}
+	}
+	if !distinct(app.Opens, 4, namePattern.MatchString) || slices.Contains(app.Opens, m.Name) {
+		return &InputError{Field: "app.opens"}
 	}
 	for _, selector := range app.Uses {
 		switch {
@@ -826,6 +1037,12 @@ func (m *Manifest) validateTool(name string, t *Tool) error {
 	}
 	if t.TimeoutSec < 0 || t.TimeoutSec > MaxTimeoutSec {
 		return &InputError{Field: field + ".timeoutSec"}
+	}
+	kind := func(s string) bool {
+		return s != "" && len(s) <= 64 && strings.TrimSpace(s) == s && plainText(s, false)
+	}
+	if t.Creates != nil && (t.Risk != "cost" && t.Risk != "write" || len(t.Creates) == 0 || !distinct(t.Creates, 8, kind)) {
+		return &InputError{Field: field + ".creates"}
 	}
 	return nil
 }

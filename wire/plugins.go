@@ -53,6 +53,26 @@ type PluginDiff struct {
 	Widens             bool               `json:"widens"`
 	// ConnectChanged: the account has to be connected again after the upgrade.
 	ConnectChanged bool `json:"connectChanged,omitempty"`
+	// ForwardsChanged and CreatesChanged name the affected tools.
+	ForwardsChanged     []LocalText        `json:"forwardsChanged,omitempty"`
+	CreatesChanged      []LocalText        `json:"createsChanged,omitempty"`
+	DependenciesAdded   []PluginDependency `json:"dependenciesAdded,omitempty"`
+	DependenciesChanged []PluginDependency `json:"dependenciesChanged,omitempty"`
+	DependenciesRemoved []LocalText        `json:"dependenciesRemoved,omitempty"`
+}
+
+// PluginDependency is another plugin an app uses, and where it stands.
+type PluginDependency struct {
+	Plugin       string      `json:"plugin"`
+	Name         LocalText   `json:"name"`
+	MinVersion   string      `json:"minVersion"`
+	Optional     bool        `json:"optional"`
+	State        string      `json:"state"`
+	InstallID    string      `json:"installId,omitempty"`
+	Version      string      `json:"version,omitempty"`
+	MachineName  string      `json:"machineName,omitempty"`
+	MissingTools []LocalText `json:"missingTools,omitempty"`
+	Purpose      LocalText   `json:"purpose"`
 }
 
 type PluginCard struct {
@@ -149,7 +169,7 @@ type PluginListing struct {
 	Name        string       `json:"name"`
 	IconSHA256  string       `json:"iconSha256,omitempty"`
 	DisplayName LocalText    `json:"displayName"`
-	Description string       `json:"description"`
+	Description LocalText    `json:"description"`
 	Category    string       `json:"category"`
 	Version     string       `json:"version"`
 	Source      PluginSource `json:"source"`
