@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -275,6 +276,9 @@ func TestClaudeMessageSentWhileStarting(t *testing.T) {
 				t.Fatalf("还没动静时应说对话正在启动：%q", all)
 			}
 			r.pass(late.at - 2*time.Second)
+			// 固定先后：队列记完结果、发回执之前停一秒，配对观察若已经起了，「已送达」必然抢在「已写入」前面。
+			r.link.log = zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(io.Discard), zap.InfoLevel),
+				zap.Hooks(func(zapcore.Entry) error { time.Sleep(time.Second); return nil }))
 			r.be.read(true, late.lose)
 			r.pass(12 * time.Second)
 			expect(t, r, "", []string{body}, "delivered")

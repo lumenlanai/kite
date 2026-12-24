@@ -21,7 +21,20 @@ func (p *ProcSupervisor) deliverOnce(cmd wire.TermDeliver, admitted ...func()) w
 	return p.deliverOnceOpts(cmd, deliverOpts{}, admitted...)
 }
 
-type deliverOpts struct{ noHook bool }
+type deliverOpts struct {
+	noHook bool
+	// watch 非空时配对观察不在事务里起，交给调用方在发出本次回执之后起。
+	watch *func()
+}
+
+// startWatch 起配对观察。观察会自己发后续回执，起早了会抢在本次回执前面，把后到的结果盖掉。
+func (o deliverOpts) startWatch(start func()) {
+	if o.watch != nil {
+		*o.watch = start
+		return
+	}
+	start()
+}
 
 func (p *ProcSupervisor) deliverNoHook(cmd wire.TermDeliver) wire.TermDelivered {
 	return p.deliverOnceOpts(cmd, deliverOpts{noHook: true})
@@ -208,7 +221,7 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 	}
 	if at >= 0 {
 		if out, done := p.startupVerdict(ps, cmd.DeliveryID); done {
-			return p.settleStartupVerdict(ps, cmd, &ledger.Entries[at], out, save)
+			return p.settleStartupVerdict(ps, cmd, &ledger.Entries[at], out, save, opts)
 		}
 	}
 	if hookJoin {
@@ -387,7 +400,8 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 		res.Via = "command"
 	}
 	if !commandVia && (out.outcome == wire.DeliverWritten || out.outcome == wire.DeliverNotConfirmed || out.outcome == wire.DeliverDelivered) {
-		p.watchDAB1DeliveryPair(ps, cmd, e.Generation, out.outcome, out.reason, res.Via)
+		gen, via := e.Generation, res.Via
+		opts.startWatch(p.watchDAB1DeliveryPair(ps, cmd, gen, out.outcome, out.reason, via))
 	}
 	return res
 }
@@ -395,19 +409,20 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 // A native queued message is not delivered until the matching record arrives.
 // Unlike an ordinary written message it does not expire at the pairing window.
 // A shell command confirmed by the screen waits for the record without downgrading its receipt.
-func (p *ProcSupervisor) watchDAB1DeliveryPair(ps *ptySession, cmd wire.TermDeliver, gen, outcome, reason, via string) {
+// 调用时就取好配对通道（事务里仍持 deliveryMu），返回的函数才真正起观察：两者之间通道被别的送达撤掉，
+// 观察照样要起，否则账本停在「已写入」，队列一直等着它。
+func (p *ProcSupervisor) watchDAB1DeliveryPair(ps *ptySession, cmd wire.TermDeliver, gen, outcome, reason, via string) (start func()) {
 	if ps.pairer == nil && outcome == wire.DeliverNotConfirmed && via == "pty" {
 		// Without a native observer there can be no queued transition; the existing
 		// late-only watcher already handles this terminal unconfirmed case.
-		p.watchDeliveryPair(ps, cmd, gen, outcome, reason)
-		return
+		return func() { p.watchDeliveryPair(ps, cmd, gen, outcome, reason) }
 	}
 	ch := ps.pairs.get(cmd.DeliveryID)
 	if ch == nil {
-		return
+		return func() {}
 	}
 	pairWindow, lateWindow := deliverPairTimeout, deliverPairLate
-	go func() {
+	watch := func() {
 		defer ps.pairs.drop(cmd.DeliveryID)
 		settle := func(outcome, reason string) {
 			if !p.settleDelivery(ps, cmd.DeliveryID, outcome, reason) {
@@ -514,7 +529,8 @@ func (p *ProcSupervisor) watchDAB1DeliveryPair(ps *ptySession, cmd wire.TermDeli
 				return
 			}
 		}
-	}()
+	}
+	return func() { go watch() }
 }
 
 // deliveryTarget 取送达的目标会话：已登记的 TUI 会话返回 ps；没有 ps 时 starting 说明它还在起。
@@ -767,8 +783,9 @@ func (q *termDeliveryQueue) work(l *RelayLink, sid string) {
 			continue
 		}
 		result := make(chan wire.TermDelivered, 1)
+		var watch func()
 		if !l.sup.promptOrder.submit(sid, true, func() {
-			result <- l.sup.deliverOnce(cmd, func() { l.noteTurnStarted(wire.TurnStarted{SessionID: sid, Generation: cmd.Generation}) })
+			result <- l.sup.deliverOnceOpts(cmd, deliverOpts{watch: &watch}, func() { l.noteTurnStarted(wire.TurnStarted{SessionID: sid, Generation: cmd.Generation}) })
 		}) {
 			l.emitDelivery(wire.TermDelivered{SessionID: sid, DeliveryID: cmd.DeliveryID, Outcome: "failed", Reason: "queue_full"})
 			q.mu.Lock()
@@ -809,6 +826,9 @@ func (q *termDeliveryQueue) work(l *RelayLink, sid string) {
 			if !expiredJoin {
 				l.emitDelivery(res)
 			}
+		}
+		if watch != nil {
+			watch() // 要在 waitWritten 之前：它等的终态由观察写进账本
 		}
 		q.mu.Lock()
 		q.last[sid+"\x00"+cmd.DeliveryID] = res

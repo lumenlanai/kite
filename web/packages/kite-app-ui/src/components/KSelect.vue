@@ -13,6 +13,6 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
     <select v-bind="$attrs" :value="modelValue" :aria-label="label" @change="emit('update:modelValue', ($event.target as HTMLSelectElement).value)">
       <option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option>
     </select>
-    <span class="k-ico" :style="{ '--src': `url(${chevron})` }" aria-hidden="true"></span>
+    <span class="k-ico" :style="{ '--src': `url(&quot;${chevron}&quot;)` }" aria-hidden="true"></span>
   </span>
 </template>
