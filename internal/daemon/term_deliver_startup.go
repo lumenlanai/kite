@@ -97,14 +97,20 @@ func (s *ptySession) startupSettled() {
 	s.startupPaste, s.startupInputSeen = nil, true
 }
 
-// startupGiveUp：贴过的字不能再动了（有人按过回车，或分不清是谁的）。贴过的每一条都记下来，之后轮到它时不再贴。
-func (s *ptySession) startupGiveUp() {
+// startupStop：贴过的每一条都记下来，之后轮到它时不再贴。
+func (s *ptySession) startupStop() {
 	if s.startupStopped == nil {
 		s.startupStopped = map[string]bool{}
 	}
 	for _, id := range s.startupPaste.ids {
 		s.startupStopped[id] = true
 	}
+	s.startupPaste.ids = nil
+}
+
+// startupGiveUp：分不清输入框里是谁的字，贴过的几条都不再贴，框里的字也不再当成我们的。
+func (s *ptySession) startupGiveUp() {
+	s.startupStop()
 	s.startupPaste = nil
 }
 
@@ -112,7 +118,9 @@ func (s *ptySession) startupGiveUp() {
 // 请用户看终端。回车是谁先看见的不要紧：别的送达先进来时，也替贴过的每一条记下。
 func (p *ProcSupervisor) startupVerdict(ps *ptySession, id string) (out txOutcome, done bool) {
 	if l := ps.startupPaste; l != nil && l.enters != ps.viewerEnters.Load() {
-		ps.startupGiveUp()
+		// 贴过的字仍然记着：它们可能还压在终端里，冒出来时后面的送达要认得出，不能当成用户的草稿。
+		ps.startupStop()
+		l.enters = ps.viewerEnters.Load()
 	}
 	pending, stopped := ps.startupPaste.has(id), ps.startupStopped[id]
 	if !pending && !stopped {
@@ -217,8 +225,8 @@ func (p *ProcSupervisor) settleStartupPaste(ps *ptySession, vendor, id, box stri
 		}
 		ps.startupErased()
 		return txOutcome{}, false
-	case l.arriving(box):
-		if !l.has(id) { // 别的送达：等前面那段冒完再说
+	case l.arriving(box) && (l.has(id) || p.deliveryTime().Sub(l.at) < startupRepasteGap):
+		if !l.has(id) { // 别的送达：等前面那段冒完再说，不久等
 			return txOutcome{outcome: wire.DeliverWaiting, reason: wire.WaitStart, attempt: ps.eraseRetries[id]}, true
 		}
 		return p.startupUnseen(ps, id, "", "", l.viewerMark), true
