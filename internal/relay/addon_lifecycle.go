@@ -912,6 +912,8 @@ type addonProblem struct {
 	CurrentVersion *int64
 	// Permission is the app permission a refused call lacks.
 	Permission string
+	// Relay says the result that came with the error answers the caller.
+	Relay, listed bool
 }
 
 func (e addonProblem) Error() string { return e.Code }

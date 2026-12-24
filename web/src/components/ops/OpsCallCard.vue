@@ -261,7 +261,7 @@ function released() {
 .oc-price { display: flex; align-items: baseline; gap: 4px; font-size: 13px; color: var(--ink-2); }
 .oc-price b { font-size: 22px; color: var(--ink); }
 .oc-price small { margin-left: 10px; color: var(--ink-faint); }
-.oc-body ul { margin: 0; padding-left: 16px; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
+.oc-body ul { margin: 0; padding-left: 16px; font-size: 13px; color: var(--ink-2); line-height: 1.7; overflow-wrap: anywhere; }
 .oc-body li.del { color: var(--verm-ink); }
 .oc-body li.keep { color: var(--gold-ink); }
 .oc-txt { margin: 0; font-size: 13px; color: var(--ink-2); line-height: 1.7; }

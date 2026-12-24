@@ -259,6 +259,7 @@ type Tool struct {
 	Label          LocalText       `json:"label"`
 	Description    LocalText       `json:"description,omitempty"`
 	PreviewTool    string          `json:"previewTool,omitempty"`
+	Subject        *Subject        `json:"subject,omitempty"`
 	ConfirmWrite   bool            `json:"confirmWrite,omitempty"`
 	Internal       bool            `json:"internal,omitempty"`
 	Reconcilable   bool            `json:"reconcilable,omitempty"`
@@ -269,6 +270,61 @@ type Tool struct {
 	Upstream       string          `json:"upstream,omitempty"` // the name a forwarding server knows it by
 	InputSchema    json.RawMessage `json:"inputSchema,omitempty"`
 	Creates        []string        `json:"creates,omitempty"` // resource kinds a call creates
+}
+
+// Subject says where the card that asks about a call finds the words for what
+// the call is about (protocol 1.3).
+type Subject struct {
+	Tool string `json:"tool"` // a read tool of this plugin
+	// Path into that tool's structuredContent: fields joined by ".", where
+	// "field[key={argument}]" picks the first element whose key equals the
+	// argument of the call.
+	Path string `json:"path"`
+}
+
+var subjectSegment = regexp.MustCompile(`^([A-Za-z0-9_-]+)(?:\[([A-Za-z0-9_-]+)=\{([A-Za-z0-9_-]+)\}\])?$`)
+
+// SubjectStep is one field of a path; Key and Argument pick from a list.
+type SubjectStep struct{ Field, Key, Argument string }
+
+// Steps reads Path; ok is false when it is written any other way.
+func (s Subject) Steps() (steps []SubjectStep, ok bool) {
+	for _, segment := range strings.Split(s.Path, ".") {
+		parts := subjectSegment.FindStringSubmatch(segment)
+		if parts == nil {
+			return nil, false
+		}
+		steps = append(steps, SubjectStep{Field: parts[1], Key: parts[2], Argument: parts[3]})
+	}
+	return steps, true
+}
+
+func (m *Manifest) validateSubjects(minor uint64) error {
+	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
+		t := m.Tools[name]
+		if t.Subject == nil {
+			continue
+		}
+		field := "tools." + name + ".subject"
+		if minor < 3 || t.PreviewTool != "" {
+			return &InputError{Field: field}
+		}
+		if read, ok := m.Tools[t.Subject.Tool]; !ok || read.Risk != "read" || read.Internal {
+			return &InputError{Field: field + ".tool"}
+		}
+		var input struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		_ = json.Unmarshal(t.InputSchema, &input)
+		steps, ok := t.Subject.Steps()
+		if !ok || slices.ContainsFunc(steps, func(step SubjectStep) bool {
+			_, declared := input.Properties[step.Argument]
+			return step.Argument != "" && !declared
+		}) {
+			return &InputError{Field: field + ".path"}
+		}
+	}
+	return nil
 }
 
 // ViewFiles lists the UI view files declared by the manifest.
@@ -588,6 +644,9 @@ func (m *Manifest) Validate() error {
 			return err
 		}
 		m.Tools[name] = t
+	}
+	if err := m.validateSubjects(minor); err != nil {
+		return err
 	}
 	if m.ReconcileTool != "" {
 		t := m.Tools[m.ReconcileTool]
