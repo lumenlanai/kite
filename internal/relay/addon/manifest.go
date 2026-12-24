@@ -126,6 +126,14 @@ func Diff(old, next *Manifest) PluginDiff {
 		previous, ok := old.Tools[name]
 		if !ok {
 			d.Added = append(d.Added, next.toolView(name, t))
+			// A new name can reach anything behind a forwarding tool, or create
+			// resources, whatever risk it declares.
+			if t.Upstream != "" {
+				d.ForwardsChanged = append(d.ForwardsChanged, wire.LocalText(t.Label))
+			}
+			if len(t.Creates) > 0 {
+				d.CreatesChanged = append(d.CreatesChanged, wire.LocalText(t.Label))
+			}
 			continue
 		}
 		if previous.Upstream != t.Upstream || old.Forwards[previous.Server] != next.Forwards[t.Server] {

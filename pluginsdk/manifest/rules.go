@@ -202,7 +202,9 @@ type Extension struct {
 	App           *App            `json:"app,omitempty"`
 	Requires      []string        `json:"requires,omitempty"`
 	// Protocol 1.3.
-	Description  LocalText          `json:"description,omitzero"`
+	// plugin.json calls this "description". Stored manifests cannot: a 1.2 core
+	// would read that key into Manifest.Description, a string.
+	Description  LocalText          `json:"blurb,omitzero"`
 	Dependencies []Dependency       `json:"dependencies,omitempty"`
 	Forwards     map[string]Forward `json:"forwards,omitempty"` // by server name
 }
@@ -377,12 +379,26 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 	}
 	var m Manifest
 	m.Name, m.Version, m.Description = p.Name, p.Version, p.Description
-	if err := json.Unmarshal(ignoreLaterKeys(p.Extensions[extensionName]), &m.Extension); err != nil {
+	extension := ignoreUnknownKeys(p.Extensions[extensionName])
+	var declared struct {
+		Description LocalText       `json:"description"`
+		Requires    json.RawMessage `json:"requires"`
+	}
+	err := json.Unmarshal(extension, &m.Extension)
+	if err == nil {
+		err = json.Unmarshal(extension, &declared)
+	}
+	if err != nil {
 		var field *json.UnmarshalTypeError
 		if errors.As(err, &field) && field.Field != "" {
 			return nil, &InputError{Field: field.Field}
 		}
 		return nil, &InputError{Field: "extensions." + extensionName}
+	}
+	m.Extension.Description = declared.Description
+	// 1.3 has no requires key at all, not even a null one.
+	if minor, supported := protocolMinor(m.Protocol); supported && minor >= 3 && declared.Requires != nil {
+		return nil, &InputError{Field: "requires"}
 	}
 	if err := retiredConnectKey(p.Extensions[extensionName]); err != nil {
 		return nil, err
@@ -435,18 +451,17 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// ignoreLaterKeys drops the keys protocol 1.3 added from an older manifest, so
-// that they stay unknown, and unread, to the protocols that never had them.
-func ignoreLaterKeys(extension json.RawMessage) json.RawMessage {
+// ignoreUnknownKeys drops the keys a plugin.json of this protocol does not
+// have, so they stay unread: "blurb", which only stored manifests use, and,
+// before 1.3, the keys that protocol added.
+func ignoreUnknownKeys(extension json.RawMessage) json.RawMessage {
 	var head struct {
 		Protocol string `json:"protocol"`
 	}
 	if json.Unmarshal(extension, &head) != nil {
 		return extension
 	}
-	if minor, supported := protocolMinor(head.Protocol); !supported || minor >= 3 {
-		return extension
-	}
+	minor, supported := protocolMinor(head.Protocol)
 	var raw map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(extension))
 	decoder.UseNumber()
@@ -463,15 +478,18 @@ func ignoreLaterKeys(extension json.RawMessage) json.RawMessage {
 			}
 		}
 	}
-	drop(raw, "description", "dependencies", "forwards")
-	for key, value := range raw {
-		switch {
-		case strings.EqualFold(key, "app"):
-			drop(value, "opens")
-		case strings.EqualFold(key, "tools"):
-			tools, _ := value.(map[string]any)
-			for _, tool := range tools {
-				drop(tool, "upstream", "inputSchema", "creates")
+	drop(raw, "blurb")
+	if supported && minor < 3 {
+		drop(raw, "description", "dependencies", "forwards")
+		for key, value := range raw {
+			switch {
+			case strings.EqualFold(key, "app"):
+				drop(value, "opens")
+			case strings.EqualFold(key, "tools"):
+				tools, _ := value.(map[string]any)
+				for _, tool := range tools {
+					drop(tool, "upstream", "inputSchema", "creates")
+				}
 			}
 		}
 	}
@@ -1020,7 +1038,9 @@ func (m *Manifest) validateTool(name string, t *Tool) error {
 	if t.TimeoutSec < 0 || t.TimeoutSec > MaxTimeoutSec {
 		return &InputError{Field: field + ".timeoutSec"}
 	}
-	kind := func(s string) bool { return s != "" && len(s) <= 64 && strings.TrimSpace(s) == s }
+	kind := func(s string) bool {
+		return s != "" && len(s) <= 64 && strings.TrimSpace(s) == s && plainText(s, false)
+	}
 	if t.Creates != nil && (t.Risk != "cost" && t.Risk != "write" || len(t.Creates) == 0 || !distinct(t.Creates, 8, kind)) {
 		return &InputError{Field: field + ".creates"}
 	}

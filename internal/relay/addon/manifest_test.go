@@ -174,7 +174,7 @@ func checkComposedContract(t *testing.T) {
 		}
 		return m
 	}
-	valid := parse(base)
+	valid := parse(change(base, `"description":{"zh"`, `"blurb":7,"description":{"zh"`))
 	if len(valid.Dependencies) != 1 || valid.Forwards["main"].Tool != "call_tool" || valid.Blurb().ZH != "看清每一步" {
 		t.Fatalf("composed app = %+v", valid.Extension)
 	}
@@ -186,12 +186,22 @@ func checkComposedContract(t *testing.T) {
 		}
 		return out.String()
 	}
+	// A 1.2 core reads the stored form into these; it must still decode.
+	stored, err := json.Marshal(valid)
+	var previous struct{ Name, Version, Description string }
+	var again addon.Manifest
+	if err != nil || json.Unmarshal(stored, &previous) != nil || previous.Description != "Dev loop" ||
+		json.Unmarshal(stored, &again) != nil || again.Blurb() != valid.Blurb() {
+		t.Fatalf("stored manifest does not round-trip: %v %s", err, stored)
+	}
+
 	long, huge := strings.Repeat("a", 201), `"title":"`+strings.Repeat("a", 16000)+`",`
 	const dep, round = "dependencies.0.", "tools.get_round."
 	for _, tc := range []struct{ field, old, new string }{
 		{"description", `"en":"See every step"`, `"en":""`},
 		{"description", `See every step`, long},
 		{"requires", `"category":"other",`, `"category":"other","requires":[],`},
+		{"requires", `"category":"other",`, `"category":"other","requires":null,`},
 		{"dependencies", items, many(12, `{"plugin":"p%d"},`) + items},
 		{"dependencies", `"app":{`, `"unread":{`},
 		{dep + "plugin", `"tracker"`, `""`},
@@ -218,6 +228,7 @@ func checkComposedContract(t *testing.T) {
 		{"tools.add.inputSchema", `"creates"`, `"inputSchema":{"type":"object"},"creates"`},
 		{"tools.add.creates", `"risk":"write"`, `"risk":"read"`},
 		{"tools.add.creates", `["server"]`, `[]`},
+		{"tools.add.creates", `["server"]`, `["a\u202eb"]`},
 		{"tools.add.creates", `["server"]`, `["server","server"]`},
 		{"app.uses", `"dependencies":`, `"unread":`},
 		{"app.opens", `["release"]`, `["devloop"]`},
@@ -247,6 +258,7 @@ func checkComposedContract(t *testing.T) {
 		{"unchanged", base, base, false},
 		{"forward target", base, change(base, `"call_tool"`, `"invoke"`), true},
 		{"upstream", base, change(base, `vendor_get_round`, `vendor_get_round_v2`), true},
+		{"new forwarding tool", base, change(base, `"add":`, `"more":{"server":"main","risk":"read","upstream":"other","inputSchema":{"type":"object"},"label":{"en":"More"}},"add":`), true},
 		{"creates", base, change(base, `["server"]`, `["server","disk"]`), true},
 		{"new dependency", base, change(base, items, items+","+change(items, `tracker`, `review`)), true},
 		{"more tools", base, change(base, `"get_item"`, `"get_item","drop_item"`), true},

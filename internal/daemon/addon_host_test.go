@@ -661,6 +661,18 @@ func newAddonFetchUpstream(t *testing.T) *addonFetchUpstream {
 // frames: what it may reach, what comes back, and when its ticket dies.
 func checkAddonFetch(t *testing.T, l *RelayLink, upstream *addonFetchUpstream, root, name string) {
 	t.Helper()
+	// A package of any protocol from 1.2 on has its requests sent for it.
+	for protocol, proxied := range map[string]bool{"1.1": false, "1.2": true, "1.3": true} {
+		dir, plugin := t.TempDir(), []byte(`{"name":"p","version":"1.0.0","extensions":{"com.lumenlan.kite":{"protocol":"`+protocol+`"}}}`)
+		if err := errors.Join(os.WriteFile(filepath.Join(dir, "plugin.json"), plugin, 0600),
+			os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"p":{"type":"stdio","command":"./p"}}}`), 0600)); err != nil {
+			t.Fatal(err)
+		}
+		specs, err := addonhost.PackageServers(dir, dir, "p", "1.0.0", fmt.Sprintf("%x", sha256.Sum256(plugin)))
+		if err != nil || specs["p"].Proxy != proxied {
+			t.Fatalf("protocol %s: proxy = %v, %v", protocol, specs["p"].Proxy, err)
+		}
+	}
 	host := l.addonHost
 	key := addonhost.Key{InstallID: "ad_proxy", Version: "1.0.0", PackageSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("proxy-package")))}
 	host.mu.Lock()
