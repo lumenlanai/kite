@@ -1,9 +1,11 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -214,6 +216,9 @@ type ActionDossierStore interface {
 	ListLanes(ctx context.Context, owner, taskID string) ([]ActionLane, error)
 
 	ListTodos(ctx context.Context, owner, taskID string, openOnly bool) ([]ActionTodo, error)
+	// ListOpenUserTodos returns the owner's open to-dos waiting for them across
+	// several actions, oldest first.
+	ListOpenUserTodos(ctx context.Context, owner string, taskIDs []string, limit int) ([]ActionTodo, error)
 
 	AppendLog(ctx context.Context, e ActionLogEntry) (ActionLogEntry, error)
 	// ListLogTail 最后 limit 条，按时间正序。
@@ -654,6 +659,21 @@ func (s *memActionDossierStore) ListTodos(_ context.Context, owner, taskID strin
 		}
 	}
 	return out, nil
+}
+
+func (s *memActionDossierStore) ListOpenUserTodos(_ context.Context, owner string, taskIDs []string, limit int) ([]ActionTodo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []ActionTodo{}
+	for _, id := range taskIDs {
+		for _, t := range s.todos[id] {
+			if t.Owner == owner && t.State == "open" && t.Who == "user" {
+				out = append(out, t)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b ActionTodo) int { return cmp.Compare(a.ID, b.ID) })
+	return out[:min(len(out), limit)], nil
 }
 
 func (s *memActionDossierStore) AppendLog(_ context.Context, e ActionLogEntry) (ActionLogEntry, error) {

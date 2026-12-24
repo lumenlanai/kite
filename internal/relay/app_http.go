@@ -29,6 +29,7 @@ func (a *App) registerAppRoutes(router *gin.Engine, web *gin.RouterGroup) {
 	web.GET("/apps/:installId/calls/:callId", a.getAppCall)
 	web.GET("/apps/:installId/state/:view", a.getAppState)
 	web.PUT("/apps/:installId/state/:view", a.putAppState)
+	web.PUT("/apps/:installId/links", a.httpPutAppLinks)
 }
 
 func appErrorCode(err error) (code, field, reason string) {
@@ -54,7 +55,7 @@ func appHTTPStatus(code string) int {
 		return http.StatusRequestEntityTooLarge
 	case wire.AppErrStateRateLimited, wire.AppErrRateLimited:
 		return http.StatusTooManyRequests
-	case "mcp_scope_forbidden", "ops_not_allowed", "ops_not_approver":
+	case "mcp_scope_forbidden", "ops_not_allowed", "ops_not_approver", wire.AppErrPermissionRequired:
 		return http.StatusForbidden
 	case "mcp_input_invalid", "invalid_arguments", "mcp_machine_not_owned":
 		return http.StatusBadRequest
@@ -328,7 +329,7 @@ func (a *App) postAppCall(c *gin.Context) {
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrUnavailable})
 		return
 	}
-	if !a.appCallRate.allow(install.ID, 120, time.Minute, time.Now()) {
+	if !a.appCallRate.allowAppCall(actor, install.ID, time.Now()) {
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrRateLimited})
 		return
 	}

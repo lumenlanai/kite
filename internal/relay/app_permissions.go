@@ -48,7 +48,7 @@ type appPermission struct {
 // appPermissionTable holds read-only tools only: nothing that changes a plugin
 // or a permission may ever be asked for.
 var appPermissionTable = []appPermission{
-	{id: "conversations", tools: []string{"kite_get_linked_work", sessiontools.ReadConversation}},
+	{id: "conversations", tools: []string{sessiontools.GetLinkedWork, sessiontools.ReadConversation}},
 	{id: "action_files", tools: []string{sessiontools.ListActionFiles}},
 }
 
@@ -112,30 +112,41 @@ func askedPermissions(manifest *addon.Manifest) []string {
 }
 
 // callAppPermissionTool is the one place deciding whether an application may
-// call a tool that needs the user's permission.
-func (a *App) callAppPermissionTool(ctx context.Context, actor string, app *appIdentity, name, permission string) (any, error) {
-	install, err := a.addons.getInstall(ctx, app.installID)
+// call a tool that needs the user's permission. The arguments are checked
+// first and what is linked last, by the tool itself.
+func (a *App) callAppPermissionTool(ctx context.Context, actor string, app *appIdentity, name, permission string, raw json.RawMessage) (any, error) {
+	allowed := func() error { return a.checkAppPermission(ctx, actor, app, name, permission) }
+	if name != sessiontools.GetLinkedWork {
+		return a.appReadCall(ctx, actor, app.installID, name, raw, allowed)
+	}
+	in, err := parseLinkedWork(raw)
+	if err == nil {
+		err = allowed()
+	}
 	if err != nil {
 		return nil, err
+	}
+	return a.linkedWorkTool(ctx, mcpCaller{member: actor, app: app}, in)
+}
+
+func (a *App) checkAppPermission(ctx context.Context, actor string, app *appIdentity, name, permission string) error {
+	install, err := a.addons.getInstall(ctx, app.installID)
+	if err != nil {
+		return err
 	}
 	manifest, err := install.manifest()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !slices.Contains(askedPermissions(manifest), permission) {
 		a.auditAppUndeclared(actor, app, name, app.view)
-		return nil, addonProblem{Code: wire.AppErrToolUndeclared}
+		return addonProblem{Code: wire.AppErrToolUndeclared}
 	}
 	allowed, err := a.appPermissionAllowed(ctx, actor, app.installID, permission)
-	if err != nil {
-		return nil, err
+	if err == nil && !allowed {
+		err = addonProblem{Code: wire.AppErrPermissionRequired, Permission: permission}
 	}
-	if !allowed {
-		return nil, addonProblem{Code: wire.AppErrPermissionRequired, Permission: permission}
-	}
-	// Nothing is read for an application until the checks on what is linked to
-	// it exist, so every allowed call finds nothing.
-	return nil, addonProblem{Code: "not_found"}
+	return err
 }
 
 // appPermissionViews lists what a manifest asks for with the member's choices.

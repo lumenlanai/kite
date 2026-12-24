@@ -16,6 +16,8 @@ const (
 
 	GetAppData = "kite_get_app_data"
 	SetAppData = "kite_set_app_data"
+
+	GetLinkedWork = "kite_get_linked_work"
 )
 
 func IsPluginChange(name string) bool {
@@ -29,7 +31,7 @@ func IsPluginChange(name string) bool {
 
 func IsPluginTool(name string) bool {
 	return name == SearchPlugins || name == ListPlugins || name == GetPlugin || name == OpenApp ||
-		name == GetAppData || name == SetAppData || IsPluginChange(name)
+		name == GetAppData || name == SetAppData || name == GetLinkedWork || IsPluginChange(name)
 }
 
 func PluginTools() []Tool {
@@ -68,8 +70,29 @@ func PluginTools() []Tool {
 		tool(OpenApp, "tool.open_app.desc", map[string]any{
 			"name": str, "path": str, "query": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 		}, "name"),
-		tool(GetAppData, "tool.get_app_data.desc", map[string]any{"app": str}),
+		tool(GetAppData, "tool.get_app_data.desc", map[string]any{"app": str, "key": str}),
 		tool(SetAppData, "tool.set_app_data.desc", map[string]any{"app": str, "key": str, "value": map[string]any{},
-			"expectedVersion": map[string]any{"type": "integer", "minimum": 0}}, "key", "value", "expectedVersion"),
+			"expectedVersion": map[string]any{"type": "integer", "minimum": 0}, "links": appLinksChangeSchema()}),
+		tool(GetLinkedWork, "tool.get_linked_work.desc", map[string]any{"app": str, "key": str,
+			"view":        map[string]any{"type": "string", "enum": []string{"summary", "sessions", "covers", "cover"}},
+			"milestoneId": str, "cover": str, "after": str,
+			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}, "key"),
 	}
+}
+
+// appLinksChangeSchema is what may be added to or removed from one key of the
+// association table.
+func appLinksChangeSchema() map[string]any {
+	str := map[string]any{"type": "string"}
+	texts := map[string]any{"type": "array", "items": str}
+	object := func(fields map[string]any, required ...string) map[string]any {
+		return map[string]any{"type": "object", "additionalProperties": false, "properties": fields, "required": required}
+	}
+	list := func(item map[string]any) map[string]any { return map[string]any{"type": "array", "items": item} }
+	part := object(map[string]any{
+		"sessions": list(object(map[string]any{"id": str, "roles": texts, "covers": texts}, "id")),
+		"actions":  list(object(map[string]any{"id": str, "lanes": map[string]any{"type": "object", "additionalProperties": texts}}, "id")),
+		"pulls":    list(object(map[string]any{"repo": str, "number": map[string]any{"type": "integer", "minimum": 1}, "covers": texts}, "repo", "number")),
+	})
+	return object(map[string]any{"key": str, "add": part, "remove": part}, "key")
 }
