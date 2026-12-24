@@ -5,7 +5,7 @@
 import { computed, ref } from 'vue'
 import GroupModal from '../groups/GroupModal.vue'
 import { botAt } from './botTime'
-import { b, blockedText, deliveredText, durText, notAppliedLines, reasonText, runStateText, sourceText } from './botText'
+import { b, blockedText, deliveredText, durText, filesText, notAppliedLines, reasonText, runStateText, sourceText } from './botText'
 import { locale } from '../../i18n'
 import { botErrorText, botsApi } from '../../api/bots'
 import { useBotsStore } from '../../stores/bots'
@@ -91,6 +91,7 @@ const inGroup = computed(() => !!props.run?.summary && !!props.run.delivered?.so
         <dt>{{ b('automations.runDlg.dur') }}</dt><dd>{{ durText(run.durationMs) }}</dd>
         <dt>{{ b('automations.runDlg.cost') }}</dt><dd>{{ cost }}</dd>
         <dt>{{ b('automations.runDlg.result') }}</dt><dd :class="{ 'wb-bad': run.state === 'failed' }">{{ result }}</dd>
+        <template v-if="filesText(run)"><dt>{{ b('automations.form.files') }}</dt><dd data-testid="bot-run-files">{{ filesText(run) }}</dd></template>
         <template v-if="deliveredTo"><dt>{{ b('automations.runDlg.deliveredTo') }}</dt><dd>{{ deliveredTo }}</dd></template>
       </dl>
       <p v-if="run.summary" class="rd-summary">{{ run.summary }}</p>

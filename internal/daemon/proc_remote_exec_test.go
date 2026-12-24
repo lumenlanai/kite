@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/wire"
@@ -552,8 +555,10 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 		profile             string
 		launches            int
 		wantCode, wantArg   string
+		mode                wire.PermissionMode
 	}{
 		{name: "optional", cases: `*" --model "*) reject --model;;`, launches: 2},
+		{name: "retry of a write run", cases: `*" --model "*) reject --model;;`, launches: 2, profile: wire.ToolProfileBot, mode: "automationWrite"},
 		{name: "second refusal", cases: `*" --model "*) reject --model;; *" --effort "*) reject --effort;;`, launches: 2, wantCode: launchFlagRefused, wantArg: "--effort"},
 		{name: "required", cases: `*" --json-schema "*) reject --json-schema;;`, schema: `{"type":"object"}`, launches: 1, wantCode: launchFlagRefused, wantArg: "--json-schema"},
 		{name: "required for worker", cases: `*" --mcp-config "*) reject --mcp-config;;`, profile: wire.ToolProfileWorker, launches: 1, wantCode: launchFlagRefused, wantArg: "--mcp-config"},
@@ -583,14 +588,14 @@ echo '{"type":"result","result":"ok"}'
 			}
 			response := link.runRemoteAgent(wire.RemoteAgentRequest{
 				ReqID: "refusal-gate", Agent: "claude", Prompt: "probe", Model: "sonnet", Effort: "low",
-				OutputSchema: tc.schema, ToolProfile: tc.profile,
+				OutputSchema: tc.schema, ToolProfile: tc.profile, PermissionMode: tc.mode,
 				EphemeralEnv: map[string]string{"DEERLIGHT_CONTEXT_TOKEN": "fake-call"},
 			})
 			contents, err := os.ReadFile(log)
 			if err != nil || strings.Count(string(contents), "launch\n") != tc.launches || response.ErrorCode != tc.wantCode {
 				t.Fatalf("launches=%q err=%v response=%+v, want %d launches and code %q", contents, err, response, tc.launches, tc.wantCode)
 			}
-			// 被拒后重起的那次也用这次调用拼的环境，不回落成本机程序的整份环境。只记变量在不在。
+			// 被拒后重起的那次也用这次调用拼的环境，不回落成本机程序的整份环境；能运行命令的运行同样拿不到连接令牌。只记变量在不在。
 			if launched, err := os.ReadFile(envLog); err != nil || string(launched) != strings.Repeat("call\n", tc.launches) {
 				t.Fatalf("variables per launch = %q, %v", launched, err)
 			}
@@ -757,6 +762,125 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			tokens, err := os.ReadFile(filepath.Join(ws, "tokens.txt"))
 			if err != nil || string(tokens) != "\n" {
 				t.Fatalf("tokens reached the agent: %q, %v", tokens, err)
+			}
+		})
+	}
+
+	// 能改文件的运行要停得下来，从收帧入口走：取消先到、紧跟着取消、连接断开。
+	for _, name := range []string{"cancel before request", "cancel right after request", "disconnect", "from another machine"} {
+		t.Run(name, func(t *testing.T) {
+			ws := t.TempDir()
+			fake := filepath.Join(t.TempDir(), "grok")
+			script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.116'; exit 0; fi\n: > started\nsleep 2\n: > survived\n"
+			agent, bin := "grok", "grok"
+			if name == "from another machine" {
+				agent, bin, script = "claude", "claude-code", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.335'; exit 0; fi\necho \"$*\" > argv\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n"
+			}
+			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			outbound, inbound, drop := make(chan wire.Frame, 4), make(chan wire.Frame, 64), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				go func() {
+					for {
+						var frame wire.Frame
+						if conn.ReadJSON(&frame) != nil {
+							return
+						}
+						if frame.Type == wire.TypeRemoteAgentResponse {
+							inbound <- frame
+						}
+					}
+				}()
+				for {
+					select {
+					case frame := <-outbound:
+						if conn.WriteJSON(frame) != nil {
+							return
+						}
+					case <-drop:
+						return
+					case <-ctx.Done():
+						return
+					}
+				}
+			}))
+			defer server.Close()
+			link := NewRelayLink(ctx, &Config{MachineID: "m-target", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: ws,
+				Heartbeat: 50 * time.Millisecond, AgentBins: map[string]AgentSpec{bin: {Bin: fake}}}, zap.NewNop())
+			done := make(chan error, 1)
+			go func() { done <- link.ConnectOnce(ctx) }()
+			defer func() { cancel(); <-done }()
+			send := func(kind wire.Type, payload any) {
+				t.Helper()
+				frame, err := wire.NewFrame(kind, payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				outbound <- frame
+			}
+			// 真实服务端先回握手、协商工作区限制，之后的请求都带着策略。
+			policy := &wire.WorkspacePolicy{}
+			send(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapWorkspaceJailV1}, WorkspacePolicy: policy})
+			request := wire.RemoteAgentRequest{ReqID: "r-write", Agent: agent, Prompt: "清理", TargetMachineID: "m-target", WorkspacePolicy: policy,
+				PermissionMode: "automationWrite", ToolProfile: wire.ToolProfileBot}
+			stop := wire.RemoteAgentCancel{ReqID: "r-write"}
+			if name == "cancel before request" {
+				send(wire.TypeRemoteAgentCancel, stop)
+			}
+			if name == "from another machine" {
+				request.OriginMachineID = "m-other" // 旧服务端原样转来的权限档与工具档不认
+			}
+			send(wire.TypeRemoteAgentRequest, request)
+			switch name {
+			case "cancel right after request":
+				send(wire.TypeRemoteAgentCancel, stop)
+			case "disconnect":
+				for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					if _, err := os.Stat(filepath.Join(ws, "started")); err == nil {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the agent never started")
+					}
+				}
+				close(drop)
+			}
+			if name != "disconnect" {
+				select {
+				case frame := <-inbound:
+					var response wire.RemoteAgentResponse
+					want := wire.RemoteStatusError
+					if name == "from another machine" {
+						want = wire.RemoteStatusOK
+					}
+					if err := frame.Decode(&response); err != nil || response.Status != want {
+						t.Fatalf("response = %+v, %v", response, err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("no response")
+				}
+			}
+			if name == "from another machine" {
+				argv, err := os.ReadFile(filepath.Join(ws, "argv"))
+				if err != nil || !strings.Contains(string(argv), "--permission-mode auto") || strings.Contains(string(argv), "--dangerously-skip-permissions") {
+					t.Fatalf("a request from another machine ran with %q, %v", argv, err)
+				}
+				return
+			}
+			time.Sleep(3 * time.Second) // 假进程 2 秒后落标记：没被收掉就会出现
+			if _, err := os.Stat(filepath.Join(ws, "survived")); !os.IsNotExist(err) {
+				t.Fatalf("the agent kept running: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(ws, "started")); name == "cancel before request" && !os.IsNotExist(err) {
+				t.Fatalf("a cancelled request still started: %v", err)
 			}
 		})
 	}

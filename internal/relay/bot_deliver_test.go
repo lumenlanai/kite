@@ -93,4 +93,39 @@ func TestBotDeliversToGroupDecideAndNotify(t *testing.T) {
 		run.Delivered[1].Error != "" || run.Delivered[2].Error != "" {
 		t.Fatalf("closed topic receipts = %+v", run.Delivered)
 	}
+	// 通知三档：有没有末行 ALL_OK 各一次。ALL_OK 只在「有异常才」里被摘掉。
+	for _, row := range []struct {
+		level, text, summary string
+		notices              int
+	}{
+		{"always", "磁盘正常", "磁盘正常", 1},
+		{"always", "NO_REPLY", "NO_REPLY", 1},
+		{"issues", "磁盘满了", "磁盘满了", 1},
+		{"issues", "清理完毕\nALL_OK", "清理完毕", 0},
+		{"issues", "NO_REPLY", "NO_REPLY", 1},
+		{"never", "磁盘满了", "磁盘满了", 0},
+		{"never", "清理完毕\nALL_OK", "清理完毕\nALL_OK", 0},
+	} {
+		level := botTestCreate(t, api, "notify "+row.level+" "+row.text, wire.BotTrigger{Kind: "daily", Time: "19:00"}, "skip",
+			wire.BotLimits{}, wire.BotDelivery{NotifyWhen: row.level})
+		api.json(http.MethodPost, "/v1/bots/"+level.BotID+"/try", map[string]string{"idemKey": "level"}, &try)
+		run, _, err = a.bots.casRun(t.Context(), groupTestOwner, try.Run.RunID, "queued", "running", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.finishBotRun(t.Context(), run, "delivering", "", row.text, nil, nil, clock.now()); err != nil {
+			t.Fatal(err)
+		}
+		run = botWaitForRun(t, a, run.RunID, "done")
+		items, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.result", time.Time{}, 50)
+		got := 0
+		for _, item := range items {
+			if item.DedupeKey == "bot:"+run.RunID {
+				got++
+			}
+		}
+		if err != nil || got != row.notices || run.Summary != row.summary {
+			t.Fatalf("%s %q: %d notifications (want %d), summary %q, %v", row.level, row.text, got, row.notices, run.Summary, err)
+		}
+	}
 }

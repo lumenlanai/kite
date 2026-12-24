@@ -251,6 +251,10 @@ watch(q, () => {
 .ksel-opt.act:not(:disabled) { background: var(--paper-3); }
 .ksel-opt.on { color: var(--azure-ink); font-weight: 600; }
 .ksel-opt:disabled, .ksel-opt.blocked { color: var(--ink-faint); cursor: default; }
+/* 置灰项写了原因：原因另起一行，长句不撑破浮层。 */
+.ksel-opt.blocked { flex-wrap: wrap; }
+.ksel-opt.blocked .ksel-s { flex: 1 0 100%; white-space: normal; }
+.ksel-opt.blocked .ksel-check { display: none; }
 .ksel-l { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ksel-s { flex: none; font-size: 11.5px; font-weight: 400; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
 .ksel-check { flex: none; width: 12px; height: 12px; color: var(--azure); visibility: hidden; }

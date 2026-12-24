@@ -223,7 +223,7 @@ onMounted(() => {
               <div v-for="x in bots" :key="x.botId" class="bt-row" role="row" :data-testid="`bots-row-${x.botId}`" @click="select(x.botId)">
                 <span class="bt-name" role="cell">
                   <span class="bt-name1"><span class="wb-dot" :data-state="stateTag(x).dot"></span><b>{{ x.name }}</b><span class="wb-tag bt-state" :class="stateTag(x).cls">{{ stateTag(x).text }}</span></span>
-                  <span class="bt-sub">{{ trigsText(x, st) }} · {{ b('automations.summary.where', { machine: st.machineName(x.machineId), agent: agentName(x) }) }}</span>
+                  <span class="bt-sub"><template v-if="x.files === 'write'"><span class="bt-acc">{{ b('automations.summary.canWrite') }}</span> · </template>{{ trigsText(x, st) }} · {{ b('automations.summary.where', { machine: st.machineName(x.machineId), agent: agentName(x) }) }}</span>
                 </span>
                 <span role="cell" class="bt-num">{{ nextText(x) }}</span>
                 <span role="cell" class="bt-num" :class="{ 'wb-bad': x.lastRun?.state === 'failed', 'wb-warn': x.lastRun?.state === 'missed' }">{{ x.lastRun ? `${runStateText(x.lastRun.state)} · ${timeFmt(x.lastRun.at)}` : '—' }}</span>
@@ -333,6 +333,7 @@ onMounted(() => {
 .bt-name { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .bt-name1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .bt-name1 b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.bt-acc { color: var(--ink); }
 .bt-sub { padding-left: 15px; color: var(--ink-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 状态切换不引起位移：状态胶囊、暂停 / 继续按钮都定宽 */
 .bt-state { flex: none; min-width: 4.5em; justify-content: center; }
