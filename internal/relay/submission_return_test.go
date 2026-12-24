@@ -14,6 +14,7 @@ import (
 	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/notify"
+	"github.com/lumenlanai/kite/relay/cache"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -960,10 +961,13 @@ func TestRulingSubmissionRoundTrip(t *testing.T) {
 	}
 }
 
-// 防：催办与新交审送到主持那里是同一句话，看起来像又交了一次。走真实的提醒任务，读送出的正文与 refs。
+// 催办只在该催时催：主持看到了（提醒送到、其后做完一轮）的满 60 分钟才催，其余 10 分钟催；每件事只催一次。
+// 催办与原提醒的说法不同，不能看起来像又交了一次。走真实的交审 / 自述、提醒任务、回执与轮末帧，读送出的正文与 refs。
 func TestMemberWaitingHostRemindsOnce(t *testing.T) {
-	// queued：原来那条还没送出就到了催办时间，只说原来那一次。
-	for _, name := range []string{"submission/delivered", "submission/queued", "needs_input/delivered", "needs_input/queued"} {
+	// seen：送到且主持做完一轮，成员随后结束一轮把队列行盖掉，中途 relay 重启。queued：一直没送出。
+	// unread：送到了，但主持那一轮因模型出错停下。failed：送达失败，主持另做完一轮。newHost：看过的是前任主持。
+	for _, name := range []string{"submission/seen", "submission/queued", "submission/unread", "submission/failed", "submission/newHost",
+		"needs_input/seen", "needs_input/queued", "needs_input/unread", "needs_input/failed", "needs_input/newHost"} {
 		t.Run(name, func(t *testing.T) {
 			subject, timing, _ := strings.Cut(name, "/")
 			a := newTestApp()
@@ -977,30 +981,51 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 					job = candidate
 				}
 			}
-			// deliver 跑一次提醒任务；送到主持的那一条随即回执并结束主持这一轮。
-			deliver := func() (string, []wire.NoticeRef) {
+			turnDone := func(session, generation string, stop *wire.ModelStop) {
+				t.Helper()
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: session, Generation: generation, Code: "completed", Message: "好的", ModelStop: stop}))
+			}
+			startTurn := func(session string) string {
+				t.Helper()
+				boundary, ok := a.prepareTurnStarted(session)
+				if !ok {
+					t.Fatalf("%s cannot start a turn", session)
+				}
+				return boundary.Generation
+			}
+			run := func() (out []wire.MemberNotice) {
 				t.Helper()
 				if _, err := job.Run(ctx); err != nil {
 					t.Fatal(err)
 				}
-				var out []wire.MemberNotice
 				for _, frame := range collectDaemonFrames(dc) {
 					var notice wire.MemberNotice
 					if frame.Type == wire.TypeMemberNotice && frame.Decode(&notice) == nil {
 						out = append(out, notice)
 					}
 				}
+				return out
+			}
+			// deliver 跑一次提醒任务，给送到主持的那一条回执；送到了就结束主持这一轮。
+			deliver := func(status string, stop *wire.ModelStop) (string, []wire.NoticeRef) {
+				t.Helper()
+				out := run()
 				if len(out) != 1 || len(out[0].Entries) != 1 {
 					t.Fatalf("want one reminder, got %+v", out)
 				}
-				refs, found, err := a.noticeRefs.get(ctx, "userA", "sLead", out[0].NoticeID)
+				refs, found, err := a.noticeRefs.get(ctx, "userA", out[0].SessionID, out[0].NoticeID)
 				if err != nil || !found {
 					t.Fatalf("notice refs: %t %v", found, err)
 				}
-				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeMemberNoticeReceipt, wire.MemberNoticeReceipt{SessionID: "sLead", NoticeID: out[0].NoticeID, Generation: out[0].Generation, Status: "injected"}))
-				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "sLead", Generation: out[0].Generation, Code: "completed", Message: "好的"}))
+				receipt := mustFrame(t, wire.TypeMemberNoticeReceipt, wire.MemberNoticeReceipt{SessionID: out[0].SessionID, NoticeID: out[0].NoticeID, Generation: out[0].Generation, Status: status})
+				a.handleDaemonFrame("m1", receipt)
+				a.handleDaemonFrame("m1", receipt) // 回执重复到达
+				if status == "injected" {
+					turnDone(out[0].SessionID, out[0].Generation, stop)
+				}
 				return out[0].Entries[0].Text, refs.Refs
 			}
+			memberTurn := startTurn("sMember")
 			method, args := sessiontools.ReportStatus, map[string]any{"state": "needs_input", "summary": "请确认方案"}
 			if subject == "submission" {
 				method, args = sessiontools.SubmitForReview, map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "成果", "question": "请主持评审成果"}, "idempotencyKey": "waiting-report"}
@@ -1014,10 +1039,11 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			var since time.Time
+			var asked uint64
 			submissionID := ""
 			for _, ev := range rows {
 				if ev.Kind == sessiontools.EventSubmissionRequested || ev.Kind == sessiontools.EventSessionStatus {
-					since = ev.CreatedAt
+					since, asked = ev.CreatedAt, ev.Cursor
 					submissionID, _ = eventDetail(ev)["submissionId"].(string)
 				}
 			}
@@ -1025,10 +1051,14 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 				t.Fatal("member event missing")
 			}
 			first := "1 路在等你回答"
-			nudge := "催办（不是新的提问）：1 路还在等你回复（J：已等 11 分钟）"
+			nudge := func(minutes int) string {
+				return fmt.Sprintf("催办（不是新的提问）：1 路还在等你回复（J：已等 %d 分钟）", minutes)
+			}
 			if subject == "submission" {
 				first = "1 路交来了成果，等你评审（J：" + submissionID + "） v1"
-				nudge = "催办（不是新的交审）：1 路交来的成果还在等你评审（J：" + submissionID + "，已等 11 分钟）"
+				nudge = func(minutes int) string {
+					return fmt.Sprintf("催办（不是新的交审）：1 路交来的成果还在等你评审（J：%s，已等 %d 分钟）", submissionID, minutes)
+				}
 			}
 			check := func(text string, refs []wire.NoticeRef, want, absent string) {
 				t.Helper()
@@ -1045,9 +1075,58 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 					t.Fatalf("submission ref: %+v", refs)
 				}
 			}
-			if timing == "delivered" {
-				text, refs := deliver()
+			host := "sLead"
+			switch timing {
+			case "seen", "newHost":
+				text, refs := deliver("injected", nil)
 				check(text, refs, first, "催办")
+			case "unread":
+				deliver("injected", &wire.ModelStop{Vendor: "claude-code", Class: wire.ModelStopClassGeneral, Code: wire.ModelStopCodeQuota, At: time.Now().UTC().Format(time.RFC3339Nano)})
+			case "failed":
+				deliver("failed", nil)
+				turnDone("sLead", startTurn("sLead"), nil)
+			}
+			switch {
+			case timing == "seen":
+				turnDone("sMember", memberTurn, nil) // 队列行换成这一轮结束
+				if out := run(); len(out) != 0 {
+					t.Fatalf("delivery record woke the host: %+v", out)
+				}
+				events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				records := 0
+				for _, ev := range events {
+					if ev.Kind == "relay.notice_received" && ev.SessionID == "sLead" && eventDetail(ev)["cursor"] == float64(asked) {
+						records++
+					}
+				}
+				listed, err := a.agentToolCall(ctx, localSessionAgent("userA", "sLead"), sessiontools.ListMemberEvents, json.RawMessage(`{}`))
+				if body, _ := json.Marshal(listed); err != nil || records != 1 || strings.Contains(string(body), "notice_received") {
+					t.Fatalf("delivery record: %d, listed %s %v", records, body, err)
+				}
+			case timing == "failed" && subject == "submission":
+				// 后一条（成员又停下了）送到了、主持也做完了一轮，不能算前面那条也看到了。
+				turnDone("sMember", memberTurn, nil)
+				turnDone("sMember", startTurn("sMember"), nil)
+				deliver("injected", nil)
+			case timing == "newHost":
+				host = "sNewHost"
+				seedTUISession(t, a, "m1", host, "claude-code")
+				task, changed, err := a.tasks.TransitionTask(ctx, "userA", id, TaskTransition{From: []string{actionStateActive}, To: actionStateActive, ExpectedMain: ptrStr("sLead"), NextMain: ptrStr(host), At: time.Now()})
+				if err != nil || !changed {
+					t.Fatal(changed, err)
+				}
+				a.cacheTask(task)
+				sessionMutationOK(a.sessions.SetTask(host, id, taskRoleMain))
+			}
+			// restart 丢掉 relay 的内存状态；队列行在生产上落库，原样带过去。
+			restart := func() {
+				q := newMemberNoticeQueue()
+				q.rows = a.memberQueue.rows
+				a.memberQueue, a.declared = q, &declaredStatuses{}
+				a.memberWaitingDone = newMemberWaitingHostCache(cache.NewRegistry(cache.NoopBus(), nil))
 			}
 			counts := func() (int, int) {
 				t.Helper()
@@ -1060,7 +1139,7 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 					if ev.Kind == sessiontools.EventMemberWaitingHost {
 						n++
 						member, _ := a.sessions.Get(ev.SessionID)
-						if ev.SessionID != "sMember" || a.memberRecipient(member) != "sLead" {
+						if ev.SessionID != "sMember" || a.memberRecipient(member) != host {
 							t.Fatalf("wrong recipient: %+v", ev)
 						}
 					}
@@ -1079,20 +1158,35 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 				}
 				return n, nn
 			}
-			a.sweepMembersWaitingHost(ctx, since.Add(9*time.Minute))
-			if n, nn := counts(); n != 0 || nn != 0 {
-				t.Fatalf("early notice: %d/%d", n, nn)
-			}
-			for _, minutes := range []int{11, 12, 40} {
+			sweep := func(minutes, want int) {
+				t.Helper()
 				a.sweepMembersWaitingHost(ctx, since.Add(time.Duration(minutes)*time.Minute))
-				if n, nn := counts(); n != 1 || nn != 1 {
-					t.Fatalf("minute %d: %d events / %d notices", minutes, n, nn)
+				if n, nn := counts(); n != want || nn != want {
+					t.Fatalf("minute %d: %d events / %d notices, want %d", minutes, n, nn, want)
 				}
 			}
-			text, refs := deliver()
-			if timing == "delivered" {
-				check(text, refs, nudge, first)
-			} else {
+			sweep(9, 0)
+			early := 1
+			if timing == "seen" {
+				early = 0
+			}
+			for _, minutes := range []int{11, 12, 40, 59} {
+				sweep(minutes, early)
+			}
+			if timing == "seen" {
+				restart()
+				sweep(59, 0)
+			}
+			sweep(61, 1)
+			sweep(62, 1)
+			switch timing {
+			case "seen":
+				text, refs := deliver("injected", nil)
+				check(text, refs, nudge(61), first)
+				restart()
+				sweep(90, 1)
+			case "queued":
+				text, refs := deliver("injected", nil)
 				check(text, refs, first, "催办")
 			}
 		})

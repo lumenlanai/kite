@@ -1097,6 +1097,7 @@ func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, re
 	if receiptStatus == "injected" {
 		a.advanceNoticeCursorFor(target, rows)
 		a.markUpdateRepliesDelivered(rows)
+		a.recordNoticeReceived(target.ID, rows)
 	}
 }
 func (a *App) runMemberNotices(ctx context.Context) {
