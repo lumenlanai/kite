@@ -135,6 +135,22 @@ describe('C1 轻量类型', () => {
   })
 })
 
+describe('完整输出', () => {
+  it('宿主重渲染传来值相同的新对象时不重新读取，换了一段才读', async () => {
+    installTestAuth()
+    fetchMock = vi.fn(async () => new Response(JSON.stringify({ content: 'whole output' })))
+    vi.stubGlobal('fetch', fetchMock)
+    const convBody = { sessionId: 's1', blobId: 'b1', bytes: 12 }
+    const w = mount(FilePreview, { props: { name: 'output', embedded: true, convBody }, attachTo: document.body })
+    await settle(() => expect(w.text()).toContain('whole output'))
+    await w.setProps({ convBody: { ...convBody } })
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await w.setProps({ convBody: { ...convBody, blobId: 'b2' } })
+    await settle(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+  })
+})
+
 describe('C2 Office 新格式', () => {
   it('docx：纸面版式，正文、表格、图片都在', async () => {
     const bytes = sample('drawing.docx')
