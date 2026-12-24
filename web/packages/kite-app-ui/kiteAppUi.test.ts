@@ -103,7 +103,8 @@ describe('kite-app-ui', () => {
     expect(wrapper.emitted('rowClick')).toBeUndefined()
     await wrapper.setProps({ clickable: true })
     expect(row.attributes('tabindex')).toBe('0')
-    await row.trigger('keydown', { key: 'Enter' })
+    // 同一次按键不再落到打开后得到焦点的按钮上
+    expect(row.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))).toBe(false)
     await row.trigger('keydown', { key: 'Enter', repeat: true })
     expect(wrapper.emitted('rowClick')).toEqual([[rows[0]]])
   })

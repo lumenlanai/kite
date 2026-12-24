@@ -24,8 +24,11 @@ function ask() {
   emit('more')
 }
 // 只认焦点在行本身时的回车：行里另有按钮时由按钮自己处理；按住不放只算一次。
+// 拦下默认动作：打开后焦点常会移到新页面的按钮上，不拦的话同一次按键会接着把那个按钮也按下去。
 function onEnter(event: KeyboardEvent, row: KTableRow) {
-  if (props.clickable && !event.repeat) emit('rowClick', row)
+  if (!props.clickable) return
+  event.preventDefault()
+  if (!event.repeat) emit('rowClick', row)
 }
 function onScroll(event: Event) {
   const el = event.target as HTMLElement
