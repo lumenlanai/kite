@@ -103,9 +103,25 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 			return nil, addonProblem{Code: "mcp_input_invalid"}
 		}
 		return a.openAppTool(ctx, who.member, in.Name, in.Path, in.Query)
+	case sessiontools.GetAppData, sessiontools.SetAppData:
+		return a.appDataTool(ctx, who, method, raw)
 	case sessiontools.GetPlugin:
 		var in struct{ InstallID, Name, Version string }
-		if decodeActionArguments(raw, &in) != nil || (in.InstallID == "") == (in.Name == "") {
+		if decodeActionArguments(raw, &in) != nil {
+			return nil, addonProblem{Code: "mcp_input_invalid"}
+		}
+		if who.app != nil {
+			// An application learns about itself and nothing else.
+			if in.InstallID != "" && in.InstallID != who.app.installID || in.Name != "" && in.Name != who.app.name || in.Version != "" {
+				return nil, addonProblem{Code: "not_found"}
+			}
+			install, service, manifest, err := a.getAddon(ctx, who.member, who.app.installID, false)
+			if err != nil {
+				return nil, err
+			}
+			return agentPluginView(a.addonView(ctx, who.member, install, service, manifest)), nil
+		}
+		if (in.InstallID == "") == (in.Name == "") {
 			return nil, addonProblem{Code: "mcp_input_invalid"}
 		}
 		if in.InstallID != "" {

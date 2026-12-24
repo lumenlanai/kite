@@ -13,6 +13,9 @@ const (
 	OpenApp         = "kite_open_app"
 
 	SetPluginConnection = "kite_set_plugin_connection"
+
+	GetAppData = "kite_get_app_data"
+	SetAppData = "kite_set_app_data"
 )
 
 func IsPluginChange(name string) bool {
@@ -25,7 +28,8 @@ func IsPluginChange(name string) bool {
 }
 
 func IsPluginTool(name string) bool {
-	return name == SearchPlugins || name == ListPlugins || name == GetPlugin || name == OpenApp || IsPluginChange(name)
+	return name == SearchPlugins || name == ListPlugins || name == GetPlugin || name == OpenApp ||
+		name == GetAppData || name == SetAppData || IsPluginChange(name)
 }
 
 func PluginTools() []Tool {
@@ -39,7 +43,7 @@ func PluginTools() []Tool {
 			schema["required"] = required
 		}
 		annotations := ReadOnly()
-		if IsPluginChange(name) {
+		if IsPluginChange(name) || name == SetAppData {
 			annotations = Mutating()
 		}
 		return Tool{Name: name, Description: agenttext.T(agenttext.ZH, textKey, nil), InputSchema: schema, Annotations: annotations}
@@ -63,5 +67,8 @@ func PluginTools() []Tool {
 		tool(OpenApp, "tool.open_app.desc", map[string]any{
 			"name": str, "path": str, "query": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 		}, "name"),
+		tool(GetAppData, "tool.get_app_data.desc", map[string]any{"app": str}),
+		tool(SetAppData, "tool.set_app_data.desc", map[string]any{"app": str, "key": str, "value": map[string]any{},
+			"expectedVersion": map[string]any{"type": "integer", "minimum": 0}}, "key", "value", "expectedVersion"),
 	}
 }

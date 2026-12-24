@@ -126,6 +126,10 @@ const ERR_KEYS: Record<string, MessageKey> = {
   app_rate_limited: 'apps.err.app_rate_limited',
   app_state_too_large: 'apps.err.app_state_too_large',
   app_state_rate_limited: 'apps.err.app_state_rate_limited',
+  app_data_conflict: 'apps.err.app_data_conflict',
+  app_data_too_large: 'apps.err.app_state_too_large',
+  app_data_reserved: 'apps.err.app_not_allowed',
+  secret_like_content: 'apps.err.secret_like_content',
 }
 const errorText = (code: string) => t(ERR_KEYS[code] ?? 'apps.err.generic')
 
