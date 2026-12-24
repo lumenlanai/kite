@@ -1819,6 +1819,7 @@ func (p *ProcSupervisor) clearTUIBlockedLocked(sessionID string, latch *tuiOutco
 	// A new epoch keeps the older blocked claim intact so earlier completions stay dismissed.
 	latch.epoch++
 	latch.generation = ""
+	p.wakeDeliveries(sessionID)
 }
 
 // withTUIInputEpoch linearizes the actual input write with the local interaction epoch. Taking the
@@ -1883,6 +1884,7 @@ func (p *ProcSupervisor) withTUIInputEpoch(sessionID string, expected termSessio
 	_, had := p.tuiBlocked[sessionID]
 	if had {
 		delete(p.tuiBlocked, sessionID)
+		p.wakeDeliveries(sessionID)
 	}
 	p.mu.Unlock()
 	if !had {

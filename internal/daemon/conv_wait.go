@@ -111,7 +111,7 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 	s.revokeResolvedConvSignal(s.convWaitID, "")
 	if strings.HasSuffix(s.convWaitID, convproj.ManualWaitSuffix) {
 		s.convProj.ResolveWaiting(s.convWaitID, wire.ConvWaitWithdrawn, "") // 没有可记的结论：整张撤掉
-		s.convWaitID, s.convWaitGone = "", time.Time{}
+		s.convWaitClosedLocked()
 		return
 	}
 	now := time.Now()
@@ -123,10 +123,17 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 	if now.Sub(s.convWaitGone) >= convWaitGrace {
 		// 宽限到点：认领的动作还在执行（批准后正在跑）记「已处理」，否则才是撤回。
 		s.convProj.ExpireWaitGrace(s.convWaitID)
-		s.convWaitID, s.convWaitGone = "", time.Time{}
+		s.convWaitClosedLocked()
 		return
 	}
 	s.recheckConvWaitLocked()
+}
+
+// convWaitClosedLocked 收掉当前的审批卡（持 convMu），并叫醒等着的送达：框收掉后画面可能从此静止，
+// 没有别的事件会让它们再判断一次。
+func (s *ptySession) convWaitClosedLocked() {
+	s.convWaitID, s.convWaitGone = "", time.Time{}
+	s.sup.wakeDeliveries(s.sessionID)
 }
 
 // recheckConvWaitLocked 排一次宽限到点的重算（持 convMu）：框收掉后画面可能从此静止，没有下一次输出、钩子或记录。
