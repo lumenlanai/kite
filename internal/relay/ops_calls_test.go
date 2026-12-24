@@ -613,12 +613,19 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		serveSignedAddonFixture(t, app, "official", "1.0.0", `,"credentials":{"type":"token",
 			"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{name: "opsfixture", prefix: "opsfixture",
 			category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"ask":{"risk":"unrated","label":{"en":"Ask"}}}`})
-		installed := installAddonFixture(t, app, router, "alice", func() addonInstallInput {
-			preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsfixture"})
-			mcpCheck.NoError(t, err)
-			return addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
-				RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "app-c3-ops"}
-		}())
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsfixture"})
+		mcpCheck.NoError(t, err)
+		web := relaytestHTTP(router, "alice")
+		var installed wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal(web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "app-c3-ops"}).Body.Bytes(), &installed))
+		if installed.Plugin == nil {
+			t.Fatal("opsfixture was not installed")
+		}
+		// It waits for its account before it is ready.
+		bound := web.Request(http.MethodPost, "/v1/mcp/services/"+installed.Plugin.ServiceID+"/binding/token", MCPBindingTokenInput{Token: "app-read-fixture"})
+		mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
+		awaitAddonActive(t, app, installed.Plugin.InstallID)
 		serveSignedAddonFixture(t, app, "builtin", "1.0.1", "", addonFixtureOptions{name: "ops", prefix: "ops",
 			category: "ops", protocol: "1.1", servers: `{}`, tools: `{}`, app: builtinDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
 		builtinPreview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "ops"})
@@ -630,9 +637,6 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		appID := builtinInstall.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
-		web := relaytestHTTP(router, "alice")
-		bound := web.Request(http.MethodPost, "/v1/mcp/services/"+installed.ServiceID+"/binding/token", MCPBindingTokenInput{Token: "app-read-fixture"})
-		mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
 		call := func(key, name string, args map[string]any) wire.AppCallReply {
 			t.Helper()
 			raw, err := json.Marshal(args)
