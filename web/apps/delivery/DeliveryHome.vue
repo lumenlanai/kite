@@ -135,5 +135,5 @@ const all = computed(() => t(props.version?.todosMore ? 'delivery.totalMore' : '
   .dh-ways button { gap: 10px; padding: 0 10px 0 12px; }
 }
 .dt + .dh { min-height: 0; }
-@media (max-width: 680px) { .dt + .dh { min-height: calc(100dvh - 120px); } }
+@media (max-width: 680px) { .dt + .dh { min-height: calc(100dvh - 124px); } }
 </style>
