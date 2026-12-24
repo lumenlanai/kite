@@ -602,7 +602,7 @@ echo '{"type":"result","result":"ok"}'
 	}
 }
 
-// 接入令牌由 daemon.env 给进来，走完启动之后，各条起进程的路径都看不到它。只记变量在不在。
+// 接入令牌无论从哪里给进来，启动探测和启动后各条起进程的路径都看不到它。只记变量在不在。
 func TestStartupTokenStaysOutOfChildren(t *testing.T) {
 	ws := t.TempDir()
 	t.Setenv("HOME", ws)
@@ -616,13 +616,13 @@ func TestStartupTokenStaysOutOfChildren(t *testing.T) {
 	t.Setenv("KITE_DAEMON_CONF_FILE", conf)
 	t.Setenv("KITE_DAEMON_RELAY_URL", "ws://127.0.0.1:9/isolated")
 	t.Setenv("KITE_DAEMON_MANAGED", "")
-	t.Setenv("KITE_DAEMON_TOKEN", "") // 登记复原，再清掉，让值只来自 daemon.env
-	if err := os.Unsetenv("KITE_DAEMON_TOKEN"); err != nil {
+	// 假登录 shell：启动时的环境探测会起它。
+	shell, probed := filepath.Join(ws, "shell"), filepath.Join(ws, "shell.env")
+	if err := os.WriteFile(shell, fmt.Appendf(nil, "#!/bin/sh\necho \"x${KITE_DAEMON_TOKEN:+daemon}\" >> %q\n", probed), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(conf, []byte("KITE_DAEMON_TOKEN=fake-daemon\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("SHELL", shell)
+	t.Setenv("PATH", os.Getenv("PATH")) // 启动会增补 PATH，跑完复原
 	previous := ensureCredentialsAttempt
 	t.Cleanup(func() { ensureCredentialsAttempt = previous })
 	loaded := ""
@@ -630,9 +630,26 @@ func TestStartupTokenStaysOutOfChildren(t *testing.T) {
 		loaded = cfg.Token
 		return errMachineRemovedLocal // 取到凭据这一步就够了，不去连 relay
 	}
-	if code := runDaemon(t.Context(), zap.NewNop(), ensureCredentialsWithRetry); code != 0 || loaded != "fake-daemon" {
-		t.Fatalf("startup exit=%d token loaded=%t", code, loaded == "fake-daemon")
+	// 两种给法：服务配置给进程环境（优先于文件），或只写在 daemon.env 里。
+	for _, source := range []struct{ env, file string }{{"fake-daemon", "fake-file"}, {"", "fake-daemon"}} {
+		t.Setenv("KITE_DAEMON_TOKEN", source.env) // 登记复原
+		if source.env == "" {
+			if err := os.Unsetenv("KITE_DAEMON_TOKEN"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := errors.Join(os.WriteFile(conf, []byte("KITE_DAEMON_TOKEN="+source.file+"\n"), 0o600), os.RemoveAll(probed)); err != nil {
+			t.Fatal(err)
+		}
+		loaded = ""
+		if code := runDaemon(t.Context(), zap.NewNop(), ensureCredentialsWithRetry); code != 0 || loaded != "fake-daemon" {
+			t.Fatalf("startup exit=%d token loaded=%t", code, loaded == "fake-daemon")
+		}
+		if got, err := os.ReadFile(probed); len(got) == 0 || strings.Trim(string(got), "x\n") != "" {
+			t.Fatalf("startup probe shell: token variable = %q, %v", got, err)
+		}
 	}
+	t.Setenv("SHELL", "/bin/sh")
 
 	fake := func(name string) (AgentSpec, string) {
 		t.Helper()
