@@ -1478,10 +1478,8 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 			resetPermissionReadback(&next, ev.RuntimeOptions)
 		}
 		next.ImageConn = copyBoolPtr(imageConn)
-		next.SendNowMode = prev.RuntimeOptions.SendNowMode
-		if ev.RuntimeOptions != nil && wire.ValidSendNowMode(ev.RuntimeOptions.SendNowMode) {
-			next.SendNowMode = ev.RuntimeOptions.SendNowMode
-		}
+		next.SendNowMode, next.SendNowInTurn = prev.RuntimeOptions.SendNowMode, prev.RuntimeOptions.SendNowInTurn
+		next.TakeSendNow(ev.RuntimeOptions)
 		next.Commands = nil
 		next.Choices = prev.RuntimeOptions.Choices
 		if ev.RuntimeOptions != nil {

@@ -46,6 +46,9 @@ type RuntimeOptions struct {
 	ImageConn *bool `json:"imageConn,omitempty"`
 	// SendNowMode is observed on this session's ACP handshake. Empty means unreported.
 	SendNowMode string `json:"sendNowMode,omitempty"`
+	// SendNowInTurn: in turn_end mode, the message is also read after the agent's current step.
+	// It is only ever read and written together with SendNowMode.
+	SendNowInTurn bool `json:"sendNowInTurn,omitempty"`
 	// Commands 是这条连接可用的对话命令，与 Support.Commands 同源。
 	Commands []ConvCommand `json:"commands,omitempty"`
 	// Choices contains the latest model and depth options reported by an ACP session.
@@ -53,6 +56,18 @@ type RuntimeOptions struct {
 	// ClearEffort is a transient instruction on a user_switch: the new model has no adjustable depth,
 	// so the previous depth must not be carried over. It is never part of a stored snapshot.
 	ClearEffort bool `json:"clearEffort,omitempty"`
+}
+
+// TakeSendNow copies the send-now pair from a source that reports a mode; otherwise both are kept.
+func (o *RuntimeOptions) TakeSendNow(source *RuntimeOptions) {
+	if source != nil && ValidSendNowMode(source.SendNowMode) {
+		o.SendNowMode, o.SendNowInTurn = source.SendNowMode, source.SendNowInTurn
+	}
+}
+
+// SameSendNow compares the send-now pair.
+func SameSendNow(a, b *RuntimeOptions) bool {
+	return a.SendNowMode == b.SendNowMode && a.SendNowInTurn == b.SendNowInTurn
 }
 
 type RuntimeChoices struct {
@@ -161,7 +176,7 @@ func CopyRuntimeOptionsForAgent(options *RuntimeOptions, agent string) *RuntimeO
 	}
 	result := *options
 	if !ValidSendNowMode(result.SendNowMode) {
-		result.SendNowMode = ""
+		result.SendNowMode, result.SendNowInTurn = "", false
 	}
 	if !runtimePermissionKey(result.Permission) {
 		result.Permission = ""

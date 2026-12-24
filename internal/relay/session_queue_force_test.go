@@ -11,9 +11,9 @@ import (
 
 func TestTurnEndForceAndRequeue(t *testing.T) {
 	ctx := context.Background()
-	for _, mode := range []string{"turn_end", "join"} {
+	for _, mode := range []string{"turn_end", "join", "withdraw"} {
 		t.Run(mode, func(t *testing.T) {
-			a, dc, s, gen := newSendNowRelay(t, mode)
+			a, dc, s, gen := newSendNowRelay(t, map[string]string{"turn_end": "turn_end", "join": "join", "withdraw": "turn_end"}[mode])
 			pending, err := a.stagedDo(ctx, s.ID, stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{
 				ID: "ordinary", Text: "下一轮排队消息", At: a.staged.nowMs(), Owner: "alice", Source: "web"}}, nil)
 			if err != nil || !pending.OK {
@@ -34,6 +34,38 @@ func TestTurnEndForceAndRequeue(t *testing.T) {
 			}
 			a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: "written", Reason: "native_queued"})
 			termDelivers(dc)
+			if mode == "withdraw" {
+				// A steered message answers the withdrawal later: only its own generation with "canceled" requeues it.
+				answered := make(chan error, 1)
+				go func() {
+					_, err := a.withdrawSessionDelivery(t.Context(), "alice", s.ID, "B")
+					answered <- err
+				}()
+				select {
+				case message := <-dc.send:
+					if message.json.Type != wire.TypeTermDeliveryCancel {
+						t.Fatalf("cancel frame: %+v", message.json)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("withdraw produced no frame")
+				}
+				receipt := wire.TermDelivered{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Outcome: "failed", Reason: "canceled"}
+				a.noteSessionDelivered("M1", receipt)
+				if list, err := a.staged.snapshot(ctx, s.ID); err != nil || len(list.Items) != 1 {
+					t.Fatalf("receipt without generation requeued: %+v %v", list, err)
+				}
+				receipt.Generation = gen
+				a.noteSessionDelivered("M1", receipt)
+				after, _ := a.deliveries.lookup(ctx, "alice", s.ID, "B")
+				list, err := a.staged.snapshot(ctx, s.ID)
+				if err != nil || after.State != "failed" || after.Reason != "withdrawn" || len(list.Items) != 2 || list.Items[0].Text != "插一句" {
+					t.Fatalf("late withdrawal: receipt=%+v list=%+v err=%v", after, list, err)
+				}
+				if err := <-answered; err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			forced := make(chan error, 1)
 			go func() {
 				_, err := a.sendQueueForceInput(t.Context(), "alice", s)
