@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
 import { ref, watch } from 'vue'
+import { config } from '../../api/config'
 import { locale } from '../../i18n'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
@@ -13,8 +14,9 @@ import type { DecisionView } from '../../wire/events'
 import WaitingDialog from './WaitingDialog.vue'
 
 let wrapper: VueWrapper | undefined
+const wasMock = config.mock
 beforeEach(() => { setActivePinia(createPinia()); locale.value = 'zh' })
-afterEach(() => { wrapper?.unmount(); wrapper = undefined; installPluginHooks([]); locale.value = 'zh'; document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { wrapper?.unmount(); wrapper = undefined; installPluginHooks([]); config.mock = wasMock; locale.value = 'zh'; document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 function view(id: string): DecisionView {
   return {
@@ -104,8 +106,9 @@ it('lets the edition fold several cards into one: only the deck shrinks, the wai
 
 it('keeps a quote answered here in the deck until it is acknowledged, whichever of the reply and the closing frame lands first', async () => {
   installTestAuth()
+  config.mock = false
   let reply!: (r: Response) => void
-  vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => init?.method === 'POST' ? new Promise<Response>((done) => (reply = done)) : Promise.resolve(new Response(JSON.stringify({ decisions: [], kinds: ['ask', 'view'] })))))
+  vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => init?.method === 'POST' ? new Promise<Response>((done) => (reply = done)) : Promise.resolve(new Response(JSON.stringify({ decisions: [ask], kinds: ['ask', 'view'] })))))
   const at = { status: 'pending' as const, question: '', asker: { kind: 'agent' as const, name: 'a' } }
   const quote = { id: 'q1', kind: 'media_quote', createdAt: '2026-11-12T02:01:00Z', ...at, mediaQuote: { quoteId: 'm1', requestDigest: 'd1' } } as DecisionView
   const confirm = { id: 'q2', kind: 'create_confirm', createdAt: '2026-11-12T02:02:00Z', ...at, createConfirm: { ref: 'r2', cardVersion: 1, digest: 'd2', expiresAt: '' } } as DecisionView
