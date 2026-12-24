@@ -157,8 +157,8 @@ func (a *App) callBotService(ctx context.Context, caller botCaller, method strin
 	if len(raw) == 0 {
 		raw = json.RawMessage("{}")
 	}
-	if method == sessiontools.BotDelete {
-		ctx = context.WithValue(ctx, botDeleteMCPKey{}, raw)
+	if method == sessiontools.BotDelete || method == sessiontools.BotCreate || method == sessiontools.BotUpdate {
+		ctx = context.WithValue(ctx, botMCPKey{}, raw)
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(raw, &fields) != nil {
 			return nil, botInvalid("arguments")
@@ -220,7 +220,7 @@ func (a *App) botDispatch(ctx context.Context, caller botCaller, method string, 
 		}
 		return map[string]any{"items": out}, nil
 	case sessiontools.BotCreate:
-		return a.botCreate(ctx, owner, in, now)
+		return a.botCreate(ctx, caller, in, now)
 	case sessiontools.BotDelete:
 		return a.botDelete(ctx, caller, in, now)
 	}
@@ -232,7 +232,7 @@ func (a *App) botDispatch(ctx context.Context, caller botCaller, method string, 
 	case sessiontools.BotGet:
 		return a.botView(ctx, row)
 	case sessiontools.BotUpdate:
-		return a.botUpdate(ctx, row, in, now)
+		return a.botUpdate(ctx, caller, row, in, now)
 	case sessiontools.BotPause, sessiontools.BotResume:
 		return a.botSetState(ctx, row, method == sessiontools.BotResume, now)
 	case sessiontools.BotTry:
@@ -274,7 +274,8 @@ func (a *App) botDispatch(ctx context.Context, caller botCaller, method string, 
 	return nil, errBotToolNotAllowed
 }
 
-func (a *App) validateBotConfig(ctx context.Context, owner string, in *wire.BotView) error {
+// keptWrite：这台电脑上的这家本来就是「能改文件」，电脑端暂时做不到也允许原样保存（运行时按只看跑）。
+func (a *App) validateBotConfig(ctx context.Context, owner string, in *wire.BotView, keptWrite bool) error {
 	in.Name = strings.TrimSpace(in.Name)
 	if !groupRuneRange(in.Name, 1, 80) {
 		return botInvalid("name")
@@ -321,9 +322,21 @@ func (a *App) validateBotConfig(ctx context.Context, owner string, in *wire.BotV
 	if !ok || !a.ownsMachine(owner, in.MachineID) {
 		return errBotMachineUnknown
 	}
-	cap := botMachineAgent(machine, in.Agent)
-	if cap == nil {
+	switch in.Files {
+	case "", wire.BotFilesReadOnly, wire.BotFilesWrite:
+	default:
+		return botInvalid("files")
+	}
+	cap, files := botCapFor(machine, in.Agent, in.Files)
+	if cap == nil || (in.Files == wire.BotFilesWrite && files != wire.BotFilesWrite && !keptWrite) {
 		return errBotAgentUnsupported
+	}
+	switch in.Deliver.NotifyWhen {
+	case "":
+	case wire.BotNotifyAlways, wire.BotNotifyIssues, wire.BotNotifyNever:
+		in.Deliver.Notify = in.Deliver.NotifyWhen != wire.BotNotifyNever
+	default:
+		return botInvalid("deliver.notifyWhen")
 	}
 	if !groupRuneRange(in.Workdir, 1, 512) || !groupRuneRange(in.Model, 0, 120) || !groupRuneRange(in.Effort, 0, 16) {
 		return botInvalid("workdir")
@@ -337,7 +350,7 @@ func (a *App) validateBotConfig(ctx context.Context, owner string, in *wire.BotV
 	if in.Offline != "skip" && in.Offline != "catch_up" {
 		return botInvalid("offline")
 	}
-	if !in.Deliver.Notify && !in.Deliver.Decide && in.Deliver.GroupID == "" {
+	if !in.Deliver.Notify && !in.Deliver.Decide && in.Deliver.GroupID == "" && in.Deliver.NotifyWhen != wire.BotNotifyNever {
 		return botInvalid("deliver")
 	}
 	if in.Deliver.GroupID != "" {
@@ -364,7 +377,8 @@ func (a *App) validateBotConfig(ctx context.Context, owner string, in *wire.BotV
 	return nil
 }
 
-func (a *App) botCreate(ctx context.Context, owner string, in botArguments, now time.Time) (any, error) {
+func (a *App) botCreate(ctx context.Context, who botCaller, in botArguments, now time.Time) (any, error) {
+	owner := who.owner
 	if len(in.IdemKey) > 160 {
 		return nil, botInvalid("idemKey")
 	}
@@ -378,7 +392,14 @@ func (a *App) botCreate(ctx context.Context, owner string, in botArguments, now 
 		}
 	}
 	view := in.BotView
-	if err := a.validateBotConfig(ctx, owner, &view); err != nil {
+	view.BotID, view.Rev = "", 0
+	if raw, ok := ctx.Value(botMCPKey{}).(json.RawMessage); ok && view.Files == wire.BotFilesWrite {
+		return a.requestBotWriteApproval(ctx, who, sessiontools.BotCreate, raw, func() (wire.BotView, error) {
+			err := a.validateBotConfig(ctx, owner, &view, false)
+			return view, err // 校验会补默认值，先校验再取
+		})
+	}
+	if err := a.validateBotConfig(ctx, owner, &view, false); err != nil {
 		return nil, err
 	}
 	view.BotID, view.State, view.Rev = groupIDWithPrefix("bot_"), "enabled", 1
@@ -404,12 +425,28 @@ func (a *App) botCreate(ctx context.Context, owner string, in botArguments, now 
 	return a.botView(ctx, stored)
 }
 
-func (a *App) botUpdate(ctx context.Context, old botRow, in botArguments, now time.Time) (any, error) {
-	if old.Rev != in.Rev {
-		return nil, errBotRevConflict
-	}
+func (a *App) botUpdate(ctx context.Context, who botCaller, old botRow, in botArguments, now time.Time) (any, error) {
 	view := in.BotView
-	if err := a.validateBotConfig(ctx, old.Owner, &view); err != nil {
+	view.BotID = old.BotID
+	// 缺省即保留：旧网页与旧脚本不带这两项。
+	if view.Files == "" {
+		view.Files = old.Files
+	}
+	if view.Deliver.NotifyWhen == "" {
+		view.Deliver.NotifyWhen = old.Deliver.NotifyWhen
+	}
+	keptWrite := old.Files == wire.BotFilesWrite && old.MachineID == view.MachineID && old.Agent == view.Agent
+	check := func() (wire.BotView, error) {
+		if old.Rev != in.Rev {
+			return view, errBotRevConflict
+		}
+		err := a.validateBotConfig(ctx, old.Owner, &view, keptWrite)
+		return view, err
+	}
+	if raw, ok := ctx.Value(botMCPKey{}).(json.RawMessage); ok && view.Files == wire.BotFilesWrite {
+		return a.requestBotWriteApproval(ctx, who, sessiontools.BotUpdate, raw, check)
+	}
+	if _, err := check(); err != nil {
 		return nil, err
 	}
 	tz, err := a.accountTimezone(ctx, old.Owner)
@@ -428,6 +465,7 @@ func (a *App) botUpdate(ctx context.Context, old botRow, in botArguments, now ti
 		b.Name, b.Brief, b.Triggers = view.Name, view.Brief, view.Triggers
 		b.MachineID, b.Agent, b.Model, b.Effort, b.Workdir = view.MachineID, view.Agent, view.Model, view.Effort, view.Workdir
 		b.Offline, b.Services, b.Deliver, b.Limits = view.Offline, view.Services, view.Deliver, view.Limits
+		b.Files = view.Files
 		b.GroupMemberID = memberID
 		if b.State == "enabled" {
 			b.NextAt = botTimePointer(nextDue(view.Triggers, tz, now))
@@ -445,6 +483,14 @@ func (a *App) botUpdate(ctx context.Context, old botRow, in botArguments, now ti
 		}
 	}
 	a.botChanged(row, "bot.changed")
+	if old.Files == wire.BotFilesWrite && row.Files != wire.BotFilesWrite {
+		if err := a.stopBotWriteRun(ctx, old); err != nil {
+			return nil, err
+		}
+		if row, err = a.bots.get(ctx, row.Owner, row.BotID); err != nil {
+			return nil, err
+		}
+	}
 	return a.botView(ctx, row)
 }
 
@@ -459,6 +505,15 @@ func (a *App) botSetState(ctx context.Context, row botRow, resume bool, now time
 	}
 	if changed {
 		a.botChanged(row, "bot.changed")
+	}
+	if !resume {
+		// 重复暂停也再停一次：上一次可能没停成。
+		if err := a.stopBotWriteRun(ctx, row); err != nil {
+			return nil, err
+		}
+		if row, err = a.bots.get(ctx, row.Owner, row.BotID); err != nil {
+			return nil, err
+		}
 	}
 	view, err := a.botView(ctx, row)
 	return map[string]any{"changed": changed, "bot": view}, err
@@ -487,7 +542,7 @@ func (a *App) botView(ctx context.Context, b botRow) (wire.BotView, error) {
 	view := b.BotView
 	view.Model, _ = a.readStoredModel(ctx, b.Owner, b.MachineID, b.Agent, view.Model)
 	if machine, ok := a.registry.Get(b.MachineID); ok {
-		view.AgentCap = botMachineAgent(machine, b.Agent)
+		view.AgentCap, _ = botCapFor(machine, b.Agent, b.Files)
 		view.MachineOnline = a.botMachineOnline(b.Owner, b.MachineID)
 	}
 	view.CostReported = view.AgentCap != nil && view.AgentCap.Cost
@@ -593,7 +648,7 @@ func (a *App) botDelete(ctx context.Context, who botCaller, in botArguments, now
 	if who.subject == "" {
 		return nil, errBotToolNotAllowed
 	}
-	if raw, ok := ctx.Value(botDeleteMCPKey{}).(json.RawMessage); ok {
+	if raw, ok := ctx.Value(botMCPKey{}).(json.RawMessage); ok {
 		return a.requestBotDeleteApproval(ctx, who, in.BotID, raw)
 	}
 	if in.ConfirmationToken != "" {
@@ -604,6 +659,9 @@ func (a *App) botDelete(ctx context.Context, who botCaller, in botArguments, now
 			}
 			row, changed, err := a.bots.softDelete(ctx, who.owner, id, now)
 			if err != nil {
+				return nil, err
+			}
+			if err := a.stopBotWriteRun(ctx, row); err != nil {
 				return nil, err
 			}
 			if err := a.removeBotMember(ctx, row.Owner, row.Deliver.GroupID, row.GroupMemberID); err != nil {
@@ -638,7 +696,8 @@ func (a *App) botDelete(ctx context.Context, who botCaller, in botArguments, now
 
 const approvalBotDelete = "bot_delete"
 
-type botDeleteMCPKey struct{}
+// botMCPKey 带着智能体经工具进来时的原始参数：网页请求没有它，不需要确认卡。
+type botMCPKey struct{}
 
 type frozenBotDelete struct {
 	BotID    string `json:"botId"`
@@ -684,6 +743,9 @@ func (a *App) executeBotDeleteApproval(ctx context.Context, d AgentDecision, ap 
 	if err != nil {
 		return approvalFailure(err)
 	}
+	if err := a.stopBotWriteRun(ctx, row); err != nil {
+		return approvalFailure(err)
+	}
 	if err := a.removeBotMember(ctx, row.Owner, row.Deliver.GroupID, row.GroupMemberID); err != nil {
 		return approvalFailure(err)
 	}
@@ -714,14 +776,31 @@ func (a *App) botOptions(ctx context.Context, owner string) (any, error) {
 		if !a.ownsMachine(owner, m.ID) {
 			continue
 		}
-		agents := make([]map[string]any, 0)
+		// agents 是能选「只看不改」的；其余（只能改、或两档都不能选）单列，旧网页不受影响。
+		agents, others := make([]map[string]any, 0), make([]map[string]any, 0)
 		for _, agent := range m.Agents {
-			if agent.Caps == nil || agent.Caps.Automation == nil {
+			if agent.Caps == nil || (agent.Caps.Automation == nil && (agent.Caps.AutomationWrite == nil || !agent.Installed)) {
 				continue
 			}
-			agents = append(agents, map[string]any{"agent": agent.Name, "vendor": agent.Vendor, "agentCap": agent.Caps.Automation})
+			entry := map[string]any{"agent": agent.Name, "vendor": agent.Vendor}
+			if write := agent.Caps.AutomationWrite; write != nil {
+				if write.Cap != nil {
+					entry["writeCap"] = write.Cap
+				} else {
+					entry["writeReason"] = write.Reason
+				}
+				if agent.Caps.Automation == nil {
+					entry["readOnlyReason"] = write.ReadOnlyReason
+				}
+			}
+			if agent.Caps.Automation == nil {
+				others = append(others, entry)
+				continue
+			}
+			entry["agentCap"] = agent.Caps.Automation
+			agents = append(agents, entry)
 		}
-		machines = append(machines, map[string]any{"machineId": m.ID, "name": a.machineDisplayName(m.ID), "online": m.Online, "agents": agents})
+		machines = append(machines, map[string]any{"machineId": m.ID, "name": a.machineDisplayName(m.ID), "online": m.Online, "agents": agents, "otherAgents": others})
 	}
 	events := make([]string, 0, len(botEventKinds))
 	for event := range botEventKinds {
@@ -784,4 +863,94 @@ func (s *botStore) byIdem(ctx context.Context, owner, key string) (botRow, error
 		}
 	}
 	return botRow{}, errBotNotFound
+}
+
+const approvalBotWrite = "bot_write"
+
+// frozenBotWrite 是确认卡冻结的整份配置。BotID 空 = 新建；Revision 是发卡时的版本。
+type frozenBotWrite struct {
+	BotID    string       `json:"botId,omitempty"`
+	Revision uint64       `json:"revision,omitempty"`
+	Config   wire.BotView `json:"config"`
+}
+
+// requestBotWriteApproval：智能体要让一个任务能改文件（或改动已经能改的任务），先交给用户决定。
+func (a *App) requestBotWriteApproval(ctx context.Context, who botCaller, tool string, raw json.RawMessage, check func() (wire.BotView, error)) (any, error) {
+	caller, ok := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if !ok {
+		caller = agentCredential{ID: "user:" + who.owner, Owner: who.owner}
+	}
+	input, err := a.consentToolInput(ctx, caller, tool, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, caller, approvalBotWrite, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	view, err := check()
+	if err != nil {
+		return nil, err
+	}
+	frozen := frozenBotWrite{Config: view}
+	if tool == sessiontools.BotUpdate {
+		row, err := a.bots.get(ctx, who.owner, view.BotID)
+		if err != nil {
+			return nil, err
+		}
+		frozen.BotID, frozen.Revision = row.BotID, row.Rev
+	}
+	machine := a.machineDisplayName(view.MachineID)
+	variant := "create"
+	if tool == sessiontools.BotUpdate {
+		variant = "update"
+	}
+	ap := actionApproval{Kind: approvalBotWrite, Payload: actionApprovalPayload{Kind: approvalBotWrite, Variant: variant, Subject: view.Name, MachineName: machine}}
+	preview := map[string]any{"name": view.Name, "machine": machine, "agent": view.Agent, "triggers": view.Triggers, "brief": view.Brief}
+	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, approvalAsk(approvalBotWrite, "", agenttext.P{"name": view.Name}), "")
+}
+
+func botWriteKey(decisionID string) string { return "bot-write:" + decisionID }
+
+func (a *App) executeBotWriteApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenBotWrite](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	who, now := botCaller{owner: d.Owner}, a.botNow()
+	in := botArguments{BotView: frozen.Config, IdemKey: botWriteKey(d.ID)}
+	var out any
+	if frozen.BotID == "" {
+		out, err = a.botCreate(ctx, who, in, now)
+	} else {
+		var row botRow
+		if row, err = a.bots.get(ctx, d.Owner, frozen.BotID); err == nil {
+			in.Rev = frozen.Revision
+			out, err = a.botUpdate(ctx, who, row, in, now)
+		}
+	}
+	if errors.Is(err, errBotRevConflict) || errors.Is(err, errBotNotFound) {
+		return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: err.Error()}
+	}
+	if err != nil {
+		return approvalFailure(err)
+	}
+	view, _ := out.(wire.BotView)
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"botId": view.BotID}}
+}
+
+func (a *App) reconcileBotWriteApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenBotWrite](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	if frozen.BotID == "" {
+		if row, err := a.bots.byIdem(ctx, d.Owner, botWriteKey(d.ID)); err == nil {
+			return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"botId": row.BotID}}, true
+		}
+	} else if row, err := a.bots.get(ctx, d.Owner, frozen.BotID); err == nil && row.Rev > frozen.Revision &&
+		row.Files == wire.BotFilesWrite && row.Brief == frozen.Config.Brief {
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"botId": row.BotID}}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }

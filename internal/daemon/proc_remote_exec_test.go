@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +19,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/gorilla/websocket"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -725,6 +728,107 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			tokens, err := os.ReadFile(filepath.Join(ws, "tokens.txt"))
 			if err != nil || string(tokens) != "\n" {
 				t.Fatalf("tokens reached the agent: %q, %v", tokens, err)
+			}
+		})
+	}
+
+	// 能改文件的运行要停得下来，从收帧入口走：取消先到、紧跟着取消、连接断开。
+	for _, name := range []string{"cancel before request", "cancel right after request", "disconnect"} {
+		t.Run(name, func(t *testing.T) {
+			ws := t.TempDir()
+			fake := filepath.Join(t.TempDir(), "grok")
+			script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.116'; exit 0; fi\n: > started\nsleep 2\n: > survived\n"
+			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			outbound, inbound, drop := make(chan wire.Frame, 4), make(chan wire.Frame, 64), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				go func() {
+					for {
+						var frame wire.Frame
+						if conn.ReadJSON(&frame) != nil {
+							return
+						}
+						if frame.Type == wire.TypeRemoteAgentResponse {
+							inbound <- frame
+						}
+					}
+				}()
+				for {
+					select {
+					case frame := <-outbound:
+						if conn.WriteJSON(frame) != nil {
+							return
+						}
+					case <-drop:
+						return
+					case <-ctx.Done():
+						return
+					}
+				}
+			}))
+			defer server.Close()
+			link := NewRelayLink(ctx, &Config{MachineID: "m-target", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: ws,
+				Heartbeat: 50 * time.Millisecond, AgentBins: map[string]AgentSpec{"grok": {Bin: fake}}}, zap.NewNop())
+			done := make(chan error, 1)
+			go func() { done <- link.ConnectOnce(ctx) }()
+			defer func() { cancel(); <-done }()
+			send := func(kind wire.Type, payload any) {
+				t.Helper()
+				frame, err := wire.NewFrame(kind, payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				outbound <- frame
+			}
+			// 真实服务端先回握手、协商工作区限制，之后的请求都带着策略。
+			policy := &wire.WorkspacePolicy{}
+			send(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapWorkspaceJailV1}, WorkspacePolicy: policy})
+			request := wire.RemoteAgentRequest{ReqID: "r-write", Agent: "grok", Prompt: "清理", TargetMachineID: "m-target", WorkspacePolicy: policy,
+				PermissionMode: "automationWrite", ToolProfile: wire.ToolProfileBot}
+			stop := wire.RemoteAgentCancel{ReqID: "r-write"}
+			if name == "cancel before request" {
+				send(wire.TypeRemoteAgentCancel, stop)
+			}
+			send(wire.TypeRemoteAgentRequest, request)
+			switch name {
+			case "cancel right after request":
+				send(wire.TypeRemoteAgentCancel, stop)
+			case "disconnect":
+				for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					if _, err := os.Stat(filepath.Join(ws, "started")); err == nil {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the agent never started")
+					}
+				}
+				close(drop)
+			}
+			if name != "disconnect" {
+				select {
+				case frame := <-inbound:
+					var response wire.RemoteAgentResponse
+					if err := frame.Decode(&response); err != nil || response.Status != wire.RemoteStatusError {
+						t.Fatalf("response = %+v, %v", response, err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("no response")
+				}
+			}
+			time.Sleep(3 * time.Second) // 假进程 2 秒后落标记：没被收掉就会出现
+			if _, err := os.Stat(filepath.Join(ws, "survived")); !os.IsNotExist(err) {
+				t.Fatalf("the agent kept running: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(ws, "started")); name == "cancel before request" && !os.IsNotExist(err) {
+				t.Fatalf("a cancelled request still started: %v", err)
 			}
 		})
 	}
