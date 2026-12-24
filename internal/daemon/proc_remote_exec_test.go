@@ -788,7 +788,10 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 				}
 				outbound <- frame
 			}
-			request := wire.RemoteAgentRequest{ReqID: "r-write", Agent: "grok", Prompt: "清理", TargetMachineID: "m-target",
+			// 真实服务端先回握手、协商工作区限制，之后的请求都带着策略。
+			policy := &wire.WorkspacePolicy{}
+			send(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapWorkspaceJailV1}, WorkspacePolicy: policy})
+			request := wire.RemoteAgentRequest{ReqID: "r-write", Agent: "grok", Prompt: "清理", TargetMachineID: "m-target", WorkspacePolicy: policy,
 				PermissionMode: "automationWrite", ToolProfile: wire.ToolProfileBot}
 			stop := wire.RemoteAgentCancel{ReqID: "r-write"}
 			if name == "cancel before request" {
