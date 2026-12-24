@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
-	"github.com/gorilla/websocket"
 	"github.com/lumenlanai/kite/wire"
 )
 
