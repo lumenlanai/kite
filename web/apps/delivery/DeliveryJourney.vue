@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 历程：一个产品是一版一版走过来的。上面是一条长路，下面是选中的那一版；默认停在当前版本。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { KButton } from '../../packages/kite-app-ui/src'
 import DeliveryBlank from './DeliveryBlank.vue'
 import DeliveryHead from './DeliveryHead.vue'
@@ -22,7 +22,9 @@ const line = computed(() => {
   return since && since === one ? t('delivery.journey.since', { date: when(since.date!, 'full'), n }) : t('delivery.journey.line', { v: one.version, n })
 })
 const track = ref<{ focus: () => void }>()
-onMounted(() => { if (matchMedia('(hover: hover)').matches) setTimeout(() => { if (document.activeElement === document.body) track.value?.focus() }, 60) })
+let later: ReturnType<typeof setTimeout> | undefined
+onMounted(() => { if (matchMedia('(hover: hover)').matches) later = setTimeout(() => { if (document.activeElement === document.body) track.value?.focus() }, 60) })
+onBeforeUnmount(() => clearTimeout(later))
 </script>
 <template>
   <section class="delivery-page dj" data-testid="delivery-journey">
