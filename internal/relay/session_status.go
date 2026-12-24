@@ -14,6 +14,7 @@ import (
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // session_status.go —— 派发事件协议 v1：派出的会话经 report_status 向派发者自述状态。
@@ -212,6 +213,9 @@ func (a *App) agentReportStatus(ctx context.Context, c agentCredential, raw json
 	}
 	if len(refs) > 0 {
 		detail["refs"] = refs
+	}
+	if sess.Phase == wire.PhaseTurnRunning && sess.PhaseGeneration != "" {
+		detail["generation"] = sess.PhaseGeneration // relay 重启后凭它认出「提问那一轮自己的收尾」
 	}
 	if p.Need != nil {
 		if p.State != sessiontools.StatusNeedsInput && p.State != sessiontools.StatusNeedsApproval {
