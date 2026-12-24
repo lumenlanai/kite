@@ -778,6 +778,11 @@ func (a *App) authorizeOpsTool(ctx context.Context, member, serviceID, name stri
 	switch access {
 	case "available", "authorized":
 	case "disabled":
+		// A plugin waiting for its account has its service off: name what is
+		// missing, as the agent entry does.
+		if install, err := a.addons.getInstall(ctx, service.AddonInstallID); err == nil && install.awaitsAccount() {
+			return service, tool, mcpFailure("mcp_binding_required", "")
+		}
 		return service, tool, mcpFailure("mcp_service_disabled", "")
 	case "revoked", "shadowed":
 		return service, tool, mcpFailure("mcp_access_revoked", "")

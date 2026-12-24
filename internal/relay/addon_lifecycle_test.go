@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -47,8 +48,9 @@ type addonFixtureOptions struct {
 	assets                        map[string][]byte
 	listStatus                    int
 	// platform packages differ from the "any" one: they alone carry bin/server.
-	also   string // a second platform
-	native string
+	also    string // a second platform
+	native  string
+	minCore string
 }
 
 func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
@@ -99,7 +101,7 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 	release, err := json.Marshal(addon.Release{
 		Name: fixture.name, Version: version, Protocol: protocol, Source: "third_party",
 		ManifestSHA256: hex.EncodeToString(manifestSHA[:]),
-		Artifacts:      artifacts,
+		Artifacts:      artifacts, MinCore: fixture.minCore,
 	})
 	mcpCheck.NoError(t, err)
 	a.addons.download = &http.Client{Transport: opsTestTransport(func(request *http.Request) (*http.Response, error) {
@@ -930,8 +932,16 @@ func testCloudPlatformPackage(t *testing.T) {
 	app, _, daemon := setupMCP(t)
 	runner := newPluginRunner("fixture-runner-token", t.TempDir())
 	t.Cleanup(func() { _ = runner.host.Close() })
+	var hold atomic.Bool
+	preparing, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
 	app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token",
 		http: &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/v1/prepare" && hold.CompareAndSwap(true, false) {
+				close(preparing)
+				<-resume
+			}
 			reply := httptest.NewRecorder()
 			runner.routes().ServeHTTP(reply, r)
 			return reply.Result(), nil
@@ -952,6 +962,30 @@ func testCloudPlatformPackage(t *testing.T) {
 	called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "cloudpkg_read"})
 	mcpCheck.Equal(t, "", called.ErrorCode)
 	mcpCheck.Contains(t, string(called.Data), "from the platform package")
+	// The runner comes back while an update is being prepared on it.
+	serveSignedAddonFixture(t, app, "official", "1.1.0", "", addonFixtureOptions{name: "cloudpkg", prefix: "cloudpkg",
+		platform: addonRunnerPlatform, servers: `{"mosaic":{"type":"stdio","command":"./bin/server"}}`, native: cloudPackageServer})
+	runner.app.addons.download = app.addons.download
+	hold.Store(true)
+	_, err = app.upgradeAddon(t.Context(), "user-alice", id, "1.1.0", "", true)
+	mcpCheck.NoError(t, err)
+	<-preparing
+	before, err := app.addons.getInstall(t.Context(), id)
+	mcpCheck.NoError(t, err)
+	app.addons.runnerHealthy = false
+	mcpCheck.True(t, app.checkAddonRunner(t.Context(), time.Now()))
+	pending, err := app.addons.getInstall(t.Context(), id)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "1.1.0", pending.PendingVersion.String, pending.Code.String)
+	mcpCheck.Equal(t, before.PrepareID.String, pending.PrepareID.String, "the runner was asked a second time")
+	release()
+	for deadline := time.Now().Add(10 * time.Second); pending.Version != "1.1.0"; time.Sleep(20 * time.Millisecond) { // poll-ok: the installed version
+		if time.Now().After(deadline) {
+			t.Fatal("the update did not finish", pending.Code.String)
+		}
+		pending, err = app.addons.getInstall(t.Context(), id)
+		mcpCheck.NoError(t, err)
+	}
 }
 
 // testPackedFolderProgram: a folder's one package is what its computer runs,
@@ -1096,9 +1130,9 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 	var reads atomic.Int32
 	var down atomic.Bool
 	// publish adds a version to the directory; this relay only learns of it by reading.
-	publish := func(version, prefix string) {
+	publish := func(version, prefix string, minCore ...string) {
 		known := app.addons.catalog.index
-		serveSignedAddonFixture(t, app, "official", version, "", addonFixtureOptions{name: "atlas", prefix: prefix})
+		serveSignedAddonFixture(t, app, "official", version, "", addonFixtureOptions{name: "atlas", prefix: prefix, minCore: strings.Join(minCore, "")})
 		next := *app.addons.catalog.index
 		next.GeneratedAt = time.Now().UTC().Add(time.Duration(len(next.Plugins)) * time.Second)
 		body, err := json.Marshal(next)
@@ -1189,7 +1223,8 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 	}
 	mcpCheck.Contains(t, web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusServiceUnavailable), "plugin_unavailable")
 	down.Store(false)
-	later()
+	// A failed read is shared only briefly: the directory is asked again.
+	app.addons.directory.at = time.Now().Add(-addonDirectoryRetry)
 	mcpCheck.Equal(t, "", view(http.MethodPost, path+":check-update").AvailableVersion)
 	// A new prefix that another plugin holds is still refused.
 	official := app.addons.download
@@ -1199,6 +1234,42 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 	publish("1.2.0", "charts")
 	later()
 	mcpCheck.Contains(t, web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusConflict), "plugin_prefix_taken")
+	// A version that needs a later core is neither installed nor offered.
+	product := buildVersion
+	t.Cleanup(func() { buildVersion = product })
+	app.readBuildInfo = func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
+	}
+	// The older update already offered is withdrawn too, by a check and by the
+	// background read of the directory.
+	for _, needs := range []struct {
+		offered, version, minCore string
+		background                bool
+	}{{"1.3.0", "1.4.0", "0.53.0", false}, {"1.5.0", "1.6.0", "v0.53.0", true}} {
+		buildVersion = "v0.52.0"
+		publish(needs.offered, "atlas")
+		later()
+		offered := view(http.MethodPost, path+":check-update")
+		mcpCheck.Equal(t, needs.offered, offered.AvailableVersion)
+		publish(needs.version, "atlas", needs.minCore)
+		later()
+		if needs.background {
+			mcpCheck.NoError(t, app.refreshAddonIndex(t.Context(), nil, app.addons.catalog.keys))
+		} else {
+			for _, reply := range []string{
+				web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusUnprocessableEntity),
+				web.do("alice", http.MethodPost, path+":upgrade", gin.H{"version": needs.version, "previewHash": offered.AvailablePreviewHash}, http.StatusUnprocessableEntity),
+				web.do("alice", http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "atlas"}, http.StatusUnprocessableEntity),
+			} {
+				mcpCheck.Contains(t, reply, `"needCore":"`+needs.minCore+`"`)
+			}
+		}
+		mcpCheck.Equal(t, "", view(http.MethodGet, path).AvailableVersion)
+	}
+	buildVersion = "v0.53.0-rc1" // a candidate has what its release has
+	mcpCheck.Equal(t, "1.6.0", view(http.MethodPost, path+":check-update").AvailableVersion)
+	buildVersion = "dev" // a build without a release version is not held back
+	mcpCheck.Equal(t, "1.6.0", view(http.MethodPost, path+":check-update").AvailableVersion)
 }
 
 // testUpdateBeforeConnecting: a plugin that waits for its account takes a new
@@ -1261,6 +1332,23 @@ func testUpdateBeforeConnecting(t *testing.T) {
 			ready(update())
 		}
 		waits(final)
+		// A reconnect has nothing to prepare for it, and a call from the page
+		// says what it waits for.
+		others, err := app.addons.listHeldInstalls(t.Context(), "m-mcp-fixture")
+		mcpCheck.NoError(t, err)
+		var inventory wire.AddonInventory
+		for _, other := range others {
+			if other.ID != prepare.InstallID {
+				inventory.Held = append(inventory.Held, wire.AddonHeld{InstallID: other.ID, Version: other.Version})
+			}
+		}
+		app.reconcileMachineAddons("m-mcp-fixture", daemon, inventory)
+		waits(final)
+		service, err := app.addonService(t.Context(), prepare.InstallID)
+		mcpCheck.NoError(t, err)
+		called := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls",
+			gin.H{"serviceId": service.ID, "tool": "read", "arguments": gin.H{}, "idempotencyKey": "waiting-" + name})
+		mcpCheck.Contains(t, called.Body.String(), "mcp_binding_required")
 		web.do("alice", http.MethodPost, path+"/connection/secret", gin.H{"methodId": "token", "name": name, "fields": gin.H{"token": "fixture-key"}}, http.StatusOK)
 		ready(awaitPrepare(final))
 		awaitAddonActive(t, app, prepare.InstallID)
