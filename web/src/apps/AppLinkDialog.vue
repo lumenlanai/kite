@@ -15,6 +15,7 @@ import { useAuthStore } from '../stores/auth'
 import { useFleetStore } from '../stores/fleet'
 import { APP_ERROR_CODES } from '../wire/apps'
 import type { Session } from '../wire/view'
+import { sessionIdentityLabel } from '../util/format'
 import { linkChange, ownSession, picksOf, type LinkOption, type LinkPicks } from './appLinks'
 
 const props = defineProps<{ installId: string; linkKey: string; options: LinkOption[]; cover: string }>()
@@ -40,7 +41,7 @@ let closed = false
 // ── 列表：已关联的在最前，其余按开始时间从新到旧；排好后只往后接，状态变化或取到更早的都不挪动已显示的行 ──
 const machineName = (id: string) => { const m = fleet.machines.find((x) => x.id === id); return m?.displayName || m?.hostname || '' }
 const mine = (s: Session) => ownSession(s, auth.user?.id ?? '')
-const sessionRow = (s: Session): Row => ({ kind: 'session', id: s.id, title: agentWorkLabel(s), sub: [s.agent, machineName(s.machineId)].filter(Boolean).join(' · ') })
+const sessionRow = (s: Session): Row => ({ kind: 'session', id: s.id, title: agentWorkLabel(s), sub: [sessionIdentityLabel(s.agent, s.vendor), machineName(s.machineId)].filter(Boolean).join(' · ') })
 function candidates(): Row[] {
   const list: { at: string; row: Row }[] = []
   for (const s of fleet.sessions) {

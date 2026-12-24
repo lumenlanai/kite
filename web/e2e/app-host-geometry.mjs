@@ -278,6 +278,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     await page.locator(T('app-link-save')).click()
     await page.locator('.toast, [data-testid^="toast"]').first().waitFor({ timeout: 8000 })
     check(same(before, await layout()), `${tag} 勾选、保存失败的提示出现后弹框里的行挪动了`)
+    await page.locator(T('toast')).first().waitFor({ state: 'detached', timeout: 10_000 })
     await page.locator(T(`app-link-covers-${first}`)).click()
     await page.locator(T('app-link-reqs')).waitFor()
     check(same(box, await dialogChecks(page, `${tag} 选要求`, '.gm-box', vp)), `${tag} 进入选要求后弹框大小变了`)
