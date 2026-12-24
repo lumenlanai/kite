@@ -274,7 +274,7 @@ function close() {
 .al-none { margin: 0; padding: 48px 0; color: var(--ink-faint); font-size: 13px; text-align: center; }
 .al-none p { margin: 0 0 12px; }
 @media (max-width: 680px) {
-  .al-row { flex-wrap: wrap; gap: 0 10px; padding: 6px 0; }
+  .al-row:not(.al-pick) { flex-wrap: wrap; gap: 0 10px; padding: 6px 0; }
   .al-row > .al-pick { flex-basis: 60%; }
   .al-covers { order: 3; margin-left: 28px; text-align: left; }
 }

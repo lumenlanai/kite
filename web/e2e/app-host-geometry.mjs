@@ -282,6 +282,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     await page.locator(T(`app-link-covers-${first}`)).click()
     await page.locator(T('app-link-reqs')).waitFor()
     check(same(box, await dialogChecks(page, `${tag} 选要求`, '.gm-box', vp)), `${tag} 进入选要求后弹框大小变了`)
+    check(await page.locator(`${T('app-link-reqs')} label`).evaluateAll((rows) => rows.length === 32 && rows.every((r) => r.children[1].getBoundingClientRect().left >= r.children[0].getBoundingClientRect().right)), `${tag} 选要求：文字没有排在复选框右边`)
     await shot('link-requirements')
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
