@@ -32,6 +32,23 @@ const memberWaitingWindow = 6 * time.Hour
 // memberWaitingSeenAfter：主持已经看到（提醒送到、其后做完过一轮）的，多等到这时仍没处理才催。
 const memberWaitingSeenAfter = time.Hour
 
+type memberWaitingCacheKey struct {
+	Owner, Notice string
+}
+type memberWaitingCacheSeed struct{}
+
+func newMemberWaitingHostCache(r *cache.Registry) *cache.External[memberWaitingCacheKey, time.Time] {
+	return cache.NewExternal(r, cache.ExternalSpec[memberWaitingCacheKey, time.Time]{
+		Name: "action.member_waiting_host.done", Source: "action.member_waiting_host.delivery",
+		TTL: memberWaitingWindow, MaxStale: memberWaitingWindow, MaxEntries: 4096,
+		Owner: func(k memberWaitingCacheKey) string { return k.Owner },
+		Load: func(ctx context.Context, _ memberWaitingCacheKey) (time.Time, bool, error) {
+			at, ok := ctx.Value(memberWaitingCacheSeed{}).(time.Time)
+			return at, ok, nil
+		},
+	})
+}
+
 // eventNoticeReceived 是内部记录：一条成员提醒已送到收件对话（SessionID 是收件对话，cursor 是送到的那条事件）。
 // 它不是成员事件（isMemberEvent 不认它），直接追加进事件日志，不叫醒任何人。
 const eventNoticeReceived = "relay.notice_received"

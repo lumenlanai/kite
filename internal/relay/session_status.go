@@ -14,6 +14,7 @@ import (
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // session_status.go —— 派发事件协议 v1：派出的会话经 report_status 向派发者自述状态。
