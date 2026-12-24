@@ -270,6 +270,8 @@ export const useConvStore = defineStore('conv', () => {
   // detached 期间：缓冲满了丢过（回尾时改发 latest）/ 遇到过版本缺口（尾部状态已不可信）。
   const bufferLost = new Set<string>()
   const tailStale = new Set<string>()
+  // 要尾页却收到整窗、已经为此重取过整窗的对话：拿到真正的尾页前不再重取，避免来回循环。
+  const wholeRefetched = new Set<string>()
   // 视口往哪个方向走（决定 older / newer 谁先出队）。
   const scrollDir = new Map<string, 'up' | 'down'>()
   // 索引刷新：上次发出时刻、合并中的定时器、是否要全量。
@@ -336,6 +338,7 @@ export const useConvStore = defineStore('conv', () => {
     indexFull.delete(key)
     syncing.delete(key)
     tailHeld.delete(key)
+    wholeRefetched.delete(key)
     releaseHeld(key)
     refreshSync(key)
   }
@@ -1081,7 +1084,15 @@ export const useConvStore = defineStore('conv', () => {
   function onTail(key: string, snap: ConvSnapshot, f?: Pending) {
     const e = entries[key]!
     syncing.delete(key)
-    if (!snap.tail) return
+    if (!snap.tail) {
+      // 电脑端中途不再入库时回的是整窗：重取一次整窗，不让画面停在旧内容上。
+      if (e.stored && !e.detached && !wholeRefetched.has(key)) {
+        wholeRefetched.add(key)
+        requestSnapshot(key, { replace: true })
+      }
+      return
+    }
+    wholeRefetched.delete(key)
     if (e.detached) {
       tailStale.add(key)
       return
