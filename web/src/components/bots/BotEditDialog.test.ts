@@ -150,7 +150,7 @@ describe('自动编辑弹框', () => {
     expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[true, false], [false, true]])
     expect(el('files-why').textContent).toBe('在自动任务里只能查看，不能改文件。')
     await pickAgent(5)
-    expect(el('files-why').textContent).toBe('这个智能体暂时不能这样用，请换一个。')
+    expect(el('files-why').textContent).toBe('这个智能体暂时不能选这一项。')
     expect(document.body.textContent).not.toContain('not_a_known_code')
   })
 
