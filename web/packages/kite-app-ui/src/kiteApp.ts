@@ -47,6 +47,7 @@ export interface ToolInfo {
 }
 
 export type HostTarget = 'plugin' | 'plugin.add' | 'ops.connect' | 'device' | 'server.terminal' | 'server.join' | 'server.release'
+  | 'session' | 'action' | 'decision' | 'action.file' | 'session.new' | 'link.pick'
 
 /** 宿主回的错误：code 是错误码（如 ops_call_rejected），rpcCode 是 JSON-RPC 数字码。 */
 export class KiteAppError extends Error {
