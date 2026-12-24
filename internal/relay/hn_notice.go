@@ -48,7 +48,7 @@ func hnCategory(kind string, detail map[string]any) string {
 	case sessiontools.EventSubmissionRequested:
 		return hnCatReview
 	case sessiontools.EventMemberWaitingHost:
-		// 交审或等输入超过 10 分钟没人接：单独算催办，不能读起来像又交了一次。
+		// 交审或等输入久了没人接（时点见 sweepMembersWaitingHost）：单独算催办，不能读起来像又交了一次。
 		if str("subject") == "submission" {
 			return hnCatNudgeReview
 		}
