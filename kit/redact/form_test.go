@@ -72,6 +72,9 @@ func TestFindSecretFormCatchesPGPAndTokenAssignments(t *testing.T) {
 		"planeKey=Qw3rTy7uIo9pAs5d",
 		`{"laneKey":"WAITFIX19","apiKey":"Qw3rTy7uIo9pAs5d"}`,
 		`{"laneKey":"ghp_CANARY0123456789abcdefghijklmnopqrstuv"}`,
+		"laneKey=WAITFIX19;apiKey=Qw3rTy7uIo9pAs5d",
+		"laneKey=WAITFIX19|token=Qw3rTy7uIo9pAs5d",
+		"laneKey=WAITFIX19(secret=Qw3rTy7uIo9pAs5d)",
 	} {
 		if _, found := FindSecretForm([]byte(s)); !found {
 			t.Errorf("应被拒收: %s", s)

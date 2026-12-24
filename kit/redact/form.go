@@ -56,8 +56,12 @@ var formRules = []formRule{
 }
 
 // memberKeyAssignment：laneKey 是成员的名字（字母加数字），字段名里带 key 但不是密钥。
-// 只认这一个完整字段名；值本身长得像密钥的仍由上面按形态的规则拦下。
-var memberKeyAssignment = regexp.MustCompile(`(?i)^(?:[a-z0-9_-]+\.)*lane_?key\s*["']?\s*[:=]`)
+// 只认这一个字段名（前缀只认 lane.），且取值整个是成员名的样子；取值后面粘着别的内容就照常拦。
+// 值本身长得像已知令牌的仍由上面按形态的规则拦下。
+var (
+	memberKeyAssignment = regexp.MustCompile(`(?i)^(?:lane\.)?lane_?key\s*["']?\s*[:=]`)
+	memberName          = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
 
 var versionPattern = regexp.MustCompile(`^[vV]?\d+(\.\d+)+([-+_.][A-Za-z0-9.]+)*$`)
 
@@ -134,7 +138,7 @@ func scanForms(data []byte) (kind string, found bool) {
 	for _, r := range formRules {
 		for _, m := range r.re.FindAllSubmatch(data, -1) {
 			val := m[r.group]
-			if r.kind == "assigned-secret" && memberKeyAssignment.Match(m[0]) {
+			if r.kind == "assigned-secret" && memberKeyAssignment.Match(m[0]) && memberName.Match(val) {
 				continue
 			}
 			if r.check == nil || r.check(string(val)) {
