@@ -8,14 +8,14 @@ import DeliveryField from './DeliveryField.vue'
 
 const props = defineProps<{ open: boolean; product?: DeliveryProduct; choices: DeliveryChoices }>()
 const emit = defineEmits<{ close: []; save: [value: DeliverySave] }>()
-const form = reactive({ name: '', milestoneProject: '', acceptanceProject: '', repo: '', candidatePattern: '', releasePattern: '', environmentUrl: '' })
+const form = reactive({ name: '', milestoneProject: '', acceptanceProject: '', repo: '', branchPattern: '', candidatePattern: '', releasePattern: '', environmentUrl: '' })
 const tried = ref(false)
 watch(() => props.open, (open) => {
   if (!open) return
   const p = props.product
   tried.value = false
   Object.assign(form, {
-    name: p ? lt(p.name) : '', milestoneProject: p?.milestoneProject ?? '', acceptanceProject: p?.acceptanceProject ?? '', repo: p?.repo ?? '',
+    name: p ? lt(p.name) : '', milestoneProject: p?.milestoneProject ?? '', acceptanceProject: p?.acceptanceProject ?? '', repo: p?.repo ?? '', branchPattern: p?.branchPattern ?? '',
     candidatePattern: p?.candidatePattern ?? 'v*-rc*', releasePattern: p?.releasePattern ?? 'v*', environmentUrl: p?.environmentUrl ?? '',
   })
 }, { immediate: true })
@@ -49,6 +49,7 @@ function submit() {
       <DeliveryField :label="t('delivery.product.repo')">
         <select v-model="form.repo" class="delivery-input"><option value="">{{ t('delivery.product.noRepo') }}</option><option v-for="o in choices.repo" :key="o.value" :value="o.value">{{ o.label }}</option></select>
       </DeliveryField>
+      <DeliveryField :label="t('delivery.product.branch')"><input v-model="form.branchPattern" class="delivery-input is-mono" spellcheck="false" /></DeliveryField>
       <div class="delivery-pair">
         <DeliveryField :label="t('delivery.product.candidate')" :error="show('candidatePattern')"><input v-model="form.candidatePattern" class="delivery-input is-mono" spellcheck="false" /></DeliveryField>
         <DeliveryField :label="t('delivery.product.release')" :error="show('releasePattern')"><input v-model="form.releasePattern" class="delivery-input is-mono" spellcheck="false" /></DeliveryField>

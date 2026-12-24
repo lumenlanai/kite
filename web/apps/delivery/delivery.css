@@ -9,7 +9,7 @@
 .delivery-root .k-tag.is-sm { flex: none; }
 .delivery-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--k-text-2); cursor: pointer; }
 .delivery-icon:hover { background: var(--k-surface-2); color: var(--k-text); }
-.delivery-pick, .delivery-sm { display: none; }
+.delivery-pick, .delivery-menu { display: none; }
 .delivery-form { display: flex; flex-direction: column; gap: 4px; }
 .delivery-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .delivery-input { display: block; width: 100%; min-height: 34px; padding: 6px 10px; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-bg); color: var(--k-text); font: inherit; font-size: 13px; }
@@ -20,11 +20,32 @@ textarea.delivery-input { height: 78px; line-height: 1.55; resize: none; }
 textarea.delivery-input:focus-visible { outline: 2px solid var(--k-ring); outline-offset: 1px; }
 .delivery-wide .k-dialog { width: min(820px, 100%); }
 .delivery-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-/* 窄屏：左栏收成标题栏里的产品下拉，地方留给当前版本 */
+.delivery-mid .k-dialog { width: min(600px, 100%); }
+/* 一屏只有一个实心按钮：当前该点的那个 */
+.k-btn.delivery-solid { min-height: 34px; border-color: var(--k-accent-solid); background: var(--k-accent-solid); color: var(--k-on-accent); font-weight: 600; }
+.k-btn.delivery-solid:hover:not(:disabled) { background: color-mix(in srgb, var(--k-accent-solid) 88%, #000); color: var(--k-on-accent); }
+/* 弹框里的行列表 */
+.delivery-rows { margin: 0; padding: 0; list-style: none; }
+.delivery-rows li { display: flex; align-items: center; gap: 12px; min-height: 58px; border-top: var(--k-bw) solid var(--k-line-2); }
+.delivery-pickrow { flex: 1 1 auto; display: block; min-width: 0; padding: 6px 8px; border: 0; border-radius: 8px; background: none; text-align: left; }
+button.delivery-pickrow { cursor: pointer; }
+button.delivery-pickrow:hover { background: var(--k-surface-2); }
+.delivery-pickrow b, .delivery-pickrow small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.delivery-pickrow b { font-size: 13.5px; font-weight: 500; }
+.delivery-pickrow small { color: var(--k-text-3); font-size: 12px; }
+.delivery-pager { display: inline-flex; align-items: center; gap: 10px; margin-right: auto; color: var(--k-text-3); font-size: 12px; }
+.delivery-warn { color: var(--k-warn); }
+.delivery-menu { position: relative; }
+.delivery-menu ul { position: absolute; top: 34px; right: 0; z-index: 20; min-width: 148px; margin: 0; padding: 5px; border: var(--k-bw) solid var(--k-line); border-radius: 10px; background: var(--k-surface); box-shadow: var(--k-shadow-lg); list-style: none; }
+.delivery-menu li button { width: 100%; min-height: 38px; padding: 0 10px; border: 0; border-radius: 7px; background: none; font-size: 13.5px; text-align: left; white-space: nowrap; }
+/* 窄屏：左栏收成标题栏里的产品下拉，整页一条滚动条 */
 @media (max-width: 680px) {
-  .delivery-root .k-shell { grid-template-rows: minmax(0, 1fr); padding: 8px; }
-  .delivery-root .k-rail, .delivery-root .k-main-head h2, .delivery-root .delivery-facts, .delivery-root .delivery-edit { display: none; }
-  .delivery-root .k-main-actions { gap: 2px; }
+  .delivery-root { height: auto; }
+  .delivery-root .k-shell { grid-template-rows: auto; height: auto; min-height: 100dvh; padding: 0; overflow: visible; }
+  .delivery-root .k-main { min-height: 100dvh; overflow: visible; border: 0; border-radius: 0; }
+  .delivery-root .k-rail, .delivery-root .k-main-head h2, .delivery-root .delivery-facts, .delivery-root .delivery-wideonly { display: none; }
   .delivery-root .k-main-head { gap: 6px; padding-inline: 12px; }
-  .delivery-pick, .delivery-sm { display: inline-grid; }
+  .delivery-pick { display: inline-grid; }
+  .delivery-menu { display: block; }
+  .delivery-pickrow b { white-space: normal; }
 }
