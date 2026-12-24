@@ -162,6 +162,52 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 				app.mcpManagementAllowed(Identity{Actor: "user-alice"}, nil, name), name)
 		}
 	}
+	t.Run("an agent sets up a composed app", func(t *testing.T) {
+		lapp, lrouter, ldaemon := setupMCP(t)
+		publishLoopPlugin(t, lapp, "davit", "1.5.0", loopCredentialFixture)
+		publishLoopApp(t, lapp, "loopagent", "2.6.0", loopDependency("davit", "1.0.0", false))
+		call := func(method string, input, out any) {
+			t.Helper()
+			response := mcpTestCall(t, lapp, ldaemon, "s-mcp-fixture", method, input)
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, response.Status, response.Message)
+			if out != nil {
+				mcpCheck.NoError(t, json.Unmarshal(response.Data, out))
+			}
+		}
+		var found wire.PluginCatalogPage
+		call(sessiontools.SearchPlugins, gin.H{"query": "loop"}, &found)
+		mcpCheck.True(t, len(found.Items) == 1 && found.Items[0].App && len(found.Items[0].Dependencies) == 1, found.Items)
+		var pending wire.PluginInstallResult
+		call(sessiontools.InstallPlugin, gin.H{"name": "loopagent", "reason": "Set up the loop", "idempotencyKey": "loop-agent"}, &pending)
+		mcpCheck.Equal(t, "needs_confirmation", pending.Status)
+		person := relaytestHTTP(lrouter, "alice")
+		approved := person.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
+		mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+		// Which accounts to connect comes from the plan alone.
+		connected := 0
+		for _, step := range pending.Plan {
+			if step.Action != "connect" {
+				continue
+			}
+			connectLoopPlugin(t, lapp, person, "user", "user-alice", step.Plugin)
+			connected++
+		}
+		mcpCheck.Equal(t, 1, connected)
+		installed := awaitNamedAddon(t, lapp, "user-alice", "loopagent")
+		var view wire.PluginView
+		call(sessiontools.GetPlugin, gin.H{"installId": installed.ID}, &view)
+		mcpCheck.Equal(t, "ready", view.AppState)
+		guide := mcpTestCall(t, lapp, ldaemon, "s-mcp-fixture", sessiontools.ReadSkill, gin.H{"name": "loopagent"})
+		mcpCheck.Contains(t, string(guide.Data), "then open the app")
+		var opened map[string]any
+		call(sessiontools.OpenApp, gin.H{"name": "loopagent"}, &opened)
+		mcpCheck.Equal(t, "/apps/loopagent", opened["url"])
+		mcpCheck.True(t, opened["appState"] == nil, opened)
+		var written, data wire.AppData
+		call(sessiontools.SetAppData, gin.H{"app": "loopagent", "key": "board", "value": "main", "expectedVersion": 0}, &written)
+		call(sessiontools.GetAppData, gin.H{"app": "loopagent"}, &data)
+		mcpCheck.True(t, written.Version == 1 && data.Version == 1 && string(data.Values["board"]) == `"main"`, data)
+	})
 	t.Run("J11 agent connects an account", func(t *testing.T) {
 		capp, crouter, cdaemon := setupMCP(t)
 		t.Cleanup(func() {

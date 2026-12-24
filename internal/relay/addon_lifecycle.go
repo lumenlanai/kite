@@ -53,8 +53,10 @@ type addonInstallInput struct {
 	ConnectMethod  string           `json:"connectMethod,omitempty"`
 	IdempotencyKey string           `json:"idempotencyKey,omitempty"`
 	Reason         string           `json:"reason,omitempty"`
-	defaultInstall bool
-	actor          string
+	// WithDependencies also brings up what the app depends on; unset means yes.
+	WithDependencies *bool `json:"withDependencies,omitempty"`
+	defaultInstall   bool
+	actor            string
 	// serviceID is the service id allotted when a confirmation card opened,
 	// from the requester and idempotency key; empty derives it from the caller.
 	serviceID string
@@ -124,7 +126,8 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 	a.cacheAddonIcon(ctx, candidate)
 	out := candidate.preview(input)
 	a.describePreviewConnect(ctx, actor, input, candidate, &out.Permissions)
-	return out, nil
+	err = a.describeDependencies(ctx, actor, scope, candidate.Manifest, &out)
+	return out, err
 }
 
 func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPreview {
@@ -136,6 +139,11 @@ func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPrevi
 	}
 	if manifest.Icon != nil {
 		listing.IconSHA256 = manifest.Icon.SHA256
+	}
+	for _, dep := range manifest.Dependencies {
+		listing.Dependencies = append(listing.Dependencies, wire.PluginDependencyRef{
+			Plugin: dep.Plugin, Name: wire.LocalText{ZH: dep.Plugin, EN: dep.Plugin}, Optional: dep.Optional,
+		})
 	}
 	locator, _ := json.Marshal(addonInstallInput{
 		Name: input.Name, Version: input.Version, URL: input.URL, Path: input.Path, MachineID: input.MachineID,
@@ -216,6 +224,42 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
+	if len(candidate.Manifest.Dependencies) > 0 {
+		// Nothing is installed for an app that could not be installed itself.
+		if _, err := a.addonInstallNamed(ctx, scope, scopeID, candidate.Manifest.Name); errors.Is(err, sql.ErrNoRows) {
+			if err := a.addonCanClaim(candidate.Manifest, source, scope, scopeID, "", false); err != nil {
+				return wire.PluginInstallResult{}, err
+			}
+		}
+	}
+	input.Scope, input.ScopeID = scope, scopeID
+	steps, stopped, err := a.installDependencies(ctx, who, input, candidate.Manifest, runOn)
+	if err != nil {
+		return wire.PluginInstallResult{}, err
+	}
+	if stopped {
+		return incompleteInstall(steps, candidate.Manifest.Name, "pending", ""), nil
+	}
+	result, err := a.installCandidate(ctx, who, input, candidate, runOn, suggestion)
+	switch {
+	case steps == nil:
+		return result, err
+	case err != nil:
+		return incompleteInstall(steps, candidate.Manifest.Name, "failed", mcpFailureCode(err)), nil
+	}
+	status := "done"
+	if result.Status == "already_installed" {
+		status = "skipped"
+	}
+	result.Steps = append(steps, wire.PluginStep{Plugin: candidate.Manifest.Name, Status: status})
+	return result, nil
+}
+
+// installCandidate installs one checked package, in one transaction.
+func (a *App) installCandidate(ctx context.Context, who mcpCaller, input addonInstallInput, candidate addonCandidate,
+	runOn wire.PluginRunOn, suggestion *wire.OpsCredentialRef) (wire.PluginInstallResult, error) {
+	actor, scope, scopeID := who.member, input.Scope, input.ScopeID
+	source := wire.PluginSource(candidate.Release.Source)
 	serviceID := input.serviceID
 	if serviceID == "" {
 		serviceID = addonServiceID(actor, input.IdempotencyKey)
@@ -501,6 +545,7 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 	for _, card := range manifest.Cards {
 		view.Cards = append(view.Cards, wire.PluginCard{ID: card.ID, Position: card.Position, Kind: card.Kind, Title: wire.LocalText(card.Title)})
 	}
+	a.addDependencyView(ctx, actor, install, manifest, &view)
 	return view
 }
 
@@ -1046,6 +1091,10 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	}
 	if manifest.Name != release.Name || manifest.Version != release.Version || manifest.Protocol != release.Protocol {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
+	}
+	// From 1.3 an agent has to be able to read how to use a plugin it installs.
+	if files.Skill == "" && manifest.NeedsGuide() {
+		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch", Field: "skills"}
 	}
 	if err := a.validateAddonAppManifest(manifest, wire.PluginSource(release.Source)); err != nil {
 		return addonCandidate{}, err

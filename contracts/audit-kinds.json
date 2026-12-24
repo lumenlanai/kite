@@ -95,6 +95,7 @@
     "memory.forget",
     "memory.write",
     "permission.decision",
+    "plugin.dependency_blocked",
     "release",
     "remote.agent",
     "remote.exec",

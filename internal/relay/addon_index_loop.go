@@ -180,6 +180,12 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 		}
 	}
 	view := a.addonView(ctx, actor, install, service, manifest)
+	if candidate.Manifest != nil && view.AvailableDiff != nil {
+		// Which apps lose a tool is this person's answer, so it is not stored.
+		if view.AvailableDiff.AffectedApps, err = a.affectedApps(ctx, actor, install, candidate.Manifest); err != nil {
+			return wire.PluginView{}, err
+		}
+	}
 	if offered.Valid && install.AvailableVersion == offered {
 		// The person confirms exactly the update shown; it is not stored.
 		view.AvailablePreviewHash = candidate.preview(addonInstallInput{}).PreviewHash

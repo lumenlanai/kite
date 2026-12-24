@@ -18,6 +18,8 @@ import (
 )
 
 func TestAppViewSandbox(t *testing.T) {
+	// First: it resets the database the rest of this case is built on.
+	t.Run("dependency tools", testAppDependencyCalls)
 	app, router, _ := setupMCP(t)
 	view := []byte(`<!doctype html><html><head><style>body{color:red}</style></head><body><p>calendar</p></body></html>`)
 	appDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"日历","en":"Calendar"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}},"requires":[]`
@@ -127,6 +129,59 @@ func TestAppViewSandbox(t *testing.T) {
 	if err := app.addons.putAppState(t.Context(), "user-alice", "ad_missing", "main", json.RawMessage(`{}`), time.Now()); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("state write after uninstall: %v", err)
 	}
+}
+
+// testAppDependencyCalls: an app reaches the tools it declared on the trusted
+// plugin only, under that plugin's own confirmation rules.
+func testAppDependencyCalls(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	web := relaytestHTTP(router, "alice")
+	// A plugin of the same name from an address, installed before the directory had one.
+	impostor := installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router,
+		serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "barge", prefix: "barge", tools: loopToolsFixture}), "impostor"))
+	publishLoopPlugin(t, app, "barge", "1.4.0", "")
+	publishLoopApp(t, app, "loopcalls", "2.5.0", loopDependency("barge", "1.0.0", false))
+	_, result := installLoopApp(t, web, "loopcalls", "calls-first", "", "")
+	mcpCheck.Equal(t, "incomplete barge:failed loopcalls:pending", stepStatuses(result))
+	result.Plugin = nil
+	preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loopcalls"})
+	mcpCheck.NoError(t, err)
+	without := false
+	result, err = app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
+		PreviewHash: preview.PreviewHash, IdempotencyKey: "calls-alone", RunOn: wire.PluginRunOn{Kind: "remote"}, WithDependencies: &without})
+	mcpCheck.NoError(t, err)
+	id := result.Plugin.InstallID
+	awaitAddonActive(t, app, id)
+	call := func(tool, key string) wire.AppCallReply {
+		t.Helper()
+		reply := web.Request(http.MethodPost, "/v1/apps/"+id+"/calls", wire.AppCallRequest{View: "main", Name: tool, Arguments: json.RawMessage(`{}`), IdempotencyKey: key})
+		var out wire.AppCallReply
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &out))
+		return out
+	}
+	mcpCheck.Equal(t, "plugin_dependency_unavailable", call("barge_read", "impostor").Code)
+	mcpCheck.Len(t, app.audit.Query(AuditQuery{Kind: "plugin.dependency_blocked", Limit: 10}), 1)
+	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", impostor.InstallID, "web"))
+	_, result = installLoopApp(t, web, "barge", "calls-barge", "", "")
+	mcpCheck.Equal(t, "installed", stepStatuses(result))
+	awaitNamedAddon(t, app, "user-alice", "barge")
+	read := call("barge_read", "read")
+	mcpCheck.Equal(t, "done", read.Status, read.Code)
+	mcpCheck.Equal(t, wire.AppErrToolUndeclared, call("barge_unrated", "undeclared").Code)
+	drop := call("barge_drop", "drop")
+	mcpCheck.Equal(t, "needs_confirmation", drop.Status, drop.Code)
+	record, err := app.opsCalls().get(t.Context(), drop.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, id, record.AppInstallID)
+	// A name an earlier dependency holds is not taken over by a later one.
+	serveSignedAddonFixture(t, app, "official", "7.0.0", "", addonFixtureOptions{name: "tug", prefix: "skiff", tools: loopToolsFixture})
+	publishLoopApp(t, app, "looptug", "7.1.0", loopDependency("tug", "1.0.0", false), loopDependency("skiff", "1.0.0", true))
+	_, result = installLoopApp(t, web, "looptug", "tug-first", "", "")
+	awaitNamedAddon(t, app, "user-alice", "tug")
+	id = result.Plugin.InstallID
+	awaitAddonActive(t, app, id)
+	first := call("skiff_read", "first")
+	mcpCheck.Equal(t, "done", first.Status, first.Code)
 }
 
 // An application's settings are one document that it and agents share: writes

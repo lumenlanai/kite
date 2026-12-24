@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -41,6 +42,7 @@ type addonFrozenChange struct {
 	Diff          *wire.PluginDiff           `json:"diff,omitempty"`
 	UpdatedAt     int64                      `json:"updatedAt,omitempty"`
 	CandidateHash string                     `json:"candidateHash,omitempty"`
+	Affected      []wire.PluginAffectedApp   `json:"affected,omitempty"`
 }
 
 func isAddonOperation(tool string) bool {
@@ -147,7 +149,17 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 			return nil, err
 		}
 		preview := candidate.preview(addonInstallInput{})
-		return gin.H{"listing": preview.Listing, "permissions": preview.Permissions}, nil
+		if err := a.describeDependencies(ctx, who.member, "user", candidate.Manifest, &preview); err != nil {
+			return nil, err
+		}
+		out := gin.H{"listing": preview.Listing, "permissions": preview.Permissions}
+		if len(preview.Dependencies) > 0 {
+			out["dependencies"], out["plan"] = preview.Dependencies, preview.Plan
+		}
+		if len(preview.AffectedApps) > 0 {
+			out["affectedApps"] = preview.AffectedApps
+		}
+		return out, nil
 	case sessiontools.InstallPlugin:
 		var in addonInstallInput
 		if decodeActionArguments(raw, &in) != nil || strings.TrimSpace(in.Reason) == "" ||
@@ -210,6 +222,21 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	}
 	preview := candidate.preview(input)
 	input.PreviewHash = preview.PreviewHash
+	var states []wire.PluginDependency
+	var affected []wire.PluginAffectedApp
+	if input.withDependencies() {
+		if err := a.describeDependencies(ctx, who.member, scope, candidate.Manifest, &preview); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		// No card for an install that could only fail.
+		for _, step := range preview.Plan {
+			if step.Action == "update_first" && !step.Optional {
+				return wire.PluginInstallResult{}, updateFirstProblem(step.Plugin)
+			}
+		}
+		states, preview.Dependencies = preview.Dependencies, frozenDependencies(preview.Dependencies)
+		affected, preview.AffectedApps = preview.AffectedApps, nil
+	}
 	runOptions := addonRunOptions(candidate)
 	if addonLocalMachine(candidate.Origin) != "" && slices.Contains(runOptions, "machine") {
 		if input.RunOn.Kind == "" || input.RunOn.Kind == "machine" && input.RunOn.MachineID == "" {
@@ -234,6 +261,7 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 		}
 	}
 	if who.attended && who.via == "" && scope == "user" && selfInstall == "on" && preview.Signed &&
+		!planChangesPlugins(preview.Plan) &&
 		(input.RunOn.Kind == "remote" || input.RunOn.Kind == "cloud") &&
 		candidate.Manifest.CredentialSpec("") == nil && !candidate.Manifest.TakesConnection() && allRead {
 		return a.installAddon(ctx, who, input)
@@ -241,7 +269,7 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	service := mcpService{ID: addonServiceID(who.member, input.IdempotencyKey), Name: candidate.Manifest.ToolPrefix,
 		DisplayName: addOnLabel(candidate.Manifest.DisplayName), label: candidate.Manifest.DisplayName, Scope: scope, ScopeID: scopeID}
 	call, ids, err := a.openAddonDecision(ctx, who, service, addonInstallOp, input.Reason, input.IdempotencyKey,
-		addonFrozenChange{Install: &input, Preview: &preview, CandidateHash: input.PreviewHash})
+		addonFrozenChange{Install: &input, Preview: &preview, CandidateHash: input.PreviewHash, Affected: affected})
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
@@ -255,7 +283,8 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	var frozen opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &frozen)
 	return wire.PluginInstallResult{Status: "needs_confirmation", CallID: call.ID, DecisionIDs: ids,
-		Preview: &frozen.OpsPreview, IdempotencyKey: input.IdempotencyKey}, nil
+		Preview: &frozen.OpsPreview, IdempotencyKey: input.IdempotencyKey,
+		Dependencies: states, Plan: preview.Plan, AffectedApps: affected}, nil
 }
 
 // pendingBackfill finds an operations connection whose migration to a plugin
@@ -313,6 +342,7 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 	frozen := addonFrozenChange{Change: &change, UpdatedAt: install.UpdatedAtMS}
 	direct := who.attended && who.via == "" && install.Scope == "user"
 	op := addonSetStateOp
+	var next *addon.Manifest
 	switch method {
 	case sessiontools.UpgradePlugin:
 		op = addonUpgradeOp
@@ -329,6 +359,8 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 		}
 		preview := candidate.preview(addonInstallInput{})
 		wireDiff := diff.Wire()
+		a.fillDiffDependencies(ctx, who.member, &wireDiff, candidate.Manifest)
+		next = candidate.Manifest
 		frozen.Diff, frozen.CandidateHash = &wireDiff, preview.PreviewHash
 		direct = direct && !diff.Widens() && install.Source != "third_party"
 	case sessiontools.UninstallPlugin:
@@ -338,8 +370,19 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 			return nil, addonProblem{Code: "mcp_input_invalid", Field: "state"}
 		}
 	}
+	if frozen.Affected, err = a.changeAffects(ctx, who.member, op, change, install, manifest, next); err != nil {
+		return nil, err
+	}
 	if direct {
-		return a.applyAddonChange(ctx, who.member, op, frozen)
+		result, err := a.applyAddonChange(ctx, who.member, op, frozen)
+		switch out := result.(type) {
+		case wire.PluginInstallResult:
+			out.AffectedApps = frozen.Affected
+			return out, err
+		case gin.H:
+			out["affectedApps"] = frozen.Affected
+		}
+		return result, err
 	}
 	return a.askAddonChange(ctx, who, service, op, change.Reason, frozen)
 }
@@ -352,7 +395,7 @@ func (a *App) askAddonChange(ctx context.Context, who mcpCaller, service mcpServ
 	var stored opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &stored)
 	return wire.PluginInstallResult{Status: "needs_confirmation", CallID: call.ID, DecisionIDs: ids,
-		Preview: &stored.OpsPreview}, nil
+		Preview: &stored.OpsPreview, AffectedApps: frozen.Affected}, nil
 }
 
 func (a *App) openAddonDecision(ctx context.Context, who mcpCaller, service mcpService, op, reason, key string,
@@ -391,7 +434,9 @@ func addonOpsPreview(call opsCall, service mcpService, args json.RawMessage, rea
 		return agenttext.T(locale, keys[call.Tool], agenttext.P{"plugin": service.nameFor(locale)})
 	}
 	summary := wire.LocalText{ZH: text(agenttext.ZH), EN: text(agenttext.EN)}
-	return opsStoredPreview{OpsPreview: wire.OpsPreview{Summary: summary, Lines: []wire.LocalText{},
+	var frozen addonFrozenChange
+	_ = json.Unmarshal(args, &frozen)
+	return opsStoredPreview{OpsPreview: wire.OpsPreview{Summary: summary, Lines: dependencyLines(frozen),
 		Reason: reason, PreviewHash: ext.OpsPreviewHash(call.Tool, args, nil)}, VendorFields: args}
 }
 
@@ -424,6 +469,13 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		if updated != frozen.UpdatedAt {
 			return a.finishAddonDecision(ctx, call, nil, addonProblem{Code: "plugin_preview_stale"})
 		}
+	}
+	// Judged as the requester saw it: the card listed their apps.
+	if stale, err := a.confirmationStale(ctx, call.Member, call.Tool, frozen); err != nil || stale {
+		if err == nil {
+			err = mcpFailure("ops_preview_stale", "")
+		}
+		return a.finishAddonDecision(ctx, call, nil, err)
 	}
 	var (
 		result any
@@ -466,8 +518,14 @@ func (a *App) finishAddonDecision(ctx context.Context, call opsCall, result any,
 	if runErr == nil {
 		call.Status, call.Code = "succeeded", ""
 		call.Result, runErr = json.Marshal(result)
+		// The receipt stays: it says what did get installed.
+		if out, ok := result.(wire.PluginInstallResult); ok && out.Status == "incomplete" {
+			call.Status, call.Code = "failed", failedStepCode(out.Steps)
+		}
 	}
-	if runErr != nil {
+	if runErr != nil && opsFailureCode(runErr) == "ops_preview_stale" {
+		call.Status, call.Code = "stale", "ops_preview_stale"
+	} else if runErr != nil {
 		call.Status, call.Code = "failed", opsFailureCode(runErr)
 		var problem addonProblem
 		if errors.As(runErr, &problem) && (problem.Code == "plugin_preview_stale" || problem.Code == "plugin_revoked") {
@@ -506,8 +564,9 @@ func (a *App) applyAddonChange(ctx context.Context, actor, op string, frozen add
 	case addonDisconnectOp:
 		return a.applyDisconnect(ctx, actor, change.InstallID, agenttext.ZH)
 	case addonUninstallOp:
+		kept := a.keptPlugins(ctx, actor, change.InstallID)
 		err := a.uninstallAddon(ctx, actor, change.InstallID, "web")
-		return gin.H{"installId": change.InstallID, "removed": true}, err
+		return gin.H{"installId": change.InstallID, "removed": true, "keptPlugins": kept}, err
 	default:
 		return nil, addonProblem{Code: "unknown_tool"}
 	}

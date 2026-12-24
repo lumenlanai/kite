@@ -344,6 +344,11 @@ func (a *App) postAppCall(c *gin.Context) {
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrToolUndeclared})
 		return
 	}
+	if target.blocked != nil {
+		a.auditDependencyBlocked(actor, identity, req.Name, req.View, *target.blocked)
+		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: "plugin_dependency_unavailable"})
+		return
+	}
 	if target.core {
 		raw, code, err := a.runAppCoreCall(ctx, actor, identity, req.Name, args)
 		if err != nil {
