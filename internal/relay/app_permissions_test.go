@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,8 +22,8 @@ import (
 // allowed by the user, whatever it came from; an agent cannot allow anything.
 func TestAppPermissions(t *testing.T) {
 	team := ext.MCPScope{Active: true, TeamID: "team-P", TeamLayer: true}
-	app, router, daemon := setupMCP(t, &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "peek-team"},
-		scopes: map[string]ext.MCPScope{"user-alice": team, "user-bob": team}})
+	app, router, daemon := setupMCP(t, bobApproves{teamPlugins{&mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "peek-team"},
+		scopes: map[string]ext.MCPScope{"user-alice": team, "user-bob": team}}}})
 	alice, bob := relaytestHTTP(router, "alice"), relaytestHTTP(router, "bob")
 	// Queuing a notice locks the conversation's row; the fixture's lives in memory.
 	_, err := app.addons.db.Exec("INSERT INTO sessions (id,machine_id,workspace,running,phase,started_at,updated_at) VALUES ('s-mcp-fixture','m-mcp-fixture','',1,'idle',?,?)", time.Now(), time.Now())
@@ -78,7 +79,7 @@ func TestAppPermissions(t *testing.T) {
 		return out
 	}
 	// An allowed call passes the check and, until linked work exists, finds nothing.
-	const allowed, refused = "not_found", wire.AppErrPermissionRequired
+	const allowed, refused, undeclared = "not_found", "app_permission_required", "app_tool_undeclared"
 	sees := func(web relaytest.Client, id, conversations, files string) {
 		t.Helper()
 		for tool, want := range map[string]string{"kite_get_linked_work": conversations,
@@ -91,11 +92,13 @@ func TestAppPermissions(t *testing.T) {
 		reply := web.Request(http.MethodPost, "/v1/plugins/"+id+":set-permissions", gin.H{"choices": choices})
 		mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
 	}
+	view := func(web relaytest.Client, id string) (out wire.PluginView) {
+		mcpCheck.NoError(t, json.Unmarshal(web.Request(http.MethodGet, "/v1/plugins/"+id, nil).Body.Bytes(), &out))
+		return out
+	}
 	states := func(web relaytest.Client, id string) string {
-		var view wire.PluginView
-		mcpCheck.NoError(t, json.Unmarshal(web.Request(http.MethodGet, "/v1/plugins/"+id, nil).Body.Bytes(), &view))
 		out := ""
-		for _, permission := range view.Permissions.App {
+		for _, permission := range view(web, id).Permissions.App {
 			out += permission.ID + ":" + permission.State + " "
 		}
 		return out
@@ -106,6 +109,7 @@ func TestAppPermissions(t *testing.T) {
 		mcpCheck.True(t, found, id)
 		return card
 	}
+	confirmations := 0
 	agentInstall := func(args gin.H) wire.PluginInstallResult {
 		t.Helper()
 		reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.InstallPlugin, args)
@@ -113,6 +117,7 @@ func TestAppPermissions(t *testing.T) {
 		var result wire.PluginInstallResult
 		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &result))
 		if result.Status == "needs_confirmation" {
+			confirmations++
 			confirmed := alice.Request(http.MethodPost, "/v1/ops/calls/"+result.CallID+"/confirm", gin.H{"previewHash": result.Preview.PreviewHash})
 			mcpCheck.Equal(t, http.StatusOK, confirmed.Code, confirmed.Body.String())
 			done, err := app.opsCalls().get(t.Context(), result.CallID)
@@ -128,8 +133,8 @@ func TestAppPermissions(t *testing.T) {
 	folder.addonHost, folder.addonLocalCap = &wire.AddonHostHello{Platform: "linux-amd64"}, true
 	done := make(chan struct{})
 	t.Cleanup(func() { close(done) })
-	view := views["com.lumenlan.kite/ui/main.html"]
-	digest := sha256.Sum256(view)
+	page := views["com.lumenlan.kite/ui/main.html"]
+	digest := sha256.Sum256(page)
 	go func() {
 		for {
 			select {
@@ -146,7 +151,7 @@ func TestAppPermissions(t *testing.T) {
 					PluginJSON: `{"name":"folio","version":"1.0.0","extensions":{"com.lumenlan.kite":{"protocol":"1.3","toolPrefix":"folio",
 						"displayName":{"en":"Folio","zh":"夹"},"description":{"en":"Peek","zh":"看看"},"category":"other","tools":{}` +
 						decl(`["kite:kite_get_plugin"]`, `["conversations","action_files"]`) + `}}}`,
-					Views: []wire.AddonPackedView{{File: "com.lumenlan.kite/ui/main.html", Sha256: hex.EncodeToString(digest[:]), Bytes: len(view)}},
+					Views: []wire.AddonPackedView{{File: "com.lumenlan.kite/ui/main.html", Sha256: hex.EncodeToString(digest[:]), Bytes: len(page)}},
 				}))
 			}
 		}
@@ -195,16 +200,22 @@ func TestAppPermissions(t *testing.T) {
 		mcpCheck.Equal(t, http.StatusOK, dismissed.Code, dismissed.Body.String())
 		sees(alice, id, refused, refused)
 
-		args["idempotencyKey"] = source + "-2"
+		args["idempotencyKey"], confirmations = source+"-2", 0
 		again := agentInstall(args)
 		mcpCheck.Equal(t, "already_installed", again.Status, source)
+		mcpCheck.Equal(t, 0, confirmations, source)
 		second := again.Permissions.DecisionID
 		mcpCheck.True(t, second != "" && second != first, source)
+		if source == "folder" { // another folder's package under the same name
+			taken := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.InstallPlugin,
+				gin.H{"path": "/srv/other", "machineId": "m-peek-folder", "reason": "Look"})
+			mcpCheck.Equal(t, "plugin_prefix_taken", taken.ErrorCode)
+		}
 		choose(alice, id, gin.H{"conversations": "allow"})
 		sees(alice, id, allowed, refused)
-		mcpCheck.Equal(t, decisionPending, cardOf(second).Status, source)
+		mcpCheck.Equal(t, "pending", cardOf(second).Status, source)
 		choose(alice, id, gin.H{"action_files": "deny"})
-		mcpCheck.Equal(t, appPermissionDecided, cardOf(second).Answer, source)
+		mcpCheck.Equal(t, "decided", cardOf(second).Answer, source)
 		notice, _ := app.deliveries.lookup(t.Context(), "user-alice", "s-mcp-fixture", "ops:"+second)
 		mcpCheck.True(t, strings.Contains(notice.Text, "查看关联的对话：允许"), source, notice.Text)
 		args["idempotencyKey"] = source + "-3"
@@ -232,12 +243,12 @@ func TestAppPermissions(t *testing.T) {
 	mcpCheck.True(t, result.Plugin != nil && result.Permissions == nil, reply.Body.String())
 	id := result.Plugin.InstallID
 	awaitAddonActive(t, app, id)
-	sees(alice, id, allowed, wire.AppErrToolUndeclared)
-	sees(bob, id, refused, wire.AppErrToolUndeclared)
+	sees(alice, id, allowed, undeclared)
+	sees(bob, id, refused, undeclared)
 	choose(bob, id, gin.H{"conversations": "allow"})
 	upgrade := func(version, permissions string) {
 		t.Helper()
-		publish("official", "crew", version, permissions)
+		publish("official", view(alice, id).Name, version, permissions)
 		reply := alice.Request(http.MethodPost, "/v1/plugins/"+id+":upgrade", gin.H{"version": version})
 		mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
 		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -257,9 +268,53 @@ func TestAppPermissions(t *testing.T) {
 	mcpCheck.Equal(t, "conversations:allowed action_files:pending ", states(alice, id))
 	sees(alice, id, allowed, refused)
 	upgrade("2.3.0", `["action_files"]`)
-	sees(bob, id, wire.AppErrToolUndeclared, refused)
+	sees(bob, id, undeclared, refused)
 	upgrade("2.4.0", `["conversations","action_files"]`)
 	for _, member := range []relaytest.Client{alice, bob} {
 		mcpCheck.Equal(t, "conversations:pending action_files:pending ", states(member, id))
 	}
+
+	// Another member confirms an agent's install: the card is theirs alone, and
+	// the conversation that asked is told neither its number nor the choices.
+	publish("official", "pool", "3.0.0", `["conversations"]`)
+	asked := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.InstallPlugin,
+		gin.H{"name": "pool", "scope": "team", "scopeId": "team-P", "reason": "Share it"})
+	var waiting wire.PluginInstallResult
+	mcpCheck.NoError(t, json.Unmarshal(asked.Data, &waiting))
+	mcpCheck.Equal(t, http.StatusOK, bob.Request(http.MethodPost, "/v1/ops/calls/"+waiting.CallID+"/confirm",
+		gin.H{"previewHash": waiting.Preview.PreviewHash}).Code)
+	call1, err := app.opsCalls().get(t.Context(), waiting.CallID)
+	mcpCheck.NoError(t, err)
+	var shared wire.PluginInstallResult
+	mcpCheck.NoError(t, json.Unmarshal(call1.Result, &shared))
+	mcpCheck.True(t, shared.Permissions != nil && shared.Permissions.Status == "needs_user" && shared.Permissions.DecisionID == "", string(call1.Result))
+	cards, err := app.decisions.ListDecisions(t.Context(), "user-bob", true, 200)
+	mcpCheck.NoError(t, err)
+	for _, card := range cards {
+		if strings.Contains(card.Context, shared.Plugin.InstallID) && strings.Contains(card.Context, `"kind":"app_permission"`) {
+			mcpCheck.Equal(t, "", card.SessionID)
+			shared.Permissions.DecisionID = card.ID
+		}
+	}
+	mcpCheck.True(t, shared.Permissions.DecisionID != "", "the confirmer's card")
+
+	// A card an upgrade leaves with nothing to choose closes without a notice.
+	publish("official", "drop", "4.0.0", `["conversations"]`)
+	dropped := agentInstall(gin.H{"name": "drop", "reason": "Try it"})
+	id = dropped.Plugin.InstallID
+	awaitAddonActive(t, app, id)
+	upgrade("4.1.0", `[]`)
+	mcpCheck.Equal(t, "decided", cardOf(dropped.Permissions.DecisionID).Answer)
+	_, err = app.deliveries.lookup(t.Context(), "user-alice", "s-mcp-fixture", "ops:"+dropped.Permissions.DecisionID)
+	mcpCheck.True(t, err != nil, "a notice was sent")
+}
+
+// bobApproves is a team whose installs another member confirms.
+type bobApproves struct{ teamPlugins }
+
+func (bobApproves) InstallApprovers(_ context.Context, scope wire.MCPSource, _, initiator string) ([]string, error) {
+	if scope == "team" {
+		return []string{"user-bob"}, nil
+	}
+	return []string{initiator}, nil
 }

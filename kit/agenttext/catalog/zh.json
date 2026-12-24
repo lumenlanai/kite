@@ -1265,7 +1265,7 @@
   "app.permission.outcome.denied": "{name}：不允许",
   "plugin.approval.permission": "会申请：{name}",
   "plugin.approval.permission_added": "新增申请：{name}",
-  "app.permission.action_files.name": "查看关联行动的文件清单",
+  "app.permission.action_files.name": "查看关联会话的文件清单",
   "app.permission.conversations.detail": "只看你或你的智能体关联给它的对话：标题、状态、最近内容和等你处理的事。不能发消息",
   "app.permission.conversations.name": "查看关联的对话",
   "mcp.error.secret_like_content": "内容里像是有密钥或密码，应用数据不保存这类内容。把它换成占位或凭据名称后再写。",

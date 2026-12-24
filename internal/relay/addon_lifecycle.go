@@ -464,27 +464,37 @@ func (a *App) addonService(ctx context.Context, install string) (mcpService, err
 }
 
 func (a *App) existingAddonResult(ctx context.Context, who mcpCaller, install addonInstall, candidate addonCandidate, suggestion *wire.OpsCredentialRef, method string) (wire.PluginInstallResult, error) {
-	service, err := a.addonService(ctx, install.ID)
+	result, service, manifest, err := a.alreadyInstalled(ctx, who, install, candidate)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	if install.Source != wire.PluginSource(candidate.Release.Source) || install.Origin != candidate.Origin {
-		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_prefix_taken", InstallID: install.ID, ServiceID: service.ID}
-	}
-	manifest, err := install.manifest()
-	if err != nil {
-		return wire.PluginInstallResult{}, err
-	}
-	view := a.addonView(ctx, who.member, install, service, manifest)
-	result := wire.PluginInstallResult{Status: "already_installed", Plugin: &view,
-		Permissions: a.appPermissionAsk(ctx, who, install, manifest)}
-	if view.CredentialState == "needs_binding" && (install.State == "installing" || install.State == "active") {
+	if result.Plugin.CredentialState == "needs_binding" && (install.State == "installing" || install.State == "active") {
 		var connected bool
 		if result.ConnectCard, connected = a.connectAfterInstall(ctx, who, install, service, suggestion, method); connected {
-			view = a.addonView(ctx, who.member, install, service, manifest)
+			*result.Plugin = a.addonView(ctx, who.member, install, service, manifest)
 		}
 	}
 	return result, nil
+}
+
+// alreadyInstalled answers a request for a package that is installed here; a
+// different package under the same name is refused. It connects nothing.
+func (a *App) alreadyInstalled(ctx context.Context, who mcpCaller, install addonInstall, candidate addonCandidate) (wire.PluginInstallResult, mcpService, *addon.Manifest, error) {
+	var none wire.PluginInstallResult
+	service, err := a.addonService(ctx, install.ID)
+	if err != nil {
+		return none, service, nil, err
+	}
+	if install.Source != wire.PluginSource(candidate.Release.Source) || install.Origin != candidate.Origin {
+		return none, service, nil, addonProblem{Code: "plugin_prefix_taken", InstallID: install.ID, ServiceID: service.ID}
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return none, service, nil, err
+	}
+	view := a.addonView(ctx, who.member, install, service, manifest)
+	return wire.PluginInstallResult{Status: "already_installed", Plugin: &view,
+		Permissions: a.appPermissionAsk(ctx, who, install, manifest)}, service, manifest, nil
 }
 
 func (a *App) addonView(ctx context.Context, actor string, install addonInstall, service mcpService, manifest *addon.Manifest) wire.PluginView {

@@ -277,6 +277,12 @@ func (a *App) appPermissionAsk(ctx context.Context, who mcpCaller, install addon
 	if who.via == "web" || who.via == "internal" || len(askedPermissions(manifest)) == 0 {
 		return nil
 	}
+	// Someone else's confirmation: their card joins no conversation, and the
+	// one that asked learns neither the card nor what they chose.
+	others := who.requester != "" && who.requester != who.member
+	if others {
+		who.session, who.asker, who.askerName = "", "", ""
+	}
 	permissions, err := a.appPermissions(ctx, who.member, install, manifest)
 	if err != nil {
 		a.log.Warn("unable to read app permissions", zap.String("install", install.ID), zap.Error(err))
@@ -287,9 +293,12 @@ func (a *App) appPermissionAsk(ctx context.Context, who mcpCaller, install addon
 		if err != nil {
 			a.log.Warn("unable to create the app permission card", zap.String("install", install.ID), zap.Error(err))
 		}
+		if others {
+			id = ""
+		}
 		return &wire.PluginPermissionAsk{Status: "needs_user", DecisionID: id}
 	}
-	if slices.ContainsFunc(permissions, func(p wire.PluginAppPermission) bool { return p.State == wire.PluginPermissionDenied }) {
+	if !others && slices.ContainsFunc(permissions, func(p wire.PluginAppPermission) bool { return p.State == wire.PluginPermissionDenied }) {
 		return &wire.PluginPermissionAsk{Status: "denied",
 			Message: agenttext.T(a.accountAgentLocaleCtx(ctx, who.member), "app.permission.denied", nil)}
 	}

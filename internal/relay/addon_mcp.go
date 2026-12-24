@@ -211,8 +211,11 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	if err := a.addonCanInstall(ctx, candidate.Manifest, wire.PluginSource(candidate.Release.Source), scope, scopeID); err != nil {
-		return wire.PluginInstallResult{}, err
+	if answered, err := a.claimOrAnswerInstalled(ctx, who, candidate, scope, scopeID); err != nil || answered != nil {
+		if err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		return *answered, nil
 	}
 	if _, err := a.addonCredentialSuggestion(ctx, who.member, scope, candidate, input.ConnectMethod, input.CredentialID); err != nil {
 		return wire.PluginInstallResult{}, err
@@ -492,7 +495,7 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		// and that agent is told how connecting the account went.
 		var asker, askerName string
 		if asker, askerName, err = a.opsCallAsker(ctx, actor, call.ID); err == nil {
-			result, err = a.installAddon(ctx, mcpCaller{member: actor, session: call.SessionID, asker: asker, askerName: askerName, via: call.Via}, input)
+			result, err = a.installAddon(ctx, mcpCaller{member: actor, requester: call.Member, session: call.SessionID, asker: asker, askerName: askerName, via: call.Via}, input)
 		}
 	} else {
 		result, err = a.applyAddonChange(ctx, actor, call.Tool, frozen)
