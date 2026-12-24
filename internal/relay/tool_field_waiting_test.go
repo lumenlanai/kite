@@ -704,6 +704,68 @@ func TestRelayRevSurvivesRestart(t *testing.T) {
 	}
 }
 
+// A snapshot reply overtakes the broadcast frames queued behind it in the
+// session lane; the other viewer must still receive all of them.
+func TestPrivateSnapshotReplyKeepsBroadcast(t *testing.T) {
+	for name, seeded := range map[string]bool{"watched session": true, "first frame of the session": false} {
+		t.Run(name, func(t *testing.T) {
+			a, dc := waitProjectionRig(t)
+			var last int64
+			if seeded {
+				last = ingestWait(t, a, 10, waitItem(1)).Rev
+			}
+			asking, other := fakeWebConn("userA", false), fakeWebConn("userA", false)
+			for _, c := range []*wsConn{asking, other} {
+				c.setConvWatch([]string{"s-waits"})
+				a.hub.addWeb(c)
+			}
+			a.requestConversationSnapshot(t.Context(), "m-waits", asking, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "mine"})
+			var request wire.ConvSnapshotRequest
+			if sent := collectDaemonFrames(dc); len(sent) != 1 || sent[0].Decode(&request) != nil {
+				t.Fatalf("daemon requests: %+v", sent)
+			}
+			card, tail := waitItem(2), wire.ConvItem{ID: "tail", Seq: 9, Kind: wire.ConvKindText, Text: "last part"}
+			replyFixtureSnapshot(t, a, "s-waits", mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{SessionID: "s-waits", RequestID: request.RequestID, Epoch: "epoch-waits", Rev: 12, Items: []wire.ConvItem{card, tail, {ID: "typed", Seq: 10, Kind: wire.ConvKindUser, Source: "terminal", Text: "never mind"}}}))
+			var snap wire.ConvSnapshot
+			if nextConvTestFrame(t, asking, wire.TypeConvSnapshot).Decode(&snap) != nil || len(snap.Items) != 3 {
+				t.Fatalf("private reply: %+v", snap)
+			}
+			if seeded {
+				// The reply is the only report of a message typed while nobody
+				// watched, so it retires the earlier card for everyone.
+				pending, err := a.persistedQuestionInteractions("s-waits")
+				if err != nil || len(pending) != 1 || pending[0].(map[string]any)["waitId"] != card.MenuID {
+					t.Fatalf("pending after the user moved on: %+v %v", pending, err)
+				}
+				var d wire.ConvDelta
+				if nextConvTestFrame(t, other, wire.TypeConvEvent).Decode(&d) != nil || d.Item == nil || d.Item.CloseReason != wire.ConvCloseUserMovedOn || d.Rev != last+1 {
+					t.Fatalf("other viewer retirement: %+v after %d", d, last)
+				}
+				last = d.Rev
+				if got := a.dshAsks.sinceToSource(wire.ConvSnapshotRequest{SessionID: "s-waits", Epoch: "epoch-waits", SinceRev: snap.Rev}); snap.Rev != last || got.SinceRev != 10 {
+					t.Fatalf("reply position: %d resumes from %d", snap.Rev, got.SinceRev)
+				}
+			}
+			if _, ok := a.persistedQuestionItem("s-waits", card.MenuID); !ok {
+				t.Fatal("card first seen in a reply was not recorded")
+			}
+			for i, item := range []wire.ConvItem{card, tail} {
+				replyFixtureSnapshot(t, a, "s-waits", mustFrame(t, wire.TypeConvEvent, wire.ConvDelta{SessionID: "s-waits", Epoch: "epoch-waits", Rev: int64(11 + i), Op: "upsert", Item: &item}))
+			}
+			for _, want := range []string{card.ID, tail.ID} {
+				var d wire.ConvDelta
+				if nextConvTestFrame(t, other, wire.TypeConvEvent).Decode(&d) != nil || d.Item == nil || d.Item.ID != want {
+					t.Fatalf("other viewer: got %+v want %s", d, want)
+				}
+				if last != 0 && d.Rev != last+1 {
+					t.Fatalf("other viewer revision %d after %d", d.Rev, last)
+				}
+				last = d.Rev
+			}
+		})
+	}
+}
+
 func TestDaemonReplayDroppedByProjectionRev(t *testing.T) {
 	a, _ := waitProjectionRig(t)
 	ingestWait(t, a, 90, waitItem(1))
