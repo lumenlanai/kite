@@ -487,7 +487,16 @@ func (p *ProcSupervisor) watchDAB1DeliveryPair(ps *ptySession, cmd wire.TermDeli
 				if current != ps && !starting {
 					if queued {
 						settle(wire.DeliverFailed, "session_ended")
-					} else if !late {
+						return
+					}
+					// 停得比记录读得快：先等最后一批记录读完，再下结论。
+					switch last := p.lastPairing(ps, ch); {
+					case last == pairPaired:
+						settle(wire.DeliverDelivered, "")
+					case last == pairWithdrawn, late, p.ctx.Err() != nil:
+					case last == pairQueued:
+						settle(wire.DeliverFailed, "session_ended")
+					default:
 						settle(wire.DeliverNotConfirmed, "session_ended")
 					}
 					return

@@ -110,13 +110,14 @@ type ptySession struct {
 	owedDraft             atomic.Pointer[switchOwedDraft] // 换模型没能确认收尾、草稿还欠着没放回（term_switch_model.go）
 	pairs                 pairBook                        // 等记录配对的送达（term_deliver_pair.go）
 	pairer                deliveryPairer
-	startupPaste          *startupPaste // 启动期贴进去、还没见到的正文（持 deliveryMu，term_deliver_startup.go）
-	startupInputSeen      bool          // 这个进程的输入框回显过云鸢贴的字（持 deliveryMu）
-	viewerKeys            atomic.Uint64 // 观看者写进终端的次数（终端自动应答不算）
-	viewerEnters          atomic.Uint64 // 其中带回车的次数
-	nativeRolloutBound    atomic.Bool   // activity verified from the PTY process writable descriptors
-	convSrcPath           atomic.Value  // string：对话投影现在读的记录文件，配对的偏移从它取
-	subtask               subtaskState  // 子任务自己的过程（conv_subtask_process.go）
+	recordsRead           recordsReadLatch // 进程退出后最后一批记录已读完（term_deliver_pair.go）
+	startupPaste          *startupPaste    // 启动期贴进去、还没见到的正文（持 deliveryMu，term_deliver_startup.go）
+	startupInputSeen      bool             // 这个进程的输入框回显过云鸢贴的字（持 deliveryMu）
+	viewerKeys            atomic.Uint64    // 观看者写进终端的次数（终端自动应答不算）
+	viewerEnters          atomic.Uint64    // 其中带回车的次数
+	nativeRolloutBound    atomic.Bool      // activity verified from the PTY process writable descriptors
+	convSrcPath           atomic.Value     // string：对话投影现在读的记录文件，配对的偏移从它取
+	subtask               subtaskState     // 子任务自己的过程（conv_subtask_process.go）
 	instOnce              sync.Once
 	inst                  string
 	convMu                sync.Mutex // lock order: convMu -> emuMu; never held with supervisor.mu
@@ -428,6 +429,7 @@ func (s *ptySession) Run() {
 	s.finalizeCodexPanels()
 	endStep("panels_done")
 	s.convProcessExited() // 最后一批记录已读完：没收尾的轮记为已结束
+	s.recordsRead.finish()
 	endStep("turns_closed")
 	if !s.sup.drainTUIOutcomesBeforeSessionDone(s.sessionID) {
 		endStep("outcomes_aborted")

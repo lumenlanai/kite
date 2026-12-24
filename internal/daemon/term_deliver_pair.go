@@ -72,6 +72,51 @@ func (b *pairBook) drop(id string) {
 	b.mu.Unlock()
 }
 
+// recordsReadLatch 在进程退出后的最后一批记录读完时关一次；零值可用。
+type recordsReadLatch struct {
+	init, done sync.Once
+	ch         chan struct{}
+}
+
+func (l *recordsReadLatch) wait() <-chan struct{} {
+	l.init.Do(func() { l.ch = make(chan struct{}) })
+	return l.ch
+}
+
+func (l *recordsReadLatch) finish() {
+	l.wait()
+	l.done.Do(func() { close(l.ch) })
+}
+
+// finalRecordsLimit：对话停下后，最多等这么久让它收尾并读完记录。只有结论在等，关对话与切换权限都不等它。
+const finalRecordsLimit = 12 * time.Second
+
+// lastPairing 等停下的对话把记录读完，返回其间最后一次配对进展（空串：记录里没有这一条，或等到了上限）。
+func (p *ProcSupervisor) lastPairing(ps *ptySession, ch <-chan string) (last string) {
+	timer := time.NewTimer(finalRecordsLimit)
+	defer timer.Stop()
+	for {
+		select {
+		case last = <-ch:
+			if last != pairQueued {
+				return last
+			}
+		case <-ps.recordsRead.wait():
+			for {
+				select {
+				case last = <-ch:
+				default:
+					return last
+				}
+			}
+		case <-timer.C:
+			return last
+		case <-p.ctx.Done():
+			return last
+		}
+	}
+}
+
 // pairExpect 在提交之前登记一条待配对的送达。pasted 是实际作为图片粘贴出去的张数，asFile 是想贴图、实际降成路径行的那几张。
 func (s *ptySession) pairExpect(cmd wire.TermDeliver, spec attachmentSpec, pasted int, asFile []string) {
 	s.pairs.register(cmd.DeliveryID)

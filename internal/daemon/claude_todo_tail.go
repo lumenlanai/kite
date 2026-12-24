@@ -115,7 +115,7 @@ func (t *claudeTodoTailer) run() {
 		case <-t.sup.ctx.Done():
 			return
 		case <-t.finalize:
-			t.drainAndEmit()
+			t.drainFinal()
 			return
 		case <-hook:
 			if t.path == "" && t.locate() {
@@ -132,6 +132,23 @@ func (t *claudeTodoTailer) run() {
 				}
 			}
 			t.drainAndEmit()
+		}
+	}
+}
+
+// claudeFinalDrains 是进程退出后最后一次追读的批数上限（每批至多 claudeTodoMaxChunks 块）。
+const claudeFinalDrains = 8
+
+// drainFinal 在进程退出后读完记录。新对话的记录文件到第一句话才出现，进程可能在下一次定位之前就停了：先补找一次。
+func (t *claudeTodoTailer) drainFinal() {
+	if t.path == "" {
+		t.locate()
+	}
+	for range claudeFinalDrains {
+		before := t.offset
+		t.drainAndEmit()
+		if t.path == "" || t.offset == before {
+			return
 		}
 	}
 }
