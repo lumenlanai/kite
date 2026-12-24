@@ -143,7 +143,12 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT id FROM ops_calls WHERE service_id=? AND risk='read' ORDER BY created_at_ms DESC LIMIT 1", svc.ID).Scan(&id))
 		kept, err := app.opsCalls().get(t.Context(), id)
 		mcpCheck.NoError(t, err)
-		for text, cut := range map[string]bool{string(long.Data): size > 64<<10, string(kept.Result): true} {
+		// Not a map: the two can be the same text, and one row would swallow the other.
+		for _, got := range []struct {
+			text string
+			cut  bool
+		}{{string(long.Data), size > 64<<10}, {string(kept.Result), true}} {
+			text, cut := got.text, got.cut
 			mcpCheck.Equal(t, cut, strings.Contains(text, "只给了前面一部分"))
 			mcpCheck.Contains(t, text, "以下内容来自第三方服务")
 			mcpCheck.Contains(t, text, "中 [已隐藏]")
