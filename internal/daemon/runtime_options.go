@@ -288,11 +288,11 @@ func (p *ProcSupervisor) recordImageConn(sessionID string, conn *bool) {
 	}
 }
 
-func (p *ProcSupervisor) recordSendNowMode(sessionID, mode string) {
+func (p *ProcSupervisor) recordSendNowMode(sessionID, mode string, inTurn bool) {
 	p.runtimeOptionsMu.Lock()
 	defer p.runtimeOptionsMu.Unlock()
 	if state := p.runtimeOptions[sessionID]; state != nil {
-		state.options.SendNowMode = mode
+		state.options.SendNowMode, state.options.SendNowInTurn = mode, inTurn
 	}
 }
 

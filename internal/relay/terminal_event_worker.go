@@ -647,7 +647,7 @@ func (a *App) applyTerminalInboxEvent(ctx context.Context, inbox TerminalInboxEv
 		}
 		if err == nil {
 			if sess, ok := a.sessions.Get(event.SessionID); ok {
-				if changed && a.sessionSendNowMode(session) != a.sessionSendNowMode(sess) {
+				if changed && a.sendNowChanged(session, sess) {
 					a.pushBusyStaged(sess)
 				}
 				a.noteActionTelemetryFailure(a.recordActionCarrier(ctx, sess, "runtime_options", inbox.DeliveryID, event.Options.At))

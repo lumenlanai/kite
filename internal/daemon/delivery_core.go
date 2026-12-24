@@ -313,8 +313,12 @@ type deliveryItem struct {
 	heldNative    bool
 	acpPending    *acp.Pending
 	predecessor   *deliveryItem
-	user          dshHistoryFact
-	receiptVia    string
+	// steerTurn: the turn this held message was already offered to. withdrawn / expired: asked for
+	// while the offer was unanswered, applied if it turns out not to have been read.
+	steerTurn          string
+	withdrawn, expired bool
+	user               dshHistoryFact
+	receiptVia         string
 }
 
 func (it *deliveryItem) receiptGeneration() string {
@@ -367,6 +371,8 @@ type deliveryCore struct {
 	fifo       *[]*deliveryItem
 	inflight   **deliveryItem
 	held       *[]*deliveryItem
+	steering   **deliveryItem // offered to the running turn, unanswered; ACP only
+	abortSteer func(*deliveryItem)
 	prompts    *[]*deliveryItem
 	joinReady  func(wire.TermDeliver) bool
 	joinGate   func(wire.TermDeliver) bool
@@ -391,7 +397,17 @@ func findDeliveryItem(items []*deliveryItem, id string) *deliveryItem {
 	return nil
 }
 
+func (c *deliveryCore) steered() *deliveryItem {
+	if c.steering == nil {
+		return nil
+	}
+	return *c.steering
+}
+
 func (c *deliveryCore) find(id string) *deliveryItem {
+	if it := c.steered(); it != nil && it.id == id {
+		return it
+	}
 	if it := findDeliveryItem(*c.fifo, id); it != nil {
 		return it
 	}
@@ -421,6 +437,9 @@ func (c *deliveryCore) remove(it *deliveryItem) {
 	*c.fifo = removeDeliveryItem(*c.fifo, it)
 	if c.held != nil {
 		*c.held = removeDeliveryItem(*c.held, it)
+	}
+	if c.steered() == it && it != nil {
+		*c.steering = nil
 	}
 	if it.timer != nil {
 		it.timer.Stop()
@@ -479,6 +498,9 @@ func (c *deliveryCore) reserved() int {
 	}
 	if c.prompts != nil {
 		count(*c.prompts)
+	}
+	if it := c.steered(); it != nil {
+		count([]*deliveryItem{it})
 	}
 	return n
 }
@@ -609,6 +631,11 @@ func (c *deliveryCore) arm(it *deliveryItem, now time.Time) {
 	it.timer = c.clock.AfterFunc(max(it.deadline.Sub(now), 0), func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if c.steered() == it {
+			it.expired = true
+			c.abortSteer(it)
+			return
+		}
 		if (it.stage != deliveryStageAccepted && it.stage != deliveryStageHeld) || c.find(it.id) != it {
 			return
 		}
@@ -719,6 +746,13 @@ func (c *deliveryCore) cancel(cmd wire.TermDeliveryCancel) wire.TermDelivered {
 	}
 	if _, e := c.led.entry(cmd.DeliveryID); e != nil && (e.Outcome == wire.DeliverDelivered || e.Outcome == wire.DeliverFailed || e.Outcome == wire.DeliverNotConfirmed) {
 		return c.reply(e.report(c.id))
+	}
+	if it := c.steered(); it != nil && it.id == cmd.DeliveryID {
+		// No receipt until the agent answers: an early "written" would erase the pending withdrawal upstream.
+		it.withdrawn = true
+		c.abortSteer(it)
+		res.Outcome, res.Reason, res.Generation = wire.DeliverWritten, wire.DeliverReasonNativeQueued, it.receiptGeneration()
+		return res
 	}
 	it := c.find(cmd.DeliveryID)
 	if it != nil && (it.stage == deliveryStageAccepted || it.stage == deliveryStageHeld) {

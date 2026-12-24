@@ -201,6 +201,11 @@ type acpSession struct {
 	sendNowMode       string
 	turnPrompts       []*deliveryItem
 	held              []*deliveryItem
+	steerCap          bool          // the peer declared _meta["kite.steer"] at initialize
+	steering          *deliveryItem // taken from held and offered to the running turn
+	steerSettle       dshTimer
+	forceTimer        dshTimer
+	forceReply        func(result string)
 	unconfirmedJoin   *deliveryItem
 	permRespPending   int
 	stopRequested     bool
@@ -581,6 +586,9 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 			PromptCapabilities struct {
 				Image bool `json:"image"`
 			} `json:"promptCapabilities"`
+			Meta struct {
+				Steer int `json:"kite.steer"`
+			} `json:"_meta"`
 		} `json:"agentCapabilities"`
 	}
 	if err := s.peer.Call(ctx, "initialize", map[string]any{
@@ -682,6 +690,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 	}
 	s.agentID = created.SessionID
 	s.sendNowMode = s.profile.sendNowAt(initialized.AgentInfo.Version)
+	s.steerCap = initialized.AgentCapabilities.Meta.Steer == 1
 	s.rememberNativeIDLocked(s.agentID)
 	s.resumed = resumeID != ""
 	s.resumeMethod = resumeMethod

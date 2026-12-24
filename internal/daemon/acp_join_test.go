@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +43,17 @@ func (c *sendNowPeerConn) Write(data []byte) (int, error) {
 
 func newSendNowRig(t *testing.T, vendor, version string, hooks dshHooks, afterPermission ...func()) *sendNowRig {
 	t.Helper()
+	return newACPRig(t, vendor, version, nil, hooks, afterPermission...)
+}
+
+// newSteerRig is a DeepSeek peer that declares the steer capability at initialize.
+func newSteerRig(t *testing.T) *sendNowRig {
+	t.Helper()
+	return newACPRig(t, "deepseek-harness", "0.0.1", map[string]any{"_meta": map[string]any{"kite.steer": 1}}, dshHooks{})
+}
+
+func newACPRig(t *testing.T, vendor, version string, capabilities map[string]any, hooks dshHooks, afterPermission ...func()) *sendNowRig {
+	t.Helper()
 	row, _ := rowFor(vendor)
 	root, log, out := t.TempDir(), zap.NewNop(), &dshOut{}
 	client, native := net.Pipe()
@@ -74,7 +86,7 @@ func newSendNowRig(t *testing.T, vendor, version string, hooks dshHooks, afterPe
 			switch frame.Method {
 			case "initialize":
 				_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{
-					"protocolVersion": 1, "agentInfo": map[string]string{"version": version}}})
+					"protocolVersion": 1, "agentInfo": map[string]string{"version": version}, "agentCapabilities": capabilities}})
 			case "session/new":
 				_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]string{"sessionId": "native-send-now"}})
 			default:
@@ -139,6 +151,10 @@ func (r *sendNowRig) prompt(id string) acp.Request {
 
 func (r *sendNowRig) finish(f acp.Request, reason string) {
 	r.fromAgent(map[string]any{"id": f.ID, "result": map[string]any{"stopReason": reason, "usage": map[string]int{"inputTokens": 2}}})
+}
+
+func (r *sendNowRig) answer(f acp.Request, outcome string) {
+	r.fromAgent(map[string]any{"id": f.ID, "result": map[string]string{"outcome": outcome}})
 }
 
 func (r *sendNowRig) fail(f acp.Request, code int, message string) {
@@ -534,11 +550,20 @@ func TestACPJoinRejected(t *testing.T) {
 }
 
 func TestACPHeldLedger(t *testing.T) {
-	for _, name := range []string{"duplicate", "withdraw", "deadline", "kill", "restore", "capacity"} {
+	for _, name := range []string{"duplicate", "withdraw", "deadline", "kill", "restore", "capacity",
+		"steered_duplicate", "steered_deadline", "steered_late_deadline", "steered_kill", "steered_restore", "steered_capacity"} {
 		t.Run(name, func(t *testing.T) {
-			r := newSendNowRig(t, "antigravity", "1.5.27", dshHooks{})
-			r.open()
-			r.permission()
+			name, steered := strings.CutPrefix(name, "steered_")
+			var r *sendNowRig
+			held := "waiting/waiting_answer"
+			if steered {
+				r, held = newSteerRig(t), "written/native_queued"
+				r.open()
+			} else {
+				r = newSendNowRig(t, "antigravity", "1.5.27", dshHooks{})
+				r.open()
+				r.permission()
+			}
 			if name == "capacity" {
 				r.s.mu.Lock()
 				for i := len(r.s.led.Entries); i < deliveryLedgerMaxEntries-1; i++ {
@@ -549,12 +574,16 @@ func TestACPHeldLedger(t *testing.T) {
 				r.s.mu.Unlock()
 			}
 			cmd := wire.TermDeliver{SessionID: r.s.id, DeliveryID: "B", Text: "请处理消息 B", Generation: "G1", Join: true, WhenBusy: "interject", Source: "mcp"}
-			if name == "deadline" {
+			if name == "deadline" || name == "late_deadline" {
 				deadline := int64(1000)
 				cmd.DeadlineInMs = &deadline
 			}
 			r.dispatch(wire.TypeTermDeliver, cmd)
-			r.receipt("B", "waiting/waiting_answer")
+			r.receipt("B", held)
+			var steer acp.Request
+			if steered {
+				steer = r.next("_kite/steer")
+			}
 			switch name {
 			case "capacity":
 				r.send("C", "G1", "interject", true)
@@ -573,20 +602,39 @@ func TestACPHeldLedger(t *testing.T) {
 				r.dispatch(wire.TypeTermDeliveryCancel, wire.TermDeliveryCancel{SessionID: r.s.id, DeliveryID: "B"})
 				r.receipt("B", "failed/canceled")
 			case "deadline":
+				if steered {
+					r.next("$/cancel_request")
+					r.answer(steer, "not_read")
+				}
 				r.receipt("B", "failed/timeout")
+			case "late_deadline":
+				r.answer(steer, "not_read")
+				r.receipt("B", "failed/timeout")
+				r.quiet()
 			case "kill":
 				if err := r.s.ForceKill(); err != nil {
 					t.Fatal(err)
 				}
-				r.receipt("B", "failed/returned_to_staged")
+				if !steered {
+					r.receipt("B", "failed/returned_to_staged")
+					return
+				}
+				r.receipt("B", "not_confirmed/uncertain")
+				if got := r.receipts("B"); len(got) != 2 || got[1].Generation != "G1" {
+					t.Fatalf("closing while steering: %+v", got)
+				}
 			case "restore":
 				restored := newACPSession(dshOptions{SessionID: r.s.id, LedgerDir: r.s.ledgerDir})
 				receipts, _, err := restored.restore()
 				if err != nil {
 					t.Fatal(err)
 				}
+				want := "failed/returned_to_staged"
+				if steered {
+					want = "not_confirmed/uncertain"
+				}
 				found := slices.ContainsFunc(receipts, func(d wire.TermDelivered) bool {
-					return d.DeliveryID == "B" && d.Outcome == "failed" && d.Reason == "returned_to_staged" && d.Generation == "G1"
+					return d.DeliveryID == "B" && d.Outcome+"/"+d.Reason == want && d.Generation == "G1"
 				})
 				if !found || len(restored.fifo) != 0 {
 					t.Fatalf("held restore: %+v", receipts)

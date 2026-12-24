@@ -343,7 +343,7 @@ func (a *App) nativeQueueDelivery(d sessionDelivery, vendor string) bool {
 }
 
 func (a *App) nativeQueuedUntil(s Session) string {
-	if a.sessionSendNowMode(s) == wire.SendNowTerminalQueue {
+	if a.sessionSendNowMode(s) == wire.SendNowTerminalQueue || a.sessionSendNowInTurn(s) {
 		return "tool"
 	}
 	return "turn_end"

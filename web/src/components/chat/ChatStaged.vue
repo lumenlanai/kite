@@ -42,7 +42,7 @@ const emit = defineEmits<{
 const insertHint = computed(() => {
   switch (props.list.sendNowMode) {
     case 'join': return words.value.insertHintJoin
-    case 'turn_end': return words.value.insertHintTurnEnd
+    case 'turn_end': return props.list.sendNowInTurn ? words.value.insertHintInTurn : words.value.insertHintTurnEnd
     default: return words.value.insertHint
   }
 })

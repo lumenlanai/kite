@@ -34,6 +34,9 @@ it('reads conversation images outside cwd and uses the reported send-now wording
         await w.setProps({ list: { ...list, sendNowMode: mode } })
         expect(w.get('[data-testid="chat-staged-insert"]').attributes('title')).toBe(hints[mode][lang === 'zh' ? 0 : 1])
       }
+      await w.setProps({ list: { ...list, sendNowMode: 'turn_end', sendNowInTurn: true } })
+      expect(w.get('[data-testid="chat-staged-insert"]').attributes('title'))
+        .toBe(lang === 'zh' ? '做完手上这一步就能看到，不打断正在做的事' : 'Read after the current step, without interrupting the work')
       w.unmount()
     }
   } finally {
