@@ -133,6 +133,15 @@ describe('自动编辑弹框', () => {
     await flushPromises()
     const input = vi.mocked(botsApi.update).mock.calls[0]![2]
     expect([input.files, input.deliver]).toEqual(['write', { decide: true, notify: true, notifyWhen: 'issues' }])
+    // 别的去向都去掉、只留「不通知结果」也能保存。
+    ;[...document.body.querySelectorAll<HTMLLabelElement>('.bf-checks label')].find((x) => x.textContent!.trim() === '等你决定')!.querySelector('input')!.click()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="bot-form-notify"]')!.click()
+    await flushPromises()
+    el('notify-opt-never').click()
+    await flushPromises()
+    el('save').click()
+    await flushPromises()
+    expect(vi.mocked(botsApi.update).mock.calls[1]?.[2].deliver).toEqual({ decide: false, notify: false, notifyWhen: 'never' })
     // 电脑上的云鸢没更新：退回只看，写明要先更新。
     await pickAgent(1)
     expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[true, false], [false, true]])

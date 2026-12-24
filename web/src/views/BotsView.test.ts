@@ -40,7 +40,7 @@ const run = (i: number): BotRunView => ({
   runId: `r${String(100 - i).padStart(3, '0')}`, botId: 'bot_a', source: 'schedule', state: 'done', attempt: 1, maxAttempts: 3, carrier: 'oneshot', createdAt: new Date(Date.UTC(2026, 11, 11) - i * 86400_000).toISOString(),
   durationMs: 61_000, costUsdMicros: 120_000, summary: '昨晚全绿。',
 })
-const page1 = Array.from({ length: 12 }, (_, i) => run(i))
+const page1 = Array.from({ length: 12 }, (_, i): BotRunView => ({ ...run(i), ...(i === 0 ? { files: 'write' } : i === 1 ? { files: 'readOnly' } : {}) }))
 const page2 = Array.from({ length: 5 }, (_, i) => run(12 + i))
 
 function mountView() {
@@ -63,10 +63,13 @@ afterEach(() => {
 describe('自动页', () => {
   it('行内暂停后行数与表格内容不变，提示走浮层', async () => {
     api.pause.mockResolvedValue({ ...bot, state: 'paused', rev: 2 })
+    api.list.mockResolvedValue([bot, { ...bot, botId: 'bot_w', name: '清理临时文件', files: 'write' }])
     const w = mountView()
     await flushPromises()
     const table = () => w.find('[data-testid="bots-table"]')
     const rows = table().findAll('[role="row"]').length
+    // 能改文件的在副行写明，只看的不写。
+    expect(['bot_a', 'bot_w'].map((id) => w.find(`[data-testid="bots-row-${id}"] .bt-sub`).text().startsWith('能改文件 · 每天 08:30'))).toEqual([false, true])
     await w.find('[data-testid="bots-pause-bot_a"]').trigger('click')
     await flushPromises()
     expect(api.pause).toHaveBeenCalledTimes(1)
@@ -92,6 +95,15 @@ describe('自动页', () => {
     expect(body.findAll('[role="row"]')).toHaveLength(17)
     await body.trigger('scroll')
     expect(api.runs).toHaveBeenCalledTimes(2)
+    // 打开一次运行：写明这次能不能改文件；旧记录没记就不写。
+    const said: (string | undefined)[] = []
+    for (const id of ['r100', 'r099', 'r098']) {
+      await body.find(`[data-testid="bot-run-${id}"]`).trigger('click')
+      await flushPromises()
+      expect(document.body.querySelector('[data-testid="bot-run-dialog"]')).not.toBeNull()
+      said.push(document.body.querySelector('[data-testid="bot-run-files"]')?.textContent ?? undefined)
+    }
+    expect(said).toEqual(['这次能改文件', '这次只看', undefined])
   })
 
   it('删除先取预览并写出条数与待决件数，确认时带确认票', async () => {
