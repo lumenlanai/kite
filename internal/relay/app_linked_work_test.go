@@ -305,19 +305,24 @@ func TestLinkedWorkScope(t *testing.T) {
 	// A session linked by itself stays readable once archived, and is not work to
 	// match; someone else's still cannot be linked.
 	old := wire.AppLinksChange{Key: "links:old", Add: sessions(wire.AppLinkedSession{ID: "s-solo"})}
+	// Older sessions carry no action of their own; newer ones are given one.
+	policy := app.sessions.lightActions
+	app.sessions.lightActions = nil
 	start("s-solo", machine, "user-alice")
+	start("s-past", machine, "user-bob")
+	app.sessions.lightActions = policy
 	_, err = app.handleConvStreamOpen(ctx, machine, "user-alice", 0, wire.ConvStreamOpen{SessionID: "s-solo"})
 	mcpCheck.NoError(t, err)
 	_, err = app.convStore.apply(ctx, machine, wire.ConvIngest{SessionID: "s-solo", Batch: 1, Through: 1, Items: items[:1]})
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "", agentLink(old))
-	for _, id := range []string{"s-solo", "s-bob"} {
+	for _, id := range []string{"s-solo", "s-past"} {
 		app.sessions.Done(id, "closed")
 		archived, err := app.sessions.ArchiveEndedDurable(id)
 		mcpCheck.NoError(t, err)
 		mcpCheck.True(t, archived, id)
 	}
-	mcpCheck.Equal(t, "not_found", agentLink(wire.AppLinksChange{Key: "links:old", Add: sessions(wire.AppLinkedSession{ID: "s-bob"})}))
+	mcpCheck.Equal(t, "not_found", agentLink(wire.AppLinksChange{Key: "links:old", Add: sessions(wire.AppLinkedSession{ID: "s-past"})}))
 	var past wire.LinkedWork
 	read(&past, "kite_get_linked_work", gin.H{"key": old.Key, "view": "sessions"})
 	mcpCheck.Equal(t, "ended", past.Sessions[0].State)
