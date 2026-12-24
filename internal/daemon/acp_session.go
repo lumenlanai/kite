@@ -563,15 +563,17 @@ type acpHandshakeError struct {
 func (e acpHandshakeError) Error() string { return e.message }
 func (e acpHandshakeError) Unwrap() error { return e.cause }
 
+// handshakeContext bounds the handshake; a negative timeout leaves the deadline to parent.
+func (s *acpSession) handshakeContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if s.handshakeTimeout < 0 {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, s.handshakeTimeout)
+}
+
 // The peer must initialize and create or restore a session before accepting prompts.
 func (s *acpSession) handshake(parent context.Context, resumeID string) error {
-	var ctx context.Context
-	var cancel context.CancelFunc
-	if s.handshakeTimeout < 0 {
-		ctx, cancel = context.WithCancel(parent)
-	} else {
-		ctx, cancel = context.WithTimeout(parent, s.handshakeTimeout)
-	}
+	ctx, cancel := s.handshakeContext(parent)
 	defer cancel()
 	go s.watchPeer()
 	fail := func(code string, err error) error {
