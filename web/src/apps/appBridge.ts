@@ -71,6 +71,8 @@ const FAILED_RPC: Record<string, number> = {
   [APP_ERROR_CODES.decisionDeferred]: APP_RPC_CODES.deferred,
   [APP_ERROR_CODES.toolUndeclared]: APP_RPC_CODES.toolUndeclared,
   [APP_ERROR_CODES.notAllowed]: APP_RPC_CODES.notAllowed,
+  // 与「不能这样做」同一个数字码，靠 data.code 与 data.permission 区分：应用据此请用户去允许哪一项。
+  [APP_ERROR_CODES.permissionRequired]: APP_RPC_CODES.notAllowed,
   [APP_ERROR_CODES.opsNotAllowed]: APP_RPC_CODES.notAllowed,
   [APP_ERROR_CODES.unavailable]: APP_RPC_CODES.unavailable,
   [APP_ERROR_CODES.notFound]: APP_RPC_CODES.unavailable,
@@ -232,7 +234,9 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     if (got.status === 'needs_confirmation' && got.decision) got = await settleAfterCard(got.decision)
     if (closed) return undefined
     if (got.status === 'done') return got.result ?? {}
-    throw failure(got.code ?? APP_ERROR_CODES.toolFailed)
+    const code = got.code ?? APP_ERROR_CODES.toolFailed
+    const permission = code === APP_ERROR_CODES.permissionRequired ? (got.result as { structuredContent?: { permission?: unknown } } | undefined)?.structuredContent?.permission : undefined
+    throw failure(code, typeof permission === 'string' ? { permission } : {})
   }
 
   // 需要确认：宿主画卡，卡落定（同意 / 不同意 / 别处处理）后取结果；「稍后」则卡留在「等你决定」。

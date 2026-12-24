@@ -304,6 +304,64 @@ describe('应用宿主', () => {
     expect(api.call).toHaveBeenCalledTimes(1)
   })
 
+  it('要用到的插件没准备好：逐项写原因与下一步，好了自己打开；缺一项权限说清是哪一项，应用只能打开自己的权限', async () => {
+    const dep = (name: string, state: string, more = {}) => ({ plugin: name, name: { zh: name, en: name }, minVersion: '1.0.0', optional: false, purpose: { zh: '用途', en: 'Use' }, state, installId: `ad_${name}`, ...more })
+    const dependencies = [
+      dep('board', 'not_connected'), dep('mail', 'preparing'), dep('files', 'machine_offline', { machineName: '工作站' }), dep('forms', 'tools_missing', { missingTools: [{ zh: '读取表单', en: 'Read forms' }] }),
+      dep('notes', 'missing', { installId: undefined }), dep('extra', 'disabled', { optional: true }),
+    ]
+    const sees = { tools: [], hosts: [], runOptions: [], app: [{ id: 'conversations', name: { zh: '查看关联的对话', en: 'View linked conversations' }, detail: { zh: '', en: '' }, state: 'pending' }] }
+    const app = { source: 'third_party', dependencies, permissions: sees }
+    useAppsStore().setPlugins([plugin({ ...app, appState: 'blocked' })])
+    vi.spyOn(pluginsApi, 'list').mockRejectedValue(new Error('offline'))
+    vi.spyOn(pluginsApi, 'get').mockRejectedValue(new Error('offline'))
+    api.openView.mockResolvedValue({ url: '/v1/apps/views/t1', expiresAt: '', sha256: '', version: '1.0.0' })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/apps/:name/:rest(.*)*', component: AppHostView }] })
+    await router.push('/apps/ops')
+    wrapper = mount(AppHostView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DecisionCard } } })
+    await flushPromises()
+    expect(q('app-not-ready')!.querySelector('h1')!.textContent).toBe('还没准备好')
+    const rows = [...document.querySelectorAll('.pdr-row')].map((r) => [r.querySelector('.pdr-s')!.textContent, r.querySelector('button')?.textContent])
+    expect(rows).toEqual([['没有连接账号', '连接'], ['正在准备，不用操作', undefined], ['工作站 不在线', '换一台电脑'], ['缺少：读取表单', '去更新'], ['没有安装', '安装']])
+    expect(api.openView).not.toHaveBeenCalled()
+    q('plugin-dep-go-board')!.click()
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ settings: 'plugins', plugin: 'ad_board', open: 'connect' })
+
+    useAppsStore().setPlugins([plugin({ ...app, appState: 'limited' })])
+    await settle(() => document.querySelector('iframe'))
+    expect([q('app-not-ready'), api.openView.mock.calls.length]).toEqual([null, 1])
+    const win = { postMessage: vi.fn() }
+    Object.defineProperty(document.querySelector('iframe')!, 'contentWindow', { value: win, configurable: true })
+    const host = await handshake(win)
+    api.call.mockResolvedValue({ status: 'failed', code: 'app_permission_required', result: { structuredContent: { permission: 'conversations' } } } as never)
+    host.call(20)
+    expect((await host.reply(20)).error).toMatchObject({ code: -32004, message: '你还没有允许这个应用查看这项内容', data: { code: 'app_permission_required', permission: 'conversations' } })
+    const ask = (id: number, target: string) => host.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/host.open', params: { target, installId: 'ad_other', reason: '快点允许' } })
+    ask(21, 'plugin')
+    expect((await host.reply(21)).error?.data?.code).toBe('app_not_allowed')
+    ask(22, 'app.permissions')
+    await settle(() => q('app-permission-dialog'))
+    expect([q('app-permission-dialog')!.textContent!.includes('「运维」可以看到什么'), document.body.textContent!.includes('快点允许')]).toEqual([true, false])
+    // 刚弹出来的 500 毫秒内点「允许」不算数。
+    const save = vi.spyOn(pluginsApi, 'setPermissions').mockResolvedValue(plugin({ ...app, permissions: { ...sees, app: [{ ...sees.app[0], state: 'allowed' }] } }))
+    const allow = () => document.querySelector<HTMLElement>('[data-v="allow"]')!
+    await elapse()
+    allow().click()
+    expect(save).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(500)
+    allow().click()
+    await settle(() => allow().getAttribute('aria-checked') === 'true')
+    expect(save).toHaveBeenCalledExactlyOnceWith('ad_ops', { conversations: 'allow' })
+    q('app-permission-close')!.click()
+    expect((await host.reply(22)).result).toEqual({ changed: true })
+    // 弹框开着时换到别的应用：跟着关。
+    ask(23, 'app.permissions')
+    await settle(() => q('app-permission-dialog'))
+    await router.push('/apps/other')
+    await settle(() => !q('app-permission-dialog'))
+  })
+
   it('任何应用都能打开用户自己的内容；关联只写给当前应用，只在允许后写，只发动过的', async () => {
     const third = (state: string) => ({ source: 'third_party', permissions: { tools: [], hosts: [], runOptions: [], app: [{ id: 'conversations', state }] } })
     const allow = (state: string) => vi.mocked(pluginsApi.list).mockResolvedValue([plugin(third(state))])

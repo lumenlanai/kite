@@ -173,14 +173,15 @@ export async function files(app: Caller, actions: string[], folder = ''): Promis
 }
 
 // ── 请云鸢打开 ──
+type Target = Parameters<KiteApp['hostOpen']>[0]
 export type Opener = Pick<KiteApp, 'hostOpen' | 'openLink'>
 const cut = (s: string, n: number) => ([...s].length > n ? `${[...s].slice(0, n - 1).join('')}…` : s)
 /** 打开原处；返回里面有没有改动。不认识的、打不开的一律当没有改动。 */
 export async function open(app: Opener, x: DeliveryOpen, id: string, version: { requirements: { id: string; text: LocalText }[]; todos: DeliveryTodo[] }, prefill: string): Promise<boolean> {
-  const ask = async (target: string, params: Record<string, unknown> = {}) => (await app.hostOpen(target as Parameters<KiteApp['hostOpen']>[0], params)).changed
+  const ask = async (target: Target, params: Record<string, unknown> = {}) => (await app.hostOpen(target, params)).changed
   // 还没有允许的，带去允许的地方
-  const go = (target: string, params?: Record<string, unknown>) => ask(target, params).catch((e) => { if (['sessions', 'files'].includes(whyOf(e))) return ask('app.permissions'); throw e })
-  const at = x.kind === 'todo' ? version.todos.find((t) => t.id === x.id)?.at : x.kind === 'session' ? { kind: 'session', id: x.id } : undefined
+  const go = (target: Target, params?: Record<string, unknown>) => ask(target, params).catch((e) => { if (['sessions', 'files'].includes(whyOf(e))) return ask('app.permissions'); throw e })
+  const at = x.kind === 'todo' ? version.todos.find((t) => t.id === x.id)?.at : x.kind === 'session' ? { kind: 'session' as const, id: x.id } : undefined
   if (at) return go(at.kind, { [`${at.kind}Id`]: at.id })
   switch (x.kind) {
     case 'file': return x.file.action ? go('action.file', { actionId: x.file.action, path: x.file.path }) : false
