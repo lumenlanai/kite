@@ -24,6 +24,13 @@ func TestAppPermissions(t *testing.T) {
 	app, router, daemon := setupMCP(t, &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "peek-team"},
 		scopes: map[string]ext.MCPScope{"user-alice": team, "user-bob": team}})
 	alice, bob := relaytestHTTP(router, "alice"), relaytestHTTP(router, "bob")
+	// Queuing a notice locks the conversation's row; the fixture's lives in memory.
+	_, err := app.addons.db.Exec("INSERT INTO sessions (id,machine_id,workspace,running,phase,started_at,updated_at) VALUES ('s-mcp-fixture','m-mcp-fixture','',1,'idle',?,?)", time.Now(), time.Now())
+	mcpCheck.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = app.addons.db.Exec("DELETE FROM session_deliveries WHERE session_id='s-mcp-fixture'")
+		_, _ = app.addons.db.Exec("DELETE FROM sessions WHERE id='s-mcp-fixture'")
+	})
 	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>peek</p>")}
 	decl := func(uses, permissions string) string {
 		return `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main",
