@@ -16,6 +16,8 @@ import type {
 } from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
 import type { OpsCallView } from './opsCalls'
+import type { AgentAutomationCap, AgentAutomationWriteCap, BotFiles, BotNotifyWhen } from './permission'
+export type { AgentAutomationCap, AgentAutomationWriteCap, BotFiles, BotNotifyWhen } from './permission'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
@@ -4789,10 +4791,6 @@ export type BotRunState = 'queued' | 'running' | 'delivering' | 'done' | 'failed
 export type BotRunSource = 'schedule' | 'event' | 'try' | 'catch_up'
 export type BotEventKind = 'bot.changed' | 'run.changed' | 'bot.deleted'
 
-/** 本机权限：只看不改 / 能改文件、运行命令。 */
-export type BotFiles = 'readOnly' | 'write'
-/** 通知：每次跑完 / 有异常才 / 不通知结果（没跑成、错过、暂停总会通知）。 */
-export type BotNotifyWhen = 'always' | 'issues' | 'never'
 export interface BotTrigger {
   kind: BotTriggerKind
   /** "08:30"，账号时区；daily / weekly。 */
@@ -4821,26 +4819,6 @@ export interface BotLimits {
   monthUsdMicros: number
   runMinutes: number
   monthRuns: number
-}
-/** 那台电脑上报的这家智能体做自动化时能做到什么；界面能力行、模型下拉、「能用的服务」都据它写。 */
-export interface AgentAutomationCap {
-  carrier: 'oneshot' | 'acp'
-  /** automation 里是 readOnly，automationWrite.cap 里是 write。 */
-  files: BotFiles
-  tools: boolean
-  cost: boolean
-  model: boolean
-  effort: boolean
-  resume: boolean
-}
-/** 这家能不能当「能改文件」的自动化用；旧电脑端整项不报（界面提示先更新）。 */
-export interface AgentAutomationWriteCap {
-  /** 能选「可以改」时给出。 */
-  cap?: AgentAutomationCap
-  /** cap 缺省时的原因码：no_unattended_write。 */
-  reason?: string
-  /** 不能选「只看不改」时的原因码：no_read_only。 */
-  readOnlyReason?: string
 }
 export interface BotRunBrief {
   runId: string

@@ -901,7 +901,11 @@ func (a *App) requestBotWriteApproval(ctx context.Context, who botCaller, tool s
 		frozen.BotID, frozen.Revision = row.BotID, row.Rev
 	}
 	machine := a.machineDisplayName(view.MachineID)
-	ap := actionApproval{Kind: approvalBotWrite, Payload: actionApprovalPayload{Kind: approvalBotWrite, Subject: view.Name, MachineName: machine}}
+	variant := "create"
+	if tool == sessiontools.BotUpdate {
+		variant = "update"
+	}
+	ap := actionApproval{Kind: approvalBotWrite, Payload: actionApprovalPayload{Kind: approvalBotWrite, Variant: variant, Subject: view.Name, MachineName: machine}}
 	preview := map[string]any{"name": view.Name, "machine": machine, "agent": view.Agent, "triggers": view.Triggers, "brief": view.Brief}
 	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, approvalAsk(approvalBotWrite, "", agenttext.P{"name": view.Name}), "")
 }

@@ -360,9 +360,21 @@ func TestBotFileAccessFromAgentTools(t *testing.T) {
 		return card.Outcome
 	}
 
+	variant := func(id string) string { // 网页按它选「新建」还是「修改」的问法
+		t.Helper()
+		decision, found, err := a.decisions.GetDecision(t.Context(), groupTestOwner, id)
+		if err != nil || !found || a.decisionViewOf(decision).Approval == nil {
+			t.Fatalf("card %s: %v %v", id, found, err)
+		}
+		return a.decisionViewOf(decision).Approval.Variant
+	}
+
 	card := ask(sessiontools.BotCreate, with(map[string]any{"idemKey": "clean"}))
 	if card.Status != "user_decision_required" || card.DecisionID == "" || len(list()) != 0 {
 		t.Fatalf("saved before the user agreed: %+v %+v", card, list())
+	}
+	if got := variant(card.DecisionID); got != "create" {
+		t.Fatalf("new automation card variant = %q", got)
 	}
 	if outcome := approve(card.DecisionID); outcome.Status != "applied" {
 		t.Fatalf("approval = %+v", outcome)
@@ -412,6 +424,9 @@ func TestBotFileAccessFromAgentTools(t *testing.T) {
 	card = ask(sessiontools.BotUpdate, with(map[string]any{"botId": bot.BotID, "rev": current.Rev, "brief": "把整个目录清空"}))
 	if card.DecisionID == "" || get().Brief != current.Brief {
 		t.Fatalf("edit applied without consent: %+v", card)
+	}
+	if got := variant(card.DecisionID); got != "update" {
+		t.Fatalf("edit card variant = %q", got)
 	}
 	mine := current
 	mine.Brief = "只删日志"
