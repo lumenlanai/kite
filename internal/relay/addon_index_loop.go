@@ -65,6 +65,10 @@ func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys a
 // clicks do not reach the directory's host.
 const addonDirectoryEvery = 30 * time.Second
 
+// addonDirectoryRetry is how long a failed read is shared: the directory may be
+// back a moment later.
+const addonDirectoryRetry = 3 * time.Second
+
 // addonDirectoryCheck joins the reads people ask for by checking for updates.
 type addonDirectoryCheck struct {
 	flights singleflight.Group
@@ -82,7 +86,11 @@ func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (st
 		state.mu.Lock()
 		at, last := state.at, state.err
 		state.mu.Unlock()
-		if !at.IsZero() && time.Since(at) < addonDirectoryEvery {
+		shared := addonDirectoryEvery
+		if last != nil {
+			shared = addonDirectoryRetry
+		}
+		if !at.IsZero() && time.Since(at) < shared {
 			return nil, last
 		}
 		// The read outlives a caller that gives up: others may be waiting on it.
@@ -110,7 +118,7 @@ func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (st
 	case <-ctx.Done():
 		return "", false, ctx.Err()
 	}
-	unavailable := addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
+	unavailable := addonProblem{Code: "plugin_unavailable", RetryAfterSec: int(addonDirectoryRetry / time.Second)}
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
@@ -310,6 +318,10 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		}
 		candidate, diff, err := a.addonUpdateCandidate(ctx, install.InstalledBy, install, old, release.Version)
 		if err != nil {
+			var problem addonProblem
+			if errors.As(err, &problem) && problem.NeedCore != "" && install.AvailableVersion.String == release.Version {
+				a.withdrawAddonUpdate(ctx, install)
+			}
 			continue
 		}
 		if install.AvailableVersion.String != release.Version {
@@ -325,6 +337,16 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 			hash := candidate.preview(addonInstallInput{}).PreviewHash
 			_, _ = a.upgradeAddon(ctx, install.InstalledBy, install.ID, release.Version, hash, true)
 		}
+	}
+}
+
+// withdrawAddonUpdate stops offering an update this core cannot take.
+func (a *App) withdrawAddonUpdate(ctx context.Context, install addonInstall) {
+	previous := install.UpdatedAtMS
+	install.UpdatedAtMS = mcpNow()
+	install.AvailableVersion, install.AvailableDiff = sql.NullString{}, nil
+	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil && !errors.Is(err, errAddonInstallChanged) {
+		a.log.Warn("unable to withdraw a plugin update", zap.String("install", install.ID), zap.Error(err))
 	}
 }
 

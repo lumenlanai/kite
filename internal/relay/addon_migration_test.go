@@ -19,17 +19,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/addonpins"
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/dbpolicy"
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -483,6 +487,32 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Equal(t, installRows, written("addon_installs"))
 		mcpCheck.Equal(t, serviceRows, written("mcp_services"))
 		mcpCheck.Len(t, append(collectDaemonFrames(daemon), collectDaemonFrames(second)...), 0)
+		// Turned off between the two reads of the startup pass: its guide stays off.
+		var raced atomic.Bool
+		dsn, err := mysql.ParseDSN(mysqlDSN(t))
+		mcpCheck.NoError(t, err)
+		connector, err := mysql.NewConnector(dsn)
+		mcpCheck.NoError(t, err)
+		hooked := sql.OpenDB(schedule.Instrument(connector, dbpolicy.Enforcer(dbpolicy.ModeStrict, nil),
+			schedule.WithStatementHook(nil, func(_ context.Context, s schedule.Statement) error {
+				if strings.HasSuffix(s.Query, " FROM mcp_services WHERE id=?") && raced.CompareAndSwap(false, true) {
+					_, err := app.setAddonState(ctx, member, cloudID, "disabled", nil)
+					return err
+				}
+				return nil
+			})))
+		t.Cleanup(func() { _ = hooked.Close() })
+		plain := app.mcp.store.db
+		app.mcp.store.db = hooked
+		defer func() { app.mcp.store.db = plain }()
+		on, err := app.addons.getInstall(ctx, cloudID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "active", on.State)
+		ran, err := app.addonService(ctx, cloudID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, app.syncBackfilledInstall(ctx, ran.ID, cloudID))
+		mcpCheck.True(t, raced.Load())
+		mcpCheck.Equal(t, "disabled", guide(cloudID))
 		mcpCheck.Zero(t, downloads)
 	})
 	t.Run("plugins installed here stay as they are across restarts", testInstalledPluginsSurviveRestart)
