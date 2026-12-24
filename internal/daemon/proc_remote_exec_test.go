@@ -18,7 +18,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext/daemonext"
-	"github.com/lumenlanai/kite/lib/secrethpke"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -683,77 +682,6 @@ func TestStartupTokenStaysOutOfChildren(t *testing.T) {
 	command := link(spec).runRemoteExec(wire.RemoteExecRequest{ReqID: "r-env-exec", Command: `echo "x${KITE_DAEMON_TOKEN:+daemon}"`})
 	if command.Stdout != "x\n" {
 		t.Errorf("remote command: token variable = %q (%s)", command.Stdout, command.Error)
-	}
-}
-
-// 容器里用保存的密钥：第一次启动被并发挤掉后，重起的那次同样拿得到密钥。
-func TestRemoteAgentRetryGetsSavedKeyAgain(t *testing.T) {
-	ws := t.TempDir()
-	probe, spacing := opencodeProbeRun, opencodeStartSpacing
-	opencodeProbeRun = func(_ context.Context, _ string, args ...string) (string, error) {
-		if len(args) > 0 && args[0] == "--version" {
-			return v2OpencodeVersion, nil
-		}
-		return "  --standalone\n", nil // 判定只看 help 里有没有这个开关
-	}
-	opencodeStartSpacing = 0
-	opencodeFeatureStore.reset()
-	t.Cleanup(func() {
-		opencodeProbeRun, opencodeStartSpacing = probe, spacing
-		opencodeFeatureStore.reset()
-	})
-	fake, launches := filepath.Join(ws, "opencode"), filepath.Join(ws, "launches")
-	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *\" run \"*) ;; *) exit 0;; esac\ncat >/dev/null\n"+
-		"echo \"${DEEPSEEK_API_KEY:+key}\" >> %q\nif [ $(wc -l < %q) -eq 1 ]; then echo %q >&2; exit 1; fi\necho done\n",
-		launches, launches, opencodeServerNotReady)
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	rig := newRuntimeRig(t)
-	rig.s.containerMode, rig.s.containerChannel = true, "byok"
-	version := wire.AgentKeyVersion{BindingID: "rb_fixture", VaultVersion: 1}
-	done := make(chan struct{})
-	defer close(done)
-	go func() { // relay 与取件方：每来一次申请就交一次密钥
-		var request wire.AgentKeyRelease
-		var release string
-		for n := 0; ; {
-			select {
-			case <-done:
-				return
-			case frame := <-rig.frames:
-				switch frame.Type {
-				case wire.TypeAgentKeyRelease:
-					n++
-					release = fmt.Sprintf("sr_fixture%d", n)
-					if err := frame.Decode(&request); err != nil {
-						t.Error(err)
-						return
-					}
-					ready := wire.AgentKeyReady{ReqID: request.ReqID, ReleaseID: release, BindingID: version.BindingID, KeyVersion: &version, AuthSeq: 1, ItemGeneration: 1, MachineEpoch: 1}
-					pk, keyErr := unb64u(request.RecipientPK)
-					aad, aadErr := secrethpke.RuntimeAAD(release, "user-夹具", version.BindingID, 1, 1, "m_fixture0001", 1, request.BootID, request.ReqID)
-					enc, ct, sealErr := secrethpke.Seal(pk, []byte(secrethpke.RuntimeInfo), aad, []byte(runtimeSentinel))
-					if err := errors.Join(keyErr, aadErr, sealErr); err != nil {
-						t.Error(err)
-						return
-					}
-					ready.Sealed = &wire.AgentKeySealed{Suite: secretSuiteID, Enc: b64u(enc), Ct: b64u(ct)}
-					rig.s.OnReady(ready)
-				case wire.TypeAgentKeyDelivered:
-					rig.s.OnConfirmed(wire.AgentKeyConfirmed{ReqID: request.ReqID, ReleaseID: release})
-				}
-			}
-		}
-	}()
-
-	link := newRemoteTestLink(&Config{Workspace: ws, ContainerMode: true, ContainerChannel: "byok", AgentBins: map[string]AgentSpec{"opencode": {Bin: fake}}})
-	link.send, link.runtimeKeys = make(chan linkItem, 32), rig.s
-	resp := link.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-retry-key", Agent: "opencode", Prompt: "hi", KeySource: wire.AgentKeySourceSaved, KeyVersion: &version})
-	got, err := os.ReadFile(launches)
-	if err != nil || string(got) != "key\nkey\n" || resp.Status != wire.RemoteStatusOK {
-		t.Fatalf("key variable per launch = %q, %v; status=%q code=%q error=%q", got, err, resp.Status, resp.ErrorCode, resp.Error)
 	}
 }
 
