@@ -243,14 +243,14 @@ func TestRemoteAgentHeadlessNoSkipPermissions(t *testing.T) {
 	}
 	assertAgentTokens()
 
-	// 自动任务：同样不带本机令牌，并且能搜网、读网页，不多给别的工具。
+	// 自动任务：同样不带本机令牌，并且能搜网，不多给别的工具。
 	resp = l.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-auto", Agent: "claude", Prompt: "news",
 		PermissionMode: headlessPermissionAutomation})
 	if resp.Status != wire.RemoteStatusOK {
 		t.Fatalf("automation Status=%q Error=%q", resp.Status, resp.Error)
 	}
 	argv, err = os.ReadFile(argvFile)
-	if err != nil || !strings.Contains(string(argv), "--tools Read,Glob,Grep,WebSearch,WebFetch --allowedTools WebSearch,WebFetch ") {
+	if err != nil || !strings.Contains(string(argv), "--tools Read,Glob,Grep,WebSearch --allowedTools WebSearch ") {
 		t.Fatalf("automation argv = %q, %v", argv, err)
 	}
 	assertAgentTokens()

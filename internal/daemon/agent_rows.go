@@ -672,8 +672,9 @@ var agentRows = map[string]agentRow{
 			// 做不到就如实说（readOnlyBestEffort → UnappliedOptions），不假装生效。
 			readOnlyBestEffort: true,
 			permissions: map[string]headlessPermissionForm{
-				// 读文件与联网查资料；联网两项在一次性调用里要另行放行，否则会被拒。
-				headlessPermissionAutomation: {args: []string{"--tools", "Read,Glob,Grep,WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch"}},
+				// 读文件与联网搜索，不开读网页：无人值守时能读文件又能访问任意网址，内容可能被带出去。
+				// 搜索在一次性调用里要另行放行。
+				headlessPermissionAutomation: {args: []string{"--tools", "Read,Glob,Grep,WebSearch", "--allowedTools", "WebSearch"}},
 				headlessPermissionReadOnly:   {args: []string{"--permission-mode", "auto"}},
 				// acceptEdits 会自动放行 Edit 和 Write，但 Bash 命令仍需审批。
 				// 无人值守任务使用该档时无法完成需要 shell 的工作。
