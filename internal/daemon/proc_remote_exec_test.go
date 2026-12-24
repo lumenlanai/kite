@@ -17,6 +17,8 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/ext/daemonext"
+	"github.com/lumenlanai/kite/lib/secrethpke"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -199,10 +201,9 @@ func TestRemoteAgentHeadlessNoSkipPermissions(t *testing.T) {
 	fake := filepath.Join(ws, "fakeclaude.sh")
 	// 桩要吐 claude 事件流里真正带结果的那一行（type=result），不是一坨裸 JSON——
 	// streamed 之后结果就不在老地方了，吐错地方的桩会把「取结果」这条路验成假绿。
-	t.Setenv("KITE_DAEMON_TOKEN", "fake-daemon")
 	t.Setenv("GH_TOKEN", "fake-gh")
 	// 只记变量在不在，失败时也不把环境打出来。
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argvFile + "\necho \"${KITE_DAEMON_TOKEN:+daemon}${GH_TOKEN:+gh}\" > " +
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argvFile + "\necho \"${GH_TOKEN:+gh}\" > " +
 		filepath.Join(ws, "tokens.txt") + "\necho '{\"type\":\"result\",\"result\":\"delegated-ok\"}'\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -553,11 +554,10 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 			ws := t.TempDir()
 			fake, log := filepath.Join(ws, "claude"), filepath.Join(ws, "launches")
 			envLog := filepath.Join(ws, "launch-env")
-			t.Setenv("KITE_DAEMON_TOKEN", "fake-daemon")
 			script := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = --version ]; then echo '2.1.335'; exit 0; fi
 echo launch >> %q
-echo "${KITE_DAEMON_TOKEN:+daemon}${DEERLIGHT_CONTEXT_TOKEN:+call}" >> %q
+echo "${DEERLIGHT_CONTEXT_TOKEN:+call}" >> %q
 reject() { printf "error: unknown option '%%s'\n" "$1" >&2; exit 1; }
 case " $* " in %s esac
 echo '{"type":"result","result":"ok"}'
@@ -600,6 +600,156 @@ echo '{"type":"result","result":"ok"}'
 				}
 			}
 		})
+	}
+}
+
+// 接入令牌由 daemon.env 给进来，走完启动之后，各条起进程的路径都看不到它。只记变量在不在。
+func TestStartupTokenStaysOutOfChildren(t *testing.T) {
+	ws := t.TempDir()
+	for _, key := range []string{"HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"} {
+		t.Setenv(key, ws)
+	}
+	conf := filepath.Join(ws, "daemon.env")
+	t.Setenv("KITE_DAEMON_CONF_FILE", conf)
+	t.Setenv("KITE_DAEMON_RELAY_URL", "ws://127.0.0.1:9/isolated")
+	t.Setenv("KITE_DAEMON_MANAGED", "")
+	t.Setenv("KITE_DAEMON_TOKEN", "") // 登记复原，再清掉，让值只来自 daemon.env
+	if err := os.Unsetenv("KITE_DAEMON_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, []byte("KITE_DAEMON_TOKEN=fake-daemon\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := ensureCredentialsAttempt
+	t.Cleanup(func() { ensureCredentialsAttempt = previous })
+	loaded := ""
+	ensureCredentialsAttempt = func(_ context.Context, cfg *Config, _ *zap.Logger) error {
+		loaded = cfg.Token
+		return errMachineRemovedLocal // 取到凭据这一步就够了，不去连 relay
+	}
+	if code := runDaemon(t.Context(), zap.NewNop(), ensureCredentialsWithRetry); code != 0 || loaded != "fake-daemon" {
+		t.Fatalf("startup exit=%d token loaded=%t", code, loaded == "fake-daemon")
+	}
+
+	fake := func(name string) (AgentSpec, string) {
+		t.Helper()
+		bin, seen := filepath.Join(ws, name), filepath.Join(ws, name+".env")
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.335'; exit 0; fi\n"+
+			"echo \"x${KITE_DAEMON_TOKEN:+daemon}\" > %q\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n", seen)
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return AgentSpec{Bin: bin}, seen
+	}
+	check := func(entry, seen string) {
+		t.Helper()
+		var got []byte
+		for deadline := time.Now().Add(5 * time.Second); len(got) == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			got, _ = os.ReadFile(seen)
+		}
+		if string(got) != "x\n" {
+			t.Errorf("%s: token variable = %q", entry, got)
+		}
+	}
+	link := func(spec AgentSpec) *RelayLink {
+		l := newRemoteTestLink(&Config{Workspace: ws, AllowShell: true, AgentBins: map[string]AgentSpec{"claude-code": spec}})
+		l.sup = NewProcSupervisor(t.Context(), l.cfg, func(wire.Frame) {}, nil, l.log)
+		return l
+	}
+
+	spec, seen := fake("interactive")
+	if err := link(spec).sup.spawnPTYSession("s-env-pty", spec, sessionMeta{vendor: "claude-code", agent: "claude", workspace: ws}, false, "", 100, 30); err != nil {
+		t.Fatal(err)
+	}
+	check("interactive", seen)
+
+	spec, seen = fake("acp")
+	// 假程序不讲协议，起会话必然失败；进程已经起过，环境记下了。
+	_ = link(spec).sup.spawnACPSession("s-env-acp", spec, sessionMeta{agent: "agy", vendor: "antigravity", workspace: ws, transport: wire.SessionTransportACP}, false, false)
+	check("acp", seen)
+
+	spec, seen = fake("plugin")
+	daemonPluginHost{link(spec)}.RunHeadless(t.Context(), daemonext.HeadlessCall{Vendor: "claude-code", Prompt: "hi", Dir: ws, Timeout: 5 * time.Second})
+	check("plugin", seen)
+
+	spec, seen = fake("delegated")
+	link(spec).runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-env-agent", Agent: "claude", Prompt: "hi"})
+	check("delegated", seen)
+
+	command := link(spec).runRemoteExec(wire.RemoteExecRequest{ReqID: "r-env-exec", Command: `echo "x${KITE_DAEMON_TOKEN:+daemon}"`})
+	if command.Stdout != "x\n" {
+		t.Errorf("remote command: token variable = %q (%s)", command.Stdout, command.Error)
+	}
+}
+
+// 容器里用保存的密钥：第一次启动被并发挤掉后，重起的那次同样拿得到密钥。
+func TestRemoteAgentRetryGetsSavedKeyAgain(t *testing.T) {
+	ws := t.TempDir()
+	probe, spacing := opencodeProbeRun, opencodeStartSpacing
+	opencodeProbeRun = func(_ context.Context, _ string, args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "--version" {
+			return v2OpencodeVersion, nil
+		}
+		return "  --standalone\n", nil // 判定只看 help 里有没有这个开关
+	}
+	opencodeStartSpacing = 0
+	opencodeFeatureStore.reset()
+	t.Cleanup(func() {
+		opencodeProbeRun, opencodeStartSpacing = probe, spacing
+		opencodeFeatureStore.reset()
+	})
+	fake, launches := filepath.Join(ws, "opencode"), filepath.Join(ws, "launches")
+	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *\" run \"*) ;; *) exit 0;; esac\ncat >/dev/null\n"+
+		"echo \"${DEEPSEEK_API_KEY:+key}\" >> %q\nif [ $(wc -l < %q) -eq 1 ]; then echo %q >&2; exit 1; fi\necho done\n",
+		launches, launches, opencodeServerNotReady)
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rig := newRuntimeRig(t)
+	rig.s.containerMode, rig.s.containerChannel = true, "byok"
+	version := wire.AgentKeyVersion{BindingID: "rb_fixture", VaultVersion: 1}
+	done := make(chan struct{})
+	defer close(done)
+	go func() { // relay 与取件方：每来一次申请就交一次密钥
+		var request wire.AgentKeyRelease
+		var release string
+		for n := 0; ; {
+			select {
+			case <-done:
+				return
+			case frame := <-rig.frames:
+				switch frame.Type {
+				case wire.TypeAgentKeyRelease:
+					n++
+					release = fmt.Sprintf("sr_fixture%d", n)
+					if err := frame.Decode(&request); err != nil {
+						t.Error(err)
+						return
+					}
+					ready := wire.AgentKeyReady{ReqID: request.ReqID, ReleaseID: release, BindingID: version.BindingID, KeyVersion: &version, AuthSeq: 1, ItemGeneration: 1, MachineEpoch: 1}
+					pk, keyErr := unb64u(request.RecipientPK)
+					aad, aadErr := secrethpke.RuntimeAAD(release, "user-夹具", version.BindingID, 1, 1, "m_fixture0001", 1, request.BootID, request.ReqID)
+					enc, ct, sealErr := secrethpke.Seal(pk, []byte(secrethpke.RuntimeInfo), aad, []byte(runtimeSentinel))
+					if err := errors.Join(keyErr, aadErr, sealErr); err != nil {
+						t.Error(err)
+						return
+					}
+					ready.Sealed = &wire.AgentKeySealed{Suite: secretSuiteID, Enc: b64u(enc), Ct: b64u(ct)}
+					rig.s.OnReady(ready)
+				case wire.TypeAgentKeyDelivered:
+					rig.s.OnConfirmed(wire.AgentKeyConfirmed{ReqID: request.ReqID, ReleaseID: release})
+				}
+			}
+		}
+	}()
+
+	link := newRemoteTestLink(&Config{Workspace: ws, ContainerMode: true, ContainerChannel: "byok", AgentBins: map[string]AgentSpec{"opencode": {Bin: fake}}})
+	link.send, link.runtimeKeys = make(chan linkItem, 32), rig.s
+	resp := link.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-retry-key", Agent: "opencode", Prompt: "hi", KeySource: wire.AgentKeySourceSaved, KeyVersion: &version})
+	got, err := os.ReadFile(launches)
+	if err != nil || string(got) != "key\nkey\n" || resp.Status != wire.RemoteStatusOK {
+		t.Fatalf("key variable per launch = %q, %v; status=%q code=%q error=%q", got, err, resp.Status, resp.ErrorCode, resp.Error)
 	}
 }
 
@@ -696,7 +846,7 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			wantCode: wire.RemoteAgentErrorProcessFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, key := range []string{"KITE_DAEMON_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
+			for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
 				t.Setenv(key, "fake-"+key)
 			}
 			ws := t.TempDir()
@@ -710,7 +860,7 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			fake := filepath.Join(t.TempDir(), "grok")
 			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.116'; exit 0; fi\n"+
 				"printf '%%s\\n' \"$@\" > argv.txt\necho \"$GROK_MAX_RETRIES $GROK_CLAUDE_HOOKS_ENABLED $GROK_CURSOR_HOOKS_ENABLED\" > env.txt\n"+
-				"echo \"${KITE_DAEMON_TOKEN:+daemon}${GH_TOKEN:+gh}${GITHUB_TOKEN:+github}\" > tokens.txt\n"+
+				"echo \"${GH_TOKEN:+gh}${GITHUB_TOKEN:+github}\" > tokens.txt\n"+
 				"cat stream.jsonl\ncat stderr.txt >&2\nexit %d\n", tc.exit)
 			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 				t.Fatal(err)

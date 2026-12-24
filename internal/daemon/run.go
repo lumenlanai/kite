@@ -328,6 +328,9 @@ func ensureCredentials(ctx context.Context, cfg *Config, log *zap.Logger) error 
 var ensureCredentialsAttempt = ensureCredentials
 
 func ensureCredentialsWithRetry(ctx context.Context, cfg *Config, log *zap.Logger) error {
+	// 接入令牌此时已在 cfg 里。从进程环境里拿掉，之后起的任何子进程都继承不到；
+	// 别再往本进程环境写回（重读 daemon.env 要跳过它）。
+	_ = os.Unsetenv("KITE_DAEMON_TOKEN")
 	bo := newRetryBackoff()
 	for {
 		err := ensureCredentialsAttempt(ctx, cfg, log)

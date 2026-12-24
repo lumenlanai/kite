@@ -478,8 +478,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		return resp
 	}
 	defer func() { l.unregisterRemoteAgentCancel(req.ReqID); cancel() }()
-	// 本机程序自己的接入令牌只归它自己用，起智能体时各家都不带。
-	processEnv := envWithout(withoutDeerlightTaskEnv(os.Environ()), codexOriginEnv, "KITE_DAEMON_TOKEN")
+	processEnv := envWithout(withoutDeerlightTaskEnv(os.Environ()), codexOriginEnv)
 	processEnv = append(processEnv, permissionEnv...)
 	// 为子进程补全 Git 所需的环境配置。user namespace 中的系统 SSH 配置
 	// 属主看起来是 nobody 而整份被拒，gh 的 keyring 因 DBus 不可达而回退到过期文件。
@@ -826,6 +825,18 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		resp.ErrorCode = wire.RemoteAgentErrorStartFailed
 		return resp
 	}
+	// 重试和首次一样现取密钥：上一个进程收掉时那份已经放掉，processEnv 里本来也没有它。
+	rerun := func() cappedProcResult {
+		keyResult = l.runtimeKeys.EnvFor(childCtx, vendor, processEnv, headlessRun, runtimePlan(req.KeySource, req.KeyVersion))
+		keyHanded = false
+		if keyResult.Code != "" {
+			return cappedProcResult{startErr: &runtimeKeyUnavailable{Reason: keyResult.Reason}}
+		}
+		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
+		retry.Dir, retry.Env = cmd.Dir, envWithPWD(keyResult.Env, cmd.Dir)
+		keyResult.Env = nil
+		return runOnce(retry, nil)
+	}
 	launchAt := time.Now()
 	r := runOnce(cmd, managed)
 	flagRetried := false
@@ -844,10 +855,8 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		}
 		flagRetried = true
 		argv = removeLaunchFlag(argv, gate)
-		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
 		launchAt = time.Now()
-		r = runOnce(retry, nil)
+		r = rerun()
 	}
 	// 2.x 的服务在启动那一刻被别的启动挤掉（共用数据库的锁），进程一句话都没处理就退出：
 	// 这时 prompt 没有被消费，原样再起一次是安全的。三条必须同时成立才重跑：stderr 里是那一句、
@@ -857,9 +866,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		features.waitStart(childCtx) == nil {
 		l.log.Info("OpenCode 的服务被并发启动挤掉，prompt 尚未被消费，原样重起一次",
 			zap.String("req", req.ReqID), zap.Int("exit", r.exitCode))
-		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
-		r = runOnce(retry, nil)
+		r = rerun()
 	}
 	// 结构化输出收不了尾（headless_stall.go）：还没开始干活（只有开场事件、没调过工具）就原样重跑一次，
 	// prompt 只是被读了、什么都没做；已经动过手的不重跑，免得同一件事做两遍。
@@ -867,12 +874,10 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		l.log.Warn("结构化输出长时间没有任何进展，收掉后原样重跑一次",
 			zap.String("req", req.ReqID), zap.String("vendor", vendor),
 			zap.Duration("window", stallWindow))
-		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
 		streamedFinal = ""
 		streamedCost = nil
 		streamedCostSeen = false
-		r = runOnce(retry, nil)
+		r = rerun()
 	}
 	if r.promptError != "" {
 		return promptFailure(r.promptError)
