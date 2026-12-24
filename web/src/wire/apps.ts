@@ -31,6 +31,15 @@ export interface AppData {
   values: Record<string, unknown>
   version: number
 }
+export interface AppLinks {
+  sessions?: AppLinkedSession[]
+  actions?: AppLinkedAction[]
+  pulls?: AppLinkedPull[]
+}
+export interface AppLinkedSession { id: string; roles?: string[]; covers?: string[] }
+export interface AppLinkedAction { id: string; lanes?: Record<string, string[]> }
+export interface AppLinkedPull { repo: string; number: number; covers?: string[] }
+export interface AppLinksChange { key: string; add: AppLinks; remove: AppLinks }
 export interface AppStateView {
   state: unknown | null
   maxBytes: number

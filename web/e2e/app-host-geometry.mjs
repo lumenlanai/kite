@@ -65,6 +65,7 @@ const THIRD_HTML = `<!doctype html><meta charset="utf-8"><body style="margin:0;f
 <script>
 let port
 addEventListener('message', (e) => { if (e.data && e.data.method === 'kite/port' && e.ports[0]) { port = e.ports[0]; port.onmessage = (m) => { if (m.data.id === 1) port.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized' }) } } })
+window.ask = (params) => port.postMessage({ jsonrpc: '2.0', id: 3, method: 'kite/host.open', params })
 parent.postMessage({ jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {} }, '*')
 document.getElementById('go').onclick = () => port && port.postMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_entries', arguments: {} } })
 </script>`
@@ -116,18 +117,34 @@ async function session(size, theme, lang, url, body) {
   await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: `/v1/apps/views/${/ad_relcal/.test(r.request().url()) ? 'third' : 'ops'}`, expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
   await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: r.request().url().endsWith('/third') ? THIRD_HTML : opsHtml }))
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
+  const links = { reply: {}, fail: false }
+  await page.route('**/apps/*/links', (r) => r.fulfill(links.fail ? { status: 500, body: '{}' } : json(links.reply)))
   await page.route('**/apps/*/calls/*', (r) => r.fulfill(json(NEEDS)))
   await page.route('**/apps/*/calls', (r) => { const { name } = r.request().postDataJSON(); calls.push(name); return r.fulfill(json(replyTo(name))) })
   try {
     await page.goto(`${base}${url}`, { waitUntil: 'load' })
     if (url.startsWith('/apps/')) await page.locator(T('app-frame')).waitFor({ state: 'attached', timeout: 60_000 })
-    await body(page, tag, { calls })
+    await body(page, tag, { calls, links })
   } catch (e) {
     failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}`)
     await page.screenshot({ path: path.join(out, `error-${size}-${theme}-${lang}.png`) }).catch(() => undefined)
   }
   check(errors.length === 0, `${tag} 页面有脚本错误：${errors.join(' | ')}`)
   await ctx.close()
+}
+
+// 应用请宿主打开的弹框：在视口内、无横向溢出、同一时刻只有一条竖滚动条。
+async function dialogChecks(page, tag, sel, vp) {
+  const [b] = await rects(page, sel)
+  check(!!b && b[0] >= 0 && b[1] >= 0 && b[0] + b[2] <= vp.width + 0.5 && b[1] + b[3] <= vp.height + 0.5, `${tag} 弹框超出视口：${JSON.stringify(b)}`)
+  const inner = await page.locator(sel).evaluate((box) => {
+    const all = [box, ...box.querySelectorAll('*')].filter((e) => e.getClientRects().length)
+    const scrolls = (e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1
+    return { bars: all.filter(scrolls).map((e) => e.className), wide: all.filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth + 1).map((e) => e.className), text: box.innerText }
+  })
+  check(inner.bars.length <= 1 && !inner.wide.length && (await overflowOf(page)) <= 0, `${tag} 弹框里有多条滚动条或横向溢出：${JSON.stringify([inner.bars, inner.wide])}`)
+  check(!KEY_LEAK.test(inner.text), `${tag} 弹框漏文案键：${inner.text.slice(0, 120)}`)
+  return b
 }
 
 // 应用区的通用几何：沙箱属性、顶栏之下、撑满余下高度、无横向溢出。
@@ -242,6 +259,44 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     await page.waitForTimeout(500)
     check(ctx.calls.includes('list_entries'), `${tag} 第三方应用经端口发的工具调用没有送到：${ctx.calls}`)
     await page.screenshot({ path: path.join(out, `third-${size}-${theme}-${lang}.png`) })
+    // 应用请宿主打开的三个弹框：关联对话（含选要求）、新建对话的预填、文件预览
+    const ask = (params) => page.frameLocator(T('app-frame')).locator('body').evaluate((_, p) => window.ask(p), params)
+    const shot = (name) => page.screenshot({ path: path.join(out, `${name}-${size}-${theme}-${lang}.png`) })
+    await store(page, 'apps', (s) => { s.load = async () => {}; s.byInstall('ad_relcal').plugin.permissions.app = [{ id: 'conversations', state: 'allowed' }] })
+    const [first] = await store(page, 'fleet', (s) => s.sessions.filter((x) => (!x.kind || x.kind === 'agent') && !x.purpose && !x.operator).map((x) => x.id))
+    ctx.links.reply = { sessions: [{ id: first, covers: ['R1'] }, { id: 's_no_longer_here' }] }
+    const options = Array.from({ length: 32 }, (_, i) => ({ code: `R${i + 1}`, text: lang === 'zh' ? `第 ${i + 1} 条：导出时保留筛选条件与排序` : `No. ${i + 1}: keep filters and order when exporting` }))
+    await ask({ target: 'link.pick', key: 'links:plan-1', options })
+    await page.locator(T(`app-link-row-${first}`)).waitFor({ timeout: 15_000 })
+    await page.waitForTimeout(400)
+    const box = await dialogChecks(page, `${tag} 关联对话`, '.gm-box', vp)
+    const layout = async () => [await rects(page, '.gm-box'), await rects(page, '.al-row'), await rects(page, '.gm-acts .wb-btn')]
+    const before = await layout()
+    await page.locator(`${T('app-link-row-s_no_longer_here')} input`).click()
+    await shot('link')
+    ctx.links.fail = true
+    await page.locator(T('app-link-save')).click()
+    await page.locator('.toast, [data-testid^="toast"]').first().waitFor({ timeout: 8000 })
+    check(same(before, await layout()), `${tag} 勾选、保存失败的提示出现后弹框里的行挪动了`)
+    await page.locator(T(`app-link-covers-${first}`)).click()
+    await page.locator(T('app-link-reqs')).waitFor()
+    check(same(box, await dialogChecks(page, `${tag} 选要求`, '.gm-box', vp)), `${tag} 进入选要求后弹框大小变了`)
+    await shot('link-requirements')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await page.locator('.gm-box').waitFor({ state: 'detached' })
+    await ask({ target: 'session.new', prefill: options.slice(0, 6).map((o) => o.text).join('\n'), key: 'links:plan-1', role: 'requirement' })
+    await page.locator(T('nwc-input')).waitFor({ timeout: 15_000 })
+    await page.waitForTimeout(600)
+    await dialogChecks(page, `${tag} 新建对话`, '.gm-box', vp)
+    check(await page.locator(T('nwc-input')).evaluate((e) => e.scrollHeight <= e.clientHeight + 1), `${tag} 应用填的内容没有全部显示`)
+    await shot('start')
+    await page.locator(T('app-start-cancel')).click()
+    await ask({ target: 'action.file', actionId: 't_qx', path: lang === 'zh' ? '启动步骤.md' : 'Start-up steps.md' })
+    await page.locator(T('app-file-download')).waitFor({ timeout: 15_000 })
+    await page.waitForTimeout(600)
+    await dialogChecks(page, `${tag} 文件预览`, '.filepreview', vp)
+    await shot('file')
   })
 
   at(`设置 · 插件 ${size}/${theme}/${lang}`)
