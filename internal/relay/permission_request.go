@@ -113,6 +113,17 @@ func permissionUnchanged(s Session, target wire.PermissionMode) bool {
 	return o != nil && o.PermissionTracked != nil && *o.PermissionTracked && o.PermissionLive == o.Permission
 }
 
+// resumePermission 定一次续接用的档，以及要不要让电脑端按它解析。调用方没指定档时，沿用用户最后换成的那一档。
+func (a *App) resumePermission(s Session, auditExtra string, mode wire.PermissionMode) (wire.PermissionMode, bool) {
+	if mode == "" {
+		if last := a.lastChosenPermission(s); last != "" {
+			a.keepResumedPermission(s, last)
+			return last, true
+		}
+	}
+	return mode, a.permissionResumeResolves(s.MachineID, auditExtra)
+}
+
 // lastChosenPermission 是续接一个已结束的 Claude Code 对话时要改用的档：用户最后在终端里换成、与启动时不同的那一档。
 // 空 = 沿用启动时的档。比启动时更宽的，只在机主自己开的对话里、不超出这台电脑设的档时才用，与智能体申请换档同一把尺。
 func (a *App) lastChosenPermission(s Session) wire.PermissionMode {
