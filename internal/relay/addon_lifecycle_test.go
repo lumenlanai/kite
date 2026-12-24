@@ -207,7 +207,9 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	if source == "builtin" && len(index.Builtin) == 0 {
 		index.Builtin = []addon.Builtin{{Name: release.Name, Editions: []string{"fixture"}}}
 	}
+	app.addons.mu.Lock() // an earlier install may still be preparing
 	app.addons.catalog = addonCatalog{index: &index, keys: append(slices.Clone(prior.keys), addonsig.Key{ID: version, Public: pub})}
+	app.addons.mu.Unlock()
 	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
 		if path.Base(path.Dir(req.URL.Path)) != version && priorClient != nil {
 			return priorClient.Transport.RoundTrip(req)
