@@ -464,6 +464,14 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 	}
 	retryLater := txOutcome{outcome: wire.DeliverWaiting, reason: wire.WaitTerminal}
 
+	if ps.startupPaste != nil {
+		if out, done := p.settleStartupPaste(ps, vendor, cmd.DeliveryID, snap.box); done {
+			return out
+		}
+		snap = p.probeInput(ps, vendor)
+		mut(func() { lg.Box, lg.CursorAfter = snap.box, snap.cursorAfter })
+	}
+
 	// I-C3-3 残留识别：上锁时输入框里如果只是本会话账本里某条云鸢送达的正文（旧消息复活），
 	// 擦掉它，不提交、也不当用户草稿；那条旧送达若还没结算就记 failed/submit_not_taken。
 	if snap.recognized && snap.box != "" {
@@ -512,6 +520,7 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 	// 4 发送：图片逐张单独粘贴绝对路径，等 [Image #k] 出现再贴下一张；然后整段正文（含文件路径行）括号粘贴。
 	// 待配对在贴入之前登记：之后不论这条走到「已提交」还是「回显对不上」，记录里出现的这条都能认下来——
 	// 回显对不上不等于没进去，对方正忙时它照样可能进了自己的排队（C21 R5）。
+	typed := ps.viewerMark()
 	ps.pairExpect(cmd, spec, len(images), nil)
 	var asFile []string
 	written = true
@@ -571,6 +580,10 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 	// 也能认出这是本会话自己的旧送达，擦掉而不是按 Ctrl+C 暂存。核对通过后下面再覆盖成实际看到的形态。
 	mut(func() { e.EchoForm = wantEcho })
 	echoBox, echoOK := p.waitEcho(ps, vendor, hardEnd, wantEcho, body)
+	fresh := claudeTx && cmd.Kind == "" && cmd.Guard == nil && !claudeBusyBefore && !lg.Pressed && len(images) == 0
+	if out, done := p.startupEcho(ps, vendor, cmd.DeliveryID, body, wantEcho, echoBox, echoOK, fresh, typed); done {
+		return out
+	}
 	if !echoOK {
 		box := echoBox
 		if cmd.Guard != nil && cmd.Guard.NoWait {

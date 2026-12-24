@@ -456,7 +456,9 @@ func (s *ptySession) rememberEndedLocked(c *askCard) {
 
 // convWaitStatusLocked 只维护「有一张开着的提问卡」这一位，deliveryBlocked 靠它判断此刻不能往输入框写。
 func (s *ptySession) convWaitStatusLocked(open bool) {
-	s.askOpen.Store(open)
+	if s.askOpen.Swap(open) && !open {
+		s.sup.wakeDeliveries(s.sessionID)
+	}
 }
 
 // noteQuestionInputSource 记下这张卡最后一次作答输入的来源：智能体经工具逐键作答是 agent，其余（极客模式里敲键盘）是 terminal。

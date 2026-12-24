@@ -117,7 +117,7 @@ func (t *claudeTodoTailer) run() {
 		case <-t.sup.ctx.Done():
 			return
 		case <-t.finalize:
-			t.drainAndEmit()
+			t.drainFinal()
 			return
 		case <-hook:
 			if t.path == "" && t.locate() {
@@ -134,6 +134,23 @@ func (t *claudeTodoTailer) run() {
 				}
 			}
 			t.drainAndEmit()
+		}
+	}
+}
+
+// claudeFinalReadLimit 是进程退出后最后一次追读的总时限，比等结论的 finalRecordsLimit 短。
+const claudeFinalReadLimit = 10 * time.Second
+
+// drainFinal 在进程退出后把记录读到文件尾。新对话的记录文件到第一句话才出现，进程可能在下一次定位之前就停了：先补找一次。
+func (t *claudeTodoTailer) drainFinal() {
+	if t.path == "" {
+		t.locate()
+	}
+	for until := time.Now().Add(claudeFinalReadLimit); t.sup.ctx.Err() == nil && time.Now().Before(until); {
+		before := t.offset
+		t.drainAndEmit()
+		if t.path == "" || t.offset == before {
+			return
 		}
 	}
 }
@@ -314,6 +331,9 @@ func (t *claudeTodoTailer) emit() {
 	// 助手正文的末条同步给会话：claude 的完成钩子不带摘要，「一轮已完成」的正文取自这里。
 	if t.sess != nil && t.state.lastAssistantText != "" {
 		t.sess.lastAssistantText.Store(t.state.lastAssistantText)
+	}
+	if t.sess != nil && t.sess.panelSealed.Load() {
+		return // 收尾已经不再等：迟到的清单不能越过 session.done
 	}
 	todos := t.state.snapshot()
 	// 空清单也要发——任务全部做完被清空后，web 只有收到空快照才会撤掉面板。但开场那次不发：

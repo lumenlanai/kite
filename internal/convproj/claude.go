@@ -134,7 +134,7 @@ func (c *claudeImpl) feed(p *Projection, line []byte, off, end int64) {
 			}
 		}
 		if r.Operation == "enqueue" {
-			if id := p.opt.Pairing.queued(r.Content); id != "" {
+			if id := p.opt.Pairing.queued(p.srcPath, off, parseMS(r.Timestamp), r.Content); id != "" {
 				if !p.replaying {
 					p.pairs = append(p.pairs, PairEvent{DeliveryID: id, Kind: PairQueued})
 				}

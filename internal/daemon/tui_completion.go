@@ -1815,7 +1815,7 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 }
 
 func (p *ProcSupervisor) clearTUIBlockedLocked(sessionID string, latch *tuiOutcomeLatch) {
-	delete(p.tuiBlocked, sessionID)
+	p.dropTUIBlockedLocked(sessionID)
 	// A new epoch keeps the older blocked claim intact so earlier completions stay dismissed.
 	latch.epoch++
 	latch.generation = ""
@@ -1880,10 +1880,7 @@ func (p *ProcSupervisor) withTUIInputEpoch(sessionID string, expected termSessio
 	}
 	latch.epoch++
 	latch.generation = ""
-	_, had := p.tuiBlocked[sessionID]
-	if had {
-		delete(p.tuiBlocked, sessionID)
-	}
+	had := p.dropTUIBlockedLocked(sessionID)
 	p.mu.Unlock()
 	if !had {
 		return nil
