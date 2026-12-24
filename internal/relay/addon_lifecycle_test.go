@@ -409,6 +409,12 @@ func testAppDependencies(t *testing.T) {
 	mcpCheck.Contains(t, stale.Body.String(), "ops_preview_stale")
 	_, err = app.addons.getInstall(t.Context(), lorry.ID)
 	mcpCheck.NoError(t, err)
+	// An update that drops a declared tool says which apps lose it.
+	serveSignedAddonFixture(t, app, "official", "3.0.0", "", addonFixtureOptions{name: "lorry", prefix: "lorry", tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`})
+	reply = web.Request(http.MethodPost, "/v1/plugins/"+lorry.ID+":check-update", gin.H{})
+	var checked wire.PluginView
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &checked))
+	mcpCheck.True(t, checked.AvailableDiff != nil && len(checked.AvailableDiff.AffectedApps) == 1, reply.Body.String())
 }
 
 // testTeamAppDependencies: a team install still needs each member's account.
