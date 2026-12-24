@@ -123,7 +123,7 @@ func (p *ProcSupervisor) noteOpencodeEffortState(sessionID, vendor string, recor
 	if state != effortStateRequested {
 		// Actual snapshot calculation stays ordered; publishing must not hold either mutex.
 		if options := p.readbackOpencodeEffort(sessionID, effective, time.Now().UTC()); options != nil {
-			if f, err := wire.NewFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: sessionID, Options: *options}); err == nil {
+			if f, err := wire.NewFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: sessionID, Options: p.runtimeOptionsOut(vendor, *options)}); err == nil {
 				frames = append(frames, f)
 			}
 		}

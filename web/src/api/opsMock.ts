@@ -55,7 +55,6 @@ const CALLS: OpsCallView[] = [
   call('c6', 'edit', '修改安全组规则', 'write', 'failed', { kind: 'agent', name: '运维助手', actionName: '收紧安全组' }, 1200),
 ]
 
-type Mode = 'cloud' | 'personal'
 export function opsDemoOn(): boolean {
   try {
     const u = new URLSearchParams(location.search)
@@ -64,18 +63,6 @@ export function opsDemoOn(): boolean {
   } catch {
     return false
   }
-}
-export const demoMode = (): Mode => (sessionStorage.getItem('kite.opsDemo.mode') === 'personal' ? 'personal' : 'cloud')
-export const demoCreds = (): 0 | 2 => (new URLSearchParams(location.search).get('mcpVault') === 'empty' ? 0 : 2)
-export function setDemoMode(m: Mode) {
-  sessionStorage.setItem('kite.opsDemo.mode', m)
-  location.reload()
-}
-export function setDemoCreds(n: 0 | 2) {
-  const u = new URL(location.href)
-  if (n === 0) u.searchParams.set('mcpVault', 'empty')
-  else u.searchParams.delete('mcpVault')
-  location.assign(u.toString())
 }
 
 /** 自动化预览里那张示例确认卡（mx_mock_auto…）：同意 / 不同意只在本地结清，不走网络。 */

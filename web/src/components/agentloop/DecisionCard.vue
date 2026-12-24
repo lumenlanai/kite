@@ -13,8 +13,6 @@ import { agoText } from '../../util/agoText'
 import { locale, t, type MessageKey } from '../../i18n'
 import { vFullText } from '../../directives/fullText'
 import { decisionKindOf } from '../../util/decisionKind'
-import { agentDisplayOf } from '../../util/agentDisplay'
-import { agentKeyDisplay } from '../../i18n/agentKey'
 import ServerAccessCard from '../devices/ServerAccessCard.vue'
 import OpsSwitchCard from '../devices/OpsSwitchCard.vue'
 import CustomAgentDecisionCard from '../devices/CustomAgentDecisionCard.vue'
@@ -28,6 +26,7 @@ import OpsCallCard from '../ops/OpsCallCard.vue'
 import AgentKeyDecisionCard from './AgentKeyDecisionCard.vue'
 import DossierExpandDecisionCard from './DossierExpandDecisionCard.vue'
 import MachineQuotaDecisionCard from './MachineQuotaDecisionCard.vue'
+import PermissionSwitchDecisionCard from './PermissionSwitchDecisionCard.vue'
 import SecretModeDecisionCard from './SecretModeDecisionCard.vue'
 import InlineConfirm from '../ui/InlineConfirm.vue'
 import DirPicker from '../DirPicker.vue'
@@ -35,10 +34,12 @@ import MachineSelect from '../MachineSelect.vue'
 import { answerValueFor, askOptions, askText, decisionOptionLabel } from '../../util/actionAsk'
 import { decisionOptionItems } from '../../util/decisionChoices'
 import type { CriteriaChangeItem, DecisionView } from '../../wire/events'
+import { BRIEF_ACCEPT_CODE } from '../../wire/decisionCard'
 import { WORKFLOW_WAIT_KEYS } from '../../api/workflows'
 import { workflowReplyActions, workflowReplyNeedsNote } from '../../util/workflowDecision'
 import { isAdminOpDecision } from '../../util/adminOpDecision'
 import { approvalFailed, approvalOutcomeText } from '../../util/approvalOutcome'
+import { approvalAsk, approvalFactLines, approvalState, approvalStateText } from '../../util/approvalCard'
 import { decisionsHook, opsDeskHook, secretsHook } from '@lumenlanai/kite-web/hooks'
 
 // local：对话视图（轻松模式）里的审批 / 提问也画成这张卡，但答复不走「等你决定」的服务端流程，
@@ -100,6 +101,13 @@ const aaPayload = computed(() => ({
 }))
 const aaAction = computed(() => aa.value?.projectTitle?.trim() || '')
 const aaOptions = computed(() => (isActionAsk.value ? askOptions(aaPayload.value) : []))
+// 提问卡的「要定的点」：有它时卡面直接列出每一点与推荐，依据按点展开；context 退为补充说明。
+const brief = computed(() => (!d.value.approval && !isActionAsk.value && d.value.brief?.points?.length ? d.value.brief : null))
+const briefRecommend = computed(() => (brief.value?.points.length === 1 ? brief.value.points[0].recommend.trim() : ''))
+const openBasis = ref<number[]>([])
+function toggleBasis(i: number) {
+  openBasis.value = openBasis.value.includes(i) ? openBasis.value.filter((x) => x !== i) : [...openBasis.value, i]
+}
 // 按钮：label 是显示的话，value 是点下去回给服务端的值。云鸢自拟的封闭卡带 optionCodes——按码出本语言的话、回码；
 // 智能体自己发的卡没有码——原文显示、回原文。托管行动里的提问另走自己的码表（actionAsk）。
 const cardItems = computed(() =>
@@ -107,6 +115,8 @@ const cardItems = computed(() =>
     ? [{ label: t('automations.result.ack'), value: d.value.options?.[0] ?? t('automations.result.ack') }]
     : isActionAsk.value
     ? aaOptions.value.map((opt) => ({ label: decisionOptionLabel(opt), value: opt }))
+    : brief.value && !d.value.options?.length
+    ? [{ label: t(brief.value.points.length === 1 ? 'decision.brief.acceptOne' : 'decision.brief.acceptAll'), value: BRIEF_ACCEPT_CODE }]
     : decisionOptionItems(d.value).map((it, i) => ({ ...it, label: critFallbackLabel(it.label, i) })),
 )
 const questionText = computed(() => {
@@ -196,6 +206,8 @@ const askedLabel = computed(() => {
 const remain = computed(() => {
   // 申请默认 7 天到期：按分钟倒数没有意义，申请卡不显示。
   if (isCrit.value) return ''
+  // 已经有结局的卡不再倒数。
+  if (d.value.status !== 'pending') return ''
   const iso = d.value.expiresAt
   if (!iso) return ''
   const ms = Date.parse(iso)
@@ -205,34 +217,15 @@ const remain = computed(() => {
   return t('decision.expiresIn', { m: Math.max(1, Math.ceil(left / 60000)) })
 })
 
-// 「同意才执行」的决定（开成员 / 调高同时路数）：问题与按钮都按界面语言用结构化内容拼，不显示服务端的那句话；
+// 「同意才执行」的决定（统一发卡，含原有的开成员 / 调高上限 / 放宽默认 / 群组加人）：一条渲染路径——
+// 问题按种类与做法出话，下面逐条列事实；认不出的种类或做法显示服务端的问题原文，不套用别的种类的说法（裁定 #24）。
 // 不给自由答复框——只有同意（options[0]）与不同意（options[1]）两个答案。
 const approval = computed(() => d.value.approval)
-const approvalAction = computed(() => approval.value?.actionTitle?.trim() || t('decision.approval.fallbackAction'))
-const approvalQuestion = computed(() => {
-  const a = approval.value
-  if (!a) return ''
-  if (a.kind === 'raise_concurrency') return t('decision.approval.raise', { action: approvalAction.value, from: a.max, to: a.to ?? a.max })
-  if (a.kind === 'defaults_widen') {
-    // 一份申请可能同时改审批方式和同时路数；路数不改时 to 为空。
-    const raise = { from: a.max, to: a.to ?? a.max }
-    if (!a.to) return t('decision.approval.widenAuto')
-    if (a.mode === 'auto') return t('decision.approval.widenAutoMax', raise)
-    if (a.mode === 'ask') return t('decision.approval.widenAskMax', raise)
-    return t('decision.approval.widenMax', raise)
-  }
-  // 开的是容器（补版 §T3.2）：目标写「容器：<名称>」，不写电脑。
-  const box = a.containerName?.trim()
-  const target = box ? `${t('approval.target.container')}${locale.value === 'zh' ? '：' : ': '}${box}` : a.machine?.trim() || t('decision.approval.fallbackMachine')
-  // 智能体写显示名（机群快照登记的那一份，与密钥界面同一口径）；取不到就换一句不提智能体的话，不露 deepseek 这类标识。
-  const id = a.agent?.trim() || ''
-  const shown = id ? agentDisplayOf(id) : undefined
-  if (!shown) return t('decision.approval.start.anyAgent', { asker: approvalAction.value, machine: target })
-  return t('decision.approval.start', { action: approvalAction.value, machine: target, agent: agentKeyDisplay(shown, id) })
-})
-// 默认设置的申请不属于某一条行动，没有「在跑几路」可说。
-const approvalLoad = computed(() => (approval.value && approval.value.kind !== 'defaults_widen' ? t('decision.approval.load', { m: approval.value.running, n: approval.value.max }) : ''))
-const approvalGoal = computed(() => (approval.value?.kind === 'start_member' ? approval.value.goal?.trim() || '' : ''))
+const approvalFacts = computed(() => (approval.value ? approvalFactLines(approval.value.facts) : []))
+// 答复之后、不是失败的结局（执行中 / 已完成 / 结果未知 / 没同意 / 到期 / 撤回）：在原位翻成一句话，卡片大小不变，点「知道了」才收起。
+const approvalSettledText = computed(() => (approval.value && !failedApproval.value ? approvalStateText(d.value) : ''))
+const approvalSettledState = computed(() => (approval.value ? approvalState(d.value) : 'pending'))
+const approvalQuestion = computed(() => (approval.value ? approvalAsk(approval.value) || d.value.question : ''))
 const approveAnswer = computed(() => cardItems.value[0]?.value || '')
 const declineAnswer = computed(() => cardItems.value[1]?.value || '')
 
@@ -456,6 +449,7 @@ function wfReply(action: string) {
   </div>
   <DossierExpandDecisionCard v-else-if="kind === 'dossier_expand'" :decision="d" />
   <MachineQuotaDecisionCard v-else-if="kind === 'machine_quota'" :decision="d" />
+  <PermissionSwitchDecisionCard v-else-if="kind === 'permission_switch'" :decision="d" />
   <SecretModeDecisionCard v-else-if="kind === 'secret_mode'" :decision="d" />
   <article v-else-if="kind === 'unknown'" class="dc dc-unknown" data-testid="decision-unknown">
     <div class="dc-meta">
@@ -567,7 +561,7 @@ function wfReply(action: string) {
       </div>
     </div>
   </article>
-  <article v-else class="dc" :class="{ 'dc-crit': isCrit, 'dc-flow': isActionAsk, 'dc-settled': settled, 'dc-local': !!local }" data-testid="decision-card" :data-kind="kind" :aria-busy="busy || undefined">
+  <article v-else class="dc" :class="{ 'dc-crit': isCrit, 'dc-flow': isActionAsk, 'dc-settled': settled || !!approvalSettledText, 'dc-local': !!local, 'dc-has-brief': !!brief }" data-testid="decision-card" :data-kind="kind" :aria-busy="busy || undefined">
     <div class="dc-meta">
       <span v-if="actionCodename" class="dc-action" data-testid="decision-action">{{ t('actionCodename.decisionFrom', { name: actionCodename }) }}</span>
       <span v-else-if="isActionAsk" v-full-text="aaAction ? t('actionAsk.from', { name: aaAction }) : t('actionAsk.fromFallback')" class="dc-action" data-testid="decision-action-ask">{{ aaAction ? t('actionAsk.from', { name: aaAction }) : t('actionAsk.fromFallback') }}</span>
@@ -578,8 +572,9 @@ function wfReply(action: string) {
     <p v-else v-full-text="questionText" class="dc-question" tabindex="0">{{ questionText }}</p>
     <!-- 问题下方的附加内容（例：对话页等待卡里的命令原文，以等宽代码块显示）。 -->
     <slot name="detail" />
-    <div v-if="approvalLoad" class="dc-line" data-testid="decision-approval-load">{{ approvalLoad }}</div>
-    <div v-if="approvalGoal" v-full-text="t('decision.forGoal', { goal: approvalGoal })" class="dc-line" data-testid="decision-approval-goal">{{ t('decision.forGoal', { goal: approvalGoal }) }}</div>
+    <ul v-if="approvalFacts.length" class="dc-facts" tabindex="0" data-testid="decision-approval-facts">
+      <li v-for="(f, i) in approvalFacts" :key="i" :data-tone="f.warn ? 'warn' : undefined">{{ f.text }}</li>
+    </ul>
     <ul v-if="isCrit && changeRows.length" class="dc-diff" tabindex="0" :aria-label="t('decision.criteria.changesLabel', { n: changeRows.length })" data-testid="decision-criteria-changes">
       <li v-for="(c, i) in changeRows" :key="i" :data-op="c.op">
         <span class="dc-diff-op">{{ t(`decision.criteria.${c.op}` as MessageKey) }}</span>
@@ -596,7 +591,44 @@ function wfReply(action: string) {
     <div v-if="goal && !approval" v-full-text="t('decision.forGoal', { goal })" class="dc-line" data-testid="decision-goal">{{ t('decision.forGoal', { goal }) }}</div>
     <div v-if="remain" class="dc-line dc-remain">{{ remain }}</div>
 
-    <template v-if="contextText && !approval">
+    <div v-if="brief" class="dc-brief" tabindex="0" :aria-label="t('decision.brief.label')" data-testid="decision-brief">
+      <ol class="dc-points" :class="{ 'dc-points-one': brief.points.length === 1 }">
+        <li v-for="(p, i) in brief.points" :key="i" class="dc-point" data-testid="decision-brief-point">
+          <p class="dc-pt">{{ p.point }}</p>
+          <p class="dc-rec">
+            <span data-testid="decision-brief-recommend">{{ t('decision.brief.recommend', { text: p.recommend }) }}</span>
+            <button
+              v-if="p.basis?.length"
+              type="button"
+              class="dc-ctx-toggle dc-basis-toggle"
+              :aria-expanded="openBasis.includes(i)"
+              data-testid="decision-brief-basis-toggle"
+              @click="toggleBasis(i)"
+            >
+              <span class="dc-caret" :class="{ open: openBasis.includes(i) }" aria-hidden="true">▸</span>
+              {{ openBasis.includes(i) ? t('decision.brief.basisHide') : t('decision.brief.basisShow') }}
+            </button>
+          </p>
+          <ul v-if="openBasis.includes(i)" class="dc-basis" data-testid="decision-brief-basis">
+            <li v-for="(b, j) in p.basis" :key="j">{{ b }}</li>
+          </ul>
+        </li>
+      </ol>
+      <template v-if="brief.note">
+        <button
+          type="button"
+          class="dc-ctx-toggle"
+          :aria-expanded="showContext"
+          data-testid="decision-context-toggle"
+          @click="showContext = !showContext"
+        >
+          <span class="dc-caret" :class="{ open: showContext }" aria-hidden="true">▸</span>
+          {{ showContext ? t('decision.brief.noteHide') : t('decision.brief.noteShow') }}
+        </button>
+        <div v-if="showContext" class="dc-note" data-testid="decision-context">{{ brief.note }}</div>
+      </template>
+    </div>
+    <template v-else-if="contextText && !approval">
       <button
         type="button"
         class="dc-ctx-toggle"
@@ -621,7 +653,15 @@ function wfReply(action: string) {
       <p class="dc-outcome" data-outcome="failed" role="status" data-testid="decision-approval-outcome">{{ failedOutcome }}</p>
       <div class="dc-actions dc-settled-act">
         <button v-if="d.approval?.outcome?.retryable" type="button" class="dc-send" :disabled="busy" data-testid="decision-approval-retry" @click="retryApproval">{{ t('approval.retry') }}</button>
-        <button type="button" class="dc-dismiss" data-testid="decision-approval-ack" @click="acknowledge">{{ t('approval.dismiss') }}</button>
+        <button type="button" :class="d.approval?.outcome?.retryable ? 'dc-dismiss' : 'dc-send'" data-testid="decision-approval-ack" @click="acknowledge">{{ t('approval.dismiss') }}</button>
+      </div>
+    </template>
+
+    <template v-else-if="approvalSettledText">
+      <p class="dc-outcome" :data-outcome="approvalSettledState" role="status" data-testid="decision-approval-state">{{ approvalSettledText }}</p>
+      <div class="dc-actions dc-settled-act">
+        <button v-if="approvalSettledState === 'unknown'" type="button" class="dc-send" :disabled="busy" data-testid="decision-approval-retry" @click="retryApproval">{{ t('approval.retry') }}</button>
+        <button type="button" :class="approvalSettledState === 'unknown' ? 'dc-dismiss' : 'dc-send'" :disabled="approvalSettledState === 'applying'" data-testid="decision-approval-ack" @click="acknowledge">{{ t('approval.dismiss') }}</button>
       </div>
     </template>
 
@@ -641,6 +681,7 @@ function wfReply(action: string) {
         @click="pick(it.value, i)"
       >
         {{ it.label }}
+        <small v-if="briefRecommend && it.label.trim() === briefRecommend" class="dc-opt-tag" data-testid="decision-option-recommended">{{ t('decision.brief.recommendTag') }}</small>
         <small v-if="local?.hints?.[i]" class="dc-opt-hint" data-testid="decision-option-hint">{{ local.hints[i] }}</small>
       </button>
     </div>
@@ -657,13 +698,13 @@ function wfReply(action: string) {
       </Teleport>
     </div>
 
-    <div v-if="!settled && !failedApproval && !local && !isBotResult" class="dc-input">
+    <div v-if="!settled && !failedApproval && !approvalSettledText && !local && !isBotResult" class="dc-input">
       <textarea
         v-if="!approval"
         v-model="draft"
-        :rows="isCrit ? 1 : 2"
+        :rows="isCrit || brief ? 1 : 2"
         maxlength="16000"
-        :placeholder="t('decision.answer.placeholder')"
+        :placeholder="brief && brief.points.length > 1 ? t('decision.brief.answerHint') : t('decision.answer.placeholder')"
         :aria-label="t('decision.answer.placeholder')"
         :disabled="busy"
         data-testid="decision-input"
@@ -747,6 +788,13 @@ function wfReply(action: string) {
 .dc-flow .dc-input { margin-top: 0; }
 .dc-outcome { flex: none; margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--paper-3); color: var(--ink-2); font-size: 12.5px; line-height: 1.6; text-wrap: pretty; line-break: strict; }
 .dc-outcome[data-outcome='applied'] { background: var(--teal-wash); color: var(--teal-ink); }
+.dc-outcome[data-outcome='done'] { background: var(--teal-wash); color: var(--teal-ink); }
+/* 统一发卡的事实清单：一条一项，长的换行；会打断别人、删东西这类用提醒色。整块在卡内滚动，不撑高卡片。 */
+.dc-facts { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 6px 10px; list-style: none; display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--paper); font-size: 12.5px; line-height: 1.55; color: var(--ink-2); outline: none; }
+.dc-facts:focus-visible { box-shadow: 0 0 0 2px var(--azure-soft); }
+.dc-facts li { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; line-break: strict; }
+.dc-facts li[data-tone='warn'] { color: var(--gold-ink); }
+.dc-settled .dc-facts { opacity: 0.75; }
 .dc-outcome[data-outcome='stale'], .dc-outcome[data-outcome='failed'] { background: var(--gold-wash); color: var(--gold-ink); }
 .dc .dc-settled-act { margin-top: auto; justify-content: flex-end; }
 .dc-unknown-body { flex: none; margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-2); text-wrap: pretty; line-break: strict; }
@@ -962,6 +1010,21 @@ function wfReply(action: string) {
 .dc-local { height: auto; }
 .dc-local .dc-question { display: block; overflow: visible; -webkit-line-clamp: unset; }
 .dc-local .dc-opts { flex: none; overflow: visible; }
+.dc-brief { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--paper); outline: none; }
+.dc-brief:focus-visible { box-shadow: 0 0 0 2px var(--azure-soft); }
+.dc-points { margin: 0; padding: 0 0 0 1.4em; list-style: decimal; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; line-height: 1.55; color: var(--ink); }
+.dc-points-one { list-style: none; padding-left: 0; }
+.dc-has-brief .dc-opts { flex: none; }
+.dc-point { min-width: 0; }
+.dc-basis-toggle { display: inline-flex; margin-left: 8px; padding: 0; vertical-align: baseline; white-space: nowrap; }
+.dc-point::marker { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.dc-pt, .dc-rec { margin: 0; overflow-wrap: anywhere; text-wrap: pretty; line-break: strict; }
+.dc-pt { font-weight: 600; }
+.dc-rec { color: var(--azure-ink); }
+.dc-basis { margin: 2px 0 0; padding: 4px 8px 4px 1.4em; border-radius: 6px; background: var(--paper-3); font-size: 11.5px; line-height: 1.55; color: var(--ink-2); }
+.dc-basis li { overflow-wrap: anywhere; }
+.dc-note { flex: none; font-size: 11.5px; line-height: 1.55; color: var(--ink-2); background: var(--paper-3); border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dc-opt-tag { margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; font-weight: 500; color: var(--azure-ink); background: var(--azure-soft); }
 .dc-opt-hint { display: block; margin-top: 2px; font-size: 11.5px; font-weight: 400; color: var(--ink-2); }
 .dc-local .dc-opt { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 </style>

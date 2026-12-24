@@ -4,6 +4,7 @@
 import { config } from './config'
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { mockUiPrefs } from './uiPrefsMock'
+import type { AppNavPrefs } from '../wire/apps'
 
 export type UiMode = 'geek' | 'easy'
 export type UiLocale = 'zh' | 'en'
@@ -22,18 +23,21 @@ export interface UiPrefsView {
   createRunOn?: string | null
   /** 第一张画完后「你有自己的电脑吗？」那句轻问的答案；null = 还没答过。 */
   createOwnAsk?: CreateOwnAsk | null
+  /** 顶栏应用偏好；旧版服务端不带这个字段（undefined），未设置时服务端输出 null。 */
+  appNav?: AppNavPrefs | null
   revision: number
   setBy: 'user' | 'agent' | ''
   updatedAt?: string
 }
 
 export interface UiPrefsChange {
-  /** uiMode、locale、focus、createRunOn、createOwnAsk 至少带一个；没带的保持不变。 */
+  /** uiMode、locale、focus、createRunOn、createOwnAsk、appNav 至少带一个；没带的保持不变。 */
   uiMode?: UiMode
   locale?: UiLocale
   focus?: Focus
   createRunOn?: string
   createOwnAsk?: CreateOwnAsk
+  appNav?: AppNavPrefs
   expectedRevision: number
   /** 同一次选择的重试必须带同一个键：服务端据此只写一次。 */
   idempotencyKey: string

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -21,8 +23,13 @@ const mcpOAuthFlowTTL = 10 * time.Minute
 
 type mcpRuntime struct {
 	store                                      mcpStore
+	vault                                      connectVault
 	upstream                                   *mcpUpstream
 	bindingLocks, registrationLocks, decisions keylock.Keyed
+	renewLocks                                 keylock.Keyed
+	sweepMu                                    sync.Mutex // the two indexes below
+	renewFailures                              map[string]int
+	lastUsed                                   map[string]time.Time
 	quota                                      mcpQuota
 	resources                                  func() hostResources
 	overview                                   opsOverviewCache
@@ -32,12 +39,14 @@ func (a *App) initMCP() {
 	dialer := installedProvider[ext.MCPUpstreamDialer](a.plugins, nil)
 	outbound := newMCPOutbound(a.cfg.mcpOutboundPolicy, a.cfg.mcpPrivateElsewhere, dialer)
 	outbound.app = a
+	external := installedProvider[ext.OAuthVault](a.plugins, nil) != nil
 	a.mcp = &mcpRuntime{
-		store:     mcpStore{db: a.sqlDB()},
+		store:     mcpStore{db: a.sqlDB(), externalItems: external},
 		quota:     mcpQuota{db: a.sqlDB()},
 		resources: readHostResources,
 		upstream:  &mcpUpstream{outbound: outbound},
 	}
+	a.mcp.vault = a.newConnectVault()
 }
 
 func (a *App) mcpEnabled() bool {
@@ -132,30 +141,46 @@ func (a *App) translateBindingConflict(ctx context.Context, before mcpBinding, e
 	}
 }
 
-func (a *App) writeMCPCredential(ctx context.Context, service mcpService, b mcpBinding, credential mcpCredential, expiry int64, ref string, from []string) error {
+func (a *App) sealCredential(b mcpBinding, credential mcpCredential) ([]byte, error) {
+	raw, err := json.Marshal(credential)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(raw)
+	return a.sealMCP(bindingMCPAAD(b.ServiceID, b.Member), string(raw))
+}
+
+// writeMCPCredential stores a credential on the row itself. after runs in the
+// same transaction.
+func (a *App) writeMCPCredential(ctx context.Context, service mcpService, b mcpBinding, credential mcpCredential, expiry int64, ref string, from []string, after ...func(*sql.Tx) error) error {
 	var ct []byte
 	if ref == "" {
-		raw, err := json.Marshal(credential)
-		if err != nil {
-			return err
-		}
-		ct, err = a.sealMCP(bindingMCPAAD(b.ServiceID, b.Member), string(raw))
-		if err != nil {
+		var err error
+		if ct, err = a.sealCredential(b, credential); err != nil {
 			return err
 		}
 	}
 	expires := sql.NullInt64{Int64: expiry, Valid: expiry != 0}
 	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-		if err := a.mcp.store.lockServiceVersion(ctx, tx, service); err != nil {
+		// Changing the service's settings meanwhile does not matter here.
+		if err := lockServiceRow(ctx, tx, service.ID); err != nil {
 			return err
 		}
-		if b.State == "" {
+		var err error
+		if b.Stored == "" {
 			now := mcpNow()
 			fresh := mcpBinding{ServiceID: b.ServiceID, Member: b.Member, SecretCT: ct, ExpiresAt: expires,
 				State: "authorized", CredentialRef: ref, CreatedAt: now, UpdatedAt: now}
-			return a.mcp.store.insertBinding(ctx, tx, fresh)
+			err = a.mcp.store.insertBinding(ctx, tx, fresh)
+		} else {
+			err = a.mcp.store.transitionBindingCredential(ctx, tx, b, from, "authorized", ct, expires, ref)
 		}
-		return a.mcp.store.transitionBindingCredential(ctx, tx, b, from, "authorized", ct, expires, ref)
+		for _, step := range after {
+			if err == nil {
+				err = step(tx)
+			}
+		}
+		return err
 	})
 	if err != nil {
 		return a.translateBindingConflict(ctx, b, err)
@@ -168,6 +193,9 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 	if s.AuthKind != "token" || (token == "") == (ref == "") || token != "" && !validMCPToken(token) {
 		return mcpFailure("mcp_input_invalid", "token")
 	}
+	if s.AddonInstallID != "" {
+		return a.connectPastedToken(ctx, s, member, token, ref)
+	}
 	b, err := a.mcpReadBinding(ctx, s.ID, member)
 	if err != nil {
 		return err
@@ -175,33 +203,12 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 	if b.State == "revoked" {
 		return mcpFailure("mcp_access_revoked", "")
 	}
-	if b.State == "pending" {
-		return mcpFailure("mcp_binding_required", "")
-	}
-	if token != "" && s.AddonInstallID != "" {
-		// A pasted token can only fill a plugin's single credential field.
-		install, err := a.addons.getInstall(ctx, s.AddonInstallID)
-		if err != nil {
-			return err
-		}
-		manifest, err := install.manifest()
-		if err != nil {
-			return err
-		}
-		if manifest.Credentials == nil || len(manifest.Credentials.Fields) != 1 {
-			return mcpFailure("mcp_input_invalid", "token")
-		}
-	}
 	credential := mcpCredential{AccessToken: token}
 	if ref != "" {
 		if len(ref) > 255 || strings.TrimSpace(ref) != ref {
 			return mcpFailure("mcp_input_invalid", "credentialRef")
 		}
-		use := ctx
-		if s.AddonInstallID != "" {
-			use = a.opsCredentialContext(ctx, s, newOpsID(time.Now()))
-		}
-		credential, err = a.useMCPCredential(use, member, ref, s.ID)
+		credential, err = a.useMCPCredential(ctx, member, ref, s.ID)
 		if errors.Is(err, ext.ErrMCPCredentialGone) {
 			return mcpFailure("mcp_credential_not_found", "credentialRef")
 		}
@@ -211,11 +218,7 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 	}
 	defer credential.Ops.Close()
 	probeCtx := withMCPEgressActor(ctx, member, "check")
-	if s.AddonInstallID != "" {
-		err = a.probeAddonBinding(probeCtx, s, member, credential)
-	} else {
-		_, err = a.mcp.upstream.initialize(probeCtx, s, credential)
-	}
+	_, err = a.mcp.upstream.initialize(probeCtx, s, credential)
 	if err != nil {
 		if mcpUpstreamStatus(err, http.StatusUnauthorized) || mcpUpstreamStatus(err, http.StatusForbidden) {
 			return mcpFailure("mcp_binding_invalid", "token")
@@ -227,12 +230,6 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 				return rejected
 			}
 			return mcpError{code: code, machineState: state}
-		}
-		if s.AddonInstallID != "" {
-			var problem addonProblem
-			if errors.As(err, &problem) {
-				return err
-			}
 		}
 		return mcpInspectFailure(err)
 	}
@@ -270,6 +267,8 @@ func (a *App) probeAddonBinding(ctx context.Context, service mcpService, member 
 	return nil
 }
 
+// startOAuthBinding signs in to a self-hosted service. Its grant stays on the
+// binding row; no row is written until the callback succeeds.
 func (a *App) startOAuthBinding(ctx context.Context, s mcpService, member string) (MCPBindingStart, error) {
 	var view MCPBindingStart
 	if len(s.Auth.EgressPendingHosts) != 0 {
@@ -297,114 +296,124 @@ func (a *App) startOAuthBinding(ctx context.Context, s mcpService, member string
 		return view, mcpFailure("mcp_input_invalid", "oauthClientSecret")
 	}
 	now := mcpNow()
-	existing, err := a.mcp.store.pendingOAuthFlow(ctx, s.ID, member)
+	existing, err := a.mcp.store.memberFlow(ctx, s.ID, member)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return view, err
 	}
-	if existing.ExpiresAt > now {
-		verifier, ok, legacy := a.openMCP(existing.VerifierCT, bindingMCPAAD(s.ID, member))
-		if !ok || legacy {
-			return view, mcpFailure("mcp_oauth_flow_expired", "")
+	aad := bindingMCPAAD(s.ID, member)
+	if existing.Outcome == "" && existing.ExpiresAt > now && existing.ClientID == s.Auth.ClientID {
+		if verifier, ok, legacy := a.openMCP(existing.VerifierCT, aad); ok && !legacy {
+			link, err := a.authorizeURL(s, existing.State, verifier)
+			return MCPBindingStart{Kind: "oauth", AuthorizeURL: link}, err
 		}
-		link, err := a.authorizeURL(s, existing.State, verifier)
-		return MCPBindingStart{Kind: "oauth", AuthorizeURL: link}, err
 	}
-	state, err := mcpOAuthRandom()
-	if err != nil {
+	flow := connectFlow{ServiceID: s.ID, Member: member, ID: "fl_" + newOpsID(time.Now())[3:], Issuer: s.Auth.Issuer,
+		ClientID: s.Auth.ClientID, RedirectURI: a.mcpCallbackURL(), ExpiresAt: now + mcpOAuthFlowTTL.Milliseconds()}
+	if flow.State, err = mcpOAuthRandom(); err != nil {
 		return view, err
 	}
 	verifier, err := mcpOAuthRandom()
 	if err != nil {
 		return view, err
 	}
-	encrypted, err := a.sealMCP(bindingMCPAAD(s.ID, member), verifier)
+	if flow.VerifierCT, err = a.sealMCP(aad, verifier); err != nil {
+		return view, err
+	}
+	link, err := a.authorizeURL(s, flow.State, verifier)
 	if err != nil {
 		return view, err
 	}
-	link, err := a.authorizeURL(s, state, verifier)
-	if err != nil {
-		return view, err
-	}
-	flow := mcpOAuthFlow{State: state, ServiceID: s.ID, Member: member, VerifierCT: encrypted, ExpiresAt: now + mcpOAuthFlowTTL.Milliseconds()}
 	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		if err := a.mcp.store.lockServiceVersion(ctx, tx, s); err != nil {
 			return err
 		}
-		switch b.State {
-		case "":
-			fresh := mcpBinding{ServiceID: s.ID, Member: member, State: "pending", CreatedAt: now, UpdatedAt: now}
-			if err := a.mcp.store.insertBinding(ctx, tx, fresh); err != nil {
-				return err
-			}
-		case "expired", "pending":
-			if err := a.mcp.store.transitionBinding(ctx, tx, b, []string{b.State}, "pending", nil, sql.NullInt64{}); err != nil {
-				return err
-			}
-		case "authorized":
-			current, err := a.mcp.store.bindingForUpdate(ctx, tx, s.ID, member)
-			if err != nil {
-				return err
-			}
-			if current.State != b.State || current.UpdatedAt != b.UpdatedAt {
-				return errBindingStateChanged
-			}
-		}
-		return a.mcp.store.putOAuthFlow(ctx, tx, flow, now)
+		return replaceFlow(ctx, tx, flow)
 	})
 	if err != nil {
 		return view, a.translateBindingConflict(ctx, b, err)
 	}
-	if b.State != "authorized" {
-		a.mcp.upstream.dropSession(s.ID, member)
-		a.notifyMCPChanged(ctx, []string{member})
-	}
+	a.notifyMCPChanged(ctx, []string{member})
 	return MCPBindingStart{Kind: "oauth", AuthorizeURL: link}, nil
 }
 
-func (a *App) finishMCPOAuth(ctx context.Context, actor string, input MCPOAuthInput) (mcpService, error) {
-	if input.State == "" || len(input.State) > 64 || input.Code == "" || len(input.Code) > 16<<10 {
-		return mcpService{}, mcpFailure("mcp_input_invalid", "state")
+// exchangeServiceFlow finishes a self-hosted service's callback. A token that is
+// not stored in the end is given up.
+func (a *App) exchangeServiceFlow(ctx context.Context, s mcpService, flow connectFlow, params url.Values, answer oauthAnswer) (oauthAnswer, error) {
+	fail := func(err error) (oauthAnswer, error) {
+		answer.Outcome = flowFailed
+		return answer, errors.Join(err, a.failFlow(ctx, flow, flowFailed, mcpFailureCode(err)))
 	}
-	flow, err := a.mcp.store.takeOAuthFlow(ctx, input.State, actor)
-	if errors.Is(err, sql.ErrNoRows) {
-		return mcpService{}, mcpFailure("mcp_oauth_flow_expired", "")
-	}
+	client, err := a.serviceOAuthClient(s)
 	if err != nil {
-		return mcpService{}, err
+		return fail(err)
 	}
-	s, err := a.mcpVisibleService(ctx, actor, flow.ServiceID)
+	defer clear(client.Secret)
+	redirect := flow.RedirectURI
+	if redirect == "" { // a flow started before the upgrade
+		redirect = a.mcpCallbackURL()
+	}
+	params.Set("redirect_uri", redirect)
+	grant, err := a.requestToken(ctx, s, client, params)
 	if err != nil {
-		return s, err
+		return fail(mcpInspectFailure(err))
 	}
-	b, err := a.mcpReadBinding(ctx, s.ID, actor)
+	handle := &grantHandle{service: s, member: flow.Member, issuer: flow.Issuer, client: client,
+		access: []byte(grant.Access), refresh: []byte(grant.Refresh)}
+	defer clear(handle.access)
+	defer clear(handle.refresh)
+	giveUp := func(err error) (oauthAnswer, error) {
+		answer, err := fail(err)
+		a.releaseGrant(ctx, handle)
+		return answer, err
+	}
+	if _, err := a.mcpVisibleService(ctx, flow.Member, s.ID); err != nil {
+		return giveUp(err)
+	}
+	release, err := a.mcp.bindingLocks.LockCtx(ctx, s.ID+"|"+flow.Member)
 	if err != nil {
-		return s, err
+		return giveUp(err)
 	}
-	if b.State == "revoked" {
-		return s, mcpFailure("mcp_access_revoked", "")
-	}
-	if flow.ExpiresAt <= mcpNow() || b.State == "" || s.AuthKind != "oauth" {
-		return s, mcpFailure("mcp_oauth_flow_expired", "")
-	}
-	verifier, ok, legacy := a.openMCP(flow.VerifierCT, bindingMCPAAD(s.ID, actor))
-	if !ok || legacy {
-		return s, mcpFailure("mcp_oauth_flow_expired", "")
-	}
-	credential, expiry, err := a.completeOAuth(withMCPEgressActor(ctx, actor, "oauth"), s, input.Code, verifier)
+	// Read under the lock: the connection may have been renewed meanwhile.
+	current, err := a.mcpReadBinding(ctx, s.ID, flow.Member)
 	if err != nil {
-		return s, mcpInspectFailure(err)
+		release()
+		return giveUp(err)
 	}
-	if _, err := a.mcpVisibleService(ctx, actor, s.ID); err != nil {
-		return s, err
+	credential := mcpCredential{AccessToken: grant.Access, RefreshToken: grant.Refresh}
+	err = a.writeMCPCredential(ctx, s, current, credential, grant.AccessExpires, "", []string{"pending", "authorized", "expired"}, func(tx *sql.Tx) error {
+		current, err := flowForUpdate(ctx, tx, flow.State)
+		if err != nil {
+			return err
+		}
+		if current.Outcome != flowExchanging {
+			return mcpFailure("mcp_oauth_flow_expired", "")
+		}
+		if err := setBindingIssuer(ctx, tx, s.ID, flow.Member, flow.Issuer, client.ClientID); err != nil {
+			return err
+		}
+		return finishFlow(ctx, tx, flow.State, flowDone, "")
+	})
+	release()
+	if err != nil {
+		return giveUp(err)
 	}
-	if err := a.writeMCPCredential(ctx, s, b, credential, expiry, "", []string{"pending", "authorized", "expired"}); err != nil {
-		return s, err
-	}
-	a.mcpBindingChanged(ctx, s, actor)
-	return s, nil
+	answer.Outcome = flowDone
+	a.auditConnect("mcp.binding.oauth", flow.Member, s.ID, map[string]any{"issuer": flow.Issuer})
+	a.mcpBindingChanged(ctx, s, flow.Member)
+	return answer, nil
 }
 
+// markExpired records that a credential no longer works. For a referenced item
+// only this connection's read of it is marked; the item and others stay usable.
 func (a *App) markExpired(ctx context.Context, b mcpBinding) error {
+	if b.ItemID != "" {
+		if err := a.mcp.store.rejectHeld(ctx, b); err != nil {
+			return err
+		}
+		a.mcp.upstream.dropSession(b.ServiceID, b.Member)
+		a.notifyMCPChanged(ctx, []string{b.Member})
+		return mcpFailure("mcp_binding_expired", "")
+	}
 	err := a.mcp.store.transitionBinding(ctx, a.mcp.store.db, b, []string{"authorized"}, "expired", nil, sql.NullInt64{})
 	if err != nil {
 		return a.translateBindingConflict(ctx, b, err)
@@ -415,6 +424,16 @@ func (a *App) markExpired(ctx context.Context, b mcpBinding) error {
 }
 
 func (a *App) credentialFor(ctx context.Context, s mcpService, member string, rejectVersion int64) (mcpCredential, mcpBinding, error) {
+	start := time.Now()
+	c, b, err := a.resolveCredential(ctx, s, member, rejectVersion)
+	// A shared credential and a service that needs none have no connection.
+	if b.ServiceID != "" {
+		a.observeCredentialUse(b, start, err)
+	}
+	return c, b, err
+}
+
+func (a *App) resolveCredential(ctx context.Context, s mcpService, member string, rejectVersion int64) (mcpCredential, mcpBinding, error) {
 	if s.AuthKind == "none" {
 		return mcpCredential{}, mcpBinding{}, nil
 	}
@@ -434,46 +453,11 @@ func (a *App) credentialFor(ctx context.Context, s mcpService, member string, re
 			}
 		}
 	}
-	if s.AuthKind != "oauth" || !mcpRefreshNeeded(b, rejectVersion) {
-		c, err := a.openAuthorizedMCP(ctx, b)
-		return c, b, err
-	}
-	release, err := a.mcp.bindingLocks.LockCtx(ctx, s.ID+"|"+member)
-	if err != nil {
-		return mcpCredential{}, b, err
-	}
-	defer release()
-	b, err = a.mcpReadBinding(ctx, s.ID, member)
-	if err != nil {
-		return mcpCredential{}, b, err
+	if signedIn(s, b) {
+		return a.grantCredential(ctx, s, b, rejectVersion)
 	}
 	c, err := a.openAuthorizedMCP(ctx, b)
-	if err != nil || !mcpRefreshNeeded(b, rejectVersion) {
-		return c, b, err
-	}
-	fresh, expiry, err := a.refreshOAuth(ctx, s, c)
-	if err != nil {
-		var upstream *mcpUpstreamError
-		if errors.As(err, &upstream) && (upstream.status == http.StatusUnauthorized ||
-			upstream.status == http.StatusBadRequest && upstream.oauthCode == "invalid_grant") {
-			return mcpCredential{}, b, a.markExpired(ctx, b)
-		}
-		return mcpCredential{}, b, mcpNetworkFailure(err)
-	}
-	if err = a.writeMCPCredential(ctx, s, b, fresh, expiry, "", []string{"authorized"}); err != nil {
-		return mcpCredential{}, b, err
-	}
-	b, err = a.mcpReadBinding(ctx, s.ID, member)
-	if err != nil {
-		return mcpCredential{}, b, err
-	}
-	c, err = a.openAuthorizedMCP(ctx, b)
 	return c, b, err
-}
-
-func mcpRefreshNeeded(b mcpBinding, rejectVersion int64) bool {
-	return b.State == "authorized" && (rejectVersion != 0 && b.UpdatedAt == rejectVersion ||
-		b.ExpiresAt.Valid && b.ExpiresAt.Int64 <= mcpNow()+60_000)
 }
 
 func (a *App) openAuthorizedMCP(ctx context.Context, b mcpBinding) (mcpCredential, error) {
@@ -488,24 +472,52 @@ func (a *App) openAuthorizedMCP(ctx context.Context, b mcpBinding) (mcpCredentia
 		return c, mcpFailure("mcp_binding_required", "")
 	}
 	if b.CredentialRef != "" {
+		start := time.Now()
 		cred, err := a.useMCPCredential(ctx, b.Member, b.CredentialRef, b.ServiceID)
+		a.observeCredential(credentialPhaseRelease, b, start, err)
 		if errors.Is(err, ext.ErrMCPCredentialGone) {
 			err = a.markExpired(ctx, b)
 			if use, ok := ext.OpsCredentialUseOf(ctx); ok && use.Spec.Type != "" && mcpFailureCode(err) == "mcp_binding_expired" {
 				err = mcpFailure("mcp_credential_gone", "")
 			}
 		}
+		cred.method = b.MethodID
 		return cred, err
+	}
+	// compat: T-27 (scripts/guards/transitions.md) — the old column wins.
+	if len(b.SecretCT) == 0 && b.ItemID != "" {
+		start := time.Now()
+		c, err := a.openHeldCredential(ctx, b)
+		a.observeCredential(credentialPhaseRelease, b, start, err)
+		return c, err
 	}
 	text, ok, legacy := a.openMCP(b.SecretCT, bindingMCPAAD(b.ServiceID, b.Member))
 	if ok && !legacy {
 		data := []byte(text)
 		defer clear(data)
 		if decoded, decodedOK, err := decodeStoredMCPCredential(data); decodedOK || err != nil {
+			decoded.method = b.MethodID
 			return decoded, err
 		}
 	}
 	return mcpCredential{}, a.markExpired(ctx, b)
+}
+
+// openHeldCredential reads the referenced item. The caller has checked State.
+func (a *App) openHeldCredential(ctx context.Context, b mcpBinding) (mcpCredential, error) {
+	held, err := a.mcp.vault.Use(ctx, b)
+	if err != nil {
+		return mcpCredential{}, err
+	}
+	defer held.clear()
+	if held.OAuth != nil {
+		return mcpCredential{AccessToken: string(held.OAuth.AccessToken), method: b.MethodID}, nil
+	}
+	credential, err := ext.NewOpsCredential(held.Fields)
+	if err != nil {
+		return mcpCredential{}, mcpFailure("vault_key_unavailable", "")
+	}
+	return mcpCredential{Ops: credential, method: b.MethodID}, nil
 }
 
 func decodeStoredMCPCredential(data []byte) (mcpCredential, bool, error) {
@@ -586,46 +598,11 @@ func (a *App) useMCPCredential(ctx context.Context, member, ref, service string)
 	return mcpCredential{AccessToken: string(secret)}, nil
 }
 
-func (a *App) revokeAccess(ctx context.Context, id, member, by string) error {
-	if err := a.mcp.store.upsertRevoked(ctx, id, member, by); err != nil {
-		return err
-	}
-	a.mcp.upstream.dropSession(id, member)
-	a.notifyMCPChanged(ctx, []string{member})
-	return nil
-}
-
 func (a *App) restoreAccess(ctx context.Context, id, member string) error {
 	if err := a.mcp.store.deleteRevoked(ctx, id, member); err != nil {
 		return err
 	}
 	a.mcp.upstream.dropSession(id, member)
-	a.notifyMCPChanged(ctx, []string{member})
-	return nil
-}
-
-func (a *App) disconnectMCP(ctx context.Context, service, member string) error {
-	b, err := a.mcpReadBinding(ctx, service, member)
-	if err != nil {
-		return err
-	}
-	if b.State == "" {
-		return nil
-	}
-	if b.State == "revoked" {
-		return mcpFailure("mcp_access_revoked", "")
-	}
-	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
-		err := a.mcp.store.deleteBinding(ctx, tx, b, []string{"pending", "authorized", "expired"})
-		if err != nil {
-			return err
-		}
-		return a.mcp.store.deleteMemberOAuthFlow(ctx, tx, service, member)
-	})
-	if err != nil {
-		return a.translateBindingConflict(ctx, b, err)
-	}
-	a.mcp.upstream.dropSession(service, member)
 	a.notifyMCPChanged(ctx, []string{member})
 	return nil
 }
@@ -637,6 +614,7 @@ func (a *App) mcpBindingChanged(ctx context.Context, s mcpService, member string
 				a.log.Warn("unable to prepare the bound plugin", zap.String("install", install.ID), zap.Error(err))
 			}
 		}
+		a.settleConnectCards(ctx, member, "", s.ID)
 	} else if s.CatalogNeedsBinding {
 		_ = a.refreshServiceCatalog(ctx, s, member)
 	}

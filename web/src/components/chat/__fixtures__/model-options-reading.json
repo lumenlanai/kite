@@ -30,6 +30,28 @@
         "opus[1m]": "Opus 1M",
         "sonnet": "Sonnet"
       },
+      "modelOptions": [
+        {
+          "key": "opus[1m]",
+          "label": "Opus 1M",
+          "model": "opus[1m]"
+        },
+        {
+          "key": "fable",
+          "label": "Fable",
+          "model": "fable"
+        },
+        {
+          "key": "sonnet",
+          "label": "Sonnet",
+          "model": "sonnet"
+        },
+        {
+          "key": "haiku",
+          "label": "Haiku",
+          "model": "haiku"
+        }
+      ],
       "models": [
         "opus[1m]",
         "fable",

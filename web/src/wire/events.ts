@@ -7,11 +7,15 @@ export type { DSRErrorCode } from './dsrRegistry'
 // web 只认这套 schema；各家 agent 的差异在 daemon 侧 adapter 被抹平。
 
 import type { Cleanup } from '../api/storageTypes'
+import type { ApprovalFact, ApprovalKind, DecisionBrief } from './decisionCard'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
+import type { ModelCatalogOption, ModelGroup } from './modelKey'
+import type { BackgroundTask } from './events-watch'
 import type {
-  AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields, PluginOpsCatalogFields,
+  AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields,
 } from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
+import type { OpsCallView } from './opsCalls'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
@@ -226,6 +230,7 @@ export type WireType =
   | 'notification.new'
   // 群聊（relay → web）：一个群的变化，按群行 rev 丢弃旧帧
   | 'group.event'
+  | 'session.watchlist' // 观察与定时器清单（relay → web）：按 rev 丢弃旧帧
   // 自动化（relay → web）：一个自动化或一次运行的变化，按 rev 合并
   | 'bot.event'
   | 'notification.unread-count'
@@ -368,6 +373,7 @@ export interface SessionAppsResponse {
   unavailable?: boolean
 }
 export interface SessionResume {
+  nativeTimers?: string // off：关掉 Claude 自带的定时工具；缺省表示不动
   runId?: string
   appMcp?: AppMCPAccess
   appEnv?: AppEnv
@@ -378,6 +384,7 @@ export interface SessionResume {
   workspacePolicy?: WorkspacePolicy
   requestId?: string
   permissionMode?: string
+  permissionResolve?: boolean // 按新建规则解析 permissionMode；只发给声明了 session.resume-mode.v2 的电脑端
   /** 接回时的会话用途；空 = 按普通会话接回。 */
   purpose?: string
 }
@@ -479,10 +486,12 @@ export interface SessionStarted {
   workspaceRemote?: string
 }
 
+export type { ModelCatalogOption, ModelGroup } from './modelKey'
 /** 快照里模型 / 深度为什么读不到。 */
 export type ModelUnknownReason = 'evidence_pending' | 'evidence_unavailable' | 'managed_settings' | 'alias_unresolved' | 'alias_pending' | 'env_override'
 export interface RuntimeOptions {
  model?: string
+ provider?: string
  modelLabel?: string
  effort?: string
   source: 'startup' | 'startup_correction' | 'user_switch' | 'opencode_readback' | 'image_capability' | 'observed' | 'unknown'
@@ -516,18 +525,23 @@ export interface RuntimeOptions {
   permission?: string
   /** 审批档的来由：machine 电脑设置里选的 / factory 默认的自动档 / agent_default 这个智能体没有自动档 / fallback 电脑设置的档在这台电脑上用不了。 */
   permissionSource?: 'machine' | 'factory' | 'agent_default' | 'fallback'
+  permissionLive?: string // 对话中读回的档键（含 custom）；不改写 permission
+  permissionTracked?: boolean // 读回值可不可信；缺省 = 这一帧没提到
   /** 只出现在 user_switch 帧上的一次性指令：新模型不能调深度，不要沿用旧深度；不进存档快照。 */
   clearEffort?: boolean
   /** ACP 会话自己最近一次回显的可选值：中途换模型 / 深度的取值只认它；PTY 会话没有。 */
   choices?: RuntimeChoices
 }
 export interface RuntimeChoice {
-  /** 对端原值，原样回传。 */
+  /** 模型项是规范键（厂商/模型），原样回传。 */
   value: string
   /** 对端给的名字；缺省时界面退回原值的通用写法。 */
   label?: string
-  /** 只模型用：所属厂商（DeepSeek 的两层清单）；缺省 = 平铺。 */
-  group?: string
+  /** 只模型用：显式厂商与显示名、分组（缺省 = 默认组）、规划模型显示名；界面不自己拆 value。 */
+  provider?: string
+  providerLabel?: string
+  group?: ModelGroup
+  planner?: string
 }
 export interface RuntimeChoices {
   models: RuntimeChoice[]
@@ -854,7 +868,7 @@ export interface TurnStarted {
 }
 
 /**
- * 一个 turn（一问一答轮次）完成；会话仍存活、可接下一句。
+ * 一个 turn（一问一答轮次）完成；会话仍存活、可接下一句。code 为 no_agent_turn 表示终端回车结束，智能体没有开轮。
  *
  * 用量字段：claude `result` 自带成本 / 用量 / 上下文窗口，随 turn 收尾透出，
  * web 据此显「用量 / 成本 / 上下文占用」（常驻面板，胜过 TUI 临时 /usage 弹窗）。
@@ -869,7 +883,6 @@ export interface TurnDone {
   sessionId: string
   /** relay 绑定到对应 turn.started；缺省按旧协议处理。 */
   generation?: string
-  /** no_agent_turn 表示终端回车结束，智能体没有开轮。 */
   code?: string
   message?: string
   usage?: Usage
@@ -899,12 +912,6 @@ export interface ModelStop {
   turnRef?: string
   excerpt?: string
   at: string
-}
-
-export interface BackgroundTask {
-  type?: string
-  status?: string
-  description?: string
 }
 
 /**
@@ -1392,7 +1399,7 @@ export interface DecisionView {
    * agent_key.fill / agent_key.stop = 智能体请你填写 / 更换、或停止使用 DeepSeek 密钥（数据在 agentKey）；
    * ops_call = 运维服务上等你本人（团队：管理员）确认的一件事、或请你去连接一家服务、或开机后没接入的服务器（卡号 `mx_` 开头，数据在 opsCall）。后端以后加的新种类也会走这个字段，所以界面遇到认不得的种类要有兜底（见 decisionKindOf）。
    */
-  kind?: 'ask' | 'view' | 'criteria_change' | 'release' | 'secret' | 'action_ask' | 'workflow' | 'access' | 'storage_cleanup' | 'agent_key.fill' | 'agent_key.stop' | 'machine_removal' | 'machine_merge' | 'acceptance_plan' | 'server_access' | 'ops_switch' | 'custom_agent' | 'create_confirm' | 'media_quote' | 'dossier_expand' | 'machine_quota' | 'secret_mode' | (string & {})
+  kind?: 'ask' | 'view' | 'criteria_change' | 'release' | 'secret' | 'action_ask' | 'workflow' | 'access' | 'storage_cleanup' | 'agent_key.fill' | 'agent_key.stop' | 'machine_removal' | 'machine_merge' | 'acceptance_plan' | 'server_access' | 'ops_switch' | 'custom_agent' | 'create_confirm' | 'media_quote' | 'dossier_expand' | 'machine_quota' | 'secret_mode' | 'permission_switch' | (string & {})
   /** 只在 kind=view 时有：要看的那一页。 */
   view?: DecisionViewPage
   /** 只在 kind=view 时有：提醒首次真正出现在用户屏幕上的时刻（展示遥测，不是看过的证据）。 */
@@ -1407,6 +1414,7 @@ export interface DecisionView {
    * 界面按码出本语言的选项文案、点选回码。智能体自己发的卡不带，选项照原文显示、回原文。
    */
   optionCodes?: string[]
+  brief?: DecisionBrief // 提问卡的「要定的点」；有它时 context 只是给旧客户端看的扁平全文，补充说明在 brief.note
   context?: string
   sessionId?: string
   /** 这条待决项属于哪条行动（目前只有行动主持发问时带）；概览场景据此只数本行动的。 */
@@ -1703,6 +1711,8 @@ export interface CreateConfirmView {
   reference?: { kind: 'upload' | 'work'; title?: string; thumbUrl?: string }
   /** 只在 tool=music 的报价里有：这首歌的名字、风格与人声（词表 id）、歌词与来历、一次出几版。 */
   music?: { title: string; styles: string[]; vocal: string; lyrics: string; lyricsSource: 'user' | 'written' | 'polished' | (string & {}); versions: number }
+  /** 这次按什么尺寸画（纸张与自定义才有）；自定义的 mm 可能没有。 */
+  canvas?: { id: string; kind: 'paper' | 'ratio' | 'custom'; label: { zh: string; en: string }; unit?: string; mm?: { width: number; height: number }; width: number; height: number }
 }
 
 export interface DecisionServerAccess {
@@ -2077,7 +2087,10 @@ export interface CriteriaChangeView {
 /** 「同意才执行」的决定要做的事（relay 只给事实，文案在页面里按语言出）。 */
 export interface DecisionApproval {
   /** defaults_widen：智能体申请放宽新行动的默认（改成「不逐个问」和 / 或调高同时路数），不属于某一条行动（actionId 为空）；max 是现在的默认路数。 */
-  kind: 'start_member' | 'raise_concurrency' | 'defaults_widen'
+  kind: ApprovalKind
+  subject?: string // 统一发卡：作用在谁身上（显示名，取不到时为空）
+  facts?: ApprovalFact[] // 统一发卡：发起那一刻冻结的事实，按顺序逐条显示
+  variant?: string // 同一种类下的做法，问题按 `<kind>.<variant>` 出话
   actionId: string
   actionTitle?: string
   machine?: string
@@ -2092,7 +2105,8 @@ export interface DecisionApproval {
   /** defaults_widen：申请的审批方式（不改时没有）。 */
   mode?: 'ask' | 'auto'
   /** 答复之后的结局：status=failed 的卡留在「等你决定」；retryable 为真时给「重试」。 */
-  outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string }
+  // status 另有 unknown（没能确认是否生效，可重试）；attempt 是第几次执行，网页按它合并回执与推送、旧的不覆盖新的（裁定 #25）。
+  outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string; attempt?: number }
 }
 
 /**
@@ -2107,6 +2121,7 @@ export interface ReviewRequest {
   sessionId?: string
   question: string
   options?: string[]
+  brief?: DecisionBrief
   context?: string
   timeoutMs?: number
   expiresAt?: string
@@ -2181,6 +2196,7 @@ export interface Attachment {
  * 起一个新会话。会话尚未诞生，按 machineId 路由；登记延后到 daemon 回 session.started。
  */
 export interface SessionStart {
+  nativeTimers?: string // off：关掉 Claude 自带的定时工具；缺省表示不动
   /** 会话挂的云鸢工具档；只在自动化会话里由服务端写入。 */
   toolProfile?: string
   /** 发起账号的智能体语言；服务端起会话时写入。 */
@@ -2270,6 +2286,8 @@ export interface SessionKill {
   sessionId: string
   reason?: string
   preflightMode?: string
+  permissionResolve?: boolean // 停之前两档都按新建规则预检
+  fallbackMode?: string // 批准过的档
 }
 
 /** 一次换模式的进度或结论：先一帧 switching，再有且只有一帧 switched 或 failed（failed 带 code）。switchId 是这次切换的编号。 */
@@ -3446,27 +3464,21 @@ export interface SessionUsage {
   at: string
 }
 
-/** DSH 用量的来源名（SessionUsage.source，与 internal/wire/usage_segment.go 逐字一致）。 */
-export const USAGE_SOURCE_DSH_PROJCACHE = 'dsh.projcache'
+export const USAGE_SOURCE_DSH_PROJCACHE = 'dsh.projcache' // DSH 用量的来源名（SessionUsage.source，与 internal/wire/usage_segment.go 逐字一致）
 export const USAGE_SOURCE_DSH_SEGMENT = 'dsh.segment'
 /** DSH 一段同模型同深度的用量增量；不确定的段（certain=false）只计 token、不计价。与 Go `wire.UsageSegment` 逐字段对齐。 */
 export interface UsageSegment {
-  /** 会话内从 1 递增；段的身份。 */
-  seq: number
-  /** 段内唯一；不确定段可为空。 */
-  model: string
+  seq: number // 会话内从 1 递增；段的身份
+  model: string // 段内唯一；不确定段可为空
   effort?: string
-  /** 起点水位的确认时刻（毫秒）。 */
-  startAt: number
-  /** 0 / 缺省 = 仍开着。 */
-  endAt?: number
+  startAt: number // 起点水位的确认时刻（毫秒）
+  endAt?: number // 0 / 缺省 = 仍开着
   input: number
   cacheRead: number
   cacheCreation: number
   output: number
   certain: boolean
-  /** 不确定的原因：watermark_timeout / version_gate / regress。 */
-  reason?: 'watermark_timeout' | 'version_gate' | 'regress'
+  reason?: 'watermark_timeout' | 'version_gate' | 'regress' // 不确定的原因
 }
 
 // Daemon process telemetry; absent when unsupported or unavailable.
@@ -3624,7 +3636,7 @@ export type KeySupportAccountReason = 'keytail_not_configured' | 'keytail_unreac
 
 export type KeySupportInjectState = 'ready' | 'unavailable'
 
-export type KeySupportMachineReason = 'daemon_update_required' | 'offline' | 'guard_unavailable' | 'clock_unavailable'
+export type KeySupportMachineReason = 'daemon_update_required' | 'offline' | 'guard_unavailable' | 'clock_unavailable' | 'key_platform_unsupported'
 
 export interface AgentKeyRelease {
   keyVersion?: AgentKeyVersion
@@ -3725,7 +3737,7 @@ export type MachineKeyCode =
   | 'machine_offline' | 'daemon_update_required' | 'injection_update_required' | 'private_tier' | 'machine_unavailable'
   | 'key_retrying' | 'machine_login_required' | 'key_unusable' | 'models_loading' | 'saved_key_provided'
   | 'local_config' | 'key_missing' | 'models_unavailable' | 'key_sync_pending'
-  | 'local_unverified' | 'local_key_missing' | 'saved_key_unavailable' | 'none_needed'
+  | 'local_unverified' | 'local_key_missing' | 'saved_key_unavailable' | 'none_needed' | 'key_platform_unsupported'
 export type MachineKeyActionName = 'update' | 'manage_keytail' | 'retry' | 'setup' | 'replace' | 'stop' | 'refresh_models' | 'login'
 export interface MachineKeyResult {
   uiRow: 1 | 2 | 3 | 4 | 5 | 6 | 13 | 7 | 8 | 9 | 10 | 11 | 12
@@ -3925,6 +3937,7 @@ export interface AgentInfo {
   efforts?: string[]
   modelEfforts?: Record<string, string[]>
   modelLabels?: Record<string, string>
+  modelOptions?: ModelCatalogOption[]
   defaultModel?: string
   defaultEffort?: string
   leadCapable?: string
@@ -4029,6 +4042,7 @@ export interface RunningRun {
 
 export interface Hello {
   legacyData?: string[]
+  watchShells?: string[] // 本机托管观察可用的 shell 名单（配合 watch.v1 能力位）
   customAgentsRev?: number
   lastUpdateDownload?: UpdateDownload
   eventOutboxEpoch?: string
@@ -4289,6 +4303,10 @@ export interface ReadinessSelection {
 
 export interface ReadinessModel {
   provider?: string
+  providerLabel?: string
+  model?: string
+  native?: string
+  group?: ModelGroup
   family?: string
   id: string
   label: string
@@ -4535,19 +4553,6 @@ export type OpsScope = 'user' | 'team' | 'org'
 
 export interface OpsCredField { key: string; label: LocalText; secret: boolean }
 export interface OpsToolView { name: string; label: LocalText; risk: OpsRisk }
-export interface OpsCatalogEntry extends PluginOpsCatalogFields {
-  id: string
-  name: LocalText
-  blurb: LocalText
-  source: 'official' | 'kite'
-  authKind: string
-  fields: OpsCredField[]
-  provides: OpsProvide[]
-  tools: OpsToolView[]
-  help: LocalText
-  /** 能一键开云服务器的服务：连接时还要在保管应用里准备一份登录密钥对。 */
-  cloudServers?: boolean
-}
 export interface OpsEgress { machineId: string; machineName: string; online: boolean }
 export interface OpsBillItem { label: string; amount: Money }
 export interface OpsBilling {
@@ -4568,6 +4573,7 @@ export interface OpsTerminal {
   name?: string
   joinable: boolean
 }
+export interface OpsResourceActionCall { action: string; tool: string; risk: OpsRisk; label: string; arguments: unknown }
 export interface OpsResource {
   terminal?: OpsTerminal
   publicAddresses?: string[]
@@ -4581,6 +4587,7 @@ export interface OpsResource {
   deviceId?: string
   kiteManaged?: boolean
   actions: OpsResourceAction[]
+  actionCalls?: OpsResourceActionCall[]
 }
 export interface OpsKindCount {
   kind: string
@@ -4623,10 +4630,9 @@ export interface OpsConnection {
   resources?: OpsResources
   writeMode: OpsWriteMode
 }
-export interface OpsOverview { connections: OpsConnection[] }
 
 /** kind=automation：自动化在你不在时想做的事；name 是自动化名，botId / runId / runAt 指向那一次运行（卡上「看这次运行」）。 */
-export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite' | 'automation'; name: string; sessionId?: string; actionId?: string; actionName?: string; botId?: string; runId?: string; runAt?: string }
+export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite' | 'automation' | 'app'; name: string; sessionId?: string; actionId?: string; actionName?: string; botId?: string; runId?: string; runAt?: string; appName?: string }
 export interface OpsPreviewItem { kind: string; name: string; detail?: LocalText; note?: LocalText; cost?: Money; costPer?: 'hour' | 'day' | 'month' }
 export interface OpsQuote { unit: Money; per: 'hour' | 'month' | 'once'; bandwidth?: Money; bandwidthPer?: 'GB'; monthlyEstimate?: Money; revalidatedAt?: string }
 export interface OpsPreview {
@@ -4639,30 +4645,7 @@ export interface OpsPreview {
   reason?: string
   previewHash: string
 }
-/** 「等你决定」运维卡（kind=ops_call）与操作记录共用的一行。 */
-export interface OpsCallView {
-  callId: string
-  serviceId: string
-  serviceName: string
-  tool: string
-  toolLabel: string
-  risk: OpsRisk
-  status: string
-  code?: string
-  kind: 'call' | 'connect' | 'checkin_failed'
-  who: OpsActor
-  preview?: OpsPreview
-  priorUnknown?: boolean
-  settledBy?: string
-  catalogId?: string
-  serverId?: string
-  createdAt: string
-  decidedAt?: string
-  finishedAt?: string
-  expiresAt?: string
-  /** 只在 kind=connect 的卡上有：智能体建议用的那份凭据（编号、名称、适用程度；没有值）。 */
-  credential?: { id: string; name: string; fit: 'matched' | 'untagged' }
-}
+export type { OpsCallView } from './opsCalls'
 export interface OpsCallsPage { calls: OpsCallView[]; next?: string }
 /** 释放前清单：三组资源 + 本月已花（POST /v1/servers/:id/release 前的 GET release-preview）。 */
 export interface OpsReleasePreview extends OpsPreview { monthToDate?: Money; serverName: string; provider: LocalText }
@@ -4948,3 +4931,5 @@ export interface PlanDocView {
   savedAt: string
   markdown: string
 }
+export * from './apps'
+export type { BackgroundTask, SessionWatchlist, WatchlistStep, WatchlistTimer, WatchlistWatch } from './events-watch' // 观察与定时器清单

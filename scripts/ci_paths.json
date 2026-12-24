@@ -36,6 +36,7 @@
     "journey",
     "kit/addonhost",
     "kit/agenttext",
+    "kit/appview",
     "kit/digest",
     "kit/durablefile",
     "kit/gitremote",
@@ -171,6 +172,15 @@
       ]
     },
     {
+      "why": "清单契约用例比对插件 SDK 的规则副本",
+      "jobs": [
+        "go-tests"
+      ],
+      "paths": [
+        "^pluginsdk/manifest/rules\\.go$"
+      ]
+    },
+    {
       "why": "Go 与网页共用：协议、契约、依赖锁与 CI 规划脚本，两边都跑",
       "jobs": [
         "go-tests",
@@ -213,7 +223,17 @@
         "^(web/src/components/agentloop/LightActionPage\\.vue)",
         "^(web/src/i18n/history\\.ts)",
         "^(web/e2e/history-record)",
+        "^(web/src/components/agentloop/(AgentMark|HoldMark|TaskConversationList))",
+        "^(web/src/util/watchHolds)",
         "^(web/e2e/agent-quota)",
+        "^(web/src/components/agentloop/CompanionHead)",
+        "^(web/src/components/bots/BotEditDialog)",
+        "^(web/src/components/TimeZoneDialog)",
+        "^(web/src/i18n/accountSettings)",
+        "^(web/src/util/coreRelease)",
+        "^(web/src/(api|stores)/bots\\.ts)",
+        "^(web/src/util/timezone\\.ts)",
+        "^(internal/relay/(account_timezone|bot_schedule|bot_http)\\.go)",
         "^(web/src/components/agentloop/AgentQuotaChip)",
         "^(web/e2e/new-work)",
         "^(web/src/components/NewWorkComposer\\.vue)",
@@ -239,11 +259,14 @@
         "^(web/src/components/MachineSettingsModal)",
         "^(web/src/components/ops/)",
         "^(web/src/components/keytail/)",
-        "^(web/src/views/OpsView)",
+        "^(web/src/views/AppHostView)",
+        "^(web/src/(apps|stores/apps)[./])",
+        "^(web/(apps|packages)/)",
+        "^(web/src/components/(Topbar|AppNavDialog)\\.vue)",
         "^(web/src/api/ops\\.ts)",
         "^(web/src/i18n/ops\\.ts)",
         "^(web/e2e/(ops-policy|ops-connect-credential|terminal-dock|agent-caps|new-work))",
-        "^(web/src/components/settings/(SettingsSayHi|SettingsApproval))",
+        "^(web/src/components/settings/(SettingsSayHi|SettingsApproval|SettingsAppearance|SettingsAbout))",
         "^(web/src/util/agentPermissions)",
         "^(web/src/api/agentSayHi)",
         "^(web/src/stores/terminalDock)",
@@ -264,6 +287,11 @@
         "^(web/src/editionEntries\\.ts)",
         "^(web/src/lib/edition\\.ts)",
         "^(web/e2e/downstream-entry)",
+        "^(web/src/components/agentloop/DecisionCard)",
+        "^(web/src/i18n/(approval|decisionBrief)\\.ts)",
+        "^(web/src/util/approval(Card|Outcome)\\.ts)",
+        "^(web/src/stores/decisions\\.ts)",
+        "^(web/src/preview/)",
         "^(web/e2e/fixtures/conv-frame)",
         "^web/e2e/",
         "^\\.github/actions/keep-evidence/"

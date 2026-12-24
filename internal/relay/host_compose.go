@@ -189,7 +189,7 @@ func commandsFor(plugins []ext.RelayPlugin) []ext.RelaySubcommand {
 }
 
 func startupCommands() []ext.RelaySubcommand {
-	commands := []ext.RelaySubcommand{releaseCommand}
+	commands := []ext.RelaySubcommand{releaseCommand, modelKeysCommand}
 	if strings.TrimSpace(os.Getenv("KITE_RELAY_EDITION")) == "" && len(offlineCompositions) > 0 {
 		// The shared binary is also the offline tool in existing installation and packaging scripts.
 		for _, compose := range offlineCompositions {
@@ -259,10 +259,11 @@ func declareAppCaches(app *App) {
 func (a *App) prepareActionRepositories(deps AppDeps) {
 	settings := a.cfg.release
 	a.laneGitHTTP = settings.laneGitClient()
+	a.actionGitHubRead = newGitHubReadClient(settings.githubAPI, settings.githubToken)
+	a.actionGitHubPublic = newGitHubReadClient(settings.githubAPI, "")
 	if settings.githubToken != "" {
-		reader := newGitHubReadClient(settings.githubAPI, settings.githubToken)
-		a.resumePRReader = reader.githubPRFact
-		a.readRepositoryRuns = reader.readRepositoryRuns
+		a.resumePRReader = a.actionGitHubRead.githubPRFact
+		a.readRepositoryRuns = a.actionGitHubRead.readRepositoryRuns
 	}
 	if !settings.enabled {
 		return

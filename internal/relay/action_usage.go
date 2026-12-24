@@ -32,17 +32,20 @@ type actionUsageFact struct {
 }
 
 type actionCarrierFact struct {
-	Resumed   *bool     `json:"resumed,omitempty"`
-	LaneKey   string    `json:"laneKey,omitempty"`
-	SessionID string    `json:"sessionId"`
-	Agent     string    `json:"agent"`
-	Vendor    string    `json:"vendor,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Effort    string    `json:"effort,omitempty"`
-	Tier      string    `json:"tier,omitempty"` // 承载档位（会话开始时定下的派活档）
-	MachineID string    `json:"machineId"`
-	At        time.Time `json:"at"`
-	Kind      string    `json:"kind"`
+	Resumed   *bool  `json:"resumed,omitempty"`
+	LaneKey   string `json:"laneKey,omitempty"`
+	SessionID string `json:"sessionId"`
+	Agent     string `json:"agent"`
+	Vendor    string `json:"vendor,omitempty"`
+	Model     string `json:"model,omitempty"`
+	// Provider / ModelLabel 是随键存下的快照：目录里一时查不到这个键时，读出显示用它兜底。
+	Provider   string    `json:"provider,omitempty"`
+	ModelLabel string    `json:"modelLabel,omitempty"`
+	Effort     string    `json:"effort,omitempty"`
+	Tier       string    `json:"tier,omitempty"` // 承载档位（会话开始时定下的派活档）
+	MachineID  string    `json:"machineId"`
+	At         time.Time `json:"at"`
+	Kind       string    `json:"kind"`
 }
 
 func validNativeUsage(v wire.SessionUsage) bool {
@@ -114,6 +117,9 @@ func (a *App) recordActionCarrier(ctx context.Context, s Session, kind, key stri
 	}
 	s = applySessionModelView(s)
 	fact := actionCarrierFact{LaneKey: s.TaskLane, SessionID: s.ID, Agent: s.Agent, Vendor: s.Vendor, Model: s.Model, Effort: s.Effort, Tier: sessionTier(s), MachineID: s.MachineID, Kind: kind, At: at}
+	if provider, label, found := a.modelSnapshot(ctx, t.Owner, s.MachineID, s.Agent, s.Model); found {
+		fact.Provider, fact.ModelLabel = provider, label
+	}
 	if len(resumed) > 0 {
 		fact.Resumed = resumed[0]
 	}
@@ -140,6 +146,10 @@ func (a *App) handleSessionTelemetry(machineID string, f wire.Frame) {
 			return
 		}
 		if sess, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeSessionUsage); ok {
+			// 旧 daemon 的模型是原生写法：在收帧处一次性换成键，之后只见到键。
+			if ev.Model != "" && !a.daemonModelKeyCap(machineID) {
+				ev.Model = usageBucketKeyUS(sessionModelVendor(sess), ev.Model)
+			}
 			a.observeUsageWithoutTelemetry(sess, ev)
 		}
 	case wire.TypeSessionContext:
@@ -215,7 +225,7 @@ func (a *App) applyToolsState(sessionID string, toolsAttached *bool, mcp map[str
 		key, reason = "action.member.tools_ready", "tools_ready"
 	}
 	if !a.toolNotices.enqueue(func() {
-		loc := a.agentLocaleOf(a.memberRecipient(session))
+		loc := a.agentLocaleOf(a.memberRecipient(nil, session))
 		a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "",
 			map[string]any{"reason": reason, "text": agenttext.T(loc, key, nil)},
 			"kite-tools-"+reason+":"+session.ID+":"+session.RunID)

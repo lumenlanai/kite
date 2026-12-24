@@ -10,12 +10,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,6 +25,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/addonhost"
+	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -33,6 +34,18 @@ type addonRunnerRequest struct {
 	Prepare     wire.AddonPrepare `json:"prepare"`
 	Invoke      *wire.AddonInvoke `json:"invoke"`
 	Credentials json.RawMessage   `json:"credentials,omitempty"`
+	// FetchCredentials is for requests the runner sends itself; a runner
+	// without that ability does not declare it and is never sent this.
+	FetchCredentials *addonRunnerFetch `json:"fetchCredentials,omitempty"`
+}
+
+// addonRunnerFetch means the same as wire.AddonFetch, with the token in place
+// of the sealed envelope.
+type addonRunnerFetch struct {
+	Hosts  []string        `json:"hosts"`
+	Header string          `json:"header"`
+	Prefix string          `json:"prefix"`
+	Value  json.RawMessage `json:"value"` // a JSON string, like each credentials value
 }
 
 type addonRunnerResponse struct {
@@ -80,7 +93,11 @@ func newPluginRunner(token, directory string) *pluginRunner {
 	// Nothing is prepared yet: unpacked packages on disk are left from an
 	// earlier run.
 	_ = os.RemoveAll(filepath.Join(directory, "packages"))
-	return &pluginRunner{app: app, token: token, host: addonhost.New(addonhost.Options{}),
+	// Requests sent for cloud plugins must not reach this deployment's network.
+	host := addonhost.New(addonhost.Options{AllowAddress: func(ip netip.Addr) bool {
+		return dialpolicy.AllowedUpstream(ip, false, nil)
+	}})
+	return &pluginRunner{app: app, token: token, host: host,
 		packages: make(map[addonhost.Key]runnerPackage), preparing: make(map[addonhost.Key]*runnerPreparation)}
 }
 
@@ -88,6 +105,7 @@ func (r *pluginRunner) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, req *http.Request) {
 		if r.authorized(w, req) {
+			w.Header().Set(wire.AddonRunnerCapsHeader, wire.AddonRunnerCapFetch)
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
@@ -121,19 +139,22 @@ func (r *pluginRunner) run(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer clear(input.Credentials)
+	if input.FetchCredentials != nil {
+		defer clear(input.FetchCredentials.Value)
+	}
 	prep := input.Prepare
 	if code := addonRunnerPrepareStatus(input.Source, prep); code != 0 {
 		w.WriteHeader(code)
 		return
 	}
 	if input.Invoke == nil || input.Invoke.ReqID == "" || input.Invoke.InstallID != prep.InstallID || input.Invoke.Version != prep.Version ||
-		input.Invoke.BudgetMs < 1 || input.Invoke.BudgetMs > 60000 {
+		!strings.EqualFold(input.Invoke.PackageSha256, prep.Artifact.SHA256) || input.Invoke.BudgetMs < 1 || input.Invoke.BudgetMs > 60000 {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	deadline := time.Now().Add(time.Duration(input.Invoke.BudgetMs) * time.Millisecond)
 	timeout := time.Duration(input.Invoke.TimeoutMs) * time.Millisecond
-	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
+	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version, PackageSHA256: strings.ToLower(prep.Artifact.SHA256)}
 	var pkg runnerPackage
 	var err error
 	// The budget is checked before preparing and again before running: a call
@@ -149,7 +170,7 @@ func (r *pluginRunner) run(w http.ResponseWriter, req *http.Request) {
 	case err != nil:
 		response.Result = runnerPrepareResult(input.Invoke.ReqID, err)
 	default:
-		response.Result = r.invoke(req.Context(), key, pkg, *input.Invoke, input.Credentials)
+		response.Result = r.invoke(req.Context(), key, pkg, *input.Invoke, input.Credentials, input.FetchCredentials)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
@@ -182,14 +203,16 @@ func (r *pluginRunner) prepareHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(code)
 		return
 	}
-	pkg, err := r.prepare(req.Context(), addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}, prep)
+	pkg, err := r.prepare(req.Context(), addonhost.Key{InstallID: prep.InstallID, Version: prep.Version, PackageSHA256: strings.ToLower(prep.Artifact.SHA256)}, prep)
 	var response addonRunnerPrepareResponse
+	packageSha := strings.ToLower(prep.Artifact.SHA256)
 	if err == nil {
-		response.Ready = &wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version, Tools: pkg.tools}
+		response.Ready = &wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version,
+			PackageSha256: packageSha, Tools: pkg.tools}
 	} else {
 		code, retryAfter := addonhost.PrepareFailure(err)
 		response.Failed = &wire.AddonFailed{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version,
-			Code: code, RetryAfterSec: retryAfter}
+			PackageSha256: packageSha, Code: code, RetryAfterSec: retryAfter}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
@@ -217,7 +240,7 @@ func (r *pluginRunner) inventoryHTTP(w http.ResponseWriter, req *http.Request) {
 		if len(inv.Held) == addonInventoryLimit {
 			break
 		}
-		inv.Held = append(inv.Held, wire.AddonHeld{InstallID: key.InstallID, Version: key.Version})
+		inv.Held = append(inv.Held, wire.AddonHeld{InstallID: key.InstallID, Version: key.Version, PackageSha256: key.PackageSHA256})
 	}
 	r.mu.Unlock()
 	entries, _ := os.ReadDir(filepath.Join(r.app.cfg.addonDir, "data"))
@@ -332,11 +355,17 @@ func (r *pluginRunner) load(ctx context.Context, key addonhost.Key, prep wire.Ad
 	return runnerPackage{root: root, digest: artifact.SHA256, manifestSHA: prep.ManifestSHA256, specs: specs, tools: tools}, nil
 }
 
-func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runnerPackage, call wire.AddonInvoke, credentials json.RawMessage) wire.AddonResult {
+// invoke runs one call. It clears the token in fetch before returning.
+func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runnerPackage, call wire.AddonInvoke,
+	credentials json.RawMessage, fetch *addonRunnerFetch) wire.AddonResult {
+	if fetch != nil {
+		defer clear(fetch.Value)
+	}
 	result := wire.AddonResult{ReqID: call.ReqID}
 	spec, ok := pkg.specs[call.Server]
 	if !ok || call.InstallID != key.InstallID || call.Version != key.Version ||
-		call.TimeoutMs <= 0 || call.TimeoutMs > 45000 || call.SealedCredentials != nil {
+		call.TimeoutMs <= 0 || call.TimeoutMs > 45000 || call.SealedCredentials != nil ||
+		call.Fetch != nil || fetch != nil && len(credentials) > 0 {
 		result.Code = "mcp_input_invalid"
 		return result
 	}
@@ -366,8 +395,19 @@ func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runner
 		return result
 	}
 	defer clear(metaJSON)
+	var grant *addonhost.Fetch
+	if fetch != nil {
+		token, ok := addonhost.JSONString(fetch.Value)
+		defer clear(token)
+		if !ok || len(token) == 0 {
+			result.Code = "mcp_input_invalid"
+			return result
+		}
+		grant = &addonhost.Fetch{Hosts: fetch.Hosts, Header: fetch.Header, Prefix: fetch.Prefix, Token: token}
+	}
 	result.Result, err = r.host.Call(ctx, key, spec, addonhost.Request{Tool: call.Tool, Arguments: call.Arguments,
-		Meta: metaJSON, Timeout: time.Duration(call.TimeoutMs) * time.Millisecond, Secrets: secrets})
+		Meta: metaJSON, Timeout: time.Duration(call.TimeoutMs) * time.Millisecond, Secrets: secrets, Fetch: grant})
+	result.CredentialRejected = grant != nil && grant.Rejected()
 	if err != nil {
 		var hostErr *addonhost.CallError
 		switch {
@@ -420,12 +460,14 @@ func (r *pluginRunner) stop(w http.ResponseWriter, req *http.Request) {
 	}
 	var input wire.AddonStop
 	if json.NewDecoder(http.MaxBytesReader(w, req.Body, 4096)).Decode(&input) != nil ||
-		!addonRunnerKeyPart(input.InstallID) || input.Version != "" && !addonRunnerKeyPart(input.Version) {
+		!addonRunnerKeyPart(input.InstallID) || input.Version != "" && !addonRunnerKeyPart(input.Version) ||
+		input.PackageSha256 != "" && !addonDigest(input.PackageSha256) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	matches := func(key addonhost.Key) bool {
-		return key.InstallID == input.InstallID && (input.Version == "" || input.Version == key.Version)
+		return key.InstallID == input.InstallID && (input.Version == "" || input.Version == key.Version) &&
+			(input.PackageSha256 == "" || strings.EqualFold(input.PackageSha256, key.PackageSHA256))
 	}
 	var roots []string
 	r.mu.Lock()
@@ -442,7 +484,7 @@ func (r *pluginRunner) stop(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	r.mu.Unlock()
-	r.host.Stop(addonhost.Key{InstallID: input.InstallID, Version: input.Version})
+	r.host.Stop(addonhost.Key{InstallID: input.InstallID, Version: input.Version, PackageSHA256: strings.ToLower(input.PackageSha256)})
 	for _, root := range roots {
 		_ = os.RemoveAll(root)
 	}
@@ -530,19 +572,25 @@ func (c *addonRunnerClient) post(ctx context.Context, path string, value, reply 
 
 // healthy reports whether the runner answers its health check within a second.
 func (c *addonRunnerClient) healthy(ctx context.Context) bool {
+	_, ok := c.health(ctx)
+	return ok
+}
+
+// health also returns the reply's headers, which declare what the runner can do.
+func (c *addonRunnerClient) health(ctx context.Context) (http.Header, bool) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url+"/healthz", nil)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	res, err := c.http.Do(req)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	_ = res.Body.Close()
-	return res.StatusCode == http.StatusNoContent
+	return res.Header, res.StatusCode == http.StatusNoContent
 }
 
 // inventory reads what the runner holds, for reconciliation.
@@ -639,20 +687,32 @@ func addonRunnerURL(raw string) bool {
 	return ip != nil && ip.IsLoopback() || u.Hostname() == "localhost" || u.Hostname() == "lumenlan-kite-plugins"
 }
 
-func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invoke *wire.AddonInvoke, credentials json.RawMessage) (addonRunnerResponse, error) {
+func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invoke *wire.AddonInvoke, credentials json.RawMessage,
+	fetch *addonRunnerFetch) (addonRunnerResponse, error) {
 	var reply addonRunnerResponse
 	client := a.addonRunner.Load()
 	if client == nil || install.Source != "official" {
 		return reply, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	prep, err := buildAddonPrepare(install, runtime.GOOS+"-"+runtime.GOARCH)
+	prep, err := buildAddonPrepare(install, addonRunnerPlatform)
 	if err != nil {
 		return reply, err
 	}
 	if prep.PrepareID == "" {
 		prep.PrepareID = invoke.ReqID
 	}
-	req := addonRunnerRequest{Source: install.Source, Prepare: prep, Invoke: invoke, Credentials: credentials}
+	// Asked before every such call. A runner replaced after answering does not
+	// know the field and gets no token it could read.
+	if fetch != nil {
+		header, reached := client.health(ctx)
+		switch {
+		case !reached:
+			return reply, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		case !runnerFetches(header):
+			return reply, addonProblem{Code: "connect_host_update_required"}
+		}
+	}
+	req := addonRunnerRequest{Source: install.Source, Prepare: prep, Invoke: invoke, Credentials: credentials, FetchCredentials: fetch}
 	_, err = client.post(ctx, "/v1/run", req, &reply)
 	return reply, err
 }
@@ -676,7 +736,7 @@ func (a *App) prepareRunnerAddon(ctx context.Context, install addonInstall) (map
 	if client == nil || install.Source != "official" {
 		return nil, addonProblem{Code: "runner_unavailable"}
 	}
-	prep, err := buildAddonPrepare(install, runtime.GOOS+"-"+runtime.GOARCH)
+	prep, err := buildAddonPrepare(install, addonRunnerPlatform)
 	if err != nil {
 		return nil, err
 	}
@@ -685,11 +745,13 @@ func (a *App) prepareRunnerAddon(ctx context.Context, install addonInstall) (map
 		return nil, addonProblem{Code: "runner_unavailable"}
 	}
 	if reply.Ready != nil && reply.Failed == nil && reply.Ready.InstallID == prep.InstallID &&
-		reply.Ready.PrepareID == prep.PrepareID && reply.Ready.Version == prep.Version {
+		reply.Ready.PrepareID == prep.PrepareID && reply.Ready.Version == prep.Version &&
+		strings.EqualFold(reply.Ready.PackageSha256, prep.Artifact.SHA256) {
 		return reply.Ready.Tools, nil
 	}
 	if reply.Failed != nil && reply.Ready == nil && reply.Failed.InstallID == prep.InstallID &&
-		reply.Failed.PrepareID == prep.PrepareID && reply.Failed.Version == prep.Version && reply.Failed.Code != "" {
+		reply.Failed.PrepareID == prep.PrepareID && reply.Failed.Version == prep.Version &&
+		strings.EqualFold(reply.Failed.PackageSha256, prep.Artifact.SHA256) && reply.Failed.Code != "" {
 		return nil, addonProblem{Code: addonHostPrepareCode(reply.Failed.Code), RetryAfterSec: reply.Failed.RetryAfterSec}
 	}
 	return nil, addonProblem{Code: "plugin_package_mismatch"}

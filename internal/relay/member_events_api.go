@@ -44,7 +44,7 @@ const (
 // memberEventKinds 是成员动态包含的事件种类（与 isMemberEvent 同一份）。
 var memberEventKinds = []string{
 	sessiontools.EventSessionIdle, sessiontools.EventSessionWaiting, sessiontools.EventSessionEnded, sessiontools.EventSessionStalled, sessiontools.EventSessionStalledByModel,
-	sessiontools.EventSessionResumed, sessiontools.EventSessionStatus, sessiontools.EventSubmissionRequested, sessiontools.EventMemberWaitingHost, sessiontools.EventSessionBackground, sessiontools.EventSessionNotice,
+	sessiontools.EventSessionResumed, sessiontools.EventSessionStatus, sessiontools.EventSubmissionRequested, sessiontools.EventMemberWaitingHost, sessiontools.EventSessionBackground, sessiontools.EventSessionNotice, sessiontools.EventSessionTimerExhausted,
 }
 
 // taskEventSessionIDs 是「这条行动出现过的全部会话」：结束或移除时写下的成员快照（含已移除、结束时被保留的）、

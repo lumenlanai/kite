@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 自建 · 说明的详情：头部与插件包同一套（图标、名称、「自建」标记、「更多」：编辑、停用 / 启用、删除），
 // 描述行写「什么时候读」，停用时提示条带「启用」；下面是说明正文（按文档排版，MarkdownRenderer）、会用到的能力、给谁用。
-// 「编辑」把主区换成说明表单（PluginGuideForm），带「‹ 返回」，不另开弹框。
+// 「编辑」把主区换成说明表单（PluginGuideForm），带返回按钮，不另开弹框。
 import { computed } from 'vue'
 import { lt } from '../../util/opsFormat'
 import type { PluginView } from '../../api/plugins'

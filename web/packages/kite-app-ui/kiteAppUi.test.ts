@@ -1,0 +1,119 @@
+import { describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { defineComponent, h, ref } from 'vue'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { applyHostContext, createKiteApp, type HostLink } from './src/kiteApp'
+import { PortTransport } from './src/portTransport'
+import { METHODS, ROUTE_KEY, type JsonRpcMessage } from './src/protocol'
+import { APP_RPC_METHODS } from '../../src/wire/apps'
+import KRail from './src/components/KRail.vue'
+import KRailItem from './src/components/KRailItem.vue'
+import KTable from './src/components/KTable.vue'
+
+// 样式表按文本读（vitest 对 css 的 ?raw 可能给空串）
+const tokens = readFileSync(resolve(process.cwd(), 'packages/kite-app-ui/src/tokens.css'), 'utf8')
+
+function fakeHost() {
+  let push: (method: string, params: unknown) => void = () => {}
+  const context = { theme: 'dark', locale: 'zh-CN', styles: { variables: { '--color-text-primary': '#111111' } }, [ROUTE_KEY]: { path: '/x', query: { a: '1' } } }
+  const link: HostLink = {
+    request: vi.fn(async (method: string) => (method === METHODS.initialize ? { hostContext: context } : {})),
+    notify: vi.fn(),
+    onNotification: (handler) => { push = handler },
+    close: vi.fn(),
+  }
+  return { link, push: (method: string, params: unknown) => push(method, params) }
+}
+
+describe('kite-app-ui', () => {
+  it('令牌：每个 --k-* 都带标准变量回退；宿主给了变量就写到根元素', () => {
+    const palette = [...tokens.matchAll(/(--k-[a-z0-9-]+):\s*([^;]+);/g)].filter(([, name]) => !/^--k-(s-|fs-|z-|ease-|scrim|scrollbar)/.test(name))
+    expect(palette.length).toBeGreaterThan(60)
+    for (const [, name, value] of palette) expect(value, name).toMatch(/^var\(--[a-z-]+, .+\)$/)
+    // 没有宿主变量时的默认值取自云鸢当前的浅色与深色主题：页面底 #F4F7FA / #121A26
+    expect([...tokens.matchAll(/--k-bg: var\(--color-background-primary, (#[0-9A-F]+)\)/g)].map((m) => m[1])).toEqual(['#F4F7FA', '#121A26'])
+    applyHostContext({ styles: { variables: { '--color-background-primary': '#010203', color: 'red' } } })
+    expect(document.documentElement.style.getPropertyValue('--color-background-primary')).toBe('#010203')
+    expect(document.documentElement.style.getPropertyValue('color')).toBe('')
+    document.documentElement.removeAttribute('style')
+  })
+
+  it('客户端：握手后写变量、主题、语言，host-context-changed 后更新，地址交给 onRoute', async () => {
+    const { link, push } = fakeHost()
+    const app = createKiteApp(link)
+    const routes: string[] = []
+    app.onRoute((r) => routes.push(`${r.path}?${new URLSearchParams(r.query)}`))
+    const init = await app.ready
+    const root = document.documentElement
+    expect(init.hostContext.theme).toBe('dark')
+    expect([root.getAttribute('data-theme'), root.getAttribute('lang'), root.getAttribute('data-kite-ui')]).toEqual(['dark', 'zh-CN', '0.51.0'])
+    expect(root.style.getPropertyValue('--color-text-primary')).toBe('#111111')
+    expect(link.notify).toHaveBeenCalledWith(APP_RPC_METHODS.initialized)
+    push(APP_RPC_METHODS.hostContextChanged, { theme: 'light', locale: 'en-US', styles: { variables: { '--color-text-primary': '#222222' } }, [ROUTE_KEY]: { path: '/y', query: {} } })
+    expect([root.getAttribute('data-theme'), root.getAttribute('lang'), app.theme, app.locale]).toEqual(['light', 'en-US', 'light', 'en-US'])
+    expect(root.style.getPropertyValue('--color-text-primary')).toBe('#222222')
+    expect(routes).toEqual(['/x?a=1', '/y?'])
+    root.removeAttribute('style')
+  })
+
+  it('左栏：选中块与亮珠随选中项移动', async () => {
+    const wrapper = mount(defineComponent({
+      setup() {
+        const sel = ref('a')
+        return () => h(KRail, { modelValue: sel.value, 'onUpdate:modelValue': (v: string) => { sel.value = v } },
+          () => [h(KRailItem, { value: 'a' }, () => 'A'), h(KRailItem, { value: 'b' }, () => 'B')])
+      },
+    }), { attachTo: document.body })
+    const item = (key: string) => wrapper.find(`[data-key="${key}"]`)
+    for (const [key, top] of [['a', 0], ['b', 80]] as const) {
+      Object.defineProperty(item(key).element, 'offsetTop', { value: top })
+      Object.defineProperty(item(key).element, 'offsetHeight', { value: 36 })
+    }
+    const ind = wrapper.find('[data-testid="k-rail-ind"]').element as HTMLElement
+    const bead = wrapper.find('.k-rail-bead').element as HTMLElement
+    expect(item('a').classes()).toContain('is-on')
+    await item('b').trigger('click')
+    expect(item('b').classes()).toContain('is-on')
+    expect(item('a').classes()).not.toContain('is-on')
+    expect([ind.style.opacity, ind.style.height, ind.style.transform]).toEqual(['1', '36px', 'translateY(80px)'])
+    expect(bead.style.transform).toBe('translateY(95px)')
+    wrapper.unmount()
+  })
+
+  it('表格：滚到底只取一次下一页，新一页回来后才再取', async () => {
+    const columns = [{ key: 'name', label: 'Name' }]
+    const rows = Array.from({ length: 30 }, (_, i) => ({ id: String(i), name: `row ${i}` }))
+    const wrapper = mount(KTable, { props: { columns, rows, hasMore: true } })
+    const scroller = wrapper.find('[data-testid="k-table-scroll"]')
+    for (const [name, value] of [['clientHeight', 300], ['scrollHeight', 1000], ['scrollTop', 700]] as const) {
+      Object.defineProperty(scroller.element, name, { value, configurable: true })
+    }
+    await scroller.trigger('scroll')
+    await scroller.trigger('scroll')
+    expect(wrapper.emitted('more')).toHaveLength(1)
+    await wrapper.setProps({ rows: [...rows, { id: '30', name: 'row 30' }] })
+    await scroller.trigger('scroll')
+    expect(wrapper.emitted('more')).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="k-table-row"]')).toHaveLength(31)
+  })
+
+  it('端口传输：只经端口收发，窗口上不发数据；协议常量与宿主一致', async () => {
+    const channel = new MessageChannel()
+    const windowPost = vi.spyOn(window, 'postMessage')
+    const transport = new PortTransport(channel.port1)
+    const received: JsonRpcMessage[] = []
+    transport.onmessage = (message) => received.push(message)
+    await transport.start()
+    const atOtherEnd = new Promise<unknown>((resolve) => { channel.port2.onmessage = (event) => resolve(event.data) })
+    await transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'x' } })
+    expect(await atOtherEnd).toEqual({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'x' } })
+    channel.port2.postMessage({ jsonrpc: '2.0', id: 1, result: { ok: true } })
+    await vi.waitFor(() => expect(received).toEqual([{ jsonrpc: '2.0', id: 1, result: { ok: true } }]))
+    expect(windowPost).not.toHaveBeenCalled()
+    await transport.close()
+    await expect(transport.send({ jsonrpc: '2.0', method: 'x' })).rejects.toThrow()
+    channel.port2.close()
+    expect(METHODS).toEqual(APP_RPC_METHODS)
+  })
+})

@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -48,6 +47,98 @@ var daemonUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
 	CheckOrigin:     func(*http.Request) bool { return true },
+}
+
+type daemonAdmission struct {
+	identity     MachineToken
+	decision     belowMinAdmission
+	offlineSince time.Time
+	prev         *wsConn
+	wasOffline   bool
+}
+
+func (a *App) admitDaemon(ctx context.Context, conn *wsConn, hello wire.Hello, mt MachineToken, token, machineID string, reported []AgentInfo) (daemonAdmission, bool) {
+	gate := a.hub.daemonIngressLock(machineID)
+	if hook := admissionGateWaitHook; hook != nil {
+		hook(machineID)
+	}
+	if !gate.lockWithin(daemonAdmissionGateWait) {
+		a.log.Warn("daemon 接入等待上一条连接的在途处理超时，拒绝本次接入", zap.String("machine", machineID))
+		a.metrics.daemonConnClosed.WithLabelValues(daemonCloseAdmissionBusy).Inc()
+		conn.close()
+		return daemonAdmission{}, false
+	}
+	a.identityMu.Lock()
+	release := func() {
+		a.identityMu.Unlock()
+		gate.Unlock()
+	}
+	current, verifyErr := a.authn.Verify(token)
+	if verifyErr != nil || current.MachineID != mt.MachineID || current.Owner != mt.Owner {
+		release()
+		a.log.Warn("daemon admission authority changed or unavailable", zap.String("machine", machineID), zap.Error(verifyErr))
+		conn.close()
+		return daemonAdmission{}, false
+	}
+	if a.agentAuth != nil && a.agentAuth.db != nil {
+		exists, retired, err := a.machineExistenceCA1(ctx, machineID)
+		// Legacy ownerless bootstrap credentials can predate the machine row.
+		if err != nil || retired || (!exists && current.Owner != "") {
+			release()
+			a.log.Warn("daemon admission machine unavailable or retired", zap.String("machine", machineID), zap.Error(err))
+			conn.close()
+			return daemonAdmission{}, false
+		}
+	}
+	if a.hasTeamPolicy() && current.Owner != "" {
+		computer, err := a.teamPolicy().TeamMemberComputerMachine(ctx, machineID)
+		if err == nil && computer {
+			allowed, checkErr := a.teamPolicy().TeamComputerEnrollEnabled(ctx, current.Owner)
+			if checkErr != nil {
+				err = checkErr
+			} else if !allowed {
+				err = errors.New(teamCodeMemberDevicesDisabled)
+			}
+		}
+		if err != nil {
+			release()
+			a.log.Warn("team computer admission refused", zap.String("machine", machineID), zap.String("reason", redact.SafeRequestError(err)))
+			conn.close()
+			return daemonAdmission{}, false
+		}
+	}
+	mt = current
+	decision := a.belowMinDecision(machineID, hello)
+	restricted, priorRestricted := a.replaceRestrictedDaemon(machineID, conn, decision.restricted)
+	if decision.restricted {
+		// I6: a restricted connection replaces this machine's normal connection
+		// exactly like a normal admission would, so nothing is routed to it any more.
+		priorLive := a.retireLiveDaemonLocked(machineID)
+		release()
+		if priorRestricted != nil {
+			priorRestricted.close()
+		}
+		if priorLive != nil {
+			priorLive.close()
+		}
+		a.serveRestrictedDaemon(machineID, restricted, hello, decision)
+		return daemonAdmission{}, false
+	}
+	a.noteAgentInstallReport(machineID, reported)
+	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
+	conn.watchCap = wire.HasCap(hello.Caps, wire.CapWatchV1)
+	if conn.watchCap {
+		conn.watchShells = append([]string(nil), hello.WatchShells...)
+	}
+	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
+	a.registry.SetLegacyData(machineID, hello.LegacyData)
+	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
+	a.registry.ClearBelowMin(machineID)
+	release()
+	if priorRestricted != nil {
+		priorRestricted.close()
+	}
+	return daemonAdmission{identity: mt, decision: decision, offlineSince: offlineSince, prev: prev, wasOffline: wasOffline}, true
 }
 
 // handleDaemonConnect 是 daemon **出站**接入的 WS 端点（[D5]：daemon 主动拨入，relay 不反连）。
@@ -190,6 +281,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.sessionResumeCheckCap = wire.HasCap(hello.Caps, wire.CapSessionResumeCheckV1)
 	conn.ttyEffortCap = wire.HasCap(hello.Caps, wire.CapTTYEffortV1)
 	conn.ttyModelCap = wire.HasCap(hello.Caps, wire.CapTTYModelV1)
+	conn.modelKeyCap = wire.HasCap(hello.Caps, wire.CapModelKeyV1)
 	conn.agentACPCap = wire.HasCap(hello.Caps, wire.CapAgentACPV1)
 	conn.acpModelCap = wire.HasCap(hello.Caps, wire.CapACPModelV1)
 	conn.dshACPCap = wire.HasCap(hello.Caps, wire.CapAgentDSHACP)
@@ -211,6 +303,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.secretDeliveryCap = a.secretDeliveryAvailable && wire.HasCap(hello.Caps, wire.CapSecretDelivery)
 	conn.secretEligibleCap = wire.HasCap(hello.Caps, wire.CapSecretEligible)
 	conn.sessionResumeModeCap = wire.HasCap(hello.Caps, wire.CapSessionResumeModeV1)
+	conn.sessionResumeModeV2Cap = wire.HasCap(hello.Caps, wire.CapSessionResumeModeV2)
 	conn.runCancelCap = wire.HasCap(hello.Caps, wire.CapSessionRunCancelV1)
 	conn.secretFieldsCap = conn.secretDeliveryCap && wire.HasCap(hello.Caps, wire.CapSecretFields)
 	conn.secretValueFormatCap = conn.secretDeliveryCap && wire.HasCap(hello.Caps, wire.CapSecretValueFormat)
@@ -260,71 +353,19 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	// 会话」降级挂起而非判死。OfflineSince 须在下方 registry.Connect **之前**读取（Connect 重连即清零）。
 	reported := agentInfosFromHello(hello, conn)
 	// The first Verify precedes the upgrade. Serialize the final authority
-	// check and hub publication with all machine identity changes.
-	a.identityMu.Lock()
-	current, verifyErr := a.authn.Verify(token)
-	if verifyErr != nil || current.MachineID != mt.MachineID || current.Owner != mt.Owner {
-		a.identityMu.Unlock()
-		a.log.Warn("daemon admission authority changed or unavailable", zap.String("machine", machineID), zap.Error(verifyErr))
-		conn.close()
+	// check and hub publication with all machine identity changes. The machine
+	// ingress gate is taken outside identityMu, bounded by daemonAdmissionGateWait.
+	admission, admitted := a.admitDaemon(c.Request.Context(), conn, hello, mt, token, machineID, reported)
+	if !admitted {
 		return
 	}
-	if a.agentAuth != nil && a.agentAuth.db != nil {
-		exists, retired, err := a.machineExistenceCA1(c.Request.Context(), machineID)
-		// Legacy ownerless bootstrap credentials can predate the machine row.
-		if err != nil || retired || (!exists && current.Owner != "") {
-			a.identityMu.Unlock()
-			a.log.Warn("daemon admission machine unavailable or retired", zap.String("machine", machineID), zap.Error(err))
-			conn.close()
-			return
-		}
-	}
-	if a.hasTeamPolicy() && current.Owner != "" {
-		computer, err := a.teamPolicy().TeamMemberComputerMachine(c.Request.Context(), machineID)
-		if err == nil && computer {
-			allowed, checkErr := a.teamPolicy().TeamComputerEnrollEnabled(c.Request.Context(), current.Owner)
-			if checkErr != nil {
-				err = checkErr
-			} else if !allowed {
-				err = errors.New(teamCodeMemberDevicesDisabled)
-			}
-		}
-		if err != nil {
-			a.identityMu.Unlock()
-			a.log.Warn("team computer admission refused", zap.String("machine", machineID), zap.String("reason", redact.SafeRequestError(err)))
-			conn.close()
-			return
-		}
-	}
-	mt = current
-	decision := a.belowMinDecision(machineID, hello)
-	restricted, priorRestricted := a.replaceRestrictedDaemon(machineID, conn, decision.restricted)
-	if decision.restricted {
-		// I6: a restricted connection replaces this machine's normal connection
-		// exactly like a normal admission would, so nothing is routed to it any more.
-		priorLive := a.retireLiveDaemonLocked(machineID)
-		a.identityMu.Unlock()
-		if priorRestricted != nil {
-			priorRestricted.close()
-		}
-		if priorLive != nil {
-			priorLive.close()
-		}
-		a.serveRestrictedDaemon(machineID, restricted, hello, decision)
-		return
-	}
-	a.noteAgentInstallReport(machineID, reported)
-	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
-	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
-	a.registry.SetLegacyData(machineID, hello.LegacyData)
-	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
-	a.registry.ClearBelowMin(machineID)
-	a.identityMu.Unlock()
-	if priorRestricted != nil {
-		priorRestricted.close()
-	}
+	mt, decision, offlineSince, prev, wasOffline := admission.identity, admission.decision, admission.offlineSince, admission.prev, admission.wasOffline
 	if decision.cause == "version_incomparable" {
 		a.log.Warn("daemon version is incomparable", zap.String("machine", machineID), zap.String("version", hello.Version))
+	}
+	if conn.watchCap {
+		// 握手时冻结这台电脑上未结的观察；快照到了再判定谁被中断（读循环照常启动，不等对账）。
+		a.watchFreezeCandidates(machineID)
 	}
 	if a.afterDaemonAdmissionPublished != nil {
 		a.afterDaemonAdmissionPublished(machineID)
@@ -431,6 +472,8 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonRestartReceipts)
 	}
 	ackPayload.Caps = append(ackPayload.Caps, wire.CapGroupsV1)
+	// relay 认规范键：对所有 daemon 都声明；daemon 见到才输出规范键，旧 daemon 照旧输出原生写法。
+	ackPayload.Caps = append(ackPayload.Caps, wire.CapModelKeyV1)
 	if botsEnabled() {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapBotsV1)
 	}
@@ -455,6 +498,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		if conn.secretValueFormatCap {
 			ackPayload.Caps = append(ackPayload.Caps, wire.CapSecretValueFormat)
 		}
+	}
+	if conn.watchCap && a.watch != nil {
+		ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionWatchlistV1)
 	}
 	if conn.workspaceJailCap {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapWorkspaceJailV1)
@@ -494,6 +540,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		go a.recoverRestartConnection(machineID, conn, hello.StartedAt)
 	}
 	a.broadcastFleet()
+	if conn.addonLocalCap {
+		go a.sendAddonLocalKeep(machineID, conn)
+	}
 	a.deliverPendingStartKills(machineID, conn, hello)
 
 	// daemon 重启 reconcile：据 hello 上报的现存会话集对账，把库里仍 Running
@@ -561,11 +610,14 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 // Running=false → 409 解除），又给网络抖动留出重连窗口。
 func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	a.addonInvokes.drop(conn)
+	a.addonLocal.drop(conn)
 	// 摘下本连接、判断还有没有新连接接管、标离线，三步必须和新连接的「登记 + 标在线」互斥
 	// （publishDaemonAdmissionLocked 同样在 identityMu 下）。否则新连接可能恰好插在「判断不在线」与
 	// 「标离线」之间：连接活着、机器却一直显示离线，直到下一次重连（2026-11-03 生产实撞）。
+	gate := a.hub.daemonIngressLock(machineID)
+	gate.Lock()
 	a.identityMu.Lock()
-	a.hub.removeDaemon(machineID, conn)
+	a.hub.removeDaemonHeld(machineID, conn)
 	offline := !a.hub.DaemonOnline(machineID)
 	if a.afterDaemonOfflineCheck != nil {
 		a.afterDaemonOfflineCheck() // 测试缝：竞态窗口就在这里
@@ -576,6 +628,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		go a.sessionObserver().AppRunMachinePresence(machineID, false)
 	}
 	a.identityMu.Unlock()
+	gate.Unlock()
 	a.failGenFlights(machineID, conn.admissionGen)
 	// Do not let a replaced connection tear down the new daemon's streams. Real
 	// disconnects release streams but preserve pages for a later reconnect.
@@ -613,6 +666,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		a.noteContainerDisconnected(machineID)
 		a.audit.Log(AuditEntry{Kind: AuditMachineDisconnect, MachineID: machineID, Actor: "daemon"})
 		a.switchMachineOffline(machineID) // 排队的换模型请求落 failed(machine_offline)，生效中的落 unconfirmed
+		go a.permissionMachineOffline(machineID)
 		// 只有机器真离线（无重连接管）才清额度 pending；旧连接被新连接替换时不能误删
 		// 已投给新连接的请求。迟到 quota response 据此 fail-close，不等 TTL。
 		a.agentQuotaReqs.dropMachine(machineID)
@@ -633,7 +687,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 // OfflineSince 要在 Connect 之前读（Connect 重连即清零），供幽灵嫌疑判定。
 func (a *App) publishDaemonAdmissionLocked(machineID string, conn *wsConn, hostname, workspace string, reported []AgentInfo, scope MachineScope) (offlineSince time.Time, prev *wsConn, wasOffline bool) {
 	offlineSince = a.registry.OfflineSinceOf(machineID)
-	prev = a.hub.addDaemon(machineID, conn)
+	prev = a.hub.addDaemonHeld(machineID, conn)
 	wasOffline = a.registry.Connect(machineID, hostname, workspace, reported, scope, conn.customAgentsRev)
 	return offlineSince, prev, wasOffline
 }
@@ -1103,6 +1157,18 @@ func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire
 			go a.reconcileMachineAddons(machineID, conn, inv)
 		}
 		return true
+	case wire.TypeAddonPacked:
+		var packed wire.AddonPacked
+		if conn.addonHost != nil && f.Decode(&packed) == nil {
+			a.addonLocal.resolvePacked(conn, packed)
+		}
+		return true
+	case wire.TypeAddonView:
+		var view wire.AddonView
+		if conn.addonHost != nil && f.Decode(&view) == nil {
+			a.addonLocal.resolveView(conn, view)
+		}
+		return true
 	case wire.TypeHeartbeat:
 		a.acceptDaemonHeartbeat(machineID, conn, f)
 		return true
@@ -1188,6 +1254,9 @@ func agentInfosFromWire(agents []wire.AgentInfo, legacy bool) []AgentInfo {
 			copy.Features = append(slices.Clone(conversation.Features), wire.ConvFeaturePageV1)
 			conversation = &copy
 		}
+		// 收入口统一换算：目录帧自描述为规范键（ModelOptions 非空）直接采用；原生写法的在这里一次性换成键，
+		// 并为每项建 ModelOption{Native: 原值}。之后 relay 内部一律用键。
+		facts := canonAgentModelFacts(a.Name, a.Models, a.ModelLabels, a.ModelEfforts, a.DefaultModel, a.ModelOptions)
 		out = append(out, AgentInfo{
 			RunIDEcho:     a.RunIDEcho,
 			Terminal:      copyBoolPtr(a.Terminal),
@@ -1208,13 +1277,14 @@ func agentInfosFromWire(agents []wire.AgentInfo, legacy bool) []AgentInfo {
 			ReportChannel: a.ReportChannel,
 			LeadCapable:   a.LeadCapable,
 			// 这台机器上这个 CLI 自己说的可选模型与思考深度；空 = 给不出清单。
-			Models:           append([]string(nil), a.Models...),
+			Models:           facts.Models,
 			Efforts:          append([]string(nil), a.Efforts...),
-			ModelEfforts:     copyModelEfforts(a.ModelEfforts),
-			ModelLabels:      maps.Clone(a.ModelLabels),
+			ModelEfforts:     copyModelEfforts(facts.Efforts),
+			ModelLabels:      facts.Labels,
+			ModelOptions:     facts.Options,
 			Features:         copyFeatureMap(a.Features),
 			AccountStatus:    a.AccountStatus,
-			DefaultModel:     safeDefaultModel(a.DefaultModel),
+			DefaultModel:     safeDefaultModel(facts.Default),
 			DefaultEffort:    safeDefaultEffort(a.DefaultEffort),
 			ModelsRead:       copyModelsRead(a.ModelsRead),
 			SelfInstall:      a.SelfInstall,

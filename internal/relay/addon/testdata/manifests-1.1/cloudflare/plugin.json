@@ -1,0 +1,204 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "cloudflare",
+  "version": "1.1.0",
+  "description": "Sites, DNS and usage costs",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/lumenlanai/kite-plugin-cloudflare",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.1",
+      "toolPrefix": "cloudflare",
+      "displayName": {
+        "zh": "Cloudflare",
+        "en": "Cloudflare"
+      },
+      "category": "ops",
+      "hosts": [
+        "api.cloudflare.com"
+      ],
+      "credentials": {
+        "type": "api_token",
+        "fields": [
+          {
+            "key": "token",
+            "label": {
+              "zh": "令牌",
+              "en": "Token"
+            },
+            "secret": true,
+            "vaultField": "secret"
+          }
+        ],
+        "help": {
+          "zh": "使用有域名和解析权限的 API 令牌。读取费用需要账单读取权限。设置加密和回源认证、签发证书需要相应域名的设置及 SSL 证书编辑权限。",
+          "en": "Use an API token with zone and DNS access. Usage costs require Billing Read. Changing HTTPS and managing certificates require Zone Settings and SSL and Certificates permissions."
+        }
+      },
+      "tools": {
+        "get_account": {
+          "server": "cloudflare",
+          "risk": "read",
+          "label": {
+            "zh": "查看账号",
+            "en": "Get account"
+          },
+          "role": "health"
+        },
+        "get_billing": {
+          "server": "cloudflare",
+          "risk": "read",
+          "label": {
+            "zh": "查看用量费用",
+            "en": "Get usage costs"
+          },
+          "role": "billing"
+        },
+        "list_resources": {
+          "server": "cloudflare",
+          "risk": "read",
+          "label": {
+            "zh": "查看域名与解析记录",
+            "en": "List zones and DNS records"
+          },
+          "role": "resources"
+        },
+        "list_dns_records": {
+          "server": "cloudflare",
+          "risk": "read",
+          "label": {
+            "zh": "查看解析记录",
+            "en": "List DNS records"
+          }
+        },
+        "get_dns_record": {
+          "server": "cloudflare",
+          "risk": "read",
+          "label": {
+            "zh": "查看解析记录详情",
+            "en": "Get DNS record"
+          }
+        },
+        "create_dns_record": {
+          "server": "cloudflare",
+          "risk": "write",
+          "label": {
+            "zh": "添加解析记录",
+            "en": "Create DNS record"
+          }
+        },
+        "update_dns_record": {
+          "server": "cloudflare",
+          "risk": "write",
+          "label": {
+            "zh": "修改解析记录",
+            "en": "Update DNS record"
+          }
+        },
+        "preview_delete_dns_record": {
+          "server": "cloudflare",
+          "risk": "read",
+          "label": {
+            "zh": "查看待删除的解析记录",
+            "en": "Preview DNS record deletion"
+          },
+          "internal": true
+        },
+        "delete_dns_record": {
+          "resourceAction": {
+            "action": "delete",
+            "kinds": [
+              "dns_record"
+            ],
+            "arguments": {
+              "id": "$id"
+            }
+          },
+          "server": "cloudflare",
+          "risk": "delete",
+          "label": {
+            "zh": "删除解析记录",
+            "en": "Delete DNS record"
+          },
+          "previewTool": "preview_delete_dns_record"
+        },
+        "get_zone_settings": {
+          "server": "cloudflare",
+          "risk": "read",
+          "label": {
+            "zh": "查看网站 HTTPS 与回源认证",
+            "en": "Read site HTTPS and origin authentication"
+          }
+        },
+        "set_ssl_mode": {
+          "server": "cloudflare",
+          "risk": "write",
+          "label": {
+            "zh": "设置源站加密模式",
+            "en": "Set origin encryption mode"
+          },
+          "confirmWrite": true
+        },
+        "set_always_use_https": {
+          "server": "cloudflare",
+          "risk": "write",
+          "label": {
+            "zh": "设置强制使用 HTTPS",
+            "en": "Set HTTPS redirects"
+          }
+        },
+        "set_origin_pull": {
+          "server": "cloudflare",
+          "risk": "write",
+          "label": {
+            "zh": "设置全局回源认证",
+            "en": "Set Global Authenticated Origin Pulls"
+          },
+          "description": {
+            "zh": "切换全局回源认证。共享客户端证书验证请求来自 Cloudflare 网络。源站的主机名白名单控制服务哪些域名。严格加密模式校验源站服务端证书。",
+            "en": "Toggle Global Authenticated Origin Pulls. The shared client certificate authenticates the Cloudflare network. The origin hostname allowlist controls which domains the server serves. Full (strict) verifies the origin server certificate."
+          },
+          "confirmWrite": true
+        },
+        "issue_origin_certificate": {
+          "server": "cloudflare",
+          "risk": "write",
+          "label": {
+            "zh": "签发源站证书",
+            "en": "Issue origin certificate"
+          },
+          "confirmWrite": true
+        },
+        "list_origin_certificates": {
+          "server": "cloudflare",
+          "risk": "read",
+          "label": {
+            "zh": "查看源站证书",
+            "en": "List origin certificates"
+          }
+        },
+        "preview_revoke_origin_certificate": {
+          "server": "cloudflare",
+          "risk": "read",
+          "label": {
+            "zh": "查看待吊销的证书",
+            "en": "Preview certificate revocation"
+          },
+          "internal": true
+        },
+        "revoke_origin_certificate": {
+          "server": "cloudflare",
+          "risk": "delete",
+          "label": {
+            "zh": "吊销源站证书",
+            "en": "Revoke origin certificate"
+          },
+          "previewTool": "preview_revoke_origin_certificate"
+        }
+      }
+    }
+  }
+}

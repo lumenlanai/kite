@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 卸载 / 移除 / 删除、更新、更改运行位置：设置 · 插件页签右栏里的确认视图，不另开确认框（设置本身已经是一层）。
-// 主操作在设置弹框底栏（危险操作朱红），取消靠标题行「‹ 返回」。
+// 主操作在设置弹框底栏（危险操作朱红），取消靠标题行返回按钮。
 import { computed, onMounted, ref } from 'vue'
 import { lt } from '../../util/opsFormat'
 import { pluginsApi, PluginUpdateChangedError, upgradeDiffLines, type PluginMachine, type PluginRunOn, type PluginView } from '../../api/plugins'
@@ -16,6 +16,7 @@ const emit = defineEmits<{ back: []; done: [kind: ConfirmKind, plugin: PluginVie
 const p = computed(() => props.plugin)
 const name = computed(() => pname(p.value))
 const diff = computed(() => upgradeDiffLines(p.value))
+const hasDiff = computed(() => diff.value.length > 0 || !!p.value.availableDiff?.connectChanged)
 /** 这个插件能选的运行位置（云端 / 电脑）；接口没给时两种都列。 */
 const options = computed<('cloud' | 'machine')[]>(() => { const o = p.value.permissions.runOptions.filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'); return o.length ? o : ['cloud', 'machine'] })
 const machines = ref<PluginMachine[]>([])
@@ -68,12 +69,13 @@ async function confirm() {
       <p class="pcp-p">{{ pt(`plugins.confirm.uninstallBody.${p.kind}`) }}</p>
     </template>
     <template v-else-if="kind === 'upgrade'">
-      <p class="pcp-p">{{ pt('plugins.confirm.upgradeBody') }}</p>
-      <ul class="wb-card pcp-diff" data-testid="plugin-diff">
+      <p class="pcp-p">{{ pt(hasDiff ? 'plugins.confirm.upgradeBody' : 'plugins.confirm.upgradeBodyPlain') }}</p>
+      <ul v-if="hasDiff" class="wb-card pcp-diff" data-testid="plugin-diff">
         <li v-for="(d, i) in diff" :key="i" class="pcp-d">
           <span class="wb-tag" :class="d.change === 'added' ? 'ok' : d.change === 'stricter' ? 'warn' : ''">{{ pt(`plugins.diff.${d.change}`) }}</span>
           <span class="pcp-dl"><b>{{ lt(d.label) }}</b><small v-if="d.note">{{ lt(d.note) }}</small></span>
         </li>
+        <li v-if="p.availableDiff?.connectChanged" class="pcp-d" data-testid="plugin-reconnect-after"><span class="wb-tag warn">{{ pt('plugins.sec.account') }}</span><span class="pcp-dl"><b>{{ pt('plugins.confirm.reconnect') }}</b></span></li>
       </ul>
     </template>
     <template v-else>
@@ -91,8 +93,8 @@ async function confirm() {
 </template>
 
 <style scoped>
-.pcp { display: grid; gap: 12px; max-width: 620px; padding: 16px 18px 20px; }
-.pcp-p { margin: 0; font-size: 13.5px; line-height: 1.7; color: var(--ink); text-wrap: pretty; line-break: strict; }
+.pcp { display: grid; gap: 12px; padding: 16px 18px 20px; }
+.pcp-p { max-width: 56em; margin: 0; font-size: 13.5px; line-height: 1.7; color: var(--ink); text-wrap: pretty; line-break: strict; }
 .pcp-faint { color: var(--ink-2); font-size: 12.5px; }
 .pcp-diff { margin: 0; padding: 0; list-style: none; background: var(--paper); }
 .pcp-d { display: grid; grid-template-columns: 4.5em minmax(0, 1fr); gap: 12px; align-items: start; padding: 10px 14px; border-top: 1px solid var(--line-2); }

@@ -453,21 +453,7 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 	case sessiontools.ListActionLog:
 		return a.listActionLogTool(ctx, c, raw)
 	case sessiontools.ReadActionDoc:
-		var p struct {
-			dossierTarget
-			Path    string `json:"path"`
-			Version int    `json:"version"`
-			Offset  int    `json:"offset"`
-			Limit   int    `json:"limit"`
-		}
-		if jsonx.DecodeStrict(raw, &p) != nil || p.Version < 0 || p.Offset < 0 || p.Limit < 0 {
-			return nil, errInvalidArguments
-		}
-		t, err := a.resolveDossierTask(ctx, owner, p.dossierTarget)
-		if err != nil {
-			return nil, err
-		}
-		return a.readActionDoc(ctx, owner, t.ID, p.Path, p.Version, p.Offset, p.Limit)
+		return a.agentReadActionDoc(ctx, c, raw)
 	case sessiontools.CreateActionDraft:
 		var p struct {
 			Codename string            `json:"codename"`
@@ -652,6 +638,31 @@ func updateResultView(taskID string, res dossierUpdateResult) map[string]any {
 	return map[string]any{"status": "updated", "actionId": taskID, "revision": res.Revision, "dossierRevision": res.Revision, "objects": res.Objects, "applied": res.Applied, "codename": res.Codename, "finalized": res.Finalized}
 }
 
+func (a *App) updateResultWithLaneWarnings(ctx context.Context, t AgentTask, args updateDossierArgs, res dossierUpdateResult) map[string]any {
+	out := updateResultView(t.ID, res)
+	t.DossierRev = res.Revision
+	var warnings []*laneCoverageError
+	for _, op := range args.Ops {
+		if op.Op != dossierOpUpsertLane || op.Lane == nil {
+			continue
+		}
+		lane, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, strings.TrimSpace(op.Lane.LaneKey))
+		if err != nil || !found || lane.Contract != nil && len(lane.Contract.Covers) > 0 {
+			continue
+		}
+		governance, err := governanceOf(t)
+		if err != nil {
+			continue
+		}
+		warnings = append(warnings, a.laneCoverageReceipt(ctx, t, lane.LaneKey, "lane_coverage_required", governance.Binding,
+			[]laneCoverageProblem{{Field: "covers", Issue: "coverage_missing"}}))
+	}
+	if len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
+	return out
+}
+
 func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	var p updateDossierArgs
 	if jsonx.DecodeStrictMax(raw, &p, dossierArgMaxBytes) != nil {
@@ -668,9 +679,13 @@ func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw jso
 			}
 			res, err := a.updateActionDossier(ctx, c.Owner, actor, spec.TaskID, *q.ExpectedRevision, q.Ops)
 			if err != nil {
-				return nil, err
+				return nil, dossierUpdateExample(err, q)
 			}
-			return updateResultView(spec.TaskID, res), nil
+			t, err := a.loadCodenameTask(ctx, c.Owner, spec.TaskID)
+			if err != nil {
+				return updateResultView(spec.TaskID, res), nil
+			}
+			return a.updateResultWithLaneWarnings(ctx, t, q, res), nil
 		})
 	}
 	if p.ExpectedRevision == nil || len(p.Ops) == 0 {
@@ -682,11 +697,11 @@ func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw jso
 	}
 	res, err := a.updateActionDossier(ctx, c.Owner, a.dossierActorOf(c), t.ID, *p.ExpectedRevision, p.Ops)
 	if err == nil {
-		return updateResultView(t.ID, res), nil
+		return a.updateResultWithLaneWarnings(ctx, t, p, res), nil
 	}
 	reasons := reasonsOf(err)
 	if !errors.Is(err, errNeedsConfirm) || len(reasons) == 0 {
-		return nil, err
+		return nil, dossierUpdateExample(err, p)
 	}
 	// 重放用的参数里把行动固定成编号（预览之后代号可能被改）。
 	willLock, lockErr := a.finalizeTargets(ctx, c.Owner, t.ID, p.Ops)
@@ -705,87 +720,41 @@ func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw jso
 
 type putDocArgs struct {
 	dossierTarget
-	Path              string  `json:"path"`
-	Kind              string  `json:"kind"`
-	Content           *string `json:"content"`
-	LocalPath         string  `json:"localPath"`
-	UploadID          string  `json:"uploadId"`
-	ExpectedRevision  *uint64 `json:"expectedRevision"`
-	ExpectedVersion   *int    `json:"expectedVersion,omitempty"`
-	ConfirmationToken string  `json:"confirmationToken"`
+	Path             string  `json:"path"`
+	MachineID        string  `json:"machineId"`
+	Kind             string  `json:"kind"`
+	Content          *string `json:"content"`
+	LocalPath        string  `json:"localPath"`
+	UploadID         string  `json:"uploadId"`
+	ExpectedRevision *uint64 `json:"expectedRevision"`
+	ExpectedVersion  *int    `json:"expectedVersion,omitempty"`
+}
+
+const approvalDossierChange = "dossier_change"
+
+type frozenDossierChange struct {
+	Tool     string                `json:"tool"`
+	TaskID   string                `json:"taskId"`
+	Revision uint64                `json:"revision"`
+	Doc      *putDocArgs           `json:"doc,omitempty"`
+	Binding  *ActionBinding        `json:"binding,omitempty"`
+	Removal  *ActionCriterionRef   `json:"removal,omitempty"`
+	Refs     []ActionCriterionRef  `json:"refs"`
+	AllOf    *frozenMilestoneCodes `json:"allOf,omitempty"`
 }
 
 func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, sessiontools.PutActionDoc, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalDossierChange, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p putDocArgs
-	if jsonx.DecodeStrictMax(raw, &p, dossierArgMaxBytes) != nil {
+	if jsonx.DecodeStrictMax(input.Raw, &p, dossierArgMaxBytes) != nil {
 		return nil, errInvalidArguments
-	}
-	write := func(taskID string, q putDocArgs, actor dossierActor) (any, error) {
-		var content []byte
-		switch {
-		case q.UploadID != "" && q.Content == nil:
-			data, err := a.takeDocUpload(c.Owner, callerSessionOf(c), q.UploadID)
-			if err != nil {
-				return nil, err
-			}
-			content = data
-		case q.Content != nil && q.UploadID == "":
-			content = []byte(*q.Content)
-		default:
-			return nil, errInvalidArguments
-		}
-		kind := q.Kind
-		if kind == "" {
-			kind = docKindOf(q.Path)
-		}
-		if !validDocKind(kind) {
-			return nil, errInvalidArguments
-		}
-		doc, rev, err := a.putActionDoc(ctx, c.Owner, actor, taskID, q.Path, kind, content, q.ExpectedRevision, q.ExpectedVersion)
-		if err != nil {
-			// 要预览的先留着（确认时还要用）；其余失败（拒收、冲突、越权…）这份暂存没有用了，马上放掉名额。
-			// daemon 每次调用都会重新上传，不会复用旧的 uploadId。
-			if q.UploadID != "" && !errors.Is(err, errNeedsConfirm) {
-				a.dropDocUpload(c.Owner, q.UploadID)
-			}
-			if errors.Is(err, errActionNotWritable) && actor.Kind == dossierActorSession {
-				if session, ok := a.sessions.Get(actor.ID); ok && session.TaskID == taskID && session.TaskLane != "" {
-					return nil, hintedError{code: "dossier_not_writable", hint: agenttext.T(a.agentLocaleOf(actor.ID), "dossier.member_path", agenttext.P{"lane": session.TaskLane, "prefix": agenttext.T(agenttext.ZH, "dossier.report_prefix", nil)})}
-				}
-			}
-			return nil, err
-		}
-		if q.UploadID != "" {
-			a.dropDocUpload(c.Owner, q.UploadID)
-		}
-		usage, err := a.dossierUsage(ctx, c.Owner, taskID)
-		if err != nil {
-			return nil, err
-		}
-		out := map[string]any{"status": "written", "actionId": taskID, "doc": viewActionFile(doc), "dossierRevision": rev, "dossier": usage}
-		var warnings []string
-		if usage.State == "near" || usage.State == "full" {
-			warnings = append(warnings, "dossier_near_full")
-		}
-		if usage.EssentialBytes > usage.LimitBytes/2 {
-			warnings = append(warnings, "dossier_essential_large")
-		}
-		if len(warnings) > 0 {
-			out["warnings"] = warnings
-		}
-		return out, nil
-	}
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.Codename != "" || p.Path != "" || p.Kind != "" || p.Content != nil || p.LocalPath != "" || p.UploadID != "" || p.ExpectedRevision != nil || p.ExpectedVersion != nil {
-			return nil, errConfirmTokenOnly
-		}
-		return a.dossierConfirm(ctx, c, sessiontools.PutActionDoc, p.ConfirmationToken, func(_ string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			var q putDocArgs
-			if jsonx.DecodeStrictMax(spec.Args, &q, dossierArgMaxBytes) != nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			return write(spec.TaskID, q, actor)
-		})
 	}
 	if p.LocalPath != "" {
 		return nil, hintedError{code: "local_path_unavailable", hint: "localPath 只有对话内的本地 MCP 能用（由那台电脑上的 daemon 读文件上传）；远程调用请把文本放进 content（≤ 512 KB）。"}
@@ -800,7 +769,7 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	out, err := write(t.ID, p, a.dossierActorOf(c))
+	out, err := a.writeMCPActionDoc(ctx, c, t.ID, p, a.dossierActorOf(c))
 	if err == nil {
 		return out, nil
 	}
@@ -809,66 +778,247 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 		return nil, err
 	}
 	p.dossierTarget = dossierTarget{ActionID: t.ID}
-	stored, _ := json.Marshal(p)
-	return a.dossierPreview(ctx, c, sessiontools.PutActionDoc, actionDossierPreview{TaskID: t.ID, Args: stored}, map[string]any{
-		"codename": t.Codename, "path": p.Path, "reasons": reasons,
-		"next": "这个文件已经定稿。用人话告诉用户：要改哪份文件、为什么改；覆盖会写出新版本，旧版本仍然保留。用户明确同意后只带 confirmationToken 再调一次。",
-	})
+	current, exists, err := a.dossier.GetDoc(ctx, c.Owner, t.ID, p.Path, 0)
+	if err != nil {
+		return nil, errors.New("request_unavailable")
+	}
+	version := 0
+	if exists {
+		version = current.Version
+	}
+	if p.ExpectedVersion == nil {
+		p.ExpectedVersion = &version
+	}
+	if p.ExpectedRevision == nil {
+		p.ExpectedRevision = &t.DossierRev
+	}
+	frozen := frozenDossierChange{Tool: sessiontools.PutActionDoc, TaskID: t.ID, Revision: *p.ExpectedRevision, Doc: &p}
+	return a.requestDossierChangeApproval(ctx, c, t, id, input, frozen,
+		map[string]any{"codename": t.Codename, "path": p.Path, "reasons": reasons, "version": version})
+}
+
+func (a *App) writeMCPActionDoc(ctx context.Context, c agentCredential, taskID string, args putDocArgs, actor dossierActor) (any, error) {
+	content, err := a.mcpActionDocContent(c, args)
+	if err != nil {
+		return nil, err
+	}
+	kind := args.Kind
+	if kind == "" {
+		kind = docKindOf(args.Path)
+	}
+	if !validDocKind(kind) {
+		return nil, errInvalidArguments
+	}
+	attribution, err := a.putDocAttribution(c, taskID, args)
+	if err != nil {
+		if args.UploadID != "" && !actor.Confirmed {
+			a.dropDocUpload(c.Owner, args.UploadID)
+		}
+		return nil, err
+	}
+	doc, rev, err := a.putActionDoc(ctx, c.Owner, actor, taskID, args.Path, kind, content, args.ExpectedRevision, &attribution, args.ExpectedVersion)
+	if err != nil {
+		if args.UploadID != "" && !actor.Confirmed && !errors.Is(err, errNeedsConfirm) {
+			a.dropDocUpload(c.Owner, args.UploadID)
+		}
+		if errors.Is(err, errActionNotWritable) && actor.Kind == dossierActorSession {
+			if session, ok := a.sessions.Get(actor.ID); ok && session.TaskID == taskID && session.TaskLane != "" {
+				return nil, hintedError{code: "dossier_not_writable", hint: agenttext.T(a.agentLocaleOf(actor.ID), "dossier.member_path", agenttext.P{"lane": session.TaskLane, "prefix": agenttext.T(agenttext.ZH, "dossier.report_prefix", nil)})}
+			}
+		}
+		return nil, err
+	}
+	if args.UploadID != "" && !actor.Confirmed {
+		a.dropDocUpload(c.Owner, args.UploadID)
+	}
+	usage, err := a.dossierUsage(ctx, c.Owner, taskID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"status": "written", "actionId": taskID, "doc": viewActionFile(doc), "dossierRevision": rev, "dossier": usage}
+	warnings := append([]string(nil), doc.Warnings...)
+	if len(doc.Warnings) > 0 {
+		machine, err := a.docMachine(ctx, c, doc)
+		if err != nil {
+			return nil, err
+		}
+		if machine != nil {
+			out["pathMachine"] = machine
+			out["pathWarning"] = agenttext.T(a.agentLocaleOf(callerSessionOf(c)), "dossier.local_path.warning", agenttext.P{"id": machine.ID, "name": machine.Name})
+		}
+	}
+	if usage.State == "near" || usage.State == "full" {
+		warnings = append(warnings, "dossier_near_full")
+	}
+	if usage.EssentialBytes > usage.LimitBytes/2 {
+		warnings = append(warnings, "dossier_essential_large")
+	}
+	if len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
+	return out, nil
+}
+
+func (a *App) mcpActionDocContent(c agentCredential, args putDocArgs) ([]byte, error) {
+	switch {
+	case args.UploadID != "" && args.Content == nil:
+		return a.takeDocUpload(c.Owner, callerSessionOf(c), args.UploadID)
+	case args.Content != nil && args.UploadID == "":
+		return []byte(*args.Content), nil
+	}
+	return nil, errInvalidArguments
+}
+
+func (a *App) requestDossierChangeApproval(ctx context.Context, c agentCredential, t AgentTask, id string, input consentInput,
+	frozen frozenDossierChange, preview map[string]any) (any, error) {
+	payload := actionApprovalPayload{Kind: approvalDossierChange, Subject: t.Title, Variant: "binding"}
+	params := agenttext.P{"action": trimLine(t.Title)}
+	if frozen.Doc != nil {
+		payload.Variant = "doc"
+		payload.UploadID = frozen.Doc.UploadID
+		params["path"] = frozen.Doc.Path
+	} else if frozen.Binding == nil {
+		payload.Variant = "criterion_refs"
+	}
+	question := approvalAsk(approvalDossierChange, payload.Variant, params)
+	ap := actionApproval{Kind: approvalDossierChange, TaskID: t.ID, Payload: payload}
+	return a.createConsent(ctx, c, id, input, ap, frozen, preview, question, "")
+}
+
+func (a *App) executeDossierChangeApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenDossierChange](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	initiator := ap.Payload.Initiator
+	caller := agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines}
+	actor := a.dossierActorOf(caller)
+	actor.Confirmed = true
+	task, err := a.loadCodenameTask(ctx, d.Owner, frozen.TaskID)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	if task.DossierRev != frozen.Revision {
+		return approvalFailure(errors.New("preview_stale"))
+	}
+	if frozen.AllOf != nil {
+		changed, err := a.milestoneCodesChanged(ctx, task, frozen.AllOf)
+		if err != nil {
+			return approvalFailure(a.dossierMCPError(err))
+		}
+		if changed {
+			return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: "criteria_changed"}
+		}
+	}
+	switch {
+	case frozen.Doc != nil:
+		content, readErr := a.mcpActionDocContent(caller, *frozen.Doc)
+		if readErr != nil {
+			return approvalFailure(readErr)
+		}
+		kind := frozen.Doc.Kind
+		if kind == "" {
+			kind = docKindOf(frozen.Doc.Path)
+		}
+		attribution, attributionErr := a.putDocAttribution(caller, task.ID, *frozen.Doc)
+		if attributionErr != nil {
+			return approvalFailure(attributionErr)
+		}
+		_, _, err = a.putActionDoc(ctx, d.Owner, actor, task.ID, frozen.Doc.Path, kind, content, frozen.Doc.ExpectedRevision, &attribution, frozen.Doc.ExpectedVersion)
+	case frozen.Binding != nil:
+		_, _, err = a.changeActionBindingWithCriteria(ctx, d.Owner, actor, task.ID, frozen.Revision, *frozen.Binding, false, &frozen.Refs)
+	case frozen.Removal != nil:
+		_, _, err = a.removeActionCriterionRef(ctx, d.Owner, actor, task.ID, &frozen.Revision, *frozen.Removal)
+	default:
+		_, _, err = a.setActionCriterionRefs(ctx, d.Owner, actor, task.ID, frozen.Revision, frozen.Refs)
+	}
+	if errors.Is(err, errDossierConflict) {
+		return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: "conflict"}
+	}
+	if err != nil {
+		return approvalFailure(a.dossierMCPError(err))
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": task.ID}}
+}
+
+func (a *App) reconcileDossierChangeApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenDossierChange](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	t, err := a.loadCodenameTask(ctx, d.Owner, frozen.TaskID)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	var equal bool
+	if frozen.Doc != nil {
+		caller := agentCredential{ID: ap.Payload.Initiator.ID, Owner: d.Owner}
+		content, err := a.mcpActionDocContent(caller, *frozen.Doc)
+		if err != nil {
+			return approvalFailure(err), true
+		}
+		current, found, err := a.dossier.GetDoc(ctx, d.Owner, t.ID, frozen.Doc.Path, 0)
+		if err != nil {
+			return actionApprovalOutcome{}, false
+		}
+		equal = found && bytes.Equal(current.Content, content)
+	} else {
+		governance, err := governanceOf(t)
+		if err != nil {
+			return actionApprovalOutcome{}, false
+		}
+		equal = slices.Equal(governance.CriterionRefs, frozen.Refs) &&
+			(frozen.Binding == nil || digest.JSON(governance.Binding) == digest.JSON(*frozen.Binding))
+	}
+	if equal {
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": t.ID}}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 // ── 启动 / 续接 / 换主持 ─────────────────────────────────────────────────────
 
+const (
+	approvalActionLaunch = "action_launch"
+	approvalActionResume = "action_resume"
+)
+
 type startActionArgs struct {
 	Tier string `json:"tier,omitempty"`
 	dossierTarget
-	MachineID         string `json:"machineId"`
-	Workspace         string `json:"workspace"`
-	Agent             string `json:"agent"`
-	Model             string `json:"model"`
-	Effort            string `json:"effort"`
-	KeepPrevious      bool   `json:"keepPrevious"`
-	AskPrevious       *bool  `json:"askPrevious"`
-	ConfirmationToken string `json:"confirmationToken"`
+	MachineID    string `json:"machineId"`
+	Workspace    string `json:"workspace"`
+	Agent        string `json:"agent"`
+	Model        string `json:"model"`
+	Effort       string `json:"effort"`
+	KeepPrevious bool   `json:"keepPrevious"`
+	AskPrevious  *bool  `json:"askPrevious"`
+}
+
+type frozenActionStart struct {
+	Params      actionStartParams `json:"params"`
+	DossierRev  uint64            `json:"dossierRevision"`
+	LaunchRev   uint64            `json:"launchRevision"`
+	Defaults    actionDefaults    `json:"defaults"`
+	AskPrevious bool              `json:"askPrevious"`
 }
 
 func (a *App) agentStartAction(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
-	var p startActionArgs
-	if jsonx.DecodeStrict(raw, &p) != nil {
-		return nil, errInvalidArguments
+	input, err := a.consentToolInput(ctx, c, name, raw)
+	if err != nil {
+		return nil, err
 	}
-	if p.ConfirmationToken != "" {
-		other := p
-		other.ConfirmationToken = ""
-		if other != (startActionArgs{}) || p.AskPrevious != nil {
-			return nil, errConfirmTokenOnly
-		}
-		return a.dossierConfirm(ctx, c, name, p.ConfirmationToken, func(key string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			if spec.Start == nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			params := *spec.Start
-			ctx = withDispatchResolved(ctx)
-			params.Key, params.By = key, handoffByAgent
-			var (
-				out map[string]any
-				err error
-			)
-			if params.ExpectedMode == startModeHandover {
-				out, err = a.requestActionHandover(ctx, c.Owner, actor, params, spec.AskPrevious)
-			} else {
-				out, err = a.executeActionStart(ctx, c.Owner, actor, params)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if _, has := out["status"]; !has {
-				out["status"] = "requested"
-			}
-			if params.TierFallback != nil {
-				out["tierFallback"] = params.TierFallback
-			}
-			return out, nil
-		})
+	kind := approvalActionResume
+	if name == sessiontools.LaunchAction {
+		kind = approvalActionLaunch
+	}
+	id, replay, err := a.lookupConsent(ctx, c, kind, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	var p startActionArgs
+	if jsonx.DecodeStrict(input.Raw, &p) != nil {
+		return nil, errInvalidArguments
 	}
 	t, err := a.resolveDossierTask(ctx, c.Owner, p.dossierTarget)
 	if err != nil {
@@ -893,54 +1043,146 @@ func (a *App) agentStartAction(ctx context.Context, c agentCredential, name stri
 	if err != nil {
 		return nil, err
 	}
-	// 预览里的情形原样带回执行：确认时情形已变（别处刚继续过）就是 handoff_conflict，不会悄悄变成换主持。
-	plan.executionParams.ExpectedMode = plan.Mode
-	if plan.Mode == startModeHandover {
-		plan.executionParams.ExpectedMain = t.MainSessionID
+	defaults, err := a.actionGrants.getDefaults(ctx, c.Owner)
+	if err != nil {
+		return nil, errors.New("request_unavailable")
 	}
-	ask := p.AskPrevious == nil || *p.AskPrevious
-	return a.dossierPreview(ctx, c, name, actionDossierPreview{TaskID: t.ID, Start: &plan.executionParams, AskPrevious: ask}, map[string]any{
-		"codename": t.Codename, "mode": plan.Mode, "preview": plan,
-		"next": "用人话告诉用户：会在哪台电脑（machineName）、用哪个智能体接着做；是接着没人主持的会话、换掉现在的主持、还是重新打开已结束的会话；会不会关掉原来的对话（closesPrevious）；要占一个并发名额；接手的新主持会先看到目标、各个成员进展、待办和最近的记录。不要把 mode、字段名原样念给用户。用户明确同意后只带 confirmationToken 再调一次；不要替用户同意。",
-	})
+	plan.executionParams.ExpectedMode, plan.executionParams.ExpectedMain = plan.Mode, t.MainSessionID
+	frozen := frozenActionStart{
+		Params: plan.executionParams, DossierRev: t.DossierRev, LaunchRev: t.LaunchRev, Defaults: defaults,
+		AskPrevious: p.AskPrevious == nil || *p.AskPrevious,
+	}
+	machines := []string{frozen.Params.MachineID}
+	if previous, ok := a.sessions.Get(t.MainSessionID); ok && plan.Mode == startModeHandover {
+		machines = append(machines, previous.MachineID)
+	}
+	payload := actionApprovalPayload{Kind: kind, Subject: t.Title, Variant: plan.Mode, MachineIDs: machines}
+	variant := plan.Mode
+	if kind == approvalActionLaunch {
+		variant = ""
+	}
+	ap := actionApproval{TaskID: t.ID, Kind: kind, Payload: payload}
+	return a.createConsent(ctx, c, id, input, ap, frozen, plan, approvalAsk(kind, variant, agenttext.P{"action": trimLine(t.Title)}), plan.MachineName)
+}
+
+func (a *App) executeActionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenActionStart](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	t, err := a.loadCodenameTask(ctx, d.Owner, frozen.Params.TaskID)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	defaults, err := a.actionGrants.getDefaults(ctx, d.Owner)
+	if err != nil {
+		return approvalFailure(errors.New("storage_unavailable")), true
+	}
+	if t.MainSessionID != frozen.Params.ExpectedMain || t.DossierRev != frozen.DossierRev ||
+		t.LaunchRev != frozen.LaunchRev || defaults.Revision != frozen.Defaults.Revision {
+		return approvalFailure(errors.New("preview_stale")), true
+	}
+	initiator := ap.Payload.Initiator
+	actor := a.dossierActorOf(agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines})
+	actor.Confirmed = true
+	ctx = context.WithValue(withDispatchResolved(ctx), approvalDefaultsKey{}, frozen.Defaults)
+	params := frozen.Params
+	params.Key, params.By = d.ID, handoffByAgent
+	var out map[string]any
+	if params.ExpectedMode == startModeHandover {
+		out, err = a.requestActionHandover(ctx, d.Owner, actor, params, frozen.AskPrevious)
+	} else {
+		out, err = a.executeActionStart(ctx, d.Owner, actor, params)
+	}
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	status, _ := out["status"].(string)
+	if status == "dispatch_unconfirmed" {
+		return actionApprovalOutcome{}, false
+	}
+	switch status {
+	case "started", "asked", "resuming":
+		receipt := map[string]string{"taskId": params.TaskID}
+		for _, field := range []string{"sessionId", "requestId"} {
+			if value, ok := out[field].(string); ok && value != "" {
+				receipt[field] = value
+			}
+		}
+		return actionApprovalOutcome{Status: "started", SessionID: receipt["sessionId"], Receipt: receipt}, true
+	}
+	return approvalFailure(errors.New("request_unavailable")), true
+}
+
+func (a *App) reconcileActionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenActionStart](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	t, err := a.loadCodenameTask(ctx, d.Owner, frozen.Params.TaskID)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if frozen.Params.ExpectedMode == startModeHandover {
+		requests, err := a.handoffRequests.list(ctx, d.Owner, t.ID)
+		if err != nil {
+			return actionApprovalOutcome{}, false
+		}
+		for _, request := range requests {
+			if request.Spec.Target != nil && request.Spec.Target.Key == d.ID {
+				return actionApprovalOutcome{Status: "started", Receipt: map[string]string{"taskId": t.ID, "requestId": request.ID}}, true
+			}
+		}
+	}
+	planned := sessionCommandSessionID(d.Owner, "action-start:"+t.ID+":"+d.ID)
+	if frozen.Params.ExpectedMode == startModeContinue {
+		planned = frozen.Params.ExpectedMain
+	}
+	if t.MainSessionID == planned {
+		if _, running := a.sessionRowState(ctx, planned); running {
+			return actionApprovalOutcome{Status: "started", SessionID: planned, Receipt: map[string]string{"taskId": t.ID, "sessionId": planned}}, true
+		}
+	}
+	return actionApprovalOutcome{}, false
 }
 
 // ── 收编 ────────────────────────────────────────────────────────────────────
 
+const approvalActionAdopt = "action_adopt"
+
+type frozenActionAdopt struct {
+	TaskID   string      `json:"taskId"`
+	Items    []adoptItem `json:"items"`
+	Snapshot string      `json:"snapshot"`
+	Sessions string      `json:"sessions"`
+	// Members：发卡时目标会话的成员会话（排序后）；执行前重算比对，有新成员加入就不收编。
+	Members []string `json:"members,omitempty"`
+}
+
+func (a *App) adoptTargetMembers(taskID string) []string {
+	members := []string{}
+	for _, s := range a.taskSessions(taskID) {
+		members = append(members, s.ID)
+	}
+	slices.Sort(members)
+	return members
+}
+
 func (a *App) agentAdoptMembers(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, sessiontools.AdoptActionMembers, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalActionAdopt, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p struct {
 		dossierTarget
-		Items             []adoptItem `json:"items"`
-		ConfirmationToken string      `json:"confirmationToken"`
+		Items []adoptItem `json:"items"`
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil {
+	if jsonx.DecodeStrict(input.Raw, &p) != nil {
 		return nil, errInvalidArguments
-	}
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.Codename != "" || len(p.Items) > 0 {
-			return nil, errConfirmTokenOnly
-		}
-		return a.dossierConfirm(ctx, c, sessiontools.AdoptActionMembers, p.ConfirmationToken, func(_ string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			var q struct {
-				Items []adoptItem `json:"items"`
-			}
-			if json.Unmarshal(spec.Args, &q) != nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			// 预览之后原行动里可能又起了新成员（会被一起放出来）、行动状态也可能变了：影响和用户看到的不一样就不执行。
-			now, err := a.previewAdoptMembers(ctx, c.Owner, actor, spec.TaskID, q.Items)
-			if err != nil {
-				return nil, err
-			}
-			if adoptSnapshotOf(now.Items) != spec.AdoptSnapshot {
-				return nil, hintedError{code: "preview_stale", hint: agenttext.T(agenttext.ZH, "runtime.dossier.adoption_preview_stale", nil)}
-			}
-			res, err := a.adoptActionMembers(ctx, c.Owner, actor, spec.TaskID, q.Items)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"status": "adopted", "actionId": spec.TaskID, "adopted": res.Adopted, "endedActions": res.Ended}, nil
-		})
 	}
 	if len(p.Items) == 0 {
 		return nil, errAdoptItemsRequired
@@ -953,11 +1195,67 @@ func (a *App) agentAdoptMembers(ctx context.Context, c agentCredential, raw json
 	if err != nil {
 		return nil, err
 	}
-	stored, _ := json.Marshal(map[string]any{"items": p.Items})
-	return a.dossierPreview(ctx, c, sessiontools.AdoptActionMembers, actionDossierPreview{TaskID: t.ID, Args: stored, AdoptSnapshot: adoptSnapshotOf(plan.Items)}, map[string]any{
-		"codename": t.Codename, "items": plan.Items,
-		"next": "用人话逐个告诉用户：每个对话原来属于哪条会话、那个会话会因此结束、原会话里还有哪些在跑的对话会被放出来不再归任何会话。对话本身都不会中断。用户明确同意后只带 confirmationToken 再调一次；预览之后情形变了会得到 preview_stale，重新预览。",
-	})
+	affected := a.adoptAffectedSessions(plan)
+	machines := make([]string, 0, len(affected))
+	for _, member := range affected {
+		if !a.agentMachineAllowed(c, member.MachineID) {
+			return nil, errMachineDenied
+		}
+		machines = append(machines, member.MachineID)
+	}
+	frozen := frozenActionAdopt{TaskID: t.ID, Items: p.Items, Snapshot: adoptSnapshotOf(plan.Items), Sessions: approvalSessionBasis(affected), Members: a.adoptTargetMembers(t.ID)}
+	ap := actionApproval{TaskID: t.ID, Kind: approvalActionAdopt, Payload: actionApprovalPayload{
+		Kind: approvalActionAdopt, Subject: t.Title, MachineIDs: machines,
+	}}
+	preview := map[string]any{"codename": t.Codename, "items": plan.Items}
+	return a.createConsent(ctx, c, id, input, ap, frozen, preview, approvalAsk(approvalActionAdopt, "", agenttext.P{"action": trimLine(t.Title)}), "")
+}
+
+func (a *App) adoptAffectedSessions(plan adoptPlan) []Session {
+	var sessions []Session
+	for _, item := range plan.plans {
+		sessions = append(sessions, item.sess)
+		if item.old != nil {
+			sessions = append(sessions, a.taskSessions(item.old.ID)...)
+		}
+	}
+	return sessions
+}
+
+func (a *App) executeActionAdoptApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenActionAdopt](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	initiator := ap.Payload.Initiator
+	actor := a.dossierActorOf(agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines})
+	actor.Confirmed = true
+	current, err := a.previewAdoptMembers(ctx, d.Owner, actor, frozen.TaskID, frozen.Items)
+	if err != nil || adoptSnapshotOf(current.Items) != frozen.Snapshot ||
+		approvalSessionBasis(a.adoptAffectedSessions(current)) != frozen.Sessions {
+		return approvalFailure(errors.New("preview_stale"))
+	}
+	if frozen.Members != nil && !slices.Equal(a.adoptTargetMembers(frozen.TaskID), frozen.Members) {
+		return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: "members_changed"}
+	}
+	if _, err := a.adoptActionMembers(ctx, d.Owner, actor, frozen.TaskID, frozen.Items); err != nil {
+		return approvalFailure(err)
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": frozen.TaskID}}
+}
+
+func (a *App) reconcileActionAdoptApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenActionAdopt](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	for _, item := range frozen.Items {
+		s, found := a.sessions.Get(item.SessionID)
+		if !found || s.TaskID != frozen.TaskID || s.TaskLane != item.LaneKey {
+			return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+		}
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": frozen.TaskID}}, true
 }
 
 // ── 大文件上传（会话内本地 MCP 的 localPath）─────────────────────────────────
@@ -1068,6 +1366,14 @@ func (a *App) dropDocUpload(owner, id string) {
 	a.docUploadMu.Lock()
 	delete(a.docUploads, a.docUploadKey(owner, id))
 	a.docUploadMu.Unlock()
+}
+
+func (a *App) pinDocUpload(owner, id string, expires time.Time) {
+	a.docUploadMu.Lock()
+	defer a.docUploadMu.Unlock()
+	if upload := a.docUploads[a.docUploadKey(owner, id)]; upload != nil && upload.expires.Before(expires) {
+		upload.expires = expires
+	}
 }
 
 // ── start_session 的 lane ──────────────────────────────────────────────

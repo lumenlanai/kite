@@ -115,6 +115,8 @@ it('C11 网络失败及目录落后说明原因，重新读取只发一次 POST 
   await vi.advanceTimersByTimeAsync(500); await flushPromises()
   expect(pop().textContent).toContain(chatSwitchMessages.zh.optionsCatalogStale.replace('{agent}', 'Codex'))
   expect(pop().querySelectorAll('[data-testid="switch-pop-model"]').length).toBeGreaterThan(1)
+  // 金样本的目录项没有 group / provider：一个组都没有，不出现契约之外的小标题。
+  expect(pop().querySelectorAll('[data-testid="model-pick-group-name"]')).toHaveLength(0)
 })
 it('C11 中英四态文案可见，不泄漏状态码', async () => {
   for (const lang of ['zh', 'en'] as const) {
@@ -212,7 +214,7 @@ it('B C3 发不了图时图片不进附件也不在输入区另起提示行；�
   expect(att.items.value).toHaveLength(1)
   att.clear(session.id)
 })
-it('带 choices 的对话，小卡清单来自对话自报的取值（DeepSeek 两层）、换模型只提交模型；没有 choices 的团队 DeepSeek 仍带落档深度', async () => {
+it('带 choices 的对话，小卡清单来自对话自报的取值（DeepSeek 单列表按厂商分小标题）、换模型只提交模型；没有 choices 的团队 DeepSeek 仍带落档深度', async () => {
   const acp = (extra: object) => ({ ...session, transport: 'acp', tui: false, ...extra }) as unknown as Session
   const remount = async (s: Session) => {
     pane?.unmount()
@@ -226,9 +228,10 @@ it('带 choices 的对话，小卡清单来自对话自报的取值（DeepSeek �
     return JSON.parse(String(sent[1]!.body))
   }
   const runtimeOptions = (choices: object) => ({ model: 'm1', effort: 'high', choices })
-  // DeepSeek：对端给了厂商，清单按厂商两层；不去读机器清单。
-  await remount(acp({ agent: 'deepseek', vendor: 'deepseek-harness', runtimeOptions: runtimeOptions({ models: [{ value: 'm1', group: 'A' }, { value: 'm2', group: 'B' }], efforts: [{ value: 'high' }] }) }))
-  expect(pop().querySelectorAll('[data-testid="model-pick-group"]')).toHaveLength(2)
+  // DeepSeek：对端给了厂商与厂商显示名，单列表以厂商作小标题、两个模型都直接可点；不去读机器清单。
+  await remount(acp({ agent: 'deepseek', vendor: 'deepseek-harness', runtimeOptions: runtimeOptions({ models: [{ value: 'm1', provider: 'a', providerLabel: 'Alpha' }, { value: 'm2', provider: 'b', providerLabel: 'Beta' }], efforts: [{ value: 'high' }] }) }))
+  expect([...pop().querySelectorAll('[data-testid="model-pick-group-name"]')].map((e) => e.textContent)).toEqual(['Alpha', 'Beta'])
+  expect(pop().querySelectorAll('[data-testid="switch-pop-model"]')).toHaveLength(2)
   expect(modelGets).toBe(0)
   // agy：平铺，显示对端给的名字，选另一个模型只提交模型；输入框按钮与小卡同名，不用就绪清单里的写法。
   useAgentReadinessStore().results[`${session.machineId}\nagy`] = { version: 1, checkId: 'c1', machineId: session.machineId, agent: 'agy', checkedAt: 1, expiresAt: Number.MAX_SAFE_INTEGER, ready: true, items: [], catalog: { digest: 'd', default: { model: 'm1', effort: 'high' }, models: [{ id: 'm1', label: 'Catalog M1' }] } } as unknown as AgentReadiness

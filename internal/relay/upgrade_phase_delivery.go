@@ -54,7 +54,7 @@ func (a *App) createPhaseDelivery(ctx context.Context, machineID string, d sessi
 		return sessionDelivery{}, errDeliveryUpgradeDraining
 	}
 	defer a.releasePhaseDelivery(machineID)
-	if s, ok := a.sessions.Get(d.SessionID); ok && s.Phase == wire.PhasePreparing {
+	if s, ok := a.sessions.Get(d.SessionID); ok && a.startHeld(s) {
 		now := a.deliveries.timeNow().UTC()
 		d.Outcome, d.Reason, d.WaitingSince, d.Revision = wire.DeliverWaiting, wire.WaitStart, &now, 1
 	}

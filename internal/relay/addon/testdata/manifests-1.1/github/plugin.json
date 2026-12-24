@@ -1,0 +1,380 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "github",
+  "version": "1.1.0",
+  "description": "Official GitHub MCP and call history",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/lumenlanai/kite-plugin-github",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.1",
+      "toolPrefix": "github",
+      "displayName": {
+        "zh": "GitHub",
+        "en": "GitHub"
+      },
+      "category": "ops",
+      "hosts": [
+        "api.githubcopilot.com",
+        "api.github.com"
+      ],
+      "credentials": {
+        "type": "api_token",
+        "fields": [
+          {
+            "key": "token",
+            "label": {
+              "zh": "令牌",
+              "en": "Token"
+            },
+            "secret": true,
+            "vaultField": "secret"
+          }
+        ],
+        "help": {
+          "zh": "使用已授予所需权限的个人访问令牌。",
+          "en": "Use a personal access token with the permissions you need."
+        },
+        "header": {
+          "name": "Authorization",
+          "prefix": "Bearer ",
+          "field": "token"
+        }
+      },
+      "tools": {
+        "get_me": {
+          "server": "github-remote",
+          "risk": "read",
+          "label": {
+            "zh": "查看账号",
+            "en": "Get account"
+          },
+          "role": "health"
+        },
+        "list_runners": {
+          "server": "github",
+          "risk": "read",
+          "label": {
+            "zh": "查看自托管执行器",
+            "en": "List self-hosted runners"
+          },
+          "role": "resources"
+        },
+        "actions_get": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get an Actions resource"
+          },
+          "risk": "read"
+        },
+        "actions_list": {
+          "server": "github-remote",
+          "label": {
+            "en": "List Actions resources"
+          },
+          "risk": "read"
+        },
+        "actions_run_trigger": {
+          "server": "github-remote",
+          "label": {
+            "en": "Run an Actions workflow"
+          }
+        },
+        "add_comment_to_pending_review": {
+          "server": "github-remote",
+          "label": {
+            "en": "Add a pending review comment"
+          }
+        },
+        "add_issue_comment": {
+          "server": "github-remote",
+          "label": {
+            "en": "Add an issue comment"
+          }
+        },
+        "add_reply_to_pull_request_comment": {
+          "server": "github-remote",
+          "label": {
+            "en": "Reply to a pull request comment"
+          }
+        },
+        "create_branch": {
+          "server": "github-remote",
+          "label": {
+            "en": "Create a branch"
+          }
+        },
+        "create_or_update_file": {
+          "server": "github-remote",
+          "label": {
+            "en": "Create or update a file"
+          }
+        },
+        "create_pull_request": {
+          "server": "github-remote",
+          "label": {
+            "en": "Create a pull request"
+          }
+        },
+        "create_repository": {
+          "server": "github-remote",
+          "label": {
+            "en": "Create a repository"
+          }
+        },
+        "delete_file": {
+          "server": "github-remote",
+          "label": {
+            "en": "Delete a file"
+          }
+        },
+        "fork_repository": {
+          "server": "github-remote",
+          "label": {
+            "en": "Fork a repository"
+          }
+        },
+        "get_commit": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get a commit"
+          },
+          "risk": "read"
+        },
+        "get_file_contents": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get file contents"
+          },
+          "risk": "read"
+        },
+        "get_job_logs": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get job logs"
+          },
+          "risk": "read"
+        },
+        "get_label": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get a label"
+          },
+          "risk": "read"
+        },
+        "get_latest_release": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get the latest release"
+          },
+          "risk": "read"
+        },
+        "get_release_by_tag": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get a release by tag"
+          },
+          "risk": "read"
+        },
+        "get_tag": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get a tag"
+          },
+          "risk": "read"
+        },
+        "get_team_members": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get team members"
+          },
+          "risk": "read"
+        },
+        "get_teams": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get teams"
+          },
+          "risk": "read"
+        },
+        "issue_read": {
+          "server": "github-remote",
+          "label": {
+            "en": "Read an issue"
+          },
+          "risk": "read"
+        },
+        "issue_write": {
+          "server": "github-remote",
+          "label": {
+            "en": "Write an issue"
+          }
+        },
+        "list_branches": {
+          "server": "github-remote",
+          "label": {
+            "en": "List branches"
+          },
+          "risk": "read"
+        },
+        "list_commits": {
+          "server": "github-remote",
+          "label": {
+            "en": "List commits"
+          },
+          "risk": "read"
+        },
+        "list_issue_fields": {
+          "server": "github-remote",
+          "label": {
+            "en": "List issue fields"
+          },
+          "risk": "read"
+        },
+        "list_issue_types": {
+          "server": "github-remote",
+          "label": {
+            "en": "List issue types"
+          },
+          "risk": "read"
+        },
+        "list_issues": {
+          "server": "github-remote",
+          "label": {
+            "en": "List issues"
+          },
+          "risk": "read"
+        },
+        "list_pull_requests": {
+          "server": "github-remote",
+          "label": {
+            "en": "List pull requests"
+          },
+          "risk": "read"
+        },
+        "list_releases": {
+          "server": "github-remote",
+          "label": {
+            "en": "List releases"
+          },
+          "risk": "read"
+        },
+        "list_repository_collaborators": {
+          "server": "github-remote",
+          "label": {
+            "en": "List repository collaborators"
+          },
+          "risk": "read"
+        },
+        "list_tags": {
+          "server": "github-remote",
+          "label": {
+            "en": "List tags"
+          },
+          "risk": "read"
+        },
+        "merge_pull_request": {
+          "server": "github-remote",
+          "label": {
+            "en": "Merge a pull request"
+          }
+        },
+        "pull_request_read": {
+          "server": "github-remote",
+          "label": {
+            "en": "Read a pull request"
+          },
+          "risk": "read"
+        },
+        "pull_request_review_write": {
+          "server": "github-remote",
+          "label": {
+            "en": "Write a pull request review"
+          }
+        },
+        "push_files": {
+          "server": "github-remote",
+          "label": {
+            "en": "Push files"
+          }
+        },
+        "search_code": {
+          "server": "github-remote",
+          "label": {
+            "en": "Search code"
+          },
+          "risk": "read"
+        },
+        "search_commits": {
+          "server": "github-remote",
+          "label": {
+            "en": "Search commits"
+          },
+          "risk": "read"
+        },
+        "search_issues": {
+          "server": "github-remote",
+          "label": {
+            "en": "Search issues"
+          },
+          "risk": "read"
+        },
+        "search_pull_requests": {
+          "server": "github-remote",
+          "label": {
+            "en": "Search pull requests"
+          },
+          "risk": "read"
+        },
+        "search_repositories": {
+          "server": "github-remote",
+          "label": {
+            "en": "Search repositories"
+          },
+          "risk": "read"
+        },
+        "search_users": {
+          "server": "github-remote",
+          "label": {
+            "en": "Search users"
+          },
+          "risk": "read"
+        },
+        "sub_issue_write": {
+          "server": "github-remote",
+          "label": {
+            "en": "Write a sub-issue"
+          }
+        },
+        "ui_get": {
+          "server": "github-remote",
+          "label": {
+            "en": "Get a GitHub interface resource"
+          },
+          "risk": "read"
+        },
+        "update_issue_comment": {
+          "server": "github-remote",
+          "label": {
+            "en": "Update an issue comment"
+          }
+        },
+        "update_pull_request": {
+          "server": "github-remote",
+          "label": {
+            "en": "Update a pull request"
+          }
+        },
+        "update_pull_request_branch": {
+          "server": "github-remote",
+          "label": {
+            "en": "Update a pull request branch"
+          }
+        }
+      }
+    }
+  }
+}

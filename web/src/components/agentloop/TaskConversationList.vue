@@ -21,11 +21,16 @@ import AgentMark from './AgentMark.vue'
 import { fetchSupportedAgents } from '../../api/supportedAgents'
 import { agentDisplayOf, setAgentLooks } from '../../util/agentDisplay'
 import { useFleetStore } from '../../stores/fleet'
+import { useModelLabels } from '../../composables/useModelLabels'
+import { modelDisplayName } from '../../util/modelLabel'
+import { choiceLabels } from '../../util/sessionChoices'
 import { useHandoffStore } from '../../stores/handoff'
 import { sessionTreeLabel } from '../../util/format'
 import { locale, t } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
 import { useSessionDraftsStore } from '../../stores/sessionDrafts'
+import { watchlistOf } from '../../stores/sessionWatchlist'
+import { holdFullText, holdKind } from '../../util/watchHolds'
 import type { Session } from '../../wire/view'
 
 const props = defineProps<{ group: WorkGroup; selectedId: string }>()
@@ -57,10 +62,16 @@ watch(
   { immediate: true },
 )
 
+// 答完了一轮（或只剩后台任务在跑）、还在等观察结果或定时回来：由行首图标表达，行尾不写字，宽度留给名字；完整说法在悬停提示与读屏里。
+function holdsOf(s: Session) {
+  const st = agentWorkStatus(s)
+  return st === 'background' || st === 'roundDone' ? watchlistOf(s) : undefined
+}
 function statusChip(s: Session): string {
   // 结束行动时选了要收起它：正在收起 / 机器离线待上线收起，比一般状态更要紧。
   if (s.task?.tidy === 'tidying') return t('tasks.chip.tidying')
   if (s.task?.tidy === 'offline') return t('tasks.chip.tidyOffline')
+  if (holdKind(holdsOf(s))) return ''
   switch (agentWorkStatus(s)) {
     case 'waiting':
       return t('agentWork.status.waiting')
@@ -73,7 +84,7 @@ function statusChip(s: Session): string {
     case 'background':
       return t('agentWork.status.background')
     case 'roundDone':
-      // 答完一轮是常态，行尾不加小标：行首 logo 右上的 zzZ 就是它；完整说法在悬停提示与读屏里。
+      // 答完一轮是常态，行尾不加小标：行首的月亮星星就是它；完整说法在悬停提示与读屏里。
       return ''
     case 'offline':
       return t('agentWork.status.offline')
@@ -108,15 +119,23 @@ function mainLabel(s: Session): string {
   return s.agent
 }
 // 悬停提示：名称 · 状态 · 智能体名 · 模型 · 电脑，有最近进展再接在后面。模型读不到就不写这一段。
+const { labelsFor } = useModelLabels()
+// 悬停里的模型写显示名：会话自己带的名字优先，其次这台电脑上报的名字表，都没有才是取值本身（去掉服务商前缀）。
+function rowModel(s: Session): string {
+  const raw = s.model?.trim() ?? ''
+  if (!raw) return ''
+  return s.runtimeOptions?.modelLabel?.trim() || modelDisplayName(raw, { ...labelsFor(s.machineId, s.agent), ...choiceLabels(s.runtimeOptions?.choices) })
+}
 function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   const st = role === 'former' ? 'ended' : agentWorkStatus(s)
   let state: string
   if (s.task?.tidy === 'tidying') state = t('tasks.chip.tidying')
   else if (s.task?.tidy === 'offline') state = t('tasks.end.waitingOnline')
   else if (st === 'stopped') state = statusChip(s)
+  else if (holdKind(holdsOf(s))) state = holdFullText(holdsOf(s))
   else state = agentWorkTip(st)
   const parts = [role === 'main' || role === 'former' ? sessionTreeLabel(s) : agentWorkLabel(s), state, agentDisplayOf(s.agent) ?? s.agent]
-  if (s.model?.trim()) parts.push(s.model.trim())
+  if (rowModel(s)) parts.push(rowModel(s))
   parts.push(fleet.machineLabel(s.machineId))
   if (s.lastNotice?.text?.trim()) parts.push(s.lastNotice.text.trim())
   return parts.filter(Boolean).join(' · ')
@@ -138,7 +157,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
       @click="emit('select', group.main)"
       @keydown.enter="emit('select', group.main)"
     >
-      <AgentMark :session="group.main" :status="agentWorkStatus(group.main)" />
+      <AgentMark :session="group.main" :status="agentWorkStatus(group.main)" :hold="holdKind(holdsOf(group.main))" :hold-text="holdFullText(holdsOf(group.main))" />
       <span class="tt-main-tag" :title="t('tasks.main.hint')">{{ t('tasks.main.tag') }}</span>
       <span class="tt-row-name">{{ mainLabel(group.main) }}</span>
       <span
@@ -180,7 +199,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
       @click="emit('select', s)"
       @keydown.enter="emit('select', s)"
     >
-      <AgentMark :session="s" :status="agentWorkStatus(s)" />
+      <AgentMark :session="s" :status="agentWorkStatus(s)" :hold="holdKind(holdsOf(s))" :hold-text="holdFullText(holdsOf(s))" />
       <span
         v-if="s.task?.coordinator"
         class="tt-coord-tag"
@@ -280,7 +299,7 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   color: var(--ink);
 }
 .tt-row-name {
-  flex: 1 1 auto;
+  flex: 1 1000 auto;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -326,18 +345,27 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   color: var(--ink-2);
   background: color-mix(in srgb, var(--ink) 12%, transparent);
 }
-/* zzZ 的描边与行底同色：悬停、选中时跟着换。 */
+/* 行首角标的圆底与行底同色：悬停、选中时跟着换。 */
 .tt-row {
-  --zz-halo: var(--paper-2);
+  --mark-halo: var(--paper-2);
 }
 .tt-row:hover {
-  --zz-halo: var(--paper-3);
+  --mark-halo: var(--paper-3);
 }
 .tt-row.sel {
-  --zz-halo: var(--azure-wash);
+  --mark-halo: var(--azure-wash);
 }
+/* 🔴 行尾这几块（状态胶囊 / 草稿 / 上下文 / 交接）原先都是 flex:none：名字缩到 0 之后它们的总宽还能超出行宽，
+   把侧栏滚动容器撑出横向滚动条——交接按钮悬停才出现、或主对话结束后常显时尤其明显。
+   现在都允许收缩（min-width:0 + 裁切），而名字的收缩系数拉到 1000：先由名字吃掉全部不足，
+   缩到 0 才轮到它们，所以宽度够用时这几块一像素都不会被裁。
+   （系数不能写成 0.01 这类小数：flex 规范规定未冻结项的系数之和小于 1 时只吸收对应比例的溢出，名字冻结后它们几乎不缩。） */
 .tt-chip {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 10px;
   line-height: 1;
   border-radius: 4px;
@@ -355,10 +383,13 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
   background: color-mix(in srgb, var(--verm-ink) 10%, transparent);
 }
 /* 「草稿」小标：输入框里留着没发出的话；不截断、不变色。 */
-.tt-draft { flex: none; display: inline-flex; align-items: center; gap: 3px; margin-left: auto; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
+.tt-draft { flex: 0 1 auto; min-width: 0; overflow: hidden; display: inline-flex; align-items: center; gap: 3px; margin-left: auto; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
 .tt-draft .wb-ico { width: 10px; height: 10px; }
 .tt-ctx {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -412,7 +443,11 @@ function rowTitle(s: Session, role: 'main' | 'member' | 'former'): string {
 }
 /* 交接按钮：平时悬停才出现；需要时（主对话结束 / 上下文过线）常显。 */
 .tt-handoff {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   display: none;
   font: inherit;
   font-size: 10.5px;

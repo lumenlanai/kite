@@ -1004,6 +1004,7 @@ func (a *App) buildActionResourceSnapshotIn(
 // 给领队一份空清单只会让它以为无从选起。缓存不可用、读失败一样静默跳过：
 // 这一段没有不影响派发，编一段出来才会出事。
 func (a *App) fillAgentRunOptions(ctx context.Context, targets []ActionResourceTargetSnapshot) {
+	defer a.labelTargetModels(ctx, "", targets) // 先登记、后执行：等清单都贴完再按最终的模型取显示名
 	defer a.applyReadinessResourceTargets(targets)
 	if a.agentOptions == nil || len(targets) == 0 {
 		return
@@ -1833,13 +1834,14 @@ func (a *App) spawnActionWorker(
 	if appMCP != nil && appMCP.Hub != nil {
 		appMCP.Preload = append([]string(nil), order.ResourcePlan.PreloadTools...)
 	}
+	orderModel, _ := a.readStoredModel(ctx, caller.owner, order.TargetMachine, order.TargetAgent, order.Model)
 	start := wire.SessionStart{
 		RequestID: requestID, RequestedSessionID: sessionID,
 		MachineID: order.TargetMachine, Agent: order.TargetAgent,
 		Workspace: plan.CanonicalWorkspace, PermissionMode: permissionMode,
 		StartedBy: caller.owner, InitialPrompt: initialPrompt, Transport: wire.SessionTransportPTY,
 		InitialPromptClass: wire.ConvClassDispatch,
-		Model:              order.Model, Effort: order.Effort,
+		Model:              orderModel, Effort: order.Effort,
 		AppMCP: appMCP, AppEnv: appEnv, AppMCPUnavailable: appsUnavailable, WorkspacePolicy: workspacePolicy,
 		ActionProjectID: caller.project.ID, ActionWorkOrderID: order.ID,
 		ActionRole: wire.ActionRoleWorker, ActionAttempt: claim.Attempt,

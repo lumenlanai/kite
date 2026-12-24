@@ -65,7 +65,7 @@ func (a *App) sweepMembersWaitingHost(ctx context.Context, now time.Time) {
 			if !ok || t.Owner != ev.Owner || !t.hasCodename() || t.EndedAt != nil || t.DeletedAt != nil {
 				continue
 			}
-			recipient := a.memberRecipient(member)
+			recipient := a.memberRecipient(nil, member)
 			if recipient == "" || isHoldRecipient(recipient) {
 				continue
 			}
@@ -123,7 +123,7 @@ func memberWaitingKey(taskID, subject, ref string) string {
 }
 
 func (a *App) emitMemberWaitingHost(ctx context.Context, t AgentTask, member Session, subject, ref string, since, now time.Time) error {
-	recipient := a.memberRecipient(member)
+	recipient := a.memberRecipient(nil, member)
 	locale := a.agentLocaleOf(recipient)
 	n := int(now.Sub(since) / time.Minute)
 	params := agenttext.P{"action": t.Codename, "lane": member.TaskLane, "n": strconv.Itoa(n)}

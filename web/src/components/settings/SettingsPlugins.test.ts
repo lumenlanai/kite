@@ -8,6 +8,8 @@ import { dismissToast, useToasts } from '../../composables/useToast'
 import { installTestAuth } from '../../test/auth.fixture'
 import { config } from '../../api/config'
 import { pluginsLink } from '../plugins/pluginsLink'
+import { pluginMenu } from '../plugins/pluginMenu'
+import { useUiModeStore } from '../../stores/uiMode'
 import { pluginsApi, PluginUpdateChangedError, type PluginView } from '../../api/plugins'
 
 // 判据 C23（界面）+ C26（网页）+ C27（网页）：设置 · 插件。走真实的 REST 客户端与真实的设置弹框，只在 fetch 这一层换成假服务端
@@ -31,7 +33,7 @@ const held: Record<string, (() => void)[]> = {}
 let holdPath = ''
 
 const reply = (status: number, data: unknown = {}, type = 'application/json') => ({
-  ok: status < 400, status, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? type : null) }, json: async () => data, blob: async () => new Blob(['<svg/>']),
+  ok: status < 400, status, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? type : null) }, json: async () => JSON.parse(JSON.stringify(data)) as unknown, text: async () => JSON.stringify(data), blob: async () => new Blob(['<svg/>']),
 }) as unknown as Response
 
 const catalogPage = (cat: string, cursor: string, q: string): Json => {
@@ -79,7 +81,17 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
   const up = /^\/plugins\/([^/:]+):upgrade$/.exec(p)
   if (method === 'POST' && up) {
     if (body.previewHash !== `h-${nextVersion}`) return reply(409, { code: 'plugin_preview_stale' })
-    return reply(200, { status: 'upgraded', plugin: { ...store.find((x) => x.installId === up[1]), version: nextVersion, availableVersion: undefined } })
+    // 提交后先交回原来的版本，新版本准备好才换过去。
+    const hit = store.find((x) => x.installId === up[1])!
+    if (hit.installId === 'ad_w') return reply(200, { status: 'upgraded', plugin: { ...hit, code: undefined } })
+    const before = { ...hit }
+    Object.assign(hit, { version: nextVersion, availableVersion: undefined })
+    return reply(200, { status: 'upgraded', plugin: before })
+  }
+  if (method === 'POST' && p === '/plugins') {
+    const added = base({ installId: 'ad_beta', name: 'beta', displayName: lt('乙发信') })
+    store.push(added)
+    return reply(200, { status: 'installed', plugin: added })
   }
   const del = /^\/plugins\/([^/:]+)$/.exec(p)
   if (method === 'DELETE' && del) { store = store.filter((x) => x.installId !== del[1]); return reply(200, {}) }
@@ -104,7 +116,7 @@ const tabs = () => $$(`${tid('plugins-tabs')} [role="tab"]`)
 const clickTab = async (i: number) => { tabs()[i]!.dispatchEvent(new MouseEvent('click', { bubbles: true })); await wait() }
 const selectedTab = () => tabs().find((x) => x.getAttribute('aria-selected') === 'true')?.textContent?.trim() ?? ''
 const groupIds = () => $$('[data-testid^="plugins-group-"]').map((x) => x.getAttribute('data-testid'))
-const rows = (group: string) => $$(`${tid(`plugins-group-${group}`)} [data-testid^="plugins-row-"]`).filter((x) => !x.getAttribute('data-testid')!.startsWith('plugins-row-more')).map((x) => x.getAttribute('data-testid')!.replace('plugins-row-', ''))
+const rows = (group: string) => $$(`${tid(`plugins-group-${group}`)} [data-testid^="plugins-row-"]`).filter((x) => !/^plugins-row-(more|open)-/.test(x.getAttribute('data-testid')!)).map((x) => x.getAttribute('data-testid')!.replace('plugins-row-', ''))
 const INTERNAL = /__|MCP|Skill|mcp_|ad_|skill_|svc_/
 const toasts = () => useToasts().items.value.map((x) => x.message)
 
@@ -123,7 +135,8 @@ beforeEach(() => {
   for (const x of useToasts().items.value) dismissToast(x.id)
   store = [
     base({ installId: 'ad_a', name: 'alpha', displayName: lt('甲云', 'Cloud A'), category: 'ops', serviceId: 'svc_a', iconSha256: 'sha-a', permissions: { tools: [], hosts: [], runOptions: [] } }),
-    base({ installId: 'ad_nb', name: 'nb', displayName: lt('丁登录', 'Login D'), category: 'product', credentialState: 'expired', credentialLabel: lt('丁账号') }),
+    base({ installId: 'ad_ops', name: 'ops', displayName: lt('运维', 'Ops'), category: 'ops', source: 'builtin', app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' } }),
+    base({ installId: 'ad_nb', name: 'nb', displayName: lt('丁登录', 'Login D'), category: 'product', credentialState: 'expired' }),
     base({
       installId: 'svc_mine', kind: 'custom_tools', name: 'mine', displayName: lt('我的服务', 'My service'), source: 'custom', serviceId: 'svc_mine', category: 'other',
       custom: { endpointHost: 'api.example.test', authKind: 'token', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] }, credentialState: 'ready',
@@ -139,6 +152,7 @@ beforeEach(() => {
   URL.revokeObjectURL = vi.fn()
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia
   Element.prototype.scrollIntoView = () => {}
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.setAttribute('open', '') } // jsdom 没有
 })
 afterEach(() => {
   config.mock = mockWas
@@ -150,12 +164,13 @@ afterEach(() => {
 it('设置 · 插件：入口、两个页签、目录请求、图标、从地址安装、已下载分节、流程不叠弹框、卸载、自建说明与只读项', async () => {
   const { default: SettingsDialog } = await import('./SettingsDialog.vue')
   const { useSettingsUiStore } = await import('../../stores/settingsUi')
-  const router = createRouter({ history: createMemoryHistory(), routes: ['/', '/ops', '/trust'].map((path) => ({ path, component: { template: '<div />' } })) })
+  const router = createRouter({ history: createMemoryHistory(), routes: ['/', '/apps/ops', '/trust'].map((path) => ({ path, component: { template: '<div />' } })) })
   await router.push('/')
   const pinia = createPinia()
   setActivePinia(pinia)
   const ui = useSettingsUiStore()
   ui.openAt('plugins')
+  store.push(base({ installId: 'ad_soon', name: 'soon', displayName: lt('日程助手', 'Calendar helper'), credentialState: 'ready', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆', 'Sailboard'), connect: [{ id: 'login', kind: 'oauth', label: lt('授权', 'Sign in'), recipients: [], scopes: [] }] }, connection: { status: 'expiring', methodId: 'login', account: 'lin' } }))
   w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
   await wait(50)
   await vi.waitFor(() => expect($(tid('plugins-ready'))).not.toBeNull())
@@ -167,10 +182,11 @@ it('设置 · 插件：入口、两个页签、目录请求、图标、从地址
   expect(baseline).toBeGreaterThan(0)
 
   // ── 两个页签：默认「全部」；「全部」不搜索时每一类各发一次目录请求（带 category、不带 q 与 cursor） ──
-  expect(tabs().map((x) => x.textContent!.replace(/\s/g, ''))).toEqual(['全部', '已下载1'])
+  expect(tabs().map((x) => x.textContent!.replace(/\s/g, ''))).toEqual(['全部', '已下载2'])
   expect(selectedTab()).toBe('全部')
   expect(catalogReqs().sort()).toEqual(['?category=ops', '?category=other', '?category=product'])
   expect(['ops', 'product', 'other'].map((k) => !!$(tid(`plugins-sec-${k}`)))).toEqual([true, true, true])
+  expect($(tid('plugins-sec-product'))!.textContent).toContain('生态产品')
   const FIND_STATE = /^plugins-find-(url|results|failed|loading)$/
 const findItems = (root: string) => $$(`${root} [data-testid^="plugins-find-"]`).map((x) => x.getAttribute('data-testid')!).filter((x) => !FIND_STATE.test(x) && !x.startsWith('plugins-find-add-')).map((x) => x.replace('plugins-find-', ''))
 const opsItems = () => findItems(tid('plugins-sec-ops'))
@@ -254,10 +270,28 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
 
   // ── 「已下载」：需要你处理的单列最上一节且不再出现在形态节里；三种形态按节列出；页签旁的数字等于「需要你处理」的项数 ──
   await clickTab(1)
-  expect(groupIds()).toEqual(['plugins-group-need', 'plugins-group-package', 'plugins-group-custom_tools', 'plugins-group-custom_guide'])
-  expect([rows('need'), rows('package'), rows('custom_tools'), rows('custom_guide')]).toEqual([['ad_nb'], ['ad_a'], ['svc_mine'], ['sk_g', 'sk_h', 'sk_ro']])
-  expect(tabs()[1]!.textContent!.replace(/\s/g, '')).toBe('已下载1')
+  expect(groupIds()).toEqual(['plugins-group-need', 'plugins-group-app', 'plugins-group-package', 'plugins-group-custom_tools', 'plugins-group-custom_guide'])
+  expect([rows('need'), rows('app'), rows('package'), rows('custom_tools'), rows('custom_guide')]).toEqual([['ad_nb', 'ad_soon'], ['ad_ops'], ['ad_a'], ['svc_mine'], ['sk_g', 'sk_h', 'sk_ro']])
+  expect(tabs()[1]!.textContent!.replace(/\s/g, '')).toBe('已下载2')
   expect(pane().textContent).not.toMatch(INTERNAL)
+  await click(tid('plugins-row-ad_soon'))
+  expect($(tid('plugin-primary'))!.textContent).toBe('重新连接')
+  await click(tid('plugins-crumb-root'))
+
+  // ── 应用：单独一组、行上有「应用」标；详情的「在顶栏」三个动作只经账号偏好保存，保存结果是浮层、不挤动页面 ──
+  expect($(`${tid('plugins-row-ad_ops')} .pvo-app`)!.textContent).toBe('应用')
+  const saveNav = vi.spyOn(useUiModeStore(), 'saveAppNav').mockResolvedValue(true)
+  await click(tid('plugins-row-ad_ops'))
+  expect($(tid('plugin-app-badge'))!.textContent).toBe('应用')
+  const navCard = $(tid('plugin-app-nav'))!
+  const navShape = navCard.querySelectorAll('*').length
+  await click(tid('plugin-nav-home'))
+  await click(tid('plugin-nav-toggle'))
+  expect(saveNav.mock.calls.map(([n]) => n)).toEqual([{ order: ['ops'], hidden: [], home: 'ops' }, { order: ['ops'], hidden: ['ops'], home: '' }])
+  expect([toasts(), navCard.querySelectorAll('*').length]).toEqual([['已更新顶栏', '已更新顶栏'], navShape])
+  for (const x of useToasts().items.value) dismissToast(x.id)
+  await click(tid('plugins-crumb-root'))
+  expect(selectedTab().replace(/\s|\d/g, '')).toBe('已下载')
 
   // 「⋮」停用一项：它仍在原节、原位置（节在读取时定下）；提示渲染在浮层容器里，各节子节点数与顺序不变
   const shapeOf = () => $$('[data-testid^="plugins-group-"]').map((g) => `${g.getAttribute('data-testid')}:${[...g.querySelectorAll('[data-testid^="plugins-row-"]')].map((x) => x.getAttribute('data-testid')).join(',')}:${g.children.length}`)
@@ -299,7 +333,7 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   // 运维类插件详情有「去运维页」，导航到 /ops?service=<serviceId>；非运维类没有这一行
   expect($(tid('plugin-ops-row'))).not.toBeNull()
   await click(tid('plugin-go-ops'))
-  expect(router.currentRoute.value.fullPath).toBe('/ops?service=svc_a')
+  expect(router.currentRoute.value.fullPath).toBe('/apps/ops?service=svc_a')
   await router.push('/?settings=plugins&plugin=svc_mine&focus=egress')
   ui.openAt('plugins')
   await wait()
@@ -353,28 +387,238 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   await click(tid('plugin-confirm-go'))
   expect(reqs.filter((r) => r.method === 'DELETE').map((r) => r.path)).toEqual(['/plugins/ad_nb'])
   expect(selectedTab().replace(/\s|\d/g, '')).toBe('已下载')
-  expect(rows('need')).toEqual([])
+  expect(rows('need')).toEqual(['ad_soon'])
   expect(rows('package')).toEqual(['ad_a'])
-  expect(groupIds()).not.toContain('plugins-group-need')
 
   // 英文文案：插件页里不留中文（专名除外）
   locale.value = 'en'
   await wait()
   expect(pane().textContent!.replace(/甲云|我的服务|发版说明|值班说明|别人写的说明|平台组|发版前|值班时|任何时候/g, '')).not.toMatch(/[一-鿿]/)
 
-  // 第三方更新：先检查一次更新拿确认哈希，再带着它提交；新版本在这之间又换了，就不提交，带回最新内容。
-  const third = base({ installId: 'ad_t', name: 'third', source: 'third_party', availableVersion: '1.1.0' })
-  store.push(third)
-  nextVersion = '1.1.0'
-  reqs = []
-  const upgraded = await pluginsApi.upgrade(third as unknown as PluginView)
-  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update', 'POST /plugins/ad_t:upgrade'])
-  expect(reqs[1]!.body).toEqual({ version: '1.1.0', previewHash: 'h-1.1.0' })
-  expect(upgraded.version).toBe('1.1.0')
-  nextVersion = '1.2.0'
-  reqs = []
-  const changed = await pluginsApi.upgrade(third as unknown as PluginView).catch((e: unknown) => e)
-  expect(changed).toBeInstanceOf(PluginUpdateChangedError)
-  expect((changed as PluginUpdateChangedError).plugin.availableVersion).toBe('1.2.0')
-  expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /plugins/ad_t:check-update'])
+  // ── 装好提示：写清新开的对话就能用（上面已切到英文，这里看英文那句） ──
+  for (const x of useToasts().items.value) dismissToast(x.id) // 上一步卸载的提示还在，先收掉
+  await clickTab(0)
+  await click(tid('plugins-find-add-beta'))
+  await click(tid('plugin-install'))
+  await vi.waitFor(() => expect(toasts()).toEqual(['Installed 乙发信. New conversations can use it.']))
+  for (const x of useToasts().items.value) dismissToast(x.id)
+  await click(tid('plugins-crumb-root'))
+  await clickTab(1)
+
+  // 应用行的「打开」：关掉设置、去 /apps/{名字}
+  await click(tid('plugins-row-open-ad_ops'))
+  expect(router.currentRoute.value.path).toBe('/apps/ops')
+
+  // 更新：官方与第三方都先检查一次更新拿确认哈希，再带着它提交；新版本在这之间又换了，就不提交，带回最新内容。
+  for (const [id, source] of [['ad_t', 'third_party'], ['ad_o', 'official']] as const) {
+    const old = base({ installId: id, name: id, source, availableVersion: '1.1.0' })
+    store.push({ ...old })
+    nextVersion = '1.1.0'
+    reqs = []
+    const upgraded = await pluginsApi.upgrade({ ...old } as unknown as PluginView)
+    expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual([`POST /plugins/${id}:check-update`, `POST /plugins/${id}:upgrade`, `GET /plugins/${id}`])
+    expect(reqs[1]!.body).toEqual({ version: '1.1.0', previewHash: 'h-1.1.0' })
+    expect(upgraded.version).toBe('1.1.0')
+    nextVersion = '1.2.0'
+    reqs = []
+    const changed = await pluginsApi.upgrade(old as unknown as PluginView).catch((e: unknown) => e)
+    expect(changed).toBeInstanceOf(PluginUpdateChangedError)
+    expect((changed as PluginUpdateChangedError).plugin.availableVersion).toBe('1.2.0')
+    expect((await pluginsApi.checkUpdate(old as unknown as PluginView)).availableVersion).toBe('1.2.0')
+    expect(reqs.map((r) => `${r.method} ${r.path}`)).toEqual([`POST /plugins/${id}:check-update`, `POST /plugins/${id}:check-update`])
+  }
+
+  // 等着连接时更新没办成：更新期间没有码，码一回来就说没成，不一直等。
+  const waiting = base({ installId: 'ad_w', name: 'w', state: 'installing', code: 'mcp_binding_required', availableVersion: '1.2.0' })
+  store.push(waiting)
+  await expect(pluginsApi.upgrade({ ...waiting } as unknown as PluginView)).rejects.toMatchObject({ code: 'mcp_binding_required' })
+
+  // 「更多」菜单：等着连接账号又有新版本，能更新、不能停用；连好在用的能停用，更新已在提示条上，不重复。
+  const menu = (over: Json) => pluginMenu(base({ availableVersion: '1.1.0', ...over }) as unknown as PluginView, () => {}).map((x) => x.testid)
+  expect(menu({ state: 'installing', credentialState: 'needs_binding', connection: { status: 'not_connected' } })).toEqual(['plugin-upgrade', 'plugin-records', 'plugin-uninstall'])
+  expect(menu({})).toEqual(['plugin-records', 'plugin-disable', 'plugin-uninstall'])
+}, 20_000) // 一整条走完入口、安装、卸载、升级的长流程，默认 5 秒在负载下不够
+
+it('安装并连接账号：点下去当场开窗，装好才换成授权页；装失败关窗；取消带这一次的编号；登记应用换掉在用的要再点一次', async () => {
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  const { useSettingsUiStore } = await import('../../stores/settingsUi')
+  const site = { connectSite: lt('云帆', 'Sailboard') }
+  const oauth = { id: 'login', kind: 'oauth', label: lt('授权'), recipients: [{ kind: 'kite_signs', hosts: ['api.example.test'] }], scopes: [] }
+  const perms = (m: Json) => ({ tools: [], hosts: [], runOptions: [], ...site, connect: [m] })
+  const view = (m: Json, connection: Json) => base({ installId: 'ad_beta', name: 'beta', displayName: lt('乙看板'), credentialState: 'needs_binding', permissions: perms(m), connection })
+  const URL_AUTH = 'https://auth.example.test/authorize?state=s1'
+  let installOk = false
+  let handed = true
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const p = url.replace(/^\/api/, '')
+    const put = (x: Json) => { store = [...store.filter((y) => y.installId !== 'ad_beta'), x]; return x }
+    if (p === '/plugins/inspect') {
+      const pv = preview('beta')
+      const m = handed ? { ...oauth, recipients: [{ kind: 'plugin_per_call', hosts: ['api.example.test'] }] } : oauth
+      return reply(200, { ...pv, listing: { ...(pv.listing as Json), source: 'third_party' }, permissions: { ...perms(m), runOptions: handed ? ['machine'] : [] } })
+    }
+    const real = await fake(url, init)
+    if (p === '/plugins' && init?.method === 'POST') { if (!installOk) return reply(500, { code: 'x' }); return reply(200, { status: 'installed', plugin: put(view(oauth, { status: 'not_connected' })) }) }
+    if (p.endsWith('/connection/start')) return reply(200, { authorizeUrl: URL_AUTH, plugin: put(view(oauth, { status: 'authorizing', methodId: 'login', flowId: 'fl_7' })) })
+    if (p.endsWith('/connection/cancel')) return reply(200, put(view({ ...oauth, app: { ready: false, canManage: true } }, { status: 'not_connected', lastOutcome: 'canceled' })))
+    if (p.endsWith('/connection/app')) return (JSON.parse(init!.body as string) as Json).confirm ? reply(200, put(view(oauth, { status: 'not_connected' }))) : reply(409, { code: 'connect_app_in_use', affected: 3 })
+    return real
+  }))
+  const windows: { closed: boolean; at: string; postsBefore: number }[] = []
+  vi.stubGlobal('open', vi.fn(() => {
+    const rec = { closed: false, at: '', postsBefore: reqs.filter((r) => r.method === 'POST' && r.path === '/plugins').length }
+    windows.push(rec)
+    return { document: { title: '', body: {} }, opener: window, close: () => { rec.closed = true }, location: { replace: (u: string) => { rec.at = u } } }
+  }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+  await router.push('/')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useSettingsUiStore().openAt('plugins')
+  w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
+  await vi.waitFor(() => expect($(tid('plugins-find-add-beta'))).not.toBeNull())
+  // 第三方插件拿不拿得到你填的内容、在哪里运行，照它自己的声明说。
+  await click(tid('plugins-find-add-beta'))
+  expect($(tid('plugin-add-confirm'))!.textContent).toContain('它会在你选的电脑上运行，能读到你给它的凭据。')
+  await click(tid('plugin-back'))
+  handed = false
+  await click(tid('plugins-find-add-beta'))
+  expect($(tid('plugin-add-confirm'))!.textContent).toContain('它会在云端运行，接触不到你的密钥。')
+  await click(tid('plugin-install'))
+  expect(windows).toEqual([{ closed: true, at: '', postsBefore: 0 }])
+  installOk = true
+  await click(tid('plugin-install'))
+  await vi.waitFor(() => expect(windows[1]).toEqual({ closed: false, at: URL_AUTH, postsBefore: 1 }))
+  await vi.waitFor(() => expect($(tid('plugin-connect-cancel'))).not.toBeNull())
+  expect(document.body.innerHTML).not.toContain('state=s1')
+  await click(tid('plugin-connect-cancel'))
+  expect(reqs.find((r) => r.path === '/plugins/ad_beta/connection/cancel')!.body).toEqual({ flowId: 'fl_7' })
+  await type(tid('vault-field-id'), 'cid')
+  await type(tid('vault-field-secret'), 'shh')
+  await click(tid('plugin-connect-go'))
+  expect($(tid('plugin-connect-status'))!.textContent).toBe('有 3 个人正用原来的应用连着，换掉后他们要重新连接。')
+  await click(tid('plugin-connect-go'))
+  expect(reqs.filter((r) => r.path.endsWith('/connection/app')).map((r) => [r.method, r.body])).toEqual([
+    ['PUT', { methodId: 'login', clientId: 'cid', clientSecret: 'shh' }], ['PUT', { methodId: 'login', clientId: 'cid', clientSecret: 'shh', confirm: true }],
+  ])
+  expect($(tid('plugin-connect-app'))).toBeNull()
 })
+
+it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上弹出更换框，找不到就说明；保管应用里的先换值，要重新允许时打开它的框并预选那一把', async () => {
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  const { default: KeyEditDialog } = await import('../keytail/KeyEditDialog.vue')
+  const { default: KeytailFrame } = await import('../keytail/KeytailFrame.vue')
+  const { default: VaultKeyDialog } = await import('./VaultKeyDialog.vue')
+  const { useSettingsUiStore } = await import('../../stores/settingsUi')
+  const { useWebCapsStore } = await import('../../stores/webCaps')
+  const field = { key: 'token', label: lt('访问令牌', 'Access token'), secret: true }
+  const m = { id: 'token', kind: 'secret', label: lt('填访问令牌'), recipients: [{ kind: 'kite_signs', hosts: ['api.example.test'] }], checked: true, vaultType: 'sailboard/token', fields: [field] }
+  store = [base({ installId: 'ad_key', serviceId: 'svc_key', name: 'key', displayName: lt('看板助手'), credentialState: 'expired', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [m] }, connection: { status: 'expired', methodId: 'token', account: 'lin' } }),
+    base({ installId: 'ad_moved', name: 'moved', displayName: lt('搬家插件'), state: 'installing', source: 'third_party', runOn: { kind: 'machine', machineId: 'm1', machineName: '台式机' }, credentialState: 'needs_binding', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [{ ...m, recipients: [{ kind: 'service', hosts: ['new.example.test'] }] }] }, connection: { status: 'expired', methodId: 'token', account: 'lin' } }),
+    base({ installId: 'ad_slow', name: 'slow', displayName: lt('慢插件'), state: 'installing', source: 'third_party', credentialState: 'ready', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [{ ...m, recipients: [{ kind: 'service', hosts: ['slow.example.test'] }] }] }, connection: { status: 'connected', methodId: 'token', account: 'lin' } }),
+    base({ installId: 'ad_old', name: 'old', displayName: lt('旧电脑插件'), credentialState: 'needs_binding', permissions: { tools: [], hosts: [], runOptions: [], connectSite: lt('云帆'), connect: [{ ...m, unavailable: 'connect_host_update_required' }] }, connection: { status: 'not_connected' } }),
+    base({ installId: 'ad_up', name: 'up', displayName: lt('慢更新'), availableVersion: '1.1.0' }),
+    base({ installId: 'svc_new', kind: 'custom_tools', name: 'new', displayName: lt('新服务'), source: 'custom', serviceId: 'svc_new', code: 'catalog_unread', credentialState: 'needs_binding', custom: { endpointHost: 'api.example.test', authKind: 'oauth', audience: { scope: 'user' }, when: '', body: '', toolRefs: [] } })]
+  const item = (id: string, usedBy: Json[]) => ({ id, name: `令牌 ${id}`, kind: 'plugin_secret', site: lt('云帆'), type: lt('访问令牌'), fields: [field], status: 'ok', usedBy, actions: ['replace', 'delete'], generation: 1 })
+  nextVersion = '1.1.0'
+  let used = 'ad_key'
+  let allow = false
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const p = url.replace(/^\/api/, '')
+    if (p === '/vault/items') return reply(200, { items: [item('v_1', [])], total: 2, needCount: 0, types: [], next: 'n2' })
+    if (p === '/vault/items?cursor=n2') return reply(200, { items: [item('v_2', [{ installId: used, name: '看板助手' }])], total: 2, needCount: 0, types: [] })
+    if (p === '/plugins/ad_up:upgrade') return reply(200, { status: 'upgraded', plugin: store.find((x) => x.installId === 'ad_up') })
+    if (p === '/plugins/ad_key/connection/credential') { return reply(200, { credentialId: 'c_9', name: '团队令牌', needsAllow: allow }) }
+    return fake(url, init)
+  }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+  await router.push('/?plugin=ad_key')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const caps = useWebCapsStore()
+  Object.assign(caps, { answered: true, mcpCredentialVault: false })
+  const ui = useSettingsUiStore()
+  ui.openAt('plugins')
+  w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
+  await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('更换密钥'))
+  expect($(tid('plugin-note'))!.textContent).toContain('云帆不再接受这份密钥，更换后智能体才能继续用「看板助手」。')
+  await click(tid('plugin-primary'))
+  // 在后面一页里找到，原地弹框：没换页，地址没变。
+  await vi.waitFor(() => expect($(tid('vault-key-dialog'))?.textContent).toContain('令牌 v_2'))
+  expect([ui.activeTab, router.currentRoute.value.fullPath, $(tid('settings-vault'))]).toEqual(['plugins', '/', null])
+  await click(`${tid('vault-key-dialog')} footer button`)
+  await vi.waitFor(() => expect($(tid('vault-key-dialog'))).toBeNull())
+  used = 'ad_other'
+  await click(tid('plugin-primary'))
+  await vi.waitFor(() => expect(toasts()).toContain('没找到这份密钥，可能已经删除'))
+  expect($(tid('vault-key-dialog'))).toBeNull()
+
+  Object.assign(caps, { mcpCredentialVault: true })
+  await click(tid('plugin-conn-replace'))
+  await vi.waitFor(() => expect(w.findComponent(KeyEditDialog).exists()).toBe(true))
+  expect(w.findComponent(KeyEditDialog).props()).toMatchObject({ mode: 'rotate', credentialId: 'c_9', name: '团队令牌' })
+  expect($(tid('plugin-conn-key'))!.textContent).toBe('密钥：团队令牌 · 密钥保管应用')
+  allow = true
+  w.findComponent(KeyEditDialog).vm.$emit('done', 'updated')
+  await vi.waitFor(() => expect($(tid('plugin-connect'))).not.toBeNull())
+  expect(w.findComponent(KeyEditDialog).exists()).toBe(false)
+  expect(w.findComponent(KeytailFrame).props('path')).toMatch(/^\/embed\/mcp\/bind\?[^#]*#cap=[^&]+&cred=c_9$/)
+  expect(toasts()).toContain('密钥已更换，再点一次「允许」，插件就能用新的')
+
+  Object.assign(caps, { mcpCredentialVault: false }); used = 'ad_key' // 自带保险箱：换好后账号行当场写明是哪一把
+  await router.push('/?settings=plugins&plugin=ad_key')
+  await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('更换密钥'))
+  await click(tid('plugin-primary'))
+  await vi.waitFor(() => expect(w.findComponent(VaultKeyDialog).exists()).toBe(true))
+  Object.assign(store.find((x) => x.installId === 'ad_key')!, { credentialState: 'ready', connection: { status: 'connected', methodId: 'token', account: 'lin', vaultItem: { id: 'v_2', name: '令牌 v_2' } } })
+  w.findComponent(VaultKeyDialog).vm.$emit('saved')
+  await vi.waitFor(() => expect([$(tid('plugin-conn-key'))?.textContent, $(tid('plugin-note'))]).toEqual(['密钥：令牌 v_2 · 保险箱', null]))
+  await router.push('/?settings=plugins&plugin=ad_old') // 那台电脑上的云鸢太旧：详情和连接页都说要先更新
+  await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('去更新'))
+  expect($(tid('plugin-note'))!.textContent).toContain('这台电脑上的云鸢更新后才能用「旧电脑插件」。')
+  await router.push('/?settings=plugins&plugin=ad_old&open=signin')
+  await vi.waitFor(() => expect([$(tid('plugin-connect-status'))?.textContent, $(tid('plugin-connect-go'))?.textContent?.trim()]).toEqual(['这台电脑上的云鸢更新后才能用「旧电脑插件」。', '去更新']))
+
+  // 自建服务还没登录时读不到能力：要做的是登录，不是重新读取。
+  await router.push('/?settings=plugins&plugin=svc_new')
+  await vi.waitFor(() => expect($(tid('plugin-detail'))!.getAttribute('data-kind')).toBe('custom_tools'))
+  expect($(tid('plugin-primary'))!.textContent).toBe('登录')
+  await click(tid('plugin-primary'))
+  expect($(tid('plugin-signin'))!.getAttribute('data-auth')).toBe('oauth')
+
+  // 更新后密钥要交给新的地方：密钥没坏，要的是重新连接，不是更换。
+  await router.push('/?settings=plugins&plugin=ad_moved')
+  await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toBe('重新连接'))
+  expect($(tid('plugin-state'))!.textContent).toBe('需要你处理')
+  expect($(tid('plugin-detail'))!.textContent).toContain('它只在你的电脑上运行')
+  // 还没同意交给新的地方，就不说已经交给了它。
+  expect($(tid('plugin-connection'))!.textContent).toContain('lin')
+  expect($(tid('plugin-connection'))!.textContent).not.toContain('new.example.test')
+
+  // 装好时没有推送：详情开着，状态自己从「正在安装」换过来。
+  await router.push('/?settings=plugins&plugin=ad_slow')
+  await vi.waitFor(() => expect($(tid('plugin-state'))!.textContent).toContain('正在安装'))
+  expect($(tid('plugin-connection'))!.textContent).toContain('授权已交给 slow.example.test')
+  expect($(tid('plugin-detail'))!.textContent).toContain('它在云端运行')
+  store.find((x) => x.installId === 'ad_slow')!.state = 'active'
+  await vi.waitFor(() => expect($(tid('plugin-state'))!.textContent).toContain('已下载'), 4000)
+
+  // 更新等了很久还没结果：不说成了也不说没办成，留在旧版本上接着看，好了就地换过来。
+  await router.push('/?settings=plugins&plugin=ad_up')
+  await vi.waitFor(() => expect($(tid('plugin-primary'))?.textContent).toContain('1.1.0'))
+  await click(tid('plugin-primary'))
+  expect([$(tid('plugin-diff')), $(tid('plugin-confirm'))!.textContent!.includes('确认后更新到新版本。')]).toEqual([null, true])
+  for (const x of useToasts().items.value) dismissToast(x.id)
+  vi.useFakeTimers()
+  try {
+    $(tid('plugin-confirm-go'))!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(86_000)
+    expect(toasts()).toEqual(['「慢更新」还在更新，好了这里会换成新版本'])
+    expect($(tid('plugin-primary'))!.textContent).toContain('1.1.0')
+    Object.assign(store.find((x) => x.installId === 'ad_up')!, { version: '1.1.0', availableVersion: undefined })
+    await vi.advanceTimersByTimeAsync(2100)
+    expect($(tid('plugin-primary'))).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+}, 15_000) // 末尾要等一次每隔几秒的刷新

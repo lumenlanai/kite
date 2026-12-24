@@ -387,12 +387,103 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 			dc := seedOwnedMachine(a, "userA", "m1", "")
 			dc.termDeliverNativeQueueCap = true
 			ctx := context.Background()
-			raw, _ := json.Marshal(map[string]any{"actionId": taskID, "laneKey": "J", "kind": "pr", "payload": map[string]any{"title": "待审 PR", "artifacts": []submissionArtifact{{Kind: "pr", Ref: "https://github.com/lumenlanai/kite/pull/2194"}}}, "idempotencyKey": "pass-note-submit"})
-			out, err := a.agentToolCall(ctx, localSessionAgent("userA", "sMember"), sessiontools.SubmitForReview, raw)
+			member := localSessionAgent("userA", "sMember")
+			call := func(tool string, args map[string]any) (any, error) {
+				raw, _ := json.Marshal(args)
+				ctx, normalized, _, err := a.prepareToolArguments(ctx, sessiontools.DossierTools(), tool, "userA", "session:sMember", "sMember", raw, false)
+				if err != nil {
+					return nil, err
+				}
+				return a.agentToolCall(ctx, member, tool, normalized)
+			}
+			path := "报告/J.md"
+			doc, err := call(sessiontools.PutActionDoc, map[string]any{"actionId": taskID, "path": path, "content": "改动记录"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := doc.(map[string]any)["doc"].(actionFileView).Link
+			args := map[string]any{"actionId": taskID, "laneKey": "J", "kind": "report", "payload": map[string]any{}, "idempotencyKey": "report-recovery"}
+			_, err = call(sessiontools.SubmitForReview, args)
+			if err == nil || err.Error() != "submission_payload_required" {
+				t.Fatalf("missing payload: %v", err)
+			}
+			var detail struct{ Example map[string]any }
+			if json.Unmarshal(toolArgumentDetail(err), &detail) != nil {
+				t.Fatal(err)
+			}
+			if _, err = call(sessiontools.SubmitForReview, detail.Example); err != nil {
+				t.Fatalf("copy example: %v", err)
+			}
+			_, err = call(sessiontools.SubmitForReview, map[string]any{"actionId": taskID, "laneKey": "J", "kind": "report", "title": "Review", "summary": "Summary"})
+			detail.Example = nil
+			if err == nil || json.Unmarshal(toolArgumentDetail(err), &detail) != nil || !strings.Contains(mcpErrorText(err), "payload.title") || !strings.Contains(mcpErrorText(err), "payload.note") {
+				t.Fatalf("top-level fields: %v", err)
+			}
+			if _, err = call(sessiontools.SubmitForReview, detail.Example); err != nil {
+				t.Fatalf("copy relocated fields example: %v", err)
+			}
+			args["idempotencyKey"] = "report-path"
+			args["payload"] = map[string]any{"path": path}
+			report, err := call(sessiontools.SubmitForReview, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reportSubmission actionSubmission
+			if err := json.Unmarshal(report.(submitReceipt).Submission.Data, &reportSubmission); err != nil || len(reportSubmission.Payload.Artifacts) != 1 || reportSubmission.Payload.Artifacts[0] != (submissionArtifact{"doc", link}) {
+				t.Fatalf("path report: %+v, %v", reportSubmission, err)
+			}
+			_, english, _ := strings.Cut(agenttext.T(agenttext.EN, "submission.tool.submit", sessiontools.DossierPathParams()), "Minimal report: ")
+			english = strings.NewReplacer("tk_example", taskID, "TOOLS", "J").Replace(strings.TrimSuffix(english, "."))
+			var minimal map[string]any
+			if err := json.Unmarshal([]byte(english), &minimal); err != nil {
+				t.Fatalf("English example %q: %v", english, err)
+			}
+			if _, err = call(sessiontools.SubmitForReview, minimal); err != nil {
+				t.Fatalf("copy English example: %v", err)
+			}
+			_, err = call(sessiontools.SubmitForReview, map[string]any{"actionId": taskID, "kind": "ruling", "payload": map[string]any{}})
+			detail.Example = nil
+			if err == nil || json.Unmarshal(toolArgumentDetail(err), &detail) != nil || detail.Example["laneKey"] != "J" {
+				t.Fatalf("ruling without lane: %v", err)
+			}
+			if _, err = call(sessiontools.SubmitForReview, detail.Example); err != nil {
+				t.Fatalf("copy ruling example: %v", err)
+			}
+			remote := agentCredential{ID: "remote-debug", Owner: "userA", Scopes: agentScopes}
+			debugArgs, _ := json.Marshal(map[string]any{"actionId": taskID, "laneKey": "J", "kind": "debug_page", "machineId": "m1", "payload": map[string]any{"port": 3000, "path": "../bad"}, "idempotencyKey": "remote-debug"})
+			_, err = a.agentToolCall(ctx, remote, sessiontools.SubmitForReview, debugArgs)
+			detail.Example = nil
+			if err == nil || json.Unmarshal(toolArgumentDetail(err), &detail) != nil || detail.Example["machineId"] != "m1" {
+				t.Fatalf("remote debug page: %v", err)
+			}
+			debugArgs, _ = json.Marshal(detail.Example)
+			if _, err = a.agentToolCall(ctx, remote, sessiontools.SubmitForReview, debugArgs); err != nil {
+				t.Fatalf("copy debug page example: %v", err)
+			}
+			args["payload"] = map[string]any{"path": "报告/J-不存在.md"}
+			args["idempotencyKey"] = "missing-path"
+			if _, err = call(sessiontools.SubmitForReview, args); err == nil || err.Error() != "doc_not_found" {
+				t.Fatalf("missing path: %v", err)
+			}
+			args["kind"], args["idempotencyKey"] = "pr", "pass-note-submit"
+			for _, bad := range []string{"fix/example", "https://github.com/lumenlanai/../pull/1", "https://github.com/./kite/pull/1"} {
+				args["payload"] = map[string]any{"path": bad}
+				if _, err = call(sessiontools.SubmitForReview, args); err == nil || err.Error() != "invalid_arguments" {
+					t.Fatalf("%s as PR: %v", bad, err)
+				}
+			}
+			const prLink = "https://github.com/lumenlanai/kite/pull/2194"
+			args["payload"] = map[string]any{"path": prLink}
+			out, err := call(sessiontools.SubmitForReview, args)
 			if err != nil {
 				t.Fatal(err)
 			}
 			row := out.(submitReceipt).Submission
+			var submitted actionSubmission
+			if json.Unmarshal(row.Data, &submitted) != nil || len(submitted.Payload.Artifacts) != 1 || submitted.Payload.Artifacts[0] != (submissionArtifact{"pr", prLink}) {
+				t.Fatalf("path PR: %+v", submitted)
+			}
+			var raw json.RawMessage
 			collectDaemonFrames(dc)
 			deliveryID := fmt.Sprintf("submission-return:%s:%d", row.ID, row.Version+1)
 			// 原版本重试、已通过版本重试都不得生成另一条送达。
@@ -432,6 +523,54 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 			}
 			if sends != want {
 				t.Fatalf("通过附言发送 %d 次，预期 %d", sends, want)
+			}
+			if want == 0 {
+				return
+			}
+			readArgs, _ := json.Marshal(map[string]string{"actionId": taskID})
+			read := func(owner, sid string) actionDigest {
+				t.Helper()
+				out, err := a.agentToolCall(ctx, localSessionAgent(owner, sid), sessiontools.GetActionDigest, readArgs)
+				if err != nil {
+					t.Fatalf("%s cannot read digest: %v", sid, err)
+				}
+				return out.(actionDigest)
+			}
+			if digest := read("userA", "sMember"); digest.LatestReview == nil || digest.LatestReview.Note != note {
+				t.Fatalf("current member lost the review: %+v", digest)
+			}
+			if _, err := a.dossier.UpsertLane(ctx, ActionLane{Owner: "userA", TaskID: taskID, LaneKey: "K", Title: "会话整体摘要标记", Status: laneStatusPlanned, UpdatedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			seedTUISession(t, a, "m1", "sNewHost", "claude-code")
+			task, changed, err := a.tasks.TransitionTask(ctx, "userA", taskID, TaskTransition{From: []string{actionStateActive}, To: actionStateActive, ExpectedMain: ptrStr("sLead"), NextMain: ptrStr("sNewHost"), At: time.Now()})
+			if err != nil || !changed {
+				t.Fatal(changed, err)
+			}
+			a.cacheTask(task)
+			sessionMutationOK(a.sessions.SetTask("sNewHost", taskID, taskRoleMain))
+			lane, found, err := a.dossier.GetLane(ctx, "userA", taskID, "J")
+			if err != nil || !found {
+				t.Fatal(found, err)
+			}
+			lane.SessionID = "sNewMember"
+			if _, err := a.dossier.UpsertLane(ctx, lane); err != nil {
+				t.Fatal(err)
+			}
+			seedTUISession(t, a, "m1", "sUnrelated", "claude-code")
+			for _, sid := range []string{"sLead", "sMember", "sUnrelated", "sNewHost"} {
+				if _, err := a.agentToolCall(ctx, localSessionAgent("userA", sid), sessiontools.GetActionResumePack, readArgs); err != nil {
+					t.Fatalf("%s cannot read resume pack: %v", sid, err)
+				}
+				digest := read("userA", sid)
+				if digest.LatestReview != nil || strings.Contains(digest.Text, note) || !strings.Contains(digest.Text, "会话整体摘要标记") {
+					t.Fatalf("%s received the wrong digest: %+v", sid, digest)
+				}
+			}
+			for _, name := range []string{sessiontools.GetActionResumePack, sessiontools.GetActionDigest} {
+				if _, err := a.agentToolCall(ctx, localSessionAgent("other", "sOther"), name, readArgs); err == nil || err.Error() != "action_not_found" {
+					t.Fatalf("%s exposed an action from another account: %v", name, err)
+				}
 			}
 		})
 	}
@@ -487,6 +626,13 @@ func TestHostClosesRosterMemberWithoutExtraConfirmation(t *testing.T) {
 	}
 	if kills != 1 {
 		t.Fatalf("host close of its own probe dispatched %d kill frames, want exactly 1: %s", kills, encoded)
+	}
+	// #31：名单内与主持自己派出的对话一次调用直接关，不建卡。
+	a.actionGrants.mu.Lock()
+	cards := len(a.actionGrants.approvals)
+	a.actionGrants.mu.Unlock()
+	if cards != 0 || strings.Contains(string(encoded), "decisionId") {
+		t.Fatalf("host close created %d approval cards: %s", cards, encoded)
 	}
 }
 
@@ -584,6 +730,29 @@ func TestCloseSessionSettlesWhenDaemonNeverEnds(t *testing.T) {
 	})
 	if _, err := mcpClose("sWeb", "close-web-2"); err == nil || !strings.HasPrefix(err.Error(), "close_unconfirmed") {
 		t.Fatalf("收尾失败后再关应回 close_unconfirmed: %v", err)
+	}
+	// #12：用户在卡上同意的关闭按实时状态处理：对话还在跑就重发关闭，不被上一次的 close_unconfirmed 永久挡住。
+	asker := agentCredential{ID: "close-card", Owner: "userA", Scopes: agentScopes, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := a.agentAuth.createCredential(context.Background(), asker); err != nil {
+		t.Fatal(err)
+	}
+	card, err := a.agentConfirmSessionControl(context.Background(), asker, sessiontools.Close, json.RawMessage(`{"sessionId":"sWeb","idempotencyKey":"close-web-card"}`))
+	cardID, _ := decodeJournalResult(card)["decisionId"].(string)
+	if err != nil || cardID == "" {
+		t.Fatalf("close card: %v %v", card, err)
+	}
+	collectDaemonFrames(dc)
+	if _, _, err := a.finishDecision(context.Background(), "userA", cardID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	resent := 0
+	for _, f := range collectDaemonFrames(dc) {
+		if f.Type == wire.TypeSessionKill {
+			resent++
+		}
+	}
+	if ap, _ := a.approvalOf(cardID); ap.Outcome == nil || ap.Outcome.Code == "close_unconfirmed" || resent == 0 {
+		t.Fatalf("approved close after close_unconfirmed: outcome=%+v kills=%d", ap.Outcome, resent)
 	}
 	repo.fail.Store(false)
 	a.killSessionAs("userA", nil, "", "", wire.SessionKill{RequestID: "web-close", SessionID: "sWeb"}, "")
@@ -821,66 +990,141 @@ func TestRulingSubmissionRoundTrip(t *testing.T) {
 	}
 }
 
+// 防：催办与新交审送到主持那里是同一句话，看起来像又交了一次。走真实的提醒任务，读送出的正文与 refs。
 func TestMemberWaitingHostRemindsOnce(t *testing.T) {
-	a := newTestApp()
-	seedOwnedMachine(a, "userA", "m1", "")
-	id := seedCodenameTask(t, a, "等待提醒")
-	ctx := context.Background()
-	raw, _ := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "成果", "question": "请主持评审成果"}, "idempotencyKey": "waiting-report"})
-	if _, err := a.submitForReview(ctx, localSessionAgent("userA", "sMember"), raw); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var since time.Time
-	for _, ev := range rows {
-		if ev.Kind == sessiontools.EventSubmissionRequested {
-			since = ev.CreatedAt
-		}
-	}
-	if since.IsZero() {
-		t.Fatal("submission event missing")
-	}
-	counts := func() (int, int) {
-		t.Helper()
-		events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		n := 0
-		for _, ev := range events {
-			if ev.Kind == sessiontools.EventMemberWaitingHost {
-				n++
-				member, _ := a.sessions.Get(ev.SessionID)
-				if ev.SessionID != "sMember" || a.memberRecipient(member) != "sLead" {
-					t.Fatalf("wrong recipient: %+v", ev)
+	// queued：原来那条还没送出就到了催办时间，只说原来那一次。
+	for _, name := range []string{"submission/delivered", "submission/queued", "needs_input/delivered", "needs_input/queued"} {
+		t.Run(name, func(t *testing.T) {
+			subject, timing, _ := strings.Cut(name, "/")
+			a := newTestApp()
+			dc := seedOwnedMachine(a, "userA", "m1", "")
+			dc.memberEventsCap, dc.termDeliverJoinCap = true, true
+			id := seedCodenameTask(t, a, "等待提醒")
+			ctx := context.Background()
+			var job schedule.Job
+			for _, candidate := range a.saJobs() {
+				if candidate.Spec.Name == "member.notices" {
+					job = candidate
 				}
 			}
-		}
-		notices, err := a.notify.Store().(notify.LocalCenterStore).List(ctx, "userA", notify.CategorySession, "", 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nn := 0
-		for _, notice := range notices {
-			var payload map[string]any
-			_ = json.Unmarshal(notice.Payload, &payload)
-			if payload["noticeKind"] == "member_waiting_host" {
-				nn++
+			// deliver 跑一次提醒任务；送到主持的那一条随即回执并结束主持这一轮。
+			deliver := func() (string, []wire.NoticeRef) {
+				t.Helper()
+				if _, err := job.Run(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var out []wire.MemberNotice
+				for _, frame := range collectDaemonFrames(dc) {
+					var notice wire.MemberNotice
+					if frame.Type == wire.TypeMemberNotice && frame.Decode(&notice) == nil {
+						out = append(out, notice)
+					}
+				}
+				if len(out) != 1 || len(out[0].Entries) != 1 {
+					t.Fatalf("want one reminder, got %+v", out)
+				}
+				refs, found, err := a.noticeRefs.get(ctx, "userA", "sLead", out[0].NoticeID)
+				if err != nil || !found {
+					t.Fatalf("notice refs: %t %v", found, err)
+				}
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeMemberNoticeReceipt, wire.MemberNoticeReceipt{SessionID: "sLead", NoticeID: out[0].NoticeID, Generation: out[0].Generation, Status: "injected"}))
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "sLead", Generation: out[0].Generation, Code: "completed", Message: "好的"}))
+				return out[0].Entries[0].Text, refs.Refs
 			}
-		}
-		return n, nn
-	}
-	a.sweepMembersWaitingHost(ctx, since.Add(9*time.Minute))
-	if n, nn := counts(); n != 0 || nn != 0 {
-		t.Fatalf("early notice: %d/%d", n, nn)
-	}
-	for _, minutes := range []int{11, 12, 40} {
-		a.sweepMembersWaitingHost(ctx, since.Add(time.Duration(minutes)*time.Minute))
-		if n, nn := counts(); n != 1 || nn != 1 {
-			t.Fatalf("minute %d: %d events / %d notices", minutes, n, nn)
-		}
+			method, args := sessiontools.ReportStatus, map[string]any{"state": "needs_input", "summary": "请确认方案"}
+			if subject == "submission" {
+				method, args = sessiontools.SubmitForReview, map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "成果", "question": "请主持评审成果"}, "idempotencyKey": "waiting-report"}
+			}
+			raw, _ := json.Marshal(args)
+			if _, err := a.agentToolCall(ctx, localSessionAgent("userA", "sMember"), method, raw); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var since time.Time
+			submissionID := ""
+			for _, ev := range rows {
+				if ev.Kind == sessiontools.EventSubmissionRequested || ev.Kind == sessiontools.EventSessionStatus {
+					since = ev.CreatedAt
+					submissionID, _ = eventDetail(ev)["submissionId"].(string)
+				}
+			}
+			if since.IsZero() {
+				t.Fatal("member event missing")
+			}
+			first := "1 路在等你回答"
+			nudge := "催办（不是新的提问）：1 路还在等你回复（J：已等 11 分钟）"
+			if subject == "submission" {
+				first = "1 路交来了成果，等你评审（J：" + submissionID + "） v1"
+				nudge = "催办（不是新的交审）：1 路交来的成果还在等你评审（J：" + submissionID + "，已等 11 分钟）"
+			}
+			check := func(text string, refs []wire.NoticeRef, want, absent string) {
+				t.Helper()
+				if !strings.Contains(text, "- "+want+"。") || strings.Contains(text, absent) {
+					t.Fatalf("reminder body: %q, want %q", text, want)
+				}
+				matches := 0
+				for _, ref := range refs {
+					if ref.Kind == wire.NoticeRefSubmission && ref.ID == submissionID {
+						matches++
+					}
+				}
+				if subject == "submission" && matches != 1 {
+					t.Fatalf("submission ref: %+v", refs)
+				}
+			}
+			if timing == "delivered" {
+				text, refs := deliver()
+				check(text, refs, first, "催办")
+			}
+			counts := func() (int, int) {
+				t.Helper()
+				events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				n := 0
+				for _, ev := range events {
+					if ev.Kind == sessiontools.EventMemberWaitingHost {
+						n++
+						member, _ := a.sessions.Get(ev.SessionID)
+						if ev.SessionID != "sMember" || a.memberRecipient(nil, member) != "sLead" {
+							t.Fatalf("wrong recipient: %+v", ev)
+						}
+					}
+				}
+				notices, err := a.notify.Store().(notify.LocalCenterStore).List(ctx, "userA", notify.CategorySession, "", 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nn := 0
+				for _, notice := range notices {
+					var payload map[string]any
+					_ = json.Unmarshal(notice.Payload, &payload)
+					if payload["noticeKind"] == "member_waiting_host" {
+						nn++
+					}
+				}
+				return n, nn
+			}
+			a.sweepMembersWaitingHost(ctx, since.Add(9*time.Minute))
+			if n, nn := counts(); n != 0 || nn != 0 {
+				t.Fatalf("early notice: %d/%d", n, nn)
+			}
+			for _, minutes := range []int{11, 12, 40} {
+				a.sweepMembersWaitingHost(ctx, since.Add(time.Duration(minutes)*time.Minute))
+				if n, nn := counts(); n != 1 || nn != 1 {
+					t.Fatalf("minute %d: %d events / %d notices", minutes, n, nn)
+				}
+			}
+			text, refs := deliver()
+			if timing == "delivered" {
+				check(text, refs, nudge, first)
+			} else {
+				check(text, refs, first, "催办")
+			}
+		})
 	}
 }

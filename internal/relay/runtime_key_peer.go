@@ -10,16 +10,20 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+// agentKeyPeerFor 从 startAgentKeyPeer 里抽出，只构造钥匙通道对端（含 Current、Send 两个闭包），不起协程。
+// Send = a.hub.isCurrentDaemon(machine, c) && c.enqueue(f)：不取机器门（I14）。
+func (a *App) agentKeyPeerFor(machine, owner string, c *wsConn, h wire.Hello) *ext.AgentKeyPeer {
+	return &ext.AgentKeyPeer{ID: machine, Owner: owner, Name: h.Hostname, Boot: h.BootID, V2: c.agentKeyV2, Current: func() bool { return a.hub.isCurrentDaemon(machine, c) }, Send: func(f wire.Frame) bool {
+		return a.hub.isCurrentDaemon(machine, c) && c.enqueue(f)
+	}}
+}
+
 // Capture this connection, never rediscover a replacement socket after I/O.
 func (a *App) startAgentKeyPeer(machine, owner string, c *wsConn, h wire.Hello) {
 	if !c.agentKeyCap || a.agentKeys == nil {
 		return
 	}
-	p := &ext.AgentKeyPeer{ID: machine, Owner: owner, Name: h.Hostname, Boot: h.BootID, V2: c.agentKeyV2, Current: func() bool { return a.hub.isCurrentDaemon(machine, c) }, Send: func(f wire.Frame) bool {
-		sent := false
-		a.hub.dispatchCurrentDaemon(machine, c, func() { sent = c.enqueue(f) })
-		return sent
-	}}
+	p := a.agentKeyPeerFor(machine, owner, c, h)
 	c.agentKeyPeer = p
 	c.agentKeyFrames = make(chan wire.Frame, sendBufferSize)
 	go func() {

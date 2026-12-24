@@ -193,6 +193,9 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 				panel, parsed := askParse(convproj.VendorClaude, ps.askScreen())
 				t.Fatalf("preview panel %s: %+v parsed=%v panel=%+v\nscreen:\n%s", fixture.name, item, parsed, panel, ps.askScreen())
 			}
+			if !item.Dismissible || !questionCardInfo(item).Dismissible {
+				t.Fatalf("%s old panel should stay dismissible: %+v", fixture.name, item)
+			}
 			mismatch := append([]wire.ConvQuestion(nil), item.Questions...)
 			mismatch[0].Free = true
 			if askFirstPageReady(convproj.VendorClaude, ps.askScreen(), mismatch) {
@@ -413,6 +416,379 @@ func TestClaudeTallQuestionPanelIsAnswerable(t *testing.T) {
 		feedTallPanel(t, twinPS, raw[:marks["panel"]])
 		if item := syncTallPanel(t, twinPS); questionCardInfo(item).Answerable {
 			t.Fatalf("两题内容雷同时不该猜是哪一题：%+v", item)
+		}
+	})
+
+	// Claude Code 2.1.353 改版后的真实录屏：新版页签行、题干行、页脚、Type something else 与 Submit 页。
+	t.Run("claude-2.1.353-panels", func(t *testing.T) {
+		type panelCut struct {
+			Key string `json:"key"`
+			End int    `json:"end"`
+		}
+		readCuts := func(name string) []panelCut {
+			t.Helper()
+			var cuts []panelCut
+			if err := json.Unmarshal(tallPanelBytes(t, name+".cuts.json"), &cuts); err != nil {
+				t.Fatal(err)
+			}
+			return cuts
+		}
+		for _, fixture := range []struct {
+			name       string
+			cols, rows uint16
+			multi      bool
+		}{
+			{"claude-2.1.353-single-80x24", 80, 24, false},
+			{"claude-2.1.353-single-160x40", 160, 40, false},
+			{"claude-2.1.353-multi-80x24", 80, 24, true},
+			{"claude-2.1.353-multi-160x40", 160, 40, true},
+		} {
+			t.Run(fixture.name, func(t *testing.T) {
+				qs := tallPanelQuestions(t, fixture.name+".json")
+				raw := tallPanelBytes(t, fixture.name+".ansi")
+				if fixture.name == "claude-2.1.353-single-80x24" || fixture.multi {
+					cuts := readCuts(fixture.name)
+					if len(cuts) != map[bool]int{false: 2, true: 7}[fixture.multi] {
+						t.Fatalf("cuts=%+v", cuts)
+					}
+					raw = raw[:cuts[0].End]
+				}
+				_, ps, _ := newTallPanelRig(t, fixture.name, qs)
+				if err := ps.Resize(fixture.cols, fixture.rows); err != nil {
+					t.Fatal(err)
+				}
+				feedTallPanel(t, ps, raw)
+				item := syncTallPanel(t, ps)
+				panel, ok := parseClaudeAsk(ps.askScreen())
+				free := panel.rowOf(askRowFree)
+				if !questionCardInfo(item).Answerable || !ok || !panel.pageMatches(convproj.VendorClaude, item.Questions, 0) ||
+					len(panel.tabs) != 0 || panel.cursor != 0 || free < 0 || !isFreeTextPlaceholder(panel.rows[free].label) ||
+					item.Dismissible || questionCardInfo(item).Dismissible || panel.multi != fixture.multi {
+					t.Fatalf("%s panel: item=%+v ok=%v panel=%+v\n%s", fixture.name, item, ok, panel, ps.askScreen())
+				}
+				if fixture.multi {
+					// 多选：三个选项都没勾，自由填写行也带勾选框，最后一行是 Submit。
+					last := len(panel.rows) - 1
+					if free != last-1 || panel.rows[last].kind != askRowSubmit || panel.optionRow(2) != 2 {
+						t.Fatalf("%s multi rows: %+v", fixture.name, panel.rows)
+					}
+					for _, row := range panel.rows {
+						if row.checked {
+							t.Fatalf("%s multi row checked: %+v", fixture.name, panel.rows)
+						}
+					}
+					return
+				}
+				if native := claudePanel([]byte(ps.askScreen())); !native.present || !native.ok || native.kind != "question" {
+					t.Fatalf("%s native panel: %+v", fixture.name, native)
+				}
+			})
+		}
+		for _, fixture := range []struct {
+			name       string
+			cols, rows uint16
+		}{
+			{"claude-2.1.353-three-tabs-80x24", 80, 24},
+			{"claude-2.1.353-three-tabs-160x40", 160, 40},
+		} {
+			t.Run(fixture.name, func(t *testing.T) {
+				qs := tallPanelQuestions(t, fixture.name+".json")
+				raw := tallPanelBytes(t, fixture.name+".ansi")
+				cuts := readCuts(fixture.name)
+				if len(cuts) != 4 {
+					t.Fatalf("cuts=%+v", cuts)
+				}
+				_, ps, _ := newTallPanelRig(t, fixture.name, qs)
+				if err := ps.Resize(fixture.cols, fixture.rows); err != nil {
+					t.Fatal(err)
+				}
+				feedTallPanel(t, ps, raw[:cuts[0].End])
+				item := syncTallPanel(t, ps)
+				panel, ok := parseClaudeAsk(ps.askScreen())
+				if !questionCardInfo(item).Answerable || !ok || !panel.pageMatches(convproj.VendorClaude, item.Questions, 0) || len(panel.tabs) != 3 {
+					t.Fatalf("%s initial: item=%+v ok=%v panel=%+v\n%s", fixture.name, item, ok, panel, ps.askScreen())
+				}
+				for k := 1; k < len(cuts); k++ {
+					feedTallPanel(t, ps, raw[cuts[k-1].End:cuts[k].End])
+					panel, ok := parseClaudeAsk(ps.askScreen())
+					if k < len(cuts)-1 {
+						if !ok || !panel.pageMatches(convproj.VendorClaude, item.Questions, k) || len(panel.tabs) != 3 {
+							t.Fatalf("%s page %d: ok=%v panel=%+v\n%s", fixture.name, k, ok, panel, ps.askScreen())
+						}
+						continue
+					}
+					if !ok || panel.review == nil || len(panel.review.items) != 3 || !panel.review.submitCursor || len(panel.tabs) != 3 {
+						t.Fatalf("%s submit page: ok=%v panel=%+v\n%s", fixture.name, ok, panel, ps.askScreen())
+					}
+					for i, it := range panel.review.items {
+						if !askSame(it.question, item.Questions[i].Header) || it.answer != "Not answered" {
+							t.Fatalf("%s submit item %d: %+v", fixture.name, i, it)
+						}
+					}
+					if native := claudePanel([]byte(ps.askScreen())); !native.present || native.ok {
+						t.Fatalf("%s submit page native menu: %+v", fixture.name, native)
+					}
+				}
+			})
+		}
+		// 新版单选的标签自带 [ ] 前缀、屏上也这样画：不是勾选框，标签保持原文，仍能作答。
+		t.Run("single-label-with-box", func(t *testing.T) {
+			name := "claude-2.1.353-single-80x24"
+			qs := tallPanelQuestions(t, name+".json")
+			for _, o := range qs[0]["options"].([]any) {
+				o.(map[string]any)["label"] = "[ ] " + o.(map[string]any)["label"].(string)
+			}
+			raw := tallPanelBytes(t, name+".ansi")[:readCuts(name)[0].End]
+			for _, row := range []string{"1. Red", "2. Green", "3. Blue"} {
+				raw = bytes.Replace(raw, []byte(row), []byte(row[:3]+"[ ] "+row[3:]), 1)
+			}
+			_, ps, _ := newTallPanelRig(t, name+"-box", qs)
+			feedTallPanel(t, ps, raw)
+			item := syncTallPanel(t, ps)
+			panel, ok := parseClaudeAsk(ps.askScreen())
+			if !questionCardInfo(item).Answerable || !ok || panel.multi || panel.rows[0].label != "[ ] Red" {
+				t.Fatalf("boxed single labels: item=%+v ok=%v panel=%+v\n%s", item, ok, panel, ps.askScreen())
+			}
+		})
+		t.Run("type-something-else", func(t *testing.T) {
+			name := "claude-2.1.353-free-input-80x24"
+			qs := tallPanelQuestions(t, name+".json")
+			raw := tallPanelBytes(t, name+".ansi")
+			cuts := readCuts(name)
+			if len(cuts) != 10 {
+				t.Fatalf("cuts=%+v", cuts)
+			}
+			_, ps, _ := newTallPanelRig(t, name, qs)
+			item, ok := ps.convProj.QuestionItem("q:" + name)
+			if !ok {
+				t.Fatal("question item missing")
+			}
+			feedTallPanel(t, ps, raw[:cuts[3].End])
+			panel, ok := parseClaudeAsk(ps.askScreen())
+			free := panel.rowOf(askRowFree)
+			if !ok || free < 0 || !isFreeTextPlaceholder(panel.rows[free].label) || panel.cursor != free ||
+				!panel.pageMatches(convproj.VendorClaude, item.Questions, 0) {
+				t.Fatalf("free row: ok=%v panel=%+v\n%s", ok, panel, ps.askScreen())
+			}
+			feedTallPanel(t, ps, raw[cuts[3].End:cuts[4].End])
+			panel, ok = parseClaudeAsk(ps.askScreen())
+			free = panel.rowOf(askRowFree)
+			if !ok || free < 0 || panel.rows[free].label != "自定义答案" || panel.cursor != free ||
+				!panel.pageMatches(convproj.VendorClaude, item.Questions, 0) || askPanelGone(convproj.VendorClaude, ps.askScreen()) {
+				t.Fatalf("typed free row: ok=%v panel=%+v\n%s", ok, panel, ps.askScreen())
+			}
+		})
+	})
+
+	// 2.1.353 录屏驱动作答：单题、三题选到 Submit 页提交、Type something else 自填后再提交。
+	t.Run("claude-2.1.353-drive", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, request string
+			answers       []wire.ConvAnswerPick
+		}{
+			{"claude-2.1.353-single-80x24", "353-single", []wire.ConvAnswerPick{{Picks: []int{0}}}},
+			{"claude-2.1.353-submit-80x24", "353-submit", []wire.ConvAnswerPick{{Picks: []int{0}}, {Picks: []int{1}}, {Picks: []int{0}}}},
+			{"claude-2.1.353-free-input-80x24", "353-free", []wire.ConvAnswerPick{{Text: "自定义答案"}, {Picks: []int{1}}, {Picks: []int{0}}}},
+			{"claude-2.1.353-multi-80x24", "353-multi", []wire.ConvAnswerPick{{Picks: []int{1}}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				qs := tallPanelQuestions(t, tc.name+".json")
+				raw := tallPanelBytes(t, tc.name+".ansi")
+				var cuts []struct {
+					Key string `json:"key"`
+					End int    `json:"end"`
+				}
+				if err := json.Unmarshal(tallPanelBytes(t, tc.name+".cuts.json"), &cuts); err != nil {
+					t.Fatal(err)
+				}
+				_, ps, be := newTallPanelRig(t, tc.name, qs)
+				feedTallPanel(t, ps, raw[:cuts[0].End])
+				if item := syncTallPanel(t, ps); !questionCardInfo(item).Answerable {
+					t.Fatalf("%s initial: %+v\n%s", tc.name, item, ps.askScreen())
+				}
+				step := 1
+				be.onWrite = func(key []byte) {
+					if step >= len(cuts) || string(key) != cuts[step].Key {
+						t.Fatalf("%s unexpected key %q step=%d", tc.name, key, step)
+					}
+					feedTallPanel(t, ps, raw[cuts[step-1].End:cuts[step].End])
+					step++
+				}
+				res := ps.AnswerConv(wire.ConvAnswer{SessionID: ps.sessionID, WaitID: ps.ask.menuID, RequestID: tc.request, Answers: tc.answers})
+				var keys []string
+				for _, cut := range cuts[1:] {
+					keys = append(keys, cut.Key)
+				}
+				if res.Result != wire.ConvAnswerApplied || step != len(cuts) || tallPanelWrites(be) != strings.Join(keys, "|") ||
+					!askPanelGone(convproj.VendorClaude, ps.askScreen()) {
+					t.Fatalf("%s drive: result=%+v step=%d/%d keys=%q want=%q\n%s", tc.name, res, step, len(cuts), tallPanelWrites(be), strings.Join(keys, "|"), ps.askScreen())
+				}
+			})
+		}
+		// 同题干同选项两页：旧屏重绘延迟时，只有激活页签切到下一题才算翻页。
+		tab1 := "  Ask  " + askActiveOpen + "测试" + askActiveClose + "   生产   Submit"
+		tab1Done := "  Ask  测试 ✔   " + askActiveOpen + "生产" + askActiveClose + "   Submit"
+		askFooter := "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"
+		body := "\n\n是否启用？\n\n  ❯ 1. 不同意\n     不行\n    2. 同意\n     行\n    3. Type something else\n\n" + askFooter + "\n"
+		p1open := tab1 + body
+		p1down := strings.Replace(strings.Replace(p1open, "  ❯ 1. 不同意", "    1. 不同意", 1), "    2. 同意", "  ❯ 2. 同意", 1)
+		p2open := tab1Done + body
+		p2down := strings.Replace(strings.Replace(p2open, "  ❯ 1. 不同意", "    1. 不同意", 1), "    2. 同意", "  ❯ 2. 同意", 1)
+		reviewOK := "  Ask  测试 ✔   生产 ✔   Submit\n\n  测试:  同意\n  生产:  同意\n\n  ❯ 1. Submit answers\n    2. Cancel\n\n" + askFooter + "\n"
+		twoQ := []wire.ConvQuestion{
+			{Header: "测试", Text: "是否启用？", Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "不同意"}, {Index: 1, Label: "同意"}}},
+			{Header: "生产", Text: "是否启用？", Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "不同意"}, {Index: 1, Label: "同意"}}},
+		}
+		pageTerm := &scriptedAskTerm{
+			screen: p1open,
+			next: map[string]string{
+				p1open + "\x00\x1b[B": p1down,
+				p1down + "\x00\r":     p2open,
+				p2open + "\x00\x1b[B": p2down,
+				p2down + "\x00\r":     reviewOK,
+				reviewOK + "\x00\r":   "Answered Claude's questions:\n",
+			},
+			delayOn:    p1down + "\x00\r",
+			delayReads: 3,
+		}
+		if err := newAskDriver(pageTerm, convproj.VendorClaude, twoQ, []wire.ConvAnswerPick{{Picks: []int{1}}, {Picks: []int{1}}}).run(); err != nil {
+			t.Fatalf("same-prompt pages: %v keys=%v", err, pageTerm.pressed)
+		}
+		if got := strings.Join(pageTerm.pressed, "|"); got != "\x1b[B|\r|\x1b[B|\r|\r" {
+			t.Fatalf("same-prompt keys=%q", got)
+		}
+		badTerm := &scriptedAskTerm{screen: strings.Replace(reviewOK, "  测试:  同意", "  测试:  不同意", 1)}
+		if err := newAskDriver(badTerm, convproj.VendorClaude, twoQ, []wire.ConvAnswerPick{{Picks: []int{1}}, {Picks: []int{1}}}).submitReview(); err == nil || len(badTerm.pressed) != 0 {
+			t.Fatalf("partial option matched: err=%v keys=%v", err, badTerm.pressed)
+		}
+		// 旧版带页签的单题多选：Submit 回车后先清屏再画核对页。空屏那一帧不算面板消失，仍要核对后再交。
+		var old310 map[string]string
+		if err := json.Unmarshal(tallPanelBytes(t, "claude-2.1.310.json"), &old310); err != nil {
+			t.Fatal(err)
+		}
+		checked := strings.Replace(old310["multi1.checked"], "☒ 范围", "☒ "+askActiveOpen+"范围"+askActiveClose, 1)
+		scopeQ := []wire.ConvQuestion{{Header: "范围", Text: "哪些要进本版？", Multi: true, Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "流量显示"}, {Index: 1, Label: "改名"}, {Index: 2, Label: "文档"}}}}
+		blankTerm := &scriptedAskTerm{screen: checked, delayOn: checked + "\x00\r", delayReads: 2, blankWhileDelayed: true, next: map[string]string{
+			checked + "\x00\r":                 old310["multi1.review"],
+			old310["multi1.review"] + "\x00\r": "Answered Claude's questions:\n",
+		}}
+		if err := newAskDriver(blankTerm, convproj.VendorClaude, scopeQ, []wire.ConvAnswerPick{{Picks: []int{0}}}).run(); err != nil || strings.Join(blankTerm.pressed, "|") != "\r|\r" {
+			t.Fatalf("blank frame before review: err=%v keys=%q", err, blankTerm.pressed)
+		}
+		oldQ := []wire.ConvQuestion{{Header: "甲方案", Text: "甲方案完整题干", Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "是"}, {Index: 1, Label: "否"}}}}
+		oldReview := "←  ☐ 甲方案  ✔ Submit  →\nReview your answers\n\n │ ● 甲方案\n   → 是\n\nReady to submit your answers?\n\n❯ 1. Submit answers\n  2. Cancel\n"
+		oldTerm := &scriptedAskTerm{screen: oldReview}
+		if err := newAskDriver(oldTerm, convproj.VendorClaude, oldQ, []wire.ConvAnswerPick{{Picks: []int{0}}}).submitReview(); err == nil || len(oldTerm.pressed) != 0 {
+			t.Fatalf("old review accepted short header: err=%v keys=%v", err, oldTerm.pressed)
+		}
+		for _, bad := range []struct {
+			name, screen string
+			qs           []wire.ConvQuestion
+		}{
+			{"duplicate", "  Ask  范围 ✔   范围 ✔   Submit\n\n  范围:  是\n  范围:  否\n\n  ❯ 1. Submit answers\n    2. Cancel\n\n" + askFooter + "\n", []wire.ConvQuestion{
+				{Header: "范围", Text: "甲的题干", Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "是"}, {Index: 1, Label: "否"}}},
+				{Header: "范围", Text: "乙的题干", Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "是"}, {Index: 1, Label: "否"}}},
+			}},
+			{"truncated", "  Ask  范围 ✔   模块 ✔   Submit\n\n  范围…:  是\n  模块:  否\n\n  ❯ 1. Submit answers\n    2. Cancel\n\n" + askFooter + "\n", []wire.ConvQuestion{
+				{Header: "范围", Text: "甲的题干", Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "是"}, {Index: 1, Label: "否"}}},
+				{Header: "模块", Text: "乙的题干", Free: true, Options: []wire.ConvQuestionOption{{Index: 0, Label: "是"}, {Index: 1, Label: "否"}}},
+			}},
+		} {
+			term := &scriptedAskTerm{screen: bad.screen}
+			if err := newAskDriver(term, convproj.VendorClaude, bad.qs, []wire.ConvAnswerPick{{Picks: []int{0}}, {Picks: []int{0}}}).submitReview(); err == nil || len(term.pressed) != 0 {
+				t.Fatalf("%s modern review: err=%v keys=%v", bad.name, err, term.pressed)
+			}
+		}
+	})
+
+	// 面板认不出来但有该提问的钩子事件：按钩子题面开卡（降级为终端作答卡），不再只剩横幅。
+	t.Run("claude-2.1.353-hook-fallback", func(t *testing.T) {
+		qs := tallPanelQuestions(t, "claude-2.1.353-three-tabs-80x24.json")
+		rawQuestions, err := json.Marshal(qs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signal := &convSignal{Kind: "question", AskTool: true, ToolUseID: "hook-fallback", ask: newConvAsk("hook-fallback", rawQuestions)}
+		if signal.ask == nil || len(signal.ask.Questions) != len(qs) {
+			t.Fatalf("hook questions: %+v", signal.ask)
+		}
+		// 只预置开轮记录，不预置工具记录：题面必须来自钩子。
+		_, ps, _ := newTallPanelRig(t, "hook-fallback", qs)
+		ps.convProj = convproj.New(convproj.Options{SessionID: ps.sessionID, Vendor: convproj.VendorClaude, Version: "test", Epoch: "hook-only"})
+		ps.ask = nil
+		user := []byte(`{"type":"user","uuid":"hook-user","timestamp":"2026-11-06T13:00:00Z","message":{"role":"user","content":"Question"}}`)
+		ps.convProj.FeedBatchNoDefer([]convproj.Line{{Data: user, Off: 0, End: int64(len(user)) + 1}}, time.Now().UnixMilli())
+		feedTallPanel(t, ps, []byte("? Which color?\r\n  Red\r\n  Green\r\n"))
+		ps.convMu.Lock()
+		ps.syncQuestionLocked(signal)
+		ps.ask.goneSince = time.Now().Add(-convWaitGrace - time.Second)
+		ps.syncQuestionLocked(signal)
+		ps.convMu.Unlock()
+		item, ok := ps.convProj.OpenQuestionItem()
+		if !ok || item.MenuID != "q:hook-fallback" || item.State != wire.ConvWaitOpen || len(item.Questions) != len(qs) || !item.TerminalOnly ||
+			item.Phase == wire.ConvPhaseLoading || item.Phase == wire.ConvPhaseLeft || questionCardInfo(item).Answerable ||
+			item.Dismissible || questionCardInfo(item).Dismissible ||
+			item.Questions[0].Text != qs[0]["question"].(string) || item.Questions[0].Options[1].Label != "中" {
+			t.Fatalf("hook fallback card: ok=%v item=%+v", ok, item)
+		}
+		// 识别过的面板随后离开：显示 left，不再回到降级卡。
+		singleQs := tallPanelQuestions(t, "claude-2.1.353-single-80x24.json")
+		singleJSON, err := json.Marshal(singleQs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		singleRaw := tallPanelBytes(t, "claude-2.1.353-single-80x24.ansi")
+		var singleCuts []struct {
+			Key string `json:"key"`
+			End int    `json:"end"`
+		}
+		if err := json.Unmarshal(tallPanelBytes(t, "claude-2.1.353-single-80x24.cuts.json"), &singleCuts); err != nil {
+			t.Fatal(err)
+		}
+		_, seenPS, _ := newTallPanelRig(t, "seen", singleQs)
+		feedTallPanel(t, seenPS, singleRaw[:singleCuts[0].End])
+		seenSignal := &convSignal{Kind: "question", AskTool: true, ToolUseID: "seen", ask: newConvAsk("seen", singleJSON)}
+		seenPS.convMu.Lock()
+		seenPS.syncQuestionLocked(seenSignal)
+		seenPS.convMu.Unlock()
+		if item := syncTallPanel(t, seenPS); !questionCardInfo(item).Answerable {
+			t.Fatalf("seen panel not answerable: %+v", item)
+		}
+		feedTallPanel(t, seenPS, []byte("\x1b[2J\x1b[HAnswered Claude's questions:\r\n"))
+		seenPS.convMu.Lock()
+		seenPS.ask.goneSince = time.Now().Add(-convWaitGrace - time.Second)
+		seenPS.syncQuestionLocked(seenSignal)
+		seenPS.convMu.Unlock()
+		itemSeen, ok := seenPS.convProj.QuestionItem("q:seen")
+		if !ok || itemSeen.Phase != wire.ConvPhaseLeft || itemSeen.TerminalOnly {
+			t.Fatalf("seen panel left: %+v", itemSeen)
+		}
+		// A 未结时 B 的钩子编号交错到达：证明不能落到 A 上；反过来也不能落到 B 上。
+		_, abPS, _ := newTallPanelRig(t, "A", qs)
+		abPS.ask = nil
+		feedTallPanel(t, abPS, []byte("? Which color?\r\n  Red\r\n  Green\r\n"))
+		sigB := &convSignal{Kind: "question", AskTool: true, ToolUseID: "B", ask: newConvAsk("B", rawQuestions)}
+		abPS.convMu.Lock()
+		abPS.syncQuestionLocked(sigB)
+		abPS.ask.goneSince = time.Now().Add(-convWaitGrace - time.Second)
+		abPS.syncQuestionLocked(sigB)
+		abPS.convMu.Unlock()
+		itemA, ok := abPS.convProj.OpenQuestionItem()
+		if !ok || itemA.MenuID != "q:A" || itemA.Phase != wire.ConvPhaseLeft || itemA.TerminalOnly {
+			t.Fatalf("hook B attached to A: %+v", itemA)
+		}
+		_, bPS, _ := newTallPanelRig(t, "B", qs)
+		bPS.ask = nil
+		feedTallPanel(t, bPS, []byte("? Which color?\r\n  Red\r\n"))
+		sigA := &convSignal{Kind: "question", AskTool: true, ToolUseID: "A", ask: newConvAsk("A", rawQuestions)}
+		bPS.convMu.Lock()
+		bPS.syncQuestionLocked(sigA)
+		bPS.ask.goneSince = time.Now().Add(-convWaitGrace - time.Second)
+		bPS.syncQuestionLocked(sigA)
+		bPS.convMu.Unlock()
+		itemB, ok := bPS.convProj.OpenQuestionItem()
+		if !ok || itemB.MenuID != "q:B" || itemB.Phase != wire.ConvPhaseLeft || itemB.TerminalOnly {
+			t.Fatalf("hook A attached to B: %+v", itemB)
 		}
 	})
 }

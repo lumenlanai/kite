@@ -25,10 +25,41 @@ type readinessCoordinator struct {
 	dshBalance   map[dshBalanceKey]dshBalanceEntry
 	balanceScope map[string]readinessBalanceScope
 	mu           sync.Mutex
+	stateMu      sync.Mutex
 	epochs       map[string]uint64
 	dirty        map[string]bool
 	ownerFacts   map[string]ext.AgentKeyAnswer
 	kicked       map[string]time.Time // 只读视图最近一次触发后台核实的时刻（kickReadinessRefresh 节流）
+	seq          map[string]uint64
+	memo         map[string]readinessMemo
+}
+
+type readinessMemo struct {
+	result wire.AgentReadiness
+	found  bool
+}
+
+func (c *readinessCoordinator) beginWrite(key string, mutate func()) {
+	c.stateMu.Lock()
+	if mutate != nil {
+		mutate()
+	}
+	c.seq[key]++
+	c.stateMu.Unlock()
+}
+
+func (c *readinessCoordinator) endWrite(key string, post readinessMemo, known bool) {
+	c.stateMu.Lock()
+	c.seq[key]++
+	if known {
+		if c.memo == nil {
+			c.memo = make(map[string]readinessMemo)
+		}
+		c.memo[key] = post
+	} else {
+		delete(c.memo, key)
+	}
+	c.stateMu.Unlock()
 }
 
 func readinessToolTimeout() time.Duration { return 60 * time.Second }
@@ -39,7 +70,7 @@ func sanitizeDSHReportedOptions(info *AgentInfo) {
 	if info == nil || !isDSHVendor(info.Name) && !isDSHVendor(info.Vendor) {
 		return
 	}
-	info.Models, info.Efforts, info.ModelEfforts, info.ModelLabels = nil, nil, nil, nil
+	info.Models, info.Efforts, info.ModelEfforts, info.ModelLabels, info.ModelOptions = nil, nil, nil, nil, nil
 	info.DefaultModel, info.DefaultEffort, info.ModelsRead = "", "", nil
 }
 
@@ -93,6 +124,7 @@ func (a *App) readinessModelCatalog(ctx context.Context, machine string, install
 }
 
 func modelCatalogFromReadiness(result wire.AgentReadiness) modelCatalog {
+	result.Catalog = canonReadinessCatalog(result.Catalog)
 	catalog := modelCatalog{readState: modelsReadFailed, reason: wire.DSRErrorCatalogUnavailable, models: []string{}}
 	for _, item := range result.Items {
 		if item.ID != wire.ReadinessCatalogItem {
@@ -112,6 +144,7 @@ func modelCatalogFromReadiness(result wire.AgentReadiness) modelCatalog {
 	catalog.defaultModel, catalog.defaultEffort = result.Catalog.Default.Model, result.Catalog.Default.Effort
 	catalog.modelEfforts = make(map[string][]string, len(result.Catalog.Models))
 	catalog.modelLabels = make(map[string]string, len(result.Catalog.Models))
+	catalog.options = readinessModelOptions(result.Catalog)
 	for _, model := range result.Catalog.Models {
 		catalog.models = append(catalog.models, model.ID)
 		catalog.modelEfforts[model.ID] = append([]string{}, model.Efforts...)
@@ -130,7 +163,7 @@ func newReadinessCoordinator(deps AppDeps) *readinessCoordinator {
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
 		store = mysqlReadinessStore{db: pg.db}
 	}
-	return &readinessCoordinator{store: store, waiters: newTargetReplyRouter(256, func(r wire.AgentReadiness) string { return r.CheckID }), epochs: make(map[string]uint64), dirty: make(map[string]bool), ownerFacts: make(map[string]ext.AgentKeyAnswer)}
+	return &readinessCoordinator{store: store, waiters: newTargetReplyRouter(256, func(r wire.AgentReadiness) string { return r.CheckID }), epochs: make(map[string]uint64), dirty: make(map[string]bool), ownerFacts: make(map[string]ext.AgentKeyAnswer), seq: make(map[string]uint64), memo: make(map[string]readinessMemo)}
 }
 
 func (a *App) invalidateReadiness(machine string) {
@@ -140,11 +173,18 @@ func (a *App) invalidateReadiness(machine string) {
 	key := agentRunOptionsKey(machine, "deepseek")
 	c := a.agentReadiness
 	c.mu.Lock()
-	c.epochs[key]++
-	c.dirty[key] = true
+	c.beginWrite(key, func() {
+		c.epochs[key]++
+		c.dirty[key] = true
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = c.store.Invalidate(ctx, machine, "deepseek")
+	err := c.store.Invalidate(ctx, machine, "deepseek")
 	cancel()
+	if err == nil {
+		c.endWrite(key, readinessMemo{found: false}, true)
+	} else {
+		c.endWrite(key, readinessMemo{}, false)
+	}
 	c.mu.Unlock()
 }
 
@@ -156,9 +196,17 @@ func (a *App) removeMachineReadiness(ctx context.Context, machine string) error 
 	key := agentRunOptionsKey(machine, "deepseek")
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.epochs[key]++
-	c.dirty[key] = true
-	return c.store.Delete(ctx, machine, "deepseek")
+	c.beginWrite(key, func() {
+		c.epochs[key]++
+		c.dirty[key] = true
+	})
+	err := c.store.Delete(ctx, machine, "deepseek")
+	if err == nil {
+		c.endWrite(key, readinessMemo{found: false}, true)
+	} else {
+		c.endWrite(key, readinessMemo{}, false)
+	}
+	return err
 }
 
 func (a *App) agentKeyReadinessChanged(owner string) {
@@ -305,13 +353,21 @@ func (a *App) checkAgentReadiness(ctx context.Context, owner, machine, agent str
 	return a.checkAgentReadinessMode(ctx, owner, machine, agent, readinessFull)
 }
 
-func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent string, mode readinessMode) (wire.AgentReadiness, error) {
+// checkReadinessTarget：这个入口有就绪检查，且电脑确实归 owner。
+func (a *App) checkReadinessTarget(owner, machine, agent string) error {
 	if agent != "deepseek" || owner == "" || machine == "" {
-		return wire.AgentReadiness{}, errors.New("invalid_arguments")
+		return errors.New("invalid_arguments")
 	}
 	actual, found, err := lookupMachineOwner(a.authn, machine)
 	if err != nil || !found || actual != owner {
-		return wire.AgentReadiness{}, errors.New("machine_denied")
+		return errors.New("machine_denied")
+	}
+	return nil
+}
+
+func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent string, mode readinessMode) (wire.AgentReadiness, error) {
+	if err := a.checkReadinessTarget(owner, machine, agent); err != nil {
+		return wire.AgentReadiness{}, err
 	}
 	coordinator := a.agentReadiness
 	key := owner + "\x00" + machine + "\x00" + agent
@@ -359,19 +415,54 @@ func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent
 	return wire.AgentReadiness{}, errors.New("check_superseded")
 }
 
+// latestAgentReadiness 读最近一次就绪结果；其中的目录一律换成规范键（存量里旧写法的行在这里换，幂等）。
 func (a *App) latestAgentReadiness(ctx context.Context, machine, agent string) (wire.AgentReadiness, error) {
+	result, err := a.latestAgentReadinessRaw(ctx, machine, agent)
+	result.Catalog = canonReadinessCatalog(result.Catalog)
+	return result, err
+}
+
+func (a *App) latestAgentReadinessRaw(ctx context.Context, machine, agent string) (wire.AgentReadiness, error) {
 	if a.agentReadiness == nil {
 		return wire.AgentReadiness{}, errors.New("check_unavailable")
 	}
 	if isDSHVendor(agent) {
 		agent = "deepseek"
 	}
+	if readinessCacheOnly(ctx) {
+		if r := snapshotReadsFrom(ctx); r != nil {
+			return r.readiness(ctx, machine, agent)
+		}
+	}
 	c := a.agentReadiness
 	key := agentRunOptionsKey(machine, agent)
-	c.mu.Lock()
-	dirty := c.dirty[key]
-	result, found, err := c.store.Get(ctx, machine, agent)
-	c.mu.Unlock()
+	c.stateMu.Lock()
+	s1 := c.seq[key]
+	d1 := c.dirty[key]
+	m1 := c.memo[key]
+	c.stateMu.Unlock()
+	var result wire.AgentReadiness
+	var found bool
+	var err error
+	if s1%2 == 0 {
+		result, found, err = c.store.Get(ctx, machine, agent)
+	}
+	c.stateMu.Lock()
+	s2 := c.seq[key]
+	var dirty bool
+	if s1%2 == 0 && s2 == s1 {
+		dirty = d1
+		if err == nil {
+			if c.memo == nil {
+				c.memo = make(map[string]readinessMemo)
+			}
+			c.memo[key] = readinessMemo{result: result, found: found}
+		}
+	} else {
+		result, found, err = m1.result, m1.found, nil
+		dirty = true
+	}
+	c.stateMu.Unlock()
 	if err != nil {
 		return wire.AgentReadiness{}, err
 	}
@@ -399,7 +490,7 @@ func (a *App) latestAgentReadiness(ctx context.Context, machine, agent string) (
 		if found {
 			return result, nil
 		}
-		return wire.AgentReadiness{}, errors.New("check_pending")
+		return wire.AgentReadiness{}, errReadinessPending
 	}
 	owner, ok, err := lookupMachineOwner(a.authn, machine)
 	if err != nil || !ok {
@@ -407,6 +498,9 @@ func (a *App) latestAgentReadiness(ctx context.Context, machine, agent string) (
 	}
 	return a.checkAgentReadiness(ctx, owner, machine, agent)
 }
+
+// errReadinessPending：只读读取时还没有任何可用的结果。
+var errReadinessPending = errors.New("check_pending")
 
 type readinessCacheOnlyKey struct{}
 
@@ -431,23 +525,23 @@ func (a *App) kickReadinessRefresh(machine string) {
 	}
 	key := agentRunOptionsKey(machine, "deepseek")
 	now := time.Now()
-	c.mu.Lock()
+	c.stateMu.Lock()
 	if c.kicked == nil {
 		c.kicked = make(map[string]time.Time)
 	}
 	if last, ok := c.kicked[key]; ok && now.Sub(last) < readinessRefreshThrottle {
-		c.mu.Unlock()
+		c.stateMu.Unlock()
 		return
 	}
 	c.kicked[key] = now
-	c.mu.Unlock()
-	owner, ok, err := lookupMachineOwner(a.authn, machine)
-	if err != nil || !ok || owner == "" {
-		return
-	}
+	c.stateMu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
+		owner, ok, err := lookupMachineOwner(a.authn, machine)
+		if err != nil || !ok || owner == "" {
+			return
+		}
 		if _, err := a.checkAgentReadinessMode(ctx, owner, machine, "deepseek", readinessFull); err == nil {
 			a.broadcastFleet() // 新结果已落库：视图按它重算（这次是缓存命中，不会再触发核实）
 		}
@@ -493,6 +587,7 @@ func (a *App) refreshReadinessRunOptions(ctx context.Context, machine, agent, ac
 		response.Status, response.Code = wire.AgentRunOptionsOK, ""
 		response.Models, response.Efforts, response.ModelEfforts, response.ModelLabels =
 			catalog.models, catalog.efforts, catalog.modelEfforts, catalog.modelLabels
+		response.ModelOptions = catalog.options
 	}
 	return response, "", 0
 }
@@ -518,7 +613,7 @@ func (a *App) readinessEffortsForModel(ctx context.Context, machine, agent, mode
 		model = result.Catalog.Default.Model
 	}
 	for _, item := range result.Catalog.Models {
-		if item.ID == model {
+		if item.ID == model || item.Native != "" && item.Native == model {
 			return append([]string{}, item.Efforts...)
 		}
 	}
@@ -628,6 +723,8 @@ func readinessKeyGap(code string) (index int, item wire.ReadinessItem, blocking 
 		return failed(2, wire.ReadinessKeyExchange, wire.DSRErrorKeySyncPending)
 	case "key_not_allowed", "ai_access_none", "account_private", "not_connected", "not_permitted":
 		return failed(2, wire.ReadinessKeyExchange, wire.DSRErrorKeyNotAllowed)
+	case wire.DSRErrorKeyPlatformUnsupported:
+		return failed(2, wire.ReadinessKeyExchange, wire.DSRErrorKeyPlatformUnsupported)
 	case "injection_update_required":
 		return failed(2, wire.ReadinessKeyExchange, wire.DSRErrorDaemonUpdateRequired)
 	}
@@ -645,15 +742,17 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 	}
 	key := agentRunOptionsKey(machine, agent)
 	balanceKey := dshBalanceKey{owner: owner, machine: machine}
-	a.agentReadiness.mu.Lock()
-	epoch := a.agentReadiness.epochs[key]
-	a.agentReadiness.mu.Unlock()
+	c := a.agentReadiness
+	c.stateMu.Lock()
+	epoch := c.epochs[key]
+	c.stateMu.Unlock()
 	save := func() (wire.AgentReadiness, error) {
+		result.Catalog = canonReadinessCatalog(result.Catalog)
 		finishReadiness(&result)
 		if mode == readinessBalanceView {
-			a.agentReadiness.mu.Lock()
-			current := a.agentReadiness.epochs[key]
-			a.agentReadiness.mu.Unlock()
+			c.stateMu.Lock()
+			current := c.epochs[key]
+			c.stateMu.Unlock()
 			if current != epoch {
 				return wire.AgentReadiness{}, errors.New("check_superseded")
 			}
@@ -661,34 +760,49 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 		}
 		storeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		a.agentReadiness.mu.Lock()
-		defer a.agentReadiness.mu.Unlock()
-		if a.agentReadiness.epochs[key] != epoch {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.stateMu.Lock()
+		current := c.epochs[key]
+		c.stateMu.Unlock()
+		if current != epoch {
 			return wire.AgentReadiness{}, errors.New("check_superseded")
 		}
-		if err := a.agentReadiness.store.Put(storeCtx, result); err != nil {
+		c.beginWrite(key, nil)
+		if err := c.store.Put(storeCtx, result); err != nil {
+			c.endWrite(key, readinessMemo{}, false)
 			return result, err
 		}
-		stored, found, err := a.agentReadiness.store.Get(storeCtx, machine, agent)
+		stored, found, err := c.store.Get(storeCtx, machine, agent)
 		if err != nil {
+			c.endWrite(key, readinessMemo{}, false)
 			return result, err
 		}
 		if !found {
+			c.endWrite(key, readinessMemo{}, false)
 			return wire.AgentReadiness{}, errors.New("check_superseded")
 		}
 		if keyBalanceOnly {
-			if err := a.agentReadiness.store.Invalidate(storeCtx, machine, agent); err != nil {
+			err := c.store.Invalidate(storeCtx, machine, agent)
+			c.stateMu.Lock()
+			c.dirty[key] = true
+			c.stateMu.Unlock()
+			if err != nil {
+				c.endWrite(key, readinessMemo{}, false)
 				return wire.AgentReadiness{}, err
 			}
-			a.agentReadiness.dirty[key] = true
+			c.endWrite(key, readinessMemo{found: false}, true)
 		} else {
-			delete(a.agentReadiness.dirty, key)
+			c.stateMu.Lock()
+			delete(c.dirty, key)
+			c.stateMu.Unlock()
 			if stored.CheckID == result.CheckID && balanceKey.source != "" {
-				if a.agentReadiness.balanceScope == nil {
-					a.agentReadiness.balanceScope = make(map[string]readinessBalanceScope)
+				if c.balanceScope == nil {
+					c.balanceScope = make(map[string]readinessBalanceScope)
 				}
-				a.agentReadiness.balanceScope[machine] = readinessBalanceScope{dshBalanceKey: balanceKey, checkID: stored.CheckID}
+				c.balanceScope[machine] = readinessBalanceScope{dshBalanceKey: balanceKey, checkID: stored.CheckID}
 			}
+			c.endWrite(key, readinessMemo{result: stored, found: true}, true)
 		}
 		return stored, nil
 	}
@@ -716,9 +830,9 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 	if plan.Version != nil {
 		balanceKey.version = *plan.Version
 	}
-	a.agentReadiness.mu.Lock()
-	epoch = a.agentReadiness.epochs[key]
-	a.agentReadiness.mu.Unlock()
+	c.stateMu.Lock()
+	epoch = c.epochs[key]
+	c.stateMu.Unlock()
 	// A0：本机密钥（Source=local）由 daemon 判 key_bound；relay 只预置 ok，回包里再采纳 daemon 的答案（R17）。
 	localKey := !keyHandled && code == "" && plan.Source == wire.AgentKeySourceLocal
 	keyBlocking := false
@@ -804,7 +918,30 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 	}
 }
 
-func (a *App) getAgentReadiness(c *gin.Context) {
+// getLatestAgentReadiness 只读最近一次结果（过期的也给，expiresAt 原样），不等电脑回话；没有结果回 204。
+func (a *App) getLatestAgentReadiness(c *gin.Context) {
+	machine, agent, actor := c.Param("id"), c.Param("agent"), webActor(c)
+	if !a.guardMachineOwner(c, machine, actor) {
+		return
+	}
+	if a.checkReadinessTarget(actor, machine, agent) != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"code": "check_unavailable"})
+		return
+	}
+	result, err := a.latestAgentReadiness(withReadinessCacheOnly(c.Request.Context()), machine, agent)
+	if errors.Is(err, errReadinessPending) {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"code": "check_unavailable"})
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// postAgentReadiness 现场全查一次，等到这台电脑回话或到时限才返回。
+func (a *App) postAgentReadiness(c *gin.Context) {
 	machine, agent, actor := c.Param("id"), c.Param("agent"), webActor(c)
 	if !a.guardMachineOwner(c, machine, actor) {
 		return
@@ -814,7 +951,7 @@ func (a *App) getAgentReadiness(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"code": "check_unavailable"})
 		return
 	}
-	c.JSON(http.StatusOK, result)
+	c.JSON(http.StatusOK, publicReadiness(result))
 }
 
 func decodeReadinessArgs(raw json.RawMessage) (string, string, error) {
@@ -836,7 +973,11 @@ func (a *App) agentCheckReadiness(ctx context.Context, credential agentCredentia
 	if !a.agentMachineAllowed(credential, machine) {
 		return nil, errors.New("machine_denied")
 	}
-	return a.checkAgentReadiness(ctx, credential.Owner, machine, agent)
+	result, err := a.checkAgentReadiness(ctx, credential.Owner, machine, agent)
+	if err != nil {
+		return nil, err
+	}
+	return publicReadiness(result), nil
 }
 
 func (a *App) actionCheckReadiness(ctx context.Context, origin, session string, raw json.RawMessage) (any, error) {
@@ -859,7 +1000,11 @@ func (a *App) actionCheckReadiness(ctx context.Context, origin, session string, 
 	}
 	for _, target := range effectiveActionScope(snapshot).Targets {
 		if target.MachineID == machine && target.Agent == agent {
-			return a.checkAgentReadiness(ctx, identity.owner, machine, agent)
+			result, err := a.checkAgentReadiness(ctx, identity.owner, machine, agent)
+			if err != nil {
+				return nil, err
+			}
+			return publicReadiness(result), nil
 		}
 	}
 	return nil, errors.New("machine_denied")
@@ -870,4 +1015,90 @@ func (a *App) dshKeyPlan(ctx context.Context, owner, machine, purpose string) (e
 		return ext.DSHPlan{}, "key_unreachable"
 	}
 	return a.resolveAgentKeyPlan(ctx, owner, machine, purpose)
+}
+
+// canonReadinessCatalog 把就绪目录换成规范键（幂等）：daemon 已给 Model 的项视为规范写法，只校验；
+// 其余（旧 daemon 的数组选项串、团队目录）经 wire.LegacyModelRef 换成键，Native 记原值。
+// 两项换成同一个键时只收第一项；键 > 80 字节或形态不合规的项不收。默认模型一并换成键。
+func canonReadinessCatalog(c *wire.ReadinessCatalog) *wire.ReadinessCatalog {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.Models = make([]wire.ReadinessModel, 0, len(c.Models))
+	keyOf := make(map[string]string, len(c.Models))
+	seen := make(map[string]bool, len(c.Models))
+	vendor := modelVendor("deepseek")
+	for _, m := range c.Models {
+		original := m.ID
+		var ref wire.ModelRef
+		if m.Model != "" {
+			ref = wire.ModelRef{Provider: m.Provider, Model: m.Model}
+		} else {
+			m.Native = m.ID
+			var ok bool
+			if ref, ok = legacyRef(vendor, m.ID, nil); !ok {
+				ref = wire.ModelRef{Model: m.ID}
+			} else if ref.Provider == "" {
+				ref.Provider = m.Provider
+			}
+		}
+		if !ref.Valid() {
+			continue
+		}
+		key := ref.Key()
+		keyOf[original] = key
+		if m.Native != "" {
+			keyOf[m.Native] = key
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		m.ID, m.Provider, m.Model = key, ref.Provider, ref.Model
+		if m.ProviderLabel == "" {
+			m.ProviderLabel = builtinProviderLabels[m.Provider]
+		}
+		out.Models = append(out.Models, m)
+	}
+	if key, ok := keyOf[c.Default.Model]; ok {
+		out.Default.Model = key
+	}
+	return &out
+}
+
+// readinessModelOptions 把（已换成规范键的）就绪目录读成目录项，保留 Native。
+func readinessModelOptions(c *wire.ReadinessCatalog) []wire.ModelOption {
+	if c == nil {
+		return nil
+	}
+	out := make([]wire.ModelOption, 0, len(c.Models))
+	for _, m := range c.Models {
+		out = append(out, wire.ModelOption{Key: m.ID, Provider: m.Provider, Model: m.Model, Native: m.Native,
+			Label: m.Label, ProviderLabel: m.ProviderLabel, Group: m.Group})
+	}
+	return out
+}
+
+// readinessOptions 是这台机器 DSH 就绪目录的目录项（只读最近一次结果）。
+func (a *App) readinessOptions(ctx context.Context, machine, agent string) []wire.ModelOption {
+	result, err := a.latestAgentReadiness(ctx, machine, agent)
+	if err != nil {
+		return nil
+	}
+	return readinessModelOptions(result.Catalog)
+}
+
+// publicReadiness 去掉目录里只在 daemon 与 relay 之间流动的原生值，供发往网页与 MCP。
+func publicReadiness(r wire.AgentReadiness) wire.AgentReadiness {
+	if r.Catalog == nil {
+		return r
+	}
+	catalog := *r.Catalog
+	catalog.Models = append([]wire.ReadinessModel(nil), r.Catalog.Models...)
+	for i := range catalog.Models {
+		catalog.Models[i].Native = ""
+	}
+	r.Catalog = &catalog
+	return r
 }

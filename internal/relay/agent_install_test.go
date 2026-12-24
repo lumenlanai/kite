@@ -95,7 +95,10 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &body)
 		return w.Code, body
 	}
-	cred := agentCredential{ID: "cred-1", Owner: owner, Scopes: agentScopes}
+	cred := agentCredential{ID: "cred-1", Owner: owner, Scopes: agentScopes, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := a.agentAuth.createCredential(ctx, cred); err != nil {
+		t.Fatal(err)
+	}
 	call := func(c agentCredential, name string, args map[string]any) (map[string]any, error) {
 		raw, _ := json.Marshal(args)
 		out, err := a.agentToolCall(ctx, c, name, raw)
@@ -165,7 +168,7 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 	if agentRuntimeUsable(AgentInfo{Vendor: "deepseek-harness", Installed: true, InstallState: wire.AgentInstallStateAbsent}) {
 		t.Fatal("DSH 只认云鸢装的那份")
 	}
-	for _, v := range a.buildSupportedAgents("m1", m.ReportedAgents, true) {
+	for _, v := range a.buildSupportedAgents(nil, "m1", m.ReportedAgents, true) {
 		if v.Name == "copilot" && v.InstallSource != wire.AgentInstallSourceSelf {
 			t.Fatalf("网页快照的 installSource 应以 daemon 上报为准：%+v", v)
 		}
@@ -243,8 +246,9 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 		t.Fatalf("shared terminal grant was exposed: %+v", shared)
 	}
 	disabled := mustCall(wbUpdateMachineSettings, map[string]any{"machineId": "m1", "shellAllowed": false})
-	changes, _ := disabled["changes"].([]any)
-	if disabled["status"] != "confirmation_required" || len(changes) != 1 ||
+	card, _ := disabled["preview"].(map[string]any)
+	changes, _ := card["changes"].([]any)
+	if disabled["status"] != "user_decision_required" || len(changes) != 1 ||
 		changes[0].(map[string]any)["effect"] != "Agents can no longer use this computer's terminal. Your own terminal is not affected." {
 		t.Fatalf("disable agent terminal preview: %v", disabled)
 	}
@@ -273,21 +277,37 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 	expect(rows, "qoder", map[string]any{"state": "not_installed"})
 	expect(rows, "kimi", map[string]any{"state": "failed", "reason": "download_failed", "source": "self", "retryAt": float64(1_762_600_000_000)})
 
-	// IR12 / IR22：预览零帧；目标版本是 daemon 上报的那一版；预算是顶层字段，未知的下载量不写成 0。
-	pv := mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "qoder"})
+	// IR12 / IR22：发卡零帧；目标版本是 daemon 上报的那一版；预算是顶层字段，未知的下载量不写成 0。
+	cardOf := func(out map[string]any) (string, map[string]any) {
+		t.Helper()
+		id, _ := out["decisionId"].(string)
+		preview, _ := out["preview"].(map[string]any)
+		if out["status"] != "user_decision_required" || id == "" || preview == nil || out["confirmationToken"] != nil {
+			t.Fatalf("install did not produce a card: %v", out)
+		}
+		return id, preview
+	}
+	approve := func(id string) *actionApprovalOutcome {
+		t.Helper()
+		if _, _, err := a.finishDecision(ctx, owner, id, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+			t.Fatal(err)
+		}
+		ap, _ := a.approvalOf(id)
+		return ap.Outcome
+	}
+	_, pv := cardOf(mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "qoder"}))
 	if _, has := pv["downloadBytes"]; has || pv["downloadBytesKnown"] != false || pv["diskBytes"] != float64(95_000_000) || pv["version"] != "1.1.85" || pv["current"] != "not_installed" {
 		t.Fatalf("npm_tree 预览：%v", pv)
 	}
-	pv = mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "codex"})
+	codexCard, pv := cardOf(mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "codex"}))
 	if pv["version"] != "0.168.0" || pv["downloadBytes"] != float64(61_234_567) || pv["diskBytes"] != float64(180_000_000) || pv["current"] != "update_available" || pv["source"] != "self" {
 		t.Fatalf("codex 预览：%v", pv)
 	}
 	if got := installFrames(); len(got) != 0 {
-		t.Fatalf("预览不应下发：%v", got)
+		t.Fatalf("发卡不应下发：%v", got)
 	}
 
-	// 先网页点、智能体同时确认：同一把机器锁下只下发一帧，帧里带预览展示过的版本（自装转受管照常下发）。
-	token := pv["confirmationToken"].(string)
+	// 网页点安装、用户同时在卡上同意：同一把机器锁下只下发一帧，帧里带卡上展示过的版本（自装转受管照常下发）。
 	// 让第一帧在下发处停一下，等第二个请求也走到下发（最多 300ms）：没有机器锁时第二个请求必然读到
 	// 「还没下发」而再发一帧；有锁时它卡在锁上等不到，第一帧放行后它读到空窗，不再下发。
 	prepare := a.hub.prepareDaemonFrame
@@ -320,45 +340,44 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		if out, err := call(cred, wbInstallAgent, map[string]any{"confirmationToken": token}); err == nil {
-			statuses[1], _ = out["status"].(string)
+		if _, _, err := a.finishDecision(ctx, owner, codexCard, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err == nil {
+			if ap, _ := a.approvalOf(codexCard); ap.Outcome != nil {
+				statuses[1] = ap.Outcome.Status
+			}
 		}
 	}()
 	wg.Wait()
 	a.hub.prepareDaemonFrame = prepare
 	sent := installFrames()
-	if len(sent) != 1 || sent[0].Agent != "codex" || sent[0].Version != "0.168.0" || sent[0].Retry || statuses[0] != installRequested || statuses[1] != installRequested {
+	if len(sent) != 1 || sent[0].Agent != "codex" || sent[0].Version != "0.168.0" || sent[0].Retry || statuses[0] != installRequested || statuses[1] != "started" {
 		t.Fatalf("应只下发一帧 0.168.0：帧 %v，结局 %v", sent, statuses)
 	}
 	// 空窗里（daemon 还没接住）读到 installing；一次无关的重探不结束空窗。
 	report()
 	expect(listed(), "codex", map[string]any{"state": "installing"})
-	// daemon 接住开始装：网页再点回 already_installing，同票重复确认回同一结局，都不再下发。
+	// daemon 接住开始装：网页再点回 already_installing，同一请求再调回同一张卡，都不再下发。
 	report(wire.AgentInfo{Name: "codex", Vendor: "codex", Installed: true, Version: "codex-cli 0.150.0", SelfInstall: true,
 		InstallState: wire.AgentInstallStatePreparing, InstallVersion: "0.168.0", InstallPlan: plan(61_234_567, 180_000_000),
 		InstallProgress: &wire.AgentInstallProgress{DoneBytes: 1 << 20, TotalBytes: 61_234_567}, InstallSource: wire.AgentInstallSourceSelf})
 	if code, body := web("u1", "codex"); code != http.StatusOK || body["status"] != installInProgress {
 		t.Fatalf("第二次网页请求：%d %v", code, body)
 	}
-	if again := mustCall(wbInstallAgent, map[string]any{"confirmationToken": token}); again["status"] != installRequested {
-		t.Fatalf("同票重复确认应回原结局：%v", again)
+	if again := mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "codex"}); again["decisionId"] != codexCard {
+		t.Fatalf("同一请求再调应回同一张卡：%v", again)
 	}
 	if got := installFrames(); len(got) != 0 {
 		t.Fatalf("不应再下发：%v", got)
 	}
 
-	// owner / scope：别人的电脑网页回 not_owner、工具看不见；凭据范围外预览与确认都拒，且不下发。
+	// owner / scope：别人的电脑网页回 not_owner、工具看不见；凭据范围外发起就拒，且不下发。
 	if code, body := web("u2", "qoder"); code != http.StatusForbidden || body["code"] != installCodeNotOwner {
 		t.Fatalf("别人的电脑：%d %v", code, body)
 	}
 	_, err := call(agentCredential{ID: "cred-2", Owner: "user-u2", Scopes: agentScopes}, wbInstallAgent, map[string]any{"machineId": "m1", "agent": "qoder"})
 	wantErr(err, "not_found")
 	narrow := cred
-	narrow.Machines = []string{"m2"}
+	narrow.ID, narrow.Machines = "cred-narrow", []string{"m2"} // 另一枚只限 m2 的凭据；同一枚凭据重调会回放它自己发过的卡
 	_, err = call(narrow, wbInstallAgent, map[string]any{"machineId": "m1", "agent": "qoder"})
-	wantErr(err, "machine_scope_denied")
-	pv = mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "qoder"})
-	_, err = call(narrow, wbInstallAgent, map[string]any{"confirmationToken": pv["confirmationToken"]})
 	wantErr(err, "machine_scope_denied")
 	if got := installFrames(); len(got) != 0 {
 		t.Fatalf("越权不应下发：%v", got)
@@ -379,22 +398,23 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 		}
 	}
 
-	// IR12：预览之后 daemon 换了锁定版本 → 确认回 preview_stale、不下发；重新预览再确认才下发，失败重试带 retry。
-	pv = mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "kimi"})
+	// IR12：发卡之后 daemon 换了锁定版本 → 同意后结局 preview_stale、不下发；重新发起再同意才下发，失败重试带 retry。
+	kimiCard, pv := cardOf(mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "kimi", "idempotencyKey": "kimi-first"}))
 	if pv["version"] != "2.5.2" || pv["current"] != "failed" {
 		t.Fatalf("kimi 预览：%v", pv)
 	}
 	k := facts["kimi"]
 	k.InstallVersion = "2.5.3"
 	report(k)
-	_, err = call(cred, wbInstallAgent, map[string]any{"confirmationToken": pv["confirmationToken"]})
-	wantErr(err, installCodePreviewStale)
+	if out := approve(kimiCard); out == nil || out.Status != "failed" || out.Code != installCodePreviewStale || out.Retryable {
+		t.Fatalf("版本漂移后的结局：%+v", out)
+	}
 	if got := installFrames(); len(got) != 0 {
 		t.Fatalf("版本漂移不应下发：%v", got)
 	}
-	pv = mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "kimi"})
-	if out := mustCall(wbInstallAgent, map[string]any{"confirmationToken": pv["confirmationToken"]}); out["status"] != installRequested || out["version"] != "2.5.3" {
-		t.Fatalf("重新预览后确认：%v", out)
+	kimiCard, pv = cardOf(mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "kimi", "idempotencyKey": "kimi-second"}))
+	if out := approve(kimiCard); out == nil || out.Status != "started" || pv["version"] != "2.5.3" {
+		t.Fatalf("重新发起后同意：%+v %v", out, pv)
 	}
 	if got := installFrames(); len(got) != 1 || !got[0].Retry || got[0].Version != "2.5.3" {
 		t.Fatalf("失败重试应下发一帧 retry：%v", got)

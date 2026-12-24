@@ -58,6 +58,7 @@ type groupMember struct {
 	CanInvite                                           bool
 	JoinAttempt, PendingRound                           int
 	Start                                               groupMemberStart
+	DispatchResolved                                    bool
 	Cost                                                groupCost
 	Cursor                                              uint64
 	JoinedAt                                            time.Time

@@ -22,6 +22,8 @@ const (
 	addonUpgradeOp   = "kite.upgrade_plugin"
 	addonSetStateOp  = "kite.set_plugin_state"
 	addonUninstallOp = "kite.uninstall_plugin"
+	// 断开账号与卸载走同一种确认卡，确认人是账号本人。
+	addonDisconnectOp = "kite.disconnect_plugin"
 )
 
 type addonChangeInput struct {
@@ -43,7 +45,7 @@ type addonFrozenChange struct {
 
 func isAddonOperation(tool string) bool {
 	switch tool {
-	case addonInstallOp, addonUpgradeOp, addonSetStateOp, addonUninstallOp:
+	case addonInstallOp, addonUpgradeOp, addonSetStateOp, addonUninstallOp, addonDisconnectOp:
 		return true
 	default:
 		return false
@@ -71,8 +73,36 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 		if decodeActionArguments(raw, &in) != nil {
 			return nil, addonProblem{Code: "mcp_input_invalid"}
 		}
-		items, err := a.listAddons(ctx, who.member, in.Scope, in.ScopeID, in.Kind, in.Manageable)
-		return gin.H{"plugins": items}, err
+		kind := in.Kind
+		filterApp := kind == "app" || kind == "plugin"
+		if filterApp {
+			kind = "package"
+		}
+		items, err := a.listAddons(ctx, who.member, in.Scope, in.ScopeID, kind, in.Manageable)
+		if err == nil && filterApp {
+			wantApp := in.Kind == "app"
+			filtered := make([]wire.PluginView, 0, len(items))
+			for _, item := range items {
+				if (item.App != nil) == wantApp {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
+		for i := range items {
+			items[i] = agentPluginView(items[i])
+		}
+		return gin.H{"plugins": items, "needsAccount": connectionsNeedingAction(items)}, err
+	case sessiontools.OpenApp:
+		var in struct {
+			Name  string            `json:"name"`
+			Path  string            `json:"path"`
+			Query map[string]string `json:"query"`
+		}
+		if decodeActionArguments(raw, &in) != nil || strings.TrimSpace(in.Name) == "" {
+			return nil, addonProblem{Code: "mcp_input_invalid"}
+		}
+		return a.openAppTool(ctx, who.member, in.Name, in.Path, in.Query)
 	case sessiontools.GetPlugin:
 		var in struct{ InstallID, Name, Version string }
 		if decodeActionArguments(raw, &in) != nil || (in.InstallID == "") == (in.Name == "") {
@@ -94,7 +124,7 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 			if err != nil {
 				return nil, err
 			}
-			return a.addonView(ctx, who.member, install, service, manifest), nil
+			return agentPluginView(a.addonView(ctx, who.member, install, service, manifest)), nil
 		}
 		candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: in.Name, Version: in.Version})
 		if err != nil {
@@ -108,7 +138,14 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 			in.InspectID != "" || in.PreviewHash != "" || in.Policy != (wire.OpsPolicy{}) {
 			return nil, addonProblem{Code: "mcp_input_invalid", Field: "reason"}
 		}
-		return a.openAddonInstall(ctx, who, in)
+		result, err := a.openAddonInstall(ctx, who, in)
+		if result.Plugin != nil {
+			view := agentPluginView(*result.Plugin)
+			result.Plugin = &view
+		}
+		return result, err
+	case sessiontools.SetPluginConnection:
+		return a.setPluginConnectionTool(ctx, who, raw)
 	case sessiontools.UpgradePlugin, sessiontools.SetPluginState, sessiontools.UninstallPlugin:
 		var in addonChangeInput
 		if decodeActionArguments(raw, &in) != nil || in.InstallID == "" || strings.TrimSpace(in.Reason) == "" {
@@ -130,10 +167,15 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	if selfInstall != "on" && selfInstall != "approval" {
 		return wire.PluginInstallResult{}, mcpFailure("mcp_scope_forbidden", "")
 	}
-	if input.URL != "" && !policy.ThirdPartyAllowed(ctx, scope, scopeID, who.member) {
+	if (input.URL != "" || input.Path != "") && !policy.ThirdPartyAllowed(ctx, scope, scopeID, who.member) {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 	}
-	input.Scope, input.ScopeID = scope, scopeID
+	if input.Path != "" && input.MachineID == "" && who.session != "" {
+		if session, found := a.sessions.Get(who.session); found {
+			input.MachineID = session.MachineID
+		}
+	}
+	input.Scope, input.ScopeID, input.actor = scope, scopeID, who.member
 	if err := a.addons.ready(); err != nil {
 		return wire.PluginInstallResult{}, addonLoadProblem(err)
 	}
@@ -144,7 +186,7 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	if err := a.addonCanClaim(candidate.Manifest, wire.PluginSource(candidate.Release.Source), scope, scopeID, "", false); err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	if _, err := a.addonCredentialSuggestion(ctx, who.member, scope, candidate, input.CredentialID); err != nil {
+	if _, err := a.addonCredentialSuggestion(ctx, who.member, scope, candidate, input.ConnectMethod, input.CredentialID); err != nil {
 		return wire.PluginInstallResult{}, err
 	}
 	if input.IdempotencyKey == "" {
@@ -153,6 +195,14 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	preview := candidate.preview(input)
 	input.PreviewHash = preview.PreviewHash
 	runOptions := addonRunOptions(candidate)
+	if addonLocalMachine(candidate.Origin) != "" && slices.Contains(runOptions, "machine") {
+		if input.RunOn.Kind == "" || input.RunOn.Kind == "machine" && input.RunOn.MachineID == "" {
+			input.RunOn = wire.PluginRunOn{Kind: "machine", MachineID: input.MachineID}
+		}
+		if input.RunOn.Kind != "machine" || input.RunOn.MachineID != input.MachineID {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+		}
+	}
 	if input.RunOn.Kind == "" && slices.Contains(runOptions, "remote") {
 		input.RunOn.Kind = "remote"
 	}
@@ -169,11 +219,11 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	}
 	if who.attended && who.via == "" && scope == "user" && selfInstall == "on" && preview.Signed &&
 		(input.RunOn.Kind == "remote" || input.RunOn.Kind == "cloud") &&
-		candidate.Manifest.Credentials == nil && allRead {
+		candidate.Manifest.CredentialSpec("") == nil && !candidate.Manifest.TakesConnection() && allRead {
 		return a.installAddon(ctx, who, input)
 	}
 	service := mcpService{ID: addonServiceID(who.member, input.IdempotencyKey), Name: candidate.Manifest.ToolPrefix,
-		DisplayName: addOnLabel(candidate.Manifest.DisplayName), Scope: scope, ScopeID: scopeID}
+		DisplayName: addOnLabel(candidate.Manifest.DisplayName), label: candidate.Manifest.DisplayName, Scope: scope, ScopeID: scopeID}
 	call, ids, err := a.openAddonDecision(ctx, who, service, addonInstallOp, input.Reason, input.IdempotencyKey,
 		addonFrozenChange{Install: &input, Preview: &preview, CandidateHash: input.PreviewHash})
 	if err != nil {
@@ -250,9 +300,13 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 	switch method {
 	case sessiontools.UpgradePlugin:
 		op = addonUpgradeOp
-		candidate, diff, err := a.addonUpdateCandidate(ctx, install, manifest, change.Version)
+		candidate, diff, err := a.addonUpdateCandidate(ctx, who.member, install, manifest, change.Version)
 		if err != nil {
 			return nil, err
+		}
+		if addonFolderUnchanged(install, candidate) {
+			view := a.addonView(ctx, who.member, install, service, manifest)
+			return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
 		}
 		preview := candidate.preview(addonInstallInput{})
 		wireDiff := diff.Wire()
@@ -300,7 +354,7 @@ func (a *App) openAddonDecision(ctx context.Context, who mcpCaller, service mcpS
 		action = session.TaskID
 	}
 	call := newOpsCall(who.member, who.session, action, via, args)
-	call.AskerCredential = who.asker
+	call.AskerCredential, call.AskerName = who.asker, who.askerName
 	tool := mcpCatalogTool{Name: op, Title: service.DisplayName, Risk: "write"}
 	call.setTool(service, tool, args)
 	return a.openOpsCall(ctx, call, service, tool, args, reason, key)
@@ -308,13 +362,16 @@ func (a *App) openAddonDecision(ctx context.Context, who mcpCaller, service mcpS
 
 func addonOpsPreview(call opsCall, service mcpService, args json.RawMessage, reason string) opsStoredPreview {
 	keys := map[string]string{
-		addonInstallOp:   "plugin.approval.install",
-		addonUpgradeOp:   "plugin.approval.upgrade",
-		addonSetStateOp:  "plugin.approval.state",
-		addonUninstallOp: "plugin.approval.uninstall",
+		addonInstallOp:    "plugin.approval.install",
+		addonUpgradeOp:    "plugin.approval.upgrade",
+		addonSetStateOp:   "plugin.approval.state",
+		addonUninstallOp:  "plugin.approval.uninstall",
+		addonDisconnectOp: "plugin.approval.disconnect",
 	}
-	params := agenttext.P{"plugin": service.DisplayName}
-	summary := wire.LocalText{ZH: agenttext.T(agenttext.ZH, keys[call.Tool], params), EN: agenttext.T(agenttext.EN, keys[call.Tool], params)}
+	text := func(locale agenttext.Locale) string {
+		return agenttext.T(locale, keys[call.Tool], agenttext.P{"plugin": service.nameFor(locale)})
+	}
+	summary := wire.LocalText{ZH: text(agenttext.ZH), EN: text(agenttext.EN)}
 	return opsStoredPreview{OpsPreview: wire.OpsPreview{Summary: summary, Lines: []wire.LocalText{},
 		Reason: reason, PreviewHash: ext.OpsPreviewHash(call.Tool, args, nil)}, VendorFields: args}
 }
@@ -342,7 +399,7 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		updated := int64(-1)
 		if service, pending := a.pendingBackfill(ctx, actor, frozen.Change.InstallID); pending {
 			updated = service.UpdatedAt
-		} else if install, _, _, err := a.getAddon(ctx, actor, frozen.Change.InstallID, true); err == nil {
+		} else if install, _, _, err := a.getAddon(ctx, actor, frozen.Change.InstallID, call.Tool != addonDisconnectOp); err == nil {
 			updated = install.UpdatedAtMS
 		}
 		if updated != frozen.UpdatedAt {
@@ -360,11 +417,30 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		// on the ops_calls row.
 		input := *frozen.Install
 		input.serviceID = call.ServiceID
-		result, err = a.installAddon(ctx, mcpCaller{member: actor, session: call.SessionID, asker: call.AskerCredential, via: call.Via}, input)
+		// The call row does not record which agent asked; its approval card does,
+		// and that agent is told how connecting the account went.
+		var asker, askerName string
+		if asker, askerName, err = a.opsCallAsker(ctx, actor, call.ID); err == nil {
+			result, err = a.installAddon(ctx, mcpCaller{member: actor, session: call.SessionID, asker: asker, askerName: askerName, via: call.Via}, input)
+		}
 	} else {
 		result, err = a.applyAddonChange(ctx, actor, call.Tool, frozen)
 	}
 	return a.finishAddonDecision(ctx, call, result, err)
+}
+
+func (a *App) opsCallAsker(ctx context.Context, approver, callID string) (credential, name string, err error) {
+	ids, err := a.opsCalls().listDecisions(ctx, callID)
+	for _, id := range ids {
+		card, found, readErr := a.decisions.GetDecision(ctx, approver, id)
+		if readErr != nil {
+			return "", "", readErr
+		}
+		if found {
+			return card.AskerCredential, card.AskerName, nil
+		}
+	}
+	return "", "", err
 }
 
 func (a *App) finishAddonDecision(ctx context.Context, call opsCall, result any, runErr error) (opsCall, error) {
@@ -408,6 +484,8 @@ func (a *App) applyAddonChange(ctx context.Context, actor, op string, frozen add
 			a.addons.clearRetry(change.InstallID)
 		}
 		return a.setAddonState(ctx, actor, change.InstallID, change.State, change.RunOn)
+	case addonDisconnectOp:
+		return a.applyDisconnect(ctx, actor, change.InstallID, agenttext.ZH)
 	case addonUninstallOp:
 		err := a.uninstallAddon(ctx, actor, change.InstallID, "web")
 		return gin.H{"installId": change.InstallID, "removed": true}, err

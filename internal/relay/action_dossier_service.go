@@ -18,6 +18,7 @@ import (
 	kitdigest "github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/kit/textx"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // action_dossier_service.go —— 代号行动档案的业务层（牵线 J1）。
@@ -80,9 +81,10 @@ func scanDossierBytes(content []byte) error {
 type actionLaunchSpec ext.ActionLaunchSpec
 
 func (l actionLaunchSpec) valid() bool {
-	return utf8.RuneCountInString(l.Tier) <= dispatchTierKeyMaxLen && len(l.MachineID) <= 160 && len(l.Workspace) <= 1000 && len(l.Agent) <= 64 && len(l.Model) <= 80 && len(l.Effort) <= 40
+	return utf8.RuneCountInString(l.Tier) <= dispatchTierKeyMaxLen && len(l.MachineID) <= 160 && len(l.Workspace) <= 1000 && len(l.Agent) <= 64 && len(l.Model) <= wire.ModelKeyMaxLen && len(l.Effort) <= 40
 }
 
+// encodeLaunch 写入启动设定：模型落成规范键（旧写法按家规则先换成键），不截断。
 func encodeLaunch(l *actionLaunchSpec) (string, error) {
 	if l == nil {
 		return "", nil
@@ -90,14 +92,22 @@ func encodeLaunch(l *actionLaunchSpec) (string, error) {
 	if !l.valid() {
 		return "", errors.New("invalid_arguments")
 	}
-	raw, err := json.Marshal(l)
+	out := *l
+	if key, _, ok := legacyModelKey(out.Agent, out.Model); ok && len(key) <= wire.ModelKeyMaxLen {
+		out.Model = key
+	}
+	raw, err := json.Marshal(out)
 	return string(raw), err
 }
 
+// decodeLaunch 读出启动设定：0.51 之前存下的模型原值在这里按家规则换成键；其余各家由调用方带目录再换。
 func decodeLaunch(raw string) actionLaunchSpec {
 	var l actionLaunchSpec
 	if strings.TrimSpace(raw) != "" {
 		_ = json.Unmarshal([]byte(raw), &l)
+	}
+	if key, _, ok := legacyModelKey(l.Agent, l.Model); ok && len(key) <= wire.ModelKeyMaxLen {
+		l.Model = key
 	}
 	return l
 }
@@ -605,7 +615,7 @@ func (a *App) updateActionDossier(ctx context.Context, owner string, actor dossi
 					return res, err
 				}
 			}
-			lane, err := a.normalizeDossierLane(t, actor, op.Lane, now)
+			lane, err := a.normalizeDossierLane(ctx, t, actor, op.Lane, now)
 			if err != nil {
 				var input laneInputError
 				if errors.As(err, &input) {
@@ -768,7 +778,7 @@ func (a *App) updateActionDossier(ctx context.Context, owner string, actor dossi
 // ── 文件 ────────────────────────────────────────────────────────────────────
 
 // putActionDoc 写一个文件的新版本。内容相同视为同一版本（重试幂等）；最新版本已定稿的，没确认就拒绝。
-func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor, taskID, path, kind string, content []byte, expectedRev *uint64, expectedVersions ...*int) (ActionDoc, uint64, error) {
+func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor, taskID, path, kind string, content []byte, expectedRev *uint64, attribution *docPathAttribution, expectedVersions ...*int) (ActionDoc, uint64, error) {
 	t, err := a.loadCodenameTask(ctx, owner, taskID)
 	if err != nil {
 		return ActionDoc{}, 0, err
@@ -779,9 +789,8 @@ func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor
 	if err := a.authorizeDossierWrite(t, actor, laneOfDocPath(path)); err != nil {
 		return ActionDoc{}, t.DossierRev, err
 	}
-	docWarnings, err := actionDocContract(path, kind, content)
-	if err != nil {
-		return ActionDoc{}, t.DossierRev, err
+	if path == generatedActionPlanPath || path == legacyActionPlanPath {
+		return ActionDoc{}, t.DossierRev, errors.New("generated_doc_readonly")
 	}
 	if len(content) > actionDocMaxBytes {
 		return ActionDoc{}, t.DossierRev, errDocTooLarge
@@ -793,13 +802,23 @@ func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor
 	if err != nil {
 		return ActionDoc{}, t.DossierRev, err
 	}
-	if expanded != nil {
-		warnings, err := actionDocContract(path, kind, expanded)
-		if err != nil {
-			return ActionDoc{}, t.DossierRev, err
-		}
-		if len(warnings) > 0 {
-			docWarnings = warnings
+	var docWarnings []string
+	var pathMachine *string
+	for _, body := range [][]byte{content, expanded} {
+		if attribution == nil {
+			warnings, err := actionDocContract(path, kind, body)
+			if err != nil {
+				return ActionDoc{}, t.DossierRev, err
+			}
+			if len(warnings) > 0 {
+				docWarnings = warnings
+			}
+		} else if localActionPath.Match(body) {
+			if attribution.machineID == "" && hasUnqualifiedDocPaths(body) {
+				return ActionDoc{}, t.DossierRev, attribution.missing()
+			}
+			docWarnings = []string{"local_path_reference"}
+			pathMachine = &attribution.overrideID
 		}
 	}
 
@@ -811,7 +830,7 @@ func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor
 		return ActionDoc{}, t.DossierRev, errInvalidArguments
 	}
 	now := time.Now().UTC()
-	got, err := a.commitDossierBatch(ctx, owner, t.ID, dossierBatch{Expected: expectedRev, ExpectedVersion: expectedVersion, Writer: actor.writer(), Now: now, Guard: dossierWriteGuard(t, actor), Docs: []ActionDocPut{{Owner: owner, TaskID: t.ID, Path: path, Kind: kind, Content: content, WriterKind: actor.Kind, WriterID: actor.ID, AllowFinalized: actor.Confirmed, Now: now}}})
+	got, err := a.commitDossierBatch(ctx, owner, t.ID, dossierBatch{docPathMachine: pathMachine, Expected: expectedRev, ExpectedVersion: expectedVersion, Writer: actor.writer(), Now: now, Guard: dossierWriteGuard(t, actor), Docs: []ActionDocPut{{Owner: owner, TaskID: t.ID, Path: path, Kind: kind, Content: content, WriterKind: actor.Kind, WriterID: actor.ID, AllowFinalized: actor.Confirmed, Now: now}}})
 	if errors.Is(err, errDocFinalized) {
 		return ActionDoc{}, got.Task.DossierRev, needsConfirmError{Reasons: []string{"overwrite_finalized:" + path}}
 	}
@@ -1063,10 +1082,12 @@ func (a *App) attachReadyLane(s Session) {
 		return
 	}
 	now := time.Now().UTC()
+	actual := &LaneCarrier{Agent: s.Agent, Model: s.Model, Effort: s.Effort, MachineID: s.MachineID, Workspace: s.Workspace, Source: "session"}
+	a.stampCarrier(ctx, t.Owner, actual)
 	_, err = a.commitDossierBatch(ctx, t.Owner, t.ID, dossierBatch{
 		Lanes: []ActionLane{{TaskID: t.ID, Owner: t.Owner, LaneKey: s.TaskLane, Status: laneStatusRunning, SessionID: s.ID, UpdatedAt: now}},
 		LaneFacts: []LaneFact{{Owner: t.Owner, TaskID: t.ID, LaneKey: s.TaskLane, SessionID: s.ID,
-			Actual: &LaneCarrier{Agent: s.Agent, Model: s.Model, Effort: s.Effort, MachineID: s.MachineID, Workspace: s.Workspace, Source: "session"}, At: now}},
+			Actual: actual, At: now}},
 		Writer: "relay", Now: now, Guard: TaskGuard{Writable: true},
 	})
 	if err != nil {

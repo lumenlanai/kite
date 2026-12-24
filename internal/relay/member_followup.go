@@ -32,6 +32,9 @@ import (
 //     屏幕静止，才判卡住，补一条 session.idle（reason=background_quiet，带当时的后台清单）。都只补一次。
 //     从没收到过大于 0 的计数（旧 daemon 不报）时只走 60 分钟这一条。成员把等 CI 放在后台是常态，不算卡住。
 //
+// 成员用定时唤醒暂停（ScheduleWakeup）时，daemon 在这一轮的后台清单里补一项 wakeup：同样记 session.background，
+// 派发者不被叫醒；唤醒到点、成员又跑一轮后按上面的规则重新判。读不到唤醒的钩子就按原来的 session.idle 报。
+//
 // 宁可多报不可漏报：读不到快照（离线 / 超时）时后台补报照常按时发；旧 daemon 的推断不依赖屏幕布局，
 // 只看输出序号。补报本身也是一轮结束，落库后按同一规则重新开始盯，直到会话结束、出现别的事件
 //（等人 / 恢复 / 声明 / 结束）或盯满 memberFollowupMaxAge。
@@ -71,7 +74,12 @@ type memberFollowupWatch struct {
 	lastChange time.Time
 	nextPoll   time.Time
 	polling    bool
+	// holdsUntil：此刻有云鸢托管的等待项（观察 / 待叫醒 / 定时器）时，这一刻之前不再重复查库、也不补报。
+	holdsUntil time.Time
 }
+
+// memberHoldsRecheck：有等待项时多久重查一次库（补报是低频事件，不必每个节拍都查）。
+const memberHoldsRecheck = 30 * time.Second
 
 type memberFollowups struct {
 	mu      sync.Mutex
@@ -133,7 +141,7 @@ func versionAtLeast(have, want string) bool {
 // observeMemberFollowup 在每条派出会话事件落库后调用：一轮结束就（重新）开始盯，其它事件停止盯。
 func (a *App) observeMemberFollowup(owner string, sess Session, ev AgentEvent, detail map[string]any) {
 	f := a.memberFollowups
-	if f == nil || ev.SessionID == "" || a.memberRecipient(sess) == "" {
+	if f == nil || ev.SessionID == "" || a.memberRecipient(nil, sess) == "" {
 		return
 	}
 	now := time.Now()
@@ -224,7 +232,15 @@ func (a *App) stepMemberFollowups(ctx context.Context) {
 		idleNow := sess.Phase != wire.PhaseTurnRunning
 		// 后台仍在跑；从没见过计数的旧 daemon 按一直在跑算（只走 60 分钟这一条）。
 		stillRunning := sess.BackgroundShells > 0 || !w.sawShells
+		held := now.Before(w.holdsUntil)
 		switch {
+		case held:
+			// 刚查过库、有等待项：不补报，继续盯。
+			if !w.polling && !now.Before(w.nextPoll) && a.hub != nil && a.hub.DaemonOnline(sess.MachineID) {
+				w.polling = true
+				w.nextPoll = now.Add(memberFollowupPoll)
+				work = append(work, due{id: id, w: *w, poll: true})
+			}
 		case w.screen && w.haveSeq && w.lastSeq != w.baseSeq && quiet:
 			work = append(work, due{id: id, w: *w, report: followupReasonInferred})
 		case w.background != nil && idleNow && !w.shellsZero.IsZero() && now.Sub(w.shellsZero) >= memberFollowupQuiet && quiet:
@@ -245,6 +261,15 @@ func (a *App) stepMemberFollowups(ctx context.Context) {
 		}
 		if d.poll {
 			go a.pollMemberFollowup(ctx, sess, d.w.cursor)
+			continue
+		}
+		// 云鸢托管的等待项（观察、待叫醒、定时器）还在：成员是在等它们，不是停下了，不补报，继续盯。
+		if a.hasHolds(d.id) {
+			f.mu.Lock()
+			if cur, ok := f.watches[d.id]; ok && cur.cursor == d.w.cursor {
+				cur.holdsUntil = time.Now().Add(memberHoldsRecheck)
+			}
+			f.mu.Unlock()
 			continue
 		}
 		a.reportMemberFollowup(sess, d.w, d.report)
@@ -318,7 +343,7 @@ func (a *App) resumeMemberFollowups(ctx context.Context) {
 	}
 	owners := map[string]bool{}
 	for _, s := range a.sessions.List() {
-		if s.Running && a.memberRecipient(s) != "" {
+		if s.Running && a.memberRecipient(nil, s) != "" {
 			if owner := a.loopOwnerOf(s); owner != "" {
 				owners[owner] = true
 			}

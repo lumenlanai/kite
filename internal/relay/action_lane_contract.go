@@ -25,7 +25,7 @@ type LaneContract struct {
 	Deliverables             []LaneDeliverable `json:"deliverables,omitempty"`
 	Reviews                  []LaneReview      `json:"reviews,omitempty"`
 	// Git 是这一路登记的分支：只有协理路与非协理成员路可选填，
-	// relay 按它轮询 GitHub 生成 lane.pushed / lane.ci；仓库必须在 owner 的发布档案里。
+	// relay 按它轮询 GitHub 生成 lane.pushed / lane.ci；仓库须为公开仓，或已在该账号的发布档案里登记。
 	Git *LaneGit `json:"git,omitempty"`
 }
 
@@ -47,13 +47,16 @@ type LaneCover struct {
 }
 
 type LaneCarrier struct {
-	Tier      string `json:"tier,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Effort    string `json:"effort,omitempty"`
-	MachineID string `json:"machineId,omitempty"`
-	Workspace string `json:"workspace,omitempty"`
-	Source    string `json:"source,omitempty"`
+	Tier  string `json:"tier,omitempty"`
+	Agent string `json:"agent,omitempty"`
+	Model string `json:"model,omitempty"`
+	// Provider / ModelLabel 是写入时随键存下的快照；目录里查不到这个键时，显示用它兜底。
+	Provider   string `json:"provider,omitempty"`
+	ModelLabel string `json:"modelLabel,omitempty"`
+	Effort     string `json:"effort,omitempty"`
+	MachineID  string `json:"machineId,omitempty"`
+	Workspace  string `json:"workspace,omitempty"`
+	Source     string `json:"source,omitempty"`
 }
 
 type LaneDeliverable struct {

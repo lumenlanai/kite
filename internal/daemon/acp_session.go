@@ -105,6 +105,8 @@ type dshOptions struct {
 	// SaveLedger 默认 saveDeliveryLedger；测试可换成会失败的版本。
 	SaveLedger func(dir string, l deliveryLedger) error
 	Hooks      dshHooks
+	// ModelKeyOn 报告 relay 是否声明了 model.key.v1；会话内目录（choices）据此输出键或原生值。nil 视为没见到。
+	ModelKeyOn func() bool
 	// EmitTerminal 把终态帧可靠落盘（outbox），返回 true 才算落盘成功；升级排空的 session.done 走它。
 	// 为空时退回普通上行（测试）。
 	EmitTerminal func(wire.Frame) bool
@@ -126,6 +128,7 @@ type acpSession struct {
 	deferredCloseMessage   string // guarded by mu
 	recordReleased         bool   // guarded by mu
 	vendor                 string
+	keyOn                  func() bool // 见 model_key.go：relay 声明了 model.key.v1
 	profile                *acpProfile
 	authKeyPresent         bool
 	permissionUnapplied    bool
@@ -303,7 +306,7 @@ func newACPSession(o dshOptions) *acpSession {
 		identity: o.Identity, id: o.SessionID, workspace: o.Workspace, agent: o.Agent, requestID: o.RequestID, clock: o.Clock, log: o.Log,
 		ledgerDir: o.LedgerDir, handshakeTimeout: o.HandshakeTimeout, mcpServers: o.MCPServers,
 		mcpDeclared: o.MCPDeclared, appMCPUnavailable: o.AppMCPUnavailable,
-		saveLedger: o.SaveLedger, hooks: o.Hooks, cmd: o.Cmd, peer: o.Peer, rawEmit: o.Emit, rawEmitTimed: o.EmitTimed,
+		saveLedger: o.SaveLedger, hooks: o.Hooks, keyOn: o.ModelKeyOn, cmd: o.Cmd, peer: o.Peer, rawEmit: o.Emit, rawEmitTimed: o.EmitTimed,
 		processDone: make(chan struct{}), state: dshStarting, emitTerminal: o.EmitTerminal,
 		recordUpload: o.RecordUpload, machineID: o.MachineID, convStream: o.ConvStream,
 		noteConvShape: o.NoteConvShape, ignoredSent: make(map[string]int),
@@ -364,7 +367,7 @@ func (s *acpSession) outConv(t wire.Type, v any) emitTiming {
 	if err != nil {
 		return emitTiming{status: -1, marshal: marshal}
 	}
-	if t == wire.TypeConvSnapshot && s.rawEmitTimed != nil {
+	if s.rawEmitTimed != nil {
 		s.outMu.RLock()
 		defer s.outMu.RUnlock()
 		if s.outClosed {
@@ -394,6 +397,10 @@ func (s *acpSession) EditPatch(actionID string, index int) (path, patch, reason 
 // A requested edit reply still has to reach the relay if the session closes while it is being read.
 func (s *acpSession) emitConvFrame(t wire.Type, v any) {
 	if f, err := wire.NewFrame(t, v); err == nil && s.rawEmit != nil {
+		if s.rawEmitTimed != nil {
+			s.rawEmitTimed(f, secretExitScreen)
+			return
+		}
 		s.rawEmit(secretEgressFrame(f, secretExitScreen))
 	}
 }
@@ -427,8 +434,15 @@ func (s *acpSession) closeOutWith(last *wire.Frame) {
 func (s *acpSession) emitConvSnapshot(req wire.ConvSnapshotRequest) {
 	s.restoreCommonWaits(req.RestoredWaits)
 	req.SessionID = s.id
+	route, through := s.convStream.tailRoute(req)
+	if route == tailBusy {
+		if f, ok := snapshotBusyFrame(req); ok {
+			s.out(f)
+			return
+		}
+	}
 	start := time.Now()
-	snap := s.snapshotDSH(req)
+	snap := s.snapshotDSHAt(req, route, through)
 	built := time.Now()
 	timing := s.outConv(wire.TypeConvSnapshot, snap)
 	logConvSnapshot(s.log, s.id, req, snap, built.Sub(start), time.Since(built), timing)
@@ -686,7 +700,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 	s.resumeMethod = resumeMethod
 	s.setConfigEchoLocked(created.ConfigOptions)
 	s.imageAdvertised = initialized.AgentCapabilities.PromptCapabilities.Image
-	s.imageModel = s.modelRawLocked()
+	s.imageModel = s.modelNativeLocked()
 	s.state = dshIdle
 	s.handshakeAt = s.clock.Now()
 	s.proj.SetCommands(s.commandsLocked())
@@ -1034,7 +1048,19 @@ func (s *acpSession) serveACP(ctx context.Context) {
 }
 
 func (s *acpSession) snapshotDSH(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
-	snapshot := s.proj.Snapshot(req)
+	route, through := s.convStream.tailRoute(req)
+	return s.snapshotDSHAt(req, route, through)
+}
+
+// snapshotDSHAt 按已经定好的去向取快照。
+func (s *acpSession) snapshotDSHAt(req wire.ConvSnapshotRequest, route tailAnswer, through int64) wire.ConvSnapshot {
+	var snapshot wire.ConvSnapshot
+	// 对话已入库时网页先读库里的首屏，再向电脑要尾巴：只回入库位置之后的条目与进行中层。
+	if route == tailPage {
+		snapshot = s.proj.TailSnapshot(req, through)
+	} else {
+		snapshot = s.proj.Snapshot(req)
+	}
 	for i := range snapshot.Items {
 		// E7：快照是回到上下文与网页的出口，先过密钥守卫，再走通用脱敏。
 		text := secretEgressText(s.id, []byte(snapshot.Items[i].Text), secretExitDSH)
@@ -1043,7 +1069,8 @@ func (s *acpSession) snapshotDSH(req wire.ConvSnapshotRequest) wire.ConvSnapshot
 	return snapshot
 }
 
-func (s *acpSession) modelRawLocked() string {
+// modelNativeLocked 是会话当前模型的原生值（ACP 选项里的 currentValue）；调用方持 s.mu。
+func (s *acpSession) modelNativeLocked() string {
 	for _, option := range s.configOptions {
 		if option.ID == dshOptModel {
 			return option.CurrentValue

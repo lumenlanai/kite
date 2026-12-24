@@ -3,6 +3,7 @@
 import { watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { t } from '../i18n'
+import { useAppsStore } from '../stores/apps'
 import { useFleetStore } from '../stores/fleet'
 import { useUiModeStore } from '../stores/uiMode'
 import { homeLocation } from '../router/home'
@@ -11,9 +12,10 @@ const route = useRoute()
 const router = useRouter()
 const fleet = useFleetStore()
 const prefs = useUiModeStore()
+const apps = useAppsStore()
 
 watch(
-  () => [fleet.synced, prefs.settled] as const,
+  () => [fleet.synced, prefs.settled, apps.loaded] as const,
   () => {
     if (route.name !== 'home') return
     const to = homeLocation(route.query)

@@ -360,10 +360,13 @@ func (s *botStore) setState(ctx context.Context, owner, id, state string, now ti
 	return row, changed, err
 }
 
-func (s *botStore) softDelete(ctx context.Context, owner, id string, now time.Time) (botRow, bool, error) {
+func (s *botStore) softDelete(ctx context.Context, owner, id string, now time.Time, expected ...uint64) (botRow, bool, error) {
 	changed := false
 	row, err := s.mutate(ctx, owner, id, func(b *botRow) error {
 		if b.DeletedAt == nil {
+			if len(expected) > 0 && b.Rev != expected[0] {
+				return errBotRevConflict
+			}
 			b.State, b.DeletedAt, b.NextAt = "deleted", &now, nil
 			b.CatchupSlot = ""
 			b.Rev++

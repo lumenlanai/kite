@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
@@ -39,9 +43,9 @@ func machinePurposeTools() []sessiontools.Tool {
 	return []sessiontools.Tool{
 		tool(wbListMachinePurposes, "List the account's computer purposes (labels such as development computer, environment computer, production computer, or ones the user created) with, for each, whether it is a built-in one (preset: dev / env / prod, which cannot be deleted or renamed), its do-not-dispatch switch (noDispatch: when on, no new sessions or dispatched work start on any computer that has this purpose; remote commands are unaffected) and the computers that use it. A computer can have several purposes and one do-not-dispatch purpose is enough to stop dispatching to it; a computer with no purpose can be dispatched to. Read only.", true, map[string]any{}),
 		tool(wbCreateMachinePurpose, "Create a purpose label (name up to 32 characters, unique within the account; 'all' and 'none' are reserved). noDispatch defaults to false. It applies to no computer until set_machine_purposes uses it.", false, map[string]any{"name": str, "noDispatch": boolean}),
-		tool(wbUpdateMachinePurpose, "Rename a purpose and/or change its do-not-dispatch switch. A built-in purpose (preset dev / env / prod) cannot be renamed (purpose_preset_locked) but its switch can change. Switching do-not-dispatch ON stops dispatching to every computer that has this purpose, so it is previewed first (affected computers and the conversations / sessions running there); after the user agrees call again with confirmationToken alone. Confirmation is idempotent. Switching it OFF lets computers be dispatched to again: that is refused with needs_user_confirmation_in_web and the user changes it on the console's 设备 page. Renaming applies right away.", false, map[string]any{"purposeId": str, "name": str, "noDispatch": boolean, "confirmationToken": str}),
-		tool(wbDeleteMachinePurpose, "Delete a purpose and remove it from every computer that has it. Preview first: it lists the computers affected and the ones that become dispatchable when the deleted purpose was their only do-not-dispatch one, plus a confirmation token; after the user agrees call again with confirmationToken alone. Confirmation is idempotent (an already deleted purpose answers success). Built-in purposes cannot be deleted: purpose_preset_locked, no preview.", false, map[string]any{"purposeId": str, "confirmationToken": str}),
-		tool(wbSetMachinePurposes, "Set the full list of purposes on one computer (machineId, purposeIds replace whatever it had; [] clears them). Idempotent. If the result stops dispatching to a computer that could be dispatched to, it is previewed first (confirmationToken on the second call). If it would make a computer that cannot be dispatched to dispatchable again, it is refused with needs_user_confirmation_in_web and the user changes it on the console's 设备 page.", false, map[string]any{"machineId": str, "purposeIds": map[string]any{"type": "array", "maxItems": 50, "items": str}, "confirmationToken": str}),
+		tool(wbUpdateMachinePurpose, agenttext.T(agenttext.ZH, "tool.machine_purpose.update", nil), false, map[string]any{"purposeId": str, "name": str, "noDispatch": boolean, "confirmationToken": str}),
+		tool(wbDeleteMachinePurpose, "Delete a purpose and remove it from every computer that has it. The call puts it to the user as a card listing the computers affected and the ones that become dispatchable when the deleted purpose was their only do-not-dispatch one, and replies with decisionId; the result arrives in your conversation, and get_decision also shows it. After the user agrees it is deleted once (an already deleted purpose counts as done). Built-in purposes cannot be deleted: purpose_preset_locked, no preview.", false, map[string]any{"purposeId": str, "confirmationToken": str}),
+		tool(wbSetMachinePurposes, agenttext.T(agenttext.ZH, "tool.machine_purpose.set", nil), false, map[string]any{"machineId": str, "purposeIds": map[string]any{"type": "array", "maxItems": 50, "items": str}, "confirmationToken": str}),
 	}
 }
 
@@ -51,7 +55,6 @@ type purposeToolArgs struct {
 	NoDispatch *bool     `json:"noDispatch,omitempty"`
 	MachineID  string    `json:"machineId,omitempty"`
 	PurposeIDs *[]string `json:"purposeIds,omitempty"`
-	Confirm    string    `json:"confirmationToken,omitempty"`
 }
 
 // purposeToolError 把用途操作的内部错误翻成工具错误码（和 HTTP 同一套码）。
@@ -79,23 +82,34 @@ func purposeNeedsWeb(machineIDs ...string) error {
 }
 
 func (a *App) purposeToolCall(ctx context.Context, owner, credential string, machines []string, name string, raw json.RawMessage) (any, error) {
+	caller, ok := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if !ok {
+		caller = agentCredential{Owner: owner, ID: "user:" + owner}
+	}
+	var input consentInput
+	var id string
+	if sessiontools.IsConsentTool(name) {
+		var err error
+		input, err = a.consentToolInput(ctx, caller, name, raw)
+		if err != nil {
+			return nil, err
+		}
+		cardID, replay, err := a.lookupConsent(ctx, caller, approvalMachinePurpose, input)
+		if err != nil || replay != nil {
+			return replay, err
+		}
+		id, raw = cardID, input.Raw
+	}
 	var args purposeToolArgs
 	if jsonx.DecodeStrict(raw, &args) != nil {
 		return nil, errors.New("invalid_arguments")
-	}
-	if args.Confirm != "" {
-		// 确认时只能带票：预览冻结了要做的事，不允许确认时再改。
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil || len(fields) != 1 {
-			return nil, errors.New("invalid_arguments")
-		}
 	}
 	// 用途是账号级的：带机器范围的凭据只能读自己范围内的电脑，不能改账号级的用途表。
 	if purposeToolWrite(name) && name != wbSetMachinePurposes && len(machines) > 0 {
 		return nil, errors.New("machine_scope_denied")
 	}
 	// 设置某台电脑的用途：凭据只能碰自己范围内的电脑（范围既在参数里，也在 ctx 里，两处都认）。
-	if name == wbSetMachinePurposes && args.Confirm == "" && len(machines) > 0 && args.MachineID != "" && !hasScope(machines, args.MachineID) {
+	if name == wbSetMachinePurposes && len(machines) > 0 && args.MachineID != "" && !hasScope(machines, args.MachineID) {
 		return nil, errors.New("machine_scope_denied")
 	}
 	origin := workbenchOrigin(ctx, credential)
@@ -127,11 +141,11 @@ func (a *App) purposeToolCall(ctx context.Context, owner, credential string, mac
 		}
 		return map[string]any{"status": "created", "purpose": p}, nil
 	case wbUpdateMachinePurpose:
-		return a.purposeToolUpdate(ctx, owner, credential, origin, args)
+		return a.purposeToolUpdate(ctx, caller, id, input, origin, args)
 	case wbDeleteMachinePurpose:
-		return a.purposeToolDelete(ctx, owner, credential, origin, args)
+		return a.purposeToolDelete(ctx, caller, id, input, origin, args)
 	case wbSetMachinePurposes:
-		return a.purposeToolSetMachine(ctx, owner, credential, origin, args)
+		return a.purposeToolSetMachine(ctx, caller, id, input, origin, args)
 	}
 	return nil, errors.New("unknown_tool")
 }
@@ -161,24 +175,8 @@ func (a *App) runningWork(machineIDs []string) map[string]any {
 	return map[string]any{"runningSessions": sessions, "actionIds": ids}
 }
 
-func (a *App) purposeToolUpdate(ctx context.Context, owner, credential string, origin auditOrigin, args purposeToolArgs) (any, error) {
-	if args.Confirm != "" {
-		return a.confirmWorkbench(ctx, owner, credential, wbUpdateMachinePurpose, args.Confirm, func(frozen json.RawMessage) (any, error) {
-			var f struct {
-				PurposeID  string  `json:"purposeId"`
-				Name       *string `json:"name"`
-				NoDispatch *bool   `json:"noDispatch"`
-			}
-			if json.Unmarshal(frozen, &f) != nil || f.PurposeID == "" {
-				return nil, errors.New("invalid_confirmation")
-			}
-			p, err := a.updateMachinePurpose(owner, owner, f.PurposeID, f.Name, f.NoDispatch, origin)
-			if err != nil {
-				return nil, purposeToolError(err)
-			}
-			return map[string]any{"status": "updated", "purpose": p}, nil
-		})
-	}
+func (a *App) purposeToolUpdate(ctx context.Context, caller agentCredential, id string, input consentInput, origin auditOrigin, args purposeToolArgs) (any, error) {
+	owner := caller.Owner
 	if args.PurposeID == "" || len(args.PurposeID) > 64 || (args.Name == nil && args.NoDispatch == nil) {
 		return nil, errors.New("invalid_arguments")
 	}
@@ -198,15 +196,16 @@ func (a *App) purposeToolUpdate(ctx context.Context, owner, credential string, o
 	case args.NoDispatch != nil && cur.NoDispatch && !*args.NoDispatch:
 		return nil, purposeNeedsWeb(machines...)
 	case args.NoDispatch != nil && !cur.NoDispatch && *args.NoDispatch:
-		frozen := map[string]any{"purposeId": cur.ID, "noDispatch": true}
-		if args.Name != nil {
-			frozen["name"] = *args.Name
+		basis, err := a.machinePurposeApprovalBasis(owner, args)
+		if err != nil {
+			return nil, err
 		}
 		preview := map[string]any{
 			"purpose": cur, "affectedMachines": a.purposeMachineRefs(machines), "running": a.runningWork(machines),
 			"effect": "New sessions and dispatched work can no longer start on these computers while this purpose is on. Sessions already running and remote commands are unaffected.",
 		}
-		return a.issueWorkbenchPreview(ctx, owner, credential, wbUpdateMachinePurpose, frozen, preview)
+		return a.requestMachinePurposeApproval(ctx, caller, id, input,
+			frozenMachinePurpose{Variant: "update", Args: args, Basis: basis}, cur.Name, machines, preview)
 	}
 	// 只改名字，或开关没变：直接做（幂等）。
 	p, err := a.updateMachinePurpose(owner, owner, cur.ID, args.Name, nil, origin)
@@ -216,27 +215,8 @@ func (a *App) purposeToolUpdate(ctx context.Context, owner, credential string, o
 	return map[string]any{"status": "updated", "purpose": p}, nil
 }
 
-func (a *App) purposeToolDelete(ctx context.Context, owner, credential string, origin auditOrigin, args purposeToolArgs) (any, error) {
-	if args.Confirm != "" {
-		return a.confirmWorkbench(ctx, owner, credential, wbDeleteMachinePurpose, args.Confirm, func(frozen json.RawMessage) (any, error) {
-			var f struct {
-				PurposeID string `json:"purposeId"`
-				Ticket    string `json:"ticket"`
-			}
-			if json.Unmarshal(frozen, &f) != nil || f.PurposeID == "" || f.Ticket == "" {
-				return nil, errors.New("invalid_confirmation")
-			}
-			already, err := a.deleteMachinePurpose(owner, owner, f.PurposeID, f.Ticket, origin)
-			if err != nil {
-				return nil, purposeToolError(err)
-			}
-			out := map[string]any{"status": "deleted"}
-			if already {
-				out["alreadyDeleted"] = true
-			}
-			return out, nil
-		})
-	}
+func (a *App) purposeToolDelete(ctx context.Context, caller agentCredential, id string, input consentInput, origin auditOrigin, args purposeToolArgs) (any, error) {
+	owner := caller.Owner
 	if args.PurposeID == "" || len(args.PurposeID) > 64 {
 		return nil, errors.New("invalid_arguments")
 	}
@@ -244,34 +224,20 @@ func (a *App) purposeToolDelete(ctx context.Context, owner, credential string, o
 	if err != nil {
 		return nil, purposeToolError(err)
 	}
-	return a.issueWorkbenchPreview(ctx, owner, credential, wbDeleteMachinePurpose,
-		map[string]any{"purposeId": pv.Purpose.ID, "ticket": pv.Ticket},
-		map[string]any{
+	basis, err := a.machinePurposeApprovalBasis(owner, args)
+	if err != nil {
+		return nil, err
+	}
+	return a.requestMachinePurposeApproval(ctx, caller, id, input,
+		frozenMachinePurpose{Variant: "delete", Args: args, Basis: basis, DeleteBasis: pv.Ticket},
+		pv.Purpose.Name, nil, map[string]any{
 			"purpose": pv.Purpose, "affectedMachines": pv.AffectedMachines, "becomesDispatchable": pv.BecomesDispatchable,
 			"effect": "The purpose is removed from every computer that has it. Computers whose only do-not-dispatch purpose this was can be dispatched to again.",
 		})
 }
 
-func (a *App) purposeToolSetMachine(ctx context.Context, owner, credential string, origin auditOrigin, args purposeToolArgs) (any, error) {
-	if args.Confirm != "" {
-		return a.confirmWorkbench(ctx, owner, credential, wbSetMachinePurposes, args.Confirm, func(frozen json.RawMessage) (any, error) {
-			var f struct {
-				MachineID  string   `json:"machineId"`
-				PurposeIDs []string `json:"purposeIds"`
-			}
-			if json.Unmarshal(frozen, &f) != nil || f.MachineID == "" {
-				return nil, errors.New("invalid_confirmation")
-			}
-			if !machineInCredentialScope(ctx, f.MachineID) {
-				return nil, errors.New("machine_scope_denied")
-			}
-			ps, err := a.setMachinePurposes(owner, owner, f.MachineID, f.PurposeIDs, origin)
-			if err != nil {
-				return nil, purposeToolError(err)
-			}
-			return map[string]any{"status": "updated", "machineId": f.MachineID, "purposes": ps, "dispatchable": purposesDispatchable(ps)}, nil
-		})
-	}
+func (a *App) purposeToolSetMachine(ctx context.Context, caller agentCredential, id string, input consentInput, origin auditOrigin, args purposeToolArgs) (any, error) {
+	owner := caller.Owner
 	if args.MachineID == "" || len(args.MachineID) > 128 || args.PurposeIDs == nil || len(*args.PurposeIDs) > 50 {
 		return nil, errors.New("invalid_arguments")
 	}
@@ -300,8 +266,12 @@ func (a *App) purposeToolSetMachine(ctx context.Context, owner, credential strin
 	case !purposesDispatchable(cur) && nextDispatchable:
 		return nil, purposeNeedsWeb(m.ID)
 	case purposesDispatchable(cur) && !nextDispatchable:
-		return a.issueWorkbenchPreview(ctx, owner, credential, wbSetMachinePurposes,
-			map[string]any{"machineId": m.ID, "purposeIds": *args.PurposeIDs},
+		basis, err := a.machinePurposeApprovalBasis(owner, args)
+		if err != nil {
+			return nil, err
+		}
+		return a.requestMachinePurposeApproval(ctx, caller, id, input,
+			frozenMachinePurpose{Variant: "set", Args: args, Basis: basis, PurposeMachines: snap.purposeMachineSets(m.ID, *args.PurposeIDs)}, machineName(m), []string{m.ID},
 			map[string]any{
 				"machine": map[string]any{"id": m.ID, "name": machineName(m)}, "from": cur, "to": next, "running": a.runningWork([]string{m.ID}),
 				"effect": "New sessions and dispatched work can no longer start on this computer. Sessions already running and remote commands are unaffected.",
@@ -312,4 +282,140 @@ func (a *App) purposeToolSetMachine(ctx context.Context, owner, credential strin
 		return nil, purposeToolError(err)
 	}
 	return map[string]any{"status": "updated", "machineId": m.ID, "purposes": ps, "dispatchable": purposesDispatchable(ps)}, nil
+}
+
+const approvalMachinePurpose = "machine_purpose"
+
+type frozenMachinePurpose struct {
+	Variant     string          `json:"variant"`
+	Args        purposeToolArgs `json:"args"`
+	Basis       string          `json:"basis"`
+	DeleteBasis string          `json:"deleteBasis,omitempty"`
+	// PurposeMachines：set 发卡时，这台电脑改前改后涉及的每个用途此刻挂着的电脑（排序后）；执行前重算比对。
+	PurposeMachines map[string][]string `json:"purposeMachines,omitempty"`
+}
+
+func (s *purposeSnapshot) purposeMachineSets(machineID string, next []string) map[string][]string {
+	out := map[string][]string{}
+	ids := slices.Clone(next)
+	for _, p := range s.forMachine(machineID) {
+		ids = append(ids, p.ID)
+	}
+	for _, id := range ids {
+		machines := slices.Clone(s.machinesOf(id))
+		slices.Sort(machines)
+		out[id] = append([]string{}, machines...)
+	}
+	return out
+}
+
+func (a *App) machinePurposeApprovalBasis(owner string, args purposeToolArgs) (string, error) {
+	snap, err := a.purposes.snapshot(owner)
+	if err != nil {
+		return "", purposeToolError(err)
+	}
+	if args.MachineID != "" {
+		current := snap.forMachine(args.MachineID)
+		var next []MachinePurpose
+		for _, id := range *args.PurposeIDs {
+			p, ok := snap.byID[id]
+			if !ok {
+				return "", errPurposePreviewStale
+			}
+			next = append(next, p)
+		}
+		return digest.JSON([][]MachinePurpose{current, next}), nil
+	}
+	purpose, ok := snap.byID[args.PurposeID]
+	if !ok {
+		return "", errPurposePreviewStale
+	}
+	affected := map[string][]MachinePurpose{}
+	for _, machine := range snap.machinesOf(purpose.ID) {
+		affected[machine] = snap.forMachine(machine)
+	}
+	return digest.JSON(struct {
+		Purpose  MachinePurpose
+		Affected map[string][]MachinePurpose
+	}{purpose, affected}), nil
+}
+
+func (a *App) requestMachinePurposeApproval(ctx context.Context, c agentCredential, id string, input consentInput,
+	frozen frozenMachinePurpose, subject string, machines []string, preview map[string]any) (any, error) {
+	ap := actionApproval{Kind: approvalMachinePurpose, Payload: actionApprovalPayload{
+		Kind: approvalMachinePurpose, Subject: subject, Variant: frozen.Variant, MachineIDs: machines,
+	}}
+	return a.createConsent(ctx, c, id, input, ap, frozen, preview, approvalAsk(approvalMachinePurpose, frozen.Variant, agenttext.P{"name": subject}), "")
+}
+
+func (a *App) executeMachinePurposeApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenMachinePurpose](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	args := frozen.Args
+	basis, err := a.machinePurposeApprovalBasis(d.Owner, args)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	if basis != frozen.Basis {
+		return approvalFailure(errPurposePreviewStale)
+	}
+	if frozen.PurposeMachines != nil {
+		snap, err := a.purposes.snapshot(d.Owner)
+		if err != nil {
+			return approvalFailure(purposeToolError(err))
+		}
+		if !maps.EqualFunc(snap.purposeMachineSets(args.MachineID, *args.PurposeIDs), frozen.PurposeMachines, slices.Equal[[]string]) {
+			return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: "purpose_machines_changed"}
+		}
+	}
+	origin := workbenchOrigin(ctx, ap.Payload.Initiator.ID)
+	switch frozen.Variant {
+	case "update":
+		_, err = a.updateMachinePurpose(d.Owner, d.Owner, args.PurposeID, args.Name, args.NoDispatch, origin)
+	case "delete":
+		_, err = a.deleteMachinePurpose(d.Owner, d.Owner, args.PurposeID, frozen.DeleteBasis, origin)
+	case "set":
+		_, err = a.setMachinePurposes(d.Owner, d.Owner, args.MachineID, *args.PurposeIDs, origin)
+	default:
+		err = errInvalidArguments
+	}
+	if err != nil {
+		return approvalFailure(purposeToolError(err))
+	}
+	return actionApprovalOutcome{Status: "applied"}
+}
+
+func (a *App) reconcileMachinePurposeApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenMachinePurpose](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	snap, err := a.purposes.snapshot(d.Owner)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	args := frozen.Args
+	purpose, exists := snap.byID[args.PurposeID]
+	var equal bool
+	switch frozen.Variant {
+	case "delete":
+		equal = !exists
+	case "update":
+		equal = exists && (args.Name == nil || *args.Name == purpose.Name) && (args.NoDispatch == nil || *args.NoDispatch == purpose.NoDispatch)
+	case "set":
+		var actual []string
+		for _, purpose := range snap.forMachine(args.MachineID) {
+			actual = append(actual, purpose.ID)
+		}
+		expected := slices.Clone(*args.PurposeIDs)
+		slices.Sort(actual)
+		slices.Sort(expected)
+		equal = slices.Equal(actual, expected)
+	}
+	if equal {
+		return actionApprovalOutcome{Status: "applied"}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }

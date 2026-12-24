@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 表单与确认的动作栏：挂到设置弹框底栏（settingsFootSlot），「关闭」照旧在最右。
-// 一行只有一个主操作，靠右；左侧可放一句结果说明（.pf-msg）。取消靠标题行的「‹ 返回」，动作栏不再重复一个「取消」。
+// 一行只有一个主操作，靠右；左侧可放一句结果说明（.pf-msg）。取消靠标题行的返回按钮，动作栏不再重复一个「取消」。
 // 单独挂载（没有挂载点）时就地渲染。
 import { computed, inject } from 'vue'
 import { settingsFootSlot } from '../settings/footActions'

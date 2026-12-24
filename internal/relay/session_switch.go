@@ -98,6 +98,8 @@ type switchSlot struct {
 type switchSlotRecord struct {
 	SessionID string      `json:"sessionId"`
 	Slot      *switchSlot `json:"slot"`
+	// Permission 是换权限记录，与 Slot 并列；旧服务端忽略这个键。
+	Permission *permissionRecord `json:"permission,omitempty"`
 }
 
 // switchView 是对外（网页 fleet 快照 / MCP 读回）的请求形状：不带 Actor 与内部时刻。
@@ -172,20 +174,20 @@ func (m *switchManager) stopTimerLocked(sid string) {
 
 // ── 存取 ──────────────────────────────────────────────────────────────
 
-func decodeSwitchSlot(raw []byte, sessionID string) *switchSlot {
+func decodeSwitchSlot(raw []byte, sessionID string) (*switchSlot, *permissionRecord) {
 	if len(raw) == 0 {
-		return nil
+		return nil, nil
 	}
 	var frame wire.Frame
 	var rec switchSlotRecord
-	if json.Unmarshal(raw, &frame) != nil || frame.Type != switchSlotEvent || frame.Decode(&rec) != nil || rec.SessionID != sessionID || rec.Slot == nil {
-		return nil
+	if json.Unmarshal(raw, &frame) != nil || frame.Type != switchSlotEvent || frame.Decode(&rec) != nil || rec.SessionID != sessionID {
+		return nil, nil
 	}
-	return rec.Slot
+	return rec.Slot, rec.Permission
 }
 
-func (s *SessionStore) persistSwitchSlot(sessionID string, slot *switchSlot) error {
-	frame, err := wire.NewFrame(switchSlotEvent, switchSlotRecord{SessionID: sessionID, Slot: slot})
+func (s *SessionStore) persistSwitchSlot(sessionID string, slot *switchSlot, permission *permissionRecord) error {
+	frame, err := wire.NewFrame(switchSlotEvent, switchSlotRecord{SessionID: sessionID, Slot: slot, Permission: permission})
 	if err != nil {
 		return err
 	}
@@ -230,10 +232,11 @@ func (s *SessionStore) SetSwitchSlot(sessionID string, slot *switchSlot) error {
 	lock := s.sessionWriteLock(sessionID)
 	lock.Lock()
 	defer lock.Unlock()
-	if _, ok := s.Get(sessionID); !ok {
+	held, ok := s.Get(sessionID)
+	if !ok {
 		return errors.New("not_found")
 	}
-	if err := s.persistSwitchSlot(sessionID, slot); err != nil {
+	if err := s.persistSwitchSlot(sessionID, slot, held.PermissionRecord); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -286,7 +289,10 @@ func (a *App) switchCapability(ctx context.Context, s Session) bool {
 }
 
 // decorateSessionSwitch 把槽与能力现算成视图字段。
-func (a *App) decorateSessionSwitch(s Session) Session {
+func (a *App) decorateSessionSwitch(r *snapshotReads, s Session) Session {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	s.SwitchModel, s.PendingSwitch, s.LastSwitch = nil, nil, nil
 	if dshACPSession(s) && s.RuntimeOptions != nil && s.RuntimeOptions.Choices != nil &&
 		a.teamPolicy().TeamWorkspaceMachine(s.MachineID) {
@@ -298,7 +304,7 @@ func (a *App) decorateSessionSwitch(s Session) Session {
 		return s
 	}
 	// 视图路径只读已有的核实结果（机群快照在 daemon 读循环里同步组装，不能在这里等任何机器回话）。
-	view := &switchModelView{Available: a.switchCapability(withReadinessCacheOnly(context.Background()), s)}
+	view := &switchModelView{Available: a.switchCapability(withSnapshotReads(withReadinessCacheOnly(context.Background()), r), s)}
 	if s.SwitchSlot != nil {
 		s.PendingSwitch = viewOfSwitch(s.SwitchSlot.Pending)
 		s.LastSwitch = viewOfSwitch(s.SwitchSlot.Last)
@@ -333,23 +339,6 @@ func newSwitchRequestID() string {
 	return "sw_" + hex.EncodeToString(b[:])
 }
 
-func teamSwitchModel(value string) string {
-	var pair []string
-	if json.Unmarshal([]byte(value), &pair) != nil {
-		return value
-	}
-	if len(pair) != 2 || pair[1] == "" {
-		return ""
-	}
-	if pair[0] == "deepseek-official" {
-		return "deepseek/" + pair[1]
-	}
-	if route, ok := strings.CutPrefix(pair[0], "kite-"); ok && route != "" {
-		return route + "/" + pair[1]
-	}
-	return ""
-}
-
 func currentSwitchValues(s Session) switchValues {
 	if s.RuntimeOptions == nil {
 		return switchValues{}
@@ -371,7 +360,7 @@ func (a *App) requestSessionSwitch(ctx context.Context, actor, sessionID string,
 	if !ok {
 		return nil, false, switchRejection{"not_found"}
 	}
-	if in.Model != "" && !wire.DSRModelValueValid(s.Agent, in.Model) {
+	if in.Model != "" && (len(in.Model) > wire.ModelKeyMaxLen || !wire.DSRModelValueValid(s.Agent, in.Model)) {
 		return nil, false, switchRejection{"invalid_arguments"}
 	}
 	if isDSHVendor(s.Agent) && !a.machineDeclaresDSHACP(s.MachineID) {
@@ -399,21 +388,16 @@ func (a *App) requestSessionSwitch(ctx context.Context, actor, sessionID string,
 		if target == "" {
 			target = before.Model
 		}
-		choice := teamSwitchModel(target)
+		// 键换成团队目录的 route/id 再交给团队策略校验；会话内换模型下发时由 teamSwitchNative 换成 ACP 数组（发送边界）。
+		choice := ""
+		if ref, found := a.teamRefOfKey(ctx, s.MachineID, s.Agent, target); found {
+			choice = teamLaunchModel(ref)
+		}
 		if choice == "" || a.teamPolicy().CheckTeamWorkspaceModel(ctx, s.MachineID, s.Agent, choice, "", "interactive") != nil {
 			return nil, false, switchRejection{errSwitchModelNotListed}
 		}
 		if in.Effort != "" && a.teamPolicy().CheckTeamWorkspaceModel(ctx, s.MachineID, s.Agent, choice, in.Effort, "interactive") != nil {
 			return nil, false, switchRejection{errSwitchEffortNotListed}
-		}
-		if in.Model != "" {
-			route, id, _ := strings.Cut(choice, "/")
-			provider := "kite-" + route
-			if route == "deepseek" {
-				provider = "deepseek-official"
-			}
-			pair, _ := json.Marshal([]string{provider, id})
-			in.Model = string(pair)
 		}
 	} else if a.usesSessionSwitchChoices(s) {
 		if s.RuntimeOptions == nil || s.RuntimeOptions.Choices == nil {
@@ -470,6 +454,9 @@ func (a *App) requestSessionSwitch(ctx context.Context, actor, sessionID string,
 	}
 	s = fresh
 	switch {
+	case a.permissionSwitchOf(sessionID) != nil: // 换权限（含密钥卡）占着位
+		m.mu.Unlock()
+		return nil, false, switchRejection{errSwitchInProgress}
 	case s.EndedAt != nil:
 		m.mu.Unlock()
 		return nil, false, switchRejection{errSwitchSessionEnded}

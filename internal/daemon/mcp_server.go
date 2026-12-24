@@ -661,7 +661,8 @@ func (s *mcpServer) tools() []mcpTool {
 				"（可多个，如开发机、环境机、生产机，或用户自己起的名字）和现在能不能派活。" +
 				"只要有一个用途开了「不派活」，这台电脑就不能开新对话、不接派活；没有用途的电脑照常可用。run_remote_shell 等远程命令对所有电脑都可用。" +
 				"可用 purpose 参数只看带某个用途的电脑（写用途名；none = 没有任何用途的电脑）。" +
-				"在调用 run_remote_shell / run_remote_agent 之前，先用它发现可用的 machineId 与在线状态。",
+				"在调用 run_remote_shell / run_remote_agent 之前，先用它发现可用的 machineId 与在线状态。" +
+				agenttext.T(agenttext.ZH, "daemon.machines.version_hint", nil),
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1286,6 +1287,9 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 	// 推进与决策闭环（待决项 / 通知用户 / 等事件）：与远程智能体同一组定义，本地等待上限 9 分钟。
 	// 只给有人在看的会话：领队 / 执行体 / 记忆档在上面已提前返回，行动角色在下面按角色剔掉。
 	for _, tool := range localLoopTools() {
+		if sessiontools.IsWatch(tool.Name) && !s.watchOffered() {
+			continue // 托管观察与定时器：relay 没声明 session.watchlist.v1（旧 relay）就不列
+		}
 		tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: s.plugins.amendToolSchema(tool.Name, tool.InputSchema)})
 	}
 	// 发布推进：只在 relay 说这个账号接入了发布时列出（总开关开着、且有可用的发布档案）。
@@ -1479,6 +1483,12 @@ func (s *mcpServer) teamSurfaceTools(tools []mcpTool) []mcpTool {
 		out = append(out, tool)
 	}
 	return out
+}
+
+// watchOffered：本连接上 relay 声明了 session.watchlist.v1（托管观察与定时器的六个工具才可用）。
+func (s *mcpServer) watchOffered() bool {
+	link, ok := s.del.(*RelayLink)
+	return ok && link.watchListCap.Load()
 }
 
 // releaseToolsOffer 由 RelayLink 实现：relay 在 hello.ack 里下发了 wire.CapReleaseToolsV1。
@@ -2127,6 +2137,9 @@ func (s *mcpServer) callActionTool(
 	arguments json.RawMessage,
 	contributed ...bool,
 ) toolResult {
+	if sessiontools.IsWatch(method) && !s.watchOffered() {
+		return textResult("not_offered", true)
+	}
 	sessionID := mcpSessionIDFrom(ctx)
 	if sessionID == "" {
 		return textResult("会话工具需要对话上下文", true)
@@ -2325,7 +2338,7 @@ func (s *mcpServer) callListMachines(ctx context.Context, args json.RawMessage) 
 		}
 		machines = filtered
 	}
-	return textResult(formatMachines(machines), false)
+	return textResult(formatKiteVersion(s.agentLocale(ctx), resp.Kite)+formatMachines(machines), false)
 }
 
 // callEffectiveActionMachines 让一次性领队的发现工具与计划提示、派发使用同一份 relay 投影。
@@ -2692,13 +2705,19 @@ const (
 // 单次调用上限），到点返回「还没有答复」（不是错误、不是拒绝），待决项不撤销。
 // 执行体在调用闸已拒绝这条入口，提问统一走领队决策通道。
 func (s *mcpServer) callRequestReview(ctx context.Context, args json.RawMessage) toolResult {
+	if err := sessiontools.CheckReviewBrief(args); err != nil {
+		result := textResult(err.Message(), true)
+		result.StructuredContent = err
+		return result
+	}
 	var a struct {
-		Question           string   `json:"question"`
-		Options            []string `json:"options"`
-		Context            string   `json:"context"`
-		WaitSeconds        float64  `json:"wait_seconds"`
-		TimeoutSeconds     float64  `json:"timeout_seconds"`
-		ExpireAfterSeconds float64  `json:"expire_after_seconds"`
+		Question           string             `json:"question"`
+		Points             []wire.ReviewPoint `json:"points"`
+		Options            []string           `json:"options"`
+		Context            string             `json:"context"`
+		WaitSeconds        float64            `json:"wait_seconds"`
+		TimeoutSeconds     float64            `json:"timeout_seconds"`
+		ExpireAfterSeconds float64            `json:"expire_after_seconds"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return textResult("request_review 参数无效："+err.Error(), true)
@@ -2721,6 +2740,7 @@ func (s *mcpServer) callRequestReview(ctx context.Context, args json.RawMessage)
 	req := wire.ReviewRequest{
 		SessionID:     mcpSessionIDFrom(ctx), // 桥 hello 绑定的发起会话（空=未知会话，卡片退化为机器级）
 		Question:      strings.TrimSpace(a.Question),
+		Brief:         &wire.ReviewBrief{Points: a.Points},
 		Options:       a.Options,
 		Context:       strings.TrimSpace(a.Context),
 		TimeoutMs:     timeout.Milliseconds(),
@@ -2781,6 +2801,22 @@ func reviewAnswerResult(loc agenttext.Locale, ans wire.ReviewAnswer, waited time
 		return textResult(agenttext.T(loc, "answer.review.answered", agenttext.P{"answer": answer}), false)
 	}
 	return textResult(agenttext.T(loc, "answer.review.answered_with_id", agenttext.P{"answer": answer, "id": id}), false)
+}
+
+// formatKiteVersion 写明云鸢与开源核心版本；旧 relay 不给这个字段时整段不写。
+func formatKiteVersion(loc agenttext.Locale, v *wire.KiteVersion) string {
+	if v == nil {
+		return ""
+	}
+	core := v.CoreVersion
+	if core == "" {
+		core = agenttext.T(loc, "daemon.machines.core_unknown", nil)
+	}
+	text := agenttext.T(loc, "daemon.machines.version", agenttext.P{"version": v.Version, "core": core})
+	if v.CoreReleaseURL != "" {
+		text += agenttext.T(loc, "daemon.machines.release_page", agenttext.P{"url": v.CoreReleaseURL})
+	}
+	return text
 }
 
 // formatMachines 把机群列表格式化成人读文本（供 agent 直接展示 / 择机委派）。

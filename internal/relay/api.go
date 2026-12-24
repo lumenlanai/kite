@@ -170,6 +170,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	a.registerMCPRoutes(web)
 	a.registerOpsRoutes(web)
 	a.registerAddonRoutes(r, web)
+	a.registerAppRoutes(r, web)
 	if a.personalVault() != nil {
 		vault := r.Group("/v1/agent-keys", personalVaultNoStore)
 		vault.Use(webChain...)
@@ -206,6 +207,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.POST("/sessions/:id/messages/:deliveryId/discard", a.denyDemo("session.message.discard"), a.discardSessionMessage)
 	a.registerStagedRoutes(web) // 忙时暂存的列表与改动（session_staged_api.go）
 	a.registerSwitchRoutes(web) // 对话中途换模型 / 思考深度（session_switch_tools.go）
+	a.registerPermissionSwitchRoutes(web)
 	// 会话临时文件预览地址：面板双击一条要能看见它本身，字节仍不过 relay。
 	web.GET("/sessions/:id/files/preview", a.getSessionFilePreview)
 	web.PATCH("/sessions/:id", a.denyDemo("session.rename"), a.patchSession)                             // 改会话标题（owner 守门）
@@ -271,6 +273,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 		web.POST("/decisions/:id/probe", a.postDebugViewProbe)
 	}
 	a.installActionCodenameRoutes(web) // 行动代号、定稿与续接
+	a.installWatchWebRoutes(web)       // 观察与定时器：网页的停止 / 取消
 
 	web.GET("/model-options", a.getModelOptions)                // 各机器各智能体起会话可选的模型
 	web.POST("/tasks", a.postTask)                              // 新建行动 · 陪同：建任务并起主对话
@@ -399,9 +402,9 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	// 问这台机器上的某一家 CLI 要一份可选模型清单（owner 守门 + 在线检查 + 审计）。
 	// 与整机重探分开：那一趟只跑 --help（九家、几十毫秒），这一趟要起一个真的 CLI 进程（十几秒）。
 	web.POST("/machines/:id/agents/:agent/run-options", a.denyDemo("machine.rescan"), a.postAgentRunOptions)
-	web.GET("/machines/:id/agents/:agent/readiness", a.getAgentReadiness)
-	// 网页「重新检查」发的是 POST（apps/kite-web/src/api/agentReadiness.ts）；只注册 GET 时每次都 404，界面显示读取失败。
-	web.POST("/machines/:id/agents/:agent/readiness", a.getAgentReadiness)
+	web.GET("/machines/:id/agents/:agent/readiness", a.getLatestAgentReadiness)
+	// GET 只读最近一次结果；网页「重新检查」和没有结果时的首次检查发 POST，现场全查。
+	web.POST("/machines/:id/agents/:agent/readiness", a.postAgentReadiness)
 	web.GET("/machines/:id/update/preview", a.getMachineUpdatePreview)
 	web.POST("/machines/:id/update", a.denyDemo("machine.upgrade"), a.postMachineUpdate)
 	web.GET("/machines/:id/update/status", a.getMachineUpdateStatus)
@@ -624,7 +627,7 @@ func webActor(c *gin.Context) string {
 // 无主的机器、会话、审批，绝不返回他人机群。dev 逃生身份（actor==""/"web"）不过滤、返回全量。
 
 func (a *App) getFleet(c *gin.Context) {
-	c.JSON(http.StatusOK, a.projectAgentRuntimeSnapshot(a.buildFleetSnapshotFor(webActor(c)), webWantsAgentRuntime(c)))
+	c.JSON(http.StatusOK, a.buildFleetSnapshotForKeeping(nil, webActor(c), keepAllEnded, webWantsAgentRuntime(c)))
 }
 
 // sessionsForActor 返回 actor 可见（owner 匹配 / 无主机器）的会话列表。
@@ -778,7 +781,7 @@ func (a *App) prepareEndedSessionRemoval(ctx context.Context, actor, sid string,
 	// session.started decision has not returned yet. Deleting now would erase the row,
 	// clear the marker and send session.forget while a native resume may still be about
 	// to cross the admission barrier. Keep the lifecycle/tombstone intact for retry.
-	if a.resumeInflight != nil && a.resumeInflight.active(sid) {
+	if a.resumeInflight != nil && a.resumeInflight.active(sid) || a.permissionHeld(sid) {
 		return Session{}, true, "session_resuming"
 	}
 	if sess.EndedAt != nil {
@@ -817,7 +820,7 @@ func (a *App) finishSessionRemoval(actor string, sess Session, auditExtra string
 }
 
 func (a *App) getApprovals(c *gin.Context) {
-	c.JSON(http.StatusOK, a.buildApprovalSnapshotFor(webActor(c)))
+	c.JSON(http.StatusOK, a.buildApprovalSnapshotFor(nil, webActor(c)))
 }
 
 // reopenSession 用户主动重开一个**已终结、未删除**会话。守门：① 非 owner/scope 外 →
@@ -884,6 +887,9 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 	sess, ok := a.sessions.Get(sid)
 	if !ok {
 		return "not_found"
+	}
+	if code := a.permissionReopenBlock(sid, auditExtra); code != "" {
+		return code
 	}
 	if sess.Purpose == wire.SessionPurposeAutomation && auditExtra != "bot_follow_up" {
 		return "not_resumable"
@@ -971,6 +977,10 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 		resumeRunID = "" // a legacy lifecycle never carries a runId (R1)
 	}
 	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode, Purpose: purpose}
+	resume.PermissionResolve = a.permissionResumeResolves(sess.MachineID, auditExtra)
+	if sess.DispatchedBySession != "" || sess.DispatchedByCredential != "" {
+		resume.NativeTimers = a.nativeTimersFor(sess.MachineID)
+	}
 	if p, ok := installedOperation[ext.SessionAppProvider](a.plugins); ok {
 		resume.AppMCP, resume.AppEnv, resume.AppMCPUnavailable = p.SessionApps(ctx, actor, sess.Kind)
 	}
@@ -1248,6 +1258,9 @@ func (a *App) postAgentRunOptions(c *gin.Context) {
 	}
 	if len(response.ModelLabels) > 0 {
 		body["modelLabels"] = response.ModelLabels
+	}
+	if options := publicModelOptions(response.ModelOptions); len(options) > 0 {
+		body["modelOptions"] = options
 	}
 	c.JSON(http.StatusOK, body)
 }

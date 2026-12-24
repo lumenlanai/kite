@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const extensionName = "com.lumenlan.kite"
@@ -26,17 +27,24 @@ const mcpSchema = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 const DefaultTimeoutSec = 30
 const MaxTimeoutSec = 45
 const MaxIconBytes = 256 << 10
+const MaxViewBytes = 2 << 20
 
 var (
-	ErrProtocolUnsupported = errors.New("plugin_protocol_unsupported")
-	namePattern            = regexp.MustCompile(`^[a-z][a-z0-9-]{1,39}$`)
-	prefixPattern          = regexp.MustCompile(`^[a-z][a-z0-9]{1,15}$`)
-	toolPattern            = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
-	protocolPattern        = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-	semverPattern          = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
-	hostPattern            = regexp.MustCompile(`^[a-z0-9*]([a-z0-9*-]{0,61}[a-z0-9*])?$`)
-	headerPattern          = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-	iconStyleURL           = regexp.MustCompile(`(?i)url\s*\(\s*['"]?#`)
+	ErrProtocolUnsupported  = errors.New("plugin_protocol_unsupported")
+	ErrRequiresUnsupported  = errors.New("plugin_requires_unsupported")
+	ErrViewInvalid          = errors.New("view_invalid")
+	namePattern             = regexp.MustCompile(`^[a-z][a-z0-9-]{1,39}$`)
+	prefixPattern           = regexp.MustCompile(`^[a-z][a-z0-9]{1,15}$`)
+	toolPattern             = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
+	viewNamePattern         = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	coreToolPattern         = regexp.MustCompile(`^[a-z][a-z0-9_]{1,60}$`)
+	protocolPattern         = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	semverPattern           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+	hostPattern             = regexp.MustCompile(`^[a-z0-9*]([a-z0-9*-]{0,61}[a-z0-9*])?$`)
+	headerPattern           = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+	iconStyleURL            = regexp.MustCompile(`(?i)url\s*\(\s*['"]?#`)
+	viewTagPattern          = regexp.MustCompile(`(?is)<[a-z][^>]*>`)
+	viewExternalAttrPattern = regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 )
 
 type InputError struct {
@@ -188,21 +196,88 @@ type Extension struct {
 	Tools         map[string]Tool `json:"tools"`
 	ReconcileTool string          `json:"reconcileTool,omitempty"`
 	Credentials   *Credentials    `json:"credentials,omitempty"`
+	Connect       *Connect        `json:"connect,omitempty"`
 	Cards         []Card          `json:"cards,omitempty"`
+	App           *App            `json:"app,omitempty"`
+	Requires      []string        `json:"requires,omitempty"`
+}
+
+type App struct {
+	Views []AppView `json:"views"`
+	Entry string    `json:"entry"`
+	Uses  []string  `json:"uses"`
+	Nav   AppNav    `json:"nav,omitempty"`
+}
+
+type AppView struct {
+	Name  string    `json:"name"`
+	File  string    `json:"file"`
+	Title LocalText `json:"title"`
+}
+
+type AppNav struct {
+	Default string `json:"default,omitempty"`
+}
+
+type ResourceAction struct {
+	Action    string                     `json:"action"`
+	Kinds     []string                   `json:"kinds"`
+	Arguments map[string]json.RawMessage `json:"arguments,omitempty"`
 }
 
 type Tool struct {
-	Server       string    `json:"server,omitempty"`
-	Risk         string    `json:"risk,omitempty"`
-	Label        LocalText `json:"label"`
-	Description  LocalText `json:"description,omitempty"`
-	PreviewTool  string    `json:"previewTool,omitempty"`
-	ConfirmWrite bool      `json:"confirmWrite,omitempty"`
-	Internal     bool      `json:"internal,omitempty"`
-	Reconcilable bool      `json:"reconcilable,omitempty"`
-	Role         string    `json:"role,omitempty"`
-	TopUpURL     string    `json:"topUpUrl,omitempty"`
-	TimeoutSec   int       `json:"timeoutSec,omitempty"`
+	Server         string          `json:"server,omitempty"`
+	Risk           string          `json:"risk,omitempty"`
+	Label          LocalText       `json:"label"`
+	Description    LocalText       `json:"description,omitempty"`
+	PreviewTool    string          `json:"previewTool,omitempty"`
+	ConfirmWrite   bool            `json:"confirmWrite,omitempty"`
+	Internal       bool            `json:"internal,omitempty"`
+	Reconcilable   bool            `json:"reconcilable,omitempty"`
+	Role           string          `json:"role,omitempty"`
+	TopUpURL       string          `json:"topUpUrl,omitempty"`
+	TimeoutSec     int             `json:"timeoutSec,omitempty"`
+	ResourceAction *ResourceAction `json:"resourceAction,omitempty"`
+}
+
+// ViewFiles lists the UI view files declared by the manifest.
+func (m *Manifest) ViewFiles() []string {
+	if m.App == nil {
+		return nil
+	}
+	out := make([]string, 0, len(m.App.Views))
+	for _, view := range m.App.Views {
+		out = append(out, view.File)
+	}
+	return out
+}
+
+// CheckView checks a single self-contained application view document.
+func CheckView(body []byte) error {
+	if len(body) == 0 || len(body) > MaxViewBytes || !utf8.Valid(body) {
+		return ErrViewInvalid
+	}
+	text := string(body)
+	lower := strings.ToLower(text)
+	if !strings.Contains(lower, "<html") && !strings.Contains(lower, "<!doctype html") {
+		return ErrViewInvalid
+	}
+	for _, tag := range viewTagPattern.FindAllString(text, -1) {
+		for _, match := range viewExternalAttrPattern.FindAllStringSubmatch(tag, -1) {
+			value := ""
+			for _, candidate := range match[1:] {
+				if candidate != "" {
+					value = strings.TrimSpace(candidate)
+					break
+				}
+			}
+			if value == "" || strings.HasPrefix(value, "#") || strings.HasPrefix(strings.ToLower(value), "data:") {
+				continue
+			}
+			return ErrViewInvalid
+		}
+	}
+	return nil
 }
 
 type Credentials struct {
@@ -282,6 +357,9 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 			return nil, &InputError{Field: field.Field}
 		}
 		return nil, &InputError{Field: "extensions." + extensionName}
+	}
+	if err := retiredConnectKey(p.Extensions[extensionName]); err != nil {
+		return nil, err
 	}
 	mcpUnique := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(mcpJSON)))
 	var config map[string]json.RawMessage
@@ -367,6 +445,16 @@ func uniqueJSONKeys(decoder *json.Decoder) bool {
 	return err == nil
 }
 
+// protocolMinor returns the minor version of a plugin protocol this core reads.
+func protocolMinor(protocol string) (uint64, bool) {
+	v := protocolPattern.FindStringSubmatch(protocol)
+	if v == nil || v[1] != "1" {
+		return 0, false
+	}
+	minor, err := strconv.ParseUint(v[2], 10, 64)
+	return minor, err == nil && minor <= 2
+}
+
 // Validate checks the manifest and fills defaults, including remote hosts.
 func (m *Manifest) Validate() error {
 	switch {
@@ -381,12 +469,8 @@ func (m *Manifest) Validate() error {
 	case !hasLabel(m.DisplayName):
 		return &InputError{Field: "displayName"}
 	}
-	v := protocolPattern.FindStringSubmatch(m.Protocol)
-	if v == nil {
-		return ErrProtocolUnsupported
-	}
-	minor, err := strconv.ParseUint(v[2], 10, 64)
-	if v[1] != "1" || err != nil || minor > 0 {
+	minor, supported := protocolMinor(m.Protocol)
+	if !supported {
 		return ErrProtocolUnsupported
 	}
 	if err := m.validateServers(); err != nil {
@@ -405,10 +489,158 @@ func (m *Manifest) Validate() error {
 			return &InputError{Field: "reconcileTool"}
 		}
 	}
+	if err := m.validateResourceActions(); err != nil {
+		return err
+	}
+	// Protocol 1.2 replaces credentials with connect; neither is read across.
+	if minor >= 2 && m.Credentials != nil {
+		return &InputError{Field: "credentials"}
+	}
+	if minor < 2 && m.Connect != nil {
+		return &InputError{Field: "connect"}
+	}
 	if err := m.validateCredentials(); err != nil {
 		return err
 	}
-	return m.validateCards()
+	if err := m.validateConnect(); err != nil {
+		return err
+	}
+	if err := m.validateCards(); err != nil {
+		return err
+	}
+	if len(m.Requires) != 0 {
+		return ErrRequiresUnsupported
+	}
+	return m.validateApp(minor >= 1)
+}
+
+func (m *Manifest) validateResourceActions() error {
+	seen := make(map[string]bool)
+	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
+		t := m.Tools[name]
+		action := t.ResourceAction
+		if action == nil {
+			continue
+		}
+		field := "tools." + name + ".resourceAction"
+		switch action.Action {
+		case "start", "stop", "reboot":
+			if t.Risk != "write" && t.Risk != "cost" && t.Risk != "delete" {
+				return &InputError{Field: field}
+			}
+		case "delete", "release":
+			if t.Risk != "delete" {
+				return &InputError{Field: field}
+			}
+		default:
+			return &InputError{Field: field}
+		}
+		if len(action.Kinds) == 0 || len(action.Kinds) > 8 {
+			return &InputError{Field: field}
+		}
+		for _, kind := range action.Kinds {
+			kind = strings.TrimSpace(kind)
+			if kind == "" || len(kind) > 64 {
+				return &InputError{Field: field}
+			}
+			key := action.Action + "\x00" + kind
+			if seen[key] {
+				return &InputError{Field: field}
+			}
+			seen[key] = true
+		}
+		if len(action.Arguments) > 32 {
+			return &InputError{Field: field}
+		}
+		for key, raw := range action.Arguments {
+			if key == "" || len(key) > 128 || !validActionArgument(raw) {
+				return &InputError{Field: field}
+			}
+		}
+	}
+	return nil
+}
+
+func validActionArgument(raw json.RawMessage) bool {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	switch v := value.(type) {
+	case string:
+		if strings.HasPrefix(v, "$") {
+			switch v {
+			case "$id", "$name", "$region", "$kind":
+				return true
+			}
+			return false
+		}
+		return len(v) <= 1024
+	case float64, bool:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *Manifest) validateApp(protocol11 bool) error {
+	app := m.App
+	if app == nil {
+		return nil
+	}
+	if !protocol11 {
+		return &InputError{Field: "app"}
+	}
+	if len(app.Views) < 1 || len(app.Views) > 8 {
+		return &InputError{Field: "app.views"}
+	}
+	names := make(map[string]bool)
+	for _, view := range app.Views {
+		if !viewNamePattern.MatchString(view.Name) || names[view.Name] {
+			return &InputError{Field: "app.views"}
+		}
+		if !strings.HasPrefix(view.File, "com.lumenlan.kite/ui/") || !strings.HasSuffix(view.File, ".html") ||
+			!validLocalPath(view.File) {
+			return &InputError{Field: "app.views.file"}
+		}
+		if strings.TrimSpace(view.Title.ZH) == "" || strings.TrimSpace(view.Title.EN) == "" ||
+			utf8.RuneCountInString(view.Title.ZH) > 24 || utf8.RuneCountInString(view.Title.EN) > 24 {
+			return &InputError{Field: "app.views.title"}
+		}
+		names[view.Name] = true
+	}
+	if !names[app.Entry] {
+		return &InputError{Field: "app.entry"}
+	}
+	if app.Nav.Default == "" {
+		app.Nav.Default = "shown"
+	}
+	if app.Nav.Default != "shown" && app.Nav.Default != "hidden" {
+		return &InputError{Field: "app.nav"}
+	}
+	if len(app.Uses) < 1 || len(app.Uses) > 64 {
+		return &InputError{Field: "app.uses"}
+	}
+	for _, selector := range app.Uses {
+		switch {
+		case selector == "self:*":
+		case selector == "category:ops":
+		case strings.HasPrefix(selector, "category:"):
+			return &InputError{Field: "app.uses"}
+		case strings.HasPrefix(selector, "kite:"):
+			if !coreToolPattern.MatchString(strings.TrimPrefix(selector, "kite:")) {
+				return &InputError{Field: "app.uses"}
+			}
+		case strings.HasPrefix(selector, "self:"):
+			return &InputError{Field: "app.uses"}
+		default:
+			tool, ok := m.Tools[selector]
+			if !ok || tool.Internal {
+				return &InputError{Field: "app.uses"}
+			}
+		}
+	}
+	return nil
 }
 
 func validSemver(version string) bool {
@@ -686,6 +918,552 @@ func (m *Manifest) validateCards() error {
 			return &InputError{Field: fmt.Sprintf("cards.%d", i)}
 		}
 		ids[card.ID] = true
+	}
+	return nil
+}
+
+const (
+	maxGuideBytes     = 32 << 10
+	maxGuideCodeBytes = 4 << 10
+)
+
+var (
+	siteIDPattern   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	methodIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+)
+
+// Connect declares the account a user connects on another site (protocol 1.2).
+type Connect struct {
+	Site       ConnectSite     `json:"site"`
+	Methods    []ConnectMethod `json:"methods,omitempty"` // the first one is recommended
+	FirstParty *FirstParty     `json:"firstParty,omitempty"`
+}
+
+type ConnectSite struct {
+	ID   string    `json:"id"` // only used to match stored secrets
+	Name LocalText `json:"name"`
+}
+
+type ConnectMethod struct {
+	ID             string            `json:"id"`
+	Type           string            `json:"type"` // oauth | secret
+	Label          LocalText         `json:"label"`
+	Help           LocalText         `json:"help,omitempty"`
+	Guide          *ConnectGuide     `json:"guide,omitempty"`
+	OAuth          *ConnectOAuth     `json:"oauth,omitempty"`
+	CredentialType string            `json:"credentialType,omitempty"`
+	Fields         []CredentialField `json:"fields,omitempty"`
+	Delivery       Delivery          `json:"delivery"`
+	Account        *AccountProbe     `json:"account,omitempty"`
+}
+
+type ConnectOAuth struct {
+	Discover              bool               `json:"discover,omitempty"`
+	Issuer                string             `json:"issuer,omitempty"`
+	AuthorizationEndpoint string             `json:"authorizationEndpoint,omitempty"`
+	TokenEndpoint         string             `json:"tokenEndpoint,omitempty"`
+	IssParameter          bool               `json:"issParameter,omitempty"`
+	ClientAuth            string             `json:"clientAuth,omitempty"` // basic | post | none
+	AuthorizeParams       map[string]string  `json:"authorizeParams,omitempty"`
+	Scopes                []Scope            `json:"scopes"`
+	Grants                []LocalText        `json:"grants,omitempty"`
+	Revocation            *ConnectRevocation `json:"revocation,omitempty"`
+	App                   *AppGuide          `json:"app,omitempty"`
+}
+
+type Scope struct {
+	Name  string    `json:"name"`
+	Label LocalText `json:"label"`
+}
+
+type ConnectRevocation struct {
+	Type   string `json:"type"` // rfc7009 | http
+	URL    string `json:"url"`
+	Method string `json:"method,omitempty"` // http: DELETE | POST
+	Body   string `json:"body,omitempty"`   // http: json_access_token
+}
+
+type AppGuide struct {
+	ConsoleURL  string      `json:"consoleUrl"`
+	Steps       []LocalText `json:"steps,omitempty"`
+	InstallPage *LocalText  `json:"installPage,omitempty"`
+}
+
+type Delivery struct {
+	Mode   string            `json:"mode"` // proxy | handoff | service
+	Hosts  []string          `json:"hosts,omitempty"`
+	Header *CredentialHeader `json:"header,omitempty"`
+}
+
+type ConnectGuide struct {
+	Ways []GuideWay `json:"ways"` // the quickest one first
+}
+
+type GuideWay struct {
+	Title LocalText   `json:"title"`
+	Steps []GuideStep `json:"steps"`
+}
+
+type GuideStep struct {
+	Text LocalText  `json:"text"`
+	Link *GuideLink `json:"link,omitempty"`
+	Code *LocalText `json:"code,omitempty"`
+}
+
+type GuideLink struct {
+	Label LocalText `json:"label"`
+	URL   string    `json:"url"`
+}
+
+type AccountProbe struct {
+	URL   string `json:"url"`
+	Field string `json:"field"`
+}
+
+// ConnectMethods is the only way to read how a plugin connects an account. A
+// 1.0 or 1.1 credentials block reads as one secret method that keeps its old
+// delivery: it is never turned into a proxied one.
+func (m *Manifest) ConnectMethods() []ConnectMethod {
+	if m.Connect != nil {
+		return slices.Clone(m.Connect.Methods)
+	}
+	// compat: T-24 (scripts/guards/transitions.md) — 1.0/1.1 credentials.
+	// The method has no Label: whoever shows it supplies the generic wording.
+	c := m.Credentials
+	if c == nil || c.FirstParty != nil {
+		return nil
+	}
+	delivery := Delivery{Mode: "handoff"}
+	if m.remoteOnly() {
+		delivery = Delivery{Mode: "service", Header: c.Header}
+	}
+	return []ConnectMethod{{
+		ID: "default", Type: "secret", Help: c.Help,
+		CredentialType: c.Type, Fields: slices.Clone(c.Fields), Delivery: delivery,
+	}}
+}
+
+// ConnectSite names the site of the account; false when nothing is connected.
+func (m *Manifest) ConnectSite() (ConnectSite, bool) {
+	if len(m.ConnectMethods()) == 0 {
+		return ConnectSite{}, false
+	}
+	if m.Connect != nil {
+		return m.Connect.Site, true
+	}
+	return ConnectSite{ID: m.Name, Name: m.DisplayName}, true
+}
+
+func (m *Manifest) remoteOnly() bool {
+	for _, s := range m.Servers {
+		if s.Type != "streamable-http" {
+			return false
+		}
+	}
+	return len(m.Servers) > 0
+}
+
+func (m *Manifest) hasRemoteServer() bool {
+	for _, s := range m.Servers {
+		if s.Type == "streamable-http" {
+			return true
+		}
+	}
+	return false
+}
+
+// retiredConnectKey rejects the 1.1 keys that 1.2 dropped. Unknown keys are
+// otherwise ignored, so these have to be looked for.
+func retiredConnectKey(extension json.RawMessage) error {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(extension, &raw) != nil {
+		return nil
+	}
+	for key, value := range raw {
+		if !strings.EqualFold(key, "connect") {
+			continue
+		}
+		var connect map[string]json.RawMessage
+		if json.Unmarshal(value, &connect) != nil {
+			return nil
+		}
+		if err := retiredKeyIn(connect, "connect"); err != nil {
+			return err
+		}
+		for name, list := range connect {
+			var methods []map[string]json.RawMessage
+			if !strings.EqualFold(name, "methods") || json.Unmarshal(list, &methods) != nil {
+				continue
+			}
+			for i, method := range methods {
+				if err := retiredKeyIn(method, fmt.Sprintf("connect.methods.%d", i)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func retiredKeyIn(object map[string]json.RawMessage, field string) error {
+	for _, key := range slices.Sorted(maps.Keys(object)) {
+		if strings.EqualFold(key, "policyHint") || strings.EqualFold(key, "helpUrl") {
+			return &InputError{Field: field + "." + key}
+		}
+	}
+	return nil
+}
+
+func (m *Manifest) validateConnect() error {
+	c := m.Connect
+	if c == nil {
+		return nil
+	}
+	if c.FirstParty != nil {
+		switch {
+		case len(c.Methods) != 0 || !m.hasRemoteServer():
+			return &InputError{Field: "connect.firstParty"}
+		case strings.TrimSpace(c.FirstParty.Audience) == "":
+			return &InputError{Field: "connect.firstParty.audience"}
+		}
+		return nil
+	}
+	if !siteIDPattern.MatchString(c.Site.ID) {
+		return &InputError{Field: "connect.site.id"}
+	}
+	if !hasLabel(c.Site.Name) {
+		return &InputError{Field: "connect.site.name"}
+	}
+	if len(c.Methods) < 1 || len(c.Methods) > 3 {
+		return &InputError{Field: "connect.methods"}
+	}
+	ids := make(map[string]bool)
+	for i := range c.Methods {
+		method := &c.Methods[i]
+		field := fmt.Sprintf("connect.methods.%d", i)
+		if !methodIDPattern.MatchString(method.ID) || ids[method.ID] {
+			return &InputError{Field: field + ".id"}
+		}
+		ids[method.ID] = true
+		if err := m.validateConnectMethod(method, field); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manifest) validateConnectMethod(method *ConnectMethod, field string) error {
+	if !hasLabel(method.Label) {
+		return &InputError{Field: field + ".label"}
+	}
+	switch method.Type {
+	case "secret":
+		if method.OAuth != nil {
+			return &InputError{Field: field + ".oauth"}
+		}
+		if strings.TrimSpace(method.CredentialType) == "" {
+			return &InputError{Field: field + ".credentialType"}
+		}
+		if err := validateConnectFields(method.Fields, field); err != nil {
+			return err
+		}
+	case "oauth":
+		if method.CredentialType != "" || len(method.Fields) != 0 {
+			return &InputError{Field: field + ".fields"}
+		}
+		if method.OAuth == nil {
+			return &InputError{Field: field + ".oauth"}
+		}
+		if err := m.validateConnectOAuth(method.OAuth, field+".oauth"); err != nil {
+			return err
+		}
+	default:
+		return &InputError{Field: field + ".type"}
+	}
+	if err := m.validateDelivery(method, field+".delivery"); err != nil {
+		return err
+	}
+	if err := validateAccountProbe(method.Account, method.Delivery.Hosts, field+".account"); err != nil {
+		return err
+	}
+	return validateGuide(method.Guide, field+".guide")
+}
+
+func validateConnectFields(list []CredentialField, field string) error {
+	if len(list) < 1 || len(list) > 4 {
+		return &InputError{Field: field + ".fields"}
+	}
+	keys := make(map[string]bool)
+	for i, f := range list {
+		if f.Key == "" || f.VaultField == "" || !hasLabel(f.Label) || keys[f.Key] {
+			return &InputError{Field: fmt.Sprintf("%s.fields.%d", field, i)}
+		}
+		keys[f.Key] = true
+	}
+	return nil
+}
+
+func (m *Manifest) validateDelivery(method *ConnectMethod, field string) error {
+	d := &method.Delivery
+	switch d.Mode {
+	case "proxy":
+		if len(d.Hosts) < 1 || len(d.Hosts) > 8 {
+			return &InputError{Field: field + ".hosts"}
+		}
+		for i, host := range d.Hosts {
+			host = strings.ToLower(host)
+			if strings.Contains(host, "*") || !validHost(host) || !slices.Contains(m.Hosts, host) {
+				return &InputError{Field: field + ".hosts"}
+			}
+			d.Hosts[i] = host
+		}
+	case "handoff":
+		// A signed-in account is proxied or stays with the service itself.
+		if method.Type != "secret" {
+			return &InputError{Field: field + ".mode"}
+		}
+		if len(d.Hosts) != 0 {
+			return &InputError{Field: field + ".hosts"}
+		}
+		if d.Header != nil {
+			return &InputError{Field: field + ".header"}
+		}
+		return nil
+	case "service":
+		if !m.hasRemoteServer() {
+			return &InputError{Field: field + ".mode"}
+		}
+		if len(d.Hosts) != 0 {
+			return &InputError{Field: field + ".hosts"}
+		}
+	default:
+		return &InputError{Field: field + ".mode"}
+	}
+	return m.validateDeliveryHeader(method, field+".header")
+}
+
+// validateDeliveryHeader: a secret method names the header and the field that
+// goes into it. A signed-in account has no fields and defaults to a bearer
+// Authorization header.
+func (m *Manifest) validateDeliveryHeader(method *ConnectMethod, field string) error {
+	h := method.Delivery.Header
+	if h == nil {
+		if method.Type == "secret" {
+			return &InputError{Field: field}
+		}
+		return nil
+	}
+	named := h.Field == "" && method.Type == "oauth" ||
+		slices.ContainsFunc(method.Fields, func(f CredentialField) bool { return f.Key == h.Field })
+	if !named || !headerPattern.MatchString(h.Name) || strings.ContainsAny(h.Prefix, "\r\n\x00") {
+		return &InputError{Field: field}
+	}
+	for name, server := range m.Servers {
+		if _, ok := server.Headers[textproto.CanonicalMIMEHeaderKey(h.Name)]; ok {
+			return &InputError{Field: "mcpServers." + name + ".headers"}
+		}
+	}
+	return nil
+}
+
+// connectURL reports whether raw is an https address on the default port with
+// no user information or fragment.
+func connectURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") ||
+		u.Port() != "" && u.Port() != "443" || !plainText(raw, false) {
+		return nil, false
+	}
+	return u, true
+}
+
+func (m *Manifest) validateConnectOAuth(o *ConnectOAuth, field string) error {
+	if err := m.validateOAuthEndpoints(o, field); err != nil {
+		return err
+	}
+	switch o.ClientAuth {
+	case "", "basic", "post", "none":
+	default:
+		return &InputError{Field: field + ".clientAuth"}
+	}
+	for key, value := range o.AuthorizeParams {
+		if key != "access_type" && key != "prompt" || value == "" || len(value) > 64 || !plainText(value, false) {
+			return &InputError{Field: field + ".authorizeParams"}
+		}
+	}
+	names := make(map[string]bool)
+	for i, scope := range o.Scopes {
+		if scope.Name == "" || strings.ContainsAny(scope.Name, " \r\n\t\x00") || names[scope.Name] || !hasLabel(scope.Label) {
+			return &InputError{Field: fmt.Sprintf("%s.scopes.%d", field, i)}
+		}
+		names[scope.Name] = true
+	}
+	if len(o.Scopes) == 0 && len(o.Grants) == 0 {
+		return &InputError{Field: field + ".grants"}
+	}
+	for _, grant := range o.Grants {
+		if !hasLabel(grant) {
+			return &InputError{Field: field + ".grants"}
+		}
+	}
+	return validateAppGuide(o.App, field+".app")
+}
+
+func (m *Manifest) validateOAuthEndpoints(o *ConnectOAuth, field string) error {
+	if o.Discover {
+		// The service publishes its own endpoints, so only remote plugins may
+		// ask for discovery and they declare none.
+		if !m.remoteOnly() || o.Issuer != "" || o.AuthorizationEndpoint != "" || o.TokenEndpoint != "" ||
+			o.Revocation != nil || o.App != nil {
+			return &InputError{Field: field + ".discover"}
+		}
+		return nil
+	}
+	if _, ok := connectURL(o.Issuer); !ok {
+		return &InputError{Field: field + ".issuer"}
+	}
+	authorize, ok := connectURL(o.AuthorizationEndpoint)
+	if !ok || authorize.Query().Has("state") || authorize.Query().Has("redirect_uri") || authorize.Query().Has("client_id") {
+		return &InputError{Field: field + ".authorizationEndpoint"}
+	}
+	if _, ok := connectURL(o.TokenEndpoint); !ok {
+		return &InputError{Field: field + ".tokenEndpoint"}
+	}
+	if o.App == nil {
+		return &InputError{Field: field + ".app"}
+	}
+	return validateRevocation(o.Revocation, field+".revocation")
+}
+
+func validateRevocation(r *ConnectRevocation, field string) error {
+	if r == nil {
+		return nil
+	}
+	address := r.URL
+	switch r.Type {
+	case "rfc7009":
+		if r.Method != "" || r.Body != "" {
+			return &InputError{Field: field + ".method"}
+		}
+	case "http":
+		if r.Method != "DELETE" && r.Method != "POST" {
+			return &InputError{Field: field + ".method"}
+		}
+		if r.Body != "" && r.Body != "json_access_token" {
+			return &InputError{Field: field + ".body"}
+		}
+		address = strings.Replace(address, "{client_id}", "client", 1)
+	default:
+		return &InputError{Field: field + ".type"}
+	}
+	u, ok := connectURL(address)
+	if !ok || strings.ContainsAny(address, "{}") || strings.ContainsAny(u.Host, "{}") {
+		return &InputError{Field: field + ".url"}
+	}
+	return nil
+}
+
+func validateAppGuide(app *AppGuide, field string) error {
+	if app == nil {
+		return nil
+	}
+	if _, ok := connectURL(app.ConsoleURL); !ok {
+		return &InputError{Field: field + ".consoleUrl"}
+	}
+	if len(app.Steps) > 3 || slices.ContainsFunc(app.Steps, func(step LocalText) bool { return !hasLabel(step) }) {
+		return &InputError{Field: field + ".steps"}
+	}
+	if app.InstallPage != nil && !hasLabel(*app.InstallPage) {
+		return &InputError{Field: field + ".installPage"}
+	}
+	return nil
+}
+
+func validateAccountProbe(probe *AccountProbe, hosts []string, field string) error {
+	if probe == nil {
+		return nil
+	}
+	u, ok := connectURL(probe.URL)
+	if !ok || !slices.Contains(hosts, strings.ToLower(u.Hostname())) {
+		return &InputError{Field: field + ".url"}
+	}
+	parts := strings.Split(probe.Field, ".")
+	if len(parts) > 3 || slices.Contains(parts, "") {
+		return &InputError{Field: field + ".field"}
+	}
+	return nil
+}
+
+// plainText rejects control and direction-changing characters, so that what a
+// reader sees is what they copy. Newlines are allowed when multiline is set.
+func plainText(s string, multiline bool) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r == '\n' && multiline:
+		case r < 0x20, r >= 0x7f && r <= 0x9f,
+			r == 0x061c, r == 0x200e, r == 0x200f, r == 0x2028, r == 0x2029,
+			r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+			return false
+		}
+	}
+	return true
+}
+
+// guideText checks one bilingual guide string; limit 0 means no rune limit.
+func guideText(text LocalText, limit int) bool {
+	for _, s := range []string{text.ZH, text.EN} {
+		if strings.TrimSpace(s) == "" || !plainText(s, true) || limit > 0 && utf8.RuneCountInString(s) > limit {
+			return false
+		}
+	}
+	return true
+}
+
+func validateGuide(guide *ConnectGuide, field string) error {
+	if guide == nil {
+		return nil
+	}
+	if raw, err := json.Marshal(guide); err != nil || len(raw) > maxGuideBytes {
+		return &InputError{Field: field}
+	}
+	if len(guide.Ways) < 1 || len(guide.Ways) > 3 {
+		return &InputError{Field: field + ".ways"}
+	}
+	for i, way := range guide.Ways {
+		at := fmt.Sprintf("%s.ways.%d", field, i)
+		if !guideText(way.Title, 40) {
+			return &InputError{Field: at + ".title"}
+		}
+		if len(way.Steps) < 1 || len(way.Steps) > 12 {
+			return &InputError{Field: at + ".steps"}
+		}
+		for j, step := range way.Steps {
+			if err := validateGuideStep(step, fmt.Sprintf("%s.steps.%d", at, j)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateGuideStep(step GuideStep, field string) error {
+	if !guideText(step.Text, 300) {
+		return &InputError{Field: field + ".text"}
+	}
+	if link := step.Link; link != nil {
+		u, err := url.Parse(link.URL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || len(link.URL) > 1024 ||
+			!plainText(link.URL, false) || !guideText(link.Label, 40) {
+			return &InputError{Field: field + ".link"}
+		}
+	}
+	if code := step.Code; code != nil {
+		if !guideText(*code, 0) || len(code.ZH) > maxGuideCodeBytes || len(code.EN) > maxGuideCodeBytes {
+			return &InputError{Field: field + ".code"}
+		}
 	}
 	return nil
 }

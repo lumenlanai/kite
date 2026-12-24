@@ -1082,6 +1082,10 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 			e, hello, advance := newUpdateWindowEnv(t, after...)
 			a := e.app
 			ctx := context.Background()
+			// An update round reads the clock when it starts and arms its timers when
+			// it ends. Advancing in between leaves a superseded callback queued ahead
+			// of the live one, and fire would run that instead.
+			waitUpgradeExecutorIdle(t, a, windowMachine)
 			advance(30 * time.Minute)
 			if reason == "expired" {
 				fire()
@@ -1101,23 +1105,25 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 				if m["state"] != "busy" || m["windowUntil"] == nil || !slices.Equal(m["actions"].([]string), []string{"now", "when_idle", "skip"}) {
 					t.Fatalf("window status: %+v", m)
 				}
-				p, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.PreviewMachineUpdate, json.RawMessage(`{"machineId":"M1","mode":"skip"}`))
-				if err != nil {
+				skip := json.RawMessage(`{"machineId":"M1","mode":"skip"}`)
+				p, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.UpdateMachine, skip)
+				card, _ := decodeJournalResult(p)["decisionId"].(string)
+				if err != nil || card == "" {
+					t.Fatalf("skip card: %+v err=%v", p, err)
+				}
+				if _, _, err := a.finishDecision(ctx, windowOwner, card, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
 					t.Fatal(err)
 				}
-				req, err := json.Marshal(map[string]any{"confirmationToken": p.(map[string]any)["confirmationToken"]})
-				if err != nil {
-					t.Fatal(err)
+				if ap, _ := a.approvalOf(card); ap.Outcome == nil || ap.Outcome.Status != "applied" {
+					t.Fatalf("skip outcome: %+v", ap.Outcome)
 				}
-				for range 2 {
-					got, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.UpdateMachine, req)
-					if err != nil || got.(map[string]any)["status"] != "window_skipped" {
-						t.Fatalf("skip confirmation: %+v err=%v", got, err)
-					}
+				if again, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.UpdateMachine, skip); err != nil || decodeJournalResult(again)["decisionId"] != card {
+					t.Fatalf("repeated skip: %+v err=%v", again, err)
 				}
 			} else {
 				advance(14 * time.Minute)
 				a.noteDraftActivity("sShells", sessionDraft{Text: "draft", UpdatedAt: a.sessions.now()})
+				waitUpgradeExecutorIdle(t, a, windowMachine)
 				advance(time.Minute)
 				fire()
 				for until := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
@@ -1127,23 +1133,41 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 					mcpCheck.True(t, time.Now().Before(until), "window deadline did not release staged message")
 				}
 				mcpCheck.True(t, !a.hasOpenUpgradeShutdown(windowMachine), "composing conversation was interrupted at deadline")
+				waitUpgradeExecutorIdle(t, a, windowMachine)
 				advance(10 * time.Minute)
 				fire()
 				// C5: the message released at the deadline reaches the daemon exactly once,
-				// including across the shutdown that follows.
-				released, drained := 0, false
+				// including across the shutdown that follows. A resend keeps its delivery
+				// ID and the daemon writes each ID once, so distinct IDs are counted; the
+				// text in any other frame is a second route to the daemon.
+				released, others, drained := map[string]bool{}, 0, false
+				count := func(f wire.Frame) {
+					if !bytes.Contains(f.Payload, []byte("Please process release")) {
+						return
+					}
+					if f.Type != wire.TypeTermDeliver {
+						others++
+						return
+					}
+					var cmd wire.TermDeliver
+					if err := f.Decode(&cmd); err != nil {
+						t.Fatal(err)
+					}
+					released[cmd.DeliveryID] = true
+				}
 				for until := time.Now().Add(4 * time.Second); !drained && time.Now().Before(until); time.Sleep(time.Millisecond) {
 					for _, f := range collectDaemonFrames(e.dc) {
-						released += bytes.Count(f.Payload, []byte("Please process release"))
+						count(f)
 						var cmd wire.SessionUpgradeDrain
 						drained = drained || f.Type == wire.TypeSessionUpgradeDrain && f.Decode(&cmd) == nil && cmd.SessionID == "sShells"
 					}
 				}
 				mcpCheck.True(t, drained, "sShells did not receive the shutdown frame")
 				for _, f := range collectDaemonFrames(e.dc) {
-					released += bytes.Count(f.Payload, []byte("Please process release"))
+					count(f)
 				}
-				mcpCheck.Equal(t, 1, released, "released message deliveries")
+				mcpCheck.Equal(t, 1, len(released), "released message delivery IDs", released)
+				mcpCheck.Equal(t, 0, others, "released message outside term.deliver")
 				s, _ := a.sessions.Get("sShells")
 				mcpCheck.True(t, s.AutoUpgradeResume != nil && s.AutoUpgradeResume.Shells == 1, "shutdown shells snapshot", s.AutoUpgradeResume)
 				mcpCheck.Contains(t, upgradeResumeNoticeText(agenttext.ZH, *s.AutoUpgradeResume, upgradeOutcomeUpdated), "它们已随更新停止")

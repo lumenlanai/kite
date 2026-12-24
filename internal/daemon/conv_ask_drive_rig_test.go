@@ -42,26 +42,53 @@ const codexAsyncTurnEnded = `? Which color?
   ? for shortcuts                                                                                                  ⚠ 1 warning · f2 to view`
 
 // scriptedAskTerm 按键 → 下一屏；没登记的键不改屏。记下真正写出去的键。
+// delayOn 指定的那一次按键先让旧屏多停留 delayReads 次读取，模拟终端延迟重绘。
 type scriptedAskTerm struct {
-	screen  string
-	next    map[string]string
-	pressed []string
+	screen, delayOn, pending string
+	blankWhileDelayed        bool // 延迟期间先画空屏（清屏后才重绘）
+	next                     map[string]string
+	pressed                  []string
+	delayReads, delayLeft    int
 }
 
-func (s *scriptedAskTerm) read() string { return s.screen }
+func (s *scriptedAskTerm) read() string {
+	if s.pending != "" {
+		if s.delayLeft > 0 {
+			s.delayLeft--
+		} else {
+			s.screen, s.pending = s.pending, ""
+		}
+	}
+	return s.screen
+}
 
 func (s *scriptedAskTerm) press(keys []byte, _ bool, guard func(string) bool) error {
 	if guard != nil && !guard(s.screen) {
 		return &askStop{Reason: wire.MenuReasonChanged, Detail: "guard"}
 	}
 	s.pressed = append(s.pressed, string(keys))
-	if n, ok := s.next[s.screen+"\x00"+string(keys)]; ok {
-		s.screen = n
+	key := s.screen + "\x00" + string(keys)
+	if n, ok := s.next[key]; ok {
+		if key == s.delayOn && s.delayReads > 0 {
+			s.pending, s.delayLeft = n, s.delayReads
+			if s.blankWhileDelayed {
+				s.screen = "\n"
+			}
+		} else {
+			s.screen = n
+		}
 	}
 	return nil
 }
 
 func (s *scriptedAskTerm) waitFor(_ time.Duration, pred func(string) bool) (string, bool) {
+	for i := 0; i <= s.delayReads+2; i++ {
+		if screen := s.read(); pred(screen) {
+			return screen, true
+		} else if s.pending == "" {
+			return screen, false
+		}
+	}
 	return s.screen, pred(s.screen)
 }
 

@@ -91,7 +91,7 @@ func acpConvAttachments(sessionID string, atts []wire.DeliverAttachment, as []st
 
 // imageReadyLocked reports whether the current model can receive an image block.
 func (s *acpSession) imageReadyLocked() bool {
-	return s.imageAdvertised && (!s.isDSH() || s.modelRawLocked() == s.imageModel)
+	return s.imageAdvertised && (!s.isDSH() || s.modelNativeLocked() == s.imageModel)
 }
 
 func (s *acpSession) imageConn() *bool {

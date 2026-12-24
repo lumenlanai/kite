@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -338,10 +340,14 @@ func TestFleetSnapshotSizeDropsWithAgentSplit(t *testing.T) {
 type fleetTestOwnerLookup struct {
 	Authn
 	wait func()
+	fail error
 }
 
 func (f fleetTestOwnerLookup) MachineIDsForOwnerChecked(owner string) ([]string, error) {
-	if owner == "userB" {
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	if owner == "userB" && f.wait != nil {
 		f.wait()
 	}
 	return f.Authn.MachineIDsForOwnerChecked(owner)
@@ -352,10 +358,14 @@ type fleetTestLaneLookup struct {
 	wait func(context.Context) error
 }
 
-func (f fleetTestLaneLookup) GetLane(ctx context.Context, owner, id, lane string) (ActionLane, bool, error) {
+func (f fleetTestLaneLookup) ListLanes(ctx context.Context, owner, id string) ([]ActionLane, error) {
 	if err := f.wait(ctx); err != nil {
-		return ActionLane{}, false, err
+		return nil, err
 	}
+	return f.ActionDossierStore.ListLanes(ctx, owner, id)
+}
+
+func (f fleetTestLaneLookup) GetLane(ctx context.Context, owner, id, lane string) (ActionLane, bool, error) {
 	return f.ActionDossierStore.GetLane(ctx, owner, id, lane)
 }
 
@@ -394,6 +404,8 @@ func TestFleetBroadcastOffCallerAndOutsideLock(t *testing.T) {
 				// Former members still get a lane view without resolving a notification recipient.
 				sessionMutationOK(a.sessions.SetTask("sMember", taskID, taskRoleFormer))
 			}
+			task, _ := a.taskOf(taskID)
+			a.laneNamesWith(nil, task)
 			entered, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			defer release()
@@ -453,4 +465,308 @@ func TestFleetBroadcastOffCallerAndOutsideLock(t *testing.T) {
 			}
 		})
 	}
+}
+
+type perfCount struct {
+	mu        sync.Mutex
+	n         map[string]int
+	options   map[string]int
+	deadlines map[string]time.Time
+}
+
+func (c *perfCount) add(k string)             { c.mu.Lock(); c.n[k]++; c.mu.Unlock() }
+func (c *perfCount) count(k string) int       { c.mu.Lock(); defer c.mu.Unlock(); return c.n[k] }
+func (c *perfCount) optionCount(m string) int { c.mu.Lock(); defer c.mu.Unlock(); return c.options[m] }
+func (c *perfCount) reset() {
+	c.mu.Lock()
+	c.n = map[string]int{}
+	c.options = map[string]int{}
+	c.deadlines = map[string]time.Time{}
+	c.mu.Unlock()
+}
+func (c *perfCount) setDeadline(k string, ctx context.Context) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d, _ := ctx.Deadline()
+	c.deadlines[k] = d
+}
+func (c *perfCount) addOpts(ids []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, id := range ids {
+		c.options[id]++
+	}
+}
+
+type perfDossier struct {
+	ActionDossierStore
+	counts   *perfCount
+	truncate bool
+}
+
+func (d perfDossier) ListLanes(ctx context.Context, owner, id string) ([]ActionLane, error) {
+	d.counts.add("list")
+	d.counts.setDeadline("list", ctx)
+	rows, err := d.ActionDossierStore.ListLanes(ctx, owner, id)
+	if err != nil || !d.truncate {
+		return rows, err
+	}
+	slices.SortFunc(rows, func(a, b ActionLane) int {
+		return cmp.Or(cmp.Compare(a.SortOrder, b.SortOrder), cmp.Compare(a.LaneKey, b.LaneKey))
+	})
+	rows = rows[:min(len(rows), 200)]
+	return rows, nil
+}
+func (d perfDossier) GetLane(ctx context.Context, owner, id, lane string) (ActionLane, bool, error) {
+	d.counts.add("get")
+	d.counts.setDeadline("get", ctx)
+	return d.ActionDossierStore.GetLane(ctx, owner, id, lane)
+}
+
+type perfReadiness struct {
+	ext.AgentReadinessStore
+	counts *perfCount
+}
+
+func (s perfReadiness) Get(ctx context.Context, machine, agent string) (wire.AgentReadiness, bool, error) {
+	s.counts.add("readiness")
+	return s.AgentReadinessStore.Get(ctx, machine, agent)
+}
+
+type perfRepo struct {
+	SessionRepo
+	counts *perfCount
+}
+
+func (r perfRepo) LoadOpenSessionWaits() ([]sessionWait, error) {
+	r.counts.add("open")
+	return r.SessionRepo.LoadOpenSessionWaits()
+}
+func (r perfRepo) LoadAnsweredPermissionWaits(limit int) ([]sessionWait, error) {
+	r.counts.add("answered")
+	return r.SessionRepo.LoadAnsweredPermissionWaits(limit)
+}
+
+type perfOptions struct {
+	agentRunOptionsStore
+	counts *perfCount
+}
+
+func (s perfOptions) ListAgentRunOptions(ctx context.Context, ids []string) (map[string]agentRunOptionsSnapshot, error) {
+	s.counts.addOpts(ids)
+	return s.agentRunOptionsStore.ListAgentRunOptions(ctx, ids)
+}
+func TestFleetBuildReadsEachSourceOnce(t *testing.T) {
+	const owner = "userA"
+	app := newTestApp()
+	ctx := context.Background()
+	mcpCheck.NoError(t, app.agentKeys.Recheck(ctx, owner, true))
+	yes := true
+	dcDSH := seedOwnedMachine(app, owner, "m-dsh", "")
+	app.registry.Connect("m-dsh", "host-m-dsh", "~/work", []AgentInfo{{Name: "deepseek", Vendor: "deepseek-harness", Installed: true, State: AgentIdle, Readiness: &yes, InstallState: wire.AgentInstallStateReady, InstallVersion: "9.9.9-test"}}, MachineScope{})
+	dcDSH.dshACPCap, dcDSH.switchModelCap = true, true
+	dcTUI := seedOwnedMachine(app, owner, "m-tui", "")
+	app.registry.Connect("m-tui", "host-m-tui", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle}}, MachineScope{})
+	dcTUI.switchModelCap = true
+	now := time.Now().UnixMilli()
+	mcpCheck.NoError(t, app.agentReadiness.store.Put(ctx, wire.AgentReadiness{Version: 1, CheckID: "rd_fresh", MachineID: "m-dsh", Agent: "deepseek", Ready: true, CheckedAt: now, ExpiresAt: now + wire.AgentReadinessTTLMillis, Items: []wire.ReadinessItem{}, Catalog: &wire.ReadinessCatalog{Default: wire.ReadinessSelection{Model: "deepseek-v4"}, Models: []wire.ReadinessModel{{ID: "deepseek-v4", Efforts: []string{}}}}}))
+	mcpCheck.NoError(t, app.agentOptions.PutAgentRunOptions(ctx, agentRunOptionsSnapshot{MachineID: "m-tui", Agent: "claude", Status: wire.AgentRunOptionsOK, Models: []string{"claude-sonnet-4-5"}, ProbedAt: time.Now()}))
+	taskID := seedCodenameTask(t, app, "perf-once")
+	for _, item := range []struct{ id, machine string }{{"dsh-1", "m-dsh"}, {"dsh-2", "m-dsh"}} {
+		mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{SessionID: item.id, MachineID: item.machine, Agent: "deepseek", Vendor: "deepseek-harness", Workspace: "~/work", Transport: wire.SessionTransportACP, StartedBy: owner})
+	}
+	seedTUISession(t, app, "m-tui", "tui-1", "claude-code")
+	seedTUISession(t, app, "m-tui", "tui-2", "claude-code")
+	for _, lane := range []ActionLane{
+		{TaskID: taskID, Owner: owner, LaneKey: "K", Title: "K 路", Status: laneStatusRunning, SessionID: "dsh-1", UpdatedAt: time.Now()},
+		{TaskID: taskID, Owner: owner, LaneKey: "L", Title: "L 路", Status: laneStatusRunning, SessionID: "tui-1", UpdatedAt: time.Now()},
+	} {
+		_, err := app.dossier.UpsertLane(ctx, lane)
+		mcpCheck.NoError(t, err)
+	}
+	for _, item := range []struct{ id, lane string }{{"dsh-1", "K"}, {"tui-1", "L"}} {
+		ok, err := app.sessions.SetTask(item.id, taskID, taskRoleMember)
+		mcpCheck.True(t, ok)
+		mcpCheck.NoError(t, err)
+		ok, err = app.sessions.SetTaskLane(item.id, item.lane)
+		mcpCheck.True(t, ok)
+		mcpCheck.NoError(t, err)
+	}
+	waitPayload, err := json.Marshal(wire.ConvItem{ID: "w-perf", Kind: "waiting", State: "open", WaitKind: wire.ConvWaitApproval, MenuID: "perm-perf", Prompt: "echo", At: time.Now().UnixMilli(), Permission: &wire.PermissionRequest{ReqID: "perm-perf", SessionID: "dsh-1", Vendor: "deepseek-harness", Action: "exec", Command: "echo hi"}})
+	mcpCheck.NoError(t, err)
+	mcpCheck.NoError(t, app.sessions.repo.SaveSessionWaits("dsh-1", []sessionWaitChange{{Next: sessionWait{SessionID: "dsh-1", WaitID: "perm-perf", Kind: "permission", Carrier: "acp", Epoch: "e-perf", Rev: 1, PayloadKind: "conv_item", Payload: waitPayload, State: "open"}}}, nil))
+	legacy := fakeWebConn(owner, false)
+	runtimeView := fakeWebConn(owner, false)
+	runtimeView.agentRuntimeView, runtimeView.fleetDelta = true, true
+	devWeb := fakeWebConn("web", false)
+	for _, c := range []*wsConn{legacy, runtimeView, devWeb} {
+		app.hub.addWeb(c)
+		t.Cleanup(func() { app.hub.removeWeb(c) })
+	}
+	counts := &perfCount{n: map[string]int{}, options: map[string]int{}, deadlines: map[string]time.Time{}}
+	app.dossier = perfDossier{ActionDossierStore: app.dossier, counts: counts}
+	app.agentReadiness.store = perfReadiness{AgentReadinessStore: app.agentReadiness.store, counts: counts}
+	app.sessions.repo = perfRepo{SessionRepo: app.sessions.repo, counts: counts}
+	app.agentOptions = perfOptions{agentRunOptionsStore: app.agentOptions, counts: counts}
+	check := func(point string, approvals int) {
+		mcpCheck.Equal(t, 1, counts.count("list"), point+" ListLanes")
+		mcpCheck.Equal(t, 0, counts.count("get"), point+" GetLane")
+		mcpCheck.Equal(t, 1, counts.count("readiness"), point+" readiness Get")
+		mcpCheck.Equal(t, approvals, counts.count("open"), point+" LoadOpenSessionWaits")
+		mcpCheck.Equal(t, approvals, counts.count("answered"), point+" LoadAnsweredPermissionWaits")
+		mcpCheck.Equal(t, 1, counts.optionCount("m-tui"), point+" ListAgentRunOptions(m-tui)")
+	}
+	counts.reset()
+	app.broadcastFleetNow()
+	check("first broadcast", 1)
+	legacyFrames, runtimeFrames := collectDaemonFrames(legacy), collectDaemonFrames(runtimeView)
+	collectDaemonFrames(devWeb)
+	counts.reset()
+	app.broadcastFleetNow()
+	check("warm broadcast", 1)
+	collectDaemonFrames(legacy)
+	collectDaemonFrames(runtimeView)
+	collectDaemonFrames(devWeb)
+	counts.reset()
+	app.pushSnapshots(runtimeView)
+	check("userA push", 2)
+	collectDaemonFrames(runtimeView)
+	counts.reset()
+	app.pushSnapshots(devWeb)
+	mcpCheck.Equal(t, 2, counts.count("open"))
+	mcpCheck.Equal(t, 2, counts.count("answered"))
+	iLegacy := slices.IndexFunc(legacyFrames, func(f wire.Frame) bool { return f.Type == wire.TypeFleetSnapshot })
+	mcpCheck.True(t, iLegacy >= 0)
+	var legacySnap fleetSnapshot
+	mcpCheck.NoError(t, legacyFrames[iLegacy].Decode(&legacySnap))
+	var runtimeMachine fleetMachineAgents
+	if i := slices.IndexFunc(runtimeFrames, func(f wire.Frame) bool { return f.Type == wire.TypeFleetAgents }); i >= 0 {
+		var payload fleetAgentsPayload
+		if runtimeFrames[i].Decode(&payload) == nil {
+			if j := slices.IndexFunc(payload.Machines, func(m fleetMachineAgents) bool { return m.ID == "m-dsh" }); j >= 0 {
+				runtimeMachine = payload.Machines[j]
+			}
+		}
+	}
+	agentRow := func(rows []SupportedAgentView) *SupportedAgentView {
+		i := slices.IndexFunc(rows, func(v SupportedAgentView) bool { return v.Vendor == "deepseek-harness" || v.Name == "deepseek" })
+		if i < 0 {
+			return nil
+		}
+		return &rows[i]
+	}
+	var oldRow *SupportedAgentView
+	if i := slices.IndexFunc(legacySnap.Machines, func(m Machine) bool { return m.ID == "m-dsh" }); i >= 0 {
+		oldRow = agentRow(legacySnap.Machines[i].SupportedAgents)
+	}
+	newRow := agentRow(runtimeMachine.SupportedAgents)
+	if oldRow == nil || newRow == nil {
+		t.Fatal("missing DeepSeek agent row in fleet snapshot")
+	}
+	mcpCheck.Equal(t, "ready", newRow.InstallState)
+	mcpCheck.Equal(t, "", oldRow.InstallState)
+	oldKeySupport, _ := json.Marshal(oldRow.KeySupport)
+	newKeySupport, _ := json.Marshal(newRow.KeySupport)
+	oldKeyResult, _ := json.Marshal(oldRow.KeyResult)
+	newKeyResult, _ := json.Marshal(newRow.KeyResult)
+	mcpCheck.Equal(t, string(oldKeySupport), string(newKeySupport))
+	mcpCheck.Equal(t, string(oldKeyResult), string(newKeyResult))
+	for _, id := range []string{"dsh-1", "dsh-2", "tui-1", "tui-2"} {
+		i := slices.IndexFunc(legacySnap.Sessions, func(s Session) bool { return s.ID == id })
+		mcpCheck.True(t, i >= 0, id)
+		s := legacySnap.Sessions[i]
+		mcpCheck.True(t, s.SwitchModel != nil && s.SwitchModel.Available, id)
+	}
+	t.Run("lane truncation and shared deadline", func(t *testing.T) {
+		a := newTestApp()
+		seedOwnedMachine(a, owner, "m-trunc", "")
+		id := seedCodenameTask(t, a, "fleet-trunc")
+		for _, item := range []struct{ sid, key string }{{"sCoord", "L001"}, {"sMemberTrunc", "L200"}} {
+			a.sessions.NoteDispatch(item.sid, sessionDispatch{BySession: "sLead", TaskID: id, TaskRole: taskRoleMember, TaskLane: item.key})
+			seedTUISession(t, a, "m-trunc", item.sid, "claude-code")
+		}
+		for i := 1; i <= 200; i++ {
+			lane := ActionLane{TaskID: id, Owner: owner, LaneKey: fmt.Sprintf("L%03d", i), Title: fmt.Sprintf("L%03d", i), Status: laneStatusRunning, SortOrder: i, UpdatedAt: time.Now()}
+			if i == 1 {
+				lane.Role, lane.SessionID = "coordinator", "sCoord"
+			}
+			if i == 200 {
+				lane.Coordinator, lane.SessionID = "L001", "sMemberTrunc"
+			}
+			_, err := a.upsertLane(ctx, lane)
+			mcpCheck.NoError(t, err)
+		}
+		c := &perfCount{n: map[string]int{}, options: map[string]int{}, deadlines: map[string]time.Time{}}
+		a.dossier = perfDossier{ActionDossierStore: a.dossier, counts: c, truncate: true}
+		web := fakeWebConn(owner, false)
+		a.hub.addWeb(web)
+		a.broadcastFleetNow()
+		mcpCheck.Equal(t, 1, c.count("get"))
+		c.mu.Lock()
+		listDeadline, getDeadline := c.deadlines["list"], c.deadlines["get"]
+		c.mu.Unlock()
+		mcpCheck.True(t, !listDeadline.IsZero() && listDeadline.Equal(getDeadline))
+		frames := collectDaemonFrames(web)
+		i := slices.IndexFunc(frames, func(f wire.Frame) bool { return f.Type == wire.TypeFleetSnapshot })
+		mcpCheck.True(t, i >= 0)
+		var snapshot fleetSnapshot
+		mcpCheck.NoError(t, frames[i].Decode(&snapshot))
+		idx := slices.IndexFunc(snapshot.Sessions, func(s Session) bool { return s.ID == "sMemberTrunc" })
+		mcpCheck.True(t, idx >= 0)
+		member := &snapshot.Sessions[idx]
+		mcpCheck.True(t, member.Task != nil)
+		mcpCheck.False(t, member.Task.Coordinator)
+		mcpCheck.True(t, member.NotifyDispatcher != nil && member.NotifyDispatcher.Enabled)
+	})
+	t.Run("approval visibility error hides other account", func(t *testing.T) {
+		a := newTestApp()
+		mcpCheck.NoError(t, a.approvals.Add(wire.PermissionRequest{ReqID: "perm-b", MachineID: "m-b", SessionID: "s-b", Action: "exec", Command: "echo b"}, "claude"))
+		a.authn = fleetTestOwnerLookup{Authn: a.authn, fail: context.DeadlineExceeded}
+		web := fakeWebConn("userA", false)
+		a.pushSnapshots(web)
+		var approval *approvalSnapshot
+		for _, f := range collectDaemonFrames(web) {
+			if f.Type != wire.TypeApprovalSnapshot {
+				continue
+			}
+			var snap approvalSnapshot
+			mcpCheck.NoError(t, f.Decode(&snap))
+			approval = &snap
+		}
+		if approval == nil {
+			t.Fatal("missing approval snapshot")
+		}
+		mcpCheck.Len(t, approval.Pending, 0)
+		mcpCheck.Len(t, approval.Resolved, 0)
+	})
+	t.Run("lane rename not published at higher revision", func(t *testing.T) {
+		a := newTestApp()
+		seedOwnedMachine(a, owner, "m1", "")
+		taskID := seedCodenameTask(t, a, "lane-rename")
+		task, ok := a.taskOf(taskID)
+		mcpCheck.True(t, ok)
+		r := a.newSnapshotReads()
+		names, ok := a.laneNamesWith(r, task)
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, "J 设计", names["J"])
+		lane, ok, err := a.dossier.GetLane(ctx, owner, taskID, "J")
+		mcpCheck.True(t, ok)
+		mcpCheck.NoError(t, err)
+		lane.Title, lane.UpdatedAt = "J 改名", time.Now()
+		_, err = a.upsertLane(ctx, lane)
+		mcpCheck.NoError(t, err)
+		renamed, ok := a.taskOf(taskID)
+		mcpCheck.True(t, ok)
+		mcpCheck.True(t, renamed.DossierRev > task.DossierRev)
+		names, ok = a.laneNamesWith(r, renamed)
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, "J 设计", names["J"])
+		a.laneNames.mu.Lock()
+		entry, cached := a.laneNames.byTask[taskID]
+		a.laneNames.mu.Unlock()
+		mcpCheck.True(t, !cached || entry.rev != renamed.DossierRev)
+		fresh, ok := a.laneNamesWith(nil, renamed)
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, "J 改名", fresh["J"])
+	})
 }

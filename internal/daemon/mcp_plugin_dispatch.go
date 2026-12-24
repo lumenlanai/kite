@@ -127,7 +127,7 @@ func (s *mcpServer) dispatchNamedSessionTool(ctx context.Context, id json.RawMes
 		sessiontools.EditStaged, sessiontools.DeleteStaged, sessiontools.SendStagedNow, sessiontools.MergeStaged, sessiontools.UndoStagedMerge, sessiontools.ResumeStaged, sessiontools.OpenDeviceShell,
 		sessiontools.Send, sessiontools.SendQueuedNow, sessiontools.Reply, sessiontools.Start, sessiontools.Input, sessiontools.Interrupt, sessiontools.Withdraw,
 		sessiontools.Menu, sessiontools.Close, sessiontools.Remove, sessiontools.Resume, sessiontools.Rename,
-		sessiontools.SwitchModel, sessiontools.CancelSwitch,
+		sessiontools.SwitchModel, sessiontools.CancelSwitch, sessiontools.RequestPermissionSwitch,
 		sessiontools.ListHistory, sessiontools.SearchHistory, sessiontools.ReadConversation, sessiontools.ReadConversationFile, sessiontools.ListConversationUtterances:
 		return s.encode(id, s.callActionTool(ctx, p.Name, p.Arguments), nil)
 	case sessiontools.ReadReviewImage, sessiontools.GetDecision, sessiontools.ListDecisions, sessiontools.WithdrawDecision, sessiontools.RetryDecision,
@@ -141,7 +141,8 @@ func (s *mcpServer) dispatchNamedSessionTool(ctx context.Context, id json.RawMes
 		sessiontools.ListCreatorComputers, sessiontools.GetUIPreferences, sessiontools.SetUIPreferences,
 		sessiontools.ListRules, sessiontools.WriteRule, sessiontools.UpdateRule, sessiontools.MergeRules, sessiontools.RetireRule, sessiontools.RestoreRule, sessiontools.RecordRuleRecurrence,
 		sessiontools.ReleaseList, sessiontools.ReleaseGates, sessiontools.ReleaseRehearse, sessiontools.ReleaseQuote,
-		sessiontools.ReleaseRequest, sessiontools.ReleaseStatus, sessiontools.ReleasePause, sessiontools.ReleaseRollbackRequest:
+		sessiontools.ReleaseRequest, sessiontools.ReleaseStatus, sessiontools.ReleasePause, sessiontools.ReleaseRollbackRequest,
+		sessiontools.StartWatch, sessiontools.GetWatch, sessiontools.CancelWatch, sessiontools.ResumeWatch, sessiontools.SetTimer, sessiontools.CancelTimer:
 		// 原样转给 relay（守门、限频、审计都在那边），方法名去掉 kite_ 前缀。
 		return s.encode(id, s.callActionTool(ctx, sessiontools.LoopMethod(p.Name), p.Arguments), nil)
 	case toolListActions:

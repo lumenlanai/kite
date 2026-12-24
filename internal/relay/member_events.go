@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/kit/jsonx"
+	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -15,7 +16,7 @@ import (
 func isMemberEvent(kind string) bool {
 	switch kind {
 	case sessiontools.EventSessionIdle, sessiontools.EventSessionWaiting, sessiontools.EventSessionEnded, sessiontools.EventSessionStalled, sessiontools.EventSessionStalledByModel, sessiontools.EventSessionResumed,
-		sessiontools.EventSessionStatus, sessiontools.EventSubmissionRequested, sessiontools.EventMemberWaitingHost, sessiontools.EventSessionBackground, sessiontools.EventSessionNotice,
+		sessiontools.EventSessionStatus, sessiontools.EventSubmissionRequested, sessiontools.EventMemberWaitingHost, sessiontools.EventSessionBackground, sessiontools.EventSessionNotice, sessiontools.EventSessionTimerExhausted,
 		sessiontools.EventLanePushed, sessiontools.EventLaneCI:
 		return true
 	}
@@ -256,7 +257,7 @@ func (a *App) memberControlAllowed(ctx context.Context, s Session) bool {
 					return false
 				}
 				if exists && lane.Role == "coordinator" && lane.SessionID == caller {
-					return a.coordinatorSessionOf(s) == caller
+					return a.coordinatorSessionOf(nil, s) == caller
 				}
 			}
 		}
@@ -265,7 +266,7 @@ func (a *App) memberControlAllowed(ctx context.Context, s Session) bool {
 		return true
 	}
 	if caller := callerSessionOf(c); caller != "" {
-		return caller == s.DispatchedBySession || a.sessionLedBy(s.ID, caller) || a.coordinatorSessionOf(s) == caller
+		return caller == s.DispatchedBySession || a.sessionLedBy(s.ID, caller) || a.coordinatorSessionOf(nil, s) == caller
 	}
 	return c.ID != "" && c.ID == s.DispatchedByCredential
 }
@@ -288,5 +289,5 @@ func (a *App) noteMemberMenu(ev wire.TermMenu, previous wire.TermMenu) {
 	if ev.MenuID == previous.MenuID {
 		return
 	}
-	a.emitLoopEvent(owner, sessiontools.EventSessionWaiting, &s, "", "", map[string]any{"reason": "menu", "kind": "menu", "source": "screen", "prompt": ev.Prompt, "menuId": ev.MenuID, "options": ev.Options}, "")
+	a.emitLoopEvent(owner, sessiontools.EventSessionWaiting, &s, "", "", map[string]any{"reason": "menu", "kind": "menu", "source": "screen", "prompt": textx.SanitizeForNotify(ev.Prompt, 500), "menuId": ev.MenuID, "options": ev.Options}, "")
 }

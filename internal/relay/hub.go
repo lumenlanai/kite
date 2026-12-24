@@ -3,6 +3,7 @@ package relay
 import (
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -14,38 +15,71 @@ import (
 // relay 永不反向连入 daemon（[D5]：零入站口）；这里只在已有的出站连接上回写。
 type Hub struct {
 	prepareDaemonFrame func(string, wire.Frame) (wire.Frame, error)
-	mu                 sync.RWMutex
-	daemonGen          uint64
-	daemons            map[string]*wsConn // machineID -> daemon 连接
-	webs               map[*wsConn]struct{}
+	// convertModelFrame 是向机器发 SessionStart / SessionSwitchModel / RemoteAgentRequest 的共同转换点：
+	// 复制一份再把 model 换成那台机器认的写法（见 model_send.go）。所有经 SendToDaemon* 的下发都经过它。
+	convertModelFrame func(string, *wsConn, wire.Frame) (wire.Frame, error)
+	mu                sync.RWMutex
+	daemonGen         uint64
+	daemons           map[string]*wsConn // machineID -> daemon 连接
+	webs              map[*wsConn]struct{}
 
 	// daemonIngress 把同一机器的“替换/移除当前连接”与“处理一条上行帧”
 	// 线性化。只做“是否当前连接”的瞬时检查会有 TOCTOU：检查后新连接可能
 	// 已完成替换，旧 socket 缓冲帧却继续改生命周期/发通知。锁按 machine 分片，
-	// 一台机器的慢存储不会阻塞其它机器的上行。
+	// 一台机器的慢存储不会阻塞其它机器的上行。门只能在 identityMu 之外获取；
+	// 接入限时取门，替换完成仍是严格边界。
 	daemonIngressMu sync.Mutex
-	daemonIngress   map[string]*sync.Mutex
+	daemonIngress   map[string]*daemonGate
 	reliableSlots   map[string]chan struct{}
 }
+
+// daemonGate 是一台机器的上行门：容量 1 的信号通道，可限时获取。
+type daemonGate struct{ ch chan struct{} }
+
+func newDaemonGate() *daemonGate { return &daemonGate{ch: make(chan struct{}, 1)} }
+
+func (g *daemonGate) Lock()   { g.ch <- struct{}{} }
+func (g *daemonGate) Unlock() { <-g.ch }
+func (g *daemonGate) lockWithin(d time.Duration) bool {
+	if d <= 0 {
+		select {
+		case g.ch <- struct{}{}:
+			return true
+		default:
+			return false
+		}
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case g.ch <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+var daemonAdmissionGateWait = 3 * time.Second
+var admissionGateWaitHook func(machineID string)
 
 // NewHub 构建空 Hub。
 func NewHub() *Hub {
 	return &Hub{
 		daemons:       make(map[string]*wsConn),
 		webs:          make(map[*wsConn]struct{}),
-		daemonIngress: make(map[string]*sync.Mutex),
+		daemonIngress: make(map[string]*daemonGate),
 	}
 }
 
-func (h *Hub) daemonIngressLock(machineID string) *sync.Mutex {
+func (h *Hub) daemonIngressLock(machineID string) *daemonGate {
 	h.daemonIngressMu.Lock()
 	defer h.daemonIngressMu.Unlock()
 	if h.daemonIngress == nil {
-		h.daemonIngress = make(map[string]*sync.Mutex)
+		h.daemonIngress = make(map[string]*daemonGate)
 	}
 	gate := h.daemonIngress[machineID]
 	if gate == nil {
-		gate = &sync.Mutex{}
+		gate = newDaemonGate()
 		h.daemonIngress[machineID] = gate
 	}
 	return gate
@@ -76,11 +110,9 @@ func (h *Hub) DaemonGen(machineID string) uint64 {
 	return 0
 }
 
-// addDaemon 注册一台机器的 daemon 连接；若该机已有连接（重连），返回旧连接供调用方关闭。
-func (h *Hub) addDaemon(machineID string, c *wsConn) (prev *wsConn) {
-	gate := h.daemonIngressLock(machineID)
-	gate.Lock()
-	defer gate.Unlock()
+// addDaemonHeld 注册一台机器的 daemon 连接；若该机已有连接（重连），返回旧连接供调用方关闭。
+// 调用方须已持该机器门，且必须在 identityMu 之外取得。
+func (h *Hub) addDaemonHeld(machineID string, c *wsConn) (prev *wsConn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	prev = h.daemons[machineID]
@@ -91,11 +123,9 @@ func (h *Hub) addDaemon(machineID string, c *wsConn) (prev *wsConn) {
 	return prev
 }
 
-// removeDaemon 仅当当前注册的就是 c 时移除（避免误删重连后的新连接）。
-func (h *Hub) removeDaemon(machineID string, c *wsConn) {
-	gate := h.daemonIngressLock(machineID)
-	gate.Lock()
-	defer gate.Unlock()
+// removeDaemonHeld 仅当当前注册的就是 c 时移除（避免误删重连后的新连接）。
+// 调用方须已持该机器门，且必须在 identityMu 之外取得。
+func (h *Hub) removeDaemonHeld(machineID string, c *wsConn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if cur, ok := h.daemons[machineID]; ok && cur == c {
@@ -116,7 +146,7 @@ func (h *Hub) whileDaemonOffline(machineID string, fn func()) {
 }
 
 // dispatchCurrentDaemon 仅在 c 仍是 machineID 的当前连接时执行 fn。当方法
-// 返回后，同机器的 addDaemon 才能完成替换；反之 addDaemon 已返回后，旧
+// 返回后，同机器的 addDaemonHeld（接入持门）才能完成替换；反之替换完成后，旧
 // 连接的 fn 绝不会再开始。因此替换完成是可观测的严格边界，而非一次易失效的预检。
 func (h *Hub) dispatchCurrentDaemon(machineID string, c *wsConn, fn func()) bool {
 	gate := h.daemonIngressLock(machineID)
@@ -186,6 +216,12 @@ func (h *Hub) sendToDaemonCheckedConn(machineID string, f wire.Frame, generation
 		return nil, errors.New("machine_offline")
 	}
 	var err error
+	if h.convertModelFrame != nil {
+		f, err = h.convertModelFrame(machineID, c, f)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if h.prepareDaemonFrame != nil {
 		f, err = h.prepareDaemonFrame(machineID, f)
 		if err != nil {
@@ -705,6 +741,15 @@ func (h *Hub) DaemonSupportsTTYModel(machineID string) bool {
 	defer h.mu.RUnlock()
 	c, ok := h.daemons[machineID]
 	return ok && c.ttyModelCap
+}
+
+// DaemonSupportsModelKey 报告这台机器的 daemon 是否声明了 model.key.v1（输出规范键）。
+// 没声明（或不在线）的当旧 daemon：收入口换算、发送边界按目录查回原生值。
+func (h *Hub) DaemonSupportsModelKey(machineID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	c, ok := h.daemons[machineID]
+	return ok && c.modelKeyCap
 }
 
 func (h *Hub) DaemonSupportsACPModel(machineID string) bool {

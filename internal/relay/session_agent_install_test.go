@@ -110,16 +110,15 @@ func TestSessionAgentInstallTools(t *testing.T) {
 	if err := json.Unmarshal(preview.Data, &body); err != nil {
 		t.Fatal(err)
 	}
-	token, ok := body["confirmationToken"].(string)
-	if !ok || token == "" {
-		t.Fatalf("preview missing token: %s", preview.Data)
+	card, ok := body["decisionId"].(string)
+	if !ok || body["status"] != "user_decision_required" || body["confirmationToken"] != nil {
+		t.Fatalf("install did not produce a card: %s", preview.Data)
 	}
-	confirmed := call("s-attended", sessiontools.InstallAgent, map[string]any{"confirmationToken": token})
-	if confirmed.Status != wire.ActionToolStatusOK {
-		t.Fatalf("confirm: %+v", confirmed)
+	if _, _, err := a.finishDecision(context.Background(), "owner", card, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(confirmed.Data, &body); err != nil || body["status"] != "requested" {
-		t.Fatalf("confirm data: %s %v", confirmed.Data, err)
+	if ap, _ := a.approvalOf(card); ap.Outcome == nil || ap.Outcome.Status != "started" {
+		t.Fatalf("install outcome: %+v", ap.Outcome)
 	}
 	if err := a.sessions.Start(wire.SessionStarted{SessionID: "s-shell", MachineID: "m1", Agent: "shell", Kind: wire.SessionKindShell, StartedBy: "owner", TUI: true}); err != nil {
 		t.Fatal(err)
@@ -198,7 +197,7 @@ func TestSessionAgentInstallTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	pendingDecision("s-host", "host-granted")
-	if confirm := call("s-host", "kite_group_create", map[string]any{"confirmationToken": "self-confirmed"}); confirm.ErrorCode != "invalid_arguments" {
+	if confirm := call("s-host", "kite_group_create", map[string]any{"confirmationToken": "self-confirmed"}); confirm.ErrorCode != "confirmation_moved" {
 		t.Fatalf("main conversation confirmed its own request: %+v", confirm)
 	}
 	for _, tc := range []struct {

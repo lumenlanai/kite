@@ -50,43 +50,6 @@ export function modelDisplayName(raw: string | null | undefined, labels?: Readon
   return `${slash >= 0 ? m.slice(slash + 1) : m}${suffix}`
 }
 
-/**
- * 两级清单的厂商那一段，按厂商聚合的智能体共用：OpenCode 取值 `<厂商>/<模型>` 取第一个斜杠之前，DeepSeek 取值 `["<厂商>","<模型>"]` 取第一项；认不出返回空串。
- * 斜杠只按**第一个**切：模型名本身带斜杠（经聚合平台转接的 `厂商/上游/模型`）时，其余斜杠留在模型里。两级清单的组名、芯片上的「厂商 · 模型」都用它。
- */
-export function modelGroupLabel(raw: string | null | undefined): string {
-  const m = (raw ?? '').trim()
-  const pair = parsePair(m)
-  if (pair) return pair[0]
-  const slash = m.indexOf('/')
-  return slash > 0 ? m.slice(0, slash) : ''
-}
-
-/**
- * 与 modelGroupLabel 配对：组内模型行 / 芯片上的模型那一段。手头有这台电脑的模型清单（取值 → 名字，DeepSeek 的显示名）时优先用它；
- * 否则 DeepSeek 取第二项、OpenCode 取第一个斜杠之后（带斜杠的原样留着）；没有厂商前缀就是整段。界面上不出现 JSON 原文。
- */
-export function modelNameInGroup(raw: string | null | undefined, labels?: Readonly<Record<string, string>> | null): string {
-  const m = (raw ?? '').trim()
-  const named = labels?.[m]
-  if (named) return named
-  const pair = parsePair(m)
-  if (pair) return pair[1]
-  return modelGroupLabel(m) ? m.slice(m.indexOf('/') + 1) : m
-}
-
-/** 浮卡分两层的判据：有两个以上厂商。只有一个厂商（或没有分组）时平铺、芯片只写模型。 */
-export function isLayeredGroups(groups: readonly unknown[] | null | undefined): boolean {
-  return (groups?.length ?? 0) > 1
-}
-
-/** 芯片、浮卡头一行上的写法：「厂商 · 模型」（zai-coding-plan · glm-5.3、deepseek-official · DeepSeek V4.1 Flash）；取值里没有厂商时就是模型本身。 */
-export function groupedModelLabel(raw: string | null | undefined, labels?: Readonly<Record<string, string>> | null): string {
-  const provider = modelGroupLabel(raw)
-  const name = modelNameInGroup(raw, labels)
-  return provider ? `${provider} · ${name}` : name
-}
-
 const LEVEL_KEYS: Record<string, MessageKey> = {
   none: 'newSession.effort.level.none',
   minimal: 'newSession.effort.level.minimal',

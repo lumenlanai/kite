@@ -1,11 +1,15 @@
 // Exercises the product routes. Fixtures stay in the browser test and never enter the application bundle.
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE_MODULE || 'playwright-core')
 const base = process.env.BASE_URL || 'http://127.0.0.1:5761'
 const out = path.resolve(process.env.GATE_OUT || 'terminal-dock-gate')
 await mkdir(out, { recursive: true })
+// 运维是应用：界面取 apps/ops/dist/index.html（先 pnpm build:apps），终端停靠区在宿主页里，「终端」按钮在应用里。
+const opsHtml = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '../apps/ops/dist/index.html'), 'utf8').catch(() => '')
+if (!opsHtml) { console.log('缺少 apps/ops/dist/index.html：先在 web/ 下运行 pnpm build:apps'); process.exit(1) }
 
 const sizes = [[1440, 900], [700, 900], [390, 844]]
 const themes = ['light', 'dark']
@@ -51,26 +55,34 @@ async function verify(width, height, theme, lang) {
   page.setDefaultTimeout(12_000)
   page.on('pageerror', (err) => failures.push(`${tag}: page error: ${err.message}`))
   await context.addInitScript(([theme, lang]) => {
-    localStorage.setItem('kite.theme', theme)
-    localStorage.setItem('kite.lang', lang)
+    try {
+      localStorage.setItem('kite.theme', theme)
+      localStorage.setItem('kite.lang', lang)
+    } catch { /* 沙箱里的应用框架没有存储 */ }
   }, [theme, lang])
   const json = (data) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
-  await page.route('**/ops/catalog', (route) => route.fulfill(json({ entries: [catalog] })))
-  await page.route('**/ops/overview**', (route) => route.fulfill(json({ connections: [connection] })))
-  await page.route('**/ops/connections/svc_geometry/resources**', (route) => route.fulfill(json(resources)))
-  await page.route('**/ops/calls**', (route) => route.fulfill(json({ calls: [] })))
+  const text = (data) => ({ status: 'done', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } })
+  const reply = (name) => ({
+    kite_get_ops_overview: { connections: [connection], catalog: [catalog] }, kite_list_ops_resources: resources,
+    kite_list_ops_calls: { calls: [] }, kite_list_plugins: { plugins: [] }, kite_list_plugin_cards: [],
+  }[name] ?? {})
+  await page.route('**/apps/*/views/*:open', (route) => route.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
+  await page.route('**/apps/views/*', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: opsHtml }))
+  await page.route('**/apps/*/state/*', (route) => route.fulfill(json({ state: null, maxBytes: 65536 })))
+  await page.route('**/apps/*/calls', (route) => route.fulfill(json(text(reply(route.request().postDataJSON().name)))))
   await page.route('**/auth/op-password/status', (route) => route.fulfill(json({ required: false, hasPin: false })))
   const copy = localeText[lang]
   try {
-    await page.goto(`${base}/ops?mock=1`)
-    await page.locator(`${id('ops-rail-item')}[data-service="svc_geometry"]`).click()
-    const button = page.locator(id('ops-terminal'))
+    await page.goto(`${base}/apps/ops?mock=1&apps=1`)
+    const app = page.frameLocator(id('app-frame'))
+    await app.locator(`${id('k-rail-item')}[data-key="svc_geometry"]`).click()
+    const button = app.locator(id('ops-terminal'))
     await button.waitFor()
     await button.scrollIntoViewIfNeeded()
-    const resourceRow = `${id('ops-res-row')}:first-child td`
-    const before = await rects(page, resourceRow)
+    const resourceRow = `${id('k-table-row')}:first-child`
+    const before = await rects(app, resourceRow)
     check((await button.innerText()).trim() === copy.terminal, 'zero-session label')
-    const buttonBefore = await rects(page, id('ops-terminal'))
+    const buttonBefore = await rects(app, id('ops-terminal'))
 
     await button.click()
     await page.locator(`${id('term-dock')}[data-state="open"]`).waitFor()
@@ -86,9 +98,11 @@ async function verify(width, height, theme, lang) {
     const firstActive = await pane.getAttribute('data-same-screen')
     check(firstActive === 'retained', 'screen did not mount before collapse')
     await page.locator(id('term-dock-hide')).click()
+    // 会话数经宿主上下文送进应用，晚一拍到
+    await button.filter({ hasText: copy.two }).waitFor({ timeout: 5000 }).catch(() => undefined)
     check((await button.innerText()).trim() === copy.two, 'two-session label')
-    const buttonAfter = await rects(page, id('ops-terminal'))
-    const after = await rects(page, resourceRow)
+    const buttonAfter = await rects(app, id('ops-terminal'))
+    const after = await rects(app, resourceRow)
     check(same(buttonBefore, buttonAfter), `button geometry ${JSON.stringify(buttonBefore)} → ${JSON.stringify(buttonAfter)}`)
     check(same(before, after), `resource cells after collapse ${JSON.stringify(before)} → ${JSON.stringify(after)}`)
     await button.click()
@@ -121,10 +135,10 @@ async function verify(width, height, theme, lang) {
       const app = document.querySelector('#app').__vue_app__
       await app.config.globalProperties.$router.push({ path: '/ops', query: { terminal: 'open', server: 'geometry-off' } })
     })
-    const tip = page.locator(id('ops-terminal-tip'))
+    const tip = app.locator(id('ops-terminal-tip'))
     await tip.waitFor()
     check((await tip.innerText()).includes(copy.stop), 'unavailable deep link copy')
-    check(same(before, await rects(page, resourceRow)), 'link tooltip shifts resource cells')
+    check(same(before, await rects(app, resourceRow)), 'link tooltip shifts resource cells')
 
     await page.evaluate(async () => {
       const app = document.querySelector('#app').__vue_app__
@@ -180,6 +194,38 @@ async function verify(width, height, theme, lang) {
     }
     check(groups.overflow && groups.nested.length === 0, `sidebar scroll container or nested scroll is incorrect: ${groups.nested.join(', ')}`)
     await page.screenshot({ path: path.join(out, `actions-${tag}.png`) })
+    if (width > 760) {
+      // 侧栏横向溢出门：选中的行动在侧栏里展开主对话行（交接按钮悬停才出现或常显，再加草稿标），各档侧栏宽度下都不许横向撑出，悬停前后各行位置与高度不变。
+      await page.goto(`${base}/actions?mock=1&wfmock=1`)
+      await page.locator('[data-testid="ac-task-task:t_login"] .ac-item').click()
+      const main = page.locator(id('task-main')).first()
+      await main.waitFor()
+      await main.evaluate((row, word) => {
+        for (const cls of ['tt-draft']) {
+          const el = document.createElement('span')
+          el.className = cls
+          el.textContent = word
+          for (const attr of row.attributes) if (attr.name.startsWith('data-v-')) el.setAttribute(attr.name, '')
+          row.querySelector('.tt-handoff').before(el)
+        }
+      }, lang === 'en' ? 'Draft' : '草稿')
+      const overflow = () => page.locator('.ac-list-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)
+      for (const w of [190, 200, 222, 260, 320]) {
+        await page.addStyleTag({ content: `.ac-grid{grid-template-columns:${w}px minmax(0,1fr)!important}` })
+        const rows = '.ac-list-scroll .ac-item-row, .ac-list-scroll .tt-row'
+        await main.locator('.tt-handoff').evaluate((el) => el.classList.remove('prominent'))
+        await page.mouse.move(2, 2)
+        const still = await rects(page, rows)
+        for (const prominent of [false, true]) {
+          await main.locator('.tt-handoff').evaluate((el, on) => el.classList.toggle('prominent', on), prominent)
+          await main.hover()
+          check(await overflow() <= 0, `sidebar ${w}px hover main row (prominent=${prominent}): horizontal overflow ${await overflow()}px`)
+          if (!prominent) check(same(still, await rects(page, rows)), `sidebar ${w}px hovering the main row shifts rows`)
+        }
+        await page.locator('.ac-list-scroll .ac-item').nth(1).hover()
+        check(await overflow() <= 0, `sidebar ${w}px hover card: horizontal overflow ${await overflow()}px`)
+      }
+    }
   } catch (err) {
     failures.push(`${tag}: ${err.message.split('\n')[0]}`)
     await page.screenshot({ path: path.join(out, `error-${tag}.png`) }).catch(() => {})

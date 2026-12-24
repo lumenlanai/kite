@@ -80,6 +80,12 @@
       "name": "kite_cancel_session_switch"
     },
     {
+      "name": "kite_cancel_timer"
+    },
+    {
+      "name": "kite_cancel_watch"
+    },
+    {
       "name": "kite_check_agent_readiness"
     },
     {
@@ -239,6 +245,9 @@
       "name": "kite_get_usage_report"
     },
     {
+      "name": "kite_get_watch"
+    },
+    {
       "name": "kite_get_work_report"
     },
     {
@@ -380,6 +389,9 @@
       "name": "kite_list_ops_tools"
     },
     {
+      "name": "kite_list_plugin_cards"
+    },
+    {
       "name": "kite_list_plugins"
     },
     {
@@ -435,6 +447,9 @@
     },
     {
       "name": "kite_notify_user"
+    },
+    {
+      "name": "kite_open_app"
     },
     {
       "name": "kite_open_device_shell"
@@ -578,6 +593,9 @@
       "name": "kite_request_dossier_expansion"
     },
     {
+      "name": "kite_request_permission_switch"
+    },
+    {
       "name": "kite_request_release"
     },
     {
@@ -609,6 +627,9 @@
     },
     {
       "name": "kite_resume_staged"
+    },
+    {
+      "name": "kite_resume_watch"
     },
     {
       "name": "kite_retire_rule"
@@ -686,10 +707,16 @@
       "name": "kite_set_ops_policy"
     },
     {
+      "name": "kite_set_plugin_connection"
+    },
+    {
       "name": "kite_set_plugin_state"
     },
     {
       "name": "kite_set_ssh_server_state"
+    },
+    {
+      "name": "kite_set_timer"
     },
     {
       "name": "kite_set_timezone"
@@ -710,6 +737,9 @@
       "name": "kite_start_session"
     },
     {
+      "name": "kite_start_watch"
+    },
+    {
       "name": "kite_stop_agent_key"
     },
     {
@@ -720,6 +750,9 @@
     },
     {
       "name": "kite_switch_session_model"
+    },
+    {
+      "name": "kite_test_ops_connection"
     },
     {
       "name": "kite_triage_intake"

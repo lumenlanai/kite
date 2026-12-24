@@ -17,6 +17,9 @@ import { accountOptions, decisionsHook } from '@lumenlanai/kite-web/hooks'
 import { isOpPwCancelled } from '../api/opPassword'
 import { answerMachineIdentityDecision, machineIdentityErrorText, MachineIdentityError } from '../api/machineIdentity'
 import { AgentKeyError, fetchKeySupport, stopAgentKey } from '../api/agentKey'
+import { permissionAskOf, permissionReasonText } from '../util/chatPermission'
+import { chatPermissionMessages } from '../i18n/chatPermission'
+import { useAgentFactsStore } from './agentFacts'
 import { useFleetStore } from './fleet'
 import { secretModeAgentName, secretModeCaps, secretModeFailText, secretModeLabel } from '../util/limitDecision'
 
@@ -179,8 +182,11 @@ export const useDecisionsStore = defineStore('decisions', () => {
     return gone
   }
 
+  // 审批卡的回执与推送可能乱序到达：同一张卡只接受尝试号不小于现有的那份（裁定 #25）。
+  const attemptOf = (d: DecisionView) => d.approval?.outcome?.attempt ?? 0
   function put(d: DecisionView) {
     const i = items.value.findIndex((x) => x.id === d.id)
+    if (i >= 0 && items.value[i].approval && d.approval && attemptOf(d) < attemptOf(items.value[i])) return
     if (i >= 0) items.value[i] = d
     else items.value.push(d)
     itemTouched.set(d.id, ++touchSeq)
@@ -314,6 +320,11 @@ export const useDecisionsStore = defineStore('decisions', () => {
       return
     }
     closed.add(d.id)
+    // 要你本人同意的卡（统一发卡）：答复之后的每个结局都在原位显示，点「知道了」才离开（用户定的 U2，裁定 #26）。
+    if (d.approval && !ackedFailures.has(d.id) && items.value.some((x) => x.id === d.id)) {
+      put(d)
+      return
+    }
     // 已同意、但没能执行的审批：留在「等你决定」（答复时卡已被先拿掉也放回来），点「重试」或「知道了」才离开。
     if (approvalFailed(d) && !ackedFailures.has(d.id)) {
       put(d)
@@ -332,25 +343,22 @@ export const useDecisionsStore = defineStore('decisions', () => {
   function acknowledge(id: string) {
     const d = items.value.find((x) => x.id === id)
     if (d && (d.status !== 'pending' || ((d.kind === 'media_quote' || d.kind === 'create_confirm') && expiredAt(d, Date.now())))) {
-      if (approvalFailed(d)) ackedFailures.add(id)
+      if (d.approval) ackedFailures.add(id)
       remove(id)
     }
   }
 
-  /** 审批卡上的「重试」：只重跑那件没执行成的事；成功卡离开，仍失败卡留着显示现状。 */
+  /** 审批卡上的「重试」：只重跑那件没执行成（或没能确认）的事；结局一律在原位显示，点「知道了」才离开（裁定 #25、#26）。 */
   async function retryApproval(id: string): Promise<boolean> {
     const d = items.value.find((x) => x.id === id)
-    if (!d || !approvalFailed(d) || inflight.value[id]) return false
+    if (!d || !(approvalFailed(d) || d.approval?.outcome?.status === 'unknown') || inflight.value[id]) return false
     inflight.value = { ...inflight.value, [id]: 'answer' }
     const g = generation
     try {
       const res = await retryDecision(id)
       if (g !== generation) return false
-      if (res && approvalFailed(res)) put(res)
-      else {
-        remove(id)
-        toastSuccess(t('approval.applied'))
-      }
+      // 接口回的是带最新结局的整张卡：按尝试号合并，结局写在卡上；空回执或还在执行都不报成功。
+      if (res) put(res)
       return true
     } catch (e) {
       if (g !== generation) return false
@@ -576,8 +584,8 @@ export const useDecisionsStore = defineStore('decisions', () => {
     const text = (raw ?? '').trim()
     const d = items.value.find((x) => x.id === id)
     if (!d || d.status !== 'pending' || !text || inflight.value[id]) return false
-    // 加大卡同理：答完在原位说「已加大 / 你选了先清理」，点「知道了」才收起。
-    const keepInPlace = d.kind === 'criteria_change' || d.kind === 'dossier_expand'
+    // 加大卡同理：答完在原位说「已加大 / 你选了先清理」，点「知道了」才收起。要你本人同意的卡也一样（U2，裁定 #26）。
+    const keepInPlace = d.kind === 'criteria_change' || d.kind === 'dossier_expand' || !!d.approval
     // 换档卡只收决定：受理即离开，结论由 session.permission_switch 帧到达时在发起的这一页弹浮层。
     const switching = d.secretMode && text.startsWith(SECRET_MODE_SWITCH) ? secretModeSwitchOf(d.secretMode, text.slice(SECRET_MODE_SWITCH.length)) : null
     if (switching) pendingSwitches.set(switching.sessionId, switching)
@@ -585,7 +593,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
     // 申请卡不先拿掉：答完在原位翻成结局（已生效 / 没同意 / 条件已变）；其余提问照旧乐观拿掉。
     if (!keepInPlace) remove(id)
     try {
-      const res = await answerDecision(id, text)
+      const res = await answerDecision(id, text, permissionAskOf(d)?.snapshot)
       undelivered.value = undelivered.value.filter((x) => x !== id)
       closed.add(id)
       noteActionAskSettled(d)
@@ -625,6 +633,16 @@ export const useDecisionsStore = defineStore('decisions', () => {
         void load()
         return false
       }
+      if (permissionAskOf(d) && e instanceof DecisionApiError) {
+        // 卡留着。请求在路上时更新后的卡可能已经由帧送到：不拿旧的盖它。
+        if (!closed.has(id) && !items.value.some((x) => x.id === id)) put(e.decision?.status === 'pending' ? e.decision : d)
+        const stale = e.code === 'acknowledgement_required'
+        const s = useFleetStore().sessions.find((x) => x.id === d.sessionId)
+        const why = permissionReasonText(e.code, s ? useAgentFactsStore().bySession(s).display : t('sm.agent.fallback'))
+        toastError(stale ? chatPermissionMessages[locale.value].card.stale : why || decisionErrorText(e, 'decision.err.answerFailed'))
+        if (stale && !e.decision) void load()
+        return false
+      }
       if (e instanceof DecisionApiError && e.code === 'lead_unreachable' && !undelivered.value.includes(id)) {
         undelivered.value = [...undelivered.value, id]
       }
@@ -643,10 +661,12 @@ export const useDecisionsStore = defineStore('decisions', () => {
     const d = items.value.find((x) => x.id === id)
     if (!d || d.status !== 'pending' || inflight.value[id]) return false
     inflight.value = { ...inflight.value, [id]: 'dismiss' }
-    remove(id)
+    // 要你本人同意的卡：撤下后在原位写「你已撤下」，点「知道了」才收起（裁定 #26）；其余卡照旧直接拿掉。
+    if (!d.approval) remove(id)
     try {
-      await dismissDecision(id)
+      const res = await dismissDecision(id)
       closed.add(id)
+      if (d.approval) put(res ?? { ...d, status: 'withdrawn', withdrawnBy: 'user' })
       return true
     } catch (e) {
       if (e instanceof DecisionApiError && e.code === 'decision_not_pending') {

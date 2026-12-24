@@ -79,24 +79,6 @@ func (c *recoveringAuditChain) appendContext(ctx context.Context, timeMicro int6
 	return row, nil
 }
 
-func (c *recoveringAuditChain) verify() (bool, int64, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.recoverLocked(); err != nil {
-		return false, 0, err
-	}
-	return c.writer.VerifyChain()
-}
-
-func (c *recoveringAuditChain) prune(cutoffMicro int64) (int64, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.recoverLocked(); err != nil {
-		return 0, err
-	}
-	return c.writer.Prune(cutoffMicro)
-}
-
 // mysqlAudit 是 AuditSink 的 MySQL 实现，平替 NewMemAudit（[architecture ] /）。
 // relay 重启后审计流水不丢（红线：全链路 audit from day0）。
 //
@@ -124,7 +106,13 @@ type mysqlAudit struct {
 	store     audithash.AuditStore // audit_log / audit_chain_anchor 的持久化后端
 	chainOnce sync.Once            // 惰性建 chain（等 key 注入后）
 	chain     *recoveringAuditChain
+
+	maintMu       sync.Mutex         // 裁剪与验链互斥；与 chain.mu 永不嵌套
+	testHookMaint func(stage string) // 测试缝：stage ∈ {"prune.anchored","prune.batch","verify.page"}
 }
+
+// auditVerifyPage 是验链每页行数（包级变量，测试可调小）。
+var auditVerifyPage = 1000
 
 // NewMysqlAudit 构建 MySQL 审计后端。链状态（chainSeq/lastHash）在首次用（writer()）时从库恢复——
 // 因为 auditHMACKey 由 main.go 在构造后注入，惰性绑定确保 ChainWriter 拿到正确 key。
@@ -215,10 +203,96 @@ func withAuditVia(ctx context.Context, via string) context.Context {
 	}
 }
 
-// VerifyChain 从 anchor（或 genesis）逐行重算 entry_hash 比对（委托 audithash.ChainWriter）。
+// VerifyChain 从 anchor（或 genesis）逐页重算 entry_hash 比对。
 // 返回首个断裂处的 chain_seq；无断裂返回 (true, 0, nil)。
 func (a *mysqlAudit) VerifyChain() (bool, int64, error) {
-	return a.writer(a.pg.ctx).verify()
+	a.maintMu.Lock()
+	defer a.maintMu.Unlock()
+	store, ok := a.store.(*mysqlAuditStore)
+	if !ok || store == nil {
+		return false, 0, errors.New("audit store unavailable")
+	}
+	ctx := a.pg.ctx
+	after, tip, err := store.loadAnchorCtx(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	through, _, err := store.loadTailCtx(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	for {
+		if after >= through {
+			return true, 0, nil
+		}
+		rows, err := store.scanPageCtx(ctx, after, through, auditVerifyPage)
+		if err != nil {
+			return false, 0, err
+		}
+		if len(rows) == 0 {
+			return true, 0, nil
+		}
+		next, broken := audithash.VerifyLinks(a.auditHMACKey, tip, rows)
+		if broken != 0 {
+			return false, broken, nil
+		}
+		tip = next
+		if a.testHookMaint != nil {
+			a.testHookMaint("verify.page")
+		}
+		after = rows[len(rows)-1].Seq
+		if len(rows) < auditVerifyPage {
+			return true, 0, nil
+		}
+	}
+}
+
+func (a *mysqlAudit) pruneBatched(ctx context.Context, cutoffMicro int64) (int64, error) {
+	a.maintMu.Lock()
+	defer a.maintMu.Unlock()
+	store, ok := a.store.(*mysqlAuditStore)
+	if !ok || store == nil {
+		return 0, errors.New("audit store unavailable")
+	}
+	afterSeq, _, err := store.loadAnchorCtx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	stopSeq, hasStop, err := store.firstRetainedCtx(ctx, afterSeq, cutoffMicro)
+	if err != nil {
+		return 0, err
+	}
+	seq, hash, exists, err := store.tailBeforeCtx(ctx, cutoffMicro, afterSeq, stopSeq, hasStop)
+	if err != nil {
+		return 0, err
+	}
+	if !exists {
+		return 0, nil
+	}
+	if err := store.upsertAnchorCtx(ctx, seq, hash); err != nil {
+		return 0, err
+	}
+	if a.testHookMaint != nil {
+		a.testHookMaint("prune.anchored")
+	}
+	var total int64
+	for {
+		n, err := store.deleteBatchCtx(ctx, cutoffMicro, seq)
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if a.testHookMaint != nil {
+			a.testHookMaint("prune.batch")
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		if n < pruneBatchLimit {
+			break
+		}
+	}
+	return total, nil
 }
 
 // Prune 删除早于 retentionDays 天的审计行。
@@ -230,7 +304,7 @@ func (a *mysqlAudit) Prune(retentionDays int) (int64, error) {
 		return 0, nil
 	}
 	cutoff := a.now().Add(-time.Duration(retentionDays) * 24 * time.Hour)
-	return a.writer(a.pg.ctx).prune(cutoff.UnixMicro())
+	return a.pruneBatched(a.pg.ctx, cutoff.UnixMicro())
 }
 
 // pruneBatchLimit 是单批 DELETE 的行上限：共享 RDS 上分批删 + LIMIT
@@ -274,9 +348,8 @@ func (s *mysqlAuditStore) AppendRow(row audithash.Row) error {
 	return err
 }
 
-// LoadTail 读链尾（最大 chain_seq 行）的 (seq, entry_hash)。空表 → (0, "", nil)（genesis）。
-func (s *mysqlAuditStore) LoadTail() (int64, string, error) {
-	ctx, cancel := context.WithTimeout(s.context(), 10*time.Second)
+func (s *mysqlAuditStore) loadTailCtx(ctx context.Context) (int64, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var seq sql.NullInt64
 	var hash sql.NullString
@@ -289,6 +362,11 @@ func (s *mysqlAuditStore) LoadTail() (int64, string, error) {
 		return 0, "", err
 	}
 	return seq.Int64, hash.String, nil
+}
+
+// LoadTail 读链尾（最大 chain_seq 行）的 (seq, entry_hash)。空表 → (0, "", nil)（genesis）。
+func (s *mysqlAuditStore) LoadTail() (int64, string, error) {
+	return s.loadTailCtx(s.context())
 }
 
 // ScanFrom 按 chain_seq 升序迭代所有 chain_seq > afterSeq 的行（供 VerifyChain 从锚点续验）。
@@ -316,9 +394,8 @@ func (s *mysqlAuditStore) ScanFrom(afterSeq int64, fn func(audithash.Row) error)
 	return rows.Err()
 }
 
-// LoadAnchor 读链锚点（裁剪后从此处续验）。无锚点行 → (0, "", nil)（从 genesis 验）。
-func (s *mysqlAuditStore) LoadAnchor() (int64, string, error) {
-	ctx, cancel := context.WithTimeout(s.context(), 10*time.Second)
+func (s *mysqlAuditStore) loadAnchorCtx(ctx context.Context) (int64, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var seq sql.NullInt64
 	var hash sql.NullString
@@ -333,9 +410,13 @@ func (s *mysqlAuditStore) LoadAnchor() (int64, string, error) {
 	return seq.Int64, hash.String, nil
 }
 
-// UpsertAnchor 写单行锚点（id=1）；**仅当传入 seq 更大时才覆盖**（IF greater 语义）。
-func (s *mysqlAuditStore) UpsertAnchor(seq int64, hash string) error {
-	ctx, cancel := context.WithTimeout(s.context(), 10*time.Second)
+// LoadAnchor 读链锚点（裁剪后从此处续验）。无锚点行 → (0, "", nil)（从 genesis 验）。
+func (s *mysqlAuditStore) LoadAnchor() (int64, string, error) {
+	return s.loadAnchorCtx(s.context())
+}
+
+func (s *mysqlAuditStore) upsertAnchorCtx(ctx context.Context, seq int64, hash string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// MySQL 的更新赋值从左到右执行，先用旧序号判定并更新哈希。
 	_, err := s.pg.db.ExecContext(ctx, `
@@ -349,15 +430,40 @@ func (s *mysqlAuditStore) UpsertAnchor(seq int64, hash string) error {
 	return err
 }
 
-// TailBefore 取「早于 cutoffMicro 的最大 chain_seq 那条」的 (seq, entry_hash)；无此行 ok=false（供裁剪前重锚）。
-func (s *mysqlAuditStore) TailBefore(cutoffMicro int64) (int64, string, bool, error) {
-	ctx, cancel := context.WithTimeout(s.context(), 10*time.Second)
+// UpsertAnchor 写单行锚点（id=1）；**仅当传入 seq 更大时才覆盖**（IF greater 语义）。
+func (s *mysqlAuditStore) UpsertAnchor(seq int64, hash string) error {
+	return s.upsertAnchorCtx(s.context(), seq, hash)
+}
+
+func (s *mysqlAuditStore) firstRetainedCtx(ctx context.Context, afterSeq, cutoffMicro int64) (int64, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	var seq int64
+	err := s.pg.db.QueryRowContext(ctx,
+		`SELECT chain_seq FROM audit_log WHERE chain_seq > ? AND at >= ? ORDER BY chain_seq ASC LIMIT 1`,
+		afterSeq, time.UnixMicro(cutoffMicro)).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return seq, true, nil
+}
+
+func (s *mysqlAuditStore) tailBeforeCtx(ctx context.Context, cutoffMicro, afterSeq, stopSeq int64, hasStop bool) (int64, string, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	query := `SELECT chain_seq, entry_hash FROM audit_log WHERE chain_seq > ? AND at < ?`
+	args := []any{afterSeq, time.UnixMicro(cutoffMicro)}
+	if hasStop {
+		query += ` AND chain_seq < ?`
+		args = append(args, stopSeq)
+	}
+	query += ` ORDER BY chain_seq DESC LIMIT 1`
 	var seq sql.NullInt64
 	var hash sql.NullString
-	err := s.pg.db.QueryRowContext(ctx,
-		`SELECT chain_seq, entry_hash FROM audit_log WHERE at < ? ORDER BY chain_seq DESC LIMIT 1`,
-		time.UnixMicro(cutoffMicro)).Scan(&seq, &hash)
+	err := s.pg.db.QueryRowContext(ctx, query, args...).Scan(&seq, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", false, nil
 	}
@@ -365,6 +471,23 @@ func (s *mysqlAuditStore) TailBefore(cutoffMicro int64) (int64, string, bool, er
 		return 0, "", false, err
 	}
 	return seq.Int64, hash.String, true, nil
+}
+
+// TailBefore 取「早于 cutoffMicro 的最大 chain_seq 那条」的 (seq, entry_hash)；无此行 ok=false（供裁剪前重锚）。
+func (s *mysqlAuditStore) TailBefore(cutoffMicro int64) (int64, string, bool, error) {
+	return s.tailBeforeCtx(s.context(), cutoffMicro, 0, 0, false)
+}
+
+func (s *mysqlAuditStore) deleteBatchCtx(ctx context.Context, cutoffMicro, throughSeq int64) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	res, err := s.pg.db.ExecContext(ctx,
+		`DELETE FROM audit_log WHERE at < ? AND chain_seq <= ? LIMIT ?`,
+		time.UnixMicro(cutoffMicro), throughSeq, pruneBatchLimit)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // DeleteOlderThan 删除 at < cutoffMicro 的行（分批 DELETE ... LIMIT 防长事务锁），返回累计删除行数。
@@ -389,6 +512,29 @@ func (s *mysqlAuditStore) DeleteOlderThan(cutoffMicro int64) (int64, error) {
 		}
 	}
 	return total, nil
+}
+
+func (s *mysqlAuditStore) scanPageCtx(ctx context.Context, afterSeq, throughSeq int64, limit int) ([]audithash.Row, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	rows, err := s.pg.db.QueryContext(ctx, `
+		SELECT at, kind, machine_id, session_id, actor, source_ip, ua, target, result, detail,
+			chain_seq, prev_hash, entry_hash
+		FROM audit_log WHERE chain_seq > ? AND chain_seq <= ? ORDER BY chain_seq ASC LIMIT ?
+	`, afterSeq, throughSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]audithash.Row, 0, limit)
+	for rows.Next() {
+		e, err := scanAuditRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, auditRowFromEntry(e))
+	}
+	return out, rows.Err()
 }
 
 // auditRowFromEntry 把扫出的 AuditEntry 映射回领域无关的链 Row（字段序 = auditFields；timeMicro = At.UnixMicro）。

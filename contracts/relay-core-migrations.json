@@ -1278,5 +1278,35 @@
     "set": "core",
     "name": "0364_addon_icons.sql",
     "sha256": "79727c7af045aec833633993520b47b779197110aab3fbd5e999c822c80aada1"
+  },
+  {
+    "set": "core",
+    "name": "0365_agent_decision_brief.sql",
+    "sha256": "cdc5c7d923dd6c01644e29eb91c5a511cf1173b4928abb30b0c077d36c315218"
+  },
+  {
+    "set": "core",
+    "name": "0366_app_calls_and_nav.sql",
+    "sha256": "8571c4968fcd4a341d530972b8277d2fc40cbdf0d98d774fe5ea52a9e1ff8f95"
+  },
+  {
+    "set": "core",
+    "name": "0367_app_views_state.sql",
+    "sha256": "70384e0551ddf1c5fb1542d43dfd1da2d13dac8c1f9fe8b2b17b933dafa3a8bc"
+  },
+  {
+    "set": "core",
+    "name": "0369_session_watches.sql",
+    "sha256": "4fd53930fc41050472b6cb22f892515573028c94a1687fc1ba10cf6724be0e60"
+  },
+  {
+    "set": "core",
+    "name": "0370_connect_accounts.sql",
+    "sha256": "3d990c162e73b322197bd3ab6ca2ccf7067a7e7fb91d1540c9e68954be3056f5"
+  },
+  {
+    "set": "core",
+    "name": "0371_connect_vault.sql",
+    "sha256": "d6a00514e8e0311464687fd92cacfec1b9cbb5b27902b11437cd7ec9e7783e60"
   }
 ]

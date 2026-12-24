@@ -1759,6 +1759,7 @@ func init() {
 	})
 	grok.account.quotaUnsupported = ""
 	grok.account.quotaProcessEnv = []string{"GROK_HOME"}
+	grok.headless = grokHeadlessSpec()
 	agentRows["grok"] = grok
 
 	copilot := agentRows["copilot"]
@@ -1879,4 +1880,15 @@ const legacyClaudeBin = "claude"
 
 func carrierExact(key string) carrierKind {
 	return agentRows[key].carrier
+}
+
+// modelAdapters 登记各家在「模型标识」上的接入差异（见 model_key.go 的 modelAdapter）：
+// 原生值怎么拆成「厂商 + 模型」、原生值上限、ACP 分组节点是不是厂商。规则函数各在本家的专属文件里；
+// 没登记的家（通用 ACP 等）不分厂商，原生值就是模型。
+var modelAdapters = map[string]modelAdapter{
+	"claude-code":      {ref: claudeModelRef},
+	"codex":            {ref: codexModelRef},
+	"opencode":         {ref: providerSlashModelRef},
+	"kimi":             {ref: providerSlashModelRef},
+	"deepseek-harness": {ref: dshModelRef, nativeMax: wire.ModelNativeMaxLenDSH, groupNodeIsProvider: true},
 }

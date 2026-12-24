@@ -1,15 +1,123 @@
 package daemon
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 	"unicode/utf8"
+)
+
+// convToolCall 是 PermissionRequest 钩子带来的工具名与入参（Bash、提问之外的工具）。入参只经本机 socket
+// 进内存，不落事件文件（stripTUIEventBody）。Params 每行一个 `键: JSON 值`，与确认框里参数那一块同一种写法。
+type convToolCall struct {
+	Name   string `json:"name"`
+	Params string `json:"params,omitempty"`
+}
+
+func newConvToolCall(name string, input json.RawMessage) *convToolCall {
+	if name == "" {
+		return nil
+	}
+	call := &convToolCall{Name: name}
+	d := json.NewDecoder(bytes.NewReader(input))
+	if t, err := d.Token(); len(input) > 64<<10 || err != nil || t != json.Delim('{') {
+		return call // 超长或不是对象：只知道工具名，不给按钮
+	}
+	var rows []string
+	for d.More() {
+		key, err := d.Token()
+		var value json.RawMessage
+		var compact bytes.Buffer
+		if err != nil || d.Decode(&value) != nil || json.Compact(&compact, value) != nil {
+			return call
+		}
+		// 这样的参数名在屏上和排版分不开：不给按钮。
+		if name, _ := key.(string); strings.ContainsFunc(name, unicode.IsControl) || strings.HasPrefix(name, "│") || strings.TrimLeftFunc(name, unicode.IsSpace) != name {
+			return call
+		}
+		rows = append(rows, fmt.Sprintf("%s: %s", key, compact.String()))
+	}
+	call.Params = strings.Join(rows, "\n")
+	return call
+}
+
+// titled：屏上「Tool use」框的标题（「服务名 — 标题 Tool: (MCP)」）说的是不是这个工具。两段各自按顺序逐词比，
+// 标题里只容许多出冠词和 this；参数相同的两个工具靠它分开。
+func (c *convToolCall) titled(screen string) bool {
+	lines := strings.Split(screen, "\n")
+	at := convApprovalTitle(lines)
+	if at < 0 || at+1 >= len(lines) || strings.TrimSpace(lines[at]) != convToolTitle {
+		return false
+	}
+	title, marked := strings.CutSuffix(strings.TrimSpace(lines[at+1]), " Tool: (MCP)")
+	server, label, split := strings.Cut(title, " — ")
+	full, mcp := strings.CutPrefix(c.Name, "mcp__")
+	wantServer, wantTool, named := strings.Cut(full, "__")
+	words := func(s string) []string {
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	}
+	same := func(shown, name string, extra ...string) bool {
+		want, i := words(name), 0
+		for _, w := range words(shown) {
+			if i < len(want) && w == want[i] {
+				i++
+			} else if !slices.Contains(extra, w) {
+				return false
+			}
+		}
+		return len(want) > 0 && i == len(want)
+	}
+	return marked && split && mcp && named && same(server, wantServer) && same(label, wantTool, "this", "a", "an", "the")
+}
+
+// shownIn：参数框里是否逐字就是这次调用的全部参数。2.1.357 实拍两种写法：短参数一行 `键: JSON`；长字符串
+// 先一行 `键:`，下面每行 `  │ ` 开头、不带引号、按词折行（只有折行处允许吃掉空格）。值里有引号、反斜杠、
+// 换行时怎么显示没有实拍，按对不上处理；被截断、多一项、少一项也都不算。
+func (c *convToolCall) shownIn(rows []string) bool {
+	at := 0
+	for _, param := range strings.Split(c.Params, "\n") {
+		if at >= len(rows) {
+			return false
+		}
+		if rows[at] == param {
+			at++
+			continue
+		}
+		key, raw, _ := strings.Cut(param, ": ")
+		var value string
+		if rows[at] != key+":" || json.Unmarshal([]byte(raw), &value) != nil || value == "" || strings.ContainsAny(value, `"\`) || strings.ContainsFunc(value, unicode.IsControl) {
+			return false
+		}
+		rest := value
+		for at++; at < len(rows) && strings.HasPrefix(rows[at], "  │ "); at++ {
+			part := strings.TrimPrefix(rows[at], "  │ ")
+			if rest != value {
+				rest = strings.TrimLeft(rest, " ")
+			}
+			if !strings.HasPrefix(rest, part) {
+				return false
+			}
+			rest = rest[len(part):]
+		}
+		if rest != "" {
+			return false
+		}
+	}
+	return c.Params != "" && at == len(rows)
+}
+
+// convToolTitle / convCommandTitle 是两种已核实确认框的标题行。
+const (
+	convCommandTitle = "Bash command"
+	convToolTitle    = "Tool use"
 )
 
 // A permission hook commits to the complete native command before discarding
@@ -23,18 +131,21 @@ type convSignal struct {
 	// ToolUseID 是提问那次工具调用的编号（只有 PreToolUse(AskUserQuestion) 带），提问卡的编号 q:<id> 用它。
 	ToolUseID string `json:"toolUseId,omitempty"`
 	// AskTool：这份证明来自 AskUserQuestion 的钩子（Notification 之类的提醒没有），只有它能让对话页放出提问卡。
-	AskTool    bool `json:"askTool,omitempty"`
+	AskTool bool `json:"askTool,omitempty"`
+	// Hook：这份批准证明来自 PermissionRequest 钩子；只有它能在认不出框时开「到终端处理」的卡。
+	Hook       bool `json:"hook,omitempty"`
 	generation uint64
 	eventID    string
-	ask        *convAsk // 钩子带来的题面，只在内存里
+	ask        *convAsk      // 钩子带来的题面，只在内存里
+	tool       *convToolCall // 钩子带来的工具与参数，只在内存里
 }
 
 func convCommandSignal(command string) *convSignal {
 	if command == "" || len(command) > 64<<10 || strings.ContainsAny(command, "\x00\x1b\r") {
-		return &convSignal{Kind: "approval"}
+		return &convSignal{Kind: "approval", Hook: true}
 	}
 	digest := sha256.Sum256([]byte(command))
-	return &convSignal{Kind: "approval", Digest: hex.EncodeToString(digest[:]), Bytes: len(command)}
+	return &convSignal{Kind: "approval", Hook: true, Digest: hex.EncodeToString(digest[:]), Bytes: len(command)}
 }
 
 func (s *convSignal) matches(command string) bool {
@@ -145,13 +256,23 @@ func detectTrustedConvMenu(vendor string, screen []byte, signal *convSignal) (de
 	}
 	if kind == "approval" {
 		rows, valid := convApprovalRows(vendor, convCanonicalScreen(screen))
-		command, matched := convVerifiedCommand(rows, signal)
-		if !valid || !matched {
+		if !valid {
 			return detectedMenu{}, "", false
 		}
-		// Display only the complete native-verified command, never a model-supplied
-		// Reason or a possibly cropped section of the screen.
-		m.prompt = command
+		if call := signal.tool; call != nil {
+			if !call.titled(convCanonicalScreen(screen)) || !call.shownIn(rows) {
+				return detectedMenu{}, "", false
+			}
+			m.prompt = convMaskBeforeClip(call.Params)
+		} else {
+			command, matched := convVerifiedCommand(rows, signal)
+			if !matched {
+				return detectedMenu{}, "", false
+			}
+			// Display only the complete native-verified command, never a model-supplied
+			// Reason or a possibly cropped section of the screen.
+			m.prompt = command
+		}
 	}
 	return m, kind, true
 }
@@ -173,17 +294,36 @@ func convUniqueTitle(lines []string, title string) int {
 	return index
 }
 
+// convApprovalTitle 找批准框的标题行：只认紧跟在横线下面的那一行，两种标题合起来恰好一处才算。
+func convApprovalTitle(lines []string) int {
+	at := -1
+	for i := 1; i < len(lines); i++ {
+		if t := strings.TrimSpace(lines[i]); (t == convCommandTitle || t == convToolTitle) && isHorizontalRule(lines[i-1]) {
+			if at >= 0 {
+				return -1
+			}
+			at = i
+		}
+	}
+	return at
+}
+
 // convApprovalRows 取出确认框里命令那一块的各行（已去掉框线与缩进前缀）。命令在窄屏里会被折行，
 // 屏幕上的行数不等于命令的行数，所以这里只交出「行」，是否就是那条命令由 convVerifiedCommand 对着原生 hook 的摘要核。
 func convApprovalRows(vendor, text string) ([]string, bool) {
 	lines := strings.Split(text, "\n")
 	if agentRows[vendor].carrier == carrierClaudeTx {
-		title := convUniqueTitle(lines, "Bash command")
-		if title < 1 || !isHorizontalRule(lines[title-1]) {
+		title := convApprovalTitle(lines)
+		if title < 0 {
 			return nil, false
 		}
 		start := title + 1
 		for start < len(lines) && !strings.HasPrefix(lines[start], "╌") {
+			// 2.1.357 实拍：标题、一行说明、一个空行、虚线。只放行这个位置的空行。
+			if start == title+2 && lines[start] == "" && start+1 < len(lines) && convCommandBorder(lines[start+1]) {
+				start++
+				break
+			}
 			// The verified layout has at most a Tip and two indented description
 			// rows directly before the frame. Never scan arbitrary intervening text.
 			if start-title > 3 || !strings.HasPrefix(lines[start], " ") || strings.TrimSpace(lines[start]) == "" || isHorizontalRule(lines[start]) || convMenuOptionRE.MatchString(lines[start]) {
@@ -201,7 +341,18 @@ func convApprovalRows(vendor, text string) ([]string, bool) {
 		if end >= len(lines) || end == start+1 || !convCommandBorder(lines[end]) {
 			return nil, false
 		}
-		return convClaudeCommandRows(lines[start+1 : end])
+		if strings.TrimSpace(lines[title]) != convToolTitle {
+			return convClaudeCommandRows(lines[start+1 : end])
+		}
+		var rows []string // 参数框只去一格缩进，竖线是参数内容的一部分
+		for _, line := range lines[start+1 : end] {
+			row, ok := strings.CutPrefix(line, " ")
+			if !ok {
+				return nil, false
+			}
+			rows = append(rows, row)
+		}
+		return rows, true
 	}
 	return nil, false
 }
@@ -235,6 +386,9 @@ func convClaudeCommandRows(lines []string) ([]string, bool) {
 
 // convMaxCommandRows 是还原折行时愿意尝试的最大行数；再长的命令一律回到终端。
 const convMaxCommandRows = 24
+
+// convMaxTrailingSpaces 是还原时最多补回的命令末尾空格：它们在屏上看不出来，补得对不对同样只认摘要。
+const convMaxTrailingSpaces = 4
 
 // 还原折行是猜测加核对：每个折行处有三种读法，核对一次要算一遍摘要。读法的组合数随折行处指数增长，
 // 而这件事跑在终端输出的主路径上（确认框倒计时每秒重绘一次），所以给它三道闸：
@@ -309,7 +463,7 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 	gaps := len(rows) - 1
 	// 每个折行处补 0 或 1 个字节；总长必须正好等于摘要里记的字节数，先按长度剪枝。
 	extra := signal.Bytes - total
-	if extra < 0 || extra > gaps {
+	if extra < 0 || extra > gaps+convMaxTrailingSpaces {
 		return "", false
 	}
 	tries, maxTries := 0, convMaxVerifyTries
@@ -317,6 +471,7 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 		maxTries = min(maxTries, max(1, convMaxVerifyBytes/signal.Bytes))
 	}
 	seps := make([]string, gaps)
+	tail := 0 // 末尾补回的空格数
 	build := func() string {
 		var b strings.Builder
 		b.Grow(signal.Bytes)
@@ -325,6 +480,7 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 			b.WriteString(sep)
 			b.WriteString(rows[k+1])
 		}
+		b.WriteString("    "[:tail])
 		return b.String()
 	}
 	try := func() (string, bool) {
@@ -334,17 +490,6 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 			return c, true
 		}
 		return "", false
-	}
-	// 先试两种最常见的读法：整段都是命令里本来的换行（heredoc、多行脚本），整段都是折行吃掉的空格。
-	if extra == gaps {
-		for _, sep := range []string{"\n", " "} {
-			for i := range seps {
-				seps[i] = sep
-			}
-			if c, ok := try(); ok {
-				return c, true
-			}
-		}
 	}
 	// 每处折行的试探顺序：行没写满（明显比最宽的一行短）更像命令里本来的换行，先试换行；写满了更像被折行切断。
 	// 这只是排序，不剪枝——摘要核对才是唯一的裁判。
@@ -379,7 +524,24 @@ func convRewrapSearch(rows []string, signal *convSignal) (string, bool) {
 		}
 		return "", false
 	}
-	return walk(0, extra)
+	for ; tail <= min(extra, convMaxTrailingSpaces); tail++ {
+		left := extra - tail // 折行处要补的字节数
+		// 先试两种最常见的读法：整段都是命令里本来的换行（heredoc、多行脚本），整段都是折行吃掉的空格。
+		if left == gaps {
+			for _, sep := range []string{"\n", " "} {
+				for i := range seps {
+					seps[i] = sep
+				}
+				if c, ok := try(); ok {
+					return c, true
+				}
+			}
+		}
+		if c, ok := walk(0, left); ok {
+			return c, true
+		}
+	}
+	return "", false
 }
 
 // convMenuOptionRE 认 Claude 确认框里的编号选项行（命令块之前出现就说明不是命令框）。

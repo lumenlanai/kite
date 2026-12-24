@@ -65,7 +65,7 @@ func BotTools() []Tool {
 	return []Tool{
 		botToolDefinition(BotList, "List the account’s automations.", map[string]any{}),
 		botToolDefinition(BotGet, "Read an automation. "+CodeBotNotFound+".", bot(), "botId"),
-		botToolDefinition(BotOptions, "List available computers, agents, models, services, groups, events and the account timezone.", map[string]any{}),
+		botToolDefinition(BotOptions, "List available computers, agents, models, services, groups, events and the account timezone. timezoneSet is false until the account stores one.", map[string]any{}),
 		botToolDefinition(BotCreate, "Create an automation from an explicit schedule or event and a fixed computer. "+configCodes+", "+CodeBotTooMany+".",
 			create, "name", "brief", "triggers", "machineId", "agent", "workdir", "deliver"),
 		botToolDefinition(BotUpdate, "Replace an automation configuration using its current revision. "+configCodes+", "+CodeBotRevConflict+".",
@@ -75,15 +75,16 @@ func BotTools() []Tool {
 		botToolDefinition(BotTry, "Run once with the configured limits. The run counts toward monthly cost and runs. "+CodeBotBusy+", "+
 			CodeBotPaused+", "+CodeBotMachineOffline+", "+CodeBotMachineOutdated+", "+CodeBotLimitReached+".",
 			map[string]any{"botId": str(40), "idemKey": str(116)}, "botId"),
-		botToolDefinition(BotDelete, "Preview deletion with botId. After the user agrees, use the returned confirmationToken. A replay returns the first result. invalid_confirmation, confirmation_in_progress, request_unavailable.",
+		botToolDefinition(BotDelete, "Delete an automation by botId. The call puts the deletion to the user as a card and replies with decisionId; the result arrives in your conversation, and get_decision also shows it. After the user agrees it is deleted once; if the automation was changed after you asked, the outcome is preview_stale and nothing is deleted. Repeating the same request returns the same card. request_unavailable.",
 			map[string]any{"botId": str(40), "confirmationToken": str(160)}),
 		botToolDefinition(BotListRuns, "List an automation’s runs, newest first. Pass nextBefore as before for the next page.",
 			map[string]any{"botId": str(40), "before": str(200), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}, "botId"),
 		botToolDefinition(BotGetRun, "Read a run, its result, and its user confirmations. The blocked list can report ops_pending_limit or mcp_attended_required.", run(), "botId", "runId"),
 		botToolDefinition(BotReadResult, "Read the full result of an automation run.", run(), "botId", "runId"),
 		botToolDefinition(BotFollowUp, "Continue a finished run in an attended conversation. "+CodeBotRunNotFinished+".", run(), "botId", "runId"),
-		botToolDefinition(SetTimezone, "Set the IANA account timezone. A browser suggestion only applies if the account has no timezone.",
-			map[string]any{"tz": str(64), "source": enum("user", "browser")}, "tz"),
+		botToolDefinition(SetTimezone, "Set the IANA account timezone and reschedule enabled automations. A browser suggestion only applies if the account has no timezone and no enabled automation would get a different next run; otherwise nothing changes and the stored value is returned. "+
+			"Pass preview=true first: it changes nothing and returns affected (at most 3, those that will not run again first, nextAt null) and affectedTotal.",
+			map[string]any{"tz": str(64), "source": enum("user", "browser"), "preview": boolean}, "tz"),
 	}
 }
 

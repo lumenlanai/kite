@@ -252,32 +252,26 @@ check(best2 <= 0, `J2 有一拍行级组件重渲染超过 2 + 本拍条目数�
 check(landed.length > 0, `J2 三遍里没有一遍在最后一拍后把 lastKey（${passes[0].lastKey}）那一行送上屏：${JSON.stringify(passes.map((p) => p.scene))}`)
 check(best3 <= 0, `J3 回放期间 ChatView 重渲染 ${passes.map((p) => `${p.chatViewRenders}/${p.chatViewBudget}`).join(' / ')}（渲染次数 / 2×拍数），最好一遍仍超 ${best3}`)
 check(bestQuietView === 0 && bestQuietRows === 0, `J4 静置 ${QUIET_MS / 1000} 秒仍有重渲染：ChatView ${bestQuietView}、行级组件 ${bestQuietRows}；${JSON.stringify(passes.map((p) => p.quietByComponent))}`)
-// ── J5 / J6：同步浮层不占位、翻页只认滚动意图（阈值与期望都是这里的字面量）──
-//   J5a ?chatTailHold=1 首屏后 1 秒内出现 chat-sync-pill（pending、position:absolute）  J5b 浮层出现与消失前后每一行的位置与高度逐像素相等
-//   J5c 尾巴被压住、阶段在跑时 chat-working 可见  J5d ?chatTailHold=fail 落成 failed、带「重试」、各行不动
-//   J6a 被卸掉的一侧静置 5 秒不再发请求  J6b 在顶部一次向上手势（3 个 wheel，间隔 50ms）older 恰好 +1，之后 2 秒不再变  J6c 内容不够滚时同样 +1
-async function openChat(search) {
+// ── J5 / J6：同步浮层不占位、翻页只认滚动意图（阈值与期望都是这里的字面量）；状态用 src/preview/scenes 的预览场景──
+//   J5a chat-sync/pending 首屏后 1 秒内出现 chat-sync-pill（pending、position:absolute）  J5b 浮层出现与消失前后每一行的位置与高度逐像素相等
+//   J5c 尾巴被压住、阶段在跑时 chat-working 可见  J5d chat-sync/failed 落成 failed、带「重试」、各行不动
+//   J6a 被卸掉的一侧静置 5 秒不再发请求  J6b chat-long/scrollable 在顶部一次向上手势（3 个 wheel，间隔 50ms）older 恰好 +1，之后 2 秒不再变  J6c chat-long/fits 内容不够滚时同样 +1
+async function openChat(scene, caseName) {
   const context = await browser.newContext({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN' })
   const page = await context.newPage()
-  await page.addLocatorHandler(page.locator('.tut-skip'), (skip) => skip.click())
   await page.addInitScript(() => {
     window.__rows = () => {
       const rows = Object.fromEntries([...document.querySelectorAll('[data-testid="chat-rows"] .chv-row[data-row-key]')].map((e) => [e.dataset.rowKey, [e.offsetTop, e.offsetHeight]]))
       return Object.keys(rows).length > 3 ? { pill: !!document.querySelector('[data-testid="chat-sync-pill"]'), rows } : null
     }
   })
-  await page.goto(new URL(`/actions?${new URLSearchParams({ mock: '1', opsEligible: '1', task: 'task:t_login', session: 's_lead', ...search })}`, origin).href)
-  const [composer, easy, toChat, more] = ['chat-composer', 'uimode-pick-easy', 'stage-to-chat', 'stage-more'].map((id) => page.getByTestId(id))
-  await composer.or(easy).or(toChat).or(more).first().waitFor({ timeout: 90000 })
-  if (await easy.isVisible()) await easy.click()
-  if (!(await composer.isVisible()) && (await more.isVisible())) await more.click()
-  if (await toChat.isVisible()) await toChat.click()
-  await composer.waitFor({ timeout: 90000 })
+  await page.goto(new URL(`/preview.html?${new URLSearchParams({ scene, case: caseName })}`, origin).href)
+  await page.getByTestId('chat-scroll').waitFor({ timeout: 90000 })
   return { context, page }
 }
 const sameRows = (a, b) => { const ks = Object.keys(a).filter((k) => k in b); return ks.length > 3 && ks.every((k) => a[k][0] === b[k][0] && a[k][1] === b[k][1]) }
 async function j5(mode) {
-  const { context, page } = await openChat({ chatTailHold: mode })
+  const { context, page } = await openChat('chat-sync', mode === 'fail' ? 'failed' : 'pending')
   const pill = page.getByTestId('chat-sync-pill')
   const before = await (await page.waitForFunction(() => { const r = window.__rows(); return r && !r.pill ? r : false }, null, { timeout: 60000, polling: 25 })).jsonValue()
   const state = mode === 'fail' ? 'failed' : 'pending'
@@ -296,8 +290,8 @@ async function j5(mode) {
   }
   await context.close()
 }
-async function j6(search, tag, scrollable) {
-  const { context, page } = await openChat(search)
+async function j6(tag, scrollable) {
+  const { context, page } = await openChat('chat-long', scrollable ? 'scrollable' : 'fits')
   const counts = () => page.evaluate(() => ({ ...window.__kiteConvRequests }))
   const held = () => page.evaluate(() => document.querySelector('[data-testid="chat-scroll"]').__vueParentComponent.props.olderHeld === true)
   // 首屏的行渲染出来再量（composer 出现时对话还可能没取回来）。
@@ -329,8 +323,8 @@ async function j6(search, tag, scrollable) {
 }
 await j5('1')
 await j5('fail')
-await j6({ chatMockItems: '2100', chatHiddenHead: '1900' }, 'J6a/b', true)
-await j6({ chatMockItems: '1700', chatHiddenHead: '1690' }, 'J6c', false)
+await j6('J6a/b', true)
+await j6('J6c', false)
 const result = { thresholds: { maxLongTaskMs: MAX_LONG_TASK_MS, rowSlack: ROW_SLACK, quietMs: QUIET_MS }, best: { longestTaskMs: best1, rowOverBudgetWorst: best2, chatViewOverBudget: best3, quietChatView: bestQuietView, quietRows: bestQuietRows }, passes, failures }
 await writeFile(path.join(out, 'result.json'), JSON.stringify(result, null, 2))
 console.log(`best: ${JSON.stringify(result.best)}`)

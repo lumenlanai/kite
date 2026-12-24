@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
-	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -125,8 +124,11 @@ func (a *App) agentListActionOptions(ctx context.Context, c agentCredential, raw
 		"capabilities": actionCapabilities(), "effortOptions": options, "modelOptions": models, "agents": agents,
 	}
 	// 派活分档：只带摘要（哪一类活用哪家哪个模型、默认档位），可用性要看各机器请读 get_dispatch_policy。
-	if rec, err := a.dispatchPolicies.get(ctx, c.Owner); err == nil {
-		out["dispatchPolicy"] = map[string]any{"revision": rec.Revision, "defaultTier": rec.Policy.DefaultTier, "tiers": rec.Policy.Tiers}
+	if rec, err := a.readDispatchPolicy(ctx, c.Owner); err == nil {
+		tiers := shownDispatchTiers(rec.Policy.Tiers, func(t dispatchTier) modelFields {
+			return a.modelFieldsOf(ctx, c.Owner, "", t.Agent, t.Model, t.ModelLabel, t.Provider)
+		})
+		out["dispatchPolicy"] = map[string]any{"revision": rec.Revision, "defaultTier": rec.Policy.DefaultTier, "tiers": tiers}
 	}
 	return out, nil
 }
@@ -179,83 +181,30 @@ func (a *App) validateCompanionSpec(ctx context.Context, c agentCredential, spec
 	return nil
 }
 
+const approvalCompanionStart = "companion_start"
+
+type frozenCompanionStart struct {
+	Spec      companionStartSpec `json:"spec"`
+	Effective dispatchEffective  `json:"effective"`
+	Defaults  actionDefaults     `json:"defaults"`
+}
+
 func (a *App) agentStartCompanion(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
-	var p struct {
-		companionStartSpec
-		ConfirmationToken string `json:"confirmationToken"`
+	input, err := a.consentToolInput(ctx, c, sessiontools.StartCompanion, raw)
+	if err != nil {
+		return nil, err
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil {
-		return nil, errors.New("invalid_arguments")
+	id, replay, err := a.lookupConsent(ctx, c, approvalCompanionStart, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	var spec companionStartSpec
+	if jsonx.DecodeStrict(input.Raw, &spec) != nil {
+		return nil, errInvalidArguments
 	}
 	if a.tasks == nil {
 		return nil, errors.New("request_unavailable")
 	}
-	if p.ConfirmationToken != "" {
-		if p.companionStartSpec != (companionStartSpec{}) {
-			return nil, errors.New("invalid_arguments")
-		}
-		return a.confirmAgentPreviewOnce(ctx, c.ID, p.ConfirmationToken, sessiontools.StartCompanion, func(key string, preview agentStartPreview) (any, error) {
-			if preview.Companion == nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			spec := *preview.Companion
-			if err := a.validateCompanionSpec(ctx, c, spec); err != nil {
-				return nil, err
-			}
-			var grantSpec *actionGrantSpec
-			if spec.MemberGrant != nil {
-				// 确认时按这枚凭据的机器范围再核一遍，并在建行动之前判完——不让一张签不下来的票留下半成品。
-				norm, err := a.normalizeGrantSpec(c.Owner, &c, *spec.MemberGrant)
-				if err != nil {
-					return nil, err
-				}
-				grantSpec = &norm
-			}
-			// 任务号由确认票派生：即便结果没来得及落库、同票被再次执行，建任务（INSERT IGNORE）与主对话的会话号
-			// （companion:<任务号> 推出）都落在同一处，下游自然去重。
-			opts := initialStartOptions{Attachments: companionAttachments(spec), DeliveryID: spec.InitialDeliveryID, Origin: originFor(ctx, "mcp", nil)}
-			if preview.Resolved != nil {
-				// 快照来由沿用预览时解析出的那一份（tier 不因确认变成 explicit）。
-				opts.ModelOrigin, opts.ModelTier = dispatchOriginOf(*preview.Resolved)
-			}
-			taskID, sessionID, code, err := a.startCompanionTaskAs(ctx, "tk_"+key[:24], c.Owner, strings.TrimSpace(spec.Goal), spec.MachineID, spec.Workspace, spec.Agent, spec.Effort, spec.Model, opts)
-			if err != nil && code == "" {
-				code = "start_failed"
-			}
-			if code != "" {
-				return nil, errors.New(code)
-			}
-			a.broadcastFleet()
-			view := taskEffectiveView{Agent: spec.Agent, Effort: spec.Effort, Model: a.actualSessionModel(sessionID, spec.Model)}
-			if preview.Resolved != nil {
-				view.Source, view.Tier = preview.Resolved.Source, preview.Resolved.Tier
-			}
-			// 派发者按调用身份由 relay 记；失败也不让行动白建（确认会被重试）——重试时任务按票号去重，这里再记一次。
-			if err := a.actionGrants.setDispatcher(ctx, taskID, c.Owner, dispatcherOf(c)); err != nil {
-				return nil, errors.New("request_unavailable")
-			}
-			out := map[string]any{"status": "started", "taskId": taskID, "sessionId": sessionID, "effective": view}
-			if spec.Goal != "" || len(companionAttachments(spec)) > 0 {
-				out["initialDeliveryId"] = initialDeliveryID(spec.InitialDeliveryID, sessionID)
-			}
-			// 账号默认：预览里带了 memberGrant 就是这次的审批方式，不再按默认签。
-			a.applyActionDefaultsTo(ctx, c.Owner, taskID, spec.MemberGrant != nil, out)
-			if grantSpec != nil {
-				t, err := a.liveOwnedTask(ctx, c.Owner, taskID)
-				if err != nil {
-					return nil, err
-				}
-				g, err := a.createActionGrant(ctx, t, *grantSpec, c.ID, grantViaCompanion, writeGrantFirst)
-				if err != nil {
-					return nil, err
-				}
-				out["grant"] = a.actionGrantViewOf(ctx, g)
-			}
-			a.noteActionSettingsIfDefaultsFailed(ctx, taskID, out)
-			return out, nil
-		})
-	}
-	spec := p.companionStartSpec
 	spec.Effort = strings.TrimSpace(spec.Effort)
 	spec.Model = strings.TrimSpace(spec.Model)
 	// 派活分档：先看机器能不能用（machine_denied 在补全之前），再按「显式 > 点名的分档 > 账号默认档位 > 智能体默认」补全；
@@ -285,18 +234,13 @@ func (a *App) agentStartCompanion(ctx context.Context, c agentCredential, raw js
 	if err != nil {
 		return nil, err
 	}
-	token, err := ids.Random("")
+	defaults, err := a.actionGrants.getDefaults(ctx, c.Owner)
 	if err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	preview := agentStartPreview{Credential: c.ID, Expires: a.agentAuth.now().Add(5 * time.Minute), Tool: sessiontools.StartCompanion, Companion: &spec, Resolved: &eff}
-	if err := a.storeAgentPreview(ctx, digest.SHA256Hex(token), preview); err != nil {
-		return nil, errors.New("preview_unavailable")
+		return nil, errors.New("request_unavailable")
 	}
 	out := map[string]any{
-		"status": "confirmation_required", "confirmationToken": token, "expiresAt": preview.Expires,
 		"machineId": spec.MachineID, "workspace": spec.Workspace, "goal": spec.Goal,
-		"effective":     taskEffectiveView{Agent: spec.Agent, Effort: spec.Effort, Model: spec.Model, Source: eff.Source, Tier: eff.Tier},
+		"effective":     a.withModelFields(ctx, c.Owner, spec.MachineID, taskEffectiveView{Agent: spec.Agent, Effort: spec.Effort, Model: spec.Model, Source: eff.Source, Tier: eff.Tier}),
 		"effortOptions": a.interactiveEffortOptions(ctx, spec.MachineID, spec.Agent),
 		"modelOptions":  a.interactiveModelOptions(ctx, spec.MachineID, spec.Agent),
 	}
@@ -307,9 +251,93 @@ func (a *App) agentStartCompanion(ctx context.Context, c agentCredential, raw js
 		out[k] = v
 	}
 	if spec.MemberGrant != nil {
-		out["memberGrant"] = a.grantSpecView(*spec.MemberGrant)
+		out["memberGrant"] = a.grantSpecView(c.Owner, *spec.MemberGrant)
 	}
-	return out, nil
+	payload := actionApprovalPayload{
+		Kind: approvalCompanionStart, Subject: cleanGoal(spec.Goal), MachineIDs: []string{spec.MachineID},
+	}
+	if spec.MemberGrant != nil {
+		payload.Facts = []ext.DecisionApprovalFact{a.grantMachineFact(c.Owner, *spec.MemberGrant)}
+		payload.MachineIDs = append(payload.MachineIDs, spec.MemberGrant.Machines...)
+	}
+	frozen := frozenCompanionStart{Spec: spec, Effective: eff, Defaults: defaults}
+	ap := actionApproval{Kind: approvalCompanionStart, Payload: payload}
+	return a.createConsent(ctx, c, id, input, ap, frozen, out, approvalAsk(approvalCompanionStart, "", agenttext.P{"goal": cleanGoal(spec.Goal)}), spec.Workspace)
+}
+
+func (a *App) executeCompanionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenCompanionStart](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	current, err := a.actionGrants.getDefaults(ctx, d.Owner)
+	if err != nil {
+		return approvalFailure(errors.New("storage_unavailable"))
+	}
+	if current.Revision != frozen.Defaults.Revision {
+		return approvalFailure(errors.New("preview_stale"))
+	}
+	initiator := ap.Payload.Initiator
+	caller := agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines}
+	spec := frozen.Spec
+	if err := a.validateCompanionSpec(ctx, caller, spec); err != nil {
+		return approvalFailure(err)
+	}
+	opts := initialStartOptions{Attachments: companionAttachments(spec), DeliveryID: spec.InitialDeliveryID, Origin: originFor(ctx, "mcp", nil)}
+	opts.ModelOrigin, opts.ModelTier = dispatchOriginOf(frozen.Effective)
+	taskID := companionApprovalTaskID(d.ID)
+	_, sessionID, code, err := a.startCompanionTaskAs(ctx, taskID, d.Owner,
+		strings.TrimSpace(spec.Goal), spec.MachineID, spec.Workspace, spec.Agent, spec.Effort, spec.Model, opts)
+	if err != nil || code != "" {
+		if code == "" {
+			code = "start_failed"
+		}
+		return approvalFailure(errors.New(code))
+	}
+	return a.finishCompanionStartApproval(ctx, d, ap, frozen, taskID, sessionID)
+}
+
+func companionApprovalTaskID(decisionID string) string {
+	return "tk_" + digest.SHA256Hex(decisionID)[:24]
+}
+
+func (a *App) finishCompanionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval, frozen frozenCompanionStart, taskID, sessionID string) actionApprovalOutcome {
+	initiator := ap.Payload.Initiator
+	caller := agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID}
+	if err := a.actionGrants.setDispatcher(ctx, taskID, d.Owner, dispatcherOf(caller)); err != nil {
+		return approvalFailure(errors.New("storage_unavailable"))
+	}
+	task, err := a.liveOwnedTask(ctx, d.Owner, taskID)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	ctx = context.WithValue(ctx, approvalDefaultsKey{}, frozen.Defaults)
+	if err := a.applyActionDefaults(ctx, task, frozen.Spec.MemberGrant != nil); err != nil {
+		return approvalFailure(errors.New("storage_unavailable"))
+	}
+	if frozen.Spec.MemberGrant != nil {
+		if _, err := a.createActionGrant(ctx, task, *frozen.Spec.MemberGrant, caller.ID, grantViaCompanion, writeGrantFirst); err != nil && !errors.Is(err, errActionGrantChanged) {
+			return approvalFailure(err)
+		}
+	}
+	a.broadcastFleet()
+	return actionApprovalOutcome{Status: "started", SessionID: sessionID, Receipt: map[string]string{"taskId": taskID, "sessionId": sessionID}}
+}
+
+func (a *App) reconcileCompanionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenCompanionStart](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	taskID := companionApprovalTaskID(d.ID)
+	t, found, err := a.tasks.GetTask(ctx, taskID)
+	if err != nil || !found || t.Owner != d.Owner || t.MainSessionID == "" {
+		return actionApprovalOutcome{}, false
+	}
+	if _, running := a.sessionRowState(ctx, t.MainSessionID); !running {
+		return actionApprovalOutcome{}, false
+	}
+	return a.finishCompanionStartApproval(ctx, d, ap, frozen, taskID, t.MainSessionID), true
 }
 
 func companionAttachments(s companionStartSpec) []wire.DeliverAttachment {

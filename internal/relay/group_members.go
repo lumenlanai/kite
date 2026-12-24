@@ -76,6 +76,7 @@ func (a *App) groupUpdateMembers(ctx context.Context, who groupCaller, id string
 			}
 		}
 		for _, member := range joining {
+			member.DispatchResolved = who.FrozenStarts
 			g.Members[member.ID] = member
 			starts = append(starts, member)
 		}
@@ -83,6 +84,9 @@ func (a *App) groupUpdateMembers(ctx context.Context, who groupCaller, id string
 			m := g.Members[id]
 			if m.ID == "" || m.LeftAt != nil || m.JoinState != "failed" {
 				return errInvalidArguments
+			}
+			if frozen, ok := who.FrozenRetries[id]; ok {
+				m.Start, m.DispatchResolved = frozen, true
 			}
 			m.JoinState, m.JoinFail, m.JoinAttempt = "starting", "", m.JoinAttempt+1
 			g.Members[id] = m
@@ -111,9 +115,16 @@ func (a *App) groupStartMembers(ctx context.Context, g groupState, members []gro
 
 func (a *App) groupStartMember(ctx context.Context, g groupState, m groupMember) {
 	start := m.Start
-	workspace := a.withDefaultWorkspace(start.MachineID, start.Workspace)
+	workspace := start.Workspace
+	if m.DispatchResolved {
+		ctx = withDispatchResolved(ctx)
+	} else {
+		workspace = a.withDefaultWorkspace(start.MachineID, start.Workspace)
+	}
 	key := fmt.Sprintf("group:%s:member:%s:%d", g.ID, m.ID, m.JoinAttempt)
-	args := sessionToolArgs{MachineID: start.MachineID, Agent: start.Agent, Workspace: workspace, Model: start.Model,
+	// 群成员承载里存的模型可能是 0.51 之前的原值：按这台电脑的目录换成键再起会话。
+	startModel, _ := a.readStoredModel(ctx, g.Owner, start.MachineID, start.Agent, start.Model)
+	args := sessionToolArgs{MachineID: start.MachineID, Agent: start.Agent, Workspace: workspace, Model: startModel,
 		Effort: start.Effort, Tier: start.Tier, Key: key, Standalone: true}
 	result, err := a.executeSessionToolWrite(ctx, g.Owner, sessiontools.Start, args)
 	var sid, failure string

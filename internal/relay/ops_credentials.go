@@ -90,14 +90,21 @@ func (a *App) listOpsCredentialsTool(ctx context.Context, who mcpCaller, raw jso
 		Plugin string `json:"plugin"`
 		Cursor string `json:"cursor"`
 	}
-	if decodeActionArguments(raw, &input) != nil || input.Plugin == "" || len(input.Cursor) > opsCursorMaxLen {
+	if decodeActionArguments(raw, &input) != nil || len(input.Cursor) > opsCursorMaxLen {
 		return nil, mcpFailure("mcp_input_invalid", "")
+	}
+	// 没装密钥保管应用时，本人的凭据就在内置保险箱里。
+	if a.opsCredentialChooser() == nil && a.mcpCredentialVault() == nil {
+		return a.listVaultCredentials(ctx, who, input.Plugin, input.Cursor)
+	}
+	if input.Plugin == "" {
+		return nil, mcpFailure("mcp_input_invalid", "plugin")
 	}
 	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: input.Plugin})
 	if err != nil {
 		return nil, err
 	}
-	if candidate.Release.Source != "official" || candidate.Manifest.Credentials == nil {
+	if candidate.Release.Source != "official" || candidate.Manifest.CredentialSpec("") == nil {
 		return nil, mcpFailure("ops_credentials_unsupported", "plugin")
 	}
 	chooser := a.opsCredentialChooser()

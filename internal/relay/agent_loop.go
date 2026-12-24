@@ -62,28 +62,33 @@ func (a *App) sessionRunning(sessionID string) bool {
 }
 
 // decorateSessionView 现算视图派生字段（不入库）：派发者的名字。派它的会话查不到标题时只说「智能体」。
-func (a *App) decorateSessionView(s Session) Session {
+func (a *App) decorateSessionView(r *snapshotReads, s Session) Session {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	s = applySessionModelView(s)
 	if conn, online := a.hub.DaemonConn(s.MachineID); online && !conn.sessionShellsCap {
 		s.BackgroundShells = 0
 	}
 	s.StartRequestID = liveStartRequestID(s) // 过期的开对话请求编号不再带给网页
-	s = a.decorateSessionSwitch(s)
+	s = a.decorateSessionSwitch(r, s)
 	s.PermissionSwitch = a.permissionSwitchView(s.ID)
-	s.Title = a.sessionDisplayTitle(s)
+	s.PermissionControl = a.permissionControlView(s)
+	s.Title = a.sessionDisplayTitleWith(r, s)
 	s.LastStatus = a.lastStatusOf(s.ID)
+	s.Watchlist = a.watchlistView(s.ID)
 	switch {
 	case s.DispatchedBySession != "":
 		name := ""
 		if parent, ok := a.sessions.Get(s.DispatchedBySession); ok {
-			name = strings.TrimSpace(a.sessionDisplayTitle(parent))
+			name = strings.TrimSpace(a.sessionDisplayTitleWith(r, parent))
 		}
 		s.DispatchedBy = &sessionDispatcher{Key: "s:" + s.DispatchedBySession, SessionID: s.DispatchedBySession, Name: name}
-		s.NotifyDispatcher = a.dispatcherNoticeView(s)
+		s.NotifyDispatcher = a.dispatcherNoticeView(r, s)
 	case s.DispatchedByCredential != "":
 		s.DispatchedBy = &sessionDispatcher{Key: dispatcherCredentialKey(s.DispatchedByCredential), Credential: true, Name: a.agentCredentialName(s.Owner(), s.DispatchedByCredential)}
 	}
-	return a.decorateSessionTask(s)
+	return a.decorateSessionTask(r, s)
 }
 
 // Owner 是会话所属账号（起会话的人）。
@@ -159,6 +164,7 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 	}
 	v := decisionView{
 		ID: d.ID, Kind: decisionKindAsk, Status: d.Status, Question: d.Question, Options: d.Options, Context: d.Context,
+		Brief:     d.Brief,
 		SessionID: sessionID, TaskID: d.TaskID, MachineID: d.MachineID, CreatedAt: d.CreatedAt, ExpiresAt: d.ExpiresAt,
 	}
 	if strings.HasPrefix(d.ID, "bk_") {
@@ -189,6 +195,8 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 				}
 				v.Kind, v.OpsCall, v.Context = "ops_call", &ops, ""
 			}
+		case isPermissionAskRef(d.ID):
+			v.Kind = decisionKindPermissionSwitch // Context 原样给网页写卡
 		case strings.HasPrefix(d.ID, "qf_"):
 			v.Kind = "machine_quota"
 			v.MachineQuota = json.RawMessage(d.Context)
@@ -243,6 +251,9 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 	switch d.Status {
 	case decisionAnswered:
 		v.Answer, v.AnsweredAt, v.AnsweredBy = d.Answer, d.ResolvedAt, d.ResolvedBy
+		if d.Brief != nil && d.Answer == normalizeBriefAnswer(d.Brief, "brief.accept") {
+			v.AnswerCode = "brief.accept"
+		}
 	case decisionWithdrawn:
 		v.WithdrawnBy = withdrawnByView(d.ResolvedBy)
 	}
@@ -267,38 +278,6 @@ func (a *App) broadcastDecision(owner string, d AgentDecision) {
 		return
 	}
 	a.hub.BroadcastFiltered(f, func(actor string) bool { return actor == owner || isDevEscapeActor(owner) })
-}
-
-// recordReviewDecision 把一条评审请求落成待决项（daemon 上行与远程凭据两条入口共用）。
-// 行动执行体的一次性调用（hl_…）不走这里：它们的提问进行动收件箱，那是另一份持久状态。
-func (a *App) recordReviewDecision(ctx context.Context, owner string, req wire.ReviewRequest, askerCredential, askerName string) (AgentDecision, bool, error) {
-	now := time.Now().UTC()
-	d := AgentDecision{
-		ID: req.ReqID, Owner: owner, MachineID: req.MachineID, SessionID: req.SessionID,
-		AskerCredential: askerCredential, AskerName: textx.TruncRunes(askerName, 60),
-		Question: strings.TrimSpace(req.Question), Context: strings.TrimSpace(req.Context),
-		Options: req.Options, Persistent: req.Persistent, CreatedAt: now,
-	}
-	// 发问的是某条代号行动的主持时记下行动号（牵线 J2）：主持换人 / 没人主持时，用户的答复按它找到此刻的主对话。
-	// 成员（任务对话）的提问不记——那是成员自己的事，答复一律原路送回它自己，不能被改投给主持。
-	if s, ok := a.sessions.Get(req.SessionID); ok && s.TaskID != "" {
-		if t, ok := a.taskOf(s.TaskID); ok && t.hasCodename() && t.Owner == owner && t.MainSessionID == s.ID {
-			d.TaskID = s.TaskID
-		}
-	}
-	if req.Persistent && req.ExpireAfterMs > 0 {
-		exp := now.Add(time.Duration(req.ExpireAfterMs) * time.Millisecond)
-		d.ExpiresAt = &exp
-	}
-	created, inserted, err := a.decisions.CreateDecision(ctx, d)
-	if err != nil {
-		return AgentDecision{}, false, err
-	}
-	if inserted {
-		a.broadcastDecision(owner, created)
-		a.emitDecisionEvent(owner, created, sessiontools.EventDecisionRequested)
-	}
-	return created, inserted, nil
 }
 
 // decisionInjectText 是送回发问会话的那条输入：给智能体看的，带来源标注。正文只写结论，待决项编号放在 Refs 里；
@@ -360,7 +339,7 @@ func (a *App) finishDecision(ctx context.Context, owner, id, status, answer, by,
 		var current AgentDecision
 		if cur, found, err := a.decisions.GetDecision(ctx, owner, id); err == nil && found {
 			current = cur
-			stored, nerr := normalizeRelayChoice(current, answer, a.decisionFamilies...)
+			stored, nerr := normalizeRelayChoice(current, normalizeBriefAnswer(current.Brief, answer), a.decisionFamilies...)
 			if nerr != nil {
 				return current, false, nerr
 			}
@@ -390,7 +369,9 @@ func (a *App) finishDecision(ctx context.Context, owner, id, status, answer, by,
 	}
 	a.broadcastDecision(owner, d)
 	a.broadcastFleet()
-	// 需要用户点头才执行的操作（开成员 / 调高上限）：答复了「同意」才做；先做完、记下结果，再通知主对话（事件与送回的输入里带结果）。
+	if isApprovalRef(d.ID) && !d.selfWithdrawn() {
+		a.emitDecisionEvent(owner, d, decisionEventKind(status))
+	}
 	a.settleApprovalDecision(ctx, d)
 	a.settleCustomAgentDecision(ctx, d)
 	if !a.settleSSHServerAccessDecision(ctx, d) {
@@ -406,7 +387,9 @@ func (a *App) finishDecision(ctx context.Context, owner, id, status, answer, by,
 	// 发问的会话自己撤下的不提醒、也不唤醒 wait_events：事件这里不记，送达由各入口按已落库的
 	// resolved_by 抑制（deliverDecisionToAsker / deliverDecisionDirect / forwardDecisionToMain / 补送清扫）。
 	if !d.selfWithdrawn() {
-		a.emitDecisionEvent(owner, d, decisionEventKind(status))
+		if !isApprovalRef(d.ID) {
+			a.emitDecisionEvent(owner, d, decisionEventKind(status))
+		}
 		a.deliverDecisionToAsker(d)
 	}
 	a.audit.Log(AuditEntry{
@@ -449,7 +432,17 @@ func (a *App) deliverDecisionDirect(d AgentDecision) {
 	if d.selfWithdrawn() { // 发问方自己撤下的：任何送达入口（含补送、对账）都不再提醒
 		return
 	}
-	if d.AskerCredential != "" || d.SessionID == "" || d.MachineID == "" {
+	if d.AskerCredential != "" || d.SessionID == "" {
+		return
+	}
+	if call, ops, retry := a.opsOutcomeDue(d); ops {
+		if call != nil {
+			a.deliverOpsOutcome(d, *call)
+		}
+		a.noteDecisionDeliveryAttempt(d, "", retry)
+		return
+	}
+	if d.MachineID == "" {
 		return
 	}
 	if !d.Persistent && d.Status != decisionAnswered {
@@ -512,6 +505,9 @@ func (a *App) restorePendingDecisions(ctx context.Context) {
 		return
 	}
 	for _, d := range list {
+		if isPermissionAskRef(d.ID) {
+			continue // 不是对话里的提问卡：只在「等你决定」里答
+		}
 		agent := ""
 		if s, ok := a.sessions.Get(d.SessionID); ok {
 			agent = s.Agent
@@ -665,8 +661,19 @@ func (a *App) storeLoopEventContext(parent context.Context, owner, kind string, 
 	return nil
 }
 
-func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string) {
-	detail := a.decisionEventDetail(d)
+func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string, outcome ...actionApprovalOutcome) {
+	detail := map[string]any{"status": d.Status, "question": textx.TruncRunes(d.Question, 200)}
+	key := kind + ":" + d.ID
+	if kind == sessiontools.EventDecisionSettled {
+		if len(outcome) != 1 {
+			return
+		}
+		detail["outcome"] = outcome[0]
+		if approvalCanRetry(&outcome[0]) {
+			detail["hint"] = approvalRetryHint()
+		}
+		key += ":" + strconv.Itoa(outcome[0].Attempt)
+	}
 	if d.Status == decisionAnswered {
 		detail["answer"] = d.Answer
 		detail["answeredBy"] = d.ResolvedBy
@@ -674,7 +681,7 @@ func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string) {
 	var sess *Session
 	if _, bot := opsBotRunID(d.SessionID); bot {
 		// 自动化提的运维卡：会话号位上是运行号，不是会话，按账号级事件记。
-		a.emitLoopEvent(owner, kind, nil, d.ID, d.AskerCredential, detail, kind+":"+d.ID)
+		a.emitLoopEvent(owner, kind, nil, d.ID, d.AskerCredential, detail, key)
 		return
 	}
 	if s, ok := a.sessions.Get(d.SessionID); ok && d.SessionID != "" {
@@ -684,7 +691,7 @@ func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string) {
 		// 发问会话已不在内存里（极少见）：仍按会话号记，派发者未知。
 		sess = &Session{ID: d.SessionID}
 	}
-	a.emitLoopEvent(owner, kind, sess, d.ID, d.AskerCredential, detail, kind+":"+d.ID)
+	a.emitLoopEvent(owner, kind, sess, d.ID, d.AskerCredential, detail, key)
 }
 
 // noteLoopSessionWaiting / Idle / Ended 是会话侧三个事件的落点（见 app.go / terminal_event_worker.go 的调用处）。
@@ -701,7 +708,7 @@ func (a *App) noteLoopSessionWaiting(sess Session, reason string, blocked ...wir
 	if menu, ok := a.currentSessionMenu(sess.ID); ok {
 		detail["menuId"] = menu.MenuID
 		detail["options"] = menu.Options
-		detail["prompt"] = menu.Prompt
+		detail["prompt"] = textx.SanitizeForNotify(menu.Prompt, 500)
 		detail["kind"] = "menu"
 	}
 	a.emitLoopEvent(owner, sessiontools.EventSessionWaiting, &sess, "", "", detail, "")
@@ -726,6 +733,8 @@ func (a *App) storeLoopSessionIdle(sess Session, generation, message string, bac
 	}
 	kind := sessiontools.EventSessionIdle
 	running := []map[string]any{}
+	// 云鸢托管的等待项（观察、待叫醒、定时器）和成员自己的后台任务一样，算「这一轮结束但还有事在等」。
+	background = append(append([]wire.BackgroundTask(nil), background...), a.holdsSummary(sess.ID)...)
 	for _, task := range background {
 		if task.Status != "" && task.Status != "running" && task.Status != "pending" {
 			continue
@@ -859,6 +868,9 @@ func isLoopTool(name string) bool { return sessiontools.LoopMethod(name) != "" }
 
 // agentLoopTool 处理五个闭环工具。c 是调用身份：远程凭据，或「会话里的智能体」（localSessionAgent）。
 func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
+	if err := a.checkConsentDecisionScope(ctx, c, name, raw); err != nil {
+		return nil, err
+	}
 	if sessiontools.IsAgentKey(name) {
 		return a.agentKeyMCP(ctx, c, name, raw)
 	}
@@ -867,6 +879,9 @@ func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string,
 	}
 	if sessiontools.IsRule(name) {
 		return a.agentRuleTool(ctx, c, name, raw)
+	}
+	if sessiontools.IsWatch(name) {
+		return a.agentWatchTool(ctx, c, name, raw)
 	}
 	switch name {
 	case sessiontools.ListActionOptions, sessiontools.StartCompanion, sessiontools.RefreshModelOptions,
@@ -978,7 +993,7 @@ func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string,
 			}
 		}
 		// 提问、移除电脑、合并电脑同在一张表里，按 kind 分开（省略 kind 时与此前一样整张表都列）。
-		if p.Kind == "" || p.Kind == decisionKindAsk || p.Kind == decisionKindMachineRemoval || p.Kind == decisionKindMachineMerge || p.Kind == decisionKindMCPChange || p.Kind == decisionKindSkillChange || p.Kind == decisionKindDossierExpand || p.Kind == "all" {
+		if p.Kind == "" || p.Kind == decisionKindAsk || p.Kind == decisionKindMachineRemoval || p.Kind == decisionKindMachineMerge || p.Kind == decisionKindMCPChange || p.Kind == decisionKindSkillChange || p.Kind == decisionKindDossierExpand || p.Kind == decisionKindPermissionSwitch || p.Kind == "all" {
 			list, err := a.decisions.ListDecisions(ctx, c.Owner, p.Status != "all", limit)
 			if err != nil {
 				return nil, errors.New("request_unavailable")
@@ -1237,7 +1252,17 @@ func (a *App) decisionToolView(d AgentDecision) map[string]any {
 		out["expiresAt"] = v.ExpiresAt
 	}
 	if v.Approval != nil {
-		out["approval"] = v.Approval
+		approval := *v.Approval
+		if ap, ok := a.approvalOf(d.ID); ok {
+			approval.Outcome = ap.Outcome
+		}
+		out["approval"] = approval
+	}
+	if v.Brief != nil {
+		out["brief"], out["context"] = v.Brief, v.Context
+	}
+	if v.AnswerCode == "brief.accept" {
+		out["answerCode"] = v.AnswerCode
 	}
 	if v.CustomAgent != nil {
 		out["customAgent"] = v.CustomAgent
@@ -1438,7 +1463,7 @@ func (a *App) waitEventsResult(c agentCredential, events []AgentEvent, cursor ui
 	for _, s := range a.sessions.List() {
 		include := sessions[s.ID]
 		if byDefault {
-			include = (callerSession != "" && a.memberRecipient(s) == callerSession) ||
+			include = (callerSession != "" && a.memberRecipient(nil, s) == callerSession) ||
 				(callerSession == "" && s.DispatchedByCredential == c.ID)
 		}
 		if resumed && !s.Running && !changedSessions[s.ID] {

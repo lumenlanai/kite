@@ -167,7 +167,7 @@ func (a *App) checkSessionEffort(ctx context.Context, machineID, agent, model, e
 		return nil
 	}
 	if a.teamPolicy().TeamWorkspaceMachine(machineID) {
-		return a.teamPolicy().CheckTeamWorkspaceModel(ctx, machineID, agent, model, effort, "interactive")
+		return a.checkTeamModel(ctx, machineID, agent, model, effort, "interactive")
 	}
 	if isDSHVendor(agent) && !a.machineDeclaresDSHACP(machineID) {
 		return hintedError{code: wire.DSHUpdateRequired, hint: dshUpdateRequiredMessage}
@@ -278,6 +278,10 @@ type taskEffectiveView struct {
 	Effort string `json:"effort"`
 	// Model：主对话用的模型，空串 = 智能体默认（此时不出现在响应里，与此前的响应逐字节一致）。
 	Model string `json:"model,omitempty"`
+	// ModelLabel / Provider / ProviderLabel：Model 的显示名与厂商，转述给用户时用显示名。
+	ModelLabel    string `json:"modelLabel,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	ProviderLabel string `json:"providerLabel,omitempty"`
 	// Source / Tier：生效配置的来源（explicit / tier / default，见 dispatch_policy.go）与贡献了取值的分档任务类型。
 	// 只出现在派发预览与新建结果里；行动记录等其它位置不带，与此前逐字节一致。
 	Source string `json:"source,omitempty"`
@@ -355,6 +359,9 @@ func (a *App) withRunOptionsBatch(ctx context.Context, actor string) context.Con
 func (a *App) runOptionsSnapshots(ctx context.Context, machineID string) (map[string]agentRunOptionsSnapshot, error) {
 	if batch, ok := ctx.Value(runOptionsBatchKey{}).(runOptionsBatch); ok {
 		return batch.rows, batch.err
+	}
+	if r := snapshotReadsFrom(ctx); r != nil {
+		return r.runOptions(ctx, machineID)
 	}
 	return a.agentOptions.ListAgentRunOptions(ctx, []string{machineID})
 }

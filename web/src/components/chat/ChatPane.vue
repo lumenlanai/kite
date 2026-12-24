@@ -36,6 +36,7 @@ import type { SubtaskQuery } from './ChatSubtaskDialog.vue'
 import { useDeliveriesStore } from '../../stores/deliveries'
 import { useSessionDraftsStore } from '../../stores/sessionDrafts'
 import { useGoUpdateMachine } from '../../composables/useGoUpdateMachine'
+import { useChatPermission } from '../../composables/useChatPermission'
 import { useSessionSwitch } from '../../composables/useSessionSwitch'
 import { useStagedStore } from '../../stores/staged'
 import { useSessionStore } from '../../stores/session'
@@ -66,6 +67,7 @@ import { toast, toastError } from '../../composables/useToast'
 import { useUnappliedToast } from '../../composables/useUnappliedToast'
 import { useSessionActions } from '../../composables/useSessionActions'
 import ChatStaged from './ChatStaged.vue'
+import PermissionPop from './PermissionPop.vue'
 import SwitchModelPop from './SwitchModelPop.vue'
 import SwitchStatusBar from './SwitchStatusBar.vue'
 import ContainerLoading from '../session/ContainerLoading.vue'
@@ -88,6 +90,7 @@ import { chatBlockedOf, failureShownOf } from '../../util/sessionPhase'
 import { DEEPSEEK_TOPUP_URL } from '../../util/dsrLinks'
 import { hostedFailureCode, type DsrAction } from '../../util/dsrFailure'
 import { useSessionPhaseStore } from '../../stores/sessionPhase'
+import { watchlistOf } from '../../stores/sessionWatchlist'
 import { resendable } from './chatReply'
 
 // source=record：已结束对话的只读记录——不订阅直播、不带输入框 / 暂存条 / 停止 / 在跑行 / 改动条，
@@ -1132,6 +1135,9 @@ const sw = useSessionSwitch(current, {
   now: computed(() => now.value),
 })
 
+// ── 权限：输入框旁的盾牌 ──
+const perm = useChatPermission(current, { agentName, busy: computed(() => !!runningTurn.value) })
+
 // ── 没生效的设置：常驻在「模型 · 深度」小卡末尾；会话起来时、以及之后又有新的一项到达时，在角落弹一次浮层（不占位，与终端页同一处实现）。──
 const { lines: unappliedText } = useUnappliedToast(() => sid.value, {
   skip: () => isRecord.value,
@@ -1214,6 +1220,7 @@ onBeforeUnmount(() => {
       :phase="isRecord ? undefined : phase?.phase"
       :switching-mode="switchingMode"
       :background-shells="isRecord ? 0 : phaseStore.shellsOf(sid, props.session.backgroundShells)"
+      :watchlist="isRecord ? undefined : watchlistOf(props.session)"
       :failure="isRecord ? null : turnFailure"
       @dragenter="onDragEnter"
       @dragover.prevent
@@ -1327,6 +1334,8 @@ onBeforeUnmount(() => {
           :switch-entry="sw.entry.value"
           :switch-title="sw.entryTitle.value"
           :switch-open="sw.popOpen.value"
+          :permission="perm.chip.value"
+          :permission-open="perm.pop.value.open"
           :running="!!runningTurn"
           :blocked="blocked"
           :sending="sending"
@@ -1334,19 +1343,20 @@ onBeforeUnmount(() => {
           :unsynced-reason="draft.unsyncedReason.value"
           @send="onSend"
           @stop="onStop"
+          @open-permission="perm.open"
           @open-switch="sw.open"
           @fill-command="(name: string) => { draft.text.value = `/${name}`; unknownCommand = null; composer?.focus() }"
         />
       </template>
     </ChatView>
+    <PermissionPop v-if="!isRecord" v-bind="perm.pop.value" @close="perm.close" @pick="perm.pick" @undo="perm.undo" />
+    <ConfirmDialog v-if="!isRecord" v-bind="perm.dialog.value" data-testid="permission-confirm" @confirm="perm.onConfirm" @cancel="perm.onCancel" />
     <SwitchModelPop
       v-if="!isRecord"
       :open="sw.popOpen.value"
       :anchor="sw.anchor.value"
       :model="sw.shownModel.value"
-      :models="sw.models.value"
-      :groups="sw.groups.value"
-      :labels="sw.modelLabels.value"
+      :options="sw.catalog.value"
       :effort="sw.shownEffort.value"
       :efforts="sw.efforts.value"
       :effort-fixed="sw.effortFixed.value"

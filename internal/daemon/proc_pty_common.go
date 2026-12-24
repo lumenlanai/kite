@@ -81,6 +81,9 @@ type ptySession struct {
 	programStatusPrompt atomic.Pointer[string]
 	startupFailure      atomic.Value
 
+	// wakeup 记 Claude Code 定时唤醒（ScheduleWakeup）挂在哪一轮，见 pty_wakeup.go。
+	wakeup wakeupLatch
+
 	hookInterject  bool
 	interjectInbox []wire.TermDeliver // guarded by deliveryMu
 
@@ -135,6 +138,7 @@ type ptySession struct {
 	convWatched           atomic.Bool                           // 有观看者或订阅者：变化帧才发
 	convWaitID            string                                // 当前开着的审批卡（菜单编号）
 	convWaitGone          time.Time                             // 菜单从屏幕上消失的起点，等记录给结果的宽限从这里算
+	convWaitTimer         bool                                  // 宽限到点的重算已排（持 convMu）
 	ask                   *askCard                              // 当前开着的提问卡（持 convMu）；终态只来自记录（conv_ask_card.go）
 	askEnded              map[string]*askCard                   // 已到终态的提问卡，留 requestId 回执供重放（持 convMu）
 	askOpen               atomic.Bool                           // 有一张开着的提问卡（deliveryBlocked 免锁读）
@@ -1686,12 +1690,14 @@ func (s *ptySession) emitMenu(m detectedMenu, ok bool) {
 		ev.MenuID = menuSig(m)
 		ev.Style = m.style
 		ev.Prompt = m.prompt
-		ev.HighlightIndex = m.highlightIndex
 		ev.Multi = m.multi
-		ev.Options = make([]wire.TermMenuOption, len(m.options))
-		for i, o := range m.options {
-			ev.Options[i] = wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked}
+		// 工具确认框：和对话卡同一份核对结果，让读菜单的智能体也看得到是哪个工具、什么参数。
+		if signal := s.convSignal.Load(); signal != nil && signal.tool != nil {
+			if verified, _, matched := detectTrustedConvMenu(s.convVendor, s.conversationScreen(), signal); matched {
+				ev.Prompt = truncateACPRunes(signal.tool.Name+"\n"+verified.prompt, 499) // 参数已遮盖
+			}
 		}
+		ev.Options, ev.HighlightIndex = offeredMenuOptions(m)
 	}
 	if f, err := wire.NewFrame(wire.TypeTermMenu, ev); err == nil {
 		s.sup.emit(f)
@@ -1736,6 +1742,9 @@ func (s *ptySession) selectPlain(menuID string, optIndex int) error {
 		s.menuMu.Unlock()
 		s.emitMenu(detectedMenu{}, false)
 		return &menuSelectError{code: wire.MenuReasonChanged, msg: "菜单已变更，点选作废"}
+	}
+	if !conversation && (m.userOnly || optIndex >= 0 && optIndex < len(m.options) && m.options[optIndex].userOnly) {
+		return &menuSelectError{code: wire.MenuReasonUnsupported, msg: "user confirmation required"}
 	}
 	if optIndex < 0 || optIndex >= len(m.options) {
 		return &menuSelectError{code: wire.MenuReasonOutOfRange, msg: "点选越界"}

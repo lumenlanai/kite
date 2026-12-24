@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -59,6 +60,9 @@ func (a *App) projectsSource() projectDocuments {
 type App struct {
 	bots                      *botStore
 	botClock                  func() time.Time
+	readBuildInfo             func() (*debug.BuildInfo, bool) // nil reads the running binary
+	localZone                 *time.Location                  // nil is the process zone
+	localtimePath             string                          // empty is /etc/localtime
 	botWake                   atomic.Pointer[schedule.Handle]
 	botWaiters                sync.Map
 	botACPEvents              sync.Map
@@ -131,6 +135,7 @@ type App struct {
 	// afterDaemonAdmissionPublished is a test hook before hello reconciliation.
 	afterDaemonAdmissionPublished func(machineID string)
 	deliveries                    *sessionDeliveryStore
+	watch                         *watchService   // 托管观察与有限次定时器；没有数据库时为 nil
 	noticeRefs                    *noticeRefStore // 通知背后的编号（NT）：先落库再发，对话页与 get_notice_refs 读它
 	modelStops                    *modelStopStore
 	modelStopRuntime              modelStopRuntime
@@ -170,7 +175,6 @@ type App struct {
 	agentAuth             *agentAuthStore
 	derivedKeys           derivedKeyRegistry
 	sessionCommands       *sessionCommandJournal
-	controlPreviews       sessionControlPreviewCache
 	restartPreviewLimiter *ratelimit.Keyed
 	// Total preview budget per account across every credential source (S7): the
 	// per-source buckets stay independent, this one bounds their sum.
@@ -301,15 +305,16 @@ type App struct {
 	agentNotices                 *agentNoticeLimiter // notify_user 的限频与去重（ F14）
 	// 陪同行动：任务存储、读缓存（机群快照每次广播都要问）、建任务的互斥、网页留给原主对话的交接请求、
 	// 智能体确认交接的幂等结果。
-	tasks             AgentTaskStore
-	robinSyncWake     chan struct{}
-	dossier           ActionDossierStore
-	laneGit           laneGitStore
-	laneGitHTTP       *laneGitHTTPClient // 装配的 Git 读客户端；nil 时匿名读取
-	laneGitPolling    atomic.Bool
-	laneGitBackoff    atomic.Int64 // UnixNano；限流时退避到 GitHub 给的 reset
-	laneGitResetNanos atomic.Int64
-	laneGitPRSeen     sync.Map // taskID+laneKey → 上次复查 PR 的时刻
+	tasks                AgentTaskStore
+	robinSyncWake        chan struct{}
+	dossier              ActionDossierStore
+	laneGit              laneGitStore
+	laneGitHTTP          *laneGitHTTPClient // 装配的 Git 读客户端；nil 时匿名读取
+	laneGitPolling       atomic.Bool
+	laneGitPublicBackoff atomic.Int64
+	laneGitBackoff       atomic.Int64 // UnixNano；限流时退避到 GitHub 给的 reset
+	laneGitResetNanos    atomic.Int64
+	laneGitPRSeen        sync.Map // taskID+laneKey → 上次复查 PR 的时刻
 
 	laneNames            laneNameCache // 分路名缓存，见 session_display_name.go
 	taskCreateMu         sync.Mutex
@@ -628,11 +633,9 @@ type App struct {
 	// resumeInflight —— session.resume 在途标记（见 resume_inflight.go）：reopenSession
 	// 下发时 begin（重复请求幂等去重）；session.started/session.error 回流即 clear；重连对账分支③凭 active
 	// 把「Ended 但 daemon 报活」的刚复活会话走 Reopen 补投而非误杀 kill。总非 nil（NewAppWithDeps 装配）。
-	resumeInflight          *resumeInflightTracker
-	resumeRuns              resumeRunTracker
-	permissionSwitchMu      sync.Mutex
-	permissionSwitching     map[string]*permissionSwitch
-	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	resumeInflight  *resumeInflightTracker
+	resumeRuns      resumeRunTracker
+	permissionState // 换权限的占位与记录锁，见 session_permission_switch.go
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。
@@ -656,6 +659,8 @@ type App struct {
 	inputDenyThr *inputDenyThrottle
 
 	profileRegistry          *releaseProfileRegistry
+	actionGitHubRead         *gitHubReadClient
+	actionGitHubPublic       *gitHubReadClient
 	accountReadableRepos     func(context.Context, string) (map[string]bool, error)
 	resumePRReader           resumePRReader
 	readRepositoryRuns       func(context.Context, string, time.Time, time.Time) (*int64, *int64)
@@ -1379,6 +1384,8 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	}
 	app.archiveStore = store
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
+		app.watch = newWatchService(app, pg.db)
+		app.sessions.endHook = app.watchOnSessionEnded
 		app.convStore = mysqlConvStore{db: pg.db}
 		app.storage = &trashStore{db: pg.db, store: store, bucket: orDefault(cfg.StorageBucketAlias, "private")}
 		app.storage.onArchivePurged = func(sid string) {
@@ -1480,6 +1487,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.noticeRefs = newNoticeRefStore(nil)
 	app.staged = newStagedStore(nil)
 	app.stagedTimers.at = map[string]*time.Timer{}
+	app.permissionLaunch = app.launchPermissionSwitch
 	app.switches = newSwitchManager() // poll-ok: daemon 回的切换结果帧是主信号；里面的定时器只是「迟迟不回」时收口的上限
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
 		app.modelStops = newModelStopStore(pg.db)
@@ -1491,6 +1499,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.prepareActionRepositories(deps)
 	bundledPlugins := prepareBundledPlugins(app)
 	app.installAgentKeys(deps)
+	app.hub.convertModelFrame = app.convertModelFrame
 
 	// 受控工作流行动：DSN 空时走内存（重启即丢，与其它持久层同一口径）。
 	app.workflows = deps.Workflows
@@ -1677,7 +1686,10 @@ func trimEndedSessions(sessions []Session, keepEnded int) ([]Session, int, strin
 
 // buildFleetSnapshotFromKeeping：运行数 / 阻塞灯等统计一律按全量会话算；keepEnded>=0 时只对保留下来的会话
 // 做视图装饰（装饰要查凭据名、行动归属，对几千条已结束会话做是白费）。
-func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Session, keepEnded int) fleetSnapshot {
+func (a *App) buildFleetSnapshotFromKeeping(r *snapshotReads, machines []Machine, sessions []Session, keepEnded int, runtimeV1 bool) fleetSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	online, running := 0, 0
 	visible := map[string]bool{}
 	for _, m := range machines {
@@ -1686,7 +1698,11 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 			online++
 		}
 	}
-	pendingByMachine := a.approvals.PendingByMachine()
+	pendingByMachine := make(map[string]int)
+	pendingApprovals := r.approvalsPending()
+	for _, p := range pendingApprovals {
+		pendingByMachine[p.MachineID]++
+	}
 	runningAgents := map[string]map[string]struct{}{}
 	blockedAgents := map[string]map[string]string{}
 	for _, session := range sessions {
@@ -1706,7 +1722,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 			}
 		}
 	}
-	waitingAgents := a.fleetWaitingAgents(visible, blockedAgents)
+	waitingAgents := a.fleetWaitingAgents(r, visible, blockedAgents)
 
 	for i := range machines {
 		m := &machines[i]
@@ -1767,7 +1783,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 		// 「可驱动智能体」弹窗数据：支持全集(S) ⋈ 本机已装(I)。owner-only（grantee 在
 		// projectGrantView 清空）。放在 scope 分支外——无 scope 记录（A 不限）时也要列全 S 供勾选。
 		if capabilitiesConfirmed {
-			m.SupportedAgents = a.buildSupportedAgents(m.ID, m.ReportedAgents)
+			m.SupportedAgents = a.buildSupportedAgents(r, m.ID, m.ReportedAgents, runtimeV1)
 		}
 		// agent 运行态实时派生：未装→「未安装」（不参与运行态）；有待审批→wait；有在跑会话→run；
 		// 否则 idle（能力清单缺省）。未装项保持 idle 但 Detail 标「未安装」，web 据 installed 置灰。
@@ -1801,7 +1817,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 		trimmed, n, next := trimEndedSessions(sessions, keepEnded)
 		sessions, endedTotal, endedNext = trimmed, &n, next
 	}
-	a.decorateSessionsForWeb(sessions)
+	a.decorateSessionsForWeb(r, sessions)
 	catalogs := make(map[string]map[string]string)
 	for _, machine := range machines {
 		for _, row := range machine.SupportedAgents {
@@ -1826,7 +1842,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 		Sessions: sessions,
 		Online:   online,
 		Running:  running,
-		Pending:  a.approvals.PendingCount(),
+		Pending:  len(pendingApprovals),
 
 		EndedTotal: endedTotal,
 		EndedNext:  endedNext,
@@ -1834,12 +1850,15 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 }
 
 // decorateSessionsForWeb 把会话原地装饰成网页看到的样子（机群快照与按页取会话共用，两处口径不漂移）。
-func (a *App) decorateSessionsForWeb(sessions []Session) {
+func (a *App) decorateSessionsForWeb(r *snapshotReads, sessions []Session) {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	// BlockedTool is internal diagnostic state. Fleet consumers only receive
 	// AgentInfo.attentionKind, never raw daemon tool/protocol keys.
 	for i := range sessions {
 		sessions[i].BlockedTool = ""
-		sessions[i] = a.decorateSessionView(sessions[i])
+		sessions[i] = a.decorateSessionView(r, sessions[i])
 	}
 	// 「被控中」标：视图派生态，据 attach registry 现算——该会话是某在途接入的镜像
 	// 会话即 true。web 据此在机器会话列表打徽标 + 禁点击激活；接入收回后下一帧自然消失。
@@ -1853,7 +1872,10 @@ func (a *App) decorateSessionsForWeb(sessions []Session) {
 }
 
 // fleetWaitingAgents derives attention only for machines selected by the caller.
-func (a *App) fleetWaitingAgents(visible map[string]bool, blockedAgents map[string]map[string]string) map[string]map[string]AttentionKind {
+func (a *App) fleetWaitingAgents(r *snapshotReads, visible map[string]bool, blockedAgents map[string]map[string]string) map[string]map[string]AttentionKind {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	// 每机「等人」的 (machine, agent) → 结构化语义（派生 agent 等待态，点亮牵丝金灯）。三路数据源
 	// headless 审批 Inbox（存量）/ MCP 评审 pending（主路）/ 会话阻塞信号（兜底）。
 	// 先到先占（审批 > 评审 > 阻塞的登记序）：同 agent 多路等人时详情取最强语义，灯只有一盏。
@@ -1871,7 +1893,7 @@ func (a *App) fleetWaitingAgents(visible map[string]bool, blockedAgents map[stri
 			set[agent] = kind
 		}
 	}
-	for _, p := range a.approvals.Pending() {
+	for _, p := range r.approvalsPending() {
 		markWaiting(p.MachineID, p.Agent, AttentionApproval)
 	}
 	for _, p := range a.reviews.Pending() {
@@ -1915,16 +1937,14 @@ func projectNoExecutableCapabilities(m *Machine) {
 // buildFleetSnapshotFor 构建按 owner 过滤后的机群快照：
 // 只含 actor 拥有 / 无主的机器与会话，统计数随之只算可见范围。dev 逃生身份不过滤、返回全量。
 func (a *App) buildFleetSnapshotFor(actor string) fleetSnapshot {
-	return a.buildFleetSnapshotForKeeping(actor, keepAllEnded)
+	return a.buildFleetSnapshotForKeeping(nil, actor, keepAllEnded, false)
 }
 
-// buildWebFleetSnapshotFor 是推给网页的那一份：会话只带没结束的 + 最近几条已结束的（见 fleetSnapshotRecentEnded）。
-func (a *App) buildWebFleetSnapshotFor(actor string) fleetSnapshot {
-	return a.buildFleetSnapshotForKeeping(actor, fleetSnapshotRecentEnded)
-}
-
-func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSnapshot {
-	owned, filter := a.snapshotMachineIDsFor(actor)
+func (a *App) buildFleetSnapshotForKeeping(r *snapshotReads, actor string, keepEnded int, runtimeV1 bool) fleetSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	owned, filter := a.snapshotMachineIDsFor(r, actor)
 	selected := []Machine{}
 	for id := range owned {
 		if m, ok := a.registry.Get(id); ok {
@@ -1946,7 +1966,7 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 			rawSessions = append(rawSessions, session)
 		}
 	}
-	scoped := a.buildFleetSnapshotFromKeeping(selected, rawSessions, keepEnded)
+	scoped := a.buildFleetSnapshotFromKeeping(r, selected, rawSessions, keepEnded, runtimeV1)
 	markForeignTasks(scoped.Sessions, actor)
 	if !filter {
 		// dev 逃生：全量可见、全部视为本人拥有（无隔离）。
@@ -1985,7 +2005,7 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 		}
 	}
 	pending := 0
-	for _, p := range a.approvals.Pending() {
+	for _, p := range r.approvalsPending() {
 		if _, ok := owned[p.MachineID]; ok {
 			pending++
 		}
@@ -2066,35 +2086,6 @@ func hasDetail(set map[string]AttentionKind, agent string) bool {
 	return ok
 }
 
-func (a *App) buildApprovalSnapshot() approvalSnapshot {
-	return approvalSnapshot{
-		Pending:  a.approvals.Pending(),
-		Resolved: a.approvals.Resolved(),
-		Count:    a.approvals.PendingCount(),
-	}
-}
-
-// buildApprovalSnapshotFor 构建按 owner 过滤后的审批快照（pending + resolved 都只含可见机器）。
-func (a *App) buildApprovalSnapshotFor(actor string) approvalSnapshot {
-	owned, filter := a.snapshotMachineIDsFor(actor)
-	if !filter {
-		return a.buildApprovalSnapshot()
-	}
-	pending := make([]PendingApproval, 0)
-	for _, p := range a.approvals.Pending() {
-		if _, ok := owned[p.MachineID]; ok {
-			pending = append(pending, p)
-		}
-	}
-	resolved := make([]ResolvedApproval, 0)
-	for _, r := range a.approvals.Resolved() {
-		if _, ok := owned[r.MachineID]; ok {
-			resolved = append(resolved, r)
-		}
-	}
-	return approvalSnapshot{Pending: pending, Resolved: resolved, Count: len(pending)}
-}
-
 // broadcastFleet / broadcastApproval 把最新视图态按 owner 定向推给每条 web 连接
 // 每条连接只收到其 actor 拥有 / 无主机器的快照，绝不泄露他人机群。
 func (a *App) broadcastFleet() {
@@ -2133,6 +2124,7 @@ func (a *App) notifySessionRemoved(sess Session) {
 // 其余客户端（包括旧网页和手机应用）接收完整数据。同一账号的同类内容每轮只构建一次。
 func (a *App) broadcastFleetNow() {
 	round := a.fleetRound.Add(1)
+	r := a.newSnapshotReads()
 
 	type key struct {
 		actor      string
@@ -2152,7 +2144,7 @@ func (a *App) broadcastFleetNow() {
 		if c.fleetDelta {
 			build := builds[k]
 			if build == nil {
-				split := splitFleetForWire(a.webFleetSnapshotFor(c))
+				split := splitFleetForWire(a.webFleetSnapshotFor(c, r))
 				build = &split
 				builds[k] = build
 			}
@@ -2161,7 +2153,7 @@ func (a *App) broadcastFleetNow() {
 		}
 		result, cached := legacy[k]
 		if !cached {
-			frame, err := wire.NewFrame(wire.TypeFleetSnapshot, a.webFleetSnapshotFor(c))
+			frame, err := wire.NewFrame(wire.TypeFleetSnapshot, a.webFleetSnapshotFor(c, r))
 			result = legacyResult{frame: frame, ok: err == nil}
 			legacy[k] = result
 		}
@@ -2172,7 +2164,8 @@ func (a *App) broadcastFleetNow() {
 }
 
 func (a *App) broadcastApproval() {
-	a.broadcastSnapshotPerAccount(wire.TypeApprovalSnapshot, func(actor string) any { return a.buildApprovalSnapshotFor(actor) })
+	r := a.newSnapshotReads()
+	a.broadcastSnapshotPerAccount(wire.TypeApprovalSnapshot, func(actor string) any { return a.buildApprovalSnapshotFor(r, actor) })
 }
 
 // pushSnapshots 给新接入的 web 只推**按 owner 过滤后**的两个轻量状态快照。
@@ -2183,26 +2176,30 @@ func (a *App) broadcastApproval() {
 // session.history.window.request，一页一个有界信封。
 func (a *App) pushSnapshots(c *wsConn) {
 	round := a.fleetRound.Add(1)
-	snapshot := a.webFleetSnapshotFor(c)
+	r := a.newSnapshotReads()
+	snapshot := a.webFleetSnapshotFor(c, r)
 	if c.fleetDelta {
 		build := splitFleetForWire(snapshot)
 		a.sendFleetBuilt(c, round, wire.Frame{}, &build)
 	} else if frame, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot); err == nil {
 		a.sendFleetBuilt(c, round, frame, nil)
 	}
-	if f, err := wire.NewFrame(wire.TypeApprovalSnapshot, a.buildApprovalSnapshotFor(c.actor)); err == nil {
+	r.refreshApprovals()
+	if f, err := wire.NewFrame(wire.TypeApprovalSnapshot, a.buildApprovalSnapshotFor(r, c.actor)); err == nil {
 		c.enqueue(f)
 	}
 }
 
-func (a *App) webFleetSnapshotFor(c *wsConn) fleetSnapshot {
+func (a *App) webFleetSnapshotFor(c *wsConn, r *snapshotReads) fleetSnapshot {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	var snapshot fleetSnapshot
 	if c.sessionPaging {
-		snapshot = a.buildWebFleetSnapshotFor(c.actor)
+		snapshot = a.buildFleetSnapshotForKeeping(r, c.actor, fleetSnapshotRecentEnded, c.agentRuntimeView)
 	} else {
-		snapshot = a.buildFleetSnapshotFor(c.actor)
+		snapshot = a.buildFleetSnapshotForKeeping(r, c.actor, keepAllEnded, c.agentRuntimeView)
 	}
-	snapshot = a.projectAgentRuntimeSnapshot(snapshot, c.agentRuntimeView)
 	if c.delegated {
 		for i := range snapshot.Machines {
 			snapshot.Machines[i].AdminRun, snapshot.Machines[i].AdminRunActive = nil, nil
@@ -2260,6 +2257,8 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 	frameCtx := schedule.WithSource(context.Background(), frameSource(f.Type))
 	defer a.observeContainerSessions(machineID)
 	switch f.Type {
+	case wire.TypeWatchState, wire.TypeWatchStep, wire.TypeWatchProgress, wire.TypeWatchSnapshot:
+		a.onWatchFrame(machineID, f)
 	case wire.TypeAdminRunPrepared:
 		var event wire.AdminRunPrepared
 		if f.Decode(&event) == nil {
@@ -2357,7 +2356,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		// connection state, so it becomes SetMCPState(false) and never reaches UnappliedDetails.
 		// Only not_ready_first_turn can still recover in the same run; every other reason means the
 		// tools will not attach, and the member notice says so.
-		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.51.0, once the production hello
+		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.53.0, once the production hello
 		// statistics show no daemon whose core library is below 0.49.
 		legacyTools, legacyUnavailable := false, false
 		for _, detail := range event.UnappliedDetails {
@@ -2395,6 +2394,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		if f.Decode(&ev) != nil {
 			return
 		}
+		a.canonSessionStartedModels(frameCtx, machineID, &ev)
 		botCtx, cancelBot := context.WithTimeout(frameCtx, 3*time.Second)
 		botAdmitted := a.botSessionStartAdmitted(botCtx, machineID, ev)
 		cancelBot()
@@ -2698,6 +2698,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			return
 		}
 		ev.MachineID = machineID // 以连接登记身份为准（daemon 自报仅审计留证）
+		if ev.Brief == nil {
+			a.audit.Log(AuditEntry{Kind: AuditReviewRequest, MachineID: machineID, SessionID: ev.SessionID, Result: "review_without_points"})
+		}
 		if ev.TimeoutMs > 0 {
 			exp := time.Now().Add(time.Duration(ev.TimeoutMs) * time.Millisecond)
 			ev.ExpiresAt = &exp // relay 钟推算（web 据此倒计时，免 daemon/web 钟偏斜）
@@ -2731,6 +2734,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			Kind: AuditReviewRequest, MachineID: machineID, SessionID: ev.SessionID,
 			Actor: "agent", Detail: textx.TruncForAudit(ev.Question),
 		})
+		ev.Context = flattenBrief(ev)
 		a.streamToWeb(ev.SessionID, wire.TypeReviewRequest, ev)
 		// 评审正文不进通知；同一固定 copy 同时用于站内、WS 与锁屏推送。
 		if sessionOK {
@@ -3058,7 +3062,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			if err := a.convergeEndedSession(ended, ev.Message); err != nil {
 				a.log.Warn("会话换档时保存旧进程结束记录失败", zap.Error(err))
 			}
-			a.broadcastFleet()
+			a.permissionProcessEnded(ev.SessionID)
 			return
 		}
 		a.stagedSessionEnded(ev.SessionID) // 暂存里留着的标「没送到」，不再接受改动
@@ -3205,6 +3209,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		if a.sessions.SetBackgroundShells(ev.SessionID, ev.Shells) {
 			_ = a.publishCurrentPhase(ev.SessionID)
 			if ev.Shells == 0 {
+				a.kickPermissionSwitch(ev.SessionID)
 				a.wakeUpgrade(machineID)
 			}
 		}
@@ -4216,7 +4221,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	}
 	skipped := 0
 	// 结束行动时因机器离线延后收起的会话：机器回来、对账做完之后再推进（只起协程，推进里查库不占着机器锁）。
-	defer func() { go a.advanceDeferredTidiesOnMachine(machineID) }()
+	defer func() { a.permissionReconciled(machineID); go a.advanceDeferredTidiesOnMachine(machineID) }()
 	live := make(map[string]struct{}, len(hello.RunningSessions))
 	for _, id := range hello.RunningSessions {
 		if id != "" {
@@ -5528,7 +5533,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 			}
 			return
 		}
-		a.resolveSessionReview(actor, f, decisionViaOfConn(origin))
+		a.resolveSessionReview(actor, f, decisionViaOfConn(origin), origin != nil && origin.userWeb)
 
 	case wire.TypeDirListRequest:
 		var cmd wire.DirListRequest
@@ -5977,7 +5982,14 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame, locale age
 				}
 				return sessionRoute{KindCode: code, KindMessage: message}
 			}
-			if start.Transport != transport || localeFilled {
+			// 有派发者的新对话：关掉 Claude 自带的定时工具，等待交给云鸢托管（续接时同样带，见 reopenSessionAsWithDispatch）。
+			timersFilled := false
+			if d, ok := a.sessions.pendingDispatchOf(start.RequestedSessionID); ok && (d.BySession != "" || d.ByCredential != "" || d.TaskID != "") {
+				if want := a.nativeTimersFor(machineID); want != start.NativeTimers {
+					start.NativeTimers, timersFilled = want, true
+				}
+			}
+			if start.Transport != transport || localeFilled || timersFilled {
 				start.Transport = transport
 				if nf, err := wire.NewFrame(f.Type, start); err == nil {
 					nf.MachineID = f.MachineID
@@ -6318,6 +6330,7 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillFailed, Code: "denied", Message: "没有关闭该会话的权限"})
 		return "not_found"
 	}
+	a.closePermissionSwitch(cmd.SessionID) // 换到一半时先让那边不再续接；旧进程已停的下面按「早已结束」受理
 	// 结束是幂等的：会话早已结束时再结束一次，当作已受理（不再发给机器、不报错）。
 	if cur, found := a.sessions.Get(cmd.SessionID); found && cur.EndedAt != nil {
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillAccepted, Code: wire.SessionKillCodeAlreadyEnded})
@@ -6344,7 +6357,7 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 // menuId 重探防过期。网页 term.menu.select 与 MCP answer_session_menu 同一处判定。
 // 补齐与 term.input 相同的两道门：到期锁输入、跨机观察镜像只读期——点选本质就是注入按键，
 // 此前少这两道，等于从菜单这一侧绕过了按键那一侧的闸。
-func (a *App) selectTermMenuAs(actor string, cmd wire.TermMenuSelect) string {
+func (a *App) selectTermMenuAs(actor string, origin *wsConn, cmd wire.TermMenuSelect) string {
 	if code := checkTermMenuPayload(cmd); code != "" {
 		return code
 	}
@@ -6352,23 +6365,23 @@ func (a *App) selectTermMenuAs(actor string, cmd wire.TermMenuSelect) string {
 	if !ok {
 		return "not_found"
 	}
-	if !a.ownsMachine(actor, machineID) {
-		a.denyCrossTenant(actor, machineID, cmd.SessionID, "term.menu.select")
-		return "not_found"
-	}
 	// 会话级 scope：term.menu.select 是会话级写（注入按键），grantee 不得对 grant 外会话点选。
-	if !a.sessionAccessibleTo(actor, cmd.SessionID) {
+	if !a.ownsMachine(actor, machineID) || !a.sessionAccessibleTo(actor, cmd.SessionID) {
 		a.denyCrossTenant(actor, machineID, cmd.SessionID, "term.menu.select")
 		return "not_found"
 	}
-	if !a.activeSessionExecutionAllowed(actor, cmd.SessionID, "term.menu.select") {
-		return "execution_denied"
-	}
-	if !a.allowSessionInput(actor, machineID, cmd.SessionID) {
+	if !a.activeSessionExecutionAllowed(actor, cmd.SessionID, "term.menu.select") || !a.allowSessionInput(actor, machineID, cmd.SessionID) {
 		return "execution_denied"
 	}
 	if owner, isMirror := a.attaches.mirrorInputOwner(cmd.SessionID); isMirror && owner != attachInputUser {
 		return "observe_only"
+	}
+	// 菜单帧里没带可点的项（整框或其中一项）：只收用户本人网页连接上的点选（委托票、没有连接来源的调用都不算）。
+	// 对话卡编号（conv:）和终端菜单是同一框、同一套项号，一并按这份菜单帧判。
+	if m, ok := a.currentSessionMenu(cmd.SessionID); ok && m.MenuID != "" && (origin == nil || origin.delegated) && (len(m.Options) == 0 ||
+		(cmd.MenuID == m.MenuID || strings.HasPrefix(cmd.MenuID, "conv:")) && !slices.ContainsFunc(m.Options, func(o wire.TermMenuOption) bool { return o.Index == cmd.OptionIndex })) {
+		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: actor, MachineID: machineID, SessionID: cmd.SessionID, Result: "denied", Detail: "channel=menu reason=user_confirmation_required"})
+		return "user_confirmation_required"
 	}
 	a.noteUserTouchedSession(cmd.SessionID) // 鉴权都过了：用户在答菜单
 	f, err := wire.NewFrame(wire.TypeTermMenuSelect, cmd)

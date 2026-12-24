@@ -43,6 +43,9 @@ import type { ModelStopLogin } from '../../i18n/modelStop'
 import ChatTurnFailure from './ChatTurnFailure.vue'
 import { dsrFailureView, isDsrCode, type DsrAction } from '../../util/dsrFailure'
 import type { ConvBodyRef, ConvSubtaskProcess, SessionPhaseValue, TurnFailure } from '../../wire/events'
+import type { SessionWatchlist } from '../../wire/watchlist'
+import HoldMark from '../agentloop/HoldMark.vue'
+import { holdEndText, holdKind } from '../../util/watchHolds'
 import FilePreviewModal from '../FilePreviewModal.vue'
 import { chatBodyKey } from './chatBody'
 import type { ModelStopView } from '../../wire/view'
@@ -118,6 +121,8 @@ const props = defineProps<{
   switchingMode?: string
   /** 这一轮答完后终端里还在跑的后台任务数（Claude Code 对话）；只在 phase=ready 且大于 0 时让最近一轮的结尾行说出来，不改任何发送 / 排队判断。 */
   backgroundShells?: number
+  /** 成员在等的观察与定时器（relay 的 session.watchlist）；有值且这一轮是最近一轮时，结尾行原位改说它在等什么。 */
+  watchlist?: SessionWatchlist
   /** 历史记录视图：对话已结束，不画输入框上方的子任务条。 */
   record?: boolean
   /** 最近一轮失败的事实（码 + 厂商给的补充）；有就在对话末尾画原因与下一步。会话仍可继续发送。 */
@@ -284,9 +289,16 @@ function endTime(e: Extract<ChatEntry, { kind: 'turn' }>) {
 const lastTurnId = computed(() => lastEntryId((e) => e.kind === 'turn'))
 // 答完了、后台还有任务在跑：只对最近一轮，且对话在 ready（等你与失败不走这里）；数变成 0 立刻回到原来的结尾。
 function backgroundEndText(e: Extract<ChatEntry, { kind: 'turn' }>): string {
+  const holds = props.phase === 'ready' && e.id === lastTurnId.value ? holdEndText(props.watchlist) : ''
+  if (holds) return holds
   const n = props.backgroundShells ?? 0
   if (props.phase !== 'ready' || n <= 0 || e.id !== lastTurnId.value) return ''
   return interpolate(n === 1 ? words.value.turnBackgroundOne : words.value.turnBackground, { n })
+}
+/** 结尾行的等待图标：只在这一行写的就是在等什么时出现；没有在等、只有后台任务在跑仍是原来的点。 */
+function holdMark(e: Extract<ChatEntry, { kind: 'turn' }>) {
+  if (!backgroundEndText(e) || endBase(e) !== holdEndText(props.watchlist)) return null
+  return holdKind(props.watchlist)
 }
 function endBase(e: Extract<ChatEntry, { kind: 'turn' }>): string {
   if (e.endReason === 'model_error') return words.value.turnModelStopped
@@ -995,7 +1007,8 @@ onBeforeUnmount(() => {
                       />
                       <template v-else-if="b.row.entry.kind === 'turn' && endText(b.row.entry)">
                         <div class="chv-end" data-testid="chat-turn-end" :data-state="b.row.entry.state">
-                          <i v-if="backgroundEndText(b.row.entry)" class="chv-pulse" aria-hidden="true"></i>
+                          <HoldMark v-if="holdMark(b.row.entry)" :key="watchlist?.sessionId" class="chv-hold" :kind="holdMark(b.row.entry)!" />
+                          <i v-else-if="backgroundEndText(b.row.entry)" class="chv-pulse" aria-hidden="true"></i>
                           <span :title="endTime(b.row.entry)?.title">{{ endText(b.row.entry) }}</span>
                         </div>
                         <ModelStopLine v-if="b.row.entry.endReason === 'model_error'" class="chv-stop" :stop="b.row.entry.id === lastModelStopTurn ? modelStop : null" :login="login" :can-terminal="!geekless" @terminal="emit('geek')" />
@@ -1009,7 +1022,7 @@ onBeforeUnmount(() => {
                 </template>
               </div>
               <p v-if="detached && loadingNewer" class="chv-older" role="status" data-testid="chat-newer-loading">{{ conv.loading }}</p>
-              <ChatTurnFailure v-if="failure && !runningTurn && !detached" :code="failure.code" :failure="failure.failure" @action="(a) => emit('failureAction', a)" />
+              <ChatTurnFailure v-if="failure && !runningTurn && !detached" :code="failure.code" :failure="failure.failure" :model-labels="props.modelLabels" @action="(a) => emit('failureAction', a)" />
               <Transition name="km-line">
                 <ChatWorkingLine
                   v-if="((phase === 'preparing' && !runningTurn) || runningTurn || phase === 'turn_running' || idleCompactingSince !== undefined) && !detached"
@@ -1129,6 +1142,7 @@ onBeforeUnmount(() => {
 .km-line-leave-active { transition: opacity var(--km-dur-fade) var(--km-ease-in); }
 .km-line-enter-from { opacity: 0; transform: translateY(4px); }
 .km-line-leave-to { opacity: 0; }
+.chv-hold { flex: none; width: 13px; height: 13px; margin: 0 -5px 0 0; }
 .chv-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--azure); animation: chv-pulse 1.4s ease-in-out infinite; }
 @keyframes chv-pulse { 50% { opacity: .3; } }
 .chv-foot { position: relative; flex: none; padding: 4px 0 14px; }

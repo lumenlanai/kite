@@ -15,6 +15,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -227,7 +228,7 @@ func normalizeDispatchPolicy(in dispatchPolicy, previous ...dispatchPolicy) (dis
 		if t.Agent == "" && (!existed || t.Model != "" || t.Effort != "") || len(t.Agent) > dispatchTierAgentMaxLen || strings.ContainsAny(t.Agent, " \x00\x1b\r\n\t") {
 			return out, hintedError{code: errPolicyInvalid, hint: "每个档位都要写明智能体。"}
 		}
-		if t.Model != "" && !wire.DSRModelValueValid(t.Agent, t.Model) {
+		if t.Model != "" && (len(t.Model) > wire.ModelKeyMaxLen || !wire.DSRModelValueValid(t.Agent, t.Model)) {
 			return out, hintedError{code: errPolicyInvalid, hint: "模型写法不对，请用智能体自己的模型原名。"}
 		}
 		if t.Effort != "" && (len(t.Effort) > dispatchTierEffortMaxLen || !wire.EffortValueValid(t.Effort)) {
@@ -407,6 +408,53 @@ func (s *dispatchPolicyStore) put(ctx context.Context, owner string, expectedRev
 	return rec, nil
 }
 
+// readDispatchPolicy 读账号分档表，并把每一档里 0.51 之前存下的模型原值换成规范键（换不了的原样留着，
+// 在目录里查不到，自然不可选）。库里的写法不动，保存时才落成键加快照。团队的分档表由团队策略自己管。
+func (a *App) readDispatchPolicy(ctx context.Context, owner string) (dispatchPolicyRecord, error) {
+	rec, err := a.dispatchPolicies.get(ctx, owner)
+	if err != nil || strings.HasPrefix(owner, "team:") {
+		return rec, err
+	}
+	tiers := append([]dispatchTier{}, rec.Policy.Tiers...)
+	for i := range tiers {
+		if tiers[i].Agent == "" || tiers[i].Model == "" {
+			continue
+		}
+		if key, ok := a.readStoredModel(ctx, owner, "", tiers[i].Agent, tiers[i].Model); ok {
+			tiers[i].Model = key
+		}
+	}
+	rec.Policy.Tiers = tiers
+	return rec, nil
+}
+
+// stampDispatchPolicyModels 在保存前把每一档的模型落成规范键，并随键存下 provider / modelLabel 快照
+// （目录里一时查不到这个键时，显示靠它兜底）。目录里没有、而这一档原来存的就是同一个键，沿用原快照。
+func (a *App) stampDispatchPolicyModels(ctx context.Context, owner string, next *dispatchPolicy, before dispatchPolicy) {
+	if strings.HasPrefix(owner, "team:") {
+		return
+	}
+	for i := range next.Tiers {
+		t := &next.Tiers[i]
+		if t.Agent == "" || t.Model == "" {
+			t.Provider, t.ModelLabel = "", ""
+			continue
+		}
+		if key, ok := a.readStoredModel(ctx, owner, "", t.Agent, t.Model); ok {
+			t.Model = key
+		}
+		if provider, label, found := a.modelSnapshot(ctx, owner, "", t.Agent, t.Model); found {
+			t.Provider, t.ModelLabel = provider, label
+			continue
+		}
+		if prior, ok := findDispatchTier(before, t.Key); ok && prior.Model == t.Model {
+			t.Provider, t.ModelLabel = prior.Provider, prior.ModelLabel
+			continue
+		}
+		t.Provider, t.ModelLabel = "", ""
+	}
+}
+
 // ── 派发解析 ─────────────────────────────────────────────────────────────────
 
 // 生效配置的来源。explicit = 请求里自己写的；tier = 请求点名的分档；default = 账号默认档位，或什么都没指定（智能体自己的默认）。
@@ -486,7 +534,7 @@ func (a *App) resolveDispatch(ctx context.Context, owner, machineID string, req 
 	req.Effort = strings.TrimSpace(req.Effort)
 	eff := dispatchEffective{Agent: req.Agent, Model: req.Model, Effort: req.Effort}
 	explicit := req.Agent != "" || req.Model != "" || req.Effort != ""
-	rec, err := a.dispatchPolicies.get(ctx, owner)
+	rec, err := a.readDispatchPolicy(ctx, owner)
 	if err != nil {
 		return eff, errors.New("request_unavailable")
 	}
@@ -549,7 +597,7 @@ func (a *App) resolveDispatch(ctx context.Context, owner, machineID string, req 
 		return eff, nil
 	}
 	eff.Source, eff.Tier = source, entry.Key
-	if err := a.checkTierAvailable(ctx, machineID, entry, eff, fromTier); err != nil {
+	if err := a.checkTierAvailable(ctx, owner, machineID, entry, eff, fromTier); err != nil {
 		return eff, err
 	}
 	return eff, nil
@@ -563,16 +611,23 @@ func dispatchTierLabel(key string) string {
 }
 
 // checkTierAvailable 判定分档补进来的取值在这台机器上能不能用。只判分档贡献的部分。
-func (a *App) checkTierAvailable(ctx context.Context, machineID string, entry dispatchTier, eff, fromTier dispatchEffective) error {
-	unavailable := func(item, value string, available []string) error {
-		var tail string
-		if len(available) == 0 {
-			tail = "这台机器上这个智能体没有可选的清单，只能用智能体默认。"
-		} else {
-			tail = "这台机器上能选：" + strings.Join(available, "、") + "。"
+func (a *App) checkTierAvailable(ctx context.Context, owner, machineID string, entry dispatchTier, eff, fromTier dispatchEffective) error {
+	// 显示名只在要拒绝时才去取清单，通过的派发不多走一趟。
+	shown := func(models []string) []string {
+		out := make([]string, 0, len(models))
+		for _, m := range models {
+			out = append(out, a.shownModel(ctx, owner, machineID, eff.Agent, m))
 		}
-		return hintedError{code: errTierOptionUnavailable, hint: "分档「" + dispatchTierName(entry) + "」里的" + item + "「" + value + "」在这台机器（" + machineID + "）上不可选。" + tail +
-			"不要自己换成别的：把情况告诉用户，由用户决定改用别的分档、显式指定 model / effort，或到设置的「派活分档」里调整这一档。"}
+		return out
+	}
+	machine := a.thisMachineRef(machineID)
+	unavailable := func(item, value string, available []string) error {
+		tail := agenttext.T(agenttext.ZH, "dispatch.tier_unavailable.none", agenttext.P{"machine": machine})
+		if len(available) > 0 {
+			tail = agenttext.T(agenttext.ZH, "dispatch.tier_unavailable.list", agenttext.P{"machine": machine, "models": strings.Join(available, "、")})
+		}
+		return hintedError{code: errTierOptionUnavailable, hint: agenttext.T(agenttext.ZH, "dispatch.tier_unavailable.hint",
+			agenttext.P{"tier": dispatchTierName(entry), "item": item, "value": value, "machine": machine, "tail": tail})}
 	}
 	if fromTier.Agent != "" {
 		if code := a.checkAgentLaunch("", machineID, eff.Agent, true, true); code != "" {
@@ -584,7 +639,7 @@ func (a *App) checkTierAvailable(ctx context.Context, machineID string, entry di
 	}
 	models, efforts := a.interactiveModelOptions(ctx, machineID, eff.Agent), a.interactiveEffortOptions(ctx, machineID, eff.Agent)
 	if fromTier.Model != "" && !modelAllowed(models, fromTier.Model) {
-		return unavailable("模型", fromTier.Model, models)
+		return unavailable("模型", a.shownModelWithSnapshot(ctx, owner, machineID, eff.Agent, fromTier.Model, entry.ModelLabel), shown(models))
 	}
 	if fromTier.Effort != "" {
 		if dispatchPhaseFacts(eff.Agent, a.reportedDispatchCaps(machineID, eff.Agent)).PerModelEfforts {
@@ -739,7 +794,7 @@ type dispatchTierStateView = ext.DispatchTierStateView
 type dispatchPolicyView = ext.DispatchPolicyView
 
 func (a *App) dispatchPolicyViewFor(ctx context.Context, actor string, withOptions bool) (dispatchPolicyView, error) {
-	rec, err := a.dispatchPolicies.get(ctx, actor)
+	rec, err := a.readDispatchPolicy(ctx, actor)
 	if err != nil {
 		return dispatchPolicyView{}, errors.New("request_unavailable")
 	}
@@ -759,7 +814,12 @@ func (a *App) dispatchPolicyViewFor(ctx context.Context, actor string, withOptio
 		if t.Agent != "" {
 			machines = a.dispatchTierAvailability(ctx, actor, t)
 		}
-		view.Tiers = append(view.Tiers, dispatchTierStateView{DispatchTier: t, Name: dispatchTierName(t), Machines: machines})
+		shown := dispatchTierStateView{DispatchTier: t, Name: dispatchTierName(t), Machines: machines}
+		if t.Agent != "" && t.Model != "" {
+			fields := a.modelFieldsOf(ctx, actor, "", t.Agent, t.Model, t.ModelLabel, t.Provider)
+			shown.Provider, shown.ModelLabel, shown.ProviderLabel = fields.Provider, fields.ModelLabel, fields.ProviderLabel
+		}
+		view.Tiers = append(view.Tiers, shown)
 	}
 	if withOptions {
 		view.Machines = a.dispatchMachineOptions(ctx, actor)

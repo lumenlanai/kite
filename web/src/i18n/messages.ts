@@ -23,6 +23,7 @@ import { newSessionZh, newSessionEn } from './newSession'
 import { historyZh, historyEn } from './history'
 import { sessionErrorsZh, sessionErrorsEn } from './sessionErrors'
 import { approvalZh, approvalEn } from './approval'
+import { decisionBriefZh, decisionBriefEn } from './decisionBrief'
 import { attachmentsZh, attachmentsEn } from './attachments'
 import { viewerZh, viewerEn } from './viewer'
 import { machineIdentityZh, machineIdentityEn } from './machineIdentity'
@@ -35,10 +36,14 @@ import { sshServersZh, sshServersEn } from './sshServers'
 import { adminRunZh, adminRunEn } from './adminRun'
 import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 import { opsZh, opsEn } from './ops'
+import { appsZh, appsEn } from './apps'
 import { groupsZh, groupsEn } from './groups'
+import { holdsZh, holdsEn } from './holds'
 import { automationsZh, automationsEn } from './automations'
 import { pluginsZh, pluginsEn } from './plugins'
+import { vaultZh, vaultEn } from './vault'
 import { machineFilesZh, machineFilesEn } from './machineFiles'
+import { accountSettingsZh, accountSettingsEn } from './accountSettings'
 
 export type Locale = 'zh' | 'en'
 
@@ -2036,7 +2041,6 @@ const zh = {
   'topbar.user.signedInAs': '已登录',
   'topbar.user.logout': '登出',
   // 菜单底部附上构建期注入的版本号。
-  'topbar.user.consoleVersion': '云鸢',
   // 联系我们 / 商务合作：顶栏用户菜单 + 帮助页共用弹窗。
   'contact.entry': '联系我们',
   'contact.title': '联系我们 · 商务合作',
@@ -2623,11 +2627,10 @@ const zh = {
   'machineFiles.sessionOutside': '这个对话的文件夹不在这台电脑允许访问的范围内',
   'machineFiles.pickFolderTitle': '选择要查看的文件夹',
   'model.pick.title': '选择模型',
-  'model.pick.back': '‹ 全部厂商',
-  'model.pick.backUp': '‹ 返回',
-  'model.pick.count': '{n} 个模型',
-  'model.pick.count.one': '{n} 个模型',
   'model.pick.current': '当前',
+  'model.pick.planner': '规划模型：{planner}',
+  'model.provider.unknown': '其他来源',
+  'model.provider.unknown_n': '其他来源 {n}',
   'nwc.managedVersion': '这台电脑上的 {agent} 版本较旧，用不了对话模式，开出来的对话要在极客模式里用。在设备页的「编码工具」里升级后，就能用对话模式。',
   'nwc.managedVersionGo': '去设备页 ↗',
   'machineFiles.pickRoot': '选择一个文件夹开始浏览。',
@@ -2738,9 +2741,6 @@ const zh = {
   'session.archiveConfirm.ok': '移除',
   'session.detail.machineAgent': '机器 / 智能体',
   'session.detail.approval': '审批方式',
-  'perm.actual.agentDefault': '智能体自己的默认',
-  'perm.actual.agentDefaultAsk': '逐条确认',
-  'perm.actual.agentDefaultNative': '智能体自己的默认（不逐条询问）',
   'session.detail.workspace': '工作区',
   'session.detail.sessionId': '对话 ID',
   'session.detail.idCopy': '复制',
@@ -4030,17 +4030,6 @@ const zh = {
   'decision.answer.send': '答复',
   'decision.answer.sending': '送出中…',
   'decision.dismiss': '不需要了',
-  'decision.approval.fallbackAction': '这个会话',
-  'decision.approval.fallbackMachine': '一台电脑',
-  'approval.target.container': '容器',
-  'decision.approval.start': '「{action}」想在「{machine}」上开一个 {agent} 成员，要开吗？',
-  'decision.approval.start.anyAgent': '「{asker}」想在「{machine}」上开一个成员，要开吗？',
-  'decision.approval.raise': '「{action}」想把同时在跑的成员上限从 {from} 个成员调到 {to} 个成员，同意吗？',
-  'decision.approval.load': '现在在跑 {m} 个成员，上限 {n} 个成员',
-  'decision.approval.widenAuto': '想把新会话的默认改成「不逐个问」：之后新开的会话会自动按这个设置派出成员，不再逐个问你，会话结束后失效。同意吗？',
-  'decision.approval.widenMax': '想把新会话默认的同时成员数从 {from} 个成员调到 {to} 个成员：之后新开的会话最多同时派出 {to} 个成员。同意吗？',
-  'decision.approval.widenAutoMax': '想把新会话的默认改成「不逐个问」、同时成员数从 {from} 个成员调到 {to} 个成员：之后新开的会话会自动按这个设置派出成员，最多同时 {to} 个，不再逐个问你，会话结束后失效。同意吗？',
-  'decision.approval.widenAskMax': '想把新会话的默认改成「逐个问」、同时成员数从 {from} 个成员调到 {to} 个成员：之后新开的会话最多同时派出 {to} 个成员，每开一个先问你。同意吗？',
   'decision.approval.approve': '同意',
   'decision.approval.decline': '不同意',
   'decision.dismiss.hint': '从你的待办里拿掉，智能体会知道你没答，这不算拒绝',
@@ -4630,6 +4619,7 @@ const zh = {
   ...historyZh,
   ...sessionErrorsZh,
   ...approvalZh,
+  ...decisionBriefZh,
   ...attachmentsZh,
   ...viewerZh,
   ...machineIdentityZh,
@@ -4641,11 +4631,14 @@ const zh = {
   ...sshServersZh,
   ...adminRunZh,
   ...mcpServicesZh,
-  ...groupsZh,
+  ...groupsZh, ...holdsZh,
   ...automationsZh,
   ...pluginsZh,
+  ...vaultZh,
   ...machineFilesZh,
+  ...accountSettingsZh,
   ...opsZh,
+  ...appsZh,
 } as const
 
 /** 版本插件带来的文案键：各版用 declare module 扩展它，词条随插件装上（见 index.ts 的 registerMessages）。 */
@@ -6526,7 +6519,6 @@ const en: Record<keyof typeof zh, string> = {
   'topbar.user.profile': 'Profile',
   'topbar.user.signedInAs': 'Signed in',
   'topbar.user.logout': 'Sign out',
-  'topbar.user.consoleVersion': 'Kite',
   'contact.entry': 'Contact us',
   'contact.title': 'Contact us · Business',
   'contact.lead': 'Thanks for using Kite. Feedback and questions are always welcome — we read every email.',
@@ -7089,11 +7081,10 @@ const en: Record<keyof typeof zh, string> = {
   'machineFiles.sessionOutside': "This conversation's folder is outside the folders this computer allows",
   'machineFiles.pickFolderTitle': 'Choose a folder to view',
   'model.pick.title': 'Choose a model',
-  'model.pick.back': '‹ All providers',
-  'model.pick.backUp': '‹ Back',
-  'model.pick.count': '{n} models',
-  'model.pick.count.one': '{n} model',
   'model.pick.current': 'Current',
+  'model.pick.planner': 'Planner: {planner}',
+  'model.provider.unknown': 'Other source',
+  'model.provider.unknown_n': 'Other source {n}',
   'nwc.managedVersion': "{agent} on this computer is too old for Chat mode, so this chat will open in Terminal mode. Update it in Coding tools on the Devices page to use Chat mode.",
   'nwc.managedVersionGo': 'Go to Devices ↗',
   'machineFiles.pickRoot': 'Choose a folder to start browsing.',
@@ -7202,9 +7193,6 @@ const en: Record<keyof typeof zh, string> = {
   'session.archiveConfirm.ok': 'Remove',
   'session.detail.machineAgent': 'Machine / agent',
   'session.detail.approval': 'Approval',
-  'perm.actual.agentDefault': "The agent's own default",
-  'perm.actual.agentDefaultAsk': 'Asks each step',
-  'perm.actual.agentDefaultNative': "The agent's own default (doesn't ask each step)",
   'session.detail.workspace': 'Workspace',
   'session.detail.sessionId': 'Conversation ID',
   'session.detail.idCopy': 'Copy',
@@ -8479,17 +8467,6 @@ const en: Record<keyof typeof zh, string> = {
   'decision.answer.send': 'Send',
   'decision.answer.sending': 'Sending…',
   'decision.dismiss': 'Dismiss',
-  'decision.approval.fallbackAction': 'This session',
-  'decision.approval.fallbackMachine': 'a computer',
-  'approval.target.container': 'Container',
-  'decision.approval.start': '"{action}" wants to start a {agent} member on "{machine}". Start it?',
-  'decision.approval.start.anyAgent': '"{asker}" wants to start a member on "{machine}". Start it?',
-  'decision.approval.raise': '"{action}" wants to raise the most members running at once from {from} to {to}. Allow it?',
-  'decision.approval.load': '{m} running now, up to {n}',
-  'decision.approval.widenAuto': 'Wants new sessions to default to no asking: new sessions will then start members automatically without asking you each time. It ends when each session ends. Allow it?',
-  'decision.approval.widenMax': 'Wants new sessions to run up to {to} members at once by default, up from {from}. Allow it?',
-  'decision.approval.widenAutoMax': 'Wants new sessions to default to no asking and up to {to} members at once, up from {from}: new sessions will then start members automatically without asking you each time. It ends when each session ends. Allow it?',
-  'decision.approval.widenAskMax': 'Wants new sessions to default to asking you before each member and up to {to} members at once, up from {from}. Allow it?',
   'decision.approval.approve': 'Allow',
   'decision.approval.decline': 'Decline',
   'decision.dismiss.hint': `Take it off your list. The agent will know you didn't answer — this is not a "no".`,
@@ -9077,6 +9054,7 @@ const en: Record<keyof typeof zh, string> = {
   ...historyEn,
   ...sessionErrorsEn,
   ...approvalEn,
+  ...decisionBriefEn,
   ...attachmentsEn,
   ...viewerEn,
   ...machineIdentityEn,
@@ -9088,11 +9066,14 @@ const en: Record<keyof typeof zh, string> = {
   ...sshServersEn,
   ...adminRunEn,
   ...mcpServicesEn,
-  ...groupsEn,
+  ...groupsEn, ...holdsEn,
   ...automationsEn,
   ...pluginsEn,
+  ...vaultEn,
   ...machineFilesEn,
+  ...accountSettingsEn,
   ...opsEn,
+  ...appsEn,
 }
 
 // 装上版本插件时会并入它的词条，所以按字符串键取。

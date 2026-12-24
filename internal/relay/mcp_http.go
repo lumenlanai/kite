@@ -73,6 +73,8 @@ func registerMCPRoutes(web *gin.RouterGroup, h mcpRouteHandlers) {
 }
 
 type mcpError struct {
+	usedBy                            []wire.VaultUse // vault_item_in_use: what still uses the item
+	affected                          int             // connect_app_in_use: how many connections end
 	cert                              *MCPCertProblem
 	suggestedAuthKind, chosenAuthKind string
 	allowedScopes                     []string
@@ -80,6 +82,7 @@ type mcpError struct {
 	machineState, machineName         string
 	code, field                       string
 	target                            string
+	retryAfterSec                     int
 	guidance                          func(en bool) string
 	conflict                          wire.MCPSource
 	limit                             int
@@ -149,6 +152,18 @@ func mcpWebStatus(code string) int {
 	case "mcp_oauth_flow_expired":
 		return http.StatusGone
 	case "mcp_vault_unavailable", "mcp_quota_unavailable", "mcp_vault_unreachable":
+		return http.StatusServiceUnavailable
+	// Connecting an account. vault_item_not_found also covers another member's item.
+	case "connect_app_required", "connect_app_in_use", "connect_use_vault", "connect_host_update_required",
+		"connect_outcome_unknown", "vault_item_in_use", "vault_managed_elsewhere", "conflict":
+		return http.StatusConflict
+	case "connect_method_unavailable", "connect_scope_short", "connect_credential_rejected", "mcp_catalog_sensitive":
+		return http.StatusUnprocessableEntity
+	case "connect_app_forbidden", "connect_issuer_mismatch":
+		return http.StatusForbidden
+	case "vault_item_not_found":
+		return http.StatusNotFound
+	case "connect_refresh_unavailable", "vault_storage_unconfigured", "vault_key_unavailable":
 		return http.StatusServiceUnavailable
 	case "skill_body_too_large":
 		return http.StatusRequestEntityTooLarge
@@ -239,7 +254,11 @@ func mcpCheckMessage(code string, en bool, e mcpError, agent bool) string {
 			}
 		}
 	default:
-		return ""
+		message := agenttext.T(locale, "mcp.error."+code, nil)
+		if message == "mcp.error."+code {
+			return ""
+		}
+		return message
 	}
 	return agenttext.T(locale, key, params)
 }
@@ -261,7 +280,11 @@ func (e mcpError) egressGuidance(en bool) string {
 func (e mcpError) response(message string, en bool) MCPErrorResponse {
 	return MCPErrorResponse{Code: e.code, Field: e.field, ConflictScope: e.conflict, Limit: e.limit,
 		MachineState: e.machineState, Message: message, Cert: e.cert, SuggestedAuthKind: e.suggestedAuthKind,
-		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes, Target: e.target, Guidance: e.egressGuidance(en)}
+		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes, Target: e.target, Guidance: e.egressGuidance(en), UsedBy: e.usedBy, RetryAfterSec: e.retryAfterSec, Affected: e.affected}
+}
+
+func acceptsEnglish(c *gin.Context) bool {
+	return strings.HasPrefix(strings.ToLower(c.GetHeader("Accept-Language")), "en")
 }
 
 func writeMCPError(c *gin.Context, err error) {
@@ -279,7 +302,7 @@ func writeMCPError(c *gin.Context, err error) {
 			e.code = "internal_error"
 		}
 	}
-	en := strings.HasPrefix(strings.ToLower(c.GetHeader("Accept-Language")), "en")
+	en := acceptsEnglish(c)
 	c.JSON(mcpWebStatus(e.code), e.response(mcpErrorMessage(e.code, en, e), en))
 }
 
@@ -1286,8 +1309,19 @@ func (a *App) withdrawMCPService(ctx context.Context, actor, id string, expected
 	if expected != 0 && s.UpdatedAt != expected {
 		return mcpFailure("decision_stale", "")
 	}
-	if err = a.mcp.store.deleteService(ctx, id, expected); err != nil {
-		if errors.Is(err, errBindingStateChanged) {
+	err = a.removeWithGrants(ctx, s, func(unmoved func(*sql.Tx) error) error {
+		return a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+			if err := lockServiceRow(ctx, tx, id); err != nil {
+				return err
+			}
+			if err := unmoved(tx); err != nil {
+				return err
+			}
+			return deleteService(ctx, tx, id, expected)
+		})
+	})
+	if err != nil {
+		if errors.Is(err, errBindingStateChanged) || errors.Is(err, sql.ErrNoRows) {
 			if expected != 0 {
 				return mcpFailure("decision_stale", "")
 			}
@@ -1362,7 +1396,9 @@ func (a *App) putMCPBindingToken(c *gin.Context) {
 		writeMCPError(c, err)
 		return
 	}
-	a.mcpAuditMutation("mcp.binding.token", actor, s.ID)
+	if s.AddonInstallID == "" { // plugins are audited by connectSecret
+		a.mcpAuditMutation("mcp.binding.token", actor, s.ID)
+	}
 	v, err := a.mcpBindingView(ctx, actor, s.ID)
 	if err != nil {
 		writeMCPError(c, err)
@@ -1396,18 +1432,17 @@ func (a *App) completeMCPBinding(c *gin.Context) {
 		return
 	}
 	var in MCPOAuthInput
-	if decodeStrictJSONBody(c, 32<<10, &in) != nil {
+	if decodeUniqueJSONBody(c, 32<<10, &in) != nil {
 		writeMCPError(c, mcpFailure("mcp_input_invalid", "state"))
 		return
 	}
 	ctx := c.Request.Context()
-	s, err := a.finishMCPOAuth(ctx, actor, in)
+	answer, err := a.completeOAuth(ctx, actor, in)
 	if err != nil {
 		writeMCPError(c, err)
 		return
 	}
-	a.mcpAuditMutation("mcp.binding.oauth", actor, s.ID)
-	c.JSON(http.StatusOK, gin.H{"serviceId": s.ID})
+	c.JSON(http.StatusOK, answer)
 }
 
 func (a *App) deleteMCPBinding(c *gin.Context) {
@@ -1417,14 +1452,15 @@ func (a *App) deleteMCPBinding(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	s, err := a.mcpVisibleService(ctx, actor, c.Param("id"))
+	revoked := ""
 	if err == nil {
-		err = a.disconnectMCP(ctx, s.ID, actor)
+		revoked, err = a.disconnect(ctx, s.ID, actor)
 	}
 	if err != nil {
 		writeMCPError(c, err)
 		return
 	}
-	a.mcpAuditMutation("mcp.binding.delete", actor, s.ID)
+	a.auditConnect("mcp.binding.delete", actor, s.ID, map[string]any{"remoteRevoked": revoked})
 	c.Status(http.StatusNoContent)
 }
 

@@ -281,24 +281,30 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	a.retirePreviousMain(owner, action, former, false)
 	waitTidy(former)
 	archived(former)
-	credential := agentCredential{ID: "archive-fixture", Owner: owner, Scopes: agentScopes, Machines: []string{machine}}
+	credential := agentCredential{ID: "archive-fixture", Owner: owner, Scopes: agentScopes, Machines: []string{machine}, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := a.agentAuth.createCredential(ctx, credential); err != nil {
+		t.Fatal(err)
+	}
 	guestCredential := agentCredential{ID: "guest-fixture", Owner: guest, Scopes: agentScopes, Machines: []string{machine}}
 	otherMachine := credential
-	otherMachine.Machines = []string{"m-elsewhere"}
+	otherMachine.ID, otherMachine.Machines = "archive-elsewhere", []string{"m-elsewhere"} // 另一枚只限别的电脑的凭据
 	removeArgs := json.RawMessage(`{"sessionId":"` + removed + `"}`)
-	removePreview, err := a.agentToolCall(ctx, credential, sessiontools.Remove, removeArgs)
-	if err != nil || removePreview.(map[string]any)["status"] != "confirmation_required" {
-		t.Fatalf("remove preview: %v %v", removePreview, err)
+	removeCard, err := a.agentToolCall(ctx, credential, sessiontools.Remove, removeArgs)
+	removeID, _ := decodeJournalResult(removeCard)["decisionId"].(string)
+	if err != nil || decodeJournalResult(removeCard)["status"] != "user_decision_required" || removeID == "" {
+		t.Fatalf("remove card: %v %v", removeCard, err)
 	}
 	if _, ok := a.sessions.Get(removed); !ok {
-		t.Fatal("remove preview archived the member before confirmation")
+		t.Fatal("remove card archived the member before the user agreed")
 	}
-	removeTicket, _ := json.Marshal(map[string]any{"confirmationToken": removePreview.(map[string]any)["confirmationToken"]})
-	for _, args := range []json.RawMessage{removeTicket, removeArgs, removeTicket} {
-		out, err := a.agentToolCall(ctx, credential, sessiontools.Remove, args)
-		if err != nil || out.(map[string]any)["status"] != "archived" || out.(map[string]any)["sessionId"] != removed {
-			t.Fatalf("remove action member: %v %v", out, err)
-		}
+	if _, _, err := a.finishDecision(ctx, owner, removeID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if ap, _ := a.approvalOf(removeID); ap.Outcome == nil || ap.Outcome.Status != "applied" {
+		t.Fatalf("remove outcome: %+v", ap.Outcome)
+	}
+	if again, err := a.agentToolCall(ctx, credential, sessiontools.Remove, removeArgs); err != nil || decodeJournalResult(again)["decisionId"] != removeID {
+		t.Fatalf("repeat remove: %v %v", again, err)
 	}
 	for _, denied := range []agentCredential{guestCredential, otherMachine} {
 		if out, err := a.agentToolCall(ctx, denied, sessiontools.Remove, removeArgs); err == nil || err.Error() != "not_found" {
@@ -311,11 +317,37 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	}
 
 	caller := localSessionAgent(owner, host)
-	out, err := a.agentEndActionTool(ctx, caller, json.RawMessage(`{"summary":"所有记录应保留"}`))
-	if err != nil || out.(map[string]any)["status"] != "confirmation_required" {
-		t.Fatalf("end_action preview = %v, err=%v", out, err)
+	// 预览之后，已结束的成员又恢复运行：卡上冻结的会话状态对不上，同意后不执行，回「情况已变」。
+	staleOut, err := a.agentEndActionTool(ctx, caller, json.RawMessage(`{"summary":"预览后成员恢复运行"}`))
+	staleID, _ := decodeJournalResult(staleOut)["decisionId"].(string)
+	if err != nil || staleID == "" {
+		t.Fatalf("stale end_action card = %v, err=%v", staleOut, err)
 	}
-	preview := out.(map[string]any)
+	if err := a.sessions.Start(wire.SessionStarted{SessionID: member, MachineID: machine,
+		Agent: "claude", Vendor: "claude-code", Workspace: "/home/a", StartedBy: owner}); err != nil {
+		t.Fatal(err)
+	}
+	if resumed, _ := a.sessions.Get(member); !resumed.Running {
+		t.Fatalf("member did not resume: %+v", resumed)
+	}
+	if _, _, err := a.finishDecision(ctx, owner, staleID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if ap, _ := a.approvalOf(staleID); ap.Outcome == nil || ap.Outcome.Status != "failed" || ap.Outcome.Code != "preview_stale" {
+		t.Fatalf("end_action after a member resumed: %+v", ap.Outcome)
+	}
+	if still, _, _ := a.tasks.GetTask(ctx, action); still.State != actionStateActive {
+		t.Fatalf("stale end_action changed the action: %q", still.State)
+	}
+	if _, _, err := a.sessions.DoneDurable(member, "ok", false); err != nil {
+		t.Fatal(err)
+	}
+	out, err := a.agentEndActionTool(ctx, caller, json.RawMessage(`{"summary":"所有记录应保留"}`))
+	endID, _ := decodeJournalResult(out)["decisionId"].(string)
+	if err != nil || decodeJournalResult(out)["status"] != "user_decision_required" || endID == "" {
+		t.Fatalf("end_action card = %v, err=%v", out, err)
+	}
+	preview, _ := decodeJournalResult(out)["preview"].(map[string]any)
 	var effects []struct{ SessionID, Effect string }
 	raw, err := json.Marshal(preview["sessions"])
 	if err != nil || json.Unmarshal(raw, &effects) != nil {
@@ -348,9 +380,11 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 			}
 		}
 	}()
-	ticket, _ := json.Marshal(map[string]any{"confirmationToken": preview["confirmationToken"]})
-	if out, err := a.agentEndActionTool(ctx, caller, ticket); err != nil || out.(map[string]any)["status"] != "ended" {
-		t.Fatalf("end_action confirm = %v, err=%v", out, err)
+	if _, _, err := a.finishDecision(ctx, owner, endID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if ap, _ := a.approvalOf(endID); ap.Outcome == nil || ap.Outcome.Status != "applied" {
+		t.Fatalf("end_action outcome: %+v", ap.Outcome)
 	}
 	select {
 	case <-closed:

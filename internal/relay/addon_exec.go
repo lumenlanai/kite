@@ -13,10 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/secrethpke"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
@@ -46,7 +45,7 @@ func addonBudget(ctx context.Context, timeoutMs int) (int, bool) {
 // values, split by the manifest's secret flag. A single pasted token maps to
 // the manifest's only field, whatever its name.
 func addonCredentialValues(manifest *addon.Manifest, credential mcpCredential) (secret, plain map[string][]byte) {
-	creds := manifest.Credentials
+	creds := manifest.CredentialSpec(credential.method)
 	if creds == nil || len(creds.Fields) == 0 {
 		return nil, nil
 	}
@@ -80,14 +79,18 @@ func addonCredentialStrings(values map[string][]byte) map[string]string {
 
 type addonReconcileKey struct{}
 
+// addonTimeLimitKey caps a tool's own timeout, in seconds, for a caller that
+// has to answer sooner than the plugin declares.
+type addonTimeLimitKey struct{}
+
 type addonPendingKey struct {
 	conn *wsConn
 	id   string
 }
 
 type addonPendingCall struct {
-	install, version string
-	reply            chan wire.AddonResult
+	install, version, pkg string
+	reply                 chan wire.AddonResult
 }
 
 type addonPendingCalls struct {
@@ -96,13 +99,13 @@ type addonPendingCalls struct {
 	changed chan struct{}
 }
 
-func (p *addonPendingCalls) add(key addonPendingKey, install, version string) <-chan wire.AddonResult {
+func (p *addonPendingCalls) add(key addonPendingKey, install, version, pkg string) <-chan wire.AddonResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.calls == nil {
 		p.calls = make(map[addonPendingKey]addonPendingCall)
 	}
-	call := addonPendingCall{install: install, version: version, reply: make(chan wire.AddonResult, 1)}
+	call := addonPendingCall{install: install, version: version, pkg: pkg, reply: make(chan wire.AddonResult, 1)}
 	p.calls[key] = call
 	return call.reply
 }
@@ -144,14 +147,14 @@ func (p *addonPendingCalls) drop(conn *wsConn) {
 	}
 }
 
-func (p *addonPendingCalls) waitForVersion(ctx context.Context, install, version string) {
+func (p *addonPendingCalls) waitForPackage(ctx context.Context, install, version, pkg string) {
 	timer := time.NewTimer(55 * time.Second)
 	defer timer.Stop()
 	for {
 		p.mu.Lock()
 		var pending bool
 		for _, call := range p.calls {
-			if call.install == install && call.version == version {
+			if call.install == install && call.version == version && (pkg == "" || strings.EqualFold(call.pkg, pkg)) {
 				pending = true
 				break
 			}
@@ -182,49 +185,73 @@ func addonCallInterrupted(risk string) error {
 	return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 }
 
-func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, risk string, invoke wire.AddonInvoke, credentials []byte) (json.RawMessage, error) {
+// addonInvokeDaemon sends a call to the plugin's computer. With invoke.Fetch
+// set, token is sealed into it for the computer to use.
+func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, binding mcpBinding, risk string, invoke wire.AddonInvoke,
+	credentials, token []byte) (json.RawMessage, bool, error) {
 	conn, online := a.hub.DaemonConn(install.RunMachineID.String)
 	if !online || conn.addonHost == nil {
-		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	if len(credentials) > 0 {
+	// The ability is read from the connection the frame is about to go to.
+	if invoke.Fetch != nil && !conn.addonFetchCap {
+		return nil, false, addonProblem{Code: "connect_host_update_required"}
+	}
+	seal := func(purpose string, plain []byte) (wire.AddonSealedCredentials, error) {
+		unavailable := addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 		public, err := base64.StdEncoding.DecodeString(conn.addonHost.RecipientPK)
 		if err != nil {
-			return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+			return wire.AddonSealedCredentials{}, unavailable
 		}
 		aad := []byte(invoke.ReqID + "|" + install.ID + "|" + conn.addonBootID)
-		enc, ct, err := secrethpke.Seal(public, []byte(addonCredentialInfo), aad, credentials)
+		enc, ct, err := secrethpke.Seal(public, []byte(purpose), aad, plain)
 		if err != nil {
-			return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+			return wire.AddonSealedCredentials{}, unavailable
 		}
-		invoke.SealedCredentials = &wire.AddonSealedCredentials{
+		return wire.AddonSealedCredentials{
 			Suite: secrethpke.SuiteID, Enc: base64.StdEncoding.EncodeToString(enc), Ct: base64.StdEncoding.EncodeToString(ct),
+		}, nil
+	}
+	if len(credentials) > 0 || invoke.Fetch != nil {
+		start := time.Now()
+		var sealErr error
+		if len(credentials) > 0 {
+			var sealed wire.AddonSealedCredentials
+			sealed, sealErr = seal(addonCredentialInfo, credentials)
+			invoke.SealedCredentials = &sealed
+		}
+		if invoke.Fetch != nil && sealErr == nil {
+			invoke.Fetch.Sealed, sealErr = seal(wire.AddonFetchSealInfo, token)
+		}
+		a.observeCredential(credentialPhaseSeal, binding, start, sealErr)
+		if sealErr != nil {
+			return nil, false, sealErr
 		}
 	}
 	key := addonPendingKey{conn: conn, id: invoke.ReqID}
-	reply := a.addonInvokes.add(key, install.ID, install.Version)
+	reply := a.addonInvokes.add(key, install.ID, install.Version, invoke.PackageSha256)
 	defer a.addonInvokes.remove(key)
 	current, err := a.addons.getInstall(ctx, install.ID)
 	if err != nil || current.Version != install.Version || current.RunKind != install.RunKind ||
-		current.RunMachineID != install.RunMachineID {
-		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+		current.RunMachineID != install.RunMachineID || !strings.EqualFold(installPackageSHA(current, conn.addonHost.Platform), invoke.PackageSha256) {
+		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 	}
 	if err := a.addonInvocationState(ctx, current); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	budget, enough := addonBudget(ctx, invoke.TimeoutMs)
 	if !enough {
-		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 	}
 	invoke.BudgetMs = budget
 	frame, err := wire.NewFrame(wire.TypeAddonInvoke, invoke)
 	if err != nil || !a.hub.sendToDaemonConn(conn, frame) {
-		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 	}
 	select {
 	case result, received := <-reply:
 		if !received {
-			return nil, addonCallInterrupted(risk)
+			return nil, false, addonCallInterrupted(risk)
 		}
 		if result.Code == "package_missing" {
 			install.State, install.Code = "broken", mcpNullableString("package_missing")
@@ -232,11 +259,12 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, risk 
 				a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 			}
 		}
-		return addonResult(result, risk)
+		content, err := addonResult(result, risk)
+		return content, invoke.Fetch != nil && result.CredentialRejected, err
 	case <-conn.closed:
-		return nil, addonCallInterrupted(risk)
+		return nil, false, addonCallInterrupted(risk)
 	case <-ctx.Done():
-		return nil, addonCallInterrupted(risk)
+		return nil, false, addonCallInterrupted(risk)
 	}
 }
 
@@ -295,6 +323,9 @@ func (a *App) addonToolRisk(ctx context.Context, service mcpService, tool mcpCat
 		tool.Risk, tool.ReadOnly = "delete", false
 	case definition.ConfirmWrite && definition.Risk == "write":
 		tool.Risk, tool.ReadOnly, tool.WriteMode = "write", false, "ask"
+	case definition.Risk == "write" && (tool.Risk == "" || tool.Risk == "unrated"):
+		// A classified manifest write also applies to previously unclassified catalog rows.
+		tool.Risk, tool.ReadOnly = "write", false
 	case service.CreatedAt >= install.CreatedAtMS || service.CatalogID == "":
 		tool.Risk, tool.ReadOnly = definition.Risk, definition.Risk == "read"
 	}
@@ -330,7 +361,20 @@ func (a *App) addonRemoteService(ctx context.Context, install addonInstall, serv
 	}
 	service.Endpoint = server.URL
 	service.addonHeaders, service.addonHosts = server.Headers, manifest.Hosts
-	creds := manifest.Credentials
+	method, connects := bindingMethod(manifest, credential.method)
+	// A credential sent on the plugin's behalf goes only to the declared hosts.
+	if connects && method.Delivery.Mode == "proxy" && !addonAllowsHost(method.Delivery.Hosts, endpoint.Hostname()) {
+		return service, mcpCredential{}, errMCPUpstreamDenied
+	}
+	if connects && method.Type == "oauth" {
+		service.AuthKind = "token"
+		service.Auth.TokenHeader, service.Auth.TokenPrefix = "Authorization", "Bearer "
+		if header := method.Delivery.Header; header != nil {
+			service.Auth.TokenHeader, service.Auth.TokenPrefix = header.Name, header.Prefix
+		}
+		return service, credential, nil
+	}
+	creds := manifest.CredentialSpec(credential.method)
 	if creds == nil {
 		return service, mcpCredential{}, nil
 	}
@@ -366,6 +410,62 @@ func (a *App) addonRemoteService(ctx context.Context, install addonInstall, serv
 	return service, credential, nil
 }
 
+// addonToolDefinition is the declared tool, or for one only observed on a
+// server an unrated stand-in that names where to call it.
+func addonToolDefinition(install addonInstall, manifest *addon.Manifest, name string) (addon.Tool, error) {
+	definition, declared := manifest.Tools[name]
+	if declared {
+		return definition, nil
+	}
+	var catalog struct {
+		ObservedServers map[string]string `json:"observedToolServers"`
+	}
+	if json.Unmarshal(install.ManifestJSON, &catalog) == nil {
+		definition.Server = catalog.ObservedServers[name]
+	}
+	if definition.Server == "" && len(manifest.Servers) == 1 {
+		for server := range manifest.Servers {
+			definition.Server = server
+		}
+	}
+	if _, exists := manifest.Servers[definition.Server]; !exists {
+		return definition, addonProblem{Code: "ops_upstream_rejected"}
+	}
+	definition.Risk = "unrated"
+	return definition, nil
+}
+
+// expireAddonKey records that the service no longer accepts a plugin
+// connection's key. A key still in the old column (compat: T-27) is kept, so the
+// vault page can list it and replace it.
+func (a *App) expireAddonKey(ctx context.Context, b mcpBinding) error {
+	if len(b.SecretCT) == 0 {
+		return a.markExpired(ctx, b)
+	}
+	if err := a.mcp.store.transitionBinding(ctx, a.mcp.store.db, b, []string{"authorized"}, "expired", b.SecretCT, b.ExpiresAt); err != nil {
+		return a.translateBindingConflict(ctx, b, err)
+	}
+	a.mcp.upstream.dropSession(b.ServiceID, b.Member)
+	a.notifyMCPChanged(ctx, []string{b.Member})
+	return mcpFailure("mcp_binding_expired", "")
+}
+
+// addonRemoteFailure names what a failed call to a plugin's remote server means.
+// A refused connection is settled before this is asked.
+func (a *App) addonRemoteFailure(ctx context.Context, sent bool, risk string, err error) error {
+	if mcpUpstreamStatus(err, http.StatusForbidden) || mcpUpstreamStatus(err, http.StatusUnauthorized) {
+		return addonProblem{Code: "ops_permission_denied"}
+	}
+	if errors.Is(err, errMCPUpstreamDenied) {
+		return err
+	}
+	var upstream *mcpUpstreamError
+	if sent && (!errors.As(err, &upstream) || upstream.status >= http.StatusInternalServerError) {
+		return addonCallInterrupted(risk)
+	}
+	return addonProblem{Code: "ops_upstream_rejected"}
+}
+
 func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpService, tool mcpCatalogTool, args json.RawMessage,
 	en bool, credential mcpCredential, binding mcpBinding, frozen json.RawMessage) (json.RawMessage, error) {
 	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
@@ -382,27 +482,16 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 	if err != nil {
 		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	definition, declared := manifest.Tools[tool.Name]
-	if !declared {
-		var catalog struct {
-			ObservedServers map[string]string `json:"observedToolServers"`
-		}
-		if json.Unmarshal(install.ManifestJSON, &catalog) == nil {
-			definition.Server = catalog.ObservedServers[tool.Name]
-		}
-		if definition.Server == "" && len(manifest.Servers) == 1 {
-			for server := range manifest.Servers {
-				definition.Server = server
-			}
-		}
-		if _, exists := manifest.Servers[definition.Server]; !exists {
-			return nil, addonProblem{Code: "ops_upstream_rejected"}
-		}
-		definition.Risk = "unrated"
+	definition, err := addonToolDefinition(install, manifest, tool.Name)
+	if err != nil {
+		return nil, err
 	}
 	timeout := definition.TimeoutSec
 	if timeout == 0 {
 		timeout = addon.DefaultTimeoutSec
+	}
+	if limit, ok := ctx.Value(addonTimeLimitKey{}).(int); ok {
+		timeout = min(timeout, limit)
 	}
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
@@ -418,99 +507,24 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 	if reconcile := ctx.Value(addonReconcileKey{}); reconcile != nil {
 		meta["com.lumenlan.kite/reconcile"] = reconcile
 	}
-	server := manifest.Servers[definition.Server]
-	var content json.RawMessage
-	var cut bool
-	if server.URL != "" {
-		execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-		defer cancel()
-		service, credential, err = a.addonRemoteService(execCtx, install, service, manifest, server, call.Member, credential)
+	d := addonDispatch{install: install, manifest: manifest, definition: definition, service: service, call: call,
+		tool: tool.Name, args: args, meta: meta, timeout: timeout, en: en}
+	attempt := a.dispatchAddonTool(ctx, d, credential, binding)
+	// Only a tool the manifest declares as reading is sent again, once, with a
+	// renewed token and only while it is the same authorization.
+	if attempt.refused && attempt.err != nil && definition.Risk == "read" && binding.State == "authorized" && signedIn(service, binding) {
+		next, renewed, err := a.renewRefused(ctx, service, call.Member, binding)
 		if err != nil {
 			return nil, err
 		}
-		// Session state is specific to this upstream and installed version.
-		service.addonSessionKey = install.Version + "|" + definition.Server
-		var sent bool
-		err = a.mcp.upstream.withSession(execCtx, service, call.Member, binding.UpdatedAt, credential, false, func(session mcpUpstreamSession) error {
-			sent = true
-			content, _, cut, err = a.mcp.upstream.rpc(execCtx, service, credential, session, "tools/call",
-				map[string]any{"name": tool.Name, "arguments": args, "_meta": meta}, true)
-			return err
-		})
-		if err != nil {
-			if mcpUpstreamStatus(err, http.StatusForbidden) || mcpUpstreamStatus(err, http.StatusUnauthorized) {
-				return nil, addonProblem{Code: "ops_permission_denied"}
-			}
-			if errors.Is(err, errMCPUpstreamDenied) {
-				return nil, err
-			}
-			var upstream *mcpUpstreamError
-			if sent && (!errors.As(err, &upstream) || upstream.status >= http.StatusInternalServerError) {
-				return nil, addonCallInterrupted(definition.Risk)
-			}
-			return nil, addonProblem{Code: "ops_upstream_rejected"}
+		defer next.Ops.Close()
+		if renewed.AuthEpoch != binding.AuthEpoch || renewed.ItemID != binding.ItemID {
+			return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 		}
-	} else {
-		if install.RunKind != "machine" && install.RunKind != "cloud" {
-			return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-		}
-		localCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout+10)*time.Second)
-		defer cancel()
-		// Secret fields travel sealed (or in the runner request body); the
-		// rest go in _meta under the same key, and the host merges them.
-		secretValues, plainValues := addonCredentialValues(manifest, credential)
-		if len(plainValues) > 0 {
-			meta[addonCredentialsMeta] = addonCredentialStrings(plainValues)
-		}
-		metaJSON, err := json.Marshal(meta)
-		if err != nil {
-			return nil, err
-		}
-		var secrets []byte
-		if len(secretValues) > 0 {
-			secrets, err = json.Marshal(addonCredentialStrings(secretValues))
-			if err != nil {
-				return nil, err
-			}
-			defer clear(secrets)
-		}
-		invoke := wire.AddonInvoke{
-			ReqID: uuid.NewString(), InstallID: install.ID, Version: install.Version, Server: definition.Server,
-			Tool: tool.Name, Arguments: args, Meta: metaJSON, TimeoutMs: timeout * 1000,
-		}
-		if install.RunKind == "machine" {
-			content, err = a.addonInvokeDaemon(localCtx, install, definition.Risk, invoke, secrets)
-		} else {
-			key := addonPendingKey{id: invoke.ReqID}
-			a.addonInvokes.add(key, install.ID, install.Version)
-			defer a.addonInvokes.remove(key)
-			current, loadErr := a.addons.getInstall(localCtx, install.ID)
-			if loadErr != nil || current.Version != install.Version || current.RunKind != "cloud" {
-				return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
-			}
-			if err := a.addonInvocationState(localCtx, current); err != nil {
-				return nil, err
-			}
-			budget, enough := addonBudget(localCtx, invoke.TimeoutMs)
-			if !enough {
-				return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
-			}
-			invoke.BudgetMs = budget
-			reply, callErr := a.addonRunnerRequest(localCtx, install, &invoke, secrets)
-			if callErr != nil {
-				var problem addonProblem
-				if errors.As(callErr, &problem) {
-					return nil, callErr
-				}
-				return nil, addonCallInterrupted(definition.Risk)
-			}
-			content, err = addonResult(reply.Result, definition.Risk)
-		}
-		if err != nil {
-			return nil, err
-		}
+		binding = renewed
+		attempt = a.dispatchAddonTool(ctx, d, next, binding)
 	}
-	return formatAddonResult(content, service.DisplayName, definition.Risk, en, cut, credential)
+	return a.settleAddonAttempt(ctx, d, binding, attempt)
 }
 
 func formatAddonResult(content json.RawMessage, displayName, risk string, en, cut bool, credential mcpCredential) (json.RawMessage, error) {
@@ -526,8 +540,11 @@ func formatAddonResult(content json.RawMessage, displayName, risk string, en, cu
 	}
 	if json.Unmarshal(safe, &result) == nil && result.IsError {
 		code := result.Detail.Code
+		if strings.HasPrefix(code, "fetch_") {
+			return safe, addonProblem{Code: hostFetchFailure(code, risk)}
+		}
 		switch code {
-		case "mcp_input_invalid", "not_found", "ops_permission_denied", "ops_upstream_rejected",
+		case "mcp_input_invalid", "not_found", "ops_permission_denied", "ops_upstream_rejected", "credential_rejected",
 			"server_sold_out", "server_insufficient_balance", "server_quota_exceeded", "server_release_blocked",
 			"server_billing_unknown", "ops_readback_mismatch", "ops_preview_stale", "server_quote_expired", "ops_outcome_unknown":
 		default:
@@ -609,12 +626,29 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 			return preview, err
 		}
 		defer credential.Ops.Close()
+		// A connection that ended, or no longer covers this version, would only
+		// produce a card nobody can carry out. A shared credential has none.
+		if binding.ServiceID != "" {
+			switch connectionStatus(install, manifest, service, binding, mcpNow()) {
+			case "expired":
+				return preview, mcpFailure("mcp_binding_expired", "")
+			case "not_connected":
+				return preview, mcpFailure("mcp_binding_required", "")
+			}
+		}
 		active = &opsCredentialExecution{credential: credential, binding: binding}
+	}
+	if called, err := addonToolDefinition(install, manifest, tool.Name); err == nil {
+		if _, ok := hostFetch(manifest, called.Server, active.binding.MethodID); ok {
+			if err := a.addonFetchReady(ctx, install); err != nil {
+				return preview, err
+			}
+		}
 	}
 	var old opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &old)
 	preview.QuoteRef, preview.ServerQuote = old.QuoteRef, old.ServerQuote
-	bindingVersion := []byte(strconv.FormatInt(active.binding.UpdatedAt, 10))
+	bindingVersion := []byte(strconv.FormatInt(active.binding.version(), 10))
 	if definition.PreviewTool == "" {
 		preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, []byte(opsDigest([]byte(install.Version), bindingVersion, nil)))
 		return preview, nil
@@ -625,6 +659,7 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 	backing := mcpCatalogTool{Name: definition.PreviewTool, Risk: "read", ReadOnly: true}
 	body, err := a.executeAddonTool(ctx, call, service, backing, args, false, active.credential, active.binding, old.addonFrozenPreview())
 	if err != nil {
+		_, err = a.explainMissingPermission(ctx, service, active.binding, a.agentLocaleOf(call.SessionID) == agenttext.EN, nil, err)
 		return preview, err
 	}
 	var result struct {
@@ -697,12 +732,9 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 		_, _ = a.opsCalls().db.ExecContext(writeCtx, "UPDATE ops_calls SET args_ct=NULL WHERE id=? AND status='succeeded'", call.ID)
 		return
 	}
-	call.Status, call.Code, call.Result = status, "", nil
+	call.Status, call.Code = status, ""
 	call.retainArgs = status == "succeeded"
-	// Same bound as recordOpsOutcome: a larger result is not stored.
-	if len(response.Structured.Result) <= 16<<10 {
-		call.Result = response.Structured.Result
-	}
+	call.Result = boundOpsResult(response.Structured.Result, false)
 	if status == "failed" {
 		call.Code = "ops_upstream_rejected"
 	}

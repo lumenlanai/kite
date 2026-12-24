@@ -451,4 +451,119 @@ func TestDaemonSlowFrameDoesNotBlockReplies(t *testing.T) {
 		writeDaemonFrame(t, socket, file)
 		ingressExpectFrame(t, web, wire.TypeFileTreeResponse, "file tree reply waited for the full reliable queue")
 	})
+
+	t.Run("reconnect", func(t *testing.T) {
+		a := newTestApp()
+		const owner, M1, M2 = "userA", "M1", "M2"
+		seedOwnedMachine(a, owner, M1, "")
+		seedOwnedMachine(a, owner, M2, "")
+		entered, resume := make(chan struct{}), make(chan struct{})
+		releaseAudit := sync.OnceFunc(func() { close(resume) })
+		defer releaseAudit()
+		var blockOnce sync.Once
+		a.audit = ingressAuditFixture{AuditSink: a.audit, log: func(entry AuditEntry) {
+			if entry.Kind == AuditAgentsInstall {
+				blockOnce.Do(func() {
+					close(entered)
+					<-resume
+				})
+			}
+		}}
+		helloFrame := func(machine, host string) wire.Frame {
+			return mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Hostname: host, Version: "v0.51.0"})
+		}
+		conn1 := openDaemonWS(t, a, M1)
+		frames1 := startDaemonFrameLog(conn1)
+		writeDaemonFrame(t, conn1, helloFrame(M1, "host-M1-first"))
+		frames1.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 3*time.Second)
+		writeDaemonFrame(t, conn1, install)
+		srvTestWait(t, entered, 3*time.Second, "daemon install audit did not block")
+		c1, _ := a.hub.DaemonConn(M1)
+		if c1 == nil {
+			t.Fatal("M1 has no registered connection")
+		}
+		oldWait, oldHook := daemonAdmissionGateWait, admissionGateWaitHook
+		daemonAdmissionGateWait = 2 * time.Second
+		waitingM1 := make(chan struct{})
+		var waitOnce sync.Once
+		admissionGateWaitHook = func(machine string) {
+			if machine == M1 {
+				waitOnce.Do(func() { close(waitingM1) })
+			}
+		}
+		t.Cleanup(func() { daemonAdmissionGateWait, admissionGateWaitHook = oldWait, oldHook })
+		conn2 := openDaemonWS(t, a, M1)
+		conn2Ack, conn2Closed := make(chan struct{}, 1), make(chan struct{}, 1)
+		go func() {
+			for {
+				var f wire.Frame
+				if err := conn2.ReadJSON(&f); err != nil {
+					close(conn2Closed)
+					return
+				}
+				if f.Type == wire.TypeHelloAck {
+					conn2Ack <- struct{}{}
+				}
+			}
+		}()
+		writeDaemonFrame(t, conn2, helloFrame(M1, "host-M1-second"))
+		srvTestWait(t, waitingM1, 3*time.Second, "M1 second connection did not wait for the gate")
+		connM2 := openDaemonWS(t, a, M2)
+		framesM2 := startDaemonFrameLog(connM2)
+		writeDaemonFrame(t, connM2, helloFrame(M2, "host-M2-first"))
+		framesM2.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 3*time.Second)
+		select {
+		case <-conn2Ack:
+			t.Fatal("M1 second connection received hello.ack while waiting for the gate")
+		case <-conn2Closed:
+			t.Fatal("M1 second connection was closed before M2 was admitted")
+		default:
+		}
+		select {
+		case <-conn2Closed:
+		case <-time.After(4 * time.Second):
+			t.Fatal("rejected M1 connection was not closed")
+		}
+		select {
+		case <-conn2Ack:
+			t.Fatal("rejected M1 connection received hello.ack")
+		default:
+		}
+		if cur, ok := a.hub.DaemonConn(M1); !ok || cur != c1 {
+			t.Fatal("rejected M1 connection replaced the current connection")
+		}
+		if m, ok := a.registry.Get(M1); !ok || !m.Online {
+			t.Fatal("M1 went offline after rejecting its second connection")
+		}
+		p := a.agentKeyPeerFor(M1, owner, c1, wire.Hello{})
+		peerFrame := wire.Frame{Type: "test.reconnect.peer", Payload: json.RawMessage(`{"ok":true}`)}
+		sentCh := make(chan bool, 1)
+		go func() {
+			var sent bool
+			a.Identity().WithIdentityLock(func() { sent = p.Send(peerFrame) })
+			sentCh <- sent
+		}()
+		select {
+		case sent := <-sentCh:
+			if !sent {
+				t.Fatal("AgentKeyPeer.Send returned false while the gate was held")
+			}
+		case <-time.After(300 * time.Millisecond):
+			t.Fatal("AgentKeyPeer.Send waited for the machine gate while identityMu was held")
+		}
+		frames1.wait(t, func(f wire.Frame) bool { return f.Type == peerFrame.Type }, 2*time.Second)
+		releaseAudit()
+		conn3 := openDaemonWS(t, a, M1)
+		frames3 := startDaemonFrameLog(conn3)
+		writeDaemonFrame(t, conn3, helloFrame(M1, "host-M1-third"))
+		frames3.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 4*time.Second)
+		srvTestEventually(t, func() bool {
+			current, ok := a.hub.DaemonConn(M1)
+			if !ok || current == c1 {
+				return false
+			}
+			m, ok := a.registry.Get(M1)
+			return ok && m.Hostname == "host-M1-third"
+		}, 2*time.Second, "third M1 connection did not replace the first")
+	})
 }

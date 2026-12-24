@@ -30,6 +30,11 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+// convReplayPassLimit only guards against a replay that hangs. A pass over the
+// large fixture takes about 1 s, but about 9 s under -race on an idle runner and
+// more beside other packages, so the guard sits at ten times the idle figure.
+const convReplayPassLimit = 90 * time.Second
+
 func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	fixture := loadReopenLarge(t)
 	var positions []convproj.Line
@@ -300,7 +305,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	finish := func(link *RelayLink, complete bool, state wire.ConvStreamState, refuse bool) {
 		t.Helper()
 		opens, refused, reanchored := 0, 0, 0
-		for deadline := time.After(20 * time.Second); ; {
+		for deadline := time.After(convReplayPassLimit); ; {
 			select {
 			case f := <-link.send:
 				value, _ := link.convStreams.Load("stream-test")
@@ -313,7 +318,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 						t.Fatalf("unexpected orphan open: %+v", req)
 					}
 					opens++
-					deadline = time.After(20 * time.Second) // each replay pass has the same time
+					deadline = time.After(convReplayPassLimit) // each replay pass has the same time
 					uploader.onState(state)
 				case f.Type == "conv.ingest" && f.Decode(&batch) == nil:
 					if refuse && refused == 0 && len(batch.Reanchor) > 0 {
@@ -703,6 +708,59 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	}
 	if _, pending := stream.pending[snap.Turn.Seq]; pending {
 		t.Fatal("running turn entered the upload queue")
+	}
+	// 入库流重新回到 opening 时，带编号的 Tail 按原请求号收到 snapshot_busy；回到 streaming 后收到 tail=true 的尾页；
+	// 入库能力没协商下来时流会一直停在 opening，不拒绝，照常回快照。
+	var sent []wire.Frame
+	session.sup = NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) { sent = append(sent, f) }, nil, zap.NewNop())
+	t.Cleanup(session.sup.CloseAll)
+	setMode := func(mode string, negotiated bool) {
+		stream.mu.Lock()
+		stream.mode = mode
+		stream.mu.Unlock()
+		link.convStoreAck.Store(negotiated)
+	}
+	setMode(convStreamOpening, true)
+	session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-opening", Tail: true})
+	setMode(convStreamOpening, false)
+	session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-unnegotiated", Tail: true})
+	setMode(convStreamStreaming, true)
+	session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-streaming", Tail: true})
+	var denied wire.ConvSnapshotDenied
+	var plain, tailed wire.ConvSnapshot
+	if len(sent) != 3 || sent[0].Type != wire.TypeConvSnapshotDenied || sent[0].Decode(&denied) != nil ||
+		denied.RequestID != "tail-opening" || denied.Reason != wire.ConvSnapshotDeniedBusy ||
+		sent[1].Type != wire.TypeConvSnapshot || sent[1].Decode(&plain) != nil || plain.RequestID != "tail-unnegotiated" || plain.Tail ||
+		sent[2].Type != wire.TypeConvSnapshot || sent[2].Decode(&tailed) != nil || tailed.RequestID != "tail-streaming" || !tailed.Tail {
+		t.Fatalf("tail around the opening stream was answered with %d frames, denied %+v, unnegotiated tail=%t, streaming tail=%t", len(sent), denied, plain.Tail, tailed.Tail)
+	}
+	// 流在 opening 与 streaming 之间来回切（如确认被拒后重建）时，每个带编号的 Tail 只会得到 busy 或 tail=true 的尾页，不会得到网页要丢掉的整窗。
+	sent = nil
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for mode := convStreamOpening; ; mode = map[string]string{convStreamOpening: convStreamStreaming, convStreamStreaming: convStreamOpening}[mode] {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			stream.mu.Lock()
+			stream.mode = mode
+			stream.mu.Unlock()
+		}
+	}()
+	for range 300 {
+		session.emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: "tail-flip", Tail: true})
+	}
+	close(stop)
+	<-stopped
+	setMode(convStreamStreaming, true)
+	for _, f := range sent {
+		var snap wire.ConvSnapshot
+		if f.Type != wire.TypeConvSnapshotDenied && (f.Type != wire.TypeConvSnapshot || f.Decode(&snap) != nil || !snap.Tail) {
+			t.Fatalf("tail while the stream flipped was answered with %s, tail=%t", f.Type, snap.Tail)
+		}
 	}
 	stream.force = true
 	stream.flush(time.Now())
@@ -1255,9 +1313,9 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	sup.log = log
 	synctest.Test(t, func(t *testing.T) {
 		link := &RelayLink{log: log, send: make(chan linkItem, 1)}
-		sup.emitTimed = func(f wire.Frame, exit string) emitTiming {
+		sup.emitScanned = func(sf scannedFrame) emitTiming {
 			time.Sleep(310 * time.Millisecond) // Virtual time spent at the send boundary.
-			return link.emitTimed(f, exit)
+			return link.emitScanned(sf)
 		}
 		sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "slow-send", Limit: 60})
 		rows := logs.FilterMessage("对话快照偏慢").TakeAll()
@@ -1268,7 +1326,7 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	})
 	now := time.Now()
 	link := &RelayLink{cfg: &Config{Heartbeat: time.Hour}, log: log, send: make(chan linkItem, 3), queueNow: func() time.Time { return now }}
-	sup.emitTimed = link.emitTimed
+	sup.emitScanned = link.emitScanned
 	sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "queue-first", Limit: 60})
 	tree, _ := wire.NewFrame("file.tree.response", wire.FileTreeResponse{ReqID: "tree-after-snapshot", Root: "/home/user/work"})
 	link.emit(tree)

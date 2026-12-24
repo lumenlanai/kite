@@ -78,3 +78,10 @@ export function mockReadiness(machineId: string, agent: string, scene: MockReadi
     })(),
   }
 }
+
+/** 夹具里的「现场重查」。夹具页把 mockReadinessCheck.held 置真后，一直等到页面收到 kite:mock-readiness 事件才给结果，用来看检查很慢时的样子。 */
+export async function mockReadinessCheck(machineId: string, agent: string): Promise<AgentReadiness> {
+  if (mockReadinessCheck.held) await new Promise((done) => window.addEventListener('kite:mock-readiness', done, { once: true }))
+  return mockReadiness(machineId, agent)
+}
+mockReadinessCheck.held = false

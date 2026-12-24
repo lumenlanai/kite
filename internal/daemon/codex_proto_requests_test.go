@@ -406,12 +406,78 @@ func TestCodexApprovalCardWritesDecisionBack(t *testing.T) {
 	})
 }
 
+// checkCodexPermissionReadback 回放录制帧核对权限读回：归档用启动时的名字、没录过的值算跟不上、
+// 没提到时沿用、untrusted（录到的续接响应）是 custom。
+func checkCodexPermissionReadback(t *testing.T, version string) {
+	r := newCodexProtoRig(t, version)
+	drained := make(chan struct{})
+	r.cs.effect(func() { close(drained) })
+	<-drained
+	r.sup.mu.Lock()
+	meta := r.sup.sessMeta[r.ps.sessionID]
+	meta.permissionMode = wire.PermissionModeAttended
+	r.sup.sessMeta[r.ps.sessionID] = meta
+	r.sup.mu.Unlock()
+	r.sup.prepareRuntimeOptions(r.ps.sessionID, meta, false, true)
+	expect := func(live string, tracked bool) {
+		t.Helper()
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case f := <-r.frames:
+				var ev wire.SessionRuntimeOptions
+				if f.Type != wire.TypeSessionRuntimeOptions || f.Decode(&ev) != nil {
+					continue
+				}
+				if ev.Options.PermissionTracked == nil || *ev.Options.PermissionTracked != tracked || ev.Options.PermissionLive != live {
+					t.Fatalf("读回 = %q %v，应为 %q %v", ev.Options.PermissionLive, ev.Options.PermissionTracked, live, tracked)
+				}
+				return
+			case <-timeout:
+				t.Fatalf("没有等到读回 %q %v", live, tracked)
+			}
+		}
+	}
+	const name = "thread/settings/updated"
+	recorded := r.srv.frames[name]
+	push := func(change func(settings map[string]any)) {
+		var frame map[string]any
+		if err := json.Unmarshal(recorded, &frame); err != nil {
+			t.Fatal(err)
+		}
+		change(frame["params"].(map[string]any)["threadSettings"].(map[string]any))
+		raw, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.srv.frames[name] = raw
+		r.srv.push(name, nil)
+	}
+	sandbox := func(kind string) func(map[string]any) {
+		return func(s map[string]any) { s["sandboxPolicy"] = map[string]any{"type": kind} }
+	}
+	push(func(map[string]any) {})
+	expect("attended", true)
+	push(sandbox("dangerFullAccess"))
+	expect("", false)
+	push(sandbox("readOnly"))
+	expect("readOnly", true)
+	push(func(s map[string]any) {
+		delete(s, "approvalPolicy")
+		delete(s, "approvalsReviewer")
+		delete(s, "sandboxPolicy")
+	})
+	r.srv.dropConn()
+	expect("custom", true)
+}
+
 // 切模型与思考深度：thread/settings/update 一次，结论按 codex 广播回来的设置；不打 /model、不按键。
 // 换成后 app-server 重起续接线程时带上新设置（之后的轮用新模型）；读回不是要的那个就是没换成，等不到读回是未确认。
 func TestCodexSwitchModelReadsBackSettings(t *testing.T) {
 	for _, version := range codexReplayVersions() {
 		t.Run(version, func(t *testing.T) {
 			ensureCodexReplayVersion(t, version)
+			checkCodexPermissionReadback(t, version)
 			r := newCodexProtoRig(t, version)
 			r.srv.handle("thread/settings/update", func(q *codexReplayReq) {
 				q.reply("thread/settings/update.result", nil)
@@ -428,6 +494,19 @@ func TestCodexSwitchModelReadsBackSettings(t *testing.T) {
 			if again := r.sup.SwitchModel(wire.SessionSwitchModel{SessionID: r.ps.sessionID, RequestID: "sw-1", Model: "gpt-6.1-sol-c", Effort: "low"}); again.Outcome != res.Outcome || len(r.srv.callsOf("thread/settings/update")) != 1 {
 				t.Fatalf("同一请求重发应原样回报、不再发：%+v", again)
 			}
+			r.sup.modelKeys, r.sup.modelCatalog = func() bool { return true }, func(string) []wire.ModelOption {
+				return []wire.ModelOption{{Key: "openai/gpt-6.1-sol-c", Provider: "openai", Model: "gpt-6.1-sol-c", Native: "gpt-6.1-sol-c"}}
+			}
+			if keyed := r.sup.SwitchModel(wire.SessionSwitchModel{SessionID: r.ps.sessionID, RequestID: "sw-key", Model: "openai/gpt-6.1-sol-c", Effort: "low"}); keyed.Outcome != wire.SwitchOutcomeApplied || keyed.Model != "openai/gpt-6.1-sol-c" {
+				t.Fatalf("规范键换模型的回执应是键：%+v", keyed)
+			}
+			if calls := r.srv.callsOf("thread/settings/update"); len(calls) != 2 || calls[1].Params["model"] != "gpt-6.1-sol-c" {
+				t.Fatalf("协议请求应收到原生值：%+v", calls)
+			}
+			if bad := r.sup.SwitchModel(wire.SessionSwitchModel{SessionID: r.ps.sessionID, RequestID: "sw-bad", Model: "openai/missing"}); bad.Outcome != wire.SwitchOutcomeNotApplied || bad.Reason != wire.SwitchReasonModelNotListed || len(r.srv.callsOf("thread/settings/update")) != 2 {
+				t.Fatalf("目录里没有的键应拒绝且不发协议请求：%+v", bad)
+			}
+			r.sup.modelKeys, r.sup.modelCatalog = nil, nil
 			r.srv.dropConn()
 			resumes := r.srv.waitCalls("thread/resume", 1)
 			cfg, _ := resumes[0].Params["config"].(map[string]any)

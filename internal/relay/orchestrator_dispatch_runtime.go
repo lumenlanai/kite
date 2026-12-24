@@ -178,7 +178,9 @@ type ActionResourceTargetSnapshot struct {
 	// 这里的是给领队看的参考。混成一处只会让两边说法打架。
 	AvailableModels  []string `json:"-"`
 	AvailableEfforts []string `json:"-"`
-	Reason           string   `json:"reason,omitempty"`
+	// ModelLabels 是上面默认与可换模型的「取值 → 显示名」，给领队提示词在原值后附上给人看的名字；不下发 web。
+	ModelLabels map[string]string `json:"-"`
+	Reason      string            `json:"reason,omitempty"`
 	// ReportChannel 是 daemon 自报的「这一家在这台机器上交不交得回工作报告」
 	// （wire.ReportChannel*，空 = 旧 daemon 没报）。**内部判据，不下发 web**——
 	// 用户该看到的是 Reason 翻出来的那句人话。

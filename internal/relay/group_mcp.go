@@ -2,14 +2,11 @@ package relay
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"strings"
 	"time"
 
-	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -257,12 +254,6 @@ func (a *App) groupWait(ctx context.Context, who groupCaller, in groupToolInput)
 	}
 }
 
-type groupPreview struct {
-	owner, caller, method string
-	raw                   json.RawMessage
-	expires               time.Time
-}
-
 func (a *App) agentGroupTool(ctx context.Context, c agentCredential, method string, raw json.RawMessage) (result any, err error) {
 	defer func() {
 		if err != nil {
@@ -270,44 +261,37 @@ func (a *App) agentGroupTool(ctx context.Context, c agentCredential, method stri
 		}
 	}()
 	who := groupCaller{Owner: c.Owner, SessionID: callerSessionOf(c)}
-	var preview struct {
-		GroupID           string              `json:"groupId"`
-		ConfirmationToken string              `json:"confirmationToken"`
-		Members           groupMembersRequest `json:"members"`
-		Add               groupMembersRequest `json:"add"`
-		Retry             []string            `json:"retry"`
-	}
-	if json.Unmarshal(raw, &preview) != nil {
-		return nil, errInvalidArguments
-	}
-	if preview.ConfirmationToken != "" {
-		if method != sessiontools.GroupCreate && method != sessiontools.GroupUpdateMembers {
+	switch method {
+	case sessiontools.GroupCreate:
+		// 只拉已有对话建群不新开对话，直接建；要新开对话才发卡。
+		var create groupCreateInput
+		if json.Unmarshal(raw, &create) == nil && len(create.Members.New) == 0 {
+			return a.callGroupService(ctx, who, method, raw)
+		}
+		return a.groupRequestCreate(ctx, c, raw)
+	case sessiontools.GroupUpdateMembers:
+		var update groupUpdateMembersInput
+		if json.Unmarshal(raw, &update) != nil {
 			return nil, errInvalidArguments
 		}
-		var fields map[string]json.RawMessage
-		_ = json.Unmarshal(raw, &fields)
-		delete(fields, "idempotencyKey")
-		if len(fields) != 1 || who.SessionID != "" {
+		if len(update.Add.New)+len(update.Add.Pick)+len(update.Retry) == 0 {
+			return a.callGroupService(ctx, who, method, raw)
+		}
+		input, err := a.consentToolInput(ctx, c, method, raw)
+		if err != nil {
+			return nil, err
+		}
+		id, replay, err := a.lookupConsent(ctx, c, approvalGroupAddMember, input)
+		if err != nil || replay != nil {
+			return replay, err
+		}
+		var target struct {
+			GroupID string `json:"groupId"`
+		}
+		if json.Unmarshal(input.Raw, &target) != nil {
 			return nil, errInvalidArguments
 		}
-		key := digest.SHA256Hex(preview.ConfirmationToken)
-		a.groups.previewMu.Lock()
-		plan, found := a.groups.previews[key]
-		if found && plan.owner == c.Owner && plan.caller == c.ID && plan.method == method {
-			delete(a.groups.previews, key)
-		} else {
-			found = false
-		}
-		a.groups.previewMu.Unlock()
-		if !found || time.Now().After(plan.expires) {
-			return nil, errors.New("preview_stale")
-		}
-		return a.callGroupService(ctx, who, method, plan.raw)
-	}
-	members := preview.Members.New
-	if method == sessiontools.GroupUpdateMembers {
-		members = preview.Add.New
-		g, err := a.groups.store.get(ctx, c.Owner, preview.GroupID)
+		g, err := a.groups.store.get(ctx, c.Owner, target.GroupID)
 		if err != nil {
 			return nil, err
 		}
@@ -315,25 +299,13 @@ func (a *App) agentGroupTool(ctx context.Context, c agentCredential, method stri
 		if err != nil {
 			return nil, err
 		}
-		if who.SessionID != "" && (len(members) > 0 || len(preview.Add.Pick) > 0 || len(preview.Retry) > 0) {
-			if !member.CanInvite {
-				return nil, errGroupOwnerRequired
-			}
-			return a.groupRequestInvite(ctx, c, g, raw)
+		if who.SessionID != "" && (!member.CanInvite || len(update.Retry)+len(update.Remove) != 0) {
+			return nil, errGroupInviteDenied
 		}
-		for _, id := range preview.Retry {
-			if m := g.Members[id]; m.JoinState == "failed" {
-				members = append(members, m.Start)
-			}
-		}
+		return a.groupRequestInvite(ctx, c, g, id, input, update)
+	default:
+		return a.callGroupService(ctx, who, method, raw)
 	}
-	if method == sessiontools.GroupCreate && who.SessionID != "" && len(members) > 0 {
-		return a.groupRequestCreate(ctx, c, raw)
-	}
-	if (method == sessiontools.GroupCreate || method == sessiontools.GroupUpdateMembers) && len(members) > 0 {
-		return a.newGroupPreview(ctx, c, method, raw, members)
-	}
-	return a.callGroupService(ctx, who, method, raw)
 }
 
 // groupResolveNew resolves each new member's effective start options the way
@@ -341,6 +313,7 @@ func (a *App) agentGroupTool(ctx context.Context, c agentCredential, method stri
 func (a *App) groupResolveNew(ctx context.Context, owner string, members []groupMemberStart) ([]map[string]any, error) {
 	effective := make([]map[string]any, 0, len(members))
 	for _, member := range members {
+		member.Model, _ = a.readStoredModel(ctx, owner, member.MachineID, member.Agent, member.Model)
 		eff, err := a.resolveDispatch(ctx, owner, member.MachineID, dispatchRequest{Tier: member.Tier, Agent: member.Agent, Model: member.Model, Effort: member.Effort})
 		if err != nil {
 			return nil, err
@@ -348,45 +321,18 @@ func (a *App) groupResolveNew(ctx context.Context, owner string, members []group
 		if code := a.checkAgentLaunch(owner, member.MachineID, eff.Agent, false, true); code != "" {
 			return nil, errors.New(code)
 		}
-		effective = append(effective, map[string]any{
+		item := map[string]any{
 			"machineId": member.MachineID, "workspace": a.withDefaultWorkspace(member.MachineID, member.Workspace), "effective": eff,
-		})
+		}
+		if fields := a.modelFieldsOf(ctx, owner, member.MachineID, eff.Agent, eff.Model, "", ""); fields.Model != "" {
+			item["model"], item["modelLabel"] = fields.Model, fields.ModelLabel
+			if fields.Provider != "" {
+				item["provider"], item["providerLabel"] = fields.Provider, fields.ProviderLabel
+			}
+		}
+		effective = append(effective, item)
 	}
 	return effective, nil
-}
-
-func (a *App) newGroupPreview(ctx context.Context, c agentCredential, method string, raw json.RawMessage, members []groupMemberStart) (any, error) {
-	effective, err := a.groupResolveNew(ctx, c.Owner, members)
-	if err != nil {
-		return nil, err
-	}
-	budget, _, denied := a.gateProvider().Concurrency(ctx, c.Owner, ext.GateDispatchPreview)
-	if denied != nil {
-		return nil, errors.New(denied.Code)
-	}
-	running, err := a.runningSessionCountForActorChecked(c.Owner)
-	if err != nil {
-		return nil, err
-	}
-	remaining, _ := concurrentSlots(budget, running)
-	token := rand.Text()
-	expiry := time.Now().Add(5 * time.Minute)
-	a.groups.previewMu.Lock()
-	defer a.groups.previewMu.Unlock()
-	if a.groups.previews == nil {
-		a.groups.previews = make(map[string]groupPreview)
-	}
-	for key, p := range a.groups.previews {
-		if time.Now().After(p.expires) {
-			delete(a.groups.previews, key)
-		}
-	}
-	if len(a.groups.previews) >= 256 {
-		return nil, errors.New("preview_unavailable")
-	}
-	a.groups.previews[digest.SHA256Hex(token)] = groupPreview{owner: c.Owner, caller: c.ID, method: method, raw: raw, expires: expiry}
-	return map[string]any{"status": "confirmation_required", "confirmationToken": token, "members": effective, "expiresAt": expiry,
-		"concurrentSlotsRequired": len(members), "concurrentSlotsRemaining": remaining}, nil
 }
 
 func groupMethod(name string) string {

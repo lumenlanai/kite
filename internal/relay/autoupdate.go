@@ -817,7 +817,7 @@ func (a *App) evaluateAutoLocked(machineID string, hello wire.Hello, windowNow t
 			holds[i].Target = target
 		}
 		reasons = holds
-		if wire.HasCap(hello.Caps, wire.CapSessionUpgradeShutdown) && !shellsReleased {
+		if !shellsReleased {
 			a.maybeOpenUpdateWindowLocked(machineID, target, windowNow)
 		}
 		if !at.IsZero() {

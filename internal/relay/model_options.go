@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -189,7 +188,7 @@ func modelAllowed(options []string, model string) bool {
 func (a *App) checkSessionModel(ctx context.Context, machineID, agent, model string) string {
 	model = strings.TrimSpace(model)
 	if a.teamPolicy().TeamWorkspaceMachine(machineID) {
-		if err := a.teamPolicy().CheckTeamWorkspaceModel(ctx, machineID, agent, model, "", "interactive"); err != nil {
+		if err := a.checkTeamModel(ctx, machineID, agent, model, "", "interactive"); err != nil {
 			return err.Error()
 		}
 		return ""
@@ -324,6 +323,8 @@ type modelCatalog struct {
 	modelLabels                 map[string]string
 	defaultModel, defaultEffort string
 	readState, reason           string
+	// options 是与 models 同序同键的目录项（含 Native，只在 relay 内部用；发往网页前经 publicModelOptions 去掉）。
+	options []wire.ModelOption
 }
 
 // modelCatalogOf projects one generation of the daemon's model facts for every
@@ -352,7 +353,8 @@ func (a *App) modelCatalogOf(ctx context.Context, machine string, info AgentInfo
 	if a.acpModelRow(machine, info.Name) {
 		catalog.readState, catalog.reason = acpModelsReadState(info, len(catalog.models) > 0)
 	}
-	_, catalog.modelEfforts = verifiedModelFacts(info.Name, catalog.models)
+	catalog.options = optionsForModels(catalog.models, info.ModelOptions, nil)
+	_, catalog.modelEfforts = verifiedModelFacts(info.Name, catalog.models, catalog.options)
 	for _, model := range catalog.models {
 		if values, ok := matrix[model]; ok {
 			if catalog.modelEfforts == nil {
@@ -361,17 +363,26 @@ func (a *App) modelCatalogOf(ctx context.Context, machine string, info AgentInfo
 			catalog.modelEfforts[model] = normalizeEffortList(values)
 		}
 	}
-	catalog.modelLabels = labelsForModelCatalog(info.Name, catalog.models, catalog.defaultModel, info.ModelLabels)
+	catalog.modelLabels = labelsForModelCatalog(info.Name, catalog.models, catalog.defaultModel, info.ModelLabels, catalog.options)
+	catalog.options = optionsForModels(catalog.models, info.ModelOptions, catalog.modelLabels)
 	return catalog
 }
 
-func labelsForModelCatalog(vendor string, models []string, defaultModel string, reported map[string]string) map[string]string {
+// labelsForModelCatalog 给一批键配显示名：先用上报的，再用各家的命名规则。命名规则按原生 model 部分登记，
+// 所以目录里有显式 provider 的项按目录给的 model 部分去查（不从键里反拆）。
+func labelsForModelCatalog(vendor string, models []string, defaultModel string, reported map[string]string, catalog ...[]wire.ModelOption) map[string]string {
 	var labels map[string]string
 	for _, model := range append(append([]string(nil), models...), defaultModel) {
 		if model == "" {
 			continue
 		}
-		if name := wire.ModelLabelOf(vendor, model, reported); name != "" {
+		name := wire.ModelLabelOf(vendor, model, reported)
+		if name == "" && len(catalog) > 0 {
+			if o, ok := wire.ModelOptionByKey(catalog[0], model); ok && o.Provider != "" && o.Model != "" {
+				name = wire.ModelLabelOf(vendor, o.Model, nil)
+			}
+		}
+		if name != "" {
 			if labels == nil {
 				labels = make(map[string]string)
 			}
@@ -409,9 +420,11 @@ type modelOptionView struct {
 	ModelNotes   map[string]modelNote `json:"modelNotes,omitempty"`
 	ModelEfforts map[string][]string  `json:"modelEfforts,omitempty"`
 	ModelLabels  map[string]string    `json:"modelLabels,omitempty"`
+	// ModelOptions 是与 Models 同序同键的目录视图：逐项给键、厂商、模型、显示名、厂商显示名与分组（去掉原生值）。
+	ModelOptions []wire.ModelOption `json:"modelOptions,omitempty"`
 	// ModelGroups 是按厂商聚合的智能体的「厂商 → 模型」两级展示，新建与换模型共用：
-	// OpenCode 按 `厂商/模型` 的第一个斜杠分，DeepSeek 按 `["厂商","模型"]` 的第一项分，其它智能体不填。
-	// Models 仍是全部完整取值，组内 Models 也是完整原值；组与组内都按清单原顺序。
+	// OpenCode 与 DeepSeek 按目录里显式给出的 provider 分，其它智能体不填。
+	// Models 仍是全部完整取值（键），组内 Models 也是键；组与组内都按清单原顺序。
 	ModelGroups []modelGroupView `json:"modelGroups,omitempty"`
 }
 
@@ -420,46 +433,72 @@ type modelGroupView = ext.ModelGroupView
 
 func (a *App) teamModelOptionRow(ctx context.Context, actor, machine, agent string, online, supported, upgradeRequired bool) modelOptionView {
 	choices := a.teamPolicy().TeamModelOptions(ctx, actor)
-	return modelOptionView{MachineID: machine, Agent: agent, Online: online, Supported: supported, UpgradeRequired: upgradeRequired, DefaultModel: choices.DefaultModel, Models: choices.Models, ModelGroups: choices.ModelGroups, ModelEfforts: choices.ModelEfforts, ReadState: choices.ReadState, Reason: choices.Reason}
+	// 团队目录里的模型是 route/id；对外一律换成规范键（厂商 + 模型），启动与换模型时再由 teamLaunchModel / teamSwitchNative 还原。
+	keys := make([]string, 0, len(choices.Models))
+	options := make([]wire.ModelOption, 0, len(choices.Models))
+	keyOf := make(map[string]string, len(choices.Models))
+	for _, launch := range choices.Models {
+		ref, ok := teamModelRef(launch)
+		if !ok || !ref.Valid() {
+			continue
+		}
+		keyOf[launch] = ref.Key()
+		keys = append(keys, ref.Key())
+		options = append(options, wire.ModelOption{Key: ref.Key(), Provider: ref.Provider, Model: ref.Model, Native: launch, ProviderLabel: builtinProviderLabels[ref.Provider]})
+	}
+	efforts := make(map[string][]string, len(choices.ModelEfforts))
+	for launch, list := range choices.ModelEfforts {
+		if key, ok := keyOf[launch]; ok {
+			efforts[key] = list
+		}
+	}
+	groups := make([]modelGroupView, 0, len(choices.ModelGroups))
+	for _, g := range choices.ModelGroups {
+		converted := modelGroupView{Provider: g.Provider}
+		for _, launch := range g.Models {
+			if key, ok := keyOf[launch]; ok {
+				converted.Models = append(converted.Models, key)
+			}
+		}
+		for _, family := range g.Families {
+			convertedFamily := ext.ModelFamilyGroupView{Family: family.Family, FamilyName: family.FamilyName}
+			for _, launch := range family.Models {
+				if key, ok := keyOf[launch]; ok {
+					convertedFamily.Models = append(convertedFamily.Models, key)
+				}
+			}
+			converted.Families = append(converted.Families, convertedFamily)
+		}
+		groups = append(groups, converted)
+	}
+	if len(efforts) == 0 {
+		efforts = nil
+	}
+	if len(groups) == 0 {
+		groups = nil
+	}
+	return modelOptionView{MachineID: machine, Agent: agent, Online: online, Supported: supported, UpgradeRequired: upgradeRequired, DefaultModel: keyOf[choices.DefaultModel], Models: keys, ModelOptions: publicModelOptions(options), ModelGroups: groups, ModelEfforts: efforts, ReadState: choices.ReadState, Reason: choices.Reason}
 }
 
-// providerModelGroups 按智能体分派厂商分组，保持原顺序；不按厂商聚合的智能体、或没有可分组的值回 nil。
-func providerModelGroups(agent string, models []string) []modelGroupView {
-	var providerOf func(string) string
-	switch {
-	case wire.VendorOf(agent) == "opencode":
-		providerOf = func(m string) string { // I5：第一个斜杠前
-			provider, _, _ := strings.Cut(m, "/")
-			if provider == m {
-				return ""
-			}
-			return provider
-		}
-	case isDSHVendor(agent):
-		providerOf = func(m string) string { // ["厂商","模型"] 的第一项
-			var pair []string
-			if json.Unmarshal([]byte(m), &pair) != nil || len(pair) != 2 || pair[1] == "" {
-				return ""
-			}
-			return pair[0]
-		}
-	default:
+// providerModelGroups 按目录里显式给出的 provider 分厂商组（只对按厂商聚合的 OpenCode 与 DeepSeek），保持原顺序；
+// 其它智能体、或没有可分组的项回 nil。relay 不从键里反拆 provider。
+func providerModelGroups(agent string, options []wire.ModelOption) []modelGroupView {
+	if wire.VendorOf(agent) != "opencode" && !isDSHVendor(agent) {
 		return nil
 	}
 	var groups []modelGroupView
 	at := map[string]int{}
-	for _, m := range models {
-		provider := providerOf(m)
-		if provider == "" {
+	for _, o := range options {
+		if o.Provider == "" {
 			continue
 		}
-		i, seen := at[provider]
+		i, seen := at[o.Provider]
 		if !seen {
 			i = len(groups)
-			at[provider] = i
-			groups = append(groups, modelGroupView{Provider: provider})
+			at[o.Provider] = i
+			groups = append(groups, modelGroupView{Provider: o.Provider})
 		}
-		groups[i].Models = append(groups[i].Models, m)
+		groups[i].Models = append(groups[i].Models, o.Key)
 	}
 	return groups
 }
@@ -469,19 +508,24 @@ type modelNote struct {
 	AutoPermission *bool `json:"autoPermission,omitempty"`
 }
 
-// verifiedModelFacts 从已核实的事实表里挑出这一家这批模型各自的附注与深度档位。
-func verifiedModelFacts(agent string, models []string) (map[string]modelNote, map[string][]string) {
+// verifiedModelFacts 从已核实的事实表里挑出这一家这批模型各自的附注与深度档位（以键为索引）。
+// 事实表按原生 model 部分登记，所以查表时用目录里的 Model，不拿键去查。
+func verifiedModelFacts(agent string, models []string, options []wire.ModelOption) (map[string]modelNote, map[string][]string) {
 	var notes map[string]modelNote
 	var efforts map[string][]string
 	for _, m := range models {
-		if wire.ModelWithoutAutoPermission(agent, m) {
+		part := m
+		if o, ok := wire.ModelOptionByKey(options, m); ok && o.Model != "" {
+			part = o.Model
+		}
+		if wire.ModelWithoutAutoPermission(agent, part) {
 			if notes == nil {
 				notes = map[string]modelNote{}
 			}
 			off := false
 			notes[m] = modelNote{AutoPermission: &off}
 		}
-		if wire.ModelWithoutEffort(agent, m) {
+		if wire.ModelWithoutEffort(agent, part) {
 			if efforts == nil {
 				efforts = map[string][]string{}
 			}
@@ -532,7 +576,7 @@ func (a *App) modelOptionsFor(ctx context.Context, actor string) []modelOptionVi
 					supported, upgradeRequired, catalog.reason = false, false, convproj.ReasonVersionUnsupported
 				}
 			}
-			notes, _ := verifiedModelFacts(info.Name, catalog.models)
+			notes, _ := verifiedModelFacts(info.Name, catalog.models, catalog.options)
 			var cliVersion, readAt string
 			if info.ModelsRead != nil {
 				cliVersion = info.ModelsRead.CLIVer
@@ -545,11 +589,12 @@ func (a *App) modelOptionsFor(ctx context.Context, actor string) []modelOptionVi
 				ModelNotes: notes, ModelEfforts: catalog.modelEfforts, ModelLabels: catalog.modelLabels,
 				MachineID: machine.ID, Agent: info.Name, Online: a.hub != nil && a.hub.DaemonOnline(machine.ID),
 				Models:          catalog.models,
+				ModelOptions:    publicModelOptions(catalog.options),
 				DefaultModel:    catalog.defaultModel,
 				Supported:       supported,
 				UpgradeRequired: upgradeRequired,
 				ReadState:       catalog.readState, Reason: catalog.reason,
-				ModelGroups: providerModelGroups(info.Name, catalog.models),
+				ModelGroups: providerModelGroups(info.Name, catalog.options),
 			})
 		}
 	}

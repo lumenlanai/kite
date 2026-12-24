@@ -15,8 +15,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -74,6 +76,20 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			mcpCheck.NoError(t, rows.Close())
 		}
 	})
+	t.Run("0370 continues partway", func(t *testing.T) {
+		pg, ctx := historyTestMySQL(t)
+		for _, query := range []string{
+			"ALTER TABLE mcp_bindings DROP INDEX ix_mcp_binding_vault",
+			"ALTER TABLE mcp_oauth_flows DROP COLUMN outcome_code, DROP COLUMN finished_at_ms",
+			"DELETE FROM schema_migrations WHERE version='0370_connect_accounts.sql'",
+		} {
+			_, err := pg.db.ExecContext(ctx, query)
+			mcpCheck.NoError(t, err)
+		}
+		// The second run finds the ledger row and only checks the shape.
+		mcpCheck.NoError(t, pg.migrateSequence(ctx))
+		mcpCheck.NoError(t, pg.migrateSequence(ctx))
+	})
 	t.Run("signed preload, failure isolation and a rollback cycle", func(t *testing.T) {
 		// 按生产的严格库策略跑：回填写到别家的表（如插件图标）必须已登记横切。
 		t.Setenv("KITE_RELAY_DB_POLICY", "strict")
@@ -116,6 +132,10 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 					"mcpServers":{"fixture":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}}`)},
 				"skills/fixture/SKILL.md": {Data: []byte("# Migration fixture\n")},
 			}
+			if name == "postmark" { // the one that also runs on a computer
+				files["mcp.json"].Data = []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+					"mcpServers":{"fixture":{"type":"stdio","command":"./bin/server"}}}`)
+			}
 			if name == "aliyun" {
 				files["assets/icon.svg"] = &fstest.MapFile{Data: iconSVG}
 			}
@@ -123,8 +143,12 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			mcpCheck.NoError(t, zipper.Close())
 			artifact := addon.Artifact{Platform: "any", SHA256: digest(archive.Bytes()),
 				URL: addon.PackageOrigin + "/v1/packages/" + name + "/" + pin.Version + "/fixture.zip"}
+			var native bytes.Buffer
+			files["bin/server"] = &fstest.MapFile{Data: []byte("linux-amd64"), Mode: 0o755}
+			zipper = zip.NewWriter(&native)
+			mcpCheck.NoError(t, errors.Join(zipper.AddFS(files), zipper.Close()))
 			release, err := json.Marshal(addon.Release{Name: name, Version: pin.Version, Protocol: "1.0", Source: "official",
-				ManifestSHA256: digest(manifest), Artifacts: []addon.Artifact{artifact, {Platform: "linux-amd64", SHA256: artifact.SHA256,
+				ManifestSHA256: digest(manifest), Artifacts: []addon.Artifact{artifact, {Platform: "linux-amd64", SHA256: digest(native.Bytes()),
 					URL: addon.PackageOrigin + "/v1/packages/" + name + "/" + pin.Version + "/fixture-linux-amd64.zip"}}})
 			mcpCheck.NoError(t, err)
 			sign := func(data []byte) []byte {
@@ -146,6 +170,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			mcpCheck.NoError(t, os.WriteFile(releasePath, release, 0600))
 			mcpCheck.NoError(t, os.WriteFile(filepath.Join(dir, "release.json.sig"), signature, 0600))
 			mcpCheck.NoError(t, os.WriteFile(filepath.Join(preload, artifact.SHA256+".zip"), archive.Bytes(), 0600))
+			mcpCheck.NoError(t, os.WriteFile(filepath.Join(preload, digest(native.Bytes())+".zip"), native.Bytes(), 0600))
 			app.addonPinsForTest = append(app.addonPinsForTest, pin)
 			service := mcpService{ID: "mcp_seed_" + name, Scope: "user", ScopeID: member, Name: name,
 				DisplayName: "Migration fixture", Endpoint: "builtin:" + name, AuthKind: "token",
@@ -380,7 +405,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Equal(t, "installing", enabled.State)
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
 		mcpCheck.Equal(t, installs["github"].ID, prepare.InstallID)
-		// 回滚到旧版期间只改了服务行；再前滚时以服务行为准同步安装行与说明，服务行本身不动。
+		// 回滚到旧版期间只改了服务行；再前滚时把启停带到安装行与说明，运行位置仍按安装行，服务行本身不动。
 		second := seedOwnedMachine(app, member, "m-mcp-second", "")
 		second.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
 		machineID, cloudID := installs["github"].ID, installs["postmark"].ID
@@ -410,9 +435,9 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		moved, err := app.addons.getInstall(ctx, machineID)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "installing", moved.State)
-		mcpCheck.Equal(t, "m-mcp-second", moved.RunMachineID.String)
+		mcpCheck.Equal(t, "m-mcp-fixture", moved.RunMachineID.String)
 		mcpCheck.Equal(t, "enabled", guide(machineID))
-		mcpCheck.NoError(t, groupAwaitFrame(t, second, wire.TypeAddonPrepare).Decode(&prepare))
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
 		mcpCheck.Equal(t, machineID, prepare.InstallID)
 		stopped, err := app.addons.getInstall(ctx, cloudID)
 		mcpCheck.NoError(t, err)
@@ -429,8 +454,38 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Equal(t, installRows, written("addon_installs"))
 		mcpCheck.Equal(t, guideRows, written("skills"))
 		mcpCheck.Len(t, append(collectDaemonFrames(daemon), collectDaemonFrames(second)...), 0)
+		// 迁移来的插件在新版里换到电脑上、另一个停用，之后每次启动都不变。
+		change := func(id string, body gin.H) {
+			t.Helper()
+			reply := web.Request(http.MethodPost, "/v1/plugins/"+id+":set-state", body)
+			mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+		}
+		change(cloudID, gin.H{"state": "active", "runOn": gin.H{"kind": "machine", "machineId": "m-mcp-fixture"}})
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		app.recordAddonPrepareReady("m-mcp-fixture", daemon, wire.AddonReady{InstallID: cloudID, Version: prepare.Version, PrepareID: prepare.PrepareID,
+			PackageSha256: prepare.Artifact.SHA256, Tools: map[string]json.RawMessage{"fixture": json.RawMessage(
+				`{"tools":[{"name":"get_account","inputSchema":{"type":"object"}},{"name":"list_resources","inputSchema":{"type":"object"}}]}`)}})
+		awaitAddonActive(t, app, cloudID)
+		linked, err := app.mcp.store.getService(ctx, relinked)
+		mcpCheck.NoError(t, err)
+		change(linked.AddonInstallID, gin.H{"state": "disabled"})
+		drain(daemon)
+		installRows, serviceRows = written("addon_installs"), written("mcp_services")
+		for range 2 {
+			app.backfillOpsAddons(ctx)
+			kept, err := app.addons.getInstall(ctx, cloudID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, "active machine m-mcp-fixture", kept.State+" "+kept.RunKind+" "+kept.RunMachineID.String)
+			kept, err = app.addons.getInstall(ctx, linked.AddonInstallID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, "disabled cloud", kept.State+" "+kept.RunKind)
+		}
+		mcpCheck.Equal(t, installRows, written("addon_installs"))
+		mcpCheck.Equal(t, serviceRows, written("mcp_services"))
+		mcpCheck.Len(t, append(collectDaemonFrames(daemon), collectDaemonFrames(second)...), 0)
 		mcpCheck.Zero(t, downloads)
 	})
+	t.Run("plugins installed here stay as they are across restarts", testInstalledPluginsSurviveRestart)
 	t.Run("frozen preview and reconciliation", func(t *testing.T) {
 		hooks := &addonMigrationHooks{RelayPlugin: frameTestPlugin{name: "migration-hooks"}}
 		app, router, daemon := setupMCP(t, hooks)
@@ -608,8 +663,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		waiting, err := host.Open(ctx, input)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "awaiting_confirmation", waiting.Status)
-		_, err = app.mcp.store.db.ExecContext(ctx, "UPDATE mcp_bindings SET updated_at_ms=updated_at_ms+1 WHERE service_id=?", service.ID)
-		mcpCheck.NoError(t, err)
+		mcpCheck.NoError(t, app.bindToken(ctx, service, member, "roles-replaced", ""))
 		stale, err := host.Confirm(ctx, member, waiting.CallID, member, get(waiting.CallID).PreviewHash)
 		mcpCheck.Equal(t, "ops_preview_stale", opsFailureCode(err))
 		mcpCheck.Equal(t, "stale", stale.Status)
@@ -672,7 +726,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Equal(t, "failed", read.Status)
 		mcpCheck.Len(t, read.ArgsCT, 0)
 
-		_, denied := app.mcpServicesCall(ctx, mcpSessionIdentity{member: member, via: "external", attended: true}, "", session,
+		_, denied, _ := app.mcpServicesCall(ctx, mcpSessionIdentity{member: member, via: "external", attended: true}, "", session,
 			json.RawMessage(`{"name":"mosaic_invalid"}`))
 		if denied == nil {
 			t.Fatal("expected invalid delegated arguments")
@@ -680,4 +734,95 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Equal(t, "mcp_input_invalid", denied.Code)
 		mcpCheck.Equal(t, "region", denied.Field)
 	})
+}
+
+// testInstalledPluginsSurviveRestart: what a member installed keeps its place,
+// state and pending update when the relay starts again, whether it is ready on
+// a computer, still waits there for an account, or runs in the cloud.
+func testInstalledPluginsSurviveRestart(t *testing.T) {
+	app, router, daemon := setupMCP(t)
+	daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
+	runner := newPluginRunner("fixture-runner-token", t.TempDir())
+	t.Cleanup(func() { _ = runner.host.Close() })
+	app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token",
+		http: &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
+			reply := httptest.NewRecorder()
+			runner.routes().ServeHTTP(reply, r)
+			return reply.Result(), nil
+		})}})
+	web := &signInCase{t: t, router: router}
+	const local = `"mosaic":{"type":"stdio","command":"./bin/server"}`
+	serve := func(name, version, servers, extra, platform string) {
+		serveSignedAddonFixture(t, app, "official", version, extra, addonFixtureOptions{name: name, prefix: name, category: "ops",
+			platform: platform, native: cloudPackageServer, servers: "{" + servers + "}",
+			tools: `{"read":{"risk":"read","server":"mosaic","label":{"en":"Read"}}}`})
+		runner.app.addons.download = app.addons.download
+	}
+	want := map[string]string{
+		"nearby":  "active machine m-mcp-fixture enabled 1.1.1",
+		"waiting": "installing machine m-mcp-fixture disabled ",
+		"faraway": "active cloud  enabled ",
+	}
+	ids := make(map[string]string)
+	stored := func(name string) (addonInstall, mcpService) {
+		t.Helper()
+		install, err := app.addons.getInstall(t.Context(), ids[name])
+		mcpCheck.NoError(t, err)
+		service, err := app.addonService(t.Context(), ids[name])
+		mcpCheck.NoError(t, err)
+		return install, service
+	}
+	for i, name := range []string{"nearby", "waiting", "faraway"} {
+		servers, extra, platform := local, "", "linux-amd64"
+		runOn := wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"}
+		switch name {
+		case "waiting":
+			servers += `,"remote":{"type":"streamable-http","url":"https://mosaic.example/mcp"}`
+			extra = `,"credentials":{"type":"token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+				"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`
+		case "faraway":
+			platform, runOn = addonRunnerPlatform, wire.PluginRunOn{Kind: "cloud"}
+		}
+		serve(name, fmt.Sprintf("1.0.%d", i+1), servers, extra, platform)
+		var preview wire.PluginInstallPreview
+		mcpCheck.NoError(t, json.Unmarshal([]byte(web.do("alice", http.MethodPost, "/v1/plugins/inspect", gin.H{"name": name}, http.StatusOK)), &preview))
+		var installed wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal([]byte(web.do("alice", http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, IdempotencyKey: name, RunOn: runOn}, http.StatusOK)), &installed))
+		ids[name] = installed.Plugin.InstallID
+		if runOn.Kind == "machine" {
+			var prepare wire.AddonPrepare
+			mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+			app.recordAddonPrepareReady("m-mcp-fixture", daemon, wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version,
+				PrepareID: prepare.PrepareID, PackageSha256: prepare.Artifact.SHA256,
+				Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{"type":"object"}}]}`)}})
+		}
+		if name != "waiting" {
+			awaitAddonActive(t, app, ids[name])
+		}
+	}
+	serve("nearby", "1.1.1", local, "", "linux-amd64")
+	web.do("alice", http.MethodPost, "/v1/plugins/"+ids["nearby"]+":check-update", nil, http.StatusOK)
+	installs, services := make(map[string]addonInstall), make(map[string]mcpService)
+	for name, state := range want {
+		install, service := stored(name)
+		installs[name], services[name] = install, service
+		mcpCheck.Equal(t, state, strings.Join([]string{install.State, install.RunKind, install.RunMachineID.String, service.State, install.AvailableVersion.String}, " "))
+	}
+	mcpCheck.Equal(t, "mcp_binding_required", installs["waiting"].Code.String)
+	for range 2 {
+		restarted := NewAppWithDeps(&Config{WebAppBaseURL: "https://kite.example"}, app.log, AppDeps{DB: app.db, SecretBox: app.box, AddonContext: t.Context()})
+		restarted.addonPinsForTest = []addonpins.Pin{{Name: "nearby"}, {Name: "waiting"}, {Name: "faraway"}}
+		restarted.addonRunner.Store(app.addonRunner.Load())
+		computer := seedOwnedMachine(restarted, "user-alice", "m-mcp-fixture", "")
+		computer.addonHost = daemon.addonHost
+		drain(computer)
+		restarted.backfillOpsAddons(t.Context())
+		for name := range want {
+			install, service := stored(name)
+			mcpCheck.Equal(t, installs[name], install)
+			mcpCheck.Equal(t, services[name], service)
+		}
+		mcpCheck.Len(t, collectDaemonFrames(computer), 0)
+	}
 }

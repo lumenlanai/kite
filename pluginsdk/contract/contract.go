@@ -9,21 +9,34 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lumenlanai/kite/pluginsdk/internal/hostfetch"
 	"github.com/lumenlanai/kite/pluginsdk/manifest"
+	"github.com/lumenlanai/kite/pluginsdk/server"
 )
 
 type Options struct {
 	Root  string
 	Calls []Call
+	// Upstream stands in for the service of a plugin with proxy delivery: it
+	// receives the requests with a fixture token added. Nothing reaches the
+	// network, and without it every such request fails.
+	Upstream http.RoundTripper
 }
+
+// fixtureToken is the only token the suite ever adds to a request.
+const fixtureToken = "contract-fixture-token"
 
 type Call struct {
 	Server, Tool string
@@ -60,6 +73,7 @@ func Run(t *testing.T, o Options) {
 	if err != nil {
 		t.Fatalf("invalid plugin package: %v", err)
 	}
+	checkAppSection(t, root, m)
 
 	data := t.TempDir()
 	servers := make(map[string]*process)
@@ -74,6 +88,9 @@ func Run(t *testing.T, o Options) {
 		}
 		t.Cleanup(func() { p.close(t, name) })
 		servers[name] = p
+		if grant, ok := hostfetch.ForManifest(m); ok {
+			p.answerFetch(grant, o.Upstream)
+		}
 		inspect(t, name, m, p)
 	}
 	for _, call := range o.Calls {
@@ -89,8 +106,16 @@ func Run(t *testing.T, o Options) {
 		if len(args) == 0 {
 			args = json.RawMessage(`{}`)
 		}
+		meta := call.Meta
+		if p.fetch.Load() != nil {
+			meta = maps.Clone(meta)
+			if meta == nil {
+				meta = map[string]json.RawMessage{}
+			}
+			meta[server.MetaFetch] = json.RawMessage(`{"ticket":"contract"}`)
+		}
 		result, err := p.rpc(time.Duration(budget)*time.Second, "tools/call", map[string]any{
-			"name": call.Tool, "arguments": args, "_meta": call.Meta,
+			"name": call.Tool, "arguments": args, "_meta": meta,
 		})
 		if call.Check != nil {
 			call.Check(t, result, err)
@@ -187,6 +212,46 @@ type process struct {
 	responses chan response
 	exited    chan error
 	id        uint64
+	// writing serialises calls and answers to the plugin's own requests.
+	writing sync.Mutex
+	fetch   atomic.Pointer[server.Fetcher]
+}
+
+func (p *process) encode(value any) error {
+	p.writing.Lock()
+	defer p.writing.Unlock()
+	return p.write.Encode(value)
+}
+
+func (p *process) answerFetch(grant hostfetch.Grant, upstream http.RoundTripper) {
+	fetch := server.Fetcher(func(ctx context.Context, request server.FetchRequest) (server.FetchResponse, error) {
+		return hostfetch.Do(ctx, grant, fixtureToken, request, upstream)
+	})
+	p.fetch.Store(&fetch)
+}
+
+// serveFetch answers line when it is a request from the plugin to its host.
+func (p *process) serveFetch(ctx context.Context, line []byte) bool {
+	var in struct {
+		ID     string              `json:"id"`
+		Method string              `json:"method"`
+		Params server.FetchRequest `json:"params"`
+	}
+	fetch := p.fetch.Load()
+	if fetch == nil || json.Unmarshal(line, &in) != nil || in.Method != server.MetaFetch || in.ID == "" {
+		return false
+	}
+	reply := map[string]any{"jsonrpc": "2.0", "id": in.ID}
+	result, err := (*fetch)(ctx, in.Params)
+	var failed *server.FetchError
+	switch {
+	case errors.As(err, &failed):
+		reply["error"] = map[string]any{"code": -32050, "message": failed.Reason, "data": map[string]string{"code": failed.Reason}}
+	default:
+		reply["result"] = result
+	}
+	_ = p.encode(reply)
+	return true
 }
 
 func start(root, data string, spec manifest.Server) (*process, error) {
@@ -258,8 +323,11 @@ func start(root, data string, spec manifest.Server) (*process, error) {
 		stopClose := context.AfterFunc(ctx, func() { _ = stdout.Close() })
 		defer stopClose()
 		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 4096), 1<<20)
+		scanner.Buffer(make([]byte, 4096), server.MaxFrameBytes)
 		for scanner.Scan() {
+			if p.serveFetch(ctx, scanner.Bytes()) {
+				continue
+			}
 			var r response
 			if json.Unmarshal(scanner.Bytes(), &r) != nil {
 				return
@@ -305,7 +373,7 @@ func (p *process) send(timeout time.Duration, req request) error {
 
 func (p *process) sendBefore(ctx context.Context, req request) error {
 	done := make(chan error, 1)
-	go func() { done <- p.write.Encode(req) }()
+	go func() { done <- p.encode(req) }()
 	select {
 	case err := <-done:
 		return err
@@ -354,5 +422,74 @@ func (p *process) close(t *testing.T, name string) {
 		p.cancel()
 		<-p.exited
 		t.Errorf("%s: plugin did not exit after closing stdin", name)
+	}
+}
+
+const maxHardCodedColors = 20
+
+var (
+	// Token definitions (--k-bg: var(--color-background-primary, #fff)) and var() fallbacks are the
+	// sanctioned way to carry a default, so they are not counted as hard-coded colors.
+	colorTokenDeclaration = regexp.MustCompile(`--[\w-]+\s*:[^;}]*`)
+	colorVarFallback      = regexp.MustCompile(`(?i)var\(\s*--[\w-]+\s*,[^)]*\)`)
+	colorConstant         = regexp.MustCompile(`(?i)(?:^|[^\w&#])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{4}|[0-9a-f]{3})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(`)
+)
+
+// hardCodedColors counts color literals in a view that bypass the theme tokens.
+func hardCodedColors(body []byte) int {
+	text := colorTokenDeclaration.ReplaceAllString(string(body), "")
+	text = colorVarFallback.ReplaceAllString(text, "")
+	return len(colorConstant.FindAllStringIndex(text, -1))
+}
+
+func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
+	t.Helper()
+	if m.App == nil {
+		return
+	}
+	for _, view := range m.App.Views {
+		resolved, err := resolve(root, view.File)
+		if err != nil {
+			t.Fatalf("app view %s: %v", view.Name, err)
+		}
+		body, err := os.ReadFile(resolved)
+		if err != nil {
+			t.Fatalf("app view %s: %v", view.Name, err)
+		}
+		if err := manifest.CheckView(body); err != nil {
+			t.Fatalf("app view %s: %v", view.Name, err)
+		}
+		if n := hardCodedColors(body); n > maxHardCodedColors {
+			t.Logf("warning: app view %s has %d hard-coded color constants (more than %d); take colors from --k-* tokens or the standard host variables so both themes stay readable",
+				view.Name, n, maxHardCodedColors)
+		}
+	}
+	expanded := make(map[string]bool)
+	for _, selector := range m.App.Uses {
+		switch {
+		case selector == "self:*":
+			for name, tool := range m.Tools {
+				if !tool.Internal {
+					expanded[name] = true
+				}
+			}
+		case strings.HasPrefix(selector, "kite:") || strings.HasPrefix(selector, "category:"):
+			t.Fatalf("third-party app uses %q", selector)
+		default:
+			tool, found := m.Tools[selector]
+			if !found || tool.Internal {
+				t.Fatalf("app uses invalid tool %q", selector)
+			}
+			expanded[selector] = true
+		}
+	}
+	if len(expanded) == 0 {
+		t.Fatalf("app uses expands to no tools")
+	}
+	for name := range expanded {
+		tool := m.Tools[name]
+		if tool.Risk == "" || tool.Risk == "unrated" || strings.TrimSpace(tool.Label.ZH) == "" || strings.TrimSpace(tool.Label.EN) == "" {
+			t.Fatalf("app tool %s needs a risk and zh/en labels", name)
+		}
 	}
 }

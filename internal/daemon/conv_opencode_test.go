@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -458,11 +459,29 @@ func TestOpenCodeBridge(t *testing.T) {
 	})
 	failures <- nil
 	_, _ = again.Write(renumbered)
-	// collect acknowledges batches before the one stop accepts; rebuilt: the first one rebuilds.
+	// firstOfChange returns the first batch after a native session change. A change that comes before
+	// the uploader has settled the acknowledgement of acked seals its items again: that exact batch may
+	// precede the change once. Any other batch is returned, so a lost or late Rebuild still shows.
+	firstOfChange := func(l *RelayLink, st *convStream, acked wire.ConvIngest) (first wire.ConvIngest) {
+		t.Helper()
+		nextFrame(l, wire.TypeConvIngest, &first)
+		acked.Batch, acked.Support, acked.CaughtUp = acked.Batch+1, nil, false
+		if len(acked.Items) > 0 && reflect.DeepEqual(first, acked) {
+			st.onAck(wire.ConvIngestAck{Batch: first.Batch, Result: "ok", Through: first.Through})
+			first = wire.ConvIngest{}
+			nextFrame(l, wire.TypeConvIngest, &first)
+		}
+		return first
+	}
+	// collect acknowledges batches before the one stop accepts; rebuilt: the change begins with its Rebuild.
 	collect := func(l *RelayLink, st *convStream, stop func(wire.ConvIngest) bool) (rebuilt bool, items []wire.ConvIngestItem, hides []wire.ConvSeqRange, reanchors int) {
 		for first := true; ; first = false {
-			batch = wire.ConvIngest{}
-			nextFrame(l, wire.TypeConvIngest, &batch)
+			if first {
+				batch = firstOfChange(l, st, batch)
+			} else {
+				batch = wire.ConvIngest{}
+				nextFrame(l, wire.TypeConvIngest, &batch)
+			}
 			rebuilt = rebuilt || first && batch.Rebuild != nil
 			items, hides, reanchors = append(items, batch.Items...), append(hides, batch.Hides...), reanchors+len(batch.Reanchor)
 			if stop(batch) {
@@ -565,7 +584,7 @@ func TestOpenCodeBridge(t *testing.T) {
 	st.export = func(context.Context, string) ([]byte, error) { return nil, fmt.Errorf("export failed") }
 	failing.acceptOpenCodeConv(meta.archiveID, nil, true)
 	exported("failed rebuild export did not finish", st, func() bool { return st.rebuilding })
-	nextFrame(failingLink, wire.TypeConvIngest, &rebuild)
+	rebuild = firstOfChange(failingLink, failing.convStream, normal)
 	failing.convStream.onAck(wire.ConvIngestAck{Batch: rebuild.Batch, Result: "ok", Through: rebuild.Through})
 	gz := failing.recordPayload(meta)
 	if failing.convStream.flush(time.Now().Add(time.Minute)) || len(failingLink.send) != 0 {
@@ -588,12 +607,13 @@ func TestOpenCodeBridge(t *testing.T) {
 	racing.acceptOpenCodeConv(native, nil, true)
 	nextFrame(failingLink, wire.TypeConvStreamOpen, new(wire.ConvStreamOpen))
 	racing.convStream.onState(wire.ConvStreamState{SessionID: racing.sessionID, State: "live"})
+	normal = wire.ConvIngest{}
 	nextFrame(failingLink, wire.TypeConvIngest, &normal)
 	racing.convStream.onAck(wire.ConvIngestAck{Batch: normal.Batch, Result: "ok", Through: normal.Through})
 	settled(racing.convStream)
 	racing.openCodeConv.export = func(context.Context, string) ([]byte, error) { return nil, fmt.Errorf("export failed") }
 	racing.acceptOpenCodeConv(meta.archiveID, nil, true)
-	nextFrame(failingLink, wire.TypeConvIngest, &rebuild)
+	rebuild = firstOfChange(failingLink, racing.convStream, normal)
 	exported("failed rebuild export did not finish", racing.openCodeConv, func() bool { return true })
 	var exited []byte
 	racing.openCodeConv.export = func(context.Context, string) ([]byte, error) {

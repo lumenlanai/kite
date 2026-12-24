@@ -517,6 +517,67 @@ func TestDecisionAnswerWhileTurnRunningWritesIntoCurrentTurn(t *testing.T) {
 	}
 }
 
+// #14：发卡的结局记成事件，先 answered 再 settled；发起方自己撤回的卡不为它记事件。
+func TestApprovalCardEventsAnsweredThenSettled(t *testing.T) {
+	const owner, sid = "alice", "s-host"
+	app := newTestApp()
+	runningTurn(t, app, sid, "claude-code")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	now := time.Now()
+	task := AgentTask{ID: "tk_cards", Owner: owner, MainSessionID: sid, Codename: "cards", State: actionStateActive, CreatedAt: now, UpdatedAt: now}
+	if err := app.tasks.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := app.sessions.SetTask(sid, task.ID, taskRoleMain); !ok || err != nil {
+		t.Fatalf("bind host: %v, %v", ok, err)
+	}
+	caller := agentCredential{Owner: owner, ID: "session:" + sid, Source: "session", Scopes: agentScopes}
+	if _, err := app.dispatchPolicies.put(ctx, owner, 0, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "medium"}}}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	issue := func(effort string) string {
+		t.Helper()
+		current, _ := app.dispatchPolicies.get(ctx, owner)
+		raw, _ := json.Marshal(map[string]any{"expectedRevision": current.Revision, "policy": dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: effort}}}})
+		out, err := app.agentToolCall(ctx, caller, sessiontools.UpdateDispatchPolicy, raw)
+		card, _ := decodeJournalResult(out)["decisionId"].(string)
+		if err != nil || !isApprovalRef(card) {
+			t.Fatalf("policy card: %v %v", out, err)
+		}
+		return card
+	}
+	kinds := func(card string) []string {
+		t.Helper()
+		events, err := app.agentEvents.ListAgentEvents(ctx, owner, 0, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, ev := range events {
+			// 只看结局类事件（答复 / 结算 / 撤回 / 过期）；发起时的 decision.requested 不是对发起方的通知。
+			if ev.DecisionID == card && ev.Kind != sessiontools.EventDecisionRequested {
+				got = append(got, ev.Kind)
+			}
+		}
+		return got
+	}
+	applied := issue("high")
+	if _, _, err := app.finishDecision(ctx, owner, applied, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(applied); !slices.Equal(got, []string{sessiontools.EventDecisionAnswered, sessiontools.EventDecisionSettled}) {
+		t.Fatalf("approved card events = %v", got)
+	}
+	withdrawn := issue("low")
+	if _, err := app.agentToolCall(ctx, caller, sessiontools.WithdrawDecision, json.RawMessage(`{"decisionId":"`+withdrawn+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(withdrawn); len(got) != 0 {
+		t.Fatalf("self-withdrawn card recorded events: %v", got)
+	}
+}
+
 // 成员提醒的派发主路：主持一轮正在跑时，成员停下等派发者 → 提醒并入当前这一轮写进终端（交给它自己排队），
 // 不再等主持这一轮结束、也不另开一轮；写不进去时只结这条提醒，主持那一轮不被写成结束（用户 11-06）。
 func TestMemberNoticeWhileHostTurnRunningJoinsCurrentTurn(t *testing.T) {

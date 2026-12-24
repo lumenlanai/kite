@@ -138,6 +138,11 @@
         "File": "owner_purge_sql.go",
         "Kind": "purge",
         "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "model_keys_cli.go",
+        "Kind": "migration",
+        "Note": "Downgrade subcommand converts canonical model keys back to the legacy native values."
       }
     ],
     "RuntimeColumns": null,
@@ -604,6 +609,11 @@
         "File": "action_plan_mysql.go",
         "Kind": "read",
         "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "model_keys_cli.go",
+        "Kind": "migration",
+        "Note": "Downgrade subcommand converts canonical model keys back to the legacy native values."
       }
     ],
     "RuntimeColumns": null,
@@ -881,6 +891,27 @@
   },
   {
     "owner": "core",
+    "Name": "addon_app_state",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Per-owner application view state, scoped by installation and view.",
+    "Home": "addon",
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "merge",
+        "Note": "Application state is deleted with its installation or owner."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep while installed; delete with the installation and on account purge.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "addon_icons",
     "Class": "direct",
     "Freshness": "",
@@ -954,6 +985,27 @@
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Keep observed name and version revocations.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "addon_ui_views",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Content-addressed application view files served by one-time tickets.",
+    "Home": "addon",
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "merge",
+        "Note": "Application view files are added or refreshed in the installation transaction."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep views referenced by an installation; sweep unreferenced views after 24 hours.",
     "Pending": ""
   },
   {
@@ -1037,6 +1089,11 @@
     "Home": "cl",
     "CrossCut": [
       {
+        "File": "approval_entity_ca2.go",
+        "Kind": "read",
+        "Note": "审批卡与决定同一事务写入，重复卡号时读回原决定；清扫查已结算但缺事件的卡"
+      },
+      {
         "File": "agent_loop_store.go",
         "Kind": "read",
         "Note": "存量横切引用；按所属路落实上下文标记"
@@ -1098,6 +1155,11 @@
     "Note": "不缓存(流水)；正常；保留",
     "Home": "cl",
     "CrossCut": [
+      {
+        "File": "approval_entity_ca2.go",
+        "Kind": "read",
+        "Note": "清扫查已结算但缺 decision.settled 事件的审批卡，补发一次"
+      },
       {
         "File": "agent_loop_store.go",
         "Kind": "read",
@@ -1321,6 +1383,11 @@
         "File": "owner_purge_sql.go",
         "Kind": "purge",
         "Note": "账号注销时删除电脑的检查结果"
+      },
+      {
+        "File": "model_keys_cli.go",
+        "Kind": "migration",
+        "Note": "Read the readiness catalog to map canonical model keys back to native values during the downgrade subcommand."
       }
     ],
     "RuntimeColumns": null,
@@ -1726,6 +1793,11 @@
         "File": "storage_files_refs.go",
         "Kind": "read",
         "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "model_keys_cli.go",
+        "Kind": "migration",
+        "Note": "Downgrade subcommand converts canonical model keys back to the legacy native values."
       }
     ],
     "RuntimeColumns": null,
@@ -2009,6 +2081,11 @@
         "File": "light_actions_job.go",
         "Kind": "migration",
         "Note": "既有离线轻量任务迁移；只读经 NoStore，写经 standalone Entity.Write 与原维护事务"
+      },
+      {
+        "File": "model_keys_cli.go",
+        "Kind": "migration",
+        "Note": "Downgrade subcommand converts canonical model keys back to the legacy native values."
       }
     ],
     "RuntimeColumns": null,
@@ -3288,7 +3365,13 @@
     "Reason": "statemachine",
     "Note": "Automation configuration and active run.",
     "Home": "gr",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "model_keys_cli.go",
+        "Kind": "migration",
+        "Note": "Downgrade subcommand converts canonical model keys in automation settings back to the legacy native values."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Deleted with the account or 30 days after soft deletion.",
@@ -3333,7 +3416,13 @@
     "Reason": "statemachine",
     "Note": "Group membership and ask cursor.",
     "Home": "gr",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "model_keys_cli.go",
+        "Kind": "migration",
+        "Note": "Downgrade subcommand converts canonical model keys in member start settings back to the legacy native values."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Deleted with the account.",
@@ -4457,6 +4546,21 @@
   },
   {
     "owner": "core",
+    "Name": "oauth_client_apps",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "App registrations; the secret is only a vault reference.",
+    "Home": "mcp",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Removed with the registration or the install it belongs to.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "onboarding_state",
     "Class": "direct",
     "Freshness": "",
@@ -4964,6 +5068,27 @@
   },
   {
     "owner": "core",
+    "Name": "session_hold_wakes",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "待叫醒行：结局与叫醒同事务落库，按固定送达编号补投",
+    "Home": "wt",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "会话删除时同事务清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已结案保留7天；会话删除同事务清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "session_model_stops",
     "Class": "direct",
     "Freshness": "",
@@ -5140,6 +5265,27 @@
   },
   {
     "owner": "core",
+    "Name": "session_timers",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "有限次定时器",
+    "Home": "wt",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "会话删除时同事务清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已结案保留7天；会话删除同事务清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "session_tool_commands",
     "Class": "direct",
     "Freshness": "",
@@ -5228,6 +5374,27 @@
   },
   {
     "owner": "core",
+    "Name": "session_watches",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "托管观察",
+    "Home": "wt",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "会话删除时同事务清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已结案保留7天；会话删除同事务清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "sessions",
     "Class": "resident",
     "Freshness": "",
@@ -5260,6 +5427,11 @@
         "File": "retention_legacy_sb.go",
         "Kind": "purge",
         "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      },
+      {
+        "File": "watch_store.go",
+        "Kind": "merge",
+        "Note": "等待项事务里锁住对话行，并给 holds_rev 加 1"
       }
     ],
     "RuntimeColumns": null,
@@ -6176,6 +6348,27 @@
   },
   {
     "owner": "core",
+    "Name": "vault_items",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "secret",
+    "Note": "Account keys and grants are stored as identity-bound ciphertext.",
+    "Home": "mcp",
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "read",
+        "Note": "Check that the installer's referenced key still exists before resuming preparation."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Removed by its owner, with the connection or install it serves, or on account deletion.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "view_review_images",
     "Class": "cached",
     "Freshness": "bounded",
@@ -6261,6 +6454,11 @@
         "File": "storage_trash_cloud.go",
         "Kind": "read",
         "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "model_keys_cli.go",
+        "Kind": "migration",
+        "Note": "Downgrade subcommand converts canonical model keys back to the legacy native values."
       }
     ],
     "RuntimeColumns": null,

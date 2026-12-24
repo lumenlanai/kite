@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,16 +111,18 @@ type tuiCompletionRecord struct {
 	ConvSignal *convSignal     `json:"convSignal,omitempty"`
 	ModelStop  *wire.ModelStop `json:"modelStop,omitempty"`
 	// Ask 是提问的题面（只走 socket 进内存，不落事件文件，见 stripTUIEventBody）。
-	Ask          *convAsk `json:"ask,omitempty"`
-	Token        string   `json:"token"`
-	Outcome      string   `json:"outcome"`
-	EventID      string   `json:"eventId"`
-	StableID     bool     `json:"stableId,omitempty"`
-	Code         string   `json:"code,omitempty"`
-	Tool         string   `json:"tool,omitempty"`
-	Source       string   `json:"source,omitempty"`
-	ObservedAtMs int64    `json:"observedAtMs"`
-	PromptID     string   `json:"promptId,omitempty"`
+	Ask *convAsk `json:"ask,omitempty"`
+	// ToolCall 是等批准的工具与参数，同样只走 socket。
+	ToolCall     *convToolCall `json:"toolCall,omitempty"`
+	Token        string        `json:"token"`
+	Outcome      string        `json:"outcome"`
+	EventID      string        `json:"eventId"`
+	StableID     bool          `json:"stableId,omitempty"`
+	Code         string        `json:"code,omitempty"`
+	Tool         string        `json:"tool,omitempty"`
+	Source       string        `json:"source,omitempty"`
+	ObservedAtMs int64         `json:"observedAtMs"`
+	PromptID     string        `json:"promptId,omitempty"`
 	// ThreadID 是 codex notify 载荷里的 thread-id：多智能体版本里子线程（含 guardian 审批）的 turn
 	// 完成也会触发同一 notify 钩子，daemon 用它对照根线程 id（archiveID）丢弃非根线程事件。
 	ThreadID string `json:"threadId,omitempty"`
@@ -734,11 +737,27 @@ func mergeTUIInjectArgs(groups ...[]string) ([]string, error) {
 	return out, nil
 }
 
-func deepMergeJSON(dst, src map[string]any) {
+func deepMergeJSON(dst, src map[string]any) { deepMergeJSONAt(dst, src, "") }
+
+// deepMergeJSONAt 多带一个路径：permissions.allow / permissions.deny 两个数组取并集（保留原有项），
+// 其余键照旧「后者覆盖」。
+func deepMergeJSONAt(dst, src map[string]any, path string) {
 	for key, value := range src {
 		if srcMap, ok := value.(map[string]any); ok {
 			if dstMap, ok := dst[key].(map[string]any); ok {
-				deepMergeJSON(dstMap, srcMap)
+				deepMergeJSONAt(dstMap, srcMap, path+"."+key)
+				continue
+			}
+		}
+		if srcList, ok := value.([]any); ok && path == ".permissions" && (key == "allow" || key == "deny") {
+			if dstList, ok := dst[key].([]any); ok {
+				merged := slices.Clone(dstList)
+				for _, item := range srcList {
+					if !slices.Contains(merged, item) {
+						merged = append(merged, item)
+					}
+				}
+				dst[key] = merged
 				continue
 			}
 		}
@@ -1105,7 +1124,7 @@ func convClaudeBlockedProof(hookEventName, toolName, command string) *convSignal
 	case convQuestionHook(hookEventName, toolName):
 		return &convSignal{Kind: "question", AskTool: true}
 	case hookEventName == "PermissionRequest":
-		return &convSignal{Kind: "approval"}
+		return &convSignal{Kind: "approval", Hook: true}
 	}
 	return nil
 }
@@ -1120,16 +1139,13 @@ func normalizeVendorWaitOutcome(vendor, signal string, payload []byte) (tuiCompl
 	switch tty.outcomeShape {
 	case shapeClaude:
 		var event struct {
-			HookEventName    string `json:"hook_event_name"`
-			SessionID        string `json:"session_id"`
-			NotificationType string `json:"notification_type"`
-			ToolName         string `json:"tool_name"`
-			ToolUseID        string `json:"tool_use_id"`
-			Message          string `json:"message"`
-			ToolInput        struct {
-				Command   string          `json:"command"`
-				Questions json.RawMessage `json:"questions"`
-			} `json:"tool_input"`
+			HookEventName    string          `json:"hook_event_name"`
+			SessionID        string          `json:"session_id"`
+			NotificationType string          `json:"notification_type"`
+			ToolName         string          `json:"tool_name"`
+			ToolUseID        string          `json:"tool_use_id"`
+			Message          string          `json:"message"`
+			RawInput         json.RawMessage `json:"tool_input"`
 		}
 		if json.Unmarshal(payload, &event) != nil || strings.TrimSpace(event.SessionID) == "" {
 			return tuiCompletionRecord{}, false
@@ -1148,10 +1164,18 @@ func normalizeVendorWaitOutcome(vendor, signal string, payload []byte) (tuiCompl
 			// 没有时留空，relay 有回落文案。
 			record.Message = tuiSummaryText(event.Message, tuiSummaryMaxRunes)
 			if tty.hooks.events.authOK != "" {
-				record.ConvSignal = convClaudeBlockedProof(event.HookEventName, event.ToolName, event.ToolInput.Command)
+				var input struct {
+					Command   string          `json:"command"`
+					Questions json.RawMessage `json:"questions"`
+				}
+				_ = json.Unmarshal(event.RawInput, &input) // 不是对象：当没有
+				record.ConvSignal = convClaudeBlockedProof(event.HookEventName, event.ToolName, input.Command)
+				if event.HookEventName == "PermissionRequest" && event.ToolName != "Bash" && !convQuestionHook(event.HookEventName, event.ToolName) {
+					record.ToolCall = newConvToolCall(event.ToolName, event.RawInput)
+				}
 				if record.ConvSignal != nil && record.ConvSignal.Kind == "question" && event.HookEventName == "PreToolUse" {
 					record.ConvSignal.ToolUseID = convBoundID(event.ToolUseID)
-					record.Ask = newConvAsk(event.ToolUseID, event.ToolInput.Questions)
+					record.Ask = newConvAsk(event.ToolUseID, input.Questions)
 				}
 			}
 		} else if event.HookEventName != "Notification" ||
@@ -1626,6 +1650,7 @@ func (p *ProcSupervisor) reportTUIOutcome(sessionID, vendor string, record tuiCo
 			proof := *record.ConvSignal
 			proof.eventID = record.EventID
 			proof.ask = record.Ask
+			proof.tool = record.ToolCall
 			record.ConvSignal = &proof
 		}
 		return p.setTUIBlocked(sessionID, vendor, true, record.Tool, record.Source, record.Message, record.ObservedAtMs, record.ConvSignal)
@@ -2275,6 +2300,8 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 	// append/fsync 都持有 latch；因此 blocked 只能明确排在 fsync 前或后，不能穿进中间。
 	go func() {
 		defer latch.unpin(token)
+		wakeupTake := wakeupTakerFor(sess, vendor, record.PromptID) // 定时唤醒的记录跟着轮次走，任何出口都清掉
+		defer wakeupTake()
 		// Codex 返回账号无法使用模型时，以可查文案的结束码报告原因，
 		// 并带出模型名与原生那一行（认不出的报错保持原样，仍走兜底文案）。
 		applyModelUnavailableCode(&record)
@@ -2323,6 +2350,7 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 			return
 		case <-timer.C:
 		}
+		candidate.Completion.WakeupPending = wakeupTake() && kind == FactTurnSucceeded // 钩子早已到达；读不到就照旧按 idle 报
 		for {
 			latch.mu.Lock()
 			p.mu.Lock()

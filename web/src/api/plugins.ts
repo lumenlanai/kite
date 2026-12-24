@@ -64,13 +64,20 @@ export interface PluginMachine { id: string; name: string; online: boolean }
 /** 更新前后能做的事的差异（来自 availableDiff）。 */
 export interface PluginDiffLine { change: 'added' | 'removed' | 'stricter'; label: LocalText; note?: LocalText }
 
-/** 第三方的新版本在确认前又变了：带回最新内容，界面刷新后请用户再看一遍。 */
+/** 新版本在确认前又变了：带回最新内容，界面刷新后请用户再看一遍。 */
 export class PluginUpdateChangedError extends Error {
   constructor(public plugin: PluginView) {
     super('plugin_update_changed')
     this.name = 'PluginUpdateChangedError'
   }
 }
+
+/** 连接时用哪一份密钥，三选一。 */
+export type ConnectSecretUse = { itemId: string } | { credentialRef: string } | { name: string; fields: Record<string, string>; expiresOn?: string }
+export interface ConnectAppInput { methodId: string; clientId: string; clientSecret: string; installUrl?: string; confirm?: boolean }
+/** 由密钥保管应用保管的那一把：只有编号和名称。needsAllow：换过值，要本人再允许一次插件才能用。 */
+export interface PluginKeyRef { credentialId: string; name: string; needsAllow: boolean }
+export interface PluginDisconnected { plugin?: PluginView; remoteRevoked: 'done' | 'failed' | 'unsupported' | 'kept' }
 
 export class PluginApiError extends Error {
   constructor(
@@ -81,6 +88,8 @@ export class PluginApiError extends Error {
     public reason = '',
     public retryable?: boolean,
     public retryAfterSec = 0,
+    /** connect_app_in_use：换掉登记的应用会影响几个人。 */
+    public affected = 0,
   ) {
     super(code)
     this.name = 'PluginApiError'
@@ -97,7 +106,7 @@ async function authHeaders(): Promise<Record<string, string>> {
   return { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', 'Accept-Language': locale.value }
 }
 
-async function call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
   let resp: Response
   try {
     resp = await fetch(`${config.apiBase}${path}`, { method, headers: await authHeaders(), body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' })
@@ -105,11 +114,12 @@ async function call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: u
     throw new PluginApiError('network')
   }
   if (!resp.ok) {
-    const data = (await resp.json().catch(() => ({}))) as { code?: unknown; error?: unknown; field?: unknown; reason?: unknown; retryable?: unknown; retryAfterSec?: unknown }
+    const data = (await resp.json().catch(() => ({}))) as { code?: unknown; error?: unknown; field?: unknown; reason?: unknown; retryable?: unknown; retryAfterSec?: unknown; affected?: unknown }
     const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
     throw new PluginApiError(
       code || `http_${resp.status}`, resp.status, typeof data.field === 'string' ? data.field : '', typeof data.reason === 'string' ? data.reason : '',
       typeof data.retryable === 'boolean' ? data.retryable : undefined, typeof data.retryAfterSec === 'number' ? data.retryAfterSec : 0,
+      typeof data.affected === 'number' ? data.affected : 0,
     )
   }
   if (resp.status === 204) return undefined as T
@@ -167,6 +177,9 @@ export function upgradeDiffLines(p: PluginView): PluginDiffLine[] {
   ]
 }
 
+/** 更新提交后最多看这么多次，约一分半钟。 */
+const UPGRADE_LOOKS = 45
+
 export const pluginsApi = {
   async list(): Promise<PluginView[]> {
     if (mocked()) return (await mock()).list()
@@ -200,29 +213,36 @@ export const pluginsApi = {
     return call('POST', `/plugins/${enc(id)}:set-state`, { state, ...(runOn ? { runOn } : {}) })
   },
   /**
-   * 更新到新版本：先取得确认哈希再提交。官方按目录里的新版本读一次预览；第三方先检查一次更新，
-   * 新版本与用户眼前看到的不同（地址上又换了），就不提交，抛 PluginUpdateChangedError 带回最新内容。
+   * 更新到新版本：先检查一次更新取得确认哈希，再提交。新版本与用户眼前看到的不同（来源那边又换了），
+   * 就不提交，抛 PluginUpdateChangedError 带回最新内容。
    */
   async upgrade(p: PluginView): Promise<PluginView> {
     if (mocked()) return (await mock()).upgrade(p.installId)
-    let previewHash = ''
-    if (p.source !== 'third_party') previewHash = (await call<PluginInstallPreview>('POST', '/plugins/inspect', { name: p.name, version: p.availableVersion })).previewHash
-    else {
-      const fresh = await call<PluginView>('POST', `/plugins/${enc(p.installId)}:check-update`, {})
-      if (!fresh.availableVersion || fresh.availableVersion !== p.availableVersion || !fresh.availablePreviewHash) throw new PluginUpdateChangedError(fresh)
-      previewHash = fresh.availablePreviewHash
+    const to = p.availableVersion
+    const fresh = await pluginsApi.checkUpdate(p)
+    if (!fresh.availableVersion || fresh.availableVersion !== to || !fresh.availablePreviewHash) throw new PluginUpdateChangedError(fresh)
+    const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: to, previewHash: fresh.availablePreviewHash })
+    // 提交后服务端还要准备新版本：等它换过来再交回，准备失败就抛出原因。等久了还没结果的，交回眼前的样子（还是旧版本），由页面接着看。
+    const had = r.plugin?.code
+    let now: PluginView | undefined = r.plugin
+    for (let i = 0; !now || now.version !== to; i++) {
+      if (now?.code && now.code !== had) throw new PluginApiError(now.code)
+      if (now && i >= UPGRADE_LOOKS) return now
+      await new Promise((go) => setTimeout(go, i < 3 ? 400 : 2000))
+      now = await call<PluginView>('GET', `/plugins/${enc(p.installId)}`)
     }
-    const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: p.availableVersion ?? '', previewHash })
-    return r.plugin ?? (await call<PluginView>('GET', `/plugins/${enc(p.installId)}`))
+    return now
   },
-  /** 检查更新：第三方去它的地址上看一次；官方的版本由目录告知，重新读一次就是最新的。 */
+  /** 检查更新：服务端到来源去看一次，官方的看官方目录，第三方的看它的地址。 */
   async checkUpdate(p: PluginView): Promise<PluginView> {
     if (mocked()) return (await mock()).get(p.installId)
-    if (p.source === 'third_party') return call('POST', `/plugins/${enc(p.installId)}:check-update`, {})
-    return call('GET', `/plugins/${enc(p.installId)}`)
+    return call('POST', `/plugins/${enc(p.installId)}:check-update`, {})
   },
   async uninstall(id: string): Promise<void> {
-    if (mocked()) return (await mock()).uninstall(id)
+    if (mocked()) {
+      await (await import('./vaultMock')).mockVault.disconnect(id)
+      return (await mock()).uninstall(id)
+    }
     await call('DELETE', `/plugins/${enc(id)}`)
   },
   /** 改「它能做什么」的档位：走运维连接原有的接口，按服务号。 */
@@ -286,6 +306,40 @@ export const pluginsApi = {
     if (p.custom?.authKind === 'oauth') return { authorizeUrl: (await mcpApi.bindStart(p.installId)).authorizeUrl }
     await mcpApi.bindToken(p.installId, token ?? '')
     return { plugin: await call<PluginView>('GET', `/plugins/${enc(p.installId)}`) }
+  },
+  // ── 连接账号（插件包）──
+  /** 去授权：拿到授权页地址；还在等的时候再次调用回同一个地址。 */
+  async connectStart(p: PluginView, methodId: string): Promise<{ authorizeUrl: string; plugin: PluginView }> {
+    if (mocked()) return (await import('./connectMock')).mockConnect.start(p.installId, methodId)
+    return call('POST', `/plugins/${enc(p.installId)}/connection/start`, { methodId })
+  },
+  /** 先不授权：带上这一次的编号，已经换成另一次时不会误取消。 */
+  async connectCancel(p: PluginView): Promise<PluginView> {
+    if (mocked()) return (await import('./connectMock')).mockConnect.finish(p.installId, 'canceled')
+    return call('POST', `/plugins/${enc(p.installId)}/connection/cancel`, { flowId: p.connection?.flowId ?? '' })
+  },
+  /** 登记自己的应用；换掉正有人用着的那个时，先报影响几个人（connect_app_in_use），确认后带 confirm 再来。 */
+  async saveConnectApp(p: PluginView, input: ConnectAppInput): Promise<PluginView> {
+    if (mocked()) return (await import('./connectMock')).mockConnect.saveApp(p.installId, input)
+    return call('PUT', `/plugins/${enc(p.installId)}/connection/app`, input)
+  },
+  /** 选保险箱里的一份（itemId）、密钥保管应用给的引用（credentialRef），或新填一份（会存进保险箱）。 */
+  async connectSecret(p: PluginView, methodId: string, use: ConnectSecretUse): Promise<PluginView> {
+    if (mocked()) return (await import('./connectMock')).mockConnect.secret(p, methodId, use)
+    return call('POST', `/plugins/${enc(p.installId)}/connection/secret`, { methodId, ...use })
+  },
+  /** remoteRevoked：对方网站那边的授权有没有一并取消。 */
+  /** 本人这个连接用的是保管应用里的哪一把。 */
+  async connectionKey(installId: string): Promise<PluginKeyRef> {
+    if (mocked()) return (await import('./connectMock')).mockConnect.key(installId)
+    return call('GET', `/plugins/${enc(installId)}/connection/credential`)
+  },
+  async disconnect(installId: string): Promise<PluginDisconnected> {
+    if (mocked()) {
+      await (await import('./vaultMock')).mockVault.disconnect(installId)
+      return (await import('./connectMock')).mockConnect.disconnect(installId)
+    }
+    return call('DELETE', `/plugins/${enc(installId)}/connection`)
   },
   async refreshService(id: string): Promise<PluginView> {
     if (mocked()) return (await mock()).get(id)

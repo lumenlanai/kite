@@ -124,7 +124,7 @@ func IsMCPManagementSurface(name string) bool {
 func IsMCPServiceRead(name string) bool {
 	switch name {
 	case GetMCPLimits, ReadSkill, GetMCPBindingLink, GetMCPServiceChange, GetSkillChange,
-		GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCredentials, GetOpsCall:
+		GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCredentials, GetOpsCall, TestOpsConnection, ListPluginCards:
 		return true
 	default:
 		return IsPluginTool(name) && !IsPluginChange(name)

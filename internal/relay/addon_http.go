@@ -26,6 +26,7 @@ func (a *App) registerAddonRoutes(router *gin.Engine, web *gin.RouterGroup) {
 	web.DELETE("/plugins/:id", a.httpUninstallAddon)
 	web.GET("/plugins/:id/cards", a.httpAddonCards)
 	router.GET("/v1/plugins/packages/:sha256", a.httpAddonPackage)
+	a.registerConnectRoutes(web)
 }
 
 func addonHTTPResult(c *gin.Context, value any, err error) {
@@ -77,7 +78,8 @@ func addonHTTPStatus(code string) int {
 	case "plugin_unavailable":
 		return http.StatusServiceUnavailable
 	case "plugin_protocol_unsupported", "plugin_signature_invalid", "plugin_package_mismatch",
-		"plugin_revoked", "plugin_run_location_not_allowed", "plugin_kind_unsupported", "mcp_service_managed_by_plugin", "mcp_op_moved", "mcp.tool_renamed":
+		"plugin_revoked", "plugin_run_location_not_allowed", "plugin_kind_unsupported", "mcp_service_managed_by_plugin", "mcp_op_moved", "mcp.tool_renamed",
+		"plugin_app_uses_forbidden", "plugin_requires_unsupported", "plugin_local_unreadable":
 		return http.StatusUnprocessableEntity
 	case "plugin_prefix_taken", "plugin_already_installed", "plugin_preview_stale":
 		return http.StatusConflict
@@ -139,6 +141,7 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 	if err != nil {
 		return nil, err
 	}
+	ctx = a.withRunnerAskedOnce(ctx)
 	for _, install := range installed {
 		service, err := a.addonService(ctx, install.ID)
 		if err != nil {
@@ -180,15 +183,17 @@ func (a *App) httpInspectAddon(c *gin.Context) {
 	}
 	var input struct {
 		Name, Version, URL string
+		Path, MachineID    string
 		Scope              wire.MCPSource
 		ScopeID            string
 	}
-	if decodeStrictJSONBody(c, 4096, &input) != nil {
+	if decodeStrictJSONBody(c, 8192, &input) != nil {
 		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid"})
 		return
 	}
 	preview, err := a.inspectAddon(c.Request.Context(), actor, addonInstallInput{
-		Name: input.Name, Version: input.Version, URL: input.URL, Scope: input.Scope, ScopeID: input.ScopeID,
+		Name: input.Name, Version: input.Version, URL: input.URL, Path: input.Path, MachineID: input.MachineID,
+		Scope: input.Scope, ScopeID: input.ScopeID,
 	})
 	addonHTTPResult(c, preview, err)
 }

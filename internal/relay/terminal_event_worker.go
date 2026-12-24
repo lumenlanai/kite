@@ -353,6 +353,7 @@ const (
 	daemonCloseUsageStoreFailed       = "usage_store_failed"
 	daemonCloseAckEnqueueFailed       = "ack_enqueue_failed"
 	daemonCloseReconcileSaveFailed    = "reconcile_save_failed"
+	daemonCloseAdmissionBusy          = "admission_busy"
 )
 
 // closeDaemonForReliableFrame 写结构化 Warn 并计数，返回 false 让调用方关连接。
@@ -638,6 +639,7 @@ func (a *App) applyTerminalInboxEvent(ctx context.Context, inbox TerminalInboxEv
 		if session.MachineID != inbox.MachineID {
 			return terminalInboxPermanent("runtime snapshot belongs to another machine")
 		}
+		a.canonRuntimeOptionsIn(ctx, inbox.MachineID, session.Agent, &event.Options)
 		changed, err := a.sessions.SetRuntimeOptions(event.SessionID, event.Options)
 		if err == nil && changed {
 			a.broadcastFleet()
@@ -782,6 +784,7 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 	if err := inbox.Frame.Decode(&event); err != nil {
 		return err
 	}
+	a.canonSessionStartedModels(ctx, inbox.MachineID, &event)
 	unlockMachine := a.lockMachineLifecycle(inbox.MachineID)
 	unlockLifecycle := a.lockSessionLifecycle(event.SessionID)
 	runID := phaseFrameRunID(inbox.Frame)
@@ -1266,7 +1269,7 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 		frame.Seq = seq
 		a.broadcastSessionEvent(ended.ID, frame)
 		_ = a.publishCurrentPhase(ended.ID)
-		a.broadcastFleet()
+		a.permissionProcessEnded(ended.ID)
 		return nil
 	}
 	// Hand off the user-visible notification/push and once-only ops/traffic effects as

@@ -197,7 +197,7 @@ it('运维服务从设置跳到运维页，普通 MCP 服务仍可粘贴令牌',
   h.caps.mcpCredentialVault = true
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/ops', component: { template: '<div />' } }, { path: '/', component: { template: '<div />' } }],
+    routes: [{ path: '/apps/ops', component: { template: '<div />' } }, { path: '/', component: { template: '<div />' } }],
   })
   await router.push('/')
   const panel = await mountPanel({}, false, router)
@@ -205,7 +205,7 @@ it('运维服务从设置跳到运维页，普通 MCP 服务仍可粘贴令牌',
   expect(cloud.text()).toBe('去连接')
   await cloud.trigger('click')
   await flushPromises()
-  expect(router.currentRoute.value.fullPath).toBe('/ops?connect=cloudflare')
+  expect(router.currentRoute.value.fullPath).toBe('/apps/ops?connect=cloudflare')
   expect(panel.find('[data-testid="mcp-bind-dialog"]').exists()).toBe(false)
 
   const tickets = rowOf(panel, 'tickets').get('[data-testid="mcp-primary"]')

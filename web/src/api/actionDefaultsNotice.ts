@@ -28,7 +28,7 @@ export function defaultsNotAppliedOf(body: unknown): ActionDefaultsNotApplied | 
 /** 按码说清为什么没套上、现在按什么在跑、去哪里改；认不出的码落到兜底句。 */
 export function defaultsNotAppliedText(n: ActionDefaultsNotApplied): string {
   const words = actionGrantMessages[locale.value]
-  const why = n.code === 'no_online_machine' ? words.dfWhyNoMachine : n.code === 'invalid_grant' || n.code === 'machine_denied' ? words.dfWhyScope : words.dfWhyFallback
+  const why = n.code === 'invalid_grant' || n.code === 'machine_denied' ? words.dfWhyScope : words.dfWhyFallback
   if (!n.effective) return words.dfNotAppliedUnknown.replace('{why}', why)
   return words.dfNotApplied
     .replace('{why}', why)

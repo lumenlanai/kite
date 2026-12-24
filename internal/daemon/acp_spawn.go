@@ -341,9 +341,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		cmd.Args = append(cmd.Args, selection.model...)
 	} else if managed != nil {
 		if !resume && modelOption != "" {
-			launchProvider, launchModel, hasLaunch = "deepseek-official", modelOption, true
-			if _, id, ok := dshModelPair(modelOption); ok {
-				launchModel = id
+			// 值里自带厂商（数组对）才拼启动补丁；拆不开的不再硬填厂商，交给起好之后的 ACP 选项切换按目录核对。
+			if provider, id, ok := dshModelPair(modelOption); ok {
+				launchProvider, launchModel, hasLaunch = provider, id, true
 			}
 		}
 		if hasLaunch {
@@ -377,7 +377,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		SessionID:        sessionID, Workspace: meta.workspace, Agent: meta.agent, Cmd: cmd, Emit: p.emit, Log: p.log,
 		LedgerDir: p.deliveryDir(sessionID), RecordsDir: p.acpRecordsDir(profile), RequestID: meta.requestID, MCPServers: mcpServers,
 		MCPDeclared: mcpDeclared, AppMCPUnavailable: meta.appMCPUnavailable,
-		Vendor: meta.vendor, Profile: profile, AuthKeyPresent: hasAuthKey,
+		Vendor: meta.vendor, Profile: profile, AuthKeyPresent: hasAuthKey, ModelKeyOn: p.modelKeysOn,
 		EmitTerminal:  p.emitTerminal,
 		EmitTimed:     p.snapshotExit(),
 		RecordUpload:  p.recordUpload,
@@ -497,13 +497,11 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			version = meta.permissionVersion
 		}
 		p.permissionStartFailures.withSandbox(meta.sandboxFingerprint).record(meta.vendor, version, string(meta.permissionMode), permissionRefused)
-		meta.permissionMode = "default"
-		meta.permissionSource = wire.RuntimePermissionFallback
-		meta.permissionFallback = &wire.UnappliedDetail{Code: "permission", Reason: "not_supported"}
-		s.mu.Lock()
-		s.identity.PermissionMode = "default"
-		s.saveStateLocked()
-		s.mu.Unlock()
+		if meta.permissionResolve {
+			_ = s.ForceKill()
+			return resumeSpawnError{code: "permission_mode_unavailable", cause: errACPPermissionUnsupported}
+		}
+		s.fallBackToDefaultPermission(&meta)
 		resetSecretDelivery(identity)
 		eligible := p.secretEligible != nil && p.secretEligible(meta.vendor, meta.kind, meta.purpose)
 		markSecretDelivery(identity, eligible, row, runtime.GOOS, meta.permissionMode, "")
@@ -511,7 +509,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if managed != nil {
 		if resume && hasLaunch {
 			s.mu.Lock()
-			current := s.modelRawLocked()
+			current := s.modelNativeLocked()
 			s.mu.Unlock()
 			if current != meta.launchModel {
 				err = s.configureContext(configCtx, meta.launchModel, "")
@@ -528,10 +526,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			err = s.configureTeamContext(configCtx, team, teamModel, effortOption)
 		} else {
 			s.mu.Lock()
-			current := s.modelRawLocked()
+			current := s.modelNativeLocked()
 			s.mu.Unlock()
-			provider, model, paired := dshModelPair(current)
-			if modelOption == current || paired && provider == "deepseek-official" && modelOption == model {
+			if modelOption == current {
 				modelOption = ""
 			}
 			err = s.configureContext(configCtx, modelOption, effortOption)
@@ -553,7 +550,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			requested = s.selectedModel
 			effort = ""
 		}
-		current := s.modelRawLocked()
+		current := s.modelNativeLocked()
 		s.mu.Unlock()
 		if requested == current {
 			requested = ""
@@ -606,7 +603,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if meta.permissionFallback != nil {
 		meta.unapplied = append(meta.unapplied, *meta.permissionFallback)
 	}
-	if resume {
+	if resume && !meta.permissionResolve {
 		meta.permissionSource = ""
 	}
 	meta.mcpIdentity = identity
@@ -1026,7 +1023,7 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		st.Identity.PermissionMode = ""
 		st.Asks = nil
 	}
-	if cmd.PermissionMode != "" {
+	if cmd.PermissionMode != "" && !cmd.PermissionResolve {
 		if !validResumePermissionMode(vendor, cmd.PermissionMode) {
 			p.finishResumeRun(run, "permission_mode_invalid", true, "", nil)
 			return errors.New("permission_mode_invalid")
@@ -1039,8 +1036,21 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		p.finishResumeRun(run, "resume_no_context", true, agenttext.T(agenttext.ZH, "acp.resume_workspace_missing", nil), nil)
 		return fmt.Errorf("%s %s: %w", agenttext.T(agenttext.ZH, "acp.resume_workspace_invalid", nil), cmd.SessionID, err)
 	}
+	var permission permissionResolution
+	var fingerprint string
+	if cmd.PermissionResolve {
+		spec, permission, fingerprint, err = p.resolveSwitchPermission(run.ctx, cmd.SessionID, vendor, wire.SessionTransportACP, cmd.PermissionMode, workspace)
+		if err != nil {
+			p.finishResumeRun(run, permission.errorCode, true, "", nil)
+			return fmt.Errorf("daemon: resume permission mode: %w", err)
+		}
+		st.Identity.PermissionMode = permission.mode
+	}
 	resumed := true
 	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, purpose: st.Identity.Purpose, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: st.SelectedModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
+	if cmd.PermissionResolve {
+		meta.applyResolvedPermission(permission, fingerprint)
+	}
 	if err := p.bindArbiterResume(cmd.SessionID, vendor, cmd.RunID); err != nil {
 		p.finishResumeRun(run, "arbiter_unavailable", true, err.Error(), nil)
 		return err

@@ -69,7 +69,7 @@ func (a *App) sessionPageFor(actor, state string, limit int, after *cursorPos, i
 	}
 	sort.Slice(matched, func(i, j int) bool { return sessionPageLess(matched[i], matched[j]) })
 	page := sessionPage{CursorPage: ext.PageDescByKey(matched, after, limit, sessionPageKey), Total: len(matched)}
-	a.decorateSessionsForWeb(page.Items)
+	a.decorateSessionsForWeb(nil, page.Items)
 	markForeignTasks(page.Items, actor)
 	return page
 }
@@ -111,7 +111,7 @@ func (a *App) getSessions(c *gin.Context) {
 				items = append(items, s)
 			}
 		}
-		a.decorateSessionsForWeb(items)
+		a.decorateSessionsForWeb(nil, items)
 		markForeignTasks(items, actor)
 		c.JSON(http.StatusOK, sessionPage{CursorPage: CursorPage[Session]{Items: items}, Total: len(items)})
 		return
@@ -141,7 +141,7 @@ func (a *App) getSession(c *gin.Context) {
 		return
 	}
 	items := []Session{s}
-	a.decorateSessionsForWeb(items)
+	a.decorateSessionsForWeb(nil, items)
 	markForeignTasks(items, webActor(c))
 	c.JSON(http.StatusOK, gin.H{"session": items[0]})
 }

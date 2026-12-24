@@ -85,7 +85,7 @@ func ClassifyEvent(kind string, detail map[string]any) (class, severity string) 
 		return v
 	}
 	switch kind {
-	case EventSessionWaiting, EventSubmissionRequested, EventMemberWaitingHost:
+	case EventSessionWaiting, EventSubmissionRequested, EventMemberWaitingHost, EventSessionTimerExhausted:
 		return ClassDispatcher, SeverityWarn
 	case EventLanePushed:
 		// 有新推送：协理要接手看（不处理就停着），但这不是出错，用 info。
@@ -115,7 +115,7 @@ func ClassifyEvent(kind string, detail map[string]any) (class, severity string) 
 			return ClassDispatcher, SeverityWarn
 		}
 		return ClassRoutine, SeverityInfo
-	case EventDecisionAnswered, EventDecisionExpired, EventDecisionWithdrawn, EventAgentKeyDecision, EventAgentKeyState:
+	case EventDecisionAnswered, EventDecisionExpired, EventDecisionWithdrawn, EventDecisionSettled, EventAgentKeyDecision, EventAgentKeyState:
 		return ClassOutcome, SeverityInfo
 	case EventSessionModelSwitch:
 		// 换上了（含只换上模型）：有结论；没换成与没能确认：有结论、要如实告诉用户；排队 / 生效中 / 撤销只入流。

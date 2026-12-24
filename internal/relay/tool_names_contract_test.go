@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -90,6 +91,28 @@ func TestMCPToolNamesContract(t *testing.T) {
 			mcpCheck.Contains(t, string(raw), `"retryable":false`)
 		}
 	}
+	// #3、#31：用户通道、完整凭据、只有 sessions.write 的凭据都列出三件决定工具（等事件的工具已下线）；甲类工具的声明没有确认票分支，预览工具只读。
+	writeOnly := seedManagementCredential(t, app, agentCredential{ID: "ac_names_write_only", Owner: "user-alice", Scopes: []string{"sessions.write"}})
+	for _, bearer := range []string{"alice", token, writeOnly} {
+		var catalog struct{ Tools []sessiontools.Tool }
+		mcpCheck.NoError(t, json.Unmarshal(rpc(bearer, "tools/list", nil), &catalog))
+		for _, name := range []string{sessiontools.GetDecision, sessiontools.WithdrawDecision, sessiontools.RetryDecision} {
+			mcpCheck.True(t, slices.ContainsFunc(catalog.Tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), "decision tool missing", name)
+		}
+		for _, tool := range catalog.Tools {
+			if sessiontools.IsConsentTool(tool.Name) {
+				for _, branch := range []string{"required", "oneOf", "anyOf", "x-oneOf"} {
+					raw, _ := json.Marshal(tool.InputSchema[branch])
+					mcpCheck.True(t, !strings.Contains(string(raw), "confirmationToken"), tool.Name, branch)
+				}
+			}
+			if tool.Name == sessiontools.PreviewMachineRestart || tool.Name == sessiontools.PreviewMachineUpdate {
+				raw, _ := json.Marshal(tool.InputSchema)
+				mcpCheck.True(t, tool.Annotations != nil && tool.Annotations.ReadOnlyHint, tool.Name)
+				mcpCheck.True(t, !strings.Contains(string(raw), "confirmationToken"), tool.Name)
+			}
+		}
+	}
 	audit := app.audit.Query(AuditQuery{Kind: "mcp.compat.hit", Limit: 100})
 	mcpCheck.Len(t, audit, len(retired))
 	for _, item := range audit {
@@ -145,6 +168,27 @@ func TestMCPToolNamesContract(t *testing.T) {
 		mcpCheck.True(t, sessiontools.IsMCPManagementSurface(tool.Name), tool.Name)
 		mcpCheck.Equal(t, wantGrant, sessiontools.EcosystemOpsScope(tool.Name), tool.Name)
 		mcpCheck.Equal(t, wantScope, app.catalog.scope(tool.Name), tool.Name)
+	}
+	known := map[string]bool{}
+	for _, tool := range tools {
+		known[tool.Name] = true
+	}
+	contractRaw, err := os.ReadFile("../../contracts/mcp-tools-daemon.json")
+	mcpCheck.NoError(t, err)
+	var contract struct {
+		Tools []struct{ Name string } `json:"tools"`
+	}
+	mcpCheck.NoError(t, json.Unmarshal(contractRaw, &contract))
+	for _, item := range contract.Tools {
+		known[item.Name] = true
+	}
+	namePattern := regexp.MustCompile(`\bkite_[a-z][a-z0-9_]*\b`)
+	for _, section := range sessiontools.KiteSkill().Sections {
+		for _, text := range []string{section.Title, section.Body, section.TeamBody, section.PersonalBody, section.DaemonNote} {
+			for _, name := range namePattern.FindAllString(text, -1) {
+				mcpCheck.True(t, known[name], section.ID, name)
+			}
+		}
 	}
 }
 

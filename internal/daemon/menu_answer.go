@@ -30,9 +30,10 @@ const (
 	menuTextMax = 500
 )
 
-// isFreeTextPlaceholder 判自由输入行是不是还是占位（单选画「Type something.」，多选画「Type something」）。
+// isFreeTextPlaceholder 判自由输入行是不是还是占位（旧版画「Type something.」，新版画「Type something else」）。
 func isFreeTextPlaceholder(label string) bool {
-	return strings.TrimSuffix(label, ".") == "Type something"
+	s := strings.TrimSuffix(strings.TrimSpace(label), ".")
+	return s == "Type something" || s == "Type something else"
 }
 
 var (

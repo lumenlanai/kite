@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,8 +12,9 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
+
+	"github.com/lumenlanai/kite/internal/relay/addon"
 )
 
 var mcpResourceMetadata = regexp.MustCompile(`(?i)(?:^|[ ,])resource_metadata\s*=\s*(?:"([^"]+)"|([^ ,]+))`)
@@ -67,6 +67,8 @@ func (a *App) discoverOAuth(ctx context.Context, s *mcpService, challenge string
 		RegistrationEndpoint  string   `json:"registration_endpoint"`
 		CodeChallengeMethods  []string `json:"code_challenge_methods_supported"`
 		TokenAuthMethods      []string `json:"token_endpoint_auth_methods_supported"`
+		RevocationEndpoint    string   `json:"revocation_endpoint"`
+		IssParameter          bool     `json:"authorization_response_iss_parameter_supported"`
 	}
 	err = a.mcpOAuthRequest(ctx, *s, http.MethodGet, mcpWellKnown(issuer, "oauth-authorization-server"), "", nil, &metadata)
 	if mcpUpstreamStatus(err, http.StatusNotFound) {
@@ -100,6 +102,12 @@ func (a *App) discoverOAuth(ctx context.Context, s *mcpService, challenge string
 	s.Auth.AuthorizationURL, s.Auth.TokenURL = metadata.AuthorizationEndpoint, metadata.TokenEndpoint
 	s.Auth.RegistrationURL, s.Auth.Resource = metadata.RegistrationEndpoint, resource.Resource
 	s.Auth.OAuthScope = strings.Join(resource.ScopesSupported, " ")
+	s.Auth.Issuer, s.Auth.IssParameter = metadata.Issuer, metadata.IssParameter
+	s.Auth.RevocationURL = ""
+	// An unusable revocation address only means there is nothing to call.
+	if revoke, err := url.Parse(metadata.RevocationEndpoint); err == nil && mcpHTTPURL(revoke) {
+		s.Auth.RevocationURL = metadata.RevocationEndpoint
+	}
 	s.Auth.ClientAuthMethod = "client_secret_basic"
 	switch {
 	case slices.Contains(metadata.TokenAuthMethods, "none") && len(s.ClientSecretCT) == 0:
@@ -117,12 +125,16 @@ func (a *App) registerOAuthClient(ctx context.Context, s *mcpService) error {
 	if s.Auth.ClientID != "" {
 		return nil
 	}
+	return a.registerDynamicClient(ctx, s, a.mcpCallbackURL())
+}
+
+func (a *App) registerDynamicClient(ctx context.Context, s *mcpService, redirect string) error {
 	if s.Auth.RegistrationURL == "" {
 		return mcpFailure("mcp_input_invalid", "auth.oauthClientId")
 	}
 	payload, err := json.Marshal(map[string]any{
 		"client_name":                "Kite",
-		"redirect_uris":              []string{a.mcpCallbackURL()},
+		"redirect_uris":              []string{redirect},
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": s.Auth.ClientAuthMethod,
@@ -178,14 +190,13 @@ func (a *App) authorizeURL(s mcpService, state, verifier string) (string, error)
 	if err != nil || !mcpHTTPURL(auth) {
 		return "", mcpFailure("mcp_auth_url_invalid", "")
 	}
-	pkce := sha256.Sum256([]byte(verifier))
 	query := auth.Query()
 	query.Set("response_type", "code")
 	query.Set("client_id", s.Auth.ClientID)
 	query.Set("redirect_uri", a.mcpCallbackURL())
 	query.Set("state", state)
 	query.Set("code_challenge_method", "S256")
-	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(pkce[:]))
+	query.Set("code_challenge", pkceChallenge(verifier))
 	query.Set("resource", s.Auth.Resource)
 	if s.Auth.OAuthScope != "" {
 		query.Set("scope", s.Auth.OAuthScope)
@@ -200,6 +211,10 @@ func mcpOAuthRandom() (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b[:]), nil
+}
+
+func refreshParams(token []byte) url.Values {
+	return url.Values{"grant_type": {"refresh_token"}, "refresh_token": {string(token)}}
 }
 
 func (a *App) mcpOAuthRequest(ctx context.Context, s mcpService, method, endpoint, contentType string, body []byte, response any) error {
@@ -223,7 +238,7 @@ func (a *App) mcpReadOAuth(req *http.Request, s mcpService, out any) error {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		upstream := &mcpUpstreamError{status: resp.StatusCode}
-		if resp.StatusCode == http.StatusBadRequest {
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 			var result struct {
 				Error string `json:"error"`
 			}
@@ -243,71 +258,19 @@ func (a *App) mcpReadOAuth(req *http.Request, s mcpService, out any) error {
 	return nil
 }
 
-func (a *App) completeOAuth(ctx context.Context, s mcpService, code, verifier string) (mcpCredential, int64, error) {
-	return a.exchangeMCPOAuth(ctx, s, url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code},
-		"redirect_uri":  {a.mcpCallbackURL()},
-		"code_verifier": {verifier},
-	})
-}
-
-func (a *App) refreshOAuth(ctx context.Context, s mcpService, credential mcpCredential) (mcpCredential, int64, error) {
-	if credential.RefreshToken == "" {
-		return mcpCredential{}, 0, errMCPBadResponse
+// serviceOAuthClient is the app a self-hosted service was registered with.
+func (a *App) serviceOAuthClient(s mcpService) (oauthClient, error) {
+	c := oauthClient{ClientID: s.Auth.ClientID, TokenURL: s.Auth.TokenURL, AuthMethod: s.Auth.ClientAuthMethod, Resource: s.Auth.Resource}
+	if s.Auth.RevocationURL != "" {
+		c.Revocation = &addon.ConnectRevocation{Type: "rfc7009", URL: s.Auth.RevocationURL}
 	}
-	next, expiry, err := a.exchangeMCPOAuth(ctx, s, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {credential.RefreshToken}})
-	if err == nil && next.RefreshToken == "" {
-		next.RefreshToken = credential.RefreshToken
+	if c.AuthMethod == "none" {
+		return c, nil
 	}
-	return next, expiry, err
-}
-
-func (a *App) exchangeMCPOAuth(ctx context.Context, s mcpService, params url.Values) (mcpCredential, int64, error) {
-	params.Set("resource", s.Auth.Resource)
-	secret := ""
-	if s.Auth.ClientAuthMethod != "none" {
-		value, ok, legacy := a.openMCP(s.ClientSecretCT, "mcp|"+s.ID+"|client")
-		if !ok || legacy || value == "" {
-			return mcpCredential{}, 0, mcpFailure("mcp_input_invalid", "oauthClientSecret")
-		}
-		secret = value
+	value, ok, legacy := a.openMCP(s.ClientSecretCT, "mcp|"+s.ID+"|client")
+	if !ok || legacy || value == "" {
+		return oauthClient{}, mcpFailure("mcp_input_invalid", "oauthClientSecret")
 	}
-	if s.Auth.ClientAuthMethod != "client_secret_basic" {
-		params.Set("client_id", s.Auth.ClientID)
-		if secret != "" {
-			params.Set("client_secret", secret)
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.Auth.TokenURL, strings.NewReader(params.Encode()))
-	if err != nil {
-		return mcpCredential{}, 0, errMCPBadResponse
-	}
-	if s.Auth.ClientAuthMethod == "client_secret_basic" {
-		req.SetBasicAuth(url.QueryEscape(s.Auth.ClientID), url.QueryEscape(secret))
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	var response struct {
-		AccessToken  string      `json:"access_token"`
-		RefreshToken string      `json:"refresh_token"`
-		TokenType    string      `json:"token_type"`
-		ExpiresIn    json.Number `json:"expires_in"`
-	}
-	if err := a.mcpReadOAuth(req, s, &response); err != nil {
-		return mcpCredential{}, 0, err
-	}
-	if !validMCPToken(response.AccessToken) || len(response.RefreshToken) > 16<<10 ||
-		!strings.EqualFold(response.TokenType, "bearer") {
-		return mcpCredential{}, 0, errMCPBadResponse
-	}
-	var expiry int64
-	if response.ExpiresIn != "" {
-		seconds, err := strconv.ParseInt(string(response.ExpiresIn), 10, 32)
-		if err != nil || seconds < 0 {
-			return mcpCredential{}, 0, errMCPBadResponse
-		}
-		expiry = mcpNow() + seconds*1000
-	}
-	return mcpCredential{AccessToken: response.AccessToken, RefreshToken: response.RefreshToken}, expiry, nil
+	c.Secret = []byte(value)
+	return c, nil
 }

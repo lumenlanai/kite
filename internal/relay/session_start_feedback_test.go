@@ -3,13 +3,13 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lumenlanai/kite/internal/cnworkday"
-	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -284,7 +284,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			a := newTestApp()
 			dc := seedOwnedMachine(a, "userA", "m-model", "")
 			dc.ttyModelCap, dc.ttyEffortCap = true, true
-			a.registry.Connect("m-model", "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Models: []string{"claude-sonnet-5-5", "claude-opus-5-5"}, Efforts: []string{"medium", "high"}, Caps: &wire.AgentCaps{PermissionModes: []string{"auto", "acceptEdits"}, SecretModes: []string{"auto", "acceptEdits"}}}}, MachineScope{})
+			a.registry.Connect("m-model", "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Models: []string{"anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"}, ModelOptions: []wire.ModelOption{{Key: "anthropic/claude-sonnet-5-5", Provider: "anthropic", Model: "claude-sonnet-5-5", Native: "claude-sonnet-5-5"}, {Key: "anthropic/claude-opus-5-5", Provider: "anthropic", Model: "claude-opus-5-5", Native: "claude-opus-5-5"}}, Efforts: []string{"medium", "high"}, Caps: &wire.AgentCaps{PermissionModes: []string{"auto", "acceptEdits"}, SecretModes: []string{"auto", "acceptEdits"}}}}, MachineScope{})
 			policy, err := a.dispatchPolicies.put(context.Background(), "userA", 0, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "high"}}}, "fixture")
 			if err != nil {
 				t.Fatal(err)
@@ -321,23 +321,29 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			if origin == wire.RuntimeOriginTier {
 				args.Tier = "design"
 			} else if origin == wire.RuntimeOriginExplicit {
-				args.Model, args.Effort = "claude-sonnet-5-5", "high"
+				args.Model, args.Effort = "anthropic/claude-sonnet-5-5", "high"
 			}
 			raw, _ := json.Marshal(args)
 			var result any
 			if confirmed {
-				cred := agentCredential{ID: "preview-credential", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}}
-				eff, e := a.resolveDispatch(ctx, "userA", "m-model", dispatchRequest{Tier: "design", Agent: "claude"})
-				if e != nil {
+				// 智能体发起、用户在卡上同意：按发起时的档位起对话，之后改档位不影响它。
+				cred := agentCredential{ID: "preview-credential", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}, ExpiresAt: time.Now().Add(time.Hour)}
+				if e := a.agentAuth.createCredential(ctx, cred); e != nil {
 					t.Fatal(e)
 				}
-				args.Agent, args.Model, args.Effort, args.Tier = eff.Agent, eff.Model, eff.Effort, ""
-				token := "confirmed-tier-preview"
-				if e = a.storeAgentPreview(ctx, digest.SHA256Hex(token), agentStartPreview{Credential: cred.ID, Expires: a.agentAuth.now().Add(time.Minute), Args: args, Resolved: &eff}); e != nil {
+				card, e := a.agentStart(ctx, cred, raw)
+				id, _ := decodeJournalResult(card)["decisionId"].(string)
+				if e != nil || id == "" {
+					t.Fatalf("start card: %v %v", card, e)
+				}
+				if _, _, e := a.finishDecision(ctx, "userA", id, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web"); e != nil {
 					t.Fatal(e)
 				}
-				confirm, _ := json.Marshal(map[string]any{"confirmationToken": token})
-				result, err = a.agentStart(ctx, cred, confirm)
+				ap, _ := a.approvalOf(id)
+				if ap.Outcome == nil || ap.Outcome.Status != "started" || ap.Outcome.SessionID == "" {
+					t.Fatalf("start outcome: %+v", ap.Outcome)
+				}
+				result = map[string]any{"sessionId": ap.Outcome.SessionID}
 			} else {
 				result, err = a.sessionToolWrite(ctx, "userA", sessiontools.Start, raw)
 			}
@@ -345,11 +351,11 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				t.Fatal(err)
 			}
 			receipt := result.(map[string]any)
-			if receipt["permissionMode"] != wire.PermissionMode("acceptEdits") || receipt["canReceiveSecrets"] != true {
+			sid, _ := receipt["sessionId"].(string)
+			if !confirmed && (receipt["permissionMode"] != wire.PermissionMode("acceptEdits") || receipt["canReceiveSecrets"] != true) {
 				t.Fatalf("tool receipt lost permission mode: %+v", receipt)
 			}
-			sid, _ := receipt["sessionId"].(string)
-			if receipt["origin"] != origin || origin != wire.RuntimeOriginAgentDefault && (receipt["modelApplied"] != true || receipt["effortApplied"] != true) {
+			if !confirmed && (receipt["origin"] != origin || origin != wire.RuntimeOriginAgentDefault && (receipt["modelApplied"] != true || receipt["effortApplied"] != true)) {
 				t.Fatalf("tool receipt lost selection: %+v", receipt)
 			}
 			select {
@@ -391,7 +397,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				frame, _ := wire.NewFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: sid, Options: event})
 				a.handleDaemonFrame("m-model", frame)
 				session, _ := a.sessions.Get(sid)
-				if session.RuntimeOptions == nil || session.RuntimeOptions.Origin != origin || session.RuntimeOptions.Model != event.Model || session.RuntimeOptions.Effort != event.Effort {
+				if session.RuntimeOptions == nil || session.RuntimeOptions.Origin != origin || session.RuntimeOptions.Model != "anthropic/"+event.Model || session.RuntimeOptions.Effort != event.Effort {
 					t.Fatalf("native frame lost session-owned origin or values: %+v", session.RuntimeOptions)
 				}
 				if session.RuntimeOptions.Permission != "default" || session.RuntimeOptions.PermissionSource != wire.RuntimePermissionFallback {
@@ -400,8 +406,37 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			}
 			// Account defaults change after dispatch. Both get_session and the durable
 			// event must show this session's last observed values and original origin.
-			if _, err := a.dispatchPolicies.put(ctx, "userA", policy.Revision, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "medium"}}}, "changed-policy"); err != nil {
+			changed, err := a.dispatchPolicies.put(ctx, "userA", policy.Revision, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "medium"}}}, "changed-policy")
+			if err != nil {
 				t.Fatal(err)
+			}
+			// 0.50 及以前存下的原值：读出换成键，保存时落成键并带上厂商与显示名快照。
+			if read, err := a.readDispatchPolicy(ctx, "userA"); err != nil || len(read.Policy.Tiers) != 1 || read.Policy.Tiers[0].Model != "anthropic/claude-sonnet-5-5" {
+				t.Fatalf("old tier value was not read as a key: %+v %v", read.Policy.Tiers, err)
+			}
+			saved, err := a.applyDispatchPolicy(ctx, "userA", "userA", changed.Revision, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "medium"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawPolicy, err := a.dispatchPolicies.get(ctx, "userA")
+			storedJSON, _ := json.Marshal(rawPolicy.Policy.Tiers)
+			if err != nil || rawPolicy.Revision != saved.Revision || !strings.Contains(string(storedJSON), `"model":"anthropic/claude-sonnet-5-5"`) || !strings.Contains(string(storedJSON), `"provider":"anthropic"`) || !strings.Contains(string(storedJSON), `"modelLabel":"Sonnet 5.5"`) {
+				t.Fatalf("saved tier lost key, provider or label snapshot: %s %v", storedJSON, err)
+			}
+			// 键的字节上限（80）在入口拒收：DSH 的原生取值可到 256 字节，写进分档表前先挡住过长的。
+			if _, err := a.applyDispatchPolicy(ctx, "userA", "userA", saved.Revision, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "deepseek", Model: `["deepseek-official","` + strings.Repeat("a", 70) + `"]`, Effort: "medium"}}}); err == nil {
+				t.Fatal("over-long tier model must be rejected")
+			}
+			// 降级子命令（model-keys --to-legacy）读这份已存的键：agy 的键能换回原值；行里没有智能体、目录又没有唯一命中的键换不了，
+			// 列入清单，条目的所有字段（含快照）原样不动、不算改写。
+			downgrade := newModelKeyCatalog()
+			if native, status := downgrade.legacyModelValue("", "antigravity", "google/gemini-4-neon"); native != "gemini-4-neon" || status != modelKeyConverted {
+				t.Fatalf("agy 的键应能换回原值：%q %v", native, status)
+			}
+			planRaw, _ := json.Marshal(dispatchPolicy{Tiers: []dispatchTier{{Key: "plan", Model: "anthropic/claude-sonnet-5-5", Provider: "anthropic", ModelLabel: "Sonnet 5.5"}}})
+			report := &modelKeyTableReport{}
+			if out, changed, err := downgrade.downgradePolicyJSON(report, "policy", planRaw); err != nil || changed || string(out) != string(planRaw) || report.Unconvertible != 1 || len(report.Items) != 1 {
+				t.Fatalf("没有智能体的键应列入清单、条目字节不变：%s changed=%v %+v %v", out, changed, report, err)
 			}
 			get, _ := json.Marshal(map[string]any{"sessionId": sid})
 			cred := agentCredential{ID: "permission-snapshot-reader", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}}
@@ -419,7 +454,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 					RuntimeOptions *wire.RuntimeOptions `json:"runtimeOptions"`
 				} `json:"session"`
 			}
-			if json.Unmarshal(encoded, &decoded) != nil || decoded.Session.Model != "claude-opus-5-5" || decoded.Session.Effort != "medium" || decoded.Session.RuntimeOptions == nil || decoded.Session.RuntimeOptions.Origin != origin {
+			if json.Unmarshal(encoded, &decoded) != nil || decoded.Session.Model != "anthropic/claude-opus-5-5" || decoded.Session.Effort != "medium" || decoded.Session.RuntimeOptions == nil || decoded.Session.RuntimeOptions.Origin != origin {
 				t.Fatalf("get_session consulted new policy: %s", encoded)
 			}
 			if decoded.PermissionMode != "default" || decoded.PermissionSource != wire.RuntimePermissionFallback {
@@ -434,11 +469,24 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				if event.Type == wire.TypeSessionRuntimeOptions {
 					raw, _ := json.Marshal(event.Frame)
 					options := decodeRuntimeOptionsSnapshot(raw, sid, "claude-code")
-					durable = durable || options != nil && options.Model == "claude-opus-5-5" && options.Effort == "medium" && options.Origin == origin
+					durable = durable || options != nil && options.Model == "anthropic/claude-opus-5-5" && options.Effort == "medium" && options.Origin == origin
 				}
 			}
 			if !durable {
 				t.Fatal("preparing registration lost durable runtime snapshot")
+			}
+			// 只有读回变化的帧也要落进快照，没提到读回的帧沿用。
+			tracked := true
+			for _, event := range []wire.RuntimeOptions{
+				{Model: "claude-opus-5-5", Effort: "medium", Source: "user_switch", At: time.Now().UTC(), PermissionLive: "manual", PermissionTracked: &tracked},
+				{Effort: "high", Source: "user_switch", At: time.Now().UTC()},
+			} {
+				frame, _ := wire.NewFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: sid, Options: event})
+				a.handleDaemonFrame("m-model", frame)
+				session, _ := a.sessions.Get(sid)
+				if o := session.RuntimeOptions; o.PermissionLive != "manual" || o.PermissionTracked == nil || !*o.PermissionTracked {
+					t.Fatalf("permission readback lost: %+v", o)
+				}
 			}
 			resumed := wire.SessionStarted{SessionID: sid, Agent: "claude", Vendor: "claude-code", MachineID: "m-model",
 				RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: time.Now().UTC(),
@@ -450,6 +498,27 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			if snapshot.RuntimeOptions == nil || snapshot.RuntimeOptions.Permission != "default" ||
 				snapshot.RuntimeOptions.PermissionSource != wire.RuntimePermissionFallback {
 				t.Fatalf("resume rewrote startup permission: %+v", snapshot.RuntimeOptions)
+			}
+			// 服务端发起的续接先回到启动中：普通续接清掉读回值、保留来由；换权限的续接（user_switch 快照）取新的来由。
+			for _, next := range []struct{ source, want, mode string }{{wire.RuntimeSourceStartup, wire.RuntimePermissionFallback, "default"}, {wire.RuntimeSourceUserSwitch, wire.RuntimePermissionMachine, "auto"}} {
+				if _, err := a.sessions.SetRuntimeOptions(sid, wire.RuntimeOptions{Source: "user_switch", At: time.Now().UTC(), PermissionLive: "manual", PermissionTracked: &tracked}); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := a.sessions.DoneDurable(sid, "closed", true); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := a.sessions.Reopen(sid, true, ""); !ok {
+					t.Fatal("reopen failed")
+				}
+				resumed.PermissionMode = next.mode // 电脑端的 session.started 总带实际起进程的档
+				resumed.RuntimeOptions = &wire.RuntimeOptions{Source: next.source, At: time.Now().UTC(), Permission: next.mode, PermissionSource: wire.RuntimePermissionMachine}
+				if err := a.sessions.Start(resumed); err != nil {
+					t.Fatal(err)
+				}
+				after, _ := a.sessions.Get(sid)
+				if o := after.RuntimeOptions; o.PermissionLive != "" || o.PermissionTracked != nil || o.PermissionSource != next.want || o.Permission != next.mode {
+					t.Fatalf("%s resume: %+v", next.source, o)
+				}
 			}
 		})
 	}
@@ -622,6 +691,10 @@ func TestStartPreviewWarnsAtDeepSeekPeakHours(t *testing.T) {
 				t.Fatal(err)
 			}
 			m := decodeJournalResult(result)
+			if preview, ok := m["preview"].(map[string]any); ok && !tc.lane {
+				// 起对话发卡：高峰提示写在卡上的预览里。
+				m = preview
+			}
 			count := 0
 			switch warnings := m["warnings"].(type) {
 			case []string:
@@ -651,5 +724,77 @@ func TestStartPreviewWarnsAtDeepSeekPeakHours(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// DeepSeek 的模型取值是 ["供应方","模型"] 数组写法：分档不可用的提示与改档预览都只说显示名，
+// 不露这种写法，也不露机器编号；取不到机器名时写「这台电脑」。
+func TestTierUnavailableHintNamesModelsForDSH(t *testing.T) {
+	const flash, pro = `["deepseek-official","deepseek-v4-flash"]`, `["deepseek-official","deepseek-v4-pro"]`
+	a := newTestApp()
+	_ = a.agentKeys.Recheck(context.Background(), "userA", true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	yes := true
+	// m1 是起会话的这台电脑（没有名字），清单里只有 Flash；m2 是同一账号的另一台，清单里有 Pro。
+	for _, m := range []struct{ id, label, model string }{{"m1", "DeepSeek V4 Flash", flash}, {"m2", "DeepSeek V4 Pro", pro}} {
+		dc := seedOwnedMachine(a, "userA", m.id, "")
+		hostname := ""
+		if m.id == "m2" {
+			hostname = "办公室电脑"
+		}
+		a.registry.Connect(m.id, hostname, "~/work", []AgentInfo{{Name: "deepseek", Vendor: "deepseek-harness", Installed: true, State: AgentIdle, Readiness: &yes}}, MachineScope{})
+		dc.dshACPCap = true
+		at := time.Now().UnixMilli()
+		if err := a.agentReadiness.store.Put(ctx, wire.AgentReadiness{Version: 1, CheckID: "rd_" + m.id, MachineID: m.id, Agent: "deepseek", Ready: true, CheckedAt: at, ExpiresAt: at + wire.AgentReadinessTTLMillis, Items: []wire.ReadinessItem{},
+			Catalog: &wire.ReadinessCatalog{Default: wire.ReadinessSelection{Model: m.model}, Models: []wire.ReadinessModel{{ID: m.model, Label: m.label, Efforts: []string{}}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec, err := a.dispatchPolicies.put(ctx, "userA", 0, dispatchPolicy{Tiers: []dispatchTier{{Key: "deep", Label: "深度", Agent: "deepseek", Model: pro, Description: "难题"}}}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 分档起会话：Pro 在 m1 上不可选。
+	_, err = a.resolveDispatch(ctx, "userA", "m1", dispatchRequest{Tier: "deep", Agent: "deepseek"})
+	var hinted hintedError
+	if !errors.As(err, &hinted) || hinted.code != "tier_option_unavailable" {
+		t.Fatalf("want tier_option_unavailable, got %v", err)
+	}
+	for _, want := range []string{"DeepSeek V4 Pro", "DeepSeek V4 Flash", "这台电脑"} {
+		if !strings.Contains(hinted.hint, want) {
+			t.Fatalf("hint lacks %q: %s", want, hinted.hint)
+		}
+	}
+	for _, leak := range []string{"[", `"`, "m1", "deepseek-v4"} {
+		if strings.Contains(hinted.hint, leak) {
+			t.Fatalf("hint leaks %q: %s", leak, hinted.hint)
+		}
+	}
+	// 改档预览：改一档的模型、新增一档。
+	cred := agentCredential{ID: "dsh_tier_preview", Owner: "userA", Scopes: agentScopes}
+	raw, _ := json.Marshal(map[string]any{"expectedRevision": rec.Revision, "policy": dispatchPolicy{Tiers: []dispatchTier{
+		{Key: "deep", Label: "深度", Agent: "deepseek", Model: flash, Description: "难题"},
+		{Label: "快速", Agent: "deepseek", Model: pro, Description: "小活"},
+	}}})
+	out, err := a.agentUpdateDispatchPolicy(ctx, cred, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 智能体改档先出同意卡，预览在返回值的 preview 里。
+	preview, _ := out.(map[string]any)["preview"].(map[string]any)
+	changes, _ := preview["changes"].([]string)
+	if len(changes) != 2 || changes[0] != "「深度」：deepseek / DeepSeek V4 Pro → deepseek / DeepSeek V4 Flash" || changes[1] != "新增「快速」：deepseek / DeepSeek V4 Pro；用途：小活" {
+		t.Fatalf("preview changes: %q", changes)
+	}
+	// 回执里每一档的 model 是回填用的键，另附 modelLabel / provider；不出现数组写法，也不出现 native。
+	proposed, _ := preview["proposed"].(map[string]any)
+	tiers, _ := proposed["tiers"].([]dispatchTierShown)
+	if len(tiers) != 2 || tiers[0].Model != "deepseek-official/deepseek-v4-flash" || tiers[0].ModelLabel != "DeepSeek V4 Flash" || tiers[0].Provider != "deepseek-official" ||
+		tiers[1].Model != "deepseek-official/deepseek-v4-pro" || tiers[1].ModelLabel != "DeepSeek V4 Pro" {
+		t.Fatalf("proposed tiers must carry key + label + provider: %+v", tiers)
+	}
+	if body, _ := json.Marshal(out); strings.Contains(string(body), `\"deepseek-official\"`) {
+		t.Fatalf("receipt leaks the array form: %s", body)
 	}
 }

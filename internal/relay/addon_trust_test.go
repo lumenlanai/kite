@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,7 +48,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		directories[name] = []byte(`{"generatedAt":"` + at.Format(time.RFC3339) + `"` + reserved + `,"builtin":[{"name":"` + name + `"}]}`)
 	}
 	digest := strings.Repeat("ab", 32)
-	directories["/origin.json"] = []byte(`{"plugins":[{"name":"mosaic","version":"1.0.0","source":"official","manifestSha256":"` + digest +
+	directories["/origin.json"] = []byte(`{"plugins":[{"name":"mosaic","version":"1.0.0","protocol":"1.0","source":"official","manifestSha256":"` + digest +
 		`","artifacts":[{"platform":"any","url":"https://plugins.lumenlan.com/v1/packages/mosaic/1.0.0/m.zip","sha256":"` + digest + `"}]}]}`)
 	var privateHits atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +129,8 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	var prepare wire.AddonPrepare
 	mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
 	app.recordAddonPrepareReady("m-mcp-fixture", daemon, wire.AddonReady{InstallID: id, Version: "1.0.0", PrepareID: prepare.PrepareID,
-		Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{}},{"name":"unrated","inputSchema":{}}]}`)}})
+		PackageSha256: prepare.Artifact.SHA256,
+		Tools:         map[string]json.RawMessage{"mosaic": json.RawMessage(`{"tools":[{"name":"read","inputSchema":{}},{"name":"unrated","inputSchema":{}}]}`)}})
 	awaitAddonActive(t, app, id)
 	t.Run("C26 signed icon and preloaded package", func(t *testing.T) {
 		signedClient := app.addonDownload()
@@ -323,4 +326,118 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		_, err = app.addons.db.Exec("DELETE FROM addon_icons WHERE sha256 IN (?,?)", svgSHA, pngSHA)
 		mcpCheck.NoError(t, err)
 	})
+	t.Run("C1 app manifest views and forbidden uses", func(t *testing.T) {
+		goodView := []byte(`<!doctype html><html><body><p>ok</p></body></html>`)
+		appDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"日历","en":"Calendar"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}},"requires":[]`
+		badOrigin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "badcal", prefix: "badcal", protocol: "1.1",
+			app: strings.Replace(appDecl, `"self:*"`, `"category:ops"`, 1), views: map[string][]byte{"com.lumenlan.kite/ui/main.html": goodView}})
+		_, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: badOrigin})
+		mcpCheck.Equal(t, "plugin_app_uses_forbidden", mcpFailureCode(err))
+		serveSignedAddonFixture(t, app, "official", "1.1.0", "", addonFixtureOptions{prefix: "relcal", protocol: "1.1",
+			servers: `{}`, app: appDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": goodView},
+			tools: `{}`})
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "mosaic"})
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, preview.Listing.App)
+		installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, IdempotencyKey: "app-c1",
+			RunOn: wire.PluginRunOn{Kind: "remote"},
+		})
+		mcpCheck.NoError(t, err)
+		id := installed.Plugin.InstallID
+		defer func() {
+			mcpCheck.NoError(t, app.uninstallAddon(context.WithoutCancel(t.Context()), "user-alice", id, "web"))
+		}()
+		mcpCheck.True(t, installed.Plugin.App != nil)
+		webOpen := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+		var ticket wire.AppViewTicket
+		mcpCheck.NoError(t, json.Unmarshal(webOpen.Body.Bytes(), &ticket))
+		doc := relaytestHTTP(router, "").Request(http.MethodGet, ticket.URL, nil)
+		mcpCheck.Equal(t, http.StatusOK, doc.Code)
+		mcpCheck.Equal(t, string(goodView), doc.Body.String())
+		loaded, err := app.addons.getInstall(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		record, found := app.appViewRecord(loaded, "main")
+		mcpCheck.True(t, found)
+		tampered := bytes.Replace(goodView, []byte("ok"), []byte("no"), 1)
+		_, err = app.addons.db.ExecContext(t.Context(), "UPDATE addon_ui_views SET body=? WHERE sha256=?", tampered, record.Sha256)
+		mcpCheck.NoError(t, err)
+		again := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
+		mcpCheck.Equal(t, http.StatusConflict, again.Code)
+		mcpCheck.Contains(t, again.Body.String(), "app_view_unavailable")
+	})
+	t.Run("J13 newer protocol releases", testAddonProtocolReleases)
+}
+
+// One signed directory serves both: cores up to 0.51 read plugins alone, this
+// core also reads protocolReleases and skips protocols it does not support.
+func testAddonProtocolReleases(t *testing.T) {
+	app, _, _ := setupMCP(t)
+	for _, protocol := range []string{"1.1", "1.2", "1.9"} {
+		serveSignedAddonFixture(t, app, "official", protocol+".0", "", addonFixtureOptions{protocol: protocol})
+	}
+	signed := app.addons.catalog.index.Plugins
+	// Each variant differs from the installable 1.2.0 entry in the named respect only.
+	variant := func(name, version string, change func(*addon.Release)) addon.Release {
+		release := signed[1]
+		release.Name, release.Version, release.Artifacts = name, version, slices.Clone(release.Artifacts)
+		release.Artifacts[0].URL = strings.Replace(release.Artifacts[0].URL, "mosaic/1.2.0/", name+"/"+version+"/", 1)
+		change(&release)
+		return release
+	}
+	same := func(*addon.Release) {}
+	body, err := json.Marshal(gin.H{
+		"plugins": []addon.Release{signed[0], variant("twice", "1.0.0", func(r *addon.Release) { r.Protocol = "1.1" })},
+		"protocolReleases": map[string][]addon.Release{
+			"1.2": {signed[1], variant("twice", "1.0.0", same),
+				variant("mosaic", "1.2.1", func(r *addon.Release) { r.Source = "third_party" }),
+				variant("mosaic", "1.2.2", func(r *addon.Release) { r.Artifacts[0].URL = "https://fixture.example/mosaic.zip" }),
+				variant("mosaic", "1.2.3", func(r *addon.Release) { r.ManifestSHA256 = "ab" }),
+				variant("mosaic", "1.2.4", same)},
+			"1.9": {signed[2]},
+		},
+		"revoked": []addon.Revocation{{Name: "mosaic", Versions: []string{"1.2.4"}}},
+	})
+	mcpCheck.NoError(t, err)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	mcpCheck.NoError(t, err)
+	signature, err := json.Marshal(map[string]string{"keyId": "directory", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, body))})
+	mcpCheck.NoError(t, err)
+	client := &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
+		data := body
+		if strings.HasSuffix(r.URL.Path, ".sig") {
+			data = signature
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+	keys := addonsig.KeySet{{ID: "directory", Public: public}}
+
+	// addon.Index has no protocolReleases field, so this is what an older core decodes.
+	mcpCheck.NoError(t, keys.VerifyEnvelope(body, signature))
+	var older addon.Index
+	mcpCheck.NoError(t, json.Unmarshal(body, &older))
+	current, err := addon.FetchIndex(t.Context(), client, "https://plugins.lumenlan.com/index.json", keys)
+	mcpCheck.NoError(t, err)
+	var listed []string
+	for _, release := range current.Plugins {
+		listed = append(listed, release.Name+"@"+release.Version)
+	}
+	mcpCheck.Equal(t, []string{"mosaic@1.1.0", "mosaic@1.2.0", "mosaic@1.2.4"}, listed)
+
+	for _, core := range []struct {
+		key, want string
+		index     *addon.Index
+	}{{"j13-older", "1.1.0", &older}, {"j13-current", "1.2.0", current}} {
+		app.addons.catalog = addonCatalog{index: core.index, keys: app.addons.catalog.keys}
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "mosaic"})
+		mcpCheck.NoError(t, err)
+		installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, IdempotencyKey: core.key,
+			RunOn: wire.PluginRunOn{Kind: "remote"},
+		})
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, core.want, installed.Plugin.Version)
+		awaitAddonActive(t, app, installed.Plugin.InstallID)
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", installed.Plugin.InstallID, "web"))
+	}
 }

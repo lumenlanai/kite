@@ -115,15 +115,16 @@ func (a *App) replaceRestrictedDaemon(id string, conn *wsConn, restricted bool) 
 }
 
 // retireLiveDaemonLocked removes the machine's normal hub connection, if any,
-// before a restricted connection takes over. Caller holds identityMu; the
-// returned connection is closed by the caller after unlocking, and its read
-// loop's cleanupDaemonDisconnect finishes the offline bookkeeping.
+// before a restricted connection takes over. Caller holds identityMu and this
+// machine's ingress gate (acquired outside identityMu); the returned connection
+// is closed by the caller after unlocking, and its read loop's cleanup finishes
+// the offline bookkeeping.
 func (a *App) retireLiveDaemonLocked(machineID string) *wsConn {
 	prev, ok := a.hub.DaemonConn(machineID)
 	if !ok || prev == nil {
 		return nil
 	}
-	a.hub.removeDaemon(machineID, prev)
+	a.hub.removeDaemonHeld(machineID, prev)
 	a.registry.Disconnect(machineID)
 	return prev
 }

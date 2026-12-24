@@ -28,9 +28,10 @@ import { useContainersStore } from '../stores/containers'
 import { useAgentQuotaStore } from '../stores/agentQuota'
 import { useAgentReadinessStore } from '../stores/agentReadiness'
 import { useSessionPhaseStore } from '../stores/sessionPhase'
+import { useSessionWatchlistStore } from '../stores/sessionWatchlist'
 import { toast } from '../composables/useToast'
 import { menuAnswerFailureMessage } from '../util/menuAnswerFailure'
-import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, GroupEvent, BotEvent, FileTreeDelta, FileTreeUnwatch } from '../wire/events'
+import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, SessionWatchlist, GroupEvent, BotEvent, FileTreeDelta, FileTreeUnwatch } from '../wire/events'
 import { CapBotsV1, CapGroupsV1, SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
 import { decodeTermOutputBinary, encodeTermInputBinary } from '../wire/binary'
 import { TermAckThrottle } from '../util/termAckThrottle'
@@ -428,7 +429,8 @@ export class KiteSocket {
       u.searchParams.set('termWatch', '1')
       // 声明认得页面类待决项（kind=view）：relay 只给声明了的连接发这类 decision.updated 帧，
       // 也只受理它们回报的 inbox.surfaced。旧标签页不声明，就收不到它们不认识的帧。
-      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1, CapBotsV1].join(','))
+      // conv.stored.v1：认得「库里首屏 + 要尾页」；不声明的连接由 relay 按电脑端整窗应答。
+      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1, CapBotsV1, 'conv.stored.v1'].join(','))
       url = u.toString()
     } catch {
       // 取不到 token（未登录 / 会话失效）→ 不连，交由登录门处理。
@@ -683,6 +685,10 @@ export class KiteSocket {
       case 'session.phase':
         // 对话阶段只由服务端的状态机决定，网页只读。
         useSessionPhaseStore().applyPhase(f.payload as SessionPhase)
+        break
+      case 'session.watchlist':
+        // 成员在等的观察与定时器：按 rev 取新，迟到的旧帧丢弃。
+        useSessionWatchlistStore().apply(f.payload as SessionWatchlist)
         break
       case 'session.kill.result':
         // Command acknowledgement only. session.done / fleet.snapshot remains authoritative close.
@@ -1825,7 +1831,7 @@ export class KiteSocket {
       }
       void import('./mockChat').then(async ({ mockSnapshot, mockReady, mockLatency, mockTailGate }) => {
         await mockReady()
-        // ?chatTailHold：电脑上的尾巴压住不回（之后由 __kiteReleaseTail 放出），或一直回「正忙」。
+        // 预览场景压住尾巴：电脑上的尾巴压住不回（之后由 __kiteReleaseTail 放出），或一直回「正忙」。
         const gate = mockTailGate(sessionId, requestId, window)
         if (gate === 'hold') return
         if (gate === 'busy') return void setTimeout(() => this.conv.onSnapshotDenied({ sessionId, requestId, reason: 'mock_tail_pending' }), mockLatency())

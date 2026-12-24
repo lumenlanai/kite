@@ -55,6 +55,7 @@ type usageWatermark struct {
 }
 
 type nativeUsageAggregate struct {
+	CostSnapshot
 	EvictedThrough *usageWatermark                 `json:"evictedThrough,omitempty"`
 	Fact           Fact                            `json:"fact"`
 	Messages       map[string]usageMessageSnapshot `json:"messages,omitempty"`
@@ -65,6 +66,27 @@ type nativeUsageAggregate struct {
 	Models map[string]*wire.UsageModelTotal `json:"models,omitempty"`
 	// MessageUSD 是逐条消息自报金额的合计（OpenCode）。Claude 的金额走 cost 快照，不进这里。
 	MessageUSD *float64 `json:"messageUsd,omitempty"`
+}
+
+// CostSnapshot remembers the last raw tool amount and the total of completed runs.
+// Older aggregates have neither field, so their previous cost is the raw amount.
+type CostSnapshot struct {
+	LastCostUSD   *float64 `json:"lastCostUsd,omitempty"`
+	CostOffsetUSD float64  `json:"costOffsetUsd,omitempty"`
+}
+
+// Add accepts a snapshot that the caller has already checked is newer than its last cost event.
+func (s *CostSnapshot) Add(next float64, previousTotal *float64) *float64 {
+	previous := s.LastCostUSD
+	if previous == nil {
+		previous = previousTotal
+	}
+	if previous != nil && next < *previous {
+		s.CostOffsetUSD += *previous
+	}
+	s.LastCostUSD = &next
+	total := s.CostOffsetUSD + next
+	return &total
 }
 
 func Merge(old json.RawMessage, fact Fact) ([]byte, error) {
@@ -109,8 +131,11 @@ func Merge(old json.RawMessage, fact Fact) ([]byte, error) {
 		if !v.At.After(a.CostAt) {
 			return json.Marshal(a)
 		}
-		cost := *v.EstimatedUSD
-		a.Fact.Event.EstimatedUSD = &cost
+		var previous *float64
+		if !a.CostAt.IsZero() {
+			previous = a.Fact.Event.EstimatedUSD
+		}
+		a.Fact.Event.EstimatedUSD = a.CostSnapshot.Add(*v.EstimatedUSD, previous)
 		a.CostAt = v.At
 	case "context":
 		if !v.At.After(a.ContextAt) {
@@ -280,3 +305,29 @@ func (a *nativeUsageAggregate) ModelTotals() []wire.UsageModelTotal {
 
 // Aggregate is the persisted native-message aggregation state shared with daemon.
 type Aggregate = nativeUsageAggregate
+
+// 账本桶键 = 规范模型键 + 可选计价分档后缀（「键@分档」）。分档只有下面两种，由适配层拼上。
+// 消息修订、累计、跨段合并、Redis 字段、复盘、未定价明细都原样传递整个桶键；
+// 拆分只在 BucketParts 这一处，且只认末尾的这两种后缀。
+const (
+	TierOffPeak = "offpeak" // DSH 低谷时段
+	TierLong    = "long"    // codex 输入超过 272K 的长上下文
+)
+
+// JoinBucket 把规范键与分档拼成桶键；分档为空时桶键就是键。
+func JoinBucket(key, tier string) string {
+	if tier == "" {
+		return key
+	}
+	return key + "@" + tier
+}
+
+// BucketParts 把账本桶键拆成规范键与计价分档。只认末尾的 @offpeak / @long，其它 `@` 都是模型名的一部分。
+func BucketParts(bucket string) (key, tier string) {
+	for _, t := range [...]string{TierOffPeak, TierLong} {
+		if suffix := "@" + t; len(bucket) > len(suffix) && bucket[len(bucket)-len(suffix):] == suffix {
+			return bucket[:len(bucket)-len(suffix)], t
+		}
+	}
+	return bucket, ""
+}

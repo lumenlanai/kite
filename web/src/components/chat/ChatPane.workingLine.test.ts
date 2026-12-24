@@ -148,6 +148,32 @@ it('答完后后台还在跑：relay 推来的阶段帧（录制）把最近一�
   await relay(2)
   expect(ends().map((e) => e.text())).toEqual(before)
   expect(w.find('[data-testid="chat-turn-end"] .chv-pulse').exists()).toBe(false)
+  // 成员在等观察：最近一轮的结尾原位改说在等观察结果（行数不变）；清空后回原样。
+  const push = async (rev: number, watches: object[], pendingWakes = 0) => {
+    ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.watchlist', payload: { sessionId: sid, rev, watches, timers: [], pendingWakes } }))
+    await flushPromises()
+  }
+  await push(1, [{ id: 'w_1', label: '构建', state: 'running', deadlineAt: new Date().setHours(9, 5, 0, 0) }])
+  expect(ends()).toHaveLength(2)
+  expect(ends()[1]!.text()).toBe(ended('这一轮答完了，在等观察结果（最晚 09:05）'))
+  const mark = () => ends()[1]!.element.querySelector('[data-testid="hold-mark"]')?.getAttribute('data-hold')
+  expect(mark()).toBe('watching')
+  // 后台又有任务在跑、同时还在等：照样是等待图标，不是原来的点。
+  const last = shellFrames.frames[2]!.payload
+  const shells = async (n: number, after: number) => {
+    ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'session.phase', payload: { ...last, backgroundShells: n, at: last.at + after } }))
+    await flushPromises()
+  }
+  await shells(1, 1)
+  expect([mark(), ends()[1]!.find('.chv-pulse').exists()]).toEqual(['watching', false])
+  await shells(0, 2)
+  await push(2, [{ id: 'w_1', label: '构建', state: 'paused', paused: true, deadlineAt: 1 }])
+  expect([mark(), ends()[1]!.text()]).toEqual(['paused', ended('这一轮答完了，观察停住了，等它决定')])
+  await push(3, [], 1)
+  expect([mark(), ends()[1]!.text()]).toEqual(['handoff', ended('这一轮答完了，观察有结果了，等它接手')])
+  expect(ends()[0]!.find('[data-testid="hold-mark"]').exists()).toBe(false)
+  await push(4, [])
+  expect(ends().map((e) => e.text())).toEqual(before)
 })
 
 it('登录失效停下：状态行不再写正在工作，停下那一轮写原因和登录入口', async () => {

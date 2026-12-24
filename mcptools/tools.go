@@ -45,6 +45,8 @@ const (
 	// 对话中途换模型 / 思考深度：与网页输入框右下「模型 · 深度」小卡同一个切换槽、同一套权限。
 	SwitchModel  = "kite_switch_session_model"
 	CancelSwitch = "kite_cancel_session_switch"
+	// RequestPermissionSwitch 只申请换权限：用户本人在网页上同意才换。
+	RequestPermissionSwitch = "kite_request_permission_switch"
 
 	// 历史：找得到、读得动、接得上。名字是正名、无产品前缀（DK1 F 段口径）。
 	ListHistory                = "kite_list_history"
@@ -75,14 +77,14 @@ var InputKeys = map[string]string{
 func NeedsConfirmation(name string) bool { return name == Close || name == Remove }
 
 // AgentTools 是智能体（远程凭据，或有人在看的会话里的本地 MCP）看到的会话工具：起会话占名额、关闭与移除
-// 撤不回来，三者一律先预览、只凭 confirmationToken 确认（确认幂等）。用户通道（Tools(true)）直接凭幂等键执行。
+// 撤不回来，三者一律发卡交给用户本人决定，同意后只执行一次。
 func AgentTools() []Tool {
 	out := Tools(true)
 	for i, t := range out {
 		str := map[string]any{"type": "string"}
 		switch t.Name {
 		case Start:
-			t.Description = agenttext.T(agenttext.ZH, "dispatch.tool.peak_hours", nil) + agenttext.T(agenttext.ZH, "session.tool.standalone", nil) + "对话（工具里叫 session）：Every new conversation belongs to a session. The successful result includes actionId: a standalone conversation creates a session without a codename; a host dispatch keeps the existing session. Use rename_action(asCodename=true) to add a codename, including to an ended undeleted session. Preview one concurrent conversation slot and remaining quota. Only after explicit user agreement call again with confirmationToken alone. Confirmation is idempotent. " +
+			t.Description = agenttext.T(agenttext.ZH, "dispatch.tool.peak_hours", nil) + agenttext.T(agenttext.ZH, "session.tool.standalone", nil) + coreText("tool.start.agent_intro") +
 				"goal says in one plain sentence what the new conversation is for (shown to the user next to it); ref is an optional external reference such as a plan item id. " +
 				"The conversation is recorded as dispatched by you, so the user sees it under the work agents are doing. " +
 				"When it submits work, stops to wait for someone, ends unexpectedly, or finishes a turn, Kite sends a notice into your conversation, including Antigravity over ACP: urgent ones join the turn you are in, the rest arrive when that turn ends. Set notifyDispatcher=false to turn off this conversation's notices. " +
@@ -91,16 +93,16 @@ func AgentTools() []Tool {
 				"effort (thinking depth) is optional too: pick a value from the companion list in effortOptions of list_action_options for that machine and agent; when the row reports per-model choices, pick a model first and use effortOptions[].modelEfforts[model]. An empty list means that model has no adjustable depth. An effort that is not listed is rejected (effort_unsupported), and omitting a model where depth requires one is rejected (effort_requires_model); never silently replaced by the default. " +
 				"tier is optional: select a tier key or name from the user-defined policy, choosing by its description; an unknown tier is rejected (tier_not_found) to fill agent, model and effort from the account's dispatch tiers (see get_dispatch_policy); anything you pass explicitly wins, and with no tier the account's default tier applies if one is set. A tier whose agent, model or effort is not available on that machine is rejected (tier_option_unavailable) - tell the user instead of falling back. " +
 				"The preview identifies the selected agent and startup choices (effective, source = explicit / tier / default). modelIsDefault / effortIsDefault mean no startup override, not an observed concrete value. Resolve omitted values only from that machine's explicit modelOptions.defaultModel / effortOptions.defaultEffort; if unresolved, tell the user only the agent name. The started result confirms applied startup flags (modelApplied / effortApplied); get/list reports current concrete values. " +
-				"The preview also reports concurrentSlotsRemaining (null together with concurrentSlotsUnlimited=true means the account has no concurrent-conversation cap). Starting conversations is rate limited per account (session_start_rate_limited): wait and retry the same confirmation instead of starting more. " +
+				"The preview also reports concurrentSlotsRemaining (null together with concurrentSlotsUnlimited=true means the account has no concurrent-conversation cap). Starting conversations is rate limited per account (session_start_rate_limited): wait and call again with the same request instead of starting more. " +
 				"INSIDE A SESSION (you are the host of a session) this works differently. A missing idempotencyKey is derived by the shared normalization layer; identical content within 10 minutes is one retry. Change the wording or supply a new key to start another identical member: " +
 				"every session has a cap on how many members run at once (default 10, user-adjustable; see set_action_concurrency). At the cap nothing is started and you get action_concurrency_full with running / max - the cap applies however the user set approval, you cannot confirm your way past it: close and remove members that already delivered (get_action shows who reported), or ask the user to raise the cap, and do not retry in a loop. " +
-				"Below the cap, if the user set the session to 'don't ask each time' (grant_action_dispatch) and this start is inside that range, the member starts at once (status=started). Otherwise there is NO confirmationToken for you: the request is turned into a decision in the user's waiting list (status=user_decision_required, decisionId) - tell the user; the result arrives in your conversation, and get_decision also shows it. If the user agrees the member is started exactly once and you are told; if they decline or it times out nothing starts. Calling again with a confirmationToken does not work for a session host."
+				"Below the cap, if the user set the session to 'don't ask each time' (grant_action_dispatch) and this start is inside that range, the member starts at once (status=started). Otherwise the request becomes a card in the user's waiting list (status=user_decision_required, decisionId) - tell the user; the result arrives in your conversation, and get_decision also shows it. If the user agrees the member is started exactly once and you are told; if they decline or it times out nothing starts. There is nothing you can confirm yourself."
 			t.InputSchema = map[string]any{"type": "object", "properties": map[string]any{"preloadTools": PreloadToolsSchema(), "containerId": str, "machineId": str, "agent": str, "workspace": str, "text": str, "initialDeliveryId": str, "initialAttachments": map[string]any{"type": "array", "maxItems": 10, "items": map[string]any{"type": "object", "properties": map[string]any{"path": str, "name": str, "mime": str, "size": map[string]any{"type": "integer"}}, "required": []string{"path"}, "additionalProperties": false}}, "goal": GoalSchema(), "ref": RefSchema(), "notifyDispatcher": NotifyDispatcherSchema(), "model": ModelSchema(), "effort": EffortSchema(), "tier": TierSchema(), "standalone": map[string]any{"type": "boolean", "description": agenttext.T(agenttext.ZH, "session.schema.standalone", nil)}, "lane": LaneSchema(), "overrideReason": map[string]any{"type": "string", "maxLength": 2000, "description": "主持在依赖未完成时提前派出的理由，记入档案。"}, "idempotencyKey": map[string]any{"type": "string", "maxLength": 160, "description": "Optional for a session host: omitted keys are derived for 10 minutes; the same caller, tool and content returns the same member. Change the wording or supply a new key for another start."}, "confirmationToken": str}, "additionalProperties": false}
 		case Close:
-			t.Description = "对话（工具里叫 session）：Close (end) a running conversation. The current host can close a conversation in its session's roster, including a verification conversation dispatched by a roster member, with one call; the conversation is archived. For other conversations, first call with sessionId and optional idempotencyKey to preview the effect. After explicit user agreement call again with confirmationToken only; do not include idempotencyKey. Confirmation is idempotent. A still-valid preview can be replayed with the same key; expired previews are renewed. preview_in_progress means another request is preparing it: retry with the same key." + " " + agenttext.T(agenttext.ZH, "tool.close_session.settle", nil)
+			t.Description = coreText("tool.close_session.agent_desc") + " " + agenttext.T(agenttext.ZH, "tool.close_session.settle", nil)
 			t.InputSchema = map[string]any{"type": "object", "properties": map[string]any{"sessionId": str, "idempotencyKey": map[string]any{"type": "string", "maxLength": 160}, "confirmationToken": str}, "additionalProperties": false}
 		case Remove:
-			t.Description = "对话（工具里叫 session）：Remove an ended conversation from the list; it can no longer be resumed afterwards. First call with sessionId to get a preview; if it says processMayStillRun (the machine is offline and the conversation was only judged ended), tell the user the process on that machine may still be running before asking. Only after explicit user agreement call again with confirmationToken alone. Confirmation is idempotent."
+			t.Description = coreText("tool.remove_session.agent_desc")
 			t.InputSchema = map[string]any{"type": "object", "properties": map[string]any{"sessionId": str, "confirmationToken": str}, "additionalProperties": false}
 		}
 		atStartTool(&t)
@@ -155,7 +157,7 @@ func IsStagedWrite(name string) bool {
 }
 func IsWrite(name string) bool {
 	switch name {
-	case Send, SendQueuedNow, Withdraw, Reply, Start, Input, Interrupt, Menu, Close, Remove, Resume, EditStaged, DeleteStaged, SendStagedNow, MergeStaged, UndoStagedMerge, ResumeStaged, SwitchModel, CancelSwitch, Rename, OpenDeviceShell:
+	case Send, SendQueuedNow, Withdraw, Reply, Start, Input, Interrupt, Menu, Close, Remove, Resume, EditStaged, DeleteStaged, SendStagedNow, MergeStaged, UndoStagedMerge, ResumeStaged, SwitchModel, CancelSwitch, Rename, RequestPermissionSwitch, OpenDeviceShell:
 		return true
 	}
 	for _, tool := range dsrTools(true) {
@@ -231,6 +233,7 @@ func Tools(writes bool) []Tool {
 				"写入前就被拒绝的（什么都没记）：switch_unsupported、model_not_listed、effort_not_listed、acknowledgement_required、session_ended、machine.offline（电脑不在线；排队中掉线则是 failed 且 reason=machine_offline）、switch_in_progress、invalid_arguments。同一个幂等键重试不会重复提请。" +
 				agenttext.T(agenttext.ZH, "tool.switch_session_model.failure", nil), map[string]any{"sessionId": str(), "model": map[string]any{"type": "string", "maxLength": 80, "description": agenttext.T(agenttext.ZH, "tool.switch_session_model.model", nil)}, "effort": map[string]any{"type": "string", "maxLength": 40, "description": agenttext.T(agenttext.ZH, "tool.switch_session_model.effort", nil)}, "acknowledgeQualityImpact": map[string]any{"type": "boolean", "description": "换模型时必须为 true：你已告诉用户中途换模型可能影响回答质量并得到同意。"}, "idempotencyKey": str()}, []string{"sessionId", "idempotencyKey"}},
 			{CancelSwitch, "对话（工具里叫 session）：撤销一个还在排队（queued）的换模型请求，requestId 取自 switch_session_model 的结果或 get_session 的 pendingSwitch。已经在换（applying）或已结束的返回 not_cancelable 与它当前的状态。", map[string]any{"sessionId": str(), "requestId": str(), "idempotencyKey": str()}, []string{"sessionId", "requestId", "idempotencyKey"}},
+			{RequestPermissionSwitch, agenttext.T(agenttext.ZH, "tool.request_permission_switch.desc", nil), map[string]any{"sessionId": str(), "mode": map[string]any{"type": "string", "maxLength": 40, "description": agenttext.T(agenttext.ZH, "tool.request_permission_switch.mode", nil)}, "when": map[string]any{"type": "string", "enum": []string{wire.PermissionWhenAfterTurn, wire.PermissionWhenNow}, "description": agenttext.T(agenttext.ZH, "tool.request_permission_switch.when", nil)}, "reason": map[string]any{"type": "string", "minLength": 1, "maxLength": 500, "description": agenttext.T(agenttext.ZH, "tool.request_permission_switch.reason", nil)}, "idempotencyKey": str()}, []string{"sessionId", "mode", "reason"}},
 		}...)
 		keys := map[string]any{"type": "array", "maxItems": 32, "items": map[string]any{"type": "string", "enum": []string{"enter", "esc", "tab", "shift_tab", "shift_left", "up", "down", "left", "right", "backspace", "ctrl_c"}}}
 		defs = append(defs, []struct {

@@ -87,6 +87,7 @@ export const newSessionZh = {
   'nwc.needGoal': '起代号的会话要写下目标。',
   'nwc.needCodename': '先给会话起个代号。',
   // 统一下拉（components/ui/KSelect）与「+N」浮层（components/ui/OverflowTags）
+  'kdate.pick': '选择日期', 'kdate.prev': '上个月', 'kdate.next': '下个月', 'kdate.clear': '清除',
   'kselect.search': '搜索',
   'kselect.none': '没有匹配的选项',
   'kselect.n': '已选 {n} 项',
@@ -258,6 +259,7 @@ export const newSessionEn: Record<keyof typeof newSessionZh, string> = {
   'nwc.needText': 'Write what you want done.',
   'nwc.needGoal': 'A session with a codename needs a goal.',
   'nwc.needCodename': 'Give the session a codename first.',
+  'kdate.pick': 'Pick a date', 'kdate.prev': 'Previous month', 'kdate.next': 'Next month', 'kdate.clear': 'Clear',
   'kselect.search': 'Search',
   'kselect.none': 'No matches',
   'kselect.n': '{n} selected',

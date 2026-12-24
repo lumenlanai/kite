@@ -98,14 +98,16 @@ func (a *App) loadCommonPendingPermissions() ([]PendingApproval, error) {
 }
 
 func (s *ApprovalStore) commonPending() []PendingApproval {
-	s.commonCacheMu.Lock()
-	defer s.commonCacheMu.Unlock()
 	items, err := s.common.loadCommonPendingPermissions()
 	if err != nil {
 		s.common.log.Error("load common permission waits", zap.Error(err))
+		s.commonCacheMu.Lock()
+		defer s.commonCacheMu.Unlock()
 		return append([]PendingApproval(nil), s.commonPendingCache...)
 	}
+	s.commonCacheMu.Lock()
 	s.commonPendingCache = append([]PendingApproval(nil), items...)
+	s.commonCacheMu.Unlock()
 	return append([]PendingApproval(nil), items...)
 }
 
@@ -149,14 +151,16 @@ func (a *App) loadCommonResolvedPermissions(limit int) ([]ResolvedApproval, erro
 }
 
 func (s *ApprovalStore) commonResolved() []ResolvedApproval {
-	s.commonCacheMu.Lock()
-	defer s.commonCacheMu.Unlock()
 	items, err := s.common.loadCommonResolvedPermissions(s.resolvedCap)
 	if err != nil {
 		s.common.log.Error("load resolved permission waits", zap.Error(err))
+		s.commonCacheMu.Lock()
+		defer s.commonCacheMu.Unlock()
 		return append([]ResolvedApproval(nil), s.commonResolvedCache...)
 	}
+	s.commonCacheMu.Lock()
 	s.commonResolvedCache = append([]ResolvedApproval(nil), items...)
+	s.commonCacheMu.Unlock()
 	return append([]ResolvedApproval(nil), items...)
 }
 

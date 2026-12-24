@@ -20,12 +20,19 @@ type bindActionArgs struct {
 	RobinProjectID     string         `json:"robinProjectId,omitempty"`
 	Binding            *ActionBinding `json:"binding,omitempty"`
 	ExpectedRevision   *uint64        `json:"expectedRevision,omitempty"`
-	ConfirmationToken  string         `json:"confirmationToken,omitempty"`
 }
 
 func (a *App) bindAction(ctx context.Context, c agentCredential, tool string, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, tool, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalDossierChange, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	var p bindActionArgs
-	if jsonx.DecodeStrict(raw, &p) != nil {
+	if jsonx.DecodeStrict(input.Raw, &p) != nil {
 		return nil, errInvalidArguments
 	}
 	apply := func(p bindActionArgs, actor dossierActor) (any, error) {
@@ -73,7 +80,10 @@ func (a *App) bindAction(ctx context.Context, c agentCredential, tool string, ra
 		}
 		result, view, err := a.changeActionBindingWithCriteria(ctx, c.Owner, actor, t.ID, *p.ExpectedRevision, *p.Binding, p.IncludeAllCriteria)
 		if bindingNeedsConfirm(err) {
-			return a.dossierPreview(ctx, c, tool, actionDossierPreview{TaskID: t.ID, Args: raw}, map[string]any{"binding": view.Governance.Binding, "criteria": view.Criteria, "reason": "scope_change_requires_decision"})
+			frozen := frozenDossierChange{Tool: tool, TaskID: t.ID, Revision: *p.ExpectedRevision,
+				Binding: &view.Governance.Binding, Refs: view.Governance.CriterionRefs}
+			return a.requestDossierChangeApproval(ctx, c, t, id, input, frozen,
+				map[string]any{"binding": view.Governance.Binding, "criteria": view.Criteria, "reason": "scope_change_requires_decision"})
 		}
 		if err != nil {
 			return nil, err
@@ -92,18 +102,6 @@ func (a *App) bindAction(ctx context.Context, c agentCredential, tool string, ra
 			out["criterionRefs"] = view.Governance.CriterionRefs
 		}
 		return out, nil
-	}
-	if p.ConfirmationToken != "" {
-		if p.ActionID != "" || p.Codename != "" || p.Binding != nil || p.ExpectedRevision != nil || p.RobinProjectID != "" || p.IncludeAllCriteria || len(p.Include) > 0 {
-			return nil, errInvalidArguments
-		}
-		return a.dossierConfirm(ctx, c, tool, p.ConfirmationToken, func(_ string, spec actionDossierPreview, actor dossierActor) (any, error) {
-			var original bindActionArgs
-			if json.Unmarshal(spec.Args, &original) != nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			return apply(original, actor)
-		})
 	}
 	return apply(p, a.dossierActorOf(c))
 }
@@ -127,11 +125,16 @@ func (a *App) dispatchLane(ctx context.Context, c agentCredential, raw json.RawM
 	if callerSessionOf(c) != t.MainSessionID || t.MainSessionID == "" {
 		return nil, errNotActionHost
 	}
-	// 同一个幂等键已经开过卡：原样回这张卡（含结局与重试指引），不重新校验、不再写派发记录。
+	// 同一个幂等键已经开过这条路的卡：原样回这张卡（含结局与重试指引），不重新校验、不再写派发记录。
 	// 主持的对话刚被自动接回、会话还没回到「进行中」时，下面写派发记录会被拒绝，这里先回放才不会误报 not_action_host。
-	if existing, found, err := a.decisions.GetDecision(ctx, c.Owner, approvalDecisionID(c.Owner, callerSessionOf(c), p.IdempotencyKey)); err == nil && found {
-		markToolReplay(ctx, existing.CreatedAt)
-		return a.approvalToolResult(t, existing, approvalWaitHint), nil
+	replay, err := a.replayKeyedConsent(ctx, c, approvalStartMember, p.IdempotencyKey, func(ap actionApproval) bool {
+		return ap.TaskID == t.ID && ap.Payload.Start != nil && ap.Payload.Start.Lane == p.LaneKey
+	})
+	if err != nil {
+		return nil, err
+	}
+	if replay != nil {
+		return replay, nil
 	}
 	l, ok, err := a.dossier.GetLane(ctx, c.Owner, t.ID, p.LaneKey)
 	if err != nil {
@@ -209,6 +212,7 @@ func (a *App) dispatchLane(ctx context.Context, c agentCredential, raw json.RawM
 		}
 		next.Source = "set_launch"
 	}
+	a.stampCarrier(ctx, t.Owner, &next) // 旧值换成键，并随键存下 provider / modelLabel 快照
 	if code := a.checkAgentLaunch(c.Owner, next.MachineID, next.Agent, true, true); code != "" {
 		return nil, errors.New(code)
 	}

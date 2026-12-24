@@ -25,6 +25,25 @@ func usageSummarySessionIDUS(frame wire.Frame) (string, error) {
 	}
 	return report.SessionID, nil
 }
+
+// decodeUsageReportUS 解出一帧用量报告。旧 daemon（hello.Caps 没有 model.key.v1）的桶是原生写法，在收帧处一次性换成
+// 「键@分档」（旧 DSH 的数组写法也在这里换）；新 daemon 的桶本来就是键，不再换。之后的校验、入账、计价都只见到键。
+func (a *App) decodeUsageReportUS(machine string, f wire.Frame, v *wire.SessionUsageReport) error {
+	if err := f.Decode(v); err != nil {
+		return err
+	}
+	vendor := ""
+	if sess, ok := a.sessions.Get(v.SessionID); ok {
+		vendor = sessionModelVendor(sess)
+	}
+	models, ok := mergeLegacyUsageModelsUS(vendor, !a.daemonModelKeyCap(machine), v.Models)
+	if !ok {
+		return errors.New("invalid_usage_models")
+	}
+	v.Models = models
+	return nil
+}
+
 func validUsageReportUS(v wire.SessionUsageReport, final bool) bool {
 	if v.SessionID == "" || strings.TrimSpace(v.SessionID) != v.SessionID || len(v.SessionID) > 191 || v.NativeSessionID == "" || strings.TrimSpace(v.NativeSessionID) != v.NativeSessionID || len(v.NativeSessionID) > 191 || v.LedgerEpoch == "" || len(v.LedgerEpoch) > 191 || v.Revision == 0 || v.Revision > math.MaxInt64 || v.Final != final || v.At.IsZero() || v.At.After(time.Now().Add(5*time.Minute)) || v.FirstAt.IsZero() || v.LastAt.Before(v.FirstAt) || v.LastAt.After(v.At.Add(5*time.Minute)) {
 		return false
@@ -126,7 +145,7 @@ func (a *App) applyUsageDeltaUS(machine string, f wire.Frame) {
 		return
 	}
 	var v wire.SessionUsageReport
-	if f.Decode(&v) != nil || !validUsageReportUS(v, false) {
+	if a.decodeUsageReportUS(machine, f, &v) != nil || !validUsageReportUS(v, false) {
 		return
 	}
 	a.groupObserveUsageReport(machine, v)
@@ -191,7 +210,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 	}
 	var v wire.SessionUsageReport
 	reason := ""
-	if frame.Decode(&v) != nil || !validUsageReportUS(v, true) {
+	if a.decodeUsageReportUS(machine, frame, &v) != nil || !validUsageReportUS(v, true) {
 		reason = "invalid_usage_summary"
 	}
 	if !a.actionUsageSummaryEnabledUS() {

@@ -68,7 +68,7 @@ func sessionUnfinished(s Session) bool {
 }
 
 func (a *App) unfinishedRow(s Session, blocks map[string]string) unfinishedSessionRow {
-	s = a.decorateSessionView(s)
+	s = a.decorateSessionView(nil, s)
 	row := unfinishedSessionRow{
 		SessionID: s.ID, Title: s.Title, Agent: s.Agent, Model: s.Model, Effort: s.Effort, StartedAt: s.StartedAt,
 		Running: s.Running, Navigable: true, // relay 认得、账号又可访问的会话，控制台里都有页面可跳

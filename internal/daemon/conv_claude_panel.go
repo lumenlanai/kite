@@ -29,13 +29,17 @@ var claudeQuestionTitleRE = regexp.MustCompile(`^ [☐☑] \S`)
 // 页签里只能有这一个问题；多问题页签（`←  ☐ 甲  ☐ 乙  ✔ Submit  →`）的页签文字里还会带框字符，
 // 认不出就不接，卡上如实说去终端。
 var claudeMultiTitleRE = regexp.MustCompile(`^←  [☐☒☑] (\S.*?)  [` + askSubmitGlyphs + `] Submit  →$`)
-var claudeQuestionOptionRE = regexp.MustCompile(`^(❯| ) (\d{1,2})\. (\S.*)$`)
-var claudeMultiOptionRE = regexp.MustCompile(`^(❯| ) (\d{1,2})\. \[([ ✔])\] (\S.*)$`)
-var claudeSubmitRowRE = regexp.MustCompile(`^(❯| ) +Submit$`)
+var claudeQuestionOptionRE = regexp.MustCompile(`^(?:  )?(❯| ) (\d{1,2})\. (\S.*)$`)
+var claudeMultiOptionRE = regexp.MustCompile(`^(?:  )?(❯| ) (\d{1,2})\. \[([ ✔])\] (\S.*)$`)
+var claudeSubmitRowRE = regexp.MustCompile(`^(?:  )?(❯| ) +Submit$`)
 
 // 菜单页脚：光标停在「自由输入」行时多出一段 `ctrl+g to edit in Vim`，两头不变。
 func claudeQuestionFooter(hint string) bool {
-	return strings.HasPrefix(hint, "Enter to select · ↑/↓ to navigate") && strings.HasSuffix(hint, "Esc to cancel")
+	if strings.HasPrefix(hint, "Enter to select · ↑/↓ to navigate") && strings.HasSuffix(hint, "Esc to cancel") {
+		return true
+	}
+	return strings.HasPrefix(hint, "↑/↓ to navigate · ") && strings.HasSuffix(hint, "esc to cancel") &&
+		(strings.Contains(hint, "enter to select") || strings.Contains(hint, "enter to submit"))
 }
 
 // claudeMultiTitle 认单问题多选的页签行；页签里还有别的问题（带框字符）就不认。
@@ -46,7 +50,10 @@ func claudeMultiTitle(line string) bool {
 
 var claudeApprovalOptionRE = regexp.MustCompile(`^\s*(❯)?\s*(\d)\.\s+(\S.*)$`)
 
-func claudePanel(screen []byte) claudePanelResult {
+// 「Tool use」确认框的选项可以没有编号（2.1.357 实拍：No 在前且默认选中）。第二组恒空，占编号的位置。
+var claudeToolOptionRE = regexp.MustCompile(`^ {0,1}(❯| ) ()(\S.*)$`)
+
+func claudePanel(screen []byte) (result claudePanelResult) {
 	text := convCanonicalScreen(screen)
 	lines := strings.Split(text, "\n")
 	footer := len(lines) - 1
@@ -63,6 +70,16 @@ func claudePanel(screen []byte) claudePanelResult {
 		p.kind = "question"
 	case strings.HasPrefix(hint, "Esc to cancel"):
 		p.kind = "approval"
+	case strings.HasPrefix(hint, "tab to amend · ") && strings.HasSuffix(hint, "esc to cancel"): // 2.1.357 实拍
+		p.kind = "approval"
+		// 认不全时只有光标停在带编号的选项上才交给通用菜单识别；无编号的框只收用户本人点选，不能从别的识别口漏出去。
+		defer func() {
+			above := strings.Join(lines[:footer], "\n")
+			row, _, _ := strings.Cut(above[max(strings.LastIndex(above, "❯"), 0):], "\n")
+			if !result.ok && strings.HasPrefix(row, "❯") && claudeApprovalOptionRE.MatchString(row) {
+				result = claudePanelResult{}
+			}
+		}()
 	default:
 		return p
 	}
@@ -70,20 +87,22 @@ func claudePanel(screen []byte) claudePanelResult {
 		return claudePanelResult{}
 	}
 	p.present = true
-	start := -1
-	optionStart := -1
-	re := claudeQuestionOptionRE
-	style := wire.TermMenuStyleArrow
+	start, optionStart := -1, -1
+	re, style := claudeQuestionOptionRE, wire.TermMenuStyleArrow
+	modern, unnumbered := false, false
 	if p.kind == "question" {
-		titles := 0
-		multi := false
+		titles, multi := 0, false
 		for i, line := range lines[:footer] {
 			single := claudeQuestionTitleRE.MatchString(line)
-			if single || strings.HasPrefix(line, "←") {
+			singleNew := claudeAskTitleNewRE.MatchString(line)
+			tabOld := strings.HasPrefix(line, "←")
+			tabNew := claudeAskTabRowNewRE.MatchString(line)
+			if single || singleNew || tabOld || tabNew {
 				titles++
 				if start < 0 {
 					start = i
-					multi = !single
+					multi = !single && !singleNew
+					modern = singleNew || tabNew
 					if i > 0 && isHorizontalRule(lines[i-1]) {
 						p.regionTop = i - 1
 					}
@@ -95,13 +114,24 @@ func claudePanel(screen []byte) claudePanelResult {
 		}
 		title := lines[start]
 		if multi {
-			if !claudeMultiTitle(title) {
+			if modern {
+				m := claudeAskTabRowNewRE.FindStringSubmatch(title)
+				if _, ok := splitClaudeTabsNew(m[1]); !ok {
+					return p
+				}
+			} else {
+				if !claudeMultiTitle(title) {
+					return p
+				}
+				re = claudeMultiOptionRE
+				p.menu.multi = true
+			}
+		}
+		if modern {
+			if strings.ContainsAny(title, "☐☑☒") {
 				return p
 			}
-			re = claudeMultiOptionRE
-			p.menu.multi = true
-		}
-		if strings.Count(text, "☐")+strings.Count(text, "☑")+strings.Count(text, "☒") != 1 || (!multi && (strings.ContainsAny(title, "←→") || askSubmitMentionRE.MatchString(title))) {
+		} else if strings.Count(text, "☐")+strings.Count(text, "☑")+strings.Count(text, "☒") != 1 || (!multi && (strings.ContainsAny(title, "←→") || askSubmitMentionRE.MatchString(title))) {
 			return p
 		}
 		for i := start + 1; i < footer; i++ {
@@ -119,8 +149,8 @@ func claudePanel(screen []byte) claudePanelResult {
 			return p
 		}
 	} else {
-		start = convUniqueTitle(lines, "Bash command")
-		if start > 0 && isHorizontalRule(lines[start-1]) {
+		start = convApprovalTitle(lines)
+		if start > 0 {
 			p.regionTop = start - 1
 		}
 		if _, valid := convApprovalRows("claude-code", text); !valid {
@@ -144,6 +174,16 @@ func claudePanel(screen []byte) claudePanelResult {
 		optionStart = question + 1
 		re = claudeApprovalOptionRE
 		style = wire.TermMenuStyleNumbered
+		if strings.TrimSpace(lines[start]) == convToolTitle {
+			first := optionStart
+			for first < footer && strings.TrimSpace(lines[first]) == "" {
+				first++
+			}
+			if first < footer && !re.MatchString(lines[first]) {
+				re, style, unnumbered = claudeToolOptionRE, wire.TermMenuStyleArrow, true
+				p.menu.userOnly = true
+			}
+		}
 	}
 	m := p.menu
 	m.style = style
@@ -186,7 +226,7 @@ func claudePanel(screen []byte) claudePanelResult {
 		}
 		match := rowRE.FindStringSubmatch(line)
 		if match != nil && submitAt < 0 || match != nil && separators == 1 {
-			if positiveQuestionCount(match[2]) != numbered+1 || len(m.options) >= 10 {
+			if !unnumbered && positiveQuestionCount(match[2]) != numbered+1 || len(m.options) >= 10 {
 				return p
 			}
 			numbered++
@@ -200,7 +240,7 @@ func claudePanel(screen []byte) claudePanelResult {
 				key = match[2]
 			}
 			label := strings.TrimRight(match[labelGroup], " \t")
-			opt := menuOpt{index: index, key: key, label: label, freeText: label == "Type something." || label == "Chat about this"}
+			opt := menuOpt{index: index, key: key, label: label, freeText: isFreeTextPlaceholder(label) || label == "Chat about this"}
 			if checkedGroup > 0 {
 				opt.checked = match[checkedGroup] == "✔"
 			}
@@ -237,18 +277,26 @@ func claudePanel(screen []byte) claudePanelResult {
 		if chatAt >= 0 {
 			freeAt = chatAt - 1
 		}
-		if submitAt >= 0 && chatAt < 0 {
-			freeAt = submitAt - 1
-		} else if submitAt >= 0 {
+		if submitAt >= 0 {
 			freeAt = submitAt - 1
 		}
 		if chatAt >= 0 {
 			m.options[chatAt].kind = wire.ConvOptionChat
 			m.options[chatAt].freeText = true
 		}
-		if freeAt >= 0 && freeAt < len(m.options) && chatAt >= 0 || submitAt >= 0 {
+		reviewPage := modern && len(m.options) >= 2 && m.options[len(m.options)-1].label == "Cancel" && m.options[len(m.options)-2].label == "Submit answers"
+		markFree := freeAt >= 0 && freeAt < len(m.options) && (chatAt >= 0 || submitAt >= 0 || modern)
+		if reviewPage {
+			markFree = false
+		}
+		if markFree {
 			m.options[freeAt].kind = wire.ConvOptionFreeText
 			m.options[freeAt].freeText = true
+		}
+		if reviewPage {
+			// 新版核对页只由提问驱动处理，普通菜单不能点选。
+			p.menu = m
+			return p
 		}
 	}
 	p.menu = m
@@ -286,7 +334,7 @@ func claudeAskPanelGone(screen string) bool {
 		if _, ok := claudeAskFooterAt(lines, i); ok {
 			return false
 		}
-		if i > 0 && isHorizontalRule(lines[i-1]) && (claudeAskTabRowRE.MatchString(l) || claudeAskTitleRE.MatchString(l)) {
+		if i > 0 && isHorizontalRule(lines[i-1]) && (claudeAskTabRowRE.MatchString(l) || claudeAskTabRowNewRE.MatchString(l) || claudeAskTitleRE.MatchString(l) || claudeAskTitleNewRE.MatchString(l)) {
 			return false
 		}
 	}

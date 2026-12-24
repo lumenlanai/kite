@@ -44,7 +44,7 @@ func newUsageTranscriptTail(path, sid, native, source, machine string, since tim
 }
 
 func (p *ProcSupervisor) emitNativeUsageCursor(v wire.SessionUsage, cursor *usageReadCursor) bool {
-	f, err := wire.NewFrame(wire.TypeSessionUsage, localUsageInput{SessionUsage: v, Cursor: cursor})
+	f, err := wire.NewFrame(wire.TypeSessionUsage, localUsageInput{SessionUsage: p.usageModelOut(v), Cursor: cursor})
 	return err == nil && p.emitTerminal(f)
 }
 

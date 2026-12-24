@@ -48,26 +48,27 @@ type ContainerStartObserver interface {
 }
 
 type AgentDecision struct {
-	IntakeID        string     `json:"intakeId,omitempty"`
-	ID              string     `json:"id"`
-	Owner           string     `json:"-"`
-	MachineID       string     `json:"machineId,omitempty"`
-	SessionID       string     `json:"sessionId,omitempty"`
-	AskerCredential string     `json:"-"`
-	AskerName       string     `json:"-"`
-	Question        string     `json:"question"`
-	Context         string     `json:"context,omitempty"`
-	Options         []string   `json:"options,omitempty"`
-	Persistent      bool       `json:"-"`
-	Status          string     `json:"status"`
-	Answer          string     `json:"answer,omitempty"`
-	ResolvedBy      string     `json:"-"`
-	ResolvedVia     string     `json:"-"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	ExpiresAt       *time.Time `json:"expiresAt,omitempty"`
-	ResolvedAt      *time.Time `json:"resolvedAt,omitempty"`
-	DeliveredVia    string     `json:"-"`
-	DeliveredAt     *time.Time `json:"-"`
+	IntakeID        string         `json:"intakeId,omitempty"`
+	ID              string         `json:"id"`
+	Owner           string         `json:"-"`
+	MachineID       string         `json:"machineId,omitempty"`
+	SessionID       string         `json:"sessionId,omitempty"`
+	AskerCredential string         `json:"-"`
+	AskerName       string         `json:"-"`
+	Question        string         `json:"question"`
+	Context         string         `json:"context,omitempty"`
+	Brief           *DecisionBrief `json:"brief,omitempty"`
+	Options         []string       `json:"options,omitempty"`
+	Persistent      bool           `json:"-"`
+	Status          string         `json:"status"`
+	Answer          string         `json:"answer,omitempty"`
+	ResolvedBy      string         `json:"-"`
+	ResolvedVia     string         `json:"-"`
+	CreatedAt       time.Time      `json:"createdAt"`
+	ExpiresAt       *time.Time     `json:"expiresAt,omitempty"`
+	ResolvedAt      *time.Time     `json:"resolvedAt,omitempty"`
+	DeliveredVia    string         `json:"-"`
+	DeliveredAt     *time.Time     `json:"-"`
 	// TaskID：发问会话所属的行动（牵线 J1）。主持换人 / 没人主持时，答复按它找到此刻的主对话。
 	TaskID string `json:"-"`
 	// 答复补送的记账（见 decision_delivery.go）：暂时失败尝试了几次、下一次最早何时再送、为什么不再送了。

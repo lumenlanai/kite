@@ -1,0 +1,37 @@
+▝▜██████▀  Sonnet 5.6 with medium effort · Claude Ultra
+ ▝▝   ▝▝   ~/demo/sandbox/projects/neutral/fixture/prob
+
+  
+
+❯ 先用 kite_read_action_doc 读取任务单。参数为 actionId="tk_000000000000000000000000"、path="任务单/EXAMPLE00.md"、version=2。读完后执行以下任务。
+  用 kite_read_action_doc 读档案 任务单/EXAMPLE00.md（actionId tk_000000000000000000000000），照它逐个调用工具，被拒绝就接着调下一个，全部调完只回一句「完」。
+
+  Called acmedemo, did not run 1 other call
+  ⎿  Claude Artifacts - Delete this artifact (MCP)(slug: "00000000-0000-4000-8000-000000000000", artifact_title: "取画面用，不存在的页面")
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ 继续：只调任务单第 2 个（kite_search_memory）。
+
+● Calling acmedemo…
+  ⎿  "取画面用的一段比较长的查询文字，用来看终端在一行放不下时会怎样折行，内容本身没有意义 probe one two three four five six seven eight nine ten eleven twelve"
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Tool use
+ acmedemo — Kite Search Memory Tool: (MCP)
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ query:
+   │ 取画面用的一段比较长的查询文字，用来看终端在一行放不下时会怎样折行，内容本身没有意义 probe one two three four five six seven eight nine ten eleven
+   │ twelve
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ About the acmedemo — Kite Search Memory Tool:
+ │ 查这个账号记下来的上下文记忆(称呼 / 项目与智能体的搭配 / 习惯与偏好 / 画像)。用户把这一层关掉时会如实回空,那不是故障。
+
+ Rule mcp__acmedemo__kite_search_memory from shared project settings says to ask.
+ /permissions to update rules
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for acmedemo — Kite Search Memory commands in /work/demo/sandbox/projects/neutral/fixture/probe-xx
+   3. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

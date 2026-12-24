@@ -10,6 +10,7 @@ import { dsrUINextSteps, dsrUIRateLimitedIn } from '../i18n/dsrUIErrors'
 import { DSR_ERROR_CODES, type DSRErrorCode } from '../wire/dsrRegistry'
 import type { Locale } from '../i18n/messages'
 import type { TurnFailure } from '../wire/events'
+import { modelDisplayName } from './modelLabel'
 
 const KNOWN = new Set<string>(DSR_ERROR_CODES)
 const FALLBACK_CODE: DSRErrorCode = 'agent_error'
@@ -70,10 +71,11 @@ export interface DsrFailureView {
   details: string
 }
 
-function failureModel(failure: TurnFailure | undefined | null): string {
+function failureModel(failure: TurnFailure | undefined | null, labels?: Readonly<Record<string, string>> | null): string {
   // 轮结束原因码 model_not_available_for_account 带的模型名在失败视图顶层（failure.model）；没有就写「这个模型」。
+  // 写显示名：有名字表用名字表，没有就去掉服务商前缀与数组写法，不把各家的原值写法摆给用户。
   const m = failure?.model
-  return typeof m === 'string' ? m.trim() : ''
+  return typeof m === 'string' ? modelDisplayName(m, labels) : ''
 }
 
 /** 原文：优先取 relay 带来的原生那一行（detail）；认不出的码才退到诊断信息 message。 */
@@ -90,14 +92,14 @@ function retryAfterSeconds(failure: TurnFailure | undefined | null): number {
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.ceil(ms / 1000) : 0
 }
 
-export function dsrFailureView(code: string | undefined | null, lang: Locale, failure?: TurnFailure | null): DsrFailureView {
+export function dsrFailureView(code: string | undefined | null, lang: Locale, failure?: TurnFailure | null, labels?: Readonly<Record<string, string>> | null): DsrFailureView {
   if (code === HOSTED_UNAVAILABLE) {
     const ui = lang === 'zh' ? dsrUIZh : dsrUIEn
     return { code: HOSTED_UNAVAILABLE, reason: ui['dsrUI.fail.hosted'], next: ui['dsrUI.fail.hostedNext'], action: 'resend', details: '' }
   }
   if (code === MODEL_NOT_AVAILABLE) {
     const ui = lang === 'zh' ? dsrUIZh : dsrUIEn
-    const model = failureModel(failure) || ui['dsrUI.fail.modelThis']
+    const model = failureModel(failure, labels) || ui['dsrUI.fail.modelThis']
     return {
       code: MODEL_NOT_AVAILABLE,
       reason: interpolate(ui['dsrUI.fail.modelNotAvailable'], { model }),

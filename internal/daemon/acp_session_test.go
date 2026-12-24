@@ -801,7 +801,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				}
 				refuse := os.Getenv("KITE_ACP_FAKE_REFUSE_SET")
 				if refuse == "1" && mode == "revert_on_resume" || refuse == call.Params.ConfigID ||
-					mode == "no_effort_model" && call.Params.Value == "gemini-pro-orchestrator-argon" {
+					mode == "no_effort_model" && call.Params.Value == "gemini-helium" {
 					return nil, &acp.Error{Code: -32603, Message: "cannot configure option"}
 				}
 				echo := response
@@ -1026,7 +1026,24 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 	t.Setenv("KITE_ACP_FAKE_MODE", "conv_ingest")
 	t.Setenv("KITE_ACP_FAKE_TRACE", filepath.Join(dir, "trace.jsonl"))
 	cfg := &Config{Archive: true, Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}
-	p := NewProcSupervisor(t.Context(), cfg, func(wire.Frame) {}, nil, zap.NewNop())
+	snapshots := make(chan wire.ConvSnapshot, 16)
+	denials := make(chan wire.ConvSnapshotDenied, 4)
+	p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
+		var snap wire.ConvSnapshot
+		if f.Type == wire.TypeConvSnapshot && f.Decode(&snap) == nil {
+			select {
+			case snapshots <- snap:
+			default:
+			}
+		}
+		var denied wire.ConvSnapshotDenied
+		if f.Type == wire.TypeConvSnapshotDenied && f.Decode(&denied) == nil {
+			select {
+			case denials <- denied:
+			default:
+			}
+		}
+	}, nil, zap.NewNop())
 	t.Cleanup(p.CloseAll)
 	blobs := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(blobs.Close)
@@ -1132,8 +1149,40 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 		}
 		tail = cmp.Or(tail, texts[1])
 	}
+	// 已入库的对话页向电脑要尾巴：只回入库位置之后的条目，不回整窗。
+	reply(wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: sid, RequestID: "tail-1", Tail: true})
+	for got := false; !got; {
+		select {
+		case snap := <-snapshots:
+			if snap.RequestID != "tail-1" {
+				continue
+			}
+			got = true
+			through, _ := s.convStream.active()
+			if !snap.Tail || snap.Through == 0 || snap.Through != through {
+				t.Fatalf("ACP tail request answered with a full window: tail=%t through=%d acked=%d items=%d", snap.Tail, snap.Through, through, len(snap.Items))
+			}
+			for _, it := range snap.Items {
+				if it.Seq <= snap.Through {
+					t.Fatalf("ACP tail carried stored sequence %d (through %d)", it.Seq, snap.Through)
+				}
+			}
+		case <-time.After(6 * time.Second):
+			t.Fatal("no ACP tail snapshot")
+		}
+	}
 	link.onConvHelloAck([]string{"conv.store.v1"})
 	next("conv.stream.open", &open)
+	// 重连后入库流还在 opening：带编号的 Tail 按原请求号收到可重试的 snapshot_busy，不是会被网页丢掉的整窗。
+	reply(wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: sid, RequestID: "tail-opening", Tail: true})
+	select {
+	case d := <-denials:
+		if d.RequestID != "tail-opening" || d.SessionID != sid || d.Reason != wire.ConvSnapshotDeniedBusy {
+			t.Fatalf("ACP tail while opening was answered with %+v", d)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("ACP tail while opening got no answer")
+	}
 	reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "detached"})
 	backfill := func(committed []wire.ConvSeqID) {
 		link.onConvHelloAck([]string{"conv.store.v1"})
@@ -1147,6 +1196,22 @@ func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
 		t.Fatalf("ACP same-object replay uploaded %d items, caughtUp=%t", len(batch.Items), batch.CaughtUp)
 	}
 	ack(batch)
+	// 转入 streaming 以后再要尾巴：回 tail=true 的尾页。
+	eventuallyWithin(t, 5*time.Second, "ACP stream streaming again", func() bool { _, active := s.convStream.active(); return active })
+	reply(wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: sid, RequestID: "tail-streaming", Tail: true})
+	for got := false; !got; {
+		select {
+		case snap := <-snapshots:
+			if snap.RequestID == "tail-streaming" {
+				got = true
+				if !snap.Tail {
+					t.Fatalf("ACP tail after streaming resumed answered with a full window: items=%d", len(snap.Items))
+				}
+			}
+		case <-time.After(6 * time.Second):
+			t.Fatal("no ACP tail snapshot after streaming resumed")
+		}
+	}
 	s.convStream.mu.Lock()
 	incomplete := s.convStream.req.Incomplete
 	s.convStream.mu.Unlock()
@@ -1361,6 +1426,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, mode, requested, machineDefault, configID, reason string
+		key                                                     string // relay 声明了 model.key.v1：起会话帧里是这个规范键，对端收到的仍是 requested（原生值）
 		keyed, resume, retry                                    bool
 		permissionMode                                          wire.PermissionMode
 		effort, effective, effortReason                         string
@@ -1376,6 +1442,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 		{name: "native_option_id", mode: "odd_model_id", requested: selected, configID: "llm_model"},
 		{name: "resume", mode: "revert_on_resume", requested: selected, configID: "model", resume: true},
 		{name: "resume_retries", mode: "revert_on_resume", requested: selected, configID: "model", resume: true, retry: true},
+		{name: "selection_by_key", mode: "agy_shape", requested: selected, key: "google/gemini-4-carbon", configID: "model"},
 		{name: "private_catalog", mode: "agy_shape", requested: selected, configID: "model", keyed: true},
 		{name: "effort_applied", mode: "recorded_options", requested: selected, configID: "model", effort: "low", effective: "low"},
 		{name: "effort_unlisted", mode: "recorded_options", requested: selected, configID: "model", effort: "xhigh", effective: "high", effortReason: "not_listed"},
@@ -1450,6 +1517,13 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			t.Cleanup(p.CloseAll)
 			cmd := wire.SessionStart{Agent: agent, Model: tc.requested, Effort: tc.effort, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"}
 			cmd.PermissionMode = tc.permissionMode
+			if tc.key != "" {
+				cmd.Model = tc.key
+				p.modelKeys, p.modelCatalog = func() bool { return true }, func(string) []wire.ModelOption {
+					return []wire.ModelOption{{Key: "google/gemini-4-neon", Provider: "google", Model: "gemini-4-neon", Native: "gemini-4-neon"},
+						{Key: tc.key, Provider: "google", Model: selected, Native: selected}}
+				}
+			}
 			if tc.name == "selection" {
 				cmd.RequestedSessionID = "s_a87672f0-8a30-4754-b0f8-c17129a21ce0"
 				link.sup = p
@@ -1570,6 +1644,9 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			default:
 				want = tc.requested
 			}
+			if tc.key != "" {
+				want = tc.key // session.started 回报规范键
+			}
 			check(want, tc.reason)
 			state, err := loadDSHState(p.deliveryDir(sid))
 			if err != nil || state.SelectedModel != stored {
@@ -1608,6 +1685,84 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			}
 		})
 	}
+
+	// DSH 起会话要走受管运行时，这里用 DSH 形态的对端走换模型真实入口：目录键进来，对端收到原始选项串，回执是键；目录里没有的键不打扰对端。
+	t.Run("dsh_native_request", func(t *testing.T) {
+		const flashRaw = `["deepseek-official","deepseek-flash"]`
+		var session dshConfigResult
+		if err := json.Unmarshal([]byte(dshRealSessionNew), &session); err != nil {
+			t.Fatal(err)
+		}
+		client, peerSide := net.Pipe()
+		root, initialize, sets := t.TempDir(), recordedDSHInitialize(t, "flash"), make(chan string, 4)
+		row, _ := rowFor("deepseek-harness")
+		s := newACPSession(dshOptions{Vendor: "deepseek-harness", Profile: row.acp, SessionID: "s-dsh-key", Workspace: root, Agent: "deepseek-harness",
+			Log: zap.NewNop(), Emit: func(wire.Frame) {}, LedgerDir: filepath.Join(root, "ledger"), RecordsDir: filepath.Join(root, "records"),
+			ModelKeyOn: func() bool { return true }})
+		s.peer = acp.NewPeer(client, client, s.handleRequest, s.handleNotification)
+		s.peer.AfterRespond = s.afterACPResponse
+		t.Cleanup(func() { _ = s.ForceKill(); _ = peerSide.Close(); _ = client.Close() })
+		go func() {
+			_ = acp.NewPeer(peerSide, peerSide, func(_ context.Context, req acp.Request) (any, *acp.Error) {
+				var params struct{ ConfigID, Value string }
+				_ = json.Unmarshal(req.Params, &params)
+				switch req.Method {
+				case "initialize":
+					return initialize, nil
+				case "session/new":
+					return session, nil
+				case "session/set_config_option":
+					sets <- params.Value
+					echo := session
+					echo.ConfigOptions = slices.Clone(session.ConfigOptions)
+					for i := range echo.ConfigOptions {
+						if echo.ConfigOptions[i].ID == params.ConfigID {
+							echo.ConfigOptions[i].CurrentValue = params.Value
+						}
+					}
+					return echo, nil
+				}
+				return struct{}{}, nil
+			}, nil).Serve(t.Context())
+		}()
+		go func() { _ = s.peer.Serve(t.Context()) }()
+		if err := s.handshake(t.Context(), ""); err != nil {
+			t.Fatal(err)
+		}
+		sup := &ProcSupervisor{sessions: map[string]adapter.Session{s.id: s}, log: zap.NewNop(), emit: func(wire.Frame) {}, modelKeys: func() bool { return true }}
+		got := sup.SwitchModel(wire.SessionSwitchModel{SessionID: s.id, RequestID: "sw-dsh", Model: "deepseek-official/deepseek-flash"})
+		if got.Outcome != wire.SwitchOutcomeApplied || got.Model != "deepseek-official/deepseek-flash" || len(sets) != 1 || <-sets != flashRaw {
+			t.Fatalf("DSH 对端应收到原始选项串、回执是键：%+v", got)
+		}
+		if bad := sup.SwitchModel(wire.SessionSwitchModel{SessionID: s.id, RequestID: "sw-missing", Model: "deepseek-official/missing"}); bad.Outcome != wire.SwitchOutcomeNotApplied || bad.Reason != wire.SwitchReasonModelNotListed || len(sets) != 0 {
+			t.Fatalf("目录里没有的键应拒绝：%+v", bad)
+		}
+	})
+
+	// 新 relay + 新 daemon：daemon 不缓存 DSH 的就绪目录，真实 StartAgent 不能因目录为空把 DSH 起会话拒成 model_not_listed
+	// （relay 已按它手里的目录发原始选项串，daemon 对 DSH 直接放行）。能力位走真实的 RelayLink 开关。
+	t.Run("dsh_start_not_gated_by_catalog", func(t *testing.T) {
+		codes := make(chan string, 8)
+		sup := NewProcSupervisor(t.Context(), &Config{MachineID: "m1"}, func(f wire.Frame) {
+			var failed wire.SessionError
+			if f.Type == wire.TypeSessionError && f.Decode(&failed) == nil {
+				codes <- failed.Code
+			}
+		}, nil, zap.NewNop())
+		t.Cleanup(sup.CloseAll)
+		link := &RelayLink{cfg: &Config{}, log: zap.NewNop()}
+		link.modelKeyCap.Store(true)
+		sup.modelKeys = link.modelKeyOn
+		_, err := sup.StartAgent(wire.SessionStart{Agent: "deepseek", Model: `["deepseek-official","deepseek-flash"]`, Workspace: t.TempDir()})
+		if err != nil && err.Error() == wire.SwitchReasonModelNotListed {
+			t.Fatalf("DSH 起会话被目录为空拒成了 model_not_listed：%v", err)
+		}
+		for len(codes) > 0 {
+			if code := <-codes; code == wire.SwitchReasonModelNotListed {
+				t.Fatalf("DSH 起会话发出了 model_not_listed 会话错误")
+			}
+		}
+	})
 
 	t.Run("factory_forms", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -1874,7 +2029,7 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 		models, efforts                       []string
 	}{
 		{"agy", "antigravity", "no_effort_model", "gemini-4-carbon", "thought_level",
-			[]string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "claude-opus-5-5", "claude-sonnet-5-5"},
+			[]string{"gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "claude-opus-5-5", "claude-sonnet-5-5"},
 			[]string{"low", "medium", "high", "xhigh"}},
 		{"grok", "grok", "grok_switch", "grok-4.7-build-fast", "reasoning_effort",
 			[]string{"grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"}, []string{"xhigh", "high", "medium", "low"}},
@@ -2028,7 +2183,7 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			checkTrace()
 			if tc.mode == "no_effort_model" {
 				const noEffort, delayed = "gemini-4-hydrogen", "gemini-pro-orchestrator-neon"
-				if got := switchTo("refused", "gemini-pro-orchestrator-argon", ""); got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonNotApplied {
+				if got := switchTo("refused", "gemini-helium", ""); got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonNotApplied {
 					t.Fatalf("native rejection = %+v", got)
 				}
 				if got := switchTo("no-effort", noEffort, ""); got.Outcome != wire.SwitchOutcomeApplied || got.Effort != "" {

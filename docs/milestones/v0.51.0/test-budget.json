@@ -1,0 +1,75 @@
+{
+  "UB": {
+    "functions": 5,
+    "lines": 1910
+  },
+  "UF": {
+    "functions": 0,
+    "lines": 440,
+    "linesNote": "统一发卡 · 网页路：vitest describe('统一发卡') +200、视觉门 decision-card-geometry 及 CI 登记 +130、C3 网页部分 +90（vitest 约 80 + 视觉门登记场景约 10）、C4 vitest 2 个 it +20，相加得 440（设计稿 §8、§12.7、§13.8）",
+    "frontend": {
+      "groups": 2,
+      "cases": 8
+    },
+    "gateScripts": {
+      "web/e2e/decision-card-geometry.mjs": 227
+    }
+  },
+  "APR": {
+    "functions": 0,
+    "lines": 74,
+    "linesNote": "已同意的卡可重试失败的指引与同键回放：TestDispatchLaneCoverageReceiptListsEachProblem 内加断言 +74（落定事件带重试指引；主持对话更新后接回、会话没人主持时同键再派回放原卡且不另发卡；接回后在对话里凭接回前发的卡 kite_retry_decision 能开出成员）"
+  },
+  "RET": {
+    "functions": 0,
+    "lines": -6,
+    "linesNote": "v0.51 到期兼容项：按 RET-XR1 评审与主持裁定撤回 #356/T-17/T-18 后，Go 测试夹具与用例全部恢复基线（净 0）；web/e2e/chat-stream-perf.mjs 的 J5/J6 改用预览场景 +12/-18，净 -6；新增的 src/preview/scenes 预览场景不计测试行；新增函数 0"
+  },
+  "PERF": {
+    "functions": 2,
+    "lines": 891,
+    "linesNote": "打开会话剩余性能项：快照读库计数新函数 +212、就绪读方不读写到一半的库 +45、分路桩改包 ListLanes 与名称缓存预热 +13、守卫预筛等价性新函数 +160、对话帧七个出口一次扫描 +70、两处夹具改接已扫描出口 +6、审计裁剪 / 验链放锁与空表、空页四个子测 +145、接入限时等门与钥匙通道发帧子测 +120、登记辅助搬进测试文件 +22、离线清理竞态用例随改 +3；R1 评审必改：审批归属错误隐藏断言、同轮改名共享缓存断言、裁剪第二轮保留断言、遮罩字面量解码核对，净 +96，合计净 891"
+  },
+  "APPB": {
+    "functions": 1,
+    "lines": 1073,
+    "linesNote": "D-APP1 后端（v2）：新 TestAppViewSandbox 140（含跨账号 open/calls/state）；TestManifestContract +100（含 resourceAction 与 risk 对应）；TestAddonSignatureAndRevocation +40；TestOpsCallConfirmRunsOnce +90（两条路同键重放、含已结清）、TestOpsCallsRecordEveryOutcome +50（核心读不入表、未声明审计）、TestOpsPolicyGatesAgents +70（第三方 category:ops 不展开、agent 判定）；TestAddonLifecycleStates +100（私有存储与团队两账号 70、本机来源 30）；TestUIPrefsFocusSharedBetweenWebAndAgent +30；TestAgentWalkthroughViaMCP +80；TestMCPToolNamesContract +20；TestLocalAddonCredentialStaysInMemory +70（视图元数据、纯界面取视图、保留名单、旧 daemon 不发帧）；TestContractSuiteAgainstFixture +40；R1（CR1/CR2 返工及补单 21–28）：净增 243 行（相对 614078b），全部加在既有测试函数内，未新增测试函数。"
+  },
+  "APPF": {
+    "functions": 0,
+    "lines": 1302,
+    "linesNote": "D-APP1 网页（v2）实际新增 1302 行、删除 527 行（净增 775）。主持裁定：OpsApp 搬自 OpsView（删 465），几何门 271（设计稿 250，其中 app-host-geometry 的 16 行是截图步骤）。分项新增：AppHostView.test.ts 新 1 组 6 例 294；kite-app-ui 新 1 组 5 例 119；OpsApp.test.ts 搬迁并重写 431（OpsView.test.ts 删 465）；SettingsPlugins +43/-6；createKiteApp +12/-1；home.test +17；routeRegistry +7；AddConnectionDialog.vault.test +9；DecisionCard.choices / McpServicesPanel 地址断言 ±0；视觉门：app-host-geometry 新 271（含侧栏一致与主题切换），ops-policy +36/-23、ops-connect-credential +16/-8、terminal-dock +31/-17（改量新运维应用）、mcp-services +13/-4（示例带应用并在失败时给出位置差异）",
+    "frontend": {
+      "groups": 2,
+      "cases": 11
+    },
+    "gateScripts": {
+      "web/e2e/app-host-geometry.mjs": 271
+    }
+  },
+  "APPT": {
+    "functions": 0,
+    "lines": 25,
+    "linesNote": "插件开发包、模板仓、目录仓（核心部分）：TestContractSuiteAgainstFixture 应用夹具段加颜色常量警告断言，超 20 处出警告、20 处以内不出（含令牌定义与 var() 回退值不计）；未新增测试函数"
+  },
+  "FLAKE": {
+    "functions": 0,
+    "lines": 5,
+    "linesNote": "会话归档清理用例偶发失败：用例整体跑过夹具辅助函数给的 15 秒总时限后，后续步骤的接入校验查询全部被拒；改为本用例自带不限时的库上下文（含注释共新增 5 行），并把两处按墙钟固定等 2 秒的等待放宽到 30 秒（改值不增行）；未新增测试函数、未改任何断言"
+  },
+  "MODELID": {
+    "functions": 3,
+    "lines": 620,
+    "linesNote": "模型标识契约路（设计 v3 §7 G1–G4、G6–G8 + 补充 v2）：新增函数 3 个——TestDSHProjcacheUsageEmitsKeyBucket（G2 DSH）、TestUsageTierNoteNamesRelayAndRefillFields（G8）、TestOldDaemonModelKeysInAndNativeOut（G4 旧 daemon）；其余全部加在已有用例内：daemon 目录与规范键断言（DSH / OpenCode / Claude / codex / agy 真实夹具与补充 v2 的互不影响证明）、codex 账本键形态、会话启动按家建对端、relay 的 MCP 回执字段与存量读换算、领队提示词、用量复盘字段。测试净增按 git diff --numstat 的 *_test.go 与 web *.test.ts 口径计；评审收尾轮（PR #220）新增函数 0，补的断言都在已有函数里（DSH 起会话与一次性请求、团队换模型、旧 daemon 目录为空 / 无 Native、agy 旧写法、降级子命令、长度上限与错误码、字符串分组解码），净行上限由 480 放宽到 620"
+  },
+  "MODELUI": {
+    "functions": 0,
+    "lines": 150,
+    "linesNote": "模型选择器界面路（C23 / 设计 v3 §7 G5 + 补充 v2）：新增测试函数 0——改写 ModelPickList.test.ts 的两条现有用例（逐层两级 / 三层 → 单列表：agy 八模型小标题与规划模型副行、单组无小标题、同名跨厂商、其他来源 1/2、新取值进默认组），同步改 ChatPane.modelOptions.test.ts 的旧组入口断言与金样本无多余小标题断言，agentReadiness.test.ts 只换被删函数的调用名；被删的逐层 / 三层 / DeepSeek 数组用例随自拆函数一起删，净增按 git diff --numstat 的 web *.test.ts 口径计，实际为负（删多于增），上限 150"
+  },
+  "WATCHSKILL": {
+    "functions": 0,
+    "lines": 3,
+    "linesNote": "C24 成员经灵澜入口也能用上托管观察：在已有的 TestKiteSkillExplainsToolConnection 成员小节断言里加「load_tools」「续接后重新展开」，并在退路条件段断言「展开后仍找不到」；净增 3 行（git diff --numstat 4 增 1 删），未新增测试函数"
+  }
+}

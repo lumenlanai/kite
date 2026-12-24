@@ -191,7 +191,7 @@ func (s *Server) handleRequest(ctx context.Context, req request) []byte {
 		if raw := bytes.TrimSpace(call.Arguments); len(raw) == 0 || raw[0] != '{' {
 			return reply(req.ID, nil, &rpcError{-32602, "Invalid arguments"})
 		}
-		result, err := handler(ctx, call)
+		result, err := handler(withTicket(ctx, call.Meta), call)
 		if err != nil {
 			result = failure(err)
 		}
@@ -208,7 +208,7 @@ func (s *Server) ServeStdio(ctx context.Context, input io.Reader, output io.Writ
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 4096), MaxRequestBytes)
+	scanner.Buffer(make([]byte, 4096), MaxFrameBytes)
 	var mu sync.Mutex
 	var workers sync.WaitGroup
 	var writeErr error
@@ -227,8 +227,14 @@ func (s *Server) ServeStdio(ctx context.Context, input io.Reader, output io.Writ
 		clear(response)
 	}
 	calls := make(chan struct{}, 16)
+	host := newBridge(write)
+	ctx = context.WithValue(ctx, bridgeKey{}, host)
 	for scanner.Scan() && ctx.Err() == nil {
 		line := scanner.Bytes()
+		if host.deliver(line) {
+			clear(line)
+			continue
+		}
 		var req request
 		if json.Unmarshal(line, &req) != nil || req.Method != "tools/call" || len(req.ID) == 0 {
 			write(s.Handle(ctx, line))
@@ -250,6 +256,8 @@ func (s *Server) ServeStdio(ctx context.Context, input io.Reader, output io.Writ
 		clear(req.Params)
 		clear(line)
 	}
+	// No more answers can arrive for requests still waiting.
+	close(host.closed)
 	workers.Wait()
 	if writeErr != nil {
 		return writeErr

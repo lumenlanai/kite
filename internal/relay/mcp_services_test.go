@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -1288,6 +1289,10 @@ func TestMCPBindingStates(t *testing.T) {
 	fixture.mu.Unlock()
 	mcpCheck.Equal(t, "mcp_binding_expired", call().ErrorCode)
 	checkAccess(view.ID, "expired", "unbound")
+	// A self-hosted service's refused token is not kept.
+	refused, err := app.mcpReadBinding(ctx, view.ID, "user-alice")
+	mcpCheck.NoError(t, err)
+	mcpCheck.Len(t, refused.SecretCT, 0)
 	mcpCheck.NoError(t, app.revokeAccess(ctx, view.ID, "user-alice", "user-admin"))
 	checkAccess(view.ID, "revoked", "unbound")
 	access, err := app.MCP().MemberAccess(ctx, view.ID, []string{"user-bob"})
@@ -1308,6 +1313,7 @@ func TestMCPBindingStates(t *testing.T) {
 	mcpCheck.Equal(t, "mcp_service_not_found", mcpFailureCode(err))
 
 	var refreshFailed atomic.Bool
+	var givenUp atomic.Value // the last token the server was asked to revoke
 	oauthFixture := &mcpTestCatalog{}
 	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		issuer := "http://" + r.Host
@@ -1323,7 +1329,9 @@ func TestMCPBindingStates(t *testing.T) {
 			mcpTestJSON(w, gin.H{"resource": issuer + "/mcp", "authorization_servers": []string{issuer}})
 		case "/.well-known/oauth-authorization-server":
 			mcpTestJSON(w, gin.H{"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
-				"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}})
+				"revocation_endpoint": issuer + "/revoke", "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}})
+		case "/revoke":
+			givenUp.Store(r.FormValue("token"))
 		case "/token":
 			if r.ParseForm() != nil {
 				w.WriteHeader(400)
@@ -1346,26 +1354,14 @@ func TestMCPBindingStates(t *testing.T) {
 	start := client.Request("POST", oauthPath+"/start", nil)
 	mcpCheck.Equal(t, 200, start.Code, start.Body.String())
 	mcpCheck.Contains(t, start.Body.String(), "code_challenge_method=S256")
-	checkAccess(oauthView.ID, "pending", "unbound")
-	pending, err := app.mcp.store.getBinding(ctx, oauthView.ID, "user-alice")
-	mcpCheck.NoError(t, err)
-	_, err = app.mcp.store.db.ExecContext(ctx, "UPDATE mcp_bindings SET updated_at_ms=? WHERE service_id=? AND member=?",
-		pending.UpdatedAt-(11*time.Minute).Milliseconds(), oauthView.ID, "user-alice")
-	mcpCheck.NoError(t, err)
+	// Starting writes no connection.
 	checkAccess(oauthView.ID, "unbound", "unbound")
-	stillPending, err := app.mcp.store.getBinding(ctx, oauthView.ID, "user-alice")
-	mcpCheck.NoError(t, err)
-	mcpCheck.Equal(t, "pending", stillPending.State)
-	_, err = app.mcp.store.db.ExecContext(ctx, "UPDATE mcp_bindings SET updated_at_ms=? WHERE service_id=? AND member=?",
-		pending.UpdatedAt, oauthView.ID, "user-alice")
-	mcpCheck.NoError(t, err)
-	mcpCheck.Contains(t, client.Request("GET", oauthPath, nil).Body.String(), "pending")
-	flow, err := app.mcp.store.pendingOAuthFlow(ctx, oauthView.ID, "user-alice")
+	flow, err := app.mcp.store.memberFlow(ctx, oauthView.ID, "user-alice")
 	mcpCheck.NoError(t, err)
 	verify := MCPOAuthInput{State: flow.State, Code: "fixture-code"}
-	mcpCheck.Equal(t, 403, relaytestHTTP(r, "bob").Request("POST", "/v1/mcp/oauth/complete", verify).Code)
+	mcpCheck.Equal(t, 410, relaytestHTTP(r, "bob").Request("POST", "/v1/mcp/oauth/complete", verify).Code)
 	mcpCheck.Equal(t, 200, client.Request("POST", "/v1/mcp/oauth/complete", verify).Code)
-	mcpCheck.Equal(t, 410, client.Request("POST", "/v1/mcp/oauth/complete", verify).Code)
+	mcpCheck.Contains(t, client.Request("POST", "/v1/mcp/oauth/complete", verify).Body.String(), `"outcome":"done"`)
 	mcpCheck.Contains(t, client.Request("GET", oauthPath, nil).Body.String(), "authorized")
 	refreshFailed.Store(true)
 	service, err := app.mcp.store.getService(ctx, oauthView.ID)
@@ -1375,12 +1371,23 @@ func TestMCPBindingStates(t *testing.T) {
 	_, _, err = app.credentialFor(ctx, service, "user-alice", binding.UpdatedAt)
 	mcpCheck.Equal(t, "mcp_binding_expired", mcpFailureCode(err))
 	mcpCheck.Equal(t, 200, client.Request("POST", oauthPath+"/start", nil).Code)
-	flow, err = app.mcp.store.pendingOAuthFlow(ctx, service.ID, "user-alice")
+	flow, err = app.mcp.store.memberFlow(ctx, service.ID, "user-alice")
 	mcpCheck.NoError(t, err)
 	mcpCheck.NoError(t, app.revokeAccess(ctx, service.ID, "user-alice", "user-admin"))
 	late := client.Request("POST", "/v1/mcp/oauth/complete", MCPOAuthInput{State: flow.State, Code: "late-code"})
 	mcpCheck.Equal(t, 409, late.Code, late.Body.String())
 	mcpCheck.Contains(t, late.Body.String(), "mcp_access_revoked")
+	// Deleting the service gives up what its members signed in with.
+	mcpCheck.NoError(t, app.restoreAccess(ctx, service.ID, "user-alice"))
+	mcpCheck.Equal(t, 200, client.Request("POST", oauthPath+"/start", nil).Code)
+	flow, err = app.mcp.store.memberFlow(ctx, service.ID, "user-alice")
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, 200, client.Request("POST", "/v1/mcp/oauth/complete", MCPOAuthInput{State: flow.State, Code: "fixture-code"}).Code)
+	givenUp.Store("")
+	mcpCheck.Equal(t, 204, client.Request("DELETE", "/v1/mcp/services/"+service.ID, nil).Code)
+	mcpCheck.Equal(t, "oauth-refresh-fixture", givenUp.Load())
+
+	testAccountSignIn(t, app, r)
 }
 
 func TestSkillToolRefsFollowPermissions(t *testing.T) {
@@ -1473,7 +1480,7 @@ func (p managementDelegatedPolicy) MCPCaller(id Identity) *ext.AgentCaller {
 		return nil
 	}
 	if len(p.scopes) > 0 {
-		return &ext.AgentCaller{ID: "fixture-delegation", Owner: id.Actor, Source: "lumenlanmcp", Scopes: p.scopes}
+		return &ext.AgentCaller{ID: "hub", Owner: id.Actor, Source: "lumenlanmcp", Scopes: p.scopes}
 	}
 	return &ext.AgentCaller{ID: "fixture-delegation", Owner: id.Actor, Scopes: []string{"machines.read", "sessions.write", "review.request"}}
 }
@@ -1560,6 +1567,32 @@ func TestMCPChangesNeedUserDecision(t *testing.T) {
 			mcpCheck.Equal(t, decisionAsker{Kind: "agent", Name: entry.asker}, app.decisionViewOf(card).Asker)
 		}
 	}
+	// #1：ap_ 卡只认本人在网页 / 应用上的答复；其它三条路都被拒，卡仍待答。
+	seedOwnedMachine(app, "user-alice", "m-mcp-target", "")
+	app.crossAuthz.AddCommandRule(CommandRule{Owner: "user-alice", OriginMachine: "m-mcp-fixture", TargetMachine: "m-mcp-target", Action: "exec", Command: "ls", CreatedAt: time.Now().Add(-time.Hour).UTC()})
+	revoke, _ := json.Marshal(gin.H{"kind": "command_rule", "originMachine": "m-mcp-fixture", "targetMachine": "m-mcp-target", "action": "exec", "command": "ls"})
+	issued, err := app.agentToolCall(t.Context(), agentCredential{ID: "session:s-mcp-fixture", Owner: "user-alice", Scopes: agentScopes}, "kite_revoke_authorization", revoke)
+	cardID, _ := decodeJournalResult(issued)["decisionId"].(string)
+	mcpCheck.True(t, err == nil && isApprovalRef(cardID), issued, err)
+	pending := func(path string) {
+		t.Helper()
+		d, found, err := app.decisions.GetDecision(t.Context(), "user-alice", cardID)
+		ap, _ := app.approvalOf(cardID)
+		mcpCheck.True(t, err == nil && found && d.Status == decisionPending && ap.Outcome == nil, path, d.Status, ap.Outcome)
+	}
+	// 用户通道 Reply(review)：卡就在这个对话的待答里，外层校验放行，被本人答复拦截挡下。
+	_, peeked := app.reviews.Peek(cardID)
+	mcpCheck.True(t, peeked, "card is not pending on the conversation")
+	reply := httpError(client, sessiontools.Reply, gin.H{"sessionId": "s-mcp-fixture", "kind": "review", "interactionId": cardID, "answer": "approval.approve"})
+	mcpCheck.Contains(t, reply.Content[0].Text, "interaction_not_pending")
+	pending("user channel reply")
+	// 远程凭据的答复接口：凭据有效（不是 401 / 403），到本人答复拦截回 404。
+	answered := agent.Request(http.MethodPost, "/v1/agent-auth/reviews/"+cardID+"/answer", gin.H{"answer": "approval.approve"})
+	mcpCheck.Equal(t, http.StatusNotFound, answered.Code, answered.Body.String())
+	pending("agent answer route")
+	// 不是本人网页登录的 WS 连接发来的 review.response。
+	app.handleWebCommandCtx("user-alice", "", "", fakeWebConn("user-alice", false), mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: cardID, Answer: "approval.approve"}))
+	pending("ws review.response")
 	app.audit = NewMemAudit(20)
 	for range 2 {
 		retired := mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_catalog", gin.H{"value": "daemon-compat-canary"})
@@ -2048,7 +2081,7 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 		mcpCheck.Equal(t, 200, change.Code, change.Body.String())
 		startBinding := alice.Request("POST", bindPath, nil)
 		mcpCheck.Equal(t, 200, startBinding.Code, startBinding.Body.String())
-		flow, err := app.mcp.store.pendingOAuthFlow(t.Context(), pendingView.ID, "user-alice")
+		flow, err := app.mcp.store.memberFlow(t.Context(), pendingView.ID, "user-alice")
 		mcpCheck.NoError(t, err)
 		finish := alice.Request("POST", "/v1/mcp/oauth/complete", MCPOAuthInput{State: flow.State, Code: "fixture-oauth-code"})
 		mcpCheck.Equal(t, 200, finish.Code, finish.Body.String())
@@ -2075,13 +2108,17 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 		failRefreshTransport.Store(true)
 		refresh := call(probe.Name)
 		mcpCheck.True(t, refreshReached.Load())
-		mcpCheck.Equal(t, "mcp_machine_interrupted", refresh.ErrorCode, refresh.Message)
+		// The renewal went unanswered and the token still works.
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, refresh.Status, refresh.Message)
 		binding, err := app.mcp.store.getBinding(t.Context(), pendingView.ID, "user-alice")
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "authorized", binding.State)
 
 		failRefreshTransport.Store(false)
 		invalidRefresh.Store(true)
+		_, err = app.mcp.store.db.ExecContext(t.Context(), `UPDATE mcp_bindings SET expires_at_ms=? WHERE service_id=? AND member=?`,
+			mcpNow()-1, pendingView.ID, "user-alice")
+		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "mcp_binding_expired", call(probe.Name).ErrorCode)
 		binding, err = app.mcp.store.getBinding(t.Context(), pendingView.ID, "user-alice")
 		mcpCheck.NoError(t, err)
@@ -2166,7 +2203,8 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 
 type mcpTestCredentialVault struct {
 	ext.RelayPlugin
-	err error
+	err    error
+	secret string // what a reference holds; a plain token when unset
 }
 
 func (v *mcpTestCredentialVault) UseMCPCredential(_ context.Context, member, ref, _ string) ([]byte, error) {
@@ -2176,7 +2214,7 @@ func (v *mcpTestCredentialVault) UseMCPCredential(_ context.Context, member, ref
 	if v.err != nil {
 		return nil, v.err
 	}
-	return []byte("vault-fixture-marker"), nil
+	return []byte(cmp.Or(v.secret, "vault-fixture-marker")), nil
 }
 
 func TestMCPTenantLimits(t *testing.T) {

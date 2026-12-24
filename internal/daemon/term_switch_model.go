@@ -491,10 +491,31 @@ func claudePickerPass(t *switchTx) switchDrive {
 
 // SwitchModel 执行 relay 下发的一次切换并把结果回给 relay（session.switch-result）。同一请求编号重发时原样回报上次的结果。
 func (p *ProcSupervisor) SwitchModel(cmd wire.SessionSwitchModel) wire.SessionSwitchResult {
-	res := p.runSwitch(cmd)
+	// 见到 model.key.v1 时 cmd.Model 是规范键：先按目录还原成原生值，事务与读回比对全程用原生值；
+	// 回执里的模型出口再换成键。目录里没有这个键就不动会话，回 model_not_listed。
+	vendor, native := "", cmd
+	if p.modelKeysOn() {
+		var options []wire.ModelOption
+		vendor, options = p.switchModelContext(cmd.SessionID)
+		if cmd.Model != "" {
+			model, ok := nativeOfKey(options, cmd.Model)
+			if !ok {
+				return p.finishSwitch(vendor, wire.SessionSwitchResult{SessionID: cmd.SessionID, RequestID: cmd.RequestID,
+					Outcome: wire.SwitchOutcomeNotApplied, Reason: wire.SwitchReasonModelNotListed})
+			}
+			native.Model = model
+		}
+	}
+	res := p.runSwitch(native)
 	if res.Outcome == "" {
 		return res // 同一请求还在跑：它做完自己会回报
 	}
+	return p.finishSwitch(vendor, res)
+}
+
+// finishSwitch 把回执里的原生模型换成键，再回给 relay（session.switch-result）。
+func (p *ProcSupervisor) finishSwitch(vendor string, res wire.SessionSwitchResult) wire.SessionSwitchResult {
+	res = p.switchResultOut(vendor, res)
 	if p.emit != nil {
 		if frame, err := wire.NewFrame(wire.TypeSessionSwitchResult, res); err == nil {
 			p.emit(frame)

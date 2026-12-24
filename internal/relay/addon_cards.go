@@ -80,7 +80,7 @@ func (a *App) readAddonCard(ctx context.Context, actor string, install addonInst
 		return result
 	}
 	key := addonCardCacheKey{member: actor, install: install.ID, version: install.Version,
-		card: card.ID, bindingVersion: binding.UpdatedAt}
+		card: card.ID, bindingVersion: binding.version()}
 	a.addons.mu.RLock()
 	cached, found := a.addons.cards[key]
 	a.addons.mu.RUnlock()
@@ -89,7 +89,7 @@ func (a *App) readAddonCard(ctx context.Context, actor string, install addonInst
 	}
 	call := newOpsCall(actor, "", "", "web", nil)
 	call.setTool(service, tool, nil)
-	raw, err := a.executeOpsTool(ctx, call, service, tool, nil, false)
+	raw, err := a.executeOpsTool(context.WithValue(ctx, addonQuietKey{}, true), call, service, tool, nil, false)
 	if err != nil {
 		var problem addonProblem
 		if errors.As(err, &problem) && (problem.Code == "ops_permission_denied" || problem.Code == "mcp_binding_required") {

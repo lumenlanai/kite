@@ -17,13 +17,19 @@
         "mcp_quota.go",
         "ops_calls.go",
         "ops_http.go",
-        "ops_store.go"
+        "ops_store.go",
+        "vault_store.go"
       ],
       "patterns": []
     },
     "wt": {
       "files": [
         "session_waits_repo.go",
+        "watch.go",
+        "watch_store.go",
+        "watch_schedule.go",
+        "watch_frames.go",
+        "watch_wake.go",
         "session_waits_migration.go"
       ],
       "patterns": []

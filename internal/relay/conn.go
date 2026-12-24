@@ -99,6 +99,8 @@ type wsConn struct {
 	groupsCap       bool
 	botsCap         bool
 	botRunCap       bool
+	watchCap        bool     // daemon 声明了托管观察（wire.CapWatchV1）
+	watchShells     []string // daemon 握手时报的可用 shell 清单
 	notifyRules     notify.Rules
 	admissionGen    uint64 // assigned by the hub before publication
 	convGen         int64
@@ -172,6 +174,7 @@ type wsConn struct {
 	termSubmitCap             bool // daemon 自己计停顿并读屏确认提交（hello.Caps = term.submit.v1，追加-3）
 	ttyEffortCap              bool // daemon 把交互会话的思考深度真实拼进启动参数（hello.Caps）
 	ttyModelCap               bool // daemon 把交互会话所选模型真实拼进启动参数（hello.Caps）
+	modelKeyCap               bool // daemon 声明 model.key.v1：目录、快照、用量帧与换模型回执输出规范键；没声明的是旧 daemon，收入口统一换算、发送边界查回原生值
 	acpModelCap               bool
 	agentACPCap               bool // daemon 宣告通用 ACP 承载（agent.acp.v1）。
 	dshACPCap                 bool // daemon 能以 ACP 承载 DSH（hello.Caps = agent.dsh.acp.v1）；没声明的机器上 DSH 走旧路径
@@ -201,6 +204,7 @@ type wsConn struct {
 	secretDeliveryCap         bool // 本连接双方协商了 secret.delivery.v1：daemon 能安全保管交付值，且本 relay 开着密钥请求（汇流 KY）
 	secretEligibleCap         bool // daemon 按会话上报可交付位（hello.Caps = secret.eligible.v1）
 	sessionResumeModeCap      bool
+	sessionResumeModeV2Cap    bool // 认 permissionResolve / fallbackMode，对话中换权限要它
 	runCancelCap              bool
 	quotaCap                  bool // 本连接 daemon 声明支持 agent.quota（旧 daemon 缺失时 relay 立即诚实降级）
 	sayHiCap                  bool // 本连接 daemon 声明支持 agent.say-hi（旧 daemon 不接收后台外部调用）
@@ -225,6 +229,9 @@ type wsConn struct {
 	fileReadExtractCap   bool
 	addonHost            *wire.AddonHostHello
 	addonBootID          string
+	addonLocalCap        bool
+	addonAppCap          bool
+	addonFetchCap        bool
 	cachePutTaggingCap   bool // actual uploader supports signed x-oss-tagging, reset on each connection
 	termComposeCap       bool // 本连接 daemon 认得「把一整条草稿填进输入行、不提交」
 	endActionToolCap     bool // 本连接 daemon 的会话内工具里有 end_action
@@ -256,8 +263,12 @@ type wsConn struct {
 	watchMu        sync.RWMutex
 	convWatch      map[string]struct{} // opt-in only; legacy connections never subscribe implicitly
 	convSnapshotAt map[string]time.Time
-	watchSet       map[string]struct{}
-	watchDeclared  bool
+	// compat: T-29 (scripts/guards/transitions.md)
+	// legacyConv：这条网页连接没声明认得「库里首屏 + 尾页」，对话按整窗读法应答；握手时定，之后只读。
+	legacyConv    bool
+	legacyConvAt  map[string]legacyConvPos // 旧读法连接手上的版本，watchMu 守护
+	watchSet      map[string]struct{}
+	watchDeclared bool
 
 	// ── 端到端流控（仅 web 连接使用）──
 	// 弱链路根因：终端镜像无背压推流，链路任何一跳持续吞吐低于流速时，陈旧帧在内核 TCP 缓冲堆成

@@ -89,8 +89,11 @@ func opsPolicyPreview(svc mcpService, args json.RawMessage, reason string) (opsS
 		return opsStoredPreview{}, err
 	}
 	preview := opsStoredPreview{OpsPreview: wire.OpsPreview{
-		Summary: opsPolicyText("ops.policy.loosen", agenttext.P{"name": svc.DisplayName}),
-		Lines:   []wire.LocalText{}, Reason: reason, PreviewHash: change.previewHash(),
+		Summary: wire.LocalText{
+			ZH: agenttext.T(agenttext.ZH, "ops.policy.loosen", agenttext.P{"name": svc.nameFor(agenttext.ZH)}),
+			EN: agenttext.T(agenttext.EN, "ops.policy.loosen", agenttext.P{"name": svc.nameFor(agenttext.EN)}),
+		},
+		Lines: []wire.LocalText{}, Reason: reason, PreviewHash: change.previewHash(),
 	}}
 	for _, tier := range change.tiers() {
 		if tier.before == tier.after {
@@ -158,7 +161,7 @@ func (a *App) patchOpsPolicy(c *gin.Context) {
 		writeOpsReply(c, nil, err)
 		return
 	}
-	policy, err := a.saveOpsPolicy(ctx, svc, mcpCaller{member: actor, via: "web"}, requested, input.IdempotencyKey)
+	policy, err := a.saveOpsPolicy(ctx, svc, mcpCaller{member: actor, via: "web"}, requested, input.IdempotencyKey, "")
 	svc.Policy = policy
 	view := a.opsConnectionView(ctx, actor, svc)
 	view.PolicyAdjustment = adjustment
@@ -178,7 +181,10 @@ func (a *App) opsAgentCall(who mcpCaller, svc mcpService, tool mcpCatalogTool, r
 		action = s.TaskID
 	}
 	call := newOpsCall(who.member, who.session, action, via, raw)
-	call.AskerCredential = who.asker
+	call.AskerCredential, call.AskerName = who.asker, who.askerName
+	if who.app != nil {
+		call.AppInstallID = who.app.installID
+	}
 	call.setTool(svc, tool, raw)
 	return call
 }
@@ -196,9 +202,19 @@ func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessa
 		Policy    wire.OpsPolicy `json:"policy"`
 		Reason    string         `json:"reason"`
 	}
-	if decodeActionArguments(raw, &input) != nil || input.ServiceID == "" ||
-		strings.TrimSpace(input.Reason) == "" || len(input.Reason) > 2000 {
+	if decodeActionArguments(raw, &input) != nil || input.ServiceID == "" || len(input.Reason) > 2000 {
 		return opsPolicyResult{}, mcpFailure("mcp_input_invalid", "")
+	}
+	reason := strings.TrimSpace(input.Reason)
+	if reason == "" {
+		if !who.userDirect() {
+			return opsPolicyResult{}, mcpFailure("mcp_input_invalid", "")
+		}
+		appName := a.mcpAppDisplayName(who.member, "")
+		if who.app != nil {
+			appName = a.mcpAppDisplayName(who.member, who.app.installID)
+		}
+		reason = agenttext.T(a.accountAgentLocale(who.member), "ops.policy.app_reason", agenttext.P{"app": appName})
 	}
 	requested, adjustment, err := opsPolicyInput(input.Policy)
 	if err != nil {
@@ -209,14 +225,14 @@ func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessa
 		return opsPolicyResult{}, err
 	}
 	change := opsPolicyChange{Before: svc.Policy, After: requested}
-	if !change.loosens() {
-		policy, err := a.saveOpsPolicy(ctx, svc, who, requested, "")
+	if !change.loosens() || who.userDirect() {
+		policy, err := a.saveOpsPolicy(ctx, svc, who, requested, "", reason)
 		return opsPolicyResult{Status: "succeeded", Policy: &policy, PolicyAdjustment: adjustment}, err
 	}
 	args, _ := json.Marshal(change)
 	tool := mcpCatalogTool{Name: opsPolicyTool, Risk: "write"}
 	call := a.opsAgentCall(who, svc, tool, args)
-	call, ids, err := a.openOpsCall(ctx, call, svc, tool, args, strings.TrimSpace(input.Reason), "")
+	call, ids, err := a.openOpsCall(ctx, call, svc, tool, args, reason, "")
 	if err != nil {
 		return opsPolicyResult{}, err
 	}
@@ -236,11 +252,20 @@ func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessa
 	return opsPolicyResult{Status: "needs_confirmation", DecisionID: decisionID, PolicyAdjustment: adjustment}, nil
 }
 
-func (a *App) saveOpsPolicy(ctx context.Context, svc mcpService, who mcpCaller, policy wire.OpsPolicy, key string) (wire.OpsPolicy, error) {
+func (a *App) saveOpsPolicy(ctx context.Context, svc mcpService, who mcpCaller, policy wire.OpsPolicy, key, reason string) (wire.OpsPolicy, error) {
 	args, _ := json.Marshal(policy)
 	call := a.opsAgentCall(who, svc, mcpCatalogTool{Name: opsPolicyTool, Risk: "write"}, args)
 	call.Status, call.FinishedAt = "succeeded", mcpNow()
 	call.Result, _ = json.Marshal(opsPolicyResult{Status: "succeeded", Policy: &policy})
+	if reason != "" {
+		call.Preview, _ = json.Marshal(opsStoredPreview{OpsPreview: wire.OpsPreview{
+			Summary: wire.LocalText{
+				ZH: agenttext.T(agenttext.ZH, "ops.policy.summary", nil),
+				EN: agenttext.T(agenttext.EN, "ops.policy.summary", nil),
+			},
+			Lines: []wire.LocalText{}, Reason: reason,
+		}})
+	}
 	var reused bool
 	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		current, err := lockOpsPolicyService(ctx, tx, svc)
@@ -250,8 +275,8 @@ func (a *App) saveOpsPolicy(ctx context.Context, svc mcpService, who mcpCaller, 
 		if key != "" {
 			call.IdemKey = opsDigest([]byte(key))
 			previous, err := scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-				WHERE service_id=? AND member=? AND tool=? AND idem_key=? LIMIT 1`,
-				svc.ID, who.member, opsPolicyTool, call.IdemKey))
+				WHERE service_id=? AND member=? AND tool=? AND idem_key=? AND app_install_id=? LIMIT 1`,
+				svc.ID, who.member, opsPolicyTool, call.IdemKey, call.AppInstallID))
 			switch {
 			case err == nil:
 				if previous.ArgsSHA != call.ArgsSHA {
@@ -270,7 +295,7 @@ func (a *App) saveOpsPolicy(ctx context.Context, svc mcpService, who mcpCaller, 
 				return err
 			}
 		}
-		if who.via != "web" && (opsPolicyChange{Before: current.Policy, After: policy}).loosens() {
+		if !who.userDirect() && (opsPolicyChange{Before: current.Policy, After: policy}).loosens() {
 			return mcpFailure("ops_preview_stale", "")
 		}
 		if err := updateMCPServicePolicy(ctx, tx, svc.ID, policy); err != nil {

@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/lib/agents"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -239,14 +240,18 @@ func (a *App) autoReadRunOptions(machineID, agent string) {
 // buildSupportedAgents adds relay's short request window to the outbound view only.
 // Daemon facts, including installState and dispatch eligibility, stay unchanged.
 // Both the web snapshot and MCP settings use this projection.
-func (a *App) buildSupportedAgents(machineID string, reported []AgentInfo, runtimeV1 ...bool) []SupportedAgentView {
-	agents := buildSupportedAgents(reported, runtimeV1...)
+func (a *App) buildSupportedAgents(r *snapshotReads, machineID string, reported []AgentInfo, runtimeV1 bool) []SupportedAgentView {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
+	agents := buildSupportedAgents(reported, runtimeV1)
 	infoByName := make(map[string]AgentInfo, len(reported))
 	for _, info := range reported {
 		infoByName[info.Name] = info
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	ctx = withSnapshotReads(ctx, r)
 	for i := range agents {
 		ag := &agents[i]
 		if info, ok := infoByName[ag.Name]; ok {
@@ -433,45 +438,33 @@ func (a *App) postInstallAgent(c *gin.Context) {
 
 // ── 智能体工具 ──
 
-type agentInstallArgs struct {
-	MachineID string `json:"machineId,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	Confirm   string `json:"confirmationToken,omitempty"`
+const approvalAgentInstall = "agent_install"
+
+type frozenAgentInstall struct {
+	MachineID string             `json:"machineId"`
+	Agent     string             `json:"agent"`
+	Target    agentInstallTarget `json:"target"`
 }
 
-func (a *App) workbenchInstallAgent(ctx context.Context, owner, credential string, raw json.RawMessage) (any, error) {
-	var args agentInstallArgs
-	if jsonx.DecodeStrict(raw, &args) != nil {
-		return nil, errors.New("invalid_arguments")
+func (a *App) workbenchInstallAgent(ctx context.Context, owner string, raw json.RawMessage) (any, error) {
+	caller, ok := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if !ok {
+		caller = agentCredential{Owner: owner, ID: "user:" + owner}
 	}
-	if args.Confirm != "" {
-		// 确认时只能带票：预览冻结了要做的事，不允许确认时再改。
-		if args.MachineID != "" || args.Agent != "" {
-			return nil, errors.New("invalid_arguments")
-		}
-		return a.confirmWorkbench(ctx, owner, credential, wbInstallAgent, args.Confirm, func(frozen json.RawMessage) (any, error) {
-			var f struct {
-				MachineID string              `json:"machineId"`
-				Agent     string              `json:"agent"`
-				Target    *agentInstallTarget `json:"target"`
-			}
-			if json.Unmarshal(frozen, &f) != nil || f.MachineID == "" || f.Agent == "" {
-				return nil, errors.New("invalid_confirmation")
-			}
-			if f.Target == nil {
-				// 没冻结目标的旧票：用户看到的版本与大小无从复核，请重新预览。
-				return nil, errors.New(installCodePreviewStale)
-			}
-			// 预览之后凭据范围可能被收窄，归属也可能变。
-			if !machineInCredentialScope(ctx, f.MachineID) {
-				return nil, errors.New("machine_scope_denied")
-			}
-			res := a.requestAgentInstall(ctx, owner, f.MachineID, f.Agent, workbenchOrigin(ctx, credential), f.Target)
-			if res.Err != "" {
-				return nil, errors.New(res.Err)
-			}
-			return map[string]any{"status": res.Status, "message": installResultMessage(res.Status), "machineId": f.MachineID, "agent": f.Agent, "version": f.Target.Version}, nil
-		})
+	input, err := a.consentToolInput(ctx, caller, wbInstallAgent, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, caller, approvalAgentInstall, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	var args struct {
+		MachineID string `json:"machineId"`
+		Agent     string `json:"agent"`
+	}
+	if jsonx.DecodeStrict(input.Raw, &args) != nil {
+		return nil, errInvalidArguments
 	}
 	vendor, ok := installableVendorOf(args.Agent)
 	if !ok {
@@ -530,18 +523,44 @@ func (a *App) workbenchInstallAgent(ctx context.Context, owner, credential strin
 	if v, ok := agentReportedVersion(lock, facts.Version); ok {
 		preview["installedVersion"] = v
 	}
-	return a.issueWorkbenchPreview(ctx, owner, credential, wbInstallAgent, map[string]any{"machineId": m.ID, "agent": vendor, "target": target}, preview)
+	frozen := frozenAgentInstall{MachineID: m.ID, Agent: vendor, Target: target}
+	ap := actionApproval{Kind: approvalAgentInstall, Payload: actionApprovalPayload{
+		Kind: approvalAgentInstall, Subject: machineName(m), MachineIDs: []string{m.ID},
+	}}
+	return a.createConsent(ctx, caller, id, input, ap, frozen, preview,
+		approvalAsk(approvalAgentInstall, "", agenttext.P{"machine": machineName(m), "agent": vendor}), target.Version)
 }
 
-// installResultMessage 给智能体一句能直接转述的话；码只是给程序看的。
-func installResultMessage(status string) string {
-	switch status {
-	case installRequested:
-		return "The install request was sent. It has not finished yet; check the computer's settings later to see the result."
-	case installInProgress:
-		return "It is already being installed on that computer; nothing new was started."
-	case installAlready:
-		return "It is already installed on that computer; nothing new was started."
+func (a *App) executeAgentInstallApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenAgentInstall](ap)
+	if err != nil {
+		return approvalFailure(err)
 	}
-	return ""
+	res := a.requestAgentInstall(ctx, d.Owner, frozen.MachineID, frozen.Agent, workbenchOrigin(ctx, ap.Payload.Initiator.ID), &frozen.Target)
+	if res.Err != "" {
+		return approvalFailure(errors.New(res.Err))
+	}
+	switch res.Status {
+	case installRequested, installInProgress:
+		return actionApprovalOutcome{Status: "started"}
+	case installAlready:
+		return actionApprovalOutcome{Status: "applied"}
+	}
+	return approvalFailure(errors.New("request_unavailable"))
+}
+
+func (a *App) reconcileAgentInstallApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenAgentInstall](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	facts, _ := a.agentInstallFacts(frozen.MachineID, frozen.Agent)
+	lock, _ := agents.Lookup(frozen.Agent)
+	switch installViewState(facts, lock, frozen.Target.Version) {
+	case "installing":
+		return actionApprovalOutcome{Status: "started"}, true
+	case "installed":
+		return actionApprovalOutcome{Status: "applied"}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }

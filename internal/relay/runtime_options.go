@@ -87,6 +87,25 @@ func sessionModelViewOf(s Session) sessionModelView {
 	return v
 }
 
+// snapshotModelLabel 是快照里这个模型给人看的名字：会话自报的显示名（按键查）→ 命名规则（按随快照下发的 provider
+// 去掉前缀后的 model 部分查，不从键里反拆）→ 快照里已写下的名字。没有模型就没有名字。
+func snapshotModelLabel(agent string, o *wire.RuntimeOptions) string {
+	if o == nil || o.Model == "" {
+		return ""
+	}
+	if o.Choices != nil {
+		for _, choice := range o.Choices.Models {
+			if choice.Value == o.Model && choice.Label != "" {
+				return choice.Label
+			}
+		}
+	}
+	if label := wire.ModelLabelOf(agent, wire.ModelPartOf(o.Model, o.Provider), nil); label != "" {
+		return label
+	}
+	return o.ModelLabel
+}
+
 // applySessionModelView 把视图写回对外结构：Model / Effort 与 origin / state / reason 全部来自同一份快照。
 func applySessionModelView(s Session) Session {
 	v := sessionModelViewOf(s)
@@ -95,16 +114,7 @@ func applySessionModelView(s Session) Session {
 		o := *s.RuntimeOptions
 		o.ModelState, o.EffortState = v.ModelState, v.EffortState
 		o.ModelReason, o.EffortReason = v.ModelReason, v.EffortReason
-		var labels map[string]string
-		if o.Choices != nil {
-			for _, choice := range o.Choices.Models {
-				if choice.Value == o.Model && choice.Label != "" {
-					labels = map[string]string{choice.Value: choice.Label}
-					break
-				}
-			}
-		}
-		o.ModelLabel = wire.ModelLabelOf(s.Agent, o.Model, labels)
+		o.ModelLabel = snapshotModelLabel(s.Agent, &o)
 		s.RuntimeOptions = &o
 	}
 	return s
@@ -117,8 +127,25 @@ func putSessionModelReceipt(out map[string]any, s Session, requestedModel, reque
 	if requestedModel = strings.TrimSpace(requestedModel); requestedModel != "" {
 		if v.ModelState == "known" {
 			out["model"] = v.Model
-			out["modelApplied"] = v.Model == requestedModel
+			// 两边都按键比较：请求值若是原生 model 部分（没带厂商），按快照里随键下发的 provider 去掉前缀后再比。
+			provider := ""
+			if s.RuntimeOptions != nil {
+				provider = s.RuntimeOptions.Provider
+			}
+			out["modelApplied"] = v.Model == requestedModel || wire.ModelPartOf(v.Model, provider) == requestedModel
 			out["modelState"] = "known"
+			// 回填用 model（键）；转述给用户用 modelLabel / providerLabel。
+			if s.RuntimeOptions != nil {
+				if label := snapshotModelLabel(s.Agent, s.RuntimeOptions); label != "" {
+					out["modelLabel"] = label
+				}
+				if provider != "" {
+					out["provider"] = provider
+					if name := builtinProviderLabels[provider]; name != "" {
+						out["providerLabel"] = name
+					}
+				}
+			}
 		} else {
 			out["modelState"] = "pending"
 		}
@@ -230,6 +257,15 @@ func decodeRuntimeOptionsSnapshot(raw []byte, sessionID string, agent ...string)
 
 func sameBoolPtr(a, b *bool) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
+// resetPermissionReadback 用于续接：进程重新启动，读回值清空；按新建规则解析过权限的续接
+// （只有它带着来由发 user_switch 快照）把新的档与来由取回来。
+func resetPermissionReadback(next, started *wire.RuntimeOptions) {
+	next.PermissionLive, next.PermissionTracked = "", nil
+	if started != nil && started.Source == wire.RuntimeSourceUserSwitch && started.PermissionSource != "" {
+		next.Permission, next.PermissionSource = started.Permission, started.PermissionSource
+	}
+}
+
 func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeOptions) (bool, error) {
 	lock := s.sessionWriteLock(sessionID)
 	lock.Lock()
@@ -295,6 +331,10 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	if snap.RuntimeOptions != nil {
 		next.Origin, next.Tier = snap.RuntimeOptions.Origin, snap.RuntimeOptions.Tier
 		next.Permission, next.PermissionSource = snap.RuntimeOptions.Permission, snap.RuntimeOptions.PermissionSource
+		// 读回帧没提到就两个都沿用。
+		if next.PermissionTracked == nil {
+			next.PermissionLive, next.PermissionTracked = snap.RuntimeOptions.PermissionLive, snap.RuntimeOptions.PermissionTracked
+		}
 	}
 	// OpenCode 读回：帧里带了模型（换模型 / 起会话读回，KZ2 Q1、C8）就用帧里的，只读回深度的帧沿用旧模型。
 	if next.Source == "opencode_readback" && next.Model == "" && snap.RuntimeOptions != nil {
@@ -327,7 +367,7 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	}
 	next = wire.CopyRuntimeOptionsForAgent(next, snap.Agent)
 	next.ClearEffort = false // 一次性指令，用完不进快照、不进库
-	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && snap.RuntimeOptions.Permission == next.Permission && snap.RuntimeOptions.PermissionSource == next.PermissionSource && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && snap.RuntimeOptions.SendNowMode == next.SendNowMode && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
+	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && snap.RuntimeOptions.Permission == next.Permission && snap.RuntimeOptions.PermissionSource == next.PermissionSource && snap.RuntimeOptions.PermissionLive == next.PermissionLive && sameBoolPtr(snap.RuntimeOptions.PermissionTracked, next.PermissionTracked) && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && snap.RuntimeOptions.SendNowMode == next.SendNowMode && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
 		return false, nil // A replay or a confirmation without a value change is not a new snapshot.
 	}
 	snap.RuntimeOptions = next
@@ -356,6 +396,8 @@ func (a *App) handleRuntimeOptions(machineID string, f wire.Frame) {
 	if !ok {
 		return
 	}
+	// 收入口统一换算：旧 daemon 的模型与可选项是原生写法，在这里一次性换成键（并建 Native）；超限的留空显示未知。
+	a.canonRuntimeOptionsIn(context.Background(), machineID, before.Agent, &event.Options)
 	changed, err := a.sessions.SetRuntimeOptions(event.SessionID, event.Options)
 	if err != nil {
 		a.reportSessionPersistenceFailure(machineID, event.SessionID, err)

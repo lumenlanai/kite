@@ -228,12 +228,15 @@ func (t *procTransport) Close() error {
 
 // ProcSupervisor 管理本机的 agent 会话子进程生命周期。
 type ProcSupervisor struct {
-	emitTimed               func(wire.Frame, string) emitTiming
+	emitScanned             func(scannedFrame) emitTiming
 	diagSessions            atomic.Pointer[diagSessionState]
 	convLink                *RelayLink
 	runtimeCheck            runtimeSelfCheckCounts
 	onACPModelsObserved     func(agent string, models []string)
+	modelKeys               func() bool                           // relay 声明了 model.key.v1（见 model_key.go）；nil 视为没见到
+	modelCatalog            func(agent string) []wire.ModelOption // 这台机器该智能体的目录（含 Native），入站帧还原原生值用；nil 视为空
 	permissionStartFailures permissionStartFailures
+	permissionRollback      sync.Map // 停前预检放行了「退回默认」回滚的对话 → 续接时同样放行
 	interjectFallback       func(wire.TermDeliver)
 
 	shellsEnabled           atomic.Bool
@@ -332,7 +335,7 @@ type ProcSupervisor struct {
 	// 禁止两个 Kite 会话消费同一文件。零值可用（sync.Map），tail goroutine 退出时自释放。
 	panelClaims sync.Map
 
-	// sessWG 计数「真 TUI 会话收尾 goroutine」：spawnPTYSession 起收尾 goroutine 前
+	// sessWG 计数「真 TUI 会话收尾 goroutine」：spawnPTYSession 登记会话时
 	// Add、收尾（含 markEnded/remove 持久化动作）完毕 Done。CloseAll 据此**先等收尾落完再 clearRunning**——
 	// 否则 clearRunning 与 markEnded 竞态，被杀会话的持久记录「随机消失或随机保留」。
 	sessWG sync.WaitGroup
@@ -403,6 +406,9 @@ type ProcSupervisor struct {
 
 // sessionMeta 是重起一个会话子进程所需的参数快照（9C 切 effort 用）。
 type sessionMeta struct {
+	// nativeTimersOff：relay 要求关掉 Claude 自带的定时工具（ScheduleWakeup、CronCreate），改用云鸢的托管观察与定时器。
+	// 只在新建与续接时由 relay 带下，不落盘；spawnPTYSession 把它翻成同一个 --settings 里的 permissions.deny。
+	nativeTimersOff  bool
 	run              *resumeRun
 	finished         chan struct{}
 	resumeSnapshot   *dshStateDoc
@@ -428,8 +434,10 @@ type sessionMeta struct {
 	// permissionMode —— 机器级「各 agent 默认权限档」的档位串（vendor 专属，已经 StartAgent 按
 	// ttySpec.permissionModes 白名单校验）：spawnPTYSession 据此翻成该 vendor 的启动参数 / 注入环境。
 	// 空 = 原生默认；未知档在入口拒绝，attended 委派显式收窄且不继承用户自动档。
-	permissionMode     wire.PermissionMode
-	permissionSource   string
+	permissionMode   wire.PermissionMode
+	permissionSource string
+	// permissionResolve：这次续接按新建规则解析了权限档，session.started 要带上它的来由。
+	permissionResolve  bool
 	permissionFallback *wire.UnappliedDetail
 	permissionVersion  string
 	sandboxFingerprint string
@@ -835,8 +843,12 @@ func (p *ProcSupervisor) sessionStartedFrame(sessionID string, meta sessionMeta,
 	var observed *wire.RuntimeOptions
 	if state != nil {
 		observed = wire.CopyRuntimeOptionsForAgent(&state.options, state.vendor)
+		if observed != nil {
+			*observed = p.runtimeOptionsOut(state.vendor, *observed)
+		}
 	}
 	p.runtimeOptionsMu.Unlock()
+	startedKey, _ := p.keyedModel(meta.vendor, startedModel(meta, tui))
 	var unapplied []string
 	for _, detail := range meta.unapplied {
 		if !slices.Contains(unapplied, detail.Code) {
@@ -858,7 +870,7 @@ func (p *ProcSupervisor) sessionStartedFrame(sessionID string, meta sessionMeta,
 		Workspace:         meta.workspace,
 		RuntimeOptions:    observed,
 		Effort:            effortAfterEnvOverride(meta.vendor, meta.effort),
-		Model:             startedModel(meta, tui),
+		Model:             startedKey,
 		EffortState:       meta.effortState,
 		ToolsAttached:     sessionToolsAttached(meta),
 		MCPState:          cloneMCPState(meta.mcpState),
@@ -1011,6 +1023,10 @@ func (p *ProcSupervisor) StartAgent(cmd wire.SessionStart) (string, error) {
 }
 
 func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Time) (string, error) {
+	cmd, keyErr := p.sessionStartNativeOrReject(cmd)
+	if keyErr != nil {
+		return "", keyErr
+	}
 	var modeErr error
 	cmd, modeErr = containerSessionStart(p.cfg, cmd)
 	if modeErr != nil {
@@ -1119,7 +1135,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 	// 深度现在真的会拼进启动参数，而 relay 给出的「智能体默认」必须真是智能体默认，回显才可信。
 	effort := sessionEffort(p.cfg, vendor, transport, cmd.Effort)
 
-	permission, err := p.resolveStartPermission(spec, vendor, transport, cmd.PermissionMode, workspace, sandbox.fingerprint)
+	permission, err := p.resolveStartPermission(p.ctx, spec, vendor, transport, cmd.PermissionMode, workspace, sandbox.fingerprint)
 	if err != nil {
 		p.emitSessionErrorForRequest(cmd.RequestID, "", permission.errorCode, err.Error(), "")
 		return "", err
@@ -1153,16 +1169,10 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		}
 	}
 
-	// A session id participates in a cross-machine relay namespace and is also the identity bound
-	// to the durable started barrier. Keep the full UUID entropy: the old eight-hex suffix was only
-	// 32 bits and a collision could make a legitimate start wait forever on another session.
-	sessionID := "s_" + uuid.NewString()
-	if cmd.RequestedSessionID != "" {
-		if !validRequestedSessionID(cmd.RequestedSessionID) {
-			p.emitSessionErrorForRequest(cmd.RequestID, "", "session_id_invalid", "预分配 sessionId 格式无效", "")
-			return "", errors.New("daemon: invalid requested session id")
-		}
-		sessionID = cmd.RequestedSessionID
+	sessionID, ok := p.startSessionID(cmd)
+	if !ok {
+		p.emitSessionErrorForRequest(cmd.RequestID, "", "session_id_invalid", "预分配 sessionId 格式无效", "")
+		return "", errors.New("daemon: invalid requested session id")
 	}
 	var providerKey string
 	if genericACP {
@@ -1176,6 +1186,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 	// lifecycleRunID：relay 为这次启动分配的 runId，session.started 必须原样回带；漏了 relay 会把
 	// 这次启动当成别的生命周期丢掉，会话无法启动。
 	meta := sessionMeta{lifecycleRunID: cmd.RunID, requestID: cmd.RequestID, agent: agent, vendor: vendor, workspace: workspace, model: model, effort: effort, startedBy: cmd.StartedBy,
+		nativeTimersOff:    cmd.NativeTimers == wire.NativeTimersOff,
 		permissionMode:     permission.mode,
 		permissionSource:   permission.source,
 		permissionFallback: permission.detail,
@@ -1205,6 +1216,21 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		return "", err
 	}
 	return sessionID, nil
+}
+
+// startSessionID 给这次启动定 sessionId：relay 预分配了就校验后沿用，否则新生成；预分配的格式无效时 ok=false。
+// A session id participates in a cross-machine relay namespace and is also the identity bound
+// to the durable started barrier. Keep the full UUID entropy: the old eight-hex suffix was only
+// 32 bits and a collision could make a legitimate start wait forever on another session.
+func (p *ProcSupervisor) startSessionID(cmd wire.SessionStart) (string, bool) {
+	sessionID := "s_" + uuid.NewString()
+	if cmd.RequestedSessionID != "" {
+		if !validRequestedSessionID(cmd.RequestedSessionID) {
+			return "", false
+		}
+		sessionID = cmd.RequestedSessionID
+	}
+	return sessionID, true
 }
 
 type permissionReach uint8
@@ -1262,7 +1288,7 @@ type permissionResolution struct {
 	errorCode string
 }
 
-func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, transport wire.SessionTransport, requested wire.PermissionMode, workspace, fingerprint string) (permissionResolution, error) {
+func (p *ProcSupervisor) resolveStartPermission(ctx context.Context, spec AgentSpec, vendor string, transport wire.SessionTransport, requested wire.PermissionMode, workspace, fingerprint string) (permissionResolution, error) {
 	mode := wire.PermissionMode(strings.TrimSpace(string(requested)))
 	row, _ := rowFor(vendor)
 	genericACP := acpRoute(row, transport) && row.acp.startManaged == nil
@@ -1303,16 +1329,16 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 		}
 		return unavailable("permission_mode_unsupported", "not_supported")
 	}
-	_, version := launchBinVersion(p.ctx, spec.Bin, nil, workspace, "")
+	_, version := launchBinVersion(ctx, spec.Bin, nil, workspace, "")
 	failures := p.permissionStartFailures.withSandbox(fingerprint)
 	preflight := func(candidate wire.PermissionMode) error {
 		if genericACP {
-			return preflightACPPermission(p.ctx, spec, row.acp, candidate, workspace)
+			return preflightACPPermission(ctx, spec, row.acp, candidate, workspace)
 		}
-		return preflightPermissionMode(p.ctx, spec, vendor, candidate, workspace)
+		return preflightPermissionMode(ctx, spec, vendor, candidate, workspace)
 	}
 	if mode == "" {
-		selected := p.factoryPermissionMode(vendor, version, row.permissionChain(genericACP), mapped, preflight, failures)
+		selected := p.factoryPermissionMode(ctx, vendor, version, row.permissionChain(genericACP), mapped, preflight, failures)
 		if selected == "" {
 			return unavailable("permission_mode_cli_unsupported", "version_too_old")
 		}
@@ -1322,6 +1348,9 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 		return unavailable("permission_mode_unsupported", "not_supported")
 	}
 	if err := preflight(mode); err != nil {
+		if ctx.Err() != nil {
+			return permissionResolution{errorCode: "permission_mode_unavailable"}, ctx.Err()
+		}
 		failures.record(vendor, version, string(mode), permissionPreflightFailure)
 		return unavailable("permission_mode_cli_unsupported", "version_too_old")
 	}
@@ -1330,12 +1359,15 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 
 // The factory chain prefers guarded automation, then a permitted alternative for
 // that vendor. Editions supplied by machine policy never advance this chain.
-func (p *ProcSupervisor) factoryPermissionMode(vendor, version string, chain []wire.PermissionMode, mapped func(wire.PermissionMode) bool, preflight func(wire.PermissionMode) error, failures permissionStartFailures) wire.PermissionMode {
+func (p *ProcSupervisor) factoryPermissionMode(ctx context.Context, vendor, version string, chain []wire.PermissionMode, mapped func(wire.PermissionMode) bool, preflight func(wire.PermissionMode) error, failures permissionStartFailures) wire.PermissionMode {
 	for _, candidate := range chain {
 		if !mapped(candidate) || failures.skip(vendor, version, string(candidate)) {
 			continue
 		}
 		if err := preflight(candidate); err != nil {
+			if ctx.Err() != nil {
+				return "" // 预检被取消或超时，不能记成这一档不可用
+			}
 			failures.record(vendor, version, string(candidate), permissionPreflightFailure)
 			p.log.Info("出厂默认审批档在本机不可用，顺延下一档",
 				zap.String("vendor", vendor), zap.String("mode", string(candidate)), zap.Error(err))
@@ -1813,11 +1845,8 @@ func (p *ProcSupervisor) PreflightPermissionSwitch(ctx context.Context, cmd wire
 			return errKillResumeUnavailable
 		}
 	}
-	spec := p.cfg.AgentSpecFor(meta.vendor)
-	for _, mode := range []wire.PermissionMode{cmd.PreflightMode, meta.permissionMode} {
-		if ctx.Err() != nil || preflightPermissionModeFn(ctx, spec, meta.vendor, mode, meta.workspace) != nil {
-			return errKillPermissionMode
-		}
+	if err := p.preflightSwitchModes(ctx, cmd, sess, meta); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -2503,26 +2532,6 @@ func projectAgentCaps(vendor string, info *wire.AgentInfo) {
 			ACP:                 row.acp != nil,
 		}
 	}
-}
-
-// firstLine 取多行输出的首行并裁空白（--version 常只一行，防意外多行污染）。
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
-		return strings.TrimSpace(s[:i])
-	}
-	return s
-}
-
-// sessionWorkspace 返回存活会话的工作目录（已规范化）；没有这个会话返回 false。
-func (p *ProcSupervisor) sessionWorkspace(sessionID string) (string, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	meta, ok := p.sessMeta[sessionID]
-	if !ok || meta.workspace == "" {
-		return "", false
-	}
-	return meta.workspace, true
 }
 
 // heldNativeTurn is a native turn open that arrived before session.ready, with the run it

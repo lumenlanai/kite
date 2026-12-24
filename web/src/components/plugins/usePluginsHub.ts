@@ -3,46 +3,52 @@
 //
 // 设置内容区就是一列（v4.3 去掉了插件页自己的左栏）：列表页（「全部 | 已下载」两个页签），或某一项的详情，或某个流程
 // （添加 / 安装确认 / 接入服务 / 写说明 / 登录 / 卸载与更新确认）。详情顶上是面包屑「插件 / 名称」，点「插件」回到进来前的页签；
-// 流程的标题行带「‹ 返回」；不开任何弹框，提示一律浮层（useToast），出现前后任何行、卡片的位置与高度不变。
+// 流程的标题行带返回按钮；不开任何弹框，提示一律浮层（useToast），出现前后任何行、卡片的位置与高度不变。
 //
 // 深链（读一次就从地址栏抹掉，刷新不重复触发）：
 //   ?plugin=<编号> 选中（旧 ?mcp=<服务编号> 等价）；再带 &focus=egress 直接打开该服务的编辑并定位到「从哪里访问」；
 //   ?add=find（&category=ops|product|other）回到「全部」页签并滚到那一类；?tab=installed 打开「已下载」页签；?add=url 打开从地址安装（可带 &url=<地址>）；
 //   &confirm=third_party 带着 &url 直接读取并到安装确认；?add=own 回到列表页；?own=service|guide 直接到接入表单；
 //   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { lt } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
 import { pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
+import { useAppsStore } from '../../stores/apps'
 import type { AddCategory } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
 import type { PluginAct } from './PluginDetail.vue'
 import { pluginSay } from './pluginToast'
-import { pluginStatus, pname, pt, unreadable } from './pluginText'
+import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
+import { dropConnectWindow } from './connectWindow'
+import { usePluginKey } from './usePluginKey'
+import { connectTodo, pluginStatus, pname, pt, siteText, unreadable } from './pluginText'
 
 export type HubView =
   | { v: 'detail' }
   | { v: 'add'; confirm?: 'official' | 'third_party'; listing?: PluginListing; url?: string }
   | { v: 'service'; id?: string; focus?: 'egress' }
   | { v: 'guide'; id?: string }
-  | { v: 'signin'; id: string }
+  | { v: 'signin'; id: string; auto?: boolean; /** 换过值的那一把：打开保管应用的框并预选它。 */ again?: string; method?: string }
   | { v: 'confirm'; kind: ConfirmKind; id: string }
 
 /** 「已下载」页签的分节：需要你处理的单列一节在最上，其余按形态分节。一项只进一节；停用的留在自己那一节、排在节末。 */
-export type HubGroup = 'need' | 'package' | 'custom_tools' | 'custom_guide'
-const HUB_GROUPS: HubGroup[] = ['need', 'package', 'custom_tools', 'custom_guide']
+export type HubGroup = 'need' | 'app' | 'package' | 'custom_tools' | 'custom_guide'
+const HUB_GROUPS: HubGroup[] = ['need', 'app', 'package', 'custom_tools', 'custom_guide']
 function groupOf(x: PluginView): HubGroup {
   if (x.state !== 'disabled') {
     const s = pluginStatus(x)
     if (s.cls === 'bad' || s.cls === 'warn') return 'need'
   }
+  // 带界面的插件（应用）单列一节，排在插件包前面。
+  if (x.app && x.kind === 'package') return 'app'
   return x.kind
 }
 /** 列表页的两个页签：全部（官方目录，已下载的也列在里面）/ 已下载（本人已有的插件包、自建服务、自建说明）。 */
 export type ListTab = 'all' | 'installed'
 
-export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void } = {}) {
+export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void; /** 保险箱里的一份在这里换过了。 */ onVault?: () => void } = {}) {
   const route = useRoute()
   const router = useRouter()
 
@@ -82,8 +88,12 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   // ── 浮层提示：一次只留一条 ──
   const say = pluginSay
 
+  const appsStore = useAppsStore()
   function report() {
-    if (list.value) opts.onSummary?.({ total: list.value.length, need: needCount.value })
+    if (!list.value) return
+    // 顶栏上的应用跟着插件列表走：安装、停用、卸载、升级后立刻对上。
+    appsStore.setPlugins(list.value)
+    opts.onSummary?.({ total: list.value.length, need: needCount.value })
   }
   /** 列表里说明只有摘要；选中一份说明时取回完整正文，只认最后一次选中的那份。 */
   let hydrating = ''
@@ -114,11 +124,13 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     report()
   }
 
+  const key = usePluginKey({ where: () => `${selId.value} ${viewKey.value}`, replace, changed: () => opts.onVault?.(), allowAgain: (id, again) => show({ v: 'signin', id, again }) })
+
   // ── 详情与「已下载」各项「更多」菜单里的操作：给了 id 就对那一项做（列表里的菜单），否则对选中项 ──
   async function act(a: PluginAct, id?: string) {
     const p = id ? byId(id) : sel.value
     if (!p) return
-    // 从列表项菜单进的流程（卸载、更新、登录、编辑）不改选中项：「‹ 返回」与完成后都回到列表页。
+    // 从列表项菜单进的流程（卸载、更新、登录、编辑）不改选中项：返回按钮与完成后都回到列表页。
     const name = pname(p)
     try {
       switch (a) {
@@ -134,9 +146,26 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           return
         case 'moveRun': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'uninstall': show({ v: 'confirm', kind: 'uninstall', id: p.installId }); return
-        case 'upgrade': show({ v: 'confirm', kind: 'upgrade', id: p.installId }); return
+        case 'upgrade':
+          if (upgrading.value?.id === p.installId) { say(pt('plugins.toast.upgrading', { name }), 'info'); return }
+          show({ v: 'confirm', kind: 'upgrade', id: p.installId })
+          return
         case 'changeRunOn': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'signin': show({ v: 'signin', id: p.installId }); return
+        case 'replaceKey': await key.open(p); return
+        case 'updateHost':
+          opts.beforeLeave?.()
+          void router.push('/devices')
+          return
+        case 'disconnect': {
+          // 断开后留在详情，状态就地变成「还没连接」；对方网站那边有没有一并取消，照实说。
+          const r = await pluginsApi.disconnect(p.installId)
+          key.forget(p.installId)
+          replace(r.plugin ?? await pluginsApi.get(p.installId))
+          const left = r.remoteRevoked === 'kept' ? 'Kept' : r.remoteRevoked === 'failed' ? 'Left' : ''
+          say(siteText(`plugins.toast.disconnected${left}`, p), left ? 'info' : 'success')
+          return
+        }
         case 'edit': show(p.kind === 'custom_guide' ? { v: 'guide', id: p.installId } : { v: 'service', id: p.installId }); return
         case 'checkUpdate': {
           const next = await pluginsApi.checkUpdate(p)
@@ -156,9 +185,9 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           void router.push({ path: '/trust', query: { section: 'audit' } })
           return
         case 'ops':
-          // 运维页按服务号选中这一家（OpsView 读 ?service= 一次后抹掉）。
+          // 「运维」应用按服务号选中这一家（?service=）。
           opts.beforeLeave?.()
-          void router.push({ path: '/ops', query: p.serviceId ? { service: p.serviceId } : {} })
+          void router.push({ path: '/apps/ops', query: p.serviceId ? { service: p.serviceId } : {} })
           return
       }
     } catch {
@@ -183,6 +212,10 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     await load()
     selId.value = id
     query.value = ''
+    // 要连接账号的插件：装好接着到「连接账号」，授权登录的把等着的窗口换成授权页。
+    const p = byId(id)
+    if (toastKey === 'plugins.toast.installed' && p?.permissions.connect?.length && p.connection?.status === 'not_connected') { show({ v: 'signin', id, auto: true }); return }
+    dropConnectWindow()
     show({ v: 'detail' })
     say(pt(toastKey, { name }))
   }
@@ -203,7 +236,10 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     }
     if (p) replace(p)
     back()
-    if (kind === 'upgrade' && p) say(pt('plugins.toast.upgraded', { name, v: p.version ?? '' }))
+    if (kind === 'upgrade' && p && before && p.version === before.version) {
+      upgrading.value = { id: p.installId, from: p.version ?? '', code: p.code }
+      say(pt('plugins.toast.upgrading', { name }), 'info')
+    } else if (kind === 'upgrade' && p) say(pt('plugins.toast.upgraded', { name, v: p.version ?? '' }))
     else if (kind === 'runOn' && p) say(pt('plugins.toast.runOn', { name }))
   }
   /** 第三方新版本在确认时已经换了：换成最新内容；还有更新就留在确认视图让用户再看一遍，没有了就回去。 */
@@ -213,13 +249,14 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     say(pt(p.availableVersion ? 'plugins.toast.updateChanged' : 'plugins.toast.upToDate', { name: pname(p), v: p.availableVersion ?? '' }), 'info')
   }
   function onSignedIn(p: PluginView) {
+    key.forget(p.installId)
     replace(p)
     back()
-    say(pt('plugins.toast.signedIn', { name: pname(p) }))
+    say(p.connection ? siteText('plugins.toast.connected', p) : pt('plugins.toast.signedIn', { name: pname(p) }))
   }
 
   // ── 深链 ──
-  const DEEP = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open', 'tab', 'url'] as const
+  const DEEP = PLUGIN_DEEP_KEYS
   const q1 = (k: string) => { const v = route.query[k]; return Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '' }
   function land() {
     if (!DEEP.some((k) => k in route.query)) return
@@ -244,11 +281,36 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
         show({ v: 'detail' })
         if (add === 'find') { tab.value = 'all'; findFocus.value++ }
       }
+    } else if (sel.value && open === 'connect') {
+      // 连接卡带过来的：点名了一把就在「连接账号」里预选它；要换一把新的就原地开更换框。
+      if (q1('cred') || q1('method')) show({ v: 'signin', id: sel.value.installId, again: q1('cred') || undefined, method: q1('method') || undefined })
+      else void act(connectTodo(sel.value)?.act === 'replaceKey' ? 'replaceKey' : 'signin')
     } else if (sel.value && ['edit', 'signin', 'upgrade', 'uninstall', 'runOn'].includes(open)) void act(open === 'runOn' ? 'changeRunOn' : (open as PluginAct))
     const rest = { ...route.query }
     for (const k of DEEP) delete rest[k]
     router.replace({ path: route.path, query: rest, hash: route.hash }).catch(() => {})
   }
+  /** 提交了更新、等了一阵还没换过来的那一项：version 还是 from、code 没变，就是还在准备。 */
+  const upgrading = ref<{ id: string; from: string; code?: string } | null>(null)
+  // 正在安装或更新的那一项好了没有推送：详情开着就每隔几秒看一次，好了或没办成就地换过来。
+  const installing = computed(() => (sel.value && (upgrading.value?.id === sel.value.installId || sel.value.state === 'installing' && pluginStatus(sel.value).dot === 'running') ? sel.value.installId : ''))
+  let timer: ReturnType<typeof setInterval> | undefined
+  watch(installing, (id) => {
+    clearInterval(timer)
+    if (!id) return
+    timer = setInterval(async () => {
+      try {
+        const p = await pluginsApi.get(id)
+        if (installing.value !== id) return
+        replace(p)
+        const up = upgrading.value
+        if (up?.id !== id || (p.version === up.from && p.code === up.code)) return
+        upgrading.value = null
+        if (p.version === up.from && p.code) say(pt('plugins.toast.failed'), 'error')
+      } catch { /* 这次没读到，下次再看 */ }
+    }, 2000)
+  })
+  onBeforeUnmount(() => clearInterval(timer))
   function mount(afterLoad?: () => void) {
     onMounted(async () => {
       await load()
@@ -260,6 +322,6 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
 
   return {
     list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab,
-    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
+    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
   }
 }

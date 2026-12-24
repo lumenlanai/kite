@@ -25,6 +25,9 @@ const (
 // 注意：显式 `t.Setenv(k, ""); os.Unsetenv(k)` 会绕开本兜底重新露出真实文件——LoadConfig 相关
 // 测试一律改为指向 TempDir 下不存在的路径，别 unset。
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "watch-exec" { // 托管观察的垫片：测试二进制自己充当 kite-daemon
+		os.Exit(runWatchExec(os.Args[2:]))
+	}
 	if len(os.Args) == 2 && os.Args[1] == "usage" && os.Getenv("KITE_ACP_FAKE_ENTRY") == "main" {
 		data, err := os.ReadFile(os.Getenv("KITE_ACP_FAKE_USAGE"))
 		if err != nil {

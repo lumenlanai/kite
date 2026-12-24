@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,9 @@ import (
 )
 
 // action_dossier_store_mysql.go —— ActionDossierStore 的 MySQL 实现（迁移 0150）。
+
+// laneListLimit 是 ListLanes 的单次返回上限；快照里的补查也按它判断是否可能被截断。
+const laneListLimit = 200
 
 type mysqlActionDossierStore struct {
 	ca2TelemetryBinding
@@ -478,7 +482,7 @@ func (s *mysqlActionDossierStore) GetLane(ctx context.Context, owner, taskID, la
 }
 
 func (s *mysqlActionDossierStore) ListLanes(ctx context.Context, owner, taskID string) ([]ActionLane, error) {
-	rows, err := s.pg.db.QueryContext(ctx, `SELECT `+actionLaneColumns+` FROM agent_task_lanes WHERE task_id=? AND owner=? ORDER BY sort_order, lane_key LIMIT 200`, taskID, owner)
+	rows, err := s.pg.db.QueryContext(ctx, `SELECT `+actionLaneColumns+` FROM agent_task_lanes WHERE task_id=? AND owner=? ORDER BY sort_order, lane_key LIMIT `+strconv.Itoa(laneListLimit), taskID, owner)
 	if err != nil {
 		return nil, err
 	}

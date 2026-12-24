@@ -14,7 +14,7 @@ import { modelOptionFor } from '../../api/modelOptions'
 import { useRunOptionsStore } from '../../stores/runOptions'
 import { useDispatchPolicyStore } from '../../stores/dispatchPolicy'
 import { tierName, tierSummary } from '../../api/dispatchPolicy'
-import { modelDisplayName } from '../../util/modelLabel'
+import { catalogOf, shownModelName } from '../../util/modelPick'
 import type { NewMemberDraft } from './memberDraft'
 
 defineProps<{ index: number; removable: boolean }>()
@@ -31,9 +31,11 @@ onMounted(() => {
 
 const modelRow = computed(() => modelOptionFor(runOptions.models, draft.value.machineId, draft.value.agent))
 const effortRow = computed(() => runOptions.efforts.find((e) => e.machineId === draft.value.machineId && e.agent === draft.value.agent) ?? null)
+// 下拉里的名字取 relay 给的目录项（显示名、厂商）：只写模型名，同名跨厂商时写「厂商 · 模型」；取值仍是完整规范键。
+const modelCatalog = computed(() => catalogOf(modelRow.value?.models ?? [], modelRow.value?.modelOptions, modelRow.value?.modelLabels))
 const modelOptions = computed<KOption[]>(() => [
   { value: '', label: g('groups.join.modelDefault') },
-  ...(modelRow.value?.models ?? []).map((m) => ({ value: m, label: modelDisplayName(m) })),
+  ...modelCatalog.value.map((o) => ({ value: o.key, label: shownModelName(modelCatalog.value, o.key) })),
 ])
 const effortStops = computed(() => {
   const row = effortRow.value

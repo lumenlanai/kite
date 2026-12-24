@@ -143,6 +143,7 @@ var headlessModelVendors = map[string]bool{
 	"codebuddy":   true,
 	"copilot":     true,
 	"opencode":    true,
+	"grok":        true,
 }
 
 // HeadlessModelSupported 报告这一家的一次性调用能不能指定模型。

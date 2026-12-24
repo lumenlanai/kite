@@ -24,8 +24,8 @@ func (a *App) routeTaskDecision(d AgentDecision) (handled bool) {
 	if !ok || !t.hasCodename() || t.Owner != d.Owner || t.codenameState() == actionStateEnded {
 		return false
 	}
-	// 发问的会话此刻是这条行动的成员（任务对话）：它的答复原路送回，绝不改投。
-	if asker, ok := a.sessions.Get(d.SessionID); ok && asker.TaskID == t.ID && taskRoleOf(t, asker) == taskRoleMember {
+	// 别处发起的换权限申请，主持换人也不改投：答复不送进没发问的对话。
+	if a.askedByMember(t, d) || isPermissionAskRef(d.ID) && d.AskerCredential != "" {
 		return false
 	}
 	main, live := a.mainLive(t)
@@ -37,6 +37,13 @@ func (a *App) routeTaskDecision(d AgentDecision) (handled bool) {
 	}
 	go a.forwardDecisionToMain(t, main, d)
 	return true
+}
+
+// askedByMember：发问的会话此刻是这条行动的成员（任务对话）。它的答复原路送回，绝不改投——
+// 第一次送和之后的补送同一口径，「前任主持」只说真正的前任主持。
+func (a *App) askedByMember(t AgentTask, d AgentDecision) bool {
+	asker, ok := a.sessions.Get(d.SessionID)
+	return ok && asker.TaskID == t.ID && taskRoleOf(t, asker) == taskRoleMember
 }
 
 // decisionForwardText 是送给新主对话的那条输入：说明这是对前任提问的答复。编号放在 Refs 里，不写进正文。
@@ -57,11 +64,15 @@ func (a *App) tryForwardDecisionToMain(t AgentTask, main Session, d AgentDecisio
 		return nil
 	}
 	loc := a.agentLocaleOf(main.ID)
-	text := decisionForwardText(loc, d, a.decisionFamilies...)
-	if text.Body == "" {
-		return nil
+	var text noticeText
+	if call, ops, retry := a.opsOutcomeDue(d); ops {
+		if call == nil {
+			return retry
+		}
+		text = opsOutcomeNotice(loc, d, *call, true)
+	} else {
+		text = decisionForwardText(loc, d, a.decisionFamilies...).join(a.approvalNote(loc, d))
 	}
-	text = text.join(a.approvalNote(loc, d))
 	if _, waiting := a.currentSessionQuestions(main.ID); waiting {
 		return errDecisionMainAsking // 主对话正停在一个提问上：先不往里塞字，退避后再补送
 	}

@@ -814,6 +814,8 @@ func (a *App) runUnattendedWorker(owner string, launch unattendedWorkerLaunch) {
 	// 此前只有失败那条路会 kick，交回报告这条路要等 20 秒对账扫才有人来验收——生产日志里
 	// 「报告落库后 10–15 秒领队才被唤起」正是它。推进是对账式的，多 kick 一次不多派活。
 
+	// 工单上记的模型可能是 0.51 之前的原值：按目标电脑的目录换成键再发（发送边界再换回原生写法）。
+	orderModel, _ := a.readStoredModel(ctx, owner, order.TargetMachine, order.TargetAgent, order.Model)
 	result, err := a.callHeadlessLead(ctx, headlessLeadCall{
 		Owner: owner, ProjectID: launch.Project.ID, PreloadTools: order.ResourcePlan.PreloadTools,
 		SourceApp: launch.Project.DelegateSource.AppID, SourceName: launch.Project.DelegateSource.DisplayName,
@@ -822,7 +824,7 @@ func (a *App) runUnattendedWorker(owner string, launch unattendedWorkerLaunch) {
 		Purpose:   HeadlessLeadPurposeExecute,
 		Kind:      HeadlessKindWorker,
 		// 模型与思考深度：领队在计划里写了什么，这里就原样带到目标机。
-		Model:  order.Model,
+		Model:  orderModel,
 		Effort: order.Effort,
 		Title:  launch.Title,
 		// 追溯三件套：出了问题要能从界面上这一条直接找回它属于哪张工单、哪条委托。

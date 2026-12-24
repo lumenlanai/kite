@@ -9,11 +9,13 @@ import type { Machine } from '../../wire/view'
 // 新建 / 编辑弹框：能力行、模型下拉、「能用的服务」、花费区都按所选智能体上报的能力走；提交的载荷是接口要的形状。
 vi.mock('../../api/bots', async (orig) => {
   const real = await orig<typeof import('../../api/bots')>()
-  return { ...real, botsApi: { update: vi.fn(), create: vi.fn() } }
+  return { ...real, botsApi: { update: vi.fn(), create: vi.fn(), previewTimezone: vi.fn(), setTimezone: vi.fn() } }
 })
 import { botsApi } from '../../api/bots'
 import { useBotsStore } from '../../stores/bots'
 import { useFleetStore } from '../../stores/fleet'
+import { useToasts } from '../../composables/useToast'
+import { botTimeZone } from './botTime'
 import BotEditDialog from './BotEditDialog.vue'
 
 const cap = { carrier: 'oneshot', files: 'readOnly', resume: false, effort: false } as const
@@ -45,7 +47,8 @@ function pc(id: string, displayName: string, extra: Partial<Machine> = {}): Mach
 }
 function mountWith(agent: string) {
   const st = useBotsStore()
-  useFleetStore().machines = [pc('m1', 'PC-A')]
+  // 这台电脑上报的名字表：模型下拉写显示名，取值仍是原值。
+  useFleetStore().machines = [pc('m1', 'PC-A', { supportedAgents: [{ ...display[0]!, modelLabels: { Sonnet: 'Sonnet 5.5' } }, display[1]!] })]
   st.options = {
     machines: [{ machineId: 'm1', name: 'PC-A', online: true, agents: [
       { agent: 'claude-code', label: 'Claude Code', models: ['Sonnet'], cap: { ...cap, tools: true, cost: true, model: true } },
@@ -53,12 +56,12 @@ function mountWith(agent: string) {
     ] }],
     groups: [], services, events: [], timezone: 'Asia/Shanghai',
   }
-  return mount(BotEditDialog, { attachTo: document.body, props: { open: true, bot: { ...bot, agent } } })
+  return mount(BotEditDialog, { attachTo: document.body, props: { open: true, bot: { ...bot, agent, model: agent === 'claude-code' ? 'Sonnet' : undefined } } })
 }
 beforeEach(() => { setActivePinia(createPinia()); locale.value = 'zh'; vi.clearAllMocks() })
-afterEach(() => { document.body.innerHTML = '' })
+afterEach(() => { document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); localStorage.clear(); botTimeZone.value = '' })
 
-describe('自动化编辑弹框', () => {
+describe('自动编辑弹框', () => {
   it('不报花费、不能用服务、不能选模型的家：花费区换成时长与次数，服务与模型下拉禁用，载荷按接口形状提交', async () => {
     vi.mocked(botsApi.update).mockResolvedValue({ ...bot, rev: 4 })
     const w = mountWith('codex')
@@ -81,18 +84,25 @@ describe('自动化编辑弹框', () => {
     expect(w.emitted('saved')).toHaveLength(1)
   })
 
-  it('报花费、能用服务的家：按金额封顶，服务可勾，模型下拉可选', async () => {
+  it('报花费、能用服务的家：按金额封顶，服务可勾，模型下拉可选，写显示名、提交原值', async () => {
+    vi.mocked(botsApi.update).mockResolvedValue({ ...bot, rev: 4 })
     mountWith('claude-code')
     await flushPromises()
     expect(document.body.textContent).not.toContain('不报花费')
     const boxes = [...document.body.querySelectorAll<HTMLInputElement>('[data-testid="bot-form-service"]')]
     expect(boxes.map((x) => x.disabled)).toEqual([true, false])
-    expect(document.body.querySelector<HTMLButtonElement>('button[aria-label^="模型"]')!.disabled).toBe(false)
+    const picker = document.body.querySelector<HTMLButtonElement>('button[aria-label^="模型"]')!
+    expect(picker.disabled).toBe(false)
+    expect(picker.textContent).toContain('Sonnet 5.5')
+    ;(document.body.querySelector('[data-testid="bot-form-save"]') as HTMLElement).click()
+    await flushPromises()
+    expect(vi.mocked(botsApi.update).mock.calls[0]![2].model).toBe('Sonnet')
   })
 
   it('两台本人在线电脑，选项没读到，下拉仍列出两台，选第二台后保存', async () => {
     vi.mocked(botsApi.create).mockResolvedValue({ ...bot, botId: 'bot_new', machineId: 'm2' })
     useBotsStore().options = null
+    useBotsStore().optionsFailed = true
     useFleetStore().machines = [pc('m1', 'PC-A'), pc('m2', 'PC-B'), pc('m3', 'PC-C', { owned: false })]
     const w = mount(BotEditDialog, { attachTo: document.body, props: { open: true, bot: null } })
     await flushPromises()
@@ -116,5 +126,76 @@ describe('自动化编辑弹框', () => {
     expect(input.machineId).toBe('m2')
     expect(input.agent).toBe('claude-code')
     expect(w.emitted('saved')).toHaveLength(1)
+  })
+
+  it('这台设备的时区和账号的不一样：提示一次、不自动改；选了新时区列出影响，保存才提交；旧服务端没有入口', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-22T12:00:00Z'), toFake: ['Date'] })
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'America/Los_Angeles' } as Intl.ResolvedDateTimeFormatOptions)
+    const el = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+    const click = async (id: string) => { el(id)!.click(); await flushPromises() }
+    const open = async (zone: string, timezoneSet?: boolean) => {
+      document.body.innerHTML = ''
+      const w = mountWith('codex')
+      botTimeZone.value = zone
+      useBotsStore().options = { ...useBotsStore().options!, timezone: zone, timezoneSet }
+      await flushPromises()
+      return w
+    }
+    // 连着旧服务端：没有「更改」，也不提示。
+    let w = await open('UTC')
+    expect([el('bot-form-tz-change'), el('timezone-mismatch')]).toEqual([null, null])
+    w.unmount()
+    // 时区一样：有「更改」，不提示。
+    w = await open('America/Los_Angeles', true)
+    expect(el('bot-form-tz-change')!.textContent).toContain('更改')
+    expect(el('timezone-mismatch')).toBeNull()
+    w.unmount()
+
+    w = await open('UTC', true)
+    expect(el('timezone-mismatch')!.textContent).toContain('这台设备在洛杉矶（UTC−8），和这里的时区不一样。')
+    await click('timezone-mismatch-keep')
+    expect(el('timezone-mismatch')).toBeNull()
+    w.unmount()
+    w = await open('UTC', true)
+    expect(el('timezone-mismatch')).toBeNull()
+    expect(document.body.querySelector('.bf-tzdot.on')).not.toBeNull()
+    expect(botsApi.setTimezone).not.toHaveBeenCalled()
+
+    vi.mocked(botsApi.previewTimezone).mockResolvedValue({ affected: [{ id: 'b1', name: '上线提醒', nextAt: null }, { id: 'b2', name: '每日汇总', nextAt: '2026-12-23T17:00:00Z' }], affectedTotal: 5 })
+    vi.mocked(botsApi.setTimezone).mockResolvedValue({ tz: 'America/Los_Angeles', rescheduled: 1 })
+    await click('bot-form-tz-change')
+    expect(botsApi.previewTimezone).not.toHaveBeenCalled()
+    await click('timezone-here')
+    expect(vi.mocked(botsApi.previewTimezone).mock.calls).toEqual([['America/Los_Angeles']])
+    expect(el('timezone-effect')!.textContent).toContain('保存后，5 个已开启的自动会按新时区重新安排：')
+    expect([...el('timezone-effect')!.querySelectorAll('li')].map((x) => x.textContent!.trim())).toEqual(['上线提醒时间已过，不会再运行', '每日汇总下次 12/23 09:00'])
+    expect(botsApi.setTimezone).not.toHaveBeenCalled()
+    locale.value = 'en'
+    await click('timezone-save')
+    expect(vi.mocked(botsApi.setTimezone).mock.calls).toEqual([['America/Los_Angeles', 'user']])
+    expect(useToasts().items.value.at(-1)!.message).toBe('Time zone changed to Los Angeles (UTC−8). 1 automation was rescheduled.')
+    expect(el('timezone-dialog')).toBeNull()
+    expect(document.body.querySelector('.bf-tzdot.on')).toBeNull()
+    // 重新安排的和不会再运行的分开说。
+    const changed = { zh: '时区已改为洛杉矶（UTC−8）', en: 'Time zone changed to Los Angeles (UTC−8).' }
+    for (const [lang, rescheduled, expired, want] of [
+      ['zh', 3, 0, '，3 个自动已重新安排'],
+      ['zh', 2, 1, '，2 个自动已重新安排，1 个时间已过、不会再运行'],
+      ['zh', 0, 1, '，1 个自动时间已过、不会再运行'],
+      ['en', 2, 1, ' 2 automations were rescheduled. 1 will not run because its time has passed.'],
+      ['en', 1, 2, ' 1 automation was rescheduled. 2 will not run because their times have passed.'],
+      ['en', 0, 1, ' 1 automation will not run because its time has passed.'],
+      ['en', 0, 2, ' 2 automations will not run because their times have passed.'],
+    ] as const) {
+      locale.value = lang
+      botTimeZone.value = 'UTC'
+      vi.mocked(botsApi.setTimezone).mockResolvedValue({ tz: 'America/Los_Angeles', rescheduled, expired })
+      await flushPromises()
+      await click('bot-form-tz-change')
+      await click('timezone-here')
+      await click('timezone-save')
+      expect(useToasts().items.value.at(-1)!.message).toBe(changed[lang] + want)
+    }
+    w.unmount()
   })
 })

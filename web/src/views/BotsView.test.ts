@@ -6,7 +6,7 @@ import { locale } from '../i18n'
 import { dismissToast, useToasts } from '../composables/useToast'
 import type { BotRunView, BotView } from '../wire/events'
 
-// 自动化页（从页面入口驱动，接口替身返回线上同形的视图）：
+// 自动页（从页面入口驱动，接口替身返回线上同形的视图）：
 //   · 行内暂停：提示走浮层，表格里的行数与内容位置不变；
 //   · 运行记录滚到底，只请求下一页一次，到底后不再请求；
 //   · 删除先取预览（弹框写出运行条数与待决件数），确认时带确认票。
@@ -27,6 +27,7 @@ vi.mock('../api/bots', async (orig) => {
 })
 import { botsApi } from '../api/bots'
 import BotsView from './BotsView.vue'
+import { useBotsStore } from '../stores/bots'
 
 const api = vi.mocked(botsApi)
 const bot: BotView = {
@@ -59,7 +60,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('自动化页', () => {
+describe('自动页', () => {
   it('行内暂停后行数与表格内容不变，提示走浮层', async () => {
     api.pause.mockResolvedValue({ ...bot, state: 'paused', rev: 2 })
     const w = mountView()
@@ -108,5 +109,67 @@ describe('自动化页', () => {
     ;(document.body.querySelector('.cd-confirm') as HTMLElement).click()
     await flushPromises()
     expect(api.confirmDelete).toHaveBeenCalledExactlyOnceWith('bot_a', 'tok_1')
+  })
+
+  it('读不到可选项：列表照常，提示走浮层且不露接口细节', async () => {
+    api.options.mockRejectedValueOnce(new Error('HTTP 404'))
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[data-testid="bots-table"]').text()).toContain('每日汇总')
+    const said = useToasts().items.value.map((x) => x.message).join()
+    expect(said).toContain('自动的部分选项没读到')
+    expect(said).not.toMatch(/404|HTTP|\/api/)
+    // 机群也列不出电脑时，弹框里换成说明与「重试」，重试读到后恢复下拉。
+    await w.find('[data-testid="bots-new"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="bot-form-options-error"]')!.textContent).toContain('读不到可选的电脑和智能体')
+    expect(document.body.querySelector('button[aria-label^="电脑"]')).toBeNull()
+    ;(document.body.querySelector('[data-testid="bot-form-options-retry"]') as HTMLElement).click()
+    await flushPromises()
+    expect(api.options).toHaveBeenCalledTimes(2)
+    expect(document.body.querySelector('[data-testid="bot-form-options-error"]')).toBeNull()
+    expect(document.body.querySelector('button[aria-label^="电脑"]')).not.toBeNull()
+  })
+
+  it('账号没设过时区：没有已开启的定时自动才记下这台设备的时区，有就不动', async () => {
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'America/Los_Angeles' } as Intl.ResolvedDateTimeFormatOptions)
+    const options = { machines: [], groups: [], services: [], events: [], timezone: 'UTC', timezoneSet: false }
+    api.setTimezone.mockResolvedValue({ tz: 'America/Los_Angeles' })
+    api.options.mockImplementation(async () => ({ ...options }))
+    mountView().unmount()
+    await flushPromises()
+    // 服务端说不出正在用哪个时区（给空）时也一样不动。
+    api.options.mockImplementationOnce(async () => ({ ...options, timezone: '' }))
+    setActivePinia(createPinia())
+    mountView().unmount()
+    await flushPromises()
+    expect(api.setTimezone).not.toHaveBeenCalled()
+
+    api.list.mockResolvedValue([{ ...bot, state: 'paused' }, { ...bot, botId: 'bot_e', triggers: [{ kind: 'event', event: 'session_ended' }] }])
+    // 时区这一项没读到：不上报这台设备的时区。
+    api.options.mockImplementationOnce(async () => ({ ...options, timezone: 'UTC', unavailable: ['timezone' as const] }))
+    setActivePinia(createPinia())
+    mountView().unmount()
+    await flushPromises()
+    expect(api.setTimezone).not.toHaveBeenCalled()
+    const recorded = useBotsStore(createPinia())
+    mountView().unmount()
+    await flushPromises()
+    expect(api.setTimezone.mock.calls.map((c) => c[0])).toEqual(['America/Los_Angeles'])
+    expect(recorded.options).toMatchObject({ timezone: 'America/Los_Angeles', timezoneSet: true })
+
+    // 服务端没写入（会挪动已开启的自动）：仍算没设过、不再重报，弹框照常提示并让用户自己改。
+    api.setTimezone.mockClear().mockResolvedValue({ tz: '', rescheduled: 0, expired: 0 })
+    const declined = useBotsStore(createPinia())
+    const w = mountView()
+    await flushPromises()
+    await declined.loadOptions()
+    expect(api.setTimezone).toHaveBeenCalledTimes(1)
+    expect(declined.options).toMatchObject({ timezone: 'UTC', timezoneSet: false })
+    await w.find('[data-testid="bots-new"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="timezone-mismatch"]')!.textContent).toContain('洛杉矶')
+    w.unmount()
+    vi.restoreAllMocks()
   })
 })

@@ -368,23 +368,23 @@ jobs:
       PW_VERSION: '1.61.0'
       GATES: ${{ matrix.gates }}
     # 按实测单门耗时（秒，两轮取整）均衡分片，每片约 280 秒的门 + 约 85 秒的装环境：
-    #   1: admin-decision 207 + install-steps 40 + agent-caps 29
+    #   1: admin-decision 207 + install-steps 40 + agent-caps 29 + timezone-next-run（另需构建服务端）
     #   2: ops-connect-credential 171 + agent-quota 53 + ops-policy 36 + new-work-failure 22
-    #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + history-record 5
-    #   4: chat-stream-perf 111 + sandbox-support 103 + groups 43 + terminal-dock 24
+    #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + ui18 36 + decision-card 35 + app-host 36
+    #   4: chat-stream-perf 111 + sandbox-support 103 + groups 43 + terminal-dock 24 + history-record 143
     # 新增几何门时按它的实测耗时放进最轻的一片。
     strategy:
       fail-fast: false
       matrix:
         include:
           - shard: 1
-            gates: admin-decision-geometry install-steps-geometry agent-caps-geometry
+            gates: admin-decision-geometry install-steps-geometry agent-caps-geometry timezone-next-run
           - shard: 2
             gates: ops-connect-credential-geometry agent-quota-geometry ops-policy-geometry new-work-failure-geometry
           - shard: 3
-            gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry history-record-geometry
+            gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry decision-card-geometry app-host-geometry ui18-geometry
           - shard: 4
-            gates: chat-stream-perf sandbox-support-geometry groups-geometry terminal-dock-geometry
+            gates: chat-stream-perf sandbox-support-geometry groups-geometry terminal-dock-geometry history-record-geometry
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -417,6 +417,23 @@ jobs:
       - name: Install web dependencies
         working-directory: web
         run: pnpm install --frozen-lockfile
+      - name: Build app views
+        working-directory: web
+        run: pnpm build:apps
+      # timezone-next-run 对真实服务端跑，只有它所在的那一片构建服务端。
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: contains(matrix.gates, 'timezone-next-run')
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build relay
+        if: contains(matrix.gates, 'timezone-next-run')
+        run: |
+          # 缓存由本键下最先跑完的作业保存、之后不再更新：先下全 go.mod 的依赖，谁存都完整。
+          go mod download
+          mkdir -p "$RUNNER_TEMP/relay"
+          go build -o "$RUNNER_TEMP/relay/kite-relay" ./cmd/kite-relay
+          echo "RELAY_BIN=$RUNNER_TEMP/relay/kite-relay" >> "$GITHUB_ENV"
       - name: Measure geometry
         id: gates
         working-directory: web
@@ -441,6 +458,14 @@ jobs:
             wait_port 5762 "$RUNNER_TEMP/vite-downstream.log"
             export DOWNSTREAM_BASE_URL=http://127.0.0.1:5762
           fi
+          if [[ " $GATES " == *" timezone-next-run "* ]]; then
+            # 连真实服务端的用例跑生产构建：开发服务默认用示例数据，也走不通真实登录。
+            pnpm exec vite build --outDir "$RUNNER_TEMP/web-dist" > "$RUNNER_TEMP/web-build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/web-build.log"; exit 1; }
+            pnpm exec vite preview --outDir "$RUNNER_TEMP/web-dist" --host 127.0.0.1 --port 5763 --strictPort > "$RUNNER_TEMP/vite-preview.log" 2>&1 &
+            pids="$pids $!"
+            wait_port 5763 "$RUNNER_TEMP/vite-preview.log"
+            export LIVE_BASE_URL=http://127.0.0.1:5763
+          fi
           export BASE_URL=http://127.0.0.1:5761
           rc=0
           for gate in $GATES; do
@@ -455,6 +480,14 @@ jobs:
         with:
           name: geometry-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/geometry-gates
+      - name: Upload app screenshots
+        if: always() && steps.gates.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-host-screenshots-${{ matrix.shard }}
+          path: ${{ runner.temp }}/geometry-gates/app-host-geometry
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Note missing geometry evidence
         if: always() && steps.gates.outcome == 'skipped'
         run: echo "几何门没有运行（前面的步骤失败），本片没有证据可留，失败原因见上面失败的步骤。"
@@ -542,7 +575,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/release/v0.52.0') && '0' || '1' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
@@ -565,6 +598,10 @@ jobs:
       - run: node --test web/scripts/check-core-imports.test.mjs
       - name: Check pixel scene assets
         run: python3 -I web/scripts/pixel/check.py
+      # Compares with release/v0.51.1, so it applies to the 0.52 line only.
+      - name: Check the v0.52 test budget
+        if: github.base_ref == 'release/v0.52.0' || github.ref == 'refs/heads/release/v0.52.0'
+        run: python3 -I scripts/check_test_budget.py docs/milestones/v0.52.0/test-budget.json
       - name: Check anti-regression guards
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -607,6 +644,9 @@ jobs:
       - name: Test Windows PowerShell registration and rotating logs
         shell: cmd
         run: go test -v -run "TestPowerShellInstallReconcilesEnrollmentBeforeRestart|TestWindowsLogsKeepUTF8BOMAcrossRotation" ./internal/relay ./internal/winlog
+      - name: Test the watch runner on Windows (pwsh success, failure, timeout reaping)
+        shell: cmd
+        run: go test -v -count=1 -run "^TestWatchRunnerOutcomes$" ./internal/daemon
 
   soak:
     name: Daemon soak

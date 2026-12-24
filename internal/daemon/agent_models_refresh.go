@@ -33,7 +33,10 @@ import (
 // relay 的读接口只读这份上报与缓存，不会替用户在机器上起任何进程。
 
 const (
-	modelsReaderRev         = "2"
+	modelsReaderRev = "2"
+	// modelsCatalogRev 是缓存里清单的写法版本：带规范目录所需字段（分组等）的缓存才算数；
+	// 没有这一版标记的旧缓存在启动盖回时作废，重新读取（见 dropStaleCatalogs）。
+	modelsCatalogRev        = "1"
 	modelsRefreshStartDelay = 20 * time.Second
 	// modelsRefreshTick 是复查「有没有到期的」的节拍；比最短的退避（10 分钟）短，到期的在下一拍就读。
 	modelsRefreshTick = 2 * time.Minute
@@ -64,10 +67,12 @@ type agentModelsRecord struct {
 	Efforts            []string                          `json:"efforts,omitempty"`
 	ModelLabels        map[string]string                 `json:"modelLabels,omitempty"`
 	ModelEfforts       map[string][]string               `json:"modelEfforts,omitempty"`
-	Fails              int                               `json:"fails,omitempty"`  // 连续读失败的次数；读成功清零
-	Status             string                            `json:"status,omitempty"` // 最近一次读取的结局（wire.AgentRunOptions*）
-	Code               string                            `json:"code,omitempty"`   // 最近一次失败的成因码
-	At                 time.Time                         `json:"at,omitempty"`     // 最近一次读取的时间（含用户手动点的）
+	CatalogRev         string                            `json:"catalogRev,omitempty"`
+	ModelGroups        map[string]wire.ModelGroup        `json:"modelGroups,omitempty"` // ACP 选项自带的分组（原生值 -> 分组）
+	Fails              int                               `json:"fails,omitempty"`       // 连续读失败的次数；读成功清零
+	Status             string                            `json:"status,omitempty"`      // 最近一次读取的结局（wire.AgentRunOptions*）
+	Code               string                            `json:"code,omitempty"`        // 最近一次失败的成因码
+	At                 time.Time                         `json:"at,omitempty"`          // 最近一次读取的时间（含用户手动点的）
 	ProbeSession       string                            `json:"probeSession,omitempty"`
 	ProbeReusable      bool                              `json:"probeReusable,omitempty"`
 	ProbeNewAt         time.Time                         `json:"probeNewAt,omitzero"`
@@ -210,6 +215,64 @@ func (c *agentModelsCache) effortsOf() (map[string][]string, map[string]map[stri
 	return flat, per
 }
 
+// pruneModelGroups 只留清单里还在的取值的分组。
+func pruneModelGroups(groups map[string]wire.ModelGroup, models []string) map[string]wire.ModelGroup {
+	var out map[string]wire.ModelGroup
+	for _, model := range models {
+		if group, ok := groups[model]; ok {
+			if out == nil {
+				out = make(map[string]wire.ModelGroup, len(groups))
+			}
+			out[model] = group
+		}
+	}
+	return out
+}
+
+// setGroups 把这次读到的选项自带分组记在清单所属的记录上（理由同 setEfforts：只写给正是这份清单的记录）。
+func (c *agentModelsCache) setGroups(agent string, models []string, groups map[string]wire.ModelGroup) {
+	c.mu.Lock()
+	rec, ok := c.data.Agents[agent]
+	if !ok || rec.Status != wire.AgentRunOptionsOK || !slices.Equal(rec.Models, models) {
+		c.mu.Unlock()
+		return
+	}
+	rec.ModelGroups = pruneModelGroups(groups, models)
+	c.data.Agents[agent] = rec
+	c.mu.Unlock()
+	c.flush()
+}
+
+// groupsOf 返回这一家落盘的选项自带分组（原生值 -> 分组）；缓存为空 / 没有记录返回 nil。
+func (c *agentModelsCache) groupsOf(agent string) map[string]wire.ModelGroup {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.data.Agents[agent].ModelGroups)
+}
+
+// dropStaleCatalogs 作废没有当前写法版本的旧缓存：清单、标签、深度、分组与上次读取的结局都清掉，
+// 并让它立刻到期重读；探测会话、二进制指纹、权限拒绝记录不动。
+func (c *agentModelsCache) dropStaleCatalogs() {
+	c.mu.Lock()
+	changed := false
+	for agent, rec := range c.data.Agents {
+		if rec.CatalogRev == modelsCatalogRev {
+			continue
+		}
+		rec.Models, rec.Efforts, rec.ModelLabels, rec.ModelEfforts, rec.ModelGroups = nil, nil, nil, nil, nil
+		rec.Status, rec.Code, rec.ReaderRev, rec.CatalogRev = "", "", "", modelsCatalogRev
+		c.data.Agents[agent] = rec
+		changed = true
+	}
+	if changed {
+		_ = c.flushLocked()
+	}
+	c.mu.Unlock()
+}
+
 func copyModelEfforts(in map[string][]string) map[string][]string {
 	if len(in) == 0 {
 		return nil
@@ -265,6 +328,7 @@ func (c *agentModelsCache) record(agent string, models []string, status, code, c
 			}
 		}
 		rec.Efforts, rec.ModelEfforts = nil, nil // 深度跟着清单走：新清单的深度由紧接着的 setEfforts 写入
+		rec.ModelGroups = pruneModelGroups(rec.ModelGroups, models)
 		rec.Fails = 0
 	}
 	if !manual || good {
@@ -275,7 +339,7 @@ func (c *agentModelsCache) record(agent string, models []string, status, code, c
 	}
 	rec.Status, rec.Code, rec.At = status, code, now.UTC()
 	if good || !manual {
-		rec.ReaderRev, rec.CLIVer = modelsReaderRev, cliVer
+		rec.ReaderRev, rec.CLIVer, rec.CatalogRev = modelsReaderRev, cliVer, modelsCatalogRev
 		if version := permissionCLIVersion(cliVer); version != "" {
 			for key := range rec.PermissionFailures {
 				if !strings.HasPrefix(key, version+"/") {
@@ -319,6 +383,7 @@ func (l *RelayLink) seedModelsFromCache() {
 	if l.modelsCache == nil {
 		return
 	}
+	l.modelsCache.dropStaleCatalogs()
 	cached := l.modelsCache.models()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -491,6 +556,13 @@ func (l *RelayLink) readAgentModels(ctx context.Context, agent, bin string, labe
 		if len(labels) > 0 && labels[0] != nil {
 			*labels[0] = result.modelLabels
 		}
+		// 选项自带的分组交给紧随其后的 storeReadModels 一起落盘（同一家同时只有一个读取在跑）。
+		l.mu.Lock()
+		if l.acpGroups == nil {
+			l.acpGroups = make(map[string]map[string]wire.ModelGroup, 2)
+		}
+		l.acpGroups[agent] = result.groups
+		l.mu.Unlock()
 		return result.models, result.status, result.code, result.modelEfforts
 	}
 	if catalogFor := modelCatalog(vendor); catalogFor != nil {
@@ -543,7 +615,11 @@ func (l *RelayLink) storeReadModelsLocked(agent, cliVer string, models []string,
 		if status == wire.AgentRunOptionsOK && len(models) > 0 && (len(efforts) > 0 || len(modelEfforts) > 0) {
 			l.modelsCache.setEfforts(agent, models, efforts, modelEfforts)
 		}
+		if groups, read := l.acpGroups[agent]; read && status == wire.AgentRunOptionsOK && len(models) > 0 {
+			l.modelsCache.setGroups(agent, models, groups)
+		}
 	}
+	delete(l.acpGroups, agent)
 	if status == wire.AgentRunOptionsOK && len(models) > 0 {
 		if l.ttyModels == nil {
 			l.ttyModels = make(map[string][]string, 2)

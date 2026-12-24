@@ -9,6 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/internal/usageagg"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -49,7 +50,7 @@ func codexNativeUsage(line []byte, sid, native, model string, since time.Time) (
 	// OpenAI 对输入超过 272K 的调用整次按长上下文价计费（官方价目页，2026-12-18 核对），这种调用记在
 	// 「模型@long」名下，价目表分开列价。
 	if model != "" && n.Input > codexLongContextInput {
-		model += "@long"
+		model = usageagg.JoinBucket(model, usageagg.TierLong)
 	}
 	// 缓存写入按含在 input_tokens 里拆出；若某个版本没含进去，未命中输入不减它，不出负数。
 	uncached := n.Input - n.Cached - n.CacheWrite

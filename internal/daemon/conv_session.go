@@ -156,21 +156,11 @@ func (s *ptySession) emitConvFrameWithStatus(t wire.Type, v any) emitTiming {
 	if err != nil || s.sup == nil || s.sup.emit == nil {
 		return emitTiming{status: -1, marshal: marshal}
 	}
-	if t == wire.TypeConvSnapshot && s.sup.emitTimed != nil {
-		timing := s.sup.emitSnapshot(f, secretExitScreen)
-		timing.marshal = marshal
-		s.sup.runtimeCheck.convFrames.Add(1)
-		s.sup.runtimeCheck.convBytes.Add(int64(timing.bytes))
-		return timing
-	}
-	start = time.Now()
-	f = secretEgressFrame(f, secretExitScreen)
-	guard := time.Since(start)
-	bytes := len(f.Payload)
+	timing := s.sup.emitConv(f)
+	timing.marshal = marshal
 	s.sup.runtimeCheck.convFrames.Add(1)
-	s.sup.runtimeCheck.convBytes.Add(int64(bytes))
-	s.sup.emit(f)
-	return emitTiming{bytes: bytes, status: -1, guard: guard, marshal: marshal}
+	s.sup.runtimeCheck.convBytes.Add(int64(timing.bytes))
+	return timing
 }
 
 func (s *ptySession) onConvDelta(d wire.ConvDelta) {
@@ -318,6 +308,7 @@ func (s *ptySession) flushConvLines(force bool) {
 
 // observeTool 收一条 Claude 执行钩子（经本机 socket）。新开的工具延迟一小会儿才露面，到点补一次时钟。
 func (s *ptySession) observeTool(sig convproj.ToolSignal) {
+	s.wakeup.observe(sig)
 	if sig.Event == convproj.ToolPre && carrierExact(s.convVendor) == carrierClaudeTx && s.sup != nil {
 		go s.sup.openNativeTurn(s.sessionID, sig.PromptID, sig.ObservedAt, "tool")
 	}
@@ -531,6 +522,12 @@ func convAnchorMatches(path, vendor string, cursor wire.ConvCursor) (bool, error
 var errConvAnchorUnreadable = errors.New("native record temporarily unreadable")
 
 func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
+	route, through := s.convStream.tailRoute(req)
+	return s.conversationSnapshotAt(req, route, through)
+}
+
+// conversationSnapshotAt 按已经定好的去向取快照：走尾页时不再白算一次整窗。
+func (s *ptySession) conversationSnapshotAt(req wire.ConvSnapshotRequest, route tailAnswer, through int64) wire.ConvSnapshot {
 	if s.convProj == nil {
 		return wire.ConvSnapshot{
 			SessionID: s.sessionID, RequestID: req.RequestID, Items: []wire.ConvItem{},
@@ -546,9 +543,11 @@ func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.Con
 			s.acceptOpenCodeConv(native, nil, true)
 		}
 	}
-	snap := s.convProj.Snapshot(req)
-	if through, active := s.convStream.active(); active && req.Tail {
+	var snap wire.ConvSnapshot
+	if route == tailPage {
 		snap = s.convProj.TailSnapshot(req, through)
+	} else {
+		snap = s.convProj.Snapshot(req)
 	}
 	// A terminal-side resume need not create a rollout bearing this process's
 	// origin. Until an exact native identity supplies readable history, expose
@@ -561,8 +560,15 @@ func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.Con
 }
 
 func (s *ptySession) emitConvSnapshot(req wire.ConvSnapshotRequest) {
+	route, through := s.convStream.tailRoute(req)
+	if route == tailBusy {
+		if f, ok := snapshotBusyFrame(req); ok && s.sup != nil && s.sup.emit != nil {
+			s.sup.emit(f)
+			return
+		}
+	}
 	t0 := time.Now()
-	snap := s.conversationSnapshot(req)
+	snap := s.conversationSnapshotAt(req, route, through)
 	t1 := time.Now()
 	timing := s.emitConvFrameWithStatus(wire.TypeConvSnapshot, snap)
 	if s.sup != nil {

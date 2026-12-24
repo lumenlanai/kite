@@ -296,7 +296,7 @@ func (h hostRuntime) PublishAgentKeyState(owner string) {
 }
 
 func (h hostRuntime) SelectTermMenuAs(actor string, cmd wire.TermMenuSelect) string {
-	return h.a.selectTermMenuAs(actor, cmd)
+	return h.a.selectTermMenuAs(actor, nil, cmd)
 }
 
 func (h hostRuntime) StartSAJobs(ctx context.Context, names ...string) {

@@ -134,18 +134,27 @@ type OpsTerminal struct {
 }
 
 type OpsResource struct {
-	Terminal        *OpsTerminal `json:"terminal,omitempty"`
-	PublicAddresses []string     `json:"publicAddresses,omitempty"`
-	ID              string       `json:"id"`
-	Kind            string       `json:"kind"`
-	Name            string       `json:"name"`
-	State           string       `json:"state"`
-	Region          string       `json:"region,omitempty"`
-	Monthly         *Money       `json:"monthly,omitempty"`
-	Detail          string       `json:"detail,omitempty"`
-	DeviceID        string       `json:"deviceId,omitempty"`
-	KiteManaged     bool         `json:"kiteManaged,omitempty"`
-	Actions         []string     `json:"actions"`
+	Terminal        *OpsTerminal            `json:"terminal,omitempty"`
+	PublicAddresses []string                `json:"publicAddresses,omitempty"`
+	ID              string                  `json:"id"`
+	Kind            string                  `json:"kind"`
+	Name            string                  `json:"name"`
+	State           string                  `json:"state"`
+	Region          string                  `json:"region,omitempty"`
+	Monthly         *Money                  `json:"monthly,omitempty"`
+	Detail          string                  `json:"detail,omitempty"`
+	DeviceID        string                  `json:"deviceId,omitempty"`
+	KiteManaged     bool                    `json:"kiteManaged,omitempty"`
+	Actions         []string                `json:"actions"`
+	ActionCalls     []OpsResourceActionCall `json:"actionCalls,omitempty"`
+}
+
+type OpsResourceActionCall struct {
+	Action    string          `json:"action"`
+	Tool      string          `json:"tool"`
+	Risk      string          `json:"risk"`
+	Label     string          `json:"label"`
+	Arguments json.RawMessage `json:"arguments"`
 }
 
 type OpsCallView struct {
@@ -168,6 +177,11 @@ type OpsCallView struct {
 	DecidedAt    string      `json:"decidedAt,omitempty"`
 	FinishedAt   string      `json:"finishedAt,omitempty"`
 	ExpiresAt    string      `json:"expiresAt,omitempty"`
+	// InstallID and ConnectSite name the plugin and the account a connect card is about.
+	InstallID   string     `json:"installId,omitempty"`
+	ConnectSite *LocalText `json:"connectSite,omitempty"`
+	// ConnectMethod is the way of connecting the requester asked for.
+	ConnectMethod string `json:"connectMethod,omitempty"`
 	// Credential 只在「请用户连接服务」的卡上有：智能体建议用的那份凭据（编号、名称、适用程度，没有值）。
 	Credential *OpsCredentialRef `json:"credential,omitempty"`
 }
@@ -188,6 +202,7 @@ type OpsActor struct {
 	BotID      string `json:"botId,omitempty"`
 	RunID      string `json:"runId,omitempty"`
 	RunAt      string `json:"runAt,omitempty"`
+	AppName    string `json:"appName,omitempty"`
 }
 
 type OpsQuote struct {
@@ -227,7 +242,8 @@ type OpsNeedsConfirmation struct {
 }
 
 type OpsOverview struct {
-	Connections []OpsConnection `json:"connections"`
+	Connections []OpsConnection   `json:"connections"`
+	Catalog     []OpsCatalogEntry `json:"catalog,omitempty"`
 }
 
 type OpsCallsPage struct {

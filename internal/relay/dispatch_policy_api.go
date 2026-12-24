@@ -8,13 +8,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/kit/digest"
-	"github.com/lumenlanai/kite/kit/ids"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
@@ -47,7 +45,7 @@ func (a *App) applyDispatchPolicy(ctx context.Context, owner, by string, expecte
 func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expected uint64, in dispatchPolicy, prepared bool) (dispatchPolicyRecord, error) {
 	unlock := a.dispatchPolicies.lockOwner(owner)
 	defer unlock()
-	before, err := a.dispatchPolicies.get(ctx, owner)
+	before, err := a.readDispatchPolicy(ctx, owner)
 	if err != nil {
 		return dispatchPolicyRecord{}, errors.New("request_unavailable")
 	}
@@ -79,6 +77,7 @@ func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expecte
 			return dispatchPolicyRecord{}, err
 		}
 	}
+	a.stampDispatchPolicyModels(ctx, owner, &next, before.Policy)
 	for _, tier := range next.Tiers {
 		if code := a.checkAgentLaunch(owner, "", tier.Agent, true, true); code != "" {
 			return dispatchPolicyRecord{}, errors.New(code)
@@ -96,12 +95,35 @@ func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expecte
 		return dispatchPolicyRecord{}, errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditDispatchPolicy, Actor: owner, Result: "ok",
-		Detail: fmt.Sprintf("by=%s revision=%d changes=%d", by, rec.Revision, len(describeDispatchPolicyChange(before.Policy, next)))})
+		Detail: fmt.Sprintf("by=%s revision=%d changes=%d", by, rec.Revision, len(describeDispatchPolicyChange(before.Policy, next, nil)))})
 	return rec, nil
 }
 
+// tierModelNamer 把一档里的模型取成回执字段（键、显示名、厂商）；nil 时只用这一档随键存下的快照。
+type tierModelNamer func(t dispatchTier) modelFields
+
+// dispatchTierShown 是回执里的一档：model 是回填用的键，另附给人看的 modelLabel / provider / providerLabel。
+type dispatchTierShown struct {
+	dispatchTier
+	ProviderLabel string `json:"providerLabel,omitempty"`
+}
+
+func shownDispatchTiers(tiers []dispatchTier, name tierModelNamer) []dispatchTierShown {
+	out := make([]dispatchTierShown, 0, len(tiers))
+	for _, t := range tiers {
+		shown := dispatchTierShown{dispatchTier: t}
+		if t.Agent != "" && t.Model != "" && name != nil {
+			fields := name(t)
+			shown.ModelLabel, shown.Provider, shown.ProviderLabel = fields.ModelLabel, fields.Provider, fields.ProviderLabel
+		}
+		out = append(out, shown)
+	}
+	return out
+}
+
 // describeDispatchPolicyChange 把改前改后的差别说成人话（预览给用户看、审计只记条数）。
-func describeDispatchPolicyChange(before, after dispatchPolicy) []string {
+// 模型一律说显示名，不露各家的原值写法；name 为空时只用通用命名规则。
+func describeDispatchPolicyChange(before, after dispatchPolicy, name tierModelNamer) []string {
 	out, keys, seen := []string{}, []string{}, map[string]bool{}
 	for _, p := range []dispatchPolicy{before, after} {
 		for _, t := range p.Tiers {
@@ -116,9 +138,9 @@ func describeDispatchPolicyChange(before, after dispatchPolicy) []string {
 		now, hasNow := findDispatchTier(after, k)
 		switch {
 		case !hadOld:
-			out = append(out, fmt.Sprintf("新增「%s」：%s；用途：%s", dispatchTierName(now), describeDispatchTier(now), now.Description))
+			out = append(out, fmt.Sprintf("新增「%s」：%s；用途：%s", dispatchTierName(now), describeDispatchTier(now, name), now.Description))
 		case !hasNow:
-			message := fmt.Sprintf("删除「%s」（原来是 %s）", dispatchTierName(old), describeDispatchTier(old))
+			message := fmt.Sprintf("删除「%s」（原来是 %s）", dispatchTierName(old), describeDispatchTier(old, name))
 			if before.DefaultTier == k {
 				message += "；默认会被清空"
 			}
@@ -131,7 +153,7 @@ func describeDispatchPolicyChange(before, after dispatchPolicy) []string {
 				out = append(out, fmt.Sprintf("「%s」用途：%s → %s", dispatchTierName(now), old.Description, now.Description))
 			}
 			if old.Agent != now.Agent || old.Model != now.Model || old.Effort != now.Effort {
-				out = append(out, fmt.Sprintf("「%s」：%s → %s", dispatchTierName(now), describeDispatchTier(old), describeDispatchTier(now)))
+				out = append(out, fmt.Sprintf("「%s」：%s → %s", dispatchTierName(now), describeDispatchTier(old, name), describeDispatchTier(now, name)))
 			}
 		}
 	}
@@ -159,13 +181,21 @@ func describeDispatchPolicyChange(before, after dispatchPolicy) []string {
 	return out
 }
 
-func describeDispatchTier(t dispatchTier) string {
+func describeDispatchTier(t dispatchTier, name tierModelNamer) string {
 	if t.Agent == "" {
 		return "尚未配置智能体"
 	}
 	parts := []string{t.Agent}
 	if t.Model != "" {
-		parts = append(parts, t.Model)
+		// 展示给人的一律是显示名；没有取名函数时用随键存下的快照，再没有就写「不在可选清单里的模型」。
+		label := t.ModelLabel
+		if name != nil {
+			label = name(t).ModelLabel
+		}
+		if label == "" {
+			label = agenttext.T(agenttext.ZH, "model.not_listed", nil)
+		}
+		parts = append(parts, label)
 	}
 	if t.Effort != "" {
 		parts = append(parts, t.Effort)
@@ -206,47 +236,26 @@ func (a *App) agentGetDispatchPolicy(ctx context.Context, c agentCredential, raw
 	return view, nil
 }
 
+const approvalDispatchPolicy = "dispatch_policy"
+
 func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
-	var p struct {
-		Policy            *dispatchPolicy `json:"policy"`
-		ExpectedRevision  *uint64         `json:"expectedRevision"`
-		ConfirmationToken string          `json:"confirmationToken"`
-		TeamID            string          `json:"teamId"`
+	input, err := a.consentToolInput(ctx, c, sessiontools.UpdateDispatchPolicy, raw)
+	if err != nil {
+		return nil, err
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil || !a.hasTeamPolicy() && p.TeamID != "" {
-		return nil, errors.New("invalid_arguments")
+	id, replay, err := a.lookupConsent(ctx, c, approvalDispatchPolicy, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	var p struct {
+		Policy           *dispatchPolicy `json:"policy"`
+		ExpectedRevision *uint64         `json:"expectedRevision"`
+		TeamID           string          `json:"teamId"`
+	}
+	if jsonx.DecodeStrict(input.Raw, &p) != nil || !a.hasTeamPolicy() && p.TeamID != "" {
+		return nil, errInvalidArguments
 	}
 	target := c.Owner
-	if p.ConfirmationToken != "" {
-		if p.Policy != nil || p.ExpectedRevision != nil || p.TeamID != "" {
-			return nil, errors.New("invalid_arguments")
-		}
-		return a.confirmAgentPreviewOnce(ctx, c.ID, p.ConfirmationToken, sessiontools.UpdateDispatchPolicy, func(_ string, preview agentStartPreview) (any, error) {
-			if preview.DispatchPolicy == nil {
-				return nil, errors.New("invalid_confirmation")
-			}
-			if a.hasTeamPolicy() {
-				team, err := a.teamPolicy().TeamDispatchScope(ctx, c.Owner, preview.DispatchPolicy.TeamID, true)
-				if err != nil {
-					return nil, err
-				}
-				target = "team:" + team
-			}
-			rec, err := a.writeDispatchPolicy(ctx, target, "agent", preview.DispatchPolicy.ExpectedRevision, preview.DispatchPolicy.Policy, true)
-			if err != nil {
-				return nil, err
-			}
-			result := map[string]any{"status": "updated", "revision": rec.Revision, "tiers": rec.Policy.Tiers}
-			if a.hasTeamPolicy() {
-				if len(preview.DispatchPolicy.Ignored) != 0 {
-					result["ignored"] = preview.DispatchPolicy.Ignored
-				}
-			} else {
-				result["defaultTier"] = rec.Policy.DefaultTier
-			}
-			return result, nil
-		})
-	}
 	if p.Policy == nil || p.ExpectedRevision == nil {
 		return nil, errors.New("invalid_arguments")
 	}
@@ -257,7 +266,7 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 		}
 		p.TeamID, target = team, "team:"+team
 	}
-	current, err := a.dispatchPolicies.get(ctx, target)
+	current, err := a.readDispatchPolicy(ctx, target)
 	if err != nil {
 		return nil, errors.New("request_unavailable")
 	}
@@ -278,6 +287,8 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 	if err != nil {
 		return nil, err
 	}
+	// 比较与确认用键：智能体回传的旧写法先换成键，再与现状逐档比较。
+	a.stampDispatchPolicyModels(ctx, target, &next, current.Policy)
 	if p.TeamID != "" {
 		next.DefaultTier = current.Policy.DefaultTier
 		if err := a.teamPolicy().ValidateTeamDispatchPolicy(ctx, p.TeamID, next); err != nil {
@@ -287,7 +298,10 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 	if err := a.checkDispatchTierDeletion(ctx, target, current.Policy, next); err != nil {
 		return nil, err
 	}
-	changes := describeDispatchPolicyChange(current.Policy, next)
+	nameModelOf := func(t dispatchTier) modelFields {
+		return a.modelFieldsOf(ctx, c.Owner, "", t.Agent, t.Model, t.ModelLabel, t.Provider)
+	}
+	changes := describeDispatchPolicyChange(current.Policy, next, nameModelOf)
 	if len(changes) == 0 {
 		result := map[string]any{"status": "unchanged", "revision": current.Revision}
 		if len(ignored) != 0 {
@@ -295,21 +309,9 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 		}
 		return result, nil
 	}
-	token, err := ids.Random("")
-	if err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	preview := agentStartPreview{
-		Credential: c.ID, Expires: a.agentAuth.now().Add(5 * time.Minute), Tool: sessiontools.UpdateDispatchPolicy,
-		DispatchPolicy: &dispatchPolicyUpdateSpec{ExpectedRevision: *p.ExpectedRevision, Policy: next, TeamID: p.TeamID, Ignored: ignored},
-	}
-	if err := a.storeAgentPreview(ctx, digest.SHA256Hex(token), preview); err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	currentView := map[string]any{"tiers": current.Policy.Tiers}
-	proposed := map[string]any{"tiers": next.Tiers}
+	currentView := map[string]any{"tiers": shownDispatchTiers(current.Policy.Tiers, nameModelOf)}
+	proposed := map[string]any{"tiers": shownDispatchTiers(next.Tiers, nameModelOf)}
 	result := map[string]any{
-		"status": "confirmation_required", "confirmationToken": token, "expiresAt": preview.Expires,
 		"expectedRevision": *p.ExpectedRevision, "changes": changes, "current": currentView, "proposed": proposed,
 	}
 	if p.TeamID == "" {
@@ -318,7 +320,44 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 	if len(ignored) != 0 {
 		result["ignored"] = ignored
 	}
-	return result, nil
+	frozen := dispatchPolicyUpdateSpec{ExpectedRevision: *p.ExpectedRevision, Policy: next, TeamID: p.TeamID, Ignored: ignored}
+	ap := actionApproval{Kind: approvalDispatchPolicy, Payload: actionApprovalPayload{Kind: approvalDispatchPolicy}}
+	return a.createConsent(ctx, c, id, input, ap, frozen, result, approvalAsk(approvalDispatchPolicy, "", nil), "")
+}
+
+func (a *App) executeDispatchPolicyApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[dispatchPolicyUpdateSpec](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	target := d.Owner
+	if frozen.TeamID != "" {
+		target = "team:" + frozen.TeamID
+	}
+	_, err = a.writeDispatchPolicy(ctx, target, ap.Payload.Initiator.ID, frozen.ExpectedRevision, frozen.Policy, true)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	return actionApprovalOutcome{Status: "applied"}
+}
+
+func (a *App) reconcileDispatchPolicyApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[dispatchPolicyUpdateSpec](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	target := d.Owner
+	if frozen.TeamID != "" {
+		target = "team:" + frozen.TeamID
+	}
+	current, err := a.readDispatchPolicy(ctx, target)
+	if err != nil {
+		return actionApprovalOutcome{}, false
+	}
+	if len(describeDispatchPolicyChange(current.Policy, frozen.Policy, nil)) == 0 {
+		return actionApprovalOutcome{Status: "applied"}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 }
 
 // ── 网页 ─────────────────────────────────────────────────────────────────────

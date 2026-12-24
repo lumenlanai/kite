@@ -105,7 +105,7 @@ func (a *App) noteDaemonTermMenuResult(machineID string, ev wire.TermMenuResult)
 // routeWebTermMenuSelect 是网页点选的入口。旧网页不带 requestId：照旧直接点，不回。
 func (a *App) routeWebTermMenuSelect(actor string, origin *wsConn, cmd wire.TermMenuSelect) {
 	if origin == nil || cmd.RequestID == "" {
-		a.selectTermMenuAs(actor, cmd)
+		a.selectTermMenuAs(actor, origin, cmd)
 		return
 	}
 	client := cmd.RequestID
@@ -122,14 +122,14 @@ func (a *App) routeWebTermMenuSelect(actor string, origin *wsConn, cmd wire.Term
 	if a.hub == nil || !a.hub.DaemonSupportsTermMenuResult(machine) {
 		// 旧 daemon 不回结局：能交给它就交，relay 自己判的拒绝照样如实回；其余网页自己按「没有收到回应」处理。
 		cmd.RequestID = ""
-		if code := a.selectTermMenuAs(actor, cmd); code != "" {
+		if code := a.selectTermMenuAs(actor, origin, cmd); code != "" {
 			reply(wire.TermMenuFailed, code)
 		}
 		return
 	}
 	request := a.beginTermMenuWait(&termMenuWait{origin: origin, clientRequest: client, sessionID: cmd.SessionID, machineID: machine, menuID: cmd.MenuID})
 	cmd.RequestID = request
-	if code := a.selectTermMenuAs(actor, cmd); code != "" {
+	if code := a.selectTermMenuAs(actor, origin, cmd); code != "" {
 		a.finishTermMenuWait(request, wire.TermMenuFailed, code)
 	}
 }
@@ -140,12 +140,12 @@ func (a *App) selectTermMenuAwait(ctx context.Context, actor string, cmd wire.Te
 	machine, _ := a.sessions.MachineOf(cmd.SessionID)
 	if a.hub == nil || !a.hub.DaemonSupportsTermMenuResult(machine) {
 		cmd.RequestID = ""
-		return wire.TermMenuResult{}, false, a.selectTermMenuAs(actor, cmd)
+		return wire.TermMenuResult{}, false, a.selectTermMenuAs(actor, nil, cmd)
 	}
 	done := make(chan wire.TermMenuResult, 1)
 	request := a.beginTermMenuWait(&termMenuWait{clientRequest: cmd.RequestID, sessionID: cmd.SessionID, machineID: machine, menuID: cmd.MenuID, done: done})
 	cmd.RequestID = request
-	if code := a.selectTermMenuAs(actor, cmd); code != "" {
+	if code := a.selectTermMenuAs(actor, nil, cmd); code != "" {
 		a.finishTermMenuWait(request, wire.TermMenuFailed, code)
 		<-done
 		return wire.TermMenuResult{}, true, code

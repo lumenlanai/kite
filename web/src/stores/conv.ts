@@ -369,7 +369,7 @@ export const useConvStore = defineStore('conv', () => {
   /** 补不上之后点「重试」：把留着的那一页再取一次。 */
   function retrySync(key: string) {
     if (entries[key]?.sync !== 'failed') return
-    retryDeferredPage(key)
+    retryDeferredPage(key, true)
     refreshSync(key)
   }
 
@@ -552,9 +552,11 @@ export const useConvStore = defineStore('conv', () => {
     refreshSync(key)
   }
 
-  function retryDeferredPage(key: string) {
+  /** 重发留着的那一页。次数用完（sync=failed）后只有用户点「重试」才再发（force），直播事件与滚动不再自动重发。 */
+  function retryDeferredPage(key: string, force = false) {
     const page = deferredPages.get(key)
     if (!page || backoffTimers.has(key) || pending(key, page.kind)) return
+    if (!force && page.tries >= REQUEST_RETRIES) return
     deferredPages.delete(key)
     if (page.kind === 'tail') syncing.add(key)
     enqueue(key, page)
@@ -1011,6 +1013,14 @@ export const useConvStore = defineStore('conv', () => {
       // 缓存不在尾部：尾部的一窗并不进来，只记下尾部有变化。
       tailStale.add(key)
       return
+    } else if (!snap.tail && e.stored) {
+      // 走库的对话：电脑主动推的整窗只含它续读之后的条目，落地会冲掉已显示的历史。只当作状态变了，重取尾巴；
+      // 此前尾巴重试用完停在失败的，从头计次再要一次。
+      const def = deferredPages.get(key)
+      if (def?.kind === 'tail' && def.tries >= REQUEST_RETRIES) deferredPages.delete(key)
+      requestTail(key)
+      refreshSync(key)
+      return
     }
     const kind: ReqKind = snap.requestId && f ? f.kind : 'latest'
     try {
@@ -1053,6 +1063,10 @@ export const useConvStore = defineStore('conv', () => {
   function requestTail(key: string) {
     const e = entries[key]
     if (!e || e.watchers <= 0 || pending(key, 'tail')) return
+    // 正在退避的尾巴页算已有请求，由退避计时器负责重发，这期间的增量只缓冲；次数用完后也不再自动重发，
+    // 否则直播增量会以 tries=1 重新入队，绕过「最多 3 次」的上限。
+    const def = deferredPages.get(key)
+    if (def?.kind === 'tail' && (backoffTimers.has(key) || def.tries >= REQUEST_RETRIES)) return
     syncing.add(key)
     enqueue(key, { kind: 'tail', tries: 1 })
   }

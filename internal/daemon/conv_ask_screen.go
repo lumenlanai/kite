@@ -1,6 +1,17 @@
 package daemon
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	vt "github.com/charmbracelet/x/vt"
+)
+
+const (
+	askActiveOpen  = "\x1d"
+	askActiveClose = "\x1c"
+)
 
 // questionScrollbackLines 是读提问面板时往回多带的历史行数。
 const questionScrollbackLines = 120
@@ -15,7 +26,7 @@ func (s *ptySession) questionScreen() []byte {
 	if s.emu == nil || s.modes != nil && s.modes.seen[2026] {
 		return nil
 	}
-	view := convViewport(s.emu)
+	view := strings.Join(claudeAskAnnotateTabs(s.emu), "\n")
 	if !askScreenScrollback(s.convVendor) || s.emu.IsAltScreen() {
 		return []byte(view)
 	}
@@ -36,6 +47,92 @@ func (s *ptySession) questionScreen() []byte {
 	b.WriteByte('\n')
 	b.WriteString(view)
 	return []byte(b.String())
+}
+
+// claudeAskAnnotateTabs 把可见视口里页签行的当前激活页签包上内部标记，供解析器核对
+// 「此刻停在哪一页」。旧版页签用背景色、新版用反显标出当前页；识别不出或同时多个时
+// 不补标记，解析器会按无法定位处理，不猜。
+func claudeAskAnnotateTabs(emu *vt.Emulator) []string {
+	lines := make([]string, 0, emu.Height())
+	for y := 0; y < emu.Height(); y++ {
+		line, active := convStyledViewportLine(emu, y)
+		if !claudeAskTabRowRE.MatchString(line) && !claudeAskTabRowNewRE.MatchString(line) {
+			lines = append(lines, line)
+			continue
+		}
+		runes := []rune(line)
+		first, last := -1, -1
+		for i, on := range active {
+			if on {
+				if first < 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		if first < 0 {
+			lines = append(lines, line)
+			continue
+		}
+		for first <= last && unicode.IsSpace(runes[first]) {
+			first++
+		}
+		for first <= last && unicode.IsSpace(runes[last]) {
+			last--
+		}
+		if first > last {
+			lines = append(lines, line)
+			continue
+		}
+		// 旧版共用一个「☐/☒/☑ + 空格」前缀；标记只包页签名，原拆法不变。
+		if claudeAskTabRowRE.MatchString(line) && strings.ContainsRune("☐☒☑", runes[first]) {
+			first++
+			for first <= last && unicode.IsSpace(runes[first]) {
+				first++
+			}
+		}
+		if first > last {
+			lines = append(lines, line)
+			continue
+		}
+		label := string(runes[first : last+1])
+		if strings.Contains(label, "Submit") {
+			lines = append(lines, line)
+			continue
+		}
+		lines = append(lines, string(runes[:first])+askActiveOpen+label+askActiveClose+string(runes[last+1:]))
+	}
+	return lines
+}
+
+func convStyledViewportLine(emu *vt.Emulator, y int) (string, []bool) {
+	var b strings.Builder
+	var active []bool
+	for x := 0; x < emu.Width(); {
+		cell := emu.CellAt(x, y)
+		if cell != nil && cell.Content != "" {
+			on := cell.Style.Attrs&uv.AttrReverse != 0 || cell.Style.Bg != nil
+			for _, r := range cell.Content {
+				b.WriteRune(r)
+				active = append(active, on)
+			}
+			if cell.Width > 1 {
+				x += cell.Width
+			} else {
+				x++
+			}
+		} else {
+			b.WriteByte(' ')
+			active = append(active, false)
+			x++
+		}
+	}
+	runes := []rune(strings.ReplaceAll(b.String(), "\u00a0", " "))
+	for len(runes) > 0 && runes[len(runes)-1] == ' ' {
+		runes = runes[:len(runes)-1]
+		active = active[:len(active)-1]
+	}
+	return string(runes), active
 }
 
 // askViewMark 单独占一行，隔开 questionScreen 里的历史行与可见视口。

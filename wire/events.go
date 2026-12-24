@@ -635,12 +635,10 @@ type AgentInfo struct {
 	// 任一清单为空表示 CLI 没有提供可列出的选项。
 	//
 	// 为什么由 daemon 报：各家的模型库互不通用，且随 CLI 升级变化——我们自己维护一张表，
-	// 第二天就会过时。唯一不过时的来源是那台机器上那个 CLI 此刻自己打印的取值说明
-	// （只跑 `--help`，不消耗任何订阅额度）。
+	// 第二天就会过时。唯一不过时的来源是那台机器上那个 CLI 此刻自己打印的取值说明（只跑 `--help`，不消耗任何订阅额度）。
 	//
 	// 🔴 空**不等于**「这家不支持指定模型」，只等于「它没有可列的清单」：
-	// 界面据此如实说「请填它认的标识」，**绝不编一个下拉出来**——编出来的清单一旦与真 CLI
-	// 不符，用户选了个看着合法的值，最后在派发时才失败，比没有清单更糟。
+	// 界面据此如实说「请填它认的标识」，**绝不编一个下拉出来**——编出来的清单一旦与真 CLI 不符，用户选了个看着合法的值，最后在派发时才失败，比没有清单更糟。
 	Models      []string          `json:"models,omitempty"`
 	Efforts     []string          `json:"efforts,omitempty"`
 	ModelLabels map[string]string `json:"modelLabels,omitempty"`
@@ -648,6 +646,7 @@ type AgentInfo struct {
 	// selected model (currently OpenCode 2.x). Non-empty means "efforts belong to a model"; callers
 	// must not fall back to the flat Efforts list for this vendor.
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
+	ModelOptions []ModelOption       `json:"modelOptions,omitempty"` // 见 wire/model_key.go：非空 = 以上取值是规范键写法
 	// Only a concrete, locally resolved value is reported. Missing does not mean the first option.
 	DefaultModel  string `json:"defaultModel,omitempty"`
 	DefaultEffort string `json:"defaultEffort,omitempty"`
@@ -776,7 +775,9 @@ type Hello struct {
 	UpgradeInProgress bool   `json:"upgradeInProgress,omitempty"`
 	// BootID is the same process identity used by agent.key.release/delivered, never derived from StartedAt.
 	// Missing on legacy daemons. The key vault expires rows from earlier boots by TTL or its hard cap.
-	BootID                   string                 `json:"bootId,omitempty"`
+	BootID string `json:"bootId,omitempty"`
+	// WatchShells 是本机托管观察可用的 shell 名单（配合 CapWatchV1）。
+	WatchShells              []string               `json:"watchShells,omitempty"`
 	AdminRun                 *AdminRunAvailability  `json:"adminRun,omitempty"`
 	RestartOutboxKnown       bool                   `json:"restartOutboxKnown"`
 	RestartOutboxPending     []RestartOutboxPending `json:"restartOutboxPending"`
@@ -1143,6 +1144,7 @@ type AgentRunOptionsResponse struct {
 	ModelLabels map[string]string `json:"modelLabels,omitempty"`
 	// ModelEfforts carries per-model efforts for vendors whose depth depends on the model.
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
+	ModelOptions []ModelOption       `json:"modelOptions,omitempty"`
 	// Code 是失败成因的语义码（内部判据，relay 只回码不回文案）。
 	// models_unavailable_policy：账号策略拒绝列出/选择模型，Status=unavailable。
 	Code string `json:"code,omitempty"`
@@ -1596,7 +1598,7 @@ type TurnDone struct {
 	ContextWindow int64   `json:"contextWindow,omitempty"`
 	ContextUsed   int64   `json:"contextUsed,omitempty"`
 	// Background 记录本轮结束后仍在运行的后台工作（Claude Code Stop 钩子的 background_tasks，
-	// 2.1.291 真机核实）。非空 = 「一轮结束但后台还在跑」，relay 记 session.background、不打扰派发者。
+	// 2.1.291 真机核实）。非空 = 「一轮结束但后台还在跑」，relay 记 session.background、不打扰派发者。成员用定时唤醒（ScheduleWakeup）暂停时，daemon 补一项 type=wakeup、status=pending：它到点会自己续上，同样不是停下了。
 	Background []BackgroundTask `json:"background,omitempty"`
 	// ModelStop 表示这一轮因模型侧错误而结束。nil 表示正常结束。
 	// 非空时，relay 记录 session.stalled_by_model。
@@ -1639,33 +1641,6 @@ type ModelStopAutoContinue struct {
 type ModelStopBreaker struct {
 	Open  bool       `json:"open"`
 	Until *time.Time `json:"until,omitempty"`
-}
-
-// ModelStop.Class 取值。表里没有的错误一律归 unknown，永远不归 transient。
-const (
-	ModelStopClassGeneral     = "general"      // 容量、过载、限流、额度、账号受限：一律不自动续
-	ModelStopClassTransient   = "transient"    // 单次流中断、连接断开：只有 codex 可按配置续
-	ModelStopClassNeedsAction = "needs_action" // 上下文满、请求或模型不被接受：不续，要换做法
-	ModelStopClassUnknown     = "unknown"
-)
-
-// ModelStop.Code 取值。
-const (
-	ModelStopCodeCapacity = "capacity"
-	ModelStopCodeQuota    = "quota"
-	ModelStopCodeAccount  = "account"
-	ModelStopCodeLogin    = "login"
-	ModelStopCodeStream   = "stream"
-	ModelStopCodeContext  = "context"
-	ModelStopCodeRequest  = "request"
-	ModelStopCodeUnknown  = "unknown"
-)
-
-// BackgroundTask 是一项后台工作的类型 / 状态 / 简述（不含命令原文）。
-type BackgroundTask struct {
-	Type        string `json:"type,omitempty"`
-	Status      string `json:"status,omitempty"`
-	Description string `json:"description,omitempty"`
 }
 
 // UsageDelta 是当前轮进行中的实时用量。
@@ -1767,8 +1742,11 @@ type SessionResume struct {
 	WorkspacePolicy   *WorkspacePolicy `json:"workspacePolicy,omitempty"`
 	// RequestID 由 relay 发起续接时生成；daemon 在 SessionStarted.RequestID 里原样回显，
 	// relay 据此只认自己发出的那一次续接。老 relay 不填，老 daemon 不回显。
-	RequestID      string         `json:"requestId,omitempty"`
-	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
+	RequestID         string         `json:"requestId,omitempty"`
+	PermissionMode    PermissionMode `json:"permissionMode,omitempty"`
+	PermissionResolve bool           `json:"permissionResolve,omitempty"` // 按新建规则解析 PermissionMode（空 = 默认），退回默认算失败
+	// NativeTimers=off：关掉 Claude 自带的定时工具（ScheduleWakeup、CronCreate）。缺省表示不动。
+	NativeTimers string `json:"nativeTimers,omitempty"`
 }
 
 // SessionForget 在 relay 删除会话后发送给该会话所在机器。
@@ -2449,6 +2427,9 @@ const (
 	RemoteAgentErrorTimeout           = "timeout"
 	RemoteAgentErrorProcessFailed     = "process_failed"
 	RemoteAgentErrorResultMissing     = "result_missing"
+	RemoteAgentErrorLoginRequired     = "agent_login_required"
+	RemoteAgentErrorQuotaExhausted    = "agent_quota_exhausted"
+	RemoteAgentErrorUnreachable       = "agent_unreachable"
 )
 
 // RemoteAgentProgress 是一次性委派过程中的一条进度更新。
@@ -2527,6 +2508,7 @@ type RemoteListResponse struct {
 	ReqID    string              `json:"reqId"`
 	Machines []RemoteMachineInfo `json:"machines,omitempty"`
 	Error    string              `json:"error,omitempty"`
+	Kite     *KiteVersion        `json:"kite,omitempty"` // 云鸢与开源核心版本；旧 relay 不下发。
 }
 
 // ============================ 下行命令 ============================
@@ -2553,9 +2535,11 @@ type Attachment struct {
 // SessionStart —— 在某机起一个新会话。会话尚未诞生，故按 MachineID 路由；
 // 会话登记延后到 daemon 起好进程后回 session.started（relay 侧 SessionStore.Start）。
 type SessionStart struct {
-	ContainerID string `json:"containerId,omitempty"`
-	ServerID    string `json:"serverId,omitempty"`
-	RunID       string `json:"runId,omitempty"` // Relay-generated lifecycle identity, renewed on explicit resume.
+	// NativeTimers=off：关掉 Claude 自带的定时工具（ScheduleWakeup、CronCreate）。缺省表示不动。
+	NativeTimers string `json:"nativeTimers,omitempty"`
+	ContainerID  string `json:"containerId,omitempty"`
+	ServerID     string `json:"serverId,omitempty"`
+	RunID        string `json:"runId,omitempty"` // Relay-generated lifecycle identity, renewed on explicit resume.
 
 	Attachments []string `json:"attachments,omitempty"` // Account-owned staged IDs; relay resolves before the first input.
 	// The relay supplies key selection for DSH. The relay and daemon validate it at their boundaries.
@@ -2699,11 +2683,13 @@ type SessionStop struct {
 
 // SessionKill —— 终结一个会话进程（interrupt + 杀子进程；不可续）。
 type SessionKill struct {
-	RunID         string         `json:"runId,omitempty"`
-	RequestID     string         `json:"requestId,omitempty"`
-	SessionID     string         `json:"sessionId"`
-	Reason        string         `json:"reason,omitempty"`
-	PreflightMode PermissionMode `json:"preflightMode,omitempty"`
+	RunID             string         `json:"runId,omitempty"`
+	RequestID         string         `json:"requestId,omitempty"`
+	SessionID         string         `json:"sessionId"`
+	Reason            string         `json:"reason,omitempty"`
+	PreflightMode     PermissionMode `json:"preflightMode,omitempty"`
+	PermissionResolve bool           `json:"permissionResolve,omitempty"` // 停之前两档都按新建规则预检
+	FallbackMode      PermissionMode `json:"fallbackMode,omitempty"`      // 批准过的档，只在 PermissionResolve 时读
 }
 
 const (
@@ -2744,12 +2730,6 @@ type SessionPermissionSwitch struct {
 	Code      string         `json:"code,omitempty"`
 	At        int64          `json:"at"`
 }
-
-const (
-	PermissionSwitchSwitching = "switching"
-	PermissionSwitchSwitched  = "switched"
-	PermissionSwitchFailed    = "failed"
-)
 
 // SessionHistoryRequest 请求一页会话历史。
 // SinceSeq=0 取最早一段；relay 从持久层 LoadEvents(sessionId, sinceSeq, limit) 回灌。
@@ -3263,6 +3243,7 @@ const (
 	KeySupportMachineReasonOffline              KeySupportMachineReason = "offline"
 	KeySupportMachineReasonGuardUnavailable     KeySupportMachineReason = "guard_unavailable"
 	KeySupportMachineReasonClockUnavailable     KeySupportMachineReason = "clock_unavailable"
+	KeySupportMachineReasonPlatformUnsupported  KeySupportMachineReason = "key_platform_unsupported"
 )
 
 type AgentKeyRelease struct {

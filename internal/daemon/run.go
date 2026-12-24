@@ -504,6 +504,9 @@ func runSubcommand(args []string) (int, bool) {
 		// kite MCP server 的 stdio 桥：MCP 客户端（claude/codex 真 TUI）据注入配置
 		// 自己 spawn 本子进程，把 stdio 与运行中 daemon 的本机 unix socket 双向对拷。真正的工具服务在 daemon 侧。
 		return runMCPStdio(args[1:]), true
+	case "watch-exec":
+		// 托管观察的垫片：先等放行字节，再起用户命令；daemon 退出时把整组杀掉（见 watch_exec.go）。
+		return runWatchExec(args[1:]), true
 	case "statusline-tap":
 		// claude 状态栏命令的短命旁听：记下上下文用量，再把同一份输入交给用户自己的状态栏命令。
 		return runStatuslineTap(args[1:]), true

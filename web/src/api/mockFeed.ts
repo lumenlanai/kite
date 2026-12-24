@@ -29,7 +29,7 @@ import { mockRunOptionRejection } from './validationFlags'
 import { mockAgentKeyCards, mockPlanCards, mockUnavailableSources } from './gatesMock'
 import { installSceneBasic, installSceneLong } from './agentInstallMock'
 import { mockKeySupport } from './agentKeyMock'
-import type { DecisionView, ReviewFocus } from '../wire/events'
+import type { DecisionView, ReviewFocus, SessionWatchlist } from '../wire/events'
 import type { Session } from '../wire/view'
 
 // 演示数据按界面语言取一套：中文取前者、英文取后者。
@@ -71,11 +71,28 @@ function seedMockLaunch(fleet: ReturnType<typeof useFleetStore>) {
 // 开机即取值：进 /actions 后地址栏的 query 会被清掉。
 const MOCK_TOOLS = import.meta.env.PROD ? '' : (new URLSearchParams(location.search).get('mockTools') ?? '')
 
+// ?mockWatch=watching|paused|handoff|timer|many（仅 dev，视觉门用）：同一位成员 s_tools 答完一轮后在等观察 / 定时器，many 有 7 项（浮层翻页）。
+const MOCK_WATCH = import.meta.env.PROD ? '' : (new URLSearchParams(location.search).get('mockWatch') ?? '')
+
+function mockWatchlist(): SessionWatchlist | undefined {
+  if (!MOCK_WATCH) return undefined
+  const now = Date.now()
+  const watch = (i: number, paused = false) => ({ id: `w_mock${i}`, label: `构建 ${i}`, state: paused ? 'paused' : 'running', deadlineAt: now + (30 + i) * 60_000, startedAt: now - 60_000, step: { k: 2, n: 3, label: '测试' }, progress: '已跑 40%', ...(paused ? { paused: true } : {}) })
+  const timer = (i: number) => ({ id: `tm_mock${i}`, note: `回来看看 ${i}`, nextAt: now + (20 + i) * 60_000, maxWakes: 3, fired: 1 })
+  const base = { sessionId: 's_tools', rev: 1, watches: [] as ReturnType<typeof watch>[], timers: [] as ReturnType<typeof timer>[], pendingWakes: 0 }
+  if (MOCK_WATCH === 'watching') return { ...base, watches: [watch(1)] }
+  if (MOCK_WATCH === 'paused') return { ...base, watches: [watch(1, true)] }
+  if (MOCK_WATCH === 'handoff') return { ...base, pendingWakes: 1 }
+  if (MOCK_WATCH === 'timer') return { ...base, timers: [timer(1)] }
+  return { ...base, watches: [watch(1), watch(2), watch(3), watch(4)], timers: [timer(1), timer(2), timer(3)] }
+}
+
 function toolsMemberSession(base: Partial<Session>): Session {
   const en = locale.value === 'en'
   return { ...base, id: 's_tools', machineId: 'PC-A', title: en ? 'claude · sign-in copy' : 'claude · 登录页文案', tui: true, running: true, startedVia: 'mcp',
     dispatchedBy: { sessionId: 's_lead', name: 'Claude Code' }, task: { id: 't_login', title: en ? 'Sign-in page redesign' : '登录页改版', role: 'member' },
     ...(MOCK_TOOLS === 'detached' ? { toolsAttached: false } : {}),
+    ...(MOCK_WATCH ? { phase: 'ready', phaseAt: Date.now(), watchlist: mockWatchlist() } : {}),
     startedAt: agoIso(6), updatedAt: agoIso(1) } as Session
 }
 
@@ -787,7 +804,7 @@ function agentLoopSessions(): Session[] {
     // 新导航演示（仅 ?mockNav=1）：两条轻量行动，各一个会话。
     ...(config.mockNav ? navLightSessions(base) : []),
     // 成员的云鸢工具与没生效的设置（仅 ?mockTools=…）。
-    ...(MOCK_TOOLS ? [toolsMemberSession(base)] : []),
+    ...(MOCK_TOOLS || MOCK_WATCH ? [toolsMemberSession(base)] : []),
     // OpenCode 的深度确认状态（仅 ?mockOc=…）。
     ...(config.mockOcState ? [openCodeStateSession(base)] : []),
     // 别的账号发起的单纯会话（仅 ?mockForeign=1）。
@@ -898,6 +915,7 @@ function agentLoopSessions(): Session[] {
       dispatchedBy: lead,
       task: { id: 't_login', title: c.taskLogin, role: 'member' },
       goal: c.g2,
+      context: { used: 92_000, window: 200_000, at: agoIso(4) },
       ref: 'PR #1180',
       notifyDispatcher: { enabled: true, state: 'delivered', at: agoIso(4) },
       lastNotice: { kind: 'done', text: c.n2, at: agoIso(4) },
@@ -1859,8 +1877,6 @@ export const mockTasksApi = {
   },
   async startCompanion(req: CompanionStartRequest): Promise<CompanionStartResult> {
     await mockDelay(null)
-    // ?mockDefaults=noMachine：扮演账号下没有在线的电脑（接口回 409 no_online_machine，行动没有创建），给视觉门看新建弹框里的那句话。
-    if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('mockDefaults') === 'noMachine') throw new TaskApiError('no_online_machine', 409)
     const { fleet } = await stores()
     // 视觉门夹具：服务端拒绝所选的模型 / 思考深度（见 validationFlags.ts）。
     const fixtureRejected = mockRunOptionRejection(req.model, req.effort)
@@ -1916,7 +1932,7 @@ export const mockTasksApi = {
     const defaultsFail = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mockDefaults') === 'fail'
     return {
       taskId, taskKey: `task:${taskId}`, sessionId, effective: { agent: req.agent, effort: req.effort ?? '', ...(req.model ? { model: req.model } : {}) },
-      ...(defaultsFail ? { defaultsNotApplied: { code: 'no_online_machine', effective: { approvalMode: 'ask' as const, maxConcurrent: 10 } } } : {}),
+      ...(defaultsFail ? { defaultsNotApplied: { code: 'machine_denied', effective: { approvalMode: 'ask' as const, maxConcurrent: 10 } } } : {}),
     }
   },
 }

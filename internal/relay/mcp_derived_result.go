@@ -44,6 +44,14 @@ var derivedNoEffectReasons = map[string]string{
 	"acknowledgement_required": "quality-impact acknowledgement check rejected before the switch slot is touched",
 	"session_ended":            "ended-session check rejected before the switch slot is touched",
 	"switch_in_progress":       "applying request rejected the new one; slot unchanged",
+	// 申请换权限：这些码都在建卡写库之前返回。
+	"not_owner":               "permission ask owner check rejected before the card is created",
+	"machine_offline":         "permission ask online check rejected before the card is created",
+	"machine_outdated":        "permission ask capability check rejected before the card is created",
+	"resume_unsupported":      "permission ask resume check rejected before the card is created",
+	"permission_unchanged":    "permission ask target check rejected before the card is created",
+	"permission_mode_invalid": "permission ask target check rejected before the card is created",
+	"idempotency_conflict":    "permission ask key lookup rejected before any write",
 }
 
 type unwrittenToolError struct{ cause error }
@@ -107,7 +115,7 @@ func (a *App) runDerivedTool(ctx context.Context, owner, name string, raw json.R
 	name = sessiontools.Canonical(name)
 	// Runtime-key retry owns a fixed 30s reservation. The general 10min journal
 	// would hide coalesced=true and prevent a fresh attempt after that window.
-	if !idem.Derived || name == sessiontools.RetryAgentKey || sessiontools.IsWrite(name) ||
+	if !idem.Derived || name == sessiontools.RetryAgentKey || sessiontools.IsWrite(name) || sessiontools.IsConsentTool(name) ||
 		sessiontools.AdminRunToolForMethod(name) != "" || a.toolReadOnly(name) {
 		return fn()
 	}

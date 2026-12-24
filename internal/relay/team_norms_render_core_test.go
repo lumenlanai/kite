@@ -78,7 +78,7 @@ func TestTeamNormsInBriefs(t *testing.T) {
 	}
 	for _, repo := range []string{"R", "S"} {
 		path := "任务单/" + repo + ".md"
-		doc, _, err := core.putActionDoc(ctx, owner, userActor, task.ID, path, "", []byte("Brief payload."), nil)
+		doc, _, err := core.putActionDoc(ctx, owner, userActor, task.ID, path, "", []byte("Brief payload."), nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

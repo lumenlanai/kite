@@ -2482,7 +2482,7 @@ func deleteSessionTx(ctx context.Context, tx *sql.Tx, id string, keep bool) erro
 			}
 		}
 	}
-	for _, table := range []string{"session_deliveries", "session_drafts", "session_notice_refs"} {
+	for _, table := range []string{"session_deliveries", "session_drafts", "session_notice_refs", "session_watches", "session_timers", "session_hold_wakes"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE session_id=?", id); err != nil {
 			return err
 		}
@@ -3056,7 +3056,7 @@ func (r *mysqlSessionRepo) LoadSessions() ([]Session, error) {
 		s.TermSnapshot = snap.String
 		s.LastNotice = decodeSessionNotice(notice.String)
 		s.RuntimeOptions = decodeRuntimeOptionsSnapshot(runtimeOptions, s.ID, s.Agent)
-		s.SwitchSlot = decodeSwitchSlot(switchSlot, s.ID)
+		s.SwitchSlot, s.PermissionRecord = decodeSwitchSlot(switchSlot, s.ID)
 		s = applySessionModelView(s)
 		out = append(out, s)
 	}

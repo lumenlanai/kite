@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lumenlanai/kite/internal/usageagg"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -55,7 +56,9 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		if err != nil || len(raw) > 80 {
 			continue
 		}
-		model := string(raw)
+		// 已存的旧桶（DSH 数组、没有厂商的原生值）读出时经 wire.LegacyModelRef 换成键（先用 BucketParts 切下分档）：
+		// 新旧写法并存时换算成同一个名字，下面各桶逐字段相加（分档不同的桶名字不同，不会并到一起）。
+		model := usageBucketKeyUS("", string(raw))
 		m := byModel[model]
 		if m == nil {
 			m = &wire.UsageModelTotal{Model: model}
@@ -63,24 +66,27 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 		}
 		switch rest[dot+1:] {
 		case "i":
-			m.Tokens.Input = value
+			m.Tokens.Input += value
 		case "o":
-			m.Tokens.Output = value
+			m.Tokens.Output += value
 		case "r":
-			m.Tokens.CacheRead = value
+			m.Tokens.CacheRead += value
 		case "w":
-			m.Tokens.CacheWrite = value
+			m.Tokens.CacheWrite += value
 		case "x":
-			m.Reasoning = value
+			m.Reasoning += value
 		case "c":
-			m.Calls = value
+			m.Calls += value
 		case "t":
-			m.Turns = value
+			m.Turns += value
 		case "u":
 			v := float64(value) / 1e6
+			if m.CLIUSD != nil {
+				v += *m.CLIUSD
+			}
 			m.CLIUSD = &v
 		case "ku":
-			known[model] = value == 1
+			known[model] = known[model] || value == 1
 		}
 	}
 	if len(byModel) == 0 {
@@ -97,16 +103,80 @@ func usageModelsFromFieldsUS(fields map[string]int64) []wire.UsageModelTotal {
 	return out
 }
 
+// validUsageModelBucketUS：一个模型桶的各项计数与 CLI 金额都不为负、金额是有限数。
+func validUsageModelBucketUS(m wire.UsageModelTotal) bool {
+	return m.Tokens.Input >= 0 && m.Tokens.Output >= 0 && m.Tokens.CacheRead >= 0 && m.Tokens.CacheWrite >= 0 &&
+		m.Reasoning >= 0 && m.Calls >= 0 && m.Turns >= 0 &&
+		(m.CLIUSD == nil || !math.IsNaN(*m.CLIUSD) && !math.IsInf(*m.CLIUSD, 0) && *m.CLIUSD >= 0 && *m.CLIUSD <= 1e9)
+}
+
 // validUsageModelsUS：模型数有上限、名字有界、各桶非负。
 func validUsageModelsUS(models []wire.UsageModelTotal) bool {
 	if len(models) > wire.UsageModelsMax {
 		return false
 	}
 	for _, m := range models {
-		if len(m.Model) > 80 || m.Tokens.Input < 0 || m.Tokens.Output < 0 || m.Tokens.CacheRead < 0 || m.Tokens.CacheWrite < 0 ||
-			m.Reasoning < 0 || m.Calls < 0 || m.Turns < 0 || m.CLIUSD != nil && (math.IsNaN(*m.CLIUSD) || math.IsInf(*m.CLIUSD, 0) || *m.CLIUSD < 0 || *m.CLIUSD > 1e9) {
+		if len(m.Model) > 80 || !validUsageModelBucketUS(m) {
 			return false
 		}
 	}
 	return true
+}
+
+// usageBucketKeyUS 把一个用量桶名换成「键@分档」：BucketParts 先切下已知分档，键部分经 wire.LegacyModelRef 换算
+// （vendor 已知时按它，不知道时再按 DSH 试一次数组写法）；换不了的原样返回。已经是键的桶原样通过。
+func usageBucketKeyUS(vendor, bucket string) string {
+	key, tier := usageagg.BucketParts(bucket)
+	if key == "" {
+		return bucket
+	}
+	for _, v := range []string{vendor, wire.VendorOf("deepseek")} {
+		if ref, ok := legacyRef(v, key, nil); ok {
+			return usageagg.JoinBucket(ref.Key(), tier)
+		}
+	}
+	return bucket
+}
+
+// mergeLegacyUsageModelsUS 校验一组用量桶；legacy 为真（旧 daemon 的帧、已存的旧段）时先把桶名换成键，换算后同名的桶逐字段相加。
+// 分档是桶名的一部分，分档不同的桶不会并到一起；已经是键的名字原样不动。
+// 先逐个检查原始桶（负数不能被同名的正数抵消），查完才换算、合并；有一个桶不合法就整组不要，ok 为 false。
+func mergeLegacyUsageModelsUS(vendor string, legacy bool, models []wire.UsageModelTotal) ([]wire.UsageModelTotal, bool) {
+	for _, m := range models {
+		if !validUsageModelBucketUS(m) {
+			return nil, false
+		}
+	}
+	if len(models) == 0 {
+		return models, true
+	}
+	out := make([]wire.UsageModelTotal, 0, len(models))
+	at := make(map[string]int, len(models))
+	for _, m := range models {
+		if legacy {
+			m.Model = usageBucketKeyUS(vendor, m.Model)
+		}
+		i, ok := at[m.Model]
+		if !ok {
+			at[m.Model] = len(out)
+			out = append(out, m)
+			continue
+		}
+		sum := &out[i]
+		sum.Tokens.Input += m.Tokens.Input
+		sum.Tokens.Output += m.Tokens.Output
+		sum.Tokens.CacheRead += m.Tokens.CacheRead
+		sum.Tokens.CacheWrite += m.Tokens.CacheWrite
+		sum.Reasoning += m.Reasoning
+		sum.Calls += m.Calls
+		sum.Turns += m.Turns
+		if m.CLIUSD != nil {
+			usd := *m.CLIUSD
+			if sum.CLIUSD != nil {
+				usd += *sum.CLIUSD
+			}
+			sum.CLIUSD = &usd
+		}
+	}
+	return out, true
 }

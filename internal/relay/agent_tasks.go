@@ -15,8 +15,6 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
-	"github.com/lumenlanai/kite/kit/digest"
-	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -134,7 +132,10 @@ func taskRoleOf(t AgentTask, s Session) string {
 	return taskRoleMember
 }
 
-func (a *App) decorateSessionTask(s Session) Session {
+func (a *App) decorateSessionTask(r *snapshotReads, s Session) Session {
+	if r == nil {
+		r = a.newSnapshotReads()
+	}
 	if s.TaskID == "" {
 		return s
 	}
@@ -145,10 +146,7 @@ func (a *App) decorateSessionTask(s Session) Session {
 	}
 	view := &sessionTaskView{ID: t.ID, Title: t.Title, Role: taskRoleOf(t, s), MainSessionID: t.MainSessionID, Ended: t.EndedAt != nil, Codename: t.Codename, Lane: s.TaskLane, LaunchClient: t.LaunchClient, owner: t.Owner}
 	if s.TaskLane != "" && a.dossier != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		l, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, s.TaskLane)
-		cancel()
-		if err == nil && found {
+		if l, found := r.lane(t, s.TaskLane); found {
 			view.Coordinator = l.Role == "coordinator"
 		}
 	}
@@ -360,6 +358,8 @@ func taskStartCode(code string) string {
 		return "machine_offline"
 	case "scope.denied", "workspace.jail_required":
 		return "scope_denied"
+	case "permission_mode_invalid":
+		return code
 	case machinePurposeStartDenied, machinePurposeUnavailable:
 		// 电脑用途闸的码原样透传：用户要做的事（换一台开发机 / 改用途 / 稍后再试）和泛化的失败完全不同。
 		return code
@@ -381,6 +381,7 @@ type handoffSpec struct {
 	// ExpectedMain（可选）：发起方看到的当前主对话。非空且与此刻不符 = 别处已交接过，回 handoff_conflict，
 	// 不在别人刚换上的主对话上再交接一次。
 	ExpectedMain string `json:",omitempty"`
+	RequestID    string `json:"requestId,omitempty"`
 	// Target（牵线 J2）：非空 = 换主持到另一台电脑 / 另一家智能体（带代号的行动）。前任写完交接说明后，
 	// 照 Target 起新主持，不再要求同机、同目录、同智能体，前任也不必还在。
 	Target *actionStartParams `json:",omitempty"`
@@ -510,7 +511,7 @@ func (a *App) performHandoff(ctx context.Context, owner string, spec handoffSpec
 		}
 		// 模型与深度同理：沿用任务记下的取值；那台机器上已不能选它（CLI 升级换了清单、机器版本回退）
 		// 就如实拒绝，不悄悄降成默认。OpenCode 的深度按模型给，所以两件事要一起判。
-		model := handoffModel(t, *prev)
+		model, _ := a.readStoredModel(ctx, owner, prev.MachineID, prev.Agent, handoffModel(t, *prev)) // 任务记下的可能是旧写法
 		if model != "" && a.checkSessionModel(ctx, prev.MachineID, prev.Agent, model) != "" {
 			return nil, errors.New(errModelInvalid)
 		}
@@ -518,10 +519,14 @@ func (a *App) performHandoff(ctx context.Context, owner string, spec handoffSpec
 		if err := a.checkSessionEffort(ctx, prev.MachineID, prev.Agent, model, effort); err != nil {
 			return nil, err
 		}
-		key := "handoff:" + t.ID + ":" + newTaskID()
+		requestID := spec.RequestID
+		if requestID == "" {
+			requestID = newTaskID()
+		}
+		key := "handoff:" + t.ID + ":" + requestID
 		planned := sessionCommandSessionID(owner, key)
 		a.sessions.NoteDispatch(planned, sessionDispatch{TaskID: t.ID, TaskRole: taskRoleMain})
-		sid, code, startErr := a.startUserSessionClassed(owner, prev.MachineID, prev.Agent, prev.Workspace, effort, model, brief, key, source, " task="+t.ID+" handoff=1", wire.ConvClassHandoff)
+		sid, code, startErr := a.startUserSessionClassed(owner, prev.MachineID, prev.Agent, prev.Workspace, effort, model, brief, key, source, " task="+t.ID+" handoff=1", wire.ConvClassHandoff, a.handoffPermission(owner, *prev))
 		if startErr != nil || code != "" {
 			a.sessions.ForgetDispatch(planned)
 			if c := taskStartCode(code); c != "" {
@@ -582,7 +587,7 @@ func (a *App) performHandoff(ctx context.Context, owner string, spec handoffSpec
 		if spec.Successor == "" {
 			// 新开的继任者：回显的是这次请求的深度与模型（session.started 回来之前会话上还没有）。
 			eff.Effort = handoffEffort(t, s)
-			eff.Model = handoffModel(t, s)
+			eff.Model, _ = a.readStoredModel(ctx, t.Owner, s.MachineID, s.Agent, handoffModel(t, s))
 			if prev != nil {
 				eff.Agent = prev.Agent
 			}
@@ -590,6 +595,17 @@ func (a *App) performHandoff(ctx context.Context, owner string, spec handoffSpec
 		out["effective"] = eff
 	}
 	return out, nil
+}
+
+// handoffPermission 是继任主对话带上的权限档：只带机主本人批准过的那一档，读回值不带；默认档就不指定。
+func (a *App) handoffPermission(owner string, prev Session) initialStartOptions {
+	approved := approvedPermission(prev)
+	strict, err := a.ownsMachineStrictChecked(prev.StartedBy, prev.MachineID)
+	// 「没指定」不带，明确选的原生默认带字面量。
+	if approved == permissionModeDefault && !approvedNativeDefault(prev) || prev.StartedBy != owner || err != nil || !strict {
+		return initialStartOptions{}
+	}
+	return initialStartOptions{PermissionMode: approved, OwnerApproved: true}
 }
 
 // handoffEffort 是继任主对话要沿用的深度：只在任务记下的智能体与原主对话同一家时沿用（老任务没记 = 智能体默认）。
@@ -687,43 +703,24 @@ func (a *App) takeHandoffRequest(ctx context.Context, id, owner string) (handoff
 // agentHandoffTool：主对话里的智能体（或已接入的远程智能体）交接一个任务。
 //   - 带 requestId：用户已在网页上确认过，智能体写好 summary 直接执行；
 //   - 否则先预览（说清谁接手、会不会关掉原主对话），用户同意后只带 confirmationToken 确认（幂等）。
+const approvalActionHandoff = "action_handoff"
+
 func (a *App) agentHandoffTool(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	input, err := a.consentToolInput(ctx, c, sessiontools.HandoffTask, raw)
+	if err != nil {
+		return nil, err
+	}
 	var p struct {
 		TaskID             string `json:"taskId"`
 		RequestID          string `json:"requestId"`
 		Summary            string `json:"summary"`
 		SuccessorSessionID string `json:"successorSessionId"`
 		ClosePrevious      *bool  `json:"closePrevious"`
-		ConfirmationToken  string `json:"confirmationToken"`
 	}
-	if jsonx.DecodeStrict(raw, &p) != nil || len(p.Summary) > 32000 || len(p.TaskID) > 64 || len(p.RequestID) > 64 || len(p.SuccessorSessionID) > 160 {
+	if jsonx.DecodeStrict(input.Raw, &p) != nil || len(p.Summary) > 32000 || len(p.TaskID) > 64 || len(p.RequestID) > 64 || len(p.SuccessorSessionID) > 160 {
 		return nil, errors.New("invalid_arguments")
 	}
 	caller := callerSessionOf(c)
-	if p.ConfirmationToken != "" {
-		if p.TaskID != "" || p.RequestID != "" || p.Summary != "" || p.SuccessorSessionID != "" || p.ClosePrevious != nil {
-			return nil, errConfirmTokenOnly
-		}
-		preview, err := a.loadAgentPreview(ctx, digest.SHA256Hex(p.ConfirmationToken))
-		if err != nil || preview.Tool != sessiontools.HandoffTask || preview.Credential != c.ID || preview.Handoff == nil || !a.agentAuth.now().Before(preview.Expires) {
-			return nil, errors.New("invalid_confirmation")
-		}
-		key := "agent-handoff:" + digest.SHA256Hex(p.ConfirmationToken)
-		if done, ok := a.handoffDone.Load(key); ok {
-			return done, nil // 确认幂等：同一张票再调，回同一个结果
-		}
-		// 确认时再核一遍资格（与结束行动同一套：当前主对话 / 派发者）。
-		if t, found, getErr := a.tasks.GetTask(ctx, preview.Handoff.TaskID); getErr != nil || !found || t.Owner != c.Owner {
-			return nil, errors.New("task_not_found")
-		} else if !a.mayEndAction(ctx, c, t) {
-			return nil, notActionDispatcher()
-		}
-		out, err := a.performHandoff(ctx, c.Owner, *preview.Handoff)
-		if err == nil {
-			a.handoffDone.Store(key, out)
-		}
-		return out, err
-	}
 	if p.RequestID != "" {
 		req, ok, getErr := a.takeHandoffRequest(ctx, p.RequestID, c.Owner)
 		if getErr != nil {
@@ -777,6 +774,10 @@ func (a *App) agentHandoffTool(ctx context.Context, c agentCredential, raw json.
 		}
 		return out, err
 	}
+	id, replay, err := a.lookupConsent(ctx, c, approvalActionHandoff, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
 	// 预览。会话内智能体不给 taskId 时就是它自己主持的那个任务。
 	taskID := p.TaskID
 	if taskID == "" && caller != "" {
@@ -822,20 +823,66 @@ func (a *App) agentHandoffTool(ctx context.Context, c agentCredential, raw json.
 		return nil, errors.New("successor_unavailable")
 	}
 	closePrevious := p.ClosePrevious == nil || *p.ClosePrevious
-	spec := handoffSpec{TaskID: t.ID, Successor: p.SuccessorSessionID, Summary: p.Summary, ClosePrevious: closePrevious, By: handoffByAgent}
-	token, err := ids.Random("")
-	if err != nil {
-		return nil, errors.New("preview_unavailable")
+	spec := handoffSpec{
+		TaskID: t.ID, Successor: p.SuccessorSessionID, Summary: p.Summary, ClosePrevious: closePrevious,
+		By: handoffByAgent, ExpectedMain: t.MainSessionID, RequestID: id,
 	}
-	preview := agentStartPreview{Credential: c.ID, Expires: a.agentAuth.now().Add(5 * time.Minute), Tool: sessiontools.HandoffTask, Handoff: &spec}
-	if err := a.storeAgentPreview(ctx, digest.SHA256Hex(token), preview); err != nil {
-		return nil, errors.New("preview_unavailable")
-	}
-	return map[string]any{
-		"status": "confirmation_required", "confirmationToken": token, "expiresAt": preview.Expires,
+	out := map[string]any{
 		"taskId": t.ID, "title": t.Title, "currentMainSessionId": t.MainSessionID,
 		"successor": successor, "closesPrevious": closePrevious && mainKnown && main.Running,
 		"briefFromYou":            strings.TrimSpace(p.Summary) != "",
 		"concurrentSlotsRequired": map[bool]int{true: 1, false: 0}[p.SuccessorSessionID == ""],
-	}, nil
+	}
+	machines := []string{}
+	if mainKnown {
+		machines = append(machines, main.MachineID)
+	}
+	if machine, _ := successor["machineId"].(string); machine != "" {
+		if !a.agentMachineAllowed(c, machine) {
+			return nil, errors.New("machine_denied")
+		}
+		machines = append(machines, machine)
+	}
+	ap := actionApproval{TaskID: t.ID, Kind: approvalActionHandoff, Payload: actionApprovalPayload{
+		Kind: approvalActionHandoff, Subject: t.Title, MachineIDs: machines,
+	}}
+	return a.createConsent(ctx, c, id, input, ap, spec, out, approvalAsk(approvalActionHandoff, "", agenttext.P{"action": trimLine(t.Title)}), "")
+}
+
+func (a *App) executeHandoffApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[handoffSpec](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	out, err := a.performHandoff(ctx, d.Owner, frozen)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	if out["status"] == "dispatch_unconfirmed" {
+		return actionApprovalOutcome{}, false
+	}
+	sid, _ := out["sessionId"].(string)
+	return actionApprovalOutcome{Status: "started", SessionID: sid, Receipt: map[string]string{"taskId": frozen.TaskID, "sessionId": sid}}, true
+}
+
+func (a *App) reconcileHandoffApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[handoffSpec](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	task, found, err := a.tasks.GetTask(ctx, frozen.TaskID)
+	if err != nil || !found || task.Owner != d.Owner {
+		return actionApprovalOutcome{}, false
+	}
+	expected := frozen.Successor
+	if expected == "" {
+		expected = sessionCommandSessionID(d.Owner, "handoff:"+task.ID+":"+frozen.RequestID)
+	}
+	if task.MainSessionID == expected {
+		if _, running := a.sessionRowState(ctx, expected); running {
+			return actionApprovalOutcome{Status: "started", SessionID: expected,
+				Receipt: map[string]string{"taskId": task.ID, "sessionId": expected}}, true
+		}
+	}
+	return actionApprovalOutcome{}, false
 }

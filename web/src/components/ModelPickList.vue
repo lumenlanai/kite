@@ -1,48 +1,20 @@
-<script lang="ts">
-// Esc 的归属：第二层按 Esc 只退回第一层，不关浮层；第一层按 Esc 才交给浮层（util/layerStack 在 window 上用捕获监听）。
-// 同一个事件上先到的监听先跑，所以这一个监听在模块加载时就挂在 window 的捕获阶段（早于浮层打开时才挂的 layerStack），
-// 有第二层开着就拦下（stopImmediatePropagation），否则什么都不做、事件照旧往下走。
-const deepLayers = new Set<{ deep: () => boolean; back: () => void }>()
-if (typeof window !== 'undefined') {
-  window.addEventListener(
-    'keydown',
-    (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return
-      for (const l of deepLayers) {
-        if (!l.deep()) continue
-        e.stopImmediatePropagation()
-        e.preventDefault()
-        l.back()
-        return
-      }
-    },
-    true,
-  )
-}
-</script>
-
 <script setup lang="ts">
-// 模型清单：新建对话的「模型 · 深度」浮卡与对话中的换模型小卡共用这一份。
-// 有两个以上厂商（relay 按厂商聚合的智能体——OpenCode、DeepSeek——报来的 modelGroups）时分两层：第一层是厂商（组名 + 「{n} 个模型」，当前所在的组标「当前」），
-// 点进去是该厂商的模型（顶上「‹ 全部厂商」）；只有一个厂商、或没有 modelGroups，就是平铺的一张清单（其它智能体的现状）。分层只看 modelGroups，与是哪一家智能体无关。
-// 取值按家各有形态：OpenCode 是 `厂商/模型`（按第一个斜杠分开），DeepSeek 是 JSON 数组 `["厂商","模型"]`；两级只是展示分组——点一个模型交出去的永远是完整取值。
-// 组名原样用 group.provider；组内模型行优先用这台电脑模型清单里的显示名（DeepSeek），界面上不出现 JSON 原文。
+// 模型清单：新建对话的「模型 · 深度」浮卡与对话中的换模型小卡共用这一份，是**一张单列表**：所有可选模型一眼可见，点一下就选中。
+// 分组只按契约字段（relay 给的目录视图：group → providerLabel；没有就是不带标题的默认组）：有多个组时以组名作小标题，只有一个组不显示小标题；
+// 组与组按首次出现的顺序，组内按上报顺序。界面不认识任何具体智能体或模型：新出现、认不出的取值进默认组、原样显示、照常可选。
+// 「协作模式」这类项带规划模型（planner，取自上报）时，在该项下以副行写出。点一个模型交出去的永远是完整规范键。
 // 本组件不发请求：只把用户的选择 emit 出去，由外面决定要不要先弹提醒。
-// 键盘：↑ / ↓ 在行间移动；→ 或回车进组（行本身是按钮，回车就是点击）；← 回到第一层；在第二层按 Esc 只退回第一层，在第一层按 Esc 交给外面的浮层关掉。
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { t, tn } from '../i18n'
-import type { ModelGroup } from '../api/workflows'
-import { modelDisplayName, modelGroupLabel, modelNameInGroup } from '../util/modelLabel'
+// 键盘：↑ / ↓ 在行间移动，回车就是点击（行本身是按钮）。
+import { computed, ref } from 'vue'
+import { t } from '../i18n'
+import type { ModelCatalogOption } from '../wire/modelKey'
+import { pickSections } from '../util/modelPick'
 
 const props = defineProps<{
-  /** 当前模型原名，'' = 智能体默认。 */
+  /** 当前模型的规范键，'' = 智能体默认。 */
   model: string
-  /** 这台电脑上这个智能体能选的模型（完整取值，平铺用）。 */
-  models: readonly string[]
-  /** 按厂商分好的清单（OpenCode / DeepSeek）；缺 / 只有一个厂商 = 平铺。 */
-  groups?: readonly ModelGroup[]
-  /** 模型的显示名（取值 → 名字）；平铺时优先用它。 */
-  labels?: Readonly<Record<string, string>>
+  /** 清单（目录项）：分组、厂商、显示名、规划模型都在项上。 */
+  options: readonly ModelCatalogOption[]
   /** 第一行给「智能体默认」（新建时有，对话中途换模型没有这一格）。 */
   withDefault?: boolean
   /** 团队版：「默认」行写出实际模型（「默认（DeepSeek Flash）」），缺省仍是「智能体默认」。 */
@@ -53,197 +25,61 @@ const props = defineProps<{
   mark?: 'check' | 'tag'
   /** 正在换：整张清单只读。 */
   disabled?: boolean
-  /** 模型行的 testid（平铺与第二层都用；对话中途换模型小卡原有的 switch-pop-model）。 */
+  /** 模型行的 testid（对话中途换模型小卡原有的 switch-pop-model）。 */
   rowTestid?: string
 }>()
 const emit = defineEmits<{ pick: [value: string] }>()
 
 const marked = computed(() => props.mark ?? 'check')
-// 清单的树：供应商 → 厂商 → 模型。只有一层可选就不画那一层（单供应商直接列厂商，单厂商直接列模型）。
-// 旧的两层清单（OpenCode / DeepSeek 个人版）没有 families，树就是「厂商 → 模型」，行为不变。
-interface PickNode {
-  id: string
-  label: string
-  models: string[]
-  children?: PickNode[]
-}
-const shownGroups = computed<ModelGroup[]>(() => {
-  const gs: ModelGroup[] = (props.groups ?? []).map((g) => ({ provider: g.provider, models: [...g.models], ...(g.families ? { families: g.families.map((f) => ({ family: f.family, models: [...f.models] })) } : {}) }))
-  const cur = props.model
-  if (!cur || gs.some((g) => g.models.includes(cur))) return gs
-  const provider = modelGroupLabel(cur)
-  if (!provider) return gs
-  const same = gs.find((g) => g.provider === provider)
-  if (same) same.models.unshift(cur)
-  else gs.push({ provider, models: [cur] })
-  return gs
-})
-const roots = computed<PickNode[]>(() => {
-  const nodes: PickNode[] = shownGroups.value.map((g) => {
-    const fams = (g.families ?? []).filter((f) => f.models.length)
-    if (fams.length > 1) return { id: `p:${g.provider}`, label: g.provider, models: g.models, children: fams.map((f) => ({ id: `f:${g.provider}/${f.family}`, label: f.family, models: f.models })) }
-    return { id: `p:${g.provider}`, label: g.provider, models: g.models }
-  })
-  // 只有一个供应商而它下面有多个厂商：省掉供应商这一层，直接列厂商。
-  return nodes.length === 1 && nodes[0]!.children ? nodes[0]!.children : nodes
-})
-const layered = computed(() => roots.value.length > 1)
-const contains = (n: PickNode, m: string) => n.models.includes(m)
-const currentGroup = computed(() => roots.value.find((n) => contains(n, props.model))?.id ?? '')
-
-// 当前打开到哪一层：path 是从第一层往里走过的节点 id。
-const path = ref<string[]>([])
-const opened = computed<PickNode | null>(() => {
-  let list = roots.value
-  let node: PickNode | null = null
-  for (const id of path.value) {
-    node = list.find((n) => n.id === id) ?? null
-    if (!node) return null
-    list = node.children ?? []
-  }
-  return node
-})
-const levelNodes = computed<PickNode[]>(() => (opened.value ? opened.value.children ?? [] : roots.value))
-const showingModels = computed(() => !!opened.value && !opened.value.children)
+const sections = computed(() => pickSections(props.options))
 const root = ref<HTMLElement | null>(null)
-
-const nameOf = (m: string) => modelDisplayName(m, props.labels)
-const backText = computed(() => (path.value.length > 1 ? t('model.pick.backUp') : t('model.pick.back')))
 const defaultRowText = computed(() => props.defaultText || t('nwc.modelDefault'))
-const count = (n: number) => tn('model.pick.count', n)
 
 function pick(value: string) {
   if (props.disabled) return
   emit('pick', value)
 }
 
-async function focusRow(index: number) {
-  await nextTick()
-  const rows = root.value?.querySelectorAll<HTMLElement>('[data-mpl-row]')
-  rows?.[Math.max(0, Math.min(index, (rows?.length ?? 1) - 1))]?.focus()
-}
-async function enter(id: string) {
-  path.value = [...path.value, id]
-  await focusRow(1) // 第 0 行是「‹ 返回」，落在第一行上
-}
-async function back() {
-  const from = path.value[path.value.length - 1]
-  if (from === undefined) return
-  path.value = path.value.slice(0, -1)
-  await nextTick()
-  const idx = levelNodes.value.findIndex((n) => n.id === from)
-  await focusRow(idx + (props.withDefault && path.value.length === 0 ? 1 : 0) + (path.value.length ? 1 : 0))
-}
-
 function onKey(e: KeyboardEvent) {
   if (e.isComposing) return
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
   const rows = [...(root.value?.querySelectorAll<HTMLElement>('[data-mpl-row]') ?? [])]
+  if (!rows.length) return
+  e.preventDefault()
   const i = rows.indexOf(document.activeElement as HTMLElement)
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault()
-    const next = e.key === 'ArrowDown' ? i + 1 : i - 1
-    rows[(next + rows.length) % rows.length]?.focus()
-  } else if (e.key === 'ArrowRight' && !showingModels.value && (layered.value || path.value.length)) {
-    const g = (document.activeElement as HTMLElement | null)?.dataset.node
-    if (g) {
-      e.preventDefault()
-      void enter(g)
-    }
-  } else if (e.key === 'ArrowLeft' && path.value.length) {
-    e.preventDefault()
-    void back()
-  }
+  const next = e.key === 'ArrowDown' ? i + 1 : i - 1
+  rows[(next + rows.length) % rows.length]?.focus()
 }
-const self = { deep: () => path.value.length > 0, back: () => void back() }
-deepLayers.add(self)
-onBeforeUnmount(() => deepLayers.delete(self))
-watch(
-  () => props.groups,
-  () => {
-    if (path.value.length && !opened.value) path.value = []
-  },
-)
 </script>
 
 <template>
-  <div ref="root" class="mpl" role="group" :aria-label="t('model.pick.title')" data-testid="model-pick-list" :data-layer="layered ? (showingModels ? 'models' : 'groups') : 'flat'" @keydown="onKey">
-    <!-- 打开了某个厂商（或最里一层）：顶上返回 + 名字；里面是更下一层或模型。 -->
-    <template v-if="opened">
-      <button type="button" class="mpl-row mpl-back" data-mpl-row data-testid="model-pick-back" @click="back()">
-        <span class="mpl-t">{{ backText }}</span>
-      </button>
-      <p class="mpl-group" :title="opened.label" data-testid="model-pick-group-name">{{ opened.label }}</p>
-    </template>
-    <!-- 第二层 / 第三层：模型。 -->
-    <div v-if="showingModels && opened" class="mpl-scroll" data-testid="model-pick-models">
-      <button
-        v-for="m in opened.models"
-        :key="m"
-        type="button"
-        class="mpl-row"
-        :class="{ on: model === m }"
-        :aria-pressed="model === m"
-        :title="m"
-        :data-model="m"
-        data-mpl-row
-        :data-testid="rowTestid || 'model-pick-model'"
-        :disabled="disabled"
-        @click="pick(m)"
-      >
-        <span class="mpl-t">{{ modelNameInGroup(m, labels) }}</span>
-        <i v-if="model === m && marked === 'check'" class="wb-ico mpl-check" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></i>
-        <span v-else-if="model === m" class="mpl-cur">{{ t('model.pick.current') }}</span>
-      </button>
-    </div>
-    <!-- 第一层（或中间层）：供应商 / 厂商。 -->
-    <div v-else-if="layered || opened" class="mpl-scroll" data-testid="model-pick-groups">
-      <button v-if="withDefault && !opened" type="button" class="mpl-row mpl-def" :class="{ on: !model }" data-mpl-row data-testid="model-pick-default" :disabled="disabled" @click="pick('')">
-        <span class="mpl-t">{{ defaultRowText }}<small v-if="defaultNote" class="mpl-note" data-testid="model-pick-default-note">{{ defaultNote }}</small></span>
-        <i v-if="!model" class="wb-ico mpl-check" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></i>
-      </button>
-      <button
-        v-for="g in levelNodes"
-        :key="g.id"
-        type="button"
-        class="mpl-row mpl-grp"
-        :class="{ cur: currentGroup === g.id }"
-        :title="g.label"
-        :data-provider="g.label"
-        :data-node="g.id"
-        data-mpl-row
-        data-testid="model-pick-group"
-        @click="enter(g.id)"
-      >
-        <span class="mpl-t mpl-name">{{ g.label }}</span>
-        <span class="mpl-n">{{ count(g.models.length) }}</span>
-        <span v-if="currentGroup === g.id" class="mpl-cur">{{ t('model.pick.current') }}</span>
-        <span class="mpl-chev" aria-hidden="true">›</span>
-      </button>
-    </div>
-    <!-- 平铺：只有一个厂商、或没有分组（其它智能体）。 -->
-    <div v-else class="mpl-scroll" data-testid="model-pick-flat">
+  <div ref="root" class="mpl" role="group" :aria-label="t('model.pick.title')" data-testid="model-pick-list" @keydown="onKey">
+    <div class="mpl-scroll" data-testid="model-pick-scroll">
       <button v-if="withDefault" type="button" class="mpl-row mpl-def" :class="{ on: !model }" data-mpl-row data-testid="model-pick-default" :disabled="disabled" @click="pick('')">
         <span class="mpl-t">{{ defaultRowText }}<small v-if="defaultNote" class="mpl-note" data-testid="model-pick-default-note">{{ defaultNote }}</small></span>
         <i v-if="!model" class="wb-ico mpl-check" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></i>
       </button>
-      <button
-        v-for="m in models"
-        :key="m"
-        type="button"
-        class="mpl-row"
-        :class="{ on: model === m }"
-        :aria-pressed="model === m"
-        :title="m"
-        :data-model="m"
-        data-mpl-row
-        :data-testid="rowTestid"
-        :disabled="disabled"
-        @click="pick(m)"
-      >
-        <span class="mpl-t">{{ nameOf(m) }}</span>
-        <i v-if="model === m && marked === 'check'" class="wb-ico mpl-check" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></i>
-        <span v-else-if="model === m" class="mpl-cur">{{ t('model.pick.current') }}</span>
-      </button>
+      <template v-for="sec in sections" :key="sec.id">
+        <p v-if="sec.title" class="mpl-group" :title="sec.title" data-testid="model-pick-group-name">{{ sec.title }}</p>
+        <button
+          v-for="r in sec.rows"
+          :key="r.key"
+          type="button"
+          class="mpl-row"
+          :class="{ on: model === r.key }"
+          :aria-pressed="model === r.key"
+          :title="r.name"
+          :data-model="r.key"
+          data-mpl-row
+          :data-testid="rowTestid || 'model-pick-model'"
+          :disabled="disabled"
+          @click="pick(r.key)"
+        >
+          <span class="mpl-t">{{ r.name }}<small v-if="r.planner" class="mpl-note" data-testid="model-pick-planner">{{ t('model.pick.planner', { planner: r.planner }) }}</small></span>
+          <i v-if="model === r.key && marked === 'check'" class="wb-ico mpl-check" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></i>
+          <span v-else-if="model === r.key" class="mpl-cur">{{ t('model.pick.current') }}</span>
+        </button>
+      </template>
     </div>
   </div>
 </template>
@@ -258,15 +94,11 @@ watch(
 .mpl-row:disabled { color: var(--ink-faint); cursor: default; }
 .mpl-row:disabled:hover { background: transparent; }
 .mpl-t { min-width: 0; flex: 1; overflow-wrap: anywhere; }
-/* 组名过长时省略号截断，右侧的「{n} 个模型」和「当前」不换行。 */
-.mpl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
-.mpl-n { flex: none; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
 .mpl-cur { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--mpl-azure); background: var(--azure-wash); white-space: nowrap; }
 .mpl-note { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--ink-2); }
-.mpl-chev { flex: none; color: var(--ink-faint); }
 .mpl-check { flex: none; width: 12px; height: 12px; color: var(--azure); }
-.mpl-back { color: var(--ink-2); font-weight: 600; }
-.mpl-group { margin: 2px 0 4px; padding: 2px 8px 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); border-bottom: 1px solid var(--line-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mpl-group { margin: 6px 0 2px; padding: 4px 8px 2px; font-size: 12px; font-weight: 600; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mpl-group:first-child { margin-top: 0; }
 /* 窄屏：行高不低于 40px，好点。 */
 @media (max-width: 680px) {
   .mpl-row { min-height: 40px; }

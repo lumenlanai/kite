@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -15,6 +17,9 @@ func (conn *wsConn) recordAddonHost(hello wire.Hello) {
 	if wire.HasCap(hello.Caps, wire.CapAddonHost) && hello.AddonHost != nil && hello.BootID != "" {
 		conn.addonHost = hello.AddonHost
 		conn.addonBootID = hello.BootID
+		conn.addonLocalCap = wire.HasCap(hello.Caps, wire.CapAddonLocal)
+		conn.addonAppCap = wire.HasCap(hello.Caps, wire.CapAddonApp)
+		conn.addonFetchCap = wire.HasCap(hello.Caps, wire.CapAddonFetch)
 	}
 }
 
@@ -76,6 +81,17 @@ func (a *App) addonPrepareFromMachine(ctx context.Context, machine string, conn 
 		!install.PendingVersion.Valid && install.State == "installing" && install.Version == version
 }
 
+// addonReportMatches checks a computer's preparation report against the
+// package it was sent.
+func (a *App) addonReportMatches(install addonInstall, version, expected, received string) bool {
+	if expected != "" && strings.EqualFold(expected, received) {
+		return true
+	}
+	a.log.Warn("plugin package report does not match", zap.String("install", install.ID), zap.String("version", version),
+		zap.String("expected", fmt.Sprintf("%.12s", expected)), zap.String("received", fmt.Sprintf("%.12s", received)))
+	return false
+}
+
 func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.AddonReady) {
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), time.Minute)
 	defer cancel()
@@ -88,11 +104,14 @@ func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.A
 		return
 	}
 	if install.PendingVersion.Valid {
-		value, ok := a.addons.pendingUpgrades.LoadAndDelete(ready.PrepareID)
-		if !ok {
+		value, ok := a.addons.pendingUpgrades.Load(ready.PrepareID)
+		if !ok || !a.addonReportMatches(install, ready.Version, addonPackageSHA(value.Release.Artifacts, conn.addonHost.Platform), ready.PackageSha256) {
 			return
 		}
 		a.finishAddonUpgrade(ctx, install, service, value, ready.Tools)
+		return
+	}
+	if !a.addonReportMatches(install, ready.Version, installPackageSHA(install, conn.addonHost.Platform), ready.PackageSha256) {
 		return
 	}
 	manifest, err := install.manifest()
@@ -108,6 +127,17 @@ func (a *App) recordAddonPrepareFailure(machine string, conn *wsConn, failed wir
 	defer cancel()
 	install, ok := a.addonPrepareFromMachine(ctx, machine, conn, failed.InstallID, failed.PrepareID, failed.Version)
 	if !ok {
+		return
+	}
+	expected := installPackageSHA(install, conn.addonHost.Platform)
+	if install.PendingVersion.Valid {
+		value, ok := a.addons.pendingUpgrades.Load(failed.PrepareID)
+		if !ok {
+			return
+		}
+		expected = addonPackageSHA(value.Release.Artifacts, conn.addonHost.Platform)
+	}
+	if !a.addonReportMatches(install, failed.Version, expected, failed.PackageSha256) {
 		return
 	}
 	a.failAddonPrepareAfter(ctx, install, failed.Version, addonHostPrepareCode(failed.Code), failed.RetryAfterSec)
@@ -135,18 +165,25 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	prepareID := install.PrepareID.String
+	stopping, stop := install, true
+	recorded := code
 	if install.PendingVersion.Valid && install.PendingVersion.String == version {
+		stopping, stop = a.failedAddonCandidate(install, prepareID)
 		install.PendingVersion, install.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
+		if install.awaitsAccount() {
+			recorded = install.Code.String // the installed version still waits
+			a.log.Info("plugin update failed", zap.String("install", install.ID), zap.String("version", version), zap.String("code", code))
+		}
 	} else if install.Version == version && install.State == "installing" {
 		install.State = "failed"
-		if install.RunKind == "remote" && code == "mcp_binding_required" {
+		if manifest, err := install.manifest(); err == nil && needsBoundRemote(manifest) && code == "mcp_binding_required" {
 			install.State = "installing"
 		}
 	} else {
 		return
 	}
 	previous := install.UpdatedAtMS
-	install.Code, install.PrepareID, install.UpdatedAtMS = mcpNullableString(code), sql.NullString{}, mcpNow()
+	install.Code, install.PrepareID, install.UpdatedAtMS = mcpNullableString(recorded), sql.NullString{}, mcpNow()
 	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
 		if !errors.Is(err, errAddonInstallChanged) {
 			a.log.Warn("unable to record plugin preparation failure", zap.String("install", install.ID), zap.String("code", code), zap.Error(err))
@@ -157,10 +194,29 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 	if install.State == "failed" && addonAutoRetry(code) {
 		a.addons.noteRetryFailure(install.ID, retryAfterSec, time.Now())
 	}
-	if install.RunKind != "remote" {
-		a.stopAddon(install, version, false)
+	if install.RunKind != "remote" && stop {
+		a.stopAddon(stopping, version, false)
+	}
+	// 账号连上了但插件没准备好：等着结果的卡在这里结清。
+	if install.State == "failed" {
+		if service, err := a.addonService(ctx, install.ID); err == nil {
+			a.settleAddonConnectCards(ctx, install, service)
+		}
 	}
 	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
+}
+
+// failedAddonCandidate is what a failed update leaves to stop: the install as
+// the candidate would have made it. Nothing is stopped when the candidate is
+// gone or is the package still in use; a later inventory clears leftovers.
+func (a *App) failedAddonCandidate(install addonInstall, prepareID string) (addonInstall, bool) {
+	candidate, ok := a.addons.pendingUpgrades.Load(prepareID)
+	if !ok {
+		return addonInstall{}, false
+	}
+	next, platform := addonUpgradeInstall(install, candidate), a.addonPlatform(install)
+	sha := installPackageSHA(next, platform)
+	return next, sha != "" && sha != installPackageSHA(install, platform)
 }
 
 // addonInventoryLimit caps each list read from an inventory.
@@ -169,7 +225,8 @@ const addonInventoryLimit = 1024
 // addonHolder is a place that runs local plugins: one computer or the cloud
 // runner. Reconciling only ever stops what the holder itself reported.
 type addonHolder struct {
-	machine string // empty for the cloud runner
+	machine  string // empty for the cloud runner
+	platform string
 	// realtime retries recoverable failures now: the holder just came back.
 	realtime bool
 	current  func() bool
@@ -179,13 +236,13 @@ type addonHolder struct {
 // reconcileMachineAddons compares what a reconnected computer holds with the
 // installs that run on it.
 func (a *App) reconcileMachineAddons(machine string, conn *wsConn, inv wire.AddonInventory) {
-	if a.addons.db == nil || !a.opsEnabled() {
+	if a.addons.db == nil || !a.opsEnabled() || conn.addonHost == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), 20*time.Second)
 	defer cancel()
 	a.reconcileAddonHolder(ctx, addonHolder{
-		machine: machine, realtime: true,
+		machine: machine, platform: conn.addonHost.Platform, realtime: true,
 		current: func() bool { return a.hub.isCurrentDaemon(machine, conn) },
 		stop: func(stop wire.AddonStop) {
 			if frame, err := wire.NewFrame(wire.TypeAddonStop, stop); err == nil {
@@ -199,16 +256,20 @@ func (a *App) reconcileMachineAddons(machine string, conn *wsConn, inv wire.Addo
 // the holder lost, stop what it should no longer hold, and leave intact what it
 // still runs.
 func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv wire.AddonInventory) {
-	held := make(map[string]map[string]bool)
+	held := make(map[string]map[string]map[string]bool)
 	for i, item := range inv.Held {
 		if i == addonInventoryLimit {
 			break
 		}
 		if addonRunnerKeyPart(item.InstallID) && addonRunnerKeyPart(item.Version) {
 			if held[item.InstallID] == nil {
-				held[item.InstallID] = make(map[string]bool)
+				held[item.InstallID] = make(map[string]map[string]bool)
 			}
-			held[item.InstallID][item.Version] = true
+			if held[item.InstallID][item.Version] == nil {
+				held[item.InstallID][item.Version] = make(map[string]bool)
+			}
+			pkg := strings.ToLower(item.PackageSha256)
+			held[item.InstallID][item.Version][pkg] = true
 		}
 	}
 	reported := make(map[string]bool, len(held))
@@ -235,9 +296,28 @@ func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv 
 		}
 		delete(reported, install.ID)
 		versions := held[install.ID]
-		for version := range versions {
-			if version != install.Version && (!install.PendingVersion.Valid || version != install.PendingVersion.String) {
-				holder.stop(wire.AddonStop{InstallID: install.ID, Version: version})
+		currentPackage := installPackageSHA(install, holder.platform)
+		pendingPackage := ""
+		if install.PendingVersion.Valid {
+			if value, ok := a.addons.pendingUpgrades.Load(install.PrepareID.String); ok {
+				pendingPackage = addonPackageSHA(value.Release.Artifacts, holder.platform)
+			}
+		}
+		for version, packages := range versions {
+			for pkg := range packages {
+				if version != install.Version && (!install.PendingVersion.Valid || version != install.PendingVersion.String) {
+					holder.stop(wire.AddonStop{InstallID: install.ID, Version: version, PackageSha256: pkg})
+					continue
+				}
+				if version == install.Version && pkg != "" && pkg != currentPackage && pkg != pendingPackage {
+					holder.stop(wire.AddonStop{InstallID: install.ID, Version: version, PackageSha256: pkg})
+				}
+			}
+		}
+		hasCurrent := false
+		for pkg := range versions[install.Version] {
+			if pkg == "" || pkg == pendingPackage || pkg == currentPackage {
+				hasCurrent = true
 			}
 		}
 		failed := install.State == "failed" || install.State == "broken"
@@ -258,7 +338,7 @@ func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv 
 			// runner are synchronous and may be in flight right now.
 		case install.PendingVersion.Valid:
 			a.resumeAddonUpgrade(ctx, install)
-		case install.State == "active" && (versions[install.Version] || cloud):
+		case install.State == "active" && (hasCurrent || cloud):
 			// The runner prepares an active install it lacks on its next call.
 		case install.State == "active", install.State == "installing":
 			a.reprepareAddon(ctx, install)
@@ -307,7 +387,9 @@ func (a *App) resumeAddonUpgrade(ctx context.Context, install addonInstall) {
 	previous := install.UpdatedAtMS
 	install.UpdatedAtMS = max(mcpNow(), previous+1)
 	install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
-	install.Code = sql.NullString{}
+	if !install.awaitsAccount() {
+		install.Code = sql.NullString{}
+	}
 	if a.addons.updateInstall(ctx, install, previous, nil) == nil {
 		a.addons.pendingUpgrades.Delete(oldPrepare)
 		go a.prepareAddonUpgrade(a.backgroundParent(), install, service, value)

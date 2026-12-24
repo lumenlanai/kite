@@ -3,19 +3,27 @@
 // 下面一句描述；有事要你做时一条提示条（这一项自己的状态内容，固定在描述下面，带那件事的按钮；没有事就没有这一条）。
 // 标题允许换行、不截断；标记定宽不被挤压。面包屑在设置 · 插件的固定区（settings/SettingsPlugins.vue），不在这里。
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { useSettingsUiStore } from '../../stores/settingsUi'
 import type { PluginView } from '../../api/plugins'
+import PhraseText from '../PhraseText.vue'
 import PopupMenu from '../PopupMenu.vue'
 import type { PluginAct } from './PluginDetail.vue'
 import PluginTile from './PluginTile.vue'
 import { pluginMenu, pluginTodo } from './pluginMenu'
 import { pluginStatus, pname, pt } from './pluginText'
 
-const props = defineProps<{ plugin: PluginView; desc?: string; info?: string }>()
+const props = defineProps<{ plugin: PluginView; desc?: string; info?: string; /** 正在找它用的那一把密钥。 */ keyBusy?: boolean }>()
 const emit = defineEmits<{ act: [act: PluginAct] }>()
 const p = computed(() => props.plugin)
+const router = useRouter()
+const ui = useSettingsUiStore()
+// 应用：「打开」把人带到应用页（停用时不显示）。
+function openApp() { if (p.value.app) { ui.close(); void router.push(p.value.app.opens) } }
 
 const mark = computed(() => {
   const x = p.value
+  if (x.state === 'installing' && pluginStatus(x).cls === 'warn') return { text: pt('plugins.state.needsYou'), check: false, tone: 'warn' }
   if (x.state === 'installing') return { text: pt('plugins.state.installing'), check: false, tone: 'az' }
   if (x.state === 'disabled') return { text: pt('plugins.state.disabled'), check: false, tone: 'off' }
   if (x.kind !== 'package') return { text: pt('plugins.mark.own'), check: false, tone: '' }
@@ -40,6 +48,8 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
     <PluginTile :name="pname(p)" :kind="p.kind" :size="44" :icon-sha256="p.iconSha256" />
     <h2 data-testid="plugin-pane-title">{{ pname(p) }}</h2>
     <span class="pdh-r">
+      <button v-if="p.app && p.state !== 'disabled'" type="button" class="wb-btn pdh-open" data-testid="plugin-open-app" @click="openApp">{{ pt('apps.open') }}</button>
+      <span v-if="p.app" class="pdh-mark" data-tone="az" data-testid="plugin-app-badge">{{ pt('apps.badge') }}</span>
       <span class="pdh-mark" :data-tone="mark.tone" data-testid="plugin-state"><span v-if="mark.check" class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ mark.text }}</span>
       <button
         v-if="moreItems.length" ref="moreBtn" type="button" class="pdh-kebab" aria-haspopup="menu" :aria-expanded="moreOpen" :aria-label="pt('plugins.act.more')" data-testid="plugin-more"
@@ -52,8 +62,8 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
   <p v-if="info" class="pdh-info"><span class="wb-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></span>{{ info }}</p>
   <div v-if="bar" class="pdh-bar" :data-tone="bar.tone" data-testid="plugin-note">
     <span class="wb-ico" style="--src: url(/icons/wb/waiting.svg)" aria-hidden="true"></span>
-    <span class="pdh-bar-t">{{ bar.text }}</span>
-    <button v-if="todo" type="button" class="wb-btn" :class="{ danger: todo.act === 'uninstall' }" data-testid="plugin-primary" @click="emit('act', todo.act)">{{ todo.label }}</button>
+    <span class="pdh-bar-t"><PhraseText :text="bar.text" /></span>
+    <button v-if="todo" type="button" class="wb-btn wb-wait" :class="{ danger: todo.act === 'uninstall' }" :aria-busy="(keyBusy && todo.act === 'replaceKey') || undefined" data-testid="plugin-primary" @click="emit('act', todo.act)">{{ todo.label }}</button>
   </div>
 </template>
 
@@ -64,6 +74,7 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
 .pdh-mark { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 4.5em; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-2); font-size: 12px; white-space: nowrap; box-sizing: border-box; }
 .pdh-mark .wb-ico { width: 12px; height: 12px; }
 .pdh-mark[data-tone='az'] { border-color: var(--azure-soft); color: var(--azure-ink); }
+.pdh-mark[data-tone='warn'] { border-color: var(--gold-line); color: var(--gold-ink); }
 .pdh-mark[data-tone='off'] { color: var(--ink-faint); }
 .pdh-kebab { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: none; color: var(--ink-2); cursor: pointer; }
 .pdh-kebab:hover, .pdh-kebab[aria-expanded='true'] { background: var(--paper-3); color: var(--ink); }

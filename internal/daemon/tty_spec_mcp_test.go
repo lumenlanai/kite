@@ -89,6 +89,26 @@ func TestMCPInjectClaudeConfigFile(t *testing.T) {
 	if strings.Join(kite.Args, " ") != strings.Join(wantArgs, " ") {
 		t.Errorf("args 应为 %v，得 %v", wantArgs, kite.Args)
 	}
+	// R5：关掉 Claude 自带定时工具时，deny 与 allow 在同一个 --settings 里；与已有的 deny 合并取并集。
+	bridge := []string{"mcp-stdio", "--socket", sock}
+	for name, deny := range map[string][]string{"关": nativeTimerTools, "开": nil} {
+		inj, err := tty.mcpInjectServers([]mcpServerCommand{{name: mcpServerName, command: bin, args: bridge, denyTools: deny}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged, err := mergeTUIInjectArgs(inj.args, []string{"--settings", `{"permissions":{"deny":["Bash(rm:*)","ScheduleWakeup"]}}`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Permissions struct{ Allow, Deny []string }
+		}
+		if err := json.Unmarshal([]byte(merged[len(merged)-1]), &got); err != nil || len(got.Permissions.Allow) == 0 || !slices.Contains(got.Permissions.Deny, "Bash(rm:*)") ||
+			slices.Contains(got.Permissions.Deny, "CronCreate") != (deny != nil) || strings.Count(merged[len(merged)-1], "ScheduleWakeup") != 1 {
+			t.Fatalf("定时工具%s：deny 合并不对 %v %v", name, got, err)
+		}
+		_ = os.Remove(inj.cleanupPath)
+	}
 	// **绝不注入 key / 覆盖 HOME**：配置里不得出现任何密钥类字段。
 	low := strings.ToLower(string(data))
 	for _, forbidden := range []string{"api_key", "apikey", "anthropic_api_key", "token", "authorization", "\"env\""} {

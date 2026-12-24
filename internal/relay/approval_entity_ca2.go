@@ -84,6 +84,41 @@ func (s *actionGrantStore) rawPutApprovalCA2(ctx context.Context, ap actionAppro
 	return nil
 }
 
+func (s *actionGrantStore) insertApprovalDecision(ctx context.Context, d AgentDecision, ap actionApproval) (AgentDecision, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AgentDecision{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := insertAgentDecision(ctx, tx, d); err != nil {
+		if !actionRuntimeDuplicate(err) {
+			return AgentDecision{}, false, err
+		}
+		if err := tx.Rollback(); err != nil {
+			return AgentDecision{}, false, err
+		}
+		prior, found, err := s.rawGetApprovalCA2(ctx, d.ID)
+		if err != nil {
+			return AgentDecision{}, false, err
+		}
+		if err := checkApprovalReplay(d.Owner, ap, prior, found); err != nil {
+			return AgentDecision{}, false, err
+		}
+		old, err := scanAgentDecision(s.db.QueryRowContext(ctx, `SELECT `+agentDecisionColumns+` FROM agent_decisions WHERE id=? AND owner=?`, d.ID, d.Owner))
+		return old, false, err
+	}
+	payload, err := json.Marshal(ap.Payload)
+	if err != nil {
+		return AgentDecision{}, false, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO action_approvals(decision_id, owner, task_id, kind, payload_json, created_at) VALUES(?,?,?,?,?,?)`,
+		ap.DecisionID, ap.Owner, ap.TaskID, ap.Kind, payload, ap.CreatedAt.UTC())
+	if err != nil {
+		return AgentDecision{}, false, err
+	}
+	return d, true, tx.Commit()
+}
+
 func (s *actionGrantStore) rawGetApprovalCA2(ctx context.Context, id string) (actionApproval, bool, error) {
 	if s == nil {
 		return actionApproval{}, false, nil
@@ -153,9 +188,15 @@ func (s *actionGrantStore) rawUnsettledApprovalsCA2(ctx context.Context, olderTh
 	}
 	var ids []string
 	if s.db != nil {
-		rows, err := s.db.QueryContext(ctx, `SELECT decision_id FROM action_approvals
-			WHERE (settled_at IS NULL OR JSON_UNQUOTE(JSON_EXTRACT(outcome_json,'$.status'))='applying') AND created_at < ? AND (created_at > ? OR (created_at = ? AND decision_id > ?))
-			ORDER BY created_at, decision_id LIMIT ?`, olderThan.UTC(), afterAt.UTC(), afterAt.UTC(), afterID, limit)
+		rows, err := s.db.QueryContext(ctx, `SELECT ap.decision_id FROM action_approvals ap
+			WHERE (ap.settled_at IS NULL OR JSON_UNQUOTE(JSON_EXTRACT(ap.outcome_json,'$.status'))='applying'
+			  OR (ap.settled_at >= ? AND EXISTS (SELECT 1 FROM agent_decisions d
+			        WHERE d.id=ap.decision_id AND d.owner=ap.owner AND d.resolved_by<>'asker')
+			    AND NOT EXISTS (SELECT 1 FROM agent_events e WHERE e.owner=ap.owner AND
+			        e.dedupe_key=CONCAT('decision.settled:',ap.decision_id,':',COALESCE(JSON_EXTRACT(ap.outcome_json,'$.attempt')+0,0)))))
+			  AND ap.created_at < ? AND (ap.created_at > ? OR (ap.created_at = ? AND ap.decision_id > ?))
+			ORDER BY ap.created_at, ap.decision_id LIMIT ?`,
+			olderThan.Add(-approvalTTL).UTC(), olderThan.UTC(), afterAt.UTC(), afterAt.UTC(), afterID, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -174,7 +215,9 @@ func (s *actionGrantStore) rawUnsettledApprovalsCA2(ctx context.Context, olderTh
 		s.mu.Lock()
 		var all []actionApproval
 		for _, ap := range s.approvals {
-			if (ap.SettledAt == nil || ap.Outcome != nil && ap.Outcome.Status == "applying") && ap.CreatedAt.Before(olderThan) && (ap.CreatedAt.After(afterAt) || (ap.CreatedAt.Equal(afterAt) && ap.DecisionID > afterID)) {
+			if (ap.SettledAt == nil || ap.SettledAt.After(olderThan.Add(-approvalTTL)) ||
+				ap.Outcome != nil && ap.Outcome.Status == "applying") &&
+				ap.CreatedAt.Before(olderThan) && (ap.CreatedAt.After(afterAt) || (ap.CreatedAt.Equal(afterAt) && ap.DecisionID > afterID)) {
 				all = append(all, ap)
 			}
 		}

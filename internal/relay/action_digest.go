@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	kitdigest "github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/kit/textx"
@@ -28,6 +29,8 @@ type actionDigestState struct {
 	Criteria           []ActionCriterion   `json:"criteria"`
 	Lanes              []resumeLaneView    `json:"lanes"`
 	Intakes            []ActionWorkRecord  `json:"intakes"`
+	// ModelNames 是成员承载里的模型取值 → 给人看的名字（键为「智能体 + 取值」），摘要文字用它，不露原值。
+	ModelNames map[string]string `json:"-"`
 }
 type pendingSubmission struct {
 	SubmissionID string    `json:"submissionId"`
@@ -53,6 +56,8 @@ type actionDigest struct {
 	Truncated          bool                 `json:"truncated,omitempty"`
 	CriteriaStatus     string               `json:"criteriaStatus"`
 }
+
+func digestModelKey(c *LaneCarrier) string { return c.Agent + "\x00" + c.Model }
 
 func (a *App) projectActionDigest(ctx context.Context, t AgentTask, lane string) (actionDigestState, error) {
 	binding, err := a.projectActionBinding(ctx, t)
@@ -88,6 +93,19 @@ func (a *App) projectActionDigestWithBinding(ctx context.Context, t AgentTask, l
 	for _, v := range a.projectActionLanes(t, rows, time.Now()) {
 		if lane == "" || v.LaneKey == lane {
 			p.Lanes = append(p.Lanes, v)
+		}
+	}
+	p.ModelNames = map[string]string{}
+	for _, l := range p.Lanes {
+		if l.Carrier == nil {
+			continue
+		}
+		for _, c := range []*LaneCarrier{l.Carrier.Actual, l.Carrier.Planned} {
+			if c != nil && c.Model != "" {
+				if key := digestModelKey(c); p.ModelNames[key] == "" {
+					p.ModelNames[key] = a.shownModelWithSnapshot(ctx, t.Owner, c.MachineID, c.Agent, c.Model, c.ModelLabel)
+				}
+			}
 		}
 	}
 	records, err := a.dossier.ListActionRecords(ctx, t.Owner, t.ID, "intake")
@@ -261,7 +279,14 @@ func renderActionDigest(t AgentTask, p actionDigestState, cursor string, maxByte
 					c = l.Carrier.Planned
 				}
 				if c != nil {
-					fmt.Fprintf(&b, " · %s %s %s", c.Agent, c.Model, c.Effort)
+					model := p.ModelNames[digestModelKey(c)]
+					if model == "" {
+						model = c.ModelLabel
+					}
+					if model == "" && c.Model != "" {
+						model = agenttext.T(agenttext.ZH, "model.not_listed", nil)
+					}
+					fmt.Fprintf(&b, " · %s %s %s", c.Agent, model, c.Effort)
 				}
 			}
 			for _, c := range l.Covers {
@@ -286,32 +311,41 @@ func renderActionDigest(t AgentTask, p actionDigestState, cursor string, maxByte
 }
 
 func (a *App) actionDigestFor(ctx context.Context, c agentCredential, t AgentTask, cursor string, maxBytes int) (actionDigest, error) {
+	// Like the resume pack, the caller has already resolved an account-owned
+	// action. Current lane membership only scopes the digest and its review.
+	sid := callerSessionOf(c)
 	lane := ""
-	if sid := callerSessionOf(c); sid != "" && sid != t.MainSessionID {
-		s, ok := a.sessions.Get(sid)
-		if !ok || s.TaskID != t.ID || s.TaskLane == "" {
-			return actionDigest{}, errActionNotWritable
+	if sid != "" && sid != t.MainSessionID {
+		if s, ok := a.sessions.Get(sid); ok && s.TaskID == t.ID && s.TaskLane != "" && taskRoleOf(t, s) == taskRoleMember {
+			lane = s.TaskLane
 		}
-		lane = s.TaskLane
 	}
 	p, err := a.projectActionDigest(ctx, t, lane)
 	if err != nil {
 		return actionDigest{}, err
 	}
-	d := renderActionDigest(t, p, cursor, maxBytes)
-	d.PendingSubmissions = &p.PendingSubmissions
 	if lane != "" {
+		// Recheck the current roster after reading the projection, as a
+		// replacement may have taken over while the digest was being built.
 		current, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, lane)
 		if err != nil {
 			return actionDigest{}, err
 		}
-		if !found || current.SessionID != callerSessionOf(c) {
-			return actionDigest{}, errActionNotWritable
+		if !found || current.SessionID != sid {
+			lane = ""
+			p, err = a.projectActionDigestWithBinding(ctx, t, lane, p.Binding)
+			if err != nil {
+				return actionDigest{}, err
+			}
 		}
+	}
+	d := renderActionDigest(t, p, cursor, maxBytes)
+	d.PendingSubmissions = &p.PendingSubmissions
+	if lane != "" {
 		var latest time.Time
 		for _, row := range p.Submissions {
 			var sub actionSubmission
-			if json.Unmarshal(row.Data, &sub) != nil || sub.TargetSession != callerSessionOf(c) || sub.HostSession == "" || row.UpdatedAt.Before(latest) {
+			if json.Unmarshal(row.Data, &sub) != nil || sub.TargetSession != sid || sub.HostSession == "" || row.UpdatedAt.Before(latest) {
 				continue
 			}
 			verdict := "pass"

@@ -21,9 +21,10 @@ import { useWebCapsStore } from '../stores/webCaps'
 import { orderMachineAgents, useFleetStore } from '../stores/fleet'
 import { startFailureHook, useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { machineDispatchable } from '../util/machinePurpose'
-import { machinePermissionModes, isAgentPermissionMode } from '../util/agentPermissions'
+import { machinePermissionModes, isAgentPermissionMode, withKeyNote } from '../util/agentPermissions'
 import { sessionErrorText } from '../api/errors'
-import { agentModelLabel, effortLevelName, fitEffort, groupedModelLabel, isLayeredGroups, modelDisplayName } from '../util/modelLabel'
+import { effortLevelName, fitEffort, modelDisplayName } from '../util/modelLabel'
+import { catalogOf, rowOfReadiness, shownModelName } from '../util/modelPick'
 import { keepPhrases } from '../util/keepPhrases'
 import { rejectedRunOption, type RejectedRunOption } from '../util/runOptions'
 import { sharedStartText } from '../util/startFailureShared'
@@ -42,7 +43,7 @@ import { isOneShotAgent } from '../util/agentCapabilities'
 import AgentKeyNote from './agentKey/AgentKeyNote.vue'
 import ReadinessPanel from './agentReadiness/ReadinessPanel.vue'
 import { useAgentReadinessStore } from '../stores/agentReadiness'
-import { catalogDefaultEffort, catalogLabel, catalogToModelOption, readinessView } from '../util/agentReadiness'
+import { catalogDefaultEffort, catalogLabel, readinessView } from '../util/agentReadiness'
 import { DEEPSEEK_TOPUP_URL } from '../util/dsrLinks'
 import { requestAgentInstall } from '../api/machine'
 import type { DsrAction } from '../util/dsrFailure'
@@ -316,7 +317,7 @@ const panelSpeaks = computed(() => readinessGate.value.gaps.some((g) => g.state 
 const modelRows = computed<ModelOption[]>(() => {
   const c = catalog.value
   if (!readinessCapable.value || !c) return modelOptions.value
-  return [...modelOptions.value.filter((o) => !(o.machineId === machineId.value && o.agent === agent.value)), catalogToModelOption(machineId.value, agent.value, c, modelOptionFor(modelOptions.value, machineId.value, agent.value)?.modelGroups)]
+  return [...modelOptions.value.filter((o) => !(o.machineId === machineId.value && o.agent === agent.value)), rowOfReadiness(machineId.value, agent.value, c)]
 })
 const modelLabelsStore = useModelLabels()
 const modelLabels = computed<Record<string, string>>(() => ({
@@ -328,8 +329,8 @@ const modelRow = computed(() => {
   return row && row.supported ? row : null
 })
 const modelChoices = computed(() => modelRow.value?.models ?? [])
-// 按厂商分好的清单（OpenCode / DeepSeek）：两个以上厂商时浮卡分两层，芯片写「厂商 · 模型」；只有一个厂商或没有就平铺。
-const modelGroups = computed(() => modelRow.value?.modelGroups)
+// 选择器要的清单（目录项）：一张单列表，分组、厂商、显示名都取 relay 给的字段；芯片只写模型名，同名跨厂商时写「厂商 · 模型」。
+const modelCatalog = computed(() => catalogOf(modelChoices.value, modelRow.value?.modelOptions, modelLabels.value))
 // 深度选择为什么不能用（只有按模型取档位的家会有）：云鸢要更新 / 这台电脑上它本来就不开放。
 // 这台电脑上报的这个智能体的能力：深度是不是按模型取、默认审批是不是免逐条，都看它。
 const agentCaps = computed(() => (isShell.value ? undefined : currentMachine.value?.agents?.find((a) => a.name === agent.value)?.caps))
@@ -460,6 +461,18 @@ function onKeyAction(kind: MachineKeyActionName) {
 watch([machineId, agent, readinessCapable], ([mid, name, capable]) => {
   if (capable && mid && name && !curCloudOff.value) void readinessStore.ensure(mid, name)
 }, { immediate: true })
+// 一份结果都没有时先等检查；超过 5 秒就不再挡着发送，检查照常继续。换了电脑或智能体重新计时。
+const READINESS_WAIT_MS = 5000
+const readinessWaiting = computed(() => readinessChecking.value && !readiness.value)
+const readinessSlow = ref(false)
+let readinessTimer: ReturnType<typeof setTimeout> | undefined
+watch([machineId, agent, readinessWaiting], ([, , waiting]) => {
+  clearTimeout(readinessTimer)
+  readinessSlow.value = false
+  if (waiting) readinessTimer = setTimeout(() => { readinessSlow.value = true }, READINESS_WAIT_MS)
+}, { immediate: true })
+onBeforeUnmount(() => clearTimeout(readinessTimer))
+const readinessHolds = computed(() => readinessWaiting.value && !readinessSlow.value)
 const recheckReadiness = () => (machineId.value && agent.value ? readinessStore.check(machineId.value, agent.value) : Promise.resolve(null))
 async function onReadinessAction(a: DsrAction) {
   const mid = machineId.value
@@ -491,8 +504,7 @@ const teamDefaultName = computed(() => (teamDefault.value ? catalogLabel(catalog
 const defaultRowText = computed(() => (teamDefault.value ? t('team.pick.default', { model: teamDefaultName.value }) : ''))
 const defaultRowNote = computed(() => (teamDefault.value && teamDefault.value.reason !== 'default' ? t('team.pick.defaultFallback') : ''))
 const modelText = computed(() => {
-  if (model.value && teamWorkspace.value && catalog.value) return [catalogLabel(catalog.value, model.value), effortLevelName(effort.value)].filter(Boolean).join(' · ')
-  if (model.value) return isLayeredGroups(modelGroups.value) ? [groupedModelLabel(model.value, modelLabels.value), effortLevelName(effort.value)].filter(Boolean).join(' · ') : catalog.value ? [catalogLabel(catalog.value, model.value), effortLevelName(effort.value)].filter(Boolean).join(' · ') : agentModelLabel(model.value, effort.value)
+  if (model.value) return [shownModelName(modelCatalog.value, model.value, modelLabels.value), effortLevelName(effort.value)].filter(Boolean).join(' · ')
   if (teamDefault.value) return [t('team.pick.chipDefault'), teamDefaultName.value, effortLevelName(effort.value || teamDefault.value.effort)].filter(Boolean).join(' · ')
   if (teamWorkspace.value && !catalog.value?.models.length) return t('team.pick.none')
   return [t('nwc.modelDefault'), effortLevelName(effort.value)].filter(Boolean).join(' · ')
@@ -510,7 +522,7 @@ async function loadOptions() {
   if (model.value && modelRow.value && !modelChoices.value.includes(model.value)) dropOption('model')
   if (effort.value && !effortChoices.value.includes(effort.value)) dropOption('effort')
   optionsReady.value = true
-  queue.settle()
+  settleQueue()
 }
 
 // 账号的默认档（设置 · 派活分档）：打开时把默认档里的智能体、模型、思考深度悄悄填好，之后照样可以改。
@@ -538,16 +550,9 @@ const approval = ref('default')
 const approvals = computed(() => (agent.value && !isShell.value ? machinePermissionModes(currentMachine.value?.agents, agent.value) ?? [] : []))
 // 菜单里的选项文字：这台电脑上报了「能接收存好的密钥的档」时，不在其中的选项后面加「· 不能接收存好的密钥」（只加后缀，不加行、不加提示条）。
 // 「默认」按它实际落到的档判断：这台电脑给该智能体设了默认档就看那一档，没设就看 default。
-const approvalItems = computed(() => {
-  const caps = currentMachine.value?.agents?.find((a) => a.name === agent.value)?.caps
-  const receivable = caps?.secretDelivery && Array.isArray(caps.secretModes) ? caps.secretModes : null
-  if (!receivable) return approvals.value
-  const configured = currentMachine.value?.agentPermissions?.[agent.value]
-  return approvals.value.map((m) => {
-    const effective = m.value === 'default' && configured ? configured : m.value
-    return receivable.includes(effective) ? m : { ...m, label: `${m.label} ${t('nwc.noKeys')}` }
-  })
-})
+const approvalItems = computed(() =>
+  withKeyNote(approvals.value, currentMachine.value?.agents?.find((a) => a.name === agent.value)?.caps, currentMachine.value?.agentPermissions?.[agent.value]),
+)
 const approvalText = computed(() => {
   const mode = approvals.value.find((x) => x.value === approval.value)
   return mode ? mode.label : t('nwc.approval')
@@ -619,7 +624,7 @@ watch([codename, launching], () => {
     } finally {
       if (mine === checkSeq) {
         codenamePending.value = false
-        queue.settle()
+        settleQueue()
       }
     }
   }, 300)
@@ -678,7 +683,7 @@ const formOk = computed(
     !attachments.uploading.value &&
     (!launching.value || !!codename.value.trim()),
 )
-const checking = computed(() => !optionsReady.value || (readinessChecking.value && !readiness.value) || (launching.value && codenamePending.value))
+const checking = computed(() => !optionsReady.value || readinessHolds.value || (launching.value && codenamePending.value))
 const canStart = computed(() => formOk.value && !codenameBlocked.value && !checking.value)
 
 // ── 起会话 / 起行动 ────────────────────────────────────────────────────────────
@@ -729,8 +734,9 @@ const starter = useSessionStarter({
   failureText: startFailureText,
   onTierFallback: (fb) => {
     if (!startFailure) return
-    const name = catalogLabel(catalog.value, JSON.stringify([fb.used.route, fb.used.model]))
-    const { text, action: go } = startFailure.tierFallback(name === JSON.stringify([fb.used.route, fb.used.model]) ? fb.used.model : name)
+    // 就绪清单里按显式的模型字段找显示名：只命中一项才用它的名字，否则写回报里的模型本身。
+    const hits = (catalog.value?.models ?? []).filter((m) => m.model === fb.used.model)
+    const { text, action: go } = startFailure.tierFallback(hits.length === 1 && hits[0]!.label ? hits[0]!.label : fb.used.model)
     toast(text, 6000, 'info', go ? { label: go.label, run: () => void router.push(go.to) } : undefined)
   },
 })
@@ -938,6 +944,14 @@ const queue = useQueuedSubmit({
   blocked: () => {
     note.value = codenameBlocked.value ? codenameNote.value : t('newSession.notReady')
   },
+})
+// 清单、代号、就绪检查各自回来的先后不定：都回来了才兑现排着队的那一下，先回来的不能把它清掉。
+function settleQueue() {
+  if (!checking.value) queue.settle()
+}
+// 等就绪检查时点的那一下：检查回来或等够了就接着提交；换了电脑或智能体的不算（那一下已经作废）。
+watch([machineId, agent, readinessHolds], ([mid, name, holds], [oldMid, oldName]) => {
+  if (mid === oldMid && name === oldName && !holds) settleQueue()
 })
 const busy = computed(() => starter.busy.value || inlineTerminal.value?.phase === 'connecting' || actionBusy.value || delivering.value)
 const sendDisabled = computed(() => busy.value || queue.queued.value || !(formOk.value && !codenameBlocked.value))
@@ -1180,7 +1194,7 @@ watch(() => props.prefill, (v) => {
 <template>
   <section class="nwc" data-testid="new-work">
     <h1 class="nwc-title">{{ t('nwc.title') }}</h1>
-    <ReadinessPanel v-if="readinessCapable" :readiness="readiness" :checking="readinessChecking" :model="model" :has-images="hasImages" @action="onReadinessAction" />
+    <ReadinessPanel v-if="readinessCapable" :key="`${machineId}/${agent}`" :readiness="readiness" :checking="readinessChecking" :slow="readinessSlow" :model="model" :has-images="hasImages" @action="onReadinessAction" />
 
     <div ref="boxEl" class="nwc-box" :class="{ drag: attachments.dragging.value }" @dragenter="canAttach && attachments.onDragEnter($event)" @dragover.prevent @dragleave="attachments.onDragLeave" @drop="canAttach ? attachments.onDrop($event) : $event.preventDefault()">
       <div v-if="attachments.dragging.value" class="nwc-drop" aria-hidden="true">{{ t('att.dropHint') }}</div>
@@ -1256,12 +1270,10 @@ watch(() => props.prefill, (v) => {
             :open="modelOpen"
             :anchor="anchors.model ?? null"
             :model="model"
-            :models="modelChoices"
-            :groups="modelGroups"
+            :options="modelCatalog"
             :labels="modelLabels"
             :default-text="defaultRowText"
             :default-note="defaultRowNote"
-            :plain-names="teamWorkspace"
             :effort="effort"
             :efforts="effortChoices"
             :default-effort="catalog ? catalogDefaultEffort(catalog, model) : effortRow?.defaultEffort"

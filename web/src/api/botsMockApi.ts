@@ -1,5 +1,5 @@
 // 自动化接口的示例实现（只在开发环境 ?mock=1 下用，生产包里这个文件不会被引入）：
-// 把 components/bots/botsMock.ts 的示例数据换成与 /v1/bots* 同形的回包，并在内存里照接口的规则改状态。
+// 把 components/bots/botsMock.ts 的示例数据换成与 /bots* 同形的回包，并在内存里照接口的规则改状态。
 // i18n-allow-block: 示例数据里的中文名称，不会出现在生产界面
 import { mockAgents, mockBots as seedBots, mockGroups, mockMachines, mockRuns, mockServices, type BotRunView as MockRun, type BotTrigger as MockTrigger, type BotView as MockBot } from '../components/bots/botsMock'
 import { clientTimeZone } from '../util/timezone'
@@ -58,6 +58,26 @@ const find = (id: string) => {
 const runsOf = (b: MockBot) => mockRuns(b).map((r, i) => wireRun(r, b, i))
 const view = (b: MockBot) => ({ ...wireBot(b), lastRun: runsOf(b)[0] ? { runId: runsOf(b)[0].runId, state: runsOf(b)[0].state, at: runsOf(b)[0].createdAt } : undefined })
 
+// 账号时区：默认和这台设备一样；预览场景另给一个不一样的看提示与更改，many = 影响 12 个、其中 1 个已过期。
+let accountZone = ''
+let many = false
+export function configureMockTimezone(preview: { zone: string; many?: boolean }): void {
+  accountZone = preview.zone
+  many = !!preview.many
+}
+const zone = () => (accountZone ||= clientTimeZone())
+const zoneAffected = () => seed().filter((x) => x.state === 'enabled' && x.triggers.some((tr) => tr.kind !== 'event'))
+function timezone(method: string, q: URLSearchParams, body: unknown) {
+  const hit = zoneAffected()
+  const rescheduled = many ? 11 : hit.length
+  const expired = many ? 1 : 0
+  if (method === 'POST') {
+    accountZone = (body as { tz: string }).tz
+    return { tz: accountZone, source: 'user', rescheduled, expired }
+  }
+  return { tz: zone(), source: 'user', set: true, ...(q.get('preview') ? { affected: [...(many ? [{ id: 'bot_once', name: 'Launch reminder', nextAt: null }] : []), ...hit.map((x) => ({ id: x.id, name: x.name, nextAt: x.triggers.every((tr) => tr.kind === 'once') ? null : (x.nextRunAt ?? null) }))].slice(0, 3), affectedTotal: rescheduled + expired } : {}) }
+}
+
 function options(): BotOptionsWire {
   return {
     machines: mockMachines.map((m) => ({
@@ -69,7 +89,7 @@ function options(): BotOptionsWire {
     })),
     modelOptions: mockMachines.flatMap((m) => mockAgents.map((a) => ({ machineId: m.value, agent: a.value, models: a.models ?? [], supported: !!a.models }))),
     groups: { groups: groups() }, services: mockServices().filter((s) => !s.fixed).map((s) => ({ id: s.value, name: s.label })),
-    events: ['group_mention', 'session_waiting', 'session_ended', 'review_requested', 'ci_failed', 'session_stalled'], timezone: clientTimeZone(),
+    events: ['group_mention', 'session_waiting', 'session_ended', 'review_requested', 'ci_failed', 'session_stalled'], timezone: zone(), timezoneSet: true,
   }
 }
 function applyInput(b: MockBot, x: BotInput) {
@@ -87,19 +107,19 @@ function applyInput(b: MockBot, x: BotInput) {
 
 export function mockBots(method: string, path: string, body: unknown): unknown {
   const [pathname, query = ''] = path.split('?')
-  const seg = pathname.split('/').filter(Boolean) // v1 bots :id ...
+  const seg = pathname.split('/').filter(Boolean) // bots :id ...
   const q = new URLSearchParams(query)
-  if (pathname === '/v1/account/timezone') return undefined
-  if (pathname === '/v1/bots/options') return options()
-  if (pathname === '/v1/bots' && method === 'GET') return { items: new URLSearchParams(location.search).get('automationsEmpty') === '1' ? [] : seed().map(view) }
-  if (pathname === '/v1/bots') {
+  if (pathname === '/account/timezone') return timezone(method, q, body)
+  if (pathname === '/bots/options') return options()
+  if (pathname === '/bots' && method === 'GET') return { items: new URLSearchParams(location.search).get('automationsEmpty') === '1' ? [] : seed().map(view) }
+  if (pathname === '/bots') {
     const b: MockBot = { ...seedBots()[0], id: `bot_${Math.random().toString(36).slice(2, 8)}`, running: false, waitingConfirms: 0, monthUsd: 0, monthRuns: 0, state: 'enabled', lastRun: undefined, resumeAt: undefined }
     applyInput(b, body as BotInput)
     seed().unshift(b)
     return view(b)
   }
-  const b = find(seg[2])
-  const act = seg[3]
+  const b = find(seg[1])
+  const act = seg[2]
   if (!act) {
     if (method === 'GET') return view(b)
     applyInput(b, body as BotInput)
@@ -125,9 +145,9 @@ export function mockBots(method: string, path: string, body: unknown): unknown {
     bots = seed().filter((x) => x.id !== b.id)
     return { changed: true, botId: b.id }
   }
-  if (act === 'runs' && seg[4] && seg[5] === 'follow-up') return { sessionId: mockAgents.find((a) => a.value === b.agent)?.session ? `s_${b.id}_${seg[4]}` : `s_follow_${seg[4]}` }
-  if (act === 'runs' && seg[4] && seg[5] === 'result') return { text: runsOf(b).find((r) => r.runId === seg[4])?.summary ?? '' }
-  if (act === 'runs' && seg[4]) return runsOf(b).find((r) => r.runId === seg[4])
+  if (act === 'runs' && seg[3] && seg[4] === 'follow-up') return { sessionId: mockAgents.find((a) => a.value === b.agent)?.session ? `s_${b.id}_${seg[3]}` : `s_follow_${seg[3]}` }
+  if (act === 'runs' && seg[3] && seg[4] === 'result') return { text: runsOf(b).find((r) => r.runId === seg[3])?.summary ?? '' }
+  if (act === 'runs' && seg[3]) return runsOf(b).find((r) => r.runId === seg[3])
   const all = runsOf(b)
   const from = Number(q.get('before') ?? 0)
   const limit = Number(q.get('limit') ?? 12)

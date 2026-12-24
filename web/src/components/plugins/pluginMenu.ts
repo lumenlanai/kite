@@ -5,7 +5,7 @@
 import type { PopupMenuItem } from '../PopupMenu.vue'
 import type { PluginView } from '../../api/plugins'
 import type { PluginAct } from './PluginDetail.vue'
-import { machineGone, pt, unreadable } from './pluginText'
+import { connectTodo, machineGone, pt, unreadable } from './pluginText'
 
 export interface PluginTodo { act: PluginAct; label: string }
 
@@ -21,6 +21,10 @@ export function pluginTodo(p: PluginView): PluginTodo | null {
   }
   if (p.state === 'disabled') return { act: 'enable', label: pt('plugins.act.enable') }
   if (unreadable(p)) return { act: 'refresh', label: pt('plugins.act.refresh') }
+  const conn = connectTodo(p)
+  if (conn) return { act: conn.act, label: conn.label }
+  // 管理员收回的连接本人连不回来，不给按钮。
+  if (p.connection?.status === 'revoked') return null
   if (p.credentialState === 'needs_binding' || p.credentialState === 'expired' || p.credentialState === 'revoked') return { act: 'signin', label: pt('plugins.act.signin') }
   if (p.availableVersion) return { act: 'upgrade', label: pt('plugins.act.upgradeTo', { v: p.availableVersion }) }
   return null
@@ -42,13 +46,16 @@ export function pluginMenu(p: PluginView, go: (a: PluginAct) => void, withTodo =
     if (p.editable) { add('refresh', pt('plugins.act.refresh')); add('edit', pt('plugins.act.edit')) }
     add('records', pt('plugins.act.records'))
   } else {
+    // 要你做的是连接账号时，更新排在这里；要做的就是更新时由 add 去重。
+    if (p.editable && p.availableVersion && (p.state === 'active' || p.state === 'installing')) add('upgrade', pt('plugins.act.upgradeTo', { v: p.availableVersion }))
     if (p.editable && p.state !== 'revoked' && !p.availableVersion) add('checkUpdate', pt('plugins.act.checkUpdate'))
     add('records', pt('plugins.act.records'))
   }
   if (!p.editable) return items
   if (p.state !== 'revoked') {
     if (p.state === 'disabled') add('enable', pt('plugins.act.enable'), { separatorBefore: true })
-    else add('disable', pt('plugins.act.disable'), { separatorBefore: true })
+    // 插件包只有在用时能停用：安装中、等待连接和没准备好的，服务端都不接受。
+    else if (p.kind !== 'package' || p.state === 'active') add('disable', pt('plugins.act.disable'), { separatorBefore: true })
   }
   const del = p.kind === 'package' ? 'plugins.act.uninstall' : p.kind === 'custom_tools' ? 'plugins.act.remove' : 'plugins.act.delete'
   add('uninstall', pt(del), { danger: true, separatorBefore: !items.some((i) => i.separatorBefore) })

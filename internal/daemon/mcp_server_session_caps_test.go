@@ -318,6 +318,23 @@ func TestLocalSessionCapsGateTools(t *testing.T) {
 			t.Fatalf("plugin error flag was lost: %s", reply)
 		}
 	})
+	t.Run("watch tools follow the relay capability", func(t *testing.T) {
+		server := newMCPServer(&mockDelegate{}, nil)
+		tools := listedLocalTools(t, server, withMCPSessionID(t.Context(), "s-watch"))
+		for _, name := range []string{sessiontools.StartWatch, sessiontools.GetWatch, sessiontools.CancelWatch, sessiontools.ResumeWatch, sessiontools.SetTimer, sessiontools.CancelTimer} {
+			if tools[name] != nil {
+				t.Fatalf("旧 relay 不该列出 %s", name)
+			}
+		}
+		link := &RelayLink{}
+		if (&mcpServer{del: link}).watchOffered() {
+			t.Fatal("未协商 session.watchlist.v1 时不应提供托管观察")
+		}
+		link.watchListCap.Store(true)
+		if !(&mcpServer{del: link}).watchOffered() {
+			t.Fatal("协商 session.watchlist.v1 后应提供托管观察")
+		}
+	})
 	t.Run("session hub follows identity", func(t *testing.T) {
 		delegate := &mockDelegate{actionResp: wire.ActionToolResponse{
 			Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{}`),

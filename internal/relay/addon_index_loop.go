@@ -1,15 +1,19 @@
 package relay
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
@@ -49,8 +53,136 @@ func (a *App) runAddonIndex(ctx context.Context) {
 }
 
 func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys addonsig.KeySet) error {
+	index, err := a.loadAddonIndex(ctx, client, keys)
+	if err == nil && index != nil && a.addons.db != nil {
+		a.refreshOfficialAddonUpdates(ctx, index)
+	}
+	return err
+}
+
+// addonDirectoryEvery is how long one read of the directory serves everyone who
+// checks for updates: a check and the update that follows share it, and repeated
+// clicks do not reach the directory's host.
+const addonDirectoryEvery = 30 * time.Second
+
+// addonDirectoryCheck joins the reads people ask for by checking for updates.
+type addonDirectoryCheck struct {
+	flights singleflight.Group
+	mu      sync.Mutex
+	at      time.Time
+	err     error
+}
+
+// checkAddonDirectory reads the directory again and returns the newest version
+// it offers of an installed plugin. When it cannot be read, the copy at hand
+// still offers what it has; only "nothing newer" is not claimed from it.
+func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (string, bool, error) {
+	state := &a.addons.directory
+	read := state.flights.DoChan("", func() (any, error) {
+		state.mu.Lock()
+		at, last := state.at, state.err
+		state.mu.Unlock()
+		if !at.IsZero() && time.Since(at) < addonDirectoryEvery {
+			return nil, last
+		}
+		// The read outlives a caller that gives up: others may be waiting on it.
+		readCtx, cancel := context.WithTimeout(a.backgroundParent(), 20*time.Second)
+		defer cancel()
+		a.addons.mu.RLock()
+		keys := a.addons.catalog.keys
+		a.addons.mu.RUnlock()
+		if keys == nil {
+			keys = addonsig.Official()
+		}
+		_, err := a.loadAddonIndex(readCtx, nil, keys)
+		if err != nil {
+			a.log.Warn("unable to read the plugin directory for an update check", zap.Error(err))
+		}
+		state.mu.Lock()
+		state.at, state.err = time.Now(), err
+		state.mu.Unlock()
+		return nil, err
+	})
+	var readErr error
+	select {
+	case result := <-read:
+		readErr = result.Err
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+	unavailable := addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	if index == nil {
+		return "", false, unavailable
+	}
+	revoked, failed := a.addonRevokedCheck(ctx)
+	release, found := latestAddonRelease(index, install.Name, install.Source, revoked)
+	if *failed || readErr != nil && (!found || !newerAddonVersion(release.Version, install.Version)) {
+		return "", false, unavailable
+	}
+	return release.Version, found, nil
+}
+
+// checkAddonUpdate looks for a newer version where the plugin came from: the
+// directory, the address it was added from, or its folder.
+func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.PluginView, error) {
+	install, service, manifest, err := a.getAddon(ctx, actor, id, true)
+	if err != nil {
+		return wire.PluginView{}, err
+	}
+	version, found := "", true
+	if install.Source != "third_party" {
+		if version, found, err = a.checkAddonDirectory(ctx, install); err != nil {
+			return wire.PluginView{}, err
+		}
+		// Reading the directory takes a while and may revoke this version.
+		if install, service, manifest, err = a.getAddon(ctx, actor, id, true); err != nil {
+			return wire.PluginView{}, err
+		}
+		found = found && newerAddonVersion(version, install.Version)
+	}
+	var candidate addonCandidate
+	var diff addon.PluginDiff
+	if found {
+		if candidate, diff, err = a.addonUpdateCandidate(ctx, actor, install, manifest, version); err != nil {
+			return wire.PluginView{}, err
+		}
+	}
+	var offered sql.NullString
+	var changes []byte
+	if found && newerAddonVersion(candidate.Manifest.Version, install.Version) {
+		offered = mcpNullableString(candidate.Manifest.Version)
+		changes, _ = json.Marshal(diff.Wire())
+	}
+	known := offered == install.AvailableVersion && bytes.Equal(changes, install.AvailableDiff)
+	install.AvailableVersion, install.AvailableDiff = offered, changes
+	// A preparation under way commits against the row it started from: writing
+	// here would make its result count as outdated.
+	if !known && !install.PrepareID.Valid && !install.PendingVersion.Valid {
+		err := a.addons.updateInstall(ctx, install, install.UpdatedAtMS, nil)
+		if errors.Is(err, errAddonInstallChanged) {
+			// The plugin changed meanwhile, and that stands: show it as it is now.
+			install, service, manifest, err = a.getAddon(ctx, actor, id, true)
+		}
+		if err != nil {
+			return wire.PluginView{}, err
+		}
+	}
+	view := a.addonView(ctx, actor, install, service, manifest)
+	if offered.Valid && install.AvailableVersion == offered {
+		// The person confirms exactly the update shown; it is not stored.
+		view.AvailablePreviewHash = candidate.preview(addonInstallInput{}).PreviewHash
+	}
+	return view, nil
+}
+
+// loadAddonIndex reads and accepts the directory and applies its revocations. It
+// returns no directory when none is configured or a newer one is already in use.
+func (a *App) loadAddonIndex(ctx context.Context, client *http.Client, keys addonsig.KeySet) (*addon.Index, error) {
 	if a.cfg.addonIndexURL == "" {
-		return nil
+		return nil, nil
 	}
 	if client == nil {
 		client = a.addonDownload()
@@ -58,7 +190,7 @@ func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys a
 	}
 	index, err := addon.FetchIndex(ctx, client, a.cfg.addonIndexURL, keys)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if a.addons.db != nil {
 		if err := a.acceptAddonIndex(ctx, index, time.Now()); err != nil {
@@ -67,7 +199,7 @@ func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys a
 				a.log.Warn("plugin directory not accepted", zap.String("reason", rejected.Reason),
 					zap.Time("generatedAt", rejected.GeneratedAt), zap.Time("floor", rejected.Floor))
 			}
-			return err
+			return nil, err
 		}
 	}
 	names := make(addonCatalogNames, 2*len(index.Reserved)+len(index.Plugins)+len(index.Builtin))
@@ -82,11 +214,15 @@ func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys a
 		names[item.Name] = struct{}{}
 	}
 	a.addons.mu.Lock()
-	a.addons.catalog = addonCatalog{index: index, names: names, keys: keys}
-	a.addons.download = client
+	// Two reads may overlap: the one that got the older directory can be last.
+	outdated := a.addons.catalog.index != nil && a.addons.catalog.index.GeneratedAt.After(index.GeneratedAt)
+	if !outdated {
+		a.addons.catalog = addonCatalog{index: index, names: names, keys: keys}
+		a.addons.download = client
+	}
 	a.addons.mu.Unlock()
 	if a.addons.db == nil {
-		return nil
+		return index, nil
 	}
 	now := mcpNow()
 	for _, revoked := range index.Revocations {
@@ -94,13 +230,15 @@ func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys a
 			if err := a.addons.putRevocation(ctx, addonRevocation{
 				Name: revoked.Name, Version: version, Reason: revoked.Reason, SeenAtMS: now,
 			}); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	a.sweepAddonRevocations(ctx)
-	a.refreshOfficialAddonUpdates(ctx, index)
-	return nil
+	if outdated {
+		return nil, nil // nothing to look for updates in
+	}
+	return index, nil
 }
 
 // addonIndexRejected is returned when a verified directory is older than, or
@@ -170,7 +308,7 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		if err != nil {
 			continue
 		}
-		candidate, diff, err := a.addonUpdateCandidate(ctx, install, old, release.Version)
+		candidate, diff, err := a.addonUpdateCandidate(ctx, install.InstalledBy, install, old, release.Version)
 		if err != nil {
 			continue
 		}

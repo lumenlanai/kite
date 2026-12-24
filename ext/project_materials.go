@@ -204,6 +204,23 @@ type CreationReference struct {
 	ThumbURL string `json:"thumbUrl,omitempty"`
 }
 
+// CreationCanvas 是这次按什么尺寸画（纸张与自定义才有）。
+type CreationCanvas struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Label struct {
+		Zh string `json:"zh"`
+		En string `json:"en"`
+	} `json:"label"`
+	Unit string `json:"unit,omitempty"`
+	MM   *struct {
+		Width  float64 `json:"width"`
+		Height float64 `json:"height"`
+	} `json:"mm,omitempty"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
 type CreationConfirmation struct {
 	Ref        string              `json:"ref"`
 	Subject    string              `json:"subject"`
@@ -231,6 +248,7 @@ type CreationConfirmation struct {
 	Edit            *CreationEdit      `json:"edit,omitempty"`
 	Reference       *CreationReference `json:"reference,omitempty"`
 	Music           *CreationMusic     `json:"music,omitempty"`
+	Canvas          *CreationCanvas    `json:"canvas,omitempty"`
 }
 
 var errInvalidPoints = errors.New("invalid confirmation points")

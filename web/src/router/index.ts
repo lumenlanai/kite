@@ -41,7 +41,7 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
     { path: '/callback', name: 'callback', component: () => import('../views/OAuthCallback.vue') },
     // MCP 服务「网页登录授权」的回调（需登录；整页、不套控制台外壳）：完成绑定后跳回设置里对应服务的绑定弹框。
-    { path: '/mcp/oauth/callback', name: 'mcp-oauth-callback', component: () => import('../views/McpOAuthCallback.vue'), meta: { gate: true } },
+    { path: '/mcp/oauth/callback/:issuerKey?', name: 'mcp-oauth-callback', component: () => import('../views/McpOAuthCallback.vue'), meta: { gate: true } },
     // 首页：有机器 → 行动页，没有机器 → 设备页（空态教你安装与连入）；query（弹框意图等）原样带过去。
     // 机器列表已到就在守卫里直接分流；还没到先落「正在打开」占位页，到了再 replace（不设超时、不先跳错页）。
     { path: '/', name: 'home', component: () => import('../views/HomeGate.vue'), beforeEnter: (to) => homeLocation(to.query) ?? true },
@@ -71,8 +71,8 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     // 知识区分记忆和项目文档两个标签页。旧地址由 legacyRedirects.ts 重定向。
     { path: '/knowledge', name: 'knowledge', component: () => import('../views/KnowledgeView.vue') },
     { path: '/automations', name: 'automations', component: () => import('../views/BotsView.vue') },
-    // 运维：各家云与服务的费用 / 资源 / 操作记录。入口由 /v1/features 的 ops 决定（顶栏），名字与位置见 components/ops/opsEntry.ts。
-    { path: '/ops', name: 'ops', component: () => import('../views/OpsView.vue') },
+    // 应用：带界面的插件（含自带的「运维」）。界面在沙箱框架里，子路径与参数交给应用自己（/apps/ops?service=…）；旧 /ops 地址由 legacyRedirects.ts 接到 /apps/ops。
+    { path: '/apps/:name/:rest(.*)*', name: 'app', component: () => import('../views/AppHostView.vue') },
     { path: '/trust', name: 'trust', component: () => import('../views/SecurityHubView.vue') },
     // 调试：智能体请你看的调试页 + 你已经打开的 + 已结束的，错过提示或关掉之后都从这里找回。
     { path: '/debug', name: 'debug', component: () => import('../views/DebugHubView.vue') },

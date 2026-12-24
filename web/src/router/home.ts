@@ -8,6 +8,7 @@ import { getActivePinia } from 'pinia'
 import type { LocationQuery, LocationQueryRaw, RouteLocationRaw } from 'vue-router'
 import { config } from '../api/config'
 import { isNarrowViewport } from '../composables/useViewport'
+import { useAppsStore } from '../stores/apps'
 import { useAuthStore } from '../stores/auth'
 import { useFleetStore } from '../stores/fleet'
 import { useFocusStore } from '../stores/focus'
@@ -21,6 +22,12 @@ export function homeLocation(query: LocationQuery | LocationQueryRaw): RouteLoca
   if (getActivePinia()) {
     const prefs = useUiModeStore()
     if ((useAuthStore().isAuthed || (import.meta.env.DEV && config.mock)) && !prefs.settled) return null
+    // 用户在顶栏偏好里指了一个应用当首页：应用列表到了才能判断它还在不在、有没有停用（不在就落默认，读时忽略）。
+    if (prefs.appNav?.home && !isNarrowViewport()) {
+      const apps = useAppsStore()
+      if (!apps.loaded) { void apps.load(); return null }
+      if (apps.homeApp) return { path: apps.homeApp.path, query: q }
+    }
     if (useFocusStore().effective === 'creator') return { path: '/create', query: q }
   }
   // 窄屏的控制台整体交给手机应用：不等机器列表，直接去行动页（由 App.vue 换成手机应用入口页，与此前一致）。

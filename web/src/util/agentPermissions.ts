@@ -37,12 +37,16 @@ const DEFAULT_LABEL: Record<NonNullable<AgentCaps['autoApproval']>, MessageKey> 
   ask: 'agentPerm.defaultAsk',
 }
 
+/** 「默认」这一档的叫法：新建框、对话页与侧栏同一句。 */
+export function defaultPermissionLabel(caps: Pick<AgentCaps, 'autoApproval'> | null | undefined): string {
+  return t(caps?.autoApproval ? DEFAULT_LABEL[caps.autoApproval] : 'agentPerm.default')
+}
+
 // agentPermissionModes 取某智能体可选的权限档；没有权限开关的（caps 里没有档位）/ 电脑没报 caps → undefined。
 function agentPermissionModes(caps: PermissionCaps | null | undefined): AgentPermissionMode[] | undefined {
   // 电脑上报的档位里含 default：首项恒为「默认」，列表里不再重复它；除 default 外没有别的档 = 没有权限开关。
   const modes = (caps?.permissionModes ?? []).filter((m) => m !== 'default')
   if (!modes.length) return undefined
-  const auto = caps?.autoApproval
   const listed = modes.map((m) => modeOf(caps, m))
   // 两档同名（例如两种「逐条确认」的写法）：后面那档带上它自己的叫法，让下拉里分得出来。
   const seen = new Set<string>()
@@ -51,7 +55,7 @@ function agentPermissionModes(caps: PermissionCaps | null | undefined): AgentPer
     seen.add(m.label)
     return { ...m, label }
   })
-  return [{ value: 'default', label: t(auto ? DEFAULT_LABEL[auto] : 'agentPerm.default') }, ...named]
+  return [{ value: 'default', label: defaultPermissionLabel(caps) }, ...named]
 }
 
 /** 没有可选档位的智能体，下拉里那一条禁用项的说法：本来就不逐条问 / 只能逐条确认 / 没有可配置的档。 */
@@ -66,16 +70,11 @@ export function machineAutoApproval(agents: readonly AgentInfo[] | undefined, ag
   return agents?.find((a) => a.name === agent)?.caps?.autoApproval
 }
 
-/**
- * 对话里「审批方式」一行的说法。permission 缺省（旧对话、没报）→ 空串，调用方不渲染。
- * 具体档 → 该档的标签；default（智能体自己的默认档）→ 看这个智能体本来的默认是不是逐条问。
- */
-export function sessionPermissionLabel(permission: string | undefined, caps: Pick<AgentCaps, 'autoApproval' | 'nativeNoPrompt' | 'permissionModeInfo'> | null | undefined): string {
-  if (!permission) return ''
-  if (permission !== 'default') return permissionModeLabel(caps, permission)
-  if (caps?.nativeNoPrompt) return t('perm.actual.agentDefaultNative')
-  const auto = caps?.autoApproval
-  return auto === 'auto' || auto === 'allow_all' || auto === 'ask' ? t('perm.actual.agentDefaultAsk') : t('perm.actual.agentDefault')
+/** 这台电脑上报了「能接收存好的密钥的档」时，不在其中的选项后面加「· 不能接收存好的密钥」；「默认」按它实际落到的档（configured = 这台电脑设的默认档）判断。 */
+export function withKeyNote(modes: AgentPermissionMode[], caps: Pick<AgentCaps, 'secretDelivery' | 'secretModes'> | null | undefined, configured: string | undefined): AgentPermissionMode[] {
+  const receivable = caps?.secretDelivery && Array.isArray(caps.secretModes) ? caps.secretModes : null
+  if (!receivable) return modes
+  return modes.map((m) => (receivable.includes(m.value === 'default' && configured ? configured : m.value) ? m : { ...m, label: `${m.label} ${t('nwc.noKeys')}` }))
 }
 
 // 这台电脑上某个智能体的可选档位（读它上报的那一行）。

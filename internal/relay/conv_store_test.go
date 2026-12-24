@@ -679,6 +679,11 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 	t.Setenv("KITE_RELAY_DB_POLICY", "strict")
 	pg, fixtureCtx := historyTestMySQL(t)
+	// The helper's 15s deadline suits a short fixture. This test runs longer, and once it passed
+	// every authn query through pg.ctx failed with 503, whichever subtest happened to be running.
+	var stopPG context.CancelFunc
+	pg.ctx, stopPG = context.WithCancel(context.Background())
+	t.Cleanup(stopPG)
 	ctx := context.Background()
 	type barrier struct {
 		match       func(context.Context, schedule.Statement) bool
@@ -967,7 +972,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 	// An empty table matches any table in the test database.
 	waitLock := func(t *testing.T, table, row string, finished func() bool, allowFinished ...bool) {
 		t.Helper()
-		wait, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		wait, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		for {
 			var blocked bool
@@ -1851,7 +1856,7 @@ func receiveConvPurge[T any](t *testing.T, ch <-chan T) T {
 	select {
 	case result := <-ch:
 		return result
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for purge")
 		var zero T
 		return zero

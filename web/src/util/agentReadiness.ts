@@ -1,10 +1,6 @@
 // DeepSeek 就绪检查的纯投影：relay 给的 AgentReadiness → 面板要画哪几行、「开始」能不能点、模型与深度下拉的清单。
 // 这里没有任何自己的名单：模型清单、显示名、能否看图都只认检查结果里的 catalog。
 import type { AgentReadiness, ReadinessCatalog, ReadinessItem, ReadinessItemID, ReadinessModel } from '../wire/events'
-
-/** 团队版的模型多带供应商与厂商的显示名（三层下拉）。个人版没有这两项。 */
-export type TeamReadinessModel = ReadinessModel & { provider?: string; family?: string }
-import type { ModelGroup, ModelOption } from '../api/workflows'
 import type { DSRErrorCode } from '../wire/dsrRegistry'
 import { knownCode } from './dsrFailure'
 
@@ -66,47 +62,6 @@ export function readinessView(r: AgentReadiness | null | undefined): ReadinessVi
 /** 结果有没有过期（过期后开对话前要重查一次）。 */
 export function readinessExpired(r: AgentReadiness | null | undefined, now: number): boolean {
   return !r || now >= r.expiresAt
-}
-
-/**
- * groups：relay 在模型清单里按厂商分好的组（modelOptions 那一行的 modelGroups）。就绪检查的 catalog 不带分组，换成它之后分组会丢，
- * 所以把分组按 catalog 里确有的模型筛一遍再带上；一个都对不上就当没有（界面平铺）。
- */
-export function catalogToModelOption(machineId: string, agent: string, c: ReadinessCatalog, groups?: readonly ModelGroup[]): ModelOption {
-  const seen = new Set<string>()
-  const models = c.models.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)))
-  // 团队版：模型自带供应商与厂商，三层分组直接由清单算出（供应商 → 厂商 → 模型），不依赖别处读到的分组。
-  const teamGroups = teamGroupsOf(models as TeamReadinessModel[])
-  const kept = teamGroups ?? (groups ?? []).map((g) => ({ provider: g.provider, models: g.models.filter((id) => seen.has(id)) })).filter((g) => g.models.length > 0)
-  return {
-    machineId,
-    agent,
-    online: true,
-    upgradeRequired: false,
-    supported: true,
-    readState: models.length ? 'ok' : 'never',
-    models: models.map((m) => m.id),
-    defaultModel: c.default.model,
-    modelEfforts: Object.fromEntries(models.map((m) => [m.id, [...m.efforts]])),
-    ...(kept.length ? { modelGroups: kept } : {}),
-  }
-}
-
-function teamGroupsOf(models: readonly TeamReadinessModel[]): ModelGroup[] | null {
-  if (!models.some((m) => m.provider)) return null
-  const byProvider = new Map<string, Map<string, string[]>>()
-  for (const m of models) {
-    const provider = m.provider || m.id
-    const fams = byProvider.get(provider) ?? new Map<string, string[]>()
-    const family = m.family || ''
-    fams.set(family, [...(fams.get(family) ?? []), m.id])
-    byProvider.set(provider, fams)
-  }
-  return [...byProvider.entries()].map(([provider, fams]) => {
-    const families = [...fams.entries()].filter(([f]) => f).map(([family, ids]) => ({ family, models: ids }))
-    const all = [...fams.values()].flat()
-    return families.length > 1 ? { provider, models: all, families } : { provider, models: all }
-  })
 }
 
 /** 下拉里一个模型的显示名：只用检查结果给的 label；没有就退到原值（不替它起名）。 */

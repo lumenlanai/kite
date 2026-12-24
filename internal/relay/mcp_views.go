@@ -114,8 +114,11 @@ type MCPBindingStart struct {
 }
 
 type MCPOAuthInput struct {
-	State string `json:"state"`
-	Code  string `json:"code"`
+	State     string `json:"state"`
+	Code      string `json:"code"`
+	Error     string `json:"error,omitempty"`
+	Iss       string `json:"iss,omitempty"`
+	IssuerKey string `json:"issuerKey,omitempty"`
 }
 
 type SkillToolRefView struct {
@@ -205,7 +208,9 @@ type MCPCertProblem struct {
 }
 
 type MCPErrorResponse struct {
+	UsedBy            []wire.VaultUse `json:"usedBy,omitempty"`
 	RetryAfterSec     int             `json:"retryAfterSec,omitempty"`
+	Affected          int             `json:"affected,omitempty"`
 	InstallID         string          `json:"installId,omitempty"`
 	ServiceID         string          `json:"serviceId,omitempty"`
 	NeedCore          string          `json:"needCore,omitempty"`

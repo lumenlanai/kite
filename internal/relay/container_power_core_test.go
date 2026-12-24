@@ -339,15 +339,17 @@ func TestContainerMemberStartReleasesPendingReservation(t *testing.T) {
 	reused := wire.ContainerState{ContainerID: first.ID}
 	secondView := wire.ContainerState{ContainerID: second.ID}
 	a.InitContainerRuntimeForTest()
-	caller := agentCredential{ID: "kat-fixture", Owner: owner}
+	caller := agentCredential{ID: "kat-fixture", Owner: owner, Hash: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", ExpiresAt: time.Now().Add(time.Hour)}
+	check(a.agentAuth.createCredential(ctx, caller) == nil, "register credential")
 	preview, err := a.agentStart(ctx, caller, json.RawMessage(`{"containerId":"`+secondView.ContainerID+`","idempotencyKey":"preview"}`))
 	before, _ := store.get(ctx, owner, secondView.ContainerID)
 	check(!(err != nil || before.State != "stopped"), "stopped preview", preview, err, before)
 	_, err = a.agentStart(ctx, caller, json.RawMessage(`{"containerId":"`+secondView.ContainerID+`","model":"custom"}`))
 	check(!(err == nil), "container accepted model override")
-	token := preview.(map[string]any)["confirmationToken"].(string)
-	confirmed, err := a.agentStart(ctx, caller, json.RawMessage(`{"confirmationToken":"`+token+`"}`))
-	check(!(err != nil || confirmed.(map[string]any)["containerStarting"] != true), "container confirm", confirmed, err)
+	card, _ := decodeJournalResult(preview)["decisionId"].(string)
+	_, _, err = a.finishDecision(ctx, owner, card, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web")
+	started, _ := a.approvalOf(card)
+	check(!(err != nil || started.Outcome == nil || started.Outcome.Status != "started"), "container approval", started.Outcome, err)
 	// Failure releases the pending start before the next container takes the slot.
 	_, err = service.transition(ctx, owner, secondView.ContainerID, "start_failed")
 	check(!(err != nil), err)

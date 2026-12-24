@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -63,7 +64,11 @@ type botArguments struct {
 	Timezone          string `json:"tz"`
 	TimezoneSource    string `json:"source"`
 	Text              string `json:"text"`
+	Preview           bool   `json:"preview"`
 }
+
+// botReadTimezone backs the web-only time zone read; agents use kite_bot_options and the preview.
+const botReadTimezone = "account_timezone"
 
 func (a *App) registerBotRoutes(web *gin.RouterGroup) {
 	for _, route := range []struct{ verb, path, method string }{
@@ -80,6 +85,7 @@ func (a *App) registerBotRoutes(web *gin.RouterGroup) {
 		{"GET", "/bots/:id/runs/:rid", sessiontools.BotGetRun},
 		{"GET", "/bots/:id/runs/:rid/result", sessiontools.BotReadResult},
 		{"POST", "/bots/:id/runs/:rid/follow-up", sessiontools.BotFollowUp},
+		{"GET", "/account/timezone", botReadTimezone},
 		{"POST", "/account/timezone", sessiontools.SetTimezone},
 	} {
 		web.Handle(route.verb, route.path, a.denyDemo(route.method), a.botHTTP(route.method))
@@ -107,6 +113,9 @@ func (a *App) botHTTP(method string) gin.HandlerFunc {
 				botHTTPError(c, botInvalid("limit"))
 				return
 			}
+		}
+		if method == botReadTimezone {
+			in.Timezone, in.Preview = c.GetQuery("preview")
 		}
 		actor := webActor(c)
 		if !a.isUserWebSession(c) || (c.Request.Method != http.MethodGet && !a.checkWebOrigin(c.Request)) {
@@ -148,6 +157,15 @@ func (a *App) callBotService(ctx context.Context, caller botCaller, method strin
 	if len(raw) == 0 {
 		raw = json.RawMessage("{}")
 	}
+	if method == sessiontools.BotDelete {
+		ctx = context.WithValue(ctx, botDeleteMCPKey{}, raw)
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return nil, botInvalid("arguments")
+		}
+		delete(fields, "idempotencyKey")
+		raw, _ = json.Marshal(fields)
+	}
 	if err := decodeActionArguments(raw, &in); err != nil {
 		return nil, botInvalid("arguments")
 	}
@@ -174,7 +192,15 @@ func (a *App) botDispatch(ctx context.Context, caller botCaller, method string, 
 	switch method {
 	case sessiontools.BotOptions:
 		return a.botOptions(ctx, owner)
+	case botReadTimezone:
+		if in.Preview {
+			return a.previewAccountTimezone(ctx, owner, in.Timezone)
+		}
+		return a.readTimezoneView(ctx, owner)
 	case sessiontools.SetTimezone:
+		if in.Preview {
+			return a.previewAccountTimezone(ctx, owner, in.Timezone)
+		}
 		if in.TimezoneSource == "" {
 			in.TimezoneSource = "user"
 		}
@@ -301,6 +327,9 @@ func (a *App) validateBotConfig(ctx context.Context, owner string, in *wire.BotV
 	}
 	if !groupRuneRange(in.Workdir, 1, 512) || !groupRuneRange(in.Model, 0, 120) || !groupRuneRange(in.Effort, 0, 16) {
 		return botInvalid("workdir")
+	}
+	if len(in.Model) > wire.ModelKeyMaxLen {
+		return botInvalid("model")
 	}
 	if in.Offline == "" {
 		in.Offline = "catch_up"
@@ -456,6 +485,7 @@ func (a *App) botTry(ctx context.Context, b botRow, key string, now time.Time) (
 
 func (a *App) botView(ctx context.Context, b botRow) (wire.BotView, error) {
 	view := b.BotView
+	view.Model, _ = a.readStoredModel(ctx, b.Owner, b.MachineID, b.Agent, view.Model)
 	if machine, ok := a.registry.Get(b.MachineID); ok {
 		view.AgentCap = botMachineAgent(machine, b.Agent)
 		view.MachineOnline = a.botMachineOnline(b.Owner, b.MachineID)
@@ -563,6 +593,9 @@ func (a *App) botDelete(ctx context.Context, who botCaller, in botArguments, now
 	if who.subject == "" {
 		return nil, errBotToolNotAllowed
 	}
+	if raw, ok := ctx.Value(botDeleteMCPKey{}).(json.RawMessage); ok {
+		return a.requestBotDeleteApproval(ctx, who, in.BotID, raw)
+	}
 	if in.ConfirmationToken != "" {
 		return a.confirmAgentPreviewOnce(ctx, who.subject, in.ConfirmationToken, sessiontools.BotDelete, func(_ string, p agentStartPreview) (any, error) {
 			id := p.Args.Ref
@@ -603,6 +636,78 @@ func (a *App) botDelete(ctx context.Context, who botCaller, in botArguments, now
 	return map[string]any{"name": row.Name, "runs": runs, "pendingConfirms": pending, "confirmationToken": token}, nil
 }
 
+const approvalBotDelete = "bot_delete"
+
+type botDeleteMCPKey struct{}
+
+type frozenBotDelete struct {
+	BotID    string `json:"botId"`
+	Revision uint64 `json:"revision"`
+}
+
+func (a *App) requestBotDeleteApproval(ctx context.Context, who botCaller, botID string, raw json.RawMessage) (any, error) {
+	caller, ok := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if !ok {
+		caller = agentCredential{ID: "user:" + who.owner, Owner: who.owner}
+	}
+	input, err := a.consentToolInput(ctx, caller, sessiontools.BotDelete, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, replay, err := a.lookupConsent(ctx, caller, approvalBotDelete, input)
+	if err != nil || replay != nil {
+		return replay, err
+	}
+	row, err := a.bots.get(ctx, who.owner, botID)
+	if err != nil {
+		return nil, err
+	}
+	runs, pending, err := a.botCounts(ctx, row.Owner, row.BotID)
+	if err != nil {
+		return nil, err
+	}
+	frozen := frozenBotDelete{BotID: row.BotID, Revision: row.Rev}
+	ap := actionApproval{Kind: approvalBotDelete, Payload: actionApprovalPayload{Kind: approvalBotDelete, Subject: row.Name}}
+	preview := map[string]any{"name": row.Name, "runs": runs, "pendingConfirms": pending}
+	return a.createConsent(ctx, caller, id, input, ap, frozen, preview, approvalAsk(approvalBotDelete, "", agenttext.P{"name": row.Name}), "")
+}
+
+func (a *App) executeBotDeleteApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	frozen, err := decodeFrozenApproval[frozenBotDelete](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	row, changed, err := a.bots.softDelete(ctx, d.Owner, frozen.BotID, time.Now().UTC(), frozen.Revision)
+	if errors.Is(err, errBotRevConflict) {
+		return actionApprovalOutcome{Status: "failed", Code: "preview_stale", Cause: errBotRevConflict.Error()}
+	}
+	if err != nil {
+		return approvalFailure(err)
+	}
+	if err := a.removeBotMember(ctx, row.Owner, row.Deliver.GroupID, row.GroupMemberID); err != nil {
+		return approvalFailure(err)
+	}
+	if changed {
+		a.botChanged(row, "bot.deleted")
+	}
+	return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"botId": frozen.BotID}}
+}
+
+func (a *App) reconcileBotDeleteApproval(ctx context.Context, d AgentDecision, ap actionApproval) (actionApprovalOutcome, bool) {
+	frozen, err := decodeFrozenApproval[frozenBotDelete](ap)
+	if err != nil {
+		return approvalFailure(err), true
+	}
+	row, err := a.bots.get(ctx, d.Owner, frozen.BotID)
+	if err != nil && !errors.Is(err, errBotNotFound) {
+		return actionApprovalOutcome{}, false
+	}
+	if row.DeletedAt != nil || errors.Is(err, errBotNotFound) {
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"botId": frozen.BotID}}, true
+	}
+	return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+}
+
 func (a *App) botOptions(ctx context.Context, owner string) (any, error) {
 	var machines []map[string]any
 	for _, m := range a.registry.List() {
@@ -624,9 +729,10 @@ func (a *App) botOptions(ctx context.Context, owner string) (any, error) {
 	}
 	slices.Sort(events)
 	var unavailable []string
-	tz, err := a.accountTimezone(ctx, owner)
+	zone, err := a.readTimezoneView(ctx, owner)
+	timezoneRead := err == nil
 	if err != nil {
-		tz = time.UTC
+		zone.Name = time.UTC.String()
 		unavailable = append(unavailable, "timezone")
 		a.log.Warn("bot options timezone unavailable", zap.Error(err))
 	}
@@ -650,8 +756,12 @@ func (a *App) botOptions(ctx context.Context, owner string) (any, error) {
 			}
 		}
 	}
-	out := map[string]any{"machines": machines, "groups": groups, "events": events, "timezone": tz.String(), "services": services,
+	out := map[string]any{"machines": machines, "groups": groups, "events": events, "timezone": zone.Name, "services": services,
 		"modelOptions": a.modelOptionsFor(ctx, owner), "effortOptions": a.effortOptionsFor(ctx, owner)}
+	// An unread zone says nothing about whether one is stored: false would make clients report theirs.
+	if timezoneRead {
+		out["timezoneSet"] = zone.Set
+	}
 	if len(unavailable) != 0 {
 		out["unavailable"] = unavailable
 	}
