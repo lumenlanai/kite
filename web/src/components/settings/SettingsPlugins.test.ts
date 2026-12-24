@@ -671,9 +671,9 @@ it('别处正在更新时再点更新：说明正在更新并接着看，好了�
   store = [old]
   underWay = ''
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    const r = await fake(url, init)
+    // 提交到的时候来源那边已经换了。
     if (url.endsWith(':upgrade')) nextVersion = '1.2.0'
-    return r
+    return fake(url, init)
   }))
   await expect(pluginsApi.upgrade({ ...old } as unknown as PluginView)).rejects.toBeInstanceOf(PluginUpdateChangedError)
 }, 15_000)
