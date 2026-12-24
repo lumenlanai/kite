@@ -130,23 +130,6 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 	return out, err
 }
 
-// describeDependencies adds what an app needs and what installing it would do.
-func (a *App) describeDependencies(ctx context.Context, member string, scope wire.MCPSource, manifest *addon.Manifest, out *wire.PluginInstallPreview) error {
-	if len(manifest.Dependencies) == 0 {
-		return nil
-	}
-	states, plan, err := a.dependencyPlan(withPluginIndex(ctx), member, scope, manifest)
-	if err != nil {
-		return err
-	}
-	out.Dependencies, out.Plan = states, plan
-	out.Listing.Dependencies = slices.Clone(out.Listing.Dependencies)
-	for i := range out.Listing.Dependencies {
-		out.Listing.Dependencies[i].Name = states[i].Name
-	}
-	return nil
-}
-
 func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPreview {
 	manifest := c.Manifest
 	listing := wire.PluginListing{
@@ -621,6 +604,26 @@ func (a *App) collectAddonTools(ctx context.Context, install addonInstall, servi
 				return result, mismatch
 			}
 		}
+		if forward, forwarded := manifest.Forwards[name]; forwarded {
+			// The listing only says the way in is open. What is behind it is
+			// neither compared nor remembered.
+			if slices.ContainsFunc(rows, func(row mcpCatalogTool) bool { return row.Name == forward.Tool }) {
+				for _, toolName := range slices.Sorted(maps.Keys(manifest.Tools)) {
+					definition := manifest.Tools[toolName]
+					if definition.Server != name {
+						continue
+					}
+					if reported[toolName] {
+						return result, addonProblem{Code: "mcp_input_invalid", Field: "tools." + toolName}
+					}
+					reported[toolName] = true
+					if !definition.Internal {
+						result.tools = append(result.tools, forwardedRow(install.ToolPrefix, toolName, definition, service.Scope))
+					}
+				}
+			}
+			continue
+		}
 		for _, tool := range rows {
 			definition, declared := manifest.Tools[tool.Name]
 			if reported[tool.Name] || declared && definition.Server != name {
@@ -818,11 +821,15 @@ func addonEffectiveTools(install addonInstall, service mcpService, rows []mcpCat
 		if _, exists := prior[name]; exists || slices.Contains(missing, name) {
 			continue
 		}
+		schema := tool.InputSchema // only a forwarded tool brings its own
+		if schema == nil {
+			schema = json.RawMessage(`{"type":"object"}`)
+		}
 		out = append(out, mcpCatalogTool{
 			Name: name, ExposedName: install.ToolPrefix + "_" + name,
 			Title: addOnLabel(tool.Label), Description: addOnLabel(tool.Description),
 			Access: "open", Risk: tool.Risk, ReadOnly: tool.Risk == "read",
-			InputSchema: json.RawMessage(`{"type":"object"}`),
+			InputSchema: schema,
 		})
 	}
 	return out, nil
@@ -879,6 +886,8 @@ type addonProblem struct {
 	Use           string
 	// AvailableVersion names the newer version that replaces a revoked one.
 	AvailableVersion string
+	// CurrentVersion is the version a conditional write lost to.
+	CurrentVersion *int64
 }
 
 func (e addonProblem) Error() string { return e.Code }

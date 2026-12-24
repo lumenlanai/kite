@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +70,9 @@ func addonHTTPResult(c *gin.Context, value any, err error) {
 	if problem.AvailableVersion != "" {
 		body["availableVersion"] = problem.AvailableVersion
 	}
+	if problem.CurrentVersion != nil {
+		body["currentVersion"] = *problem.CurrentVersion
+	}
 	c.JSON(status, body)
 }
 
@@ -81,6 +85,8 @@ func addonAgentMessage(problem addonProblem, locale agenttext.Locale) string {
 			agenttext.P{"version": strings.TrimPrefix(problem.NeedCore, "v")})
 	case problem.Code == "plugin_protocol_unsupported":
 		return agenttext.T(locale, "mcp.error.plugin_protocol_unsupported.latest", nil)
+	case problem.CurrentVersion != nil:
+		return agenttext.T(locale, "mcp.error."+problem.Code, agenttext.P{"version": strconv.FormatInt(*problem.CurrentVersion, 10)})
 	case problem.Field != "url":
 		return ""
 	}
@@ -103,10 +109,13 @@ func addonHTTPStatus(code string) int {
 		return http.StatusServiceUnavailable
 	case "plugin_protocol_unsupported", "plugin_signature_invalid", "plugin_package_mismatch",
 		"plugin_revoked", "plugin_run_location_not_allowed", "plugin_kind_unsupported", "mcp_service_managed_by_plugin", "mcp_op_moved", "mcp.tool_renamed",
-		"plugin_app_uses_forbidden", "plugin_requires_unsupported", "plugin_local_unreadable", "plugin_dependency_nested":
+		"plugin_app_uses_forbidden", "plugin_requires_unsupported", "plugin_local_unreadable", "plugin_dependency_nested",
+		"app_data_reserved", "secret_like_content":
 		return http.StatusUnprocessableEntity
-	case "plugin_prefix_taken", "plugin_already_installed", "plugin_preview_stale":
+	case "plugin_prefix_taken", "plugin_already_installed", "plugin_preview_stale", "app_data_conflict":
 		return http.StatusConflict
+	case "app_data_too_large":
+		return http.StatusRequestEntityTooLarge
 	default:
 		return mcpWebStatus(code)
 	}

@@ -20,6 +20,7 @@
     "app-connect.revoke",
     "app-connect.rotate",
     "app.call_undeclared",
+    "app.data_set",
     "archive.clear",
     "attach.close",
     "attach.control",

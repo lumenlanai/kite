@@ -41,6 +41,16 @@ var appCoreTools = map[string]bool{
 	sessiontools.GetPlugin:          true,
 	"kite_list_servers":             true,
 	"kite_get_server":               true,
+	sessiontools.GetAppData:         true,
+	sessiontools.SetAppData:         true,
+}
+
+// appSelfTools only ever touch the calling application itself, so an
+// application from any source may use them.
+var appSelfTools = map[string]bool{
+	sessiontools.GetAppData: true,
+	sessiontools.SetAppData: true,
+	sessiontools.GetPlugin:  true,
 }
 
 type appRateWindow struct {
@@ -85,7 +95,7 @@ func (a *App) validateAddonAppManifest(m *addon.Manifest, source wire.PluginSour
 	}
 	if source != "builtin" {
 		for _, selector := range m.App.Uses {
-			if selector == "self:*" {
+			if name, ok := strings.CutPrefix(selector, "kite:"); selector == "self:*" || ok && appSelfTools[appCoreToolName(name)] {
 				continue
 			}
 			if strings.HasPrefix(selector, "kite:") || strings.HasPrefix(selector, "category:") {
@@ -168,7 +178,7 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 			}
 		case strings.HasPrefix(selector, "kite:"):
 			name := appCoreToolName(strings.TrimPrefix(selector, "kite:"))
-			if appCoreTools[name] && a.isBuiltinInstall(install) {
+			if appSelfTools[name] || appCoreTools[name] && a.isBuiltinInstall(install) {
 				out[name] = appToolTarget{core: true}
 			}
 		case selector == "category:ops":

@@ -429,6 +429,23 @@ func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPS
 	return states, plan, nil
 }
 
+// describeDependencies adds what an app needs and what installing it would do.
+func (a *App) describeDependencies(ctx context.Context, member string, scope wire.MCPSource, manifest *addon.Manifest, out *wire.PluginInstallPreview) error {
+	if len(manifest.Dependencies) == 0 {
+		return nil
+	}
+	states, plan, err := a.dependencyPlan(withPluginIndex(ctx), member, scope, manifest)
+	if err != nil {
+		return err
+	}
+	out.Dependencies, out.Plan = states, plan
+	out.Listing.Dependencies = slices.Clone(out.Listing.Dependencies)
+	for i := range out.Listing.Dependencies {
+		out.Listing.Dependencies[i].Name = states[i].Name
+	}
+	return nil
+}
+
 // planChangesPlugins reports whether a plan installs, updates or enables
 // anything, which the person has to see and confirm.
 func planChangesPlugins(plan []wire.PluginPlanStep) bool {

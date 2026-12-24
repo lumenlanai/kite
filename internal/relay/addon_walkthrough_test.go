@@ -209,6 +209,10 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		call(sessiontools.OpenApp, gin.H{"name": "loopagent"}, &opened)
 		mcpCheck.Equal(t, "/apps/loopagent", opened["url"])
 		mcpCheck.True(t, opened["appState"] == nil, opened)
+		var written, data wire.AppData
+		call(sessiontools.SetAppData, gin.H{"app": "loopagent", "key": "board", "value": "main", "expectedVersion": 0}, &written)
+		call(sessiontools.GetAppData, gin.H{"app": "loopagent"}, &data)
+		mcpCheck.True(t, written.Version == 1 && data.Version == 1 && string(data.Values["board"]) == `"main"`, data)
 	})
 	t.Run("J11 agent connects an account", func(t *testing.T) {
 		capp, crouter, cdaemon := setupMCP(t)
