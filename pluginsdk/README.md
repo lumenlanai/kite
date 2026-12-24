@@ -43,3 +43,31 @@ the same user are not isolated from each other.
 `devhost.Serve` reads the token from `KITE_DEVHOST_TOKEN`. Your plugin runs in
 the same process there, so use a test account. `contract.Run` never reaches the
 network: set `Options.Upstream` to a fake service.
+
+## What a confirmation card is about
+
+A tool without a `previewTool` can name, in protocol 1.3, where to read the
+words for what a call is about, so that the card shows them instead of an
+identifier:
+
+```json
+"remove_criterion": {
+  "subject": { "tool": "get_milestone", "path": "closeCriteria[code={code}].text" }
+}
+```
+
+- `tool` is a `read` tool of the same plugin that is not internal. It receives
+  the arguments of the call whose names both input schemas declare; when one it
+  requires is missing, nothing is read.
+- `path` leads into its `structuredContent`. Fields are joined by `.`, and
+  `field[key={argument}]` picks the first element of a list whose `key` equals
+  that argument of the call, which the input schema of this tool must declare.
+  There is no other syntax.
+- The card shows at most 200 characters on one line. It is read once, when the
+  card opens, within 10 seconds.
+- Without a subject, or when it cannot be read, the card lists the readable
+  arguments under the `title` (or first sentence of the `description`) their
+  input schema gives them.
+- Changing a subject counts as widening what an upgrade may do.
+
+A subject cannot be combined with `previewTool`.

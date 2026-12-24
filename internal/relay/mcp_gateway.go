@@ -633,14 +633,15 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 		call.Status = ""
 		return nil, a.mcpServiceError(state, err), nil
 	}
-	result, executionErr := a.executeOpsTool(ctx, *call, service, tool, normalized, identity.en)
-	if err := a.recordOpsOutcome(ctx, call, result, executionErr, "running"); err != nil {
+	result, executionErr := a.runOpsTool(ctx, *call, service, tool, normalized, identity.en)
+	record := boundOpsResult(result, identity.en, opsResultMaxBytes)
+	if err := a.recordOpsOutcome(ctx, call, record, executionErr, "running"); err != nil {
 		return nil, a.mcpServiceError(state, err), nil
 	}
-	if executionErr != nil {
+	if executionErr != nil && !opsRelayed(executionErr) {
 		return nil, a.mcpServiceError(state, executionErr), nil
 	}
-	return call.Result, nil, nil
+	return boundOpsResult(result, identity.en, opsAgentResultMaxBytes), nil, nil
 }
 
 // appReplayOpsCall returns the first outcome for one application call key.

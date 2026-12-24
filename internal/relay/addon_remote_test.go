@@ -19,6 +19,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -97,6 +98,7 @@ func TestRemoteAddonUsesFirstPartyTicket(t *testing.T) {
 	mcpCheck.Equal(t, "mcp_access_revoked", mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, call).ErrorCode)
 	testForwardedPlugin(t, app, router)
 	testSeparateSignIns(t, app, router)
+	testForwardedAnswers(t, app, router, daemon)
 }
 
 // installOfficialFixture previews a signed fixture by name, as the catalog does.
@@ -168,6 +170,98 @@ func testForwardedPlugin(t *testing.T, app *App, router *gin.Engine) {
 	serveSignedAddonFixture(t, app, "official", "1.2.0", declared, options)
 	_, err = app.upgradeAddon(t.Context(), "user-alice", hub.InstallID, "1.2.0", "", false)
 	mcpCheck.Equal(t, "plugin_preview_stale", mcpFailureCode(err))
+}
+
+// What an agent gets back through a forwarding plugin: the product's own words
+// when it refuses, and a card that says what is about to change.
+func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *wsConn) {
+	t.Helper()
+	const board = `"boardId":{"type":"string"}`
+	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"description":{"zh":"总入口","en":"One entry"},"forwards":{"main":{"tool":"call_tool","nameField":"name","argumentsField":"arguments"}}`,
+		addonFixtureOptions{name: "hubtwo", prefix: "hubtwo", protocol: "1.3",
+			servers: `{"main":{"type":"streamable-http","url":"https://hubtwo.example/mcp"}}`,
+			assets:  map[string][]byte{"skills/hubtwo/SKILL.md": []byte("# Hub\n")},
+			tools: `{"get_board":{"server":"main","risk":"read","upstream":"v_get","inputSchema":{"type":"object","properties":{` + board + `},"required":["boardId"]},"label":{"en":"Board"}},
+				"remove_rule":{"server":"main","risk":"write","confirmWrite":true,"upstream":"v_remove","subject":{"tool":"get_board","path":"rules[code={code}].text"},
+					"inputSchema":{"type":"object","properties":{` + board + `,"code":{"type":"string"}}},"label":{"en":"Remove a rule"}},
+				"retitle":{"server":"main","risk":"write","confirmWrite":true,"upstream":"v_retitle","label":{"en":"Retitle"},
+					"inputSchema":{"type":"object","properties":{` + board + `,"title":{"type":"string","title":"New title"},"note":{"type":"string","description":"Why. More."},"force":{"type":"boolean","title":"Force"}}}}}`})
+	rule := "Ship only\nafter review"
+	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(request *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(request.Body)
+		mcpCheck.NoError(t, err)
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		var in struct {
+			Method string
+			Params struct {
+				Arguments struct {
+					Name      string
+					Arguments struct{ BoardID string }
+				}
+			}
+		}
+		mcpCheck.NoError(t, json.Unmarshal(body, &in))
+		if in.Method != "tools/call" {
+			return (&signInProvider{}).RoundTrip(request)
+		}
+		name, id := in.Params.Arguments.Name, in.Params.Arguments.Arguments.BoardID
+		result := gin.H{"content": []gin.H{{"type": "text", "text": "done"}}, "structuredContent": gin.H{"rules": []gin.H{{"code": "R1", "text": rule}}}}
+		code := map[string]string{"v_get archived": "board_archived", "v_get gone": "not_found", "v_remove locked": "rule_locked"}[name+" "+id]
+		if code != "" {
+			result = gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": "refused: " + code}}, "structuredContent": gin.H{"code": code, "hint": "ask an owner"}}
+		}
+		return signInReply(http.StatusOK, gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
+	})
+	hub := installOfficialFixture(t, router, "hubtwo")
+	awaitAddonActive(t, app, hub.InstallID)
+	agent := func(method string, args any) string {
+		reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", method, args)
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message, string(reply.Detail))
+		return string(reply.Data)
+	}
+	call := func(tool, args string) string {
+		return agent(wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "hubtwo_" + tool, Arguments: json.RawMessage(args)})
+	}
+	recorded := func(want string) {
+		var code string
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(),
+			"SELECT code FROM ops_calls WHERE service_id=? AND status='failed' AND code=? LIMIT 1", hub.ServiceID, want).Scan(&code))
+	}
+	for id, code := range map[string]string{"archived": "board_archived", "gone": "not_found"} {
+		answer := call("get_board", `{"boardId":"`+id+`"}`)
+		for _, part := range []string{`"isError":true`, "refused: " + code, "ask an owner", "以下内容来自第三方服务"} {
+			mcpCheck.Contains(t, answer, part)
+		}
+	}
+	recorded("ops_upstream_rejected")
+	recorded("not_found")
+
+	card := func(tool, args string) wire.OpsNeedsConfirmation {
+		var out struct {
+			Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
+		}
+		mcpCheck.NoError(t, json.Unmarshal([]byte(call(tool, args)), &out))
+		mcpCheck.True(t, out.Structured.Preview != nil, tool, args)
+		return out.Structured
+	}
+	unknown := []wire.LocalText{opsPolicyText("ops.card.unknown", nil)}
+	// The read fails and nothing else in the call means anything to a person.
+	mcpCheck.Equal(t, unknown, card("remove_rule", `{"boardId":"archived","code":"R1"}`).Preview.Lines)
+	mcpCheck.Equal(t, unknown, card("retitle", `{"boardId":"b1","force":true}`).Preview.Lines)
+	mcpCheck.Equal(t, []wire.LocalText{{ZH: "Why：tidy", EN: "Why: tidy"}, {ZH: "New title：Next up", EN: "New title: Next up"}},
+		card("retitle", `{"boardId":"b1","title":"Next\nup","note":"tidy","force":true}`).Preview.Lines)
+
+	about := []wire.LocalText{{ZH: "要处理的是：「Ship only after review」", EN: `This is about: "Ship only after review"`}}
+	pending := card("remove_rule", `{"boardId":"locked","code":"R1"}`)
+	mcpCheck.Equal(t, about, pending.Preview.Lines)
+	// The card keeps its words when the product's change before the answer.
+	rule = "Reworded"
+	answered := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
+	mcpCheck.Contains(t, answered.Body.String(), "ops_upstream_rejected")
+	later := agent(sessiontools.GetOpsCall, gin.H{"callId": pending.CallID})
+	for _, part := range []string{"refused: rule_locked", "ask an owner", "Ship only after review", `"status":"failed"`} {
+		mcpCheck.Contains(t, later, part)
+	}
 }
 
 // sharedClientFixture is a deployment that registered one client with the

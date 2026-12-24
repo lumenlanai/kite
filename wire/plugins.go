@@ -38,7 +38,7 @@ type PluginCredentials struct {
 
 type PluginRiskChange struct {
 	Tool  string `json:"tool"`
-	Field string `json:"field"` // risk|confirmWrite|previewTool|internal|server
+	Field string `json:"field"` // risk|confirmWrite|previewTool|subject|internal|server
 	From  string `json:"from"`
 	To    string `json:"to"`
 }
