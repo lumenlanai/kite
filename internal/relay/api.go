@@ -974,8 +974,15 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 	if prepared.PhaseLegacy {
 		resumeRunID = "" // a legacy lifecycle never carries a runId (R1)
 	}
+	resolve := a.permissionResumeResolves(sess.MachineID, auditExtra)
+	if mode == "" {
+		if last := a.lastChosenPermission(sess); last != "" {
+			mode, resolve = last, true
+			a.keepResumedPermission(sess, last)
+		}
+	}
 	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode, Purpose: purpose}
-	resume.PermissionResolve = a.permissionResumeResolves(sess.MachineID, auditExtra)
+	resume.PermissionResolve = resolve
 	if sess.DispatchedBySession != "" || sess.DispatchedByCredential != "" {
 		resume.NativeTimers = a.nativeTimersFor(sess.MachineID)
 	}

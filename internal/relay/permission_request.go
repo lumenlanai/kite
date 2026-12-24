@@ -113,6 +113,58 @@ func permissionUnchanged(s Session, target wire.PermissionMode) bool {
 	return o != nil && o.PermissionTracked != nil && *o.PermissionTracked && o.PermissionLive == o.Permission
 }
 
+// lastChosenPermission 是续接一个已结束的 Claude Code 对话时要改用的档：用户最后在终端里换成、与启动时不同的那一档。
+// 空 = 沿用启动时的档。比启动时更宽的，只在机主自己开的对话里、不超出这台电脑设的档时才用，与智能体申请换档同一把尺。
+func (a *App) lastChosenPermission(s Session) wire.PermissionMode {
+	o := s.RuntimeOptions
+	if wire.VendorOf(s.Vendor) != "claude-code" || o == nil || o.PermissionTracked == nil || !*o.PermissionTracked ||
+		o.PermissionLive == "" || o.PermissionLive == o.Permission {
+		return ""
+	}
+	if r := s.PermissionRecord; r != nil && (r.Pending != nil || r.Last != nil && r.Last.State == wire.PermissionRequestUnconfirmed) {
+		return ""
+	}
+	conn, online := a.hub.DaemonConn(s.MachineID)
+	caps := a.reportedDispatchCaps(s.MachineID, s.Agent)
+	if !online || !conn.sessionResumeModeV2Cap || caps == nil || !slices.Contains(caps.PermissionModes, o.PermissionLive) {
+		return ""
+	}
+	last := wire.PermissionMode(o.PermissionLive)
+	if wire.PermissionModeNoWider(s.Vendor, o.PermissionLive, o.Permission) {
+		return last
+	}
+	if owner, err := a.ownsMachineStrictChecked(s.StartedBy, s.MachineID); err != nil || !owner {
+		return ""
+	}
+	scope, active, err := a.effectiveScope(s.StartedBy, s.MachineID)
+	if err != nil || !active {
+		return ""
+	}
+	limit := permissionModeFromScope(scope, s.Agent, false)
+	if limit == "" || limit == permissionModeDefault {
+		limit = wire.PermissionMode(wire.PermissionModeDefaultReference(s.Vendor))
+	}
+	if !wire.PermissionModeNoWider(s.Vendor, o.PermissionLive, string(limit)) {
+		return ""
+	}
+	return last
+}
+
+// keepResumedPermission 让换过档的对话续接后显示这次用的档，而不是更早换成过的那一档。
+func (a *App) keepResumedPermission(s Session, mode wire.PermissionMode) {
+	a.permissionRequestMu.Lock()
+	defer a.permissionRequestMu.Unlock()
+	current, ok := a.sessions.Get(s.ID)
+	if !ok || current.PermissionRecord == nil || current.PermissionRecord.Approved == "" || current.PermissionRecord.Approved == mode {
+		return
+	}
+	record := *current.PermissionRecord
+	record.Approved = mode
+	if err := a.sessions.SetPermissionRecord(s.ID, &record); err != nil {
+		a.log.Warn("续接时更新权限记录失败", zap.String("session", s.ID), zap.Error(err))
+	}
+}
+
 // canSwitchPermission 是「谁能换」的唯一判定：本人网页登录，且这个账号换得了这个对话。查归属出错按不能换。
 func (a *App) canSwitchPermission(identity Identity, session Session) bool {
 	if !a.isUserWebIdentity(identity) {

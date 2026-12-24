@@ -45,11 +45,13 @@ type Options struct {
 	Vendor    string
 	Version   string
 	// Epoch 缺省取随机串；整体重建（daemon 重启、换文件、降级）时由调用方给新的。
-	Epoch          string
-	Sink           func(wire.ConvDelta)
-	TurnSink       func(wire.ConvTurn)
-	PromptSink     func(promptID string, atMs int64)
-	UserFactSink   func([]UserFact)
+	Epoch        string
+	Sink         func(wire.ConvDelta)
+	TurnSink     func(wire.ConvTurn)
+	PromptSink   func(promptID string, atMs int64)
+	UserFactSink func([]UserFact)
+	// PermissionSink 收终端当前的权限档，取智能体自己记录里的叫法。
+	PermissionSink func(mode string)
 	ModelErrorSink func(ModelError)
 	ShapeSink      func(wire.ConvShape)
 	SubtaskSink    func(wire.ConvSubtaskSummary)
@@ -103,6 +105,7 @@ type Projection struct {
 	processExited      bool
 	bodies             []ConvBody
 	userFacts          []UserFact
+	permission         string // 待上报的权限档，同一批里后写的为准
 
 	srcPath string // 当前读的记录文件，配对的偏移比较用
 	// nativeQueued：智能体自己的输入排队里还有几句（Claude 记录里的 queue-operation 累计：enqueue +1，
@@ -591,7 +594,7 @@ func (p *Projection) resetLocked(epoch string) {
 	p.modelErrors = nil
 	p.lateApprovalResults = nil
 	p.bodies = nil
-	p.userFacts = nil
+	p.userFacts, p.permission = nil, ""
 }
 
 // Epoch 与 Rev 给读取器在整体重建后判断用。
@@ -741,6 +744,7 @@ type outbox struct {
 	ingest              *IngestProgress
 	bodies              []ConvBody
 	userFacts           []UserFact
+	permission          string
 }
 
 // takeOutLocked 在锁内取出待送的包并领一个序号。取号后必须在解锁后配对调一次 deliver：
@@ -759,6 +763,7 @@ func (p *Projection) takeOutLocked() outbox {
 	}
 	p.bodies = nil
 	o.userFacts, p.userFacts = p.userFacts, nil
+	o.permission, p.permission = p.permission, ""
 	if p.opt.SubtaskSink != nil {
 		summary := p.subtasksLocked()
 		if p.lastSubtaskSummary == nil || *p.lastSubtaskSummary != summary {
@@ -817,6 +822,9 @@ func (p *Projection) deliver(o outbox) {
 func (p *Projection) send(o outbox) {
 	if len(o.userFacts) != 0 && p.opt.UserFactSink != nil {
 		p.opt.UserFactSink(o.userFacts)
+	}
+	if o.permission != "" {
+		p.opt.PermissionSink(o.permission)
 	}
 	if o.subtasks != nil && p.opt.SubtaskSink != nil {
 		p.opt.SubtaskSink(*o.subtasks)

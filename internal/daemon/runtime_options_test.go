@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,6 +167,53 @@ func TestClaudeNativeOptionsReadback(t *testing.T) {
 		if started.RuntimeOptions == nil || started.RuntimeOptions.Effort != "medium" || started.RuntimeOptions.Source != "user_switch" {
 			t.Fatalf("stale reconnect readback: %+v", started)
 		}
+	}
+}
+
+// 在终端的确认框里换了权限档：记录里读到什么就上报什么，每次变化恰好一帧；续接挂上的旧记录不算数。
+func TestClaudePermissionReadback(t *testing.T) {
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
+	const sid, vendor = "s-permission", "claude-code"
+	var mu sync.Mutex
+	var got []string
+	sup := NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) {
+		var ev wire.SessionRuntimeOptions
+		if f.Type != wire.TypeSessionRuntimeOptions || f.Decode(&ev) != nil || ev.Options.PermissionTracked == nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, fmt.Sprintf("%s %v", ev.Options.PermissionLive, *ev.Options.PermissionTracked))
+	}, nil, zap.NewNop())
+	ps := &ptySession{sessionID: sid, sup: sup}
+	ps.configureConv(vendor)
+	meta := sessionMeta{vendor: vendor, permissionMode: "manual"}
+	sup.sessions[sid], sup.sessMeta[sid] = ps, meta
+	if err := sup.bindArbiterRun(sid, vendor, "run-permission", ""); err != nil {
+		t.Fatal(err)
+	}
+	sup.prepareRuntimeOptions(sid, meta, false, true)
+	tail := &claudeTodoTailer{sup: sup, sess: ps, sessionID: sid, state: newClaudeTodoState()}
+	prompt := func(uuid, parent, mode string, at time.Time) string {
+		return fmt.Sprintf(`{"parentUuid":%s,"isSidechain":false,"promptId":"p-%s","type":"user","message":{"role":"user","content":"继续"},"uuid":%q,"timestamp":%q,"permissionMode":%q,"origin":{"kind":"human"},"userType":"external"}`,
+			parent, uuid, uuid, at.UTC().Format(time.RFC3339Nano), mode)
+	}
+	line := func(mode string) string {
+		return fmt.Sprintf(`{"type":"permission-mode","permissionMode":%q,"sessionId":"native-permission"}`, mode)
+	}
+	for _, row := range []string{
+		prompt("u0", "null", "bypassPermissions", time.Now().Add(-time.Hour)), line("bypassPermissions"),
+		prompt("u1", `"u0"`, "default", time.Now().Add(time.Second)), line("default"),
+		line("auto"), line("auto"),
+		line("default"),
+		line("someFutureMode"),
+	} {
+		tail.feed([]byte(row + "\n"))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"manual true", "auto true", "manual true", " false"}; !slices.Equal(got, want) {
+		t.Fatalf("权限读回 = %q，应为 %q", got, want)
 	}
 }
 
