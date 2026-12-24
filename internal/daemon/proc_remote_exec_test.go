@@ -746,9 +746,9 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			ws := t.TempDir()
 			fake := filepath.Join(t.TempDir(), "grok")
 			script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.116'; exit 0; fi\n: > started\nsleep 2\n: > survived\n"
-			agent := "grok"
+			agent, bin := "grok", "grok"
 			if name == "from another machine" {
-				agent, script = "claude", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.335'; exit 0; fi\necho \"$*\" > argv\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n"
+				agent, bin, script = "claude", "claude-code", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.335'; exit 0; fi\necho \"$*\" > argv\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n"
 			}
 			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
@@ -788,7 +788,7 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			}))
 			defer server.Close()
 			link := NewRelayLink(ctx, &Config{MachineID: "m-target", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: ws,
-				Heartbeat: 50 * time.Millisecond, AgentBins: map[string]AgentSpec{agent: {Bin: fake}}}, zap.NewNop())
+				Heartbeat: 50 * time.Millisecond, AgentBins: map[string]AgentSpec{bin: {Bin: fake}}}, zap.NewNop())
 			done := make(chan error, 1)
 			go func() { done <- link.ConnectOnce(ctx) }()
 			defer func() { cancel(); <-done }()
