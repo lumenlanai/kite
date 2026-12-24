@@ -47,6 +47,9 @@ type botStore struct {
 	months       map[[2]string]botMonth
 	timezones    map[string]accountTimezoneRow
 	eventCursors map[string]uint64
+	// 测试缝：读任务之后插入并发动作、让读运行出错。
+	afterGet     func()
+	runReadFault func(botRunRow) error
 }
 
 func newBotStore(pg *MySQLStore) *botStore {
@@ -294,6 +297,9 @@ func (s *botStore) bot(ctx context.Context, tx *sql.Tx, owner, id string, includ
 }
 
 func (s *botStore) get(ctx context.Context, owner, id string) (botRow, error) {
+	if s.afterGet != nil {
+		defer s.afterGet() // 解锁之后才跑
+	}
 	if s.db == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -446,7 +452,11 @@ func (s *botStore) getRun(ctx context.Context, owner, id string) (botRunRow, err
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
-	return s.run(ctx, nil, owner, id)
+	r, err := s.run(ctx, nil, owner, id)
+	if err == nil && s.runReadFault != nil {
+		err = s.runReadFault(r)
+	}
+	return r, err
 }
 
 func (s *botStore) saveRun(ctx context.Context, tx *sql.Tx, row botRunRow) error {

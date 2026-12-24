@@ -483,8 +483,11 @@ func (a *App) botUpdate(ctx context.Context, who botCaller, old botRow, in botAr
 		}
 	}
 	a.botChanged(row, "bot.changed")
-	if old.Files == wire.BotFilesWrite && row.Files != wire.BotFilesWrite {
-		if err := a.stopBotWriteRun(ctx, old); err != nil {
+	if old.Files == wire.BotFilesWrite && (row.Files != wire.BotFilesWrite || row.MachineID != old.MachineID) {
+		// 运行取提交后那一行的（提交前刚开跑的也算），电脑仍是改之前那台。
+		running := old
+		running.ActiveRunID = row.ActiveRunID
+		if err := a.stopBotWriteRun(ctx, running); err != nil {
 			return nil, err
 		}
 		if row, err = a.bots.get(ctx, row.Owner, row.BotID); err != nil {
@@ -892,14 +895,8 @@ func (a *App) requestBotWriteApproval(ctx context.Context, who botCaller, tool s
 	if err != nil {
 		return nil, err
 	}
-	frozen := frozenBotWrite{Config: view}
-	if tool == sessiontools.BotUpdate {
-		row, err := a.bots.get(ctx, who.owner, view.BotID)
-		if err != nil {
-			return nil, err
-		}
-		frozen.BotID, frozen.Revision = row.BotID, row.Rev
-	}
+	// 版本号用 check 核对过的那个：发卡前本人又改过的话，同意时按过期处理。新建时两项都是空的。
+	frozen := frozenBotWrite{BotID: view.BotID, Revision: view.Rev, Config: view}
 	machine := a.machineDisplayName(view.MachineID)
 	variant := "create"
 	if tool == sessiontools.BotUpdate {

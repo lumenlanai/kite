@@ -234,30 +234,40 @@ func (a *App) stopBotWriteRun(ctx context.Context, old botRow) error {
 		if !writes || (r.State != "queued" && r.State != "running") {
 			return nil
 		}
-		if err := a.finishBotRun(ctx, r, "failed", botReasonStopped, "", nil, nil, a.botNow()); err != nil {
+		recorded := false
+		err = a.finishBotRun(ctx, r, "failed", botReasonStopped, "", nil, nil, a.botNow(), func(stopped botRunRow) {
+			recorded = true
+			a.cancelBotCall(stopped, old.MachineID)
+		})
+		if err != nil || recorded {
 			return err
-		}
-		if current, err := a.bots.getRun(ctx, old.Owner, r.RunID); err == nil && current.State == "failed" {
-			if current.Reason == botReasonStopped {
-				a.cancelBotCall(current, old.MachineID)
-			}
-			return nil
 		}
 	}
 	return nil
 }
 
-// botRunWanted：发请求前重读任务，已经停了就不发。
-func (a *App) botRunWanted(ctx context.Context, owner, runID string) bool {
+// botRunWanted：发请求前重读任务，已经停了就不发。读不到不算停下，错误原样带回。
+func (a *App) botRunWanted(ctx context.Context, owner, runID string) (bool, error) {
 	r, err := a.bots.getRun(ctx, owner, runID)
 	if err != nil || r.State != "running" {
-		return false
+		return false, botGoneIsNil(err)
 	}
 	if r.Files != wire.BotFilesWrite {
-		return true
+		return true, nil
 	}
 	b, err := a.bots.get(ctx, owner, r.BotID)
-	return err == nil && b.State == "enabled" && b.Files == wire.BotFilesWrite
+	if err != nil {
+		return false, botGoneIsNil(err)
+	}
+	return b.State == "enabled" && b.Files == wire.BotFilesWrite, nil
+}
+
+// botGoneIsNil：确实查无此行是答案，不是读取出错。
+func botGoneIsNil(err error) error {
+	if errors.Is(err, errBotNotFound) {
+		return nil
+	}
+	return err
 }
 
 // botReasonText 把运行原因码写成账号语言的一句话，用于通知正文；认不得的码给通用说法。
@@ -309,7 +319,8 @@ func (a *App) botPrompt(ctx context.Context, b botRow, r botRunRow, cap wire.Age
 	return prompt.String()
 }
 
-func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text string, cost *int64, unapplied []string, now time.Time) error {
+// recorded 在结果一落库时就调用：叫停进程不能等收尾做完，收尾可能出错或被请求中断打断。
+func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text string, cost *int64, unapplied []string, now time.Time, recorded ...func(botRunRow)) error {
 	var resultRef string
 	text = strings.TrimSpace(redact.String(text))
 	allOK := false
@@ -350,6 +361,9 @@ func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text
 	})
 	if err != nil || !changed {
 		return err
+	}
+	for _, then := range recorded {
+		then(updated)
 	}
 	a.botRunChanged(updated)
 	if state == "delivering" {
@@ -524,9 +538,13 @@ func (a *App) recoverBotRuns(ctx context.Context, now time.Time, takeover bool) 
 				a.endBotACPSession(r)
 			}
 			// 先记结果再叫停：取消会叫醒还在等回话的一方，它不能抢先把这次记成「已停下」。
-			err = a.retryBotRun(ctx, r, "bot_daemon_lost", now, true)
-			if err == nil && r.Files == wire.BotFilesWrite && getErr == nil {
-				a.cancelBotCall(r, b.MachineID)
+			if r.Files == wire.BotFilesWrite && getErr == nil {
+				// 能改文件的运行不重试，直接判没跑成。
+				err = a.finishBotRun(ctx, r, "failed", "bot_daemon_lost", "", nil, nil, now, func(lost botRunRow) {
+					a.cancelBotCall(lost, b.MachineID)
+				})
+			} else {
+				err = a.retryBotRun(ctx, r, "bot_daemon_lost", now, true)
 			}
 		}
 		if err != nil {

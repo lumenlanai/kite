@@ -2741,6 +2741,10 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				}
 				return
 			}
+			if req.OriginMachineID != "" {
+				// 别的电脑经服务端转来的请求不带放行权限：旧服务端（0.52）会原样转发这两项。
+				req.PermissionMode, req.ToolProfile = "", ""
+			}
 			l.admitRemoteAgent(req)
 			go l.handleRemoteAgent(req, receivedAt)
 		}

@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -14,6 +16,28 @@ import (
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )
+
+// botReleaseFails 让收尾里的交还名额出错。
+type botReleaseFails struct{ ActionRuntimeRepo }
+
+func (r botReleaseFails) TryAcquireSubjectClaim(ctx context.Context, claim ResourceClaim, now time.Time) (bool, error) {
+	return r.ActionRuntimeRepo.(botClaimRepository).TryAcquireSubjectClaim(ctx, claim, now)
+}
+
+func (botReleaseFails) ReleaseSubjectClaim(context.Context, string, string) error {
+	return errors.New("release failed")
+}
+
+// botCancels 取出连接上收到的叫停编号。
+func botCancels(dc *wsConn) (ids []string) {
+	for _, frame := range collectDaemonFrames(dc) {
+		var cancel wire.RemoteAgentCancel
+		if frame.Type == wire.TypeRemoteAgentCancel && frame.Decode(&cancel) == nil {
+			ids = append(ids, cancel.ReqID)
+		}
+	}
+	return ids
+}
 
 type botTestClock struct {
 	value atomic.Int64
@@ -291,8 +315,33 @@ func TestBotRunStateFlow(t *testing.T) {
 		}
 		return len(items)
 	}
+	// 发请求前读不出任务状态：记成没跑成并通知，不当成用户停了。
 	collectDaemonFrames(daemon)
 	before := failures()
+	api.json(http.MethodPost, tryPath, map[string]string{"idemKey": "unreadable"}, &try)
+	unreadable := make(chan struct{})
+	a.bots.runReadFault = func(r botRunRow) error {
+		if r.RunID != try.Run.RunID || r.ReqID == "" {
+			return nil
+		}
+		a.bots.runReadFault = nil
+		close(unreadable)
+		return errors.New("store unavailable")
+	}
+	a.botsTick(t.Context())
+	<-unreadable
+	if failed := botWaitForRun(t, a, try.Run.RunID, "failed"); failed.Reason == "stopped" {
+		t.Fatalf("unreadable run recorded as stopped: %+v", failed)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for failures() == before && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := failures() - before; got != 1 {
+		t.Fatalf("unreadable run notifications = %d, want 1", got)
+	}
+	collectDaemonFrames(daemon)
+	before = failures()
 	api.json(http.MethodPost, "/v1/bots/"+writer.BotID+"/try", map[string]string{"idemKey": "write-once"}, &try)
 	id = try.Run.RunID
 	a.botsTick(t.Context())
@@ -437,10 +486,96 @@ func TestBotFileAccessFromAgentTools(t *testing.T) {
 	if got := get(); got.Brief != "只删日志" {
 		t.Fatalf("stale card overwrote the user's edit: %+v", got)
 	}
+	// 本人恰好在发卡途中存了一版：卡上是核对过的旧版本，同意后同样按过期处理。
+	current = get()
+	mine = current
+	mine.Brief = "只删缓存"
+	a.bots.afterGet = func() {
+		a.bots.afterGet = nil
+		api.json(http.MethodPost, "/v1/bots/"+bot.BotID, botArguments{BotView: mine}, nil)
+	}
+	card = ask(sessiontools.BotUpdate, with(map[string]any{"botId": bot.BotID, "rev": current.Rev, "brief": "全部删掉"}))
+	if outcome := approve(card.DecisionID); outcome.Status != "failed" || outcome.Code != "preview_stale" || get().Brief != "只删缓存" {
+		t.Fatalf("card built during the user's save = %+v, automation %+v", outcome, get())
+	}
 	// 改回只看不弹卡，直接生效。
 	back := ask(sessiontools.BotUpdate, with(map[string]any{"botId": bot.BotID, "rev": get().Rev, "files": "readOnly"}))
 	if back.DecisionID != "" || back.Files != "readOnly" || get().Files != "readOnly" {
 		t.Fatalf("back to read-only = %+v", back)
+	}
+
+	// 保存途中刚开跑一次，保存的内容是换一台电脑：原来那台收到叫停，新电脑收不到。
+	next := seedOwnedMachine(a, groupTestOwner, "m-next", "")
+	next.botRunCap = true
+	machine, _ := a.registry.Get("m-bot")
+	a.registry.ApplyReportedAgents("m-next", machine.Agents, MachineScope{})
+	path := "/v1/bots/" + bot.BotID
+	api.json(http.MethodPost, path+"/resume", nil, nil)
+	moved := get()
+	moved.Files = "write"
+	api.json(http.MethodPost, path, botArguments{BotView: moved}, &moved)
+	start := func(dc *wsConn, idem string) (string, string) {
+		t.Helper()
+		api.json(http.MethodPost, path+"/try", map[string]string{"idemKey": idem}, &try)
+		a.botsTick(t.Context())
+		var sent wire.RemoteAgentRequest
+		if err := groupAwaitFrame(t, dc, wire.TypeRemoteAgentRequest).Decode(&sent); err != nil {
+			t.Fatal(err)
+		}
+		botWaitForRun(t, a, try.Run.RunID, "running")
+		return try.Run.RunID, sent.ReqID
+	}
+	var runID, reqID string
+	collectDaemonFrames(daemon)
+	a.bots.afterGet = func() {
+		a.bots.afterGet = nil
+		runID, reqID = start(daemon, "while-saving")
+	}
+	moved.MachineID = "m-next"
+	api.json(http.MethodPost, path, botArguments{BotView: moved}, nil)
+	if old, fresh := botCancels(daemon), botCancels(next); !slices.Equal(old, []string{reqID}) || len(fresh) != 0 {
+		t.Fatalf("moving computers sent cancels %v to the old one and %v to the new one, want %q", old, fresh, reqID)
+	}
+	if run := botWaitForRun(t, a, runID, "failed"); run.Reason != "stopped" {
+		t.Fatalf("run left on the old computer = %+v", run)
+	}
+
+	// 暂停时收尾出错：结果已记成停下，叫停照样发出去，错误照常返回。
+	runID, reqID = start(next, "release-fails")
+	runtime := a.actionRuntime
+	a.actionRuntime = botReleaseFails{runtime}
+	reply := api.request(groupTestOwner, http.MethodPost, path+"/pause", nil)
+	a.actionRuntime = runtime
+	if got := botCancels(next); reply.Code != http.StatusServiceUnavailable || !slices.Equal(got, []string{reqID}) {
+		t.Fatalf("pause with a failing cleanup = %d, cancels %v, want %q", reply.Code, got, reqID)
+	}
+	if run := botWaitForRun(t, a, runID, "failed"); run.Reason != "stopped" {
+		t.Fatalf("paused run = %+v", run)
+	}
+	a.botsTick(t.Context()) // 补做刚才没做完的收尾
+
+	// 电脑很快重连、旧连接还没被发现断开：发往旧连接的可改运行马上判没跑成。
+	api.json(http.MethodPost, path+"/resume", nil, nil)
+	runID, _ = start(next, "reconnect")
+	conn := openDaemonWS(t, a, "m-next")
+	startDaemonFrameLog(conn)
+	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: "m-next", Version: "v0.53.0", Workspace: "~/work"}))
+	if run := botWaitForRun(t, a, runID, "failed"); run.Reason != "bot_daemon_lost" {
+		t.Fatalf("run sent on the replaced connection = %+v", run)
+	}
+	a.cleanupDaemonDisconnect("m-next", next) // 旧连接这时才被发现断开
+	lost := func() int {
+		items, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.failed", time.Time{}, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
+	}
+	for deadline := time.Now().Add(4 * time.Second); lost() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if got := get(); lost() != 1 || got.State != "enabled" {
+		t.Fatalf("lost run: %d notifications, automation %+v", lost(), got)
 	}
 
 	// 别的电脑发来的委派请求带着权限档也不认：转给目标电脑时两项都空。
@@ -692,9 +827,13 @@ func TestBotLeaderTakeoverAppliesCatchUpOnce(t *testing.T) {
 	botWaitForRun(t, a, stale.Run.RunID, "running")
 	collectDaemonFrames(daemon)
 	a.botWaiters.Delete(stale.Run.RunID) // 换了服务端进程：没有人在等这次的回话了
-	if err := a.botsOnLeaderStart(t.Context()); err != nil {
-		t.Fatal(err)
+	// 接管时收尾出错：叫停不看收尾成败，错误照常返回，收尾下一轮补上。
+	runtime := a.actionRuntime
+	a.actionRuntime = botReleaseFails{runtime}
+	if err := a.botsOnLeaderStart(t.Context()); err == nil {
+		t.Fatal("takeover swallowed the cleanup error")
 	}
+	a.actionRuntime = runtime
 	botWaitForRun(t, a, stale.Run.RunID, "failed")
 	a.botsTick(t.Context())
 	cancels, requests := 0, 0

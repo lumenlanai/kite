@@ -373,6 +373,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	replacedLive := false
 	if prev != nil {
 		a.failGenFlights(machineID, prev.admissionGen)
+		a.headlessLeadReqs.failBotConn(prev.admissionGen)
 		replacedLive = true
 		a.mcpEgressMachineGone(machineID)
 		conn.restartIdentityUncertain = true
@@ -630,6 +631,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	a.identityMu.Unlock()
 	gate.Unlock()
 	a.failGenFlights(machineID, conn.admissionGen)
+	a.headlessLeadReqs.failBotConn(conn.admissionGen)
 	// Do not let a replaced connection tear down the new daemon's streams. Real
 	// disconnects release streams but preserve pages for a later reconnect.
 	a.hub.whileDaemonOffline(machineID, func() {

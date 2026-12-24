@@ -317,6 +317,8 @@ type headlessLeadEntry struct {
 	// 读内存快照，高频无所谓）；外部产品是**推送式**——每条都要落库、编序号、走签名回调，
 	// 按目标机的节奏灌过去会把它们的事件流冲垮。这里单独限一道。
 	delegatedAt time.Time
+	// connGen 是能改文件的自动化请求发往的那条连接，其余调用恒为 0。
+	connGen uint64
 }
 
 // headlessLeadTrace 是一次已经结束的调用留下的尾迹：只记「它属于谁」与「是不是被停掉的」。
@@ -464,6 +466,31 @@ func (r *headlessLeadRouter) failBotMachine(machine string) {
 	for _, id := range calls {
 		r.deliver(wire.RemoteAgentResponse{ReqID: id, TargetMachineID: machine, Status: wire.RemoteStatusError,
 			ErrorCode: "bot_daemon_lost"})
+	}
+}
+
+// bindConn 记下这次请求发往哪条连接。
+func (r *headlessLeadRouter) bindConn(reqID string, gen uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry := r.pending[reqID]; entry != nil {
+		entry.connGen = gen
+	}
+}
+
+// failBotConn：连接没了或被顶替，电脑端会停掉它带来的可改运行，而回话送不到——直接判丢。
+func (r *headlessLeadRouter) failBotConn(gen uint64) {
+	r.mu.Lock()
+	var lost []wire.RemoteAgentResponse
+	for id, entry := range r.pending {
+		if entry.connGen == gen {
+			lost = append(lost, wire.RemoteAgentResponse{ReqID: id, TargetMachineID: entry.call.MachineID,
+				Status: wire.RemoteStatusError, ErrorCode: "bot_daemon_lost"})
+		}
+	}
+	r.mu.Unlock()
+	for _, response := range lost {
+		r.deliver(response)
 	}
 }
 
@@ -1224,12 +1251,24 @@ func (a *App) invokeHeadlessLeadOnce(
 		}); err != nil || !changed {
 			return "", nil, errHeadlessLeadUnavailable
 		}
-		if !a.botRunWanted(ctx, call.Owner, call.BotRunID) {
+		wanted, err := a.botRunWanted(ctx, call.Owner, call.BotRunID)
+		if err != nil {
+			return "", nil, err
+		}
+		if !wanted {
 			return "", nil, errHeadlessLeadStopped
 		}
 	}
-	if err := a.sendHeadlessFrame(call.Owner, call.MachineID, frame); err != nil {
+	gen, err := a.sendHeadlessFrame(call.Owner, call.MachineID, frame)
+	if err != nil {
 		return "", nil, err
+	}
+	if kind == HeadlessKindBot && permissionMode == string(wire.PermissionModeAutomationWrite) {
+		a.headlessLeadReqs.bindConn(reqID, gen)
+		// 发出与记下之间连接就没了：善后那一遍没看到这条，这里补上。
+		if a.hub.DaemonGen(call.MachineID) != gen {
+			a.headlessLeadReqs.failBotConn(gen)
+		}
 	}
 	var response wire.RemoteAgentResponse
 	var waitErr error

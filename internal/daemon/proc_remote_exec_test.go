@@ -741,11 +741,15 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 	}
 
 	// 能改文件的运行要停得下来，从收帧入口走：取消先到、紧跟着取消、连接断开。
-	for _, name := range []string{"cancel before request", "cancel right after request", "disconnect"} {
+	for _, name := range []string{"cancel before request", "cancel right after request", "disconnect", "from another machine"} {
 		t.Run(name, func(t *testing.T) {
 			ws := t.TempDir()
 			fake := filepath.Join(t.TempDir(), "grok")
 			script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.116'; exit 0; fi\n: > started\nsleep 2\n: > survived\n"
+			agent := "grok"
+			if name == "from another machine" {
+				agent, script = "claude", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.335'; exit 0; fi\necho \"$*\" > argv\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n"
+			}
 			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -784,7 +788,7 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			}))
 			defer server.Close()
 			link := NewRelayLink(ctx, &Config{MachineID: "m-target", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: ws,
-				Heartbeat: 50 * time.Millisecond, AgentBins: map[string]AgentSpec{"grok": {Bin: fake}}}, zap.NewNop())
+				Heartbeat: 50 * time.Millisecond, AgentBins: map[string]AgentSpec{agent: {Bin: fake}}}, zap.NewNop())
 			done := make(chan error, 1)
 			go func() { done <- link.ConnectOnce(ctx) }()
 			defer func() { cancel(); <-done }()
@@ -799,11 +803,14 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			// 真实服务端先回握手、协商工作区限制，之后的请求都带着策略。
 			policy := &wire.WorkspacePolicy{}
 			send(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapWorkspaceJailV1}, WorkspacePolicy: policy})
-			request := wire.RemoteAgentRequest{ReqID: "r-write", Agent: "grok", Prompt: "清理", TargetMachineID: "m-target", WorkspacePolicy: policy,
+			request := wire.RemoteAgentRequest{ReqID: "r-write", Agent: agent, Prompt: "清理", TargetMachineID: "m-target", WorkspacePolicy: policy,
 				PermissionMode: "automationWrite", ToolProfile: wire.ToolProfileBot}
 			stop := wire.RemoteAgentCancel{ReqID: "r-write"}
 			if name == "cancel before request" {
 				send(wire.TypeRemoteAgentCancel, stop)
+			}
+			if name == "from another machine" {
+				request.OriginMachineID = "m-other" // 旧服务端原样转来的权限档与工具档不认
 			}
 			send(wire.TypeRemoteAgentRequest, request)
 			switch name {
@@ -824,12 +831,23 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 				select {
 				case frame := <-inbound:
 					var response wire.RemoteAgentResponse
-					if err := frame.Decode(&response); err != nil || response.Status != wire.RemoteStatusError {
+					want := wire.RemoteStatusError
+					if name == "from another machine" {
+						want = wire.RemoteStatusOK
+					}
+					if err := frame.Decode(&response); err != nil || response.Status != want {
 						t.Fatalf("response = %+v, %v", response, err)
 					}
 				case <-time.After(10 * time.Second):
 					t.Fatal("no response")
 				}
+			}
+			if name == "from another machine" {
+				argv, err := os.ReadFile(filepath.Join(ws, "argv"))
+				if err != nil || !strings.Contains(string(argv), "--permission-mode auto") || strings.Contains(string(argv), "--dangerously-skip-permissions") {
+					t.Fatalf("a request from another machine ran with %q, %v", argv, err)
+				}
+				return
 			}
 			time.Sleep(3 * time.Second) // 假进程 2 秒后落标记：没被收掉就会出现
 			if _, err := os.Stat(filepath.Join(ws, "survived")); !os.IsNotExist(err) {
