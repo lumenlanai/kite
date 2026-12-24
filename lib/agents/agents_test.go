@@ -13,6 +13,9 @@ func TestEmbeddedDSHLockIsValid(t *testing.T) {
 	if l.Package != "@deepseek-ai/dsh" {
 		t.Fatalf("包名 = %q", l.Package)
 	}
+	if len(l.Patches) != 2 {
+		t.Fatalf("内置补丁记录 = %d 条", len(l.Patches))
+	}
 }
 
 func TestLockRejectsInconsistentRecords(t *testing.T) {
