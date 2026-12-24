@@ -170,7 +170,7 @@ func testAppDependencyCalls(t *testing.T) {
 		if !bytes.Contains(body, []byte(`"name":"peek"`)) {
 			return upstream.RoundTrip(req)
 		}
-		reply := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":{"summary":{"zh":"删除","en":"Drop"}}}}`
+		reply := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":{"deletes":[{"kind":"file","name":"a"}],"lines":[]}}}`
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(reply)),
 			Header: http.Header{"Content-Type": {"application/json"}}}, nil
 	})
