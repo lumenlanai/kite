@@ -50,6 +50,24 @@ export interface PluginDiff {
   serversChanged: boolean
   widens: boolean
   connectChanged?: boolean
+  forwardsChanged?: LocalText[]
+  createsChanged?: LocalText[]
+  dependenciesAdded?: PluginDependency[]
+  dependenciesChanged?: PluginDependency[]
+  dependenciesRemoved?: LocalText[]
+}
+
+export interface PluginDependency {
+  plugin: string
+  name: LocalText
+  minVersion: string
+  optional: boolean
+  state: string
+  installId?: string
+  version?: string
+  machineName?: string
+  missingTools?: LocalText[]
+  purpose: LocalText
 }
 
 export interface PluginCard {
@@ -89,6 +107,8 @@ export interface PluginView {
   state: 'installing' | 'active' | 'disabled' | 'revoked' | 'broken' | 'failed'
   code?: string
   runOn: PluginRunOn
+  /** 从哪台电脑的文件夹装的：文件只在那台电脑上。 */
+  fromMachineId?: string
   serviceId?: string
   skillId?: string
   credentialState: 'ready' | 'needs_binding' | 'expired' | 'revoked' | 'none'
@@ -98,6 +118,8 @@ export interface PluginView {
   availableDiff?: PluginDiff
   /** 只在「检查更新」的结果里：确认这一次找到的新版本用。 */
   availablePreviewHash?: string
+  /** 正在准备新版本。 */
+  upgrading?: boolean
   missingTools?: string[]
   permissions: PluginPermissions
   cards: PluginCard[]
@@ -143,7 +165,7 @@ export interface PluginListing {
   name: string
   iconSha256?: string
   displayName: LocalText
-  description: string
+  description: LocalText
   category: string
   version: string
   source: PluginSource

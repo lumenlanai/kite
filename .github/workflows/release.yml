@@ -153,15 +153,14 @@ jobs:
           mv "$out"/lumenlanai-kite-app-ui-*.tgz "$out/kite-app-ui-$version.tgz"
           echo "directory=$out" >> "$GITHUB_OUTPUT"
 
-      - name: Pack the Ops app plugin
-        id: opsapp
+      - name: Pack the built-in apps
+        id: builtinapps
         shell: bash
         working-directory: web
         run: |
-          # 运维应用随核心发出：包与未签名的 release.json 单独上传，不进 SHA256SUMS 与发布清单；签名与上架在发布环节另做。
-          out=$(mktemp -d "$RUNNER_TEMP/kite-ops-app.XXXXXX")
-          node scripts/build-ops-plugin.mjs --out "$out" --min-core "${RELEASE_TAG#v}"
-          mv "$out/release.json" "$out/ops-release.json"
+          # 自带应用随核心发出：包与未签名的 <名>-release.json 单独上传，不进 SHA256SUMS 与发布清单；签名与上架在发布环节另做。
+          out=$(mktemp -d "$RUNNER_TEMP/kite-builtin-apps.XXXXXX")
+          node scripts/build-builtin-apps.mjs --out "$out" --min-core "${RELEASE_TAG#v}"
           echo "directory=$out" >> "$GITHUB_OUTPUT"
 
       - name: Upload assets to the draft release
@@ -197,12 +196,12 @@ jobs:
           APPUI_DIR: ${{ steps.appui.outputs.directory }}
         run: gh release upload --clobber -- "$RELEASE_TAG" "$APPUI_DIR"/kite-app-ui-*.tgz
 
-      - name: Upload the Ops app plugin to the draft release
+      - name: Upload the built-in apps to the draft release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          OPSAPP_DIR: ${{ steps.opsapp.outputs.directory }}
-        run: gh release upload --clobber -- "$RELEASE_TAG" "$OPSAPP_DIR"/ops-*.zip "$OPSAPP_DIR/ops-release.json"
+          APPS_DIR: ${{ steps.builtinapps.outputs.directory }}
+        run: gh release upload --clobber -- "$RELEASE_TAG" "$APPS_DIR"/*.zip "$APPS_DIR"/*-release.json
 
   sign:
     needs: [build, release-lines]

@@ -13,7 +13,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -32,7 +31,6 @@ import (
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/addonhost"
 	"github.com/lumenlanai/kite/kit/agenttext"
-	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -132,7 +130,7 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPreview {
 	manifest := c.Manifest
 	listing := wire.PluginListing{
-		Name: manifest.Name, DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Description,
+		Name: manifest.Name, DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Blurb(),
 		Category: manifest.Category, Version: manifest.Version, Source: wire.PluginSource(c.Release.Source),
 		App: manifest.App != nil,
 	}
@@ -437,10 +435,11 @@ func (a *App) existingAddonResult(ctx context.Context, who mcpCaller, install ad
 func (a *App) addonView(ctx context.Context, actor string, install addonInstall, service mcpService, manifest *addon.Manifest) wire.PluginView {
 	view := wire.PluginView{
 		InstallID: install.ID, Kind: "package", Name: install.Name, ToolPrefix: install.ToolPrefix,
-		DisplayName: wire.LocalText(manifest.DisplayName), Description: wire.LocalText{ZH: manifest.Description, EN: manifest.Description},
+		DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Blurb(),
 		Category: manifest.Category, Version: install.Version, Source: install.Source, Scope: install.Scope,
 		State: install.State, Code: install.Code.String, RunOn: wire.PluginRunOn{Kind: install.RunKind, MachineID: install.RunMachineID.String},
-		ServiceID: service.ID, CredentialState: "none", Policy: &service.Policy, AvailableVersion: install.AvailableVersion.String,
+		FromMachineID: addonLocalMachine(install.Origin),
+		ServiceID:     service.ID, CredentialState: "none", Policy: &service.Policy, AvailableVersion: install.AvailableVersion.String, Upgrading: install.PendingVersion.Valid,
 		Permissions: manifest.Permissions(addonRunOptions(addonCandidate{Manifest: manifest, Release: addon.Release{Source: string(install.Source)}})),
 		Cards:       make([]wire.PluginCard, 0, len(manifest.Cards)),
 		Editable:    a.mcpScopePolicy().MCPAdmin(ctx, actor, ext.MCPScopeKind(install.Scope), install.ScopeID),
@@ -832,90 +831,6 @@ func addonLoadProblem(err error) error {
 	default:
 		return err
 	}
-}
-
-func (a *App) addonDownloadClient() *http.Client {
-	client := newMCPOutbound(a.cfg.mcpOutboundPolicy, nil, nil).client
-	client.Timeout = 30 * time.Second
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !addonURLAllowed(req.URL) || len(via) >= 10 {
-			return errMCPUpstreamDenied
-		}
-		route, _ := req.Context().Value(mcpOutboundRouteKey{}).(mcpOutboundRoute)
-		route.privateOnly = req.URL.Scheme == "http"
-		*req = *req.WithContext(context.WithValue(req.Context(), mcpOutboundRouteKey{}, route))
-		return nil
-	}
-	return client
-}
-
-func officialAddonDownloadClient() *http.Client {
-	out := newMCPOutbound(func(string) func(netip.Addr) bool {
-		return func(ip netip.Addr) bool { return dialpolicy.AllowedUpstream(ip, false, nil) }
-	}, nil, nil)
-	client := out.client
-	client.Timeout = 30 * time.Second
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !addonHTTPS(req.URL) || len(via) >= 10 {
-			return errMCPUpstreamDenied
-		}
-		return nil
-	}
-	return client
-}
-
-func addonHTTPS(u *url.URL) bool {
-	return addonURLAllowed(u) && u.Scheme == "https"
-}
-
-func addonURLAllowed(u *url.URL) bool {
-	return mcpHTTPURL(u)
-}
-
-func downloadAddon(ctx context.Context, client *http.Client, address string, limit int64, scope wire.MCPSource) ([]byte, error) {
-	u, err := url.Parse(address)
-	if err != nil || !addonURLAllowed(u) {
-		return nil, errMCPUpstreamDenied
-	}
-	if scope == "" {
-		scope = "user"
-	}
-	ctx = context.WithValue(ctx, mcpOutboundRouteKey{}, mcpOutboundRoute{
-		scope: string(scope), addon: true, privateOnly: u.Scheme == "http",
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, errMCPUpstreamDenied
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, errMCPUpstreamDenied
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, errMCPUpstreamDenied
-	}
-	return data, nil
-}
-
-func addonDownloadProblem(err error) addonProblem {
-	problem := addonProblem{Code: "mcp_upstream_denied", Field: "url"}
-	switch {
-	case errors.Is(err, errMCPPrivateNotAllowed):
-		problem.Reason = "private"
-	case errors.Is(err, errMCPPlaintextPublic):
-		problem.Reason = "plaintext"
-	case !errors.Is(err, errMCPUpstreamDenied):
-		problem.Code = "mcp_upstream_unreachable"
-		if mcpNetworkCode(err) == "mcp_upstream_timeout" {
-			problem.Code = "mcp_upstream_timeout"
-		}
-	}
-	return problem
 }
 
 type addonFiles struct {
@@ -1326,6 +1241,10 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 		if state != "active" || !slices.Contains(options, runOn.Kind) || (runOn.Kind == "machine") != (runOn.MachineID != "") {
 			return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 		}
+		// A folder's files are only on the computer it was installed from.
+		if machine := addonLocalMachine(install.Origin); machine != "" && runOn.MachineID != machine {
+			return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+		}
 		if err := a.authorizeAddonRunOn(actor, *runOn); err != nil {
 			return wire.PluginView{}, err
 		}
@@ -1608,14 +1527,21 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 		return wire.PluginInstallResult{}, err
 	}
 	local := addonLocalMachine(install.Origin) != ""
+	frozen := candidate.preview(addonInstallInput{}).PreviewHash
 	if addonFolderUnchanged(install, candidate) {
+		if err := a.dropAddonOffer(ctx, &install); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		// The person confirmed contents the folder no longer holds.
+		if previewHash != "" && previewHash != frozen {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
+		}
 		view := a.addonView(ctx, actor, install, service, manifest)
 		return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
 	}
 	if (!local && !newerAddonVersion(candidate.Manifest.Version, install.Version)) || install.PendingVersion.Valid {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
 	}
-	frozen := candidate.preview(addonInstallInput{}).PreviewHash
 	if !confirmed && (diff.Widens() || install.Source == "third_party") || previewHash != "" && previewHash != frozen {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
 	}

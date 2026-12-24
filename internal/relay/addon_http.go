@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -69,6 +70,29 @@ func addonHTTPResult(c *gin.Context, value any, err error) {
 		body["availableVersion"] = problem.AvailableVersion
 	}
 	c.JSON(status, body)
+}
+
+// addonAgentMessage says in words what went wrong where the code alone does
+// not tell an agent what to do.
+func addonAgentMessage(problem addonProblem, locale agenttext.Locale) string {
+	switch {
+	case problem.Code == "plugin_protocol_unsupported" && problem.NeedCore != "":
+		return agenttext.T(locale, "mcp.error.plugin_protocol_unsupported",
+			agenttext.P{"version": strings.TrimPrefix(problem.NeedCore, "v")})
+	case problem.Code == "plugin_protocol_unsupported":
+		return agenttext.T(locale, "mcp.error.plugin_protocol_unsupported.latest", nil)
+	case problem.Field != "url":
+		return ""
+	}
+	switch problem.Code {
+	case "mcp_upstream_cert_untrusted":
+		return agenttext.T(locale, "mcp.error.plugin_url.cert", nil)
+	case "mcp_upstream_unreachable", "mcp_upstream_timeout":
+		return agenttext.T(locale, "mcp.error.plugin_url.unreachable", nil)
+	case "mcp_upstream_bad_status":
+		return agenttext.T(locale, "mcp.error.plugin_url.status", agenttext.P{"status": problem.Reason})
+	}
+	return ""
 }
 
 func addonHTTPStatus(code string) int {
@@ -378,7 +402,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 			continue
 		}
 		if category != "" && item.Category != category ||
-			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description), query) {
+			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description.ZH+" "+item.Description.EN), query) {
 			continue
 		}
 		if installed, err := a.addonInstallNamed(ctx, "user", actor, name); err == nil {

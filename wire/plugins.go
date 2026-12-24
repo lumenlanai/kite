@@ -53,6 +53,26 @@ type PluginDiff struct {
 	Widens             bool               `json:"widens"`
 	// ConnectChanged: the account has to be connected again after the upgrade.
 	ConnectChanged bool `json:"connectChanged,omitempty"`
+	// ForwardsChanged and CreatesChanged name the affected tools.
+	ForwardsChanged     []LocalText        `json:"forwardsChanged,omitempty"`
+	CreatesChanged      []LocalText        `json:"createsChanged,omitempty"`
+	DependenciesAdded   []PluginDependency `json:"dependenciesAdded,omitempty"`
+	DependenciesChanged []PluginDependency `json:"dependenciesChanged,omitempty"`
+	DependenciesRemoved []LocalText        `json:"dependenciesRemoved,omitempty"`
+}
+
+// PluginDependency is another plugin an app uses, and where it stands.
+type PluginDependency struct {
+	Plugin       string      `json:"plugin"`
+	Name         LocalText   `json:"name"`
+	MinVersion   string      `json:"minVersion"`
+	Optional     bool        `json:"optional"`
+	State        string      `json:"state"`
+	InstallID    string      `json:"installId,omitempty"`
+	Version      string      `json:"version,omitempty"`
+	MachineName  string      `json:"machineName,omitempty"`
+	MissingTools []LocalText `json:"missingTools,omitempty"`
+	Purpose      LocalText   `json:"purpose"`
 }
 
 type PluginCard struct {
@@ -77,7 +97,8 @@ type PluginView struct {
 	Scope            MCPSource    `json:"scope"`
 	State            string       `json:"state"`
 	Code             string       `json:"code,omitempty"`
-	RunOn            PluginRunOn  `json:"runOn"` // custom_tools: kind="remote"，有访问来源电脑时带 machineId
+	RunOn            PluginRunOn  `json:"runOn"`                   // custom_tools: kind="remote"，有访问来源电脑时带 machineId
+	FromMachineID    string       `json:"fromMachineId,omitempty"` // installed from a folder on this computer, the only one that has its files
 	ServiceID        string       `json:"serviceId,omitempty"`
 	SkillID          string       `json:"skillId,omitempty"` // custom_guide
 	CredentialState  string       `json:"credentialState"`
@@ -88,6 +109,7 @@ type PluginView struct {
 	// AvailablePreviewHash confirms the update a check just found;
 	// only the check's own reply carries it.
 	AvailablePreviewHash string            `json:"availablePreviewHash,omitempty"`
+	Upgrading            bool              `json:"upgrading,omitempty"` // an update is being prepared
 	MissingTools         []string          `json:"missingTools,omitempty"`
 	Permissions          PluginPermissions `json:"permissions"` // custom_tools: 工具与生效档位来自工具行；custom_guide: 空
 	Cards                []PluginCard      `json:"cards"`
@@ -147,7 +169,7 @@ type PluginListing struct {
 	Name        string       `json:"name"`
 	IconSHA256  string       `json:"iconSha256,omitempty"`
 	DisplayName LocalText    `json:"displayName"`
-	Description string       `json:"description"`
+	Description LocalText    `json:"description"`
 	Category    string       `json:"category"`
 	Version     string       `json:"version"`
 	Source      PluginSource `json:"source"`

@@ -82,7 +82,7 @@ export const samplePermissions = (name: string, runOptions = CLOUD): PluginPermi
   SAMPLES[name] ? { tools: TOOLS[name] ?? [], hosts: SAMPLES[name]!.hosts, runOptions, ...sampleAccount(name) } : { tools: [], hosts: [], runOptions: ['remote'] }
 
 const listing = (name: string, zh: string, en: string, description: string, category: 'ops' | 'product' | 'other', version: string, extra: Partial<PluginListing> = {}): PluginListing =>
-  ({ name, displayName: L(zh, en), description, category, source: 'official', version, ...extra })
+  ({ name, displayName: L(zh, en), description: L(description), category, source: 'official', version, ...extra })
 /** 从地址安装时读到的那一个。 */
 export const thirdListing = (): PluginListing => listing('aws-view', 'AWS 只读查看', 'AWS read-only', '云服务器与费用', 'ops', '0.3.0', { source: 'third_party' })
 export const catalogSeed = (withApps: boolean): PluginListing[] => [

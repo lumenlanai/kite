@@ -523,10 +523,11 @@ func (a *App) recoverBotRuns(ctx context.Context, now time.Time, takeover bool) 
 			if r.Carrier == "acp" {
 				a.endBotACPSession(r)
 			}
-			if r.Files == wire.BotFilesWrite && getErr == nil {
+			// 先记结果再叫停：取消会叫醒还在等回话的一方，它不能抢先把这次记成「已停下」。
+			err = a.retryBotRun(ctx, r, "bot_daemon_lost", now, true)
+			if err == nil && r.Files == wire.BotFilesWrite && getErr == nil {
 				a.cancelBotCall(r, b.MachineID)
 			}
-			err = a.retryBotRun(ctx, r, "bot_daemon_lost", now, true)
 		}
 		if err != nil {
 			return err

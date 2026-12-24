@@ -220,7 +220,7 @@ export const mockPlugins = {
     const installed = new Map(mockPluginList().map((x) => [x.name, x.installId]))
     const hit = [...extra.map((x) => x.listing), ...catalogSeed(withApps())]
       .map((x) => ({ ...x, installId: installed.get(x.name) }))
-      .filter((x) => (!q.category || q.category === 'all' || x.category === q.category) && (!text || `${x.name} ${x.displayName.zh} ${x.displayName.en} ${x.description}`.toLowerCase().includes(text)))
+      .filter((x) => (!q.category || q.category === 'all' || x.category === q.category) && (!text || `${x.name} ${x.displayName.zh} ${x.displayName.en} ${x.description.zh} ${x.description.en}`.toLowerCase().includes(text)))
     const at = Number(q.cursor ?? 0) || 0
     return { items: hit.slice(at, at + 6), nextCursor: at + 6 < hit.length ? String(at + 6) : undefined }
   },
@@ -250,7 +250,7 @@ export const mockPlugins = {
     if (!pv) throw new PluginApiError('plugin_preview_stale', 409)
     const third = pv.listing.source === 'third_party'
     const p = pkg({
-      installId: `ad_${pv.listing.name.replace(/\W+/g, '_')}`, name: pv.listing.name, displayName: pv.listing.displayName, description: L(pv.listing.description),
+      installId: `ad_${pv.listing.name.replace(/\W+/g, '_')}`, name: pv.listing.name, displayName: pv.listing.displayName, description: pv.listing.description,
       category: pv.listing.category, source: pv.listing.source, publisher: third ? 'github.com/someone' : 'lumenlan', version: pv.listing.version,
       runOn: input.runOn, policy: input.policy, permissions: pv.permissions,
       ...(pv.permissions.connect ? { credentialState: 'needs_binding' as const, connection: { status: 'not_connected' as const } } : { credentialState: 'none' as const }),

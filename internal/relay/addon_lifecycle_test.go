@@ -1079,14 +1079,75 @@ func testPackedFolderProgram(t *testing.T) {
 	ready(prepared())
 	awaitAddonActive(t, app, plugin.InstallID)
 	call()
-	old := sha()
-	content = "second"
-	_, err := app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
+	// Its files are on this computer alone: it runs nowhere else, and can come back from where it was moved to.
+	other := seedOwnedMachine(app, "user-alice", "m-folder-other", "")
+	other.addonHost = daemon.addonHost
+	drain(other)
+	setRunOn := func(runOn gin.H) *httptest.ResponseRecorder {
+		return web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":set-state", gin.H{"state": "active", "runOn": runOn})
+	}
+	before, err := app.addons.getInstall(t.Context(), plugin.InstallID)
 	mcpCheck.NoError(t, err)
+	for _, runOn := range []gin.H{{"kind": "machine", "machineId": "m-folder-other"}, {"kind": "cloud"}} {
+		refused := setRunOn(runOn)
+		mcpCheck.Contains(t, refused.Body.String(), "plugin_run_location_not_allowed")
+		after, err := app.addons.getInstall(t.Context(), plugin.InstallID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, before, after)
+	}
+	mcpCheck.Len(t, collectDaemonFrames(other), 0)
+	mcpCheck.Equal(t, 0, len(stops)+len(prepares))
+	moved := before
+	moved.RunMachineID = mcpNullableString("m-folder-other")
+	mcpCheck.NoError(t, app.addons.updateInstall(t.Context(), moved, before.UpdatedAtMS, nil))
+	back := setRunOn(gin.H{"kind": "machine", "machineId": machine})
+	mcpCheck.Equal(t, http.StatusOK, back.Code, back.Body.String())
+	mcpCheck.Contains(t, back.Body.String(), `"fromMachineId":"m-mcp-fixture"`)
+	var left wire.AddonStop
+	mcpCheck.NoError(t, groupAwaitFrame(t, other, wire.TypeAddonStop).Decode(&left))
+	mcpCheck.Equal(t, wire.AddonStop{InstallID: plugin.InstallID, Remove: true}, left)
+	ready(prepared())
+	awaitAddonActive(t, app, plugin.InstallID)
+	call()
+	old := sha()
+	check := func() (view wire.PluginView) {
+		response := web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":check-update", nil)
+		mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &view))
+		return view
+	}
+	// A folder is offered again when its contents changed under the same version.
+	mcpCheck.Equal(t, "", check().AvailableVersion)
+	content = "second"
+	offered := check()
+	mcpCheck.Equal(t, "1.0.0", offered.AvailableVersion)
+	response := web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":upgrade", gin.H{"version": "1.0.0", "previewHash": offered.AvailablePreviewHash})
+	mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	mcpCheck.Contains(t, response.Body.String(), `"upgrading":true`)
 	ready(prepared())
 	stopped(plugin.InstallID, old)
 	call()
 	current := content
+	// Put back to what is installed: nothing to offer, through either entrance.
+	content = "edited"
+	stale := check()
+	mcpCheck.False(t, stale.Upgrading)
+	content = current
+	response = web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":upgrade", gin.H{"version": "1.0.0", "previewHash": stale.AvailablePreviewHash})
+	mcpCheck.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	offer := func() string {
+		stored, err := app.addons.getInstall(t.Context(), plugin.InstallID)
+		mcpCheck.NoError(t, err)
+		return stored.AvailableVersion.String
+	}
+	mcpCheck.Equal(t, "", offer())
+	content = "edited"
+	check()
+	content = current
+	_, err = app.openAddonChange(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.UpgradePlugin,
+		addonChangeInput{InstallID: plugin.InstallID, Version: "1.0.0", Reason: "reread"})
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "", offer())
 	content = "third"
 	_, err = app.upgradeAddon(t.Context(), "user-alice", plugin.InstallID, "1.0.0", "", true)
 	mcpCheck.NoError(t, err)
@@ -1121,7 +1182,7 @@ func testPackedFolderProgram(t *testing.T) {
 // testOfficialUpdateFromDirectory follows the web page: check, then update with
 // the hash the check returned.
 func testOfficialUpdateFromDirectory(t *testing.T) {
-	app, router, _ := setupMCP(t)
+	app, router, daemon := setupMCP(t)
 	t.Cleanup(func() { _, _ = app.addons.db.Exec("DELETE FROM addon_index_state") })
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	mcpCheck.NoError(t, err)
@@ -1263,6 +1324,8 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 			} {
 				mcpCheck.Contains(t, reply, `"needCore":"`+needs.minCore+`"`)
 			}
+			agent := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.GetPlugin, gin.H{"name": "atlas"})
+			mcpCheck.Contains(t, string(agent.Detail), "需要把云鸢更新到 0.53.0 或更高")
 		}
 		mcpCheck.Equal(t, "", view(http.MethodGet, path).AvailableVersion)
 	}

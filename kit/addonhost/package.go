@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -148,9 +149,17 @@ func PackageServers(root, data, name, version, manifestSHA256 string) (map[strin
 			return nil, &CallError{Code: "plugin_package_mismatch"}
 		}
 		specs[name] = Spec{Root: root, Data: data, Command: config.Command, Args: config.Args, Cwd: config.Cwd,
-			Proxy: plugin.Extensions.Kite.Protocol == "1.2"}
+			Proxy: proxiedProtocol(plugin.Extensions.Kite.Protocol)}
 	}
 	return specs, nil
+}
+
+// proxiedProtocol reports whether a plugin of this protocol may have the host
+// send its requests: every 1.x from 1.2 on.
+func proxiedProtocol(protocol string) bool {
+	minor, ok := strings.CutPrefix(protocol, "1.")
+	n, err := strconv.ParseUint(minor, 10, 64)
+	return ok && err == nil && n >= 2
 }
 
 // ValidManifestSHA256 checks the lowercase digest required on preparation frames.

@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
-	"github.com/gorilla/websocket"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -531,19 +531,23 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 		profile             string
 		launches            int
 		wantCode, wantArg   string
+		mode                wire.PermissionMode
 	}{
 		{name: "optional", cases: `*" --model "*) reject --model;;`, launches: 2},
+		{name: "retry of a write run", cases: `*" --model "*) reject --model;;`, launches: 2, profile: wire.ToolProfileBot, mode: "automationWrite"},
 		{name: "second refusal", cases: `*" --model "*) reject --model;; *" --effort "*) reject --effort;;`, launches: 2, wantCode: launchFlagRefused, wantArg: "--effort"},
 		{name: "required", cases: `*" --json-schema "*) reject --json-schema;;`, schema: `{"type":"object"}`, launches: 1, wantCode: launchFlagRefused, wantArg: "--json-schema"},
 		{name: "required for worker", cases: `*" --mcp-config "*) reject --mcp-config;;`, profile: wire.ToolProfileWorker, launches: 1, wantCode: launchFlagRefused, wantArg: "--mcp-config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("KITE_DAEMON_FLAG_REFUSAL_RETRY", "1")
+			t.Setenv("KITE_DAEMON_TOKEN", "fake-daemon-token")
 			ws := t.TempDir()
 			fake, log := filepath.Join(ws, "claude"), filepath.Join(ws, "launches")
 			script := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = --version ]; then echo '2.1.335'; exit 0; fi
 echo launch >> %q
+echo "${KITE_DAEMON_TOKEN:+daemon}" >> tokens
 reject() { printf "error: unknown option '%%s'\n" "$1" >&2; exit 1; }
 case " $* " in %s esac
 echo '{"type":"result","result":"ok"}'
@@ -559,11 +563,15 @@ echo '{"type":"result","result":"ok"}'
 			}
 			response := link.runRemoteAgent(wire.RemoteAgentRequest{
 				ReqID: "refusal-gate", Agent: "claude", Prompt: "probe", Model: "sonnet", Effort: "low",
-				OutputSchema: tc.schema, ToolProfile: tc.profile,
+				OutputSchema: tc.schema, ToolProfile: tc.profile, PermissionMode: tc.mode,
 			})
 			contents, err := os.ReadFile(log)
 			if err != nil || strings.Count(string(contents), "launch\n") != tc.launches || response.ErrorCode != tc.wantCode {
 				t.Fatalf("launches=%q err=%v response=%+v, want %d launches and code %q", contents, err, response, tc.launches, tc.wantCode)
+			}
+			// 能运行命令的运行，第一次与重试都拿不到电脑端的连接令牌（只记有没有）。
+			if got, err := os.ReadFile(filepath.Join(ws, "tokens")); tc.mode != "" && (err != nil || string(got) != "\n\n") {
+				t.Fatalf("daemon token reached a write run: %q, %v", got, err)
 			}
 			if tc.wantArg != "" && (response.Detail == nil || response.Detail.Arg != tc.wantArg) {
 				t.Fatalf("refusal argument: got %+v, want %q", response.Detail, tc.wantArg)
