@@ -676,6 +676,7 @@ func TestBotLeaderTakeoverAppliesCatchUpOnce(t *testing.T) {
 	}
 	botWaitForRun(t, a, stale.Run.RunID, "running")
 	collectDaemonFrames(daemon)
+	a.botWaiters.Delete(stale.Run.RunID) // 换了服务端进程：没有人在等这次的回话了
 	if err := a.botsOnLeaderStart(t.Context()); err != nil {
 		t.Fatal(err)
 	}
