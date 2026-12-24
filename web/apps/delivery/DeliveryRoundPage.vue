@@ -7,7 +7,7 @@ import DeliveryItems from './DeliveryItems.vue'
 import DeliveryTally from './DeliveryTally.vue'
 import { lt, t } from './i18n'
 import type { DeliveryOpen, DeliveryRound } from './types'
-import { roundTone } from './work'
+import { roundName, roundTone } from './work'
 
 const props = defineProps<{ round: DeliveryRound }>()
 const emit = defineEmits<{ back: []; open: [x: DeliveryOpen] }>()
@@ -16,7 +16,7 @@ const items = computed(() => props.round.items.filter((i) => !status.value || (i
 </script>
 <template>
   <section class="delivery-page" data-testid="delivery-round">
-    <DeliveryHead page="accept" :title="t('delivery.round.title', { v: round.version, c: round.candidate })" :line="lt(round.at)" @back="emit('back')">
+    <DeliveryHead page="accept" :title="t('delivery.round.title', { name: roundName(round) })" :line="lt(round.at)" @back="emit('back')">
       <KTag v-if="round.result" class="dr-result" :tone="roundTone[round.result]">{{ t(`delivery.result.${round.result}`) }}</KTag><KButton @click="emit('open', { kind: 'round', id: round.id })">{{ t('delivery.viewIn', { name: t('delivery.source.flicker') }) }}</KButton>
     </DeliveryHead>
     <DeliveryTally v-model:status="status" :items="round.items" />

@@ -91,7 +91,8 @@
         ],
         "entry": "main",
         "uses": [
-          "kite:kite_get_app_data"
+          "kite:kite_get_app_data",
+          "kite:kite_set_app_data"
         ],
         "permissions": [
           "conversations",

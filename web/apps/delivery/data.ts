@@ -2,7 +2,7 @@
 import { computed, ref, type Ref } from 'vue'
 import { toast, type KiteApp } from '../../packages/kite-app-ui/src'
 import { currentRound, judge, lastRound, pending, pickVersion, type Candidate, type Facts, type Round } from './facts'
-import { lt, t } from './i18n'
+import { both, lt, t } from './i18n'
 import { compare } from './journey'
 import { usePoll, type Want } from './poll'
 import * as flicker from './sources/flicker'
@@ -10,13 +10,14 @@ import * as github from './sources/github'
 import * as kite from './sources/kite'
 import * as robin from './sources/robin'
 import { dayOf, stamp } from './texts'
-import type { DeliveryChoices, DeliveryFix, DeliveryMilestone, DeliveryOpen, DeliveryPlace, DeliveryProduct, DeliveryRound, DeliveryVersion, OutputLine, Source } from './types'
+import { STEPS } from './steps'
+import type { DeliveryAct, DeliveryChoices, DeliveryFix, DeliveryMilestone, DeliveryOpen, DeliveryPlace, DeliveryProduct, DeliveryRound, DeliverySession, DeliveryVersion, OutputLine, ProductForm, SaveDelivery, Source } from './types'
 
 const SEC = 1000, MIN = 60 * SEC
 const none = { zh: '', en: '' }
 type Setting = kite.ProductSetting
 
-export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>) {
+export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: DeliveryPlace) => void) {
   const picking = ref(false)
   const poll = usePoll<kite.Why>(wants, (e) => (e instanceof kite.Unread ? e.why : 'failed'), (w) => w === 'sessions' || w === 'files' || w === 'absent')
   const { slots } = poll
@@ -50,14 +51,14 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>) {
     const m = milestoneOf(p, v), detail = m && get<robin.MilestoneDetail>(K.one(p, m.id)), a = acceptanceOf(p, v), out = release(p, v)
     const last = a?.round ? get<Round>(K.round(p, a.round)) : undefined
     const known = m ? get<robin.Recorded[]>(K.rec(p, m.id)) ?? [] : []
-    const all = !!last && !!get<boolean>(K.fixed(p, last.id))
+    const all = !!last && !!get<string>(K.fixed(p, last.id))
     return {
       mapped: !!p.robinProjectId && !!p.flickerProject,
       requirements: detail ? detail.requirements.length : m?.total ?? 0, met: detail ? detail.requirements.filter((r) => r.met || r.handoff).length : (m?.met ?? 0) + (m?.handedOff ?? 0),
       tagged: !noRepo(p), candidate: candidateOf(p, v),
       released: out ? { commit: get<github.Tag[]>(K.tags(p))?.find((x) => x.name === out.tag)?.commit } : m?.status === 'released' ? {} : undefined,
       plan: a?.plan ?? 'none', rounds: last ? [last] : [], fixFirst: setup.value?.rounds[`${p.id}:${v}`]?.fixFirst,
-      recorded: last ? last.bad.filter((id) => all || known.some((x) => x.ref.includes(last.id) && x.ref.split(/[^\w.-]+/).includes(id))) : [],
+      recorded: last ? last.bad.filter((id) => all || known.some((x) => robin.cites(x.ref, last.id, id))) : [],
       environment: !!p.environmentUrl, sameSession: !!get<kite.Links>(K.links(`${p.id}:${v}`))?.sameSession,
     }
   }
@@ -188,6 +189,11 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>) {
   }
   const blank = (version: string): DeliveryVersion => ({ version, step: 'develop', requirements: [], sessions: [], todos: [], pulls: [], packages: [], files: [], items: [], fixes: [], history: [] })
 
+  /** 已经有主的版本号：没放弃的里程碑，和发布过的 */
+  const taken = (p: Setting) => [...(milestones(p) ?? []).filter((m) => m.status !== 'abandoned').map((m) => m.version), ...releases(p).filter((r) => r.final).map((r) => r.version)]
+  /** 默认的「怎样算修好」：原文太长时截短，整句不超过 500 字 */
+  const fixedWhen = (title: DeliveryFix['title']) => both('delivery.fixes.default', { title: [...lt(title)].slice(0, 300).join('').replace(/[。.；;]+$/, '') })
+
   function versionOf(p: Setting, v: string): DeliveryVersion {
     const id = `${p.id}:${v}`, m = milestoneOf(p, v), detail = m && get<robin.MilestoneDetail>(K.one(p, m.id)), a = acceptanceOf(p, v), shown = v === viewing.value
     const f = factsOf(p, v), step = judge(f), last = lastRound(f), now = f.released ? last : currentRound(f), out = release(p, v), latest = current.value ?? v
@@ -200,9 +206,9 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>) {
     const found = get<kite.Covers>(K.covers(id)), layer = get<kite.Layer>(K.files(id, folder ?? ''))
     const listed = get<github.Pull[]>(K.pulls(p, v))
     const cover = (n: number) => found?.pulls.find((x) => x.number === n && x.repo.toLowerCase() === p.repo?.toLowerCase())?.covers ?? []
-    const fresh = rest.map((x): DeliveryFix => { const i = last!.items.find((y) => y.id === x); return { id: x, title: i?.title ?? none, done: none, redline: !!i?.redline, status: 'unrecorded' } })
+    const fresh = rest.map((x): DeliveryFix => { const i = last!.items.find((y) => y.id === x); return { id: x, title: i?.title ?? none, done: fixedWhen(i?.title ?? none), redline: !!i?.redline, status: 'unrecorded' } })
     const text = (r: Round) => (f.candidate && currentRound({ candidate: f.candidate, rounds: [r] }) ? f.candidate.name : get<github.Tag[]>(K.tags(p))?.find((x) => x.commit === r.commit && x.name.startsWith(v))?.name ?? '')
-    const patch = v.replace(/\d+$/, (x) => String(+x + 1))
+    const patch = robin.nextPatch(v, taken(p))
     return {
       ...blank(v), step, failed, denied, loading: !settled(base) || !some, arriving: !settled(extra), hasMilestone: !!m,
       requirements: (detail?.requirements ?? []).map((r) => { const to = r.handoff && milestones(p)?.find((x) => x.id === detail!.handoffs[r.id]); return to ? { ...r, handoff: { zh: to.version, en: to.version } } : r }),
@@ -218,7 +224,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>) {
       }),
       candidate: f.candidate?.name, candidateAt: f.candidate && stamp(releases(p).find((r) => r.tag === f.candidate!.name)?.at),
       releasedAt: f.released && stamp(out?.at),
-      n: step === 'reflow' || step === 'blocked' ? rest.length : step === 'verify' ? now?.left ?? items.length : last?.bad.length, target: step === 'reflow' ? patch : v,
+      n: step === 'reflow' || step === 'blocked' ? rest.length : step === 'verify' ? now?.left ?? items.length : last?.bad.length, target: step === 'reflow' ? patch : v, nowhere: step === 'confirm' && !a?.page,
       noRecord: !!f.released && !failed.flicker && !last && compare(v, latest) >= 0, noRepo: noRepo(p), superseded: compare(v, latest) < 0,
     }
   }
@@ -277,5 +283,100 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>) {
       if (await kite.open(app, x, `${p.id}:${v.version}`, v, prefill)) await poll.refresh(true)
     } catch { toast(t('delivery.err.open'), { tone: 'bad' }) }
   }
-  return { products, choices, state, refresh, open, pick: () => { picking.value = true } }
+
+  // ── 保存和主按钮 ──
+  const busy = ref(false)
+  const FIELDS = { name: 'name', milestoneProject: 'robinProjectId', acceptanceProject: 'flickerProject', repo: 'repo', branchPattern: 'branchPattern', candidatePattern: 'candidatePattern', releasePattern: 'releasePattern', environmentUrl: 'environmentUrl' } as const
+  /** 只留改过的几项：别处同时改的别的项不受影响 */
+  const changed = (now: ProductForm, was?: ProductForm) => Object.fromEntries((Object.keys(FIELDS) as (keyof typeof FIELDS)[]).filter((k) => !was || now[k] !== was[k]).map((k) => [FIELDS[k], now[k]]))
+
+  const save: SaveDelivery = async (x) => {
+    const stored = setup.value?.stored, p = here.value, v = viewing.value
+    if (!stored || (x.kind !== 'product' && (!p || !v))) return t('delivery.err.save')
+    try {
+      if (x.kind === 'fixes') return await reflow(p!, v!, x.items)
+      if (x.kind === 'product') {
+        if (!x.id && list.value.length >= kite.PRODUCTS) return t('delivery.err.products', { n: kite.PRODUCTS })
+        await kite.saveProduct(app, stored, changed(x.value, x.was), x.id)
+      } else if (x.kind === 'environment') await kite.saveProduct(app, stored, { environmentUrl: x.url }, p!.id)
+      else await kite.saveRound(app, stored, `${p!.id}:${v}`, { candidate: x.candidate, commit: x.commit })
+    } catch (e) { return t(kite.unsaved(e)) }
+    toast(t('delivery.toast.saved'))
+    await poll.refresh(true)
+    return ''
+  }
+  /** 把没通过的条目记到知更：发布过的建修复里程碑，没发布的记进当前里程碑。 */
+  async function reflow(p: Setting, v: string, texts: { id: string; text: string }[]): ReturnType<SaveDelivery> {
+    const f = factsOf(p, v), last = lastRound(f), rest = pending(f, last)
+    const fixes = texts.filter((x) => rest.includes(x.id)).map((x) => ({ ...x, title: lt(last?.items.find((i) => i.id === x.id)?.title) || x.id }))
+    if (!last || !fixes.length) return ''
+    const from = { id: last.id, page: flicker.roundPage(p.flickerProject!, last.id), version: v }
+    let kept: robin.Kept
+    try {
+      kept = f.released ? await robin.draftRepair(app, p.robinProjectId!, from, fixes, releases(p).filter((r) => r.final).map((r) => r.version)) : await robin.draftFixes(app, p.robinProjectId!, from, fixes)
+    } catch (e) { kept = { name: v, why: kite.unsaved(e) } }
+    const refused = Object.entries(kept.items ?? {}).map(([id, why]) => [id, t(why)])
+    if (!kept.why && !refused.length) toast(t('delivery.toast.fixes', { n: fixes.length, name: kept.name }))
+    await poll.refresh(true)
+    return kept.why || refused.length ? { failed: kept.why ? t(kept.why, { name: kept.name }) : t('delivery.err.some', { n: refused.length }), items: Object.fromEntries(refused) } : ''
+  }
+
+  const ROLE = ['plan', 'dev', 'accept', 'accept'] as const
+  /** 新对话开头的话：用户会看到，点开始之前还能改。 */
+  function opening(p: Setting, v: string, act: DeliveryAct): { role: DeliverySession['role']; text: string } {
+    const f = factsOf(p, v), last = lastRound(f), now = currentRound(f), who = { product: p.name, version: v }
+    const line = (key: 'candidate' | 'accepted' | 'commit' | 'build' | 'environment', x?: string) => (x ? t(`delivery.start.${key}`, { x }) : '')
+    const rows = (list: string[]) => list.map((x) => `- ${x}`)
+    const say = (role: DeliverySession['role'], ...parts: string[]) => ({ role, text: parts.filter(Boolean).join('\n') })
+    if (act === 'writeMilestone') return say('plan', t('delivery.start.plan', who), t('delivery.start.goal'))
+    if (act === 'startDev') return say('dev', t('delivery.start.version', who))
+    if (act === 'startFix') {
+      const m = milestoneOf(p, v), known = (m && get<robin.Recorded[]>(K.rec(p, m.id))) ?? []
+      const fixes = (last?.bad ?? []).map((id) => { const kept = known.find((x) => robin.cites(x.ref, last!.id, id))?.fix; return [lt(kept?.title ?? last!.items.find((i) => i.id === id)?.title) || id, lt(kept?.done)].filter(Boolean).join(t('delivery.start.when')) })
+      return say('dev', t('delivery.start.fix', who), t('delivery.start.fixes'), ...rows(fixes))
+    }
+    if (act === 'release') return say('dev', t('delivery.start.release', who), line('accepted', f.candidate?.name), line('commit', now?.commit ?? f.candidate?.commit), t('delivery.start.ask'))
+    // 其余都是验收：发布过的验正式版那一份，没发布的验当前候选；开发对话里说过什么一概不带
+    const out = f.released && release(p, v), lacking = act === 'supplement' ? now?.items.filter((i) => i.status === 'unknown') ?? [] : []
+    return say('accept', t('delivery.start.accept', who), line('candidate', out ? out.tag : f.candidate?.name), line('commit', f.released ? f.released.commit : f.candidate?.commit), line('build', f.released ? undefined : f.candidate?.build), line('environment', p.environmentUrl),
+      act === 'reaccept' ? t('delivery.start.again') : '', ...(lacking.length ? [t('delivery.start.lacking'), ...rows(lacking.map((i) => lt(i.title)))] : []), t('delivery.start.guide'))
+  }
+  /** 主按钮按下之后做什么。能打开弹框的由界面自己打开，不到这里。 */
+  async function act(x: DeliveryAct) {
+    if (x === 'retry') return refresh()
+    const p = here.value, v = viewing.value
+    if (busy.value || !p || !v) return
+    const f = factsOf(p, v), now = currentRound(f), id = `${p.id}:${v}`
+    busy.value = true
+    try {
+      if (x === 'openPlan') return await kite.visit(app, acceptanceOf(p, v)?.page)
+      if (x === 'openReview') return await kite.visit(app, now && flicker.roundPage(p.flickerProject!, now.id))
+      if (x === 'viewRelease') {
+        const out = release(p, v)
+        return p.repo && out ? await kite.visit(app, github.releasePage(p.repo, out.tag)) : go({ product: p.id, version: v, page: 'journey' })
+      }
+      if (x === 'fixFirst') {
+        if (!now) return
+        try { await kite.saveRound(app, setup.value!.stored, id, { fixFirst: now.id }) } catch (e) { return toast(t(kite.unsaved(e)), { tone: 'bad' }) }
+        toast(t('delivery.toast.fixFirst'))
+        return void await poll.refresh(true)
+      }
+      let begin = x
+      if (x === 'openSession') {
+        const role = ROLE[STEPS[judge(f)].phase]
+        try {
+          const found = await kite.latest(app, id, role, milestoneOf(p, v)?.id)
+          if (found) { if (await kite.open(app, { kind: 'session', id: found }, id, { requirements: [], todos: [] }, '')) await poll.refresh(true); return }
+        } catch (e) {
+          if (!(e instanceof kite.Unread) || e.why !== 'sessions') throw e
+          if (await kite.allow(app)) await poll.refresh(true)
+          return
+        }
+        begin = role === 'plan' ? 'writeMilestone' : role === 'dev' ? 'startDev' : 'startAcceptance'
+      }
+      const { role, text } = opening(p, v, begin)
+      if (await kite.start(app, id, role, text)) await poll.refresh(true)
+    } catch { toast(t('delivery.err.open'), { tone: 'bad' }) } finally { busy.value = false }
+  }
+  return { products, choices, state, busy, refresh, open, act, save, pick: () => { picking.value = true } }
 }

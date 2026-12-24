@@ -78,7 +78,7 @@ export function homeOf(v: DeliveryVersion): Home {
   const gone = m.act === 'retry'
 
   // 总体取第一个命中的：读不到、等你、已发布、卡住、顺利。验收不通过、下不了结论、提交不一致算卡住，不因没人在跑改说成等你。
-  const step: HomeTodo = { id: `step/${v.step}`, title: m.text, from: '', label: t(actLabel(m.act)), act: m.act, second: m.second }
+  const step: HomeTodo = { id: `step/${v.step}`, title: m.text, from: '', label: v.nowhere ? undefined : t(actLabel(m.act)), act: m.act, second: m.second }
   const n = (state: 'stalled' | 'offline') => (over ? 0 : many(v, role, state))
   const blocked = over || blind(v) ? 0 : v.tally?.blocked ?? 0
   const [stopped, away] = [n('stalled'), n('offline')]

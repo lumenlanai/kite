@@ -1,10 +1,10 @@
 // 云鸢：应用自己的设置、关联的对话与文件、请云鸢打开原处；另外三个来源也经这里调用。
 // 工具名、错误码和原始字段只在 sources/ 里出现。
-import type { KiteApp } from '../../../packages/kite-app-ui/src'
+import type { KiteApp, ToolResult } from '../../../packages/kite-app-ui/src'
 import type { AppConversation, AppData, AppFileLayer, LinkedSession, LinkedWork } from '../../../src/wire/apps'
 import type { Candidate } from '../facts'
 import type { LocalText } from '../../../src/wire/events'
-import { both, lt } from '../i18n'
+import { both, lt, type MessageKey } from '../i18n'
 import { size, stamp } from '../texts'
 import type { DeliveryFile, DeliveryOpen, DeliverySession, DeliveryTodo, OutputLine, WaitReason } from '../types'
 
@@ -15,9 +15,11 @@ export class Unread extends Error {
   constructor(readonly why: Why) { super(why) }
 }
 
+type Failure = { code?: string; data?: { permission?: string; toolCode?: string } }
+const codeOf = (e: unknown) => (e as Failure).data?.toolCode ?? (e as Failure).code ?? ''
 function whyOf(e: unknown): Why {
-  const { code, data } = e as { code?: string; data?: { permission?: string; toolCode?: string } }
-  const real = data?.toolCode ?? code
+  const { data } = e as Failure
+  const real = codeOf(e)
   if (real === 'app_permission_required') return data?.permission === 'action_files' ? 'files' : 'sessions'
   if (real === 'plugin_dependency_unavailable' || real === 'app_tool_undeclared') return 'absent'
   return real === 'not_found' || real === 'session_gone' ? 'gone' : 'failed'
@@ -27,14 +29,38 @@ function whyOf(e: unknown): Why {
 export async function read<T>(app: Caller, name: string, args: Record<string, unknown>): Promise<T> {
   let result
   try { result = await app.callTool(name, args) } catch (e) { throw new Unread(whyOf(e)) }
-  const whole = result.structuredContent as { truncated?: boolean; originalBytes?: number; code?: string } | undefined
-  if (result.isError) throw new Unread(whyOf({ code: whole?.code }))
+  if (result.isError) throw new Unread(whyOf({ code: (result.structuredContent as { code?: string } | undefined)?.code }))
+  return contentOf<T>(result)
+}
+function contentOf<T>(result: ToolResult): T {
+  const whole = result.structuredContent as { truncated?: boolean; originalBytes?: number } | undefined
   if (whole && !(whole.truncated && whole.originalBytes)) return whole as T
   for (const part of result.content ?? []) {
     if (!/^\s*[[{]/.test(part.text ?? '')) continue
     try { return JSON.parse(part.text!) as T } catch { /* 被截断的一段 */ }
   }
   throw new Unread('failed')
+}
+/** 没写进去：每种原因对应一句给用户看的话。 */
+const REFUSED: Record<string, MessageKey> = {
+  ops_call_rejected: 'delivery.err.declined', decision_deferred: 'delivery.err.later', ops_call_expired: 'delivery.err.expired', app_busy: 'delivery.err.busy',
+  app_data_too_large: 'delivery.err.full', secret_like_content: 'delivery.err.secret', app_data_conflict: 'delivery.err.conflict', plugin_dependency_unavailable: 'delivery.err.absent',
+  criterion_needs_agent_closable: 'delivery.err.human', invalid_params: 'delivery.err.refused',
+}
+export class Unsaved extends Error {
+  constructor(readonly code: string) { super(code) }
+  get text(): MessageKey { return REFUSED[this.code] ?? 'delivery.err.save' }
+  /** 是这条内容不收，换个写法就可以；其余的再写别的也一样 */
+  get content(): boolean { return this.code === 'criterion_needs_agent_closable' || this.code === 'invalid_params' }
+}
+export const unsaved = (e: unknown): MessageKey => (e instanceof Unsaved ? e.text : 'delivery.err.save')
+/** 写一次。需要用户在云鸢里点头的，等到有结果才返回。 */
+export async function write<T>(app: Caller, name: string, args: Record<string, unknown>): Promise<T | undefined> {
+  let result: ToolResult
+  try { result = await app.callTool(name, args) } catch (e) { throw new Unsaved(codeOf(e)) }
+  if (result.isError) throw new Unsaved((result.structuredContent as { code?: string } | undefined)?.code ?? '')
+  // 已经写进去了，回来的内容读不出也算成功
+  try { return contentOf<T>(result) } catch { return undefined }
 }
 /** 一页一页取到没有为止；一页太长读不出来时减半再取。limit 用 2 的幂：减半之后，按页码取的来源也接得上。 */
 export async function pages<T>(get: (offset: number, limit: number) => Promise<T[]>, limit: number, max: number): Promise<T[]> {
@@ -57,16 +83,62 @@ export interface ProductSetting {
   id: string; name: string; robinProjectId?: string; flickerProject?: string; repo?: string
   branchPattern?: string; candidatePattern?: string; releasePattern?: string; environmentUrl?: string
 }
-export interface Settings { products: ProductSetting[]; /** 键是「产品:版本」 */ rounds: Record<string, Partial<Candidate> & { fixFirst?: string }> }
+interface Stored { values: Record<string, unknown>; version: number }
+export interface Settings { /** 读到的原样，写的时候带着它的版本 */ stored: Stored; products: ProductSetting[]; /** 键是「产品:版本」 */ rounds: Record<string, Partial<Candidate> & { fixFirst?: string }> }
 export async function settings(app: Caller): Promise<Settings> {
-  const { values } = await read<AppData>(app, 'kite_get_app_data', {})
+  const { values, version } = await read<AppData>(app, 'kite_get_app_data', {})
   const rounds: Settings['rounds'] = {}
   for (const [key, value] of Object.entries(values ?? {})) {
     if (!key.startsWith('round:')) continue
     const { candidate, commit, build, fixFirst } = value as Record<string, string>
     rounds[key.slice(6)] = { name: candidate, commit, build, fixFirst }
   }
-  return { products: (values?.products as ProductSetting[] | undefined) ?? [], rounds }
+  return { stored: { values: values ?? {}, version }, products: (values?.products as ProductSetting[] | undefined) ?? [], rounds }
+}
+/** 改一个设置。别处先改过时重读一次，在新的内容上只改这次要改的，再写。 */
+async function put(app: Caller, from: Stored, key: string, change: (now: unknown) => unknown): Promise<Stored> {
+  const once = async ({ values, version }: Stored): Promise<Stored> => {
+    const got = await write<AppData>(app, 'kite_set_app_data', { key, value: change(values[key]), expectedVersion: version })
+    return got ?? (await settings(app)).stored
+  }
+  try { return await once(from) } catch (e) {
+    if (!(e instanceof Unsaved) || e.code !== 'app_data_conflict') throw e
+    return once((await settings(app)).stored)
+  }
+}
+export const PRODUCTS = 20
+const ROUNDS = 50
+type Fields = Partial<Omit<ProductSetting, 'id'>>
+/** 只动给出的这几项；空的就是去掉。没有 id 是新加一个。 */
+export function saveProduct(app: Caller, from: Stored, fields: Fields, id?: string): Promise<Stored> {
+  return put(app, from, 'products', (now) => {
+    const list = (now as ProductSetting[] | undefined) ?? [], set = Object.fromEntries(Object.entries(fields).map(([k, x]) => [k, x || undefined])) as Fields
+    if (id) {
+      if (!list.some((p) => p.id === id)) throw new Unsaved('gone')
+      return list.map((p) => (p.id === id ? { ...p, ...set } : p))
+    }
+    // 上次其实加上了、只是没收到回应：不再加一个
+    if (list.some((p) => p.name === set.name && p.robinProjectId === set.robinProjectId && p.flickerProject === set.flickerProject)) return list
+    if (list.length >= PRODUCTS) throw new Unsaved('app_data_too_large')
+    const slug = (set.name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'product'
+    let fresh = slug
+    for (let n = 2; list.some((p) => p.id === fresh); n++) fresh = `${slug}-${n}`
+    return [...list, { ...set, id: fresh }]
+  })
+}
+/** 记这一版的候选，或「先修好再发」的是哪一轮。只留最近 50 条，正在看的不删。 */
+export async function saveRound(app: Caller, from: Stored, id: string, fields: { candidate?: string; commit?: string; fixFirst?: string }): Promise<void> {
+  const key = `round:${id}`
+  type Kept = typeof fields & { build?: string; at?: string }
+  let now = await put(app, from, key, (x) => {
+    const was = (x as Kept | undefined) ?? {}
+    // 换了候选，原来的构建标识就不是它的了
+    const other = (fields.candidate && fields.candidate !== was.candidate) || (fields.commit && fields.commit !== was.commit)
+    return { ...was, ...(other ? { build: undefined } : {}), ...fields, at: new Date().toISOString() }
+  })
+  const old = Object.entries(now.values).filter(([k]) => k.startsWith('round:') && k !== key).sort(([, a], [, b]) => ((b as Kept).at ?? '').localeCompare((a as Kept).at ?? '')).slice(ROUNDS - 1)
+  // 清理没成不影响这次保存，下次再清
+  try { for (const [k] of old) now = await put(app, now, k, () => null) } catch { /* 下次再清 */ }
 }
 const linksKey = (id: string) => `links:${id}`
 export interface Links { actions: string[]; /** 有对话既开发又验收 */ sameSession: boolean }
@@ -93,7 +165,7 @@ function sessionOf(s: LinkedSession): DeliverySession {
   const role = (['dev', 'accept', 'plan'] as const).find((r) => s.roles?.includes(r)) ?? 'dev'
   return {
     id: s.sessionId, title: text(s.title), agent: AGENT[s.agent ?? ''] ?? s.agent ?? '', machine: text(s.machineName), role, covers: s.covers ?? [],
-    state: s.state, reason: s.state === 'waiting' ? REASON[s.waitingReason ?? ''] ?? 'reply' : undefined, minutes: since(s.since), said: s.summary ? text(s.summary) : undefined,
+    state: s.state, reason: s.state === 'waiting' ? REASON[s.waitingReason ?? ''] ?? 'reply' : undefined, minutes: since(s.since), since: s.since, said: s.summary ? text(s.summary) : undefined,
   }
 }
 const workOf = (w: LinkedWork, sessions?: DeliverySession[]): Work => ({
@@ -113,6 +185,11 @@ export async function sessions(app: Caller, id: string, milestoneId?: string): P
     if (!(after = page.nextAfter)) break
   }
   return workOf(first!, [...found.values()])
+}
+/** 这个角色最近的一个对话；开发过的对话不当验收对话用。 */
+export async function latest(app: Caller, id: string, role: DeliverySession['role'], milestoneId?: string): Promise<string | undefined> {
+  const list = (await sessions(app, id, milestoneId)).sessions ?? []
+  return list.filter((s) => s.role === role && s.state !== 'unavailable').sort((a, b) => (b.since ?? '').localeCompare(a.since ?? ''))[0]?.id
 }
 export interface Covers { pulls: { repo: string; number: number; url?: string; covers: string[] }[]; /** 已经派出去、但没有对话可看的要求 */ dispatched: string[] }
 export async function covers(app: Caller, id: string, milestoneId?: string): Promise<Covers> {
@@ -176,17 +253,25 @@ export async function files(app: Caller, actions: string[], folder = ''): Promis
 type Target = Parameters<KiteApp['hostOpen']>[0]
 export type Opener = Pick<KiteApp, 'hostOpen' | 'openLink'>
 const cut = (s: string, n: number) => ([...s].length > n ? `${[...s].slice(0, n - 1).join('')}…` : s)
+/** 还没有允许的，带去允许的地方。 */
+async function ask(app: Opener, target: Target, params: Record<string, unknown> = {}): Promise<boolean> {
+  try { return (await app.hostOpen(target, params)).changed } catch (e) {
+    if (['sessions', 'files'].includes(whyOf(e))) return (await app.hostOpen('app.permissions', {})).changed
+    throw e
+  }
+}
+/** 打开新建对话的框，内容填好，由用户自己点开始。 */
+export const start = (app: Opener, id: string, role: DeliverySession['role'], prefill: string, covers?: string[]) => ask(app, 'session.new', { prefill, key: linksKey(id), role, ...(covers ? { covers } : {}) })
+export const allow = (app: Opener) => ask(app, 'app.permissions')
 /** 打开原处；返回里面有没有改动。不认识的、打不开的一律当没有改动。 */
 export async function open(app: Opener, x: DeliveryOpen, id: string, version: { requirements: { id: string; text: LocalText }[]; todos: DeliveryTodo[] }, prefill: string): Promise<boolean> {
-  const ask = async (target: Target, params: Record<string, unknown> = {}) => (await app.hostOpen(target, params)).changed
-  // 还没有允许的，带去允许的地方
-  const go = (target: Target, params?: Record<string, unknown>) => ask(target, params).catch((e) => { if (['sessions', 'files'].includes(whyOf(e))) return ask('app.permissions'); throw e })
+  const go = (target: Target, params?: Record<string, unknown>) => ask(app, target, params)
   const at = x.kind === 'todo' ? version.todos.find((t) => t.id === x.id)?.at : x.kind === 'session' ? { kind: 'session' as const, id: x.id } : undefined
   if (at) return go(at.kind, { [`${at.kind}Id`]: at.id })
   switch (x.kind) {
     case 'file': return x.file.action ? go('action.file', { actionId: x.file.action, path: x.file.path }) : false
     case 'permissions': return go('app.permissions')
-    case 'newSession': return go('session.new', { prefill, key: linksKey(id), role: 'dev', ...(x.requirement ? { covers: [x.requirement] } : {}) })
+    case 'newSession': return start(app, id, 'dev', prefill, x.requirement ? [x.requirement] : undefined)
     case 'link': return go('link.pick', { key: linksKey(id), options: version.requirements.slice(0, 32).map((r) => ({ code: r.id, text: cut(lt(r.text), 120) })), ...(x.requirement ? { cover: x.requirement } : {}) })
     default: return false
   }

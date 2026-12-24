@@ -9,7 +9,7 @@ import type { SaveDelivery, DeliveryVersion } from './types'
 
 const props = defineProps<{ open: boolean; save: SaveDelivery; version: DeliveryVersion }>()
 const emit = defineEmits<{ close: [] }>()
-const { busy, failed, reset, send, leave } = useSaving(() => props.save, () => emit('close'))
+const { busy, failed, items, reset, send, leave } = useSaving(() => props.save, () => emit('close'))
 const MAX = 500
 const drafts = ref<Record<string, string>>({})
 const tried = ref(false)
@@ -27,10 +27,12 @@ const error = (id: string) => {
   if (s.length > MAX) return t('delivery.err.fixLong')
   return tried.value && !s.trim() ? t('delivery.err.fixEmpty') : ''
 }
+/** 填得不对，或者上一次写的时候没收 */
+const shown = (id: string) => error(id) || items.value[id] || ''
 function submit() {
   tried.value = true
   if (pending.value.some((f) => error(f.id))) return
-  void send({ kind: 'fixes', target: target.value, items: pending.value.map((f) => ({ id: f.id, text: drafts.value[f.id].trim() })) })
+  void send({ kind: 'fixes', items: pending.value.map((f) => ({ id: f.id, text: drafts.value[f.id].trim() })) })
 }
 </script>
 
@@ -44,8 +46,8 @@ function submit() {
           <span><KTag v-if="f.redline" small tone="bad">{{ t('delivery.redline') }}</KTag><small>{{ t('delivery.fixes.materials', { n: materials(f.id) }) }}</small></span>
         </div>
         <div>
-          <textarea v-model="drafts[f.id]" class="delivery-input" rows="3" :aria-label="`${t('delivery.fixes.done')} · ${lt(f.title)}`" :aria-invalid="!!error(f.id)"></textarea>
-          <p class="lx-line"><span role="alert">{{ error(f.id) }}</span><small>{{ (drafts[f.id] ?? '').length }}/{{ MAX }}</small></p>
+          <textarea v-model="drafts[f.id]" class="delivery-input" rows="3" :aria-label="`${t('delivery.fixes.done')} · ${lt(f.title)}`" :aria-invalid="!!shown(f.id)" @input="delete items[f.id]"></textarea>
+          <p class="lx-line"><span role="alert" data-testid="fix-error">{{ shown(f.id) }}</span><small>{{ (drafts[f.id] ?? '').length }}/{{ MAX }}</small></p>
         </div>
       </div>
     </div>

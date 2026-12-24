@@ -1,6 +1,7 @@
 // 从一个版本的数据里现算出界面要说的话：四段完成多少、一条要求现在怎样、有什么要用户处理。不存任何结论。
 import { lt, t } from './i18n'
 import { PHASES, STEPS, actLabel, type Phase } from './steps'
+import { versionIn } from './texts'
 import type { DeliveryAct, DeliveryRequirement, DeliverySession, DeliveryVersion, Source } from './types'
 
 /** 完全读不到（没有旧内容可看）。 */
@@ -107,6 +108,9 @@ export function stagesOf(v: DeliveryVersion): Stage[] {
   return [{ key: 'plan', ...plan() }, { key: 'develop', ...develop() }, { key: 'accept', ...accept() }, { key: 'release', ...release() }]
 }
 
+/** 一轮验收叫什么：候选名里已经有版本号，就不再写一遍。 */
+export const roundName = (r: { version: string; candidate: string }) => (r.candidate && versionIn(r.candidate) === r.version ? r.candidate : [r.version, r.candidate].filter(Boolean).join(' '))
+
 /** 步骤那句话和它的按钮。必需的来源读不到时不猜下一步。 */
 export interface Move { text: string; act: DeliveryAct; second?: DeliveryAct; mine: boolean; phase: Phase }
 export function moveOf(v: DeliveryVersion): Move {
@@ -131,7 +135,7 @@ export function moveOf(v: DeliveryVersion): Move {
 export interface Waiting { id: string; title: string; from: string; minutes?: number; /** 没有地方可去的不给 */ label?: string; act?: DeliveryAct; sessionId?: string }
 export function waitingOf(v: DeliveryVersion): Waiting[] {
   const m = moveOf(v)
-  const step: Waiting[] = m.mine && !v.superseded ? [{ id: 'step', title: m.text, from: '', label: t(actLabel(m.act)), act: m.act }] : []
+  const step: Waiting[] = m.mine && !v.superseded ? [{ id: 'step', title: m.text, from: '', label: v.nowhere ? undefined : t(actLabel(m.act)), act: m.act }] : []
   if (blind(v)) return step
   // 有总数时，停下来等人的对话已经在待办里
   const asks = v.tally ? [] : v.sessions.filter((s) => s.state === 'waiting').map((s) => ({ id: s.id, sessionId: s.id, title: t(`delivery.asks.${s.reason ?? 'answer'}`, { title: lt(s.title) }), from: `${s.agent} · ${lt(s.machine)}`, minutes: s.minutes, label: t('delivery.handle') }))

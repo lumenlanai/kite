@@ -14,7 +14,7 @@ import { lt, t } from './i18n'
 import { useList } from './scroll'
 import { actLabel } from './steps'
 import type { DeliveryAct, DeliveryFile, DeliveryFix, DeliveryOpen, DeliveryPlace, DeliveryRound, DeliveryVersion, OutputKind, Page } from './types'
-import { blind, covers, current, doing, lost, madeText, met, moveOf, pullTone, releasedText, reqTone, roundTone, staleAt, statusOf, total, type RequirementStatus } from './work'
+import { blind, covers, current, doing, lost, madeText, met, moveOf, pullTone, releasedText, reqTone, roundName, roundTone, staleAt, statusOf, total, type RequirementStatus } from './work'
 
 const props = defineProps<{ version: DeliveryVersion; place: DeliveryPlace; page: Exclude<Page, 'sessions'>; busy?: boolean }>()
 const emit = defineEmits<{ back: []; swap: [p: Partial<DeliveryPlace>]; pick: [id: string]; go: [p: Page]; act: [a: DeliveryAct]; open: [x: DeliveryOpen] }>()
@@ -66,7 +66,7 @@ const all = computed<Row[]>(() => {
       return { id: r.id, title: lt(r.text), who: who.length ? lt(who[0].title) + (who.length > 1 ? ` +${who.length - 1}` : '') : r.handoff ? t('delivery.detail.handoff', { name: lt(r.handoff) }) : none, dim: !who.length, made: madeText(x, r.id), status: s }
     }).filter((r) => !status.value || r.status === status.value)
     case 'fixes': return x.fixes.map((f) => ({ ...f, title: lt(f.title) })).filter((f) => !status.value || f.status === status.value)
-    case 'history': return x.history.map((h) => ({ ...h, title: `${h.version} ${h.candidate}` }))
+    case 'history': return x.history.map((h) => ({ ...h, title: roundName(h) }))
     case 'pulls': return x.pulls.map((p) => ({ ...p, title: lt(p.title), covers: lt(x.requirements.find((r) => covers(x, p.covers.slice(0, 1), r.id))?.text) }))
     case 'packages': return x.packages.map((p) => ({ ...p, title: p.name }))
     case 'files':
@@ -96,7 +96,7 @@ const columns = computed<KTableColumn[]>(() => {
 /** 没有内容时的那句话和按钮 */
 const blank = computed<{ text: string; label?: string; run?: () => void } | undefined>(() => {
   const x = v.value
-  const step = { label: t(actLabel(move.value.act)), run: () => emit('act', move.value.act) }
+  const step = x.nowhere ? {} : { label: t(actLabel(move.value.act)), run: () => emit('act', move.value.act) }
   const see = { label: t('delivery.home.progress'), run: () => emit('go', 'sessions') }
   if (view.value === 'files' && x.denied?.files) return { text: t('delivery.denied.files'), label: t('delivery.act.allow'), run: () => emit('open', { kind: 'permissions' }) }
   if (gone.value) return { text: t('delivery.cant', { source: t(`delivery.source.${source.value}`) }).replace('到GitHub', '到 GitHub'), label: t('delivery.act.retry'), run: () => emit('act', 'retry') }
@@ -113,7 +113,7 @@ const blank = computed<{ text: string; label?: string; run?: () => void } | unde
 /** 两个页签都没有内容时，不画页签和筛选。 */
 const bare = computed(() => gone.value || (!v.value.loading && (props.page === 'reqs' ? !v.value.requirements.length && !v.value.fixes.length : props.page === 'accept' && !v.value.items.length && !v.value.history.length)))
 /** 验收页右上角：这一步要做的事 */
-const lead = computed(() => props.page === 'accept' && move.value.phase === 2 && !v.value.superseded && !v.value.loading && !!size.value && move.value.act !== 'retry')
+const lead = computed(() => props.page === 'accept' && move.value.phase === 2 && !v.value.nowhere && !v.value.superseded && !v.value.loading && !!size.value && move.value.act !== 'retry')
 const top = computed(() => (lead.value ? homeOf(v.value).todos[0] : undefined))
 
 function click(row: Row) {

@@ -63,7 +63,8 @@ export function usePoll<W extends string>(wants: () => Want[], whyOf: (e: unknow
       if (!force && now - pressed < MANUAL) return false
       if (!force) pressed = now
       for (const key of Object.keys(slots)) if (slots[key].why && settled(slots[key].why!)) slots[key] = { value: slots[key].value, at: slots[key].at }
-      await Promise.all(wants().map((w) => runs.get(w.key)?.busy ?? fetch(w)))
+      // 刚写完的重读：正在路上的那一次可能是写之前发出的，等它回来再取一次
+      await Promise.all(wants().map((w) => { const busy = runs.get(w.key)?.busy; return busy ? (force ? busy.then(() => runs.get(w.key)?.busy ?? fetch(w)) : busy) : fetch(w) }))
       return true
     },
   }

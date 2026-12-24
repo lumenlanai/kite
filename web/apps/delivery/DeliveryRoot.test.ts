@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { KiteAppError, type KiteApp } from '../../packages/kite-app-ui/src'
 import DeliveryRoot from './DeliveryRoot.vue'
 import { judge, type Facts, type Round } from './facts'
+import manifest from './plugin/plugin.json'
 import type { StepKey } from './types'
 
 const round = (over: Partial<Round> = {}): Round => ({ id: 'r1', build: 'build-1', commit: 'c1', planChanged: false, total: 2, left: 0, redline: false, bad: [], items: [], ...over })
@@ -77,15 +78,17 @@ const answers = (): Record<string, unknown> => ({
   github_list_releases: plugin([{ tag_name: 'v1.0.0', published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: false }]),
 })
 let calls: string[] = []
+type Args = Record<string, any>
 const mounted = async (path: string, over: Record<string, unknown> = {}) => {
   const replies = { ...answers(), ...over }
   calls = []
   const app = {
     locale: 'zh', hostContext: { timeZone: 'UTC' }, route: { path, query: {} }, navigate: async () => {}, onRoute: () => () => {}, onHostContext: () => () => {},
     hostOpen: vi.fn(async () => ({ changed: false })), openLink: vi.fn(async () => {}),
-    callTool: async (name: string) => {
+    callTool: async (name: string, args: Args = {}) => {
       calls.push(name)
       const x = replies[name] ?? new KiteAppError('没有这个工具', 'app_tool_undeclared', -32004)
+      if (typeof x === 'function') return x(args)
       if (x instanceof Error) throw x
       return x
     },
@@ -157,4 +160,177 @@ it('刷新：看不见时不取，回来立即补上；首页不取里层才用�
   // 一直开着也不会取到里层的内容
   await vi.advanceTimersByTimeAsync(10 * 60_000)
   expect(calls.filter((x) => /read_conversation|action_files|pull_requests|release_by_tag/.test(x))).toEqual([])
+})
+
+// ── 会写的来源：真的记下写入，断言看最后留下什么 ──
+const refuse = (toolCode: string) => new KiteAppError('没有写入', 'mcp_tool_failed', -32000, { toolCode })
+interface World {
+  values: Record<string, any>; version: number; milestones: Args[]; items: Args[]
+  round: Args; plan: 'waiting' | 'effective' | 'none'; page: string; released: string; roles: string[]
+  /** 下一次写进去了但没有回应，之后也读不到，直到改回来 */
+  lose: boolean; down: boolean
+}
+const world = (over: Partial<World> = {}): World => ({
+  values: { products: [{ id: 'kite', name: 'Kite', robinProjectId: 'prj_1', flickerProject: 'kite', repo: 'acme/kite', candidatePattern: 'v*-rc*', releasePattern: 'v*', environmentUrl: 'https://test.example.com' }] }, version: 1,
+  milestones: [{ id: 'm1', name: 'v1.0 · 第一版', status: 'active', goal: '能用。', closeCriteria: [{ code: 'C1', text: '能登录', met: true }] }], items: [],
+  round: {}, plan: 'effective', page: 'ms_1', released: '', roles: [], lose: false, down: false, ...over,
+})
+const failing = (redlineBreached: boolean) => ({ state: 'concluded', verdict: { verdict: 'failed', redlineBreached, failedItems: ['i1', 'i2'], breachedItems: redlineBreached ? ['i1'] : [] } })
+function sources(w: World): Record<string, unknown> {
+  const round = { runId: 'run_1', buildDigest: 'c1', sourceCommit: 'c1', state: 'collecting', total: 2, submitted: 2, outstanding: 0, ...w.round, items: [
+    { itemId: 'i1', criterionId: 'C1', statement: '能登录', redline: true, verifyStage: 'pre_release', status: w.round.verdict ? 'failed' : 'pending', evidenceCount: 1 },
+    { itemId: 'i2', criterionId: 'C1', statement: '能退出', redline: false, verifyStage: 'pre_release', status: w.round.verdict ? 'failed' : 'pending', evidenceCount: 1 },
+  ] }
+  const read = () => { if (w.down) throw refuse('upstream_error') }
+  const written = (x: unknown) => { if (w.lose) { w.lose = false; w.down = true; throw refuse('mcp_upstream_timeout') } return plugin(x) }
+  const human = (list: Args[]) => { if (list.some((x) => /用户确认/.test(x.text))) throw refuse('criterion_needs_agent_closable') }
+  return {
+    ...answers(),
+    kite_get_app_data: ({ key }: Args) => own({ app: 'delivery', version: w.version, values: structuredClone(w.values), ...(key ? { links: { sessions: [{ id: 's_dev', roles: w.roles }] } } : {}) }),
+    kite_set_app_data: ({ key, value, expectedVersion }: Args) => {
+      if (expectedVersion !== w.version) throw refuse('app_data_conflict')
+      if (/password/.test(JSON.stringify(value))) throw refuse('secret_like_content')
+      if (value === null) delete w.values[key]
+      else w.values[key] = JSON.parse(JSON.stringify(value))
+      w.version++
+      return own({ app: 'delivery', version: w.version, values: structuredClone(w.values) })
+    },
+    robin_list_milestones: ({ query = '' }: Args) => { read(); return plugin({ items: w.milestones.filter((m) => `${m.name}${m.goal}`.includes(query)).map((m) => ({ ...m, criteria: { total: m.closeCriteria.length, met: 1, handedOff: 0 } })) }) },
+    robin_get_milestone: ({ milestoneId }: Args) => plugin(w.milestones.find((m) => m.id === milestoneId)),
+    robin_list_plan_items: () => { read(); return plugin({ items: w.items }) },
+    robin_draft_milestone: (x: Args) => {
+      human(x.closeCriteria)
+      if (w.milestones.some((m) => m.name.split(' ')[0] === x.name.split(' ')[0])) throw refuse('invalid_params')
+      w.milestones.push({ ...x, id: `m${w.milestones.length + 1}`, status: 'planned' })
+      return written({ milestone: w.milestones[w.milestones.length - 1] })
+    },
+    robin_draft_plan_item: (x: Args) => {
+      human(x.acceptance)
+      w.items.push({ ...x, id: `p${w.items.length + 1}`, status: 'todo' })
+      return written({ item: w.items[w.items.length - 1] })
+    },
+    flicker_get_briefing: plugin({ project: 'kite', milestone: w.page, version: 'v1.0.0', round: w.plan === 'effective' ? round : undefined,
+      plans: { draft: w.plan === 'waiting' ? { planId: 'pl_1', state: 'pending_confirmation', digest: 'd' } : null, effective: w.plan === 'effective' ? { versionId: 'pv_1', state: 'effective', digest: 'd' } : null } }),
+    flicker_get_round: plugin(round),
+    flicker_get_plan: plugin({ entries: [] }),
+    github_list_tags: () => plugin([{ name: 'v1.0.0-rc1', sha: 'c1' }, ...(w.released ? [{ name: 'v1.0.0', sha: w.released }] : [])]),
+    github_list_releases: () => plugin(w.released ? [{ tag_name: 'v1.0.0', published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: false }] : []),
+  }
+}
+const settle = async () => { await vi.advanceTimersByTimeAsync(50); await flushPromises() }
+const press = async (id: string, times = 1) => { for (let i = 0; i < times; i++) (at(id).element as HTMLElement).click(); await settle() }
+const buttons = () => page.findAll('button').map((b) => b.text())
+const visit = async (w: World, path = '/kite') => { page?.unmount(); return mounted(path, sources(w)) }
+
+it('主按钮：验收另开对话，确认和复核只去网页，提交不一致时不能发布', async () => {
+  // 同一个对话既开发又验收
+  const one = await visit(world({ plan: 'none', roles: ['dev', 'accept'] }))
+  expect(at('delivery-main').text()).toBe('另开验收对话')
+  await press('delivery-main', 2)
+  expect(one.hostOpen.mock.calls).toEqual([['session.new', { role: 'accept', key: 'links:kite:v1.0.0', prefill: expect.any(String) }]])
+  const said = (one.hostOpen.mock.calls as unknown as [string, { prefill: string }][])[0][1].prefill
+  expect(said).toBe('验收「Kite」v1.0.0。\n验收的版本：v1.0.0-rc1\n提交：c1\n环境地址：https://test.example.com\n开始之前先读「产品交付」的说明。')
+
+  // 方案确认、复核：只打开网页；清单里能写巡枝的只有这三个
+  const confirm = await visit(world({ plan: 'waiting' }))
+  expect(at('delivery-main').text()).toBe('去确认')
+  await press('delivery-main')
+  expect(confirm.openLink.mock.calls).toEqual([['https://flickerapp.lumenlan.com/projects/kite/milestones/ms_1']])
+  await visit(world({ plan: 'waiting', page: '' }))
+  expect(at('home-todo').exists()).toBe(true)
+  expect(at('delivery-main').exists()).toBe(false)
+  const review = await visit(world())
+  expect(at('delivery-main').text()).toBe('去复核')
+  await press('delivery-main')
+  expect(review.openLink.mock.calls).toEqual([['https://flickerapp.lumenlan.com/projects/kite/runs/run_1']])
+  expect([...confirm.hostOpen.mock.calls, ...review.hostOpen.mock.calls]).toEqual([])
+  const uses = manifest.extensions['com.lumenlan.kite'].dependencies.find((d) => d.plugin === 'flicker')!.tools
+  expect(uses.filter((x) => !/^(get|list)_/.test(x))).toEqual(['open_version', 'request_plan_confirmation', 'start_round'])
+
+  // 发布前、发布后，通过的都不是现在这一份
+  const passed = { state: 'concluded', verdict: { verdict: 'passed', redlineBreached: false } }
+  const before = world({ round: { ...passed, buildDigest: 'b1' } })
+  before.values['round:kite:v1.0.0'] = { candidate: 'v1.0.0-rc1', commit: 'c9', build: 'b1' }
+  for (const w of [before, world({ round: passed, released: 'c9' })]) {
+    const app = await visit(w)
+    expect(at('home-title').text()).toBe('卡住')
+    expect(at('home-todo').text()).toContain('通过验收的不是现在这一份')
+    expect(buttons()).not.toContain('发布')
+    await press('delivery-main')
+    expect(app.hostOpen.mock.calls).toEqual([['session.new', expect.objectContaining({ role: 'accept', prefill: expect.stringContaining('提交：c9') })]])
+  }
+})
+
+it('回流：没碰红线发布后建一条修复里程碑，碰了红线记进当前里程碑；重复点、没收到回应都只有一份', async () => {
+  const w = world({ round: failing(false) }), original = structuredClone(w.milestones[0])
+  await visit(w)
+  expect(buttons()).toEqual(expect.arrayContaining(['发布', '先修好再发']))
+  w.released = 'c1'
+  await visit(w)
+  await press('delivery-main')
+  expect(at('k-dialog').text()).toContain('v1.0.1')
+  expect(page.findAll('textarea').map((x) => x.element.value)).toEqual(['能登录', '能退出'].map((x) => `已修复：${x}；补上能复现它的自动化测试并通过，合入发布线`))
+  w.lose = true
+  await press('dialog-save', 2)
+  expect(at('save-failed').text()).toBe('没有保存，请重试')
+  w.down = false
+  await press('dialog-save', 2)
+  expect(at('k-dialog').exists()).toBe(false)
+  expect(w.milestones).toHaveLength(2)
+  expect(w.milestones[0]).toEqual(original)
+  expect(w.milestones[1]).toMatchObject({ parentMilestoneId: 'm1', status: 'planned', closeCriteria: [{ code: 'C1' }, { code: 'C2' }] })
+  expect(w.milestones[1].name).toMatch(/^v1\.0\.1 /)
+  expect(w.milestones[1].goal).toContain('https://flickerapp.lumenlan.com/projects/kite/runs/run_1')
+  expect(w.items).toEqual([])
+
+  // 碰了红线，和用户选了先修好再发：都不能发布，记进当前里程碑
+  for (const red of [true, false]) {
+    const x = world({ round: failing(red) }), was = structuredClone(x.milestones)
+    for (let i = 0; i < 50; i++) x.values[`round:old:v0.${i}.0`] = { candidate: `v0.${i}.0-rc1`, at: `2025-01-01T00:00:${String(i).padStart(2, '0')}Z` }
+    await visit(x)
+    if (!red) {
+      await page.findAll('button').find((b) => b.text() === '先修好再发')!.trigger('click')
+      await settle()
+      expect(x.values['round:kite:v1.0.0']).toMatchObject({ fixFirst: 'run_1' })
+      expect(Object.keys(x.values).filter((k) => k.startsWith('round:'))).toHaveLength(50)
+      expect(x.values['round:old:v0.0.0']).toBeUndefined()
+    }
+    expect(buttons()).not.toContain('发布')
+    expect(at('delivery-main').text()).toBe('记进当前里程碑')
+    await press('delivery-main')
+    await page.findAll('textarea')[1].setValue('用户确认已经修好')
+    await press('dialog-save', 2)
+    expect(page.findAll('[data-testid="fix-error"]').map((e) => e.text())).toEqual(['知更没有收：不能写成由人来确认'])
+    expect(x.items.map((i) => i.title)).toEqual(['能登录'])
+    // 改好再写，写进去了却没有回应；再点一次
+    await page.find('textarea').setValue('退出后回到登录页，自动化测试通过')
+    x.lose = true
+    await press('dialog-save')
+    x.down = false
+    await press('dialog-save', 2)
+    expect(at('k-dialog').exists()).toBe(false)
+    expect(x.items.map((i) => [i.title, i.milestoneId, i.origin])).toEqual([['能登录', 'i1'], ['能退出', 'i2']].map(([title, id]) => [title, 'm1', { kind: 'xunzhi', ref: `https://flickerapp.lumenlan.com/projects/kite/runs/run_1 ${id}` }]))
+    expect(x.milestones).toEqual(was)
+    expect(buttons()).not.toContain('发布')
+    expect(at('delivery-main').text()).toBe('发起修复')
+  }
+})
+
+it('保存：别处同时改过时两边都在；没存上写明原因，填的内容还在', async () => {
+  const w = world()
+  await visit(w)
+  const edit = async (name: string) => { await press('delivery-menu'); await press('delivery-settings'); await page.find('[data-testid="delivery-product-dialog"] input').setValue(name) }
+  await edit('风筝')
+  w.values.products[0].environmentUrl = 'https://new.example.com'
+  w.values.products.push({ id: 'other', name: '另一个' })
+  w.version++
+  await press('dialog-save', 2)
+  expect(at('k-dialog').exists()).toBe(false)
+  expect(w.values.products).toEqual([expect.objectContaining({ id: 'kite', name: '风筝', environmentUrl: 'https://new.example.com', repo: 'acme/kite' }), { id: 'other', name: '另一个' }])
+
+  await edit('password')
+  await press('dialog-save')
+  expect(at('save-failed').text()).toBe('里面好像有密码或密钥，没有保存')
+  expect((page.find('[data-testid="delivery-product-dialog"] input').element as HTMLInputElement).value).toBe('password')
+  expect(w.values.products[0].name).toBe('风筝')
 })
