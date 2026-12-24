@@ -633,14 +633,20 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 		call.Status = ""
 		return nil, a.mcpServiceError(state, err), nil
 	}
-	result, executionErr := a.executeOpsTool(ctx, *call, service, tool, normalized, identity.en)
-	if err := a.recordOpsOutcome(ctx, call, result, executionErr, "running"); err != nil {
+	result, executionErr := a.runOpsTool(ctx, *call, service, tool, normalized, identity.en)
+	record := boundOpsResult(result, identity.en, opsResultMaxBytes)
+	if err := a.recordOpsOutcome(ctx, call, record, executionErr, "running"); err != nil {
 		return nil, a.mcpServiceError(state, err), nil
 	}
-	if executionErr != nil {
+	if executionErr != nil && !opsRelayed(executionErr) {
 		return nil, a.mcpServiceError(state, executionErr), nil
 	}
-	return call.Result, nil, nil
+	// An application gets what the record keeps: repeating its request must
+	// return the same result.
+	if identity.app != nil {
+		return call.Result, nil, nil
+	}
+	return boundOpsResult(result, identity.en, opsAgentResultMaxBytes), nil, nil
 }
 
 // appReplayOpsCall returns the first outcome for one application call key.
@@ -775,8 +781,11 @@ func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCa
 		return
 	}
 	code, result := "ok", "ok"
-	if denied != nil {
+	switch {
+	case denied != nil:
 		code, result = denied.Code, "denied"
+	case call.Status == "failed": // the reply is the product's own refusal
+		code, result = call.Code, "denied"
 	}
 	details := map[string]any{"tool": t.ExposedName, "code": code, "elapsedMs": duration.Milliseconds(), "argumentBytes": argBytes,
 		"respBytes": respBytes, "egress": s.egressAuditPoint()}

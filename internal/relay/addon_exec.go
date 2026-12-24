@@ -549,12 +549,17 @@ func formatAddonResult(content json.RawMessage, displayName, risk string, en, cu
 		if strings.HasPrefix(code, "fetch_") {
 			return safe, addonProblem{Code: hostFetchFailure(code, risk)}
 		}
+		// relay: the plugin's own words are the answer. listed: they are only
+		// when the tool is forwarded to another product.
+		var relay, listed bool
 		switch code {
-		case "mcp_input_invalid", "not_found", "ops_permission_denied", "ops_upstream_rejected", "credential_rejected",
+		case "mcp_input_invalid", "not_found", "ops_upstream_rejected",
 			"server_sold_out", "server_insufficient_balance", "server_quota_exceeded", "server_release_blocked",
-			"server_billing_unknown", "ops_readback_mismatch", "ops_preview_stale", "server_quote_expired", "ops_outcome_unknown":
+			"server_billing_unknown", "ops_readback_mismatch", "ops_preview_stale", "server_quote_expired":
+			listed = true
+		case "ops_permission_denied", "credential_rejected", "ops_outcome_unknown":
 		default:
-			code = "ops_upstream_rejected"
+			code, relay = "ops_upstream_rejected", true
 		}
 		if code == "ops_outcome_unknown" && risk == "read" {
 			code = "ops_upstream_rejected"
@@ -563,7 +568,7 @@ func formatAddonResult(content json.RawMessage, displayName, risk string, en, cu
 		if code == "mcp_input_invalid" {
 			field = mcpTrimRunes(result.Detail.Field, 128)
 		}
-		return safe, addonProblem{Code: code, Field: field}
+		return safe, addonProblem{Code: code, Field: field, Relay: relay, listed: listed}
 	}
 	return safe, nil
 }
@@ -656,6 +661,10 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 	preview.QuoteRef, preview.ServerQuote = old.QuoteRef, old.ServerQuote
 	bindingVersion := []byte(strconv.FormatInt(active.binding.version(), 10))
 	if definition.PreviewTool == "" {
+		preview.Lines, err = a.opsCardLines(ctx, call, service, manifest, tool, args, *active, old)
+		if err != nil {
+			return preview, err
+		}
 		preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, []byte(opsDigest([]byte(install.Version), bindingVersion, nil)))
 		return preview, nil
 	}
@@ -740,7 +749,7 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	}
 	call.Status, call.Code = status, ""
 	call.retainArgs = status == "succeeded"
-	call.Result = boundOpsResult(response.Structured.Result, false)
+	call.Result = boundOpsResult(response.Structured.Result, false, opsResultMaxBytes)
 	if status == "failed" {
 		call.Code = "ops_upstream_rejected"
 	}

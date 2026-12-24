@@ -203,6 +203,7 @@ func Diff(old, next *Manifest) PluginDiff {
 			{"risk", previous.Risk, t.Risk},
 			{"confirmWrite", strconv.FormatBool(previous.ConfirmWrite), strconv.FormatBool(t.ConfirmWrite)},
 			{"previewTool", previous.PreviewTool, t.PreviewTool},
+			{"subject", previous.Subject.String(), t.Subject.String()},
 			{"internal", strconv.FormatBool(previous.Internal), strconv.FormatBool(t.Internal)},
 			{"server", previous.Server, t.Server},
 		} {
@@ -281,6 +282,14 @@ func permissionNames(ids []string) []wire.LocalText {
 		out = append(out, PermissionText(id, "name"))
 	}
 	return out
+}
+
+// String is the subject as an upgrade shows it; none is empty.
+func (s *Subject) String() string {
+	if s == nil {
+		return ""
+	}
+	return s.Tool + ": " + s.Path
 }
 
 func serverHost(raw string) string {

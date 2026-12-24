@@ -23,6 +23,23 @@ func (a *App) addonCanInstall(ctx context.Context, m *addon.Manifest, source wir
 	return err
 }
 
+// claimOrAnswerInstalled settles an agent's install before anyone is asked to
+// confirm it: nil and no error means the names are free and the install goes on.
+func (a *App) claimOrAnswerInstalled(ctx context.Context, who mcpCaller, candidate addonCandidate, scope wire.MCPSource, scopeID string) (*wire.PluginInstallResult, error) {
+	existing, err := a.addonInstallNamed(ctx, scope, scopeID, candidate.Manifest.Name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, a.addonCanClaim(candidate.Manifest, wire.PluginSource(candidate.Release.Source), scope, scopeID, "", false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	result, _, _, err := a.alreadyInstalled(ctx, who, existing, candidate)
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 func (a *App) addonCanClaim(m *addon.Manifest, source wire.PluginSource, scope wire.MCPSource, scopeID, except string, preserveName bool) error {
 	if err := a.addons.ready(); err != nil {
 		return addonLoadProblem(err)

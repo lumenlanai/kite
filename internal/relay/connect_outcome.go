@@ -39,7 +39,11 @@ func connectCardAnswer(d AgentDecision) string {
 
 // connectOutcomeDue 返回要送的那一条；nil = 这次不送。撤回的卡不送：撤回的一方当场拿到了结果。
 func (a *App) connectOutcomeDue(ctx context.Context, d AgentDecision) *opsCall {
-	switch connectCardAnswer(d) {
+	answer := connectCardAnswer(d)
+	if answer == appPermissionDecided && d.ResolvedBy == decisionByRelay {
+		answer = connectAnswerCanceled // nobody chose: there is nothing to report
+	}
+	switch answer {
 	case connectAnswerConnected, connectAnswerRejected, connectAnswerPrepareFailed, connectAnswerTimeout, appPermissionDecided:
 	case "":
 		return nil

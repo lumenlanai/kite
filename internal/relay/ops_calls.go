@@ -28,8 +28,6 @@ const opsDecisionPrefix = "mx_"
 
 const opsAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-const opsResultMaxBytes = 16 << 10
-
 func newOpsID(now time.Time) string {
 	var stamp [10]byte
 	millis := uint64(now.UnixMilli())
@@ -460,48 +458,6 @@ func (a *App) claimRunningOpsCall(ctx context.Context, call opsCall) (opsCall, b
 	return call, false, nil
 }
 
-func boundOpsResult(result json.RawMessage, en bool) json.RawMessage {
-	if len(result) <= opsResultMaxBytes {
-		return result
-	}
-	var envelope struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool           `json:"isError"`
-		Meta    map[string]any `json:"_meta"`
-	}
-	_ = json.Unmarshal(result, &envelope)
-	locale := agenttext.ZH
-	if en {
-		locale = agenttext.EN
-	}
-	content := make([]map[string]any, 0, 2)
-	if len(envelope.Content) > 0 && envelope.Content[0].Type == "text" && len([]rune(envelope.Content[0].Text)) <= 4096 {
-		content = append(content, map[string]any{"type": "text", "text": envelope.Content[0].Text})
-	}
-	content = append(content, map[string]any{"type": "text", "text": agenttext.T(locale, "mcp.result.truncated", nil)})
-	meta := envelope.Meta
-	if meta == nil {
-		meta = make(map[string]any)
-	}
-	meta["kite/truncated"] = true
-	body := map[string]any{
-		"content":           content,
-		"structuredContent": map[string]any{"truncated": true, "originalBytes": len(result)},
-		"_meta":             meta,
-	}
-	if envelope.IsError {
-		body["isError"] = true
-	}
-	bounded, err := json.Marshal(body)
-	if err != nil {
-		return json.RawMessage(`{"content":[],"isError":true}`)
-	}
-	return bounded
-}
-
 func opsConfirmationForCall(call opsCall, decisions []string) wire.OpsNeedsConfirmation {
 	var preview *wire.OpsPreview
 	var stored opsStoredPreview
@@ -794,7 +750,15 @@ func (a *App) authorizeOpsTool(ctx context.Context, member, serviceID, name stri
 	return service, tool, a.checkMCPEgress(ctx, service, false)
 }
 
+// executeOpsTool is runOpsTool with the result cut to what a record keeps.
 func (a *App) executeOpsTool(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, en bool) (json.RawMessage, error) {
+	result, err := a.runOpsTool(ctx, call, svc, tool, args, en)
+	return boundOpsResult(result, en, opsResultMaxBytes), err
+}
+
+// runOpsTool returns the whole result. With an error there is one only when it
+// explains the error.
+func (a *App) runOpsTool(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, en bool) (json.RawMessage, error) {
 	ctx = a.opsCredentialContext(ctx, svc, call.ID)
 	ctx, cancel := context.WithTimeout(withMCPEgressActor(ctx, call.Member, "call"), 60*time.Second)
 	defer cancel()
@@ -806,12 +770,12 @@ func (a *App) executeOpsTool(ctx context.Context, call opsCall, svc mcpService, 
 	result, err := a.executeOpsWithCredential(ctx, call, svc, tool, args, en, credential, binding)
 	if err != nil {
 		var problem addonProblem
-		if errors.As(err, &problem) && problem.Next != "" {
+		if errors.As(err, &problem) && (problem.Next != "" || problem.Relay) {
 			return result, err // the explanation belongs in the record of the call
 		}
 		return nil, err
 	}
-	return boundOpsResult(result, en), nil
+	return result, nil
 }
 
 func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, en bool, credential mcpCredential, binding mcpBinding) (json.RawMessage, error) {
@@ -1023,9 +987,7 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 	}
 	call.Status = "running"
 	result, executionErr := a.executeClaimedOps(ctx, call, svc, tool, args, held.credential, held.binding)
-	if executionErr == nil {
-		result = boundOpsResult(result, a.accountAgentLocale(call.Member) == agenttext.EN)
-	}
+	result = boundOpsResult(result, a.accountAgentLocale(call.Member) == agenttext.EN, opsResultMaxBytes)
 	err = a.recordOpsOutcome(ctx, &call, result, executionErr, "running")
 	return call, err
 }
