@@ -120,6 +120,8 @@ type appToolTarget struct {
 	core    bool
 	service mcpService
 	tool    mcpCatalogTool
+	// blocked is the dependency that keeps this tool from being called now.
+	blocked *wire.PluginDependency
 }
 
 type appDispatchTarget struct {
@@ -216,7 +218,49 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 			}
 		}
 	}
-	return out, nil
+	return out, a.expandDependencyUses(ctx, actor, manifest, out)
+}
+
+// expandDependencyUses adds the tools of the plugins the app depends on, by
+// plugin name and source. One that is not ready is listed as blocked, so the
+// refusal says why instead of calling the tool undeclared. A name already taken
+// stays: the app's own tools come first, then the dependency declared earlier.
+func (a *App) expandDependencyUses(ctx context.Context, actor string, manifest *addon.Manifest, out map[string]appToolTarget) error {
+	ctx = withPluginIndex(ctx)
+	states, installs, err := a.dependencyStatesFrom(ctx, actor, manifest, 0)
+	if err != nil || len(states) == 0 {
+		return err
+	}
+	index, err := a.pluginIndexFor(ctx, actor)
+	if err != nil {
+		return err
+	}
+	for i, dep := range manifest.Dependencies {
+		at, state := installs[i], states[i]
+		if state.State != "ready" {
+			prefix := dep.Plugin
+			if at.install.ID != "" {
+				prefix = at.install.ToolPrefix
+			}
+			for _, name := range dep.Tools {
+				if _, taken := out[prefix+"_"+name]; !taken {
+					out[prefix+"_"+name] = appToolTarget{blocked: &state}
+				}
+			}
+			continue
+		}
+		callable, err := a.callableTools(ctx, index, at)
+		if err != nil {
+			return err
+		}
+		for _, name := range dep.Tools {
+			row := callable[name]
+			if _, taken := out[row.ExposedName]; !taken {
+				out[row.ExposedName] = appToolTarget{service: at.service, tool: row}
+			}
+		}
+	}
+	return nil
 }
 
 func appCoreToolName(name string) string {
@@ -367,7 +411,16 @@ func (a *App) openAppTool(ctx context.Context, actor, name, subpath string, quer
 		}
 		address += "?" + values.Encode()
 	}
-	return gin.H{"url": address, "title": title}, nil
+	out := gin.H{"url": address, "title": title}
+	states, err := a.dependencyStates(ctx, actor, manifest)
+	if err != nil {
+		return nil, err
+	}
+	if state := appDependencyState(states); state != "ready" {
+		out["appState"] = state
+		out["dependencies"] = slices.DeleteFunc(states, func(dep wire.PluginDependency) bool { return dep.State == "ready" })
+	}
+	return out, nil
 }
 
 func (a *App) auditAppUndeclared(actor string, app *appIdentity, name, view string) {

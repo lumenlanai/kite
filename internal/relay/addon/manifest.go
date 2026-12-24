@@ -73,6 +73,13 @@ func (m *Manifest) Permissions(runOptions []string) wire.PluginPermissions {
 	return p
 }
 
+// NeedsGuide reports whether the package has to ship a SKILL.md: from protocol
+// 1.3, one with tools or an app does.
+func (m *Manifest) NeedsGuide() bool {
+	minor, ok := protocolMinor(m.Protocol)
+	return ok && minor >= 3 && (len(m.Tools) > 0 || m.App != nil)
+}
+
 // Blurb is the plugin's one-line description. Before protocol 1.3 a package
 // has a single text, shown in both languages.
 // compat: T-34 (scripts/guards/transitions.md) — that single text.

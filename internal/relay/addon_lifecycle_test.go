@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,7 @@ import (
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/lib/secrethpke"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -47,6 +49,7 @@ type addonFixtureOptions struct {
 	views                         map[string][]byte
 	assets                        map[string][]byte
 	listStatus                    int
+	detail                        json.RawMessage // what a signed fixture's tools answer with
 	// platform packages differ from the "any" one: they alone carry bin/server.
 	also    string // a second platform
 	native  string
@@ -174,7 +177,11 @@ func serveOfficialCredentialFixture(t *testing.T, app *App) {
 func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra string, options ...addonFixtureOptions) {
 	t.Helper()
 	prior, priorClient := app.addons.catalog, app.addons.download
-	origin := serveAddonFixture(t, app, version, extra, nil, options...)
+	var detail json.RawMessage
+	if len(options) > 0 {
+		detail = options[0].detail
+	}
+	origin := serveAddonFixture(t, app, version, extra, detail, options...)
 	client := app.addons.download
 	record, err := downloadAddon(t.Context(), client, origin, 1<<20, "user")
 	mcpCheck.NoError(t, err)
@@ -200,7 +207,9 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	if source == "builtin" && len(index.Builtin) == 0 {
 		index.Builtin = []addon.Builtin{{Name: release.Name, Editions: []string{"fixture"}}}
 	}
+	app.addons.mu.Lock() // an earlier install may still be preparing
 	app.addons.catalog = addonCatalog{index: &index, keys: append(slices.Clone(prior.keys), addonsig.Key{ID: version, Public: pub})}
+	app.addons.mu.Unlock()
 	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
 		if path.Base(path.Dir(req.URL.Path)) != version && priorClient != nil {
 			return priorClient.Transport.RoundTrip(req)
@@ -218,6 +227,320 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
 	})}
+}
+
+const loopToolsFixture = `{"read":{"risk":"read","label":{"en":"Read","zh":"读取"}},"drop":{"risk":"delete","previewTool":"peek","label":{"en":"Drop","zh":"删除"}},
+	"peek":{"risk":"read","internal":true,"label":{"en":"Peek","zh":"预览"}}}`
+
+const loopCredentialFixture = `,"credentials":{"type":"token","fields":[{"key":"apiKey","label":{"en":"Key"},"secret":true,"vaultField":"apiKey"}],
+	"header":{"name":"X-Api-Key","prefix":"","field":"apiKey"}}`
+
+// publishLoopPlugin lists a plugin apps can depend on in the directory.
+func publishLoopPlugin(t *testing.T, app *App, name, version, extra string) {
+	t.Helper()
+	serveSignedAddonFixture(t, app, "official", version, extra, addonFixtureOptions{name: name, prefix: name, tools: loopToolsFixture,
+		detail: json.RawMessage(`{"deletes":[{"kind":"file","name":"a"}],"lines":[]}`)})
+}
+
+func loopDependency(plugin, minVersion string, optional bool) string {
+	return fmt.Sprintf(`{"plugin":%q,"minVersion":%q,"tools":["read","drop"],"optional":%t,"purpose":{"en":"Data","zh":"数据"}}`, plugin, minVersion, optional)
+}
+
+// publishLoopApp lists an app with dependencies. It keeps the upstream of the
+// plugins published before it, so publish apps last.
+func publishLoopApp(t *testing.T, app *App, name, version string, dependencies ...string) {
+	t.Helper()
+	upstream := app.mcp.upstream.outbound.client.Transport
+	serveSignedAddonFixture(t, app, "official", version, `,"description":{"en":"Loop","zh":"循环"},"dependencies":[`+strings.Join(dependencies, ",")+`]`,
+		addonFixtureOptions{name: name, prefix: name, protocol: "1.3", zhName: "应用" + name, servers: `{}`, tools: `{}`,
+			app:    `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main","uses":[]}`,
+			views:  map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte(`<!doctype html><html><body>loop</body></html>`)},
+			assets: map[string][]byte{"skills/" + name + "/SKILL.md": []byte("# Loop\nConnect the accounts, then open the app.")}})
+	app.mcp.upstream.outbound.client.Transport = upstream
+}
+
+// installLoopApp previews and installs from the directory, as the web page does.
+func installLoopApp(t *testing.T, web relaytest.Client, name, key string, scope wire.MCPSource, scopeID string) (wire.PluginInstallPreview, wire.PluginInstallResult) {
+	t.Helper()
+	reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": name, "scope": scope, "scopeId": scopeID})
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	var preview wire.PluginInstallPreview
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
+	reply = web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+		RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: key, Scope: scope, ScopeID: scopeID})
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	var result wire.PluginInstallResult
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &result))
+	return preview, result
+}
+
+// installByName installs a listed package as the current preview of it says.
+func installByName(t *testing.T, app *App, name, key string) (wire.PluginInstallResult, error) {
+	input := addonInstallInput{Name: name, IdempotencyKey: key, RunOn: wire.PluginRunOn{Kind: "remote"}}
+	candidate, err := app.resolveAddonCandidate(t.Context(), input)
+	if err != nil {
+		return wire.PluginInstallResult{}, err
+	}
+	input.PreviewHash = candidate.preview(input).PreviewHash
+	return app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, input)
+}
+
+// connectLoopPlugin pastes a token for an installed plugin, as its page does.
+func connectLoopPlugin(t *testing.T, app *App, web relaytest.Client, scope wire.MCPSource, scopeID, name string) {
+	t.Helper()
+	install, err := app.addonInstallNamed(t.Context(), scope, scopeID, name)
+	mcpCheck.NoError(t, err)
+	service, err := app.addonService(t.Context(), install.ID)
+	mcpCheck.NoError(t, err)
+	bound := web.Request(http.MethodPost, "/v1/mcp/services/"+service.ID+"/binding/token", MCPBindingTokenInput{Token: "pasted-fixture-token"})
+	mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
+	awaitAddonActive(t, app, install.ID)
+}
+
+func stepStatuses(result wire.PluginInstallResult) string {
+	out := []string{result.Status}
+	for _, step := range result.Steps {
+		out = append(out, step.Plugin+":"+step.Status)
+	}
+	return strings.Join(out, " ")
+}
+
+func dependencyStateList(states []wire.PluginDependency) string {
+	out := make([]string, 0, len(states))
+	for _, state := range states {
+		out = append(out, state.Plugin+":"+state.State)
+	}
+	return strings.Join(out, " ")
+}
+
+func awaitNamedAddon(t *testing.T, app *App, user, name string) addonInstall {
+	t.Helper()
+	install, err := app.addonInstallNamed(t.Context(), "user", user, name)
+	mcpCheck.NoError(t, err)
+	awaitAddonActive(t, app, install.ID)
+	return install
+}
+
+// testAppDependencies: an app brings what it depends on, says why it cannot
+// work, and recovers by itself.
+func testAppDependencies(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	web := relaytestHTTP(router, "alice")
+	publishLoopPlugin(t, app, "lorry", "1.1.0", "")
+	publishLoopPlugin(t, app, "kettle", "1.2.0", "")
+	publishLoopApp(t, app, "loopapp", "2.0.0", loopDependency("lorry", "1.0.0", false), loopDependency("kettle", "1.0.0", false))
+	publishLoopApp(t, app, "loopother", "2.1.0", loopDependency("lorry", "1.0.0", false), loopDependency("kettle", "1.0.0", true))
+	publishLoopApp(t, app, "loopshort", "2.2.0", loopDependency("ghost", "1.0.0", true), loopDependency("kettle", "9.0.0", false))
+	publishLoopApp(t, app, "loopnest", "2.3.0", loopDependency("loopother", "1.0.0", false))
+	view := func(id string) wire.PluginView {
+		t.Helper()
+		reply := web.Request(http.MethodGet, "/v1/plugins/"+id, nil)
+		mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+		var out wire.PluginView
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &out))
+		return out
+	}
+
+	preview, short := installLoopApp(t, web, "loopshort", "short", "", "")
+	mcpCheck.Equal(t, "ghost:not_in_catalog kettle:not_in_catalog", dependencyStateList(preview.Dependencies))
+	mcpCheck.Equal(t, "incomplete ghost:failed kettle:failed loopshort:pending", stepStatuses(short))
+	reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "loopnest"})
+	mcpCheck.Contains(t, reply.Body.String(), "plugin_dependency_nested")
+
+	// The second download fails: the first stays, the app is left out.
+	var failing atomic.Bool
+	download := app.addons.download.Transport
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
+		if failing.Load() && strings.Contains(r.URL.Path, "/kettle/") {
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: http.NoBody}, nil
+		}
+		return download.RoundTrip(r)
+	})}
+	failing.Store(true)
+	preview, result := installLoopApp(t, web, "loopapp", "loop-first", "", "")
+	mcpCheck.Equal(t, []wire.PluginPlanStep{{Plugin: "lorry", Action: "install"}, {Plugin: "kettle", Action: "install"}}, preview.Plan)
+	mcpCheck.Equal(t, "incomplete lorry:done kettle:failed loopapp:pending", stepStatuses(result))
+	awaitNamedAddon(t, app, "user-alice", "lorry")
+	_, err := app.addonInstallNamed(t.Context(), "user", "user-alice", "loopapp")
+	mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
+	failing.Store(false)
+	_, result = installLoopApp(t, web, "loopapp", "loop-second", "", "")
+	mcpCheck.Equal(t, "installed lorry:skipped kettle:done loopapp:done", stepStatuses(result))
+	for _, name := range []string{"loopapp", "lorry", "kettle"} {
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", awaitNamedAddon(t, app, "user-alice", name).ID, "web"))
+	}
+
+	// Two apps sharing one dependency install it once.
+	var wait sync.WaitGroup
+	results := make([]wire.PluginInstallResult, 2)
+	failures := make([]error, 2)
+	for i, name := range []string{"loopapp", "loopother"} {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			results[i], failures[i] = installByName(t, app, name, "together-"+name)
+		}()
+	}
+	wait.Wait()
+	for i := range results {
+		mcpCheck.NoError(t, failures[i])
+		mcpCheck.Equal(t, "installed", results[i].Status, stepStatuses(results[i]))
+	}
+	lorry := awaitNamedAddon(t, app, "user-alice", "lorry")
+	kettle := awaitNamedAddon(t, app, "user-alice", "kettle")
+	id := results[0].Plugin.InstallID
+	ready := view(id)
+	mcpCheck.Equal(t, "ready", ready.AppState)
+	mcpCheck.Equal(t, "lorry:ready kettle:ready", dependencyStateList(ready.Dependencies))
+	mcpCheck.Len(t, view(lorry.ID).UsedBy, 2)
+	// Installed or not, a dependency with its own dependencies is refused, and an
+	// update is only asked for where the directory has one.
+	_, err = installByName(t, app, "loopnest", "nest")
+	mcpCheck.Equal(t, "plugin_dependency_nested", mcpFailureCode(err))
+	_, err = app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loopnest"})
+	mcpCheck.Equal(t, "plugin_dependency_nested", mcpFailureCode(err))
+	old, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loopshort"})
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "ghost:not_in_catalog kettle:not_in_catalog", dependencyStateList(old.Dependencies))
+
+	// An optional dependency that is off only limits its app.
+	mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodPost, "/v1/plugins/"+kettle.ID+":set-state", gin.H{"state": "disabled"}).Code)
+	mcpCheck.Equal(t, "limited", view(results[1].Plugin.InstallID).AppState)
+	mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodPost, "/v1/plugins/"+kettle.ID+":set-state", gin.H{"state": "active"}).Code)
+
+	// The web page switches a dependency off and on; the app follows.
+	path := "/v1/plugins/" + lorry.ID + ":set-state"
+	mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodPost, path, gin.H{"state": "disabled"}).Code)
+	blocked := view(id)
+	mcpCheck.Equal(t, "blocked", blocked.AppState)
+	mcpCheck.Equal(t, "lorry:disabled kettle:ready", dependencyStateList(blocked.Dependencies))
+	mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodPost, path, gin.H{"state": "active"}).Code)
+	mcpCheck.Equal(t, "ready", view(id).AppState)
+
+	// An agent is shown the apps on the card, and a card that no longer lists
+	// them all is refused.
+	agent := relaytestHTTP(router, web.AgentBearer(t, "loop agent", "sessions.write", "review.request"))
+	ask := func(tool string, input gin.H) wire.PluginInstallResult {
+		t.Helper()
+		var out wire.PluginInstallResult
+		mcpCheck.True(t, agent.Tool(t, tool, input, &out))
+		mcpCheck.Equal(t, "needs_confirmation", out.Status)
+		return out
+	}
+	off := ask(sessiontools.SetPluginState, gin.H{"installId": lorry.ID, "state": "disabled", "reason": "Pause"})
+	mcpCheck.Len(t, off.AffectedApps, 2)
+	var card strings.Builder
+	for _, line := range off.Preview.Lines {
+		card.WriteString(line.ZH)
+	}
+	mcpCheck.Contains(t, card.String(), "应用loopapp")
+	for _, result := range results {
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", result.Plugin.InstallID, "web"))
+	}
+	removal := ask(sessiontools.UninstallPlugin, gin.H{"installId": lorry.ID, "reason": "Unused"})
+	mcpCheck.Len(t, removal.AffectedApps, 0)
+	_, again := installLoopApp(t, web, "loopother", "loop-again", "", "")
+	mcpCheck.Equal(t, "installed lorry:skipped kettle:skipped loopother:done", stepStatuses(again))
+	stale := web.Request(http.MethodPost, "/v1/ops/calls/"+removal.CallID+"/confirm", gin.H{"previewHash": removal.Preview.PreviewHash})
+	mcpCheck.Contains(t, stale.Body.String(), "ops_preview_stale")
+	_, err = app.addons.getInstall(t.Context(), lorry.ID)
+	mcpCheck.NoError(t, err)
+	// An update that drops a declared tool says which apps lose it.
+	serveSignedAddonFixture(t, app, "official", "3.0.0", "", addonFixtureOptions{name: "lorry", prefix: "lorry", tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`})
+	affectedByUpdate := func() []wire.PluginAffectedApp {
+		t.Helper()
+		reply := web.Request(http.MethodPost, "/v1/plugins/"+lorry.ID+":check-update", gin.H{})
+		var checked wire.PluginView
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &checked))
+		mcpCheck.True(t, checked.AvailableDiff != nil, reply.Body.String())
+		return checked.AvailableDiff.AffectedApps
+	}
+	mcpCheck.Len(t, affectedByUpdate(), 1)
+	// So does installing an app that brings the update, and its card goes stale
+	// once another app stands to lose.
+	publishLoopApp(t, app, "loopnew", "4.3.0", loopDependency("lorry", "3.0.0", false))
+	brings, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loopnew"})
+	mcpCheck.NoError(t, err)
+	mcpCheck.Len(t, brings.AffectedApps, 1)
+	pending := ask(sessiontools.InstallPlugin, gin.H{"name": "loopnew", "reason": "Add it", "idempotencyKey": "loop-new"})
+	mcpCheck.Len(t, pending.AffectedApps, 1)
+	installLoopApp(t, web, "loopapp", "loop-third", "", "")
+	stale = web.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
+	mcpCheck.Contains(t, stale.Body.String(), "ops_preview_stale")
+	// A new tool prefix renames every tool an app declared.
+	serveSignedAddonFixture(t, app, "official", "5.0.0", "", addonFixtureOptions{name: "lorry", prefix: "lorrynew", tools: loopToolsFixture})
+	lost := affectedByUpdate()
+	mcpCheck.True(t, len(lost) == 2 && len(lost[0].LostTools) == 2, lost)
+	// An update that asks for more is the person's to apply first: a required one
+	// stops the install before anything, an optional one is left alone.
+	publishLoopPlugin(t, app, "gaff", "4.4.0", "")
+	serveSignedAddonFixture(t, app, "official", "4.0.0", "", addonFixtureOptions{name: "kettle", prefix: "kettle",
+		tools: strings.Replace(loopToolsFixture, `{"read"`, `{"pour":{"risk":"write","label":{"en":"Pour"}},"read"`, 1)})
+	publishLoopApp(t, app, "loopwide", "4.1.0", loopDependency("gaff", "1.0.0", false), loopDependency("kettle", "4.0.0", false))
+	publishLoopApp(t, app, "loopsoft", "4.2.0", loopDependency("kettle", "4.0.0", true))
+	wide, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loopwide"})
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, wire.PluginPlanStep{Plugin: "kettle", Action: "update_first"}, wide.Plan[len(wide.Plan)-1])
+	reply = web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: wide.InspectID, PreviewHash: wide.PreviewHash,
+		RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "loop-wide"})
+	mcpCheck.Contains(t, reply.Body.String(), "plugin_dependency_update_first")
+	_, err = app.addonInstallNamed(t.Context(), "user", "user-alice", "gaff")
+	mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
+	mcpCheck.True(t, !agent.Tool(t, sessiontools.InstallPlugin, gin.H{"name": "loopwide", "reason": "Add it"}, nil))
+	_, soft := installLoopApp(t, web, "loopsoft", "loop-soft", "", "")
+	mcpCheck.Equal(t, "installed kettle:skipped loopsoft:done", stepStatuses(soft))
+	testPreparingDependency(t, app, web, view)
+}
+
+// testPreparingDependency: a dependency that is not up yet, or did not come up,
+// says which, and installing an app that needs it does what can work.
+func testPreparingDependency(t *testing.T, app *App, web relaytest.Client, view func(string) wire.PluginView) {
+	t.Helper()
+	publishLoopPlugin(t, app, "winch", "6.0.0", "")
+	publishLoopApp(t, app, "loopwinch", "6.1.0", loopDependency("winch", "1.0.0", false))
+	publishLoopApp(t, app, "loopretry", "6.2.0", loopDependency("winch", "1.0.0", false))
+	upstream := app.mcp.upstream.outbound.client.Transport
+	held := make(chan struct{})
+	var down atomic.Bool
+	down.Store(true)
+	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		<-held
+		if down.Load() {
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: http.NoBody}, nil
+		}
+		return upstream.RoundTrip(req)
+	})
+	started, err := installByName(t, app, "winch", "winch")
+	mcpCheck.NoError(t, err)
+	_, waiting := installLoopApp(t, web, "loopwinch", "winch-wait", "", "")
+	mcpCheck.Equal(t, "installed winch:skipped loopwinch:done", stepStatuses(waiting))
+	mcpCheck.Equal(t, "winch:preparing", dependencyStateList(view(waiting.Plugin.InstallID).Dependencies))
+	close(held)
+	awaitAddonState(t, app, started.Plugin.InstallID, "failed")
+	mcpCheck.Equal(t, "winch:disabled", dependencyStateList(view(waiting.Plugin.InstallID).Dependencies))
+	down.Store(false)
+	_, retried := installLoopApp(t, web, "loopretry", "winch-retry", "", "")
+	mcpCheck.Equal(t, "installed winch:done loopretry:done", stepStatuses(retried))
+	awaitAddonActive(t, app, started.Plugin.InstallID)
+}
+
+// testTeamAppDependencies: a team install still needs each member's account.
+func testTeamAppDependencies(t *testing.T) {
+	team := ext.MCPScope{Active: true, TeamID: "team-T", TeamLayer: true}
+	app, router, _ := setupMCP(t, &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "loop-team"}, scopes: map[string]ext.MCPScope{"user-alice": team, "user-bob": team}})
+	alice, bob := relaytestHTTP(router, "alice"), relaytestHTTP(router, "bob")
+	publishLoopPlugin(t, app, "anchor", "1.3.0", loopCredentialFixture)
+	publishLoopApp(t, app, "loopteam", "2.4.0", loopDependency("anchor", "1.0.0", false))
+	preview, result := installLoopApp(t, alice, "loopteam", "team-loop", "team", "team-T")
+	mcpCheck.Equal(t, []wire.PluginPlanStep{{Plugin: "anchor", Action: "install"}, {Plugin: "anchor", Action: "connect"}}, preview.Plan)
+	id := result.Plugin.InstallID
+	awaitAddonActive(t, app, id)
+	connectLoopPlugin(t, app, alice, "team", "team-T", "anchor")
+	for client, want := range map[relaytest.Client]string{alice: "anchor:ready", bob: "anchor:not_connected"} {
+		var seen wire.PluginView
+		mcpCheck.NoError(t, json.Unmarshal(client.Request(http.MethodGet, "/v1/plugins/"+id, nil).Body.Bytes(), &seen))
+		mcpCheck.Equal(t, want, dependencyStateList(seen.Dependencies))
+	}
 }
 
 // C12/C13 exercise the web inspection and installation and normal state routes.
@@ -804,6 +1127,9 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.NoError(t, stateApp.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_app_state WHERE owner='user-alice'").Scan(&rows))
 		mcpCheck.Equal(t, 0, rows)
 	})
+
+	t.Run("an app brings its dependencies", testAppDependencies)
+	t.Run("a team app needs each member's account", testTeamAppDependencies)
 
 	t.Run("C11 local app immediate errors keep bytes off relay", func(t *testing.T) {
 		localApp, localRouter, localDaemon := setupMCP(t)
@@ -1443,15 +1769,20 @@ func installAddonFixture(t *testing.T, app *App, router *gin.Engine, user string
 
 func awaitAddonActive(t *testing.T, app *App, id string) {
 	t.Helper()
+	awaitAddonState(t, app, id, "active")
+}
+
+func awaitAddonState(t *testing.T, app *App, id, want string) {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		current, err := app.addons.getInstall(t.Context(), id)
 		mcpCheck.NoError(t, err)
-		if current.State == "active" {
+		if current.State == want {
 			return
 		}
 		if current.State != "installing" || time.Now().After(deadline) {
-			t.Fatalf("plugin preparation did not activate: %s (%s)", current.State, current.Code.String)
+			t.Fatalf("plugin preparation did not reach %s: %s (%s)", want, current.State, current.Code.String)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

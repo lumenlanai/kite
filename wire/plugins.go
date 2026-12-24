@@ -59,20 +59,52 @@ type PluginDiff struct {
 	DependenciesAdded   []PluginDependency `json:"dependenciesAdded,omitempty"`
 	DependenciesChanged []PluginDependency `json:"dependenciesChanged,omitempty"`
 	DependenciesRemoved []LocalText        `json:"dependenciesRemoved,omitempty"`
+	// AffectedApps are the asker's apps that would lose a tool to this update.
+	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
 }
 
 // PluginDependency is another plugin an app uses, and where it stands.
 type PluginDependency struct {
-	Plugin       string      `json:"plugin"`
-	Name         LocalText   `json:"name"`
-	MinVersion   string      `json:"minVersion"`
-	Optional     bool        `json:"optional"`
+	Plugin     string    `json:"plugin"`
+	Name       LocalText `json:"name"`
+	MinVersion string    `json:"minVersion"`
+	Optional   bool      `json:"optional"`
+	// not_in_catalog|missing|untrusted|preparing|outdated|disabled|machine_offline|not_connected|tools_missing|ready
 	State        string      `json:"state"`
 	InstallID    string      `json:"installId,omitempty"`
 	Version      string      `json:"version,omitempty"`
 	MachineName  string      `json:"machineName,omitempty"`
 	MissingTools []LocalText `json:"missingTools,omitempty"`
 	Purpose      LocalText   `json:"purpose"`
+}
+
+// PluginDependencyRef is a dependency as the directory lists it.
+type PluginDependencyRef struct {
+	Plugin   string    `json:"plugin"`
+	Name     LocalText `json:"name"`
+	Optional bool      `json:"optional"`
+}
+
+// PluginAffectedApp is an app that loses something with a plugin.
+type PluginAffectedApp struct {
+	InstallID string      `json:"installId"`
+	Name      LocalText   `json:"name"`
+	Effect    string      `json:"effect"` // blocked|limited
+	LostTools []LocalText `json:"lostTools,omitempty"`
+}
+
+// PluginPlanStep is one thing installing an app would have done for it.
+type PluginPlanStep struct {
+	Plugin   string `json:"plugin"`
+	Action   string `json:"action"` // install|upgrade|update_first|enable|connect
+	Optional bool   `json:"optional"`
+}
+
+// PluginStep is how one plugin of an app install ended.
+type PluginStep struct {
+	Plugin string `json:"plugin"`
+	Status string `json:"status"` // done|skipped|failed|pending
+	Code   string `json:"code,omitempty"`
 }
 
 type PluginCard struct {
@@ -120,6 +152,10 @@ type PluginView struct {
 	AutoRetryAt          string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
 	App                  *PluginApp        `json:"app,omitempty"`
 	Connection           *PluginConnection `json:"connection,omitempty"`
+	// Dependencies and AppState appear on apps, UsedBy on plugins apps use.
+	Dependencies []PluginDependency  `json:"dependencies,omitempty"`
+	AppState     string              `json:"appState,omitempty"` // ready|limited|blocked
+	UsedBy       []PluginAffectedApp `json:"usedBy,omitempty"`
 }
 
 type PluginApp struct {
@@ -175,6 +211,8 @@ type PluginListing struct {
 	Source      PluginSource `json:"source"`
 	InstallID   string       `json:"installId,omitempty"`
 	App         bool         `json:"app,omitempty"`
+
+	Dependencies []PluginDependencyRef `json:"dependencies,omitempty"`
 }
 
 type PluginInstallPreview struct {
@@ -184,6 +222,11 @@ type PluginInstallPreview struct {
 	Signed      bool              `json:"signed"`
 	SHA256      string            `json:"sha256"`
 	PreviewHash string            `json:"previewHash"`
+
+	Dependencies []PluginDependency `json:"dependencies,omitempty"`
+	Plan         []PluginPlanStep   `json:"plan,omitempty"`
+	// AffectedApps are apps that would lose a tool to the updates in the plan.
+	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
 }
 
 type PluginCardData struct {
@@ -194,7 +237,7 @@ type PluginCardData struct {
 }
 
 type PluginInstallResult struct {
-	Status      string      `json:"status"` // installed|needs_confirmation|already_installed|upgraded
+	Status      string      `json:"status"` // installed|needs_confirmation|already_installed|upgraded|incomplete
 	Plugin      *PluginView `json:"plugin,omitempty"`
 	CallID      string      `json:"callId,omitempty"`
 	DecisionIDs []string    `json:"decisionIds,omitempty"`
@@ -204,6 +247,14 @@ type PluginInstallResult struct {
 	// IdempotencyKey comes back with needs_confirmation; retrying with it
 	// reuses the same pending install and service id.
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+
+	// Steps say how each plugin of an app install ended.
+	Steps []PluginStep `json:"steps,omitempty"`
+	// Dependencies and Plan come with needs_confirmation for an app.
+	Dependencies []PluginDependency `json:"dependencies,omitempty"`
+	Plan         []PluginPlanStep   `json:"plan,omitempty"`
+	// AffectedApps come with a change to a plugin apps use.
+	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
 }
 
 type PluginCatalogPage struct {
