@@ -37,6 +37,167 @@ type AppData struct {
 	App     string                     `json:"app"`
 	Values  map[string]json.RawMessage `json:"values"`
 	Version int64                      `json:"version"`
+	// LinkKeys names the keys of the association table; Links is the one asked for.
+	LinkKeys []string  `json:"linkKeys,omitempty"`
+	Links    *AppLinks `json:"links,omitempty"`
+}
+
+// AppLinks is one key of the association table: the sessions, actions and pull
+// requests put there for an application. Roles and covers are opaque text.
+type AppLinks struct {
+	Sessions []AppLinkedSession `json:"sessions,omitempty"`
+	Actions  []AppLinkedAction  `json:"actions,omitempty"`
+	Pulls    []AppLinkedPull    `json:"pulls,omitempty"`
+}
+
+type AppLinkedSession struct {
+	ID     string   `json:"id"`
+	Roles  []string `json:"roles,omitempty"`
+	Covers []string `json:"covers,omitempty"`
+}
+
+type AppLinkedAction struct {
+	ID    string              `json:"id"`
+	Lanes map[string][]string `json:"lanes,omitempty"`
+}
+
+type AppLinkedPull struct {
+	Repo   string   `json:"repo"`
+	Number int      `json:"number"`
+	Covers []string `json:"covers,omitempty"`
+}
+
+// AppLinksChange adds to and removes from one key.
+type AppLinksChange struct {
+	Key    string   `json:"key"`
+	Add    AppLinks `json:"add"`
+	Remove AppLinks `json:"remove"`
+}
+
+// LinkedWork is what an application may know about the work linked under one key.
+type LinkedWork struct {
+	Counts             LinkedCounts      `json:"counts"`
+	UnmatchedByRole    map[string]int    `json:"unmatchedByRole"`
+	Attention          []LinkedAttention `json:"attention"`
+	AttentionTotal     int               `json:"attentionTotal"`
+	AttentionMore      bool              `json:"attentionMore"`
+	UnavailableSources []string          `json:"unavailableSources"`
+	ObservedAt         string            `json:"observedAt"`
+	Sessions           []LinkedSession   `json:"sessions,omitempty"`
+	NextAfter          string            `json:"nextAfter,omitempty"`
+	Covers             []LinkedCover     `json:"covers,omitempty"`
+	Lanes              []LinkedLane      `json:"lanes,omitempty"`
+	Pulls              []LinkedPull      `json:"pulls,omitempty"`
+}
+
+type LinkedCounts struct {
+	Running      int `json:"running"`
+	Waiting      int `json:"waiting"`
+	Stalled      int `json:"stalled"`
+	Offline      int `json:"offline"`
+	Inactive     int `json:"inactive"`
+	BlockedLanes int `json:"blockedLanes"`
+}
+
+type LinkedAttention struct {
+	Kind       string `json:"kind"` // decision | waiting | todo
+	Title      string `json:"title"`
+	At         string `json:"at"`
+	DecisionID string `json:"decisionId,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	ActionID   string `json:"actionId,omitempty"`
+}
+
+type LinkedSession struct {
+	SessionID     string          `json:"sessionId"`
+	Title         string          `json:"title,omitempty"`
+	Agent         string          `json:"agent,omitempty"`
+	MachineName   string          `json:"machineName,omitempty"`
+	Roles         []string        `json:"roles,omitempty"`
+	Covers        []string        `json:"covers,omitempty"`
+	Lane          *LinkedLaneInfo `json:"lane,omitempty"`
+	State         string          `json:"state"` // unavailable | ended | offline | waiting | running | stalled | idle
+	WaitingReason string          `json:"waitingReason,omitempty"`
+	Since         string          `json:"since,omitempty"`
+	Summary       string          `json:"summary,omitempty"`
+}
+
+type LinkedLaneInfo struct {
+	Title  string `json:"title,omitempty"`
+	Status string `json:"status,omitempty"`
+}
+
+type LinkedCover struct {
+	Cover        string `json:"cover"`
+	Waiting      int    `json:"waiting"`
+	Running      int    `json:"running"`
+	Stopped      int    `json:"stopped"`
+	LanesPlanned int    `json:"lanesPlanned"`
+	LanesOther   int    `json:"lanesOther"`
+	Pulls        int    `json:"pulls"`
+}
+
+type LinkedLane struct {
+	ActionID  string `json:"actionId"`
+	Title     string `json:"title,omitempty"`
+	Status    string `json:"status"`
+	ReportDoc string `json:"reportDoc,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+type LinkedPull struct {
+	Repo   string   `json:"repo"`
+	Number int      `json:"number"`
+	URL    string   `json:"url,omitempty"`
+	Covers []string `json:"covers,omitempty"`
+}
+
+// AppConversation is the recent part of a linked session as an application sees it.
+type AppConversation struct {
+	SessionID string                `json:"sessionId"`
+	Items     []AppConversationItem `json:"items"`
+	OlderSeq  int64                 `json:"olderSeq,omitempty"`
+	LastSeq   int64                 `json:"lastSeq"`
+}
+
+type AppConversationItem struct {
+	ID      string                  `json:"id"`
+	Seq     int64                   `json:"seq"`
+	Kind    string                  `json:"kind"`
+	Text    string                  `json:"text,omitempty"`
+	Tool    string                  `json:"tool,omitempty"`
+	Summary *AppConversationSummary `json:"summary,omitempty"`
+	State   string                  `json:"state,omitempty"`
+	At      int64                   `json:"at,omitempty"`
+}
+
+// AppConversationSummary says what a step was about without its command or files.
+type AppConversationSummary struct {
+	Desc   string `json:"desc,omitempty"`
+	Server string `json:"server,omitempty"`
+	Tool   string `json:"tool,omitempty"`
+}
+
+// AppFileLayer is one folder of a linked action's files: names, sizes and times.
+type AppFileLayer struct {
+	Folders   []AppFolder `json:"folders"`
+	Files     []AppFile   `json:"files"`
+	NextAfter string      `json:"nextAfter,omitempty"`
+}
+
+type AppFolder struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Count int    `json:"count"`
+	Bytes int64  `json:"bytes"`
+}
+
+type AppFile struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Bytes     int64  `json:"bytes"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+	Version   int    `json:"version"`
 }
 
 // AddonPackedView is one view file's metadata reported by a local pack.

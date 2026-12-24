@@ -539,6 +539,31 @@ func (s *mysqlActionDossierStore) ListTodos(ctx context.Context, owner, taskID s
 	return out, rows.Err()
 }
 
+func (s *mysqlActionDossierStore) ListOpenUserTodos(ctx context.Context, owner string, taskIDs []string, limit int) ([]ActionTodo, error) {
+	out := []ActionTodo{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(taskIDs)+2)
+	for _, id := range taskIDs {
+		args = append(args, id)
+	}
+	rows, err := s.pg.db.QueryContext(ctx, `SELECT `+actionTodoColumns+` FROM agent_task_todos WHERE task_id IN (?`+
+		strings.Repeat(",?", len(taskIDs)-1)+`) AND owner=? AND state='open' AND who='user' ORDER BY id LIMIT ?`, append(args, owner, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		t, err := scanActionTodo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func appendActionLogTx(ctx context.Context, tx *sql.Tx, e ActionLogEntry) (ActionLogEntry, error) {
 	res, err := tx.ExecContext(ctx, `INSERT INTO agent_task_log (task_id, owner, kind, body, writer, refs_json, at) VALUES (?,?,?,?,?,?,?)`, e.TaskID, e.Owner, e.Kind, e.Body, e.Writer, jsonOrNil(e.Refs), e.At.UTC())
 	if err != nil {

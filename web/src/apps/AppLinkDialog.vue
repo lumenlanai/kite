@@ -40,8 +40,11 @@ let closed = false
 
 // ── 列表：已关联的在最前，其余按开始时间从新到旧；排好后只往后接，状态变化或取到更早的都不挪动已显示的行 ──
 const machineName = (id: string) => { const m = fleet.machines.find((x) => x.id === id); return m?.displayName || m?.hostname || '' }
-const mine = (s: Session) => ownSession(s, auth.user?.id ?? '')
-const sessionRow = (s: Session): Row => ({ kind: 'session', id: s.id, title: agentWorkLabel(s), sub: [sessionIdentityLabel(s.agent, s.vendor), machineName(s.machineId)].filter(Boolean).join(' · ') })
+// 只有本人发起的对话能关联，没记下是谁发起的也不列。
+const mine = (s: Session) => ownSession(s, auth.user?.id ?? '') && (!auth.user || !!s.startedBy)
+/** 没有名字、也没有目录可说的对话，用通用的说法，不显示编号。 */
+const nameOf = (s: Session) => (s.goal?.trim() || s.title?.trim() || s.workspace?.trim() ? agentWorkLabel(s) : t('restart.unnamed'))
+const sessionRow = (s: Session): Row => ({ kind: 'session', id: s.id, title: nameOf(s), sub: [sessionIdentityLabel(s.agent, s.vendor), machineName(s.machineId)].filter(Boolean).join(' · ') })
 function candidates(): Row[] {
   const list: { at: string; row: Row }[] = []
   for (const s of fleet.sessions) {
@@ -52,7 +55,7 @@ function candidates(): Row[] {
     // 只有一个对话的不另列：它本身就在上面的对话里。
     if (g.kind !== 'task' || !g.taskId || g.recordStatus === 'draft' || !(g.codename || g.total > 1)) continue
     if (g.main && !mine(g.main)) continue
-    list.push({ at: g.latest, row: { kind: 'action', id: g.taskId, title: g.name, sub: tn('apps.pick.count', g.total, { n: g.total }) } })
+    list.push({ at: g.latest, row: { kind: 'action', id: g.taskId, title: g.name || t('fleet.restart.unnamedAction'), sub: tn('apps.pick.count', g.total, { n: g.total }) } })
   }
   return list.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).map((x) => x.row)
 }
@@ -73,7 +76,7 @@ async function linkedRows(picks: LinkPicks): Promise<Row[]> {
     if (have) return have
     try {
       const rec = await getTaskRecord(id)
-      return { kind: 'action' as const, id, title: rec.codename || rec.title, sub: '' }
+      return { kind: 'action' as const, id, title: rec.codename || rec.title || t('fleet.restart.unnamedAction'), sub: '' }
     } catch (e) {
       if (e instanceof TaskApiError && e.status === 404) return gone('action', id)
       throw e
