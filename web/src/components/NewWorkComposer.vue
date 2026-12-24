@@ -80,7 +80,8 @@ import DirPicker from './DirPicker.vue'
 // prefill：「重开领队」把原来那场行动的目标带过来（并打开「起代号」），用户改一改就能再发。
 // preferMachine：从设备页按某台电脑进来时，新建默认选这台电脑（盖过上次记住的）。
 // initialMachineId / initialAgent：机器树里点某个智能体一键新建。
-const props = defineProps<{ prefill?: string; preferMachine?: string; initialMachineId?: string | null; initialAgent?: string | null }>()
+// forApp：应用填好内容请用户开一个对话——prefill 只是第一句话，不起代号；终端和群聊不是它要开的，不出现。
+const props = defineProps<{ prefill?: string; preferMachine?: string; initialMachineId?: string | null; initialAgent?: string | null; forApp?: boolean }>()
 // started：开了一个会话；actionStarted：开了一条行动（sessionId 为空 = 行动先存下了、会话没起来）；draftSaved：只存下了草稿。
 const emit = defineEmits<{
   started: [sessionId: string]
@@ -574,7 +575,7 @@ function permissionModeToSend(): string | undefined {
 }
 
 // ── 起代号（长期推进的行动）──────────────────────────────────────────────────────
-const codenameOn = ref(!!props.prefill)
+const codenameOn = ref(!!props.prefill && !props.forApp)
 const codename = ref('')
 const brief = ref('')
 const grantOn = ref(false)
@@ -954,6 +955,8 @@ watch([machineId, agent, readinessHolds], ([mid, name, holds], [oldMid, oldName]
   if (mid === oldMid && name === oldName && !holds) settleQueue()
 })
 const busy = computed(() => starter.busy.value || inlineTerminal.value?.phase === 'connecting' || actionBusy.value || delivering.value)
+// 放在弹框里时，这两种情形下弹框先别关：正在开，或正在选目录。
+defineExpose({ holding: computed(() => busy.value || browsing.value) })
 const sendDisabled = computed(() => busy.value || queue.queued.value || !(formOk.value && !codenameBlocked.value))
 function onSend() {
   if (busy.value) return
@@ -1137,9 +1140,9 @@ const menus = computed<Record<Key, Menu>>(() => ({
         },
       })),
     }],
-    foot: { id: 'shell', label: t('nwc.terminal'), icon: 'monitor', on: isShell.value, act: () => { termKind.value = 'shell'; guideVendor.value = null; close() } },
+    foot: props.forApp ? undefined : { id: 'shell', label: t('nwc.terminal'), icon: 'monitor', on: isShell.value, act: () => { termKind.value = 'shell'; guideVendor.value = null; close() } },
     // 群聊和终端放在一起：都不是开一个智能体会话。这个部署没有群聊就不出现。
-    ...(ctrCaps.groups ? { foot2: { id: 'group', label: t('groups.newEntry'), icon: 'group', act: () => { close(); emit('createGroup') } } } : {}),
+    ...(ctrCaps.groups && !props.forApp ? { foot2: { id: 'group', label: t('groups.newEntry'), icon: 'group', act: () => { close(); emit('createGroup') } } } : {}),
   },
   approval: {
     sections: [{
@@ -1187,7 +1190,7 @@ onBeforeUnmount(() => {
 watch(() => props.prefill, (v) => {
   if (!v) return
   text.value = v
-  codenameOn.value = true
+  codenameOn.value = !props.forApp
 })
 </script>
 
@@ -1350,7 +1353,7 @@ watch(() => props.prefill, (v) => {
       </span>
       <span class="nwc-gap"></span>
       <!-- 群聊入口：和「代号」并排，一点就进两步开群；智能体菜单底部也有同一个入口。这个部署没有群聊就不出现。 -->
-      <button v-if="ctrCaps.groups" type="button" class="nwc-chip" :disabled="busy" data-testid="nwc-chip-group" @click="emit('createGroup')">
+      <button v-if="ctrCaps.groups && !forApp" type="button" class="nwc-chip" :disabled="busy" data-testid="nwc-chip-group" @click="emit('createGroup')">
         <i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i><span class="nwc-t">{{ t('groups.newEntry' as MessageKey) }}</span>
       </button>
       <button v-if="launchAllowed" type="button" class="nwc-chip" :class="{ on: codenameOn }" :disabled="busy" :aria-expanded="codenameOn" data-testid="nwc-chip-codename" @click="codenameOn = !codenameOn">

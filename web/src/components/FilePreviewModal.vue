@@ -11,6 +11,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import FilePreview from './FilePreview.vue'
 import type { GroupFileRef } from '../api/groupFiles'
+import type { ActionFilePreview } from '../api/actionFilePreview'
 import { isEditableTarget } from '../util/clipboard'
 
 defineProps<{
@@ -23,6 +24,8 @@ defineProps<{
   sessionFile?: { sessionId: string; fileRef: string; size: number }
   /** 群文件那一路（纪要等，按版本只读）。 */
   groupFile?: GroupFileRef
+  /** 会话文件那一路（按版本只读）。 */
+  actionFile?: ActionFilePreview
   /** 对话里某段完整输出（只读文本，翻页取）。 */
   convBody?: { sessionId: string; blobId: string; bytes: number }
   /** 打不开时文件卡上的「下载」（宿主各自的下载动作）。 */
@@ -70,6 +73,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         :name="name"
         :session-file="sessionFile"
         :group-file="groupFile"
+        :action-file="actionFile"
         :conv-body="convBody"
         :download="download"
         :media-url="mediaUrl"

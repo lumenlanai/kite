@@ -66,7 +66,11 @@ function here() {
   for (const [k, v] of Object.entries(route.query)) if (typeof v === 'string') q[k] = v
   return { path: route.path, query: q }
 }
-const hostOpen = useHostOpen({ push: (to) => void router.push(to), here })
+const hostOpen = useHostOpen({
+  push: (to) => void router.push(to),
+  here,
+  app: () => app.value && { installId: app.value.installId, title: app.value.title, builtin: app.value.source === 'builtin' },
+})
 
 function teardown() {
   bridge?.dispose()
@@ -106,7 +110,7 @@ async function open() {
       : 'broken'
   }
 }
-watch(name, () => { retriedTicket = false; void open() }, { immediate: true })
+watch(name, () => { retriedTicket = false; hostOpen.close(); void open() }, { immediate: true })
 
 // ── 通道 ──
 const ERR_KEYS: Record<string, MessageKey> = {
@@ -116,6 +120,7 @@ const ERR_KEYS: Record<string, MessageKey> = {
   decision_deferred: 'apps.err.decision_deferred',
   app_tool_undeclared: 'apps.err.app_tool_undeclared',
   app_not_allowed: 'apps.err.app_not_allowed',
+  app_permission_required: 'apps.err.app_permission_required',
   ops_not_allowed: 'apps.err.ops_not_allowed',
   app_unavailable: 'apps.err.app_unavailable',
   app_not_found: 'apps.err.app_unavailable',
@@ -173,7 +178,6 @@ function attach(el: HTMLIFrameElement | null) {
     frame: el,
     installId: a.installId,
     view: a.plugin.app?.entry ?? '',
-    builtin: a.source === 'builtin',
     api: appsApi,
     hostVersion: __APP_VERSION__,
     context,
