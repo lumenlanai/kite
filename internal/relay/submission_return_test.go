@@ -964,10 +964,11 @@ func TestRulingSubmissionRoundTrip(t *testing.T) {
 // 催办只在该催时催：主持看到了（提醒送到、其后做完一轮）的满 60 分钟才催，其余 10 分钟催；每件事只催一次。
 // 催办与原提醒的说法不同，不能看起来像又交了一次。走真实的交审 / 自述、提醒任务、回执与轮末帧，读送出的正文与 refs。
 func TestMemberWaitingHostRemindsOnce(t *testing.T) {
-	// seen：送到且主持做完一轮，成员随后结束一轮把队列行盖掉，中途 relay 重启。queued：一直没送出。
+	// seen：送到且主持做完一轮，成员随后结束一轮把队列行盖掉，中途 relay 重启；needs_input 最后成员又在干活。
+	// endFirst：主持那一轮的结束比回执先到。queued：一直没送出。
 	// unread：送到了，但主持那一轮因模型出错停下。failed：送达失败，主持另做完一轮。newHost：看过的是前任主持。
-	for _, name := range []string{"submission/seen", "submission/queued", "submission/unread", "submission/failed", "submission/newHost",
-		"needs_input/seen", "needs_input/queued", "needs_input/unread", "needs_input/failed", "needs_input/newHost"} {
+	for _, name := range []string{"submission/seen", "submission/queued", "submission/unread", "submission/failed", "submission/newHost", "submission/endFirst",
+		"needs_input/seen", "needs_input/queued", "needs_input/unread", "needs_input/failed", "needs_input/newHost", "needs_input/endFirst"} {
 		t.Run(name, func(t *testing.T) {
 			subject, timing, _ := strings.Cut(name, "/")
 			a := newTestApp()
@@ -1018,9 +1019,12 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 					t.Fatalf("notice refs: %t %v", found, err)
 				}
 				receipt := mustFrame(t, wire.TypeMemberNoticeReceipt, wire.MemberNoticeReceipt{SessionID: out[0].SessionID, NoticeID: out[0].NoticeID, Generation: out[0].Generation, Status: status})
+				if timing == "endFirst" {
+					turnDone(out[0].SessionID, out[0].Generation, stop)
+				}
 				a.handleDaemonFrame("m1", receipt)
 				a.handleDaemonFrame("m1", receipt) // 回执重复到达
-				if status == "injected" {
+				if status == "injected" && timing != "endFirst" {
 					turnDone(out[0].SessionID, out[0].Generation, stop)
 				}
 				return out[0].Entries[0].Text, refs.Refs
@@ -1075,9 +1079,16 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 					t.Fatalf("submission ref: %+v", refs)
 				}
 			}
+			// restart 丢掉 relay 的内存状态；队列行在生产上落库，原样带过去。
+			restart := func() {
+				q := newMemberNoticeQueue()
+				q.rows = a.memberQueue.rows
+				a.memberQueue, a.declared = q, &declaredStatuses{}
+				a.memberWaitingDone = newMemberWaitingHostCache(cache.NewRegistry(cache.NoopBus(), nil))
+			}
 			host := "sLead"
 			switch timing {
-			case "seen", "newHost":
+			case "seen", "newHost", "endFirst":
 				text, refs := deliver("injected", nil)
 				check(text, refs, first, "催办")
 			case "unread":
@@ -1121,12 +1132,10 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 				a.cacheTask(task)
 				sessionMutationOK(a.sessions.SetTask(host, id, taskRoleMain))
 			}
-			// restart 丢掉 relay 的内存状态；队列行在生产上落库，原样带过去。
-			restart := func() {
-				q := newMemberNoticeQueue()
-				q.rows = a.memberQueue.rows
-				a.memberQueue, a.declared = q, &declaredStatuses{}
-				a.memberWaitingDone = newMemberWaitingHostCache(cache.NewRegistry(cache.NoopBus(), nil))
+			if name == "needs_input/unread" {
+				// 自述之后、这一轮结束之前重启：轮末没有 coveredBy，仍是提问那一轮自己的收尾。
+				restart()
+				turnDone("sMember", memberTurn, nil)
 			}
 			counts := func() (int, int) {
 				t.Helper()
@@ -1167,7 +1176,7 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 			}
 			sweep(9, 0)
 			early := 1
-			if timing == "seen" {
+			if timing == "seen" || timing == "endFirst" {
 				early = 0
 			}
 			for _, minutes := range []int{11, 12, 40, 59} {
@@ -1180,7 +1189,16 @@ func TestMemberWaitingHostRemindsOnce(t *testing.T) {
 			sweep(61, 1)
 			sweep(62, 1)
 			switch timing {
-			case "seen":
+			case "seen", "endFirst":
+				if name == "needs_input/seen" {
+					// 自述已丢、成员又在干活：已入队的催办不送。
+					restart()
+					startTurn("sMember")
+					if out := run(); len(out) != 0 {
+						t.Fatalf("stale nudge sent: %+v", out)
+					}
+					return
+				}
 				text, refs := deliver("injected", nil)
 				check(text, refs, nudge(61), first)
 				restart()

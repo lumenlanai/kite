@@ -356,11 +356,18 @@ func (a *App) resumeMemberFollowups(ctx context.Context) {
 			cancel()
 			continue
 		}
+		// 一页最多 500 条；读两页，因为每条成员动静最多多带一条送达记录。
+		const pageSize = 500
 		since := uint64(0)
-		if head > 500 {
-			since = head - 500
+		if head > 2*pageSize {
+			since = head - 2*pageSize
 		}
-		page, err := a.agentEvents.ListAgentEvents(call, owner, since, 500)
+		page, err := a.agentEvents.ListAgentEvents(call, owner, since, pageSize)
+		if err == nil && len(page) == pageSize {
+			var next []AgentEvent
+			next, err = a.agentEvents.ListAgentEvents(call, owner, page[pageSize-1].Cursor, pageSize)
+			page = append(page, next...)
+		}
 		cancel()
 		if err != nil {
 			continue

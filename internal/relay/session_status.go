@@ -213,6 +213,9 @@ func (a *App) agentReportStatus(ctx context.Context, c agentCredential, raw json
 	if len(refs) > 0 {
 		detail["refs"] = refs
 	}
+	if sess.Phase == wire.PhaseTurnRunning && sess.PhaseGeneration != "" {
+		detail["generation"] = sess.PhaseGeneration // relay 重启后凭它认出「提问那一轮自己的收尾」
+	}
 	if p.Need != nil {
 		if p.State != sessiontools.StatusNeedsInput && p.State != sessiontools.StatusNeedsApproval {
 			return nil, errors.New("invalid_arguments")

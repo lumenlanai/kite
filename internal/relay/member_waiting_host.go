@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"time"
 
@@ -36,7 +37,7 @@ const memberWaitingSeenAfter = time.Hour
 const eventNoticeReceived = "relay.notice_received"
 
 // recordNoticeReceived 在回执之后旁路记下送到了哪几条；写失败只记日志。同一对话同一游标只记一次。
-func (a *App) recordNoticeReceived(sessionID string, rows []memberNoticeRow) {
+func (a *App) recordNoticeReceived(sessionID, generation string, rows []memberNoticeRow) {
 	if a.agentEvents == nil {
 		return
 	}
@@ -44,14 +45,16 @@ func (a *App) recordNoticeReceived(sessionID string, rows []memberNoticeRow) {
 	defer cancel()
 	for _, row := range rows {
 		cursor := row.Event.Cursor
-		ev := AgentEvent{Owner: row.Owner, Kind: eventNoticeReceived, SessionID: sessionID, Payload: jsonx.Must(map[string]any{"cursor": cursor})}
+		ev := AgentEvent{Owner: row.Owner, Kind: eventNoticeReceived, SessionID: sessionID, Payload: jsonx.Must(map[string]any{"cursor": cursor, "generation": generation})}
 		if _, _, err := a.agentEvents.AppendAgentEvent(ctx, ev, "seen:"+sessionID+":"+strconv.FormatUint(cursor, 10)); err != nil {
 			a.log.Warn("relay: 记录提醒送达失败", zap.String("recipient", sessionID), zap.Uint64("cursor", cursor), zap.Error(err))
 		}
 	}
 }
 
-// noticeSeen：这条事件的提醒已送到该对话，且该对话在那之后做完过一轮。查不到一律按没看到。
+// noticeSeen：这条事件的提醒已送到该对话，且该对话做完过一轮——要么就是回执带的那一轮（轮末可能比送达记录先落库，
+// 只要求在提醒对应的事件之后），要么是送达记录之后的任意一轮。查不到一律按没看到。
+// 上一轮的结束晚到、落在记录之后会被误认，后果只是推迟到 60 分钟才催。
 func (a *App) noticeSeen(ctx context.Context, owner, sessionID string, cursor uint64) bool {
 	q := AgentEventQuery{Owner: owner, SessionIDs: []string{sessionID}, Kinds: []string{eventNoticeReceived}, After: cursor, Limit: 200}
 	for {
@@ -60,11 +63,16 @@ func (a *App) noticeSeen(ctx context.Context, owner, sessionID string, cursor ui
 			return false
 		}
 		for _, r := range rows {
-			if got, _ := eventDetail(r)["cursor"].(float64); uint64(got) != cursor {
+			d := eventDetail(r)
+			if got, _ := d["cursor"].(float64); uint64(got) != cursor {
 				continue
 			}
-			ended, err := a.agentEvents.ListSessionEvents(ctx, AgentEventQuery{Owner: owner, SessionIDs: []string{sessionID}, Kinds: []string{sessiontools.EventSessionIdle, sessiontools.EventSessionBackground}, After: r.Cursor, Limit: 1})
-			return err == nil && len(ended) > 0
+			generation, _ := d["generation"].(string)
+			ends := AgentEventQuery{Owner: owner, SessionIDs: q.SessionIDs, Kinds: []string{sessiontools.EventSessionIdle, sessiontools.EventSessionBackground}, After: cursor, Newest: true, Limit: 200}
+			ended, err := a.agentEvents.ListSessionEvents(ctx, ends)
+			return err == nil && slices.ContainsFunc(ended, func(e AgentEvent) bool {
+				return e.Cursor > r.Cursor || generation != "" && eventDetail(e)["generation"] == generation
+			})
 		}
 		if len(rows) < q.Limit {
 			return false
@@ -73,9 +81,12 @@ func (a *App) noticeSeen(ctx context.Context, owner, sessionID string, cursor ui
 	}
 }
 
-// memberMovedOn：成员在 after 之后是否又有了别的动静。只在内存里的自述丢了（relay 重启）时用。
-// 带 coveredBy 的一轮结束是提问那一轮自己收尾，不算。
-func (a *App) memberMovedOn(ctx context.Context, owner, sessionID string, after uint64) (bool, error) {
+// memberStoppedAsking：内存里的自述丢了（relay 重启、成员开了新一轮）时，判断成员是否已经不在等了：
+// 它正在一轮里，或 after 之后又有了别的动静。提问那一轮自己的收尾（coveredBy，或同一 generation）不算。
+func (a *App) memberStoppedAsking(ctx context.Context, owner, sessionID string, after uint64, generation string) (bool, error) {
+	if a.turnInFlight(sessionID) {
+		return true, nil
+	}
 	rows, err := a.agentEvents.ListSessionEvents(ctx, AgentEventQuery{Owner: owner, SessionIDs: []string{sessionID}, Kinds: []string{
 		sessiontools.EventSessionStatus, sessiontools.EventSessionResumed, sessiontools.EventSessionEnded, sessiontools.EventSessionIdle, sessiontools.EventSessionBackground,
 	}, After: after, Limit: 10})
@@ -83,28 +94,13 @@ func (a *App) memberMovedOn(ctx context.Context, owner, sessionID string, after 
 		return false, err
 	}
 	for _, r := range rows {
-		if r.Kind != sessiontools.EventSessionIdle || eventDetail(r)["coveredBy"] == nil {
+		turnEnd := r.Kind == sessiontools.EventSessionIdle || r.Kind == sessiontools.EventSessionBackground
+		d := eventDetail(r)
+		if !turnEnd || d["coveredBy"] == nil && (generation == "" || d["generation"] != generation) {
 			return true, nil
 		}
 	}
 	return false, nil
-}
-
-type memberWaitingCacheKey struct {
-	Owner, Notice string
-}
-type memberWaitingCacheSeed struct{}
-
-func newMemberWaitingHostCache(r *cache.Registry) *cache.External[memberWaitingCacheKey, time.Time] {
-	return cache.NewExternal(r, cache.ExternalSpec[memberWaitingCacheKey, time.Time]{
-		Name: "action.member_waiting_host.done", Source: "action.member_waiting_host.delivery",
-		TTL: memberWaitingWindow, MaxStale: memberWaitingWindow, MaxEntries: 4096,
-		Owner: func(k memberWaitingCacheKey) string { return k.Owner },
-		Load: func(ctx context.Context, _ memberWaitingCacheKey) (time.Time, bool, error) {
-			at, ok := ctx.Value(memberWaitingCacheSeed{}).(time.Time)
-			return at, ok, nil
-		},
-	})
 }
 
 func (a *App) sweepMembersWaitingHost(ctx context.Context, now time.Time) {
@@ -153,7 +149,8 @@ func (a *App) sweepMembersWaitingHost(ctx context.Context, now time.Time) {
 					continue
 				}
 				if st := a.lastStatusOf(member.ID); st == nil {
-					if moved, err := a.memberMovedOn(ctx, ev.Owner, member.ID, ev.Cursor); err != nil || moved || a.turnInFlight(member.ID) {
+					generation, _ := d["generation"].(string)
+					if stopped, err := a.memberStoppedAsking(ctx, ev.Owner, member.ID, ev.Cursor, generation); err != nil || stopped {
 						continue
 					}
 				} else if st.State != sessiontools.StatusNeedsInput || st.Summary != d["summary"] || !a.declared.reportIsCurrent(member.ID, st.At) || st.At.Before(ev.CreatedAt) || st.At.Sub(ev.CreatedAt) > time.Second {

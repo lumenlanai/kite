@@ -1012,6 +1012,8 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 	return nil
 }
 func (a *App) noteMemberNoticeReceipt(machineID string, ev wire.MemberNoticeReceipt) {
+	var seen []memberNoticeRow
+	defer func() { a.recordNoticeReceived(ev.SessionID, ev.Generation, seen) }() // 在 routeMu 放开之后落库
 	a.memberQueue.routeMu.Lock()
 	defer a.memberQueue.routeMu.Unlock()
 	target, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeMemberNoticeReceipt)
@@ -1020,7 +1022,7 @@ func (a *App) noteMemberNoticeReceipt(machineID string, ev wire.MemberNoticeRece
 	}
 	switch ev.Status {
 	case "injected", "busy", "draft", "unknown_screen", "ended", "failed", "unconfirmed":
-		a.settleMemberNoticeReceipt(target, ev.NoticeID, ev.Generation, ev.Status)
+		seen = a.settleMemberNoticeReceipt(target, ev.NoticeID, ev.Generation, ev.Status)
 	default:
 		return
 	}
@@ -1041,20 +1043,22 @@ func (a *App) noteACPMemberNoticeReceipt(target Session, ev wire.TermDelivered) 
 	default:
 		return
 	}
+	var seen []memberNoticeRow
+	defer func() { a.recordNoticeReceived(target.ID, ev.Generation, seen) }()
 	a.memberQueue.routeMu.Lock()
 	defer a.memberQueue.routeMu.Unlock()
-	a.settleMemberNoticeReceipt(target, ev.DeliveryID, ev.Generation, status)
+	seen = a.settleMemberNoticeReceipt(target, ev.DeliveryID, ev.Generation, status)
 }
 
-// settleMemberNoticeReceipt runs with routeMu held.
-func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, receiptStatus string) {
+// settleMemberNoticeReceipt runs with routeMu held. 返回已送到的行，由调用方放开锁后记录。
+func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, receiptStatus string) []memberNoticeRow {
 	q := a.memberQueue
 	q.mu.Lock()
 	rows := q.pending[noticeID]
 	boundary := q.boundaries[noticeID]
 	if len(rows) == 0 || rows[0].Recipient != target.ID || boundary.Generation != "" && generation != boundary.Generation {
 		q.mu.Unlock()
-		return
+		return nil
 	}
 	delete(q.pending, noticeID)
 	delete(q.boundaries, noticeID)
@@ -1097,8 +1101,9 @@ func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, re
 	if receiptStatus == "injected" {
 		a.advanceNoticeCursorFor(target, rows)
 		a.markUpdateRepliesDelivered(rows)
-		a.recordNoticeReceived(target.ID, rows)
+		return rows
 	}
+	return nil
 }
 func (a *App) runMemberNotices(ctx context.Context) {
 	a.startSAJobs(ctx, "member.notices")

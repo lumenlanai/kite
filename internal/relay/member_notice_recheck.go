@@ -107,7 +107,7 @@ func (a *App) memberNoticeStale(ctx context.Context, row memberNoticeRow, child 
 			return "no_longer_waiting"
 		} else if st == nil {
 			// relay 重启后自述不在内存里：按催办落库之后成员有没有别的动静判断，读不到时按仍在等。
-			if moved, err := a.memberMovedOn(ctx, row.Owner, child.ID, row.Event.Cursor); err == nil && moved {
+			if stopped, err := a.memberStoppedAsking(ctx, row.Owner, child.ID, row.Event.Cursor, ""); err == nil && stopped {
 				return "no_longer_waiting"
 			}
 		}
