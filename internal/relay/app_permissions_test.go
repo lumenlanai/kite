@@ -196,10 +196,10 @@ func TestAppPermissions(t *testing.T) {
 		choose(alice, id, gin.H{"conversations": "allow"})
 		sees(alice, id, allowed, refused)
 		mcpCheck.Equal(t, decisionPending, cardOf(second).Status, source)
-		drain(daemon)
 		choose(alice, id, gin.H{"action_files": "deny"})
 		mcpCheck.Equal(t, appPermissionDecided, cardOf(second).Answer, source)
-		mcpCheck.True(t, drainHasText(daemon, "查看关联的对话：允许"), source)
+		notice, _ := app.deliveries.lookup(t.Context(), "user-alice", "s-mcp-fixture", "ops:"+second)
+		mcpCheck.True(t, strings.Contains(notice.Text, "查看关联的对话：允许"), source, notice.Text)
 		args["idempotencyKey"] = source + "-3"
 		denied := agentInstall(args)
 		mcpCheck.True(t, denied.Permissions != nil && denied.Permissions.Status == "denied" && denied.Permissions.DecisionID == "", source)
