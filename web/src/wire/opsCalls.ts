@@ -15,7 +15,7 @@ export interface OpsCallView {
   risk: OpsRisk
   status: string
   code?: string
-  kind: 'call' | 'connect' | 'checkin_failed'
+  kind: 'call' | 'connect' | 'checkin_failed' | 'app_permission'
   who: OpsActor
   preview?: OpsPreview
   priorUnknown?: boolean

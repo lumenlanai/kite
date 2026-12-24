@@ -1,13 +1,24 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
+	"strings"
+	"time"
 
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // What an application may see of the user's own work, it has to ask for in its
@@ -19,9 +30,13 @@ import (
 const appGrantsView = "~grants"
 
 const (
-	appPermissionAllow = "allowed"
-	appPermissionDeny  = "denied"
+	// The kind of the card asking for the choices, and its one outcome.
+	appPermissionCard    = "app_permission"
+	appPermissionDecided = "decided"
 )
+
+// The choices POST /v1/plugins/:id:set-permissions takes, and what each stores.
+var appChoiceStates = map[string]string{"allow": wire.PluginPermissionAllowed, "deny": wire.PluginPermissionDenied}
 
 // appPermission is one thing an application can ask to see. Its name and
 // description are the core's own, under "app.permission.<id>" in the catalog.
@@ -33,7 +48,7 @@ type appPermission struct {
 // appPermissionTable holds read-only tools only: nothing that changes a plugin
 // or a permission may ever be asked for.
 var appPermissionTable = []appPermission{
-	{id: "conversations", tools: []string{"kite_get_linked_work", sessiontools.ReadConversation}},
+	{id: "conversations", tools: []string{sessiontools.GetLinkedWork, sessiontools.ReadConversation}},
 	{id: "action_files", tools: []string{sessiontools.ListActionFiles}},
 }
 
@@ -86,5 +101,338 @@ func (a *App) appPermissionAllowed(ctx context.Context, member, installID, permi
 		return false, nil
 	}
 	grants, err := a.appGrants(ctx, member, installID)
-	return err == nil && grants[permission].State == appPermissionAllow, err
+	return err == nil && grants[permission].State == wire.PluginPermissionAllowed, err
+}
+
+func askedPermissions(manifest *addon.Manifest) []string {
+	if manifest == nil || manifest.App == nil {
+		return nil
+	}
+	return manifest.App.Permissions
+}
+
+// callAppPermissionTool is the one place deciding whether an application may
+// call a tool that needs the user's permission. The arguments are checked
+// first and what is linked last, by the tool itself.
+func (a *App) callAppPermissionTool(ctx context.Context, actor string, app *appIdentity, name, permission string, raw json.RawMessage) (any, error) {
+	allowed := func() error { return a.checkAppPermission(ctx, actor, app, name, permission) }
+	if name != sessiontools.GetLinkedWork {
+		return a.appReadCall(ctx, actor, app.installID, name, raw, allowed)
+	}
+	in, err := parseLinkedWork(raw)
+	if err == nil {
+		err = allowed()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return a.linkedWorkTool(ctx, mcpCaller{member: actor, app: app}, in)
+}
+
+func (a *App) checkAppPermission(ctx context.Context, actor string, app *appIdentity, name, permission string) error {
+	install, err := a.addons.getInstall(ctx, app.installID)
+	if err != nil {
+		return err
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(askedPermissions(manifest), permission) {
+		a.auditAppUndeclared(actor, app, name, app.view)
+		return addonProblem{Code: wire.AppErrToolUndeclared}
+	}
+	allowed, err := a.appPermissionAllowed(ctx, actor, app.installID, permission)
+	if err == nil && !allowed {
+		err = addonProblem{Code: wire.AppErrPermissionRequired, Permission: permission}
+	}
+	return err
+}
+
+// appPermissionViews lists what a manifest asks for with the member's choices.
+func appPermissionViews(manifest *addon.Manifest, grants map[string]appGrant) []wire.PluginAppPermission {
+	var out []wire.PluginAppPermission
+	for _, id := range askedPermissions(manifest) {
+		out = append(out, wire.PluginAppPermission{ID: id, Name: addon.PermissionText(id, "name"),
+			Detail: addon.PermissionText(id, "detail"), State: cmp.Or(grants[id].State, wire.PluginPermissionPending)})
+	}
+	return out
+}
+
+// appPermissions is appPermissionViews with what the member has stored.
+func (a *App) appPermissions(ctx context.Context, member string, install addonInstall, manifest *addon.Manifest) ([]wire.PluginAppPermission, error) {
+	if len(askedPermissions(manifest)) == 0 {
+		return nil, nil
+	}
+	grants, err := a.appGrants(ctx, member, install.ID)
+	if err != nil {
+		return nil, err
+	}
+	return appPermissionViews(manifest, grants), nil
+}
+
+func (a *App) addAppPermissionView(ctx context.Context, member string, install addonInstall, manifest *addon.Manifest, out *wire.PluginPermissions) {
+	permissions, err := a.appPermissions(ctx, member, install, manifest)
+	if err != nil {
+		// Shown as not decided; the check on a call reads for itself.
+		a.log.Warn("unable to read app permissions", zap.String("install", install.ID), zap.Error(err))
+		permissions = appPermissionViews(manifest, nil)
+	}
+	out.App = permissions
+	a.nameAppReach(ctx, out.Reach)
+}
+
+// nameAppReach puts the display name on each plugin listed by its own name.
+func (a *App) nameAppReach(ctx context.Context, reach []wire.PluginReach) {
+	for _, item := range reach {
+		if item.Kind == wire.PluginReachPlugin {
+			*item.Name = a.pluginName(ctx, nil, item.Name.EN)
+		}
+	}
+}
+
+// checkAppChoices refuses a choice the manifest did not ask for.
+func checkAppChoices(manifest *addon.Manifest, choices map[string]string) error {
+	for id, choice := range choices {
+		if !slices.Contains(askedPermissions(manifest), id) || appChoiceStates[choice] == "" {
+			return addonProblem{Code: "mcp_input_invalid", Field: "choices"}
+		}
+	}
+	return nil
+}
+
+func mergeAppGrants(body []byte, choices map[string]string, at int64) ([]byte, error) {
+	grants, err := parseAppGrants(body)
+	if err != nil {
+		return nil, err
+	}
+	for id, choice := range choices {
+		grants[id] = appGrant{State: appChoiceStates[choice], At: at}
+	}
+	return json.Marshal(grants)
+}
+
+// insertAppGrants stores the choices made while installing, with the install.
+func insertAppGrants(ctx context.Context, tx mcpSQLWriter, member string, install addonInstall, choices map[string]string) error {
+	if len(choices) == 0 {
+		return nil
+	}
+	body, err := mergeAppGrants(nil, choices, install.CreatedAtMS)
+	if err != nil {
+		return err
+	}
+	return writeAppState(ctx, tx, member, install.ID, appGrantsView, body, install.CreatedAtMS)
+}
+
+// setAppPermissions records a member's own choices. The web page is its only
+// caller: no agent tool or card answer leads here.
+func (a *App) setAppPermissions(ctx context.Context, member, installID string, choices map[string]string) error {
+	var install addonInstall
+	install.ID = installID
+	now := time.Now()
+	err := a.addons.updateAppStateFor(ctx, member, installID, appGrantsView, now, func(manifestJSON, body []byte) ([]byte, error) {
+		install.ManifestJSON = manifestJSON
+		manifest, err := install.manifest()
+		if err != nil {
+			return nil, err
+		}
+		if err := checkAppChoices(manifest, choices); err != nil {
+			return nil, err
+		}
+		return mergeAppGrants(body, choices, now.UnixMilli())
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return addonProblem{Code: "not_found"}
+	}
+	return err
+}
+
+func (a *App) httpSetAppPermissions(c *gin.Context, actor, installID string) {
+	var input struct {
+		Choices map[string]string `json:"choices"`
+	}
+	if decodeStrictJSONBody(c, 4096, &input) != nil || len(input.Choices) == 0 {
+		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "choices"})
+		return
+	}
+	ctx := c.Request.Context()
+	// Seeing the install is enough: each member decides for themselves.
+	install, service, manifest, err := a.appInstallFor(ctx, actor, installID)
+	if err != nil {
+		addonHTTPResult(c, nil, addonProblem{Code: "not_found"})
+		return
+	}
+	if err := a.setAppPermissions(ctx, actor, install.ID, input.Choices); err != nil {
+		addonHTTPResult(c, nil, err)
+		return
+	}
+	a.auditAppPermissions(actor, install, input.Choices)
+	a.settleAppPermissionCards(ctx, actor, install.ID, decisionByUser)
+	addonHTTPResult(c, a.addonView(ctx, actor, install, service, manifest), nil)
+}
+
+func (a *App) auditAppPermissions(member string, install addonInstall, choices map[string]string) {
+	if a.audit == nil {
+		return
+	}
+	for _, id := range slices.Sorted(maps.Keys(choices)) {
+		detail, _ := json.Marshal(map[string]string{"app": install.Name, "permission": id, "choice": choices[id]})
+		a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: "app.permission_set", Actor: member, Target: install.ID, Result: "ok", Detail: string(detail)})
+	}
+}
+
+// appPermissionAsk is the step after an agent's install: undecided permissions
+// put a card before the person installing, refused ones are only reported.
+func (a *App) appPermissionAsk(ctx context.Context, who mcpCaller, install addonInstall, manifest *addon.Manifest) *wire.PluginPermissionAsk {
+	// The web dialog asks by itself, and nobody asked for a default install.
+	if who.via == "web" || who.via == "internal" || len(askedPermissions(manifest)) == 0 {
+		return nil
+	}
+	permissions, err := a.appPermissions(ctx, who.member, install, manifest)
+	if err != nil {
+		a.log.Warn("unable to read app permissions", zap.String("install", install.ID), zap.Error(err))
+		return &wire.PluginPermissionAsk{Status: "needs_user"}
+	}
+	if slices.ContainsFunc(permissions, appPermissionUndecided) {
+		id, err := a.askAppPermissions(ctx, who, install)
+		if err != nil {
+			a.log.Warn("unable to create the app permission card", zap.String("install", install.ID), zap.Error(err))
+		}
+		return &wire.PluginPermissionAsk{Status: "needs_user", DecisionID: id}
+	}
+	if slices.ContainsFunc(permissions, func(p wire.PluginAppPermission) bool { return p.State == wire.PluginPermissionDenied }) {
+		return &wire.PluginPermissionAsk{Status: "denied",
+			Message: agenttext.T(a.accountAgentLocaleCtx(ctx, who.member), "app.permission.denied", nil)}
+	}
+	return nil
+}
+
+func appPermissionUndecided(p wire.PluginAppPermission) bool {
+	return p.State == wire.PluginPermissionPending
+}
+
+// askAppPermissions puts one card in the person's "needs your decision" list.
+// Answering, dismissing or letting it expire allows nothing.
+func (a *App) askAppPermissions(ctx context.Context, who mcpCaller, install addonInstall) (string, error) {
+	service, err := a.addonService(ctx, install.ID)
+	if err != nil {
+		return "", err
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return "", err
+	}
+	locale := a.accountAgentLocaleCtx(ctx, who.member)
+	name := addOnLabelFor(manifest.DisplayName, locale)
+	title := func(loc agenttext.Locale) string {
+		return agenttext.T(loc, "app.permission.card", agenttext.P{"app": addOnLabelFor(manifest.DisplayName, loc)})
+	}
+	now := time.Now().UTC()
+	expires := now.Add(opsApprovalTTL)
+	view := connectCardContext{OpsCallView: wire.OpsCallView{Kind: appPermissionCard, Tool: addonInstallOp,
+		CatalogID: install.Name, ServiceID: service.ID, ServiceName: name, ToolLabel: title(locale), Risk: "read",
+		Status: "awaiting_confirmation", InstallID: install.ID,
+		Preview:   &wire.OpsPreview{Summary: wire.LocalText{ZH: title(agenttext.ZH), EN: title(agenttext.EN)}, Lines: []wire.LocalText{}},
+		Who:       wire.OpsActor{Kind: "agent", SessionID: who.session, Name: a.opsAgentName(locale, who.session, who.askerName)},
+		CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: expires.Format(time.RFC3339Nano)}}
+	card, added, err := a.openOpsCard(ctx, who, view, expires, func(n int) string {
+		return opsConnectCardID(who.member, who.session, install.Scope, install.ID, appPermissionCard, n)
+	})
+	if err != nil {
+		return "", err
+	}
+	if added {
+		a.broadcastDecision(card.Owner, card)
+		a.emitDecisionEvent(card.Owner, card, "created")
+	}
+	return card.ID, nil
+}
+
+// settleAppPermissionCards closes the member's cards for an install once
+// nothing it asks for is left to decide.
+func (a *App) settleAppPermissionCards(ctx context.Context, member, installID, by string) {
+	install, err := a.addons.getInstall(ctx, installID)
+	if err != nil {
+		return
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return
+	}
+	permissions, err := a.appPermissions(ctx, member, install, manifest)
+	if err != nil || slices.ContainsFunc(permissions, appPermissionUndecided) {
+		return
+	}
+	a.closeAppPermissionCards(ctx, member, installID, appPermissionDecided, by)
+}
+
+func (a *App) closeAppPermissionCards(ctx context.Context, member, installID, answer, by string) {
+	cards, err := a.decisions.ListDecisions(ctx, member, true, 200)
+	if err != nil {
+		a.log.Warn("unable to close app permission cards", zap.String("install", installID), zap.Error(err))
+		return
+	}
+	var choices map[string]string
+	if answer == appPermissionDecided {
+		grants, err := a.appGrants(ctx, member, installID)
+		if err != nil {
+			a.log.Warn("unable to read app permissions", zap.String("install", installID), zap.Error(err))
+		}
+		choices = make(map[string]string, len(grants))
+		for id, grant := range grants {
+			choices[id] = grant.State
+		}
+	}
+	for _, card := range cards {
+		var view connectCardContext
+		if !isOpsDecision(card.ID) || card.Status != decisionPending || json.Unmarshal([]byte(card.Context), &view) != nil ||
+			view.Kind != appPermissionCard || view.InstallID != installID {
+			continue
+		}
+		view.Choices = choices
+		body, _ := json.Marshal(view)
+		if _, err := a.decisions.UpdatePending(ctx, member, card.ID, string(body), card.Options); err != nil {
+			a.log.Warn("unable to close an app permission card", zap.String("decision", card.ID), zap.Error(err))
+			continue
+		}
+		if _, _, err := a.closeConnectCard(ctx, member, card.ID, answer, by, "web"); err != nil {
+			a.log.Warn("unable to close an app permission card", zap.String("decision", card.ID), zap.Error(err))
+		}
+	}
+}
+
+// askAfterUpgrade asks the installer about what a new version newly wants and
+// closes a card left with nothing to decide.
+func (a *App) askAfterUpgrade(ctx context.Context, previous, next addonInstall, manifest *addon.Manifest) {
+	old, err := previous.manifest()
+	if err != nil {
+		return
+	}
+	a.settleAppPermissionCards(ctx, next.InstalledBy, next.ID, decisionByRelay)
+	if len(addon.Diff(old, manifest).PermissionsAdded) > 0 {
+		a.appPermissionAsk(ctx, mcpCaller{member: next.InstalledBy}, next, manifest)
+	}
+}
+
+// appPermissionNotice tells the asking conversation how its card ended.
+func appPermissionNotice(loc agenttext.Locale, d AgentDecision, view connectCardContext, forwarded bool) noticeText {
+	answer, prefix := connectCardAnswer(d), "answer.prefix.relay"
+	if answer == appPermissionDecided {
+		prefix = "answer.prefix.user"
+		if forwarded {
+			prefix = "answer.prefix.user_prev_host"
+		}
+	}
+	var choices []string
+	for _, id := range slices.Sorted(maps.Keys(view.Choices)) {
+		choices = append(choices, agenttext.T(loc, "app.permission.outcome."+view.Choices[id],
+			agenttext.P{"name": localText(loc, addon.PermissionText(id, "name"))}))
+	}
+	name := textx.TruncRunes(strings.Join(strings.Fields(view.ServiceName), " "), 80)
+	return noticeText{
+		Body: agenttext.T(loc, "app.permission.outcome."+answer, agenttext.P{
+			"prefix": agenttext.T(loc, prefix, nil), "name": name, "choices": strings.Join(choices, "; "),
+		}),
+		Refs: []wire.NoticeRef{{Kind: wire.NoticeRefDecision, ID: d.ID, Label: noticeLabel(textx.TruncRunes(name, 24))}},
+	}
 }

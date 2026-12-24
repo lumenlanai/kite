@@ -334,6 +334,7 @@ func (a *App) postAppCall(c *gin.Context) {
 		return
 	}
 	identity := appIdentityOf(install)
+	identity.view = req.View
 	targets, err := a.expandAppUses(ctx, actor, install, manifest, service)
 	if err != nil {
 		writeAppError(c, err)

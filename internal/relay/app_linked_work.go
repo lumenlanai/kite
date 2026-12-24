@@ -81,21 +81,28 @@ func (set *linkedSet) miss(source string) {
 	set.unavailable = unionText(set.unavailable, []string{source})
 }
 
+type linkedWorkRequest struct {
+	App         string `json:"app"`
+	Key         string `json:"key"`
+	View        string `json:"view"`
+	MilestoneID string `json:"milestoneId"`
+	Cover       string `json:"cover"`
+	After       string `json:"after"`
+	Limit       int    `json:"limit"`
+}
+
+// parseLinkedWork refuses an argument off the list before anything is looked up.
+func parseLinkedWork(raw json.RawMessage) (linkedWorkRequest, error) {
+	var in linkedWorkRequest
+	if decodeActionArguments(raw, &in) != nil {
+		return in, addonProblem{Code: "mcp_input_invalid"}
+	}
+	return in, nil
+}
+
 // linkedWorkTool serves kite_get_linked_work: an application reads its own
 // table, an agent names the application.
-func (a *App) linkedWorkTool(ctx context.Context, who mcpCaller, raw json.RawMessage) (any, error) {
-	var in struct {
-		App         string `json:"app"`
-		Key         string `json:"key"`
-		View        string `json:"view"`
-		MilestoneID string `json:"milestoneId"`
-		Cover       string `json:"cover"`
-		After       string `json:"after"`
-		Limit       int    `json:"limit"`
-	}
-	if decodeActionArguments(raw, &in) != nil {
-		return nil, addonProblem{Code: "mcp_input_invalid"}
-	}
+func (a *App) linkedWorkTool(ctx context.Context, who mcpCaller, in linkedWorkRequest) (any, error) {
 	install, err := a.appDataInstall(ctx, who, in.App)
 	if err != nil {
 		return nil, err
