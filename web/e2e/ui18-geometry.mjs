@@ -69,15 +69,14 @@ for (const theme of ['light', 'dark']) for (const lang of ['zh-CN', 'en-US']) fo
     const parts = () => rects(page, '.gm-box, .bf-sec, .ba-opt, .ba-slot, .bf-checks')
     const before = await parts()
     check(before.length > 8, `${label}: 没量到弹框里的各块`)
-    if (name === 'files') baseline = before
-    else same(before, baseline, `${label}: 写上不能选的原因后位置或高度变了`)
     await shot(page, `${label}-view`)
     if (name === 'files') {
+      baseline = before
       await write.check()
       await page.getByTestId('bot-form-files-warn').waitFor()
       same(await parts(), before, `${label}: 选「可以改」后位置或高度变了`)
       await shot(page, `${label}-write`)
-    }
+    } else same(before, baseline, `${label}: 写上不能选的原因后位置或高度变了`)
     check(!(await overflow(page, '.bf')), `${label}: 自动弹框横向溢出`)
   })
   await run('bot-write-card', view, `/preview.html?scene=approval-card&case=29-pending-bot-write&lang=${lang.slice(0, 2)}&theme=${theme}`, async (page, label) => {

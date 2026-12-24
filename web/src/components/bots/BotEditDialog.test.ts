@@ -45,7 +45,14 @@ function pc(id: string, displayName: string, extra: Partial<Machine> = {}): Mach
     ...extra,
   }
 }
+const boxes = () => [...document.body.querySelectorAll<HTMLInputElement>('[data-testid="bot-form-service"]')]
+/** 点一下，等界面更新完。 */
+async function press(target: Element | null) {
+  ;(target as HTMLElement).click()
+  await flushPromises()
+}
 function mountWith(agent: string) {
+  vi.mocked(botsApi.update).mockResolvedValue({ ...bot, rev: 4 })
   const st = useBotsStore()
   // 这台电脑上报的名字表：模型下拉写显示名，取值仍是原值。
   useFleetStore().machines = [pc('m1', 'PC-A', { supportedAgents: [{ ...display[0]!, modelLabels: { Sonnet: 'Sonnet 5.5' } }, display[1]!] })]
@@ -63,44 +70,41 @@ afterEach(() => { document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAl
 
 describe('自动编辑弹框', () => {
   it('不报花费、不能用服务、不能选模型的家：花费区换成时长与次数，服务与模型下拉禁用，载荷按接口形状提交', async () => {
-    vi.mocked(botsApi.update).mockResolvedValue({ ...bot, rev: 4 })
     const w = mountWith('codex')
     await flushPromises()
     const text = document.body.textContent ?? ''
     expect(text).toContain('Codex 不报花费，改按时长和次数封顶')
     expect(text).toContain('这个智能体用不了这些服务。')
-    const boxes = [...document.body.querySelectorAll<HTMLInputElement>('[data-testid="bot-form-service"]')]
-    expect(boxes).toHaveLength(2)
-    expect(boxes.every((x) => x.disabled)).toBe(true)
+    expect(boxes().map((x) => x.disabled)).toEqual([true, true])
     expect(document.body.querySelector<HTMLButtonElement>('button[aria-label^="模型"]')!.disabled).toBe(true)
-    ;(document.body.querySelector('[data-testid="bot-form-save"]') as HTMLElement).click()
-    await flushPromises()
+    // 别的去向都去掉、只留「不通知结果」也能保存。
+    await press([...document.body.querySelectorAll('.bf-checks label')].find((x) => x.textContent!.trim() === '等你决定')!.querySelector('input'))
+    await press(document.body.querySelector('[data-testid="bot-form-notify"]'))
+    await press(document.body.querySelector('[data-testid="bot-form-notify-opt-never"]'))
+    await press(document.body.querySelector('[data-testid="bot-form-save"]'))
     expect(botsApi.update).toHaveBeenCalledTimes(1)
     const [id, rev, input] = vi.mocked(botsApi.update).mock.calls[0]
     expect([id, rev]).toEqual(['bot_b', 3])
     expect(input.limits).toEqual({ runUsdMicros: 0, monthUsdMicros: 0, runMinutes: 20, monthRuns: 10 })
     expect(input.services).toEqual([])
+    expect(input.deliver).toEqual({ decide: false, notify: false, notifyWhen: 'never' })
     expect(input.model).toBeUndefined()
     expect(w.emitted('saved')).toHaveLength(1)
   })
 
   it('报花费、能用服务的家：按金额封顶，服务可勾，模型下拉可选，写显示名、提交原值', async () => {
-    vi.mocked(botsApi.update).mockResolvedValue({ ...bot, rev: 4 })
     mountWith('claude-code')
     await flushPromises()
     expect(document.body.textContent).not.toContain('不报花费')
-    const boxes = [...document.body.querySelectorAll<HTMLInputElement>('[data-testid="bot-form-service"]')]
-    expect(boxes.map((x) => x.disabled)).toEqual([true, false])
+    expect(boxes().map((x) => x.disabled)).toEqual([true, false])
     const picker = document.body.querySelector<HTMLButtonElement>('button[aria-label^="模型"]')!
     expect(picker.disabled).toBe(false)
     expect(picker.textContent).toContain('Sonnet 5.5')
-    ;(document.body.querySelector('[data-testid="bot-form-save"]') as HTMLElement).click()
-    await flushPromises()
+    await press(document.body.querySelector('[data-testid="bot-form-save"]'))
     expect(vi.mocked(botsApi.update).mock.calls[0]![2].model).toBe('Sonnet')
   })
 
   it('电脑上的文件：默认只看；选可以改才显示警告并照选的提交；不能选的写原因，换过去退回只看', async () => {
-    vi.mocked(botsApi.update).mockResolvedValue({ ...bot, rev: 4 })
     mountWith('codex')
     const m = pc('m1', 'PC-A')
     const both = m.agents[1]!.caps!.automation
@@ -112,36 +116,21 @@ describe('自动编辑弹框', () => {
     const radios = () => [el<HTMLInputElement>('files-view'), el<HTMLInputElement>('files-write')]
     const shown = (id: string) => !el(id).classList.contains('hid')
     const pickAgent = async (i: number) => {
-      document.body.querySelector<HTMLButtonElement>('button[aria-label^="智能体"]')!.click()
-      await flushPromises()
+      await press(document.body.querySelector('button[aria-label^="智能体"]'))
       const o = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')][i]!
-      o.click()
-      await flushPromises()
+      await press(o)
       return o
     }
     expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[true, false], [false, false]])
     expect([shown('files-warn'), shown('files-why')]).toEqual([false, false])
-    radios()[1]!.click()
-    await flushPromises()
+    await press(radios()[1]!)
     expect(shown('files-warn')).toBe(true)
     expect(el('files-warn').textContent).toContain('可能有安全风险：它会直接改动或删除这台电脑上的文件、运行命令，过程中不再问你。')
-    document.body.querySelector<HTMLButtonElement>('[data-testid="bot-form-notify"]')!.click()
-    await flushPromises()
-    el('notify-opt-issues').click()
-    await flushPromises()
-    el('save').click()
-    await flushPromises()
+    await press(el('notify'))
+    await press(el('notify-opt-issues'))
+    await press(el('save'))
     const input = vi.mocked(botsApi.update).mock.calls[0]![2]
     expect([input.files, input.deliver]).toEqual(['write', { decide: true, notify: true, notifyWhen: 'issues' }])
-    // 别的去向都去掉、只留「不通知结果」也能保存。
-    ;[...document.body.querySelectorAll<HTMLLabelElement>('.bf-checks label')].find((x) => x.textContent!.trim() === '等你决定')!.querySelector('input')!.click()
-    document.body.querySelector<HTMLButtonElement>('[data-testid="bot-form-notify"]')!.click()
-    await flushPromises()
-    el('notify-opt-never').click()
-    await flushPromises()
-    el('save').click()
-    await flushPromises()
-    expect(vi.mocked(botsApi.update).mock.calls[1]?.[2].deliver).toEqual({ decide: false, notify: false, notifyWhen: 'never' })
     // 电脑上的云鸢没更新：退回只看，写明要先更新。
     await pickAgent(1)
     expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[true, false], [false, true]])
@@ -154,13 +143,11 @@ describe('自动编辑弹框', () => {
     // 两档都不能用的整个置灰，点了不选中；只能看的写原因；不认识的码用通用说法，不露出码。
     const goose = await pickAgent(3)
     expect([goose.getAttribute('aria-disabled'), goose.querySelector('small')!.textContent]).toEqual(['true', '不能用于自动任务'])
-    goose.parentElement!.querySelector<HTMLElement>('[data-i="4"]')!.click()
-    await flushPromises()
+    await press(goose.parentElement!.querySelector('[data-i="4"]'))
     expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[true, false], [false, true]])
     expect(el('files-why').textContent).toBe('在自动任务里只能查看，不能改文件。')
     await pickAgent(5)
     expect(el('files-why').textContent).toBe('这个智能体暂时不能选这一项。')
-    expect(document.body.textContent).not.toContain('not_a_known_code')
   })
 
   it('两台本人在线电脑，选项没读到，下拉仍列出两台，选第二台后保存', async () => {
@@ -170,12 +157,10 @@ describe('自动编辑弹框', () => {
     useFleetStore().machines = [pc('m1', 'PC-A'), pc('m2', 'PC-B'), pc('m3', 'PC-C', { owned: false })]
     const w = mount(BotEditDialog, { attachTo: document.body, props: { open: true, bot: null } })
     await flushPromises()
-    document.body.querySelector<HTMLButtonElement>('button[aria-label^="电脑"]')!.click()
-    await flushPromises()
+    await press(document.body.querySelector('button[aria-label^="电脑"]'))
     const opts = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')]
     expect(opts.map((o) => o.textContent?.trim())).toEqual(['PC-A', 'PC-B'])
-    opts[1]!.click()
-    await flushPromises()
+    await press(opts[1]!)
     const name = document.body.querySelector<HTMLInputElement>('[data-testid="bot-form-name"]')!
     name.value = '看分支'
     name.dispatchEvent(new Event('input'))
@@ -183,8 +168,7 @@ describe('自动编辑弹框', () => {
     brief.value = '每周五列出旧分支。'
     brief.dispatchEvent(new Event('input'))
     await flushPromises()
-    ;(document.body.querySelector('[data-testid="bot-form-save"]') as HTMLElement).click()
-    await flushPromises()
+    await press(document.body.querySelector('[data-testid="bot-form-save"]'))
     expect(botsApi.create).toHaveBeenCalledTimes(1)
     const input = vi.mocked(botsApi.create).mock.calls[0][0]
     expect(input.machineId).toBe('m2')

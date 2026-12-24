@@ -100,8 +100,7 @@ describe('自动页', () => {
     for (const id of ['r100', 'r099', 'r098']) {
       await body.find(`[data-testid="bot-run-${id}"]`).trigger('click')
       await flushPromises()
-      expect(document.body.querySelector('[data-testid="bot-run-dialog"]')).not.toBeNull()
-      said.push(document.body.querySelector('[data-testid="bot-run-files"]')?.textContent ?? undefined)
+      said.push(document.body.querySelector('[data-testid="bot-run-dialog"]')!.querySelector('[data-testid="bot-run-files"]')?.textContent ?? undefined)
     }
     expect(said).toEqual(['这次能改文件', '这次只看', undefined])
   })
