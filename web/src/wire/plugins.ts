@@ -74,7 +74,7 @@ export interface PluginAffectedApp {
 
 export interface PluginPlanStep {
   plugin: string
-  action: 'install' | 'upgrade' | 'enable' | 'connect'
+  action: 'install' | 'upgrade' | 'update_first' | 'enable' | 'connect'
   optional: boolean
 }
 
@@ -89,7 +89,8 @@ export interface PluginDependency {
   name: LocalText
   minVersion: string
   optional: boolean
-  state: string
+  state: 'not_in_catalog' | 'missing' | 'untrusted' | 'preparing' | 'outdated' | 'disabled'
+    | 'machine_offline' | 'not_connected' | 'tools_missing' | 'ready'
   installId?: string
   version?: string
   machineName?: string
@@ -214,6 +215,8 @@ export interface PluginInstallPreview {
   previewHash: string
   dependencies?: PluginDependency[]
   plan?: PluginPlanStep[]
+  /** 计划里的更新会让哪些已装应用缺能力。 */
+  affectedApps?: PluginAffectedApp[]
 }
 
 export interface PluginCardData {

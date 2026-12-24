@@ -223,7 +223,8 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 
 // expandDependencyUses adds the tools of the plugins the app depends on, by
 // plugin name and source. One that is not ready is listed as blocked, so the
-// refusal says why instead of calling the tool undeclared.
+// refusal says why instead of calling the tool undeclared. A name already taken
+// stays: the app's own tools come first, then the dependency declared earlier.
 func (a *App) expandDependencyUses(ctx context.Context, actor string, manifest *addon.Manifest, out map[string]appToolTarget) error {
 	ctx = withPluginIndex(ctx)
 	states, installs, err := a.dependencyStatesFrom(ctx, actor, manifest, 0)
@@ -242,7 +243,9 @@ func (a *App) expandDependencyUses(ctx context.Context, actor string, manifest *
 				prefix = at.install.ToolPrefix
 			}
 			for _, name := range dep.Tools {
-				out[prefix+"_"+name] = appToolTarget{blocked: &state}
+				if _, taken := out[prefix+"_"+name]; !taken {
+					out[prefix+"_"+name] = appToolTarget{blocked: &state}
+				}
 			}
 			continue
 		}
@@ -252,7 +255,9 @@ func (a *App) expandDependencyUses(ctx context.Context, actor string, manifest *
 		}
 		for _, name := range dep.Tools {
 			row := callable[name]
-			out[row.ExposedName] = appToolTarget{service: at.service, tool: row}
+			if _, taken := out[row.ExposedName]; !taken {
+				out[row.ExposedName] = appToolTarget{service: at.service, tool: row}
+			}
 		}
 	}
 	return nil

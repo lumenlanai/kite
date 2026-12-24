@@ -156,6 +156,9 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 		if len(preview.Dependencies) > 0 {
 			out["dependencies"], out["plan"] = preview.Dependencies, preview.Plan
 		}
+		if len(preview.AffectedApps) > 0 {
+			out["affectedApps"] = preview.AffectedApps
+		}
 		return out, nil
 	case sessiontools.InstallPlugin:
 		var in addonInstallInput
@@ -220,11 +223,19 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	preview := candidate.preview(input)
 	input.PreviewHash = preview.PreviewHash
 	var states []wire.PluginDependency
+	var affected []wire.PluginAffectedApp
 	if input.withDependencies() {
 		if err := a.describeDependencies(ctx, who.member, scope, candidate.Manifest, &preview); err != nil {
 			return wire.PluginInstallResult{}, err
 		}
+		// No card for an install that could only fail.
+		for _, step := range preview.Plan {
+			if step.Action == "update_first" && !step.Optional {
+				return wire.PluginInstallResult{}, updateFirstProblem(step.Plugin)
+			}
+		}
 		states, preview.Dependencies = preview.Dependencies, frozenDependencies(preview.Dependencies)
+		affected, preview.AffectedApps = preview.AffectedApps, nil
 	}
 	runOptions := addonRunOptions(candidate)
 	if addonLocalMachine(candidate.Origin) != "" && slices.Contains(runOptions, "machine") {
@@ -258,7 +269,7 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	service := mcpService{ID: addonServiceID(who.member, input.IdempotencyKey), Name: candidate.Manifest.ToolPrefix,
 		DisplayName: addOnLabel(candidate.Manifest.DisplayName), label: candidate.Manifest.DisplayName, Scope: scope, ScopeID: scopeID}
 	call, ids, err := a.openAddonDecision(ctx, who, service, addonInstallOp, input.Reason, input.IdempotencyKey,
-		addonFrozenChange{Install: &input, Preview: &preview, CandidateHash: input.PreviewHash})
+		addonFrozenChange{Install: &input, Preview: &preview, CandidateHash: input.PreviewHash, Affected: affected})
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
@@ -273,7 +284,7 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	_ = json.Unmarshal(call.Preview, &frozen)
 	return wire.PluginInstallResult{Status: "needs_confirmation", CallID: call.ID, DecisionIDs: ids,
 		Preview: &frozen.OpsPreview, IdempotencyKey: input.IdempotencyKey,
-		Dependencies: states, Plan: preview.Plan}, nil
+		Dependencies: states, Plan: preview.Plan, AffectedApps: affected}, nil
 }
 
 // pendingBackfill finds an operations connection whose migration to a plugin

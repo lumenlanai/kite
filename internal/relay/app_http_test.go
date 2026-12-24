@@ -1,11 +1,9 @@
 package relay
 
 import (
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -167,18 +165,6 @@ func testAppDependencyCalls(t *testing.T) {
 	_, result = installLoopApp(t, web, "barge", "calls-barge", "", "")
 	mcpCheck.Equal(t, "installed", stepStatuses(result))
 	awaitNamedAddon(t, app, "user-alice", "barge")
-	// A deletion is previewed before it is confirmed.
-	upstream := app.mcp.upstream.outbound.client.Transport
-	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		body, _ := io.ReadAll(req.Body)
-		req.Body = io.NopCloser(bytes.NewReader(body))
-		if !bytes.Contains(body, []byte(`"name":"peek"`)) {
-			return upstream.RoundTrip(req)
-		}
-		reply := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":{"deletes":[{"kind":"file","name":"a"}],"lines":[]}}}`
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(reply)),
-			Header: http.Header{"Content-Type": {"application/json"}}}, nil
-	})
 	read := call("barge_read", "read")
 	mcpCheck.Equal(t, "done", read.Status, read.Code)
 	mcpCheck.Equal(t, wire.AppErrToolUndeclared, call("barge_unrated", "undeclared").Code)
@@ -187,6 +173,15 @@ func testAppDependencyCalls(t *testing.T) {
 	record, err := app.opsCalls().get(t.Context(), drop.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, id, record.AppInstallID)
+	// A name an earlier dependency holds is not taken over by a later one.
+	serveSignedAddonFixture(t, app, "official", "7.0.0", "", addonFixtureOptions{name: "tug", prefix: "skiff", tools: loopToolsFixture})
+	publishLoopApp(t, app, "looptug", "7.1.0", loopDependency("tug", "1.0.0", false), loopDependency("skiff", "1.0.0", true))
+	_, result = installLoopApp(t, web, "looptug", "tug-first", "", "")
+	awaitNamedAddon(t, app, "user-alice", "tug")
+	id = result.Plugin.InstallID
+	awaitAddonActive(t, app, id)
+	first := call("skiff_read", "first")
+	mcpCheck.Equal(t, "done", first.Status, first.Code)
 }
 
 // An application's settings are one document that it and agents share: writes

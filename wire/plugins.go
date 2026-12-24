@@ -65,10 +65,11 @@ type PluginDiff struct {
 
 // PluginDependency is another plugin an app uses, and where it stands.
 type PluginDependency struct {
-	Plugin       string      `json:"plugin"`
-	Name         LocalText   `json:"name"`
-	MinVersion   string      `json:"minVersion"`
-	Optional     bool        `json:"optional"`
+	Plugin     string    `json:"plugin"`
+	Name       LocalText `json:"name"`
+	MinVersion string    `json:"minVersion"`
+	Optional   bool      `json:"optional"`
+	// not_in_catalog|missing|untrusted|preparing|outdated|disabled|machine_offline|not_connected|tools_missing|ready
 	State        string      `json:"state"`
 	InstallID    string      `json:"installId,omitempty"`
 	Version      string      `json:"version,omitempty"`
@@ -95,7 +96,7 @@ type PluginAffectedApp struct {
 // PluginPlanStep is one thing installing an app would have done for it.
 type PluginPlanStep struct {
 	Plugin   string `json:"plugin"`
-	Action   string `json:"action"` // install|upgrade|enable|connect
+	Action   string `json:"action"` // install|upgrade|update_first|enable|connect
 	Optional bool   `json:"optional"`
 }
 
@@ -224,6 +225,8 @@ type PluginInstallPreview struct {
 
 	Dependencies []PluginDependency `json:"dependencies,omitempty"`
 	Plan         []PluginPlanStep   `json:"plan,omitempty"`
+	// AffectedApps are apps that would lose a tool to the updates in the plan.
+	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
 }
 
 type PluginCardData struct {

@@ -189,13 +189,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			if step.Action != "connect" {
 				continue
 			}
-			install, err := lapp.addonInstallNamed(t.Context(), "user", "user-alice", step.Plugin)
-			mcpCheck.NoError(t, err)
-			service, err := lapp.addonService(t.Context(), install.ID)
-			mcpCheck.NoError(t, err)
-			bound := person.Request(http.MethodPost, "/v1/mcp/services/"+service.ID+"/binding/token", MCPBindingTokenInput{Token: "pasted-fixture-token"})
-			mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
-			awaitAddonActive(t, lapp, install.ID)
+			connectLoopPlugin(t, lapp, person, "user", "user-alice", step.Plugin)
 			connected++
 		}
 		mcpCheck.Equal(t, 1, connected)

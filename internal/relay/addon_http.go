@@ -85,6 +85,8 @@ func addonAgentMessage(problem addonProblem, locale agenttext.Locale) string {
 			agenttext.P{"version": strings.TrimPrefix(problem.NeedCore, "v")})
 	case problem.Code == "plugin_protocol_unsupported":
 		return agenttext.T(locale, "mcp.error.plugin_protocol_unsupported.latest", nil)
+	case problem.Code == "plugin_dependency_update_first":
+		return agenttext.T(locale, "mcp.error."+problem.Code, agenttext.P{"name": strings.TrimPrefix(problem.Field, "dependencies.")})
 	case problem.CurrentVersion != nil:
 		return agenttext.T(locale, "mcp.error."+problem.Code, agenttext.P{"version": strconv.FormatInt(*problem.CurrentVersion, 10)})
 	case problem.Field != "url":
@@ -110,6 +112,7 @@ func addonHTTPStatus(code string) int {
 	case "plugin_protocol_unsupported", "plugin_signature_invalid", "plugin_package_mismatch",
 		"plugin_revoked", "plugin_run_location_not_allowed", "plugin_kind_unsupported", "mcp_service_managed_by_plugin", "mcp_op_moved", "mcp.tool_renamed",
 		"plugin_app_uses_forbidden", "plugin_requires_unsupported", "plugin_local_unreadable", "plugin_dependency_nested",
+		"plugin_dependency_update_first",
 		"app_data_reserved", "secret_like_content":
 		return http.StatusUnprocessableEntity
 	case "plugin_prefix_taken", "plugin_already_installed", "plugin_preview_stale", "app_data_conflict":

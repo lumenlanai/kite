@@ -126,7 +126,7 @@ func (a *App) dependencyStatesFrom(ctx context.Context, member string, m *addon.
 		at, found := index.choose(dep.Plugin, minRank)
 		if !found {
 			out.State, out.Name = "not_in_catalog", a.pluginName(ctx, index, dep.Plugin)
-			if a.catalogOffers(ctx, dep.Plugin, dep.MinVersion) {
+			if a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, "") {
 				out.State = "missing"
 			}
 		} else if err := a.installedDependencyState(ctx, index, at, dep, &out); err != nil {
@@ -138,6 +138,8 @@ func (a *App) dependencyStatesFrom(ctx context.Context, member string, m *addon.
 }
 
 // installedDependencyState takes the first state that applies, in a fixed order.
+// A state only asks for what can work: an update only where the directory has
+// one, and switching on for a preparation that may succeed on another try.
 func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, at pluginAt, dep addon.Dependency, out *wire.PluginDependency) error {
 	install := at.install
 	out.Name, out.InstallID, out.Version = wire.LocalText(at.manifest.DisplayName), install.ID, install.Version
@@ -147,12 +149,19 @@ func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, 
 			out.MachineName = install.RunMachineID.String
 		}
 	}
+	current := !newerAddonVersion(dep.MinVersion, install.Version) && a.appInstallRevoked(ctx, install) == nil
+	failed := install.State == "failed" || install.State == "broken"
 	switch {
 	case !trustedPlugin(install.Source):
 		out.State = "untrusted"
-	case newerAddonVersion(dep.MinVersion, install.Version) || a.appInstallRevoked(ctx, install) != nil:
-		out.State = "outdated"
-	case install.State == "disabled" || install.State == "active" && at.service.State == "disabled":
+	case install.State == "installing" && !install.awaitsAccount() || install.PendingVersion.Valid && !current:
+		out.State = "preparing"
+	case !current || failed && addonPermanent(install.Code.String):
+		out.State = "not_in_catalog"
+		if a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, install.Version) {
+			out.State = "outdated"
+		}
+	case failed || install.State == "disabled" || install.State == "active" && at.service.State == "disabled":
 		out.State = "disabled"
 	case install.RunKind == "machine" && !a.addonMachineReady(install.RunMachineID.String):
 		out.State = "machine_offline"
@@ -230,8 +239,9 @@ func toolLabel(m *addon.Manifest, name string) wire.LocalText {
 	return wire.LocalText{ZH: name, EN: name}
 }
 
-// catalogOffers reports whether the directory has a version new enough.
-func (a *App) catalogOffers(ctx context.Context, name, minVersion string) bool {
+// catalogOffers reports whether the directory has a version new enough, and
+// newer than the installed one where there is one.
+func (a *App) catalogOffers(ctx context.Context, name, minVersion, installed string) bool {
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
@@ -240,7 +250,8 @@ func (a *App) catalogOffers(ctx context.Context, name, minVersion string) bool {
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
 	release, found := latestAddonRelease(index, name, "", revoked)
-	return found && !*failed && trustedPlugin(wire.PluginSource(release.Source)) && !newerAddonVersion(minVersion, release.Version)
+	return found && !*failed && trustedPlugin(wire.PluginSource(release.Source)) && !newerAddonVersion(minVersion, release.Version) &&
+		(installed == "" || newerAddonVersion(release.Version, installed))
 }
 
 // pluginName is a plugin's display name, from the install or the directory.
@@ -308,7 +319,8 @@ func (a *App) affectedApps(ctx context.Context, member string, install addonInst
 				return nil, err
 			}
 			for _, tool := range dep.Tools {
-				if next != nil {
+				// Under a new prefix every tool the app declared is renamed.
+				if next != nil && next.ToolPrefix == install.ToolPrefix {
 					if definition, kept := next.Tools[tool]; kept && !definition.Internal && len(next.Dependencies) == 0 {
 						continue
 					}
@@ -394,17 +406,22 @@ func (a *App) fillDiffDependencies(ctx context.Context, member string, diff *wir
 }
 
 // dependencyPlan is what installing an app would do about its dependencies for
-// everyone in the target scope.
-func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPSource, m *addon.Manifest) ([]wire.PluginDependency, []wire.PluginPlanStep, error) {
-	states, _, err := a.dependencyStatesFrom(ctx, member, m, mcpScopeRank(scope))
+// everyone in the target scope, and which apps would lose a tool to the updates.
+func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPSource, m *addon.Manifest) (
+	[]wire.PluginDependency, []wire.PluginPlanStep, []wire.PluginAffectedApp, error) {
+	states, installs, err := a.dependencyStatesFrom(ctx, member, m, mcpScopeRank(scope))
+	if err == nil {
+		err = nestedInstalled(installs)
+	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var plan []wire.PluginPlanStep
+	var affected []wire.PluginAffectedApp
 	add := func(dep wire.PluginDependency, action string) {
 		plan = append(plan, wire.PluginPlanStep{Plugin: dep.Plugin, Action: action, Optional: dep.Optional})
 	}
-	for _, dep := range states {
+	for i, dep := range states {
 		switch dep.State {
 		case "missing":
 			add(dep, "install")
@@ -413,20 +430,79 @@ func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPS
 				continue // installing reports why
 			}
 			if len(candidate.Manifest.Dependencies) > 0 {
-				return nil, nil, addonProblem{Code: "plugin_dependency_nested", Field: "dependencies." + dep.Plugin}
+				return nil, nil, nil, nestedProblem(dep.Plugin)
 			}
 			if candidate.Manifest.TakesConnection() {
 				add(dep, "connect")
 			}
 		case "outdated":
-			add(dep, "upgrade")
+			next, widens, err := a.dependencyUpdate(ctx, member, installs[i])
+			switch {
+			case widens:
+				add(dep, "update_first")
+			case err != nil:
+				add(dep, "upgrade") // installing reports why
+			default:
+				add(dep, "upgrade")
+				lost, err := a.affectedApps(ctx, member, installs[i].install, next)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				affected = mergeAffected(affected, lost)
+			}
 		case "disabled":
 			add(dep, "enable")
 		case "not_connected":
 			add(dep, "connect")
 		}
 	}
-	return states, plan, nil
+	return states, plan, affected, nil
+}
+
+// dependencyUpdate is the update an install would apply to a dependency. One
+// that asks for more is left to its own confirmation.
+func (a *App) dependencyUpdate(ctx context.Context, member string, at pluginAt) (*addon.Manifest, bool, error) {
+	candidate, diff, err := a.addonUpdateCandidate(ctx, member, at.install, at.manifest, "")
+	if err != nil {
+		return nil, false, err
+	}
+	return candidate.Manifest, diff.Widens(), nil
+}
+
+// mergeAffected adds up what several updates take from each app.
+func mergeAffected(all, more []wire.PluginAffectedApp) []wire.PluginAffectedApp {
+	for _, app := range more {
+		i := slices.IndexFunc(all, func(old wire.PluginAffectedApp) bool { return old.InstallID == app.InstallID })
+		if i < 0 {
+			all = append(all, app)
+			continue
+		}
+		if app.Effect == "blocked" {
+			all[i].Effect = app.Effect
+		}
+		all[i].LostTools = append(all[i].LostTools, app.LostTools...)
+	}
+	slices.SortFunc(all, func(x, y wire.PluginAffectedApp) int { return cmp.Compare(x.InstallID, y.InstallID) })
+	return all
+}
+
+func nestedProblem(plugin string) error {
+	return addonProblem{Code: "plugin_dependency_nested", Field: "dependencies." + plugin}
+}
+
+// nestedInstalled refuses an installed dependency that has dependencies of its
+// own: apps never nest, so none of its tools could ever be called.
+func nestedInstalled(installs []pluginAt) error {
+	for _, at := range installs {
+		if at.manifest != nil && trustedPlugin(at.install.Source) && len(at.manifest.Dependencies) > 0 {
+			return nestedProblem(at.install.Name)
+		}
+	}
+	return nil
+}
+
+func updateFirstProblem(plugin string) error {
+	return addonProblem{Code: "plugin_dependency_update_first", Field: "dependencies." + plugin}
 }
 
 // describeDependencies adds what an app needs and what installing it would do.
@@ -434,11 +510,11 @@ func (a *App) describeDependencies(ctx context.Context, member string, scope wir
 	if len(manifest.Dependencies) == 0 {
 		return nil
 	}
-	states, plan, err := a.dependencyPlan(withPluginIndex(ctx), member, scope, manifest)
+	states, plan, affected, err := a.dependencyPlan(withPluginIndex(ctx), member, scope, manifest)
 	if err != nil {
 		return err
 	}
-	out.Dependencies, out.Plan = states, plan
+	out.Dependencies, out.Plan, out.AffectedApps = states, plan, affected
 	out.Listing.Dependencies = slices.Clone(out.Listing.Dependencies)
 	for i := range out.Listing.Dependencies {
 		out.Listing.Dependencies[i].Name = states[i].Name
@@ -469,16 +545,31 @@ func (input addonInstallInput) withDependencies() bool {
 // stays, and stopped tells the caller to leave the app out.
 func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addonInstallInput, m *addon.Manifest,
 	runOn wire.PluginRunOn) (steps []wire.PluginStep, stopped bool, err error) {
-	if !input.withDependencies() || len(m.Dependencies) == 0 {
-		return nil, false, nil
-	}
 	states, installs, err := a.dependencyStatesFrom(ctx, who.member, m, mcpScopeRank(input.Scope))
-	if err != nil {
+	if err == nil {
+		err = nestedInstalled(installs)
+	}
+	if err != nil || !input.withDependencies() {
 		return nil, false, err
+	}
+	// Updates that need their own confirmation are found before anything is installed.
+	updateFirst := make(map[string]bool)
+	for i, dep := range states {
+		if dep.State != "outdated" {
+			continue
+		}
+		if _, widens, err := a.dependencyUpdate(ctx, who.member, installs[i]); err == nil && widens {
+			if !dep.Optional {
+				return nil, false, updateFirstProblem(dep.Plugin)
+			}
+			updateFirst[dep.Plugin] = true
+		}
 	}
 	for i, dep := range states {
 		step := wire.PluginStep{Plugin: dep.Plugin, Status: "pending"}
-		if !stopped {
+		if updateFirst[dep.Plugin] {
+			step.Status = "skipped"
+		} else if !stopped {
 			step.Status, step.Code = a.installDependency(ctx, who, input, runOn, dep, installs[i])
 			stopped = step.Status == "failed" && !dep.Optional
 		}
@@ -496,10 +587,6 @@ func (a *App) installDependency(ctx context.Context, who mcpCaller, app addonIns
 	case "missing":
 		status, err = a.addDependency(ctx, who, app, runOn, dep)
 	case "outdated":
-		if at.install.PendingVersion.Valid {
-			return "skipped", ""
-		}
-		// An update that asks for more is left to its own confirmation.
 		status = "done"
 		_, err = a.upgradeAddon(ctx, who.member, at.install.ID, "", "", false)
 	case "disabled":
@@ -664,8 +751,8 @@ func (a *App) confirmationStale(ctx context.Context, member, op string, frozen a
 		if err != nil || len(candidate.Manifest.Dependencies) == 0 {
 			return false, nil // installing reports why
 		}
-		_, plan, err := a.dependencyPlan(ctx, member, input.Scope, candidate.Manifest)
-		return planGrew(frozen.Preview.Plan, plan), err
+		_, plan, affected, err := a.dependencyPlan(ctx, member, input.Scope, candidate.Manifest)
+		return planGrew(frozen.Preview.Plan, plan) || affectedGrew(frozen.Affected, affected), err
 	}
 	if frozen.Change == nil || op == addonDisconnectOp {
 		return false, nil
