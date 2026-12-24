@@ -1,9 +1,11 @@
 package relay
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -160,6 +162,18 @@ func testAppDependencyCalls(t *testing.T) {
 	_, result = installLoopApp(t, web, "loopcalls", "calls-again", "", "")
 	mcpCheck.Equal(t, "already_installed barge:done loopcalls:skipped", stepStatuses(result))
 	awaitNamedAddon(t, app, "user-alice", "barge")
+	// A deletion is previewed before it is confirmed.
+	upstream := app.mcp.upstream.outbound.client.Transport
+	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		if !bytes.Contains(body, []byte(`"name":"peek"`)) {
+			return upstream.RoundTrip(req)
+		}
+		reply := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":{"summary":{"zh":"删除","en":"Drop"}}}}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(reply)),
+			Header: http.Header{"Content-Type": {"application/json"}}}, nil
+	})
 	read := call("barge_read", "read")
 	mcpCheck.Equal(t, "done", read.Status, read.Code)
 	mcpCheck.Equal(t, wire.AppErrToolUndeclared, call("barge_unrated", "undeclared").Code)

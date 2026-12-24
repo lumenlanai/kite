@@ -222,7 +222,8 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	})}
 }
 
-const loopToolsFixture = `{"read":{"risk":"read","label":{"en":"Read","zh":"读取"}},"drop":{"risk":"delete","label":{"en":"Drop","zh":"删除"}}}`
+const loopToolsFixture = `{"read":{"risk":"read","label":{"en":"Read","zh":"读取"}},"drop":{"risk":"delete","previewTool":"peek","label":{"en":"Drop","zh":"删除"}},
+	"peek":{"risk":"read","internal":true,"label":{"en":"Peek","zh":"预览"}}}`
 
 const loopCredentialFixture = `,"credentials":{"type":"token","fields":[{"key":"apiKey","label":{"en":"Key"},"secret":true,"vaultField":"apiKey"}],
 	"header":{"name":"X-Api-Key","prefix":"","field":"apiKey"}}`
@@ -326,7 +327,7 @@ func testAppDependencies(t *testing.T) {
 	})}
 	failing.Store(true)
 	preview, result := installLoopApp(t, web, "loopapp", "loop-first", "", "")
-	mcpCheck.Equal(t, []wire.PluginPlanStep{{Plugin: "lorry", Action: "install"}, {Plugin: "kettle", Action: "install", Optional: true}}, preview.Plan)
+	mcpCheck.Equal(t, []wire.PluginPlanStep{{Plugin: "lorry", Action: "install"}, {Plugin: "kettle", Action: "install"}}, preview.Plan)
 	mcpCheck.Equal(t, "incomplete lorry:done kettle:failed loopapp:pending", stepStatuses(result))
 	awaitNamedAddon(t, app, "user-alice", "lorry")
 	_, err := app.addonInstallNamed(t.Context(), "user", "user-alice", "loopapp")
