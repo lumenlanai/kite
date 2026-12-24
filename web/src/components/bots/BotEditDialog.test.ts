@@ -99,6 +99,58 @@ describe('自动编辑弹框', () => {
     expect(vi.mocked(botsApi.update).mock.calls[0]![2].model).toBe('Sonnet')
   })
 
+  it('电脑上的文件：默认只看；选可以改才显示警告并照选的提交；不能选的写原因，换过去退回只看', async () => {
+    vi.mocked(botsApi.update).mockResolvedValue({ ...bot, rev: 4 })
+    mountWith('codex')
+    const m = pc('m1', 'PC-A')
+    const both = m.agents[1]!.caps!.automation
+    const write = { ...both!, files: 'write' as const }
+    const agent = (name: string, automation: typeof both, automationWrite?: AgentCaps['automationWrite']) => ({ ...m.agents[1]!, name, vendor: name, caps: { ...m.agents[1]!.caps!, automation, automationWrite } })
+    useFleetStore().machines = [{ ...m, agents: [agent('codex', both, { cap: write }), agent('claude-code', both), agent('opencode', undefined, { cap: write, readOnlyReason: 'no_read_only' }), agent('goose', undefined, { reason: 'no_unattended_write' }), agent('kimi', undefined, { reason: 'not_a_known_code' })] }]
+    await flushPromises()
+    const el = <T extends HTMLElement = HTMLElement>(id: string) => document.body.querySelector<T>(`[data-testid="bot-form-${id}"]`)!
+    const radios = () => [el<HTMLInputElement>('files-view'), el<HTMLInputElement>('files-write')]
+    const shown = (id: string) => !el(id).classList.contains('hid')
+    const pickAgent = async (i: number) => {
+      document.body.querySelector<HTMLButtonElement>('button[aria-label^="智能体"]')!.click()
+      await flushPromises()
+      const o = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')][i]!
+      o.click()
+      await flushPromises()
+      return o
+    }
+    expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[true, false], [false, false]])
+    expect([shown('files-warn'), shown('files-why')]).toEqual([false, false])
+    radios()[1]!.click()
+    await flushPromises()
+    expect(shown('files-warn')).toBe(true)
+    expect(el('files-warn').textContent).toContain('可能有安全风险：它会直接改动或删除这台电脑上的文件、运行命令，过程中不再问你。')
+    document.body.querySelector<HTMLButtonElement>('[data-testid="bot-form-notify"]')!.click()
+    await flushPromises()
+    el('notify-opt-issues').click()
+    await flushPromises()
+    el('save').click()
+    await flushPromises()
+    const input = vi.mocked(botsApi.update).mock.calls[0]![2]
+    expect([input.files, input.deliver]).toEqual(['write', { decide: true, notify: true, notifyWhen: 'issues' }])
+    // 电脑上的云鸢没更新：退回只看，写明要先更新。
+    await pickAgent(1)
+    expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[true, false], [false, true]])
+    expect([shown('files-warn'), el('files-why').textContent]).toEqual([false, 'PC-A 上的云鸢要先更新，才能选「可以改文件、运行命令」。'])
+    // 只能「可以改」的不替用户选，选了才能保存。
+    await pickAgent(2)
+    expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[false, true], [false, false]])
+    expect(el('files-why').textContent).toBe('这个智能体没法保证只看不改，所以不能选「只看不改」。')
+    expect(el<HTMLButtonElement>('save').disabled).toBe(true)
+    // 两档都不能用的置灰，原因看得见，不露出码。
+    const goose = await pickAgent(3)
+    expect(goose.textContent).toContain('这个智能体改文件时要有人在旁边逐条同意，不能在自动里用。')
+    const kimi = goose.parentElement!.querySelector<HTMLElement>('[data-i="4"]')!
+    expect(kimi.getAttribute('aria-disabled')).toBe('true')
+    expect(kimi.textContent).toContain('这个智能体暂时不能这样用，请换一个。')
+    expect(document.body.textContent).not.toContain('not_a_known_code')
+  })
+
   it('两台本人在线电脑，选项没读到，下拉仍列出两台，选第二台后保存', async () => {
     vi.mocked(botsApi.create).mockResolvedValue({ ...bot, botId: 'bot_new', machineId: 'm2' })
     useBotsStore().options = null

@@ -312,6 +312,12 @@ describe('统一发卡', () => {
       en: ['Wants to cancel the restart scheduled on "MacBook". Cancel it?', ['Scheduled: 23:00']],
     },
     {
+      name: '新建能改文件的自动',
+      d: ap('ap_b1', { kind: 'bot_write', variant: 'create', subject: 'Tidy', machine: 'PC-A', agent: 'Grok', triggers: [{ kind: 'daily', time: '04:00' }], brief: 'Clean /tmp' }),
+      zh: ['想新建自动「Tidy」，让它改文件、运行命令，同意吗？', ['可能有安全风险：它会直接改动或删除这台电脑上的文件、运行命令，过程中不再问你。', '在 PC-A 上用 Grok，每天 04:00 跑一次', '要它做的事：\nClean /tmp']],
+      en: ['Wants to create automation "Tidy" that can change files and run commands. Allow it?', ['Possible security risk: it can change or delete files on this computer and run commands without asking you.', 'Runs Grok on PC-A. Every day at 04:00', 'What it will do:\nClean /tmp']],
+    },
+    {
       name: '跳过版本',
       d: ap('ap_u1', { kind: 'machine_update', variant: 'skip', subject: 'MacBook', facts: [{ code: 'skipVersion', params: { version: '0.51.0' } }] }),
       zh: ['想跳过「MacBook」这次的新版本，同意吗？', ['跳过的版本：0.51.0，之后的新版本照常提醒']],

@@ -12,7 +12,7 @@ import { accessToken } from '@lumenlanai/kite-web/auth'
 import { t } from '../i18n'
 import { agentDisplayOf } from '../util/agentDisplay'
 import type { MessageKey } from '../i18n/messages'
-import type { AgentAutomationCap, BotDelivery, BotEventName, BotLimits, BotRunView, BotTrigger, BotView } from '../wire/events'
+import type { AgentAutomationCap, AgentAutomationWriteCap, BotDelivery, BotEventName, BotFiles, BotLimits, BotRunView, BotTrigger, BotView } from '../wire/events'
 import { newKey } from '../util/idempotencyKey'
 import { config } from './config'
 
@@ -51,6 +51,7 @@ export interface BotInput {
   workdir: string
   offline: 'skip' | 'catch_up'
   services: string[]
+  files: BotFiles
   deliver: BotDelivery
   limits: BotLimits
 }
@@ -60,7 +61,10 @@ export interface BotOptionAgent {
   label: string
   /** 可选的模型；cap.model 为假、或这家不开放选模型时为空，只能用这家的默认模型。 */
   models: string[]
-  cap: AgentAutomationCap
+  /** 只看不改时的能力；没有 = 这家做不到只看不改。 */
+  cap?: AgentAutomationCap
+  /** 可以改时的能力；没有 = 那台电脑的云鸢还不报这一项。 */
+  write?: AgentAutomationWriteCap
 }
 export interface BotOptionMachine {
   machineId: string
@@ -93,9 +97,11 @@ export interface BotRunsPage {
   /** 还有更早的记录时给出：下一页的 before 游标（不透明串，原样带回）。 */
   next?: string
 }
+/** 做不到只看不改的家：只能「可以改」（有 writeCap），或两档都不能选（有 writeReason）。 */
+export interface BotOtherAgentWire { agent: string; vendor?: string; writeCap?: AgentAutomationCap; writeReason?: string; readOnlyReason?: string }
 /** /bots/options 的原始回包（只列用到的字段）。 */
 export interface BotOptionsWire {
-  machines: { machineId: string; name: string; online: boolean; agents: { agent: string; vendor?: string; agentCap: AgentAutomationCap }[] }[]
+  machines: { machineId: string; name: string; online: boolean; agents: { agent: string; vendor?: string; agentCap: AgentAutomationCap; writeCap?: AgentAutomationCap; writeReason?: string }[]; otherAgents?: BotOtherAgentWire[] }[]
   groups: { groups: { groupId: string; name: string }[]; next?: string }
   events: BotEventName[]
   timezone: string
@@ -130,14 +136,19 @@ export interface BotFollowUp {
 
 /** 原始选项 → 界面用的选项：能力取各家上报的 agentCap；模型只在这家开放选模型时给。 */
 function normalizeOptions(w: BotOptionsWire): BotOptions {
-  const models = (machineId: string, agent: string, cap: AgentAutomationCap): string[] => {
+  const models = (machineId: string, agent: string, cap?: AgentAutomationCap): string[] => {
     const o = w.modelOptions?.find((x) => x.machineId === machineId && x.agent === agent)
-    return cap.model && o?.supported ? (o.models ?? []) : []
+    return cap?.model && o?.supported ? (o.models ?? []) : []
   }
+  const label = (a: { agent: string; vendor?: string }) => agentDisplayOf(a.agent) ?? (a.vendor ? agentDisplayOf(a.vendor) : undefined) ?? a.agent
+  const write = (a: BotOtherAgentWire): AgentAutomationWriteCap | undefined => (a.writeCap || a.writeReason ? { cap: a.writeCap, reason: a.writeReason, readOnlyReason: a.readOnlyReason } : undefined)
   return {
     machines: (w.machines ?? []).map((m) => ({
       machineId: m.machineId, name: m.name, online: m.online,
-      agents: (m.agents ?? []).map((a) => ({ agent: a.agent, label: agentDisplayOf(a.agent) ?? (a.vendor ? agentDisplayOf(a.vendor) : undefined) ?? a.agent, models: models(m.machineId, a.agent, a.agentCap), cap: a.agentCap })),
+      agents: [
+        ...(m.agents ?? []).map((a) => ({ agent: a.agent, label: label(a), models: models(m.machineId, a.agent, a.agentCap), cap: a.agentCap, write: write(a) })),
+        ...(m.otherAgents ?? []).map((a) => ({ agent: a.agent, label: label(a), models: models(m.machineId, a.agent, a.writeCap), write: write(a) })),
+      ],
     })),
     groups: w.groups?.groups ?? [],
     services: (w.services ?? []).map((x) => ({ id: x.id, name: x.displayName || x.name })),

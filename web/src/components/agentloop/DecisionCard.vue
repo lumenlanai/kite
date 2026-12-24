@@ -39,7 +39,10 @@ import { WORKFLOW_WAIT_KEYS } from '../../api/workflows'
 import { workflowReplyActions, workflowReplyNeedsNote } from '../../util/workflowDecision'
 import { isAdminOpDecision } from '../../util/adminOpDecision'
 import { approvalFailed, approvalOutcomeText } from '../../util/approvalOutcome'
-import { approvalAsk, approvalFactLines, approvalState, approvalStateText } from '../../util/approvalCard'
+import { trigsText } from '../bots/botText'
+import { useBotsStore } from '../../stores/bots'
+import { agentDisplayOf } from '../../util/agentDisplay'
+import { approvalAsk, approvalFactLines, approvalState, approvalStateText, botWriteLines } from '../../util/approvalCard'
 import { decisionsHook, opsDeskHook, secretsHook } from '@lumenlanai/kite-web/hooks'
 
 // local：对话视图（轻松模式）里的审批 / 提问也画成这张卡，但答复不走「等你决定」的服务端流程，
@@ -221,7 +224,13 @@ const remain = computed(() => {
 // 问题按种类与做法出话，下面逐条列事实；认不出的种类或做法显示服务端的问题原文，不套用别的种类的说法（裁定 #24）。
 // 不给自由答复框——只有同意（options[0]）与不同意（options[1]）两个答案。
 const approval = computed(() => d.value.approval)
-const approvalFacts = computed(() => (approval.value ? approvalFactLines(approval.value.facts) : []))
+const approvalFacts = computed(() => {
+  const a = approval.value
+  if (!a) return []
+  const facts = approvalFactLines(a.facts)
+  if (a.kind !== 'bot_write') return facts
+  return [...botWriteLines(a, a.agent ? agentDisplayOf(a.agent) ?? a.agent : '', trigsText({ triggers: a.triggers ?? [] }, useBotsStore())), ...facts]
+})
 // 答复之后、不是失败的结局（执行中 / 已完成 / 结果未知 / 没同意 / 到期 / 撤回）：在原位翻成一句话，卡片大小不变，点「知道了」才收起。
 const approvalSettledText = computed(() => (approval.value && !failedApproval.value ? approvalStateText(d.value) : ''))
 const approvalSettledState = computed(() => (approval.value ? approvalState(d.value) : 'pending'))
@@ -792,7 +801,7 @@ function wfReply(action: string) {
 /* 统一发卡的事实清单：一条一项，长的换行；会打断别人、删东西这类用提醒色。整块在卡内滚动，不撑高卡片。 */
 .dc-facts { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 6px 10px; list-style: none; display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--paper); font-size: 12.5px; line-height: 1.55; color: var(--ink-2); outline: none; }
 .dc-facts:focus-visible { box-shadow: 0 0 0 2px var(--azure-soft); }
-.dc-facts li { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; line-break: strict; }
+.dc-facts li { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; line-break: strict; }
 .dc-facts li[data-tone='warn'] { color: var(--gold-ink); }
 .dc-settled .dc-facts { opacity: 0.75; }
 .dc-outcome[data-outcome='stale'], .dc-outcome[data-outcome='failed'] { background: var(--gold-wash); color: var(--gold-ink); }

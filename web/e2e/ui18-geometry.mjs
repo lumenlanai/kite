@@ -22,9 +22,9 @@ const rects = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(
 }), sel)
 const overflow = (page, sel) => page.evaluate((s) => [document.documentElement, ...document.querySelectorAll(s)].some((e) => e.scrollWidth > e.clientWidth + 1), sel)
 
-async function run(name, { width, lang = 'zh-CN', theme = 'light' }, url, body) {
+async function run(name, { width, height, lang = 'zh-CN', theme = 'light' }, url, body) {
   const label = `${name}-${width}-${lang.slice(0, 2)}-${theme}`
-  const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, locale: lang, timezoneId: 'America/Los_Angeles', colorScheme: theme })
+  const page = await browser.newPage({ viewport: { width, height: height ?? (width === 390 ? 844 : 900) }, locale: lang, timezoneId: 'America/Los_Angeles', colorScheme: theme })
   page.setDefaultTimeout(30000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -55,6 +55,36 @@ async function pickMode(page, target) {
   if (await easy.isVisible()) await easy.click()
   await target.waitFor()
   await page.evaluate(() => document.fonts.ready)
+}
+
+// 自动弹框「电脑上的文件」：切换两个选项、换成不能选的原因，下面各块与弹框都不动。
+for (const theme of ['light', 'dark']) for (const lang of ['zh-CN', 'en-US']) for (const size of [{ width: 1280, height: 800 }, { width: 360, height: 640 }]) {
+  const view = { ...size, lang, theme }
+  let baseline = null
+  for (const name of ['files', 'files-outdated']) await run(name, view, scene(name, view), async (page, label) => {
+    const write = page.getByTestId('bot-form-files-write')
+    await ready(page, write)
+    await page.locator('.ba-opts').evaluate((e) => { const f = e.closest('.bf'); f.scrollTop = e.closest('.bf-sec').offsetTop - f.offsetTop - 8 })
+    await page.waitForTimeout(300)
+    const parts = () => rects(page, '.gm-box, .bf-sec, .ba-opt, .ba-slot, .bf-checks')
+    const before = await parts()
+    check(before.length > 8, `${label}: 没量到弹框里的各块`)
+    if (name === 'files') baseline = before
+    else same(before, baseline, `${label}: 写上不能选的原因后位置或高度变了`)
+    await shot(page, `${label}-view`)
+    if (name === 'files') {
+      await write.check()
+      await page.getByTestId('bot-form-files-warn').waitFor()
+      same(await parts(), before, `${label}: 选「可以改」后位置或高度变了`)
+      await shot(page, `${label}-write`)
+    }
+    check(!(await overflow(page, '.bf')), `${label}: 自动弹框横向溢出`)
+  })
+  await run('bot-write-card', view, `/preview.html?scene=approval-card&case=29-pending-bot-write&lang=${lang.slice(0, 2)}&theme=${theme}`, async (page, label) => {
+    await ready(page, page.getByTestId('decision-approval-facts'))
+    check(!(await overflow(page, '.dc')), `${label}: 确认卡横向溢出`)
+    await shot(page, label)
+  })
 }
 
 const VIEWS = [{ width: 1440 }, { width: 390 }, { width: 1440, lang: 'en-US', theme: 'dark' }, { width: 390, lang: 'en-US', theme: 'dark' }]
