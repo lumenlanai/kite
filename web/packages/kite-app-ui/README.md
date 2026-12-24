@@ -9,7 +9,7 @@
 | 层 | 内容 |
 |---|---|
 | 令牌 `src/tokens.css` | 只定义 `--k-*`，值一律是 `var(<MCP Apps 标准变量>, <默认值>)`。宿主给了标准变量就取宿主的，没给就用默认值（深浅两套）。另有间距（4 的倍数）、字号阶（12 / 13 / 15 / 18）与圆角 |
-| 组件 `src/components/*.vue` 与 `src/kite-app-ui.css` | Vue 3 组件和同一套 `k-` 开头的 CSS 类：`KShell`、`KMain`、`KMainHead`、`KRail`、`KRailHead`、`KRailGroup`、`KRailItem`、`KList`、`KRow`、`KTable`、`KTag`、`KButton`、`KTabs`、`KSelect`、`KDialog`、`KToast`、`KEmpty`、`KFailed` |
+| 组件 `src/components/*.vue` 与 `src/kite-app-ui.css` | Vue 3 组件和同一套 `k-` 开头的 CSS 类：`KShell`、`KMain`、`KMainHead`、`KRail`、`KRailHead`、`KRailGroup`、`KRailItem`、`KList`、`KRow`、`KTable`、`KTag`、`KButton`、`KTabs`、`KSelect`、`KPicker`、`KDialog`、`KToast`、`KEmpty`、`KFailed` |
 | 客户端 `src/kiteApp.ts` | 握手、`callTool`、`callJSON`、`listTools`、`navigate`、`onRoute`、`hostOpen`、`saveState`、`openLink`、`applyHostContext`；另导出 `PortTransport` |
 
 不用 Vue 的应用只引 `kite-app-ui.css` 与 `kiteApp.ts`，用同一套类名。
@@ -26,7 +26,13 @@ await app.ready                  // 宿主的主题变量、语言已经写到�
 const overview = await app.callJSON('kite_get_ops_overview', {})
 ```
 
-样式库里不含任何界面文案，所有可见文字由应用传入。
+样式库里不含任何界面文案，所有可见文字由应用传入，读屏念的字（`label`）也一样。
+
+几个组件的约定：
+
+- `KTable`：传 `clickable` 后整行可点，也能用 Tab 走到某一行、按回车触发同一个 `rowClick`；不传时行不可聚焦。单元格里不用再放一个按钮来补键盘操作。
+- `KTabs`：右侧 `extra` 的高度固定为 32px，换内容或清空时标签行不变高、标签不位移；里面放高度不超过 32px 的 `KSelect`、`KButton`。
+- `KSelect` 用在标签行、标题行里做筛选；`KPicker` 用在弹框的表单里，占满一行。`KPicker` 的清单浮在弹框之上，上下键移动、回车选中、Esc 只收起清单、敲字母跳到对应的一项；`label` 是读屏念的名字，`hint` 是没选时显示的字，`none` 表示可以不选。
 
 用 ext-apps 的 `App` 类写界面时，把传输换成端口通道（一行）：
 

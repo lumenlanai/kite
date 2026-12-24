@@ -53,7 +53,7 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
         <span class="ops-acts">
           <KButton v-if="ops.canTerminal(row)" size="sm" class="ops-terminal" data-testid="ops-terminal" @click="ops.openTerminal(row)">
             <i v-if="ops.terminalCount(row)" class="ops-dot" aria-hidden="true"></i>
-            <i v-else-if="row.terminal.state === 'ready'" class="ops-ticon" :style="{ '--src': `url(${terminalIcon})` }" aria-hidden="true"></i>
+            <i v-else-if="row.terminal.state === 'ready'" class="ops-ticon" :style="{ '--src': `url(&quot;${terminalIcon}&quot;)` }" aria-hidden="true"></i>
             {{ ops.terminalLabel(row) }}
           </KButton>
           <KButton
