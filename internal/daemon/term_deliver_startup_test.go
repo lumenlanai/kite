@@ -112,7 +112,11 @@ func (b *slowInputClaude) apply(key string) {
 
 func (b *slowInputClaude) renderLocked() {
 	rule := strings.Repeat("─", 90)
-	b.feed([]byte("\x1b[2J\x1b[H\x1b[?2004h● Ready\r\n\r\n" + rule + "\r\n❯ " + b.box + "\r\n" + rule + "\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"))
+	var lines []string // Claude 自己折行：续行缩进两格，不靠终端自动换行
+	for row := range slices.Chunk([]rune(b.box), 40) {
+		lines = append(lines, string(row))
+	}
+	b.feed([]byte("\x1b[2J\x1b[H\x1b[?2004h● Ready\r\n\r\n" + rule + "\r\n❯ " + strings.Join(lines, "\r\n  ") + "\r\n" + rule + "\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"))
 }
 
 func (b *slowInputClaude) screen() (box string, sent []string) {
