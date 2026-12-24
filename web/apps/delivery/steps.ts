@@ -32,11 +32,11 @@ const STEP: Record<StepKey, StepDef> = {
 export const stepOf = (v: DeliveryVersion): StepDef => STEP[v.step]
 export const PHASES = ['plan', 'develop', 'accept', 'release'] as const
 
-/** 四段各自的样子。读不到来源时四段都不下结论。 */
+/** 四段各自的样子。读不到来源时四段都不下结论；没有验收记录时验收那一段不打勾。 */
 export function marksOf(v: DeliveryVersion): Mark[] {
   const s = STEP[v.step]
   if (v.step === 'unreachable') return ['todo', 'todo', 'todo', 'todo']
-  return PHASES.map((_, i) => (i < s.phase ? 'done' : i === s.phase ? s.mark : 'todo'))
+  return PHASES.map((p, i) => (p === 'accept' && v.noRecord ? 'todo' : i < s.phase ? 'done' : i === s.phase ? s.mark : 'todo'))
 }
 export const actLabel = (act: DeliveryAct): MessageKey => `delivery.act.${act}`
 export const titleKey = (step: StepKey): MessageKey => `delivery.step.${step}`

@@ -38,7 +38,11 @@ const ver = computed(() => cur.value?.versions.find((v) => v.version === version
 const TONE: Record<Who, 'warn' | 'info' | 'ok' | 'bad'> = { you: 'warn', agent: 'info', done: 'ok', failed: 'bad' }
 const railTag = (p: DeliveryProduct) => t(`delivery.who.${stepOf(p.versions[0]).who}`)
 const railTone = (p: DeliveryProduct) => TONE[stepOf(p.versions[0]).who]
-const railMeta = (p: DeliveryProduct) => `${p.versions[0].version} · ${t(`delivery.phase.${PHASES[stepOf(p.versions[0]).phase]}`)}`
+/** 读不到来源时只写版本，不猜它在哪一段。 */
+const railMeta = (p: DeliveryProduct) => {
+  const v = p.versions[0]
+  return v.step === 'unreachable' ? v.version : `${v.version} · ${t(`delivery.phase.${PHASES[stepOf(v).phase]}`)}`
+}
 const facts = computed(() => {
   const v = ver.value
   if (!v) return ''

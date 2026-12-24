@@ -107,7 +107,7 @@ const none = computed(() => {
   .lt :deep(.k-tab) { padding-inline: 6px; font-size: 13px; }
   .lt :deep(.k-select select) { width: 92px; }
   .lt :deep(td), .lt :deep(th) { padding-inline: 8px; }
-  .lt :deep(td) { height: 52px; }
+  .lt :deep(td) { height: 56px; }
   .lt-title .lt-cut { display: -webkit-box; line-height: 19px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   /* 窄屏留下条目与状态；提交者、材料数让位 */
   .lt[data-tab='items'] :deep(:is(th, td):is(:nth-child(2), :nth-child(3))) { display: none; }

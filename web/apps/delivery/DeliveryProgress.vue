@@ -41,7 +41,7 @@ const sub = computed(() => {
     case 'passed': return t('delivery.sub.passed', { n })
     case 'releasable': return t('delivery.sub.releasable')
     case 'blocked': return redlines.value ? t('delivery.sub.redline', { n: redlines.value }) : t('delivery.sub.candidate', { c: v.candidate ?? '' })
-    case 'done': return v.noRecord ? t('delivery.sub.noRecord') : t('delivery.sub.passed', { n })
+    case 'done': return v.noRecord ? t('delivery.sub.noRecord') : passed.value < n ? t('delivery.phase.accepted', { a: passed.value, b: n }) : t('delivery.sub.passed', { n })
     default: return ''
   }
 })

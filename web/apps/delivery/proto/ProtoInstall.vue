@@ -2,7 +2,7 @@
 // 设置 · 插件里安装「产品交付」：预览 → 安装中 → 装到一半停下。外框照设置弹框与插件添加流程的尺寸和样式画，
 // 中间「会用到」那张清单（pi-*）是要沿用的部分。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { toast } from '../../../packages/kite-app-ui/src'
+import { KToast, toast } from '../../../packages/kite-app-ui/src'
 import icon from '../icons/delivery.svg'
 import { locale } from '../i18n'
 import type { InstallPhase } from './scenes'
@@ -93,6 +93,7 @@ onBeforeUnmount(clear)
         <button type="button" class="wb-btn" @click="emit('close')">{{ s.close }}</button>
       </div>
     </div>
+    <KToast />
   </div>
 </template>
 
