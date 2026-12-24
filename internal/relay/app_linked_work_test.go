@@ -209,6 +209,7 @@ func TestLinkedWorkScope(t *testing.T) {
 
 	// A linked session's recent content: stored and not yet stored, masked,
 	// without thinking, commands or files.
+	app.convStore = newMemConvStore()
 	_, err = app.handleConvStreamOpen(ctx, machine, "user-alice", 0, wire.ConvStreamOpen{SessionID: "s-run"})
 	mcpCheck.NoError(t, err)
 	stored := []wire.ConvItem{
