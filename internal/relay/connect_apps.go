@@ -36,8 +36,8 @@ type appEndpoints struct{ issuer, token, revocation string }
 
 // canManageApp: the shared registration is a deployment setting; a plugin's
 // own belongs to whoever manages the install.
-func (a *App) canManageApp(ctx context.Context, actor string, install addonInstall) bool {
-	if officialAddon(install) {
+func (a *App) canManageApp(ctx context.Context, actor string, install addonInstall, method addon.ConnectMethod) bool {
+	if sharesApp(install, method) {
 		return a.hasRole(actor, RoleSystemAdmin)
 	}
 	return a.mcpScopePolicy().MCPAdmin(ctx, actor, ext.MCPScopeKind(install.Scope), install.ScopeID)
@@ -46,12 +46,12 @@ func (a *App) canManageApp(ctx context.Context, actor string, install addonInsta
 // appRegistrable says whether a registration made here would be used. An
 // edition that keeps keys elsewhere has to keep the secret too, and one that
 // supplies the app for official plugins leaves nothing to register.
-func (a *App) appRegistrable(ctx context.Context, install addonInstall, issuer string) (bool, error) {
+func (a *App) appRegistrable(ctx context.Context, install addonInstall, method addon.ConnectMethod, issuer string) (bool, error) {
 	if a.mcpCredentialVault() != nil && installedProvider[ext.OAuthVault](a.plugins, nil) == nil {
 		return false, nil
 	}
 	apps := installedProvider[ext.OAuthClientApps](a.plugins, nil)
-	if apps == nil || !officialAddon(install) {
+	if apps == nil || !sharesApp(install, method) {
 		return true, nil
 	}
 	app, found, err := apps.OAuthClientApp(ctx, issuer)
@@ -63,13 +63,13 @@ func (a *App) appRegistrable(ctx context.Context, install addonInstall, issuer s
 // can change it see more than whether there is one.
 func (a *App) describeApp(ctx context.Context, actor string, install addonInstall, method addon.ConnectMethod) *wire.PluginConnectApp {
 	o := method.OAuth
-	app, err := a.clientAppFor(ctx, o.Issuer, install)
+	app, err := a.clientAppFor(ctx, o.Issuer, install, method)
 	clear(app.ClientSecret)
 	view := &wire.PluginConnectApp{Ready: err == nil}
 	if install.ID == "" {
 		return view // a preview: there is nothing to register an app for yet
 	}
-	if ok, err := a.appRegistrable(ctx, install, o.Issuer); err != nil || !ok || !a.canManageApp(ctx, actor, install) {
+	if ok, err := a.appRegistrable(ctx, install, method, o.Issuer); err != nil || !ok || !a.canManageApp(ctx, actor, install, method) {
 		return view
 	}
 	view.CanManage, view.RedirectURI = true, a.issuerCallbackURL(o.Issuer)
@@ -83,14 +83,14 @@ func (a *App) describeApp(ctx context.Context, actor string, install addonInstal
 			view.InstallPage = &page
 		}
 	}
-	if row, err := a.mcp.store.clientAppRow(ctx, appAudience(install), o.Issuer); err == nil {
+	if row, err := a.mcp.store.clientAppRow(ctx, appAudience(install, method), o.Issuer); err == nil {
 		view.ClientID = row.ClientID
 	}
 	return view
 }
 
-func appAudience(install addonInstall) string {
-	if officialAddon(install) {
+func appAudience(install addonInstall, method addon.ConnectMethod) string {
+	if sharesApp(install, method) {
 		return officialAudience
 	}
 	return install.ID
@@ -153,21 +153,21 @@ func (c appChange) replaces() bool {
 
 // setClientApp registers, changes or removes the app of one sign-in method.
 func (a *App) setClientApp(ctx context.Context, t connectTarget, in connectAppInput, remove bool) error {
-	if !a.canManageApp(ctx, t.actor, t.install) {
+	if !a.canManageApp(ctx, t.actor, t.install, t.method) {
 		return mcpFailure("connect_app_forbidden", "")
 	}
 	endpoints, err := a.appEndpointsFor(ctx, t)
 	if err != nil {
 		return err
 	}
-	ok, err := a.appRegistrable(ctx, t.install, endpoints.issuer)
+	ok, err := a.appRegistrable(ctx, t.install, t.method, endpoints.issuer)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return mcpFailure("connect_method_unavailable", "")
 	}
-	change := appChange{audience: appAudience(t.install), actor: t.actor, endpoints: endpoints, in: in, remove: remove}
+	change := appChange{audience: appAudience(t.install, t.method), actor: t.actor, endpoints: endpoints, in: in, remove: remove}
 	release, err := a.mcp.registrationLocks.LockCtx(ctx, endpoints.issuer)
 	if err != nil {
 		return err

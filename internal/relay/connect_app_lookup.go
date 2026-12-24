@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 )
 
 // officialAudience is the registration shared by official and built-in plugins.
@@ -24,12 +25,21 @@ func clientAppKey(audience, issuer string) vaultKey {
 	return vaultKey{Scope: "install", ScopeID: audience, Subject: issuer}
 }
 
-// clientAppFor finds the app install may use with issuer: the one the edition
-// or the deployment registered for official plugins, or the one registered for
-// this install alone. Where the manifest declares the endpoints, they have to
+// sharesApp is the one judgment of whose registration a sign-in method uses.
+// Official and built-in plugins share one where the manifest names the
+// endpoints. Where they are learned from the service, every install registers
+// for itself: an account service keeps one grant per user, client and audience,
+// so a shared client would let one plugin's sign-in end another's.
+func sharesApp(install addonInstall, method addon.ConnectMethod) bool {
+	return officialAddon(install) && (method.OAuth == nil || !method.OAuth.Discover)
+}
+
+// clientAppFor finds the app install may use with issuer for method: the one
+// the edition or the deployment registered for official plugins, or the one
+// registered for this install alone. Where the manifest declares the endpoints, they have to
 // be the ones registered. No match is connect_app_required. The caller clears
 // ClientSecret and sends it only to the returned endpoints.
-func (a *App) clientAppFor(ctx context.Context, issuer string, install addonInstall) (ext.OAuthClientApp, error) {
+func (a *App) clientAppFor(ctx context.Context, issuer string, install addonInstall, signIn addon.ConnectMethod) (ext.OAuthClientApp, error) {
 	var none ext.OAuthClientApp
 	manifest, err := install.manifest()
 	if err != nil {
@@ -55,9 +65,8 @@ func (a *App) clientAppFor(ctx context.Context, issuer string, install addonInst
 	for _, method := range manifest.ConnectMethods() {
 		declared = declared || method.OAuth != nil && !method.OAuth.Discover && method.OAuth.Issuer == issuer
 	}
-	audience := install.ID
-	if officialAddon(install) {
-		audience = officialAudience
+	audience := appAudience(install, signIn)
+	if sharesApp(install, signIn) {
 		if apps := installedProvider[ext.OAuthClientApps](a.plugins, nil); apps != nil {
 			app, found, err := apps.OAuthClientApp(ctx, issuer)
 			if err != nil {

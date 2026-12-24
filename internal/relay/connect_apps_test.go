@@ -63,11 +63,7 @@ func TestConnectAppRegistration(t *testing.T) {
 	app, router, _ := setupMCP(t)
 	forgetSignIns(t, app)
 	serveSignedAddonFixture(t, app, "official", "1.0.0", signInPostPlugin, signInFixture("appofficial"))
-	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "appofficial"})
-	var preview wire.PluginInstallPreview
-	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
-	official := installUnconnected(t, router, addonInstallInput{InspectID: preview.InspectID,
-		PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "appofficial"})
+	official := installOfficialFixture(t, router, "appofficial")
 	other := installThirdPartySignIn(t, app, router, "appother", signInPostPlugin)
 	provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600}
 	app.mcp.upstream.outbound.client.Transport = provider

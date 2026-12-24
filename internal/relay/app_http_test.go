@@ -6,10 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -123,4 +127,91 @@ func TestAppViewSandbox(t *testing.T) {
 	if err := app.addons.putAppState(t.Context(), "user-alice", "ad_missing", "main", json.RawMessage(`{}`), time.Now()); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("state write after uninstall: %v", err)
 	}
+}
+
+// An application's settings are one document that it and agents share: writes
+// are conditional on the version, bounded, never hold secrets, and belong to
+// the application alone.
+func TestAppDataConflict(t *testing.T) {
+	app, router, daemon := setupMCP(t)
+	var ids []string
+	for _, name := range []string{"notes", "journal"} {
+		decl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main"}}],"entry":"main",
+			"uses":["kite:kite_get_app_data","kite:kite_set_app_data","kite:kite_get_plugin"]},"requires":[]`
+		origin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: name, prefix: name, protocol: "1.1", app: decl,
+			views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>app</p>")}})
+		ids = append(ids, installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, name)).InstallID)
+	}
+	call := func(name string, args gin.H) wire.AppCallReply {
+		reply := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/apps/"+ids[0]+"/calls",
+			gin.H{"view": "main", "name": name, "arguments": args, "idempotencyKey": ""})
+		var out wire.AppCallReply
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &out))
+		return out
+	}
+	write := func(key string, value any, version int) wire.AppCallReply {
+		return call("kite_set_app_data", gin.H{"key": key, "value": value, "expectedVersion": version})
+	}
+	agent := func(method string, args gin.H) wire.ActionToolResponse {
+		return mcpTestCall(t, app, daemon, "s-mcp-fixture", method, args)
+	}
+	set := func(name, key string, value any, version int) string {
+		return agent(sessiontools.SetAppData, gin.H{"app": name, "key": key, "value": value, "expectedVersion": version}).ErrorCode
+	}
+	stored := func(name string) string { return string(agent(sessiontools.GetAppData, gin.H{"app": name}).Data) }
+	first := make(chan wire.AppCallReply, 4)
+	for i := range cap(first) {
+		go func() { first <- write("first"+strconv.Itoa(i), i, 0) }()
+	}
+	codes := map[string]int{}
+	for range cap(first) {
+		codes[(<-first).Code]++
+	}
+	mcpCheck.Equal(t, map[string]int{"": 1, wire.AppErrDataConflict: 3}, codes)
+	mcpCheck.Contains(t, stored("notes"), `"version":1`)
+	mcpCheck.Contains(t, string(write("late", 1, 0).Result), `"currentVersion":1`)
+
+	mcpCheck.Equal(t, "", set("notes", "site", "from-agent", 1))
+	mcpCheck.Contains(t, string(call("kite_get_app_data", gin.H{}).Result), "from-agent")
+	stale := agent(sessiontools.SetAppData, gin.H{"app": "notes", "key": "site", "value": "x", "expectedVersion": 1})
+	mcpCheck.Equal(t, wire.AppErrDataConflict, stale.ErrorCode)
+	mcpCheck.Contains(t, string(stale.Detail), `"currentVersion":2`)
+
+	// Secrets, reserved keys and oversize values leave the document as it was.
+	secret := "sk-proj-" + strings.Repeat("a1", 12)
+	for key, value := range map[string]any{"note": gin.H{"text": "line\n" + secret}, "login": gin.H{"password": "x"}, secret: 1} {
+		refused := write(key, value, 2)
+		mcpCheck.Equal(t, wire.AppErrSecretContent, refused.Code)
+		mcpCheck.NotContains(t, string(refused.Result), secret)
+	}
+	mcpCheck.Equal(t, wire.AppErrDataReserved, write("links:one", 1, 2).Code)
+	mcpCheck.Equal(t, wire.AppErrDataReserved, set("notes", "links:one", 1, 2))
+	mcpCheck.Equal(t, wire.AppErrDataTooLarge, write("big", strings.Repeat("a", appDataKeyBytes), 2).Code)
+	version := 2
+	for ; version < 2+appDataMaxBytes/appDataKeyBytes-1; version++ {
+		mcpCheck.Equal(t, "", write("big"+strconv.Itoa(version), strings.Repeat("a", appDataKeyBytes-8), version).Code)
+	}
+	full := stored("notes")
+	mcpCheck.Equal(t, wire.AppErrDataTooLarge, write("over", strings.Repeat("a", appDataKeyBytes-8), version).Code)
+	mcpCheck.Equal(t, full, stored("notes"))
+	mcpCheck.Equal(t, "", write("site", nil, version).Code)
+	mcpCheck.NotContains(t, stored("notes"), "from-agent")
+
+	// One application cannot reach another; an agent can reach either.
+	mcpCheck.Equal(t, "mcp_input_invalid", call("kite_get_app_data", gin.H{"app": "journal"}).Code)
+	mcpCheck.Equal(t, "not_found", call("kite_get_plugin", gin.H{"installId": ids[1]}).Code)
+	mcpCheck.Contains(t, string(call("kite_get_plugin", gin.H{}).Result), ids[0])
+	mcpCheck.Contains(t, stored("journal"), `"values":{},"version":0`)
+	mcpCheck.Equal(t, "", set("journal", "site", "other", 0))
+
+	audit, err := json.Marshal(app.audit.Query(AuditQuery{Actor: "user-alice", MaxRows: 200}))
+	mcpCheck.NoError(t, err)
+	mcpCheck.Contains(t, string(audit), "app.data_set")
+	for _, content := range []string{secret, "from-agent", "aaaaaaaa"} {
+		mcpCheck.NotContains(t, string(audit), content)
+	}
+	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", ids[0], "web"))
+	var left int
+	mcpCheck.NoError(t, app.addons.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM addon_app_state WHERE install_id=?", ids[0]).Scan(&left))
+	mcpCheck.Equal(t, 0, left)
 }

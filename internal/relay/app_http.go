@@ -350,7 +350,7 @@ func (a *App) postAppCall(c *gin.Context) {
 			if code == "" {
 				code = "mcp_tool_failed"
 			}
-			c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: code})
+			c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: code, Result: appFailureResult(err)})
 			return
 		}
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "done", Result: raw})

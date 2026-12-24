@@ -31,6 +31,14 @@ type AppStateView struct {
 	MaxBytes int             `json:"maxBytes"`
 }
 
+// AppData is what an application and the member's agents share: its settings,
+// with the version a write is conditional on.
+type AppData struct {
+	App     string                     `json:"app"`
+	Values  map[string]json.RawMessage `json:"values"`
+	Version int64                      `json:"version"`
+}
+
 // AddonPackedView is one view file's metadata reported by a local pack.
 type AddonPackedView struct {
 	File   string `json:"file"`
@@ -69,6 +77,10 @@ const (
 	AppErrStoreDown             = "app_store_down"
 	AppErrLeft                  = "app_left"
 	AppErrNoResponse            = "app_no_response"
+	AppErrDataConflict          = "app_data_conflict"
+	AppErrDataTooLarge          = "app_data_too_large"
+	AppErrDataReserved          = "app_data_reserved"
+	AppErrSecretContent         = "secret_like_content"
 )
 
 // 应用 JSON-RPC 错误码。

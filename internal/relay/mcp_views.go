@@ -230,4 +230,5 @@ type MCPErrorResponse struct {
 	Use               string          `json:"use,omitempty"`
 	Retryable         *bool           `json:"retryable,omitempty"`
 	AvailableVersion  string          `json:"availableVersion,omitempty"`
+	CurrentVersion    *int64          `json:"currentVersion,omitempty"`
 }

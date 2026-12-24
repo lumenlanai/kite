@@ -53,7 +53,7 @@ func (a *App) oauthAvailable() bool {
 
 func (a *App) declaredAuthorization(ctx context.Context, t connectTarget) (authorization, error) {
 	o := t.method.OAuth
-	app, err := a.clientAppFor(ctx, o.Issuer, t.install)
+	app, err := a.clientAppFor(ctx, o.Issuer, t.install, t.method)
 	if err != nil {
 		return authorization{}, err
 	}
@@ -80,7 +80,7 @@ func (a *App) discoveredAuthorization(ctx context.Context, t connectTarget) (aut
 		return plan, err
 	}
 	defer release()
-	app, err := a.clientAppFor(ctx, issuer, t.install)
+	app, err := a.clientAppFor(ctx, issuer, t.install, t.method)
 	switch {
 	case err == nil && (app.TokenEndpoint != s.Auth.TokenURL || s.Auth.RevocationURL != "" && app.RevocationEndpoint != s.Auth.RevocationURL):
 		// The secret goes only to the endpoints it was registered with.

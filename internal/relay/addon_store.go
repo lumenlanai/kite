@@ -702,6 +702,37 @@ func (s *addonStore) putAppState(ctx context.Context, owner, installID, view str
 	return tx.Commit()
 }
 
+// updateAppState rewrites one state row from what it holds now; next receives
+// nil when there is none. Locking the install row first keeps two first writes
+// from both landing.
+func (s *addonStore) updateAppState(ctx context.Context, owner, installID, view string, now time.Time,
+	next func(body []byte) ([]byte, error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockAddonInstallForUpdate(ctx, tx, installID); err != nil {
+		return err
+	}
+	var body []byte
+	err = tx.QueryRowContext(ctx, "SELECT body FROM addon_app_state WHERE owner=? AND install_id=? AND view=?",
+		owner, installID, view).Scan(&body)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	updated, err := next(body)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO addon_app_state (owner, install_id, view, body, bytes, updated_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE body=VALUES(body), bytes=VALUES(bytes), updated_at_ms=VALUES(updated_at_ms)`,
+		owner, installID, view, updated, len(updated), now.UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *addonStore) localAddonPackages(ctx context.Context, machine string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT artifacts_json FROM addon_installs
 		WHERE origin LIKE ? AND state<>'revoked' ORDER BY id`, "kite-local://"+machine+"/%")

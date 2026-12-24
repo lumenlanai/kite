@@ -316,6 +316,7 @@ func (a *App) addonToolRisk(ctx context.Context, service mcpService, tool mcpCat
 		return tool
 	}
 	definition, exists := manifest.Tools[tool.Name]
+	_, forwarded := forwardedTool(manifest, tool.Name)
 	switch {
 	case !exists:
 		tool.Risk, tool.ReadOnly = "unrated", false
@@ -326,7 +327,7 @@ func (a *App) addonToolRisk(ctx context.Context, service mcpService, tool mcpCat
 	case definition.Risk == "write" && (tool.Risk == "" || tool.Risk == "unrated"):
 		// A classified manifest write also applies to previously unclassified catalog rows.
 		tool.Risk, tool.ReadOnly = "write", false
-	case service.CreatedAt >= install.CreatedAtMS || service.CatalogID == "":
+	case forwarded || service.CreatedAt >= install.CreatedAtMS || service.CatalogID == "":
 		tool.Risk, tool.ReadOnly = definition.Risk, definition.Risk == "read"
 	}
 	return tool
@@ -430,6 +431,11 @@ func addonToolDefinition(install addonInstall, manifest *addon.Manifest, name st
 	}
 	if _, exists := manifest.Servers[definition.Server]; !exists {
 		return definition, addonProblem{Code: "ops_upstream_rejected"}
+	}
+	// A forwarding server is only ever asked for what the manifest declares:
+	// an observed or guessed name would reach past it.
+	if _, forwarded := manifest.Forwards[definition.Server]; forwarded {
+		return definition, mcpFailure("mcp_tool_unknown", "")
 	}
 	definition.Risk = "unrated"
 	return definition, nil
