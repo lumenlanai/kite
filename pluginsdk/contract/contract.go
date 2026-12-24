@@ -494,7 +494,7 @@ func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
 			expanded[selector] = true
 		}
 	}
-	if len(expanded) == 0 && self == 0 && len(m.Dependencies) == 0 {
+	if len(expanded) == 0 && self == 0 && len(m.Dependencies)+len(m.App.Permissions) == 0 {
 		t.Fatalf("app uses expands to no tools")
 	}
 	for name := range expanded {
