@@ -866,8 +866,10 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	if err := loadBundledSettings(cfg); err != nil {
 		return nil, err
 	}
+	// Without a target there is no default: a minimum would start restricting computers
+	// on deployments that never opted into managing their version.
 	if cfg.DaemonMinVersion == "" && cfg.DaemonVersion != "" {
-		return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION is required with KITE_RELAY_DAEMON_VERSION")
+		cfg.DaemonMinVersion = daemonMinVersionFloor
 	}
 	if err := checkDaemonMinVersion(cfg); err != nil {
 		return nil, err
@@ -896,7 +898,8 @@ type mcpPrivateUpstreamPolicy struct {
 	requireNone   bool
 }
 
-// checkDaemonMinVersion validates KITE_RELAY_DAEMON_MIN_VERSION against its floor and the target.
+// checkDaemonMinVersion validates KITE_RELAY_DAEMON_MIN_VERSION against its floor and the target,
+// and the target against the same floor.
 func checkDaemonMinVersion(cfg *Config) error {
 	minimum := cfg.DaemonMinVersion
 	if minimum == "" {
@@ -909,6 +912,9 @@ func checkDaemonMinVersion(cfg *Config) error {
 		return fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION: %s", agenttext.T(agenttext.ZH, "relay.config.daemon_min_version_floor", agenttext.P{"floor": daemonMinVersionFloor}))
 	}
 	if cfg.DaemonVersion != "" {
+		if cmp, err := release.Compare(cfg.DaemonVersion, daemonMinVersionFloor); err == nil && cmp < 0 {
+			return fmt.Errorf("KITE_RELAY_DAEMON_VERSION=%s is older than the oldest desktop program this relay works with; set KITE_RELAY_DAEMON_VERSION to %s or newer", cfg.DaemonVersion, daemonMinVersionFloor)
+		}
 		if cmp, err := release.Compare(minimum, cfg.DaemonVersion); err != nil || cmp > 0 {
 			return fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION must be no higher than KITE_RELAY_DAEMON_VERSION")
 		}
