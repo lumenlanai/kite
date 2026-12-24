@@ -9,16 +9,16 @@ import "github.com/lumenlanai/kite/kit/secretmem"
 // GetTickCount64 API alone is not evidence of the sleep gate passing.
 const windowsRuntimeKeySleepVerified = false
 
-func newRuntimeKeyPool() (*secretmem.Pool, string, error) {
-	pool, reason := windowsRuntimeKeyPool(realSecretClock{}, windowsRuntimeKeySleepVerified)
+func newRuntimeKeyPool(size int) (*secretmem.Pool, string, error) {
+	pool, reason := windowsRuntimeKeyPool(size, realSecretClock{}, windowsRuntimeKeySleepVerified)
 	return pool, reason, nil
 }
 
-func windowsRuntimeKeyPool(clock secretClock, sleepVerified bool) (*secretmem.Pool, string) {
+func windowsRuntimeKeyPool(size int, clock secretClock, sleepVerified bool) (*secretmem.Pool, string) {
 	if _, ok := clock.Boot(); !ok || !sleepVerified {
 		return nil, "clock_unavailable"
 	}
 	// Windows daemon memory is not locked or protected against dumps (R7).
 	// Never reuse secretManager's pool; request_secret remains unsupported.
-	return secretmem.NewUnlocked(runtimeKeyPoolSize), ""
+	return secretmem.NewUnlocked(size), ""
 }

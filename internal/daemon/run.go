@@ -77,6 +77,10 @@ func Run(opts Options) {
 
 // runDaemon exposes the credential boundary for deterministic startup tests.
 func runDaemon(ctx context.Context, log *zap.Logger, credential func(context.Context, *Config, *zap.Logger) error) int {
+	// 起任何子进程之前就把接入令牌从进程环境里取走（下面的启动探测会起登录 shell），之后也不写回。
+	token, tokenInEnv := os.LookupEnv("KITE_DAEMON_TOKEN")
+	_ = os.Unsetenv("KITE_DAEMON_TOKEN")
+
 	releaseLock, gotLock := waitInstanceLock(ctx, log)
 	if !gotLock {
 		return 1
@@ -134,8 +138,18 @@ func runDaemon(ctx context.Context, log *zap.Logger, credential func(context.Con
 	// 取凭证失败（如设备码过期）**不再 log.Fatal 退出**——那会被 systemd Restart=always
 	// 拉回、每 10min 重弹新码、崩溃循环（且每次重新设备授权都可能叠一台僵尸）。改为退避重试、进程常驻，
 	// 仅「本机被永久移除」或「收到停止信号（ctx 取消）」才退出。
-	loadEnvFile(daemonConfPath())
-	cfg.Token = env("KITE_DAEMON_TOKEN", "")
+	loadEnvFileFiltered(daemonConfPath(), true)
+	if !tokenInEnv { // 文件里的令牌在两把启动锁之后才读，只进 cfg
+		for key, value := range daemonEnvFile(daemonConfPath()) {
+			if key == "KITE_DAEMON_TOKEN" {
+				token = value
+				break
+			}
+		}
+	}
+	if strings.TrimSpace(token) != "" {
+		cfg.Token = token
+	}
 	if err := credential(ctx, cfg, log); err != nil {
 		if errors.Is(err, errIdentityRetired) {
 			log.Warn(errIdentityRetired.Error())

@@ -7,12 +7,23 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/kit/secretguard"
+	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/wire"
 )
 
 func (l *RelayLink) initRuntimeKeys(ctx context.Context) {
-	pool, reason, poolFailure := newRuntimeKeyPool()
+	// 容器里守卫没锁成页就不建运行时池：网关会把票据及其变形登记进守卫。
+	pool, reason, poolFailure := (*secretmem.Pool)(nil), "guard_unavailable", l.secretPoolFailure
+	if !l.cfg.ContainerMode || l.secretGuard == nil || l.secretPool.Locked() {
+		pool, reason, poolFailure = newRuntimeKeyPool(l.lockedMemory.RuntimeBytes)
+	}
+	if l.cfg.ContainerMode && pool != nil && l.log != nil {
+		l.log.Info("locked memory pools ready", zap.Int("guardBytes", l.lockedMemory.GuardBytes),
+			zap.Int("runtimeBytes", l.lockedMemory.RuntimeBytes), zap.Uint64("limit", memlockSoftLimit()))
+	}
 	guard := secretEgressGuard()
 	if guard == nil && reason == "" {
 		reason = "guard_unavailable"

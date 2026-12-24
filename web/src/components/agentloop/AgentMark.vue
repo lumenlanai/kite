@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 会话行首的智能体标识：一个 14×14 的 logo，状态靠它自己的动作、出错时的红圈与灰度表达（行首不另加状态点）。
 // logo 文件、单色与否、深色版、动作都来自 /agents/supported 的登记表（agentLookOf），这里不出现任何厂商名。
-// 出错的红圈画在图标盒外；答完后的角标（休息、或在等什么）绝对定位在右下角。都不占行宽、不改行高。
+// 出错的红圈画在图标盒外；答完后的角标（休息、后台在跑、或在等什么）绝对定位在右下角。都不占行宽、不改行高。
 import { computed, ref, watch } from 'vue'
 import { agentLookOf } from '../../util/agentDisplay'
 import { agentWorkTip, type AgentWorkStatus } from '../../stores/agentWork'
@@ -11,8 +11,8 @@ import HoldMark from './HoldMark.vue'
 
 const props = defineProps<{ session: Session; status: AgentWorkStatus; hold?: HoldKind | null; holdText?: string }>()
 const look = computed(() => agentLookOf(props.session.vendor))
-// 右下角标：在等东西就画在等什么（hold 由调用方只在答完或后台在跑时给），答完了没在等就画休息。
-const corner = computed(() => props.hold ?? (props.status === 'roundDone' ? 'rest' : null))
+// 右下角标：在等东西就画在等什么（hold 由调用方只在答完或后台在跑时给），没在等时，后台在跑画齿轮，什么都没有画休息。
+const corner = computed(() => props.hold ?? (props.status === 'roundDone' ? 'rest' : props.status === 'background' ? 'background' : null))
 const lg = ref<HTMLElement>()
 const handing = ref(false)
 
@@ -26,7 +26,7 @@ const phase = computed(() => {
 const reduced = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 const token = (k: string) => (lg.value ? getComputedStyle(lg.value).getPropertyValue(k).trim() : '')
 const ms = (v: string) => (v.endsWith('ms') ? parseFloat(v) : parseFloat(v) * 1000)
-const looping = (st: AgentWorkStatus | undefined) => st === 'working' || st === 'background'
+const looping = (st: AgentWorkStatus | undefined) => st === 'working'
 const failing = (st: AgentWorkStatus | undefined) => st === 'failed' || st === 'stopped'
 
 // 离开循环先交回静止：切换前记下 logo 此刻的 transform，切换后用 --km-dur-settle 过渡到新状态的静止姿态，新状态的循环在交接结束后才起步。
@@ -98,12 +98,6 @@ watch(
   border-radius: 4px;
   --amp: 2px;
   --rot: 8deg;
-  --k: 1;
-}
-.amk[data-status='background'] {
-  --amp: 1px;
-  --rot: 4deg;
-  --k: 2;
 }
 .bl {
   display: none;
@@ -138,29 +132,29 @@ watch(
 }
 
 /* 工作中：logo 在动。六种动作，登记表按 logo 形状给每家指配一种。幅度：位移 ≤2px、摆角 ≤8°、缩放 0.88–1.06；周期 0.9–2.4s。只动 transform（bloom 例外：逐帧换雪碧图，见下）。 */
-.amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='hop'] .lg {
-  animation: km-hop calc(1.2s * var(--k)) calc(var(--f) * -1.2s * var(--k)) infinite;
+.amk[data-status='working']:not([data-handoff])[data-mo='hop'] .lg {
+  animation: km-hop 1.2s calc(var(--f) * -1.2s) infinite;
 }
-.amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='spin'] .lg {
+.amk[data-status='working']:not([data-handoff])[data-mo='spin'] .lg {
   transform-origin: 50% 50%;
-  animation: km-spin calc(2.4s * var(--k)) linear calc(var(--f) * -2.4s * var(--k)) infinite;
+  animation: km-spin 2.4s linear calc(var(--f) * -2.4s) infinite;
 }
-.amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='sway'] .lg {
-  animation: km-sway calc(1.6s * var(--k)) ease-in-out calc(var(--f) * -1.6s * var(--k)) infinite;
+.amk[data-status='working']:not([data-handoff])[data-mo='sway'] .lg {
+  animation: km-sway 1.6s ease-in-out calc(var(--f) * -1.6s) infinite;
 }
-.amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='waddle'] .lg {
-  animation: km-waddle calc(0.9s * var(--k)) linear calc(var(--f) * -0.9s * var(--k)) infinite;
+.amk[data-status='working']:not([data-handoff])[data-mo='waddle'] .lg {
+  animation: km-waddle 0.9s linear calc(var(--f) * -0.9s) infinite;
 }
-.amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='twinkle'] .lg {
+.amk[data-status='working']:not([data-handoff])[data-mo='twinkle'] .lg {
   transform-origin: 50% 50%;
-  animation: km-twinkle calc(1.6s * var(--k)) ease-in-out calc(var(--f) * -1.6s * var(--k)) infinite;
+  animation: km-twinkle 1.6s ease-in-out calc(var(--f) * -1.6s) infinite;
 }
-.amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='bloom'] .lg { visibility: hidden; }
-/* 绽放收起：Claude 在 working / background 下，用逐帧星形雪碧图（6 帧 · ✢ ✳ ✶ ✻ ✽，每帧 14×14）盖住原图标；其余状态不渲染，仍是原图标。
-   每帧 120ms，来回 10 帧共 1.2s（后台 --k:2 减半）；起点按 --f 错开，进入时先停在「·」。 */
-.amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='bloom'] .bl {
+.amk[data-status='working']:not([data-handoff])[data-mo='bloom'] .lg { visibility: hidden; }
+/* 绽放收起：Claude 在工作中，用逐帧星形雪碧图（6 帧 · ✢ ✳ ✶ ✻ ✽，每帧 14×14）盖住原图标；其余状态不渲染，仍是原图标。
+   每帧 120ms，来回 10 帧共 1.2s；起点按 --f 错开，进入时先停在「·」。 */
+.amk[data-status='working']:not([data-handoff])[data-mo='bloom'] .bl {
   display: block;
-  animation: km-bloom calc(1.2s * var(--k)) steps(1, end) calc(var(--f) * 1.2s * var(--k)) infinite;
+  animation: km-bloom 1.2s steps(1, end) calc(var(--f) * 1.2s) infinite;
 }
 @keyframes km-hop {
   0%, 100% { transform: translateY(0) scaleY(1); }
@@ -196,7 +190,7 @@ watch(
 .amk[data-status='starting'] .lg { animation: km-warm 1.4s ease-in-out infinite; }
 @keyframes km-warm { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 
-/* 答完了：logo 静止，右下角一枚角标（休息或在等什么）。11px 图标垫 13px 圆底，圆底与行底同色（--mark-halo 随悬停、选中换），把标志切开一圈。
+/* 答完了（含后台在跑）：logo 静止，右下角一枚角标（休息、后台在跑或在等什么）。11px 图标垫 13px 圆底，圆底与行底同色（--mark-halo 随悬停、选中换），把标志切开一圈。
    绝对定位：右缘 20.5px（名字与「主」标签从 21px 起），下缘 19.5px（落在行的下内边距里），不占行宽、不改行高。 */
 .al { position: absolute; left: 7.5px; top: 6.5px; width: 13px; height: 13px; border-radius: 50%; background: var(--mark-halo, var(--paper-2)); }
 .al-i { position: absolute; left: 1px; top: 1px; width: 11px; height: 11px; }
@@ -221,12 +215,11 @@ watch(
 .amk.mono:is([data-status='offline'], [data-status='ended']) .lg { filter: none; background: var(--ink-faint); }
 
 /* 减少动态效果：所有循环与一次性动画全停，换成单看就分得清的静态姿态。
-   工作中：定格在「前倾离地」（上抬 1.5px、前倾 −12°）；后台在跑：只前倾 −6°；启动中：端正、半透明；已完成：端正 + 静止的角标；等你：图标端正、停止敲门；出错：红圈静止。 */
+   工作中：定格在「前倾离地」（上抬 1.5px、前倾 −12°）；启动中：端正、半透明；已完成、后台在跑：端正 + 静止的角标；等你：图标端正、停止敲门；出错：红圈静止。 */
 @media (prefers-reduced-motion: reduce) {
   .amk .lg, .amk .bl { animation: none !important; }
   .amk .bl { background-position: -56px 0; }
   .amk[data-status='working'] .lg { transform: translateY(-1.5px) rotate(-12deg) !important; }
-  .amk[data-status='background'] .lg { transform: rotate(-6deg) !important; }
   .amk[data-status='starting'] .lg { opacity: 0.5; }
 }
 </style>
