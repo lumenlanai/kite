@@ -974,8 +974,8 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 	if prepared.PhaseLegacy {
 		resumeRunID = "" // a legacy lifecycle never carries a runId (R1)
 	}
-	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode, Purpose: purpose}
-	resume.PermissionResolve = a.permissionResumeResolves(sess.MachineID, auditExtra)
+	mode, resolve, chosen := a.resumePermission(sess, auditExtra, mode)
+	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode, PermissionResolve: resolve, Purpose: purpose}
 	if sess.DispatchedBySession != "" || sess.DispatchedByCredential != "" {
 		resume.NativeTimers = a.nativeTimersFor(sess.MachineID)
 	}
@@ -1006,6 +1006,7 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 		return sanitizeReasonCode(err.Error())
 	}
 	a.sessions.MarkLifecycleDispatched(sid, prepared.RunID, conn.admissionGen)
+	a.notePermissionResume(sid, prepared.RunID, chosen)
 	if dispatched != nil {
 		*dispatched = resumeDispatch{runID: prepared.RunID, runCancelCap: conn.runCancelCap}
 	}

@@ -2266,8 +2266,11 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 		blockedState.source == "vendor-hook" && record.Source == "vendor-hook" &&
 		blockedState.atMs > 0 && record.ObservedAtMs > blockedState.atMs
 	if clearBlocked {
+		// The wait is over but the turn is not: this Stop still ends the turn that was waiting, so it
+		// keeps that turn's generation. Without it the relay cannot match the completion to its turn.
 		p.clearTUIBlockedLocked(sessionID, latch)
-		token = tuiOutcomeToken{epoch: latch.epoch}
+		latch.generation = token.generation
+		token = tuiOutcomeToken{generation: token.generation, epoch: latch.epoch}
 	}
 	// Claude Code 的后台命令或子代理完成时，可能在没有新输入的情况下开启新一轮。
 	// 那一轮的标识与上一轮相同，原先会被当成「同一轮的重复完成」丢掉——派发者就永远收不到它真正停下。
