@@ -291,7 +291,7 @@ func loadConfig(includeToken bool) (*Config, error) {
 	if confPath == "" {
 		confPath = defaultConfFile()
 	}
-	// 遗留 KITE_DAEMON_AGENTS 种子一次性迁移：须在 loadEnvFile 之前动文件，
+	// 遗留 KITE_DAEMON_AGENTS 种子一次性迁移：须在 loadEnvFileFiltered 之前动文件，
 	// 否则遗留值先被注入进程 env。真实进程 env 显式设值（systemd Environment / 手动 export）
 	// 属有意收窄，照旧尊重——这里先记住「env 是否本就显式设了」。
 	_, agentsExplicitEnv := os.LookupEnv("KITE_DAEMON_AGENTS")
@@ -382,8 +382,8 @@ func loadConfig(includeToken bool) (*Config, error) {
 		ReleaseJobEnv:       splitCSV(env("KITE_DAEMON_RELEASE_ENV", "")),
 	}
 	// 遗留种子迁移收尾：改写成功时文件值已空、这里自然为 nil；改写失败时
-	// loadEnvFile 已把遗留值注入 env → 内存忽略兜底（本次运行不加硬闸），下次启动重试改写。
-	// env 本就显式设值的不动（loadEnvFile 语义 env 优先，splitCSV 读到的就是 env 值）。
+	// loadEnvFileFiltered 已把遗留值注入 env → 内存忽略兜底（本次运行不加硬闸），下次启动重试改写。
+	// env 本就显式设值的不动（loadEnvFileFiltered 语义 env 优先，splitCSV 读到的就是 env 值）。
 	if legacyAgentsSeed {
 		cfg.LegacyAgentsMigrated = true
 		if agentsRewriteErr != nil {
@@ -552,7 +552,7 @@ func passwdLoginShell() string {
 //   - macOS  ：$HOME/Library/Application Support/Kite/daemon.env
 //   - Linux  ：$XDG_CONFIG_HOME/kite/daemon.env（默认 $HOME/.config/kite/daemon.env）
 //
-// 取不到则回空（loadEnvFile 对空路径静默跳过）。纯回落：仅当 env 未显式给出时才用，不改既有显式行为。
+// 取不到则回空（loadEnvFileFiltered 对空路径静默跳过）。纯回落：仅当 env 未显式给出时才用，不改既有显式行为。
 func defaultConfFile() string {
 	switch runtime.GOOS {
 	case "windows":
@@ -605,7 +605,7 @@ func isLegacyAgentsSeed(vals []string) bool {
 }
 
 // migrateLegacyAgentsSeed 对 conf 文件里的遗留 KITE_DAEMON_AGENTS 种子做一次性迁移
-// 首个生效的 KITE_DAEMON_AGENTS 行（与 loadEnvFile 首次注入语义一致）
+// 首个生效的 KITE_DAEMON_AGENTS 行（与 loadEnvFileFiltered 首次注入语义一致）
 // 值恰为历史默认种子集合、且文件无迁移标记时，把该行改写为标记注释 + 空值（原子写：同目录
 // tmp+rename，权限保持，行尾保留）。
 //
@@ -635,7 +635,7 @@ func migrateLegacyAgentsSeed(path string) (legacy bool, err error) {
 		if !ok || strings.TrimSpace(k) != "KITE_DAEMON_AGENTS" {
 			continue
 		}
-		// 与 loadEnvFile 同一解析口径（去首尾空白与引号）；只看首个生效行，后续重复行不生效。
+		// 与 loadEnvFileFiltered 同一解析口径（去首尾空白与引号）；只看首个生效行，后续重复行不生效。
 		if isLegacyAgentsSeed(splitCSV(strings.Trim(strings.TrimSpace(v), `"'`))) {
 			idx = i
 		}
@@ -682,13 +682,9 @@ func atomicRewriteFile(path string, data []byte) error {
 	return os.Rename(tmpName, path)
 }
 
-// loadEnvFile 读取 KEY=VALUE 行格式的配置文件，注入未设置的环境变量（已设的 env 优先，不覆盖）。
+// loadEnvFileFiltered 读取 KEY=VALUE 行格式的配置文件，注入未设置的环境变量（已设的 env 优先，不覆盖）。
 // 文件不存在 / 路径空时静默跳过。用于服务运行态从 /etc/kite/daemon.env 等读配置。
-func loadEnvFile(path string) {
-	loadEnvFileFiltered(path, false)
-}
-
-// The daemon loads its connection token only after both startup locks are held.
+// The daemon reads its connection token only after both startup locks are held.
 func loadEnvFileFiltered(path string, omitToken bool) {
 	for key, value := range daemonEnvFile(path) {
 		if omitToken && key == "KITE_DAEMON_TOKEN" {
