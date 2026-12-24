@@ -1079,6 +1079,36 @@ func testPackedFolderProgram(t *testing.T) {
 	ready(prepared())
 	awaitAddonActive(t, app, plugin.InstallID)
 	call()
+	// Its files are on this computer alone: it runs nowhere else, and can come back from where it was moved to.
+	other := seedOwnedMachine(app, "user-alice", "m-folder-other", "")
+	other.addonHost = daemon.addonHost
+	drain(other)
+	setRunOn := func(runOn gin.H) *httptest.ResponseRecorder {
+		return web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":set-state", gin.H{"state": "active", "runOn": runOn})
+	}
+	before, err := app.addons.getInstall(t.Context(), plugin.InstallID)
+	mcpCheck.NoError(t, err)
+	for _, runOn := range []gin.H{{"kind": "machine", "machineId": "m-folder-other"}, {"kind": "cloud"}} {
+		refused := setRunOn(runOn)
+		mcpCheck.Contains(t, refused.Body.String(), "plugin_run_location_not_allowed")
+		after, err := app.addons.getInstall(t.Context(), plugin.InstallID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, before, after)
+	}
+	mcpCheck.Len(t, collectDaemonFrames(other), 0)
+	mcpCheck.Equal(t, 0, len(stops)+len(prepares))
+	moved := before
+	moved.RunMachineID = mcpNullableString("m-folder-other")
+	mcpCheck.NoError(t, app.addons.updateInstall(t.Context(), moved, before.UpdatedAtMS, nil))
+	back := setRunOn(gin.H{"kind": "machine", "machineId": machine})
+	mcpCheck.Equal(t, http.StatusOK, back.Code, back.Body.String())
+	mcpCheck.Contains(t, back.Body.String(), `"fromMachineId":"m-mcp-fixture"`)
+	var left wire.AddonStop
+	mcpCheck.NoError(t, groupAwaitFrame(t, other, wire.TypeAddonStop).Decode(&left))
+	mcpCheck.Equal(t, wire.AddonStop{InstallID: plugin.InstallID, Remove: true}, left)
+	ready(prepared())
+	awaitAddonActive(t, app, plugin.InstallID)
+	call()
 	old := sha()
 	check := func() (view wire.PluginView) {
 		response := web.Request(http.MethodPost, "/v1/plugins/"+plugin.InstallID+":check-update", nil)
@@ -1114,7 +1144,7 @@ func testPackedFolderProgram(t *testing.T) {
 	content = "edited"
 	check()
 	content = current
-	_, err := app.openAddonChange(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.UpgradePlugin,
+	_, err = app.openAddonChange(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.UpgradePlugin,
 		addonChangeInput{InstallID: plugin.InstallID, Version: "1.0.0", Reason: "reread"})
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "", offer())

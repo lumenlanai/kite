@@ -89,6 +89,8 @@ export interface PluginView {
   state: 'installing' | 'active' | 'disabled' | 'revoked' | 'broken' | 'failed'
   code?: string
   runOn: PluginRunOn
+  /** 从哪台电脑的文件夹装的：文件只在那台电脑上。 */
+  fromMachineId?: string
   serviceId?: string
   skillId?: string
   credentialState: 'ready' | 'needs_binding' | 'expired' | 'revoked' | 'none'

@@ -22,6 +22,10 @@ export const pname = (p: Pick<PluginView, 'displayName' | 'name'>) => lt(p.displ
 export const unreadable = (p: PluginView) => p.kind === 'custom_tools' && p.code === 'catalog_unread' && !['needs_binding', 'expired', 'revoked'].includes(p.credentialState)
 /** 运行它的电脑不在线或接入程序太旧：可以换一台电脑。 */
 export const machineGone = (p: PluginView) => p.runOn.kind === 'machine' && (p.code === 'machine_offline' || p.code === 'machine_outdated')
+/** 从文件夹装的、已经不在原来那台电脑上运行：只能换回那一台。 */
+export const awayFromFolder = (p: PluginView) => !!p.fromMachineId && p.runOn.kind !== 'remote' && p.runOn.machineId !== p.fromMachineId
+/** 能不能更改运行位置：从文件夹装的，就在原来那台电脑上时没有别处可换。 */
+export const canMoveRun = (p: PluginView) => !p.fromMachineId || awayFromFolder(p)
 
 /** 带对方名称的文案：连接的是你在对方网站的账号，不是插件。中文名两侧不留空格。 */
 export function siteText(key: string, p: Pick<PluginView, 'displayName' | 'name'> & { permissions: Pick<PluginView['permissions'], 'connectSite'> }, more?: TParams): string {
