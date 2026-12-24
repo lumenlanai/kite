@@ -110,9 +110,13 @@ type ptySession struct {
 	owedDraft             atomic.Pointer[switchOwedDraft] // 换模型没能确认收尾、草稿还欠着没放回（term_switch_model.go）
 	pairs                 pairBook                        // 等记录配对的送达（term_deliver_pair.go）
 	pairer                deliveryPairer
-	nativeRolloutBound    atomic.Bool  // activity verified from the PTY process writable descriptors
-	convSrcPath           atomic.Value // string：对话投影现在读的记录文件，配对的偏移从它取
-	subtask               subtaskState // 子任务自己的过程（conv_subtask_process.go）
+	startupPaste          *startupPaste // 启动期贴进去、还没见到的正文（持 deliveryMu，term_deliver_startup.go）
+	startupInputSeen      bool          // 这个进程的输入框回显过云鸢贴的字（持 deliveryMu）
+	viewerKeys            atomic.Uint64 // 观看者写进终端的次数（终端自动应答不算）
+	viewerEnters          atomic.Uint64 // 其中带回车的次数
+	nativeRolloutBound    atomic.Bool   // activity verified from the PTY process writable descriptors
+	convSrcPath           atomic.Value  // string：对话投影现在读的记录文件，配对的偏移从它取
+	subtask               subtaskState  // 子任务自己的过程（conv_subtask_process.go）
 	instOnce              sync.Once
 	inst                  string
 	convMu                sync.Mutex // lock order: convMu -> emuMu; never held with supervisor.mu
@@ -1199,6 +1203,7 @@ func (s *ptySession) WriteInput(data []byte) error {
 		// 整帧只有一对标记：模式关着时它本来就不该存在，写个空进去没有意义。
 		return nil
 	}
+	s.noteViewerKeys(data) // 写之前记：字一进终端就可能被读到，送达那边不能看漏
 	n, err := s.backend().Write(data)
 	// Pasted line breaks are drafts. Only a separately submitted Enter can begin work.
 	if err == nil && (string(data) == "\r" || string(data) == "\n") {

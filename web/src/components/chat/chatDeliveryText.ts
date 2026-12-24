@@ -4,7 +4,7 @@
 import { interpolate } from '../../i18n'
 import { chatMessages, type ChatMessageKey } from '../../i18n/chat'
 import { uiModeMessages } from '../../i18n/uiMode'
-import { DELIVER_REASON_SHELL_RUNNING } from '../../wire/events'
+import { DELIVER_REASON_SHELL_RUNNING, DELIVER_REASON_START_UNCONFIRMED } from '../../wire/events'
 import type { DeliveryState } from './chatTypes'
 
 const KEY: Partial<Record<DeliveryState, ChatMessageKey>> = {
@@ -58,6 +58,7 @@ export function deliveryStateText(lang: 'zh' | 'en', state: DeliveryState | unde
   // 斜杠形正文按普通消息写进终端后、记录里还没有回显：说「已发给智能体」（不带「处理完会确认」）；认不出就说没能确认命令已执行。
   if (opts.command === 'slash' && state === 'written') return chatMessages[lang].delSlashWritten
   if (opts.command === 'slash' && state === 'not_confirmed') return chatMessages[lang].delSlashNotConfirmed
+  if (state === 'not_confirmed' && opts.reason === DELIVER_REASON_START_UNCONFIRMED) return chatMessages[lang].delStartUnconfirmed
   if (state === 'failed' && opts.hosted && isHostedUnavailable(opts.reason)) return chatMessages[lang].delFailedHosted
   const key = (state === 'failed' && opts.reason && FAILED_BY_REASON[opts.reason]) || (state === 'delivered' && opts.command === 'slash' ? 'delSlashRan' : KEY[state])
   if (!key) return ''

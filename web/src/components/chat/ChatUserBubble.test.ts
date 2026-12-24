@@ -279,6 +279,15 @@ describe('用户运行的命令块', () => {
     const plain = show({ ...entry([]), delivery: 'not_confirmed', keptForResend: true, deliveryId: 'd2' } as UserEntry)
     expect(plain.find('[data-testid="chat-user-resend"]').exists()).toBe(true)
 
+    // 对话刚启动时没能确认：那段话可能就在终端里，先去看终端，不给「再发一次」。
+    const starting = { ...entry([]), delivery: 'not_confirmed', deliveryReason: 'start_unconfirmed', keptForResend: true, deliveryId: 'd4' } as UserEntry
+    const early = show(starting)
+    expect(early.get('[data-testid="chat-user-delivery"]').text()).toBe('没能确认，请先看一眼终端')
+    expect(early.get('[data-testid="chat-user-kept-hint"]').text()).toBe('这段话如果在终端的输入框里，按回车就能发出；没有的话，放回输入框再发。')
+    expect(early.find('[data-testid="chat-user-resend"]').exists()).toBe(false)
+    expect(early.get('[data-testid="chat-user-open-terminal"]').text()).toBe('在终端里查看')
+    expect(early.find('[data-testid="chat-user-put-back"]').exists()).toBe(true)
+
     // 斜杠形正文（不论下发方式，只看正文）：写进终端后说「已发给智能体」；没能确认说命令的事，没有「再发一次」，刷新（无本地状态）后同样。
     const slash = { ...entry([]), text: '/clear', delivery: 'written', deliveryId: 'd3' } as UserEntry
     expect(show(slash).get('[data-testid="chat-user-delivery"]').text()).toBe('已发给智能体')
@@ -306,6 +315,9 @@ describe('用户运行的命令块', () => {
     const unsureEn = show({ ...local, delivery: 'not_confirmed', deliveryReason: undefined, keptForResend: true } as UserEntry)
     expect(unsureEn.get('[data-testid="chat-user-open-terminal"]').text()).toBe('View in terminal')
     expect(unsureEn.text()).not.toMatch(/[\u4e00-\u9fff]/)
+    const earlyEn = show(starting)
+    expect(earlyEn.get('[data-testid="chat-user-kept-hint"]').text()).toContain('press Enter there to send it')
+    expect(earlyEn.find('[data-testid="chat-user-resend"]').exists()).toBe(false)
     expect(show({ ...slash, delivery: 'written' } as UserEntry).get('[data-testid="chat-user-delivery"]').text()).toBe('Sent to the agent')
   })
 })

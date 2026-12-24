@@ -298,6 +298,9 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 	if reason == "" && (strings.ContainsAny(cmd.Text, "\n\t") || len(cmd.Attachments) > 0) && !ps.bracketedPasteOn() {
 		reason = wire.WaitTerminal // 多行 / 带附件的内容只能括号粘贴；这个终端此刻没开，等它开，不拆成逐键输入
 	}
+	if reason == "" && ps.startupHold(cmd.DeliveryID, snap.box, p.deliveryTime()) {
+		reason = wire.WaitStart
+	}
 	if reason != "" {
 		res.Outcome, res.Reason = wire.DeliverWaiting, reason
 		if cmd.Guard != nil && cmd.Guard.NoWait {
