@@ -611,7 +611,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		view := []byte(`<!doctype html><html><body>ops</body></html>`)
 		builtinDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview"],"nav":{"default":"shown"}},"requires":[]`
 		serveSignedAddonFixture(t, app, "official", "1.0.0", `,"credentials":{"type":"token",
-			"fields":[{"key":"token","label":{"en":"Token"},"secret":true}],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{name: "opsfixture", prefix: "opsfixture",
+			"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{name: "opsfixture", prefix: "opsfixture",
 			category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"ask":{"risk":"unrated","label":{"en":"Ask"}}}`})
 		installed := installAddonFixture(t, app, router, "alice", func() addonInstallInput {
 			preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsfixture"})
