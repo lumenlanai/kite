@@ -666,11 +666,16 @@ func TestBotLeaderTakeoverAppliesCatchUpOnce(t *testing.T) {
 	writer.Files, writer.Brief = "write", "Clean takeover"
 	api.json(http.MethodPost, "/v1/bots/"+writer.BotID, botArguments{BotView: writer}, nil)
 	api.json(http.MethodPost, "/v1/bots/"+writer.BotID+"/try", map[string]string{"idemKey": "lost"}, &stale)
-	if _, changed, err := a.bots.casRun(t.Context(), groupTestOwner, stale.Run.RunID, "queued", "running", func(r *botRunRow) {
-		r.StartedAt, r.ReqID, r.Files, r.MaxAttempts = &now, "lead_lost", "write", 1
-	}); err != nil || !changed {
-		t.Fatalf("could not seed running write run: %v", err)
+	// 从真实入口开跑：请求发出去、还没回话时换了服务端。
+	collectDaemonFrames(daemon)
+	a.botsTick(t.Context())
+	var sent wire.RemoteAgentRequest
+	for !strings.Contains(sent.Prompt, "Clean takeover") {
+		if err := groupAwaitFrame(t, daemon, wire.TypeRemoteAgentRequest).Decode(&sent); err != nil {
+			t.Fatal(err)
+		}
 	}
+	botWaitForRun(t, a, stale.Run.RunID, "running")
 	collectDaemonFrames(daemon)
 	if err := a.botsOnLeaderStart(t.Context()); err != nil {
 		t.Fatal(err)
@@ -680,7 +685,7 @@ func TestBotLeaderTakeoverAppliesCatchUpOnce(t *testing.T) {
 	cancels, requests := 0, 0
 	for _, frame := range collectDaemonFrames(daemon) {
 		var cancel wire.RemoteAgentCancel
-		if frame.Type == wire.TypeRemoteAgentCancel && frame.Decode(&cancel) == nil && cancel.ReqID == "lead_lost" {
+		if frame.Type == wire.TypeRemoteAgentCancel && frame.Decode(&cancel) == nil && cancel.ReqID == sent.ReqID {
 			cancels++
 		}
 		var request wire.RemoteAgentRequest
