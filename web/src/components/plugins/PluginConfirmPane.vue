@@ -18,18 +18,19 @@ const p = computed(() => props.plugin)
 const name = computed(() => pname(p.value))
 const diff = computed(() => upgradeDiffLines(p.value))
 const hasDiff = computed(() => diff.value.length > 0 || !!p.value.availableDiff?.connectChanged)
-/** 这个插件能选的运行位置（云端 / 电脑）；接口没给时两种都列。 */
-const options = computed<('cloud' | 'machine')[]>(() => { const o = p.value.permissions.runOptions.filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'); return o.length ? o : ['cloud', 'machine'] })
+/** 这个插件能选的运行位置（云端 / 电脑）；接口没给时两种都列。从文件夹装的只能回原来那台电脑。 */
+const options = computed<('cloud' | 'machine')[]>(() => { if (p.value.fromMachineId) return ['machine']; const o = p.value.permissions.runOptions.filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'); return o.length ? o : ['cloud', 'machine'] })
 const machines = ref<PluginMachine[]>([])
-const runKind = ref<'cloud' | 'machine'>(p.value.runOn.kind === 'machine' ? 'machine' : 'cloud')
+const runKind = ref<'cloud' | 'machine'>(p.value.fromMachineId || p.value.runOn.kind === 'machine' ? 'machine' : 'cloud')
 /** 选中的电脑编号。 */
-const machine = ref(p.value.runOn.machineId ?? '')
+const machine = ref(p.value.fromMachineId ? '' : p.value.runOn.machineId ?? '')
 const busy = ref(false)
 const failed = ref('')
 
 onMounted(async () => {
   if (props.kind === 'runOn') {
-    machines.value = await pluginsApi.machines().catch(() => [])
+    const all = await pluginsApi.machines().catch(() => [])
+    machines.value = p.value.fromMachineId ? all.filter((m) => m.id === p.value.fromMachineId) : all
     if (!machine.value) machine.value = machines.value.find((m) => m.online)?.id ?? ''
   }
 })
