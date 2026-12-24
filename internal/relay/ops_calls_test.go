@@ -129,21 +129,6 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, outcome, settled.Status)
 		settledBefore = again.CallID
 	}
-	after = callAttempts()
-	crashed := open(`{"ref":"interrupted"}`)
-	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='running',decided_at_ms=? WHERE id=?", time.Now().Add(-3*time.Minute).UnixMilli(), crashed.CallID)
-	mcpCheck.NoError(t, err)
-	app.sweepOpsCalls(t.Context(), time.Time{})
-	stored, err = app.opsCalls().get(t.Context(), crashed.CallID)
-	mcpCheck.NoError(t, err)
-	mcpCheck.Equal(t, "unknown", stored.Status)
-	retry := open(`{"ref":"interrupted"}`)
-	mcpCheck.NotEqual(t, crashed.CallID, retry.CallID)
-	card, found, err := app.decisions.GetDecision(t.Context(), "user-alice", retry.DecisionIDs[0])
-	mcpCheck.NoError(t, err)
-	mcpCheck.True(t, found)
-	mcpCheck.True(t, app.decisionViewOf(card).OpsCall.PriorUnknown)
-
 	// A long result: whole up to 64 KiB for the caller, its beginning in the
 	// record. The key is all over it, so no cut can miss it.
 	for _, size := range []int{40 << 10, 200 << 10} {
@@ -167,6 +152,21 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.True(t, len(long.Data) <= 64<<10 && len(kept.Result) < 20<<10, len(long.Data), len(kept.Result))
 		time.Sleep(2 * time.Millisecond) // the next record must sort after this one
 	}
+	after = callAttempts()
+	crashed := open(`{"ref":"interrupted"}`)
+	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='running',decided_at_ms=? WHERE id=?", time.Now().Add(-3*time.Minute).UnixMilli(), crashed.CallID)
+	mcpCheck.NoError(t, err)
+	app.sweepOpsCalls(t.Context(), time.Time{})
+	stored, err = app.opsCalls().get(t.Context(), crashed.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "unknown", stored.Status)
+	retry := open(`{"ref":"interrupted"}`)
+	mcpCheck.NotEqual(t, crashed.CallID, retry.CallID)
+	card, found, err := app.decisions.GetDecision(t.Context(), "user-alice", retry.DecisionIDs[0])
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, found)
+	mcpCheck.True(t, app.decisionViewOf(card).OpsCall.PriorUnknown)
+
 	// C3：团队服务由两名管理员审批，各自一张卡；两人各从网页与卡两个入口同轮确认，上游恰好执行一次，两张卡都结清。
 	teamUpstream := &mcpTestCatalog{}
 	teamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
