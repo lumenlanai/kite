@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -107,30 +109,6 @@ func installOfficialFixture(t *testing.T, router *gin.Engine, name string) wire.
 		PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: name})
 }
 
-// answerMCP answers the handshake and the listing as a service offering tools
-// does, and lets call answer everything else.
-func answerMCP(request *http.Request, call func(name, arguments string) any, tools ...string) (*http.Response, error) {
-	var in struct {
-		Method string
-		Params map[string]json.RawMessage
-	}
-	if err := json.NewDecoder(request.Body).Decode(&in); err != nil {
-		return nil, err
-	}
-	listed := []gin.H{}
-	for _, name := range tools {
-		listed = append(listed, gin.H{"name": name, "inputSchema": gin.H{"type": "object"}})
-	}
-	var result any = gin.H{"protocolVersion": mcpProtocolVersion, "capabilities": gin.H{"tools": gin.H{}}, "tools": listed}
-	switch in.Method {
-	case "notifications/initialized":
-		return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
-	case "tools/call":
-		result = call(string(in.Params["name"]), string(in.Params["arguments"]))
-	}
-	return signInReply(http.StatusOK, gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
-}
-
 // A product with only one entry tool: people see the manifest's tools, and only
 // the request that is sent carries the product's own names.
 func testForwardedPlugin(t *testing.T, app *App, router *gin.Engine) {
@@ -143,14 +121,27 @@ func testForwardedPlugin(t *testing.T, app *App, router *gin.Engine) {
 		assets:  map[string][]byte{"skills/hubone/SKILL.md": []byte("# Hub\n")}}
 	serveSignedAddonFixture(t, app, "official", "1.1.0", declared, options)
 	var sent []string
+	// The product's own listing names none of the declared tools.
+	listing := &signInProvider{tools: []string{"call_tool", "search_tools"}}
 	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(request *http.Request) (*http.Response, error) {
-		return answerMCP(request, func(name, arguments string) any {
-			sent = append(sent, name+" "+arguments)
-			if strings.Contains(arguments, "weird") {
-				return "not a result"
-			}
-			return gin.H{"isError": strings.Contains(arguments, "gone"), "content": []gin.H{{"type": "text", "text": "fixture round"}}}
-		}, "call_tool", "search_tools") // The product's own listing names none of them.
+		body, err := io.ReadAll(request.Body)
+		mcpCheck.NoError(t, err)
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		var in struct {
+			Method string
+			Params map[string]json.RawMessage
+		}
+		mcpCheck.NoError(t, json.Unmarshal(body, &in))
+		if in.Method != "tools/call" {
+			return listing.RoundTrip(request)
+		}
+		arguments := string(in.Params["arguments"])
+		sent = append(sent, string(in.Params["name"])+" "+arguments)
+		var result any = gin.H{"isError": strings.Contains(arguments, "gone"), "content": []gin.H{{"type": "text", "text": "fixture round"}}}
+		if strings.Contains(arguments, "weird") {
+			result = "not a result"
+		}
+		return signInReply(http.StatusOK, gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
 	})
 	hub := installOfficialFixture(t, router, "hubone")
 	awaitAddonActive(t, app, hub.InstallID)
@@ -218,9 +209,7 @@ func (f *accountServiceFixture) RoundTrip(request *http.Request) (*http.Response
 	if !slices.Contains(slices.Collect(maps.Values(f.grants)), strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer ")) {
 		return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
 	}
-	return answerMCP(request, func(string, string) any {
-		return gin.H{"content": []gin.H{{"type": "text", "text": "account result"}}}
-	}, "read")
+	return (&signInProvider{}).RoundTrip(request)
 }
 
 // Two plugins signing in at one account service each get their own client, and a
@@ -260,7 +249,7 @@ func testSeparateSignIns(t *testing.T, app *App, router *gin.Engine) {
 	}
 	for _, plugin := range plugins[:2] {
 		called := web.Request(http.MethodPost, "/v1/ops/calls", gin.H{"serviceId": plugin.ServiceID, "tool": "read", "arguments": gin.H{}})
-		mcpCheck.Contains(t, called.Body.String(), "account result")
+		mcpCheck.Contains(t, called.Body.String(), "fixture result")
 	}
 	mcpCheck.Equal(t, "shared-client", start(2).Get("client_id"))
 }
