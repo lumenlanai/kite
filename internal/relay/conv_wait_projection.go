@@ -14,6 +14,9 @@ import (
 // FK-C2: source revision deduplicates daemon input. Only the transactionally
 // committed relay revision is sent to consumers, including relay-authored edits.
 type waitProjectionResult struct {
+	// private marks a snapshot that answers one requester: it must not count as
+	// daemon input already delivered to everyone watching.
+	private   bool
 	position  sessionWaitPosition
 	rows      map[string]sessionWait
 	duplicate bool
@@ -43,7 +46,7 @@ func (a *App) persistConversationFrame(sid string, f wire.Frame) wire.Frame {
 	default:
 		return f
 	}
-	result := &waitProjectionResult{}
+	result := &waitProjectionResult{private: snap.RequestID != ""}
 	if err := a.rememberDSHAsks(sid, epoch, rev, items, result); err != nil {
 		return wire.Frame{}
 	}
