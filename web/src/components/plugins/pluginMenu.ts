@@ -46,8 +46,8 @@ export function pluginMenu(p: PluginView, go: (a: PluginAct) => void, withTodo =
     if (p.editable) { add('refresh', pt('plugins.act.refresh')); add('edit', pt('plugins.act.edit')) }
     add('records', pt('plugins.act.records'))
   } else {
-    // 要你做的是连接账号时，更新排在这里；要做的就是更新时由 add 去重。
-    if (p.editable && p.availableVersion && (p.state === 'active' || p.state === 'installing')) add('upgrade', pt('plugins.act.upgradeTo', { v: p.availableVersion }))
+    // 要你做的是连接账号或启用时，更新排在这里（停用的更新后仍停用）；要做的就是更新时由 add 去重。
+    if (p.editable && p.availableVersion && (p.state === 'active' || p.state === 'installing' || p.state === 'disabled')) add('upgrade', pt('plugins.act.upgradeTo', { v: p.availableVersion }))
     if (p.editable && p.state !== 'revoked' && !p.availableVersion) add('checkUpdate', pt('plugins.act.checkUpdate'))
     add('records', pt('plugins.act.records'))
   }

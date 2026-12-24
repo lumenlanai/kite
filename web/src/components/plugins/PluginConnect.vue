@@ -190,7 +190,7 @@ onBeforeUnmount(() => {
         <li><span>{{ siteText('plugins.connect.appStep1', plugin) }}</span><a v-if="https(app.consoleUrl)" class="pcn-link" :href="https(app.consoleUrl)" target="_blank" rel="noopener noreferrer">{{ pt('plugins.connect.appOpen') }}</a></li>
         <li v-if="app.redirectUri"><span>{{ pt('plugins.connect.appStep2') }}</span><span class="pcn-copy"><code data-testid="connect-redirect">{{ app.redirectUri }}</code><button type="button" class="wb-btn" @click="copy(app.redirectUri)">{{ pt('plugins.connect.copy') }}</button></span></li>
         <li v-for="(s, i) in app.steps ?? []" :key="i"><span>{{ lt(s) }}</span></li>
-        <!-- 永远是最后一步：下面紧接着就是要填的两格 -->
+        <!-- 永远是最后一步：下面紧接着就是要填的几格（有的应用还要填安装页地址，格数不固定） -->
         <li><span>{{ pt('plugins.connect.appStep3') }}</span></li>
       </ol>
       <!-- 应用密钥也由云鸢加密保管，但大家共用，不属于某一个人，所以没有「选已存的」 -->
