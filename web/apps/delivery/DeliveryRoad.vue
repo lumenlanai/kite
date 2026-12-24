@@ -16,7 +16,7 @@ const paper = ref<HTMLCanvasElement>()
 const size = ref({ w: 0, h: 0 })
 const top = ref(0)
 const up = computed(() => narrow.value)
-const STEP = computed(() => (up.value ? 104 : 204))
+const STEP = computed(() => (up.value ? 104 : 176))
 const long = computed(() => (up.value ? size.value.h : size.value.w))
 const pad = computed(() => Math.max(0, long.value / 2 - STEP.value / 2))
 const extent = computed(() => pad.value * 2 + props.stops.length * STEP.value)
@@ -24,7 +24,7 @@ const extent = computed(() => pad.value * 2 + props.stops.length * STEP.value)
 const along = (u: number) => pad.value + (up.value ? props.stops.length - 0.5 - u : u + 0.5) * STEP.value
 const index = (a: number) => (up.value ? props.stops.length - 0.5 - (a - pad.value) / STEP.value : (a - pad.value) / STEP.value - 0.5)
 /** 从最后一站往回数，前面补上更早的版本时弯法不变 */
-const across = (u: number) => { const k = u - props.stops.length; return up.value ? 52 + 16 * Math.sin(k * 1.1) : size.value.h * 0.4 + Math.min(34, size.value.h * 0.08) * Math.sin(k * 0.95) }
+const across = (u: number) => { const k = u - props.stops.length; return up.value ? 52 + 16 * Math.sin(k * 1.1) : size.value.h * 0.44 + Math.min(74, size.value.h * 0.14) * Math.sin(k * 0.82) }
 const spot = (u: number) => (up.value ? { left: `${across(u)}px`, top: `${along(u)}px` } : { left: `${along(u)}px`, top: `${across(u)}px` })
 
 const now = computed(() => { const i = props.stops.findIndex((s) => s.now); return i >= 0 ? i : props.stops.map((s) => s.state).lastIndexOf('released') })
@@ -38,11 +38,12 @@ const reach = (from: number, to: number) => { const a = along(from - 0.5), b = a
 const near = (r: { from: number; to: number }) => { const a = index(top.value), b = index(top.value + long.value); return r.to + 1 >= Math.min(a, b) && r.from - 1 <= Math.max(a, b) }
 const years = computed(() => (dated.value ? spans(months.value.map((m, i) => (m === 'next' ? 'next' : m === 'now' ? (months.value[i - 1]?.slice(0, 4) ?? '') : m.slice(0, 4)))).filter((r) => r.key) : []))
 const posts = computed(() => (dated.value ? spans(months.value).filter((r) => r.key && r.key !== 'now' && r.key !== 'next') : []))
-const ahead = computed(() => { const i = props.stops.findIndex((s) => s.state === 'planned'); return i < 0 ? undefined : i })
 
 // ── 画路 ──
 let grown = 1, frame = 0
-const ink = (ctx: CanvasRenderingContext2D, name: string) => { ctx.fillStyle = '#888888'; ctx.fillStyle = getComputedStyle(box.value!).getPropertyValue(name).trim(); return String(ctx.fillStyle).slice(0, 7) }
+const inks = new Map<string, string>()
+const ink = (ctx: CanvasRenderingContext2D, name: string) => { if (!inks.has(name)) inks.set(name, mix(ctx, name)); return inks.get(name)! }
+const mix = (ctx: CanvasRenderingContext2D, name: string) => { ctx.fillStyle = '#888888'; ctx.fillStyle = getComputedStyle(box.value!).getPropertyValue(name).trim(); return String(ctx.fillStyle).slice(0, 7) }
 const alpha = (hex: string, a: number) => hex + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0')
 function draw() {
   frame = 0
@@ -170,7 +171,7 @@ onMounted(async () => {
     read()
   })
   ro.observe(box.value!)
-  mo = new MutationObserver(redraw)
+  mo = new MutationObserver(() => { inks.clear(); redraw() })
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] })
   box.value!.addEventListener('wheel', wheel, { passive: false })
 })
@@ -230,7 +231,7 @@ canvas { position: sticky; left: 0; top: 0; z-index: 1; display: block; width: v
 .ro-stop:hover .dm { transform: scale(1.08); }
 .ro-stop.is-on .dm { box-shadow: 0 0 0 5px var(--k-surface), 0 0 0 7.5px var(--k-accent-solid); }
 .ro-box:focus-visible .is-on .dm { box-shadow: 0 0 0 5px var(--k-surface), 0 0 0 9px var(--k-accent-solid), 0 0 0 14px var(--k-ring); }
-.ro-say { position: absolute; left: -88px; top: 30px; display: flex; flex-direction: column; align-items: center; width: 176px; text-align: center; }
+.ro-say { position: absolute; left: -80px; top: 30px; display: flex; flex-direction: column; align-items: center; width: 160px; text-align: center; }
 .is-now .ro-say { top: 40px; }
 .ro-say b { font-size: 14px; font-weight: 600; line-height: 21px; font-variant-numeric: tabular-nums; }
 .is-now .ro-say b { font-size: 17px; font-weight: 650; line-height: 24px; }

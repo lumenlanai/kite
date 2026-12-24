@@ -52,7 +52,7 @@ function step(e: KeyboardEvent) {
   </section>
 </template>
 <style scoped>
-.ds { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 34px 76px 26px 32px; gap: 4px 24px; height: 212px; padding: 14px 24px 16px; border-top: var(--k-bw) solid var(--k-line); }
+.ds { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 34px auto auto auto; align-content: start; gap: 6px 24px; height: 206px; padding: 14px 24px 16px; border-top: var(--k-bw) solid var(--k-line); }
 .ds header { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ds .dm { --dm: 26px; }
 .ds h4 { margin: 0; font-size: 21px; font-weight: 650; line-height: 30px; font-variant-numeric: tabular-nums; }
@@ -83,7 +83,7 @@ function step(e: KeyboardEvent) {
 .is-side .ds-row { flex-wrap: wrap; max-height: 164px; overflow-y: auto; }
 .is-side .ds-open { grid-column: 1; grid-row: auto; justify-self: start; }
 @media (max-width: 680px) {
-  .ds { grid-template-rows: 34px 94px 22px 32px; gap: 4px 8px; height: 222px; padding: 10px 14px 14px; box-shadow: 0 -10px 24px -18px rgba(0, 0, 0, .5); }
+  .ds { gap: 4px 8px; height: 222px; padding: 10px 14px 14px; box-shadow: 0 -10px 24px -18px rgba(0, 0, 0, .5); }
   .ds header { flex-wrap: wrap; gap: 0 8px; align-content: center; }
   .ds .dm { --dm: 22px; }
   .ds h4 { font-size: 18px; line-height: 20px; }

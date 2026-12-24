@@ -70,7 +70,7 @@ export function journeyOf(key: JourneyKey, arrived: boolean): DeliveryJourney {
 /** 打开历程上的某一版时，用它的里程碑拼出这一版的内容。 */
 export function versionOf(m: DeliveryMilestone): DeliveryVersion {
   const done = m.status === 'released', total = m.total ?? 0, given = m.handedOff ?? 0
-  const at = m.releasedAt && l(...(['zh', 'en'] as const).map((k) => { const was = locale.value; locale.value = k; const text = when(m.releasedAt!, 'day'); locale.value = was; return text }) as [string, string])
+  const at = !m.releasedAt ? undefined : l(...(['zh', 'en'] as const).map((k) => { const was = locale.value; locale.value = k; const text = when(m.releasedAt!, 'day'); locale.value = was; return text }) as [string, string])
   const requirements = Array.from({ length: total }, (_, i): DeliveryRequirement => {
     const [zh, en] = ROWS[i % ROWS.length]
     return { id: `r${i}`, text: l(zh.replace(/^!/, ''), en), met: i < (m.met ?? 0), handoff: i >= total - given ? l('后面的版本', 'A later version') : undefined }

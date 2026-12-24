@@ -13,7 +13,7 @@ import { lt, t } from './i18n'
 import { stopsOf } from './journey'
 import { narrow } from './narrow'
 import { homeOf, moodIcon, still, unfold, type HomeTodo } from './home'
-import type { DeliveryAct, DeliveryChoices, DeliveryDependency, DeliveryOpen, DeliveryPlace, DeliveryProduct, JourneyLook, Page, Place, SaveDelivery } from './types'
+import type { DeliveryAct, DeliveryChoices, DeliveryDependency, DeliveryOpen, DeliveryPlace, DeliveryProduct, JourneyLook, Place, SaveDelivery } from './types'
 import DeliveryCandidateDialog from './DeliveryCandidateDialog.vue'
 import DeliveryDependencies from './DeliveryDependencies.vue'
 import DeliveryDetail from './DeliveryDetail.vue'
@@ -88,15 +88,17 @@ watch(page, async (now, was) => {
   if (from && root.value && el && !!now !== !!was) unfold(root.value, from, el.getBoundingClientRect(), under)
   if (!now) el?.focus({ preventScroll: true })
 })
-watch([page, () => props.place.id], async ([p]) => {
+watch([page, () => props.place.id], async ([p], [was]) => {
+  // 历程里换一站只换选中的内容，焦点留在原处
+  if (p === 'journey' && was === 'journey') return
   await nextTick()
   if (p) root.value?.querySelector<HTMLElement>('[data-testid=layer-back]')?.focus({ preventScroll: true })
   if (narrow.value && (requirement.value || round.value || p === 'journey')) scrollTo(0, 0)
 })
 const away = ref(false)
-const look = () => { away.value = document.hidden }
-onMounted(() => document.addEventListener('visibilitychange', look))
-onBeforeUnmount(() => document.removeEventListener('visibilitychange', look))
+const glance = () => { away.value = document.hidden }
+onMounted(() => document.addEventListener('visibilitychange', glance))
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', glance))
 
 type Dialog = '' | 'add' | 'edit' | 'candidate' | 'environment' | 'fixes' | 'waiting'
 const dialog = ref<Dialog>('')
