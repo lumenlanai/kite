@@ -177,7 +177,7 @@ func testForwardedPlugin(t *testing.T, app *App, router *gin.Engine) {
 func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *wsConn) {
 	t.Helper()
 	const board = `"boardId":{"type":"string"}`
-	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"description":{"zh":"总入口","en":"One entry"},"forwards":{"main":{"tool":"call_tool","nameField":"name","argumentsField":"arguments"}}`,
+	serveSignedAddonFixture(t, app, "official", "2.0.0", `,"description":{"zh":"总入口","en":"One entry"},"forwards":{"main":{"tool":"call_tool","nameField":"name","argumentsField":"arguments"}}`,
 		addonFixtureOptions{name: "hubtwo", prefix: "hubtwo", protocol: "1.3",
 			servers: `{"main":{"type":"streamable-http","url":"https://hubtwo.example/mcp"}}`,
 			assets:  map[string][]byte{"skills/hubtwo/SKILL.md": []byte("# Hub\n")},

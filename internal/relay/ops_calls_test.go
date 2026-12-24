@@ -656,8 +656,9 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		}
 		upstream.mu.Unlock()
 		long := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opswrites__report_read"})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, long.Status, string(long.Detail))
 		var id string
-		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT id FROM ops_calls WHERE service_id=? AND tool='report_read' ORDER BY created_at_ms DESC LIMIT 1", svc.ID).Scan(&id))
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT id FROM ops_calls WHERE service_id=? AND risk='read' ORDER BY created_at_ms DESC LIMIT 1", svc.ID).Scan(&id))
 		kept, err := app.opsCalls().get(t.Context(), id)
 		mcpCheck.NoError(t, err)
 		for text, cut := range map[string]bool{string(long.Data): size > 64<<10, string(kept.Result): true} {
