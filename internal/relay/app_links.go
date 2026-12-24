@@ -169,13 +169,43 @@ func (a *App) checkAppLinkOwnership(ctx context.Context, member string, add wire
 	return nil
 }
 
-// ownLinkedSession returns a session the member started and can still open,
-// live or archived.
+// ownLinkedSession returns a session the member started and can still open. An
+// archived one that belongs to no action is the member's by who started it;
+// this holds only for applications' links.
 func (a *App) ownLinkedSession(ctx context.Context, member, sessionID string) (Session, bool) {
-	if s, live := a.sessions.Get(sessionID); live {
-		return s, a.ownsLiveSession(member, s)
+	s, found := a.sessions.Get(sessionID)
+	if found {
+		found = a.ownsLiveSession(member, s)
+	} else {
+		var err error
+		s, found, err = a.sessions.GetArchived(ctx, sessionID)
+		found = found && err == nil &&
+			(s.TaskID == "" && s.StartedBy == member || a.archivedSessionVisibleTo(ctx, member, s))
 	}
-	return a.visibleArchivedSession(ctx, member, sessionID)
+	if !found || s.EndedAt != nil && a.linkedRecordGone(ctx, sessionID) {
+		return Session{}, false
+	}
+	return s, true
+}
+
+// linkedRecordGone reports whether the member has put the session's record in
+// the recycle bin or deleted it. Unable to tell counts as gone.
+func (a *App) linkedRecordGone(ctx context.Context, sessionID string) bool {
+	records, ok := a.archiveRepo.(archiveRecordStore)
+	if !ok {
+		return false
+	}
+	latest, found, err := records.LatestArchiveBySession(ctx, sessionID)
+	if err == nil && found {
+		var kept bool
+		_, kept, err = a.archiveRepo.Get(ctx, latest.ID)
+		return err != nil || !kept
+	}
+	if err != nil {
+		return true
+	}
+	deleted, err := records.ArchiveDeletedBySession(ctx, sessionID)
+	return err != nil || deleted
 }
 
 func (a *App) ownsLiveSession(member string, s Session) bool {

@@ -97,10 +97,13 @@ func TestLinkedWorkScope(t *testing.T) {
 	app.sessions.NoteDispatch("s-member", sessionDispatch{BySession: "s-mcp-fixture", Goal: "build", TaskID: head.ID, TaskRole: taskRoleMember, TaskLane: "J"})
 	start("s-member", machine, "user-alice", phaseTurnStarted)
 	contract := &LaneContract{Covers: []LaneCover{{Kind: "criterion", MilestoneID: "ms-1", Code: "C1"}, {Kind: "criterion", MilestoneID: "ms-0", Code: "C0"}},
-		Deliverables: []LaneDeliverable{{Type: "pr", Value: "https://github.com/acme/widgets/pull/7", At: time.Now()}}}
+		Deliverables: []LaneDeliverable{{Type: "pr", Value: "https://github.com/acme/widgets/pull/7", At: time.Now()},
+			{Type: "pr", Value: "https://github.com/acme/" + convRedactionFixture + "/pull/9/files?x=hidden-tail", At: time.Now()}}}
 	for _, lane := range []ActionLane{
 		{LaneKey: "J", Title: "Build", Status: laneStatusRunning, SessionID: "s-member", Contract: contract},
 		{LaneKey: "K", Title: "Later", Status: laneStatusPlanned, Contract: &LaneContract{Covers: []LaneCover{{MilestoneID: "ms-1", Code: "C2"}}}},
+		{LaneKey: "M", Title: "Gone", Status: laneStatusDropped, Contract: &LaneContract{Covers: []LaneCover{{MilestoneID: "ms-1", Code: "C7"}},
+			Deliverables: []LaneDeliverable{{Type: "pr", Value: "https://github.com/acme/widgets/pull/6", At: time.Now()}}}},
 		{LaneKey: "L", Title: "Stuck", Status: laneStatusBlocked, Contract: &LaneContract{Covers: []LaneCover{{MilestoneID: "ms-1", Code: "C9"}}}},
 	} {
 		lane.TaskID, lane.Owner, lane.UpdatedAt = head.ID, "user-alice", time.Now()
@@ -118,10 +121,12 @@ func TestLinkedWorkScope(t *testing.T) {
 	_, err = app.dossier.PutDoc(ctx, ActionDocPut{Owner: "user-alice", TaskID: head.ID, Path: "报告/J.md", Kind: "report", Content: []byte("body text"), WriterKind: "session", Now: time.Now()})
 	mcpCheck.NoError(t, err)
 	secret := "sk-proj-" + strings.Repeat("a1", 12)
-	_, _, err = app.decisions.CreateDecision(ctx, AgentDecision{ID: "dec-linked", Owner: "user-alice", SessionID: "s-run", Question: "Use " + secret + " here?", Status: "pending", CreatedAt: time.Now().Add(-time.Hour)})
+	_, _, err = app.decisions.CreateDecision(ctx, AgentDecision{ID: "dec-linked", Owner: "user-alice", SessionID: "s-run", TaskID: "tk_elsewhere", Question: "Use " + secret + " here?", Status: "pending", CreatedAt: time.Now().Add(-time.Hour)})
 	mcpCheck.NoError(t, err)
 
 	// Before anything is allowed: no reading, and the web page cannot link.
+	// Arguments are judged before the permission is.
+	mcpCheck.Equal(t, "mcp_input_invalid", call("kite_get_linked_work", gin.H{"key": "products"}).Code)
 	mcpCheck.Equal(t, wire.AppErrPermissionRequired, call("kite_get_linked_work", gin.H{"key": key}).Code)
 	mcpCheck.Equal(t, wire.AppErrPermissionRequired, call(sessiontools.ReadConversation, gin.H{"sessionId": "s-run"}).Code)
 	mcpCheck.Equal(t, http.StatusForbidden, webLink(wire.AppLinksChange{Key: key, Add: sessions(wire.AppLinkedSession{ID: "s-run"})}))
@@ -182,6 +187,7 @@ func TestLinkedWorkScope(t *testing.T) {
 	kinds := map[string]string{}
 	for _, item := range work.Attention {
 		kinds[item.Kind] = item.Title
+		mcpCheck.True(t, item.Kind != "decision" || item.ActionID == "", "an unlinked action is not named")
 	}
 	mcpCheck.Equal(t, 3, work.AttentionTotal)
 	mcpCheck.Equal(t, "Sign the form", kinds["todo"])
@@ -196,16 +202,22 @@ func TestLinkedWorkScope(t *testing.T) {
 		rows[row.Cover] = row
 	}
 	mcpCheck.Equal(t, map[string]wire.LinkedCover{
-		"C1": {Cover: "C1", Running: 2, LanesOther: 1, Pulls: 1},
+		"C1": {Cover: "C1", Running: 2, LanesOther: 1, Pulls: 2},
 		"C2": {Cover: "C2", LanesPlanned: 1},
 		"C3": {Cover: "C3", Pulls: 1},
 		"C4": {Cover: "C4", LanesOther: 1},
 	}, rows)
+	mcpCheck.Len(t, work.Pulls, 3)
 	var detail wire.LinkedWork
 	read(&detail, "kite_get_linked_work", gin.H{"key": key, "view": "cover", "cover": "C1", "milestoneId": "ms-1"})
 	mcpCheck.Len(t, detail.Sessions, 2)
 	mcpCheck.Equal(t, []wire.LinkedLane{{ActionID: head.ID, Title: "Build", Status: laneStatusRunning, SessionID: "s-member"}}, detail.Lanes)
-	mcpCheck.Equal(t, []wire.LinkedPull{{Repo: "acme/widgets", Number: 7, URL: "https://github.com/acme/widgets/pull/7", Covers: []string{"C1"}}}, detail.Pulls)
+	mcpCheck.Len(t, detail.Pulls, 2)
+	mcpCheck.Equal(t, wire.LinkedPull{Repo: "acme/widgets", Number: 7, URL: "https://github.com/acme/widgets/pull/7", Covers: []string{"C1"}}, detail.Pulls[0])
+	delivered, err := json.Marshal(detail.Pulls[1])
+	mcpCheck.NoError(t, err)
+	mcpCheck.NotContains(t, string(delivered), convRedactionFixture)
+	mcpCheck.NotContains(t, string(delivered), "hidden-tail")
 
 	// A linked session's recent content: stored and not yet stored, masked,
 	// without thinking, commands or files.
@@ -217,12 +229,13 @@ func TestLinkedWorkScope(t *testing.T) {
 		{ID: "t2", Seq: 2, Ver: 1, Kind: wire.ConvKindThinking, Text: "private musing"},
 		{ID: "a3", Seq: 3, Ver: 1, Kind: wire.ConvKindAction, Tool: "Bash", State: "done",
 			Summary: &wire.ConvActionSummary{Command: "cat hidden-command", Path: "/home/hidden-path", Desc: "look"}},
+		{ID: "a4", Seq: 4, Ver: 1, Kind: wire.ConvKindAction, Tool: "Custom", State: "done", Summary: &wire.ConvActionSummary{Desc: "hidden-query"}},
 	}
 	items := make([]wire.ConvIngestItem, len(stored))
 	for i, item := range stored {
 		items[i] = wire.ConvIngestItem{Item: item, Src: wire.ConvSrc{Pos: item.Seq}, NavW: 92}
 	}
-	_, err = app.convStore.apply(ctx, machine, wire.ConvIngest{SessionID: "s-run", Batch: 1, Through: 3, Items: items})
+	_, err = app.convStore.apply(ctx, machine, wire.ConvIngest{SessionID: "s-run", Batch: 1, Through: 4, Items: items})
 	mcpCheck.NoError(t, err)
 	answered := make(chan struct{})
 	go func() {
@@ -236,8 +249,8 @@ func TestLinkedWorkScope(t *testing.T) {
 					continue
 				}
 				frame, _ := wire.NewFrame(wire.TypeConvSnapshot, wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID, Epoch: "e",
-					Support: wire.ConvSupport{Supported: true}, LastSeq: 4,
-					Items: []wire.ConvItem{{ID: "x4", Seq: 4, Ver: 1, Kind: wire.ConvKindText, Text: "fresh " + secret + strings.Repeat(" z", 1500)}}})
+					Support: wire.ConvSupport{Supported: true}, LastSeq: 5,
+					Items: []wire.ConvItem{{ID: "x5", Seq: 5, Ver: 1, Kind: wire.ConvKindText, Text: "fresh " + secret + strings.Repeat(" z", 1500)}}})
 				app.handleDaemonFrame(machine, frame, app.hub.DaemonGen(machine))
 				return
 			case <-timeout:
@@ -251,7 +264,7 @@ func TestLinkedWorkScope(t *testing.T) {
 	for _, want := range []string{"stored ", "fresh ", "look"} {
 		mcpCheck.Contains(t, string(reply.Result), want)
 	}
-	for _, hidden := range []string{secret, "private musing", "hidden-command", "hidden-path"} {
+	for _, hidden := range []string{secret, "private musing", "hidden-command", "hidden-path", "hidden-query"} {
 		mcpCheck.NotContains(t, string(reply.Result), hidden)
 	}
 	mcpCheck.True(t, len(reply.Result) < 3000, "text is cut")
@@ -289,6 +302,36 @@ func TestLinkedWorkScope(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, wire.LinkedCounts{}, theirs.Counts)
 
+	// A session linked by itself stays readable once archived, and is not work to
+	// match; someone else's still cannot be linked.
+	old := wire.AppLinksChange{Key: "links:old", Add: sessions(wire.AppLinkedSession{ID: "s-solo"})}
+	start("s-solo", machine, "user-alice", phaseTurnStarted, phaseClose)
+	_, err = app.handleConvStreamOpen(ctx, machine, "user-alice", 0, wire.ConvStreamOpen{SessionID: "s-solo"})
+	mcpCheck.NoError(t, err)
+	_, err = app.convStore.apply(ctx, machine, wire.ConvIngest{SessionID: "s-solo", Batch: 1, Through: 1, Items: items[:1]})
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "", agentLink(old))
+	_, _, err = app.sessions.transitionPhase("s-bob", phaseClose, "", "g-s-bob", nil)
+	mcpCheck.NoError(t, err)
+	for _, id := range []string{"s-solo", "s-bob"} {
+		archived, err := app.sessions.ArchiveEndedDurable(id)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, archived, id)
+	}
+	mcpCheck.Equal(t, "not_found", agentLink(wire.AppLinksChange{Key: "links:old", Add: sessions(wire.AppLinkedSession{ID: "s-bob"})}))
+	var past wire.LinkedWork
+	read(&past, "kite_get_linked_work", gin.H{"key": old.Key, "view": "sessions"})
+	mcpCheck.Equal(t, "ended", past.Sessions[0].State)
+	mcpCheck.Equal(t, map[string]int{}, past.UnmatchedByRole)
+	mcpCheck.Equal(t, "done", call(sessiontools.ReadConversation, gin.H{"sessionId": "s-solo"}).Status)
+	// Once its record is deleted nothing of it is described.
+	mcpCheck.NoError(t, app.archiveRepo.Save(ctx, SessionArchive{ID: "ar-solo", SessionID: "s-solo", AccountID: "user-alice", Status: archiveStatusDeleted}))
+	past = wire.LinkedWork{}
+	read(&past, "kite_get_linked_work", gin.H{"key": old.Key, "view": "sessions"})
+	mcpCheck.Equal(t, []wire.LinkedSession{{SessionID: "s-solo", State: "unavailable"}}, past.Sessions)
+	mcpCheck.Equal(t, "not_found", call(sessiontools.ReadConversation, gin.H{"sessionId": "s-solo"}).Code)
+	mcpCheck.Equal(t, "", agentLink(wire.AppLinksChange{Key: old.Key, Remove: old.Add}))
+
 	// A full key refuses and keeps what it had; settings are not affected.
 	before := string(agent(sessiontools.GetAppData, gin.H{"app": "cockpit", "key": key}).Data)
 	big := wire.AppLinks{}
@@ -305,6 +348,13 @@ func TestLinkedWorkScope(t *testing.T) {
 	// Removing the last entry removes the key.
 	mcpCheck.Equal(t, "", agentLink(wire.AppLinksChange{Key: "links:v1", Remove: mine.Add}))
 	mcpCheck.NotContains(t, string(agent(sessiontools.GetAppData, gin.H{"app": "cockpit"}).Data), `"links:v1"`)
+
+	// As many member tasks as one read returns may not be all of them.
+	for i := range laneListLimit {
+		_, err = app.dossier.UpsertLane(ctx, ActionLane{TaskID: head.ID, Owner: "user-alice", LaneKey: "N" + strconv.Itoa(i), Status: laneStatusPlanned, UpdatedAt: time.Now()})
+		mcpCheck.NoError(t, err)
+	}
+	mcpCheck.Contains(t, string(agent("kite_get_linked_work", gin.H{"app": "cockpit", "key": key}).Data), `"unavailableSources":["lanes"]`)
 
 	// A member who has used their share leaves the others theirs; a used up
 	// install stops everyone.

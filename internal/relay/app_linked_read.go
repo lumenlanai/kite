@@ -171,8 +171,16 @@ func appConversationItem(item wire.ConvItem) (wire.AppConversationItem, bool) {
 		text := []rune(item.Text)
 		out.Text = string(text[:min(len(text), appConversationRunes)])
 	}
-	if s := item.Summary; s != nil && (s.Desc != "" || s.Server != "" || s.Tool != "") {
-		out.Summary = &wire.AppConversationSummary{Desc: s.Desc, Server: s.Server, Tool: s.Tool}
+	if s := item.Summary; s != nil {
+		view := wire.AppConversationSummary{Server: s.Server, Tool: s.Tool}
+		// Without a command beside it, a description may be the command, query or
+		// prompt itself: older records were stored that way.
+		if s.Command != "" {
+			view.Desc = s.Desc
+		}
+		if view != (wire.AppConversationSummary{}) {
+			out.Summary = &view
+		}
 	}
 	return out, true
 }

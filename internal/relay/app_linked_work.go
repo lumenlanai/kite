@@ -25,7 +25,6 @@ const (
 
 	linkedPageDefault = 20
 	linkedPageMax     = 50
-	linkedLaneLimit   = 200
 	linkedTodoLimit   = 21
 	linkedDecisionMax = 200
 	linkedAttention   = 20
@@ -41,12 +40,12 @@ const (
 )
 
 type linkedQuery struct {
-	Key         string
-	View        string
-	MilestoneID string
-	Cover       string
-	After       string
-	Limit       int
+	Key         string `json:"key"`
+	View        string `json:"view"`
+	MilestoneID string `json:"milestoneId"`
+	Cover       string `json:"cover"`
+	After       string `json:"after"`
+	Limit       int    `json:"limit"`
 }
 
 type linkedAction struct {
@@ -82,22 +81,17 @@ func (set *linkedSet) miss(source string) {
 }
 
 type linkedWorkRequest struct {
-	App         string `json:"app"`
-	Key         string `json:"key"`
-	View        string `json:"view"`
-	MilestoneID string `json:"milestoneId"`
-	Cover       string `json:"cover"`
-	After       string `json:"after"`
-	Limit       int    `json:"limit"`
+	App string `json:"app"`
+	linkedQuery
 }
 
-// parseLinkedWork refuses an argument off the list before anything is looked up.
+// parseLinkedWork refuses anything off the list before anything is looked up.
 func parseLinkedWork(raw json.RawMessage) (linkedWorkRequest, error) {
 	var in linkedWorkRequest
 	if decodeActionArguments(raw, &in) != nil {
 		return in, addonProblem{Code: "mcp_input_invalid"}
 	}
-	return in, nil
+	return in, in.normalize()
 }
 
 // linkedWorkTool serves kite_get_linked_work: an application reads its own
@@ -107,8 +101,7 @@ func (a *App) linkedWorkTool(ctx context.Context, who mcpCaller, in linkedWorkRe
 	if err != nil {
 		return nil, err
 	}
-	return a.linkedWork(ctx, who.member, install.ID, linkedQuery{Key: in.Key, View: in.View,
-		MilestoneID: in.MilestoneID, Cover: in.Cover, After: in.After, Limit: in.Limit})
+	return a.linkedWork(ctx, who.member, install.ID, in.linkedQuery)
 }
 
 func (q *linkedQuery) normalize() error {
@@ -132,9 +125,6 @@ func (q *linkedQuery) normalize() error {
 }
 
 func (a *App) linkedWork(ctx context.Context, member, installID string, q linkedQuery) (wire.LinkedWork, error) {
-	if err := q.normalize(); err != nil {
-		return wire.LinkedWork{}, err
-	}
 	doc, err := a.loadAppLinks(ctx, member, installID)
 	if err != nil {
 		return wire.LinkedWork{}, err
@@ -173,8 +163,8 @@ func (a *App) gatherLinkedActions(ctx context.Context, set *linkedSet) {
 			if err != nil {
 				set.miss("lanes")
 			}
-			if len(lanes) > linkedLaneLimit {
-				lanes = lanes[:linkedLaneLimit]
+			// A full list may have left some out.
+			if len(lanes) >= laneListLimit {
 				set.miss("lanes")
 			}
 			action.lanes = lanes
@@ -184,8 +174,12 @@ func (a *App) gatherLinkedActions(ctx context.Context, set *linkedSet) {
 }
 
 // laneCovers is what a member task works on: what the table says for it, else
-// what its own contract says about this milestone.
+// what its own contract says about this milestone. A dropped task works on
+// nothing.
 func laneCovers(action linkedAction, lane ActionLane, milestoneID string) []string {
+	if lane.Status == laneStatusDropped {
+		return nil
+	}
 	if covers, written := action.link.Lanes[lane.LaneKey]; written {
 		return covers
 	}
@@ -193,7 +187,9 @@ func laneCovers(action linkedAction, lane ActionLane, milestoneID string) []stri
 	if lane.Contract != nil && milestoneID != "" {
 		for _, c := range lane.Contract.Covers {
 			if c.MilestoneID == milestoneID && c.Code != "" {
-				covers = unionText(covers, []string{c.Code})
+				// A contract does not limit how long its codes are.
+				code := strings.ToValidUTF8(c.Code[:min(len(c.Code), appLinkTextBytes)], "")
+				covers = unionText(covers, []string{code})
 			}
 		}
 	}
@@ -287,7 +283,8 @@ func (a *App) linkedSessionState(s Session, waiting *sessionWaiting) string {
 
 func countLinkedWork(set *linkedSet, out *wire.LinkedWork) {
 	for _, fact := range set.sessions {
-		if fact.state != linkedUnavailable && len(fact.covers) == 0 {
+		// A link no longer in memory may be long gone; it is not work to match.
+		if fact.held && fact.state != linkedUnavailable && len(fact.covers) == 0 {
 			roles := fact.roles
 			if len(roles) == 0 {
 				roles = []string{""}
@@ -390,8 +387,13 @@ func (a *App) linkedDecisions(ctx context.Context, set *linkedSet, items *[]wire
 			continue
 		}
 		asked[d.SessionID] = true
-		*items = append(*items, wire.LinkedAttention{Kind: "decision", Title: linkedText(d.Question), At: linkedTime(d.CreatedAt),
-			DecisionID: d.ID, SessionID: d.SessionID, ActionID: d.TaskID})
+		item := wire.LinkedAttention{Kind: "decision", Title: linkedText(d.Question), At: linkedTime(d.CreatedAt),
+			DecisionID: d.ID, SessionID: d.SessionID}
+		// An action that is not linked is not named.
+		if action {
+			item.ActionID = d.TaskID
+		}
+		*items = append(*items, item)
 	}
 }
 
@@ -454,12 +456,15 @@ func (a *App) linkedSessionPage(ctx context.Context, set *linkedSet, facts []lin
 }
 
 func (a *App) linkedSessionView(ctx context.Context, member string, fact linkedSessionFact) wire.LinkedSession {
-	if !fact.held {
-		s, ok := a.visibleArchivedSession(ctx, member, fact.id)
+	switch {
+	case !fact.held:
+		s, ok := a.ownLinkedSession(ctx, member, fact.id)
 		fact.s, fact.state = s, linkedEnded
 		if !ok {
 			fact.state = linkedUnavailable
 		}
+	case fact.state == linkedEnded && a.linkedRecordGone(ctx, fact.id):
+		fact.state = linkedUnavailable
 	}
 	if fact.state == linkedUnavailable {
 		return wire.LinkedSession{SessionID: fact.id, State: linkedUnavailable}
@@ -495,17 +500,18 @@ func linkedPulls(set *linkedSet) []wire.LinkedPull {
 	}
 	for _, action := range set.actions {
 		for _, lane := range action.lanes {
-			if lane.Contract == nil {
+			if lane.Contract == nil || lane.Status == laneStatusDropped {
 				continue
 			}
 			for _, d := range lane.Contract.Deliverables {
 				if d.Type != "pr" {
 					continue
 				}
-				url := strings.TrimSpace(d.Value)
-				if m := resumePRURL.FindStringSubmatch(url); m != nil {
+				// The address is rebuilt: nothing else the member task wrote leaves.
+				if m := resumePRURL.FindStringSubmatch(strings.TrimSpace(d.Value)); m != nil {
 					if number, err := strconv.Atoi(m[2]); err == nil {
-						put(m[1], number, redact.String(url), laneCovers(action, lane, set.milestoneID))
+						repo := redact.String(m[1])
+						put(repo, number, "https://github.com/"+repo+"/pull/"+strconv.Itoa(number), laneCovers(action, lane, set.milestoneID))
 					}
 				}
 			}
@@ -538,9 +544,6 @@ func linkedCovers(set *linkedSet, pulls []wire.LinkedPull) []wire.LinkedCover {
 	}
 	for _, action := range set.actions {
 		for _, lane := range action.lanes {
-			if lane.Status == laneStatusDropped {
-				continue
-			}
 			for _, cover := range laneCovers(action, lane, set.milestoneID) {
 				if lane.Status == laneStatusPlanned || lane.Status == laneStatusQueued {
 					row(cover).LanesPlanned++
@@ -568,7 +571,7 @@ func (a *App) linkedCoverDetail(ctx context.Context, set *linkedSet, q linkedQue
 	out.Sessions, out.NextAfter = a.linkedSessionPage(ctx, set, facts, q)
 	for _, action := range set.actions {
 		for _, lane := range action.lanes {
-			if lane.Status == laneStatusDropped || !slices.Contains(laneCovers(action, lane, set.milestoneID), q.Cover) {
+			if !slices.Contains(laneCovers(action, lane, set.milestoneID), q.Cover) {
 				continue
 			}
 			out.Lanes = append(out.Lanes, wire.LinkedLane{ActionID: action.task.ID, Title: linkedText(lane.Title), Status: lane.Status,
