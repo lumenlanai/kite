@@ -156,6 +156,7 @@ const filesWhy = computed(() => {
   const a = agentRow.value
   if (!a) return ''
   if (!a.write) return b('automations.form.files.outdated', { machine: machine.value?.name ?? '' })
+  if (!usable(a)) return b('automations.form.files.unusable')
   if (!a.write.cap) return filesReason(a.write.reason)
   return a.cap ? '' : filesReason(a.write.readOnlyReason)
 })
@@ -196,7 +197,7 @@ const scopeOptions = (ev: BotEventName) => (ev === 'group_mention'
   : [{ value: '', label: b('automations.trig.scope.anySession') }, ...fleet.sessions.filter((s) => s.purpose !== SESSION_PURPOSE_AUTOMATION).map((s) => ({ value: s.id, label: b('automations.trig.scope.session', { name: s.title || s.id }) }))])
 const groupOptions = computed(() => (st.options?.groups ?? []).map((g) => ({ value: g.groupId, label: g.name })))
 const machineOptions = computed(() => machines.value.map((m) => ({ value: m.machineId, label: m.name, sub: m.online ? '' : b('automations.summary.offline', { machine: m.name }) })))
-const agentOptions = computed(() => (machine.value?.agents ?? []).map((a) => ({ value: a.agent, label: a.label, ...(usable(a) ? {} : { disabled: true, hint: filesReason(a.write?.reason), sub: filesReason(a.write?.reason) }) })))
+const agentOptions = computed(() => (machine.value?.agents ?? []).map((a) => ({ value: a.agent, label: a.label, ...(usable(a) ? {} : { disabled: true, hint: b('automations.form.files.unusable'), sub: b('automations.form.files.unusable') }) })))
 const notifyOptions = computed(() => (['always', 'issues', 'never'] as const).map((v) => ({ value: v, label: b(`automations.form.notify.${v}`) })))
 // 云鸢自己恒可用（服务端清单里不列），排在最前、不可取消；其余是账号里接入的外部服务。
 const services = computed(() => [{ id: 'kite', name: b('automations.form.serviceKite'), fixed: true }, ...(st.options?.services ?? []).map((x) => ({ ...x, fixed: false }))])

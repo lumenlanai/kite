@@ -106,7 +106,7 @@ describe('自动编辑弹框', () => {
     const both = m.agents[1]!.caps!.automation
     const write = { ...both!, files: 'write' as const }
     const agent = (name: string, automation: typeof both, automationWrite?: AgentCaps['automationWrite']) => ({ ...m.agents[1]!, name, vendor: name, caps: { ...m.agents[1]!.caps!, automation, automationWrite } })
-    useFleetStore().machines = [{ ...m, agents: [agent('codex', both, { cap: write }), agent('claude-code', both), agent('opencode', undefined, { cap: write, readOnlyReason: 'no_read_only' }), agent('goose', undefined, { reason: 'no_unattended_write' }), agent('kimi', undefined, { reason: 'not_a_known_code' })] }]
+    useFleetStore().machines = [{ ...m, agents: [agent('codex', both, { cap: write }), agent('claude-code', both), agent('opencode', undefined, { cap: write, readOnlyReason: 'no_read_only' }), agent('goose', undefined, { reason: 'no_unattended_write', readOnlyReason: 'no_read_only' }), agent('antigravity', both, { reason: 'no_unattended_write' }), agent('kimi', both, { reason: 'not_a_known_code' })] }]
     await flushPromises()
     const el = <T extends HTMLElement = HTMLElement>(id: string) => document.body.querySelector<T>(`[data-testid="bot-form-${id}"]`)!
     const radios = () => [el<HTMLInputElement>('files-view'), el<HTMLInputElement>('files-write')]
@@ -142,12 +142,15 @@ describe('自动编辑弹框', () => {
     expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[false, true], [false, false]])
     expect(el('files-why').textContent).toBe('这个智能体没法保证只看不改，所以不能选「只看不改」。')
     expect(el<HTMLButtonElement>('save').disabled).toBe(true)
-    // 两档都不能用的置灰，原因看得见，不露出码。
+    // 两档都不能用的整个置灰，点了不选中；只能看的写原因；不认识的码用通用说法，不露出码。
     const goose = await pickAgent(3)
-    expect(goose.textContent).toContain('这个智能体改文件时要有人在旁边逐条同意，不能在自动里用。')
-    const kimi = goose.parentElement!.querySelector<HTMLElement>('[data-i="4"]')!
-    expect(kimi.getAttribute('aria-disabled')).toBe('true')
-    expect(kimi.textContent).toContain('这个智能体暂时不能这样用，请换一个。')
+    expect([goose.getAttribute('aria-disabled'), goose.querySelector('small')!.textContent]).toEqual(['true', '不能用于自动任务'])
+    goose.parentElement!.querySelector<HTMLElement>('[data-i="4"]')!.click()
+    await flushPromises()
+    expect(radios().map((x) => [x.checked, x.disabled])).toEqual([[true, false], [false, true]])
+    expect(el('files-why').textContent).toBe('在自动任务里只能查看，不能改文件。')
+    await pickAgent(5)
+    expect(el('files-why').textContent).toBe('这个智能体暂时不能这样用，请换一个。')
     expect(document.body.textContent).not.toContain('not_a_known_code')
   })
 
