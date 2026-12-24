@@ -12,6 +12,14 @@ func isAutomationPermission(mode wire.PermissionMode) bool {
 	return mode == headlessPermissionAutomation || mode == wire.PermissionModeAutomationWrite
 }
 
+// automationCapForMode 按权限档取这一家的自动化能力；这一档做不了时为 nil。
+func automationCapForMode(vendor string, mode wire.PermissionMode) *wire.AgentAutomationCap {
+	if mode == wire.PermissionModeAutomationWrite {
+		return automationWriteCapFor(vendor).Cap
+	}
+	return automationCapsFor(vendor)
+}
+
 // automationWriteCapFor 说明这家能不能当「能改文件」的自动化用；不能的给原因码。
 func automationWriteCapFor(vendor string) *wire.AgentAutomationWriteCap {
 	vendor = wire.VendorOf(vendor)

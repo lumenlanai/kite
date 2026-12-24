@@ -262,13 +262,9 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 
 	childCtx, cancel := context.WithDeadline(workCtx, receivedAt.Add(timeout))
 	defer cancel()
-	if stopped := l.remoteAgentStopped(req.ReqID); stopped != nil {
-		if stopped.Err() != nil {
-			resp.Status = wire.RemoteStatusError
-			resp.Error = "cancelled"
-			return resp
-		}
-		defer context.AfterFunc(stopped, cancel)()
+	if l.bindRemoteAgentStop(req.ReqID, cancel) {
+		resp.Status, resp.Error = wire.RemoteStatusError, "cancelled"
+		return resp
 	}
 
 	agent := req.Agent
@@ -308,10 +304,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		return resp
 	}
 	if req.ToolProfile == wire.ToolProfileBot || isAutomationPermission(req.PermissionMode) {
-		cap := automationCapsFor(vendor)
-		if req.PermissionMode == wire.PermissionModeAutomationWrite {
-			cap = automationWriteCapFor(vendor).Cap
-		}
+		cap := automationCapForMode(vendor, req.PermissionMode)
 		if !isAutomationPermission(req.PermissionMode) || cap == nil || cap.Carrier != "oneshot" || req.ContextPolicy != "" {
 			resp.Status, resp.ErrorCode = wire.RemoteStatusError, "bot_agent_unsupported"
 			return resp
@@ -1097,13 +1090,20 @@ func (l *RelayLink) admitRemoteAgent(req wire.RemoteAgentRequest) {
 	}
 }
 
-func (l *RelayLink) remoteAgentStopped(reqID string) context.Context {
+// bindRemoteAgentStop 把这次运行接到它的停止开关上；已经叫停的返回 true。
+// 开关由 releaseRemoteAgent 在运行结束时关掉并删除。
+func (l *RelayLink) bindRemoteAgentStop(reqID string, cancel context.CancelFunc) bool {
 	l.remoteAgentMu.Lock()
 	defer l.remoteAgentMu.Unlock()
-	if stop := l.remoteAgentStops[reqID]; stop != nil {
-		return stop.ctx
+	stop := l.remoteAgentStops[reqID]
+	if stop == nil {
+		return false
 	}
-	return nil
+	if stop.ctx.Err() != nil {
+		return true
+	}
+	context.AfterFunc(stop.ctx, cancel)
+	return false
 }
 
 func (l *RelayLink) releaseRemoteAgent(reqID string) {
