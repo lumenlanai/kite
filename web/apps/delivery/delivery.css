@@ -39,8 +39,8 @@ button.delivery-pickrow:hover { background: var(--k-surface-2); }
 .delivery-menu ul { position: absolute; top: 34px; right: 0; z-index: 20; min-width: 148px; margin: 0; padding: 5px; border: var(--k-bw) solid var(--k-line); border-radius: 10px; background: var(--k-surface); box-shadow: var(--k-shadow-lg); list-style: none; }
 .delivery-menu li button { width: 100%; min-height: 38px; padding: 0 10px; border: 0; border-radius: 7px; background: none; font-size: 13.5px; text-align: left; white-space: nowrap; }
 /* 左栏：状态图标定位不变，要你管时才多一个数字 */
-.delivery-mood { display: inline-flex; align-items: center; gap: 6px; }
-.delivery-mood b { color: var(--k-warn); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.delivery-mood { display: inline-flex; align-items: center; gap: 6px; height: 14px; }
+.delivery-mood b { color: var(--k-warn); line-height: 14px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 [data-mood='good'] > .k-ico, [data-mood='done'] > .k-ico { color: var(--k-ok); }
 [data-mood='mine'] > .k-ico { color: var(--k-warn); }
 [data-mood='stuck'] > .k-ico { color: var(--k-bad); }

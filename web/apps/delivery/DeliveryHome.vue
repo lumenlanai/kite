@@ -125,7 +125,7 @@ const from = (x: HomeTodo) => [x.from, x.minutes === undefined ? '' : t('deliver
 .is-ring .dh-ways small { grid-area: 2 / 2; align-self: start; }
 .is-ring .dh-go { grid-area: 1 / 3 / span 2; }
 
-.is-steps { display: grid; grid-template: 132px minmax(0, 1fr) / minmax(0, 1fr) clamp(290px, 30%, 380px); gap: 20px 40px; padding: 28px 32px 32px; }
+.is-steps { display: grid; grid-template: 156px minmax(0, 1fr) / minmax(0, 1fr) clamp(290px, 30%, 380px); gap: 20px 40px; padding: 28px 32px 32px; }
 .is-steps .dh-say { grid-area: 1 / 1; display: flex; align-items: center; gap: 20px; }
 .is-steps .dh-chart { grid-area: 2 / 1; padding-top: 30px; }
 .is-steps h1 { font-size: 42px; line-height: 52px; }
@@ -136,6 +136,7 @@ const from = (x: HomeTodo) => [x.from, x.minutes === undefined ? '' : t('deliver
 .is-steps .dh-todo { grid-area: 1 / 2; }
 .is-steps .is-quiet { justify-content: end; align-content: center; }
 .is-steps .dh-card { flex-direction: column; align-items: stretch; justify-content: space-between; gap: 8px; padding: 16px 16px 14px 18px; }
+.is-steps .dh-what b { font-size: 14.5px; line-height: 21px; -webkit-line-clamp: 3; }
 .is-steps .dh-acts { justify-content: flex-end; }
 .is-steps .dh-more { margin-right: auto; }
 .is-steps .dh-ways { grid-area: 2 / 2; display: grid; align-content: end; gap: 4px; }
@@ -144,17 +145,18 @@ const from = (x: HomeTodo) => [x.from, x.minutes === undefined ? '' : t('deliver
 @media (max-width: 1000px) { .is-steps { gap: 16px 20px; padding: 20px; } .is-steps .dh-of { font-size: 12px; } .is-steps h1 { font-size: 32px; line-height: 40px; } .is-steps .dh-say { gap: 14px; } .is-steps .dh-say .dh-ico { width: 46px; height: 46px; } .is-steps .dh-num b { font-size: 34px; } }
 @media (max-width: 680px) {
   .dh { flex: none; min-height: calc(100dvh - 54px); }
-  .is-ring { grid-template-rows: auto 64px 112px 148px; gap: 18px; padding: 44px 12px 16px; }
+  .is-ring { grid-template-rows: auto 64px 136px 148px; gap: 18px; padding: 44px 12px 16px; }
   .is-ring h1 { font-size: 27px; line-height: 36px; }
   .dh.is-ring h1.is-long { font-size: 19px; }
   .is-ring .dh-num b { font-size: 46px; }
   .is-ring .dh-ico:not(.is-big) { width: 26px; height: 26px; }
   .dh .dh-card { flex-direction: column; align-items: stretch; justify-content: space-between; gap: 6px; padding: 13px 12px 12px 16px; }
+  .dh .dh-what b { font-size: 14.5px; line-height: 20px; -webkit-line-clamp: 3; }
   .dh .dh-acts { justify-content: flex-end; }
   .dh .dh-more { margin-right: auto; }
   .is-ring .dh-ways { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
   .is-ring .dh-ways button { padding: 0 8px 0 12px; }
-  .is-steps { grid-template: 78px 112px minmax(0, 1fr) 92px / minmax(0, 1fr); gap: 16px; padding: 12px 12px 16px; }
+  .is-steps { grid-template: 78px 136px minmax(0, 1fr) 92px / minmax(0, 1fr); gap: 16px; padding: 12px 12px 16px; }
   .is-steps .dh-todo { grid-area: 2 / 1; }
   .is-steps .dh-chart { grid-area: 3 / 1; }
   .is-steps .dh-ways { grid-area: 4 / 1; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; }
