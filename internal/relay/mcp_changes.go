@@ -191,6 +191,7 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 		detail.Use = addonErr.Use
 		detail.Retryable = addonRetryable(addonErr.Code)
 		detail.AvailableVersion = addonErr.AvailableVersion
+		detail.CurrentVersion = addonErr.CurrentVersion
 		if message := addonAgentMessage(addonErr, locale); message != "" {
 			next, detail.Message = message, message
 		}

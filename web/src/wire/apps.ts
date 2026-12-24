@@ -26,6 +26,11 @@ export interface OpsNeedsConfirmation {
   decisionIds: string[]
   preview: OpsPreview | null
 }
+export interface AppData {
+  app: string
+  values: Record<string, unknown>
+  version: number
+}
 export interface AppStateView {
   state: unknown | null
   maxBytes: number
@@ -80,6 +85,10 @@ export const APP_ERROR_CODES = {
   storeDown: 'app_store_down',
   left: 'app_left',
   noResponse: 'app_no_response',
+  dataConflict: 'app_data_conflict',
+  dataTooLarge: 'app_data_too_large',
+  dataReserved: 'app_data_reserved',
+  secretContent: 'secret_like_content',
 } as const
 export type AppErrorCode = (typeof APP_ERROR_CODES)[keyof typeof APP_ERROR_CODES]
 

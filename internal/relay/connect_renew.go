@@ -239,7 +239,7 @@ func (a *App) boundClient(ctx context.Context, s mcpService, b mcpBinding) (oaut
 	if !ok || agreed == nil {
 		return none, required
 	}
-	app, err := a.clientAppFor(ctx, b.Issuer, install)
+	app, err := a.clientAppFor(ctx, b.Issuer, install, method)
 	switch {
 	case err == nil && app.ClientID == b.ClientID && app.TokenEndpoint == agreed.TokenEndpoint &&
 		(!method.OAuth.Discover || app.RevocationEndpoint == agreed.RevocationURL):

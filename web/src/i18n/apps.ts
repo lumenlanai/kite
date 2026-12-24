@@ -62,6 +62,8 @@ export const appsZh = {
   'apps.err.app_rate_limited': '操作太频繁，请稍后再试',
   'apps.err.app_state_too_large': '要保存的内容太大',
   'apps.err.app_state_rate_limited': '保存得太频繁，请稍后再试',
+  'apps.err.app_data_conflict': '内容刚刚在别处改过，请刷新后再保存',
+  'apps.err.secret_like_content': '内容里像是有密钥或密码，这里不能保存',
 }
 
 export const appsEn: Record<keyof typeof appsZh, string> = {
@@ -127,4 +129,6 @@ export const appsEn: Record<keyof typeof appsZh, string> = {
   'apps.err.app_rate_limited': 'Too many steps in a short time. Try again shortly.',
   'apps.err.app_state_too_large': 'That’s too much to save',
   'apps.err.app_state_rate_limited': 'Saving too often. Try again shortly.',
+  'apps.err.app_data_conflict': 'This was just changed somewhere else. Refresh and save again.',
+  'apps.err.secret_like_content': 'This looks like it contains a key or password, so it can’t be saved here.',
 }

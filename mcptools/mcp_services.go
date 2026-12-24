@@ -127,10 +127,10 @@ func IsMCPServiceRead(name string) bool {
 		GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCredentials, GetOpsCall, TestOpsConnection, ListPluginCards:
 		return true
 	default:
-		return IsPluginTool(name) && !IsPluginChange(name)
+		return IsPluginTool(name) && !IsPluginChange(name) && name != SetAppData
 	}
 }
 
 func IsMCPServicePreview(name string) bool {
-	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == SetOpsPolicy || IsPluginChange(name)
+	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == SetOpsPolicy || name == SetAppData || IsPluginChange(name)
 }
