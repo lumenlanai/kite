@@ -160,13 +160,13 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	// Neither another product's _meta nor a first block that grows when escaped
 	// takes a result past its limit.
 	wide, err := json.Marshal(gin.H{"content": []gin.H{{"type": "text", "text": strings.Repeat("<", 4000)}, {"type": "text", "text": "body"}},
-		"_meta": gin.H{"vendor/blob": strings.Repeat("m", 40<<10)}})
+		"_meta": gin.H{"vendor/blob": strings.Repeat("m", 44<<10)}})
 	mcpCheck.NoError(t, err)
 	for _, limit := range []int{opsResultMaxBytes, opsAgentResultMaxBytes} {
 		bounded := boundOpsResult(wide, false, limit)
 		mcpCheck.True(t, len(bounded) <= limit, limit, len(bounded))
 		mcpCheck.Contains(t, string(bounded), "kite/truncated")
-		mcpCheck.True(t, len(wide) <= limit || !strings.Contains(string(bounded), "vendor/blob"))
+		mcpCheck.NotContains(t, string(bounded), "vendor/blob")
 	}
 	after = callAttempts()
 	crashed := open(`{"ref":"interrupted"}`)

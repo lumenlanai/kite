@@ -287,6 +287,8 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 			mcpCheck.NotContains(t, text, "ghp_a1B2")
 			mcpCheck.NotContains(t, text, "sesame")
 		}
+		// Only so many cards may wait at once.
+		relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+opened.CallID+"/reject", gin.H{})
 	}
 	rule = was
 
