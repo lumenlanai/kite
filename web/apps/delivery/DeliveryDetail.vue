@@ -14,7 +14,7 @@ const id = computed(() => props.requirement.id)
 const status = computed(() => statusOf(props.version, props.requirement))
 const denied = computed(() => props.version.denied ?? {})
 const who = computed(() => doing(props.version, id.value))
-const noWho = computed(() => (denied.value.sessions ? t('delivery.denied.sessions') : lost(props.version, 'kite') ? t('delivery.detail.unread') : t(byRole(props.version, 'dev').some((s) => !s.covers.length) ? 'delivery.req.unmatched' : 'delivery.detail.noWho')))
+const noWho = computed(() => (props.requirement.handoff ? '—' : denied.value.sessions ? t('delivery.denied.sessions') : lost(props.version, 'kite') ? t('delivery.detail.unread') : t(byRole(props.version, 'dev').some((s) => !s.covers.length) ? 'delivery.req.unmatched' : 'delivery.detail.noWho')))
 const pulls = computed(() => (lost(props.version, 'github') || props.version.noRepo ? [] : props.version.pulls.filter((p) => p.covers.includes(id.value))))
 const files = computed(() => (denied.value.files || lost(props.version, 'kite') ? [] : props.version.files.filter((f) => f.covers.includes(id.value))))
 const link = computed(() => (/^https:\/\//.test(props.requirement.evidence ?? '') ? props.requirement.evidence : undefined))
@@ -42,7 +42,7 @@ const noItems = computed(() => t(lost(props.version, 'flicker') ? 'delivery.deta
           </button>
           <div v-if="!who.length || (!requirement.met && !requirement.handoff)" class="ld-foot">
             <p v-if="!who.length" class="ld-none">{{ noWho }}</p>
-            <KButton v-if="denied.sessions" size="sm" @click="emit('open', { kind: 'permissions' })">{{ t('delivery.act.allow') }}</KButton>
+            <KButton v-if="denied.sessions && !requirement.handoff" size="sm" @click="emit('open', { kind: 'permissions' })">{{ t('delivery.act.allow') }}</KButton>
             <template v-else-if="!requirement.met && !requirement.handoff && !lost(version, 'kite')">
               <KButton v-if="!who.length" size="sm" variant="primary" data-testid="delivery-detail-start" @click="emit('open', { kind: 'newSession', requirement: id })">{{ t('delivery.act.startDev') }}</KButton>
               <KButton size="sm" data-testid="delivery-detail-link" @click="emit('open', { kind: 'link', requirement: id })">{{ t('delivery.link') }}</KButton>

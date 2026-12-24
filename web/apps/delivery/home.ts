@@ -54,7 +54,7 @@ function entriesOf(v: DeliveryVersion): Record<Page, string> {
   return {
     sessions: blind(v) || !v.sessions.length ? '—' : running ? t('delivery.center.running', { n: running }) : t('delivery.center.idle'),
     reqs: lost(v, 'robin') || !total(v) ? '—' : left ? t('delivery.entry.left', { n: left }) : t('delivery.entry.allMet'),
-    output: v.releasedAt ? v.version : v.candidate ? `${v.candidate} · ${lt(v.candidateAt)}` : '—',
+    output: !v.candidate && !v.releasedAt ? '—' : v.noRepo || lost(v, 'github') ? v.candidate ?? '—' : v.packages.length ? t('delivery.entry.packs', { n: v.packages.length }) : t('delivery.entry.noPacks'),
     accept: lost(v, 'flicker') || v.noRecord || !v.items.length ? '—'
       : !red.length ? t('delivery.entry.items', { n: current(v).length })
       : bad ? t('delivery.entry.redBad', { n: bad })

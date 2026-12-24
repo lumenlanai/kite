@@ -94,7 +94,7 @@ const blank = computed<{ text: string; label?: string; run?: () => void } | unde
   const step = { label: t(actLabel(move.value.act)), run: () => emit('act', move.value.act) }
   const see = { label: t('delivery.home.progress'), run: () => emit('go', 'sessions') }
   if (view.value === 'files' && x.denied?.files) return { text: t('delivery.denied.files'), label: t('delivery.act.allow'), run: () => emit('open', { kind: 'permissions' }) }
-  if (gone.value) return { text: t('delivery.cant', { source: t(`delivery.source.${source.value}`) }), label: t('delivery.act.retry'), run: () => emit('act', 'retry') }
+  if (gone.value) return { text: t('delivery.cant', { source: t(`delivery.source.${source.value}`) }).replace('到GitHub', '到 GitHub'), label: t('delivery.act.retry'), run: () => emit('act', 'retry') }
   if (!size.value) {
     if (view.value === 'reqs') return { text: move.value.phase === 0 && move.value.act !== 'openSession' ? move.value.text : t(move.value.phase === 0 ? 'delivery.stage.writing' : 'delivery.stage.noReqs'), ...step }
     if (view.value === 'fixes') return { text: t('delivery.none.fixes'), label: t('delivery.tab.items'), run: () => emit('go', 'accept') }

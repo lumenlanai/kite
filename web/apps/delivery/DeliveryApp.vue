@@ -77,7 +77,7 @@ watch(page, async (now, was) => {
   if (from && root.value && el && !!now !== !!was) unfold(root.value, from, el.getBoundingClientRect(), under)
   if (!now) el?.focus({ preventScroll: true })
 })
-watch(() => [page.value, props.place.id], async ([p]) => {
+watch([page, () => props.place.id], async ([p]) => {
   await nextTick()
   if (p) root.value?.querySelector<HTMLElement>('[data-testid=layer-back]')?.focus({ preventScroll: true })
   if (narrow.value && (requirement.value || round.value)) scrollTo(0, 0)
@@ -107,7 +107,8 @@ function open(x: DeliveryOpen) {
   menu.value = false
   emit('open', x)
 }
-watch(() => [cur.value?.id, ver.value?.version, props.dependencies], () => { dialog.value = '' })
+// 逐项比较：同一版只是内容更新时，不关掉打开着的弹框
+watch([() => cur.value?.id, () => ver.value?.version, () => props.dependencies], () => { dialog.value = '' })
 </script>
 
 <template>

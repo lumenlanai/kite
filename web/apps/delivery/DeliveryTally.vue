@@ -18,7 +18,7 @@ const rows = computed(() => ALL.map((s) => ({ s, n: live.value.filter((i) => i.s
   </section>
 </template>
 <style scoped>
-.dt { flex: none; padding: 4px 16px 10px; }
+.dt { flex: none; padding: 12px 16px 10px; }
 .dt-bar { display: flex; gap: 2px; height: 8px; overflow: hidden; border-radius: 4px; background: var(--k-surface-2); }
 .dt-bar i { flex: 0 1 0; transition: flex-grow .7s ease; }
 [data-status] { --c: var(--k-line); }
@@ -36,5 +36,6 @@ const rows = computed(() => ALL.map((s) => ({ s, n: live.value.filter((i) => i.s
 .dt-row button:disabled b { font-weight: 400; }
 .dt-row i { width: 8px; height: 8px; border-radius: 50%; }
 .dt-row b { font-weight: 650; font-variant-numeric: tabular-nums; }
-@media (max-width: 680px) { .dt { padding: 4px 12px 8px; } .dt-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; margin: 6px 0 0; } .dt-row button { gap: 6px; padding: 0 4px; font-size: 12.5px; } }
+@media (max-width: 1000px) { .dt-row { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 2px; } }
+@media (max-width: 680px) { .dt { padding: 12px 12px 8px; } .dt-row { margin: 6px 0 0; } .dt-row button { gap: 6px; padding: 0 4px; font-size: 12.5px; } }
 </style>

@@ -138,5 +138,5 @@ onBeforeUnmount(clear)
 .pi-foot .wb-btn { justify-content: center; min-height: 34px; padding: 6px 16px; font-size: 13px; }
 .pi-left { align-self: center; margin-right: auto; color: var(--ink-2); font-size: 13px; }
 .pi-go { min-width: 132px; }
-@media (max-width: 680px) { .pi-nav { display: none; } .pi-pane { padding-inline: 16px; } .pi-list li { padding: 0 12px; } }
+@media (max-width: 680px) { .pi-nav { display: none; } .pi-pane { padding-inline: 16px; } .pi-list li { padding: 0 12px; } .pi-foot { flex-wrap: wrap; padding-inline: 16px; } .pi-left { flex: 1 0 100%; height: 20px; } }
 </style>

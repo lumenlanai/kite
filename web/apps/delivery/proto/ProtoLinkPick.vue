@@ -101,4 +101,5 @@ function cover(req: string) {
 .pl-tag { flex: none; justify-content: center; min-width: 74px; }
 .pl-req { min-height: 40px !important; }
 @media (max-width: 680px) { .pl :deep(.delivery-rows li) { flex-wrap: wrap; gap: 0 10px; padding: 6px 0; } .pl-row { flex-basis: 60%; } .pl-on { order: 3; margin-left: 32px; } }
+@media (max-width: 680px) { .pl :deep(.delivery-fail) { min-height: 34px; } }
 </style>

@@ -18,7 +18,7 @@ const all = computed(() => (gone.value || denied.value || props.version.loading 
 const { shown, grow } = useList(root, () => 'sessions', () => all.value.length, 20)
 const on = (s: DeliverySession) => props.version.requirements.filter((r) => s.covers.includes(r.id)).map((r) => lt(r.text)).join(t('delivery.semi'))
 const said = (s: DeliverySession) => (s.state === 'unavailable' ? '' : lastLine(s) || t(s.lines ? 'delivery.out.none' : 'delivery.out.unreadable'))
-const rows = computed(() => all.value.slice(0, shown.value).map((s) => ({ id: s.id, title: s.state === 'unavailable' ? t('delivery.session.unavailable') : lt(s.title), said: said(s), covers: on(s) || (s.role === 'dev' ? t('delivery.req.unmatched') : t(`delivery.phase.${s.role}`)), dim: !on(s), where: s.state === 'unavailable' ? '' : `${s.agent} · ${lt(s.machine)}`, s })))
+const rows = computed(() => all.value.slice(0, shown.value).map((s) => ({ id: s.id, title: s.state === 'unavailable' ? t('delivery.session.unavailable') : lt(s.title), said: said(s), covers: on(s) || (s.role === 'dev' ? '—' : t(`delivery.phase.${s.role}`)), dim: !on(s), where: s.state === 'unavailable' ? '' : `${s.agent} · ${lt(s.machine)}`, s })))
 const line = computed(() => {
   const [run, wait, halt] = (['running', 'waiting', 'stalled'] as const).map((x) => count(all.value, x))
   return all.value.length ? [run ? t('delivery.center.running', { n: run }) : t('delivery.center.idle'), wait ? t('delivery.center.waiting', { n: wait }) : '', halt ? t('delivery.stage.stopped', { n: halt }) : ''].filter(Boolean).join(' · ') : ''
