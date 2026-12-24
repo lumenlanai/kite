@@ -781,8 +781,11 @@ func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCa
 		return
 	}
 	code, result := "ok", "ok"
-	if denied != nil {
+	switch {
+	case denied != nil:
 		code, result = denied.Code, "denied"
+	case call.Status == "failed": // the reply is the product's own refusal
+		code, result = call.Code, "denied"
 	}
 	details := map[string]any{"tool": t.ExposedName, "code": code, "elapsedMs": duration.Milliseconds(), "argumentBytes": argBytes,
 		"respBytes": respBytes, "egress": s.egressAuditPoint()}

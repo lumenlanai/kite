@@ -157,6 +157,17 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.True(t, len(long.Data) <= 64<<10 && len(kept.Result) < 20<<10, len(long.Data), len(kept.Result))
 		time.Sleep(2 * time.Millisecond) // the next record must sort after this one
 	}
+	// Neither another product's _meta nor a first block that grows when escaped
+	// takes a result past its limit.
+	wide, err := json.Marshal(gin.H{"content": []gin.H{{"type": "text", "text": strings.Repeat("<", 4000)}, {"type": "text", "text": "body"}},
+		"_meta": gin.H{"vendor/blob": strings.Repeat("m", 40<<10)}})
+	mcpCheck.NoError(t, err)
+	for _, limit := range []int{opsResultMaxBytes, opsAgentResultMaxBytes} {
+		bounded := boundOpsResult(wide, false, limit)
+		mcpCheck.True(t, len(bounded) <= limit, limit, len(bounded))
+		mcpCheck.Contains(t, string(bounded), "kite/truncated")
+		mcpCheck.True(t, len(wide) <= limit || !strings.Contains(string(bounded), "vendor/blob"))
+	}
 	after = callAttempts()
 	crashed := open(`{"ref":"interrupted"}`)
 	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='running',decided_at_ms=? WHERE id=?", time.Now().Add(-3*time.Minute).UnixMilli(), crashed.CallID)

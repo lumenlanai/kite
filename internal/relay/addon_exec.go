@@ -661,7 +661,10 @@ func (a *App) buildAddonOpsPreview(ctx context.Context, call opsCall, service mc
 	preview.QuoteRef, preview.ServerQuote = old.QuoteRef, old.ServerQuote
 	bindingVersion := []byte(strconv.FormatInt(active.binding.version(), 10))
 	if definition.PreviewTool == "" {
-		preview.Lines = a.opsCardLines(ctx, call, service, manifest, tool, args, *active, old)
+		preview.Lines, err = a.opsCardLines(ctx, call, service, manifest, tool, args, *active, old)
+		if err != nil {
+			return preview, err
+		}
 		preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, []byte(opsDigest([]byte(install.Version), bindingVersion, nil)))
 		return preview, nil
 	}

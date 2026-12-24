@@ -177,15 +177,19 @@ func testForwardedPlugin(t *testing.T, app *App, router *gin.Engine) {
 func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *wsConn) {
 	t.Helper()
 	const board = `"boardId":{"type":"string"}`
-	serveSignedAddonFixture(t, app, "official", "2.0.0", `,"description":{"zh":"总入口","en":"One entry"},"forwards":{"main":{"tool":"call_tool","nameField":"name","argumentsField":"arguments"}}`,
+	serveSignedAddonFixture(t, app, "official", "2.0.0", `,"description":{"zh":"总入口","en":"One entry"},"forwards":{"main":{"tool":"call_tool","nameField":"name","argumentsField":"arguments"}},
+			"connect":{"site":{"id":"hubsite","name":{"en":"Hub"}},"methods":[{"id":"token","type":"secret","label":{"en":"Token"},"credentialType":"api_token",
+			"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+			"delivery":{"mode":"proxy","hosts":["hubtwo.example"],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`,
 		addonFixtureOptions{name: "hubtwo", prefix: "hubtwo", protocol: "1.3",
 			servers: `{"main":{"type":"streamable-http","url":"https://hubtwo.example/mcp"}}`,
 			assets:  map[string][]byte{"skills/hubtwo/SKILL.md": []byte("# Hub\n")},
-			tools: `{"get_board":{"server":"main","risk":"read","upstream":"v_get","inputSchema":{"type":"object","properties":{` + board + `},"required":["boardId"]},"label":{"en":"Board"}},
+			tools: `{"ping":{"server":"main","risk":"read","role":"health","upstream":"v_ping","inputSchema":{"type":"object"},"label":{"en":"Ping"}},
+				"get_board":{"server":"main","risk":"read","upstream":"v_get","inputSchema":{"type":"object","properties":{` + board + `},"required":["boardId"]},"label":{"en":"Board"}},
 				"remove_rule":{"server":"main","risk":"write","confirmWrite":true,"upstream":"v_remove","subject":{"tool":"get_board","path":"rules[code={code}].text"},
 					"inputSchema":{"type":"object","properties":{` + board + `,"code":{"type":"string"}}},"label":{"en":"Remove a rule"}},
 				"retitle":{"server":"main","risk":"write","confirmWrite":true,"upstream":"v_retitle","label":{"en":"Retitle"},
-					"inputSchema":{"type":"object","properties":{` + board + `,"title":{"type":"string","title":"New title"},"note":{"type":"string","description":"Why. More."},"force":{"type":"boolean","title":"Force"}}}}}`})
+					"inputSchema":{"type":"object","properties":{` + board + `,"title":{"type":"string","title":"New title"},"note":{"type":"string","description":"Why. More."},"force":{"type":"boolean","title":"Force"},"password":{"type":"string","title":"Password"}}}}}`})
 	rule := "Ship only\nafter review"
 	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
@@ -206,6 +210,9 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 			return (&signInProvider{tools: []string{"call_tool"}}).RoundTrip(request)
 		}
 		name, id := in.Params.Arguments.Name, in.Params.Arguments.Arguments.BoardID
+		if id == "lapsed" {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
+		}
 		result := gin.H{"content": []gin.H{{"type": "text", "text": "done"}}, "structuredContent": gin.H{"rules": []gin.H{{"code": "R1", "text": rule}}}}
 		code := map[string]string{"v_get archived": "board_archived", "v_get gone": "not_found", "v_remove locked": "rule_locked"}[name+" "+id]
 		if code != "" {
@@ -214,7 +221,11 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 		return signInReply(http.StatusOK, gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
 	})
 	hub := installOfficialFixture(t, router, "hubtwo")
+	connected := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins/"+hub.InstallID+"/connection/secret",
+		gin.H{"methodId": "token", "name": "hub", "fields": gin.H{"token": "hub-key-fixture"}})
+	mcpCheck.Equal(t, http.StatusOK, connected.Code, connected.Body.String())
 	awaitAddonActive(t, app, hub.InstallID)
+	app.audit = NewMemAudit(64)
 	agent := func(method string, args any) string {
 		reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", method, args)
 		if call, ok := args.(wire.MCPServicesCall); ok {
@@ -231,6 +242,7 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(),
 			"SELECT code FROM ops_calls WHERE service_id=? AND status='failed' AND code=? LIMIT 1", hub.ServiceID, want).Scan(&code))
 	}
+	call("get_board", `{"boardId":"b1"}`)
 	for id, code := range map[string]string{"archived": "board_archived", "gone": "not_found"} {
 		answer := call("get_board", `{"boardId":"`+id+`"}`)
 		for _, part := range []string{`"isError":true`, "refused: " + code, "ask an owner", "以下内容来自第三方服务"} {
@@ -239,6 +251,13 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 	}
 	recorded("ops_upstream_rejected")
 	recorded("not_found")
+	var audited []string
+	for _, event := range app.audit.Query(AuditQuery{Kind: "mcp.tool.call", Target: hub.ServiceID, Limit: 8}) {
+		var detail struct{ Code string }
+		mcpCheck.NoError(t, json.Unmarshal([]byte(event.Detail), &detail))
+		audited = append(audited, event.Result+" "+detail.Code)
+	}
+	mcpCheck.ElementsMatch(t, []string{"ok ok", "denied ops_upstream_rejected", "denied not_found"}, audited)
 
 	card := func(tool, args string) wire.OpsNeedsConfirmation {
 		var out struct {
@@ -255,6 +274,22 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 	mcpCheck.Equal(t, []wire.LocalText{{ZH: "Why：tidy", EN: "Why: tidy"}, {ZH: "New title：Next up", EN: "New title: Next up"}},
 		card("retitle", `{"boardId":"b1","title":"Next\nup","note":"tidy","force":true}`).Preview.Lines)
 
+	// Nothing shaped like a key reaches a card or its record, wherever it came from.
+	leak, was := "ghp_"+strings.Repeat("a1B2", 9), rule
+	rule = "Rotate " + leak
+	for _, opened := range []wire.OpsNeedsConfirmation{card("retitle", `{"boardId":"b1","title":"use `+leak+`","password":"open sesame"}`),
+		card("remove_rule", `{"boardId":"b1","code":"R1"}`)} {
+		stored, err := app.opsCalls().get(t.Context(), opened.CallID)
+		mcpCheck.NoError(t, err)
+		shown, err := json.Marshal(opened.Preview.Lines)
+		mcpCheck.NoError(t, err)
+		for _, text := range []string{string(shown), string(stored.Preview)} {
+			mcpCheck.NotContains(t, text, "ghp_a1B2")
+			mcpCheck.NotContains(t, text, "sesame")
+		}
+	}
+	rule = was
+
 	about := []wire.LocalText{{ZH: "要处理的是：「Ship only after review」", EN: `This is about: "Ship only after review"`}}
 	pending := card("remove_rule", `{"boardId":"locked","code":"R1"}`)
 	mcpCheck.Equal(t, about, pending.Preview.Lines)
@@ -266,6 +301,10 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 	for _, part := range []string{"refused: rule_locked", "ask an owner", "Ship only after review", `"status":"failed"`} {
 		mcpCheck.Contains(t, later, part)
 	}
+	// A connection that ends during the read leaves no card nobody could carry out.
+	lapsed := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+		wire.MCPServicesCall{Name: "hubtwo_remove_rule", Arguments: json.RawMessage(`{"boardId":"lapsed","code":"R1"}`)})
+	mcpCheck.Equal(t, "mcp_binding_expired", lapsed.ErrorCode, string(lapsed.Data))
 }
 
 // sharedClientFixture is a deployment that registered one client with the

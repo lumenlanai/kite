@@ -23,8 +23,9 @@ func opsRelayed(err error) bool {
 }
 
 // boundOpsResult keeps a result within limit bytes: the note on where it came
-// from, as much of the text as fits, and a note that there is more. It works on
-// a result whose credentials are already hidden, so a cut cannot expose one.
+// from, as much of the text as fits, and a note that there is more. Of _meta
+// only our own mark stays. It works on a result whose credentials are already
+// hidden, so a cut cannot expose one.
 func boundOpsResult(result json.RawMessage, en bool, limit int) json.RawMessage {
 	if len(result) <= limit {
 		return result
@@ -36,7 +37,6 @@ func boundOpsResult(result json.RawMessage, en bool, limit int) json.RawMessage 
 		} `json:"content"`
 		Structured json.RawMessage `json:"structuredContent"`
 		IsError    bool            `json:"isError"`
-		Meta       map[string]any  `json:"_meta"`
 	}
 	_ = json.Unmarshal(result, &envelope)
 	locale := agenttext.ZH
@@ -57,13 +57,8 @@ func boundOpsResult(result json.RawMessage, en bool, limit int) json.RawMessage 
 	if text == "" {
 		text = string(envelope.Structured)
 	}
-	meta := envelope.Meta
-	if meta == nil {
-		meta = make(map[string]any)
-	}
-	meta["kite/truncated"] = true
 	note := agenttext.T(locale, "mcp.result.partial", agenttext.P{"bytes": strconv.Itoa(len(result))})
-	build := func(part string) json.RawMessage {
+	build := func(source, part string) json.RawMessage {
 		content := make([]map[string]any, 0, 3)
 		for _, block := range []string{source, part, note} {
 			if block != "" {
@@ -73,7 +68,7 @@ func boundOpsResult(result json.RawMessage, en bool, limit int) json.RawMessage 
 		body := map[string]any{
 			"content":           content,
 			"structuredContent": map[string]any{"truncated": true, "originalBytes": len(result)},
-			"_meta":             meta,
+			"_meta":             map[string]any{"kite/truncated": true},
 		}
 		if envelope.IsError {
 			body["isError"] = true
@@ -85,8 +80,14 @@ func boundOpsResult(result json.RawMessage, en bool, limit int) json.RawMessage 
 		return bounded
 	}
 	// Escaping makes the encoded size differ from the text's, so it is measured.
-	kept := sort.Search(min(len(text), limit), func(i int) bool { return len(build(opsTextPrefix(text, i+1))) > limit })
-	return build(opsTextPrefix(text, kept))
+	fit := func(text string, size func(string) int) string {
+		kept := sort.Search(min(len(text), limit), func(i int) bool { return size(opsTextPrefix(text, i+1)) > limit })
+		return opsTextPrefix(text, kept)
+	}
+	if len(build(source, "")) > limit {
+		return build(fit(source, func(head string) int { return len(build(head, "")) }), "")
+	}
+	return build(source, fit(text, func(part string) int { return len(build(source, part)) }))
 }
 
 // opsTextPrefix is at most n bytes of text, ending on a whole character.
