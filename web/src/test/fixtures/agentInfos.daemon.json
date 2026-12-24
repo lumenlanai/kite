@@ -574,8 +574,8 @@
     "selfInstall": true,
     "installState": "absent",
     "installPlan": {
-      "downloadBytes": 261920857,
-      "diskBytes": 1065395290
+      "downloadBytes": 261920402,
+      "diskBytes": 1065398737
     },
     "installVersion": "0.2.1-rc.2",
     "installSource": "managed"

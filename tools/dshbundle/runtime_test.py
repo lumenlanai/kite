@@ -84,7 +84,8 @@ class RuntimeTests(unittest.TestCase):
 
     def test_dsh_patch_rejects_lock_drift(self):
         lock = r.read_json(r.LOCK)
-        for bad in [[], [{'file': 'patches/dsh-acp-failure-data.patch', 'sha256': '0' * 64}]]:
+        first, second = lock['patches']
+        for bad in [[], [first], [second], [second, first], [first, {**second, 'sha256': '0' * 64}]]:
             candidate = copy.deepcopy(lock)
             candidate['patches'] = bad
             with self.subTest(patches=bad), self.assertRaisesRegex(ValueError, 'patch lock mismatch'):
