@@ -789,6 +789,7 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 	defer func() {
 		unlockLifecycle()
 		unlockMachine()
+		a.confirmPermissionResume(event.SessionID)
 		if !resume {
 			a.upgradeScheduler.completeStart(inbox.MachineID)
 		}
