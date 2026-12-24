@@ -153,7 +153,7 @@ func (p *ProcSupervisor) startupVerdict(ps *ptySession, id string) (out txOutcom
 }
 
 // settleStartupVerdict 把 startupVerdict 的结论记进账本并回报；没能确认的照常留着等迟到的记录。
-func (p *ProcSupervisor) settleStartupVerdict(ps *ptySession, cmd wire.TermDeliver, e *deliveryEntry, out txOutcome, save func() error) wire.TermDelivered {
+func (p *ProcSupervisor) settleStartupVerdict(ps *ptySession, cmd wire.TermDeliver, e *deliveryEntry, out txOutcome, save func() error, opts deliverOpts) wire.TermDelivered {
 	delete(ps.eraseRetries, cmd.DeliveryID)
 	advanceDelivery(e, out.outcome, out.reason, p.deliveryTime(), out.outcome == wire.DeliverDelivered)
 	e.Stage, e.Text, e.TerminalAt = "entered", "", p.deliveryTime()
@@ -163,7 +163,8 @@ func (p *ProcSupervisor) settleStartupVerdict(ps *ptySession, cmd wire.TermDeliv
 	}
 	res := e.report(cmd.SessionID)
 	res.NotSubmitted = out.notSubmitted
-	p.watchDAB1DeliveryPair(ps, cmd, e.Generation, out.outcome, out.reason, e.Via)
+	gen, via := e.Generation, e.Via
+	opts.startWatch(func() { p.watchDAB1DeliveryPair(ps, cmd, gen, out.outcome, out.reason, via) })
 	return res
 }
 

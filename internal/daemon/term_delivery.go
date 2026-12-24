@@ -21,7 +21,20 @@ func (p *ProcSupervisor) deliverOnce(cmd wire.TermDeliver, admitted ...func()) w
 	return p.deliverOnceOpts(cmd, deliverOpts{}, admitted...)
 }
 
-type deliverOpts struct{ noHook bool }
+type deliverOpts struct {
+	noHook bool
+	// watch 非空时配对观察不在事务里起，交给调用方在发出本次回执之后起。
+	watch *func()
+}
+
+// startWatch 起配对观察。观察会自己发后续回执，起早了会抢在本次回执前面，把后到的结果盖掉。
+func (o deliverOpts) startWatch(start func()) {
+	if o.watch != nil {
+		*o.watch = start
+		return
+	}
+	start()
+}
 
 func (p *ProcSupervisor) deliverNoHook(cmd wire.TermDeliver) wire.TermDelivered {
 	return p.deliverOnceOpts(cmd, deliverOpts{noHook: true})
@@ -208,7 +221,7 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 	}
 	if at >= 0 {
 		if out, done := p.startupVerdict(ps, cmd.DeliveryID); done {
-			return p.settleStartupVerdict(ps, cmd, &ledger.Entries[at], out, save)
+			return p.settleStartupVerdict(ps, cmd, &ledger.Entries[at], out, save, opts)
 		}
 	}
 	if hookJoin {
@@ -387,7 +400,8 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 		res.Via = "command"
 	}
 	if !commandVia && (out.outcome == wire.DeliverWritten || out.outcome == wire.DeliverNotConfirmed || out.outcome == wire.DeliverDelivered) {
-		p.watchDAB1DeliveryPair(ps, cmd, e.Generation, out.outcome, out.reason, res.Via)
+		gen, via := e.Generation, res.Via
+		opts.startWatch(func() { p.watchDAB1DeliveryPair(ps, cmd, gen, out.outcome, out.reason, via) })
 	}
 	return res
 }
@@ -767,8 +781,9 @@ func (q *termDeliveryQueue) work(l *RelayLink, sid string) {
 			continue
 		}
 		result := make(chan wire.TermDelivered, 1)
+		var watch func()
 		if !l.sup.promptOrder.submit(sid, true, func() {
-			result <- l.sup.deliverOnce(cmd, func() { l.noteTurnStarted(wire.TurnStarted{SessionID: sid, Generation: cmd.Generation}) })
+			result <- l.sup.deliverOnceOpts(cmd, deliverOpts{watch: &watch}, func() { l.noteTurnStarted(wire.TurnStarted{SessionID: sid, Generation: cmd.Generation}) })
 		}) {
 			l.emitDelivery(wire.TermDelivered{SessionID: sid, DeliveryID: cmd.DeliveryID, Outcome: "failed", Reason: "queue_full"})
 			q.mu.Lock()
@@ -809,6 +824,9 @@ func (q *termDeliveryQueue) work(l *RelayLink, sid string) {
 			if !expiredJoin {
 				l.emitDelivery(res)
 			}
+		}
+		if watch != nil {
+			watch() // 要在 waitWritten 之前：它等的终态由观察写进账本
 		}
 		q.mu.Lock()
 		q.last[sid+"\x00"+cmd.DeliveryID] = res
