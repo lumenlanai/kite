@@ -970,11 +970,14 @@ func testCloudPlatformPackage(t *testing.T) {
 	_, err = app.upgradeAddon(t.Context(), "user-alice", id, "1.1.0", "", true)
 	mcpCheck.NoError(t, err)
 	<-preparing
+	before, err := app.addons.getInstall(t.Context(), id)
+	mcpCheck.NoError(t, err)
 	app.addons.runnerHealthy = false
 	mcpCheck.True(t, app.checkAddonRunner(t.Context(), time.Now()))
 	pending, err := app.addons.getInstall(t.Context(), id)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "1.1.0", pending.PendingVersion.String, pending.Code.String)
+	mcpCheck.Equal(t, before.PrepareID.String, pending.PrepareID.String, "the runner was asked a second time")
 	release()
 	for deadline := time.Now().Add(10 * time.Second); pending.Version != "1.1.0"; time.Sleep(20 * time.Millisecond) { // poll-ok: the installed version
 		if time.Now().After(deadline) {
