@@ -261,7 +261,11 @@ func TestAppDataConflict(t *testing.T) {
 	// A repeated field name cannot carry a secret past the checks: what is kept
 	// is what was checked, with numbers as written.
 	mcpCheck.Equal(t, wire.AppErrSecretContent, set("journal", "dup", json.RawMessage(`{"a":1,"a":{"password":"x"}}`), 1))
-	mcpCheck.Equal(t, "", set("journal", "dup", json.RawMessage(`{"a":{"password":"x"},"a":9007199254740993}`), 1))
+	// The database folds repeated names by itself; the write's own reply would not.
+	dup := agent(sessiontools.SetAppData, gin.H{"app": "journal", "key": "dup", "expectedVersion": 1,
+		"value": json.RawMessage(`{"a":{"password":"x"},"a":9007199254740993}`)})
+	mcpCheck.Equal(t, "", dup.ErrorCode)
+	mcpCheck.NotContains(t, string(dup.Data), "password")
 	mcpCheck.Contains(t, stored("journal"), `"dup":{"a":9007199254740993}`)
 
 	audit, err := json.Marshal(app.audit.Query(AuditQuery{Actor: "user-alice", MaxRows: 200}))
