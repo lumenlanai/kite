@@ -167,6 +167,9 @@
       "name": "kite_get_dispatch_policy"
     },
     {
+      "name": "kite_get_linked_work"
+    },
+    {
       "name": "kite_get_machine_enrollment"
     },
     {
