@@ -108,7 +108,7 @@ func TestWorkspaceImageRuntimeReady(t *testing.T) {
 		t.Fatalf("workspace runtime is not ready: state=%s code=%s detail=%+v", item.State, item.Code, item.Detail)
 	}
 
-	pool, reason := newRuntimeKeyPool()
+	pool, reason, _ := newRuntimeKeyPool()
 	if pool == nil {
 		t.Fatalf("workspace runtime key pool unavailable: %s", reason)
 	}

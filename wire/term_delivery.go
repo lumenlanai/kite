@@ -109,6 +109,9 @@ const (
 const (
 	// DeliverReasonSubmitNotTaken：回车按满次数仍没被收下，daemon 擦除本条、还原用户草稿。
 	DeliverReasonSubmitNotTaken = "submit_not_taken"
+	// DeliverReasonStartUnconfirmed 挂在 not_confirmed 上：对话刚启动，贴进去的字几次都没见到、也没按过回车。
+	// 字可能稍后才出现在输入框里，请用户先看终端，不直接重发。
+	DeliverReasonStartUnconfirmed = "start_unconfirmed"
 	// DeliverReasonTurnMarkUnavailable：relay 有界重试后仍落不下轮次标记。
 	DeliverReasonTurnMarkUnavailable = "turn_mark_unavailable"
 	// DeliverReasonSessionInterrupted：这一轮被停下了，在途的并入项没送到（可以重发）。

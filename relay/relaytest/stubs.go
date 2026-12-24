@@ -32,6 +32,7 @@ type ContainerProvider struct {
 	FailOnce         error
 	failedRef        containerprovider.Reference
 	Egress           string
+	OnDelete         func() // runs while a deletion is in progress
 }
 
 func (p *ContainerProvider) Create(_ context.Context, r containerprovider.Request) (containerprovider.Reference, error) {
@@ -46,6 +47,9 @@ func (p *ContainerProvider) Create(_ context.Context, r containerprovider.Reques
 func (p *ContainerProvider) EgressIP(ip string) bool { return ip != "" && ip == p.Egress }
 
 func (p *ContainerProvider) Delete(_ context.Context, ref containerprovider.Reference) error {
+	if p.OnDelete != nil {
+		p.OnDelete()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.deletes++

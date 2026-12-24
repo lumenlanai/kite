@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,6 +167,99 @@ func TestClaudeNativeOptionsReadback(t *testing.T) {
 		if started.RuntimeOptions == nil || started.RuntimeOptions.Effort != "medium" || started.RuntimeOptions.Source != "user_switch" {
 			t.Fatalf("stale reconnect readback: %+v", started)
 		}
+	}
+}
+
+// 在终端的确认框里换了权限档：记录里读到什么就上报什么，每次变化恰好一帧；续接挂上的旧记录不算数。
+// 记录文件被换掉之后照样读得回，换之前报过的轮次不再报一遍。
+func TestClaudePermissionReadback(t *testing.T) {
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
+	const sid, vendor = "s-permission", "claude-code"
+	var mu sync.Mutex
+	var got, turns []string
+	sup := NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) {
+		var ev wire.SessionRuntimeOptions
+		var turn wire.ConvTurn
+		if f.Type == wire.TypeConvTurn && f.Decode(&turn) == nil {
+			mu.Lock()
+			defer mu.Unlock()
+			turns = append(turns, turn.TurnKey+" "+turn.State)
+			return
+		}
+		if f.Type != wire.TypeSessionRuntimeOptions || f.Decode(&ev) != nil || ev.Options.PermissionTracked == nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, fmt.Sprintf("%s %v", ev.Options.PermissionLive, *ev.Options.PermissionTracked))
+	}, nil, zap.NewNop())
+	ps := &ptySession{sessionID: sid, sup: sup}
+	ps.configureConv(vendor)
+	meta := sessionMeta{vendor: vendor, permissionMode: "manual"}
+	sup.sessions[sid], sup.sessMeta[sid] = ps, meta
+	if err := sup.bindArbiterRun(sid, vendor, "run-permission", ""); err != nil {
+		t.Fatal(err)
+	}
+	sup.prepareRuntimeOptions(sid, meta, false, true)
+	path := filepath.Join(t.TempDir(), "native.jsonl")
+	tail := &claudeTodoTailer{sup: sup, sess: ps, sessionID: sid, state: newClaudeTodoState(), usageTail: &usageTranscriptTail{nativeTail: nativeTail{path: path}}}
+	write := func(flag int, rows ...string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|flag, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString(strings.Join(rows, "\n") + "\n")
+		_ = f.Close()
+		if tail.path == "" {
+			tail.attach(path)
+		}
+		tail.drainAndEmit()
+		ps.flushConvLines(true)
+	}
+	seen := func() (modes, reported []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got), slices.Clone(turns)
+	}
+	prompt := func(uuid, parent, mode string, at time.Time) string {
+		return fmt.Sprintf(`{"parentUuid":%s,"isSidechain":false,"promptId":"p-%s","type":"user","message":{"role":"user","content":"继续"},"uuid":%q,"timestamp":%q,"permissionMode":%q,"origin":{"kind":"human"},"userType":"external"}`,
+			parent, uuid, uuid, at.UTC().Format(time.RFC3339Nano), mode)
+	}
+	line := func(mode string) string {
+		return fmt.Sprintf(`{"type":"permission-mode","permissionMode":%q,"sessionId":"native-permission"}`, mode)
+	}
+	ended := func(uuid, parent string, at time.Time) string {
+		return fmt.Sprintf(`{"parentUuid":%q,"isSidechain":false,"type":"system","subtype":"turn_duration","durationMs":1000,"uuid":%q,"timestamp":%q,"isMeta":false}`,
+			parent, uuid, at.UTC().Format(time.RFC3339Nano))
+	}
+	old := prompt("u0", "null", "bypassPermissions", time.Now().Add(-time.Hour))
+	oldEnd := ended("d0", "u0", time.Now().Add(-59*time.Minute))
+	asked := prompt("u1", `"d0"`, "default", time.Now().Add(time.Second))
+	for _, row := range []string{
+		old, oldEnd, line("bypassPermissions"),
+		asked, line("default"),
+		line("auto"), line("auto"),
+		line("default"),
+		line("someFutureMode"),
+	} {
+		write(os.O_APPEND, row)
+	}
+	want, wantTurns := []string{"manual true", "auto true", "manual true", " false"}, []string{"u1 running"}
+	if modes, reported := seen(); !slices.Equal(modes, want) || !slices.Equal(reported, wantTurns) {
+		t.Fatalf("权限读回 = %q，应为 %q；上报的轮次 = %q，应为 %q", modes, want, reported, wantTurns)
+	}
+	write(os.O_TRUNC, old, oldEnd, asked, line("auto"))
+	if modes, reported := seen(); !slices.Equal(modes, want) || !slices.Equal(reported, wantTurns) {
+		t.Fatalf("重读旧记录不该再上报：权限 = %q，轮次 = %q", modes, reported)
+	}
+	write(os.O_APPEND, line("plan"))
+	if modes, _ := seen(); !slices.Equal(modes, append(want, "plan true")) {
+		t.Fatalf("记录换过之后的权限读回 = %q", modes)
+	}
+	write(os.O_APPEND, ended("d1", "u1", time.Now().Add(2*time.Second)), prompt("u2", `"d1"`, "plan", time.Now().Add(3*time.Second)))
+	if _, reported := seen(); !slices.Equal(reported, append(wantTurns, "d1 done", "u2 running")) {
+		t.Fatalf("记录换过之后新的轮次应照常各报一次：%q", reported)
 	}
 }
 

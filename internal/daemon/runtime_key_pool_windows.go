@@ -9,8 +9,9 @@ import "github.com/lumenlanai/kite/kit/secretmem"
 // GetTickCount64 API alone is not evidence of the sleep gate passing.
 const windowsRuntimeKeySleepVerified = false
 
-func newRuntimeKeyPool() (*secretmem.Pool, string) {
-	return windowsRuntimeKeyPool(realSecretClock{}, windowsRuntimeKeySleepVerified)
+func newRuntimeKeyPool() (*secretmem.Pool, string, error) {
+	pool, reason := windowsRuntimeKeyPool(realSecretClock{}, windowsRuntimeKeySleepVerified)
+	return pool, reason, nil
 }
 
 func windowsRuntimeKeyPool(clock secretClock, sleepVerified bool) (*secretmem.Pool, string) {

@@ -6,7 +6,7 @@ import { AUTO_CONTINUE, baseName } from '../components/chat/chatTypes'
 import type { DeliveryAttachment } from '../api/convApi'
 import type { DeliveryRecord } from './deliveryModel'
 import type { DeliveredOn } from '../wire/events'
-import { DELIVER_REASON_WAITING_TOOL } from '../wire/events'
+import { DELIVER_REASON_START_UNCONFIRMED, DELIVER_REASON_WAITING_TOOL } from '../wire/events'
 import { FORCE_NOT_STOPPED_REASON, deliveryUi, isNativeQueuedReason, isShellRunning, isWrittenWithdrawable, responseDeliveryState, showLocalBubble } from './deliveryModel'
 import type { ConvAttachment, ConvItem, ConvLive } from '../wire/events'
 import { legacySentClass } from '../components/chat/chatNoticeText'
@@ -355,7 +355,7 @@ export function withLocalDeliveries(entries: ChatEntry[], records: readonly Deli
       source: 'kite',
       sender: senderOfRecord(record),
       delivery: deliveryStateOf(record, now, deliveredOn),
-      ...(record.reason && (record.state === 'failed' || record.outcome === 'failed' || record.reason === FORCE_NOT_STOPPED_REASON || record.reason === DELIVER_REASON_WAITING_TOOL || isShellRunning(record)) ? { deliveryReason: record.reason } : {}),
+      ...(record.reason && (record.state === 'failed' || record.outcome === 'failed' || record.reason === FORCE_NOT_STOPPED_REASON || record.reason === DELIVER_REASON_WAITING_TOOL || record.reason === DELIVER_REASON_START_UNCONFIRMED || isShellRunning(record)) ? { deliveryReason: record.reason } : {}),
       ...(record.queuedUntil && isNativeQueuedReason(record.reason) ? { queuedUntil: record.queuedUntil } : {}),
       deliveryId: record.deliveryId,
       ...(isWrittenWithdrawable(record, now) ? { writtenWithdrawable: true } : {}),
