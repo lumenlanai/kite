@@ -155,7 +155,7 @@ func (a *App) runBotHeadless(ctx context.Context, b botRow, r botRunRow, cap wir
 		cost = &micros
 	}
 	if err == nil {
-		if cost != nil && b.Limits.RunUSDMicros > 0 && *cost > b.Limits.RunUSDMicros {
+		if total := botAddCost(r.CostUSDMicros, cost); total != nil && b.Limits.RunUSDMicros > 0 && *total > b.Limits.RunUSDMicros {
 			_ = a.finishBotRun(ctx, r, "failed", "bot_limit_reached", "", cost, result.UnappliedOptions, now)
 			return
 		}
@@ -178,7 +178,7 @@ func (a *App) runBotHeadless(ctx context.Context, b botRow, r botRunRow, cap wir
 	}
 	if result.Status == "" || result.Status == wire.RemoteStatusError {
 		if botRetryable(reason) && r.Attempt < r.MaxAttempts {
-			_ = a.retryBotRun(ctx, r, reason, now, false)
+			_ = a.retryBotRun(ctx, r, reason, cost, now, false)
 			return
 		}
 	}
@@ -226,6 +226,19 @@ func (a *App) botPrompt(ctx context.Context, b botRow, r botRunRow, cap wire.Age
 	return prompt.String()
 }
 
+// botAddCost 把这一次尝试报回的花费加到运行已记的花费上；没报花费的尝试不改总数。
+func botAddCost(total, attempt *int64) *int64 {
+	if attempt == nil {
+		return total
+	}
+	sum := *attempt
+	if total != nil {
+		sum += *total
+	}
+	return &sum
+}
+
+// finishBotRun 的 cost 只是本次尝试的花费，累加只发生在状态真正迁移时。
 func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text string, cost *int64, unapplied []string, now time.Time) error {
 	var resultRef string
 	text = strings.TrimSpace(redact.String(text))
@@ -238,7 +251,7 @@ func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text
 	}
 	updated, changed, err := a.bots.casRun(ctx, r.Owner, r.RunID, r.State, state, func(current *botRunRow) {
 		current.Reason, current.UpdatedAt = reason, now
-		current.CostUSDMicros = cost
+		current.CostUSDMicros = botAddCost(current.CostUSDMicros, cost)
 		if current.StartedAt != nil {
 			current.DurationMs = max(1, now.Sub(*current.StartedAt).Milliseconds())
 		}
@@ -297,9 +310,9 @@ func (a *App) settleBotRun(ctx context.Context, r botRunRow) error {
 	return nil
 }
 
-func (a *App) retryBotRun(ctx context.Context, r botRunRow, reason string, now time.Time, relinquish bool) error {
+func (a *App) retryBotRun(ctx context.Context, r botRunRow, reason string, cost *int64, now time.Time, relinquish bool) error {
 	if r.Attempt >= r.MaxAttempts {
-		return a.finishBotRun(ctx, r, "failed", reason, "", nil, nil, now)
+		return a.finishBotRun(ctx, r, "failed", reason, "", cost, nil, now)
 	}
 	err := a.bots.transaction(ctx, nil, func(tx *sql.Tx) error {
 		b, err := a.bots.bot(ctx, tx, r.Owner, r.BotID, true)
@@ -315,6 +328,7 @@ func (a *App) retryBotRun(ctx context.Context, r botRunRow, reason string, now t
 			retry = now.Add(4 * time.Minute)
 		}
 		current.State, current.Reason, current.RetryAt, current.UpdatedAt = "retrying", reason, &retry, now
+		current.CostUSDMicros = botAddCost(current.CostUSDMicros, cost)
 		if relinquish && b.ActiveRunID == current.RunID {
 			b.ActiveRunID = ""
 			if err := a.bots.saveBot(ctx, tx, b); err != nil {
@@ -420,7 +434,7 @@ func (a *App) recoverBotRuns(ctx context.Context, now time.Time, takeover bool) 
 			if r.Carrier == "acp" {
 				a.endBotACPSession(r)
 			}
-			err = a.retryBotRun(ctx, r, "bot_daemon_lost", now, true)
+			err = a.retryBotRun(ctx, r, "bot_daemon_lost", nil, now, true)
 		}
 		if err != nil {
 			return err

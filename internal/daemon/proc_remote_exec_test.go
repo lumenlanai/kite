@@ -199,7 +199,11 @@ func TestRemoteAgentHeadlessNoSkipPermissions(t *testing.T) {
 	fake := filepath.Join(ws, "fakeclaude.sh")
 	// 桩要吐 claude 事件流里真正带结果的那一行（type=result），不是一坨裸 JSON——
 	// streamed 之后结果就不在老地方了，吐错地方的桩会把「取结果」这条路验成假绿。
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argvFile + "\necho '{\"type\":\"result\",\"result\":\"delegated-ok\"}'\n"
+	t.Setenv("KITE_DAEMON_TOKEN", "fake-daemon")
+	t.Setenv("GH_TOKEN", "fake-gh")
+	// 只记变量在不在，失败时也不把环境打出来。
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argvFile + "\necho \"${KITE_DAEMON_TOKEN:+daemon}${GH_TOKEN:+gh}\" > " +
+		filepath.Join(ws, "tokens.txt") + "\necho '{\"type\":\"result\",\"result\":\"delegated-ok\"}'\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -230,6 +234,26 @@ func TestRemoteAgentHeadlessNoSkipPermissions(t *testing.T) {
 			t.Fatalf("argv 缺 %q: %q", want, got)
 		}
 	}
+	assertAgentTokens := func() {
+		t.Helper()
+		tokens, err := os.ReadFile(filepath.Join(ws, "tokens.txt"))
+		if err != nil || string(tokens) != "gh\n" {
+			t.Fatalf("agent token variables = %q, %v", tokens, err)
+		}
+	}
+	assertAgentTokens()
+
+	// 自动任务：同样不带本机令牌，并且能搜网、读网页，不多给别的工具。
+	resp = l.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-auto", Agent: "claude", Prompt: "news",
+		PermissionMode: headlessPermissionAutomation})
+	if resp.Status != wire.RemoteStatusOK {
+		t.Fatalf("automation Status=%q Error=%q", resp.Status, resp.Error)
+	}
+	argv, err = os.ReadFile(argvFile)
+	if err != nil || !strings.Contains(string(argv), "--tools Read,Glob,Grep,WebSearch,WebFetch --allowedTools WebSearch,WebFetch ") {
+		t.Fatalf("automation argv = %q, %v", argv, err)
+	}
+	assertAgentTokens()
 }
 
 // TestRemoteAgentCodexArgv（[F 批]）：codex headless 委派 argv 含 `--skip-git-repo-check` +
