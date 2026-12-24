@@ -84,6 +84,8 @@ async function save() {
 .dc-asker::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ask-dot); vertical-align: 1px; }
 .dc-question { flex: none; margin: 0; font-size: 15px; font-weight: 600; line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; }
 .pc-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+/* 牌高是定死的，窄屏要滚：去处排在最前，不滚也看得到；没滚到的选项由「还有几项没选」拦着。 */
+.pc-body :deep(.apc-reach) { order: -1; }
 .pc-wait { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
 .pc-foot { flex: none; display: flex; align-items: center; gap: 8px; }
 .pc-faint { flex: 1 1 auto; min-width: 0; color: var(--ink-faint); font-size: 12px; }

@@ -332,8 +332,9 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
       await page.waitForTimeout(500)
       const shot = (x = '') => page.screenshot({ path: path.join(out, `scene-${name}${x}-${size}-${theme}-${lang}.png`) })
       const fixed = () => rects(page, FIXED)
-      const before = await fixed()
       await shot()
+      if (name === 'card') { check(await page.locator('.pc-body').evaluate((b) => [...b.querySelectorAll('.apc-reach')].every((e) => e.getBoundingClientRect().bottom <= b.getBoundingClientRect().bottom)), `${tag} 不滚动就看不到内容会去哪里`); await page.locator('.apc-row').last().scrollIntoViewIfNeeded() }
+      const before = await fixed()
       if (['install', 'card', 'dialog'].includes(name)) {
         for (const v of ['allow', 'deny']) { await page.locator(`.apc-row:nth-child(${v === 'allow' ? 1 : 2}) [data-v="${v}"]`).click(); await page.waitForTimeout(500) }
         check(same(before, await fixed()), `${tag} 逐项选择后有块挪了位`)
