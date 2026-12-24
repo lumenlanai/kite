@@ -661,19 +661,18 @@ func TestBotLeaderTakeoverAppliesCatchUpOnce(t *testing.T) {
 		t.Fatalf("result card %v/%v, notifications %+v %v", ok, err, notices, listErr)
 	}
 	// 能改文件的运行接管后直接判没跑成：叫停原电脑上的进程、一条通知、不再发请求。
+	// 另起一套应用：上面的场景还占着这台电脑的运行名额。
+	a, api, _, daemon = botTestApp(t, "2026-12-16T09:00:00Z")
 	writer := botTestCreate(t, api, "takeover write", wire.BotTrigger{Kind: "daily", Time: "09:30"}, "skip",
 		wire.BotLimits{RunMinutes: 5}, wire.BotDelivery{Notify: true})
-	writer.Files, writer.Brief = "write", "Clean takeover"
+	writer.Files = "write"
 	api.json(http.MethodPost, "/v1/bots/"+writer.BotID, botArguments{BotView: writer}, nil)
 	api.json(http.MethodPost, "/v1/bots/"+writer.BotID+"/try", map[string]string{"idemKey": "lost"}, &stale)
 	// 从真实入口开跑：请求发出去、还没回话时换了服务端。
-	collectDaemonFrames(daemon)
 	a.botsTick(t.Context())
 	var sent wire.RemoteAgentRequest
-	for !strings.Contains(sent.Prompt, "Clean takeover") {
-		if err := groupAwaitFrame(t, daemon, wire.TypeRemoteAgentRequest).Decode(&sent); err != nil {
-			t.Fatal(err)
-		}
+	if err := groupAwaitFrame(t, daemon, wire.TypeRemoteAgentRequest).Decode(&sent); err != nil {
+		t.Fatal(err)
 	}
 	botWaitForRun(t, a, stale.Run.RunID, "running")
 	collectDaemonFrames(daemon)
@@ -689,19 +688,13 @@ func TestBotLeaderTakeoverAppliesCatchUpOnce(t *testing.T) {
 			cancels++
 		}
 		var request wire.RemoteAgentRequest
-		if frame.Type == wire.TypeRemoteAgentRequest && frame.Decode(&request) == nil && strings.Contains(request.Prompt, "Clean takeover") {
+		if frame.Type == wire.TypeRemoteAgentRequest && frame.Decode(&request) == nil {
 			requests++
 		}
 	}
 	items, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.failed", time.Time{}, 20)
-	lost := 0
-	for _, item := range items {
-		if strings.Contains(item.Title+item.Body, "takeover write") {
-			lost++
-		}
-	}
-	if err != nil || cancels != 1 || requests != 0 || lost != 1 {
-		t.Fatalf("lost write run: cancels %d, requests %d, notifications %d (%v)", cancels, requests, lost, err)
+	if err != nil || cancels != 1 || requests != 0 || len(items) != 1 {
+		t.Fatalf("lost write run: cancels %d, requests %d, notifications %d (%v)", cancels, requests, len(items), err)
 	}
 }
 
