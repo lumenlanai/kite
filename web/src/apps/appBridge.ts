@@ -26,7 +26,7 @@ interface BridgeOptions {
   frame: HTMLIFrameElement
   installId: string
   view: string
-  /** 自带应用才能用 kite/host.open。 */
+  /** 自带应用才能用 kite/host.open；只有 app.permissions（看自己的权限）任何应用都能用。 */
   builtin: boolean
   api: Pick<typeof appsApi, 'call' | 'getCall' | 'getState' | 'putState'>
   hostVersion: string
@@ -73,6 +73,8 @@ const FAILED_RPC: Record<string, number> = {
   [APP_ERROR_CODES.decisionDeferred]: APP_RPC_CODES.deferred,
   [APP_ERROR_CODES.toolUndeclared]: APP_RPC_CODES.toolUndeclared,
   [APP_ERROR_CODES.notAllowed]: APP_RPC_CODES.notAllowed,
+  // 与「不能这样做」同一个数字码，靠 data.code 与 data.permission 区分：应用据此请用户去允许哪一项。
+  [APP_ERROR_CODES.permissionRequired]: APP_RPC_CODES.notAllowed,
   [APP_ERROR_CODES.opsNotAllowed]: APP_RPC_CODES.notAllowed,
   [APP_ERROR_CODES.unavailable]: APP_RPC_CODES.unavailable,
   [APP_ERROR_CODES.notFound]: APP_RPC_CODES.unavailable,
@@ -234,7 +236,9 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     if (got.status === 'needs_confirmation' && got.decision) got = await settleAfterCard(got.decision)
     if (closed) return undefined
     if (got.status === 'done') return got.result ?? {}
-    throw failure(got.code ?? APP_ERROR_CODES.toolFailed)
+    const code = got.code ?? APP_ERROR_CODES.toolFailed
+    const permission = code === APP_ERROR_CODES.permissionRequired ? (got.result as { structuredContent?: { permission?: unknown } } | undefined)?.structuredContent?.permission : undefined
+    throw failure(code, typeof permission === 'string' ? { permission } : {})
   }
 
   // 需要确认：宿主画卡，卡落定（同意 / 不同意 / 别处处理）后取结果；「稍后」则卡留在「等你决定」。
@@ -302,9 +306,11 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
   }
 
   async function hostOpen(params: Record<string, unknown>) {
-    if (!o.builtin) throw new RpcFailure(APP_RPC_CODES.notAllowed, APP_ERROR_CODES.notAllowed, o.errorText(APP_ERROR_CODES.notAllowed))
     const { target, ...rest } = params
-    const done = typeof target === 'string' ? o.hostOpen(target, rest) : null
+    // 看自己的权限：应用带来的参数一概不要，说的是哪个应用由宿主定。
+    const own = target === 'app.permissions'
+    if (!own && !o.builtin) throw new RpcFailure(APP_RPC_CODES.notAllowed, APP_ERROR_CODES.notAllowed, o.errorText(APP_ERROR_CODES.notAllowed))
+    const done = typeof target === 'string' ? o.hostOpen(target, own ? { installId: o.installId } : rest) : null
     if (!done) throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
     return await done
   }

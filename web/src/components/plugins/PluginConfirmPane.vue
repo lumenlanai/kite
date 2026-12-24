@@ -1,23 +1,28 @@
 <script setup lang="ts">
-// 卸载 / 移除 / 删除、更新、更改运行位置：设置 · 插件页签右栏里的确认视图，不另开确认框（设置本身已经是一层）。
+// 卸载 / 移除 / 删除、停用（有应用用着它时）、更新、更改运行位置：设置 · 插件页签右栏里的确认视图，不另开确认框（设置本身已经是一层）。
 // 主操作在设置弹框底栏（危险操作朱红），取消靠标题行返回按钮。
 import { computed, onMounted, ref } from 'vue'
+import { t, type MessageKey } from '../../i18n'
 import { lt } from '../../util/opsFormat'
+import type { LocalText } from '../../wire/events'
 import { isContentUpdate, pluginsApi, PluginUpdateChangedError, upgradeDiffLines, type PluginMachine, type PluginRunOn, type PluginView } from '../../api/plugins'
+import { effectText } from './dependency'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
 import { failureText, pname, pt } from './pluginText'
 import { pluginSay } from './pluginToast'
 
-export type ConfirmKind = 'uninstall' | 'upgrade' | 'runOn'
+export type ConfirmKind = 'uninstall' | 'disable' | 'upgrade' | 'runOn'
 const props = defineProps<{ kind: ConfirmKind; plugin: PluginView }>()
-const emit = defineEmits<{ back: []; done: [kind: ConfirmKind, plugin: PluginView | null]; changed: [plugin: PluginView] }>()
+const emit = defineEmits<{ back: []; done: [kind: ConfirmKind, plugin: PluginView | null, kept?: LocalText[]]; changed: [plugin: PluginView] }>()
 
 const p = computed(() => props.plugin)
 const name = computed(() => pname(p.value))
 const diff = computed(() => upgradeDiffLines(p.value))
 const hasDiff = computed(() => diff.value.length > 0 || !!p.value.availableDiff?.connectChanged)
+/** 办了以后会缺能力的应用。 */
+const affected = computed(() => (props.kind === 'upgrade' ? p.value.availableDiff?.affectedApps : props.kind === 'runOn' ? [] : p.value.usedBy) ?? [])
 /** 这个插件能选的运行位置（云端 / 电脑）；接口没给时两种都列。从文件夹装的只能回原来那台电脑。 */
 const options = computed<('cloud' | 'machine')[]>(() => { if (p.value.fromMachineId) return ['machine']; const o = p.value.permissions.runOptions.filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'); return o.length ? o : ['cloud', 'machine'] })
 const machines = ref<PluginMachine[]>([])
@@ -40,6 +45,7 @@ const title = computed(() => {
   if (props.kind === 'upgrade' && isContentUpdate(p.value)) return pt('plugins.confirm.upgradeContentTitle', { name: name.value })
   if (props.kind === 'upgrade') return pt('plugins.confirm.upgradeTitle', { name: name.value, from: p.value.version ?? '', to: p.value.availableVersion ?? '' })
   if (props.kind === 'runOn') return pt('plugins.confirm.runOnTitle', { name: name.value })
+  if (props.kind === 'disable') return pt('plugins.confirm.disableTitle', { name: name.value })
   return pt(`plugins.confirm.${verb.value}Title`, { name: name.value })
 })
 const unchanged = computed(() => props.kind === 'runOn' && runKind.value === p.value.runOn.kind && (runKind.value === 'cloud' || machine.value === p.value.runOn.machineId))
@@ -49,7 +55,8 @@ async function confirm() {
   busy.value = true
   failed.value = ''
   try {
-    if (props.kind === 'uninstall') { await pluginsApi.uninstall(p.value.installId); emit('done', 'uninstall', null) }
+    if (props.kind === 'uninstall') { const kept = await pluginsApi.uninstall(p.value.installId); emit('done', 'uninstall', null, kept) }
+    else if (props.kind === 'disable') emit('done', 'disable', await pluginsApi.setState(p.value.installId, 'disabled'))
     else if (props.kind === 'upgrade') emit('done', 'upgrade', await pluginsApi.upgrade(p.value))
     else {
       const to: PluginRunOn = runKind.value === 'machine' ? { kind: 'machine', machineId: machine.value, machineName: machines.value.find((m) => m.id === machine.value)?.name } : { kind: 'cloud' }
@@ -76,11 +83,12 @@ async function confirm() {
     <template v-if="kind === 'uninstall'">
       <p class="pcp-p">{{ pt(`plugins.confirm.uninstallBody.${p.kind}`) }}</p>
     </template>
+    <p v-else-if="kind === 'disable'" class="pcp-p">{{ pt('plugins.confirm.disableBody') }}</p>
     <template v-else-if="kind === 'upgrade'">
       <p class="pcp-p">{{ isContentUpdate(p) ? pt(hasDiff ? 'plugins.confirm.upgradeContentBody' : 'plugins.confirm.upgradeContentBodyPlain') : pt(hasDiff ? 'plugins.confirm.upgradeBody' : 'plugins.confirm.upgradeBodyPlain') }}</p>
       <ul v-if="hasDiff" class="wb-card pcp-diff" data-testid="plugin-diff">
         <li v-for="(d, i) in diff" :key="i" class="pcp-d">
-          <span class="wb-tag" :class="d.change === 'added' ? 'ok' : d.change === 'stricter' ? 'warn' : ''">{{ pt(`plugins.diff.${d.change}`) }}</span>
+          <span class="wb-tag" :class="d.change === 'added' ? 'ok' : d.change === 'stricter' || d.change === 'changed' ? 'warn' : ''">{{ pt(`plugins.diff.${d.change}`) }}</span>
           <span class="pcp-dl"><b>{{ lt(d.label) }}</b><small v-if="d.note">{{ lt(d.note) }}</small></span>
         </li>
         <li v-if="p.availableDiff?.connectChanged" class="pcp-d" data-testid="plugin-reconnect-after"><span class="wb-tag warn">{{ pt('plugins.sec.account') }}</span><span class="pcp-dl"><b>{{ pt('plugins.confirm.reconnect') }}</b></span></li>
@@ -90,13 +98,19 @@ async function confirm() {
       <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" :options="options" :machines="machines" />
       <p class="pcp-p pcp-faint">{{ pt('plugins.confirm.runOnBody') }}</p>
     </template>
+    <section v-if="affected.length" data-testid="plugin-affected">
+      <p class="pcp-p">{{ t(`apps.dep.affected.${kind}` as MessageKey) }}</p>
+      <ul class="wb-card pcp-diff pcp-apps">
+        <li v-for="a in affected" :key="a.installId" class="pcp-a"><b>{{ lt(a.name) }}</b><small>{{ effectText(a) }}</small></li>
+      </ul>
+    </section>
   </div>
   <PluginFoot>
     <span v-if="failed" class="pf-msg bad" role="alert">{{ failed }}</span>
     <button
       type="button" :class="kind === 'uninstall' ? 'danger' : 'primary'" :disabled="busy || unchanged || (kind === 'runOn' && runKind === 'machine' && !machine)" data-testid="plugin-confirm-go"
       @click="confirm"
-    >{{ kind === 'uninstall' ? pt(`plugins.act.${verb}`) : kind === 'upgrade' ? pt('plugins.act.upgrade') : pt('plugins.form.save') }}</button>
+    >{{ kind === 'uninstall' ? pt(`plugins.act.${verb}`) : kind === 'upgrade' ? pt('plugins.act.upgrade') : kind === 'disable' ? pt('plugins.act.disable') : pt('plugins.form.save') }}</button>
   </PluginFoot>
 </template>
 
@@ -106,6 +120,11 @@ async function confirm() {
 .pcp-faint { color: var(--ink-2); font-size: 12.5px; }
 .pcp-diff { margin: 0; padding: 0; list-style: none; background: var(--paper); }
 .pcp-d { display: grid; grid-template-columns: 4.5em minmax(0, 1fr); gap: 12px; align-items: start; padding: 10px 14px; border-top: 1px solid var(--line-2); }
+.pcp-apps { margin-top: 8px; }
+.pcp-a { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; padding: 10px 14px; border-top: 1px solid var(--line-2); font-size: 13px; color: var(--ink); }
+.pcp-a:first-child { border-top: 0; }
+.pcp-a b { font-weight: 600; }
+.pcp-a small { color: var(--ink-2); font-size: 12px; }
 .pcp-d:first-child { border-top: 0; }
 .pcp-d .wb-tag { justify-content: center; }
 .pcp-dl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

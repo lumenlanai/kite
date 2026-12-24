@@ -1,4 +1,4 @@
-// kite/host.open：应用请宿主打开宿主自己的界面（只给自带应用）。这里只开界面，不执行任何操作；
+// kite/host.open：应用请宿主打开宿主自己的界面（只给自带应用；app.permissions 任何应用可用）。这里只开界面，不执行任何操作；
 // 凭据、确认、报价都在宿主自己的弹框里完成，应用看不到。弹框关上之后才回包，回包里带「有没有改动」，应用据此重读。
 import { ref, type Ref } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
@@ -14,6 +14,7 @@ export type HostDialog =
   | { kind: 'connect'; catalogId: string; catalog: OpsCatalogEntry[]; replacement?: OpsConnection; credential?: OpsCredentialRef; done: (changed: boolean) => void }
   | { kind: 'join'; serverId: string; name: string; address: string; done: (changed: boolean) => void }
   | { kind: 'release'; serverId: string; name: string; done: (changed: boolean) => void }
+  | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }
 
 interface HostOpenDeps {
   push: (to: RouteLocationRaw) => void
@@ -79,6 +80,12 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
         const serverId = str(params.serverId)
         if (!serverId) return null
         return show((done) => ({ kind: 'release', serverId, name: str(params.name), done }))
+      }
+      case 'app.permissions': {
+        // 编号由宿主给（应用自己的那一个），应用带不进别的；已经开着一个弹框时不再叠一个。
+        const installId = str(params.installId)
+        if (!installId) return null
+        return dialog.value ? unchanged : show((done) => ({ kind: 'permissions', installId, done }))
       }
       default:
         return null

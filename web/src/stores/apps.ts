@@ -58,6 +58,11 @@ export const useAppsStore = defineStore('apps', () => {
     loaded.value = true
   }
 
+  /** 只换其中一项（刚改过权限的应用）。 */
+  function replacePlugin(p: PluginView) {
+    if (plugins.value) plugins.value = plugins.value.map((x) => (x.installId === p.installId ? p : x))
+  }
+
   const apps = computed(() => (plugins.value ?? []).map(entryOf).filter((a): a is AppEntry => !!a))
   const byName = (name: string) => apps.value.find((a) => a.name === name)
   const byInstall = (installId: string) => apps.value.find((a) => a.installId === installId)
@@ -98,5 +103,5 @@ export const useAppsStore = defineStore('apps', () => {
     return { ...p, home: name }
   }
 
-  return { plugins, loaded, load, saveNav, navWithShown, navWithHome, setPlugins, apps, ordered, navApps, homeApp, byName, byInstall, isShown, prefs }
+  return { plugins, loaded, load, saveNav, navWithShown, navWithHome, setPlugins, replacePlugin, apps, ordered, navApps, homeApp, byName, byInstall, isShown, prefs }
 })

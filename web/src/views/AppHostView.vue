@@ -16,13 +16,14 @@ import { pluginsLink } from '../components/plugins/pluginsLink'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import AppConfirmLayer from '../apps/AppConfirmLayer.vue'
 import AppHostDialogs from '../apps/AppHostDialogs.vue'
+import AppNotReady from '../apps/AppNotReady.vue'
 import { createAppBridge, type AppBridge, type BridgeStatus, type ConfirmOutcome } from '../apps/appBridge'
 import { hostStyleVariables, readDocumentThemeVar } from '../apps/hostStyles'
 import { useHostOpen } from '../apps/hostOpen'
 import { APP_ERROR_CODES, type OpsNeedsConfirmation } from '../wire/apps'
 import { lt } from '../util/opsFormat'
 
-type Block = 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left'
+type Block = 'notReady' | 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left'
 
 const route = useRoute()
 const router = useRouter()
@@ -87,6 +88,7 @@ async function open() {
   const a = app.value
   if (!a) { block.value = 'missing'; return }
   if (a.state === 'disabled' || a.state === 'revoked') { block.value = 'disabled'; return }
+  if (a.plugin.appState === 'blocked') { block.value = 'notReady'; return }
   const entry = a.plugin.app?.entry
   try {
     const ticket = await appsApi.openView(a.installId, entry ?? '')
@@ -107,6 +109,15 @@ async function open() {
   }
 }
 watch(name, () => { retriedTicket = false; void open() }, { immediate: true })
+// 要用到的插件还没准备好：隔几秒看一次（页面在前台时），准备好了自己打开应用。
+const look = () => { if (!document.hidden) void apps.load(true) }
+let lookTimer: ReturnType<typeof setInterval> | undefined
+watch(() => block.value === 'notReady', (on) => {
+  clearInterval(lookTimer)
+  if (on) { look(); lookTimer = setInterval(look, 4000) }
+})
+watch(() => block.value === 'notReady' && app.value?.plugin.appState !== 'blocked', (ok) => { if (ok) reopen() })
+onBeforeUnmount(() => clearInterval(lookTimer))
 
 // ── 通道 ──
 const ERR_KEYS: Record<string, MessageKey> = {
@@ -116,6 +127,7 @@ const ERR_KEYS: Record<string, MessageKey> = {
   decision_deferred: 'apps.err.decision_deferred',
   app_tool_undeclared: 'apps.err.app_tool_undeclared',
   app_not_allowed: 'apps.err.app_not_allowed',
+  app_permission_required: 'apps.err.app_permission_required',
   ops_not_allowed: 'apps.err.ops_not_allowed',
   app_unavailable: 'apps.err.app_unavailable',
   app_not_found: 'apps.err.app_unavailable',
@@ -307,7 +319,8 @@ const notice = computed(() => {
 
 <template>
   <div class="ah" data-testid="app-host">
-    <div v-if="notice" class="ah-empty" data-testid="app-notice" :data-block="block">
+    <AppNotReady v-if="block === 'notReady' && app" :app="app.title" :plugin="app.plugin" :here="here" @look="look" />
+    <div v-else-if="notice" class="ah-empty" data-testid="app-notice" :data-block="block">
       <p>{{ notice.text }}</p>
       <button type="button" class="wb-btn" data-testid="app-notice-go" @click="notice.run()">{{ notice.go }}</button>
     </div>

@@ -94,6 +94,13 @@ export interface PluginDiff {
   affectedApps?: PluginAffectedApp[]
 }
 
+/** 卸载的结果；keptPlugins 是应用用到、仍然装着的插件。 */
+export interface PluginRemoved {
+  installId: string
+  removed: boolean
+  keptPlugins?: LocalText[]
+}
+
 export interface PluginDependencyRef {
   plugin: string
   name: LocalText

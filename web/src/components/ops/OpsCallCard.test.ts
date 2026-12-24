@@ -16,6 +16,7 @@ import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
 import { dismissToast, useToasts } from '../../composables/useToast'
 import { useDecisionsStore } from '../../stores/decisions'
 import OpsCallCard from './OpsCallCard.vue'
+import { pluginsApi, type PluginView } from '../../api/plugins'
 
 const card = (who: OpsActor): DecisionView => ({
   id: 'mx_1', kind: 'ops_call', status: 'pending', question: '', asker: { kind: 'agent', name: who.name }, createdAt: '2026-12-07T09:00:00Z', expiresAt: '2026-12-08T09:00:00Z',
@@ -47,7 +48,7 @@ describe('运维确认卡的自动来源', () => {
   })
 })
 
-it('请你连接插件账号的卡：说清是哪家的账号，「去连接」到那个插件的连接账号', async () => {
+it('要你连接账号、选应用权限的卡：前者去那个插件的连接账号，后者逐项选完才能保存，都不走普通答复', async () => {
   const decision = card({ kind: 'agent', name: 'Codex' })
   Object.assign(decision.opsCall!, { kind: 'connect', installId: 'ad_board', serviceName: '看板助手', connectSite: { zh: '云帆', en: 'Sailboard' } })
   const w = mount(OpsCallCard, { props: { decision } })
@@ -59,6 +60,24 @@ it('请你连接插件账号的卡：说清是哪家的账号，「去连接」�
   decision.opsCall!.connectMethod = 'token'
   await mount(OpsCallCard, { props: { decision } }).find('[data-testid="ops-call-connect"]').trigger('click')
   expect(push).toHaveBeenLastCalledWith({ path: '/', query: { settings: 'plugins', plugin: 'ad_board', open: 'connect', cred: 'vi_1', method: 'token' } })
+
+  const app = ['conversations', 'action_files'].map((id) => ({ id, name: { zh: id, en: id }, detail: { zh: '', en: '' }, state: 'pending' }))
+  const plugin = { installId: 'ad_board', permissions: { tools: [], hosts: [], runOptions: [], app } } as unknown as PluginView
+  vi.spyOn(pluginsApi, 'get').mockResolvedValue(plugin)
+  const save = vi.spyOn(pluginsApi, 'setPermissions').mockResolvedValue(plugin)
+  decision.opsCall!.kind = 'app_permission'
+  const p = mount(OpsCallCard, { props: { decision } })
+  await flushPromises()
+  const go = p.get('[data-testid="app-permission-save"]')
+  const pick = (id: string, v: string) => p.get(`[data-testid="app-permission-${id}"] [data-v="${v}"]`).trigger('click')
+  expect([p.find('.dc-question').text(), p.findAll('[aria-checked="true"]').length, p.find('[data-testid="ops-call-approve"]').exists()]).toEqual(['「看板助手」想要这些权限', 0, false])
+  await pick('conversations', 'allow')
+  expect([go.attributes('disabled'), p.get('[data-testid="app-permission-left"]').text()]).toEqual(['', '还有 1 项没选'])
+  await pick('action_files', 'deny')
+  await go.trigger('click')
+  await flushPromises()
+  expect(save).toHaveBeenCalledExactlyOnceWith('ad_board', { conversations: 'allow', action_files: 'deny' })
+  expect([vi.mocked(opsApi.confirm).mock.calls.length, vi.mocked(opsApi.reject).mock.calls.length]).toEqual([0, 0])
 })
 
 describe('运维确认卡同意只点一次', () => {

@@ -120,6 +120,14 @@ type PluginDependency struct {
 	Purpose      LocalText   `json:"purpose"`
 }
 
+// PluginRemoved answers an uninstall. KeptPlugins names the plugins the app
+// used that stay installed.
+type PluginRemoved struct {
+	InstallID   string      `json:"installId"`
+	Removed     bool        `json:"removed"`
+	KeptPlugins []LocalText `json:"keptPlugins,omitempty"`
+}
+
 // PluginDependencyRef is a dependency as the directory lists it.
 type PluginDependencyRef struct {
 	Plugin   string    `json:"plugin"`

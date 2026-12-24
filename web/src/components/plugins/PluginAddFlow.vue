@@ -3,11 +3,17 @@
 // 官方目录已并进插件页「全部」页签，这里只有一个输入（安装地址）与安装确认两步；主操作（读取 / 安装）放进设置弹框底栏，
 // 一行只有一个主按钮；标题行的返回按钮回上一步。读取被挡 / 读不到的原因写在底栏左侧固定位置，不新增提示条。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { lt } from '../../util/opsFormat'
+import { locale, t, type MessageKey } from '../../i18n'
+import { lt, opsList } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
-import { PluginApiError, pluginsApi, type PluginInstallPreview, type PluginListing, type PluginMachine, type PluginRunOn } from '../../api/plugins'
+import { PluginApiError, pluginsApi, type PluginInspectInput, type PluginInstallPreview, type PluginListing, type PluginMachine, type PluginRunOn, type PluginView } from '../../api/plugins'
+import type { PluginDependency, PluginPermissionChoices, PluginStep } from '../../wire/plugins'
 import OpsTierPicker from '../ops/OpsTierPicker.vue'
 import PhraseText from '../PhraseText.vue'
+import AppPermissionChoices from './AppPermissionChoices.vue'
+import { undecided } from './appPermissions'
+import type { DepAct, DepRun } from './dependency'
+import PluginDependencyRows from './PluginDependencyRows.vue'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
@@ -18,8 +24,8 @@ import { pluginSay } from './pluginToast'
 
 export type AddCategory = 'all' | CatalogCategory
 export type CatalogCategory = 'ops' | 'product' | 'other'
-const props = defineProps<{ confirm?: 'official' | 'third_party'; listing?: PluginListing; url?: string }>()
-const emit = defineEmits<{ back: []; installed: [id: string, name: string] }>()
+const props = defineProps<{ confirm?: 'official' | 'third_party'; listing?: PluginListing; /** 目录里的名字：从应用那边过来装它要用到的插件。 */ name?: string; url?: string }>()
+const emit = defineEmits<{ back: []; installed: [id: string, name: string]; dep: [dep: PluginDependency, act: DepAct] }>()
 
 const step = ref<'pick' | 'confirm'>('pick')
 const url = ref(props.url ?? '')
@@ -34,11 +40,19 @@ const machine = ref('')
 const policy = ref<OpsPolicy | null>(null)
 /** 进入确认视图时生成，重试复用：同一个键只安装一次。 */
 const idempotencyKey = ref('')
+/** 应用想看的内容，逐项选；都不预选。 */
+const choices = ref<PluginPermissionChoices['choices']>({})
+/** 用到的各插件装到哪一步，按插件名。 */
+const run = ref<Record<string, DepRun>>({})
+/** 停在半路过：按钮换成「继续安装」。 */
+const stopped = ref(false)
 let readSeq = 0
+let inspected: PluginInspectInput | null = null
 
 onMounted(async () => {
   machines.value = await pluginsApi.machines().catch(() => [])
   if (props.confirm === 'official' && props.listing) await openConfirm({ name: props.listing.name, version: props.listing.version })
+  else if (props.confirm === 'official' && props.name) await openConfirm({ name: props.name })
   else if (props.confirm === 'third_party' && url.value.trim()) await readUrl()
 })
 
@@ -54,6 +68,23 @@ const third = computed(() => preview.value?.listing.source === 'third_party')
 const connect = computed(() => preview.value?.permissions.connect ?? [])
 /** 文案里要用的名字、对方网站与主机。 */
 const named = computed(() => ({ ...preview.value!.listing, permissions: preview.value!.permissions }))
+const deps = computed(() => preview.value?.dependencies ?? [])
+const plan = computed(() => preview.value?.plan ?? [])
+const updateFirst = computed(() => plan.value.filter((s) => s.action === 'update_first').map((s) => s.plugin))
+const asks = computed(() => preview.value?.permissions.app ?? [])
+/** 必需的插件里要你先处理的那一个：不处理就装不成。 */
+const blocker = computed(() => {
+  const d = deps.value.find((x) => !x.optional && (updateFirst.value.includes(x.plugin) || x.state === 'untrusted' || x.state === 'not_in_catalog'))
+  return d ? t(`apps.install.first.${d.state === 'untrusted' || d.state === 'not_in_catalog' ? d.state : 'update_first'}` as MessageKey, { name: lt(d.name) }) : ''
+})
+const left = computed(() => undecided(asks.value, choices.value))
+/** 底栏左侧固定位置的一句话：没办成的原因、要先做的事、还剩几项没选。 */
+const hint = computed(() => failed.value || (step.value !== 'confirm' ? '' : blocker.value || (left.value ? t('apps.perm.left', { n: left.value }) : '')))
+const installLabel = computed(() => {
+  if (stopped.value) return t('apps.install.continue')
+  const n = 1 + plan.value.filter((s) => s.action === 'install').length
+  return n > 1 ? t('apps.install.count', { n }) : pt(connect.value.length ? 'plugins.add.installConnect' : 'plugins.add.install')
+})
 const who = computed(() => { try { return new URL(url.value.trim()).hostname } catch { return '' } })
 
 /**
@@ -69,7 +100,8 @@ function readFailure(e: unknown): string {
   }
   return pt('plugins.add.readFailed')
 }
-async function openConfirm(input: { name: string; version?: string } | { url: string }) {
+async function openConfirm(input: PluginInspectInput) {
+  inspected = input
   const my = ++readSeq
   busy.value = true
   failed.value = ''
@@ -81,6 +113,9 @@ async function openConfirm(input: { name: string; version?: string } | { url: st
     runKind.value = opts.includes('cloud') ? 'cloud' : 'machine'
     machine.value = machines.value.find((m) => m.online)?.id ?? ''
     policy.value = defaultPolicy()
+    choices.value = {}
+    run.value = {}
+    stopped.value = false
     idempotencyKey.value = `ins-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
     step.value = 'confirm'
   } catch (e) {
@@ -105,24 +140,70 @@ function runOn(): PluginRunOn {
   if (runKind.value === 'machine') return { kind: 'machine', machineId: machine.value, machineName: machines.value.find((m) => m.id === machine.value)?.name }
   return { kind: 'cloud' }
 }
+// ── 逐项进度 ──
+// 安装是一次请求，中途没有回报：等结果时隔一会儿读一次插件列表，已经装好、更新或启用的那几项先标上，正在办的是下一项。
+const todo = () => deps.value.filter((d) => plan.value.some((s) => s.plugin === d.plugin && (s.action === 'install' || s.action === 'upgrade' || s.action === 'enable')))
+const landed = (d: PluginDependency, list: PluginView[]) => list.some((x) => x.name === d.plugin && x.kind === 'package' && x.state !== 'disabled' && (d.state !== 'outdated' || x.version !== d.version))
+function advance(list: PluginView[]) {
+  let current = false
+  const next: Record<string, DepRun> = {}
+  for (const d of todo()) {
+    if (run.value[d.plugin] === 'done' || landed(d, list)) next[d.plugin] = 'done'
+    else { next[d.plugin] = current ? 'waiting' : 'running'; current = true }
+  }
+  run.value = next
+}
+let poll: ReturnType<typeof setInterval> | undefined
+function follow() {
+  if (!todo().length) return
+  advance([])
+  poll = setInterval(async () => {
+    const list = await pluginsApi.list().catch(() => null)
+    if (list && busy.value) advance(list)
+  }, 1500)
+}
+/** 停在哪一项：装好的留着，没装上的标红，其余回到原来的样子。 */
+function settle(steps: PluginStep[]) {
+  const next: Record<string, DepRun> = {}
+  for (const s of steps) {
+    if (s.status === 'done' || (s.status === 'skipped' && run.value[s.plugin] === 'done')) next[s.plugin] = 'done'
+    else if (s.status === 'failed') next[s.plugin] = 'failed'
+  }
+  run.value = next
+  stopped.value = true
+  // 后面的可选项也可能没装上，停下来的是必需的那一项；都装好了就是应用自己没装上。
+  const bad = steps.find((s) => s.status === 'failed' && !deps.value.some((d) => d.plugin === s.plugin && d.optional))
+  const dep = deps.value.find((d) => d.plugin === bad?.plugin)
+  const why = ['plugin_dependency_unavailable', 'plugin_dependency_nested', 'plugin_unavailable'].includes(bad?.code ?? '') ? t(`apps.install.stoppedWhy.${bad!.code}` as MessageKey) : ''
+  const done = Object.values(next).filter((x) => x === 'done').length
+  pluginSay([why, t('apps.install.stopped', { done, name: lt(dep?.name ?? preview.value!.listing.displayName) })].join(why && locale.value === 'en' ? ' ' : ''), 'error')
+}
 async function install() {
-  if (!preview.value || !policy.value || busy.value) return
+  if (!preview.value || !policy.value || busy.value || blocker.value || left.value) return
   busy.value = true
+  follow()
   failed.value = ''
   // 装好就要去授权的：趁这一下点击先把窗口打开，等装好再开会被浏览器拦下。
   if (canAuthorize(firstMethod(connect.value))) holdConnectWindow()
   try {
-    const p = await pluginsApi.install({ inspectId: preview.value.inspectId, previewHash: preview.value.previewHash, runOn: runOn(), policy: policy.value, idempotencyKey: idempotencyKey.value })
-    emit('installed', p.installId, lt(p.displayName))
+    const r = await pluginsApi.install({ inspectId: preview.value.inspectId, previewHash: preview.value.previewHash, runOn: runOn(), policy: policy.value, idempotencyKey: idempotencyKey.value, ...(asks.value.length ? { choices: choices.value } : {}) })
+    if (r.plugin) emit('installed', r.plugin.installId, lt(r.plugin.displayName))
+    else { dropConnectWindow(); settle(r.steps ?? []) }
   } catch (e) {
     dropConnectWindow()
-    const why = failureText(e)
+    run.value = Object.fromEntries(Object.entries(run.value).filter(([, v]) => v === 'done'))
+    // 刚读完就又要先更新某一个（别处改了）：说清是哪一个，换成最新的情况，选好的不丢。
+    const ahead = e instanceof PluginApiError && e.code === 'plugin_dependency_update_first' ? deps.value.find((d) => `dependencies.${d.plugin}` === e.field) : undefined
+    const why = ahead ? t('apps.install.first.update_first', { name: lt(ahead.name) }) : failureText(e)
+    if (ahead && inspected) preview.value = await pluginsApi.inspect(inspected).catch(() => preview.value)
     if (why) pluginSay(why, 'error')
     else failed.value = pt('plugins.toast.failed')
   } finally {
     busy.value = false
+    clearInterval(poll)
   }
 }
+onBeforeUnmount(() => clearInterval(poll))
 // 还没装完人就走了：没有人接着去授权，窗口关掉。
 onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
 </script>
@@ -153,6 +234,18 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
         <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" :options="runOptions" :machines="machines" />
       </section>
 
+      <section v-if="deps.length" data-testid="plugin-confirm-uses">
+        <p class="wb-sec">{{ t('apps.dep.sec') }}</p>
+        <PluginDependencyRows :items="deps" :run="run" :update-first="updateFirst" installing @go="(d, a) => emit('dep', d, a)" />
+        <p v-if="preview.affectedApps?.length" class="paf-note warn" data-testid="plugin-confirm-affected">{{ t('apps.install.affected', { apps: opsList(preview.affectedApps.map((a) => lt(a.name))) }) }}</p>
+        <p class="paf-note">{{ t('apps.install.stillAsks') }}</p>
+      </section>
+
+      <section v-if="asks.length" data-testid="plugin-confirm-decide">
+        <p class="wb-sec">{{ t('apps.perm.sec') }}</p>
+        <AppPermissionChoices v-model="choices" :items="asks" :reach="preview.permissions.reach" :disabled="busy" />
+      </section>
+
       <section>
         <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="paf-cnt">{{ countText('plugins.abilities.count', preview.permissions.tools.length) }}</small></p>
         <OpsTierPicker v-model="policy" :tools="preview.permissions.tools" />
@@ -175,8 +268,8 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
   </div>
 
   <PluginFoot>
-    <span v-if="failed" class="pf-msg bad" role="alert">{{ failed }}</span>
-    <button v-if="step === 'confirm'" type="button" class="primary" :disabled="busy || (runKind === 'machine' && runOptions.length > 0 && !machine)" data-testid="plugin-install" @click="install">{{ pt(connect.length ? 'plugins.add.installConnect' : 'plugins.add.install') }}</button>
+    <span v-if="hint" class="pf-msg" :class="{ bad: failed }" :role="failed ? 'alert' : 'status'" :title="hint" data-testid="plugin-install-hint">{{ hint }}</span>
+    <button v-if="step === 'confirm'" type="button" class="primary" :disabled="busy || !!blocker || left > 0 || (runKind === 'machine' && runOptions.length > 0 && !machine)" data-testid="plugin-install" @click="install">{{ installLabel }}</button>
     <button v-else type="button" class="primary" :disabled="busy || !url.trim()" data-testid="plugin-read" @click="readUrl">{{ pt('plugins.add.url.read') }}</button>
   </PluginFoot>
 </template>
@@ -201,6 +294,8 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
 .paf-src[data-source='third_party'] .paf-src-ico { background: var(--gold-ink); }
 .paf-src b { display: block; font-size: 13px; }
 .paf-src span span { font-size: 12.5px; color: var(--ink-2); line-height: 1.55; }
+.paf-note { margin: 6px 2px 0; color: var(--ink-faint); font-size: 12px; line-height: 1.6; }
+.paf-note.warn { color: var(--gold-ink); }
 .paf-rows { background: var(--paper); }
 .paf-row { grid-template-columns: 96px minmax(0, 1fr); padding-top: 10px; padding-bottom: 10px; }
 .paf-row:hover { background: transparent; }
