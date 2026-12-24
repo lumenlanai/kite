@@ -1149,8 +1149,9 @@ func (a *App) rememberDSHAsks(sid, epoch string, rev int64, items []wire.ConvIte
 	if slices.Contains(retired, epoch) || pos.epoch == epoch && pos.rev > rev {
 		return errDSHAskStaleProjection
 	}
-	// A private reply leaves the broadcast position alone, so the frames queued
-	// behind it still reach the other viewers. Only unseen cards are recorded.
+	// A private reply leaves the daemon position alone, so the frames queued behind
+	// it still reach the other viewers. It records unseen cards, and the cards the
+	// user moved past: nothing is pushed for a terminal message nobody watched.
 	private := len(results) > 0 && results[0].private
 	hold := private && durablePos != nil && durablePos.Epoch == epoch
 	rows, err := a.sessions.repo.LoadSessionWaits(sid)
@@ -1235,10 +1236,8 @@ func (a *App) rememberDSHAsks(sid, epoch string, rev int64, items []wire.ConvIte
 			row.Payload = raw
 			row.State = "retired"
 			row.Rev++
-			if !hold {
-				previous := old
-				changes = append(changes, sessionWaitChange{Previous: &previous, Next: row})
-			}
+			previous := old
+			changes = append(changes, sessionWaitChange{Previous: &previous, Next: row})
 			byID[id] = row
 			delete(next, id)
 		}
@@ -1341,6 +1340,12 @@ func (a *App) rememberDSHAsks(sid, epoch string, rev int64, items []wire.ConvIte
 	unmoved := durablePos != nil && len(changes) == 0 && durablePos.Epoch == epoch && durablePos.ProjectionRev == rev && durablePos.CarryOpen == newPos.CarryOpen
 	if hold {
 		position, unmoved = nil, true
+		// Each retired card is announced under a relay revision of its own.
+		if n := int64(len(retiredItems)); n > 0 {
+			next := *durablePos
+			next.Rev += n
+			position, unmoved = &sessionWaitPositionChange{Previous: durablePos, Next: next}, false
+		}
 	}
 	if len(changes) != 0 || !unmoved {
 		if err := a.sessions.repo.SaveSessionWaits(sid, changes, position); err != nil {
@@ -1372,9 +1377,9 @@ func (a *App) rememberDSHAsks(sid, epoch string, rev int64, items []wire.ConvIte
 		}
 		marks := c.marks[sid]
 		for i := range retiredItems {
-			marks = append(marks, convRevMark{committed.Rev - int64(len(retiredItems)) + int64(i), epoch, rev})
+			marks = append(marks, convRevMark{committed.Rev - int64(len(retiredItems)) + int64(i), epoch, committed.ProjectionRev})
 		}
-		marks = append(marks, convRevMark{committed.Rev, epoch, rev})
+		marks = append(marks, convRevMark{committed.Rev, epoch, committed.ProjectionRev})
 		if len(marks) > 2048 {
 			marks = marks[len(marks)-2048:]
 		}

@@ -725,10 +725,26 @@ func TestPrivateSnapshotReplyKeepsBroadcast(t *testing.T) {
 				t.Fatalf("daemon requests: %+v", sent)
 			}
 			card, tail := waitItem(2), wire.ConvItem{ID: "tail", Seq: 9, Kind: wire.ConvKindText, Text: "last part"}
-			replyFixtureSnapshot(t, a, "s-waits", mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{SessionID: "s-waits", RequestID: request.RequestID, Epoch: "epoch-waits", Rev: 12, Items: []wire.ConvItem{card, tail}}))
+			replyFixtureSnapshot(t, a, "s-waits", mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{SessionID: "s-waits", RequestID: request.RequestID, Epoch: "epoch-waits", Rev: 12, Items: []wire.ConvItem{card, tail, {ID: "typed", Seq: 10, Kind: wire.ConvKindUser, Source: "terminal", Text: "never mind"}}}))
 			var snap wire.ConvSnapshot
-			if nextConvTestFrame(t, asking, wire.TypeConvSnapshot).Decode(&snap) != nil || len(snap.Items) != 2 {
+			if nextConvTestFrame(t, asking, wire.TypeConvSnapshot).Decode(&snap) != nil || len(snap.Items) != 3 {
 				t.Fatalf("private reply: %+v", snap)
+			}
+			if seeded {
+				// The reply is the only report of a message typed while nobody
+				// watched, so it retires the earlier card for everyone.
+				pending, err := a.persistedQuestionInteractions("s-waits")
+				if err != nil || len(pending) != 1 || pending[0].(map[string]any)["waitId"] != card.MenuID {
+					t.Fatalf("pending after the user moved on: %+v %v", pending, err)
+				}
+				var d wire.ConvDelta
+				if nextConvTestFrame(t, other, wire.TypeConvEvent).Decode(&d) != nil || d.Item == nil || d.Item.CloseReason != wire.ConvCloseUserMovedOn || d.Rev != last+1 {
+					t.Fatalf("other viewer retirement: %+v after %d", d, last)
+				}
+				last = d.Rev
+				if got := a.dshAsks.sinceToSource(wire.ConvSnapshotRequest{SessionID: "s-waits", Epoch: "epoch-waits", SinceRev: snap.Rev}); snap.Rev != last || got.SinceRev != 10 {
+					t.Fatalf("reply position: %d resumes from %d", snap.Rev, got.SinceRev)
+				}
 			}
 			if _, ok := a.persistedQuestionItem("s-waits", card.MenuID); !ok {
 				t.Fatal("card first seen in a reply was not recorded")

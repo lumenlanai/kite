@@ -63,21 +63,28 @@ func (a *App) persistConversationFrame(sid string, f wire.Frame) wire.Frame {
 			*it = stored
 		}
 	}
+	announceRetired := func(first int64) {
+		for i, it := range result.retired {
+			if extra, err := wire.NewFrame(wire.TypeConvEvent, wire.ConvDelta{SessionID: sid, Epoch: epoch, Rev: first + int64(i), Op: "upsert", Item: &it}); err == nil {
+				a.broadcastConversation(sid, extra)
+			}
+		}
+	}
 	var out wire.Frame
 	var err error
 	if f.Type == wire.TypeConvEvent {
 		if result.duplicate {
 			return wire.Frame{}
 		}
-		for i, it := range result.retired {
-			if extra, err := wire.NewFrame(wire.TypeConvEvent, wire.ConvDelta{SessionID: sid, Epoch: epoch, Rev: result.position.Rev - int64(len(result.retired)) + int64(i), Op: "upsert", Item: &it}); err == nil {
-				a.broadcastConversation(sid, extra)
-			}
-		}
+		// The event itself takes the last revision.
+		announceRetired(result.position.Rev - int64(len(result.retired)))
 		fix(delta.Item)
 		delta.Rev = result.position.Rev
 		out, err = wire.NewFrame(f.Type, delta)
 	} else {
+		if result.private {
+			announceRetired(result.position.Rev - int64(len(result.retired)) + 1)
+		}
 		for i := range snap.Items {
 			fix(&snap.Items[i])
 		}
