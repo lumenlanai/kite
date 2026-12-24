@@ -34,6 +34,8 @@ type connectCardContext struct {
 	wire.OpsCallView
 	// Since 是开卡时已连着、但要换掉的那份凭据的代次：换过之后这张卡才算办完。
 	Since int64 `json:"since,omitempty"`
+	// Choices 是权限卡办完时本人选了什么，同样只用在送回对话的那句话里。
+	Choices map[string]string `json:"choices,omitempty"`
 	// Account 是连好时对方给的账号名，只用在送回对话的那句话里。
 	Account string `json:"account,omitempty"`
 }
@@ -41,6 +43,13 @@ type connectCardContext struct {
 // openOpsConnectCard 落一张「去连接」卡；已有同一张还在等的就直接返回它（added=false）。
 // 同一对话里用户对这个服务点过「不用了」就不再出卡。
 func (a *App) openOpsConnectCard(ctx context.Context, who mcpCaller, view connectCardContext, scope wire.MCPSource, expires time.Time) (AgentDecision, bool, error) {
+	return a.openOpsCard(ctx, who, view, expires, func(n int) string {
+		return opsConnectCardID(who.member, who.session, scope, view.ServiceID, "", n)
+	})
+}
+
+// openOpsCard 是请本人办一件事的卡：cardID 给出第 n 个确定性卡号，不同种类的卡号互不相撞。
+func (a *App) openOpsCard(ctx context.Context, who mcpCaller, view connectCardContext, expires time.Time, cardID func(n int) string) (AgentDecision, bool, error) {
 	var machine, task string
 	if s, ok := a.sessions.Get(who.session); ok {
 		machine, task = s.MachineID, s.TaskID
@@ -56,7 +65,7 @@ func (a *App) openOpsConnectCard(ctx context.Context, who mcpCaller, view connec
 			Persistent: true, CreatedAt: time.Now().UTC(), ExpiresAt: &expires})
 	}
 	for n := 1; n <= opsConnectCardTries; n++ {
-		id := opsConnectCardID(who.member, who.session, scope, view.ServiceID, "", n)
+		id := cardID(n)
 		card, added, err := create(id)
 		if err != nil || added {
 			return card, added, err
@@ -174,7 +183,7 @@ func (a *App) opsConnectCardView(ctx context.Context, owner, id string) (gin.H, 
 	if json.Unmarshal([]byte(card.Context), &view) != nil {
 		return nil, unknown
 	}
-	if view.Kind != "connect" && view.Kind != "checkin_failed" {
+	if view.Kind != "connect" && view.Kind != "checkin_failed" && view.Kind != appPermissionCard {
 		if len(view.CallID) != 29 || !strings.HasPrefix(view.CallID, "oc_") {
 			return nil, unknown
 		}

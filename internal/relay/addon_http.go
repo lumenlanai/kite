@@ -239,11 +239,17 @@ func (a *App) httpInstallAddon(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input addonInstallInput
-	if decodeStrictJSONBody(c, 8192, &input) != nil || input.InspectID == "" {
+	// The choices travel beside the install input, never inside it.
+	var body struct {
+		addonInstallInput
+		Choices map[string]string `json:"choices"`
+	}
+	if decodeStrictJSONBody(c, 8192, &body) != nil || body.InspectID == "" {
 		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "inspectId"})
 		return
 	}
+	input := body.addonInstallInput
+	input.choices = body.Choices
 	result, err := a.installAddon(c.Request.Context(), mcpCaller{member: actor, via: "web"}, input)
 	addonHTTPResult(c, result, err)
 }
@@ -286,6 +292,10 @@ func (a *App) httpChangeAddon(c *gin.Context) {
 		return
 	}
 	ctx, path := c.Request.Context(), c.Param("id")
+	if id, ok := strings.CutSuffix(path, ":set-permissions"); ok {
+		a.httpSetAppPermissions(c, actor, id)
+		return
+	}
 	if id, ok := strings.CutSuffix(path, ":set-state"); ok {
 		var input struct {
 			State string

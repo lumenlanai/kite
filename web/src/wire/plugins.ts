@@ -27,6 +27,38 @@ export interface PluginPermissions {
   /** 只有声明了连接账号的插件才有这两项。 */
   connectSite?: LocalText
   connect?: PluginConnectMethod[]
+  /** 只有申请查看用户内容的应用才有这两项。 */
+  app?: PluginAppPermission[]
+  reach?: PluginReach[]
+}
+
+/** 应用申请看的一样东西，以及本人的选择。 */
+export interface PluginAppPermission {
+  id: 'conversations' | 'action_files'
+  name: LocalText
+  detail: LocalText
+  state: 'pending' | 'allowed' | 'denied'
+}
+
+/** 应用看到的内容可能去哪：联网地址、它自己的程序、别的插件。 */
+export interface PluginReach {
+  kind: 'host' | 'program' | 'plugin'
+  /** 只在 kind=host 时有。 */
+  host?: string
+  /** 只在 kind=plugin 时有。 */
+  name?: LocalText
+}
+
+/** 智能体装好应用后，权限还差本人什么。 */
+export interface PluginPermissionAsk {
+  status: 'needs_user' | 'denied'
+  decisionId?: string
+  message?: string
+}
+
+/** POST /v1/plugins/:id:set-permissions；网页安装请求也可带同样的 choices。 */
+export interface PluginPermissionChoices {
+  choices: Partial<Record<PluginAppPermission['id'], 'allow' | 'deny'>>
 }
 
 export interface PluginCredentials {
@@ -55,6 +87,9 @@ export interface PluginDiff {
   dependenciesAdded?: PluginDependency[]
   dependenciesChanged?: PluginDependency[]
   dependenciesRemoved?: LocalText[]
+  /** 应用新申请 / 不再申请查看的内容（名称）。升级本身不会允许任何一项。 */
+  permissionsAdded?: LocalText[]
+  permissionsRemoved?: LocalText[]
   /** 更新后会缺能力的应用（只算请求者自己能看到的）。 */
   affectedApps?: PluginAffectedApp[]
 }
@@ -233,6 +268,7 @@ export interface PluginInstallResult {
   decisionIds?: string[]
   preview?: OpsPreview
   connectCard?: string
+  permissions?: PluginPermissionAsk
   idempotencyKey?: string
   steps?: PluginStep[]
   dependencies?: PluginDependency[]

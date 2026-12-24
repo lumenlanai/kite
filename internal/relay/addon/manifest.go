@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -70,7 +71,51 @@ func (m *Manifest) Permissions(runOptions []string) wire.PluginPermissions {
 			})
 		}
 	}
+	p.Reach = m.reach()
 	return p
+}
+
+// PermissionText is the core's own name ("name") or description ("detail") of
+// an app permission.
+func PermissionText(id, part string) wire.LocalText {
+	key := "app.permission." + id + "." + part
+	return wire.LocalText{ZH: agenttext.T(agenttext.ZH, key, nil), EN: agenttext.T(agenttext.EN, key, nil)}
+}
+
+// reach lists where what an app with permissions sees could end up: addresses
+// it names, a program of its own, and the plugins it uses, by their name.
+func (m *Manifest) reach() []wire.PluginReach {
+	if len(m.appPermissions()) == 0 {
+		return nil
+	}
+	hosts := slices.Clone(m.Hosts)
+	program := false
+	for _, server := range m.Servers {
+		if host := serverHost(server.URL); host != "" {
+			hosts = append(hosts, host)
+		}
+		program = program || server.Type == "stdio"
+	}
+	slices.Sort(hosts)
+	var out []wire.PluginReach
+	for _, host := range slices.Compact(hosts) {
+		out = append(out, wire.PluginReach{Kind: wire.PluginReachHost, Host: host})
+	}
+	if program {
+		out = append(out, wire.PluginReach{Kind: wire.PluginReachProgram})
+	}
+	for _, dep := range m.Dependencies {
+		out = append(out, wire.PluginReach{Kind: wire.PluginReachPlugin,
+			Name: &wire.LocalText{ZH: dep.Plugin, EN: dep.Plugin}})
+	}
+	return out
+}
+
+func (m *Manifest) appPermissions() []string {
+	if m.App == nil {
+		return nil
+	}
+	return m.App.Permissions
 }
 
 // NeedsGuide reports whether the package has to ship a SKILL.md: from protocol
@@ -116,6 +161,9 @@ type PluginDiff struct {
 	DependenciesAdded   []wire.PluginDependency
 	DependenciesChanged []wire.PluginDependency
 	DependenciesRemoved []wire.LocalText
+	// PermissionsAdded and PermissionsRemoved are what an app asks to see.
+	PermissionsAdded   []string
+	PermissionsRemoved []string
 	// forwardingChanged also covers a forwarding block no kept tool goes through.
 	forwardingChanged bool
 }
@@ -128,6 +176,8 @@ func Diff(old, next *Manifest) PluginDiff {
 		forwardingChanged:  !maps.Equal(old.Forwards, next.Forwards),
 	}
 	d.diffDependencies(old.Dependencies, next.Dependencies)
+	d.PermissionsAdded = missingFrom(old.appPermissions(), next.appPermissions())
+	d.PermissionsRemoved = missingFrom(next.appPermissions(), old.appPermissions())
 	for _, name := range slices.Sorted(maps.Keys(next.Tools)) {
 		t := next.Tools[name]
 		previous, ok := old.Tools[name]
@@ -214,6 +264,25 @@ func (d *PluginDiff) diffDependencies(old, next []Dependency) {
 	}
 }
 
+// missingFrom returns what values holds and known does not.
+func missingFrom(known, values []string) []string {
+	var out []string
+	for _, value := range values {
+		if !slices.Contains(known, value) {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+func permissionNames(ids []string) []wire.LocalText {
+	var out []wire.LocalText
+	for _, id := range ids {
+		out = append(out, PermissionText(id, "name"))
+	}
+	return out
+}
+
 func serverHost(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -238,6 +307,8 @@ func (d PluginDiff) Wire() wire.PluginDiff {
 		ForwardsChanged: d.ForwardsChanged, CreatesChanged: d.CreatesChanged,
 		DependenciesAdded: d.DependenciesAdded, DependenciesChanged: d.DependenciesChanged,
 		DependenciesRemoved: d.DependenciesRemoved,
+		PermissionsAdded:    permissionNames(d.PermissionsAdded),
+		PermissionsRemoved:  permissionNames(d.PermissionsRemoved),
 	}
 }
 
