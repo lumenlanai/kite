@@ -55,7 +55,7 @@ func appHTTPStatus(code string) int {
 		return http.StatusRequestEntityTooLarge
 	case wire.AppErrStateRateLimited, wire.AppErrRateLimited:
 		return http.StatusTooManyRequests
-	case "mcp_scope_forbidden", "ops_not_allowed", "ops_not_approver":
+	case "mcp_scope_forbidden", "ops_not_allowed", "ops_not_approver", wire.AppErrPermissionRequired:
 		return http.StatusForbidden
 	case "mcp_input_invalid", "invalid_arguments", "mcp_machine_not_owned":
 		return http.StatusBadRequest
