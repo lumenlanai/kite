@@ -695,7 +695,7 @@ func testDeliveryWalkthrough(t *testing.T) {
 			known = bytes.Contains(manifest, []byte(`"`+short+`"`))
 		} else if strings.HasPrefix(tool, "kite_") {
 			known = app.mcpManagementAllowed(Identity{Actor: "user-alice"}, nil, tool) ||
-				slices.ContainsFunc(append(app.userSessionTools(), sessiontools.DossierTools()...), func(s sessiontools.Tool) bool { return s.Name == tool })
+				slices.ContainsFunc(slices.Concat(app.userSessionTools(), sessiontools.DossierTools(), sessiontools.LoopTools(true)), func(s sessiontools.Tool) bool { return s.Name == tool })
 		}
 		mcpCheck.True(t, known, tool)
 	}
