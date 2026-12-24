@@ -181,6 +181,15 @@
       ]
     },
     {
+      "why": "智能体走查用例读「产品交付」的清单、Skill 与步骤表",
+      "jobs": [
+        "go-tests"
+      ],
+      "paths": [
+        "^web/apps/delivery/"
+      ]
+    },
+    {
       "why": "Go 与网页共用：协议、契约、依赖锁与 CI 规划脚本，两边都跑",
       "jobs": [
         "go-tests",

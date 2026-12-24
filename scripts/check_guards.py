@@ -34,6 +34,7 @@ from scripts.guards import (  # noqa: E402
     g_n2_tool_names,
     g_os1_core_isolation,
     g_os3_oss_tidy,
+    g_pl1_product_branches,
     g_q4_wire_drift,
     g_q7_schedule,
     g_q8,
@@ -92,6 +93,7 @@ GATES: list[Gate] = [
     g_os1_core_isolation.GATE,
     g_w1_core_imports.GATE,
     g_os3_oss_tidy.GATE,
+    g_pl1_product_branches.GATE,
 ]
 
 # 守门自身或其配置变了：全部重跑。
