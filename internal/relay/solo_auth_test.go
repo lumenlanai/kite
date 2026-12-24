@@ -3,12 +3,14 @@ package relay
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +50,8 @@ func TestSoloAdministratorSession(t *testing.T) {
 	solo := &soloPlugin{localLog: &startup, keyPath: filepath.Join(t.TempDir(), "key")}
 	store := NewMysqlNotifyStore(pg)
 	audit := NewMysqlAudit(pg)
-	a := NewAppWithDeps(&Config{Edition: "solo", AuthLockoutThreshold: 2}, zap.NewNop(), AppDeps{DB: pg, Audit: audit, Notify: store, Plugins: []ext.RelayPlugin{solo}})
+	a := NewAppWithDeps(&Config{Edition: "solo", AuthLockoutThreshold: 2, WebOrigins: []string{
+		"https://kite.example", "https://localhost:8080", "http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080", "http://192.0.2.10:8080"}}, zap.NewNop(), AppDeps{DB: pg, Audit: audit, Notify: store, Plugins: []ext.RelayPlugin{solo}})
 	router := gin.New()
 	a.RegisterRoutes(router)
 	ip := "192.0.2.1:1234"
@@ -99,6 +102,43 @@ func TestSoloAdministratorSession(t *testing.T) {
 		}
 	}
 	authenticate("/solo-auth/setup", input)
+	// The cookie drops Secure only for a plain-http page on this computer's own
+	// address; WebKit would otherwise forget the login on reload.
+	for i, tc := range []struct {
+		name, host, origin, proto string
+		tls, secure               bool
+	}{
+		{name: "https", host: "localhost:8080", origin: "https://localhost:8080", tls: true, secure: true},
+		{name: "https proxy", host: "127.0.0.1:8080", origin: "https://kite.example", proto: "https", secure: true},
+		{name: "local name", host: "localhost:8080", origin: "http://localhost:8080", proto: "http"},
+		{name: "local v4", host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080"},
+		{name: "local v6", host: "[::1]:8080", origin: "http://[::1]:8080"},
+		{name: "other http", host: "192.0.2.10:8080", origin: "http://192.0.2.10:8080", secure: true},
+		{name: "forged proto", host: "kite.example", origin: "https://kite.example", proto: "http", secure: true},
+		{name: "forged host", host: "localhost:8080", origin: "https://kite.example", proto: "http", secure: true},
+		{name: "forged origin", host: "kite.example", origin: "http://localhost:8080", proto: "http", secure: true},
+		{name: "local behind https", host: "localhost:8080", origin: "http://localhost:8080", proto: "https", secure: true},
+	} {
+		body, err := json.Marshal(gin.H{"password": password})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "/solo-auth/login", bytes.NewReader(body))
+		r.Host, r.RemoteAddr = tc.host, "198.51.100."+strconv.Itoa(i+1)+":1234"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", tc.origin)
+		if tc.proto != "" {
+			r.Header.Set("X-Forwarded-Proto", tc.proto)
+		}
+		if tc.tls {
+			r.TLS = &tls.ConnectionState{}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if got := w.Result().Cookies(); w.Code != 200 || len(got) != 1 || got[0].Secure != tc.secure {
+			t.Fatalf("%s: HTTP %d cookies %v, want Secure=%t", tc.name, w.Code, got, tc.secure)
+		}
+	}
 	t.Run("solo install command", func(t *testing.T) {
 		now := time.Now()
 		store := &serverCodeStore{db: pg.db, now: func() time.Time { return now }}
