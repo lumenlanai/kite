@@ -223,14 +223,14 @@ function toggleService(v: string) {
 const valid = computed(() => {
   const f = form.value
   const triggersOk = f.triggers.length > 0 && f.triggers.every((x) => x.kind !== 'event' || x.event !== 'group_mention' || !!x.scope)
-  return !!(f.name.trim() && f.brief.trim() && f.machineId && f.agent && f.files && f.workdir.trim() && triggersOk && (f.deliverGroup ? !!f.groupId : true) && (f.deliverGroup || f.decide || f.notify !== 'never'))
+  return !!(f.name.trim() && f.brief.trim() && f.machineId && f.agent && f.files && f.workdir.trim() && triggersOk && (f.deliverGroup ? !!f.groupId : true))
 })
 /** 提交的字段：报花费的家按金额封顶（次数不限），不报花费的家按时长与次数封顶（金额记 0）。 */
 function payload(): BotInput {
   const f = form.value
-  // 旧任务没选过何时通知：没改就不带这一项，保持原来的行为。
+  // 旧任务没选过何时通知：没改就不带这一项，保持原来的行为；别的去向都去掉时要写明是「不通知结果」。
   const was = props.bot?.deliver
-  const keepWhen = !!was && !was.notifyWhen && f.notify === (was.notify ? 'always' : 'never')
+  const keepWhen = !!was && !was.notifyWhen && f.notify === (was.notify ? 'always' : 'never') && (was.notify || f.deliverGroup || f.decide)
   const fixed = new Set(services.value.filter((s) => s.fixed).map((s) => s.id))
   return {
     name: f.name.trim(), brief: f.brief.trim(), triggers: f.triggers.map(toWire), machineId: f.machineId, agent: f.agent, model: cap.value?.model && f.model ? f.model : undefined,

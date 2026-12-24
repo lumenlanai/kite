@@ -1023,7 +1023,7 @@ function wfReply(action: string) {
 .dc-brief:focus-visible { box-shadow: 0 0 0 2px var(--azure-soft); }
 .dc-points { margin: 0; padding: 0 0 0 1.4em; list-style: decimal; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; line-height: 1.55; color: var(--ink); }
 .dc-points-one { list-style: none; padding-left: 0; }
-.dc-has-brief .dc-opts { flex: none; }
+.dc-has-brief .dc-opts, .dc-approval { flex: none; }
 .dc-point { min-width: 0; }
 .dc-basis-toggle { display: inline-flex; margin-left: 8px; padding: 0; vertical-align: baseline; white-space: nowrap; }
 .dc-point::marker { color: var(--ink-2); font-variant-numeric: tabular-nums; }
