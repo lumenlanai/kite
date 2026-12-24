@@ -30,9 +30,10 @@ func TestLinkedWorkScope(t *testing.T) {
 	var ids []string
 	for _, name := range []string{"cockpit", "other"} {
 		decl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main",
-			"uses":["kite:kite_get_app_data","kite:kite_set_app_data"],"permissions":["conversations","action_files"]},"requires":[]`
-		origin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: name, prefix: name, protocol: "1.3", app: decl,
-			views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>app</p>")}})
+			"uses":["kite:kite_get_app_data","kite:kite_set_app_data"],"permissions":["conversations","action_files"]}`
+		origin := serveAddonFixture(t, app, "1.0.0", `,"description":{"en":"App","zh":"应用"}`, nil, addonFixtureOptions{name: name,
+			prefix: name, protocol: "1.3", app: decl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>app</p>")},
+			assets: map[string][]byte{"skills/" + name + "/SKILL.md": []byte("# App")}})
 		ids = append(ids, installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, name)).InstallID)
 	}
 	alice := relaytestHTTP(router, "alice")
