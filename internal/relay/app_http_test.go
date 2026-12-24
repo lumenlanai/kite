@@ -16,6 +16,8 @@ import (
 )
 
 func TestAppViewSandbox(t *testing.T) {
+	// First: it resets the database the rest of this case is built on.
+	t.Run("dependency tools", testAppDependencyCalls)
 	app, router, _ := setupMCP(t)
 	view := []byte(`<!doctype html><html><head><style>body{color:red}</style></head><body><p>calendar</p></body></html>`)
 	appDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"日历","en":"Calendar"}}],"entry":"main","uses":["self:*"],"nav":{"default":"shown"}},"requires":[]`
@@ -125,7 +127,6 @@ func TestAppViewSandbox(t *testing.T) {
 	if err := app.addons.putAppState(t.Context(), "user-alice", "ad_missing", "main", json.RawMessage(`{}`), time.Now()); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("state write after uninstall: %v", err)
 	}
-	t.Run("dependency tools", testAppDependencyCalls)
 }
 
 // testAppDependencyCalls: an app reaches the tools it declared on the trusted
