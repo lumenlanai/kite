@@ -134,7 +134,11 @@ func (c convPairer) Expect(e pairExpectation) {
 			off = st.Size()
 		}
 	}
-	pr.Expect(convproj.Delivery{ID: e.ID, Text: e.Text, Images: e.Images, Attachments: e.Attachments, Sender: e.Sender, Path: path, Offset: off})
+	since := e.Since
+	if since.IsZero() {
+		since = time.Now()
+	}
+	pr.Expect(convproj.Delivery{ID: e.ID, Text: e.Text, Images: e.Images, Attachments: e.Attachments, Sender: e.Sender, Path: path, Offset: off, At: since.UnixMilli()})
 }
 
 func (c convPairer) ExpectInterject(e pairExpectation) {
@@ -390,6 +394,9 @@ func (s *ptySession) convRebuild() {
 	s.convPending = nil
 	s.convStream.sealGeneration()
 	s.convProj.Reset("")
+	if s.convPairing != nil {
+		s.convPairing.Rebuilt()
+	}
 	s.convFeedMu.Unlock()
 	s.convProj.Muted(true)
 	s.convProj.Replaying(true)
@@ -401,9 +408,9 @@ func (s *ptySession) convRebuildSettled() {
 	}
 }
 
-// convReplayDone 结束重放：此后读到的新记录照常上报一轮。
+// convReplayDone 结束重放：此后读到的新记录照常上报一轮。进程停下、收尾不再等读取器之后不恢复（见 finishRecords）。
 func (s *ptySession) convReplayDone() {
-	if s.convProj != nil {
+	if s.convProj != nil && !s.panelSealed.Load() {
 		s.convProj.Replaying(false)
 		s.noteSnapshotImages()
 	}

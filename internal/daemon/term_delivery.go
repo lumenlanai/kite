@@ -206,6 +206,11 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 			return res
 		}
 	}
+	if at >= 0 {
+		if out, done := p.startupVerdict(ps, cmd.DeliveryID); done {
+			return p.settleStartupVerdict(ps, cmd, &ledger.Entries[at], out, save)
+		}
+	}
 	if hookJoin {
 		if at < 0 && len(ledger.Entries) >= deliveryLedgerMaxEntries {
 			return fail("ledger_full")

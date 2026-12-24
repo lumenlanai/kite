@@ -1212,7 +1212,7 @@ func (p *Projection) emitUser(id, text string, images int, at, off int64, queued
 	if images == 0 {
 		images = countImagePlaceholders(text)
 	}
-	p.emitUserPaired(id, text, images, at, queued, p.opt.Pairing.match(p.srcPath, off, text, images))
+	p.emitUserPaired(id, text, images, at, queued, p.opt.Pairing.match(p.srcPath, off, at, text, images))
 }
 
 // emitUserClient 是 codex 的用户输入：按记录里的 client_id（云鸢的送达编号）认领，不比正文。
@@ -1225,7 +1225,7 @@ func (p *Projection) emitUserPaired(id, text string, images int, at int64, queue
 }
 
 func (p *Projection) pairCommandEcho(id, text string, at, off int64) {
-	if d := p.opt.Pairing.match(p.srcPath, off, text, 0); d != nil {
+	if d := p.opt.Pairing.match(p.srcPath, off, at, text, 0); d != nil {
 		p.emitUserPaired(id, text, 0, at, false, d)
 	} else if _, restored := p.restoredPair(id, text, 0); restored {
 		p.emitUserPaired(id, text, 0, at, false, nil)
@@ -1274,7 +1274,7 @@ func (p *Projection) emitShell(id string, at, off int64, sh wire.ConvShell) {
 	var d *Delivery
 	shown := "!" // 没有记下命令原文的孤儿输出
 	if sh.Command != "" {
-		d = p.opt.Pairing.match(p.srcPath, off, "!"+sh.Command, 0)
+		d = p.opt.Pairing.match(p.srcPath, off, at, "!"+sh.Command, 0)
 		shown = "! " + sh.Command
 	}
 	it := p.userItemPaired(id, "!"+sh.Command, 0, at, false, d)

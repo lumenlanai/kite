@@ -110,8 +110,9 @@ type ptySession struct {
 	owedDraft             atomic.Pointer[switchOwedDraft] // 换模型没能确认收尾、草稿还欠着没放回（term_switch_model.go）
 	pairs                 pairBook                        // 等记录配对的送达（term_deliver_pair.go）
 	pairer                deliveryPairer
-	recordsRead           recordsReadLatch // 进程退出后最后一批记录已读完（term_deliver_pair.go）
+	recordsRead           recordsReadLatch // 进程退出后记录读取器已退出（term_deliver_pair.go）
 	startupPaste          *startupPaste    // 启动期贴进去、还没见到的正文（持 deliveryMu，term_deliver_startup.go）
+	startupStopped        map[string]bool  // 贴过、但有人按过回车或分不清是谁的字：这几条不再贴（持 deliveryMu）
 	startupInputSeen      bool             // 这个进程的输入框回显过云鸢贴的字（持 deliveryMu）
 	viewerKeys            atomic.Uint64    // 观看者写进终端的次数（终端自动应答不算）
 	viewerEnters          atomic.Uint64    // 其中带回车的次数
@@ -426,10 +427,10 @@ func (s *ptySession) Run() {
 	// Codex rollout 写盘与 PTY EOF 没有共同事件边界。同步追读并 join 面板 tailer，保证最后一条
 	// todo.update 已进入普通发送队列，随后 session.done 的 causal watermark 才会
 	// 覆盖它；同一连接上终态绝不会被晚到 active 面板帧反向复活。
-	s.finalizeCodexPanels()
+	reader := s.finalizeCodexPanels()
 	endStep("panels_done")
 	s.convProcessExited() // 最后一批记录已读完：没收尾的轮记为已结束
-	s.recordsRead.finish()
+	s.finishRecords(reader)
 	endStep("turns_closed")
 	if !s.sup.drainTUIOutcomesBeforeSessionDone(s.sessionID) {
 		endStep("outcomes_aborted")

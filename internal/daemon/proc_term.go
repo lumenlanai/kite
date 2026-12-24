@@ -903,7 +903,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 					case wire.ConvClassResume, wire.ConvClassDispatch, wire.ConvClassHandoff:
 						sender = wire.ConvSender{Kind: wire.ConvSenderSystem, Class: meta.initialPromptClass}
 					}
-					ps.pairer.Expect(pairExpectation{ID: initialCmd.DeliveryID, Text: initialCmd.Text, Attachments: convAttachmentsOf(initialCmd.Attachments, attachmentSpecFor(meta.vendor), asFile), Sender: sender})
+					ps.pairer.Expect(pairExpectation{ID: initialCmd.DeliveryID, Text: initialCmd.Text, Attachments: convAttachmentsOf(initialCmd.Attachments, attachmentSpecFor(meta.vendor), asFile), Sender: sender, Since: ps.spawnedAt})
 				}
 			}
 		}

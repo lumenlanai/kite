@@ -21,6 +21,7 @@ type pairExpectation struct {
 	Images      int    // 实际作为图片单独粘贴的张数
 	Attachments []wire.ConvAttachment
 	Sender      wire.ConvSender
+	Since       time.Time // 记录里不早于它的才可能是这一条；空值取登记的时刻
 }
 
 // deliveryPairer 是原生记录读取器的登记入口。登记发生在回车之前，实现据此记下记录文件当时的偏移。
@@ -72,7 +73,7 @@ func (b *pairBook) drop(id string) {
 	b.mu.Unlock()
 }
 
-// recordsReadLatch 在进程退出后的最后一批记录读完时关一次；零值可用。
+// recordsReadLatch 在进程退出后、记录读取器真正退出时关一次；零值可用。
 type recordsReadLatch struct {
 	init, done sync.Once
 	ch         chan struct{}
@@ -86,6 +87,27 @@ func (l *recordsReadLatch) wait() <-chan struct{} {
 func (l *recordsReadLatch) finish() {
 	l.wait()
 	l.done.Do(func() { close(l.ch) })
+}
+
+// finishRecords 在进程退出、面板收尾之后调：读取器已经退出（或本来就没有）就当场算读完；收尾没等到它的，
+// 等它真正退出再算，调用方不等。迟到的内容只补进对话与送达配对，不再当成现场发生的上报：同一对话可能已经起了新进程。
+func (s *ptySession) finishRecords(reader <-chan struct{}) {
+	if reader != nil {
+		select {
+		case <-reader:
+		default:
+			if s.convProj != nil {
+				s.convProj.Replaying(true)
+			}
+			go func() {
+				<-reader
+				s.convProcessExited() // 迟到的内容里没收尾的轮，同样记为已结束
+				s.recordsRead.finish()
+			}()
+			return
+		}
+	}
+	s.recordsRead.finish()
 }
 
 // finalRecordsLimit：对话停下后，最多等这么久让它收尾并读完记录。只有结论在等，关对话与切换权限都不等它。

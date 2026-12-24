@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -106,7 +107,11 @@ func (b *slowInputClaude) apply(key string) {
 		b.box = string(runes[:max(0, len(runes)-len(key))])
 	case key == keyLeft || key == keyRight:
 	default:
-		b.box += strings.TrimSuffix(strings.TrimPrefix(key, bracketedPasteStart), bracketedPasteEnd)
+		text := strings.TrimSuffix(strings.TrimPrefix(key, bracketedPasteStart), bracketedPasteEnd)
+		if n := strings.Count(text, "\n"); n > 2 { // Claude 把多行的粘贴折叠成占位
+			text = fmt.Sprintf("[Pasted text #1 +%d lines]", n)
+		}
+		b.box += text
 	}
 }
 
@@ -144,6 +149,8 @@ type slowInputRig struct {
 	be   *slowInputClaude
 	link *RelayLink
 	got  []wire.TermDelivered
+	// usageStall：上报用量时发送被堵住多久，记录读取器跟着停这么久。
+	usageStall time.Duration
 }
 
 const slowInputSID = "s-slow-input"
@@ -156,8 +163,11 @@ func newSlowInputRig(t *testing.T, workspace, dir string) *slowInputRig {
 	t.Cleanup(cancel)
 	r.link = &RelayLink{ctx: ctx, log: zap.NewNop(), send: make(chan linkItem, 1024)}
 	r.sup = NewProcSupervisor(ctx, &Config{}, func(f wire.Frame) {
-		if f.Type == wire.TypeTermDelivered {
+		switch f.Type {
+		case wire.TypeTermDelivered:
 			r.link.send <- linkItem{Frame: f}
+		case wire.TypeSessionUsage:
+			time.Sleep(r.usageStall)
 		}
 	}, nil, zap.NewNop())
 	r.sup.state = &sessionStateStore{path: filepath.Join(dir, "sessions.json")}
@@ -307,6 +317,43 @@ func TestClaudeMessageSentWhileStarting(t *testing.T) {
 			t.Fatalf("按过回车就不该再贴：贴了 %d 次", n)
 		}
 	})
+	run("按过回车后别的消息先进来", false, func(t *testing.T, r *slowInputRig) {
+		r.deliver("first", body)
+		r.pass(2 * time.Second)
+		r.typeKeys("\r")
+		r.be.read(true, false)
+		r.pass(200 * time.Millisecond)
+		r.dispatch(wire.TypeTermDeliver, wire.TermDeliver{SessionID: slowInputSID, DeliveryID: "second", Text: "第二句", Generation: "g-second", Source: "web", WhenBusy: "interject"})
+		r.pass(12 * time.Second)
+		expect(t, r, "", []string{body, "第二句"}, "not_confirmed start_unconfirmed")
+		if n := r.be.typed(body); n != 1 {
+			t.Fatalf("按过回车就不该再贴：贴了 %d 次", n)
+		}
+	})
+	run("用户先粘过一段长文字", true, func(t *testing.T, r *slowInputRig) {
+		r.typeKeys(bracketedPasteStart + "一\n二\n三\n四" + bracketedPasteEnd)
+		r.deliver("first", body)
+		r.pass(3 * time.Second)
+		r.be.read(true, false)
+		r.pass(30 * time.Second)
+		expect(t, r, "[Pasted text #1 +3 lines]"+body, nil, "not_confirmed start_unconfirmed")
+		if n := r.be.typed(body); n != 1 {
+			t.Fatalf("分不清是谁的字时不该再贴：贴了 %d 次", n)
+		}
+	})
+	run("历史里有同一句话", true, func(t *testing.T, r *slowInputRig) {
+		old := r.record("old", body)
+		r.pass(time.Second)
+		r.deliver("first", body)
+		r.pass(2 * time.Second)
+		r.ps.convSource("resumed.jsonl") // 贴的时候还没找到记录文件，这时才找到并读进历史
+		r.ps.queueConvLine(nativeLine{Data: old, End: int64(len(old)) + 1})
+		r.ps.flushConvLines(true)
+		r.pass(time.Second)
+		r.be.read(true, true)
+		r.pass(12 * time.Second)
+		expect(t, r, "", []string{body}, "delivered")
+	})
 	run("一直不读", true, func(t *testing.T, r *slowInputRig) {
 		r.deliver("first", body)
 		r.pass(40 * time.Second)
@@ -347,9 +394,19 @@ func TestClaudeRecordReadBeforeEndedSessionSettles(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
 	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
 	const body = "把测试跑一遍"
-	for _, tc := range []struct{ name, native, recorded, want string }{
-		{"记录里有", "late-answered", body, "delivered"},
-		{"记录里没有", "late-missing", "别处的另一句话", "not_confirmed session_ended"},
+	const other = "别处的另一句话"
+	for _, tc := range []struct {
+		name, native, recorded, want string
+		history                      []string      // 对话起来之前文件里就有的话
+		replaced                     bool          // 送出那一刻文件被换成一份更短的
+		stall                        time.Duration // 读取器停下多久才读到
+		limit                        time.Duration // 收尾最多多久
+	}{
+		{name: "记录里有", native: "late-answered", recorded: body, want: "delivered", limit: 2 * time.Second},
+		{name: "记录里没有", native: "late-missing", recorded: other, want: "not_confirmed session_ended", limit: 2 * time.Second},
+		{name: "历史里有同一句话", native: "same-in-history", recorded: other, want: "not_confirmed session_ended", history: []string{body}, limit: 2 * time.Second},
+		{name: "文件换过", native: "replaced", recorded: body, want: "delivered", history: []string{body, strings.Repeat("很久以前说的话", 200)}, replaced: true, limit: 2 * time.Second},
+		{name: "读取超过两秒", native: "slow-reader", recorded: body, want: "delivered", stall: 3 * time.Second, limit: 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -359,8 +416,32 @@ func TestClaudeRecordReadBeforeEndedSessionSettles(t *testing.T) {
 			}
 			synctest.Test(t, func(t *testing.T) {
 				r := newSlowInputRig(t, workspace, dir)
+				r.usageStall = tc.stall
+				write := func(mode int, lines ...[]byte) {
+					f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|mode, 0o600)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer f.Close()
+					for _, line := range lines {
+						_, _ = f.Write(append(line, '\n'))
+					}
+				}
+				for i, text := range tc.history {
+					write(os.O_APPEND, r.record(fmt.Sprintf("old-%d", i), text))
+				}
+				r.pass(time.Second)
 				r.be.exitAfter = 500 * time.Millisecond
-				r.be.onSubmit = func(string) { _ = os.WriteFile(path, append(r.record("late", tc.recorded), '\n'), 0o600) }
+				r.be.onSubmit = func(string) {
+					mode := os.O_APPEND
+					if tc.replaced {
+						mode = os.O_TRUNC
+					}
+					write(mode, r.record("late", tc.recorded), nativeRecord(t, map[string]any{"type": "assistant", "uuid": "answer", "parentUuid": "late", "sessionId": tc.native,
+						"message": map[string]any{"role": "assistant", "id": "msg-answer", "model": "claude-opus-5-6", "content": []any{map[string]any{"type": "text", "text": "好了"}},
+							"usage": map[string]any{"input_tokens": 1, "output_tokens": 1}}}))
+				}
 				r.be.read(true, false)
 				r.ps.startClaudeTodoPanel(tc.native, time.Now())
 				ended, meta := make(chan struct{}), r.sup.sessMeta[slowInputSID]
@@ -369,24 +450,27 @@ func TestClaudeRecordReadBeforeEndedSessionSettles(t *testing.T) {
 					r.sup.finishTermSession(slowInputSID, r.ps, meta)
 					close(ended)
 				}()
-				r.pass(time.Second)
+				if len(tc.history) == 0 || tc.replaced {
+					r.pass(time.Second)
+				} // 历史里有同一句的那条：趁读取器还没找到文件就送
 				r.deliver("first", body)
 				r.pass(3 * time.Second)
-				if all := r.outcomes("first"); len(all) != 1 || !strings.HasPrefix(all[0], "written") {
-					t.Fatalf("停下之前应只报已写入：%q", all)
+				before := r.outcomes("first")
+				if len(before) == 0 || !strings.HasPrefix(before[0], "written") || !tc.replaced && len(before) != 1 {
+					t.Fatalf("停下之前应只报已写入：%q", before)
 				}
 				asked := time.Now()
 				if err := r.sup.Kill(wire.SessionKill{SessionID: slowInputSID}); err != nil || !time.Now().Equal(asked) {
 					t.Fatalf("关对话不该等结论：等了 %v，err = %v", time.Since(asked), err)
 				}
 				<-ended
-				if took := time.Since(asked); took > 2*time.Second {
+				if took := time.Since(asked); took > tc.limit {
 					t.Fatalf("收尾被拖住了：%v", took)
 				}
 				r.pass(20 * time.Second)
 				all := r.outcomes("first")
 				if len(all) != 2 || all[1] != tc.want {
-					t.Fatalf("结果 = %q，停下之后应恰好报一次 %q", all, tc.want)
+					t.Fatalf("结果 = %q，应恰好再报一次 %q", all, tc.want)
 				}
 				if _, sent := r.be.screen(); !slices.Equal(sent, []string{body}) || r.be.typed(body) != 1 {
 					t.Fatalf("不该重发：发出 = %q，贴了 %d 次", sent, r.be.typed(body))
