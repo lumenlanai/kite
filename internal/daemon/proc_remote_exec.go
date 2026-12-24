@@ -845,7 +845,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		flagRetried = true
 		argv = removeLaunchFlag(argv, gate)
 		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
-		retry.Dir, retry.Env = cmd.Dir, cmd.Env
+		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
 		launchAt = time.Now()
 		r = runOnce(retry, nil)
 	}

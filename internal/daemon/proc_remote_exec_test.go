@@ -552,13 +552,16 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 			t.Setenv("KITE_DAEMON_FLAG_REFUSAL_RETRY", "1")
 			ws := t.TempDir()
 			fake, log := filepath.Join(ws, "claude"), filepath.Join(ws, "launches")
+			envLog := filepath.Join(ws, "launch-env")
+			t.Setenv("KITE_DAEMON_TOKEN", "fake-daemon")
 			script := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = --version ]; then echo '2.1.335'; exit 0; fi
 echo launch >> %q
+echo "${KITE_DAEMON_TOKEN:+daemon}${DEERLIGHT_CONTEXT_TOKEN:+call}" >> %q
 reject() { printf "error: unknown option '%%s'\n" "$1" >&2; exit 1; }
 case " $* " in %s esac
 echo '{"type":"result","result":"ok"}'
-`, log, tc.cases)
+`, log, envLog, tc.cases)
 			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -571,10 +574,15 @@ echo '{"type":"result","result":"ok"}'
 			response := link.runRemoteAgent(wire.RemoteAgentRequest{
 				ReqID: "refusal-gate", Agent: "claude", Prompt: "probe", Model: "sonnet", Effort: "low",
 				OutputSchema: tc.schema, ToolProfile: tc.profile,
+				EphemeralEnv: map[string]string{"DEERLIGHT_CONTEXT_TOKEN": "fake-call"},
 			})
 			contents, err := os.ReadFile(log)
 			if err != nil || strings.Count(string(contents), "launch\n") != tc.launches || response.ErrorCode != tc.wantCode {
 				t.Fatalf("launches=%q err=%v response=%+v, want %d launches and code %q", contents, err, response, tc.launches, tc.wantCode)
+			}
+			// 被拒后重起的那次也用这次调用拼的环境，不回落成本机程序的整份环境。只记变量在不在。
+			if launched, err := os.ReadFile(envLog); err != nil || string(launched) != strings.Repeat("call\n", tc.launches) {
+				t.Fatalf("variables per launch = %q, %v", launched, err)
 			}
 			if tc.wantArg != "" && (response.Detail == nil || response.Detail.Arg != tc.wantArg) {
 				t.Fatalf("refusal argument: got %+v, want %q", response.Detail, tc.wantArg)
