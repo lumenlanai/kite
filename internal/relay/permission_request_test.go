@@ -538,7 +538,7 @@ func TestContinueUsesLastChosenPermission(t *testing.T) {
 			approved("只登记、还没起好", "manual")
 			a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionReady, wire.SessionReady{SessionID: permTestSID, RunID: resume.RunID}))
 			approved("续接成功", tc.want)
-			if v := a.decorateSessionView(mustGetContinueSession(t, a, permTestSID)).PermissionControl; v == nil || v.Approved != string(tc.want) {
+			if v := a.decorateSessionView(nil, mustGetContinueSession(t, a, permTestSID)).PermissionControl; v == nil || v.Approved != string(tc.want) {
 				t.Fatalf("续接后显示的档 = %+v，应为 %q", v, tc.want)
 			}
 		})
