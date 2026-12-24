@@ -72,7 +72,7 @@ function step(e: KeyboardEvent) {
 .ds-row button:hover { border-color: var(--k-ok-solid); color: var(--k-text); }
 .ds-row button[aria-pressed='true'] { border-color: var(--k-accent-solid); background: var(--k-accent-solid); color: var(--k-on-accent); }
 .ds-open { grid-column: 2; grid-row: 1; }
-.ds.is-side { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: 34px auto auto auto auto; align-content: start; gap: 14px; width: 324px; height: auto; padding: 22px 24px; border-top: 0; border-left: var(--k-bw) solid var(--k-line); }
+.ds.is-side { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: 34px auto auto auto auto; align-content: start; gap: 14px; width: 304px; height: auto; padding: 22px 24px; border-top: 0; border-left: var(--k-bw) solid var(--k-line); }
 .is-side header { flex-wrap: wrap; }
 .is-side time { flex: 1 0 100%; margin-top: -6px; }
 .is-side .ds-text { margin-top: 18px; }
@@ -83,11 +83,11 @@ function step(e: KeyboardEvent) {
 .is-side .ds-row { flex-wrap: wrap; max-height: 164px; overflow-y: auto; }
 .is-side .ds-open { grid-column: 1; grid-row: auto; justify-self: start; }
 @media (max-width: 680px) {
-  .ds { gap: 4px 8px; height: 222px; padding: 10px 14px 14px; box-shadow: 0 -10px 24px -18px rgba(0, 0, 0, .5); }
+  .ds { grid-template-rows: 40px auto auto auto; gap: 3px 8px; height: 228px; padding: 10px 14px 14px; box-shadow: 0 -10px 24px -18px rgba(0, 0, 0, .5); }
   .ds header { flex-wrap: wrap; gap: 0 8px; align-content: center; }
   .ds .dm { --dm: 22px; }
-  .ds h4 { font-size: 18px; line-height: 20px; }
-  .ds time { flex: 1 0 100%; font-size: 12px; line-height: 14px; }
+  .ds h4 { font-size: 18px; line-height: 22px; }
+  .ds time { flex: 1 0 100%; font-size: 12px; line-height: 16px; }
   .ds-text { padding-top: 6px; }
   .ds-name { font-size: 14px; line-height: 21px; }
   .ds-goal { display: -webkit-box; line-height: 19px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }

@@ -24,7 +24,7 @@ const extent = computed(() => pad.value * 2 + props.stops.length * STEP.value)
 const along = (u: number) => pad.value + (up.value ? props.stops.length - 0.5 - u : u + 0.5) * STEP.value
 const index = (a: number) => (up.value ? props.stops.length - 0.5 - (a - pad.value) / STEP.value : (a - pad.value) / STEP.value - 0.5)
 /** 从最后一站往回数，前面补上更早的版本时弯法不变 */
-const across = (u: number) => { const k = u - props.stops.length; return up.value ? 52 + 16 * Math.sin(k * 1.1) : size.value.h * 0.44 + Math.min(74, size.value.h * 0.14) * Math.sin(k * 0.82) }
+const across = (u: number) => { const k = u - props.stops.length; return up.value ? 52 + 16 * Math.sin(k * 1.1) : size.value.h * 0.46 + Math.min(74, size.value.h * 0.14) * Math.sin(k * 0.82) }
 const spot = (u: number) => (up.value ? { left: `${across(u)}px`, top: `${along(u)}px` } : { left: `${along(u)}px`, top: `${across(u)}px` })
 
 const now = computed(() => { const i = props.stops.findIndex((s) => s.now); return i >= 0 ? i : props.stops.map((s) => s.state).lastIndexOf('released') })
@@ -111,10 +111,12 @@ function grow() {
 }
 const first = ref(true)
 /** 站点跟着路一个个亮起来 */
-const late = (i: number) => { const from = Math.max(0, now.value - long.value / STEP.value / 2); return i > now.value ? 1000 : Math.max(0, 1 - (1 - (i - from) / Math.max(1, now.value - from)) ** 0.4) * 850 }
+const late = (i: number) => { const from = Math.max(0, now.value - (long.value / STEP.value) * 0.7); return i > now.value ? 1000 : Math.max(0, 1 - (1 - (i - from) / Math.max(1, now.value - from)) ** 0.4) * 850 }
 
 // ── 滚动、拖动 ──
-const seek = (a: number, smooth = false) => { const to = a - long.value / 2; box.value?.scrollTo({ [up.value ? 'top' : 'left']: to, behavior: smooth && !calm() ? 'smooth' : 'instant' }) }
+/** 当前版本放在偏右（窄屏偏上）的地方，多露出走过来的那一段 */
+const share = (i: number) => (i !== now.value || props.stops.length < 4 ? 0.5 : up.value ? 0.3 : 0.7)
+const seek = (a: number, smooth = false, part = 0.5) => { const to = a - long.value * part; box.value?.scrollTo({ [up.value ? 'top' : 'left']: to, behavior: smooth && !calm() ? 'smooth' : 'instant' }) }
 const chosen = computed(() => props.stops.findIndex((s) => s.id === props.main))
 const read = () => { const el = box.value; if (el) top.value = up.value ? el.scrollTop : el.scrollLeft; redraw() }
 function wheel(e: WheelEvent) {
@@ -159,7 +161,7 @@ function measure() {
 onMounted(async () => {
   measure()
   await nextTick()
-  seek(along(Math.max(0, chosen.value)))
+  seek(along(Math.max(0, chosen.value)), false, share(chosen.value))
   read()
   grow()
   setTimeout(() => { first.value = false }, 1600)
@@ -197,7 +199,7 @@ watch(() => props.one, redraw)
     <div ref="box" class="ro-box" role="listbox" tabindex="0" :aria-orientation="up ? 'vertical' : 'horizontal'" :aria-label="t('delivery.journey')" :aria-activedescendant="`stop-${main}`" data-testid="journey-scroll" @scroll.passive="read" @pointerdown="down" @pointermove="drag" @pointerup="drop" @pointerleave="drop" @click.capture="hit" @keydown="key">
       <div class="ro-long" :style="up ? { height: `${extent}px` } : { width: `${extent}px` }">
         <div v-for="y in years.filter(near)" :key="y.key" class="ro-year" :data-key="y.key" :style="reach(y.from, y.to)" aria-hidden="true"><b>{{ y.key === 'next' ? t('delivery.journey.next') : y.key }}</b></div>
-        <div v-for="m in posts.filter(near)" :key="m.key" class="ro-month" :style="reach(m.from, m.from)" aria-hidden="true"><span>{{ when(`${m.key}-01`, 'month') }}</span></div>
+        <div v-for="m in posts.filter(near)" :key="m.key" class="ro-month" :style="{ ...reach(m.from, m.from), ...(up ? {} : { height: `${size.h - across(m.from - 0.5) - 14}px` }) }" aria-hidden="true"><span>{{ when(`${m.key}-01`, 'month') }}</span></div>
         <canvas ref="paper" aria-hidden="true"></canvas>
         <div v-for="{ s, i } in shown" :id="`stop-${s.id}`" :key="s.id" class="ro-stop" role="option" data-stop :data-id="s.id" :data-state="s.state" :class="{ 'is-on': s.id === main, 'is-now': s.now }" :style="{ ...spot(i), '--late': `${first ? late(i) : 0}ms` }" :aria-selected="s.id === main" :aria-setsize="stops.length" :aria-posinset="i + 1" :aria-label="spoken(s)" data-testid="journey-main" @click="emit('pick', s.id)">
           <DeliveryMark :stop="s" />
@@ -205,7 +207,7 @@ watch(() => props.one, redraw)
         </div>
       </div>
     </div>
-    <button v-if="away" type="button" class="ro-back" :data-at="away" data-testid="journey-now" @click="seek(along(now), true)">{{ t('delivery.journey.toNow') }}</button>
+    <button v-if="away" type="button" class="ro-back" :data-at="away" data-testid="journey-now" @click="seek(along(now), true, share(now))">{{ t('delivery.journey.toNow') }}</button>
   </div>
 </template>
 
@@ -222,8 +224,8 @@ canvas { position: sticky; left: 0; top: 0; z-index: 1; display: block; width: v
 .ro-year b { position: sticky; left: 40px; display: inline-block; margin: 10px 28px 0; color: var(--k-text); font-size: clamp(56px, 11vh, 104px); font-weight: 700; line-height: 1.1; letter-spacing: -.02em; opacity: .07; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ro-year[data-key='next'] { border-left: 0; }
 .ro-year[data-key='next'] b { display: none; }
-.ro-month { position: absolute; bottom: 0; height: 34px; pointer-events: none; color: var(--k-text-3); font-size: 12.5px; }
-.ro-month::before { content: ''; position: absolute; left: 0; bottom: 12px; height: 12px; border-left: 1.5px solid var(--k-text-3); }
+.ro-month { position: absolute; bottom: 0; pointer-events: none; color: var(--k-text-3); font-size: 12.5px; }
+.ro-month::before { content: ''; position: absolute; left: 0; top: 0; bottom: 10px; width: 1px; background: linear-gradient(transparent, var(--k-line) 30%, var(--k-text-3)); }
 .ro-month span { position: absolute; left: 9px; bottom: 8px; white-space: nowrap; line-height: 20px; }
 .ro-stop { position: absolute; z-index: 2; width: 0; height: 0; cursor: pointer; }
 .ro-stop .dm { --dm: 32px; position: absolute; left: calc(var(--dm) / -2); top: calc(var(--dm) / -2); box-shadow: 0 0 0 5px var(--k-surface); transition: box-shadow .16s, transform .16s; }
@@ -250,14 +252,14 @@ canvas { position: sticky; left: 0; top: 0; z-index: 1; display: block; width: v
 .is-up .ro-long { height: auto; }
 .is-up .ro-year { inset-inline: 0; bottom: auto; text-align: right; }
 .is-up .ro-year + .ro-year { border-top: 0; border-left: 0; }
-.is-up .ro-year b { top: 8px; left: auto; margin: 6px 16px 0; font-size: 52px; }
+.is-up .ro-year b { top: 8px; left: auto; margin: 6px 58px 0; font-size: 46px; }
 .is-up .ro-month { right: 14px; bottom: auto; }
 .is-up .ro-month::before { display: none; }
 .is-up .ro-month span { position: absolute; left: auto; right: 0; top: calc(50% - 10px); bottom: auto; }
 .is-up .ro-stop .dm { --dm: 28px; }
 .is-up .ro-stop.is-now .dm { --dm: 40px; }
 .is-up .ro-say { left: 34px; top: -22px; align-items: flex-start; width: calc(100vw - 168px); text-align: left; }
-.is-up .is-now .ro-say { top: -24px; }
+.is-up .is-now .ro-say { left: 42px; top: -24px; }
 .is-up .ro-say small { text-wrap: wrap; }
 .is-up .ro-back { right: 14px; left: auto; }
 </style>

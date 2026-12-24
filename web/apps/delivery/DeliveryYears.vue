@@ -129,14 +129,14 @@ watch(() => props.one, async () => {
 .dy-box { flex: 1 1 0; min-width: 0; overflow: hidden auto; outline: none; }
 .dy-all { position: relative; margin: 0 16px 0 0; }
 .dy-year, .dy-month { position: absolute; pointer-events: none; }
-.dy-year { left: 20px; width: 78px; }
-.dy-month { left: 98px; width: 62px; }
+.dy-year { left: 18px; width: 70px; }
+.dy-month { left: 88px; width: 48px; }
 .dy-year b { position: sticky; top: 13px; display: block; font-size: 27px; font-weight: 700; line-height: 54px; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .dy-month b { position: sticky; top: 13px; display: block; color: var(--k-text-2); font-size: 13px; font-weight: 500; line-height: 54px; white-space: nowrap; }
-.dy-month:is([data-key='next'], [data-key='now']) { left: 20px; width: 132px; }
+.dy-month:is([data-key='next'], [data-key='now']) { left: 18px; width: 118px; }
 .dy-month[data-key='now'] b { color: var(--k-accent); font-weight: 600; }
-.dy-year:not(:first-child)::before { content: ''; position: absolute; top: 0; left: 0; width: 132px; border-top: 1px solid var(--k-line); }
-.dy-row { position: absolute; left: 160px; right: 0; display: grid; grid-template-columns: 44px 76px minmax(0, 1fr) 84px 84px 52px; align-items: center; gap: 8px; padding: 0 14px 0 8px; border-radius: 12px; font-size: 13.5px; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dy-year:not(:first-child)::before { content: ''; position: absolute; top: 0; left: 0; width: 112px; border-top: 1px solid var(--k-line); }
+.dy-row { position: absolute; left: 136px; right: 0; display: grid; grid-template-columns: 44px 74px minmax(0, 1fr) 82px 74px 46px; align-items: center; gap: 8px; padding: 0 14px 0 8px; border-radius: 12px; font-size: 13.5px; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dy-row:hover { background: color-mix(in srgb, var(--k-surface-2) 60%, transparent); }
 .dy-row.is-on { background: var(--k-accent-bg); }
 .dy-box:focus-visible .is-on { box-shadow: 0 0 0 2px var(--k-ring); }
@@ -159,7 +159,7 @@ watch(() => props.one, async () => {
 .dy-row[data-kind='fix'] .dy-name { color: var(--k-text-2); }
 .dy-dot i { z-index: 1; width: 8px; height: 8px; border: 1.5px solid var(--k-accent-solid); border-radius: 50%; background: var(--k-surface); }
 .is-on .dy-dot i { background: var(--k-accent-solid); }
-.dy-more { position: absolute; left: 160px; display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 12px 0 60px; border: 0; background: none; color: var(--k-text-3); font-size: 12.5px; cursor: pointer; }
+.dy-more { position: absolute; left: 136px; display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 12px 0 60px; border: 0; background: none; color: var(--k-text-3); font-size: 12.5px; cursor: pointer; }
 .dy-more::before { content: ''; position: absolute; inset: 0 auto; left: 29px; border-left: 2px dotted color-mix(in srgb, var(--k-accent-solid) 60%, var(--k-surface)); }
 .dy-more:hover { color: var(--k-text); }
 .dy-more .k-ico { transform: rotate(-90deg); transition: transform .15s; }
