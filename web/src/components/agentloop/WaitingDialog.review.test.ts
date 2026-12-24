@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
+import { ref } from 'vue'
 import { locale } from '../../i18n'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
@@ -11,7 +13,7 @@ import WaitingDialog from './WaitingDialog.vue'
 
 let wrapper: VueWrapper | undefined
 beforeEach(() => { setActivePinia(createPinia()); locale.value = 'zh' })
-afterEach(() => { wrapper?.unmount(); wrapper = undefined; locale.value = 'zh'; document.body.innerHTML = ''; vi.restoreAllMocks() })
+afterEach(() => { wrapper?.unmount(); wrapper = undefined; installPluginHooks([]); locale.value = 'zh'; document.body.innerHTML = ''; vi.restoreAllMocks() })
 
 function view(id: string): DecisionView {
   return {
@@ -82,4 +84,19 @@ it('opens with title focus inside the dialog without enabling a visible focus ri
   expect(w.get('dialog').classes()).toContain('wd-keyboard')
   await title.trigger('pointerdown')
   expect(w.get('dialog').classes()).not.toContain('wd-keyboard')
+})
+
+it('lets the edition fold several cards into one: only the deck shrinks, the waiting count stays, and unfolding stays on the same card', async () => {
+  const folded = ref(true)
+  installPluginHooks([{ id: 'fold', decisions: { useDeck: () => (cards) => (folded.value ? cards.filter((d) => d.id !== 'dc_2' && d.id !== 'dc_3') : cards) } }])
+  const w = await open([1, 2, 3, 4].map((n) => ({ id: `dc_${n}`, kind: 'ask', status: 'pending', question: `第 ${n} 件`, asker: { kind: 'agent', name: 'claude' }, createdAt: `2026-11-12T02:0${n}:00Z` })))
+  const top = () => [w.get('[data-decision-id]').attributes('data-decision-id'), w.get('[data-testid="waiting-deck-position"]').text()]
+  expect(top()).toEqual(['dc_1', '第 1 张，共 2 张'])
+  expect(w.findAll('.wd-back')).toHaveLength(1)
+  expect(useDecisionsStore().count).toBe(4)
+  await w.get('[data-testid="waiting-deck-next"]').trigger('click')
+  expect(top()).toEqual(['dc_4', '第 2 张，共 2 张'])
+  folded.value = false
+  await flushPromises()
+  expect(top()).toEqual(['dc_4', '第 4 张，共 4 张'])
 })
