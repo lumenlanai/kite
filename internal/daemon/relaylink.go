@@ -381,6 +381,9 @@ type RelayLink struct {
 	secretGuard            *secretguard.Guard
 	secretGuardUnavailable wire.SecretErrorCode
 	guardSinkAttached      bool
+	// lockedMemory 是两块锁页池的规格；secretPoolFailure 是守卫没锁成页的原因。
+	lockedMemory      lockedMemoryPlan
+	secretPoolFailure error
 	// secretOwner 是本机登录身份（账号 id）的来源与补救。
 	secretOwner *secretOwnerSub
 
