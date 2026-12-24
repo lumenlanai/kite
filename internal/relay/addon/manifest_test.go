@@ -24,7 +24,7 @@ func TestManifestContract(t *testing.T) {
 	}{
 		{name: "valid", extra: `,"risk":"read"`, risk: "read"},
 		{name: "major", protocol: "2.0", err: addon.ErrProtocolUnsupported},
-		{name: "minor", protocol: "1.3", err: addon.ErrProtocolUnsupported},
+		{name: "minor", protocol: "1.4", err: addon.ErrProtocolUnsupported},
 		// A version from the future is unsupported, never a field error.
 		{name: "future minor", protocol: "1.9", ext: `,"connect":{}`, err: addon.ErrProtocolUnsupported},
 		{name: "default risk", risk: "unrated"},
@@ -139,6 +139,147 @@ func TestManifestContract(t *testing.T) {
 		})
 	}
 	t.Run("connect", checkConnectContract)
+	t.Run("composed app", checkComposedContract)
+}
+
+// A 1.3 app that uses another plugin's tools, forwards one of its own and has
+// no uses of its own.
+func checkComposedContract(t *testing.T) {
+	const items = `{"plugin":"tracker","minVersion":"1.2.0","tools":["list_items","get_item"],"purpose":{"zh":"读条目","en":"Read items"}}`
+	const base = `{"name":"devloop","version":"1.0.0","description":"Dev loop","extensions":{"com.lumenlan.kite":{
+		"protocol":"1.3","toolPrefix":"devloop","displayName":{"en":"Dev loop"},"category":"other",
+		"description":{"zh":"看清每一步","en":"See every step"},"dependencies":[` + items + `],
+		"forwards":{"main":{"tool":"call_tool","nameField":"name","argumentsField":"arguments"}},
+		"tools":{"get_round":{"server":"main","risk":"read","upstream":"vendor_get_round","inputSchema":{"type":"object"},"label":{"en":"Round"}},
+			"add":{"server":"local","risk":"write","creates":["server"],"label":{"en":"Add"}}},
+		"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"页","en":"Page"}}],"entry":"main","uses":[],"opens":["release"]}
+	}}}`
+	const mcp = `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{
+		"main":{"type":"streamable-http","url":"https://api.example.com/mcp"},"local":{"type":"stdio","command":"./bin/server"}}}`
+	change := func(from string, pairs ...string) string {
+		t.Helper()
+		for i := 0; i < len(pairs); i += 2 {
+			if !strings.Contains(from, pairs[i]) {
+				t.Fatalf("fixture has no %q", pairs[i])
+			}
+			from = strings.Replace(from, pairs[i], pairs[i+1], 1)
+		}
+		return from
+	}
+	parse := func(plugin string) *addon.Manifest {
+		t.Helper()
+		m, err := addon.Parse([]byte(plugin), []byte(mcp))
+		if err != nil {
+			t.Fatalf("parse %.200s: %v", plugin, err)
+		}
+		return m
+	}
+	valid := parse(change(base, `"description":{"zh"`, `"blurb":7,"description":{"zh"`))
+	if len(valid.Dependencies) != 1 || valid.Forwards["main"].Tool != "call_tool" || valid.Blurb().ZH != "看清每一步" {
+		t.Fatalf("composed app = %+v", valid.Extension)
+	}
+
+	many := func(n int, format string) string {
+		var out strings.Builder
+		for i := range n {
+			fmt.Fprintf(&out, format, i)
+		}
+		return out.String()
+	}
+	// A 1.2 core reads the stored form into these; it must still decode.
+	stored, err := json.Marshal(valid)
+	var previous struct{ Name, Version, Description string }
+	var again addon.Manifest
+	if err != nil || json.Unmarshal(stored, &previous) != nil || previous.Description != "Dev loop" ||
+		json.Unmarshal(stored, &again) != nil || again.Blurb() != valid.Blurb() {
+		t.Fatalf("stored manifest does not round-trip: %v %s", err, stored)
+	}
+
+	long, huge := strings.Repeat("a", 201), `"title":"`+strings.Repeat("a", 16000)+`",`
+	const dep, round = "dependencies.0.", "tools.get_round."
+	for _, tc := range []struct{ field, old, new string }{
+		{"description", `"en":"See every step"`, `"en":""`},
+		{"description", `See every step`, long},
+		{"requires", `"category":"other",`, `"category":"other","requires":[],`},
+		{"requires", `"category":"other",`, `"category":"other","requires":null,`},
+		{"dependencies", items, many(12, `{"plugin":"p%d"},`) + items},
+		{"dependencies", `"app":{`, `"unread":{`},
+		{dep + "plugin", `"tracker"`, `""`},
+		{dep + "plugin", `"tracker"`, `"devloop"`},
+		{"dependencies.1.plugin", items, items + "," + items},
+		{dep + "minVersion", `"1.2.0"`, `"1.2"`},
+		{dep + "minVersion", `"1.2.0"`, `"1.2.0-rc1"`},
+		{dep + "tools", `["list_items","get_item"]`, `[]`},
+		{dep + "tools", `"list_items"`, `"get_item"`},
+		{dep + "tools", `"list_items",`, many(64, `"t%d",`)},
+		{dep + "purpose", `"Read items"`, `"` + long + `"`},
+		{"forwards.local", `"forwards":{"main"`, `"forwards":{"local"`},
+		{"forwards.main.tool", `"call_tool"`, `""`},
+		{"forwards.main.tool", `"call_tool"`, `"` + long + `"`},
+		{"forwards.main.nameField", `"nameField":"name"`, `"nameField":""`},
+		{"forwards.main.argumentsField", `"argumentsField":"arguments"`, `"argumentsField":"name"`},
+		{round + "upstream", `"upstream":"vendor_get_round",`, ``},
+		{round + "upstream", `"vendor_get_round"`, `"call_tool"`},
+		{round + "inputSchema", `"inputSchema":{"type":"object"},`, ``},
+		{round + "inputSchema", `{"type":"object"}`, `{"type":"string"}`},
+		{round + "inputSchema", `{"type":"object"}`, `{` + huge + `"description":"` + strings.Repeat("a", 400) + `","type":"object"}`},
+		{"tools.t16.inputSchema", `"add":`, many(17, `"t%02d":{"server":"main","upstream":"u","inputSchema":{`+huge+`"type":"object"},"label":{"en":"T"}},`) + `"add":`},
+		{"tools.add.upstream", `"creates"`, `"upstream":"x","creates"`},
+		{"tools.add.inputSchema", `"creates"`, `"inputSchema":{"type":"object"},"creates"`},
+		{"tools.add.creates", `"risk":"write"`, `"risk":"read"`},
+		{"tools.add.creates", `["server"]`, `[]`},
+		{"tools.add.creates", `["server"]`, `["a\u202eb"]`},
+		{"tools.add.creates", `["server"]`, `["server","server"]`},
+		{"app.uses", `"dependencies":`, `"unread":`},
+		{"app.opens", `["release"]`, `["devloop"]`},
+		{"app.opens", `["release"]`, `["a1","a2","a3","a4","a5"]`},
+	} {
+		_, err := addon.Parse([]byte(change(base, tc.old, tc.new)), []byte(mcp))
+		var invalid *addon.InputError
+		if !errors.As(err, &invalid) || invalid.Field != tc.field {
+			t.Errorf("%s -> %.60s: want invalid field %q, got %v", tc.old, tc.new, tc.field, err)
+		}
+	}
+	if _, err := addon.Parse([]byte(change(base, `"1.3"`, `"1.4"`)), []byte(mcp)); !errors.Is(err, addon.ErrProtocolUnsupported) {
+		t.Fatalf("a newer protocol = %v", err)
+	}
+	// Older protocols never had these keys, whatever they hold.
+	old := parse(change(base, `"1.3"`, `"1.2"`, `{"zh":"看清每一步","en":"See every step"}`, `7`, `[`+items+`]`, `"x"`, `"uses":[]`, `"uses":["add"]`))
+	if old.Dependencies != nil || old.Forwards != nil || old.App.Opens != nil || old.Tools["add"].Creates != nil ||
+		old.Tools["get_round"].Upstream != "" || old.Blurb().ZH != "Dev loop" {
+		t.Fatalf("1.2 manifest = %+v", old.Extension)
+	}
+
+	optional := change(base, `"minVersion"`, `"optional":true,"minVersion"`)
+	for _, tc := range []struct {
+		name, from, to string
+		widens         bool
+	}{
+		{"unchanged", base, base, false},
+		{"forward target", base, change(base, `"call_tool"`, `"invoke"`), true},
+		{"upstream", base, change(base, `vendor_get_round`, `vendor_get_round_v2`), true},
+		{"new forwarding tool", base, change(base, `"add":`, `"more":{"server":"main","risk":"read","upstream":"other","inputSchema":{"type":"object"},"label":{"en":"More"}},"add":`), true},
+		{"creates", base, change(base, `["server"]`, `["server","disk"]`), true},
+		{"new dependency", base, change(base, items, items+","+change(items, `tracker`, `review`)), true},
+		{"more tools", base, change(base, `"get_item"`, `"get_item","drop_item"`), true},
+		{"now required", optional, base, true},
+		{"now optional", base, optional, false},
+		{"fewer tools", base, change(base, `,"get_item"`, ``), false},
+		{"dependency dropped", base, change(base, items, ``, `"uses":[]`, `"uses":["add"]`), false},
+	} {
+		if d := addon.Diff(parse(tc.from), parse(tc.to)); d.Wire().Widens != tc.widens {
+			t.Errorf("%s: widens = %v, diff %+v", tc.name, d.Widens(), d)
+		}
+	}
+	// Changes that do not widen are still listed for the person upgrading.
+	raised := addon.Diff(valid, parse(change(base, `"1.2.0"`, `"1.3.0"`))).Wire()
+	if raised.Widens || len(raised.DependenciesChanged) != 1 || raised.DependenciesChanged[0].MinVersion != "1.3.0" {
+		t.Errorf("raised minimum version = %+v", raised)
+	}
+	dropped := addon.Diff(valid, parse(change(base, items, ``, `"uses":[]`, `"uses":["add"]`))).Wire()
+	if dropped.Widens || len(dropped.DependenciesRemoved) != 1 || dropped.DependenciesRemoved[0].ZH != "tracker" {
+		t.Errorf("dropped dependency = %+v", dropped)
+	}
 }
 
 func checkConnectContract(t *testing.T) {

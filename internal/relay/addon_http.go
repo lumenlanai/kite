@@ -402,7 +402,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 			continue
 		}
 		if category != "" && item.Category != category ||
-			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description), query) {
+			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description.ZH+" "+item.Description.EN), query) {
 			continue
 		}
 		if installed, err := a.addonInstallNamed(ctx, "user", actor, name); err == nil {
