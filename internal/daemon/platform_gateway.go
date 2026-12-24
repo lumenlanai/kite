@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext/daemonext"
+	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/kit/secretguard"
 	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/lib/containerspec"
@@ -62,8 +64,13 @@ type platformGateway struct {
 }
 
 func startPlatformGateway(ctx context.Context, pool *secretmem.Pool, guard *secretguard.Guard, containerID string) (*platformGateway, error) {
-	if pool == nil || guard == nil || !strings.HasPrefix(containerID, "dc_") {
-		return nil, errors.New("container_channel_unavailable")
+	switch {
+	case pool == nil:
+		return nil, errors.New("protected memory unavailable")
+	case guard == nil:
+		return nil, errors.New("secret guard unavailable")
+	case !strings.HasPrefix(containerID, "dc_"):
+		return nil, errors.New("invalid container id")
 	}
 	password, err := pool.Alloc(64)
 	if err != nil {
@@ -314,7 +321,10 @@ func (l *RelayLink) onModelTicket(frame wire.Frame) {
 		var err error
 		gateway, err = startPlatformGateway(l.ctx, l.runtimeKeys.pool, l.runtimeKeys.guard, l.cfg.ContainerID)
 		if err != nil {
-			l.rejectContainerModelTicket("gateway_start_failed")
+			if l.runtimeKeys.pool == nil && l.runtimeKeys.poolFailure != nil {
+				err = fmt.Errorf("%w: %w", err, l.runtimeKeys.poolFailure)
+			}
+			l.rejectContainerModelTicket("gateway_start_failed", err)
 			return
 		}
 		if l.plugins != nil && l.plugins.gatewayObserver != nil {
@@ -332,7 +342,7 @@ func (l *RelayLink) onModelTicket(frame wire.Frame) {
 		if newGateway {
 			gateway.close()
 		}
-		l.rejectContainerModelTicket("bad_ticket")
+		l.rejectContainerModelTicket("bad_ticket", err)
 		return
 	}
 	if newGateway {
@@ -362,15 +372,23 @@ func (g *platformGateway) channelDSHSelection(scene string) (daemonext.DSHSelect
 	return g.channel.DSHSelection(scene)
 }
 
-func (l *RelayLink) rejectContainerModelTicket(reason string) {
-	if l.log != nil {
-		l.log.Warn("container model ticket rejected", zap.String("reason", reason))
+func (l *RelayLink) rejectContainerModelTicket(reason string, causes ...error) {
+	detail := ""
+	for _, cause := range causes {
+		detail = redact.SafeRequestError(cause)
 	}
-	l.reportContainerGatewayEvent("ticket_rejected:" + reason)
+	if l.log != nil {
+		l.log.Warn("container model ticket rejected", zap.String("reason", reason), zap.String("detail", detail))
+	}
+	l.sendContainerGatewayEvent("ticket_rejected:"+reason, detail)
 }
 
 func (l *RelayLink) reportContainerGatewayEvent(event string) {
-	frame, err := wire.NewFrame(wire.TypeContainerGatewayEvent, wire.ContainerGatewayEvent{ContainerID: l.cfg.ContainerID, Event: event, At: time.Now().UnixMilli()})
+	l.sendContainerGatewayEvent(event, "")
+}
+
+func (l *RelayLink) sendContainerGatewayEvent(event, detail string) {
+	frame, err := wire.NewFrame(wire.TypeContainerGatewayEvent, wire.ContainerGatewayEvent{ContainerID: l.cfg.ContainerID, Event: event, At: time.Now().UnixMilli(), Detail: detail})
 	if err == nil {
 		l.emit(frame)
 	}
