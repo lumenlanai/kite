@@ -730,19 +730,24 @@ func (f *decisionFixtureProjects) AnswerAcceptancePlan(context.Context, string, 
 	return nil
 }
 
-// 确认卡带得出画多大：网页收件箱与智能体的待决列表读的是同一份，没给尺寸就不带这个字段。
+// 确认卡带得出画多大、按什么比例：网页收件箱与智能体的待决列表读的是同一份，没给就不带这个字段。
 func TestCreationConfirmationCanvas(t *testing.T) {
 	for name, canvas := range map[string]string{
 		"paper":  `{"id":"a4","kind":"paper","label":{"zh":"A4 竖版","en":"A4 portrait"},"unit":"mm","mm":{"width":210,"height":297},"width":2480,"height":3508}`,
 		"custom": `{"id":"custom","kind":"custom","label":{"zh":"自定义","en":"Custom"},"unit":"mm","mm":{"width":100.5,"height":50.25},"width":1187,"height":594}`,
 		"none":   ``,
+		"ratio":  ``,
 	} {
-		item, want := `{"ref":"r","points":2,"funding":{"renewable":2,"permanent":0,"shortfall":0}`, any(nil)
+		item, want, wantRatio := `{"ref":"r","points":2,"funding":{"renewable":2,"permanent":0,"shortfall":0}`, any(nil), any(nil)
 		if canvas != "" {
 			item += `,"canvas":` + canvas
 			if err := json.Unmarshal([]byte(canvas), &want); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if name == "ratio" {
+			item = `{"ref":"r","ratio":{"id":"3:4","label":{"zh":"竖版 3:4","en":"Portrait 3:4"}},"subject":"quote","tool":"image","count":2,"points":120`
+			wantRatio = map[string]any{"id": "3:4", "label": map[string]any{"zh": "竖版 3:4", "en": "Portrait 3:4"}}
 		}
 		app := NewAppWithDeps(&Config{DevAllowNoWebAuth: true}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{}})
 		app.projectDocuments = &decisionFixtureProjects{confirmations: "[" + item + "}]"}
@@ -767,6 +772,9 @@ func TestCreationConfirmationCanvas(t *testing.T) {
 			card := list[0]["createConfirm"].(map[string]any)
 			if got, ok := card["canvas"]; ok != (canvas != "") || !reflect.DeepEqual(got, want) {
 				t.Errorf("%s %s canvas = %v", name, entry, got)
+			}
+			if got, ok := card["ratio"]; ok != (wantRatio != nil) || !reflect.DeepEqual(got, wantRatio) {
+				t.Errorf("%s %s ratio = %v", name, entry, got)
 			}
 		}
 	}
