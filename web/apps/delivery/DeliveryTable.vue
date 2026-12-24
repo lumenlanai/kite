@@ -128,7 +128,7 @@ function sub(row: Row): string {
 
 <template>
   <section ref="root" class="delivery-page" :data-view="view" data-testid="delivery-table">
-    <DeliveryHead :page="page" :title="pageName(page)" :line="line" :stale="view === 'files' && blind(v) ? '' : staleAt(v, source)" @back="emit('back')">
+    <DeliveryHead :page="page" :title="pageName(page)" :line="line || undefined" :stale="view === 'files' && blind(v) ? '' : staleAt(v, source)" @back="emit('back')">
       <template v-if="lead" #default><KButton v-if="top?.second" :disabled="busy" @click="emit('act', top.second)">{{ t(`delivery.act.${top.second}`) }}</KButton><KButton variant="primary" :disabled="busy" data-testid="accept-act" @click="emit('act', move.act)">{{ t(actLabel(move.act)) }}</KButton></template>
     </DeliveryHead>
     <div v-if="page === 'output'" class="lt-bar">

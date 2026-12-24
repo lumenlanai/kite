@@ -30,7 +30,7 @@ type Row = any
 
 <template>
   <section ref="root" class="delivery-page" data-testid="delivery-sessions">
-    <DeliveryHead page="sessions" :title="t('delivery.entry.sessions')" :line="line" :stale="staleAt(version, 'kite')" @back="emit('back')">
+    <DeliveryHead page="sessions" :title="t('delivery.entry.sessions')" :line="line || undefined" :stale="staleAt(version, 'kite')" @back="emit('back')">
       <template v-if="all.length" #default><KButton :disabled="busy" data-testid="sessions-start" @click="emit('act', 'startDev')">{{ t('delivery.act.startDev') }}</KButton><KButton data-testid="sessions-link" @click="emit('open', { kind: 'link' })">{{ t('delivery.link') }}</KButton></template>
     </DeliveryHead>
     <div v-if="version.loading" class="delivery-bones" aria-busy="true"><i v-for="x in 7" :key="x" class="delivery-bone"></i></div>
@@ -40,7 +40,7 @@ type Row = any
     <KTable v-else class="delivery-table is-tall" :columns="columns" :rows="rows" clickable :has-more="shown < all.length" @more="grow" @row-click="(r) => emit('pick', String(r.id))">
       <template #cell-title="{ row }: { row: Row }"><button type="button" class="delivery-open" data-testid="delivery-session" :data-state="row.s.state"><b :title="row.title">{{ row.title }}</b><small>{{ row.said }}</small></button></template>
       <template #cell-covers="{ row }: { row: Row }"><span class="delivery-two" :class="{ 'k-dim': row.dim }" :title="row.covers">{{ row.covers }}</span></template>
-      <template #cell-where="{ row }: { row: Row }"><span class="delivery-cut k-dim">{{ row.where }}</span></template>
+      <template #cell-where="{ row }: { row: Row }"><span class="delivery-cut k-dim" :title="row.where">{{ row.where }}</span></template>
       <template #cell-state="{ row }: { row: Row }"><span class="ls-state"><KTag small :tone="sessionTone[row.s.state as 'idle']">{{ stateText(row.s) }}</KTag><small v-if="row.s.state !== 'unavailable'">{{ ago(row.s.minutes) }}</small></span></template>
     </KTable>
   </section>

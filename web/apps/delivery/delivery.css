@@ -95,7 +95,7 @@ button.delivery-open { cursor: pointer; }
   .delivery-table td:last-child { width: 132px; text-align: right; }
   .delivery-table[data-view='packages'] td:last-child, .delivery-table[data-view='files'] td:last-child { display: none; }
   .delivery-open .delivery-sub { display: block; }
-  .delivery-open b { display: -webkit-box; line-height: 20px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .delivery-open b { display: -webkit-box; line-height: 20px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 }
 @media (prefers-reduced-motion: reduce) { .delivery-root *, .delivery-root *::before, .delivery-root *::after { animation: none !important; transition: none !important; } }
 .delivery-root .delivery-pill { width: 92px; height: 30px; margin: 0; border-radius: 15px; }

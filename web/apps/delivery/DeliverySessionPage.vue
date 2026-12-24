@@ -33,7 +33,7 @@ onMounted(async () => { await nextTick(); low = true; if (narrow.value) scrollTo
 
 <template>
   <section class="delivery-page" data-testid="delivery-output" :data-state="session.state">
-    <DeliveryHead page="sessions" :title="hidden ? t('delivery.session.unavailable') : lt(session.title)" :line="hidden ? '' : `${session.agent} · ${lt(session.machine)}`" :stale="staleAt(version, 'kite')" @back="emit('back')">
+    <DeliveryHead page="sessions" :title="hidden ? t('delivery.session.unavailable') : lt(session.title)" :line="hidden ? undefined : `${session.agent} · ${lt(session.machine)}`" :stale="staleAt(version, 'kite')" @back="emit('back')">
       <template v-if="!hidden" #default><KTag class="so-state" :tone="sessionTone[session.state]"><i v-if="session.state === 'running'" class="so-pulse" aria-hidden="true"></i>{{ stateText(session) }}<span>{{ ago(session.minutes) }}</span></KTag><KButton variant="primary" data-testid="delivery-open" @click="emit('open', session.id)">{{ t('delivery.act.openSession') }}</KButton></template>
     </DeliveryHead>
     <div v-if="!hidden" class="so-on" data-testid="session-on">
