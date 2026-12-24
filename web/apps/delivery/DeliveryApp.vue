@@ -145,8 +145,8 @@ watch([() => cur.value?.id, () => ver.value?.version], () => { dialog.value = ''
             <span class="delivery-pick">
               <KSelect :model-value="cur.id" :options="products.map((p) => ({ value: p.id, label: lt(p.name) }))" :label="t('delivery.product')" @update:model-value="emit('go', { product: $event, version: '' })" />
             </span>
-            <button v-if="!ver.loading" type="button" class="delivery-version" :aria-label="t('delivery.journey.open', { v: ver.version })" :title="t('delivery.journey')" :aria-current="page === 'journey' ? 'page' : undefined" data-entry="journey" data-testid="delivery-version" @click="page === 'journey' ? leave() : enter('journey')"><i class="k-ico" :style="iconSrc(road)" aria-hidden="true"></i>{{ ver.version }}</button>
-            <i v-else class="delivery-bone delivery-pill" aria-hidden="true"></i>
+            <button v-if="!ver.loading && ver.version" type="button" class="delivery-version" :aria-label="t('delivery.journey.open', { v: ver.version })" :title="t('delivery.journey')" :aria-current="page === 'journey' ? 'page' : undefined" data-entry="journey" data-testid="delivery-version" @click="page === 'journey' ? leave() : enter('journey')"><i class="k-ico" :style="iconSrc(road)" aria-hidden="true"></i>{{ ver.version }}</button>
+            <i v-else-if="ver.loading" class="delivery-bone delivery-pill" aria-hidden="true"></i>
             <button v-if="!ver.loading && ver.version !== latest" type="button" class="k-link delivery-latest" :title="latest" data-testid="delivery-latest" @click="openVersion(latest)">{{ t('delivery.journey.current') }}</button>
             <template #actions>
               <button type="button" class="delivery-icon delivery-wideonly" :title="t('delivery.refresh')" :aria-label="t('delivery.refresh')" data-testid="delivery-refresh" @click="emit('refresh')">

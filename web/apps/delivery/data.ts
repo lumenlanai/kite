@@ -193,8 +193,8 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>) {
     const f = factsOf(p, v), step = judge(f), last = lastRound(f), now = f.released ? last : currentRound(f), out = release(p, v), latest = current.value ?? v
     const { page, id: on, folder } = place.value
     const base = [...first(p), ...basis(p, v)], extra = shown ? [workWant(p, v), ...pageWants(p, v)] : [], some = !shown || !!(slots[K.work(id)] ?? slots[K.sess(id)])
-    // 一个对话的输出、一份报告读不到，只影响那一处
-    const { failed, denied } = trouble([...base, ...extra].map((w) => w.key).filter((k) => !k.startsWith('kite/output/')))
+    // 一个对话的输出读不到，只影响那一处；方案全文只在验收页要看，不影响判断在哪一步
+    const { failed, denied } = trouble([...base, ...extra].map((w) => w.key).filter((k) => !k.startsWith('kite/output/') && (k !== K.plan(p) || page === 'accept')))
     const rest = pending(f, last), items = now ? now.items : get<Round['items']>(K.plan(p)) ?? []
     const work = get<kite.Work>(page === 'sessions' || page === 'reqs' ? K.sess(id) : K.work(id)) ?? get<kite.Work>(K.work(id)) ?? get<kite.Work>(K.sess(id))
     const found = get<kite.Covers>(K.covers(id)), layer = get<kite.Layer>(K.files(id, folder ?? ''))
