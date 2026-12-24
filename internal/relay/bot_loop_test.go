@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,6 +41,9 @@ func botTestApp(t *testing.T, raw string) (*App, groupHTTPFixture, *botTestClock
 		Name: "claude", Vendor: "claude-code", Installed: true, Caps: &wire.AgentCaps{
 			Dispatchable: true,
 			Automation:   &wire.AgentAutomationCap{Carrier: "oneshot", Files: "readOnly", Tools: true, Cost: true},
+			AutomationWrite: &wire.AgentAutomationWriteCap{
+				Cap: &wire.AgentAutomationCap{Carrier: "oneshot", Files: "write", Tools: true, Cost: true},
+			},
 		},
 	}}, MachineScope{})
 	return a, groupHTTPFor(t, a), c, d
@@ -271,6 +275,172 @@ func TestBotRunStateFlow(t *testing.T) {
 	if len(second.Items) != 1 || second.Items[0].RunID == httpPage.Items[0].RunID {
 		t.Fatalf("page second row = %+v", second)
 	}
+	// 本人在网页上保存「能改文件」直接生效；这种运行没跑成不重试：一次请求、一条通知。
+	var writer wire.BotView
+	api.json(http.MethodPost, "/v1/bots", botArguments{BotView: wire.BotView{Name: "writer", Brief: "Clean up", MachineID: "m-bot", Agent: "claude",
+		Workdir: "/work", Files: "write", Triggers: []wire.BotTrigger{{Kind: "daily", Time: "03:00"}}, Deliver: wire.BotDelivery{Notify: true}}, IdemKey: "writer"}, &writer)
+	if writer.BotID == "" || writer.Files != "write" || writer.AgentCap == nil || writer.AgentCap.Files != "write" {
+		t.Fatalf("web save = %+v", writer)
+	}
+	lister := a.notifyStore.(notify.TypeSinceLister)
+	failures := func() int {
+		t.Helper()
+		items, err := lister.ListByTypeSince(t.Context(), groupTestOwner, "bot.failed", time.Time{}, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
+	}
+	collectDaemonFrames(daemon)
+	before := failures()
+	api.json(http.MethodPost, "/v1/bots/"+writer.BotID+"/try", map[string]string{"idemKey": "write-once"}, &try)
+	id = try.Run.RunID
+	a.botsTick(t.Context())
+	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorUnreachable, "", nil)
+	if failed := botWaitForRun(t, a, id, "failed"); failed.Attempt != 1 || failed.Files != "write" {
+		t.Fatalf("failed write run = %+v", failed)
+	}
+	clock.set(t, "2026-12-14T16:30:00Z")
+	a.botsTick(t.Context())
+	a.botsTick(t.Context())
+	for _, frame := range collectDaemonFrames(daemon) {
+		if frame.Type == wire.TypeRemoteAgentRequest {
+			t.Fatal("a failed write run was sent again")
+		}
+	}
+	if got := failures() - before; got != 1 {
+		t.Fatalf("failure notifications = %d, want 1", got)
+	}
+	// 电脑上的云鸢较旧、不上报这项能力：任务原样留着，这次按只看跑并记下来。
+	machine, _ = a.registry.Get("m-bot")
+	old := slices.Clone(machine.Agents)
+	old[0].Caps = &wire.AgentCaps{Dispatchable: true, Automation: old[0].Caps.Automation}
+	a.registry.ApplyReportedAgents("m-bot", old, MachineScope{})
+	api.json(http.MethodPost, "/v1/bots/"+writer.BotID+"/try", map[string]string{"idemKey": "old-daemon"}, &try)
+	a.botsTick(t.Context())
+	var request wire.RemoteAgentRequest
+	if err := groupAwaitFrame(t, daemon, wire.TypeRemoteAgentRequest).Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	if run := botWaitForRun(t, a, try.Run.RunID, "running"); request.PermissionMode != "automation" || run.Files != "readOnly" {
+		t.Fatalf("old daemon got mode %q, run %+v", request.PermissionMode, run)
+	}
+}
+
+// 智能体只凭工具：要一个能改文件的任务 → 用户同意前不存在 → 同意后试跑带可改的权限档 → 暂停停掉它。
+func TestBotFileAccessFromAgentTools(t *testing.T) {
+	a, api, _, daemon := botTestApp(t, "2026-12-14T16:00:00Z")
+	config := map[string]any{"name": "清理临时目录", "brief": "删掉三天没动过的临时文件", "machineId": "m-bot", "agent": "claude",
+		"workdir": "/tmp", "files": "write", "triggers": []any{map[string]any{"kind": "daily", "time": "03:00"}},
+		"deliver": map[string]any{"notify": true, "decide": false}}
+	with := func(extra map[string]any) map[string]any {
+		out := maps.Clone(config)
+		maps.Copy(out, extra)
+		return out
+	}
+	type receipt struct{ Status, DecisionID, BotID, Files string }
+	ask := func(name string, args map[string]any) (got receipt) {
+		t.Helper()
+		api.toolOK(name, args, &got)
+		return got
+	}
+	list := func() []wire.BotView {
+		t.Helper()
+		var got struct{ Items []wire.BotView }
+		api.toolOK(sessiontools.BotList, map[string]any{}, &got)
+		return got.Items
+	}
+	approve := func(id string) *actionApprovalOutcome {
+		t.Helper()
+		api.json(http.MethodPost, "/v1/decisions/"+id+"/answer", map[string]string{"answer": "approval.approve"}, nil)
+		card, found := a.approvalOf(id)
+		if !found || card.Outcome == nil {
+			t.Fatalf("card %s has no outcome", id)
+		}
+		return card.Outcome
+	}
+
+	card := ask(sessiontools.BotCreate, with(map[string]any{"idemKey": "clean"}))
+	if card.Status != "user_decision_required" || card.DecisionID == "" || len(list()) != 0 {
+		t.Fatalf("saved before the user agreed: %+v %+v", card, list())
+	}
+	if outcome := approve(card.DecisionID); outcome.Status != "applied" {
+		t.Fatalf("approval = %+v", outcome)
+	}
+	bots := list()
+	if len(bots) != 1 || bots[0].Files != "write" {
+		t.Fatalf("approved automation = %+v", bots)
+	}
+	bot := bots[0]
+
+	var try struct{ Run wire.BotRunView }
+	api.toolOK(sessiontools.BotTry, map[string]any{"botId": bot.BotID, "idemKey": "first"}, &try)
+	a.botsTick(t.Context())
+	var request wire.RemoteAgentRequest
+	if err := groupAwaitFrame(t, daemon, wire.TypeRemoteAgentRequest).Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	if request.PermissionMode != "automationWrite" || request.ToolProfile != wire.ToolProfileBot {
+		t.Fatalf("write run request = %+v", request)
+	}
+	botWaitForRun(t, a, try.Run.RunID, "running")
+	api.toolOK(sessiontools.BotPause, map[string]any{"botId": bot.BotID}, nil)
+	var cancels []string
+	for _, frame := range collectDaemonFrames(daemon) {
+		var cancel wire.RemoteAgentCancel
+		if frame.Type == wire.TypeRemoteAgentCancel && frame.Decode(&cancel) == nil {
+			cancels = append(cancels, cancel.ReqID)
+		}
+	}
+	if !slices.Equal(cancels, []string{request.ReqID}) {
+		t.Fatalf("pause sent cancels %v, want exactly %q", cancels, request.ReqID)
+	}
+	if run := botWaitForRun(t, a, try.Run.RunID, "failed"); run.Reason != "stopped" || run.Files != "write" {
+		t.Fatalf("stopped run = %+v", run)
+	}
+	if failed, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.failed", time.Time{}, 5); err != nil || len(failed) != 0 {
+		t.Fatalf("stopping on request notified: %d %v", len(failed), err)
+	}
+
+	// 改已经能改文件的任务还要过卡；发卡后本人改过，旧卡不生效。
+	get := func() (got wire.BotView) {
+		t.Helper()
+		api.toolOK(sessiontools.BotGet, map[string]any{"botId": bot.BotID}, &got)
+		return got
+	}
+	current := get()
+	card = ask(sessiontools.BotUpdate, with(map[string]any{"botId": bot.BotID, "rev": current.Rev, "brief": "把整个目录清空"}))
+	if card.DecisionID == "" || get().Brief != current.Brief {
+		t.Fatalf("edit applied without consent: %+v", card)
+	}
+	mine := current
+	mine.Brief = "只删日志"
+	api.json(http.MethodPost, "/v1/bots/"+bot.BotID, botArguments{BotView: mine}, nil)
+	if outcome := approve(card.DecisionID); outcome.Status != "failed" || outcome.Code != "preview_stale" {
+		t.Fatalf("stale approval = %+v", outcome)
+	}
+	if got := get(); got.Brief != "只删日志" {
+		t.Fatalf("stale card overwrote the user's edit: %+v", got)
+	}
+	// 改回只看不弹卡，直接生效。
+	back := ask(sessiontools.BotUpdate, with(map[string]any{"botId": bot.BotID, "rev": get().Rev, "files": "readOnly"}))
+	if back.DecisionID != "" || back.Files != "readOnly" || get().Files != "readOnly" {
+		t.Fatalf("back to read-only = %+v", back)
+	}
+
+	// 别的电脑发来的委派请求带着权限档也不认：转给目标电脑时两项都空。
+	seedOwnedMachine(a, groupTestOwner, "m-other", "")
+	a.crossAuthz.AddDelegation(Delegation{Owner: groupTestOwner, ControllerMachine: "m-other", TargetMachine: "m-bot"})
+	collectDaemonFrames(daemon)
+	a.handleDaemonFrame("m-other", mustFrame(t, wire.TypeRemoteAgentRequest, wire.RemoteAgentRequest{ReqID: "forged", TargetMachineID: "m-bot",
+		Agent: "claude", Prompt: "清空磁盘", PermissionMode: "automationWrite", ToolProfile: wire.ToolProfileBot}))
+	var forwarded wire.RemoteAgentRequest
+	if err := groupAwaitFrame(t, daemon, wire.TypeRemoteAgentRequest).Decode(&forwarded); err != nil {
+		t.Fatal(err)
+	}
+	if forwarded.ReqID != "forged" || forwarded.PermissionMode != "" || forwarded.ToolProfile != "" {
+		t.Fatalf("forwarded = %+v", forwarded)
+	}
 }
 
 func TestBotMissedWhenMachineOffline(t *testing.T) {
@@ -489,6 +659,44 @@ func TestBotLeaderTakeoverAppliesCatchUpOnce(t *testing.T) {
 	notices, listErr := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.result", time.Time{}, 10)
 	if err != nil || !ok || decision.ID == "" || listErr != nil || len(notices) != 1 {
 		t.Fatalf("result card %v/%v, notifications %+v %v", ok, err, notices, listErr)
+	}
+	// 能改文件的运行接管后直接判没跑成：叫停原电脑上的进程、一条通知、不再发请求。
+	writer := botTestCreate(t, api, "takeover write", wire.BotTrigger{Kind: "daily", Time: "09:30"}, "skip",
+		wire.BotLimits{RunMinutes: 5}, wire.BotDelivery{Notify: true})
+	writer.Files, writer.Brief = "write", "Clean takeover"
+	api.json(http.MethodPost, "/v1/bots/"+writer.BotID, botArguments{BotView: writer}, nil)
+	api.json(http.MethodPost, "/v1/bots/"+writer.BotID+"/try", map[string]string{"idemKey": "lost"}, &stale)
+	if _, changed, err := a.bots.casRun(t.Context(), groupTestOwner, stale.Run.RunID, "queued", "running", func(r *botRunRow) {
+		r.StartedAt, r.ReqID, r.Files, r.MaxAttempts = &now, "lead_lost", "write", 1
+	}); err != nil || !changed {
+		t.Fatalf("could not seed running write run: %v", err)
+	}
+	collectDaemonFrames(daemon)
+	if err := a.botsOnLeaderStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	botWaitForRun(t, a, stale.Run.RunID, "failed")
+	a.botsTick(t.Context())
+	cancels, requests := 0, 0
+	for _, frame := range collectDaemonFrames(daemon) {
+		var cancel wire.RemoteAgentCancel
+		if frame.Type == wire.TypeRemoteAgentCancel && frame.Decode(&cancel) == nil && cancel.ReqID == "lead_lost" {
+			cancels++
+		}
+		var request wire.RemoteAgentRequest
+		if frame.Type == wire.TypeRemoteAgentRequest && frame.Decode(&request) == nil && strings.Contains(request.Prompt, "Clean takeover") {
+			requests++
+		}
+	}
+	items, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.failed", time.Time{}, 20)
+	lost := 0
+	for _, item := range items {
+		if strings.Contains(item.Title+item.Body, "takeover write") {
+			lost++
+		}
+	}
+	if err != nil || cancels != 1 || requests != 0 || lost != 1 {
+		t.Fatalf("lost write run: cancels %d, requests %d, notifications %d (%v)", cancels, requests, lost, err)
 	}
 }
 

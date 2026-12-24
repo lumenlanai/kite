@@ -164,6 +164,11 @@ func (a *App) approvalViewOf(id string) *decisionApprovalView {
 		outcome.Receipt = nil
 		v.Outcome = &outcome
 	}
+	if ap.Kind == approvalBotWrite {
+		if frozen, err := decodeFrozenApproval[frozenBotWrite](ap); err == nil {
+			v.Agent, v.Brief, v.Triggers = frozen.Config.Agent, frozen.Config.Brief, frozen.Config.Triggers
+		}
+	}
 	if st := ap.Payload.Start; st != nil {
 		v.Agent, v.Goal = st.Agent, cleanGoal(st.Goal)
 		if st.ContainerID != "" {
@@ -200,6 +205,9 @@ func (a *App) approvalNote(loc agenttext.Locale, d AgentDecision) noticeText {
 				return noticeText{Body: agenttext.T(loc, "group.approval.created", nil)}
 			}
 			return noticeText{Body: agenttext.T(loc, "group.approval.applied", nil)}
+		}
+		if ap.Kind == approvalBotWrite {
+			return noticeText{Body: agenttext.T(loc, "answer.approval.bot_write", agenttext.P{"name": ap.Payload.Subject})}
 		}
 		if ap.Kind == approvalDefaultsWiden {
 			return noticeText{Body: agenttext.T(loc, "answer.approval.defaults", agenttext.P{"words": defaultsWidenWords(loc, ap.Payload)})}
@@ -605,6 +613,8 @@ func approvalDefinition(kind string) approvalKindDef {
 		return approvalKindDef{Run: knownApprovalResult((*App).executeActionAdoptApproval), Reconcile: (*App).reconcileActionAdoptApproval}
 	case approvalBotDelete:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeBotDeleteApproval), Reconcile: (*App).reconcileBotDeleteApproval}
+	case approvalBotWrite:
+		return approvalKindDef{Run: knownApprovalResult((*App).executeBotWriteApproval), Reconcile: (*App).reconcileBotWriteApproval}
 	case approvalSSHServer:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeSSHServerApproval), Reconcile: (*App).reconcileSSHServerApproval}
 	case approvalDossierChange:

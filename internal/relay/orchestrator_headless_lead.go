@@ -1224,6 +1224,9 @@ func (a *App) invokeHeadlessLeadOnce(
 		}); err != nil || !changed {
 			return "", nil, errHeadlessLeadUnavailable
 		}
+		if !a.botRunWanted(ctx, call.Owner, call.BotRunID) {
+			return "", nil, errHeadlessLeadStopped
+		}
 	}
 	if err := a.sendHeadlessFrame(call.Owner, call.MachineID, frame); err != nil {
 		return "", nil, err

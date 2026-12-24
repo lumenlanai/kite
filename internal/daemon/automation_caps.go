@@ -4,6 +4,31 @@ import "github.com/lumenlanai/kite/wire"
 
 const headlessPermissionAutomation = "automation"
 
+// headlessPermissionAutomationWrite 是「能改文件、运行命令」的自动化档。只给用各家将要用的参数
+// 真机跑通过「建、改、删且全程不询问」的家登记；没登记的家这一档直接拒绝。
+const headlessPermissionAutomationWrite = string(wire.PermissionModeAutomationWrite)
+
+func isAutomationPermission(mode wire.PermissionMode) bool {
+	return mode == headlessPermissionAutomation || mode == wire.PermissionModeAutomationWrite
+}
+
+// automationWriteCapFor 说明这家能不能当「能改文件」的自动化用；不能的给原因码。
+func automationWriteCapFor(vendor string) *wire.AgentAutomationWriteCap {
+	vendor = wire.VendorOf(vendor)
+	out := &wire.AgentAutomationWriteCap{}
+	if automationCapsFor(vendor) == nil {
+		out.ReadOnlyReason = wire.BotAgentNoReadOnly
+	}
+	spec := agentRows[vendor].headless
+	if spec == nil || spec.oneShot == nil || len(spec.permissions[headlessPermissionAutomationWrite].args) == 0 {
+		out.Reason = wire.BotAgentNoUnattendedWrite
+		return out
+	}
+	out.Cap = &wire.AgentAutomationCap{Carrier: "oneshot", Files: wire.BotFilesWrite, Tools: wire.HeadlessToolsSupported(vendor),
+		Cost: headlessReportsCost(vendor), Model: wire.HeadlessModelSupported(vendor), Effort: wire.HeadlessModelSupported(vendor)}
+	return out
+}
+
 // automationACPVerified 只收真机核过代答拒写与工具调用的 ACP 家；核过一家加一家。
 var automationACPVerified = map[string]bool{}
 

@@ -2507,6 +2507,7 @@ func projectAgentCaps(vendor string, info *wire.AgentInfo) {
 		quota, sayHi := projectAccountCaps(vendor, row.account)
 		info.Caps = &wire.AgentCaps{
 			Automation:          automationCapsFor(vendor),
+			AutomationWrite:     automationWriteCapFor(vendor),
 			SendNowMode:         sendNowMode,
 			ResumeKeepsContext:  resumeKeepsContext,
 			OpaqueBackground:    &opaqueBackground,

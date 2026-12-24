@@ -23,6 +23,7 @@ type botRunRow struct {
 	wire.BotRunView
 	Owner, SlotKey, ClaimID, ReqID string
 	Settled                        bool
+	AllOK                          bool // 智能体报了一切正常：这次不发结果通知
 	UpdatedAt                      time.Time
 }
 
@@ -72,6 +73,43 @@ func botJSON(value any) string {
 	return string(data)
 }
 
+// botDeliverColumn 是 deliver_json 列的内容：权限档与投递设置放在一起，不另加列。
+// 旧版本读到多出的字段会忽略，按只看跑。
+type botDeliverColumn struct {
+	wire.BotDelivery
+	Files string `json:"files,omitempty"`
+}
+
+// 权限档与「一切正常」记在 unapplied_json 里，旧界面会跳过认不得的码。
+const (
+	botRunFilesMark = "files:"
+	botRunAllOKMark = "allOk"
+)
+
+func botRunMarks(r botRunRow) []string {
+	out := slices.Clone(r.Unapplied)
+	if r.Files != "" {
+		out = append(out, botRunFilesMark+r.Files)
+	}
+	if r.AllOK {
+		out = append(out, botRunAllOKMark)
+	}
+	return out
+}
+
+func (r *botRunRow) readMarks(stored []string) {
+	r.Unapplied = nil
+	for _, code := range stored {
+		if files, ok := strings.CutPrefix(code, botRunFilesMark); ok {
+			r.Files = files
+		} else if code == botRunAllOKMark {
+			r.AllOK = true
+		} else {
+			r.Unapplied = append(r.Unapplied, code)
+		}
+	}
+}
+
 func botNullable(value string) any {
 	if value == "" {
 		return nil
@@ -81,7 +119,7 @@ func botNullable(value string) any {
 
 func botArgs(b botRow) []any {
 	return []any{b.BotID, b.Owner, b.Name, b.Brief, botJSON(b.Triggers), botHasEvent(b.Triggers),
-		b.MachineID, b.Agent, b.Model, b.Effort, b.Workdir, b.Offline, botJSON(b.Services), botJSON(b.Deliver),
+		b.MachineID, b.Agent, b.Model, b.Effort, b.Workdir, b.Offline, botJSON(b.Services), botJSON(botDeliverColumn{b.Deliver, b.Files}),
 		b.Limits.RunUSDMicros, b.Limits.MonthUSDMicros, b.Limits.RunMinutes, b.Limits.MonthRuns, b.State, b.PauseKind,
 		b.ResumeAt, b.NextAt, botNullable(b.ActiveRunID), botNullable(b.CatchupSlot), botNullable(b.GroupMemberID),
 		b.Rev, botNullable(b.IdemKey), b.DeletedAt, b.CreatedAt, b.UpdatedAt}
@@ -101,16 +139,18 @@ func scanBot(row rowScanner) (botRow, error) {
 		return b, err
 	}
 	b.ActiveRunID, b.CatchupSlot, b.GroupMemberID, b.IdemKey = active.String, catchup.String, member.String, idem.String
+	var column botDeliverColumn
 	for _, field := range []struct {
 		data []byte
 		dest any
 	}{
-		{triggers, &b.Triggers}, {services, &b.Services}, {delivery, &b.Deliver},
+		{triggers, &b.Triggers}, {services, &b.Services}, {delivery, &column},
 	} {
 		if err := json.Unmarshal(field.data, field.dest); err != nil {
 			return b, err
 		}
 	}
+	b.Deliver, b.Files = column.BotDelivery, column.Files
 	b.Running = b.ActiveRunID != ""
 	return b, nil
 }
@@ -120,12 +160,13 @@ func botRunArgs(r botRunRow) []any {
 		r.State, r.Reason, r.Attempt, r.MaxAttempts, r.RetryAt, r.LateMs, r.MissedCount, r.ClaimID, r.ReqID,
 		r.StartedAt, r.FinishedAt, r.DurationMs, r.Carrier, r.SessionID, r.FollowUpSessionID, botJSON(r.Blocked),
 		r.MergedCount, r.Quiet, r.CostUSDMicros, r.Settled, r.Summary, r.ResultRef, botJSON(r.Delivered),
-		botJSON(r.Unapplied), r.CreatedAt, r.UpdatedAt}
+		botJSON(botRunMarks(r)), r.CreatedAt, r.UpdatedAt}
 }
 
 func scanBotRun(row rowScanner) (botRunRow, error) {
 	var r botRunRow
 	var blocked, delivered, unapplied []byte
+	var marks []string
 	err := row.Scan(&r.RunID, &r.BotID, &r.Owner, &r.SlotKey, &r.Source, &r.Event, &r.SourceRef, &r.SlotAt,
 		&r.State, &r.Reason, &r.Attempt, &r.MaxAttempts, &r.RetryAt, &r.LateMs, &r.MissedCount, &r.ClaimID,
 		&r.ReqID, &r.StartedAt, &r.FinishedAt, &r.DurationMs, &r.Carrier, &r.SessionID, &r.FollowUpSessionID,
@@ -138,12 +179,13 @@ func scanBotRun(row rowScanner) (botRunRow, error) {
 		data []byte
 		dest any
 	}{
-		{blocked, &r.Blocked}, {delivered, &r.Delivered}, {unapplied, &r.Unapplied},
+		{blocked, &r.Blocked}, {delivered, &r.Delivered}, {unapplied, &marks},
 	} {
 		if err := json.Unmarshal(field.data, field.dest); err != nil {
 			return r, err
 		}
 	}
+	r.readMarks(marks)
 	return r, nil
 }
 

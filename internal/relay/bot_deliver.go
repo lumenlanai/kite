@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/archivestore"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -153,15 +154,29 @@ func (a *App) deliverBotRun(ctx context.Context, run botRunRow) error {
 				return err
 			}
 		}
-		if bot.Deliver.Notify && !hasReceipt("notify") {
-			ref, delivered := a.botNotice(ctx, "bot.result", run, run.Summary)
-			receipt := wire.BotDeliveryReceipt{Target: "notify", Ref: ref}
-			if !delivered {
-				receipt.Error = "request_unavailable"
-			}
-			if err := record(receipt); err != nil {
-				return err
-			}
+	}
+	// 通知单算：「每次跑完」和「有异常才」不认静默回复，只有智能体报了一切正常才不发。
+	notify := bot.Deliver.Notify && !run.Quiet
+	switch bot.Deliver.NotifyWhen {
+	case wire.BotNotifyAlways:
+		notify = true
+	case wire.BotNotifyIssues:
+		notify = !run.AllOK
+	case wire.BotNotifyNever:
+		notify = false
+	}
+	if notify && bot.BotID != "" && !hasReceipt("notify") {
+		body := run.Summary
+		if run.Quiet {
+			body = agenttext.T(a.accountAgentLocale(run.Owner), "bot.notify.result.quiet", nil)
+		}
+		ref, delivered := a.botNotice(ctx, "bot.result", run, body)
+		receipt := wire.BotDeliveryReceipt{Target: "notify", Ref: ref}
+		if !delivered {
+			receipt.Error = "request_unavailable"
+		}
+		if err := record(receipt); err != nil {
+			return err
 		}
 	}
 	now := a.botNow()

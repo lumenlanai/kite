@@ -27,7 +27,6 @@ const PermissionModeAutomationWrite PermissionMode = "automationWrite"
 const (
 	BotAgentNoReadOnly        = "no_read_only"        // 没有可靠的只看方式
 	BotAgentNoUnattendedWrite = "no_unattended_write" // 没有核实过的一次性放行方式
-	BotAgentOneShotConflict   = "one_shot_conflict"   // 一次性运行不能同时放行
 )
 
 type BotTrigger struct {

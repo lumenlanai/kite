@@ -4837,7 +4837,7 @@ export interface AgentAutomationCap {
 export interface AgentAutomationWriteCap {
   /** 能选「可以改」时给出。 */
   cap?: AgentAutomationCap
-  /** cap 缺省时的原因码：no_unattended_write | one_shot_conflict。 */
+  /** cap 缺省时的原因码：no_unattended_write。 */
   reason?: string
   /** 不能选「只看不改」时的原因码：no_read_only。 */
   readOnlyReason?: string
