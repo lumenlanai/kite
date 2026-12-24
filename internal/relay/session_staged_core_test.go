@@ -308,6 +308,20 @@ func TestStagedListCorePath(t *testing.T) {
 		// An older runtime reports the mode alone: the flag goes with it.
 		report(false)
 		pushed(false, "turn_end")
+		// Reattach follows the same rule.
+		reattach := func(mode string) {
+			t.Helper()
+			if err := app.sessions.Start(wire.SessionStarted{SessionID: s.ID, MachineID: "M1", Agent: s.Agent, Vendor: s.Vendor, Workspace: "/w",
+				StartedBy: "alice", TUI: true, Transport: wire.SessionTransportACP,
+				RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: time.Now(), SendNowMode: mode}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		report(true)
+		reattach("")
+		pushed(true, "tool")
+		reattach(wire.SendNowTurnEnd)
+		pushed(false, "turn_end")
 	})
 	e := newStagedCoreEnv(t)
 

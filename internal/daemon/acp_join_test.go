@@ -598,6 +598,9 @@ func TestACPHeldLedger(t *testing.T) {
 				if got := r.receipts("B"); len(got) != 3 {
 					t.Fatalf("duplicate receipts: %+v", got)
 				}
+				if steered {
+					r.quiet()
+				}
 			case "withdraw":
 				r.dispatch(wire.TypeTermDeliveryCancel, wire.TermDeliveryCancel{SessionID: r.s.id, DeliveryID: "B"})
 				r.receipt("B", "failed/canceled")

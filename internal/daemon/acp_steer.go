@@ -141,11 +141,15 @@ func (s *acpSession) steerReadLocked(it *deliveryItem) {
 	if !s.deliveryCoreLocked().finish(it, wire.DeliverDelivered, "", true, true) {
 		return
 	}
+	s.closeDeliveredAskLocked(it)
+	if s.turn == nil {
+		return // no open turn to hold the line: a row under a closed turn would break replay
+	}
 	s.flushTextLocked()
 	u := it.user
+	u.TurnID = s.turn.key // a late answer may arrive in a later turn
 	s.proj.DSHUser(u.ProjectionID, u.Text, u.At, u.DeliveryID, u.Source, u.Sender, u.Attachments)
 	s.recordHistoryLocked(u)
-	s.closeDeliveredAskLocked(it)
 }
 
 func (s *acpSession) settleSteerLocked(it *deliveryItem, result steerResult) {
@@ -167,6 +171,7 @@ func (s *acpSession) settleSteerLocked(it *deliveryItem, result steerResult) {
 			s.finishItemLocked(it, wire.DeliverFailed, wire.DeliverReasonTimeout, true)
 		default:
 			it.stage, it.steerTurn = deliveryStageHeld, it.turnKey
+			it.acpPending = nil // the steer answer must not pass for a later prompt's
 			s.held = append([]*deliveryItem{it}, s.held...)
 			if _, entry := s.led.entry(it.id); entry != nil {
 				entry.Stage = deliveryStageHeld
@@ -174,8 +179,8 @@ func (s *acpSession) settleSteerLocked(it *deliveryItem, result steerResult) {
 			}
 		}
 	}
-	// Read or withdrawn with nothing else waiting: a forced cancel would only cost the agent its answer.
-	s.resolveForceLocked(result != steerUnknown && len(s.held) == 0)
+	// Nothing else waiting: a forced cancel would send nothing and cost the agent its answer.
+	s.resolveForceLocked(len(s.held) == 0)
 	if len(s.turnPrompts) == 0 {
 		s.closeTurnIfDoneLocked()
 	} else {

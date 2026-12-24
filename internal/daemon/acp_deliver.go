@@ -28,7 +28,7 @@ func (s *acpSession) logLedgerErr(step string, err error) {
 func (s *acpSession) deliveryCoreLocked() *deliveryCore {
 	return &deliveryCore{
 		id: s.id, mu: &s.mu, clock: s.clock, led: &s.led, fifo: &s.fifo, inflight: &s.inflight,
-		held: &s.held, steering: &s.steering, abortSteer: s.abortSteerLocked, prompts: &s.turnPrompts, joinReady: s.joinReadyLocked, joinGate: s.joinAllowedLocked, join: s.deliverJoinLocked,
+		held: &s.held, steering: &s.steering, abortSteer: s.abortSteerLocked, steer: s.steerLocked, prompts: &s.turnPrompts, joinReady: s.joinReadyLocked, joinGate: s.joinAllowedLocked, join: s.deliverJoinLocked,
 		save:       func() error { err := s.saveLedgerLocked(); s.logLedgerErr("delivery", err); return err },
 		closed:     func() bool { return s.state == dshClosed },
 		frozen:     func() bool { return s.upgradeFrozen },
@@ -651,7 +651,8 @@ func (s *acpSession) cancelTurnLocked(force bool) {
 
 func (s *acpSession) onCancelKill() {
 	s.mu.Lock()
-	if s.state != dshCancelling {
+	// A timer that had already fired when it was called off must not close the session.
+	if s.state != dshCancelling || s.cancelKill == nil {
 		s.mu.Unlock()
 		return
 	}

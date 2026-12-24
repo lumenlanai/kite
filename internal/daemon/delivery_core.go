@@ -373,6 +373,7 @@ type deliveryCore struct {
 	held       *[]*deliveryItem
 	steering   **deliveryItem // offered to the running turn, unanswered; ACP only
 	abortSteer func(*deliveryItem)
+	steer      func() // offers the next held message after one was removed; ACP only
 	prompts    *[]*deliveryItem
 	joinReady  func(wire.TermDeliver) bool
 	joinGate   func(wire.TermDeliver) bool
@@ -402,6 +403,12 @@ func (c *deliveryCore) steered() *deliveryItem {
 		return nil
 	}
 	return *c.steering
+}
+
+func (c *deliveryCore) heldRemoved() {
+	if c.steer != nil {
+		c.steer()
+	}
 }
 
 func (c *deliveryCore) find(id string) *deliveryItem {
@@ -642,6 +649,7 @@ func (c *deliveryCore) arm(it *deliveryItem, now time.Time) {
 		c.remove(it)
 		c.finish(it, wire.DeliverFailed, "timeout", true, false)
 		c.pump()
+		c.heldRemoved()
 	})
 }
 func (c *deliveryCore) pump() {
@@ -764,6 +772,7 @@ func (c *deliveryCore) cancel(cmd wire.TermDeliveryCancel) wire.TermDelivered {
 		c.finish(it, wire.DeliverFailed, reason, false, false)
 		res.Outcome, res.Reason, res.Generation = wire.DeliverFailed, reason, it.receiptGeneration()
 		c.pump()
+		c.heldRemoved()
 		return c.reply(res)
 	}
 	if active := *c.inflight; active != nil && active.id == cmd.DeliveryID {
