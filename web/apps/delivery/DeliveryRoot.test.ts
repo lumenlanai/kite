@@ -187,6 +187,7 @@ function sources(w: World): Record<string, unknown> {
   return {
     ...answers(),
     kite_get_app_data: ({ key }: Args) => own({ app: 'delivery', version: w.version, values: structuredClone(w.values), ...(key ? { links: { sessions: [{ id: 's_dev', roles: w.roles }] } } : {}) }),
+    kite_get_linked_work: own({ ...work, counts: { ...counts, running: 0 } }),
     kite_set_app_data: ({ key, value, expectedVersion }: Args) => {
       if (expectedVersion !== w.version) throw refuse('app_data_conflict')
       if (/password/.test(JSON.stringify(value))) throw refuse('secret_like_content')
