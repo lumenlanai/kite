@@ -59,7 +59,7 @@ const app = (o: Partial<PluginConnectApp>) => ({ ...login, app: { ready: false, 
 const own = app({ redirectUri: 'https://kite.example.com/mcp/oauth/callback/3f9a1c205b7d8e64', consoleUrl: 'https://console.sailboard.example/apps/new', steps: [L('勾选「允许离线使用」。', 'Turn on offline access.')], installPage: L('选好它能访问的看板', 'Pick the boards it can reach') })
 const offered: PluginInstallPreview = {
   inspectId: 'ins_board', previewHash: 'ph_board', sha256: '0'.repeat(64), signed: true,
-  listing: { name: 'board', displayName: NAME, description: '查看和更新看板', category: 'ops', version: '1.0.0', source: 'official' }, permissions: board(none).permissions,
+  listing: { name: 'board', displayName: NAME, description: L('查看和更新看板', 'View and update boards'), category: 'ops', version: '1.0.0', source: 'official' }, permissions: board(none).permissions,
 }
 const card = (en = false): DecisionView => ({
   id: 'mx_board', kind: 'ops_call', status: 'pending', question: '', asker: { kind: 'agent', name: 'Claude' }, createdAt: inDays(0), expiresAt: inDays(1),
