@@ -15,7 +15,7 @@ mapfile -t receipts < <(find "$private" -maxdepth 1 -type f -name '*-a-*.json' -
 projection='
     def enum($values): . as $value | if $values | index($value) != null then $value else error("enum") end;
     def checked($pattern): if type == "string" and test($pattern) then . else error("format") end;
-    def tag: checked("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$");
+    def tag: checked("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-rc(0|[1-9][0-9]*))?$");
     def sha: checked("^([0-9a-f]{64})?$");
     {
         schema: 2,
@@ -23,10 +23,11 @@ projection='
         tag: (.tag | tag),
         previousTag: (.previousTag | tag),
         result: (.result | enum(["installed","rolled_back","broken","verify_failed","download_failed",
-            "stage_failed","stop_failed","backup_failed","interrupted","exhausted"])),
+            "stage_failed","stop_failed","backup_failed","interrupted","exhausted","not_deployed"])),
         reasonCode: (.reasonCode | enum(["none","download_failed","asset_missing","verify_failed",
             "stage_failed","nginx_test_failed","stop_failed","dump_failed","restore_check_failed",
-            "health_timeout","rollback_failed","interrupted","reclaim_notice","attempts_exhausted"])),
+            "health_timeout","rollback_failed","interrupted","reclaim_notice","attempts_exhausted",
+            "broken","waiting_setup","config_conflict","candidate_invalid","not_published","not_stable","not_admitted"])),
         severity: (.severity | enum(["info","warn","security"])),
         finishedAt: (.finishedAt | checked("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")),
         health: {process:(.health.process==true),ready:(.health.ready==true),

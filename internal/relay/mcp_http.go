@@ -136,6 +136,19 @@ func mcpInspectFailure(err error) error {
 
 func mcpWebStatus(code string) int {
 	switch code {
+	// Release flows and test environments. Every flow code has a case here and
+	// a text in web/src/api/flowErrors.ts.
+	case wire.FlowErrInvalid:
+		return http.StatusUnprocessableEntity
+	case wire.FlowErrVersionConflict, wire.FlowErrPlanStale, wire.FlowErrBlocked, wire.FlowErrRunActive,
+		wire.FlowErrRunEnded, wire.FlowErrRevConflict, wire.FlowErrGrantUnavailable, "idempotency_conflict":
+		return http.StatusConflict
+	case wire.FlowErrActionNotAllowed, wire.FlowErrUserOnly:
+		return http.StatusForbidden
+	case wire.FlowErrNotFound:
+		return http.StatusNotFound
+	case wire.FlowErrUnavailable:
+		return http.StatusServiceUnavailable
 	case "mcp_input_invalid", "mcp_trust_cert_private_key", "mcp_binding_invalid", "mcp_credential_not_found":
 		return http.StatusBadRequest
 	case "mcp_name_taken", "skill_name_taken", "mcp_service_disabled", "mcp_access_revoked", "mcp_catalog_needs_binding",

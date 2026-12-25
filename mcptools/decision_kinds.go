@@ -12,7 +12,7 @@ const PlatformListMediaQuotesTool = "platform_list_media_quotes"
 // 智能体对这些种类只读：答复、确认一律由用户本人在网页上做。
 var DecisionKinds = []string{
 	"machine_removal", "machine_merge", "agent_key.fill", "agent_key.stop", "storage_cleanup", "ask", "view",
-	"criteria_change", "release", "secret", "action_ask", "workflow", "access", "acceptance_plan", "create_confirm", "media_quote", "server_access", "custom_agent", "mcp_change", "skill_change", "dossier_expand", "machine_quota", "secret_mode", "server_setup", "bot_result", "permission_switch", "ops_switch",
+	"criteria_change", "release", "secret", "action_ask", "workflow", "access", "acceptance_plan", "create_confirm", "media_quote", "server_access", "custom_agent", "mcp_change", "skill_change", "dossier_expand", "machine_quota", "secret_mode", "server_setup", "bot_result", "permission_switch", "flow_run", "ops_switch",
 }
 
 // WithDecisionKinds inserts installed variants before the final operations kind,

@@ -28,13 +28,14 @@ func TestVerifySignedDistribution(t *testing.T) {
 		name            string
 		distOK, assetOK bool
 	}{
-		{"release-v2", true, true},
+		{"release-v3", true, true},
 		{"desktop", true, false},
 		{"tampered package", false, false},
 		{"wrong tag", false, false},
 		{"wrong signature", false, false},
 		{"missing server file", false, false},
 		{"missing manifest entry", false, false},
+		{"missing launcher entry", false, true},
 		{"extra manifest entry", false, true},
 		{"extra file", false, true},
 		{"duplicate manifest entry", false, false},
@@ -53,16 +54,19 @@ func TestVerifySignedDistribution(t *testing.T) {
 				"kite-daemon-linux-amd64", "kite-daemon-linux-arm64",
 				"kite-daemon-darwin-amd64", "kite-daemon-darwin-arm64",
 				"kite-daemon-windows-amd64.exe", "kite-daemon-windows-arm64.exe",
+				"kite-launcher-linux-amd64", "kite-launcher-linux-arm64",
+				"kite-launcher-darwin-amd64", "kite-launcher-darwin-arm64",
+				"kite-launcher-windows-amd64.exe", "kite-launcher-windows-arm64.exe",
 				server,
 			} {
-				if name == server && test.name == "desktop" {
+				if test.name == "desktop" && (name == server || strings.HasPrefix(name, "kite-launcher-")) {
 					continue
 				}
 				content := []byte(name)
 				write(name, content)
 				manifest.Artifacts[name] = fmt.Sprintf("%x", sha256.Sum256(content))
 			}
-			set := ReleaseV2Assets
+			set := ReleaseV3Assets
 			signer := key
 			switch test.name {
 			case "desktop":
@@ -85,6 +89,8 @@ func TestVerifySignedDistribution(t *testing.T) {
 				}
 			case "missing manifest entry":
 				delete(manifest.Artifacts, server)
+			case "missing launcher entry":
+				delete(manifest.Artifacts, "kite-launcher-windows-arm64.exe")
 			case "extra manifest entry":
 				manifest.Artifacts["kite-server-linux-arm64.tar.gz"] = strings.Repeat("f", 64)
 			case "extra file":

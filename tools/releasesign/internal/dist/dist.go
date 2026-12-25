@@ -16,7 +16,7 @@ type AssetSet string
 
 const (
 	DesktopAssets   AssetSet = "desktop"
-	ReleaseV2Assets AssetSet = "release-v2"
+	ReleaseV3Assets AssetSet = "release-v3"
 	ServerAsset              = "kite-server-linux-amd64.tar.gz"
 )
 
@@ -26,12 +26,18 @@ var desktopAssetNames = []string{
 	"kite-daemon-windows-amd64.exe", "kite-daemon-windows-arm64.exe",
 }
 
+var launcherAssetNames = []string{
+	"kite-launcher-linux-amd64", "kite-launcher-linux-arm64",
+	"kite-launcher-darwin-amd64", "kite-launcher-darwin-arm64",
+	"kite-launcher-windows-amd64.exe", "kite-launcher-windows-arm64.exe",
+}
+
 func (set AssetSet) names() ([]string, error) {
 	switch set {
 	case DesktopAssets:
 		return desktopAssetNames, nil
-	case ReleaseV2Assets:
-		return append(slices.Clone(desktopAssetNames), ServerAsset), nil
+	case ReleaseV3Assets:
+		return append(slices.Concat(desktopAssetNames, launcherAssetNames), ServerAsset), nil
 	default:
 		return nil, fmt.Errorf("release: unknown asset set %q", set)
 	}
@@ -68,15 +74,11 @@ func (set AssetSet) DistDigests(dir string) (map[string]string, error) {
 }
 
 // CheckBuildSums reconciles a signing distribution with the build's SHA256SUMS.
-// The six launchers are published separately and are outside the signed asset set.
+// Launcher lines are skipped only for a set that does not sign the launchers.
 func (set AssetSet) CheckBuildSums(raw []byte, digests map[string]string) error {
 	names, err := set.names()
 	if err != nil {
 		return err
-	}
-	launchers := make(map[string]bool, len(desktopAssetNames))
-	for _, name := range desktopAssetNames {
-		launchers["kite-launcher-"+strings.TrimPrefix(name, "kite-daemon-")] = true
 	}
 	seen := make(map[string]bool)
 	for line := range strings.SplitSeq(strings.TrimSuffix(string(raw), "\n"), "\n") {
@@ -87,7 +89,7 @@ func (set AssetSet) CheckBuildSums(raw []byte, digests map[string]string) error 
 			return fmt.Errorf("release: invalid or repeated build checksum for %q", name)
 		}
 		seen[name] = true
-		if launchers[name] {
+		if slices.Contains(launcherAssetNames, name) && !slices.Contains(names, name) {
 			continue
 		}
 		if !slices.Contains(names, name) || !strings.EqualFold(digests[name], sum) {
