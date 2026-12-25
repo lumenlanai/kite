@@ -406,6 +406,7 @@ type App struct {
 	outputStorage      ext.ContainerOutputRepo
 	storage            *trashStore
 	archiveStore       archiveStore
+	archiveOpenFailed  bool // 配了对象存储但启动时没打开
 	convStore          convStore
 	convV1             convV1Converter
 	convThawAfter      string // the last frozen stream a full thaw round reached
@@ -1375,7 +1376,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	store, err := newArchiveStore(cfg, log, installedArchiveOpener(deps.Plugins))
 	if err != nil {
 		log.Warn("kite-relay: 会话归档后端初始化失败，回落 Noop", zap.Error(err))
-		store = &noopArchiveStore{}
+		store, app.archiveOpenFailed = &noopArchiveStore{}, true
 	}
 	for _, p := range deps.Plugins {
 		if wrapper, ok := p.(ext.ArchiveWrapper); ok {

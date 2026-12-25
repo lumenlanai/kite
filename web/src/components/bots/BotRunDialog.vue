@@ -4,6 +4,7 @@
 // 页脚：看这次的会话（每次运行是一条会话的家）、接着问（会话家接着这条会话，其余家新开一条带上要求与结果）、关闭。
 import { computed, ref } from 'vue'
 import GroupModal from '../groups/GroupModal.vue'
+import MarkdownRenderer from '../MarkdownRenderer.vue'
 import { botAt } from './botTime'
 import { b, blockedText, deliveredText, durText, filesText, notAppliedLines, reasonText, runStateText, sourceText } from './botText'
 import { locale } from '../../i18n'
@@ -94,7 +95,7 @@ const inGroup = computed(() => !!props.run?.summary && !!props.run.delivered?.so
         <template v-if="filesText(run)"><dt>{{ b('automations.form.files') }}</dt><dd data-testid="bot-run-files">{{ filesText(run) }}</dd></template>
         <template v-if="deliveredTo"><dt>{{ b('automations.runDlg.deliveredTo') }}</dt><dd>{{ deliveredTo }}</dd></template>
       </dl>
-      <p v-if="run.summary" class="rd-summary">{{ run.summary }}</p>
+      <MarkdownRenderer v-if="run.summary" class="rd-summary" :text="run.summary" data-testid="bot-run-summary" />
       <button v-if="run.followUpSessionId" type="button" class="rd-link" data-testid="bot-run-followed" @click="openSession(run.followUpSessionId); emit('close')">{{ followedUp }}</button>
       <p v-if="run.mergedCount" class="rd-note" data-testid="bot-run-merged">{{ b('automations.run.merged', { n: run.mergedCount }) }}</p>
       <p v-if="run.resultRef" class="rd-file">
@@ -125,7 +126,7 @@ const inGroup = computed(() => !!props.run?.summary && !!props.run.delivered?.so
           <span class="rd-ava"><span class="wb-ico" style="--src: url(/icons/wb/bot.svg)" aria-hidden="true"></span></span>
           <div class="rd-bubble">
             <p class="rd-who"><b>{{ bot?.name }}</b><span class="rd-badge">{{ b('automations.runDlg.badge') }}</span><span>{{ machine }}</span></p>
-            <p class="rd-text">{{ run.summary }}<template v-if="run.resultRef && fileName"><br /><a href="#" @click.prevent="openFull">{{ fileName }}</a></template></p>
+            <p class="rd-text">{{ run.summaryText || run.summary }}<template v-if="run.resultRef && fileName"><br /><a href="#" @click.prevent="openFull">{{ fileName }}</a></template></p>
           </div>
         </div>
       </section>
@@ -143,7 +144,7 @@ const inGroup = computed(() => !!props.run?.summary && !!props.run.delivered?.so
 .rd-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 13px; }
 .rd-kv dt { color: var(--ink-2); }
 .rd-kv dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
-.rd-summary { margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--paper-3); font-size: 13px; line-height: 1.6; color: var(--ink); }
+.rd-summary { flex: none; margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--paper-3); font-size: 13px; line-height: 1.6; color: var(--ink); }
 .rd-file { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--ink); }
 .rd-file .wb-btn { margin-left: auto; }
 .rd-link { align-self: flex-start; border: 0; background: none; padding: 0; color: var(--azure-strong); font: inherit; font-size: 12.5px; cursor: pointer; }
@@ -161,6 +162,6 @@ const inGroup = computed(() => !!props.run?.summary && !!props.run.delivered?.so
 .rd-who { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: 12px; color: var(--ink-2); }
 .rd-who b { color: var(--ink); font-weight: 600; }
 .rd-badge { padding: 0 6px; border-radius: 4px; border: 1px solid var(--line); font-size: 11px; color: var(--ink-2); }
-.rd-text { margin: 0; padding: 9px 12px; border-radius: 4px 14px 14px 14px; background: var(--paper-3); font-size: 13px; line-height: 1.6; color: var(--ink); }
+.rd-text { margin: 0; padding: 9px 12px; border-radius: 4px 14px 14px 14px; background: var(--paper-3); font-size: 13px; line-height: 1.6; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; }
 .rd-text a { color: var(--ink); text-decoration: underline; }
 </style>

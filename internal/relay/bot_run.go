@@ -11,6 +11,7 @@ import (
 
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/redact"
+	"github.com/lumenlanai/kite/kit/textx"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -370,7 +371,7 @@ func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text
 		if state == "failed" {
 			current.FinishedAt = &now
 		}
-		current.Summary = botClip(text, 600)
+		current.Summary = textx.ClipMarkdown(text, 600)
 		current.ResultRef = resultRef
 		current.AllOK = allOK
 		current.Quiet = text == "NO_REPLY" || (allOK && text == "")

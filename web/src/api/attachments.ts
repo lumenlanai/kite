@@ -17,7 +17,10 @@ async function upload<T>(url: string, files: File[]): Promise<T[]> {
   }
   const token = await accessToken()
   const response = await fetch(`${config.apiBase}${url}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body })
-  if (!response.ok) throw new Error(t('err.file.transferUnavailable'))
+  if (!response.ok) {
+    const { error } = await response.json().catch(() => ({})) as { error?: string }
+    throw new Error(t(error === 'file_storage_not_configured' ? 'err.file.storageNotConfigured' : 'err.file.transferUnavailable'))
+  }
   const result = await response.json() as { attachments: T[] }
   return result.attachments
 }

@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/textx"
 	"github.com/lumenlanai/kite/lib/archivestore"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
@@ -39,7 +40,14 @@ func (a *App) botChanged(row botRow, kind string) {
 }
 
 func (a *App) botRunChanged(run botRunRow) {
-	a.broadcastBotEvent(run.Owner, wire.BotEvent{Kind: "run.changed", BotID: run.BotID, Run: &run.BotRunView})
+	a.broadcastBotEvent(run.Owner, wire.BotEvent{Kind: "run.changed", BotID: run.BotID, Run: run.view()})
+}
+
+// view is the run as clients get it: the stored result plus its plain-text form.
+func (r botRunRow) view() *wire.BotRunView {
+	view := r.BotRunView
+	view.SummaryText = textx.PlainMarkdown(view.Summary)
+	return &view
 }
 
 func botResultKey(run botRunRow) string {
@@ -215,7 +223,7 @@ func (a *App) deliverBotRun(ctx context.Context, run botRunRow) error {
 		return err
 	}
 	// 全文没存下时，发出去的摘要前面要带上这句话，收到的人才知道看到的不是全部。
-	shown := run.Summary
+	shown := textx.PlainMarkdown(run.Summary)
 	if run.Reason == botReasonResultNotSaved {
 		shown = botClip(a.botReasonText(run.Owner, run.Reason)+"\n"+shown, 600)
 	}
