@@ -355,6 +355,11 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
         for (const v of ['deny', 'allow']) { await page.locator(`${T('app-permission-ops_view')} [data-v="${v}"]`).click(); await page.waitForTimeout(500) }
         check(same(before, await fixed()) && (await page.locator(`${T('app-permission-ops_act')} [data-v="deny"].on`).count()) === 1, `${tag} 「操作」自己恢复了，或有块挪了位`)
       }
+      if (name === 'policy-off') {
+        const [msg, go] = [(await rects(page, '.toast-msg'))[0], (await rects(page, '.toast-action'))[0]]
+        const spill = await page.locator('.toast-msg').evaluate((e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().right })
+        check(Math.max(msg[0] + msg[2], spill) <= go[0] + 0.5, `${tag} 提示的文字和按钮叠在一起`)
+      }
       if (name === 'policy') {
         for (const r of ['write', 'cost', 'delete']) await page.locator(`${T(`ops-tier-${r}`)} [data-m="off"]`).click()
         check(same(before, await fixed()), `${tag} 改档位后有块挪了位`)
