@@ -77,10 +77,9 @@ type addonDirectoryCheck struct {
 	err     error
 }
 
-// checkAddonDirectory reads the directory again and returns the newest version
-// it offers of an installed plugin. When it cannot be read, the copy at hand
-// still offers what it has; only "nothing newer" is not claimed from it.
-func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (string, bool, error) {
+// readAddonDirectory reads the directory again for someone checking for
+// updates; reads close together share one.
+func (a *App) readAddonDirectory(ctx context.Context) error {
 	state := &a.addons.directory
 	read := state.flights.DoChan("", func() (any, error) {
 		state.mu.Lock()
@@ -111,11 +110,20 @@ func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (st
 		state.mu.Unlock()
 		return nil, err
 	})
-	var readErr error
 	select {
 	case result := <-read:
-		readErr = result.Err
+		return result.Err
 	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// checkAddonDirectory reads the directory again and returns the newest version
+// it offers of an installed plugin. When it cannot be read, the copy at hand
+// still offers what it has; only "nothing newer" is not claimed from it.
+func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (string, bool, error) {
+	readErr := a.readAddonDirectory(ctx)
+	if ctx.Err() != nil {
 		return "", false, ctx.Err()
 	}
 	unavailable := addonProblem{Code: "plugin_unavailable", RetryAfterSec: int(addonDirectoryRetry / time.Second)}
@@ -150,6 +158,13 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 			return wire.PluginView{}, err
 		}
 		found = found && newerAddonVersion(version, install.Version)
+	} else if addonLocalMachine(install.Origin) != "" {
+		// What a folder's app depends on comes from the directory, so that is
+		// read again too. The folder is still checked when the read fails.
+		_ = a.readAddonDirectory(ctx)
+		if ctx.Err() != nil {
+			return wire.PluginView{}, ctx.Err()
+		}
 	}
 	var candidate addonCandidate
 	var diff addon.PluginDiff

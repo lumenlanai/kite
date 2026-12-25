@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -520,10 +521,37 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 		script     string
 		maxRuntime int64
 		wantCode   string
+		agent      string // empty = opencode, which reports events
 	}{
 		{
 			name: "no result", script: "#!/bin/sh\nexit 0\n",
 			wantCode: wire.RemoteAgentErrorResultMissing,
+		},
+		{
+			name:     "flag the agent does not know",
+			script:   "#!/bin/sh\necho 'ERROR Unrecognized flag: --dir in command opencode run' >&2; exit 1\n",
+			wantCode: wire.RemoteAgentErrorVersionUnsupported,
+		},
+		{
+			name:     "signed out, reported as an error event",
+			script:   "#!/bin/sh\necho '{\"type\":\"error\",\"error\":{\"name\":\"ProviderAuthError\",\"data\":{\"message\":\"Unauthorized\"}}}'; exit 1\n",
+			wantCode: wire.RemoteAgentErrorLoginRequired,
+		},
+		{
+			name:     "answer text mentioning a sign-in is not a reason",
+			script:   "#!/bin/sh\necho '{\"type\":\"text\",\"text\":\"please log in\"}'; exit 1\n",
+			wantCode: wire.RemoteAgentErrorProcessFailed,
+		},
+		{
+			name:     "tool output on stderr after work started is not a reason",
+			script:   "#!/bin/sh\necho '{\"type\":\"tool_use\"}'; echo 'curl: unauthorized' >&2; exit 1\n",
+			wantCode: wire.RemoteAgentErrorProcessFailed,
+		},
+		{
+			name:     "plain answer quoting an error is not a reason",
+			script:   "#!/bin/sh\necho '{\"type\":\"error\",\"message\":\"unauthorized\"}'; echo unauthorized >&2; exit 1\n",
+			wantCode: wire.RemoteAgentErrorProcessFailed,
+			agent:    "qwen-code",
 		},
 		{
 			name: "timeout", script: "#!/bin/sh\nsleep 3\n",
@@ -539,10 +567,10 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 			}
 			link := newRemoteTestLink(&Config{
 				Workspace: ws, MachineID: "m-target",
-				AgentBins: map[string]AgentSpec{"opencode": {Bin: fake}},
+				AgentBins: map[string]AgentSpec{cmp.Or(tt.agent, "opencode"): {Bin: fake}},
 			})
 			resp := link.runRemoteAgent(wire.RemoteAgentRequest{
-				ReqID: "r-stable-code", Agent: "opencode", Prompt: "probe",
+				ReqID: "r-stable-code", Agent: cmp.Or(tt.agent, "opencode"), Prompt: "probe",
 				MaxRuntimeSeconds: tt.maxRuntime,
 			})
 			if resp.Status != wire.RemoteStatusError || resp.ErrorCode != tt.wantCode {

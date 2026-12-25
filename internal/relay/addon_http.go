@@ -85,7 +85,7 @@ func addonAgentMessage(problem addonProblem, locale agenttext.Locale) string {
 			agenttext.P{"version": strings.TrimPrefix(problem.NeedCore, "v")})
 	case problem.Code == "plugin_protocol_unsupported":
 		return agenttext.T(locale, "mcp.error.plugin_protocol_unsupported.latest", nil)
-	case problem.Code == "plugin_dependency_update_first":
+	case problem.Code == "plugin_dependency_update_first", problem.Code == "plugin_dependency_unavailable" && problem.Field != "":
 		return agenttext.T(locale, "mcp.error."+problem.Code, agenttext.P{"name": strings.TrimPrefix(problem.Field, "dependencies.")})
 	case problem.CurrentVersion != nil:
 		return agenttext.T(locale, "mcp.error."+problem.Code, agenttext.P{"version": strconv.FormatInt(*problem.CurrentVersion, 10)})
@@ -389,6 +389,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 	a.addons.mu.RUnlock()
 	if index == nil {
 		if a.cfg.addonIndexURL == "" {
+			page.Unconfigured = true
 			return page, nil
 		}
 		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}

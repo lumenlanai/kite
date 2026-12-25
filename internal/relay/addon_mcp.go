@@ -243,6 +243,11 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 				return wire.PluginInstallResult{}, updateFirstProblem(step.Plugin)
 			}
 		}
+		for _, dep := range preview.Dependencies {
+			if !dep.Optional && (dep.State == "not_in_catalog" || dep.State == "untrusted") {
+				return wire.PluginInstallResult{}, addonProblem{Code: "plugin_dependency_unavailable", Field: "dependencies." + dep.Plugin}
+			}
+		}
 		states, preview.Dependencies = preview.Dependencies, frozenDependencies(preview.Dependencies)
 		affected, preview.AffectedApps = preview.AffectedApps, nil
 	}

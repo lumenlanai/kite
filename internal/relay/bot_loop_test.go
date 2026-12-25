@@ -414,6 +414,12 @@ func TestBotFileAccessFromAgentTools(t *testing.T) {
 		api.toolOK(sessiontools.BotList, map[string]any{}, &got)
 		return got.Items
 	}
+	// A refused argument names the field and what it takes.
+	refused := api.tool(groupTestOwner, sessiontools.BotCreate, with(map[string]any{"deliver": map[string]any{"notify": false}}))
+	if !refused.IsError || len(refused.Content) == 0 || !strings.Contains(refused.Content[0].Text, "bot_invalid：deliver ") ||
+		!strings.Contains(refused.Content[0].Text, "notifyWhen=never") {
+		t.Fatalf("refusal = %+v", refused)
+	}
 	approve := func(id string) *actionApprovalOutcome {
 		t.Helper()
 		api.json(http.MethodPost, "/v1/decisions/"+id+"/answer", map[string]string{"answer": "approval.approve"}, nil)

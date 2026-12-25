@@ -197,6 +197,11 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	offlineRouter := gin.New()
 	restarted.RegisterRoutes(offlineRouter)
 	offlineWeb := relaytestHTTP(offlineRouter, "alice")
+	// A server without a plugin directory address says so, on the page and to agents.
+	mcpCheck.Contains(t, offlineWeb.Request(http.MethodGet, "/v1/plugins/catalog", nil).Body.String(), `"unconfigured":true`)
+	searched, err := restarted.callAddonTool(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.SearchPlugins, nil)
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, searched.(wire.PluginCatalogPage).Unconfigured)
 	var view wire.PluginView
 	mcpCheck.NoError(t, json.Unmarshal(offlineWeb.Request(http.MethodGet, "/v1/plugins/"+id, nil).Body.Bytes(), &view))
 	mcpCheck.Equal(t, svgSHA, view.IconSHA256)

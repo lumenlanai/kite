@@ -341,6 +341,33 @@ func testAppDependencies(t *testing.T) {
 		return out
 	}
 
+	// While one plugin's revocations cannot be read, an install that needs it is
+	// told to try again, not that it can never work.
+	unreadable := func(name string, check func()) {
+		t.Helper()
+		run := func(statements ...string) {
+			for _, statement := range statements {
+				_, err := app.addons.db.ExecContext(t.Context(), statement)
+				mcpCheck.NoError(t, err)
+			}
+		}
+		run("ALTER TABLE addon_revocations MODIFY seen_at_ms BIGINT NULL",
+			"INSERT INTO addon_revocations (name, version, reason_json, seen_at_ms) VALUES ('"+name+"', '1.2.0', 'null', NULL)")
+		check()
+		run("DELETE FROM addon_revocations WHERE name='"+name+"'",
+			"ALTER TABLE addon_revocations MODIFY seen_at_ms BIGINT NOT NULL")
+	}
+	refusedForNow := func(key string) {
+		t.Helper()
+		_, err := app.callAddonTool(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.InstallPlugin,
+			json.RawMessage(`{"name":"loopshort","reason":"Add it","idempotencyKey":"`+key+`"}`))
+		var later addonProblem
+		mcpCheck.True(t, errors.As(err, &later), err)
+		mcpCheck.Equal(t, "plugin_unavailable", later.Code)
+		mcpCheck.True(t, later.RetryAfterSec > 0)
+	}
+	unreadable("kettle", func() { refusedForNow("loop-uninstalled") })
+
 	preview, short := installLoopApp(t, web, "loopshort", "short", "", "")
 	mcpCheck.Equal(t, "ghost:not_in_catalog kettle:not_in_catalog", dependencyStateList(preview.Dependencies))
 	mcpCheck.Equal(t, "incomplete ghost:failed kettle:failed loopshort:pending", stepStatuses(short))
@@ -392,6 +419,12 @@ func testAppDependencies(t *testing.T) {
 	ready := view(id)
 	mcpCheck.Equal(t, "ready", ready.AppState)
 	mcpCheck.Equal(t, "lorry:ready kettle:ready", dependencyStateList(ready.Dependencies))
+	// An installed dependency that cannot be checked: the app page still opens
+	// without calling it unavailable.
+	unreadable("kettle", func() {
+		mcpCheck.Equal(t, "lorry:ready kettle:ready", dependencyStateList(view(id).Dependencies))
+		refusedForNow("loop-unread")
+	})
 	mcpCheck.Len(t, view(lorry.ID).UsedBy, 2)
 	// Installed or not, a dependency with its own dependencies is refused, and an
 	// update is only asked for where the directory has one.
@@ -402,6 +435,12 @@ func testAppDependencies(t *testing.T) {
 	old, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loopshort"})
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "ghost:not_in_catalog kettle:not_in_catalog", dependencyStateList(old.Dependencies))
+	// An install that could only fail never reaches a card, and says what is missing.
+	_, err = app.callAddonTool(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.InstallPlugin,
+		json.RawMessage(`{"name":"loopshort","reason":"Add it","idempotencyKey":"loop-short"}`))
+	var missing addonProblem
+	mcpCheck.True(t, errors.As(err, &missing), err)
+	mcpCheck.Equal(t, addonProblem{Code: "plugin_dependency_unavailable", Field: "dependencies.kettle"}, missing)
 
 	// An optional dependency that is off only limits its app.
 	mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodPost, "/v1/plugins/"+kettle.ID+":set-state", gin.H{"state": "disabled"}).Code)
@@ -489,6 +528,15 @@ func testAppDependencies(t *testing.T) {
 	mcpCheck.True(t, !agent.Tool(t, sessiontools.InstallPlugin, gin.H{"name": "loopwide", "reason": "Add it"}, nil))
 	_, soft := installLoopApp(t, web, "loopsoft", "loop-soft", "", "")
 	mcpCheck.Equal(t, "installed kettle:skipped loopsoft:done", stepStatuses(soft))
+	// A dependency withdrawn after the card was made fails the confirmation as a
+	// refusal, not as a server error.
+	publishLoopPlugin(t, app, "gone", "4.5.0", "")
+	publishLoopApp(t, app, "loopgone", "4.6.0", loopDependency("gone", "1.0.0", false))
+	doomed := ask(sessiontools.InstallPlugin, gin.H{"name": "loopgone", "reason": "Add it", "idempotencyKey": "loop-gone"})
+	mcpCheck.NoError(t, app.addons.putRevocation(t.Context(), addonRevocation{Name: "gone", Version: "4.5.0", SeenAtMS: mcpNow()}))
+	refused := web.Request(http.MethodPost, "/v1/ops/calls/"+doomed.CallID+"/confirm", gin.H{"previewHash": doomed.Preview.PreviewHash})
+	mcpCheck.Equal(t, http.StatusUnprocessableEntity, refused.Code, refused.Body.String())
+	mcpCheck.Contains(t, refused.Body.String(), "plugin_dependency_unavailable")
 	testPreparingDependency(t, app, web, view)
 }
 
@@ -1442,8 +1490,19 @@ func testPackedFolderProgram(t *testing.T) {
 		mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &view))
 		return view
 	}
+	// Checking a folder install also reads the directory, where its dependencies
+	// come from; a directory that does not answer changes nothing.
+	var directoryReads atomic.Int32
+	indexURL, download := app.cfg.addonIndexURL, app.addons.download
+	app.cfg.addonIndexURL = "https://directory.invalid/index.json"
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(*http.Request) (*http.Response, error) {
+		directoryReads.Add(1)
+		return nil, errors.New("fixture directory unavailable")
+	})}
 	// A folder is offered again when its contents changed under the same version.
 	mcpCheck.Equal(t, "", check().AvailableVersion)
+	mcpCheck.Equal(t, int32(1), directoryReads.Load())
+	app.cfg.addonIndexURL, app.addons.download = indexURL, download
 	content = "second"
 	offered := check()
 	mcpCheck.Equal(t, "1.0.0", offered.AvailableVersion)
