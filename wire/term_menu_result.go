@@ -33,6 +33,7 @@ const (
 	MenuReasonWriteFailed = "write_failed"        // 按键没能写进终端
 	MenuReasonSessionGone = "session_gone"        // 会话已经不在了
 	MenuReasonBusy        = "busy"                // 这个会话的操作队列满了
+	MenuReasonAnswerTaken = "answer_taken"        // 这一框已经有人答过了
 
 	MenuReasonTextRequired     = "text_required"      // 这一项要填写内容，没带
 	MenuReasonTextRejected     = "text_rejected"      // 内容没能写进那一行（或这一项不收内容）

@@ -95,7 +95,11 @@ func (s *runtimeKeys) EnvFor(ctx context.Context, vendor string, base []string, 
 	if len(plans) > 0 {
 		plan = plans[0]
 	}
-	return s.environment(ctx, base, purpose, plan, spec.KeyEnv)
+	keyEnv := spec.KeyEnv
+	if isSelfRuntime(wire.VendorOf(vendor)) {
+		keyEnv = dshSavedKeyEnv
+	}
+	return s.environment(ctx, base, purpose, plan, keyEnv)
 }
 
 // Strings in the child environment cannot be erased; drop the daemon's references

@@ -27,9 +27,17 @@ func newConvToolCall(name string, input json.RawMessage) *convToolCall {
 		return nil
 	}
 	call := &convToolCall{Name: name}
+	if params, ok := convToolParams(input); ok && len(input) <= 64<<10 {
+		call.Params = params // 超长或不是对象：只知道工具名，不给按钮
+	}
+	return call
+}
+
+// convToolParams 把工具入参写成每行一个 `键: JSON 值`；不是对象或有说不清的参数名时返回 false。
+func convToolParams(input json.RawMessage) (string, bool) {
 	d := json.NewDecoder(bytes.NewReader(input))
-	if t, err := d.Token(); len(input) > 64<<10 || err != nil || t != json.Delim('{') {
-		return call // 超长或不是对象：只知道工具名，不给按钮
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return "", false
 	}
 	var rows []string
 	for d.More() {
@@ -37,16 +45,15 @@ func newConvToolCall(name string, input json.RawMessage) *convToolCall {
 		var value json.RawMessage
 		var compact bytes.Buffer
 		if err != nil || d.Decode(&value) != nil || json.Compact(&compact, value) != nil {
-			return call
+			return "", false
 		}
 		// 这样的参数名在屏上和排版分不开：不给按钮。
 		if name, _ := key.(string); strings.ContainsFunc(name, unicode.IsControl) || strings.HasPrefix(name, "│") || strings.TrimLeftFunc(name, unicode.IsSpace) != name {
-			return call
+			return "", false
 		}
 		rows = append(rows, fmt.Sprintf("%s: %s", key, compact.String()))
 	}
-	call.Params = strings.Join(rows, "\n")
-	return call
+	return strings.Join(rows, "\n"), true
 }
 
 // titled：屏上「Tool use」框的标题（「服务名 — 标题 Tool: (MCP)」）说的是不是这个工具。两段各自按顺序逐词比，
@@ -189,6 +196,10 @@ func (s *ptySession) acceptConvSignal(vendor string, blocked bool, tool, source 
 	if !blocked {
 		s.setConvSignal(nil, "")
 	} else if len(proofs) > 0 && proofs[0] != nil {
+		if s.acceptPermissionSignal(proofs[0]) {
+			s.syncConvWaiting()
+			return
+		}
 		// Claude 提问面板会连发 PreToolUse 与 PermissionRequest 两个带工具名的 hook，
 		// 同一阶段的第二个不能换代次，否则卡片 ID 会在面板刚出现时就变。
 		if convSameQuestionStage(vendor, s.convSignal.Load(), proofs[0]) {

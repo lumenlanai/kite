@@ -191,6 +191,8 @@ func (t *claudeTodoTailer) drainAndEmit() {
 	if t.sess != nil && t.path != "" {
 		if t.sess.applyConvResync(&t.nativeTail) {
 			t.convPrefix = t.offset
+			t.childTails = nil
+			t.modelProbed, t.modelProbes = nil, nil
 			t.catchingUp, t.replaying = true, true
 		}
 	}

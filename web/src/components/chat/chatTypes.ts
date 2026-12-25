@@ -7,6 +7,9 @@ import { reuseBy } from '../../util/keepIdentity'
 /** 云鸢在模型连接断了之后自动续上时送入的话（送达来源 auto_continue）：不是用户写的，页面上标成「云鸢自动续上」。 */
 export const AUTO_CONTINUE = 'auto_continue'
 
+/** 菜单编号以它开头的确认卡由授权钩子作答（与 wire.ConvPermissionMenuPrefix 同值）。 */
+export const CONV_PERMISSION_MENU_PREFIX = 'conv:hook:'
+
 export type ActionKind = 'command' | 'read' | 'edit' | 'write' | 'delete' | 'search' | 'image' | 'web' | 'mcp' | 'agent' | 'todo' | 'other'
 export type ActionStatus = 'running' | 'done' | 'failed' | 'rejected' | 'interrupted' | 'unknown'
 /** done + endReason = 这一轮没做成（会话仍可用）；ended = 进程没了、这一轮没有收尾。 */

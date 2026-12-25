@@ -2944,7 +2944,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		// 执行智能体这一轮停了：不论它有没有交报告，领队都该被叫醒去看一眼，而不是等满超时。
 		// 事件本身幂等，已交报告的那一轮领队也只是多收到一条「它停了」的事实。
 		a.emitWorkerTurnIdle(sess, ev.Generation)
-		if err := a.storeLoopTurnDone(frameCtx, sess, ev.Generation, ev.Message, ev.ModelStop, turnDoneSucceeded(ev), ev.Background...); err != nil {
+		if err := a.storeLoopTurnDone(frameCtx, sess, ev.Generation, ev); err != nil {
 			a.log.Warn("turn policy persistence failed", zap.Error(err))
 		}
 		if ev.ModelStop != nil {
@@ -3267,8 +3267,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			return
 		}
 		a.sessions.NoteConvShape(ev.SessionID, ev)
-		a.log.Warn("relay: 对话记录形态不符", zap.String("session", ev.SessionID), zap.String("vendor", ev.Vendor), zap.String("version", ev.Version),
-			zap.String("recordType", ev.RecordType), zap.String("field", ev.Field), zap.Bool("fatal", ev.Fatal), zap.Int("count", ev.Count))
+		a.logConvShape(ev)
 
 	case wire.TypeTermMenu:
 		// CLI 选项菜单旁路探测帧：同 term.output **只直播不落库**，按会话 owner / scope
@@ -6286,7 +6285,7 @@ func (a *App) stopSessionAs(actor, srcIP, ua, sessionID, auditExtra string) stri
 		Kind: AuditSessionStop, MachineID: machineID, SessionID: sessionID, Actor: actor,
 		SourceIP: srcIP, UA: ua, Result: "ok", Detail: strings.TrimSpace(auditExtra),
 	})
-	if !a.routeToDaemon(machineID, f) {
+	if !a.routeStop(machineID, sessionID, f) {
 		return "machine_offline"
 	}
 	return ""
@@ -6381,8 +6380,10 @@ func (a *App) selectTermMenuAs(actor string, origin *wsConn, cmd wire.TermMenuSe
 	}
 	// 菜单帧里没带可点的项（整框或其中一项）：只收用户本人网页连接上的点选（委托票、没有连接来源的调用都不算）。
 	// 对话卡编号（conv:）和终端菜单是同一框、同一套项号，一并按这份菜单帧判。
-	if m, ok := a.currentSessionMenu(cmd.SessionID); ok && m.MenuID != "" && (origin == nil || origin.delegated) && (len(m.Options) == 0 ||
-		(cmd.MenuID == m.MenuID || strings.HasPrefix(cmd.MenuID, "conv:")) && !slices.ContainsFunc(m.Options, func(o wire.TermMenuOption) bool { return o.Index == cmd.OptionIndex })) {
+	// 由授权钩子作答的卡（conv:hook:）：手上没有同一编号的菜单帧（relay 刚重启、帧还没到）时，同样只收本人点选。
+	m, shown := a.currentSessionMenu(cmd.SessionID)
+	if (origin == nil || origin.delegated) && (strings.HasPrefix(cmd.MenuID, wire.ConvPermissionMenuPrefix) && (!shown || cmd.MenuID != m.MenuID) ||
+		shown && (len(m.Options) == 0 || (cmd.MenuID == m.MenuID || strings.HasPrefix(cmd.MenuID, "conv:")) && !slices.ContainsFunc(m.Options, func(o wire.TermMenuOption) bool { return o.Index == cmd.OptionIndex }))) {
 		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: actor, MachineID: machineID, SessionID: cmd.SessionID, Result: "denied", Detail: "channel=menu reason=user_confirmation_required"})
 		return "user_confirmation_required"
 	}

@@ -121,7 +121,7 @@ func (l managedLaunch) validate() error {
 func (c *managedCmd) withRuntimeKey(key runtimeKeyResult) {
 	if key.Identity.Source == "key" {
 		for _, entry := range c.Cmd.Env {
-			if strings.HasPrefix(entry, "DEEPSEEK_API_KEY=") {
+			if strings.HasPrefix(entry, "DEEPSEEK_API_KEY=") || strings.HasPrefix(entry, dshSavedKeyEnv+"=") {
 				c.ephemeralEnv = append(c.ephemeralEnv, entry)
 			}
 		}
