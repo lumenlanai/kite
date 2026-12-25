@@ -559,7 +559,7 @@ def deadcode_pending_consumers(
         report.problems.append(f"deadcode-pending-consumers.json 无效：{exc}")
         return report
     symbols: set[str] = set()
-    lanes = {"IN", "DM", "US", "SA", "SB", "CA1", "CA2", "DK-R", "TA", "PH", "AT", "DF", "RD", "DC", "UI", "RM", "WT", "K-BE", "R1", "R3", "R6", "R7"}
+    lanes = {"IN", "DM", "US", "SA", "SB", "CA1", "CA2", "DK-R", "TA", "PH", "AT", "DF", "RD", "DC", "UI", "RM", "WT", "K-BE", "R1", "R3", "R5", "R6", "R7"}
     for index, entry in enumerate(entries):
         if (not isinstance(entry, dict)
             or not all(isinstance(entry.get(k), str) and entry[k].strip()

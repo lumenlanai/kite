@@ -103,21 +103,32 @@ func flowPath(value any, path string) (any, bool) {
 	return value, true
 }
 
-// flowResolve resolves a literal, {"$input": id}, {"$from": "step.path"} or
-// {"$join": [...]} against the frozen inputs and what earlier steps returned.
+// flowResolve fills a value at any depth: {"$input": id}, {"$from": "step.path"}
+// and {"$join": [...]} are replaced by the frozen inputs and by what earlier
+// steps returned.
 func flowResolve(value any, inputs map[string]string, steps []flowRunStep) (any, error) {
+	if list, ok := value.([]any); ok {
+		out := make([]any, len(list))
+		for i, item := range list {
+			var err error
+			if out[i], err = flowResolve(item, inputs, steps); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	}
 	object, ok := value.(map[string]any)
-	if !ok || len(object) != 1 {
+	if !ok {
 		return value, nil
 	}
 	missing := errors.New("flow value is not available")
-	if id, ok := object["$input"].(string); ok {
+	if id, ok := object["$input"].(string); ok && len(object) == 1 {
 		if input, found := inputs[id]; found {
 			return input, nil
 		}
 		return nil, missing
 	}
-	if from, ok := object["$from"].(string); ok {
+	if from, ok := object["$from"].(string); ok && len(object) == 1 {
 		stepID, path, _ := strings.Cut(from, ".")
 		for _, row := range steps {
 			if row.Group != wire.FlowGroupSteps || row.StepID != stepID {
@@ -134,7 +145,7 @@ func flowResolve(value any, inputs map[string]string, steps []flowRunStep) (any,
 		}
 		return nil, missing
 	}
-	if parts, ok := object["$join"].([]any); ok {
+	if parts, ok := object["$join"].([]any); ok && len(object) == 1 {
 		var joined strings.Builder
 		for _, part := range parts {
 			resolved, err := flowResolve(part, inputs, steps)
@@ -149,7 +160,14 @@ func flowResolve(value any, inputs map[string]string, steps []flowRunStep) (any,
 		}
 		return joined.String(), nil
 	}
-	return value, nil
+	out := make(map[string]any, len(object))
+	for key, item := range object {
+		var err error
+		if out[key], err = flowResolve(item, inputs, steps); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func flowSame(got any, want any) bool {

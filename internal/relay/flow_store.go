@@ -33,6 +33,8 @@ type flowStore interface {
 	get(ctx context.Context, owner, runID string) (flowRun, []flowRunStep, error)
 	byKey(ctx context.Context, owner, key string) (string, error)
 	active(ctx context.Context, owner, productID, kind string) (string, error)
+	// jobRun finds the unended run with a step under this job id.
+	jobRun(ctx context.Context, jobID string) (string, error)
 	// update locks one run, lets change edit it and saves what changed, all or nothing.
 	update(ctx context.Context, runID string, now int64, change func(*flowTx) error) error
 	// due lists unleased runs with something to move.
@@ -170,6 +172,17 @@ func (s *memFlowStore) active(_ context.Context, owner, productID, kind string) 
 	return s.find(func(run flowRun) bool {
 		return run.Owner == owner && run.ProductID == productID && run.Kind == kind && !flowRunEnded(run.State)
 	})
+}
+
+func (s *memFlowStore) jobRun(_ context.Context, jobID string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, entry := range s.runs {
+		if !flowRunEnded(entry.run.State) && slices.ContainsFunc(entry.steps, func(row flowRunStep) bool { return row.JobID == jobID }) {
+			return id, nil
+		}
+	}
+	return "", errFlowMissing
 }
 
 func (s *memFlowStore) update(ctx context.Context, runID string, now int64, change func(*flowTx) error) error {

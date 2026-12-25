@@ -154,11 +154,7 @@ func (t *flowTx) advance(step wire.FlowStep, row *flowRunStep, result flowCallRe
 		if row.State == wire.FlowStepRunning {
 			row.State, row.Code = wire.FlowStepUnknown, wire.FlowReasonResultUnknown
 			t.log(row.StepID, "unknown")
-			// A pause someone asked for stays theirs: found-out results must not lift it.
-			if t.run.State == wire.FlowRunPaused && t.run.Code != wire.FlowReasonByUser && t.run.Code != wire.FlowReasonByAgent {
-				t.run.Code = wire.FlowReasonResultUnknown
-			}
-			t.pause(wire.FlowReasonResultUnknown)
+			t.halt(wire.FlowReasonResultUnknown)
 		}
 		return nil
 	}

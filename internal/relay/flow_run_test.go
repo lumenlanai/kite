@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -309,9 +310,10 @@ func flowWaitingStepCases(t *testing.T) {
 	ready := wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "state.name", Equals: json.RawMessage(`"up"`), EverySec: 20}
 	env := flowTestDefinition("env", wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 7200, Hold: &wire.FlowHold{MaxMinutes: 360}})
 	env.Kind = wire.FlowKindEnvironment
-	flowTestPlanner(app, map[string]wire.FlowDefinition{"env": env, "wait": flowTestDefinition("wait",
+	defs := map[string]wire.FlowDefinition{"env": env, "wait": flowTestDefinition("wait",
 		wire.FlowStep{ID: "ready", Kind: wire.FlowStepCheck, TimeoutSec: 600, Check: &ready},
-		wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 600, Hold: &wire.FlowHold{MaxMinutes: 10, While: &ready}})})
+		wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 600, Hold: &wire.FlowHold{MaxMinutes: 10, While: &ready}})}
+	flowTestPlanner(app, defs)
 	id := flowTestApprove(t, app, "wait")
 	states := func(reading string) []flowRunStep {
 		t.Helper()
@@ -343,11 +345,44 @@ func flowWaitingStepCases(t *testing.T) {
 	run, steps := flowTestRead(t, app, id)
 	mcpCheck.Equal(t, []string{wire.FlowRunSucceeded, "", wire.FlowStepDone}, []string{run.Outcome, run.Code, flowTestRow(steps, "open").State})
 
+	// A script is sent, asked after until it settles, paused or not, and a
+	// result that arrives during a pause moves nothing on.
+	daemon := seedOwnedMachine(app, "user-alice", "m-flow", "")
+	daemon.releaseJobCap = true
+	defs["script"] = flowTestDefinition("script", wire.FlowStep{ID: "build", Kind: wire.FlowStepEntry, TimeoutSec: 600,
+		Entry: &wire.FlowEntry{Machine: "m-flow", Entry: "kite", Mode: wire.JobModeDeploy, Args: []byte(`{"version":{"$join":["v1",".2.3"]}}`),
+			Script: wire.FlowScript{Commit: strings.Repeat("a", 40), SHA256: strings.Repeat("b", 64)}}},
+		wire.FlowStep{ID: "after", Kind: wire.FlowStepConfirm, TimeoutSec: 60})
+	id = flowTestApprove(t, app, "script")
+	var start wire.JobStart
+	sent := func() int {
+		t.Helper()
+		drain(daemon)
+		clock.pass(flowJobEvery)
+		flowTickOnce(t, app)
+		frames := collectDaemonFrames(daemon)
+		for _, frame := range frames {
+			mcpCheck.NoError(t, frame.Decode(&start))
+		}
+		return len(frames)
+	}
+	mcpCheck.Equal(t, 1, sent())
+	mcpCheck.Equal(t, "v1.2.3", start.Version)
+	run, _ = flowTestRead(t, app, id)
+	_, err := app.flowControl(t.Context(), flowWebCaller("user-alice"), id, wire.FlowActionPause, run.Rev)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, 1, sent())
+	app.handleDaemonFrame("m-flow", mustFrame(t, wire.TypeJobStatus, wire.JobStatus{JobID: start.JobID, State: wire.JobStateSucceeded}))
+	mcpCheck.Equal(t, 0, sent())
+	run, steps = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, []string{wire.FlowRunPaused, wire.FlowStepDone, wire.FlowStepPending},
+		[]string{run.State, flowTestRow(steps, "build").State, flowTestRow(steps, "after").State})
+
 	// A check address that is not public is never dialled.
 	var reached atomic.Int32
 	private := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
 	t.Cleanup(private.Close)
-	_, err := app.readFlowURL(t.Context(), private.URL)
+	_, err = app.readFlowURL(t.Context(), private.URL)
 	mcpCheck.ErrorIs(t, err, errFlowCheckAddress)
 	mcpCheck.Equal(t, int32(0), reached.Load())
 }

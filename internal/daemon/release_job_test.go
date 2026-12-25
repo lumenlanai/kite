@@ -5,12 +5,19 @@ package daemon
 import (
 	"crypto/sha256"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/wire"
+
+	"github.com/gorilla/websocket"
+	"go.uber.org/zap"
 )
 
 type recordingReleaseJobLauncher struct {
@@ -25,15 +32,69 @@ func (l *recordingReleaseJobLauncher) Launch(spec releaseJobLaunch) error {
 func (*recordingReleaseJobLauncher) State(string) releaseUnitState { return unitActive }
 func (*recordingReleaseJobLauncher) Stop(string) error             { return nil }
 
+// 登记文件坏着不建任务目录；改好后，同一次连接的 hello 就声明能力。
+func testReleaseRegistryOnReconnect(t *testing.T) {
+	conf := t.TempDir()
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(conf, "daemon.env"))
+	file := filepath.Join(conf, releaseEntriesFile)
+	_ = os.WriteFile(file, []byte("{"), 0o600) // 写不成时下面的断言会红
+	caps := make(chan []string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var frame wire.Frame
+		var hello wire.Hello
+		if ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil); err == nil {
+			defer ws.Close()
+			_ = ws.ReadJSON(&frame)
+			_ = frame.Decode(&hello) // 读不到时 caps 为空
+			caps <- hello.Caps
+		}
+	}))
+	defer server.Close()
+	link := NewRelayLink(t.Context(), &Config{MachineID: "m", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: t.TempDir(), ReleaseCheckoutRoot: conf, Heartbeat: time.Second}, zap.NewNop())
+	if _, err := os.Stat(filepath.Join(conf, releaseJobsDirName)); link.jobs == nil || !os.IsNotExist(err) {
+		t.Fatalf("bad registry: manager=%v jobs dir err=%v", link.jobs, err)
+	}
+	_ = os.WriteFile(file, []byte(fmt.Sprintf(`{"kite":%q}`, filepath.Join(conf, "release.sh"))), 0o600)
+	_ = link.ConnectOnce(t.Context())
+	if got := <-caps; !slices.Contains(got, wire.CapReleaseJobV1) {
+		t.Fatalf("hello caps = %v", got)
+	}
+}
+
+// 入口从登记里删掉后：同号仍答得出；重启接回的任务按记下的工作树继续互斥。
+func testReleaseJobOutlivesEntry(t *testing.T, m *releaseJobManager, req wire.JobStart) {
+	entries := m.registered()
+	m.setEntries(nil)
+	if st := m.Start(req); st.State != wire.JobStateRunning {
+		t.Fatalf("lookup without entries: %+v", st)
+	}
+	again := newReleaseJobManager(m.root, nil, m.checkoutRoot, nil, &recordingReleaseJobLauncher{}, nil)
+	t.Cleanup(again.Close)
+	again.Resume()
+	again.setEntries(entries)
+	req.JobID = "rj_second"
+	if st := again.Start(req); st.RejectCode != wire.JobRejectBusy {
+		t.Fatalf("same tree after restart: %+v", st)
+	}
+}
+
 func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
+	t.Run("registry_on_reconnect", testReleaseRegistryOnReconnect)
 	for _, tc := range []struct {
 		name, wantReject string
 		wantSwitch       bool
+		registry         os.FileMode // 非 0：入口经本机登记文件生效，值是文件权限
 	}{
 		{name: "matching_digest", wantSwitch: true},
 		{name: "digest_mismatch", wantReject: wire.JobRejectDigest, wantSwitch: true},
 		{name: "dirty_checkout", wantReject: wire.JobRejectCheckoutDirty},
 		{name: "rc_mismatch", wantReject: wire.JobRejectRCMismatch},
+		{name: "registered_in_file", wantSwitch: true, registry: 0o600},
+		{name: "file_digest_mismatch", wantReject: wire.JobRejectDigest, wantSwitch: true, registry: 0o600},
+		{name: "file_readable_by_others", wantReject: wire.JobRejectUnsupported, registry: 0o644},
+		{name: "file_entry_outside_root", wantReject: wire.JobRejectUnsupported, registry: 0o600},
+		{name: "file_is_symlink", wantReject: wire.JobRejectUnsupported, registry: 0o600},
+		{name: "environment_wins", wantSwitch: true, registry: 0o600},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -87,12 +148,44 @@ func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
 			launcher := &recordingReleaseJobLauncher{}
 			manager := newReleaseJobManager(filepath.Join(checkout, "jobs"), map[string]string{"kite": entry}, work, nil, launcher, nil)
 			t.Cleanup(manager.Close)
+			if tc.registry != 0 {
+				conf := t.TempDir()
+				t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(conf, "daemon.env"))
+				env, listed := map[string]string(nil), entry
+				switch tc.name {
+				case "file_entry_outside_root":
+					listed = filepath.Join(conf, "release.sh")
+				case "environment_wins":
+					env, listed = map[string]string{"kite": entry}, filepath.Join(work, "missing.sh")
+				}
+				file := filepath.Join(conf, releaseEntriesFile)
+				if tc.name == "file_is_symlink" {
+					target := filepath.Join(conf, "target.json")
+					if err := os.Symlink(target, file); err != nil {
+						t.Fatal(err)
+					}
+					file = target
+				}
+				if err := os.WriteFile(file, []byte(fmt.Sprintf(`{"kite":%q}`, listed)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(file, tc.registry); err != nil {
+					t.Fatal(err)
+				}
+				manager.setEntries(nil)
+				link := &RelayLink{cfg: &Config{ReleaseEntries: env, ReleaseCheckoutRoot: work}, jobs: manager, log: zap.NewNop()}
+				link.reloadReleaseEntries()
+			}
 			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(rcBody)))
-			if tc.name == "digest_mismatch" {
+			if strings.HasSuffix(tc.name, "digest_mismatch") {
 				digest = fmt.Sprintf("%x", sha256.Sum256([]byte(oldBody)))
 			}
-			status := manager.Start(wire.JobStart{JobID: "rj_checkout", Entry: "kite", Mode: wire.JobModeRehearse,
-				Version: version, RC: rc, SourceCommit: rcHead, ScriptSHA256: digest})
+			req := wire.JobStart{JobID: "rj_checkout", Entry: "kite", Mode: wire.JobModeRehearse,
+				Version: version, RC: rc, SourceCommit: rcHead, ScriptSHA256: digest}
+			status := manager.Start(req)
+			if tc.name == "registered_in_file" {
+				defer testReleaseJobOutlivesEntry(t, manager, req)
+			}
 			if tc.wantReject == "" {
 				if status.State != wire.JobStateRunning || len(launcher.calls) != 1 || launcher.calls[0].Script != entry {
 					t.Fatalf("expected one launch of %s, status=%+v launches=%+v", entry, status, launcher.calls)

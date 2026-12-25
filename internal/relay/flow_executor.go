@@ -328,7 +328,12 @@ func (a *App) stepFlow(ctx context.Context, runID string, epoch int64) (flowWait
 			})
 		}
 		// A sent call may have come back, or an unknown result been found out.
-		_, row, ok := flowCurrentStep(frozen.Definition, steps)
+		step, row, ok := flowCurrentStep(frozen.Definition, steps)
+		if ok && step.Kind == wire.FlowStepEntry && row.State == wire.FlowStepRunning {
+			if mark := flowMark(row); mark.Dispatched || mark.Missing {
+				return a.driveEntry(ctx, run, frozen, steps, step, row, epoch, run.PauseDeadlineAt)
+			}
+		}
 		if !ok || row.CallID == "" || row.State != wire.FlowStepRunning && row.State != wire.FlowStepUnknown {
 			return idle(run.PauseDeadlineAt)
 		}
@@ -375,8 +380,9 @@ func (a *App) driveRunning(ctx context.Context, run flowRun, frozen flowFrozen, 
 		return a.driveHold(ctx, run, frozen, steps, step, row, epoch)
 	case wire.FlowStepConfirm:
 		return pause(wire.FlowReasonNeedsPerson)
+	case wire.FlowStepEntry:
+		return a.driveEntry(ctx, run, frozen, steps, step, row, epoch, run.DeadlineAt)
 	}
-	// Scripts on a computer are not run yet.
 	return pause(wire.FlowReasonDependencyBlocked)
 }
 

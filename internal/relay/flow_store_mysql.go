@@ -139,6 +139,12 @@ func (s mysqlFlowStore) active(ctx context.Context, owner, productID, kind strin
 	return s.one(ctx, "SELECT id FROM app_flow_runs WHERE active_key=CONCAT(?,'|',?,'|',?)", owner, productID, kind)
 }
 
+// jobRun walks the unended runs, which active_key indexes, and their steps.
+func (s mysqlFlowStore) jobRun(ctx context.Context, jobID string) (string, error) {
+	return s.one(ctx, `SELECT s.run_id FROM app_flow_runs r JOIN app_flow_run_steps s ON s.run_id=r.id
+		WHERE r.active_key IS NOT NULL AND s.job_id=? LIMIT 1`, jobID)
+}
+
 func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, change func(*flowTx) error) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		run, err := scanFlowRun(tx.QueryRowContext(ctx, "SELECT "+flowRunColumns+" FROM app_flow_runs WHERE id=? FOR UPDATE", runID))

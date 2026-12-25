@@ -155,6 +155,22 @@ func (t *flowTx) pause(code string) {
 	t.log("", "paused:"+code)
 }
 
+// halt pauses at a step that needs a look, without lifting or relabelling a
+// pause someone asked for.
+func (t *flowTx) halt(code string) {
+	if t.run.State == wire.FlowRunPaused && t.run.Code != wire.FlowReasonByUser && t.run.Code != wire.FlowReasonByAgent {
+		t.run.Code = code
+	}
+	t.pause(code)
+}
+
+// lookAtOnce makes an unleased run due, for a change the executor did not make.
+func (t *flowTx) lookAtOnce() {
+	if t.run.LeaseOwner == "" {
+		t.run.LeaseUntil = 0
+	}
+}
+
 func (t *flowTx) resume() {
 	t.run.State, t.run.Code, t.run.PauseDeadlineAt = wire.FlowRunRunning, "", 0
 	t.log("", "resumed")
@@ -176,6 +192,7 @@ func (t *flowTx) finish(outcome, code string) error {
 		switch {
 		case row.State == wire.FlowStepPending:
 		case row.State == wire.FlowStepRunning && (step.Kind == wire.FlowStepCheck || step.Kind == wire.FlowStepHold):
+		case row.State == wire.FlowStepRunning && step.Kind == wire.FlowStepEntry && !flowMark(*row).Dispatched:
 		case row.State == wire.FlowStepRunning && row.CallID != "":
 			voided, err := t.voidCall(step, row.CallID, code)
 			if err != nil {
