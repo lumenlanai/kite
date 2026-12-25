@@ -98,9 +98,22 @@ func (a *App) daemonReleaseChecking(version string) bool {
 }
 
 func (a *App) checkDaemonReleases(ctx context.Context) {
-	check := a.daemonRelease
+	if a.refreshReleases(ctx, a.daemonRelease) {
+		a.wakeRestrictedDaemons()
+		a.broadcastFleet()
+		for _, machine := range a.registry.List() {
+			if machine.Online {
+				a.wakeUpgrade(machine.ID)
+			}
+		}
+	}
+	a.refreshReleases(ctx, a.installRelease)
+}
+
+// refreshReleases checks what is due and reports whether anything newly verified.
+func (a *App) refreshReleases(ctx context.Context, check *daemonReleaseCheck) bool {
 	if check == nil {
-		return
+		return false
 	}
 	verified := false
 	for version, target := range check.targets {
@@ -131,7 +144,7 @@ func (a *App) checkDaemonReleases(ctx context.Context) {
 				var viaFailure daemonReleaseFailure
 				via, viaFailure = check.verify(ctx, viaURL, manifest.DataVia)
 				if viaFailure.code != "" {
-					a.logDaemonRelease(manifest.DataVia, viaURL, viaFailure)
+					a.logDaemonRelease(check, manifest.DataVia, viaURL, viaFailure)
 				}
 			}
 		}
@@ -168,18 +181,10 @@ func (a *App) checkDaemonReleases(ctx context.Context) {
 		target.reason = failure
 		check.mu.Unlock()
 		if logResult {
-			a.logDaemonRelease(version, manifestURL, failure)
+			a.logDaemonRelease(check, version, manifestURL, failure)
 		}
 	}
-	if verified {
-		a.wakeRestrictedDaemons()
-		a.broadcastFleet()
-		for _, machine := range a.registry.List() {
-			if machine.Online {
-				a.wakeUpgrade(machine.ID)
-			}
-		}
-	}
+	return verified
 }
 
 func (check *daemonReleaseCheck) verify(ctx context.Context, manifestURL, version string) (*release.Manifest, daemonReleaseFailure) {
@@ -229,8 +234,18 @@ func (check *daemonReleaseCheck) fetch(ctx context.Context, address string, limi
 	return raw, daemonReleaseFailure{}
 }
 
-func (a *App) logDaemonRelease(version, manifestURL string, failure daemonReleaseFailure) {
+func (a *App) logDaemonRelease(check *daemonReleaseCheck, version, manifestURL string, failure daemonReleaseFailure) {
 	params := agenttext.P{"version": version, "url": manifestURL}
+	// The site-key check only serves first installs; it says nothing about updates.
+	if check != a.daemonRelease {
+		if failure.code != "" {
+			// The configured address may carry credentials, so no address is logged.
+			for _, locale := range []agenttext.Locale{agenttext.ZH, agenttext.EN} {
+				a.log.Warn(agenttext.T(locale, "relay.install_release.unverified", params), zap.String("reason", failure.code))
+			}
+		}
+		return
+	}
 	switch failure.code {
 	case "":
 		a.log.Info(agenttext.T(agenttext.ZH, "relay.daemon_release.verified", params))
@@ -253,7 +268,7 @@ func (a *App) logDaemonRelease(version, manifestURL string, failure daemonReleas
 		key = "relay.daemon_release.unverified_address"
 		// An invalid URL may contain credentials, including query parameters.
 		params["base"] = "<invalid URL>"
-		if u, err := url.Parse(a.daemonRelease.base); err == nil && u.Hostname() != "" {
+		if u, err := url.Parse(check.base); err == nil && u.Hostname() != "" {
 			params["base"] = (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
 		}
 	}
@@ -262,20 +277,23 @@ func (a *App) logDaemonRelease(version, manifestURL string, failure daemonReleas
 	a.log.Warn(agenttext.T(agenttext.EN, key, params), reason)
 }
 
+func (check *daemonReleaseCheck) pending() bool {
+	if check == nil {
+		return false
+	}
+	check.mu.Lock()
+	defer check.mu.Unlock()
+	for version, target := range check.targets {
+		if target.state != daemonReleaseVerified || (version == latestDaemonRelease && !target.nextAt.After(check.now())) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) daemonReleaseJob(budget schedule.Budget) schedule.Job {
 	job := sbSpec("sb.release.daemon_check", time.Minute, budget, func(context.Context) (bool, error) {
-		check := a.daemonRelease
-		if check == nil {
-			return false, nil
-		}
-		check.mu.Lock()
-		defer check.mu.Unlock()
-		for version, target := range check.targets {
-			if target.state != daemonReleaseVerified || (version == latestDaemonRelease && !target.nextAt.After(check.now())) {
-				return true, nil
-			}
-		}
-		return false, nil
+		return a.daemonRelease.pending() || a.installRelease.pending(), nil
 	}, sbWork(a.checkDaemonReleases))
 	job.Spec.FixedInterval = true
 	job.Spec.IdleMax = time.Minute

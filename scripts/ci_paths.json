@@ -96,6 +96,15 @@
       "closure": true
     },
     {
+      "why": "安装脚本在 macOS 上真的执行一遍",
+      "jobs": [
+        "macos"
+      ],
+      "paths": [
+        "^internal/relay/install"
+      ]
+    },
+    {
       "why": "Windows 构建与发布构建同一套参数",
       "jobs": [
         "windows-build"

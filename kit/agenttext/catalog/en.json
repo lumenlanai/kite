@@ -855,6 +855,7 @@
   "relay.daemon_release.unverified_files": "Computers will not update automatically yet: the files at {url} are not the ones Kite published for {version}. Connected computers stay on their current version. Get the full set of files for {version} from the release page again and put them in place.",
   "relay.daemon_release.unverified_address": "Computers will not update automatically yet: the download address {base} cannot be used for updates. Connected computers stay on their current version. Use an address that starts with https:// and has no user name, no ? parameters and no #.",
   "relay.daemon_release.verified": "Automatic computer updates are ready: the update for {version} has been checked.",
+  "relay.install_release.unverified": "New computers cannot be installed yet: the release list for {version} could not be checked with your public key. Make sure the list and its signature are at the download address and were signed with the matching private key.",
   "relay.daemon_release.no_connection": "no connection",
   "solo.setup_code": "Kite setup code: {code} (enter it when you first open the web page to set up the admin; it stops working once setup is done)",
   "solo.no_database": "No database configured: computers cannot be connected to this site, and the administrator and all data are lost when the relay restarts. Set KITE_RELAY_DB_DSN to a MySQL database (version in deployments/mysql-version) and restart.",

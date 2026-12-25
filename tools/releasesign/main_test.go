@@ -168,6 +168,28 @@ func TestSignWritesVerifiableManifest(t *testing.T) {
 			}
 			write(changedAsset, []byte("Kite"+changedAsset[4:]))
 			checkError(run(verify, getenv, publicKey))
+			if set != "release-v3" {
+				return
+			}
+			// A self-built site signs only the programs and trusts only the key it names.
+			write(changedAsset, []byte(changedAsset))
+			delete(assets, server)
+			sums = release.SHA256SUMS(assets)
+			write("SHA256SUMS", sums)
+			if err := os.Remove(filepath.Join(dir, server)); err != nil {
+				t.Fatal(err)
+			}
+			siteFile := filepath.Join(t.TempDir(), "site.pub")
+			der, err := x509.MarshalPKIXPublicKey(otherKey.Public())
+			if err != nil || os.WriteFile(siteFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600) != nil {
+				t.Fatal("cannot write the site key", err)
+			}
+			own := []string{"sign", "-assets", "programs", "-public-key", siteFile, "-dist", dir, "-version", tag, "-sums", filepath.Join(dir, "SHA256SUMS"), "-sums-sha256", fmt.Sprintf("%x", sha256.Sum256(sums))}
+			checkError(run(own, getenv, publicKey)) // the built-in key is no longer accepted
+			key = wrongKey
+			if err := run(own, getenv, publicKey); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }
@@ -199,6 +221,9 @@ func TestReleaseWorkflowPackagesSignedDistribution(t *testing.T) {
 	}{}
 	if err := yaml.Unmarshal(read("../../.github/workflows/release.yml"), &workflow); err != nil {
 		t.Fatal(err)
+	}
+	if bytes.Contains(read("../../.github/workflows/release.yml"), []byte("-public-key")) {
+		t.Fatal("an official release must be signed against the built-in key only")
 	}
 	var build string
 	for _, step := range workflow.Jobs["build"].Steps {
