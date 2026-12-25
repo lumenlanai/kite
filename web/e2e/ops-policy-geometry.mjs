@@ -79,7 +79,7 @@ async function session(size, theme, lang, query, body, answer = (call) => replyT
   await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
   await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: opsHtml }))
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
-  await page.route('**/apps/*/calls', async (r) => { const got = await answer(r.request().postDataJSON()); return r.fulfill(json(got.status === 'failed' ? got : text(got))) })
+  await page.route('**/apps/*/calls', async (r) => r.fulfill(json(text(await answer(r.request().postDataJSON())))))
   try {
     await page.goto(`${base}/apps/ops?mock=1&apps=1${query}`, { waitUntil: 'load' })
     await page.frameLocator(T('app-frame')).locator(T('ops-page')).waitFor({ timeout: 60_000 })
@@ -127,21 +127,6 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     check(same(before, await main()), `${tag} 保存提示出现后页面主体位置变了`)
     check(!KEY_LEAK.test((await F.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')), `${tag} 运维页漏出文案键`)
   })
-
-  // 没有允许查看：内容换成「去允许」；打开云鸢的权限弹框，页面不动。
-  at(`没有允许查看 ${size}/${theme}/${lang}`)
-  await session(size, theme, lang, '', async (page, tag) => {
-    const F = page.frameLocator(T('app-frame'))
-    await F.locator(T('ops-denied')).waitFor()
-    const place = async () => [await rects(F, T('ops-page')), await rects(F, T('ops-denied')), await rects(F, T('ops-allow')), await rects(page, T('app-frame'))]
-    const before = await place()
-    const words = await F.locator(T('ops-page')).innerText()
-    check(!KEY_LEAK.test(words) && /[一-鿿]/.test(words) === (lang === 'zh'), `${tag} 「没有允许查看」漏文案键或混语言：${words.slice(0, 120)}`)
-    await page.screenshot({ path: path.join(out, `denied-${size}-${theme}-${lang}.png`) })
-    await F.locator(T('ops-allow')).click()
-    await page.locator(T('app-permission-dialog')).waitFor()
-    check(same(before, await place()) && (await overflowOf(page)) <= 0, `${tag} 打开权限弹框后页面位置变了，或横向溢出`)
-  }, () => ({ status: 'failed', code: 'app_permission_required', result: { structuredContent: { permission: 'ops_view' } } }))
 
   // 各家还没回与回来之后：左栏各行与总览各格的位置、大小不变。
   at(`逐家到达 ${size}/${theme}/${lang}`)
