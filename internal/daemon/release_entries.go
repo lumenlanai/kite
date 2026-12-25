@@ -46,10 +46,10 @@ func loadReleaseEntriesFile(path, checkoutRoot string) (map[string]string, error
 	}
 	var listed map[string]string
 	if err := json.Unmarshal(raw, &listed); err != nil {
-		return nil, fmt.Errorf("内容须是「名字: 绝对路径」的 JSON 对象: %w", err)
+		return nil, fmt.Errorf("want a JSON object of name to absolute path: %w", err)
 	}
 	if checkoutRoot == "" {
-		return nil, errors.New("无法确定专用发布目录")
+		return nil, errors.New("no release checkout directory")
 	}
 	root := checkoutRoot
 	if real, err := filepath.EvalSymlinks(root); err == nil {
@@ -59,17 +59,17 @@ func loadReleaseEntriesFile(path, checkoutRoot string) (map[string]string, error
 	for name, entry := range listed {
 		// 逗号是环境变量写法的分隔符，名字与路径里都不许有。
 		if !wire.ValidJobEntryName(name) || strings.Contains(entry, ",") {
-			return nil, fmt.Errorf("入口 %q 的名字或路径不合规", name)
+			return nil, fmt.Errorf("entry %q has an invalid name or path", name)
 		}
 		parsed, err := parseReleaseEntries(name+"="+entry, checkoutRoot)
 		if err != nil {
 			return nil, err
 		}
 		if fi, err := os.Lstat(parsed[name]); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("入口 %q 是符号链接", name)
+			return nil, fmt.Errorf("entry %q is a symlink", name)
 		}
 		if real, err := filepath.EvalSymlinks(parsed[name]); err == nil && !pathWithin(root, real) {
-			return nil, fmt.Errorf("入口 %q 实际位于专用发布目录之外", name)
+			return nil, fmt.Errorf("entry %q resolves outside the release checkout directory", name)
 		}
 		out[name] = parsed[name]
 	}

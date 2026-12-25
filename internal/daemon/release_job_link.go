@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 
 	"go.uber.org/zap"
@@ -70,28 +71,27 @@ func (l *RelayLink) initReleaseJobs() {
 	// 只有登记过入口的电脑才提示为什么不能发布。
 	_, statErr := os.Lstat(releaseEntriesPath())
 	registered := len(l.cfg.ReleaseEntries) > 0 || statErr == nil
-	warn := func(msg string, fields ...zap.Field) {
-		if registered {
-			l.log.Warn(msg, fields...)
-		}
+	log := zap.NewNop()
+	if registered {
+		log = l.log
 	}
 	root := releaseJobsRoot(l.cfg)
 	if root == "" {
-		warn("发布任务：无法确定任务目录（未找到 conf 路径），本机不作为发布机")
+		log.Warn("发布任务：无法确定任务目录（未找到 conf 路径），本机不作为发布机")
 		return
 	}
 	if l.cfg.ReleaseCheckoutRoot == "" {
-		warn("发布任务：无法确定专用发布目录，本机不作为发布机")
+		log.Warn("发布任务：无法确定专用发布目录，本机不作为发布机")
 		return
 	}
 	launcher, err := newSystemdJobLauncher()
 	if err != nil {
-		warn("发布任务：本机不能作为发布机", zap.Error(err))
+		log.Warn("发布任务：本机不能作为发布机", zap.Error(err))
 		return
 	}
 	if registered {
 		if err := os.MkdirAll(root, 0o700); err != nil {
-			warn("发布任务：创建任务目录失败，本机不作为发布机", zap.String("dir", root), zap.Error(err))
+			log.Warn("发布任务：创建任务目录失败，本机不作为发布机", zap.String("dir", root), zap.Error(err))
 			return
 		}
 	}
@@ -132,7 +132,7 @@ func (l *RelayLink) handleReleaseJobFrame(f wire.Frame) {
 					RejectCode: wire.JobRejectUnsupported, Message: "这台电脑不能执行发布任务",
 				}
 				if runtime.GOOS != "linux" {
-					st.Message = "发布任务只支持 Linux 电脑"
+					st.Message = agenttext.T(agenttext.ZH, "daemon.release.linux_only", nil)
 				}
 			} else {
 				st = l.jobs.Start(req)

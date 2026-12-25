@@ -16,5 +16,5 @@ func readPrivateReleaseFile(path string) ([]byte, error) {
 	if _, err := os.Lstat(path); err != nil {
 		return nil, err
 	}
-	return nil, errors.New("发布任务只支持 Linux 电脑")
+	return nil, errors.New("release jobs run on Linux only")
 }

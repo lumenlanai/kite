@@ -76,6 +76,7 @@
   "relay.start_effort.not_listed": "这个模型没有这一档。请在 modelEfforts 中查看所选模型实际提供的档位。",
   "relay.shell.machine_offline": "目标机器当前不在线",
   "relay.shell.owner_only": "终端只有这台电脑的主人能打开",
+  "daemon.release.linux_only": "发布任务只支持 Linux 电脑",
   "daemon.machines.below_min": "更新：below_min_version（{cause}，{version} → {target}；最低 {min}）",
   "daemon.machines.legacy_data": "旧数据：{items}",
   "relay.shell.disabled": "这台电脑在本机关掉了终端",

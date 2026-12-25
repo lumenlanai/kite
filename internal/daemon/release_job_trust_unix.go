@@ -46,7 +46,7 @@ func readPrivateReleaseFile(path string) ([]byte, error) {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || !fi.Mode().IsRegular() || st.Uid != uint32(os.Getuid()) || fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s 须是本人私有的常规文件（权限 0600）", path)
+		return nil, fmt.Errorf("%s must be a regular file private to its owner (mode 0600)", path)
 	}
 	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
