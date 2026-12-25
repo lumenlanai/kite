@@ -2,7 +2,7 @@
 // relay 只回码，给人看的话由 flowErrorText 按码查。
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { t } from '../i18n'
-import type { FlowErrorResponse, FlowGrant, FlowGrantList, FlowGrantRequest, FlowRun } from '../wire/flows'
+import type { FlowDetail, FlowErrorResponse, FlowGrant, FlowGrantList, FlowGrantRequest, FlowRun } from '../wire/flows'
 import { config } from './config'
 import { FLOW_ERRORS } from './flowErrors'
 import { guardedFetch } from './opPassword'
@@ -36,6 +36,7 @@ const runPath = (runId: string) => `/flow-runs/${encodeURIComponent(runId)}`
 export const flowsApi = {
   run: (runId: string, plan = false) => call<FlowRun>('GET', `${runPath(runId)}${plan ? '?plan=1' : ''}`),
   decide: (runId: string, planDigest: string, approve: boolean) => call<FlowRun>('POST', `${runPath(runId)}/decide`, { planDigest, approve }),
+  flow: (flowId: string, version: number) => call<FlowDetail>('GET', `/flows/${encodeURIComponent(flowId)}?version=${version}`),
   grants: (flowId: string) => call<FlowGrantList>('GET', `/flow-grants?flowId=${encodeURIComponent(flowId)}`),
   /** 要操作密码；用户取消时抛 OpPwCancelledError。 */
   grant: (req: FlowGrantRequest) => call<FlowGrant>('POST', '/flow-grants', req),

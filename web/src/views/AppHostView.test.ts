@@ -508,8 +508,8 @@ describe('应用宿主', () => {
     expect(dialogs.mock.calls).toEqual([['waiting', { decision: 'dq_1' }]])
 
     // 自己名下的运行：打开此刻在等你的那张卡；不存在的、别的应用的一样打不开；参数只有运行编号
-    const run = (over = {}) => ({ runId: 'rn_1', app: 'ops', flowId: 'fl_1', kind: 'release', product: { id: 'p', name: 'Shop' }, versionLabel: '0.54.1', state: 'succeeded', actions: [], steps: [{ stepId: 'a', callId: 'call_1' }], plan: { cap: { total: { amountMinor: 0, currency: 'CNY' } }, asks: [{ stepId: 'a', label: { zh: '切换版本', en: 'Switch' }, risk: 'write' }, { stepId: 'b', label: { zh: '查看', en: 'Look' }, risk: 'read' }] }, ...over }) as never
-    const read = vi.spyOn(flowsApi, 'run').mockImplementation(async (r) => { if (r === 'rn_x') throw new FlowApiError('flow_not_found'); return run(r === 'rn_other' ? { app: 'mail' } : {}) })
+    const run = (over = {}) => ({ runId: 'rn_1', app: 'ops', flowId: 'fl_1', kind: 'release', product: { id: 'p', name: 'Shop' }, versionLabel: '0.54.1', state: 'succeeded', actions: [], steps: [{ stepId: 'a', callId: 'call_1' }], plan: { cap: { total: { amountMinor: 0, currency: 'CNY' } }, asks: [{ stepId: 'a', label: { zh: '切换版本', en: 'Switch' }, risk: 'write' }, { stepId: 'b', label: { zh: '查看', en: 'Look' }, risk: 'read' }, { stepId: 'c', label: { zh: '切回', en: 'Back' }, risk: 'write' }] }, ...over }) as never
+    vi.spyOn(flowsApi, 'run').mockImplementation(async (r) => { if (r === 'rn_x') throw new FlowApiError('flow_not_found'); return run(r === 'rn_other' ? { app: 'mail' } : {}) })
     for (const target of ['flow.card', 'flow.grant']) {
       for (const more of [{}, { runId: 'rn_1', callId: 'call_1' }, { runId: 'rn_1', maxRuns: 99 }]) expect((await ask(target, more)).error?.code).toBe(-32602)
       for (const runId of ['rn_x', 'rn_other']) {
@@ -530,11 +530,11 @@ describe('应用宿主', () => {
     }
 
     // 授权弹框：列出会自动做的事；填错标到那一项；关掉不建就是没有改动，建成了才算
-    vi.spyOn(flowsApi, 'grants').mockResolvedValue({ grants: [] })
+    Object.assign(flowsApi, { grants: async () => ({ grants: [] }), flow: async () => ({ current: { definition: { undo: [{ id: 'c' }], always: [] } } }) })
     const grant = vi.spyOn(flowsApi, 'grant').mockRejectedValueOnce(new FlowApiError('flow_invalid', { problems: [{ stepId: '', field: 'versions', code: 'invalid' }] })).mockResolvedValue({ grantId: 'gr_1', versions: '0.54.*', maxRuns: 10, usedRuns: 0, cap: { amountMinor: 0, currency: 'CNY' }, expiresAt: '2030-01-01T00:00:00Z', state: 'active' } as never)
     const openGrant = async () => { const n = send('flow.grant', { runId: 'rn_1' }); await settle(() => q('flow-grant-does')); vi.advanceTimersByTime(500); await flushPromises(); await elapse(); return n }
     const first = await openGrant()
-    expect([...q('flow-grant-does')!.children].map((x) => x.textContent)).toEqual(['切换版本'])
+    expect([...q('flow-grant-does')!.children].map((x) => x.textContent)).toEqual(['切换版本', '切回（只在退回时）'])
     const versions = document.querySelector<HTMLInputElement>('[name="versions"]')!
     versions.value = '0.5*'
     versions.dispatchEvent(new Event('input'))
@@ -549,7 +549,6 @@ describe('应用宿主', () => {
     await click('flow-grant-close')
     expect((await app.reply(second)).result).toEqual({ changed: true })
     expect(grant.mock.calls.map((c) => [c[0].versions, c[0].maxRuns, c[0].days])).toEqual([['0.5*', 10, 30], ['0.54.*', 10, 30]])
-    read.mockRestore()
 
     // 新建对话：没允许查看对话就不写关联；允许了只写新建的这一个，写给宿主认定的应用
     send('session.new', start)

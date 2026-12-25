@@ -42,7 +42,7 @@ const run = (more: Partial<FlowRun> = {}): FlowRun => ({
   runId: 'rn_release', flowId: 'fl_1', app: 'release', product, kind: 'release', versionLabel: '0.54.0', state: 'running', rev: 2, by: { kind: 'me', name: '' }, ready: false, steps: [], spentEstimate: cny(0), eventsNext: 0, actions: [],
   plan: {
     planDigest: 'd1', flowId: 'fl_1', version: 3, inputs: { version: '0.54.0' }, steps: [], cap: environment.cap, keeps: [], blockers: [], releasedBefore: false, grantMatched: false,
-    asks: [...release.steps, ...environment.steps].map(({ stepId, label, risk, serviceName, target, separate }) => ({ stepId, label, risk, serviceName, target, separate })),
+    asks: release.steps.map(({ stepId, label, risk, serviceName, target, separate }) => ({ stepId, label, risk, serviceName, target, separate })),
     diff: { against: 2, steps: [{ stepId: 'online', label: L('确认新版本已上线', 'Check the new version is live'), change: 'added', lines: ['+ GET https://example.com/version'] }], scripts: [{ path: 'scripts/publish.sh', patch: '@@ -1,2 +1,3 @@\n set -eu\n+./check-version.sh "$1"' }] },
   },
   ...more,
@@ -67,9 +67,11 @@ const decided = (context: FlowCard, question: LocalText, answer: () => Promise<F
   props: { decision: card(context, question) },
   seed: () => { Object.assign(flowsApi, { run: async () => run(), decide: answer }) },
 })
+const flow = async () => ({ current: { definition: { undo: [{ id: 'back' }], always: [{ id: 'release' }] } } }) as never
+const environmentRun = () => run({ kind: 'environment', state: 'succeeded', versionLabel: '0.54.1-rc1', plan: { ...run().plan!, asks: environment.steps.map(({ stepId, label, risk, serviceName, target }) => ({ stepId, label, risk, serviceName, target, separate: false })) } })
 const granting = (grants: FlowGrant[], add: () => Promise<FlowGrant> = async () => { await wait(); return grant('active', 0) }) => ({
   props: { grant: true },
-  seed: () => { Object.assign(flowsApi, { run: async () => run({ state: 'succeeded' }), grants: async () => ({ grants }), grant: add, revoke: async () => { await wait(); return { ...grants[0]!, state: 'revoked' } } }) },
+  seed: () => { Object.assign(flowsApi, { run: async () => (grants.length ? run({ state: 'succeeded' }) : environmentRun()), flow, grants: async () => ({ grants }), grant: add, revoke: async () => { await wait(); return { ...grants[0]!, state: 'revoked' } } }) },
 })
 const releaseAsk = L('要发布 Example 0.54.0 吗？', 'Release Example 0.54.0?')
 const environmentAsk = L('要打开 Example 0.54.1-rc1 的验收环境吗？', 'Open the test environment for Example 0.54.1-rc1?')

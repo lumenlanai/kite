@@ -7,7 +7,7 @@ import { isOpPwCancelled } from '../../api/opPassword'
 import { toast, toastError } from '../../composables/useToast'
 import { locale, t, type MessageKey } from '../../i18n'
 import { lt, opsMoney } from '../../util/opsFormat'
-import type { FlowGrant, FlowRun } from '../../wire/flows'
+import type { FlowDefinition, FlowGrant, FlowRun } from '../../wire/flows'
 import { botAt } from '../bots/botTime'
 import GuardedDialog from '../plugins/GuardedDialog.vue'
 
@@ -29,7 +29,13 @@ const live = computed(() => grants.value.filter((g) => g.state === 'active' || g
 const past = computed(() => grants.value.filter((g) => !live.value.includes(g)))
 const showForm = computed(() => adding.value || !live.value.length)
 const cap = computed(() => run.value?.plan?.cap.total)
-const does = computed(() => (run.value?.plan?.asks ?? []).filter((a) => a.risk !== 'read'))
+const definition = ref<FlowDefinition>()
+/** 会自动做的写入步骤；只在退回时、结束时才做的写明。 */
+const does = computed(() => (run.value?.plan?.asks ?? []).filter((a) => a.risk !== 'read').map((a) => {
+  const step = [lt(a.label), a.target].filter(Boolean).join(' · ')
+  const only = (['undo', 'always'] as const).find((g) => definition.value?.[g].some((s) => s.id === a.stepId))
+  return only ? t(`flow.card.only.${only}`, { step }) : step
+}))
 const title = computed(() => (run.value ? t(`flow.grant.title.${run.value.kind}`, { name: run.value.product.name }) : t('flow.grant.loading')))
 
 // 应用能请云鸢弹出这个框：出来后半秒内点「允许」无效，免得它趁用户正要点那个位置时弹出来。
@@ -41,12 +47,13 @@ async function load() {
   failed.value = false
   try {
     const got = await flowsApi.run(props.runId, true)
-    const list = await flowsApi.grants(got.flowId)
+    const [list, flow] = await Promise.all([flowsApi.grants(got.flowId), flowsApi.flow(got.flowId, got.plan?.version ?? 0)])
     if (gone) return
     // 0.54.1 → 0.54.*；写法不是这样的，只填这一个版本。
     form.versions = got.versionLabel.replace(/^(\d+\.\d+)\..+$/, '$1.*')
     form.cap = got.plan ? String(got.plan.cap.total.amountMinor / 100) : ''
     grants.value = list.grants
+    definition.value = flow.current.definition
     run.value = got
     timer = setTimeout(() => { armed.value = true }, 500)
   } catch {
@@ -100,6 +107,7 @@ async function revoke(g: FlowGrant) {
     busy.value = false
   }
 }
+const currency = (code = '') => ({ CNY: '¥', USD: '$' })[code] ?? code
 const facts = (g: FlowGrant) => [t('flow.grant.used', { used: g.usedRuns, max: g.maxRuns }), ...(g.cap.amountMinor ? [t('flow.grant.each', { amount: opsMoney(g.cap) })] : []), t('flow.grant.until', { time: botAt(g.expiresAt, locale.value) })].join(' · ')
 </script>
 
@@ -117,10 +125,10 @@ const facts = (g: FlowGrant) => [t('flow.grant.used', { used: g.usedRuns, max: g
         </li>
       </ul>
       <form v-if="showForm" class="fg-form" @submit.prevent="allow">
-        <div class="fg-does"><b>{{ t('flow.grant.does') }}</b><ul data-testid="flow-grant-does"><li v-for="a in does" :key="a.stepId">{{ [lt(a.label), a.target].filter(Boolean).join(' · ') }}</li></ul></div>
+        <div class="fg-does"><b>{{ t('flow.grant.does') }}</b><ul data-testid="flow-grant-does"><li v-for="line in does" :key="line">{{ line }}</li></ul></div>
         <template v-for="f in FIELDS" :key="f">
           <label v-if="f !== 'cap' || cap?.amountMinor" class="fg-field" :data-field="f">
-            <span>{{ t(`flow.grant.${f}`, { currency: cap?.currency ?? '' }) }}</span>
+            <span>{{ t(`flow.grant.${f}`, { currency: currency(cap?.currency) }) }}</span>
             <input
               ref="inputs" v-model="form[f]" :name="f" :inputmode="f === 'versions' ? 'text' : f === 'cap' ? 'decimal' : 'numeric'" autocomplete="off" spellcheck="false" maxlength="64"
               :aria-invalid="bad.includes(f)" :aria-describedby="bad.includes(f) ? `fg-bad-${f}` : undefined" @input="clear(f)"

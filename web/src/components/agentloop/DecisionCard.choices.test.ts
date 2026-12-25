@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
 import { useDecisionsStore } from '../../stores/decisions'
@@ -243,30 +243,32 @@ describe('发布与验收环境的确认卡', () => {
     steps: [step({ label: L('开机'), risk: 'cost' }), step({ label: L('指向域名'), risk: 'write', target: 'a.example.com' }), step({ label: L('脚本'), kind: 'entry', risk: 'write' }), step({ group: 'always', label: L('删机器'), risk: 'delete', separate: true })],
     deletes: { kinds: ['disk', 'server'], max: 2 }, machines: ['build-box'], releasedBefore: false,
   }
-  const show = (context: object) => mount(DecisionCard, { props: { decision: card({ id: `fr_${Math.random()}`, kind: 'flow_run', question: '问句', options: ['confirm', 'reject'], context: JSON.stringify(context) }) } })
-  const rows = (w: ReturnType<typeof show>) => Object.fromEntries(w.findAll('[data-row]').map((r) => [r.attributes('data-row'), r.findAll('dd > span').map((x) => x.text())]))
-  const labels = (w: ReturnType<typeof show>) => w.findAll('.fd-btns button').map((b) => b.text())
+  const show = async (context: object) => {
+    const w = mount(DecisionCard, { props: { decision: card({ id: `fr_${Math.random()}`, kind: 'flow_run', question: '问句', options: ['confirm', 'reject'], context: JSON.stringify(context) }) } })
+    await vi.waitFor(() => w.get('.dc-question'))
+    return w
+  }
+  const rows = (w: VueWrapper) => Object.fromEntries(w.findAll('[data-row]').map((r) => [r.attributes('data-row'), r.findAll('dd > span').map((x) => x.text())]))
+  const labels = (w: VueWrapper) => w.findAll('.fd-btns button').map((b) => b.text())
 
-  it('三种卡各写清内容与按钮，再发一次多问一句，手机上没有能点的确认', () => {
-    const env = show(run)
+  it('三种卡各写清内容与按钮，再发一次多问一句，手机上没有能点的确认', async () => {
+    const env = await show(run)
     expect(env.get('.fd-total').text()).toBe('¥3.98')
     expect(rows(env)).toEqual({
       spend: [], close: ['服务器最多开 3 小时'], create: ['开机'], delete: ['最多 2 个：磁盘、云服务器', '删机器（结束时）'], change: ['指向域名 · a.example.com'],
       script: ['脚本', '在电脑 build-box 上运行，能做的事与你在那台电脑上的权限相同'], separate: ['删机器：到时由 示例云 的批准人确认'], diff: ['第一次使用这份步骤'],
     })
     expect(labels(env)).toEqual(['不打开', '打开'])
-    const again = show({ ...run, kind: 'release', releasedBefore: true, changes: 0, cap: { ...run.cap, total: cny(0), maxMinutes: 0 }, steps: [], deletes: undefined, machines: [] })
+    const again = await show({ ...run, kind: 'release', releasedBefore: true, changes: 0, cap: { ...run.cap, total: cny(0), maxMinutes: 0 }, steps: [], deletes: undefined, machines: [] })
     expect([again.get('.dc-question').text(), rows(again), labels(again)]).toEqual(['Shop 1.2.3 已经发布过，确定再发一次吗？', { diff: ['与上次成功时相同'] }, ['不发布', '再发一次']])
-    expect(labels(show({ ...run, action: 'confirm', stepId: 's' }))).toEqual(['停止', '继续'])
-    expect(labels(show({ action: 'request_undo', runId: 'rn_1', planDigest: 'own' }))).toEqual(['不退回', '退回'])
+    expect(labels(await show({ ...run, action: 'confirm', stepId: 's' }))).toEqual(['停止', '继续'])
+    expect(labels(await show({ action: 'request_undo', runId: 'rn_1', planDigest: 'own' }))).toEqual(['不退回', '退回'])
     vi.stubGlobal('innerWidth', 390)
-    const phone = show(run)
     window.dispatchEvent(new Event('resize'))
-    return phone.vm.$nextTick().then(() => {
-      expect([labels(phone), phone.get('.fd-foot').text()]).toEqual([[], '请在网页上确认'])
-      vi.unstubAllGlobals()
-      window.dispatchEvent(new Event('resize'))
-    })
+    const phone = await show(run)
+    expect([labels(phone), phone.get('.fd-foot').text()]).toEqual([[], '请在网页上确认'])
+    vi.unstubAllGlobals()
+    window.dispatchEvent(new Event('resize'))
   })
 
   it('答复带这张卡的摘要；收下但仍停着、内容变了、已经结束，都不说成功', async () => {
@@ -277,11 +279,10 @@ describe('发布与验收环境的确认卡', () => {
     const confirm = { ...run, action: 'confirm', stepId: 's' }
     const answer = async (context: object, which: 'yes' | 'no') => {
       for (const x of useToasts().items.value) dismissToast(x.id)
-      const w = show(context)
+      const w = await show(context)
       await w.get(`[data-testid="flow-card-${which}"]`).trigger('click')
       await vi.waitFor(() => expect(useToasts().items.value).toHaveLength(1))
-      const [x] = useToasts().items.value
-      return [x.kind, x.message, x.action?.label]
+      return useToasts().items.value.map((x) => [x.kind, x.message, x.action?.label])[0]
     }
     decide.mockResolvedValueOnce(back({}))
     expect(await answer(confirm, 'yes')).toEqual(['info', '已继续', undefined])

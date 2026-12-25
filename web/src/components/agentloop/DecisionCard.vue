@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 一件等你决定的事：问题 + 谁问的、为了什么 + 背景（默认收起）+ 可点的候选 + 自由答复 +「不需要了」。
 // 答复与撤下都走 decisions store（乐观拿掉、失败放回并提示）；同一件事在会话页的评审卡由 store 一并收掉。
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useOverlayHost } from '../../composables/useOverlayHost'
 import { useRouter } from 'vue-router'
 import { useDecisionsStore } from '../../stores/decisions'
@@ -23,7 +23,6 @@ import MachineIdentityDecisionCard from './MachineIdentityDecisionCard.vue'
 import McpChangeCard from '../mcp/McpChangeCard.vue'
 import SkillChangeCard from '../mcp/SkillChangeCard.vue'
 import OpsCallCard from '../ops/OpsCallCard.vue'
-import FlowDecisionCard from '../flows/FlowDecisionCard.vue'
 import AgentKeyDecisionCard from './AgentKeyDecisionCard.vue'
 import DossierExpandDecisionCard from './DossierExpandDecisionCard.vue'
 import MachineQuotaDecisionCard from './MachineQuotaDecisionCard.vue'
@@ -45,6 +44,9 @@ import { useBotsStore } from '../../stores/bots'
 import { agentDisplayOf } from '../../util/agentDisplay'
 import { approvalAsk, approvalFactLines, approvalState, approvalStateText, botWriteLines } from '../../util/approvalCard'
 import { decisionsHook, opsDeskHook, secretsHook } from '@lumenlanai/kite-web/hooks'
+
+// 只有发布与验收环境用得到，用到才取。
+const FlowDecisionCard = defineAsyncComponent(() => import('../flows/FlowDecisionCard.vue'))
 
 // local：对话视图（轻松模式）里的审批 / 提问也画成这张卡，但答复不走「等你决定」的服务端流程，
 // 而是交给调用方直接点选终端里的原生选项；此时没有自由答复框与「不需要了」，只有选项按钮。
