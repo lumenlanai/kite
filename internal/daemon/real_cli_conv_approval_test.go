@@ -35,7 +35,7 @@ func TestRealCLIConvApprovalCard(t *testing.T) {
 			}
 			modelStopWriteClaudeConfig(t, testHome, r.ws)
 		}
-		r.permissionMode = "default" // 不沿用本机配置：免确认档下不会弹框
+		r.permissionMode = "manual" // 不沿用本机配置（"default" 即沿用）：免确认档下不会弹框
 		// 钩子经本机 socket 接住确认框，需要真的端点与会话身份。
 		link := &RelayLink{sup: r.sup, ctx: r.sup.ctx, cfg: r.sup.cfg, log: zap.NewNop(), remote: newRemoteInitiator()}
 		endpoint, err := startMCPEndpoint(r.sup.ctx, link, nil)
