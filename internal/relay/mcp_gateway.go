@@ -311,6 +311,16 @@ type mcpServiceCallState struct {
 	ops      bool
 }
 
+// refusalWords returns what a plugin said when it refused an application's
+// call. Agents keep getting the code alone.
+func (state *mcpServiceCallState) refusalWords(err error) json.RawMessage {
+	var problem addonProblem
+	if state.identity.app == nil || !errors.As(err, &problem) || problem.said == "" || problem.Next != "" {
+		return nil
+	}
+	return json.RawMessage(problem.said)
+}
+
 func (a *App) mcpServiceDenial(state *mcpServiceCallState, code string) *wire.MCPServicesDenied {
 	return a.mcpDenial(code, state.service, state.tool, state.identity.en)
 }
@@ -533,7 +543,7 @@ func (a *App) checkMCPServiceCallAccess(ctx context.Context, state *mcpServiceCa
 			d.Next = agenttext.T(locale, "mcp.rate."+window+".next", agenttext.P{
 				"n": fmt.Sprint(d.RetryAfterSec), "h": fmt.Sprint(max(1, (d.RetryAfterSec+3599)/3600)),
 			})
-			if a.hasRole(identity.member, RoleSystemAdmin) {
+			if identity.app == nil && a.hasRole(identity.member, RoleSystemAdmin) {
 				d.Next += " " + agenttext.T(locale, "mcp.rate.admin.next", nil)
 			}
 			return d
@@ -636,7 +646,7 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 		return nil, a.mcpServiceError(state, err), nil
 	}
 	if executionErr != nil && !opsRelayed(executionErr) {
-		return nil, a.mcpServiceError(state, executionErr), nil
+		return state.refusalWords(executionErr), a.mcpServiceError(state, executionErr), nil
 	}
 	// The caller of a read gets more than the record keeps, an application too.
 	// An application that changes something gets the record, which is all a
@@ -656,7 +666,7 @@ func (a *App) appReplayOpsCall(ctx context.Context, state *mcpServiceCallState, 
 		call.ID = previous.ID
 		result, err := a.runOpsTool(ctx, call, state.service, state.tool, args, state.identity.en)
 		if err != nil && !opsRelayed(err) {
-			return nil, a.mcpServiceError(state, err), nil
+			return state.refusalWords(err), a.mcpServiceError(state, err), nil
 		}
 		return boundOpsResult(result, state.identity.en, opsAgentResultMaxBytes), nil, nil
 	}

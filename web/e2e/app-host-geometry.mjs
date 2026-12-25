@@ -129,7 +129,7 @@ async function session(size, theme, lang, url, body, own) { // own：换上哪�
   if (own?.elsewhere) await page.route('https://elsewhere.example/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: own.elsewhere }))
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
   const links = { reply: {}, fail: false }
-  await page.route('**/apps/*/links', (r) => r.fulfill(links.fail ? { status: 500, body: '{}' } : json(links.reply)))
+  await page.route('**/apps/*/links*', (r) => r.fulfill(links.fail ? { status: 500, body: '{}' } : json(links.reply)))
   await page.route('**/apps/*/calls/*', (r) => r.fulfill(json(NEEDS)))
   await page.route('**/apps/*/calls', (r) => { const { name, arguments: args } = r.request().postDataJSON(); calls.push(name); return r.fulfill(json((own?.reply ?? replyTo)(name, args ?? {}))) })
   try {

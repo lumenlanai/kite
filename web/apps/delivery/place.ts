@@ -23,31 +23,23 @@ function write(p: DeliveryPlace): KiteRoute {
 const same = (a: DeliveryPlace, b: DeliveryPlace) => JSON.stringify(write(a)) === JSON.stringify(write(b))
 
 /** 握手完成之后再调用：这时已经知道是从哪个地址打开的。 */
-export function usePlace(app: Pick<KiteApp, 'route' | 'navigate' | 'onRoute'>) {
+export function usePlace(app: Pick<KiteApp, 'route' | 'navigate' | 'back' | 'onRoute'>) {
   const place = ref<DeliveryPlace>(read(app.route))
-  /** 从哪几处走进来的，最近的在后 */
-  const before: DeliveryPlace[] = []
   const show = (p: DeliveryPlace, replace: boolean) => {
     place.value = p
     void app.navigate({ ...write(p), replace }).catch(() => {})
   }
   app.onRoute((route) => {
     const p = read(route)
-    if (same(p, place.value)) return
-    // 用浏览器退回上一处时，把这一步也从走过的路里去掉
-    if (before.length && same(p, before[before.length - 1])) before.pop()
-    else before.push(place.value)
-    place.value = p
+    if (!same(p, place.value)) place.value = p
   })
   return {
     place,
     go(p: DeliveryPlace) {
-      if (same(p, place.value)) return
-      before.push(place.value)
-      show(p, false)
+      if (!same(p, place.value)) show(p, false)
     },
     swap: (p: DeliveryPlace) => show(p, true),
     /** 退回上一处；直接打开里层、没有上一处时去 p */
-    back: (p: DeliveryPlace) => show(before.pop() ?? p, true),
+    back: (p: DeliveryPlace) => void app.back(write(p)).catch(() => show(p, true)),
   }
 }

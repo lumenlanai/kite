@@ -568,7 +568,7 @@ func formatAddonResult(content json.RawMessage, displayName, risk string, en, cu
 		if code == "mcp_input_invalid" {
 			field = mcpTrimRunes(result.Detail.Field, 128)
 		}
-		return safe, addonProblem{Code: code, Field: field, Relay: relay, listed: listed}
+		return safe, addonProblem{Code: code, Field: field, Relay: relay, listed: listed, said: string(safe)}
 	}
 	return safe, nil
 }

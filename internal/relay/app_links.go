@@ -320,12 +320,31 @@ func removeLaneCovers(have, gone map[string][]string) map[string][]string {
 	return lanes
 }
 
-// httpPutAppLinks is how the web page links things: the user's own browser
-// only, and only for an application the user lets see something of theirs.
-func (a *App) httpPutAppLinks(c *gin.Context) {
-	actor, ok := a.mcpWebActor(c, true)
+// httpGetAppLinks reads one key for the same page under the same permission.
+func (a *App) httpGetAppLinks(c *gin.Context) {
+	actor, install, ok := a.appLinksCaller(c, false)
 	if !ok {
 		return
+	}
+	key := c.Query("key")
+	err := checkAppLinksChange(wire.AppLinksChange{Key: key})
+	var doc appLinksDocument
+	if err == nil {
+		doc, err = a.loadAppLinks(c.Request.Context(), actor, install.ID)
+	}
+	if err != nil {
+		writeAppError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, doc.Values[key])
+}
+
+// appLinksCaller answers the request itself when the caller may not use the
+// links of the application named.
+func (a *App) appLinksCaller(c *gin.Context, write bool) (string, addonInstall, bool) {
+	actor, ok := a.mcpWebActor(c, write)
+	if !ok {
+		return "", addonInstall{}, false
 	}
 	ctx := c.Request.Context()
 	install, _, manifest, err := a.appInstallFor(ctx, actor, c.Param("installId"))
@@ -337,6 +356,16 @@ func (a *App) httpPutAppLinks(c *gin.Context) {
 	}
 	if err != nil {
 		writeAppError(c, err)
+		return "", addonInstall{}, false
+	}
+	return actor, install, true
+}
+
+// httpPutAppLinks is how the web page links things: the user's own browser
+// only, and only for an application the user lets see something of theirs.
+func (a *App) httpPutAppLinks(c *gin.Context) {
+	actor, install, ok := a.appLinksCaller(c, true)
+	if !ok {
 		return
 	}
 	var change wire.AppLinksChange
@@ -344,7 +373,7 @@ func (a *App) httpPutAppLinks(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "mcp_input_invalid"})
 		return
 	}
-	links, err := a.setAppLinks(ctx, actor, install.ID, change)
+	links, err := a.setAppLinks(c.Request.Context(), actor, install.ID, change)
 	if err != nil {
 		writeAppError(c, err)
 		return
