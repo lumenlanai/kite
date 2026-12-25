@@ -144,8 +144,10 @@ export interface OpsCatalogEntry extends PluginOpsCatalogFields {
   help: LocalText
   /** 能一键开云服务器的服务：连接时还要在保管应用里准备一份登录密钥对。 */
   cloudServers?: boolean
+  /** 列出了但这次没读到它的资料。 */
+  unread?: boolean
 }
-export interface OpsOverview { connections: OpsConnection[]; catalog?: OpsCatalogEntry[] }
+export interface OpsOverview { connections: OpsConnection[]; catalog?: OpsCatalogEntry[]; catalogPartial?: boolean; entries?: OpsCatalogEntry[] }
 
 export const APP_ERROR_CODES = {
   callRejected: 'ops_call_rejected',

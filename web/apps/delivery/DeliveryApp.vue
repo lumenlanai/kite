@@ -22,6 +22,7 @@ import DeliveryFixesDialog from './DeliveryFixesDialog.vue'
 import DeliveryHome from './DeliveryHome.vue'
 import DeliveryJourney from './DeliveryJourney.vue'
 import DeliveryProductDialog from './DeliveryProductDialog.vue'
+import DeliveryRemoveDialog from './DeliveryRemoveDialog.vue'
 import DeliveryRoundPage from './DeliveryRoundPage.vue'
 import DeliverySessionPage from './DeliverySessionPage.vue'
 import DeliverySessions from './DeliverySessions.vue'
@@ -96,7 +97,7 @@ const glance = () => { away.value = document.hidden }
 onMounted(() => document.addEventListener('visibilitychange', glance))
 onBeforeUnmount(() => document.removeEventListener('visibilitychange', glance))
 
-type Dialog = '' | 'add' | 'edit' | 'candidate' | 'environment' | 'fixes' | 'waiting'
+type Dialog = '' | 'add' | 'edit' | 'candidate' | 'environment' | 'fixes' | 'waiting' | 'remove'
 const dialog = ref<Dialog>('')
 const menu = ref(false)
 const DIALOG: Partial<Record<DeliveryAct, Dialog>> = { mapProjects: 'edit', connectRepo: 'edit', enterCandidate: 'candidate', enterEnvironment: 'environment', recordFixes: 'fixes', createFix: 'fixes' }
@@ -126,7 +127,7 @@ watch([() => cur.value?.id, () => ver.value?.version], () => { dialog.value = ''
     <KShell>
       <KRail :model-value="cur?.id" :label="t('delivery.rail.products')" @update:model-value="emit('go', { product: $event, version: '' })">
         <KRailHead :title="t('delivery.name')" :icon="icon" />
-        <KRailGroup :label="t('delivery.rail.products')" :count="products.length" />
+        <KRailGroup :label="t('delivery.rail.products')" :count="state ? undefined : products.length" />
         <KRailItem v-for="p in products" :key="p.id" :value="p.id">
           {{ lt(p.name) }}
           <template v-if="p.versions[0].loading" #trail><span class="delivery-mood"><i class="delivery-bone" aria-hidden="true"></i></span></template>
@@ -157,6 +158,7 @@ watch([() => cur.value?.id, () => ver.value?.version], () => { dialog.value = ''
                 <ul v-if="menu" @click="menu = false">
                   <li><button type="button" @click="open({ kind: 'link' })">{{ t('delivery.link') }}</button></li>
                   <li><button type="button" data-testid="delivery-settings" @click="dialog = 'edit'">{{ t('delivery.settings') }}</button></li>
+                  <li><button type="button" class="is-bad" data-testid="delivery-remove" @click="dialog = 'remove'">{{ t('delivery.remove') }}</button></li>
                   <li class="delivery-narrowonly"><button type="button" @click="dialog = 'add'">{{ t('delivery.add') }}</button></li>
                   <li class="delivery-narrowonly"><button type="button" @click="emit('refresh')">{{ t('delivery.refresh') }}</button></li>
                 </ul>
@@ -181,6 +183,7 @@ watch([() => cur.value?.id, () => ver.value?.version], () => { dialog.value = ''
       <DeliveryCandidateDialog :open="dialog === 'candidate'" :version="ver.version" :save="save" @close="dialog = ''" />
       <DeliveryEnvironmentDialog :open="dialog === 'environment'" :url="cur.environmentUrl" :save="save" @close="dialog = ''" />
       <DeliveryFixesDialog :open="dialog === 'fixes'" :version="ver" :save="save" @close="dialog = ''" />
+      <DeliveryRemoveDialog :open="dialog === 'remove'" :product="cur" :save="save" @close="dialog = ''" />
       <DeliveryWaitingDialog :open="dialog === 'waiting'" :items="todos" :more="ver.todosMore" @close="dialog = ''" @handle="handle" />
     </template>
     <KToast />

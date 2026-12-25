@@ -26,8 +26,10 @@ const (
 
 // SessionPhase is emitted only by relay; RunID separates explicit resumes.
 // Waiting is valid only in turn_running. Code is the end/failure code, never prose.
+// TurnOpen is display only: the transcript has a turn in progress that relay did not open.
 type SessionPhase struct {
 	BackgroundShells int               `json:"backgroundShells,omitempty"`
+	TurnOpen         bool              `json:"turnOpen,omitempty"`
 	SessionID        string            `json:"sessionId"`
 	RunID            string            `json:"runId"`
 	Phase            SessionPhaseValue `json:"phase"`

@@ -200,6 +200,18 @@ describe('子任务弹窗', () => {
     w.unmount()
   })
 
+  it('运行中打开时还找不到过程：父条目一变就再取，取到即显示', async () => {
+    let found = false
+    const w = dialog(action(st({}), { id: 'a' }), async (id) => (found ? ok()(id) : { sessionId: 's', actionId: id, ok: false, reason: 'not_found' }))
+    await flushPromises()
+    found = true
+    await w.setProps({ action: action(st({ steps: 1 }), { id: 'a' }) })
+    await flushPromises()
+    expect($('subtask-dialog-why')).toBeNull()
+    expect($('subtask-dialog-text')?.textContent).toContain('先看模板')
+    w.unmount()
+  })
+
   it('取不到过程时按码给一句话，认不出写兜底，结论照常显示', async () => {
     const say: Array<[string, string, boolean]> = [
       ['not_found', '找不到这个子任务的过程', false],

@@ -45,7 +45,7 @@ function settings(serviceId: string, focus?: 'egress') {
 
 <template>
   <AddConnectionDialog
-    v-if="dialog?.kind === 'connect'" :preset="dialog.catalogId" :preset-credential="dialog.credential" :replacement="dialog.replacement" :catalog="dialog.catalog"
+    v-if="dialog?.kind === 'connect'" :preset="dialog.catalogId" :preset-credential="dialog.credential" :replacement="dialog.replacement"
     @close="finish" @connected="changed = true" @refresh="changed = true" @settings="settings"
   />
   <ServerReleaseDialog v-else-if="dialog?.kind === 'release'" :server-id="dialog.serverId" :name="dialog.name" @close="finish" @released="changed = true" />

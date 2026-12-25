@@ -99,6 +99,22 @@ var statuses = words("accepted running completed denied failed unknown")
 var sources = words("web www relay daemon")
 var reasons = words("none unknown offline not_installed not_found not_executable version_timeout version_failed permission_denied scope_denied quota_exceeded concurrent_limit cooldown spawn_failed unsupported_agent unsupported_platform unsupported_wrapper terminal_timeout first_frame_timeout disconnected user_removed user_merged account_deleted invalid_request unavailable cancelled queue_full clock_skew")
 
+// The agents a scan may report. The list of supported agents lives in wire,
+// which imports this package and so registers its names here.
+var scanAgents = words("claude codex opencode copilot qoder trae codebuddy kimi deepseek")
+
+// RegisterAgents adds agent names a scan may report. Call it while initializing.
+func RegisterAgents(names ...string) {
+	for _, name := range names {
+		scanAgents[name] = true
+	}
+}
+
+// KnownAgent reports whether a scan may name this agent.
+func KnownAgent(name string) bool { return scanAgents[name] }
+
+const maxScanChecks = 128
+
 func words(s string) map[string]bool {
 	out := map[string]bool{}
 	for _, v := range strings.Fields(s) {
@@ -164,14 +180,14 @@ func (e Event) ValidateWith(v Vocabulary) error {
 		return ErrInvalid
 	}
 	if e.Scan != nil {
-		if !ValidID(e.Scan.ID) || len(e.Scan.Checks) > 32 || e.Scan.StartedAt.IsZero() || e.Scan.FinishedAt.Before(e.Scan.StartedAt) {
+		if !ValidID(e.Scan.ID) || len(e.Scan.Checks) > maxScanChecks || e.Scan.StartedAt.IsZero() || e.Scan.FinishedAt.Before(e.Scan.StartedAt) {
 			return ErrInvalid
 		}
 		if !words("startup manual install_refresh")[e.Scan.Trigger] {
 			return ErrInvalid
 		}
 		for _, c := range e.Scan.Checks {
-			if !words("claude codex opencode copilot qoder trae codebuddy kimi deepseek")[c.Agent] || !words("path known_location not_found")[c.Lookup] || !words("exe cmd ps1 native unknown")[c.Wrapper] || !words("yes no unknown")[c.Executable] || !words("ok failed timeout not_checked")[c.VersionStatus] || !words("yes no unknown")[c.Authentication] || (c.Version != "" && Version(c.Version) != c.Version) || c.DurationMS < 0 || c.DurationMS > 120000 {
+			if !scanAgents[c.Agent] || !words("path known_location not_found")[c.Lookup] || !words("exe cmd ps1 native unknown")[c.Wrapper] || !words("yes no unknown")[c.Executable] || !words("ok failed timeout not_checked")[c.VersionStatus] || !words("yes no unknown")[c.Authentication] || (c.Version != "" && Version(c.Version) != c.Version) || c.DurationMS < 0 || c.DurationMS > 120000 {
 				return ErrInvalid
 			}
 		}

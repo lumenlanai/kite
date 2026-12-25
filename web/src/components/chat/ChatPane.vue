@@ -81,7 +81,7 @@ import { agentDisplayOf } from '../../util/agentDisplay'
 import { chatComposerKey } from './chatComposer'
 import { createRemoteImages } from './chatRemoteImages'
 import { createChatVideos } from './chatVideos'
-import type { ChatEntry, KeyFill, WorkdirChanges } from './chatTypes'
+import { CONV_PERMISSION_MENU_PREFIX, type ChatEntry, type KeyFill, type WorkdirChanges } from './chatTypes'
 import { secretModeLabel } from '../../util/limitDecision'
 import { keyFillOf } from '../agentKey/keyFill'
 import { noTerminalSession, openCodeNeedsManaged } from '../../util/conversationMount'
@@ -818,6 +818,25 @@ watch(
   { immediate: true },
 )
 type Waiting = Extract<ChatEntry, { kind: 'waiting' }>
+// 本页刚答过、由授权钩子作答的卡（菜单编号 → 会话）。它被整张撤掉、又换上了另一张确认卡，说明那一下没生效。
+const answeredHook = new Map<string, string>()
+watch(
+  () => entries.value.filter((e): e is Waiting => e.kind === 'waiting' && !!e.menuId),
+  (cards) => {
+    for (const [menuId, s] of answeredHook) {
+      if (s !== sid.value) continue
+      const own = cards.find((c) => c.menuId === menuId)
+      if (own) {
+        if (own.state !== 'open') answeredHook.delete(menuId)
+        continue
+      }
+      asks.drop(s, menuId)
+      if (!cards.some((c) => c.state === 'open' && c.waitKind === 'approval' && !c.menuId!.startsWith(CONV_PERMISSION_MENU_PREFIX))) continue
+      answeredHook.delete(menuId)
+      toast(chatWords.value.waitNoEffect)
+    }
+  },
+)
 // 把一次点选送出去（审批与普通选项）。label 是卡面「已选择：…」那一行写的内容。
 async function submitAnswer(w: Waiting, index: number, label: string) {
   const menuId = w.menuId
@@ -828,8 +847,10 @@ async function submitAnswer(w: Waiting, index: number, label: string) {
   const outcome = (menuId.startsWith('acp:')
     ? await kite.sendConvAnswer(sid.value, menuId, body, answerRequestId(menuId, body))
     : await kite.sendTermMenuSelect(sid.value, menuId, index, { own: true })) ?? { result: 'applied' as const }
+  // 没成功：卡放回可点，原因走浮层，不占卡下面的位置。
   const fail = (reason?: string) => {
-    asks.set(s, menuId, { failure: menuAnswerFailureMessage(reason) })
+    asks.drop(s, menuId)
+    toast(menuAnswerFailureMessage(reason))
   }
   if (outcome.result === 'failed') return fail(outcome.reason)
   if (outcome.result === 'unconfirmed') {
@@ -838,6 +859,8 @@ async function submitAnswer(w: Waiting, index: number, label: string) {
     else asks.drop(s, menuId)
     return
   }
+  // 授权钩子的卡由那台电脑按事实收：停在「已选择」，不按时长判没生效。
+  if (menuId.startsWith(CONV_PERMISSION_MENU_PREFIX)) return void answeredHook.set(menuId, s)
   setTimeout(() => {
     if (asks.get(s, menuId)?.pending && stillOpen(menuId)) fail()
     else asks.drop(s, menuId)

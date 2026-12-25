@@ -341,6 +341,17 @@ jobs:
         run: pnpm type-check
       - if: env.ONLY == ''
         run: pnpm build
+      - name: Built-in apps pack the same twice and change version with their content
+        if: env.ONLY == ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/build-builtin-apps.mjs --out "$RUNNER_TEMP/apps-first"
+          pnpm build:apps
+          node scripts/build-builtin-apps.mjs --out "$RUNNER_TEMP/apps-second"
+          diff -r "$RUNNER_TEMP/apps-first" "$RUNNER_TEMP/apps-second"
+          pnpm check:app-versions "$RUNNER_TEMP/apps-second"
       - if: env.ONLY == ''
         run: pnpm test:unit
       - name: Web guards
@@ -370,7 +381,7 @@ jobs:
     # 按实测单门耗时（秒，两轮取整）均衡分片，每片约 280 秒的门 + 约 85 秒的装环境：
     #   1: admin-decision 207 + install-steps 40 + agent-caps 29 + timezone-next-run + app-host 150（另需构建服务端）
     #   2: ops-connect-credential 171 + agent-quota 53 + ops-policy 36 + new-work-failure 22 + ui18 36
-    #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + decision-card 35
+    #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + decision-card 35 + file-preview 45
     #   4: chat-stream-perf 111 + sandbox-support 103 + groups 43 + terminal-dock 24 + history-record 143
     # 新增几何门时按它的实测耗时放进最轻的一片。
     strategy:
@@ -382,7 +393,7 @@ jobs:
           - shard: 2
             gates: ops-connect-credential-geometry agent-quota-geometry ops-policy-geometry new-work-failure-geometry ui18-geometry
           - shard: 3
-            gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry decision-card-geometry
+            gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry decision-card-geometry file-preview-geometry
           - shard: 4
             gates: chat-stream-perf sandbox-support-geometry groups-geometry terminal-dock-geometry history-record-geometry
     steps:
@@ -575,7 +586,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/release/v0.53.0') && '0' || '1' }}
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/release/v0.53.1') && '0' || '1' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
@@ -601,10 +612,10 @@ jobs:
       - run: node --test web/scripts/check-core-imports.test.mjs
       - name: Check pixel scene assets
         run: python3 -I web/scripts/pixel/check.py
-      # Compares with the last release tag, so it applies to the 0.53 line only.
-      - name: Check the v0.53 test budget
-        if: github.base_ref == 'release/v0.53.0' || github.ref == 'refs/heads/release/v0.53.0'
-        run: python3 -I scripts/check_test_budget.py docs/milestones/v0.53.0/test-budget.json
+      # Compares with the last release tag, so it applies to the 0.53.1 line only.
+      - name: Check the v0.53.1 test budget
+        if: github.base_ref == 'release/v0.53.1' || github.ref == 'refs/heads/release/v0.53.1'
+        run: python3 -I scripts/check_test_budget.py docs/milestones/v0.53.1/test-budget.json
       - name: Check anti-regression guards
         env:
           EVENT_NAME: ${{ github.event_name }}

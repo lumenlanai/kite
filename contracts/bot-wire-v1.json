@@ -291,6 +291,10 @@
           "type": "string",
           "optional": true
         },
+        "summaryText": {
+          "type": "string",
+          "optional": true
+        },
         "resultRef": {
           "type": "string",
           "optional": true

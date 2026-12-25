@@ -256,14 +256,15 @@ func (l *RelayLink) holdForDownloadRetry(cmd wire.DaemonUpgrade, dir string, ret
 }
 
 // decideForced 判本次是否**强制落地**（跳过避让门）：
-//   - cmd.Force：用户「立即升级」按钮（决策 #5：relay 侧 owner-scoped + 一次确认 + 审计）；
+//   - cmd.Force：relay 要求立刻落地；只有带 UpgradeReasonUserForced 的那一帧是用户按的「立即升级」
+//     （决策 #5：relay 侧 owner-scoped + 一次确认 + 审计），自动更新同样带 Force，不能记成用户强制；
 //   - MaxDeferSeconds==0：安全 / 强制关键更新（决策 #4/#7：安全版 relay 必设 0）；
 //   - cap 逃生：读 marker，同族且未陈旧，首次避让起累计 >= 有效 cap → 强制（长命会话不把机器永久钉在旧版）。
 func (l *RelayLink) decideForced(cmd wire.DaemonUpgrade, dir string) (forced bool, reason string) {
-	if cmd.Force {
-		return true, "user-forced"
+	if cmd.Force && cmd.Reason == wire.UpgradeReasonUserForced {
+		return true, wire.UpgradeReasonUserForced
 	}
-	if cmd.MaxDeferSeconds != nil && *cmd.MaxDeferSeconds == 0 {
+	if cmd.Force || cmd.MaxDeferSeconds != nil && *cmd.MaxDeferSeconds == 0 {
 		return true, "relay-forced"
 	}
 	if m, ok, _ := selfupdate.ReadDeferMarker(dir); ok && l.sameFamily(m, cmd) && !l.markerStaleAt(m, time.Now()) {

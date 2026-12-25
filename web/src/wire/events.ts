@@ -3561,7 +3561,7 @@ export interface TermDelivered {
   failedAttachments?: AttachmentFailure[]
   generation?: string
   notSubmitted?: boolean
-  erased?: boolean
+  erased?: boolean; turnDoneFollows?: boolean
   returnedToStaged?: boolean
   attempt?: number
   via?: 'pty' | 'queue' | 'acp'
@@ -4255,6 +4255,8 @@ export interface SessionPhase {
   failure?: TurnFailure
   /** Claude Code 对话：这一轮答完后还在跑的后台任务数（只给声明了能力位的 daemon 的对话；不改 phase，只用于显示）。 */
   backgroundShells?: number
+  /** 对话记录里正有一轮在跑、但不是经服务端开的轮；与快照的同名字段同义，只用于显示。 */
+  turnOpen?: boolean
   at: number
 }
 
@@ -4638,6 +4640,7 @@ export interface OpsConnection {
   billing?: OpsBilling
   resources?: OpsResources
   writeMode: OpsWriteMode
+  pending?: boolean // 还没向这家读：健康、费用、资源都未知
 }
 
 /** kind=automation：自动化在你不在时想做的事；name 是自动化名，botId / runId / runAt 指向那一次运行（卡上「看这次运行」）。 */
@@ -4892,6 +4895,8 @@ export interface BotRunView {
   /** 缺省 = 这家不报花费（或这次还没结算）。 */
   costUsdMicros?: number
   summary?: string
+  /** summary 去掉 Markdown 标记后的纯文字，给只能放文字的地方用。 */
+  summaryText?: string
   resultRef?: string
   delivered?: BotDeliveryReceipt[]
   unapplied?: string[]

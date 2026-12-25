@@ -17,7 +17,7 @@ import { copyText } from '../util/clipboard'
 import { INSTALL_SECTION_QUERY } from '../util/agentInstall'
 import type { BasicsField } from '../util/machineDefaults'
 import { machineDispatchable, purposeLabel, purposeShown, purposeTone, purposesOf, type PurposeShown } from '../util/machinePurpose'
-import { machineUpdateAsideLine, machineUpdateBadge, machineUpgradeBadge, machineUpgradeDetail, type MachineUpdateBadge, type MachineUpgradeBadge } from '../util/machineUpgrade'
+import { machineUpdateAsideLine, machineUpdateBadge, machineUpgradeBadge, machineUpgradeDetail, machineUpgradeFailureLine, type MachineUpdateBadge, type MachineUpgradeBadge } from '../util/machineUpgrade'
 import type { MachineUpdateMode } from '../api/machineUpdate'
 import type { DiskMetric, Machine, MachinePurpose } from '../wire/view'
 import { markSrc } from '../components/devices/deviceKindMarks'
@@ -283,6 +283,8 @@ function pick(p: Pc) {
 // ── 右栏 ──
 const asideUpdateLine = computed(() => {
   const m = curPc.value?.m
+  const failure = m && m.owned !== false ? machineUpgradeFailureLine(m) : ''
+  if (failure) return failure
   const line = m && m.owned !== false ? machineUpdateAsideLine(m) : null
   if (!line) return ''
   const n = line.params.n

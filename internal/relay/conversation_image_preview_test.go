@@ -3,10 +3,18 @@ package relay
 import (
 	"testing"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/wire"
 )
 
 func TestConversationImagePreviewChecksSessionAccess(t *testing.T) {
+	broken := NewApp(&Config{SessionArchiveLocalDir: "/dev/null/archive"}, zap.NewNop())
+	for code, app := range map[string]*App{"file_storage_not_configured": newTestApp(), "file_transfer_unavailable": broken} {
+		if got := fileStorageFailures(t, app); got != [3]string{code, code, code} {
+			t.Fatalf("storage failure codes = %q, want %q", got, code)
+		}
+	}
 	a := newTestApp()
 	dc := seedOwnedMachine(a, "owner", "m-image", "")
 	seedTUISession(t, a, "m-image", "s-image", "codex")
@@ -35,6 +43,30 @@ func TestConversationImagePreviewChecksSessionAccess(t *testing.T) {
 	if len(collectDaemonFrames(dc)) != 0 {
 		t.Fatal("unknown conversation reached daemon")
 	}
+}
+
+// 没配文件存储（重试没用）与配了却没打开（可以重试）回不同的码；预览、下载、上传三处一致。
+func fileStorageFailures(t *testing.T, a *App) [3]string {
+	t.Helper()
+	dc := seedOwnedMachine(a, "owner", "m-image", "")
+	var got [3]string
+	for i := range got {
+		id := string(rune('a' + i))
+		a.fileReqs.recordAgent(id, "owner", "m-image", "/w", func(f wire.Frame) {
+			var resp struct{ Error string }
+			if err := f.Decode(&resp); err != nil {
+				t.Error(err)
+			}
+			got[i] = resp.Error
+		})
+	}
+	a.onFileReadRequest("owner", wire.FileReadRequest{ReqID: "a", MachineID: "m-image", Root: "/w", RelPath: "a.md"})
+	a.onFileGetRequest("owner", wire.FileGetRequest{ReqID: "b", MachineID: "m-image", Root: "/w", RelPath: "a.md"})
+	a.onFilePutInit("owner", wire.FilePutInit{ReqID: "c", MachineID: "m-image", Root: "/w", RelPath: "a.md", Size: 1})
+	if len(collectDaemonFrames(dc)) != 0 {
+		t.Fatal("request without storage reached daemon")
+	}
+	return got
 }
 
 func TestFileStatSessionRootNeedsOwnSession(t *testing.T) {

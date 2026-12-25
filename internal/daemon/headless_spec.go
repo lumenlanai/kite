@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -392,6 +393,9 @@ type headlessSelectionSource struct {
 	profile     string
 	team        daemonext.DSHSelection
 	launchModel string
+	savedKey    bool           // 这次用的是云鸢保存的钥匙
+	launch      *managedLaunch // 读配置用哪一份运行包；空则按当前选中的
+	dumpTimeout time.Duration  // 读现有配置的上限；零值用 10 秒。
 }
 
 // headlessSelectionArgs is the runtime entry for model and effort. Callers must
@@ -442,17 +446,20 @@ func headlessSelectionArgs(vendor, model, effort, tempDir string, source headles
 			}
 		}
 	}
+	source.vendor = vendor
+	if source.savedKey {
+		patch = append(patch, dshSavedKeyPatch(source)...)
+	}
 	if model == "" && effort == "" {
 		return stageHeadlessSelection(selection, tempDir, patch)
 	}
-	source.vendor = vendor
 	config, ok := headlessSelectionBase(source, form.id)
 	if !ok {
 		if source.team != nil {
 			return selection, errors.New("selection_config_unavailable")
 		}
 		selection.markUnavailable(model, effort)
-		return selection, nil
+		return stageHeadlessSelection(selection, tempDir, patch)
 	}
 	providerFound := false
 	for i := 0; i < len(config.Content); i += 2 {
@@ -477,7 +484,7 @@ func headlessSelectionArgs(vendor, model, effort, tempDir string, source headles
 			return selection, errors.New("selection_config_unavailable")
 		}
 		selection.markUnavailable(model, effort)
-		return selection, nil
+		return stageHeadlessSelection(selection, tempDir, patch)
 	}
 	patch = append(patch, dshPatchEntry{ID: form.id, Name: form.name, Config: config})
 	return stageHeadlessSelection(selection, tempDir, patch)
@@ -541,20 +548,34 @@ func setHeadlessSelectionField(config *yaml.Node, key, value string) {
 // and every other plugin are deliberately discarded; the caller reports each
 // requested selection as unapplied and still runs the task if the read fails.
 func headlessSelectionBase(source headlessSelectionSource, id string) (*yaml.Node, bool) {
-	ctx, cancel := context.WithTimeout(source.ctx, 10*time.Second)
+	config := headlessDumpConfigs(source)[id]
+	return config, config != nil
+}
+
+// headlessDumpConfigs 读一次 DSH 的有效配置，按插件 id 给出 config。读不到返回 nil；
+// 重名、没有 config 或 config 不是映射的项记为 nil。
+func headlessDumpConfigs(source headlessSelectionSource) map[string]*yaml.Node {
+	ctx, cancel := context.WithTimeout(source.ctx, cmp.Or(source.dumpTimeout, 10*time.Second))
 	defer cancel()
 	profile := source.profile
 	if profile == "" {
 		profile = "headless"
 	}
-	managed, err := managedRuntimeCommand(ctx, source.vendor, append([]string{"--profile", profile, "--dump-config"}, source.extraArgs...)...)
+	args := append([]string{"--profile", profile, "--dump-config"}, source.extraArgs...)
+	var managed *managedCmd
+	var err error
+	if source.launch != nil {
+		managed, err = source.launch.command(ctx, args...)
+	} else {
+		managed, err = managedRuntimeCommand(ctx, source.vendor, args...)
+	}
 	if err != nil {
-		return nil, false
+		return nil
 	}
 	defer func() { _ = managed.closeResolutionLock() }()
 	for key, value := range source.ephemeral {
 		// Dump-config must not regain a key through the final ephemeral overlay.
-		if !strings.EqualFold(key, "DEEPSEEK_API_KEY") && !strings.EqualFold(key, "KITE_TEAM_LOCAL_KEY") {
+		if !strings.EqualFold(key, "DEEPSEEK_API_KEY") && !strings.EqualFold(key, dshSavedKeyEnv) && !strings.EqualFold(key, "KITE_TEAM_LOCAL_KEY") {
 			managed.ephemeralEnv = append(managed.ephemeralEnv, key+"="+value)
 		}
 	}
@@ -567,18 +588,18 @@ func headlessSelectionBase(source headlessSelectionSource, id string) (*yaml.Nod
 	// Config inspection does not perform inference and must never receive a
 	// runtime key, including one supplied by the caller's final environment.
 	// The formal headless invocation gets its own guarded injection afterwards.
-	cmd.Dir, cmd.Env = source.dir, envWithout(envWithout(source.env, "DEEPSEEK_API_KEY"), "KITE_TEAM_LOCAL_KEY")
+	cmd.Dir, cmd.Env = source.dir, envWithout(source.env, "DEEPSEEK_API_KEY", dshSavedKeyEnv, "KITE_TEAM_LOCAL_KEY")
 	managed.outputLimit = 2 << 20
 	cmd.Stderr = io.Discard
 	stdout, err := managed.Output()
 	if err != nil {
-		return nil, false
+		return nil
 	}
 	var doc yaml.Node
 	if yaml.Unmarshal(stdout, &doc) != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.SequenceNode {
-		return nil, false
+		return nil
 	}
-	var result *yaml.Node
+	result := map[string]*yaml.Node{}
 	for _, entry := range doc.Content[0].Content {
 		if entry.Kind != yaml.MappingNode {
 			continue
@@ -593,15 +614,12 @@ func headlessSelectionBase(source headlessSelectionSource, id string) (*yaml.Nod
 				config = entry.Content[i+1]
 			}
 		}
-		if entryID != id {
-			continue
+		if _, seen := result[entryID]; seen || config == nil || config.Kind != yaml.MappingNode {
+			config = nil
 		}
-		if result != nil || config == nil || config.Kind != yaml.MappingNode {
-			return nil, false
-		}
-		result = config
+		result[entryID] = config
 	}
-	return result, result != nil
+	return result
 }
 
 // headlessModelArgs implements direct flags for headlessSelectionArgs; file-backed

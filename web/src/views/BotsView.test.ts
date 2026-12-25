@@ -11,7 +11,8 @@ import type { BotRunView, BotView } from '../wire/events'
 //   · 运行记录滚到底，只请求下一页一次，到底后不再请求；
 //   · 删除先取预览（弹框写出运行条数与待决件数），确认时带确认票。
 const h = vi.hoisted(() => ({ query: {} as Record<string, string> }))
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async (orig) => ({
+  ...(await orig<typeof import('vue-router')>()),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   useRoute: () => ({ path: '/automations', get query() { return h.query } }),
 }))
@@ -77,6 +78,23 @@ describe('自动页', () => {
     expect(table().text()).toContain('已暂停')
     expect(table().text()).not.toContain('到点不会再跑')
     expect(useToasts().items.value.map((x) => x.message).join()).toContain('到点不会再跑')
+    // 暂停只停触发：列表与详情里都还能试跑；到上限停下的两处都不能。
+    api.tryRun.mockResolvedValue(run(0))
+    api.get.mockResolvedValue({ ...bot, state: 'paused', rev: 2 })
+    await w.find('[data-testid="bots-try-bot_a"]').trigger('click')
+    await flushPromises()
+    await w.find('[data-testid="bots-row-bot_a"]').trigger('click')
+    await w.find('[data-testid="bot-try"]').trigger('click')
+    await flushPromises()
+    expect(api.tryRun.mock.calls).toEqual([['bot_a'], ['bot_a']])
+    useBotsStore().applyEvent({ kind: 'bot.changed', botId: 'bot_a', bot: { ...bot, state: 'paused_limit', rev: 3 } })
+    await flushPromises()
+    expect(w.find('[data-testid="bot-try"]').attributes('disabled')).toBeDefined()
+    // 推送里没带内容：重新读一次，不停在旧状态。
+    api.get.mockResolvedValue({ ...bot, rev: 4 })
+    useBotsStore().applyEvent({ kind: 'bot.changed', botId: 'bot_a' })
+    await flushPromises()
+    expect(w.find('[data-testid="bot-try"]').attributes('disabled')).toBeUndefined()
   })
 
   it('运行记录滚到底只请求下一页一次，到底后不再请求', async () => {
@@ -96,10 +114,14 @@ describe('自动页', () => {
     await body.trigger('scroll')
     expect(api.runs).toHaveBeenCalledTimes(2)
     // 打开一次运行：写明这次能不能改文件；旧记录没记就不写。
+    useBotsStore().applyEvent({ kind: 'run.changed', botId: 'bot_a', run: { ...page1[0]!, summary: '## 摘要\n\n**全绿**', summaryText: '摘要\n\n全绿', delivered: [{ target: 'group' }] } })
+    await flushPromises()
+    expect(body.findAll('[data-testid="bot-run-r100"] .bt-ell').at(-1)!.text()).toBe('摘要\n\n全绿')
     const said: (string | undefined)[] = []
     for (const id of ['r100', 'r099', 'r098']) {
       await body.find(`[data-testid="bot-run-${id}"]`).trigger('click')
       await flushPromises()
+      if (id === 'r100') for (const at of ['[data-testid="bot-run-summary"]', '.rd-text']) expect(document.body.querySelector(at)!.innerHTML).toMatch(/<h2>摘要<\/h2>\s*<p><strong>全绿<\/strong><\/p>/)
       said.push(document.body.querySelector('[data-testid="bot-run-dialog"]')!.querySelector('[data-testid="bot-run-files"]')?.textContent ?? undefined)
     }
     expect(said).toEqual(['这次能改文件', '这次只看', undefined])

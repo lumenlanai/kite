@@ -343,7 +343,7 @@ func (f codexPermissionFields) reading() (live string, tracked, ok bool) {
 // notePermission 把读回的权限档交给顺序执行协程上报。调用方不持 s.mu。
 func (s *codexProtoSession) notePermission(fields codexPermissionFields) {
 	if live, tracked, ok := fields.reading(); ok && s.sup != nil {
-		s.effect(func() { s.sup.observePermission(s.sessionID, live, tracked) })
+		s.effect(func() { s.sup.observePermission(s.sessionID, live, tracked, 0) })
 	}
 }
 

@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -80,6 +83,22 @@ func TestSessionSyncStateFollowsDaemonFacts(t *testing.T) {
 	sendShape := func(machine string, c wire.ConvShape) {
 		a.handleDaemonFrame(machine, mustFrame(t, wire.TypeConvShape, c))
 	}
+	core, logs := observer.New(zap.InfoLevel)
+	previousLog := a.log
+	a.log = zap.New(core)
+	sendShape("m1", shape)
+	unknownFatal := shape
+	unknownFatal.RecordType, unknownFatal.Fatal = "kite_fatal_probe", true
+	sendShape("m1", unknownFatal)
+	a.log = previousLog
+	entries := logs.FilterMessage("relay: 对话记录形态不符").All()
+	if len(entries) != 2 || entries[0].Level != zap.InfoLevel || entries[1].Level != zap.WarnLevel ||
+		entries[0].ContextMap()["recordType"] != "update:kite_probe" || entries[0].ContextMap()["count"] != int64(2) {
+		t.Fatalf("shape log levels = %+v", entries)
+	}
+	a.sessions.mu.Lock()
+	a.sessions.sessions["s1"].convDiagnostics = nil
+	a.sessions.mu.Unlock()
 	sendShape("m1", shape)
 	view, err = a.sessionToolRead(t.Context(), "userA", sessiontools.Get, json.RawMessage(`{"sessionId":"s1"}`))
 	if err != nil {
