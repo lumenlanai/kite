@@ -68,9 +68,15 @@ func TestDecisionKindsSingleSource(t *testing.T) {
 	t.Run("a run confirmation card is left alone by every other entry", func(t *testing.T) {
 		app := newTestApp()
 		app.delegatedPolicy = decisionAppPolicy{}
-		if _, _, err := app.decisions.CreateDecision(t.Context(), AgentDecision{ID: "fr_card", Owner: "userA", Question: "Start this release?", Persistent: true, CreatedAt: time.Now()}); err != nil {
+		past := time.Now().Add(-time.Hour)
+		card, _, err := app.decisions.CreateDecision(t.Context(), AgentDecision{ID: "fr_card", Owner: "userA", Question: "Start this release?", Persistent: true, CreatedAt: past.Add(-time.Hour), ExpiresAt: &past})
+		if err != nil {
 			t.Fatal(err)
 		}
+		if view := app.decisionViewOf(card); view.Kind != "flow_run" {
+			t.Fatalf("card kind = %q", view.Kind)
+		}
+		app.sweepDueDecisions(t.Context(), time.Now())
 		phone := Identity{Actor: "userA", Kind: credentialDelegated}
 		for _, id := range []Identity{phone, {Actor: "userA", Kind: credentialWeb}} {
 			for path, body := range map[string]string{"answer": `{"answer":"yes"}`, "dismiss": `{}`} {
@@ -87,6 +93,36 @@ func TestDecisionKindsSingleSource(t *testing.T) {
 		}
 		if d, _, _ := app.decisions.GetDecision(t.Context(), "userA", "fr_card"); !d.pending() {
 			t.Fatalf("the card changed: %+v", d)
+		}
+	})
+	t.Run("the database sweep leaves run confirmation cards alone", func(t *testing.T) {
+		pg, err := OpenMySQL(t.Context(), mysqlDSN(t), zap.NewNop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { pg.Close() })
+		store := NewMysqlAgentDecisionStore(pg)
+		// Older than anything else in the shared database, so both sit at the head of the sweep.
+		past := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+		suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+		for _, id := range []string{"fr_" + suffix, "dq_" + suffix} {
+			if _, _, err := store.CreateDecision(t.Context(), AgentDecision{ID: id, Owner: "userA", Question: "due?", Persistent: true, CreatedAt: past, ExpiresAt: &past}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = pg.db.Exec("DELETE FROM agent_decisions WHERE id=?", id) })
+		}
+		due, err := store.DueDecisions(t.Context(), time.Now(), 200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mine []string
+		for _, d := range due {
+			if strings.HasSuffix(d.ID, suffix) {
+				mine = append(mine, d.ID)
+			}
+		}
+		if !slices.Equal(mine, []string{"dq_" + suffix}) {
+			t.Fatalf("due = %v", mine)
 		}
 	})
 	t.Run("persisted confirmation cards", func(t *testing.T) {

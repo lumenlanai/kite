@@ -170,6 +170,9 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 	if strings.HasPrefix(d.ID, "bk_") {
 		v.Kind = "bot_result"
 	}
+	if isFlowRunRef(d.ID) {
+		v.Kind = decisionKindFlowRun
+	}
 	if json.Valid([]byte(d.Context)) {
 		switch {
 		case strings.HasPrefix(d.ID, customAgentDecisionPrefix):
@@ -197,8 +200,6 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 			}
 		case isPermissionAskRef(d.ID):
 			v.Kind = decisionKindPermissionSwitch // Context 原样给网页写卡
-		case isFlowRunRef(d.ID):
-			v.Kind = decisionKindFlowRun
 		case strings.HasPrefix(d.ID, "qf_"):
 			v.Kind = "machine_quota"
 			v.MachineQuota = json.RawMessage(d.Context)

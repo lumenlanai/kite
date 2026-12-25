@@ -9,6 +9,10 @@ import "strings"
 const (
 	decisionKindFlowRun = "flow_run"
 	flowRunCardPrefix   = "fr_"
+	flowRunCardPattern  = `fr\_%` // SQL LIKE
 )
 
+// The general expiry sweep (DueDecisions) leaves these cards alone. When the 24
+// hours are up the engine expires the run and its card in one transaction;
+// expiring the card on its own would leave the run waiting for ever.
 func isFlowRunRef(id string) bool { return strings.HasPrefix(id, flowRunCardPrefix) }

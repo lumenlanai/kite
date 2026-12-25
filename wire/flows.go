@@ -473,12 +473,12 @@ type FlowGrantRequest struct {
 type FlowErrorResponse struct {
 	Code        string          `json:"code"`
 	Problems    []FlowProblem   `json:"problems,omitempty"`
-	Version     int             `json:"version,omitempty"`
+	Version     *int            `json:"version,omitempty"` // a pointer so that 0 is still sent
 	Changed     []string        `json:"changed,omitempty"`
 	Blockers    []FlowBlocker   `json:"blockers,omitempty"`
 	Run         *FlowRunSummary `json:"run,omitempty"`
 	State       string          `json:"state,omitempty"`
-	Rev         int64           `json:"rev,omitempty"`
+	Rev         *int64          `json:"rev,omitempty"`
 	Actions     []string        `json:"actions,omitempty"`
 	ServiceName string          `json:"serviceName,omitempty"`
 	Reason      string          `json:"reason,omitempty"`
