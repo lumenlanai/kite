@@ -74,7 +74,7 @@ sudo systemctl start kite-testenv-pull.service
 
 - 只取文件里写的标签，不找最新版。签名、版本下限和包摘要照常核对，任何一项不过都不部署。
 - 删掉 `/etc/kite-testenv/candidate` 后恢复只跟正式版。它和 `/etc/kite-testenv/pin` 不能同时存在。
-- 准入用机器上已装的程序，所以已装版本须为 v0.54.0 或更高。
+- 准入用机器上已装的程序。已装版本太旧、认不得候选版时不部署，回执写 `not_admitted`。
 - 首次安装直接装候选版时，给引导脚本加 `--candidate <候选标签>`。引导脚本在站点可访问之前失败，原因只出现在它自己的输出里。
 
 ### 做成镜像

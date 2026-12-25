@@ -103,7 +103,8 @@ func writeJSON(t *testing.T, path string, value any) {
 
 type hostFixture struct {
 	root, data, opt, web, nginx, config, bin, upstream string
-	signer                                              ed25519.PrivateKey
+
+	signer ed25519.PrivateKey
 }
 
 func newHostFixture(t *testing.T) hostFixture {
