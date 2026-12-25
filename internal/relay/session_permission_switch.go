@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -13,7 +14,10 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/stagedq"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/jsonx"
+	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -46,6 +50,8 @@ type permissionState struct {
 	// permissionAskGates 按对话串行化申请卡的建、答、撤。锁序最靠前：拿着它可以进上面任何一把，
 	// 拿着别的锁时不得来拿它。
 	permissionAskGates [128]sync.Mutex
+	// permissionNoticeSleep 是补发提示前的等待；nil 用真实时钟。返回 false 表示不等了。
+	permissionNoticeSleep func(context.Context, time.Duration) bool
 	// permissionLaunch 开始停止与续接，在所有锁外调用。
 	permissionLaunch func(sessionID, requestID string) error
 }
@@ -622,17 +628,178 @@ func (a *App) auditPermissionSwitch(owner string, session Session, mode wire.Per
 		Actor: owner, Result: orDefault(code, "ok"), Detail: "permission_switch mode=" + string(mode)})
 }
 
+// 换档结果提示没被收下时的补发：间隔依次如下，从首次发出起总共不超过 permissionNoticeWindow。
+var permissionNoticeDelays = []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second}
+
+const (
+	permissionNoticeWindow   = 3 * time.Minute
+	permissionNoticeLost     = "permission_notice_lost"
+	permissionNoticeReverted = "mode_reverted"
+)
+
+// permissionNotice 是一次换档结果提示的发送与观察。只在内存里：relay 重启后不补发。
+type permissionNotice struct {
+	ph       *permissionSwitch
+	text     noticeText
+	reverted bool
+	// 发出时对话所在的轮与运行：之后变了就说明对话已经往下走了。
+	generation, runID string
+}
+
+func (n permissionNotice) id(attempt int) string {
+	id := "permission-switch:" + n.ph.killID
+	if attempt > 0 {
+		id += ":" + strconv.Itoa(attempt)
+	}
+	return id
+}
+
 // queuePermissionSwitchNotice 给密钥卡的智能体发一句结果；用户换档不通知智能体。占位还在，随其余消息一起放行。
+// 发出后另起协程看最终结果，不拖住换档本身。
 func (a *App) queuePermissionSwitchNotice(ph *permissionSwitch, key string) {
 	session, ok := a.sessions.Get(ph.sid)
 	if ph.user || !ok {
 		return
 	}
 	text := agenttext.T(agenttext.Normalize(session.AgentLocale), key, agenttext.P{"mode": ph.mode, "name": ph.name})
-	noticeCtx, cancel := context.WithTimeout(ph.ctx, 8*time.Second)
-	defer cancel()
-	if _, err := a.queueNoticeDelivery(noticeCtx, ph.owner, session.ID, "permission-switch:"+ph.killID, noticeText{Body: text, Refs: []wire.NoticeRef{{Kind: wire.NoticeRefSession, ID: session.ID, Label: noticeLabel(session.Title)}}}, "decision", noticeSourceDecision, deliveryOpts{WhenBusy: "queue"}); err != nil {
+	n := permissionNotice{ph: ph, reverted: key == "secret.notice.mode_reverted", generation: session.PhaseGeneration, runID: session.RunID,
+		text: noticeText{Body: text, Refs: []wire.NoticeRef{{Kind: wire.NoticeRefSession, ID: session.ID, Label: noticeLabel(session.Title)}}}}
+	d, err := a.sendPermissionNotice(ph.ctx, n, 0)
+	if err != nil {
 		a.log.Warn("换档结束后发送提示失败", zap.String("key", key), zap.Error(err))
+		return
+	}
+	go a.watchPermissionNotice(a.backgroundParent(), n, d, a.sessions.now())
+}
+
+func (a *App) sendPermissionNotice(parent context.Context, n permissionNotice, attempt int) (sessionDelivery, error) {
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+	defer cancel()
+	opts := deliveryOpts{WhenBusy: "queue"}
+	if attempt > 0 {
+		opts.Replaces = n.id(attempt - 1)
+	}
+	return a.queueNoticeDelivery(ctx, n.ph.owner, n.ph.sid, n.id(attempt), n.text, "decision", noticeSourceDecision, opts)
+}
+
+// watchPermissionNotice 等每次发送的最终结果：明确没收下的有限次补发；可能已写进去的不补发；
+// 最后仍没把握送到，提醒派发者和用户。对话已结束或已经往下走时什么都不做。
+func (a *App) watchPermissionNotice(ctx context.Context, n permissionNotice, d sessionDelivery, started time.Time) {
+	var ours []string
+	for attempt := 0; ; {
+		ours = append(ours, daemonDeliveryID(d))
+		// 一条送达最多排一小时就会结案；到这之后仍没结果就不再盯。
+		for deadline := time.Now().Add(sessionDeliveryReplayWindow + time.Minute); d.State == "pending" || d.State == "inflight"; {
+			d = a.awaitDeliverySettled(ctx, d, 5*time.Second)
+			if ctx.Err() != nil || time.Now().After(deadline) {
+				return
+			}
+		}
+		if deliveryAccepted(d.Outcome) || permissionNoticeWithdrawn(d.Reason) || a.permissionNoticeMoot(n, ours) {
+			return
+		}
+		if d.State != "failed" || !permissionNoticeNotTaken(d.Reason) {
+			break
+		}
+		sent := false
+		for !sent && attempt < len(permissionNoticeDelays) {
+			delay := permissionNoticeDelays[attempt]
+			if a.sessions.now().Add(delay).Sub(started) > permissionNoticeWindow || !a.waitPermissionNotice(ctx, delay) {
+				break
+			}
+			if a.permissionNoticeMoot(n, ours) {
+				return
+			}
+			attempt++
+			next, err := a.sendPermissionNotice(ctx, n, attempt)
+			if err != nil {
+				a.log.Warn("换档提示补发失败", zap.String("session", n.ph.sid), zap.Error(err))
+				continue
+			}
+			d, sent = next, true
+		}
+		if !sent {
+			break
+		}
+	}
+	if ctx.Err() == nil && !a.permissionNoticeMoot(n, ours) {
+		a.alertPermissionNoticeLost(ctx, n)
+	}
+}
+
+func (a *App) waitPermissionNotice(ctx context.Context, delay time.Duration) bool {
+	if a.permissionNoticeSleep != nil {
+		return a.permissionNoticeSleep(ctx, delay)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// permissionNoticeNotTaken：这些原因确定什么都没进到对话里，可以补发。
+func permissionNoticeNotTaken(reason string) bool {
+	switch reason {
+	case wire.DeliverReasonSubmitNotTaken, "input_not_delivered", "not_delivered", "echo_mismatch", "submit_busy", "submit_queue_full", wire.DeliverReasonNotSent:
+		return true
+	}
+	return false
+}
+
+// permissionNoticeWithdrawn：有人撤回了它，或对话结束了，不补发也不提醒。
+func permissionNoticeWithdrawn(reason string) bool {
+	switch reason {
+	case "canceled", "cancelled", "withdrawn", "ended", wire.DeliverReasonSessionEnded:
+		return true
+	}
+	return false
+}
+
+// permissionNoticeMoot：对话结束、重启、又在换档，或开了不是这条提示开的新一轮。
+func (a *App) permissionNoticeMoot(n permissionNotice, ours []string) bool {
+	s, ok := a.sessions.Get(n.ph.sid)
+	if !ok || s.EndedAt != nil || s.Phase == wire.PhaseEnded || s.RunID != n.runID {
+		return true
+	}
+	if other := a.permissionSwitchOf(s.ID); other != nil && other != n.ph {
+		return true
+	}
+	if s.PhaseGeneration == n.generation {
+		return false
+	}
+	opened, found := a.sessions.TurnStartedBy(s.ID, s.PhaseGeneration)
+	return !found || !slices.Contains(ours, opened)
+}
+
+// alertPermissionNoticeLost 给派发者和用户各一次提醒（按这次换档去重）。
+func (a *App) alertPermissionNoticeLost(ctx context.Context, n permissionNotice) {
+	session, ok := a.sessions.Get(n.ph.sid)
+	if !ok {
+		return
+	}
+	dedupe := permissionNoticeLost + ":" + n.ph.killID
+	detail := map[string]any{"noticeKind": permissionNoticeLost, "class": sessiontools.ClassDispatcher, "severity": sessiontools.SeverityWarn}
+	bodyKey := "permission.notice_lost.body"
+	if n.reverted {
+		detail["reason"], bodyKey = permissionNoticeReverted, "permission.notice_lost.body_reverted"
+	}
+	a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "", detail, dedupe)
+	recipient, allowed, err := a.sessionNotificationRecipient(session)
+	if err != nil || !allowed || recipient == "" || !a.notifyEnabled() || isDevEscapeActor(recipient) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	loc := a.agentLocaleOf(session.ID)
+	if _, _, err := a.notify.Emit(ctx, notify.EmitInput{AccountID: recipient, Type: notify.TypeAgentNotice, Category: notify.CategorySession,
+		Title:   agenttext.T(loc, "permission.notice_lost.title", nil),
+		Body:    agenttext.T(loc, bodyKey, agenttext.P{"name": textx.SanitizeForNotify(a.sessionDisplayTitle(session), 48)}),
+		Payload: jsonx.Must(map[string]any{"sessionId": session.ID, "machineId": session.MachineID}), DedupeKey: "kite:" + dedupe}); err != nil {
+		a.log.Warn("换档提示未送达的提醒没能写入通知中心", zap.String("session", session.ID), zap.Error(err))
 	}
 }
 

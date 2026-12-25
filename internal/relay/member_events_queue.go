@@ -575,6 +575,13 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 				state = agenttext.T(loc, "notice.member.state.ruling_return_failed", agenttext.P{"code": text("code")})
 			}
 			// 恢复时带的话送到哪一步了：这是云鸢自己发的，不是它给用户的进展，要单独说清楚。
+			if text("noticeKind") == permissionNoticeLost {
+				key := "notice.member.state.permission_notice_lost"
+				if text("reason") == permissionNoticeReverted {
+					key = "notice.member.state.permission_notice_lost_reverted"
+				}
+				state = agenttext.T(loc, key, nil)
+			}
 			if text("noticeKind") == "resume_text" {
 				state = resumeTextNoticeLine(loc, text("state"), text("code"))
 			}

@@ -19,6 +19,7 @@ import (
 	"github.com/lumenlanai/kite/internal/stagedq"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -259,7 +260,21 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 		failures int
 		code     string
 		notice   string
-	}{{"switch", 0, "", "secret.notice.mode_switched"}, {"revert", 1, "switch_reverted", "secret.notice.mode_reverted"}, {"ended", 2, "switch_failed_ended", ""}} {
+		// receipts 是电脑对提示每一次发送的最终回答；between 是补发前的等待里发生的事。
+		receipts []string
+		between  string
+		alert    bool
+	}{
+		{name: "switch", notice: "secret.notice.mode_switched"},
+		{name: "revert", failures: 1, code: "switch_reverted", notice: "secret.notice.mode_reverted"},
+		{name: "ended", failures: 2, code: "switch_failed_ended"},
+		{name: "notice taken on retry", notice: "secret.notice.mode_switched", receipts: []string{"refused", wire.DeliverWritten}},
+		{name: "notice never taken", failures: 1, code: "switch_reverted", notice: "secret.notice.mode_reverted", receipts: []string{"refused", "refused", "refused", "refused"}, alert: true},
+		{name: "notice unconfirmed", notice: "secret.notice.mode_switched", receipts: []string{wire.DeliverNotConfirmed}, alert: true},
+		{name: "retry window used up", notice: "secret.notice.mode_switched", receipts: []string{"refused", "refused"}, between: "slow", alert: true},
+		{name: "conversation moved on", notice: "secret.notice.mode_switched", receipts: []string{"refused"}, between: "turn"},
+		{name: "conversation ended", notice: "secret.notice.mode_switched", receipts: []string{"refused"}, between: "end"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const owner, machine, sid, cardID = "owner", "m-switch", "s-switch", "sm_switch"
 			a := newTestApp()
@@ -269,13 +284,42 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			web := fakeWebConn(owner, false)
 			a.hub.addWeb(web)
 			a.registry.Connect(machine, "fixture", "~/work", []AgentInfo{{Name: "claude", Installed: true, RunIDEcho: true, Caps: &wire.AgentCaps{Resume: true, SecretModes: []string{"auto"}}}}, MachineScope{})
+			var skew atomic.Int64
+			a.sessions.now = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
+			waits := make(chan time.Duration, 8)
+			a.permissionNoticeSleep = func(_ context.Context, delay time.Duration) bool {
+				waits <- delay
+				switch tc.between {
+				case "slow":
+					skew.Add(int64(200 * time.Second))
+				case "turn":
+					if _, ok := a.prepareTurnStarted(sid); !ok {
+						t.Error("cannot open another turn")
+					}
+				case "end":
+					done := wire.SessionDone{SessionID: sid, Code: "closed"}
+					if s, ok := a.sessions.Get(sid); ok && !s.PhaseLegacy {
+						done.RunID = s.RunID
+					}
+					a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionDone, done))
+				}
+				return true
+			}
+			if tc.receipts != nil {
+				dc.memberEventsCap, dc.termDeliverCap = true, true
+				seedTUISession(t, a, machine, "s-host", "codex")
+				a.sessions.NoteDispatch(sid, sessionDispatch{BySession: "s-host"})
+			}
 			mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: sid, MachineID: machine, StartedBy: owner, Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "bypassPermissions"})
 			if _, _, err := a.recordReviewDecision(t.Context(), owner, wire.ReviewRequest{ReqID: cardID, Question: "Change mode", Persistent: true}, "", ""); err != nil {
 				t.Fatal(err)
 			}
-			queued, err := a.stagedDo(t.Context(), sid, stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{ID: "queued", Text: "later", At: a.staged.nowMs(), Owner: owner, Source: "web"}}, nil)
-			if err != nil || !queued.OK {
-				t.Fatalf("stage: %+v %v", queued, err)
+			var queued stagedq.Outcome
+			if tc.receipts == nil { // 排着的消息会在提示之后开新一轮，补发的几格不放
+				var err error
+				if queued, err = a.stagedDo(t.Context(), sid, stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{ID: "queued", Text: "later", At: a.staged.nowMs(), Owner: owner, Source: "web"}}, nil); err != nil || !queued.OK {
+					t.Fatalf("stage: %+v %v", queued, err)
+				}
 			}
 			choice := mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: cardID, Answer: "secret_mode.switch:auto"})
 			if a.resolveSessionReview(owner, choice, "web") {
@@ -353,7 +397,7 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			if tc.name == "ended" {
 				wantMode, wantItems = wire.StagedModeEnded, 1
 			}
-			if after.List.Mode != wantMode || len(after.List.Items) != wantItems {
+			if tc.receipts == nil && (after.List.Mode != wantMode || len(after.List.Items) != wantItems) {
 				t.Fatalf("queued message state %q with %d items, want %q with %d", after.List.Mode, len(after.List.Items), wantMode, wantItems)
 			}
 			rows, _ := a.deliveries.list(t.Context(), "", sid, false)
@@ -364,6 +408,91 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			notice := slices.IndexFunc(rows, func(d sessionDelivery) bool { return strings.HasPrefix(d.DeliveryID, "permission-switch:") })
 			if (notice >= 0) != (want != "") || notice >= 0 && !strings.Contains(rows[notice].Text, want) {
 				t.Fatalf("switch notice index %d in %+v, want %q", notice, rows, want)
+			}
+			if tc.receipts == nil {
+				return
+			}
+			for i, outcome := range tc.receipts {
+				var send wire.TermDeliver
+				if err := next(wire.TypeTermDeliver).Decode(&send); err != nil || !strings.Contains(send.Text, want) {
+					t.Fatalf("send %d = %+v, %v", i, send, err)
+				}
+				answer := func(res wire.TermDelivered) {
+					res.SessionID, res.DeliveryID = sid, send.DeliveryID
+					a.handleDaemonFrame(machine, mustFrame(t, wire.TypeTermDelivered, res))
+				}
+				if send.Generation == "" {
+					answer(wire.TermDelivered{Outcome: wire.DeliverReady})
+					if err := next(wire.TypeTermDeliver).Decode(&send); err != nil || send.Generation == "" {
+						t.Fatalf("send %d after ready = %+v, %v", i, send, err)
+					}
+				}
+				res := wire.TermDelivered{Generation: send.Generation, Outcome: outcome}
+				if outcome == "refused" {
+					res.Outcome, res.Reason, res.Erased = wire.DeliverFailed, wire.DeliverReasonSubmitNotTaken, true
+				}
+				answer(res)
+			}
+			alerts := func() (host, user int) {
+				events, err := a.agentEvents.ListAgentEvents(t.Context(), owner, 0, 200)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, ev := range events {
+					if eventDetail(ev)["noticeKind"] == "permission_notice_lost" {
+						host++
+					}
+				}
+				notes, err := testLocalNotificationCenter(t, a.notifyStore).List(t.Context(), owner, notify.CategorySession, "", 50)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, n := range notes {
+					if n.Title == "对话可能没收到通知" {
+						user++
+					}
+				}
+				return host, user
+			}
+			wantAlerts := map[bool]int{true: 1}[tc.alert]
+			for deadline := time.Now().Add(3 * time.Second); tc.alert && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if host, user := alerts(); host > 0 && user > 0 {
+					break
+				}
+			}
+			time.Sleep(200 * time.Millisecond) // 给「不该再发生的事」留出发生的机会
+			if host, user := alerts(); host != wantAlerts || user != wantAlerts {
+				t.Fatalf("alerts host=%d user=%d, want %d", host, user, wantAlerts)
+			}
+			if n := countFrames(collectDaemonFrames(dc), wire.TypeTermDeliver); n != 0 {
+				t.Fatalf("%d extra sends", n)
+			}
+			var delays []time.Duration
+			for len(waits) > 0 {
+				delays = append(delays, <-waits)
+			}
+			all := []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second}
+			wantWaits := len(tc.receipts) - 1
+			if tc.between == "turn" || tc.between == "end" {
+				wantWaits = 1
+			}
+			if !slices.Equal(delays, all[:wantWaits]) {
+				t.Fatalf("waits = %v, want %v", delays, all[:wantWaits])
+			}
+			if tc.alert {
+				if err := a.dispatchMemberNotices(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				told := 0
+				for _, f := range collectDaemonFrames(dc) {
+					var n wire.MemberNotice
+					if f.Type == wire.TypeMemberNotice && f.Decode(&n) == nil && n.SessionID == "s-host" && strings.Contains(n.Text, "对话可能没收到通知") {
+						told++
+					}
+				}
+				if told != 1 {
+					t.Fatalf("host was told %d times", told)
+				}
 			}
 		})
 	}
