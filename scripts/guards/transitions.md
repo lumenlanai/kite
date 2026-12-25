@@ -1,6 +1,6 @@
 # 过渡台账（transitions）
 
-<!-- guard:current-version v0.53.0 -->
+<!-- guard:current-version v0.53.1 -->
 > 当前版本线取自文首的守门标记。
 
 这份台账登记为平滑过渡而暂时保留的兼容分支、过渡开关、双写或双读、回落路径和旧接口垫片。

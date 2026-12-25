@@ -177,7 +177,7 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 				return fail("ledger_unavailable")
 			}
 		}
-		res.Outcome, res.Reason, res.Generation, res.Via, res.Attempt, res.Erased = e.Outcome, e.Reason, e.Generation, e.Via, e.Attempt, e.Erased
+		res.Outcome, res.Reason, res.Generation, res.Via, res.Attempt, res.Erased, res.TurnDoneFollows = e.Outcome, e.Reason, e.Generation, e.Via, e.Attempt, e.Erased, e.TurnDoneFollows
 		return res
 	}
 	if cmd.DeadlineInMs != nil && *cmd.DeadlineInMs <= 0 {
@@ -307,8 +307,9 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 		}
 		reason, snap = p.deliveryWait(ps, vendor)
 	}
-	// 用户暂存槽已占用时，已入账的旧云鸢残留仍须先清掉；未知草稿照旧等待。
-	if reason == wire.WaitDraft && ps.owedDraft.Load() == nil && (claudeTx && ps.claudeUserStash.Load() || draftStashUnverified(vendor)) {
+	// 用户暂存槽已占用时，已入账的旧云鸢残留仍须先清掉；未知草稿照旧等待。OpenCode 同样放行去清。
+	row, _ := rowFor(vendor)
+	if reason == wire.WaitDraft && ps.owedDraft.Load() == nil && (claudeTx && ps.claudeUserStash.Load() || draftStashUnverified(vendor) || row.carrierSelect != nil) {
 		if _, stale := staleLedgerBox(&ledger, snap.box, cmd.DeliveryID); stale {
 			reason = ""
 		}
@@ -386,8 +387,12 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 	}
 	e.Stage, e.Text, e.TerminalAt = "entered", "", p.deliveryTime()
 	e.Attempt, e.Via, e.Erased = out.attempt, res.Via, out.erased
-	if out.erased && out.reason == wire.DeliverReasonSubmitNotTaken {
+	if out.reason == wire.DeliverReasonSubmitNotTaken {
 		e.Text = cmd.Text
+	}
+	// OpenCode 记下了可能留在框里的字：原文一并留着，清的时候按它数退格。
+	if row.carrierSelect != nil && (e.Residue != "" || out.reason == wire.DeliverReasonSubmitNotTaken) {
+		e.Text, e.Attachments = cmd.Text, cmd.Attachments
 	}
 	if commandVia {
 		e.Via = "command"
@@ -1051,7 +1056,7 @@ func (q *termDeliveryQueue) cancel(l *RelayLink, cmd wire.TermDeliveryCancel) {
 			break
 		}
 		if e.Outcome != "" {
-			l.emitDelivery(wire.TermDelivered{SessionID: cmd.SessionID, DeliveryID: cmd.DeliveryID, Outcome: e.Outcome, Reason: e.Reason, Generation: e.Generation})
+			l.emitDelivery(e.report(cmd.SessionID))
 			return
 		}
 		entry.Hash, entry.Generation = e.Hash, e.Generation

@@ -196,8 +196,9 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	mcpCheck.NoError(t, err)
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	mcpCheck.NoError(t, err)
+	keyID := release.Name + "-" + version // two packages may share a version
 	signature, err := json.Marshal(map[string]string{
-		"keyId": version, "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(key, record)),
+		"keyId": keyID, "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(key, record)),
 	})
 	mcpCheck.NoError(t, err)
 	index := addon.Index{}
@@ -209,10 +210,10 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 		index.Builtin = []addon.Builtin{{Name: release.Name, Editions: []string{"fixture"}}}
 	}
 	app.addons.mu.Lock() // an earlier install may still be preparing
-	app.addons.catalog = addonCatalog{index: &index, keys: append(slices.Clone(prior.keys), addonsig.Key{ID: version, Public: pub})}
+	app.addons.catalog = addonCatalog{index: &index, keys: append(slices.Clone(prior.keys), addonsig.Key{ID: keyID, Public: pub})}
 	app.addons.mu.Unlock()
 	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		if path.Base(path.Dir(req.URL.Path)) != version && priorClient != nil {
+		if !strings.HasSuffix(path.Dir(req.URL.Path), "/"+release.Name+"/"+version) && priorClient != nil {
 			return priorClient.Transport.RoundTrip(req)
 		}
 		var data []byte

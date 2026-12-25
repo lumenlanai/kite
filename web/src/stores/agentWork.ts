@@ -41,7 +41,7 @@ function isDispatchedSession(s: Pick<Session, 'dispatchedBy'> | null | undefined
  * 这个对话此刻「停下了」的读回：快照上最近一次因模型侧报错停下的记录（登录、额度等，class=general），
  * 没有已经恢复，也不是下一轮已经又跑起来。只认 relay 随机群快照推送的 session.modelStop。
  */
-export function stoppedStopOf(s: Pick<Session, 'id' | 'modelStop' | 'phase' | 'phaseWaiting' | 'phaseAt' | 'backgroundShells'>): ModelStopView | null {
+export function stoppedStopOf(s: Pick<Session, 'id' | 'modelStop' | 'phase' | 'phaseWaiting' | 'phaseAt' | 'backgroundShells' | 'turnOpen'>): ModelStopView | null {
   const stop = s.modelStop
   if (!stop || stop.class !== 'general' || stop.recoveredAt) return null
   return phaseOf(s).phase === 'turn_running' ? null : stop

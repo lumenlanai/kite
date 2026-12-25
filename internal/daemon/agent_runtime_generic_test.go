@@ -46,7 +46,7 @@ func (f *fakeDownloader) NextRetry(string) (time.Time, error) { return time.Time
 
 // fakeCLIScript 是生产形态归档里的入口：--version 打印版本；其余参数一直跑到 stdin 关闭（模拟在跑的会话）。
 func fakeCLIScript(version string) []byte {
-	return []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"fakecli " + version + "\"; exit 0; fi\nread line\n")
+	return []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"fakecli " + version + "\"; exit 0; fi\nif [ \"$1\" = \"exec\" ]; then exit 0; fi\nread line\n")
 }
 
 // fakeCLIArchive 造一个生产形态的归档：一个可执行入口 + 一个数据文件。
@@ -571,6 +571,15 @@ func TestAgentInstallReproducible(t *testing.T) {
 		}
 		if out := launchVersion(t); out != "fakecli 1.2.3" {
 			t.Fatalf("新开对话应当起受管那份：%q", out)
+		}
+		// 登录检查起的也是受管那份：它没有配置里的程序路径，不能因此报「没装」。
+		t.Setenv("CODEX_HOME", t.TempDir())
+		t.Setenv("OPENAI_API_KEY", "kite-test-fixture")
+		hi := newAgentSayHiService(&Config{}).get(context.Background(), wire.AgentSayHiRequest{
+			ReqID: "hi", MachineID: "m", Agent: "codex", Vendor: "codex", ScheduleDate: "2026-01-02",
+		})
+		if hi.Status != wire.AgentSayHiStatusSucceeded {
+			t.Fatalf("受管 codex 的登录检查：%q %q", hi.Status, hi.ErrorCode)
 		}
 		if got, err := os.ReadFile(filepath.Join(bin, "codex")); err != nil || !bytes.Equal(got, selfBefore) {
 			t.Fatalf("用户自己装的那份文件必须不变：%v", err)

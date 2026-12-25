@@ -176,6 +176,7 @@ export type DeliverySave =
   | { kind: 'product'; id?: string; value: ProductForm; /** 打开弹框时的内容：只保存和它不一样的几项 */ was?: ProductForm }
   | { kind: 'candidate'; candidate: string; commit: string }
   | { kind: 'environment'; url: string }
+  | { kind: 'remove'; /** 哪个产品 */ id: string }
   | { kind: 'fixes'; items: { id: string; text: string }[] }
 /** 请云鸢打开的地方。应用只请求打开，不替用户执行。 */
 export type DeliveryOpen =

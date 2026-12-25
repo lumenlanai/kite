@@ -99,7 +99,9 @@ export interface ProductSetting {
 interface Stored { values: Record<string, unknown>; version: number }
 export interface Settings { /** 读到的原样，写的时候带着它的版本 */ stored: Stored; products: ProductSetting[]; /** 键是「产品:版本」 */ rounds: Record<string, Partial<Candidate> & { fixFirst?: string }> }
 export async function settings(app: Caller): Promise<Settings> {
-  const { values, version } = await read<AppData>(app, 'kite_get_app_data', {})
+  return settingsOf(await read<AppData>(app, 'kite_get_app_data', {}))
+}
+export function settingsOf({ values, version }: Pick<AppData, 'values' | 'version'>): Settings {
   const rounds: Settings['rounds'] = {}
   for (const [key, value] of Object.entries(values ?? {})) {
     if (!key.startsWith('round:')) continue
@@ -139,19 +141,29 @@ export function saveProduct(app: Caller, from: Stored, fields: Fields, id?: stri
     return [...list, { ...set, id: fresh }]
   })
 }
+/** 从清单里拿掉一个产品，连同给它手填过的候选版本：编号按名称取，以后同名再加时不能接着用旧的。 */
+export async function removeProduct(app: Caller, from: Stored, id: string): Promise<Stored> {
+  const gone = await put(app, from, 'products', (now) => ((now as ProductSetting[] | undefined) ?? []).filter((p) => p.id !== id))
+  return clear(app, gone, Object.keys(gone.values).filter((k) => k.startsWith(`round:${id}:`)))
+}
+/** 清理没成不影响已经写好的，留着的下次再清。 */
+async function clear(app: Caller, from: Stored, keys: string[]): Promise<Stored> {
+  let now = from
+  try { for (const k of keys) now = await put(app, now, k, () => null) } catch { /* 下次再清 */ }
+  return now
+}
 /** 记这一版的候选，或「先修好再发」的是哪一轮。只留最近 50 条，正在看的不删。 */
 export async function saveRound(app: Caller, from: Stored, id: string, fields: { candidate?: string; commit?: string; fixFirst?: string }): Promise<void> {
   const key = `round:${id}`
   type Kept = typeof fields & { build?: string; at?: string }
-  let now = await put(app, from, key, (x) => {
+  const now = await put(app, from, key, (x) => {
     const was = (x as Kept | undefined) ?? {}
     // 换了候选，原来的构建标识就不是它的了
     const other = (fields.candidate && fields.candidate !== was.candidate) || (fields.commit && fields.commit !== was.commit)
     return { ...was, ...(other ? { build: undefined } : {}), ...fields, at: new Date().toISOString() }
   })
   const old = Object.entries(now.values).filter(([k]) => k.startsWith('round:') && k !== key).sort(([, a], [, b]) => ((b as Kept).at ?? '').localeCompare((a as Kept).at ?? '')).slice(ROUNDS - 1)
-  // 清理没成不影响这次保存，下次再清
-  try { for (const [k] of old) now = await put(app, now, k, () => null) } catch { /* 下次再清 */ }
+  await clear(app, now, old.map(([k]) => k))
 }
 const linksKey = (id: string) => `links:${id}`
 export interface Links { actions: string[]; /** 有对话既开发又验收 */ sameSession: boolean }

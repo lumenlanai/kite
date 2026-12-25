@@ -33,12 +33,12 @@ const appSeed = (): PluginView[] => [
   // 运维是自带应用（界面调用核心的运维工具与各家运维插件的工具）；发版日历是第三方应用。
   pkg({
     installId: 'ad_ops', name: 'ops', displayName: L('运维', 'Ops'), description: L('各家云与服务的费用、资源与操作记录，在一页里看', 'Costs, resources and activity across your cloud services, on one page'),
-    category: 'ops', source: 'builtin', publisher: 'lumenlan', version: '1.0.0', runOn: { kind: 'remote' }, credentialState: 'none', policy: policy(),
-    app: { views: [{ name: 'main', title: L('主界面', 'Main') }], entry: 'main', navDefault: 'shown', uses: ['kite:*', 'category:ops'], opens: '/apps/ops' },
+    category: 'ops', source: 'builtin', publisher: 'lumenlan', version: '1.1.0', runOn: { kind: 'remote' }, credentialState: 'none', policy: policy(),
+    app: { views: [{ name: 'main', title: L('主界面', 'Main') }], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' },
     permissions: {
       tools: [
         tool('kite_get_ops_overview', '查看各家服务的概况与费用', 'View service overview and costs', 'read'), tool('kite_list_ops_resources', '查看资源', 'View resources', 'read'),
-        tool('kite_list_ops_calls', '查看操作记录', 'View activity', 'read'), tool('kite_set_ops_policy', '调整智能体能做什么', 'Change what agents may do', 'write'),
+        tool('kite_list_ops_calls', '查看操作记录', 'View activity', 'read'),
       ], hosts: [], runOptions: ['remote'],
       app: [
         { id: 'ops_view', name: L('查看运维服务', 'View connected services'), detail: L('能看到服务器、域名、账单和操作记录，看不到密钥', 'Sees servers, domains, billing and activity, never keys'), state: 'allowed' },

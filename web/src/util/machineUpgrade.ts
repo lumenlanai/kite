@@ -197,7 +197,26 @@ const DETAIL_KEYS: Record<string, MessageKey> = {
   'upgrade.rolledBack.crashLoop': 'tree.upgradeRolledBackCrashLoop',
 }
 
-export function machineUpgradeDetail(m: Pick<Machine, 'upgradeStatus' | 'upgradeDetail'>): string {
+const FAILURE_KEYS: Record<NonNullable<Machine['upgradeFailure']>, MessageKey> = {
+  download: 'dev.update.failed.download',
+  verify: 'dev.update.failed.verify',
+  permission: 'dev.update.failed.permission',
+  selfcheck: 'dev.update.failed.selfcheck',
+  other: 'dev.update.failed.other',
+}
+
+/** 更新失败时的整句：原因，以及什么时候再试。没有失败返回空串。 */
+export function machineUpgradeFailureLine(m: Pick<Machine, 'upgradeStatus' | 'upgradeFailure' | 'upgradeRetryAt'>): string {
+  if (m.upgradeStatus !== 'failed' || !m.upgradeFailure) return ''
+  const why = t(FAILURE_KEYS[m.upgradeFailure] ?? FAILURE_KEYS.other)
+  return m.upgradeRetryAt
+    ? t('dev.update.failed.retry', { why, t: formatDateTime(m.upgradeRetryAt, { year: undefined }) })
+    : why
+}
+
+export function machineUpgradeDetail(m: Pick<Machine, 'upgradeStatus' | 'upgradeDetail' | 'upgradeFailure' | 'upgradeRetryAt'>): string {
+  const failure = machineUpgradeFailureLine(m)
+  if (failure) return failure
   const detail = m.upgradeDetail || ''
   if (detail.startsWith('upgrade.')) {
     const key = DETAIL_KEYS[detail]

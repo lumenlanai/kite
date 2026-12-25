@@ -348,11 +348,14 @@ func (s *acpSession) settlePromptLocked(it *deliveryItem, stopReason string, usa
 	default:
 		outcome, reason = wire.DeliverFailed, wire.DeliverReasonAgentError
 		s.turn.promptError = rpcErr
-		if dshStoreTurnFailure(nil, rpcErr) == wire.DSRErrorAgentKeyMissing {
+		if code := dshStoreTurnFailure(nil, rpcErr); code == wire.DSRErrorAgentKeyMissing {
 			reason = wire.DeliverReasonKeyMissing
 			if s.onLocalResult != nil {
 				s.onLocalResult(wire.AgentRuntimeKeyLocalMissing)
 			}
+		} else {
+			// 原因认得出时由随后的 turn.done 带上；relay 不要抢先按笼统的失败结束这一轮。
+			it.turnDoneFollows = code != ""
 		}
 	}
 	if rpcErr != nil {
@@ -392,10 +395,13 @@ func (s *acpSession) closeTurnIfDoneLocked() {
 		endReason = "unknown"
 		if s.turn.lastSuccess == 0 && s.turn.promptError != nil {
 			s.noteArbiterRPCFailure(s.turn.promptError)
-			if dshStoreTurnFailure(s.turn, s.turn.promptError) == wire.DSRErrorAgentKeyMissing {
+			switch code := dshStoreTurnFailure(s.turn, s.turn.promptError); code {
+			case wire.DSRErrorAgentKeyMissing:
 				endReason = wire.DeliverReasonKeyMissing
-			} else {
+			case "":
 				endReason = wire.DeliverReasonAgentError
+			default:
+				endReason = code
 			}
 		}
 	}

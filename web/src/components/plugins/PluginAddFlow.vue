@@ -247,7 +247,7 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
         <AppPermissionChoices v-model="choices" :items="asks" :reach="preview.permissions.reach" :disabled="busy" />
       </section>
 
-      <section>
+      <section v-if="preview.permissions.tools.length" data-testid="plugin-confirm-abilities">
         <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small class="paf-cnt">{{ countText('plugins.abilities.count', preview.permissions.tools.length) }}</small></p>
         <OpsTierPicker v-model="policy" :tools="preview.permissions.tools" />
       </section>
@@ -259,7 +259,7 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
         </div>
       </section>
 
-      <section>
+      <section v-if="preview.permissions.hosts.length" data-testid="plugin-confirm-hosts">
         <p class="wb-sec">{{ pt('plugins.confirm.needs') }}</p>
         <div class="wb-card paf-rows">
           <div class="wb-row paf-row"><span class="k">{{ pt('plugins.row.hosts') }}</span><span class="v paf-hosts"><code v-for="h in preview.permissions.hosts" :key="h">{{ h }}</code></span></div>
