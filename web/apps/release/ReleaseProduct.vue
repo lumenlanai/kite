@@ -57,7 +57,7 @@ const minutes = (r: PastRun) => (r.startedAt && r.finishedAt ? t('release.minute
       <template #cell-result="{ row }"><KTag small :tone="stateOf(row).tone">{{ stateOf(row).text }}</KTag></template>
       <template #cell-took="{ row }">{{ minutes(row) }}</template>
       <template #cell-time="{ row }"><span class="k-dim">{{ stamp(row.finishedAt) }}</span></template>
-      <template #cell-by="{ row }"><span class="release-cut">{{ row.by ? (row.by.mine ? t('release.by.me') : row.by.name) : '—' }}</span></template>
+      <template #cell-by="{ row }"><span class="release-cut">{{ row.by.kind === 'me' ? t('release.by.me') : row.by.name || '—' }}</span></template>
       <template #empty>{{ t('release.none.history') }}</template>
     </KTable>
   </div>
