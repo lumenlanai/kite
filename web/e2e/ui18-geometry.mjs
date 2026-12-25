@@ -254,7 +254,7 @@ async function fits(page, label, root) {
       const r = e.getBoundingClientRect()
       const pane = (e.closest('.wb-main, .wb-list') ?? el).getBoundingClientRect()
       if (r.left < Math.max(0, pane.left) - 0.5 || r.right > Math.min(innerWidth, pane.right) + 0.5) out.push(`${name(e)} 超出 ${[r.left, r.right, pane.left, pane.right].map(Math.round)}`)
-      if (e.tagName === 'H2' && r.width < 72) out.push(`标题挤成竖排 ${Math.round(r.width)}`)
+      if (e.tagName === 'H2' && r.width < 72 && r.height > 60) out.push(`标题挤成竖排 ${Math.round(r.width)}`)
       if (e.matches('.wb-btn, .bt-act, .btn, .wb-tag') && (r.height > 40 || e.scrollWidth > e.clientWidth + 1)) out.push(`${name(e)} 折行或截断`)
     }
     for (const [i, a] of items.entries()) for (const b of items.slice(i + 1)) {

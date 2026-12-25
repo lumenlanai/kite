@@ -8,6 +8,7 @@ import { config } from '../api/config'
 import DebugHubView from './DebugHubView.vue'
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/debug', query: {} }) }))
+vi.mock('@lumenlanai/kite-web/auth', async (orig) => ({ ...(await orig<object>()), accessToken: async () => 'tok' }))
 afterEach(() => vi.unstubAllGlobals())
 
 it('没开通远程查看时只说一句怎样才能用', async () => {

@@ -18,6 +18,7 @@ import { useTerminalDockStore } from '../stores/terminalDock'
 import { useSessionStore } from '../stores/session'
 import TerminalDock from '../components/TerminalDock.vue'
 
+vi.mock('@lumenlanai/kite-web/auth', async (orig) => ({ ...(await orig<object>()), accessToken: async () => 'tok' }))
 vi.mock('../api/opPassword', async (orig) => ({ ...(await orig<typeof import('../api/opPassword')>()), getOpPwStatus: vi.fn(async () => ({ hasPin: false, required: false })) }))
 vi.mock('../api/machinePurposes', async (orig) => ({ ...(await orig<typeof import('../api/machinePurposes')>()), listPurposes: async () => [] }))
 vi.mock('../api/sshServers', async (orig) => ({ ...(await orig<typeof import('../api/sshServers')>()), listSSHServers: async () => { throw new Error('404') } }))

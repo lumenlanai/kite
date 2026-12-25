@@ -358,6 +358,10 @@ onMounted(() => {
 .bt-act:disabled { opacity: .45; cursor: not-allowed; }
 .bt-fixed { min-width: 84px; justify-content: center; }
 
+/* 名称很长时折行让位，状态与按钮保持一行。 */
+.bt-detail-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.bt-detail-head .r { flex: none; }
+.bt-detail-head .wb-btn { white-space: nowrap; }
 .bt-detail { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 12px 16px 16px; gap: 8px; }
 .bt-summary { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; color: var(--ink-2); font-size: 12.5px; }
 .bt-summary em { font-style: normal; }
