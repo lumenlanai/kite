@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/netip"
 	"net/url"
 	"path"
@@ -215,60 +214,33 @@ func (v *flowValidator) entry(id string, e *wire.FlowEntry) {
 	}
 	releaseAt, _ := v.args(id, "entry.args", e.Args)
 	v.check(!releaseAt, id, "entry.args", "not_allowed")
-	version := ""
-	if slices.ContainsFunc(v.def.Inputs, func(input wire.FlowInput) bool { return input.Role == "version" }) {
-		version = "v0.0.0"
-	}
-	code, _ := wire.ValidateJobStart(flowJobStart(e.Mode, e.Args, version))
-	v.check(code == "", id, "entry.args", "invalid")
+	_, sendable := flowEntryStart(*e)
+	v.check(sendable, id, "entry.args", "invalid")
 	clean := path.Clean(e.Script.Path)
 	v.check(e.Script.Path != "" && clean == e.Script.Path && !path.IsAbs(clean) && clean != ".." && !strings.HasPrefix(clean, "../"), id, "entry.script.path", "invalid")
 	v.check(flowCommitPattern.MatchString(e.Script.Commit), id, "entry.script.commit", "invalid")
 	v.check(flowSHAPattern.MatchString(e.Script.SHA256), id, "entry.script.sha256", "invalid")
 }
 
-// flowJobStart is the command a script step sends, as far as it is known: a
-// value still to be filled in stands as one that passes, and a value of the
-// wrong type as one that does not. version is used when the arguments name none.
-func flowJobStart(mode string, raw json.RawMessage, version string) wire.JobStart {
+// flowEntryStart builds a script step's command the way a run does, so what is
+// saved and previewed is what can be sent. A value still to be filled in stands
+// as one that passes.
+func flowEntryStart(e wire.FlowEntry) (wire.JobStart, bool) {
 	args := map[string]any{}
-	if json.Unmarshal(raw, &args) != nil {
-		args = map[string]any{}
+	if len(e.Args) > 0 && json.Unmarshal(e.Args, &args) != nil {
+		return wire.JobStart{}, false
 	}
-	text := func(key, unknown string) string {
-		switch value := args[key].(type) {
-		case nil:
-			return ""
-		case string:
-			return value
-		case map[string]any:
-			return unknown
-		}
-		return "?"
-	}
-	if named := text("version", "v0.0.0"); named != "" {
-		version = named
-	}
-	base, suffix, candidate := strings.Cut(strings.TrimPrefix(version, "v"), "-")
-	rc := text("rc", "v0.0.0-rc1")
-	if candidate && rc == "" {
-		rc = "v" + base + "-" + suffix
-	}
-	observe := 0
-	switch value := args["observeMinutes"].(type) {
-	case nil:
-	case map[string]any:
-		observe = 1
-	default:
-		// An input fills in text, so a number may arrive as one.
-		var err error
-		if observe, err = strconv.Atoi(fmt.Sprint(value)); err != nil || observe == 0 {
-			observe = -1
+	unknown := map[string]any{"version": "v0.0.0", "rc": "v0.0.0-rc1", "to": "v0.0.0", "stage": wire.JobStageFull, "observeMinutes": 1}
+	for key, value := range args {
+		if _, later := value.(map[string]any); later {
+			args[key] = unknown[key]
 		}
 	}
-	return wire.JobStart{JobID: flowProbePrefix + "check", Entry: "check", Mode: mode, ScriptSHA256: strings.Repeat("0", 64),
-		SourceCommit: strings.Repeat("0", 40), Version: "v" + base, RC: rc, To: text("to", "v0.0.0"),
-		Stage: text("stage", wire.JobStageFull), ObserveMinutes: observe}
+	var err error
+	if e.Args, err = json.Marshal(args); err != nil {
+		return wire.JobStart{}, false
+	}
+	return flowJobStep{Entry: e}.jobStart()
 }
 
 // scripts: the text sent with a version is only for showing differences, so it

@@ -131,8 +131,10 @@ func (p *flowPreview) entry(step wire.FlowStep, frozen *flowFrozenStep) {
 		frozen.Risk = "read"
 	}
 	frozen.Args, _ = flowArgs(e.Args, p.inputs, "")
-	start := flowJobStart(e.Mode, frozen.Args, p.out.VersionLabel)
-	if code, _ := wire.ValidateJobStart(start); code != "" {
+	filled := *e
+	filled.Args = frozen.Args
+	start, ok := flowEntryStart(filled)
+	if !ok {
 		p.block(step.ID, "entry_invalid", flowSentence("flow.blocker.entry_invalid", step.Label), flowNext("edit_flow"))
 		return
 	}
@@ -207,23 +209,12 @@ func (a *App) probeFlowEntry(ctx context.Context, machine string, start wire.Job
 	}
 }
 
-// handleJobStatus routes a computer's report on a job. Probes are answered to
-// whoever is waiting; the rest go to the release receiver.
-func (a *App) handleJobStatus(machineID string, f wire.Frame) {
-	var status wire.JobStatus
-	if f.Decode(&status) != nil {
-		return
-	}
-	if strings.HasPrefix(status.JobID, flowProbePrefix) {
-		if waiting, ok := a.flowProbes.Load(machineID + "\x00" + status.JobID); ok {
-			select {
-			case waiting.(chan wire.JobStatus) <- status:
-			default:
-			}
+// answerFlowProbe hands a probe's status to the preview waiting for it.
+func (a *App) answerFlowProbe(machineID string, status wire.JobStatus) {
+	if waiting, ok := a.flowProbes.Load(machineID + "\x00" + status.JobID); ok {
+		select {
+		case waiting.(chan wire.JobStatus) <- status:
+		default:
 		}
-		return
-	}
-	if a.onMachineJobStatus != nil {
-		a.onMachineJobStatus(machineID, status)
 	}
 }

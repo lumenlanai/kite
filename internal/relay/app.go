@@ -668,6 +668,7 @@ type App struct {
 	controlJobExtensions     []func(schedule.Budget) schedule.Job
 	onMachineJobStatus       func(string, wire.JobStatus)
 	flowProbes               sync.Map // machine and job id of a probe -> chan of its answer
+	flowJobs                 flowJobStore
 
 	projectDocuments        projectDocuments
 	acceptancePlans         acceptancePlanCache
@@ -2306,7 +2307,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		}
 	case wire.TypeJobStatus:
 		// 发布机任务的回执与主动上报：按机器 + 任务号合并，按 seq 取最新、终态粘性。
-		a.handleJobStatus(machineID, f)
+		a.routeJobStatus(machineID, f)
 
 	case wire.TypeAgentInstallResult:
 		var result wire.AgentInstallResult

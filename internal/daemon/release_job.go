@@ -132,6 +132,8 @@ type releaseJobMeta struct {
 
 	// CheckoutSync：起任务前把发布 checkout 切到本次提交的记录（没切为空）。
 	CheckoutSync *wire.JobCheckoutSync `json:"checkoutSync,omitempty"`
+	// Tree 是起任务时算好的互斥键（见 treeKey）：重启接回时照用，不按那时的登记表重算。旧记录没有。
+	Tree string `json:"tree,omitempty"`
 
 	// 终态（一旦写入不再改变）。
 	State            string `json:"state,omitempty"`
@@ -144,12 +146,12 @@ type releaseJobMeta struct {
 
 // releaseJobManager 管理本机的发布任务。零值不可用，用 newReleaseJobManager 建。
 type releaseJobManager struct {
-	root         string                           // 任务根目录
-	entries      map[string]string                // 入口名 → 绝对路径
-	checkoutRoot string                           // 专用发布 checkout 根；空 = 不做包含检查（仅测试）
-	ignoredAllow []string                         // 工作树里允许存在的被忽略路径（相对路径前缀，来自 daemon 配置，不读仓内 exclude）
-	boot         atomic.Pointer[func() time.Time] // 开机时间（区分重启导致的任务消失）；零值 = 未知。原子：测试会在任务运行中改时钟
-	envPass      []string                         // 透传给单元的环境变量名白名单（内置白名单之外）
+	root         string                            // 任务根目录
+	entries      atomic.Pointer[map[string]string] // 入口名 → 路径；重连时整份替换
+	checkoutRoot string                            // 专用发布 checkout 根；空 = 不做包含检查（仅测试）
+	ignoredAllow []string                          // 工作树里允许存在的被忽略路径（相对路径前缀，来自 daemon 配置，不读仓内 exclude）
+	boot         atomic.Pointer[func() time.Time]  // 开机时间（区分重启导致的任务消失）；零值 = 未知。原子：测试会在任务运行中改时钟
+	envPass      []string                          // 透传给单元的环境变量名白名单（内置白名单之外）
 	launcher     releaseJobLauncher
 	log          *zap.Logger
 	clock        atomic.Pointer[func() time.Time] // 时钟；用 now() 读、setNow() 换
@@ -172,15 +174,25 @@ func newReleaseJobManager(root string, entries map[string]string, checkoutRoot s
 		log = zap.NewNop()
 	}
 	m := &releaseJobManager{
-		root: root, entries: entries, checkoutRoot: checkoutRoot, envPass: envPass, launcher: launcher, log: log,
+		root: root, checkoutRoot: checkoutRoot, envPass: envPass, launcher: launcher, log: log,
 		poll: releaseJobPollInterval, minTimeout: releaseJobMinTimeout,
 		running: map[string]string{}, jobLocks: map[string]*sync.Mutex{}, rejects: map[string]wire.JobStatus{},
 		done: make(chan struct{}),
 	}
+	m.setEntries(entries)
 	m.setNow(time.Now)
 	m.setBootTime(readBootTime)
 	return m
 }
+
+// registered 读当前登记的入口；setEntries 整份换掉（在跑的任务不受影响）。
+func (m *releaseJobManager) registered() map[string]string {
+	if p := m.entries.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+func (m *releaseJobManager) setEntries(entries map[string]string) { m.entries.Store(&entries) }
 
 // now 读时钟；setNow / setBootTime 换时钟（测试在任务运行中改时间，监视协程同时在读，所以用原子指针）。
 func (m *releaseJobManager) now() time.Time {
@@ -194,7 +206,7 @@ func (m *releaseJobManager) setBootTime(f func() time.Time) { m.boot.Store(&f) }
 
 // Supported 报告本机能否执行发布任务：有登记入口、有任务根目录、有可用的单元启动器。
 func (m *releaseJobManager) Supported() bool {
-	return m != nil && m.launcher != nil && m.root != "" && len(m.entries) > 0
+	return m != nil && m.launcher != nil && m.root != "" && len(m.registered()) > 0
 }
 
 // SetEmitter 注入状态上报出口（RelayLink.emit 的包装）。
@@ -242,9 +254,8 @@ func (m *releaseJobManager) jobDir(id string) string { return filepath.Join(m.ro
 // treeKey 是入口所在的 git 工作树（真实路径）：同一工作树上一次只跑一个任务。演练与发布共用发布机上的专用
 // checkout，一个任务在切提交、跑脚本时，另一个不能同时在同一棵树上动；两个入口指向同一棵树也一样。
 // 取不到工作树（入口不存在、不在 git 里）就按入口名——这样的任务随后会在核对时被拒。
-func (m *releaseJobManager) treeKey(entry string) string {
-	script, ok := m.entries[entry]
-	if !ok {
+func (m *releaseJobManager) treeKey(entry, script string) string {
+	if script == "" {
 		return "entry:" + entry
 	}
 	resolved, err := filepath.EvalSymlinks(script)
@@ -304,7 +315,7 @@ func (m *releaseJobManager) Resume() {
 		}
 		if meta.State == "" {
 			unlock()
-			m.watch(id, meta.Entry)
+			m.watch(id, meta.Entry, meta.Tree)
 			continue
 		}
 		if meta.FinishedAtUnixMs > 0 && m.now().Sub(time.UnixMilli(meta.FinishedAtUnixMs)) > releaseJobRetention {
@@ -360,6 +371,19 @@ func (m *releaseJobManager) Start(req wire.JobStart) wire.JobStatus {
 }
 
 func (m *releaseJobManager) start(req wire.JobStart) wire.JobStatus {
+	// 已有记录的任务号先按记录回答：入口后来被删、本机不再能起新任务，也取得回结果。
+	if m.root != "" && validJobID(req.JobID) {
+		unlock := m.lockJob(req.JobID)
+		defer unlock()
+		// 幂等：同一任务号已存在（含已清理的墓碑）就返回它的当前状态，绝不重跑。
+		if meta, err := m.readMeta(req.JobID); err == nil {
+			m.reconcile(&meta)
+			return m.statusOf(meta, 0, true)
+		}
+		if st, ok := m.recordedReject(req.JobID); ok {
+			return m.withBusy(st)
+		}
+	}
 	if !m.Supported() {
 		return m.transientReject(req, wire.JobRejectUnsupported, "这台电脑不能执行发布任务")
 	}
@@ -371,25 +395,13 @@ func (m *releaseJobManager) start(req wire.JobStart) wire.JobStatus {
 		return m.transientReject(req, code, msg)
 	}
 
-	unlock := m.lockJob(req.JobID)
-	defer unlock()
-
-	// 幂等：同一任务号已存在（含已清理的墓碑）就返回它的当前状态，绝不重跑。
-	if meta, err := m.readMeta(req.JobID); err == nil {
-		m.reconcile(&meta)
-		return m.statusOf(meta, 0, true)
-	}
-	if st, ok := m.recordedReject(req.JobID); ok {
-		return m.withBusy(st)
-	}
-
-	script, ok := m.entries[req.Entry]
+	script, ok := m.registered()[req.Entry]
 	if !ok {
 		return m.persistentReject(req, wire.JobRejectUnknownEntry, "这台电脑没有登记该发布入口")
 	}
 
 	// 先占位再做慢检查：占位让「同一工作树只一个任务」与升级避让门立刻生效，且不必持 m.mu 去碰磁盘 / systemd。
-	tree := m.treeKey(req.Entry)
+	tree := m.treeKey(req.Entry, script) // 与核对、启动用同一份登记
 	m.mu.Lock()
 	for _, t := range m.running {
 		if t == tree {
@@ -427,7 +439,7 @@ func (m *releaseJobManager) start(req wire.JobStart) wire.JobStatus {
 		JobID: req.JobID, Entry: req.Entry, Mode: req.Mode, Version: req.Version, RC: req.RC, To: req.To,
 		Stage: req.Stage, ObserveMinutes: req.ObserveMinutes, ScriptSHA256: req.ScriptSHA256,
 		SourceCommit: req.SourceCommit, Unit: unit, TimeoutSeconds: timeoutSecs,
-		StartedAtUnixMs: m.now().UnixMilli(), CheckoutSync: sync,
+		StartedAtUnixMs: m.now().UnixMilli(), CheckoutSync: sync, Tree: tree,
 	}
 	// 先落盘再起单元：起单元成功但写盘失败会留下查不到的孤儿，反过来最多留下一个 lost 记录。
 	if err := m.writeMeta(&meta); err != nil {
@@ -547,8 +559,10 @@ func (m *releaseJobManager) Status(q wire.JobStatus) wire.JobStatus {
 
 // ── 对账与监视 ─────────────────────────────────────────────────────────────────
 
-func (m *releaseJobManager) watch(id, entry string) {
-	tree := m.treeKey(entry)
+func (m *releaseJobManager) watch(id, entry, tree string) {
+	if tree == "" {
+		tree = m.treeKey(entry, m.registered()[entry])
+	}
 	m.mu.Lock()
 	if _, ok := m.running[id]; ok || m.stopped {
 		m.mu.Unlock()
