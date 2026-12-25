@@ -62,7 +62,7 @@ func TestFlowPreapproval(t *testing.T) {
 					Traffic:    &wire.OpsQuoteTraffic{UnitPerGB: wire.Money{AmountMinor: 50, Currency: "CNY"}, BandwidthMbps: 3}},
 				"serverQuote": gin.H{"prices": gin.H{"currency": "CNY", "diskPerHour": json.Number(disk)}}}
 		case "plan_drop":
-			data = gin.H{"summary": wire.LocalText{EN: "Release"}, "deletes": json.RawMessage(deletes), "deleteGroups": []string{"sg-old"}}
+			data = gin.H{"summary": wire.LocalText{EN: "Release"}, "deletes": json.RawMessage(deletes), "deleteGroups": slices.DeleteFunc([]string{"sg-old"}, func(id string) bool { return !strings.Contains(deletes, id) })}
 		case "report":
 			data = gin.H{"created": []flowCreated{{Kind: "server", ID: "i-old"}}}
 		case "boot":
