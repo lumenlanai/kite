@@ -489,6 +489,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		off := call(third.InstallID, "gate:own-off", "ownops_write", gin.H{})
 		mcpCheck.Equal(t, "failed", off.Status)
 		mcpCheck.Equal(t, "ops_not_allowed", off.Code)
+		mcpCheck.Contains(t, string(off.Result), `"risk":"write","serviceId":"`+third.ServiceID+`"`)
 		_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_services SET read_mode='off' WHERE id=?", third.ServiceID)
 		mcpCheck.NoError(t, err)
 		app.mcp.upstream.outbound.client.Transport = savedTransport

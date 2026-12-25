@@ -1,0 +1,64 @@
+/* 发布应用几个组件共用的样式。颜色只用应用界面令牌。 */
+.release-root { display: grid; grid-template-rows: minmax(0, 1fr); height: 100dvh; padding: 12px clamp(12px, 2vw, 24px) 14px; overflow: hidden; background: var(--k-bg); }
+.release-root .k-main-head { height: 53px; }
+.release-root .k-main-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.release-root .k-main-actions { flex: none; }
+/* 返回在标题左边 */
+.release-back { order: -1; flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--k-text-2); cursor: pointer; }
+.release-back:hover { background: var(--k-surface-2); color: var(--k-text); }
+.release-loading { flex: 1 1 auto; display: grid; place-items: center; color: var(--k-text-3); font-size: 13px; }
+/* 卡片区的高度从一开始就留好：读取中、读不到、停下都不推动下面的历史 */
+.release-cards { flex: none; display: flex; gap: 12px; min-height: 166px; margin: 12px 16px 0; }
+.release-cards > * { flex: 1 1 0; }
+.release-table { flex: 1 1 0; display: flex; flex-direction: column; min-height: 0; padding: 12px 16px 16px; }
+.release-table table { table-layout: fixed; }
+.release-table td { height: 45px; overflow: hidden; font-variant-numeric: tabular-nums; }
+.release-table td > .k-tag { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.release-cut { display: block; min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.release-last { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.release-last .k-tag { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.release-last .k-tag + .release-cut { flex: none; }
+.release-mark { width: 18px; height: 18px; color: var(--k-text-3); }
+.release-mark[data-tone='ok'] { color: var(--k-ok); }
+.release-mark[data-tone='warn'] { color: var(--k-warn); }
+.release-mark[data-tone='bad'] { color: var(--k-bad); }
+.release-mark[data-tone='info'] { color: var(--k-accent); }
+.release-mark[data-look='running'] { animation: release-turn 1.4s linear infinite; }
+@keyframes release-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .release-mark[data-look='running'] { animation: none; } }
+/* 历史：标题行高度固定，切换出现时表不动 */
+.release-past { flex: none; display: flex; align-items: center; gap: 16px; height: 36px; margin-bottom: 8px; }
+.release-past h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.release-past .k-tabs { border-bottom: 0; }
+/* 弹框 */
+.release-wide .k-dialog { width: min(820px, 100%); }
+.release-log { height: min(440px, calc(100dvh - 130px)); padding: 10px 12px; overflow-x: hidden; overflow-y: auto; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-bg); color: var(--k-text-2); font-family: var(--k-mono); font-size: 12px; line-height: 20px; overflow-anchor: none; }
+.release-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.release-line[data-level='error'] { color: var(--k-bad); }
+.release-content { min-height: min(320px, calc(100dvh - 160px)); }
+.release-content ol { margin: 0 0 12px; padding-left: 22px; line-height: 30px; }
+.release-content .k-tag { line-height: 18px; vertical-align: middle; }
+.release-content pre { margin: 6px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--k-surface-2); font-family: var(--k-mono); font-size: 12px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.release-form label { display: block; color: var(--k-text-2); }
+.release-input { display: block; width: 100%; min-height: 34px; margin-top: 4px; padding: 6px 10px; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-bg); color: var(--k-text); font: inherit; }
+.release-answer:not(:empty) { padding-top: 12px; }
+/* 弹框顶边钉住：结果出来时只往下变高 */
+.release-start .k-scrim { align-items: flex-start; padding-top: max(16px, 20vh); }
+.release-answer .is-bad { color: var(--k-bad); }
+.release-answer ul { margin: 6px 0 0; padding-left: 18px; line-height: 24px; }
+@media (max-width: 680px) {
+  .release-root { padding: 0; }
+  .release-root .k-main { border: 0; border-radius: 0; }
+  .release-root .k-main-head { gap: 6px; padding-inline: 12px; }
+  .release-root .k-main-actions .k-btn { padding-inline: 8px; }
+  .release-cards { flex-direction: column; min-height: 0; margin: 10px 12px 0; }
+  .release-cards > * { flex: none; }
+  .release-table { padding: 10px 12px 12px; }
+  .release-table td, .release-table th { padding-inline: 8px; }
+  /* 窄屏：历史只留版本、结果、时间；步骤的状态由图标表示 */
+  .is-history :is(th, td):is(:nth-child(3), :nth-child(5)), .is-steps :is(th, td):is(:nth-child(2), :nth-child(3)) { display: none; }
+  .is-history :is(th, td):nth-child(2) { width: 42% !important; }
+  .is-history :is(th, td):nth-child(4) { width: 32% !important; }
+  .release-table[data-testid='release-products'] :is(th, td):nth-child(3) { display: none; }
+  .release-table[data-testid='release-products'] :is(th, td):nth-child(2) { width: 64% !important; }
+}
