@@ -552,13 +552,13 @@ describe('应用宿主', () => {
 
     // 停下后由本人处理：按钮只照服务端给的；有更新就换内容；被拒后换成最新状态再点才发，应用只知道有没有改动
     const halted = (rev: number, actions: string[]) => run({ rev, state: 'paused', actions, current: { stepId: 'a', label: { zh: '切换版本', en: 'Switch' }, index: 1, total: 1, reason: { zh: '不确定这一步有没有生效', en: 'Unsure' } } })
-    let now = halted(3, ['retry', 'applied', 'not_applied', 'stop'])
+    let now = halted(3, ['retry', 'stop'])
     vi.mocked(flowsApi.run).mockImplementation(async () => now)
     const control = vi.spyOn(flowsApi, 'control').mockImplementationOnce(async () => { now = halted(5, ['applied', 'stop']); throw new FlowApiError('flow_rev_conflict') }).mockResolvedValue(run({ rev: 6, state: 'running' }))
     const buttons = () => [...document.querySelectorAll('.fs-acts button')].map((x) => x.textContent).join()
     const applied = async () => { await settle(() => { vi.advanceTimersByTime(100); return !(q('flow-settle-applied') as HTMLButtonElement).disabled }); await elapse(); q('flow-settle-applied')!.click() }
     const settling = send('flow.settle', { runId: 'rn_1' })
-    await settle(() => buttons() === '已经生效,没有生效,重试,关闭')
+    await settle(() => buttons() === '重试,关闭')
     now = halted(4, ['applied', 'not_applied', 'stop'])
     announceFlowRun({ runId: 'rn_1', rev: 4, state: 'paused' })
     await settle(() => buttons() === '已经生效,没有生效,关闭')

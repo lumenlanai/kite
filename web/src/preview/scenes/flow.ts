@@ -89,7 +89,7 @@ const halted = (label: LocalText, reason: LocalText, actions: FlowRun['actions']
 const switching = L('切换到新版本', 'Switch to the new version')
 const unsure = L('不确定这一步有没有生效', 'We can’t tell if this step took effect')
 const switchPlan = { ...run().plan!, asks: [{ stepId: 'publish', label: switching, risk: 'write', serviceName: 'Sample Cloud', separate: false, preview: { summary: L('修改域名指向', 'Point a domain'), lines: [L('www.example.com 指向 203.0.113.8', 'www.example.com to 203.0.113.8')], previewHash: '' } }] }
-const judging = halted(switching, unsure, ['retry', 'applied', 'not_applied', 'stop'], { plan: switchPlan })
+const judging = halted(switching, unsure, ['applied', 'not_applied', 'stop'], { plan: switchPlan })
 const env: Partial<FlowRun> = { kind: 'environment', versionLabel: '0.54.1-rc1', plan: environmentRun().plan }
 const closing = (stepId: string, label: LocalText, reason: LocalText): FlowRun['steps'][number] => ({ stepId, label, kind: 'tool', state: 'failed', reason, attempt: 2 })
 const lost = L('这一步没有成功', 'This step didn’t succeed')
@@ -132,7 +132,7 @@ const scene: Scene = {
     'settle-none': settling(checked),
     'settle-ended': settling(run({ state: 'succeeded' })),
     // 点下去：刚好变了、没发成功；不点：过 4 秒自己核对出结果
-    'settle-conflict': settling(judging, { ...judging, rev: 3, actions: ['applied', 'not_applied', 'stop'] }, 'flow_rev_conflict'),
+    'settle-conflict': settling(judging, { ...judging, rev: 3, current: { ...judging.current!, stepId: 'notes', label: L('更新发布说明', 'Update the release notes'), index: 3 } }, 'flow_rev_conflict'),
     'settle-failed': settling(judging, judging, 'flow_unavailable'),
     'settle-live': settling(judging, undefined, '', true),
     grant: granting([]),
