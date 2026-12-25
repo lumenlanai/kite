@@ -91,8 +91,7 @@ func TestBotDeliversToGroupDecideAndNotify(t *testing.T) {
 	if len(listed.Items) != 1 || listed.Items[0].Summary != run.Summary || !strings.HasPrefix(listed.Items[0].SummaryText, plainStart) {
 		t.Fatalf("listed runs = %+v", listed.Items)
 	}
-	// 全文没存下：群里先说这句，后面仍是原文。
-	a.groupObjects.store = &botFailingStore{ObjectStore: store, err: fs.ErrPermission, failures: 9}
+	a.groupObjects.store = &botFailingStore{ObjectStore: store, err: fs.ErrPermission, failures: 9} // 全文没存下：群里先说这句，后面仍是原文
 	api.json(http.MethodPost, paths+"/try", map[string]string{"idemKey": "unsaved"}, &try)
 	run, _, err = a.bots.casRun(t.Context(), groupTestOwner, try.Run.RunID, "queued", "running", nil)
 	err = errors.Join(err, a.finishBotRun(t.Context(), run, "delivering", "", longResult, nil, nil, clock.now()))
