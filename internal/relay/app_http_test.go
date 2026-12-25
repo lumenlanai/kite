@@ -174,14 +174,23 @@ func testAppDependencyCalls(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, id, record.AppInstallID)
 	// A name an earlier dependency holds is not taken over by a later one.
-	serveSignedAddonFixture(t, app, "official", "7.0.0", "", addonFixtureOptions{name: "tug", prefix: "skiff", tools: loopToolsFixture})
-	publishLoopApp(t, app, "looptug", "7.1.0", loopDependency("tug", "1.0.0", false), loopDependency("skiff", "1.0.0", true))
+	serveSignedAddonFixture(t, app, "official", "7.0.0", "", addonFixtureOptions{name: "tug", prefix: "skiff",
+		tools: strings.Replace(loopToolsFixture, `{"read"`, `{"reject":{"risk":"read","label":{"en":"Reject"}},"missing":{"risk":"read","label":{"en":"Missing"}},"read"`, 1)})
+	publishLoopApp(t, app, "looptug", "7.1.0", strings.Replace(loopDependency("tug", "1.0.0", false), `"drop"`, `"drop","reject","missing"`, 1), loopDependency("skiff", "1.0.0", true))
 	_, result = installLoopApp(t, web, "looptug", "tug-first", "", "")
 	awaitNamedAddon(t, app, "user-alice", "tug")
 	id = result.Plugin.InstallID
 	awaitAddonActive(t, app, id)
 	first := call("skiff_read", "first")
 	mcpCheck.Equal(t, "done", first.Status, first.Code)
+	mcpCheck.True(t, first.Detail == nil)
+	// A refusal reaches the application in the plugin's own words, whether or
+	// not its code is one of ours, and without the secret in them.
+	for tool, code := range map[string]string{"skiff_reject": "fixture_private_code", "skiff_missing": "not_found"} {
+		refused := call(tool, tool)
+		mcpCheck.Equal(t, code, refused.Code)
+		mcpCheck.Equal(t, &wire.AppCallDetail{Source: "plugin", Message: "fixture error with [REDACTED:api-key]", Field: "items[2].text"}, refused.Detail)
+	}
 }
 
 // An application's settings are one document that it and agents share: writes

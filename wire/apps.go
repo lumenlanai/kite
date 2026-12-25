@@ -282,6 +282,7 @@ const (
 	AppMethodSetViewState      = "ui/set-view-state"
 	AppMethodLogMessage        = "notifications/message"
 	AppMethodNavigate          = "kite/navigate"
+	AppMethodBack              = "kite/back"
 	AppMethodHostOpen          = "kite/host.open"
 	AppMethodPort              = "kite/port"
 )

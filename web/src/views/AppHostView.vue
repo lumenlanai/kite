@@ -71,7 +71,7 @@ function here() {
 const hostOpen = useHostOpen({
   push: (to) => void router.push(to),
   here,
-  app: () => app.value && { installId: app.value.installId, title: app.value.title },
+  app: () => app.value && { installId: app.value.installId, title: app.value.title, canOpen: app.value.plugin.app?.canOpen ?? [] },
 })
 
 function teardown() {
@@ -177,6 +177,13 @@ function context() {
   }
 }
 
+// 应用在自己里面走了几步，记在那一条历史上：浏览器后退、前进、刷新之后仍然对得上。
+// 从别处进来、宿主自己换的地址都没有这个数，按没有上一处算，所以不会退出应用。
+const steps = () => Number(router.options.history.state.appSteps) || 0
+/** 正在退：退完之前再点一次不算，免得多退一步退出应用。 */
+let goingBack: (() => void) | undefined
+onBeforeUnmount(() => goingBack?.())
+
 function onStatus(status: BridgeStatus) {
   if (status === 'ready') { ready.value = true; return }
   card.value = null
@@ -202,7 +209,13 @@ function attach(el: HTMLIFrameElement | null) {
     confirm,
     navigate: (path, query, replace) => {
       const to = { path: `/apps/${a.name}${path === '/' ? '' : path}`, query }
-      void (replace ? router.replace(to) : router.push(to))
+      void (replace ? router.replace({ ...to, state: { appSteps: steps() } }) : router.push({ ...to, state: { appSteps: steps() + 1 } }))
+    },
+    back: (path, query) => {
+      if (goingBack) return
+      if (!steps()) { void router.replace({ path: `/apps/${a.name}${path === '/' ? '' : path}`, query }); return }
+      goingBack = router.afterEach(() => { goingBack?.(); goingBack = undefined })
+      router.back()
     },
     hostOpen: (target, params) => hostOpen.open(target, params),
     openLink,
