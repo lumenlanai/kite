@@ -308,7 +308,7 @@ func TestFlowPreapproval(t *testing.T) {
 		inputs := map[string]string{"version": version, "region": region}
 		var plan wire.FlowPlan
 		post("/v1/flows/"+flow+"/preview", wire.RunInput{Inputs: inputs}, &plan)
-		mcpCheck.True(t, len(plan.Blockers) == 0, plan.Blockers)
+		mcpCheck.True(t, len(plan.Blockers) == 0, version, flow, clock.ms.Load(), plan.Blockers)
 		return wire.RequestRun{FlowID: flow, Inputs: inputs, PlanDigest: plan.PlanDigest, IdempotencyKey: fmt.Sprint("request-", requests)}
 	}
 	ask := func(in wire.RequestRun) wire.FlowRun {
