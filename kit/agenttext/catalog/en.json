@@ -1079,6 +1079,8 @@
   "bot.reason.bot_machine_outdated": "Kite on this computer is too old to run automations. Update it first",
   "bot.reason.process_failed": "The agent stopped with an error",
   "bot.reason.result_missing": "The agent didn't return a result",
+  "bot.reason.result_not_saved": "It finished, but the full text could not be saved. Only the beginning was kept",
+  "bot.reason.result_secret_like": "The result looked like it contained a key or password, so it was not saved",
   "bot.reason.agent_login_required": "The agent on this computer isn't signed in",
   "bot.reason.agent_quota_exhausted": "The agent has used up its allowance",
   "bot.reason.agent_unreachable": "Couldn't reach the agent's service",
