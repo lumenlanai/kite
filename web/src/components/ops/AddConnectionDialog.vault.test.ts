@@ -17,7 +17,7 @@ vi.mock('../../api/mcpServicesApi', async (orig) => {
 })
 vi.mock('../../api/ops', async (orig) => {
   const real = await orig<typeof import('../../api/ops')>()
-  return { ...real, opsApi: { begin: vi.fn(), discard: vi.fn(async () => undefined), activate: vi.fn(), setPolicy: vi.fn(), test: vi.fn(), connect: vi.fn() } }
+  return { ...real, opsApi: { begin: vi.fn(), discard: vi.fn(async () => undefined), activate: vi.fn(), setPolicy: vi.fn(), test: vi.fn(), connect: vi.fn(), catalog: vi.fn() } }
 })
 
 import { McpApiError, mcpApi } from '../../api/mcpServicesApi'
@@ -326,4 +326,33 @@ it('过期的待接入不再被当成可用：连接已启用后关弹框要告�
   expect(w.emitted('connected')).toEqual([['cloudflare']])
   expect(opsApi.discard).not.toHaveBeenCalled() // 已启用的连接不能被当成待接入删掉
   w.unmount()
+})
+
+it('没有现成列表：弹框先出、框内等待；取失败能重试，读不到的照样列出并说明', async () => {
+  const get = vi.mocked(opsApi.catalog)
+  let arrive: (v: { entries: OpsCatalogEntry[]; partial: boolean }) => void = () => {}
+  get.mockReset()
+  get.mockRejectedValueOnce(new Error('offline'))
+  get.mockImplementationOnce(() => new Promise((resolve) => { arrive = resolve }))
+  const w = await mountDialog({ catalog: undefined })
+  expect(q('ops-add-list').getAttribute('data-state')).toBe('failed')
+  await click(q('ops-add-list-retry'))
+  expect(q('ops-add-list').getAttribute('data-state')).toBe('loading')
+  arrive({ entries: [cloudflare, { ...aliyun, unread: true }], partial: true })
+  await flushPromises()
+  const options = [...document.querySelectorAll('[data-testid="ops-cat-option"]')]
+  expect(options.map((o) => [o.querySelector('b')!.textContent, o.textContent!.includes('暂时没读到')])).toEqual([['Cloudflare', false], ['阿里云', true]])
+  expect(q('ops-add-partial').textContent).toContain('有些服务暂时没读到')
+  expect(get).toHaveBeenCalledTimes(2)
+  w.unmount()
+
+  // 换凭据时那家这次没读到：停在原地重试，提交仍替换原连接、权限照旧。
+  const old = conn({ serviceId: 'svc_old', catalogId: 'aliyun', policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' } })
+  get.mockResolvedValueOnce({ entries: [cloudflare, { ...aliyun, unread: true }], partial: false }).mockResolvedValueOnce({ entries: [aliyun], partial: false })
+  vi.mocked(opsApi.begin).mockResolvedValueOnce({ serviceId: 'svc_old' })
+  const again = await mountDialog({ catalog: undefined, preset: 'aliyun', replacement: old })
+  await click(q('ops-add-list-retry'))
+  await click(q('ops-add-vault'))
+  expect(vi.mocked(opsApi.begin).mock.lastCall?.[0]).toMatchObject({ catalogId: 'aliyun', replaceServiceId: 'svc_old', policy: old.policy })
+  again.unmount()
 })

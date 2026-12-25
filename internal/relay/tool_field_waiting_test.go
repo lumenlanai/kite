@@ -82,6 +82,32 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 	if len(selected) != 3 || selected[2].OptionIndex != 2 || selected[0].MenuID != "conv:1:card" {
 		t.Fatalf("only the user's click may reach the computer: %+v", selected)
 	}
+	// 由授权钩子作答的卡：没有菜单帧、帧编号不同或帧里没有可点项时，只有本人点得动。
+	const hookID = wire.ConvPermissionMenuPrefix + "0123456789abcdef0123456789abcdef"
+	cmd = wire.TermMenuSelect{SessionID: "s-q", MenuID: hookID}
+	click, _ = wire.NewFrame(wire.TypeTermMenuSelect, cmd)
+	for name, frame := range map[string]wire.TermMenu{
+		"no frame":   {SessionID: "s-q"},
+		"other card": {SessionID: "s-q", MenuID: wire.ConvPermissionMenuPrefix + "other", Options: []wire.TermMenuOption{{Label: "Yes"}}},
+		"no options": {SessionID: "s-q", MenuID: hookID, Options: []wire.TermMenuOption{}},
+	} {
+		a.noteSessionMenu(frame)
+		for _, origin := range []*wsConn{nil, {delegated: true}, {}} {
+			a.handleWebCommandCtx("userA", "", "", origin, click)
+		}
+		if code := (hostRuntime{a: a}).SelectTermMenuAs("userA", cmd); code != "user_confirmation_required" {
+			t.Fatalf("extension entry, %s: %q", name, code)
+		}
+		reached := 0
+		for _, f := range collectDaemonFrames(dc) {
+			if f.Type == wire.TypeTermMenuSelect {
+				reached++
+			}
+		}
+		if reached != 1 {
+			t.Fatalf("%s: %d clicks reached the computer", name, reached)
+		}
+	}
 }
 
 // Codex 异步提问的转消息正文与原生面板作答同形（单行、带 questionItemId）。

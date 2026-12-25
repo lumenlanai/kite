@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { locale } from '../../i18n'
+import { dismissToast, useToasts } from '../../composables/useToast'
 import { kite } from '../../api/ws'
 import { convKey, useConvStore } from '../../stores/conv'
 import type { ConvItem, ConvQuestion } from '../../wire/events'
@@ -322,5 +323,46 @@ describe('刷新页面', () => {
     // 没有任何一处把存取失败抛出来（Vue 会把未接住的错误打到控制台）。
     const said = [...logged.mock.calls, ...warned.mock.calls].flat().map(String).join('\n')
     expect(said).not.toContain('denied')
+  })
+})
+
+describe('确认卡的提示不占位', () => {
+  const confirm = (menuId: string): ConvItem => ({ id: menuId, seq: 2, kind: 'waiting', turn: 't1', waitKind: 'approval', state: 'open', menuId, prompt: '', detail: 'ls', options: [{ index: 0, label: 'Yes' }, { index: 1, label: 'No' }] })
+  const said = () => useToasts().items.value.map((t) => t.message)
+  const shape = () => w!.get('[data-testid="chat-waiting"]').findAll('*').map((n) => n.element.tagName + n.element.className)
+  const pick = async () => {
+    await w!.get('[data-testid="chat-waiting"] .dc-opt').trigger('click')
+    await flushPromises()
+  }
+  afterEach(() => useToasts().items.value.forEach((t) => dismissToast(t.id)))
+
+  it('没送成走浮层，卡的结构不变', async () => {
+    vi.spyOn(kite, 'sendTermMenuSelect').mockResolvedValue({ result: 'failed', reason: 'answer_taken' })
+    seed([turn, confirm('conv:hook:a')])
+    await mountPane()
+    const before = shape()
+    await pick()
+    expect(said()).toEqual(['这个问题已经有人回答了'])
+    expect(shape()).toEqual(before)
+  })
+
+  it('授权钩子的卡不按时长判失败；被撤掉换上新卡时提示一次没生效', async () => {
+    vi.spyOn(kite, 'sendTermMenuSelect').mockResolvedValue({ result: 'applied' })
+    seed([turn, confirm('conv:hook:a')])
+    await mountPane()
+    await pick()
+    await vi.advanceTimersByTimeAsync(7000)
+    expect(w!.find('[data-testid="chat-waiting-sent"]').exists()).toBe(true)
+    expect(said()).toEqual([])
+    const entries = useConvStore(pinia).entries
+    const show = async (items: ConvItem[]) => {
+      entries[convKey('s1', 'live')] = { ...entries[convKey('s1', 'live')]!, items }
+      await flushPromises()
+    }
+    await show([turn])
+    expect(said()).toEqual([])
+    await show([turn, confirm('conv:2:b')])
+    await show([turn, { ...confirm('conv:2:b'), seq: 3 }])
+    expect(said()).toEqual(['这次选择没有生效，请在新的确认卡上再选一次'])
   })
 })

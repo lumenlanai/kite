@@ -63,7 +63,7 @@ async function verify(width, height, theme, lang) {
   const json = (data) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
   const text = (data) => ({ status: 'done', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } })
   const reply = (name) => ({
-    kite_get_ops_overview: { connections: [connection], catalog: [catalog] }, kite_list_ops_resources: resources,
+    kite_get_ops_overview: { connections: [connection], entries: [catalog] }, kite_list_ops_resources: resources,
     kite_list_ops_calls: { calls: [] }, kite_list_plugins: { plugins: [] }, kite_list_plugin_cards: [],
   }[name] ?? {})
   await page.route('**/apps/*/views/*:open', (route) => route.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))

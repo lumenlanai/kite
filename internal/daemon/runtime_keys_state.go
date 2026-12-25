@@ -259,7 +259,8 @@ func (s *runtimeKeys) environment(ctx context.Context, base []string, p runtimeK
 	r := f.release
 	env := make([]string, 0, len(base)+1)
 	for _, entry := range base {
-		if !strings.HasPrefix(entry, keyEnv+"=") {
+		// DeepSeek 运行包换了变量名时，原名也要剥掉，免得本机那把一起带进去。
+		if !strings.HasPrefix(entry, keyEnv+"=") && (keyEnv != dshSavedKeyEnv || !strings.HasPrefix(entry, "DEEPSEEK_API_KEY=")) {
 			env = append(env, entry)
 		}
 	}

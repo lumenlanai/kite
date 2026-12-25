@@ -51,6 +51,10 @@ type subtaskState struct {
 	procs map[string]*childProcess
 	files map[string]subtaskFile
 	seq   uint64
+
+	// metaMu 单独守 metas（子任务元数据路径 → 派出动作 id），扫目录时持有，不挡过程请求的其它部分。
+	metaMu sync.Mutex
+	metas  map[string]string
 }
 
 // noteSubtaskFile 登记一份 Codex 子线程 rollout（key = agent path）。tail goroutine 在核对完父子关系后调用。
@@ -100,6 +104,12 @@ func (s *ptySession) subtaskProcess(cmd wire.ConvSubtaskRequest) wire.ConvSubtas
 		return reply
 	}
 	vendor, key, ok := s.convProj.SubtaskSource(cmd.ActionID)
+	if !ok {
+		// 前台子任务刚派出、定时读取还没轮到：当场补登记一次。
+		main, _ := s.convSrcPath.Load().(string)
+		s.registerClaudeSubtasks(main)
+		vendor, key, ok = s.convProj.SubtaskSource(cmd.ActionID)
+	}
 	if !ok {
 		reply.Reason = wire.ConvSubtaskProcessNotFound
 		return reply

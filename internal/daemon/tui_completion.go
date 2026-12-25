@@ -136,6 +136,8 @@ type tuiCompletionRecord struct {
 	Detail string `json:"detail,omitempty"`
 	// Background 记录轮次结束后仍在运行的后台工作，来自 Claude Code Stop 的 background_tasks。
 	Background []wire.BackgroundTask `json:"background,omitempty"`
+	// PermissionMode 是 Claude Code Stop 载荷里一轮结束时的权限档（它自己的叫法）。
+	PermissionMode string `json:"permissionMode,omitempty"`
 	// NativeSessionID 只在 Outcome=="native-session" 时有值：OpenCode 2.x 插件交回的根会话 id，
 	// 直接作为这个云鸢会话的 resumeKey（2.x 不再跑 `session list`）。
 	NativeSessionID string `json:"nativeSessionId,omitempty"`
@@ -377,6 +379,7 @@ type tuiCompletionEffort struct {
 	Effort             string
 	Resumed            bool
 	StopFailure        bool // only after probing the executable used by this launch
+	PermissionWait     bool // 确认框由授权钩子作答（permissionWaitEnabled）
 }
 
 // completionInjectArgsWith 为一把 agent TUI 创建私有完成通道，并按 vendor 返回临时注入，
@@ -455,6 +458,11 @@ func completionInjectArgsWith(vendor, daemonBin, sessionID string, oc opencodeFe
 			if events.authOK != "" {
 				hooks[events.notification] = append(hooks[events.notification].([]any), commandHookGroup(withSignal("login-ok"), events.authOK))
 				hooks[events.blockedPermission] = []any{commandHookGroup(withSignal("blocked"), "")}
+				if effort.PermissionWait {
+					hooks[events.blockedPermission] = []any{map[string]any{"hooks": []any{map[string]any{
+						"type": "command", "command": hookCommand(withSignal("permission"), runtime.GOOS), "timeout": permissionHookTimeout,
+					}}}}
+				}
 				hooks[events.preCompact] = []any{commandHookGroup(withSignal("compacting"), "")}
 				hooks[events.blockedQuestion] = []any{commandHookGroup(withSignal("blocked"), "AskUserQuestion")}
 				if effort.StopFailure {
@@ -898,6 +906,13 @@ func runTUIEvent(args []string) int {
 		_ = hookSendTUIEventBody(os.Getenv(waitEventsSocketEnv), os.Getenv(waitEventsSessionEnv), os.Getenv(mcpSessionKeyEnv), *token, record)
 		return 0 // structured content is socket-only; never append it to the event file
 	}
+	if *signal == "permission" {
+		// 先请求接住、再照 blocked 原样走一遍：daemon 在原来的路径开卡之前就知道这一次已被接住。
+		// 决定在最后写出；没接住时什么都不输出。
+		hold := requestPermissionWait(os.Getenv(waitEventsSocketEnv), os.Getenv(waitEventsSessionEnv), os.Getenv(mcpSessionKeyEnv), *token, payload)
+		defer hold.answer(os.Stdout)
+		*signal = "blocked"
+	}
 	if *signal == "blocked" && carrierFor(*vendor) == carrierClaudeTx {
 		// 等你批准的那个调用：工具名与入参交给对话投影，用来把「等批准」的动作从进行中层里让出来。
 		// 它必须赶在批准菜单出现之前到 daemon（所以仍在这个同步钩子里发，不另起异步钩子——异步钩子的进程启动
@@ -1044,6 +1059,7 @@ func normalizeVendorOutcome(vendor, signal string, payload []byte) (tuiCompletio
 			// 它就是本轮末条助手正文；transcript 旁路此刻往往还没读到这一轮，用它会滞后一轮
 			//（真机：成员完成通知里写的是上一轮的回复）。缺省时仍由调用方回落到旁路。
 			LastAssistantMessage string `json:"last_assistant_message"`
+			PermissionMode       string `json:"permission_mode"`
 			// Claude Code 2.1.291 的 Stop 事件可提供 background_tasks（id / type / status / description /
 			// command）：这一轮结束时还在跑的后台命令与子代理。只取类型、状态与简述，命令原文不上行。
 			BackgroundTasks []struct {
@@ -1065,7 +1081,7 @@ func normalizeVendorOutcome(vendor, signal string, payload []byte) (tuiCompletio
 		// Stop payload 没有 per-turn id；同一原始 payload 只在短窗去重，避免两轮恰好同文案被永久吞掉。
 		digest := sha256.Sum256(bytes.TrimSpace(payload))
 		return tuiCompletionRecord{Outcome: "completed", PromptID: event.PromptID, EventID: vendor + ":" + hex.EncodeToString(digest[:]), Code: "completed", Source: "vendor-hook",
-			Message: tuiSummaryText(event.LastAssistantMessage, tuiSummaryMaxRunes), Background: background}, true
+			Message: tuiSummaryText(event.LastAssistantMessage, tuiSummaryMaxRunes), Background: background, PermissionMode: event.PermissionMode}, true
 	case shapeCopilot:
 		var event struct {
 			SessionID  string          `json:"sessionId"`
@@ -1667,6 +1683,7 @@ func (p *ProcSupervisor) reportTUIOutcome(sessionID, vendor string, record tuiCo
 		return err == nil && p.emitTerminal(f)
 	case "", "completed":
 		p.settleFirstTurnTools(sessionID, ident, record.ObservedAtMs)
+		p.observeClaudeStopPermission(observed, vendor, record)
 		return p.reportTUITurnDone(sessionID, vendor, record)
 	case "native-session":
 		changed := p.adoptNativeSessionID(sessionID, vendor, record.NativeSessionID)
@@ -1714,111 +1731,6 @@ func (p *ProcSupervisor) tuiOutcomeTokenLocked(sessionID string, latch *tuiOutco
 		generation = latch.generation
 	}
 	return tuiOutcomeToken{generation: generation, epoch: latch.epoch}
-}
-
-func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, tool, source, detail string, atMs int64, proofs ...*convSignal) bool {
-	vendor = wire.VendorOf(vendor)
-	if blocked {
-		tool = tuiToolName(tool)
-	} else {
-		tool = ""
-	}
-	// First take a signal-time snapshot without nesting the outcome mutex under p.mu. All final
-	// mutations use outcome.mu→p.mu, so no path can invert the lock order while turn.done holds the
-	// per-session latch across an outbox fsync.
-	p.mu.Lock()
-	sess := p.sessions[sessionID]
-	meta, metaOK := p.sessMeta[sessionID]
-	_, tuiOK := sess.(termSession)
-	if sess == nil || !metaOK || !tuiOK || meta.kind == wire.SessionKindShell || wire.VendorOf(meta.vendor) != vendor {
-		p.mu.Unlock()
-		return false
-	}
-	observedSess := sess
-	latch := p.tuiOutcomeLatchLocked(sessionID)
-	token := p.tuiOutcomeTokenLocked(sessionID, latch)
-	p.mu.Unlock()
-
-	latch.mu.Lock()
-	defer latch.mu.Unlock()
-	p.mu.Lock()
-	sess = p.sessions[sessionID]
-	meta, metaOK = p.sessMeta[sessionID]
-	_, tuiOK = sess.(termSession)
-	if sess != observedSess || !metaOK || !tuiOK || meta.kind == wire.SessionKindShell ||
-		wire.VendorOf(meta.vendor) != vendor {
-		p.mu.Unlock()
-		return false
-	}
-	// A successful user input / active transition that linearized after this signal moved epoch.
-	// Do not let a stale blocked observation relight a prompt, or an old active observation clear a
-	// newer blocked phase.
-	if latch.epoch != token.epoch {
-		p.mu.Unlock()
-		return false
-	}
-	prev, had := p.tuiBlocked[sessionID]
-	if source == "workspace-trust" && had && prev.source != source {
-		p.mu.Unlock()
-		return false
-	}
-	if blocked {
-		tool, source = strings.TrimSpace(tool), strings.TrimSpace(source)
-		if latch.claims[token] == tuiOutcomeCompleted {
-			if carrierFor(vendor) == carrierClaudeTx && source == "vendor-hook" {
-				latch.epoch++
-				latch.generation = ""
-				token = tuiOutcomeToken{epoch: latch.epoch}
-			} else {
-				p.mu.Unlock()
-				return false // durable done already owns this exact turn/interaction phase
-			}
-		}
-		if had && prev.outcome == token && prev.tool == tool && prev.source == source {
-			if atMs > prev.atMs {
-				prev.atMs = atMs
-				p.tuiBlocked[sessionID] = prev
-			}
-			p.mu.Unlock()
-			if ps, ok := sess.(*ptySession); ok && len(proofs) > 0 && proofs[0] != nil {
-				ps.acceptConvSignal(vendor, blocked, tool, source, proofs)
-			}
-			return false
-		}
-		if p.tuiBlocked == nil {
-			p.tuiBlocked = make(map[string]tuiBlockedState)
-		}
-		latch.claimLocked(token, tuiOutcomeBlocked)
-		p.tuiBlocked[sessionID] = tuiBlockedState{tool: tool, source: source, atMs: atMs, outcome: token, detail: tuiSummaryText(detail, tuiSummaryMaxRunes)}
-	} else {
-		if !had {
-			p.mu.Unlock()
-			return false
-		}
-		p.clearTUIBlockedLocked(sessionID, latch)
-	}
-	p.mu.Unlock()
-	if ps, ok := sess.(*ptySession); ok && trustedConvSignalSource(vendor, source) {
-		ps.acceptConvSignal(vendor, blocked, tool, source, proofs)
-	}
-	f, err := wire.NewFrame(wire.TypeSessionBlocked, wire.SessionBlocked{
-		SessionID: sessionID, Blocked: blocked, Tool: tool, Source: source,
-		Detail: tuiSummaryText(detail, tuiSummaryMaxRunes),
-	})
-	if err != nil {
-		return false
-	}
-	p.emit(f)
-	p.log.Info("真 TUI 等待用户事件已归一化", zap.String("session", sessionID), zap.String("vendor", vendor),
-		zap.Bool("blocked", blocked), zap.String("tool", tool), zap.String("source", source))
-	return true
-}
-
-func (p *ProcSupervisor) clearTUIBlockedLocked(sessionID string, latch *tuiOutcomeLatch) {
-	p.dropTUIBlockedLocked(sessionID)
-	// A new epoch keeps the older blocked claim intact so earlier completions stay dismissed.
-	latch.epoch++
-	latch.generation = ""
 }
 
 // withTUIInputEpoch linearizes the actual input write with the local interaction epoch. Taking the

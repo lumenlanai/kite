@@ -111,7 +111,10 @@ func (a *App) memberNoticeStale(ctx context.Context, row memberNoticeRow, child 
 				return "no_longer_waiting"
 			}
 		}
-	case sessiontools.EventSessionIdle, sessiontools.EventSessionBackground:
+	case sessiontools.EventSessionIdle, sessiontools.EventSessionBackground, sessiontools.EventSessionStatus:
+		if kind == sessiontools.EventSessionStatus && str("source") != turnErrorSource {
+			return "" // 自述的状态不按轮作废
+		}
 		// 这一轮结束之后成员又开始了新的一轮：这条说的是上一轮。事件里记着结束的那一轮的代际。
 		if g := str("generation"); g != "" && detail[memberTimerExhaustedExtra] == nil && child.Phase == wire.PhaseTurnRunning && child.PhaseGeneration != "" && child.PhaseGeneration != g {
 			return "member_moved_on"

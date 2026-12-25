@@ -79,8 +79,8 @@ func BotTools() []Tool {
 			update, "botId", "rev", "name", "brief", "triggers", "machineId", "agent", "workdir", "deliver"),
 		botToolDefinition(BotPause, "Pause an automation and skip future triggers while paused.", bot(), "botId"),
 		botToolDefinition(BotResume, "Resume an automation from its next scheduled time. "+CodeBotOverLimit+".", bot(), "botId"),
-		botToolDefinition(BotTry, "Run once with the configured limits. The run counts toward monthly cost and runs. "+CodeBotBusy+", "+
-			CodeBotPaused+", "+CodeBotMachineOffline+", "+CodeBotMachineOutdated+", "+CodeBotLimitReached+".",
+		botToolDefinition(BotTry, "Run once with the configured limits. The run counts toward monthly cost and runs. A user-paused automation can still be tried; one paused by its limits cannot. "+CodeBotBusy+", "+
+			CodeBotPaused+", "+CodeBotMachineOffline+", "+CodeBotMachineOutdated+", "+CodeBotOverLimit+", "+CodeBotLimitReached+".",
 			map[string]any{"botId": str(40), "idemKey": str(116)}, "botId"),
 		botToolDefinition(BotDelete, "Delete an automation by botId. The call puts the deletion to the user as a card and replies with decisionId; the result arrives in your conversation, and get_decision also shows it. After the user agrees it is deleted once; if the automation was changed after you asked, the outcome is preview_stale and nothing is deleted. Repeating the same request returns the same card. request_unavailable.",
 			map[string]any{"botId": str(40), "confirmationToken": str(160)}),

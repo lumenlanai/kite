@@ -215,7 +215,7 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 			if method == sessiontools.BotPost || (!sessiontools.BotToolReadOnly(method) && (!ok || !attendedSession(s))) {
 				err = errBotToolNotAllowed
 			} else {
-				result, err = a.callBotService(botCtx, botCaller{owner: owner, subject: "session:" + request.SessionID}, method, request.Arguments)
+				result, err = a.callBotService(withSessionToolAgent(botCtx, localSessionAgent(owner, request.SessionID)), botCaller{owner: owner, subject: "session:" + request.SessionID}, method, request.Arguments)
 			}
 		}
 		a.finishActionToolRequest(originMachine, request, result, err)
