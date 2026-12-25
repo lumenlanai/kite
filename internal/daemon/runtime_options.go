@@ -78,6 +78,8 @@ func startupEffortReason(vendor, requested string) string {
 // One daemon-owned snapshot per process. Ordinary observations are consumed once,
 // for startup correction; subsequent changes require an explicit event.
 type sessionRunOptions struct {
+	// permissionSeenMs 是最近一次读回权限档的时刻，用来挡住晚到的钩子值。
+	permissionSeenMs int64
 	options          wire.RuntimeOptions
 	initialChecked   bool
 	imageConnChanged bool
@@ -140,8 +142,8 @@ var permissionSynonyms = [][]wire.PermissionMode{
 }
 
 // observePermission 记下读回的权限档。启动时的档与读回值同义就用启动时的名字；
-// tracked=false 表示读到了认不出的取值。
-func (p *ProcSupervisor) observePermission(sessionID, live string, tracked bool) {
+// tracked=false 表示读到了认不出的取值。hookAtMs 非零时，早于最近一次读回的值丢弃。
+func (p *ProcSupervisor) observePermission(sessionID, live string, tracked bool, hookAtMs int64) {
 	p.mu.Lock()
 	launched := p.sessMeta[sessionID].permissionMode
 	p.mu.Unlock()
@@ -154,6 +156,13 @@ func (p *ProcSupervisor) observePermission(sessionID, live string, tracked bool)
 	defer p.runtimeOptionsMu.Unlock()
 	state := p.runtimeOptions[sessionID]
 	if state == nil {
+		return
+	}
+	if hookAtMs == 0 {
+		state.permissionSeenMs = time.Now().UnixMilli()
+	} else if hookAtMs > state.permissionSeenMs {
+		state.permissionSeenMs = hookAtMs
+	} else {
 		return
 	}
 	previous := state.options.PermissionTracked

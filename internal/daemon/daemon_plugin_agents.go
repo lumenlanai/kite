@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 
 	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/lib/filetransport"
@@ -66,10 +67,23 @@ func (h daemonPluginHost) RunHeadless(ctx context.Context, call daemonext.Headle
 	if !ok {
 		return false
 	}
+	// 准备失败不挡运行：受管标记随之不成立，照旧用电脑上自己装的那份。
+	_ = prepareManagedLaunch(ctx, vendor)
 	spec := h.l.cfg.AgentSpecFor(vendor)
+	// 受管的那份在这里解析一次：版本判定和下面的启动用同一个程序路径。
+	var managed *managedCmd
+	programBin := spec.Bin
+	if isManagedAgentVendor(vendor) {
+		m, err := managedRuntimeCommand(ctx, vendor)
+		if err != nil {
+			return false
+		}
+		defer func() { _ = m.closeResolutionLock() }()
+		managed, programBin = m, m.launch.Exe
+	}
 	var features headlessFeatures = noHeadlessFeatures{}
 	if usesHeadlessFeatures(vendor) {
-		f, found := agentRows[vendor].headless.features(ctx, spec.Bin)
+		f, found := agentRows[vendor].headless.features(ctx, programBin)
 		if !found || f.refused() {
 			return false
 		}
@@ -95,7 +109,14 @@ func (h daemonPluginHost) RunHeadless(ctx context.Context, call daemonext.Headle
 	if features.waitStart(ctx) != nil {
 		return false
 	}
-	cmd := agentExecCmd(ctx, spec.Bin, append(args, spec.ExtraArgs...))
+	args = append(args, spec.ExtraArgs...)
+	var cmd *exec.Cmd
+	if managed != nil {
+		cmd = managed.Cmd
+		cmd.Args = append(cmd.Args, args...)
+	} else {
+		cmd = agentExecCmd(ctx, spec.Bin, args)
+	}
 	cmd.Dir = call.Dir
 	cmd.Env = envWithPWD(append(withoutDeerlightTaskEnv(os.Environ()), extraEnv...), call.Dir)
 	onLine := call.OnLine
@@ -108,7 +129,7 @@ func (h daemonPluginHost) RunHeadless(ctx context.Context, call daemonext.Headle
 			tracker.read(line)
 		}
 	}
-	done := runCappedProcessStreaming(ctx, cmd, call.Timeout, onLine)
+	done := runCappedProcessStreaming(ctx, cmd, call.Timeout, onLine, managed)
 	return done.startErr == nil && done.exitCode == 0
 }
 

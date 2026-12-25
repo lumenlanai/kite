@@ -136,6 +136,8 @@ type tuiCompletionRecord struct {
 	Detail string `json:"detail,omitempty"`
 	// Background 记录轮次结束后仍在运行的后台工作，来自 Claude Code Stop 的 background_tasks。
 	Background []wire.BackgroundTask `json:"background,omitempty"`
+	// PermissionMode 是 Claude Code Stop 载荷里一轮结束时的权限档（它自己的叫法）。
+	PermissionMode string `json:"permissionMode,omitempty"`
 	// NativeSessionID 只在 Outcome=="native-session" 时有值：OpenCode 2.x 插件交回的根会话 id，
 	// 直接作为这个云鸢会话的 resumeKey（2.x 不再跑 `session list`）。
 	NativeSessionID string `json:"nativeSessionId,omitempty"`
@@ -1044,6 +1046,7 @@ func normalizeVendorOutcome(vendor, signal string, payload []byte) (tuiCompletio
 			// 它就是本轮末条助手正文；transcript 旁路此刻往往还没读到这一轮，用它会滞后一轮
 			//（真机：成员完成通知里写的是上一轮的回复）。缺省时仍由调用方回落到旁路。
 			LastAssistantMessage string `json:"last_assistant_message"`
+			PermissionMode       string `json:"permission_mode"`
 			// Claude Code 2.1.291 的 Stop 事件可提供 background_tasks（id / type / status / description /
 			// command）：这一轮结束时还在跑的后台命令与子代理。只取类型、状态与简述，命令原文不上行。
 			BackgroundTasks []struct {
@@ -1065,7 +1068,7 @@ func normalizeVendorOutcome(vendor, signal string, payload []byte) (tuiCompletio
 		// Stop payload 没有 per-turn id；同一原始 payload 只在短窗去重，避免两轮恰好同文案被永久吞掉。
 		digest := sha256.Sum256(bytes.TrimSpace(payload))
 		return tuiCompletionRecord{Outcome: "completed", PromptID: event.PromptID, EventID: vendor + ":" + hex.EncodeToString(digest[:]), Code: "completed", Source: "vendor-hook",
-			Message: tuiSummaryText(event.LastAssistantMessage, tuiSummaryMaxRunes), Background: background}, true
+			Message: tuiSummaryText(event.LastAssistantMessage, tuiSummaryMaxRunes), Background: background, PermissionMode: event.PermissionMode}, true
 	case shapeCopilot:
 		var event struct {
 			SessionID  string          `json:"sessionId"`
@@ -1667,6 +1670,7 @@ func (p *ProcSupervisor) reportTUIOutcome(sessionID, vendor string, record tuiCo
 		return err == nil && p.emitTerminal(f)
 	case "", "completed":
 		p.settleFirstTurnTools(sessionID, ident, record.ObservedAtMs)
+		p.observeClaudeStopPermission(observed, vendor, record)
 		return p.reportTUITurnDone(sessionID, vendor, record)
 	case "native-session":
 		changed := p.adoptNativeSessionID(sessionID, vendor, record.NativeSessionID)

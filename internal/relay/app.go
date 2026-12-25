@@ -3254,8 +3254,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 			return
 		}
 		a.sessions.NoteConvShape(ev.SessionID, ev)
-		a.log.Warn("relay: 对话记录形态不符", zap.String("session", ev.SessionID), zap.String("vendor", ev.Vendor), zap.String("version", ev.Version),
-			zap.String("recordType", ev.RecordType), zap.String("field", ev.Field), zap.Bool("fatal", ev.Fatal), zap.Int("count", ev.Count))
+		a.logConvShape(ev)
 
 	case wire.TypeTermMenu:
 		// CLI 选项菜单旁路探测帧：同 term.output **只直播不落库**，按会话 owner / scope
