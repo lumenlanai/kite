@@ -668,6 +668,7 @@ type App struct {
 	startLifecycleExtensions []func(context.Context, *lifecycleWorker)
 	controlJobExtensions     []func(schedule.Budget) schedule.Job
 	onMachineJobStatus       func(string, wire.JobStatus)
+	flowJobs                 flowJobStore
 
 	projectDocuments        projectDocuments
 	acceptancePlans         acceptancePlanCache
@@ -2309,12 +2310,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		}
 	case wire.TypeJobStatus:
 		// 发布机任务的回执与主动上报：按机器 + 任务号合并，按 seq 取最新、终态粘性。
-		if a.onMachineJobStatus != nil {
-			var js wire.JobStatus
-			if f.Decode(&js) == nil {
-				a.onMachineJobStatus(machineID, js)
-			}
-		}
+		a.routeJobStatus(machineID, f)
 
 	case wire.TypeAgentInstallResult:
 		var result wire.AgentInstallResult

@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -29,6 +30,32 @@ func checkTrustedReleasePath(resolved string) error {
 			return nil
 		}
 	}
+}
+
+// readPrivateReleaseFile 读只许本人读写的登记文件：不跟随符号链接，属主须是本人、组与其他用户没有任何权限，
+// 父目录链同样须可信。属主与权限按打开后的文件核对，读到的就是核对过的那一份。
+func readPrivateReleaseFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || !fi.Mode().IsRegular() || st.Uid != uint32(os.Getuid()) || fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%s must be a regular file private to its owner (mode 0600)", path)
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	if err := checkTrustedReleasePath(filepath.Join(dir, filepath.Base(path))); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(f, 64<<10))
 }
 
 // checkTrustedGitMeta 核对决定「git 怎么看这棵树」的仓内元数据（.git、config、info/attributes、info/exclude…）：
