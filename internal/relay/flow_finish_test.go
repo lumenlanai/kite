@@ -326,7 +326,7 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	turn(2)
 	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied)
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
-	turn(2)
+	turn(3) // the last check has been read before the clock jumps
 	clock.pass(40 * time.Minute)
 	over(turn(3), wire.FlowRunStopped, "boot", "flaky", "back")
 
