@@ -17,8 +17,7 @@ type AssetSet string
 const (
 	DesktopAssets   AssetSet = "desktop"
 	ReleaseV3Assets AssetSet = "release-v3"
-	// ProgramAssets is what a first install downloads: a self-built site signs these.
-	ProgramAssets AssetSet = "programs"
+	ProgramAssets   AssetSet = "programs" // what a first install downloads: a self-built site signs these
 	ServerAsset              = "kite-server-linux-amd64.tar.gz"
 )
 

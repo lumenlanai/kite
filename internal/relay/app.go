@@ -296,9 +296,7 @@ type App struct {
 	releaseAccess                ext.ReleaseAccess
 	webReleaseGate               releaseGate
 	daemonRelease                *daemonReleaseCheck
-	// installRelease is set only when the site configured its own key. It then replaces
-	// daemonRelease for first installs; updates never read it.
-	installRelease               *daemonReleaseCheck
+	installRelease               *daemonReleaseCheck // only with a site key: replaces daemonRelease for first installs, never for updates
 	restrictedDaemons            restrictedDaemons
 	draftActivity                draftActivity
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）

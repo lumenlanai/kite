@@ -194,7 +194,7 @@ type Config struct {
 	// **从 env 注入，禁硬编码**。空 → 渲染出的脚本会提示「联系管理员」。
 	DaemonReleaseBase string
 	// InstallPublicKey, when set, replaces the built-in key for first-install checks only.
-	InstallPublicKey  ed25519.PublicKey
+	InstallPublicKey ed25519.PublicKey
 
 	// DaemonVersion 是 install 脚本要 pin 的 daemon 版本（如 / -rc2）。
 	// 空 → 脚本走 Release `latest/download`（仅指向最新「正式」Release；RC-only 阶段无正式版
