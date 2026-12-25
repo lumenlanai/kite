@@ -60,6 +60,7 @@ type flowState struct {
 	mu       sync.Mutex
 	driving  map[string]flowDriving
 	wg       sync.WaitGroup
+	news     flowNews
 	prunedAt int64
 }
 

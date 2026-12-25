@@ -330,6 +330,7 @@ describe('应用宿主', () => {
     expect((changed.params!['com.lumenlan.kite/route'] as { query: unknown }).query).toEqual({ q: 'y' })
     // 运行更新：只把服务端列了这个应用的那一次交给它
     for (const id of ['ad_else', 'ad_ops']) announceFlowRun({ runId: id, rev: 2, state: 'paused', installs: [id] })
+    announceFlowRun({ runId: 'ad_ops', rev: 1, state: 'running', installs: ['ad_ops'] }) // 晚到的旧版本
     await settle(() => { vi.advanceTimersByTime(60); return app.inbox.some((m) => m.params?.runs) })
     expect(app.inbox.filter((m) => m.params?.runs).pop()!.params!.runs).toEqual([{ runId: 'ad_ops', rev: 2, state: 'paused' }])
     // 走端口的第二次 load：端口关了，再发的消息没有任何回应

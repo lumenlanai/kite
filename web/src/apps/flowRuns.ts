@@ -25,6 +25,9 @@ export function appRuns() {
       if (!e) { sync++; return true }
       const { installs, ...run } = e
       if (!installId || !installs?.includes(installId)) return false
+      // 到得晚的旧版本不顶掉新的。
+      const had = seen.get(run.runId)
+      if (had && run.rev <= had.rev) return false
       seen.set(run.runId, run)
       return true
     },

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,7 +47,7 @@ func (a *App) flowReadScope(ctx context.Context, who flows.Caller) (flowRunScope
 	if scope.all {
 		return scope, nil
 	}
-	install, err := a.addons.getInstall(ctx, who.InstallID)
+	install, _, _, err := a.appInstallFor(ctx, who.Owner, who.InstallID)
 	if err != nil {
 		return scope, err
 	}
@@ -111,6 +112,7 @@ func (a *App) flowLoad(ctx context.Context, owner string, scope flowRunScope, ru
 // when asked for.
 func (a *App) flowReadRun(ctx context.Context, who flows.Caller, runID string, withPlan bool) (wire.FlowRun, error) {
 	var none wire.FlowRun
+	ctx = withPluginIndex(ctx)
 	scope, err := a.flowReadScope(ctx, who)
 	if err != nil {
 		return none, err
@@ -134,40 +136,60 @@ func (a *App) flowReadRun(ctx context.Context, who flows.Caller, runID string, w
 	if scope.own(r.frozen.App) {
 		view.Actions = flowActionsFor(scope.kind, r.frozen, r.run, r.steps)
 	}
-	current, _, _ := flowCurrentStep(r.frozen.Definition, r.steps)
+	current, _, standing := flowStandsAt(r)
+	def := r.frozen.Definition
+	all := slices.Concat(def.Steps, def.Undo, def.Always)
 	for i := range view.Steps {
 		step := &view.Steps[i]
 		// Why a run stopped before its step did is kept on the run only.
-		if step.Code == "" && step.StepID == current.ID && r.run.State == wire.FlowRunPaused {
+		if standing && step.Code == "" && step.StepID == current.ID {
 			step.Code = r.run.Code
 		}
-		if frozen, ok := flowGroupStep(r.frozen.Definition, wire.FlowGroupSteps, step.StepID); ok {
-			step.Reason, step.Next = a.flowWords(ctx, r, frozen, step.Code)
+		// Step ids are unique across the three lists.
+		if at := slices.IndexFunc(all, func(s wire.FlowStep) bool { return s.ID == step.StepID }); at >= 0 {
+			step.Reason, step.Next = a.flowWords(ctx, r, all[at], step.Code)
 		}
 	}
 	a.flowStanding(ctx, scope, r, &view.FlowRunSummary)
 	return view, nil
 }
 
-// flowStanding fills in what a summary says about a run that has not ended.
-func (a *App) flowStanding(ctx context.Context, scope flowRunScope, r flowSnapshot, out *wire.FlowRunSummary) {
+// flowStandsAt is the step a run that has not ended stands at: the one in
+// progress, else the one that went wrong or was left undone, which a failed
+// cleanup finds among the cleanup steps.
+func flowStandsAt(r flowSnapshot) (wire.FlowStep, flowRunStep, bool) {
 	all := r.frozen.Definition.Steps
 	if flowRunEnded(r.run.State) || len(all) == 0 {
-		return
+		return wire.FlowStep{}, flowRunStep{}, false
 	}
 	step, row, ok := flowCurrentStep(r.frozen.Definition, r.steps)
-	if !ok { // every step is through and the run is cleaning up
-		step = all[len(all)-1]
-		for _, other := range r.steps {
-			if other.Group == wire.FlowGroupSteps && other.StepID == step.ID {
-				row = other
-			}
-		}
+	if ok && r.run.State != wire.FlowRunCleanupFailed {
+		return step, row, true
 	}
+	t := &flowTx{run: r.run, frozen: r.frozen, steps: r.steps}
+	if step, row, ok = flowNoticeAt(t); ok {
+		return step, row, true
+	}
+	// Every step is through and the run is cleaning up.
+	step = all[len(all)-1]
+	if last := t.row(wire.FlowGroupSteps, step.ID); last != nil {
+		row = *last
+	}
+	return step, row, true
+}
+
+// flowStanding fills in what a summary says about a run that has not ended.
+func (a *App) flowStanding(ctx context.Context, scope flowRunScope, r flowSnapshot, out *wire.FlowRunSummary) {
+	step, row, ok := flowStandsAt(r)
+	if !ok {
+		return
+	}
+	// Only the main steps are counted: a cleanup step has index 0.
+	all := r.frozen.Definition.Steps
 	current := &wire.FlowRunCurrent{StepID: step.ID, Label: step.Label, Kind: step.Kind, State: row.State, Code: row.Code,
 		Index: slices.IndexFunc(all, func(s wire.FlowStep) bool { return s.ID == step.ID }) + 1, Total: len(all),
 		Actions: []string{}, ReleaseAt: flowTime(r.run.ReleaseAt)}
-	if current.Code == "" && r.run.State == wire.FlowRunPaused {
+	if current.Code == "" {
 		current.Code = r.run.Code
 	}
 	current.Reason, current.Next = a.flowWords(ctx, r, step, current.Code)
@@ -198,15 +220,20 @@ func (a *App) flowWords(ctx context.Context, r flowSnapshot, step wire.FlowStep,
 	case wire.FlowReasonResourceLost:
 		nextKey = "flow.next.resource_lost"
 	}
-	// The service behind the step, else the one the run pays.
-	service, vendor := "", ""
-	for _, ask := range r.frozen.Plan.Asks {
-		if ask.StepID == step.ID {
-			service = ask.ServiceName
+	// Services go by their plugin's display name, in each language.
+	installed, err := a.pluginIndexFor(ctx, r.run.Owner)
+	if err != nil {
+		installed = nil // the directory may still know the name
+	}
+	named := func(tool *wire.FlowTool) wire.LocalText {
+		if tool == nil || tool.Plugin == "" {
+			return wire.LocalText{}
 		}
-		if ask.Cap != nil && vendor == "" {
-			vendor = ask.ServiceName
+		name, found := a.findPluginName(ctx, installed, tool.Plugin)
+		if !found {
+			return wire.LocalText{}
 		}
+		return name
 	}
 	tool := step.Tool
 	if step.Check != nil {
@@ -214,15 +241,17 @@ func (a *App) flowWords(ctx context.Context, r flowSnapshot, step wire.FlowStep,
 	} else if step.Hold != nil && step.Hold.While != nil {
 		tool = step.Hold.While.Tool
 	}
-	if service == "" && tool != nil {
-		service = tool.Plugin
+	service, vendor := named(tool), wire.LocalText{}
+	// The vendor is the service the run pays.
+	for _, paid := range r.frozen.Definition.Steps {
+		if flowStepCap(paid) != 0 {
+			vendor = named(paid.Tool)
+			break
+		}
 	}
-	params := agenttext.P{"name": service, "vendor": service}
-	if params["vendor"] == "" {
-		params["vendor"] = vendor
-	}
+	params := agenttext.P{}
 	if step.Entry != nil {
-		params["machine"] = a.machineLabel(step.Entry.Machine)
+		params["machine"] = a.machineDisplayName(step.Entry.Machine)
 	}
 	if code == wire.FlowReasonReleaseOverdue {
 		zone, err := a.accountTimezone(ctx, r.run.Owner)
@@ -234,6 +263,11 @@ func (a *App) flowWords(ctx context.Context, r flowSnapshot, step wire.FlowStep,
 	// A sentence never loses its subject: a service nobody named is still "the service".
 	in := func(locale agenttext.Locale, key string) string {
 		named := maps.Clone(params)
+		own, paid := service.ZH, vendor.ZH
+		if locale == agenttext.EN {
+			own, paid = service.EN, vendor.EN
+		}
+		named["name"], named["vendor"] = own, cmp.Or(paid, own)
 		for name, word := range map[string]string{"name": "flow.word.service", "vendor": "flow.word.vendor", "machine": "flow.word.machine"} {
 			if value, _ := named[name].(string); value == "" {
 				named[name] = agenttext.T(locale, word, nil)
@@ -267,6 +301,7 @@ type flowRunQuery struct {
 // confirmed.
 func (a *App) flowListRuns(ctx context.Context, who flows.Caller, q flowRunQuery, after string) (wire.FlowRunPage, error) {
 	page := wire.FlowRunPage{Runs: []wire.FlowRunSummary{}}
+	ctx = withPluginIndex(ctx)
 	scope, err := a.flowReadScope(ctx, who)
 	if err != nil || who.Owner == "" {
 		return page, err

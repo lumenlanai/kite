@@ -886,7 +886,7 @@ export class KiteSocket {
         }
         break
       case 'flow.run':
-        announceFlowRun(f.payload as FlowRunEvent)
+        announceFlowRun((f.payload as FlowRunEvent).missed ? null : (f.payload as FlowRunEvent))
         break
       case 'decision.updated':
         // 待决项变化：pending 插入/更新，其它状态从「等你决定」拿掉，会话页评审卡同步收。

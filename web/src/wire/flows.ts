@@ -1,7 +1,7 @@
 // Release flows and test environments. Mirrors wire/flows.go field by field.
 import type { LocalText, Money, OpsActor, OpsPreview } from './events'
 
-export interface FlowRunEvent { runId: string; rev: number; state: FlowRunState; stepId?: string; installs?: string[] }
+export interface FlowRunEvent { runId: string; rev: number; state: FlowRunState; stepId?: string; installs?: string[]; missed?: boolean }
 
 export type FlowKind = 'release' | 'environment'
 export type FlowStepKind = 'tool' | 'entry' | 'check' | 'hold' | 'confirm'

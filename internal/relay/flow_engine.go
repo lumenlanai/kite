@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,9 @@ func (a *App) repeatedRequest(ctx context.Context, who flows.Caller, runID strin
 		!maps.Equal(view.Plan.Inputs, in.Inputs) || in.NotifySession != "" && view.NotifySession != in.NotifySession {
 		return wire.FlowRun{}, flowRefusal("idempotency_conflict")
 	}
+	if scope, err := a.flowReadScope(ctx, who); err != nil || !scope.own(view.App) {
+		return wire.FlowRun{}, cmp.Or(err, error(flowRefusal(wire.FlowErrNotFound)))
+	}
 	view.Plan = nil
 	return view, nil
 }
@@ -40,6 +44,12 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 	}
 	if in.IdempotencyKey == "" || len(in.IdempotencyKey) > flowRequestKeyBytes {
 		return none, flowRefusal(wire.FlowErrInvalid)
+	}
+	// Who may ask is settled before anything is written. flow_runs lets an
+	// application read other applications' runs, never request them.
+	scope, err := a.flowReadScope(ctx, who)
+	if err != nil {
+		return none, err
 	}
 	store := a.flowStore()
 	if id, err := store.byKey(ctx, who.Owner, in.IdempotencyKey); err == nil {
@@ -59,6 +69,9 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 	frozen, err := a.flow.planner(ctx, who.Owner, wire.RunInput{FlowID: in.FlowID, Version: in.Version, Inputs: in.Inputs})
 	if err != nil {
 		return none, err
+	}
+	if !scope.own(frozen.App) {
+		return none, flowRefusal(wire.FlowErrNotFound)
 	}
 	if len(frozen.Plan.Blockers) != 0 {
 		refused := flowRefusal(wire.FlowErrBlocked)

@@ -17,6 +17,8 @@ type FlowRunEvent struct {
 	// Installs are the installed applications that may see this run. The web
 	// client passes the signal on to these only.
 	Installs []string `json:"installs,omitempty"`
+	// Missed stands alone: a change could not be told, so fetch again.
+	Missed bool `json:"missed,omitempty"`
 }
 
 // Purpose of a flow.
