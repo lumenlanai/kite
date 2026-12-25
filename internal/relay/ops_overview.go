@@ -58,7 +58,7 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 	var items []item
 	for _, svc := range e.services {
 		entry, found := a.opsCatalogEntryFor(ctx, svc)
-		if !found || scope != "" && scope != string(svc.Scope) || pick.only != "" && pick.only != svc.ID {
+		if !found || scope != "" && scope != string(svc.Scope) || pick.only != "" && pick.only != svc.ID || !a.opsConnectable(ctx, svc) {
 			continue
 		}
 		access, binding, err := e.serviceAccess(ctx, svc)

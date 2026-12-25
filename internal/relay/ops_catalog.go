@@ -53,6 +53,18 @@ func opsNeedsConnection(manifest *addon.Manifest) bool {
 	return len(manifest.Servers) > 0 || manifest.CredentialSpec("") != nil || manifest.Connect != nil
 }
 
+// opsConnectable keeps a plugin with nothing to connect, such as the
+// operations app itself, out of the connected services. Every install has a
+// service record, so having one does not tell.
+func (a *App) opsConnectable(ctx context.Context, service mcpService) bool {
+	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	if err != nil {
+		return false
+	}
+	manifest, err := install.manifest()
+	return err == nil && opsNeedsConnection(manifest)
+}
+
 func (a *App) opsViews(ctx context.Context) opsCatalog {
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
