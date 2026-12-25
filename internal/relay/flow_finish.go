@@ -787,7 +787,7 @@ func (p *cleanPass) runningCheck(step wire.FlowStep, before flowCleanStep, row f
 	case reading.code != "":
 		return fail(reading.code)
 	case risk == "write" && write.Code != wire.FlowReasonStepTimedOut && p.book.Redo[step.ID] < flowCheckRedos:
-		return moved(row, func(t *flowTx, row *flowRunStep, book *flowBook) error {
+		return moved(func(t *flowTx, row *flowRunStep, book *flowBook) error {
 			if book.Redo == nil {
 				book.Redo = map[string]int{}
 			}
