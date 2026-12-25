@@ -126,9 +126,6 @@ func (a *App) dependencyStatesFrom(ctx context.Context, member string, m *addon.
 		at, found := index.choose(dep.Plugin, minRank)
 		if !found {
 			out.State, out.Name = "not_in_catalog", a.pluginName(ctx, index, dep.Plugin)
-			if out.Name.EN == dep.Plugin && dep.DisplayName.EN != "" {
-				out.Name = wire.LocalText(dep.DisplayName)
-			}
 			if a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, "") {
 				out.State = "missing"
 			}
