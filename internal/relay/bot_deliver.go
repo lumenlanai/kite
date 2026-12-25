@@ -17,6 +17,7 @@ import (
 
 	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/lib/archivestore"
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -45,8 +46,8 @@ const (
 	botReasonResultSecretLike = "result_secret_like"
 )
 
-// botResultRetryDelays：存储暂时出错（超时、断连、5xx、限流）时的重试间隔；只重写文件，不重跑智能体。
-var botResultRetryDelays = []time.Duration{500 * time.Millisecond, 2 * time.Second}
+// botResultRetry：存储暂时出错（超时、断连、5xx、限流）时一共写三次，间隔 0.5 秒、2 秒；只重写文件，不重跑智能体。
+var botResultRetry = schedule.RetryPolicy{MaxAttempts: 3, InitialInterval: 500 * time.Millisecond, Multiplier: 4}
 
 func (a *App) writeBotResult(ctx context.Context, run botRunRow, text string) (string, error) {
 	// 日志记哪一步、哪类对象、存储返回的错误码；正文、密钥和完整对象键都不进日志（网络与磁盘错误的原文会带键）。
@@ -68,20 +69,16 @@ func (a *App) writeBotResult(ctx context.Context, run botRunRow, text string) (s
 		failed("open_store", errObjectStoreUnavailable)
 		return "", errObjectStoreUnavailable
 	}
-	for retry := 0; ; retry++ {
-		err := a.groupObjects.store.Put(ctx, botResultKey(run), []byte(text), "text/markdown; charset=utf-8")
+	err := schedule.Retry(ctx, "bot.result.write", botResultRetry, func(attempt context.Context) (bool, error) {
+		err := a.groupObjects.store.Put(attempt, botResultKey(run), []byte(text), "text/markdown; charset=utf-8")
 		if err == nil {
-			break
+			return false, nil
 		}
 		failed("write", err)
-		if retry == len(botResultRetryDelays) || !botResultRetryable(err) {
-			return "", err
-		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(botResultRetryDelays[retry]):
-		}
+		return botResultRetryable(err), err
+	})
+	if err != nil {
+		return "", err
 	}
 	return "/v1/bots/" + url.PathEscape(run.BotID) + "/runs/" + url.PathEscape(run.RunID) + "/result", nil
 }
