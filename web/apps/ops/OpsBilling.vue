@@ -7,7 +7,7 @@ import { useOpsState } from './ops'
 
 const ops = useOpsState()
 const billing = computed(() => ops.cur?.billing)
-const code = computed<MessageKey>(() => (billing.value?.status === 'permission_denied' ? 'ops.bill.denied' : billing.value?.status === 'unsupported' ? 'ops.bill.unsupported' : 'ops.bill.unreachable'))
+const code = computed<MessageKey>(() => (ops.cur?.pending ? 'ops.loading' : billing.value?.status === 'permission_denied' ? 'ops.bill.denied' : billing.value?.status === 'unsupported' ? 'ops.bill.unsupported' : 'ops.bill.unreachable'))
 const updated = (iso: string) => {
   const m = Math.round((Date.now() - Date.parse(iso)) / 60000)
   return m < 1 ? t('ops.bill.updatedNow') : t('ops.bill.updated', { n: m })

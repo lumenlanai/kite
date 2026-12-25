@@ -72,14 +72,15 @@ export function useOps(app: KiteApp) {
 
   const sel = ref('all')
   const cur = computed(() => shown.value.find((c) => c.serviceId === sel.value))
-  const attention = computed(() => shown.value.filter((c) => c.health !== 'ok'))
-  const unbilled = computed(() => shown.value.filter((c) => provides(c, 'billing') && c.billing?.status !== 'ok').map((c) => c.name))
+  const reading = computed(() => shown.value.some((c) => c.pending))
+  const attention = computed(() => shown.value.filter((c) => !c.pending && c.health !== 'ok'))
+  const unbilled = computed(() => shown.value.filter((c) => !c.pending && provides(c, 'billing') && c.billing?.status !== 'ok').map((c) => c.name))
   const totals = computed(() => {
     const m = new Map<string, number>()
     for (const c of shown.value) if (c.billing?.status === 'ok' && c.billing.monthToDate) m.set(c.billing.monthToDate.currency, (m.get(c.billing.monthToDate.currency) ?? 0) + c.billing.monthToDate.amountMinor)
     return [...m].map(([currency, amountMinor]) => opsMoney({ currency, amountMinor }))
   })
-  const healthName = (c: OpsConnection) => t(HEALTH_KEY[c.health])
+  const healthName = (c: OpsConnection) => (c.pending ? t('ops.loading') : t(HEALTH_KEY[c.health]))
   const attentionText = computed(() => opsList(attention.value.map((c) => t('ops.sum.item', { name: c.name, health: locale.value === 'en' ? healthName(c).toLowerCase() : healthName(c) }))))
 
   // ── 插件：这一家的来源与「连接卡片」 ──
@@ -186,19 +187,39 @@ export function useOps(app: KiteApp) {
   })
 
   // ── 概况 ──
-  async function load(refresh = false, connectedCatalog?: string) {
+  // 先列出名称，各家各读各的：谁先回谁先显示，一家慢或读不到只影响它自己那一行。
+  let loadSeq = 0
+  async function readOne(serviceId: string, refresh: boolean, mine: number) {
+    let next: OpsConnection | undefined
     try {
-      const view = await call<OpsOverview>('kite_get_ops_overview', { includeCatalog: true, refresh: refresh || undefined })
-      conns.value = view.connections ?? []
+      next = (await call<OpsOverview>('kite_get_ops_overview', { serviceId, refresh: refresh || undefined })).connections?.find((c) => c.serviceId === serviceId)
+    } catch { /* 下面按这一家读不到处理 */ }
+    if (mine !== loadSeq) return
+    conns.value = conns.value.map((c) => (c.serviceId === serviceId ? next ?? { ...c, pending: false, health: 'unreachable' as const, healthCode: undefined } : c))
+    if (sel.value === serviceId && showResources.value && !kindFilter.value) seedResources(cur.value)
+  }
+  async function load(refresh = false, connectedCatalog?: string) {
+    const mine = ++loadSeq
+    const settle = () => {
+      if (showResources.value) { if (!kindFilter.value) seedResources(cur.value) } else void refreshTable()
+    }
+    try {
+      const view = await call<OpsOverview>('kite_get_ops_overview', { includeCatalog: true, probe: false, refresh: refresh || undefined })
+      if (mine !== loadSeq) return
+      const listed = view.connections ?? []
+      // 重读时先留着上次读到的内容，读到新的再换。
+      conns.value = listed.map((c) => (c.pending ? conns.value.find((old) => old.serviceId === c.serviceId) ?? c : c))
       catalog.value = view.catalog ?? catalog.value
       catalogPartial.value = !!view.catalogPartial
       phase.value = 'ready'
-      if (showResources.value) { if (!kindFilter.value) seedResources(cur.value) } else void refreshTable()
-      if (connectedCatalog && conns.value.some((c) => c.catalogId === connectedCatalog && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied'))) {
-        toast(t('ops.line.boundResourcesUnavailable'))
-      }
+      settle()
+      await Promise.all(listed.filter((c) => c.pending).map((c) => readOne(c.serviceId, refresh, mine)))
     } catch {
       if (phase.value !== 'ready') phase.value = 'failed'
+      else settle()
+    }
+    if (connectedCatalog && conns.value.some((c) => c.catalogId === connectedCatalog && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied'))) {
+      toast(t('ops.line.boundResourcesUnavailable'))
     }
   }
 
@@ -263,7 +284,7 @@ export function useOps(app: KiteApp) {
   }
   const healthLine = computed(() => {
     const c = cur.value
-    if (!c || c.health === 'ok') return null
+    if (!c || c.pending || c.health === 'ok') return null
     if (c.health === 'partial' && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied')) {
       return { msg: t(c.resources.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), action: t('ops.line.retry'), run: () => void retryResources(c) }
     }
@@ -284,7 +305,7 @@ export function useOps(app: KiteApp) {
     const [msg, action, run] = text[opsConnectionIssue(c.health, c.healthCode)] ?? ['', '', () => {}]
     return { msg, action, run }
   })
-  const accountLine = (c: OpsConnection) => [c.account, c.scope === 'user' ? t('ops.scope.user') : t('ops.scope.team'), c.egress ? t('ops.via', { name: c.egress.machineName }) : t('ops.viaKite')].filter(Boolean).join(' · ')
+  const accountLine = (c: OpsConnection) => c.pending ? t('ops.loading') : [c.account, c.scope === 'user' ? t('ops.scope.user') : t('ops.scope.team'), c.egress ? t('ops.via', { name: c.egress.machineName }) : t('ops.viaKite')].filter(Boolean).join(' · ')
 
   // ── 权限：连好之后改「允许智能体做什么」 ──
   const policyOpen = ref(false)
@@ -430,7 +451,7 @@ export function useOps(app: KiteApp) {
   }
 
   return reactive({
-    conns, catalog, catalogPartial, phase, busy, shown, notConnected, sel, cur, attention, unbilled, totals, healthName, attentionText,
+    conns, catalog, catalogPartial, phase, busy, shown, notConnected, sel, cur, attention, unbilled, reading, totals, healthName, attentionText,
     curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, resRows, resKinds, resStatus, kindsSeen, calls, loadingMore, tableFailed,
     isTeam, members, kindLabel, resourceTotal, resourceCounts, showResources, hasMore, rowCount,
     healthLine, accountLine, policyOpen, policyBusy,

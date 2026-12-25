@@ -1093,6 +1093,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		prior := client.Transport
 		defer func() { client.Transport = prior }()
 		var resourcesDenied atomic.Bool
+		var asked atomic.Int32
 		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
 			raw, err := io.ReadAll(req.Body)
 			if err != nil {
@@ -1109,6 +1110,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 				req.Body = io.NopCloser(bytes.NewReader(raw))
 				return prior.RoundTrip(req)
 			}
+			asked.Add(1)
 			data := `{"account":"Fixture"}`
 			if input.Params.Name == "list_resources" {
 				if resourcesDenied.Load() {
@@ -1132,6 +1134,21 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			return view.Connections[0]
 		}
 		before := checkHealth("ok", "")
+		// 先列名称、再按连接读：列名称时不向服务商发任何请求。
+		read := func(args string) wire.OpsConnection {
+			t.Helper()
+			value, err := app.callOpsTool(t.Context(), mcpCaller{member: "user-alice", attended: true, via: "web"}, sessiontools.GetOpsOverview, json.RawMessage(args))
+			mcpCheck.NoError(t, err)
+			view := value.(wire.OpsOverview)
+			mcpCheck.Len(t, view.Connections, 1)
+			return view.Connections[0]
+		}
+		askedBefore := asked.Load()
+		named := read(`{"probe":false,"refresh":true}`)
+		mcpCheck.Equal(t, askedBefore, asked.Load(), "listing the connections asked the service")
+		mcpCheck.True(t, named.Pending)
+		mcpCheck.Equal(t, before.Name, named.Name)
+		mcpCheck.Equal(t, "ok", read(`{"serviceId":"`+service.ServiceID+`","refresh":true}`).Health)
 		resourcesDenied.Store(true)
 		after := checkHealth("partial", "ops_permission_denied")
 		mcpCheck.Equal(t, before.Resources.Rows, after.Resources.Rows)

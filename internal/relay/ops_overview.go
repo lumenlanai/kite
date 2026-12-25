@@ -34,7 +34,14 @@ type opsCachedConnection struct {
 	connection wire.OpsConnection
 }
 
-func (a *App) opsOverview(ctx context.Context, member, scope string, refresh bool, who *mcpCaller) (wire.OpsOverview, error) {
+// opsPick narrows an overview so no service waits on another: names lists the
+// connections without asking any service, only asks a single one.
+type opsPick struct {
+	only  string
+	names bool
+}
+
+func (a *App) opsOverview(ctx context.Context, member, scope string, refresh bool, who *mcpCaller, pick opsPick) (wire.OpsOverview, error) {
 	view := wire.OpsOverview{Connections: make([]wire.OpsConnection, 0)}
 	if scope != "" && scope != "user" && scope != "team" && scope != "org" {
 		return view, mcpFailure("mcp_input_invalid", "scope")
@@ -51,7 +58,7 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 	var items []item
 	for _, svc := range e.services {
 		entry, found := a.opsCatalogEntryFor(ctx, svc)
-		if !found || scope != "" && scope != string(svc.Scope) {
+		if !found || scope != "" && scope != string(svc.Scope) || pick.only != "" && pick.only != svc.ID {
 			continue
 		}
 		access, binding, err := e.serviceAccess(ctx, svc)
@@ -73,7 +80,7 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 				}
 				return
 			}
-			view.Connections[i] = a.probeOpsConnection(ctx, member, item.svc, item.binding, item.entry, refresh)
+			view.Connections[i] = a.probeOpsConnection(ctx, member, item.svc, item.binding, item.entry, refresh, pick.names)
 		})
 	}
 	group.Wait()
@@ -144,7 +151,7 @@ func (a *App) opsCatalogCandidate(ctx context.Context, name string) (addonCandid
 	return candidate, a.opsOverlay(candidate.Manifest.OpsEntry(wire.PluginSource(candidate.Release.Source), options[0])), nil
 }
 
-func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry ext.OpsCatalogEntry, refresh bool) wire.OpsConnection {
+func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry ext.OpsCatalogEntry, refresh, namesOnly bool) wire.OpsConnection {
 	key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.version()}
 	cache := &a.mcp.overview
 	now := time.Now()
@@ -157,6 +164,10 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		return view
 	}
 	view := a.opsConnectionView(ctx, member, svc)
+	if namesOnly {
+		view.Pending = true
+		return view
+	}
 	egressOffline := false
 	view.ExpiresAt = rfc3339Milli(connectionDeadline(svc, binding))
 	if svc.EgressMachineID != "" {

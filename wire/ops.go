@@ -78,6 +78,9 @@ type OpsConnection struct {
 	Billing          *OpsBilling          `json:"billing,omitempty"`
 	Resources        *OpsResources        `json:"resources,omitempty"`
 	WriteMode        string               `json:"writeMode"`
+	// Pending marks a connection listed before its service was asked: health,
+	// costs and resources are not known yet.
+	Pending bool `json:"pending,omitempty"`
 }
 
 func (c OpsConnection) MarshalJSON() ([]byte, error) {

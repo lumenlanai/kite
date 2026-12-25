@@ -40,7 +40,7 @@ function fakeHost(query: Record<string, string>): HostLink {
       const args = (body.arguments ?? {}) as Record<string, unknown>
       h.tools.push({ name, args })
       const custom = h.replies[name]
-      if (custom) return ok(custom(args))
+      if (custom) return ok(await custom(args))
       if (name === 'kite_get_ops_overview') return ok({ connections: h.conns, catalog: h.catalog })
       if (name === 'kite_list_ops_resources') return ok(h.conns.find((c) => c.serviceId === args.serviceId)?.resources ?? emptyPage)
       if (name === 'kite_list_ops_calls') return ok({ calls: [] })
@@ -338,7 +338,7 @@ it('从运维页「添加服务」打开连接界面；权限弹框里产生费�
   h.tools = []
   await click(w, '.k-rail-item:not([data-key="all"]):not([data-key^="svc_"]) button')
   expect(h.opens[1]).toEqual({ target: 'ops.connect', catalogId: 'b' })
-  expect(called('kite_get_ops_overview')).toEqual([{ name: 'kite_get_ops_overview', args: { includeCatalog: true, refresh: true } }])
+  expect(called('kite_get_ops_overview')).toEqual([{ name: 'kite_get_ops_overview', args: { includeCatalog: true, probe: false, refresh: true } }])
   h.changed = false
 
   await pick(w, 'a')
@@ -435,5 +435,21 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
   const w = await mountPage()
   await pick(w, 'a')
   expect(h.tools.map((x) => x.name)).toEqual(expect.arrayContaining(['kite_get_ops_overview', 'kite_list_plugins', 'kite_list_ops_calls']))
-  expect(called('kite_get_ops_overview')[0].args).toEqual({ includeCatalog: true })
+  expect(called('kite_get_ops_overview')[0].args).toEqual({ includeCatalog: true, probe: false })
+  w.unmount()
+
+  // 一家一直不回：先列出两家的名称，回了的照常显示，没回的在原位占着，行的顺序和个数不变。
+  h.catalog = [entry('a', 'Cloud A', ['billing', 'resources', 'activity']), entry('b', 'Cloud B', ['billing', 'resources', 'activity'])]
+  h.conns = [conn('a', 'Cloud A'), conn('b', 'Cloud B')]
+  const listed = h.conns.map((c) => ({ ...c, health: '', account: '', billing: undefined, resources: undefined, pending: true }))
+  h.replies.kite_get_ops_overview = (args) => {
+    if (!args.serviceId) return { connections: listed, catalog: h.catalog }
+    return args.serviceId === 'svc_a' ? { connections: [h.conns[0]] } : new Promise(() => {})
+  }
+  const slow = await mountPage()
+  const rows = slow.findAll('[data-testid="ops-tile"]')
+  expect(rows.map((r) => r.find('b').text())).toEqual(['Cloud A', 'Cloud B'])
+  expect(rows[0]!.text()).toContain('¥25')
+  expect(rows[1]!.text()).toContain('正在读取…')
+  slow.unmount()
 })

@@ -50,7 +50,7 @@ func (a *App) getOpsOverview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1", nil)
+	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1", nil, opsPick{})
 	writeOpsReply(c, value, err)
 }
 
@@ -567,6 +567,8 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 			Scope          string `json:"scope"`
 			Refresh        bool   `json:"refresh"`
 			IncludeCatalog bool   `json:"includeCatalog"`
+			Probe          *bool  `json:"probe"`
+			ServiceID      string `json:"serviceId"`
 		}
 		if len(raw) == 0 || string(raw) == "null" {
 			raw = json.RawMessage(`{}`)
@@ -574,12 +576,13 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		if decodeActionArguments(raw, &input) != nil {
 			return nil, bad
 		}
+		pick := opsPick{only: input.ServiceID, names: input.Probe != nil && !*input.Probe}
 		if !input.IncludeCatalog {
-			return a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who)
+			return a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who, pick)
 		}
 		read := make(chan opsCatalog, 1)
 		go func() { read <- a.opsViews(ctx) }()
-		view, err := a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who)
+		view, err := a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who, pick)
 		catalog := <-read
 		if err != nil {
 			return view, err

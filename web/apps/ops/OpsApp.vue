@@ -20,12 +20,17 @@ const ops = useOps(props.app)
 provide(OPS_KEY, ops)
 onMounted(() => void ops.start())
 
-const railSub = computed(() => (ops.totals.length ? t('ops.rail.monthly', { amount: ops.totals.join(' + ') }) : ''))
+// 有费用可报的账号从读取开始就占着这一行，数到了原位换上。
+const railSub = computed(() => {
+  if (ops.totals.length) return t('ops.rail.monthly', { amount: ops.totals.join(' + ') })
+  if (!ops.shown.some((c) => ops.provides(c, 'billing'))) return ''
+  return ops.reading ? t('ops.loading') : '—'
+})
 const title = computed(() => (!ops.shown.length ? t('ops.name') : ops.sel === 'all' ? t('ops.rail.all') : ops.cur?.name ?? t('ops.name')))
 const tabs = computed(() => {
   const c = ops.cur
   const activity = { key: 'activity', label: t('ops.tab.activity') }
-  return c && ops.provides(c, 'resources') ? [{ key: 'resources', label: t('ops.tab.resources'), count: ops.resourceTotal(c.resources) }, activity] : [activity]
+  return c && ops.provides(c, 'resources') ? [{ key: 'resources', label: t('ops.tab.resources'), count: c.pending ? '—' : ops.resourceTotal(c.resources) }, activity] : [activity]
 })
 const memberOptions = computed(() => [{ value: '', label: t('ops.filter.all') }, ...ops.members.map((m) => ({ value: m, label: m }))])
 const kindOptions = computed(() => [{ value: '', label: t('ops.filter.all') }, ...ops.kindsSeen.map((k) => ({ value: k, label: ops.kindLabel(k) }))])
@@ -40,11 +45,11 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
         <KRailHead :title="t('ops.name')" :sub="railSub" :icon="icon" />
         <template v-if="ops.shown.length">
           <KRailGroup :label="t('ops.rail.group.overview')" />
-          <KRailItem value="all" :count="ops.shown.length" :meta="ops.attention.length ? t('ops.rail.attention', { n: ops.attention.length }) : t('ops.rail.allOk')">{{ t('ops.rail.all') }}</KRailItem>
+          <KRailItem value="all" :count="ops.shown.length" :meta="ops.attention.length ? t('ops.rail.attention', { n: ops.attention.length }) : ops.reading ? t('ops.loading') : t('ops.rail.allOk')">{{ t('ops.rail.all') }}</KRailItem>
           <KRailGroup :label="t('ops.rail.group.connected')" :count="ops.shown.length" />
           <KRailItem
-            v-for="c in ops.shown" :key="c.serviceId" :value="c.serviceId" :tag="ops.healthName(c)" :tone="HEALTH_TONE[c.health]"
-            :meta="c.billing?.monthToDate ? t('ops.rail.monthly', { amount: opsMoney(c.billing.monthToDate) }) : c.account"
+            v-for="c in ops.shown" :key="c.serviceId" :value="c.serviceId" :tag="c.pending ? undefined : ops.healthName(c)" :tone="c.pending ? undefined : HEALTH_TONE[c.health]"
+            :meta="c.pending ? t('ops.loading') : c.billing?.monthToDate ? t('ops.rail.monthly', { amount: opsMoney(c.billing.monthToDate) }) : c.account || '—'"
           >{{ c.name }}</KRailItem>
         </template>
         <template v-if="ops.notConnected.length || ops.catalogPartial">
@@ -69,7 +74,7 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
           <span v-if="ops.shown.length && ops.sel === 'all'" class="ops-line" data-testid="ops-summary">
             {{ t('ops.sum.spent') }} <b>{{ ops.totals.join(' + ') || '—' }}</b>{{ unbilledText }}
             <template v-if="ops.attention.length"> · {{ t('ops.sum.attention', { n: ops.attention.length }) }}{{ ops.attentionText }}</template>
-            <template v-else> · {{ t('ops.sum.allOk') }}</template>
+            <template v-else> · {{ ops.reading ? t('ops.loading') : t('ops.sum.allOk') }}</template>
           </span>
           <span v-else-if="ops.cur && !ops.healthLine" class="ops-line" data-testid="ops-account-line">{{ ops.accountLine(ops.cur) }}</span>
           <span v-else-if="ops.cur && ops.healthLine" class="ops-line" :data-h="ops.cur.health" data-testid="ops-health-line">
@@ -78,7 +83,7 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
           </span>
           <template #actions>
             <template v-if="ops.cur">
-              <KTag :tone="HEALTH_TONE[ops.cur.health]" data-testid="ops-health-cap">{{ ops.healthName(ops.cur) }}</KTag>
+              <KTag v-if="!ops.cur.pending" :tone="HEALTH_TONE[ops.cur.health]" data-testid="ops-health-cap">{{ ops.healthName(ops.cur) }}</KTag>
               <KButton v-if="entry" size="sm" data-testid="ops-policy-open" @click="ops.policyOpen = true">{{ t('ops.policy.open') }}</KButton>
               <KButton size="sm" data-testid="ops-settings" @click="ops.settings(ops.cur)">{{ t('ops.settings') }}</KButton>
             </template>
@@ -101,8 +106,9 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
             <!-- 全部：各家一格 -->
             <div v-if="ops.sel === 'all'" class="ops-tiles" data-testid="ops-all-tiles">
               <div v-for="c in ops.shown" :key="c.serviceId" class="ops-tile" role="button" tabindex="0" data-testid="ops-tile" @click="ops.choose(c.serviceId)" @keydown.enter="ops.choose(c.serviceId)">
-                <div class="ops-tile-h"><b>{{ c.name }}</b><KTag small :tone="HEALTH_TONE[c.health]">{{ ops.healthName(c) }}</KTag></div>
-                <div v-if="c.billing?.status === 'ok'" class="ops-tile-v">{{ t('ops.rail.monthly', { amount: opsMoney(c.billing.monthToDate) }) }}<small>{{ t('ops.tile.balance', { amount: opsMoney(c.billing.balance) }) }}</small></div>
+                <div class="ops-tile-h"><b>{{ c.name }}</b><KTag v-if="!c.pending" small :tone="HEALTH_TONE[c.health]">{{ ops.healthName(c) }}</KTag></div>
+                <div v-if="c.pending" class="ops-tile-v k-dim">{{ t('ops.loading') }}</div>
+                <div v-else-if="c.billing?.status === 'ok'" class="ops-tile-v">{{ t('ops.rail.monthly', { amount: opsMoney(c.billing.monthToDate) }) }}<small>{{ t('ops.tile.balance', { amount: opsMoney(c.billing.balance) }) }}</small></div>
                 <div v-else-if="ops.provides(c, 'billing')" class="ops-tile-v k-dim">{{ c.billing?.status === 'permission_denied' ? t('ops.tile.costDenied') : t('ops.tile.costDown') }}<small v-if="ops.provides(c, 'resources')">{{ t('ops.tile.resources', { n: ops.resourceTotal(c.resources) }) }}</small></div>
                 <div v-else-if="ops.provides(c, 'resources')" class="ops-tile-v k-dim">{{ t('ops.tile.resources', { n: ops.resourceTotal(c.resources) }) }}</div>
                 <div v-else class="ops-tile-v k-dim">{{ c.account }}</div>
@@ -146,8 +152,8 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
 .ops-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; max-height: 240px; overflow-y: auto; }
 .ops-tile { padding: 12px 14px; border: var(--k-bw) solid var(--k-line); border-radius: 12px; background: var(--k-surface); cursor: pointer; }
 .ops-tile:hover { border-color: var(--k-accent-soft); }
-.ops-tile-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ops-tile-v { display: flex; flex-direction: column; margin-top: 8px; font-size: 15px; font-weight: 600; }
+.ops-tile-h { display: flex; min-height: 20px; align-items: center; justify-content: space-between; gap: 8px; }
+.ops-tile-v { display: flex; flex-direction: column; min-height: 44px; margin-top: 8px; font-size: 15px; font-weight: 600; }
 .ops-tile-v small { font-size: 12px; font-weight: 400; color: var(--k-text-3); }
 .ops-tile-note { min-height: 20px; margin: 4px 0 0; color: var(--k-warn); font-size: 12px; }
 .ops-filter { display: inline-flex; align-items: center; gap: 6px; color: var(--k-text-3); font-size: 12px; }
