@@ -653,6 +653,11 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		appID := builtinInstall.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
+		granted := web.Request(http.MethodPost, "/v1/plugins/"+appID+":set-permissions", gin.H{"choices": gin.H{"ops_view": "allow", "ops_act": "allow"}})
+		mcpCheck.Equal(t, http.StatusOK, granted.Code, granted.Body.String())
+		allowWrites := web.Request(http.MethodPatch, "/v1/ops/connections/"+installed.Plugin.ServiceID+"/policy", gin.H{"idempotencyKey": "app-c3-direct",
+			"policy": gin.H{"read": "direct", "write": "direct", "cost": "ask", "delete": "ask", "unrated": "ask"}})
+		mcpCheck.Equal(t, http.StatusOK, allowWrites.Code, allowWrites.Body.String())
 		call := func(key, name string, args map[string]any) wire.AppCallReply {
 			t.Helper()
 			raw, err := json.Marshal(args)
@@ -1184,6 +1189,8 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		appID := builtin.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
 		web := relaytestHTTP(router, "alice")
+		granted := web.Request(http.MethodPost, "/v1/plugins/"+appID+":set-permissions", gin.H{"choices": gin.H{"ops_view": "allow"}})
+		mcpCheck.Equal(t, http.StatusOK, granted.Code, granted.Body.String())
 		call := func(key, name string) wire.AppCallReply {
 			t.Helper()
 			res := web.Request(http.MethodPost, "/v1/apps/"+appID+"/calls", wire.AppCallRequest{
@@ -1201,7 +1208,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		}
 		auditCount := func() int { return len(app.audit.Query(AuditQuery{Kind: "app.call_undeclared", Limit: 100})) }
 		beforeCalls, beforeAudit := countAppCalls(), auditCount()
-		undeclared := call("app:undeclared", "kite_get_ops_call")
+		undeclared := call("app:undeclared", "kite_set_ops_policy")
 		mcpCheck.Equal(t, "failed", undeclared.Status)
 		mcpCheck.Equal(t, wire.AppErrToolUndeclared, undeclared.Code)
 		mcpCheck.Equal(t, beforeCalls, countAppCalls())

@@ -71,7 +71,7 @@ function here() {
 const hostOpen = useHostOpen({
   push: (to) => void router.push(to),
   here,
-  app: () => app.value && { installId: app.value.installId, title: app.value.title, builtin: app.value.source === 'builtin' },
+  app: () => app.value && { installId: app.value.installId, title: app.value.title },
 })
 
 function teardown() {
@@ -154,7 +154,8 @@ const ERR_KEYS: Record<string, MessageKey> = {
 }
 const errorText = (code: string) => t(ERR_KEYS[code] ?? 'apps.err.generic')
 
-// 自带应用（运维）要在「终端」按钮上写会话数：宿主把每台服务器开着的终端数随上下文给它。
+// 能看运维服务的应用要在「终端」按钮上写会话数：宿主把每台服务器开着的终端数随上下文给它。
+const seesOps = () => app.value?.plugin.permissions.app?.some((p) => p.id === 'ops_view' && p.state === 'allowed') ?? false
 function terminalCounts() {
   const out: Record<string, number> = {}
   for (const tab of dock.openTabs) if (tab.target.kind !== 'device') out[tab.target.serverId] = (out[tab.target.serverId] ?? 0) + 1
@@ -172,7 +173,7 @@ function context() {
     variables: hostStyleVariables(readDocumentThemeVar),
     route: { path: `/${rest.value}`, query },
     size: { width: f?.clientWidth ?? 0, height: f?.clientHeight ?? 0 },
-    ...(app.value?.source === 'builtin' ? { terminals: terminalCounts() } : {}),
+    ...(seesOps() ? { terminals: terminalCounts() } : {}),
   }
 }
 

@@ -102,7 +102,7 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 	}
 	var document struct {
 		Index
-		// compat: T-26, T-33. Cores up to 0.51 read only plugins, so releases
+		// compat: T-26, T-33, T-38. Cores up to 0.51 read only plugins, so releases
 		// they cannot install are listed here, keyed by protocol.
 		ProtocolReleases map[string][]Release `json:"protocolReleases"`
 	}
