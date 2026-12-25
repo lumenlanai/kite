@@ -286,13 +286,6 @@ func TestFlowPreapproval(t *testing.T) {
 	drive(id)
 	mcpCheck.Len(t, sent, 0) // stopped after consent
 
-	// A timed step whose tool no longer counts as spending is not sent at all.
-	id = start(first, remove)
-	tools = strings.Replace(tools, `"boot":{"risk":"cost"`, `"boot":{"risk":"write"`, 1)
-	upgrade()
-	stops("no longer a spending tool", id, "boot", wire.FlowReasonPluginChanged)
-	tools = strings.Replace(tools, `"boot":{"risk":"write"`, `"boot":{"risk":"cost"`, 1)
-	upgrade()
 	hourly, disk, deletes, attached, onBoot = 20, "0.097", `[{"kind":"server","name":"new","id":"i-1"}]`, "", nil
 
 	// A release an agent may be allowed to start on its own.
@@ -518,4 +511,10 @@ func TestFlowPreapproval(t *testing.T) {
 	terms.RunID = old.RunID
 	_, _, refusedGrant = grants(web, terms)
 	mcpCheck.Equal(t, []string{wire.FlowErrGrantUnavailable, "fixed_delete"}, []string{refusedGrant.Code, refusedGrant.Reason})
+
+	// A timed step whose tool no longer counts as spending is not sent at all.
+	id = start(first, remove)
+	tools = strings.Replace(tools, `"boot":{"risk":"cost"`, `"boot":{"risk":"write"`, 1)
+	upgrade()
+	stops("no longer a spending tool", id, "boot", wire.FlowReasonPluginChanged)
 }
