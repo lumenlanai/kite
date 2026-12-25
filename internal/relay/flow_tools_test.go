@@ -7,15 +7,15 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/lumenlanai/kite/wire"
-	"sync"
 	"github.com/lumenlanai/kite/internal/relay/flows"
 	"github.com/lumenlanai/kite/internal/relay/relaytest"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // A confirmed run sends only what was confirmed: inside the limits, and
