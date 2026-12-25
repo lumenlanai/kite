@@ -144,12 +144,12 @@ type releaseJobMeta struct {
 
 // releaseJobManager 管理本机的发布任务。零值不可用，用 newReleaseJobManager 建。
 type releaseJobManager struct {
-	root         string                           // 任务根目录
-	entries      map[string]string                // 入口名 → 绝对路径
-	checkoutRoot string                           // 专用发布 checkout 根；空 = 不做包含检查（仅测试）
-	ignoredAllow []string                         // 工作树里允许存在的被忽略路径（相对路径前缀，来自 daemon 配置，不读仓内 exclude）
-	boot         atomic.Pointer[func() time.Time] // 开机时间（区分重启导致的任务消失）；零值 = 未知。原子：测试会在任务运行中改时钟
-	envPass      []string                         // 透传给单元的环境变量名白名单（内置白名单之外）
+	root         string                            // 任务根目录
+	entries      atomic.Pointer[map[string]string] // 入口名 → 路径；重连时整份替换
+	checkoutRoot string                            // 专用发布 checkout 根；空 = 不做包含检查（仅测试）
+	ignoredAllow []string                          // 工作树里允许存在的被忽略路径（相对路径前缀，来自 daemon 配置，不读仓内 exclude）
+	boot         atomic.Pointer[func() time.Time]  // 开机时间（区分重启导致的任务消失）；零值 = 未知。原子：测试会在任务运行中改时钟
+	envPass      []string                          // 透传给单元的环境变量名白名单（内置白名单之外）
 	launcher     releaseJobLauncher
 	log          *zap.Logger
 	clock        atomic.Pointer[func() time.Time] // 时钟；用 now() 读、setNow() 换
@@ -172,15 +172,25 @@ func newReleaseJobManager(root string, entries map[string]string, checkoutRoot s
 		log = zap.NewNop()
 	}
 	m := &releaseJobManager{
-		root: root, entries: entries, checkoutRoot: checkoutRoot, envPass: envPass, launcher: launcher, log: log,
+		root: root, checkoutRoot: checkoutRoot, envPass: envPass, launcher: launcher, log: log,
 		poll: releaseJobPollInterval, minTimeout: releaseJobMinTimeout,
 		running: map[string]string{}, jobLocks: map[string]*sync.Mutex{}, rejects: map[string]wire.JobStatus{},
 		done: make(chan struct{}),
 	}
+	m.setEntries(entries)
 	m.setNow(time.Now)
 	m.setBootTime(readBootTime)
 	return m
 }
+
+// registered 读当前登记的入口；setEntries 整份换掉（在跑的任务不受影响）。
+func (m *releaseJobManager) registered() map[string]string {
+	if p := m.entries.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+func (m *releaseJobManager) setEntries(entries map[string]string) { m.entries.Store(&entries) }
 
 // now 读时钟；setNow / setBootTime 换时钟（测试在任务运行中改时间，监视协程同时在读，所以用原子指针）。
 func (m *releaseJobManager) now() time.Time {
@@ -194,7 +204,7 @@ func (m *releaseJobManager) setBootTime(f func() time.Time) { m.boot.Store(&f) }
 
 // Supported 报告本机能否执行发布任务：有登记入口、有任务根目录、有可用的单元启动器。
 func (m *releaseJobManager) Supported() bool {
-	return m != nil && m.launcher != nil && m.root != "" && len(m.entries) > 0
+	return m != nil && m.launcher != nil && m.root != "" && len(m.registered()) > 0
 }
 
 // SetEmitter 注入状态上报出口（RelayLink.emit 的包装）。
@@ -243,7 +253,7 @@ func (m *releaseJobManager) jobDir(id string) string { return filepath.Join(m.ro
 // checkout，一个任务在切提交、跑脚本时，另一个不能同时在同一棵树上动；两个入口指向同一棵树也一样。
 // 取不到工作树（入口不存在、不在 git 里）就按入口名——这样的任务随后会在核对时被拒。
 func (m *releaseJobManager) treeKey(entry string) string {
-	script, ok := m.entries[entry]
+	script, ok := m.registered()[entry]
 	if !ok {
 		return "entry:" + entry
 	}
@@ -383,7 +393,7 @@ func (m *releaseJobManager) start(req wire.JobStart) wire.JobStatus {
 		return m.withBusy(st)
 	}
 
-	script, ok := m.entries[req.Entry]
+	script, ok := m.registered()[req.Entry]
 	if !ok {
 		return m.persistentReject(req, wire.JobRejectUnknownEntry, "这台电脑没有登记该发布入口")
 	}

@@ -30,6 +30,7 @@ func (p frameTestPlugin) Frames() map[wire.Type]ext.FrameHandler {
 
 // 插件登记的帧经 daemon 上行入口送到它手里；第二个插件登记同一种帧，装配当场失败。
 func TestRelayPluginFrameConflict(t *testing.T) {
+	testJobStatusReceivers(t)
 	app := newTestApp()
 	first := frameTestPlugin{name: "first", got: make(chan string, 1)}
 	app.startRelayPlugin(first)

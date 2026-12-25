@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/lumenlanai/kite/wire"
+
+	"go.uber.org/zap"
 )
 
 type recordingReleaseJobLauncher struct {
@@ -29,11 +31,18 @@ func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
 	for _, tc := range []struct {
 		name, wantReject string
 		wantSwitch       bool
+		registry         os.FileMode // 非 0：入口经本机登记文件生效，值是文件权限
 	}{
 		{name: "matching_digest", wantSwitch: true},
 		{name: "digest_mismatch", wantReject: wire.JobRejectDigest, wantSwitch: true},
 		{name: "dirty_checkout", wantReject: wire.JobRejectCheckoutDirty},
 		{name: "rc_mismatch", wantReject: wire.JobRejectRCMismatch},
+		{name: "registered_in_file", wantSwitch: true, registry: 0o600},
+		{name: "file_digest_mismatch", wantReject: wire.JobRejectDigest, wantSwitch: true, registry: 0o600},
+		{name: "file_readable_by_others", wantReject: wire.JobRejectUnsupported, registry: 0o644},
+		{name: "file_entry_outside_root", wantReject: wire.JobRejectUnsupported, registry: 0o600},
+		{name: "file_is_symlink", wantReject: wire.JobRejectUnsupported, registry: 0o600},
+		{name: "environment_wins", wantSwitch: true, registry: 0o600},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -87,8 +96,36 @@ func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
 			launcher := &recordingReleaseJobLauncher{}
 			manager := newReleaseJobManager(filepath.Join(checkout, "jobs"), map[string]string{"kite": entry}, work, nil, launcher, nil)
 			t.Cleanup(manager.Close)
+			if tc.registry != 0 {
+				conf := t.TempDir()
+				t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(conf, "daemon.env"))
+				env, listed := map[string]string(nil), entry
+				switch tc.name {
+				case "file_entry_outside_root":
+					listed = filepath.Join(conf, "release.sh")
+				case "environment_wins":
+					env, listed = map[string]string{"kite": entry}, filepath.Join(work, "missing.sh")
+				}
+				file := filepath.Join(conf, releaseEntriesFile)
+				if tc.name == "file_is_symlink" {
+					target := filepath.Join(conf, "target.json")
+					if err := os.Symlink(target, file); err != nil {
+						t.Fatal(err)
+					}
+					file = target
+				}
+				if err := os.WriteFile(file, []byte(fmt.Sprintf(`{"kite":%q}`, listed)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(file, tc.registry); err != nil {
+					t.Fatal(err)
+				}
+				manager.setEntries(nil)
+				link := &RelayLink{cfg: &Config{ReleaseEntries: env, ReleaseCheckoutRoot: work}, jobs: manager, log: zap.NewNop()}
+				link.reloadReleaseEntries()
+			}
 			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(rcBody)))
-			if tc.name == "digest_mismatch" {
+			if strings.HasSuffix(tc.name, "digest_mismatch") {
 				digest = fmt.Sprintf("%x", sha256.Sum256([]byte(oldBody)))
 			}
 			status := manager.Start(wire.JobStart{JobID: "rj_checkout", Entry: "kite", Mode: wire.JobModeRehearse,

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/lumenlanai/kite/wire"
@@ -60,32 +61,44 @@ func parseReleaseIgnoredAllow(raw string) ([]string, error) {
 	return out, nil
 }
 
-// initReleaseJobs 在 RelayLink 构造时建任务管理器：没登记入口或没有 systemd 用户单元就保持 nil。
+// initReleaseJobs 在 RelayLink 构造时建任务管理器：本机跑不了发布任务就保持 nil。没登记任何入口时也建，
+// 登记文件在重连时读到即可生效；是否声明能力仍看有没有入口。
 func (l *RelayLink) initReleaseJobs() {
-	if l.cfg == nil || len(l.cfg.ReleaseEntries) == 0 {
+	if l.cfg == nil {
 		return
+	}
+	// 只有登记过入口的电脑才提示为什么不能发布。
+	_, statErr := os.Lstat(releaseEntriesPath())
+	registered := len(l.cfg.ReleaseEntries) > 0 || statErr == nil
+	warn := func(msg string, fields ...zap.Field) {
+		if registered {
+			l.log.Warn(msg, fields...)
+		}
 	}
 	root := releaseJobsRoot(l.cfg)
 	if root == "" {
-		l.log.Warn("发布任务：无法确定任务目录（未找到 conf 路径），本机不作为发布机")
+		warn("发布任务：无法确定任务目录（未找到 conf 路径），本机不作为发布机")
 		return
 	}
 	if l.cfg.ReleaseCheckoutRoot == "" {
-		l.log.Warn("发布任务：无法确定专用发布目录，本机不作为发布机")
+		warn("发布任务：无法确定专用发布目录，本机不作为发布机")
 		return
 	}
 	launcher, err := newSystemdJobLauncher()
 	if err != nil {
-		l.log.Warn("发布任务：本机不能作为发布机", zap.Error(err))
+		warn("发布任务：本机不能作为发布机", zap.Error(err))
 		return
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		l.log.Warn("发布任务：创建任务目录失败，本机不作为发布机", zap.String("dir", root), zap.Error(err))
-		return
+	if registered {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			warn("发布任务：创建任务目录失败，本机不作为发布机", zap.String("dir", root), zap.Error(err))
+			return
+		}
 	}
-	l.jobs = newReleaseJobManager(root, l.cfg.ReleaseEntries, l.cfg.ReleaseCheckoutRoot, l.cfg.ReleaseJobEnv, launcher, l.log)
+	l.jobs = newReleaseJobManager(root, nil, l.cfg.ReleaseCheckoutRoot, l.cfg.ReleaseJobEnv, launcher, l.log)
 	l.jobs.ignoredAllow = l.cfg.ReleaseIgnoredAllow
 	l.jobs.SetEmitter(l.emitJobStatus)
+	l.reloadReleaseEntries()
 }
 
 // startReleaseJobs 在 Run 起点调：接回重启前仍在跑的任务。
@@ -117,6 +130,9 @@ func (l *RelayLink) handleReleaseJobFrame(f wire.Frame) {
 				st = wire.JobStatus{
 					ReqID: req.ReqID, JobID: req.JobID, State: wire.JobStateRejected,
 					RejectCode: wire.JobRejectUnsupported, Message: "这台电脑不能执行发布任务",
+				}
+				if runtime.GOOS != "linux" {
+					st.Message = "发布任务只支持 Linux 电脑"
 				}
 			} else {
 				st = l.jobs.Start(req)

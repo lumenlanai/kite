@@ -1208,6 +1208,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	eventEpoch := l.eventEpoch.Add(1)
 	restartAttempt, restartOutbox := l.restartHelloSnapshot(eventEpoch)
 	l.queueModelsRead()
+	l.reloadReleaseEntries() // 能力声明看登记的入口，须在组 hello 之前
 	l.mu.Lock()
 	l.agents = l.overlayModels(l.agents)
 	l.mu.Unlock()
