@@ -134,7 +134,7 @@ func (b *openCodeFakeTUI) render() {
 	if box == "" {
 		box = "Ask anything..."
 	}
-	screen := "\x1b[2J\x1b[H┃  " + box + "\n┃\n┃  Build  DeepSeek V4.1 Flash Free\n╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n  esc interrupt   ctrl+p commands"
+	screen := "\x1b[2J\x1b[H┃  " + box + "\n┃\n┃  Build  DeepSeek V4.1 Flash Free\n╹" + strings.Repeat("▀", 96) + "\n  esc interrupt   ctrl+p commands"
 	b.ps.emuMu.Lock()
 	_, _ = b.ps.emu.Write([]byte(strings.ReplaceAll(screen, "\n", "\r\n")))
 	b.ps.emuMu.Unlock()
@@ -247,6 +247,7 @@ func TestOpenCodeLeftoverTextIsClearedBeforeRetry(t *testing.T) {
 		sup, ps, b, body, _ := claudeRecordedRig(t, "2.1.330/suggestion-hint")
 		claudeReplayBefore(t, b, "03-paste.raw")
 		b.segments = b.segments[:b.next] // 收下粘贴，但不重画
+		ps.startupSettled()
 		got := sup.deliverOnce(wire.TermDeliver{SessionID: ps.sessionID, DeliveryID: "late", Text: body, Generation: "g-late", Source: "mcp"})
 		if got.Outcome != wire.DeliverFailed || got.Reason != wire.DeliverReasonSubmitNotTaken || !got.Erased {
 			t.Fatalf("Claude 的回执不该变：%+v", got)
