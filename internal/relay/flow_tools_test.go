@@ -74,7 +74,7 @@ func TestFlowPreapproval(t *testing.T) {
 			}
 		case "drop":
 			sent = append(sent, "drop")
-			mcpCheck.NotContains(t, string(request), "sg-old", "a reused group is not handed back to be deleted")
+			mcpCheck.NotContains(t, string(request), "sg-old")
 		}
 		return data
 	})
@@ -226,7 +226,7 @@ func TestFlowPreapproval(t *testing.T) {
 	id, asked, _ := asking()
 	mcpCheck.Len(t, sent, 0)
 	mcpCheck.Equal(t, http.StatusOK, confirm(asked))
-	mcpCheck.Len(t, sent, 0, "answering only records consent")
+	mcpCheck.Len(t, sent, 0) // answering only records consent
 	drive(id)
 	mcpCheck.Equal(t, []string{"boot", "drop"}, slices.Compact(sent), "the engine sends it, once")
 
@@ -245,7 +245,7 @@ func TestFlowPreapproval(t *testing.T) {
 	post("/v1/decisions/"+decision+"/answer", gin.H{"answer": "confirm"}, &gin.H{})
 	control(id, wire.FlowActionStop)
 	drive(id)
-	mcpCheck.Len(t, sent, 0, "stopped after consent")
+	mcpCheck.Len(t, sent, 0) // stopped after consent
 
 	id = start(first, remove)
 	onBoot = func() { control(id, wire.FlowActionPause) }

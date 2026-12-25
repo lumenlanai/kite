@@ -381,11 +381,9 @@ func (a *App) commitOpenOpsCall(ctx context.Context, call opsCall, svc mcpServic
 		if call.Via == "web" && call.ApproverKind == "self" {
 			return nil
 		}
+		var err error
 		cards, err = a.insertOpsCardsTx(ctx, tx, call, svc, preview, approvers)
-		if err != nil {
-			return err
-		}
-		return nil
+		return err
 	})
 	if err != nil && (call.Tool == addonInstallOp || key != "") && mcpDuplicate(err) {
 		err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
