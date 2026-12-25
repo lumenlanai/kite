@@ -100,7 +100,7 @@ func TestFlowPreapproval(t *testing.T) {
 		return plan.PlanDigest
 	}
 	start := func(steps ...string) string {
-		hourly, disk, deletes, sent, onBoot = 20, "0.097", `[{"kind":"server","name":"new","id":"i-1"}]`, nil, nil
+		hourly, disk, deletes, attached, bootError, sent, onBoot = 20, "0.097", `[{"kind":"server","name":"new","id":"i-1"}]`, "", "", nil, nil
 		flow := save(steps...)
 		digest := preview(flow)
 		var run wire.FlowRun
@@ -185,7 +185,6 @@ func TestFlowPreapproval(t *testing.T) {
 		deletes, attached = "["+c.listed+"]", c.attached
 		stops(name, id, "drop", wire.FlowReasonTargetNotOwned, "boot")
 	}
-	attached = ""
 
 	// What a tool says went wrong is in the run's log, without its secrets.
 	id = start(first, remove)
@@ -194,7 +193,6 @@ func TestFlowPreapproval(t *testing.T) {
 	var logged string
 	mcpCheck.NoError(t, app.sqlDB().QueryRowContext(ctx, "SELECT text FROM app_flow_run_events WHERE run_id=? AND level='output'", id).Scan(&logged))
 	mcpCheck.True(t, strings.Contains(logged, "quota exceeded") && !strings.Contains(logged, "CANARY"), logged)
-	bootError = ""
 
 	// Stopping takes back what was made, through the same checks.
 	id = start(first, remove)
@@ -248,6 +246,12 @@ func TestFlowPreapproval(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusOK, confirm(asked))
 	deletes = "[" + mine + `{"kind":"disk","name":"sys","id":"d-1"}]`
 	stops("one more deletion than the card showed", id, "drop", wire.FlowReasonTargetNotOwned, "boot")
+	deletes = "[" + strings.TrimSuffix(mine, ",") + "]"
+	control(id, wire.FlowActionResume)
+	asked, _ = card(id, "drop")
+	mcpCheck.Equal(t, http.StatusOK, confirm(asked))
+	drive(id)
+	mcpCheck.Equal(t, []string{"boot", "drop"}, sent, "each sent once")
 
 	id, _, decision := asking()
 	post("/v1/decisions/"+decision+"/answer", gin.H{"answer": "confirm"}, &gin.H{})
