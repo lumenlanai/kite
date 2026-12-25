@@ -365,7 +365,7 @@ onMounted(() => {
 .bt-detail { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 12px 16px 16px; gap: 8px; }
 .bt-summary { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; color: var(--ink-2); font-size: 12.5px; }
 .bt-summary em { font-style: normal; }
-.bt-brief { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bt-brief { flex: none; margin: 0; color: var(--ink); font-size: 13px; line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bt-runs { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .bt-runs-title { margin: 10px 0 8px; }
 .bt-runrow { grid-template-columns: 104px minmax(0, 1.1fr) 92px 64px 104px minmax(0, 1.6fr); }

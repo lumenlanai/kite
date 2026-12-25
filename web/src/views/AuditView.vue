@@ -556,7 +556,8 @@ button.au-row:hover { background: var(--paper-3); border-color: var(--line-2); c
   .au-intro { flex-basis: 100%; }
   .au-window { margin-left: 0; }
   .au-row { grid-template-columns: 16px minmax(0, 1fr) 64px; }
-  .au-row time, .au-row > :nth-child(4), .au-row > :nth-child(6) { display: none; }
+  /* 按列隐藏：表头的「时间」不是 time 元素，按标签名会漏掉它，把「结果」挤到第二行。 */
+  .au-row > :nth-child(2), .au-row > :nth-child(4), .au-row > :nth-child(6) { display: none; }
   .au-step { padding-left: 28px; }
 }
 </style>

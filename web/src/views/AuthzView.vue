@@ -528,6 +528,7 @@ async function run(key: string, fn: () => Promise<void>) {
   /* 两台电脑的名字独占一行、写全；期限与按钮在下一行。 */
   .mroute {
     grid-column: 1 / -1;
+    overflow: visible;
     white-space: normal;
     overflow-wrap: anywhere;
   }

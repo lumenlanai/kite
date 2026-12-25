@@ -294,6 +294,7 @@ await Promise.all(VIEWS.map(async (view) => { // 四组同时量，一组内逐�
       await item.click()
       await panes(page, 'detail', `${label}-${name}-detail`)
       await page.locator('[data-testid="bot-runs-body"] .bt-run-state').first().waitFor()
+      check(await page.locator('.bt-brief').evaluate((e) => { const line = parseFloat(getComputedStyle(e).lineHeight); return e.clientHeight >= Math.min(2 * line, e.scrollHeight) - 1 }), `${label}-${name}: 说明文字被拦腰裁掉`)
       await fits(page, `${label}-${name}-detail`, '[data-testid="bots-hub"]')
       await back(page, `${label}-${name}-detail`)
     }
@@ -323,6 +324,8 @@ await Promise.all(VIEWS.map(async (view) => { // 四组同时量，一组内逐�
     }
     await page.getByTestId('sec-audit-all').click()
     await page.locator('[data-testid="audit-thread"], [data-testid="audit-record"]').first().waitFor()
+    const heads = await page.locator('.au-row-head > *').evaluateAll((els) => els.filter((e) => e.textContent.trim() && e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().top + e.getBoundingClientRect().height / 2)))
+    check(heads.length > 1 && Math.max(...heads) - Math.min(...heads) <= 2, `${label}-audit: 表头分成了两行 ${heads}`)
     await fits(page, `${label}-audit`, '[data-testid="security-view"]')
     await back(page, `${label}-audit`)
   })
