@@ -75,6 +75,9 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	first := open(`{"ref":"approve"}`)
 	second := open(`{"ref":"approve"}`)
 	mcpCheck.Equal(t, first.CallID, second.CallID)
+	page := fakeWebConn("user-alice", false)
+	app.hub.addWeb(page)
+	defer app.hub.removeWeb(page)
 	callAttempts := func() int {
 		upstream.mu.Lock()
 		defer upstream.mu.Unlock()
@@ -104,6 +107,15 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.Equal(t, 1, success)
 	after := callAttempts()
 	mcpCheck.Equal(t, before+1, after)
+	// Answered in one place, the card closes on every other open page.
+	var closed []string
+	for _, frame := range collectDaemonFrames(page) {
+		var card wire.DecisionView
+		if frame.Type == wire.TypeDecisionUpdated && frame.Decode(&card) == nil {
+			closed = append(closed, card.ID+" "+card.Status)
+		}
+	}
+	mcpCheck.Equal(t, []string{first.DecisionIDs[0] + " answered"}, closed)
 	stored, err := app.opsCalls().get(t.Context(), first.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "succeeded", stored.Status)

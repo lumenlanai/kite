@@ -4,9 +4,10 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
-import { ref, watch } from 'vue'
+import { effectScope, ref, watch } from 'vue'
 import { config } from '../../api/config'
 import { locale } from '../../i18n'
+import { useInboxCount } from '../../composables/useWaitingCount'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
 import { installTestAuth } from '../../test/auth.fixture'
@@ -27,9 +28,10 @@ function view(id: string): DecisionView {
   } as DecisionView
 }
 
-async function open(cards: DecisionView[], down = false) {
+async function open(cards: DecisionView[], down = false, live = false) {
   const store = useDecisionsStore()
   store.loaded = true
+  if (!live) vi.spyOn(store, 'load').mockResolvedValue(undefined)
   vi.spyOn(store, 'reportShown').mockReturnValue(true)
   for (const card of cards) store.applyUpdate(card)
   store.unavailableSources = down ? ['flicker'] : []
@@ -102,6 +104,24 @@ it('lets the edition fold several cards into one: only the deck shrinks, the wai
   folded.value = false
   await flushPromises()
   expect(top()).toEqual(['dc_4', '第 4 张，共 4 张'])
+})
+
+it('follows what happened elsewhere while it was closed or open: a handled card leaves, a new one appears, the badge and the deck agree', async () => {
+  installTestAuth()
+  config.mock = false
+  const ask = (n: number) => ({ id: `dc_${n}`, kind: 'ask', status: 'pending', question: `第 ${n} 件`, asker: { kind: 'agent', name: 'claude' }, createdAt: `2026-11-12T02:0${n}:00Z` }) as DecisionView
+  let server = [ask(2), ask(3)]
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ decisions: server, kinds: ['ask', 'view'] }))))
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    const w = await open([ask(1), ask(2)], false, true)
+    const waiting = effectScope().run(() => useInboxCount())!
+    const seen = () => [useDecisionsStore().deckCards.map((d) => d.id), waiting.value, w.get('[data-testid="waiting-deck-position"]').text().split('共')[1]]
+    await vi.waitFor(() => expect(seen()).toEqual([['dc_2', 'dc_3'], 2, ' 2 张']))
+    server = [ask(3), ask(4), ask(5)]
+    vi.advanceTimersByTime(10_000)
+    await vi.waitFor(() => expect(seen()).toEqual([['dc_3', 'dc_4', 'dc_5'], 3, ' 3 张']))
+  } finally { vi.useRealTimers() }
 })
 
 it('keeps a quote answered here in the deck until it is acknowledged, whichever of the reply and the closing frame lands first', async () => {
