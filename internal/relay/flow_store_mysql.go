@@ -194,18 +194,6 @@ func (s mysqlFlowStore) due(ctx context.Context, now int64, limit int) ([]string
 	})
 }
 
-func (s mysqlFlowStore) events(ctx context.Context, runID string, after int64, limit int) ([]wire.FlowEvent, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT seq,at_ms,step_id,level,text FROM app_flow_run_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?",
-		runID, after, limit)
-	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (wire.FlowEvent, error) {
-		var event wire.FlowEvent
-		var at int64
-		err := row.Scan(&event.Seq, &at, &event.StepID, &event.Level, &event.Text)
-		event.At = flowTime(at)
-		return event, err
-	})
-}
-
 func (s mysqlFlowStore) lastSeq(ctx context.Context, runID string) (int64, error) {
 	var last int64
 	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq),0) FROM app_flow_run_events WHERE run_id=?", runID).Scan(&last)

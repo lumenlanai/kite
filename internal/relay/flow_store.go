@@ -37,7 +37,6 @@ type flowStore interface {
 	update(ctx context.Context, runID string, now int64, change func(*flowTx) error) error
 	// due lists unleased runs with something to move.
 	due(ctx context.Context, now int64, limit int) ([]string, error)
-	events(ctx context.Context, runID string, after int64, limit int) ([]wire.FlowEvent, error)
 	lastSeq(ctx context.Context, runID string) (int64, error)
 	purgeOwner(ctx context.Context, owner string) error
 	prune(ctx context.Context, now int64) error
@@ -190,20 +189,6 @@ func (s *memFlowStore) due(_ context.Context, now int64, limit int) ([]string, e
 		}
 	}
 	return ids, nil
-}
-
-func (s *memFlowStore) events(_ context.Context, runID string, after int64, limit int) ([]wire.FlowEvent, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := []wire.FlowEvent{}
-	if entry, ok := s.runs[runID]; ok {
-		for _, event := range entry.events {
-			if event.Seq > after && len(out) < limit {
-				out = append(out, event)
-			}
-		}
-	}
-	return out, nil
 }
 
 func (s *memFlowStore) lastSeq(_ context.Context, runID string) (int64, error) {
