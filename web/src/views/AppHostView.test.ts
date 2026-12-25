@@ -301,9 +301,14 @@ describe('应用宿主', () => {
     // kite/back：有上一处就退回去，连点只退一步；没有上一处就换成给出的地址，不多出一条历史
     const push = vi.spyOn(router, 'push')
     const goBack = (id: number, path: string, query = {}) => app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/back', params: { fallback: { path, query } } })
+    const leave = vi.spyOn(router, 'back').mockImplementation(() => {}) // 浏览器后退要过一会儿才到
     goBack(121, '/x')
     goBack(122, '/x')
     await app.reply(122)
+    expect(leave).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.fullPath).toBe('/apps/ops/nodes?q=x')
+    leave.mockRestore()
+    router.back()
     await settle(() => router.currentRoute.value.fullPath === '/apps/ops')
     goBack(123, '/x', { q: 'z' })
     await settle(() => router.currentRoute.value.fullPath === '/apps/ops/x?q=z')
