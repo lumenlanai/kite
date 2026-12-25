@@ -34,7 +34,7 @@ const pick = (s: FlowStepView) => { if (s.attempt) emit('step', s.stepId) }
   <div v-else-if="!run" class="release-loading" role="status">{{ t('release.loading') }}</div>
   <template v-else>
     <div class="release-cards"><RunCard :run="run" :kind="run.kind" :source="source" @visit="emit('visit', $event)" /></div>
-    <div class="release-table is-steps" data-testid="release-steplist">
+    <div class="release-table is-steps" :data-state="run.state" data-testid="release-steplist">
       <KTable :columns="columns" :rows="run.steps" row-key="stepId">
         <template #cell-step="{ row }"><span class="release-last"><StepMark :state="row.state" /><span class="release-cut">{{ lt(row.label) }}</span></span></template>
         <template #cell-state="{ row }"><span class="release-cut">{{ t(`release.step.${(row as FlowStepView).state}`) }}</span></template>

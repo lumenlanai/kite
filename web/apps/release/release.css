@@ -26,7 +26,7 @@
 .release-mark[data-state='running'] { animation: release-turn 1.4s linear infinite; }
 @keyframes release-turn { to { transform: rotate(360deg); } }
 /* 暂停时图标不再转 */
-.rc[data-state='paused'] .release-mark { animation: none; }
+:is(.rc, .is-steps)[data-state='paused'] .release-mark { animation: none; }
 @media (prefers-reduced-motion: reduce) { .release-mark[data-state='running'] { animation: none; } }
 /* 弹框 */
 .release-wide .k-dialog { width: min(820px, 100%); }

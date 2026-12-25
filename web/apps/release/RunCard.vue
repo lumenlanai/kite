@@ -81,7 +81,7 @@ async function act(action: FlowAction) {
   .rc { grid-template-rows: 24px 24px 60px 64px; }
   .rc-took { display: none; }
   .rc-note { -webkit-line-clamp: 3; }
-  .rc-foot { flex-direction: column; align-items: stretch; }
+  .rc-foot { flex-direction: column; align-items: stretch; justify-content: flex-end; }
   .rc-links, .rc-acts { height: 28px; margin: 0; }
   .rc-acts { justify-content: flex-end; }
 }
