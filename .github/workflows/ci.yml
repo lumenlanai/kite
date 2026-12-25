@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 12
     strategy:
       fail-fast: false
-      matrix: {part: [frames, key]}
+      matrix: {part: [frames, key, geo]}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -39,4 +39,4 @@ jobs:
           pnpm dev --host 127.0.0.1 --port 5761 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
           for _ in $(seq 1 60); do (exec 3<>/dev/tcp/127.0.0.1/5761) 2>/dev/null && break; sleep 1; done
           export BASE_URL=http://127.0.0.1:5761 GATE_OUT="$RUNNER_TEMP/gate"
-          if [ "${{ matrix.part }}" = frames ]; then timeout 400 node e2e/frame-diag.mjs; else timeout 400 node e2e/ops-connect-credential-geometry.mjs; fi
+          if [ "${{ matrix.part }}" = frames ]; then timeout 400 node e2e/frame-diag.mjs; elif [ "${{ matrix.part }}" = geo ]; then timeout 300 node e2e/app-frame-only.mjs; else timeout 400 node e2e/ops-connect-credential-geometry.mjs; fi
