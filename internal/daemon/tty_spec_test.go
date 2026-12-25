@@ -666,8 +666,7 @@ func TestTTYSpecPermissionHookRegistration(t *testing.T) {
 				} `json:"hooks"`
 			} `json:"hooks"`
 		}
-		raw, err := os.ReadFile(injection.args[slices.Index(injection.args, "--settings")+1])
-		if err != nil || json.Unmarshal(raw, &settings) != nil {
+		if err := json.Unmarshal([]byte(injection.args[slices.Index(injection.args, "--settings")+1]), &settings); err != nil {
 			t.Fatal(err)
 		}
 		hook := settings.Hooks["PermissionRequest"][0].Hooks[0]
