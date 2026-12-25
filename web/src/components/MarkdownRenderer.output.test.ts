@@ -43,6 +43,28 @@ const CORPUS: Record<string, string> = {
   long: Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 行，带一个链接 https://example.com/${i}`).join('\n'),
   hr: '上\n\n---\n\n下',
   emptyish: '   \n\n',
+  // 以下三条的预期是手写的：中文标点紧贴强调符号也要生效；其余写法不受影响。
+  cjkEmphasis: [
+    '**“先核对再安装”，这几步都写进说明了。**我接着做下一步。',
+    '重点是**“先核对再安装”**',
+    '**“引号”**后文',
+    '*先备份。*再升级',
+    '~~旧办法。~~新办法',
+    '先看**《安装说明》**再动手，遇到**「报错」**就停下',
+    '- **先停服务。**再升级\n- 普通项',
+  ].join('\n\n'),
+  cjkEmphasisTable: '| 步骤 | 说明 |\n|---|---|\n| 一 | **先停服务。**再升级 |',
+  emphasisUntouched: [
+    'a*b*c',
+    '2 * 3 * 4',
+    'foo_bar_baz',
+    '_说明。_后文',
+    '`**说明。**后文`',
+    '\\*\\*说明。\\*\\*后文',
+    '"quoted."**bold**',
+    '**"quoted."**bold',
+    '**写到一半。',
+  ].join('\n\n'),
 }
 const MODES = [
   { name: 'chat', props: {} },
