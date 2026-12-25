@@ -12,7 +12,6 @@ import { t } from './i18n'
 import { OPS_KEY, useOps, type Tab } from './ops'
 import OpsBilling from './OpsBilling.vue'
 import OpsCards from './OpsCards.vue'
-import OpsPolicyDialog from './OpsPolicyDialog.vue'
 import OpsTable from './OpsTable.vue'
 
 const props = defineProps<{ app: KiteApp }>()
@@ -70,7 +69,7 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
           <template #actions>
             <template v-if="ops.cur">
               <KTag v-if="!ops.cur.pending" :tone="HEALTH_TONE[ops.cur.health]" data-testid="ops-health-cap">{{ ops.healthName(ops.cur) }}</KTag>
-              <KButton v-if="entry" size="sm" data-testid="ops-policy-open" @click="ops.policyOpen = true">{{ t('ops.policy.open') }}</KButton>
+              <KButton v-if="entry" size="sm" data-testid="ops-policy-open" @click="ops.policy(ops.cur)">{{ t('ops.policy.open') }}</KButton>
               <KButton size="sm" data-testid="ops-settings" @click="ops.settings(ops.cur)">{{ t('ops.settings') }}</KButton>
             </template>
             <KButton variant="primary" size="sm" data-testid="ops-add" @click="ops.connect()">{{ t('ops.add') }}</KButton>
@@ -79,6 +78,9 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
 
         <KFailed v-if="ops.phase === 'failed'" :message="t('ops.loadFailed')" :retry-label="t('ops.retry')" @retry="ops.load()" />
         <div v-else-if="ops.phase === 'loading'" class="ops-loading" role="status">{{ t('ops.loading') }}</div>
+        <KEmpty v-else-if="ops.phase === 'denied'" :title="t('ops.denied.title')" data-testid="ops-denied">
+          <KButton variant="primary" size="sm" data-testid="ops-allow" @click="ops.allow()">{{ t('ops.denied.allow') }}</KButton>
+        </KEmpty>
         <!-- 空态：一个都没连 -->
         <KEmpty v-else-if="!ops.shown.length" :title="t('ops.empty.title')" data-testid="ops-empty">
           <KButton variant="primary" size="sm" data-testid="ops-empty-add" @click="ops.connect()">{{ t('ops.add') }}</KButton>
@@ -114,10 +116,6 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
         </template>
       </KMain>
     </KShell>
-    <OpsPolicyDialog
-      v-if="ops.cur && entry" :open="ops.policyOpen" :name="ops.cur.name" :tools="entry.tools" :policy="ops.cur.policy" :editable="ops.cur.policyEditable !== false"
-      :busy="ops.policyBusy" @close="ops.policyOpen = false" @save="(policy) => ops.cur && ops.savePolicy(ops.cur, policy)"
-    />
     <p v-if="ops.tip" class="ops-tip" role="tooltip" data-testid="ops-terminal-tip">{{ ops.tip }}</p>
     <KToast />
   </div>

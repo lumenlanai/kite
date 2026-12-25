@@ -60,7 +60,6 @@ const replyTo = (name, query) => ({
   kite_get_ops_overview: { connections: [CONN], entries: query.includes('cloudB=1') ? [...CATALOG, CLOUD_B] : CATALOG },
   kite_list_ops_calls: { calls: [] }, kite_list_plugins: { plugins: [PLUGIN] }, kite_list_ops_resources: CONN.resources,
   kite_list_plugin_cards: [{ id: 'o-servers', status: 'ok', data: { value: 12, unit: L('台', '') } }],
-  kite_set_ops_policy: { status: 'succeeded', policy: { ...POLICY, write: 'ask' } },
 }[name] ?? {})
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-3d-apis'] })
 const KEY_LEAK = /\b(?:ops|common|decision|mcp|srv)\.[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_]+)+\b/
@@ -80,7 +79,7 @@ async function session(size, theme, lang, query, body, answer = (call) => replyT
   await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
   await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: opsHtml }))
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
-  await page.route('**/apps/*/calls', async (r) => r.fulfill(json(text(await answer(r.request().postDataJSON())))))
+  await page.route('**/apps/*/calls', async (r) => { const got = await answer(r.request().postDataJSON()); return r.fulfill(json(got.status === 'failed' ? got : text(got))) })
   try {
     await page.goto(`${base}/apps/ops?mock=1&apps=1${query}`, { waitUntil: 'load' })
     await page.frameLocator(T('app-frame')).locator(T('ops-page')).waitFor({ timeout: 60_000 })
@@ -106,11 +105,11 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     const main = async () => ({ rows: await rects(F, T('k-table-row')), bill: await rects(F, T('ops-billing')), rail: await rects(F, T('k-rail-item')), page: await rects(F, T('ops-page')), host: await rects(page, T('app-frame')) })
     const before = await main()
     await F.locator(T('ops-policy-open')).click()
-    await F.locator(T('ops-policy-dialog')).waitFor()
+    await page.locator(T('app-policy-dialog')).waitFor()
     await page.waitForTimeout(400)
     check(same(before, await main()), `${tag} 权限弹框打开后页面主体位置变了（浮层占了位）`)
-    const dlg = (await F.locator(T('ops-policy-dialog')).innerText()).replace(/\s+/g, ' ')
-    const labels = (risk) => F.locator(`${T('ops-policy-dialog')} ${T(`ops-tier-${risk}`)} [role="radio"]`).allInnerTexts()
+    const dlg = (await page.locator(T('app-policy-dialog')).innerText()).replace(/\s+/g, ' ')
+    const labels = (risk) => page.locator(`${T('app-policy-dialog')} ${T(`ops-tier-${risk}`)} [role="radio"]`).allInnerTexts()
     const direct = lang === 'zh' ? '直接执行' : 'Run'
     const [cost, del, write] = [await labels('cost'), await labels('delete'), await labels('write')]
     check(!cost.includes(direct) && !del.includes(direct) && write.includes(direct), `${tag} 档位选项不对：费用 ${cost}｜删除 ${del}｜写入 ${write}`)
@@ -118,16 +117,31 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     const mixed = lang === 'en' ? /[一-鿿]/.test(dlg) : /\b(?:Ask me|Don.t allow|Quote, then|List, then)\b/.test(dlg)
     check(!mixed, `${tag} 权限弹框混语言：${dlg.slice(0, 160)}`)
     await page.screenshot({ path: path.join(out, `policy-${size}-${theme}-${lang}.png`) })
-    await F.locator(`${T('ops-policy-dialog')} ${T('ops-tier-write')} [data-m="ask"]`).click()
-    await F.locator(T('ops-policy-save')).click()
-    await F.locator(T('k-toast')).first().waitFor({ timeout: 8000 })
+    await page.locator(`${T('app-policy-dialog')} ${T('ops-tier-write')} [data-m="ask"]`).click()
+    await page.locator(T('app-policy-save')).click()
+    await page.locator(T('toast')).first().waitFor({ timeout: 8000 })
     await page.waitForTimeout(500)
-    const floating = await F.locator(T('k-toast')).first().evaluate((e) => { for (let n = e; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false })
+    const floating = await page.locator(T('toast')).first().evaluate((e) => { for (let n = e; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false })
     check(floating, `${tag} 保存后的提示不是浮层（没有 fixed 定位的祖先）`)
-    await F.locator(T('ops-policy-dialog')).waitFor({ state: 'hidden', timeout: 8000 })
+    await page.locator(T('app-policy-dialog')).waitFor({ state: 'hidden', timeout: 8000 })
     check(same(before, await main()), `${tag} 保存提示出现后页面主体位置变了`)
     check(!KEY_LEAK.test((await F.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')), `${tag} 运维页漏出文案键`)
   })
+
+  // 没有允许查看：内容换成「去允许」；打开云鸢的权限弹框，页面不动。
+  at(`没有允许查看 ${size}/${theme}/${lang}`)
+  await session(size, theme, lang, '', async (page, tag) => {
+    const F = page.frameLocator(T('app-frame'))
+    await F.locator(T('ops-denied')).waitFor()
+    const place = async () => [await rects(F, T('ops-page')), await rects(F, T('ops-denied')), await rects(F, T('ops-allow')), await rects(page, T('app-frame'))]
+    const before = await place()
+    const words = await F.locator(T('ops-page')).innerText()
+    check(!KEY_LEAK.test(words) && /[一-鿿]/.test(words) === (lang === 'zh'), `${tag} 「没有允许查看」漏文案键或混语言：${words.slice(0, 120)}`)
+    await page.screenshot({ path: path.join(out, `denied-${size}-${theme}-${lang}.png`) })
+    await F.locator(T('ops-allow')).click()
+    await page.locator(T('app-permission-dialog')).waitFor()
+    check(same(before, await place()) && (await overflowOf(page)) <= 0, `${tag} 打开权限弹框后页面位置变了，或横向溢出`)
+  }, () => ({ status: 'failed', code: 'app_permission_required', result: { structuredContent: { permission: 'ops_view' } } }))
 
   // 各家还没回与回来之后：左栏各行与总览各格的位置、大小不变。
   at(`逐家到达 ${size}/${theme}/${lang}`)
