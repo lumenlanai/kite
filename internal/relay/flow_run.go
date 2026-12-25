@@ -36,6 +36,8 @@ type flowFrozen struct {
 	Changes *int `json:"changes,omitempty"`
 	// RequestedBy is who asked for the run.
 	RequestedBy wire.OpsActor `json:"requestedBy"`
+	// Names is what each plugin the steps use is called. It is not agreed to.
+	Names map[string]wire.LocalText `json:"names,omitempty"`
 }
 
 func (f flowFrozen) versionLabel() string {
@@ -349,7 +351,7 @@ func flowView(run flowRun, steps []flowRunStep, eventsNext int64) (wire.FlowRun,
 	view := wire.FlowRun{FlowRunSummary: flowSummary(frozen, run), Plan: &frozen.Plan, Steps: []wire.FlowStepView{},
 		Outcome: run.Outcome, SpentEstimate: wire.Money{Currency: run.Currency}, Deadline: flowTime(run.DeadlineAt),
 		ReleaseAt: flowTime(run.ReleaseAt), EventsNext: eventsNext, NotifySession: run.NotifySession,
-		DecisionID: run.DecisionID, Actions: flowActions(frozen, run, steps)}
+		DecisionID: run.DecisionID, Actions: flowActions(frozen, run, steps), Address: flowOpenAddress(frozen, steps)}
 	// A run started under a grant may be held to less than its plan worked out.
 	if run.GrantID != "" {
 		view.Plan.Cap.Total.AmountMinor = run.CapMinor

@@ -28,6 +28,7 @@ description: 写发布步骤和验收环境步骤，预览花费，请用户确�
 - 删除的步骤写 `deletes: {kinds, max}`。新建了东西的步骤，`always`（发布流程也可放在 `undo`）里要有删它的步骤。
 - 需要确认的步骤最多 12 个。
 - 密码、密钥不写进流程和脚本。
+- 验收环境的停留步骤用 `hold.address` 写可以打开的公网 https 地址，只能是字面量、`$input` 或 `$join`，一份流程一处。停留开始后从运行的 `address` 读，开始收尾就没有了。
 - `onFail`：`pause`（默认，停下等处理）、`undo`（退回）、`finish`（收尾后结束）。
 
 ### 脚本步骤
@@ -47,15 +48,37 @@ description: 写发布步骤和验收环境步骤，预览花费，请用户确�
 "limits":{"cost":{"amountMinor":500,"currency":"CNY"},"minutes":200},
 "preflight":[{"id":"candidate","label":{"zh":"候选版本已发布","en":"Candidate is published"},"check":{"tool":{"plugin":"example","name":"get_status","args":{"version":{"$input":"version"}}},"path":"published","equals":true}}],
 "steps":[
-{"id":"boot","label":{"zh":"开机","en":"Start the server"},"kind":"tool","timeoutSec":600,"onFail":"finish","tool":{"plugin":"example","name":"create_server","args":{"name":{"$join":["staging-",{"$input":"version"}]},"autoReleaseAt":{"$releaseAt":true}},"cap":{"amountMinor":500,"currency":"CNY"},"maxMinutes":180}},
+{"id":"boot","label":{"zh":"开机","en":"Start the server"},"kind":"tool","timeoutSec":600,"onFail":"finish","tool":{"plugin":"example","name":"create_server","args":{"name":{"$join":["staging-",{"$input":"version"}]},"region":"region-a","instanceType":"large-4c8g","image":"img_replace","diskGiB":40,"bandwidthMbps":1,"spot":{"strategy":"SpotWithPriceLimit","priceLimit":0.6,"durationHours":0,"interruption":"Terminate"},"publicIp":"ephemeral","ingress":"cloudflare-https","userData":{"$join":["#!/bin/sh\necho ",{"$input":"version"}," > /etc/app/candidate\n"]},"autoReleaseAt":{"$releaseAt":true}},"cap":{"amountMinor":500,"currency":"CNY"},"maxMinutes":180}},
 {"id":"point","label":{"zh":"域名指向新机器","en":"Point the domain"},"kind":"tool","timeoutSec":60,"onFail":"finish","tool":{"plugin":"example","name":"set_record","args":{"name":"staging.example.com","value":{"$from":"boot.publicIp"}}}},
-{"id":"ready","label":{"zh":"等候选版本部署好","en":"Wait for the deployment"},"kind":"check","timeoutSec":900,"onFail":"finish","check":{"tool":{"plugin":"example","name":"get_status","args":{"version":{"$input":"version"}}},"path":"version","equals":{"$input":"version"},"everySec":20,"failOn":{"path":"state","in":["failed"]}}},
-{"id":"use","label":{"zh":"可以验收","en":"Ready to use"},"kind":"hold","timeoutSec":10800,"hold":{"maxMinutes":150}}],
+{"id":"ready","label":{"zh":"等候选版本部署好","en":"Wait for the deployment"},"kind":"check","timeoutSec":2700,"onFail":"finish","check":{"tool":{"plugin":"example","name":"get_status","args":{"version":{"$input":"version"}}},"path":"version","equals":{"$input":"version"},"everySec":20,"failOn":{"path":"state","in":["failed"]}}},
+{"id":"use","label":{"zh":"可以验收","en":"Ready to use"},"kind":"hold","timeoutSec":10800,"hold":{"maxMinutes":150,"address":"https://staging.example.com"}}],
 "undo":[],
 "always":[
 {"id":"restore","label":{"zh":"域名指回占位地址","en":"Restore the domain"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"example","name":"set_record","args":{"name":"staging.example.com","value":"192.0.2.1"}}},
+{"id":"restored","label":{"zh":"确认已指回占位地址","en":"Check the domain is restored"},"kind":"check","timeoutSec":120,"check":{"tool":{"plugin":"example","name":"get_record","args":{"name":"staging.example.com"}},"path":"value","equals":"192.0.2.1","everySec":30}},
 {"id":"release","label":{"zh":"释放机器","en":"Delete the server"},"kind":"tool","timeoutSec":300,"tool":{"plugin":"example","name":"release_server","args":{"id":{"$from":"boot.id"}},"deletes":{"kinds":["server"],"max":1}}}]}
 ```
+
+## 从产品仓生成验收环境
+
+读产品仓的 `.kite/test-env.json`，按上面的示例生成流程。缺字段就问用户，不猜。
+
+| 字段 | 写到哪里 |
+|---|---|
+| `region`、`spec`、`image`、`bandwidthMbps` | 开机参数里的地区、规格与磁盘、镜像、带宽 |
+| `boot` | 开机参数 `userData` 的启动脚本。只能引用候选标签（`$join` 里接 `{"$input":"version"}`），不放密钥 |
+| `host` | 域名步骤改的记录；`hold.address` 写 `https://` 加它 |
+| `placeholder` | `always` 里改回的值，检查步骤读到它才算改回 |
+| `ready` | 就绪检查：`path` 是 `host` 上的状态地址，`field` 是要等于候选标签的字段，`failOn` 原样写进 `check.failOn`。版本和结果分开记录时，`failOn` 要列全失败的结果 |
+| `accounts` | 验收账号在保险箱里的条目名，告诉用户去取；不写进流程 |
+
+固定做法：
+
+- 竞价开机并写出价上限 `spot.priceLimit`：先向插件询价，取当前价与按量价之间；被收回即释放。
+- 用随机器释放的公网 IP，不用弹性 IP。只开网站入口，不放行登录端口，不建登录密钥。
+- 部署失败立即收尾关机（开机之后的步骤都写 `onFail: "finish"`），不留着排查。原因从状态地址读。
+- 就绪检查的 `timeoutSec` 写 2700，慢的机器部署会超过 15 分钟。
+- 验收完用 `end_hold` 提前关。
 
 ## 示例：发布
 
