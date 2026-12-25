@@ -47,7 +47,7 @@ export function sampleSource({ empty = false } = {}): ReleaseSource & { push(e: 
   function past(productId: string): PastRun[] {
     const p = find(productId), kinds = p.list.map((r) => r.kind)
     const now = p.list.filter((r) => ENDED.includes(r.state)).map(summary)
-    return [...now, ...Array.from({ length: 47 }, (_, i) => {
+    return [...now, ...Array.from({ length: 47 }, (_, i): PastRun => {
       const kind = kinds[i % kinds.length]
       const start = 1440 * (i + 1)
       return { ...summary(p.list[i % kinds.length]), runId: `${p.id}-past-${i}`, versionLabel: `0.${53 - i}.0${kind === 'environment' ? '-rc1' : ''}`, state: PAST[i % PAST.length], code: undefined, startedAt: ago(start), finishedAt: ago(start - 8 - (i % 5)), by: i % 3 ? { kind: 'me', name: '' } : { kind: 'agent', name: '发布助手' } }
