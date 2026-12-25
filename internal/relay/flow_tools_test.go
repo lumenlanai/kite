@@ -324,6 +324,8 @@ func TestFlowPreapproval(t *testing.T) {
 		t.Helper()
 		run, err := app.flowRequest(ctx, agent, in)
 		mcpCheck.NoError(t, err)
+		run, err = app.flowReadRun(ctx, agent, run.RunID, true)
+		mcpCheck.NoError(t, err)
 		return run
 	}
 	decide := func(run wire.FlowRun, approve bool) {

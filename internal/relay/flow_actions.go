@@ -443,7 +443,7 @@ func (a *App) decideFlowUndo(ctx context.Context, owner, runID, digest string, a
 		return wire.FlowRun{}, err
 	}
 	a.kickSA(flowRunsJob)
-	return a.flowRunView(ctx, owner, runID)
+	return a.flowReadRun(ctx, flowWebCaller(owner), runID, false)
 }
 
 // announceFlowCards tells open pages about the run cards a change put up or

@@ -14,6 +14,11 @@ type FlowRunEvent struct {
 	Rev    int64  `json:"rev"`
 	State  string `json:"state"`
 	StepID string `json:"stepId,omitempty"`
+	// Installs are the installed applications that may see this run. The web
+	// client passes the signal on to these only.
+	Installs []string `json:"installs,omitempty"`
+	// Missed stands alone: a change could not be told, so fetch again.
+	Missed bool `json:"missed,omitempty"`
 }
 
 // Purpose of a flow.
@@ -346,11 +351,34 @@ type FlowRunSummary struct {
 	Rev          int64       `json:"rev"`
 	StartedAt    string      `json:"startedAt,omitempty"`
 	FinishedAt   string      `json:"finishedAt,omitempty"`
+	// By is who asked for the run.
+	By OpsActor `json:"by"`
+	// Ready says a test environment is open and can be used.
+	Ready bool `json:"ready"`
+	// Current is set while the run has not ended.
+	Current *FlowRunCurrent `json:"current,omitempty"`
+}
+
+// FlowRunCurrent is where an unended run stands: the step it is at, step Index
+// of Total, and what the reader may do with the run now.
+type FlowRunCurrent struct {
+	StepID    string     `json:"stepId"`
+	Label     LocalText  `json:"label"`
+	Kind      string     `json:"kind"`
+	State     string     `json:"state"`
+	Code      string     `json:"code,omitempty"`
+	Reason    *LocalText `json:"reason,omitempty"`
+	Next      *LocalText `json:"next,omitempty"`
+	Index     int        `json:"index"`
+	Total     int        `json:"total"`
+	Actions   []string   `json:"actions"`
+	ReleaseAt string     `json:"releaseAt,omitempty"`
+	Address   string     `json:"address,omitempty"`
 }
 
 type FlowRun struct {
 	FlowRunSummary
-	Plan          FlowPlan       `json:"plan"`
+	Plan          *FlowPlan      `json:"plan,omitempty"` // only when asked for
 	Steps         []FlowStepView `json:"steps"`
 	Outcome       string         `json:"outcome,omitempty"`
 	SpentEstimate Money          `json:"spentEstimate"`
@@ -478,9 +506,13 @@ type FlowRunPage struct {
 	Next string           `json:"next,omitempty"`
 }
 
+// FlowEventPage is a stretch of a run's log, oldest first. Next is what to pass
+// as after to read on. More says there is more in the direction read: newer
+// lines when reading after a line, older lines otherwise.
 type FlowEventPage struct {
 	Events []FlowEvent `json:"events"`
 	Next   int64       `json:"next"`
+	More   bool        `json:"more"`
 }
 
 type FlowGrantList struct {

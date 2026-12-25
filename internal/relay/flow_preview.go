@@ -183,6 +183,7 @@ func (f flowFrozen) digest() (string, error) {
 			f.Plan.Asks[i].Preview = &shown
 		}
 	}
+	f.RequestedBy = wire.OpsActor{}
 	raw, err := json.Marshal(f)
 	return opsDigest(raw), err
 }

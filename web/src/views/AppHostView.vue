@@ -23,6 +23,7 @@ import { createAppBridge, type AppBridge, type BridgeStatus, type ConfirmOutcome
 import { limitFrames } from '../apps/frameLimit'
 import { hostStyleVariables, readDocumentThemeVar } from '../apps/hostStyles'
 import { useHostOpen } from '../apps/hostOpen'
+import { appRuns, onFlowRun } from '../apps/flowRuns'
 import { APP_ERROR_CODES, type OpsNeedsConfirmation } from '../wire/apps'
 import { lt } from '../util/opsFormat'
 
@@ -52,6 +53,7 @@ const stageEl = ref<HTMLElement | null>(null)
 const ready = ref(false)
 const openedVersion = ref('')
 let bridge: AppBridge | null = null
+const runs = appRuns()
 let retriedTicket = false
 let openSeq = 0
 
@@ -85,6 +87,7 @@ function teardown() {
   src.value = ''
   card.value = null
   stopCardPolls()
+  runs.clear()
 }
 
 async function open() {
@@ -170,6 +173,9 @@ function terminalCounts() {
   return out
 }
 
+// 运行有更新：服务端给出哪些应用看得到，这里只转给名单里的当前应用。
+onBeforeUnmount(onFlowRun((e) => { if (runs.take(e, app.value?.installId)) pushSoon() }))
+
 function context() {
   const query: Record<string, string> = {}
   // 宿主自己用来开界面的参数（设置、等你决定、插件深链等）不下发给应用。
@@ -182,6 +188,7 @@ function context() {
     route: { path: `/${rest.value}`, query },
     size: { width: f?.clientWidth ?? 0, height: f?.clientHeight ?? 0 },
     ...(seesOps() ? { terminals: terminalCounts() } : {}),
+    ...runs.context(),
   }
 }
 

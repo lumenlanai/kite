@@ -10,7 +10,7 @@ const PAST: FlowRunState[] = ['succeeded', 'succeeded', 'stopped', 'failed', 'un
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
 
 const summary = (r: FlowRun): FlowRunSummary => ({
-  runId: r.runId, flowId: r.flowId, app: r.app, product: r.product, kind: r.kind, versionLabel: r.versionLabel, state: r.state, code: r.code, rev: r.rev, startedAt: r.startedAt, finishedAt: r.finishedAt,
+  runId: r.runId, flowId: r.flowId, app: r.app, product: r.product, kind: r.kind, versionLabel: r.versionLabel, state: r.state, code: r.code, rev: r.rev, startedAt: r.startedAt, finishedAt: r.finishedAt, by: r.by, ready: r.ready,
 })
 function brief(r: FlowRun): RunBrief {
   const at = r.steps.findIndex((s) => s.state !== 'done')
@@ -46,17 +46,17 @@ export function sampleSource({ empty = false } = {}): ReleaseSource & { push(e: 
   const one = (id: string) => { const r = runs.get(id); if (!r) throw new Error('flow_not_found'); return r }
   function past(productId: string): PastRun[] {
     const p = find(productId), kinds = p.list.map((r) => r.kind)
-    const now = p.list.filter((r) => ENDED.includes(r.state)).map((r) => ({ ...summary(r), by: { mine: true, name: '' } }))
-    return [...now, ...Array.from({ length: 47 }, (_, i) => {
+    const now = p.list.filter((r) => ENDED.includes(r.state)).map(summary)
+    return [...now, ...Array.from({ length: 47 }, (_, i): PastRun => {
       const kind = kinds[i % kinds.length]
       const start = 1440 * (i + 1)
-      return { ...summary(p.list[i % kinds.length]), runId: `${p.id}-past-${i}`, versionLabel: `0.${53 - i}.0${kind === 'environment' ? '-rc1' : ''}`, state: PAST[i % PAST.length], code: undefined, startedAt: ago(start), finishedAt: ago(start - 8 - (i % 5)), by: i % 3 ? { mine: true, name: '' } : { mine: false, name: '发布助手' } }
+      return { ...summary(p.list[i % kinds.length]), runId: `${p.id}-past-${i}`, versionLabel: `0.${53 - i}.0${kind === 'environment' ? '-rc1' : ''}`, state: PAST[i % PAST.length], code: undefined, startedAt: ago(start), finishedAt: ago(start - 8 - (i % 5)), by: i % 3 ? { kind: 'me', name: '' } : { kind: 'agent', name: '发布助手' } }
     })]
   }
   const pastRun = (runId: string): FlowRun => {
     const row = past(runId.split('-past-')[0]).find((r) => r.runId === runId)
     if (!row) throw new Error('flow_not_found')
-    const plan = row.kind === 'environment' ? environmentPlan : runsByState.succeeded.plan
+    const plan = row.kind === 'environment' ? environmentPlan : runsByState.succeeded.plan!
     const stop = row.state === 'succeeded' ? plan.steps.length : 1
     return { ...runsByState.succeeded, ...row, plan, steps: plan.steps.map((s, i) => ({ stepId: s.stepId, label: s.label, kind: s.kind, attempt: i <= stop ? 1 : 0, state: i < stop ? 'done' : i === stop ? 'failed' : 'skipped', startedAt: i <= stop ? row.startedAt : undefined, finishedAt: i <= stop ? row.finishedAt : undefined })) }
   }
@@ -83,8 +83,9 @@ export function sampleSource({ empty = false } = {}): ReleaseSource & { push(e: 
     },
     async flow(runId) {
       const r = get(runId)
-      const steps = r.plan.steps.map((s) => ({ id: s.stepId, label: s.label, kind: s.kind, timeoutSec: 60 }))
-      return { version: { ...currentVersion, flowId: r.flowId, definition: { ...currentVersion.definition, kind: r.kind, steps } }, diff: r.plan.diff && { ...r.plan.diff, scripts: [{ path: 'scripts/publish.sh', patch: '@@ -1,2 +1,3 @@\n set -eu\n+./check-version.sh "$1"\n ./upload.sh "$1"' }] } }
+      const plan = r.plan!
+      const steps = plan.steps.map((s) => ({ id: s.stepId, label: s.label, kind: s.kind, timeoutSec: 60 }))
+      return { version: { ...currentVersion, flowId: r.flowId, definition: { ...currentVersion.definition, kind: r.kind, steps } }, diff: plan.diff && { ...plan.diff, scripts: [{ path: 'scripts/publish.sh', patch: '@@ -1,2 +1,3 @@\n set -eu\n+./check-version.sh "$1"\n ./upload.sh "$1"' }] } }
     },
     // 0.53.0 发布过；验收环境填 0.0.0 能看到「现在还不能开始」
     async preview(flowId, version) {

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -18,26 +19,10 @@ func flowRefusal(code string) *flows.Error {
 	return &flows.Error{FlowErrorResponse: wire.FlowErrorResponse{Code: code}}
 }
 
-func (a *App) flowRunView(ctx context.Context, owner, runID string) (wire.FlowRun, error) {
-	store := a.flowStore()
-	run, steps, err := store.get(ctx, owner, runID)
-	if errors.Is(err, errFlowMissing) {
-		return wire.FlowRun{}, flowRefusal(wire.FlowErrNotFound)
-	}
-	if err != nil {
-		return wire.FlowRun{}, err
-	}
-	next, err := store.lastSeq(ctx, runID)
-	if err != nil {
-		return wire.FlowRun{}, err
-	}
-	return flowView(run, steps, next)
-}
-
 // repeatedRequest answers a request key seen before: the same request gets the
 // run it made, a different one is refused.
-func (a *App) repeatedRequest(ctx context.Context, owner, runID string, in wire.RequestRun) (wire.FlowRun, error) {
-	view, err := a.flowRunView(ctx, owner, runID)
+func (a *App) repeatedRequest(ctx context.Context, who flows.Caller, runID string, in wire.RequestRun) (wire.FlowRun, error) {
+	view, err := a.flowReadRun(ctx, who, runID, true)
 	if err != nil {
 		return view, err
 	}
@@ -45,6 +30,10 @@ func (a *App) repeatedRequest(ctx context.Context, owner, runID string, in wire.
 		!maps.Equal(view.Plan.Inputs, in.Inputs) || in.NotifySession != "" && view.NotifySession != in.NotifySession {
 		return wire.FlowRun{}, flowRefusal("idempotency_conflict")
 	}
+	if scope, err := a.flowReadScope(ctx, who); err != nil || !scope.own(view.App) {
+		return wire.FlowRun{}, cmp.Or(err, error(flowRefusal(wire.FlowErrNotFound)))
+	}
+	view.Plan = nil
 	return view, nil
 }
 
@@ -57,9 +46,15 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 	if in.IdempotencyKey == "" || len(in.IdempotencyKey) > flowRequestKeyBytes {
 		return none, flowRefusal(wire.FlowErrInvalid)
 	}
+	// Who may ask is settled before anything is written. flow_runs lets an
+	// application read other applications' runs, never request them.
+	scope, err := a.flowReadScope(ctx, who)
+	if err != nil {
+		return none, err
+	}
 	store := a.flowStore()
 	if id, err := store.byKey(ctx, who.Owner, in.IdempotencyKey); err == nil {
-		return a.repeatedRequest(ctx, who.Owner, id, in)
+		return a.repeatedRequest(ctx, who, id, in)
 	} else if !errors.Is(err, errFlowMissing) {
 		return none, err
 	}
@@ -76,6 +71,9 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 	if err != nil {
 		return none, err
 	}
+	if !scope.own(frozen.App) {
+		return none, flowRefusal(wire.FlowErrNotFound)
+	}
 	if len(frozen.Plan.Blockers) != 0 {
 		refused := flowRefusal(wire.FlowErrBlocked)
 		refused.Blockers = frozen.Plan.Blockers
@@ -84,6 +82,7 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 	if frozen.Plan.PlanDigest != in.PlanDigest {
 		return none, flowRefusal(wire.FlowErrPlanStale)
 	}
+	frozen.RequestedBy = flowRequester(who)
 	run, steps, events, err := newFlowRun(who.Owner, frozen, in.IdempotencyKey, notify, a.flowNow())
 	if err != nil {
 		return none, err
@@ -118,14 +117,14 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 		if err != nil {
 			return none, err
 		}
-		return a.repeatedRequest(ctx, who.Owner, id, in)
+		return a.repeatedRequest(ctx, who, id, in)
 	case errors.Is(err, errFlowSlotTaken):
-		return none, a.flowSlotTaken(ctx, run)
+		return none, a.flowSlotTaken(ctx, who, run)
 	case err != nil:
 		return none, err
 	}
 	a.kickSA(flowRunsJob)
-	return a.flowRunView(ctx, who.Owner, run.ID)
+	return a.flowReadRun(ctx, who, run.ID, false)
 }
 
 // askFlowRun makes a run that waits for the user, with its card.
@@ -145,7 +144,7 @@ func (a *App) askFlowRun(ctx context.Context, store flowStore, run flowRun, froz
 }
 
 // flowSlotTaken refuses a second run and says which one is in the way.
-func (a *App) flowSlotTaken(ctx context.Context, wanted flowRun) error {
+func (a *App) flowSlotTaken(ctx context.Context, who flows.Caller, wanted flowRun) error {
 	refused := flowRefusal(wire.FlowErrRunActive)
 	id, err := a.flowStore().active(ctx, wanted.Owner, wanted.ProductID, wanted.Kind)
 	if errors.Is(err, errFlowMissing) {
@@ -154,7 +153,11 @@ func (a *App) flowSlotTaken(ctx context.Context, wanted flowRun) error {
 	if err != nil {
 		return err
 	}
-	view, err := a.flowRunView(ctx, wanted.Owner, id)
+	view, err := a.flowReadRun(ctx, who, id, false)
+	var hidden *flows.Error
+	if errors.As(err, &hidden) && hidden.Code == wire.FlowErrNotFound {
+		return refused // another application's run
+	}
 	if err != nil {
 		return err
 	}
@@ -234,7 +237,7 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 		refused.Changed = changed
 		return wire.FlowRun{}, refused
 	}
-	return a.flowRunView(ctx, owner, runID)
+	return a.flowReadRun(ctx, flowWebCaller(owner), runID, false)
 }
 
 // answerFlowDecision hands the web user's answer to what it answers: a run that
@@ -281,6 +284,10 @@ func (t *flowTx) ended(kind flows.CallerKind, code string) *flows.Error {
 
 // flowControl takes an action on a run at the revision the caller saw.
 func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action string, expectedRev int64) (wire.FlowRun, error) {
+	scope, err := a.flowReadScope(ctx, who)
+	if err != nil {
+		return wire.FlowRun{}, err
+	}
 	question := ""
 	if action == wire.FlowActionRequestUndo && who.Kind != flows.CallerWeb {
 		var err error
@@ -288,10 +295,10 @@ func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action s
 			return wire.FlowRun{}, err
 		}
 	}
-	var offered []string
-	err := a.flowStore().update(ctx, runID, a.flowNow(), func(t *flowTx) error {
+	err = a.flowStore().update(ctx, runID, a.flowNow(), func(t *flowTx) error {
 		switch {
-		case t.run.Owner != who.Owner:
+		// An application controls its own runs only: another's it may at most read.
+		case t.run.Owner != who.Owner || who.Kind == flows.CallerApp && t.frozen.App != scope.app:
 			return flowRefusal(wire.FlowErrNotFound)
 		case t.run.Rev != expectedRev:
 			return t.ended(who.Kind, wire.FlowErrRevConflict)
@@ -307,11 +314,7 @@ func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action s
 		if t.run.LeaseOwner == "" {
 			t.run.LeaseUntil = 0 // nobody is on it: look at it at once
 		}
-		if err := t.flowAct(who.Kind, action, question); err != nil {
-			return err
-		}
-		offered = flowActionsFor(who.Kind, t.frozen, t.run, t.steps)
-		return nil
+		return t.flowAct(who.Kind, action, question)
 	})
 	if errors.Is(err, errFlowMissing) {
 		err = flowRefusal(wire.FlowErrNotFound)
@@ -320,9 +323,5 @@ func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action s
 		return wire.FlowRun{}, err
 	}
 	a.kickSA(flowRunsJob)
-	view, err := a.flowRunView(ctx, who.Owner, runID)
-	if err == nil {
-		view.Actions = offered
-	}
-	return view, err
+	return a.flowReadRun(ctx, who, runID, false)
 }

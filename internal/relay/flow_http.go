@@ -11,8 +11,8 @@ import (
 )
 
 // The routes of release flows and test environments. Each one checks who is
-// asking first. Flows are saved, read and previewed, and runs requested and
-// controlled; the others answer that the feature is not available yet.
+// asking first. Flows are saved, read and previewed, and runs read, requested
+// and controlled; the others answer that the feature is not available yet.
 func (a *App) registerFlowRoutes(web *gin.RouterGroup) {
 	if a.cfg.opsOff || a.cfg.mcpServicesOff {
 		return
@@ -23,10 +23,10 @@ func (a *App) registerFlowRoutes(web *gin.RouterGroup) {
 	web.POST("/flows", a.postFlow)
 	web.GET("/flows/:id", a.getFlow)
 	web.POST("/flows/:id/preview", a.postFlowPreview)
-	web.GET("/flow-runs", read)
+	web.GET("/flow-runs", a.getFlowRuns)
 	web.POST("/flow-runs", a.postFlowRun)
-	web.GET("/flow-runs/:id", read)
-	web.GET("/flow-runs/:id/events", read)
+	web.GET("/flow-runs/:id", a.getFlowRun)
+	web.GET("/flow-runs/:id/events", a.getFlowRunEvents)
 	web.POST("/flow-runs/:id/decide", a.postFlowDecide)
 	web.POST("/flow-runs/:id/control", a.postFlowControl)
 	web.GET("/flow-grants", a.getFlowGrants)
