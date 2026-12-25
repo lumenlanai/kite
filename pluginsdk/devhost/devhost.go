@@ -299,6 +299,8 @@ const confirmToken = '{{.ConfirmToken}}';
 const frame = document.getElementById('app');
 const status = document.getElementById('status');
 let loads = 0, initialized = false, gaveUp = false, port = null, nextId = 1;
+let route = { path: '/', query: {} };
+const trail = []; // places the app navigated from, latest last
 const pending = new Map();
 const vars = {
   '--color-background-primary': '#ffffff',
@@ -361,7 +363,7 @@ function context() {
     displayMode: 'fullscreen', availableDisplayModes: ['fullscreen'], platform: 'web',
     containerDimensions: { width: Math.round(rect.width), height: Math.round(rect.height) },
     styles: { variables: vars }, viewState: null,
-    'com.lumenlan.kite/route': { path: '/', query: {} }
+    'com.lumenlan.kite/route': route
   };
 }
 function sendPort(msg) { if (port) port.postMessage(msg); }
@@ -377,6 +379,12 @@ async function mcp(method, params, confirmed) {
   const msg = JSON.parse(text);
   if (msg.error) throw msg.error;
   return msg.result || {};
+}
+function showRoute(to, replace) {
+  route = { path: to.path, query: to.query || {} };
+  const query = to.query ? '?' + new URLSearchParams(to.query).toString() : '';
+  history[replace ? 'replaceState' : 'pushState']({}, '', '/app/' + { entry: '{{.Entry}}' }.entry + to.path + query);
+  sendPort({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: context() });
 }
 function handlePort(event) {
   let msg; try { msg = typeof event.data === 'string' ? JSON.parse(event.data) : event.data; } catch { return; }
@@ -402,10 +410,13 @@ function handlePort(event) {
   } else if (msg.method === 'kite/navigate') {
     const p = msg.params || {};
     if (typeof p.path === 'string' && p.path.startsWith('/')) {
-      const query = p.query ? '?' + new URLSearchParams(p.query).toString() : '';
-      history.pushState({}, '', '/app/' + { entry: '{{.Entry}}' }.entry + p.path + query);
-      sendPort({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { ...context(), 'com.lumenlan.kite/route': { path: p.path, query: p.query || {} } } });
+      if (!p.replace) trail.push(route);
+      showRoute(p, !!p.replace);
     }
+    rpcResult(msg.id, {});
+  } else if (msg.method === 'kite/back') {
+    const p = (msg.params && msg.params.fallback) || {};
+    if (typeof p.path === 'string' && p.path.startsWith('/')) showRoute(trail.pop() || p, true);
     rpcResult(msg.id, {});
   } else if (msg.method === 'ui/notifications/initialized') {
     status.textContent = 'ready'; initialized = true;

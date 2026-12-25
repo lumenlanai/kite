@@ -10,7 +10,7 @@
 |---|---|
 | 令牌 `src/tokens.css` | 只定义 `--k-*`，值一律是 `var(<MCP Apps 标准变量>, <默认值>)`。宿主给了标准变量就取宿主的，没给就用默认值（深浅两套）。另有间距（4 的倍数）、字号阶（12 / 13 / 15 / 18）与圆角 |
 | 组件 `src/components/*.vue` 与 `src/kite-app-ui.css` | Vue 3 组件和同一套 `k-` 开头的 CSS 类：`KShell`、`KMain`、`KMainHead`、`KRail`、`KRailHead`、`KRailGroup`、`KRailItem`、`KList`、`KRow`、`KTable`、`KTag`、`KButton`、`KTabs`、`KSelect`、`KPicker`、`KDialog`、`KToast`、`KEmpty`、`KFailed` |
-| 客户端 `src/kiteApp.ts` | 握手、`callTool`、`callJSON`、`listTools`、`navigate`、`onRoute`、`hostOpen`、`saveState`、`openLink`、`applyHostContext`；另导出 `PortTransport` |
+| 客户端 `src/kiteApp.ts` | 握手、`callTool`、`callJSON`、`listTools`、`navigate`、`back`、`onRoute`、`hostOpen`、`saveState`、`openLink`、`applyHostContext`；另导出 `PortTransport` |
 
 不用 Vue 的应用只引 `kite-app-ui.css` 与 `kiteApp.ts`，用同一套类名。
 

@@ -47,13 +47,27 @@ export interface ToolInfo {
 }
 
 export type HostTarget = 'plugin' | 'plugin.add' | 'ops.connect' | 'ops.policy' | 'device' | 'server.terminal' | 'server.join' | 'server.release'
-  | 'session' | 'action' | 'decision' | 'action.file' | 'session.new' | 'link.pick' | 'app.permissions'
+  | 'session' | 'action' | 'decision' | 'action.file' | 'session.new' | 'link.pick' | 'app.permissions' | 'app.open'
+
+/** 为什么没收，已隐去像密钥的内容。只当纯文本显示，并写明是谁说的：plugin 是被调用的插件，kite 是云鸢。 */
+export interface RefusalDetail {
+  source: 'plugin' | 'kite'
+  /** 只知道位置或原因时是空的。 */
+  message: string
+  field?: string
+  reason?: string
+  vendorCode?: string
+}
 
 /** 宿主回的错误：code 是错误码（如 ops_call_rejected），rpcCode 是 JSON-RPC 数字码。 */
 export class KiteAppError extends Error {
   constructor(message: string, readonly code: string, readonly rpcCode: number, readonly data?: unknown) {
     super(message)
     this.name = 'KiteAppError'
+  }
+
+  get detail(): RefusalDetail | undefined {
+    return (this.data as { detail?: RefusalDetail } | undefined)?.detail
   }
 }
 
@@ -164,6 +178,8 @@ export interface KiteApp {
   callJSON<T>(name: string, args?: unknown): Promise<T>
   listTools(): Promise<ToolInfo[]>
   navigate(to: { path: string; query?: Record<string, string>; replace?: boolean }): Promise<void>
+  /** 退回应用里的上一处；没有上一处时换成 fallback。不会离开应用。 */
+  back(fallback: { path: string; query?: Record<string, string> }): Promise<void>
   onRoute(handler: (route: KiteRoute) => void): () => void
   onHostContext(handler: (ctx: HostContext) => void): () => void
   /** 打开宿主的界面；宿主弹框关上后返回，changed 为真表示里面改动了数据（应用据此重读）。 */
@@ -233,6 +249,9 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     },
     async navigate(to) {
       await host.request(METHODS.navigate, { path: to.path, query: to.query ?? {}, replace: !!to.replace })
+    },
+    async back(fallback) {
+      await host.request(METHODS.back, { fallback: { path: fallback.path, query: fallback.query ?? {} } })
     },
     onRoute(handler) {
       routeHandlers.add(handler)
