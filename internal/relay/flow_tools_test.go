@@ -134,6 +134,11 @@ func TestFlowPreapproval(t *testing.T) {
 		mcpCheck.Equal(t, want, sent, name)
 	}
 
+	control := func(id, action string) {
+		t.Helper()
+		run, _ := flowTestRead(t, app, id)
+		post("/v1/flow-runs/"+id+"/control", wire.FlowControl{Action: action, ExpectedRev: run.Rev}, &gin.H{})
+	}
 	// A confirmation stays good while only time and the wording of a price move.
 	steady := save(first, remove)
 	digest := preview(steady)
@@ -221,11 +226,6 @@ func TestFlowPreapproval(t *testing.T) {
 		post(path+":check-update", gin.H{}, &view)
 		post(path+":upgrade", gin.H{"version": next, "previewHash": view.AvailablePreviewHash}, &view)
 		awaitAddonActive(t, app, service.AddonInstallID)
-	}
-	control := func(id, action string) {
-		t.Helper()
-		run, _ := flowTestRead(t, app, id)
-		post("/v1/flow-runs/"+id+"/control", wire.FlowControl{Action: action, ExpectedRev: run.Rev}, &gin.H{})
 	}
 	card := func(id, step string) (opsCall, string) {
 		t.Helper()
