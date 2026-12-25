@@ -562,7 +562,10 @@ func flowReadCases(t *testing.T) {
 	event := told()
 	mcpCheck.Equal(t, []any{id, run.Rev, wire.FlowRunPaused, "one"}, []any{event.RunID, event.Rev, event.State, event.StepID})
 	mcpCheck.Equal(t, []string{own}, event.Installs)
-	mcpCheck.Equal(t, 0, len(collectDaemonFrames(theirs)))
+	// A card changing refreshes every account's own fleet; nothing else reaches them.
+	for _, frame := range collectDaemonFrames(theirs) {
+		mcpCheck.Equal(t, wire.TypeFleetSnapshot, frame.Type)
+	}
 
 	web := relaytestHTTP(router, "alice")
 	list := web.Request(http.MethodGet, "/v1/flow-runs?active=true&productId=read", nil).Body.String()

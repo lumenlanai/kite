@@ -330,7 +330,8 @@ func TestFlowPreapproval(t *testing.T) {
 	}
 	decide := func(run wire.FlowRun, approve bool) {
 		t.Helper()
-		post("/v1/flow-runs/"+run.RunID+"/decide", wire.FlowDecision{PlanDigest: run.Plan.PlanDigest, Approve: approve}, &gin.H{})
+		row, _ := flowTestRead(t, app, run.RunID)
+		post("/v1/flow-runs/"+run.RunID+"/decide", wire.FlowDecision{PlanDigest: row.PlanDigest, Approve: approve}, &gin.H{})
 	}
 	finish := func(id string) { // leaves the product free for the next request
 		t.Helper()
