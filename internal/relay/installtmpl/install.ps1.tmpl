@@ -30,7 +30,7 @@ $script:KitePhase = '{{t "phase_check"}}'
 {{/* # ── 模板注入（relay 渲染，禁脚本端硬编码域名 / 下载源）── */}}
 $RelayWS      = "{{.RelayWS}}"            # wss://<relay-host>/v1/daemon/connect
 $ReleaseBase  = "{{.DaemonReleaseBase}}"{{/* # daemon 二进制下载基址（由 relay env 注入） */}}
-$Version      = "{{.DaemonVersion}}"{{/* # 固定的发行标签，留空时使用最新版本 */}}
+$Version      = "{{.DaemonVersion}}"{{/* # 已验签清单里的确定版本 */}}
 
 {{/* # 安装/配置目录默认用**用户可写**目录（用户态、无管理员）：LOCALAPPDATA\Kite。 */}}
 {{/* # 旧版默认 ProgramFiles/ProgramData 需管理员写——改用户态后不再用（除非显式覆盖 env）。 */}}
@@ -103,30 +103,39 @@ if ([string]::IsNullOrWhiteSpace($ReleaseBase)) {
   Die "{{t "missing_release"}}"
 }
 
-{{/* # 资产名固定不带版本号（版本由 Release tag / latest 别名经 URL 路径体现，不进文件名—— */}}
-{{/* # 与 build-daemon.sh / release.yml 同款命名；带版本会让 latest/download 别名永远命不中）。 */}}
-{{/* # AssetUrl <资产基名> → 完整下载 URL（按 Version pin / latest 分支）。 */}}
+{{/* # 资产名固定不带版本号（版本由 Release tag 经 URL 路径体现，不进文件名）。 */}}
 function AssetUrl($name) {
-  $asset = "$name-windows-$GoArch.exe"
-  if ([string]::IsNullOrWhiteSpace($Version)) {
-    return "$($ReleaseBase.TrimEnd('/'))/latest/download/$asset"
-  } else {
-    return "$($ReleaseBase.TrimEnd('/'))/download/$Version/$asset"
-  }
+  return "$($ReleaseBase.TrimEnd('/'))/download/$Version/$name-windows-$GoArch.exe"
 }
 $DaemonUrl   = AssetUrl "kite-daemon"
 $LauncherUrl = AssetUrl "kite-launcher"
+
+{{/* # 摘要来自服务端验过签的清单。算不了摘要就停下，不跳过核对。 */}}
+switch ($GoArch) {
+{{range .Programs}}{{if eq .OS "windows"}}  '{{.Arch}}' { $DaemonSum = '{{.Daemon}}'; $LauncherSum = '{{.Launcher}}' }
+{{end}}{{end}}}
+try { $sha256 = [Security.Cryptography.SHA256]::Create() } catch { Die "{{t "ps_no_checksum"}}" }
+function Get-KiteSum($path) {
+  $stream = [IO.File]::OpenRead($path)
+  try { return [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+  finally { $stream.Dispose() }
+}
 
 {{/* # 运行中的程序由 daemon 安装逻辑保留；运行中的 exe 可重命名后替换。 */}}
 $EnrollmentStartedUtc = [DateTime]::UtcNow
 
 function Download($url, $dest) {
-  $tmp = "$dest.new"
   try {
-    Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing
+    Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
   } catch {
     Die "{{t "ps_download_failed"}}"
   }
+  if (-not (Test-Path -LiteralPath $dest)) { Die "{{t "ps_download_quarantined"}}" }
+}
+
+function Install-KiteProgram($source, $dest) {
+  $tmp = "$dest.new"
+  Move-Item -Force -LiteralPath $source -Destination $tmp
 {{/*   # Windows 允许重命名正在使用的 exe。若新文件无法就位，将旧文件移回。 */}}
   $backup = $null
   if (Test-Path $dest) {
@@ -164,7 +173,7 @@ function Download($url, $dest) {
 {{/* # 为什么要有这一步：自更新会「写出一个新的 exe 并立刻运行它、随即联网」，这正是投毒器的典型 */}}
 {{/* # 行为形状。Windows Defender 的行为检测据此把刚落盘的 kite-daemon.exe 判成 */}}
 {{/* # Behavior:Win32/Winwebsec 隔离删除了——新版并没有崩、甚至已经正常连上过服务端， */}}
-{{/* # 但文件没了，只能回滚，那台机器就此永久停在旧版本上。装机时**下载之前**先要一条排除， */}}
+{{/* # 但文件没了，只能回滚，那台机器就此永久停在旧版本上。核对通过后、放进安装目录之前先要一条排除， */}}
 {{/* # 既保住这一次安装，也保住此后每一次自动更新。 */}}
 #
 {{/* # 四条纪律： */}}
@@ -214,28 +223,45 @@ function Show-KiteAVHint($TargetDir) {
   Write-Host "  Add-MpPreference -ExclusionPath '$TargetDir'" -ForegroundColor Yellow
 }
 
-switch (Add-KiteAVExclusion $InstallDir) {
-  "already"       { Info "{{t "ps_already_excluded"}}" }
-  "added"         { Info "{{t "ps_exclusion_added"}}" }
-  "added-elevated"{ Info "{{t "ps_exclusion_added"}}" }
-  "unavailable"   { Info "{{t "ps_exclusion_unavailable"}}" }
-  default         { Show-KiteAVHint $InstallDir }
+{{/* # ── 2. 先下载并核对两个程序；都通过之前不建目标目录、不加排除、不提权 ── */}}
+$downloadDir = $null
+try {
+  $downloadDir = Join-Path ([IO.Path]::GetTempPath()) ('kite-install-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $downloadDir | Out-Null
+  $launcherDownload = Join-Path $downloadDir $LauncherName
+  $daemonDownload = Join-Path $downloadDir $BinName
+  Info "{{t "ps_download_launcher"}}"
+  Download $LauncherUrl $launcherDownload
+  Info "{{t "ps_download_daemon"}}"
+  Download $DaemonUrl $daemonDownload
+  if ((Get-KiteSum $launcherDownload) -ne $LauncherSum -or (Get-KiteSum $daemonDownload) -ne $DaemonSum) {
+    Die "{{t "install_mismatch"}}"
+  }
+
+  switch (Add-KiteAVExclusion $InstallDir) {
+    "already"       { Info "{{t "ps_already_excluded"}}" }
+    "added"         { Info "{{t "ps_exclusion_added"}}" }
+    "added-elevated"{ Info "{{t "ps_exclusion_added"}}" }
+    "unavailable"   { Info "{{t "ps_exclusion_unavailable"}}" }
+    default         { Show-KiteAVHint $InstallDir }
+  }
+
+  {{/* # 2a. launcher → InstallDir（防变砖兜底，装一次、永不自更新）。 */}}
+  New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+  $LauncherPath = Join-Path $InstallDir $LauncherName
+  Info "{{t "ps_install_launcher"}}"
+  Install-KiteProgram $launcherDownload $LauncherPath
+
+  {{/* # 2b. daemon payload → PayloadDir（自更新对象）。 */}}
+  New-Item -ItemType Directory -Force -Path $PayloadDir | Out-Null
+  $DaemonBin = Join-Path $PayloadDir $BinName
+  Info "{{t "ps_install_daemon"}}"
+  Install-KiteProgram $daemonDownload $DaemonBin
+} finally {
+  if ($downloadDir -and (Test-Path -LiteralPath $downloadDir)) {
+    Remove-Item -LiteralPath $downloadDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
-
-{{/* # ── 2. 下载二进制（先下到 .new 再覆盖，重入安全）── */}}
-{{/* # 2a. launcher → InstallDir（防变砖兜底，装一次、永不自更新）。 */}}
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$LauncherPath = Join-Path $InstallDir $LauncherName
-Info "{{t "ps_download_launcher"}}"
-Download $LauncherUrl $LauncherPath
-Info "{{t "ps_install_launcher"}}"
-
-{{/* # 2b. daemon payload → PayloadDir（自更新对象）。 */}}
-New-Item -ItemType Directory -Force -Path $PayloadDir | Out-Null
-$DaemonBin = Join-Path $PayloadDir $BinName
-Info "{{t "ps_download_daemon"}}"
-Download $DaemonUrl $DaemonBin
-Info "{{t "ps_install_daemon"}}"
 
 {{/* # 现存机迁移：旧布局把 daemon 装在 InstallDir 且自启直指它。新布局自启=launcher、 */}}
 {{/* # daemon 在 PayloadDir。旧 InstallDir\kite-daemon.exe 留着无害，best-effort 清掉免版本困惑。 */}}

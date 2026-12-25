@@ -17,6 +17,7 @@ type AssetSet string
 const (
 	DesktopAssets   AssetSet = "desktop"
 	ReleaseV3Assets AssetSet = "release-v3"
+	ProgramAssets   AssetSet = "programs" // what a first install downloads: a self-built site signs these
 	ServerAsset              = "kite-server-linux-amd64.tar.gz"
 )
 
@@ -36,6 +37,8 @@ func (set AssetSet) names() ([]string, error) {
 	switch set {
 	case DesktopAssets:
 		return desktopAssetNames, nil
+	case ProgramAssets:
+		return slices.Concat(desktopAssetNames, launcherAssetNames), nil
 	case ReleaseV3Assets:
 		return append(slices.Concat(desktopAssetNames, launcherAssetNames), ServerAsset), nil
 	default:

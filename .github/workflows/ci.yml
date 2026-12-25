@@ -241,6 +241,8 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           go test -count=1 ./internal/daemon/... ./daemon/... ./wire/...
+      - name: Run the rendered shell installer on macOS
+        run: go test -count=1 -v -run '^TestInstallScriptVerifiesPrograms$' ./internal/relay
 
   windows-build:
     needs: plan
