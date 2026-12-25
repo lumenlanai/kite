@@ -216,6 +216,8 @@ type Dependency struct {
 	Tools      []string  `json:"tools"`
 	Optional   bool      `json:"optional,omitempty"`
 	Purpose    LocalText `json:"purpose"`
+	// DisplayName is what to call the plugin where the directory cannot say.
+	DisplayName LocalText `json:"displayName,omitzero"`
 }
 
 // Forward says that a server takes this plugin's tools through one of its own:
@@ -764,6 +766,8 @@ func (m *Manifest) validateDependencies() error {
 			return &InputError{Field: field + "tools"}
 		case !guideText(d.Purpose, maxBlurbRunes):
 			return &InputError{Field: field + "purpose"}
+		case d.DisplayName != (LocalText{}) && !guideText(d.DisplayName, maxArgumentNameRunes):
+			return &InputError{Field: field + "displayName"}
 		}
 		plugins[d.Plugin] = true
 	}

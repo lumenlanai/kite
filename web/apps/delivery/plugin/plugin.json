@@ -25,6 +25,10 @@
       "dependencies": [
         {
           "plugin": "robin",
+          "displayName": {
+            "zh": "知更",
+            "en": "Robin"
+          },
           "minVersion": "1.0.0",
           "tools": [
             "list_projects",
@@ -41,6 +45,10 @@
         },
         {
           "plugin": "flicker",
+          "displayName": {
+            "zh": "巡枝",
+            "en": "Flicker"
+          },
           "minVersion": "1.0.0",
           "tools": [
             "list_projects",
@@ -63,6 +71,10 @@
         },
         {
           "plugin": "github",
+          "displayName": {
+            "zh": "GitHub",
+            "en": "GitHub"
+          },
           "minVersion": "1.2.0",
           "tools": [
             "list_tags",
