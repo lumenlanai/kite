@@ -97,6 +97,8 @@ type flowTx struct {
 	events []wire.FlowEvent // the store numbers them
 	// calls whose cards were taken back; open pages are told after the commit
 	withdrawn []string
+	// run cards put up or closed, told the same way
+	cards []string
 }
 
 func (t *flowTx) log(stepID, text string) {
@@ -212,7 +214,12 @@ func (t *flowTx) finish(outcome, code string) error {
 		}
 		row.State, row.FinishedAt = wire.FlowStepSkipped, t.now
 	}
-	t.setBook(flowBook{Since: t.now, Reason: code})
+	book := readFlowBook(t.steps)
+	if err := t.closeUndo(&book, decisionWithdrawn, "", decisionByHost, "web"); err != nil {
+		return err
+	}
+	book.Since, book.Reason = t.now, code
+	t.setBook(book)
 	t.log("", "finishing:"+outcome)
 	return nil
 }
@@ -248,10 +255,7 @@ func (t *flowTx) failStep(step wire.FlowStep, row *flowRunStep, code string) err
 	case "finish":
 		return t.finish(wire.FlowRunFailed, code)
 	}
-	if t.run.State == wire.FlowRunPaused {
-		t.run.Code = code
-	}
-	t.pause(code)
+	t.halt(code)
 	return nil
 }
 
@@ -265,15 +269,26 @@ func flowActions(frozen flowFrozen, run flowRun, steps []flowRunStep) []string {
 	switch run.State {
 	case wire.FlowRunAwaitingApproval:
 		return []string{wire.FlowActionStop}
-	case wire.FlowRunRunning:
-		return []string{wire.FlowActionPause, wire.FlowActionStop}
-	case wire.FlowRunPaused:
+	case wire.FlowRunRunning, wire.FlowRunPaused:
+		step, row, ok := flowCurrentStep(frozen.Definition, steps)
+		var actions []string
+		switch {
+		case run.State == wire.FlowRunRunning:
+			actions = []string{wire.FlowActionPause}
+			if ok && step.Kind == wire.FlowStepHold && row.State == wire.FlowStepRunning {
+				actions = append(actions, wire.FlowActionEndHold)
+			}
 		// A failed or unknown step is retried or judged, not resumed past.
-		_, row, ok := flowCurrentStep(frozen.Definition, steps)
-		if ok && (row.State == wire.FlowStepFailed || row.State == wire.FlowStepUnknown) {
-			return []string{wire.FlowActionStop}
+		case ok && (row.State == wire.FlowStepFailed || row.State == wire.FlowStepUnknown):
+			actions = flowStoppedActions(frozen, step, row, readFlowBook(steps))
+		default:
+			actions = []string{wire.FlowActionResume}
 		}
-		return []string{wire.FlowActionResume, wire.FlowActionStop}
+		actions = append(actions, wire.FlowActionStop)
+		if len(frozen.Definition.Undo) != 0 {
+			actions = append(actions, wire.FlowActionRequestUndo)
+		}
+		return actions
 	case wire.FlowRunFinishing, wire.FlowRunCleanupFailed:
 		actions := []string{}
 		if run.State == wire.FlowRunCleanupFailed {
