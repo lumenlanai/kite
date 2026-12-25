@@ -59,6 +59,14 @@ func (t *flowTx) voidCall(step wire.FlowStep, callID, code string) (bool, error)
 	return true, nil
 }
 
+// voidOwnerFlowCalls retires an erased account's unsent calls and drops their
+// arguments.
+func voidOwnerFlowCalls(ctx context.Context, tx *sql.Tx, owner string) error {
+	_, err := tx.ExecContext(ctx, "UPDATE ops_calls SET status='stale',args_ct=NULL,finished_at_ms=? WHERE owner=? AND via='flow' AND status='confirmed'",
+		mcpNow(), owner)
+	return err
+}
+
 // takeCall moves an unsent call to the present lease, so only its holder may send it.
 func (t *flowTx) takeCall(callID string) error {
 	if t.db == nil {
@@ -133,7 +141,7 @@ func (t *flowTx) advance(step wire.FlowStep, row *flowRunStep, result flowCallRe
 	case "succeeded":
 		// Carried out, but the values later steps read were too big to keep:
 		// the step fails and what it may have cost stays reserved.
-		if result.code == "flow_output_too_large" {
+		if result.code == flowOutputTooLarge {
 			return t.failStep(step, row, wire.FlowReasonStepFailed)
 		}
 		row.Output = result.output
@@ -146,7 +154,8 @@ func (t *flowTx) advance(step wire.FlowStep, row *flowRunStep, result flowCallRe
 		if row.State == wire.FlowStepRunning {
 			row.State, row.Code = wire.FlowStepUnknown, wire.FlowReasonResultUnknown
 			t.log(row.StepID, "unknown")
-			if t.run.State == wire.FlowRunPaused {
+			// A pause someone asked for stays theirs: found-out results must not lift it.
+			if t.run.State == wire.FlowRunPaused && t.run.Code != wire.FlowReasonByUser && t.run.Code != wire.FlowReasonByAgent {
 				t.run.Code = wire.FlowReasonResultUnknown
 			}
 			t.pause(wire.FlowReasonResultUnknown)

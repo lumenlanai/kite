@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -190,7 +191,7 @@ func (a *App) runFlowCheck(ctx context.Context, run flowRun, frozen flowFrozen, 
 			for _, option := range fail.In {
 				if want, err := flowDecode(option); err == nil && flowSame(got, want) {
 					text, _ := json.Marshal(got)
-					return flowReading{failed: flowLine(string(text))}, nil
+					return flowReading{failed: flowLine(redact.String(string(text)))}, nil
 				}
 			}
 		}

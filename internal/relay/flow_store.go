@@ -38,6 +38,8 @@ type flowStore interface {
 	// due lists unleased runs with something to move.
 	due(ctx context.Context, now int64, limit int) ([]string, error)
 	lastSeq(ctx context.Context, runID string) (int64, error)
+	// postpone puts off an unleased run without reading its plan.
+	postpone(ctx context.Context, runID string, now, until int64) error
 	purgeOwner(ctx context.Context, owner string) error
 	prune(ctx context.Context, now int64) error
 }
@@ -54,11 +56,21 @@ func flowChanged(t *flowTx, change func(*flowTx) error) (bool, error) {
 	}
 	visible := before
 	visible.LeaseOwner, visible.LeaseUntil, visible.LeaseEpoch = t.run.LeaseOwner, t.run.LeaseUntil, t.run.LeaseEpoch
-	if visible != t.run || len(t.events) != 0 || !reflect.DeepEqual(steps, t.steps) {
+	if visible != t.run || len(t.events) != 0 || !reflect.DeepEqual(flowVisibleSteps(steps), flowVisibleSteps(t.steps)) {
 		t.run.Rev++
 		return true, nil
 	}
-	return before != t.run, nil
+	return before != t.run || !reflect.DeepEqual(steps, t.steps), nil
+}
+
+// flowVisibleSteps drops what only the executor reads: when to check next, what
+// later steps take from this one and a hold's count of misses.
+func flowVisibleSteps(steps []flowRunStep) []flowRunStep {
+	visible := slices.Clone(steps)
+	for i := range visible {
+		visible[i].NextCheckAt, visible[i].Output, visible[i].Created = 0, nil, nil
+	}
+	return visible
 }
 
 // flowDue says whether an executor has something to do with an unleased run.
@@ -70,10 +82,8 @@ func flowDue(run flowRun, now int64) bool {
 	switch run.State {
 	case wire.FlowRunAwaitingApproval:
 		return run.CreatedAt <= now-flowApprovalTTL.Milliseconds()
-	case wire.FlowRunRunning:
+	case wire.FlowRunRunning, wire.FlowRunPaused:
 		return true
-	case wire.FlowRunPaused:
-		return run.PauseDeadlineAt <= now || run.Code == wire.FlowReasonResultUnknown
 	}
 	return false
 }
@@ -189,6 +199,15 @@ func (s *memFlowStore) due(_ context.Context, now int64, limit int) ([]string, e
 		}
 	}
 	return ids, nil
+}
+
+func (s *memFlowStore) postpone(_ context.Context, runID string, now, until int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, ok := s.runs[runID]; ok && entry.run.LeaseUntil <= now {
+		entry.run.LeaseUntil = until
+	}
+	return nil
 }
 
 func (s *memFlowStore) lastSeq(_ context.Context, runID string) (int64, error) {

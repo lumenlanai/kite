@@ -20,6 +20,7 @@ type flowTestTools struct {
 	app                   *App
 	sends                 *atomic.Int32
 	holdPrepare, holdSend string
+	lost                  string // the step whose reply never comes back
 	held, release         chan struct{}
 	reading               atomic.Value // string: what a read-only tool returns
 }
@@ -52,14 +53,25 @@ func (f *flowTestTools) prepare(ctx context.Context, _ flowRun, _ flowFrozen, st
 		if f.holdSend == step.ID {
 			f.wait(ctx)
 		}
-		store := f.app.opsCalls()
-		call, err := store.get(context.WithoutCancel(ctx), callID)
-		if err != nil {
-			return err
+		if f.lost == step.ID {
+			return context.DeadlineExceeded
 		}
-		call.Status, call.FinishedAt, call.Code = "succeeded", mcpNow(), map[string]string{"two": "flow_output_too_large"}[step.ID]
-		return store.receipt(context.WithoutCancel(ctx), call, "running")
+		return f.record(context.WithoutCancel(ctx), callID, step.ID)
 	}}, "", nil
+}
+
+func (f *flowTestTools) record(ctx context.Context, callID, stepID string) error {
+	store := f.app.opsCalls()
+	call, err := store.get(ctx, callID)
+	if err != nil {
+		return err
+	}
+	call.Status, call.FinishedAt, call.Code = "succeeded", mcpNow(), map[string]string{"two": flowOutputTooLarge}[stepID]
+	return store.receipt(ctx, call, "running")
+}
+
+func flowTestRow(steps []flowRunStep, id string) flowRunStep {
+	return steps[slices.IndexFunc(steps, func(row flowRunStep) bool { return row.StepID == id })]
 }
 
 func (f *flowTestTools) read(context.Context, flowRun, flowFrozen, wire.FlowTool, []flowRunStep) (json.RawMessage, string, error) {
@@ -259,6 +271,25 @@ func flowSlotCases(t *testing.T) {
 	mcpCheck.Equal(t, []string{"stale"}, flowTestCalls(t, app, steps, "one"))
 	mcpCheck.Equal(t, int64(0), run.ReservedMinor)
 
+	// The user's pause is theirs to lift; a reply that comes in meanwhile is
+	// recorded and nothing more is sent.
+	defs["pause"] = flowTestDefinition("pause", flowTestToolStep("one"), flowTestToolStep("two"))
+	tools.holdPrepare, tools.lost = "", "one"
+	id = flowTestApprove(t, app, "pause")
+	flowTickOnce(t, app)
+	run, steps = flowTestRead(t, app, id)
+	paused, _ := post("/v1/flow-runs/"+id+"/control", wire.FlowControl{Action: wire.FlowActionPause, ExpectedRev: run.Rev}, http.StatusOK)
+	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, wire.FlowActionResume, paused.Rev)
+	mcpCheck.Equal(t, wire.FlowErrUserOnly, err.Error())
+	flowTickOnce(t, app)
+	mcpCheck.NoError(t, tools.record(t.Context(), flowTestRow(steps, "one").CallID, "one"))
+	clock.pass(2 * flowTick)
+	flowTickOnce(t, app)
+	run, steps = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, []string{wire.FlowRunPaused, wire.FlowStepDone, wire.FlowStepPending},
+		[]string{run.State, flowTestRow(steps, "one").State, flowTestRow(steps, "two").State})
+	mcpCheck.Equal(t, int32(1), sends.Load())
+
 	// An unanswered request expires after a day and frees its slot.
 	waiting, _ := post("/v1/flow-runs", flowTestRequest("expire"), http.StatusOK)
 	clock.pass(flowApprovalTTL)
@@ -276,7 +307,9 @@ func flowWaitingStepCases(t *testing.T) {
 	clock.use(app)
 	tools := newFlowTestTools(app, new(atomic.Int32))
 	ready := wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "state.name", Equals: json.RawMessage(`"up"`), EverySec: 20}
-	flowTestPlanner(app, map[string]wire.FlowDefinition{"wait": flowTestDefinition("wait",
+	env := flowTestDefinition("env", wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 7200, Hold: &wire.FlowHold{MaxMinutes: 360}})
+	env.Kind = wire.FlowKindEnvironment
+	flowTestPlanner(app, map[string]wire.FlowDefinition{"env": env, "wait": flowTestDefinition("wait",
 		wire.FlowStep{ID: "ready", Kind: wire.FlowStepCheck, TimeoutSec: 600, Check: &ready},
 		wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 600, Hold: &wire.FlowHold{MaxMinutes: 10, While: &ready}})})
 	id := flowTestApprove(t, app, "wait")
@@ -288,17 +321,27 @@ func flowWaitingStepCases(t *testing.T) {
 		_, steps := flowTestRead(t, app, id)
 		return steps
 	}
-	row := func(steps []flowRunStep, step string) flowRunStep {
-		return steps[slices.IndexFunc(steps, func(row flowRunStep) bool { return row.StepID == step })]
-	}
-	mcpCheck.Equal(t, wire.FlowStepRunning, row(states("starting"), "ready").State)
-	mcpCheck.Equal(t, wire.FlowStepDone, row(states("up"), "ready").State)
+	mcpCheck.Equal(t, wire.FlowStepRunning, flowTestRow(states("starting"), "ready").State)
+	// Looking again and finding nothing new is not a new revision.
+	before, _ := flowTestRead(t, app, id)
+	states("starting")
+	after, _ := flowTestRead(t, app, id)
+	mcpCheck.Equal(t, before.Rev, after.Rev)
+	mcpCheck.Equal(t, wire.FlowStepDone, flowTestRow(states("up"), "ready").State)
 	// Two misses keep the hold; the third in a row ends it.
 	states("gone")
-	mcpCheck.Equal(t, wire.FlowStepRunning, row(states("gone"), "open").State)
-	held := row(states("gone"), "open")
+	mcpCheck.Equal(t, wire.FlowStepRunning, flowTestRow(states("gone"), "open").State)
+	held := flowTestRow(states("gone"), "open")
 	mcpCheck.Equal(t, wire.FlowStepDone, held.State)
 	mcpCheck.Equal(t, wire.FlowReasonResourceLost, held.Code)
+
+	// Open until the run's deadline is how an environment ends, not a failure.
+	id = flowTestApprove(t, app, "env")
+	flowTickOnce(t, app)
+	clock.pass(time.Hour)
+	flowTickOnce(t, app)
+	run, steps := flowTestRead(t, app, id)
+	mcpCheck.Equal(t, []string{wire.FlowRunSucceeded, "", wire.FlowStepDone}, []string{run.Outcome, run.Code, flowTestRow(steps, "open").State})
 
 	// A check address that is not public is never dialled.
 	var reached atomic.Int32

@@ -175,7 +175,7 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 }
 
 // ended refuses with the run's present state and what may be done with it.
-func (t *flowTx) ended(code string) error {
+func (t *flowTx) ended(code string) *flows.Error {
 	refused := flowRefusal(code)
 	rev := t.run.Rev
 	refused.State, refused.Rev, refused.Actions = t.run.State, &rev, flowActions(t.frozen, t.run, t.steps)
@@ -192,6 +192,11 @@ func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action s
 			return t.ended(wire.FlowErrRevConflict)
 		case flowRunEnded(t.run.State):
 			return t.ended(wire.FlowErrRunEnded)
+		case action == wire.FlowActionResume && who.Kind != flows.CallerWeb &&
+			t.run.State == wire.FlowRunPaused && t.run.Code == wire.FlowReasonByUser:
+			refused := t.ended(wire.FlowErrUserOnly)
+			refused.Actions = slices.DeleteFunc(refused.Actions, func(a string) bool { return a == wire.FlowActionResume })
+			return refused
 		case !slices.Contains(flowActions(t.frozen, t.run, t.steps), action):
 			return t.ended(wire.FlowErrActionNotAllowed)
 		}

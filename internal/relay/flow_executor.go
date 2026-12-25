@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -19,6 +20,7 @@ const (
 	flowTick       = 5 * time.Second
 	flowConcurrent = 8
 	flowSendWindow = 60 * time.Second
+	flowClaimRetry = time.Minute
 )
 
 func init() {
@@ -106,6 +108,10 @@ func (a *App) flowRunsReady(ctx context.Context) (bool, error) {
 	return len(ids) != 0, err
 }
 
+func (a *App) warnFlow(message, runID string, err error, fields ...zap.Field) {
+	a.log.Warn(message, append(fields, zap.String("run", runID), zap.String("error", redact.String(err.Error())))...)
+}
+
 // tickFlows renews the leases held here, then claims and drives what is due.
 func (a *App) tickFlows(ctx context.Context) {
 	store, now := a.flowStore(), a.flowNow()
@@ -142,7 +148,14 @@ func (a *App) tickFlows(ctx context.Context) {
 			continue
 		}
 		epoch, err := a.claimFlow(ctx, id)
+		if errors.Is(err, errFlowNotDue) {
+			continue
+		}
 		if err != nil {
+			a.warnFlow("A flow run could not be claimed", id, err)
+			if err := store.postpone(ctx, id, now, now+flowClaimRetry.Milliseconds()); err != nil {
+				a.warnFlow("A flow run could not be put off", id, err)
+			}
 			continue
 		}
 		a.startDrive(id, epoch)
@@ -255,7 +268,7 @@ func (a *App) driveFlow(ctx context.Context, runID string, epoch int64) {
 			return
 		}
 		if err != nil {
-			a.log.Warn("A flow run could not be moved", zap.String("run", runID), zap.Error(err))
+			a.warnFlow("A flow run could not be moved", runID, err)
 			wait = flowWait{wake: a.flowNow() + flowTick.Milliseconds(), rev: -1}
 		}
 		if !wait.again {
@@ -272,7 +285,7 @@ func (a *App) driveFlow(ctx context.Context, runID string, epoch int64) {
 		return nil
 	})
 	if err != nil && !errors.Is(err, errFlowLost) {
-		a.log.Warn("A flow run lease could not be released", zap.String("run", runID), zap.Error(err))
+		a.warnFlow("A flow run lease could not be released", runID, err)
 	}
 }
 
@@ -320,11 +333,16 @@ func (a *App) stepFlow(ctx context.Context, runID string, epoch int64) (flowWait
 			return idle(run.PauseDeadlineAt)
 		}
 		result, err := a.readFlowCall(ctx, row.CallID)
-		if err == nil && opsIsTerminal(result.status) && (row.State != wire.FlowStepUnknown || result.status != "unknown") {
-			return a.settleStep(ctx, runID, epoch, row, result)
+		soon := flowWait{wake: min(run.PauseDeadlineAt, now+flowTick.Milliseconds()), rev: run.Rev}
+		switch {
+		case err != nil:
+			return soon, err
+		case result.status == "confirmed" || result.status == "awaiting_confirmation":
+			return idle(run.PauseDeadlineAt) // not sent: there is nothing to wait for
+		case result.status == "running" || result.status == "unknown" && row.State == wire.FlowStepUnknown:
+			return soon, nil
 		}
-		wait, _ := idle(min(run.PauseDeadlineAt, now+flowTick.Milliseconds()))
-		return wait, err
+		return a.settleStep(ctx, runID, epoch, row, result)
 	case wire.FlowRunRunning:
 		return a.driveRunning(ctx, run, frozen, steps, epoch, now)
 	}
@@ -332,20 +350,9 @@ func (a *App) stepFlow(ctx context.Context, runID string, epoch int64) (flowWait
 }
 
 func (a *App) driveRunning(ctx context.Context, run flowRun, frozen flowFrozen, steps []flowRunStep, epoch, now int64) (flowWait, error) {
-	finish := func(outcome, code string) (flowWait, error) {
-		return flowWait{again: true}, a.moveFlow(ctx, run.ID, epoch, func(t *flowTx) error {
-			if t.run.State != wire.FlowRunRunning {
-				return nil
-			}
-			return t.finish(outcome, code)
-		})
-	}
-	if run.DeadlineAt != 0 && run.DeadlineAt <= now {
-		return finish(wire.FlowRunFailed, wire.FlowReasonStepTimedOut)
-	}
 	step, row, ok := flowCurrentStep(frozen.Definition, steps)
-	if !ok {
-		return finish(wire.FlowRunSucceeded, "")
+	if !ok || run.DeadlineAt != 0 && run.DeadlineAt <= now {
+		return flowWait{again: true}, a.moveFlow(ctx, run.ID, epoch, (*flowTx).conclude)
 	}
 	pause := func(code string) (flowWait, error) {
 		return a.moveStep(ctx, run.ID, epoch, row, func(t *flowTx, _ wire.FlowStep, _ *flowRunStep) error {
@@ -442,7 +449,7 @@ func (a *App) driveTool(ctx context.Context, run flowRun, frozen flowFrozen, ste
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flowSendWindow-time.Duration(a.flowNow()-sentAt)*time.Millisecond)
 	defer cancel()
 	if err := send.send(sendCtx, sentAt); err != nil {
-		a.log.Warn("A flow call did not return a result", zap.String("run", run.ID), zap.String("call", row.CallID), zap.Error(err))
+		a.warnFlow("A flow call did not return a result", run.ID, err, zap.String("call", row.CallID))
 		return wait, nil
 	}
 	return flowWait{again: true}, nil

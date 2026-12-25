@@ -193,6 +193,27 @@ func (t *flowTx) finish(outcome, code string) error {
 	return nil
 }
 
+// conclude ends a running run that has no step left or no time left. A test
+// environment whose last hold reaches the deadline has lived its ordinary life.
+func (t *flowTx) conclude() error {
+	if t.run.State != wire.FlowRunRunning {
+		return nil
+	}
+	step, row, ok := flowCurrentStep(t.frozen.Definition, t.steps)
+	if !ok {
+		return t.finish(wire.FlowRunSucceeded, "")
+	}
+	all := t.frozen.Definition.Steps
+	if t.run.Kind == wire.FlowKindEnvironment && step.Kind == wire.FlowStepHold && step.ID == all[len(all)-1].ID &&
+		row.State == wire.FlowStepRunning {
+		held := t.row(row.Group, row.StepID)
+		held.Output = nil
+		t.doneStep(held, "")
+		return t.finish(wire.FlowRunSucceeded, "")
+	}
+	return t.finish(wire.FlowRunFailed, wire.FlowReasonStepTimedOut)
+}
+
 // failStep records a step that did not succeed and does what it asks for then.
 func (t *flowTx) failStep(step wire.FlowStep, row *flowRunStep, code string) error {
 	row.State, row.Code, row.FinishedAt = wire.FlowStepFailed, code, t.now

@@ -184,14 +184,18 @@ func (s mysqlFlowStore) due(ctx context.Context, now int64, limit int) ([]string
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM app_flow_runs WHERE state IN ('awaiting_approval','running','paused')
 		AND (lease_until_ms IS NULL OR lease_until_ms<=?)
 		AND (state<>'awaiting_approval' OR created_at_ms<=?)
-		AND (state<>'paused' OR COALESCE(pause_deadline_at_ms,0)<=? OR code=?)
 		ORDER BY COALESCE(lease_until_ms,0),id LIMIT ?`,
-		now, now-flowApprovalTTL.Milliseconds(), now, wire.FlowReasonResultUnknown, limit)
+		now, now-flowApprovalTTL.Milliseconds(), limit)
 	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
 		var id string
 		err := row.Scan(&id)
 		return id, err
 	})
+}
+
+func (s mysqlFlowStore) postpone(ctx context.Context, runID string, now, until int64) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE app_flow_runs SET lease_until_ms=? WHERE id=? AND COALESCE(lease_until_ms,0)<=?", until, runID, now)
+	return err
 }
 
 func (s mysqlFlowStore) lastSeq(ctx context.Context, runID string) (int64, error) {
@@ -200,13 +204,54 @@ func (s mysqlFlowStore) lastSeq(ctx context.Context, runID string) (int64, error
 	return last, err
 }
 
-// purgeOwner removes everything the flow tables hold for an account.
+// lockFlowRuns locks runs before anything of theirs is removed, the order every
+// other writer takes.
+func lockFlowRuns(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]any, error) {
+	rows, err := tx.QueryContext(ctx, query+" FOR UPDATE", args...)
+	return mcpRows(rows, err, scanFlowID)
+}
+
+func scanFlowID(row interface{ Scan(...any) error }) (any, error) {
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+// deleteByID runs each delete, which ends in "IN", over the ids.
+func deleteByID(ctx context.Context, tx *sql.Tx, ids []any, queries ...string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	slots := " (" + mcpSQLSlots(len(ids)) + ")"
+	for _, query := range queries {
+		if _, err := tx.ExecContext(ctx, query+slots, ids...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const (
+	deleteFlowEvents = "DELETE FROM app_flow_run_events WHERE run_id IN"
+	deleteFlowSteps  = "DELETE FROM app_flow_run_steps WHERE run_id IN"
+	deleteFlowRuns   = "DELETE FROM app_flow_runs WHERE id IN"
+)
+
+// purgeOwner removes everything the flow tables hold for an account. Runs still
+// going are dropped without cleanup.
 func (s mysqlFlowStore) purgeOwner(ctx context.Context, owner string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		ids, err := lockFlowRuns(ctx, tx, "SELECT id FROM app_flow_runs WHERE owner=?", owner)
+		if err != nil {
+			return err
+		}
+		if err := voidOwnerFlowCalls(ctx, tx, owner); err != nil {
+			return err
+		}
+		if err := deleteByID(ctx, tx, ids, deleteFlowEvents, deleteFlowSteps, deleteFlowRuns); err != nil {
+			return err
+		}
 		for _, query := range []string{
-			"DELETE FROM app_flow_run_events WHERE run_id IN (SELECT id FROM app_flow_runs WHERE owner=?)",
-			"DELETE FROM app_flow_run_steps WHERE run_id IN (SELECT id FROM app_flow_runs WHERE owner=?)",
-			"DELETE FROM app_flow_runs WHERE owner=?",
 			"DELETE FROM app_flow_versions WHERE flow_id IN (SELECT id FROM app_flows WHERE owner=?)",
 			"DELETE FROM app_flows WHERE owner=?",
 			"DELETE FROM app_flow_grants WHERE owner=?",
@@ -220,31 +265,36 @@ func (s mysqlFlowStore) purgeOwner(ctx context.Context, owner string) error {
 }
 
 // prune drops logs after 90 days and ended runs after 180, a batch at a time.
+// Candidates are read unlocked and then locked by key: an ended run stays ended,
+// and a locking scan would hold every run.
 func (s mysqlFlowStore) prune(ctx context.Context, now int64) error {
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM app_flow_run_events WHERE run_id IN (SELECT id FROM app_flow_runs WHERE finished_at_ms<?) LIMIT 5000",
-		now-flowLogKept.Milliseconds()); err != nil {
-		return err
-	}
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, "SELECT id FROM app_flow_runs WHERE finished_at_ms<? LIMIT 200 FOR UPDATE", now-flowRunKept.Milliseconds())
-		ids, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (any, error) {
-			var id string
-			err := row.Scan(&id)
-			return id, err
-		})
-		if err != nil || len(ids) == 0 {
+	for _, batch := range []struct {
+		query   string
+		before  int64
+		deletes []string
+	}{
+		{"SELECT id FROM app_flow_runs r WHERE finished_at_ms<? AND EXISTS(SELECT 1 FROM app_flow_run_events e WHERE e.run_id=r.id) LIMIT 50",
+			now - flowLogKept.Milliseconds(), []string{deleteFlowEvents}},
+		{"SELECT id FROM app_flow_runs WHERE finished_at_ms<? LIMIT 200",
+			now - flowRunKept.Milliseconds(), []string{deleteFlowEvents, deleteFlowSteps, deleteFlowRuns}},
+	} {
+		rows, err := s.db.QueryContext(ctx, batch.query, batch.before)
+		ids, err := mcpRows(rows, err, scanFlowID)
+		if err != nil {
 			return err
 		}
-		slots := " (" + mcpSQLSlots(len(ids)) + ")"
-		for _, query := range []string{
-			"DELETE FROM app_flow_run_events WHERE run_id IN" + slots,
-			"DELETE FROM app_flow_run_steps WHERE run_id IN" + slots,
-			"DELETE FROM app_flow_runs WHERE id IN" + slots,
-		} {
-			if _, err := tx.ExecContext(ctx, query, ids...); err != nil {
+		if len(ids) == 0 {
+			continue
+		}
+		if err := s.tx(ctx, func(tx *sql.Tx) error {
+			locked, err := lockFlowRuns(ctx, tx, "SELECT id FROM app_flow_runs WHERE id IN ("+mcpSQLSlots(len(ids))+")", ids...)
+			if err != nil {
 				return err
 			}
+			return deleteByID(ctx, tx, locked, batch.deletes...)
+		}); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+	return nil
 }
