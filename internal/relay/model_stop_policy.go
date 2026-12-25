@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/stagedq"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/schedule"
@@ -28,6 +29,8 @@ type modelStopRuntime struct {
 	due      map[string]time.Time
 	keyboard map[string]time.Time
 	held     map[string]string
+	// stopped：会话 → 最近一次被叫停的那一轮代际。
+	stopped map[string]string
 	// quotaRefresh is guarded by policy. A newer stop can replace a queued request.
 	quotaRefresh map[string]*modelStopQuotaRequest
 	handle       *schedule.Handle
@@ -238,14 +241,128 @@ func (a *App) modelStopSuppression(ctx context.Context, s Session, r modelStopRe
 	}
 	return "", nil
 }
-func (a *App) storeLoopTurnDone(ctx context.Context, s Session, g, message string, stop *wire.ModelStop, succeeded bool, background ...wire.BackgroundTask) error {
-	if stop != nil {
-		return a.storeLoopModelStop(ctx, s, g, *stop)
+
+// routeStop 记下叫停的是哪一轮（这一轮以什么方式收尾都不算报错停下），再下发停止；没下发成功就撤掉记录。
+// 先记后发：收尾可能比下发返回得还早。
+func (a *App) routeStop(machineID, sid string, f wire.Frame) bool {
+	var generation string
+	if s, ok := a.sessions.Get(sid); ok {
+		generation = s.PhaseGeneration
 	}
-	if err := a.finishModelStop(ctx, s, g, succeeded); err != nil {
+	rt := &a.modelStopRuntime
+	rt.mu.Lock()
+	if rt.stopped == nil {
+		rt.stopped = map[string]string{}
+	}
+	previous := rt.stopped[sid]
+	if generation != "" {
+		rt.stopped[sid] = generation
+	}
+	rt.mu.Unlock()
+	if a.routeToDaemon(machineID, f) {
+		return true
+	}
+	rt.mu.Lock()
+	if rt.stopped[sid] == generation && previous != generation {
+		delete(rt.stopped, sid)
+	}
+	rt.mu.Unlock()
+	return false
+}
+
+func (a *App) stopWasRequested(sid, generation string) bool {
+	rt := &a.modelStopRuntime
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return generation != "" && rt.stopped[sid] == generation
+}
+
+// storeLoopTurnDone 落一轮结束。g 是这一轮的标识（旧电脑端没有代际时由调用方给投递编号）。
+func (a *App) storeLoopTurnDone(ctx context.Context, s Session, g string, ev wire.TurnDone) error {
+	if ev.ModelStop != nil {
+		return a.storeLoopModelStop(ctx, s, g, *ev.ModelStop)
+	}
+	if err := a.finishModelStop(ctx, s, g, turnDoneSucceeded(ev)); err != nil {
 		return err
 	}
-	return a.storeLoopSessionIdle(s, g, message, background...)
+	// 自动化运行靠 session.idle 收尾，保持原样。
+	if s.Purpose != wire.SessionPurposeAutomation && a.turnDoneErrored(ev) {
+		return a.storeLoopTurnFailed(s, g, ev)
+	}
+	return a.storeLoopSessionIdle(s, g, ev.Message, ev.Background...)
+}
+
+// turnDoneErrored：这一轮是自己报错停下的。用户或派发者叫停的不算，哪怕智能体是以报错应答叫停。
+func (a *App) turnDoneErrored(ev wire.TurnDone) bool {
+	if ev.Code == wire.TurnDoneCodeNoAgentTurn || ev.Code == wire.DSRErrorCancelled {
+		return false
+	}
+	if a.stopWasRequested(ev.SessionID, ev.Generation) {
+		return false
+	}
+	return !turnDoneSucceeded(ev)
+}
+
+// storeLoopTurnFailed 把报错停下记成失败状态。去重键与「这一轮做完」相同：同一轮只有一条。
+func (a *App) storeLoopTurnFailed(s Session, generation string, ev wire.TurnDone) error {
+	owner := a.loopOwnerOf(s)
+	if owner == "" {
+		return nil
+	}
+	detail := map[string]any{"state": sessiontools.StatusFailed, "source": turnErrorSource}
+	if ev.Code != "" {
+		detail["code"] = ev.Code
+	}
+	// 只取第一行：后面是堆栈。
+	var raw string
+	if ev.Failure != nil {
+		raw = firstNonEmptyStr(ev.Failure.Message, ev.Failure.Detail)
+		// 电脑端把原话放在 Data 里（与顶层同形的一层）；只带结构化失败时这里取不到文字，按结束码说。
+		var inner struct {
+			Message string `json:"message"`
+		}
+		if raw == "" && json.Unmarshal(ev.Failure.Data, &inner) == nil {
+			raw = inner.Message
+		}
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(firstNonEmptyStr(raw, ev.Detail)), "\n")
+	if summary := textx.SanitizeForNotify(line, 120); summary != "" {
+		detail["summary"] = summary
+	}
+	dedupe := ""
+	if generation != "" {
+		dedupe = "idle:" + s.ID + ":" + generation
+		detail["generation"] = generation
+	}
+	a.takeDeclaredStatus(s.ID) // 这一轮的自述标记到此为止，不带进下一轮
+	return a.storeLoopEvent(owner, sessiontools.EventSessionStatus, &s, "", "", detail, dedupe)
+}
+
+const turnErrorSource = "turn_error"
+
+// turnErrorReason 是提醒里的简短原因：优先智能体给的原话，其次按结束码给一句人话；都没有就不写。
+func turnErrorReason(loc agenttext.Locale, summary, code string) string {
+	if summary != "" {
+		return strings.TrimRight(summary, "。.")
+	}
+	key := map[string]string{
+		wire.DSRErrorAgentQuotaExhausted:     "bot.reason.agent_quota_exhausted",
+		wire.DSRErrorAgentAuthFailed:         "bot.reason.agent_login_required",
+		wire.DSRErrorAgentNetworkError:       "bot.reason.agent_unreachable",
+		wire.DSRErrorAgentServiceUnavailable: "bot.reason.agent_unreachable",
+		wire.DSRErrorAgentRateLimited:        "notice.model_stop.reason.quota",
+		wire.DSRErrorAgentContextFull:        "notice.member.turn_error.context_full",
+		wire.DSRErrorAgentKeyMissing:         "notice.member.turn_error.key_missing",
+		wire.DeliverReasonKeyMissing:         "notice.member.turn_error.key_missing",
+		wire.DSRErrorAgentRequestRejected:    "notice.member.turn_error.request_rejected",
+		wire.DSRErrorAgentEmptyResponse:      "notice.member.turn_error.empty_response",
+		"max_tokens":                         "notice.member.turn_error.output_limit",
+		"refusal":                            "notice.member.turn_error.refusal",
+	}[code]
+	if key == "" {
+		return ""
+	}
+	return agenttext.T(loc, key, nil)
 }
 func (a *App) storeLoopModelStop(ctx context.Context, s Session, g string, m wire.ModelStop) error {
 	a.modelStopRuntime.policy.Lock()
@@ -1034,6 +1151,7 @@ func (a *App) dropModelStop(ctx context.Context, s Session) error {
 	a.modelStopRuntime.mu.Lock()
 	delete(a.modelStopRuntime.keyboard, s.ID)
 	delete(a.modelStopRuntime.held, s.ID)
+	delete(a.modelStopRuntime.stopped, s.ID)
 	a.modelStopRuntime.mu.Unlock()
 	owner := a.loopOwnerOf(s)
 	if owner == "" {
