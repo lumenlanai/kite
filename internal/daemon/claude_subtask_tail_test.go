@@ -219,12 +219,21 @@ func TestSubtaskProcessRequest(t *testing.T) {
 	sess.convProj = front
 	tail := &claudeTodoTailer{sess: sess, nativeTail: nativeTail{path: filepath.Join(root, "fg.jsonl")}}
 	tail.drainSubtasks(4)
-	running := *front.Snapshot(wire.ConvSnapshotRequest{Limit: 10}).Items[0].Subtask
+	var running, done wire.ConvSubtask
+	for _, item := range front.Snapshot(wire.ConvSnapshotRequest{Limit: 10}).Items {
+		if item.ID == action {
+			running = *item.Subtask
+		}
+	}
 	if running.State != wire.ConvSubtaskRunning || running.Steps != 4 || len(running.Recent) != 3 {
 		t.Fatalf("running foreground progress: %+v", running)
 	}
 	front.FeedBatchNoDefer(lines[1:], time.Now().UnixMilli())
-	done := front.Snapshot(wire.ConvSnapshotRequest{Limit: 10}).Items[0].Subtask
+	for _, item := range front.Snapshot(wire.ConvSnapshotRequest{Limit: 10}).Items {
+		if item.ID == action {
+			done = *item.Subtask
+		}
+	}
 	if ids := front.ClaudeSubtaskAgents(); done.State != wire.ConvSubtaskDone || !reflect.DeepEqual(ids, []string{fg.TaskID}) {
 		t.Fatalf("after receipt: %+v %v", done, ids)
 	}
