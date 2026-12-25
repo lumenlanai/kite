@@ -70,11 +70,13 @@ type inputSnap struct {
 	box         string
 	recognized  bool
 	cursorAfter int
+	mark        viewerMark // 读框之前的按键计数
 }
 
 func (p *ProcSupervisor) probeInput(ps *ptySession, vendor string) inputSnap {
+	mark := ps.viewerMark()
 	box, ok := ps.deliveryInputBox(vendor)
-	s := inputSnap{box: box, recognized: ok}
+	s := inputSnap{box: box, recognized: ok, mark: mark}
 	if ok && box != "" {
 		s.cursorAfter = ps.inputCursorAfter(vendor)
 	}
@@ -254,20 +256,49 @@ func (p *ProcSupervisor) eraseRunes(ps *ptySession, vendor string, n int) bool {
 	return ok
 }
 
-// eraseStale 删掉认出来的残留。OpenCode 的框读出来不带空白，按读到的字数退格会剩下尾巴：
-// 剩下的仍是原来那段的开头时接着删，每次只删看得见的字数。
-func (p *ProcSupervisor) eraseStale(ps *ptySession, vendor string, e *deliveryEntry, box string) bool {
-	if row, _ := rowFor(vendor); row.carrierSelect == nil {
-		return p.eraseRunes(ps, vendor, staleEraseRunes(e, box))
-	}
-	for !p.eraseRunes(ps, vendor, utf8.RuneCountInString(box)) {
-		rest, ok := ps.deliveryInputBox(vendor)
-		if !ok || len(rest) >= len(box) || !strings.HasPrefix(box, rest) {
-			return false
+// openCodeStaleRunes 是删掉一条 OpenCode 残留要按的退格数：按原文算（含空格、换行、附件路径行），多出来的落在
+// 空框上。框读出来不带空白，按读到的字数删会剩尾巴；早先没留原文的条目只能按记下的样子和读到的字数。
+func openCodeStaleRunes(vendor string, e *deliveryEntry, box string) int {
+	spec := attachmentSpecFor(vendor)
+	_, files := spec.split(e.Attachments)
+	return max(utf8.RuneCountInString(box), utf8.RuneCountInString(e.EchoForm), utf8.RuneCountInString(e.Residue),
+		utf8.RuneCountInString(spec.body(e.Text, files)))
+}
+
+// eraseOpenCodeStale 按一次 n 个退格清 OpenCode 框里认出来的残留，核对框空了才算清掉。box 是据以认出残留的那次读数，
+// seen 是读它之前的按键计数：按键前在同一道输入关口里重读，框变了或用户又按过键就一个键都不按。
+// 没删净、剩下的仍是开头那段时记到 e 上，下次按它认。
+func (p *ProcSupervisor) eraseOpenCodeStale(ps *ptySession, vendor string, e *deliveryEntry, box string, seen viewerMark, n int, hardEnd time.Time, mut func(func())) bool {
+	sent := false
+	if err := p.withTUIInputEpoch(ps.sessionID, ps, func() error {
+		if current, ok := ps.deliveryInputBox(vendor); !ok || current != box || ps.viewerMark() != seen {
+			return nil
 		}
-		box = rest
+		ps.noteInput()
+		keys := eraseInputBytes(vendor, n)
+		written, err := ps.backend().Write([]byte(keys))
+		sent = err == nil && written == len(keys)
+		return err
+	}); err != nil || !sent {
+		return false
 	}
-	return true
+	rest, empty := p.waitBox(ps, vendor, hardEnd, func(b string, ok bool) bool { return ok && b == "" })
+	if !empty && rest != box && strings.HasPrefix(box, rest) && utf8.RuneCountInString(rest) >= 12 {
+		mut(func() { e.Residue = rest })
+	}
+	return empty
+}
+
+// dropClearedResidue 了结一条清掉了的 OpenCode 残留：不再认第二次，不再等记录里出现它（否则同文的重发会配给它）。
+func (p *ProcSupervisor) dropClearedResidue(ps *ptySession, ledger *deliveryLedger, at int, current string, mut func(func())) {
+	mut(func() {
+		e := &ledger.Entries[at]
+		if e.ID != current {
+			markStaleDelivery(ledger, at, p.deliveryTime())
+			ps.pairForget(e.ID)
+		}
+		e.Text, e.Attachments, e.EchoForm, e.Residue = "", nil, "", ""
+	})
 }
 
 // holdsMessage：输入框里还留着我们那条消息（可能掺了别人的字）。只有图片的消息以 [Image#k] 占位为准。
@@ -500,7 +531,15 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 	// 擦掉它，不提交、也不当用户草稿；那条旧送达若还没结算就记 failed/submit_not_taken。
 	if snap.recognized && snap.box != "" {
 		if at, stale := staleLedgerBox(ledger, snap.box, cmd.DeliveryID); stale {
-			if !p.eraseStale(ps, vendor, &ledger.Entries[at], snap.box) {
+			if openCodeCarrier {
+				// 清完这一轮就到此为止：新正文等下一轮写，有完整的回显时间。
+				old := &ledger.Entries[at]
+				if p.eraseOpenCodeStale(ps, vendor, old, snap.box, snap.mark, openCodeStaleRunes(vendor, old, snap.box), hardEnd, mut) {
+					p.dropClearedResidue(ps, ledger, at, cmd.DeliveryID, mut)
+				}
+				return retryLater
+			}
+			if !p.eraseRunes(ps, vendor, staleEraseRunes(&ledger.Entries[at], snap.box)) {
 				return retryLater // 已认出的云鸢残留删不净，也不能进入用户草稿的暂存与恢复路径。
 			}
 			if ledger.Entries[at].ID != cmd.DeliveryID {
@@ -640,10 +679,14 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 		}
 		// 早先没送成的那段赶在这次写入前才进框：框里两段都是云鸢的，一起清掉稍后重来。
 		if earlier, ok := strings.CutSuffix(box, wantEcho); ok && openCodeCarrier && pasted == 0 && len(images) == 0 {
-			if at, stale := staleLedgerBox(ledger, earlier, cmd.DeliveryID); stale && p.eraseStale(ps, vendor, &ledger.Entries[at], box) {
-				markStaleDelivery(ledger, at, p.deliveryTime())
-				ps.pairForget(cmd.DeliveryID)
-				return ps.erasedRetryOutcome(cmd.DeliveryID)
+			if at, stale := staleLedgerBox(ledger, earlier, cmd.DeliveryID); stale {
+				old := &ledger.Entries[at]
+				n := openCodeStaleRunes(vendor, old, earlier) + utf8.RuneCountInString(body)
+				if p.eraseOpenCodeStale(ps, vendor, old, box, snap.mark, n, hardEnd, mut) {
+					p.dropClearedResidue(ps, ledger, at, cmd.DeliveryID, mut)
+					ps.pairForget(cmd.DeliveryID)
+					return ps.erasedRetryOutcome(cmd.DeliveryID)
+				}
 			}
 		}
 		return fail("echo_mismatch")

@@ -377,6 +377,10 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 	if out.reason == wire.DeliverReasonSubmitNotTaken {
 		e.Text = cmd.Text
 	}
+	// OpenCode 记下了可能留在框里的字：原文一并留着，清的时候按它数退格。
+	if row.carrierSelect != nil && (e.Residue != "" || out.reason == wire.DeliverReasonSubmitNotTaken) {
+		e.Text, e.Attachments = cmd.Text, cmd.Attachments
+	}
 	if commandVia {
 		e.Via = "command"
 	}

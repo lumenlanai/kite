@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
@@ -127,14 +129,24 @@ type openCodeFakeTUI struct {
 	onEnter     func()
 	onPaste     func(string) string // 非空时由它决定贴入之后框里是什么
 	beforeEnter func(string)
+	delay       time.Duration // 按键生效后隔多久才画到屏上
 }
 
-func (b *openCodeFakeTUI) render() {
-	box := b.box
-	if box == "" {
-		box = "Ask anything..."
+func (b *openCodeFakeTUI) render() { b.draw(b.screen()) }
+
+func (b *openCodeFakeTUI) screen() string {
+	box := []rune(b.box)
+	if len(box) == 0 {
+		box = []rune("Ask anything...")
 	}
-	screen := "\x1b[2J\x1b[H┃  " + box + "\n┃\n┃  Build  DeepSeek V4.1 Flash Free\n╹" + strings.Repeat("▀", 96) + "\n  esc interrupt   ctrl+p commands"
+	var rows []string
+	for ; len(box) > 40; box = box[40:] { // 中文一个字占两列
+		rows = append(rows, string(box[:40]))
+	}
+	return "\x1b[2J\x1b[H┃  " + strings.Join(append(rows, string(box)), "\n┃  ") + "\n┃\n┃  Build  DeepSeek V4.1 Flash Free\n╹" + strings.Repeat("▀", 96) + "\n  esc interrupt   ctrl+p commands"
+}
+
+func (b *openCodeFakeTUI) draw(screen string) {
 	b.ps.emuMu.Lock()
 	_, _ = b.ps.emu.Write([]byte(strings.ReplaceAll(screen, "\n", "\r\n")))
 	b.ps.emuMu.Unlock()
@@ -166,34 +178,52 @@ func (b *openCodeFakeTUI) Write(data []byte) (int, error) {
 			b.box += text
 		}
 	}
-	b.render()
+	if screen := b.screen(); b.delay > 0 {
+		time.AfterFunc(b.delay, func() { b.draw(screen) })
+	} else {
+		b.draw(screen)
+	}
 	return len(data), nil
 }
 
-// 没发出去的那段字晚到进了 OpenCode 的框：重试先清掉它再写，只提交一次；框里有用户的字就一个键都不按。
+// 没发出去的那段字晚到进了 OpenCode 的框：重试先清掉它，下一轮再写，只提交一次；框里有用户的字就一个键都不按。
 func TestOpenCodeLeftoverTextIsClearedBeforeRetry(t *testing.T) {
 	oldStep, oldMax := termLockStepTimeout, termLockMax
-	termLockStepTimeout, termLockMax = 30*time.Millisecond, 50*time.Millisecond
+	termLockStepTimeout, termLockMax = 80*time.Millisecond, 300*time.Millisecond // 比例同线上：上限约为单步的 3.75 倍
 	t.Cleanup(func() { termLockStepTimeout, termLockMax = oldStep, oldMax })
-	// 带空格：框读出来不带空白，一次按读到的字数退格删不干净。
+	// 带空格：框读出来不带空白，按读到的字数退格删不干净。
 	const text = "把 报告 第 一 节 重新 改 一 遍 then OK"
-	const late, early, garbled = "晚到的残留", "赶在重试写入时才到", "没核对上、之后才画全"
-	for _, tc := range []struct{ name, box string }{ // box：重试前框里的字
-		{late, text},
-		{early, ""},
-		{garbled, text},
-		{"用户的字", "这是我自己正在写的另一段话，还没有写完"},
-		{"混着用户的字", "先等一下 " + text},
-		{"短得分不清", "继续"},
+	long := strings.TrimSpace(strings.Repeat("ab ", 400))
+	const late, early, garbled, typing = "晚到的残留", "赶在重试写入时才到", "没核对上、之后才画全", "读框之后用户按了键"
+	for _, tc := range []struct{ name, text, box string }{ // box：重试前框里的字
+		{late, text, text},
+		{"空白很多的长文", long, long},
+		{early, text, ""},
+		{garbled, text, text},
+		{typing, text, text},
+		{"用户的字", text, "这是我自己正在写的另一段话，还没有写完"},
+		{"混着用户的字", text, "先等一下 " + text},
+		{"短得分不清", text, "继续"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
+			var beforeWrite func()
+			log := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(io.Discard), zap.DebugLevel),
+				zap.Hooks(func(e zapcore.Entry) error {
+					if e.Message == "term.deliver 开始写入" && beforeWrite != nil {
+						beforeWrite()
+					}
+					return nil
+				}))
+			sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, log)
 			sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
-			tui := &openCodeFakeTUI{}
-			ps := newPTYSession(sup, "s-oc-left", ttySpecFor("opencode"), "", tui, 100, 30)
+			tui := &openCodeFakeTUI{delay: 30 * time.Millisecond}
+			ps := newPTYSession(sup, "s-oc-left", ttySpecFor("opencode"), "", tui, 100, 60)
 			tui.ps, ps.convVendor = ps, "opencode"
 			ps.openCodeConv = &openCodeConvState{bridge: &openCodeBridge{}}
+			ps.convPairing = convproj.NewPairing()
+			ps.pairer = convPairer{s: ps}
 			defer closeFixtureEmulator(ps)
+			defer time.Sleep(2 * tui.delay) // 等延迟的重画落完
 			sup.sessions[ps.sessionID] = ps
 			sup.sessMeta[ps.sessionID] = sessionMeta{agent: "opencode", vendor: "opencode", ocStandalone: true}
 			var sent []string
@@ -207,7 +237,7 @@ func TestOpenCodeLeftoverTextIsClearedBeforeRetry(t *testing.T) {
 			}
 			tui.render()
 			deliver := func(id string) wire.TermDelivered {
-				return sup.deliverOnce(wire.TermDeliver{SessionID: ps.sessionID, DeliveryID: id, Text: text, Generation: "g-" + id, Source: "web"})
+				return sup.deliverOnce(wire.TermDeliver{SessionID: ps.sessionID, DeliveryID: id, Text: tc.text, Generation: "g-" + id, Source: "web"})
 			}
 			first := deliver("first")
 			wantOutcome, wantReason := wire.DeliverFailed, wire.DeliverReasonSubmitNotTaken
@@ -219,26 +249,61 @@ func TestOpenCodeLeftoverTextIsClearedBeforeRetry(t *testing.T) {
 			}
 			tui.onPaste, tui.box = nil, tc.box
 			if tc.name == early {
-				tui.onPaste = func(body string) string { tui.onPaste = nil; return text + body }
+				tui.onPaste = func(body string) string { tui.onPaste = nil; return tc.text + body }
 			}
+			time.Sleep(2 * tui.delay)
 			tui.render()
-			before := len(writesOf(&tui.promptWriteRecorder, ""))
+			if tc.name == typing {
+				beforeWrite = func() {
+					beforeWrite = nil
+					sup.WriteTermInput(wire.TermInput{SessionID: ps.sessionID}, []byte("x"))
+				}
+			}
+			writes := func() int { return len(writesOf(&tui.promptWriteRecorder, "")) }
+			erases := func() (n int) {
+				for _, w := range tui.writes {
+					n += strings.Count(w.data, "\x7f")
+				}
+				return n
+			}
+			before := writes()
 			got := deliver("retry")
 			switch tc.name {
-			case early:
+			case typing:
+				if got.Outcome != wire.DeliverWaiting || erases() != 0 || tui.box != tc.box+"x" {
+					t.Fatalf("读框之后按过键就不能退格：%+v box=%q", got, tui.box)
+				}
+				return
+			case late, garbled, "空白很多的长文", early:
+				// 这一轮只清，一次清净；清掉的那条不再等配对。
 				if got.Outcome != wire.DeliverWaiting || len(sent) != 0 || tui.box != "" {
-					t.Fatalf("两段都是云鸢的，应清掉稍后重来：%+v box=%q", got, tui.box)
+					t.Fatalf("应只清掉、下一轮再写：%+v box=%q", got, tui.box)
+				}
+				if _, waiting := ps.convPairing.Text("first"); waiting {
+					t.Fatal("清掉的旧条目还在等配对，同文的重发会配给它")
+				}
+				if tc.name == late { // 清过一次后同一段字再出现，就是用户自己的。
+					tui.box = tc.box
+					tui.render()
+					n := writes()
+					if got := deliver("retry"); got.Reason != wire.WaitDraft || writes() != n {
+						t.Fatalf("清过的条目不能再认：%+v", got)
+					}
+					tui.box = ""
+					tui.render()
 				}
 				got = deliver("retry")
-			case late, garbled:
 			default:
-				if got.Outcome != wire.DeliverWaiting || got.Reason != wire.WaitDraft || len(writesOf(&tui.promptWriteRecorder, "")) != before || tui.box != tc.box {
+				if got.Outcome != wire.DeliverWaiting || got.Reason != wire.WaitDraft || writes() != before || tui.box != tc.box {
 					t.Fatalf("用户的字一个键都不按：%+v box=%q", got, tui.box)
 				}
 				return
 			}
-			if got.Outcome != wire.DeliverWritten || len(sent) != 1 || sent[0] != text {
+			if got.Outcome != wire.DeliverWritten || len(sent) != 1 || sent[0] != tc.text {
 				t.Fatalf("应清掉残留后只提交一次原文：%+v sent=%q", got, sent)
+			}
+			if _, waiting := ps.convPairing.Text("retry"); !waiting {
+				t.Fatal("记录应配给重试这一条")
 			}
 		})
 	}

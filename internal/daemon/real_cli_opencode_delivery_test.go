@@ -76,15 +76,15 @@ func TestRealCLIOpenCodeDelivery(t *testing.T) {
 				time.Sleep(100 * time.Millisecond)
 			}
 		}
-		text := "这是一段没有发出去的长文，里面中英文混排 mixed English words 和路径 /tmp/demo/report.md、数字 12345，" +
-			"还有足够长的中文内容让输入框必须折行显示。请不要调用任何工具，读完以后只回复一个词 OK 就可以。暗号是 KZLEFT。"
+		text := strings.Repeat("this is a long note that was never sent, so it has a lot of spaces in it. ", 5) +
+			"中英文混排 mixed English words 和路径 /tmp/demo/report.md、数字 12345。请不要调用任何工具，只回复一个词 OK。暗号是 KZLEFT。"
 		paste(text)
 		ledger, err := loadDeliveryLedger(p.deliveryDir(sid)) // 此刻空闲，没有别的送达在写账本
 		if err != nil {
 			t.Fatal(err)
 		}
 		ledger.Entries = append(ledger.Entries, deliveryEntry{ID: "oc-left", Hash: "oc-left", Stage: "entered", Outcome: wire.DeliverFailed,
-			Reason: wire.DeliverReasonSubmitNotTaken, EchoForm: squeezeSpaces(text), AcceptedAt: time.Now()})
+			Reason: wire.DeliverReasonSubmitNotTaken, Text: text, EchoForm: squeezeSpaces(text), AcceptedAt: time.Now()})
 		if err := saveDeliveryLedger(p.deliveryDir(sid), ledger); err != nil {
 			t.Fatal(err)
 		}
