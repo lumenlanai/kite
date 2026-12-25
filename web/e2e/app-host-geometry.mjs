@@ -9,6 +9,7 @@
 // 顶栏右侧：手机宽度只有「等你决定」、通知、设置，桌面宽度与团队版不变。
 // 产品交付：同一个框架里换上它的界面，走首页、历程、正在做、要求、交付物、验收与各弹框，长名称与空数据各一遍：
 // 不横向溢出、同时只有一条竖滚动条、文字不互相压住、按钮不被截断、弹框在视口内、不漏文案键。
+// 发布：用它自带的示例数据走三层页面与弹框，同样的检查；停下、恢复、提示出现前后卡片与历史各行不挪位。
 // 应用框架只能打开应用自己的界面；请求晚到一点的应用照常打开。
 // 「等你决定」关掉后紧接着点导航，第一下就要生效。
 // 1440 与 390 两档，浅色中文与深色英文各一。有断言失败时退出码为 1，失败清单与截图在 GATE_OUT。
@@ -21,8 +22,8 @@ const base = (process.env.BASE_URL || 'http://127.0.0.1:5763').replace(/\/+$/, '
 const out = path.resolve(process.env.GATE_OUT || 'app-host-gate')
 await mkdir(out, { recursive: true })
 const built = (app) => readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), `../apps/${app}/dist/index.html`), 'utf8').catch(() => '')
-const [opsHtml, deliveryHtml] = await Promise.all([built('ops'), built('delivery')])
-if (!opsHtml || !deliveryHtml) { console.log('缺少 apps/ops 或 apps/delivery 的 dist/index.html：先在 web/ 下运行 pnpm build:apps'); process.exit(1) }
+const [opsHtml, deliveryHtml, releaseHtml] = await Promise.all([built('ops'), built('delivery'), built('release')])
+if (!opsHtml || !deliveryHtml || !releaseHtml) { console.log('缺少 apps/ops、apps/delivery 或 apps/release 的 dist/index.html：先在 web/ 下运行 pnpm build:apps'); process.exit(1) }
 
 const failures = []
 let checks = 0
@@ -415,7 +416,7 @@ const deliveryReply = (full, over = {}) => (name, args) => {
 }
 /** 应用自己这一屏：open 时只看弹框里面。 */
 const look = (F, open) => F.locator('body').evaluate((_, open) => {
-  const root = document.querySelector(open ? '[data-testid="k-dialog"]' : '.delivery-root')
+  const root = document.querySelector(open ? '[data-testid="k-dialog"]' : '.delivery-root, .release-root')
   const css = (e) => getComputedStyle(e)
   const all = [...root.querySelectorAll('*')].filter((e) => e.getClientRects().length)
   const doc = document.scrollingElement
@@ -450,14 +451,14 @@ const look = (F, open) => F.locator('body').evaluate((_, open) => {
     out: words.filter((w) => w.box.l < -0.5 || w.box.r > innerWidth + 0.5).map((w) => w.text).slice(0, 6),
     cut: all.filter((e) => e.matches('button, .k-tag') && !e.closest('.ro, .dt') && e.scrollWidth > e.clientWidth + 1 && css(e).textOverflow !== 'ellipsis').map((e) => e.textContent.trim().slice(0, 24)).slice(0, 6),
     outside: open && (r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) ? [r.left, r.top, r.right, r.bottom, innerWidth, innerHeight] : null,
-    leak: /\b(?:delivery|common)\.[a-z][A-Za-z]*(?:\.[A-Za-z0-9_]+)*\b/.exec(root.innerText)?.[0],
+    leak: /\b(?:delivery|release|common)\.[a-z][A-Za-z]*(?:\.[A-Za-z0-9_]+)*\b/.exec(root.innerText)?.[0],
   }
 }, open)
-async function deliveryChecks(page, F, tag, name, open = false) {
+async function deliveryChecks(page, F, tag, name, open = false, app = 'delivery') {
   await F.locator('.delivery-bone').first().waitFor({ state: 'detached', timeout: 15_000 })
   await page.waitForTimeout(open ? 250 : 500)
   const x = await look(F, open)
-  await page.screenshot({ path: path.join(out, `delivery-${name}-${tag.split('/').slice(0, 3).join('-')}.png`) })
+  await page.screenshot({ path: path.join(out, `${app}-${name}-${tag.split('/').slice(0, 3).join('-')}.png`) })
   check(x.wide <= 0 && !x.out.length && (await overflowOf(page)) <= 0, `${tag} ${name} 横向溢出 ${x.wide}px，伸出去的：${x.out.join(' | ')}`)
   check(x.bars.length <= 1, `${tag} ${name} 同时有 ${x.bars.length} 条竖滚动条：${x.bars.join(' | ')}`)
   check(!x.over.length, `${tag} ${name} 文字互相压住：${x.over.join(' | ')}`)
@@ -520,6 +521,58 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
     await deliveryChecks(page, F, tag, name, true)
   })
 })))
+
+// ── 发布 ── 用应用自带的示例数据：三层页面与弹框；停下、恢复与提示出现前后，卡片和历史各行都不挪位。
+at('发布')
+await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(([theme, lang]) => session(size, theme, lang, `${APP}?mock=1&apps=1`, async (page, tag) => {
+  const F = page.frameLocator(T('app-frame'))
+  const goto = async (to, sel) => {
+    await page.evaluate((to) => document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(to), `${APP}${to}${to.includes('?') ? '&' : '?'}mock=1&apps=1`)
+    await F.locator(sel).first().waitFor({ timeout: 10_000 })
+  }
+  const checks = (name, open) => deliveryChecks(page, F, tag, name, open, 'release')
+  const PARTS = '.rc, .rc > *, .release-table, .release-table tr'
+  const spots = () => rects(F, PARTS)
+  await F.locator(T('release-products')).waitFor({ timeout: 25_000 })
+  await checks('products')
+  let first
+  for (const name of ['running', 'step_failed', 'result_unknown', 'vendor_unreachable', 'maybeOn', 'cleanup_failed', 'open', 'awaiting_approval']) {
+    await goto(`/${name}`, `.rc[data-state]`)
+    await F.locator(`${T('release-history')} tr`).first().waitFor()
+    await checks(name)
+    const [card, , , , , table] = await spots()
+    first ??= [card, table]
+    check(near(first[0], card) && near(first[1], table), `${tag} ${name} 换了状态，卡片或历史挪了位：${JSON.stringify([first, card, table])}`)
+  }
+  await goto('/example', '.rc >> nth=1')
+  await F.locator(`${T('release-history')} tr`).first().waitFor()
+  await checks('product')
+  const before = await spots()
+  const pause = F.locator('[data-act="pause"]'), stop = F.locator('[data-act="stop"]').first()
+  const at0 = [await pause.boundingBox(), await stop.boundingBox()]
+  await pause.click()
+  await F.locator('[data-act="resume"]').waitFor()
+  check(same(before, await spots()), `${tag} 暂停后有行挪了位`)
+  check(same(at0, [await F.locator('[data-act="resume"]').boundingBox(), await stop.boundingBox()]), `${tag} 暂停后按钮移位或变宽`)
+  await F.locator('[data-start="release"]').click()
+  await checks('start', true)
+  await F.locator(T('release-version')).fill('0.0.0')
+  const next = await F.locator(T('release-next')).boundingBox()
+  await F.locator(T('release-next')).click()
+  await F.locator(`${T('release-answer')} li`).first().waitFor()
+  await checks('blocked', true)
+  check(same(next, await F.locator(T('release-next')).boundingBox()), `${tag} 写出不能开始的原因后按钮挪了位`)
+  await F.locator(T('k-dialog-close')).click()
+  await goto('/example/example-release', T('release-steplist'))
+  await checks('run')
+  await goto('/example/example-release?step=online', '.release-line')
+  await checks('output', true)
+  const line = F.locator('.release-line').first(), text = await line.textContent()
+  await F.locator(T('release-log')).evaluate((e) => { e.scrollTop = 0 })
+  await F.locator('.release-line >> nth=79').waitFor({ timeout: 10_000 })
+  const [log, kept] = [await F.locator(T('release-log')).boundingBox(), await F.locator('.release-line').filter({ hasText: text }).first().boundingBox()]
+  check(kept.y >= log.y - 1 && kept.y < log.y + 60, `${tag} 往上取更早的输出后，正在看的那一行跳走了：${JSON.stringify([log, kept])}`)
+}, { html: releaseHtml }))))
 
 // 应用框架只能打开应用自己的界面；请求比加载完成晚到一点的应用照常打开。
 at('应用框架')
