@@ -277,6 +277,9 @@ func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, nam
 		return true
 	}
 	c := *credential
+	if sessiontools.IsFlow(name) && a.flowWorker(callerSessionOf(c)) {
+		return false
+	}
 	if len(c.Machines) > 0 || c.MachineMode == machineModeExhausted || !a.catalog.allowed(c, name) {
 		return false
 	}

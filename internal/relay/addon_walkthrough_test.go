@@ -23,6 +23,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -1178,6 +1179,32 @@ func testFlowWalkthrough(t *testing.T) {
 	for range 2 {
 		web.Request(http.MethodDelete, "/v1/flow-grants?grantId="+grant.GrantID, nil)
 	}
+	// An application saves no flow, and may not ask to.
+	save := gin.H{"app": "release", "name": "refused", "definition": staging}
+	mcpCheck.NotContains(t, appCall("release", sessiontools.SaveFlow, save), `"status":"done"`)
+	greedy := bytes.ReplaceAll(shipped["plugin.json"], []byte(`"release"`), []byte(`"greedy"`))
+	greedy = bytes.Replace(greedy, []byte(`"kite:kite_list_flows",`), []byte(`"kite:kite_list_flows","kite:kite_save_flow",`), 1)
+	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "greedy", protocol: "1.4", views: views,
+		assets: map[string][]byte{"plugin.json": greedy, "mcp.json": shipped["mcp.json"], "skills/greedy/SKILL.md": []byte("# Greedy\n")}})
+	_, err := installByName(t, app, "greedy", "walk-greedy")
+	mcpCheck.True(t, err != nil && strings.Contains(err.Error(), "plugin_app_uses_forbidden"), err)
+
+	// A worker saves none either, by either way in.
+	mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: "s-worker", MachineID: "m-mcp-fixture", Agent: "codex",
+		StartedBy: "user-alice", TUI: true, ActionRole: wire.ActionRoleWorker}))
+	worker := relaytestHTTP(router, seedManagementCredential(t, app, agentCredential{ID: "session:s-worker", Owner: "user-alice", Scopes: agentScopes}))
+	remote := func(client relaytest.Client, args any) string {
+		return client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": gin.H{"name": sessiontools.SaveFlow, "arguments": args}}).Body.String()
+	}
+	mcpCheck.Equal(t, "unknown_tool", mcpTestCall(t, app, daemon, "s-worker", sessiontools.SaveFlow, save).ErrorCode)
+	mcpCheck.Contains(t, remote(worker, save), "unknown_tool")
+	// A flow with a script longer than an ordinary call still saves from outside.
+	long := strings.Repeat("# step\n", 16<<10)
+	deploy.Script.SHA256 = sha256Hex([]byte(long))
+	mcpCheck.Contains(t, remote(web, gin.H{"name": "long", "app": "delivery", "definition": publish,
+		"scripts": map[string]string{deploy.Script.Path: long}}), `flowId`)
+
 	// Each thing that happened is written down once, without the values given.
 	for _, want := range []struct {
 		kind   AuditKind

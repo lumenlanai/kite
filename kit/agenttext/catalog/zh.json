@@ -1524,5 +1524,6 @@
   "flow.agent.next.flow_user_only": "这一步只能用户本人做。请用户在网页上打开这次运行处理，你停下等结果，不要改做别的动作代替。",
   "flow.agent.next.flow_grant_unavailable": "不能设为自动开始。请求运行后等用户确认。",
   "flow.agent.next.flow_not_found": "没有这个流程或运行。用 kite_list_flows 或 kite_list_flow_runs 核对编号。",
+  "flow.agent.next.idempotency_conflict": "这个幂等键已经用过。重试同一次请求要用原来的参数；新请求换一个幂等键。",
   "flow.agent.next.flow_unavailable": "这里暂时不能使用发布流程。把情况告诉用户。"
 }

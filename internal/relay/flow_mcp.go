@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/lumenlanai/kite/internal/relay/flows"
 	"github.com/lumenlanai/kite/kit/agenttext"
@@ -13,6 +14,16 @@ import (
 
 // The flow tools of agents and applications. They call what the web calls; who
 // is asking comes from the credential, never from the arguments.
+
+// flowWorker reports a call from a worker, a one-off one included: it is given
+// none of these tools.
+func (a *App) flowWorker(sessionID string) bool {
+	if strings.HasPrefix(sessionID, headlessLeadReqPrefix) {
+		return true
+	}
+	session, found := a.sessions.Get(sessionID)
+	return found && session.ActionRole == wire.ActionRoleWorker
+}
 
 // A tool reads less of a log at once than a page does.
 const flowToolLogLines = 50
@@ -45,15 +56,18 @@ func (a *App) ownFlow(ctx context.Context, owner string, scope flowRunScope, flo
 }
 
 // flowArguments refuses unknown fields and says which: a misspelt one would be
-// dropped.
+// dropped. The decoder's own words are not passed on.
 func flowArguments(raw json.RawMessage, into any) error {
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
 	if err := decodeActionArguments(raw, into); err != nil {
 		refused := flowRefusal(wire.FlowErrInvalid)
-		refused.Problems = []wire.FlowProblem{{Field: "arguments", Code: "invalid"}}
-		refused.Reason = err.Error()
+		problem := wire.FlowProblem{Field: "arguments", Code: "invalid"}
+		if name, unknown := strings.CutPrefix(err.Error(), "json: unknown field "); unknown {
+			problem.Field = strings.Trim(name, `"`)
+		}
+		refused.Problems = []wire.FlowProblem{problem}
 		return refused
 	}
 	return nil
@@ -70,14 +84,6 @@ func (a *App) callFlowTool(ctx context.Context, who mcpCaller, method string, ra
 		var in wire.SaveFlow
 		if err := flowArguments(raw, &in); err != nil {
 			return nil, err
-		}
-		if !scope.own(in.App) {
-			return nil, flowRefusal(wire.FlowErrNotFound)
-		}
-		if in.FlowID != "" {
-			if err := a.ownFlow(ctx, caller.Owner, scope, in.FlowID); err != nil {
-				return nil, err
-			}
 		}
 		saved, err := a.saveFlow(ctx, caller.Owner, caller.Actor, in)
 		if err != nil {

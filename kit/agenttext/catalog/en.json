@@ -1524,5 +1524,6 @@
   "flow.agent.next.flow_user_only": "Only the user can do this. Ask them to open the run on the web and wait; do not take another action instead.",
   "flow.agent.next.flow_grant_unavailable": "Automatic start is not available. Request the run and wait for the user to confirm.",
   "flow.agent.next.flow_not_found": "No such flow or run. Check the ID with kite_list_flows or kite_list_flow_runs.",
+  "flow.agent.next.idempotency_conflict": "This idempotency key was already used. Retry the same request with the same arguments; use a new key for a new request.",
   "flow.agent.next.flow_unavailable": "Release flows can't be used here right now. Tell the user."
 }

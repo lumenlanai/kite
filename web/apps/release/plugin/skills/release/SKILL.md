@@ -5,7 +5,7 @@ description: 写发布步骤和验收环境步骤，预览花费，请用户确�
 
 # 发布使用规范
 
-一份流程写明一个产品怎么发布（`kind: "release"`），或怎么开一个验收环境（`kind: "environment"`）。界面和智能体读的是同一份数据。用户想自己看，用 `kite_open_app`（`app: "release"`）取地址交给用户。
+一份流程写明一个产品怎么发布（`kind: "release"`），或怎么开一个验收环境（`kind: "environment"`）。界面和智能体读的是同一份数据。用户想自己看，用 `kite_open_app`（`name: "release"`）取地址交给用户。
 
 ## 走法
 
@@ -94,7 +94,7 @@ description: 写发布步骤和验收环境步骤，预览花费，请用户确�
 | `by_user` | 用户暂停的，不自己继续 |
 | `vendor_unreachable`、`release_overdue` | 请用户到云服务控制台核对 |
 
-接着走不了中间换版本：要改流程，只能结束这一次再开新的。
+运行中不能换流程版本；要改流程，先结束这一次，再用新版本重新请求。
 
 ## 控制
 

@@ -58,8 +58,7 @@ func FlowTools() []Tool {
 		tool(ListFlowRuns, "tool.list_flow_runs.desc", map[string]any{"productId": str, "app": str, "active": flag, "after": str, "limit": num,
 			"kind": map[string]any{"type": "string", "enum": []string{"release", "environment"}}}),
 		tool(ControlFlowRun, "tool.control_flow_run.desc", map[string]any{"runId": str, "expectedRev": num,
-			"action": map[string]any{"type": "string", "enum": []string{"pause", "resume", "stop", "retry", "end_hold", "request_undo",
-				"applied", "not_applied", "handled", "console_checked"}}}, "runId", "action", "expectedRev"),
+			"action": map[string]any{"type": "string", "enum": []string{"pause", "resume", "stop", "retry", "end_hold", "request_undo"}}}, "runId", "action", "expectedRev"),
 		tool(ListFlowGrants, "tool.list_flow_grants.desc", map[string]any{"flowId": str}),
 	}
 }

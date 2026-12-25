@@ -58,9 +58,9 @@ func (a *App) postSessionMCP(c *gin.Context) {
 		c.JSON(403, gin.H{"error": "user_identity_required"})
 		return
 	}
-	// 本组之外的调用仍是 64 KB；行动档案工具（content ≤ 512 KB）读到信封上限，解析出工具名后再核。
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, dossierArgMaxBytes+1))
-	if err != nil || len(raw) > dossierArgMaxBytes {
+	// 本组之外的调用仍是 64 KB；行动档案工具（content ≤ 512 KB）与带脚本的流程读到各自上限，解析出工具名后再核。
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, flowBodyMax+1))
+	if err != nil || len(raw) > flowBodyMax {
 		c.JSON(413, gin.H{"error": "request_too_large"})
 		return
 	}
@@ -72,6 +72,12 @@ func (a *App) postSessionMCP(c *gin.Context) {
 	}
 	if json.Unmarshal(raw, &req) != nil || req.JSONRPC != "2.0" {
 		c.JSON(400, gin.H{"jsonrpc": "2.0", "id": nil, "error": gin.H{"code": -32600, "message": "invalid request"}})
+		return
+	}
+	var named struct{ Name string }
+	_ = json.Unmarshal(req.Params, &named)
+	if len(raw) > dossierArgMaxBytes && named.Name != sessiontools.SaveFlow {
+		c.JSON(413, gin.H{"error": "request_too_large"})
 		return
 	}
 	if len(req.ID) == 0 {
@@ -208,7 +214,7 @@ func (a *App) postSessionMCP(c *gin.Context) {
 		}
 		gatedTool := a.gatedTools[p.Name]
 		maxArgs := gatedTool.MaxArgumentBytes
-		if len(raw) > 65536 && !sessiontools.IsDossier(p.Name) && !(a.hasTeamPolicy() && maxArgs > 0 && len(raw) <= maxArgs) {
+		if len(raw) > 65536 && !sessiontools.IsDossier(p.Name) && p.Name != sessiontools.SaveFlow && !(a.hasTeamPolicy() && maxArgs > 0 && len(raw) <= maxArgs) {
 			recordFailure(errors.New("request_too_large"))
 			c.JSON(413, gin.H{"error": "request_too_large"})
 			return

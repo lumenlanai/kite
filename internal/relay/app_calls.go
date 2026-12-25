@@ -29,13 +29,13 @@ type appIdentity struct {
 }
 
 // appSelfTools only ever touch the calling application itself, so an
-// application from any source may use them. The flow tools reach the app's own
-// flows and runs; other applications' runs are read with flow_runs only.
+// application from any source may use them. The flow tools read and control the
+// app's own flows and runs, and save none: a saved flow is previewed with the
+// account's connections. Other applications' runs are read with flow_runs only.
 var appSelfTools = map[string]bool{
 	sessiontools.GetAppData:     true,
 	sessiontools.SetAppData:     true,
 	sessiontools.GetPlugin:      true,
-	sessiontools.SaveFlow:       true,
 	sessiontools.ListFlows:      true,
 	sessiontools.GetFlow:        true,
 	sessiontools.PreviewFlowRun: true,

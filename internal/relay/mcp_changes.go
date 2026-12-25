@@ -74,6 +74,16 @@ func (c mcpCaller) userDirect() bool {
 func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 	defer cancel()
+	if sessiontools.IsFlow(request.Method) {
+		switch {
+		case a.flowWorker(request.SessionID):
+			a.finishActionToolRequest(machine, request, nil, actionError("unknown_tool", "unknown_tool"))
+			return
+		case len(request.Arguments) > maxActionToolArgumentBytes(request.Method):
+			a.finishActionToolRequest(machine, request, nil, actionError("request_too_large", "request_too_large"))
+			return
+		}
+	}
 	identity, err := a.mcpSessionFor(ctx, machine, request.SessionID)
 	if err != nil {
 		a.finishActionToolRequest(machine, request, nil, actionError("session_identity_denied", ""))
