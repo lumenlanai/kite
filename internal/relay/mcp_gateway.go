@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/flows"
 
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -757,6 +758,10 @@ func mcpFailureCode(err error) string {
 	var result mcpError
 	if errors.As(err, &result) {
 		return result.code
+	}
+	var refused *flows.Error
+	if errors.As(err, &refused) {
+		return refused.Code
 	}
 	return "mcp_upstream_error"
 }

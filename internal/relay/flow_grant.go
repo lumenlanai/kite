@@ -340,6 +340,9 @@ func (a *App) createFlowGrant(ctx context.Context, owner string, in wire.FlowGra
 	g.ExpiresAt = flowTime(g.expiresAt)
 	_, err = a.sqlDB().ExecContext(ctx, "INSERT INTO app_flow_grants (id,owner,flow_id,flow_version,base_run_id,pinned,versions,max_runs,cap_minor,currency,expires_at_ms,created_at_ms) VALUES ("+mcpSQLSlots(12)+")",
 		g.GrantID, owner, g.FlowID, g.FlowVersion, g.BaseRunID, raw, g.Versions, g.MaxRuns, g.Cap.AmountMinor, g.Cap.Currency, g.expiresAt, now)
+	if err == nil {
+		a.auditFlowGrant(owner, "created", g.FlowGrant)
+	}
 	return g.FlowGrant, err
 }
 
@@ -413,8 +416,13 @@ func (a *App) revokeFlowGrant(ctx context.Context, owner, id string) (wire.FlowG
 	if a.sqlDB() == nil {
 		return none, flowUnavailable()
 	}
-	if _, err := a.sqlDB().ExecContext(ctx, "UPDATE app_flow_grants SET revoked_at_ms=? WHERE id=? AND owner=? AND revoked_at_ms IS NULL",
-		a.flowNow(), id, owner); err != nil {
+	result, err := a.sqlDB().ExecContext(ctx, "UPDATE app_flow_grants SET revoked_at_ms=? WHERE id=? AND owner=? AND revoked_at_ms IS NULL",
+		a.flowNow(), id, owner)
+	if err != nil {
+		return none, err
+	}
+	revoked, err := result.RowsAffected()
+	if err != nil {
 		return none, err
 	}
 	g, err := scanFlowGrant(a.sqlDB().QueryRowContext(ctx, "SELECT "+flowGrantColumns+" FROM app_flow_grants WHERE id=? AND owner=?", id, owner))
@@ -425,5 +433,8 @@ func (a *App) revokeFlowGrant(ctx context.Context, owner, id string) (wire.FlowG
 		return none, err
 	}
 	g.State = "revoked"
+	if revoked != 0 {
+		a.auditFlowGrant(owner, "revoked", g.FlowGrant)
+	}
 	return g.FlowGrant, nil
 }

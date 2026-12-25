@@ -196,7 +196,8 @@
       ],
       "paths": [
         "^web/apps/delivery/",
-        "^web/apps/ops/plugin/"
+        "^web/apps/ops/plugin/",
+        "^web/apps/release/plugin/"
       ]
     },
     {

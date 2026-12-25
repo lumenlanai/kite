@@ -105,11 +105,18 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 		err = store.create(ctx, started, steps, logged,
 			func(tx *sql.Tx) error { return claimFlowGrant(ctx, tx, grant.GrantID, started) }, nil)
 		if err == nil {
+			run = started
 			a.noteGrantedRun(ctx, started, frozen)
 		}
 	}
 	if grant == nil || errors.Is(err, errFlowGrantGone) {
 		grant, err = nil, a.askFlowRun(ctx, store, run, frozen, steps, events)
+	}
+	if err == nil {
+		a.auditFlowRun("flow.run_requested", who.Actor, run, frozen)
+		if grant != nil {
+			a.auditFlowRun("flow.run_approved", who.Actor, run, frozen)
+		}
 	}
 	switch {
 	case errors.Is(err, errFlowKeyTaken):
@@ -197,7 +204,9 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 		}
 	}
 	stale := false
+	var approved *flowTx
 	err := a.flowStore().update(ctx, runID, a.flowNow(), func(t *flowTx) error {
+		approved = nil
 		if t.run.Owner != owner {
 			return flowRefusal(wire.FlowErrNotFound)
 		}
@@ -214,6 +223,7 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 			stale = true
 		case t.run.State == wire.FlowRunAwaitingApproval && approve:
 			t.approve(owner)
+			approved = t
 			if t.run.LeaseOwner == "" {
 				t.run.LeaseUntil = 0
 			}
@@ -230,6 +240,9 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 	}
 	if err != nil {
 		return wire.FlowRun{}, err
+	}
+	if approved != nil {
+		a.auditFlowRun("flow.run_approved", wire.OpsActor{Kind: "me"}, approved.run, approved.frozen)
 	}
 	a.kickSA(flowRunsJob)
 	if stale {

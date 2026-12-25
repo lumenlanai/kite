@@ -30,11 +30,16 @@ func (s flowPublishing) create(ctx context.Context, run flowRun, steps []flowRun
 func (s flowPublishing) update(ctx context.Context, runID string, now int64, change func(*flowTx) error) error {
 	var seen *flowTx
 	var rev int64
+	var ended bool
 	err := s.flowStore.update(ctx, runID, now, func(t *flowTx) error {
-		seen, rev = t, t.run.Rev
+		seen, rev, ended = t, t.run.Rev, flowRunEnded(t.run.State)
 		return change(t)
 	})
 	if err == nil && seen.run.Rev != rev {
+		// Every way a run ends goes through here, once.
+		if !ended && flowRunEnded(seen.run.State) {
+			s.app.auditFlowRun("flow.run_ended", wire.OpsActor{}, seen.run, seen.frozen)
+		}
 		s.app.announceFlowRun(runID, seen.run.Owner)
 	}
 	return err

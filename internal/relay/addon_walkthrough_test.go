@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -22,6 +23,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -461,6 +463,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		_ = wrouter
 	})
 	t.Run("agent delivers a version", testDeliveryWalkthrough)
+	t.Run("agent runs a flow written from the release Skill", testFlowWalkthrough)
 }
 
 type deliveryItem struct {
@@ -977,4 +980,247 @@ func testDeliveryWalkthrough(t *testing.T) {
 	mcpCheck.Equal(t, []string{"setup", "plan", "develop", "candidate", "draft", "confirm", "environment", "verify", "review",
 		"blocked", "fix", "verify", "review", "releasable", "reflow", "develop"}, walked)
 	mcpCheck.Equal(t, "s-next", sid)
+}
+
+// testFlowWalkthrough saves the flows the release Skill shows, exactly as read
+// from it, and takes the test environment one from a blocked preview to a run
+// that works, breaks and works again.
+func testFlowWalkthrough(t *testing.T) {
+	app, router, daemon := setupMCP(t)
+	ctx := t.Context()
+	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
+	clock := &flowTestClock{}
+	clock.use(app)
+	session, _ := app.sessions.Get("s-mcp-fixture") // saved, as a conversation that can be told things is
+	mcpCheck.NoError(t, NewMysqlSessionRepo(app.db.(*MySQLStore)).SaveSession(session))
+	shipped := map[string][]byte{}
+	for _, name := range []string{"plugin.json", "mcp.json", "skills/release/SKILL.md"} {
+		body, err := os.ReadFile("../../web/apps/release/plugin/" + name)
+		mcpCheck.NoError(t, err)
+		shipped[name] = body
+	}
+	// The same manifest under another name is an application that did not ask
+	// to see other applications' runs.
+	peek := map[string][]byte{"plugin.json": bytes.ReplaceAll(shipped["plugin.json"], []byte(`"release"`), []byte(`"peek"`)),
+		"mcp.json": shipped["mcp.json"], "skills/peek/SKILL.md": []byte("# Peek\n")}
+	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>app</p>")}
+	for name, assets := range map[string]map[string][]byte{"release": shipped, "peek": peek} {
+		serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: name, protocol: "1.4", views: views, assets: assets})
+		_, err := installByName(t, app, name, "walk-"+name)
+		mcpCheck.NoError(t, err)
+		awaitNamedAddon(t, app, "user-alice", name)
+	}
+	serveSignedAddonFixture(t, app, "official", "1.0.0", strings.ReplaceAll(flowDefinitionConnect, "mosaic", "example"), addonFixtureOptions{
+		name: "example", prefix: "example", category: "ops", protocol: "1.3", assets: map[string][]byte{"skills/example/SKILL.md": []byte("# Example\n")},
+		tools: `{"create_server":{"risk":"cost","role":"create_server","previewTool":"plan","creates":["server"],"label":{"en":"Create"}},
+		"release_server":{"risk":"delete","role":"release_server","previewTool":"plan_release","label":{"en":"Delete"}},
+		"set_record":{"risk":"write","label":{"en":"Point"}},"get_status":{"risk":"read","label":{"en":"Status"}},
+		"plan":{"risk":"read","internal":true,"label":{"en":"Plan"}},"plan_release":{"risk":"read","internal":true,"label":{"en":"Plan delete"}}}`})
+	web := relaytestHTTP(router, "alice")
+	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "example",
+		Scope: "user", IdempotencyKey: "walk", Fields: map[string]string{"token": "flow-fixture"}})
+	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+	awaitAddonActive(t, app, awaitNamedAddon(t, app, "user-alice", "example").ID)
+	state := "ready"
+	flowTestVendor(app, func(tool string, args gin.H, _ []byte) any {
+		switch tool {
+		case "plan":
+			return flowTestQuote(200, "0.097", time.UnixMilli(app.flowNow())) // ¥2 an hour
+		case "plan_release":
+			return gin.H{"summary": wire.LocalText{EN: "Release"}, "deletes": []gin.H{{"kind": "server", "name": "new", "id": "i-1"}}}
+		case "create_server":
+			return gin.H{"id": "i-1", "publicIp": "192.0.2.9", "releaseAt": args["autoReleaseAt"], "created": []flowCreated{{"server", "i-1"}}}
+		case "get_status":
+			return gin.H{"published": true, "version": args["version"], "state": state}
+		}
+		return gin.H{}
+	})
+
+	use := func(method string, args, out any) wire.ActionToolResponse {
+		t.Helper()
+		response := mcpTestCall(t, app, daemon, "s-mcp-fixture", method, args)
+		if out != nil {
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, response.Status, method, response.Message)
+			mcpCheck.NoError(t, json.Unmarshal(response.Data, out))
+		}
+		return response
+	}
+	var skill struct{ Body string }
+	use(sessiontools.ReadSkill, gin.H{"name": "release"}, &skill)
+	examples := map[string]wire.FlowDefinition{}
+	for _, block := range regexp.MustCompile("(?s)```json\n(.*?)\n```").FindAllStringSubmatch(skill.Body, -1) {
+		var def wire.FlowDefinition
+		mcpCheck.NoError(t, json.Unmarshal([]byte(block[1]), &def)) // as written
+		examples[def.Kind] = def
+	}
+	mcpCheck.Len(t, examples, 2) // the rest has nothing to work with without them
+	staging, publish := examples[wire.FlowKindEnvironment], examples[wire.FlowKindRelease]
+	// The release example saves once its computer and script are filled in.
+	script := "#!/bin/sh\n"
+	deploy := publish.Steps[1].Entry
+	deploy.Machine, deploy.Script.SHA256 = "m-mcp-fixture", sha256Hex([]byte(script))
+	var other wire.FlowDetail
+	use(sessiontools.SaveFlow, wire.SaveFlow{App: "delivery", Name: "publish", Definition: publish,
+		Scripts: map[string]string{deploy.Script.Path: script}}, &other)
+	// Who is asking comes from the credential: nothing in the arguments says it.
+	for _, forged := range []gin.H{{"owner": "user-bob"}, {"author": gin.H{"kind": "user"}}} {
+		args := gin.H{"app": "release", "name": "staging", "definition": staging}
+		maps.Copy(args, forged)
+		mcpCheck.Equal(t, wire.FlowErrInvalid, use(sessiontools.SaveFlow, args, nil).ErrorCode)
+	}
+	var saved wire.FlowDetail
+	use(sessiontools.SaveFlow, wire.SaveFlow{App: "release", Name: "staging", Definition: staging}, &saved)
+	mcpCheck.Equal(t, "agent s-mcp-fixture", saved.Current.Author.Kind+" "+saved.Current.Author.SessionID)
+	flow, inputs := saved.Flow.FlowID, map[string]string{"version": "1.2.0-rc1"}
+	edit := func(change func(*wire.FlowDefinition)) {
+		t.Helper()
+		definition := saved.Current.Definition
+		change(&definition)
+		use(sessiontools.SaveFlow, wire.SaveFlow{FlowID: flow, BaseVersion: saved.Flow.Version, App: "release", Name: "staging", Definition: definition}, &saved)
+	}
+	preview := func() (plan wire.FlowPlan) {
+		use(sessiontools.PreviewFlowRun, wire.RunInput{FlowID: flow, Inputs: inputs}, &plan)
+		return plan
+	}
+	// Three hours of this server is more than the flow allows.
+	blocked := preview()
+	mcpCheck.Len(t, blocked.Blockers, 2) // the step, and the run as a whole
+	mcpCheck.Equal(t, "boot over_budget change_spec", blocked.Blockers[0].StepID+" "+blocked.Blockers[0].Code+" "+blocked.Blockers[0].Next.Kind)
+	edit(func(d *wire.FlowDefinition) { d.Steps[0].Tool.MaxMinutes = 90 })
+
+	// request asks twice with one key, and the user confirms twice on the web.
+	request := func(key string) (run wire.FlowRun, card wire.FlowRunCard) {
+		t.Helper()
+		plan := preview()
+		mcpCheck.True(t, len(plan.Blockers) == 0, plan.Blockers)
+		in := wire.RequestRun{FlowID: flow, Version: plan.Version, Inputs: inputs, PlanDigest: plan.PlanDigest, IdempotencyKey: key}
+		use(sessiontools.RequestFlowRun, in, &run)
+		mcpCheck.Equal(t, wire.FlowRunAwaitingApproval, run.State)
+		var again wire.FlowRun
+		use(sessiontools.RequestFlowRun, in, &again)
+		mcpCheck.Equal(t, run.RunID, again.RunID)
+		mcpCheck.NoError(t, json.Unmarshal([]byte(flowTestCard(t, app, run.RunID, wire.FlowCardRun).Context), &card))
+		for range 2 {
+			reply := web.Request(http.MethodPost, "/v1/flow-runs/"+run.RunID+"/decide", wire.FlowDecision{PlanDigest: plan.PlanDigest, Approve: true})
+			mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+		}
+		return run, card
+	}
+	advance := func(id string, until func(wire.FlowRun) bool) wire.FlowRun {
+		t.Helper()
+		var got struct{ Run wire.FlowRun }
+		for range 20 {
+			flowTickOnce(t, app)
+			got.Run = wire.FlowRun{}
+			use(sessiontools.GetFlowRun, gin.H{"runId": id}, &got)
+			if until(got.Run) {
+				return got.Run
+			}
+			clock.pass(21 * time.Second)
+		}
+		t.Fatalf("run stayed %s %s", got.Run.State, got.Run.Code)
+		return got.Run
+	}
+	ended := func(state string) func(wire.FlowRun) bool {
+		return func(run wire.FlowRun) bool { return run.State == state }
+	}
+	// succeed waits for the environment to be usable and closes it early.
+	succeed := func(id string) {
+		t.Helper()
+		held := advance(id, func(run wire.FlowRun) bool {
+			return run.Current != nil && run.Current.StepID == "use" && run.Current.State == wire.FlowStepRunning
+		})
+		use(sessiontools.ControlFlowRun, gin.H{"runId": id, "action": wire.FlowActionEndHold, "expectedRev": held.Rev}, &gin.H{})
+		advance(id, ended(wire.FlowRunSucceeded))
+	}
+
+	first, card := request("first")
+	mcpCheck.True(t, card.Changes == nil, "nothing has succeeded yet")
+	succeed(first.RunID)
+
+	state = "failed"
+	broken, _ := request("broken")
+	failed := advance(broken.RunID, ended(wire.FlowRunFailed))
+	mcpCheck.Equal(t, wire.FlowReasonCheckMismatch, failed.Code)
+	for _, step := range failed.Steps {
+		if step.StepID == "release" {
+			mcpCheck.Equal(t, wire.FlowStepDone, step.State, "the server is deleted after a failure")
+		}
+	}
+	var told string
+	mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(ctx, "SELECT text FROM session_hold_wakes WHERE kind='flow' AND ref_id=?", broken.RunID).Scan(&told))
+	mcpCheck.Contains(t, told, staging.Steps[2].Label.ZH)
+
+	state = "ready"
+	edit(func(d *wire.FlowDefinition) { d.Steps[2].TimeoutSec = 1200 })
+	mcpCheck.Equal(t, "ready", saved.Diff.Steps[0].StepID)
+	fixed, card := request("fixed")
+	mcpCheck.True(t, card.Changes != nil && *card.Changes == 1, "the card counts what changed since the run that worked")
+	succeed(fixed.RunID)
+	// An application sees its own flows and runs, and no other application's.
+	appCall := func(name, tool string, args gin.H) string {
+		t.Helper()
+		install, err := app.addonInstallNamed(ctx, "user", "user-alice", name)
+		mcpCheck.NoError(t, err)
+		return web.Request(http.MethodPost, "/v1/apps/"+install.ID+"/calls", gin.H{"view": "main", "name": tool, "arguments": args, "idempotencyKey": name + tool}).Body.String()
+	}
+	mcpCheck.Contains(t, appCall("release", sessiontools.GetFlowRun, gin.H{"runId": fixed.RunID}), `"status":"done"`)
+	mcpCheck.Contains(t, appCall("release", sessiontools.GetFlow, gin.H{"flowId": other.Flow.FlowID}), wire.FlowErrNotFound)
+	mcpCheck.Contains(t, appCall("peek", sessiontools.GetFlowRun, gin.H{"runId": fixed.RunID}), wire.FlowErrNotFound)
+	mcpCheck.NotContains(t, appCall("peek", sessiontools.ListFlowRuns, gin.H{}), fixed.RunID)
+
+	app.opPassword.Grant("user-alice")
+	granted := web.Request(http.MethodPost, "/v1/flow-grants", wire.FlowGrantRequest{RunID: fixed.RunID, Versions: "1.2.*",
+		MaxRuns: 2, Cap: wire.Money{AmountMinor: 500, Currency: "CNY"}, Days: 7})
+	var grant wire.FlowGrant
+	mcpCheck.NoError(t, json.Unmarshal(granted.Body.Bytes(), &grant))
+	mcpCheck.True(t, grant.GrantID != "", granted.Body.String())
+	mcpCheck.Contains(t, string(use(sessiontools.ListFlowGrants, gin.H{"flowId": flow}, nil).Data), grant.GrantID)
+	for range 2 {
+		web.Request(http.MethodDelete, "/v1/flow-grants?grantId="+grant.GrantID, nil)
+	}
+	// An application saves no flow, and may not ask to.
+	save := gin.H{"app": "release", "name": "refused", "definition": staging}
+	mcpCheck.NotContains(t, appCall("release", sessiontools.SaveFlow, save), `"status":"done"`)
+	greedy := bytes.ReplaceAll(shipped["plugin.json"], []byte(`"release"`), []byte(`"greedy"`))
+	greedy = bytes.Replace(greedy, []byte(`"kite:kite_list_flows",`), []byte(`"kite:kite_list_flows","kite:kite_save_flow",`), 1)
+	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "greedy", protocol: "1.4", views: views,
+		assets: map[string][]byte{"plugin.json": greedy, "mcp.json": shipped["mcp.json"], "skills/greedy/SKILL.md": []byte("# Greedy\n")}})
+	_, err := installByName(t, app, "greedy", "walk-greedy")
+	mcpCheck.True(t, err != nil && strings.Contains(err.Error(), "plugin_app_uses_forbidden"), err)
+
+	// A worker saves none either, by either way in.
+	mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: "s-worker", MachineID: "m-mcp-fixture", Agent: "codex",
+		StartedBy: "user-alice", TUI: true, ActionRole: wire.ActionRoleWorker}))
+	worker := relaytestHTTP(router, seedManagementCredential(t, app, agentCredential{ID: "session:s-worker", Owner: "user-alice", Scopes: agentScopes}))
+	remote := func(client relaytest.Client, args any) string {
+		return client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": gin.H{"name": sessiontools.SaveFlow, "arguments": args}}).Body.String()
+	}
+	mcpCheck.Equal(t, "unknown_tool", mcpTestCall(t, app, daemon, "s-worker", sessiontools.SaveFlow, save).ErrorCode)
+	mcpCheck.Contains(t, remote(worker, save), "unknown_tool")
+	// A flow with a script longer than an ordinary call still saves from outside.
+	long := strings.Repeat("# step\n", 16<<10)
+	deploy.Script.SHA256 = sha256Hex([]byte(long))
+	mcpCheck.Contains(t, remote(web, gin.H{"name": "long", "app": "delivery", "definition": publish,
+		"scripts": map[string]string{deploy.Script.Path: long}}), `flowId`)
+
+	// Each thing that happened is written down once, without the values given.
+	for _, want := range []struct {
+		kind   AuditKind
+		target string
+		times  int
+	}{
+		{"flow.saved", flow, 3},
+		{"flow.run_requested", first.RunID, 1},
+		{"flow.run_approved", first.RunID, 1},
+		{"flow.run_ended", first.RunID, 1},
+		{"flow.grant_changed", grant.GrantID, 2},
+	} {
+		rows := app.audit.Query(AuditQuery{Kind: want.kind, Target: want.target, Limit: 10})
+		mcpCheck.Len(t, rows, want.times)
+		for _, row := range rows {
+			mcpCheck.NotContains(t, row.Detail, inputs["version"])
+		}
+	}
 }
