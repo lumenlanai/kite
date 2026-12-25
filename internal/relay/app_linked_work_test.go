@@ -147,9 +147,9 @@ func TestLinkedWorkScope(t *testing.T) {
 	mcpCheck.Equal(t, "{}", empty)
 	invalid, _ := seeLinks("products")
 	mcpCheck.Equal(t, http.StatusBadRequest, invalid)
-	var rows int
-	mcpCheck.NoError(t, app.addons.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM addon_app_state WHERE install_id=?", ids[0]).Scan(&rows))
-	mcpCheck.Equal(t, 0, rows)
+	var savedRows int
+	mcpCheck.NoError(t, app.addons.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM addon_app_state WHERE install_id=?", ids[0]).Scan(&savedRows))
+	mcpCheck.Equal(t, 0, savedRows)
 	mcpCheck.Len(t, app.audit.Query(AuditQuery{Kind: "app.data_set", Limit: 10}), 0)
 
 	// Someone else's session or an unknown action refuses the whole change.

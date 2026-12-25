@@ -183,7 +183,7 @@ func testAppDependencyCalls(t *testing.T) {
 	awaitAddonActive(t, app, id)
 	first := call("skiff_read", "first")
 	mcpCheck.Equal(t, "done", first.Status, first.Code)
-	mcpCheck.Nil(t, first.Detail)
+	mcpCheck.True(t, first.Detail == nil)
 	// A refusal reaches the application in the plugin's own words, whether or
 	// not its code is one of ours, and without the secret in them.
 	for tool, code := range map[string]string{"skiff_reject": "fixture_private_code", "skiff_missing": "not_found"} {
