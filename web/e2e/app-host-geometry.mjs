@@ -544,6 +544,10 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(([theme, lang]
     first ??= [card, table]
     check(near(first[0], card) && near(first[1], table), `${tag} ${name} 换了状态，卡片或历史挪了位：${JSON.stringify([first, card, table])}`)
   }
+  await F.locator(T('release-bar')).hover()
+  await F.locator('.sb-tip b').filter({ hasText: /检查|Check/ }).waitFor({ timeout: 10_000 })
+  await page.screenshot({ path: path.join(out, `release-tip-${tag.split('/').slice(0, 3).join('-')}.png`) })
+  check(await F.locator('.sb-tip').evaluate((e) => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth }), `${tag} 步骤名超出了画面`)
   await goto('/example', '.rc >> nth=1')
   await F.locator(`${T('release-history')} tr`).first().waitFor()
   await checks('product')

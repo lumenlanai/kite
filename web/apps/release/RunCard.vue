@@ -94,8 +94,8 @@ async function act(action: FlowAction) {
 .rc-took, .rc-at { flex: none; color: var(--k-text-3); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rc-took { margin-left: auto; }
 .rc-label { min-width: 0; overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
-.rc-note { grid-area: note; display: -webkit-box; margin: 0; overflow: hidden; color: var(--k-text-2); font-size: 13px; line-height: 20px; white-space: pre-line; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.rc-since { align-self: end; padding-bottom: 4px; color: var(--k-text-3); font-size: 12px; }
+.rc-note { grid-area: note; align-self: end; display: -webkit-box; margin: 0; overflow: hidden; color: var(--k-text-2); font-size: 13px; line-height: 20px; white-space: pre-line; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.rc-since { color: var(--k-text-3); font-size: 12px; }
 .rc-links, .rc-acts { display: flex; gap: 8px; justify-self: end; }
 .rc-links { grid-area: links; }
 .rc-acts { grid-area: acts; align-self: end; }
@@ -105,11 +105,11 @@ async function act(action: FlowAction) {
   .rc:not(:has(.rc-links)) { grid-template: 'head' 24px 'bar' 14px 'step' 24px 'note' 40px 'acts' 28px / minmax(0, 1fr); }
   .rc-took { display: none; }
   .rc-at { margin-left: auto; }
-  .rc-since { align-self: start; }
+  .rc-note { align-self: start; }
   .rc-links, .rc-acts { display: grid; grid-template-columns: 1fr 1fr; justify-self: stretch; }
   .rc-acts.is-three { grid-template-columns: repeat(3, 1fr); }
   .rc-acts :deep(.k-btn:only-child) { grid-column: 2; }
-  .rc-acts :deep([data-act='console_checked']) { grid-column: 1 / -1; }
+  .rc-acts :deep(.k-btn[data-act='console_checked']:only-child) { grid-column: 1 / -1; }
   .rc-links :deep(.k-btn), .rc-acts :deep(.k-btn) { min-width: 0; padding-inline: 6px; }
 }
 </style>

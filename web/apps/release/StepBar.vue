@@ -25,7 +25,7 @@ const middle = computed(() => ((on.value + 0.5) / props.looks.length) * 100)
     ref="bar" class="sb" :class="{ 'is-many': looks.length > 16 }" role="img" tabindex="0" :aria-label="on < 0 ? where(at - 1) : `${names?.[on] ?? where(on)} ${t(`release.step.${looks[on]}`)}`" data-testid="release-bar"
     @pointermove="point" @pointerdown="point" @pointerleave="leave" @blur="on = -1" @keydown.left.prevent="key(-1)" @keydown.right.prevent="key(1)"
   >
-    <i v-for="(look, i) in looks" :key="i" :data-look="look" :data-tone="STEP[look].tone" :class="{ 'is-at': i === at - 1, 'is-on': i === on }"></i>
+    <i v-for="(look, i) in looks" :key="i" :data-look="look" :data-tone="STEP[look].tone" :class="{ 'is-at': i === at - 1 && look !== 'done', 'is-on': i === on }"></i>
     <span v-if="on >= 0 && looks[on]" class="sb-tip" :style="{ left: `${middle}%`, transform: `translateX(-${middle}%)` }"><b>{{ names?.[on] ?? where(on) }}</b> {{ t(`release.step.${looks[on]}`) }}</span>
   </div>
 </template>

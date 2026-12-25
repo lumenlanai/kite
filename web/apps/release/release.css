@@ -68,4 +68,5 @@ html[lang^='en'] body { font-family: 'Kite Quotes', var(--k-font); }
   .is-history :is(th, td):nth-child(2) { width: 42% !important; }
   .is-history :is(th, td):nth-child(4) { width: 32% !important; }
   .release-table[data-testid='release-products'] :is(th, td):nth-child(3) { display: none; }
+  .release-table[data-testid='release-products'] :is(th, td):nth-child(2) { width: 64% !important; }
 }

@@ -198,7 +198,7 @@ const en: Record<MessageKey, string> = {
   'release.state.rejected': 'You declined',
   'release.state.expired': 'Confirmation expired',
   'release.state.stale': 'Something changed',
-  'release.state.cleanup_failed': 'Cleanup incomplete',
+  'release.state.cleanup_failed': 'Cleanup failed',
   'release.step.pending': 'Not started',
   'release.step.running': 'In progress',
   'release.step.done': 'Done',
