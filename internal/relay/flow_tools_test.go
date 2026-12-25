@@ -53,7 +53,8 @@ func TestFlowPreapproval(t *testing.T) {
 	var disk, deletes string
 	var sent []string
 	var onBoot func()
-	flowTestVendor(app, func(tool string, request []byte) any {
+	saved, version := 0, 0
+	vendor := func(tool string, request []byte) any {
 		data := gin.H{}
 		switch tool {
 		case "plan":
@@ -77,7 +78,8 @@ func TestFlowPreapproval(t *testing.T) {
 			mcpCheck.NotContains(t, string(request), "sg-old")
 		}
 		return data
-	})
+	}
+	flowTestVendor(app, vendor)
 
 	const (
 		boot   = `{"id":"%s","label":{"zh":"开机","en":"Boot"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"boot","args":{"autoReleaseAt":{"$releaseAt":true}},"cap":{"amountMinor":500,"currency":"CNY"},"maxMinutes":180}}`
@@ -85,10 +87,8 @@ func TestFlowPreapproval(t *testing.T) {
 		report = `{"id":"report","label":{"zh":"查看","en":"Report"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"report"}}`
 		all    = `"server","disk","ip","snapshot","security_group"`
 	)
-	first := fmt.Sprintf(boot, "boot")
-	remove := fmt.Sprintf(drop, "drop", all)
+	first, remove := fmt.Sprintf(boot, "boot"), fmt.Sprintf(drop, "drop", all)
 	// start saves a flow of its own product, so no run waits for another.
-	saved := 0
 	save := func(steps ...string) string {
 		saved++
 		var def wire.FlowDefinition
@@ -184,11 +184,11 @@ func TestFlowPreapproval(t *testing.T) {
 	stops("a reading tool claiming a machine", id, "drop", wire.FlowReasonTargetNotOwned, "boot")
 
 	// A plugin updated since the confirmation: the step gets a card of its own.
-	version := 0
 	upgrade := func() {
 		version++
 		next := fmt.Sprintf("1.%d.0", version)
 		serve(next)
+		flowTestVendor(app, vendor) // serving a release replaces the transport
 		var view wire.PluginView
 		path := "/v1/plugins/" + service.AddonInstallID
 		post(path+":check-update", gin.H{}, &view)
