@@ -89,7 +89,7 @@ export function sampleSource({ empty = false } = {}): ReleaseSource & { push(e: 
     // 0.53.0 发布过；验收环境填 0.0.0 能看到「现在还不能开始」
     async preview(flowId, version) {
       const kind: FlowKind = flowId === environmentFlow.flowId ? 'environment' : 'release'
-      const plan = version === '0.0.0' ? blockedPlan : version === '0.53.0' ? releasedBeforePlan : kind === 'environment' ? environmentPlan : { ...releasedBeforePlan, releasedBefore: false }
+      const plan = version === '0.0.0' ? { ...blockedPlan, blockers: blockedPlan.blockers.map((b) => (b.next?.kind === 'open_run' ? { ...b, next: { ...b.next, params: { runId: 'running-release' } } } : b)) } : version === '0.53.0' ? releasedBeforePlan : kind === 'environment' ? environmentPlan : { ...releasedBeforePlan, releasedBefore: false }
       return { ...plan, flowId: kind === 'environment' ? environmentFlow.flowId : releaseFlow.flowId, inputs: { version } }
     },
     async request() {},

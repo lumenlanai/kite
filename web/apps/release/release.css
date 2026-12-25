@@ -25,6 +25,8 @@
 .release-mark[data-tone='info'] { color: var(--k-accent); }
 .release-mark[data-state='running'] { animation: release-turn 1.4s linear infinite; }
 @keyframes release-turn { to { transform: rotate(360deg); } }
+/* 暂停时图标不再转 */
+.rc[data-state='paused'] .release-mark { animation: none; }
 @media (prefers-reduced-motion: reduce) { .release-mark[data-state='running'] { animation: none; } }
 /* 弹框 */
 .release-wide .k-dialog { width: min(820px, 100%); }
@@ -36,7 +38,7 @@
 .release-content pre { margin: 6px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--k-surface-2); font-family: var(--k-mono); font-size: 12px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .release-form label { display: block; color: var(--k-text-2); }
 .release-input { display: block; width: 100%; min-height: 34px; margin-top: 4px; padding: 6px 10px; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-bg); color: var(--k-text); font: inherit; }
-.release-answer { min-height: 176px; padding-top: 12px; }
+.release-answer { height: 148px; padding-top: 12px; overflow-y: auto; }
 .release-answer .is-bad { color: var(--k-bad); }
 .release-answer ul { margin: 6px 0 0; padding-left: 18px; line-height: 24px; }
 @media (max-width: 680px) {

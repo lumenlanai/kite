@@ -32,7 +32,7 @@ const columns = computed<KTableColumn[]>(() => [
         <span v-if="row.lastRun" class="release-last"><KTag small :tone="stateOf(row.lastRun).tone">{{ stateOf(row.lastRun).text }}</KTag><span class="release-cut">{{ row.lastRun.versionLabel }}</span></span>
         <span v-else class="k-dim">—</span>
       </template>
-      <template #cell-time="{ row }"><span class="k-dim">{{ stamp(row.lastRun?.finishedAt ?? row.lastRun?.startedAt) }}</span></template>
+      <template #cell-time="{ row }"><span class="k-dim">{{ stamp(row.lastRun?.finishedAt ?? row.lastRun?.startedAt) || '—' }}</span></template>
     </KTable>
   </div>
 </template>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 发布新版本 / 打开验收环境：填版本，先看能不能开始；能就提交，确认卡由云鸢弹出。结果写在留好的位置里，不推动输入框和按钮。
+// 应用框架不许提交表单，所以按钮和回车直接调用，不用 <form>。
 import { computed, ref } from 'vue'
 import { KButton, KDialog } from '../../packages/kite-app-ui/src'
 import type { FlowPlan } from '../../src/wire/flows'
@@ -31,8 +32,8 @@ async function next() {
 
 <template>
   <KDialog open :title="t(`release.start.${slotOf.kind}`)" :close-label="t('release.close')" @close="emit('close')">
-    <form id="release-start" class="release-form" @submit.prevent="next()">
-      <label>{{ t('release.start.version') }}<input class="release-input" name="version" autocomplete="off" :value="version" :readonly="busy" data-testid="release-version" @input="edit" /></label>
+    <div class="release-form">
+      <label>{{ t('release.start.version') }}<input class="release-input" name="version" autocomplete="off" :value="version" :readonly="busy" data-testid="release-version" @input="edit" @keydown.enter="next()" /></label>
       <div class="release-answer" role="status" data-testid="release-answer">
         <span v-if="failed" class="is-bad">{{ t('release.start.failed') }}</span>
         <template v-else-if="plan && blocked">
@@ -43,10 +44,10 @@ async function next() {
         </template>
         <span v-else-if="again">{{ t('release.start.before', { version }) }}</span>
       </div>
-    </form>
+    </div>
     <template #footer>
       <KButton @click="emit('close')">{{ t('release.cancel') }}</KButton>
-      <KButton type="submit" form="release-start" variant="primary" :disabled="!version || busy || blocked" data-testid="release-next">{{ t(again ? 'release.start.again' : 'release.start.next') }}</KButton>
+      <KButton variant="primary" :disabled="!version || busy || blocked" data-testid="release-next" @click="next()">{{ t(again ? 'release.start.again' : 'release.start.next') }}</KButton>
     </template>
   </KDialog>
 </template>
