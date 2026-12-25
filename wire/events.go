@@ -2431,6 +2431,8 @@ const (
 	RemoteAgentErrorLoginRequired     = "agent_login_required"
 	RemoteAgentErrorQuotaExhausted    = "agent_quota_exhausted"
 	RemoteAgentErrorUnreachable       = "agent_unreachable"
+	// RemoteAgentErrorVersionUnsupported：这一版智能体不认云鸢传给它的启动参数。
+	RemoteAgentErrorVersionUnsupported = "agent_version_unsupported"
 )
 
 // RemoteAgentProgress 是一次性委派过程中的一条进度更新。

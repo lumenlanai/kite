@@ -526,6 +526,21 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 			wantCode: wire.RemoteAgentErrorResultMissing,
 		},
 		{
+			name:     "flag the agent does not know",
+			script:   "#!/bin/sh\necho 'ERROR Unrecognized flag: --dir in command opencode run' >&2; exit 1\n",
+			wantCode: wire.RemoteAgentErrorVersionUnsupported,
+		},
+		{
+			name:     "signed out, reported as an error event",
+			script:   "#!/bin/sh\necho '{\"type\":\"error\",\"error\":{\"name\":\"ProviderAuthError\",\"data\":{\"message\":\"Unauthorized\"}}}'; exit 1\n",
+			wantCode: wire.RemoteAgentErrorLoginRequired,
+		},
+		{
+			name:     "answer text mentioning a sign-in is not a reason",
+			script:   "#!/bin/sh\necho '{\"type\":\"text\",\"text\":\"please log in\"}'; exit 1\n",
+			wantCode: wire.RemoteAgentErrorProcessFailed,
+		},
+		{
 			name: "timeout", script: "#!/bin/sh\nsleep 3\n",
 			maxRuntime: 1, wantCode: wire.RemoteAgentErrorTimeout,
 		},

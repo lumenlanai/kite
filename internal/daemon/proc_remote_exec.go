@@ -989,6 +989,9 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		resp.Status = wire.RemoteStatusError
 		resp.Error = fmt.Sprintf("agent exited %d without a successful result", r.exitCode)
 		resp.ErrorCode = wire.RemoteAgentErrorProcessFailed
+		if code := headlessFailureCode(r.stderr, r.stdout); code != "" {
+			resp.ErrorCode = code
+		}
 		// 把 CLI 输出的失败原因写入诊断。见 remoteAgentDiagnostic。
 		if diagnostic := remoteAgentDiagnostic(r.stderr); diagnostic != "" {
 			resp.Error += "：" + diagnostic
@@ -1018,6 +1021,10 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 			resp.Status = wire.RemoteStatusError
 			resp.Error = "agent completed without a final message in its event stream"
 			resp.ErrorCode = wire.RemoteAgentErrorResultMissing
+			// 有的 CLI 把失败写成事件、照样退 0：认得出原因就说原因。
+			if code := headlessFailureCode(r.stderr, r.stdout); code != "" {
+				resp.ErrorCode = code
+			}
 			if diagnostic := remoteAgentDiagnostic(r.stderr); diagnostic != "" {
 				resp.Error += "：" + diagnostic
 			}
@@ -1810,6 +1817,32 @@ func remoteAgentDiagnostic(stderr string) string {
 		trimmed = "…" + string(runes[len(runes)-remoteAgentDiagnosticRunes:])
 	}
 	return trimmed
+}
+
+// headlessFailureCode 从 CLI 自己的失败输出里认出原因类别；认不出回空。
+// stdout 只看它标成错误的那几行事件：模型正文里提到「登录」「额度」不是失败原因。
+func headlessFailureCode(stderr, stdout string) string {
+	text := remoteAgentDiagnostic(stderr)
+	for _, line := range strings.Split(stdout, "\n") {
+		var event struct {
+			Type    string `json:"type"`
+			IsError bool   `json:"is_error"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && (event.Type == "error" || event.Type == "turn.failed" || event.IsError) {
+			text += " " + line
+		}
+	}
+	switch classifySayHiFailureText(strings.ToLower(text)).errorCode {
+	case wire.AgentSayHiErrorUnsafeCLIVersion:
+		return wire.RemoteAgentErrorVersionUnsupported
+	case wire.AgentSayHiErrorAgentNotLoggedIn:
+		return wire.RemoteAgentErrorLoginRequired
+	case wire.AgentSayHiErrorQuotaExhausted:
+		return wire.RemoteAgentErrorQuotaExhausted
+	case wire.AgentSayHiErrorAgentUnavailable:
+		return wire.RemoteAgentErrorUnreachable
+	}
+	return ""
 }
 
 // logRemoteAgentFailure 让失败在目标机上留痕。
