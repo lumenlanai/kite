@@ -14,12 +14,14 @@ const write = (p: ReleasePlace): KiteRoute => ({
   query: p.step ? { step: p.step } : {},
 })
 
-export function usePlace(app: Pick<KiteApp, 'route' | 'navigate' | 'onRoute'>) {
+export function usePlace(app: Pick<KiteApp, 'route' | 'navigate' | 'onRoute' | 'back'>) {
   const place = ref<ReleasePlace>(read(app.route))
   onBeforeUnmount(app.onRoute((route) => { place.value = read(route) }))
   const go = (p: ReleasePlace, replace = false) => {
     place.value = p
     void app.navigate({ ...write(p), replace }).catch(() => {})
   }
-  return { place, go }
+  /** 退回上一处；直接打开这一页时没有上一处，退到上一层 */
+  const back = (parent: ReleasePlace) => void app.back(write(parent)).catch(() => {})
+  return { place, go, back }
 }

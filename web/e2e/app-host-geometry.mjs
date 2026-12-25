@@ -572,6 +572,8 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(([theme, lang]
   await F.locator('.release-content pre').first().waitFor({ timeout: 10_000 })
   await checks('content', true)
   await F.locator(T('k-dialog-close')).click()
+  await F.locator('.release-back').click()
+  await F.locator(T('release-history')).waitFor({ timeout: 10_000 })
   await goto('/example/example-release?step=online', '.release-line')
   await checks('output', true)
   const line = F.locator('.release-line').first(), text = await line.textContent()
