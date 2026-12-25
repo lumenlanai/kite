@@ -1,12 +1,4 @@
 /* 发布应用几个组件共用的样式。颜色只用应用界面令牌。 */
-/* 英文里的弯引号落到中文字体会变成全角宽，单独给它一个西文字体 */
-@font-face {
-  font-family: 'Kite Quotes';
-  font-weight: 100 900;
-  src: local('Inter'), local('Helvetica Neue'), local('Helvetica'), local('Arial'), local('Segoe UI'), local('Roboto'), local('Liberation Sans'), local('DejaVu Sans');
-  unicode-range: U+2018-201D;
-}
-html[lang^='en'] body { font-family: 'Kite Quotes', var(--k-font); }
 .release-root { display: grid; grid-template-rows: minmax(0, 1fr); height: 100dvh; padding: 12px clamp(12px, 2vw, 24px) 14px; overflow: hidden; background: var(--k-bg); }
 .release-root .k-main-head { height: 53px; }
 .release-root .k-main-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
