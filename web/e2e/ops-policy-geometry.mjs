@@ -106,8 +106,8 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     const main = async () => ({ rows: await rects(F, T('k-table-row')), bill: await rects(F, T('ops-billing')), rail: await rects(F, T('k-rail-item')), page: await rects(F, T('ops-page')), host: await rects(page, T('app-frame')) })
     const before = await main()
     await F.locator(T('ops-policy-open')).click()
-    await page.locator(T('app-policy-dialog')).waitFor()
-    await page.waitForTimeout(400)
+    // 刚弹出的 500 毫秒内点选无效（防误点）：等它生效再量、再点
+    await page.locator(`${T('app-policy-dialog')} [data-armed="true"]`).waitFor()
     check(same(before, await main()), `${tag} 权限弹框打开后页面主体位置变了（浮层占了位）`)
     const dlg = (await page.locator(T('app-policy-dialog')).innerText()).replace(/\s+/g, ' ')
     const labels = (risk) => page.locator(`${T('app-policy-dialog')} ${T(`ops-tier-${risk}`)} [role="radio"]`).allInnerTexts()
