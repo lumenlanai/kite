@@ -109,7 +109,7 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 	if err != nil {
 		return flowFrozen{}, err
 	}
-	p := &flowPreview{a: a, ctx: ctx, owner: owner, now: time.Now(), def: def, index: index, inputs: in.Inputs, probed: map[string]bool{},
+	p := &flowPreview{a: a, ctx: ctx, owner: owner, now: flowMoment(a.flowNow()), def: def, index: index, inputs: in.Inputs, probed: map[string]bool{},
 		out: flowFrozen{App: f.App, Definition: def,
 			Plan: wire.FlowPlan{FlowID: f.ID, Version: in.Version, Inputs: in.Inputs, Asks: []wire.FlowAsk{}, Steps: []wire.FlowPlanStep{},
 				Keeps: []wire.LocalText{}, Blockers: []wire.FlowBlocker{}}}}
