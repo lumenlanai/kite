@@ -1185,7 +1185,7 @@ func testFlowWalkthrough(t *testing.T) {
 			}
 		}
 		for _, step := range []string{"restore", "restored", "release"} {
-			mcpCheck.Contains(t, done, step, "the domain goes back and the server is deleted after a failure")
+			mcpCheck.True(t, slices.Contains(done, step), "the domain goes back and the server is deleted after a failure", step, done)
 		}
 		mcpCheck.Equal(t, "192.0.2.1", record)
 	}
