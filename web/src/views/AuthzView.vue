@@ -525,6 +525,20 @@ async function run(key: string, fn: () => Promise<void>) {
     grid-template-columns: minmax(0, 1fr) auto auto;
     row-gap: 6px;
   }
+  /* 两台电脑的名字独占一行、写全；期限与按钮在下一行。 */
+  .mroute {
+    grid-column: 1 / -1;
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .mterm {
+    text-align: left;
+  }
+  .btn {
+    flex: none;
+    white-space: nowrap;
+  }
   .mrow.rule .mcmd {
     grid-column: 1 / -1;
     order: 9;

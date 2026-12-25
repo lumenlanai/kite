@@ -89,6 +89,17 @@
   .wb-dot, .wb-dot[data-state="running"], .wb-dot[data-state="waiting"]::after, .wb-main-body { animation: none; }
 }
 
+/* ── 手机宽度：左右两栏一次只显示一栏，先列表、点进去看详情、能返回（composables/useNarrowDetail.ts） ── */
+.wb-back { display: none; }
+@media (max-width: 680px) {
+  .wb-shell.wb-drill { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .wb-drill:not(.in-detail) > .wb-main, .wb-drill.in-detail > .wb-list { display: none; }
+  .wb-drill .wb-back { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; }
+  .wb-drill .wb-main-head { flex-wrap: wrap; }
+  .wb-drill .wb-main-head h2 { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+  .wb-drill .wb-btn { white-space: nowrap; }
+}
+
 /* ── 第四版：左栏「牵线」视觉 ──
    云鸢的意象是风筝与牵线：每组条目挂在一根细线上，节点是线上的结；选中的那一项，
    线这一段绷紧变蓝、节点亮起。左栏底部压一只极淡的风筝。所有工作台模块的左栏共用。 */

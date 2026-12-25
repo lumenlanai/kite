@@ -18,11 +18,13 @@ import { useTerminalDockStore } from '../stores/terminalDock'
 import { useSessionStore } from '../stores/session'
 import TerminalDock from '../components/TerminalDock.vue'
 
+vi.mock('@lumenlanai/kite-web/auth', async (orig) => ({ ...(await orig<object>()), accessToken: async () => 'tok' }))
 vi.mock('../api/opPassword', async (orig) => ({ ...(await orig<typeof import('../api/opPassword')>()), getOpPwStatus: vi.fn(async () => ({ hasPin: false, required: false })) }))
 vi.mock('../api/machinePurposes', async (orig) => ({ ...(await orig<typeof import('../api/machinePurposes')>()), listPurposes: async () => [] }))
 vi.mock('../api/sshServers', async (orig) => ({ ...(await orig<typeof import('../api/sshServers')>()), listSSHServers: async () => { throw new Error('404') } }))
 
 import MachineHubView from './MachineHubView.vue'
+import ActionDevicesTab from '../components/agentloop/ActionDevicesTab.vue'
 
 const pc = (id: string, over: Partial<Machine> = {}) =>
   ({ id, hostname: id, displayName: id, os: 'linux', online: true, owned: true, shellAllowed: true, shellEnabled: true, pending: 0, agents: [], ...over }) as Machine
@@ -60,7 +62,7 @@ it('设备卡片打开终端三态', async () => {
   Object.assign(kite, { pinia }) // 不调 init：它会真连 relay
   ;(kite as unknown as { ws: unknown }).ws = { readyState: WebSocket.OPEN, send: (raw: string) => sent.push(JSON.parse(raw)) }
   const fleet = useFleetStore(pinia)
-  fleet.machines = [pc('ok', { agents: [{ name: 'codex', vendor: 'codex', installed: true }] as Machine['agents'] }), pc('off', { online: false }), pc('mine-no', { shellAllowed: false }), pc('shared-no', { shellAllowed: false, owned: false }), pc('local-off', { shellEnabled: false, shellOffReason: 'local_off' }), pc('needs-update', { shellEnabled: false, shellOffReason: 'update_required' })]
+  fleet.machines = [pc('ok', { daemonVersion: 'v0.53.0-rc2', agents: [{ name: 'codex', vendor: 'codex', installed: true }] as Machine['agents'] }), pc('off', { online: false }), pc('mine-no', { shellAllowed: false }), pc('shared-no', { shellAllowed: false, owned: false }), pc('local-off', { shellEnabled: false, shellOffReason: 'local_off' }), pc('needs-update', { shellEnabled: false, shellOffReason: 'update_required' })]
   fleet.synced = true
   const router = createRouter({ history: createMemoryHistory(), routes: ['/devices', '/actions'].map((path) => ({ path, component: { render: () => null } })) })
   await router.push('/devices')
@@ -73,6 +75,8 @@ it('设备卡片打开终端三态', async () => {
   const card = (id: string) => cards().find((c) => c.find('.dv-id b').text() === id)!
   const shellBtn = (id: string) => card(id).get('[data-testid="open-shell"]')
   expect(cards()).toHaveLength(6)
+  // 候选版的后缀也写出来，不裁成正式版的样子。
+  expect(card('ok').get('.dv-foot > span').text()).toBe('v0.53.0-rc2')
   // 不可点的标签不带 tabindex（先断言有这样的标签，防止断言落空）
   const dead = w.findAll('.otg-tag[aria-hidden="true"]')
   expect(dead.length).toBeGreaterThan(0)
@@ -210,5 +214,17 @@ it('收起再打开保留同一标签和画面，结束一个或一批以回执�
   expect(dock.tabs).toHaveLength(0)
   expect(dock.open).toBe(false)
   dock.reset()
+  w.unmount()
+})
+
+it('会话的「设备」页签写出完整版本号，候选版后缀不裁掉', async () => {
+  const device = { id: 'ok', displayName: 'ok', online: true, daemonVersion: 'v0.53.0-rc2', agents: [], sessions: [{ id: 's1', title: '写代码', agent: 'codex', role: 'member' }] }
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ actionId: 't1', devices: [device] }), { status: 200 })))
+  const pinia = createPinia()
+  const fleet = useFleetStore(pinia)
+  fleet.machines = [pc('ok', { daemonVersion: 'v0.53.0-rc2' })]
+  fleet.sessions = [{ id: 's1', machineId: 'ok', title: '写代码', agent: 'codex', running: true, state: 'idle' }] as unknown as Session[]
+  const w = mount(ActionDevicesTab, { props: { taskId: 't1' }, global: { plugins: [pinia] } })
+  await vi.waitFor(() => expect(w.get('[data-testid="adt-state"]').text()).toContain('云鸢 0.53.0-rc2'))
   w.unmount()
 })
