@@ -13,6 +13,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -50,6 +51,11 @@ func (a *App) saveFlow(ctx context.Context, owner string, author wire.OpsActor, 
 	bad("app", flowIDPattern.MatchString(in.App))
 	bad("name", flowText(in.Name, 120))
 	bad("note", len(in.Note) <= 1000)
+	for field, text := range map[string]string{"name": in.Name, "note": in.Note} {
+		if redact.HasSecret([]byte(text)) {
+			problems = append(problems, wire.FlowProblem{Field: field, Code: "secret"})
+		}
+	}
 	now := time.Now()
 	def := in.Definition
 	f := flowRow{ID: "fl_" + newOpsID(now)[3:], Owner: owner, App: in.App, ProductID: def.Product.ID, ProductName: def.Product.Name,
@@ -92,17 +98,33 @@ func diffFlowVersions(older, newer flowVersionRow) wire.FlowDiff {
 		step  wire.FlowStep
 		lines []string
 	}
-	index := func(def wire.FlowDefinition) (map[string]placed, []string) {
-		steps, order := map[string]placed{}, []string{}
-		add := func(group string, list []wire.FlowStep) {
+	// A step's place is told by the step before it among those both versions
+	// keep in the same group, so adding one does not move the rest.
+	groups := func(def wire.FlowDefinition) map[string][]wire.FlowStep {
+		return map[string][]wire.FlowStep{wire.FlowGroupSteps: def.Steps, wire.FlowGroupUndo: def.Undo, wire.FlowGroupAlways: def.Always}
+	}
+	places := func(def wire.FlowDefinition) map[string]string {
+		out := map[string]string{}
+		for group, list := range groups(def) {
 			for _, step := range list {
-				steps[step.ID] = placed{step, append([]string{"group: " + group}, flowLines(step)...)}
-				order = append(order, step.ID)
+				out[step.ID] = group
 			}
 		}
-		add(wire.FlowGroupSteps, def.Steps)
-		add(wire.FlowGroupUndo, def.Undo)
-		add(wire.FlowGroupAlways, def.Always)
+		return out
+	}
+	was, is := places(older.Definition), places(newer.Definition)
+	index := func(def wire.FlowDefinition) (map[string]placed, []string) {
+		steps, order := map[string]placed{}, []string{}
+		for _, group := range []string{wire.FlowGroupSteps, wire.FlowGroupUndo, wire.FlowGroupAlways} {
+			previous := ""
+			for _, step := range groups(def)[group] {
+				steps[step.ID] = placed{step, append([]string{"group: " + group, "after: " + previous}, flowLines(step)...)}
+				order = append(order, step.ID)
+				if was[step.ID] == is[step.ID] {
+					previous = step.ID
+				}
+			}
+		}
 		return steps, order
 	}
 	before, beforeOrder := index(older.Definition)
@@ -149,7 +171,8 @@ func diffFlowVersions(older, newer flowVersionRow) wire.FlowDiff {
 		// Writing to a string cannot fail.
 		patch, _ := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{A: difflib.SplitLines(older.Scripts[name]),
 			B: difflib.SplitLines(newer.Scripts[name]), FromFile: name, ToFile: name, Context: 3})
-		out.Scripts = append(out.Scripts, wire.FlowScriptDiff{Path: name, Patch: patch})
+		// A script may hold a key; what is shown of it does not.
+		out.Scripts = append(out.Scripts, wire.FlowScriptDiff{Path: name, Patch: redact.String(patch)})
 	}
 	return out
 }
@@ -250,7 +273,9 @@ func (a *App) getFlow(c *gin.Context) {
 		if err != nil {
 			version = f.Version
 		}
-		current, err := store.version(ctx, f.ID, version)
+		// Scripts are read only to be compared.
+		against, againstErr := strconv.Atoi(c.Query("against"))
+		current, err := store.version(ctx, f.ID, version, againstErr == nil)
 		if err != nil {
 			return out, err
 		}
@@ -260,8 +285,8 @@ func (a *App) getFlow(c *gin.Context) {
 		}
 		out = wire.FlowDetail{Flow: f.view(), Current: current.FlowVersion}
 		out.Flow.LastRun = last[f.ID]
-		if against, err := strconv.Atoi(c.Query("against")); err == nil {
-			older, err := store.version(ctx, f.ID, against)
+		if againstErr == nil {
+			older, err := store.version(ctx, f.ID, against, true)
 			if err != nil {
 				return out, err
 			}

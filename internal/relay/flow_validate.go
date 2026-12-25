@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"net/url"
 	"path"
@@ -25,6 +26,7 @@ const (
 	flowStepsMax      = 40
 	flowPreflightMax  = 8
 	flowAsksMax       = 12
+	flowMinutesMax    = 7 * 24 * 60
 	// A test environment may spend at most ¥5, for at most three hours. The
 	// vendors need a release time at least half an hour ahead.
 	flowEnvironmentCost = 500
@@ -66,6 +68,12 @@ func flowText(s string, limit int) bool { return strings.TrimSpace(s) != "" && l
 
 func flowLocal(t wire.LocalText) bool { return flowText(t.ZH, 200) && flowText(t.EN, 200) }
 
+// label is a text shown to people: both languages, and no key in either.
+func (v *flowValidator) label(step, field string, t wire.LocalText) {
+	v.check(flowLocal(t), step, field, "required")
+	v.check(!redact.HasSecret([]byte(t.ZH)) && !redact.HasSecret([]byte(t.EN)), step, field, "secret")
+}
+
 // validateFlow checks a definition and the scripts sent with it. Every problem
 // names the step and field it is about.
 func validateFlow(def wire.FlowDefinition, scripts map[string]string, tools flowToolLookup) []wire.FlowProblem {
@@ -77,13 +85,14 @@ func validateFlow(def wire.FlowDefinition, scripts map[string]string, tools flow
 	v.check(def.Schema == 1, "", "schema", "invalid")
 	v.check(flowIDPattern.MatchString(def.Product.ID), "", "product.id", "invalid")
 	v.check(flowText(def.Product.Name, 200), "", "product.name", "required")
+	v.check(!redact.HasSecret([]byte(def.Product.Name)), "", "product.name", "secret")
 	environment := def.Kind == wire.FlowKindEnvironment
 	v.check(environment || def.Kind == wire.FlowKindRelease, "", "kind", "invalid")
 	versions := 0
 	for _, input := range def.Inputs {
 		v.check(flowIDPattern.MatchString(input.ID) && !v.inputs[input.ID], input.ID, "inputs.id", "invalid")
 		v.inputs[input.ID] = true
-		v.check(flowLocal(input.Label), input.ID, "inputs.label", "required")
+		v.label(input.ID, "inputs.label", input.Label)
 		_, err := regexp.Compile(input.Pattern)
 		v.check(err == nil && len(input.Pattern) <= 200, input.ID, "inputs.pattern", "invalid")
 		v.check(input.Role == "" || input.Role == "version", input.ID, "inputs.role", "invalid")
@@ -95,12 +104,14 @@ func validateFlow(def wire.FlowDefinition, scripts map[string]string, tools flow
 	cost := def.Limits.Cost
 	v.check(cost.AmountMinor >= 0 && (cost.AmountMinor == 0 || len(cost.Currency) == 3), "", "limits.cost", "invalid")
 	v.check(def.Limits.Minutes > 0, "", "limits.minutes", "required")
+	v.check(def.Limits.Minutes <= flowMinutesMax, "", "limits.minutes", "invalid")
 	if environment {
 		v.check(cost.AmountMinor <= flowEnvironmentCost && (cost.AmountMinor == 0 || cost.Currency == "CNY"), "", "limits.cost", "too_large")
 	}
 	v.check(len(def.Preflight) <= flowPreflightMax, "", "preflight", "too_many")
 	for _, p := range def.Preflight {
-		v.check(flowIDPattern.MatchString(p.ID) && flowLocal(p.Label), p.ID, "preflight", "invalid")
+		v.check(flowIDPattern.MatchString(p.ID), p.ID, "preflight", "invalid")
+		v.label(p.ID, "preflight.label", p.Label)
 		v.readCheck(p.ID, "preflight.check", &p.Check, false)
 	}
 	v.check(len(def.Steps) >= 1 && len(def.Steps) <= flowStepsMax, "", "steps", "invalid")
@@ -119,7 +130,7 @@ func validateFlow(def wire.FlowDefinition, scripts map[string]string, tools flow
 }
 
 func (v *flowValidator) step(s wire.FlowStep, environment bool) {
-	v.check(flowLocal(s.Label), s.ID, "label", "required")
+	v.label(s.ID, "label", s.Label)
 	v.check(s.TimeoutSec > 0 && s.TimeoutSec <= 21600, s.ID, "timeoutSec", "invalid")
 	v.check(s.OnFail == "" || s.OnFail == "pause" || s.OnFail == "undo" || s.OnFail == "finish", s.ID, "onFail", "invalid")
 	present := map[string]bool{wire.FlowStepTool: s.Tool != nil, wire.FlowStepEntry: s.Entry != nil,
@@ -178,8 +189,11 @@ func (v *flowValidator) tool(id string, t *wire.FlowTool) addon.Tool {
 	} else {
 		v.check(!releaseAt, id, "tool.args", "not_allowed")
 	}
+	v.check(t.MaxMinutes >= 0 && t.MaxMinutes <= flowMinutesMax, id, "tool.maxMinutes", "invalid")
 	if definition.Risk == "delete" {
 		v.check(t.Deletes != nil && len(t.Deletes.Kinds) > 0 && t.Deletes.Max > 0, id, "tool.deletes", "required")
+	} else {
+		v.check(t.Deletes == nil, id, "tool.deletes", "not_allowed")
 	}
 	v.check(definition.Risk != "unrated" || !from, id, "tool.args", "not_allowed")
 	return definition
@@ -201,10 +215,60 @@ func (v *flowValidator) entry(id string, e *wire.FlowEntry) {
 	}
 	releaseAt, _ := v.args(id, "entry.args", e.Args)
 	v.check(!releaseAt, id, "entry.args", "not_allowed")
+	version := ""
+	if slices.ContainsFunc(v.def.Inputs, func(input wire.FlowInput) bool { return input.Role == "version" }) {
+		version = "v0.0.0"
+	}
+	code, _ := wire.ValidateJobStart(flowJobStart(e.Mode, e.Args, version))
+	v.check(code == "", id, "entry.args", "invalid")
 	clean := path.Clean(e.Script.Path)
 	v.check(e.Script.Path != "" && clean == e.Script.Path && !path.IsAbs(clean) && clean != ".." && !strings.HasPrefix(clean, "../"), id, "entry.script.path", "invalid")
 	v.check(flowCommitPattern.MatchString(e.Script.Commit), id, "entry.script.commit", "invalid")
 	v.check(flowSHAPattern.MatchString(e.Script.SHA256), id, "entry.script.sha256", "invalid")
+}
+
+// flowJobStart is the command a script step sends, as far as it is known: a
+// value still to be filled in stands as one that passes, and a value of the
+// wrong type as one that does not. version is used when the arguments name none.
+func flowJobStart(mode string, raw json.RawMessage, version string) wire.JobStart {
+	args := map[string]any{}
+	if json.Unmarshal(raw, &args) != nil {
+		args = map[string]any{}
+	}
+	text := func(key, unknown string) string {
+		switch value := args[key].(type) {
+		case nil:
+			return ""
+		case string:
+			return value
+		case map[string]any:
+			return unknown
+		}
+		return "?"
+	}
+	if named := text("version", "v0.0.0"); named != "" {
+		version = named
+	}
+	base, suffix, candidate := strings.Cut(strings.TrimPrefix(version, "v"), "-")
+	rc := text("rc", "v0.0.0-rc1")
+	if candidate && rc == "" {
+		rc = "v" + base + "-" + suffix
+	}
+	observe := 0
+	switch value := args["observeMinutes"].(type) {
+	case nil:
+	case map[string]any:
+		observe = 1
+	default:
+		// An input fills in text, so a number may arrive as one.
+		var err error
+		if observe, err = strconv.Atoi(fmt.Sprint(value)); err != nil || observe == 0 {
+			observe = -1
+		}
+	}
+	return wire.JobStart{JobID: flowProbePrefix + "check", Entry: "check", Mode: mode, ScriptSHA256: strings.Repeat("0", 64),
+		SourceCommit: strings.Repeat("0", 40), Version: "v" + base, RC: rc, To: text("to", "v0.0.0"),
+		Stage: text("stage", wire.JobStageFull), ObserveMinutes: observe}
 }
 
 // scripts: the text sent with a version is only for showing differences, so it
@@ -237,6 +301,7 @@ func (v *flowValidator) readCheck(step, field string, c *wire.FlowCheck, repeats
 	if c.Tool != nil {
 		definition := v.declared(step, field+".tool", c.Tool)
 		v.check(definition.Risk == "" || definition.Risk == "read", step, field+".tool", "not_allowed")
+		v.check(c.Tool.Deletes == nil, step, field+".tool.deletes", "not_allowed")
 		releaseAt, _ := v.args(step, field+".tool.args", c.Tool.Args)
 		v.check(!releaseAt, step, field+".tool.args", "not_allowed")
 	}
@@ -251,7 +316,35 @@ func (v *flowValidator) readCheck(step, field string, c *wire.FlowCheck, repeats
 	}
 	if c.FailOn != nil {
 		v.check(flowText(c.FailOn.Path, 200) && len(c.FailOn.In) > 0, step, field+".failOn", "invalid")
+		for i, raw := range c.FailOn.In {
+			at := field + ".failOn.in." + strconv.Itoa(i)
+			v.check(flowLiteral(raw), step, at, "invalid")
+			v.value(step, at, raw)
+		}
 	}
+}
+
+// flowLiteral reports a value with nothing to fill in.
+func flowLiteral(raw json.RawMessage) bool {
+	var parsed any
+	if json.Unmarshal(raw, &parsed) != nil {
+		return false
+	}
+	var literal func(any) bool
+	literal = func(value any) bool {
+		switch value := value.(type) {
+		case []any:
+			return !slices.ContainsFunc(value, func(item any) bool { return !literal(item) })
+		case map[string]any:
+			for key, item := range value {
+				if strings.HasPrefix(key, "$") || !literal(item) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return literal(parsed)
 }
 
 // flowPublicURL is the check on the text of an address. The address it resolves
@@ -262,7 +355,7 @@ func flowPublicURL(raw string) bool {
 		return false
 	}
 	if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
-		return dialpolicy.Allowed(ip, nil)
+		return dialpolicy.AllowedUpstream(ip, false, nil)
 	}
 	return !strings.EqualFold(u.Hostname(), "localhost")
 }
@@ -347,15 +440,17 @@ func (v *flowValidator) value(step, field string, raw json.RawMessage) (releaseA
 	return releaseAt, from
 }
 
-// cleanup: what a step creates needs a step that deletes it, and in a test
-// environment a change needs the same tool again to put it back.
+// cleanup: what a step creates needs a later closing step that deletes it, and
+// in a test environment a change needs the same tool again to put it back.
+// Closing steps are those of always, and in a release also of undo.
 func (v *flowValidator) cleanup() {
 	environment := v.def.Kind == wire.FlowKindEnvironment
-	closing := v.def.Always
-	if !environment {
-		closing = slices.Concat(v.def.Always, v.def.Undo)
+	all := slices.Concat(v.def.Steps, v.def.Undo, v.def.Always)
+	closing := len(v.def.Steps)
+	if environment {
+		closing += len(v.def.Undo)
 	}
-	for _, step := range v.def.Steps {
+	for i, step := range all {
 		if step.Tool == nil {
 			continue
 		}
@@ -363,19 +458,21 @@ func (v *flowValidator) cleanup() {
 		if !ok {
 			continue
 		}
+		later := func(match func(*wire.FlowTool) bool) bool {
+			return slices.ContainsFunc(all[max(i+1, closing):], func(c wire.FlowStep) bool {
+				return c.Tool != nil && c.Tool.Plugin == step.Tool.Plugin && match(c.Tool)
+			})
+		}
 		var covered bool
 		switch {
 		case len(definition.Creates) > 0:
-			covered = slices.ContainsFunc(closing, func(c wire.FlowStep) bool {
-				if c.Tool == nil || c.Tool.Plugin != step.Tool.Plugin || c.Tool.Deletes == nil {
-					return false
-				}
-				return slices.ContainsFunc(c.Tool.Deletes.Kinds, func(kind string) bool { return slices.Contains(definition.Creates, kind) })
+			covered = later(func(c *wire.FlowTool) bool {
+				deletion, found := v.tools(c.Plugin, c.Name)
+				return found && deletion.Risk == "delete" && c.Deletes != nil &&
+					slices.ContainsFunc(c.Deletes.Kinds, func(kind string) bool { return slices.Contains(definition.Creates, kind) })
 			})
-		case environment && definition.Risk == "write":
-			covered = slices.ContainsFunc(closing, func(c wire.FlowStep) bool {
-				return c.Tool != nil && c.Tool.Plugin == step.Tool.Plugin && c.Tool.Name == step.Tool.Name
-			})
+		case environment && definition.Risk == "write" && i < len(v.def.Steps):
+			covered = later(func(c *wire.FlowTool) bool { return c.Name == step.Tool.Name })
 		default:
 			continue
 		}

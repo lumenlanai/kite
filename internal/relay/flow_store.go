@@ -94,13 +94,13 @@ type flowVersionRow struct {
 	Scripts map[string]string
 }
 
-func (s flowStore) version(ctx context.Context, flowID string, version int) (flowVersionRow, error) {
+func (s flowStore) version(ctx context.Context, flowID string, version int, withScripts bool) (flowVersionRow, error) {
 	out := flowVersionRow{FlowVersion: wire.FlowVersion{FlowID: flowID, Version: version}}
 	var definition, author []byte
 	var scripts sql.NullString
 	var created int64
-	err := s.db.QueryRowContext(ctx, "SELECT digest,definition,scripts,note,author,created_at_ms FROM app_flow_versions WHERE flow_id=? AND version=?",
-		flowID, version).Scan(&out.Digest, &definition, &scripts, &out.Note, &author, &created)
+	err := s.db.QueryRowContext(ctx, "SELECT digest,definition,IF(?,scripts,NULL),note,author,created_at_ms FROM app_flow_versions WHERE flow_id=? AND version=?",
+		withScripts, flowID, version).Scan(&out.Digest, &definition, &scripts, &out.Note, &author, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, flowRefusal(wire.FlowErrNotFound)
 	}

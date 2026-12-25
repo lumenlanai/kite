@@ -1398,5 +1398,8 @@
   "flow.blocker.entry_unregistered": "{name} 上没有登记这个入口",
   "flow.blocker.script_mismatch": "{name} 上的脚本与流程里的不一致",
   "flow.blocker.script_not_ready": "{name} 上的脚本现在不能运行",
-  "flow.blocker.settings_changed": "流程设置"
+  "flow.blocker.settings_changed": "流程设置",
+  "flow.blocker.not_read_only": "{name}：用到的检查现在会改动东西",
+  "flow.blocker.delete_unbounded": "{name}：会删除东西，但流程没有写明删什么、最多几个",
+  "flow.blocker.entry_invalid": "{name}：脚本的设置不完整或不对"
 }

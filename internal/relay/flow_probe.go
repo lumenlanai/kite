@@ -33,7 +33,7 @@ var flowHTTP = &http.Client{
 	Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: 5 * time.Second,
 		Control: func(_, address string, _ syscall.RawConn) error {
 			target, err := netip.ParseAddrPort(address)
-			if err != nil || !dialpolicy.Allowed(target.Addr(), nil) {
+			if err != nil || !dialpolicy.AllowedUpstream(target.Addr(), false, nil) {
 				return errMCPUpstreamDenied
 			}
 			return nil
@@ -87,12 +87,14 @@ func flowPath(raw []byte, path string) (any, bool) {
 }
 
 // preflight runs one read-only check before anything is confirmed.
-func (p *flowPreview) preflight(check wire.FlowPreflight) {
+func (p *flowPreview) preflight(check wire.FlowPreflight) error {
 	var body []byte
 	if ref := check.Check.Tool; ref != nil {
-		target, ok, err := p.target(check.ID, *ref)
-		if !ok || err != nil || opsRisk(target.tool) != "read" {
-			return
+		frozen := flowFrozenStep{Group: "preflight", StepID: check.ID, Risk: "read"}
+		target, ok, err := p.reading(check.Label, *ref, &frozen)
+		p.out.Preflight = append(p.out.Preflight, frozen)
+		if !ok || err != nil {
+			return err
 		}
 		args, ready := flowArgs(ref.Args, p.inputs, "")
 		call := newOpsCall(p.owner, "", "", "flow", args)
@@ -114,9 +116,10 @@ func (p *flowPreview) preflight(check wire.FlowPreflight) {
 	var expected any
 	found, ok := flowPath(body, check.Check.Path)
 	if ready && ok && json.Unmarshal(want, &expected) == nil && reflect.DeepEqual(found, expected) {
-		return
+		return nil
 	}
 	p.block(check.ID, "preflight_failed", flowSentence("flow.blocker.preflight_failed", check.Label), flowNext("retry_later"))
+	return nil
 }
 
 // entry checks a script step against its computer with the read-only probe mode.
@@ -128,6 +131,11 @@ func (p *flowPreview) entry(step wire.FlowStep, frozen *flowFrozenStep) {
 		frozen.Risk = "read"
 	}
 	frozen.Args, _ = flowArgs(e.Args, p.inputs, "")
+	start := flowJobStart(e.Mode, frozen.Args, p.out.VersionLabel)
+	if code, _ := wire.ValidateJobStart(start); code != "" {
+		p.block(step.ID, "entry_invalid", flowSentence("flow.blocker.entry_invalid", step.Label), flowNext("edit_flow"))
+		return
+	}
 	name := p.a.machineDisplayName(e.Machine)
 	if name == "" {
 		name = e.Machine
@@ -155,24 +163,10 @@ func (p *flowPreview) entry(step wire.FlowStep, frozen *flowFrozenStep) {
 		return
 	}
 	p.probed[key] = true
-	var args struct {
-		Version, RC, To string
-	}
-	_ = json.Unmarshal(frozen.Args, &args)
-	version, rc := args.Version, args.RC
-	if version == "" {
-		version = p.out.VersionLabel
-	}
-	version, suffix, candidate := strings.Cut(strings.TrimPrefix(version, "v"), "-")
-	if candidate && rc == "" {
-		rc = "v" + version + "-" + suffix
-	}
-	start := wire.JobStart{JobID: flowProbePrefix + newOpsID(p.now)[3:], Entry: e.Entry, Mode: wire.JobModeProbe,
-		ScriptSHA256: script.SHA256, SourceCommit: script.Commit, Version: "v" + version, To: args.To}
+	rc := start.RC
+	start.JobID, start.Entry, start.Mode = flowProbePrefix+newOpsID(p.now)[3:], e.Entry, wire.JobModeProbe
+	start.ScriptSHA256, start.SourceCommit, start.RC, start.Stage, start.ObserveMinutes = script.SHA256, script.Commit, "", "", 0
 	start.ReqID = start.JobID
-	if code, _ := wire.ValidateJobStart(start); code != "" {
-		start.Version = "v0.0.0"
-	}
 	// Without the candidate tag the computer never switches its checkout.
 	status, err := p.a.probeFlowEntry(p.ctx, e.Machine, start)
 	switch {

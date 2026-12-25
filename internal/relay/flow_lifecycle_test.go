@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,11 +17,6 @@ import (
 
 	"github.com/lumenlanai/kite/wire"
 )
-
-// One flow from saving it to running it. Each group is a function of its own.
-func TestFlowRunLifecycle(t *testing.T) {
-	t.Run("definitions and previews", flowDefinitionsAndPreviews)
-}
 
 const flowTestTools = `{
 	"offer":{"risk":"read","role":"quote_server","label":{"en":"Quote"}},
@@ -50,12 +47,11 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 			mcpCheck.NoError(t, err)
 		}
 	})
-	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"description":{"zh":"服务器","en":"Servers"},
-		"connect":{"site":{"id":"mosaic","name":{"en":"Mosaic"}},"methods":[{"id":"token","type":"secret","label":{"en":"Token"},
-		"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
-		"delivery":{"mode":"service","header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`,
-		addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowTestTools,
-			assets: map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Mosaic\n")}})
+	declared := `,"description":{"zh":"服务器","en":"Servers"},"connect":{"site":{"id":"mosaic","name":{"en":"Mosaic"}},"methods":[{"id":"token",
+		"type":"secret","label":{"en":"Token"},"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+		"delivery":{"mode":"service","header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`
+	guide := map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Mosaic\n")}
+	serveSignedAddonFixture(t, app, "official", "1.0.0", declared, addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowTestTools, assets: guide})
 	web := relaytestHTTP(router, "alice")
 	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
 		Scope: "user", IdempotencyKey: "flows", Fields: map[string]string{"token": "flow-fixture"}})
@@ -68,7 +64,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 
 	// The vendor behind the plugin: what it quotes is set by each case, and
 	// every tool it is asked for is recorded.
-	disk, skew, traffic := "0.097", time.Duration(0), true
+	disk, skew, traffic, hourly := "0.097", time.Duration(0), true, int64(20)
 	var called []string
 	client := app.mcp.upstream.outbound.client
 	prior := client.Transport
@@ -92,7 +88,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		data := gin.H{"ready": true}
 		switch in.Params.Name {
 		case "plan":
-			quote := wire.OpsQuote{Per: "hour", MaxPerHour: &wire.Money{AmountMinor: 20, Currency: "CNY"},
+			quote := wire.OpsQuote{Per: "hour", MaxPerHour: &wire.Money{AmountMinor: hourly, Currency: "CNY"},
 				VendorTime: time.Now().Add(skew).UTC().Format(time.RFC3339)}
 			if traffic {
 				quote.Traffic = &wire.OpsQuoteTraffic{UnitPerGB: wire.Money{AmountMinor: 50, Currency: "CNY"}, BandwidthMbps: 3}
@@ -124,6 +120,13 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), into))
 	}
 
+	body := "#!/bin/sh\n"
+	script := func(mode string) wire.FlowStep {
+		return wire.FlowStep{ID: "notes", Label: wire.LocalText{ZH: "脚本", EN: "Script"}, Kind: wire.FlowStepEntry, TimeoutSec: 60,
+			Entry: &wire.FlowEntry{Machine: "m-mcp-fixture", Entry: "shop", Mode: mode,
+				Script: wire.FlowScript{Path: "release.sh", Commit: "0123456789012345678901234567890123456789", SHA256: sha256Hex([]byte(body))}}}
+	}
+
 	// Each bad sample is refused at the step and field that are wrong.
 	args := func(step int, raw string) func(*wire.FlowDefinition) {
 		return func(d *wire.FlowDefinition) { d.Steps[step].Tool.Args = json.RawMessage(raw) }
@@ -133,6 +136,13 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		edit              func(*wire.FlowDefinition)
 		step, field, code string
 	}{
+		{"a read step posing as the cleanup", func(d *wire.FlowDefinition) { d.Always[0].Tool.Name = "report" }, "boot", "tool.name", "cleanup_missing"},
+		{"something built while undoing", func(d *wire.FlowDefinition) {
+			d.Undo, d.Always = []wire.FlowStep{d.Steps[0]}, nil
+			d.Undo[0].ID = "again"
+		}, "again", "tool.name", "cleanup_missing"},
+		{"minutes no price can hold", func(d *wire.FlowDefinition) { d.Steps[0].Tool.MaxMinutes = math.MaxInt }, "boot", "tool.maxMinutes", "invalid"},
+		{"a rollback to nowhere", func(d *wire.FlowDefinition) { d.Steps = append(d.Steps, script(wire.JobModeRollback)) }, "notes", "entry.args", "invalid"},
 		{"nothing deletes what is created", func(d *wire.FlowDefinition) { d.Always = nil }, "boot", "tool.name", "cleanup_missing"},
 		{"a plugin that is not installed", func(d *wire.FlowDefinition) { d.Steps[1].Tool.Plugin = "absent" }, "point", "tool.name", "not_installed"},
 		{"a timed tool without a release time", args(0, `{}`), "boot", "tool.args", "release_time_required"},
@@ -199,8 +209,13 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	disk, traffic, skew = "9", true, 3*time.Minute
 	_, codes = preview()
 	mcpCheck.Equal(t, []string{"clock_skew", wire.FlowReasonOverBudget, wire.FlowReasonOverBudget}, codes)
-	disk, skew = "0.097", 0
+	disk, skew, hourly = "0.097", 0, math.MaxInt64
+	plan, codes = preview()
+	mcpCheck.Equal(t, []string{wire.FlowReasonPriceUnknown}, codes)
+	mcpCheck.Equal(t, cny(0), plan.Cap.Total)
+	hourly = 20
 
+	plan, _ = preview()
 	// The run that follows reads back exactly what was shown.
 	frozen, err := app.previewFlow(ctx, "user-alice", wire.RunInput{FlowID: first.FlowID, Inputs: map[string]string{"version": "1.2.3"}})
 	mcpCheck.NoError(t, err)
@@ -211,13 +226,8 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	mcpCheck.Equal(t, plan.PlanDigest, stored.Plan.PlanDigest)
 
 	// A script step is checked on its computer, which only probes.
-	script := "#!/bin/sh\n"
-	save.BaseVersion, save.Scripts = 2, map[string]string{"release.sh": script}
-	save.Definition = definition(func(d *wire.FlowDefinition) {
-		d.Steps = append(d.Steps, wire.FlowStep{ID: "notes", Label: wire.LocalText{ZH: "脚本", EN: "Script"}, Kind: wire.FlowStepEntry, TimeoutSec: 60,
-			Entry: &wire.FlowEntry{Machine: "m-mcp-fixture", Entry: "shop", Mode: wire.JobModeDeploy,
-				Script: wire.FlowScript{Path: "release.sh", Commit: "0123456789012345678901234567890123456789", SHA256: sha256Hex([]byte(script))}}})
-	})
+	save.BaseVersion, save.Scripts = 2, map[string]string{"release.sh": body}
+	save.Definition = definition(func(d *wire.FlowDefinition) { d.Steps = append(d.Steps, script(wire.JobModeDeploy)) })
 	var third wire.FlowVersion
 	send("/v1/flows", save, http.StatusOK, &third)
 	_, codes = preview()
@@ -245,6 +255,19 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	mcpCheck.Equal(t, []string{wire.FlowReasonScriptMismatch}, codes)
 	start := <-probed
 	mcpCheck.True(t, start.Mode == wire.JobModeProbe && start.Version == "v1.2.3" && start.RC == "", start)
+
+	// The check's tool may change what it does after the flow was saved.
+	serveSignedAddonFixture(t, app, "official", "1.1.0", declared, addonFixtureOptions{category: "ops", protocol: "1.3", assets: guide,
+		tools: strings.Replace(flowTestTools, `"report":{"risk":"read"`, `"report":{"risk":"delete","previewTool":"plan_drop"`, 1)})
+	path := "/v1/plugins/" + service.AddonInstallID
+	var checked wire.PluginView
+	send(path+":check-update", gin.H{}, http.StatusOK, &checked)
+	send(path+":upgrade", gin.H{"version": "1.1.0", "previewHash": checked.AvailablePreviewHash}, http.StatusOK, &checked)
+	awaitAddonActive(t, app, service.AddonInstallID)
+	plan, _ = preview()
+	mcpCheck.True(t, slices.ContainsFunc(plan.Blockers, func(b wire.FlowBlocker) bool {
+		return b.StepID == "candidate" && b.Code == wire.FlowReasonDependencyBlocked
+	}), plan.Blockers)
 
 	// A switched off ability and a plugin turned off both stop it before asking.
 	daemon.releaseJobCap = false

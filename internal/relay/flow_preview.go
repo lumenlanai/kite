@@ -31,6 +31,9 @@ type flowFrozen struct {
 	// release time.
 	Minutes int              `json:"minutes"`
 	Steps   []flowFrozenStep `json:"steps"`
+
+	// Preflight holds the tools the checks before a run used.
+	Preflight []flowFrozenStep `json:"preflight,omitempty"`
 }
 
 type flowFrozenStep struct {
@@ -48,6 +51,9 @@ type flowFrozenStep struct {
 	Cap        *wire.Money           `json:"cap,omitempty"`
 	MaxMinutes int                   `json:"maxMinutes,omitempty"`
 	Deletes    []wire.OpsPreviewItem `json:"deletes,omitempty"`
+
+	// DeleteLimit is what the flow says a step may delete.
+	DeleteLimit *wire.FlowDeletes `json:"deleteLimit,omitempty"`
 	Script     *wire.FlowScript      `json:"script,omitempty"`
 }
 
@@ -111,7 +117,7 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 	if in.Version == 0 {
 		in.Version = f.Version
 	}
-	version, err := store.version(ctx, f.ID, in.Version)
+	version, err := store.version(ctx, f.ID, in.Version, true)
 	if err != nil {
 		return flowFrozen{}, err
 	}
@@ -140,7 +146,9 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 			flowNext("open_run", "runId", active.RunID))
 	}
 	for _, check := range def.Preflight {
-		p.preflight(check)
+		if err := p.preflight(check); err != nil {
+			return flowFrozen{}, err
+		}
 	}
 	for _, group := range []struct {
 		name  string
@@ -159,7 +167,7 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 	}
 	p.out.Plan.ReleasedBefore = released
 	if succeeded != 0 && succeeded != in.Version {
-		older, err := store.version(ctx, f.ID, succeeded)
+		older, err := store.version(ctx, f.ID, succeeded, true)
 		if err != nil {
 			return flowFrozen{}, err
 		}
@@ -310,6 +318,41 @@ func (p *flowPreview) target(step string, ref wire.FlowTool) (flowTarget, bool, 
 	return out, true, nil
 }
 
+// use records the installed tool a step is held to.
+func (p *flowPreview) use(frozen *flowFrozenStep, target flowTarget) error {
+	install, service := target.at.install, target.at.service
+	frozen.InstallID, frozen.InstallDigest = install.ID, install.Version+":"+install.ManifestSHA256
+	frozen.ServiceID, frozen.Risk = service.ID, opsRisk(target.tool)
+	if service.AuthKind == "none" {
+		return nil
+	}
+	binding, err := p.a.mcpReadBinding(p.ctx, service.ID, p.owner)
+	if err != nil {
+		return err
+	}
+	frozen.BindingEpoch = opsDigest([]byte(binding.ItemID), []byte(binding.CredentialRef), []byte(binding.MethodID))
+	return nil
+}
+
+// reading is the tool of a check: it has to be read-only now, whatever it was
+// when the flow was saved.
+func (p *flowPreview) reading(label wire.LocalText, ref wire.FlowTool, frozen *flowFrozenStep) (flowTarget, bool, error) {
+	frozen.Tool = ref.Name
+	frozen.Args, _ = flowArgs(ref.Args, p.inputs, "")
+	target, ok, err := p.target(frozen.StepID, ref)
+	if err != nil || !ok {
+		return target, false, err
+	}
+	if err := p.use(frozen, target); err != nil {
+		return target, false, err
+	}
+	if frozen.Risk != "read" {
+		p.block(frozen.StepID, wire.FlowReasonDependencyBlocked, flowSentence("flow.blocker.not_read_only", label), flowNext("edit_flow"))
+		return target, false, nil
+	}
+	return target, true, nil
+}
+
 // flowArgs fills in the inputs. Without a release time the marker stays, and so
 // does every $from: ready reports that nothing is left to fill in.
 func flowArgs(raw json.RawMessage, inputs map[string]string, releaseAt string) (out json.RawMessage, ready bool) {
@@ -423,7 +466,7 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 	switch {
 	case check != nil:
 		if check.Tool != nil {
-			_, _, err := p.target(step.ID, *check.Tool)
+			_, _, err := p.reading(step.Label, *check.Tool, &frozen)
 			return err
 		}
 		return nil
@@ -435,6 +478,7 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 	}
 	tool := *step.Tool
 	frozen.Tool, frozen.Cap, frozen.MaxMinutes = tool.Name, tool.Cap, tool.MaxMinutes
+	frozen.DeleteLimit = tool.Deletes
 	frozen.Args, _ = flowArgs(tool.Args, p.inputs, "")
 	definition, _ := p.a.flowTools(p.index)(tool.Plugin, tool.Name)
 	frozen.Risk = definition.Risk
@@ -442,20 +486,14 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 	if err != nil || !ok {
 		return err
 	}
-	install, service := target.at.install, target.at.service
-	frozen.InstallID, frozen.InstallDigest = install.ID, install.Version+":"+install.ManifestSHA256
-	frozen.ServiceID, frozen.Risk = service.ID, opsRisk(target.tool)
-	if service.AuthKind != "none" {
-		binding, err := p.a.mcpReadBinding(p.ctx, service.ID, p.owner)
-		if err != nil {
-			return err
-		}
-		frozen.BindingEpoch = opsDigest([]byte(binding.ItemID), []byte(binding.CredentialRef), []byte(binding.MethodID))
+	if err := p.use(&frozen, target); err != nil {
+		return err
 	}
+	service := target.at.service
 	if frozen.Risk == "read" {
 		return nil
 	}
-	ask := wire.FlowAsk{StepID: step.ID, Label: step.Label, Risk: frozen.Risk, ServiceName: p.a.withServiceLabel(p.ctx, service).DisplayName}
+	ask := wire.FlowAsk{StepID: step.ID, Label: step.Label, Risk: frozen.Risk, ServiceName: p.a.withServiceLabel(p.ctx, service).DisplayName, Deletes: tool.Deletes}
 	approvers, err := p.a.opsApprovers(p.ctx, service, p.owner)
 	if err != nil && mcpFailureCode(err) != "ops_not_approver" {
 		return err
@@ -485,9 +523,13 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 			ask.Cap = p.price(step, shown)
 		}
 	case "delete":
-		if tool.Deletes != nil && (len(shown.Deletes) > tool.Deletes.Max || slices.ContainsFunc(shown.Deletes, func(item wire.OpsPreviewItem) bool {
+		// What is named only by an earlier step is checked before it is sent.
+		switch {
+		case tool.Deletes == nil:
+			p.block(step.ID, "delete_exceeds", flowSentence("flow.blocker.delete_unbounded", step.Label), flowNext("edit_flow"))
+		case len(shown.Deletes) > tool.Deletes.Max || slices.ContainsFunc(shown.Deletes, func(item wire.OpsPreviewItem) bool {
 			return !slices.Contains(tool.Deletes.Kinds, item.Kind)
-		})) {
+		}):
 			p.block(step.ID, "delete_exceeds", flowSentence("flow.blocker.delete_exceeds", step.Label), flowNext("edit_flow"))
 		}
 	}
@@ -504,12 +546,12 @@ func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Mo
 		p.block(step.ID, wire.FlowReasonPriceUnknown, flowSentence("flow.blocker.step_price_unknown", step.Label), flowNext("change_spec"))
 		return nil
 	}
-	var compute, disk, traffic int64
+	compute, disk, traffic := new(big.Int), new(big.Int), new(big.Int)
 	if tool.MaxMinutes == 0 {
 		if quote == nil || quote.Per != "" && quote.Per != "once" || quote.Unit.Currency != currency || quote.Unit.AmountMinor <= 0 {
 			return unknown()
 		}
-		compute = quote.Unit.AmountMinor
+		compute.SetInt64(quote.Unit.AmountMinor)
 	} else {
 		if quote == nil || quote.MaxPerHour == nil || quote.MaxPerHour.Currency != currency || quote.MaxPerHour.AmountMinor <= 0 ||
 			quote.Traffic == nil || shown.ServerQuote == nil || shown.ServerQuote.Prices.Currency != currency {
@@ -525,27 +567,33 @@ func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Mo
 		compute = flowRoundUp(new(big.Rat).Mul(big.NewRat(quote.MaxPerHour.AmountMinor, 1), hours))
 		disk = flowRoundUp(new(big.Rat).Mul(diskPerHour.Mul(diskPerHour, big.NewRat(100, 1)), hours))
 		// Mbps × seconds ÷ 8 is megabytes, ÷ 1000 gigabytes, × 1.1.
-		traffic = flowRoundUp(new(big.Rat).Mul(big.NewRat(int64(bandwidth)*minutes*60*11, 8*1000*10), big.NewRat(perGB.AmountMinor, 1)))
+		traffic = flowRoundUp(new(big.Rat).Mul(new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(int64(bandwidth)), big.NewInt(minutes*60*11)),
+			big.NewInt(8*1000*10)), big.NewRat(perGB.AmountMinor, 1)))
 		if bandwidth > 0 {
 			p.out.Plan.Cap.TrafficBasis = flowSentence("flow.blocker.traffic_basis", wire.LocalText{})
 		}
 		p.out.Plan.Cap.MaxMinutes = max(p.out.Plan.Cap.MaxMinutes, tool.MaxMinutes)
 		p.clock(step, quote.VendorTime)
 	}
-	total := &wire.Money{AmountMinor: compute + disk + traffic, Currency: currency}
-	p.compute, p.disk, p.traffic = p.compute+compute, p.disk+disk, p.traffic+traffic
+	// A price too large to hold is not a price: nothing wraps around.
+	sum := new(big.Int).Add(new(big.Int).Add(compute, disk), traffic)
+	if !new(big.Int).Add(sum, big.NewInt(p.compute+p.disk+p.traffic)).IsInt64() {
+		return unknown()
+	}
+	total := &wire.Money{AmountMinor: sum.Int64(), Currency: currency}
+	p.compute, p.disk, p.traffic = p.compute+compute.Int64(), p.disk+disk.Int64(), p.traffic+traffic.Int64()
 	if tool.Cap == nil || total.AmountMinor > tool.Cap.AmountMinor {
 		p.overBudget(step.ID, flowSentence("flow.blocker.over_budget", step.Label))
 	}
 	return total
 }
 
-func flowRoundUp(value *big.Rat) int64 {
+func flowRoundUp(value *big.Rat) *big.Int {
 	quotient, rest := new(big.Int).QuoRem(value.Num(), value.Denom(), new(big.Int))
 	if rest.Sign() > 0 {
 		quotient.Add(quotient, big.NewInt(1))
 	}
-	return quotient.Int64()
+	return quotient
 }
 
 func (p *flowPreview) overBudget(step string, reason wire.LocalText) {

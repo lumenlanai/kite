@@ -13,6 +13,7 @@ import (
 )
 
 func TestFlowRunLifecycle(t *testing.T) {
+	t.Run("definitions and previews", flowDefinitionsAndPreviews)
 	t.Run("results of spending calls are recorded once and reconciled", testFlowSettle)
 }
 
