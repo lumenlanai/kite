@@ -113,6 +113,7 @@ type BotRunView struct {
 	DurationMs        int64                `json:"durationMs,omitempty"`
 	CostUSDMicros     *int64               `json:"costUsdMicros,omitempty"` // nil = 这家不报花费
 	Summary           string               `json:"summary,omitempty"`       // ≤ 600 字
+	SummaryText       string               `json:"summaryText,omitempty"`   // Summary 去掉 Markdown 标记后的纯文字，读取时现算、不存库
 	ResultRef         string               `json:"resultRef,omitempty"`     // 长结果文件：群文件路径或 /v1/bots/:id/runs/:rid/result
 	Delivered         []BotDeliveryReceipt `json:"delivered,omitempty"`
 	Unapplied         []string             `json:"unapplied,omitempty"`         // 稳定码：model | effort | services（maxBudget 只记不显示：花费上限一律在运行结束后核对）

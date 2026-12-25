@@ -42,12 +42,14 @@ func TestBotDeliversToGroupDecideAndNotify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	longResult := strings.Repeat("交付内容", 180)
+	longResult := "## 摘要\n\n**结论**：`go test ./...` 通过，见[发布说明](https://example.com/v1_2_3)。\n\n* 第一项\n1. _第二项_ 与 snake_case_name\n> - [x] 已合入\n\n" +
+		"| 项 | 结果 |\n|---|---|\n| 构建 | ~~失败~~ 通过 |\n\n```sh\n# 注释\n```\n" + strings.Repeat("交付内容", 180)
+	const plainStart = "摘要\n\n结论：go test ./... 通过，见发布说明 (https://example.com/v1_2_3)。\n\n- 第一项\n1. 第二项 与 snake_case_name\n- ☑ 已合入\n\n项 | 结果\n构建 | 失败 通过\n\n# 注释\n交付内容"
 	if err := a.finishBotRun(t.Context(), run, "delivering", "", longResult, nil, nil, clock.now()); err != nil {
 		t.Fatal(err)
 	}
 	run = botWaitForRun(t, a, run.RunID, "done")
-	if len(run.Delivered) != 3 || run.ResultRef == "" {
+	if len(run.Delivered) != 3 || run.ResultRef == "" || !strings.HasPrefix(run.Summary, "## 摘要\n\n**结论**") {
 		t.Fatalf("result receipts = %+v, ref = %q", run.Delivered, run.ResultRef)
 	}
 	if _, _, err := a.bots.casRun(t.Context(), groupTestOwner, run.RunID, "done", "delivering", nil); err != nil {
@@ -68,7 +70,7 @@ func TestBotDeliversToGroupDecideAndNotify(t *testing.T) {
 	for _, msg := range messages {
 		if msg.AuthorKind == "bot" {
 			count++
-			if state.Members[msg.AuthorMemberID].Kind != "bot" || msg.FullPath == "" || len([]rune(msg.Text)) > 600 {
+			if state.Members[msg.AuthorMemberID].Kind != "bot" || msg.FullPath == "" || len([]rune(msg.Text)) > 600 || msg.Text != run.Summary {
 				t.Fatalf("invalid automation group message: %+v", msg)
 			}
 		}
@@ -77,12 +79,26 @@ func TestBotDeliversToGroupDecideAndNotify(t *testing.T) {
 		t.Fatalf("automation messages after delivery replay = %d", count)
 	}
 	decision, ok, err := a.decisions.GetDecision(t.Context(), groupTestOwner, "bk_"+run.RunID)
-	if err != nil || !ok || a.decisionViewOf(decision).Kind != "bot_result" {
+	if err != nil || !ok || a.decisionViewOf(decision).Kind != "bot_result" || !strings.HasPrefix(decision.Question, plainStart) {
 		t.Fatalf("result card = %+v, found=%t, err=%v", decision, ok, err)
 	}
 	notices, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.result", time.Time{}, 10)
-	if err != nil || len(notices) != 1 {
+	if err != nil || len(notices) != 1 || !strings.HasPrefix(notices[0].Body, plainStart) {
 		t.Fatalf("result notifications after replay = %+v, err=%v", notices, err)
+	}
+	var listed struct{ Items []wire.BotRunView }
+	api.json(http.MethodGet, paths+"/runs", nil, &listed)
+	if len(listed.Items) != 1 || listed.Items[0].Summary != run.Summary || !strings.HasPrefix(listed.Items[0].SummaryText, plainStart) {
+		t.Fatalf("listed runs = %+v", listed.Items)
+	}
+	a.groupObjects.store = &botFailingStore{ObjectStore: store, err: fs.ErrPermission, failures: 9} // 全文没存下：群里先说这句，后面仍是原文
+	api.json(http.MethodPost, paths+"/try", map[string]string{"idemKey": "unsaved"}, &try)
+	run, _, err = a.bots.casRun(t.Context(), groupTestOwner, try.Run.RunID, "queued", "running", nil)
+	err = errors.Join(err, a.finishBotRun(t.Context(), run, "delivering", "", longResult, nil, nil, clock.now()))
+	a.groupObjects.store = store
+	messages, listErr := a.groups.store.messages(t.Context(), groupTestOwner, g.GroupID, groupMessageQuery{Limit: 1})
+	if errors.Join(err, listErr) != nil || len(messages) != 1 || strings.HasPrefix(messages[0].Text, "##") || !strings.Contains(messages[0].Text, "\n\n## 摘要\n\n**结论**") {
+		t.Fatalf("group message without the full text = %+v, err=%v", messages, errors.Join(err, listErr))
 	}
 	_, err = a.groupMutate(t.Context(), groupTestOwner, g.GroupID, func(tx *groupTransaction) error {
 		tx.state.Topic.State = "ended"
@@ -104,8 +120,9 @@ func TestBotDeliversToGroupDecideAndNotify(t *testing.T) {
 		run.Delivered[1].Error != "" || run.Delivered[2].Error != "" {
 		t.Fatalf("closed topic receipts = %+v", run.Delivered)
 	}
+	filler := strings.Repeat("字", 590)
 	// 通知三档：有没有末行 ALL_OK 各一次。ALL_OK 只在「有异常才」里被摘掉。
-	for _, row := range []struct {
+	for i, row := range []struct {
 		level, text, summary string
 		notices              int
 	}{
@@ -116,8 +133,13 @@ func TestBotDeliversToGroupDecideAndNotify(t *testing.T) {
 		{"issues", "NO_REPLY", "NO_REPLY", 1},
 		{"never", "磁盘满了", "磁盘满了", 0},
 		{"never", "清理完毕\nALL_OK", "清理完毕\nALL_OK", 0},
+		// 截到 600 字：切在加粗、代码中间的补上收尾，切在链接、标记本身中间的整段去掉。
+		{"never", filler + " **加粗的结论很长很长**", filler + " **加粗的结…**", 0},
+		{"never", filler + "`go test ./...`", filler + "`go test…`", 0},
+		{"never", filler + "见[发布说明](https://example.com/v1)", filler + "见…", 0},
+		{"never", filler + "一二三四五六七**加粗**", filler + "一二三四五六七…", 0},
 	} {
-		level := botTestCreate(t, api, "notify "+row.level+" "+row.text, wire.BotTrigger{Kind: "daily", Time: "19:00"}, "skip",
+		level := botTestCreate(t, api, fmt.Sprint("notify ", i), wire.BotTrigger{Kind: "daily", Time: "19:00"}, "skip",
 			wire.BotLimits{}, wire.BotDelivery{NotifyWhen: row.level})
 		api.json(http.MethodPost, "/v1/bots/"+level.BotID+"/try", map[string]string{"idemKey": "level"}, &try)
 		run, _, err = a.bots.casRun(t.Context(), groupTestOwner, try.Run.RunID, "queued", "running", nil)

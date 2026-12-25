@@ -3095,6 +3095,8 @@ const (
 	FileReadErrorNotFound           = "file_not_found"
 	FileReadErrorFailed             = "file_read_failed"
 	FileReadErrorMachineUnavailable = "machine_unavailable"
+	// FileErrorStorageNotConfigured 站点没配文件存储：预览、下载、上传都办不成，重试没用，要管理员配好。
+	FileErrorStorageNotConfigured = "file_storage_not_configured"
 )
 
 // FileReadResponse —— daemon 回的文件内容。daemon→relay→web。

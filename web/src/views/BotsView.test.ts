@@ -11,7 +11,8 @@ import type { BotRunView, BotView } from '../wire/events'
 //   · 运行记录滚到底，只请求下一页一次，到底后不再请求；
 //   · 删除先取预览（弹框写出运行条数与待决件数），确认时带确认票。
 const h = vi.hoisted(() => ({ query: {} as Record<string, string> }))
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async (orig) => ({
+  ...(await orig<typeof import('vue-router')>()),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   useRoute: () => ({ path: '/automations', get query() { return h.query } }),
 }))
@@ -113,10 +114,14 @@ describe('自动页', () => {
     await body.trigger('scroll')
     expect(api.runs).toHaveBeenCalledTimes(2)
     // 打开一次运行：写明这次能不能改文件；旧记录没记就不写。
+    useBotsStore().applyEvent({ kind: 'run.changed', botId: 'bot_a', run: { ...page1[0]!, summary: '## 摘要\n\n**全绿**', summaryText: '摘要\n\n全绿', delivered: [{ target: 'group' }] } })
+    await flushPromises()
+    expect(body.findAll('[data-testid="bot-run-r100"] .bt-ell').at(-1)!.text()).toBe('摘要\n\n全绿')
     const said: (string | undefined)[] = []
     for (const id of ['r100', 'r099', 'r098']) {
       await body.find(`[data-testid="bot-run-${id}"]`).trigger('click')
       await flushPromises()
+      if (id === 'r100') for (const at of ['[data-testid="bot-run-summary"]', '.rd-text']) expect(document.body.querySelector(at)!.innerHTML).toMatch(/<h2>摘要<\/h2>\s*<p><strong>全绿<\/strong><\/p>/)
       said.push(document.body.querySelector('[data-testid="bot-run-dialog"]')!.querySelector('[data-testid="bot-run-files"]')?.textContent ?? undefined)
     }
     expect(said).toEqual(['这次能改文件', '这次只看', undefined])

@@ -4895,6 +4895,8 @@ export interface BotRunView {
   /** 缺省 = 这家不报花费（或这次还没结算）。 */
   costUsdMicros?: number
   summary?: string
+  /** summary 去掉 Markdown 标记后的纯文字，给只能放文字的地方用。 */
+  summaryText?: string
   resultRef?: string
   delivered?: BotDeliveryReceipt[]
   unapplied?: string[]

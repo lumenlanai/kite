@@ -40,6 +40,8 @@ const text = computed(() => {
       return t('preview.state.missing')
     case 'offline':
       return props.machineName ? t('preview.state.offline', { name: props.machineName }) : t('preview.state.offlineNoName')
+    case 'noStorage':
+      return t('preview.state.noStorage')
     case 'retry':
       return t('preview.state.retry')
     default:
