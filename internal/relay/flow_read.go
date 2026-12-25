@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -122,6 +121,9 @@ func (a *App) flowReadRun(ctx context.Context, who flows.Caller, runID string, w
 	if !withPlan {
 		view.Plan = nil
 	}
+	if view.SpentEstimate.AmountMinor, err = a.flowSpent(ctx, r); err != nil {
+		return none, err
+	}
 	view.Actions = []string{}
 	if scope.own(r.frozen.App) {
 		view.Actions = flowActionsFor(scope.kind, r.frozen, r.run, r.steps)
@@ -178,7 +180,7 @@ func (a *App) flowStanding(ctx context.Context, scope flowRunScope, r flowSnapsh
 	all := r.frozen.Definition.Steps
 	current := &wire.FlowRunCurrent{StepID: step.ID, Label: step.Label, Kind: step.Kind, State: row.State, Code: row.Code,
 		Index: slices.IndexFunc(all, func(s wire.FlowStep) bool { return s.ID == step.ID }) + 1, Total: len(all),
-		Actions: []string{}, ReleaseAt: flowTime(r.run.ReleaseAt)}
+		Actions: []string{}, ReleaseAt: flowTime(r.run.ReleaseAt), Address: flowOpenAddress(r.frozen, r.run, r.steps)}
 	if current.Code == "" {
 		current.Code = r.run.Code
 	}
@@ -191,6 +193,61 @@ func (a *App) flowStanding(ctx context.Context, scope flowRunScope, r flowSnapsh
 		(r.run.State == wire.FlowRunRunning || r.run.State == wire.FlowRunPaused)
 }
 
+// flowSubjects is what a reason sentence may name.
+type flowSubjects struct {
+	name, vendor  wire.LocalText // the step's service and the one the run pays
+	machine, time string
+}
+
+// flowSubjectsAt gathers what the sentences about one step name. Services go by
+// their plugin's display name; named says what that is.
+func (a *App) flowSubjectsAt(frozen flowFrozen, releaseAt int64, zone *time.Location, step wire.FlowStep,
+	named func(plugin string) wire.LocalText) flowSubjects {
+	name := func(tool *wire.FlowTool) wire.LocalText {
+		if tool == nil || tool.Plugin == "" {
+			return wire.LocalText{}
+		}
+		return named(tool.Plugin)
+	}
+	out := flowSubjects{name: name(flowStepTool(step)), time: time.UnixMilli(releaseAt).In(zone).Format("15:04")}
+	// The vendor is the service the run pays.
+	for _, paid := range frozen.Definition.Steps {
+		if flowStepCap(paid) != 0 {
+			out.vendor = name(paid.Tool)
+			break
+		}
+	}
+	if step.Entry != nil {
+		out.machine = a.machineDisplayName(step.Entry.Machine)
+	}
+	return out
+}
+
+// flowReason says in one language why a step stopped, or what to do about it.
+// A sentence never loses its subject: a service nobody named is still "the service".
+func flowReason(locale agenttext.Locale, key string, s flowSubjects) string {
+	name, vendor := s.name.ZH, s.vendor.ZH
+	if locale == agenttext.EN {
+		name, vendor = s.name.EN, s.vendor.EN
+	}
+	named := agenttext.P{"name": name, "vendor": cmp.Or(vendor, name), "machine": s.machine, "time": s.time}
+	for field, word := range map[string]string{"name": "flow.word.service", "vendor": "flow.word.vendor", "machine": "flow.word.machine"} {
+		if named[field] == "" {
+			named[field] = agenttext.T(locale, word, nil)
+		}
+	}
+	text := agenttext.T(locale, key, named)
+	first, size := utf8.DecodeRuneInString(text)
+	return string(unicode.ToUpper(first)) + text[size:]
+}
+
+func flowReasonKey(step wire.FlowStep, code string) string {
+	if code == wire.FlowReasonResultUnknown && step.Tool != nil && step.Tool.Cap != nil {
+		return "flow.reason.result_unknown.cost"
+	}
+	return "flow.reason." + code
+}
+
 // flowWords says in the user's words why a step stopped and, where there is
 // something to do besides the run's actions, what. A pause someone asked for
 // needs neither.
@@ -199,80 +256,29 @@ func (a *App) flowWords(ctx context.Context, r flowSnapshot, step wire.FlowStep,
 	case "", wire.FlowReasonByUser, wire.FlowReasonByAgent:
 		return nil, nil
 	}
-	key, nextKey := "flow.reason."+code, ""
-	switch code {
-	case wire.FlowReasonResultUnknown:
-		if step.Tool != nil && step.Tool.Cap != nil {
-			key = "flow.reason.result_unknown.cost"
-		}
-	case wire.FlowReasonPolicyDenied:
-		nextKey = "flow.next.policy_denied"
-	case wire.FlowReasonResourceLost:
-		nextKey = "flow.next.resource_lost"
-	}
-	// Services go by their plugin's display name, in each language.
 	installed, err := a.pluginIndexFor(ctx, r.run.Owner)
 	if err != nil {
 		installed = nil // the directory may still know the name
 	}
-	named := func(tool *wire.FlowTool) wire.LocalText {
-		if tool == nil || tool.Plugin == "" {
-			return wire.LocalText{}
-		}
-		name, found := a.findPluginName(ctx, installed, tool.Plugin)
-		if !found {
-			return wire.LocalText{}
-		}
-		return name
+	zone, err := a.accountTimezone(ctx, r.run.Owner)
+	if err != nil {
+		zone = time.UTC
 	}
-	tool := step.Tool
-	if step.Check != nil {
-		tool = step.Check.Tool
-	} else if step.Hold != nil && step.Hold.While != nil {
-		tool = step.Hold.While.Tool
-	}
-	service, vendor := named(tool), wire.LocalText{}
-	// The vendor is the service the run pays.
-	for _, paid := range r.frozen.Definition.Steps {
-		if flowStepCap(paid) != 0 {
-			vendor = named(paid.Tool)
-			break
+	subjects := a.flowSubjectsAt(r.frozen, r.run.ReleaseAt, zone, step, func(plugin string) wire.LocalText {
+		if name, found := a.findPluginName(ctx, installed, plugin); found {
+			return name
 		}
-	}
-	params := agenttext.P{}
-	if step.Entry != nil {
-		params["machine"] = a.machineDisplayName(step.Entry.Machine)
-	}
-	if code == wire.FlowReasonReleaseOverdue {
-		zone, err := a.accountTimezone(ctx, r.run.Owner)
-		if err != nil {
-			zone = time.UTC
-		}
-		params["time"] = time.UnixMilli(r.run.ReleaseAt).In(zone).Format("15:04")
-	}
-	// A sentence never loses its subject: a service nobody named is still "the service".
-	in := func(locale agenttext.Locale, key string) string {
-		named := maps.Clone(params)
-		own, paid := service.ZH, vendor.ZH
-		if locale == agenttext.EN {
-			own, paid = service.EN, vendor.EN
-		}
-		named["name"], named["vendor"] = own, cmp.Or(paid, own)
-		for name, word := range map[string]string{"name": "flow.word.service", "vendor": "flow.word.vendor", "machine": "flow.word.machine"} {
-			if value, _ := named[name].(string); value == "" {
-				named[name] = agenttext.T(locale, word, nil)
-			}
-		}
-		text := agenttext.T(locale, key, named)
-		first, size := utf8.DecodeRuneInString(text)
-		return string(unicode.ToUpper(first)) + text[size:]
-	}
+		return wire.LocalText{}
+	})
 	text := func(key string) *wire.LocalText {
-		return &wire.LocalText{ZH: in(agenttext.ZH, key), EN: in(agenttext.EN, key)}
+		return &wire.LocalText{ZH: flowReason(agenttext.ZH, key, subjects), EN: flowReason(agenttext.EN, key, subjects)}
 	}
-	reason = text(key)
-	if nextKey != "" {
-		next = text(nextKey)
+	reason = text(flowReasonKey(step, code))
+	switch code {
+	case wire.FlowReasonPolicyDenied:
+		next = text("flow.next.policy_denied")
+	case wire.FlowReasonResourceLost:
+		next = text("flow.next.resource_lost")
 	}
 	return reason, next
 }

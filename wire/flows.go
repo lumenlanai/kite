@@ -231,6 +231,9 @@ type FlowFailOn struct {
 type FlowHold struct {
 	MaxMinutes int        `json:"maxMinutes"`
 	While      *FlowCheck `json:"while,omitempty"`
+	// Address is what a test environment hands out while it is open: a literal,
+	// $input or $join that makes a public https address.
+	Address json.RawMessage `json:"address,omitempty"`
 }
 
 // ── Views ──

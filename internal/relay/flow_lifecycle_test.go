@@ -172,6 +172,15 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	args := func(step int, raw string) func(*wire.FlowDefinition) {
 		return func(d *wire.FlowDefinition) { d.Steps[step].Tool.Args = json.RawMessage(raw) }
 	}
+	hold := func(kind string, addresses ...string) func(*wire.FlowDefinition) {
+		return func(d *wire.FlowDefinition) {
+			d.Kind = cmp.Or(kind, d.Kind)
+			for i, address := range addresses {
+				d.Steps = append(d.Steps, wire.FlowStep{ID: []string{"use", "again"}[i], Label: d.Steps[0].Label, Kind: wire.FlowStepHold,
+					TimeoutSec: 60, Hold: &wire.FlowHold{MaxMinutes: 1, Address: json.RawMessage(address)}})
+			}
+		}
+	}
 	for _, bad := range []struct {
 		name              string
 		edit              func(*wire.FlowDefinition)
@@ -193,6 +202,9 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		{"a later step's output", args(0, `{"a":{"$from":"point.x"},"b":{"$releaseAt":true}}`), "boot", "tool.args.a", "invalid"},
 		{"a key in the arguments", args(1, `{"userData":"ghp_CANARY0123456789abcdefghijklmnopqrstuv"}`), "point", "tool.args.userData", "secret"},
 		{"an environment over its limit", func(d *wire.FlowDefinition) { d.Kind, d.Limits.Cost.AmountMinor = "environment", 600 }, "", "limits.cost", "too_large"},
+		{"an address outside an environment", hold("", `"https://staging.example.com"`), "use", "hold.address", "not_allowed"},
+		{"a private environment address", hold("environment", `"https://10.0.0.8/"`), "use", "hold.address", "invalid"},
+		{"two environment addresses", hold("environment", `"https://staging.example.com"`, `"https://staging.example.com"`), "again", "hold.address", "too_many"},
 		{"a private check address", func(d *wire.FlowDefinition) { d.Preflight[0].Check = wire.FlowCheck{URL: "https://10.0.0.8/x"} },
 			"candidate", "preflight.check.url", "not_allowed"},
 	} {

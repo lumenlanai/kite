@@ -1015,20 +1015,34 @@ func testFlowWalkthrough(t *testing.T) {
 		tools: `{"create_server":{"risk":"cost","role":"create_server","previewTool":"plan","creates":["server"],"label":{"en":"Create"}},
 		"release_server":{"risk":"delete","role":"release_server","previewTool":"plan_release","label":{"en":"Delete"}},
 		"set_record":{"risk":"write","label":{"en":"Point"}},"get_status":{"risk":"read","label":{"en":"Status"}},
+		"get_record":{"risk":"read","label":{"en":"Record"}},
 		"plan":{"risk":"read","internal":true,"label":{"en":"Plan"}},"plan_release":{"risk":"read","internal":true,"label":{"en":"Plan delete"}}}`})
 	web := relaytestHTTP(router, "alice")
 	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "example",
 		Scope: "user", IdempotencyKey: "walk", Fields: map[string]string{"token": "flow-fixture"}})
 	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 	awaitAddonActive(t, app, awaitNamedAddon(t, app, "user-alice", "example").ID)
-	state := "ready"
+	state, unit, down := "ready", int64(200), false
+	var booted gin.H
+	record, points := "", []any{}
 	flowTestVendor(app, func(tool string, args gin.H, _ []byte) any {
 		switch tool {
 		case "plan":
-			return flowTestQuote(200, "0.097", time.UnixMilli(app.flowNow())) // ¥2 an hour
+			quote := flowTestQuote(200, "0.097", time.UnixMilli(app.flowNow())) // ¥2 an hour
+			quote["quote"].(*wire.OpsQuote).Unit = wire.Money{AmountMinor: unit, Currency: "CNY"}
+			return quote
 		case "plan_release":
 			return gin.H{"summary": wire.LocalText{EN: "Release"}, "deletes": []gin.H{{"kind": "server", "name": "new", "id": "i-1"}}}
+		case "set_record":
+			points = append(points, args["value"])
+			if down && args["value"] == "192.0.2.9" {
+				return flowTestReply{data: gin.H{}, isError: true}
+			}
+			record, _ = args["value"].(string)
+		case "get_record":
+			return gin.H{"value": record}
 		case "create_server":
+			booted = args
 			return gin.H{"id": "i-1", "publicIp": "192.0.2.9", "releaseAt": args["autoReleaseAt"], "created": []flowCreated{{"server", "i-1"}}}
 		case "get_status":
 			return gin.H{"published": true, "version": args["version"], "state": state}
@@ -1125,38 +1139,72 @@ func testFlowWalkthrough(t *testing.T) {
 		return func(run wire.FlowRun) bool { return run.State == state }
 	}
 	// succeed waits for the environment to be usable and closes it early.
-	succeed := func(id string) {
+	read := func(id string) wire.FlowRun {
+		t.Helper()
+		var got struct{ Run wire.FlowRun }
+		use(sessiontools.GetFlowRun, gin.H{"runId": id}, &got)
+		return got.Run
+	}
+	// succeed waits for the environment to be usable, lets it be used for a while
+	// and closes it early. While it is open it hands out its address.
+	succeed := func(id string, used time.Duration) (spent int64) {
 		t.Helper()
 		held := advance(id, func(run wire.FlowRun) bool {
 			return run.Current != nil && run.Current.StepID == "use" && run.Current.State == wire.FlowStepRunning
 		})
+		mcpCheck.Equal(t, []string{"https://staging.example.com", "https://staging.example.com"}, []string{held.Address, held.Current.Address})
+		clock.pass(used)
+		spent = read(id).SpentEstimate.AmountMinor
 		use(sessiontools.ControlFlowRun, gin.H{"runId": id, "action": wire.FlowActionEndHold, "expectedRev": held.Rev}, &gin.H{})
-		advance(id, ended(wire.FlowRunSucceeded))
+		closing := read(id)
+		mcpCheck.Equal(t, []string{wire.FlowRunFinishing, "", ""}, []string{closing.State, closing.Address, closing.Current.Address})
+		done := advance(id, ended(wire.FlowRunSucceeded))
+		clock.pass(time.Hour)
+		mcpCheck.Equal(t, done.SpentEstimate, read(id).SpentEstimate, "a released server costs no more")
+		return spent
 	}
 
 	first, card := request("first")
 	mcpCheck.True(t, card.Changes == nil, "nothing has succeeded yet")
-	succeed(first.RunID)
+	spent := succeed(first.RunID, 30*time.Minute)
+	mcpCheck.True(t, spent >= 100 && spent <= 110, "half an hour and a little at ¥2 an hour", spent)
+	// The machine is asked for with the time the vendor takes it back and a bid ceiling.
+	mcpCheck.Equal(t, read(first.RunID).ReleaseAt, booted["autoReleaseAt"])
+	mcpCheck.Equal(t, map[string]any{"strategy": "SpotWithPriceLimit", "priceLimit": 0.6, "durationHours": float64(0), "interruption": "Terminate"}, booted["spot"])
 
 	state = "failed"
 	broken, _ := request("broken")
 	failed := advance(broken.RunID, ended(wire.FlowRunFailed))
 	mcpCheck.Equal(t, wire.FlowReasonCheckMismatch, failed.Code)
-	for _, step := range failed.Steps {
-		if step.StepID == "release" {
-			mcpCheck.Equal(t, wire.FlowStepDone, step.State, "the server is deleted after a failure")
+	cleaned := func(run wire.FlowRun) {
+		t.Helper()
+		done := []string{}
+		for _, step := range run.Steps {
+			if step.State == wire.FlowStepDone {
+				done = append(done, step.StepID)
+			}
 		}
+		mcpCheck.Subset(t, done, []string{"restore", "restored", "release"}, "the domain goes back and the server is deleted after a failure")
+		mcpCheck.Equal(t, "192.0.2.1", record)
 	}
+	cleaned(failed)
 	var told string
 	mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(ctx, "SELECT text FROM session_hold_wakes WHERE kind='flow' AND ref_id=?", broken.RunID).Scan(&told))
 	mcpCheck.Contains(t, told, staging.Steps[2].Label.ZH)
+	ready := failed.Steps[slices.IndexFunc(failed.Steps, func(s wire.FlowStepView) bool { return s.StepID == "ready" })]
+	mcpCheck.True(t, ready.Reason != nil && strings.Contains(told, ready.Reason.ZH), "what is told says why in the words that are read", told)
 
-	state = "ready"
+	state, down, points = "ready", true, nil
+	unpointed, _ := request("unpointed")
+	cleaned(advance(unpointed.RunID, ended(wire.FlowRunFailed)))
+	mcpCheck.Equal(t, []any{"192.0.2.9", "192.0.2.1"}, points)
+
+	down, unit = false, 1000
 	edit(func(d *wire.FlowDefinition) { d.Steps[2].TimeoutSec = 1200 })
 	mcpCheck.Equal(t, "ready", saved.Diff.Steps[0].StepID)
 	fixed, card := request("fixed")
 	mcpCheck.True(t, card.Changes != nil && *card.Changes == 1, "the card counts what changed since the run that worked")
-	succeed(fixed.RunID)
+	mcpCheck.Equal(t, card.Cap.Total.AmountMinor, succeed(fixed.RunID, time.Hour), "never more than what was agreed to")
 	// An application sees its own flows and runs, and no other application's.
 	appCall := func(name, tool string, args gin.H) string {
 		t.Helper()

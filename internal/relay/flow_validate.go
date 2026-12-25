@@ -45,12 +45,13 @@ var (
 type flowToolLookup func(plugin, name string) (addon.Tool, bool)
 
 type flowValidator struct {
-	def      wire.FlowDefinition
-	tools    flowToolLookup
-	problems []wire.FlowProblem
-	inputs   map[string]bool
-	earlier  map[string]bool // steps whose output a later one may read
-	asks     int
+	def       wire.FlowDefinition
+	tools     flowToolLookup
+	problems  []wire.FlowProblem
+	inputs    map[string]bool
+	earlier   map[string]bool // steps whose output a later one may read
+	asks      int
+	addresses int
 }
 
 func (v *flowValidator) bad(step, field, code string) {
@@ -159,6 +160,9 @@ func (v *flowValidator) step(s wire.FlowStep, environment bool) {
 		v.check(s.Hold.MaxMinutes > 0 && s.Hold.MaxMinutes <= 360, s.ID, "hold.maxMinutes", "invalid")
 		if s.Hold.While != nil {
 			v.readCheck(s.ID, "hold.while", s.Hold.While, false)
+		}
+		if len(s.Hold.Address) != 0 {
+			v.address(s.ID, environment, s.Hold.Address)
 		}
 	}
 	v.check(s.Retry >= 0 && s.Retry <= 3 && (s.Retry == 0 || retryable), s.ID, "retry", "not_allowed")
@@ -414,6 +418,37 @@ func (v *flowValidator) value(step, field string, raw json.RawMessage) (releaseA
 	}
 	walk(parsed, field)
 	return releaseAt, from
+}
+
+// address: only a test environment hands one out, and only one. What inputs
+// fill in is judged with a stand-in here, and as given by the preview.
+func (v *flowValidator) address(step string, environment bool, raw json.RawMessage) {
+	const field = "hold.address"
+	v.addresses++
+	v.check(environment, step, field, "not_allowed")
+	v.check(v.addresses == 1, step, field, "too_many")
+	v.value(step, field, raw)
+	stand := map[string]string{}
+	for id := range v.inputs {
+		stand[id] = "x"
+	}
+	_, public := flowAddress(raw, stand)
+	v.check(public, step, field, "invalid")
+}
+
+// flowAddress fills in an environment's address. It has to come out as a public
+// https address; a $from or a release time never does.
+func flowAddress(raw json.RawMessage, inputs map[string]string) (string, bool) {
+	value, err := flowDecode(raw)
+	if err != nil {
+		return "", false
+	}
+	filled, err := flowResolve(value, inputs, nil, "")
+	text, ok := filled.(string)
+	if err != nil || !ok || !flowPublicURL(text) {
+		return "", false
+	}
+	return text, true
 }
 
 // cleanup: what a step creates needs a later closing step that deletes it, and
