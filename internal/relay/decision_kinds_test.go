@@ -730,6 +730,7 @@ func TestEditionRuntimeTextFollowsOverlay(t *testing.T) {
 		}
 		router := gin.New()
 		app.RegisterRoutes(router)
+		seedInstallRelease(t, app, "", false, false, 1)
 		return app, app.tunnelEdge.Wrap(router)
 	}
 	cloudApp, cloud := newHandler()

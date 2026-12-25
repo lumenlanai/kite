@@ -145,6 +145,7 @@ func TestSoloAdministratorSession(t *testing.T) {
 		var log bytes.Buffer
 		plugin := &soloPlugin{localLog: &log}
 		solo := NewAppWithDeps(&Config{Edition: "solo", InstallBaseURL: "https://relay.example"}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{plugin}})
+		seedInstallRelease(t, solo, "", false, false, 1)
 		r := gin.New()
 		solo.RegisterRoutes(r)
 		password := uuid.NewString()

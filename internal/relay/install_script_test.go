@@ -2,7 +2,11 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,9 +15,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/lib/release"
 )
 
 func TestInstallScriptSpeaksDeploymentLocale(t *testing.T) {
@@ -24,6 +30,7 @@ func TestInstallScriptSpeaksDeploymentLocale(t *testing.T) {
 	}
 	a, engine := newEnrollApp()
 	a.cfg.DefaultLocale = cfg.DefaultLocale
+	seedInstallRelease(t, a, "", false, false, 1)
 	for _, platform := range []struct{ path, asset string }{
 		{"/install", "install.sh"},
 		{"/install.ps1", "install.ps1"},
@@ -100,7 +107,9 @@ func TestInstallScriptStopsBeforeSwitchingSite(t *testing.T) {
 	t.Setenv("KITE_TEST_CURL_RECORD", record)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var script bytes.Buffer
-	err := newTestApp().Containers().WriteInstallScript(&script, ext.InstallParams{
+	a := newTestApp()
+	seedInstallRelease(t, a, "", false, false, 1)
+	err := a.Containers().WriteInstallScript(&script, ext.InstallParams{
 		RelayWS: "wss://here.example/v1/daemon/connect", DaemonReleaseBase: "https://release.example", EnrollCode: strings.Repeat("A", 43),
 	}, false)
 	if err != nil {
@@ -150,6 +159,146 @@ func TestInstallCommandExplainsDownloadFailure(t *testing.T) {
 		if !trust && !bytes.Contains(output, []byte("确认这台电脑能打开 https://relay.example，再执行一次。")) {
 			t.Fatalf("missing recovery hint: %s", output)
 		}
+	}
+}
+
+// seedInstallRelease serves one signed manifest that lists program's digest to the real release check.
+// old leaves the launchers out, as releases before they were signed did; runs=0 leaves the check pending.
+func seedInstallRelease(t *testing.T, a *App, program string, old, forged bool, runs int) {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := release.Manifest{Version: cmp.Or(a.cfg.DaemonVersion, "v9.9.9"), Artifacts: map[string]string{}}
+	for _, platform := range []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64", "windows-amd64.exe", "windows-arm64.exe"} {
+		manifest.Artifacts["kite-daemon-"+platform] = fmt.Sprintf("%x", sha256.Sum256([]byte(program)))
+		if !old {
+			manifest.Artifacts["kite-launcher-"+platform] = manifest.Artifacts["kite-daemon-"+platform]
+		}
+	}
+	raw, err := manifest.MarshalCanonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature := release.SignBytes(private, raw)
+	if forged {
+		signature[0] ^= 1
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sig") {
+			_, _ = w.Write(signature)
+		} else {
+			_, _ = w.Write(raw)
+		}
+	}))
+	t.Cleanup(server.Close)
+	a.daemonRelease = newDaemonReleaseCheck(public, server.URL, daemonReleaseVersions(a.cfg), time.Now)
+	a.daemonRelease.client.Transport = server.Client().Transport
+	now := time.Now()
+	a.daemonRelease.now = func() time.Time { now = now.Add(time.Minute); return now }
+	for range runs {
+		a.checkDaemonReleases(t.Context())
+	}
+}
+
+// The rendered shell installer runs for real; only the download and sudo are stand-ins.
+func TestInstallScriptVerifiesPrograms(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	const program = `#!/bin/sh
+printf '%s\n' "$*" >> "$KITE_TEST_ROOT/registered"
+[ "$1" != status ] || printf '%s\n' '{"enrolled":true}'
+`
+	for _, tc := range []struct {
+		name, version, swapped, want string
+		old, forged, noKey, noTool   bool
+		runs                         int
+	}{
+		{name: "pinned version", version: "v0.54.1", runs: 1},
+		{name: "latest version when none is pinned", runs: 1},
+		{name: "swapped daemon", swapped: "daemon", want: "与发布的不一致", runs: 1},
+		{name: "swapped launcher", swapped: "launcher", want: "与发布的不一致", runs: 1},
+		{name: "release without launchers", version: "v0.53.0", old: true, want: "版本太旧", runs: 1},
+		{name: "bad signature", version: "v0.54.1", forged: true, want: "暂时无法确认", runs: 4},
+		{name: "still checking", version: "v0.54.1", want: "过一分钟再运行同一条命令"},
+		{name: "no release key", version: "v0.54.1", noKey: true, want: "暂时无法确认"},
+		{name: "no verified latest", forged: true, want: "暂时无法确认", runs: 4},
+		{name: "no checksum tool", noTool: true, want: "缺少核对下载文件的工具", runs: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			bin, temp := filepath.Join(root, "stubs"), filepath.Join(root, "tmp")
+			for _, dir := range []string{bin, temp} {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, data := range map[string]string{
+				"curl": `#!/bin/sh
+printf '%s\n' "$2" >> "$KITE_TEST_ROOT/downloads"
+cp "$KITE_TEST_ROOT/program" "$4"
+case "$2" in */kite-"$KITE_TEST_SWAPPED"-*) echo '# swapped' >> "$4" ;; esac
+`,
+				"sudo":       "#!/bin/sh\n: >> \"$KITE_TEST_ROOT/elevated\"\nexec \"$@\"\n",
+				"sleep":      "#!/bin/sh\nexit 0\n",
+				"../program": program,
+			} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(data), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+			if tc.noTool {
+				uname, err := exec.LookPath("uname")
+				if err != nil || os.Symlink(uname, filepath.Join(bin, "uname")) != nil {
+					t.Fatal("cannot isolate PATH", err)
+				}
+				path = bin
+			}
+			a := newTestApp()
+			a.cfg.DaemonVersion = tc.version
+			seedInstallRelease(t, a, program, tc.old, tc.forged, tc.runs)
+			if tc.noKey {
+				a.daemonRelease = nil
+			}
+			var script bytes.Buffer
+			if err := a.Containers().WriteInstallScript(&script, ext.InstallParams{
+				RelayWS: "wss://here.example/v1/daemon/connect", DaemonReleaseBase: "https://release.example", DaemonVersion: tc.version,
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+			install, payload := filepath.Join(root, "install"), filepath.Join(root, "payload")
+			cmd := exec.CommandContext(t.Context(), "sh")
+			cmd.Stdin = &script
+			cmd.Env = append(os.Environ(), "PATH="+path, "HOME="+root, "TMPDIR="+temp, "KITE_TEST_ROOT="+root, "KITE_TEST_SWAPPED="+tc.swapped,
+				"KITE_INSTALL_DIR="+install, "KITE_DAEMON_PAYLOAD_DIR="+payload, "KITE_CONF_DIR="+filepath.Join(root, "conf"), "KITE_ENROLL_TICKET=")
+			output, err := cmd.CombinedOutput()
+			if left, readErr := os.ReadDir(temp); readErr != nil || len(left) != 0 {
+				t.Fatalf("temporary files left: %v %v", left, readErr)
+			}
+			if tc.want != "" {
+				if err == nil || !bytes.Contains(output, []byte(tc.want)) {
+					t.Fatalf("installer must stop with %q: %v\n%s", tc.want, err, output)
+				}
+				for _, name := range []string{"install", "payload", "conf", "elevated", "registered"} {
+					if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+						t.Errorf("stopped installer touched %s: %v", name, err)
+					}
+				}
+				return
+			}
+			downloads, _ := os.ReadFile(filepath.Join(root, "downloads"))
+			if err != nil || strings.Count(string(downloads), "/download/"+cmp.Or(tc.version, "v9.9.9")+"/") != 2 {
+				t.Fatalf("installer: %v %s\n%s", err, downloads, output)
+			}
+			for _, installed := range []string{filepath.Join(install, "kite-launcher"), filepath.Join(payload, "kite-daemon")} {
+				if data, err := os.ReadFile(installed); err != nil || string(data) != program {
+					t.Errorf("%s: %v", installed, err)
+				}
+			}
+		})
 	}
 }
 
@@ -238,7 +387,9 @@ fi
 				t.Setenv(name, value)
 			}
 			var script bytes.Buffer
-			err := newTestApp().Containers().WriteInstallScript(&script, ext.InstallParams{
+			a := newTestApp()
+			seedInstallRelease(t, a, daemon, false, false, 1)
+			err := a.Containers().WriteInstallScript(&script, ext.InstallParams{
 				RelayWS: "wss://here.example/v1/daemon/connect", DaemonReleaseBase: "https://release.example", EnrollCode: tc.code,
 			}, false)
 			if err != nil {

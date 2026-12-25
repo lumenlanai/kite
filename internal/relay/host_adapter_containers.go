@@ -143,6 +143,11 @@ func (hostContainers) WriteInvalidInstallScript(w io.Writer, windows bool, reaso
 	default:
 		message = agenttext.T(agenttext.ZH, "install.code_expired", nil)
 	}
+	return writeInstallStop(w, windows, message)
+}
+
+// writeInstallStop 写一份只说明原因、以非零退出的安装脚本。
+func writeInstallStop(w io.Writer, windows bool, message string) error {
 	if windows {
 		_, err := fmt.Fprintf(w, `& { Write-Host "✗ %s" -ForegroundColor Red
     if (%s) { exit 1 }
@@ -150,7 +155,7 @@ func (hostContainers) WriteInvalidInstallScript(w io.Writer, windows bool, reaso
 `, message, ext.InstallPowerShellNonInteractive)
 		return err
 	}
-	_, err := fmt.Fprintf(w, "#!/bin/sh\nprintf '\\033[31m✗\\033[0m %%s\\n' '%s' >&2\nexit 1\n", message)
+	_, err := fmt.Fprintf(w, "#!/bin/sh\nprintf '\\033[31m✗\\033[0m %%s\\n' '%s' >&2\nexit 1\n", strings.ReplaceAll(message, "'", `'"'"'`))
 	return err
 }
 

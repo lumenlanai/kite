@@ -142,6 +142,7 @@ func TestMachineEnrollCoreClockAndConfig(t *testing.T) {
 			resp = f.callTool(t, sessiontools.StartMachineEnrollment, map[string]any{"idempotencyKey": "old"})
 			wantEnrollCore(t, resp.Status == wire.ActionToolStatusError && resp.Message == "machine_enroll_unavailable", "旧电脑端应回 machine_enroll_unavailable: %+v", resp)
 			// 安装脚本：凭证只落独立文件，不进 daemon.env；等待提示改到「等你决定」。
+			seedInstallRelease(t, f.app, "", false, false, 1)
 			code, sh := f.do(t, http.MethodGet, "/install", "", nil)
 			wantEnrollCore(t, code == http.StatusOK && strings.Contains(string(sh), "enroll-ticket") && strings.Contains(string(sh), "umask 077") &&
 				strings.Contains(string(sh), "「等你决定」"), "install.sh 的凭证落盘 / 等待提示不对: %d", code)
