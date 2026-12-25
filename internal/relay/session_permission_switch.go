@@ -639,8 +639,8 @@ const (
 	permissionNoticeReverted = "mode_reverted"
 )
 
-// permissionNotice 是一次换档结果提示的发送与观察。只在内存里：relay 重启后不补发。
-type permissionNotice struct {
+// switchNotice 是一次换档结果提示的发送与观察。只在内存里：relay 重启后不补发。
+type switchNotice struct {
 	ph       *permissionSwitch
 	text     noticeText
 	reverted bool
@@ -648,7 +648,7 @@ type permissionNotice struct {
 	generation, runID string
 }
 
-func (n permissionNotice) id(attempt int) string {
+func (n switchNotice) id(attempt int) string {
 	id := "permission-switch:" + n.ph.killID
 	if attempt > 0 {
 		id += ":" + strconv.Itoa(attempt)
@@ -664,7 +664,7 @@ func (a *App) queuePermissionSwitchNotice(ph *permissionSwitch, key string) {
 		return
 	}
 	text := agenttext.T(agenttext.Normalize(session.AgentLocale), key, agenttext.P{"mode": ph.mode, "name": ph.name})
-	n := permissionNotice{ph: ph, reverted: key == "secret.notice.mode_reverted", generation: session.PhaseGeneration, runID: session.RunID,
+	n := switchNotice{ph: ph, reverted: key == "secret.notice.mode_reverted", generation: session.PhaseGeneration, runID: session.RunID,
 		text: noticeText{Body: text, Refs: []wire.NoticeRef{{Kind: wire.NoticeRefSession, ID: session.ID, Label: noticeLabel(session.Title)}}}}
 	d, err := a.sendPermissionNotice(ph.ctx, n, 0)
 	if err != nil {
@@ -678,7 +678,7 @@ func (a *App) queuePermissionSwitchNotice(ph *permissionSwitch, key string) {
 	go a.watchPermissionNotice(a.backgroundParent(), n, d, a.sessions.now())
 }
 
-func (a *App) sendPermissionNotice(parent context.Context, n permissionNotice, attempt int) (sessionDelivery, error) {
+func (a *App) sendPermissionNotice(parent context.Context, n switchNotice, attempt int) (sessionDelivery, error) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
 	opts := deliveryOpts{WhenBusy: "queue"}
@@ -690,7 +690,7 @@ func (a *App) sendPermissionNotice(parent context.Context, n permissionNotice, a
 
 // watchPermissionNotice 等每次发送的最终结果：明确没收下的有限次补发；可能已写进去的不补发；
 // 最后仍没把握送到，提醒派发者和用户。对话已结束或已经往下走时什么都不做。
-func (a *App) watchPermissionNotice(ctx context.Context, n permissionNotice, d sessionDelivery, started time.Time) {
+func (a *App) watchPermissionNotice(ctx context.Context, n switchNotice, d sessionDelivery, started time.Time) {
 	var ours []string
 	for attempt := 0; ; {
 		ours = append(ours, daemonDeliveryID(d))
@@ -792,7 +792,7 @@ func permissionNoticeWithdrawn(reason string) bool {
 }
 
 // permissionNoticeMoot：对话结束、重启、又在换档，或开了不是这条提示开的新一轮。
-func (a *App) permissionNoticeMoot(n permissionNotice, ours []string) bool {
+func (a *App) permissionNoticeMoot(n switchNotice, ours []string) bool {
 	s, ok := a.sessions.Get(n.ph.sid)
 	if !ok || s.EndedAt != nil || s.Phase == wire.PhaseEnded || s.RunID != n.runID {
 		return true
@@ -808,7 +808,7 @@ func (a *App) permissionNoticeMoot(n permissionNotice, ours []string) bool {
 }
 
 // alertPermissionNoticeLost 给派发者和用户各一次提醒（按这次换档去重）。
-func (a *App) alertPermissionNoticeLost(ctx context.Context, n permissionNotice) {
+func (a *App) alertPermissionNoticeLost(ctx context.Context, n switchNotice) {
 	session, ok := a.sessions.Get(n.ph.sid)
 	if !ok {
 		return
