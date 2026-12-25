@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,8 +48,7 @@ func TestFlowPreapproval(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	awaitAddonActive(t, app, service.AddonInstallID)
 
-	var hourly int64
-	var disk, deletes string
+	hourly, disk, deletes := int64(20), "0.097", ""
 	var sent []string
 	var onBoot func()
 	saved, version := 0, 0
@@ -131,7 +129,6 @@ func TestFlowPreapproval(t *testing.T) {
 	}
 
 	// A confirmation stays good while only time and the wording of a price move.
-	hourly, disk = 20, "0.097"
 	steady := save(first, remove)
 	digest := preview(steady)
 	clock.pass(3 * time.Minute)
@@ -227,8 +224,10 @@ func TestFlowPreapproval(t *testing.T) {
 	mcpCheck.Len(t, sent, 0)
 	mcpCheck.Equal(t, http.StatusOK, confirm(asked))
 	mcpCheck.Len(t, sent, 0) // answering only records consent
+	asked, _ = card(id, "drop") // the engine sends the first, and asks about the next
+	mcpCheck.Equal(t, http.StatusOK, confirm(asked))
 	drive(id)
-	mcpCheck.Equal(t, []string{"boot", "drop"}, slices.Compact(sent), "the engine sends it, once")
+	mcpCheck.Equal(t, []string{"boot", "drop"}, sent, "each sent once")
 
 	id, _, decision := asking()
 	post("/v1/decisions/"+decision+"/answer", gin.H{"answer": "confirm"}, &gin.H{})
