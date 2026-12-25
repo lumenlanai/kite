@@ -5,6 +5,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useFitViewportHeight } from '../composables/useFitViewportHeight'
+import { useNarrowDetail } from '../composables/useNarrowDetail'
 import { dismissToast, toast, useToasts } from '../composables/useToast'
 import { locale } from '../i18n'
 import { botErrorText, botsApi, BotApiError } from '../api/bots'
@@ -14,6 +15,7 @@ import { b, costText, durText, monthText, noteText, runStateText, sourceText, tr
 import type { BotRunState, BotRunView, BotView } from '../wire/events'
 import BotEditDialog from '../components/bots/BotEditDialog.vue'
 import BotRunDialog from '../components/bots/BotRunDialog.vue'
+import BackToList from '../components/common/BackToList.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import PopupMenu, { type PopupMenuItem } from '../components/PopupMenu.vue'
 
@@ -26,9 +28,15 @@ useFitViewportHeight(shellEl)
 const bots = computed(() => st.list)
 const selId = ref<string>(String(route.query.automation ?? ''))
 const sel = computed(() => st.get(selId.value))
+const { detail, showDetail, backToList } = useNarrowDetail(shellEl, !!selId.value)
 function select(id: string) {
   selId.value = id
+  showDetail()
   void router.replace({ query: { ...route.query, automation: id || undefined } })
+}
+function back() {
+  select('')
+  backToList()
 }
 // 选中某个自动化就读它的运行记录（已读过的并入、不重复清空）。
 watch(selId, (id) => { if (id) void st.loadRuns(id).catch(() => undefined) }, { immediate: true })
@@ -165,6 +173,7 @@ const paused = computed(() => bots.value.filter((x) => x.state !== 'enabled'))
 async function landFromQuery() {
   const bid = String(route.query.automation ?? '')
   if (bid !== selId.value) selId.value = bid
+  if (bid) showDetail()
   const rid = String(route.query.run ?? '')
   if (!rid || !bid) return
   runOpen.value = st.run(bid, rid) ?? (await botsApi.run(bid, rid).catch(() => null))
@@ -178,7 +187,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div ref="shellEl" class="wb-shell" data-testid="bots-hub">
+  <div ref="shellEl" class="wb-shell wb-drill" :class="{ 'in-detail': detail || !bots.length }" data-testid="bots-hub">
     <aside class="wb-list">
       <div v-rail class="wb-list-scroll">
         <div class="wb-rail-head"><b>{{ b('automations.nav') }}</b><span>{{ b('automations.rail.sub') }}</span></div>
@@ -202,6 +211,7 @@ onMounted(() => {
       <!-- 全部自动化：一张总表，常用操作在行内 -->
       <template v-if="!sel">
         <header class="wb-main-head">
+          <BackToList v-if="bots.length" @click="back" />
           <h2>{{ b('automations.all') }}</h2>
           <div v-if="bots.length" class="r"><button type="button" class="wb-btn primary" data-testid="bots-new" @click="openNew">{{ b('automations.new') }}</button></div>
         </header>
@@ -244,7 +254,8 @@ onMounted(() => {
 
       <!-- 单个自动化：概要一行 + 运行记录 -->
       <template v-else>
-        <header class="wb-main-head">
+        <header class="wb-main-head bt-detail-head">
+          <BackToList @click="back" />
           <h2 data-testid="bot-title">{{ sel.name }}</h2>
           <span class="wb-tag bt-state" :class="stateTag(sel).cls">{{ stateTag(sel).text }}</span>
           <div class="r">
@@ -360,9 +371,19 @@ onMounted(() => {
 .bt-more { margin: 0; padding: 10px; color: var(--ink-2); font-size: 12px; text-align: center; }
 
 @media (max-width: 860px) {
-  .bt-row { grid-template-columns: minmax(0, 1fr) 150px; }
-  .bt-row > :nth-child(2), .bt-row > :nth-child(3), .bt-row > :nth-child(4) { display: none; }
+  .bt-row { grid-template-columns: minmax(0, 1fr) 164px; }
+  .bt-row:not(.bt-runrow) > :nth-child(2), .bt-row:not(.bt-runrow) > :nth-child(3), .bt-row:not(.bt-runrow) > :nth-child(4) { display: none; }
   .bt-runrow { grid-template-columns: 88px 86px minmax(0, 1fr); }
   .bt-runrow > :nth-child(2), .bt-runrow > :nth-child(4), .bt-runrow > :nth-child(5) { display: none; }
+}
+@media (max-width: 680px) {
+  /* 总表一行放不下名称和两个按钮：按钮换到名称下面。 */
+  .bt-row:not(.bt-runrow) { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .bt-acts { justify-content: flex-start; padding-left: 15px; }
+  .bt-acts-h { display: none; }
+  .bt-act { min-height: 32px; }
+  /* 详情页头：名称和状态一行，四个按钮另起一行。 */
+  .bt-detail-head .r { flex: 1 1 100%; flex-wrap: wrap; margin-left: 0; }
+  .bt-runrow { grid-template-columns: 84px 112px minmax(0, 1fr); gap: 8px; }
 }
 </style>
