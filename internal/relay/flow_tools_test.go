@@ -221,6 +221,15 @@ func TestFlowPreapproval(t *testing.T) {
 		post(path+":check-update", gin.H{}, &view)
 		post(path+":upgrade", gin.H{"version": next, "previewHash": view.AvailablePreviewHash}, &view)
 		awaitAddonActive(t, app, service.AddonInstallID)
+		for range 100 { // the new release may still be taking over
+			install, err := app.addons.getInstall(ctx, service.AddonInstallID)
+			mcpCheck.NoError(t, err)
+			if install.Version == next && install.State == "active" {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("plugin %s did not take over", next)
 	}
 	card := func(id, step string) (opsCall, string) {
 		t.Helper()
