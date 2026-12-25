@@ -14,7 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/internal/relay/flows"
-	"github.com/lumenlanai/kite/internal/relay/relaytest"
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
