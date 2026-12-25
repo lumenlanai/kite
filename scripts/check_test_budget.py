@@ -5,7 +5,7 @@ Counts the net new lines of *_test.go, *.test.ts and web/e2e/, and the net new
 Go test functions, since the common ancestor with the budget's base branch.
 Tests that arrived by merging another release line forward are subtracted.
 
-    python3 -I scripts/check_test_budget.py docs/milestones/v0.53.0/test-budget.json
+    python3 -I scripts/check_test_budget.py docs/milestones/v0.54.0/test-budget.json
 """
 
 from __future__ import annotations
