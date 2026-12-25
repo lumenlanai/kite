@@ -11,7 +11,7 @@
     }
   ],
   "limits": {
-    "functions": 8,
-    "lines": 5682
+    "functions": 9,
+    "lines": 5755
   }
 }
