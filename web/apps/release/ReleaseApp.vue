@@ -20,7 +20,7 @@ const { place, go, back } = usePlace(props.app)
 const failed = () => toast(t('release.act.failed'), { tone: 'bad' })
 const visit = (url: string) => void props.app.openLink(url).catch(failed)
 /** 确认卡、授权和本人才能做的处理都由云鸢画，这里只请它打开。 */
-const ask = (target: string, runId: string) => void props.app.hostOpen(target as HostTarget, { runId }).catch(failed)
+const ask = (target: HostTarget, runId: string) => void props.app.hostOpen(target, { runId }).catch(failed)
 const write = () => void props.app.hostOpen('session.new', { prefill: t('release.none.prefill'), key: 'links:release', role: 'release', covers: [] }).catch(failed)
 </script>
 

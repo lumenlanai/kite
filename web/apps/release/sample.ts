@@ -14,7 +14,7 @@ function summary(r: FlowRun): FlowRunSummary {
   const { runId, flowId, app, product, kind, versionLabel, state, code, rev, startedAt, finishedAt, by, ready } = r
   const main = r.steps.filter((s) => s.stepId !== 'release')
   const at = r.steps.find((s) => s.state !== 'done') ?? r.steps[r.steps.length - 1]
-  const current = ENDED.includes(state) ? undefined : { ...at, code: at.code ?? code, index: main.indexOf(at) + 1, total: main.length, actions: r.actions, releaseAt: r.releaseAt, address: r.address }
+  const current = ENDED.includes(state) ? undefined : { ...at, code: at.code ?? code, index: main.indexOf(at) + 1, total: main.length, actions: r.actions, needsUser: r.needsUser, releaseAt: r.releaseAt, address: r.address }
   return { runId, flowId, app, product, kind, versionLabel, state, code, rev, startedAt, finishedAt, by, ready, current }
 }
 function page<T>(all: T[], after: string | undefined, limit: number) {

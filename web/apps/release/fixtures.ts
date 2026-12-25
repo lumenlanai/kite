@@ -6,8 +6,6 @@ import type {
   FlowRun, FlowRunState, FlowStepState, FlowStepView, FlowVersion,
 } from '../../src/wire/flows'
 
-/** 有只能由本人做的动作 */
-export type SampleRun = FlowRun & { needsUser?: boolean }
 const L = (zh: string, en: string) => ({ zh, en })
 const cny = (amountMinor: number) => ({ amountMinor, currency: 'CNY' })
 const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString()
@@ -82,7 +80,7 @@ const stepViews = (plan: FlowPlan, current: number, state: FlowStepState): FlowS
     finishedAt: i < current ? at(-5 + i) : undefined,
   }))
 
-function run(state: FlowRunState, patch: Partial<SampleRun> = {}, stepState: FlowStepState = 'running', current = 2): SampleRun {
+function run(state: FlowRunState, patch: Partial<FlowRun> = {}, stepState: FlowStepState = 'running', current = 2): FlowRun {
   const plan = patch.plan ?? releasePlan
   const environment = plan.flowId === environmentFlow.flowId
   return {
@@ -95,7 +93,7 @@ function run(state: FlowRunState, patch: Partial<SampleRun> = {}, stepState: Flo
 
 const allDone = (plan: FlowPlan) => ({ steps: stepViews(plan, plan.steps.length, 'done'), finishedAt: at(-1) })
 
-export const runsByState: Record<FlowRunState, SampleRun> = {
+export const runsByState: Record<FlowRunState, FlowRun> = {
   awaiting_approval: run('awaiting_approval', { startedAt: undefined, steps: stepViews(releasePlan, 0, 'pending'), actions: ['stop'] }),
   running: run('running', { actions: ['pause', 'stop'] }),
   paused: run('paused', { code: 'by_user', actions: ['resume', 'stop'] }),
@@ -112,9 +110,9 @@ export const runsByState: Record<FlowRunState, SampleRun> = {
 
 /** 停下的那一步带原因码与服务端给的说明。 */
 function stopped(
-  code: FlowReason, actions: FlowAction[], patch: Partial<SampleRun> = {}, stepState: FlowStepState = 'failed',
+  code: FlowReason, actions: FlowAction[], patch: Partial<FlowRun> = {}, stepState: FlowStepState = 'failed',
   current = 1, reason?: [string, string], next?: [string, string],
-): SampleRun {
+): FlowRun {
   const out = run(patch.state ?? 'paused', { code, actions, ...patch }, stepState, current)
   out.runId = `run_${code}`
   out.steps = out.steps.map((step, i) => (i === current ? { ...step, code, reason: reason && L(...reason), next: next && L(...next) } : step))
@@ -124,7 +122,7 @@ function stopped(
 const env = { plan: environmentPlan, releaseAt: at(95), spentEstimate: cny(12) }
 
 /** 原因都是服务端给的整句，带上服务名；能点的动作是服务端给应用的那几种，只能本人做的不在里面。 */
-export const runsByReason: Record<FlowReason, SampleRun> = {
+export const runsByReason: Record<FlowReason, FlowRun> = {
   step_failed: stopped('step_failed', ['retry', 'stop'], {}, 'failed', 1, ['这一步没有成功', 'This step didn’t succeed']),
   step_timed_out: stopped('step_timed_out', ['retry', 'stop'], {}, 'failed', 2, ['等了太久没有结果', 'This took too long']),
   check_mismatch: stopped('check_mismatch', ['retry', 'stop'], {}, 'failed', 2, ['检查结果与预期不符', 'The check didn’t match what was expected']),

@@ -38,7 +38,7 @@ const minutes = (r: PastRun) => (r.startedAt && r.finishedAt ? t('release.minute
 </script>
 
 <template>
-  <KMainHead :title="now?.product.name ?? ''">
+  <KMainHead :title="now ? now.product.name || t('release.name') : ''">
     <template #actions>
       <KButton v-for="s in now?.slots ?? []" :key="s.kind" size="sm" :variant="s.kind === 'release' ? 'primary' : 'default'" :data-start="s.kind" :disabled="isActive(s.run)" :title="isActive(s.run) ? t('release.busy', { version: s.run!.versionLabel }) : undefined" @click="starting = s">{{ t(`release.start.${s.kind}`) }}</KButton>
     </template>

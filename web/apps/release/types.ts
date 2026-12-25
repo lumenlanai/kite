@@ -19,7 +19,7 @@ export interface RunBrief extends FlowRunSummary {
   decisionId?: string
   actions: FlowAction[]
   /** 有只能由本人做的动作，去云鸢的弹框里做 */
-  needsUser?: boolean
+  needsUser: boolean
   steps: FlowStepView[]
 }
 /** 产品的一个用途（发布或验收环境）和它最近的一次；run 空着是还没有过。 */
