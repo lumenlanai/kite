@@ -418,7 +418,6 @@ func flowReadCases(t *testing.T) {
 	id := flowTestApprove(t, app, "read")
 	flowTickOnce(t, app) // no plugins: the run pauses at its first step
 	run, _ := flowTestRead(t, app, id)
-	// The signal carries the committed revision and names who may see the run.
 	event := told()
 	mcpCheck.Equal(t, []any{id, run.Rev, wire.FlowRunPaused, "one"}, []any{event.RunID, event.Rev, event.State, event.StepID})
 	mcpCheck.Equal(t, []string{own}, event.Installs)
@@ -433,17 +432,18 @@ func flowReadCases(t *testing.T) {
 	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/flow-runs/"+id+"?plan=1", nil).Body.String(), `"planDigest"`)
 	mcpCheck.Equal(t, http.StatusNotFound, relaytestHTTP(router, "bob").Request(http.MethodGet, "/v1/flow-runs/"+id, nil).Code)
 
-	as := func(id string) flows.Caller { return flows.Caller{Kind: flows.CallerApp, Owner: "user-alice", InstallID: id} }
-	view, err := app.flowReadRun(t.Context(), as(own), id, false)
+	ownApp := flows.Caller{Kind: flows.CallerApp, Owner: "user-alice", InstallID: own}
+	otherApp := flows.Caller{Kind: flows.CallerApp, Owner: "user-alice", InstallID: other}
+	view, err := app.flowReadRun(t.Context(), ownApp, id, false)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, []string{wire.FlowActionResume, wire.FlowActionStop}, view.Actions)
-	_, err = app.flowReadRun(t.Context(), as(other), id, false)
+	_, err = app.flowReadRun(t.Context(), otherApp, id, false)
 	mcpCheck.Equal(t, wire.FlowErrNotFound, err.Error())
 	mcpCheck.NoError(t, app.setAppPermissions(t.Context(), "user-alice", other, map[string]string{"flow_runs": "allow"}))
-	view, err = app.flowReadRun(t.Context(), as(other), id, false)
+	view, err = app.flowReadRun(t.Context(), otherApp, id, false)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, []string{}, view.Actions)
-	_, err = app.flowControl(t.Context(), as(other), id, wire.FlowActionStop, run.Rev)
+	_, err = app.flowControl(t.Context(), otherApp, id, wire.FlowActionStop, run.Rev)
 	mcpCheck.Equal(t, wire.FlowErrNotFound, err.Error())
 	// The user's own pause offers an agent no way to lift it.
 	paused, err := app.flowControl(t.Context(), flowWebCaller("user-alice"), id, wire.FlowActionResume, run.Rev)
