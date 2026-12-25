@@ -1096,10 +1096,7 @@ func testFlowWalkthrough(t *testing.T) {
 		var again wire.FlowRun
 		use(sessiontools.RequestFlowRun, in, &again)
 		mcpCheck.Equal(t, run.RunID, again.RunID)
-		decision, found, err := app.decisions.GetDecision(ctx, "user-alice", run.DecisionID)
-		mcpCheck.NoError(t, err)
-		mcpCheck.True(t, found)
-		mcpCheck.NoError(t, json.Unmarshal([]byte(decision.Context), &card))
+		mcpCheck.NoError(t, json.Unmarshal([]byte(flowTestCard(t, app, run.RunID, wire.FlowCardRun).Context), &card))
 		for range 2 {
 			reply := web.Request(http.MethodPost, "/v1/flow-runs/"+run.RunID+"/decide", wire.FlowDecision{PlanDigest: plan.PlanDigest, Approve: true})
 			mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
