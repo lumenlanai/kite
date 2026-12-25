@@ -363,9 +363,12 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	vendor(false)
 	clock.pass(flowProbeEvery)
 	turn(2)
-	refused(wire.FlowErrUserOnly, flows.CallerAgent, wire.FlowActionRetry)
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry)
+	refused(wire.FlowErrUserOnly, flows.CallerAgent, wire.FlowActionApplied, wire.FlowActionNotApplied)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionNotApplied))
+	turn(20) // made again, unknown again, and looked up once it cannot be on its way
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionApplied))
-	over(turn(2), wire.FlowRunSucceeded, "point")
+	over(turn(2), wire.FlowRunSucceeded, "point", "point")
 
 	// Once something was seen to be made it is not made again, and a result a
 	// later hold reads cannot be taken as given.
