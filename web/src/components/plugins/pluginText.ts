@@ -33,7 +33,7 @@ export function siteText(key: string, p: Pick<PluginView, 'displayName' | 'name'
   return tight(pt(key, { site: p.permissions.connectSite ? lt(p.permissions.connectSite) : pname(p), name: pname(p), ...more }))
 }
 /** 拼进名称后，两个汉字之间不留空格；对方名称自己就以「账号」结尾时不重复。 */
-export const tight = (s: string) => (locale.value === 'en' ? s.replace(/\b(account) account\b/gi, '$1') : s.replace(/([\u4e00-\u9fff]) (?=[\u4e00-\u9fff])/g, '$1').replace(/账号账号/g, '账号'))
+export const tight = (s: string) => (locale.value === 'en' ? s.replace(/\b(account) account\b/gi, '$1') : s.replace(/([\u4e00-\u9fff]) (?=[\u4e00-\u9fff])/g, '$1').replace(/账号账号/g, '账号')) // i18n-allow: 只用来认出重复的「账号」，不显示
 
 // ── 连接账号 ──
 type Recipient = PluginConnectMethod['recipients'][number]
