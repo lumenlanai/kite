@@ -428,7 +428,7 @@ func flowReadCases(t *testing.T) {
 	mcpCheck.True(t, strings.Contains(list, `"index":1,"total":2`) && strings.Contains(list, `"by":{"kind":"agent"`), list)
 	mcpCheck.True(t, strings.Contains(list, id) && !strings.Contains(list, `"steps"`) && !strings.Contains(list, `"plan"`), list)
 	one := web.Request(http.MethodGet, "/v1/flow-runs/"+id, nil).Body.String()
-	mcpCheck.True(t, strings.Contains(one, `"reason"`) && !strings.Contains(one, `"plan"`), one)
+	mcpCheck.True(t, strings.Contains(one, `"en":"The service isn’t available right now"`) && !strings.Contains(one, `"plan"`), one)
 	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/flow-runs/"+id+"?plan=1", nil).Body.String(), `"planDigest"`)
 	mcpCheck.Equal(t, http.StatusNotFound, relaytestHTTP(router, "bob").Request(http.MethodGet, "/v1/flow-runs/"+id, nil).Code)
 

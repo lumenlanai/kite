@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -205,8 +208,14 @@ func (a *App) flowWords(ctx context.Context, r flowSnapshot, step wire.FlowStep,
 			vendor = ask.ServiceName
 		}
 	}
-	if service == "" && step.Tool != nil {
-		service = step.Tool.Plugin
+	tool := step.Tool
+	if step.Check != nil {
+		tool = step.Check.Tool
+	} else if step.Hold != nil && step.Hold.While != nil {
+		tool = step.Hold.While.Tool
+	}
+	if service == "" && tool != nil {
+		service = tool.Plugin
 	}
 	params := agenttext.P{"name": service, "vendor": service}
 	if params["vendor"] == "" {
@@ -222,8 +231,20 @@ func (a *App) flowWords(ctx context.Context, r flowSnapshot, step wire.FlowStep,
 		}
 		params["time"] = time.UnixMilli(r.run.ReleaseAt).In(zone).Format("15:04")
 	}
+	// A sentence never loses its subject: a service nobody named is still "the service".
+	in := func(locale agenttext.Locale, key string) string {
+		named := maps.Clone(params)
+		for name, word := range map[string]string{"name": "flow.word.service", "vendor": "flow.word.vendor", "machine": "flow.word.machine"} {
+			if value, _ := named[name].(string); value == "" {
+				named[name] = agenttext.T(locale, word, nil)
+			}
+		}
+		text := agenttext.T(locale, key, named)
+		first, size := utf8.DecodeRuneInString(text)
+		return string(unicode.ToUpper(first)) + text[size:]
+	}
 	text := func(key string) *wire.LocalText {
-		return &wire.LocalText{ZH: agenttext.T(agenttext.ZH, key, params), EN: agenttext.T(agenttext.EN, key, params)}
+		return &wire.LocalText{ZH: in(agenttext.ZH, key), EN: in(agenttext.EN, key)}
 	}
 	reason = text(key)
 	if nextKey != "" {
