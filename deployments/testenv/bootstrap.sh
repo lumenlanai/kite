@@ -148,6 +148,7 @@ KITE_RELAY_DB_PASSWORD_FILE=/var/lib/kite-relay/keys/mysql-password
 KITE_RELAY_DB_DSN=kite@tcp(127.0.0.1:3306)/kite?charset=utf8mb4&parseTime=true&loc=UTC
 KITE_RELAY_DAEMON_RELEASE_BASE=https://github.com/lumenlanai/kite/releases
 KITE_RELAY_DAEMON_AUTOUPDATE=1
+KITE_ADDON_INDEX_URL=https://plugins.lumenlan.com/v1/index.json
 GIN_MODE=release
 ENV
 mv -T "$config/relay.env.new" "$config/relay.env"

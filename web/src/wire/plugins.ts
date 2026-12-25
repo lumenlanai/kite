@@ -286,6 +286,7 @@ export interface PluginInstallResult {
 export interface PluginCatalogPage {
   items: PluginListing[]
   nextCursor?: string
+  unconfigured?: boolean
 }
 
 export interface AddonHostHello {

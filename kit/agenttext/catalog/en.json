@@ -16,7 +16,7 @@
   "plugin.approval.dependency.update_first": "Update {name} yourself first",
   "plugin.approval.dependency.update_first.optional": "Update {name} yourself first (optional)",
   "plugin.approval.affected": "These apps will be affected: {name}",
-  "tool.search_plugins.desc": "Search available plugins. Use nextCursor to read the next page.",
+  "tool.search_plugins.desc": "Search available plugins. Use nextCursor to read the next page. unconfigured: true means this server has no plugin directory set up, so there is nothing to list; its administrator has to set one.",
   "tool.list_plugins.desc": "List installed plugins or apps. kind may be app to show only apps or plugin to show only plugins (custom_tools / custom_guide also work). Provide scopeId for team scope.",
   "tool.get_plugin.desc": "Look up an installed plugin by install ID or inspect a catalog plugin's permissions by name.",
   "tool.install_plugin.desc": "Install a plugin by name, a third-party plugin from its release URL, or from a folder on a computer (path, optional machineId). The plugins an app depends on are installed with it unless withDependencies is false. If the owner needs to decide, returns needs_confirmation. Reuse the returned idempotencyKey when retrying.",

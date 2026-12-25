@@ -70,8 +70,10 @@ KITE_RELAY_SECRET_HMAC_KEY=<generated, see below>
 GIN_MODE=release
 KITE_RELAY_DAEMON_VERSION=<release tag, see section 4.1>
 KITE_RELAY_DAEMON_AUTOUPDATE=1
+# KITE_ADDON_INDEX_URL: copy this line as it is from internal/relay/.env.example (see below)
 ```
 
+- `KITE_ADDON_INDEX_URL` is the plugin directory that the Plugins page lists from. Set it by copying the line from `internal/relay/.env.example` in the release tag you are deploying. The relay reads the directory file and its signature over HTTPS when it starts, every 6 hours, and when you check for updates, and downloads a plugin package from the address the directory gives when you install or update one. These are plain download requests; no account data or conversations are sent. You can point it at another directory, or leave it empty to turn the directory off (the Plugins page then offers nothing to add). A deployment set up before this line was added has to add it itself and restart the relay.
 - `KITE_RELAY_ADDR` makes the relay listen on the local machine only (its default is `0.0.0.0:8789`); nginx forwards to `127.0.0.1:8789`.
 - `KITE_RELAY_TRUSTED_PROXIES` lets the relay count failed logins by the real client address that nginx passes on.
 - Personal deployments allow private upstreams in the user scope for MCP services and plugin downloads. Set `KITE_RELAY_MCP_PRIVATE_UPSTREAMS=none` to disable private access or `KITE_RELAY_MCP_PRIVATE_ALLOWLIST` to limit it to specific addresses or networks. The relay always blocks loopback, link-local, and cloud metadata addresses. Public plugin downloads require HTTPS.

@@ -76,6 +76,8 @@ Kite 把行动和会话的读写能力做成了 MCP 工具（见 `mcptools/`）�
 
 第一次启动 relay 之前，**必须**生成并配置两把加密密钥 `KITE_RELAY_ENCRYPTION_KEY` 和 `KITE_RELAY_SECRET_HMAC_KEY`（各是 32 字节随机数的 base64，用 `openssl rand -base64 32` 分别生成两个不同的值）。两把都配上，网页里填的密钥才会加密保存；缺任何一把都会明文存进数据库。请把这两个值另外妥善备份：**丢了或改了，已经保存的密钥就再也读不出来**，只能让使用者重新填写。具体步骤见 [deployments/agent-setup.md](deployments/agent-setup.md) 第 3.3 节。
 
+插件页列出的插件来自插件目录：在 relay 上设 `KITE_ADDON_INDEX_URL`，默认地址就是 [`internal/relay/.env.example`](internal/relay/.env.example) 里那一行。relay 启动时、之后每 6 小时以及检查更新时经 HTTPS 读取目录与签名，安装或更新插件时下载目录里指向的插件包，不发送账号或对话内容。可改成别的目录；留空即关闭。此前部署的站点升级后要自己加上这一项并重启 relay。
+
 已接入的电脑会自动更新：在 relay 上把 `KITE_RELAY_DAEMON_VERSION` 设为要用的版本、`KITE_RELAY_DAEMON_AUTOUPDATE=1`，以后改版本号并重启 relay，电脑就会在空闲时更新到新版本，不用逐台重新接入。自己编译的电脑端程序不会自动更新。具体见 [deployments/agent-setup.md](deployments/agent-setup.md) 第 4 节。
 
 ## 构建与测试

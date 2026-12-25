@@ -389,6 +389,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 	a.addons.mu.RUnlock()
 	if index == nil {
 		if a.cfg.addonIndexURL == "" {
+			page.Unconfigured = true
 			return page, nil
 		}
 		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}

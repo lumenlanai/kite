@@ -16,7 +16,7 @@
   "plugin.approval.dependency.update_first": "需要你先更新：{name}",
   "plugin.approval.dependency.update_first.optional": "需要你先更新：{name}（可选）",
   "plugin.approval.affected": "这些应用会受影响：{name}",
-  "tool.search_plugins.desc": "搜索可添加的插件，按 nextCursor 翻页。",
+  "tool.search_plugins.desc": "搜索可添加的插件，按 nextCursor 翻页。返回 unconfigured: true 表示这台服务器还没配置插件目录，所以没有可添加的插件，需要它的管理员配置。",
   "tool.list_plugins.desc": "列出已安装的插件或应用；kind 可选 app 只看应用、plugin 只看插件（也可用 custom_tools / custom_guide），团队范围须指定 scopeId。",
   "tool.get_plugin.desc": "按安装号查看插件，或按名称查看目录中的插件权限。",
   "tool.install_plugin.desc": "按名称安装插件、从发布地址安装第三方插件，或从电脑上的文件夹安装（path，可带 machineId）。应用依赖的插件默认一起装（withDependencies）。需要本人决定时返回 needs_confirmation；重试请沿用返回的 idempotencyKey。",
