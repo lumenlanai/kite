@@ -129,6 +129,7 @@ const scene: Scene = {
     first: show('/apps/planner', [planner({}, [])], { settings: false }),
     kept: show('/', [kept()], { props: { dialog: true }, settings: false }),
     policy: show('/', [cloud()], { props: { policy: true }, settings: false }),
+    'policy-detail': show('/?plugin=ad_cloud', [cloud()]),
     'policy-team': show('/', [cloud({ editable: false, scope: 'team' })], { props: { policy: true }, settings: false }),
     'policy-off': show('/', [cloud({ policy: { read: 'direct', write: 'direct', cost: 'off', delete: 'ask', unrated: 'ask' } })], { props: { off: true }, settings: false }),
   },
