@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,6 +137,16 @@ func TestUpgradeEarlyExitDoesNotKillSessions(t *testing.T) {
 	}
 	if cleanupCalled {
 		t.Error("[红线] 替换前早退绝不能调 cleanup 杀会话（否则杀会话却零升级进度、反复屠杀）")
+	}
+
+	// 自动更新下发的帧也带 Force，但没人按过按钮：上报里不能记成用户强制。
+	l := newResumeTestLink(t)
+	l.cfg.UpgradeForcedGrace = time.Millisecond
+	go l.handleUpgrade(wire.DaemonUpgrade{TargetVersion: "v0.1.0-rc3", Force: true})
+	var status wire.DaemonUpgradeStatus
+	if err := receiveResumeDaemonFrame(t, l, wire.TypeDaemonUpgradeStatus).Decode(&status); err != nil ||
+		status.Event != wire.UpgradeEventForced || !strings.Contains(status.Detail, "reason=relay-forced") {
+		t.Fatalf("an automatic update was reported as %q %q (%v)", status.Event, status.Detail, err)
 	}
 }
 

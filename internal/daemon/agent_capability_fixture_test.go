@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
+	"github.com/lumenlanai/kite/journey"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -40,6 +42,14 @@ func TestAgentCapabilityFixture(t *testing.T) {
 		if rows[i].Diagnostic != nil {
 			rows[i].Diagnostic.DurationMS = 0
 		}
+	}
+	// 每一家支持的智能体都查过之后，这条扫描记录仍然收得下。
+	scan := &journey.Scan{ID: "scan", Trigger: "startup", StartedAt: time.Now(), FinishedAt: time.Now()}
+	for _, agent := range ProbeAgents(context.Background(), nil, probeOneAgent) {
+		scan.Checks = append(scan.Checks, *agent.Diagnostic)
+	}
+	if err := (journey.Event{ID: "scan", Schema: journey.SchemaVersion, Source: "daemon", Kind: "scan_finished", Status: "completed", OccurredAt: time.Now(), Scan: scan}).Validate(); err != nil {
+		t.Fatalf("a scan of all %d supported agents is refused: %v", len(scan.Checks), err)
 	}
 	payload, err := json.MarshalIndent(rows, "", "  ")
 	if err != nil {
