@@ -499,9 +499,9 @@ func (a *App) publishCurrentPhase(sessionID string) error {
 		at = a.sessions.now().UnixMilli()
 	}
 	f, err := wire.NewFrame(wire.TypeSessionPhase, wire.SessionPhase{
-		SessionID: s.ID, RunID: s.RunID, Phase: s.Phase,
+		SessionID: s.ID, RunID: s.RunID, Phase: s.Phase, TurnOpen: s.TurnOpen,
 		Waiting:          s.PhaseWaiting,
-		BackgroundShells: shells, TurnOpen: s.TurnOpen,
+		BackgroundShells: shells,
 		Generation:       s.PhaseGeneration, Code: code, Failure: s.PhaseFailure, At: at,
 	})
 	if err != nil {
