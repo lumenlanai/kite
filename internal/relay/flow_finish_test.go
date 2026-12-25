@@ -337,6 +337,10 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	start("unsure", flowTestDefinition("unsure", tool("point", "write")))
 	v.unknown = "point"
 	turn(2)
+	// The engine looks it up first; only then is it offered.
+	mcpCheck.Equal(t, wire.FlowErrActionNotAllowed, control(flows.CallerWeb, wire.FlowActionApplied).Error())
+	clock.pass(flowProbeSettle)
+	turn(2)
 	mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionRetry).Error())
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionApplied))
 	over(turn(2), wire.FlowRunSucceeded, "point")

@@ -87,6 +87,10 @@ func flowReadLater(def wire.FlowDefinition, id string) bool {
 func flowStoppedActions(frozen flowFrozen, step wire.FlowStep, row flowRunStep, book flowBook) (actions []string) {
 	spends := flowSpends(frozen, step)
 	unknown := row.State == wire.FlowStepUnknown
+	// A write or a delete is first looked up by the engine itself.
+	if unknown && !spends && row.CallID != "" && book.Probed[step.ID] == 0 {
+		return nil
+	}
 	if !spends || !unknown && !book.Made[step.ID] {
 		actions = append(actions, wire.FlowActionRetry)
 	}
@@ -256,13 +260,15 @@ func (t *flowTx) noteProbe(book *flowBook, stepID string, answered, present bool
 	book.Seen[stepID] = present
 }
 
-// probeStopped asks, while a run waits at a spending step with an unknown
-// result, whether the server is there. The answer only decides whether the user
-// may say it was not created.
+// probeStopped reconciles the call of a step a run waits at because its result
+// is unknown. An answer settles the call. Without one the user is left to judge:
+// a write or a delete after one try, a spending step once the vendor was read
+// and had no server.
 func (a *App) probeStopped(ctx context.Context, runID string, epoch int64, frozen flowFrozen, steps []flowRunStep,
 	step wire.FlowStep, row flowRunStep, now int64) error {
 	last := readFlowBook(steps).Probed[step.ID]
-	if !flowSpends(frozen, step) || now < row.StartedAt+flowProbeSettle.Milliseconds() || last != 0 && now < last+flowProbeEvery.Milliseconds() {
+	if row.CallID == "" || now < row.StartedAt+flowProbeSettle.Milliseconds() ||
+		last != 0 && (!flowSpends(frozen, step) || now < last+flowProbeEvery.Milliseconds()) {
 		return nil
 	}
 	answered, present := a.probeFlowServer(ctx, row.CallID)
@@ -275,7 +281,10 @@ func (a *App) probeStopped(ctx context.Context, runID string, epoch int64, froze
 		t.noteProbe(&book, step.ID, answered, present)
 		t.setBook(book)
 		// A line in the log, so open pages fetch the new actions.
-		if answered && !present && (!known || before) {
+		switch {
+		case !flowSpends(frozen, step):
+			t.log(step.ID, "reconciled")
+		case answered && !present && (!known || before):
 			t.log(step.ID, "server_absent")
 		}
 		return nil
