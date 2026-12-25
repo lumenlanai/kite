@@ -102,7 +102,7 @@ func TestFlowPreapproval(t *testing.T) {
 	preview := func(flow string) string {
 		var plan wire.FlowPlan
 		post("/v1/flows/"+flow+"/preview", wire.RunInput{}, &plan)
-		mcpCheck.Len(t, plan.Blockers, 0)
+		mcpCheck.True(t, len(plan.Blockers) == 0, plan.Blockers)
 		return plan.PlanDigest
 	}
 	start := func(steps ...string) string {
