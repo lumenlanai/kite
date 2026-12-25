@@ -162,6 +162,21 @@ func withdrawOpsDecisionsInTx(ctx context.Context, tx *sql.Tx, serviceID, actor,
 	if err != nil {
 		return nil, err
 	}
+	return withdrawOpsCallsTx(ctx, tx, calls, actor, via)
+}
+
+// withdrawAppOpsCallsTx does the same for what one application is waiting on,
+// whichever service it asked.
+func withdrawAppOpsCallsTx(ctx context.Context, tx *sql.Tx, installID, member, actor, via string) ([]opsCall, error) {
+	calls, err := lockPendingAppOpsCallsTx(ctx, tx, installID, member)
+	if err != nil {
+		return nil, err
+	}
+	return withdrawOpsCallsTx(ctx, tx, calls, actor, via)
+}
+
+// withdrawOpsCallsTx rejects locked waiting calls and settles their cards.
+func withdrawOpsCallsTx(ctx context.Context, tx *sql.Tx, calls []opsCall, actor, via string) ([]opsCall, error) {
 	now := time.Now().UTC()
 	for i := range calls {
 		call := &calls[i]
@@ -183,6 +198,15 @@ func withdrawOpsDecisionsInTx(ctx context.Context, tx *sql.Tx, serviceID, actor,
 		}
 	}
 	return calls, nil
+}
+
+// postWithdrawnOpsCalls sends the receipts of withdrawn calls after commit.
+func (a *App) postWithdrawnOpsCalls(ctx context.Context, calls []opsCall) {
+	ctx = context.WithoutCancel(ctx)
+	for _, call := range calls {
+		a.logOpsCallToAction(ctx, call)
+		a.emitOpsSettlement(ctx, call.ID)
+	}
 }
 
 // answerOpsDecisionCardsTx settles the pending cards of one call in the
