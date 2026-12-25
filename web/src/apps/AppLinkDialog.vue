@@ -130,8 +130,7 @@ function synced(): Promise<void> {
 async function load() {
   state.value = 'loading'
   try {
-    // 增删都空：只读回这个键现在的内容。
-    const [links] = await Promise.all([appsApi.putLinks(props.installId, { key: props.linkKey, add: {}, remove: {} }), synced().then(() => work.refreshRecords())])
+    const [links] = await Promise.all([appsApi.getLinks(props.installId, props.linkKey), synced().then(() => work.refreshRecords())])
     const picks = picksOf(links)
     const linked = await linkedRows(picks)
     if (closed) return

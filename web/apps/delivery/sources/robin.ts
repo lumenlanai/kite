@@ -1,6 +1,6 @@
 // 里程碑、要求、要修的条目。
 import type { LocalText } from '../../../src/wire/events'
-import { t, type MessageKey } from '../i18n'
+import { t } from '../i18n'
 import { versionIn, week } from '../texts'
 import type { DeliveryFix, DeliveryMilestone, DeliveryRequirement } from '../types'
 import { pages, read, Unsaved, write, type Caller } from './kite'
@@ -71,7 +71,7 @@ export const cites = (ref: string, roundId: string, itemId: string) => ref.inclu
 export interface Fix { id: string; /** 没通过的那一条原文 */ title: string; /** 怎样算修好 */ text: string }
 export interface From { id: string; page: string; version: string }
 /** 记到了哪里；没记上的写明原因，知道是哪一条就记在那一条上。 */
-export interface Kept { name: string; why?: MessageKey; items?: Record<string, MessageKey> }
+export interface Kept { name: string; why?: string; items?: Record<string, string> }
 const LIMIT = 32
 const cut = (s: string, n: number) => ([...s].length > n ? `${[...s].slice(0, n - 1).join('')}…` : s)
 /** 下一个没有被占用的修复版本号。 */
@@ -89,8 +89,8 @@ export async function draftRepair(app: Caller, projectId: string, from: From, fi
     if (had) return { name: had }
     const all = await live(app, projectId), taken = [...all.map((m) => m.version), ...released], name = nextPatch(from.version, taken)
     const parent = all.find((m) => m.version === from.version.replace(/\d+$/, '0'))
-    if (!parent) return { name, why: 'delivery.err.parent' }
-    if (fixes.length > LIMIT) return { name, why: 'delivery.err.tooMany' }
+    if (!parent) return { name, why: t('delivery.err.parent', { name }) }
+    if (fixes.length > LIMIT) return { name, why: t('delivery.err.tooMany') }
     const goal = [t('delivery.fixes.goal', { version: from.version, url: from.page }), ...fixes.map((f) => `- ${cut(f.title, 100)}`)].join('\n')
     try {
       await write(app, 'robin_draft_milestone', { projectId, parentMilestoneId: parent.id, name: t('delivery.fixes.name', { name, version: from.version }), goal, closeCriteria: fixes.map((f, i) => ({ code: `C${i + 1}`, text: f.text })) })
@@ -102,17 +102,19 @@ export async function draftRepair(app: Caller, projectId: string, from: From, fi
       // 刚好被别人占了这个版本号：换下一个
       if (tries < 2 && e.code === 'invalid_params' && (await live(app, projectId)).some((m) => m.version === name)) continue
       if (!e.content) return { name, why: e.text }
-      return fixes.length === 1 ? { name, items: { [fixes[0].id]: e.text } } : { name, why: e.code === 'invalid_params' ? 'delivery.err.oneRefused' : 'delivery.err.oneHuman' }
+      // 说出是哪一条就标在那一条上，没说就把原话放在下面
+      const which = fixes.length === 1 ? fixes[0] : fixes[(e.nth ?? 0) - 1]
+      return which ? { name, items: { [which.id]: e.own } } : { name, why: e.text }
     }
   }
 }
 /** 还没发布：在当前里程碑下各记一条，已经记过的跳过。 */
 export async function draftFixes(app: Caller, projectId: string, from: From, fixes: Fix[]): Promise<Kept> {
   const m = (await live(app, projectId)).find((x) => x.version === from.version), kept: Kept = { name: from.version }
-  if (!m) return { ...kept, why: 'delivery.err.noMilestone' }
-  if (!m.open) return { ...kept, why: 'delivery.err.closed' }
+  if (!m) return { ...kept, why: t('delivery.err.noMilestone', { name: from.version }) }
+  if (!m.open) return { ...kept, why: t('delivery.err.closed', { name: from.version }) }
   const has = async (id: string) => (await recorded(app, projectId, m.id)).some((x) => cites(x.ref, from.id, id))
-  const known = await recorded(app, projectId, m.id), items: Record<string, MessageKey> = {}
+  const known = await recorded(app, projectId, m.id), items: Record<string, string> = {}
   for (const f of fixes) {
     if (known.some((x) => cites(x.ref, from.id, f.id))) continue
     try {
@@ -122,7 +124,7 @@ export async function draftFixes(app: Caller, projectId: string, from: From, fix
       if (!(e instanceof Unsaved)) throw e
       // 这一条要改写法，不耽误别的；其他原因再往下写也是一样
       if (!e.content) return { ...kept, why: e.text, items }
-      items[f.id] = e.text
+      items[f.id] = e.own
     }
   }
   return Object.keys(items).length ? { ...kept, items } : kept

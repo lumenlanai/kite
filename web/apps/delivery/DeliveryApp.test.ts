@@ -17,7 +17,7 @@ const version = (over: Partial<DeliveryVersion>): DeliveryVersion => ({
 
 let page: VueWrapper
 /** 从一个地址打开整个应用；返回应用请求去过的地址。 */
-async function open(path: string, v: DeliveryVersion, items: DeliveryMilestone[] = []) {
+async function open(path: string, v: DeliveryVersion, items: DeliveryMilestone[] = [], back = vi.fn(async (_: object) => {})) {
   const navigate = vi.fn(async () => {})
   const product: DeliveryProduct = {
     id: 'kite', name: both('Kite'), milestoneProject: '', acceptanceProject: '', repo: '', branchPattern: '', candidatePattern: '', releasePattern: '', environmentUrl: '',
@@ -25,8 +25,8 @@ async function open(path: string, v: DeliveryVersion, items: DeliveryMilestone[]
   }
   page = mount(defineComponent({
     setup() {
-      const { place, go, swap, back } = usePlace({ route: { path, query: {} }, navigate, onRoute: () => () => {} })
-      return () => h(DeliveryApp, { products: [product], choices: { milestone: [], acceptance: [], repo: [] }, place: place.value, save: async () => '', onGo: go, onSwap: swap, onBack: back })
+      const { place, go, swap, back: leave } = usePlace({ route: { path, query: {} }, navigate, back, onRoute: () => () => {} })
+      return () => h(DeliveryApp, { products: [product], choices: { milestone: [], acceptance: [], repo: [] }, place: place.value, save: async () => '', onGo: go, onSwap: swap, onBack: leave })
     },
   }), { attachTo: document.body })
   await flushPromises()
@@ -68,7 +68,8 @@ it('要求：下一级编号算到最近的那条，编号只是开头相同的�
     files: [{ id: 'f', folder: both('报告'), name: '甲的报告.md', kind: 'text', size: '1 KB', at: both('今天'), covers: ['C3.1'] }],
     items: [{ id: 'i', title: both('甲的验收'), redline: false, status: 'passed', materials: 1, requirement: 'C3.2' }],
   })
-  const navigate = await open('/kite/v1.0.0/reqs', v)
+  const back = vi.fn(async (_: object) => {})
+  const navigate = await open('/kite/v1.0.0/reqs', v, [], back)
   const rows = page.findAll('[data-testid="k-table-row"]')
   expect(rows.map((r) => r.findAll('td').slice(1).map((c) => c.text()))).toEqual([
     ['甲', '1 个文件', '在做'],
@@ -80,6 +81,10 @@ it('要求：下一级编号算到最近的那条，编号只是开头相同的�
   expect(texts('[data-testid="detail-session"] b')).toEqual(['甲'])
   expect(at('delivery-detail').text()).toContain('甲的报告.md')
   expect(at('delivery-detail').text()).toContain('甲的验收')
+  // 返回交给云鸢，只说没有上一处时去哪里
+  await at('layer-back').trigger('click')
+  expect(back.mock.calls).toEqual([[{ path: '/kite/v1.0.0/reqs', query: {} }]])
+  expect(navigate).toHaveBeenCalledTimes(1)
 })
 
 it('历程：按版本号排，修复版归主版本，只和有日期的上一版比天数', async () => {

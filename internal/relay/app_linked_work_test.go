@@ -65,6 +65,10 @@ func TestLinkedWorkScope(t *testing.T) {
 		return agent(sessiontools.SetAppData, gin.H{"app": "cockpit", "links": change}).ErrorCode
 	}
 	const key = "links:one"
+	seeLinks := func(key string) (int, string) {
+		reply := alice.Request(http.MethodGet, "/v1/apps/"+ids[0]+"/links?key="+key, nil)
+		return reply.Code, reply.Body.String()
+	}
 	sessions := func(list ...wire.AppLinkedSession) wire.AppLinks { return wire.AppLinks{Sessions: list} }
 
 	// Sessions in every state.
@@ -130,10 +134,23 @@ func TestLinkedWorkScope(t *testing.T) {
 	mcpCheck.Equal(t, wire.AppErrPermissionRequired, call("kite_get_linked_work", gin.H{"key": key}).Code)
 	mcpCheck.Equal(t, wire.AppErrPermissionRequired, call(sessiontools.ReadConversation, gin.H{"sessionId": "s-run"}).Code)
 	mcpCheck.Equal(t, http.StatusForbidden, webLink(wire.AppLinksChange{Key: key, Add: sessions(wire.AppLinkedSession{ID: "s-run"})}))
+	unseen, _ := seeLinks(key)
+	mcpCheck.Equal(t, http.StatusForbidden, unseen)
 	for _, id := range ids {
 		allowed := alice.Request(http.MethodPost, "/v1/plugins/"+id+":set-permissions", gin.H{"choices": gin.H{"conversations": "allow", "action_files": "allow"}})
 		mcpCheck.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
 	}
+
+	// Reading a key stores nothing and leaves no record.
+	seen, empty := seeLinks(key)
+	mcpCheck.Equal(t, http.StatusOK, seen, empty)
+	mcpCheck.Equal(t, "{}", empty)
+	invalid, _ := seeLinks("products")
+	mcpCheck.Equal(t, http.StatusBadRequest, invalid)
+	var savedRows int
+	mcpCheck.NoError(t, app.addons.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM addon_app_state WHERE install_id=? AND view=?", ids[0], appLinksView).Scan(&savedRows))
+	mcpCheck.Equal(t, 0, savedRows)
+	mcpCheck.Len(t, app.audit.Query(AuditQuery{Kind: "app.data_set", Limit: 10}), 0)
 
 	// Someone else's session or an unknown action refuses the whole change.
 	for _, add := range []wire.AppLinks{
@@ -168,6 +185,10 @@ func TestLinkedWorkScope(t *testing.T) {
 	mcpCheck.NoError(t, json.Unmarshal(agent(sessiontools.GetAppData, gin.H{"app": "cockpit", "key": key}).Data, &table))
 	mcpCheck.Equal(t, []string{key}, table.LinkKeys)
 	mcpCheck.Len(t, table.Links.Sessions, 7)
+	var onPage wire.AppLinks
+	_, body := seeLinks(key)
+	mcpCheck.NoError(t, json.Unmarshal([]byte(body), &onPage))
+	mcpCheck.Equal(t, *table.Links, onPage)
 	for _, link := range table.Links.Sessions {
 		if link.ID == "s-run" {
 			mcpCheck.Equal(t, wire.AppLinkedSession{ID: "s-run", Roles: []string{"dev"}, Covers: []string{"C1"}}, link)
