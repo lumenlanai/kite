@@ -17,6 +17,8 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import AppConfirmLayer from '../apps/AppConfirmLayer.vue'
 import AppHostDialogs from '../apps/AppHostDialogs.vue'
 import AppNotReady from '../apps/AppNotReady.vue'
+import AppPermissionDialog from '../components/plugins/AppPermissionDialog.vue'
+import { neverAsked } from '../components/plugins/appPermissions'
 import { createAppBridge, type AppBridge, type BridgeStatus, type ConfirmOutcome } from '../apps/appBridge'
 import { limitFrames } from '../apps/frameLimit'
 import { hostStyleVariables, readDocumentThemeVar } from '../apps/hostStyles'
@@ -24,7 +26,7 @@ import { useHostOpen } from '../apps/hostOpen'
 import { APP_ERROR_CODES, type OpsNeedsConfirmation } from '../wire/apps'
 import { lt } from '../util/opsFormat'
 
-type Block = 'notReady' | 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left' | 'unlimited'
+type Block = 'notReady' | 'ask' | 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left' | 'unlimited'
 
 const route = useRoute()
 const router = useRouter()
@@ -41,6 +43,8 @@ const rest = computed(() => {
 const app = computed(() => apps.byName(name.value))
 const block = ref<Block | null>(null)
 const opened = ref(false)
+/** 第一次打开时问权限的弹框开着。 */
+const asking = ref(false)
 const src = ref('')
 const frameKey = ref(0)
 const frameEl = ref<HTMLIFrameElement | null>(null)
@@ -94,6 +98,8 @@ async function open() {
   if (!a) { block.value = 'missing'; return }
   if (a.state === 'disabled' || a.state === 'revoked') { block.value = 'disabled'; return }
   if (a.plugin.appState === 'blocked') { block.value = 'notReady'; return }
+  // 权限一项都没选过：先由云鸢来问，选完才加载应用的内容
+  if (neverAsked(a.plugin)) { block.value = 'ask'; asking.value = true; return }
   const entry = a.plugin.app?.entry
   // 框架能打开的地址还没限制住，就不打开应用
   const limited = await limitFrames()
@@ -126,6 +132,8 @@ watch(() => block.value === 'notReady', (on) => {
   if (on) { look(); lookTimer = setInterval(look, 4000) }
 })
 watch(() => block.value === 'notReady' && app.value?.plugin.appState !== 'blocked', (ok) => { if (ok) reopen() })
+// 在弹框里选好了，或在别处（插件详情、「等你决定」）选过了：打开应用。
+watch(() => block.value === 'ask' && !!app.value && !neverAsked(app.value.plugin), (ok) => { if (ok) reopen() })
 onBeforeUnmount(() => clearInterval(lookTimer))
 
 // ── 通道 ──
@@ -219,6 +227,7 @@ function attach(el: HTMLIFrameElement | null) {
     },
     hostOpen: (target, params) => hostOpen.open(target, params),
     openLink,
+    policyOff: hostOpen.policyOff,
     errorText,
     onStatus,
   })
@@ -327,6 +336,7 @@ const notice = computed(() => {
   const plugin = () => void router.push(pluginsLink({ plugin: id }, here()))
   switch (block.value) {
     case 'disabled': return { text: t('apps.state.disabled'), go: t('apps.state.disabled.go'), run: plugin }
+    case 'ask': return { text: t('apps.state.ask', { app: a?.title ?? '' }), go: t('apps.state.ask.go'), run: () => { asking.value = true } }
     case 'missing': return { text: t('apps.state.missing'), go: t('apps.state.missing.go'), run: () => void router.push(pluginsLink({}, here())) }
     case 'broken': return { text: t('apps.state.broken'), go: t('apps.state.broken.go'), run: plugin }
     case 'offline': return { text: t('apps.state.offline', { machine: machine.value }), go: t('apps.reopen'), run: reopen }
@@ -362,6 +372,7 @@ const notice = computed(() => {
         <AppConfirmLayer v-if="card && !card.answered" :key="card.decision.callId" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />
       </div>
     </template>
+    <AppPermissionDialog v-if="block === 'ask' && asking && app" :install-id="app.installId" first @close="asking = false" />
     <AppHostDialogs :dialog="hostOpen.dialog.value" />
     <ConfirmDialog
       :open="!!link" :title="t('apps.link.title', { host: link?.host ?? '' })" :confirm-label="t('apps.link.go')"

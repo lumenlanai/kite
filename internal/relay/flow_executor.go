@@ -73,7 +73,7 @@ type flowDriving struct {
 func (a *App) flowStore() flowStore {
 	a.flow.once.Do(func() {
 		if db := a.sqlDB(); db != nil {
-			a.flow.store = mysqlFlowStore{db: db}
+			a.flow.store = mysqlFlowStore{db: db, app: a}
 		} else {
 			a.flow.store = newMemFlowStore()
 		}

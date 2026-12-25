@@ -17,6 +17,14 @@
 .wb-btn.primary { background: var(--btn-primary-bg); border-color: var(--btn-primary-line); color: var(--btn-primary-ink); font-weight: 600; }
 .wb-btn.primary:hover:not(:disabled) { background: var(--btn-primary-bg-h); border-color: var(--btn-primary-line-h); color: var(--btn-primary-ink-h); }
 .wb-btn.primary:disabled { opacity: .5; cursor: not-allowed; }
+/* 一行里几选一的分段按钮：选中用蓝框表示，不改字重和尺寸。 */
+.wb-seg { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper-2); }
+.wb-seg-opt { display: inline-grid; height: 28px; padding: 0 12px; place-items: center; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font: inherit; font-size: 12.5px; white-space: nowrap; cursor: pointer; }
+.wb-seg-opt:hover:not(:disabled):not(.on) { color: var(--ink); }
+.wb-seg-opt:focus-visible { outline: 2px solid var(--azure); outline-offset: 1px; }
+.wb-seg-opt.on { background: var(--paper); color: var(--ink); box-shadow: 0 0 0 1px var(--azure); }
+.wb-seg-opt:disabled { cursor: default; }
+.wb-seg-opt:disabled:not(.on) { opacity: .45; }
 .wb-card { border: 1px solid var(--line); border-radius: 11px; background: var(--paper-2); overflow: hidden; }
 .wb-row {
   display: grid; align-items: center; gap: 11px; padding: 12px 16px; border-top: 1px solid var(--line-2);
