@@ -158,6 +158,7 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 		ctx = dbpolicy.WithCachePath(ctx, dbpolicy.CacheWrite)
 	}
 	var wake *wakeRow
+	var withdrawn []string
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		if err := notice.lock(ctx, tx); err != nil {
 			return err
@@ -199,18 +200,25 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 		if err := appendFlowEvents(ctx, tx, r.ID, now, t.events); err != nil {
 			return err
 		}
+		withdrawn = t.withdrawn
 		wake, err = notice.write(ctx, tx, run.State, t)
 		return err
 	})
 	if err == nil && wake != nil {
 		s.app.watch.deliverWake(context.WithoutCancel(ctx), *wake)
 	}
+	if err == nil && s.app != nil {
+		// Open pages hear that the cards taken back can no longer be answered.
+		for _, callID := range withdrawn {
+			s.app.emitOpsSettlement(context.WithoutCancel(ctx), callID)
+		}
+	}
 	return err
 }
 
 // due is flowDue as a query.
 func (s mysqlFlowStore) due(ctx context.Context, now int64, limit int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM app_flow_runs WHERE state IN ('awaiting_approval','running','paused')
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM app_flow_runs WHERE state IN ('awaiting_approval','running','paused','finishing','cleanup_failed')
 		AND (lease_until_ms IS NULL OR lease_until_ms<=?)
 		AND (state<>'awaiting_approval' OR created_at_ms<=?)
 		ORDER BY COALESCE(lease_until_ms,0),id LIMIT ?`,

@@ -112,6 +112,11 @@ func (n *flowNoticer) write(ctx context.Context, tx *sql.Tx, before string, t *f
 	}
 	step, row, at := flowNoticeAt(t)
 	id := flows.NoticeID(t.run.ID, row.Group, row.StepID, row.Attempt, t.run.State+":"+t.run.Code)
+	if t.run.State == wire.FlowRunCleanupFailed {
+		// Retries come back here again and again: told once, and once more after
+		// each retry the user asks for.
+		id = flows.NoticeID(t.run.ID, flowGroupFinish, "", readFlowBook(t.steps).Asked, t.run.State)
+	}
 	total, same, err := flowWakes(ctx, tx, n.session, t.run.ID, id)
 	if err != nil {
 		return nil, err

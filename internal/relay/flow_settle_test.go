@@ -25,20 +25,21 @@ func testFlowSettle(t *testing.T) {
 	app, router, _ := setupMCP(t)
 	ctx := t.Context()
 	const member = "user-alice"
-	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"reconcileTool":"finish",
-		"credentials":{"type":"token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
-		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{category: "ops", tools: `{
-		"provision":{"risk":"cost","previewTool":"plan","reconcilable":true,"label":{"en":"Create"}},
+	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"reconcileTool":"finish","description":{"en":"Fixture","zh":"夹具"},
+		"connect":{"site":{"id":"mosaic-site","name":{"en":"Mosaic"}},"methods":[{"id":"token","type":"secret","label":{"en":"Token"},"credentialType":"api_token",
+		"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+		"delivery":{"mode":"proxy","hosts":["mosaic.example"],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`, addonFixtureOptions{
+		assets: map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Fixture\n")}, category: "ops", protocol: "1.3", tools: `{
+		"provision":{"risk":"cost","creates":["server"],"previewTool":"plan","reconcilable":true,"label":{"en":"Create"}},
 		"plan":{"risk":"read","internal":true,"label":{"en":"Plan"}},
 		"finish":{"risk":"read","internal":true,"label":{"en":"Reconcile"}}}`})
-	add := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
-		Scope: "user", IdempotencyKey: "flow-settle", Fields: map[string]string{"token": "flow-fixture"}})
-	mcpCheck.Equal(t, http.StatusOK, add.Code, add.Body.String())
-	var added struct{ ServiceID string }
-	mcpCheck.NoError(t, json.Unmarshal(add.Body.Bytes(), &added))
-	service, err := app.mcp.store.getService(ctx, added.ServiceID)
+	installed := installOfficialFixture(t, router, "mosaic")
+	added := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins/"+installed.InstallID+"/connection/secret",
+		gin.H{"methodId": "token", "name": "flow", "fields": gin.H{"token": "flow-fixture"}})
+	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+	awaitAddonActive(t, app, installed.InstallID)
+	service, err := app.mcp.store.getService(ctx, installed.ServiceID)
 	mcpCheck.NoError(t, err)
-	awaitAddonActive(t, app, service.AddonInstallID)
 
 	// The plugin: what provision and finish answer, and how often each was asked.
 	var provision, finish gin.H
@@ -246,4 +247,8 @@ func testFlowSettle(t *testing.T) {
 		mcpCheck.NoError(t, err)
 	}
 	expect(late, "succeeded", "", one, "")
+
+	flowFinishCases(t, app, &flowVendor{app: app, svc: svc, tool: tool}, func(unread bool) {
+		finish, broken = gin.H{"status": "unknown", "notCreated": !unread}, ""
+	})
 }

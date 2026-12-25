@@ -209,6 +209,19 @@ func (a *App) postWithdrawnOpsCalls(ctx context.Context, calls []opsCall) {
 	}
 }
 
+// withdrawFlowCardsTx takes back the cards still asking about a run's call that
+// will not be sent.
+func withdrawFlowCardsTx(ctx context.Context, tx *sql.Tx, callID string, at time.Time) error {
+	ids, err := opsDecisionIDs(ctx, tx, callID)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	args := append([]any{decisionWithdrawn, decisionByHost, "web", at}, opsDecisionArgs(ids)...)
+	_, err = tx.ExecContext(ctx, `UPDATE agent_decisions SET status=?, answer=NULL, resolved_by=?, resolved_via=?, resolved_at=?
+		WHERE status='pending' AND id IN (`+mcpSQLSlots(len(ids))+`)`, args...)
+	return err
+}
+
 // answerOpsDecisionCardsTx settles the pending cards of one call in the
 // claiming transaction: the actor's card carries the answer, the other
 // approvers' cards read "settled".

@@ -40,13 +40,14 @@ func (t *flowTx) insertCall(call opsCall, step wire.FlowStep, row *flowRunStep) 
 	return nil
 }
 
-// voidCall retires a call that has not left and gives its reservation back. It
-// reports false when the call is past that point.
+// voidCall retires a call that has not left, takes back a card still asking
+// about it and gives its reservation back. It reports false when the call is
+// past that point.
 func (t *flowTx) voidCall(step wire.FlowStep, callID, code string) (bool, error) {
 	if t.db == nil {
 		return false, errFlowNoCalls
 	}
-	result, err := t.db.ExecContext(t.ctx, "UPDATE ops_calls SET status='stale',code=?,args_ct=NULL,finished_at_ms=? WHERE id=? AND status='confirmed' AND via='flow'",
+	result, err := t.db.ExecContext(t.ctx, "UPDATE ops_calls SET status='stale',code=?,args_ct=NULL,finished_at_ms=? WHERE id=? AND status IN ('confirmed','awaiting_confirmation') AND via='flow'",
 		mcpNullableString(code), t.now, callID)
 	if err != nil {
 		return false, err
@@ -55,7 +56,11 @@ func (t *flowTx) voidCall(step wire.FlowStep, callID, code string) (bool, error)
 	if err != nil || n != 1 {
 		return false, err
 	}
+	if err := withdrawFlowCardsTx(t.ctx, t.db, callID, flowMoment(t.now)); err != nil {
+		return false, err
+	}
 	t.release(step)
+	t.withdrawn = append(t.withdrawn, callID)
 	return true, nil
 }
 
@@ -86,10 +91,8 @@ func (a *App) markFlowSent(ctx context.Context, runID, callID string, epoch int6
 		if t.db == nil {
 			return errFlowNoCalls
 		}
-		step, row, ok := flowCurrentStep(t.frozen.Definition, t.steps)
-		if !ok || row.CallID != callID || row.State != wire.FlowStepRunning || step.Kind != wire.FlowStepTool ||
-			t.run.State != wire.FlowRunRunning || t.run.LeaseEpoch != epoch || t.run.LeaseUntil <= now ||
-			t.run.DeadlineAt != 0 && t.run.DeadlineAt <= now {
+		row := t.sendingRow(callID)
+		if row == nil || t.run.LeaseEpoch != epoch || t.run.LeaseUntil <= now {
 			return nil
 		}
 		result, err := t.db.ExecContext(ctx, `UPDATE ops_calls SET status='running',flow_sent_at_ms=?,preview_hash=COALESCE(?,preview_hash),
@@ -102,6 +105,7 @@ func (a *App) markFlowSent(ctx context.Context, runID, callID string, epoch int6
 			return err
 		}
 		sentAt = now
+		row.NextCheckAt = send.releaseAt // what the reply's release time is held to
 		if send.releaseAt != 0 {
 			t.run.ReleaseAt = send.releaseAt
 			t.run.DeadlineAt = min(t.run.DeadlineAt, send.releaseAt-flowReleaseMargin.Milliseconds())
@@ -111,9 +115,29 @@ func (a *App) markFlowSent(ctx context.Context, runID, callID string, epoch int6
 	return sentAt, err == nil && sentAt != 0, err
 }
 
+// sendingRow is the step whose call may leave now: the current step of a running
+// run within its deadline, or a cleanup step of a finishing one.
+func (t *flowTx) sendingRow(callID string) *flowRunStep {
+	if flowCleaning(t.run.State) {
+		for _, clean := range flowCleanSteps(t.frozen.Definition, t.run.Outcome) {
+			row := t.row(clean.group, clean.step.ID)
+			if row != nil && row.CallID == callID && row.State == wire.FlowStepRunning && clean.step.Kind == wire.FlowStepTool {
+				return row
+			}
+		}
+		return nil
+	}
+	step, row, ok := flowCurrentStep(t.frozen.Definition, t.steps)
+	if !ok || row.CallID != callID || row.State != wire.FlowStepRunning || step.Kind != wire.FlowStepTool ||
+		t.run.State != wire.FlowRunRunning || t.run.DeadlineAt != 0 && t.run.DeadlineAt <= t.now {
+		return nil
+	}
+	return t.row(row.Group, row.StepID)
+}
+
 type flowCallResult struct {
-	status, code    string
-	output, created json.RawMessage
+	status, code, risk string
+	output, created    json.RawMessage
 }
 
 // readCall reads what became of a step's call. It takes no lock: a decided
@@ -125,8 +149,8 @@ func (a *App) readFlowCall(ctx context.Context, callID string) (flowCallResult, 
 		return out, errFlowNoCalls
 	}
 	var output, created []byte
-	err := db.QueryRowContext(ctx, "SELECT status,COALESCE(code,''),flow_output,flow_created FROM ops_calls WHERE id=? AND via='flow'", callID).
-		Scan(&out.status, &out.code, &output, &created)
+	err := db.QueryRowContext(ctx, "SELECT status,COALESCE(code,''),risk,flow_output,flow_created FROM ops_calls WHERE id=? AND via='flow'", callID).
+		Scan(&out.status, &out.code, &out.risk, &output, &created)
 	out.output, out.created = output, created
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errFlowMissing
@@ -148,6 +172,9 @@ func (t *flowTx) advance(step wire.FlowStep, row *flowRunStep, result flowCallRe
 		t.doneStep(row, "")
 		if t.run.State == wire.FlowRunPaused && t.run.Code == wire.FlowReasonResultUnknown {
 			t.resume()
+		}
+		if row.Group == wire.FlowGroupSteps && step.Tool != nil && step.Tool.MaxMinutes > 0 && row.NextCheckAt != 0 {
+			return t.checkReleaseTime(row, result.output)
 		}
 		return nil
 	case "unknown":
