@@ -278,10 +278,21 @@ func applyOpencodeFeatures(ctx context.Context, info *wire.AgentInfo, resolved s
 	}
 }
 
+// opencodeProgram 把空 bin 换成实际要起的程序：空 = 这一家现在用云鸢装的那份（AgentSpecFor 不给路径）。
+// 解析不出来原样返回空串，由调用方按「找不到程序」处理。
+func opencodeProgram(bin string) string {
+	if bin == "" && isManagedAgentVendor("opencode") {
+		if launch, err := resolveVendorManagedLaunch("opencode"); err == nil {
+			return launch.Exe
+		}
+	}
+	return bin
+}
+
 // opencodeFeaturesForBin 按配置里的 bin 名解析出二进制再取判定。found=false 表示这台机器上根本找不到
 // 这个二进制：调用方照旧走原来的「没装」失败路径（那条提示比「无法确认可用」更能指路），不当作 refuse。
 func opencodeFeaturesForBin(ctx context.Context, bin string) (features opencodeFeatures, found bool) {
-	resolved, ok := resolveAgentBin(bin)
+	resolved, ok := resolveAgentBin(opencodeProgram(bin))
 	if !ok {
 		return opencodeFeatures{Standalone: opencodeStandaloneRefuse, Major: -1, Probe: opencodeProbeUndetermined}, false
 	}

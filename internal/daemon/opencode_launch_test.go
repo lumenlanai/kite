@@ -213,7 +213,11 @@ func TestOpencodeLaunchSitesMatchSource(t *testing.T) {
 			switch name {
 			case "probeAgentModelsByCommand":
 				guarded = f.callee["listArgvFor"]
-			case "runRemoteAgent", "RunHeadless":
+			case "runRemoteAgent":
+				guarded = f.callee["headlessProgram"] && f.callee[".wrapArgv"]
+			case "headlessProgram":
+				guarded = f.callee["usesHeadlessFeatures"] && f.callee[".features"]
+			case "RunHeadless":
 				guarded = f.callee["usesHeadlessFeatures"] && f.callee[".features"] && f.callee[".wrapArgv"]
 			}
 			if !guarded {
@@ -269,7 +273,7 @@ type opencodeSiteInfo struct {
 var opencodeLaunchSites = map[opencodeSite]opencodeSiteInfo{
 	opencodeSiteTTYStart:      {execs: []string{"spawnPTYSession"}, guards: []string{"spawnPTYSession"}},
 	opencodeSiteTTYResume:     {execs: []string{"spawnPTYSession"}, guards: []string{"spawnPTYSession"}},
-	opencodeSiteRun:           {execs: []string{"runRemoteAgent", "RunHeadless"}, guards: []string{"runRemoteAgent", "RunHeadless"}},
+	opencodeSiteRun:           {execs: []string{"runRemoteAgent", "RunHeadless"}, guards: []string{"runRemoteAgent", "headlessProgram", "RunHeadless"}},
 	opencodeSitePreflight:     {execs: []string{"preflightPermissionMode"}, guards: []string{"preflightPermissionMode"}},
 	opencodeSiteSessionExport: {execs: []string{"configureOpenCodeConv"}, guards: []string{"configureOpenCodeConv"}},
 	opencodeSiteSessionList:   {execs: []string{"runOpencodeCmd"}, guards: []string{"latestVendorSessionID"}},
