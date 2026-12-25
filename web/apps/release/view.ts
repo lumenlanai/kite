@@ -1,9 +1,10 @@
 // 一次运行给人看的样子：状态叫什么、什么语气、停下的原因、能点哪些按钮。
 import type { FlowAction, FlowReason, FlowRunSummary, FlowStepState } from '../../src/wire/flows'
-import { clock, listOf, lt, t, type MessageKey } from './i18n'
+import { clock, lt, t, type MessageKey } from './i18n'
 import type { RunBrief } from './types'
 import alert from './icons/alert.svg'
 import done from './icons/done.svg'
+import pause from './icons/pause.svg'
 import pending from './icons/pending.svg'
 import running from './icons/running.svg'
 import skipped from './icons/skipped.svg'
@@ -52,7 +53,7 @@ function reasonOf(code: FlowReason, r: RunBrief): string {
 export function noteOf(r: RunBrief): string {
   if (isOpen(r)) return t('release.note.open', { time: clock(r.releaseAt), amount: money(r.spentEstimate) })
   if (r.state === 'stale') return t('release.note.stale')
-  if (r.state === 'cleanup_failed') return r.leftovers?.length ? t('release.note.leftovers', { items: listOf(r.leftovers.map(lt)) }) : ''
+  if (r.state === 'cleanup_failed') return lt(r.step?.next) || lt(r.step?.reason) || t(`release.note.left.${r.kind}`)
   if (r.state === 'finishing') {
     if (r.code === 'result_unknown') return r.releaseAt && +new Date(r.releaseAt) > Date.now() ? t('release.note.maybeOn', { time: clock(r.releaseAt) }) : t('release.note.checkingOff')
     if (r.code) return reasonOf(r.code, r)
@@ -66,9 +67,16 @@ const ORDER: FlowAction[] = ['request_undo', 'applied', 'not_applied', 'console_
 /** 能点的按钮，「停止」总在最右。环境开着时「现在关闭」就是停止，不并排放两个。 */
 export const buttonsOf = (r: RunBrief) => ORDER.filter((a) => r.actions.includes(a) && !(a === 'stop' && r.actions.includes('end_hold')))
 
-export const STEP: Record<FlowStepState, { icon: string; tone: Tone }> = {
+/** 一步现在的样子：这一次停着时，做到一半的那步也是停着的。 */
+export type Look = FlowStepState | 'paused' | 'halted'
+export const lookOf = (state: FlowStepState, r: FlowRunSummary): Look => (state === 'running' && r.state === 'paused' ? (byHand(r.code) ? 'paused' : 'halted') : state)
+/** 还没结束：这时再开始一次只会被挡回。 */
+export const isActive = (r?: FlowRunSummary) => !!r && ['awaiting_approval', 'running', 'paused', 'finishing'].includes(r.state)
+
+export const STEP: Record<Look, { icon: string; tone: Tone }> = {
   pending: { icon: pending, tone: 'neutral' }, running: { icon: running, tone: 'info' }, done: { icon: done, tone: 'ok' },
   failed: { icon: alert, tone: 'bad' }, unknown: { icon: alert, tone: 'warn' }, skipped: { icon: skipped, tone: 'neutral' },
+  paused: { icon: pause, tone: 'neutral' }, halted: { icon: pause, tone: 'warn' },
 }
 /** 图标地址写成带引号的 url()：图标会被内联成 data: 地址。 */
 export const iconSrc = (src: string) => ({ '--src': `url("${src}")` })

@@ -61,7 +61,7 @@ describe('发布应用', () => {
       ['rejected', '你没有同意', '', []],
       ['expired', '确认已过期', '', []],
       ['stale', '内容有变化', '内容有变化，需要重新确认', []],
-      ['cleanup_failed', '有东西没清理掉', '没清理掉：关闭时删除这台服务器', ['我已处理', '重试']],
+      ['cleanup_failed', '有东西没清理掉', '服务器可能还开着，请到云厂商控制台关闭', ['我已处理', '重试']],
       ['step_failed', '已停下', '这一步没有成功\n代码仓：没有这个工作流', ['重试', '停止']],
       ['step_timed_out', '已停下', '等了太久没有结果', ['重试', '停止']],
       ['check_mismatch', '已停下', '检查结果与预期不符', ['重试', '停止']],
@@ -88,7 +88,7 @@ describe('发布应用', () => {
     }
     const on = await show('/open')
     expect(on.get('[data-testid="release-note"]').text()).toMatch(/^\d\d:\d\d 自动关闭，已花约 ¥0\.12$/)
-    expect(on.findAll('[data-testid="release-actions"] button').map((b) => b.text())).toEqual(['打开', '现在关闭'])
+    expect(on.findAll('[data-testid="release-actions"] button').map((b) => b.text())).toEqual(['访问', '现在关闭'])
     const en = await show('/step_failed', recorded(), 'en-US')
     expect(en.get('[data-testid="release-card"]').text()).toContain('Stopped and needs attention')
     expect(en.get('[data-testid="release-note"]').element.textContent).toBe('This step didn’t succeed\nCode host: there is no such workflow')
@@ -138,6 +138,9 @@ describe('发布应用', () => {
     asked.length = 0
     w = await show('/example')
     expect(asked).toEqual(['now example', 'history example'])
+    asked.length = 0
+    await click(w, '[data-key="environment"]')
+    expect(asked).toEqual(['history example environment'])
     asked.length = 0
     await click(w, '[data-testid="release-steps"]')
     expect(asked).toEqual(['run example-release'])

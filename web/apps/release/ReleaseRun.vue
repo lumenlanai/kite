@@ -11,7 +11,7 @@ import ReleaseOutputDialog from './ReleaseOutputDialog.vue'
 import RunCard from './RunCard.vue'
 import StepMark from './StepMark.vue'
 import type { ReleaseSource, RunSteps } from './types'
-import { lasted } from './view'
+import { lasted, lookOf } from './view'
 
 const props = defineProps<{ source: ReleaseSource; output: Output; runId: string; stepId?: string }>()
 const emit = defineEmits<{ step: [stepId?: string]; visit: [url: string] }>()
@@ -33,11 +33,11 @@ const pick = (s: FlowStepView) => { if (s.attempt) emit('step', s.stepId) }
   <KFailed v-if="failed" :message="t('release.failed')" :retry-label="t('release.reload')" @retry="reload()" />
   <div v-else-if="!run" class="release-loading" role="status">{{ t('release.loading') }}</div>
   <template v-else>
-    <div class="release-cards"><RunCard :run="run" :kind="run.kind" :source="source" @visit="emit('visit', $event)" /></div>
-    <div class="release-table is-steps" :data-state="run.state" data-testid="release-steplist">
+    <div class="release-cards"><RunCard :run="run" :steps="run.steps" :kind="run.kind" :source="source" @visit="emit('visit', $event)" /></div>
+    <div class="release-table is-steps" data-testid="release-steplist">
       <KTable :columns="columns" :rows="run.steps" row-key="stepId">
-        <template #cell-step="{ row }"><span class="release-last"><StepMark :state="row.state" /><span class="release-cut">{{ lt(row.label) }}</span></span></template>
-        <template #cell-state="{ row }"><span class="release-cut">{{ t(`release.step.${(row as FlowStepView).state}`) }}</span></template>
+        <template #cell-step="{ row }"><span class="release-last"><StepMark :look="lookOf(row.state, run)" /><span class="release-cut">{{ lt(row.label) }}</span></span></template>
+        <template #cell-state="{ row }"><span class="release-cut">{{ t(`release.step.${lookOf((row as FlowStepView).state, run)}`) }}</span></template>
         <template #cell-took="{ row }"><span class="k-dim">{{ lasted(row.startedAt, row.finishedAt) }}</span></template>
         <template #cell-output="{ row }"><KButton size="sm" :disabled="!row.attempt" :data-output="row.stepId" @click="pick(row)">{{ t('release.output') }}</KButton></template>
       </KTable>

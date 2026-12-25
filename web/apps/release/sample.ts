@@ -17,7 +17,6 @@ function brief(r: FlowRun): RunBrief {
   const index = at < 0 ? r.steps.length - 1 : at
   return {
     ...summary(r), step: r.steps[index], stepAt: index + 1, stepCount: r.steps.length, outcome: r.outcome, spentEstimate: r.spentEstimate, releaseAt: r.releaseAt, address: r.address, actions: r.actions,
-    leftovers: r.state === 'cleanup_failed' ? r.steps.filter((s) => s.state === 'failed').map((s) => s.label) : undefined,
   }
 }
 function page<T>(all: T[], after?: string): Page<T> {
@@ -28,6 +27,7 @@ function page<T>(all: T[], after?: string): Page<T> {
 export function sampleSource({ empty = false } = {}): ReleaseSource & { push(e: FlowRunEvent): void; add(runId: string, stepId: string, text: string): void } {
   const scenes: Record<string, FlowRun[]> = {
     example: [runsByState.running, environmentRuns.open], ...Object.fromEntries(Object.entries({ ...runsByState, ...runsByReason, ...environmentRuns }).map(([k, r]) => [k, [r]])),
+    long: [{ ...runsByState.running, steps: Array.from({ length: 40 }, (_, i) => ({ ...runsByState.running.steps[i < 23 ? 0 : i === 23 ? 2 : 3], stepId: `s${i + 1}`, label: { zh: `第 ${i + 1} 项检查`, en: `Check ${i + 1}` } })) }],
   }
   const products = Object.entries(scenes).map(([id, list], i) => ({ id, name: i ? `示例产品 ${i + 1}` : '示例产品', list }))
   const runs = new Map<string, FlowRun>()
@@ -68,7 +68,7 @@ export function sampleSource({ empty = false } = {}): ReleaseSource & { push(e: 
       const p = find(productId)
       return { product: { id: p.id, name: p.name }, slots: p.list.map((r) => ({ flowId: r.flowId, kind: r.kind, run: brief(runs.get(r.runId)!) })) }
     },
-    async history(productId, after) { return page(past(productId), after) },
+    async history(productId, after, kind) { return page(past(productId).filter((r) => !kind || r.kind === kind), after) },
     async run(runId) { const r = get(runId); return { ...brief(r), steps: r.steps.map(({ tail: _tail, ...s }) => s) } },
     async output(runId, stepId, at = {}) {
       const all = lines(runId, stepId)

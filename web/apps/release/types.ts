@@ -1,6 +1,6 @@
 // 界面要的数据，一屏一个方法：每个方法只回那一屏看得见的内容，看不见的点了再取。
 import type { FlowAction, FlowDiff, FlowEvent, FlowKind, FlowPlan, FlowProduct, FlowRunEvent, FlowRunSummary, FlowStepView, FlowVersion } from '../../src/wire/flows'
-import type { LocalText, Money } from '../../src/wire/events'
+import type { Money } from '../../src/wire/events'
 
 export interface ProductRow { product: FlowProduct; lastRun?: FlowRunSummary }
 export interface Page<T> { rows: T[]; next?: string }
@@ -16,8 +16,6 @@ export interface RunBrief extends FlowRunSummary {
   releaseAt?: string
   address?: string
   actions: FlowAction[]
-  /** 收尾没做成的几步 */
-  leftovers?: LocalText[]
 }
 export interface RunSteps extends RunBrief { steps: FlowStepView[] }
 /** 产品的一个用途（发布或验收环境）和它最近的一次；run 空着是还没有过。 */
@@ -31,7 +29,8 @@ export interface FlowContent { version: FlowVersion; diff?: FlowDiff }
 export interface ReleaseSource {
   products(after?: string): Promise<Page<ProductRow>>
   now(productId: string): Promise<ProductNow>
-  history(productId: string, after?: string): Promise<Page<PastRun>>
+  /** kind 只取那一种用途的 */
+  history(productId: string, after?: string, kind?: FlowKind): Promise<Page<PastRun>>
   run(runId: string): Promise<RunSteps>
   /** 不给位置取最后一段；before 取更早的一段；after 取新增的 */
   output(runId: string, stepId: string, at?: { before?: number; after?: number }): Promise<OutputPage>

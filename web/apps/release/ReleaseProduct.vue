@@ -1,13 +1,14 @@
 <script setup lang="ts">
 // 第二层：一个产品当前的一次（发布、验收环境各一张卡）和历史。两块各取各的，一块慢或读不到不挡另一块。
 import { computed, ref } from 'vue'
-import { KButton, KFailed, KMainHead, KTable, KTag, type KTableColumn } from '../../packages/kite-app-ui/src'
+import { KButton, KFailed, KMainHead, KTable, KTabs, KTag, type KTableColumn } from '../../packages/kite-app-ui/src'
+import type { FlowKind } from '../../src/wire/flows'
 import { stamp, t } from './i18n'
 import { useBlock, usePages } from './live'
 import ReleaseStartDialog from './ReleaseStartDialog.vue'
 import RunCard from './RunCard.vue'
 import type { PastRun, ProductNow, ReleaseSource, Slot } from './types'
-import { stateOf } from './view'
+import { isActive, stateOf } from './view'
 
 const props = defineProps<{ source: ReleaseSource; productId: string }>()
 const emit = defineEmits<{ back: []; open: [runId: string, stepId?: string]; visit: [url: string] }>()
@@ -17,7 +18,9 @@ const { data: now, failed, reload } = useBlock<ProductNow>(
   props.source, () => props.productId, () => props.source.now(props.productId),
   (e, x) => { const hit = x?.slots.find((s) => s.run?.runId === e.runId)?.run; return !hit || e.rev > hit.rev },
 )
-const past = usePages<PastRun>(props.source, () => props.productId, (after) => props.source.history(props.productId, after), (r) => r.runId, (e) => OVER.includes(e.state))
+const which = ref<'all' | FlowKind>('all')
+const kinds = computed(() => (['all', 'release', 'environment'] as const).map((key) => ({ key, label: t(key === 'all' ? 'release.all' : `release.kind.${key}`) })))
+const past = usePages<PastRun>(props.source, () => `${props.productId}/${which.value}`, (after) => props.source.history(props.productId, after, which.value === 'all' ? undefined : which.value), (r) => r.runId, (e) => OVER.includes(e.state))
 const { data: rows, failed: lost, loading } = past
 
 const starting = ref<Slot>()
@@ -31,7 +34,7 @@ const minutes = (r: PastRun) => (r.startedAt && r.finishedAt ? t('release.minute
 <template>
   <KMainHead :title="now?.product.name ?? ''">
     <template #actions>
-      <KButton v-for="s in now?.slots ?? []" :key="s.kind" size="sm" :variant="s.kind === 'release' ? 'primary' : 'default'" :data-start="s.kind" @click="starting = s">{{ t(`release.start.${s.kind}`) }}</KButton>
+      <KButton v-for="s in now?.slots ?? []" :key="s.kind" size="sm" :variant="s.kind === 'release' ? 'primary' : 'default'" :data-start="s.kind" :disabled="isActive(s.run)" :title="isActive(s.run) ? t('release.busy', { version: s.run!.versionLabel }) : undefined" @click="starting = s">{{ t(`release.start.${s.kind}`) }}</KButton>
     </template>
     <slot name="back" />
   </KMainHead>
@@ -46,6 +49,7 @@ const minutes = (r: PastRun) => (r.startedAt && r.finishedAt ? t('release.minute
     </template>
   </div>
   <div class="release-table is-history" data-testid="release-history">
+    <div class="release-past"><h3>{{ t('release.history') }}</h3><KTabs v-if="(now?.slots.length ?? 0) > 1" :model-value="which" @update:model-value="which = $event as typeof which" :tabs="kinds" /></div>
     <KFailed v-if="lost" :message="t('release.failed')" :retry-label="t('release.reload')" @retry="past.reload()" />
     <div v-else-if="!rows" class="release-loading" role="status">{{ t('release.loading') }}</div>
     <KTable v-else :columns="columns" :rows="rows.rows" row-key="runId" :has-more="!!rows.next" :loading="loading" clickable @more="past.more()" @row-click="emit('open', $event.runId)">

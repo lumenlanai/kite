@@ -531,16 +531,16 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(([theme, lang]
     await F.locator(sel).first().waitFor({ timeout: 10_000 })
   }
   const checks = (name, open) => deliveryChecks(page, F, tag, name, open, 'release')
-  const PARTS = '.rc, .rc > *, .release-table, .release-table tr'
+  const PARTS = '.rc, .rc > *, .sb > i, .release-table, .release-table tr'
   const spots = () => rects(F, PARTS)
   await F.locator(T('release-products')).waitFor({ timeout: 25_000 })
   await checks('products')
   let first
-  for (const name of ['running', 'step_failed', 'result_unknown', 'vendor_unreachable', 'maybeOn', 'cleanup_failed', 'open', 'awaiting_approval']) {
+  for (const name of ['running', 'step_failed', 'result_unknown', 'vendor_unreachable', 'maybeOn', 'cleanup_failed', 'open', 'awaiting_approval', 'long']) {
     await goto(`/${name}`, `.rc[data-state]`)
     await F.locator(`${T('release-history')} tr`).first().waitFor()
     await checks(name)
-    const [card, , , , , table] = await spots()
+    const [[card], [table]] = [await rects(F, '.rc'), await rects(F, '.release-table')]
     first ??= [card, table]
     check(near(first[0], card) && near(first[1], table), `${tag} ${name} 换了状态，卡片或历史挪了位：${JSON.stringify([first, card, table])}`)
   }
@@ -552,19 +552,24 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(([theme, lang]
   const at0 = [await pause.boundingBox(), await stop.boundingBox()]
   await pause.click()
   await F.locator('[data-act="resume"]').waitFor()
+  await checks('paused')
   check(same(before, await spots()), `${tag} 暂停后有行挪了位`)
+  const moving = (nth) => F.locator('.rc').nth(nth).evaluate((e) => e.getAnimations({ subtree: true }).length)
+  check(await moving(0) === 0 && await moving(1) > 0, `${tag} 暂停的那张卡还有东西在动，或进行中的那张没有动`)
   check(same(at0, [await F.locator('[data-act="resume"]').boundingBox(), await stop.boundingBox()]), `${tag} 暂停后按钮移位或变宽`)
+  check(await F.locator('[data-start]:disabled').count() === 2, `${tag} 有一次在进行时还能再点开始`)
+  await goto('/succeeded', '[data-start]:enabled')
   await F.locator('[data-start="release"]').click()
   await checks('start', true)
   await F.locator(T('release-version')).fill('0.0.0')
   // 弹框弹出时有缩放动画，停稳了再量
   await F.locator(T('k-dialog')).evaluate((e) => Promise.all(e.getAnimations().map((a) => a.finished)))
-  const next = await F.locator(T('release-next')).boundingBox()
+  const top = async () => (await F.locator(T('k-dialog')).boundingBox()).y
+  const was = await top()
   await F.locator(T('release-next')).click()
   await F.locator(`${T('release-answer')} li`).first().waitFor()
   await checks('blocked', true)
-  const after = await F.locator(T('release-next')).boundingBox()
-  check(same(next, after), `${tag} 写出不能开始的原因后按钮挪了位：${JSON.stringify([next, after])}`)
+  check(await top() === was, `${tag} 写出不能开始的原因后弹框顶边挪了位`)
   await F.locator(T('k-dialog-close')).click()
   await goto('/example/example-release', T('release-steplist'))
   await checks('run')
