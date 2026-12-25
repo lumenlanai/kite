@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/flows"
 	"github.com/lumenlanai/kite/kit/redact"
@@ -255,7 +257,7 @@ func (f flowPlugins) prepare(ctx context.Context, run flowRun, frozen flowFrozen
 	if err := f.a.retainAddonOpsArguments(ctx, &sealed, p.target.service, args); err != nil {
 		return none, "", err
 	}
-	return flowSend{previewHash: p.shown.PreviewHash, preview: p.call.Preview, argsCT: sealed.ArgsCT, releaseAt: release,
+	return flowSend{previewHash: p.shown.PreviewHash, preview: p.call.Preview, argsCT: sealed.ArgsCT, releaseAt: release, risk: p.call.Risk, version: p.call.AddonVersion,
 		ask: ask, send: f.sender(p.call, p.row.StepID, p.target, args)}, "", nil
 }
 
@@ -419,6 +421,10 @@ func (p *flowCheckedCall) ownership() (string, error) {
 		if p.shown.VendorFields, err = flowWithout(p.shown.VendorFields, ids); err != nil {
 			return "", err
 		}
+		// Named some other way it could still be deleted: then nothing is sent.
+		if flowNames(p.shown.VendorFields, ids) {
+			return wire.FlowReasonTargetNotOwned, nil
+		}
 		p.shown.Deletes, p.shown.KeepsFree = deletes, append(p.shown.KeepsFree, kept...)
 	}
 	return "", nil
@@ -458,6 +464,21 @@ func flowWithout(raw json.RawMessage, ids map[string]bool) (json.RawMessage, err
 		return node
 	}
 	return json.Marshal(strip(value))
+}
+
+// flowNames reports whether one of the ids is still a string value anywhere.
+func flowNames(raw json.RawMessage, ids map[string]bool) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		// A key never equals an id, so every string may be looked at.
+		if text, ok := token.(string); ok && ids[text] {
+			return true
+		}
+	}
 }
 
 // sender sends the checked call and records what came of it. It is run once,
@@ -576,7 +597,17 @@ func (a *App) answerFlowCall(ctx context.Context, call opsCall, actor, previewHa
 	call.Status, call.DecidedBy, call.DecidedAt = status, actor, now
 	a.eachOpsCard(ctx, call.ID, a.broadcastDecision)
 	a.emitOpsSettlement(context.WithoutCancel(ctx), call.ID)
-	err = a.flowStore().update(ctx, call.FlowRunID, a.flowNow(), func(t *flowTx) error {
+	return call, a.wakeFlowCall(ctx, call)
+}
+
+// wakeFlowCall lets a run know its call's card has ended, however it did. A run
+// paused only to wait for that card goes on, and what came of the call decides
+// the step. It records nothing about the step itself.
+func (a *App) wakeFlowCall(ctx context.Context, call opsCall) error {
+	if call.Via != "flow" {
+		return nil
+	}
+	err := a.flowStore().update(context.WithoutCancel(ctx), call.FlowRunID, a.flowNow(), func(t *flowTx) error {
 		_, row, ok := flowCurrentStep(t.frozen.Definition, t.steps)
 		if ok && row.CallID == call.ID && t.run.State == wire.FlowRunPaused && t.run.Code == wire.FlowReasonPluginChanged {
 			t.resume()
@@ -585,8 +616,16 @@ func (a *App) answerFlowCall(ctx context.Context, call opsCall, actor, previewHa
 		return nil
 	})
 	if errors.Is(err, errFlowMissing) {
-		err = nil
+		return nil
 	}
 	a.kickSA(flowRunsJob)
-	return call, err
+	return err
+}
+
+// warnFlowWake is wakeFlowCall where the call is already settled: the run's own
+// next look finds it if this fails.
+func (a *App) warnFlowWake(ctx context.Context, call opsCall) {
+	if err := a.wakeFlowCall(ctx, call); err != nil {
+		a.warnFlow("A flow run was not told its card ended", call.FlowRunID, err, zap.String("call", call.ID))
+	}
 }

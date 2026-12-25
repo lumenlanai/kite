@@ -22,7 +22,7 @@ func readinessFakeVersion() bool {
 	if os.Getenv("KITE_READINESS_FAKE_VERSION") != "1" {
 		return false
 	}
-	if os.Getenv("DEEPSEEK_API_KEY") != "" {
+	if os.Getenv("DEEPSEEK_API_KEY")+os.Getenv(dshSavedKeyEnv) != "" {
 		os.Exit(2)
 	}
 	fmt.Print("v1.2.3\n")
@@ -33,7 +33,7 @@ func readinessFakeACP() bool {
 	if os.Getenv("KITE_READINESS_FAKE_ACP") != "1" {
 		return false
 	}
-	withKey := os.Getenv("DEEPSEEK_API_KEY") == runtimeSentinel
+	withKey := os.Getenv(dshSavedKeyEnv) == runtimeSentinel
 	scanner := bufio.NewScanner(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
 	for scanner.Scan() {

@@ -1,0 +1,12 @@
+{
+  "baseline": "fedcd1e2a2c7b50c8e8610be725e84fd733d9be9",
+  "lanes": {
+    "CJK_EMPHASIS": {
+      "newFunctions": 0,
+      "maxNewFunctions": 0,
+      "netTestLines": 22,
+      "maxNetTestLines": 40,
+      "reason": "中文标点紧贴强调符号时加粗、斜体、删除线生效，扩在已有的渲染输出样例表里：三条样例各过三种写法，预期手写进金样本，原有金样本不变；同时钉住不该变的写法。"
+    }
+  }
+}

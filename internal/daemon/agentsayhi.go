@@ -50,6 +50,8 @@ type sayHiInvocation struct {
 	// jsonResult 表示进程以 `--output-format json` 输出单个结果对象（Claude）。这类 CLI 在未登录 /
 	// API 错误时退出码仍为 0，真值在 body 的 is_error——需解析结构位判定真成功，不能仅看退出码。
 	jsonResult bool
+	// managed 是由云鸢安装的那家的厂商串：它没有配置里的程序路径（bin 为空），按受管启动入口起。
+	managed string
 }
 
 // sayHiHTTPRequest 是不经 agent runtime 的固定单轮请求。仅 Kimi Code 使用：其 next-gen
@@ -247,6 +249,9 @@ func (s *agentSayHiService) run(
 			status: wire.AgentSayHiStatusUnavailable, errorCode: wire.AgentSayHiErrorSafeConfig,
 		}, s.now())
 	}
+	if invocation.bin == "" && invocation.httpRequest == nil && isManagedAgentVendor(request.Vendor) {
+		invocation.managed = request.Vendor
+	}
 	result := s.execute(ctx, invocation)
 	return finishSayHiResponse(base, result, s.now())
 }
@@ -279,10 +284,22 @@ func (s *agentSayHiService) executeInvocation(ctx context.Context, invocation sa
 	if invocation.httpRequest != nil {
 		return executeSayHiHTTPRequest(ctx, s.http, invocation.httpRequest)
 	}
-	cmd := s.command(ctx, invocation.bin, invocation.args)
+	var managed *managedCmd
+	var cmd *exec.Cmd
+	if invocation.managed != "" {
+		var err error
+		if managed, err = managedRuntimeCommand(ctx, invocation.managed, invocation.args...); err != nil {
+			return sayHiExecutionResult{
+				status: wire.AgentSayHiStatusUnavailable, errorCode: wire.AgentSayHiErrorAgentUnavailable,
+			}
+		}
+		cmd = managed.Cmd
+	} else {
+		cmd = s.command(ctx, invocation.bin, invocation.args)
+	}
 	cmd.Dir = invocation.dir
 	cmd.Env = append([]string(nil), invocation.env...)
-	result := runCappedProcess(ctx, cmd, agentSayHiProcessTimeout)
+	result := runCappedProcess(ctx, cmd, agentSayHiProcessTimeout, managed)
 	return classifySayHiProcessResult(result, invocation.jsonResult)
 }
 

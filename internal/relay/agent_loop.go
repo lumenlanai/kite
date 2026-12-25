@@ -1164,7 +1164,7 @@ func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string,
 			return nil, err
 		}
 		if !decisionAskedBy(c, d) {
-			return nil, errors.New("not_asker")
+			return nil, actionError("not_asker", agenttext.T(agenttext.ZH, "runtime.decision.not_asker", nil))
 		}
 		if !d.pending() {
 			return a.decisionToolView(d), nil

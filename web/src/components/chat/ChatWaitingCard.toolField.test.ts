@@ -82,6 +82,23 @@ describe('Codex 工具授权卡', () => {
     }
   })
 
+  it('授权钩子接住的文件与网络工具：题面说要做什么，内容与两个按钮照常', () => {
+    const titles = [
+      ['Edit', '要修改这个文件吗？', 'Allow this file change?'], ['Write', '要修改这个文件吗？', 'Allow this file change?'],
+      ['NotebookEdit', '要修改这个文件吗？', 'Allow this file change?'], ['Read', '要读取这个文件吗？', 'Allow reading this file?'],
+      ['WebFetch', '要打开这个网址吗？', 'Open this URL?'], ['WebSearch', '要在网上搜索这些内容吗？', 'Search the web for this?'],
+    ] as const
+    for (const [tool, zh, en] of titles) {
+      for (const [lang, asked] of [['zh', zh], ['en', en]] as const) {
+        locale.value = lang
+        const w = mountCard(entry({ prompt: '', tool, detail: '/ws/a.txt', menuId: 'conv:hook:0', options: [{ index: 0, label: 'Yes' }, { index: 1, label: 'No' }] }))
+        expect(w.text(), tool).toContain(asked)
+        expect(w.get('[data-testid="chat-waiting-command"]').text()).toBe('/ws/a.txt')
+        expect(w.findAll('.dc-opt')).toHaveLength(2)
+      }
+    }
+  })
+
   // C3：录制经 daemon 的生产转换产出的卡面，全部选项在中文界面有释义。
   it('命令、文件、网站授权和取消均补中文；英文保留原文，选择编号不变', async () => {
     const exact: Record<string, string> = {

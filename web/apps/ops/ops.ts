@@ -2,9 +2,9 @@
 // 要打开宿主界面的动作一律 hostOpen；行上的动作发资源自带的 actionCalls，确认卡由宿主画，这里只等结果。
 import { computed, inject, reactive, ref, watch, type InjectionKey } from 'vue'
 import { KiteAppError, toast, type HostTarget, type KiteApp, type ToolResult } from '../../packages/kite-app-ui/src'
-import { HEALTH_KEY, lt, opsConnectionIssue, opsList, opsMoney, opsNeedsYouReason, vaultParams } from './format'
+import { HEALTH_KEY, opsConnectionIssue, opsList, opsMoney, opsNeedsYouReason, vaultParams } from './format'
 import { locale, setLocale, t, type MessageKey } from './i18n'
-import type { OpsCallView, OpsCallsPage, OpsConnection, OpsKindCount, OpsPolicy, OpsPolicyAdjustment, OpsProvide, OpsResource, OpsResourceActionCall, OpsResources } from '../../src/wire/events'
+import type { OpsCallView, OpsCallsPage, OpsConnection, OpsKindCount, OpsProvide, OpsResource, OpsResourceActionCall, OpsResources } from '../../src/wire/events'
 import type { OpsCatalogEntry, OpsOverview } from '../../src/wire/apps'
 import type { PluginView } from '../../src/wire/plugins'
 
@@ -20,9 +20,6 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   app_call_in_progress: 'ops.err.inProgress',
   app_rate_limited: 'ops.err.rateLimited',
   app_unavailable: 'ops.err.unavailable',
-  ops_policy_stale: 'ops.err.policyStale',
-  ops_policy_invalid: 'ops.err.policyInvalid',
-  ops_policy_forbidden: 'ops.err.policyForbidden',
   ops_pending_limit: 'ops.err.pendingLimit',
   ops_permission_denied: 'ops.err.permissionDenied',
   ops_upstream_rejected: 'ops.err.upstreamRejected',
@@ -55,34 +52,39 @@ export function failure(result: ToolResult): KiteAppError {
   return new KiteAppError(text ?? 'tool failed', code, -32008, data)
 }
 
+const codeOf = (error: unknown) => (error instanceof KiteAppError ? error.code : '')
+/** 用户没有允许这个应用这样做。 */
+const unpermitted = (error: unknown) => codeOf(error) === 'app_permission_required'
+
 /** 发给宿主的参数必须是纯数据：界面状态是响应式代理，直接 postMessage 会克隆失败。 */
 export const plain = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T))
 const clean = <T extends Record<string, unknown>>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== '')) as T
 
 export function useOps(app: KiteApp) {
   const conns = ref<OpsConnection[]>([])
-  const catalog = ref<OpsCatalogEntry[]>([])
-  const phase = ref<'loading' | 'ready' | 'failed'>('loading')
+  /** 已连接各家自己的条目（来自装好的插件），不是可连接的目录。 */
+  const entries = ref<OpsCatalogEntry[]>([])
+  const phase = ref<'loading' | 'ready' | 'failed' | 'denied'>('loading')
   const plugins = ref<PluginView[]>([])
   const busy = ref('')
 
   const call = <T>(name: string, args: Record<string, unknown> = {}) => app.callJSON<T>(name, clean(args))
-  const entryOf = (c: OpsConnection) => catalog.value.find((e) => e.id === c.catalogId)
+  const entryOf = (c: OpsConnection) => entries.value.find((e) => e.id === c.catalogId)
   const provides = (c: OpsConnection, k: OpsProvide) => !!entryOf(c)?.provides.includes(k)
   // 左栏只列提供了标准信息（费用 / 资源 / 操作记录）的服务。
   const shown = computed(() => conns.value.filter((c) => (['billing', 'resources', 'activity'] as OpsProvide[]).some((k) => provides(c, k))))
-  const notConnected = computed(() => catalog.value.filter((e) => !conns.value.some((c) => c.catalogId === e.id)))
 
   const sel = ref('all')
   const cur = computed(() => shown.value.find((c) => c.serviceId === sel.value))
-  const attention = computed(() => shown.value.filter((c) => c.health !== 'ok'))
-  const unbilled = computed(() => shown.value.filter((c) => provides(c, 'billing') && c.billing?.status !== 'ok').map((c) => c.name))
+  const reading = computed(() => shown.value.some((c) => c.pending))
+  const attention = computed(() => shown.value.filter((c) => !c.pending && c.health !== 'ok'))
+  const unbilled = computed(() => shown.value.filter((c) => !c.pending && provides(c, 'billing') && c.billing?.status !== 'ok').map((c) => c.name))
   const totals = computed(() => {
     const m = new Map<string, number>()
     for (const c of shown.value) if (c.billing?.status === 'ok' && c.billing.monthToDate) m.set(c.billing.monthToDate.currency, (m.get(c.billing.monthToDate.currency) ?? 0) + c.billing.monthToDate.amountMinor)
     return [...m].map(([currency, amountMinor]) => opsMoney({ currency, amountMinor }))
   })
-  const healthName = (c: OpsConnection) => t(HEALTH_KEY[c.health])
+  const healthName = (c: OpsConnection) => (c.pending ? t('ops.loading') : t(HEALTH_KEY[c.health]))
   const attentionText = computed(() => opsList(attention.value.map((c) => t('ops.sum.item', { name: c.name, health: locale.value === 'en' ? healthName(c).toLowerCase() : healthName(c) }))))
 
   // ── 插件：这一家的来源与「连接卡片」 ──
@@ -154,8 +156,8 @@ export function useOps(app: KiteApp) {
         calls.value = reset ? page.calls : [...calls.value, ...page.calls]
         callsNext.value = page.next ?? ''
       }
-    } catch {
-      if (mine === tableSeq) tableFailed.value = true
+    } catch (e) {
+      if (mine === tableSeq && !shut(e)) tableFailed.value = true
     }
   }
   async function more() {
@@ -189,18 +191,55 @@ export function useOps(app: KiteApp) {
   })
 
   // ── 概况 ──
-  async function load(refresh = false, connectedCatalog?: string) {
+  // 先列出名称，各家各读各的：谁先回谁先显示，一家慢或读不到只影响它自己那一行。
+  let loadSeq = 0
+  /** 查看没有被允许（或刚被收回）：已读到的内容收起来，换成去允许的入口。 */
+  function shut(e: unknown): boolean {
+    if (!unpermitted(e)) return false
+    loadSeq++
+    conns.value = []
+    phase.value = 'denied'
+    return true
+  }
+  async function readOne(serviceId: string, refresh: boolean, mine: number) {
+    let next: OpsConnection | undefined
     try {
-      const view = await call<OpsOverview>('kite_get_ops_overview', { includeCatalog: true, refresh: refresh || undefined })
-      conns.value = view.connections ?? []
-      catalog.value = view.catalog ?? catalog.value
-      phase.value = 'ready'
+      next = (await call<OpsOverview>('kite_get_ops_overview', { serviceId, refresh: refresh || undefined })).connections?.find((c) => c.serviceId === serviceId)
+    } catch { /* 下面按这一家读不到处理 */ }
+    if (mine !== loadSeq) return
+    conns.value = conns.value.map((c) => (c.serviceId === serviceId ? next ?? { ...c, pending: false, health: 'unreachable' as const, healthCode: undefined } : c))
+    if (sel.value === serviceId && showResources.value && !kindFilter.value) seedResources(cur.value)
+  }
+  /** own：只等这一家读完（改权限、资源操作）；listedNow：名称一列出来就调。 */
+  async function load(refresh = false, connectedCatalog?: string, own?: string, listedNow?: () => void) {
+    const mine = ++loadSeq
+    const settle = () => {
       if (showResources.value) { if (!kindFilter.value) seedResources(cur.value) } else void refreshTable()
-      if (connectedCatalog && conns.value.some((c) => c.catalogId === connectedCatalog && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied'))) {
-        toast(t('ops.line.boundResourcesUnavailable'))
-      }
-    } catch {
+    }
+    try {
+      const view = await call<OpsOverview>('kite_get_ops_overview', { probe: false, refresh: refresh || undefined })
+      if (mine !== loadSeq) return
+      const listed = view.connections ?? []
+      // 重读时先留着上次读到的状态、费用、资源；名称与权限以这次列出的为准。
+      conns.value = listed.map((c) => {
+        const old = c.pending ? conns.value.find((x) => x.serviceId === c.serviceId && !x.pending) : undefined
+        return old ? { ...old, name: c.name, policy: c.policy, writeMode: c.writeMode, policyEditable: c.policyEditable } : c
+      })
+      entries.value = view.entries ?? []
+      phase.value = 'ready'
+      settle()
+      const reads = new Map(listed.filter((c) => c.pending).map((c) => [c.serviceId, readOne(c.serviceId, refresh, mine)]))
+      listedNow?.()
+      await (own ? reads.get(own) : Promise.all(reads.values()))
+    } catch (e) {
+      if (mine !== loadSeq || shut(e)) return
+      // 上一轮在路上的结果会被丢掉，还没读到的行按没读到算。
+      conns.value = conns.value.map((c) => (c.pending ? { ...c, pending: false, health: 'unreachable' as const, healthCode: undefined } : c))
       if (phase.value !== 'ready') phase.value = 'failed'
+      else settle()
+    }
+    if (connectedCatalog && conns.value.some((c) => c.catalogId === connectedCatalog && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied'))) {
+      toast(t('ops.line.boundResourcesUnavailable'))
     }
   }
 
@@ -209,9 +248,21 @@ export function useOps(app: KiteApp) {
     try {
       return (await app.hostOpen(target, params ? clean(params) : undefined)).changed
     } catch (e) {
-      toast(errorText(e), { tone: 'bad' })
+      if (target === 'app.permissions') toast(errorText(e), { tone: 'bad' })
+      else await refused(e)
       return false
     }
+  }
+  /** 打开这个应用的权限；改了就从头读。 */
+  async function allow() {
+    if (!(await hostOpen('app.permissions'))) return
+    void loadPlugins()
+    await load(false, undefined, undefined, () => void take())
+  }
+  /** 没做成：应用还没被允许的带去允许，其余说原因。acted：被这家的权限挡住时，云鸢已经提示并给了「改权限」，不再说一遍。 */
+  async function refused(e: unknown, service?: string, acted = false) {
+    if (unpermitted(e)) await allow()
+    else if (!acted || codeOf(e) !== 'ops_not_allowed') toast(errorText(e, service), { tone: 'bad' })
   }
   /** 添加服务 / 连接 / 换凭据：宿主弹框走完后有改动就重读。 */
   async function connect(params: { catalogId?: string; replaceServiceId?: string; card?: string } = {}) {
@@ -233,7 +284,7 @@ export function useOps(app: KiteApp) {
       conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? { ...x, ...view, healthCode: view.healthCode, expiresAt: view.expiresAt, egress: view.egress } : x))
       if (!quiet) toast(view.health === 'ok' ? t('ops.test.ok', { name: c.name }) : t('ops.test.still', { name: c.name }))
     } catch (e) {
-      if (!quiet) toast(errorText(e, c.name), { tone: 'bad' })
+      if (!quiet) await refused(e, c.name)
     }
   }
   async function retryResources(c: OpsConnection) {
@@ -251,7 +302,7 @@ export function useOps(app: KiteApp) {
       conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? next : x))
       if (!kindFilter.value) seedResources(next)
     } catch (e) {
-      toast(errorText(e, c.name), { tone: 'bad' })
+      await refused(e, c.name)
     } finally {
       busy.value = ''
     }
@@ -265,7 +316,7 @@ export function useOps(app: KiteApp) {
   }
   const healthLine = computed(() => {
     const c = cur.value
-    if (!c || c.health === 'ok') return null
+    if (!c || c.pending || c.health === 'ok') return null
     if (c.health === 'partial' && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied')) {
       return { msg: t(c.resources.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), action: t('ops.line.retry'), run: () => void retryResources(c) }
     }
@@ -286,30 +337,11 @@ export function useOps(app: KiteApp) {
     const [msg, action, run] = text[opsConnectionIssue(c.health, c.healthCode)] ?? ['', '', () => {}]
     return { msg, action, run }
   })
-  const accountLine = (c: OpsConnection) => [c.account, c.scope === 'user' ? t('ops.scope.user') : t('ops.scope.team'), c.egress ? t('ops.via', { name: c.egress.machineName }) : t('ops.viaKite')].filter(Boolean).join(' · ')
+  const accountLine = (c: OpsConnection) => c.pending ? t('ops.loading') : [c.account, c.scope === 'user' ? t('ops.scope.user') : t('ops.scope.team'), c.egress ? t('ops.via', { name: c.egress.machineName }) : t('ops.viaKite')].filter(Boolean).join(' · ')
 
-  // ── 权限：连好之后改「允许智能体做什么」 ──
-  const policyOpen = ref(false)
-  const policyBusy = ref(false)
-  async function savePolicy(c: OpsConnection, policy: OpsPolicy) {
-    if (policyBusy.value) return
-    policyBusy.value = true
-    try {
-      const reply = await call<{ status: string; policyAdjustment?: OpsPolicyAdjustment }>('kite_set_ops_policy', { serviceId: c.serviceId, policy: plain(policy) })
-      if (reply.status === 'succeeded') {
-        toast(t('ops.policy.saved', { name: c.name }))
-        // 服务端把某一档夹回「需确认」时附了说明：再用一条浮层告诉用户。
-        if (reply.policyAdjustment) toast(lt(reply.policyAdjustment.message))
-      } else {
-        toast(t('ops.policy.pending'))
-      }
-      policyOpen.value = false
-      await load()
-    } catch (e) {
-      toast(errorText(e), { tone: 'bad' })
-    } finally {
-      policyBusy.value = false
-    }
+  /** 改「允许智能体做什么」：弹框与保存都在云鸢里，改了只重读这一家。 */
+  async function policy(c: OpsConnection) {
+    if (await hostOpen('ops.policy', { serviceId: c.serviceId })) await load(false, undefined, c.serviceId)
   }
 
   // ── 行上的动作 ──
@@ -320,10 +352,10 @@ export function useOps(app: KiteApp) {
       const result = await app.callTool(a.tool, plain(a.arguments))
       if (result.isError) throw failure(result)
       toast(t('ops.act.sent', { act: a.label, name: row.name }))
-      await load(true)
+      await load(true, undefined, cur.value?.serviceId)
       if (showResources.value) await refreshTable()
     } catch (e) {
-      toast(errorText(e, cur.value?.name), { tone: 'bad' })
+      await refused(e, cur.value?.name, true)
     } finally {
       busy.value = ''
     }
@@ -378,6 +410,10 @@ export function useOps(app: KiteApp) {
   // ── 地址承接：读一次、先从地址里抹掉，再做事 ──
   let pending: { path: string; query: Query } | null = null
   const INTAKE = ['service', 'tab', 'connect', 'card', 'terminal', 'server']
+  const until = (ready: () => boolean) => new Promise<void>((resolve) => {
+    if (ready()) return resolve()
+    const stop = watch(ready, (ok) => { if (ok) { stop(); resolve() } })
+  })
   async function take() {
     const route = pending
     if (!route || phase.value !== 'ready') return
@@ -389,8 +425,16 @@ export function useOps(app: KiteApp) {
     if (q.service && shown.value.some((c) => c.serviceId === q.service)) choose(q.service)
     if (q.tab === 'calls') pickTab('activity')
     else if (q.tab === 'resources' && cur.value && provides(cur.value, 'resources')) pickTab('resources')
-    if (q.connect) await routeConnect(q.connect, q.card ?? '')
-    if (q.terminal === 'open' && q.server) await terminalLink(q.server)
+    // 这两样要看那一家的状态和资源行，只等用得上的那一家。
+    if (q.connect) {
+      await until(() => !conns.value.some((c) => c.catalogId === q.connect && c.scope === 'user' && c.pending))
+      await routeConnect(q.connect, q.card ?? '')
+    }
+    if (q.terminal === 'open' && q.server) {
+      const chosen = sel.value
+      await until(() => !reading.value || shown.value.some((c) => c.resources?.rows?.some((r) => r.terminal?.serverId === q.server)))
+      await terminalLink(q.server, sel.value === chosen)
+    }
   }
   // 从「等你决定」里的「去连接」卡过来：这家还没有连接 → 开连接弹框；已有但没连好 → 换原连接的凭据；已连好 → 说一句并试连一次。
   async function routeConnect(catalogId: string, card: string) {
@@ -402,13 +446,14 @@ export function useOps(app: KiteApp) {
       void testConnection(mine, true)
     }
   }
-  async function terminalLink(serverId: string) {
+  /** mayChoose：等待期间用户没换过选中项，才替用户选到那台服务器所在的一家。 */
+  async function terminalLink(serverId: string, mayChoose: boolean) {
     const find = (rows: OpsResource[] | undefined) => rows?.find((r) => r.terminal?.serverId === serverId)
     let row = find(resRows.value)
     if (!row) {
       const c = shown.value.find((x) => find(x.resources?.rows))
       if (c) {
-        choose(c.serviceId)
+        if (mayChoose) choose(c.serviceId)
         row = find(c.resources?.rows)
       }
     }
@@ -425,18 +470,21 @@ export function useOps(app: KiteApp) {
     app.onRoute((route) => { pending = route; void take() })
     pending = app.route
     void loadPlugins()
-    await load()
-    const remembered = (init.viewState as { service?: string } | null)?.service
-    if (remembered && shown.value.some((c) => c.serviceId === remembered)) choose(remembered, false)
-    await take()
+    // 名称一列出来页面就能点了：记住的选中项和地址参数这时就接上，不等读完再改用户的选择。
+    await load(false, undefined, undefined, () => {
+      const remembered = (init.viewState as { service?: string } | null)?.service
+      if (remembered && shown.value.some((c) => c.serviceId === remembered)) choose(remembered, false)
+      void take()
+    })
+    void take() // 第一次读取被后一次顶掉时上面不会走到；处理过的参数不会再处理
   }
 
   return reactive({
-    conns, catalog, phase, busy, shown, notConnected, sel, cur, attention, unbilled, totals, healthName, attentionText,
+    conns, phase, busy, shown, sel, cur, attention, unbilled, reading, totals, healthName, attentionText,
     curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, resRows, resKinds, resStatus, kindsSeen, calls, loadingMore, tableFailed,
     isTeam, members, kindLabel, resourceTotal, resourceCounts, showResources, hasMore, rowCount,
-    healthLine, accountLine, policyOpen, policyBusy,
-    start, load, choose, pickTab, pickKind, refreshTable, more, connect, settings, runAction, canTerminal, openTerminal, canOpenDevice, openDevice, canRelease, release, savePolicy,
+    healthLine, accountLine,
+    start, load, choose, pickTab, pickKind, refreshTable, more, allow, refused, connect, settings, policy, runAction, canTerminal, openTerminal, canOpenDevice, openDevice, canRelease, release,
     terminalCount, terminalLabel, tip,
   })
 }

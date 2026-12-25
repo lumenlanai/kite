@@ -1287,6 +1287,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 					}
 				}
 				a.emitOpsSettlement(ctx, call.ID) // 结果无法确认也是结局，一样告诉发起的对话
+				a.warnFlowWake(ctx, call)
 			}
 		}
 	}

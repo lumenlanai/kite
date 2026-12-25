@@ -642,6 +642,40 @@ func TestTTYSpecArgv(t *testing.T) {
 	}
 }
 
+// 授权钩子接不接确认框只看系统与版本；读不出版本按不支持。
+func TestTTYSpecPermissionHookRegistration(t *testing.T) {
+	for _, tc := range []struct{ goos, version, signal string }{
+		{"linux", "2.1.357 (Claude Code)", "blocked"},
+		{"linux", "2.1.358 (Claude Code)\n", "permission"},
+		{"darwin", "2.2.0", "blocked"},
+		{"linux", "2.1.358-beta.1", "blocked"},
+		{"linux", "", "blocked"},
+		{"windows", "2.1.358 (Claude Code)", "blocked"},
+	} {
+		injection, err := completionInjectArgsWith("claude-code", "/bin/kite-daemon", "version-table", opencodeFeatures{},
+			tuiCompletionEffort{PermissionWait: permissionWaitEnabled(tc.goos, tc.version)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { releaseOwnerLock(injection.cleanupPath); _ = os.RemoveAll(injection.cleanupPath) })
+		var settings struct {
+			Hooks map[string][]struct {
+				Hooks []struct {
+					Command string `json:"command"`
+					Timeout int    `json:"timeout"`
+				} `json:"hooks"`
+			} `json:"hooks"`
+		}
+		if err := json.Unmarshal([]byte(injection.args[slices.Index(injection.args, "--settings")+1]), &settings); err != nil {
+			t.Fatal(err)
+		}
+		hook := settings.Hooks["PermissionRequest"][0].Hooks[0]
+		if !strings.Contains(hook.Command, "--signal") || !strings.Contains(hook.Command, tc.signal) || (hook.Timeout == 43260) != (tc.signal == "permission") {
+			t.Errorf("%s %q: %q timeout %d", tc.goos, tc.version, hook.Command, hook.Timeout)
+		}
+	}
+}
+
 // ── 机器级「各 agent 默认权限档」（permissionModes 表 + permissionArgs）─────────────────────
 
 // TestTTYSpecPermissionModes 全档位表映射：档→启动参数 / 注入环境逐一钉死（daemon 侧权威映射，

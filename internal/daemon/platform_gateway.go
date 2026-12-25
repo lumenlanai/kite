@@ -211,7 +211,7 @@ func (g *platformGateway) environment(base []string) ([]string, error) {
 	}
 	result := make([]string, 0, len(base)+2)
 	for _, entry := range base {
-		if !strings.HasPrefix(entry, "DEEPSEEK_API_KEY=") && !strings.HasPrefix(entry, "DEEPSEEK_BASE_URL=") {
+		if !strings.HasPrefix(entry, "DEEPSEEK_API_KEY=") && !strings.HasPrefix(entry, dshSavedKeyEnv+"=") && !strings.HasPrefix(entry, "DEEPSEEK_BASE_URL=") {
 			result = append(result, entry)
 		}
 	}

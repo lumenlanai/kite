@@ -574,10 +574,24 @@ func (s *botStore) insertRunLocked(ctx context.Context, tx *sql.Tx, b *botRow, r
 		return existing, false, err
 	}
 	if b.State != "enabled" {
-		if r.Source == "try" {
+		if r.Source != "try" {
+			return r, false, nil
+		}
+		// 用户自己暂停的只停触发，试跑照样能跑，本月上限照算；因上限停下的不能试跑。
+		if b.State != "paused" {
 			return r, false, errBotPaused
 		}
-		return r, false, nil
+		tz, err := s.timezoneLocked(ctx, tx, b.Owner)
+		if err != nil {
+			return r, false, err
+		}
+		month, err := s.monthLocked(ctx, tx, b.Owner, b.BotID, r.CreatedAt.In(tz).Format("2006-01"))
+		if err != nil {
+			return r, false, err
+		}
+		if botMonthLimit(b.Limits, month) {
+			return r, false, errBotOverLimit
+		}
 	}
 	if r.Event != "" && r.Event != "group_mention" && r.Source == "event" {
 		cutoff := r.CreatedAt.Add(-30 * time.Minute)

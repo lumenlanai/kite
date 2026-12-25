@@ -56,7 +56,10 @@ type Session struct {
 	DaemonTurnSeq uint64            `json:"daemonTurnSeq,omitempty"`
 	PhaseFailure  *wire.TurnFailure `json:"failure,omitempty"`
 	PhaseWaiting  bool              `json:"phaseWaiting"`
-	// PhaseAt 是 Phase / PhaseWaiting / BackgroundShells 三者最近一次变化的时刻（毫秒，同一会话严格递增）。
+	// TurnOpen：Phase 停在 ready / turn_failed，而对话记录里正有一轮在跑（不是经 relay 开的轮）。
+	// 只用于显示，不进任何发送 / 排队判断；只在内存里。
+	TurnOpen bool `json:"turnOpen,omitempty"`
+	// PhaseAt 是 Phase / PhaseWaiting / BackgroundShells / TurnOpen 最近一次变化的时刻（毫秒，同一会话严格递增）。
 	// session.phase 帧的 at 与快照的 phaseAt 取同一个值，网页据此比较帧与快照谁更新。
 	// 只在内存里：不进数据库列，relay 重启后装入时重置为装入时刻。
 	PhaseAt             int64      `json:"phaseAt,omitempty"`
@@ -1689,8 +1692,7 @@ func (s *SessionStore) doneDurableLocked(sessionID, code string, resumable bool)
 		// Preserve concurrently changed presentation fields (title/snapshot) while
 		// committing only the lifecycle fields owned by this operation.
 		snap.BackgroundShells = 0
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.Phase = snap.Phase
 		current.PhaseWaiting = snap.PhaseWaiting
@@ -1804,8 +1806,7 @@ func (s *SessionStore) reopen(sessionID string, legacy bool, keep *revivedRun, p
 	s.mu.Lock()
 	if current := s.sessions[sessionID]; current != nil {
 		snap.BackgroundShells = 0
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.Phase = snap.Phase
 		current.PhaseWaiting = snap.PhaseWaiting
@@ -1871,8 +1872,7 @@ func (s *SessionStore) DoneIfSuspendedDurable(sessionID, code string) (bool, err
 	if current := s.sessions[sessionID]; current != nil {
 		current.SyncState, current.syncObservedAtMs = "", 0
 		snap.BackgroundShells = 0
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.Phase = snap.Phase
 		current.PhaseWaiting, current.PhaseFailure = snap.PhaseWaiting, snap.PhaseFailure
@@ -1982,8 +1982,7 @@ func (s *SessionStore) Suspend(sessionID, code string) bool {
 	}
 	s.mu.Lock()
 	if current := s.sessions[sessionID]; current != nil {
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.SuspendedAt = snap.SuspendedAt
 		current.BackgroundShells = 0
@@ -2017,8 +2016,7 @@ func (s *SessionStore) Resume(sessionID string) (Session, bool) {
 	s.mu.Lock()
 	if current := s.sessions[sessionID]; current != nil {
 		snap.BackgroundShells = 0
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.SuspendedAt = snap.SuspendedAt
 		current.BackgroundShells = 0

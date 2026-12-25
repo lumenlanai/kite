@@ -14,7 +14,7 @@ import ChatModeText from './ChatModeText.vue'
 import type { ChatEntry } from './chatTypes'
 
 type Waiting = Extract<ChatEntry, { kind: 'waiting' }>
-const props = defineProps<{ entry: Waiting; agent: string; localState?: { pending?: string; failure?: string }; geekless?: boolean }>()
+const props = defineProps<{ entry: Waiting; agent: string; localState?: { pending?: string }; geekless?: boolean }>()
 const emit = defineEmits<{ pick: [index: number]; geek: []; update: [] }>()
 const words = computed(() => chatMessages[locale.value])
 const createdAt = new Date().toISOString()
@@ -38,9 +38,16 @@ const field = computed(() => (props.entry.waitKind === 'approval' ? parseToolFie
 // 在等确认、但这一框没法在这里答（没有题面、命令、参数和选项）：只说在等你、是哪个工具，请到终端处理。
 const unanswerable = computed(() => props.entry.waitKind === 'approval' && !props.entry.prompt && !props.entry.detail && !props.entry.options.length)
 const toolName = computed(() => props.entry.tool?.replace(/^mcp__/, '').split('__').join(' · '))
+// 授权钩子接住的文件与网络工具：题面直接说要做什么。
+const TOOL_ASK = {
+  Edit: 'waitChangeFile', Write: 'waitChangeFile', NotebookEdit: 'waitChangeFile',
+  Read: 'waitReadFile', WebFetch: 'waitOpenUrl', WebSearch: 'waitWebSearch',
+} as const
 const question = computed(() => {
   if (field.value) return words.value.toolFieldDownload
   if (unanswerable.value) return toolName.value ? interpolate(words.value.waitConfirmTool, { tool: toolName.value }) : words.value.waitConfirm
+  const asked = TOOL_ASK[(props.entry.tool ?? '') as keyof typeof TOOL_ASK]
+  if (asked) return words.value[asked]
   if (toolName.value) return interpolate(words.value.waitTool, { tool: toolName.value })
   return props.entry.prompt || (props.entry.waitKind === 'approval' ? words.value.waitRun : '')
 })
@@ -105,7 +112,6 @@ const local = computed<LocalDecisionHooks>(() => ({
         </div>
       </template>
     </DecisionCard>
-    <p v-if="entry.state === 'open' && localState?.failure" class="cwc-fail" data-testid="chat-waiting-failure" role="alert">{{ localState.failure }}</p>
     <p v-if="entry.state !== 'open'" class="cwc-done">
       <span class="cwc-check" :class="`cwc-check-${closedTone}`" data-testid="chat-waiting-closed-icon" :data-tone="closedTone" aria-hidden="true"></span>
       <span class="cwc-label" data-testid="chat-waiting-closed">{{ closedWord }}</span>
@@ -124,8 +130,6 @@ const local = computed<LocalDecisionHooks>(() => ({
 .cwc-field { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 0; font-size: 13px; }
 .cwc-field dt { color: var(--ink-2); }
 .cwc-field dd { margin: 0; min-width: 0; font: 12.5px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; word-break: break-all; }
-.cwc-fail { margin: 6px 0 0; font-size: 12.5px; color: var(--ink-2); }
-.cwc-fail::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--gold); vertical-align: 1px; }
 .cwc-detail { margin: 0; font-size: 13px; color: var(--ink-2); }
 .cwc-geek { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .cwc-geek p { margin: 0; font-size: 13px; color: var(--ink-2); }

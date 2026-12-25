@@ -1,6 +1,10 @@
 package wire
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/lumenlanai/kite/journey"
+)
 
 // ── vendor 单一真相源──────────────────────────────────
 //
@@ -100,6 +104,12 @@ var SupportedVendors = []VendorSpec{
 }
 
 // aliasToVendor 是 别名（含 Name / Vendor）→ 归一化厂商串 的查表（由 SupportedVendors 构建）。
+func init() {
+	for _, s := range SupportedVendors {
+		journey.RegisterAgents(s.Name)
+	}
+}
+
 var aliasToVendor = func() map[string]string {
 	m := make(map[string]string)
 	for _, s := range SupportedVendors {

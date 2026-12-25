@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,53 +39,10 @@ func (a *App) registerOpsRoutes(web *gin.RouterGroup) {
 	web.POST("/ops/calls/:id/reject", func(c *gin.Context) { a.postOpsAnswer(c, true) })
 }
 
-func (a *App) opsViews(ctx context.Context) []wire.OpsCatalogEntry {
-	a.addons.mu.RLock()
-	index := a.addons.catalog.index
-	a.addons.mu.RUnlock()
-	names := make(map[string]bool)
-	if index != nil {
-		for _, release := range index.Plugins {
-			names[release.Name] = true
-		}
-		for _, builtin := range index.Builtin {
-			names[builtin.Name] = true
-		}
-	}
-	for _, pin := range a.opsPins() {
-		names[pin.Name] = true
-	}
-	views := make([]wire.OpsCatalogEntry, 0, len(names))
-	_, cloud := a.mcpCredentialVault().(ext.OpsVaultBinding)
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	for _, name := range slices.Sorted(maps.Keys(names)) {
-		_, entry, err := a.opsCatalogCandidate(ctx, name)
-		if err != nil {
-			continue
-		}
-		view := wire.OpsCatalogEntry{
-			ID: entry.ID, Name: entry.Name, Blurb: entry.Blurb, Source: entry.Source,
-			AuthKind: entry.Auth.Kind, Fields: make([]wire.OpsCredField, 0, len(entry.Auth.Fields)),
-			Provides: entry.Provides, Help: entry.Auth.Help, CloudServers: cloud && entry.Standard["create_server"] != "",
-			Tools: make([]wire.OpsToolView, 0, len(entry.Tools)),
-		}
-		for _, field := range entry.Auth.Fields {
-			view.Fields = append(view.Fields, field.OpsCredField)
-		}
-		for _, tool := range entry.Tools {
-			if !tool.Internal {
-				view.Tools = append(view.Tools, wire.OpsToolView{Name: tool.Name, Label: tool.Label, Risk: tool.Risk})
-			}
-		}
-		views = append(views, view)
-	}
-	return views
-}
-
 func (a *App) getOpsCatalog(c *gin.Context) {
 	if _, ok := a.mcpWebActor(c, false); ok {
-		c.JSON(http.StatusOK, gin.H{"entries": a.opsViews(c.Request.Context())})
+		catalog := a.opsViews(c.Request.Context())
+		c.JSON(http.StatusOK, gin.H{"entries": catalog.entries, "partial": len(catalog.unknown) > 0})
 	}
 }
 
@@ -95,7 +51,7 @@ func (a *App) getOpsOverview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1", nil)
+	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1", nil, opsPick{names: c.Query("probe") == "false"})
 	writeOpsReply(c, value, err)
 }
 
@@ -612,6 +568,8 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 			Scope          string `json:"scope"`
 			Refresh        bool   `json:"refresh"`
 			IncludeCatalog bool   `json:"includeCatalog"`
+			Probe          *bool  `json:"probe"`
+			ServiceID      string `json:"serviceId"`
 		}
 		if len(raw) == 0 || string(raw) == "null" {
 			raw = json.RawMessage(`{}`)
@@ -619,11 +577,28 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		if decodeActionArguments(raw, &input) != nil {
 			return nil, bad
 		}
-		view, err := a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who)
-		if err == nil && input.IncludeCatalog {
-			view.Catalog = a.opsViews(ctx)
+		pick := opsPick{only: input.ServiceID, names: input.Probe != nil && !*input.Probe}
+		if !input.IncludeCatalog {
+			return a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who, pick)
 		}
-		return view, err
+		read := make(chan opsCatalog, 1)
+		go func() { read <- a.opsViews(ctx) }()
+		view, err := a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who, pick)
+		catalog := <-read
+		if err != nil {
+			return view, err
+		}
+		var connected []wire.OpsCatalogEntry
+		for _, connection := range view.Connections {
+			if svc, err := a.mcp.store.getService(ctx, connection.ServiceID); err == nil {
+				if entry, found := a.opsCatalogEntryFor(ctx, svc); found {
+					connected = append(connected, a.opsCatalogView(entry))
+				}
+			}
+		}
+		catalog = catalog.withConnected(connected)
+		view.Catalog, view.CatalogPartial = catalog.entries, len(catalog.unknown) > 0
+		return view, nil
 	case sessiontools.TestOpsConnection:
 		var input struct {
 			ServiceID string `json:"serviceId"`

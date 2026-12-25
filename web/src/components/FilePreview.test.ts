@@ -215,6 +215,17 @@ describe('C3 打不开的落文件卡', () => {
     await card.get('[data-testid="preview-fallback-download"]').trigger('click')
     expect(download).toHaveBeenCalledTimes(1)
   }, SLOW)
+
+  it.each([
+    ['file_storage_not_configured', '这个站点还没配置文件存储，管理员配好后才能预览。', []],
+    ['file_transfer_unavailable', '暂时没取到这个文件，请稍后重试。', ['重试']],
+  ])('%s', async (error, text, buttons) => {
+    serve({ reqId: 'r', machineId: 'm1', status: 'error', error } as FileReadResponse)
+    const w = mountPreview('说明.md', vi.fn())
+    await settle(() => expect(w.find('[data-testid="preview-fallback"]').exists()).toBe(true))
+    expect(w.get('[data-testid="preview-fallback-text"]').text()).toBe(text)
+    expect(w.findAll('[data-testid="preview-fallback"] button').map((x) => x.text())).toEqual(buttons)
+  })
 })
 
 describe('安全 T6', () => {

@@ -52,7 +52,7 @@ func TestFlowPreapproval(t *testing.T) {
 
 	hourly, disk, deletes := int64(20), "0.097", ""
 	var sent []string
-	var bootError string
+	var bootError, attached string
 	var onBoot func()
 	saved, version := 0, 0
 	vendor := func(tool string, request []byte) any {
@@ -65,7 +65,7 @@ func TestFlowPreapproval(t *testing.T) {
 					Traffic:    &wire.OpsQuoteTraffic{UnitPerGB: wire.Money{AmountMinor: 50, Currency: "CNY"}, BandwidthMbps: 3}},
 				"serverQuote": gin.H{"prices": gin.H{"currency": "CNY", "diskPerHour": json.Number(disk)}}}
 		case "plan_drop":
-			data = gin.H{"summary": wire.LocalText{EN: "Release"}, "deletes": json.RawMessage(deletes), "deleteGroups": slices.DeleteFunc([]string{"sg-old"}, func(id string) bool { return !strings.Contains(deletes, id) })}
+			data = gin.H{"summary": wire.LocalText{EN: "Release"}, "deletes": json.RawMessage(deletes), "attached": attached, "deleteGroups": slices.DeleteFunc([]string{"sg-old"}, func(id string) bool { return !strings.Contains(deletes, id) })}
 		case "report":
 			data = gin.H{"created": []flowCreated{{Kind: "server", ID: "i-old"}}}
 		case "boot":
@@ -195,6 +195,21 @@ func TestFlowPreapproval(t *testing.T) {
 	mcpCheck.True(t, strings.Contains(logged, "quota exceeded") && !strings.Contains(logged, "CANARY"), logged)
 	bootError = ""
 
+	// A reused group the plugin also names elsewhere could still be deleted.
+	id = start(first, remove)
+	deletes, attached = `[{"kind":"server","name":"new","id":"i-1"},{"kind":"security_group","name":"reused","id":"sg-old"}]`, "sg-old"
+	stops("a kept group named twice", id, "drop", wire.FlowReasonTargetNotOwned, "boot")
+	attached = ""
+
+	// Stopping takes back what was made, through the same checks.
+	id = start(first, remove)
+	onBoot = func() { control(id, wire.FlowActionPause) }
+	drive(id)
+	control(id, wire.FlowActionStop)
+	_, steps = drive(id)
+	mcpCheck.Equal(t, wire.FlowStepDone, flowTestRow(steps, "sweep").State)
+	mcpCheck.Equal(t, []string{"boot", "drop"}, sent)
+
 	// A plugin updated since the confirmation: the step gets a card of its own.
 	upgrade := func() {
 		version++
@@ -248,6 +263,15 @@ func TestFlowPreapproval(t *testing.T) {
 	post("/v1/decisions/"+decision+"/answer", gin.H{"answer": "confirm"}, &gin.H{})
 	hourly = 40
 	stops("dearer after consent", id, "boot", wire.FlowReasonOverBudget)
+
+	// A card nobody answered in time is heard of at once, like a refusal.
+	id, asked, _ = asking()
+	_, err = app.sqlDB().ExecContext(ctx, "UPDATE ops_calls SET expires_at_ms=1 WHERE id=?", asked.ID)
+	mcpCheck.NoError(t, err)
+	app.sweepOpsCalls(ctx, time.Now())
+	run, _ := drive(id)
+	mcpCheck.Equal(t, []string{wire.FlowRunPaused, wire.FlowReasonStepFailed}, []string{run.State, run.Code}, "an expired card")
+	mcpCheck.Len(t, sent, 0)
 
 	id, asked, _ = asking()
 	control(id, wire.FlowActionStop)

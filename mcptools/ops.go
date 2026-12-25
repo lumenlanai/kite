@@ -44,6 +44,8 @@ func OpsTools() []Tool {
 	overview := def(GetOpsOverview, agenttext.T(agenttext.ZH, "tool.get_ops_overview.desc", nil), true, []string{"scope"}, nil)
 	overview.InputSchema["properties"].(map[string]any)["refresh"] = map[string]any{"type": "boolean"}
 	overview.InputSchema["properties"].(map[string]any)["includeCatalog"] = map[string]any{"type": "boolean"}
+	overview.InputSchema["properties"].(map[string]any)["probe"] = map[string]any{"type": "boolean"}
+	overview.InputSchema["properties"].(map[string]any)["serviceId"] = map[string]any{"type": "string"}
 	cards := def(ListPluginCards, agenttext.T(agenttext.ZH, "tool.list_plugin_cards.desc", nil), true, []string{"installId", "position"}, []string{"installId", "position"})
 	cards.InputSchema["properties"].(map[string]any)["position"] = map[string]any{"type": "string", "enum": []string{"plugin_detail", "ops_connection"}}
 	return []Tool{

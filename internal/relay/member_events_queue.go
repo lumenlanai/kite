@@ -553,6 +553,14 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 		case sessiontools.EventSessionResumed:
 			stateKey = "notice.member.state.resumed"
 		case sessiontools.EventSessionStatus:
+			if text("source") == turnErrorSource {
+				if reason := turnErrorReason(loc, text("summary"), text("code")); reason != "" {
+					state = agenttext.T(loc, "notice.member.state.turn_failed_reason", agenttext.P{"reason": reason})
+				} else {
+					state = agenttext.T(loc, "notice.member.state.turn_failed", nil)
+				}
+				break
+			}
 			selfReported = true
 			switch text("state") {
 			case sessiontools.StatusDelivered:
@@ -571,6 +579,13 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 				state = agenttext.T(loc, "notice.member.state.ruling_return_failed", agenttext.P{"code": text("code")})
 			}
 			// 恢复时带的话送到哪一步了：这是云鸢自己发的，不是它给用户的进展，要单独说清楚。
+			if text("noticeKind") == permissionNoticeLost {
+				key := "notice.member.state.permission_notice_lost"
+				if text("reason") == permissionNoticeReverted {
+					key = "notice.member.state.permission_notice_lost_reverted"
+				}
+				state = agenttext.T(loc, key, nil)
+			}
 			if text("noticeKind") == "resume_text" {
 				state = resumeTextNoticeLine(loc, text("state"), text("code"))
 			}
@@ -743,15 +758,15 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			}
 			continue
 		}
-		if !memberPrefsAllow(prefs, row.Event.Kind) && eventDetail(row.Event)[memberTimerExhaustedExtra] == nil {
+		if !memberRowAllowed(prefs, row.Event) {
 			if err := a.markMemberNotice(ctx, row, "disabled"); err != nil {
 				return err
 			}
 			continue
 		}
 		a.memberQueue.noteState(row.Member, row.Event.Cursor, "pending")
-		// 合并去抖：不需要派发者马上处理的，等这阵动静静下来 3 秒再送，并成一条。
-		if !actionHost && class != sessiontools.ClassDispatcher && !row.Event.CreatedAt.IsZero() && time.Since(row.Event.CreatedAt) < memberNoticeDebounce {
+		// 合并去抖：不需要派发者马上处理的静 3 秒并成一条；报错停下对谁都先静，打断成员时新一轮稍后才开，立刻送会误报。
+		if (isTurnErrorEvent(row.Event) || !actionHost && class != sessiontools.ClassDispatcher) && !row.Event.CreatedAt.IsZero() && time.Since(row.Event.CreatedAt) < memberNoticeDebounce {
 			a.hnTrace(row, "skip_debounce")
 			continue
 		}
@@ -1136,6 +1151,14 @@ func (q *memberNoticeQueue) noteAttemptLocked(recipient, status string) {
 	default:
 		delete(q.retry, recipient)
 	}
+}
+
+func isTurnErrorEvent(ev AgentEvent) bool { return eventDetail(ev)["source"] == turnErrorSource }
+
+// memberRowAllowed：这一行按行动的通知设置送不送。报错停下也是一轮结束，「一轮结束」「状态声明」任一开着就送。
+func memberRowAllowed(p memberEventPrefs, ev AgentEvent) bool {
+	return memberPrefsAllow(p, ev.Kind) || eventDetail(ev)[memberTimerExhaustedExtra] != nil ||
+		isTurnErrorEvent(ev) && memberPrefsAllow(p, sessiontools.EventSessionIdle)
 }
 
 // memberPrefsAllow：任务设置里勾掉的类型不推；设置早于某个类型出现时（例如 的 session.status），

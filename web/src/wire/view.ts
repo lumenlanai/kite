@@ -240,6 +240,8 @@ export interface Machine {
   launcherRecovery?: { reason?: string; vanishedVersion?: string; evidence?: string }
   upgradeStatus?: string
   upgradeDetail?: string // 升级失败 / 回滚的简要原因（tooltip 展示）
+  upgradeFailure?: 'download' | 'verify' | 'permission' | 'selfcheck' | 'other' // upgradeStatus=failed 时的原因类别
+  upgradeRetryAt?: string // 下一次自动重试的时间
   // 该机有更新在等它空下来时的目标版本（relay 按「当前版本 vs 机群目标」现算）。
   // 空=没有待落地的更新。机群树据它显示「有更新在等」徽标 + 「现在更新」入口——此前避让全程静默，
   // 一台一直有会话在跑的机器会被一版版跳过，用户只看到一个旧版本号、不知道更新在等它。
@@ -366,7 +368,9 @@ export interface Session {
   phase?: SessionPhaseValue
   runId?: string
   phaseWaiting?: boolean
-  /** phase / phaseWaiting / backgroundShells 最近一次变化的时刻（毫秒，relay 权威）；session.phase 帧的 at 取同一个值，网页据此比较帧与快照谁更新。旧数据没有。 */
+  /** 阶段停在 ready / turn_failed，而对话记录里正有一轮在跑（不是经服务端开的轮）。只用于显示。 */
+  turnOpen?: boolean
+  /** phase / phaseWaiting / backgroundShells / turnOpen 最近一次变化的时刻（毫秒，relay 权威）；session.phase 帧的 at 取同一个值，网页据此比较帧与快照谁更新。旧数据没有。 */
   phaseAt?: number
   generation?: string
   failure?: TurnFailure

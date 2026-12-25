@@ -337,6 +337,8 @@ type Machine struct {
 	// web 机群视图琥珀徽标提示 + 指引检查重复安装。平静后干净接入时撤。
 	DualInstanceSuspect bool        `json:"dualInstanceSuspect,omitempty"`
 	UpgradeDetail       string      `json:"upgradeDetail,omitempty"`
+	UpgradeFailure      string      `json:"upgradeFailure,omitempty"` // while "failed": download, verify, permission, selfcheck or other
+	UpgradeRetryAt      *time.Time  `json:"upgradeRetryAt,omitempty"` // when it is tried again by itself, if it is
 	Workspace           string      `json:"workspace,omitempty"`
 	Agents              []AgentInfo `json:"agents"`
 	CustomAgentsRev     *int64      `json:"customAgentsRev,omitempty"`
@@ -418,6 +420,9 @@ type Machine struct {
 	// SharedFrom —— 该机经分享 grant 对 grantee 可见时的来源标记（徽标「来自 138****8888」）。
 	// per-actor 视图字段（同 Owned）；owner 看自己机器 → nil。
 	SharedFrom *ShareFrom `json:"sharedFrom,omitempty"`
+
+	// upgradeRetryTarget is the version UpgradeRetryAt was worked out for.
+	upgradeRetryTarget string
 }
 
 // ShareFrom 是被分享机器对 grantee 的来源徽标信息。
@@ -513,6 +518,9 @@ type Registry struct {
 	now             func() time.Time
 	repo            MachineRepo
 	log             *zap.Logger
+	// retryStopped, when set, hides a retry time that will not happen. It is
+	// called without the registry lock.
+	retryStopped func(machineID, target string) bool
 	// onRemoved 在一台机器被永久移除后调用（App 装配：清掉它的用途引用）。nil = 无。
 	onRemoved func(id string)
 }
@@ -876,7 +884,7 @@ func (r *Registry) SetUpgradeStatus(id, status, detail string) {
 	defer r.mu.Unlock()
 	if m, ok := r.machines[id]; ok {
 		if status != "" {
-			m.UpgradeStatus = status
+			m.UpgradeStatus, m.UpgradeFailure, m.UpgradeRetryAt = status, "", nil
 		}
 		m.UpgradeDetail = detail
 	}
@@ -887,6 +895,26 @@ func (r *Registry) clearUpgradeStatus(id, detail string) {
 	defer r.mu.Unlock()
 	if m, ok := r.machines[id]; ok {
 		m.UpgradeStatus, m.UpgradeDetail = "", detail
+		m.UpgradeFailure, m.UpgradeRetryAt = "", nil
+	}
+}
+
+// setUpgradeFailed records an update that did not go through. A report that only
+// says it waits to try again keeps the cause reported before it.
+func (r *Registry) setUpgradeFailed(id, detail, cause string, waiting bool, target string, retryAt time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, ok := r.machines[id]
+	if !ok {
+		return
+	}
+	if waiting && m.UpgradeFailure != "" {
+		cause = m.UpgradeFailure
+	}
+	m.UpgradeStatus, m.UpgradeDetail, m.UpgradeFailure, m.UpgradeRetryAt = "failed", detail, cause, nil
+	if !retryAt.IsZero() {
+		at := retryAt.UTC()
+		m.UpgradeRetryAt, m.upgradeRetryTarget = &at, target
 	}
 }
 
@@ -1182,6 +1210,12 @@ func (r *Registry) SweepStaleExcept(timeout time.Duration, keep func(string) boo
 
 // Get 返回某机的快照副本。
 func (r *Registry) Get(id string) (Machine, bool) {
+	m, ok := r.stored(id)
+	r.dropStoppedRetry(&m)
+	return m, ok
+}
+
+func (r *Registry) stored(id string) (Machine, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	m, ok := r.machines[id]
@@ -1193,6 +1227,20 @@ func (r *Registry) Get(id string) (Machine, bool) {
 
 // List 返回全部机器快照，按 ID 稳定排序（盯盘对齐）。
 func (r *Registry) List() []Machine {
+	out := r.storedList()
+	for i := range out {
+		r.dropStoppedRetry(&out[i])
+	}
+	return out
+}
+
+func (r *Registry) dropStoppedRetry(m *Machine) {
+	if m.UpgradeRetryAt != nil && r.retryStopped != nil && r.retryStopped(m.ID, m.upgradeRetryTarget) {
+		m.UpgradeRetryAt = nil
+	}
+}
+
+func (r *Registry) storedList() []Machine {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]Machine, 0, len(r.machines))

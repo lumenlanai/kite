@@ -77,6 +77,13 @@ it('设备卡片打开终端三态', async () => {
   expect(cards()).toHaveLength(6)
   // 候选版的后缀也写出来，不裁成正式版的样子。
   expect(card('ok').get('.dv-foot > span').text()).toBe('v0.53.0-rc2')
+  // 更新没成功：写明原因和什么时候再试，不再停在「升级中」。
+  Object.assign(fleet.machines[0]!, { upgradeStatus: 'failed', upgradeFailure: 'download', upgradeRetryAt: '2026-12-25T06:00:00Z' })
+  await card('ok').trigger('click')
+  await flushPromises()
+  expect(w.get('[data-testid="dev-aside-update-note"]').text()).toMatch(/更新失败：新版本没下载下来。.+自动重试/)
+  Object.assign(fleet.machines[0]!, { upgradeStatus: '', upgradeFailure: undefined, upgradeRetryAt: undefined })
+  await flushPromises()
   // 不可点的标签不带 tabindex（先断言有这样的标签，防止断言落空）
   const dead = w.findAll('.otg-tag[aria-hidden="true"]')
   expect(dead.length).toBeGreaterThan(0)
