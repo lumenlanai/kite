@@ -278,7 +278,7 @@ func (w *watchService) settleWakeAfter(ctx context.Context, wk wakeRow, state st
 		w.timerWakeSettled(ctx, wk, state)
 		return
 	}
-	if state == wakeSkipped {
+	if state == wakeSkipped && wk.Kind != watchWakeKindFlow {
 		w.clearedCheck(wk.Owner, wk.SessionID)
 	}
 }
