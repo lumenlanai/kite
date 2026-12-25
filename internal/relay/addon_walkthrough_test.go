@@ -1022,7 +1022,7 @@ func testFlowWalkthrough(t *testing.T) {
 		Scope: "user", IdempotencyKey: "walk", Fields: map[string]string{"token": "flow-fixture"}})
 	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 	awaitAddonActive(t, app, awaitNamedAddon(t, app, "user-alice", "example").ID)
-	state, unit, down := "ready", int64(200), false
+	state, unit, down, lag := "ready", int64(200), false, false
 	var booted gin.H
 	record, points := "", []any{}
 	flowTestVendor(app, func(tool string, args gin.H, _ []byte) any {
@@ -1040,6 +1040,9 @@ func testFlowWalkthrough(t *testing.T) {
 			}
 			record, _ = args["value"].(string)
 		case "get_record":
+			if lag {
+				return gin.H{"value": ""} // the change has not spread yet
+			}
 			return gin.H{"value": record}
 		case "create_server":
 			booted = args
@@ -1156,8 +1159,11 @@ func testFlowWalkthrough(t *testing.T) {
 		clock.pass(used)
 		spent = read(id).SpentEstimate.AmountMinor
 		use(sessiontools.ControlFlowRun, gin.H{"runId": id, "action": wire.FlowActionEndHold, "expectedRev": held.Rev}, &gin.H{})
+		lag = true // held in the cleanup, where it can be read
+		flowTickOnce(t, app)
 		closing := read(id)
 		mcpCheck.Equal(t, []string{wire.FlowRunFinishing, "", ""}, []string{closing.State, closing.Address, closing.Current.Address})
+		lag = false
 		done := advance(id, ended(wire.FlowRunSucceeded))
 		clock.pass(time.Hour)
 		mcpCheck.Equal(t, done.SpentEstimate, read(id).SpentEstimate, "a released server costs no more")
