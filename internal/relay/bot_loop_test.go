@@ -304,7 +304,7 @@ func TestBotRunStateFlow(t *testing.T) {
 	if err := groupAwaitFrame(t, page, wire.TypeBotEvent).Decode(&pushed); err != nil {
 		t.Fatal(err)
 	}
-	if got := pushed.Bot; got == nil || !got.MachineOnline || got.MonthUSDMicros != 91300 || !got.CostReported || got.LastRun == nil || got.LastRun.RunID != id {
+	if got := pushed.Bot; got == nil || !got.MachineOnline || got.MonthUSDMicros != 91300 || !got.CostReported || got.LastRun == nil || spent.LastRun == nil || *got.LastRun != *spent.LastRun {
 		t.Fatalf("pushed automation = %+v", got)
 	}
 	path := "/v1/bots/" + b.BotID + "/runs"
