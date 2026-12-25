@@ -30,9 +30,10 @@ func TestFlowPreapproval(t *testing.T) {
 	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
 	clock := &flowTestClock{}
 	clock.use(app)
+	tools := flowPreapprovalTools
 	serve := func(version string) {
 		serveSignedAddonFixture(t, app, "official", version, flowDefinitionConnect, addonFixtureOptions{category: "ops", protocol: "1.3",
-			tools: flowPreapprovalTools, assets: map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Mosaic\n")}})
+			tools: tools, assets: map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Mosaic\n")}})
 	}
 	serve("1.0.0")
 	web := relaytestHTTP(router, "alice")
@@ -51,6 +52,7 @@ func TestFlowPreapproval(t *testing.T) {
 
 	hourly, disk, deletes := int64(20), "0.097", ""
 	var sent []string
+	var bootError string
 	var onBoot func()
 	saved, version := 0, 0
 	vendor := func(tool string, request []byte) any {
@@ -71,6 +73,9 @@ func TestFlowPreapproval(t *testing.T) {
 			data = gin.H{"id": "i-1", "created": []flowCreated{{"server", "i-1"}, {"disk", "d-1"}}}
 			if onBoot != nil {
 				onBoot()
+			}
+			if bootError != "" {
+				return bootError
 			}
 		case "drop":
 			sent = append(sent, "drop")
@@ -181,6 +186,15 @@ func TestFlowPreapproval(t *testing.T) {
 	deletes = `[{"kind":"server","name":"old","id":"i-old"}]`
 	stops("a reading tool claiming a machine", id, "drop", wire.FlowReasonTargetNotOwned, "boot")
 
+	// What a tool says went wrong is in the run's log, without its secrets.
+	id = start(first, remove)
+	bootError = "quota exceeded, key ghp_CANARY0123456789abcdefghijklmnopqrstuv"
+	drive(id)
+	var logged string
+	mcpCheck.NoError(t, app.sqlDB().QueryRowContext(ctx, "SELECT text FROM app_flow_run_events WHERE run_id=? AND level='output'", id).Scan(&logged))
+	mcpCheck.True(t, strings.Contains(logged, "quota exceeded") && !strings.Contains(logged, "CANARY"), logged)
+	bootError = ""
+
 	// A plugin updated since the confirmation: the step gets a card of its own.
 	upgrade := func() {
 		version++
@@ -256,4 +270,10 @@ func TestFlowPreapproval(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusOK, confirm(asked))
 	deletes = "[" + mine + `{"kind":"disk","name":"sys","id":"d-1"}]`
 	stops("one more deletion than the card showed", id, "drop", wire.FlowReasonTargetNotOwned, "boot")
+
+	// A timed step whose tool no longer counts as spending is not sent at all.
+	id = start(first, remove)
+	tools = strings.Replace(tools, `"boot":{"risk":"cost"`, `"boot":{"risk":"write"`, 1)
+	upgrade()
+	stops("no longer a spending tool", id, "boot", wire.FlowReasonPluginChanged)
 }

@@ -1,15 +1,18 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"math/big"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/flows"
+	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -209,6 +212,12 @@ func (f flowPlugins) prepare(ctx context.Context, run flowRun, frozen flowFrozen
 	if p.target, code, err = f.target(ctx, run.Owner, *step.Tool, held); code != "" || err != nil {
 		return none, code, err
 	}
+	// A step held to a price or a time is only protected while its tool is
+	// still one that spends.
+	spends := step.Tool.Cap != nil || step.Tool.MaxMinutes > 0 || held.Risk == "cost"
+	if spends && opsRisk(p.target.tool) != "cost" {
+		return none, wire.FlowReasonPluginChanged, nil
+	}
 	// The same frozen values and earlier results as when the call was recorded.
 	unfilled, err := flowStepArgs(held, frozen.Plan.Inputs, steps, "")
 	if err != nil || opsDigest(unfilled) != p.call.ArgsSHA {
@@ -222,6 +231,10 @@ func (f flowPlugins) prepare(ctx context.Context, run flowRun, frozen flowFrozen
 	args, err := flowStepArgs(held, frozen.Plan.Inputs, steps, releaseAt)
 	if err != nil {
 		return none, wire.FlowReasonStepFailed, nil
+	}
+	// Nothing timed is made without the time it is taken back at.
+	if step.Tool.MaxMinutes > 0 && bytes.Equal(args, unfilled) {
+		return none, wire.FlowReasonDependencyBlocked, nil
 	}
 	if code, err := p.consented(); code != "" || err != nil {
 		return none, code, err
@@ -247,7 +260,7 @@ func (f flowPlugins) prepare(ctx context.Context, run flowRun, frozen flowFrozen
 		return none, "", err
 	}
 	return flowSend{previewHash: p.shown.PreviewHash, preview: p.call.Preview, argsCT: sealed.ArgsCT, releaseAt: release,
-		ask: ask, send: f.sender(p.call, p.target, args)}, "", nil
+		ask: ask, send: f.sender(p.call, p.row.StepID, p.target, args)}, "", nil
 }
 
 // consented reads the card of a step that was asked about on its own.
@@ -453,7 +466,7 @@ func flowWithout(raw json.RawMessage, ids map[string]bool) (json.RawMessage, err
 
 // sender sends the checked call and records what came of it. It is run once,
 // after the call was marked as running.
-func (f flowPlugins) sender(call opsCall, target flowTool, args json.RawMessage) func(context.Context, int64) error {
+func (f flowPlugins) sender(call opsCall, stepID string, target flowTool, args json.RawMessage) func(context.Context, int64) error {
 	return func(ctx context.Context, sentAt int64) error {
 		call.Status, call.FlowSentAt = "running", sentAt
 		var raw json.RawMessage
@@ -463,6 +476,8 @@ func (f flowPlugins) sender(call opsCall, target flowTool, args json.RawMessage)
 		} else {
 			raw, callErr = f.a.runOpsTool(ctx, call, target.service, target.tool, args, false)
 		}
+		// Before the result, so what tells of the failure can quote it.
+		f.a.logFlowToolError(context.WithoutCancel(ctx), call.FlowRunID, stepID, raw, callErr)
 		var err error
 		for try := range flowSettleTries {
 			// The answer exists only here: a failed write is tried again.
@@ -472,6 +487,41 @@ func (f flowPlugins) sender(call opsCall, target flowTool, args json.RawMessage)
 			time.Sleep(time.Duration(try+1) * flowSettleWait)
 		}
 		return err
+	}
+}
+
+// logFlowToolError keeps what the tool said went wrong in the run's log. The
+// call's own record does not depend on it.
+func (a *App) logFlowToolError(ctx context.Context, runID, stepID string, raw json.RawMessage, callErr error) {
+	var body struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		Structured json.RawMessage `json:"structuredContent"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	var said []string
+	if body.IsError {
+		for _, part := range body.Content {
+			said = append(said, part.Text)
+		}
+		if strings.Join(said, "") == "" {
+			said = []string{string(body.Structured)}
+		}
+	} else if callErr != nil {
+		said = []string{callErr.Error()}
+	}
+	text := strings.TrimSpace(strings.Join(said, "\n"))
+	if text == "" {
+		return
+	}
+	err := a.flowStore().update(ctx, runID, a.flowNow(), func(t *flowTx) error {
+		t.events = append(t.events, wire.FlowEvent{StepID: stepID, Level: flowLogOutput, Text: flowOutputEnd(redact.String(text))})
+		return nil
+	})
+	if err != nil {
+		a.warnFlow("A flow tool's error was not logged", runID, err)
 	}
 }
 

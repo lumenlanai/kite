@@ -63,8 +63,11 @@ func flowTestVendor(app *App, answer func(tool string, request []byte) any) {
 			req.Body = io.NopCloser(bytes.NewReader(raw))
 			return prior.RoundTrip(req)
 		}
-		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1,
-			"result": gin.H{"content": []gin.H{}, "structuredContent": answer(in.Params.Name, raw)}})
+		reply := gin.H{"content": []gin.H{}, "structuredContent": answer(in.Params.Name, raw)}
+		if said, ok := reply["structuredContent"].(string); ok { // the tool reports an error
+			reply = gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": said}}}
+		}
+		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": reply})
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
 			Header: http.Header{"Content-Type": {"application/json"}}}, err
 	})
