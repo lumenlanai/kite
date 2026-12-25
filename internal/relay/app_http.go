@@ -351,6 +351,12 @@ func (a *App) postAppCall(c *gin.Context) {
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: "plugin_dependency_unavailable"})
 		return
 	}
+	if target.permission != "" {
+		if err := a.checkAppPermission(ctx, actor, identity, req.Name, target.permission); err != nil {
+			c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: mcpFailureCode(err), Result: appFailureResult(err)})
+			return
+		}
+	}
 	if target.core {
 		raw, code, err := a.runAppCoreCall(ctx, actor, identity, req.Name, args)
 		if err != nil {

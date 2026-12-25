@@ -23,28 +23,9 @@ import (
 type appIdentity struct {
 	installID string
 	name      string
-	builtin   bool
 	source    wire.PluginSource
 	// view is the application view a call came from, for the audit.
 	view string
-}
-
-var appCoreTools = map[string]bool{
-	sessiontools.GetOpsOverview:     true,
-	sessiontools.ListOpsResources:   true,
-	sessiontools.ListOpsTools:       true,
-	sessiontools.ListOpsCalls:       true,
-	sessiontools.GetOpsCall:         true,
-	sessiontools.ListOpsCredentials: true,
-	sessiontools.SetOpsPolicy:       true,
-	sessiontools.TestOpsConnection:  true,
-	sessiontools.ListPluginCards:    true,
-	sessiontools.ListPlugins:        true,
-	sessiontools.GetPlugin:          true,
-	"kite_list_servers":             true,
-	"kite_get_server":               true,
-	sessiontools.GetAppData:         true,
-	sessiontools.SetAppData:         true,
 }
 
 // appSelfTools only ever touch the calling application itself, so an
@@ -107,27 +88,20 @@ func (r *appRateLimiter) allow(key string, limit int, window time.Duration, now 
 	return true
 }
 
-func (a *App) validateAddonAppManifest(m *addon.Manifest, source wire.PluginSource) error {
+// validateAddonAppManifest holds every source to the same rule: uses names the
+// app's own tools and the ones about itself. What reaches further is asked for
+// in permissions; LegacyOpsUse is how earlier protocols asked.
+func (a *App) validateAddonAppManifest(m *addon.Manifest) error {
 	if m == nil || m.App == nil {
 		return nil
 	}
-	if source != "builtin" {
-		for _, selector := range m.App.Uses {
-			if name, ok := strings.CutPrefix(selector, "kite:"); selector == "self:*" || ok && appSelfTools[appCoreToolName(name)] {
-				continue
-			}
-			if strings.HasPrefix(selector, "kite:") || strings.HasPrefix(selector, "category:") {
-				return addonProblem{Code: "plugin_app_uses_forbidden"}
-			}
-			tool, found := m.Tools[selector]
-			if !found || tool.Internal {
-				return addonProblem{Code: "plugin_app_uses_forbidden"}
-			}
-		}
-		return nil
-	}
 	for _, selector := range m.App.Uses {
-		if name, ok := strings.CutPrefix(selector, "kite:"); ok && !appCoreTools[appCoreToolName(name)] {
+		name, core := strings.CutPrefix(selector, "kite:")
+		if selector == "self:*" || core && appSelfTools[appCoreToolName(name)] || m.LegacyOpsUse(selector) {
+			continue
+		}
+		tool, found := m.Tools[selector]
+		if core || strings.HasPrefix(selector, "category:") || !found || tool.Internal {
 			return addonProblem{Code: "plugin_app_uses_forbidden", Field: "app.uses"}
 		}
 	}
@@ -140,6 +114,9 @@ type appToolTarget struct {
 	tool    mcpCatalogTool
 	// blocked is the dependency that keeps this tool from being called now.
 	blocked *wire.PluginDependency
+	// permission is what the user has to have allowed to call a connected
+	// operations tool.
+	permission string
 }
 
 type appDispatchTarget struct {
@@ -196,39 +173,8 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 			}
 		case strings.HasPrefix(selector, "kite:"):
 			name := appCoreToolName(strings.TrimPrefix(selector, "kite:"))
-			if appSelfTools[name] || appCoreTools[name] && a.isBuiltinInstall(install) {
+			if appSelfTools[name] {
 				out[name] = appToolTarget{core: true}
-			}
-		case selector == "category:ops":
-			if !a.isBuiltinInstall(install) {
-				continue
-			}
-			for _, candidate := range e.services {
-				if candidate.AddonInstallID == "" || candidate.State == "disabled" {
-					continue
-				}
-				installed, err := a.addons.getInstall(ctx, candidate.AddonInstallID)
-				if err != nil || installed.Source != "official" && installed.Source != "builtin" {
-					continue
-				}
-				man, err := installed.manifest()
-				if err != nil || man.Category != "ops" || a.addonInvocationState(ctx, installed) != nil {
-					continue
-				}
-				access, _, err := e.serviceAccess(ctx, candidate)
-				if err != nil || access == "disabled" || access == "revoked" || access == "shadowed" {
-					continue
-				}
-				tools, err := e.tools(ctx, candidate.ID)
-				if err != nil {
-					continue
-				}
-				for _, tool := range tools {
-					if tool.Access == "blocked" || a.addonToolInternal(ctx, candidate, tool.Name) {
-						continue
-					}
-					out[tool.ExposedName] = appToolTarget{service: candidate, tool: tool}
-				}
 			}
 		default:
 			if _, found := manifest.Tools[selector]; found {
@@ -242,7 +188,54 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 			out[name] = appToolTarget{core: true}
 		}
 	}
-	return out, a.expandDependencyUses(ctx, actor, manifest, out)
+	if err := a.expandDependencyUses(ctx, actor, manifest, out); err != nil {
+		return nil, err
+	}
+	// After the dependencies, which the user approved by installing them.
+	if slices.Contains(manifest.AppPermissions(), "ops_view") {
+		a.addOpsUses(ctx, e, out)
+	}
+	return out, nil
+}
+
+// addOpsUses adds the tools of the connected operations plugins, each with the
+// permission it takes. A name already taken stays.
+func (a *App) addOpsUses(ctx context.Context, e mcpEffective, out map[string]appToolTarget) {
+	for _, candidate := range e.services {
+		if candidate.AddonInstallID == "" || candidate.State == "disabled" {
+			continue
+		}
+		installed, err := a.addons.getInstall(ctx, candidate.AddonInstallID)
+		// The plugin being reached, not the app: only a signed one's risk
+		// labels decide which permission a tool takes.
+		if err != nil || installed.Source != "official" && installed.Source != "builtin" {
+			continue
+		}
+		man, err := installed.manifest()
+		if err != nil || man.Category != "ops" || a.addonInvocationState(ctx, installed) != nil {
+			continue
+		}
+		access, _, err := e.serviceAccess(ctx, candidate)
+		if err != nil || access == "disabled" || access == "revoked" || access == "shadowed" {
+			continue
+		}
+		tools, err := e.tools(ctx, candidate.ID)
+		if err != nil {
+			continue
+		}
+		for _, tool := range tools {
+			if tool.Access == "blocked" || a.addonToolInternal(ctx, candidate, tool.Name) {
+				continue
+			}
+			permission := "ops_act"
+			if opsRisk(a.opsCurrentToolRisk(candidate, tool)) == "read" {
+				permission = "ops_view"
+			}
+			if _, taken := out[tool.ExposedName]; !taken {
+				out[tool.ExposedName] = appToolTarget{service: candidate, tool: tool, permission: permission}
+			}
+		}
+	}
 }
 
 // expandDependencyUses adds the tools of the plugins the app depends on, by
@@ -302,26 +295,6 @@ func mapsKeys[V any](m map[string]V) []string {
 	return out
 }
 
-func (a *App) isBuiltinInstall(install addonInstall) bool {
-	return install.Source == "builtin"
-}
-
-// appCallerFor is the single place deciding whether an application call behaves
-// like an agent (true) or like the owner on the web page (false).
-func (a *App) appCallerFor(ctx context.Context, app *appIdentity, service mcpService) bool {
-	if app == nil || !app.builtin {
-		return true
-	}
-	if service.AddonInstallID == "" {
-		return true
-	}
-	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
-	if err != nil {
-		return true
-	}
-	return !(install.Source == "official" || install.Source == "builtin")
-}
-
 func (a *App) appDisplayName(ctx context.Context, installID string, locale agenttext.Locale) string {
 	if installID == "" {
 		return ""
@@ -340,10 +313,6 @@ func (a *App) appDisplayName(ctx context.Context, installID string, locale agent
 		value = label.EN
 	}
 	return value
-}
-
-func (a *App) mcpAppDisplayName(member, installID string) string {
-	return a.appDisplayName(context.Background(), installID, a.accountAgentLocale(member))
 }
 
 func (a *App) findAppByName(ctx context.Context, actor, name string) (addonInstall, *addon.Manifest, error) {
@@ -467,7 +436,13 @@ func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, na
 		raw = json.RawMessage(`{}`)
 	}
 	if permission, gated := appToolPermission(name); gated && app != nil {
-		return a.callAppPermissionTool(ctx, actor, app, name, permission, raw)
+		if !appOpsPermission(permission) {
+			return a.callAppPermissionTool(ctx, actor, app, name, permission, raw)
+		}
+		// Allowed, it is the same call anyone else makes.
+		if err := a.checkAppPermission(ctx, actor, app, name, permission); err != nil {
+			return nil, err
+		}
 	}
 	switch {
 	case sessiontools.IsOps(name):
@@ -509,7 +484,7 @@ func (a *App) runAppCoreCall(ctx context.Context, actor string, app *appIdentity
 }
 
 func appIdentityOf(install addonInstall) *appIdentity {
-	return &appIdentity{installID: install.ID, name: install.Name, builtin: install.Source == "builtin", source: install.Source}
+	return &appIdentity{installID: install.ID, name: install.Name, source: install.Source}
 }
 
 func appCallDeniedCode(denied *wire.MCPServicesDenied) string {

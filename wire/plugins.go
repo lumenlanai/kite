@@ -34,7 +34,7 @@ type PluginPermissions struct {
 	Reach []PluginReach         `json:"reach,omitempty"`
 }
 
-// PluginAppPermission is one thing an app asks to see, and the member's choice.
+// PluginAppPermission is one thing an app asks to see or do, and the member's choice.
 type PluginAppPermission struct {
 	ID     string    `json:"id"`
 	Name   LocalText `json:"name"`

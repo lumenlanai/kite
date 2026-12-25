@@ -20,6 +20,7 @@ import { useTerminalDockStore } from '../stores/terminalDock'
 import type { OpsCredentialRef } from '../api/mcpServices'
 import { APP_ERROR_CODES } from '../wire/apps'
 import type { OpsCatalogEntry, OpsConnection } from '../wire/events'
+import type { PluginAppPermission } from '../wire/plugins'
 import { codeList, linkOptions, linksKey, ownSession, plainText, type LinkOption } from './appLinks'
 
 /** 宿主弹框的当前状态；同一时刻只开一个。 */
@@ -32,15 +33,17 @@ export type HostDialog =
   | { kind: 'start'; app: string; prefill: string; started: (sessionId: string) => void; done: (changed: boolean) => void }
   | { kind: 'link'; installId: string; key: string; options: LinkOption[]; cover: string; done: (changed: boolean) => void }
 
-/** 每个目标能带的参数；builtin 只许自带应用。表里没有的目标、没列出的参数一律拒绝；ignore 的多带了也照开，带来的一概不看。 */
-const TARGETS = new Map<string, { params: string[]; builtin?: boolean; ignore?: boolean }>(Object.entries({
-  plugin: { params: ['installId', 'focus'], builtin: true },
-  device: { params: ['machineId'], builtin: true },
-  'plugin.add': { params: [], builtin: true },
-  'ops.connect': { params: ['catalogId', 'replaceServiceId', 'credentialId', 'card'], builtin: true },
-  'server.terminal': { params: ['serverId', 'name', 'kind'], builtin: true },
-  'server.join': { params: ['serverId', 'name', 'address'], builtin: true },
-  'server.release': { params: ['serverId', 'name'], builtin: true },
+/** 每个目标能带的参数；needs 是用户得先允许给这个应用的权限，与应用从哪里来无关。表里没有的目标、没列出的参数一律拒绝；ignore 的多带了也照开，带来的一概不看。 */
+type OpsPermission = 'ops_view' | 'ops_act'
+const TARGETS = new Map<string, { params: string[]; needs?: OpsPermission; ignore?: boolean }>(Object.entries({
+  plugin: { params: ['installId', 'focus'], needs: 'ops_view' },
+  device: { params: ['machineId'], needs: 'ops_view' },
+  'plugin.add': { params: [], needs: 'ops_view' },
+  'ops.connect': { params: ['catalogId', 'replaceServiceId', 'credentialId', 'card'], needs: 'ops_act' },
+  'ops.policy': { params: ['serviceId'], needs: 'ops_act' },
+  'server.terminal': { params: ['serverId', 'name', 'kind'], needs: 'ops_view' },
+  'server.join': { params: ['serverId', 'name', 'address'], needs: 'ops_act' },
+  'server.release': { params: ['serverId', 'name'], needs: 'ops_act' },
   session: { params: ['sessionId'] },
   action: { params: ['actionId'] },
   decision: { params: ['decisionId'] },
@@ -51,7 +54,7 @@ const TARGETS = new Map<string, { params: string[]; builtin?: boolean; ignore?: 
 }))
 const MAX_PREFILL = 20_000
 
-interface HostApp { installId: string; title: string; builtin: boolean }
+interface HostApp { installId: string; title: string }
 interface HostOpenDeps {
   push: (to: RouteLocationRaw) => void
   here: () => { path: string; query: Record<string, string> }
@@ -84,8 +87,8 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
   onScopeDispose(() => { gone = true })
   /** 查找回来时用户已经离开这个应用，就不再打开任何东西。 */
   const still = (app: HostApp) => !gone && deps.app()?.installId === app.installId
-  const allowed = (app: HostApp, id: 'conversations' | 'action_files') =>
-    apps.byInstall(app.installId)?.plugin.permissions.app?.some((p) => p.id === id && p.state === 'allowed') ?? false
+  const asked = (app: HostApp, id: PluginAppPermission['id']) => apps.byInstall(app.installId)?.plugin.permissions.app?.find((p) => p.id === id)
+  const allowed = (app: HostApp, id: PluginAppPermission['id']) => asked(app, id)?.state === 'allowed'
 
   /** 打开用户自己的一样东西：找不到只提示用户；应用得到的回应与找得到时相同。 */
   function reveal(app: HostApp, find: () => Promise<(() => void) | null>) {
@@ -117,7 +120,12 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
     const app = deps.app()
     const spec = TARGETS.get(target)
     if (!app || !spec) return null
-    if (spec.builtin && !app.builtin) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
+    if (spec.needs) {
+      // 能改先得能看：ops_act 两项都要允许。
+      const needs: OpsPermission[] = spec.needs === 'ops_act' ? ['ops_view', 'ops_act'] : ['ops_view']
+      if (needs.some((id) => !asked(app, id))) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
+      if (needs.some((id) => !allowed(app, id))) return Promise.reject(new AppApiError(APP_ERROR_CODES.permissionRequired))
+    }
     if (!spec.ignore && Object.keys(params).some((k) => k !== 'installId' && !spec.params.includes(k))) return null
     switch (target) {
       case 'session': {
@@ -215,6 +223,9 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
         if (!serverId) return null
         return show((done) => ({ kind: 'release', serverId, name: str(params.name), done }))
       }
+      case 'ops.policy':
+        // 改「允许智能体做什么」只在云鸢自己的界面里做；目前这里不打开任何东西，回「没有改动」。
+        return str(params.serviceId) ? unchanged : null
       case 'app.permissions':
         return show((done) => ({ kind: 'permissions', installId: app.installId, done }))
       default:
