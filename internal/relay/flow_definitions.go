@@ -88,7 +88,12 @@ func (a *App) saveFlow(ctx context.Context, owner string, author wire.OpsActor, 
 	}
 	v := flowVersionRow{Scripts: in.Scripts, FlowVersion: wire.FlowVersion{FlowID: f.ID, Version: in.BaseVersion + 1,
 		Digest: opsDigest(raw), Note: in.Note, Author: author, CreatedAt: flowTime(f.UpdatedMS), Definition: def}}
-	return v.FlowVersion, store.save(ctx, f, in.BaseVersion, v)
+	if err := store.save(ctx, f, in.BaseVersion, v); err != nil {
+		return v.FlowVersion, err
+	}
+	a.auditFlow("flow.saved", owner, author.SessionID, f.ID, map[string]any{
+		"flowId": f.ID, "flowVersion": v.Version, "app": f.App, "kind": f.Kind, "productId": f.ProductID, "by": author.Kind})
+	return v.FlowVersion, nil
 }
 
 // diffFlowVersions lists the steps and scripts that differ from an older version.
@@ -228,12 +233,22 @@ func (a *App) getFlows(c *gin.Context) {
 	if !ok {
 		return
 	}
-	limit, err := strconv.Atoi(c.Query("limit"))
-	if err != nil || limit < 1 || limit > 100 {
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	page, err := a.flowPage(c.Request.Context(), owner, c.Query("app"), c.Query("after"), limit)
+	if err != nil {
+		writeFlowError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, page)
+}
+
+// flowPage is a page of flows with their last runs.
+func (a *App) flowPage(ctx context.Context, owner, app, after string, limit int) (wire.FlowPage, error) {
+	if limit < 1 || limit > 100 {
 		limit = flowPageSize
 	}
-	ctx, store := c.Request.Context(), a.flowDefs()
-	rows, next, err := store.list(ctx, owner, c.Query("app"), c.Query("after"), limit)
+	store := a.flowDefs()
+	rows, next, err := store.list(ctx, owner, app, after, limit)
 	ids := make([]any, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.ID)
@@ -243,8 +258,7 @@ func (a *App) getFlows(c *gin.Context) {
 		last, err = store.lastRuns(ctx, owner, ids)
 	}
 	if err != nil {
-		writeFlowError(c, err)
-		return
+		return wire.FlowPage{}, err
 	}
 	page := wire.FlowPage{Flows: make([]wire.Flow, 0, len(rows)), Next: next}
 	for _, row := range rows {
@@ -252,7 +266,7 @@ func (a *App) getFlows(c *gin.Context) {
 		view.LastRun = last[row.ID]
 		page.Flows = append(page.Flows, view)
 	}
-	c.JSON(http.StatusOK, page)
+	return page, nil
 }
 
 // getFlow returns one version (the current one by default) and, with against,
@@ -262,44 +276,54 @@ func (a *App) getFlow(c *gin.Context) {
 	if !ok {
 		return
 	}
-	ctx, store := c.Request.Context(), a.flowDefs()
-	detail, err := func() (wire.FlowDetail, error) {
-		var out wire.FlowDetail
-		f, err := store.flow(ctx, owner, c.Param("id"))
-		if err != nil {
-			return out, err
-		}
-		version, err := strconv.Atoi(c.Query("version"))
-		if err != nil {
-			version = f.Version
-		}
-		// Scripts are read only to be compared.
-		against, againstErr := strconv.Atoi(c.Query("against"))
-		current, err := store.version(ctx, f.ID, version, againstErr == nil)
-		if err != nil {
-			return out, err
-		}
-		last, err := store.lastRuns(ctx, owner, []any{f.ID})
-		if err != nil {
-			return out, err
-		}
-		out = wire.FlowDetail{Flow: f.view(), Current: current.FlowVersion}
-		out.Flow.LastRun = last[f.ID]
-		if againstErr == nil {
-			older, err := store.version(ctx, f.ID, against, true)
-			if err != nil {
-				return out, err
-			}
-			diff := diffFlowVersions(older, current)
-			out.Diff = &diff
-		}
-		return out, nil
-	}()
+	version, err := strconv.Atoi(c.Query("version"))
+	if err != nil {
+		version = 0
+	}
+	against, err := strconv.Atoi(c.Query("against"))
+	if err != nil {
+		against = -1
+	}
+	detail, err := a.flowDetail(c.Request.Context(), owner, c.Param("id"), version, against)
 	if err != nil {
 		writeFlowError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, detail)
+}
+
+// flowDetail is one version of a flow, the current one for 0, and what changed
+// since against unless that is negative.
+func (a *App) flowDetail(ctx context.Context, owner, id string, version, against int) (wire.FlowDetail, error) {
+	var out wire.FlowDetail
+	store := a.flowDefs()
+	f, err := store.flow(ctx, owner, id)
+	if err != nil {
+		return out, err
+	}
+	if version == 0 {
+		version = f.Version
+	}
+	// Scripts are read only to be compared.
+	current, err := store.version(ctx, f.ID, version, against >= 0)
+	if err != nil {
+		return out, err
+	}
+	last, err := store.lastRuns(ctx, owner, []any{f.ID})
+	if err != nil {
+		return out, err
+	}
+	out = wire.FlowDetail{Flow: f.view(), Current: current.FlowVersion}
+	out.Flow.LastRun = last[f.ID]
+	if against >= 0 {
+		older, err := store.version(ctx, f.ID, against, true)
+		if err != nil {
+			return out, err
+		}
+		diff := diffFlowVersions(older, current)
+		out.Diff = &diff
+	}
+	return out, nil
 }
 
 // decodeFlowBody refuses unknown fields: a misspelt one would be dropped.

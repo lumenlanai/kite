@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -58,10 +57,8 @@ func (a *App) postSessionMCP(c *gin.Context) {
 		c.JSON(403, gin.H{"error": "user_identity_required"})
 		return
 	}
-	// 本组之外的调用仍是 64 KB；行动档案工具（content ≤ 512 KB）读到信封上限，解析出工具名后再核。
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, dossierArgMaxBytes+1))
-	if err != nil || len(raw) > dossierArgMaxBytes {
-		c.JSON(413, gin.H{"error": "request_too_large"})
+	raw, ok := readSessionMCPBody(c)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -208,7 +205,7 @@ func (a *App) postSessionMCP(c *gin.Context) {
 		}
 		gatedTool := a.gatedTools[p.Name]
 		maxArgs := gatedTool.MaxArgumentBytes
-		if len(raw) > 65536 && !sessiontools.IsDossier(p.Name) && !(a.hasTeamPolicy() && maxArgs > 0 && len(raw) <= maxArgs) {
+		if len(raw) > 65536 && !sessiontools.IsDossier(p.Name) && p.Name != sessiontools.SaveFlow && !(a.hasTeamPolicy() && maxArgs > 0 && len(raw) <= maxArgs) {
 			recordFailure(errors.New("request_too_large"))
 			c.JSON(413, gin.H{"error": "request_too_large"})
 			return
@@ -445,6 +442,9 @@ func (a *App) mcpCallerOfUser(actor string) mcpCaller {
 }
 
 func mcpManagementToolError(err error, method string, en bool) gin.H {
+	if _, next, raw, refused := flowToolRefusal(err, en); refused {
+		return gin.H{"content": []any{gin.H{"type": "text", "text": next + "\n" + string(raw)}}, "isError": true, "structuredContent": raw}
+	}
 	_, next, detail := mcpManagementError(err, method, en)
 	return gin.H{"content": []any{gin.H{"type": "text", "text": next}}, "isError": true, "structuredContent": detail}
 }
