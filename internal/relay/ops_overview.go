@@ -125,6 +125,10 @@ func (a *App) opsCatalogEntryFor(ctx context.Context, service mcpService) (ext.O
 
 func (a *App) opsOverlay(entry ext.OpsCatalogEntry) ext.OpsCatalogEntry {
 	if a.addonOpsOverlay != nil {
+		// An overlay may write into what it is given, and a cached entry is
+		// shared by concurrent requests.
+		entry.Tools, entry.Auth.Fields = slices.Clone(entry.Tools), slices.Clone(entry.Auth.Fields)
+		entry.Standard, entry.Provides = maps.Clone(entry.Standard), slices.Clone(entry.Provides)
 		for _, projected := range a.addonOpsOverlay([]ext.OpsCatalogEntry{entry}) {
 			if projected.ID == entry.ID {
 				return projected

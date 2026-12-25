@@ -197,7 +197,8 @@ export function useOps(app: KiteApp) {
     conns.value = conns.value.map((c) => (c.serviceId === serviceId ? next ?? { ...c, pending: false, health: 'unreachable' as const, healthCode: undefined } : c))
     if (sel.value === serviceId && showResources.value && !kindFilter.value) seedResources(cur.value)
   }
-  async function load(refresh = false, connectedCatalog?: string) {
+  /** own：只等这一家读完（保存权限、资源操作）；listedNow：名称一列出来就调。 */
+  async function load(refresh = false, connectedCatalog?: string, own?: string, listedNow?: () => void) {
     const mine = ++loadSeq
     const settle = () => {
       if (showResources.value) { if (!kindFilter.value) seedResources(cur.value) } else void refreshTable()
@@ -206,13 +207,21 @@ export function useOps(app: KiteApp) {
       const view = await call<OpsOverview>('kite_get_ops_overview', { probe: false, refresh: refresh || undefined })
       if (mine !== loadSeq) return
       const listed = view.connections ?? []
-      // 重读时先留着上次读到的内容，读到新的再换。
-      conns.value = listed.map((c) => (c.pending ? conns.value.find((old) => old.serviceId === c.serviceId) ?? c : c))
+      // 重读时先留着上次读到的状态、费用、资源；名称与权限以这次列出的为准。
+      conns.value = listed.map((c) => {
+        const old = c.pending ? conns.value.find((x) => x.serviceId === c.serviceId && !x.pending) : undefined
+        return old ? { ...old, name: c.name, policy: c.policy, writeMode: c.writeMode, policyEditable: c.policyEditable } : c
+      })
       entries.value = view.entries ?? []
       phase.value = 'ready'
       settle()
-      await Promise.all(listed.filter((c) => c.pending).map((c) => readOne(c.serviceId, refresh, mine)))
+      const reads = new Map(listed.filter((c) => c.pending).map((c) => [c.serviceId, readOne(c.serviceId, refresh, mine)]))
+      listedNow?.()
+      await (own ? reads.get(own) : Promise.all(reads.values()))
     } catch {
+      if (mine !== loadSeq) return
+      // 上一轮在路上的结果会被丢掉，还没读到的行按没读到算。
+      conns.value = conns.value.map((c) => (c.pending ? { ...c, pending: false, health: 'unreachable' as const, healthCode: undefined } : c))
       if (phase.value !== 'ready') phase.value = 'failed'
       else settle()
     }
@@ -321,7 +330,7 @@ export function useOps(app: KiteApp) {
         toast(t('ops.policy.pending'))
       }
       policyOpen.value = false
-      await load()
+      await load(false, undefined, c.serviceId)
     } catch (e) {
       toast(errorText(e), { tone: 'bad' })
     } finally {
@@ -337,7 +346,7 @@ export function useOps(app: KiteApp) {
       const result = await app.callTool(a.tool, plain(a.arguments))
       if (result.isError) throw failure(result)
       toast(t('ops.act.sent', { act: a.label, name: row.name }))
-      await load(true)
+      await load(true, undefined, cur.value?.serviceId)
       if (showResources.value) await refreshTable()
     } catch (e) {
       toast(errorText(e), { tone: 'bad' })
@@ -395,6 +404,10 @@ export function useOps(app: KiteApp) {
   // ── 地址承接：读一次、先从地址里抹掉，再做事 ──
   let pending: { path: string; query: Query } | null = null
   const INTAKE = ['service', 'tab', 'connect', 'card', 'terminal', 'server']
+  const until = (ready: () => boolean) => new Promise<void>((resolve) => {
+    if (ready()) return resolve()
+    const stop = watch(ready, (ok) => { if (ok) { stop(); resolve() } })
+  })
   async function take() {
     const route = pending
     if (!route || phase.value !== 'ready') return
@@ -406,8 +419,16 @@ export function useOps(app: KiteApp) {
     if (q.service && shown.value.some((c) => c.serviceId === q.service)) choose(q.service)
     if (q.tab === 'calls') pickTab('activity')
     else if (q.tab === 'resources' && cur.value && provides(cur.value, 'resources')) pickTab('resources')
-    if (q.connect) await routeConnect(q.connect, q.card ?? '')
-    if (q.terminal === 'open' && q.server) await terminalLink(q.server)
+    // 这两样要看那一家的状态和资源行，只等用得上的那一家。
+    if (q.connect) {
+      await until(() => !conns.value.some((c) => c.catalogId === q.connect && c.scope === 'user' && c.pending))
+      await routeConnect(q.connect, q.card ?? '')
+    }
+    if (q.terminal === 'open' && q.server) {
+      const chosen = sel.value
+      await until(() => !reading.value || shown.value.some((c) => c.resources?.rows?.some((r) => r.terminal?.serverId === q.server)))
+      await terminalLink(q.server, sel.value === chosen)
+    }
   }
   // 从「等你决定」里的「去连接」卡过来：这家还没有连接 → 开连接弹框；已有但没连好 → 换原连接的凭据；已连好 → 说一句并试连一次。
   async function routeConnect(catalogId: string, card: string) {
@@ -419,13 +440,14 @@ export function useOps(app: KiteApp) {
       void testConnection(mine, true)
     }
   }
-  async function terminalLink(serverId: string) {
+  /** mayChoose：等待期间用户没换过选中项，才替用户选到那台服务器所在的一家。 */
+  async function terminalLink(serverId: string, mayChoose: boolean) {
     const find = (rows: OpsResource[] | undefined) => rows?.find((r) => r.terminal?.serverId === serverId)
     let row = find(resRows.value)
     if (!row) {
       const c = shown.value.find((x) => find(x.resources?.rows))
       if (c) {
-        choose(c.serviceId)
+        if (mayChoose) choose(c.serviceId)
         row = find(c.resources?.rows)
       }
     }
@@ -442,10 +464,13 @@ export function useOps(app: KiteApp) {
     app.onRoute((route) => { pending = route; void take() })
     pending = app.route
     void loadPlugins()
-    await load()
-    const remembered = (init.viewState as { service?: string } | null)?.service
-    if (remembered && shown.value.some((c) => c.serviceId === remembered)) choose(remembered, false)
-    await take()
+    // 名称一列出来页面就能点了：记住的选中项和地址参数这时就接上，不等读完再改用户的选择。
+    await load(false, undefined, undefined, () => {
+      const remembered = (init.viewState as { service?: string } | null)?.service
+      if (remembered && shown.value.some((c) => c.serviceId === remembered)) choose(remembered, false)
+      void take()
+    })
+    void take() // 第一次读取被后一次顶掉时上面不会走到；处理过的参数不会再处理
   }
 
   return reactive({

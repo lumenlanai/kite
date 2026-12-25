@@ -345,4 +345,14 @@ it('没有现成列表：弹框先出、框内等待；取失败能重试，读�
   expect(q('ops-add-partial').textContent).toContain('有些服务暂时没读到')
   expect(get).toHaveBeenCalledTimes(2)
   w.unmount()
+
+  // 换凭据时那家这次没读到：停在原地重试，提交仍替换原连接、权限照旧。
+  const old = conn({ serviceId: 'svc_old', catalogId: 'aliyun', policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' } })
+  get.mockResolvedValueOnce({ entries: [cloudflare, { ...aliyun, unread: true }], partial: false }).mockResolvedValueOnce({ entries: [aliyun], partial: false })
+  vi.mocked(opsApi.begin).mockResolvedValueOnce({ serviceId: 'svc_old' })
+  const again = await mountDialog({ catalog: undefined, preset: 'aliyun', replacement: old })
+  await click(q('ops-add-list-retry'))
+  await click(q('ops-add-vault'))
+  expect(vi.mocked(opsApi.begin).mock.lastCall?.[0]).toMatchObject({ catalogId: 'aliyun', replaceServiceId: 'svc_old', policy: old.policy })
+  again.unmount()
 })

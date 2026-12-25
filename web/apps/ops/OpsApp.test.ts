@@ -446,5 +446,17 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
   expect(tiles.map((r) => r.find('b').text())).toEqual(['Cloud A', 'Cloud B'])
   expect(tiles[0]!.text()).toContain('¥25')
   expect(tiles[1]!.text()).toContain('正在读取…')
+  // 重读时列表没读到：在读的那一行标成没读到，不一直转。
+  const answer = h.replies.kite_get_ops_overview!
+  h.replies.kite_get_ops_overview = () => { throw new Error('down') }
+  h.changed = true
+  await click(slow, '[data-testid="ops-add"]')
+  expect(slow.findAll('[data-testid="ops-tile"]')[1]!.text()).not.toContain('正在读取…')
   slow.unmount()
+
+  // 地址里指的那一家不等最慢的那家。
+  h.replies.kite_get_ops_overview = answer
+  const linked = await mountPage({ service: 'svc_a' })
+  expect(linked.find('[data-testid="ops-account-line"]').exists()).toBe(true)
+  linked.unmount()
 })

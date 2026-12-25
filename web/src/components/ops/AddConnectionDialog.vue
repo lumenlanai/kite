@@ -31,9 +31,11 @@ const emit = defineEmits<{ close: []; connected: [catalogId: string]; refresh: [
 const caps = useWebCapsStore()
 // 可以连接的服务：调用方没给就在弹框里取。弹框先出，框内等待；没读到的照样列出或说明，能重试。
 const listed = ref<OpsCatalogEntry[]>(props.catalog ?? [])
-const listState = ref<'loading' | 'ok' | 'failed'>(props.catalog ? 'ok' : 'loading')
+// 换凭据只认原来那条连接：它这次没读到时停在第 2 步等重试，不回列表（从列表里点会变成新建）。
+const presetMissing = !!props.replacement && !!props.catalog?.some((e) => e.id === props.preset && e.unread)
+const listState = ref<'loading' | 'ok' | 'failed'>(props.catalog ? (presetMissing ? 'failed' : 'ok') : 'loading')
 const partial = ref(false)
-const step = ref<1 | 2 | 3>(props.preset && !listed.value.some((e) => e.id === props.preset && e.unread) ? 2 : 1)
+const step = ref<1 | 2 | 3>(props.preset && (props.replacement || !listed.value.some((e) => e.id === props.preset && e.unread)) ? 2 : 1)
 const entry = ref<OpsCatalogEntry | undefined>(listed.value.find((e) => e.id === props.preset && !e.unread))
 const scopeIdx = ref('0')
 const policy = ref<OpsPolicy>(props.replacement?.policy ?? OPS_DEFAULT_POLICY())
@@ -189,11 +191,15 @@ async function loadList() {
   }
   if (listState.value === 'ok') openPreset()
 }
-// 从连接卡进来：列表到了直接停在那项服务上；它这次读不到就回到列表。
+// 从连接卡进来：列表到了直接停在那项服务上；它这次读不到就回到列表（换凭据时留在原地重试）。
 function openPreset() {
   if (entry.value || !props.preset || step.value !== 2) return
   const e = listed.value.find((x) => x.id === props.preset && !x.unread)
-  if (!e) { step.value = 1; return }
+  if (!e) {
+    if (props.replacement) listState.value = 'failed'
+    else step.value = 1
+    return
+  }
   entry.value = e
   void loadCounts()
 }

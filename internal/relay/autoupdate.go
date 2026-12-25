@@ -62,6 +62,9 @@ type upgradeFailBackoff struct {
 	// reasonCounted: a download failure was counted by its reason, and the
 	// daemon's report of how long it waits is still to come.
 	reasonCounted bool
+	// waitUntil is the time the last download-retry-wait report named. The
+	// daemon repeats that report while it waits.
+	waitUntil time.Time
 }
 
 // noteFailure counts one failed attempt. A download that fails is reported
@@ -73,6 +76,12 @@ func (s *daemonUpgradeScheduler) noteFailure(machineID, target, event string, no
 	failure := state.failure
 	if failure.target != target {
 		failure = upgradeFailBackoff{target: target}
+	}
+	if event == "download-retry-wait" && !daemonNext.IsZero() {
+		if daemonNext.Equal(failure.waitUntil) {
+			return
+		}
+		failure.waitUntil = daemonNext
 	}
 	if event != "download-retry-wait" || !failure.reasonCounted {
 		failure.failures++

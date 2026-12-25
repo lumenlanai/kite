@@ -1286,6 +1286,13 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	if next := a.upgradeScheduler.failureBackoff(machine, target).nextAt; time.Until(next) <= 19*time.Minute {
 		t.Fatalf("C1.7: a second failure with its own event did not lengthen the wait: %s", time.Until(next))
 	}
+	until := time.Now().Add(2 * time.Hour).Format(time.RFC3339Nano)
+	status("download-retry-wait", "waiting "+until)
+	counted := a.upgradeScheduler.updateFailureCount(machine, target)
+	status("download-retry-wait", "still waiting "+until)
+	if count := a.upgradeScheduler.updateFailureCount(machine, target); count != counted {
+		t.Fatalf("C1.9: the same wait reported again counted as a failure: %d, was %d", count, counted)
+	}
 	a.recordUpgradeHalt(machine, target)
 	a.recordUpgradeHalt("another-machine", target)
 	if m, _ := a.registry.Get(machine); m.UpgradeFailure != "selfcheck" || m.UpgradeRetryAt != nil {

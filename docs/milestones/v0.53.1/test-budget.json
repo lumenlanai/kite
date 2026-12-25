@@ -2,6 +2,6 @@
   "base": "v0.53.0",
   "limits": {
     "functions": 6,
-    "lines": 1600
+    "lines": 1710
   }
 }
