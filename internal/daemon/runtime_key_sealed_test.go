@@ -13,7 +13,7 @@ import (
 
 func TestRuntimeKeySealedStartsDSH(t *testing.T) {
 	if os.Getenv("KITE_TEST_SEALED_CHILD") == "1" {
-		if os.Getenv("DEEPSEEK_API_KEY") != runtimeSentinel {
+		if os.Getenv(dshSavedKeyEnv) != runtimeSentinel {
 			os.Exit(1)
 		}
 		return

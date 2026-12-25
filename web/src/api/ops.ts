@@ -140,11 +140,14 @@ export interface OpsCallResult { status: 'done' | 'needs_confirmation'; call: Op
 export interface OpsCallsQuery { serviceId?: string; member?: string; sessionId?: string; actionId?: string; since?: string; cursor?: string }
 
 export const opsApi = {
-  async catalog(): Promise<OpsCatalogEntry[]> {
-    return (await call<{ entries?: OpsCatalogEntry[] }>('GET', '/ops/catalog')).entries ?? []
+  /** 可以连接的服务；partial：有的这次没读到、连名字都还不知道。 */
+  async catalog(): Promise<{ entries: OpsCatalogEntry[]; partial: boolean }> {
+    const data = await call<{ entries?: OpsCatalogEntry[]; partial?: boolean }>('GET', '/ops/catalog')
+    return { entries: data.entries ?? [], partial: !!data.partial }
   },
-  async overview(opts: { scope?: string; refresh?: boolean } = {}): Promise<OpsConnection[]> {
-    const data = await call<OpsOverview>('GET', `/ops/overview${qs({ scope: opts.scope, refresh: opts.refresh ? '1' : undefined })}`)
+  /** probe: false 只列出连接，不向任何一家询问。 */
+  async overview(opts: { scope?: string; refresh?: boolean; probe?: boolean } = {}): Promise<OpsConnection[]> {
+    const data = await call<OpsOverview>('GET', `/ops/overview${qs({ scope: opts.scope, refresh: opts.refresh ? '1' : undefined, probe: opts.probe === false ? 'false' : undefined })}`)
     return data.connections ?? []
   },
   resources(serviceId: string, q: { kind?: string; cursor?: string } = {}): Promise<OpsResources> {

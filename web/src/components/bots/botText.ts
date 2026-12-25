@@ -67,7 +67,7 @@ export function noteText(r: BotRunView, bot: BotView | undefined, st: Store): st
   if (pending) return b('automations.run.confirms', { n: pending })
   if (r.mergedCount) return b('automations.run.merged', { n: r.mergedCount })
   if (r.quiet) return b('automations.run.quiet')
-  return reason || r.summary || ''
+  return reason || r.summaryText || r.summary || ''
 }
 const BLOCKED_KEYS: Record<string, string> = {
   write: 'automations.run.blockedWrite', ask: 'automations.run.blockedAsk', other: 'automations.run.blockedOther',

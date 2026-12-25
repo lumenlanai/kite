@@ -239,7 +239,7 @@ func (a *App) opsConnectCardView(ctx context.Context, owner, id string) (gin.H, 
 		if access == "shadowed" || access == "revoked" {
 			continue
 		}
-		connection := a.probeOpsConnection(ctx, owner, svc, binding, entry, false)
+		connection := a.probeOpsConnection(ctx, owner, svc, binding, entry, false, false)
 		out["service"] = gin.H{"serviceId": svc.ID, "health": connection.Health, "healthCode": connection.HealthCode}
 		break
 	}

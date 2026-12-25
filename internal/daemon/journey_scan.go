@@ -22,7 +22,9 @@ func (l *RelayLink) journeyScanStarted(id, trigger string, started time.Time) st
 func (l *RelayLink) journeyScanFinished(id, trigger string, started time.Time, agents []wire.AgentInfo) {
 	checks := []journey.AgentCheck{}
 	for _, agent := range agents {
-		if agent.Diagnostic != nil {
+		// An agent someone added by hand has no name a record may carry; leaving
+		// it in would have the whole scan refused.
+		if agent.Diagnostic != nil && journey.KnownAgent(agent.Diagnostic.Agent) {
 			checks = append(checks, *agent.Diagnostic)
 		}
 	}

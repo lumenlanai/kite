@@ -603,7 +603,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	}
 
 	// Select after building the final environment so DSH reads the same HOME/profile.
-	selectionSource := headlessSelectionSource{ctx: childCtx, bin: spec.Bin, dir: runDir, env: processEnv, extraArgs: spec.ExtraArgs, ephemeral: ephemeralEnv}
+	selectionSource := headlessSelectionSource{ctx: childCtx, bin: spec.Bin, dir: runDir, env: processEnv, extraArgs: spec.ExtraArgs, ephemeral: ephemeralEnv, savedKey: keyResult.Identity.Source == "key"}
 	if l.cfg.ContainerChannel == "team" && usesPlanKey(vendor) {
 		gateway := l.runtimeKeys.gateway.Load()
 		if gateway == nil {

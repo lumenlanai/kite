@@ -121,7 +121,7 @@ func (a *App) atStage(ctx context.Context, actor, name, mime string, data []byte
 	expires := time.Now().UTC().Add(time.Hour)
 	mode, ref, _ := a.mintFileReadXferSlot(actor, mime, "", true, ext.TeamFileWorkspace)
 	if mode != wire.FileModePresigned {
-		return atFile{}, errors.New("unavailable")
+		return atFile{}, errors.New(a.fileXferFailure())
 	}
 	key := fileXferKey(archiveUserID(actor), ref)
 	if err := a.archiveStore.Put(ctx, key, data, mime); err != nil {
@@ -136,6 +136,14 @@ func (a *App) atStage(ctx context.Context, actor, name, mime string, data []byte
 		return atFile{}, errors.Join(err, a.archiveStore.Delete(ctx, key))
 	}
 	return item, nil
+}
+
+// attachmentFailureCode names the one failure that trying again cannot fix.
+func attachmentFailureCode(err error, other string) string {
+	if err.Error() == wire.FileErrorStorageNotConfigured {
+		return wire.FileErrorStorageNotConfigured
+	}
+	return other
 }
 
 func (a *App) postATAttachmentStage(c *gin.Context) {
@@ -164,7 +172,7 @@ func (a *App) postATAttachmentStage(c *gin.Context) {
 			}
 		}
 		if failedName != "" {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "file_transfer_unavailable", "name": failedName})
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": attachmentFailureCode(err, "file_transfer_unavailable"), "name": failedName})
 		} else {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_files"})
 		}
@@ -197,7 +205,7 @@ func (a *App) atPut(ctx context.Context, actor string, session Session, name, mi
 	}
 	mode, ref, _ := a.mintFileReadXferSlot(actor, fileXferDefaultContentType, "", true, ext.TeamFileWorkspace)
 	if mode != wire.FileModePresigned {
-		return wire.SessionAttachmentResponse{}, errors.New("unavailable")
+		return wire.SessionAttachmentResponse{}, errors.New(a.fileXferFailure())
 	}
 	key := fileXferKey(archiveUserID(actor), ref)
 	if err := a.archiveStore.Put(ctx, key, data, fileXferDefaultContentType); err != nil {
@@ -284,7 +292,7 @@ func (a *App) postATSessionAttachments(c *gin.Context) {
 		if rateLimited {
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": "rate_limited", "name": failedName})
 		} else if failedName != "" {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "attachment_failed", "name": failedName})
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": attachmentFailureCode(err, "attachment_failed"), "name": failedName})
 		} else {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_files"})
 		}

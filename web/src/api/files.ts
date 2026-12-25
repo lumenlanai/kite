@@ -3,6 +3,7 @@
 
 import { t } from '../i18n'
 import { kite } from './ws'
+import { humanizeError } from './errors'
 import { sha256HexOfFile } from '../util/sha256'
 import { decodeText } from '../util/textDecode'
 import type {
@@ -64,15 +65,16 @@ export function fileStat(machineId: string, root: string, paths: string[], sessi
 /**
  * 预览打不开时落到哪种文件卡。
  * unsupported 只给下载的类型；failed 网页里没能打开（损坏、加密、组件没加载上）；tooLarge 超上限；
- * missing 文件已不在那台电脑上；offline 电脑不在线；retry 暂时没取到（超时、中转过期、其它一切）。
+ * missing 文件已不在那台电脑上；noStorage 站点没配文件存储，重试没用；offline 电脑不在线；retry 暂时没取到（超时、中转过期、其它一切）。
  */
-export type PreviewFailure = 'unsupported' | 'failed' | 'tooLarge' | 'missing' | 'offline' | 'retry'
+export type PreviewFailure = 'unsupported' | 'failed' | 'tooLarge' | 'missing' | 'offline' | 'noStorage' | 'retry'
 
 // 在线预览失败时回的码 → 文件卡。表外的任何字符串（包括服务端原文）一律按「暂时没取到」，绝不原样上屏。
 const PREVIEW_FAILURES: Record<string, PreviewFailure> = {
   file_transfer_too_large: 'tooLarge',
   file_not_found: 'missing',
   machine_unavailable: 'offline',
+  file_storage_not_configured: 'noStorage',
   file_read_failed: 'retry',
 }
 
@@ -163,7 +165,7 @@ async function stageWorkspaceFile(machineId: string, root: string, relPath: stri
     reqId: reqId(), machineId, root, relPath, name: file.name, size: file.size, digest, cacheTagging: true,
     attachmentSessionId: attachmentSessionId && file.size <= SMALL_ATTACHMENT_BYTES ? attachmentSessionId : undefined,
   })
-  if (init.error) throw new Error(init.error === 'file_transfer_unavailable' ? t('err.file.transferUnavailable') : init.error)
+  if (init.error) throw new Error(humanizeError(init.error, t('err.file.transferUnavailable')))
   if (init.mode === 'relay' && attachmentSessionId && file.size <= SMALL_ATTACHMENT_BYTES && init.ref && digest) {
     const bytes = new Uint8Array(await file.arrayBuffer())
     let binary = ''
@@ -268,6 +270,7 @@ export async function downloadFileFromWorkspace(
     const errors = {
       file_transfer_expired: 'err.file.transferExpired',
       file_transfer_unavailable: 'err.file.transferUnavailable',
+      file_storage_not_configured: 'err.file.storageNotConfigured',
       file_download_unavailable: 'err.file.downloadUnavailable',
       file_changed_during_transfer: 'err.file.changedDuringTransfer',
     } as const

@@ -544,11 +544,16 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	var completionInj completionInjectResult
 	interjectEnabled := tty.hookInterject && kiteInjected && envBool("KITE_DAEMON_CLAUDE_INTERJECT_HOOK", true)
 	if p.daemonBin != "" && meta.kind != wire.SessionKindShell && !codexProto {
+		claudeVersion := ""
+		if claudeCarrier {
+			claudeVersion = claudeVersionForBin(p.ctx, spec.Bin, meta.workspace)
+		}
 		if inj, err := completionInjectArgsWith(meta.vendor, p.daemonBin, sessionID, ocFeatures,
 			tuiCompletionEffort{Model: meta.model, Effort: meta.effort, Resumed: resuming,
 				ObserveFirstPrompt: meta.kiteToolsInjected,
 				InterjectHook:      interjectEnabled,
-				StopFailure:        claudeCarrier && claudeStopFailureForBin(p.ctx, spec.Bin, meta.workspace)}); err != nil {
+				StopFailure:        stopFailureHooksSupported(claudeVersion),
+				PermissionWait:     permissionWaitEnabled(runtime.GOOS, claudeVersion)}); err != nil {
 			p.log.Warn("生成真 TUI 完成事件注入失败，本会话完成提醒将降级",
 				zap.String("vendor", meta.vendor), zap.Error(err))
 		} else {

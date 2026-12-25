@@ -50,6 +50,10 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if capture := os.Getenv("KITE_DSH_KEY_FAKE"); capture != "" { // 保存钥匙用例的假 DSH
+		dshKeyFake(capture)
+		os.Exit(0)
+	}
 	// The opt-in real-CLI gate can use this test process as its local bridge.
 	// Re-exec just the production stdio bridge, never daemon main/service.
 	if os.Getenv("KITE_REAL_CLI_TEST") == "1" {

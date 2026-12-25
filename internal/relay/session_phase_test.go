@@ -295,6 +295,58 @@ func phaseRejectedCount(t *testing.T, a *App, reason string) float64 {
 	return 0
 }
 
+// 智能体自己开的一轮（启动时带的第一句话、终端里敲的）：阶段停在 ready，快照照样说得出这一轮在跑。
+func TestAgentOpenedTurnShownWithoutChangingPhase(t *testing.T) {
+	a := newTestApp()
+	const sid = "s-own-turn"
+	seedOwnedMachine(a, "u-own-turn", "m-own-turn", sid)
+	web := fakeWebConn("u-own-turn", false)
+	a.hub.addWeb(web)
+	turn := func(state string) Session {
+		t.Helper()
+		a.handleDaemonFrame("m-own-turn", mustFrame(t, wire.TypeConvTurn, wire.ConvTurn{SessionID: sid, TurnKey: "native", State: state}))
+		s, _ := a.sessions.Get(sid)
+		return s
+	}
+	before, _ := a.sessions.Get(sid)
+	open := turn(wire.ConvTurnRunning)
+	if !open.TurnOpen || open.Phase != wire.PhaseReady || open.PhaseAt <= before.PhaseAt {
+		t.Fatalf("agent-opened turn = %+v", open)
+	}
+	if done := turn(wire.ConvTurnDone); done.TurnOpen || done.PhaseAt <= open.PhaseAt {
+		t.Fatalf("finished agent-opened turn = %+v", done)
+	}
+	// 一轮进行中断开、关闭，再接回来：那一轮不再算在跑。
+	resume := func() bool { _, ok := a.sessions.Resume(sid); return ok }
+	revive := func() bool { _, ok := a.sessions.Revive(sid, "r2", true, true); return ok }
+	for _, tc := range []struct {
+		name        string
+		leave, back func() bool
+	}{
+		{"suspended", func() bool { return a.sessions.Suspend(sid, "") }, resume},
+		{"ended while suspended", func() bool { return a.sessions.Suspend(sid, "") && a.sessions.DoneIfSuspended(sid, "machine_offline") }, revive},
+		{"closed", func() bool { done, _, err := a.sessions.DoneDurable(sid, "exited", true); return done && err == nil }, revive},
+	} {
+		if s := turn(wire.ConvTurnRunning); !s.TurnOpen {
+			t.Fatalf("%s: turn not shown: %+v", tc.name, s)
+		}
+		if !tc.leave() || !tc.back() {
+			t.Fatalf("%s: could not leave and come back", tc.name)
+		}
+		if s, _ := a.sessions.Get(sid); s.TurnOpen || s.Phase != wire.PhaseReady {
+			t.Fatalf("%s: back with the old turn: %+v", tc.name, s)
+		}
+	}
+	// 经 relay 开的一轮由阶段说了算。
+	turn(wire.ConvTurnRunning)
+	if err := a.transitionAndPublish(sid, phaseTurnStarted, "", "g1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := turn(wire.ConvTurnRunning); s.TurnOpen || s.Phase != wire.PhaseTurnRunning {
+		t.Fatalf("relay turn = %+v", s)
+	}
+}
+
 func TestSessionShellsShownWithoutChangingPhase(t *testing.T) {
 	a := newTestApp()
 	const sid = "s-shells"
@@ -362,7 +414,14 @@ func TestSessionShellsShownWithoutChangingPhase(t *testing.T) {
 	if s.BackgroundShells != 0 || s.Phase != before.Phase {
 		t.Fatalf("zero: %+v", s)
 	}
+	// 智能体自己开的一轮里后台命令数变了：帧里也说得出这一轮在跑。
+	a.handleDaemonFrame("m-shells", mustFrame(t, wire.TypeConvTurn, wire.ConvTurn{SessionID: sid, TurnKey: "native", State: wire.ConvTurnRunning}))
+	collectDaemonFrames(web)
 	send(2)
+	var shown wire.SessionPhase
+	if err := groupAwaitFrame(t, web, wire.TypeSessionPhase).Decode(&shown); err != nil || !shown.TurnOpen || shown.BackgroundShells != 2 || shown.Phase != wire.PhaseReady {
+		t.Fatalf("phase during an agent-opened turn: %+v %v", shown, err)
+	}
 	if !a.sessions.Suspend(sid, "") {
 		t.Fatal("suspend")
 	}
@@ -382,8 +441,13 @@ func TestSessionShellsShownWithoutChangingPhase(t *testing.T) {
 
 func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 	ctx := context.Background()
-	for _, tc := range []string{"delivery-first", "turn-first", "ready"} {
+	for _, tc := range []string{"delivery-first", "turn-first", "ready", "quota-delivery-first"} {
 		t.Run(tc, func(t *testing.T) {
+			// 余额不足：电脑端先到的送达回执是笼统原因，带码的 turn.done 随后到，不能被它顶掉。
+			reason, code, quota := wire.DeliverReasonKeyMissing, wire.DeliverReasonKeyMissing, tc == "quota-delivery-first"
+			if quota {
+				reason, code = wire.DeliverReasonAgentError, wire.DSRErrorAgentQuotaExhausted
+			}
 			a := newTestApp()
 			peer := seedOwnedMachine(a, "alice", "M1", "")
 			web := fakeWebConn("alice", false)
@@ -401,13 +465,13 @@ func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 				s, _ := a.sessions.Get(phaseTestSID)
 				notify := func(outcome, reason string) {
 					a.noteSessionDelivered("M1", wire.TermDelivered{
-						SessionID: phaseTestSID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: outcome, Reason: reason,
+						SessionID: phaseTestSID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: outcome, Reason: reason, TurnDoneFollows: quota,
 					})
 				}
 				notify(wire.DeliverWritten, "")
 				done := func() {
 					f := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{
-						SessionID: phaseTestSID, RunID: s.RunID, Generation: gen, Code: wire.DeliverReasonKeyMissing,
+						SessionID: phaseTestSID, Generation: gen, Code: code,
 					})
 					if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "M1", SessionID: phaseTestSID, DeliveryID: "done-" + tc, Type: f.Type, Frame: f}); err != nil {
 						t.Fatal(err)
@@ -416,18 +480,18 @@ func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 				if tc == "turn-first" {
 					done()
 				}
-				notify(wire.DeliverFailed, wire.DeliverReasonKeyMissing)
-				if tc == "delivery-first" {
+				notify(wire.DeliverFailed, reason)
+				if tc == "delivery-first" || quota {
 					done()
 				}
 				s, _ = a.sessions.Get(phaseTestSID)
-				if s.Phase != wire.PhaseTurnFailed || s.Code != wire.DeliverReasonKeyMissing {
+				if s.Phase != wire.PhaseTurnFailed || s.Code != code {
 					t.Fatalf("failure phase = %s/%s", s.Phase, s.Code)
 				}
 				published := false
 				for _, f := range collectDaemonFrames(web) {
 					var phase wire.SessionPhase
-					if f.Type == wire.TypeSessionPhase && f.Decode(&phase) == nil && phase.Phase == wire.PhaseTurnFailed && phase.Code == wire.DeliverReasonKeyMissing {
+					if f.Type == wire.TypeSessionPhase && f.Decode(&phase) == nil && phase.Phase == wire.PhaseTurnFailed && phase.Code == code {
 						published = true
 					}
 				}

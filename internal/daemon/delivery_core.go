@@ -62,6 +62,8 @@ type deliveryEntry struct {
 	Residue string `json:"residue,omitempty"`
 	// DroppedGeneration：这条放弃过的轮次标记（钩子退回、重启重置时清掉的那个）。带着它的帧不再拿来写终端。
 	DroppedGeneration string `json:"droppedGeneration,omitempty"`
+	// TurnDoneFollows 见 wire.TermDelivered：重连重放和重复下发都按账本回报，丢了它 relay 会抢先结束这一轮。
+	TurnDoneFollows bool `json:"turnDoneFollows,omitempty"`
 }
 
 // deliveryLedger 是会话的送达账本。Lock 记录当前持有的唯一输入锁。
@@ -275,7 +277,7 @@ func (l *deliveryLedger) ledgerRoom(now time.Time, extra int) (ok, changed bool)
 
 // report 是账本条目此刻对 relay 的回报：终态原样回；没有终态的按阶段回。
 func (e deliveryEntry) report(sessionID string) wire.TermDelivered {
-	res := wire.TermDelivered{SessionID: sessionID, DeliveryID: e.ID, Generation: e.Generation, Via: e.Via}
+	res := wire.TermDelivered{SessionID: sessionID, DeliveryID: e.ID, Generation: e.Generation, Via: e.Via, TurnDoneFollows: e.TurnDoneFollows}
 	switch {
 	case e.Outcome != "":
 		res.Outcome, res.Reason = e.Outcome, e.Reason
@@ -319,6 +321,8 @@ type deliveryItem struct {
 	withdrawn, expired bool
 	user               dshHistoryFact
 	receiptVia         string
+
+	turnDoneFollows bool // 见 wire.TermDelivered.TurnDoneFollows
 }
 
 func (it *deliveryItem) receiptGeneration() string {
@@ -724,8 +728,9 @@ func (c *deliveryCore) settle(it *deliveryItem, outcome, reason string, confirme
 	if !c.led.advance(it.id, outcome, reason, c.clock.Now(), confirmed) {
 		return false
 	}
-	if it.receiptVia != "" {
-		if _, entry := c.led.entry(it.id); entry != nil {
+	if _, entry := c.led.entry(it.id); entry != nil {
+		entry.TurnDoneFollows = it.turnDoneFollows
+		if it.receiptVia != "" {
 			entry.Via = it.receiptVia
 		}
 	}
@@ -741,7 +746,7 @@ func (c *deliveryCore) finish(it *deliveryItem, outcome, reason string, emit, co
 		return false
 	}
 	if emit {
-		c.emit(wire.TermDelivered{SessionID: c.id, DeliveryID: it.id, Generation: it.receiptGeneration(), Outcome: outcome, Reason: reason, Via: it.receiptVia})
+		c.emit(wire.TermDelivered{SessionID: c.id, DeliveryID: it.id, Generation: it.receiptGeneration(), Outcome: outcome, Reason: reason, Via: it.receiptVia, TurnDoneFollows: it.turnDoneFollows})
 	}
 	c.view(it, deliveryViewState(outcome, reason), reason)
 	return true

@@ -44,6 +44,7 @@ const CODE_KEYS: Record<string, MessageKey> = {
   session_metadata_save_failed: 'err.session.saveFailed',
   approval_resolution_save_failed: 'err.approval.saveFailed',
   file_transfer_unavailable: 'err.file.transferUnavailable',
+  file_storage_not_configured: 'err.file.storageNotConfigured',
   step_up_required: 'error.stepUpRequired',
   reenroll_requires_current_totp: 'error.reenrollTotp',
   op_password_required: 'error.opPasswordRequired',
