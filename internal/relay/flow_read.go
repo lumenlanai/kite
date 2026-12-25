@@ -71,12 +71,15 @@ func flowRequester(who flows.Caller) wire.OpsActor {
 	return wire.OpsActor{Kind: "me"}
 }
 
-// flowActionsFor is flowActions for one kind of caller. A pause the user made is
-// theirs to lift.
+// flowActionsFor is flowActions for one kind of caller. Some actions only the
+// user takes, and a pause the user made is theirs to lift.
 func flowActionsFor(kind flows.CallerKind, frozen flowFrozen, run flowRun, steps []flowRunStep) []string {
 	actions := flowActions(frozen, run, steps)
-	if kind != flows.CallerWeb && run.State == wire.FlowRunPaused && run.Code == wire.FlowReasonByUser {
-		actions = slices.DeleteFunc(actions, func(action string) bool { return action == wire.FlowActionResume })
+	if kind != flows.CallerWeb {
+		theirs := run.State == wire.FlowRunPaused && run.Code == wire.FlowReasonByUser
+		actions = slices.DeleteFunc(actions, func(action string) bool {
+			return slices.Contains(flowUsersOwn, action) || theirs && action == wire.FlowActionResume
+		})
 	}
 	return actions
 }

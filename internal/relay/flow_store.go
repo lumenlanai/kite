@@ -80,7 +80,6 @@ func flowVisibleSteps(steps []flowRunStep) []flowRunStep {
 }
 
 // flowDue says whether an executor has something to do with an unleased run.
-// Finishing runs are left for the cleanup to claim.
 func flowDue(run flowRun, now int64) bool {
 	if run.LeaseUntil > now {
 		return false
@@ -88,7 +87,7 @@ func flowDue(run flowRun, now int64) bool {
 	switch run.State {
 	case wire.FlowRunAwaitingApproval:
 		return run.CreatedAt <= now-flowApprovalTTL.Milliseconds()
-	case wire.FlowRunRunning, wire.FlowRunPaused:
+	case wire.FlowRunRunning, wire.FlowRunPaused, wire.FlowRunFinishing, wire.FlowRunCleanupFailed:
 		return true
 	}
 	return false

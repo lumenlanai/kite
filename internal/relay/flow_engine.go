@@ -134,7 +134,7 @@ func newFlowRun(owner string, frozen flowFrozen, key, notify string, now int64) 
 		Owner: owner, ProductID: def.Product.ID, Kind: def.Kind, VersionLabel: frozen.versionLabel(), Plan: string(plan),
 		PlanDigest: frozen.Plan.PlanDigest, State: wire.FlowRunAwaitingApproval, CapMinor: frozen.Plan.Cap.Total.AmountMinor,
 		Currency: frozen.Plan.Cap.Total.Currency, NotifySession: notify, RequestKey: key, CreatedAt: now}
-	var steps []flowRunStep
+	steps := []flowRunStep{{Group: flowGroupFinish, State: wire.FlowStepPending}}
 	for group, list := range map[string][]wire.FlowStep{wire.FlowGroupSteps: def.Steps, wire.FlowGroupUndo: def.Undo, wire.FlowGroupAlways: def.Always} {
 		for _, step := range list {
 			steps = append(steps, flowRunStep{Group: group, StepID: step.ID, State: wire.FlowStepPending})
@@ -185,7 +185,10 @@ func (t *flowTx) ended(kind flows.CallerKind, code string) *flows.Error {
 	return refused
 }
 
-// flowControl pauses, resumes or stops a run at the revision the caller saw.
+// flowUsersOwn lists the actions only the user takes, on the web.
+var flowUsersOwn = []string{wire.FlowActionRetry, wire.FlowActionHandled, wire.FlowActionConsoleChecked}
+
+// flowControl takes an action on a run at the revision the caller saw.
 func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action string, expectedRev int64) (wire.FlowRun, error) {
 	scope, err := a.flowReadScope(ctx, who)
 	if err != nil {
@@ -200,6 +203,8 @@ func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action s
 			return t.ended(who.Kind, wire.FlowErrRevConflict)
 		case flowRunEnded(t.run.State):
 			return t.ended(who.Kind, wire.FlowErrRunEnded)
+		case who.Kind != flows.CallerWeb && slices.Contains(flowUsersOwn, action):
+			return t.ended(who.Kind, wire.FlowErrUserOnly)
 		case !slices.Contains(flowActionsFor(who.Kind, t.frozen, t.run, t.steps), action):
 			// What only the user may do is told apart from what nobody may.
 			if slices.Contains(flowActions(t.frozen, t.run, t.steps), action) {
@@ -225,6 +230,21 @@ func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action s
 				return nil
 			}
 			return t.finish(wire.FlowRunStopped, reason)
+		case wire.FlowActionRetry:
+			book := readFlowBook(t.steps)
+			book.Asked++
+			t.retryCleanup(&book, false)
+			t.setBook(book)
+			// Cleaning again, so failing once more is news again.
+			t.run.State = wire.FlowRunFinishing
+		case wire.FlowActionHandled:
+			return t.handled()
+		case wire.FlowActionConsoleChecked:
+			book := readFlowBook(t.steps)
+			book.Absent, book.Open = append(book.Absent, book.Open...), nil
+			t.run.Code = book.Reason
+			t.setBook(book)
+			t.log("", "console_checked")
 		}
 		return nil
 	})

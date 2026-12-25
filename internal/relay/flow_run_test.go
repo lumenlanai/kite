@@ -248,14 +248,14 @@ func flowSlotCases(t *testing.T) {
 	mcpCheck.Equal(t, 0, len(flowTestCalls(t, app, steps, "one")))
 	_, refused = post("/v1/flow-runs/"+run.ID+"/control", wire.FlowControl{Action: wire.FlowActionResume, ExpectedRev: run.Rev - 1}, http.StatusConflict)
 	mcpCheck.Equal(t, wire.FlowErrRevConflict, refused.Code)
-	// A pause ends with the run's deadline; the slot is held until cleanup.
+	// A pause ends with the run's deadline; with nothing sent there is nothing to
+	// clean up and the slot is free.
 	clock.pass(time.Hour + time.Second)
 	flowTickOnce(t, app)
 	run, _ = flowTestRead(t, app, first.RunID)
-	mcpCheck.Equal(t, wire.FlowRunFinishing, run.State)
-	mcpCheck.Equal(t, wire.FlowRunFailed, run.Outcome)
-	_, refused = post("/v1/flow-runs", other, http.StatusConflict)
-	mcpCheck.Equal(t, wire.FlowErrRunActive, refused.Code)
+	mcpCheck.Equal(t, wire.FlowRunFailed, run.State)
+	mcpCheck.NotEqual(t, int64(0), run.FinishedAt)
+	post("/v1/flow-runs", other, http.StatusOK)
 
 	// Stopping before the request leaves voids the call and frees the money.
 	var sends atomic.Int32
@@ -379,6 +379,24 @@ func flowWaitingStepCases(t *testing.T) {
 	run, steps = flowTestRead(t, app, id)
 	mcpCheck.Equal(t, []string{wire.FlowRunPaused, wire.FlowStepDone, wire.FlowStepPending},
 		[]string{run.State, flowTestRow(steps, "build").State, flowTestRow(steps, "after").State})
+
+	// Stopping tells a running script to stop and waits for its report.
+	defs["cancel"] = flowTestDefinition("cancel", defs["script"].Steps[0])
+	id = flowTestApprove(t, app, "cancel")
+	mcpCheck.Equal(t, 1, sent())
+	run, _ = flowTestRead(t, app, id)
+	_, err = app.flowControl(t.Context(), flowWebCaller("user-alice"), id, wire.FlowActionStop, run.Rev)
+	mcpCheck.NoError(t, err)
+	drain(daemon)
+	flowTickOnce(t, app)
+	var cancelled wire.JobCancel
+	frames := collectDaemonFrames(daemon)
+	mcpCheck.Equal(t, wire.TypeJobCancel, frames[0].Type)
+	mcpCheck.NoError(t, frames[0].Decode(&cancelled))
+	app.handleDaemonFrame("m-flow", mustFrame(t, wire.TypeJobStatus, wire.JobStatus{JobID: cancelled.JobID, State: wire.JobStateCancelled}))
+	flowTickOnce(t, app)
+	run, _ = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, wire.FlowRunStopped, run.State)
 
 	// A check address that is not public is never dialled.
 	var reached atomic.Int32
@@ -506,15 +524,12 @@ func flowReadCases(t *testing.T) {
 	mcpCheck.Equal(t, []any{"second", false, last.Next}, []any{next.Events[0].Text, next.More, next.Next})
 
 	// A cleanup that did not finish stands at the cleanup step and says why.
-	// Nothing drives a cleanup yet: its failure is left through the run's own transaction.
 	swept := flowTestApprove(t, app, "clean")
-	mcpCheck.NoError(t, app.flowStore().update(t.Context(), swept, app.flowNow(), func(flow *flowTx) error {
-		mcpCheck.NoError(t, flow.finish(wire.FlowRunStopped, wire.FlowReasonByUser))
-		sweep := flow.row(wire.FlowGroupAlways, "sweep")
-		mcpCheck.NoError(t, flow.failStep(flow.frozen.Definition.Always[0], sweep, wire.FlowReasonStepFailed))
-		flow.endNow(wire.FlowRunCleanupFailed)
-		return nil
-	}))
+	run, _ = flowTestRead(t, app, swept)
+	_, err = app.flowControl(t.Context(), flowWebCaller("user-alice"), swept, wire.FlowActionStop, run.Rev)
+	mcpCheck.NoError(t, err)
+	flowTickOnce(t, app) // no plugins: the cleanup step cannot run
+	flowTickOnce(t, app)
 	view, err = app.flowReadRun(t.Context(), ownApp, swept, false)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, []any{wire.FlowRunCleanupFailed, "sweep", 0}, []any{view.State, view.Current.StepID, view.Current.Index})

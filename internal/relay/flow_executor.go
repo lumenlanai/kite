@@ -352,6 +352,8 @@ func (a *App) stepFlow(ctx context.Context, runID string, epoch int64) (flowWait
 		return a.settleStep(ctx, runID, epoch, row, result)
 	case wire.FlowRunRunning:
 		return a.driveRunning(ctx, run, frozen, steps, epoch, now)
+	case wire.FlowRunFinishing, wire.FlowRunCleanupFailed:
+		return a.driveFinishing(ctx, run, frozen, steps, epoch, now)
 	}
 	return idle(0)
 }
@@ -448,17 +450,27 @@ func (a *App) driveTool(ctx context.Context, run flowRun, frozen flowFrozen, ste
 			return t.holdCall(step, row, code)
 		})
 	}
-	sentAt, ok, err := a.markFlowSent(ctx, run.ID, row.CallID, epoch, send)
-	if err != nil || !ok {
+	sent, err := a.sendFlowCall(ctx, run.ID, row.CallID, epoch, send)
+	if err != nil || !sent {
 		return wait, err
+	}
+	return flowWait{again: true}, nil
+}
+
+// sendFlowCall sends a checked call, if it may still leave. It reports true when
+// the request came back with a result recorded.
+func (a *App) sendFlowCall(ctx context.Context, runID, callID string, epoch int64, send flowSend) (bool, error) {
+	sentAt, ok, err := a.markFlowSent(ctx, runID, callID, epoch, send)
+	if err != nil || !ok {
+		return false, err
 	}
 	// The window runs from the recorded moment: a process that stalled past it
 	// sends nothing. Losing the lease does not cut a request that has left.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flowSendWindow-time.Duration(a.flowNow()-sentAt)*time.Millisecond)
 	defer cancel()
 	if err := send.send(sendCtx, sentAt); err != nil {
-		a.warnFlow("A flow call did not return a result", run.ID, err, zap.String("call", row.CallID))
-		return wait, nil
+		a.warnFlow("A flow call did not return a result", runID, err, zap.String("call", callID))
+		return false, nil
 	}
-	return flowWait{again: true}, nil
+	return true, nil
 }

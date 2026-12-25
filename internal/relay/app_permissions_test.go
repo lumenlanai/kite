@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,7 +204,7 @@ func TestAppPermissions(t *testing.T) {
 	}
 	// An operations app installed before these permissions keeps what it could
 	// do once upgraded, and the user can take it back.
-	serveSignedAddonFixture(t, app, "builtin", "1.6.0", "", addonFixtureOptions{name: "ops", prefix: "opsui", protocol: "1.1",
+	serveSignedAddonFixture(t, app, "builtin", "1.0.2", "", addonFixtureOptions{name: "ops", prefix: "ops", protocol: "1.1",
 		servers: `{}`, tools: `{}`, views: views, app: `,"requires":[],"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main",
 			"uses":["category:ops","kite:kite_get_ops_overview","kite:kite_set_ops_policy","kite:kite_test_ops_connection"]}`})
 	old := installed("ops")
@@ -217,6 +219,24 @@ func TestAppPermissions(t *testing.T) {
 	mcpCheck.Equal(t, "ops_view:allowed ops_act:allowed ", states(alice, old))
 	kept := view(alice, old).Permissions.App
 	mcpCheck.True(t, kept[0].FromUpgrade && kept[1].FromUpgrade, "not marked as coming from the upgrade")
+	ops(old, "", "allowed")
+	// The shipped application then replaces it by itself: nothing is asked again.
+	shipped := map[string][]byte{}
+	for _, name := range []string{"plugin.json", "mcp.json", "skills/ops/SKILL.md"} {
+		shipped[name], err = os.ReadFile("../../web/apps/ops/plugin/" + name)
+		mcpCheck.NoError(t, err)
+	}
+	var pack struct{ Version string }
+	mcpCheck.NoError(t, json.Unmarshal(shipped["plugin.json"], &pack))
+	serveSignedAddonFixture(t, app, "builtin", pack.Version, "", addonFixtureOptions{name: "ops", protocol: "1.4", views: views, assets: shipped})
+	app.refreshOfficialAddonUpdates(t.Context(), app.addons.catalog.index)
+	for deadline := time.Now().Add(10 * time.Second); view(alice, old).Version != pack.Version; time.Sleep(20 * time.Millisecond) {
+		mcpCheck.True(t, time.Now().Before(deadline), "upgrade to "+pack.Version)
+	}
+	mcpCheck.Equal(t, kept, view(alice, old).Permissions.App, "the upgrade changed what was allowed")
+	pending, err := app.decisions.ListDecisions(t.Context(), "user-alice", true, 200)
+	again := slices.ContainsFunc(pending, func(card AgentDecision) bool { return strings.Contains(card.Context, old) })
+	mcpCheck.True(t, err == nil && !again, "the upgrade asked again")
 	ops(old, "", "allowed")
 	t.Run("taking a permission back withdraws what waits for the user", func(t *testing.T) {
 		serveSignedAddonFixture(t, app, "official", "1.7.0", "", addonFixtureOptions{name: "opsfix", prefix: "opsfix",
