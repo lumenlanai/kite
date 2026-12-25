@@ -36,11 +36,10 @@ const (
 )
 
 type flowBook struct {
-	Since     int64  `json:"since,omitempty"`  // when the run began finishing
-	Reason    string `json:"reason,omitempty"` // why it did
-	Announced bool   `json:"announced,omitempty"`
-	Rounds    int    `json:"rounds,omitempty"` // automatic retries made
-	RetryAt   int64  `json:"retryAt,omitempty"`
+	Since   int64  `json:"since,omitempty"`  // when the run began finishing
+	Reason  string `json:"reason,omitempty"` // why it did
+	Rounds  int    `json:"rounds,omitempty"` // automatic retries made
+	RetryAt int64  `json:"retryAt,omitempty"`
 	// Redo counts, by check, how often the write before it was made again.
 	Redo map[string]int `json:"redo,omitempty"`
 	// Open lists the cost steps whose server is still unaccounted for, Absent
@@ -48,7 +47,8 @@ type flowBook struct {
 	Open   []string         `json:"open,omitempty"`
 	Absent []string         `json:"absent,omitempty"`
 	Probed map[string]int64 `json:"probed,omitempty"`
-	Seen   map[string]bool  `json:"seen,omitempty"` // whether the last probe found it; no entry: unreadable
+	Seen   map[string]bool  `json:"seen,omitempty"`  // whether the last probe found it; no entry: unreadable
+	Asked  int              `json:"asked,omitempty"` // retries the user asked for
 }
 
 func readFlowBook(steps []flowRunStep) (book flowBook) {
@@ -276,7 +276,9 @@ func (a *App) probeFlowServer(ctx context.Context, callID string) (answered, pre
 	}
 	_ = json.Unmarshal(reply.Result, &made)
 	a.settleFlowReconcile(ctx, callID, reply.Status, reply.Result, reply.NotCreated)
-	return true, reply.Status == "succeeded" || len(made.Created) > 0
+	present = reply.Status == "succeeded" || len(made.Created) > 0
+	// Only a plugin that says it looked and made nothing counts as "no server".
+	return present || reply.Status == "unknown" && reply.NotCreated, present
 }
 
 // cleanPass is one look at a finishing run.
@@ -324,12 +326,9 @@ func (p *cleanPass) tick() flowWait { return p.until(p.now + flowTick.Millisecon
 
 func (a *App) driveFinishing(ctx context.Context, run flowRun, frozen flowFrozen, steps []flowRunStep, epoch, now int64) (flowWait, error) {
 	p := &cleanPass{a: a, ctx: ctx, run: run, frozen: frozen, steps: steps, book: readFlowBook(steps), epoch: epoch, now: now}
-	if !p.book.Announced {
-		return p.announce()
-	}
 	if run.State == wire.FlowRunCleanupFailed && p.book.RetryAt != 0 && p.book.RetryAt <= now {
 		return p.move(func(t *flowTx, book *flowBook) error {
-			t.retryCleanup(book)
+			t.retryCleanup(book, true)
 			book.Rounds++
 			return nil
 		})
@@ -356,19 +355,6 @@ func flowResult(wait *flowWait) flowWait {
 		return flowWait{}
 	}
 	return *wait
-}
-
-// announce tells open pages that the cards taken back on entering are gone.
-func (p *cleanPass) announce() (flowWait, error) {
-	for _, row := range p.steps {
-		if row.Group == wire.FlowGroupSteps && row.CallID != "" && row.State == wire.FlowStepSkipped {
-			p.a.emitOpsSettlement(p.ctx, row.CallID)
-		}
-	}
-	return p.move(func(_ *flowTx, book *flowBook) error {
-		book.Announced = true
-		return nil
-	})
 }
 
 // inFlight records what came back of what had left. It returns a wait while
@@ -647,8 +633,7 @@ func (p *cleanPass) running(clean, before flowCleanStep, row flowRunStep) (wait 
 	case wire.FlowStepEntry:
 		return p.runningEntry(clean.step, row)
 	}
-	wait, err = p.runningCheck(clean.step, before, row)
-	return wait, false, err
+	return p.runningCheck(clean.step, before, row)
 }
 
 func (p *cleanPass) runningTool(step wire.FlowStep, row flowRunStep) (flowWait, bool, error) {
@@ -669,6 +654,15 @@ func (p *cleanPass) runningTool(step wire.FlowStep, row flowRunStep) (flowWait, 
 	case result.status == "running":
 		return p.tick(), false, nil
 	case result.status == "awaiting_confirmation":
+		// An unanswered card must not hold the run for ever. One put up after the
+		// limit still gets a while to be answered.
+		due := p.book.Since + flowParkedEvery.Milliseconds()
+		if p.run.ReleaseAt != 0 {
+			due = p.run.ReleaseAt + flowGoneGrace.Milliseconds()
+		}
+		if p.now >= max(due, row.StartedAt+flowGoneGrace.Milliseconds()) {
+			return fail(wire.FlowReasonStepTimedOut)
+		}
 		return p.until(p.now + flowTick.Milliseconds()), true, nil
 	case result.status != "confirmed":
 		wait, err := p.moveRow(row, func(t *flowTx, row *flowRunStep, _ *flowBook) error { return t.advance(step, row, result) })
@@ -729,49 +723,71 @@ func (p *cleanPass) runningEntry(step wire.FlowStep, row flowRunStep) (flowWait,
 // runningCheck reads until the check is met. When what it reads is wrong and the
 // step before it is a write, that write is made again, twice at most: it may
 // have been overtaken by one sent before the run stopped.
-func (p *cleanPass) runningCheck(step wire.FlowStep, before flowCleanStep, row flowRunStep) (flowWait, error) {
+// runningCheck reads until the value is as expected. While the step before it
+// has no result, because it waits for a confirmation or has not started, the
+// check only keeps reading: it neither fails nor makes that step again, and it
+// lets the steps after it go on.
+func (p *cleanPass) runningCheck(step wire.FlowStep, before flowCleanStep, row flowRunStep) (flowWait, bool, error) {
 	if step.Check == nil {
-		return flowWait{}, errors.New("check step without a check")
+		return flowWait{}, false, errors.New("check step without a check")
 	}
-	fail := func(code string) (flowWait, error) {
-		return p.moveRow(row, func(t *flowTx, row *flowRunStep, _ *flowBook) error { return t.failStep(step, row, code) })
+	moved := func(change func(*flowTx, *flowRunStep, *flowBook) error) (flowWait, bool, error) {
+		wait, err := p.moveRow(row, change)
+		return wait, false, err
 	}
+	fail := func(code string) (flowWait, bool, error) {
+		return moved(func(t *flowTx, row *flowRunStep, _ *flowBook) error { return t.failStep(step, row, code) })
+	}
+	var write flowRunStep
+	if before.step.ID != "" {
+		write = flowRowOf(p.steps, before.group, before.step.ID)
+	}
+	open := write.State == wire.FlowStepPending || write.State == wire.FlowStepRunning
 	deadline := row.StartedAt + int64(step.TimeoutSec)*1000
-	if p.now >= deadline {
+	if !open && p.now >= deadline {
 		return fail(wire.FlowReasonCheckMismatch)
 	}
 	if p.now < row.NextCheckAt {
-		return p.until(min(row.NextCheckAt, deadline)), nil
+		if !open {
+			return p.until(min(row.NextCheckAt, deadline)), false, nil
+		}
+		return p.until(row.NextCheckAt), true, nil
 	}
 	reading, readErr := p.a.runFlowCheck(p.ctx, p.run, p.frozen, *step.Check, p.steps)
-	var write flowRunStep
 	risk := ""
-	if before.step.Kind == wire.FlowStepTool {
-		write = flowRowOf(p.steps, before.group, before.step.ID)
-		if write.CallID != "" {
-			result, err := p.a.readFlowCall(p.ctx, write.CallID)
-			if err != nil {
-				return flowWait{}, err
-			}
-			risk = result.risk
+	if before.step.Kind == wire.FlowStepTool && write.CallID != "" {
+		result, err := p.a.readFlowCall(p.ctx, write.CallID)
+		if err != nil {
+			return flowWait{}, false, err
 		}
+		risk = result.risk
+	}
+	later := func(t *flowTx, row *flowRunStep, _ *flowBook) error {
+		if open {
+			row.StartedAt = t.now // its time runs from when there is something to check
+		}
+		row.NextCheckAt = t.now + flowEvery(step.Check.EverySec)
+		return nil
 	}
 	switch {
 	case readErr != nil:
-	case reading.code != "":
-		return fail(reading.code)
 	case reading.met:
-		return p.moveRow(row, func(t *flowTx, row *flowRunStep, _ *flowBook) error {
+		return moved(func(t *flowTx, row *flowRunStep, _ *flowBook) error {
 			t.doneStep(row, "")
-			// What the check sees proves the step before it, whatever its reply said.
-			if prior := t.row(before.group, before.step.ID); prior != nil &&
+			// What the check sees proves the write before it, whatever its reply
+			// said. What spends, deletes or runs is decided by its own result.
+			if prior := t.row(before.group, before.step.ID); risk == "write" &&
 				(prior.State == wire.FlowStepFailed || prior.State == wire.FlowStepUnknown) {
 				t.doneStep(prior, "")
 			}
 			return nil
 		})
-	case risk == "write" && p.book.Redo[step.ID] < flowCheckRedos:
-		return p.moveRow(row, func(t *flowTx, row *flowRunStep, book *flowBook) error {
+	case open:
+		return moved(later)
+	case reading.code != "":
+		return fail(reading.code)
+	case risk == "write" && write.Code != wire.FlowReasonStepTimedOut && p.book.Redo[step.ID] < flowCheckRedos:
+		return moved(row, func(t *flowTx, row *flowRunStep, book *flowBook) error {
 			if book.Redo == nil {
 				book.Redo = map[string]int{}
 			}
@@ -785,14 +801,11 @@ func (p *cleanPass) runningCheck(step wire.FlowStep, before flowCleanStep, row f
 	case reading.failed != "" || risk == "write":
 		return fail(wire.FlowReasonCheckMismatch)
 	}
-	return p.moveRow(row, func(t *flowTx, row *flowRunStep, _ *flowBook) error {
-		row.NextCheckAt = t.now + flowEvery(step.Check.EverySec)
-		return nil
-	})
+	return moved(later)
 }
 
 // retryCleanup puts back the cleanup steps that did not succeed.
-func (t *flowTx) retryCleanup(book *flowBook) {
+func (t *flowTx) retryCleanup(book *flowBook, unprompted bool) {
 	for _, clean := range flowCleanSteps(t.frozen.Definition, t.run.Outcome) {
 		row := t.row(clean.group, clean.step.ID)
 		if row == nil || row.State != wire.FlowStepFailed && row.State != wire.FlowStepUnknown {
@@ -800,6 +813,12 @@ func (t *flowTx) retryCleanup(book *flowBook) {
 		}
 		// An unknown result of a step that spends is never made again.
 		if row.State == wire.FlowStepUnknown && clean.step.Tool != nil && clean.step.Tool.Cap != nil {
+			continue
+		}
+		// A card nobody answered is not put up again unprompted, unless there is
+		// nothing left for the step to do.
+		if unprompted && clean.step.Kind == wire.FlowStepTool && row.Code == wire.FlowReasonStepTimedOut &&
+			!slices.ContainsFunc(flowRefs(clean.step), func(id string) bool { return slices.Contains(book.Absent, id) }) {
 			continue
 		}
 		row.State, row.Code, row.CallID, row.JobID, row.Output, row.NextCheckAt, row.FinishedAt = wire.FlowStepPending, "", "", "", nil, 0, 0

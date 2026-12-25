@@ -60,6 +60,7 @@ func (t *flowTx) voidCall(step wire.FlowStep, callID, code string) (bool, error)
 		return false, err
 	}
 	t.release(step)
+	t.withdrawn = append(t.withdrawn, callID)
 	return true, nil
 }
 

@@ -248,7 +248,7 @@ func testFlowSettle(t *testing.T) {
 	}
 	expect(late, "succeeded", "", one, "")
 
-	flowFinishCases(t, app, &flowVendor{app: app, svc: svc, tool: tool}, func(down bool) {
-		finish, broken = gin.H{"status": "unknown"}, map[bool]string{true: "disconnect"}[down]
+	flowFinishCases(t, app, &flowVendor{app: app, svc: svc, tool: tool}, func(unread bool) {
+		finish, broken = gin.H{"status": "unknown", "notCreated": !unread}, ""
 	})
 }

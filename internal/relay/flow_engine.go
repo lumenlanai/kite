@@ -225,8 +225,11 @@ func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action s
 			return t.finish(wire.FlowRunStopped, reason)
 		case wire.FlowActionRetry:
 			book := readFlowBook(t.steps)
-			t.retryCleanup(&book)
+			book.Asked++
+			t.retryCleanup(&book, false)
 			t.setBook(book)
+			// Cleaning again, so failing once more is news again.
+			t.run.State = wire.FlowRunFinishing
 		case wire.FlowActionHandled:
 			return t.handled()
 		case wire.FlowActionConsoleChecked:

@@ -95,6 +95,8 @@ type flowTx struct {
 	frozen flowFrozen
 	steps  []flowRunStep
 	events []wire.FlowEvent // the store numbers them
+	// calls whose cards were taken back; open pages are told after the commit
+	withdrawn []string
 }
 
 func (t *flowTx) log(stepID, text string) {

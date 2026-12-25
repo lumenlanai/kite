@@ -28,6 +28,7 @@ type flowVendor struct {
 	calls                    map[string]string // the last call id of each step
 	release                  int64             // asked for by the last create
 	card                     AgentDecision
+	asks                     int
 }
 
 func (v *flowVendor) call(_ context.Context, run flowRun, _ flowFrozen, step wire.FlowStep, _ []flowRunStep) (opsCall, string, error) {
@@ -46,6 +47,7 @@ func (v *flowVendor) prepare(ctx context.Context, run flowRun, _ flowFrozen, ste
 		return flowSend{}, "", err
 	}
 	if step.ID == v.ask { // someone else has to agree first
+		v.asks++
 		v.card = AgentDecision{ID: opsDecisionPrefix + callID, Owner: run.Owner, Question: "?", Options: []string{"confirm"}, Context: "{}",
 			Status: decisionPending, Persistent: true, CreatedAt: time.Now().UTC()}
 		err = v.app.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
@@ -90,18 +92,23 @@ func (v *flowVendor) answer(ctx context.Context, callID, step string) error {
 }
 
 func (v *flowVendor) read(context.Context, flowRun, flowFrozen, wire.FlowTool, []flowRunStep) (json.RawMessage, string, error) {
-	raw, err := json.Marshal(gin.H{"ip": v.ip})
+	raw, err := json.Marshal(gin.H{"ip": v.ip, "ok": true})
 	return raw, "", err
 }
 
 // Stopping, waiting for what left, cleanup and the deadlines, with MySQL.
-func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(down bool)) {
+func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(unread bool)) {
 	ctx := t.Context()
 	mcpCheck.NoError(t, app.flowStore().purgeOwner(ctx, "user-alice"))
 	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
 	clock := &flowTestClock{}
 	clock.use(app)
 	app.flow.tools = v
+	// Runs tell this conversation how they end.
+	db := app.opsCalls().db
+	session, _ := app.sessions.Get("s-mcp-fixture")
+	mcpCheck.NoError(t, NewMysqlSessionRepo(&MySQLStore{db: db}).SaveSession(session))
+	app.watch, app.deliveries = newWatchService(app, db), newSessionDeliveryStore(db)
 	tool := func(id, risk string) wire.FlowStep {
 		return wire.FlowStep{ID: id, Kind: wire.FlowStepTool, TimeoutSec: 60, Tool: &wire.FlowTool{Name: risk}}
 	}
@@ -112,7 +119,9 @@ func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(down boo
 		wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 7200, Hold: &wire.FlowHold{MaxMinutes: 360}})
 	env.Kind = wire.FlowKindEnvironment
 	env.Always = []wire.FlowStep{tool("flaky", "write"), tool("back", "write"), {ID: "home", Kind: wire.FlowStepCheck, TimeoutSec: 600,
-		Check: &wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "ip", Equals: json.RawMessage(`"home"`), EverySec: 10}}, release}
+		Check: &wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "ip", Equals: json.RawMessage(`"home"`), EverySec: 10}}, release,
+		{ID: "after", Kind: wire.FlowStepCheck, TimeoutSec: 600,
+			Check: &wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "ok", Equals: json.RawMessage(`true`), EverySec: 10}}}
 	defs := map[string]wire.FlowDefinition{}
 	flowTestPlanner(app, defs)
 
@@ -125,8 +134,12 @@ func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(down boo
 		mcpCheck.NoError(t, err)
 		_, err = app.opsCalls().db.ExecContext(ctx, "REPLACE INTO app_flow_versions (flow_id,version,digest,definition,author,created_at_ms) VALUES (?,1,'d',?,'{}',0)", name, text)
 		mcpCheck.NoError(t, err)
-		v.sent, v.ip, v.lost, v.unknown, v.fail, v.ask, v.skew, v.calls = nil, "home", "", "", "", "", 0, map[string]string{}
-		id = flowTestApprove(t, app, name)
+		v.sent, v.ip, v.lost, v.unknown, v.fail, v.ask, v.skew, v.calls, v.asks = nil, "home", "", "", "", "", 0, map[string]string{}, 0
+		run, err := app.flowRequest(ctx, flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice", SessionID: session.ID}, flowTestRequest(name))
+		mcpCheck.NoError(t, err)
+		id = run.RunID
+		_, err = app.decideFlowRun(ctx, "user-alice", id, "digest-"+name, true)
+		mcpCheck.NoError(t, err)
 	}
 	turn := func(times int) flowRun {
 		t.Helper()
@@ -143,8 +156,16 @@ func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(down boo
 		_, err := app.flowControl(ctx, flows.Caller{Kind: kind, Owner: "user-alice"}, id, action, run.Rev)
 		return err
 	}
+	told := func() (n int) {
+		t.Helper()
+		mcpCheck.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM session_hold_wakes WHERE kind='flow' AND ref_id=?", id).Scan(&n))
+		return n
+	}
 	landed := func(run flowRun, state string, sent ...string) {
 		t.Helper()
+		if state != wire.FlowRunStopped {
+			mcpCheck.Equal(t, 1, told())
+		}
 		mcpCheck.Equal(t, state, run.State)
 		mcpCheck.NotEqual(t, int64(0), run.FinishedAt)
 		mcpCheck.Equal(t, sent, v.sent)
@@ -179,9 +200,46 @@ func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(down boo
 	mcpCheck.Equal(t, []string{"boot", "point", "flaky", "back", "release"}, v.sent)
 	mcpCheck.Equal(t, wire.FlowErrRunActive, again("write-out").Error())
 	mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionRetry).Error())
+	// Retries on their own stay quiet; failing after the user's retry is told.
+	for range 2 {
+		clock.pass(flowRetryEvery)
+		turn(3)
+	}
+	mcpCheck.Equal(t, 1, told())
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRetry))
+	turn(3)
+	mcpCheck.Equal(t, 2, told())
 	v.fail = ""
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRetry))
-	landed(turn(2), wire.FlowRunStopped, "boot", "point", "flaky", "back", "release", "flaky")
+	landed(turn(2), wire.FlowRunStopped, "boot", "point", "flaky", "back", "release", "flaky", "flaky", "flaky", "flaky")
+
+	// A check that passes proves a write, never that a release happened.
+	start("release-fails", env)
+	v.fail = "release"
+	turn(2)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	mcpCheck.Equal(t, wire.FlowRunCleanupFailed, turn(4).State)
+	v.fail = ""
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRetry))
+	mcpCheck.Equal(t, wire.FlowRunStopped, turn(3).State)
+
+	// A write waiting for another approver is asked for once: its check waits, the
+	// release goes on, and the card expires ten minutes after the release time.
+	start("back-asks", env)
+	v.ask = "back"
+	turn(2)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	run = turn(8)
+	mcpCheck.Equal(t, []any{wire.FlowRunFinishing, 1}, []any{run.State, v.asks})
+	mcpCheck.Equal(t, []string{"boot", "point", "flaky", "release"}, v.sent)
+	clock.pass(45 * time.Minute)
+	mcpCheck.Equal(t, wire.FlowRunCleanupFailed, turn(6).State)
+	clock.pass(flowRetryEvery)
+	mcpCheck.Equal(t, []any{wire.FlowRunCleanupFailed, 1, 1}, []any{turn(4).State, v.asks, told()})
+	expired, _, err := app.decisions.GetDecision(ctx, "user-alice", v.card.ID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, decisionWithdrawn, expired.Status)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionHandled))
 
 	// A call waiting for another approver is taken back with its card, not waited for.
 	start("asking", env)
