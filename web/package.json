@@ -8,6 +8,7 @@
     "dev": "vite",
     "dev:show": "vite --mode show",
     "build": "vue-tsc --noEmit && vite build && pnpm build:apps",
+    "check:app-versions": "node scripts/check-builtin-app-versions.mjs",
     "build:apps": "vite build -c apps/ops/vite.config.ts && vite build -c apps/delivery/vite.config.ts",
     "build:builtin-apps": "node scripts/build-builtin-apps.mjs",
     "preview": "vite preview",

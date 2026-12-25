@@ -499,7 +499,7 @@ func (a *App) cancelTimedOutUpgrade(_ context.Context, machineID string, now tim
 		// is cleared, so a wake in between cannot rebuild the attempt from planned rows.
 		attempt.Phase = "ending"
 	}
-	a.upgradeScheduler.noteFailure(machineID, target, now, time.Time{})
+	a.upgradeScheduler.noteFailure(machineID, target, "", now, time.Time{})
 	unlock()
 
 	a.claimShutdownList(machineID, target, upgradeOutcomeNotRun)

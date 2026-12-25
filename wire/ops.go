@@ -36,6 +36,8 @@ type OpsCatalogEntry struct {
 	Help         LocalText      `json:"help"`
 	CloudServers bool           `json:"cloudServers,omitempty"`
 	PluginSource string         `json:"pluginSource,omitempty"`
+	// Unread says the service is listed but its details could not be read just now.
+	Unread bool `json:"unread,omitempty"`
 }
 
 type OpsEgress struct {
@@ -76,6 +78,9 @@ type OpsConnection struct {
 	Billing          *OpsBilling          `json:"billing,omitempty"`
 	Resources        *OpsResources        `json:"resources,omitempty"`
 	WriteMode        string               `json:"writeMode"`
+	// Pending marks a connection listed before its service was asked: health,
+	// costs and resources are not known yet.
+	Pending bool `json:"pending,omitempty"`
 }
 
 func (c OpsConnection) MarshalJSON() ([]byte, error) {
@@ -244,6 +249,11 @@ type OpsNeedsConfirmation struct {
 type OpsOverview struct {
 	Connections []OpsConnection   `json:"connections"`
 	Catalog     []OpsCatalogEntry `json:"catalog,omitempty"`
+	// Entries describes the connected services from their installed plugins. It
+	// comes with a list that asked no service (probe false).
+	Entries []OpsCatalogEntry `json:"entries,omitempty"`
+	// CatalogPartial says the catalog may lack services that could not be read.
+	CatalogPartial bool `json:"catalogPartial,omitempty"`
 }
 
 type OpsCallsPage struct {

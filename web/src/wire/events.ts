@@ -4640,6 +4640,7 @@ export interface OpsConnection {
   billing?: OpsBilling
   resources?: OpsResources
   writeMode: OpsWriteMode
+  pending?: boolean // 还没向这家读：健康、费用、资源都未知
 }
 
 /** kind=automation：自动化在你不在时想做的事；name 是自动化名，botId / runId / runAt 指向那一次运行（卡上「看这次运行」）。 */

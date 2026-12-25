@@ -34,7 +34,14 @@ type opsCachedConnection struct {
 	connection wire.OpsConnection
 }
 
-func (a *App) opsOverview(ctx context.Context, member, scope string, refresh bool, who *mcpCaller) (wire.OpsOverview, error) {
+// opsPick narrows an overview so no service waits on another: names lists the
+// connections without asking any service, only asks a single one.
+type opsPick struct {
+	only  string
+	names bool
+}
+
+func (a *App) opsOverview(ctx context.Context, member, scope string, refresh bool, who *mcpCaller, pick opsPick) (wire.OpsOverview, error) {
 	view := wire.OpsOverview{Connections: make([]wire.OpsConnection, 0)}
 	if scope != "" && scope != "user" && scope != "team" && scope != "org" {
 		return view, mcpFailure("mcp_input_invalid", "scope")
@@ -51,7 +58,7 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 	var items []item
 	for _, svc := range e.services {
 		entry, found := a.opsCatalogEntryFor(ctx, svc)
-		if !found || scope != "" && scope != string(svc.Scope) {
+		if !found || scope != "" && scope != string(svc.Scope) || pick.only != "" && pick.only != svc.ID || !a.opsConnectable(ctx, svc) {
 			continue
 		}
 		access, binding, err := e.serviceAccess(ctx, svc)
@@ -73,10 +80,16 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 				}
 				return
 			}
-			view.Connections[i] = a.probeOpsConnection(ctx, member, item.svc, item.binding, item.entry, refresh)
+			view.Connections[i] = a.probeOpsConnection(ctx, member, item.svc, item.binding, item.entry, refresh, pick.names)
 		})
 	}
 	group.Wait()
+	for i, item := range items {
+		if pick.names && view.Connections[i].Access != "not_allowed" &&
+			!slices.ContainsFunc(view.Entries, func(e wire.OpsCatalogEntry) bool { return e.ID == item.entry.ID }) {
+			view.Entries = append(view.Entries, a.opsCatalogView(item.entry))
+		}
+	}
 	for i := range view.Connections {
 		conn := &view.Connections[i]
 		if conn.Resources == nil {
@@ -112,6 +125,10 @@ func (a *App) opsCatalogEntryFor(ctx context.Context, service mcpService) (ext.O
 
 func (a *App) opsOverlay(entry ext.OpsCatalogEntry) ext.OpsCatalogEntry {
 	if a.addonOpsOverlay != nil {
+		// An overlay may write into what it is given, and a cached entry is
+		// shared by concurrent requests.
+		entry.Tools, entry.Auth.Fields = slices.Clone(entry.Tools), slices.Clone(entry.Auth.Fields)
+		entry.Standard, entry.Provides = maps.Clone(entry.Standard), slices.Clone(entry.Provides)
 		for _, projected := range a.addonOpsOverlay([]ext.OpsCatalogEntry{entry}) {
 			if projected.ID == entry.ID {
 				return projected
@@ -144,7 +161,7 @@ func (a *App) opsCatalogCandidate(ctx context.Context, name string) (addonCandid
 	return candidate, a.opsOverlay(candidate.Manifest.OpsEntry(wire.PluginSource(candidate.Release.Source), options[0])), nil
 }
 
-func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry ext.OpsCatalogEntry, refresh bool) wire.OpsConnection {
+func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry ext.OpsCatalogEntry, refresh, namesOnly bool) wire.OpsConnection {
 	key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.version()}
 	cache := &a.mcp.overview
 	now := time.Now()
@@ -157,6 +174,10 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		return view
 	}
 	view := a.opsConnectionView(ctx, member, svc)
+	if namesOnly {
+		view.Pending = true
+		return view
+	}
 	egressOffline := false
 	view.ExpiresAt = rfc3339Milli(connectionDeadline(svc, binding))
 	if svc.EgressMachineID != "" {
@@ -517,7 +538,7 @@ func (a *App) opsTestConnection(ctx context.Context, who *mcpCaller, member, id 
 	if a.opsReadDenied(ctx, who, svc, "kite_test_ops_connection", nil) {
 		return wire.OpsConnection{}, mcpFailure("ops_not_allowed", "")
 	}
-	view := a.probeOpsConnection(ctx, member, svc, binding, entry, true)
+	view := a.probeOpsConnection(ctx, member, svc, binding, entry, true, false)
 	if view.Health == "ok" {
 		a.settleOpsConnectCards(ctx, member, svc.CatalogID)
 	}

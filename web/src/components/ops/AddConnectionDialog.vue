@@ -25,12 +25,18 @@ import KSelect, { type KOption } from '../ui/KSelect.vue'
 import { OPS_DEFAULT_POLICY } from './opsEntry'
 import OpsTierPicker from './OpsTierPicker.vue'
 
-const props = defineProps<{ preset?: string; catalog: OpsCatalogEntry[]; scopeOptions?: ScopeOption[]; presetCredential?: OpsCredentialRef; replacement?: OpsConnection }>()
+const props = defineProps<{ preset?: string; catalog?: OpsCatalogEntry[]; scopeOptions?: ScopeOption[]; presetCredential?: OpsCredentialRef; replacement?: OpsConnection }>()
 const emit = defineEmits<{ close: []; connected: [catalogId: string]; refresh: []; settings: [serviceId: string, focus?: 'egress'] }>()
 
 const caps = useWebCapsStore()
-const step = ref<1 | 2 | 3>(props.preset ? 2 : 1)
-const entry = ref<OpsCatalogEntry | undefined>(props.catalog.find((e) => e.id === props.preset))
+// 可以连接的服务：调用方没给就在弹框里取。弹框先出，框内等待；没读到的照样列出或说明，能重试。
+const listed = ref<OpsCatalogEntry[]>(props.catalog ?? [])
+// 换凭据只认原来那条连接：它这次没读到时停在第 2 步等重试，不回列表（从列表里点会变成新建）。
+const presetMissing = !!props.replacement && !!props.catalog?.some((e) => e.id === props.preset && e.unread)
+const listState = ref<'loading' | 'ok' | 'failed'>(props.catalog ? (presetMissing ? 'failed' : 'ok') : 'loading')
+const partial = ref(false)
+const step = ref<1 | 2 | 3>(props.preset && (props.replacement || !listed.value.some((e) => e.id === props.preset && e.unread)) ? 2 : 1)
+const entry = ref<OpsCatalogEntry | undefined>(listed.value.find((e) => e.id === props.preset && !e.unread))
 const scopeIdx = ref('0')
 const policy = ref<OpsPolicy>(props.replacement?.policy ?? OPS_DEFAULT_POLICY())
 // 兼容旧服务端：它只认写入方式（直接 / 先问），「不允许」按先问交给它；新服务端以 policy 为准。
@@ -173,19 +179,42 @@ function onWindowFocus() {
   if (countsState.value === 'failed' || (countsState.value === 'ok' && !suggest.value && counts.value.matched + counts.value.untagged === 0)) void loadCounts()
 }
 
-// 从连接卡进来时页面可能还没读到服务目录：目录到了再补上预选的那项服务，并读一次凭据数量。
-watch(() => props.catalog, (cat) => {
-  if (entry.value || !props.preset) return
-  const e = cat.find((x) => x.id === props.preset)
-  if (!e) return
+async function loadList() {
+  listState.value = 'loading'
+  try {
+    const got = await opsApi.catalog()
+    listed.value = got.entries
+    partial.value = got.partial
+    listState.value = 'ok'
+  } catch {
+    listState.value = 'failed'
+  }
+  if (listState.value === 'ok') openPreset()
+}
+// 从连接卡进来：列表到了直接停在那项服务上；它这次读不到就回到列表（换凭据时留在原地重试）。
+function openPreset() {
+  if (entry.value || !props.preset || step.value !== 2) return
+  const e = listed.value.find((x) => x.id === props.preset && !x.unread)
+  if (!e) {
+    if (props.replacement) listState.value = 'failed'
+    else step.value = 1
+    return
+  }
   entry.value = e
   void loadCounts()
+}
+watch(() => props.catalog, (cat) => {
+  if (!cat) return
+  listed.value = cat
+  listState.value = 'ok'
+  openPreset()
 })
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   window.addEventListener('focus', onWindowFocus)
   if (caps.mcpMachineEgress) void mcpApi.egressMachines().then((m) => { machines.value = m }).catch(() => {})
   void loadCounts()
+  if (!props.catalog) void loadList()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
@@ -413,19 +442,31 @@ function goToVault() {
       <div class="acd" role="dialog" aria-modal="true" :aria-label="t('ops.add')">
         <header class="acd-h">
           <button v-if="step === 2 && !preset && !replacement" type="button" class="acd-x" :aria-label="t('ops.add.back')" @click="step = 1">‹</button>
-          <h2>{{ step === 1 ? t('ops.add') : t('ops.add.connect', { name }) }}</h2>
+          <h2>{{ step === 1 || !name ? t('ops.add') : t('ops.add.connect', { name }) }}</h2>
           <span class="acd-steps">{{ step }} / 3</span>
           <button type="button" class="acd-x" :aria-label="t('ops.add.close')" :disabled="busy" @click="closeDialog">×</button>
         </header>
 
         <div class="acd-body">
           <!-- 1 选服务 -->
-          <div v-if="step === 1" class="acd-grid">
-            <button v-for="e in catalog" :key="e.id" type="button" class="acd-cat" data-testid="ops-cat-option" @click="choose(e)">
-              <b>{{ lt(e.name) }}</b><span>{{ lt(e.blurb) }}</span>
-              <small>{{ e.source === 'official' ? t('ops.add.source.official') : t('ops.add.source.kite') }}</small>
-            </button>
-          </div>
+          <template v-if="step === 1">
+            <div v-if="listState !== 'ok'" class="acd-test" data-testid="ops-add-list" :data-state="listState">
+              <template v-if="listState === 'loading'"><span class="acd-spin"></span><p>{{ t('ops.add.reading') }}</p></template>
+              <template v-else>
+                <p>{{ t('ops.add.readFailed') }}</p>
+                <button type="button" class="acd-btn" data-testid="ops-add-list-retry" @click="loadList">{{ t('ops.add.retry') }}</button>
+              </template>
+            </div>
+            <div v-else class="acd-grid">
+              <button v-for="e in listed" :key="e.id" type="button" class="acd-cat" data-testid="ops-cat-option" :disabled="e.unread && !!catalog" @click="e.unread ? loadList() : choose(e)">
+                <b>{{ lt(e.name) }}</b><span>{{ lt(e.blurb) }}</span>
+                <small>{{ e.unread ? t(catalog ? 'ops.add.unread' : 'ops.add.unreadRetry') : e.source === 'official' ? t('ops.add.source.official') : t('ops.add.source.kite') }}</small>
+              </button>
+              <button v-if="partial" type="button" class="acd-cat" data-testid="ops-add-partial" @click="loadList">
+                <b>{{ t('ops.add.partial') }}</b><small>{{ t('ops.add.retry') }}</small>
+              </button>
+            </div>
+          </template>
 
           <!-- 2 凭据与权限 -->
           <div v-else-if="step === 2 && entry" class="acd-form">
@@ -464,6 +505,15 @@ function goToVault() {
               <KSelect v-model="egress" :options="egressOptions" :label="t('ops.add.egress')" />
               <p class="acd-note">{{ t('ops.add.egressNote') }}</p>
             </section>
+          </div>
+
+          <!-- 从连接卡进来、那项服务还没读到 -->
+          <div v-else-if="step === 2" class="acd-test" data-testid="ops-add-list" :data-state="listState">
+            <template v-if="listState === 'failed'">
+              <p>{{ t('ops.add.readFailed') }}</p>
+              <button type="button" class="acd-btn" data-testid="ops-add-list-retry" @click="loadList">{{ t('ops.add.retry') }}</button>
+            </template>
+            <template v-else><span class="acd-spin"></span><p>{{ t('ops.add.reading') }}</p></template>
           </div>
 
           <!-- 3 试连：结果在同一位置替换 -->
@@ -542,7 +592,8 @@ function goToVault() {
 .acd-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px; }
 .acd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .acd-cat { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); font: inherit; color: var(--ink); cursor: pointer; }
-.acd-cat:hover { border-color: var(--azure-soft); background: var(--azure-wash); }
+.acd-cat:hover:enabled { border-color: var(--azure-soft); background: var(--azure-wash); }
+.acd-cat:disabled { cursor: default; opacity: .6; }
 .acd-cat span { font-size: 13px; color: var(--ink-2); }
 .acd-cat small { font-size: 11px; color: var(--ink-faint); }
 .acd-form { display: flex; flex-direction: column; gap: 18px; }
