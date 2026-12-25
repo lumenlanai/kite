@@ -1,3 +1,8 @@
 {
-  "entries": []
+  "entries": [
+    {"symbol": "internal/relay/flows/keys.go::StepKey", "consumerLane": "R1", "reason": "frozen step idempotency key; the executor writes it to ops_calls.idem_key"},
+    {"symbol": "internal/relay/flows/keys.go::digest", "consumerLane": "R1", "reason": "only reached through the key functions in this file"},
+    {"symbol": "internal/relay/flows/keys.go::JobID", "consumerLane": "R3", "reason": "frozen job id for script steps"},
+    {"symbol": "internal/relay/flows/keys.go::NoticeID", "consumerLane": "R6", "reason": "frozen delivery id for run notices"}
+  ]
 }

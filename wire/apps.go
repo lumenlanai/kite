@@ -24,6 +24,17 @@ type AppCallReply struct {
 	CallID   string                `json:"callId,omitempty"`
 	Decision *OpsNeedsConfirmation `json:"decision,omitempty"`
 	Code     string                `json:"code,omitempty"`
+	// Detail says why a call failed, in the words of whoever refused it.
+	Detail *AppCallDetail `json:"detail,omitempty"`
+}
+
+// AppCallDetail is plain text, redacted, at most 500 characters.
+type AppCallDetail struct {
+	Source     string `json:"source"` // plugin | kite
+	Message    string `json:"message"`
+	Field      string `json:"field,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	VendorCode string `json:"vendorCode,omitempty"`
 }
 
 type AppStateView struct {

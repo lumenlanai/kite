@@ -1308,5 +1308,15 @@
     "set": "core",
     "name": "0371_connect_vault.sql",
     "sha256": "d6a00514e8e0311464687fd92cacfec1b9cbb5b27902b11437cd7ec9e7783e60"
+  },
+  {
+    "set": "core",
+    "name": "0372_app_flows.sql",
+    "sha256": "615f753e3887898cfa8cf463cc51b0d289dd97f5861b505a9899fd524650161f"
+  },
+  {
+    "set": "core",
+    "name": "0373_flow_links.sql",
+    "sha256": "3316faede340ecb5dee7d9903c3d31810e019cf5d698f97f5a48e18fea8a5e28"
   }
 ]

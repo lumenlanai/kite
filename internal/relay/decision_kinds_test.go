@@ -22,6 +22,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // 待决种类只有一份：relay 按常量拼出的清单与 sessiontools 里给工具说明用的逐项一致，
@@ -62,6 +63,30 @@ func TestDecisionKindsSingleSource(t *testing.T) {
 			strings.NewReader(`{"action":"confirm","cardVersion":7,"digest":"digest-1","redlines":[]}`)))
 		if denied.Code != http.StatusForbidden || source.calls != 0 {
 			t.Fatalf("agent answered: %d calls=%d", denied.Code, source.calls)
+		}
+	})
+	t.Run("a run confirmation card is left alone by every other entry", func(t *testing.T) {
+		app := newTestApp()
+		app.delegatedPolicy = decisionAppPolicy{}
+		if _, _, err := app.decisions.CreateDecision(t.Context(), AgentDecision{ID: "fr_card", Owner: "userA", Question: "Start this release?", Persistent: true, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		phone := Identity{Actor: "userA", Kind: credentialDelegated}
+		for _, id := range []Identity{phone, {Actor: "userA", Kind: credentialWeb}} {
+			for path, body := range map[string]string{"answer": `{"answer":"yes"}`, "dismiss": `{}`} {
+				w := lifecycleRequest(decisionCardRouter(app, id), http.MethodPost, "/v1/decisions/fr_card/"+path, json.RawMessage(body))
+				if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "decision_kind_mismatch") {
+					t.Fatalf("%q %s = %d %s", id.Kind, path, w.Code, w.Body.String())
+				}
+			}
+		}
+		app.handleWebCommandCtx("userA", "", "", nil, mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: "fr_card", Answer: "yes"}))
+		_, err := app.agentLoopTool(t.Context(), agentCredential{ID: "cred", Owner: "userA"}, sessiontools.WithdrawDecision, json.RawMessage(`{"decisionId":"fr_card"}`))
+		if err == nil || err.Error() != "flow_user_only" {
+			t.Fatalf("an agent withdrew the card: %v", err)
+		}
+		if d, _, _ := app.decisions.GetDecision(t.Context(), "userA", "fr_card"); !d.pending() {
+			t.Fatalf("the card changed: %+v", d)
 		}
 	})
 	t.Run("persisted confirmation cards", func(t *testing.T) {
@@ -842,4 +867,23 @@ func TestCreationConfirmationCanvas(t *testing.T) {
 			}
 		}
 	}
+}
+
+// decisionAppPolicy lets a delegated phone answer ordinary decision cards.
+type decisionAppPolicy struct{ ext.DelegatedRequestPolicy }
+
+func (decisionAppPolicy) AppDecisionIdentity(Identity, string) bool { return true }
+
+func decisionCardRouter(a *App, id Identity) http.Handler {
+	r := gin.New()
+	set := func(c *gin.Context) {
+		c.Set("identity", id)
+		c.Set("actor", id.Actor)
+		if id.Kind == credentialDelegated {
+			c.Set("authMode", "delegated")
+		}
+	}
+	r.POST("/v1/decisions/:id/answer", set, a.postDecisionAnswer)
+	r.POST("/v1/decisions/:id/dismiss", set, a.postDecisionDismiss)
+	return r
 }
