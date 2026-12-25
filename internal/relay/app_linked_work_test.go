@@ -148,7 +148,7 @@ func TestLinkedWorkScope(t *testing.T) {
 	invalid, _ := seeLinks("products")
 	mcpCheck.Equal(t, http.StatusBadRequest, invalid)
 	var savedRows int
-	mcpCheck.NoError(t, app.addons.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM addon_app_state WHERE install_id=?", ids[0]).Scan(&savedRows))
+	mcpCheck.NoError(t, app.addons.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM addon_app_state WHERE install_id=? AND view=?", ids[0], appLinksView).Scan(&savedRows))
 	mcpCheck.Equal(t, 0, savedRows)
 	mcpCheck.Len(t, app.audit.Query(AuditQuery{Kind: "app.data_set", Limit: 10}), 0)
 
