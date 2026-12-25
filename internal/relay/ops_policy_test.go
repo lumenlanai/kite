@@ -272,14 +272,22 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		id, ok := request["decisionId"].(string)
 		mcpCheck.True(t, ok && strings.HasPrefix(id, "mx_"))
 		patch(deniedPolicy, "change-during-approval")
+		// Answered in one place, the card closes once on every other open page.
+		page := fakeWebConn("user-alice", false)
+		app.hub.addWeb(page)
+		defer app.hub.removeWeb(page)
 		stale := web.Request(http.MethodPost, "/v1/decisions/"+id+"/answer", gin.H{"answer": "confirm"})
 		mcpCheck.Equal(t, 409, stale.Code, stale.Body.String())
 		mcpCheck.Contains(t, stale.Body.String(), "ops_policy_stale")
+		mcpCheck.Equal(t, []string{id + " answered"}, pushedCards(page))
 		mcpCheck.Equal(t, "off", read().Read)
 		request = set(target, "Show resources after permissions changed")
-		allowed := web.Request(http.MethodPost, "/v1/decisions/"+request["decisionId"].(string)+"/answer", gin.H{"answer": "confirm"})
+		id = request["decisionId"].(string)
+		pushedCards(page) // the card being opened
+		allowed := web.Request(http.MethodPost, "/v1/decisions/"+id+"/answer", gin.H{"answer": "confirm"})
 		mcpCheck.Equal(t, 200, allowed.Code, allowed.Body.String())
 		mcpCheck.Contains(t, allowed.Body.String(), `"status":"succeeded"`)
+		mcpCheck.Equal(t, []string{id + " answered"}, pushedCards(page))
 		mcpCheck.Equal(t, "direct", read().Read)
 		before := upstreamCalls.Load()
 		out, err := app.MCP().Ops().Open(t.Context(), ext.OpsInternalCall{

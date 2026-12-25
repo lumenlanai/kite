@@ -49,6 +49,17 @@ func (opsTestApprovers) PutSharedCredentialTx(context.Context, *sql.Tx, string, 
 	return nil
 }
 
+// pushedCards takes the decision updates sent to an open page so far.
+func pushedCards(page *wsConn) (pushed []string) {
+	for _, frame := range collectDaemonFrames(page) {
+		var card decisionView
+		if frame.Type == wire.TypeDecisionUpdated && frame.Decode(&card) == nil {
+			pushed = append(pushed, card.ID+" "+card.Status)
+		}
+	}
+	return pushed
+}
+
 func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "ops-approvers"}, scopes: map[string]ext.MCPScope{"user-alice": {Active: true, TeamID: "A"}}}
 	app, router, daemon := setupMCP(t, opsTestApprovers{mcpTestPolicy: policy, approvers: []string{"user-admin", "user-bob"}})
@@ -108,14 +119,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	after := callAttempts()
 	mcpCheck.Equal(t, before+1, after)
 	// Answered in one place, the card closes on every other open page.
-	var pushed []string
-	for _, frame := range collectDaemonFrames(page) {
-		var card decisionView
-		if frame.Type == wire.TypeDecisionUpdated && frame.Decode(&card) == nil {
-			pushed = append(pushed, card.ID+" "+card.Status)
-		}
-	}
-	mcpCheck.Equal(t, []string{first.DecisionIDs[0] + " answered"}, pushed)
+	mcpCheck.Equal(t, []string{first.DecisionIDs[0] + " answered"}, pushedCards(page))
 	stored, err := app.opsCalls().get(t.Context(), first.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "succeeded", stored.Status)

@@ -50,12 +50,8 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if strings.ContainsAny(r.Host, ";, ") {
-			http.Error(w, "Host forbidden", http.StatusBadRequest)
-			return
-		}
-		// The frame opens the plugin's own views only, as in Kite.
-		w.Header().Set("Content-Security-Policy", "frame-src http://"+r.Host+"/app/view/")
+		// The frame opens addresses of this host only.
+		w.Header().Set("Content-Security-Policy", "frame-src 'self'")
 		_ = devHostPage.Execute(w, map[string]any{
 			"Entry": entry, "ConfirmTools": template.JS(confirmJSON), "ConfirmToken": confirmToken,
 		})
@@ -75,12 +71,6 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 		if origin := r.Header.Get("Origin"); origin != "" &&
 			origin != "http://"+r.Host {
 			http.Error(w, "Origin forbidden", http.StatusForbidden)
-			return
-		}
-		requestHost, _, err := net.SplitHostPort(r.Host)
-		requestIP, ipErr := netip.ParseAddr(requestHost)
-		if err != nil || ipErr != nil || requestIP != ip {
-			http.Error(w, "Host forbidden", http.StatusForbidden)
 			return
 		}
 		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -124,7 +114,7 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 		clear(response)
 	})
 	svc := &http.Server{
-		Addr: address, Handler: mux, ReadHeaderTimeout: 5 * time.Second,
+		Addr: address, Handler: devHostOnly(ip, mux), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 30 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
@@ -139,6 +129,22 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 		return err
 	}
 	return nil
+}
+
+// devHostOnly serves requests addressed to the loopback address itself or to
+// localhost, so a page on another name that resolves here gets nothing.
+func devHostOnly(ip netip.Addr, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil { // no port
+			host = strings.TrimSuffix(strings.TrimPrefix(r.Host, "["), "]")
+		}
+		if requested, err := netip.ParseAddr(host); (err != nil || requested != ip) && !strings.EqualFold(host, "localhost") {
+			http.Error(w, "Host forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 type devHostRules struct {

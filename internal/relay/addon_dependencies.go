@@ -28,6 +28,8 @@ type pluginAt struct {
 	// unconfirmed: the directory or the revocation list could not be read, so
 	// the state beside it is not proof that the dependency cannot be had.
 	unconfirmed bool
+	// unnamed: neither an install nor the directory gave the plugin a name.
+	unnamed bool
 }
 
 // pluginIndex is one member's installed packages, by plugin name.
@@ -105,13 +107,21 @@ func (i *pluginIndex) choose(name string, minRank int) (pluginAt, bool) {
 	return chosen, found
 }
 
+// dependencyStates is for showing an installed app. A dependency nothing else
+// has a name for goes by the one the app gives it.
 func (a *App) dependencyStates(ctx context.Context, member string, m *addon.Manifest) ([]wire.PluginDependency, error) {
-	states, _, err := a.dependencyStatesFrom(ctx, member, m, 0)
+	states, installs, err := a.dependencyStatesFrom(ctx, member, m, 0)
+	for i, at := range installs {
+		if declared := m.Dependencies[i].DisplayName; at.unnamed && declared.EN != "" {
+			states[i].Name = wire.LocalText(declared)
+		}
+	}
 	return states, err
 }
 
 // dependencyStatesFrom also returns the install behind each state, empty where
-// there is none.
+// there is none. Its names come from installs and the directory only, never from
+// the app's own manifest, so it is the one to use for anything a person confirms.
 func (a *App) dependencyStatesFrom(ctx context.Context, member string, m *addon.Manifest, minRank int) ([]wire.PluginDependency, []pluginAt, error) {
 	if m == nil || len(m.Dependencies) == 0 {
 		return nil, nil, nil
@@ -128,15 +138,13 @@ func (a *App) dependencyStatesFrom(ctx context.Context, member string, m *addon.
 		}
 		at, found := index.choose(dep.Plugin, minRank)
 		if !found {
-			out.State, out.Name = "not_in_catalog", a.pluginName(ctx, index, dep.Plugin)
-			if out.Name.EN == dep.Plugin && dep.DisplayName.EN != "" {
-				out.Name = wire.LocalText(dep.DisplayName)
-			}
+			name, named := a.findPluginName(ctx, index, dep.Plugin)
+			out.State, out.Name = "not_in_catalog", name
 			offers, known := a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, "")
 			if offers || !known {
 				out.State = "missing"
 			}
-			at.unconfirmed = !known
+			at.unconfirmed, at.unnamed = !known, !named
 		} else {
 			unconfirmed, err := a.installedDependencyState(ctx, index, at, dep, &out)
 			if err != nil {
@@ -290,9 +298,16 @@ func unconfirmedDependency(states []wire.PluginDependency, installs []pluginAt) 
 
 // pluginName is a plugin's display name, from the install or the directory.
 func (a *App) pluginName(ctx context.Context, installed *pluginIndex, name string) wire.LocalText {
+	found, _ := a.findPluginName(ctx, installed, name)
+	return found
+}
+
+// findPluginName also reports whether either has the plugin. If not, it goes by
+// its own name.
+func (a *App) findPluginName(ctx context.Context, installed *pluginIndex, name string) (wire.LocalText, bool) {
 	if installed != nil {
 		if at, found := installed.choose(name, 0); found {
-			return wire.LocalText(at.manifest.DisplayName)
+			return wire.LocalText(at.manifest.DisplayName), true
 		}
 	}
 	a.addons.mu.RLock()
@@ -300,10 +315,10 @@ func (a *App) pluginName(ctx context.Context, installed *pluginIndex, name strin
 	a.addons.mu.RUnlock()
 	if index != nil {
 		if listing, err := a.addonCatalogListing(ctx, index, name); err == nil {
-			return listing.DisplayName
+			return listing.DisplayName, true
 		}
 	}
-	return wire.LocalText{ZH: name, EN: name}
+	return wire.LocalText{ZH: name, EN: name}, false
 }
 
 // appDependencyState sums the dependencies up for the app.
@@ -428,7 +443,7 @@ func (a *App) fillDiffDependencies(ctx context.Context, member string, diff *wir
 				}
 			}
 			probe := &addon.Manifest{Extension: addon.Extension{Dependencies: []addon.Dependency{dep}}}
-			if states, err := a.dependencyStates(ctx, member, probe); err == nil {
+			if states, _, err := a.dependencyStatesFrom(ctx, member, probe, 0); err == nil {
 				list[i] = states[0]
 			}
 		}
