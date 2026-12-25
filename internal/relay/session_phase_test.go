@@ -295,6 +295,37 @@ func phaseRejectedCount(t *testing.T, a *App, reason string) float64 {
 	return 0
 }
 
+// 智能体自己开的一轮（启动时带的第一句话、终端里敲的）：阶段停在 ready，快照照样说得出这一轮在跑。
+func TestAgentOpenedTurnShownWithoutChangingPhase(t *testing.T) {
+	a := newTestApp()
+	const sid = "s-own-turn"
+	seedOwnedMachine(a, "u-own-turn", "m-own-turn", sid)
+	web := fakeWebConn("u-own-turn", false)
+	a.hub.addWeb(web)
+	turn := func(state string) Session {
+		t.Helper()
+		a.handleDaemonFrame("m-own-turn", mustFrame(t, wire.TypeConvTurn, wire.ConvTurn{SessionID: sid, TurnKey: "native", State: state}))
+		s, _ := a.sessions.Get(sid)
+		return s
+	}
+	before, _ := a.sessions.Get(sid)
+	open := turn(wire.ConvTurnRunning)
+	if !open.TurnOpen || open.Phase != wire.PhaseReady || open.PhaseAt <= before.PhaseAt {
+		t.Fatalf("agent-opened turn = %+v", open)
+	}
+	if done := turn(wire.ConvTurnDone); done.TurnOpen || done.PhaseAt <= open.PhaseAt {
+		t.Fatalf("finished agent-opened turn = %+v", done)
+	}
+	// 经 relay 开的一轮由阶段说了算。
+	turn(wire.ConvTurnRunning)
+	if err := a.transitionAndPublish(sid, phaseTurnStarted, "", "g1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := turn(wire.ConvTurnRunning); s.TurnOpen || s.Phase != wire.PhaseTurnRunning {
+		t.Fatalf("relay turn = %+v", s)
+	}
+}
+
 func TestSessionShellsShownWithoutChangingPhase(t *testing.T) {
 	a := newTestApp()
 	const sid = "s-shells"

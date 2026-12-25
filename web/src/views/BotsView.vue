@@ -239,7 +239,7 @@ onMounted(() => {
                 <span role="cell" class="bt-num" :class="{ 'wb-bad': x.lastRun?.state === 'failed', 'wb-warn': x.lastRun?.state === 'missed' }">{{ x.lastRun ? `${runStateText(x.lastRun.state)} · ${timeFmt(x.lastRun.at)}` : '—' }}</span>
                 <span role="cell" class="bt-num" :title="x.costReported ? '' : b('automations.run.costNoneHint')">{{ monthText(x) }}</span>
                 <span role="cell" class="bt-acts" @click.stop>
-                  <button type="button" class="bt-act" :data-testid="`bots-try-${x.botId}`" :disabled="x.state !== 'enabled'" @click="tryRun(x)">
+                  <button type="button" class="bt-act" :data-testid="`bots-try-${x.botId}`" :disabled="x.state === 'paused_limit'" @click="tryRun(x)">
                     <span class="wb-ico" style="--src: url(/icons/wb/play.svg)" aria-hidden="true"></span>{{ b('automations.act.try') }}
                   </button>
                   <button type="button" class="bt-act" :data-testid="`bots-pause-${x.botId}`" @click="togglePause(x)">
@@ -259,7 +259,7 @@ onMounted(() => {
           <h2 data-testid="bot-title">{{ sel.name }}</h2>
           <span class="wb-tag bt-state" :class="stateTag(sel).cls">{{ stateTag(sel).text }}</span>
           <div class="r">
-            <button type="button" class="wb-btn" data-testid="bot-try" :disabled="sel.state !== 'enabled'" @click="tryRun(sel)">
+            <button type="button" class="wb-btn" data-testid="bot-try" :disabled="sel.state === 'paused_limit'" @click="tryRun(sel)">
               <span class="wb-ico" style="--src: url(/icons/wb/play.svg)" aria-hidden="true"></span>{{ b('automations.act.try') }}
             </button>
             <button type="button" class="wb-btn bt-fixed" data-testid="bot-pause" @click="togglePause(sel)">

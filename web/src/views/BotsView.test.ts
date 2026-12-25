@@ -77,6 +77,18 @@ describe('自动页', () => {
     expect(table().text()).toContain('已暂停')
     expect(table().text()).not.toContain('到点不会再跑')
     expect(useToasts().items.value.map((x) => x.message).join()).toContain('到点不会再跑')
+    // 暂停只停触发：列表与详情里都还能试跑；到上限停下的两处都不能。
+    api.tryRun.mockResolvedValue(run(0))
+    api.get.mockResolvedValue({ ...bot, state: 'paused', rev: 2 })
+    await w.find('[data-testid="bots-try-bot_a"]').trigger('click')
+    await flushPromises()
+    await w.find('[data-testid="bots-row-bot_a"]').trigger('click')
+    await w.find('[data-testid="bot-try"]').trigger('click')
+    await flushPromises()
+    expect(api.tryRun.mock.calls).toEqual([['bot_a'], ['bot_a']])
+    useBotsStore().applyEvent({ kind: 'bot.changed', botId: 'bot_a', bot: { ...bot, state: 'paused_limit', rev: 3 } })
+    await flushPromises()
+    expect(w.find('[data-testid="bot-try"]').attributes('disabled')).toBeDefined()
   })
 
   it('运行记录滚到底只请求下一页一次，到底后不再请求', async () => {

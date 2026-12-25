@@ -179,6 +179,11 @@ it('较新的帧先到、较旧的快照后到，仍按较新的显示；重连�
   expect(status()).toBe('background')
   await show(phased('ready', 400, { backgroundShells: 0 })) // 漏掉「2→0」的帧后重连：快照更新，以快照为准
   expect(status()).toBe('roundDone')
+  // 智能体自己开的一轮：阶段仍是 ready，对话记录里正在跑，按「工作中」显示；跑完回到「已完成这一轮」。
+  await show(phased('ready', 500, { turnOpen: true }))
+  expect(status()).toBe('working')
+  await show(phased('ready', 600, { turnOpen: false }))
+  expect(status()).toBe('roundDone')
 })
 
 it('待批准的成员行显示等你，牌堆和行动行只认卡在原生提示的', async () => {

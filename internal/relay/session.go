@@ -56,7 +56,10 @@ type Session struct {
 	DaemonTurnSeq uint64            `json:"daemonTurnSeq,omitempty"`
 	PhaseFailure  *wire.TurnFailure `json:"failure,omitempty"`
 	PhaseWaiting  bool              `json:"phaseWaiting"`
-	// PhaseAt 是 Phase / PhaseWaiting / BackgroundShells 三者最近一次变化的时刻（毫秒，同一会话严格递增）。
+	// TurnOpen：Phase 停在 ready / turn_failed，而对话记录里正有一轮在跑（不是经 relay 开的轮）。
+	// 只用于显示，不进任何发送 / 排队判断；只在内存里。
+	TurnOpen bool `json:"turnOpen,omitempty"`
+	// PhaseAt 是 Phase / PhaseWaiting / BackgroundShells / TurnOpen 最近一次变化的时刻（毫秒，同一会话严格递增）。
 	// session.phase 帧的 at 与快照的 phaseAt 取同一个值，网页据此比较帧与快照谁更新。
 	// 只在内存里：不进数据库列，relay 重启后装入时重置为装入时刻。
 	PhaseAt             int64      `json:"phaseAt,omitempty"`

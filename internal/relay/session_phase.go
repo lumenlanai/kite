@@ -436,6 +436,9 @@ func (s *SessionStore) transitionPhase(sessionID string, event phaseEvent, code,
 		stampPhaseAt(current, &snap, s.now())
 		current.PhaseAt = snap.PhaseAt
 		current.Phase, current.Running = snap.Phase, snap.Running
+		if previous != wire.PhasePreparing {
+			current.TurnOpen = false
+		}
 		if current.Phase == wire.PhaseEnded {
 			current.BackgroundShells = 0
 		}
@@ -574,15 +577,35 @@ func (s *SessionStore) SetBackgroundShells(id string, n int) bool {
 	return true
 }
 
-// stampPhaseAt 在 Phase / PhaseWaiting / BackgroundShells 任一与 before 不同时，给 after 记下新的 PhaseAt：
+// SetTurnOpen records, for display only, that the conversation transcript has a turn in progress
+// while no turn is running in the authoritative phase. It never changes the phase.
+func (s *SessionStore) SetTurnOpen(id string, open bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[id]
+	if sess == nil || sess.EndedAt != nil {
+		return false
+	}
+	open = open && sess.Phase != wire.PhaseTurnRunning
+	if sess.TurnOpen == open {
+		return false
+	}
+	next := *sess
+	next.TurnOpen = open
+	stampPhaseAt(sess, &next, s.now())
+	sess.PhaseAt, sess.TurnOpen = next.PhaseAt, open
+	return true
+}
+
+// stampPhaseAt 在 Phase / PhaseWaiting / BackgroundShells / TurnOpen 任一与 before 不同时，给 after 记下新的 PhaseAt：
 // max(now 毫秒, before.PhaseAt+1)，同一会话严格递增，同一毫秒内连变两次也分得出先后。
-// 三项都没变就沿用 before.PhaseAt。before 为 nil 视为全新会话。
+// 都没变就沿用 before.PhaseAt。before 为 nil 视为全新会话。
 func stampPhaseAt(before, after *Session, now time.Time) {
 	var prev Session
 	if before != nil {
 		prev = *before
 	}
-	if after.Phase != prev.Phase || after.PhaseWaiting != prev.PhaseWaiting || after.BackgroundShells != prev.BackgroundShells {
+	if after.Phase != prev.Phase || after.PhaseWaiting != prev.PhaseWaiting || after.BackgroundShells != prev.BackgroundShells || after.TurnOpen != prev.TurnOpen {
 		after.PhaseAt = max(now.UnixMilli(), prev.PhaseAt+1)
 		return
 	}

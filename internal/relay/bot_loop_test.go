@@ -293,6 +293,20 @@ func TestBotRunStateFlow(t *testing.T) {
 	if again, err := a.bots.getRun(t.Context(), groupTestOwner, id); err != nil || *again.CostUSDMicros != 70000 || spent.MonthUSDMicros != 91300 {
 		t.Fatalf("after repeated report: run = %+v, month = %d, %v", again, spent.MonthUSDMicros, err)
 	}
+	// 打开着的页面收到的那一份与读接口一致：在线、本月花费、最近一次运行都在。
+	page := fakeWebConn(groupTestOwner, false)
+	page.userWeb, page.botsCap = true, true
+	a.hub.addWeb(page)
+	api.json(http.MethodPost, "/v1/bots/"+b.BotID+"/pause", nil, nil)
+	collectDaemonFrames(page)
+	api.json(http.MethodPost, "/v1/bots/"+b.BotID+"/resume", nil, nil)
+	var pushed wire.BotEvent
+	if err := groupAwaitFrame(t, page, wire.TypeBotEvent).Decode(&pushed); err != nil {
+		t.Fatal(err)
+	}
+	if got := pushed.Bot; got == nil || !got.MachineOnline || got.MonthUSDMicros != 91300 || !got.CostReported || got.LastRun == nil || got.LastRun.RunID != id {
+		t.Fatalf("pushed automation = %+v", got)
+	}
 	path := "/v1/bots/" + b.BotID + "/runs"
 	var httpPage, mcpPage struct {
 		Items      []wire.BotRunView
@@ -482,6 +496,21 @@ func TestBotFileAccessFromAgentTools(t *testing.T) {
 	}
 	if failed, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.failed", time.Time{}, 5); err != nil || len(failed) != 0 {
 		t.Fatalf("stopping on request notified: %d %v", len(failed), err)
+	}
+	if err := a.settleBotRun(t.Context(), botWaitForRun(t, a, try.Run.RunID, "failed")); err != nil {
+		t.Fatal(err)
+	}
+	// 暂停只停触发：暂停之后点的试跑照样发到电脑上，任务仍是暂停。
+	api.toolOK(sessiontools.BotTry, map[string]any{"botId": bot.BotID, "idemKey": "while-paused"}, &try)
+	a.botsTick(t.Context())
+	if err := groupAwaitFrame(t, daemon, wire.TypeRemoteAgentRequest).Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	a.handleDaemonFrame("m-bot", mustFrame(t, wire.TypeRemoteAgentResponse, wire.RemoteAgentResponse{
+		ReqID: request.ReqID, TargetMachineID: "m-bot", Status: wire.RemoteStatusOK, Result: "NO_REPLY",
+	}))
+	if err := a.settleBotRun(t.Context(), botWaitForRun(t, a, try.Run.RunID, "done")); err != nil {
+		t.Fatal(err)
 	}
 
 	// 改已经能改文件的任务还要过卡；发卡后本人改过，旧卡不生效。
