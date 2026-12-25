@@ -116,7 +116,7 @@ func (p *flowPreview) preflight(check wire.FlowPreflight) {
 	if ready && ok && json.Unmarshal(want, &expected) == nil && reflect.DeepEqual(found, expected) {
 		return
 	}
-	p.block(check.ID, "preflight_failed", check.Label.ZH+"：没有通过", check.Label.EN+": didn’t pass", flowNext("retry_later"))
+	p.block(check.ID, "preflight_failed", flowText("flow.blocker.preflight_failed", check.Label), flowNext("retry_later"))
 }
 
 // entry checks a script step against its computer with the read-only probe mode.
@@ -135,19 +135,19 @@ func (p *flowPreview) entry(step wire.FlowStep, frozen *flowFrozenStep) {
 	if frozen.Risk != "read" {
 		p.out.Plan.Asks = append(p.out.Plan.Asks, wire.FlowAsk{StepID: step.ID, Label: step.Label, Risk: frozen.Risk, ServiceName: name, Target: name})
 	}
-	block := func(code, zh, en, next string) {
-		p.block(step.ID, code, name+zh, name+en, flowNext(next, "machineId", e.Machine, "entry", e.Entry))
+	block := func(code, kind, next string) {
+		p.block(step.ID, code, flowText("flow.blocker."+kind, wire.LocalText{ZH: name, EN: name}), flowNext(next, "machineId", e.Machine, "entry", e.Entry))
 	}
 	if owned, err := p.a.ownsMachineStrictChecked(p.owner, e.Machine); err != nil || !owned {
-		p.block(step.ID, "resource_missing", step.Label.ZH+"：找不到这台电脑", step.Label.EN+": this computer can’t be found", flowNext("edit_flow"))
+		p.block(step.ID, "resource_missing", flowText("flow.blocker.machine_missing", step.Label), flowNext("edit_flow"))
 		return
 	}
 	if _, online := p.a.hub.DaemonConn(e.Machine); !online {
-		block(wire.FlowReasonMachineOffline, " 不在线", " is offline", "bring_online")
+		block(wire.FlowReasonMachineOffline, "machine_offline", "bring_online")
 		return
 	}
 	if !p.a.hub.DaemonSupportsReleaseJob(e.Machine) {
-		block("machine_unsupported", " 不能运行脚本：需要 Linux，并登记入口", " can’t run scripts: it needs Linux and a registered entry", "register_entry")
+		block("machine_unsupported", "machine_unsupported", "register_entry")
 		return
 	}
 	key := strings.Join([]string{e.Machine, e.Entry, script.Commit, script.SHA256}, "\x00")
@@ -177,16 +177,16 @@ func (p *flowPreview) entry(step wire.FlowStep, frozen *flowFrozenStep) {
 	status, err := p.a.probeFlowEntry(p.ctx, e.Machine, start)
 	switch {
 	case err != nil:
-		block(wire.FlowReasonMachineOffline, " 没有回应", " didn’t respond", "bring_online")
+		block(wire.FlowReasonMachineOffline, "machine_silent", "bring_online")
 	case status.State != wire.JobStateRejected || status.RejectCode == wire.JobRejectBusy:
 	case status.RejectCode == wire.JobRejectNotRC && rc != "":
 		// The run names the tag, and the computer switches to it then.
 	case status.RejectCode == wire.JobRejectUnknownEntry:
-		block("entry_unregistered", " 上没有登记这个入口", " doesn’t have this entry registered", "register_entry")
+		block("entry_unregistered", "entry_unregistered", "register_entry")
 	case status.RejectCode == wire.JobRejectDigest || status.RejectCode == wire.JobRejectTreeMismatch || status.RejectCode == wire.JobRejectNotRC:
-		block(wire.FlowReasonScriptMismatch, " 上的脚本与流程里的不一致", ": the script differs from the one in the flow", "edit_flow")
+		block(wire.FlowReasonScriptMismatch, "script_mismatch", "edit_flow")
 	default:
-		block("machine_not_ready", " 上的脚本现在不能运行", ": the script can’t run right now", "check_computer")
+		block("machine_not_ready", "script_not_ready", "check_computer")
 	}
 }
 

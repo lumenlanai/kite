@@ -125,25 +125,26 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	}
 
 	// Each bad sample is refused at the step and field that are wrong.
-	for name, bad := range map[string]struct {
+	for _, bad := range []struct {
+		name              string
 		edit              func(*wire.FlowDefinition)
 		step, field, code string
 	}{
-		"nothing deletes what is created": {func(d *wire.FlowDefinition) { d.Always = nil }, "boot", "tool.name", "cleanup_missing"},
-		"a plugin that is not installed":  {func(d *wire.FlowDefinition) { d.Steps[1].Tool.Plugin = "absent" }, "point", "tool.name", "not_installed"},
-		"a timed tool without a release time": {func(d *wire.FlowDefinition) { d.Steps[0].Tool.Args = json.RawMessage(`{}`) },
+		{"nothing deletes what is created", func(d *wire.FlowDefinition) { d.Always = nil }, "boot", "tool.name", "cleanup_missing"},
+		{"a plugin that is not installed", func(d *wire.FlowDefinition) { d.Steps[1].Tool.Plugin = "absent" }, "point", "tool.name", "not_installed"},
+		{"a timed tool without a release time", func(d *wire.FlowDefinition) { d.Steps[0].Tool.Args = json.RawMessage(`{}`) },
 			"boot", "tool.args", "release_time_required"},
-		"a later step's output": {func(d *wire.FlowDefinition) { d.Steps[0].Tool.Args = json.RawMessage(`{"a":{"$from":"point.x"},"b":{"$releaseAt":true}}`) },
+		{"a later step's output", func(d *wire.FlowDefinition) { d.Steps[0].Tool.Args = json.RawMessage(`{"a":{"$from":"point.x"},"b":{"$releaseAt":true}}`) },
 			"boot", "tool.args.a", "invalid"},
-		"a key in the arguments": {func(d *wire.FlowDefinition) { d.Steps[1].Tool.Args = json.RawMessage(`{"userData":"ghp_CANARY0123456789abcdefghijklmnopqrstuv"}`) },
+		{"a key in the arguments", func(d *wire.FlowDefinition) { d.Steps[1].Tool.Args = json.RawMessage(`{"userData":"ghp_CANARY0123456789abcdefghijklmnopqrstuv"}`) },
 			"point", "tool.args.userData", "secret"},
-		"an environment over its limit": {func(d *wire.FlowDefinition) { d.Kind, d.Limits.Cost.AmountMinor = "environment", 600 }, "", "limits.cost", "too_large"},
-		"a private check address": {func(d *wire.FlowDefinition) { d.Preflight[0].Check.Tool, d.Preflight[0].Check.URL = nil, "https://10.0.0.8/x" },
+		{"an environment over its limit", func(d *wire.FlowDefinition) { d.Kind, d.Limits.Cost.AmountMinor = "environment", 600 }, "", "limits.cost", "too_large"},
+		{"a private check address", func(d *wire.FlowDefinition) { d.Preflight[0].Check.Tool, d.Preflight[0].Check.URL = nil, "https://10.0.0.8/x" },
 			"candidate", "preflight.check.url", "not_allowed"},
 	} {
 		var refused wire.FlowErrorResponse
-		send("/v1/flows", wire.SaveFlow{App: "release", Name: name, Definition: definition(bad.edit)}, http.StatusUnprocessableEntity, &refused)
-		mcpCheck.True(t, slices.Contains(refused.Problems, wire.FlowProblem{StepID: bad.step, Field: bad.field, Code: bad.code}), name, refused.Problems)
+		send("/v1/flows", wire.SaveFlow{App: "release", Name: bad.name, Definition: definition(bad.edit)}, http.StatusUnprocessableEntity, &refused)
+		mcpCheck.True(t, slices.Contains(refused.Problems, wire.FlowProblem{StepID: bad.step, Field: bad.field, Code: bad.code}), bad.name, refused.Problems)
 	}
 
 	// A version is only ever added, and two versions can be compared.
@@ -199,6 +200,15 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	_, codes = preview()
 	mcpCheck.Equal(t, []string{"clock_skew", wire.FlowReasonOverBudget, wire.FlowReasonOverBudget}, codes)
 	disk, skew = "0.097", 0
+
+	// The run that follows reads back exactly what was shown.
+	frozen, err := app.previewFlow(ctx, "user-alice", wire.RunInput{FlowID: first.FlowID, Inputs: map[string]string{"version": "1.2.3"}})
+	mcpCheck.NoError(t, err)
+	raw, err := json.Marshal(frozen)
+	mcpCheck.NoError(t, err)
+	stored, err := readFlowFrozen(raw)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, plan.PlanDigest, stored.Plan.PlanDigest)
 
 	// A script step is checked on its computer, which only probes.
 	script := "#!/bin/sh\n"

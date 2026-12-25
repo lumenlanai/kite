@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -85,9 +86,17 @@ func flowNext(kind string, params ...string) *wire.FlowBlockerNext {
 	return next
 }
 
-func (p *flowPreview) block(step, code, zh, en string, next *wire.FlowBlockerNext) {
+// flowText is one sentence in both languages; name fills {name} in each.
+func flowText(key string, name wire.LocalText) wire.LocalText {
+	in := func(locale agenttext.Locale, value string) string {
+		return strings.TrimSpace(agenttext.T(locale, key, agenttext.P{"name": value}))
+	}
+	return wire.LocalText{ZH: in(agenttext.ZH, name.ZH), EN: in(agenttext.EN, name.EN)}
+}
+
+func (p *flowPreview) block(step, code string, reason wire.LocalText, next *wire.FlowBlockerNext) {
 	p.out.Plan.Blockers = append(p.out.Plan.Blockers, wire.FlowBlocker{StepID: step, Code: code,
-		Reason: wire.LocalText{ZH: zh, EN: en}, Next: next})
+		Reason: reason, Next: next})
 }
 
 // previewFlow checks everything that would make a run fail before it is asked
@@ -127,7 +136,7 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 		return flowFrozen{}, err
 	}
 	if active != nil {
-		p.block("", wire.FlowErrRunActive, strings.TrimSpace(active.VersionLabel+" 正在进行"), strings.TrimSpace(active.VersionLabel+" is in progress"),
+		p.block("", wire.FlowErrRunActive, flowText("flow.blocker.run_active", wire.LocalText{ZH: active.VersionLabel, EN: active.VersionLabel}),
 			flowNext("open_run", "runId", active.RunID))
 	}
 	for _, check := range def.Preflight {
@@ -263,22 +272,22 @@ func (p *flowPreview) target(step string, ref wire.FlowTool) (flowTarget, bool, 
 	at, installed := p.index.choose(ref.Plugin, 0)
 	// A site that keeps a tool to itself cannot run the step, connected or not.
 	if installed && p.a.addonToolInternal(p.ctx, at.service, ref.Name) {
-		p.block(step, "site_unsupported", "这里不能直接执行这一步", "This step can’t run here", flowNext("enter_address"))
+		p.block(step, "site_unsupported", flowText("flow.blocker.site_unsupported", wire.LocalText{}), flowNext("enter_address"))
 		return out, false, nil
 	}
 	if state.State != "ready" {
-		zh, en, next := name.ZH+"现在不能用", name.EN+" isn’t available right now", "open_plugin"
+		kind, who, next := "unavailable", name, "open_plugin"
 		switch state.State {
 		case "missing", "not_in_catalog", "untrusted":
-			zh, en, next = "还没有安装"+name.ZH, name.EN+" isn’t installed", "install_plugin"
+			kind, next = "not_installed", "install_plugin"
 		case "not_connected":
-			zh, en, next = name.ZH+"还没有连接账号", name.EN+" isn’t connected", "connect"
+			kind, next = "not_connected", "connect"
 		case "outdated":
-			zh, en, next = name.ZH+"需要更新", name.EN+" needs an update", "update_plugin"
+			kind, next = "outdated", "update_plugin"
 		case "machine_offline":
-			zh, en, next = state.MachineName+"不在线", state.MachineName+" is offline", "bring_online"
+			kind, who, next = "offline", wire.LocalText{ZH: state.MachineName, EN: state.MachineName}, "bring_online"
 		}
-		p.block(step, wire.FlowReasonDependencyBlocked, zh, en, flowNext(next, "plugin", ref.Plugin, "installId", state.InstallID))
+		p.block(step, wire.FlowReasonDependencyBlocked, flowText("flow.blocker."+kind, who), flowNext(next, "plugin", ref.Plugin, "installId", state.InstallID))
 		return out, false, nil
 	}
 	rows, err := p.a.callableTools(p.ctx, p.index, at)
@@ -287,14 +296,14 @@ func (p *flowPreview) target(step string, ref wire.FlowTool) (flowTarget, bool, 
 	}
 	row, ok := rows[ref.Name]
 	if !ok {
-		p.block(step, wire.FlowReasonDependencyBlocked, name.ZH+"现在不能用", name.EN+" isn’t available right now",
+		p.block(step, wire.FlowReasonDependencyBlocked, flowText("flow.blocker.unavailable", name),
 			flowNext("open_plugin", "plugin", ref.Plugin, "installId", at.install.ID))
 		return out, false, nil
 	}
 	out = flowTarget{at: at, tool: p.a.opsCurrentToolRisk(at.service, row)}
 	// A run is judged as an unattended agent, so a switched off ability is off.
 	if opsGate(at.service, out.tool, "flow", false, true) == opsDeny {
-		p.block(step, wire.FlowReasonPolicyDenied, "你关闭了这项权限", "You turned this permission off",
+		p.block(step, wire.FlowReasonPolicyDenied, flowText("flow.blocker.permission_off", wire.LocalText{}),
 			flowNext("change_permission", "serviceId", at.service.ID))
 		return out, false, nil
 	}
@@ -369,29 +378,36 @@ func (p *flowPreview) failed(step wire.FlowStep, target flowTarget, err error) {
 		code, field = problem.Code, problem.Field
 	}
 	connect := flowNext("connect", "installId", target.at.install.ID)
-	zh, en, next := "这一步现在做不了", "This step can’t be done right now", flowNext("open_plugin", "installId", target.at.install.ID)
+	kind, next := "step_blocked", flowNext("open_plugin", "installId", target.at.install.ID)
 	switch code {
 	case "mcp_binding_required", "mcp_binding_expired", "mcp_credential_gone", "mcp_access_revoked":
-		zh, en, next = "需要重新连接账号", "Connect the account again", connect
+		kind, next = "reconnect", connect
 	case "ops_permission_denied", "credential_rejected":
-		zh, en, next = "这个账号缺少权限", "This account is missing a permission", connect
+		kind, next = "account_permission", connect
 	case "server_sold_out":
-		code, zh, en, next = "sold_out", "这个地区暂时没有可用的服务器", "No servers available in this region right now", flowNext("change_spec")
+		code, kind, next = "sold_out", "sold_out", flowNext("change_spec")
 	case "server_insufficient_balance", "server_quota_exceeded":
-		zh, en, next = "账号余额或配额不够", "The account’s balance or quota is too low", connect
+		kind, next = "balance", connect
 	case "server_billing_unknown":
-		code, zh, en, next = wire.FlowReasonPriceUnknown, "查不到价格", "Price not available", flowNext("change_spec")
+		code, kind, next = wire.FlowReasonPriceUnknown, "price_unknown", flowNext("change_spec")
 	case "mcp_input_invalid":
-		zh, en, next = "有一项设置不可用", "A setting can’t be used", flowNext("edit_flow", "field", field)
+		kind, next = "setting", flowNext("edit_flow", "field", field)
 	case "not_found":
-		code, zh, en, next = "resource_missing", "要用到的对象不存在", "Something this step needs doesn’t exist", flowNext("edit_flow")
+		code, kind, next = "resource_missing", "missing", flowNext("edit_flow")
 	default:
 		code = wire.FlowReasonDependencyBlocked
 	}
+	// "label: reason", and the setting at fault when there is one.
+	label, reason := flowText("flow.blocker.labelled", step.Label), flowText("flow.blocker."+kind, wire.LocalText{})
 	if field != "" {
-		zh, en = zh+"："+field, en+": "+field
+		at := flowText("flow.blocker.field", wire.LocalText{ZH: field, EN: field})
+		reason = wire.LocalText{ZH: reason.ZH + at.ZH, EN: reason.EN + at.EN}
 	}
-	p.block(step.ID, code, step.Label.ZH+"："+zh, step.Label.EN+": "+en, next)
+	space := ""
+	if label.EN != "" {
+		space = " "
+	}
+	p.block(step.ID, code, wire.LocalText{ZH: label.ZH + reason.ZH, EN: label.EN + space + reason.EN}, next)
 }
 
 func (p *flowPreview) step(group string, step wire.FlowStep) error {
@@ -472,7 +488,7 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 		if tool.Deletes != nil && (len(shown.Deletes) > tool.Deletes.Max || slices.ContainsFunc(shown.Deletes, func(item wire.OpsPreviewItem) bool {
 			return !slices.Contains(tool.Deletes.Kinds, item.Kind)
 		})) {
-			p.block(step.ID, "delete_exceeds", step.Label.ZH+"：要删除的比流程写的多", step.Label.EN+": would delete more than the flow allows", flowNext("edit_flow"))
+			p.block(step.ID, "delete_exceeds", flowText("flow.blocker.delete_exceeds", step.Label), flowNext("edit_flow"))
 		}
 	}
 	p.out.Plan.Asks = append(p.out.Plan.Asks, ask)
@@ -485,7 +501,7 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Money {
 	tool, quote, currency := *step.Tool, shown.Quote, p.def.Limits.Cost.Currency
 	unknown := func() *wire.Money {
-		p.block(step.ID, wire.FlowReasonPriceUnknown, step.Label.ZH+"：查不到价格", step.Label.EN+": price not available", flowNext("change_spec"))
+		p.block(step.ID, wire.FlowReasonPriceUnknown, flowText("flow.blocker.step_price_unknown", step.Label), flowNext("change_spec"))
 		return nil
 	}
 	var compute, disk, traffic int64
@@ -511,7 +527,7 @@ func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Mo
 		// Mbps × seconds ÷ 8 is megabytes, ÷ 1000 gigabytes, × 1.1.
 		traffic = flowRoundUp(new(big.Rat).Mul(big.NewRat(int64(bandwidth)*minutes*60*11, 8*1000*10), big.NewRat(perGB.AmountMinor, 1)))
 		if bandwidth > 0 {
-			p.out.Plan.Cap.TrafficBasis = wire.LocalText{ZH: "按带宽全程用满计算", EN: "Assumes the bandwidth is fully used the whole time"}
+			p.out.Plan.Cap.TrafficBasis = flowText("flow.blocker.traffic_basis", wire.LocalText{})
 		}
 		p.out.Plan.Cap.MaxMinutes = max(p.out.Plan.Cap.MaxMinutes, tool.MaxMinutes)
 		p.clock(step, quote.VendorTime)
@@ -519,7 +535,7 @@ func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Mo
 	total := &wire.Money{AmountMinor: compute + disk + traffic, Currency: currency}
 	p.compute, p.disk, p.traffic = p.compute+compute, p.disk+disk, p.traffic+traffic
 	if tool.Cap == nil || total.AmountMinor > tool.Cap.AmountMinor {
-		p.overBudget(step.ID, step.Label.ZH+"：", step.Label.EN+": ")
+		p.overBudget(step.ID, flowText("flow.blocker.over_budget", step.Label))
 	}
 	return total
 }
@@ -532,15 +548,15 @@ func flowRoundUp(value *big.Rat) int64 {
 	return quotient.Int64()
 }
 
-func (p *flowPreview) overBudget(step, zh, en string) {
-	p.block(step, wire.FlowReasonOverBudget, zh+"价格超过了流程写的上限", en+"the price is above the flow’s limit", flowNext("change_spec"))
+func (p *flowPreview) overBudget(step string, reason wire.LocalText) {
+	p.block(step, wire.FlowReasonOverBudget, reason, flowNext("change_spec"))
 }
 
 // clock: a release time is computed here and kept by the vendor.
 func (p *flowPreview) clock(step wire.FlowStep, vendorTime string) {
 	at, err := time.Parse(time.RFC3339, vendorTime)
 	if err == nil && at.Sub(p.now).Abs() > 2*time.Minute {
-		p.block(step.ID, "clock_skew", "云鸢服务器的时间不准，请联系管理员校准", "The Kite server’s clock is off. Ask your administrator to correct it",
+		p.block(step.ID, "clock_skew", flowText("flow.blocker.clock_skew", wire.LocalText{}),
 			flowNext("contact_admin"))
 	}
 }
@@ -552,7 +568,7 @@ func (p *flowPreview) budget() {
 	limits := &p.out.Plan.Cap
 	limits.Total, limits.Compute, limits.Disk, limits.Traffic = money(total), money(p.compute), money(p.disk), money(p.traffic)
 	if total > p.def.Limits.Cost.AmountMinor {
-		p.overBudget("", "合计", "In total ")
+		p.overBudget("", flowText("flow.blocker.total_over_budget", wire.LocalText{}))
 	}
 }
 
