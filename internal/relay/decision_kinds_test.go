@@ -87,7 +87,7 @@ func TestDecisionKindsSingleSource(t *testing.T) {
 			}
 		}
 		app.handleWebCommandCtx("userA", "", "", nil, mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: "fr_card", Answer: "yes"}))
-		_, err := app.agentLoopTool(t.Context(), agentCredential{ID: "cred", Owner: "userA"}, sessiontools.WithdrawDecision, json.RawMessage(`{"decisionId":"fr_card"}`))
+		_, err = app.agentLoopTool(t.Context(), agentCredential{ID: "cred", Owner: "userA"}, sessiontools.WithdrawDecision, json.RawMessage(`{"decisionId":"fr_card"}`))
 		if err == nil || err.Error() != "flow_user_only" {
 			t.Fatalf("an agent withdrew the card: %v", err)
 		}
