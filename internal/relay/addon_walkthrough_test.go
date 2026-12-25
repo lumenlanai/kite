@@ -1081,8 +1081,8 @@ func testFlowWalkthrough(t *testing.T) {
 	}
 	// Three hours of this server is more than the flow allows.
 	blocked := preview()
-	mcpCheck.Len(t, blocked.Blockers, 1)
-	mcpCheck.Equal(t, "over_budget change_spec", blocked.Blockers[0].Code+" "+blocked.Blockers[0].Next.Kind)
+	mcpCheck.Len(t, blocked.Blockers, 2) // the step, and the run as a whole
+	mcpCheck.Equal(t, "boot over_budget change_spec", blocked.Blockers[0].StepID+" "+blocked.Blockers[0].Code+" "+blocked.Blockers[0].Next.Kind)
 	edit(func(d *wire.FlowDefinition) { d.Steps[0].Tool.MaxMinutes = 90 })
 
 	// request asks twice with one key, and the user confirms twice on the web.
