@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,7 +39,7 @@ func newFlowCheckClient() *http.Client {
 			return errFlowCheckAddress
 		}
 		ip, err := netip.ParseAddr(host)
-		if err != nil || !dialpolicy.Allowed(ip, nil) || slices.Contains(dialpolicy.Metadata[:], ip.Unmap()) {
+		if err != nil || !dialpolicy.AllowedUpstream(ip, false, nil) {
 			return errFlowCheckAddress
 		}
 		return nil
@@ -57,7 +56,7 @@ func (a *App) readFlowURL(ctx context.Context, address string) (json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	if req.URL.Scheme != "https" {
+	if !flowPublicURL(address) {
 		return nil, errFlowCheckAddress
 	}
 	a.flowStore() // makes the client
@@ -105,28 +104,40 @@ func flowPath(value any, path string) (any, bool) {
 
 // flowResolve fills a value at any depth: {"$input": id}, {"$from": "step.path"}
 // and {"$join": [...]} are replaced by the frozen inputs and by what earlier
-// steps returned.
-func flowResolve(value any, inputs map[string]string, steps []flowRunStep) (any, error) {
+// steps returned, and {"$releaseAt": true} by releaseAt when one is given. What
+// can't be filled stays as written, and the error says so.
+func flowResolve(value any, inputs map[string]string, steps []flowRunStep, releaseAt string) (any, error) {
+	var missing error
+	fill := func(item any) any {
+		out, err := flowResolve(item, inputs, steps, releaseAt)
+		if err != nil {
+			missing = err
+		}
+		return out
+	}
 	if list, ok := value.([]any); ok {
 		out := make([]any, len(list))
 		for i, item := range list {
-			var err error
-			if out[i], err = flowResolve(item, inputs, steps); err != nil {
-				return nil, err
-			}
+			out[i] = fill(item)
 		}
-		return out, nil
+		return out, missing
 	}
 	object, ok := value.(map[string]any)
 	if !ok {
 		return value, nil
 	}
-	missing := errors.New("flow value is not available")
+	unavailable := errors.New("flow value is not available")
 	if id, ok := object["$input"].(string); ok && len(object) == 1 {
 		if input, found := inputs[id]; found {
 			return input, nil
 		}
-		return nil, missing
+		return value, unavailable
+	}
+	if _, ok := object["$releaseAt"]; ok && len(object) == 1 {
+		if releaseAt == "" {
+			return value, unavailable
+		}
+		return releaseAt, nil
 	}
 	if from, ok := object["$from"].(string); ok && len(object) == 1 {
 		stepID, path, _ := strings.Cut(from, ".")
@@ -143,31 +154,31 @@ func flowResolve(value any, inputs map[string]string, steps []flowRunStep) (any,
 				}
 			}
 		}
-		return nil, missing
+		return value, unavailable
 	}
 	if parts, ok := object["$join"].([]any); ok && len(object) == 1 {
 		var joined strings.Builder
 		for _, part := range parts {
-			resolved, err := flowResolve(part, inputs, steps)
-			if err != nil {
-				return nil, err
+			switch part := fill(part).(type) {
+			case string:
+				joined.WriteString(part)
+			case nil, []any, map[string]any:
+				return value, unavailable
+			default: // a number or a boolean written into the flow
+				literal, err := json.Marshal(part)
+				if err != nil {
+					return value, err
+				}
+				joined.Write(literal)
 			}
-			text, ok := resolved.(string)
-			if !ok {
-				return nil, missing
-			}
-			joined.WriteString(text)
 		}
-		return joined.String(), nil
+		return joined.String(), missing
 	}
 	out := make(map[string]any, len(object))
 	for key, item := range object {
-		var err error
-		if out[key], err = flowResolve(item, inputs, steps); err != nil {
-			return nil, err
-		}
+		out[key] = fill(item)
 	}
-	return out, nil
+	return out, missing
 }
 
 func flowSame(got any, want any) bool {
@@ -218,7 +229,7 @@ func (a *App) runFlowCheck(ctx context.Context, run flowRun, frozen flowFrozen, 
 	if err != nil {
 		return flowReading{}, err
 	}
-	if want, err = flowResolve(want, frozen.Plan.Inputs, steps); err != nil {
+	if want, err = flowResolve(want, frozen.Plan.Inputs, steps, ""); err != nil {
 		return flowReading{}, err
 	}
 	got, ok := flowPath(body, check.Path)
