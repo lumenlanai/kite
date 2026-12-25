@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lumenlanai/kite/internal/relay/flows"
@@ -30,21 +31,27 @@ type flowNoticer struct {
 	session string
 	locale  agenttext.Locale
 	now     int64
+	app     *App
+	zone    *time.Location
 }
 
 // noticer reads the run's conversation, which never changes, without a lock: its
 // row has to be locked before the run's.
 func (s mysqlFlowStore) noticer(ctx context.Context, runID string) (*flowNoticer, error) {
-	n := &flowNoticer{}
+	n := &flowNoticer{app: s.app, zone: time.UTC}
 	if s.app == nil || s.app.watch == nil {
 		return n, nil
 	}
-	err := s.db.QueryRowContext(ctx, "SELECT notify_session FROM app_flow_runs WHERE id=?", runID).Scan(&n.session)
+	var owner string
+	err := s.db.QueryRowContext(ctx, "SELECT notify_session,owner FROM app_flow_runs WHERE id=?", runID).Scan(&n.session, &owner)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if n.session != "" {
 		n.locale, n.now = s.app.agentLocaleOf(n.session), s.app.watch.st.nowMs()
+		if zone, err := s.app.accountTimezone(ctx, owner); err == nil {
+			n.zone = zone
+		}
 	}
 	return n, nil
 }
@@ -135,7 +142,7 @@ func (n *flowNoticer) write(ctx context.Context, tx *sql.Tx, before string, t *f
 		return nil, err
 	}
 	wake := wakeRow{Owner: t.run.Owner, SessionID: n.session, DeliveryID: id, Kind: watchWakeKindFlow, RefID: t.run.ID,
-		Text: flowNoticeText(n.locale, t, step, at, tail), CreatedAt: n.now}
+		Text: n.text(t, step, at, tail), CreatedAt: n.now}
 	if err := insertWake(ctx, tx, wake); err != nil {
 		return nil, err
 	}
@@ -162,7 +169,8 @@ func flowClip(text string, max int) string {
 	return text
 }
 
-func flowNoticeText(loc agenttext.Locale, t *flowTx, step wire.FlowStep, at bool, tail string) string {
+func (n *flowNoticer) text(t *flowTx, step wire.FlowStep, at bool, tail string) string {
+	loc := n.locale
 	say := func(key string, p agenttext.P) string { return agenttext.T(loc, key, p) }
 	parts := []string{say("flow.notice.head."+t.run.State, agenttext.P{
 		"product": flowClip(t.frozen.Definition.Product.Name, flowNoticeNameRunes),
@@ -171,7 +179,9 @@ func flowNoticeText(loc agenttext.Locale, t *flowTx, step wire.FlowStep, at bool
 		parts = append(parts, say("flow.notice.step", agenttext.P{"step": flowLabel(loc, step.Label)}))
 	}
 	if t.run.Code != "" {
-		parts = append(parts, say("flow.notice.why", agenttext.P{"reason": say("flow.notice.reason."+t.run.Code, nil)}))
+		subjects := n.app.flowSubjectsAt(t.frozen, t.run.ReleaseAt, n.zone, step, func(plugin string) wire.LocalText { return t.frozen.Names[plugin] })
+		reason := flowReason(loc, flowReasonKey(step, t.run.Code), subjects)
+		parts = append(parts, say("flow.notice.why", agenttext.P{"reason": reason}))
 	}
 	advice := t.run.State
 	if advice == wire.FlowRunPaused {

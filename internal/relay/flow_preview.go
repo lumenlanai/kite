@@ -183,7 +183,7 @@ func (f flowFrozen) digest() (string, error) {
 			f.Plan.Asks[i].Preview = &shown
 		}
 	}
-	f.RequestedBy = wire.OpsActor{}
+	f.RequestedBy, f.Names = wire.OpsActor{}, nil
 	raw, err := json.Marshal(f)
 	return opsDigest(raw), err
 }
@@ -419,7 +419,11 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 	check := step.Check
 	if step.Hold != nil {
 		check = step.Hold.While
+		if _, public := flowAddress(step.Hold.Address, p.inputs); len(step.Hold.Address) != 0 && !public {
+			p.block(step.ID, "address_invalid", flowSentence("flow.blocker.address_invalid", wire.LocalText{}), flowNext("edit_flow"))
+		}
 	}
+	p.name(flowStepTool(step))
 	switch {
 	case check != nil:
 		if check.Tool != nil {
@@ -494,6 +498,31 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 	}
 	p.out.Plan.Asks = append(p.out.Plan.Asks, ask)
 	return nil
+}
+
+// name keeps what a plugin is called, for the notices written while a run is
+// locked and nothing else can be read.
+func (p *flowPreview) name(tool *wire.FlowTool) {
+	if tool == nil {
+		return
+	}
+	if name, found := p.a.findPluginName(p.ctx, p.index, tool.Plugin); found {
+		if p.out.Names == nil {
+			p.out.Names = map[string]wire.LocalText{}
+		}
+		p.out.Names[tool.Plugin] = name
+	}
+}
+
+// flowStepTool is the plugin tool a step works through, its own or the one it reads.
+func flowStepTool(step wire.FlowStep) *wire.FlowTool {
+	switch {
+	case step.Check != nil:
+		return step.Check.Tool
+	case step.Hold != nil && step.Hold.While != nil:
+		return step.Hold.While.Tool
+	}
+	return step.Tool
 }
 
 // flowWorstCase is the most a cost step can spend: the highest hourly price and

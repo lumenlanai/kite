@@ -224,6 +224,40 @@ func (t *flowTx) advance(step wire.FlowStep, row *flowRunStep, result flowCallRe
 	return t.failStep(step, row, code)
 }
 
+// flowQuoted is what a cost call was quoted as it was sent: sentAt is zero for a
+// call never sent, built whether it is known to have made anything.
+type flowQuoted struct {
+	status string
+	sentAt int64
+	quote  *wire.OpsQuote
+	built  bool
+}
+
+func (a *App) readFlowQuote(ctx context.Context, callID string) (out flowQuoted, err error) {
+	db := a.sqlDB()
+	if db == nil {
+		return out, nil // without the database no call was ever sent
+	}
+	var sent sql.NullInt64
+	var preview, created []byte
+	err = db.QueryRowContext(ctx, "SELECT status,flow_sent_at_ms,preview_json,flow_created FROM ops_calls WHERE id=? AND via='flow'", callID).
+		Scan(&out.status, &sent, &preview, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	var made []flowCreated
+	var shown opsStoredPreview
+	_ = json.Unmarshal(created, &made)
+	if json.Unmarshal(preview, &shown) == nil {
+		out.quote = shown.Quote
+	}
+	out.sentAt, out.built = sent.Int64, len(made) != 0
+	return out, nil
+}
+
 // lockFlowResultTx locks a flow call and returns what is known about it.
 func lockFlowResultTx(ctx context.Context, tx *sql.Tx, callID string) (status string, created []flowCreated, err error) {
 	var raw []byte

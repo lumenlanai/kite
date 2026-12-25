@@ -52,7 +52,7 @@ export interface FlowEntry { machine: string; entry: string; mode?: string; args
 export interface FlowScript { path: string; commit: string; sha256: string }
 export interface FlowCheck { tool?: FlowTool; url?: string; path: string; equals: unknown; everySec?: number; failOn?: FlowFailOn }
 export interface FlowFailOn { path: string; in: unknown[] }
-export interface FlowHold { maxMinutes: number; while?: FlowCheck }
+export interface FlowHold { maxMinutes: number; while?: FlowCheck; address?: unknown }
 
 export interface Flow {
   flowId: string

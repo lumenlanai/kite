@@ -238,7 +238,7 @@ func (a *App) flowOpenServers(ctx context.Context, run flowRun, frozen flowFroze
 		_ = json.Unmarshal(result.created, &created)
 		located := readable && len(kinds) == 0 || !readable && len(created) > 0 ||
 			slices.ContainsFunc(created, func(c flowCreated) bool { return slices.Contains(kinds, c.Kind) })
-		if result.status == "succeeded" && located || flowReleased(frozen.Definition, run.Outcome, steps, step.ID) {
+		if _, released := flowReleased(frozen.Definition, run.Outcome, steps, step.ID); released || result.status == "succeeded" && located {
 			continue
 		}
 		releaseAt := row.NextCheckAt // what the request asked for, or earlier if read back so
@@ -251,19 +251,20 @@ func (a *App) flowOpenServers(ctx context.Context, run flowRun, frozen flowFroze
 	return open, nil
 }
 
-// flowReleased reports whether the delete steps that read a step are all done.
-func flowReleased(def wire.FlowDefinition, outcome string, steps []flowRunStep, id string) bool {
-	found := false
+// flowReleased reports whether the delete steps that read a step are all done,
+// and when the last of them was.
+func flowReleased(def wire.FlowDefinition, outcome string, steps []flowRunStep, id string) (at int64, released bool) {
 	for _, clean := range flowCleanSteps(def, outcome) {
 		if clean.step.Tool == nil || clean.step.Tool.Deletes == nil || !slices.Contains(flowRefs(clean.step), id) {
 			continue
 		}
-		if flowRowOf(steps, clean.group, clean.step.ID).State != wire.FlowStepDone {
-			return false
+		row := flowRowOf(steps, clean.group, clean.step.ID)
+		if row.State != wire.FlowStepDone {
+			return 0, false
 		}
-		found = true
+		at, released = max(at, row.FinishedAt), true
 	}
-	return found
+	return at, released
 }
 
 // probeFlowServer asks the plugin, by the call's own tag, whether what the call
