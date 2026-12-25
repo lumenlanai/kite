@@ -32,9 +32,10 @@ func claudeVersionAtLeast(version string, major, minor, patch int) bool {
 // confirm this floor before rollout; do not lower it on the strength of a fixture.
 func stopFailureHooksSupported(version string) bool { return claudeVersionAtLeast(version, 2, 1, 314) }
 
-// permissionWaitEnabled：授权钩子能否接住确认框。2.1.358 起实测钩子等待时终端框照常可用；Windows 未实测。
+// permissionWaitEnabled：授权钩子能否接住确认框。只在 Linux 上实测过 2.1.358 起钩子等待时终端框照常可用；
+// macOS 与 Windows 未实测，走原来的识别路径。
 func permissionWaitEnabled(goos, version string) bool {
-	return goos != "windows" && claudeVersionAtLeast(version, 2, 1, 358)
+	return goos == "linux" && claudeVersionAtLeast(version, 2, 1, 358)
 }
 
 // claudeVersionForBin 跑一次 --version；读不出返回空串（按不支持处理）。

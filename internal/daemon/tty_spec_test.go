@@ -647,7 +647,7 @@ func TestTTYSpecPermissionHookRegistration(t *testing.T) {
 	for _, tc := range []struct{ goos, version, signal string }{
 		{"linux", "2.1.357 (Claude Code)", "blocked"},
 		{"linux", "2.1.358 (Claude Code)\n", "permission"},
-		{"darwin", "2.2.0", "permission"},
+		{"darwin", "2.2.0", "blocked"},
 		{"linux", "2.1.358-beta.1", "blocked"},
 		{"linux", "", "blocked"},
 		{"windows", "2.1.358 (Claude Code)", "blocked"},
