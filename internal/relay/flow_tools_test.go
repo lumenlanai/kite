@@ -161,7 +161,7 @@ func TestFlowPreapproval(t *testing.T) {
 		{"kind":"security_group","name":"reused","id":"sg-old"}]`
 	_, steps := drive(id)
 	mcpCheck.Equal(t, wire.FlowStepDone, flowTestRow(steps, "drop").State)
-	mcpCheck.Equal(t, []string{"boot", "drop"}, sent)
+	mcpCheck.Equal(t, []string{"boot", "drop", "drop"}, sent) // the second is the cleanup's
 	removed, err := app.opsCalls().get(ctx, flowTestRow(steps, "drop").CallID)
 	mcpCheck.NoError(t, err)
 	var shown opsStoredPreview
