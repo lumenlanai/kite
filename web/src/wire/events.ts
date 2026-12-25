@@ -4937,4 +4937,5 @@ export interface PlanDocView {
   markdown: string
 }
 export * from './apps'
+export * from './flows'
 export type { BackgroundTask, SessionWatchlist, WatchlistStep, WatchlistTimer, WatchlistWatch } from './events-watch' // 观察与定时器清单
