@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -192,6 +193,8 @@ type Config struct {
 	//例如 https://example.com/releases。安装脚本据此拼接下载 URL。
 	// **从 env 注入，禁硬编码**。空 → 渲染出的脚本会提示「联系管理员」。
 	DaemonReleaseBase string
+	// InstallPublicKey, when set, replaces the built-in key for first-install checks only.
+	InstallPublicKey ed25519.PublicKey
 
 	// DaemonVersion 是 install 脚本要 pin 的 daemon 版本（如 / -rc2）。
 	// 空 → 脚本走 Release `latest/download`（仅指向最新「正式」Release；RC-only 阶段无正式版
@@ -547,6 +550,24 @@ func warnRetiredActionUsageConfig(log *zap.Logger) {
 // safe because every admitted daemon is at least this release.
 const daemonMinVersionFloor = "v0.49.0"
 
+// loadInstallPublicKey reads the key a site that builds the computer programs itself
+// signs them with. A file that cannot be used stops the relay rather than falling back
+// to the built-in key.
+func loadInstallPublicKey(path string) (ed25519.PublicKey, error) {
+	if path = strings.TrimSpace(path); path == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	var key ed25519.PublicKey
+	if err == nil {
+		key, err = release.ParsePublicKeyPEM(raw)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("KITE_RELAY_INSTALL_PUBLIC_KEY_FILE %q must be a readable Ed25519 public key in PEM form: %w", path, err)
+	}
+	return key, nil
+}
+
 func LoadConfig(edition ext.Edition) (*Config, error) {
 	// Retired names must fail before any other startup validation, including when
 	// the replacement is also configured. Never echo configuration values.
@@ -872,6 +893,9 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		cfg.DaemonMinVersion = daemonMinVersionFloor
 	}
 	if err := checkDaemonMinVersion(cfg); err != nil {
+		return nil, err
+	}
+	if cfg.InstallPublicKey, err = loadInstallPublicKey(env("KITE_RELAY_INSTALL_PUBLIC_KEY_FILE", "")); err != nil {
 		return nil, err
 	}
 	if v := cfg.DaemonManualVersion; v != "" {

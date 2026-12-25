@@ -1,12 +1,15 @@
 package relay
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"text/template"
 
@@ -106,6 +109,7 @@ func (a *App) renderInstall(c *gin.Context, tmpl *template.Template, contentType
 	if err := a.executeInstallForLocale(c.Writer, tmpl, a.installScriptParams(c), a.installLocale(c.Query("lang"))); err != nil {
 		// 已开始写响应体，无法再改状态码；记日志即可。
 		a.log.Warn("install 脚本渲染失败")
+		c.Status(http.StatusInternalServerError)
 	}
 }
 
@@ -140,7 +144,85 @@ func (a *App) executeInstallForLocale(w io.Writer, tmpl *template.Template, para
 			return value, nil
 		},
 	})
-	return editionTemplate.Execute(w, params)
+	manifest, stop := a.installManifest(params.DaemonVersion)
+	page := installPage{installParams: params}
+	if stop == "" {
+		ok := false
+		if page.Programs, ok = installPrograms(manifest); !ok {
+			stop = "install_incomplete"
+		}
+	}
+	if stop != "" {
+		return writeInstallStop(w, tmpl.Name() == installPS1Tmpl.Name(), installText[locale][stop])
+	}
+	page.DaemonVersion = manifest.Version
+	// 先写进内存：渲染出错时不送出半截脚本。
+	var script bytes.Buffer
+	if err := editionTemplate.Execute(&script, page); err != nil {
+		return err
+	}
+	_, err = w.Write(script.Bytes())
+	return err
+}
+
+// installProgram 是脚本对一个平台要核对的两份摘要。
+type installProgram struct{ OS, Arch, Daemon, Launcher string }
+
+type installPage struct {
+	installParams
+	Programs []installProgram
+}
+
+var installDigest = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+// installManifest 取本次安装要对照的已验签清单；取不到时回用户该看的那条文案。
+// 不用 daemonReleaseVerified：它在没有检查器或版本为空时放行。
+func (a *App) installManifest(version string) (*release.Manifest, string) {
+	const unverified, checking = "install_unverified", "install_checking"
+	check := a.installRelease
+	if check == nil {
+		check = a.daemonRelease
+	}
+	if check == nil {
+		return nil, unverified
+	}
+	check.mu.Lock()
+	defer check.mu.Unlock()
+	key := version
+	if key == "" {
+		key = latestDaemonRelease
+	}
+	target := check.targets[key]
+	if target != nil && target.state == daemonReleaseChecking {
+		return nil, checking
+	}
+	manifest := check.verified[version]
+	if version == "" {
+		manifest = check.latest
+	}
+	if target == nil || target.state != daemonReleaseVerified || manifest == nil {
+		return nil, unverified
+	}
+	return manifest, ""
+}
+
+// installPrograms 要求清单里两个程序的各平台条目齐全。
+func installPrograms(manifest *release.Manifest) ([]installProgram, bool) {
+	var programs []installProgram
+	for _, system := range []string{"linux", "darwin", "windows"} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			suffix := system + "-" + arch
+			if system == "windows" {
+				suffix += ".exe"
+			}
+			daemon, launcher := manifest.Artifacts["kite-daemon-"+suffix], manifest.Artifacts["kite-launcher-"+suffix]
+			if !installDigest.MatchString(daemon) || !installDigest.MatchString(launcher) {
+				return nil, false
+			}
+			programs = append(programs, installProgram{system, arch, strings.ToLower(daemon), strings.ToLower(launcher)})
+		}
+	}
+	return programs, true
 }
 
 // daemonWSFromBase 把 https://host[:port] 推导成 wss://host[:port]/v1/daemon/connect。

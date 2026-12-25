@@ -302,10 +302,11 @@ func (a *App) onMachineRemoved(machineID string) {
 }
 
 // daemonReleaseVersions lists the manifests the release check verifies; a
-// minimum version also needs the latest release (and its intermediate version).
+// minimum version also needs the latest release (and its intermediate version),
+// and so does a site without a pinned version, whose installers install the latest.
 func daemonReleaseVersions(cfg *Config) []string {
 	versions := []string{cfg.DaemonVersion, cfg.DaemonManualVersion}
-	if cfg.DaemonMinVersion != "" {
+	if cfg.DaemonMinVersion != "" || cfg.DaemonVersion == "" {
 		versions = append(versions, latestDaemonRelease)
 	}
 	return versions

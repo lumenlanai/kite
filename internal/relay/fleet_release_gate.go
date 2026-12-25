@@ -81,7 +81,7 @@ func (a *App) onReleaseGateChanged(wasOpen bool) {
 }
 
 func (a *App) runReleaseGate(ctx context.Context) {
-	if a.daemonRelease != nil {
+	if a.daemonRelease != nil || a.installRelease != nil {
 		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		a.checkDaemonReleases(checkCtx)
 		cancel()
