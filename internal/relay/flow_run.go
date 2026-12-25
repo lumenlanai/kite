@@ -348,6 +348,10 @@ func flowView(run flowRun, steps []flowRunStep, eventsNext int64) (wire.FlowRun,
 		Outcome: run.Outcome, SpentEstimate: wire.Money{Currency: run.Currency}, Deadline: flowTime(run.DeadlineAt),
 		ReleaseAt: flowTime(run.ReleaseAt), EventsNext: eventsNext, NotifySession: run.NotifySession,
 		DecisionID: run.DecisionID, Actions: flowActions(frozen, run, steps)}
+	// A run started under a grant may be held to less than its plan worked out.
+	if run.GrantID != "" {
+		view.Plan.Cap.Total.AmountMinor = run.CapMinor
+	}
 	groups := []struct {
 		name  string
 		steps []wire.FlowStep

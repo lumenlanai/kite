@@ -35,7 +35,13 @@ const (
 // about instead.
 var errFlowGrantGone = errors.New("flow grant cannot be used")
 
-var flowVersionRange = regexp.MustCompile(`^[0-9A-Za-z._+-]+\*?$`)
+// An agent starts only a plainly written version, so that one version has one
+// spelling. A range is such a version, or one ending at a "." or "-" followed by
+// "*".
+var (
+	flowVersionPlain = regexp.MustCompile(`^[0-9][a-z0-9.-]*$`)
+	flowVersionRange = regexp.MustCompile(`^[0-9][a-z0-9.-]*$|^[0-9][a-z0-9.-]*[.-]\*$|^[0-9][.-]\*$`)
+)
 
 // flowPinned is what a grant holds a request to.
 type flowPinned struct {
@@ -59,8 +65,11 @@ func flowPinnedOf(frozen flowFrozen) (flowPinned, error) {
 // flowVersionIn matches a version against a range: the version itself, or a
 // prefix ending in "*".
 func flowVersionIn(pattern, version string) bool {
+	if !flowVersionPlain.MatchString(version) {
+		return false
+	}
 	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
-		return version != "" && strings.HasPrefix(version, prefix)
+		return strings.HasPrefix(version, prefix)
 	}
 	return version == pattern
 }

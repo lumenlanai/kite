@@ -485,8 +485,22 @@ func TestFlowPreapproval(t *testing.T) {
 	decide(again, true)
 	drive(again.RunID)
 	terms.RunID = again.RunID
-	code, grant, _ = grants(web, terms)
+	// A range ends at a "." or "-", and only plainly written versions fall in it.
+	terms.Versions = "0.5*"
+	_, _, refusedGrant = grants(web, terms)
+	mcpCheck.Equal(t, wire.FlowErrInvalid, refusedGrant.Code)
+	terms.Versions, terms.MaxRuns, terms.Cap.AmountMinor = "0.54.*", 5, 350
+	code, _, _ = grants(web, terms)
 	mcpCheck.Equal(t, http.StatusOK, code)
+	for _, version := range []string{"0.54.0", "0.54.1-rc1"} {
+		run := ask(input(flow, version, "east"))
+		// The total shown is the one the run is held to, here the grant's.
+		mcpCheck.Equal(t, []any{wire.FlowRunRunning, int64(350)}, []any{run.State, run.Plan.Cap.Total.AmountMinor}, version)
+		finish(run.RunID)
+	}
+	for _, version := range []string{"v0.54.0", "0.54.0-RC1", "0.54.0 ", "0.54.0+1"} {
+		askedAgain(version, input(flow, version, "east"))
+	}
 	upgrade()
 	askedAgain("an updated plugin", input(flow, "1.4.0", "east"))
 

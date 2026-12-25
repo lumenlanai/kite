@@ -122,6 +122,10 @@ func validateFlow(def wire.FlowDefinition, scripts map[string]string, tools flow
 		v.step(step, environment)
 		v.earlier[step.ID] = true
 	}
+	// Cleaning up and rolling back neither wait for anyone nor hold anything.
+	for _, step := range slices.Concat(def.Undo, def.Always) {
+		v.check(step.Kind != wire.FlowStepConfirm && step.Kind != wire.FlowStepHold, step.ID, "kind", "not_allowed")
+	}
 	v.check(v.asks <= flowAsksMax, "", "steps", "too_many_confirmations")
 	v.scripts(scripts)
 	v.cleanup()

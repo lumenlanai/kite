@@ -293,6 +293,10 @@ const (
 // going are dropped without cleanup.
 func (s mysqlFlowStore) purgeOwner(ctx context.Context, owner string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		// Grants first, the order a request under a grant takes its locks in.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM app_flow_grants WHERE owner=?", owner); err != nil {
+			return err
+		}
 		ids, err := lockFlowRuns(ctx, tx, "SELECT id FROM app_flow_runs WHERE owner=?", owner)
 		if err != nil {
 			return err
@@ -309,7 +313,6 @@ func (s mysqlFlowStore) purgeOwner(ctx context.Context, owner string) error {
 		for _, query := range []string{
 			"DELETE FROM app_flow_versions WHERE flow_id IN (SELECT id FROM app_flows WHERE owner=?)",
 			"DELETE FROM app_flows WHERE owner=?",
-			"DELETE FROM app_flow_grants WHERE owner=?",
 		} {
 			if _, err := tx.ExecContext(ctx, query, owner); err != nil {
 				return err

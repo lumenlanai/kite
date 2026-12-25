@@ -184,6 +184,9 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		}, "again", "tool.name", "cleanup_missing"},
 		{"minutes no price can hold", func(d *wire.FlowDefinition) { d.Steps[0].Tool.MaxMinutes = math.MaxInt }, "boot", "tool.maxMinutes", "invalid"},
 		{"a rollback to nowhere", func(d *wire.FlowDefinition) { d.Steps = append(d.Steps, script(wire.JobModeRollback)) }, "notes", "entry.args", "invalid"},
+		{"a confirmation while cleaning up", func(d *wire.FlowDefinition) {
+			d.Always = append(d.Always, wire.FlowStep{ID: "sure", Label: d.Always[0].Label, Kind: wire.FlowStepConfirm, TimeoutSec: 60})
+		}, "sure", "kind", "not_allowed"},
 		{"nothing deletes what is created", func(d *wire.FlowDefinition) { d.Always = nil }, "boot", "tool.name", "cleanup_missing"},
 		{"a plugin that is not installed", func(d *wire.FlowDefinition) { d.Steps[1].Tool.Plugin = "absent" }, "point", "tool.name", "not_installed"},
 		{"a timed tool without a release time", args(0, `{}`), "boot", "tool.args", "release_time_required"},
