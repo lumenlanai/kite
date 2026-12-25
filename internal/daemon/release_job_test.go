@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/wire"
 
@@ -49,7 +50,7 @@ func testReleaseRegistryOnReconnect(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	link := NewRelayLink(t.Context(), &Config{MachineID: "m", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: t.TempDir(), ReleaseCheckoutRoot: conf}, zap.NewNop())
+	link := NewRelayLink(t.Context(), &Config{MachineID: "m", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: t.TempDir(), ReleaseCheckoutRoot: conf, Heartbeat: time.Second}, zap.NewNop())
 	if _, err := os.Stat(filepath.Join(conf, releaseJobsDirName)); link.jobs == nil || !os.IsNotExist(err) {
 		t.Fatalf("bad registry: manager=%v jobs dir err=%v", link.jobs, err)
 	}
