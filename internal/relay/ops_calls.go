@@ -107,7 +107,7 @@ func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended, agent bo
 	case "read":
 		return opsRun
 	case "write":
-		if via == "web" || via == "app" && !agent {
+		if via == "web" {
 			return opsRun
 		}
 		if via == "external" || via == "team_member" || !attended || mode == "ask" {

@@ -85,7 +85,7 @@ func PermissionText(id, part string) wire.LocalText {
 // reach lists where what an app with permissions sees could end up: addresses
 // it names, a program of its own, and the plugins it uses, by their name.
 func (m *Manifest) reach() []wire.PluginReach {
-	if len(m.appPermissions()) == 0 {
+	if len(m.AppPermissions()) == 0 {
 		return nil
 	}
 	hosts := slices.Clone(m.Hosts)
@@ -111,11 +111,59 @@ func (m *Manifest) reach() []wire.PluginReach {
 	return out
 }
 
-func (m *Manifest) appPermissions() []string {
+// The core tools an app before protocol 1.4 named in uses, by what each now
+// takes permission for.
+// compat: T-37 (scripts/guards/transitions.md).
+var legacyOpsUses = map[string]string{
+	"category:ops":              "ops_act",
+	"kite_get_ops_overview":     "ops_view",
+	"kite_list_ops_resources":   "ops_view",
+	"kite_list_ops_tools":       "ops_view",
+	"kite_list_ops_calls":       "ops_view",
+	"kite_get_ops_call":         "ops_view",
+	"kite_list_ops_credentials": "ops_view",
+	"kite_set_ops_policy":       "ops_act",
+	"kite_test_ops_connection":  "ops_act",
+	"kite_list_plugin_cards":    "ops_view",
+	"kite_list_plugins":         "ops_view",
+	"kite_list_servers":         "ops_view",
+	"kite_get_server":           "ops_view",
+}
+
+// LegacyOpsUse reports whether an app before protocol 1.4 may name selector in
+// uses to reach operations.
+func (m *Manifest) LegacyOpsUse(selector string) bool {
+	minor, ok := protocolMinor(m.Protocol)
+	if name, core := strings.CutPrefix(selector, "kite:"); core {
+		selector = "kite_" + strings.TrimPrefix(name, "kite_")
+	}
+	return ok && minor < 4 && legacyOpsUses[selector] != ""
+}
+
+// AppPermissions is what the app has to be allowed: what it declares, and for
+// an app before protocol 1.4 what its operations selectors now take.
+func (m *Manifest) AppPermissions() []string {
 	if m.App == nil {
 		return nil
 	}
-	return m.App.Permissions
+	asked := make(map[string]bool)
+	for _, selector := range m.App.Uses {
+		if !m.LegacyOpsUse(selector) {
+			continue
+		}
+		if name, core := strings.CutPrefix(selector, "kite:"); core {
+			selector = "kite_" + strings.TrimPrefix(name, "kite_")
+		}
+		asked["ops_view"] = true
+		asked["ops_act"] = asked["ops_act"] || legacyOpsUses[selector] == "ops_act"
+	}
+	out := slices.Clone(m.App.Permissions)
+	for _, id := range []string{"ops_view", "ops_act"} {
+		if asked[id] && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // NeedsGuide reports whether the package has to ship a SKILL.md: from protocol
@@ -176,8 +224,8 @@ func Diff(old, next *Manifest) PluginDiff {
 		forwardingChanged:  !maps.Equal(old.Forwards, next.Forwards),
 	}
 	d.diffDependencies(old.Dependencies, next.Dependencies)
-	d.PermissionsAdded = missingFrom(old.appPermissions(), next.appPermissions())
-	d.PermissionsRemoved = missingFrom(next.appPermissions(), old.appPermissions())
+	d.PermissionsAdded = missingFrom(old.AppPermissions(), next.AppPermissions())
+	d.PermissionsRemoved = missingFrom(next.AppPermissions(), old.AppPermissions())
 	for _, name := range slices.Sorted(maps.Keys(next.Tools)) {
 		t := next.Tools[name]
 		previous, ok := old.Tools[name]

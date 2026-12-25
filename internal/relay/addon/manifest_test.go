@@ -24,7 +24,7 @@ func TestManifestContract(t *testing.T) {
 	}{
 		{name: "valid", extra: `,"risk":"read"`, risk: "read"},
 		{name: "major", protocol: "2.0", err: addon.ErrProtocolUnsupported},
-		{name: "minor", protocol: "1.4", err: addon.ErrProtocolUnsupported},
+		{name: "minor", protocol: "1.5", err: addon.ErrProtocolUnsupported},
 		// A version from the future is unsupported, never a field error.
 		{name: "future minor", protocol: "1.9", ext: `,"connect":{}`, err: addon.ErrProtocolUnsupported},
 		{name: "default risk", risk: "unrated"},
@@ -258,7 +258,7 @@ func checkComposedContract(t *testing.T) {
 			t.Errorf("%s -> %.60s: want invalid field %q, got %v", tc.old, tc.new, tc.field, err)
 		}
 	}
-	if _, err := addon.Parse([]byte(change(base, `"1.3"`, `"1.4"`)), []byte(mcp)); !errors.Is(err, addon.ErrProtocolUnsupported) {
+	if _, err := addon.Parse([]byte(change(base, `"1.3"`, `"1.5"`)), []byte(mcp)); !errors.Is(err, addon.ErrProtocolUnsupported) {
 		t.Fatalf("a newer protocol = %v", err)
 	}
 	// Older protocols never had these keys, whatever they hold.

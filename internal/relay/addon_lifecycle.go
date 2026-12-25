@@ -1122,7 +1122,7 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	if files.Skill == "" && manifest.NeedsGuide() {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch", Field: "skills"}
 	}
-	if err := a.validateAddonAppManifest(manifest, wire.PluginSource(release.Source)); err != nil {
+	if err := a.validateAddonAppManifest(manifest); err != nil {
 		return addonCandidate{}, err
 	}
 	if manifest.App != nil {

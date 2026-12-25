@@ -206,15 +206,8 @@ func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessa
 		return opsPolicyResult{}, mcpFailure("mcp_input_invalid", "")
 	}
 	reason := strings.TrimSpace(input.Reason)
-	if reason == "" {
-		if !who.userDirect() {
-			return opsPolicyResult{}, mcpFailure("mcp_input_invalid", "")
-		}
-		appName := a.mcpAppDisplayName(who.member, "")
-		if who.app != nil {
-			appName = a.mcpAppDisplayName(who.member, who.app.installID)
-		}
-		reason = agenttext.T(a.accountAgentLocale(who.member), "ops.policy.app_reason", agenttext.P{"app": appName})
+	if reason == "" && !who.userDirect() {
+		return opsPolicyResult{}, mcpFailure("mcp_input_invalid", "")
 	}
 	requested, adjustment, err := opsPolicyInput(input.Policy)
 	if err != nil {

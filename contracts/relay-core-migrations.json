@@ -1308,5 +1308,10 @@
     "set": "core",
     "name": "0371_connect_vault.sql",
     "sha256": "d6a00514e8e0311464687fd92cacfec1b9cbb5b27902b11437cd7ec9e7783e60"
+  },
+  {
+    "set": "core",
+    "name": "0374_ops_app_permissions.sql",
+    "sha256": "0396400dbce8bc793ccb1772f5e47c44038eb8897c55f3bdaeb182f8238b23fe"
   }
 ]

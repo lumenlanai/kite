@@ -38,6 +38,8 @@ const plugin = (over: Record<string, unknown> = {}) => ({
   installId: 'ad_ops', name: 'ops', kind: 'package', state: 'active', source: 'builtin', version: '1.0.0', displayName: { zh: '运维', en: 'Ops' },
   app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' }, permissions: { tools: [], hosts: [], runOptions: [] }, ...over,
 }) as never
+/** 申请了两项运维权限、「查看」已允许的应用；act 是「操作」那一项的选择。 */
+const opsAllowed = (act: string) => ({ permissions: { tools: [], hosts: [], runOptions: [], app: [{ id: 'ops_view', state: 'allowed' }, { id: 'ops_act', state: act }] } })
 // 假的决定卡：点「同意」走真的 decisions.answer（先拿掉卡，请求失败再放回并弹它自己的浮层），请求用 mock。
 const DecisionCard = defineComponent({ props: { decision: { type: Object as PropType<{ id: string }>, required: true } }, setup: (p) => ({ approve: () => useDecisionsStore().answer(p.decision.id, '同意') }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' })
 // 新建对话框与文件预览各有自己的用例，这里只看宿主把什么交给它们、它们交回什么之后宿主做什么。
@@ -257,7 +259,7 @@ describe('应用宿主', () => {
     await expect(open()).rejects.toThrow()
     expect([api.openView.mock.calls.length, document.querySelector('iframe'), q('app-notice')?.getAttribute('data-block')]).toEqual([0, null, 'unlimited'])
     wrapper!.unmount()
-    const { frame, win, router } = await open()
+    const { frame, win, router } = await open(opsAllowed('allowed'))
     fromWindow({}, { id: 1, method: 'ui/initialize', params: {} }) // 不是本框架的窗口
     fromWindow(win, { id: 2, method: 'tools/call', params: { name: 'x' } }) // 不是握手
     expect(win.postMessage).not.toHaveBeenCalled()
@@ -273,7 +275,7 @@ describe('应用宿主', () => {
     expect(hello.hostContext.theme).toMatch(/^(light|dark)$/)
     expect(Object.keys(hello.hostContext.styles.variables)).toContain('--color-background-primary')
     expect(hello.hostCapabilities).toHaveProperty('viewState')
-    expect((hello.hostContext as Record<string, unknown>)['com.lumenlan.kite/terminals']).toEqual({}) // 自带应用拿得到每台服务器的终端会话数
+    expect((hello.hostContext as Record<string, unknown>)['com.lumenlan.kite/terminals']).toEqual({}) // 允许查看运维服务的应用拿得到每台服务器的终端会话数
     api.call.mockResolvedValue({ status: 'done', result: { n: 1 } })
     app.call(5)
     expect((await app.reply(5)).result).toEqual({ n: 1 })
@@ -391,9 +393,19 @@ describe('应用宿主', () => {
     const ask = (target: string, params = {}) => app.reply(send(target, params))
     const click = async (testid: string) => { await settle(() => q(testid)); await elapse(); q(testid)!.click() }
 
-    // 运维界面仍只许自带应用；不认识的目标、多余的参数、不是关联的键一律拒绝
-    for (const target of ['plugin', 'plugin.add', 'ops.connect', 'device', 'server.terminal', 'server.join', 'server.release'])
+    // 没申请运维权限的应用打不开运维界面；不认识的目标、多余的参数、不是关联的键一律拒绝
+    for (const target of ['plugin', 'plugin.add', 'ops.connect', 'ops.policy', 'device', 'server.terminal', 'server.join', 'server.release'])
       expect((await ask(target, { installId: 'x', machineId: 'x', serverId: 'x' })).error?.data?.code).toBe('app_not_allowed')
+    // 申请了的按用户的选择：只允许查看时能看不能改，自带与否不影响
+    useAppsStore().setPlugins([plugin({ source: 'third_party', ...opsAllowed('denied') })])
+    expect((await ask('device', { machineId: 'm' })).result).toEqual({ changed: false })
+    for (const target of ['ops.connect', 'ops.policy', 'server.join', 'server.release'])
+      expect((await ask(target)).error?.data?.code).toBe('app_permission_required')
+    useAppsStore().setPlugins([plugin({ source: 'third_party', ...opsAllowed('allowed') })])
+    expect((await ask('ops.policy', { serviceId: 'svc_a' })).result).toEqual({ changed: false })
+    expect((await ask('ops.policy')).error?.code).toBe(-32602)
+    useAppsStore().setPlugins([plugin(third('denied'))])
+    push.mockClear()
     const start = { prefill: '第一句话', key: 'links:plan-1', role: 'requirement', covers: ['R1'] }
     for (const [target, params] of [['settings', {}], ['session', { sessionId: 's_1', force: true }], ['session.new', { ...start, sessionId: 's_1' }], ['session.new', { ...start, key: 'plan-1' }]] as const)
       expect((await ask(target, params)).error?.code).toBe(-32602)
