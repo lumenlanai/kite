@@ -1066,6 +1066,8 @@
   "bot.reason.bot_machine_outdated": "这台电脑上的云鸢版本太旧，升级后才能跑自动",
   "bot.reason.process_failed": "智能体出错停下",
   "bot.reason.result_missing": "智能体没有交回结果",
+  "bot.reason.result_not_saved": "这次写完了，但全文没存下，只保留了开头部分",
+  "bot.reason.result_secret_like": "结果里有像密钥或密码的内容，所以没有保存",
   "bot.reason.agent_login_required": "这台电脑上的智能体没有登录",
   "bot.reason.agent_quota_exhausted": "智能体的额度用完了",
   "bot.reason.agent_unreachable": "连不上智能体的服务",
