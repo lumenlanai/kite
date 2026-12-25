@@ -20,8 +20,11 @@ func StepKey(runID, group, stepID string, attempt int) string {
 	return digest(runID, group, stepID, strconv.Itoa(attempt))
 }
 
+// JobPrefix marks the jobs a run sends to a computer.
+const JobPrefix = "flow_"
+
 // JobID names the job a step sends to a computer.
-func JobID(stepKey string) string { return "flow_" + stepKey[:24] }
+func JobID(stepKey string) string { return JobPrefix + stepKey[:24] }
 
 // NoticeID is the delivery id of a notice: the same step stopping for the same
 // reason on the same attempt is told once.
