@@ -1813,7 +1813,7 @@ func (s *ptySession) Close() error {
 		s.closed.Store(true)
 		s.stopArm.Store(nil)
 		s.stopAITitle() // 停 ai-title 去抖 timer，防会话结束后回调空转
-		s.releasePermission()
+		s.releasePermissionLater()
 		// 不在这里停 codex panel tailer：Close 只负责促使 PTY EOF/Wait，Run 随后会同步 final scan +
 		// join。若此处先关 tailer，kill 边界最后落盘的 subagent 终态会永久漏读。
 		s.restartMu.Lock()
@@ -1836,10 +1836,11 @@ func (s *ptySession) Close() error {
 func (s *ptySession) ForceKill() error {
 	s.closed.Store(true)
 	s.closeOnce.Do(func() {}) // 抢占 once，防随后 Close 再发冗余 SIGTERM；但 be.ForceKill 无论 once 是否已被 Close 消费都必发
-	s.releasePermission()
 	s.restartMu.Lock()
 	defer s.restartMu.Unlock()
-	return s.backend().ForceKill()
+	err := s.backend().ForceKill()
+	s.releasePermissionLater() // 强杀信号已发出，才轮到钩子那条连接
+	return err
 }
 
 // ── OS 无关辅助（env / 文件名净化 / 上传清理）：Unix 与 Windows 真 TUI 共用 ───────────────────────

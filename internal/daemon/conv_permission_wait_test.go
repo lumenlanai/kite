@@ -512,6 +512,58 @@ func TestPermissionHookSettles(t *testing.T) {
 			r.output(h)
 			r.until("handed over", r.tuiBlocked)
 		},
+		"shutdown never waits for convMu": func(t *testing.T, r *permRig) {
+			for i, stop := range []func(*ptySession) error{(*ptySession).Close, (*ptySession).ForceKill} {
+				if i > 0 {
+					r.open()
+				}
+				h, _ := r.held(screen, "Bash", permEcho)
+				ps, done := r.ps, make(chan error, 1)
+				ps.convMu.Lock() // 投影回调持着它往回拿 p.mu 时，关停正持着 p.mu
+				go func() { done <- stop(ps) }()
+				select {
+				case <-done:
+					ps.convMu.Unlock()
+				case <-time.After(time.Second):
+					ps.convMu.Unlock()
+					t.Fatal("shutdown waited for convMu")
+				}
+				if out := r.output(h); out != "" {
+					t.Fatalf("shutdown answered: %q", out)
+				}
+				r.until("released", func() bool { return !ps.permHeld.Load() })
+			}
+		},
+		"another box within the grace": func(t *testing.T, r *permRig) {
+			h, first := r.held(screen, "Bash", permEcho)
+			r.until("event", func() bool { return len(r.records()) == 1 })
+			r.deliver()
+			r.paint(permInputScreen) // 终端里答完了第一框
+			other := r.ask(r.socket, "Bash", map[string]any{"command": "env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' "}, `,"agent_id":"a1"`)
+			r.output(other)
+			r.deliver()
+			r.paint(permScreenFixture(t, "bash-four-options"))
+			r.elapse() // 此后画面不再变化
+			r.until("next card", func() bool {
+				c := r.card()
+				return c != nil && c.State == wire.ConvWaitOpen && !strings.HasPrefix(c.MenuID, wire.ConvPermissionMenuPrefix)
+			})
+			for _, item := range r.ps.conversationSnapshot(wire.ConvSnapshotRequest{SessionID: permSID}).Items {
+				if item.ID == first.ID && item.State != wire.ConvWaitAnswered {
+					t.Fatalf("first card left open: %+v", item)
+				}
+			}
+			r.output(h)
+		},
+		"its own box comes back unrecognized": func(t *testing.T, r *permRig) {
+			_, card := r.held(screen, "Bash", map[string]any{"command": "echo not the command on screen"})
+			r.paint(permInputScreen)
+			r.paint(screen)
+			r.elapse()
+			if now := r.card(); now.MenuID != card.MenuID || now.State != wire.ConvWaitOpen {
+				t.Fatalf("own card closed: %+v", now)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) { run(t, newPermRig(t)) })
 	}

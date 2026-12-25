@@ -24,7 +24,7 @@ import (
 // 「允许 / 拒绝」由钩子回给 Claude Code，不读屏、不按键；屏幕只用来补额外选项和判断框还在不在。
 // daemon 只有两种出口会让钩子输出决定：写出完整的一行 allow / deny。其余一切（关连接、退出、崩溃）钩子
 // 都是空输出，终端确认框照常可用。没接住或放手之后走原来的识别路径；两条路只在 ptySession.permWait
-// 是否非空处分叉。permWait 及其字段由 convMu 保护；锁序是送达 latch → convMu → 叶子锁。
+// 是否非空处分叉。permWait 及其字段由 convMu 保护；锁序是送达 latch → convMu → 叶子锁。持 p.mu 时不拿 convMu。
 
 const (
 	permissionRecognizeWait = 500 * time.Millisecond
@@ -48,8 +48,6 @@ type permissionWait struct {
 	id      string // conv:hook:<随机串>，每次等待新生成
 	conn    net.Conn
 	record  tuiCompletionRecord // 由原始载荷得出，含 EventID、ConvSignal
-	tool    string
-	command string // 只有 Bash 有
 	detail  string
 	options []wire.ConvOption     // 开卡时冻结
 	offered []wire.TermMenuOption // 允许代答的项
@@ -218,10 +216,7 @@ func newPermissionWait(vendor string, payload []byte) (*permissionWait, bool) {
 	proof := *record.ConvSignal
 	proof.eventID, proof.tool = record.EventID, record.ToolCall
 	record.ConvSignal = &proof
-	w := &permissionWait{id: wire.ConvPermissionMenuPrefix + hex.EncodeToString(random[:]), record: record, tool: event.ToolName, detail: detail}
-	if event.ToolName == "Bash" {
-		w.command = detail // Bash 的展示内容就是命令原文
-	}
+	w := &permissionWait{id: wire.ConvPermissionMenuPrefix + hex.EncodeToString(random[:]), record: record, detail: detail}
 	return w, true
 }
 
@@ -314,11 +309,11 @@ func permissionDetail(tool string, raw json.RawMessage) (string, bool) {
 				return "", false
 			}
 		}
-		// rest 把没在正文里出现的参数各列一行。
-		rest := func(shown ...string) (rows []string) {
+		// rest 把可有的参数各列一行。
+		rest := func() (rows []string) {
 			for _, name := range shape.optional {
 				value, present := input[name]
-				if !present || slices.Contains(shown, name) {
+				if !present {
 					continue
 				}
 				var compact bytes.Buffer
@@ -428,16 +423,17 @@ func (s *ptySession) releasePermissionLocked() {
 	}
 	_ = w.conn.Close()
 	s.sup.permWaits.Add(-1)
-	if w.opened {
-		// relay 手里的菜单帧随这张卡作废；屏上另有菜单就重新探测出来。
-		s.menuMu.Lock()
-		s.lastMenuSig = ""
-		s.menuMu.Unlock()
-		s.emitMenu(detectedMenu{}, false)
-		go s.detectMenuScreen(nil)
-	}
+	// 接着的这段时间没发过别的菜单帧：清掉去抖签名，屏上另有菜单就重新探测出来。
+	s.menuMu.Lock()
+	s.lastMenuSig = ""
+	s.menuMu.Unlock()
+	s.emitMenu(detectedMenu{}, false)
+	go s.detectMenuScreen(nil)
 	if s.convWaitID == w.id {
 		s.convWaitClosedLocked()
+	}
+	if w.otherSignal && !s.closed.Load() && !s.doneReported.Load() {
+		go s.syncConvWaiting() // 别的确认已经到了而画面可能不再变：放开 convMu 后补算一次
 	}
 }
 
@@ -445,6 +441,14 @@ func (s *ptySession) releasePermission() {
 	s.convMu.Lock()
 	defer s.convMu.Unlock()
 	s.releasePermissionLocked()
+}
+
+// releasePermissionLater 给关停路径用：调用方可能持着 p.mu，而持 convMu 的投影回调会回头拿 p.mu，
+// 所以不能在这里等 convMu。没有钩子在等就什么锁都不拿。
+func (s *ptySession) releasePermissionLater() {
+	if s.permHeld.Load() {
+		go s.releasePermission()
+	}
 }
 
 func (s *ptySession) closePermissionAnsweredLocked() {
@@ -588,11 +592,11 @@ func (s *ptySession) permissionBox(w *permissionWait, screen []byte) (detectedMe
 	if !valid {
 		return detectedMenu{}, false
 	}
-	if w.tool == "Bash" {
+	if w.record.Tool == "Bash" {
 		lines := strings.Split(text, "\n")
 		at := convApprovalTitle(lines)
 		squash := func(v string) string { return strings.Join(strings.Fields(v), "") }
-		if at < 0 || strings.TrimSpace(lines[at]) != convCommandTitle || squash(strings.Join(rows, "\n")) != squash(w.command) {
+		if at < 0 || strings.TrimSpace(lines[at]) != convCommandTitle || squash(strings.Join(rows, "\n")) != squash(w.detail) /* Bash 的展示内容就是命令原文 */ {
 			return detectedMenu{}, false
 		}
 	} else if call := w.record.ToolCall; call == nil || !call.titled(text) || !call.shownIn(rows) {
@@ -666,9 +670,13 @@ func (s *ptySession) syncPermissionLocked() {
 	case kind == permissionAtInput && w.goneAt.IsZero():
 		s.markPermissionGoneLocked(w, true)
 	case kind == permissionAtBox && w.goneByInput && !w.goneAt.IsZero():
-		w.goneAt, w.goneByInput = time.Time{}, false
-		w.settle.Stop()
-		s.convProj.MenuBack(w.id)
+		// 期间来过别的确认信号时，回来的框可能是别人的：认得出是本框才撤销宽限。没有别的信号时，
+		// 本框内容认不全也算回来了。
+		if _, same := s.permissionBox(w, screen); same || !w.otherSignal {
+			w.goneAt, w.goneByInput = time.Time{}, false
+			w.settle.Stop()
+			s.convProj.MenuBack(w.id)
+		}
 	}
 	if w.goneAt.IsZero() || time.Since(w.goneAt) < convWaitGrace {
 		return
@@ -679,7 +687,7 @@ func (s *ptySession) syncPermissionLocked() {
 	case permissionAtBox:
 		if _, same := s.permissionBox(w, screen); !same && w.otherSignal {
 			s.closePermissionAnsweredLocked() // 是别人的框，旧路径处理那一框
-		} else if w.taken || w.lost {
+		} else {
 			s.handOverPermissionLocked() // 答了没有生效，或没人答就断了
 		}
 	case permissionUnknown:
@@ -724,12 +732,12 @@ func (s *ptySession) openPermissionLocked(w *permissionWait, screen []byte) {
 	}
 	// 先发菜单帧、后开卡：relay 按这一帧判谁能答。
 	if f, err := wire.NewFrame(wire.TypeTermMenu, wire.TermMenu{SessionID: s.sessionID, MenuID: w.id, Style: wire.TermMenuStyleNumbered,
-		Prompt: truncateACPRunes(w.tool+"\n"+w.detail, 499), Options: w.offered, HighlightIndex: -1}); err == nil {
+		Prompt: truncateACPRunes(w.record.Tool+"\n"+w.detail, 499), Options: w.offered, HighlightIndex: -1}); err == nil {
 		s.sup.emit(f)
 	}
 	spec := convproj.WaitingSpec{Kind: wire.ConvWaitApproval, MenuID: w.id, Detail: w.detail, Options: w.options}
-	if w.tool != "Bash" {
-		spec.Tool = w.tool
+	if w.record.Tool != "Bash" {
+		spec.Tool = w.record.Tool
 	}
 	if !s.convProj.OpenWaiting(spec) {
 		return // 这一轮的记录还没读到，下一次重算再开
@@ -784,7 +792,6 @@ func (s *ptySession) answerPermission(menuID string, a menuAnswer) error {
 		reply = `{"decision":"allow"}` + "\n"
 	case wire.DecisionDenyOnce:
 		reply = `{"decision":"deny"}` + "\n"
-	case wire.DecisionAllowAlways, wire.DecisionDenyAlways:
 	}
 	if reply == "" {
 		return s.pressPermissionOptionLocked(w, a.index, screen, syncing)
