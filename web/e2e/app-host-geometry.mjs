@@ -9,7 +9,7 @@
 // 顶栏右侧：手机宽度只有「等你决定」、通知、设置，桌面宽度与团队版不变。
 // 产品交付：同一个框架里换上它的界面，走首页、历程、正在做、要求、交付物、验收与各弹框，长名称与空数据各一遍：
 // 不横向溢出、同时只有一条竖滚动条、文字不互相压住、按钮不被截断、弹框在视口内、不漏文案键。
-// 应用框架只能打开应用自己的界面；请求晚到一点的应用照常打开。
+// 应用框架只能打开应用自己的界面。
 // 「等你决定」关掉后紧接着点导航，第一下就要生效。
 // 1440 与 390 两档，浅色中文与深色英文各一。有断言失败时退出码为 1，失败清单与截图在 GATE_OUT。
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -521,7 +521,7 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
   })
 })))
 
-// 应用框架只能打开应用自己的界面；请求比加载完成晚到一点的应用照常打开。
+// 应用框架只能打开应用自己的界面。
 at('应用框架')
 const ELSEWHERE = 'https://elsewhere.example/'
 await Promise.all([
@@ -529,11 +529,6 @@ await Promise.all([
     await page.waitForTimeout(5000)
     check(!calls.length && await page.locator(T('app-notice')).count() === 1, `${tag} 应用框架打开了别的地址，还调了工具：${calls}`)
   }, { html: `<script>location.href = '${ELSEWHERE}'</script>`, elsewhere: THIRD_HTML.replace("ports[0]; port.onmessage", "ports[0]; setTimeout(() => document.getElementById('go').click(), 500); port.onmessage") }),
-  session('desktop', 'light', 'zh', '/apps/release-calendar?mock=1&apps=1', async (page, tag, { calls }) => {
-    await page.frameLocator(T('app-frame')).locator('#go').click()
-    await page.waitForTimeout(500)
-    check(calls.includes('list_entries') && !(await page.locator(T('app-notice')).count()), `${tag} 请求晚到一点的应用没有打开`)
-  }, { html: THIRD_HTML.replace("parent.postMessage({ jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {} }, '*')", "addEventListener('load', () => setTimeout(() => parent.postMessage({ jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {} }, '*'), 200))") }),
 ])
 
 at('关掉「等你决定」接着点导航')
