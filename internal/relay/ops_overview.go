@@ -293,11 +293,7 @@ func (a *App) opsReadDenied(ctx context.Context, who *mcpCaller, svc mcpService,
 	}
 	tool := mcpCatalogTool{Name: name, Risk: "read"}
 	call := a.opsAgentCall(*who, svc, tool, args)
-	agent := true
-	if who.via == "app" && who.app != nil {
-		agent = a.appCallerFor(ctx, who.app, svc)
-	}
-	if opsGate(svc, tool, call.Via, who.attended, agent) != opsDeny {
+	if opsGate(svc, tool, call.Via, who.attended, true) != opsDeny {
 		return false
 	}
 	a.recordDeniedOpsCall(ctx, call, "ops_not_allowed")

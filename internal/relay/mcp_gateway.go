@@ -199,9 +199,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 				continue
 			}
 			if a.opsEnabled() && opsPolicyFor(s, tool) == "off" {
-				if identity.app == nil || a.appCallerFor(ctx, identity.app, s) {
-					continue
-				}
+				continue
 			}
 			mine := e.toolState(s, tool, access)
 			if mine == "needs_grant" || mine == "grant_revoked" || mine == "unknown" {
@@ -552,9 +550,7 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 		return nil, a.mcpServiceError(state, err), nil
 	}
 	call.setTool(service, tool, normalized)
-	agent := true
 	if identity.app != nil {
-		agent = a.appCallerFor(ctx, identity.app, service)
 		call.IdemKey = identity.idemKey
 		if call.IdemKey == "" {
 			call.IdemKey = call.ID
@@ -571,12 +567,13 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 			}
 		}
 	}
-	verdict := opsGate(service, tool, call.Via, identity.attended, agent)
+	// An application's call is judged like an agent's.
+	verdict := opsGate(service, tool, call.Via, identity.attended, true)
 	if verdict == opsDeny {
 		return nil, a.mcpServiceDenial(state, "ops_not_allowed"), nil
 	}
 	confirm := verdict == opsAsk
-	if agent && !confirm && call.Risk != "read" {
+	if !confirm && call.Risk != "read" {
 		confirm, err = a.opsCalls().priorUnknown(ctx, *call)
 		if err != nil {
 			return nil, a.mcpServiceError(state, err), nil
@@ -708,7 +705,7 @@ func (a *App) appRereadsOpsCall(ctx context.Context, state *mcpServiceCallState,
 	}
 	identity, service, tool := state.identity, state.service, state.tool
 	return previous.Risk == "read" && opsRisk(tool) == "read" &&
-		opsGate(service, tool, state.call.Via, identity.attended, a.appCallerFor(ctx, identity.app, service)) == opsRun
+		opsGate(service, tool, state.call.Via, identity.attended, true) == opsRun
 }
 
 func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {

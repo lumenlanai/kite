@@ -40,6 +40,10 @@ const appSeed = (): PluginView[] => [
         tool('kite_get_ops_overview', '查看各家服务的概况与费用', 'View service overview and costs', 'read'), tool('kite_list_ops_resources', '查看资源', 'View resources', 'read'),
         tool('kite_list_ops_calls', '查看操作记录', 'View activity', 'read'), tool('kite_set_ops_policy', '调整智能体能做什么', 'Change what agents may do', 'write'),
       ], hosts: [], runOptions: ['remote'],
+      app: [
+        { id: 'ops_view', name: L('查看运维服务', 'View connected services'), detail: L('能看到服务器、域名、账单和操作记录，看不到密钥', 'Sees servers, domains, billing and activity, never keys'), state: 'allowed' },
+        { id: 'ops_act', name: L('操作运维服务', 'Make changes in connected services'), detail: L('按你给每个服务设的权限执行；花钱和删除每次都会先问你', 'Follows the permissions you set for each service. Always asks before spending or deleting'), state: 'allowed' },
+      ],
     },
   }),
   pkg({
