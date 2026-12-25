@@ -355,7 +355,7 @@ func TestFlowPreapproval(t *testing.T) {
 	}
 	useTestWebAuthn(app, managementWebIdentity{})
 	app.delegatedPolicy = managementDelegatedPolicy{}
-	terms := wire.FlowGrantRequest{RunID: base.RunID, Versions: "1.*", MaxRuns: 3, Cap: wire.Money{AmountMinor: 500, Currency: "CNY"}, Days: 7}
+	terms := wire.FlowGrantRequest{RunID: base.RunID, Versions: "1.*", MaxRuns: 3, Cap: wire.Money{AmountMinor: 400, Currency: "CNY"}, Days: 7}
 	for name, other := range map[string]relaytest.Client{"agent": bearer, "delegated": relaytestHTTP(router, "delegated-alice")} {
 		reply := other.Request(http.MethodPost, "/v1/flow-runs/"+base.RunID+"/decide", wire.FlowDecision{PlanDigest: base.Plan.PlanDigest, Approve: true})
 		mcpCheck.True(t, reply.Code >= 400, name, reply.Body.String())
@@ -392,7 +392,7 @@ func TestFlowPreapproval(t *testing.T) {
 	}
 	askedAgain("another input", input(flow, "1.1.0", "west"))
 	askedAgain("a version outside the range", input(flow, "2.0.0", "east"))
-	hourly = 100 // within the flow's limit, over the grant's
+	hourly = 45 // within the step's limit, over the grant's
 	askedAgain("dearer than the grant", input(flow, "1.1.0", "east"))
 	hourly = 20
 	in := input(flow, "1.1.0", "east")
