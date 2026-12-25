@@ -292,7 +292,7 @@ const confirmTools = {{.ConfirmTools}};
 const confirmToken = '{{.ConfirmToken}}';
 const frame = document.getElementById('app');
 const status = document.getElementById('status');
-let loads = 0, initialized = false, port = null, nextId = 1;
+let loads = 0, initialized = false, gaveUp = false, port = null, nextId = 1;
 const pending = new Map();
 const vars = {
   '--color-background-primary': '#ffffff',
@@ -414,7 +414,7 @@ function handlePort(event) {
   }
 }
 window.addEventListener('message', (event) => {
-  if (event.source !== frame.contentWindow || loads !== 0 || initialized) return;
+  if (event.source !== frame.contentWindow || loads > 1 || initialized || gaveUp) return;
   let msg; try { msg = typeof event.data === 'string' ? JSON.parse(event.data) : event.data; } catch { return; }
   if (!msg || msg.jsonrpc !== '2.0' || msg.method !== 'ui/initialize' || msg.id === undefined) return;
   initialized = true;
@@ -436,8 +436,13 @@ frame.addEventListener('load', () => {
     frame.remove();
     pending.clear();
     status.textContent = 'app_left';
-  } else if (!initialized) {
-    status.textContent = 'app_no_response';
+  } else {
+    // A request sent before load can arrive just after it.
+    setTimeout(() => {
+      if (initialized || loads > 1) return;
+      gaveUp = true;
+      status.textContent = 'app_no_response';
+    }, 1000);
   }
 });
 document.getElementById('theme').addEventListener('click', () => {
