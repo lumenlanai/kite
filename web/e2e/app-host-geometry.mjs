@@ -9,6 +9,7 @@
 // 顶栏右侧：手机宽度只有「等你决定」、通知、设置，桌面宽度与团队版不变。
 // 产品交付：同一个框架里换上它的界面，走首页、历程、正在做、要求、交付物、验收与各弹框，长名称与空数据各一遍：
 // 不横向溢出、同时只有一条竖滚动条、文字不互相压住、按钮不被截断、弹框在视口内、不漏文案键。
+// 顶部的提示浮在导航上：不挡点击，鼠标停在上面也到时间消失，前后顶栏与应用区不动。
 // 应用框架只能打开应用自己的界面；请求晚到一点的应用照常打开。
 // 「等你决定」关掉后紧接着点导航，第一下就要生效。
 // 1440 与 390 两档，浅色中文与深色英文各一。有断言失败时退出码为 1，失败清单与截图在 GATE_OUT。
@@ -197,6 +198,23 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
       await page.screenshot({ path: path.join(out, `more-${size}-${theme}-${lang}.png`) })
       await page.keyboard.press('Escape')
     }
+
+    // 顶部的提示浮在导航上：被它盖住的地方点下去仍是导航；鼠标停在上面照样到时间消失；前后顶栏与应用区不动
+    const bars = async () => [await rects(page, '.topbar'), await rects(page, T('app-frame'))]
+    const barsBefore = await bars()
+    await page.evaluate(async (m) => (await import('/src/composables/useToast.ts')).toastSuccess(m), lang === 'zh' ? '已经保存，马上就能在列表里看到这一项最新的内容' : 'Saved. The latest version of this item will show up in the list')
+    await page.locator(T('toast')).waitFor({ timeout: 5000 })
+    await page.waitForTimeout(400)
+    const covered = await page.evaluate(() => {
+      const a = document.querySelector('[data-testid="toast"]').getBoundingClientRect(), b = document.querySelector('.topbar').getBoundingClientRect()
+      const x = a.left + a.width / 2, y = (Math.max(a.top, b.top) + Math.min(a.bottom, b.bottom)) / 2
+      return { over: Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top), x, y, nav: !!document.elementFromPoint(x, y)?.closest('.topbar') }
+    })
+    check(covered.over > 4 && covered.nav, `${tag} 提示盖住了导航，点不到下面：${JSON.stringify(covered)}`)
+    check(same(barsBefore, await bars()), `${tag} 提示出现后顶栏或应用区位置变了`)
+    await page.screenshot({ path: path.join(out, `toast-${size}-${theme}-${lang}.png`) })
+    await page.mouse.move(covered.x, covered.y)
+    check(await page.locator(T('toast')).waitFor({ state: 'detached', timeout: 7000 }).then(() => true, () => false), `${tag} 鼠标停在提示上时它一直不消失`)
 
     if (size === 'desktop') railSeen[`${theme}-${lang}`] = await railMetrics(F, SEL.app)
 
@@ -497,6 +515,9 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
     await deliveryChecks(page, F, tag, `${kind}-settings-pick`, true)
     await page.keyboard.press('Escape')
     if (await F.locator(T('k-dialog')).count()) await close(F)
+    await menu(F, T('delivery-remove'))
+    await deliveryChecks(page, F, tag, `${kind}-remove`, true)
+    await close(F)
     if (size === 'desktop') await F.locator(T('delivery-add')).click()
     else await menu(F, '.delivery-menu .delivery-narrowonly >> nth=0')
     await deliveryChecks(page, F, tag, `${kind}-add`, true)

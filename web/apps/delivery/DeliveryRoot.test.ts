@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { KiteAppError, type KiteApp } from '../../packages/kite-app-ui/src'
+import { KiteAppError, KPicker, type KiteApp } from '../../packages/kite-app-ui/src'
 import DeliveryRoot from './DeliveryRoot.vue'
 import { judge, type Facts, type Round } from './facts'
 import manifest from './plugin/plugin.json'
@@ -125,6 +125,11 @@ it('读不到、没有允许、没有地方可去：照实说，不猜下一步�
   expect(page.findAll('.delivery-bone')).toHaveLength(0)
   page.unmount()
 
+  // 设置还没读到：不写有几个产品
+  await mounted('/kite', { kite_get_app_data: () => new Promise(() => {}) })
+  expect(at('k-rail-group').text()).toBe('产品')
+  page.unmount()
+
   const denied = new KiteAppError('需要允许', 'app_permission_required', -32004, { permission: 'conversations' })
   const app = await mounted('/kite', { kite_get_linked_work: denied })
   expect(page.findAll('[data-testid="home-entry"]')).toHaveLength(4)
@@ -169,24 +174,31 @@ it('刷新：看不见时不取，回来立即补上；首页不取里层才用�
   expect(calls.filter((x) => /read_conversation|action_files|pull_requests|release_by_tag/.test(x))).toEqual([])
 })
 
-it('只有发布过的才写「已发布」：比最新版旧的照里程碑的状态写，首页、来时路、历程和发布那一段一致', async () => {
-  const milestone = (id: string, v: string, status: string) => ({ id, name: `${v} · 某一版`, status, criteria: { total: 2, met: 1, handedOff: 0 } })
+it('只有发布过的才写「已发布」：比最新版旧的照事实写，首页、来时路、历程和发布那一段一致；左侧始终是产品现在的样子', async () => {
+  const milestone = (id: string, v: string, status: string, met = 1) => ({ id, name: `${v} · 某一版`, status, criteria: { total: 2, met, handedOff: 0 } })
   const release = (tag: string) => ({ tag_name: tag, published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: false })
   // 最近一页只有新的，v1.5.0 的发布记录要往前翻才有
   const recent = [release('v2.0.0'), ...Array.from({ length: 63 }, (_, i) => ({ ...release(`v1.0.1-rc${i}`), prerelease: true }))]
+  // v1.6.0 里程碑一直写着没开始，要求达成几条由 done 定
+  let done = 0
   const over = {
-    robin_list_milestones: plugin({ items: [
-      milestone('m5', 'v1.5', 'closed'), milestone('m6', 'v1.6', 'planned'), milestone('m7', 'v1.7', 'suspended'), milestone('m8', 'v1.8', 'closed'), milestone('m1', 'v2.0', 'closed'), milestone('m2', 'v2.1', 'active'),
+    kite_get_linked_work: own({ ...work, attentionTotal: 2, attention: ['去确认域名', '去开通短信'].map((title) => ({ kind: 'todo', title, at: '2026-01-01T23:00:00Z' })) }),
+    robin_list_milestones: () => plugin({ items: [
+      milestone('m5', 'v1.5', 'closed'), milestone('m6', 'v1.6', 'planned', done), milestone('m7', 'v1.7', 'suspended'), milestone('m8', 'v1.8', 'closed'), milestone('m1', 'v2.0', 'closed'), milestone('m2', 'v2.1', 'active'), milestone('m3', 'v2.2', 'planned', 0),
     ] }),
+    robin_get_milestone: ({ milestoneId }: Args) => plugin({ id: milestoneId, closeCriteria: ['能登录', '能退出'].map((text, i) => ({ code: `C${i + 1}`, text, met: i < (milestoneId === 'm6' ? done : 1) })) }),
     github_list_releases: ({ page: n = 1 }: Args) => plugin(n === 1 ? recent : [release('v1.5.0')]),
   }
   const want: [string, string, string][] = [['v1.5.0', '已发布', '发布'], ['v1.6.0', '还没开始', '还没开始'], ['v1.7.0', '已暂停', '还没开始'], ['v1.8.0', '已完成', '没有发布记录'], ['v2.0.0', '已发布', '发布']]
+  const under = (v: string) => page.findAll('[data-testid="trail-stop"]').find((x) => x.attributes('aria-label')!.startsWith(v))!.find('small').text()
   for (const [v, state, stage] of want) {
     page?.unmount()
     await mounted(`/kite/${v}`, over)
     await vi.advanceTimersByTimeAsync(50)
     expect(at('home-title').text(), v).toBe(state)
     expect(at('home-sub').text(), v).toBe('已有更新的版本')
+    expect(page.find('.delivery-mood b').text(), v).toBe('2')
+    expect([under('v1.6.0'), under('v2.2.0')], v).toEqual(['还没开始', '接下来'])
     expect(at('delivery-home').attributes('data-mood'), v).toBe(['已发布', '已完成'].includes(state) ? 'done' : 'plain')
     expect(page.find('.dr-stage[data-at="3"]').text(), v).toContain(stage)
     expect(page.findAll('[data-testid="trail-stop"]').map((x) => x.attributes('aria-label')!).find((x) => x.startsWith(v)), v).toContain(`，${state}`)
@@ -195,6 +207,16 @@ it('只有发布过的才写「已发布」：比最新版旧的照里程碑的�
     await vi.advanceTimersByTimeAsync(50)
     expect(page.find('[data-testid="journey-stop"] .k-tag').text(), v).toBe(state)
   }
+  // 要求都达成了，就不再说还没开始
+  done = 2
+  page.unmount()
+  await mounted('/kite/v1.6.0', over)
+  await vi.advanceTimersByTimeAsync(50)
+  expect([at('home-title').text(), under('v1.6.0')]).toEqual(['正在做', '正在做'])
+  page.unmount()
+  await mounted('/kite/v2.1.0/journey/v1.6.0', over)
+  await vi.advanceTimersByTimeAsync(50)
+  expect(page.find('[data-testid="journey-stop"] .k-tag').text()).toBe('正在做')
 })
 
 // ── 会写的来源：真的记下写入，断言看最后留下什么 ──
@@ -369,4 +391,46 @@ it('保存：别处同时改过时两边都在；没存上写明原因，填的�
   expect(at('save-failed').text()).toBe('里面好像有密码或密钥，没有保存')
   expect((page.find('[data-testid="delivery-product-dialog"] input').element as HTMLInputElement).value).toBe('password')
   expect(w.values.products[0].name).toBe('风筝')
+})
+
+it('换了里程碑项目，保存后马上不再显示旧项目的内容；移除只拿掉这个产品，先说清影响再动', async () => {
+  const w = world()
+  w.values.products.push({ id: 'other', name: '另一个' })
+  w.values['round:kite:v1.0.0'] = { candidate: 'v1.0.0-rc1', commit: 'c1' }
+  const all = sources(w), next = { id: 'm9', name: 'v3.0 · 新项目的版本', status: 'active', criteria: { total: 1, met: 0, handedOff: 0 }, closeCriteria: [{ code: 'C1', text: '能导出', met: false }] }
+  let arrive = () => {}
+  const late = new Promise<void>((done) => { arrive = done })
+  const call = (name: string, args: Args) => (all[name] as (x: Args) => unknown)(args)
+  await mounted('/kite', {
+    ...all,
+    robin_list_projects: plugin({ items: [{ project: { id: 'prj_1', name: '旧项目' } }, { project: { id: 'prj_2', name: '新项目' } }] }),
+    flicker_list_projects: plugin({ projects: [{ project: 'kite', projectName: 'Kite' }] }),
+    robin_list_milestones: (args: Args) => (args.projectId === 'prj_2' ? late.then(() => plugin({ items: [next] })) : call('robin_list_milestones', args)),
+    robin_get_milestone: (args: Args) => (args.projectId === 'prj_2' ? plugin(next) : call('robin_get_milestone', args)),
+  })
+  expect(at('delivery-version').text()).toBe('v1.0.0')
+  await press('delivery-menu')
+  await press('delivery-settings')
+  page.findComponent(KPicker).vm.$emit('update:modelValue', 'prj_2')
+  await press('dialog-save')
+  expect(w.values.products[0].robinProjectId).toBe('prj_2')
+  expect(at('delivery-version').exists()).toBe(false)
+  arrive()
+  await settle()
+  expect(at('delivery-version').text()).toBe('v3.0.0')
+
+  const kept = structuredClone(w.milestones)
+  await press('delivery-menu')
+  await press('delivery-remove')
+  expect(at('delivery-remove-dialog').text()).toBe('只从产品交付里移除，不影响它的项目和对话。')
+  expect(w.values.products).toHaveLength(2)
+  await press('dialog-save', 2)
+  expect(w.values).toEqual({ products: [{ id: 'other', name: '另一个' }] })
+  expect(w.milestones).toEqual(kept)
+  expect(page.findAll('[data-testid="k-rail-item"]').map((x) => x.text())).toEqual([expect.stringContaining('另一个')])
+  // 还没选项目的产品也能移除
+  await press('delivery-menu')
+  await press('delivery-remove')
+  await press('dialog-save')
+  expect(w.values).toEqual({ products: [] })
 })

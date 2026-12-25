@@ -17,7 +17,9 @@ export const ordered = (list: DeliverySession[]) => [...list].sort((a, b) => ORD
 /** 某个状态的对话有几个：有总数时用总数，没有才数名单。 */
 export const many = (v: DeliveryVersion, role: DeliverySession['role'], state: 'running' | 'waiting' | 'stalled' | 'offline') => (blind(v) ? 0 : v.tally ? v.tally[state] : count(byRole(v, role), state))
 /** 这一版现在的状态，首页、历程和发布那一段都用它：有发布记录才是「已发布」，其余照里程碑写。 */
-export const stateOf = (v: DeliveryVersion): DeliveryMilestone['status'] => (v.releasedAt ? 'released' : v.state ?? 'active')
+export const stateOf = (v: DeliveryVersion): DeliveryMilestone['status'] => (v.releasedAt ? 'released' : begun(v.state ?? 'active', v.requirements.filter((r) => r.met && !r.handoff).length))
+/** 里程碑还写着没开始，要求却已经有达成的：那就是在做了。 */
+export const begun = (status: DeliveryMilestone['status'], met = 0): DeliveryMilestone['status'] => (status === 'planned' && met > 0 ? 'active' : status)
 /** 发布了，或里程碑已经收尾 */
 export const ended = (v: DeliveryVersion) => ['released', 'closed'].includes(stateOf(v))
 export const stateName = (v: DeliveryVersion) => t(`delivery.journey.${stateOf(v)}`)

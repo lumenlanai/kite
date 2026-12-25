@@ -29,9 +29,12 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
   const here = computed(() => list.value.find((p) => p.id === place.value.product) ?? list.value[0])
 
   // ── 从读到的内容里取事实 ──
-  const K = { ms: (p: Setting) => `robin/${p.id}/list`, one: (p: Setting, id: string) => `robin/${p.id}/one/${id}`, rec: (p: Setting, id: string) => `robin/${p.id}/recorded/${id}`, fixed: (p: Setting, round: string) => `robin/${p.id}/repaired/${round}`,
-    acc: (p: Setting) => `flicker/${p.id}/now`, round: (p: Setting, id: string) => `flicker/${p.id}/round/${id}`, plan: (p: Setting) => `flicker/${p.id}/plan`, rounds: (p: Setting) => `flicker/${p.id}/rounds`,
-    tags: (p: Setting) => `github/${p.id}/tags`, rel: (p: Setting) => `github/${p.id}/releases`, old: (p: Setting) => `github/${p.id}/history`, pulls: (p: Setting, v: string) => `github/${p.id}/pulls/${v}`, packs: (p: Setting, tag: string) => `github/${p.id}/packages/${tag}`,
+  // 键里带着选的是哪个项目、哪个仓库：换了就是另一份内容，旧的不会接着显示
+  const robinAt = (p: Setting) => `robin/${p.id}/${p.robinProjectId}`, flickerAt = (p: Setting) => `flicker/${p.id}/${p.flickerProject}`
+  const githubAt = (p: Setting) => `github/${p.id}/${[p.repo, p.releasePattern, p.candidatePattern, p.branchPattern].join('|')}`
+  const K = { ms: (p: Setting) => `${robinAt(p)}/list`, one: (p: Setting, id: string) => `${robinAt(p)}/one/${id}`, rec: (p: Setting, id: string) => `${robinAt(p)}/recorded/${id}`, fixed: (p: Setting, round: string) => `${robinAt(p)}/repaired/${round}`,
+    acc: (p: Setting) => `${flickerAt(p)}/now`, round: (p: Setting, id: string) => `${flickerAt(p)}/round/${id}`, plan: (p: Setting) => `${flickerAt(p)}/plan`, rounds: (p: Setting) => `${flickerAt(p)}/rounds`,
+    tags: (p: Setting) => `${githubAt(p)}/tags`, rel: (p: Setting) => `${githubAt(p)}/releases`, old: (p: Setting) => `${githubAt(p)}/history`, pulls: (p: Setting, v: string) => `${githubAt(p)}/pulls/${v}`, packs: (p: Setting, tag: string) => `${githubAt(p)}/packages/${tag}`,
     work: (id: string) => `kite/${id}/work`, sess: (id: string) => `kite/${id}/sessions`, links: (id: string) => `kite/${id}/links`, covers: (id: string) => `kite/${id}/covers`, reports: (id: string, r: string) => `kite/${id}/reports/${r}`, files: (id: string, dir: string) => `kite/${id}/files/${dir}`, out: (s: string) => `kite/output/${s}` }
   const milestones = (p: Setting) => get<robin.Milestone[]>(K.ms(p))
   const milestoneOf = (p: Setting, v: string) => milestones(p)?.find((m) => m.version === v && m.status !== 'abandoned')
@@ -117,6 +120,8 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     const n = get<kite.Work>(K.work(id))?.tally
     return { key: K.work(id), gap: n && (n.running || n.waiting) ? 15 * SEC : MIN, run: () => kite.work(app, id) }
   }
+  /** 看着别的版本时，产品现在怎样仍按当前这一版说：它的对话照样要读 */
+  const currentWork = (p: Setting, v: string): Want => ({ key: K.work(`${p.id}:${v}`), gap: MIN, run: () => kite.work(app, `${p.id}:${v}`) })
   function pageWants(p: Setting, v: string): Want[] {
     const { page, tab, kind, folder, id: on } = place.value, id = `${p.id}:${v}`, m = milestoneOf(p, v), out: Want[] = []
     const repo = !noRepo(p)
@@ -159,7 +164,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     const out = newest(p), read = first(p)
     if (!settled(read)) return read
     const versions = new Set([out && acceptanceOf(p, out) ? out : '', current.value ?? '', viewing.value ?? ''].filter(Boolean))
-    return [...read, ...((milestones(p) ?? []).some((m) => unlisted(p, m)) ? [older(p)] : []), ...[...versions].flatMap((v) => basis(p, v)), ...(viewing.value ? [workWant(p, viewing.value)] : [])]
+    return [...read, ...((milestones(p) ?? []).some((m) => unlisted(p, m)) ? [older(p)] : []), ...[...versions].flatMap((v) => basis(p, v)), ...(viewing.value ? [workWant(p, viewing.value)] : []), ...(current.value && current.value !== viewing.value ? [currentWork(p, current.value)] : [])]
   }
   /** 别的产品只看有几件事要处理，不判断在哪一步 */
   function glance(p: Setting): Want[] {
@@ -203,11 +208,11 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     const id = `${p.id}:${v}`, m = milestoneOf(p, v), detail = m && get<robin.MilestoneDetail>(K.one(p, m.id)), a = acceptanceOf(p, v), shown = v === viewing.value
     const f = factsOf(p, v), step = judge(f), last = lastRound(f), now = f.released ? last : currentRound(f), out = release(p, v), latest = current.value ?? v
     const { page, id: on, folder } = place.value
-    const base = [...first(p), ...basis(p, v)], extra = shown && v ? [workWant(p, v), ...pageWants(p, v)] : [], /* 一个版本都没有时没有别的可读，不等 */ some = !shown || !v || !!(slots[K.work(id)] ?? slots[K.sess(id)])
+    const base = [...first(p), ...basis(p, v)], extra = !v ? [] : shown ? [workWant(p, v), ...pageWants(p, v)] : [currentWork(p, v)], /* 一个版本都没有时没有别的可读，不等 */ some = !v || !!(slots[K.work(id)] ?? slots[K.sess(id)])
     // 一个对话的输出读不到，只影响那一处；方案全文只在验收页要看，不影响判断在哪一步
     const { failed, denied } = trouble([...base, ...extra].map((w) => w.key).filter((k) => !k.startsWith('kite/output/') && (k !== K.plan(p) || page === 'accept')))
     const rest = pending(f, last), items = now ? now.items : get<Round['items']>(K.plan(p)) ?? []
-    const work = get<kite.Work>(page === 'sessions' || page === 'reqs' ? K.sess(id) : K.work(id)) ?? get<kite.Work>(K.work(id)) ?? get<kite.Work>(K.sess(id))
+    const work = get<kite.Work>(shown && (page === 'sessions' || page === 'reqs') ? K.sess(id) : K.work(id)) ?? get<kite.Work>(K.work(id)) ?? get<kite.Work>(K.sess(id))
     const found = get<kite.Covers>(K.covers(id)), layer = get<kite.Layer>(K.files(id, folder ?? ''))
     const listed = get<github.Pull[]>(K.pulls(p, v))
     const cover = (n: number) => found?.pulls.find((x) => x.number === n && x.repo.toLowerCase() === p.repo?.toLowerCase())?.covers ?? []
@@ -301,12 +306,21 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
 
   const save: SaveDelivery = async (x) => {
     const stored = setup.value?.stored, p = here.value, v = viewing.value
-    if (!stored || (x.kind !== 'product' && (!p || !v))) return t('delivery.err.save')
+    if (!stored || (x.kind !== 'product' && x.kind !== 'remove' && (!p || !v))) return t('delivery.err.save')
     try {
       if (x.kind === 'fixes') return await reflow(p!, v!, x.items)
+      if (x.kind === 'remove') {
+        poll.set('settings', kite.settingsOf(await kite.removeProduct(app, stored, x.id)))
+        toast(t('delivery.toast.removed'))
+        go({ product: '', version: '' })
+        reread()
+        return ''
+      }
       if (x.kind === 'product') {
         if (!x.id && list.value.length >= kite.PRODUCTS) return t('delivery.err.products', { n: kite.PRODUCTS })
-        await kite.saveProduct(app, stored, changed(x.value, x.was), x.id)
+        poll.set('settings', kite.settingsOf(await kite.saveProduct(app, stored, changed(x.value, x.was), x.id)))
+        // 换了里程碑项目，正停在的版本和那一条不一定还有
+        if (x.id && x.was && x.value.milestoneProject !== x.was.milestoneProject) go({ product: x.id, version: '' })
       } else if (x.kind === 'environment') await kite.saveProduct(app, stored, { environmentUrl: x.url }, p!.id)
       else await kite.saveRound(app, stored, `${p!.id}:${v}`, { candidate: x.candidate, commit: x.commit })
     } catch (e) { return t(kite.unsaved(e)) }

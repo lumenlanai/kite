@@ -3241,6 +3241,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		if ev.State == wire.ConvTurnRunning {
 			a.settleLegacyInitial(ev.SessionID, false)
 		}
+		if a.sessions.SetTurnOpen(ev.SessionID, ev.State == wire.ConvTurnRunning) {
+			a.broadcastFleet()
+		}
 		if ev.State == wire.ConvTurnDone || ev.State == wire.ConvTurnInterrupted || ev.State == wire.ConvTurnEnded {
 			a.interruptEndedAt.Store(ev.SessionID, time.Now())
 			a.sessions.turnWatch.signal(ev.SessionID)

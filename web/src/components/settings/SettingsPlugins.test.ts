@@ -236,6 +236,7 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   await click(tid('plugins-find-add-beta'))
   expect(reqs.filter((r) => r.path === '/plugins/inspect').map((r) => r.body)).toEqual([{ name: 'beta', version: '1.0.0' }])
   expect($(tid('plugin-add-confirm'))).not.toBeNull()
+  expect($(tid('plugin-confirm-hosts'))!.textContent).toContain('api.example.test')
   expect(modals()).toBe(baseline)
   await click(tid('plugin-back'))
   expect($(tid('plugins-overview'))).not.toBeNull()
@@ -506,6 +507,8 @@ it('安装并连接账号：点下去当场开窗，装好才换成授权页；�
   handed = false
   await click(tid('plugins-find-add-beta'))
   expect($(tid('plugin-add-confirm'))!.textContent).toContain('它会在云端运行，接触不到你的密钥。')
+  // 清单里没写能做什么、会访问哪里的，不留空的两行
+  expect([$(tid('plugin-confirm-abilities')), $(tid('plugin-confirm-hosts'))]).toEqual([null, null])
   // 对方名称自己就以「账号」结尾：标题里不重复。
   const connectTitle = () => $$(`${tid('plugin-add-confirm')} .wb-sec`).map((x) => x.textContent).filter((x) => /^(连接你的|Connect your)/.test(x!))
   expect(connectTitle()).toEqual(['连接你的云帆账号'])

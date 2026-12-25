@@ -49,15 +49,17 @@ export const useSessionPhaseStore = defineStore('sessionPhase', () => {
 })
 
 /**
- * 侧栏读成员此刻的阶段：在「帧记录」和「会话快照字段」里取较新的一份（阶段、等待、后台任务数三项一起取）。
+ * 侧栏读成员此刻的阶段：在「帧记录」和「会话快照字段」里取较新的一份（阶段、等待、后台任务数、turnOpen 四项一起取）。
  * 帧记录比快照新（记录.at > s.phaseAt，或快照没有 phaseAt 而有记录）就取帧记录，否则取快照；相等取快照。
+ * 取到的那一份说对话记录里正有一轮在跑（turnOpen，智能体自己开的轮，阶段仍停在 ready）时按「这一轮在跑」显示。
  * 只读：不往 phases 里写任何东西，对话页读到的 phases 与今天完全相同。
  */
-export function phaseOf(s: Pick<Session, 'id' | 'phase' | 'phaseWaiting' | 'phaseAt' | 'backgroundShells'>): { phase?: SessionPhaseValue; waiting: boolean; shells: number } {
+export function phaseOf(s: Pick<Session, 'id' | 'phase' | 'phaseWaiting' | 'phaseAt' | 'backgroundShells' | 'turnOpen'>): { phase?: SessionPhaseValue; waiting: boolean; shells: number } {
   const store = getActivePinia() ? useSessionPhaseStore() : null
   const rec = store?.phases[s.id]
-  if (store && rec && (s.phaseAt === undefined || rec.at > s.phaseAt)) {
-    return { phase: rec.phase, waiting: !!rec.waiting, shells: store.shellsOf(s.id, rec.backgroundShells) }
-  }
-  return { phase: s.phase, waiting: !!s.phaseWaiting, shells: normalizeShells(s.backgroundShells) }
+  const now = store && rec && (s.phaseAt === undefined || rec.at > s.phaseAt)
+    ? { phase: rec.phase, waiting: !!rec.waiting, shells: store.shellsOf(s.id, rec.backgroundShells), open: rec.turnOpen }
+    : { phase: s.phase, waiting: !!s.phaseWaiting, shells: normalizeShells(s.backgroundShells), open: s.turnOpen }
+  if (now.open && (now.phase === 'ready' || now.phase === 'turn_failed')) return { phase: 'turn_running', waiting: false, shells: 0 }
+  return { phase: now.phase, waiting: now.waiting, shells: now.shells }
 }

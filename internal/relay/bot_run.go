@@ -259,7 +259,9 @@ func (a *App) botRunWanted(ctx context.Context, owner, runID string) (bool, erro
 	if err != nil {
 		return false, botGoneIsNil(err)
 	}
-	return b.State == "enabled" && b.Files == wire.BotFilesWrite, nil
+	// 暂停之后才点的试跑照跑；暂停之前就在跑的由暂停停下。
+	wanted := b.State == "enabled" || (b.State == "paused" && r.Source == "try" && !r.CreatedAt.Before(b.UpdatedAt))
+	return wanted && b.Files == wire.BotFilesWrite, nil
 }
 
 // botGoneIsNil：确实查无此行是答案，不是读取出错。

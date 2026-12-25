@@ -163,7 +163,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 
 /* ── 浮层提示：固定定位，出现与消失不改变任何位置与高度 ── */
 .k-toasts { position: fixed; top: 16px; left: 50%; z-index: var(--k-z-toast); display: flex; flex-direction: column; align-items: center; gap: 8px; transform: translateX(-50%); pointer-events: none; }
-.k-toast { max-width: min(480px, calc(100vw - 32px)); padding: 8px 14px; border: var(--k-bw) solid var(--k-line); border-radius: 10px; background: var(--k-surface-2); color: var(--k-text); box-shadow: var(--k-shadow-sm); font-size: 13px; pointer-events: auto; animation: k-pop .28s cubic-bezier(.34, 1.56, .64, 1) both; }
+.k-toast { max-width: min(480px, calc(100vw - 32px)); padding: 8px 14px; border: var(--k-bw) solid var(--k-line); border-radius: 10px; background: var(--k-surface-2); color: var(--k-text); box-shadow: var(--k-shadow-sm); font-size: 13px; animation: k-pop .28s cubic-bezier(.34, 1.56, .64, 1) both; }
 .k-toast.is-bad { color: var(--k-bad); }
 .k-toast.is-warn { color: var(--k-warn); }
 

@@ -366,7 +366,9 @@ export interface Session {
   phase?: SessionPhaseValue
   runId?: string
   phaseWaiting?: boolean
-  /** phase / phaseWaiting / backgroundShells 最近一次变化的时刻（毫秒，relay 权威）；session.phase 帧的 at 取同一个值，网页据此比较帧与快照谁更新。旧数据没有。 */
+  /** 阶段停在 ready / turn_failed，而对话记录里正有一轮在跑（不是经服务端开的轮）。只用于显示。 */
+  turnOpen?: boolean
+  /** phase / phaseWaiting / backgroundShells / turnOpen 最近一次变化的时刻（毫秒，relay 权威）；session.phase 帧的 at 取同一个值，网页据此比较帧与快照谁更新。旧数据没有。 */
   phaseAt?: number
   generation?: string
   failure?: TurnFailure

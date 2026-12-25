@@ -33,8 +33,8 @@ export function usePoll<W extends string>(wants: () => Want[], whyOf: (e: unknow
     r.tried = Date.now()
     r.mark = w.mark
     r.busy = w.run().then(
-      (value) => { r.fails = 0; slots[w.key] = { value, at: Date.now() } },
-      (e) => { r.fails++; slots[w.key] = { ...slots[w.key], why: whyOf(e) } },
+      (value) => { if (runs.get(w.key) !== r) return; r.fails = 0; slots[w.key] = { value, at: Date.now() } },
+      (e) => { if (runs.get(w.key) !== r) return; r.fails++; slots[w.key] = { ...slots[w.key], why: whyOf(e) } },
     ).then(() => { r.busy = undefined; tick() })
     return r.busy
   }
@@ -57,6 +57,11 @@ export function usePoll<W extends string>(wants: () => Want[], whyOf: (e: unknow
 
   return {
     slots,
+    /** 刚写进去的内容直接换上；写之前发出、还在路上的那一次不再算数。 */
+    set(key: string, value: unknown) {
+      runs.set(key, { tried: Date.now(), fails: 0 })
+      slots[key] = { value, at: Date.now() }
+    },
     /** 全部重取。手动的 5 秒内只算一次，算不算数由返回值说；force 不受这个限制。 */
     async refresh(force = false): Promise<boolean> {
       const now = Date.now()
