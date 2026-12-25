@@ -168,6 +168,7 @@ func TestAppPermissions(t *testing.T) {
 		reply := alice.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": name})
 		var preview wire.PluginInstallPreview
 		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
+		mcpCheck.Equal(t, http.StatusOK, reply.Code, name, reply.Body.String())
 		return installAddonFixture(t, app, router, "alice", addonInstallInput{InspectID: preview.InspectID,
 			PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: name}).InstallID
 	}
