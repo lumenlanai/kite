@@ -1434,13 +1434,14 @@ watch(() => props.prefill, (v) => {
   font: inherit; font-size: 15px; line-height: 1.6; color: var(--ink); background: transparent; border: 0; outline: 0;
 }
 .nwc-input::placeholder { color: var(--ink-faint); }
-/* 输入框与底下那层高亮叠在一起：字由高亮层画，输入框只出光标与选区（与对话页输入框同一种做法）。 */
+/* 输入框与底下那层高亮叠在一起：字由高亮层画，输入框只出光标与选中的那一段（与对话页输入框同一种做法）。 */
 .nwc-field { position: relative; display: grid; }
 .nwc-field > * { grid-area: 1 / 1; }
 .nwc-mirror { overflow-x: hidden; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; height: auto; }
 .nwc-field .nwc-input { overflow-wrap: anywhere; }
 .nwc-field.mirrored textarea.nwc-input { color: transparent; caret-color: var(--ink); }
-.nwc-field.mirrored textarea.nwc-input::selection { color: transparent; background: var(--azure-wash); }
+/* 选中反色，与对话页输入框同一写法（留 1% 透明的原因见 ChatComposer）。 */
+textarea.nwc-input::selection { color: var(--paper); background: color-mix(in srgb, var(--ink) 99%, transparent); }
 .nwc-mention { color: var(--azure-ink); background: var(--azure-wash); border-radius: 4px; box-shadow: 0 0 0 1px var(--azure-wash); }
 .nwc-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .nwc-gap { flex: 1; }
