@@ -13,7 +13,7 @@
 //   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { lt, opsList } from '../../util/opsFormat'
+import { lt, opsList, RISK_KEY } from '../../util/opsFormat'
 import type { LocalText, OpsPolicy } from '../../wire/events'
 import type { PluginDependency } from '../../wire/plugins'
 import { isContentUpdate, upgradeOutcome, pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
@@ -25,6 +25,7 @@ import { pluginSay } from './pluginToast'
 import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
 import { depQuery, type DepAct } from './dependency'
 import { pluginsLink } from './pluginsLink'
+import { policyEdit, queuePolicy } from './policyQueue'
 import { dropConnectWindow } from './connectWindow'
 import { usePluginKey } from './usePluginKey'
 import { canMoveRun, connectTodo, failureText, pluginStatus, pname, pt, siteText, unreadable, updateShort } from './pluginText'
@@ -246,17 +247,17 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
       say(failureText(e) || pt('plugins.toast.failed'), 'error')
     }
   }
-  async function setPolicy(policy: OpsPolicy) {
+  function setPolicy(policy: OpsPolicy) {
     const p = sel.value
     if (!p) return
+    const edit = policyEdit(p.policy, policy)
+    if (!Object.keys(edit).length) return
     replace({ ...p, policy })
-    try {
-      replace(await pluginsApi.setPolicy(p, policy))
-      say(pt('plugins.toast.policy', { name: pname(p) }))
-    } catch {
-      replace(p)
-      say(pt('plugins.toast.failed'), 'error')
-    }
+    void queuePolicy(p, edit, (now, { failed, done }) => {
+      if (byId(now.installId)) replace(now)
+      if (failed.length) say(pt('plugins.toast.policyFailed', { risk: opsList(failed.map((r) => pt(RISK_KEY[r]))) }), 'error')
+      else if (done) say(pt('plugins.toast.policy', { name: pname(now) }))
+    })
   }
 
   // ── 各视图完成后：回到详情 + 浮层 ──

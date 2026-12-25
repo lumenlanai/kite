@@ -11,14 +11,16 @@ import { lt } from '../util/opsFormat'
 import type { OpsPolicy } from '../wire/events'
 import GuardedDialog from '../components/plugins/GuardedDialog.vue'
 import OpsTierPicker from '../components/ops/OpsTierPicker.vue'
+import { policyEdit, type PolicyEdit } from '../components/plugins/policyQueue'
 
 const props = defineProps<{ installId: string }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const apps = useAppsStore()
 const plugin = computed(() => apps.plugins?.find((p) => p.installId === props.installId))
-const picked = ref<OpsPolicy>()
-const policy = computed<OpsPolicy>({ get: () => picked.value ?? plugin.value!.policy!, set: (v) => { picked.value = v } })
-const dirty = computed(() => !!picked.value && (Object.keys(picked.value) as (keyof OpsPolicy)[]).some((k) => picked.value![k] !== plugin.value?.policy?.[k]))
+/** 只记改了的那几项：打开后才读到的最新设置不会被旧的盖掉。 */
+const picked = ref<PolicyEdit>({})
+const policy = computed<OpsPolicy>({ get: () => ({ ...plugin.value!.policy!, ...picked.value }), set: (v) => { picked.value = policyEdit(plugin.value?.policy, v) } })
+const dirty = computed(() => !!plugin.value?.policy && Object.keys(policyEdit(plugin.value.policy, policy.value)).length > 0)
 const readonly = computed(() => !plugin.value?.editable || plugin.value.state === 'revoked')
 const busy = ref(false)
 onMounted(() => { pluginsApi.get(props.installId).then(apps.replacePlugin, () => undefined) })
