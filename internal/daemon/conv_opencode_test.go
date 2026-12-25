@@ -189,7 +189,6 @@ func (b *openCodeFakeTUI) Write(data []byte) (int, error) {
 // 没发出去的那段字晚到进了 OpenCode 的框：重试先清掉它，下一轮再写，只提交一次；框里有用户的字就一个键都不按。
 func TestOpenCodeLeftoverTextIsClearedBeforeRetry(t *testing.T) {
 	oldStep, oldMax := termLockStepTimeout, termLockMax
-	termLockStepTimeout, termLockMax = 80*time.Millisecond, 300*time.Millisecond // 比例同线上：上限约为单步的 3.75 倍
 	t.Cleanup(func() { termLockStepTimeout, termLockMax = oldStep, oldMax })
 	// 带空格：框读出来不带空白，按读到的字数退格删不干净。
 	const text = "把 报告 第 一 节 重新 改 一 遍 then OK"
@@ -216,14 +215,16 @@ func TestOpenCodeLeftoverTextIsClearedBeforeRetry(t *testing.T) {
 				}))
 			sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, log)
 			sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
-			tui := &openCodeFakeTUI{delay: 30 * time.Millisecond}
+			tui := &openCodeFakeTUI{}
+			// 第一次本来就要等到超时：时限缩短（比例同线上），当场重画，结果不看机器快慢。
+			termLockStepTimeout, termLockMax = 80*time.Millisecond, 300*time.Millisecond
 			ps := newPTYSession(sup, "s-oc-left", ttySpecFor("opencode"), "", tui, 100, 60)
 			tui.ps, ps.convVendor = ps, "opencode"
 			ps.openCodeConv = &openCodeConvState{bridge: &openCodeBridge{}}
 			ps.convPairing = convproj.NewPairing()
 			ps.pairer = convPairer{s: ps}
 			defer closeFixtureEmulator(ps)
-			defer time.Sleep(2 * tui.delay) // 等延迟的重画落完
+			defer time.Sleep(60 * time.Millisecond) // 等延迟的重画落完
 			sup.sessions[ps.sessionID] = ps
 			sup.sessMeta[ps.sessionID] = sessionMeta{agent: "opencode", vendor: "opencode", ocStandalone: true}
 			var sent []string
@@ -251,7 +252,8 @@ func TestOpenCodeLeftoverTextIsClearedBeforeRetry(t *testing.T) {
 			if tc.name == early {
 				tui.onPaste = func(body string) string { tui.onPaste = nil; return tc.text + body }
 			}
-			time.Sleep(2 * tui.delay)
+			// 清理这一步用线上时限、延迟重画。
+			termLockStepTimeout, termLockMax, tui.delay = oldStep, oldMax, 30*time.Millisecond
 			tui.render()
 			if tc.name == typing {
 				beforeWrite = func() {
@@ -292,6 +294,7 @@ func TestOpenCodeLeftoverTextIsClearedBeforeRetry(t *testing.T) {
 					tui.box = ""
 					tui.render()
 				}
+				tui.delay = 0 // 最后这次正常提交当场重画
 				got = deliver("retry")
 			default:
 				if got.Outcome != wire.DeliverWaiting || got.Reason != wire.WaitDraft || writes() != before || tui.box != tc.box {
