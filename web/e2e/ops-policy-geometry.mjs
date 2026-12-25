@@ -68,7 +68,7 @@ const rects = (page, sel) => page.locator(sel).evaluateAll((els) => els.map((e) 
 const heightOf = async (page, sel) => (await rects(page, sel))[0]?.[3]
 const overflowOf = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
 
-async function session(size, theme, lang, query, body) {
+async function session(size, theme, lang, query, body, answer = (call) => replyTo(call.name, query)) {
   const tag = `${size}/${theme}/${lang}`
   const ctx = await browser.newContext({ viewport: SIZES[size], locale: LANGS[lang], colorScheme: theme })
   await ctx.addInitScript(([th, lg]) => { try { localStorage.setItem('kite.theme', th); localStorage.setItem('kite.lang', lg) } catch { /* 无存储时按浏览器设置 */ } }, [theme, lang])
@@ -80,7 +80,7 @@ async function session(size, theme, lang, query, body) {
   await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
   await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: opsHtml }))
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
-  await page.route('**/apps/*/calls', (r) => r.fulfill(json(text(replyTo(r.request().postDataJSON().name, query)))))
+  await page.route('**/apps/*/calls', async (r) => r.fulfill(json(text(await answer(r.request().postDataJSON())))))
   try {
     await page.goto(`${base}/apps/ops?mock=1&apps=1${query}`, { waitUntil: 'load' })
     await page.frameLocator(T('app-frame')).locator(T('ops-page')).waitFor({ timeout: 60_000 })
@@ -127,6 +127,29 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     await F.locator(T('ops-policy-dialog')).waitFor({ state: 'hidden', timeout: 8000 })
     check(same(before, await main()), `${tag} 保存提示出现后页面主体位置变了`)
     check(!KEY_LEAK.test((await F.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')), `${tag} 运维页漏出文案键`)
+  })
+
+  // 各家还没回与回来之后：左栏各行与总览各格的位置、大小不变。
+  at(`逐家到达 ${size}/${theme}/${lang}`)
+  let arrive
+  const arrived = new Promise((resolve) => { arrive = resolve })
+  const second = { ...CONN, serviceId: 'svc_cloud_a2', name: 'Cloud A2' }
+  const listed = [CONN, second].map((c) => ({ ...c, health: '', account: '', billing: undefined, resources: undefined, pending: true }))
+  await session(size, theme, lang, '', async (page, tag) => {
+    const F = page.frameLocator(T('app-frame'))
+    await F.locator(T('ops-tile')).nth(1).waitFor()
+    const rows = async () => ({ rail: await rects(F, T('k-rail-item')), tiles: await rects(F, T('ops-tile')) })
+    const before = await rows()
+    await page.screenshot({ path: path.join(out, `reading-${size}-${theme}-${lang}.png`) })
+    arrive()
+    await F.locator(T('ops-tile')).nth(1).locator('small').waitFor()
+    await page.waitForTimeout(300)
+    check(same(before, await rows()), `${tag} 各家数据到达后行的位置变了：${JSON.stringify([before, await rows()])}`)
+  }, async (call) => {
+    if (call.name !== 'kite_get_ops_overview') return replyTo(call.name, '')
+    if (!call.arguments?.serviceId) return { connections: listed, catalog: CATALOG }
+    await arrived
+    return { connections: [call.arguments.serviceId === second.serviceId ? second : CONN] }
   })
 
   // 2) 连接弹框：凭据一行各态等高 62，权限一段 11 个选项
