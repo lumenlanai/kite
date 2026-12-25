@@ -111,7 +111,7 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 	}
 	p := &flowPreview{a: a, ctx: ctx, owner: owner, now: flowMoment(a.flowNow()), def: def, index: index, inputs: in.Inputs, probed: map[string]bool{},
 		out: flowFrozen{App: f.App, Definition: def,
-			Plan: wire.FlowPlan{FlowID: f.ID, Version: in.Version, Inputs: in.Inputs, Asks: []wire.FlowAsk{}, Steps: []wire.FlowPlanStep{},
+			Latest: f.Version, Plan: wire.FlowPlan{FlowID: f.ID, Version: in.Version, Inputs: in.Inputs, Asks: []wire.FlowAsk{}, Steps: []wire.FlowPlanStep{},
 				Keeps: []wire.LocalText{}, Blockers: []wire.FlowBlocker{}}}}
 	if p.states, err = a.flowDependencies(ctx, owner, def); err != nil {
 		return flowFrozen{}, err
@@ -153,14 +153,25 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 		diff := diffFlowVersions(older, version)
 		p.out.Plan.Diff = &diff
 	}
-	p.out.Plan.PlanDigest, err = p.out.digest()
+	if succeeded != 0 {
+		changes := 0
+		if diff := p.out.Plan.Diff; diff != nil {
+			changes = len(diff.Steps) + len(diff.Scripts)
+		}
+		p.out.Changes = &changes
+	}
+	if p.out.Plan.PlanDigest, err = p.out.digest(); err != nil {
+		return flowFrozen{}, err
+	}
+	grant, err := a.matchFlowGrant(ctx, owner, p.out)
+	p.out.Plan.GrantMatched = grant != nil
 	return p.out, err
 }
 
 // digest covers what the user agrees to. A price enters it through the limits
 // only: a quote and the lines that word it move while the limit holds.
 func (f flowFrozen) digest() (string, error) {
-	f.Plan.PlanDigest, f.Plan.Diff, f.Plan.ReleasedBefore, f.Plan.GrantMatched = "", nil, false, false
+	f.Plan.PlanDigest, f.Plan.Diff, f.Plan.ReleasedBefore, f.Plan.GrantMatched, f.Changes = "", nil, false, false, nil
 	f.Plan.Asks = slices.Clone(f.Plan.Asks)
 	for i, ask := range f.Plan.Asks {
 		if ask.Preview != nil {
@@ -465,7 +476,9 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 	case "cost":
 		// A step whose price can't be read before it runs can't be agreed to.
 		if !ready || ask.Preview != nil {
-			ask.Cap = p.price(step, shown)
+			if ask.Cap = p.price(step, shown); ask.Cap != nil {
+				frozen.Cap = ask.Cap
+			}
 		}
 	case "delete":
 		// What is named only by an earlier step is checked before it is sent.
@@ -540,7 +553,9 @@ func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Mo
 	p.compute, p.disk, p.traffic = p.compute+compute.Int64(), p.disk+disk.Int64(), p.traffic+traffic.Int64()
 	if tool.Cap == nil || total.AmountMinor > tool.Cap.AmountMinor {
 		p.overBudget(step.ID, flowSentence("flow.blocker.over_budget", step.Label))
+		return total
 	}
+	total.AmountMinor = flowWithMargin(total.AmountMinor, tool.Cap.AmountMinor)
 	return total
 }
 
@@ -570,7 +585,9 @@ func (p *flowPreview) budget() {
 	money := func(amount int64) wire.Money { return wire.Money{AmountMinor: amount, Currency: currency} }
 	total := p.compute + p.disk + p.traffic
 	limits := &p.out.Plan.Cap
-	limits.Total, limits.Compute, limits.Disk, limits.Traffic = money(total), money(p.compute), money(p.disk), money(p.traffic)
+	// The total is what the run is held to; the parts are the estimate under it.
+	limits.Total, limits.Compute, limits.Disk, limits.Traffic = money(flowWithMargin(total, p.def.Limits.Cost.AmountMinor)),
+		money(p.compute), money(p.disk), money(p.traffic)
 	if total > p.def.Limits.Cost.AmountMinor {
 		p.overBudget("", flowSentence("flow.blocker.total_over_budget", wire.LocalText{}))
 	}

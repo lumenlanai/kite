@@ -53,8 +53,13 @@ func scanFlowStep(row interface{ Scan(...any) error }) (flowRunStep, error) {
 	return step, err
 }
 
-func (s mysqlFlowStore) create(ctx context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent) error {
+func (s mysqlFlowStore) create(ctx context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent, before, after func(*sql.Tx) error) error {
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if before != nil {
+			if err := before(tx); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, "INSERT INTO app_flow_runs ("+flowRunColumns+") VALUES ("+mcpSQLSlots(30)+")",
 			run.ID, run.FlowID, run.Version, run.Owner, run.ProductID, run.Kind, run.VersionLabel, run.Plan, run.PlanDigest,
 			run.State, run.Code, run.Outcome, run.Rev, run.LeaseOwner, opsTimestamp(run.LeaseUntil), run.LeaseEpoch,
@@ -70,7 +75,10 @@ func (s mysqlFlowStore) create(ctx context.Context, run flowRun, steps []flowRun
 				return err
 			}
 		}
-		return appendFlowEvents(ctx, tx, run.ID, run.CreatedAt, events)
+		if err := appendFlowEvents(ctx, tx, run.ID, run.CreatedAt, events); err != nil || after == nil {
+			return err
+		}
+		return after(tx)
 	})
 	if !mcpDuplicate(err) {
 		return err
@@ -158,7 +166,8 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 		ctx = dbpolicy.WithCachePath(ctx, dbpolicy.CacheWrite)
 	}
 	var wake *wakeRow
-	var withdrawn []string
+	var withdrawn, cards []string
+	var owner string
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		if err := notice.lock(ctx, tx); err != nil {
 			return err
@@ -200,7 +209,12 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 		if err := appendFlowEvents(ctx, tx, r.ID, now, t.events); err != nil {
 			return err
 		}
-		withdrawn = t.withdrawn
+		for _, end := range t.ends {
+			if err := resolveFlowCardTx(ctx, tx, end.id, end.status, end.answer, end.by, "web", flowMoment(now)); err != nil {
+				return err
+			}
+		}
+		withdrawn, cards, owner = t.withdrawn, t.cards, r.Owner
 		wake, err = notice.write(ctx, tx, run.State, t)
 		return err
 	})
@@ -212,6 +226,7 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 		for _, callID := range withdrawn {
 			s.app.emitOpsSettlement(context.WithoutCancel(ctx), callID)
 		}
+		s.app.announceFlowCards(context.WithoutCancel(ctx), owner, cards)
 	}
 	return err
 }
@@ -292,6 +307,7 @@ func (s mysqlFlowStore) purgeOwner(ctx context.Context, owner string) error {
 			"DELETE FROM app_flow_versions WHERE flow_id IN (SELECT id FROM app_flows WHERE owner=?)",
 			"DELETE FROM app_flows WHERE owner=?",
 			"DELETE FROM app_flow_grants WHERE owner=?",
+			`DELETE FROM agent_decisions WHERE owner=? AND id LIKE 'fr\_%'`,
 		} {
 			if _, err := tx.ExecContext(ctx, query, owner); err != nil {
 				return err

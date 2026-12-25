@@ -13,6 +13,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/wire"
+	"sync"
+	"github.com/lumenlanai/kite/internal/relay/flows"
+	"github.com/lumenlanai/kite/internal/relay/relaytest"
 )
 
 // A confirmed run sends only what was confirmed: inside the limits, and
@@ -87,7 +90,7 @@ func TestFlowPreapproval(t *testing.T) {
 		saved++
 		var def wire.FlowDefinition
 		mcpCheck.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"schema":1,"product":{"id":"p%d","name":"P"},"kind":"release",
-			"limits":{"cost":{"amountMinor":1000,"currency":"CNY"},"minutes":240},"steps":[%s],"always":[%s]}`,
+			"limits":{"cost":{"amountMinor":700,"currency":"CNY"},"minutes":240},"steps":[%s],"always":[%s]}`,
 			saved, strings.Join(steps, ","), fmt.Sprintf(drop, "sweep", all)), &def))
 		var version wire.FlowVersion
 		post("/v1/flows", wire.SaveFlow{App: "release", Name: fmt.Sprint("flow ", saved), Definition: def}, &version)
@@ -153,7 +156,11 @@ func TestFlowPreapproval(t *testing.T) {
 	mcpCheck.True(t, len(shown.Deletes) == 4 && len(shown.KeepsFree) == 1 && shown.KeepsFree[0].ID == "sg-old", shown.OpsPreview)
 
 	id = start(first, remove)
-	hourly = 40
+	hourly = 40 // a fifth over the quote is what the card allowed
+	drive(id)
+	mcpCheck.Equal(t, []string{"boot", "drop", "drop"}, sent)
+	id = start(first, remove)
+	hourly = 42
 	stops("dearer than the card", id, "boot", wire.FlowReasonOverBudget)
 	id = start(first, remove)
 	disk = "0"
@@ -284,4 +291,230 @@ func TestFlowPreapproval(t *testing.T) {
 	tools = strings.Replace(tools, `"boot":{"risk":"cost"`, `"boot":{"risk":"write"`, 1)
 	upgrade()
 	stops("no longer a spending tool", id, "boot", wire.FlowReasonPluginChanged)
+	tools = strings.Replace(tools, `"boot":{"risk":"write"`, `"boot":{"risk":"cost"`, 1)
+	upgrade()
+	hourly, disk, deletes, attached, onBoot = 20, "0.097", `[{"kind":"server","name":"new","id":"i-1"}]`, "", nil
+
+	// A release an agent may be allowed to start on its own.
+	definition := func(product, region, extra string) wire.FlowDefinition {
+		var def wire.FlowDefinition
+		mcpCheck.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"schema":1,"product":{"id":"%s","name":"G"},"kind":"release",
+			"inputs":[{"id":"version","label":{"zh":"版本","en":"Version"},"role":"version"},{"id":"region","label":{"zh":"地域","en":"Region"}}],
+			"limits":{"cost":{"amountMinor":700,"currency":"CNY"},"minutes":240},"steps":[%s%s],
+			"undo":[{"id":"back","label":{"zh":"退回","en":"Back"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"change","args":{"to":"%s"}}}],
+			"always":[%s]}`, product, first, extra, region, fmt.Sprintf(drop, "sweep", all)), &def))
+		return def
+	}
+	var saving wire.FlowVersion
+	post("/v1/flows", wire.SaveFlow{App: "release", Name: "granted", Definition: definition("granted", "old", "")}, &saving)
+	flow := saving.FlowID
+	requests := 0
+	agent := flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}
+	input := func(flow, version, region string) wire.RequestRun {
+		requests++
+		inputs := map[string]string{"version": version, "region": region}
+		var plan wire.FlowPlan
+		post("/v1/flows/"+flow+"/preview", wire.RunInput{Inputs: inputs}, &plan)
+		mcpCheck.True(t, len(plan.Blockers) == 0, plan.Blockers)
+		return wire.RequestRun{FlowID: flow, Inputs: inputs, PlanDigest: plan.PlanDigest, IdempotencyKey: fmt.Sprint("request-", requests)}
+	}
+	ask := func(in wire.RequestRun) wire.FlowRun {
+		t.Helper()
+		run, err := app.flowRequest(ctx, agent, in)
+		mcpCheck.NoError(t, err)
+		return run
+	}
+	decide := func(run wire.FlowRun, approve bool) {
+		t.Helper()
+		post("/v1/flow-runs/"+run.RunID+"/decide", wire.FlowDecision{PlanDigest: run.Plan.PlanDigest, Approve: approve}, &gin.H{})
+	}
+	finish := func(id string) { // leaves the product free for the next request
+		t.Helper()
+		run, _ := flowTestRead(t, app, id)
+		if run.State != wire.FlowRunSucceeded {
+			control(id, wire.FlowActionStop)
+			drive(id)
+		}
+	}
+	base := ask(input(flow, "1.0.0", "east"))
+	mcpCheck.Equal(t, wire.FlowRunAwaitingApproval, base.State)
+	card1, found, err := app.decisions.GetDecision(ctx, "user-alice", base.DecisionID)
+	mcpCheck.True(t, err == nil && found && card1.Status == decisionPending, card1, err)
+	var shownCard wire.FlowRunCard
+	mcpCheck.NoError(t, json.Unmarshal([]byte(card1.Context), &shownCard))
+	var listedSteps []string
+	for _, step := range shownCard.Steps {
+		listedSteps = append(listedSteps, step.StepID)
+	}
+	mcpCheck.Equal(t, []string{"boot", "back", "sweep"}, listedSteps)
+	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/decisions", nil).Body.String(), base.DecisionID)
+
+	// Only the user's own web session answers it or makes a grant.
+	bearer := relaytestHTTP(router, web.AgentBearer(t, "flow agent", "machines.read", "sessions.write", "review.request"))
+	grants := func(c relaytest.Client, body wire.FlowGrantRequest) (int, wire.FlowGrant, wire.FlowErrorResponse) {
+		app.opPassword.Grant("user-alice")
+		reply := c.Request(http.MethodPost, "/v1/flow-grants", body)
+		var grant wire.FlowGrant
+		var refused wire.FlowErrorResponse
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &grant))
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &refused))
+		return reply.Code, grant, refused
+	}
+	useTestWebAuthn(app, managementWebIdentity{})
+	app.delegatedPolicy = managementDelegatedPolicy{}
+	terms := wire.FlowGrantRequest{RunID: base.RunID, Versions: "1.*", MaxRuns: 3, Cap: wire.Money{AmountMinor: 500, Currency: "CNY"}, Days: 7}
+	for name, other := range map[string]relaytest.Client{"agent": bearer, "delegated": relaytestHTTP(router, "delegated-alice")} {
+		reply := other.Request(http.MethodPost, "/v1/flow-runs/"+base.RunID+"/decide", wire.FlowDecision{PlanDigest: base.Plan.PlanDigest, Approve: true})
+		mcpCheck.True(t, reply.Code >= 400, name, reply.Body.String())
+		code, _, _ := grants(other, terms)
+		mcpCheck.True(t, code >= 400, name)
+	}
+	app.delegatedPolicy = nil
+	for _, path := range []string{"/answer", "/dismiss"} {
+		reply := web.Request(http.MethodPost, "/v1/decisions/"+base.DecisionID+path, gin.H{"answer": "confirm"})
+		mcpCheck.Equal(t, http.StatusConflict, reply.Code, reply.Body.String())
+	}
+	held, _ := flowTestRead(t, app, base.RunID)
+	mcpCheck.Equal(t, wire.FlowRunAwaitingApproval, held.State)
+	_, _, refusedGrant := grants(web, terms)
+	mcpCheck.Equal(t, wire.FlowErrGrantUnavailable, refusedGrant.Code, "not confirmed yet")
+	decide(base, true)
+	card1, _, err = app.decisions.GetDecision(ctx, "user-alice", base.DecisionID)
+	mcpCheck.True(t, err == nil && card1.Status == decisionAnswered, card1, err)
+	drive(base.RunID)
+	done, _ := flowTestRead(t, app, base.RunID)
+	mcpCheck.Equal(t, wire.FlowRunSucceeded, done.State)
+
+	code, grant, _ := grants(web, terms)
+	mcpCheck.Equal(t, http.StatusOK, code)
+	used := func() (n int) {
+		mcpCheck.NoError(t, app.sqlDB().QueryRowContext(ctx, "SELECT used_runs FROM app_flow_grants WHERE id=?", grant.GrantID).Scan(&n))
+		return n
+	}
+	asked := func(name string, in wire.RequestRun) {
+		t.Helper()
+		run := ask(in)
+		mcpCheck.Equal(t, wire.FlowRunAwaitingApproval, run.State, name)
+		decide(run, false)
+	}
+	asked("another input", input(flow, "1.1.0", "west"))
+	asked("a version outside the range", input(flow, "2.0.0", "east"))
+	hourly = 100 // within the flow's limit, over the grant's
+	asked("dearer than the grant", input(flow, "1.1.0", "east"))
+	hourly = 20
+	in := input(flow, "1.1.0", "east")
+	var plan wire.FlowPlan
+	post("/v1/flows/"+flow+"/preview", wire.RunInput{Inputs: in.Inputs}, &plan)
+	mcpCheck.True(t, plan.GrantMatched, "the preview says the grant covers it")
+	started := ask(in)
+	mcpCheck.Equal(t, []string{wire.FlowRunRunning, "user-alice"}, []string{started.State, started.ConfirmedBy})
+	mcpCheck.Equal(t, started.RunID, ask(in).RunID)
+	mcpCheck.Equal(t, 1, used(), "a repeated request takes no second use")
+	finish(started.RunID)
+	asked("the same version again", input(flow, "1.1.0", "east"))
+
+	// Two requests for the last use start one run. The count is read under the
+	// grant's lock, so a use being taken elsewhere is waited for.
+	_, err = app.sqlDB().ExecContext(ctx, "UPDATE app_flow_grants SET used_runs=2 WHERE id=?", grant.GrantID)
+	mcpCheck.NoError(t, err)
+	last := input(flow, "1.2.0", "east")
+	taken, err := app.sqlDB().BeginTx(ctx, nil)
+	mcpCheck.NoError(t, err)
+	_, err = taken.ExecContext(ctx, "UPDATE app_flow_grants SET used_runs=3 WHERE id=?", grant.GrantID)
+	mcpCheck.NoError(t, err)
+	reply := make(chan wire.FlowRun, 1)
+	go func() {
+		run, err := app.flowRequest(ctx, agent, last)
+		mcpCheck.NoError(t, err)
+		reply <- run
+	}()
+	time.Sleep(time.Second)
+	mcpCheck.NoError(t, taken.Commit())
+	late := <-reply
+	mcpCheck.Equal(t, wire.FlowRunAwaitingApproval, late.State)
+	decide(late, false)
+	_, err = app.sqlDB().ExecContext(ctx, "UPDATE app_flow_grants SET used_runs=2 WHERE id=?", grant.GrantID)
+	mcpCheck.NoError(t, err)
+	var both []wire.RequestRun
+	for _, product := range []string{"twin-a", "twin-b"} {
+		both = append(both, input(flow, "1."+product, "east"))
+	}
+	var wg sync.WaitGroup
+	for _, in := range both {
+		wg.Go(func() { _, _ = app.flowRequest(ctx, agent, in) }) // one may find the slot taken
+	}
+	wg.Wait()
+	mcpCheck.Equal(t, 3, used())
+	var running int
+	mcpCheck.NoError(t, app.sqlDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM app_flow_runs WHERE grant_id=? AND state=?", grant.GrantID, wire.FlowRunRunning).Scan(&running))
+	mcpCheck.Equal(t, 1, running)
+	var active string
+	mcpCheck.NoError(t, app.sqlDB().QueryRowContext(ctx, "SELECT id FROM app_flow_runs WHERE grant_id=? AND state=?", grant.GrantID, wire.FlowRunRunning).Scan(&active))
+
+	// Taking it back stops nothing that started, and starts nothing more.
+	state := func() string {
+		t.Helper()
+		var list wire.FlowGrantList
+		mcpCheck.NoError(t, json.Unmarshal(web.Request(http.MethodGet, "/v1/flow-grants?flowId="+flow, nil).Body.Bytes(), &list))
+		mcpCheck.Len(t, list.Grants, 1)
+		return list.Grants[0].State
+	}
+	mcpCheck.Equal(t, "used_up", state())
+	_, err = app.sqlDB().ExecContext(ctx, "UPDATE app_flow_grants SET used_runs=1 WHERE id=?", grant.GrantID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "active", state())
+	mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodDelete, "/v1/flow-grants?grantId="+grant.GrantID, nil).Code)
+	mcpCheck.Equal(t, "revoked", state())
+	still, _ := flowTestRead(t, app, active)
+	mcpCheck.Equal(t, wire.FlowRunRunning, still.State)
+	finish(active)
+	asked("revoked", input(flow, "1.3.0", "east"))
+
+	// An expired grant, a newer flow and an updated plugin all ask again.
+	_, grant, _ = grants(web, terms)
+	clock.pass(7 * 24 * time.Hour)
+	asked("expired", input(flow, "1.3.0", "east"))
+	_, grant, _ = grants(web, terms)
+	post("/v1/flows", wire.SaveFlow{FlowID: flow, BaseVersion: 1, App: "release", Name: "granted", Definition: definition("granted", "older", "")}, &saving)
+	asked("a newer flow", input(flow, "1.3.0", "east"))
+	_, _, refusedGrant = grants(web, terms)
+	mcpCheck.Equal(t, wire.FlowErrGrantUnavailable, refusedGrant.Code, "the run is of an older flow")
+	again := ask(input(flow, "1.3.0", "east"))
+	decide(again, true)
+	drive(again.RunID)
+	terms.RunID = again.RunID
+	code, grant, _ = grants(web, terms)
+	mcpCheck.Equal(t, http.StatusOK, code)
+	upgrade()
+	asked("an updated plugin", input(flow, "1.4.0", "east"))
+
+	// A run that was confirmed and then overtaken does not start.
+	waiting := ask(input(flow, "1.5.0", "east"))
+	upgrade()
+	stale := web.Request(http.MethodPost, "/v1/flow-runs/"+waiting.RunID+"/decide", wire.FlowDecision{PlanDigest: waiting.Plan.PlanDigest, Approve: true})
+	mcpCheck.Contains(t, stale.Body.String(), wire.FlowErrPlanStale)
+
+	// A step that spends or changes something has to be on the card.
+	planner := app.flow.planner
+	unlisted := input(flow, "1.6.0", "east")
+	app.flow.planner = func(ctx context.Context, owner string, in wire.RunInput) (flowFrozen, error) {
+		frozen, err := planner(ctx, owner, in)
+		frozen.Plan.Asks = frozen.Plan.Asks[1:]
+		return frozen, err
+	}
+	_, err = app.flowRequest(ctx, agent, unlisted)
+	mcpCheck.ErrorContains(t, err, wire.FlowErrInvalid)
+	app.flow.planner = planner
+
+	// A flow that deletes something it did not make is always asked about.
+	var fixed wire.FlowVersion
+	post("/v1/flows", wire.SaveFlow{App: "release", Name: "fixed", Definition: definition("fixed", "old",
+		`,{"id":"gone","label":{"zh":"删旧机","en":"Delete old"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"drop","args":{"id":"i-old"},"deletes":{"kinds":["server"],"max":1}}}`)}, &fixed)
+	old := ask(input(fixed.FlowID, "1.0.0", "east"))
+	decide(old, true)
+	_, err = app.sqlDB().ExecContext(ctx, "UPDATE app_flow_runs SET state=? WHERE id=?", wire.FlowRunSucceeded, old.RunID)
+	mcpCheck.NoError(t, err)
+	terms.RunID = old.RunID
+	_, _, refusedGrant = grants(web, terms)
+	mcpCheck.Equal(t, []string{wire.FlowErrGrantUnavailable, "fixed_delete"}, []string{refusedGrant.Code, refusedGrant.Reason})
 }

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -28,7 +29,10 @@ const (
 
 // flowStore keeps runs, their steps and their log.
 type flowStore interface {
-	create(ctx context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent) error
+	// create writes a new run. before and after, either may be nil, take part in
+	// its transaction: a grant is claimed first, a card put up last. The
+	// in-memory store has no transaction and calls neither.
+	create(ctx context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent, before, after func(*sql.Tx) error) error
 	// get reads a run and its steps; an empty owner reads any account's.
 	get(ctx context.Context, owner, runID string) (flowRun, []flowRunStep, error)
 	byKey(ctx context.Context, owner, key string) (string, error)
@@ -106,7 +110,7 @@ type memFlowStore struct {
 
 func newMemFlowStore() *memFlowStore { return &memFlowStore{runs: map[string]*memFlowRun{}} }
 
-func (s *memFlowStore) create(_ context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent) error {
+func (s *memFlowStore) create(_ context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent, _, _ func(*sql.Tx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, other := range s.runs {

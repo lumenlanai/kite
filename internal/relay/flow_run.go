@@ -30,6 +30,10 @@ type flowFrozen struct {
 	// tools the checks before the run used.
 	Steps     []flowFrozenStep `json:"steps"`
 	Preflight []flowFrozenStep `json:"preflight,omitempty"`
+	// Latest is the flow's newest version when this was taken, and Changes what
+	// differs from the version that last succeeded.
+	Latest  int  `json:"latest,omitempty"`
+	Changes *int `json:"changes,omitempty"`
 }
 
 func (f flowFrozen) versionLabel() string {
@@ -97,6 +101,10 @@ type flowTx struct {
 	events []wire.FlowEvent // the store numbers them
 	// calls whose cards were taken back; open pages are told after the commit
 	withdrawn []string
+	// run cards to close with the change, and those put up or closed, which open
+	// pages are told about after the commit
+	ends  []flowCardEnd
+	cards []string
 }
 
 func (t *flowTx) log(stepID, text string) {
@@ -140,12 +148,21 @@ func (t *flowTx) release(step wire.FlowStep) {
 func (t *flowTx) approve(by string) {
 	t.run.State, t.run.ConfirmedBy, t.run.StartedAt = wire.FlowRunRunning, by, t.now
 	t.run.DeadlineAt = t.now + int64(t.frozen.Definition.Limits.Minutes)*time.Minute.Milliseconds()
+	t.closeCard(t.run.DecisionID, decisionAnswered, "confirm")
 	t.log("", "started")
 }
 
 // endNow settles a run that has nothing to clean up.
 func (t *flowTx) endNow(state string) {
 	t.run.State, t.run.Outcome, t.run.FinishedAt = state, state, t.now
+	switch state {
+	case wire.FlowRunRejected:
+		t.closeCard(t.run.DecisionID, decisionAnswered, "reject")
+	case wire.FlowRunExpired:
+		t.closeCard(t.run.DecisionID, decisionExpired, "")
+	default:
+		t.closeCard(t.run.DecisionID, decisionWithdrawn, "")
+	}
 	t.log("", state)
 }
 
@@ -197,6 +214,8 @@ func (t *flowTx) finish(outcome, code string) error {
 		}
 		switch {
 		case row.State == wire.FlowStepPending:
+		case row.State == wire.FlowStepRunning && step.Kind == wire.FlowStepConfirm:
+			t.closeCard(readFlowConfirm(*row).Card, decisionWithdrawn, "")
 		case row.State == wire.FlowStepRunning && (step.Kind == wire.FlowStepCheck || step.Kind == wire.FlowStepHold):
 		case row.State == wire.FlowStepRunning && step.Kind == wire.FlowStepEntry && !flowMark(*row).Dispatched:
 		case row.State == wire.FlowStepRunning && row.CallID != "":
@@ -269,8 +288,10 @@ func flowActions(frozen flowFrozen, run flowRun, steps []flowRunStep) []string {
 		return []string{wire.FlowActionPause, wire.FlowActionStop}
 	case wire.FlowRunPaused:
 		// A failed or unknown step is retried or judged, not resumed past.
-		_, row, ok := flowCurrentStep(frozen.Definition, steps)
-		if ok && (row.State == wire.FlowStepFailed || row.State == wire.FlowStepUnknown) {
+		step, row, ok := flowCurrentStep(frozen.Definition, steps)
+		// Only the card of a confirm step goes past it.
+		if ok && (row.State == wire.FlowStepFailed || row.State == wire.FlowStepUnknown ||
+			row.State == wire.FlowStepRunning && step.Kind == wire.FlowStepConfirm) {
 			return []string{wire.FlowActionStop}
 		}
 		return []string{wire.FlowActionResume, wire.FlowActionStop}

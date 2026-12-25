@@ -111,6 +111,10 @@ func (a *App) resolveSessionReview(actor string, f wire.Frame, via string, userA
 	if a.decisionHooks().DecisionRoute(cmd.ReqID) == decisionRouteAgentKey {
 		return false
 	}
+	if isOpsDecision(cmd.ReqID) {
+		// 运维确认卡只由网页的确认接口答复：这里只会把卡答掉，调用本身仍没人同意，流程会停在那里。
+		return false
+	}
 	if isFlowRunRef(cmd.ReqID) {
 		// 运行确认卡只由确认接口答复。
 		return false

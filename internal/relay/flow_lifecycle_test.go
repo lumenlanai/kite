@@ -234,7 +234,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	plan, codes := preview()
 	cny := func(amount int64) wire.Money { return wire.Money{AmountMinor: amount, Currency: "CNY"} }
 	mcpCheck.Len(t, codes, 0)
-	mcpCheck.Equal(t, []wire.Money{cny(331), cny(64), cny(31), cny(236)},
+	mcpCheck.Equal(t, []wire.Money{cny(398), cny(64), cny(31), cny(236)}, // the total allows a fifth over the worst case
 		[]wire.Money{plan.Cap.Total, plan.Cap.Compute, plan.Cap.Disk, plan.Cap.Traffic})
 	mcpCheck.Equal(t, 3, len(plan.Asks), "boot, point and drop each need a yes")
 	again, _ := preview()

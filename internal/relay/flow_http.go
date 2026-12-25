@@ -18,7 +18,7 @@ func (a *App) registerFlowRoutes(web *gin.RouterGroup) {
 		return
 	}
 	a.flow.planner, a.flow.tools = a.previewFlow, flowPlugins{a}
-	read, write := a.flowStub(false), a.flowStub(true)
+	read := a.flowStub()
 	web.GET("/flows", a.getFlows)
 	web.POST("/flows", a.postFlow)
 	web.GET("/flows/:id", a.getFlow)
@@ -27,28 +27,21 @@ func (a *App) registerFlowRoutes(web *gin.RouterGroup) {
 	web.POST("/flow-runs", a.postFlowRun)
 	web.GET("/flow-runs/:id", read)
 	web.GET("/flow-runs/:id/events", read)
-	web.POST("/flow-runs/:id/decide", write)
+	web.POST("/flow-runs/:id/decide", a.postFlowDecide)
 	web.POST("/flow-runs/:id/control", a.postFlowControl)
-	web.GET("/flow-grants", read)
+	web.GET("/flow-grants", a.getFlowGrants)
 	// Letting agents start runs on their own also takes the operation password.
 	// Taking that back does not.
 	web.POST("/flow-grants", a.postFlowGrant)
-	web.DELETE("/flow-grants", write)
+	web.DELETE("/flow-grants", a.deleteFlowGrant)
 }
 
-// flowStub admits a reader, or for a write only the user's own web session.
-func (a *App) flowStub(write bool) gin.HandlerFunc {
+// flowStub admits a reader.
+func (a *App) flowStub() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if _, ok := a.mcpWebActor(c, write); ok {
+		if _, ok := a.mcpWebActor(c, false); ok {
 			writeFlowError(c, flowUnavailable())
 		}
-	}
-}
-
-func (a *App) postFlowGrant(c *gin.Context) {
-	actor, ok := a.mcpWebActor(c, true)
-	if ok && a.requireOpPassword(c, actor) {
-		writeFlowError(c, flowUnavailable())
 	}
 }
 
@@ -63,6 +56,20 @@ func (a *App) postFlowRun(c *gin.Context) {
 		return
 	}
 	writeFlowRun(c)(a.flowRequest(c.Request.Context(), flowWebCaller(owner), in))
+}
+
+// postFlowDecide takes the user's own answer to what a run asks.
+func (a *App) postFlowDecide(c *gin.Context) {
+	owner, ok := a.mcpWebActor(c, true)
+	if !ok {
+		return
+	}
+	var in wire.FlowDecision
+	if err := c.ShouldBindJSON(&in); err != nil {
+		writeFlowError(c, flowRefusal(wire.FlowErrInvalid))
+		return
+	}
+	writeFlowRun(c)(a.decideFlowRun(c.Request.Context(), owner, c.Param("id"), in.PlanDigest, in.Approve))
 }
 
 func (a *App) postFlowControl(c *gin.Context) {

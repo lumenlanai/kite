@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -87,7 +88,31 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 	if err != nil {
 		return none, err
 	}
-	switch err := store.create(ctx, run, steps, events); {
+	if missing := flowUnlisted(frozen); len(missing) != 0 {
+		refused := flowRefusal(wire.FlowErrInvalid)
+		refused.Problems = missing
+		return none, refused
+	}
+	// An agent with a grant for exactly this starts at once; anything else waits
+	// for the user.
+	var grant *flowGrantRow
+	if who.Kind == flows.CallerAgent {
+		if grant, err = a.matchFlowGrant(ctx, who.Owner, frozen); err != nil {
+			return none, err
+		}
+	}
+	if grant != nil {
+		started, logged := grantedRun(run, frozen, events, *grant)
+		err = store.create(ctx, started, steps, logged,
+			func(tx *sql.Tx) error { return claimFlowGrant(ctx, tx, grant.GrantID, started) }, nil)
+		if err == nil {
+			a.noteGrantedRun(ctx, started, frozen)
+		}
+	}
+	if grant == nil || errors.Is(err, errFlowGrantGone) {
+		grant, err = nil, a.askFlowRun(ctx, store, run, frozen, steps, events)
+	}
+	switch {
 	case errors.Is(err, errFlowKeyTaken):
 		id, err := store.byKey(ctx, who.Owner, in.IdempotencyKey)
 		if err != nil {
@@ -101,6 +126,23 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 	}
 	a.kickSA(flowRunsJob)
 	return a.flowRunView(ctx, who.Owner, run.ID)
+}
+
+// askFlowRun makes a run that waits for the user, with its card.
+func (a *App) askFlowRun(ctx context.Context, store flowStore, run flowRun, frozen flowFrozen, steps []flowRunStep, events []wire.FlowEvent) error {
+	if a.sqlDB() == nil {
+		return store.create(ctx, run, steps, events, nil, nil)
+	}
+	run.DecisionID = newFlowCardID(run.CreatedAt)
+	card, err := a.runCard(run, frozen)
+	if err != nil {
+		return err
+	}
+	if err := store.create(ctx, run, steps, events, nil, func(tx *sql.Tx) error { return insertOpsDecisionCardTx(ctx, tx, card) }); err != nil {
+		return err
+	}
+	a.announceFlowCards(ctx, run.Owner, []string{card.ID})
+	return nil
 }
 
 // flowSlotTaken refuses a second run and says which one is in the way.
@@ -140,17 +182,34 @@ func newFlowRun(owner string, frozen flowFrozen, key, notify string, now int64) 
 	return run, steps, []wire.FlowEvent{{Level: flowLogState, Text: "requested"}}, nil
 }
 
-// decideFlowRun records the user's answer. Asking again with the same answer
-// returns the same run. Only the web confirmation may call it.
+// decideFlowRun records the user's answer to a card of the run. Asking again
+// with the same answer returns the same run. Only the web confirmation may call
+// it.
 func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string, approve bool) (wire.FlowRun, error) {
+	var changed []string
+	if approve {
+		// Read outside the transaction: what was confirmed may have moved on.
+		var err error
+		if changed, err = a.flowRunDrift(ctx, owner, runID, planDigest); err != nil {
+			return wire.FlowRun{}, err
+		}
+	}
+	stale := false
 	err := a.flowStore().update(ctx, runID, a.flowNow(), func(t *flowTx) error {
-		switch {
-		case t.run.Owner != owner:
+		if t.run.Owner != owner {
 			return flowRefusal(wire.FlowErrNotFound)
+		}
+		if handled, err := t.decideConfirm(planDigest, approve); handled {
+			return err
+		}
+		switch {
 		case t.run.PlanDigest != planDigest:
 			return flowRefusal(wire.FlowErrPlanStale)
 		case t.run.State == wire.FlowRunAwaitingApproval && t.now >= t.run.CreatedAt+flowApprovalTTL.Milliseconds():
 			t.endNow(wire.FlowRunExpired)
+		case t.run.State == wire.FlowRunAwaitingApproval && approve && len(changed) != 0:
+			t.endNow(wire.FlowRunStale)
+			stale = true
 		case t.run.State == wire.FlowRunAwaitingApproval && approve:
 			t.approve(owner)
 			if t.run.LeaseOwner == "" {
@@ -171,7 +230,28 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 		return wire.FlowRun{}, err
 	}
 	a.kickSA(flowRunsJob)
+	if stale {
+		refused := flowRefusal(wire.FlowErrPlanStale)
+		refused.Changed = changed
+		return wire.FlowRun{}, refused
+	}
 	return a.flowRunView(ctx, owner, runID)
+}
+
+// flowRunDrift names what changed since a run that waits was asked for.
+func (a *App) flowRunDrift(ctx context.Context, owner, runID, planDigest string) ([]string, error) {
+	run, _, err := a.flowStore().get(ctx, owner, runID)
+	if errors.Is(err, errFlowMissing) {
+		return nil, nil
+	}
+	if err != nil || run.State != wire.FlowRunAwaitingApproval || run.PlanDigest != planDigest {
+		return nil, err
+	}
+	var frozen flowFrozen
+	if err := json.Unmarshal([]byte(run.Plan), &frozen); err != nil {
+		return nil, err
+	}
+	return a.flowDrift(withPluginIndex(ctx), owner, run.FlowID, frozen.Latest, flowPins(frozen))
 }
 
 // ended refuses with the run's present state and what may be done with it.

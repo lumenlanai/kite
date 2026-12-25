@@ -319,6 +319,13 @@ func (a *App) stepFlow(ctx context.Context, runID string, epoch int64) (flowWait
 			return nil
 		})
 	case wire.FlowRunPaused:
+		if step, row, ok := flowCurrentStep(frozen.Definition, steps); ok && step.Kind == wire.FlowStepConfirm && row.State == wire.FlowStepRunning {
+			if until := readFlowConfirm(row).Until; now >= until {
+				return flowWait{again: true}, a.moveFlow(ctx, runID, epoch, (*flowTx).expireConfirm)
+			} else if run.PauseDeadlineAt > now {
+				return idle(min(until, run.PauseDeadlineAt))
+			}
+		}
 		if run.PauseDeadlineAt <= now {
 			return flowWait{again: true}, a.moveFlow(ctx, runID, epoch, func(t *flowTx) error {
 				if t.run.State != wire.FlowRunPaused || t.run.PauseDeadlineAt > now {
@@ -385,7 +392,7 @@ func (a *App) driveRunning(ctx context.Context, run flowRun, frozen flowFrozen, 
 	case wire.FlowStepHold:
 		return a.driveHold(ctx, run, frozen, steps, step, row, epoch)
 	case wire.FlowStepConfirm:
-		return pause(wire.FlowReasonNeedsPerson)
+		return a.driveConfirm(ctx, run, frozen, step, row, epoch)
 	case wire.FlowStepEntry:
 		return a.driveEntry(ctx, run, frozen, steps, step, row, epoch, run.DeadlineAt)
 	}
