@@ -531,7 +531,7 @@ type flowAsk struct {
 
 // askFlowCall turns an unsent call into one waiting for consent, under the
 // run's lock.
-func (a *App) askFlowCall(t *flowTx, step wire.FlowStep, callID string, send flowSend) ([]AgentDecision, error) {
+func (a *App) askFlowCall(t *flowTx, callID string, send flowSend) ([]AgentDecision, error) {
 	call, err := lockOpsCallTx(t.ctx, t.db, callID)
 	if err != nil || call.Status != "confirmed" {
 		return nil, err

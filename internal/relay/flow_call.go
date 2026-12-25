@@ -99,7 +99,7 @@ func (a *App) markFlowSent(ctx context.Context, runID, callID string, epoch int6
 		}
 		if send.ask != nil {
 			var err error
-			cards, err = a.askFlowCall(t, step, callID, send)
+			cards, err = a.askFlowCall(t, callID, send)
 			return err
 		}
 		result, err := t.db.ExecContext(ctx, `UPDATE ops_calls SET status='running',flow_sent_at_ms=?,preview_hash=COALESCE(?,preview_hash),
