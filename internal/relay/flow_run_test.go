@@ -506,12 +506,15 @@ func flowReadCases(t *testing.T) {
 	mcpCheck.Equal(t, []any{"second", false, last.Next}, []any{next.Events[0].Text, next.More, next.Next})
 
 	// A cleanup that did not finish stands at the cleanup step and says why.
+	// Nothing drives a cleanup yet: its failure is left through the run's own transaction.
 	swept := flowTestApprove(t, app, "clean")
-	run, _ = flowTestRead(t, app, swept)
-	_, err = app.flowControl(t.Context(), flowWebCaller("user-alice"), swept, wire.FlowActionStop, run.Rev)
-	mcpCheck.NoError(t, err)
-	flowTickOnce(t, app)
-	flowTickOnce(t, app)
+	mcpCheck.NoError(t, app.flowStore().update(t.Context(), swept, app.flowNow(), func(flow *flowTx) error {
+		mcpCheck.NoError(t, flow.finish(wire.FlowRunStopped, wire.FlowReasonByUser))
+		sweep := flow.row(wire.FlowGroupAlways, "sweep")
+		mcpCheck.NoError(t, flow.failStep(flow.frozen.Definition.Always[0], sweep, wire.FlowReasonStepFailed))
+		flow.endNow(wire.FlowRunCleanupFailed)
+		return nil
+	}))
 	view, err = app.flowReadRun(t.Context(), ownApp, swept, false)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, []any{wire.FlowRunCleanupFailed, "sweep", 0}, []any{view.State, view.Current.StepID, view.Current.Index})
