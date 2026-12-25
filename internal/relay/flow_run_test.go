@@ -1,0 +1,388 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/lumenlanai/kite/internal/relay/flows"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// flowTestTools stands in for the plugins. A step named in holdPrepare or
+// holdSend stops there until released, one value on release for each.
+type flowTestTools struct {
+	app                   *App
+	sends                 *atomic.Int32
+	holdPrepare, holdSend string
+	lost                  string // the step whose reply never comes back
+	held, release         chan struct{}
+	reading               atomic.Value // string: what a read-only tool returns
+}
+
+func newFlowTestTools(app *App, sends *atomic.Int32) *flowTestTools {
+	tools := &flowTestTools{app: app, sends: sends, held: make(chan struct{}, 1), release: make(chan struct{})}
+	app.flow.tools = tools
+	return tools
+}
+
+func (f *flowTestTools) wait(ctx context.Context) {
+	f.held <- struct{}{}
+	select {
+	case <-f.release:
+	case <-ctx.Done():
+	}
+}
+
+func (f *flowTestTools) call(_ context.Context, run flowRun, _ flowFrozen, step wire.FlowStep, _ []flowRunStep) (opsCall, string, error) {
+	call := opsCall{Scope: "user", ScopeID: run.Owner, ServiceID: "svc-flow", Tool: step.ID, Risk: "cost", ArgsSHA: opsDigest([]byte(step.ID))}
+	return call, "", nil
+}
+
+func (f *flowTestTools) prepare(ctx context.Context, _ flowRun, _ flowFrozen, step wire.FlowStep, callID string) (flowSend, string, error) {
+	if f.holdPrepare == step.ID {
+		f.wait(ctx)
+	}
+	return flowSend{send: func(ctx context.Context, _ int64) error {
+		f.sends.Add(1)
+		if f.holdSend == step.ID {
+			f.wait(ctx)
+		}
+		if f.lost == step.ID {
+			return context.DeadlineExceeded
+		}
+		return f.record(context.WithoutCancel(ctx), callID, step.ID)
+	}}, "", nil
+}
+
+func (f *flowTestTools) record(ctx context.Context, callID, stepID string) error {
+	store := f.app.opsCalls()
+	call, err := store.get(ctx, callID)
+	if err != nil {
+		return err
+	}
+	call.Status, call.FinishedAt, call.Code = "succeeded", mcpNow(), map[string]string{"two": flowOutputTooLarge}[stepID]
+	return store.receipt(ctx, call, "running")
+}
+
+func flowTestRow(steps []flowRunStep, id string) flowRunStep {
+	return steps[slices.IndexFunc(steps, func(row flowRunStep) bool { return row.StepID == id })]
+}
+
+func (f *flowTestTools) read(context.Context, flowRun, flowFrozen, wire.FlowTool, []flowRunStep) (json.RawMessage, string, error) {
+	text, _ := f.reading.Load().(string)
+	return json.RawMessage(text), "", nil
+}
+
+func flowTestDefinition(product string, steps ...wire.FlowStep) wire.FlowDefinition {
+	return wire.FlowDefinition{Schema: 1, Product: wire.FlowProduct{ID: product, Name: product}, Kind: wire.FlowKindRelease,
+		Limits: wire.FlowLimits{Minutes: 60}, Steps: steps}
+}
+
+func flowTestToolStep(id string) wire.FlowStep {
+	return wire.FlowStep{ID: id, Kind: wire.FlowStepTool, TimeoutSec: 60, Tool: &wire.FlowTool{Cap: &wire.Money{AmountMinor: 100, Currency: "CNY"}}}
+}
+
+// flowTestPlanner freezes the definition registered under the flow's id.
+func flowTestPlanner(app *App, defs map[string]wire.FlowDefinition) {
+	app.flow.planner = func(_ context.Context, _ string, in wire.RunInput) (flowFrozen, error) {
+		return flowFrozen{App: "release", Definition: defs[in.FlowID], Plan: wire.FlowPlan{PlanDigest: "digest-" + in.FlowID,
+			FlowID: in.FlowID, Version: 1, Inputs: in.Inputs, Cap: wire.FlowCap{Total: wire.Money{AmountMinor: 200, Currency: "CNY"}}}}, nil
+	}
+}
+
+type flowTestClock struct{ ms atomic.Int64 }
+
+func (c *flowTestClock) use(apps ...*App) {
+	c.ms.Store(time.Now().UnixMilli())
+	for _, app := range apps {
+		app.flow.clock = func() time.Time { return time.UnixMilli(c.ms.Load()) }
+	}
+}
+
+func (c *flowTestClock) pass(d time.Duration) { c.ms.Add(d.Milliseconds()) }
+
+func flowTickOnce(t *testing.T, app *App) {
+	t.Helper()
+	app.tickFlows(t.Context())
+	app.flow.wg.Wait()
+}
+
+func flowTestRequest(flow string) wire.RequestRun {
+	return wire.RequestRun{FlowID: flow, Inputs: map[string]string{}, PlanDigest: "digest-" + flow, IdempotencyKey: "key-" + flow}
+}
+
+func flowTestRead(t *testing.T, app *App, id string) (flowRun, []flowRunStep) {
+	t.Helper()
+	run, steps, err := app.flowStore().get(t.Context(), "user-alice", id)
+	mcpCheck.NoError(t, err)
+	return run, steps
+}
+
+func flowTestApprove(t *testing.T, app *App, flow string) string {
+	t.Helper()
+	run, err := app.flowRequest(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, flowTestRequest(flow))
+	mcpCheck.NoError(t, err)
+	_, err = app.decideFlowRun(t.Context(), "user-alice", run.RunID, "digest-"+flow, true)
+	mcpCheck.NoError(t, err)
+	return run.RunID
+}
+
+// flowTestCalls lists the state of the run's operation calls, oldest first.
+func flowTestCalls(t *testing.T, app *App, steps []flowRunStep, ids ...string) (states []string) {
+	t.Helper()
+	for _, id := range ids {
+		for _, row := range steps {
+			if row.StepID != id || row.CallID == "" {
+				continue
+			}
+			result, err := app.readFlowCall(t.Context(), row.CallID)
+			mcpCheck.NoError(t, err)
+			states = append(states, result.status)
+		}
+	}
+	return states
+}
+
+func flowTakeoverCases(t *testing.T) {
+	old, _, _ := setupMCP(t)
+	next := NewAppWithDeps(old.cfg, old.log, AppDeps{DB: old.db.(*MySQLStore), SecretBox: old.box})
+	mcpCheck.NoError(t, old.flowStore().purgeOwner(t.Context(), "user-alice"))
+	t.Cleanup(func() { mcpCheck.NoError(t, old.flowStore().purgeOwner(context.Background(), "user-alice")) })
+	clock := &flowTestClock{}
+	clock.use(old, next)
+	var sends atomic.Int32
+	stalled, taking := newFlowTestTools(old, &sends), newFlowTestTools(next, &sends)
+	stalled.holdPrepare, taking.holdPrepare, taking.holdSend = "one", "one", "two"
+	flowTestPlanner(old, map[string]wire.FlowDefinition{"takeover": flowTestDefinition("takeover", flowTestToolStep("one"), flowTestToolStep("two"))})
+	id := flowTestApprove(t, old, "takeover")
+
+	// The first process records the call and stalls before sending it.
+	old.tickFlows(t.Context())
+	<-stalled.held
+	run, steps := flowTestRead(t, old, id)
+	mcpCheck.Equal(t, int64(100), run.ReservedMinor)
+	mcpCheck.Equal(t, []string{"confirmed"}, flowTestCalls(t, old, steps, "one"))
+	// While its lease holds, nobody else moves the run.
+	flowTickOnce(t, next)
+	mcpCheck.Equal(t, int32(0), sends.Load())
+
+	// Once it lapses the next process takes the confirmed call over.
+	clock.pass(flowLeaseTTL + time.Second)
+	next.tickFlows(t.Context())
+	<-taking.held
+	// The first process wakes while the call is still unsent and cannot send it.
+	stalled.release <- struct{}{}
+	old.flow.wg.Wait()
+	mcpCheck.Equal(t, int32(0), sends.Load())
+	taking.release <- struct{}{}
+	<-taking.held
+	mcpCheck.Equal(t, int32(2), sends.Load())
+
+	// A call that has left is only read by whoever takes over.
+	clock.pass(flowLeaseTTL + time.Second)
+	flowTickOnce(t, old)
+	_, steps = flowTestRead(t, old, id)
+	mcpCheck.Equal(t, []string{"succeeded", "running"}, flowTestCalls(t, old, steps, "one", "two"))
+	// The late process still records what really happened, and moves nothing.
+	taking.release <- struct{}{}
+	next.flow.wg.Wait()
+	clock.pass(2 * flowTick)
+	flowTickOnce(t, old)
+	run, steps = flowTestRead(t, old, id)
+	mcpCheck.Equal(t, int32(2), sends.Load())
+	mcpCheck.Equal(t, []string{"succeeded", "succeeded"}, flowTestCalls(t, old, steps, "one", "two"))
+	mcpCheck.Equal(t, wire.FlowRunPaused, run.State)
+	mcpCheck.Equal(t, wire.FlowReasonStepFailed, run.Code)
+	mcpCheck.Equal(t, int64(200), run.ReservedMinor)
+}
+
+func flowSlotCases(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	mcpCheck.NoError(t, app.flowStore().purgeOwner(t.Context(), "user-alice"))
+	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
+	clock := &flowTestClock{}
+	clock.use(app)
+	defs := map[string]wire.FlowDefinition{}
+	for _, name := range []string{"slot", "stop", "expire"} {
+		defs[name] = flowTestDefinition(name, flowTestToolStep("one"))
+	}
+	flowTestPlanner(app, defs)
+	web := relaytestHTTP(router, "alice")
+	post := func(path string, body any, status int) (run wire.FlowRun, refused wire.FlowErrorResponse) {
+		t.Helper()
+		reply := web.Request(http.MethodPost, path, body)
+		mcpCheck.Equal(t, status, reply.Code, reply.Body.String())
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &run))
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &refused))
+		return run, refused
+	}
+	first, _ := post("/v1/flow-runs", flowTestRequest("slot"), http.StatusOK)
+	same, _ := post("/v1/flow-runs", flowTestRequest("slot"), http.StatusOK)
+	mcpCheck.Equal(t, first.RunID, same.RunID)
+	changed := flowTestRequest("slot")
+	changed.Inputs = map[string]string{"version": "2"}
+	_, refused := post("/v1/flow-runs", changed, http.StatusConflict)
+	mcpCheck.Equal(t, "idempotency_conflict", refused.Code)
+	other := flowTestRequest("slot")
+	other.IdempotencyKey = "another"
+	_, refused = post("/v1/flow-runs", other, http.StatusConflict)
+	mcpCheck.Equal(t, wire.FlowErrRunActive, refused.Code)
+	mcpCheck.Equal(t, first.RunID, refused.Run.RunID)
+
+	// Without the plugins the step stops in the open and nothing is recorded.
+	_, err := app.decideFlowRun(t.Context(), "user-alice", first.RunID, "digest-slot", true)
+	mcpCheck.NoError(t, err)
+	flowTickOnce(t, app)
+	run, steps := flowTestRead(t, app, first.RunID)
+	mcpCheck.Equal(t, wire.FlowRunPaused, run.State)
+	mcpCheck.Equal(t, wire.FlowReasonDependencyBlocked, run.Code)
+	mcpCheck.Equal(t, 0, len(flowTestCalls(t, app, steps, "one")))
+	_, refused = post("/v1/flow-runs/"+run.ID+"/control", wire.FlowControl{Action: wire.FlowActionResume, ExpectedRev: run.Rev - 1}, http.StatusConflict)
+	mcpCheck.Equal(t, wire.FlowErrRevConflict, refused.Code)
+	// A pause ends with the run's deadline; the slot is held until cleanup.
+	clock.pass(time.Hour + time.Second)
+	flowTickOnce(t, app)
+	run, _ = flowTestRead(t, app, first.RunID)
+	mcpCheck.Equal(t, wire.FlowRunFinishing, run.State)
+	mcpCheck.Equal(t, wire.FlowRunFailed, run.Outcome)
+	_, refused = post("/v1/flow-runs", other, http.StatusConflict)
+	mcpCheck.Equal(t, wire.FlowErrRunActive, refused.Code)
+
+	// Stopping before the request leaves voids the call and frees the money.
+	var sends atomic.Int32
+	tools := newFlowTestTools(app, &sends)
+	tools.holdPrepare = "one"
+	id := flowTestApprove(t, app, "stop")
+	app.tickFlows(t.Context())
+	<-tools.held
+	run, _ = flowTestRead(t, app, id)
+	stopped, _ := post("/v1/flow-runs/"+id+"/control", wire.FlowControl{Action: wire.FlowActionStop, ExpectedRev: run.Rev}, http.StatusOK)
+	mcpCheck.Equal(t, wire.FlowRunStopped, stopped.Outcome)
+	close(tools.release)
+	app.flow.wg.Wait()
+	run, steps = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, int32(0), sends.Load())
+	mcpCheck.Equal(t, []string{"stale"}, flowTestCalls(t, app, steps, "one"))
+	mcpCheck.Equal(t, int64(0), run.ReservedMinor)
+
+	// The user's pause is theirs to lift; a reply that comes in meanwhile is
+	// recorded and nothing more is sent.
+	defs["pause"] = flowTestDefinition("pause", flowTestToolStep("one"), flowTestToolStep("two"))
+	tools.holdPrepare, tools.lost = "", "one"
+	id = flowTestApprove(t, app, "pause")
+	flowTickOnce(t, app)
+	run, steps = flowTestRead(t, app, id)
+	paused, _ := post("/v1/flow-runs/"+id+"/control", wire.FlowControl{Action: wire.FlowActionPause, ExpectedRev: run.Rev}, http.StatusOK)
+	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, wire.FlowActionResume, paused.Rev)
+	mcpCheck.Equal(t, wire.FlowErrUserOnly, err.Error())
+	flowTickOnce(t, app)
+	mcpCheck.NoError(t, tools.record(t.Context(), flowTestRow(steps, "one").CallID, "one"))
+	clock.pass(2 * flowTick)
+	flowTickOnce(t, app)
+	run, steps = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, []string{wire.FlowRunPaused, wire.FlowStepDone, wire.FlowStepPending},
+		[]string{run.State, flowTestRow(steps, "one").State, flowTestRow(steps, "two").State})
+	mcpCheck.Equal(t, int32(1), sends.Load())
+
+	// An unanswered request expires after a day and frees its slot.
+	waiting, _ := post("/v1/flow-runs", flowTestRequest("expire"), http.StatusOK)
+	clock.pass(flowApprovalTTL)
+	flowTickOnce(t, app)
+	run, _ = flowTestRead(t, app, waiting.RunID)
+	mcpCheck.Equal(t, wire.FlowRunExpired, run.State)
+	later := flowTestRequest("expire")
+	later.IdempotencyKey = "later"
+	post("/v1/flow-runs", later, http.StatusOK)
+}
+
+func flowWaitingStepCases(t *testing.T) {
+	app := newTestApp()
+	clock := &flowTestClock{}
+	clock.use(app)
+	tools := newFlowTestTools(app, new(atomic.Int32))
+	ready := wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "state.name", Equals: json.RawMessage(`"up"`), EverySec: 20}
+	env := flowTestDefinition("env", wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 7200, Hold: &wire.FlowHold{MaxMinutes: 360}})
+	env.Kind = wire.FlowKindEnvironment
+	defs := map[string]wire.FlowDefinition{"env": env, "wait": flowTestDefinition("wait",
+		wire.FlowStep{ID: "ready", Kind: wire.FlowStepCheck, TimeoutSec: 600, Check: &ready},
+		wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 600, Hold: &wire.FlowHold{MaxMinutes: 10, While: &ready}})}
+	flowTestPlanner(app, defs)
+	id := flowTestApprove(t, app, "wait")
+	states := func(reading string) []flowRunStep {
+		t.Helper()
+		tools.reading.Store(`{"state":{"name":"` + reading + `"}}`)
+		flowTickOnce(t, app)
+		clock.pass(21 * time.Second)
+		_, steps := flowTestRead(t, app, id)
+		return steps
+	}
+	mcpCheck.Equal(t, wire.FlowStepRunning, flowTestRow(states("starting"), "ready").State)
+	// Looking again and finding nothing new is not a new revision.
+	before, _ := flowTestRead(t, app, id)
+	states("starting")
+	after, _ := flowTestRead(t, app, id)
+	mcpCheck.Equal(t, before.Rev, after.Rev)
+	mcpCheck.Equal(t, wire.FlowStepDone, flowTestRow(states("up"), "ready").State)
+	// Two misses keep the hold; the third in a row ends it.
+	states("gone")
+	mcpCheck.Equal(t, wire.FlowStepRunning, flowTestRow(states("gone"), "open").State)
+	held := flowTestRow(states("gone"), "open")
+	mcpCheck.Equal(t, wire.FlowStepDone, held.State)
+	mcpCheck.Equal(t, wire.FlowReasonResourceLost, held.Code)
+
+	// Open until the run's deadline is how an environment ends, not a failure.
+	id = flowTestApprove(t, app, "env")
+	flowTickOnce(t, app)
+	clock.pass(time.Hour)
+	flowTickOnce(t, app)
+	run, steps := flowTestRead(t, app, id)
+	mcpCheck.Equal(t, []string{wire.FlowRunSucceeded, "", wire.FlowStepDone}, []string{run.Outcome, run.Code, flowTestRow(steps, "open").State})
+
+	// A script is sent, asked after until it settles, paused or not, and a
+	// result that arrives during a pause moves nothing on.
+	daemon := seedOwnedMachine(app, "user-alice", "m-flow", "")
+	daemon.releaseJobCap = true
+	defs["script"] = flowTestDefinition("script", wire.FlowStep{ID: "build", Kind: wire.FlowStepEntry, TimeoutSec: 600,
+		Entry: &wire.FlowEntry{Machine: "m-flow", Entry: "kite", Mode: wire.JobModeDeploy, Args: []byte(`{"version":{"$join":["v1",".2.3"]}}`),
+			Script: wire.FlowScript{Commit: strings.Repeat("a", 40), SHA256: strings.Repeat("b", 64)}}},
+		wire.FlowStep{ID: "after", Kind: wire.FlowStepConfirm, TimeoutSec: 60})
+	id = flowTestApprove(t, app, "script")
+	var start wire.JobStart
+	sent := func() int {
+		t.Helper()
+		drain(daemon)
+		clock.pass(flowJobEvery)
+		flowTickOnce(t, app)
+		frames := collectDaemonFrames(daemon)
+		for _, frame := range frames {
+			mcpCheck.NoError(t, frame.Decode(&start))
+		}
+		return len(frames)
+	}
+	mcpCheck.Equal(t, 1, sent())
+	mcpCheck.Equal(t, "v1.2.3", start.Version)
+	run, _ = flowTestRead(t, app, id)
+	_, err := app.flowControl(t.Context(), flowWebCaller("user-alice"), id, wire.FlowActionPause, run.Rev)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, 1, sent())
+	app.handleDaemonFrame("m-flow", mustFrame(t, wire.TypeJobStatus, wire.JobStatus{JobID: start.JobID, State: wire.JobStateSucceeded}))
+	mcpCheck.Equal(t, 0, sent())
+	run, steps = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, []string{wire.FlowRunPaused, wire.FlowStepDone, wire.FlowStepPending},
+		[]string{run.State, flowTestRow(steps, "build").State, flowTestRow(steps, "after").State})
+
+	// A check address that is not public is never dialled.
+	var reached atomic.Int32
+	private := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+	t.Cleanup(private.Close)
+	_, err = app.readFlowURL(t.Context(), private.URL)
+	mcpCheck.ErrorIs(t, err, errFlowCheckAddress)
+	mcpCheck.Equal(t, int32(0), reached.Load())
+}
