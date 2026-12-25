@@ -166,6 +166,14 @@ func (t *flowTx) advance(step wire.FlowStep, row *flowRunStep, result flowCallRe
 		// Carried out, but the values later steps read were too big to keep:
 		// the step fails and what it may have cost stays reserved.
 		if result.code == flowOutputTooLarge {
+			if flowSpends(t.frozen, step) {
+				book := readFlowBook(t.steps)
+				if book.Made == nil {
+					book.Made = map[string]bool{}
+				}
+				book.Made[step.ID] = true
+				t.setBook(book)
+			}
 			return t.failStep(step, row, wire.FlowReasonStepFailed)
 		}
 		row.Output = result.output

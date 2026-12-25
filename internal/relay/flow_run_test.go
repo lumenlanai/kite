@@ -396,6 +396,36 @@ func flowWaitingStepCases(t *testing.T) {
 	run, _ = flowTestRead(t, app, id)
 	mcpCheck.Equal(t, wire.FlowRunStopped, run.State)
 
+	// A rate limited script is made again on its own, out of the same retries an
+	// agent has. A late report of an earlier attempt counts for nothing.
+	limited := defs["script"].Steps[0]
+	limited.Retry = 1
+	defs["limited"] = flowTestDefinition("limited", limited)
+	id = flowTestApprove(t, app, "limited")
+	report := func(job, state string, exit int) {
+		t.Helper()
+		app.handleDaemonFrame("m-flow", mustFrame(t, wire.TypeJobStatus, wire.JobStatus{JobID: job, State: state, ExitCode: &exit}))
+	}
+	round := func() (string, flowRunStep) {
+		t.Helper()
+		mcpCheck.Equal(t, 1, sent())
+		_, steps := flowTestRead(t, app, id)
+		return start.JobID, flowTestRow(steps, "build")
+	}
+	first, _ := round()
+	report(first, wire.JobStateFailed, 4)
+	clock.pass(flowJobEvery)
+	second, _ := round()
+	report(first, wire.JobStateSucceeded, 0)
+	_, row := round()
+	mcpCheck.Equal(t, []any{wire.FlowStepRunning, 2}, []any{row.State, row.Attempt})
+	mcpCheck.NotEqual(t, first, second)
+	report(second, wire.JobStateFailed, 4)
+	run, _ = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, wire.FlowRunPaused, run.State)
+	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, wire.FlowActionRetry, run.Rev)
+	mcpCheck.Equal(t, wire.FlowErrUserOnly, err.Error())
+
 	// A check address that is not public is never dialled.
 	var reached atomic.Int32
 	private := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))

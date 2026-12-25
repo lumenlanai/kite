@@ -160,7 +160,7 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 			t.endNow(wire.FlowRunRejected)
 		case approve && t.run.ConfirmedBy == owner, !approve && t.run.State == wire.FlowRunRejected:
 		default:
-			return t.ended(wire.FlowErrRunEnded)
+			return t.ended(flows.CallerWeb, wire.FlowErrRunEnded)
 		}
 		return nil
 	})
@@ -175,70 +175,45 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 }
 
 // ended refuses with the run's present state and what may be done with it.
-func (t *flowTx) ended(code string) *flows.Error {
+func (t *flowTx) ended(kind flows.CallerKind, code string) *flows.Error {
 	refused := flowRefusal(code)
 	rev := t.run.Rev
-	refused.State, refused.Rev, refused.Actions = t.run.State, &rev, flowActions(t.frozen, t.run, t.steps)
+	refused.State, refused.Rev, refused.Actions = t.run.State, &rev, flowActionsFor(kind, t.frozen, t.run, t.steps)
 	return refused
 }
 
-// flowUsersOwn lists the actions only the user takes, on the web.
-var flowUsersOwn = []string{wire.FlowActionRetry, wire.FlowActionHandled, wire.FlowActionConsoleChecked}
-
 // flowControl takes an action on a run at the revision the caller saw.
 func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action string, expectedRev int64) (wire.FlowRun, error) {
+	question := ""
+	if action == wire.FlowActionRequestUndo && who.Kind != flows.CallerWeb {
+		var err error
+		if question, err = a.flowUndoQuestion(ctx, who.Owner, runID); err != nil {
+			return wire.FlowRun{}, err
+		}
+	}
+	var offered []string
 	err := a.flowStore().update(ctx, runID, a.flowNow(), func(t *flowTx) error {
 		switch {
 		case t.run.Owner != who.Owner:
 			return flowRefusal(wire.FlowErrNotFound)
 		case t.run.Rev != expectedRev:
-			return t.ended(wire.FlowErrRevConflict)
+			return t.ended(who.Kind, wire.FlowErrRevConflict)
 		case flowRunEnded(t.run.State):
-			return t.ended(wire.FlowErrRunEnded)
-		case action == wire.FlowActionResume && who.Kind != flows.CallerWeb &&
-			t.run.State == wire.FlowRunPaused && t.run.Code == wire.FlowReasonByUser:
-			refused := t.ended(wire.FlowErrUserOnly)
-			refused.Actions = slices.DeleteFunc(refused.Actions, func(a string) bool { return a == wire.FlowActionResume })
-			return refused
-		case who.Kind != flows.CallerWeb && slices.Contains(flowUsersOwn, action):
-			return t.ended(wire.FlowErrUserOnly)
-		case !slices.Contains(flowActions(t.frozen, t.run, t.steps), action):
-			return t.ended(wire.FlowErrActionNotAllowed)
-		}
-		reason := wire.FlowReasonByUser
-		if who.Kind != flows.CallerWeb {
-			reason = wire.FlowReasonByAgent
+			return t.ended(who.Kind, wire.FlowErrRunEnded)
+		case !slices.Contains(flowActionsFor(who.Kind, t.frozen, t.run, t.steps), action):
+			// What only the user may do is told apart from what nobody may.
+			if slices.Contains(flowActions(t.frozen, t.run, t.steps), action) {
+				return t.ended(who.Kind, wire.FlowErrUserOnly)
+			}
+			return t.ended(who.Kind, wire.FlowErrActionNotAllowed)
 		}
 		if t.run.LeaseOwner == "" {
 			t.run.LeaseUntil = 0 // nobody is on it: look at it at once
 		}
-		switch action {
-		case wire.FlowActionPause:
-			t.pause(reason)
-		case wire.FlowActionResume:
-			t.resume()
-		case wire.FlowActionStop:
-			if t.run.State == wire.FlowRunAwaitingApproval {
-				t.endNow(wire.FlowRunStopped)
-				return nil
-			}
-			return t.finish(wire.FlowRunStopped, reason)
-		case wire.FlowActionRetry:
-			book := readFlowBook(t.steps)
-			book.Asked++
-			t.retryCleanup(&book, false)
-			t.setBook(book)
-			// Cleaning again, so failing once more is news again.
-			t.run.State = wire.FlowRunFinishing
-		case wire.FlowActionHandled:
-			return t.handled()
-		case wire.FlowActionConsoleChecked:
-			book := readFlowBook(t.steps)
-			book.Absent, book.Open = append(book.Absent, book.Open...), nil
-			t.run.Code = book.Reason
-			t.setBook(book)
-			t.log("", "console_checked")
+		if err := t.flowAct(who.Kind, action, question); err != nil {
+			return err
 		}
+		offered = flowActionsFor(who.Kind, t.frozen, t.run, t.steps)
 		return nil
 	})
 	if errors.Is(err, errFlowMissing) {
@@ -248,5 +223,9 @@ func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action s
 		return wire.FlowRun{}, err
 	}
 	a.kickSA(flowRunsJob)
-	return a.flowRunView(ctx, who.Owner, runID)
+	view, err := a.flowRunView(ctx, who.Owner, runID)
+	if err == nil {
+		view.Actions = offered
+	}
+	return view, err
 }

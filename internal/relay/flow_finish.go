@@ -49,6 +49,15 @@ type flowBook struct {
 	Probed map[string]int64 `json:"probed,omitempty"`
 	Seen   map[string]bool  `json:"seen,omitempty"`  // whether the last probe found it; no entry: unreadable
 	Asked  int              `json:"asked,omitempty"` // retries the user asked for
+	// Retried counts, by step, the retries its limit allows that were used:
+	// those of agents and applications and those made on their own. Redone lists
+	// the steps put back for another attempt, Made the spending steps that were
+	// carried out and still failed.
+	Retried  map[string]int  `json:"retried,omitempty"`
+	Redone   map[string]bool `json:"redone,omitempty"`
+	Made     map[string]bool `json:"made,omitempty"`
+	Undo     *flowUndoAsk    `json:"undo,omitempty"`
+	Answered *flowUndoAnswer `json:"answered,omitempty"`
 }
 
 func readFlowBook(steps []flowRunStep) (book flowBook) {
@@ -90,12 +99,13 @@ func flowCleanSteps(def wire.FlowDefinition, outcome string) (list []flowCleanSt
 
 // flowTouched reports whether anything left that may need cleaning up.
 func flowTouched(def wire.FlowDefinition, steps []flowRunStep) bool {
+	redone := readFlowBook(steps).Redone
 	return slices.ContainsFunc(def.Steps, func(step wire.FlowStep) bool {
 		if step.Kind != wire.FlowStepTool && step.Kind != wire.FlowStepEntry {
 			return false
 		}
 		row := flowRowOf(steps, wire.FlowGroupSteps, step.ID)
-		return row.State != wire.FlowStepPending && row.State != wire.FlowStepSkipped
+		return redone[step.ID] || row.State != wire.FlowStepPending && row.State != wire.FlowStepSkipped
 	})
 }
 
@@ -433,19 +443,8 @@ func (p *cleanPass) probe(open []flowOpenServer) (*flowWait, error) {
 		}
 		answered, present := p.a.probeFlowServer(p.ctx, server.callID)
 		next, err := p.move(func(t *flowTx, book *flowBook) error {
-			if book.Probed == nil {
-				book.Probed, book.Seen = map[string]int64{}, map[string]bool{}
-			}
-			book.Probed[server.id] = t.now
-			delete(book.Seen, server.id)
-			if !answered {
-				return nil
-			}
-			if book.Seen == nil {
-				book.Seen = map[string]bool{}
-			}
-			book.Seen[server.id] = present
-			if !present && t.now >= server.gone {
+			t.noteProbe(book, server.id, answered, present)
+			if answered && !present && t.now >= server.gone {
 				book.Absent = append(book.Absent, server.id)
 				t.log(server.id, "server_absent")
 			}
@@ -720,10 +719,9 @@ func (p *cleanPass) runningEntry(step wire.FlowStep, row flowRunStep) (flowWait,
 	return wait, false, err
 }
 
-// runningCheck reads until the check is met. When what it reads is wrong and the
-// step before it is a write, that write is made again, twice at most: it may
-// have been overtaken by one sent before the run stopped.
-// runningCheck reads until the value is as expected. While the step before it
+// runningCheck reads until the value is as expected. When what it reads is
+// wrong and the step before it is a write, that write is made again, twice at
+// most: it may have been overtaken by one sent before the run stopped. While the step before it
 // has no result, because it waits for a confirmation or has not started, the
 // check only keeps reading: it neither fails nor makes that step again, and it
 // lets the steps after it go on.

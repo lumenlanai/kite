@@ -277,6 +277,10 @@ func (a *App) driveFlow(ctx context.Context, runID string, epoch int64) {
 	}
 	now := a.flowNow()
 	err := a.moveFlow(context.WithoutCancel(ctx), runID, epoch, func(t *flowTx) error {
+		// A request waiting for the user is looked at again when it runs out.
+		if ask := readFlowBook(t.steps).Undo; ask != nil {
+			wait.wake = min(wait.wake, ask.Until)
+		}
 		t.run.LeaseOwner, t.run.LeaseUntil = "", wait.wake
 		// A change made while this one was deciding to wait is looked at now.
 		if wait.rev >= 0 && t.run.Rev != wait.rev {
@@ -303,6 +307,9 @@ func (a *App) stepFlow(ctx context.Context, runID string, epoch int64) (flowWait
 	}
 	now := a.flowNow()
 	idle := func(wake int64) (flowWait, error) { return flowWait{wake: wake, rev: run.Rev}, nil }
+	if ask := readFlowBook(steps).Undo; ask != nil && now >= ask.Until {
+		return flowWait{again: true}, a.moveFlow(ctx, runID, epoch, (*flowTx).expireUndo)
+	}
 	switch run.State {
 	case wire.FlowRunAwaitingApproval:
 		if expires := run.CreatedAt + flowApprovalTTL.Milliseconds(); now < expires {
@@ -344,8 +351,10 @@ func (a *App) stepFlow(ctx context.Context, runID string, epoch int64) (flowWait
 			return soon, err
 		case result.status == "confirmed" || result.status == "awaiting_confirmation":
 			return idle(run.PauseDeadlineAt) // not sent: there is nothing to wait for
-		case result.status == "running" || result.status == "unknown" && row.State == wire.FlowStepUnknown:
+		case result.status == "running":
 			return soon, nil
+		case result.status == "unknown" && row.State == wire.FlowStepUnknown:
+			return soon, a.probeStopped(ctx, runID, epoch, frozen, steps, step, row, now)
 		}
 		return a.settleStep(ctx, runID, epoch, row, result)
 	case wire.FlowRunRunning:
