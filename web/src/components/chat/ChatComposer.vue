@@ -352,14 +352,15 @@ defineExpose({ focus: () => input.value?.focus(), insertText, restore })
 .ccp-chip .wb-ico { width: 13px; height: 13px; }
 .ccp-modeline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .ccp-mode-hint { min-width: 0; overflow-wrap: anywhere; }
-/* 输入框与底下那层高亮叠在一起：字由高亮层画，输入框只出光标与选区。 */
+/* 输入框与底下那层高亮叠在一起：字由高亮层画，输入框只出光标与选中的那一段。 */
 .ccp-field { position: relative; display: grid; }
 .ccp-field > * { grid-area: 1 / 1; }
 /* 长到出滚动条时两层的可用宽度要一样，折行才对得上：高亮层同样留滚动条（和输入框的叠在一起，位置随 syncScroll 同步）。 */
 .ccp-mirror { overflow-x: hidden; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; height: auto; max-height: 220px; }
 .ccp-textarea { overflow-wrap: anywhere; }
 .ccp-field.mirrored .ccp-textarea { color: transparent; caret-color: var(--ink); }
-.ccp-field.mirrored .ccp-textarea::selection { color: transparent; background: var(--azure-wash); }
+/* 选中反色：字由输入框自己画，实底盖住底下那层。留 1% 透明：不透明的选中底色会被 Chrome 自动调成半透明。 */
+.ccp-textarea::selection { color: var(--paper-2); background: color-mix(in srgb, var(--ink) 99%, transparent); }
 .ccp-mention { color: var(--azure-ink); background: var(--azure-wash); border-radius: 4px; box-shadow: 0 0 0 1px var(--azure-wash); }
 .ccp-bar { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: -6px; }
 .ccp-gap { flex: 1; min-width: 4px; }
