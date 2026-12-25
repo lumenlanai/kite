@@ -126,7 +126,7 @@ const inGroup = computed(() => !!props.run?.summary && !!props.run.delivered?.so
           <span class="rd-ava"><span class="wb-ico" style="--src: url(/icons/wb/bot.svg)" aria-hidden="true"></span></span>
           <div class="rd-bubble">
             <p class="rd-who"><b>{{ bot?.name }}</b><span class="rd-badge">{{ b('automations.runDlg.badge') }}</span><span>{{ machine }}</span></p>
-            <p class="rd-text">{{ run.summaryText || run.summary }}<template v-if="run.resultRef && fileName"><br /><a href="#" @click.prevent="openFull">{{ fileName }}</a></template></p>
+            <div class="rd-text"><MarkdownRenderer :text="run.summary ?? ''" /><a v-if="run.resultRef && fileName" href="#" @click.prevent="openFull">{{ fileName }}</a></div>
           </div>
         </div>
       </section>
@@ -162,6 +162,6 @@ const inGroup = computed(() => !!props.run?.summary && !!props.run.delivered?.so
 .rd-who { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: 12px; color: var(--ink-2); }
 .rd-who b { color: var(--ink); font-weight: 600; }
 .rd-badge { padding: 0 6px; border-radius: 4px; border: 1px solid var(--line); font-size: 11px; color: var(--ink-2); }
-.rd-text { margin: 0; padding: 9px 12px; border-radius: 4px 14px 14px 14px; background: var(--paper-3); font-size: 13px; line-height: 1.6; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; }
-.rd-text a { color: var(--ink); text-decoration: underline; }
+.rd-text { margin: 0; padding: 9px 12px; border-radius: 4px 14px 14px 14px; background: var(--paper-3); font-size: 13px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
+.rd-text > a { color: var(--ink); text-decoration: underline; }
 </style>

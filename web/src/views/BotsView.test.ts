@@ -114,14 +114,14 @@ describe('自动页', () => {
     await body.trigger('scroll')
     expect(api.runs).toHaveBeenCalledTimes(2)
     // 打开一次运行：写明这次能不能改文件；旧记录没记就不写。
-    useBotsStore().applyEvent({ kind: 'run.changed', botId: 'bot_a', run: { ...page1[0]!, summary: '## 摘要\n\n**全绿**', summaryText: '摘要\n\n全绿' } })
+    useBotsStore().applyEvent({ kind: 'run.changed', botId: 'bot_a', run: { ...page1[0]!, summary: '## 摘要\n\n**全绿**', summaryText: '摘要\n\n全绿', delivered: [{ target: 'group' }] } })
     await flushPromises()
     expect(body.findAll('[data-testid="bot-run-r100"] .bt-ell').at(-1)!.text()).toBe('摘要\n\n全绿')
     const said: (string | undefined)[] = []
     for (const id of ['r100', 'r099', 'r098']) {
       await body.find(`[data-testid="bot-run-${id}"]`).trigger('click')
       await flushPromises()
-      if (id === 'r100') expect(document.body.querySelector('[data-testid="bot-run-summary"]')!.innerHTML).toMatch(/<h2>摘要<\/h2>\s*<p><strong>全绿<\/strong><\/p>/)
+      if (id === 'r100') for (const at of ['[data-testid="bot-run-summary"]', '.rd-text']) expect(document.body.querySelector(at)!.innerHTML).toMatch(/<h2>摘要<\/h2>\s*<p><strong>全绿<\/strong><\/p>/)
       said.push(document.body.querySelector('[data-testid="bot-run-dialog"]')!.querySelector('[data-testid="bot-run-files"]')?.textContent ?? undefined)
     }
     expect(said).toEqual(['这次能改文件', '这次只看', undefined])

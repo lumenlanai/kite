@@ -70,7 +70,7 @@ func TestBotDeliversToGroupDecideAndNotify(t *testing.T) {
 	for _, msg := range messages {
 		if msg.AuthorKind == "bot" {
 			count++
-			if state.Members[msg.AuthorMemberID].Kind != "bot" || msg.FullPath == "" || len([]rune(msg.Text)) > 600 || !strings.HasPrefix(msg.Text, plainStart) {
+			if state.Members[msg.AuthorMemberID].Kind != "bot" || msg.FullPath == "" || len([]rune(msg.Text)) > 600 || msg.Text != run.Summary {
 				t.Fatalf("invalid automation group message: %+v", msg)
 			}
 		}
@@ -90,6 +90,16 @@ func TestBotDeliversToGroupDecideAndNotify(t *testing.T) {
 	api.json(http.MethodGet, paths+"/runs", nil, &listed)
 	if len(listed.Items) != 1 || listed.Items[0].Summary != run.Summary || !strings.HasPrefix(listed.Items[0].SummaryText, plainStart) {
 		t.Fatalf("listed runs = %+v", listed.Items)
+	}
+	// 全文没存下：群里先说这句，后面仍是原文。
+	a.groupObjects.store = &botFailingStore{ObjectStore: store, err: fs.ErrPermission, failures: 9}
+	api.json(http.MethodPost, paths+"/try", map[string]string{"idemKey": "unsaved"}, &try)
+	run, _, err = a.bots.casRun(t.Context(), groupTestOwner, try.Run.RunID, "queued", "running", nil)
+	err = errors.Join(err, a.finishBotRun(t.Context(), run, "delivering", "", longResult, nil, nil, clock.now()))
+	a.groupObjects.store = store
+	messages, listErr := a.groups.store.messages(t.Context(), groupTestOwner, g.GroupID, groupMessageQuery{Limit: 1})
+	if errors.Join(err, listErr) != nil || len(messages) != 1 || strings.HasPrefix(messages[0].Text, "##") || !strings.Contains(messages[0].Text, "\n\n## 摘要\n\n**结论**") {
+		t.Fatalf("group message without the full text = %+v, err=%v", messages, errors.Join(err, listErr))
 	}
 	_, err = a.groupMutate(t.Context(), groupTestOwner, g.GroupID, func(tx *groupTransaction) error {
 		tx.state.Topic.State = "ended"
