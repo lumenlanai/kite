@@ -162,14 +162,19 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 		mcpCheck.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM session_hold_wakes WHERE kind='flow' AND ref_id=?", id).Scan(&n))
 		return n
 	}
+	// over is for a run that also paused on the way, and was told each time.
+	over := func(run flowRun, state string, sent ...string) {
+		t.Helper()
+		mcpCheck.Equal(t, state, run.State)
+		mcpCheck.NotEqual(t, int64(0), run.FinishedAt)
+		mcpCheck.Equal(t, sent, v.sent)
+	}
 	landed := func(run flowRun, state string, sent ...string) {
 		t.Helper()
 		if state != wire.FlowRunStopped {
 			mcpCheck.Equal(t, 1, told())
 		}
-		mcpCheck.Equal(t, state, run.State)
-		mcpCheck.NotEqual(t, int64(0), run.FinishedAt)
-		mcpCheck.Equal(t, sent, v.sent)
+		over(run, state, sent...)
 	}
 	again := func(name string) error {
 		request := flowTestRequest(name)
@@ -301,7 +306,7 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	mcpCheck.Equal(t, wire.FlowErrUserOnly, err.Error())
 	v.fail = ""
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRetry))
-	landed(turn(3), wire.FlowRunSucceeded, "point", "point", "point")
+	over(turn(3), wire.FlowRunSucceeded, "point", "point", "point")
 
 	// A create with an unknown result is never made again. Once the vendor was
 	// read and had no server, the user may say so: one reservation, not two.
@@ -326,7 +331,7 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 
 	// Ending the hold early closes an environment as a success.
 	mcpCheck.NoError(t, control(flows.CallerAgent, wire.FlowActionEndHold))
-	landed(turn(6), wire.FlowRunSucceeded, "boot", "boot", "point", "flaky", "back", "release")
+	over(turn(6), wire.FlowRunSucceeded, "boot", "boot", "point", "flaky", "back", "release")
 
 	// An unknown write is the user's to judge.
 	start("unsure", flowTestDefinition("unsure", tool("point", "write")))
@@ -334,7 +339,7 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	turn(2)
 	mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionRetry).Error())
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionApplied))
-	landed(turn(2), wire.FlowRunSucceeded, "point")
+	over(turn(2), wire.FlowRunSucceeded, "point")
 
 	// An agent only asks to roll back: the run goes on until the user agrees,
 	// and a run that ends first takes the card back.
