@@ -15,7 +15,7 @@ const cancelError = ref('')
 const backText = computed(() => {
   const r = run.value
   if (!r || r.phase !== 'back') return ''
-  const v = r.backVersion ? r.backVersion.replace(/^v/, '').replace(/[-+].*$/, '') : ''
+  const v = r.backVersion ? r.backVersion.replace(/^v/, '') : ''
   const time = listTime(r.backStartedAt)
   if (v && time) return t('restart.line.backDetail', { v, time })
   return t('restart.line.back')

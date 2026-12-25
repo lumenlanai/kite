@@ -354,9 +354,9 @@ function toggleDetails(id: string) { expanded.value = expanded.value.includes(id
 .library .library-filters label.filter-search{flex:1;min-width:160px;color:var(--ink-faint)}
 .library .library-filters label.filter-search:focus-within,.library .library-filters .filter-scene:focus-within{border-color:var(--azure-soft);box-shadow:0 0 0 3px var(--azure-wash)}
 .library .library-filters .filter-search input{flex:1;min-width:0;height:100%;border:0;padding:0;background:transparent;color:var(--ink);outline:none;font-size:13px}
-.library .library-filters .filter-scene span{color:var(--ink-faint);white-space:nowrap}
+.library .library-filters .filter-scene>span:not(.ksel){color:var(--ink-faint);white-space:nowrap}
 .library .library-filters .filter-scene .ksel{flex:none;width:auto;max-width:180px}.library .library-filters .filter-scene :deep(.ksel-btn){min-height:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;font-size:13px}
-@media(max-width:760px){.library .library-filters label.filter-search{flex:1 1 0;min-width:0}.library .library-filters .filter-scene{flex:0 1 auto;min-width:0}.library .library-filters .filter-scene span{display:none}.library .library-filters .filter-scene .ksel{max-width:120px}}
+@media(max-width:760px){.library .library-filters label.filter-search{flex:1 1 0;min-width:0}.library .library-filters .filter-scene{flex:0 1 auto;min-width:0}.library .library-filters .filter-scene>span:not(.ksel){display:none}.library .library-filters .filter-scene .ksel{max-width:120px}}
 
 /* ── 一条工具栏：36px 等高，窄屏折成两行（视图 + 动作 / 搜索 + 场景） ── */
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}

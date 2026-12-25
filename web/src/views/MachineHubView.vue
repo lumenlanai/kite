@@ -97,7 +97,8 @@ interface Pc {
   res: ResRow[]
   disks: DiskMetric[]
 }
-const verText = (v?: string) => (v ? (v.startsWith('v') ? v : `v${v}`).replace(/[-+].*$/, '') : '')
+// 电脑报什么版本就写什么版本：候选版的后缀也写出来，与「关于」页一致。
+const verText = (v?: string) => (v ? (v.startsWith('v') ? v : `v${v}`) : '')
 const clampPct = (v: number) => Math.min(100, Math.max(0, Number.isFinite(v) ? v : 0))
 const diskTip = (d: DiskMetric) => `${d.mount}${d.label ? ` ${d.label}` : ''} · ${Math.round(clampPct(d.usedPercent))}% · ${humanBytes(d.usedBytes)} / ${humanBytes(d.totalBytes)}`
 function resOf(m: Machine): { res: ResRow[]; disks: DiskMetric[] } {

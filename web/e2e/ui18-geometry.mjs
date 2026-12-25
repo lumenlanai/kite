@@ -2,6 +2,7 @@
 //   · 时区不一致的气泡出现与收起前后，自动弹框里各段、各行的位置与高度不变；「更改时区」选新时区前后弹框不变高；
 //   · 成员页头放上额度与上下文前后，页头高度与名字左边界不变，两者不压到名字；
 //   · 对话输入框旁的权限：各状态、浮层、确认与结果出现前后，输入框、发送按钮、对话流不动；
+//   · 自动、安全、调试、知识四页：有数据、长名称、空列表三种，手机宽度先列表、点进去看详情、能返回，按钮不出屏、不互相遮挡；桌面宽度两栏都在；
 //   · 390 宽没有横向溢出。设备时区固定为洛杉矶；时区几页开 preview.html 的 timezone 场景（账号时区是 UTC），权限几页开 permission 场景。
 // 环境变量：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -236,6 +237,151 @@ await run('timezone-effect-full', { width: 390, lang: 'en-US' }, scene('form-man
   console.log(`${label}: ${JSON.stringify(got)}`)
   await shot(page, label)
 })
+// 自动、安全、调试、知识：1440 两栏都在；390 一次一栏。每一步都量按钮、页标题与状态标签。
+const LONG = '每天早上把所有发布分支上失败的持续集成记录整理成一份说明 nightly-release-branch-continuous-integration-digest'
+const store = (page, id, fn, arg) => page.evaluate(([i, f, a]) => new Function('s', 'a', `return (${f})(s, a)`)(document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get(i), a), [id, fn.toString(), arg])
+const go = (page, to) => page.evaluate((p) => document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(p), to)
+async function fits(page, label, root) {
+  await page.waitForTimeout(350)
+  const bad = await page.evaluate((sel) => {
+    const el = document.querySelector(sel)
+    if (!el) return [`没有 ${sel}`]
+    const out = []
+    const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(e).visibility !== 'hidden' }
+    const name = (e) => e.dataset.testid || e.textContent.trim().slice(0, 20) || e.className
+    const items = [...el.querySelectorAll('button, input, h2, .wb-tag, .win-pill')].filter(shown)
+    for (const e of items) {
+      const r = e.getBoundingClientRect()
+      const pane = (e.closest('.wb-main, .wb-list') ?? el).getBoundingClientRect()
+      if (r.left < Math.max(0, pane.left) - 0.5 || r.right > Math.min(innerWidth, pane.right) + 0.5) out.push(`${name(e)} 超出 ${[r.left, r.right, pane.left, pane.right].map(Math.round)}`)
+      if (e.tagName === 'H2' && r.width < 72 && r.height > 60) out.push(`标题挤成竖排 ${Math.round(r.width)}`)
+      if (e.matches('.wb-btn, .bt-act, .btn, .wb-tag') && (r.height > 40 || e.scrollWidth > e.clientWidth + 1)) out.push(`${name(e)} 折行或截断`)
+    }
+    for (const [i, a] of items.entries()) for (const b of items.slice(i + 1)) {
+      if (a.contains(b) || b.contains(a)) continue
+      const [p, q] = [a.getBoundingClientRect(), b.getBoundingClientRect()]
+      if (Math.min(p.right, q.right) - Math.max(p.left, q.left) > 1 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 1) out.push(`${name(a)} 与 ${name(b)} 重叠`)
+    }
+    return out
+  }, root)
+  check(!bad.length, `${label}: ${bad.slice(0, 6).join('；')}`)
+  check(!(await overflow(page, root)), `${label}: 横向溢出`)
+  await shot(page, label)
+}
+await Promise.all(VIEWS.map(async (view) => { // 四组同时量，一组内逐页
+  const narrow = view.width === 390
+  // 当前显示的是哪一栏：桌面两栏都在，手机只有一栏。
+  const panes = async (page, want, label) => same(await page.evaluate(() => ['.wb-list', '.wb-main'].map((s) => !!document.querySelector(`.wb-shell > ${s}`)?.getClientRects().length)), narrow ? [want === 'list', want === 'detail'] : [true, true], `${label}: 显示的栏不对`)
+  const back = async (page, label) => {
+    const btn = page.getByTestId('back-to-list')
+    check(await btn.isVisible() === narrow, `${label}: 返回按钮${narrow ? '看不到' : '不该出现'}`)
+    if (!narrow) return
+    await btn.click()
+    await panes(page, 'list', `${label} 返回后`)
+  }
+
+  await run('automations', view, '/automations?mock=1', async (page, label) => {
+    const item = page.getByTestId('bots-item-bot_daily')
+    await pickMode(page, item)
+    await panes(page, 'list', label)
+    for (const name of ['data', 'long']) {
+      if (name === 'long') await store(page, 'bots', (s, a) => s.applyEvent({ kind: 'bot.changed', botId: 'bot_daily', bot: { ...s.byId.bot_daily, name: a, rev: 999 } }), LONG)
+      await fits(page, `${label}-${name}-list`, '[data-testid="bots-hub"]')
+      await page.getByTestId('bots-all').click()
+      await panes(page, 'detail', `${label}-${name}-all`)
+      await fits(page, `${label}-${name}-all`, '[data-testid="bots-hub"]')
+      await back(page, `${label}-${name}-all`)
+      await item.click()
+      await panes(page, 'detail', `${label}-${name}-detail`)
+      await page.locator('[data-testid="bot-runs-body"] .bt-run-state').first().waitFor()
+      check(await page.locator('.bt-brief').evaluate((e) => { const line = parseFloat(getComputedStyle(e).lineHeight); return e.clientHeight >= Math.min(2 * line, e.scrollHeight) - 1 }), `${label}-${name}: 说明文字被拦腰裁掉`)
+      await fits(page, `${label}-${name}-detail`, '[data-testid="bots-hub"]')
+      await back(page, `${label}-${name}-detail`)
+    }
+    await store(page, 'bots', (s) => { for (const x of [...s.list]) s.applyEvent({ kind: 'bot.deleted', botId: x.botId }) })
+    await page.getByTestId('bots-empty').waitFor()
+    await panes(page, 'detail', `${label}-empty`)
+    await fits(page, `${label}-empty`, '[data-testid="bots-hub"]')
+  })
+
+  await run('security', view, '/trust?mock=1', async (page, label) => {
+    const manage = page.getByTestId('sec-manage')
+    await pickMode(page, manage)
+    await panes(page, 'list', label)
+    await fits(page, `${label}-list`, '[data-testid="security-view"]')
+    for (const name of ['data', 'long', 'empty']) {
+      if (name !== 'data') await store(page, 'authz', (s, a) => {
+        const rows = a ? [{ controllerMachine: a, targetMachine: a, createdAt: new Date().toISOString(), expiry: new Date(Date.now() + 5e6).toISOString() }] : []
+        s.loadDelegations = s.loadAttachLinks = s.loadRules = async () => {}
+        s.delegations = rows
+        s.attachLinks = rows
+        s.rules = rows.map(() => ({ originMachine: a, targetMachine: a, action: 'exec', command: a, createdAt: '' }))
+      }, name === 'long' ? LONG : '')
+      await manage.click()
+      await panes(page, 'detail', `${label}-${name}`)
+      await fits(page, `${label}-${name}`, '[data-testid="security-view"]')
+      await back(page, `${label}-${name}`)
+    }
+    await page.getByTestId('sec-audit-all').click()
+    await page.locator('[data-testid="audit-thread"], [data-testid="audit-record"]').first().waitFor()
+    const heads = await page.locator('.au-row-head > *').evaluateAll((els) => els.filter((e) => e.textContent.trim() && e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().top + e.getBoundingClientRect().height / 2)))
+    check(heads.length > 1 && Math.max(...heads) - Math.min(...heads) <= 2, `${label}-audit: 表头分成了两行 ${heads}`)
+    await fits(page, `${label}-audit`, '[data-testid="security-view"]')
+    await back(page, `${label}-audit`)
+  })
+
+  await run('debug', view, '/debug?mock=1', async (page, label) => {
+    const item = page.getByTestId('dbg-item-open').first()
+    await pickMode(page, item)
+    await panes(page, 'list', label)
+    const tunnels = (list) => page.evaluate((v) => sessionStorage.setItem('kite.validation.debugTunnels', JSON.stringify(v)), list)
+    for (const name of ['data', 'long']) {
+      if (name === 'long') {
+        const at = Date.now()
+        await tunnels([{ id: 'long', machineId: 'pc', machineLabel: LONG, agent: 'claude', port: 3000, title: LONG, path: `/${LONG}`, url: 'https://debug.example.test', createdAt: new Date(at - 6e5).toISOString(), expiresAt: new Date(at + 6e6).toISOString() }])
+        await page.reload()
+        await item.waitFor()
+      }
+      await fits(page, `${label}-${name}-list`, '[data-testid="debug-hub"]')
+      await item.click()
+      await panes(page, 'detail', `${label}-${name}-detail`)
+      await fits(page, `${label}-${name}-detail`, '[data-testid="debug-hub"]')
+      await back(page, `${label}-${name}-detail`)
+    }
+    await tunnels([])
+    await page.evaluate(() => import('/src/api/mockFeed.ts').then((m) => { m.mockDecisionsApi.listEnded = async () => [] }))
+    await store(page, 'decisions', (s) => { s.load = async () => {}; s.applyUpdate = () => {}; s.reset() })
+    await go(page, '/automations?mock=1')
+    await page.getByTestId('bots-hub').waitFor()
+    await go(page, '/debug?mock=1')
+    await page.getByTestId('dbg-empty').waitFor()
+    await panes(page, 'detail', `${label}-empty`)
+    await fits(page, `${label}-empty`, '[data-testid="debug-hub"]')
+  })
+
+  await run('knowledge', view, '/knowledge?mock=1', async (page, label) => {
+    const bar = page.getByTestId('memory-toolbar')
+    await pickMode(page, bar)
+    for (const name of ['data', 'long', 'empty']) {
+      if (name !== 'data') {
+        const at = new Date().toISOString()
+        const entry = { id: 'mem_long', library: { title: LONG, purpose: LONG, folder: LONG, scene: LONG, kind: 'note', tags: [LONG] }, category: 'habit', content: LONG, evidence: [], source: 'session', state: 'active', createdAt: at, updatedAt: at }
+        await page.evaluate(([e]) => { sessionStorage.setItem('kite.validation.memoryEntries', JSON.stringify(e)); sessionStorage.setItem('kite.validation.memoryFacts', '[]') }, [name === 'long' ? [entry] : []])
+        await page.reload()
+        await bar.waitFor()
+      }
+      // 场景下拉：看得见当前选的是什么，读屏也有名称。
+      const scene = page.getByTestId('memory-scene')
+      if (name === 'long') {
+        await scene.click()
+        await page.getByTestId(`memory-scene-opt-${LONG}`).click()
+      }
+      const got = await scene.evaluate((e) => ({ aria: e.getAttribute('aria-label') ?? '', text: e.querySelector('.ksel-val').textContent.trim(), w: e.querySelector('.ksel-val').getBoundingClientRect().width, caret: e.querySelector('.ksel-caret').getBoundingClientRect().width }))
+      check(got.text && got.w >= 24 && got.caret >= 8 && got.aria.includes(got.text), `${label}-${name}: 场景下拉是空白的 ${JSON.stringify(got)}`)
+      await fits(page, `${label}-${name}`, '[data-testid="memory-toolbar"]')
+    }
+  })
+}))
 await browser.close()
 await writeFile(path.join(out, 'assertions.json'), `${JSON.stringify({ passed: failures.length === 0, failures }, null, 2)}\n`)
 console.log(JSON.stringify({ passed: failures.length === 0, failures }, null, 2))

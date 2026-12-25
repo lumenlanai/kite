@@ -41,7 +41,7 @@ async function load() {
 onMounted(load)
 watch(() => props.taskId, () => { devices.value = []; void load() })
 
-const verText = (v?: string) => (v ? v.replace(/^v/, '').replace(/[-+].*$/, '') : '')
+const verText = (v?: string) => (v ? v.replace(/^v/, '') : '')
 
 interface Row {
   id: string

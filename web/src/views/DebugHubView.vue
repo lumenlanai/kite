@@ -5,6 +5,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useFitViewportHeight } from '../composables/useFitViewportHeight'
+import { useNarrowDetail } from '../composables/useNarrowDetail'
 import {
   closeDebugTunnel, isDebugConnectionError, listDebugTunnels, reenterDebugTunnel, renewDebugTunnel,
   type DebugAsk, type DebugTunnel, type EndedDebugAsk,
@@ -13,6 +14,7 @@ import { listEndedViews } from '../api/decisions'
 import { useDecisionsStore } from '../stores/decisions'
 import ViewAskCard from '../components/agentloop/ViewAskCard.vue'
 import DebugPageCard from '../components/agentloop/DebugPageCard.vue'
+import BackToList from '../components/common/BackToList.vue'
 import { locale, t } from '../i18n'
 import { humanAgo } from '../util/format'
 import { toastError, toastSuccess } from '../composables/useToast'
@@ -133,6 +135,11 @@ const groups = computed(() => [
 const askQuery = useRoute()?.query?.ask
 const wantAsk = typeof askQuery === 'string' ? askQuery : ''
 if (wantAsk) selKey.value = `ask:${wantAsk}`
+const { detail, showDetail, backToList } = useNarrowDetail(shellEl, !!wantAsk)
+function pick(key: string) {
+  selKey.value = key
+  showDetail()
+}
 watch(items, (list) => {
   if (wantAsk && selKey.value === `ask:${wantAsk}` && !list.some((i) => i.key === selKey.value) && list.some((i) => i.key === `ended:${wantAsk}`)) selKey.value = `ended:${wantAsk}`
 })
@@ -232,7 +239,7 @@ onBeforeUnmount(() => { loadRevision++; reloadRequested = false; if (timer) clea
 </script>
 
 <template>
-  <div ref="shellEl" class="wb-shell" data-testid="debug-hub">
+  <div ref="shellEl" class="wb-shell wb-drill" :class="{ 'in-detail': detail || !items.length }" data-testid="debug-hub">
     <aside class="wb-list">
       <div v-rail class="wb-list-scroll">
         <div class="wb-rail-head"><b>{{ t('topbar.tab.debug') }}</b><span>{{ t('dbg.rail.sub') }}</span></div>
@@ -240,7 +247,7 @@ onBeforeUnmount(() => { loadRevision++; reloadRequested = false; if (timer) clea
           <p class="wb-group">{{ g.label }}<span class="cnt">{{ g.total }}</span></p>
           <button
             v-for="i in g.items" :key="i.key" type="button" class="wb-item" :class="{ on: sel?.key === i.key, off: i.phase === 'ended' }"
-            :data-testid="`dbg-item-${i.phase}`" @click="selKey = i.key"
+            :data-testid="`dbg-item-${i.phase}`" @click="pick(i.key)"
           >
             <span class="wb-item-name"><span class="wb-dot" :data-state="dot(i)"></span><b>{{ i.title }}</b></span>
             <span class="wb-item-meta"><span>{{ itemMeta(i) }}</span></span>
@@ -254,11 +261,12 @@ onBeforeUnmount(() => { loadRevision++; reloadRequested = false; if (timer) clea
 
     <section class="wb-main">
       <header class="wb-main-head">
+        <BackToList v-if="items.length" @click="backToList" />
         <h2 data-testid="dbg-title">{{ sel ? sel.title : t('topbar.tab.debug') }}</h2>
         <span v-if="!sel && waitingN" class="wb-tag az">{{ waitingN }}</span>
       </header>
       <p v-if="err" class="db-err" role="alert" data-testid="debug-error">{{ err }} <button class="db-more" @click="load()">{{ t('dbg.retry') }}</button></p>
-      <p v-else-if="!enabled" class="db-err" data-testid="debug-unconfigured">{{ t('debug.err.unconfigured') }}</p>
+      <p v-else-if="!enabled && sel" class="db-err" data-testid="debug-unconfigured">{{ t('debug.err.unconfigured') }}</p>
       <div v-if="sel" :key="sel.key" class="wb-main-body db-body">
         <!-- 三种状态是同一张卡：等你看 / 已打开 / 已结束只差卡头的小标签和底部。 -->
         <div class="db-card">
@@ -292,8 +300,12 @@ onBeforeUnmount(() => { loadRevision++; reloadRequested = false; if (timer) clea
       </div>
       <div v-else class="wb-main-body db-empty" data-testid="dbg-empty">
         <img src="/favicon.svg" alt="" class="db-kite" />
-        <p>{{ t('dbg.empty') }}</p>
-        <RouterLink to="/devices" class="wb-btn">{{ t('dbg.emptyAction') }}</RouterLink>
+        <!-- 没开通时只说这一件事：电脑没有问题，不再引去看电脑。 -->
+        <p v-if="!enabled && !err" class="db-off" data-testid="debug-unconfigured">{{ t('debug.err.unconfigured') }}</p>
+        <template v-else>
+          <p>{{ t('dbg.empty') }}</p>
+          <RouterLink to="/devices" class="wb-btn">{{ t('dbg.emptyAction') }}</RouterLink>
+        </template>
       </div>
     </section>
   </div>
@@ -322,6 +334,8 @@ onBeforeUnmount(() => { loadRevision++; reloadRequested = false; if (timer) clea
 .db-kite { width: 44px; height: 44px; opacity: .85; animation: db-float 4s ease-in-out infinite; }
 @keyframes db-float { 0%, 100% { transform: translateY(0) rotate(-8deg); } 50% { transform: translateY(-6px) rotate(4deg); } }
 .db-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--ink-faint); font-size: 13px; }
+.db-off { max-width: 26em; margin: 0; color: var(--ink-2); line-height: 1.7; text-align: center; line-break: strict; text-wrap: pretty; }
+@media (max-width: 680px) { .db-card :deep(.vc-actions) { flex-wrap: wrap; justify-content: flex-end; } .db-card :deep(.vc-left) { flex: 1 1 auto; } }
 @media (prefers-reduced-motion: reduce) { .db-kite { animation: none; } }
 @media (prefers-reduced-motion: reduce) { .db-card, .db-skeleton { animation: none; } .db-more { transition: none; } }
 </style>
