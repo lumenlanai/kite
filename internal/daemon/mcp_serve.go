@@ -315,6 +315,11 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 				srv.serveInterjectPull(conn, ask, acceptedAt)
 				return
 			}
+			// 授权钩子等答复：接住就保持连接到放手为止。
+			if ask, ok := parsePermissionAsk(line); ok {
+				srv.servePermission(conn, ask, acceptedAt)
+				return
+			}
 			if ask, ok := parseTUIEventAsk(line); ok {
 				srv.serveTUIEvent(conn, ask, acceptedAt)
 				return
