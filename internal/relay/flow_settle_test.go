@@ -157,8 +157,19 @@ func testFlowSettle(t *testing.T) {
 	expect(call, "failed", "ops_preview_stale", "", "")
 	mcpCheck.Equal(t, before, asked["provision"])
 
+	// A success without a result, or one that both denies and names a server,
+	// proves nothing.
+	failed, provision = false, nil
+	call = insert(active, nil)
+	send(call)
+	expect(call, "unknown", "ops_outcome_unknown", "", "")
+	provision = gin.H{"notCreated": true, "created": []gin.H{server("a")}}
+	call = insert(active, nil)
+	send(call)
+	expect(call, "unknown", "ops_outcome_unknown", one, "")
+
 	// The normal return first: a late reconciliation only adds what it made.
-	failed, provision = false, gin.H{"publicIpAddress": "192.0.2.1", "created": []gin.H{server("a")}}
+	provision = gin.H{"publicIpAddress": "192.0.2.1", "created": []gin.H{server("a")}}
 	call = insert(active, nil)
 	send(call)
 	finish = gin.H{"status": "failed", "notCreated": true, "result": gin.H{"created": []gin.H{server("a"), server("b")}}}
@@ -215,4 +226,20 @@ func testFlowSettle(t *testing.T) {
 	app.sweepOpsCalls(ctx, time.Now())
 	expect(open, "succeeded", "", "", "")
 	expect(ended, "unknown", "", "", "")
+
+	// An answer that could not be written keeps the arguments for the next round.
+	late := insert(active, func(c *opsCall) { c.Status, c.FinishedAt = "succeeded", mcpNow() })
+	_, err = app.opsCalls().db.ExecContext(ctx, "CREATE TRIGGER flow_refuse BEFORE UPDATE ON ops_calls FOR EACH ROW BEGIN IF OLD.id='"+
+		late.ID+"' AND NEW.flow_created IS NOT NULL THEN SIGNAL SQLSTATE '45000'; END IF; END")
+	mcpCheck.NoError(t, err)
+	finish = gin.H{"status": "succeeded", "result": gin.H{"created": []gin.H{server("a")}}}
+	for _, written := range []bool{false, true} {
+		app.reconcileAddonCall(ctx, svc, late)
+		got, err := app.opsCalls().get(ctx, late.ID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, !written, len(got.ArgsCT) != 0)
+		_, err = app.opsCalls().db.ExecContext(ctx, "DROP TRIGGER IF EXISTS flow_refuse")
+		mcpCheck.NoError(t, err)
+	}
+	expect(late, "succeeded", "", one, "")
 }

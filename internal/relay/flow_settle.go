@@ -50,9 +50,9 @@ type flowCreated struct {
 }
 
 type flowReply struct {
-	object, isError, notCreated, truncated bool
-	content                                map[string]any
-	created                                []flowCreated
+	isError, notCreated, truncated bool
+	content                        map[string]any // nil without a structuredContent object
+	created                        []flowCreated
 }
 
 func readFlowReply(raw json.RawMessage) flowReply {
@@ -67,7 +67,7 @@ func readFlowReply(raw json.RawMessage) flowReply {
 	if json.Unmarshal(raw, &body) != nil {
 		return reply
 	}
-	reply.object, reply.isError, reply.truncated = true, body.IsError, body.Meta.Truncated
+	reply.isError, reply.truncated = body.IsError, body.Meta.Truncated
 	decoder := json.NewDecoder(strings.NewReader(string(body.Content)))
 	decoder.UseNumber()
 	_ = decoder.Decode(&reply.content)
@@ -101,7 +101,8 @@ func flowCallStatus(risk string, raw json.RawMessage, reply flowReply, callErr e
 		if status != "failed" {
 			status, code = "failed", "ops_upstream_rejected"
 		}
-	case status == "failed" || status == "succeeded" && (!reply.object || reply.truncated):
+	case status == "failed" || status == "succeeded" &&
+		(reply.content == nil || reply.truncated || reply.notCreated && len(reply.created) > 0):
 		status, code = "unknown", "ops_outcome_unknown"
 	}
 	return status, code
@@ -164,8 +165,8 @@ func (a *App) settleFlowCall(ctx context.Context, callID string, raw json.RawMes
 
 // settleFlowReconcile hands a reconciliation answer to settleFlowCall in the
 // shape of a tool result. "Still unknown" proves nothing but may name what was
-// created.
-func (a *App) settleFlowReconcile(ctx context.Context, callID, status string, result json.RawMessage, notCreated bool) {
+// created. It reports whether the answer was written down.
+func (a *App) settleFlowReconcile(ctx context.Context, callID, status string, result json.RawMessage, notCreated bool) bool {
 	content := map[string]json.RawMessage{}
 	_ = json.Unmarshal(result, &content)
 	if content == nil {
@@ -182,7 +183,7 @@ func (a *App) settleFlowReconcile(ctx context.Context, callID, status string, re
 	case "unknown":
 		callErr = addonProblem{Code: "ops_outcome_unknown"}
 	default:
-		return
+		return false
 	}
 	raw, err := json.Marshal(map[string]any{"content": []any{}, "structuredContent": content, "isError": status == "failed"})
 	if err == nil {
@@ -191,6 +192,7 @@ func (a *App) settleFlowReconcile(ctx context.Context, callID, status string, re
 	if err != nil {
 		a.log.Warn("unable to record a reconciled flow call", zap.String("callId", callID), zap.Error(err))
 	}
+	return err == nil
 }
 
 // flowOutputTx picks from a successful result the paths that later steps read

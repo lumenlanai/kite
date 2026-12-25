@@ -1332,10 +1332,13 @@ const opsReconcileWindow = time.Hour
 
 func (a *App) reconcileOpsCalls(ctx context.Context, now time.Time) {
 	store := a.opsCalls()
+	// Calls inside the window go first, so that old ones that stay unknown cannot
+	// take every round.
+	since := now.Add(-opsReconcileWindow).UnixMilli()
 	rows, err := store.db.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
 		WHERE (finished_at_ms>=? OR status='unknown' AND `+flowCostRunOpenSQL+`)
 		AND (status='unknown' OR (status='succeeded' AND args_ct IS NOT NULL))
-		ORDER BY finished_at_ms,id LIMIT 50`, now.Add(-opsReconcileWindow).UnixMilli())
+		ORDER BY finished_at_ms<?,finished_at_ms,id LIMIT 50`, since, since)
 	unknown, err := mcpRows(rows, err, scanOpsCall)
 	if err != nil {
 		return

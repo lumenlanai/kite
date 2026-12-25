@@ -745,9 +745,9 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	}
 	status := response.Structured.Status
 	if call.Via == "flow" {
-		a.settleFlowReconcile(ctx, call.ID, status, response.Structured.Result, response.Structured.NotCreated)
-		if call.Status != "succeeded" {
-			return
+		written := a.settleFlowReconcile(ctx, call.ID, status, response.Structured.Result, response.Structured.NotCreated)
+		if !written || call.Status != "succeeded" {
+			return // the arguments stay until an answer is written down
 		}
 	}
 	if status != "succeeded" && status != "failed" {
