@@ -95,9 +95,7 @@ func (a *App) opsViews(ctx context.Context) opsCatalog {
 		got := answers[i]
 		switch {
 		case got.known && got.row.offered:
-			view := a.opsCatalogView(a.opsOverlay(got.row.entry))
-			view.Unread = got.unread
-			result.entries = append(result.entries, view)
+			result.entries = append(result.entries, a.opsCatalogView(a.opsOverlay(got.row.entry)))
 		case got.known || !got.unread:
 		case listings[name].Category == "ops" && !listings[name].App, listings[name].Name == "" && pinned[name]:
 			result.entries = append(result.entries, opsUnreadView(name, listings[name]))
@@ -109,26 +107,27 @@ func (a *App) opsViews(ctx context.Context) opsCatalog {
 }
 
 // opsCatalogRow reads one plugin, waiting no longer than ctx. known reports
-// that row is from a read that succeeded, of this release or an earlier one.
+// that row is of the release the directory offers now; what an earlier one said
+// is never given in its place.
 func (a *App) opsCatalogRow(ctx context.Context, index *addon.Index, name string) (opsCatalogRow, bool, error) {
 	cache := &a.mcp.catalog
 	cache.mu.Lock()
 	old, known := cache.rows[name]
 	cache.mu.Unlock()
 	if index == nil {
-		return old, known, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
+		return opsCatalogRow{}, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
 	release, found := latestAddonRelease(index, name, "", revoked)
 	if *failed {
-		return old, known, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		return opsCatalogRow{}, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
 	if !found {
 		return opsCatalogRow{}, false, addonProblem{Code: "not_found"}
 	}
 	identity, err := json.Marshal(release)
 	if err != nil {
-		return old, known, err
+		return opsCatalogRow{}, false, err
 	}
 	if known && old.release == string(identity) {
 		return old, true, nil
@@ -156,15 +155,12 @@ func (a *App) opsCatalogRow(ctx context.Context, index *addon.Index, name string
 	select {
 	case result := <-read:
 		if result.Err != nil {
-			if opsCatalogRefused(result.Err) {
-				return opsCatalogRow{}, false, result.Err
-			}
-			return old, known, result.Err
+			return opsCatalogRow{}, false, result.Err
 		}
 		row, _ := result.Val.(opsCatalogRow)
 		return row, true, nil
 	case <-ctx.Done():
-		return old, known, ctx.Err()
+		return opsCatalogRow{}, false, ctx.Err()
 	}
 }
 

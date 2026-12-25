@@ -1539,6 +1539,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	}
 	app.startRestartReceiptAuditRecovery()
 	app.registry.onRemoved = app.onMachineRemoved
+	app.registry.retryStopped = app.upgradeRetryStopped
 	if daemonReleaseKey != nil {
 		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase, daemonReleaseVersions(cfg), time.Now)
 	}

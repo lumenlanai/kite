@@ -7,7 +7,7 @@ import {
   type KiteApp,
 } from '../../packages/kite-app-ui/src'
 import icon from './icons/ops.svg'
-import { HEALTH_TONE, lt, opsList, opsMoney } from './format'
+import { HEALTH_TONE, opsList, opsMoney } from './format'
 import { t } from './i18n'
 import { OPS_KEY, useOps, type Tab } from './ops'
 import OpsBilling from './OpsBilling.vue'

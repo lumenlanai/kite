@@ -699,15 +699,34 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		opened, err := app.callOpsTool(t.Context(), mcpCaller{member: "user-alice", attended: true, via: "web"}, sessiontools.GetOpsOverview, json.RawMessage(`{"probe":false}`))
 		mcpCheck.NoError(t, err)
 		overview := opened.(wire.OpsOverview)
-		mcpCheck.Zero(t, packageReads.Load(), "opening operations downloaded a package")
+		mcpCheck.Equal(t, int32(0), packageReads.Load(), "opening operations downloaded a package")
 		mcpCheck.Len(t, overview.Entries, 1)
 		mcpCheck.Equal(t, "opsfixture", overview.Entries[0].ID)
 		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
-		mcpCheck.NotZero(t, packageReads.Load())
+		mcpCheck.True(t, packageReads.Load() > 0)
 		// One never read and not bundled is not listed, and the reply says so.
 		app.addonPinsForTest = []addonpins.Pin{}
 		unknown := web.Request(http.MethodGet, "/v1/ops/catalog", nil)
 		mcpCheck.Contains(t, unknown.Body.String(), `"partial":true`)
+		app.addonPinsForTest = []addonpins.Pin{{Name: "stalled"}, {Name: "opsfixture"}}
+		// The directory moves on and the new release cannot be read: nothing the
+		// earlier one said is given for it.
+		app.addons.mu.Lock()
+		current := app.addons.catalog.index
+		moved := *current
+		next := slow
+		next.Name, next.Version = "opsfixture", "99.0.0"
+		moved.Plugins = append(slices.Clone(current.Plugins), next)
+		app.addons.catalog.index = &moved
+		app.addons.mu.Unlock()
+		replaced := web.Request(http.MethodGet, "/v1/ops/catalog", nil)
+		var after struct{ Entries []wire.OpsCatalogEntry }
+		mcpCheck.NoError(t, json.Unmarshal(replaced.Body.Bytes(), &after))
+		at := slices.IndexFunc(after.Entries, func(e wire.OpsCatalogEntry) bool { return e.ID == "opsfixture" })
+		mcpCheck.True(t, at >= 0 && after.Entries[at].Unread && after.Entries[at].AuthKind == "", replaced.Body.String())
+		app.addons.mu.Lock()
+		app.addons.catalog.index = current
+		app.addons.mu.Unlock()
 		app.addonPinsForTest = []addonpins.Pin{{Name: "stalled"}}
 		readsBefore := releaseReads.Load()
 		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())

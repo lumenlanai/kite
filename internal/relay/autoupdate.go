@@ -59,9 +59,14 @@ type upgradeFailBackoff struct {
 	failures    int
 	nextAt      time.Time
 	daemonRetry bool
+	// reasonCounted: a download failure was counted by its reason, and the
+	// daemon's report of how long it waits is still to come.
+	reasonCounted bool
 }
 
-func (s *daemonUpgradeScheduler) noteFailure(machineID, target string, now, daemonNext time.Time) {
+// noteFailure counts one failed attempt. A download that fails is reported
+// twice, what failed and then that the daemon waits; event tells them apart.
+func (s *daemonUpgradeScheduler) noteFailure(machineID, target, event string, now, daemonNext time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.stateLocked(machineID)
@@ -69,8 +74,11 @@ func (s *daemonUpgradeScheduler) noteFailure(machineID, target string, now, daem
 	if failure.target != target {
 		failure = upgradeFailBackoff{target: target}
 	}
-	failure.failures++
-	failure.nextAt = now.Add(min(10*time.Minute<<min(failure.failures-1, 3), time.Hour))
+	if event != "download-retry-wait" || !failure.reasonCounted {
+		failure.failures++
+		failure.nextAt = now.Add(min(10*time.Minute<<min(failure.failures-1, 3), time.Hour))
+	}
+	failure.reasonCounted = strings.HasSuffix(event, "-fetch-failed")
 	failure.daemonRetry = daemonNext.After(failure.nextAt)
 	if failure.daemonRetry {
 		failure.nextAt = daemonNext
@@ -951,17 +959,15 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 	}
 	target := a.manualTargetFor(machineID)
 	if target != "" && st.TargetVersion == target {
-		// Backoff counts the mapped result: a specific daemon failure such as
-		// no-write-permission is a failed attempt like the generic event names.
-		mapped, _ := upgradeStatusFromEvent(st)
+		// Backoff counts what the page is told failed, so both agree.
 		switch {
-		case st.Event == "failed" || st.Event == "rolled-back" || st.Event == "download-retry-wait" || mapped == "failed":
+		case st.Event == "rolled-back" || upgradeFailureCause(st.Event) != "":
 			var daemonNext time.Time
 			parts := strings.Fields(st.Detail)
 			if st.Event == "download-retry-wait" && len(parts) > 0 {
 				daemonNext, _ = time.Parse(time.RFC3339Nano, parts[len(parts)-1])
 			}
-			a.upgradeScheduler.noteFailure(machineID, target, now, daemonNext)
+			a.upgradeScheduler.noteFailure(machineID, target, st.Event, now, daemonNext)
 		case st.Event == wire.UpgradeEventHealthy || st.Event == "replaced":
 			a.upgradeScheduler.clearFailureBackoff(machineID)
 		}
@@ -1014,7 +1020,7 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 	}
 	if cause != "" {
 		// Recorded after the attempt's bookkeeping, which the retry time comes from.
-		a.registry.setUpgradeFailed(machineID, detail, cause, st.Event == "download-retry-wait", a.upgradeRetryAt(machineID, now))
+		a.registry.setUpgradeFailed(machineID, detail, cause, st.Event == "download-retry-wait", a.targetVersionFor(machineID), a.upgradeRetryAt(machineID, now))
 	}
 	unlock()
 	a.wakeUpgrade(machineID)
@@ -1136,6 +1142,22 @@ func (a *App) upgradeRetryAt(machineID string, now time.Time) time.Time {
 		return time.Time{}
 	}
 	return now.Add(wait)
+}
+
+// upgradeRetryStopped reports that nothing tries this target on this machine
+// again by itself: the version is halted, or the machine marked it bad. It is
+// asked whenever a machine is read, so a time shown earlier goes away.
+func (a *App) upgradeRetryStopped(machineID, target string) bool {
+	if a.rollout.isHalted(target) {
+		return true
+	}
+	hello, ok := a.upgradeScheduler.candidate(machineID)
+	if !ok {
+		return false
+	}
+	recovery := hello.LauncherRecovery
+	return containsStr(hello.FailedVersions, target) || hello.FailedVersionReasons[target] == selfupdate.ReasonSteadyPayloadVanished ||
+		recovery != nil && recovery.Reason == selfupdate.ReasonSteadyPayloadVanished && recovery.VanishedVersion == target
 }
 
 // containsStr 判 slice 是否含某串（小工具，避免引入额外依赖）。

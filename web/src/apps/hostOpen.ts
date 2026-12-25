@@ -19,12 +19,12 @@ import { useDecisionsStore } from '../stores/decisions'
 import { useTerminalDockStore } from '../stores/terminalDock'
 import type { OpsCredentialRef } from '../api/mcpServices'
 import { APP_ERROR_CODES } from '../wire/apps'
-import type { OpsCatalogEntry, OpsConnection } from '../wire/events'
+import type { OpsConnection } from '../wire/events'
 import { codeList, linkOptions, linksKey, ownSession, plainText, type LinkOption } from './appLinks'
 
 /** 宿主弹框的当前状态；同一时刻只开一个。 */
 export type HostDialog =
-  | { kind: 'connect'; catalogId: string; catalog: OpsCatalogEntry[]; replacement?: OpsConnection; credential?: OpsCredentialRef; done: (changed: boolean) => void }
+  | { kind: 'connect'; catalogId: string; replacement?: OpsConnection; credential?: OpsCredentialRef; done: (changed: boolean) => void }
   | { kind: 'join'; serverId: string; name: string; address: string; done: (changed: boolean) => void }
   | { kind: 'release'; serverId: string; name: string; done: (changed: boolean) => void }
   | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }

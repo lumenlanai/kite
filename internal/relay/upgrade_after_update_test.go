@@ -1271,6 +1271,7 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	a.upgradeBackoff.mark(machine, target, time.Now().Add(-upgradeDispatchBackoff))
 	a.runUpgradeRound(machine, a.sessions.now())
 	assertFrames(a, frames, 0) // I1: the same attempt is not resent once the send backoff has passed
+	status("binary-fetch-failed", "fixture")
 	status("download-retry-wait", "更新下载未完成，稍后自动再试")
 	if m, _ := a.registry.Get(machine); m.UpgradeStatus != "failed" || m.UpgradeFailure != "download" || m.UpgradeRetryAt == nil ||
 		time.Until(a.upgradeScheduler.failureBackoff(machine, target).nextAt) <= 9*time.Minute {
@@ -1278,6 +1279,18 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 			m.UpgradeStatus, m.UpgradeFailure, m.UpgradeRetryAt)
 	}
 	assertFrames(a, frames, 0)
+	if count := a.upgradeScheduler.updateFailureCount(machine, target); count != 1 {
+		t.Fatalf("C1.6: a download reported by its reason and then as waiting counted %d times", count)
+	}
+	status("self-check-failed", "fixture")
+	if next := a.upgradeScheduler.failureBackoff(machine, target).nextAt; time.Until(next) <= 19*time.Minute {
+		t.Fatalf("C1.7: a second failure with its own event did not lengthen the wait: %s", time.Until(next))
+	}
+	a.recordUpgradeHalt(machine, target)
+	a.recordUpgradeHalt("another-machine", target)
+	if m, _ := a.registry.Get(machine); m.UpgradeFailure != "selfcheck" || m.UpgradeRetryAt != nil {
+		t.Fatalf("C1.8: a halted version still reads %q with a retry at %v", m.UpgradeFailure, m.UpgradeRetryAt)
+	}
 	mirrored, redirected, _ := start(true, srv.URL+"/mirror")
 	for range 4 {
 		mirrored.checkDaemonReleases(t.Context())
