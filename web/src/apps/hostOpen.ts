@@ -21,6 +21,7 @@ import { useTerminalDockStore } from '../stores/terminalDock'
 import type { OpsCredentialRef } from '../api/mcpServices'
 import { APP_ERROR_CODES } from '../wire/apps'
 import type { OpsConnection, OpsRisk } from '../wire/events'
+import type { FlowRun } from '../wire/flows'
 import { lt, RISK_KEY } from '../util/opsFormat'
 import { flowCardIdOf } from '../util/flowCard'
 import { isHostReservedQuery } from '../router/hostQuery'
@@ -35,6 +36,7 @@ export type HostDialog =
   | { kind: 'release'; serverId: string; name: string; done: (changed: boolean) => void }
   | { kind: 'policy'; installId: string; done: (changed: boolean) => void }
   | { kind: 'grant'; runId: string; done: (changed: boolean) => void }
+  | { kind: 'settle'; run: FlowRun; done: (changed: boolean) => void }
   | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }
   | { kind: 'file'; file: ActionFilePreview; done: (changed: boolean) => void }
   | { kind: 'start'; app: string; prefill: string; started: (sessionId: string) => void; done: (changed: boolean) => void }
@@ -59,6 +61,7 @@ const TARGETS = new Map<string, { params: string[]; needs?: OpsPermission; ignor
   'link.pick': { params: ['key', 'options', 'cover'] },
   'flow.card': { params: ['runId'], strict: true },
   'flow.grant': { params: ['runId'], strict: true },
+  'flow.settle': { params: ['runId'], strict: true },
   'app.permissions': { params: [], ignore: true },
   'app.open': { params: ['app', 'path', 'query'], strict: true },
 }))
@@ -122,16 +125,16 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
   }
 
   /** 当前应用自己名下的一次运行；归属只看服务端读回的，不是它的与不存在一样。 */
-  async function ownRun(app: HostApp, runId: string) {
-    const run = await flowsApi.run(runId)
+  async function ownRun(app: HostApp, runId: string, plan = false) {
+    const run = await flowsApi.run(runId, plan)
     return run.app === app.name ? run : null
   }
-  /** 允许智能体自己开始这种运行：在云鸢的弹框里设，应用只知道有没有改。 */
-  async function openGrant(app: HostApp, runId: string): Promise<{ changed: boolean }> {
-    const run = await ownRun(app, runId).catch(() => null)
+  /** 允许智能体自己开始这种运行，或处理停下的这一次：都在云鸢的弹框里做，应用只知道有没有改。 */
+  async function openRun(app: HostApp, runId: string, kind: 'grant' | 'settle'): Promise<{ changed: boolean }> {
+    const run = await ownRun(app, runId, kind === 'settle').catch(() => null)
     if (!still(app)) return { changed: false }
     if (!run) { toast(t('apps.open.missing')); return { changed: false } }
-    return show((done) => ({ kind: 'grant', runId, done }))
+    return show((done) => (kind === 'grant' ? { kind, runId, done } : { kind, run, done }))
   }
 
   /** 改一个运维服务允许做什么。列表里没有这个服务就重读一次，还没有只提示用户。 */
@@ -215,9 +218,10 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
           return decision ? () => routeDialogs.open('waiting', { decision }) : null
         })
       }
-      case 'flow.grant': {
+      case 'flow.grant':
+      case 'flow.settle': {
         const runId = str(params.runId)
-        return runId ? openGrant(app, runId) : null
+        return runId ? openRun(app, runId, target === 'flow.grant' ? 'grant' : 'settle') : null
       }
       case 'action.file': {
         const taskId = str(params.actionId)

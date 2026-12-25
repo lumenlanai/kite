@@ -510,7 +510,7 @@ describe('应用宿主', () => {
     // 自己名下的运行：打开此刻在等你的那张卡；不存在的、别的应用的一样打不开；参数只有运行编号
     const run = (over = {}) => ({ runId: 'rn_1', app: 'ops', flowId: 'fl_1', kind: 'release', product: { id: 'p', name: 'Shop' }, versionLabel: '0.54.1', state: 'succeeded', actions: [], steps: [{ stepId: 'a', callId: 'call_1' }], plan: { cap: { total: { amountMinor: 0, currency: 'CNY' } }, asks: [{ stepId: 'a', label: { zh: '切换版本', en: 'Switch' }, risk: 'write' }, { stepId: 'b', label: { zh: '查看', en: 'Look' }, risk: 'read' }, { stepId: 'c', label: { zh: '切回', en: 'Back' }, risk: 'write' }] }, ...over }) as never
     vi.spyOn(flowsApi, 'run').mockImplementation(async (r) => { if (r === 'rn_x') throw new FlowApiError('flow_not_found'); return run(r === 'rn_other' ? { app: 'mail' } : {}) })
-    for (const target of ['flow.card', 'flow.grant']) {
+    for (const target of ['flow.card', 'flow.grant', 'flow.settle']) {
       for (const more of [{}, { runId: 'rn_1', callId: 'call_1' }, { runId: 'rn_1', maxRuns: 99 }]) expect((await ask(target, more)).error?.code).toBe(-32602)
       for (const runId of ['rn_x', 'rn_other']) {
         for (const x of useToasts().items.value) dismissToast(x.id)
@@ -549,6 +549,25 @@ describe('应用宿主', () => {
     await click('flow-grant-close')
     expect((await app.reply(second)).result).toEqual({ changed: true })
     expect(grant.mock.calls.map((c) => [c[0].versions, c[0].maxRuns, c[0].days])).toEqual([['0.5*', 10, 30], ['0.54.*', 10, 30]])
+
+    // 停下后由本人处理：按钮只照服务端给的；有更新就换内容；被拒后换成最新状态再点才发，应用只知道有没有改动
+    const halted = (rev: number, actions: string[]) => run({ rev, state: 'paused', actions, current: { stepId: 'a', label: { zh: '切换版本', en: 'Switch' }, index: 1, total: 1, reason: { zh: '不确定这一步有没有生效', en: 'Unsure' } } })
+    let now = halted(3, ['retry', 'applied', 'not_applied', 'stop'])
+    vi.mocked(flowsApi.run).mockImplementation(async () => now)
+    const control = vi.spyOn(flowsApi, 'control').mockImplementationOnce(async () => { now = halted(5, ['applied', 'stop']); throw new FlowApiError('flow_rev_conflict') }).mockResolvedValue(run({ rev: 6, state: 'running' }))
+    const buttons = () => [...document.querySelectorAll('.fs-acts button')].map((x) => x.textContent).join()
+    const applied = async () => { await settle(() => { vi.advanceTimersByTime(100); return !(q('flow-settle-applied') as HTMLButtonElement).disabled }); await elapse(); q('flow-settle-applied')!.click() }
+    const settling = send('flow.settle', { runId: 'rn_1' })
+    await settle(() => buttons() === '已经生效,没有生效,重试,关闭')
+    now = halted(4, ['applied', 'not_applied', 'stop'])
+    announceFlowRun({ runId: 'rn_1', rev: 4, state: 'paused' })
+    await settle(() => buttons() === '已经生效,没有生效,关闭')
+    await applied()
+    await settle(() => buttons() === '已经生效,关闭')
+    expect(control).toHaveBeenCalledTimes(1)
+    await applied()
+    expect((await app.reply(settling)).result).toEqual({ changed: true })
+    expect(control.mock.calls).toEqual([['rn_1', 'applied', 4], ['rn_1', 'applied', 5]])
 
     // 新建对话：没允许查看对话就不写关联；允许了只写新建的这一个，写给宿主认定的应用
     send('session.new', start)
