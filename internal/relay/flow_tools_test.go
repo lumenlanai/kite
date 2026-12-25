@@ -504,7 +504,7 @@ func TestFlowPreapproval(t *testing.T) {
 		return frozen, err
 	}
 	_, err = app.flowRequest(ctx, agent, unlisted)
-	mcpCheck.ErrorContains(t, err, wire.FlowErrInvalid)
+	mcpCheck.Contains(t, fmt.Sprint(err), wire.FlowErrInvalid)
 	app.flow.planner = planner
 
 	// A flow that deletes something it did not make is always asked about.

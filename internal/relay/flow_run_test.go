@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -328,7 +329,7 @@ func flowSlotCases(t *testing.T) {
 	}
 	run, card, digest := held("goes")
 	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerWeb, Owner: "user-alice"}, run.ID, wire.FlowActionResume, run.Rev)
-	mcpCheck.ErrorContains(t, err, wire.FlowErrActionNotAllowed, "only the card goes past a confirm step")
+	mcpCheck.Contains(t, fmt.Sprint(err), wire.FlowErrActionNotAllowed) // only the card goes past a confirm step
 	mcpCheck.False(t, app.resolveSessionReview("user-alice", mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: card.ID, Answer: "confirm"}), "web"))
 	post("/v1/flow-runs/"+run.ID+"/decide", wire.FlowDecision{PlanDigest: digest, Approve: true}, http.StatusOK)
 	post("/v1/flow-runs/"+run.ID+"/decide", wire.FlowDecision{PlanDigest: digest, Approve: true}, http.StatusOK)
